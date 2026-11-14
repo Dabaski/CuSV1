@@ -209,7 +209,7 @@ struct MeCtx {
     // FULL_SAD_SEARCH(1) (definitions.h:1805-:1806).
     std::uint8_t meSearchMethod;
     std::uint32_t interpolatedFullStride[kMaxNumOfRefPicList][kMaxRefIdx];
-    std::uint8_t* integerBufferPtr[kMaxNumOfRefPicList][kMaxRefIdx];
+    const std::uint8_t* integerBufferPtr[kMaxNumOfRefPicList][kMaxRefIdx];
     // A3F D2 (me_context.h:362-:365, :388): the sixteenth-resolution b64
     // source twin and the HME search method (FULL_SAD_SEARCH=1 /
     // SUB_SAD_SEARCH=0, definitions.h:1805-:1806).
@@ -277,6 +277,25 @@ struct MeCtx {
     std::int16_t yHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::uint8_t performedPhme[kMaxNumOfRefPicList][kRefListMaxDepth][2];
     bool enableHmeFlag;
+    // A3F D10 (me_context.h:289-:302 Me8x8VarCtrls, :339-:347
+    // MvBasedSearchAdj, :401 me_sa, :468 sc_class_me_boost, :442 is_ref).
+    struct Me8x8VarCtrls {
+        std::uint8_t enabled;
+        std::uint32_t meSrDiv4Th;
+        std::uint32_t meSrDiv2Th;
+        std::uint32_t meSrMult2Th;
+    };
+    struct MvBasedSearchAdj {
+        bool enabled;
+        bool nearestRefOnly;
+        std::uint16_t mvSizeTh;
+        std::uint16_t saMultiplier;
+    };
+    Me8x8VarCtrls me8x8VarCtrls;
+    MvBasedSearchAdj mvBasedSaAdj;
+    SearchAreaMinMax meSa;
+    std::uint8_t scClassMeBoost;
+    bool isRef;
     // A3F D9 (me_context.h:268-:269, :477-:479): the zz prune thresholds,
     // the safe-limit threshold and the TF h/v motion counters.
     std::uint32_t zzSadTh;

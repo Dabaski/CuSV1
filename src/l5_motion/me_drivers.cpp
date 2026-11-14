@@ -24,7 +24,7 @@ void openLoopMeGetEightSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listI
                                                std::int32_t ySearchIndex) {
     const bool subSad = (meCtx.meSearchMethod == kSubSadSearch);
     const std::uint32_t refLumaStride = meCtx.interpolatedFullStride[listIndex][refPicIndex];
-    std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] +
+    const std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] +
         ((kMeFilterTap >> 1) * meCtx.interpolatedFullStride[listIndex][refPicIndex]) + (kMeFilterTap >> 1) +
         searchRegionIndex;
 
@@ -66,7 +66,7 @@ void openLoopMeGetSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listIndex,
     const bool subSad = (meCtx.meSearchMethod == kSubSadSearch);
     const std::uint8_t* srcPtr = meCtx.b64SrcPtr;
 
-    std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] + (kMeFilterTap >> 1) +
+    const std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] + (kMeFilterTap >> 1) +
         ((kMeFilterTap >> 1) * meCtx.interpolatedFullStride[listIndex][refPicIndex]);
     const std::uint32_t refLumaStride = meCtx.interpolatedFullStride[listIndex][refPicIndex];
     const std::int32_t searchPositionTlIndex = searchRegionIndex;
@@ -1165,6 +1165,246 @@ void hmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t 
             meCtx.tfTotHorzBlks++;
         } else {
             meCtx.tfTotVertBlks++;
+        }
+    }
+}
+
+// motion_estimation.c:1184-1408 integer_search_b64, verbatim (the
+// pcs->aligned_width/height and the ahd-gate inputs threaded as
+// parameters; INPUT_SIZE_COUNT = 7, definitions.h:1816; MAX_SAD_VALUE =
+// the landed kMaxSadValue; the apply/check00/reduce/scaled calls route to
+// the landed A3M twins; MAX_U32 = 0xFFFFFFFF).
+void integerSearchB64(MeCtx& meCtx, std::uint32_t b64OriginX, std::uint32_t b64OriginY,
+                      std::uint16_t pictureWidth, std::uint16_t pictureHeight, std::uint64_t pictureNumber,
+                      std::uint32_t ahdError, std::uint32_t enhancedPicW, std::uint32_t enhancedPicH,
+                      std::uint8_t inputResolution) {
+    const std::int16_t padWidth = (std::int16_t)64 - 1;
+    const std::int16_t padHeight = (std::int16_t)64 - 1;
+    const std::int16_t orgX = (std::int16_t)b64OriginX;
+    const std::int16_t orgY = (std::int16_t)b64OriginY;
+    const std::uint32_t b64Width = meCtx.b64Width;
+    const std::uint32_t b64Height = meCtx.b64Height;
+    std::int16_t searchAreaWidth;
+    std::int16_t searchAreaHeight;
+    std::int16_t xSearchAreaOrigin;
+    std::int16_t ySearchAreaOrigin;
+    std::int16_t xTopLeftSearchRegion;
+    std::int16_t yTopLeftSearchRegion;
+    std::int32_t searchRegionIndex;
+    std::uint32_t numOfListToSearch;
+    std::uint32_t listIndex;
+    std::uint8_t refPicIndex;
+    // Final ME Search Center
+    std::int16_t xSearchCenter = 0;
+    std::int16_t ySearchCenter = 0;
+    const RefPic* refPicPtr;
+    numOfListToSearch = meCtx.numOfListToSearch;
+
+    // Uni-Prediction motion estimation loop
+    // List Loop
+    for (listIndex = 0; listIndex < numOfListToSearch; ++listIndex) {
+        const std::uint8_t numOfRefPicToSearch = meCtx.numOfRefPicToSearch[listIndex];
+
+        // Ref Picture Loop
+        for (refPicIndex = 0; refPicIndex < numOfRefPicToSearch; ++refPicIndex) {
+            std::uint16_t dist = 0;
+            refPicPtr = &getMeReference(meCtx.meDsRefArray[listIndex][refPicIndex], 2, pictureNumber, &dist);
+            // Get hme results
+            if (meCtx.searchResults[listIndex][refPicIndex].doRef == 0) {
+                continue;  // so will not get ME results for those references.
+            }
+            xSearchCenter = meCtx.searchResults[listIndex][refPicIndex].hmeScX;
+            ySearchCenter = meCtx.searchResults[listIndex][refPicIndex].hmeScY;
+            searchAreaWidth = (std::int16_t)meCtx.meSa.saMin.width;
+            searchAreaHeight = (std::int16_t)meCtx.meSa.saMin.height;
+
+            // factor to slowdown the ME search region growth to MAX
+            if (meCtx.meType != kMeMctf) {
+                dist = getScaledPictureDistance(dist);
+            }
+            searchAreaWidth = (std::int16_t)std::min<std::int32_t>((searchAreaWidth * dist),
+                                                                   (std::int16_t)meCtx.meSa.saMax.width);
+            searchAreaHeight = (std::int16_t)std::min<std::int32_t>((searchAreaHeight * dist),
+                                                                    (std::int16_t)meCtx.meSa.saMax.height);
+            if (meCtx.mvBasedSaAdj.enabled && (!meCtx.mvBasedSaAdj.nearestRefOnly || refPicIndex == 0)) {
+                if ((xSearchCenter < 0 ? -xSearchCenter : xSearchCenter) > (std::int16_t)meCtx.mvBasedSaAdj.mvSizeTh) {
+                    searchAreaWidth = (std::int16_t)(searchAreaWidth * meCtx.mvBasedSaAdj.saMultiplier);
+                }
+                if ((ySearchCenter < 0 ? -ySearchCenter : ySearchCenter) > (std::int16_t)meCtx.mvBasedSaAdj.mvSizeTh) {
+                    searchAreaHeight = (std::int16_t)(searchAreaHeight * meCtx.mvBasedSaAdj.saMultiplier);
+                }
+            }
+            if (meCtx.scClassMeBoost &&
+                (ahdError == 0xFFFFFFFFu ||  // Use ahd_error only when it is derived
+                 ahdError < ((((20 * enhancedPicW * enhancedPicH) / 128)) *
+                             (std::uint32_t)(7 - inputResolution)))) {  // Only if there are low temporal
+                                                                        // variations between frames
+                const std::uint64_t hmeSad = meCtx.searchResults[listIndex][refPicIndex].hmeSad;
+                applyMeSaBoost(&searchAreaWidth, &searchAreaHeight, hmeSad, meCtx.scClassMeBoost);
+            }
+            // Constrain x_ME to be a multiple of 8 (round up)
+            // Update ME search reagion size based on hme-data
+            searchAreaWidth = (std::int16_t)(
+                (std::max<std::int32_t>(1, searchAreaWidth / meCtx.reduceMeSrDivisor[listIndex][refPicIndex]) + 7) &
+                ~0x07);
+            searchAreaHeight = (std::int16_t)std::max<std::int32_t>(
+                3, searchAreaHeight / meCtx.reduceMeSrDivisor[listIndex][refPicIndex]);
+            const std::int16_t searchAreaHeightBeforeSrReduction = searchAreaHeight;
+            std::uint64_t bestHmeSad = (std::uint64_t)~0;
+            if (meCtx.meEarlyExitTh) {
+                if (meCtx.zzSad[listIndex][refPicIndex] < (meCtx.meEarlyExitTh / 6)) {
+                    searchAreaWidth = 1;
+                    searchAreaHeight = 1;
+                }
+            } else {
+                std::uint8_t hmeIsAccuarte = 1;
+                if ((xSearchCenter != 0 || ySearchCenter != 0) && (meCtx.isRef == true)) {
+                    bestHmeSad = check00Center(*refPicPtr,
+                                               meCtx,
+                                               b64OriginX,
+                                               b64OriginY,
+                                               b64Width,
+                                               b64Height,
+                                               &xSearchCenter,
+                                               &ySearchCenter,
+                                               meCtx.zzSad[listIndex][refPicIndex]);
+
+                    if (xSearchCenter == 0 && ySearchCenter == 0) {
+                        hmeIsAccuarte = 0;
+                    }
+                }
+                if (meCtx.enableMeSrAdjustment == 2) {
+                    if ((hmeIsAccuarte && (bestHmeSad < (24 * 24))) ||
+                        (meCtx.isRef && meCtx.searchResults[listIndex][refPicIndex].hmeSad < (24 * 24))) {
+                        searchAreaHeight = (std::int16_t)(searchAreaHeight / 2);
+                    }
+                    if (listIndex || refPicIndex) {
+                        if (meCtx.pSbBestSad[0][0][0] < 5000) {
+                            if (searchAreaHeight == searchAreaHeightBeforeSrReduction) {
+                                searchAreaHeight = (std::int16_t)(searchAreaHeight >> 1);
+                                searchAreaWidth = (std::int16_t)(searchAreaWidth >> 1);
+                            }
+                        }
+                    }
+                }
+            }
+            initializeBuffer32bits(meCtx.pSbBestSad[listIndex][refPicIndex], 21, 1, kMaxSadValue);
+            meCtx.pBestSad64x64 = &(meCtx.pSbBestSad[listIndex][refPicIndex][0]);
+            meCtx.pBestSad32x32 = &(meCtx.pSbBestSad[listIndex][refPicIndex][1]);
+            meCtx.pBestSad16x16 = &(meCtx.pSbBestSad[listIndex][refPicIndex][5]);
+            meCtx.pBestSad8x8 = &(meCtx.pSbBestSad[listIndex][refPicIndex][21]);
+
+            meCtx.pBestMv64x64 = &(meCtx.pSbBestMv[listIndex][refPicIndex][0]);
+            meCtx.pBestMv32x32 = &(meCtx.pSbBestMv[listIndex][refPicIndex][1]);
+            meCtx.pBestMv16x16 = &(meCtx.pSbBestMv[listIndex][refPicIndex][5]);
+            meCtx.pBestMv8x8 = &(meCtx.pSbBestMv[listIndex][refPicIndex][21]);
+
+            /* If search area is large enough, check the ME 8x8 SAD variance, and if low, reduce search area
+            * (as the 64x64 MVs are likely good for all the 8x8 blocks that make it up).  If the search area
+            * is already low, the overhead of searching one additional point will be high (and fruitless, since
+            * the minimum search size that will be set by the 8x8 SAD variance algorithm is 8x3.
+            */
+            if (meCtx.me8x8VarCtrls.enabled && (searchAreaWidth * searchAreaHeight > 24)) {
+                xSearchAreaOrigin = xSearchCenter;
+                ySearchAreaOrigin = ySearchCenter;
+                xTopLeftSearchRegion = (std::int16_t)(b64OriginX) - (kMeFilterTap >> 1) + xSearchAreaOrigin;
+                yTopLeftSearchRegion = (std::int16_t)(b64OriginY) - (kMeFilterTap >> 1) + ySearchAreaOrigin;
+                searchRegionIndex =
+                    (xTopLeftSearchRegion) + (yTopLeftSearchRegion) * (std::int32_t)refPicPtr->yStride;
+                meCtx.integerBufferPtr[listIndex][refPicIndex] = &(refPicPtr->yBuffer[searchRegionIndex]);
+                meCtx.interpolatedFullStride[listIndex][refPicIndex] = refPicPtr->yStride;
+
+                openLoopMeFullpelSearchSblock(meCtx, listIndex, refPicIndex, xSearchCenter, ySearchCenter, 1, 1);
+
+                // Since only one point was searched, the 64x64 SAD will be
+                // the same as the sum of the 8x8 SADs
+                const std::uint32_t meanDist8x8 = meCtx.pBestSad64x64[0] / 64;
+                std::uint32_t sumOfsqDist8x8 = 0;
+                for (unsigned i = 0; i < 64; i++) {
+                    const std::int32_t diff = ((std::int32_t)meCtx.pBestSad8x8[i] - (std::int32_t)meanDist8x8);
+                    sumOfsqDist8x8 += (std::uint32_t)(diff * diff);
+                }
+
+                const std::uint32_t me8x8CostVar = sumOfsqDist8x8 / 64;
+
+                if (me8x8CostVar > meCtx.me8x8VarCtrls.meSrMult2Th) {
+                    searchAreaWidth =
+                        (std::int16_t)((std::max<std::int32_t>(1, searchAreaWidth * 3 / 2) + 7) & ~0x7);
+                    searchAreaHeight = (std::int16_t)std::max<std::int32_t>(1, searchAreaHeight * 3 / 2);
+                }
+
+                if (me8x8CostVar < meCtx.me8x8VarCtrls.meSrDiv4Th) {
+                    searchAreaWidth = (std::int16_t)((std::max<std::int32_t>(1, searchAreaWidth >> 2) + 7) & ~0x7);
+                    searchAreaHeight = (std::int16_t)std::max<std::int32_t>(1, searchAreaHeight >> 2);
+                    searchAreaHeight = (std::int16_t)std::max<std::int32_t>(3, searchAreaHeight);
+                } else if (me8x8CostVar < meCtx.me8x8VarCtrls.meSrDiv2Th) {
+                    searchAreaWidth = (std::int16_t)(
+                        (std::min<std::int32_t>(searchAreaWidth, searchAreaWidth >> 1) + 7) & ~0x7);
+                    searchAreaHeight = (std::int16_t)std::min<std::int32_t>(searchAreaHeight, searchAreaHeight >> 1);
+                    searchAreaHeight = (std::int16_t)std::max<std::int32_t>(3, searchAreaHeight);
+                }
+            }
+            xSearchAreaOrigin = (std::int16_t)(xSearchCenter - (searchAreaWidth >> 1));
+            ySearchAreaOrigin = (std::int16_t)(ySearchCenter - (searchAreaHeight >> 1));
+
+            // Correct the left edge of the Search Area if it is not on the
+            // reference Picture
+            xSearchAreaOrigin = ((orgX + xSearchAreaOrigin) < -padWidth) ? (std::int16_t)(-padWidth - orgX)
+                                                                         : xSearchAreaOrigin;
+            searchAreaWidth = ((orgX + xSearchAreaOrigin) < -padWidth)
+                ? (std::int16_t)(searchAreaWidth - (-padWidth - (std::int16_t)(orgX + xSearchAreaOrigin)))
+                : searchAreaWidth;
+            // Correct the right edge of the Search Area if its not on the
+            // reference Picture
+            xSearchAreaOrigin = ((orgX + xSearchAreaOrigin) > (std::int16_t)pictureWidth - 1)
+                ? (std::int16_t)(xSearchAreaOrigin -
+                    ((orgX + xSearchAreaOrigin) - ((std::int16_t)pictureWidth - 1)))
+                : xSearchAreaOrigin;
+
+            searchAreaWidth = ((orgX + xSearchAreaOrigin + searchAreaWidth) > (std::int16_t)pictureWidth)
+                ? (std::int16_t)std::max<std::int32_t>(
+                      1, searchAreaWidth - ((orgX + xSearchAreaOrigin + searchAreaWidth) - (std::int16_t)pictureWidth))
+                : searchAreaWidth;
+
+            // Constrain x_ME to be a multiple of 8 (round down as cropping
+            // already performed)
+            searchAreaWidth = (searchAreaWidth < 8) ? searchAreaWidth : (std::int16_t)(searchAreaWidth & ~0x07);
+
+            // Correct the top edge of the Search Area if it is not on the
+            // reference Picture
+            ySearchAreaOrigin = ((orgY + ySearchAreaOrigin) < -padHeight) ? (std::int16_t)(-padHeight - orgY)
+                                                                          : ySearchAreaOrigin;
+            searchAreaHeight = ((orgY + ySearchAreaOrigin) < -padHeight)
+                ? (std::int16_t)(searchAreaHeight - (-padHeight - (std::int16_t)(orgY + ySearchAreaOrigin)))
+                : searchAreaHeight;
+            // Correct the bottom edge of the Search Area if its not on the
+            // reference Picture
+            ySearchAreaOrigin = ((orgY + ySearchAreaOrigin) > (std::int16_t)pictureHeight - 1)
+                ? (std::int16_t)(ySearchAreaOrigin -
+                    ((orgY + ySearchAreaOrigin) - ((std::int16_t)pictureHeight - 1)))
+                : ySearchAreaOrigin;
+            searchAreaHeight = (orgY + ySearchAreaOrigin + searchAreaHeight > (std::int16_t)pictureHeight)
+                ? (std::int16_t)std::max<std::int32_t>(
+                      1, searchAreaHeight -
+                          ((orgY + ySearchAreaOrigin + searchAreaHeight) - (std::int16_t)pictureHeight))
+                : searchAreaHeight;
+
+            xTopLeftSearchRegion = (std::int16_t)(b64OriginX) - (kMeFilterTap >> 1) + xSearchAreaOrigin;
+            yTopLeftSearchRegion = (std::int16_t)(b64OriginY) - (kMeFilterTap >> 1) + ySearchAreaOrigin;
+            searchRegionIndex = (xTopLeftSearchRegion) + (yTopLeftSearchRegion) * (std::int32_t)refPicPtr->yStride;
+            meCtx.integerBufferPtr[listIndex][refPicIndex] = &(refPicPtr->yBuffer[searchRegionIndex]);
+            meCtx.interpolatedFullStride[listIndex][refPicIndex] = refPicPtr->yStride;
+
+            // Move to the top left of the search region
+            xTopLeftSearchRegion = (std::int16_t)(b64OriginX) + xSearchAreaOrigin;
+            yTopLeftSearchRegion = (std::int16_t)(b64OriginY) + ySearchAreaOrigin;
+            openLoopMeFullpelSearchSblock(meCtx,
+                                          listIndex,
+                                          refPicIndex,
+                                          xSearchAreaOrigin,
+                                          ySearchAreaOrigin,
+                                          searchAreaWidth,
+                                          searchAreaHeight);
         }
     }
 }

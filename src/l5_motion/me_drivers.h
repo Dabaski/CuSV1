@@ -143,6 +143,21 @@ void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
 // for HME-off, and tracks best_list_idx/best_ref_idx over the hme_sad.
 void setFinalSearchCentreSb(MeCtx& meCtx);
 
+// motion_estimation.c:1184-1408 integer_search_b64 (static in the
+// reference; exported - the cdefSign testability precedent). The full-pel
+// integer ME for one 64x64 block: the per-(list, ref) search-area
+// derivation (scaled distance, mv-based adjustment, the SA boost gate on
+// ahd_error/enhanced dims/input resolution, the reduce divisor, the
+// early-exit / check-00-centre / sr-adjustment-2 bands), the tree pointer
+// setup via initializeBuffer32bits, the 8x8-variance probe band and the
+// edge-corrected open-loop region sweep. The pcs->aligned_width/height
+// and the ahd-gate inputs travel as parameters (the A3M scalars
+// precedent). INPUT_SIZE_COUNT = 7 (definitions.h:1816).
+void integerSearchB64(MeCtx& meCtx, std::uint32_t b64OriginX, std::uint32_t b64OriginY,
+                      std::uint16_t pictureWidth, std::uint16_t pictureHeight, std::uint64_t pictureNumber,
+                      std::uint32_t ahdError, std::uint32_t enhancedPicW, std::uint32_t enhancedPicH,
+                      std::uint8_t inputResolution);
+
 // motion_estimation.c:2192-2243 init_zz_sad (static in the reference;
 // exported - the cdefSign testability precedent). Per (list, ref): the
 // zero-motion SAD at the b64 origin over the ORIGINAL picture (the landed

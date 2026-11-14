@@ -2366,3 +2366,478 @@ TEST_CASE("hmeB64 orchestrates zz init, prehme, levels, final centre and MCTF co
     const std::uint32_t zz3 = me3.zzSad[0][0];
     CHECK(zz3 != 0);  // init ran (the safe-limit gate)
 }
+
+// ---------------------------------------------------------------------------
+// integer_search_b64 (motion_estimation.c:1184-1408). The oracle
+// transcribes the whole span over the D1 walk oracles + a check_00_centre
+// transcription.
+// ---------------------------------------------------------------------------
+
+// The check_00_center transcription (motion_estimation.c:1060-1123).
+std::uint64_t oCheck00Center(const std::uint8_t* src, std::uint32_t srcStride, const std::uint8_t* refY,
+                             std::uint32_t refStride, std::uint16_t refW, std::uint16_t refH,
+                             std::uint32_t meEarlyExitTh, std::uint32_t zzSad, std::uint32_t sbOriginX,
+                             std::uint32_t sbOriginY, std::uint32_t sbW, std::uint32_t sbH,
+                             std::int16_t* xSc, std::int16_t* ySc) {
+    const std::int16_t orgX = (std::int16_t)sbOriginX;
+    const std::int16_t orgY = (std::int16_t)sbOriginY;
+    const int subsampleSad = 1;
+    const std::int16_t padWidth = 64 - 1;
+    const std::int16_t padHeight = 64 - 1;
+    std::int32_t searchRegionIndex = orgX + orgY * (std::int32_t)refStride;
+    std::uint64_t zeroMvSad;
+    if (meEarlyExitTh) {
+        zeroMvSad = zzSad;
+    } else {
+        zeroMvSad = oSad(src, srcStride << subsampleSad, refY + searchRegionIndex, refStride << subsampleSad,
+                         sbH >> subsampleSad, sbW);
+    }
+    zeroMvSad = zeroMvSad << subsampleSad;
+    *xSc = ((std::int16_t)(orgX + *xSc) < -padWidth) ? (std::int16_t)(-padWidth - orgX) : *xSc;
+    *xSc = ((std::int16_t)(orgX + *xSc) > (std::int16_t)refW - 1)
+        ? (std::int16_t)(*xSc - ((std::int16_t)(orgX + *xSc) - ((std::int16_t)refW - 1)))
+        : *xSc;
+    *ySc = ((std::int16_t)(orgY + *ySc) < -padHeight) ? (std::int16_t)(-padHeight - orgY) : *ySc;
+    *ySc = ((std::int16_t)(orgY + *ySc) > (std::int16_t)refH - 1)
+        ? (std::int16_t)(*ySc - ((std::int16_t)(orgY + *ySc) - ((std::int16_t)refH - 1)))
+        : *ySc;
+    const std::uint64_t zeroMvCost = zeroMvSad << 8;
+    searchRegionIndex = orgX + *xSc + (orgY + *ySc) * (std::int32_t)refStride;
+    std::uint64_t hmeMvSad =
+        oSad(src, srcStride << subsampleSad, refY + searchRegionIndex, refStride << subsampleSad,
+             sbH >> subsampleSad, sbW) << subsampleSad;
+    const std::uint64_t hmeMvCost = hmeMvSad << 8;
+    const std::uint64_t searchCenterCost = zeroMvCost < hmeMvCost ? zeroMvCost : hmeMvCost;
+    *xSc = (searchCenterCost == zeroMvCost) ? 0 : *xSc;
+    *ySc = (searchCenterCost == zeroMvCost) ? 0 : *ySc;
+    return hmeMvSad;
+}
+
+// The 8x8-variance probe transcription (the single-point tree + the
+// sum-of-squares over the 64 8x8 slots).
+std::uint32_t oProbeVar(const OracleTree& t) {
+    const std::uint32_t meanDist = t.best64[0] / 64;
+    std::uint32_t sumOfsq = 0;
+    for (int i = 0; i < 64; ++i) {
+        const std::int32_t diff = (std::int32_t)t.best8[i] - (std::int32_t)meanDist;
+        sumOfsq += (std::uint32_t)(diff * diff);
+    }
+    return sumOfsq / 64;
+}
+
+// The integer_search_b64 oracle.
+void oIntegerSearchB64(OracleTree& t, const motion::MeDsRef (&dsRef)[2][4], std::uint8_t numOfList,
+                       const std::uint8_t (&numOfRef)[2], const std::uint8_t (&doRef)[2][4],
+                       const std::int16_t (&hmeScX)[2][4], const std::int16_t (&hmeScY)[2][4],
+                       const std::uint64_t (&hmeSad)[2][4], std::uint32_t meEarlyExitTh,
+                       const std::uint32_t (&zzSad)[2][4], std::uint8_t meTypeMctf,
+                       const motion::SearchAreaMinMax& meSa, std::uint8_t enableSrAdj2, std::uint8_t isRef,
+                       const motion::MeCtx::MvBasedSearchAdj& mvAdj, std::uint8_t scClassMeBoost,
+                       std::uint32_t ahdError, std::uint32_t enhW, std::uint32_t enhH,
+                       std::uint8_t inputResolution, const motion::MeCtx::Me8x8VarCtrls& varCtrls,
+                       const std::uint32_t (&reduceDiv)[2][4], std::uint16_t pictureW, std::uint16_t pictureH,
+                       std::uint64_t pictureNumber, std::uint32_t b64OriginX, std::uint32_t b64OriginY,
+                       std::uint32_t b64W, std::uint32_t b64H, const std::uint8_t* b64Src,
+                       std::uint32_t b64SrcStride, bool subSad,
+                       std::int32_t* intBufIdx, std::uint32_t* intStride) {
+    for (int listIndex = 0; listIndex < (int)numOfList; ++listIndex) {
+        for (int refPicIndex = 0; refPicIndex < (int)numOfRef[listIndex]; ++refPicIndex) {
+            std::uint16_t dist = 0;
+            const motion::RefPic& refPic = getMeReference(dsRef[listIndex][refPicIndex], 2, pictureNumber, &dist);
+            if (doRef[listIndex][refPicIndex] == 0) {
+                continue;
+            }
+            std::int16_t xSearchCenter = hmeScX[listIndex][refPicIndex];
+            std::int16_t ySearchCenter = hmeScY[listIndex][refPicIndex];
+            std::int16_t saWidth = (std::int16_t)meSa.saMin.width;
+            std::int16_t saHeight = (std::int16_t)meSa.saMin.height;
+            if (!meTypeMctf) {
+                dist = oScaledDist(dist);
+            }
+            saWidth = (std::int16_t)std::min<std::int32_t>(saWidth * dist, (std::int16_t)meSa.saMax.width);
+            saHeight = (std::int16_t)std::min<std::int32_t>(saHeight * dist, (std::int16_t)meSa.saMax.height);
+            if (mvAdj.enabled && (!mvAdj.nearestRefOnly || refPicIndex == 0)) {
+                if (std::abs(xSearchCenter) > mvAdj.mvSizeTh) {
+                    saWidth = (std::int16_t)(saWidth * mvAdj.saMultiplier);
+                }
+                if (std::abs(ySearchCenter) > mvAdj.mvSizeTh) {
+                    saHeight = (std::int16_t)(saHeight * mvAdj.saMultiplier);
+                }
+            }
+            if (scClassMeBoost &&
+                (ahdError == 0xFFFFFFFFu ||
+                 ahdError < ((((20 * enhW * enhH) / 128)) * (std::uint32_t)(7 - inputResolution)))) {
+                motion::applyMeSaBoost(&saWidth, &saHeight, hmeSad[listIndex][refPicIndex], scClassMeBoost);
+            }
+            saWidth = (std::int16_t)((std::max<std::int32_t>(1, saWidth / reduceDiv[listIndex][refPicIndex]) + 7) &
+                                     ~0x07);
+            saHeight = (std::int16_t)std::max<std::int32_t>(3, saHeight / reduceDiv[listIndex][refPicIndex]);
+            const std::int16_t saHeightBefore = saHeight;
+            std::uint64_t bestHmeSad = (std::uint64_t)~0;
+            if (meEarlyExitTh) {
+                if (zzSad[listIndex][refPicIndex] < (meEarlyExitTh / 6)) {
+                    saWidth = 1;
+                    saHeight = 1;
+                }
+            } else {
+                std::uint8_t hmeIsAccurate = 1;
+                if ((xSearchCenter != 0 || ySearchCenter != 0) && isRef) {
+                    bestHmeSad = oCheck00Center(b64Src, b64SrcStride, refPic.yBuffer, refPic.yStride,
+                                                (std::uint16_t)refPic.width, (std::uint16_t)refPic.height,
+                                                meEarlyExitTh, zzSad[listIndex][refPicIndex], b64OriginX,
+                                                b64OriginY, b64W, b64H, &xSearchCenter, &ySearchCenter);
+                    if (xSearchCenter == 0 && ySearchCenter == 0) {
+                        hmeIsAccurate = 0;
+                    }
+                }
+                if (enableSrAdj2 == 2) {
+                    if ((hmeIsAccurate && bestHmeSad < (24 * 24)) ||
+                        (isRef && hmeSad[listIndex][refPicIndex] < (24 * 24))) {
+                        saHeight = (std::int16_t)(saHeight / 2);
+                    }
+                    if (listIndex || refPicIndex) {
+                        if (t.best64[0] < 5000) {  // p_sb_best_sad[0][0][0]
+                            if (saHeight == saHeightBefore) {
+                                saHeight = (std::int16_t)(saHeight >> 1);
+                                saWidth = (std::int16_t)(saWidth >> 1);
+                            }
+                        }
+                    }
+                }
+            }
+            // initializeBuffer32bits(p_sb_best_sad[list][ref], 21, 1,
+            // MAX_SAD_VALUE): the oracle tree re-poisons.
+            for (int i = 0; i < 1; ++i) t.best64[i] = kMaxSadValue;
+            for (auto& v : t.best32) v = kMaxSadValue;
+            for (auto& v : t.best16) v = kMaxSadValue;
+            for (auto& v : t.best8) v = kMaxSadValue;
+
+            if (varCtrls.enabled && (saWidth * saHeight > 24)) {
+                std::int16_t xOrigin = xSearchCenter;
+                std::int16_t yOrigin = ySearchCenter;
+                const std::int32_t probeIdx = ((std::int16_t)b64OriginX - (motion::kMeFilterTap >> 1) + xOrigin) +
+                    ((std::int16_t)b64OriginY - (motion::kMeFilterTap >> 1) + yOrigin) *
+                        (std::int32_t)refPic.yStride;
+                *intBufIdx = probeIdx;
+                *intStride = refPic.yStride;
+                const std::uint8_t* probeBase = refPic.yBuffer + probeIdx + (motion::kMeFilterTap >> 1) +
+                    (motion::kMeFilterTap >> 1) * refPic.yStride;
+                // The probe writes into the MAIN tree (the port's walker
+                // writes through the p_best_* pointers into
+                // p_sb_best_sad); the variance reads the post-probe state.
+                oSingle(t, b64Src, b64SrcStride, probeBase, refPic.yStride, 0, oPackMv(yOrigin, xOrigin), subSad);
+                const std::uint32_t var = oProbeVar(t);
+                if (var > varCtrls.meSrMult2Th) {
+                    saWidth = (std::int16_t)((std::max<std::int32_t>(1, saWidth * 3 / 2) + 7) & ~0x7);
+                    saHeight = (std::int16_t)std::max<std::int32_t>(1, saHeight * 3 / 2);
+                }
+                if (var < varCtrls.meSrDiv4Th) {
+                    saWidth = (std::int16_t)((std::max<std::int32_t>(1, saWidth >> 2) + 7) & ~0x7);
+                    saHeight = (std::int16_t)std::max<std::int32_t>(1, saHeight >> 2);
+                    saHeight = (std::int16_t)std::max<std::int32_t>(3, saHeight);
+                } else if (var < varCtrls.meSrDiv2Th) {
+                    saWidth = (std::int16_t)((std::min<std::int32_t>(saWidth, saWidth >> 1) + 7) & ~0x7);
+                    saHeight = (std::int16_t)std::min<std::int32_t>(saHeight, saHeight >> 1);
+                    saHeight = (std::int16_t)std::max<std::int32_t>(3, saHeight);
+                }
+            }
+            std::int16_t xSearchAreaOrigin = (std::int16_t)(xSearchCenter - (saWidth >> 1));
+            std::int16_t ySearchAreaOrigin = (std::int16_t)(ySearchCenter - (saHeight >> 1));
+            xSearchAreaOrigin = ((std::int16_t)(b64OriginX + xSearchAreaOrigin) < -63)
+                ? (std::int16_t)(-63 - (std::int16_t)b64OriginX)
+                : xSearchAreaOrigin;
+            saWidth = ((std::int16_t)(b64OriginX + xSearchAreaOrigin) < -63)
+                ? (std::int16_t)(saWidth - (-63 - (std::int16_t)(b64OriginX + xSearchAreaOrigin)))
+                : saWidth;
+            xSearchAreaOrigin = ((std::int16_t)(b64OriginX + xSearchAreaOrigin) > (std::int16_t)pictureW - 1)
+                ? (std::int16_t)(xSearchAreaOrigin -
+                    ((std::int16_t)(b64OriginX + xSearchAreaOrigin) - ((std::int16_t)pictureW - 1)))
+                : xSearchAreaOrigin;
+            saWidth = ((std::int16_t)(b64OriginX + xSearchAreaOrigin + saWidth) > (std::int16_t)pictureW)
+                ? (std::int16_t)std::max<std::int32_t>(1, saWidth - ((std::int16_t)(b64OriginX + xSearchAreaOrigin +
+                                                                              saWidth) -
+                                                                     (std::int16_t)pictureW))
+                : saWidth;
+            saWidth = (saWidth < 8) ? saWidth : (std::int16_t)(saWidth & ~0x07);
+            ySearchAreaOrigin = ((std::int16_t)(b64OriginY + ySearchAreaOrigin) < -63)
+                ? (std::int16_t)(-63 - (std::int16_t)b64OriginY)
+                : ySearchAreaOrigin;
+            saHeight = ((std::int16_t)(b64OriginY + ySearchAreaOrigin) < -63)
+                ? (std::int16_t)(saHeight - (-63 - (std::int16_t)(b64OriginY + ySearchAreaOrigin)))
+                : saHeight;
+            ySearchAreaOrigin = ((std::int16_t)(b64OriginY + ySearchAreaOrigin) > (std::int16_t)pictureH - 1)
+                ? (std::int16_t)(ySearchAreaOrigin -
+                    ((std::int16_t)(b64OriginY + ySearchAreaOrigin) - ((std::int16_t)pictureH - 1)))
+                : ySearchAreaOrigin;
+            saHeight = (std::int16_t)(b64OriginY + ySearchAreaOrigin + saHeight) > (std::int16_t)pictureH
+                ? (std::int16_t)std::max<std::int32_t>(1, saHeight - ((std::int16_t)(b64OriginY + ySearchAreaOrigin +
+                                                                              saHeight) -
+                                                                     (std::int16_t)pictureH))
+                : saHeight;
+            const std::int32_t regionIdx = ((std::int16_t)b64OriginX - (motion::kMeFilterTap >> 1) +
+                xSearchAreaOrigin) +
+                ((std::int16_t)b64OriginY - (motion::kMeFilterTap >> 1) + ySearchAreaOrigin) *
+                    (std::int32_t)refPic.yStride;
+            *intBufIdx = regionIdx;
+            *intStride = refPic.yStride;
+            const std::uint8_t* regionBase = refPic.yBuffer + regionIdx + (motion::kMeFilterTap >> 1) +
+                (motion::kMeFilterTap >> 1) * refPic.yStride;
+            oRegion(t, b64Src, b64SrcStride, regionBase, refPic.yStride, (std::int32_t)refPic.yStride,
+                    xSearchAreaOrigin, ySearchAreaOrigin, (std::uint32_t)saWidth, (std::uint32_t)saHeight, subSad);
+        }
+    }
+}
+
+// The integer_search_b64 fixture: 1 list, up to 2 refs, 64x64 b64 at
+// origin (16, 16), picture 64x64.
+struct IntSearchFixture {
+    PrehmeFixture fx;
+    MeCtx me;
+    std::uint32_t ahdError = 0;
+    std::uint32_t enhW = 64, enhH = 64;
+    std::uint8_t inputResolution = 2;
+    std::uint16_t pictureW = 64, pictureH = 64;
+    std::uint64_t pictureNumber = 900;
+
+    IntSearchFixture() {
+        me = MeCtx{};
+        me.numOfListToSearch = 1;
+        me.numOfRefPicToSearch[0] = 1;
+        me.numOfRefPicToSearch[1] = 0;
+        me.temporalLayerIndex = 1;
+        me.meSearchMethod = motion::kFullSadSearch;
+        me.hmeSearchMethod = motion::kFullSadSearch;
+        me.b64SrcPtr = fx.b64_64.data();
+        me.b64SrcStride = 64;
+        me.b64Width = 64;
+        me.b64Height = 64;
+        me.meEarlyExitTh = 0;
+        me.isRef = false;
+        me.meType = 0;
+        me.scClassMeBoost = 0;
+        me.me8x8VarCtrls = {0, 0, 0, 0};
+        motion::MeCtx::MvBasedSearchAdj adj{};
+        adj.enabled = false;
+        me.mvBasedSaAdj = adj;
+        me.meSa.saMin.width = 8;
+        me.meSa.saMin.height = 8;
+        me.meSa.saMax.width = 16;
+        me.meSa.saMax.height = 16;
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                me.meDsRefArray[l][r] = fx.dsRef[l][r];
+                me.searchResults[l][r].doRef = 1;
+                me.reduceMeSrDivisor[l][r] = 1;
+                me.interpolatedFullStride[l][r] = 0;
+                me.integerBufferPtr[l][r] = nullptr;
+            }
+        }
+        me.searchResults[0][0].hmeScX = 3;
+        me.searchResults[0][0].hmeScY = -2;
+        me.searchResults[0][0].hmeSad = 5000;
+        me.zzSad[0][0] = 40000;
+        me.pBestSad64x64 = &me.pSbBestSad[0][0][0];
+        me.pBestSad32x32 = &me.pSbBestSad[0][0][1];
+        me.pBestSad16x16 = &me.pSbBestSad[0][0][5];
+        me.pBestSad8x8 = &me.pSbBestSad[0][0][21];
+        me.pBestMv64x64 = &me.pSbBestMv[0][0][0];
+        me.pBestMv32x32 = &me.pSbBestMv[0][0][1];
+        me.pBestMv16x16 = &me.pSbBestMv[0][0][5];
+        me.pBestMv8x8 = &me.pSbBestMv[0][0][21];
+    }
+
+    void compareTree(const OracleTree& o, const std::uint8_t* refY, std::int32_t intBufIdx,
+                     std::uint32_t intStride, int tag) const {
+        INFO("case ", tag);
+        CHECK(me.pBestSad64x64[0] == o.best64[0]);
+        CHECK(me.pBestMv64x64[0] == o.bestMv64[0]);
+        for (int i = 0; i < 4; ++i) {
+            CHECK(me.pBestSad32x32[i] == o.best32[i]);
+            CHECK(me.pBestMv32x32[i] == o.bestMv32[i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            CHECK(me.pBestSad16x16[i] == o.best16[i]);
+            CHECK(me.pBestMv16x16[i] == o.bestMv16[i]);
+        }
+        for (int i = 0; i < 64; ++i) {
+            CHECK(me.pBestSad8x8[i] == o.best8[i]);
+            CHECK(me.pBestMv8x8[i] == o.bestMv8[i]);
+        }
+        // The walker base: integer_buffer_ptr + tap/2 + (tap/2)*stride
+        // must equal refYBuffer + intBufIdx + the same offsets.
+        const std::uint8_t* portBase = me.integerBufferPtr[0][0] + (motion::kMeFilterTap >> 1) +
+            (motion::kMeFilterTap >> 1) * me.interpolatedFullStride[0][0];
+        CHECK(portBase == refY + intBufIdx + (motion::kMeFilterTap >> 1) +
+                (motion::kMeFilterTap >> 1) * intStride);
+        CHECK(me.interpolatedFullStride[0][0] == intStride);
+    }
+};
+
+TEST_CASE("integerSearchB64 derives the search area and sweeps - plain, early exit, centre, var probe, boost") {
+    IntSearchFixture f;
+    const std::uint8_t* refY = f.fx.dsRef[0][0].picture.yBuffer;
+
+    // (a) plain: dist = scaled(800) = 500 clamps the sa to the 16x16 max;
+    // the divisor is 1.
+    {
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 3;
+        scY[0][0] = -2;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f.fx.dsRef, 1, f.me.numOfRefPicToSearch, doRef, scX, scY, sad, 0, f.me.zzSad, 0,
+                          f.me.meSa, 0, 0, f.me.mvBasedSaAdj, 0, 0, f.enhW, f.enhH, f.inputResolution,
+                          f.me.me8x8VarCtrls, f.me.reduceMeSrDivisor, f.pictureW, f.pictureH, f.pictureNumber, 16,
+                          16, 64, 64, f.fx.b64_64.data(), 64, false, &idx, &stride);
+        motion::integerSearchB64(f.me, 16, 16, f.pictureW, f.pictureH, f.pictureNumber, f.ahdError, f.enhW, f.enhH,
+                                 f.inputResolution);
+        f.compareTree(t, refY, idx, stride, 1);
+    }
+
+    // (b) the early-exit band boundary: zz 700 vs th 3000 -> th/6 = 500:
+    // 700 is ABOVE the threshold, so the sa stays 16 (a /3 mutant's
+    // th/3 = 1000 would take the sa = 1 branch and diverge).
+    {
+        IntSearchFixture f2;
+        const std::uint8_t* refY2 = f2.fx.dsRef[0][0].picture.yBuffer;
+        f2.me.meEarlyExitTh = 3000;
+        f2.me.zzSad[0][0] = 700;
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 3;
+        scY[0][0] = -2;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f2.fx.dsRef, 1, f2.me.numOfRefPicToSearch, doRef, scX, scY, sad, 3000, f2.me.zzSad, 0,
+                          f2.me.meSa, 0, 0, f2.me.mvBasedSaAdj, 0, 0, f2.enhW, f2.enhH, f2.inputResolution,
+                          f2.me.me8x8VarCtrls, f2.me.reduceMeSrDivisor, f2.pictureW, f2.pictureH, f2.pictureNumber,
+                          16, 16, 64, 64, f2.fx.b64_64.data(), 64, false, &idx, &stride);
+        motion::integerSearchB64(f2.me, 16, 16, f2.pictureW, f2.pictureH, f2.pictureNumber, f2.ahdError, f2.enhW,
+                                 f2.enhH, f2.inputResolution);
+        f2.compareTree(t, refY2, idx, stride, 2);
+    }
+
+    // (b2) inside the early-exit band: zz 100 < 3000/6 = 500 -> the sa is
+    // 1x1 (the branch's own coverage).
+    {
+        IntSearchFixture f2b;
+        const std::uint8_t* refY2b = f2b.fx.dsRef[0][0].picture.yBuffer;
+        f2b.me.meEarlyExitTh = 3000;
+        f2b.me.zzSad[0][0] = 100;
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 3;
+        scY[0][0] = -2;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f2b.fx.dsRef, 1, f2b.me.numOfRefPicToSearch, doRef, scX, scY, sad, 3000, f2b.me.zzSad,
+                          0, f2b.me.meSa, 0, 0, f2b.me.mvBasedSaAdj, 0, 0, f2b.enhW, f2b.enhH,
+                          f2b.inputResolution, f2b.me.me8x8VarCtrls, f2b.me.reduceMeSrDivisor, f2b.pictureW,
+                          f2b.pictureH, f2b.pictureNumber, 16, 16, 64, 64, f2b.fx.b64_64.data(), 64, false, &idx,
+                          &stride);
+        motion::integerSearchB64(f2b.me, 16, 16, f2b.pictureW, f2b.pictureH, f2b.pictureNumber, f2b.ahdError,
+                                 f2b.enhW, f2b.enhH, f2b.inputResolution);
+        f2b.compareTree(t, refY2b, idx, stride, 6);
+    }
+
+    // (c) check_00_centre: isRef = 1 with a nonzero centre -> the centre
+    // corrections run; the sr-adjustment-2 halvings stay off.
+    {
+        IntSearchFixture f3;
+        const std::uint8_t* refY3 = f3.fx.dsRef[0][0].picture.yBuffer;
+        f3.me.isRef = true;
+        f3.me.searchResults[0][0].hmeScX = 10;
+        f3.me.searchResults[0][0].hmeScY = 5;
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 10;
+        scY[0][0] = 5;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f3.fx.dsRef, 1, f3.me.numOfRefPicToSearch, doRef, scX, scY, sad, 0, f3.me.zzSad, 0,
+                          f3.me.meSa, 0, 1, f3.me.mvBasedSaAdj, 0, 0, f3.enhW, f3.enhH, f3.inputResolution,
+                          f3.me.me8x8VarCtrls, f3.me.reduceMeSrDivisor, f3.pictureW, f3.pictureH, f3.pictureNumber,
+                          16, 16, 64, 64, f3.fx.b64_64.data(), 64, false, &idx, &stride);
+        motion::integerSearchB64(f3.me, 16, 16, f3.pictureW, f3.pictureH, f3.pictureNumber, f3.ahdError, f3.enhW,
+                                 f3.enhH, f3.inputResolution);
+        f3.compareTree(t, refY3, idx, stride, 3);
+    }
+
+    // (d) the 8x8-variance probe with me_sr_mult2_th = 0: every nonzero
+    // variance multiplies the sa by 3/2 before the sweep.
+    {
+        IntSearchFixture f4;
+        const std::uint8_t* refY4 = f4.fx.dsRef[0][0].picture.yBuffer;
+        f4.me.me8x8VarCtrls.enabled = 1;
+        f4.me.me8x8VarCtrls.meSrMult2Th = 0;
+        f4.me.me8x8VarCtrls.meSrDiv4Th = 0;
+        f4.me.me8x8VarCtrls.meSrDiv2Th = 0;
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 3;
+        scY[0][0] = -2;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f4.fx.dsRef, 1, f4.me.numOfRefPicToSearch, doRef, scX, scY, sad, 0, f4.me.zzSad, 0,
+                          f4.me.meSa, 0, 0, f4.me.mvBasedSaAdj, 0, 0, f4.enhW, f4.enhH, f4.inputResolution,
+                          f4.me.me8x8VarCtrls, f4.me.reduceMeSrDivisor, f4.pictureW, f4.pictureH, f4.pictureNumber,
+                          16, 16, 64, 64, f4.fx.b64_64.data(), 64, false, &idx, &stride);
+        motion::integerSearchB64(f4.me, 16, 16, f4.pictureW, f4.pictureH, f4.pictureNumber, f4.ahdError, f4.enhW,
+                                 f4.enhH, f4.inputResolution);
+        f4.compareTree(t, refY4, idx, stride, 4);
+    }
+
+    // (e) the mv-based adjustment and the SA boost: mv threshold 1 with
+    // multiplier 2 (both axes exceed) and the boost gate with ahd ~0.
+    {
+        IntSearchFixture f5;
+        const std::uint8_t* refY5 = f5.fx.dsRef[0][0].picture.yBuffer;
+        motion::MeCtx::MvBasedSearchAdj adj{};
+        adj.enabled = true;
+        adj.nearestRefOnly = false;
+        adj.mvSizeTh = 1;
+        adj.saMultiplier = 2;
+        f5.me.mvBasedSaAdj = adj;
+        f5.me.scClassMeBoost = 1;
+        f5.ahdError = 0xFFFFFFFFu;
+        OracleTree t;
+        std::int32_t idx = 0;
+        std::uint32_t stride = 0;
+        std::uint8_t doRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+        std::int16_t scX[2][4] = {};
+        std::int16_t scY[2][4] = {};
+        std::uint64_t sad[2][4] = {};
+        scX[0][0] = 3;
+        scY[0][0] = -2;
+        sad[0][0] = 5000;
+        oIntegerSearchB64(t, f5.fx.dsRef, 1, f5.me.numOfRefPicToSearch, doRef, scX, scY, sad, 0, f5.me.zzSad, 0,
+                          f5.me.meSa, 0, 0, f5.me.mvBasedSaAdj, 1, 0xFFFFFFFFu, f5.enhW, f5.enhH,
+                          f5.inputResolution, f5.me.me8x8VarCtrls, f5.me.reduceMeSrDivisor, f5.pictureW,
+                          f5.pictureH, f5.pictureNumber, 16, 16, 64, 64, f5.fx.b64_64.data(), 64, false,
+                          &idx, &stride);
+        motion::integerSearchB64(f5.me, 16, 16, f5.pictureW, f5.pictureH, f5.pictureNumber, f5.ahdError, f5.enhW,
+                                 f5.enhH, f5.inputResolution);
+        f5.compareTree(t, refY5, idx, stride, 5);
+    }
+}
