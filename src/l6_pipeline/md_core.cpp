@@ -5,12 +5,14 @@
 #include <cassert>
 
 #include <md_slices.h>
+#include <mode_config.h>
 #include <motion.h>
 #include <motion_search.h>
 #include <packunpack.h>
 #include <picops.h>
 #include <subpel.h>
 #include <transform_hbd.h>
+#include <utility.h>
 
 namespace pipeline {
 namespace mdc {
@@ -55,6 +57,1708 @@ const std::uint32_t puSearchIndexMap[kSquarePuCount][2] = {
 // definitions.h:457 ROUND_POWER_OF_TWO (the local-helper precedent).
 static std::int64_t roundPowerOfTwo64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
+}
+
+// rd_cost.h:36-38 RDCOST (forward decl; defined beside the fast-loop spans).
+static std::int64_t rdCost(std::uint64_t lambda, std::uint64_t rate, std::uint64_t dist);
+
+// rd_cost.c:1822-:1867 svt_aom_partition_rate_cost. mi_size_wide_log2 (the
+// common_utils.c:211 table) folds to getMsb(miSizeWide) for the square
+// bsizes the reference's assert admits.
+std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entropy::BlockSize bsize, int mi_row,
+                               int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
+                               std::uint8_t above_ctx, l16_rdo::PartitionType p) {
+    if (bsize < entropy::BLOCK_8X8) {
+        return 0;
+    }
+    assert(l16_rdo::miSizeWide[bsize] == l16_rdo::miSizeHigh[bsize]);
+
+    const int hbs = l16_rdo::miSizeWide[bsize] >> 1;
+    const int has_rows = (mi_row + hbs) < cm_mi_rows;
+    const int has_cols = (mi_col + hbs) < cm_mi_cols;
+    // Don't consider invalid partitions or blocks outside the picture
+    if (!has_rows && !has_cols) {
+        return 0;
+    }
+
+    const int bsl = l14_utility::getMsb(l16_rdo::miSizeWide[bsize]) - 1;
+    assert(bsl >= 0);
+
+    const int above = (above_ctx >> bsl) & 1, left = (left_ctx >> bsl) & 1;
+    const std::uint32_t context_index = static_cast<std::uint32_t>((left * 2 + above) + bsl * 4 /* PARTITION_PLOFFSET */);
+
+    std::uint64_t split_rate = 0;
+
+    if (has_rows && has_cols) {
+        split_rate = static_cast<std::uint64_t>(me.partitionFacBits[context_index][p]);
+    } else if (!has_rows && has_cols) {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert partition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the partition CDFs for 16x16 and larger blocks
+        assert(bsize != entropy::BLOCK_8X8);
+        split_rate = bsize == entropy::BLOCK_128X128
+            ? static_cast<std::uint64_t>(me.partitionVertAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT])
+            : static_cast<std::uint64_t>(me.partitionVertAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT]);
+    } else {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert partition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the partition CDFs for 16x16 and larger blocks
+        assert(bsize != entropy::BLOCK_8X8);
+        split_rate = bsize == entropy::BLOCK_128X128
+            ? static_cast<std::uint64_t>(me.partitionHorzAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT])
+            : static_cast<std::uint64_t>(me.partitionHorzAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT]);
+    }
+
+    return static_cast<std::int64_t>(split_rate);
+}
+
+// product_coding_loop.c:9632-:9769 update_skip_nsq_based_on_split_rate.
+bool updateSkipNsqBasedOnSplitRate(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls, bool split_flag,
+                                   bool do_md_recon, int cm_mi_rows, int cm_mi_cols,
+                                   const l16_rdo::MdRateEstimationContext& me) {
+    const pipeline::Part shape = ctx.shape;
+    const int sq_size = static_cast<int>(ctx.sq_size);
+
+    // return immediately if SQ, or NSQ but Parent not available
+    if (shape == pipeline::PART_N || !tree.testedN0) {
+        return false;
+    }
+
+    // if hbd_md is 0, we may still use 10bit lambda to generate final costs if we are bypassing encdec for 10bit content.
+    const bool used_10bit_at_mds3 = (ctx.encoder_bit_depth_gt_8 && ctx.bypass_encdec && ctx.pd_pass == 1 &&
+                                     do_md_recon);
+    const std::uint32_t full_lambda = ctx.hbd_md || used_10bit_at_mds3 ? ctx.full_sb_lambda_md[1]
+                                                                       : ctx.full_sb_lambda_md[0];
+    std::uint32_t nsq_split_cost_th = ctrls.nsq_split_cost_th;
+    // Get the rate cost of splitting into the current NSQ shape.
+    // If the cost of the split rate is significant, then the shape is unlikely to be selected.
+    if (nsq_split_cost_th) {
+        if (sq_size <= 16) {
+            nsq_split_cost_th = nsq_split_cost_th - ctrls.rate_th_offset_lte16 > 1
+                ? nsq_split_cost_th - ctrls.rate_th_offset_lte16
+                : 1;
+        }
+        const std::uint64_t split_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx,
+                              static_cast<l16_rdo::PartitionType>(pipeline::fromShapeToPart[shape])));
+        const std::int64_t part_cost = rdCost(full_lambda, split_rate, 0);
+
+        if (static_cast<std::uint64_t>(part_cost) * 1000 > tree.n0.cost * nsq_split_cost_th) {
+            return true;
+        }
+    }
+    std::uint32_t H_vs_V_split_rate_th = ctrls.H_vs_V_split_rate_th;
+    // Skip H/V if the rate cost of signaling H/V is significantly bigger than the rate cost of signaling V/H
+    if (H_vs_V_split_rate_th && (shape == pipeline::PART_H || shape == pipeline::PART_V)) {
+        if (sq_size <= 16) {
+            H_vs_V_split_rate_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t H_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_HORZ));
+        const std::int64_t H_rate_cost = rdCost(full_lambda, H_rate, 0);
+
+        const std::uint64_t V_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_VERT));
+        const std::int64_t V_rate_cost = rdCost(full_lambda, V_rate, 0);
+
+        if (shape == pipeline::PART_H &&
+            static_cast<std::uint64_t>(H_rate_cost) * H_vs_V_split_rate_th > static_cast<std::uint64_t>(V_rate_cost) * 100) {
+            return true;
+        }
+
+        if (shape == pipeline::PART_V &&
+            static_cast<std::uint64_t>(V_rate_cost) * H_vs_V_split_rate_th > static_cast<std::uint64_t>(H_rate_cost) * 100) {
+            return true;
+        }
+    }
+    std::uint32_t non_HV_split_rate_th = ctrls.non_HV_split_rate_th;
+    // Skip non-H/V if the rate cost of signaling the shape is significantly bigger than the rate cost of signaling the current best shape
+    if (non_HV_split_rate_th && !(shape == pipeline::PART_H || shape == pipeline::PART_V)) {
+        if (sq_size <= 16) {
+            non_HV_split_rate_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t part_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx,
+                              static_cast<l16_rdo::PartitionType>(pipeline::fromShapeToPart[shape])));
+        const std::int64_t part_cost = rdCost(full_lambda, part_rate, 0);
+
+        const std::uint64_t best_part_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, tree.partition));
+        const std::int64_t best_part_cost = rdCost(full_lambda, best_part_rate, 0);
+
+        if (static_cast<std::uint64_t>(part_cost) * non_HV_split_rate_th >
+            static_cast<std::uint64_t>(best_part_cost) * 100) {
+            return true;
+        }
+    }
+    std::uint32_t lower_depth_split_cost_th = ctrls.lower_depth_split_cost_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (lower_depth_split_cost_th && split_flag) {
+        if (sq_size <= 16) {
+            lower_depth_split_cost_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t split_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_SPLIT));
+        const std::int64_t split_cost = rdCost(full_lambda, split_rate, 0);
+        if (static_cast<std::uint64_t>(split_cost) * 10000 < tree.n0.cost * lower_depth_split_cost_th) {
+            return true;
+        }
+    }
+    const std::uint32_t component_multiple_th = ctrls.component_multiple_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (component_multiple_th) {
+        const std::int64_t parent_rate_cost = rdCost(full_lambda, tree.n0.total_rate, 0);
+        const std::int64_t parent_dist_cost = rdCost(full_lambda, 0, tree.n0.full_dist);
+
+        const std::int64_t max_comp = parent_rate_cost > parent_dist_cost ? parent_rate_cost : parent_dist_cost;
+        const std::int64_t min_comp = parent_rate_cost > parent_dist_cost ? parent_dist_cost : parent_rate_cost;
+
+        if (static_cast<std::uint64_t>(max_comp) > static_cast<std::uint64_t>(component_multiple_th) *
+                                                       static_cast<std::uint64_t>(min_comp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// rd_cost.h:36-38 ABS (definitions.h ABS(x) = ((x) < 0 ? -(x) : (x))).
+static std::int64_t abs64(std::int64_t x) {
+    return x < 0 ? -x : x;
+}
+
+// The reference's IMPLIES (definitions.h).
+#define IMPLIES(a, b) (!(a) || (b))
+
+// definitions.h:319-321 ROUND_UV.
+static std::uint32_t roundUv(std::uint32_t x) {
+    return (x >> 3) << 3;
+}
+
+// definitions.h DIVIDE_AND_ROUND (product_coding_loop.c:47 DIVIDE_AND_ROUND
+// via the local constant; the macro is (a + (b >> 1)) / b).
+static std::uint64_t divideAndRound64(std::uint64_t a, std::uint64_t b) {
+    return (a + (b >> 1)) / b;
+}
+
+// definitions.h:784-786 is_intra_class.
+static bool isIntraClass(std::uint32_t c) {
+    return c == 0 || c == 3 || c == 4;
+}
+
+// definitions.h:1595-1597 is_intra_mode (the mdStage2 txt arm; the
+// forward decl - the definition sits beside the fast-loop spans).
+static bool isIntraMode(l16_rdo::PredictionMode mode);
+
+// product_coding_loop.c:6964-:6983 md_stage_1.
+void mdStage1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
+    // Set MD Staging full_loop_core settings
+    ctx->mds_do_txs = false;
+    ctx->mds_do_txt = false;
+
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS1;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = ctx->subresStep;
+    ctx->mds_do_chroma = false;
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS1);
+    ctx->mds_do_rdoq = false;
+    for (std::uint32_t cand_cnt = 0; cand_cnt < ctx->md_stage_1_count[ctx->target_class]; cand_cnt++) {
+        const std::uint32_t cand_bf_index = ctx->candBuffIndices[ctx->target_class][cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_index];
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:6985-:7018 md_stage_2.
+void mdStage2(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, const MdLosslessSeg& lossless,
+              std::int8_t segment_id) {
+    // If IFS is set to MDS1, but MDS1 is bypassed, perform IFS in MDS2 instead. Note if ctx->perform_mds1 is false, MDS2 is also skipped
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS2 ||
+                       (ctx->ifs_level == IFS_MDS1 && (!ctx->performMds1 || ctx->bypassMdStage1)));
+    ctx->mds_do_txs = false;
+    ctx->mds_do_rdoq = false;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS2;
+    // If MDS2 is the first MD stage to use spatial SSE, we must test every candidate (typically
+    // inter candidates are skipped in MDS2 because the features are the same as those used in MDS1.
+    const bool first_ssse_mds = ctx->spatialSseLevel == SSSE_MDS2;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = (ctx->pd_pass == 1) ? 0 : ctx->subresStep;
+    ctx->mds_do_chroma = false;
+    // Set MD Staging full_loop_core settings
+    for (std::uint32_t cand_cnt = 0; cand_cnt < ctx->mdStage2Count[ctx->target_class]; cand_cnt++) {
+        std::uint32_t cand_bf_idx = ctx->candBuffIndices[ctx->target_class][cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_idx];
+        MdCand* cand = cand_bf->cand;
+        // There is no difference between MDS1/MDS2 for inter candidates, so no need to recompute.
+        // If spatial SSE is used in MDS2 (but not MDS1) we must check all candidates, otherwise the inter vs. intra cost
+        // will be inaccurate. If IFS is performed in MDS2, we much test all inter candidates.
+        if (isInterMode(cand->mode) && !ctx->mds_do_ifs && !first_ssse_mds) {
+            continue;
+        }
+        ctx->mds_do_txt = l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless, lossless.seg_enabled,
+                                                     segment_id)
+            ? 0
+            : isIntraMode(cand->mode) ? ctx->txtEnabled : 0;
+
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:7047-:7061 md_stage_3_pd0.
+void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index,
+                 std::uint32_t blk_origin_index) {
+    MdCandBf* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+
+    // For 8x8 blocks, can't use 4x subsampling b/c no 8x2 transform
+    ctx->mds_subres_step = ctx->geom.sq_size >= 16 ? ctx->subresStep : (1 < ctx->subresStep ? 1 : ctx->subresStep);
+
+    assert(IMPLIES(ctx->mds_subres_step == 2, ctx->geom.sq_size >= 16));
+    assert(IMPLIES(ctx->mds_subres_step == 1, ctx->geom.sq_size >= 8));
+
+    ctx->fullLoopPd0Fn(ctx, cand_bf, input_pic, input_origin_index, blk_origin_index);
+}
+
+// product_coding_loop.c:7066-:7082 md_stage_3_light_pd1.
+void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
+    MdCandBf* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+
+    // chroma is performed for all blocks b/c LDP1 assumes 4xN/Nx4 blocks are disabled (blk_geom->has_uv assumed true)
+    ctx->mds_do_chroma = true;
+    ctx->uv_intra_comp_only = true;
+    // If EncDec is bypassed, disable features affecting the TX that are usually disabled in EncDec
+    if (ctx->bypass_encdec) {
+        ctx->rdoqSkipUv = 0;
+        ctx->rdoqDctDctOnly = 0;
+    }
+    ctx->mds_do_rdoq = true;
+    ctx->mds_fast_coeff_est_level = 1;
+    ctx->mds_subres_step = 0;
+    ctx->fullLoopLightPd1Fn(ctx, cand_bf, input_pic, input_origin_index);
+}
+
+// product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
+void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf) {
+    MdCand* cand = cand_bf->cand;
+    const std::uint8_t is_inter = (isInterMode(cand->mode) || cand->use_intrabc);
+    if (!is_inter && ctx->geom.sq_size < 128 && ctx->has_uv) {
+        // If palette is used for the chroma mode (currently not supported) the intra_chroma_mode must be UV_DC_PRED
+        assert(cand->palette_colors == nullptr || cand->palette_size[1] == 0);
+
+        const std::uint8_t intra_chroma_mode = ctx->bestUvMode[cand->mode];
+        const std::int32_t angle_delta = ctx->bestUvAngle[cand->mode];
+
+        if (cand->uv_mode != intra_chroma_mode || cand->angle_delta_uv != static_cast<std::int8_t>(angle_delta)) {
+            // Update intra_chroma_mode
+            cand->uv_mode = intra_chroma_mode;
+            cand->angle_delta_uv = static_cast<std::int8_t>(angle_delta);
+
+            // Update transform_type_uv
+            const entropy::TxSize tx_size_uv =
+                pipeline::av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+            cand->transform_type_uv = static_cast<std::uint8_t>(
+                l16_rdo::getIntraUvTxType(cand->uv_mode, tx_size_uv, ctx->reducedTxSet));
+
+            // Update fast_chroma_rate
+            cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
+        }
+    }
+}
+
+// product_coding_loop.c:7084-:7129 md_stage_3.
+void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, std::uint32_t cand_total_cnt,
+              const MdLosslessSeg& lossless, std::int8_t segment_id) {
+    // If EncDec is bypassed, disable features affecting the TX that are usually disabled in EncDec
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        ctx->pfShape = 0 /* DEFAULT_SHAPE */;
+        ctx->rdoqSkipUv = 0;
+        ctx->rdoqDctDctOnly = 0;
+    }
+
+    // If IFS is set to a previous MD stage, but that MD stage is bypassed, perform IFS in MDS3 instead
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS3 ||
+                       (ctx->ifs_level == IFS_MDS1 &&
+                        (!ctx->performMds1 || (ctx->bypassMdStage1 && ctx->bypassMdStage2))) ||
+                       (ctx->ifs_level == IFS_MDS2 && (!ctx->performMds1 || ctx->bypassMdStage2)));
+    ctx->mds_do_txs = ctx->txsEnabled;
+    ctx->mds_do_rdoq = true;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS3;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = (ctx->pd_pass == 1) ? 0 : ctx->subresStep;
+    ctx->mds_do_chroma = (ctx->has_uv && ctx->uv_mode <= kChromaMode1) ? true : false;
+    for (std::uint32_t cand_cnt = 0; cand_cnt < cand_total_cnt; cand_cnt++) {
+        std::uint32_t cand_bf_index = ctx->bestCandidateIndexArray[cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_index];
+        MdCand* cand = cand_bf->cand;
+        if (cand_bf->cand->mode == l16_rdo::DC_PRED) {
+            if (ctx->scalePalette) {
+                if (cand->palette_colors != nullptr && cand->palette_size[0] > 0) {
+                    // if MD is done on 8bit( when HBD is 0 and bypass encdec is ON)
+                    // Scale  palette colors to 10bit
+                    for (std::uint8_t col = 0; col < cand->palette_size[0]; col++) {
+                        cand->palette_colors[col] = static_cast<std::uint16_t>(cand->palette_colors[col] * 4);
+                    }
+                }
+            }
+        }
+        ctx->mds_do_txt =
+            l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless, lossless.seg_enabled, segment_id)
+                ? 0
+                : ctx->txtEnabled;
+
+        // If independent chroma search was performed before the last MD stage, update the chroma data
+        if (ctx->indUvAvail && ctx->indUvLastMds) {
+            updateIntraChromaMode(ctx, cand_bf);
+        }
+
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:7131-:7172 svt_aom_move_blk_data.
+void moveBlkData(FlCtx* ctx, const BlkMove& src, EcBlkMove* dst, std::uint8_t palette_cfg,
+                 std::uint8_t palette_level) {
+    dst->palette_size[0] = src.palette_size[0];
+    dst->palette_size[1] = src.palette_size[1];
+    if (l16_rdo::allowPalette(palette_cfg, palette_level, static_cast<l16_rdo::BlockSize>(ctx->geom.bsize))) {
+        if (dst->palette_colors) {
+            for (std::uint32_t i = 0; i < kPmiColorCount; ++i) {
+                dst->palette_colors[i] = src.palette_colors[i];
+            }
+        }
+        if (dst->palette_idx_map && src.palette_idx_map) {
+            for (std::uint32_t i = 0; i < kMaxPaletteSquare; ++i) {
+                dst->palette_idx_map[i] = src.palette_idx_map[i];
+            }
+        }
+    }
+
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->eob_y[i] = src.eob_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->eob_u[i] = src.eob_u[i];
+        dst->eob_v[i] = src.eob_v[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->tx_type[i] = src.tx_type[i];
+    dst->tx_type_uv = src.tx_type_uv;
+
+    dst->overlappable_neighbors = src.overlappable_neighbors;
+
+    dst->qindex = src.qindex;
+
+    // Don't copy if dest. is NULL
+    if (dst->av1xd != nullptr && src.av1xd_bytes) {
+        for (std::uint32_t i = 0; i < src.av1xd_size; ++i) dst->av1xd[i] = src.av1xd_bytes[i];
+    }
+
+    dst->inter_mode_ctx = src.inter_mode_ctx;
+    dst->drl_index = src.drl_index;
+
+    dst->predmv_as_int[0] = src.predmv_as_int[0];
+    dst->predmv_as_int[1] = src.predmv_as_int[1];
+
+    dst->mds_idx = src.mds_idx;
+    dst->drl_ctx[0] = src.drl_ctx[0];
+    dst->drl_ctx[1] = src.drl_ctx[1];
+    dst->drl_ctx_near[0] = src.drl_ctx_near[0];
+    dst->drl_ctx_near[1] = src.drl_ctx_near[1];
+}
+
+// product_coding_loop.c:7174-:7236 move_blk_data_redund.
+void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_t palette_cfg,
+                       std::uint8_t palette_level) {
+    dst->segment_id = src.segment_id;
+    if (l16_rdo::allowPalette(palette_cfg, palette_level, static_cast<l16_rdo::BlockSize>(ctx->geom.bsize))) {
+        if (dst->palette_colors && src.palette_colors) {
+            for (std::uint32_t i = 0; i < kPmiColorCount; ++i) {
+                dst->palette_colors[i] = src.palette_colors[i];
+            }
+        }
+        if (dst->palette_idx_map && src.palette_idx_map) {
+            for (std::uint32_t i = 0; i < kMaxPaletteSquare; ++i) {
+                dst->palette_idx_map[i] = src.palette_idx_map[i];
+            }
+        }
+        dst->palette_size[0] = src.palette_size[0];
+        dst->palette_size[1] = src.palette_size[1];
+    }
+
+    if (dst->block_mi_bytes && src.block_mi_bytes) {
+        for (std::uint32_t i = 0; i < src.block_mi_size; ++i) dst->block_mi_bytes[i] = src.block_mi_bytes[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->eob_y[i] = src.eob_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->eob_u[i] = src.eob_u[i];
+        dst->eob_v[i] = src.eob_v[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->tx_type[i] = src.tx_type[i];
+    dst->tx_type_uv = src.tx_type_uv;
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->quant_dc_y[i] = src.quant_dc_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->quant_dc_u[i] = src.quant_dc_u[i];
+        dst->quant_dc_v[i] = src.quant_dc_v[i];
+    }
+    dst->y_has_coeff = src.y_has_coeff;
+    dst->u_has_coeff = src.u_has_coeff;
+    dst->v_has_coeff = src.v_has_coeff;
+    dst->overlappable_neighbors = src.overlappable_neighbors;
+    dst->block_has_coeff = src.block_has_coeff;
+    dst->qindex = src.qindex;
+    if (dst->av1xd_bytes && src.av1xd_bytes) {
+        for (std::uint32_t i = 0; i < src.av1xd_size; ++i) dst->av1xd_bytes[i] = src.av1xd_bytes[i];
+    }
+
+    dst->inter_mode_ctx = src.inter_mode_ctx;
+    dst->drl_index = src.drl_index;
+
+    dst->predmv_as_int[0] = src.predmv_as_int[0];
+    dst->predmv_as_int[1] = src.predmv_as_int[1];
+    dst->drl_ctx[0] = src.drl_ctx[0];
+    dst->drl_ctx[1] = src.drl_ctx[1];
+    dst->drl_ctx_near[0] = src.drl_ctx_near[0];
+    dst->drl_ctx_near[1] = src.drl_ctx_near[1];
+    dst->cnt_nz_coeff = src.cnt_nz_coeff;
+    dst->full_dist = src.full_dist;
+    dst->cost = src.cost;
+    // only for MD
+    std::uint16_t bwidth = static_cast<std::uint16_t>(ctx->geom.bwidth);
+    std::uint16_t bheight = static_cast<std::uint16_t>(ctx->geom.bheight);
+    std::uint16_t bwidth_uv = static_cast<std::uint16_t>(ctx->geom.bwidth_uv);
+    std::uint16_t bheight_uv = static_cast<std::uint16_t>(ctx->geom.bheight_uv);
+    // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+    const bool save_both_recon = ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md &&
+        ctx->pd_pass == 1;
+    if (save_both_recon || !ctx->hbd_md) {
+        for (std::uint32_t i = 0; i < bheight; ++i) dst->neigh_left_recon[0][i] = src.neigh_left_recon[0][i];
+        for (std::uint32_t i = 0; i < bheight_uv; ++i) {
+            dst->neigh_left_recon[1][i] = src.neigh_left_recon[1][i];
+            dst->neigh_left_recon[2][i] = src.neigh_left_recon[2][i];
+        }
+        for (std::uint32_t i = 0; i < bwidth; ++i) dst->neigh_top_recon[0][i] = src.neigh_top_recon[0][i];
+        for (std::uint32_t i = 0; i < bwidth_uv; ++i) {
+            dst->neigh_top_recon[1][i] = src.neigh_top_recon[1][i];
+            dst->neigh_top_recon[2][i] = src.neigh_top_recon[2][i];
+        }
+    }
+    if (save_both_recon || ctx->hbd_md) {
+        for (std::uint32_t i = 0; i < bheight; ++i)
+            dst->neigh_left_recon_16bit[0][i] = src.neigh_left_recon_16bit[0][i];
+        for (std::uint32_t i = 0; i < bheight_uv; ++i) {
+            dst->neigh_left_recon_16bit[1][i] = src.neigh_left_recon_16bit[1][i];
+            dst->neigh_left_recon_16bit[2][i] = src.neigh_left_recon_16bit[2][i];
+        }
+        for (std::uint32_t i = 0; i < bwidth; ++i) dst->neigh_top_recon_16bit[0][i] = src.neigh_top_recon_16bit[0][i];
+        for (std::uint32_t i = 0; i < bwidth_uv; ++i) {
+            dst->neigh_top_recon_16bit[1][i] = src.neigh_top_recon_16bit[1][i];
+            dst->neigh_top_recon_16bit[2][i] = src.neigh_top_recon_16bit[2][i];
+        }
+    }
+
+    // wm
+    dst->wm0 = src.wm0;
+    dst->wm1 = src.wm1;
+}
+
+// product_coding_loop.c:8375-:8598 copy_recon_md.
+void copyReconMd(FlCtx* ctx, MdCandBf* cand_bf, BlkMove* blk) {
+    const MdGeom& blk_geom = ctx->geom;
+    if (!ctx->has_uv && ctx->cflEnabled) {
+        // Store the luma data for 4x* and *x4 blocks to be used for CFL
+        // Store recon with block origin offset b/c we may access in other blocks (for 4xN/Nx4 cases where chroma
+        // is not allowed for each block).
+        const std::uint32_t dst_org_x = ctx->blk_org_x - ctx->sb_origin_x;
+        const std::uint32_t dst_org_y = ctx->blk_org_y - ctx->sb_origin_y;
+        const std::uint32_t dst_offset = dst_org_x + dst_org_y * cand_bf->recon.stride;
+        const std::uint32_t dst_stride = cand_bf->recon.stride;
+        const PicBuf* recon_ptr = &cand_bf->recon;
+        std::uint32_t rec_luma_offset = 0;
+        if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+            // If using a fixed partition structure (only pred depth and no NSQ, can copy directly to final buffer
+            // b/c no d1 or d2 decision
+            if (ctx->fixed_partition) {
+                recon_ptr = &ctx->bypass_recon_pic;
+                rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+            } else {
+                recon_ptr = &ctx->recon_tmp;
+                rec_luma_offset = 0;
+            }
+        }
+        // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+        if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+            // copy 10bit
+            if (ctx->fixed_partition) {
+                recon_ptr = &ctx->bypass_recon_pic;
+            } else {
+                recon_ptr = &ctx->recon_tmp;
+            }
+
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(ctx->cfl_temp_luma_recon_16bit + dst_offset + j * dst_stride,
+                            reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+                                (rec_luma_offset + j * recon_ptr->stride),
+                            sizeof(std::uint16_t) * blk_geom.bwidth);
+            }
+
+            // Copy 8bit
+            // 8bit recon must be stored in the pic buffers, because the blk_ptr->recon_tmp contains the 10bit recon
+            recon_ptr = &ctx->bypass_recon_pic;
+            rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(&ctx->cfl_temp_luma_recon[dst_offset + j * dst_stride],
+                            recon_ptr->buf + rec_luma_offset + j * recon_ptr->stride,
+                            blk_geom.bwidth);
+            }
+        } else if (ctx->hbd_md) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(ctx->cfl_temp_luma_recon_16bit + dst_offset + j * dst_stride,
+                            reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+                                (rec_luma_offset + j * recon_ptr->stride),
+                            sizeof(std::uint16_t) * blk_geom.bwidth);
+            }
+        } else {
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(&ctx->cfl_temp_luma_recon[dst_offset + j * dst_stride],
+                            recon_ptr->buf + rec_luma_offset + j * recon_ptr->stride,
+                            blk_geom.bwidth);
+            }
+        }
+    } // END CFL COPIES
+    //copy neigh recon data in blk_ptr
+    const PicBuf* recon_ptr = &cand_bf->recon;
+    std::uint32_t rec_luma_offset = 0;
+    std::uint32_t rec_cb_offset = 0;
+    std::uint32_t rec_cr_offset = 0;
+
+    // If bypassing MD, recon is stored in different buffer; need to update the buffer to copy from
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        // If using a fixed partition structure (only pred depth and no NSQ, can copy directly to final buffer
+        // b/c no d1 or d2 decision
+        if (ctx->fixed_partition) {
+            recon_ptr = &ctx->bypass_recon_pic;
+            rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+
+            const std::uint32_t round_origin_x = roundUv(ctx->blk_org_x); // for Chroma blocks with size of 4
+            const std::uint32_t round_origin_y = roundUv(ctx->blk_org_y); // for Chroma blocks with size of 4
+            rec_cb_offset = rec_cr_offset = ((round_origin_x + (round_origin_y)*recon_ptr->u_stride) >> 1);
+        } else {
+            recon_ptr = &ctx->recon_tmp;
+            rec_luma_offset = rec_cb_offset = rec_cr_offset = 0;
+        }
+    }
+    // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+        // copy 16bit recon
+        if (ctx->fixed_partition) {
+            recon_ptr = &ctx->bypass_recon_pic;
+        } else {
+            recon_ptr = &ctx->recon_tmp;
+        }
+        std::uint16_t sz = sizeof(std::uint16_t);
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon_16bit[0],
+                    recon_ptr->buf + sz * (rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride),
+                    sz * blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon_16bit[1],
+                        recon_ptr->u_buf + sz * (rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride),
+                        sz * blk_geom.bwidth_uv);
+
+            std::memcpy(blk->neigh_top_recon_16bit[2],
+                        recon_ptr->v_buf + sz * (rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride),
+                        sz * blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon_16bit[0][j] = reinterpret_cast<const std::uint16_t*>(
+                recon_ptr->buf)[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon_16bit[1][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->u_buf)[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon_16bit[2][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->v_buf)[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+
+        // Copy 8bit recon
+        // 8bit recon must be stored in the pic buffers, because the blk_ptr->recon_tmp contains the 10bit recon
+        recon_ptr = &ctx->bypass_recon_pic;
+        rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+        const std::uint32_t round_origin_x = (ctx->blk_org_x >> 3) << 3; // for Chroma blocks with size of 4
+        const std::uint32_t round_origin_y = (ctx->blk_org_y >> 3) << 3; // for Chroma blocks with size of 4
+        rec_cb_offset = rec_cr_offset = ((round_origin_x + (round_origin_y)*recon_ptr->u_stride) >> 1);
+
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon[0],
+                    recon_ptr->buf + rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride,
+                    blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon[1],
+                        recon_ptr->u_buf + rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride,
+                        blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon[2],
+                        recon_ptr->v_buf + rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride,
+                        blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon[0][j] =
+                recon_ptr->buf[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon[1][j] =
+                    recon_ptr->u_buf[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon[2][j] =
+                    recon_ptr->v_buf[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } else if (!ctx->hbd_md) {
+        // Copy 8bit recon
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon[0],
+                    recon_ptr->buf + rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride,
+                    blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon[1],
+                        recon_ptr->u_buf + rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride,
+                        blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon[2],
+                        recon_ptr->v_buf + rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride,
+                        blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon[0][j] =
+                recon_ptr->buf[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon[1][j] =
+                    recon_ptr->u_buf[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon[2][j] =
+                    recon_ptr->v_buf[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } else {
+        // Copy 16bit recon
+        std::uint16_t sz = sizeof(std::uint16_t);
+
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon_16bit[0],
+                    recon_ptr->buf + sz * (rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride),
+                    sz * blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon_16bit[1],
+                        recon_ptr->u_buf + sz * (rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride),
+                        sz * blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon_16bit[2],
+                        recon_ptr->v_buf + sz * (rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride),
+                        sz * blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon_16bit[0][j] = reinterpret_cast<const std::uint16_t*>(
+                recon_ptr->buf)[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon_16bit[1][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->u_buf)[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon_16bit[2][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->v_buf)[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } // END RECON COPIES
+}
+
+// product_coding_loop.c:8602-:8748 copy_recon_light_pd1.
+void copyReconLightPd1(FlCtx* ctx, MdCandBf* cand_bf) {
+    const std::uint32_t blk_org_x = ctx->blk_org_x;
+    const std::uint32_t blk_org_y = ctx->blk_org_y;
+    const std::uint32_t bwidth = ctx->geom.bwidth;
+    const std::uint32_t bheight = ctx->geom.bheight;
+    const std::uint32_t blk_origin_x_uv = ctx->round_origin_x >> 1;
+    const std::uint32_t blk_origin_y_uv = ctx->round_origin_y >> 1;
+    const std::uint32_t bwidth_uv = ctx->geom.bwidth_uv;
+    const std::uint32_t bheight_uv = ctx->geom.bheight_uv;
+
+    //copy neigh recon data in blk_ptr
+    const PicBuf* recon_ptr;
+    std::uint32_t rec_luma_offset;
+    std::uint32_t rec_cb_offset;
+    std::uint32_t rec_cr_offset;
+
+    // If bypassing MD, recon is stored in different buffer; need to update the buffer to copy from
+    if (ctx->bypass_encdec) {
+        // If using only pred depth and no NSQ, can copy directly to final buffer b/c no d1 or d2
+        // decision Assume non-16bit
+        recon_ptr = &ctx->bypass_recon_pic;
+        rec_luma_offset = (blk_org_y)*recon_ptr->stride + (blk_org_x);
+        rec_cb_offset = rec_cr_offset = ((blk_org_x + (blk_org_y)*recon_ptr->u_stride) >> 1);
+    } else {
+        recon_ptr = &cand_bf->recon;
+        rec_luma_offset = 0;
+        rec_cb_offset = 0;
+        rec_cr_offset = 0;
+    }
+
+    // Y
+    // Copy top and bottom rows
+    std::uint8_t* dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighY, blk_org_x);
+    std::uint8_t* dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighY, static_cast<std::int32_t>(blk_org_x),
+                                                             static_cast<std::int32_t>(blk_org_y),
+                                                             static_cast<std::int32_t>(bheight));
+    const std::uint8_t* src_ptr = recon_ptr->buf + rec_luma_offset + (bheight - 1) * recon_ptr->stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighY, blk_org_y);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighY, static_cast<std::int32_t>(blk_org_x),
+                                                static_cast<std::int32_t>(blk_org_y),
+                                                static_cast<std::int32_t>(bwidth));
+    src_ptr = recon_ptr->buf + rec_luma_offset + bwidth - 1;
+    for (std::uint32_t j = 0; j < bheight; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // Cb
+    // Copy top and bottom rows
+    dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighCb, blk_origin_x_uv);
+    dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighCb, static_cast<std::int32_t>(blk_origin_x_uv),
+                                               static_cast<std::int32_t>(blk_origin_y_uv),
+                                               static_cast<std::int32_t>(bheight_uv));
+    src_ptr = recon_ptr->u_buf + rec_cb_offset + (bheight_uv - 1) * recon_ptr->u_stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth_uv);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth_uv);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighCb, blk_origin_y_uv);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighCb, static_cast<std::int32_t>(blk_origin_x_uv),
+                                                static_cast<std::int32_t>(blk_origin_y_uv),
+                                                static_cast<std::int32_t>(bwidth_uv));
+    src_ptr = recon_ptr->u_buf + rec_cb_offset + bwidth_uv - 1;
+    for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->u_stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // Cr
+    // Copy top and bottom rows
+    dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighCr, blk_origin_x_uv);
+    dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighCr, static_cast<std::int32_t>(blk_origin_x_uv),
+                                               static_cast<std::int32_t>(blk_origin_y_uv),
+                                               static_cast<std::int32_t>(bheight_uv));
+    src_ptr = recon_ptr->v_buf + rec_cr_offset + (bheight_uv - 1) * recon_ptr->v_stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth_uv);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth_uv);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighCr, blk_origin_y_uv);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighCr, static_cast<std::int32_t>(blk_origin_x_uv),
+                                                static_cast<std::int32_t>(blk_origin_y_uv),
+                                                static_cast<std::int32_t>(bwidth_uv));
+    src_ptr = recon_ptr->v_buf + rec_cr_offset + bwidth_uv - 1;
+    for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->v_stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // If bypassing EncDec for 10bit, need to save 8bit and 10bit recon
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec) {
+        recon_ptr = &ctx->bypass_recon_pic;
+        // Y
+        // Copy top and bottom rows
+        std::uint16_t* dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(
+            pipeline::naTopPtr(ctx->lumaReconNa16bit, blk_org_x));
+        std::uint16_t* dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->lumaReconNa16bit, static_cast<std::int32_t>(blk_org_x), static_cast<std::int32_t>(blk_org_y),
+            static_cast<std::int32_t>(bheight)));
+        const std::uint16_t* src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+            rec_luma_offset + (bheight - 1) * recon_ptr->stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit =
+            reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->lumaReconNa16bit, blk_org_y));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->lumaReconNa16bit, static_cast<std::int32_t>(blk_org_x), static_cast<std::int32_t>(blk_org_y),
+            static_cast<std::int32_t>(bwidth)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) + rec_luma_offset + bwidth - 1;
+        for (std::uint32_t j = 0; j < bheight; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+
+        // Cb
+        // Copy top and bottom rows
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naTopPtr(ctx->cbReconNa16bit,
+                                                                                    blk_origin_x_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->cbReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bheight_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->u_buf) + rec_cb_offset +
+            (bheight_uv - 1) * recon_ptr->u_stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->cbReconNa16bit,
+                                                                                      blk_origin_y_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->cbReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bwidth_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->u_buf) + rec_cb_offset + bwidth_uv - 1;
+        for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->u_stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+
+        // Cr
+        // Copy top and bottom rows
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naTopPtr(ctx->crReconNa16bit,
+                                                                                    blk_origin_x_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->crReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bheight_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->v_buf) + rec_cr_offset +
+            (bheight_uv - 1) * recon_ptr->v_stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->crReconNa16bit,
+                                                                                      blk_origin_y_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->crReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bwidth_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->v_buf) + rec_cr_offset + bwidth_uv - 1;
+        for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->v_stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+    }
+}
+
+// product_coding_loop.c:8753-:8853 convert_md_recon_16bit_to_8bit.
+void convertMdRecon16bitTo8bit(FlCtx* ctx, const PicBuf& recon_8bit, const PicBuf& recon_16bit) {
+    const PicBuf* recon_buffer_16bit;
+    std::uint32_t pred_buf_x_offest_16bit;
+    std::uint32_t pred_buf_y_offest_16bit;
+    std::uint32_t pred_buf_x_offest_16bit_uv;
+    std::uint32_t pred_buf_y_offest_16bit_uv;
+
+    // 8bit recon must be stored under the pcs because the temp storage in the blk_ptr is used by the 16bit recon.
+    // The 8bit recon picture is only needed temporarily to copy the pixels for intra prediction.
+    const PicBuf& recon_buffer_8bit = recon_8bit;
+    const std::uint32_t pred_buf_x_offest_8bit = ctx->blk_org_x;
+    const std::uint32_t pred_buf_y_offest_8bit = ctx->blk_org_y;
+    const std::uint32_t pred_buf_x_offest_8bit_uv = roundUv(ctx->blk_org_x) >> 1;
+    const std::uint32_t pred_buf_y_offest_8bit_uv = roundUv(ctx->blk_org_y) >> 1;
+
+    if (ctx->fixed_partition) {
+        recon_buffer_16bit = &recon_16bit;
+        pred_buf_x_offest_16bit = ctx->blk_org_x;
+        pred_buf_y_offest_16bit = ctx->blk_org_y;
+        pred_buf_x_offest_16bit_uv = roundUv(ctx->blk_org_x) >> 1;
+        pred_buf_y_offest_16bit_uv = roundUv(ctx->blk_org_y) >> 1;
+    } else {
+        recon_buffer_16bit = &recon_16bit;
+        pred_buf_x_offest_16bit = 0;
+        pred_buf_y_offest_16bit = 0;
+        pred_buf_x_offest_16bit_uv = 0;
+        pred_buf_y_offest_16bit_uv = 0;
+    }
+
+    // Y
+    std::uint16_t* dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->buf) + pred_buf_x_offest_16bit +
+        (pred_buf_y_offest_16bit)*recon_buffer_16bit->stride;
+
+    std::int32_t dst_stride_16bit = recon_buffer_16bit->stride;
+
+    std::uint8_t* dst;
+    std::int32_t dst_stride;
+
+    dst = recon_buffer_8bit.buf + pred_buf_x_offest_8bit + (pred_buf_y_offest_8bit)*recon_buffer_8bit.stride;
+    dst_stride = recon_buffer_8bit.stride;
+
+    std::uint8_t* dst_nbit = recon_buffer_8bit.y_bit_inc
+        ? recon_buffer_8bit.y_bit_inc + pred_buf_x_offest_8bit + (pred_buf_y_offest_8bit)*recon_buffer_8bit.stride
+        : recon_buffer_8bit.y_bit_inc;
+    std::int32_t dst_nbit_stride = recon_buffer_8bit.y_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth,
+                                      ctx->geom.bheight);
+    // CB
+    dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->u_buf) + pred_buf_x_offest_16bit_uv +
+        (pred_buf_y_offest_16bit_uv)*recon_buffer_16bit->u_stride;
+    dst_stride_16bit = recon_buffer_16bit->u_stride;
+
+    dst = recon_buffer_8bit.u_buf + pred_buf_x_offest_8bit_uv +
+        (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.u_stride;
+    dst_stride = recon_buffer_8bit.u_stride;
+
+    dst_nbit = recon_buffer_8bit.u_bit_inc
+        ? recon_buffer_8bit.u_bit_inc + pred_buf_x_offest_8bit_uv +
+            (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.u_stride
+        : recon_buffer_8bit.u_bit_inc;
+    dst_nbit_stride = recon_buffer_8bit.u_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth_uv,
+                                      ctx->geom.bheight_uv);
+
+    // CR
+    dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->v_buf) +
+        (pred_buf_x_offest_16bit_uv + (pred_buf_y_offest_16bit_uv)*recon_buffer_16bit->v_stride);
+    dst_stride_16bit = recon_buffer_16bit->v_stride;
+
+    dst = recon_buffer_8bit.v_buf + pred_buf_x_offest_8bit_uv +
+        (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.v_stride;
+    dst_stride = recon_buffer_8bit.v_stride;
+
+    dst_nbit = recon_buffer_8bit.v_bit_inc
+        ? recon_buffer_8bit.v_bit_inc + pred_buf_x_offest_8bit_uv +
+            (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.v_stride
+        : recon_buffer_8bit.v_bit_inc;
+    dst_nbit_stride = recon_buffer_8bit.v_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth_uv,
+                                      ctx->geom.bheight_uv);
+}
+
+// product_coding_loop.c:10112-:10115 update_neighbour_arrays_pd0.
+void updateNeighbourArraysPd0(FlCtx* ctx, const pipeline::MdPcs& pcs) {
+    ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+}
+
+// product_coding_loop.c:10120-:10145 update_neighbour_arrays.
+void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs) {
+    ctx->leafPartitionNa = pcs.mdleaf_partition_na[pipeline::kMdNeighborArrayIndex];
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+        ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCb = pcs.md_cb_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCr = pcs.md_cr_recon_na[pipeline::kMdNeighborArrayIndex];
+
+        ctx->lumaReconNa16bit = pcs.md_luma_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->cbReconNa16bit = pcs.md_cb_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->crReconNa16bit = pcs.md_cr_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+    } else if (!ctx->hbd_md) {
+        ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCb = pcs.md_cb_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCr = pcs.md_cr_recon_na[pipeline::kMdNeighborArrayIndex];
+    } else {
+        ctx->lumaReconNa16bit = pcs.md_luma_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->cbReconNa16bit = pcs.md_cb_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->crReconNa16bit = pcs.md_cr_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+    }
+    ctx->lumaDcSignLevelCoeffNa = pcs.md_y_dcs_na[pipeline::kMdNeighborArrayIndex];
+    ctx->cbDcSignLevelCoeffNa = pcs.md_cb_dc_sign_level_coeff_na[pipeline::kMdNeighborArrayIndex];
+    ctx->crDcSignLevelCoeffNa = pcs.md_cr_dc_sign_level_coeff_na[pipeline::kMdNeighborArrayIndex];
+    ctx->txfmContextArray = pcs.md_txfm_context_array[pipeline::kMdNeighborArrayIndex];
+}
+
+// product_coding_loop.c:10158-:10187 init_block_data.
+void initBlockData(FlCtx* ctx, BlkMove* blk, int mi_row, int mi_col, pipeline::Part shape, std::uint32_t blk_idx_mds,
+                   std::uint8_t palette_cfg, std::uint8_t palette_level, std::uint16_t* palette_colors_buf,
+                   std::uint8_t* palette_idx_map_buf) {
+    const MdGeom& blk_geom = ctx->geom;
+    ctx->scalePalette = 0;
+    ctx->blk_org_x = mi_col << kMiSizeLog2;
+    ctx->blk_org_y = mi_row << kMiSizeLog2;
+    ctx->round_origin_x = roundUv(ctx->blk_org_x);
+    ctx->round_origin_y = roundUv(ctx->blk_org_y);
+    ctx->has_uv = l16_rdo::isChromaReference(mi_row, mi_col, static_cast<l16_rdo::BlockSize>(blk_geom.bsize), 1, 1) ? 1 : 0;
+    ctx->shape = static_cast<std::uint8_t>(shape);
+
+    blk->mds_idx = static_cast<std::uint16_t>(blk_idx_mds);
+    blk->qindex = ctx->qp_index;
+    //  MD palette info buffer
+    if (l16_rdo::allowPalette(palette_cfg, palette_level,
+                              static_cast<l16_rdo::BlockSize>(blk_geom.bsize))) {
+        if (blk->palette_mem == 0) {
+            // md_rtime_alloc_palette_info (:10147-:10152): the caller-owned
+            // bind (the A6C EB_MALLOC deviation).
+            blk->palette_colors = palette_colors_buf;
+            blk->palette_idx_map = palette_idx_map_buf;
+            blk->palette_mem = 1;
+        }
+    }
+
+    blk->palette_size[0] = 0;
+    blk->palette_size[1] = 0;
+    ctx->sb64_sq_no4xn_geom = 0;
+    if (ctx->sb64SbSizeIs64 && blk_geom.bwidth == blk_geom.bheight && blk_geom.bsize > entropy::BLOCK_8X4) {
+        ctx->sb64_sq_no4xn_geom = 1;
+    }
+}
+
+// product_coding_loop.c:10193-:10277 update_redundant.
+bool updateRedundant(FlCtx* ctx, const NsqTree& tree, const BlkMove& src, BlkMove* dst, unsigned nsi,
+                     std::uint8_t palette_cfg, std::uint8_t palette_level) {
+    const MdGeom& blk_geom = ctx->geom;
+
+    // For SQ blocks, certain calculations are performed on the predicted/recon samples that
+    // cannot be copied from the higher depth's redundant blocks (e.g. rec_dist_per_quadrant).
+    // To avoid basing decisions on this uncomputed data (or copying erroneous data) do not
+    // skip processing SQ blocks.
+    if (ctx->shape == pipeline::PART_N || !ctx->redundant_blk) {
+        return false;
+    }
+
+    // if PART_HB and nsi==0 --> if tested[PART_H][0] -> match
+    // if PART_VB and nsi==0 --> if tested[PART_V][0] -> match
+    // if PART_VA and nsi==0 --> if tested[PART_HA][0] -> match
+    const BlkMove* redund_blk_ptr = nullptr;
+    if (ctx->shape == pipeline::PART_HB && nsi == 0 && tree.testedH0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VB && nsi == 0 && tree.testedV0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VA && nsi == 0 && tree.testedHA0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_HB && nsi == 1 && tree.testedH1) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VB && nsi == 1 && tree.testedV1) {
+        redund_blk_ptr = &src;
+    }
+
+    // if no redundant block identified, exit
+    if (!redund_blk_ptr) {
+        return false;
+    }
+
+    // Copy results
+    moveBlkDataRedund(ctx, *redund_blk_ptr, dst, palette_cfg, palette_level);
+
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        // If a redundant block is being tested, there must be a search over NSQ shapes and/or depth.
+        // Therefore, we save the recon and coeffs under the blk_ptr, instead of writing directly to
+        // a final buffer.  Once the final partition is selected, the recon/coeff will be copied to
+        // the final buffer in svt_aom_encdec_update.
+
+        // Copy recon
+        const std::uint8_t bwidth = static_cast<std::uint8_t>(blk_geom.bwidth);
+        const std::uint8_t bheight = static_cast<std::uint8_t>(blk_geom.bheight);
+        const std::uint8_t bwidth_uv = static_cast<std::uint8_t>(blk_geom.bwidth_uv);
+        const std::uint8_t bheight_uv = static_cast<std::uint8_t>(blk_geom.bheight_uv);
+        const std::uint16_t sz = ctx->encoder_bit_depth_gt_8 ? sizeof(std::uint16_t) : sizeof(std::uint8_t);
+
+        std::uint32_t dst_stride = dst->reconTmp.stride;
+        std::uint32_t src_stride = redund_blk_ptr->reconTmp.stride;
+        for (std::uint32_t i = 0; i < bheight; i++) {
+            std::memcpy(dst->reconTmp.buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.buf + (i * src_stride) * sz,
+                        bwidth * sz);
+        }
+
+        dst_stride = dst->reconTmp.u_stride;
+        src_stride = redund_blk_ptr->reconTmp.u_stride;
+        for (std::uint32_t i = 0; i < bheight_uv; i++) {
+            std::memcpy(dst->reconTmp.u_buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.u_buf + (i * src_stride) * sz,
+                        bwidth_uv * sz);
+        }
+
+        dst_stride = dst->reconTmp.v_stride;
+        src_stride = redund_blk_ptr->reconTmp.v_stride;
+        for (std::uint32_t i = 0; i < bheight_uv; i++) {
+            std::memcpy(dst->reconTmp.v_buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.v_buf + (i * src_stride) * sz,
+                        bwidth_uv * sz);
+        }
+
+        // Copy coeffs
+        std::memcpy(dst->coeffY, redund_blk_ptr->coeffY, bheight * bwidth * sizeof(std::int32_t));
+        std::memcpy(dst->coeffU, redund_blk_ptr->coeffU, bheight_uv * bwidth_uv * sizeof(std::int32_t));
+        std::memcpy(dst->coeffV, redund_blk_ptr->coeffV, bheight_uv * bwidth_uv * sizeof(std::int32_t));
+    }
+    return true;
+}
+
+// product_coding_loop.c:10297-:10325 eval_sub_depth_skip_cond1.
+bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const SkipSubDepthCtrls& ctrls) {
+    const std::uint8_t n = 4;
+    float average, variance, std_deviation, sum = 0, sum1 = 0;
+
+    // Compute the sum of all dist
+    for (std::uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum = sum + static_cast<float>(ctx.rec_dist_per_quadrant[q_idx]);
+    }
+    average = sum / static_cast<float>(n);
+
+    // Compute variance and standard deviation
+    for (std::uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum1 = sum1 + static_cast<float>(pow(static_cast<float>(ctx.rec_dist_per_quadrant[q_idx]) - average, 2));
+    }
+    variance = sum1 / n;
+    std_deviation = sqrtf(variance);
+
+    const std::uint32_t count_non_zero_coeffs = tree.n0.cnt_nz_coeff;
+
+    const std::uint32_t total_samples = (ctx.sq_size * ctx.sq_size);
+    const std::uint32_t coeff_perc = (count_non_zero_coeffs * 100) / total_samples;
+
+    if (std_deviation < static_cast<float>(ctrls.quad_deviation_th) && coeff_perc < ctrls.coeff_perc) {
+        return true;
+    }
+
+    return false;
+}
+
+// product_coding_loop.c:10328-:10349 faster_md_settings_nsq.
+void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
+                         std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection) {
+    // Update GM settings based on SQ block mode
+    if (gm_enabled && inj_psq_glb) {
+        if (tree.testedN0) {
+            const l16_rdo::PredictionMode sq_mode = tree.n0.mode;
+            if (sq_mode != l16_rdo::GLOBAL_GLOBALMV && sq_mode != l16_rdo::GLOBALMV) {
+                *params_status = 1;
+                *gm_injection = 0;
+            }
+        }
+    }
+
+    // Update settings for sub_depth_block_lvl feature
+    if (ctrls.sub_depth_block_lvl && ctx->pd_pass == 1 && is_child) {
+        ctrls.sq_weight = 85 < ctrls.sq_weight ? 85 : ctrls.sq_weight;
+        ctrls.nsq_split_cost_th = 60 < ctrls.nsq_split_cost_th ? 60 : ctrls.nsq_split_cost_th;
+        ctrls.H_vs_V_split_rate_th = ctrls.H_vs_V_split_rate_th > 60 ? ctrls.H_vs_V_split_rate_th : 60;
+        ctrls.non_HV_split_rate_th = ctrls.non_HV_split_rate_th > 60 ? ctrls.non_HV_split_rate_th : 60;
+        *params_status = 1;
+    }
+}
+
+// product_coding_loop.c:7734-:7798 post_mds0_nic_pruning. The qp fold
+// threads as qp_scaling_enable/qp (the landed getQpBasedThScalingFactors).
+void postMds0NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    std::uint64_t mds1_class_th = (ctx->slice_type_is_i || pruning_ctrls.mds1_class_th == (std::uint64_t)~0)
+        ? (std::uint64_t)~0
+        : divideAndRound64(pruning_ctrls.mds1_class_th * q_weight, q_weight_denom);
+    std::uint8_t mds1_band_cnt = pruning_ctrls.mds1_band_cnt;
+    std::uint16_t mds1_cand_th_rank_factor = pruning_ctrls.mds1_cand_th_rank_factor;
+
+    std::uint64_t mds1_cand_base_th_intra = (pruning_ctrls.mds1_cand_base_th_intra == (std::uint64_t)~0)
+        ? pruning_ctrls.mds1_cand_base_th_intra
+        : divideAndRound64(pruning_ctrls.mds1_cand_base_th_intra * q_weight, q_weight_denom);
+
+    std::uint64_t mds1_cand_base_th_inter = (pruning_ctrls.mds1_cand_base_th_inter == (std::uint64_t)~0)
+        ? pruning_ctrls.mds1_cand_base_th_inter
+        : divideAndRound64(pruning_ctrls.mds1_cand_base_th_inter * q_weight, q_weight_denom);
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        const std::uint64_t mds1_cand_th = isIntraClass(cidx) ? mds1_cand_base_th_intra : mds1_cand_base_th_inter;
+        if ((mds1_cand_th != (std::uint64_t)~0 || mds1_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_0_count[cidx] > 0 && ctx->md_stage_1_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->fast_cost;
+            // inter class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds1_class_th == 0) {
+                    ctx->md_stage_1_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds1_class_th) {
+                        ctx->md_stage_1_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds1_band_cnt >= 3 && ctx->md_stage_1_count[cidx] > 1) {
+                        const std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds1_band_cnt - 1) / mds1_class_th);
+                        ctx->md_stage_1_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_1_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            std::uint32_t cand_count = 1;
+            if (best_cost) {
+                while (cand_count < ctx->md_stage_1_count[cidx] &&
+                       (*cand_bf_arr[cand_buff[cand_count]]->fast_cost - best_cost) * 100 / best_cost <
+                           mds1_cand_th / (mds1_cand_th_rank_factor ? mds1_cand_th_rank_factor * cand_count : 1)) {
+                    cand_count++;
+                }
+            }
+            ctx->md_stage_1_count[cidx] = cand_count;
+        }
+        ctx->md_stage_1_total_count += ctx->md_stage_1_count[cidx];
+    }
+
+    // If enabled, skip MDS1 when we have only one candidate
+    if (pruning_ctrls.enable_skipping_mds1 && ctx->md_stage_1_total_count == 1) {
+        ctx->perform_mds1 = 0;
+    }
+}
+
+// product_coding_loop.c:7800-:7876 post_mds1_nic_pruning.
+void postMds1NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    const std::uint64_t mds2_cand_th = (pruning_ctrls.mds2_cand_base_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds2_cand_base_th
+        : divideAndRound64(pruning_ctrls.mds2_cand_base_th * q_weight, q_weight_denom);
+
+    const std::uint64_t mds2_class_th = (ctx->slice_type_is_i || pruning_ctrls.mds2_class_th == (std::uint64_t)~0)
+        ? (std::uint64_t)~0
+        : divideAndRound64(pruning_ctrls.mds2_class_th * q_weight, q_weight_denom);
+    const std::uint8_t mds2_band_cnt = pruning_ctrls.mds2_band_cnt;
+    const std::uint16_t mds2_relative_dev_th = pruning_ctrls.mds2_relative_dev_th;
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        if ((mds2_cand_th != (std::uint64_t)~0 || mds2_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_1_count[cidx] > 0 && ctx->md_stage_2_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
+
+            // class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds2_class_th == 0) {
+                    ctx->md_stage_2_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds2_class_th) {
+                        ctx->md_stage_2_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds2_band_cnt >= 3 && ctx->md_stage_2_count[cidx] > 1) {
+                        std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds2_band_cnt - 1) / mds2_class_th);
+                        ctx->md_stage_2_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_2_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            // candidate pruning
+            if (ctx->md_stage_2_count[cidx] > 0) {
+                std::uint32_t cand_count = 1;
+                if (best_cost && cand_count < ctx->md_stage_2_count[cidx]) {
+                    std::uint16_t mds2_cand_th_rank_factor = pruning_ctrls.mds2_cand_th_rank_factor;
+                    // When enabled, modify the rank factor based on info from previous MD stages
+                    if (mds2_cand_th_rank_factor) {
+                        if (cidx != ctx->mds1_best_class_it) {
+                            mds2_cand_th_rank_factor += 3;
+                        } else if (ctx->mds0_best_idx == ctx->mds1_best_idx) {
+                            mds2_cand_th_rank_factor += 2;
+                        }
+                    }
+                    std::uint64_t dev =
+                        (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
+                    std::uint64_t prev_dev = dev;
+                    while (
+                        (!mds2_relative_dev_th || dev <= prev_dev + mds2_relative_dev_th) &&
+                        (dev < mds2_cand_th / (mds2_cand_th_rank_factor ? mds2_cand_th_rank_factor * cand_count : 1))) {
+                        cand_count++;
+                        // Break out of loop if reached max cand_count to avoid accessing unallocated candidate buffer
+                        if (cand_count >= ctx->md_stage_2_count[cidx]) {
+                            break;
+                        }
+                        prev_dev = dev;
+                        dev = (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
+                    }
+                }
+                ctx->md_stage_2_count[cidx] = cand_count;
+            }
+        }
+        ctx->md_stage_2_total_count += ctx->md_stage_2_count[cidx];
+    }
+}
+
+// product_coding_loop.c:7878-:7938 post_mds2_nic_pruning.
+void postMds2NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    const std::uint64_t mds3_cand_th = (pruning_ctrls.mds3_cand_base_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds3_cand_base_th
+        : divideAndRound64(pruning_ctrls.mds3_cand_base_th * q_weight, q_weight_denom);
+
+    std::uint64_t mds3_class_th = (pruning_ctrls.mds3_class_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds3_class_th
+        : divideAndRound64(pruning_ctrls.mds3_class_th * q_weight, q_weight_denom);
+    if (ctx->slice_type_is_i && mds3_class_th != (std::uint64_t)~0) {
+        mds3_class_th = 25 > (mds3_class_th * pruning_ctrls.i_mds3_class_th_mult)
+            ? 25
+            : (mds3_class_th * pruning_ctrls.i_mds3_class_th_mult);
+    }
+
+    const std::uint8_t mds3_band_cnt = pruning_ctrls.mds3_band_cnt;
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    ctx->md_stage_3_total_count = 0;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        if ((mds3_cand_th != (std::uint64_t)~0 || mds3_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_2_count[cidx] > 0 &&
+            // Perform pruning with post-MDS2 THs to preserve the onion ring
+            ctx->md_stage_3_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
+
+            // inter class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds3_class_th == 0) {
+                    ctx->md_stage_3_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds3_class_th) {
+                        ctx->md_stage_3_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds3_band_cnt >= 3 && ctx->md_stage_3_count[cidx] > 1) {
+                        const std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds3_band_cnt - 1) / mds3_class_th);
+                        ctx->md_stage_3_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_3_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            std::uint32_t cand_count = 1;
+            if (best_cost) {
+                while (
+                    cand_count < ctx->md_stage_3_count[cidx] &&
+                    (((*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100) / best_cost < mds3_cand_th)) {
+                    cand_count++;
+                }
+            }
+            ctx->md_stage_3_count[cidx] = cand_count;
+        }
+        ctx->md_stage_3_total_count += ctx->md_stage_3_count[cidx];
+    }
+}
+
+// product_coding_loop.c:9771-:9895 update_skip_nsq_based_on_sq_recon_dist.
+bool updateSkipNsqBasedOnSqReconDist(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls) {
+    std::uint32_t max_part0_to_part1_dev = ctrls.max_part0_to_part1_dev;
+    const pipeline::Part shape = ctx.shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or max_part0_to_part1_dev is off
+    if (shape == pipeline::PART_N || !tree.testedN0 || max_part0_to_part1_dev == 0) {
+        return false;
+    }
+
+    const NsqSqBlk& sq_blk_ptr = tree.n0;
+
+    // Derive the distortion/cost ratio
+    const std::uint32_t full_lambda =
+        ctx.hbd_md ? ctx.full_lambda_md[1] : ctx.full_lambda_md[0];
+    const std::int64_t dist = rdCost(full_lambda, 0, sq_blk_ptr.full_dist);
+    const std::uint64_t dist_cost_ratio =
+        static_cast<std::uint64_t>((dist * 100) / static_cast<std::int64_t>(sq_blk_ptr.cost));
+    const std::uint64_t min_ratio = 50;
+    const std::uint64_t max_ratio = 100;
+    const std::uint64_t modulated_th =
+        (100 * (dist_cost_ratio - min_ratio)) / (max_ratio - min_ratio);
+
+    // Modulate TH based on parent SQ pred_mode
+    switch (sq_blk_ptr.mode) {
+    case l16_rdo::NEWMV:
+    case l16_rdo::NEW_NEWMV:
+        max_part0_to_part1_dev = ((max_part0_to_part1_dev * 75) / 100);
+        break;
+    case l16_rdo::DC_PRED:
+    case l16_rdo::H_PRED:
+    case l16_rdo::V_PRED:
+    case l16_rdo::NEAREST_NEARESTMV:
+    case l16_rdo::NEAR_NEARMV:
+        max_part0_to_part1_dev *= 2;
+        break;
+    case l16_rdo::D45_PRED:
+    case l16_rdo::D135_PRED:
+    case l16_rdo::D113_PRED:
+    case l16_rdo::D157_PRED:
+    case l16_rdo::D203_PRED:
+    case l16_rdo::D67_PRED:
+    case l16_rdo::SMOOTH_PRED:
+    case l16_rdo::SMOOTH_H_PRED:
+    case l16_rdo::SMOOTH_V_PRED:
+    case l16_rdo::PAETH_PRED:
+    case l16_rdo::GLOBALMV:
+    case l16_rdo::GLOBAL_GLOBALMV:
+        max_part0_to_part1_dev <<= 2;
+        break;
+    default:
+        break;
+    }
+
+    if (shape == pipeline::PART_H || shape == pipeline::PART_HA || shape == pipeline::PART_HB ||
+        shape == pipeline::PART_H4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D67 / V / D113 (H_path)
+        if (sq_blk_ptr.mode == l16_rdo::V_PRED || sq_blk_ptr.mode == l16_rdo::D67_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D113_PRED || sq_blk_ptr.mode == l16_rdo::D45_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr.mode == l16_rdo::H_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const std::uint64_t dist_q0 = 1 > ctx.rec_dist_per_quadrant[0] ? 1 : ctx.rec_dist_per_quadrant[0];
+        const std::uint64_t dist_q1 = 1 > ctx.rec_dist_per_quadrant[1] ? 1 : ctx.rec_dist_per_quadrant[1];
+        const std::uint64_t dist_q2 = 1 > ctx.rec_dist_per_quadrant[2] ? 1 : ctx.rec_dist_per_quadrant[2];
+        const std::uint64_t dist_q3 = 1 > ctx.rec_dist_per_quadrant[3] ? 1 : ctx.rec_dist_per_quadrant[3];
+
+        const std::uint64_t dist_h0 = dist_q0 + dist_q1;
+        const std::uint64_t dist_h1 = dist_q2 + dist_q3;
+
+        const std::uint32_t dev = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_h0) - static_cast<std::int64_t>(dist_h1))) * 100) /
+            (dist_h0 < dist_h1 ? dist_h0 : dist_h1));
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0 - to - q1 deviation, and dev_1 is q2 - to - q3 deviation
+        const std::uint32_t quad_dev_t = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q0) - static_cast<std::int64_t>(dist_q1))) * 100) /
+            (dist_q0 < dist_q1 ? dist_q0 : dist_q1));
+        const std::uint32_t quad_dev_b = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q2) - static_cast<std::int64_t>(dist_q3))) * 100) /
+            (dist_q2 < dist_q3 ? dist_q2 : dist_q3));
+        max_part0_to_part1_dev = max_part0_to_part1_dev +
+            ((static_cast<std::uint64_t>(max_part0_to_part1_dev) * (quad_dev_t < quad_dev_b ? quad_dev_t : quad_dev_b)) /
+             100);
+
+        max_part0_to_part1_dev = static_cast<std::uint32_t>((dist_cost_ratio <= min_ratio)
+                                                                ? 0
+                                                                : (dist_cost_ratio <= max_ratio)
+                                                                ? (static_cast<std::uint64_t>(max_part0_to_part1_dev) *
+                                                                   modulated_th) /
+                                                            100
+                                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+
+    if (shape == pipeline::PART_V || shape == pipeline::PART_VA || shape == pipeline::PART_VB ||
+        shape == pipeline::PART_V4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D157 / H / D203 (V_path)
+        if (sq_blk_ptr.mode == l16_rdo::H_PRED || sq_blk_ptr.mode == l16_rdo::D157_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D203_PRED || sq_blk_ptr.mode == l16_rdo::D45_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr.mode == l16_rdo::V_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const std::uint64_t dist_q0 = 1 > ctx.rec_dist_per_quadrant[0] ? 1 : ctx.rec_dist_per_quadrant[0];
+        const std::uint64_t dist_q1 = 1 > ctx.rec_dist_per_quadrant[1] ? 1 : ctx.rec_dist_per_quadrant[1];
+        const std::uint64_t dist_q2 = 1 > ctx.rec_dist_per_quadrant[2] ? 1 : ctx.rec_dist_per_quadrant[2];
+        const std::uint64_t dist_q3 = 1 > ctx.rec_dist_per_quadrant[3] ? 1 : ctx.rec_dist_per_quadrant[3];
+
+        const std::uint64_t dist_v0 = dist_q0 + dist_q2;
+        const std::uint64_t dist_v1 = dist_q1 + dist_q3;
+
+        const std::uint32_t dev = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_v0) - static_cast<std::int64_t>(dist_v1))) * 100) /
+            (dist_v0 < dist_v1 ? dist_v0 : dist_v1));
+
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0-to-q2 deviation, and dev_1 is q1-to-q3 deviation
+        const std::uint32_t quad_dev_l = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q0) - static_cast<std::int64_t>(dist_q2))) * 100) /
+            (dist_q0 < dist_q2 ? dist_q0 : dist_q2));
+        const std::uint32_t quad_dev_r = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q1) - static_cast<std::int64_t>(dist_q3))) * 100) /
+            (dist_q1 < dist_q3 ? dist_q1 : dist_q3));
+        max_part0_to_part1_dev = max_part0_to_part1_dev +
+            ((static_cast<std::uint64_t>(max_part0_to_part1_dev) * (quad_dev_l < quad_dev_r ? quad_dev_l : quad_dev_r)) /
+             100);
+
+        max_part0_to_part1_dev = static_cast<std::uint32_t>((dist_cost_ratio <= min_ratio)
+                                                                ? 0
+                                                                : (dist_cost_ratio <= max_ratio)
+                                                                ? (static_cast<std::uint64_t>(max_part0_to_part1_dev) *
+                                                                   modulated_th) /
+                                                            100
+                                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// product_coding_loop.c:9909-:9986 update_skip_nsq_shapes.
+bool updateSkipNsqShapes(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls) {
+    const pipeline::Part shape = ctx.shape;
+    std::uint8_t skip_nsq = 0;
+    std::uint32_t sq_weight = ctrls.sq_weight;
+    // return immediately if the skip nsq threshold is infinite
+    if (sq_weight == 0xFFFFFFFFu) {
+        return skip_nsq;
+    }
+
+    // use a conservative threshold for H4, V4 blocks
+    if (shape == pipeline::PART_H4 || shape == pipeline::PART_V4) {
+        sq_weight += static_cast<std::uint32_t>(kConservativeOffset0);
+    }
+
+    if (shape == pipeline::PART_HA || shape == pipeline::PART_HB || shape == pipeline::PART_H4) {
+        if (tree.testedN0 && tree.testedH0 && tree.testedH1) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == pipeline::PART_HA) {
+                if (!tree.h0.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+            if (shape == pipeline::PART_HB) {
+                if (!tree.h1.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+
+            // compute the cost of the SQ block and H block
+            const std::uint64_t sq_cost = tree.n0.cost;
+            const std::uint64_t h_cost = tree.h0.cost + tree.h1.cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and H blocks
+            skip_nsq = h_cost > ((sq_cost * sq_weight) / 100);
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && tree.testedV0 && tree.testedV1) {
+                //compute the cost of V partition
+                const std::uint64_t v_cost = tree.v0.cost + tree.v1.cost;
+                const std::uint32_t v_weight = ctrls.hv_weight;
+                //if the cost of H partition is bigger than the V partition by a certain percentage
+                skip_nsq = h_cost > ((v_cost * v_weight) / 100);
+            }
+        }
+    }
+
+    if (shape == pipeline::PART_VA || shape == pipeline::PART_VB || shape == pipeline::PART_V4) {
+        if (tree.testedN0 && tree.testedV0 && tree.testedV1) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == pipeline::PART_VA) {
+                if (!tree.v0.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+            if (shape == pipeline::PART_VB) {
+                if (!tree.v1.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+
+            // compute the cost of the SQ block and V block
+            const std::uint64_t sq_cost = tree.n0.cost;
+            const std::uint64_t v_cost = tree.v0.cost + tree.v1.cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and V blocks
+            skip_nsq = v_cost > ((sq_cost * sq_weight) / 100);
+
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && tree.testedH0 && tree.testedH1) {
+                const std::uint64_t h_cost = tree.h0.cost + tree.h1.cost;
+                const std::uint32_t h_weight = ctrls.hv_weight;
+                //if the cost of V partition is bigger than the H partition by a certain percentage
+                skip_nsq = v_cost > ((h_cost * h_weight) / 100);
+            }
+        }
+    }
+
+    return skip_nsq;
+}
+
+// product_coding_loop.c:9988-:10024 update_skip_nsq_based_on_sq_txs.
+bool updateSkipNsqBasedOnSqTxs(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqPsqTxsCtrls& txs) {
+    const pipeline::Part shape = ctx.shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or sq_txs is off
+    if (shape == pipeline::PART_N || !tree.testedN0 || !txs.enabled) {
+        return false;
+    }
+
+    const NsqSqBlk& sq_md_blk_arr_nsq = tree.n0;
+    if ((ctx.min_nz_h != 0xFFFF) && (ctx.min_nz_v != 0xFFFF)) {
+        const std::uint32_t hv_to_sq_th = txs.hv_to_sq_th;
+        const std::uint32_t h_to_v_th = txs.h_to_v_th;
+        const std::uint16_t cnt_h_min = ctx.min_nz_h;
+        const std::uint16_t cnt_v_min = ctx.min_nz_v;
+        const std::uint16_t cnt_h_best = static_cast<std::uint16_t>(cnt_h_min << 1);
+        const std::uint16_t cnt_v_best = static_cast<std::uint16_t>(cnt_v_min << 1);
+
+        if ((cnt_h_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * hv_to_sq_th) / 100)) &&
+            (cnt_v_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * hv_to_sq_th) / 100))) {
+            return true;
+        }
+
+        if (shape == pipeline::PART_H || shape == pipeline::PART_HA || shape == pipeline::PART_HB ||
+            shape == pipeline::PART_H4) {
+            if ((cnt_v_best <= cnt_h_best) &&
+                (cnt_h_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+
+        if (shape == pipeline::PART_V || shape == pipeline::PART_VA || shape == pipeline::PART_VB ||
+            shape == pipeline::PART_V4) {
+            if ((cnt_h_best <= cnt_v_best) &&
+                (cnt_v_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// product_coding_loop.c:10279-:10295 get_skip_processing_nsq_block.
+bool getSkipProcessingNsqBlock(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls,
+                               const NsqPsqTxsCtrls& txs, bool split_flag, bool do_md_recon, int cm_mi_rows,
+                               int cm_mi_cols, const l16_rdo::MdRateEstimationContext& me) {
+    if (updateSkipNsqBasedOnSplitRate(ctx, tree, ctrls, split_flag, do_md_recon, cm_mi_rows, cm_mi_cols, me)) {
+        return true;
+    }
+    if (updateSkipNsqBasedOnSqTxs(ctx, tree, txs)) {
+        return true;
+    }
+    if (updateSkipNsqBasedOnSqReconDist(ctx, tree, ctrls)) {
+        return true;
+    }
+    if (updateSkipNsqShapes(ctx, tree, ctrls)) {
+        return true;
+    }
+    return false;
 }
 
 // AOMMIN over the uint32 distortion pair (definitions.h).

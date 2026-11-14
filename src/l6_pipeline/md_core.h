@@ -84,6 +84,15 @@ struct PicBuf {
     std::uint8_t* v_buf;
     std::uint32_t u_stride;
     std::uint32_t v_stride;
+    // The compressed 2-bit planes + strides (convert_md_recon_16bit_to_8bit
+    // reads them; null/0 when the pic has none - the reference's
+    // buffer_bit_inc ternary).
+    std::uint8_t* y_bit_inc;
+    std::uint8_t* u_bit_inc;
+    std::uint8_t* v_bit_inc;
+    std::uint32_t y_stride_bit_inc;
+    std::uint32_t u_stride_bit_inc;
+    std::uint32_t v_stride_bit_inc;
 };
 
 // The BlockGeom window (blk_geom) the spans consume.
@@ -91,6 +100,8 @@ struct MdGeom {
     entropy::BlockSize bsize;
     std::uint32_t bwidth;
     std::uint32_t bheight;
+    std::uint32_t bwidth_uv;
+    std::uint32_t bheight_uv;
     std::uint32_t sq_size;
 };
 
@@ -102,6 +113,8 @@ struct MdCand {
     std::uint8_t use_intrabc;       // block_mi.use_intrabc
     std::uint8_t cand_class;        // cand->cand_class
     std::int8_t angle_delta_y;      // block_mi.angle_delta[PLANE_TYPE_Y]
+    std::int8_t angle_delta_uv;     // block_mi.angle_delta[PLANE_TYPE_UV]
+    std::uint8_t uv_mode;           // block_mi.uv_mode (UvPredictionMode)
     std::uint8_t filter_intra_mode; // block_mi.filter_intra_mode (FILTER_INTRA_MODES sentinel = 5)
     std::uint8_t motion_mode;       // block_mi.motion_mode (MotionMode)
     std::uint8_t is_interintra_used;
@@ -111,6 +124,11 @@ struct MdCand {
     std::uint32_t interp_filters;   // block_mi.interp_filters (InterpFilters)
     std::uint32_t mv_as_int[2];     // block_mi.mv[0/1].as_int
     std::uint32_t pred_mv_as_int[2];
+    std::uint8_t transform_type_uv; // cand->transform_type_uv
+    std::uint8_t palette_size[2];   // cand->palette_size (int32 in the ref; the
+                                    // 0/non-0 tests are the only reads here)
+    std::uint16_t* palette_colors;  // cand->palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
+                                    // (the A4D md_stage_3 scale walk; null = no palette_info)
 };
 
 // The ModeDecisionCandidateBuffer window. fast_cost/full_cost are the
@@ -155,6 +173,7 @@ struct FlCtx {
     std::uint32_t sb_origin_x;                     // ctx->sb_origin_x
     std::uint32_t sb_origin_y;
     std::uint8_t hbd_md;                           // SVT_EFFECTIVE_HBD_MD input
+    std::uint8_t encoder_bit_depth_gt_8;           // SVT_EFFECTIVE_BIT_DEPTH > EB_EIGHT_BIT
     std::uint8_t shut_fast_rate;                   // ctx->shut_fast_rate
     std::uint8_t pd_pass;                          // PD_PASS_0 = 0 / PD_PASS_1 = 1
     std::uint8_t has_uv;                           // ctx->has_uv
@@ -299,6 +318,69 @@ struct FlCtx {
     std::uint8_t allow_warped_motion;
     std::uint8_t gm_type_rf0;
     std::uint32_t overlappable_neighbors;
+    // ---------------------------------------------------------------------------
+    // The A4D stage-walk window (md_process.h, the consumed fields).
+    // ---------------------------------------------------------------------------
+    std::uint8_t mds_do_txs;               // ctx->mds_do_txs (written)
+    std::uint8_t mds_do_txt;               // ctx->mds_do_txt (written)
+    std::uint8_t mds_do_spatial_sse;       // ctx->mds_do_spatial_sse (written)
+    std::uint8_t mds_do_rdoq;              // ctx->mds_do_rdoq (written)
+    std::uint8_t mds_fast_coeff_est_level; // ctx->mds_fast_coeff_est_level (written)
+    std::uint8_t spatialSseLevel;          // ctx->spatial_sse_ctrls.level (SpatialSseLevel)
+    std::uint8_t txtEnabled;               // ctx->txt_ctrls.enabled
+    std::uint8_t txsEnabled;               // ctx->txs_ctrls.enabled
+    std::uint8_t performMds1;              // ctx->perform_mds1
+    std::uint8_t bypassMdStage1;           // ctx->bypass_md_stage_1
+    std::uint8_t bypassMdStage2;           // ctx->bypass_md_stage_2
+    std::uint8_t subresStep;               // ctx->subres_ctrls.step
+    std::uint8_t rateEstPd0FastCoeffEstLevel;  // ctx->rate_est_ctrls.pd0_fast_coeff_est_level
+    std::uint32_t* candBuffIndices[kCandClassTotal];  // ctx->cand_buff_indices[class]
+    std::uint32_t* bestCandidateIndexArray;           // ctx->best_candidate_index_array
+    std::uint32_t mdStage2Count[kCandClassTotal];     // ctx->md_stage_2_count
+    std::uint32_t mdStage3Count[kCandClassTotal];     // ctx->md_stage_3_count
+    std::uint8_t indUvAvail;               // ctx->ind_uv_avail
+    std::uint8_t indUvLastMds;             // ctx->uv_ctrls.ind_uv_last_mds
+    std::uint8_t bestUvMode[l16_rdo::MB_MODE_COUNT];  // ctx->best_uv_mode (UvPredictionMode)
+    std::int32_t bestUvAngle[l16_rdo::MB_MODE_COUNT]; // ctx->best_uv_angle
+    std::uint64_t bestUvCost[l16_rdo::MB_MODE_COUNT]; // ctx->best_uv_cost
+    std::uint8_t rdoqSkipUv;               // ctx->rdoq_ctrls.skip_uv
+    std::uint8_t rdoqDctDctOnly;           // ctx->rdoq_ctrls.dct_dct_only
+    std::uint8_t pfShape;                  // ctx->pf_ctrls.pf_shape
+    std::uint8_t scalePalette;             // ctx->scale_palette
+    std::uint8_t reducedTxSet;             // ppcs->frm_hdr.reduced_tx_set
+    // The full-loop entries (the A4D walls threaded as callables - the
+    // predTable/fastCostTable convention). full_loop_core takes the
+    // BlockLocation* flattened to input_origin_index (the A4C fold).
+    using FullLoopFn = void (*)(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                std::uint32_t input_origin_index);
+    using FullLoopPd0Fn = void (*)(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                   std::uint32_t input_origin_index, std::uint32_t blk_origin_index);
+    using IntraUvFastRateFn = std::uint64_t (*)(FlCtx& ctx, MdCandBf& cand_bf, bool use_accurate_cfl);
+    FullLoopFn fullLoopFn;
+    FullLoopPd0Fn fullLoopPd0Fn;
+    FullLoopFn fullLoopLightPd1Fn;   // full_loop_core_light_pd1 has the same flattened shape
+    IntraUvFastRateFn intraUvFastRateFn;
+    // The A4D recon-copy window.
+    std::uint8_t cflEnabled;         // ctx->cfl_ctrls.enabled
+    std::uint32_t round_origin_x;    // ctx->round_origin_x
+    std::uint32_t round_origin_y;
+    NeighborArrayUnit* reconNeighY;  // ctx->recon_neigh_y
+    NeighborArrayUnit* reconNeighCb;
+    NeighborArrayUnit* reconNeighCr;
+    NeighborArrayUnit* lumaReconNa16bit;  // ctx->luma_recon_na_16bit
+    NeighborArrayUnit* cbReconNa16bit;
+    NeighborArrayUnit* crReconNa16bit;
+    // The A4D block-init window (update_neighbour_arrays' write targets +
+    // the init writes).
+    std::uint16_t tile_index;             // ctx->tile_index
+    NeighborArrayUnit* leafPartitionNa;   // ctx->leaf_partition_na
+    NeighborArrayUnit* lumaDcSignLevelCoeffNa;   // ctx->luma_dc_sign_level_coeff_na
+    NeighborArrayUnit* cbDcSignLevelCoeffNa;
+    NeighborArrayUnit* crDcSignLevelCoeffNa;
+    NeighborArrayUnit* txfmContextArray;  // ctx->txfm_context_array
+    std::uint8_t sb64SbSizeIs64;          // scs->super_block_size == 64
+    std::uint8_t sb64_sq_no4xn_geom;      // ctx->sb64_sq_no4xn_geom (written)
+    std::uint8_t redundant_blk;           // ctx->redundant_blk
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =
@@ -684,6 +766,373 @@ void mdStage0(FlCtx* ctx, MdCandBf** cand_bf_ptr_array_base, MdCand* fast_candid
 // mdc surface for the test spans.
 using pipeline::kMaxModeCost;
 using pipeline::kMaxCuCost;
+
+// rd_cost.c:1822-:1867 svt_aom_partition_rate_cost. The ppcs->av1_cm
+// mi_rows/mi_cols windows thread as parameters; mi_size_wide is the landed
+// l16 table; PARTITION_PLOFFSET = 4 (entropy.h:440).
+std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entropy::BlockSize bsize, int mi_row,
+                               int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
+                               std::uint8_t above_ctx, l16_rdo::PartitionType p);
+
+// ---------------------------------------------------------------------------
+// The md_stage_1/2/3 family (product_coding_loop.c:6964-:7129).
+// ---------------------------------------------------------------------------
+
+// definitions.h:856-862 IfsLevel + :864-869 SpatialSseLevel.
+enum IfsLevel { IFS_OFF = 0, IFS_MDS0 = 1, IFS_MDS1 = 2, IFS_MDS2 = 3, IFS_MDS3 = 4 };
+enum SpatialSseLevel { SSSE_MDS1 = 0, SSSE_MDS2 = 1, SSSE_MDS3 = 2, SSSE_OFF = 3 };
+
+// The svt_av1_is_lossless_segment inputs (the landed l16 twin threads the
+// CONFIG + frame-header windows as scalars).
+struct MdLosslessSeg {
+    std::uint8_t lossless_cfg;    // CONFIG_ENABLE_LOSSLESS (pinned 0)
+    const std::uint8_t* lossless; // scs->lossless
+    std::uint8_t seg_enabled;     // frm_hdr.segmentation_params.enabled
+};
+
+// product_coding_loop.c:6964-:6983 md_stage_1. The full-loop entry
+// (full_loop_core, :6772) threads as ctx->fullLoopFn (the A4D wall - the
+// TX-search machinery is the named park).
+void mdStage1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:6985-:7018 md_stage_2.
+void mdStage2(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, const MdLosslessSeg& lossless,
+              std::int8_t segment_id);
+
+// product_coding_loop.c:7047-:7061 md_stage_3_pd0. The
+// full_loop_core_pd0 (:5891) entry threads as ctx->fullLoopPd0Fn.
+void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index,
+                 std::uint32_t blk_origin_index);
+
+// product_coding_loop.c:7066-:7082 md_stage_3_light_pd1. The
+// full_loop_core_light_pd1 (:6473) entry threads as ctx->fullLoopLightPd1Fn.
+void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:7084-:7129 md_stage_3.
+void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, std::uint32_t cand_total_cnt,
+              const MdLosslessSeg& lossless, std::int8_t segment_id);
+
+// product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
+void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf);
+
+// ---------------------------------------------------------------------------
+// The move_blk_data pair (product_coding_loop.c:7131-:7236).
+// ---------------------------------------------------------------------------
+
+// definitions.h:378 MAX_PALETTE_SQUARE.
+constexpr std::uint32_t kMaxPaletteSquare = 64 * 64;
+constexpr std::uint32_t kPaletteMaxSize = 8;  // definitions.h:380 PALETTE_MAX_SIZE
+constexpr std::uint32_t kPmiColorCount = 3 * kPaletteMaxSize;  // pmi.palette_colors
+
+// The BlkStruct window (coding_unit.h:159-:223): the scalars the two move
+// helpers read/write + the byte windows for the blind-copied composites
+// (block_mi, av1xd) and the six recon pointers the redund tail copies.
+struct BlkMove {
+    std::uint8_t segment_id;
+    std::uint8_t palette_mem;       // blk_ptr->palette_mem (the alloc gate)
+    std::uint8_t palette_size[2];
+    std::uint16_t* palette_colors;  // palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
+    std::uint8_t* palette_idx_map;  // palette_info->color_idx_map
+    std::uint16_t eob_y[kMaxTxbCount];
+    std::uint16_t eob_u[kMaxTxbCountUv];
+    std::uint16_t eob_v[kMaxTxbCountUv];
+    std::uint8_t tx_type[kMaxTxbCount];   // TxType
+    std::uint8_t tx_type_uv;
+    std::uint8_t quant_dc_y[kMaxTxbCount];
+    std::uint8_t quant_dc_u[kMaxTxbCountUv];
+    std::uint8_t quant_dc_v[kMaxTxbCountUv];
+    std::uint16_t y_has_coeff;
+    std::uint8_t u_has_coeff;
+    std::uint8_t v_has_coeff;
+    std::uint32_t overlappable_neighbors;
+    std::uint8_t block_has_coeff;
+    std::uint8_t qindex;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint32_t predmv_as_int[2];   // predmv[0/1].as_int
+    std::uint16_t cnt_nz_coeff;
+    std::uint64_t full_dist;
+    std::uint64_t cost;
+    motion::amvp::WarpedMotionParams wm0;   // wm_params_l0
+    motion::amvp::WarpedMotionParams wm1;   // wm_params_l1
+    // The blind memcpy windows: block_mi (redund) and MacroBlockD.
+    std::uint8_t* block_mi_bytes;
+    std::uint32_t block_mi_size;
+    std::uint8_t* av1xd_bytes;   // moveBlkData reads the SOURCE bytes through
+                                 // this window; moveBlkDataRedund copies
+                                 // dst<-src through the two windows.
+    std::uint32_t av1xd_size;
+    std::uint8_t* neigh_left_recon[3];
+    std::uint8_t* neigh_top_recon[3];
+    std::uint16_t* neigh_left_recon_16bit[3];
+    std::uint16_t* neigh_top_recon_16bit[3];
+    // The update_redundant windows: the recon_tmp pic + the coeff_tmp
+    // int32 arrays (the reference's int32 casts of the byte buffers).
+    PicBuf reconTmp;
+    std::int32_t* coeffY;
+    std::int32_t* coeffU;
+    std::int32_t* coeffV;
+};
+
+// The EcBlkStruct window (coding_unit.h) - svt_aom_move_blk_data's dst.
+struct EcBlkMove {
+    std::uint16_t eob_y[kMaxTxbCount];
+    std::uint16_t eob_u[kMaxTxbCountUv];
+    std::uint16_t eob_v[kMaxTxbCountUv];
+    std::uint8_t tx_type[kMaxTxbCount];
+    std::uint8_t tx_type_uv;
+    std::uint8_t palette_size[2];
+    std::uint16_t* palette_colors;
+    std::uint8_t* palette_idx_map;
+    std::uint32_t overlappable_neighbors;
+    std::uint8_t qindex;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint32_t predmv_as_int[2];
+    // The null-guarded MacroBlockD copy.
+    std::uint8_t* av1xd;
+    std::uint32_t av1xd_size;
+};
+
+// product_coding_loop.c:7131-:7172 svt_aom_move_blk_data. The pcs->ppcs->
+// palette_level and the CONFIG_ENABLE_PALETTE thread as palette_level /
+// palette_cfg (the EMC1 runtime-parameter convention; the pinned build's
+// CONFIG_ENABLE_PALETTE = 0 selects the always-false arm).
+void moveBlkData(FlCtx* ctx, const BlkMove& src, EcBlkMove* dst, std::uint8_t palette_cfg,
+                 std::uint8_t palette_level);
+
+// product_coding_loop.c:7174-:7236 move_blk_data_redund.
+void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_t palette_cfg,
+                       std::uint8_t palette_level);
+
+// ---------------------------------------------------------------------------
+// The recon-copy trio (product_coding_loop.c:8375-:8853).
+// ---------------------------------------------------------------------------
+
+// product_coding_loop.c:8375-:8598 copy_recon_md. The blk_ptr window
+// (the six recon pointers + the 16-bit twins) travels as BlkMove; the
+// svt_aom_get_recon_pic walls thread as bypass_recon_pic/recon_tmp on the
+// carrier.
+void copyReconMd(FlCtx* ctx, MdCandBf* cand_bf, BlkMove* blk);
+
+// product_coding_loop.c:8602-:8748 copy_recon_light_pd1. The
+// ctx->recon_neigh_y/cb/cr + the 16-bit NAs travel on the carrier; the
+// bypass arm's ref-pic/recon-pic wall pre-resolves into bypass_recon_pic.
+void copyReconLightPd1(FlCtx* ctx, MdCandBf* cand_bf);
+
+// product_coding_loop.c:8753-:8853 convert_md_recon_16bit_to_8bit. The
+// two svt_aom_get_recon_pic / recon_tmp walls thread as the two PicBufs
+// (the 8-bit pic carries the bit-inc planes).
+void convertMdRecon16bitTo8bit(FlCtx* ctx, const PicBuf& recon_8bit, const PicBuf& recon_16bit);
+
+// ---------------------------------------------------------------------------
+// The post_mds0/1/2_nic_pruning trio (product_coding_loop.c:7734-:7938).
+// ---------------------------------------------------------------------------
+
+// NicPruningCtrls (md_process.h:459-:514). The bool travels as uint8 (the
+// A6C carrier convention).
+struct NicPruningCtrls {
+    std::uint64_t mds1_class_th;
+    std::uint8_t mds1_band_cnt;
+    std::uint64_t mds2_class_th;
+    std::uint8_t mds2_band_cnt;
+    std::uint64_t mds3_class_th;
+    std::uint8_t i_mds3_class_th_mult;
+    std::uint8_t mds3_band_cnt;
+    std::uint64_t mds1_cand_base_th_intra;
+    std::uint64_t mds1_cand_base_th_inter;
+    std::uint16_t mds1_cand_th_rank_factor;
+    std::uint64_t mds2_cand_base_th;
+    std::uint16_t mds2_cand_th_rank_factor;
+    std::uint16_t mds2_relative_dev_th;
+    std::uint64_t mds3_cand_base_th;
+    std::uint8_t enable_skipping_mds1;
+    std::uint8_t merge_inter_cands_mult;
+};
+
+// The pruning-walk window (the ModeDecisionContext counts + the pcs slice
+// gate; the pcs->scs->qp_based_th_scaling_ctrls.
+// nic_pruning_qp_based_th_scaling enable + static_config.qp thread as
+// qp_scaling_enable/qp).
+struct NicPruneCtx {
+    std::uint8_t slice_type_is_i;                     // pcs->slice_type == I_SLICE
+    std::uint8_t qp_scaling_enable;                   // the qp-fold enable
+    std::uint32_t qp;                                 // scs->static_config.qp
+    std::uint32_t md_stage_0_count[kCandClassTotal];
+    std::uint32_t md_stage_1_count[kCandClassTotal];
+    std::uint32_t md_stage_2_count[kCandClassTotal];
+    std::uint32_t md_stage_3_count[kCandClassTotal];
+    std::uint32_t md_stage_1_total_count;             // +=
+    std::uint32_t md_stage_2_total_count;
+    std::uint32_t md_stage_3_total_count;
+    std::uint32_t* cand_buff_indices[kCandClassTotal]; // ctx->cand_buff_indices[class]
+    std::uint8_t perform_mds1;                        // ctx->perform_mds1
+    std::uint8_t mds0_best_idx;                       // ctx->mds0_best_idx
+    std::uint8_t mds1_best_idx;                       // ctx->mds1_best_idx
+    std::uint8_t mds1_best_class_it;                  // ctx->mds1_best_class_it
+    MdCandBf** cand_bf_ptr_array;
+};
+
+// product_coding_loop.c:7734-:7798 post_mds0_nic_pruning.
+void postMds0NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// product_coding_loop.c:7800-:7876 post_mds1_nic_pruning.
+void postMds1NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// product_coding_loop.c:7878-:7938 post_mds2_nic_pruning.
+void postMds2NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// ---------------------------------------------------------------------------
+// The update_skip_nsq family (product_coding_loop.c:9632-:10024 +
+// get_skip_processing_nsq_block :10279-:10295).
+// ---------------------------------------------------------------------------
+
+// definitions.h:247-252 SqWeightOffsets.
+constexpr std::int32_t kConservativeOffset0 = 5;
+constexpr std::int32_t kAggressiveOffset1 = -10;
+
+// The pc_tree block_data window the skip family reads (coding_unit.h
+// BlkStruct, the consumed fields).
+struct NsqSqBlk {
+    l16_rdo::PredictionMode mode;   // block_mi.mode
+    std::uint64_t cost;
+    std::uint64_t full_dist;
+    std::uint64_t total_rate;
+    std::uint16_t cnt_nz_coeff;     // cnt_nz_coeff
+    std::uint8_t blockHasCoeff;     // block_has_coeff
+};
+
+// The PC_TREE window (md_process.h) for the skip family: the tested-blk
+// flags + the per-shape block windows the walks read. PART_HB's first
+// block is [PART_H][1] (the reference's shape indexing), PART_VB's [V][1].
+struct NsqTree {
+    entropy::BlockSize bsize;
+    int mi_row;
+    int mi_col;
+    l16_rdo::PartitionType partition;      // the tested parent partition
+    std::uint8_t left_part_ctx;            // PartitionContextType
+    std::uint8_t above_part_ctx;
+    bool testedN0;
+    bool testedH0;
+    bool testedH1;
+    bool testedV0;
+    bool testedV1;
+    bool testedHA0;
+    bool testedHB1;
+    NsqSqBlk n0, h0, h1, v0, v1, ha0, hb1;
+};
+
+// NsqSearchCtrls (md_process.h:546-:584, the consumed fields).
+struct NsqCtrls {
+    std::uint8_t enabled;
+    std::uint32_t sq_weight;
+    std::uint32_t hv_weight;
+    std::uint32_t max_part0_to_part1_dev;
+    std::uint32_t nsq_split_cost_th;
+    std::uint32_t lower_depth_split_cost_th;
+    std::uint32_t H_vs_V_split_rate_th;
+    std::uint32_t non_HV_split_rate_th;
+    std::uint32_t rate_th_offset_lte16;
+    std::uint32_t component_multiple_th;
+    std::uint8_t sub_depth_block_lvl;
+};
+
+// NsqPsqTxsCtrls (md_process.h:420-:427).
+struct NsqPsqTxsCtrls {
+    std::uint8_t enabled;
+    std::uint32_t hv_to_sq_th;
+    std::uint32_t h_to_v_th;
+};
+
+// The ModeDecisionContext window the skip family reads (the SVT_EFFECTIVE
+// folds land as their input bits; rec_dist_per_quadrant is the ctx-owned
+// array calc_scr_to_recon_dist_per_quadrant writes).
+struct NsqSkipCtx {
+    pipeline::Part shape;                        // ctx->shape
+    std::uint32_t sq_size;                       // blk_geom->sq_size
+    std::uint8_t encoder_bit_depth_gt_8;         // SVT_EFFECTIVE_BIT_DEPTH > EB_EIGHT_BIT
+    std::uint8_t bypass_encdec;
+    std::uint8_t pd_pass;                        // PD_PASS_1 = 1
+    std::uint8_t hbd_md;                         // SVT_EFFECTIVE_HBD_MD
+    std::uint32_t full_sb_lambda_md[2];          // [EB_8_BIT_MD / EB_10_BIT_MD]
+    std::uint32_t full_lambda_md[2];
+    std::uint64_t rec_dist_per_quadrant[4];
+    std::uint16_t min_nz_h;                      // (uint16)~0 = sentinel off
+    std::uint16_t min_nz_v;
+};
+
+// product_coding_loop.c:9632-:9769 update_skip_nsq_based_on_split_rate.
+// The svt_aom_do_md_recon result (full_loop.c:2544, the ppcs wall) threads
+// as do_md_recon; the partition rate lookups run through the S1
+// partitionRateCost (the MdRateEstimationContext window travels on the
+// me carrier here instead of the ctx's).
+bool updateSkipNsqBasedOnSplitRate(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls, bool split_flag,
+                                   bool do_md_recon, int cm_mi_rows, int cm_mi_cols,
+                                   const l16_rdo::MdRateEstimationContext& me);
+
+// product_coding_loop.c:9771-:9895 update_skip_nsq_based_on_sq_recon_dist.
+bool updateSkipNsqBasedOnSqReconDist(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls);
+
+// product_coding_loop.c:9909-:9986 update_skip_nsq_shapes.
+bool updateSkipNsqShapes(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls);
+
+// product_coding_loop.c:9988-:10024 update_skip_nsq_based_on_sq_txs.
+bool updateSkipNsqBasedOnSqTxs(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqPsqTxsCtrls& txs);
+
+// product_coding_loop.c:10279-:10295 get_skip_processing_nsq_block.
+bool getSkipProcessingNsqBlock(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls,
+                               const NsqPsqTxsCtrls& txs, bool split_flag, bool do_md_recon, int cm_mi_rows,
+                               int cm_mi_cols, const l16_rdo::MdRateEstimationContext& me);
+
+// ---------------------------------------------------------------------------
+// The block-init / neighbour-NA select / redundant / skip-cond family
+// (product_coding_loop.c:10112-:10349).
+// ---------------------------------------------------------------------------
+
+// SkipSubDepthCtrls (md_process.h:823-:833).
+struct SkipSubDepthCtrls {
+    std::uint8_t enabled;
+    std::uint8_t max_size;
+    int quad_deviation_th;
+    std::uint8_t coeff_perc;
+};
+
+// product_coding_loop.c:10112-:10115 update_neighbour_arrays_pd0.
+void updateNeighbourArraysPd0(FlCtx* ctx, const pipeline::MdPcs& pcs);
+
+// product_coding_loop.c:10120-:10145 update_neighbour_arrays. The
+// three-arm select (save-both / !hbd / hbd) over the [slot] pcs arrays
+// (the tile dimension flattened on the carrier, the A6C convention).
+void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs);
+
+// product_coding_loop.c:10158-:10187 init_block_data. The palette alloc
+// (md_rtime_alloc_palette_info :10147-:10152) is the caller-owned bind
+// behind the palette_mem gate (the A6C EB_MALLOC deviation): the two
+// buffers arrive pre-allocated; the gate binds them once.
+void initBlockData(FlCtx* ctx, BlkMove* blk, int mi_row, int mi_col, pipeline::Part shape, std::uint32_t blk_idx_mds,
+                   std::uint8_t palette_cfg, std::uint8_t palette_level, std::uint16_t* palette_colors_buf,
+                   std::uint8_t* palette_idx_map_buf);
+
+// product_coding_loop.c:10193-:10277 update_redundant. The match tree is
+// the NsqTree window; the recon_tmp/coeff_tmp windows travel on BlkMove.
+bool updateRedundant(FlCtx* ctx, const NsqTree& tree, const BlkMove& src, BlkMove* dst, unsigned nsi,
+                     std::uint8_t palette_cfg, std::uint8_t palette_level);
+
+// product_coding_loop.c:10297-:10325 eval_sub_depth_skip_cond1. The
+// sq_size + rec_dist_per_quadrant window travels on NsqSkipCtx.
+bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const SkipSubDepthCtrls& ctrls);
+
+// product_coding_loop.c:10328-:10349 faster_md_settings_nsq. The
+// ppcs->gm_ctrls pair + the ctx writes (params_status/global_mv_injection)
+// thread as scalars/outs; the NsqSearchCtrls folds run in place.
+void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
+                         std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection);
 
 }  // namespace mdc
 }  // namespace pipeline

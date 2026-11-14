@@ -146,6 +146,28 @@ std::uint32_t getNeighborArrayUnitTopIndex(const NeighborArrayUnit* na_unit_ptr,
 std::uint32_t getNeighborArrayUnitTopLeftIndex(const NeighborArrayUnit* na_unit_ptr, std::int32_t loc_x,
                                                std::int32_t loc_y);
 
+// neighbor_arrays.h:73-114, the pointer helpers at the pinned
+// CONFIG_ENABLE_HIGH_BIT_DEPTH = 0 (EbConfigMacros.h:55-57 - the pinned
+// build is neither MINIMAL_BUILD nor RTC_BUILD, so the :55 default block
+// holds): BYTE arithmetic, unit_size baked 1. The 16-bit callers cast the
+// returned byte pointer to uint16* - the pinned build's half-offset
+// element indexing for unit_size-2 arrays is REPRODUCED, not corrected.
+inline std::uint8_t* naTopleftPtr(NeighborArrayUnit* na, std::int32_t x, std::int32_t y) {
+    return na->top_left_array + getNeighborArrayUnitTopLeftIndex(na, x, y);
+}
+inline std::uint8_t* naBotleftPtr(NeighborArrayUnit* na, std::int32_t x, std::int32_t y, std::int32_t h) {
+    return naTopleftPtr(na, x, y + (h - 1));
+}
+inline std::uint8_t* naToprightPtr(NeighborArrayUnit* na, std::int32_t x, std::int32_t y, std::int32_t w) {
+    return naTopleftPtr(na, x + (w - 1), y);
+}
+inline std::uint8_t* naTopPtr(const NeighborArrayUnit* na, std::uint32_t loc_x) {
+    return na->top_array + (loc_x >> na->granularity_log2);
+}
+inline std::uint8_t* naLeftPtr(const NeighborArrayUnit* na, std::uint32_t loc_y) {
+    return na->left_array + (loc_y >> na->granularity_log2);
+}
+
 // neighbor_arrays.h:132-191 (unit_size=1 path via the CONFIG=0 fold).
 void neighborArrayUnitSampleWrite(NeighborArrayUnit* na_unit_ptr, const std::uint8_t* src_ptr, std::uint32_t stride,
                                   std::uint32_t src_origin_x, std::uint32_t src_origin_y,
