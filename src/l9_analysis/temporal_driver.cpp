@@ -3,6 +3,7 @@
 #include "temporal_driver.h"
 
 #include <climits>
+#include <cmath>
 #include <cstring>
 
 namespace analysis {
@@ -18,7 +19,48 @@ int tfAomMaxInt(int a, int b) {
     return ((a) >= (b)) ? (a) : (b);
 }
 
+// definitions.h:457 ROUND_POWER_OF_TWO(value, n): (value + (1 << (n-1))) >> n
+// for n >= 1; n == 0 -> value. (The macro's n==0 degenerate form: the landed
+// ports use a helper where n may be 0.)
+int tfRoundPowerOfTwo(int value, int n) {
+    return n > 0 ? (value + (1 << (n - 1))) >> n : value;
+}
+
 }  // namespace
+
+// temporal_filtering.c:3589-3619, 1:1. EDGE_THRESHOLD 50 / SMOOTH_THRESHOLD
+// 16 / SQRT_PI_BY_2_FP16 82137 (temporal_filtering.h:19-21).
+std::int32_t estimateNoiseHighbdFp16(const std::uint16_t* src, int width, int height, int stride, int bd) {
+    std::int64_t sum = 0;
+    std::int64_t num = 0;
+
+    for (int i = 1; i < height - 1; ++i) {
+        for (int j = 1; j < width - 1; ++j) {
+            const int k = i * stride + j;
+            // Sobel gradients
+            const int gX = (src[k - stride - 1] - src[k - stride + 1]) +
+                (src[k + stride - 1] - src[k + stride + 1]) + 2 * (src[k - 1] - src[k + 1]);
+            const int gY = (src[k - stride - 1] - src[k + stride - 1]) +
+                (src[k - stride + 1] - src[k + stride + 1]) + 2 * (src[k - stride] - src[k + stride]);
+            const int ga = tfRoundPowerOfTwo(std::abs(gX) + std::abs(gY), bd - 8);
+            if (ga < 50 /*EDGE_THRESHOLD*/) {  // Do not consider edge pixels to estimate the noise
+                // Find Laplacian
+                const int v = 4 * src[k] -
+                    2 * (src[k - 1] + src[k + 1] + src[k - stride] + src[k + stride]) +
+                    (src[k - stride - 1] + src[k - stride + 1] + src[k + stride - 1] + src[k + stride + 1]);
+                sum += tfRoundPowerOfTwo(std::abs(v), bd - 8);
+                ++num;
+            }
+        }
+    }
+    // If very few smooth pels, return -1 since the estimate is unreliable
+    if (num < 16 /*SMOOTH_THRESHOLD*/) {
+        return -65536 /*-1:fp16*/;
+    }
+
+    return static_cast<std::int32_t>((sum * 82137 /*SQRT_PI_BY_2_FP16*/) / (6 * num));
+}
+
 
 // temporal_filtering.c:152-202, 1:1 (the MeContext fields read through the
 // TfCtx carrier; INT_MAX = 2147483647, limits.h).

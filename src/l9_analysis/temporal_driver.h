@@ -111,6 +111,13 @@ extern const std::uint32_t tab16x16[16];
 // motion_estimation.h:87-94 CARRY: the 8x8 Z-order MV index of 8x8 pu.
 extern const std::uint32_t tab8x8[64];
 
+// temporal_filtering.c:3589-3619: 1:1 port of
+// svt_estimate_noise_highbd_fp16_c (the uint16 twin of the landed
+// vmafEstimateNoiseFp16; bd is threaded; the edge/smooth gating constants
+// are temporal_filtering.h:19-21). ROUND_POWER_OF_TWO(x, bd - 8)
+// (definitions.h:457) on the gradients and the Laplacian.
+std::int32_t estimateNoiseHighbdFp16(const std::uint16_t* src, int width, int height, int stride, int bd);
+
 // temporal_filtering.c:152-202: 1:1 port of
 // derive_tf_32x32_block_split_flag. The consumed MeContext fields are the
 // TfCtx carrier (idx_32x32, tf_32x32_block_error/split_flag,

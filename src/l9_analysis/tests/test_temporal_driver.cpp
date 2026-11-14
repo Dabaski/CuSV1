@@ -411,3 +411,54 @@ TEST_CASE("l9 temporal applyFilteringBlockPlaneWise non-zz hbd 2x2 walk matches 
     ctx.ctrls.useZzBasedFilter = 0;
     runBpwCompare(ctx, /*hbd=*/true, /*useZz=*/false, nullptr);
 }
+
+// A11E-S4: svt_estimate_noise_highbd_fp16_c (temporal_filtering.c:3589-3619).
+// The gradients/Laplacian are linear in the samples, so at bd = 10 on a
+// plane that is exactly 4x an 8-bit plane (every pixel in [0,1020]), the
+// ROUND_POWER_OF_TWO(x, 2) steps recover the 8-bit arithmetic exactly:
+// noise10(4*s, 10) == noise8(s, 8). The landed 8-bit twin
+// (vmafEstimateNoiseFp16, temporal_filtering.c:3556-3585) is the oracle.
+namespace {
+// Smooth noise-like plane: the Sobel gradients stay under EDGE_THRESHOLD
+// (50) so pixels are admitted - the first noisePlane draft (a steep ramp)
+// gated every pixel and both twins returned -65536, hiding any sum bug.
+std::uint8_t noisePlane(std::vector<std::uint8_t>& p, unsigned w, unsigned h, unsigned stride) {
+    p.assign(stride * h, 0);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) p[r * stride + c] = static_cast<std::uint8_t>(100 + ((r * 5 + c * 3 + r * c) & 3));
+    return 0;
+}
+}  // namespace
+
+TEST_CASE("l9 temporal estimateNoiseHighbdFp16 bd-10 4x plane equals the 8-bit twin") {
+    using analysis::temporal::estimateNoiseHighbdFp16;
+    using analysis::temporal::vmafEstimateNoiseFp16;
+    const unsigned w = 32, h = 32, stride = 34;
+    std::vector<std::uint8_t> p8;
+    noisePlane(p8, w, h, stride);
+    std::vector<std::uint16_t> p10(stride * h);
+    for (std::size_t i = 0; i < p8.size(); ++i) p10[i] = static_cast<std::uint16_t>(p8[i] * 4);
+    auto hbd = estimateNoiseHighbdFp16(p10.data(), static_cast<int>(w), static_cast<int>(h),
+                                       static_cast<int>(stride), 10);
+    auto lbd = vmafEstimateNoiseFp16(p8.data(), static_cast<std::uint16_t>(w), static_cast<std::uint16_t>(h),
+                                     static_cast<std::uint16_t>(stride));
+    CHECK(hbd == lbd);
+    CHECK(hbd != -65536);  // the smooth plane admits pixels (the M4 lesson)
+}
+
+TEST_CASE("l9 temporal estimateNoiseHighbdFp16 bd-8 equality and tiny-plane branch") {
+    using analysis::temporal::estimateNoiseHighbdFp16;
+    using analysis::temporal::vmafEstimateNoiseFp16;
+    // At bd = 8 the highbd twin is the same arithmetic on uint16 samples.
+    const unsigned w = 24, h = 20, stride = 26;
+    std::vector<std::uint8_t> p8;
+    noisePlane(p8, w, h, stride);
+    std::vector<std::uint16_t> p10(stride * h);
+    for (std::size_t i = 0; i < p8.size(); ++i) p10[i] = p8[i];
+    CHECK(estimateNoiseHighbdFp16(p10.data(), static_cast<int>(w), static_cast<int>(h), static_cast<int>(stride), 8) ==
+          vmafEstimateNoiseFp16(p8.data(), static_cast<std::uint16_t>(w), static_cast<std::uint16_t>(h),
+                                static_cast<std::uint16_t>(stride)));
+    // Too few smooth pels -> -65536 (the reference's :3613-3615).
+    std::vector<std::uint16_t> tiny(4 * 4, 128);
+    CHECK(estimateNoiseHighbdFp16(tiny.data(), 4, 4, 4, 10) == -65536);
+}
