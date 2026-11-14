@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "encdec.h"
@@ -301,6 +302,355 @@ TEST_CASE("encdec segmentWalkRange derives the SB walk bounds") {
     CHECK(r0.sbSegmentCount == 5);
     l18_picmgmt::segmentsDctor(&seg);
 }
+
+// 1:1 target: copy_mv_rate (enc_dec_process.c:36-56). The NMV joint costs
+// always copy; the per-component costs copy HP or LP per
+// frm_hdr->allow_high_precision_mv; nmvcoststack points at the
+// &dst->nmv_costs{,_hp}[i][MV_MAX]; the DV pair copies iff
+// frm_hdr->allow_intrabc.
+TEST_CASE("encdec copyMvRate copies the mv rate tables per the frame header") {
+    // The carrier holds 2x(MV_VALS x 3) int tables - heap-allocate (stack
+    // overflow at 2 instances).
+    auto src = std::make_unique<l18_picmgmt::MdRateEstCtxCarrier>();
+    auto dst = std::make_unique<l18_picmgmt::MdRateEstCtxCarrier>();
+    for (std::uint32_t i = 0; i < MV_JOINTS; ++i) {
+        src->nmv_vec_cost[i] = static_cast<std::int32_t>(1000 + i);
+    }
+    for (std::uint32_t c = 0; c < 2; ++c) {
+        for (std::uint32_t k = 0; k < MV_VALS; ++k) {
+            src->nmv_costs[c][k] = static_cast<std::int32_t>(2000 + c * 10000 + k);
+            src->nmv_costs_hp[c][k] = static_cast<std::int32_t>(3000 + c * 10000 + k);
+            src->dv_cost[c][k] = static_cast<std::int32_t>(4000 + c * 10000 + k);
+        }
+    }
+    for (std::uint32_t j = 0; j < MV_JOINTS; ++j) {
+        src->dv_joint_cost[j] = static_cast<std::int32_t>(5000 + j);
+    }
+
+    // Poison the destination.
+    std::memset(dst.get(), 0x77, sizeof(*dst));
+
+    l18_picmgmt::FhdrCarrier hdr;
+    hdr.allow_high_precision_mv = 1;
+    hdr.allow_intrabc = 1;
+    l18_picmgmt::copyMvRate(src.get(), &hdr, dst.get());
+
+    for (std::uint32_t i = 0; i < MV_JOINTS; ++i) {
+        CHECK(dst->nmv_vec_cost[i] == 1000 + static_cast<int>(i));
+    }
+    for (std::uint32_t c = 0; c < 2; ++c) {
+        for (std::uint32_t k = 0; k < MV_VALS; ++k) {
+            CHECK(dst->nmv_costs_hp[c][k] == 3000 + static_cast<int>(c * 10000 + k));
+        }
+    }
+    // nmvcoststack points INTO the destination arrays at [i][MV_MAX].
+    CHECK(dst->nmvcoststack[0] == &dst->nmv_costs_hp[0][MV_MAX]);
+    CHECK(dst->nmvcoststack[1] == &dst->nmv_costs_hp[1][MV_MAX]);
+    for (std::uint32_t c = 0; c < 2; ++c) {
+        for (std::uint32_t k = 0; k < MV_VALS; ++k) {
+            CHECK(dst->dv_cost[c][k] == 4000 + static_cast<int>(c * 10000 + k));
+        }
+    }
+    for (std::uint32_t j = 0; j < MV_JOINTS; ++j) {
+        CHECK(dst->dv_joint_cost[j] == 5000 + static_cast<int>(j));
+    }
+
+    // Low-precision fork: the LP tables copy and the stack points at them.
+    std::memset(dst.get(), 0x77, sizeof(*dst));
+    hdr.allow_high_precision_mv = 0;
+    l18_picmgmt::copyMvRate(src.get(), &hdr, dst.get());
+    for (std::uint32_t c = 0; c < 2; ++c) {
+        for (std::uint32_t k = 0; k < MV_VALS; ++k) {
+            CHECK(dst->nmv_costs[c][k] == 2000 + static_cast<int>(c * 10000 + k));
+        }
+    }
+    CHECK(dst->nmvcoststack[0] == &dst->nmv_costs[0][MV_MAX]);
+    CHECK(dst->nmvcoststack[1] == &dst->nmv_costs[1][MV_MAX]);
+
+    // Intrabc off: the DV tables are NOT copied.
+    std::memset(dst.get(), 0x77, sizeof(*dst));
+    hdr.allow_high_precision_mv = 1;
+    hdr.allow_intrabc = 0;
+    l18_picmgmt::copyMvRate(src.get(), &hdr, dst.get());
+    CHECK(dst->dv_cost[0][0] == 0x77777777); // poisoned, never written
+    CHECK(dst->dv_joint_cost[0] == 0x77777777);
+}
+
+// 1:1 target: reset_segmentation_map (enc_dec_process.c:132-136): memset
+// ~0 over map_size bytes; the null-data guard skips (the destructor-raced
+// state the reference defends).
+TEST_CASE("encdec resetSegmentationMap fills 0xFF and skips null") {
+    l18_picmgmt::SegmentationNeighborMap m;
+    std::uint8_t backing[8];
+    std::memset(backing, 0x12, sizeof(backing));
+    m.data = backing;
+    m.mapSize = 8;
+    l18_picmgmt::resetSegmentationMap(&m);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(backing[i] == 0xFF);
+    }
+
+    // Null data: the guard is a no-op.
+    l18_picmgmt::SegmentationNeighborMap nullMap;
+    nullMap.data = nullptr;
+    nullMap.mapSize = 100;
+    l18_picmgmt::resetSegmentationMap(&nullMap); // must not crash
+    CHECK(true);
+}
+
+// 1:1 target: svt_aom_neighbor_array_unit_reset (neighbor_arrays.c:54-68):
+// each non-null array is memset to NEIGHBOR_ARRAY_INVALID (= ~0 -> 0xFF)
+// over unit_size * size bytes. Duplicated from l6 (the SYM1 precedent);
+// l6's own landed twin is tested there.
+TEST_CASE("encdec neighborArrayUnitReset fills each non-null array with 0xFF") {
+    // The arrays hold unit_size * size bytes each (the ctor's sizing rule);
+    // with unit_size 2 the backing is 32/16/8 bytes.
+    std::uint8_t left[32], top[16], topLeft[8];
+    std::memset(left, 0, sizeof(left));
+    std::memset(top, 0, sizeof(top));
+    std::memset(topLeft, 0, sizeof(topLeft));
+    l18_picmgmt::NeighborArrayUnit na;
+    na.left_array = left;
+    na.top_array = top;
+    na.top_left_array = topLeft;
+    na.left_array_size = 16;
+    na.top_array_size = 8;
+    na.top_left_array_size = 4;
+    na.unit_size = 2;
+    na.granularity_log2 = 2;
+
+    l18_picmgmt::neighborArrayUnitReset(&na);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(left[i] == 0xFF);
+    }
+    for (int i = 0; i < 16; ++i) {
+        CHECK(top[i] == 0xFF);
+    }
+    for (int i = 0; i < 8; ++i) {
+        CHECK(topLeft[i] == 0xFF);
+    }
+
+    // Null arrays are skipped without touching anything else.
+    std::memset(left, 0x33, sizeof(left));
+    na.top_array = nullptr;
+    l18_picmgmt::neighborArrayUnitReset(&na);
+    for (int i = 0; i < 32; ++i) {
+        CHECK(left[i] == 0xFF);
+    }
+}
+
+// 1:1 target: reset_encode_pass_neighbor_arrays (enc_dec_process.c:141-166).
+// Six NAs reset only when !bypass_encdec; five unconditional; the three
+// 16-bit NAs when is16bitPipeline && !bypass_encdec. Each tile_idx slot
+// holds its own NA.
+TEST_CASE("encdec resetEncodePassNeighborArrays honors the bypass and 16-bit gates") {
+    // Two tiles, one NA per slot per tile; every array is one byte (unit 1).
+    static std::uint8_t bytes[28]; // 14 NAs x 2 tiles x 1 byte
+    l18_picmgmt::NeighborArrayUnit units[28];
+    for (int i = 0; i < 28; ++i) {
+        bytes[i] = 0;
+        units[i].left_array = &bytes[i];
+        units[i].left_array_size = 1;
+        units[i].top_array = nullptr;
+        units[i].top_left_array = nullptr;
+        units[i].top_array_size = 0;
+        units[i].top_left_array_size = 0;
+        units[i].unit_size = 1;
+        units[i].granularity_log2 = 2;
+    }
+    // Slot layout: 14 NA kinds, 2 tiles each. ptrs[k*2 + tile].
+    l18_picmgmt::NeighborArrayUnit* ptrs[28];
+    for (int i = 0; i < 28; ++i) {
+        ptrs[i] = &units[i];
+    }
+    l18_picmgmt::EpNaCarrier pcs;
+    pcs.ep_luma_recon_na = &ptrs[0];
+    pcs.ep_cb_recon_na = &ptrs[2];
+    pcs.ep_cr_recon_na = &ptrs[4];
+    pcs.ep_luma_dc_sign_level_coeff_na = &ptrs[6];
+    pcs.ep_cb_dc_sign_level_coeff_na = &ptrs[8];
+    pcs.ep_cr_dc_sign_level_coeff_na = &ptrs[10];
+    pcs.ep_luma_dc_sign_level_coeff_na_update = &ptrs[12];
+    pcs.ep_cb_dc_sign_level_coeff_na_update = &ptrs[14];
+    pcs.ep_cr_dc_sign_level_coeff_na_update = &ptrs[16];
+    pcs.ep_partition_context_na = &ptrs[18];
+    pcs.ep_txfm_context_na = &ptrs[20];
+    pcs.ep_luma_recon_na_16bit = &ptrs[22];
+    pcs.ep_cb_recon_na_16bit = &ptrs[24];
+    pcs.ep_cr_recon_na_16bit = &ptrs[26];
+    pcs.pic_bypass_encdec = false;
+    pcs.is16bitPipeline = false;
+
+    // Poison all 28 bytes, then reset tile 1 only.
+    for (int i = 0; i < 28; ++i) {
+        bytes[i] = 0x22;
+    }
+    l18_picmgmt::resetEncodePassNeighborArrays(pcs, 1);
+
+    // The six bypass-gated NAs reset for tile 1.
+    for (int k = 0; k < 6; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0xFF);
+        CHECK(bytes[k * 2 + 0] == 0x22); // tile 0 untouched
+    }
+    // The five unconditional NAs reset for tile 1.
+    for (int k = 6; k < 11; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0xFF);
+        CHECK(bytes[k * 2 + 0] == 0x22);
+    }
+    // The three 16-bit NAs: gate off, not reset.
+    for (int k = 11; k < 14; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0x22);
+    }
+
+    // 16-bit pipeline on: the 16-bit NAs reset too.
+    for (int i = 0; i < 28; ++i) {
+        bytes[i] = 0x22;
+    }
+    pcs.is16bitPipeline = true;
+    l18_picmgmt::resetEncodePassNeighborArrays(pcs, 1);
+    for (int k = 11; k < 14; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0xFF);
+    }
+
+    // bypass_encdec = 1: the six recon/dc-sign NAs are dead resets and stay
+    // poisoned; the five unconditional still reset; the 16-bit trio gated
+    // by the bypass too.
+    for (int i = 0; i < 28; ++i) {
+        bytes[i] = 0x22;
+    }
+    pcs.pic_bypass_encdec = true;
+    pcs.is16bitPipeline = true;
+    l18_picmgmt::resetEncodePassNeighborArrays(pcs, 1);
+    for (int k = 0; k < 6; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0x22);
+    }
+    for (int k = 6; k < 11; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0xFF);
+    }
+    for (int k = 11; k < 14; ++k) {
+        CHECK(bytes[k * 2 + 1] == 0x22);
+    }
+}
+
+// 1:1 target: reset_enc_dec (enc_dec_process.c:171-207). The ed_ctx field
+// writes; the two lambda-hook calls (EB_8_BIT_MD=0 idx with EB_EIGHT_BIT,
+// EB_10_BIT_MD=1 idx with EB_TEN_BIT); the segment_index==0 branch: the
+// segmentation map reset only at tile group 0, and the ep-NA reset over the
+// tile group's tile rectangle (tile_idx = c + r * tile_cols).
+TEST_CASE("encdec resetEncDec threads the lambda hook and walks the tile group") {
+    std::uint8_t segData[16];
+    l18_picmgmt::SegmentationNeighborMap segMap;
+    segMap.data = segData;
+    segMap.mapSize = 16;
+    std::memset(segData, 0, sizeof(segData));
+
+    std::uint8_t naBytes[28];
+    l18_picmgmt::NeighborArrayUnit naUnits[28];
+    for (int i = 0; i < 28; ++i) {
+        naBytes[i] = 0x11;
+        naUnits[i].left_array = &naBytes[i];
+        naUnits[i].left_array_size = 1;
+        naUnits[i].top_array = nullptr;
+        naUnits[i].top_left_array = nullptr;
+        naUnits[i].top_array_size = 0;
+        naUnits[i].top_left_array_size = 0;
+        naUnits[i].unit_size = 1;
+        naUnits[i].granularity_log2 = 2;
+    }
+    l18_picmgmt::NeighborArrayUnit* naPtrs[28];
+    for (int i = 0; i < 28; ++i) {
+        naPtrs[i] = &naUnits[i];
+    }
+    // A 2x1 tile strip: tile_idx in {0, 1}; NA kind k occupies the two-slot
+    // slice [2k, 2k+1] -> 14 kinds fill all 28 slots.
+    l18_picmgmt::EpNaCarrier ep;
+    ep.ep_luma_recon_na = &naPtrs[0];
+    ep.ep_cb_recon_na = &naPtrs[2];
+    ep.ep_cr_recon_na = &naPtrs[4];
+    ep.ep_luma_dc_sign_level_coeff_na = &naPtrs[6];
+    ep.ep_cb_dc_sign_level_coeff_na = &naPtrs[8];
+    ep.ep_cr_dc_sign_level_coeff_na = &naPtrs[10];
+    ep.ep_luma_dc_sign_level_coeff_na_update = &naPtrs[12];
+    ep.ep_cb_dc_sign_level_coeff_na_update = &naPtrs[14];
+    ep.ep_cr_dc_sign_level_coeff_na_update = &naPtrs[16];
+    ep.ep_partition_context_na = &naPtrs[18];
+    ep.ep_txfm_context_na = &naPtrs[20];
+    ep.ep_luma_recon_na_16bit = &naPtrs[22];
+    ep.ep_cb_recon_na_16bit = &naPtrs[24];
+    ep.ep_cr_recon_na_16bit = &naPtrs[26];
+    ep.pic_bypass_encdec = false;
+    ep.is16bitPipeline = false;
+
+    bool is16 = true;
+    std::uint32_t bitDepth = 0xEE;
+    std::uint32_t fastLambda[2] = {0xAAAA, 0xAAAA};
+    std::uint32_t fullLambda[2] = {0xBBBB, 0xBBBB};
+    struct LambdaLog {
+        int bitDepth;
+        std::uint32_t baseQ;
+        int calls;
+    } lambdaLog = {0, 0, 0};
+    l18_picmgmt::EncDecLambdaHook lambda;
+    lambda.userData = &lambdaLog;
+    lambda.assign = [](void* ud, std::uint32_t* fast, std::uint32_t* full, int bit_depth, std::uint32_t base_q_idx) {
+        auto* log = static_cast<LambdaLog*>(ud);
+        log->bitDepth = bit_depth;
+        log->baseQ = base_q_idx;
+        ++log->calls;
+        *fast = 77;
+        *full = 88;
+    };
+
+    l18_picmgmt::TileGroupInfo tgs[1];
+    tgs[0].tile_group_tile_start_x = 0;
+    tgs[0].tile_group_tile_start_y = 0;
+    tgs[0].tile_group_tile_end_x = 2;
+    tgs[0].tile_group_tile_end_y = 1; // a 2x1 tile strip
+
+    l18_picmgmt::ResetEncDecCarrier c;
+    c.ed_is16bit = &is16;
+    c.ed_bit_depth = &bitDepth;
+    c.ed_tile_group_index = 0;
+    c.ed_pic_fast_lambda = fastLambda;
+    c.ed_pic_full_lambda = fullLambda;
+    c.lambda = lambda;
+    c.scs_is16bitPipeline = false;
+    c.scs_encoder_bit_depth = 8;
+    c.base_q_idx = 123;
+    c.tile_group_info = tgs;
+    c.tile_cols = 2;
+    c.segmentation_neighbor_map = &segMap;
+    c.ep_na = &ep;
+
+    // segment_index != 0: no resets, only the field writes + lambda pair.
+    l18_picmgmt::resetEncDec(&c, 5);
+    CHECK(is16 == false);
+    CHECK(bitDepth == 8);
+    CHECK(lambdaLog.calls == 2);
+    CHECK(lambdaLog.bitDepth == 10);
+    CHECK(lambdaLog.baseQ == 123);
+    CHECK(fastLambda[0] == 77);
+    CHECK(fastLambda[1] == 77);
+    CHECK(fullLambda[1] == 88);
+    // No segmentation reset (segment != 0).
+    CHECK(segData[0] == 0);
+    // No NA reset.
+    CHECK(naBytes[2] == 0x11);
+
+    // segment_index == 0 at tile group 0: the seg map + both tiles' NAs.
+    l18_picmgmt::resetEncDec(&c, 0);
+    CHECK(segData[0] == 0xFF);
+    // The 2x1 strip covers tile_idx {0, 1}: every 8-bit kind's two slots
+    // reset (kinds 0-10 = slots 0..21); the 16-bit trio (slots 22..27)
+    // stays poisoned (is16bitPipeline = false).
+    for (int i = 0; i < 22; ++i) {
+        CHECK(naBytes[i] == 0xFF);
+    }
+    for (int i = 22; i < 28; ++i) {
+        CHECK(naBytes[i] == 0x11);
+    }
+}
+
 
 
 // 1:1 target: the start-array walk (enc_dec_segments.c:84-105). For every SB

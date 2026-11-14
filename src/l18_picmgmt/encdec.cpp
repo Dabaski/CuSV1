@@ -273,4 +273,107 @@ void segmentWalkRange(const EncDecSegments* segments_ptr, std::uint32_t segment_
     out->segmentBandSize = segment_band_size;
 }
 
+// copy_mv_rate (enc_dec_process.c:36-56).
+void copyMvRate(const MdRateEstCtxCarrier* src, const FhdrCarrier* frm_hdr, MdRateEstCtxCarrier* dst) {
+    std::memcpy(dst->nmv_vec_cost, src->nmv_vec_cost, MV_JOINTS * sizeof(std::int32_t));
+
+    if (frm_hdr->allow_high_precision_mv) {
+        std::memcpy(dst->nmv_costs_hp, src->nmv_costs_hp, 2 * MV_VALS * sizeof(std::int32_t));
+    } else {
+        std::memcpy(dst->nmv_costs, src->nmv_costs, 2 * MV_VALS * sizeof(std::int32_t));
+    }
+
+    dst->nmvcoststack[0] = frm_hdr->allow_high_precision_mv ? &dst->nmv_costs_hp[0][MV_MAX]
+                                                            : &dst->nmv_costs[0][MV_MAX];
+    dst->nmvcoststack[1] = frm_hdr->allow_high_precision_mv ? &dst->nmv_costs_hp[1][MV_MAX]
+                                                            : &dst->nmv_costs[1][MV_MAX];
+
+    if (frm_hdr->allow_intrabc) {
+        std::memcpy(dst->dv_cost, src->dv_cost, 2 * MV_VALS * sizeof(std::int32_t));
+        std::memcpy(dst->dv_joint_cost, src->dv_joint_cost, MV_JOINTS * sizeof(std::int32_t));
+    }
+}
+
+// reset_segmentation_map (enc_dec_process.c:132-136).
+void resetSegmentationMap(SegmentationNeighborMap* segmentation_map) {
+    if (segmentation_map->data != nullptr) {
+        std::memset(segmentation_map->data, ~0, segmentation_map->mapSize);
+    }
+}
+
+// svt_aom_neighbor_array_unit_reset (neighbor_arrays.c:54-68). The
+// NEIGHBOR_ARRAY_INVALID constant is ~0 (neighbor_arrays.h:30).
+void neighborArrayUnitReset(NeighborArrayUnit* na_unit_ptr) {
+    if (na_unit_ptr->left_array) {
+        std::memset(na_unit_ptr->left_array, NEIGHBOR_ARRAY_INVALID,
+                    na_unit_ptr->unit_size * na_unit_ptr->left_array_size);
+    }
+    if (na_unit_ptr->top_array) {
+        std::memset(na_unit_ptr->top_array, NEIGHBOR_ARRAY_INVALID,
+                    na_unit_ptr->unit_size * na_unit_ptr->top_array_size);
+    }
+    if (na_unit_ptr->top_left_array) {
+        std::memset(na_unit_ptr->top_left_array, NEIGHBOR_ARRAY_INVALID,
+                    na_unit_ptr->unit_size * na_unit_ptr->top_left_array_size);
+    }
+}
+
+// reset_encode_pass_neighbor_arrays (enc_dec_process.c:141-166).
+void resetEncodePassNeighborArrays(const EpNaCarrier& pcs, std::uint16_t tile_idx) {
+    if (!pcs.pic_bypass_encdec) {
+        // 8-bit recon + 8-bit DC-sign coeff NAs are only consumed by
+        // perform_intra/inter_coding_loop, which is skipped when
+        // bypass_encdec=1 (early-return in encode_b). Skip the dead reset.
+        neighborArrayUnitReset(pcs.ep_luma_recon_na[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cb_recon_na[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cr_recon_na[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_luma_dc_sign_level_coeff_na[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cb_dc_sign_level_coeff_na[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cr_dc_sign_level_coeff_na[tile_idx]);
+    }
+    // _update / partition / txfm NAs are consumed under cdf_ctrl
+    // .update_coef/update_se independent of bypass_encdec; keep these resets
+    // unconditional.
+    neighborArrayUnitReset(pcs.ep_luma_dc_sign_level_coeff_na_update[tile_idx]);
+    neighborArrayUnitReset(pcs.ep_cb_dc_sign_level_coeff_na_update[tile_idx]);
+    neighborArrayUnitReset(pcs.ep_cr_dc_sign_level_coeff_na_update[tile_idx]);
+    neighborArrayUnitReset(pcs.ep_partition_context_na[tile_idx]);
+    neighborArrayUnitReset(pcs.ep_txfm_context_na[tile_idx]);
+    // TODO(Joel): 8-bit ep_luma_recon_na (Cb,Cr) when is_16bit==0?
+    if (pcs.is16bitPipeline && !pcs.pic_bypass_encdec) {
+        neighborArrayUnitReset(pcs.ep_luma_recon_na_16bit[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cb_recon_na_16bit[tile_idx]);
+        neighborArrayUnitReset(pcs.ep_cr_recon_na_16bit[tile_idx]);
+    }
+}
+
+// reset_enc_dec (enc_dec_process.c:171-207). The lambda call sites are
+// EB_8_BIT_MD (definitions.h:1857, = 0) with EB_EIGHT_BIT and
+// EB_10_BIT_MD (= 1) with EB_TEN_BIT - the array index is the MD enum, the
+// bit-depth argument is the EbBitDepth.
+void resetEncDec(ResetEncDecCarrier* c, std::uint32_t segment_index) {
+    *c->ed_is16bit  = c->scs_is16bitPipeline;
+    *c->ed_bit_depth = c->scs_encoder_bit_depth;
+    const std::uint16_t tile_group_idx = c->ed_tile_group_index;
+    c->lambda.assign(c->lambda.userData, &c->ed_pic_fast_lambda[0], &c->ed_pic_full_lambda[0], 8, c->base_q_idx);
+
+    c->lambda.assign(c->lambda.userData, &c->ed_pic_fast_lambda[1], &c->ed_pic_full_lambda[1], 10, c->base_q_idx);
+    if (segment_index == 0) {
+        if (c->ed_tile_group_index == 0) {
+            resetSegmentationMap(c->segmentation_neighbor_map);
+        }
+
+        for (std::uint16_t r = c->tile_group_info[tile_group_idx].tile_group_tile_start_y;
+             r < c->tile_group_info[tile_group_idx].tile_group_tile_end_y;
+             r++) {
+            for (std::uint16_t cx = c->tile_group_info[tile_group_idx].tile_group_tile_start_x;
+                 cx < c->tile_group_info[tile_group_idx].tile_group_tile_end_x;
+                 cx++) {
+                std::uint16_t tile_idx = static_cast<std::uint16_t>(cx + r * c->tile_cols);
+                resetEncodePassNeighborArrays(*c->ep_na, tile_idx);
+            }
+        }
+    }
+}
+
 } // namespace l18_picmgmt

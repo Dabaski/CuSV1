@@ -140,6 +140,164 @@ struct SegWalkRange {
 void segmentWalkRange(const EncDecSegments* segments_ptr, std::uint32_t segment_index,
                       std::uint32_t tile_group_width_in_sb, SegWalkRange* out);
 
+// ---------------------------------------------------------------------------
+// enc_dec_process.c spans (the reset family + copy_mv_rate).
+// ---------------------------------------------------------------------------
+
+// MV magnitude constants (cabac_context_model.h:189-:195, verbatim values;
+// duplicated from l16_rdo/rate_est.h - l18 cannot link l16, the SYM1
+// duplication precedent).
+#define MV_JOINTS 4
+#define MV_CLASSES 11
+#define CLASS0_BITS 1
+#define CLASS0_SIZE (1 << CLASS0_BITS)
+#define MV_OFFSET_BITS (MV_CLASSES + CLASS0_BITS - 2)
+#define MV_FP_SIZE 4
+#define MV_MAX_BITS (MV_CLASSES + CLASS0_BITS + 2)
+#define MV_MAX ((1 << MV_MAX_BITS) - 1)
+#define MV_VALS ((MV_MAX << 1) + 1)
+
+// MdRateEstimationContext (md_rate_estimation.h), minimal carry: exactly the
+// fields copy_mv_rate consumes (the AN17 struct-carry precedent; the full
+// context stays in l16 where its consumers live).
+struct MdRateEstCtxCarrier {
+    std::int32_t nmv_vec_cost[MV_JOINTS];
+    std::int32_t nmv_costs[2][MV_VALS];
+    std::int32_t nmv_costs_hp[2][MV_VALS];
+    const std::int32_t* nmvcoststack[2];
+    std::int32_t dv_cost[2][MV_VALS];
+    std::int32_t dv_joint_cost[MV_JOINTS];
+};
+
+// FrameHeader (frame_header.h), minimal carry: the two flags copy_mv_rate
+// reads.
+struct FhdrCarrier {
+    std::uint8_t allow_high_precision_mv;
+    std::uint8_t allow_intrabc;
+};
+
+// copy_mv_rate (enc_dec_process.c:36-56).
+void copyMvRate(const MdRateEstCtxCarrier* src, const FhdrCarrier* frm_hdr, MdRateEstCtxCarrier* dst);
+
+// reset_segmentation_map (enc_dec_process.c:132-136): memset
+// ~0 (i.e. 0xFF) over map_size when data is non-null.
+void resetSegmentationMap(SegmentationNeighborMap* segmentation_map);
+
+// NeighborArrayUnit (neighbor_arrays.h:41-51), the consumed field set +
+// svt_aom_neighbor_array_unit_reset (neighbor_arrays.c:54-68). Duplicated
+// from l6_pipeline/coding_loop_helpers.h - l18 cannot link l6 (the SYM1
+// duplication precedent); NEIGHBOR_ARRAY_INVALID = ~0 (neighbor_arrays.h:30).
+constexpr int NEIGHBOR_ARRAY_INVALID = ~0;
+struct NeighborArrayUnit {
+    std::uint8_t* left_array;
+    std::uint8_t* top_array;
+    std::uint8_t* top_left_array;
+    std::uint32_t left_array_size;
+    std::uint32_t top_array_size;
+    std::uint32_t top_left_array_size;
+    std::uint8_t unit_size;
+    std::uint8_t granularity_log2;
+};
+void neighborArrayUnitReset(NeighborArrayUnit* na_unit_ptr);
+
+// reset_encode_pass_neighbor_arrays (enc_dec_process.c:141-166): the pcs
+// ep_* neighbor-array slice, indexed [tile_idx]. The SVT_EFFECTIVE_IS_16BIT_
+// PIPELINE fork threads as the is16bitPipeline parameter (the CONFIG macro
+// is an identity at the pinned build, EbConfigMacros.h:292-:294).
+struct EpNaCarrier {
+    NeighborArrayUnit* const* ep_luma_recon_na;                  // [tile]
+    NeighborArrayUnit* const* ep_cb_recon_na;                    // [tile]
+    NeighborArrayUnit* const* ep_cr_recon_na;                    // [tile]
+    NeighborArrayUnit* const* ep_luma_dc_sign_level_coeff_na;   // [tile]
+    NeighborArrayUnit* const* ep_cb_dc_sign_level_coeff_na;     // [tile]
+    NeighborArrayUnit* const* ep_cr_dc_sign_level_coeff_na;     // [tile]
+    NeighborArrayUnit* const* ep_luma_dc_sign_level_coeff_na_update; // [tile]
+    NeighborArrayUnit* const* ep_cb_dc_sign_level_coeff_na_update;   // [tile]
+    NeighborArrayUnit* const* ep_cr_dc_sign_level_coeff_na_update;   // [tile]
+    NeighborArrayUnit* const* ep_partition_context_na;          // [tile]
+    NeighborArrayUnit* const* ep_txfm_context_na;               // [tile]
+    NeighborArrayUnit* const* ep_luma_recon_na_16bit;           // [tile]
+    NeighborArrayUnit* const* ep_cb_recon_na_16bit;             // [tile]
+    NeighborArrayUnit* const* ep_cr_recon_na_16bit;             // [tile]
+    bool pic_bypass_encdec;
+    bool is16bitPipeline;
+};
+void resetEncodePassNeighborArrays(const EpNaCarrier& pcs, std::uint16_t tile_idx);
+
+// TileGroupInfo (pcs.h:421-:433), verbatim fields.
+struct TileGroupInfo {
+    std::uint16_t tile_group_sb_start_x;
+    std::uint16_t tile_group_sb_start_y;
+    std::uint16_t tile_group_sb_end_x;
+    std::uint16_t tile_group_sb_end_y;
+    std::uint16_t tile_group_width_in_sb;
+    std::uint16_t tile_group_height_in_sb;
+    std::uint16_t tile_group_tile_start_x;
+    std::uint16_t tile_group_tile_start_y;
+    std::uint16_t tile_group_tile_end_x;
+    std::uint16_t tile_group_tile_end_y;
+};
+
+// The svt_aom_lambda_assign call (enc_dec_process.c:176-:188) threads as a
+// hook (named deviation: the l15_rc link wall - the landed lambdaAssign is
+// l15's, l18 cannot link l15, the SYM1 precedent).
+struct EncDecLambdaHook {
+    void* userData;
+    void (*assign)(void* userData, std::uint32_t* fast_lambda, std::uint32_t* full_lambda, int bit_depth,
+                   std::uint32_t base_q_idx);
+};
+
+// reset_enc_dec (enc_dec_process.c:171-207): the ed_ctx field writes, the
+// two lambda-hook calls, the segment-0 tile-group walk resetting the
+// segmentation map (tile group 0 only) and every tile's ep NA arrays
+// (tile_idx = c + r * tile_cols).
+struct ResetEncDecCarrier {
+    bool* ed_is16bit;         // ed_ctx->is_16bit (written)
+    std::uint32_t* ed_bit_depth; // ed_ctx->bit_depth (written)
+    std::uint16_t ed_tile_group_index; // ed_ctx->tile_group_index (read)
+    std::uint32_t* ed_pic_fast_lambda; // [2], written through the hook
+    std::uint32_t* ed_pic_full_lambda; // [2], written through the hook
+    EncDecLambdaHook lambda;
+    bool scs_is16bitPipeline; // SVT_EFFECTIVE_IS_16BIT_PIPELINE(scs->is_16bit_pipeline)
+    std::uint32_t scs_encoder_bit_depth; // scs->static_config.encoder_bit_depth
+    std::uint32_t base_q_idx; // ppcs->frm_hdr.quantization_params.base_q_idx
+    const TileGroupInfo* tile_group_info; // ppcs->tile_group_info, indexed [ed_tile_group_index]
+    std::uint8_t tile_cols;   // ppcs->av1_cm->tiles_info.tile_cols
+    SegmentationNeighborMap* segmentation_neighbor_map;
+    const EpNaCarrier* ep_na;
+};
+void resetEncDec(ResetEncDecCarrier* c, std::uint32_t segment_index);
+
+// ---------------------------------------------------------------------------
+// enc_dec_results.h carriers. The creator (enc_dec_results.c:22-30) is the
+// EB_NEW pool shell - parked named; the struct fields carry verbatim.
+// ---------------------------------------------------------------------------
+
+// EncDecResults (enc_dec_results.h:24-27), verbatim fields.
+struct EncDecResults {
+    void* pcs_wrapper;
+};
+
+// DlfResults (enc_dec_results.h:29-33), verbatim fields.
+struct DlfResults {
+    void* pcs_wrapper;
+    std::uint32_t segment_index;
+};
+
+// CdefResults (enc_dec_results.h:35-39), verbatim fields.
+struct CdefResults {
+    void* pcs_wrapper;
+    std::uint32_t segment_index;
+};
+
+// RestResults (enc_dec_results.h:41-45), verbatim fields.
+struct RestResults {
+    void* pcs_wrapper;
+    std::uint16_t tile_index;
+};
+
+
+
 
 
 } // namespace l18_picmgmt
