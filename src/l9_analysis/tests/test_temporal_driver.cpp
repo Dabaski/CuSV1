@@ -1183,9 +1183,11 @@ TEST_CASE("l9 temporal tfSegAccStep accumulation and completion gate") {
 TEST_CASE("l9 temporal RC carries diff-verify against the reference files") {
     using analysis::temporal::tfConvertQindexToQFp8;
     using analysis::temporal::tfComputeQdeltaFp;
-    // Parse the 8-bit ac_qlookup_QTX row out of inv_transforms.c.
+    // Parse the 8-bit ac_qlookup_QTX row out of inv_transforms.c. The
+    // reference root is a compile definition (ctest's CWD is the build
+    // dir).
     std::vector<int> ref;
-    std::ifstream f("third_party/SVT-AV1/Source/Lib/Codec/inv_transforms.c");
+    std::ifstream f(TF_REFERENCE_ROOT "/third_party/SVT-AV1/Source/Lib/Codec/inv_transforms.c");
     REQUIRE(f.good());
     std::string line;
     bool inArr = false;
