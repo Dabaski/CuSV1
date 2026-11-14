@@ -189,6 +189,46 @@ int countColorsHighbd(const std::uint16_t* src, int stride, int rows, int cols, 
     return n;
 }
 
+// block_size_wide / block_size_high (common_utils.c:286-290).
+const std::uint8_t kBlockSizeWide[22] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                                         64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+const std::uint8_t kBlockSizeHigh[22] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                                         32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
+
+// svt_aom_get_block_dimensions (palette.c:217-246). The xd wall is
+// threaded: mb_to_bottom_edge / mb_to_right_edge arrive as parameters
+// (1/8-pel units); subsampling is the reference's own 4:2:0 ternary.
+void getBlockDimensions(segmentation::BlockSize bsize, int plane, int mbToBottomEdge, int mbToRightEdge, int* width,
+                        int* height, int* rowsWithinBounds, int* colsWithinBounds) {
+    const int block_height = kBlockSizeHigh[static_cast<int>(bsize)];
+    const int block_width = kBlockSizeWide[static_cast<int>(bsize)];
+    const int block_rows = (mbToBottomEdge >= 0) ? block_height : (mbToBottomEdge >> 3) + block_height;
+    const int block_cols = (mbToRightEdge >= 0) ? block_width : (mbToRightEdge >> 3) + block_width;
+
+    const std::uint8_t subsampling_x = plane == 0 ? 0 : 1;
+    const std::uint8_t subsampling_y = plane == 0 ? 0 : 1;
+
+    assert(block_width >= block_cols);
+    assert(block_height >= block_rows);
+    const int plane_block_width = block_width >> subsampling_x;
+    const int plane_block_height = block_height >> subsampling_y;
+    // Special handling for chroma sub8x8.
+    const int is_chroma_sub8_x = plane > 0 && plane_block_width < 4;
+    const int is_chroma_sub8_y = plane > 0 && plane_block_height < 4;
+    if (width) {
+        *width = plane_block_width + 2 * is_chroma_sub8_x;
+    }
+    if (height) {
+        *height = plane_block_height + 2 * is_chroma_sub8_y;
+    }
+    if (rowsWithinBounds) {
+        *rowsWithinBounds = (block_rows >> subsampling_y) + 2 * is_chroma_sub8_y;
+    }
+    if (colsWithinBounds) {
+        *colsWithinBounds = (block_cols >> subsampling_x) + 2 * is_chroma_sub8_x;
+    }
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:

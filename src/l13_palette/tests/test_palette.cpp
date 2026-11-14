@@ -726,3 +726,106 @@ TEST_CASE("countColorsHighbd out-of-range pixel returns 0 mid-walk") {
     CHECK(counts[3] == 2); // only the first TWO pixels were counted
     CHECK(counts[0] == 0); // nothing else touched
 }
+
+TEST_CASE("block size tables match the reference rows") {
+    // common_utils.c:286-290, BLOCK_SIZES_ALL order. The test-side copy is
+    // a SECOND transcription (RC1 paired-metric caveat: this is a
+    // transcription check, the runtime use in getBlockDimensions is what
+    // the S2 algorithm tests exercise).
+    static const uint8_t wide[22] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                                     64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+    static const uint8_t high[22] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                                     32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
+    for (int b = 0; b < 22; ++b) {
+        CHECK(l13_palette::kBlockSizeWide[b] == wide[b]);
+        CHECK(l13_palette::kBlockSizeHigh[b] == high[b]);
+    }
+}
+
+TEST_CASE("getBlockDimensions fully-inside block over all 22 bsizes and both planes") {
+    // 1:1 target: svt_aom_get_block_dimensions (palette.c:217-246) with
+    // xd->mb_to_bottom_edge/mb_to_right_edge threaded (>= 0 -> full block).
+    // Independent oracle: the dims are the well-known AV1 block geometry,
+    // computed here from (wide, high) pairs WITHOUT the port's table.
+    static const int w[22] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                              64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+    static const int h[22] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                              32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
+    for (int b = 0; b < 22; ++b) {
+        for (int plane = 0; plane <= 1; ++plane) {
+            const int sub = plane == 0 ? 0 : 1;
+            // The +2 sub8x8 quirk recomputed independently (the reference's
+            // palette.c:232-233 rule, not read from the port).
+            const auto pad = [&](int d) { return (d >> sub) + ((plane > 0 && (d >> sub) < 4) ? 2 : 0); };
+            int width = -1, height = -1, rows = -1, cols = -1;
+            l13_palette::getBlockDimensions(static_cast<l13_palette::segmentation::BlockSize>(b), plane,
+                                            8 * 1024, 8 * 1024, // positive edges = fully inside
+                                            &width, &height, &rows, &cols);
+            CHECK(width == pad(w[b]));
+            CHECK(height == pad(h[b]));
+            CHECK(rows == pad(h[b]));
+            CHECK(cols == pad(w[b]));
+        }
+    }
+}
+
+TEST_CASE("getBlockDimensions chroma sub8x8 +2 quirk") {
+    // palette.c:232-238: for plane > 0 a plane dim < 4 gets +2 (both the
+    // padded dimension AND the within-bounds one). 4X4 chroma: 2 -> 4;
+    // 4X8 chroma: width 2 -> 4, height 4 stays; 8X4 chroma: height 2 -> 4.
+    int width, height, rows, cols;
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_4X4, 1, 1024, 1024, &width, &height,
+                                    &rows, &cols);
+    CHECK(width == 4);
+    CHECK(height == 4);
+    CHECK(rows == 4);
+    CHECK(cols == 4);
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_4X8, 1, 1024, 1024, &width, &height,
+                                    &rows, &cols);
+    CHECK(width == 4);
+    CHECK(height == 4);
+    CHECK(rows == 4); // (8 >> 1) + 2
+    CHECK(cols == 4);
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_8X4, 1, 1024, 1024, &width, &height,
+                                    &rows, &cols);
+    CHECK(width == 4);
+    CHECK(height == 4);
+    CHECK(rows == 4);
+    CHECK(cols == 4);
+    // Luma never gets the +2.
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_4X4, 0, 1024, 1024, &width, &height,
+                                    &rows, &cols);
+    CHECK(width == 4);
+    CHECK(rows == 4);
+}
+
+TEST_CASE("getBlockDimensions bottom/right clamps bite only on negative edges") {
+    // palette.c:221-222: a negative edge clips rows/cols to
+    // (edge >> 3) + block_dim (the 1/8-pel overshoot back in pixels);
+    // the PAD dims (width/height) stay full. Fully negative (-8 = 1 px
+    // overshoot on a 4x4) and zero edges enumerated.
+    int width, height, rows, cols;
+    // mb_to_bottom_edge = -8 (1 pixel of the block is past the bottom).
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_8X8, 0, -8, 1024, &width, &height,
+                                    &rows, &cols);
+    CHECK(width == 8);
+    CHECK(height == 8);
+    CHECK(rows == 7);
+    CHECK(cols == 8);
+    // Both edges clipped.
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_16X16, 0, -24, -40, &width, &height,
+                                    &rows, &cols);
+    CHECK(rows == 13); // (16 - 3)
+    CHECK(cols == 11); // (16 - 5)
+    CHECK(width == 16);
+    CHECK(height == 16);
+    // Zero edge = fully inside (>= 0 branch).
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_8X8, 0, 0, 0, &width, &height, &rows,
+                                    &cols);
+    CHECK(rows == 8);
+    CHECK(cols == 8);
+    // The NULL contract: every out pointer is optional (palette.c:234-245).
+    l13_palette::getBlockDimensions(l13_palette::segmentation::BlockSize::BLOCK_8X8, 0, 0, 0, nullptr, nullptr, &rows,
+                                    nullptr);
+    CHECK(rows == 8);
+}

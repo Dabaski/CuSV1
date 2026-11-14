@@ -48,6 +48,8 @@
 
 #include <cstdint>
 
+#include "segmentation.h"
+
 namespace l13_palette {
 
 // definitions.h:380 PALETTE_MAX_SIZE / :382 PALETTE_MIN_SIZE.
@@ -116,6 +118,21 @@ int countColors(const std::uint8_t* src, int stride, int rows, int cols, int* va
 // no such branch - uint8_t is always in range), leaving val_count
 // partially filled.
 int countColorsHighbd(const std::uint16_t* src, int stride, int rows, int cols, int bitDepth, int* valCount);
+
+// block_size_wide / block_size_high (common_utils.c:286-290), the
+// BLOCK_SIZES_ALL (22) order matching segmentation::BlockSize.
+extern const std::uint8_t kBlockSizeWide[22];
+extern const std::uint8_t kBlockSizeHigh[22];
+
+// svt_aom_get_block_dimensions (palette.c:217-246). DEVIATION (named):
+// xd->mb_to_bottom_edge / mb_to_right_edge are threaded as int parameters
+// (the reference's 1/8-pel units); the subsampling is the reference's own
+// hardwired 4:2:0 ternary (plane == 0 ? 0 : 1, palette.c:224-225). The
+// chroma sub8x8 quirk: a plane dim < 4 gets +2 (palette.c:232-233), on
+// both the padded dim and the within-bounds dim. Every out pointer is
+// optional (the reference's `if (width)` guards).
+void getBlockDimensions(segmentation::BlockSize bsize, int plane, int mbToBottomEdge, int mbToRightEdge, int* width,
+                        int* height, int* rowsWithinBounds, int* colsWithinBounds);
 
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k
