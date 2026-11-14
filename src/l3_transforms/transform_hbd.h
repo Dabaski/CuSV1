@@ -159,6 +159,11 @@ enum class TxCoeffShapeHb { DEFAULT_SHAPE = 0, N2_SHAPE = 1, N4_SHAPE = 2, ONLY_
 void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txSize,
                   TxCoeffShapeHb pfShape, int bitDepth, int isHbd);
 
+// svt_av1_fwht4x4_c (transforms.c:3369-3421), the fwd side of the lossless
+// WHT pair (transforms.h:113 declares it as av1_fwht4x4_c); UNIT_QUANT_FACTOR
+// = 4 (transforms.h:25-26). bd-free.
+void fwdFwht4x4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride);
+
 // svt_av1_highbd_fwd_txfm (transforms.c:3970-4035) + the default-shape
 // per-size statics (:3726-3834); TX_4X4 is the reference's no-op (the hack
 // comment); the behavior is bd-free
@@ -187,23 +192,70 @@ std::int32_t qzbinFactorBd(std::int32_t q, int bd);
 // surface, parked
 void buildQuantTablesBd(std::int32_t qindex, int bd, QuantTables& tables);
 
-// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), qm/iqm NULL-folded
-// (wt = iwt = 1 << AOM_QM_BITS, the landed quantizeBN fold). NO int16 clamp
-// on the round add (that clamp exists only in the lowbd svt_aom_quantize_b_c,
-// :67) and the pre-scan COLLECTS every out-of-bin index (no early break).
+// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), the qm/iqm branches LIVE
+// (:103, :119-:127 - the A1Q NULL fold RESOLVES here: qm/iqm default to
+// nullptr and the branches go live, wt = qm[rc] / iwt = iqm[rc] else
+// 1 << AOM_QM_BITS = 32). NO int16 clamp on the round add (that clamp exists
+// only in the lowbd svt_aom_quantize_b_c, :67) and the pre-scan COLLECTS
+// every out-of-bin index (no early break). The pre-scan product coeff * wt
+// is int32 in the reference - callers keep |coeff| below 2^24 when qm is
+// live.
 void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                  int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                 std::uint16_t* eob);
+                 std::uint16_t* eob, const std::uint8_t* qm = nullptr,
+                 const std::uint8_t* iqm = nullptr);
 
-// highbd_quantize_fp_helper_c (full_loop.c:329-397) qm/iqm NULL branch +
-// the svt_av1_highbd_quantize_fp_c facade (:399-418); zbin/quant_shift/
-// iscan are unused in the NULL branch (the reference (void)s them). NO
-// int16 clamp on the round add (the lowbd quantize_fp_helper_c clamps at
-// :245); the else branch zeroes qcoeff/dqcoeff per position (the scan is a
-// permutation, so every position is written exactly once).
+// highbd_quantize_fp_helper_c (full_loop.c:329-397) with the qm branch LIVE
+// (:342-:366 - the A1Q NULL fold RESOLVES here) + the svt_av1_highbd_
+// quantize_fp_c facade (:399-418). zbin/quant_shift/iscan are unused in the
+// reference helper ((void)s them). NO int16 clamp on the round add (the
+// lowbd quantize_fp_helper_c clamps at :245); the else branch zeroes
+// qcoeff/dqcoeff per position (the scan is a permutation, so every position
+// is written exactly once).
 void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                   int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                  std::uint16_t* eob);
+                  std::uint16_t* eob, const std::uint8_t* qm = nullptr,
+                  const std::uint8_t* iqm = nullptr);
+
+// A1R slice 4: QuantParam (transforms.h:85-90) - the qparam carrier of the
+// quantize facades. QmVal = uint8_t (definitions.h:987).
+struct QuantParamHb {
+    std::int32_t logScale;
+    TxSize txSize;
+    const std::uint8_t* qmatrix;
+    const std::uint8_t* iqmatrix;
+};
+
+// svt_av1_highbd_quantize_b_facade (full_loop.c:139-179, the CONFIG=1
+// surface per the TXH1 hbd-twin precedent). The MacroblockPlane pull
+// (p->zbin_qtx / round_qtx / quant_qtx / quant_shift_qtx / dequant_qtx)
+// threads as the QuantTables carrier; sc->scan / sc->iscan thread as
+// pointers (the cores (void) the iscan, as the reference does). The route
+// is (qmatrix || iqmatrix) -> the qm-live core, else the NULL core.
+void quantizeBFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                       const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                       std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam);
+
+// svt_av1_highbd_quantize_fp_facade (full_loop.c:535-572). THE REFERENCE
+// ASYMMETRY: this facade routes on (qmatrix != NULL && iqmatrix != NULL) -
+// an AND gate, unlike the b facade's OR.
+void quantizeFpFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                        const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                        std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam);
+
+// svt_av1_highbd_quantize_fp_qm_c (full_loop.c:574-594) - the forwarding
+// entry, NOT CONFIG-gated in the reference.
+void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                    int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                    std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm);
+
+// A1R slice 5: the rect-tx pair (transforms.h:44-:82). is_rect_tx is
+// tx_size >= TX_SIZES (TX_SIZES = TX_4X8 = index 5); is_rect_tx_allowed_
+// bsize carries the 22-entry BLOCK_SIZES_ALL lut verbatim (bsize threads as
+// the BLOCK_SIZES_ALL index, the l14 blocksizeToTxsize precedent). The
+// MbModeInfo-walled is_rect_tx_allowed (:77-:82) stays parked.
+bool isRectTx(TxSize size);
+bool isRectTxAllowedBsize(int bsize);
 
 // av1_get_tx_scale (coefficients.h:48-52) over tx_size_2d (:44-46): the
 // log_scale used by the quantizer entries

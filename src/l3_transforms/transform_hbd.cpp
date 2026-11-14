@@ -845,6 +845,65 @@ void genFwdStageRangeHb(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
     }
 }
 
+// svt_av1_fwht4x4_c (transforms.c:3369-3421). The first pass runs the
+// butterfly over COLUMNS (ip_pass0 advances one input column per iteration,
+// reading down the stride) and stores each column's outputs TRANSPOSED
+// (op[0]=a1, op[1]=c1, op[2]=d1, op[3]=b1, :3389-:3392); the second pass then
+// reads that transposed temp per column (ip[4*0..4*3]) and scales by
+// UNIT_QUANT_FACTOR (transforms.h:25-26).
+void fwdFwht4x4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride) {
+    std::int64_t a1 = 0, b1 = 0, c1 = 0, d1 = 0, e1 = 0;
+    const std::int16_t* ipPass0 = input;
+    const std::int32_t* ip = nullptr;
+    std::int32_t* op = output;
+
+    for (int i = 0; i < 4; i++) {
+        a1 = ipPass0[0 * stride];
+        b1 = ipPass0[1 * stride];
+        c1 = ipPass0[2 * stride];
+        d1 = ipPass0[3 * stride];
+
+        a1 += b1;
+        d1 = d1 - c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[0] = static_cast<std::int32_t>(a1);
+        op[1] = static_cast<std::int32_t>(c1);
+        op[2] = static_cast<std::int32_t>(d1);
+        op[3] = static_cast<std::int32_t>(b1);
+
+        ipPass0++;
+        op += 4;
+    }
+    ip = output;
+    op = output;
+
+    for (int i = 0; i < 4; i++) {
+        a1 = ip[4 * 0];
+        b1 = ip[4 * 1];
+        c1 = ip[4 * 2];
+        d1 = ip[4 * 3];
+
+        a1 += b1;
+        d1 -= c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[4 * 0] = static_cast<std::int32_t>(a1 * (1 << 2));
+        op[4 * 1] = static_cast<std::int32_t>(c1 * (1 << 2));
+        op[4 * 2] = static_cast<std::int32_t>(d1 * (1 << 2));
+        op[4 * 3] = static_cast<std::int32_t>(b1 * (1 << 2));
+
+        ip++;
+        op++;
+    }
+}
+
 // svt_av1_wht_fwd_txfm (transforms.c:4037-4057)
 void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txSize,
                   TxCoeffShapeHb pfShape, int bitDepth, int isHbd) {
@@ -1044,15 +1103,15 @@ void buildQuantTablesBd(std::int32_t qindex, int bd, QuantTables& tables) {
     }
 }
 
-// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), qm/iqm NULL-folded
-// (wt = iwt = 1 << AOM_QM_BITS = 32, inv_transforms.h:27 - the landed
-// quantizeBN fold). The (dequant * iwt + (1 << (AOM_QM_BITS - 1))) >>
-// AOM_QM_BITS fold is exact (= dequant) at iwt = 32. intptr_t idx_arr ->
-// int32_t (indices < 4096 fit, named deviation). Reference-shape memset
-// zero-fill up front.
+// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), the qm/iqm branches LIVE
+// (the A1Q NULL fold RESOLVES: qm/iqm nullptr -> wt = iwt = 1 << AOM_QM_BITS
+// = 32, inv_transforms.h:27). The iwt rounding in the dequant row is the
+// reference's own bias: (dequant * iwt + (1 << (AOM_QM_BITS - 1))) >>
+// AOM_QM_BITS (:127). intptr_t idx_arr -> int32_t (indices < 4096 fit, named
+// deviation). Reference-shape per-position zero-fill.
 void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                  int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                 std::uint16_t* eob) {
+                 std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
     const std::int32_t zbins[2] = {
         static_cast<std::int32_t>((tables.zbin[0] + ((1 << logScale) >> 1)) >> logScale),
         static_cast<std::int32_t>((tables.zbin[1] + ((1 << logScale) >> 1)) >> logScale)};
@@ -1067,7 +1126,7 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
     // Pre-scan pass: collect EVERY out-of-bin index (no early break)
     for (int i = 0; i < nCoeffs; ++i) {
         const int rc = scan[i];
-        const std::int32_t wt = (1 << 5);
+        const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
         const std::int32_t coeffVal = coeff[rc] * wt;
         if (coeffVal >= (zbins[rc != 0] * (1 << 5)) || coeffVal <= (nzbins[rc != 0] * (1 << 5))) {
             idxArr[idx++] = i;
@@ -1078,15 +1137,18 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
         const int rc = scan[idxArr[i]];
         const std::int32_t coeffVal = coeff[rc];
         const int coeffSign = coeffVal < 0 ? -1 : 0;
+        const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
+        const std::int32_t iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
         const std::int32_t absCoeff = (coeffVal ^ coeffSign) - coeffSign;
         const std::int64_t tmp1 =
             absCoeff + ((tables.round[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
-        const std::int64_t tmpw = tmp1 * (1 << 5);
+        const std::int64_t tmpw = tmp1 * wt;
         const std::int64_t tmp2 = ((tmpw * tables.quant[rc != 0]) >> 16) + tmpw;
         const std::int32_t absQcoeff =
             static_cast<std::int32_t>((tmp2 * tables.quantShift[rc != 0]) >> (16 - logScale + 5));
         qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
-        const std::int32_t dequant = tables.dequant[rc != 0];
+        const std::int32_t dequant =
+            (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
         const std::int32_t absDqcoeff = static_cast<std::int32_t>(
             (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
         dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
@@ -1097,15 +1159,49 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
     *eob = static_cast<std::uint16_t>(eobVal + 1);
 }
 
-// highbd_quantize_fp_helper_c (full_loop.c:329-397) qm/iqm NULL branch +
-// the svt_av1_highbd_quantize_fp_c facade (:399-418). The qm branch
-// (:342-366) is PARKED with the qm family (q_matrices.h named 0% policy).
-// Reference shape: per-position zeroing in the else branch (no memset).
+// highbd_quantize_fp_helper_c (full_loop.c:329-397) with the qm branch LIVE
+// (:342-:366, the A1Q NULL fold RESOLVES) + the svt_av1_highbd_quantize_fp_c
+// facade (:399-418). The qm threshold is
+// abs_coeff * wt >= dequant << (AOM_QM_BITS - (1 + log_scale)) (:353) and the
+// quant row carries wt into the shift: (tmp * quant_fp * wt) >> (shift +
+// AOM_QM_BITS) (:355). Reference shape: per-position zeroing in the else
+// branch (no memset).
 void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                   int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                  std::uint16_t* eob) {
+                  std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
     const int shift = 16 - logScale;
     int eobVal = -1;
+    if (qm != nullptr || iqm != nullptr) {
+        // Quantization pass: All coefficients with index >= zero_flag are
+        // skippable. Note: zero_flag can be zero.
+        for (int i = 0; i < nCoeffs; ++i) {
+            const int rc = scan[i];
+            const int coeffVal = coeff[rc];
+            const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
+            const std::int32_t iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
+            const std::int32_t dequant = (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
+            const int coeffSign = coeffVal < 0 ? -1 : 0;
+            const std::int64_t absCoeff = (coeffVal ^ coeffSign) - coeffSign;
+            if (absCoeff * wt >= (tables.dequant[rc != 0] << (5 - (1 + logScale)))) {
+                const std::int64_t tmp =
+                    absCoeff + ((tables.roundFp[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
+                const int absQcoeff = static_cast<int>(
+                    (tmp * tables.quantFp[rc != 0] * wt) >> (shift + 5));
+                qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
+                const std::int32_t absDqcoeff = static_cast<std::int32_t>(
+                    (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
+                dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
+                if (absQcoeff) {
+                    eobVal = i;
+                }
+            } else {
+                qcoeff[rc] = 0;
+                dqcoeff[rc] = 0;
+            }
+        }
+        *eob = static_cast<std::uint16_t>(eobVal + 1);
+        return;
+    }
     const std::int32_t logScaledRoundArr[2] = {
         static_cast<std::int32_t>((tables.roundFp[0] + ((1 << logScale) >> 1)) >> logScale),
         static_cast<std::int32_t>((tables.roundFp[1] + ((1 << logScale) >> 1)) >> logScale)};
@@ -1131,6 +1227,86 @@ void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const st
         }
     }
     *eob = static_cast<std::uint16_t>(eobVal + 1);
+}
+
+// A1R slice 4: the highbd quantize facades. The reference signature is
+// (coeff_ptr, n_coeffs, const MacroblockPlane* p, qcoeff_ptr, dqcoeff_ptr,
+// eob_ptr, const ScanOrder* sc, const QuantParam* qparam); the port threads
+// the plane arrays as the QuantTables carrier and sc as two pointers.
+void quantizeBFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                       const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                       std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam) {
+    const std::uint8_t* qmPtr = qparam.qmatrix;
+    const std::uint8_t* iqmPtr = qparam.iqmatrix;
+    if (qmPtr || iqmPtr) {
+        quantizeBHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, qmPtr,
+                    iqmPtr);
+    } else {
+        quantizeBHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, nullptr,
+                    nullptr);
+    }
+    (void)iscan;
+    assert(qparam.logScale <= 2);
+}
+
+void quantizeFpFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                        const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                        std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam) {
+    const std::uint8_t* qmPtr = qparam.qmatrix;
+    const std::uint8_t* iqmPtr = qparam.iqmatrix;
+    if (qmPtr != nullptr && iqmPtr != nullptr) {
+        quantizeFpHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, qmPtr,
+                     iqmPtr);
+    } else {
+        quantizeFpHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, nullptr,
+                     nullptr);
+    }
+    (void)iscan;
+}
+
+// svt_av1_highbd_quantize_fp_qm_c (full_loop.c:574-594): the forwarding
+// entry (NOT CONFIG-gated in the reference)
+void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                    int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                    std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
+    quantizeFpHb(coeff, tables, scan, nCoeffs, logScale, qcoeff, dqcoeff, eob, qm, iqm);
+}
+
+// A1R slice 5: is_rect_tx (transforms.h:44-46). TX_SIZES = TX_4X8 = index 5
+// (the l14 mathutil.h:143 sentinel); the port's TxSize enum carries the
+// same order.
+bool isRectTx(TxSize size) {
+    return size >= TxSize::TX_4X8;
+}
+
+// is_rect_tx_allowed_bsize (transforms.h:48-75): the 22-entry lut verbatim
+// in BLOCK_SIZES_ALL order.
+bool isRectTxAllowedBsize(int bsize) {
+    static const bool lut[22] = {
+        false,  // BLOCK_4X4
+        true,   // BLOCK_4X8
+        true,   // BLOCK_8X4
+        false,  // BLOCK_8X8
+        true,   // BLOCK_8X16
+        true,   // BLOCK_16X8
+        false,  // BLOCK_16X16
+        true,   // BLOCK_16X32
+        true,   // BLOCK_32X16
+        false,  // BLOCK_32X32
+        true,   // BLOCK_32X64
+        true,   // BLOCK_64X32
+        false,  // BLOCK_64X64
+        false,  // BLOCK_64X128
+        false,  // BLOCK_128X64
+        false,  // BLOCK_128X128
+        true,   // BLOCK_4X16
+        true,   // BLOCK_16X4
+        true,   // BLOCK_8X32
+        true,   // BLOCK_32X8
+        true,   // BLOCK_16X64
+        true,   // BLOCK_64X16
+    };
+    return lut[bsize];
 }
 
 // tx_size_2d (coefficients.h:44-46, verbatim; the +1 sentinel entry is part

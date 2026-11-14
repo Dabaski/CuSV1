@@ -4770,9 +4770,91 @@ bool invTxfmSupported(TxSize size, TxType type) {
     return true;
 }
 
+// A1R slice 2: energy_computation (transforms.c:2512-2523). SQR is
+// utility.h:107; the (int64_t) casts keep the product in int64.
+std::uint64_t energyComputation(std::int32_t* coeff, std::uint32_t coeffStride,
+                                std::uint32_t areaWidth, std::uint32_t areaHeight) {
+    std::uint64_t predictionDistortion = 0;
+
+    for (std::uint32_t rowIndex = 0; rowIndex < areaHeight; ++rowIndex) {
+        for (std::uint32_t columnIndex = 0; columnIndex < areaWidth; ++columnIndex) {
+            const std::int64_t v = static_cast<std::int64_t>(coeff[columnIndex]);
+            predictionDistortion += static_cast<std::uint64_t>(v * v);
+        }
+        coeff += coeffStride;
+    }
+
+    return predictionDistortion;
+}
+
+// svt_handle_transform64x64_c (transforms.c:2525-2539): top-right 32x32 +
+// bottom 64x32 energies, then rows 1..31 compact to the first 32 columns
+std::uint64_t handleTransform64x64(std::int32_t* output) {
+    std::uint64_t threeQuadEnergy;
+
+    // top - right 32x32 area.
+    threeQuadEnergy = energyComputation(output + 32, 64, 32, 32);
+    //bottom 64x32 area.
+    threeQuadEnergy += energyComputation(output + 32 * 64, 64, 64, 32);
+
+    // Re-pack non-zero coeffs in the first 32x32 indices.
+    for (std::int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform64x32_c (transforms.c:2604-2614)
+std::uint64_t handleTransform64x32(std::int32_t* output) {
+    // top - right 32x32 area.
+    const std::uint64_t threeQuadEnergy = energyComputation(output + 32, 64, 32, 32);
+
+    // Re-pack non-zero coeffs in the first 32x32 indices.
+    for (std::int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform32x64_c (transforms.c:2627-2631): bottom 32x32 only,
+// no repack
+std::uint64_t handleTransform32x64(std::int32_t* output) {
+    //bottom 32x32 area.
+    const std::uint64_t threeQuadEnergy =
+        energyComputation(output + 32 * 32, 32, 32, 32);
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform64x16_c (transforms.c:2643-2653): top-right 32x16,
+// rows 1..15 compact
+std::uint64_t handleTransform64x16(std::int32_t* output) {
+    // top - right 32x16 area.
+    const std::uint64_t threeQuadEnergy = energyComputation(output + 32, 64, 32, 16);
+
+    // Re-pack non-zero coeffs in the first 32x16 indices.
+    for (std::int32_t row = 1; row < 16; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform16x64_c (transforms.c:2666-2670): bottom 16x32 only,
+// no repack
+std::uint64_t handleTransform16x64(std::int32_t* output) {
+    //bottom 16x32 area.
+    const std::uint64_t threeQuadEnergy =
+        energyComputation(output + 16 * 32, 16, 16, 32);
+    return threeQuadEnergy;
+}
+
 // TX1: av1_estimate_transform_default's switch (transforms.c:3185-3360) over
-// the named drivers; the svt_handle_transform* energy/repack calls and the
-// N2/N4/ONLY_DC siblings are PARKED (RDO plumbing, precision variants)
+// the named drivers; the svt_handle_transform* energy/repack helpers are
+// LANDED (A1R slice 2, standalone - the dispatch's *three_quad_energy
+// out-param and the N2/N4/ONLY_DC siblings stay PARKED: RDO plumbing,
+// precision variants)
 void fwdTxfm2d(TxSize size, const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type) {
     assert(fwdTxfmSupported(size, type));
     switch (size) {

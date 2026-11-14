@@ -324,6 +324,21 @@ bool invTxfmSupported(TxSize size, TxType type);
 void fwdTxfm2d(TxSize size, const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type);
 void invTxfm2dAdd(TxSize size, const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type);
 
+// A1R slice 2: the energy/repack helpers of av1_estimate_transform_default.
+// energy_computation (transforms.c:2512-2523) is file-local static in the
+// reference; exported here for testability (the CDEF1 cdefSign precedent).
+// The handle_transform family (:2525-:2539, :2604-:2614, :2627-:2631,
+// :2643-:2653, :2666-:2670) computes three_quad_energy over the non-DC
+// quadrants and compacts the non-zero coeffs into the first 32 columns; the
+// N2_N4 variants (:2672-2698) stay parked with the N2/N4 PF-shape family.
+std::uint64_t energyComputation(std::int32_t* coeff, std::uint32_t coeffStride,
+                                std::uint32_t areaWidth, std::uint32_t areaHeight);
+std::uint64_t handleTransform64x64(std::int32_t* output);
+std::uint64_t handleTransform64x32(std::int32_t* output);
+std::uint64_t handleTransform32x64(std::int32_t* output);
+std::uint64_t handleTransform64x16(std::int32_t* output);
+std::uint64_t handleTransform16x64(std::int32_t* output);
+
 // TX1: av1_tranform_two_d_core_c (transforms.c:2398-2469); `buf` is the
 // caller-provided w*h intermediate (the facade's intermediate_transform_buffer)
 void fwdTxfm2dCore(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
