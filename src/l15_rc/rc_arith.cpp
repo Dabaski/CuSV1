@@ -3734,7 +3734,98 @@ int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, con
     return newQindex;
 }
 
-// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
+// ---- A9E S13: rc_crf_cqp.c svt_aom_crf_assign_max_rate (:44-156) ----
+
+// svt_aom_crf_assign_max_rate (rc_crf_cqp.c:44-156): verbatim.
+int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, std::int64_t maxBitRate,
+                     double frameRate, int mbrOverShootPct, int intraPeriodLength, int qp, int maxQpAllowed,
+                     std::uint8_t scsPasses, double totalStatsCount) {
+    int framesInSw = (int)rc.rateAveragePeriod;
+    std::int64_t spentBitsSw = 0;
+    std::int64_t availableBitSw;
+    int codedFramesNumSw = 0;
+    // Find the start and the end of the sliding window
+    const int startIndex =
+        (int)(((std::uint64_t)pcs.pictureNumber / (std::uint64_t)framesInSw) * (std::uint64_t)framesInSw) %
+        kCodedFramesStatQueueMaxDepth;
+    int endIndex = startIndex + framesInSw;
+    framesInSw = (scsPasses > 1)
+        ? std::min(endIndex, (int)totalStatsCount) - startIndex
+        : framesInSw;
+    std::int64_t maxBitsSw = (std::int64_t)(maxBitRate * ((double)framesInSw / frameRate));
+    maxBitsSw += (maxBitsSw * mbrOverShootPct / 100);
+
+    // Loop over the sliding window and calculated the spent bits
+    for (int index = startIndex; index < endIndex; index++) {
+        const int queueEntryIndex =
+            (index > kCodedFramesStatQueueMaxDepth - 1) ? index - kCodedFramesStatQueueMaxDepth : index;
+        const std::int64_t frameTotalBitActual = queue.frameTotalBitActual[queueEntryIndex];
+        spentBitsSw += (frameTotalBitActual > 0) ? frameTotalBitActual : 0;
+        codedFramesNumSw += (frameTotalBitActual > 0) ? 1 : 0;
+    }
+    availableBitSw = std::max(maxBitsSw - spentBitsSw, (std::int64_t)0);
+    std::int64_t maxFrameSize = 0;
+    // Based on the kf boost, calculate the frame size for I frames
+    if (pcs.sliceType == kIslice) {
+        const int kfInterval =
+            intraPeriodLength > 0 ? std::min(framesInSw, intraPeriodLength + 1) : framesInSw;
+        maxFrameSize = calculateBoostBits(kfInterval, rc.kfBoost, availableBitSw);
+        const int kfLowThr = kBoostKfLow + (kBoostKfHigh - kBoostKfLow) / 3;
+        if (rc.kfBoost > kfLowThr) {
+            maxFrameSize = maxFrameSize * 14 / 10;
+        }
+    }
+    // Based on the gfu boost, calculate the frame size for I frames
+    else if (pcs.temporalLayerIndex == 0) {
+        const std::int64_t gfGroupBits = availableBitSw * (std::int64_t)(1i64 << pcs.hierarchicalLevels) /
+            (framesInSw - codedFramesNumSw);
+        maxFrameSize = calculateBoostBits((1 << pcs.hierarchicalLevels), rc.gfuBoost, gfGroupBits);
+        const int gfuLowThr = kBoostGfLowTplLa + (kBoostGfHighTplLa - kBoostGfLowTplLa) / 3;
+        if (rc.gfuBoost > gfuLowThr) {
+            maxFrameSize = maxFrameSize * 12 / 10;
+        }
+    }
+    // Increase the qindex based on the status of the spent bits in the window
+    const int remainingFrames = framesInSw - codedFramesNumSw;
+    const int availableBitRatio = (int)(100 * availableBitSw / maxBitsSw);
+    const int availableFramesRatio = 100 * remainingFrames / framesInSw;
+    const int buffLvlStep = (kOptimalBufferLevel - kCriticalBufferLevel);
+    int adjustment = 0;
+    if (availableBitRatio <= kOptimalBufferLevel) {
+        if (availableBitRatio > kCriticalBufferLevel) {
+            const int maxAdjustment =
+                (availableBitRatio + 20 < availableFramesRatio) ? rc.activeWorstQuality
+                                                                : rc.activeWorstQuality / 2;
+            // Adjust up from assigned QP.
+            if (availableBitRatio < availableFramesRatio + 10) {
+                adjustment = (int)(maxAdjustment * (kOptimalBufferLevel - availableBitRatio) / buffLvlStep);
+            }
+        } else {
+            // Set to worst_quality if buffer is below critical level.
+            adjustment = rc.activeWorstQuality;
+        }
+    }
+    // Increase the active_worse_quality based on the adjustment
+    if (pcs.temporalLayerIndex == 0) {
+        rc.activeWorstQuality += (adjustment / 2);
+    }
+    // Decrease the active_worse_quality where undershoot happens and
+    // active_worst_quality is greater than the input QP
+    if (availableBitRatio > availableFramesRatio + 20 && availableFramesRatio < 10 &&
+        rc.activeWorstQuality > kQuantizerToQindex[qp]) {
+        rc.activeWorstQuality -= rc.activeWorstQuality / 10;
+    }
+    rc.activeWorstQuality = clip3(rc.activeWorstQuality, (int)kQuantizerToQindex[qp],
+                                  (int)kQuantizerToQindex[maxQpAllowed]);
+
+    // clip the max frame size to 32 bits
+    pcs.maxFrameSize =
+        (int)clip3((std::int64_t)maxFrameSize, (std::int64_t)1, (std::int64_t)(0xFFFFFFFFull >> 1));
+    // The target is set to 80% of the max.
+    pcs.thisFrameTarget = pcs.maxFrameSize * 8 / 10;
+
+    return adjustment;
+}
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {

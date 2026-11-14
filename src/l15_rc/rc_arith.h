@@ -990,6 +990,32 @@ int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, con
                             std::uint16_t b64TotalCount, double ref0R0, int intraPeriodLength,
                             int scsHierarchicalLevels, std::uint16_t sbTotalCount, std::uint32_t superBlockSize,
                             bool gopConstraintRc);
+
+// ---- A9E S13: rc_crf_cqp.c svt_aom_crf_assign_max_rate (:44-156) ----
+
+// CODED_FRAMES_STAT_QUEUE_MAX_DEPTH (rc_process.h:48).
+constexpr int kCodedFramesStatQueueMaxDepth = 2000;
+
+// The coded_frames_stat_queue wall (encode_context.h): the
+// frame_total_bit_actual slots the sliding-window walks consume (the
+// entry's picture_number / end_of_sequence_flag are not consumed by the
+// three A9E walkers).
+struct CodedFramesQueueCarrier {
+    std::int64_t* frameTotalBitActual;  // [kCodedFramesStatQueueMaxDepth]
+};
+
+// svt_aom_crf_assign_max_rate (:44-156): static in the reference;
+// exported for testability. The sliding-window walk (the wrap-mod
+// start, the two-pass count clamp), the max_bits derivation (the
+// mbr_over_shoot_pct bump), the I-frame / tl0 gf-group size arms (the
+// landed calculateBoostBits + the kf/gfu low-thr bumps), the
+// buffer-level adjustment arm (the OPTIMAL/CRITICAL bands) and the
+// active_worst / max_frame_size / this_frame_target writes. The scs
+// walls thread: maxBitRate, frameRate, mbrOverShootPct,
+// intraPeriodLength, qp, scsPasses, totalStatsCount.
+int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, std::int64_t maxBitRate,
+                     double frameRate, int mbrOverShootPct, int intraPeriodLength, int qp, int maxQpAllowed,
+                     std::uint8_t scsPasses, double totalStatsCount);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the
