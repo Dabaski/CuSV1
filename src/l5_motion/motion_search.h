@@ -277,6 +277,13 @@ struct MeCtx {
     std::int16_t yHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::uint8_t performedPhme[kMaxNumOfRefPicList][kRefListMaxDepth][2];
     bool enableHmeFlag;
+    // A3F D9 (me_context.h:268-:269, :477-:479): the zz prune thresholds,
+    // the safe-limit threshold and the TF h/v motion counters.
+    std::uint32_t zzSadTh;
+    std::uint16_t zzSadPct;
+    std::uint32_t meSafeLimitZzTh;
+    std::uint32_t tfTotVertBlks;
+    std::uint32_t tfTotHorzBlks;
     // A3F D8 (me_context.h:390-:393, :399-:400): the per-level HME enable
     // flags and the best-(list, ref) pick set_final_search_centre_sb
     // writes.

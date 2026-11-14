@@ -1067,6 +1067,108 @@ void setFinalSearchCentreSb(MeCtx& meCtx) {
     }
 }
 
+// motion_estimation.c:2192-2243 init_zz_sad, verbatim (frame_is_boosted /
+// frame_is_leaf / hierarchical_levels / similar_brightness_refs threaded
+// as scalars; MAX_U32 = 0xFFFFFFFF).
+void initZzSad(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, bool frameBoosted, bool frameLeaf,
+               std::uint8_t hierarchicalLevels, bool similarBrightnessRefs) {
+    const std::uint32_t blockWidth = meCtx.b64Width;
+    const std::uint32_t blockHeight = meCtx.b64Height;
+    std::uint32_t bestZzSad = 0xFFFFFFFFu;
+    // List Loop
+    for (int listI = 0; listI < meCtx.numOfListToSearch; ++listI) {
+        // Ref Picture Loop
+        for (std::uint8_t refI = 0; refI < meCtx.numOfRefPicToSearch[listI]; ++refI) {
+            if (meCtx.temporalLayerIndex > 0 || listI == 0) {
+                const RefPic& refPic = meCtx.meDsRefArray[listI][refI].picture;
+                std::uint32_t zzSad = getZzSad(refPic, meCtx, orgX, orgY, blockWidth, blockHeight);
+                // normalize for incomplete b64
+                zzSad = (std::uint32_t)(((std::uint64_t)zzSad * 64 * 64) / (blockWidth * blockHeight));
+                meCtx.zzSad[listI][refI] = zzSad;
+                bestZzSad = (bestZzSad < zzSad) ? bestZzSad : zzSad;
+            }
+        }
+    }
+    const std::uint32_t zzTh = meCtx.zzSadTh;
+    if (!frameBoosted && bestZzSad < zzTh) {
+        for (int listI = 0; listI < meCtx.numOfListToSearch; ++listI) {
+            for (std::uint8_t refI = 0; refI < meCtx.numOfRefPicToSearch[listI]; ++refI) {
+                if (refI == 0) {
+                    continue;
+                }
+
+                const std::uint32_t zzSadPct = meCtx.zzSadPct;
+                if ((meCtx.zzSad[listI][refI] - bestZzSad) * 100 > (zzSadPct * bestZzSad)) {
+                    meCtx.searchResults[listI][refI].doRef = 0;
+                }
+            }
+        }
+    }
+
+    const std::uint32_t safeLimitZzTh = meCtx.meSafeLimitZzTh;
+    if (safeLimitZzTh) {
+        bool meSafeLimitRefs = false;
+        if (hierarchicalLevels > 0 && meCtx.numOfListToSearch == 2 && frameLeaf && similarBrightnessRefs &&
+            meCtx.zzSad[0][0] < safeLimitZzTh && meCtx.zzSad[1][0] < safeLimitZzTh) {
+            meSafeLimitRefs = true;
+        }
+
+        for (int listI = 0; listI < meCtx.numOfListToSearch; ++listI) {
+            for (std::uint8_t refI = 0; refI < meCtx.numOfRefPicToSearch[listI]; ++refI) {
+                if (meSafeLimitRefs && refI > 0) {
+                    meCtx.searchResults[listI][refI].doRef = 0;
+                }
+            }
+        }
+    }
+}
+
+// motion_estimation.c:2248-2287 hme_b64, verbatim.
+void hmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber, bool frameBoosted,
+            bool frameLeaf, std::uint8_t hierarchicalLevels, bool similarBrightnessRefs) {
+    // If needed, initialize the zz sad array
+    if (meCtx.meEarlyExitTh || meCtx.meSafeLimitZzTh) {
+        initZzSad(meCtx, orgX, orgY, frameBoosted, frameLeaf, hierarchicalLevels, similarBrightnessRefs);
+    }
+
+    if (meCtx.prehmeEnable) {
+        // perform pre-HME
+        prehmeB64(meCtx, orgX, orgY, pictureNumber, frameBoosted);
+    }
+
+    if (meCtx.enableHmeFlag) {
+        // perform hierarchical ME level 0
+        if (meCtx.enableHmeLevel0Flag) {
+            hmeLevel0B64(meCtx, orgX, orgY, pictureNumber);
+        }
+
+        // perform hierarchical ME level 1
+        if (meCtx.enableHmeLevel1Flag) {
+            hmeLevel1B64(meCtx, orgX, orgY, pictureNumber);
+        }
+
+        // perform hierarchical ME level 2
+        if (meCtx.enableHmeLevel2Flag) {
+            hmeLevel2B64(meCtx, orgX, orgY, pictureNumber);
+        }
+    }
+
+    // Set final MV centre
+    setFinalSearchCentreSb(meCtx);
+
+    if (meCtx.meType == kMeMctf) {
+        const std::int16_t scx = meCtx.searchResults[0][0].hmeScX;
+        const std::int16_t scy = meCtx.searchResults[0][0].hmeScY;
+        const std::int16_t absX = scx < 0 ? (std::int16_t)-scx : scx;
+        const std::int16_t absY = scy < 0 ? (std::int16_t)-scy : scy;
+        if (absX > absY) {
+            meCtx.tfTotHorzBlks++;
+        } else {
+            meCtx.tfTotVertBlks++;
+        }
+    }
+}
+
 // motion_estimation.c:1971-2019 hme_level2_b64, verbatim.
 void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber) {
     const std::uint32_t blockWidth = meCtx.b64Width;

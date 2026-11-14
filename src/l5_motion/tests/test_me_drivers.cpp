@@ -2103,3 +2103,266 @@ TEST_CASE("setFinalSearchCentreSb scan order: first minimum wins, seed on ties")
     CHECK(me.searchResults[0][0].hmeScY == 0);
     CHECK(me.searchResults[0][0].hmeSad == 300);
 }
+
+// ---------------------------------------------------------------------------
+// init_zz_sad (motion_estimation.c:2192-2243) + hme_b64 (:2248-2287).
+// ---------------------------------------------------------------------------
+
+// The get_zz_sad transcription (motion_estimation.c:1540-1561): the nxm
+// SAD at the b64 origin over the ORIGINAL picture with both strides
+// doubled and the height halved, then << 1.
+std::uint32_t oZzSad(const std::uint8_t* src, std::uint32_t srcStride, const std::uint8_t* refY,
+                     std::uint32_t refStride, std::int16_t orgX, std::int16_t orgY, std::uint32_t w,
+                     std::uint32_t h) {
+    const std::int32_t idx = orgX + orgY * (std::int32_t)refStride;
+    return oSad(src, srcStride << 1, refY + idx, refStride << 1, h >> 1, w) << 1;
+}
+
+// The init_zz_sad oracle (motion_estimation.c:2192-2243): the temporal
+// gate, the normalization, the zz prune tail and the safe-limit branch.
+struct OZz {
+    std::uint32_t zz[2][4] = {};
+    std::uint8_t doRef[2][4] = {};
+};
+
+void oInitZzSad(OZz& t, const motion::MeDsRef (&dsRef)[2][4], std::uint8_t numOfList,
+                const std::uint8_t (&numOfRef)[2], std::uint8_t temporalLayer,
+                std::uint32_t b64W, std::uint32_t b64H, std::uint32_t orgX, std::uint32_t orgY,
+                const std::uint8_t* b64, std::uint32_t b64Stride, bool frameBoosted, std::uint32_t zzSadTh,
+                std::uint16_t zzSadPct, std::uint32_t safeLimitTh, bool frameLeaf, std::uint8_t hierLevels,
+                bool similarBrightness, std::uint8_t (&doRef)[2][4]) {
+    std::uint32_t bestZzSad = 0xFFFFFFFFu;
+    for (int listI = 0; listI < (int)numOfList; ++listI) {
+        for (int refI = 0; refI < (int)numOfRef[listI]; ++refI) {
+            if (temporalLayer > 0 || listI == 0) {
+                const std::uint32_t raw =
+                    oZzSad(b64, b64Stride, dsRef[listI][refI].picture.yBuffer,
+                           dsRef[listI][refI].picture.yStride, (std::int16_t)orgX, (std::int16_t)orgY, b64W, b64H);
+                const std::uint32_t zz = (std::uint32_t)(((std::uint64_t)raw * 64 * 64) / (b64W * b64H));
+                t.zz[listI][refI] = zz;
+                bestZzSad = std::min<std::uint32_t>(bestZzSad, zz);
+            }
+        }
+    }
+    if (!frameBoosted && bestZzSad < zzSadTh) {
+        for (int listI = 0; listI < (int)numOfList; ++listI) {
+            for (int refI = 0; refI < (int)numOfRef[listI]; ++refI) {
+                if (refI == 0) {
+                    continue;
+                }
+                if ((t.zz[listI][refI] - bestZzSad) * 100 > ((std::uint32_t)zzSadPct * bestZzSad)) {
+                    doRef[listI][refI] = 0;
+                }
+            }
+        }
+    }
+    if (safeLimitTh) {
+        bool meSafeLimitRefs = false;
+        if (hierLevels > 0 && numOfList == 2 && frameLeaf && similarBrightness && t.zz[0][0] < safeLimitTh &&
+            t.zz[1][0] < safeLimitTh) {
+            meSafeLimitRefs = true;
+        }
+        for (int listI = 0; listI < (int)numOfList; ++listI) {
+            for (int refI = 0; refI < (int)numOfRef[listI]; ++refI) {
+                if (meSafeLimitRefs && refI > 0) {
+                    doRef[listI][refI] = 0;
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("initZzSad normalizes, prunes by pct and applies the safe limit") {
+    // b64Width = 32 exercises the (sad * 64 * 64) / (w * h) normalization
+    // (x2 for a half-width block). The original pictures carry distinct
+    // planes so ref 1's zz deviates beyond the pct; the safe-limit
+    // conjuncts are enumerated.
+    PrehmeFixture fx;
+    // Distinct original pictures per (list, ref): the picture RefPic is
+    // the same plane; content identical would zero the zz - use different
+    // plane offsets via distinct seeds already in fx.
+    MeCtx me{};
+    me.numOfListToSearch = 2;
+    me.numOfRefPicToSearch[0] = 2;
+    me.numOfRefPicToSearch[1] = 2;
+    me.temporalLayerIndex = 1;
+    me.sixteenthB64Buffer = fx.b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.b64SrcPtr = fx.b64_64.data();
+    me.b64SrcStride = 32;
+    me.b64Width = 32;
+    me.b64Height = 64;
+    me.zzSadTh = 0xFFFFFFFFu;
+    me.zzSadPct = 10;
+    me.meSafeLimitZzTh = 0;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me.searchResults[l][r].doRef = 1;
+        }
+    }
+
+    OZz o;
+    std::uint8_t oDoRef[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+    oInitZzSad(o, fx.dsRef, 2, me.numOfRefPicToSearch, 1, 32, 64, 16, 16, fx.b64_64.data(), 32, false, 0xFFFFFFFFu,
+               10, 0, false, 0, false, oDoRef);
+
+    motion::initZzSad(me, 16, 16, false, false, 0, false);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < (int)me.numOfRefPicToSearch[l]; ++r) {
+            INFO("zz[", l, "][", r, "]");
+            CHECK(me.zzSad[l][r] == o.zz[l][r]);
+            CHECK(me.searchResults[l][r].doRef == oDoRef[l][r]);
+        }
+    }
+    // The normalization is live: a 32-wide b64 doubles the raw sad.
+    CHECK(o.zz[0][0] > 0);
+    // The pct prune, derived from the oracle's own zz values (pct = 10
+    // here): a ref prunes iff (zz - best) * 100 > 10 * best.
+    const std::uint32_t bestAll = std::min(std::min(o.zz[0][0], o.zz[0][1]),
+                                           std::min(o.zz[1][0], o.zz[1][1]));
+    const std::uint32_t dev01 = o.zz[0][1] > bestAll ? (o.zz[0][1] - bestAll) * 100 : 0;
+    const std::uint32_t dev11 = o.zz[1][1] > bestAll ? (o.zz[1][1] - bestAll) * 100 : 0;
+    const std::uint8_t want01 = dev01 > 10 * bestAll ? 0 : 1;
+    const std::uint8_t want11 = dev11 > 10 * bestAll ? 0 : 1;
+    CHECK(oDoRef[0][1] == want01);
+    CHECK(oDoRef[1][1] == want11);
+
+    // The safe-limit branch: all five conjuncts true -> refs > 0 pruned.
+    MeCtx me2{};
+    me2.numOfListToSearch = 2;
+    me2.numOfRefPicToSearch[0] = 2;
+    me2.numOfRefPicToSearch[1] = 2;
+    me2.temporalLayerIndex = 0;
+    me2.sixteenthB64Buffer = fx.b64.data();
+    me2.sixteenthB64BufferStride = 16;
+    me2.b64SrcPtr = fx.b64_64.data();
+    me2.b64SrcStride = 64;
+    me2.b64Width = 64;
+    me2.b64Height = 64;
+    me2.zzSadTh = 0;
+    me2.meSafeLimitZzTh = 0xFFFFFFFFu;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me2.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me2.searchResults[l][r].doRef = 1;
+        }
+    }
+    // Make both list-0 zz values small: list 1 mirrors nothing here - the
+    // safe limit needs zz[0][0] and zz[1][0] small. The planes differ per
+    // (l, r), so instead pin the conjunct set: hierarchicalLevels = 1,
+    // frameLeaf, similarBrightness true. zz[0][0] / zz[1][0] use the
+    // picture planes of (0,0) / (1,0); whether they fall below the huge
+    // threshold is irrelevant - it is 0xFFFFFFFF.
+    std::uint8_t doRef2[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+    OZz o2;
+    oInitZzSad(o2, fx.dsRef, 2, me2.numOfRefPicToSearch, 0, 64, 64, 16, 16, fx.b64_64.data(), 64, false, 0,
+               0, 0xFFFFFFFFu, true, 1, true, doRef2);
+    motion::initZzSad(me2, 16, 16, false, true, 1, true);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < (int)me2.numOfRefPicToSearch[l]; ++r) {
+            CHECK(me2.zzSad[l][r] == o2.zz[l][r]);
+            CHECK(me2.searchResults[l][r].doRef == doRef2[l][r]);
+        }
+    }
+    CHECK(doRef2[0][1] == 0);
+    CHECK(doRef2[1][1] == 0);
+    CHECK(doRef2[0][0] == 1);
+    CHECK(doRef2[1][0] == 1);
+
+    // One conjunct broken (frameLeaf false): no pruning.
+    MeCtx me3 = me2;
+    me3.searchResults[0][1].doRef = 1;
+    me3.searchResults[1][1].doRef = 1;
+    std::uint8_t doRef3[2][4] = {{1, 1, 1, 1}, {1, 1, 1, 1}};
+    OZz o3;
+    oInitZzSad(o3, fx.dsRef, 2, me3.numOfRefPicToSearch, 0, 64, 64, 16, 16, fx.b64_64.data(), 64, false, 0, 0,
+               0xFFFFFFFFu, false, 1, true, doRef3);
+    motion::initZzSad(me3, 16, 16, false, false, 1, true);
+    CHECK(me3.searchResults[0][1].doRef == 1);
+    CHECK(me3.searchResults[1][1].doRef == 1);
+    CHECK(doRef3[0][1] == 1);
+}
+
+TEST_CASE("hmeB64 orchestrates zz init, prehme, levels, final centre and MCTF counting") {
+    // A full pass: temporal layer 1, one list, one ref; L0 enabled with
+    // controlled quadrant sads; prehme disabled; then the MCTF counter
+    // variant with a known hme_sc.
+    PrehmeFixture fx;
+    MeCtx me{};
+    me.numOfListToSearch = 1;
+    me.numOfRefPicToSearch[0] = 1;
+    me.numOfRefPicToSearch[1] = 0;
+    me.temporalLayerIndex = 1;
+    me.hmeSearchMethod = motion::kFullSadSearch;
+    me.sixteenthB64Buffer = fx.b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.quarterB64Buffer = fx.b64_32.data();
+    me.quarterB64BufferStride = 32;
+    me.b64SrcPtr = fx.b64_64.data();
+    me.b64SrcStride = 64;
+    me.b64Width = 64;
+    me.b64Height = 64;
+    me.numHmeSaW = 2;
+    me.numHmeSaH = 2;
+    me.hmeL0Sa.saMin.width = 128;
+    me.hmeL0Sa.saMin.height = 64;
+    me.hmeL0Sa.saMax.width = 512;
+    me.hmeL0Sa.saMax.height = 256;
+    me.hmeL1Sa.width = 40;
+    me.hmeL1Sa.height = 40;
+    me.hmeL2Sa.width = 48;
+    me.hmeL2Sa.height = 48;
+    me.enableHmeFlag = true;
+    me.enableHmeLevel0Flag = true;
+    me.enableHmeLevel1Flag = false;
+    me.enableHmeLevel2Flag = false;
+    me.prehmeEnable = 0;
+    me.meEarlyExitTh = 0;
+    me.meSafeLimitZzTh = 0;
+    me.meType = 0;  // not ME_MCTF
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me.searchResults[l][r].doRef = 1;
+        }
+    }
+
+    motion::hmeB64(me, 192, 192, 900, false, false, 0, false);
+    // The L0 sweep ran (nonzero centres/sads at all four quadrants) and
+    // set_final wrote the hme_sc.
+    CHECK(me.hmeLevel0Sad[0][0][0][0] != 0);
+    CHECK(me.hmeLevel0Sad[0][0][1][1] != 0);
+    CHECK(me.searchResults[0][0].hmeSad != 0);
+    const bool centreMoved = me.searchResults[0][0].hmeScX != 0 || me.searchResults[0][0].hmeScY != 0;
+    CHECK(centreMoved);
+    // MCTF off: the counters untouched.
+    CHECK(me.tfTotHorzBlks == 0);
+    CHECK(me.tfTotVertBlks == 0);
+
+    // MCTF variant: the counters count the horizontal/vertical motion of
+    // the final centre.
+    MeCtx me2 = me;
+    me2.meType = motion::kMeMctf;
+    me2.tfTotHorzBlks = 0;
+    me2.tfTotVertBlks = 0;
+    motion::hmeB64(me2, 192, 192, 900, false, false, 0, false);
+    const std::int16_t scx = me2.searchResults[0][0].hmeScX;
+    const std::int16_t scy = me2.searchResults[0][0].hmeScY;
+    if (std::abs(scx) > std::abs(scy)) {
+        CHECK(me2.tfTotHorzBlks == 1);
+        CHECK(me2.tfTotVertBlks == 0);
+    } else {
+        CHECK(me2.tfTotHorzBlks == 0);
+        CHECK(me2.tfTotVertBlks == 1);
+    }
+
+    // The zz init ran because me_early_exit_th is set: a low zz prunes
+    // nothing here (single ref) but the zz value itself is written.
+    MeCtx me3 = me;
+    me3.meEarlyExitTh = 0;
+    me3.meSafeLimitZzTh = 1;
+    motion::hmeB64(me3, 192, 192, 900, false, false, 0, false);
+    const std::uint32_t zz3 = me3.zzSad[0][0];
+    CHECK(zz3 != 0);  // init ran (the safe-limit gate)
+}

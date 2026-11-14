@@ -143,4 +143,23 @@ void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
 // for HME-off, and tracks best_list_idx/best_ref_idx over the hme_sad.
 void setFinalSearchCentreSb(MeCtx& meCtx);
 
+// motion_estimation.c:2192-2243 init_zz_sad (static in the reference;
+// exported - the cdefSign testability precedent). Per (list, ref): the
+// zero-motion SAD at the b64 origin over the ORIGINAL picture (the landed
+// getZzSad), normalized (sad * 64 * 64) / (w * h) for incomplete b64s,
+// then the zz-sad prune (best below zz_sad_th and not frame-boosted) and
+// the safe-limit branch (all five conjuncts; frame_is_boosted /
+// frame_is_leaf / hierarchical_levels / similar_brightness_refs threaded
+// as scalars - the A3M precedent).
+void initZzSad(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, bool frameBoosted, bool frameLeaf,
+               std::uint8_t hierarchicalLevels, bool similarBrightnessRefs);
+
+// motion_estimation.c:2248-2287 hme_b64 (static in the reference;
+// exported - the cdefSign testability precedent). The HME orchestration
+// for one 64x64 block: the conditional zz init, the prehme gate, the
+// three HME level drivers, set_final_search_centre_sb and the ME_MCTF
+// horizontal/vertical motion counting.
+void hmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber, bool frameBoosted,
+            bool frameLeaf, std::uint8_t hierarchicalLevels, bool similarBrightnessRefs);
+
 }  // namespace motion
