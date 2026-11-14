@@ -1,4 +1,4 @@
-// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
+﻿// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
 // the block-structure predicates (block_structures.h/.c) and the
 // prediction-structure arithmetic (pred_structure.c). Independent oracles
 // throughout: the tile setters against a hand transcription of the
@@ -1760,3 +1760,337 @@ TEST_CASE("l6 cl intraUnit mirrors the reference table") {
     CHECK(cl::intraUnit[12].top == 2);
     CHECK(cl::intraUnit[12].left == 2);
 }
+
+// ---------------------------------------------------------------------------
+// S8: perform_inter_coding_loop (coding_loop.c:1129-:1342).
+// ---------------------------------------------------------------------------
+
+namespace {
+struct S8Rec {
+    const void* ref_l0 = nullptr;
+    const void* ref_l1 = nullptr;
+    std::uint32_t comp_mask = 0;
+    int inter_calls = 0;
+};
+S8Rec g_s8;
+
+void recInter(const cl::ClEdCtx&, const cl::InterPredictionArgs& a, cl::NeighborArrayUnit*, cl::NeighborArrayUnit*,
+              cl::NeighborArrayUnit*, std::uint8_t*, std::uint32_t, std::uint8_t*, std::uint32_t, std::uint8_t*,
+              std::uint32_t) {
+    g_s8.ref_l0 = a.ref_pic_l0;
+    g_s8.ref_l1 = a.ref_pic_l1;
+    g_s8.comp_mask = a.component_mask;
+    ++g_s8.inter_calls;
+}
+}  // namespace
+
+TEST_CASE("l6 cl performInterCodingLoop: the txb walk, the skip arm and the single NA update") {
+    S7Fixture f;  // the same NA/scratch scaffold
+    cl::InterCodingLoopCarrier c{};
+    c.pcs = &f.pcs;
+    c.ed = &f.ed;
+    c.blk = &f.blk;
+    c.bsize = entropy::BLOCK_16X16;
+    c.blk_org_x = 32;
+    c.blk_org_y = 16;
+    c.bwidth = 16;
+    c.bheight = 16;
+    c.bwidth_uv = 8;
+    c.bheight_uv = 8;
+    c.is_16bit = 0;
+    c.bit_depth = 0;
+    c.has_uv = 1;
+    c.shape = 0;
+    c.coded_area_sb = 64;
+    c.coded_area_sb_uv = 16;
+    c.ep_luma_recon_na = &f.luma_recon;
+    c.ep_cb_recon_na = &f.cb_recon;
+    c.ep_cr_recon_na = &f.cr_recon;
+    c.ep_luma_dc_sign_na = &f.luma_dcs;
+    c.ep_cb_dc_sign_na = &f.cb_dcs;
+    c.ep_cr_dc_sign_na = &f.cr_dcs;
+    c.coeff_sb_y = f.coeff_sb.data();
+    c.coeff_sb_u = f.coeff_sb.data() + 1024;
+    c.coeff_sb_v = f.coeff_sb.data() + 2048;
+    c.recon_y = f.recon.data();
+    c.recon_y_stride = 64;
+    c.recon_u = f.recon_uv.data();
+    c.recon_u_stride = 32;
+    c.recon_v = f.recon_uv.data() + 512;
+    c.recon_v_stride = 32;
+    c.input_y = f.input.data();
+    c.input_y_stride = 64;
+    c.input_u = f.input.data();
+    c.input_u_stride = 64;
+    c.input_v = f.input.data();
+    c.input_v_stride = 64;
+    c.residual_y = f.residual.data();
+    c.residual_y_stride = 64;
+    c.residual_u = f.residual.data() + 1024;
+    c.residual_u_stride = 64;
+    c.residual_v = f.residual.data() + 2048;
+    c.residual_v_stride = 64;
+    c.transform_y = f.transform.data();
+    c.transform_u = f.transform.data() + 1024;
+    c.transform_v = f.transform.data() + 2048;
+    c.inverse_quant_y = f.inverse_quant.data();
+    c.inverse_quant_u = f.inverse_quant.data() + 1024;
+    c.inverse_quant_v = f.inverse_quant.data() + 2048;
+    c.sb_origin_x = 0;
+    c.sb_origin_y = 0;
+    c.full_lambda_md[0] = 500;
+    c.sb_size = 64;
+    c.ref_pic_l0 = f.input.data();
+    c.ref_l0_stride = 64;
+    c.ref_pic_l1 = nullptr;
+    c.ref_l1_stride = 0;
+    c.encoder_bit_depth = 8;
+    c.interPredictionFn = &recInter;
+    c.estimateTransformFn = &recEstimate7;
+    c.quantizeInvQuantizeFn = &recQuantize7;
+
+    f.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f.blk.block_mi.ref_frame[0] = 1;
+    f.blk.block_mi.ref_frame[1] = 0;
+    f.blk.block_mi.tx_depth = 0;
+
+    cl::performInterCodingLoop(c);
+
+    // the inter prediction wall received the pre-resolved refs + the
+    // full mask (has_uv)
+    CHECK(g_s8.inter_calls == 1);
+    CHECK(g_s8.ref_l0 == f.input.data());
+    CHECK(g_s8.comp_mask == cl::kPictureBufferDescFullMask);
+    // the walk: one txb - the chain ran for luma + uv
+    CHECK(g_s7.est_calls == 3);
+    CHECK(g_s7.q_calls == 3);
+    CHECK(c.coded_area_sb == 64 + 256);
+    CHECK(c.coded_area_sb_uv == 16 + 64);
+    CHECK(f.blk.block_has_coeff == 1);
+    // the dc-sign writes landed
+    for (int i = 0; i < 4; ++i) {
+        CHECK(f.luma_dcs_buf[8 + i] == 4);
+    }
+}
+
+TEST_CASE("l6 cl performInterCodingLoop: the skip_mode arm and the intrabc ref pick") {
+    // skip_mode: the chain never runs, the quant_dcs zero
+    S7Fixture f;
+    cl::InterCodingLoopCarrier c{};
+    c.pcs = &f.pcs;
+    c.ed = &f.ed;
+    c.blk = &f.blk;
+    c.bsize = entropy::BLOCK_16X16;
+    c.blk_org_x = 32;
+    c.blk_org_y = 16;
+    c.bwidth = 16;
+    c.bheight = 16;
+    c.bwidth_uv = 8;
+    c.bheight_uv = 8;
+    c.is_16bit = 0;
+    c.bit_depth = 0;
+    c.has_uv = 1;
+    c.shape = 0;
+    c.ep_luma_recon_na = &f.luma_recon;
+    c.ep_cb_recon_na = &f.cb_recon;
+    c.ep_cr_recon_na = &f.cr_recon;
+    c.ep_luma_dc_sign_na = &f.luma_dcs;
+    c.ep_cb_dc_sign_na = &f.cb_dcs;
+    c.ep_cr_dc_sign_na = &f.cr_dcs;
+    c.coeff_sb_y = f.coeff_sb.data();
+    c.coeff_sb_u = f.coeff_sb.data() + 1024;
+    c.coeff_sb_v = f.coeff_sb.data() + 2048;
+    c.recon_y = f.recon.data();
+    c.recon_y_stride = 64;
+    c.recon_u = f.recon_uv.data();
+    c.recon_u_stride = 32;
+    c.recon_v = f.recon_uv.data() + 512;
+    c.recon_v_stride = 32;
+    c.input_y = f.input.data();
+    c.input_y_stride = 64;
+    c.input_u = f.input.data();
+    c.input_u_stride = 64;
+    c.input_v = f.input.data();
+    c.input_v_stride = 64;
+    c.residual_y = f.residual.data();
+    c.residual_y_stride = 64;
+    c.residual_u = f.residual.data() + 1024;
+    c.residual_u_stride = 64;
+    c.residual_v = f.residual.data() + 2048;
+    c.residual_v_stride = 64;
+    c.transform_y = f.transform.data();
+    c.transform_u = f.transform.data() + 1024;
+    c.transform_v = f.transform.data() + 2048;
+    c.inverse_quant_y = f.inverse_quant.data();
+    c.inverse_quant_u = f.inverse_quant.data() + 1024;
+    c.inverse_quant_v = f.inverse_quant.data() + 2048;
+    c.sb_size = 64;
+    c.ref_pic_l0 = f.input.data();
+    c.ref_l0_stride = 64;
+    c.ref_pic_l1 = nullptr;
+    c.ref_l1_stride = 0;
+    c.encoder_bit_depth = 8;
+    c.interPredictionFn = &recInter;
+    c.estimateTransformFn = &recEstimate7;
+    c.quantizeInvQuantizeFn = &recQuantize7;
+
+    f.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f.blk.block_mi.ref_frame[0] = 1;
+    f.blk.block_mi.tx_depth = 0;
+    f.blk.block_mi.skip_mode = 1;
+
+    cl::performInterCodingLoop(c);
+    CHECK(g_s7.est_calls == 0);
+    CHECK(g_s7.q_calls == 0);
+    CHECK(f.blk.quant_dc.y[0] == 0);
+    CHECK(f.blk.block_has_coeff == 0);
+
+    // the intrabc arm: the ref l0 = the recon picture
+    S7Fixture f2;
+    cl::InterCodingLoopCarrier c2{};
+    c2.pcs = &f2.pcs;
+    c2.ed = &f2.ed;
+    c2.blk = &f2.blk;
+    c2.bsize = entropy::BLOCK_16X16;
+    c2.blk_org_x = 32;
+    c2.blk_org_y = 16;
+    c2.bwidth = 16;
+    c2.bheight = 16;
+    c2.bwidth_uv = 8;
+    c2.bheight_uv = 8;
+    c2.is_16bit = 0;
+    c2.bit_depth = 0;
+    c2.has_uv = 0;
+    c2.shape = 0;
+    c2.ep_luma_recon_na = &f2.luma_recon;
+    c2.ep_cb_recon_na = &f2.cb_recon;
+    c2.ep_cr_recon_na = &f2.cr_recon;
+    c2.ep_luma_dc_sign_na = &f2.luma_dcs;
+    c2.ep_cb_dc_sign_na = &f2.cb_dcs;
+    c2.ep_cr_dc_sign_na = &f2.cr_dcs;
+    c2.coeff_sb_y = f2.coeff_sb.data();
+    c2.coeff_sb_u = f2.coeff_sb.data() + 1024;
+    c2.coeff_sb_v = f2.coeff_sb.data() + 2048;
+    c2.recon_y = f2.recon.data();
+    c2.recon_y_stride = 64;
+    c2.recon_u = f2.recon_uv.data();
+    c2.recon_u_stride = 32;
+    c2.recon_v = f2.recon_uv.data() + 512;
+    c2.recon_v_stride = 32;
+    c2.input_y = f2.input.data();
+    c2.input_y_stride = 64;
+    c2.input_u = f2.input.data();
+    c2.input_u_stride = 64;
+    c2.input_v = f2.input.data();
+    c2.input_v_stride = 64;
+    c2.residual_y = f2.residual.data();
+    c2.residual_y_stride = 64;
+    c2.residual_u = f2.residual.data() + 1024;
+    c2.residual_u_stride = 64;
+    c2.residual_v = f2.residual.data() + 2048;
+    c2.residual_v_stride = 64;
+    c2.transform_y = f2.transform.data();
+    c2.transform_u = f2.transform.data() + 1024;
+    c2.transform_v = f2.transform.data() + 2048;
+    c2.inverse_quant_y = f2.inverse_quant.data();
+    c2.inverse_quant_u = f2.inverse_quant.data() + 1024;
+    c2.inverse_quant_v = f2.inverse_quant.data() + 2048;
+    c2.sb_size = 64;
+    c2.ref_pic_l0 = f2.input.data();
+    c2.ref_l0_stride = 64;
+    c2.ref_pic_l1 = nullptr;
+    c2.ref_l1_stride = 0;
+    c2.encoder_bit_depth = 8;
+    c2.interPredictionFn = &recInter;
+    c2.estimateTransformFn = &recEstimate7;
+    c2.quantizeInvQuantizeFn = &recQuantize7;
+
+    f2.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f2.blk.block_mi.ref_frame[0] = 1;
+    f2.blk.block_mi.use_intrabc = 1;
+    f2.blk.block_mi.tx_depth = 0;
+    const void* recon_base = f2.recon.data();
+    cl::performInterCodingLoop(c2);
+    CHECK(g_s8.ref_l0 == recon_base);
+    CHECK(g_s8.ref_l1 == nullptr);
+    CHECK(g_s8.comp_mask == cl::kPictureBufferDescLumaMask);  // !has_uv
+    CHECK(g_s7.est_calls == 1);  // luma only
+}
+
+// the depth-1 walk: four 4x4 txbs at an 8x8 block; the chroma chain runs
+// only at txb 0 (the uv_pass 128x128 exception rule)
+TEST_CASE("l6 cl performInterCodingLoop: the depth-1 walk and the uv_pass rule") {
+    S7Fixture f;
+    cl::InterCodingLoopCarrier c{};
+    c.pcs = &f.pcs;
+    c.ed = &f.ed;
+    c.blk = &f.blk;
+    c.bsize = entropy::BLOCK_8X8;
+    c.blk_org_x = 8;
+    c.blk_org_y = 8;
+    c.bwidth = 8;
+    c.bheight = 8;
+    c.bwidth_uv = 4;
+    c.bheight_uv = 4;
+    c.is_16bit = 0;
+    c.bit_depth = 0;
+    c.has_uv = 1;
+    c.shape = 0;
+    c.ep_luma_recon_na = &f.luma_recon;
+    c.ep_cb_recon_na = &f.cb_recon;
+    c.ep_cr_recon_na = &f.cr_recon;
+    c.ep_luma_dc_sign_na = &f.luma_dcs;
+    c.ep_cb_dc_sign_na = &f.cb_dcs;
+    c.ep_cr_dc_sign_na = &f.cr_dcs;
+    c.coeff_sb_y = f.coeff_sb.data();
+    c.coeff_sb_u = f.coeff_sb.data() + 1024;
+    c.coeff_sb_v = f.coeff_sb.data() + 2048;
+    c.recon_y = f.recon.data();
+    c.recon_y_stride = 64;
+    c.recon_u = f.recon_uv.data();
+    c.recon_u_stride = 32;
+    c.recon_v = f.recon_uv.data() + 512;
+    c.recon_v_stride = 32;
+    c.input_y = f.input.data();
+    c.input_y_stride = 64;
+    c.input_u = f.input.data();
+    c.input_u_stride = 64;
+    c.input_v = f.input.data();
+    c.input_v_stride = 64;
+    c.residual_y = f.residual.data();
+    c.residual_y_stride = 64;
+    c.residual_u = f.residual.data() + 1024;
+    c.residual_u_stride = 64;
+    c.residual_v = f.residual.data() + 2048;
+    c.residual_v_stride = 64;
+    c.transform_y = f.transform.data();
+    c.transform_u = f.transform.data() + 1024;
+    c.transform_v = f.transform.data() + 2048;
+    c.inverse_quant_y = f.inverse_quant.data();
+    c.inverse_quant_u = f.inverse_quant.data() + 1024;
+    c.inverse_quant_v = f.inverse_quant.data() + 2048;
+    c.sb_size = 64;
+    c.ref_pic_l0 = f.input.data();
+    c.ref_l0_stride = 64;
+    c.ref_pic_l1 = nullptr;
+    c.ref_l1_stride = 0;
+    c.encoder_bit_depth = 8;
+    c.interPredictionFn = &recInter;
+    c.estimateTransformFn = &recEstimate7;
+    c.quantizeInvQuantizeFn = &recQuantize7;
+
+    f.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f.blk.block_mi.ref_frame[0] = 1;
+    f.blk.block_mi.tx_depth = 1;
+
+    cl::performInterCodingLoop(c);
+    // 4 txbs: luma at each; the chroma chain only at txb 0:
+    // 4 luma + 1 cb + 1 cr = 6 estimate calls
+    CHECK(g_s7.est_calls == 6);
+    CHECK(c.coded_area_sb == 4 * 16);
+    CHECK(c.coded_area_sb_uv == 16);
+    // the chroma dc-sign write ONCE (txb 0 at the uv origin (4, 4))
+    CHECK(f.cb_dcs_buf[(4 >> 2)] == 4);
+    CHECK(f.cb_dcs_buf[(4 >> 2) + 1] == 0x80);  // only 1 unit written (4x4 uv); the 0x80 seed stays
+}
+

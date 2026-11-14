@@ -1185,6 +1185,241 @@ void performIntraCodingLoop(IntraCodingLoopCarrier& c) {
     blk_ptr->block_has_coeff = (blk_ptr->y_has_coeff || blk_ptr->u_has_coeff || blk_ptr->v_has_coeff) ? 1 : 0;
 }
 
+// ---------------------------------------------------------------------------
+// perform_inter_coding_loop (coding_loop.c:1129-:1342)
+// ---------------------------------------------------------------------------
+
+void performInterCodingLoop(InterCodingLoopCarrier& c) {
+    ClBlk* blk_ptr = c.blk;
+    const int is_inter = isInterBlock(&blk_ptr->block_mi);
+    assert(is_inter);
+
+    // Inter Prediction
+    InterPredictionArgs ia{};
+    ia.blk = blk_ptr;
+    ia.bsize = c.bsize;
+    ia.shape = c.shape;
+    ia.blk_org_x = c.blk_org_x;
+    ia.blk_org_y = c.blk_org_y;
+    ia.component_mask = c.has_uv ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask;
+    ia.encoder_bit_depth = c.encoder_bit_depth;
+    ia.is_16bit = c.is_16bit;
+    if (blk_ptr->block_mi.use_intrabc) {
+        ia.ref_pic_l0 = c.recon_y;  // the intrabc arm: the recon picture
+        ia.ref_l0_stride = c.recon_y_stride;
+        ia.ref_pic_l1 = nullptr;
+        ia.ref_l1_stride = 0;
+    } else {
+        ia.ref_pic_l0 = c.ref_pic_l0;
+        ia.ref_l0_stride = c.ref_l0_stride;
+        ia.ref_pic_l1 = c.ref_pic_l1;
+        ia.ref_l1_stride = c.ref_l1_stride;
+    }
+    c.interPredictionFn(*c.ed, ia, c.ep_luma_recon_na, c.ep_cb_recon_na, c.ep_cr_recon_na, c.recon_y,
+                        c.recon_y_stride, c.recon_u, c.recon_u_stride, c.recon_v, c.recon_v_stride);
+
+    // Transform Loop
+    blk_ptr->y_has_coeff = 0;
+    blk_ptr->u_has_coeff = 0;
+    blk_ptr->v_has_coeff = 0;
+
+    // Initialize the Transform Loop
+    std::uint16_t eobs[kMaxTxbCount][3];
+    const std::uint8_t tx_depth = blk_ptr->block_mi.tx_depth;
+    const std::uint16_t tot_tu = entropy::txBlocksPerDepth[c.bsize][tx_depth];
+    const entropy::TxSize tx_size = entropy::txDepthToTxSize[tx_depth][c.bsize];
+    const int tx_width = entropy::txSizeWide[tx_size];
+    const int tx_height = entropy::txSizeHigh[tx_size];
+    const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(c.bsize, 1, 1);
+    const int tx_width_uv = entropy::txSizeWide[tx_size_uv];
+    const int tx_height_uv = entropy::txSizeHigh[tx_size_uv];
+
+    for (c.txb_itr = 0; c.txb_itr < tot_tu; c.txb_itr++) {
+        const std::uint8_t uv_pass = tx_depth && c.txb_itr ? 0 : 1;  //NM: 128x128 exeption
+        const std::uint16_t txb_origin_x =
+            static_cast<std::uint16_t>(c.blk_org_x + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].x);
+        const std::uint16_t txb_origin_y =
+            static_cast<std::uint16_t>(c.blk_org_y + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].y);
+        c.luma_txb_skip_context = 0;
+        c.luma_dc_sign_context = 0;
+        {
+            const NeighborArrayUnit* na = c.ep_luma_dc_sign_na;
+            int luma_skip = 0;
+            int luma_dc = 0;
+            entropy::getTxbCtx(na->top_array + (txb_origin_x >> na->granularity_log2),
+                               na->left_array + (txb_origin_y >> na->granularity_log2),
+                               txbUnitW(tx_size, 0, *c.pcs, txb_origin_x), txbUnitH(tx_size, 0, *c.pcs, txb_origin_y),
+                               0, c.bsize, tx_size, &luma_skip, &luma_dc);
+            c.luma_txb_skip_context = static_cast<std::int16_t>(luma_skip);
+            c.luma_dc_sign_context = static_cast<std::int16_t>(luma_dc);
+        }
+
+        if (c.has_uv && uv_pass) {
+            int cb_skip = 0;
+            int cb_dc = 0;
+            int cr_skip = 0;
+            int cr_dc = 0;
+            const std::uint32_t uv_origin_x = roundUv(txb_origin_x) >> 1;
+            const std::uint32_t uv_origin_y = roundUv(txb_origin_y) >> 1;
+            {
+                const NeighborArrayUnit* na = c.ep_cb_dc_sign_na;
+                entropy::getTxbCtx(na->top_array + (uv_origin_x >> na->granularity_log2),
+                                   na->left_array + (uv_origin_y >> na->granularity_log2),
+                                   txbUnitW(tx_size_uv, 1, *c.pcs, uv_origin_x),
+                                   txbUnitH(tx_size_uv, 1, *c.pcs, uv_origin_y), 1, getPlaneBlockSize(c.bsize, 1, 1),
+                                   tx_size_uv, &cb_skip, &cb_dc);
+            }
+            {
+                const NeighborArrayUnit* na = c.ep_cr_dc_sign_na;
+                entropy::getTxbCtx(na->top_array + (uv_origin_x >> na->granularity_log2),
+                                   na->left_array + (uv_origin_y >> na->granularity_log2),
+                                   txbUnitW(tx_size_uv, 1, *c.pcs, uv_origin_x),
+                                   txbUnitH(tx_size_uv, 1, *c.pcs, uv_origin_y), 1, getPlaneBlockSize(c.bsize, 1, 1),
+                                   tx_size_uv, &cr_skip, &cr_dc);
+            }
+            c.cb_txb_skip_context = static_cast<std::int16_t>(cb_skip);
+            c.cb_dc_sign_context = static_cast<std::int16_t>(cb_dc);
+            c.cr_txb_skip_context = static_cast<std::int16_t>(cr_skip);
+            c.cr_dc_sign_context = static_cast<std::int16_t>(cr_dc);
+        }
+        if (blk_ptr->block_mi.skip_mode == true) {
+            blk_ptr->y_has_coeff = 0;
+            blk_ptr->u_has_coeff = 0;
+            blk_ptr->v_has_coeff = 0;
+
+            blk_ptr->quant_dc.y[c.txb_itr] = 0;
+            blk_ptr->quant_dc.u[c.txb_itr] = 0;
+            blk_ptr->quant_dc.v[c.txb_itr] = 0;
+        } else {
+            //inter mode  2
+            EncodeLoopCarrier el{};
+            el.pcs = c.pcs;
+            el.ed = c.ed;
+            el.blk = blk_ptr;
+            el.bsize = c.bsize;
+            el.bwidth = c.bwidth;
+            el.bheight = c.bheight;
+            el.bwidth_uv = c.bwidth_uv;
+            el.bheight_uv = c.bheight_uv;
+            el.txb_itr = c.txb_itr;
+            el.coded_area_sb = c.coded_area_sb;
+            el.coded_area_sb_uv = c.coded_area_sb_uv;
+            el.is_16bit = c.is_16bit;
+            el.bit_depth = c.bit_depth;
+            el.md_skip_blk = 0;
+            el.component_mask = (c.has_uv && uv_pass) ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask;
+            el.three_quad_energy = 0;
+            el.sb_origin_x = c.sb_origin_x;
+            el.sb_origin_y = c.sb_origin_y;
+            el.md_blk_org_x = c.blk_org_x;
+            el.md_blk_org_y = c.blk_org_y;
+            el.input_y = c.input_y;
+            el.input_y_stride = c.input_y_stride;
+            el.input_u = c.input_u;
+            el.input_u_stride = c.input_u_stride;
+            el.input_v = c.input_v;
+            el.input_v_stride = c.input_v_stride;
+            el.pred_y = c.recon_y;
+            el.pred_y_stride = c.recon_y_stride;
+            el.pred_u = c.recon_u;
+            el.pred_u_stride = c.recon_u_stride;
+            el.pred_v = c.recon_v;
+            el.pred_v_stride = c.recon_v_stride;
+            el.coeff_sb_y = c.coeff_sb_y;
+            el.coeff_sb_u = c.coeff_sb_u;
+            el.coeff_sb_v = c.coeff_sb_v;
+            el.residual_y = c.residual_y;
+            el.residual_y_stride = c.residual_y_stride;
+            el.residual_u = c.residual_u;
+            el.residual_u_stride = c.residual_u_stride;
+            el.residual_v = c.residual_v;
+            el.residual_v_stride = c.residual_v_stride;
+            el.transform_y = c.transform_y;
+            el.transform_u = c.transform_u;
+            el.transform_v = c.transform_v;
+            el.inverse_quant_y = c.inverse_quant_y;
+            el.inverse_quant_u = c.inverse_quant_u;
+            el.inverse_quant_v = c.inverse_quant_v;
+            el.qindex = blk_ptr->qindex;
+            el.seg_qp = 0;
+            el.full_lambda_md[0] = c.full_lambda_md[0];
+            el.full_lambda_md[1] = c.full_lambda_md[1];
+            el.luma_txb_skip_context = c.luma_txb_skip_context;
+            el.luma_dc_sign_context = c.luma_dc_sign_context;
+            el.cb_txb_skip_context = c.cb_txb_skip_context;
+            el.cb_dc_sign_context = c.cb_dc_sign_context;
+            el.cr_txb_skip_context = c.cr_txb_skip_context;
+            el.cr_dc_sign_context = c.cr_dc_sign_context;
+            el.estimateTransformFn = c.estimateTransformFn;
+            el.quantizeInvQuantizeFn = c.quantizeInvQuantizeFn;
+            std::uint16_t* eob = eobs[c.txb_itr];
+            encodeLoop(el, txb_origin_x, txb_origin_y, eob);
+        }
+
+        //inter mode
+        {
+            EncodeReconCarrier er{};
+            er.blk = blk_ptr;
+            er.bsize = c.bsize;
+            er.txb_itr = c.txb_itr;
+            er.coded_area_sb = c.coded_area_sb;
+            er.coded_area_sb_uv = c.coded_area_sb_uv;
+            er.hbd = 0;
+            er.lossless = 0;
+            er.pred_y = c.recon_y;
+            er.pred_y_stride = c.recon_y_stride;
+            er.pred_u = c.recon_u;
+            er.pred_u_stride = c.recon_u_stride;
+            er.pred_v = c.recon_v;
+            er.pred_v_stride = c.recon_v_stride;
+            er.res_y = c.inverse_quant_y;
+            er.res_u = c.inverse_quant_u;
+            er.res_v = c.inverse_quant_v;
+            er.component_mask = (c.has_uv && uv_pass) ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask;
+            er.eob = eobs[c.txb_itr];
+            encodeGenerateRecon(er, txb_origin_x, txb_origin_y);
+        }
+
+        c.coded_area_sb += tx_width * tx_height;
+
+        if (c.has_uv && uv_pass) {
+            c.coded_area_sb_uv += tx_width_uv * tx_height_uv;
+        }
+
+        // Update the luma Dc Sign Level Coeff Neighbor Array
+        std::uint8_t dc_sign_level_coeff = blk_ptr->quant_dc.y[c.txb_itr];
+
+        neighborArrayUnitModeWritePu(c.ep_luma_dc_sign_na, &dc_sign_level_coeff, txb_origin_x, txb_origin_y, tx_width,
+                                     tx_height, kNaTopAndLeftOnlyMask);
+
+        // Update the cb Dc Sign Level Coeff Neighbor Array
+        if (c.has_uv && uv_pass) {
+            dc_sign_level_coeff = blk_ptr->quant_dc.u[c.txb_itr];
+
+            neighborArrayUnitModeWritePu(c.ep_cb_dc_sign_na, &dc_sign_level_coeff, roundUv(txb_origin_x) >> 1,
+                                         roundUv(txb_origin_y) >> 1, tx_width_uv, tx_height_uv,
+                                         kNaTopAndLeftOnlyMask);
+            // Update the cr DC Sign Level Coeff Neighbor Array
+            dc_sign_level_coeff = blk_ptr->quant_dc.v[c.txb_itr];
+
+            neighborArrayUnitModeWritePu(c.ep_cr_dc_sign_na, &dc_sign_level_coeff, roundUv(txb_origin_x) >> 1,
+                                         roundUv(txb_origin_y) >> 1, tx_width_uv, tx_height_uv,
+                                         kNaTopAndLeftOnlyMask);
+        }
+
+    }  // Transform Loop
+
+    assert(!c.has_uv || (blk_ptr->u_has_coeff != 0 || blk_ptr->v_has_coeff != 0) ||
+           (blk_ptr->u_has_coeff == 0 && blk_ptr->v_has_coeff == 0));
+    blk_ptr->block_has_coeff = (blk_ptr->y_has_coeff || blk_ptr->u_has_coeff || blk_ptr->v_has_coeff) ? 1 : 0;
+
+    // Update Recon Samples Neighbor Arrays -INTER-
+    encodePassUpdateReconSampleNeighbourArrays(
+        c.ep_luma_recon_na, c.ep_cb_recon_na, c.ep_cr_recon_na, c.recon_y, c.recon_y_stride, c.recon_u,
+        c.recon_u_stride, c.recon_v, c.recon_v_stride, c.blk_org_x, c.blk_org_y, c.bwidth, c.bheight, c.bwidth_uv,
+        c.bheight_uv, c.has_uv ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask, c.is_16bit != 0);
+}
+
 }  // namespace cl
 }  // namespace pipeline
 

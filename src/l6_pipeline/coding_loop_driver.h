@@ -819,5 +819,110 @@ struct IntraCodingLoopCarrier {
 // perform_intra_coding_loop (coding_loop.c:722-:1034).
 void performIntraCodingLoop(IntraCodingLoopCarrier& c);
 
+// ---------------------------------------------------------------------------
+// perform_inter_coding_loop (coding_loop.c:1129-:1342)
+// ---------------------------------------------------------------------------
+
+// svt_aom_inter_prediction (enc_inter_prediction.c:3211+) - the A3
+// inter-prediction DRIVER wall, threaded (the landed l17 primitives are
+// its callees).
+struct InterPredictionArgs {
+    const ClBlk* blk;
+    entropy::BlockSize bsize;
+    std::uint8_t shape;
+    const std::uint8_t* ref_pic_l0;
+    std::uint32_t ref_l0_stride;
+    const std::uint8_t* ref_pic_l1;
+    std::uint32_t ref_l1_stride;
+    std::uint32_t blk_org_x;
+    std::uint32_t blk_org_y;
+    std::uint32_t component_mask;
+    std::uint8_t encoder_bit_depth;
+    std::uint8_t is_16bit;
+};
+using InterPredictionFn = void (*)(const ClEdCtx& ed, const InterPredictionArgs& a, NeighborArrayUnit* ep_luma_recon_na,
+                                   NeighborArrayUnit* ep_cb_recon_na, NeighborArrayUnit* ep_cr_recon_na,
+                                   std::uint8_t* recon_y, std::uint32_t recon_y_stride, std::uint8_t* recon_u,
+                                   std::uint32_t recon_u_stride, std::uint8_t* recon_v,
+                                   std::uint32_t recon_v_stride);
+
+// The perform_inter_coding_loop window (the intra carrier's shape plus
+// the inter-prediction window; the ref pics are the svt_aom_get_ref_
+// pic_buffer resolution - the wall pre-resolved).
+struct InterCodingLoopCarrier {
+    const ClPcs* pcs;
+    ClEdCtx* ed;
+    ClBlk* blk;
+    entropy::BlockSize bsize;
+    std::uint32_t blk_org_x;
+    std::uint32_t blk_org_y;
+    std::uint32_t bwidth;
+    std::uint32_t bheight;
+    std::uint32_t bwidth_uv;
+    std::uint32_t bheight_uv;
+    std::uint8_t is_16bit;
+    std::uint8_t bit_depth;
+    std::uint8_t has_uv;
+    std::uint8_t shape;
+    std::uint8_t txb_itr;
+    std::uint32_t coded_area_sb;
+    std::uint32_t coded_area_sb_uv;
+    NeighborArrayUnit* ep_luma_recon_na;
+    NeighborArrayUnit* ep_cb_recon_na;
+    NeighborArrayUnit* ep_cr_recon_na;
+    NeighborArrayUnit* ep_luma_dc_sign_na;
+    NeighborArrayUnit* ep_cb_dc_sign_na;
+    NeighborArrayUnit* ep_cr_dc_sign_na;
+    std::int32_t* coeff_sb_y;
+    std::int32_t* coeff_sb_u;
+    std::int32_t* coeff_sb_v;
+    std::uint8_t* recon_y;
+    std::uint32_t recon_y_stride;
+    std::uint8_t* recon_u;
+    std::uint32_t recon_u_stride;
+    std::uint8_t* recon_v;
+    std::uint32_t recon_v_stride;
+    const std::uint8_t* input_y;
+    std::uint32_t input_y_stride;
+    const std::uint8_t* input_u;
+    std::uint32_t input_u_stride;
+    const std::uint8_t* input_v;
+    std::uint32_t input_v_stride;
+    std::int16_t* residual_y;
+    std::uint32_t residual_y_stride;
+    std::int16_t* residual_u;
+    std::uint32_t residual_u_stride;
+    std::int16_t* residual_v;
+    std::uint32_t residual_v_stride;
+    std::int32_t* transform_y;
+    std::int32_t* transform_u;
+    std::int32_t* transform_v;
+    std::int32_t* inverse_quant_y;
+    std::int32_t* inverse_quant_u;
+    std::int32_t* inverse_quant_v;
+    std::uint32_t sb_origin_x;
+    std::uint32_t sb_origin_y;
+    std::uint32_t full_lambda_md[2];
+    std::int16_t luma_txb_skip_context;
+    std::int16_t luma_dc_sign_context;
+    std::int16_t cb_txb_skip_context;
+    std::int16_t cb_dc_sign_context;
+    std::int16_t cr_txb_skip_context;
+    std::int16_t cr_dc_sign_context;
+    // the inter window
+    std::uint32_t sb_size;  // (the chroma gathers' sb bounds)
+    const std::uint8_t* ref_pic_l0;
+    std::uint32_t ref_l0_stride;
+    const std::uint8_t* ref_pic_l1;
+    std::uint32_t ref_l1_stride;
+    std::uint8_t encoder_bit_depth;
+    InterPredictionFn interPredictionFn;
+    EstimateTransformFn estimateTransformFn;
+    QuantizeInvQuantizeFn quantizeInvQuantizeFn;
+};
+
+// perform_inter_coding_loop (coding_loop.c:1129-:1342).
+void performInterCodingLoop(InterCodingLoopCarrier& c);
+
 }  // namespace cl
 }  // namespace pipeline
