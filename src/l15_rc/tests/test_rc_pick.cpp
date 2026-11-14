@@ -873,3 +873,209 @@ TEST_CASE("rc_pick_q_and_bounds non-base: the pyramid and the gf/arf pull") {
         CHECK(q > 0);
     }
 }
+// ---- A9E S12: rc_vbr_cbr.c svt_av1_rc_calc_qindex_rate_control
+// (:1282-1348) - the mode router + the ref-q bound arms + the CR tail.
+
+namespace {
+
+// The min-ref fixtures shared by the three bound arms.
+l15_rc::CbrRefView s12List0[2];
+l15_rc::CbrRefView s12List1[1];
+std::uint8_t s12Q0[2];
+std::uint8_t s12Q1[1];
+int s12T0[2];
+int s12T1[1];
+std::uint64_t s12RefDist[4];
+std::uint32_t s12CurDist[4];
+
+void s12Fill() {
+    s12List0[0] = l15_rc::CbrRefView{l15_rc::kBslice, 1, 8};
+    s12List0[1] = l15_rc::CbrRefView{l15_rc::kBslice, 1, 11};
+    s12List1[0] = l15_rc::CbrRefView{l15_rc::kBslice, 1, 12};
+    s12Q0[0] = 100;
+    s12Q0[1] = 90;
+    s12Q1[0] = 110;
+    s12T0[0] = l15_rc::kBslice;
+    s12T0[1] = l15_rc::kBslice;
+    s12T1[0] = l15_rc::kBslice;
+    for (int i = 0; i < 4; ++i) {
+        s12RefDist[i] = 100;
+        s12CurDist[i] = 100;
+    }
+}
+
+l15_rc::RcControl makeRc12() {
+    l15_rc::RcControl rc{};
+    rc.bestQuality = 10;
+    rc.worstQuality = 200;
+    rc.activeWorstQuality = 150;
+    rc.avgFrameQindex[0] = 120;
+    rc.avgFrameQindex[1] = 120;
+    rc.maxFrameBandwidth = 100000;
+    rc.framesSinceKey = 5;
+    rc.framesToKey = 5;
+    rc.gfuBoost = 1000;
+    rc.kfBoost = 400;
+    rc.arfQ = 0;
+    for (int i = 0; i <= 6; ++i) rc.rateCorrectionFactors[i] = 1.0;
+    return rc;
+}
+
+l15_rc::PcsCarrier makePcs12() {
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = 1;
+    pcs.sliceType = l15_rc::kBslice;
+    pcs.pictureNumber = 10;
+    pcs.temporalLayerIndex = 1;
+    pcs.hierarchicalLevels = 2;
+    pcs.layerDepth = 1;
+    pcs.updateType = l15_rc::kSvtAv1LfUpdate;
+    pcs.frameWidth = 1920;
+    pcs.frameHeight = 1080;
+    pcs.encoderBitDepth = 8;
+    pcs.frameOffset = 3;
+    pcs.thisFrameTarget = 50000;
+    pcs.r0 = 100.0;
+    pcs.ref0SliceType = l15_rc::kBslice;
+    pcs.refList0CountTry = 2;
+    pcs.refList1CountTry = 1;
+    pcs.transitionPresent = 1;
+    pcs.scClass1 = false;
+    return pcs;
+}
+
+}  // namespace
+
+TEST_CASE("rc_calc_qindex_rate_control routes the mode and the ref-q bounds") {
+    namespace rc = l15_rc;
+    s12Fill();
+    // The VBR path with the tl != 0 bound: limit 0 (gop off) -> the q
+    // floor is min(ref lists) - 0.
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0, s12List1,
+                                                      s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0, -1, 2,
+                                                      256, 0, false);
+        // The picker result clamped, then the bound: min(100, 90, 110)
+        // over USED (tmp 1 < tl 1? NO - 1 < 1 false!) -> no usable ref ->
+        // -1 -> MAX(q, -1-0) = q. The bound arm is a no-op here; pin the
+        // base_q_idx = the clamped picker q.
+        CHECK(pcs.baseQIdx == baseQ);
+        CHECK(baseQ >= 10);
+        CHECK(baseQ <= 200);
+    }
+    // The bound FIRING: tl 2 makes the refs used (1 < 2) -> min 90 ->
+    // the floor max(q, 90 - 0).
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        pcs.temporalLayerIndex = 2;
+        pcs.layerDepth = 2;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0, s12List1,
+                                                      s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0, -1, 2,
+                                                      256, 0, false);
+        CHECK(baseQ >= 90);
+        CHECK(pcs.baseQIdx == baseQ);
+    }
+    // The CBR path with the limit-4 bound: the min ref 90 -> the floor
+    // max(q, 86).
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        pcs.temporalLayerIndex = 2;
+        pcs.layerDepth = 2;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0, s12List1,
+                                                      s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0, -1, 2,
+                                                      256, 0, false);
+        CHECK(baseQ >= 86);
+        CHECK(pcs.baseQIdx == baseQ);
+    }
+    // The transition arm: tl 0, INTER, transition_present != 1, the
+    // gop off: cur == ref -> limit 25 (the content-change gate fails)
+    // -> the floor max(q, ref_base - 100).
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        pcs.temporalLayerIndex = 0;
+        pcs.transitionPresent = 0;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0, s12List1,
+                                                      s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0, -1, 2,
+                                                      256, 0, false);
+        // ref_base = 100 (list0[0] non-intra); the list1 gate needs
+        // slice B + count -> 110 -> max(100, 110) = 110? NO - the list1
+        // arm reads ref_base_q_idx[1][0] only when ref_slice_type[1][0]
+        // != I - 110; MAX(100, 110) = 110 -> floor = 110 - 100 = 10.
+        CHECK(baseQ >= 10);
+        CHECK(pcs.baseQIdx == baseQ);
+    }
+    // The content-change gate: cur_dist > 3 * ref_dist -> limit 6 ->
+    // the floor max(q, 110 - 24).
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        pcs.temporalLayerIndex = 0;
+        pcs.transitionPresent = 0;
+        for (int i = 0; i < 4; ++i) s12CurDist[i] = 1000;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0, s12List1,
+                                                      s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0, -1, 2,
+                                                      256, 0, false);
+        CHECK(baseQ >= 86);
+        CHECK(pcs.baseQIdx == baseQ);
+        for (int i = 0; i < 4; ++i) s12CurDist[i] = 100;
+    }
+    // The r0 disjunct ALONE (cur == ref, so the 3x gate fails): r0 above
+    // the ref r0 -> limit 6. The high list-1 base q makes the floor bind
+    // above the picker q (the base arm clamps at 150): the floor is
+    // 200 - 24 = 176 (the reference) vs 200 - 100 = 100 (the mutant).
+    {
+        rc::RcControl rcCtl = makeRc12();
+        rc::PcsCarrier pcs = makePcs12();
+        pcs.temporalLayerIndex = 0;
+        pcs.transitionPresent = 0;
+        pcs.r0 = 100.5;
+        s12Q1[0] = 200;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.minQpAllowed = 0;
+        rcCfg.maxQpAllowed = 63;
+        rc::TwoPassCarrier twopass{};
+        rc::CrRefreshCarrier cr{};
+        const int baseQ = rc::rcCalcQindexRateControl(rcCtl, rcCfg, pcs, twopass, cr, s12List0, s12T0, s12Q0,
+                                                      s12List1, s12T1, s12Q1, s12RefDist, s12CurDist, 4, 100.0,
+                                                      -1, 2, 256, 0, false);
+        CHECK(baseQ == 176);
+        CHECK(pcs.baseQIdx == 176);
+        s12Q1[0] = 110;
+    }
+}

@@ -856,6 +856,12 @@ void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
 // ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
 // (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
 
+// A9E S12: the S12 driver consumes CrRefreshCarrier / MeStatCarrier -
+// forward-declared here (the full carriers live with the AQ-series
+// below).
+struct CrRefreshCarrier;
+struct MeStatCarrier;
+
 // EbSvtAv1Enc.h REF_LIST_MAX_DEPTH = 4 (the ref-list arrays are
 // [MAX_NUM_OF_REF_PIC_LIST][REF_LIST_MAX_DEPTH], pcs.h:176-180).
 constexpr int kRefListMaxDepth = 4;
@@ -960,6 +966,30 @@ int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopa
 // pcs->ref_pic_r0[0][0] wall for the S9 walk.
 int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, const TwoPassCarrier& twopass,
                      double ref0R0, int qpScaleCompressStrength, std::uint8_t scsPasses);
+
+// ---- A9E S12: rc_vbr_cbr.c svt_av1_rc_calc_qindex_rate_control
+// (:1282-1348) ----
+
+// svt_av1_rc_calc_qindex_rate_control (:1282-1348): verbatim; the
+// mode router (CBR -> the S8 picker, else the S11 picker), the two
+// clamp_qindex passes, the ref-q bound arms (tl != 0: the two
+// find_min_ref_base_q_idx mins with the gop-const limit 2 : 0; the CBR
+// tl-0 arm with limit 4; the transition arm with the sb-me distortion
+// content gate - limit 25 : 6 - and the list1 ref fold) and the CBR CR
+// tail (cyclic_refresh_init + the landed setup + the cr-qdeltas). The
+// ref walls thread (the two lists as CbrRefView + slice-type + base-q
+// arrays, the list-0 sb_me_64x64_dist + r0, the pcs me_64x64_distortion,
+// b64_total_count). The CR walls thread (superBlockSize, sbTotalCount,
+// crSbEnd - the persistent cycling index); the VBR picker's twopass
+// carrier threads for the S10 get_q walk.
+int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, const TwoPassCarrier& twopass,
+                            CrRefreshCarrier& cr, const CbrRefView* refList0, const int* ref0SliceTypes,
+                            const std::uint8_t* ref0BaseQIdx, const CbrRefView* refList1,
+                            const int* ref1SliceTypes, const std::uint8_t* ref1BaseQIdx,
+                            const std::uint64_t* ref0SbMeDist, const std::uint32_t* me64x64Distortion,
+                            std::uint16_t b64TotalCount, double ref0R0, int intraPeriodLength,
+                            int scsHierarchicalLevels, std::uint16_t sbTotalCount, std::uint32_t superBlockSize,
+                            bool gopConstraintRc);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

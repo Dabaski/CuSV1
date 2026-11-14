@@ -3650,6 +3650,90 @@ int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, con
     return q;
 }
 
+// ---- A9E S12: rc_vbr_cbr.c svt_av1_rc_calc_qindex_rate_control
+// (:1282-1348): verbatim; the composition walks the landed S8/S11
+// pickers, the S7 find_min_ref_base_q_idx and the CR trio.
+
+// svt_av1_rc_calc_qindex_rate_control (rc_vbr_cbr.c:1282-1348): verbatim.
+int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, const TwoPassCarrier& twopass,
+                            CrRefreshCarrier& cr, const CbrRefView* refList0, const int* ref0SliceTypes,
+                            const std::uint8_t* ref0BaseQIdx, const CbrRefView* refList1,
+                            const int* ref1SliceTypes, const std::uint8_t* ref1BaseQIdx,
+                            const std::uint64_t* ref0SbMeDist, const std::uint32_t* me64x64Distortion,
+                            std::uint16_t b64TotalCount, double ref0R0, int intraPeriodLength,
+                            int scsHierarchicalLevels, std::uint16_t sbTotalCount, std::uint32_t superBlockSize,
+                            bool gopConstraintRc) {
+    std::uint32_t crSbEnd = 0;  // the persistent cycling index (the caller's crSbEnd wall)
+    int newQindex;
+    if (rcCfg.mode == kRcCbr) {
+        newQindex = rcPickQAndBoundsNoStatsCbr(rc, rcCfg, pcs, refList0, ref0BaseQIdx, refList1, ref1BaseQIdx,
+                                               0, intraPeriodLength);
+    } else {
+        newQindex = rcPickQAndBounds(rc, pcs, rcCfg, twopass, ref0R0, 0, 1);
+    }
+    newQindex = clampQindex(rcCfg, newQindex);
+
+    // Limit the qindex based on the qindex of the reference frames
+    if (pcs.temporalLayerIndex != 0) {
+        const int list0RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList0, ref0SliceTypes, ref0BaseQIdx, pcs.refList0CountTry);
+        const int list1RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList1, ref1SliceTypes, ref1BaseQIdx, pcs.refList1CountTry);
+        const int refBaseQIdx = std::max(list0RefBaseQIdx, list1RefBaseQIdx);
+        const int limit = gopConstraintRc ? 2 : 0;
+
+        newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+    } else if (rcCfg.mode == kRcCbr) {
+        const int list0RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList0, ref0SliceTypes, ref0BaseQIdx, pcs.refList0CountTry);
+        const int list1RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList1, ref1SliceTypes, ref1BaseQIdx, pcs.refList1CountTry);
+        const int refBaseQIdx = std::max(list0RefBaseQIdx, list1RefBaseQIdx);
+        const int limit = 4;
+
+        newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+    } else if (pcs.transitionPresent != 1 && pcs.sliceType != kIslice) {
+        if (!gopConstraintRc) {
+            std::uint64_t curDist = 0;
+            std::uint64_t refDist = 0;
+            for (std::uint32_t sbIndex = 0; sbIndex < b64TotalCount; ++sbIndex) {
+                refDist += ref0SbMeDist[sbIndex];
+                curDist += me64x64Distortion[sbIndex];
+            }
+
+            int limit = 25;
+            if (curDist > 3 * refDist || (pcs.r0 - ref0R0 > 0)) {
+                limit = 6;
+            }
+            int refBaseQIdx = 0;
+            if (ref0SliceTypes[0] != kIslice) {
+                refBaseQIdx = ref0BaseQIdx[0];
+            }
+            if (pcs.sliceType == kBslice && pcs.refList1CountTry && ref1SliceTypes[0] != kIslice) {
+                refBaseQIdx = std::max(refBaseQIdx, (int)ref1BaseQIdx[0]);
+            }
+            newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+        }
+    }
+
+    newQindex = clampQindex(rcCfg, newQindex);
+
+    if (rcCfg.mode == kRcCbr) {
+        // CR is not used in qindex derivation, so compute it all here
+        cyclicRefreshInit(rc, cr, pcs, (int)superBlockSize, sbTotalCount, crSbEnd, scsHierarchicalLevels);
+        if (cr.applyCyclicRefresh) {
+            MeStatCarrier me{};
+            me.me64x64Distortion = me64x64Distortion;
+            me.b64TotalCount = b64TotalCount;
+            cyclicRefreshSetup(cr, me);
+            cyclicRefreshComputeCrQdeltas(rc, cr, newQindex, pcs.encoderBitDepth, pcs.scClass1);
+        }
+    }
+
+    pcs.baseQIdx = (std::uint8_t)newQindex;
+    return newQindex;
+}
+
 // ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
