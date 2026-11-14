@@ -4034,6 +4034,135 @@ int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra
     return q;
 }
 
+// ---- A9E S17: rc_crf_cqp.c svt_av1_rc_calc_qindex_crf_cqp (:463-581) ----
+// MAX_QP_VALUE (definitions.h:1646) is the landed kMaxQpValue; MAXQ is
+// the landed kMaxQ (both header constants).
+
+// svt_av1_rc_calc_qindex_crf_cqp (rc_crf_cqp.c:463-581): verbatim.
+int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, const CrfCqpCfgCarrier& cfg,
+                       const CodedFramesQueueCarrier& queue, bool qpScaling, bool tpl, bool twoPassMaxBitRate,
+                       int inputResolution, bool ladMg, int minQpAllowed, int bitDepth, int maxQpAllowed,
+                       const std::function<void()>& reinitRc) {
+    RcConfig localCfg{};
+    localCfg.minQpAllowed = minQpAllowed;
+    localCfg.maxQpAllowed = maxQpAllowed;
+    const std::uint8_t scsQp = ppcs.isStartupGop ? clampQp(localCfg, cfg.qp + cfg.startupQpOffset)
+                                                 : (std::uint8_t)cfg.qp;
+    const int scsQindex =
+        clampQindex(localCfg, kQuantizerToQindex[scsQp] + cfg.extendedCrfQindexOffset);
+
+    // if RC mode is 0, fixed QP is used
+    // QP scaling based on POC number for Flat IPPP structure
+    if (ppcs.seqParamChanged) {
+        rc.activeWorstQuality = scsQindex;
+    }
+
+    int newQindex = scsQindex;
+    if (ppcs.qpOnTheFly) {
+        newQindex = kQuantizerToQindex[ppcs.pictureQp];
+    } else {
+        if (qpScaling) {
+            // if CRF
+            if (tpl) {
+                if (pcs.pictureNumber == 0) {
+                    rc.activeWorstQuality = scsQindex;
+                    reinitRc();  // svt_av1_rc_init(scs)
+                }
+                newQindex = crfQindexCalc(rc, pcs, rc.activeWorstQuality, bitDepth, pcs.r0Qps, pcs.tplGroupSize,
+                                          pcs.usedTplFrameNum, inputResolution, ladMg, pcs.refIntraPercentage,
+                                          pcs.ref0BaseQIdx, pcs.ref1BaseQIdx, pcs.ref0TmpLayer, 0, 0);
+            } else {  // if CQP
+                newQindex = cqpQindexCalc(pcs, scsQindex, bitDepth, false, 2 /* RANDOM_ACCESS */);
+            }
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        if (cfg.useFixedQindexOffsets) {
+            if (cfg.useFixedQindexOffsets == 1) {
+                newQindex = scsQindex;
+            }
+            if (!frameIsIntraOnly(pcs.frameType)) {
+                newQindex += cfg.qindexOffsets[pcs.temporalLayerIndex];
+            } else {
+                newQindex += cfg.keyFrameQindexOffset;
+            }
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // Extended CRF range (63.25 - 70), add offset to compress QP scaling
+        if (cfg.qp == kMaxQpValue && cfg.extendedCrfQindexOffset) {
+            newQindex += (kMaxQ - newQindex) * cfg.extendedCrfQindexOffset / 56;
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // Luminance QP bias: gives more bitrate to darker scenes
+        if (cfg.luminanceQpBias) {
+            newQindex += (int32_t)std::rint(
+                -std::pow((255.0 - (double)ppcs.avgLuma) /
+                              (1024.0 / ((double)pcs.temporalLayerIndex * 4 *
+                                         (0.01 * (double)cfg.luminanceQpBias))),
+                          0.5) *
+                ((double)newQindex / 8.0));
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // S-frame QP offset
+        if (ppcs.sframeQpOffset) {
+            const int newQp = clampQp(localCfg, ((newQindex + 2) >> 2) + ppcs.sframeQpOffset);
+            newQindex = clampQindex(localCfg, kQuantizerToQindex[newQp]);
+        }
+
+        if (qpScaling) {
+            // max bit rate is only active for 1 pass CRF
+            if (twoPassMaxBitRate) {
+                newQindex += crfAssignMaxRate(rc, pcs, queue, cfg.maxBitRate, 30.0, 0, 51, cfg.qp, maxQpAllowed,
+                                              1, 0.0);
+                newQindex = clampQindex(localCfg, newQindex);
+            }
+        }
+    }
+
+    // Calculate chroma qindex
+    int chromaQindex = newQindex;
+    if (frameIsIntraOnly(pcs.frameType)) {
+        chromaQindex += cfg.keyFrameChromaQindexOffset;
+    } else {
+        chromaQindex += cfg.chromaQindexOffsets[pcs.temporalLayerIndex];
+    }
+
+    if (cfg.tune == 3 /* TUNE_IQ */) {
+        // Constant chroma boost with gradual ramp-down for very high
+        // qindex levels
+        chromaQindex -= std::min(16, std::max(0, newQindex / 2 - 14));
+    }
+    chromaQindex = clampQindex(localCfg, chromaQindex);
+
+    // Calculate chroma delta q for Cb and Cr
+    ppcs.deltaQDc[1] = ppcs.deltaQAc[1] = std::min(63, std::max(-64, chromaQindex - newQindex));
+    ppcs.deltaQDc[2] = ppcs.deltaQAc[2] = std::min(63, std::max(-64, chromaQindex - newQindex));
+    if (cfg.tune == 5 /* TUNE_VMAF */) {
+        const int cfgOffset = frameIsIntraOnly(pcs.frameType)
+            ? cfg.keyFrameChromaQindexOffset
+            : cfg.chromaQindexOffsets[pcs.temporalLayerIndex];
+        const int baseChromaOffset = cfgOffset;
+        const float norm = (float)ppcs.vmafSharpeningAmount / 32768.0f;
+        float qpScale = (float)newQindex / 128.0f;
+        if (qpScale < 0.5f) {
+            qpScale = 0.5f;
+        }
+        if (qpScale > 2.0f) {
+            qpScale = 2.0f;
+        }
+        const int d = baseChromaOffset - (int)(70.0f * qpScale * norm + 0.5f);
+        ppcs.deltaQDc[1] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQAc[1] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQDc[2] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQAc[2] = (std::int8_t)std::min(63, std::max(-64, d));
+    }
+    ppcs.baseQIdx = newQindex;
+    return newQindex;
+}
+
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
     rcParam.kfGroupBits = twopass.kfGroupBits;

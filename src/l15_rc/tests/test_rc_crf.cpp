@@ -415,3 +415,145 @@ TEST_CASE("cqp_qindex_calc offsets and the low-delay boost") {
         CHECK(q == expect);
     }
 }
+// ---- A9E S17: rc_crf_cqp.c svt_av1_rc_calc_qindex_crf_cqp
+// (:463-581) - the CRF/CQP driver. Tune (definitions.h:1862-1869):
+// TUNE_IQ = 3, TUNE_VMAF = 5. MAX_QP_VALUE (definitions.h:1646) = 63;
+// MAXQ = 255. The scs static_config walls thread as the cfg carrier.
+
+TEST_CASE("rc_calc_qindex_crf_cqp's qp ladder and chroma deltas") {
+    namespace rc = l15_rc;
+    // The plain CQP shape: qp 40, no scaling (the enable gate off), no
+    // offsets -> base = q(q 40) and the chroma offset lands in the
+    // delta pair.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.activeWorstQuality = 120;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 1;
+        pcs.refList1CountTry = 0;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 40;
+        cfg.chromaQindexOffsets[1] = 5;
+        cfg.tune = 0;  // TUNE_VQ
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        ppcs.seqParamChanged = false;
+        ppcs.qpOnTheFly = false;
+        ppcs.avgLuma = 128;
+        const int baseQ =
+            rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63,
+                                   []() {});
+        // qp 40 -> quantizer_to_qindex[40]; the chroma delta =
+        // CLIP3(-64, 63, (chroma 40+5) - 40) = 5.
+        CHECK(baseQ == rc::kQuantizerToQindex[40]);
+        CHECK(ppcs.deltaQDc[1] == 5);
+        CHECK(ppcs.deltaQAc[1] == 5);
+        CHECK(ppcs.deltaQDc[2] == 5);
+        CHECK(ppcs.baseQIdx == baseQ);
+    }
+    // The TUNE_IQ chroma boost: chroma -= CLIP3(0, 16, new/2 - 14). The
+    // qp 20 pin (q(20) = 52): 52/2 - 14 = 12 - below the 16 cap, where
+    // the /3 mutant diverges (3).
+    {
+        rc::RcControl rcCtl{};
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 0;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 20;
+        cfg.tune = 3;  // TUNE_IQ
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63, []() {});
+        const int newQ = rc::kQuantizerToQindex[20];
+        const int chroma = newQ - std::min(16, std::max(0, newQ / 2 - 14));
+        const int delta = std::min(63, std::max(-64, chroma - newQ));
+        CHECK(ppcs.deltaQDc[1] == delta);
+    }
+    // The TUNE_VMAF sharpening: the float chain over
+    // vmaf_sharpening_amount.
+    {
+        rc::RcControl rcCtl{};
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 0;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 40;
+        cfg.chromaQindexOffsets[0] = -3;
+        cfg.tune = 5;  // TUNE_VMAF
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        ppcs.vmafSharpeningAmount = 16384;  // 0.5f
+        rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63, []() {});
+        // The oracle: base = q(40); chroma offset -3; norm 0.5; qp_scale
+        // = base/128 clamp [0.5, 2]; d = -3 - (int)(70 * scale * 0.5 +
+        // 0.5).
+        const int newQ = rc::kQuantizerToQindex[40];
+        float qpScale = (float)newQ / 128.0f;
+        qpScale = qpScale < 0.5f ? 0.5f : (qpScale > 2.0f ? 2.0f : qpScale);
+        const int d = -3 - (int)(70.0f * qpScale * 0.5f + 0.5f);
+        const int dClamped = (int8_t)std::min(63, std::max(-64, d));
+        CHECK(ppcs.deltaQDc[1] == dClamped);
+        CHECK(ppcs.deltaQDc[2] == dClamped);
+    }
+    // The qp_on_the_fly arm: the picture_qp table read.
+    {
+        rc::RcControl rcCtl{};
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 40;
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        ppcs.qpOnTheFly = true;
+        ppcs.pictureQp = 30;
+        const int baseQ = rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63, []() {});
+        CHECK(baseQ == rc::kQuantizerToQindex[30]);
+    }
+    // The startup-gop qp offset + the extended crf offset.
+    {
+        rc::RcControl rcCtl{};
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 30;
+        cfg.startupQpOffset = 5;
+        cfg.extendedCrfQindexOffset = 3;
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        ppcs.isStartupGop = true;
+        const int baseQ = rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63, []() {});
+        CHECK(baseQ == rc::kQuantizerToQindex[35] + 3);
+    }
+    // The fixed-offset arms: use_fixed == 1 (the scs_qindex reset), the
+    // inter tl offset / the key offset.
+    {
+        rc::RcControl rcCtl{};
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 2;
+        rc::CrfCqpCfgCarrier cfg{};
+        cfg.qp = 30;
+        cfg.useFixedQindexOffsets = 1;
+        cfg.qindexOffsets[2] = 10;
+        rc::CrfCqpPcsCarrier ppcs{};
+        rc::CodedFramesQueueCarrier queue{};
+        const int baseQ = rc::rcCalcQindexCrfCqp(rcCtl, pcs, ppcs, cfg, queue, false, false, false, 2, false, 0, 8, 63, []() {});
+        CHECK(baseQ == rc::kQuantizerToQindex[30] + 10);
+        // The MAX_QP_VALUE extended-crf arm: qp == 63 + an offset.
+        rc::RcControl rcCtl2{};
+        rc::PcsCarrier pcs2{};
+        pcs2.frameType = 1;
+        rc::CrfCqpCfgCarrier cfg2{};
+        cfg2.qp = 63;
+        cfg2.extendedCrfQindexOffset = 56;
+        rc::CrfCqpPcsCarrier ppcs2{};
+        rc::CodedFramesQueueCarrier queue2{};
+        const int baseQ2 =
+            rc::rcCalcQindexCrfCqp(rcCtl2, pcs2, ppcs2, cfg2, queue2, false, false, false, 2, false, 0, 8, 63,
+                                   []() {});
+        const int q63 = rc::kQuantizerToQindex[63];
+        CHECK(baseQ2 == q63 + (255 - q63) * 56 / 56);
+    }
+}

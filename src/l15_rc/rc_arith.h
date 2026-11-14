@@ -245,6 +245,10 @@ struct PcsCarrier {
 
     // the A9E crf_qindex_calc wall.
     bool isHighestLayer;             // ppcs->is_highest_layer
+    bool r0Qps;                      // ppcs->r0_qps
+    std::uint32_t tplGroupSize;      // ppcs->tpl_group_size
+    std::uint32_t usedTplFrameNum;   // ppcs->used_tpl_frame_num
+    int refIntraPercentage;          // pcs->ref_intra_percentage
 
     // the A9D twopass-postencode wall (pass2_strategy.c:1063-1269).
     int layerDepth;                  // ppcs->layer_depth
@@ -1075,6 +1079,58 @@ std::int8_t nonBaseBoost(int ref0SliceType, const std::uint8_t* sbIntra, std::ui
 // (sbIntra nullable = the non-LOW_DELAY shape).
 int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra, int predStructure,
                   const std::uint8_t* sbIntra = nullptr, std::uint32_t sbTotalCount = 0);
+
+// ---- A9E S17: rc_crf_cqp.c svt_av1_rc_calc_qindex_crf_cqp (:463-581) ----
+
+// The scs->static_config consumed fields the CRF/CQP driver reads
+// (the walls thread as one carrier; qindexOffsets / chromaQindexOffsets
+// index by temporal_layer_index, FIXED_QP_OFFSET_COUNT = 6). Tune
+// (definitions.h:1862-1869): TUNE_IQ = 3, TUNE_VMAF = 5.
+struct CrfCqpCfgCarrier {
+    int qp;                       // static_config.qp
+    int startupQpOffset;          // static_config.startup_qp_offset
+    int extendedCrfQindexOffset;  // static_config.extended_crf_qindex_offset
+    int useFixedQindexOffsets;    // static_config.use_fixed_qindex_offsets (0/1)
+    int qindexOffsets[6];         // static_config.qindex_offsets[tl]
+    int keyFrameQindexOffset;     // static_config.key_frame_qindex_offset
+    int luminanceQpBias;          // static_config.luminance_qp_bias
+    std::int64_t maxBitRate;      // static_config.max_bit_rate
+    int keyFrameChromaQindexOffset;  // static_config.key_frame_chroma_qindex_offset
+    int chromaQindexOffsets[6];   // static_config.chroma_qindex_offsets
+    int tune;                     // static_config.tune
+};
+
+// The ppcs walls the CRF/CQP driver reads/writes (the frm_hdr
+// quantization_params mirror + the qp-state flags).
+struct CrfCqpPcsCarrier {
+    bool seqParamChanged;      // ppcs->seq_param_changed
+    bool qpOnTheFly;           // ppcs->qp_on_the_fly
+    bool isStartupGop;         // ppcs->is_startup_gop
+    std::uint8_t pictureQp;    // ppcs->picture_qp
+    std::uint64_t avgLuma;     // ppcs->avg_luma
+    int sframeQpOffset;        // ppcs->sframe_qp_offset
+    int vmafSharpeningAmount;  // ppcs->vmaf_sharpening_amount
+    // the frm_hdr.quantization_params writes (definitions.h:1604-1620):
+    // base_q_idx and the Cb/Cr dc/ac deltas.
+    int baseQIdx;
+    int deltaQDc[3];  // [1] = Cb, [2] = Cr ([0] luma untouched)
+    int deltaQAc[3];
+};
+
+// svt_av1_rc_calc_qindex_crf_cqp (:463-581): verbatim; the CRF/CQP
+// driver - the qp ladder (the startup offset, the extended-crf offset),
+// the qp_on_the_fly arm, the qp-scaling gate (CRF -> the S15
+// crfQindexCalc with the picture-0 rcInit arm; CQP -> the S16
+// cqpQindexCalc), the fixed-offset / extended-range / luminance-bias /
+// sframe-offset ladders, the max-bit-rate crf assignment (the S13
+// arm), the chroma offsets + the TUNE_IQ boost + the TUNE_VMAF
+// sharpening and the quantization-params writes. The scs walls thread
+// (qpScaling = enable_qp_scaling_flag, twoPassMaxBitRate = the
+// max-bit-rate gate, intraPeriodLength, bitDepth, maxQpAllowed).
+int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, const CrfCqpCfgCarrier& cfg,
+                       const CodedFramesQueueCarrier& queue, bool qpScaling, bool tpl, bool twoPassMaxBitRate,
+                       int inputResolution, bool ladMg, int minQpAllowed, int bitDepth, int maxQpAllowed,
+                       const std::function<void()>& reinitRc);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the
