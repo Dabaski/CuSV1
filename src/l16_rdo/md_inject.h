@@ -18,6 +18,7 @@
 //   A4E-4  bipred_3x3_candidates_injection  mode_decision.c:1202-1355
 //   A4E-5  inject_mvp_candidates_ii         mode_decision.c:1520-1693
 //   A4E-6  inject_new_nearest_new_comb_candidates mode_decision.c:1695-1908
+//   A4E-7  inject_new_candidates            mode_decision.c:2517-2639
 #pragma once
 
 #include <cstdint>
@@ -46,6 +47,9 @@ constexpr std::uint8_t kNrstNearGroupInj = 4;
 // The A4E-6 group: NRST_NEW_NEAR_GROUP = 3 (md_process.h:65-80 order); the
 // :1712 MIN(TOT_INTER_GROUP - 1, NRST_NEW_NEAR_GROUP) folds to 3.
 constexpr std::uint8_t kNrstNewNearGroupInj = 3;
+// The A4E-7 group: PA_ME_GROUP = 0 (md_process.h:65-80 order); the
+// :2546/:2587 MIN(TOT_INTER_GROUP - 1, PA_ME_GROUP) folds to 0.
+constexpr std::uint8_t kPaMeGroupInj = 0;
 // BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
 // _MD suffix keeps the landed macro space clean.
 constexpr std::uint8_t BI_PRED_MD = 2;
@@ -273,5 +277,31 @@ void injectNewNearestNewCombCandidates(
     std::uint32_t meBlockOffset, std::uint32_t meCandOffset, std::uint8_t newNearestNearCombInjection,
     bool doNearestNearNew, CmpStore& cmpStore, const InjCompCtrls& compCtrls, BlockSize bsize,
     const RefPruningCtrls& pruning, const RefFilteringRes filtering, InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-7: inject_new_candidates (mode_decision.c:2517-2639).
+// ---------------------------------------------------------------------------
+
+// inject_new_candidates (:2517-2639). Walls threaded per the campaign
+// pattern: me_results + the two offsets, ctx->cand_reduction_ctrls.
+// reduce_unipred_candidates as the flag, allow_bipred, the
+// is_intra_bordered x use_neighbouring_mode_ctrls.enabled conjunction as
+// one flag (the landed A4M-11 flat form), the choose-best bundle (the call
+// is real through the landed chooseBestAv1MvPred twin), the PA_ME_GROUP
+// (= 0) pruning gates, inter_comp_ctrls.do_me with the cmp_store reset and
+// the nested inj_comp_modes (:2627) through the landed A4E-1 twin, the
+// nested inj_non_simple_modes (:2574) with the reference's own enable
+// flags (ii=true, obmc=true, warp=true), the wm_sample_info num column,
+// and the injected-mv bookkeeping through the landed carrier.
+void injectNewCandidates(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                         std::uint32_t maxCanCount, const MeSbResults* meResults, std::uint32_t meBlockOffset,
+                         std::uint32_t meCandOffset, bool reduceUnipredCandidates, bool allowBipred,
+                         bool intraBorderedNeighbouring, const Mv* const sbMeMv[2],
+                         const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                         const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                         const std::uint8_t* wmSampleInfoNum, bool doMe, CmpStore& cmpStore,
+                         const InjCompCtrls& compCtrls, BlockSize bsize, const InjNsCtrls& nsCtrls,
+                         InjNsWalls& nsWalls, const RefPruningCtrls& pruning, const RefFilteringRes filtering,
+                         InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo
