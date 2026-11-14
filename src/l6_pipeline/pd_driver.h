@@ -442,12 +442,88 @@ void rpsInfoRaHl4(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
 void rpsInfoRaHl5(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
 // The full dispatch (pd_process.c:1913-:3510): the allintra/is-ref
-// head, the I-slice/KF early return, the sframe type gate, the arm
-// chain, the S_FRAME rps, the ref-mgmt events and the overlay mask
-// reset. DEVIATION (named): the reference's final
+// head, the I-slice/KF early return, the sframe gate, the arm chain,
+// the S_FRAME rps, the ref-mgmt events and the overlay mask reset.
+// DEVIATION (named): the reference's final
 // SVT_ERROR("Unsupported MG structure!")+exit(0) arm is a silent
 // no-op - the port has no error channel.
 void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// ---------------------------------------------------------------------------
+// PD17: the overlay analysis (pd_process.c:3515-:3594).
+// ---------------------------------------------------------------------------
+
+// The EbColorFormat ordinals (EbSvtAv1Formats.h:110).
+constexpr std::uint8_t kEbYuv400 = 0;
+constexpr std::uint8_t kEbYuv420 = 1;
+constexpr std::uint8_t kEbYuv422 = 2;
+constexpr std::uint8_t kEbYuv444 = 3;
+
+// The pcs window the overlay family consumes. The EbPictureBufferDesc
+// and pa-ref-object walls flatten to the plane windows; the
+// chroma_downsampled_pic pointer swap flattens to the
+// chroma_ds_is_input flag.
+struct OverlayPcs {
+    // enhanced_pic (input_pic)
+    const std::uint8_t* input_y;
+    std::uint32_t input_y_stride;
+    std::uint32_t input_width;
+    std::uint32_t input_height;
+    std::uint8_t color_format;
+    // the padded picture (the pa-ref object's input_padded_pic)
+    std::uint8_t* padded_y;
+    std::uint32_t padded_y_stride;
+    // chroma_downsampled_pic (in/out; when the color format is 422/444
+    // the reference re-points it at a DS buffer, else AT the input)
+    std::uint8_t* chroma_ds_y;
+    std::uint32_t chroma_ds_y_stride;
+    bool chroma_ds_is_input;
+    // the alt-ref ppcs window initialize_overlay_frame copies from
+    std::uint64_t last_idr_picture;
+    std::uint8_t pred_structure;
+    std::uint32_t pred_struct_index;
+    std::uint32_t pic_idx_in_mg;
+    std::uint8_t hierarchical_levels;
+    std::uint32_t pre_assignment_buffer_count;
+    std::uint8_t alt_sc_class[5];
+    // the pcs outputs
+    std::uint8_t scene_change_flag;
+    std::uint8_t cra_flag;
+    std::uint8_t idr_flag;
+    std::uint8_t hierarchical_layers_diff;
+    std::uint8_t init_pred_struct_position_flag;
+    std::uint8_t slice_type;
+    std::uint8_t temporal_layer_index;
+    std::uint8_t is_highest_layer;
+    std::uint8_t ref_list0_count;
+    std::uint8_t ref_list1_count;
+    std::uint8_t sc_class[5];
+};
+
+// The five callee walls (svt_aom_pad_picture_to_multiple_of_min_blk_
+// size_dimensions, svt_aom_picture_pre_processing_operations - the
+// A11 wall pic_analysis_process.c:513, svt_aom_down_sample_chroma -
+// the A11 wall :77, svt_aom_pad_picture_to_multiple_of_sb_dimensions,
+// svt_aom_downsample_filtering_input_picture,
+// svt_aom_gathering_picture_statistics) threaded as callables; the
+// pcs/scs travel opaquely exactly as the reference passes them.
+struct OverlayCallees {
+    void (*padToMinBlk)(void* scs, void* input_pic);
+    void (*preProcessingOperations)(void* pcs, void* scs);
+    void (*downSampleChroma)(void* input_pic, void* chroma_ds_pic);
+    void (*padToSb)(void* input_padded_pic);
+    void (*downsampleFiltering)(void* pcs, void* input_padded_pic, void* quarter_pic, void* sixt_pic);
+    void (*gatheringStatistics)(void* scs, void* pcs, void* input_padded_pic, const void* sixt_pic);
+};
+
+// perform_simple_picture_analysis_for_overlay (pd_process.c:3515-:3568):
+// the composition; the R2R padded-copy loop and the sc_class copies
+// are ported inline.
+void performSimplePictureAnalysisForOverlay(OverlayPcs& pcs, void* scs, const OverlayCallees& callees);
+
+// initialize_overlay_frame (pd_process.c:3573-:3594): the field
+// copies + the analysis composition tail.
+void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, const OverlayCallees& callees);
 
 }  // namespace pd
 }  // namespace pipeline

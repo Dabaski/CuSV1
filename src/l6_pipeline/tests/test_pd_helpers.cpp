@@ -5106,3 +5106,199 @@ TEST_CASE("l6 pd generate_rps_info dispatch reaches the right arms") {
         CHECK(pcs.av1_ref_signal.ref_dpb_index[1] == 5);
     }
 }
+
+// ---------------------------------------------------------------------------
+// PD17: perform_simple_picture_analysis_for_overlay
+// (pd_process.c:3515-:3568) + initialize_overlay_frame (:3573-:3594).
+// The five callees are the struct-walls (three backed by the landed
+// l9 primitives, two the A11 walls) - threaded as callables; the
+// port owns the color-format branch, the padded-copy loop and the
+// sc_class copies. Oracle: call-order + field-write tracking stubs.
+// ---------------------------------------------------------------------------
+namespace pd17 {
+
+enum CallId {
+    kCallPadMinBlk = 0,
+    kCallPreProc,
+    kCallDownsampleChroma,
+    kCallPadSb,
+    kCallDownsampleFiltering,
+    kCallGathering,
+    kCallCount
+};
+
+struct OverlayRecorder {
+    int calls[kCallCount] = {};
+    int order[kCallCount] = {};
+    int n = 0;
+    bool chroma_taken = false;  // the >= EB_YUV422 branch
+};
+
+#define PD17_STUB(name, id)                                              \
+    void name(void*, void*) {                                            \
+        recorder->order[recorder->n++] = id;                             \
+        ++recorder->calls[id];                                           \
+    }
+
+OverlayRecorder* recorder = nullptr;
+void stubPadMinBlk(void*, void*) {
+    recorder->order[recorder->n++] = kCallPadMinBlk;
+    ++recorder->calls[kCallPadMinBlk];
+}
+void stubPreProc(void*, void*) {
+    recorder->order[recorder->n++] = kCallPreProc;
+    ++recorder->calls[kCallPreProc];
+}
+void stubDownChroma(void*, void*) {
+    recorder->order[recorder->n++] = kCallDownsampleChroma;
+    ++recorder->calls[kCallDownsampleChroma];
+}
+void stubPadSb(void*) {
+    recorder->order[recorder->n++] = kCallPadSb;
+    ++recorder->calls[kCallPadSb];
+}
+void stubDownsampleFiltering(void*, void*, void*, void*) {
+    recorder->order[recorder->n++] = kCallDownsampleFiltering;
+    ++recorder->calls[kCallDownsampleFiltering];
+}
+void stubGathering(void*, void*, void*, const void*) {
+    recorder->order[recorder->n++] = kCallGathering;
+    ++recorder->calls[kCallGathering];
+}
+
+}  // namespace pd17
+
+TEST_CASE("l6 pd overlay analysis composition order and branches") {
+    // The 420 path: no chroma downsample; the padded-copy loop runs.
+    {
+        constexpr std::uint32_t kW = 16, kH = 8, kStride = 32;
+        std::vector<std::uint8_t> in(kStride * (kH + 4), 7), padded(kStride * (kH + 4), 0);
+        pd::OverlayPcs pcs{};
+        pcs.color_format = 1;  // EB_YUV420
+        pcs.input_y = in.data();
+        pcs.input_y_stride = kStride;
+        pcs.input_width = kW;
+        pcs.input_height = kH;
+        pcs.padded_y = padded.data();
+        pcs.padded_y_stride = kStride;
+        for (int i = 0; i < 5; ++i) {
+            pcs.alt_sc_class[i] = static_cast<std::uint8_t>(3 + i);
+        }
+
+        pd17::OverlayRecorder rec{};
+        pd17::recorder = &rec;
+        pd::OverlayCallees callees{};
+        callees.padToMinBlk = pd17::stubPadMinBlk;
+        callees.preProcessingOperations = pd17::stubPreProc;
+        callees.downSampleChroma = pd17::stubDownChroma;
+        callees.padToSb = pd17::stubPadSb;
+        callees.downsampleFiltering = pd17::stubDownsampleFiltering;
+        callees.gatheringStatistics = pd17::stubGathering;
+        pd::performSimplePictureAnalysisForOverlay(pcs, nullptr, callees);
+        pd17::recorder = nullptr;
+
+        // The call order: pad-min-blk, pre-proc, (no chroma), pad-sb,
+        // downsample-filtering, gathering.
+        CHECK(rec.n == 5);
+        CHECK(rec.order[0] == pd17::kCallPadMinBlk);
+        CHECK(rec.order[1] == pd17::kCallPreProc);
+        CHECK(rec.order[2] == pd17::kCallPadSb);
+        CHECK(rec.order[3] == pd17::kCallDownsampleFiltering);
+        CHECK(rec.order[4] == pd17::kCallGathering);
+        CHECK(rec.calls[pd17::kCallDownsampleChroma] == 0);
+        // The padded-copy loop copied width x height rows.
+        for (std::uint32_t r = 0; r < kH; ++r) {
+            for (std::uint32_t c = 0; c < kW; ++c) {
+                if (padded[r * kStride + c] != 7) {
+                    INFO("r=", r, " c=", c);
+                    CHECK(padded[r * kStride + c] == 7);
+                }
+            }
+        }
+        // The padded row beyond height is untouched.
+        CHECK(padded[kH * kStride] == 0);
+        // The sc classes copied from the alt-ref ppcs.
+        for (int i = 0; i < 5; ++i) {
+            CHECK(pcs.sc_class[i] == 3 + i);
+        }
+    }
+    // The 444 path: the chroma downsample runs between pre-proc and
+    // pad-sb (the chroma_downsampled_pic pointer swap).
+    {
+        pd::OverlayPcs pcs{};
+        pcs.color_format = 3;  // EB_YUV444
+        std::vector<std::uint8_t> in(64, 9), ds(64, 0), padded(64, 0);
+        pcs.input_y = in.data();
+        pcs.input_y_stride = 16;
+        pcs.input_width = 8;
+        pcs.input_height = 4;
+        pcs.chroma_ds_y = ds.data();
+        pcs.chroma_ds_y_stride = 16;
+        pcs.padded_y = padded.data();
+        pcs.padded_y_stride = 16;
+        pd17::OverlayRecorder rec{};
+        pd17::recorder = &rec;
+        pd::OverlayCallees callees{};
+        callees.padToMinBlk = pd17::stubPadMinBlk;
+        callees.preProcessingOperations = pd17::stubPreProc;
+        callees.downSampleChroma = pd17::stubDownChroma;
+        callees.padToSb = pd17::stubPadSb;
+        callees.downsampleFiltering = pd17::stubDownsampleFiltering;
+        callees.gatheringStatistics = pd17::stubGathering;
+        pd::performSimplePictureAnalysisForOverlay(pcs, nullptr, callees);
+        pd17::recorder = nullptr;
+        CHECK(rec.n == 6);
+        CHECK(rec.order[2] == pd17::kCallDownsampleChroma);
+        CHECK(pcs.chroma_ds_is_input == false);  // the pointer stays on the DS buffer
+    }
+}
+
+TEST_CASE("l6 pd initialize_overlay_frame copies the alt-ref fields") {
+    pd::OverlayPcs alt{};
+    alt.last_idr_picture = 55;
+    alt.pred_structure = pd::kPredRandomAccess;
+    alt.pred_struct_index = 3;
+    alt.pic_idx_in_mg = 7;
+    alt.hierarchical_levels = 4;
+    alt.pre_assignment_buffer_count = 9;
+    alt.sc_class[0] = 1;
+    alt.sc_class[1] = 0;
+    alt.sc_class[2] = 0;
+    alt.sc_class[3] = 0;
+    alt.sc_class[4] = 1;
+
+    pd::OverlayPcs pcs{};
+    pcs.scene_change_flag = 1;
+    pcs.cra_flag = 1;
+    pcs.idr_flag = 1;
+    pd17::OverlayRecorder rec{};
+    pd17::recorder = &rec;
+    pd::OverlayCallees callees{};
+    callees.padToMinBlk = pd17::stubPadMinBlk;
+    callees.preProcessingOperations = pd17::stubPreProc;
+    callees.downSampleChroma = pd17::stubDownChroma;
+    callees.padToSb = pd17::stubPadSb;
+    callees.downsampleFiltering = pd17::stubDownsampleFiltering;
+    callees.gatheringStatistics = pd17::stubGathering;
+    pd::initializeOverlayFrame(pcs, alt, callees);
+    pd17::recorder = nullptr;
+
+    CHECK(pcs.scene_change_flag == 0);
+    CHECK(pcs.cra_flag == 0);
+    CHECK(pcs.idr_flag == 0);
+    CHECK(pcs.last_idr_picture == 55);
+    CHECK(pcs.pred_structure == pd::kPredRandomAccess);
+    CHECK(pcs.pred_struct_index == 3);
+    CHECK(pcs.pic_idx_in_mg == 7);
+    CHECK(pcs.hierarchical_levels == 4);
+    CHECK(pcs.hierarchical_layers_diff == 0);
+    CHECK(pcs.init_pred_struct_position_flag == 0);
+    CHECK(pcs.pre_assignment_buffer_count == 9);
+    CHECK(pcs.slice_type == pd::kBSlice);
+    CHECK(pcs.temporal_layer_index == 4);  // = hierarchical_levels
+    CHECK(pcs.is_highest_layer == 1);
+    CHECK(pcs.ref_list0_count == 1);
+    CHECK(pcs.ref_list1_count == 0);
+    // The analysis composition ran as its tail.
+    CHECK(rec.n == 5);
+}

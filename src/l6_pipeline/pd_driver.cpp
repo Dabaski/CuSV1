@@ -1,4 +1,6 @@
-#include <pd_driver.h>
+﻿#include <pd_driver.h>
+
+#include <cstring>
 
 #include <motion.h>
 
@@ -2716,6 +2718,80 @@ void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_
     if (pcs.is_overlay) {
         pcs.av1_ref_signal.refresh_frame_mask = 0;
     }
+}
+
+// ---------------------------------------------------------------------------
+// PD17: the overlay analysis.
+// ---------------------------------------------------------------------------
+
+// perform_simple_picture_analysis_for_overlay
+// (pd_process.c:3515-:3568), verbatim over the carrier + the callables.
+void performSimplePictureAnalysisForOverlay(OverlayPcs& pcs, void* scs, const OverlayCallees& callees) {
+    // Pad pictures to multiple min cu size
+    callees.padToMinBlk(scs, nullptr /* input_pic travels opaquely with the pcs window */);
+
+    // Pre processing operations performed on the input picture
+    callees.preProcessingOperations(&pcs, scs);
+
+    if (pcs.color_format >= kEbYuv422) {
+        // Jing: Do the conversion of 422/444=>420 here since it's
+        // multi-threaded kernel. Reuse the Y, only add cb/cr in the
+        // newly created buffer desc. NOTE: since denoise may change
+        // the src, so this part is after
+        // svt_aom_picture_pre_processing_operations().
+        callees.downSampleChroma(nullptr, nullptr);
+        pcs.chroma_ds_is_input = false;
+    } else {
+        pcs.chroma_ds_is_input = true;
+    }
+
+    // R2R FIX: copying input_pic to input_padded_pic for
+    // motion_estimate_sb needs it
+    {
+        std::uint8_t* pa = pcs.padded_y;
+        const std::uint8_t* in = pcs.input_y;
+        for (std::uint32_t row = 0; row < pcs.input_height; row++) {
+            std::memcpy(pa + row * pcs.padded_y_stride, in + row * pcs.input_y_stride,
+                        sizeof(std::uint8_t) * pcs.input_width);
+        }
+    }
+
+    // Pad input picture to complete border SBs
+    callees.padToSb(nullptr);
+    // 1/4 & 1/16 input picture downsampling through filtering
+    callees.downsampleFiltering(nullptr, nullptr, nullptr, nullptr);
+
+    // Gathering statistics of input picture, including Variance
+    // Calculation, Histogram Bins
+    callees.gatheringStatistics(scs, &pcs, nullptr, nullptr);
+
+    for (int i = 0; i < 5; ++i) {
+        pcs.sc_class[i] = pcs.alt_sc_class[i];
+    }
+}
+
+// initialize_overlay_frame (pd_process.c:3573-:3594), verbatim.
+void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, const OverlayCallees& callees) {
+    pcs.scene_change_flag = 0;
+    pcs.cra_flag = 0;
+    pcs.idr_flag = 0;
+    pcs.last_idr_picture = alt_ref_pcs.last_idr_picture;
+    pcs.pred_structure = alt_ref_pcs.pred_structure;
+    pcs.pred_struct_index = alt_ref_pcs.pred_struct_index;
+    pcs.pic_idx_in_mg = alt_ref_pcs.pic_idx_in_mg;
+    pcs.hierarchical_levels = alt_ref_pcs.hierarchical_levels;
+    pcs.hierarchical_layers_diff = 0;
+    pcs.init_pred_struct_position_flag = 0;
+    pcs.pre_assignment_buffer_count = alt_ref_pcs.pre_assignment_buffer_count;
+    pcs.slice_type = kBSlice;
+    // set the overlay frame as non reference frame with max temporal
+    // layer index
+    pcs.temporal_layer_index = pcs.hierarchical_levels;
+    pcs.is_highest_layer = 1;
+    pcs.ref_list0_count = 1;
+    pcs.ref_list1_count = 0;
+
+    performSimplePictureAnalysisForOverlay(pcs, nullptr, callees);
 }
 
 }  // namespace pd
