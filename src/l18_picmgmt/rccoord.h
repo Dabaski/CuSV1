@@ -8,7 +8,7 @@
 
 #include <cstdint>
 
-#include "picmgmt.h" // AtomicVarU32, EbErrorType (the svt_threads surface)
+#include "picmgmt.h" // AtomicVarU32, EbErrorType, PicBufferDesc, FrameScaleEvts
 
 namespace l18_picmgmt {
 
@@ -150,5 +150,74 @@ struct PcsAv1Carrier {
 // The svt_create_cond_var(&pcs->me_ready) call is PARKED (the OS cond-var
 // wall); the atomic routes to the landed svt_threads atomicSetU32.
 EbErrorType resetPcsAv1(PcsAv1Carrier* pcs);
+
+// ---------------------------------------------------------------------------
+// RC3: the overlay/resize spans (:479-:560, :634-:651, :656-:669,
+// :674-:708).
+// ---------------------------------------------------------------------------
+
+// The RESIZE_MODE enum (EbSvtAv1Enc.h:123-:129), verbatim order:
+// NONE, FIXED, RANDOM, DYNAMIC, RANDOM_ACCESS, MODES.
+enum RcResizeMode { RESIZE_NONE_ = 0, RESIZE_FIXED_ = 1, RESIZE_RANDOM_ = 2, RESIZE_DYNAMIC_ = 3,
+                    RESIZE_RANDOM_ACCESS_ = 4 };
+
+// EbRefFrameScale (EbSvtAv1Enc.h), minimal carry: the event the resize
+// scan writes.
+struct ResizeEvtCarrier {
+    std::int32_t scaleMode;    // RESIZE_FIXED
+    std::uint32_t scaleDenom;
+    std::uint32_t scaleKfDenom;
+};
+
+// The SequenceControlSet carrier for the RC3/RC4/RC5 spans: the input dims
+// and pads, the flattened static_config fields the spans read, and the
+// frame_scale_evts member.
+struct RcScs {
+    std::uint16_t maxInputLumaWidth;
+    std::uint16_t maxInputLumaHeight;
+    std::uint16_t maxInputPadRight;
+    std::uint16_t maxInputPadBottom;
+    std::uint16_t border;
+    std::uint16_t subsamplingX;
+    std::uint16_t subsamplingY;
+    std::uint32_t chromaWidth;
+    std::uint32_t chromaHeight;
+    ResolutionRange inputResolution;
+
+    // static_config (flattened, the A10P carrier precedent).
+    std::uint32_t encoderBitDepth;
+    EbColorFormat encoderColorFormat;
+    std::int32_t superresMode;
+    std::int32_t resizeMode;
+    std::int32_t forcedMaxFrameWidth;
+    std::int32_t forcedMaxFrameHeight;
+    std::int32_t sframeDist;
+    bool sframePosis; // sframe_posi.sframe_posis != NULL
+
+    FrameScaleEvts frameScaleEvts;
+};
+
+// SVT_EFFECTIVE_BIT_DEPTH (EbConfigMacros.h:293) is the identity under the
+// pinned high-bit-depth build (grep-verified; the :301 branch is the
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 fork).
+inline std::uint32_t svtEffectiveBitDepth(std::uint32_t bitDepth) {
+    return bitDepth;
+}
+
+// copy_frame_buffer_overlay (:479-:560): the 8-bit row walk or the 16-bit
+// packed whole-buffer copies. is16bitInput comes from
+// SVT_EFFECTIVE_BIT_DEPTH(config->encoder_bit_depth) > 8 (the config is
+// carried in scs->encoderBitDepth).
+void copyFrameBufferOverlay(RcScs* scs, PicBufferDesc* dst, const PicBufferDesc* src, bool is16bitInput);
+
+// buffer_update_needed (:656-:669): the %8 round-up vs the desc's max dims.
+bool bufferUpdateNeeded(const PicBufferDesc* inputBuffer, const RcScs* scs);
+
+// svt_overlay_buffer_header_update (:674-:708): derive the init data from
+// the scs + config and dispatch to the landed update twins.
+void overlayBufferHeaderUpdate(RcScs* scs, PicBufferDesc* inputBuffer, bool noy8b);
+
+// retrieve_resize_event (:634-:651): the RESIZE_RANDOM_ACCESS scan.
+void retrieveResizeEvent(RcScs* scs, std::uint64_t picNum, bool* rcResetFlag, ResizeEvtCarrier* resizeEvt);
 
 } // namespace l18_picmgmt

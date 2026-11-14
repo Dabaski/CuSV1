@@ -1,6 +1,8 @@
 // l18_picmgmt - resource_coordination_process.c port. See rccoord.h.
 #include "rccoord.h"
 
+#include <cstring>
+
 namespace l18_picmgmt {
 
 // quantizer_to_qindex (md_process.c:20-:23), mechanically transcribed; the
@@ -182,6 +184,129 @@ EbErrorType resetPcsAv1(PcsAv1Carrier* pcs) {
     assignFilmGrainRandomSeedPtr(&pcs->scsFilmGrainRandomSeed, &pcs->frmHdrRandomSeed);
 
     return EB_ErrorNone;
+}
+
+// ---------------------------------------------------------------------------
+// RC3: the overlay/resize spans.
+// ---------------------------------------------------------------------------
+
+// copy_frame_buffer_overlay (:479-:560).
+void copyFrameBufferOverlay(RcScs* scs, PicBufferDesc* dst, const PicBufferDesc* src, bool is16bitInput) {
+    if (!is16bitInput) {
+        const int shift = is16bitInput ? 1 : 0;
+        std::uint16_t lumaStride = (std::uint16_t)(dst->yStride << shift);
+        std::uint16_t chromaStride = (std::uint16_t)(dst->uStride << shift);
+        std::uint16_t lumaWidth = (std::uint16_t)(dst->width - scs->maxInputPadRight) << shift;
+        std::uint16_t chromaWidth = (lumaWidth >> 1) << shift;
+        std::uint16_t lumaHeight = (std::uint16_t)(dst->height - scs->maxInputPadBottom);
+
+        // Y
+        for (std::uint16_t inputRowIndex = 0; inputRowIndex < lumaHeight; inputRowIndex++) {
+            std::memcpy(dst->yBuffer + lumaStride * inputRowIndex, src->yBuffer + lumaStride * inputRowIndex,
+                        lumaWidth);
+        }
+
+        // U
+        for (std::uint16_t inputRowIndex = 0; inputRowIndex < (lumaHeight >> 1); inputRowIndex++) {
+            std::memcpy(dst->uBuffer + chromaStride * inputRowIndex, src->uBuffer + chromaStride * inputRowIndex,
+                        chromaWidth);
+        }
+
+        // V
+        for (std::uint16_t inputRowIndex = 0; inputRowIndex < (lumaHeight >> 1); inputRowIndex++) {
+            std::memcpy(dst->vBuffer + chromaStride * inputRowIndex, src->vBuffer + chromaStride * inputRowIndex,
+                        chromaWidth);
+        }
+    } else { // 10bit packed
+        // buffer_y and the other buffers may not point to the same memory
+        // area, so don't copy with buffer_alloc
+        std::memcpy(dst->yBuffer - (dst->border + dst->border * dst->yStride),
+                    src->yBuffer - (src->border + src->border * src->yStride), src->lumaSize);
+
+        std::memcpy(dst->uBuffer - ((dst->border >> 1) + (dst->border >> 1) * dst->uStride),
+                    src->uBuffer - ((src->border >> 1) + (src->border >> 1) * src->uStride), src->chromaSize);
+
+        std::memcpy(dst->vBuffer - ((dst->border >> 1) + (dst->border >> 1) * dst->vStride),
+                    src->vBuffer - ((src->border >> 1) + (src->border >> 1) * src->vStride), src->chromaSize);
+
+        std::memcpy(dst->yBufferBitInc - ((dst->border + dst->border * dst->yStrideBitInc) >> 2),
+                    src->yBufferBitInc - ((src->border + src->border * src->yStrideBitInc) >> 2),
+                    src->lumaSize >> 2);
+
+        std::memcpy(dst->uBufferBitInc - (((dst->border >> 1) + (dst->border >> 1) * dst->uStrideBitInc) >> 2),
+                    src->uBufferBitInc - (((src->border >> 1) + (src->border >> 1) * src->uStrideBitInc) >> 2),
+                    src->chromaSize >> 2);
+
+        std::memcpy(dst->vBufferBitInc - (((dst->border >> 1) + (dst->border >> 1) * dst->vStrideBitInc) >> 2),
+                    src->vBufferBitInc - (((src->border >> 1) + (src->border >> 1) * src->vStrideBitInc) >> 2),
+                    src->chromaSize >> 2);
+    }
+}
+
+// buffer_update_needed (:656-:669).
+bool bufferUpdateNeeded(const PicBufferDesc* inputBuffer, const RcScs* scs) {
+    std::uint32_t maxWidth = !(scs->maxInputLumaWidth % 8)
+        ? scs->maxInputLumaWidth
+        : scs->maxInputLumaWidth + (scs->maxInputLumaWidth % 8);
+
+    std::uint32_t maxHeight = !(scs->maxInputLumaHeight % 8)
+        ? scs->maxInputLumaHeight
+        : scs->maxInputLumaHeight + (scs->maxInputLumaHeight % 8);
+    if (inputBuffer->maxWidth != maxWidth || inputBuffer->maxHeight != maxHeight) {
+        return true;
+    } else {
+        return false;
+    }
+}
+
+// svt_overlay_buffer_header_update (:674-:708).
+void overlayBufferHeaderUpdate(RcScs* scs, PicBufferDesc* inputBuffer, bool noy8b) {
+    PicBufferDescInitData inputPicBufDescInitData;
+    std::uint8_t is16bit = svtEffectiveBitDepth(scs->encoderBitDepth) > 8 ? 1 : 0;
+
+    inputPicBufDescInitData.maxWidth = !(scs->maxInputLumaWidth % 8)
+        ? scs->maxInputLumaWidth
+        : scs->maxInputLumaWidth + (scs->maxInputLumaWidth % 8);
+
+    inputPicBufDescInitData.maxHeight = !(scs->maxInputLumaHeight % 8)
+        ? scs->maxInputLumaHeight
+        : scs->maxInputLumaHeight + (scs->maxInputLumaHeight % 8);
+
+    inputPicBufDescInitData.bitDepth = (EbBitDepth)scs->encoderBitDepth;
+    inputPicBufDescInitData.colorFormat = (EbColorFormat)scs->encoderColorFormat;
+
+    inputPicBufDescInitData.border = scs->border;
+
+    inputPicBufDescInitData.splitMode = is16bit ? true : false;
+
+    inputPicBufDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_FULL_MASK;
+    inputPicBufDescInitData.is16bitPipeline = 0;
+
+    // Enhanced Picture Buffer
+    if (!noy8b) {
+        pictureBufferDescUpdate(inputBuffer, &inputPicBufDescInitData);
+    } else {
+        pictureBufferDescNoy8bUpdate(inputBuffer, &inputPicBufDescInitData);
+    }
+}
+
+// retrieve_resize_event (:634-:651).
+void retrieveResizeEvent(RcScs* scs, std::uint64_t picNum, bool* rcResetFlag, ResizeEvtCarrier* resizeEvt) {
+    if (scs->resizeMode != RESIZE_RANDOM_ACCESS_) {
+        return;
+    }
+    const FrameScaleEvts* events = &scs->frameScaleEvts;
+    for (std::uint32_t i = 0; i < events->evtNum; i++) {
+        if (!events->startFrameNums || picNum != (std::uint64_t)events->startFrameNums[i]) {
+            continue;
+        }
+        // update scaling event for future pictures
+        resizeEvt->scaleMode = RESIZE_FIXED_;
+        resizeEvt->scaleDenom = events->resizeDenoms ? events->resizeDenoms[i] : 8;
+        resizeEvt->scaleKfDenom = events->resizeKfDenoms ? events->resizeKfDenoms[i] : 8;
+        // set reset flag of rate control
+        *rcResetFlag = true;
+    }
 }
 
 } // namespace l18_picmgmt
