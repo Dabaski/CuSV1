@@ -16,6 +16,7 @@
 //   A4E-3  unipred_3x3_candidates_injection mode_decision.c:1121-1200
 //          (+ the :843-845 refinement tables)
 //   A4E-4  bipred_3x3_candidates_injection  mode_decision.c:1202-1355
+//   A4E-5  inject_mvp_candidates_ii         mode_decision.c:1520-1693
 #pragma once
 
 #include <cstdint>
@@ -38,6 +39,9 @@ constexpr std::uint8_t kInterIntraGroupInj = 9;
 constexpr std::uint8_t kUni3x3GroupInj = 1;
 // The A4E-4 group: BI_3x3_GROUP = 2 (md_process.h:65-80 order).
 constexpr std::uint8_t kBi3x3GroupInj = 2;
+// The A4E-5 group: NRST_NEAR_GROUP = 4 (md_process.h:65-80 order); the
+// :1540/:1616 MIN(TOT_INTER_GROUP - 1, NRST_NEAR_GROUP) folds to 4.
+constexpr std::uint8_t kNrstNearGroupInj = 4;
 // BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
 // _MD suffix keeps the landed macro space clean.
 constexpr std::uint8_t BI_PRED_MD = 2;
@@ -214,5 +218,33 @@ void bipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32
                                   const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
                                   const RefPruningCtrls& pruning, const RefFilteringRes filtering,
                                   InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-5: inject_mvp_candidates_ii (mode_decision.c:1520-1693).
+// ---------------------------------------------------------------------------
+
+// inject_mvp_candidates_ii (:1520-1693). Walls threaded per the campaign
+// pattern: ctx->ref_frame_type_arr + tot_ref_frame_types, the
+// ref_mv_stack/ref_mv_count pair, the near_count_ctrls trio
+// (enabled/near_count/near_near_count, the landed A4M-10 flat form), the
+// skip-mode fold (the landed A4M-10 flat form: the lossless-segment flag +
+// frm_hdr->skip_mode_params.{skip_mode_flag, ref_frame_idx_0/1}),
+// inter_comp_ctrls.{do_nearest_nearest, do_near_near}, the cmp_store (NOT
+// reset here - the :1643 comment "Don't reset ctx->cmp_store.pred0_cnt for
+// MVP"), the nested inj_comp_modes (:1644/:1681) and inj_non_simple_modes
+// (:1564/:1599) through the landed A4E-1/A4E-2 twins, the wm_sample_info
+// num column, and the injected-mv bookkeeping through the landed carrier.
+// NRST_NEAR_GROUP = 4 (md_process.h:65-80 order); the :1540
+// MIN(TOT_INTER_GROUP - 1, NRST_NEAR_GROUP) folds to 4.
+void injectMvpCandidatesIi(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
+                           const MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                           const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                           const std::uint8_t* refMvCount, bool allowBipred, bool nearCountCtrlEnabled,
+                           std::uint8_t nearCount, std::uint8_t nearNearCount, std::uint8_t skipModeFlag,
+                           std::int32_t skipRefIdx0, std::int32_t skipRefIdx1, bool losslessSegment,
+                           bool doNearestNearest, bool doNearNear, CmpStore& cmpStore,
+                           const InjCompCtrls& compCtrls, BlockSize bsize, const std::uint8_t* wmSampleInfoNum,
+                           const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                           const RefFilteringRes filtering, InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo

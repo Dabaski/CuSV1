@@ -1561,3 +1561,470 @@ TEST_CASE("l16_rdo bipred3x3 injects both-list refinement grids") {
         CHECK(cands[4].mv[0] == ((3 & 0xffff) | (((-2) & 0xffff) << 16)));
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-5: inject_mvp_candidates_ii (mode_decision.c:1520-1693).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo injectMvpCandidatesIi injects NEAREST/NEAR and the compound NN pair") {
+    // The oracle: the test-side transcription of mode_decision.c:1520-1693
+    // (the nested injectors + the drl/compound twins are the landed tested
+    // surfaces; the span under test is the ref-pair walk, the skip-mode
+    // fold, the near-count caps and the bookkeeping).
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 const l16_rdo::MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                                 const l16_rdo::CandidateMv refMvStack[l16_rdo::MODE_CTX_REF_FRAMES_MV]
+                                     [MAX_REF_MV_STACK_SIZE_MD],
+                                 const std::uint8_t* refMvCount, bool allowBipred, bool nearCountCtrlEnabled,
+                                 std::uint8_t nearCount, std::uint8_t nearNearCount, std::uint8_t skipModeFlag,
+                                 std::int32_t skipRefIdx0, std::int32_t skipRefIdx1, bool losslessSegment,
+                                 bool doNearestNearest, bool doNearNear, l16_rdo::CmpStore& cmpStore,
+                                 const l16_rdo::InjCompCtrls& compCtrls, l16_rdo::BlockSize bsize,
+                                 const std::uint8_t* wmSampleInfoNum, const l16_rdo::InjNsCtrls& nsCtrls,
+                                 l16_rdo::InjNsWalls& nsWalls, const l16_rdo::RefPruningCtrls& pruning,
+                                 const l16_rdo::RefFilteringRes filtering, l16_rdo::InjectedMvCarrier& injected) {
+            (void)cmpStore;  // the MVP path never resets the cmp_store
+            std::uint32_t candIdx = total;
+            l16_rdo::Mv nearestmv[2], nearmv[2], refMv[2];
+            for (std::uint32_t refIt = 0; refIt < totRefFrameTypes; ++refIt) {
+                const l16_rdo::MvReferenceFrame refPair = refFrameTypeArr[refIt];
+                l16_rdo::MvReferenceFrame rf[2];
+                l16_rdo::av1SetRefFrame(rf, (std::int8_t)refPair);
+                if (rf[1] == NONE_FRAME_MV) {  // single ref/list
+                    const l16_rdo::MvReferenceFrame frameType = rf[0];
+                    const std::uint8_t listIdx = l16_rdo::getListIdx(rf[0]);
+                    const std::uint8_t refIdx = l16_rdo::getRefFrameIdx(rf[0]);
+                    if (!l16_rdo::isValidUnipredRef(pruning, filtering, 4 /* NRST_NEAR_GROUP */, listIdx,
+                                                    refIdx)) {
+                        continue;
+                    }
+                    // NEAREST
+                    l16_rdo::Mv toInjMv;
+                    toInjMv.as_int = refMvStack[frameType][0].this_mv.as_int;
+                    if ((injected.injectedMvCount == 0 ||
+                         l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int,
+                                                      (std::int32_t)toInjMv.as_int,
+                                                      (std::uint8_t)frameType) == false)) {
+                        l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                        cand->mode = l16_rdo::NEARESTMV_PM;
+                        cand->motionMode = 0;
+                        cand->useIntrabc = 0;
+                        cand->skipModeAllowed = false;
+                        cand->drlIndex = 0;
+                        cand->refFrame[0] = rf[0];
+                        cand->refFrame[1] = rf[1];
+                        cand->mv[0] = (std::int32_t)toInjMv.as_int;
+                        cand->isInterintraUsed = 0;
+                        cand->numProjRef = wmSampleInfoNum[frameType];
+                        if (candIdx + 1 < maxCanCount) candIdx++;
+                        l16_rdo::injNonSimpleModes(cands, &candIdx, maxCanCount, true,
+                                                   nsCtrls.wmUseForMvp ? true : false, true, nsCtrls, pruning,
+                                                   filtering, nsWalls);
+                        injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv.as_int;
+                        injected.injectedRefTypes[injected.injectedMvCount] = frameType;
+                        ++injected.injectedMvCount;
+                    }
+                    // NEAR
+                    const std::uint8_t maxDrlIndex = l16_rdo::getMaxDrlIndex(refMvCount[frameType],
+                                                                             l16_rdo::NEARMV_PM);
+                    std::uint8_t capMaxDrlIndex = 0;
+                    if (nearCountCtrlEnabled) {
+                        capMaxDrlIndex = (std::uint8_t)(nearCount < maxDrlIndex ? nearCount : maxDrlIndex);
+                    }
+                    for (std::uint8_t drli = 0; drli < capMaxDrlIndex; drli++) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, frameType, 0, l16_rdo::NEARMV_PM, drli,
+                                                 nearestmv, nearmv, refMv);
+                        toInjMv.as_int = nearmv[0].as_int;
+                        if ((injected.injectedMvCount == 0 ||
+                             l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int,
+                                                          (std::int32_t)toInjMv.as_int,
+                                                          (std::uint8_t)frameType) == false)) {
+                            l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                            cand->mode = l16_rdo::NEARMV_PM;
+                            cand->motionMode = 0;
+                            cand->useIntrabc = 0;
+                            cand->skipModeAllowed = false;
+                            cand->drlIndex = drli;
+                            cand->refFrame[0] = rf[0];
+                            cand->refFrame[1] = rf[1];
+                            cand->mv[0] = (std::int32_t)toInjMv.as_int;
+                            cand->isInterintraUsed = 0;
+                            cand->numProjRef = wmSampleInfoNum[frameType];
+                            if (candIdx + 1 < maxCanCount) candIdx++;
+                            l16_rdo::injNonSimpleModes(cands, &candIdx, maxCanCount, true,
+                                                       nsCtrls.wmUseForMvp ? true : false, true, nsCtrls,
+                                                       pruning, filtering, nsWalls);
+                            injected.injectedMvs[injected.injectedMvCount][0] =
+                                (std::int32_t)toInjMv.as_int;
+                            injected.injectedRefTypes[injected.injectedMvCount] = frameType;
+                            ++injected.injectedMvCount;
+                        }
+                    }
+                } else if (allowBipred) {
+                    const std::uint8_t refIdx0 = l16_rdo::getRefFrameIdx(rf[0]);
+                    const std::uint8_t refIdx1 = l16_rdo::getRefFrameIdx(rf[1]);
+                    const std::uint8_t listIdx0 = l16_rdo::getListIdx(rf[0]);
+                    const std::uint8_t listIdx1 = l16_rdo::getListIdx(rf[1]);
+                    if (!l16_rdo::isValidBipredRef(pruning, filtering, 4 /* NRST_NEAR_GROUP */, listIdx0, refIdx0,
+                                                   listIdx1, refIdx1)) {
+                        continue;
+                    }
+                    // NEAREST_NEAREST
+                    l16_rdo::Mv toInjMv0;
+                    toInjMv0.as_int = refMvStack[refPair][0].this_mv.as_int;
+                    l16_rdo::Mv toInjMv1;
+                    toInjMv1.as_int = refMvStack[refPair][0].comp_mv.as_int;
+                    if ((injected.injectedMvCount == 0 ||
+                         l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int,
+                                                      (std::int32_t)toInjMv1.as_int,
+                                                      (std::uint8_t)refPair) == false)) {
+                        const bool isSkipMode = !losslessSegment && skipModeFlag &&
+                            (rf[0] == (l16_rdo::MvReferenceFrame)skipRefIdx0) &&
+                            (rf[1] == (l16_rdo::MvReferenceFrame)skipRefIdx1);
+                        l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                        cand->mode = l16_rdo::NEAREST_NEARESTMV_PM;
+                        cand->motionMode = 0;
+                        cand->isInterintraUsed = 0;
+                        cand->useIntrabc = 0;
+                        cand->skipModeAllowed = isSkipMode ? true : false;
+                        cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                        cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                        cand->drlIndex = 0;
+                        cand->refFrame[0] = rf[0];
+                        cand->refFrame[1] = rf[1];
+                        cand->compoundType = 0;   // determine_compound_mode(MD_COMP_AVG)
+                        cand->compGroupIdx = 0;
+                        cand->compoundIdx = 1;
+                        if (candIdx + 1 < maxCanCount) candIdx++;
+                        if (doNearestNearest) {
+                            // Don't reset cmp_store.pred0_cnt for MVP
+                            l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                  filtering);
+                        }
+                        injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv0.as_int;
+                        injected.injectedMvs[injected.injectedMvCount][1] = (std::int32_t)toInjMv1.as_int;
+                        injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                        ++injected.injectedMvCount;
+                    }
+                    // NEAR_NEAR
+                    const std::uint8_t maxDrlIndex =
+                        l16_rdo::getMaxDrlIndex(refMvCount[refPair], l16_rdo::NEAR_NEARMV_PM);
+                    std::uint8_t capMaxDrlIndex = 0;
+                    if (nearCountCtrlEnabled) {
+                        capMaxDrlIndex = (std::uint8_t)(nearNearCount < maxDrlIndex ? nearNearCount : maxDrlIndex);
+                    }
+                    for (std::uint8_t drli = 0; drli < capMaxDrlIndex; drli++) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, l16_rdo::NEAR_NEARMV_PM,
+                                                 drli, nearestmv, nearmv, refMv);
+                        toInjMv0.as_int = nearmv[0].as_int;
+                        toInjMv1.as_int = nearmv[1].as_int;
+                        if ((injected.injectedMvCount == 0 ||
+                             l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int,
+                                                          (std::int32_t)toInjMv1.as_int,
+                                                          (std::uint8_t)refPair) == false)) {
+                            l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                            cand->mode = l16_rdo::NEAR_NEARMV_PM;
+                            cand->motionMode = 0;
+                            cand->isInterintraUsed = 0;
+                            cand->useIntrabc = 0;
+                            cand->skipModeAllowed = false;
+                            cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                            cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                            cand->drlIndex = drli;
+                            cand->refFrame[0] = rf[0];
+                            cand->refFrame[1] = rf[1];
+                            cand->compoundType = 0;
+                            cand->compGroupIdx = 0;
+                            cand->compoundIdx = 1;
+                            if (candIdx + 1 < maxCanCount) candIdx++;
+                            if (doNearNear) {
+                                l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                      filtering);
+                            }
+                            injected.injectedMvs[injected.injectedMvCount][0] =
+                                (std::int32_t)toInjMv0.as_int;
+                            injected.injectedMvs[injected.injectedMvCount][1] =
+                                (std::int32_t)toInjMv1.as_int;
+                            injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                            ++injected.injectedMvCount;
+                        }
+                    }
+                }
+            }
+            return candIdx;
+        }
+    };
+
+    // The ref-type fixture: LAST (single), the LAST+ALTREF2 compound (12),
+    // BWDREF (single).
+    const l16_rdo::MvReferenceFrame refTypes[3] = {1, 12, 5};
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 3;
+    stack[1][0].this_mv = l16_rdo::Mv{4, -2};
+    stack[1][1].this_mv = l16_rdo::Mv{6, -4};
+    stack[1][2].this_mv = l16_rdo::Mv{8, -6};
+    stack[1][3].this_mv = l16_rdo::Mv{10, -8};
+    stack[5][0].this_mv = l16_rdo::Mv{2, 3};
+    stack[12][0].this_mv = l16_rdo::Mv{4, -2};
+    stack[12][0].comp_mv = l16_rdo::Mv{5, 0};
+    stack[12][1].this_mv = l16_rdo::Mv{6, -4};
+    stack[12][1].comp_mv = l16_rdo::Mv{7, 1};
+    stack[12][2].this_mv = l16_rdo::Mv{8, -6};
+    stack[12][2].comp_mv = l16_rdo::Mv{9, 2};
+
+    std::uint8_t wmSampleInfoNum[29] = {};
+    wmSampleInfoNum[1] = 7;   // LAST
+    wmSampleInfoNum[5] = 9;   // BWDREF
+    wmSampleInfoNum[12] = 4;  // the compound
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    l16_rdo::CmpStore cmpStore;
+    cmpStore.pred0Cnt = 5;  // poisoned: the MVP path must NOT reset it
+    cmpStore.pred1Cnt = 6;
+
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 0;
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+
+    // The nested-injector controls: II disabled (4x4) so the MVP walk is the
+    // only source; wm_use_wm_for_mvp off (no WARP at the nested call).
+    l16_rdo::InjNsCtrls nsCtrls;
+    nsCtrls.bsize = l16_rdo::BLOCK_4X4;
+    nsCtrls.shape = l16_rdo::PART_N_MD;
+    nsCtrls.iiEnabled = 1;
+    nsCtrls.interIntraCfg = 1;
+    nsCtrls.wmUseForMvp = 0;
+    nsCtrls.obmcEnabled = 1;
+    nsCtrls.obmcMaxBlkSize = 64;
+    nsCtrls.obmcTransFaceOff = 0;
+    nsCtrls.obmcRefineLevel = 1;
+    nsCtrls.isMotionModeSwitchable = true;
+    nsCtrls.forceIntegerMv = 1;
+    nsCtrls.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+    nsCtrls.overlappableNeighbors = 0;
+    nsCtrls.allowWarpedMotion = true;
+    nsCtrls.wmEnabled = 1;
+    l16_rdo::InjNsWalls nsWalls = {};
+
+    // Fixture A: no bipred, no near ctrl: LAST -> 1 NEAREST, BWD -> 1
+    // NEAREST, the compound skipped. cmp_store untouched.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::CmpStore cs = cmpStore;
+        injectMvpCandidatesIi(cands, &cnt, 16, refTypes, 3, stack, refMvCount, false, false, 0, 0, 0, 0, 0,
+                              false, false, false, cs, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, pruning, filtering, injected);
+        CHECK(cnt == 2);
+        CHECK(cands[0].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[0].mv[0] == ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        CHECK(cands[0].refFrame[0] == 1);
+        CHECK(cands[0].numProjRef == 7);
+        CHECK(cands[0].skipModeAllowed == false);
+        CHECK(cands[1].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[1].mv[0] == ((2 & 0xffff) | ((3 & 0xffff) << 16)));
+        CHECK(cands[1].refFrame[0] == 5);
+        CHECK(cands[1].numProjRef == 9);
+        CHECK(injected.injectedMvCount == 2);
+        CHECK(cs.pred0Cnt == 5);  // the MVP path never resets the cmp_store
+        // The oracle agreement.
+        InterInjectedCandidate oc[16];
+        poisonArray(oc, 16);
+        std::uint32_t ocnt = 0;
+        l16_rdo::InjectedMvCarrier oinj = {};
+        l16_rdo::CmpStore ocs = cmpStore;
+        l16_rdo::InjNsWalls owalls = nsWalls;
+        ocnt = Oracle::run(oc, ocnt, 16, refTypes, 3, stack, refMvCount, false, false, 0, 0, 0, 0, 0, false,
+                           false, false, ocs, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum, nsCtrls, owalls,
+                           pruning, filtering, oinj);
+        CHECK(ocnt == 2);
+        for (std::uint32_t i = 0; i < 2; i++) {
+            CHECK(cands[i].mv[0] == oc[i].mv[0]);
+            CHECK(cands[i].mode == oc[i].mode);
+            CHECK(cands[i].numProjRef == oc[i].numProjRef);
+        }
+    }
+
+    // Fixture B: near ctrl enabled, nearCount 2, refMvCount[LAST] 3 -> max
+    // drl 2, cap 2: LAST gets NEAREST + 2 NEAR.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectMvpCandidatesIi(cands, &cnt, 16, refTypes, 3, stack, refMvCount, false, true, 2, 2, 0, 0, 0,
+                              false, false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, pruning, filtering, injected);
+        // LAST: NEAREST + NEAR(0) + NEAR(1); BWD: NEAREST + 1 NEAR (the two
+        // zero-MV stack entries collapse to one via the duplicate check).
+        CHECK(cnt == 5);
+        CHECK(cands[1].mode == l16_rdo::NEARMV_PM);
+        CHECK(cands[1].drlIndex == 0);
+        CHECK(cands[1].mv[0] == ((6 & 0xffff) | (((-4) & 0xffff) << 16)));  // stack[1][1]
+        CHECK(cands[2].drlIndex == 1);
+        CHECK(cands[2].mv[0] == ((8 & 0xffff) | (((-6) & 0xffff) << 16)));  // stack[1][2]
+        CHECK(cands[3].refFrame[0] == 5);
+        CHECK(cands[3].mv[0] == ((2 & 0xffff) | ((3 & 0xffff) << 16)));
+        // BWDREF's first NEAR: stack[5][1] is the zero Mv; the second NEAR
+        // (also zero) is suppressed as a duplicate.
+        CHECK(cands[4].mv[0] == 0);
+    }
+
+    // Fixture C: the compound branch - allow_bipred, do_nearest_nearest with
+    // compCtrls tot 4 (DIST/DIFF/WEDGE per NN), near_near off.
+    {
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjCompCtrls cc = compCtrls;
+        cc.totCompTypes = 4;
+        injectMvpCandidatesIi(cands, &cnt, 32, refTypes, 3, stack, refMvCount, true, false, 0, 0, 0, 0, 0,
+                              false, true, false, cmpStore, cc, l16_rdo::BLOCK_8X8, wmSampleInfoNum, nsCtrls,
+                              nsWalls, pruning, filtering, injected);
+        // LAST: 1 NEAREST; compound 12: NN + 3 compound; BWD: 1 NEAREST.
+        CHECK(cnt == 6);
+        CHECK(cands[1].mode == l16_rdo::NEAREST_NEARESTMV_PM);
+        CHECK(cands[1].mv[0] == ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        CHECK(cands[1].mv[1] == ((5 & 0xffff) | ((0 & 0xffff) << 16)));
+        CHECK(cands[1].compoundType == 0);
+        CHECK(cands[1].compoundIdx == 1);
+        CHECK(cands[1].skipModeAllowed == false);  // skip_mode_flag 0
+        // The compound modes follow the AVG.
+        CHECK(cands[2].compoundType == 1);
+        CHECK(cands[3].compoundType == 3);
+        CHECK(cands[4].compoundType == 2);
+        CHECK(cands[5].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[5].refFrame[0] == 5);
+    }
+
+    // Fixture D: the skip-mode fold - flag 1 with the ref pair (1, 6) = the
+    // compound's pair -> skip_mode_allowed true on the NN candidate.
+    {
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectMvpCandidatesIi(cands, &cnt, 32, refTypes, 3, stack, refMvCount, true, false, 0, 0, 1, 1, 6,
+                              false, false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, pruning, filtering, injected);
+        // LAST: 1; compound: NN (skip allowed) ; BWD: 1.
+        CHECK(cnt == 3);
+        CHECK(cands[1].skipModeAllowed == true);
+        // The lossless-segment fold kills it.
+        InterInjectedCandidate c2[32];
+        poisonArray(c2, 32);
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        injectMvpCandidatesIi(c2, &cnt2, 32, refTypes, 3, stack, refMvCount, true, false, 0, 0, 1, 1, 6, true,
+                              false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum, nsCtrls,
+                              nsWalls, pruning, filtering, injected2);
+        CHECK(cnt2 == 3);
+        CHECK(c2[1].skipModeAllowed == false);
+        // A mismatched ref pair keeps it false.
+        InterInjectedCandidate c3[32];
+        poisonArray(c3, 32);
+        std::uint32_t cnt3 = 0;
+        l16_rdo::InjectedMvCarrier injected3 = {};
+        injectMvpCandidatesIi(c3, &cnt3, 32, refTypes, 3, stack, refMvCount, true, false, 0, 0, 1, 1, 5, false,
+                              false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum, nsCtrls,
+                              nsWalls, pruning, filtering, injected3);
+        CHECK(cnt3 == 3);
+        CHECK(c3[1].skipModeAllowed == false);
+    }
+
+    // Fixture E: NEAR_NEAR with do_near_near - the compound NEAR pair from
+    // stack[12][1+drl].
+    {
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjCompCtrls cc = compCtrls;
+        cc.totCompTypes = 4;
+        injectMvpCandidatesIi(cands, &cnt, 32, refTypes, 3, stack, refMvCount, true, true, 1, 1, 0, 0, 0,
+                              false, false, true, cmpStore, cc, l16_rdo::BLOCK_8X8, wmSampleInfoNum, nsCtrls,
+                              nsWalls, pruning, filtering, injected);
+        // LAST: NEAREST + 1 NEAR (nearCount 1); compound: NN (no compounds -
+        // do_nearest_nearest off) + NEAR_NEAR (nearNearCount 1) + its 3
+        // compound modes; BWD: NEAREST + 1 NEAR (the zero-MV duplicate check
+        // collapses the second).
+        CHECK(cnt == 9);
+        // The NEAR_NEAR candidate: nearmv from stack[12][1].
+        CHECK(cands[3].mode == l16_rdo::NEAR_NEARMV_PM);
+        CHECK(cands[3].mv[0] == ((6 & 0xffff) | (((-4) & 0xffff) << 16)));
+        CHECK(cands[3].mv[1] == ((7 & 0xffff) | ((1 & 0xffff) << 16)));
+        CHECK(cands[3].drlIndex == 0);
+        // Its compound modes follow.
+        CHECK(cands[4].compoundType == 1);
+        CHECK(cands[5].compoundType == 3);
+        CHECK(cands[6].compoundType == 2);
+    }
+
+    // Fixture F: the duplicate suppression - the LAST NEAREST mv pre-loaded.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injected.injectedMvCount = 1;
+        injected.injectedRefTypes[0] = 1;
+        injected.injectedMvs[0][0] = (4 & 0xffff) | (((-2) & 0xffff) << 16);
+        injectMvpCandidatesIi(cands, &cnt, 16, refTypes, 3, stack, refMvCount, false, false, 0, 0, 0, 0, 0,
+                              false, false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, pruning, filtering, injected);
+        CHECK(cnt == 1);  // only BWD's NEAREST
+        CHECK(cands[0].refFrame[0] == 5);
+    }
+
+    // Fixture G: the NRST_NEAR_GROUP gate - filtering[4][0][0].doRef = 0
+    // kills both single-ref candidates (list 0, ref idx 0).
+    {
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[4][0][0].doRef = 0;
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectMvpCandidatesIi(cands, &cnt, 16, refTypes, 3, stack, refMvCount, false, false, 0, 0, 0, 0, 0,
+                              false, false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, p, f, injected);
+        // The gate kills LAST (list 0, idx 0); BWD (list 1) survives.
+        CHECK(cnt == 1);
+        CHECK(cands[0].refFrame[0] == 5);
+    }
+
+    // Fixture H: the max_can_count cap - the count pins at 1, the BWD
+    // NEAREST writes in place at index 1, the bookkeeping keeps growing.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectMvpCandidatesIi(cands, &cnt, 2, refTypes, 3, stack, refMvCount, false, false, 0, 0, 0, 0, 0,
+                              false, false, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, wmSampleInfoNum,
+                              nsCtrls, nsWalls, pruning, filtering, injected);
+        CHECK(cnt == 1);  // LAST injects (0 -> 1); BWD's INC hits the cap
+        CHECK(injected.injectedMvCount == 2);
+        CHECK(cands[0].refFrame[0] == 1);
+        CHECK(cands[1].refFrame[0] == 5);  // written in place at the capped index
+    }
+}

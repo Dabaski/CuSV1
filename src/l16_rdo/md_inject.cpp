@@ -390,6 +390,219 @@ void bipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32
 }
 
 // ---------------------------------------------------------------------------
+// A4E-5: inject_mvp_candidates_ii (mode_decision.c:1520-1693).
+// ---------------------------------------------------------------------------
+
+// inject_mvp_candidates_ii (:1520-1693, verbatim over the carriers).
+void injectMvpCandidatesIi(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
+                           const MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                           const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                           const std::uint8_t* refMvCount, bool allowBipred, bool nearCountCtrlEnabled,
+                           std::uint8_t nearCount, std::uint8_t nearNearCount, std::uint8_t skipModeFlag,
+                           std::int32_t skipRefIdx0, std::int32_t skipRefIdx1, bool losslessSegment,
+                           bool doNearestNearest, bool doNearNear, CmpStore& cmpStore,
+                           const InjCompCtrls& compCtrls, BlockSize bsize, const std::uint8_t* wmSampleInfoNum,
+                           const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                           const RefFilteringRes filtering, InjectedMvCarrier& injected) {
+    (void)cmpStore;  // the MVP path never resets the cmp_store (:1643)
+    std::uint32_t candIdx = *candTotCnt;  // :1524
+    Mv nearestmv[2], nearmv[2], refMv[2];  // :1527
+    // all of ref pairs: (1)single-ref List0  (2)single-ref List1  (3)compound
+    // Bi-Dir List0-List1  (4)compound Uni-Dir List0-List0  (5)compound
+    // Uni-Dir List1-List1 (:1529)
+    for (std::uint32_t refIt = 0; refIt < totRefFrameTypes; ++refIt) {  // :1530
+        const MvReferenceFrame refPair = refFrameTypeArr[refIt];        // :1531
+        MvReferenceFrame rf[2];
+        av1SetRefFrame(rf, (std::int8_t)refPair);                       // :1533
+        if (rf[1] == NONE_FRAME_MV) {                                   // :1535 single ref/list
+            const MvReferenceFrame frameType = rf[0];                   // :1536
+            const std::uint8_t listIdx = getListIdx(rf[0]);             // :1537
+            const std::uint8_t refIdx = getRefFrameIdx(rf[0]);          // :1538
+            // Always consider the 2 closet ref frames (i.e. ref_idx=0) @ MVP
+            // cand generation (:1539)
+            if (!isValidUnipredRef(pruning, filtering, kNrstNearGroupInj, listIdx, refIdx)) {  // :1540
+                continue;
+            }
+            // NEAREST (:1543)
+            Mv toInjMv;
+            toInjMv.as_int = refMvStack[frameType][0].this_mv.as_int;   // :1544
+            if ((injected.injectedMvCount == 0 ||                        // :1545
+                 mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int, (std::int32_t)toInjMv.as_int,
+                                     (std::uint8_t)frameType) == false)) {
+                InterInjectedCandidate* cand = &candArray[candIdx];      // :1548
+                cand->mode = NEARESTMV_PM;                               // :1549
+                cand->motionMode = SIMPLE_TRANSLATION;                   // :1550
+                cand->useIntrabc = 0;                                    // :1551
+                cand->skipModeAllowed = false;                           // :1552
+                cand->drlIndex = 0;                                      // :1553
+                cand->refFrame[0] = rf[0];                               // :1554
+                cand->refFrame[1] = rf[1];                               // :1555
+                cand->mv[0] = (std::int32_t)toInjMv.as_int;              // :1556
+                cand->isInterintraUsed = 0;                              // :1557
+                cand->numProjRef = wmSampleInfoNum[frameType];           // :1558
+                incMdCandCntA4e(candIdx, maxCanCount);                   // :1559
+                const bool enableIi = true;                              // :1561
+                const bool enableObmc = true;                            // :1562
+                const bool enableWarp = nsCtrls.wmUseForMvp ? true : false;  // :1563
+                injNonSimpleModes(candArray, &candIdx, maxCanCount, enableIi, enableWarp, enableObmc, nsCtrls,
+                                  pruning, filtering, nsWalls);          // :1564
+                injected.injectedMvs[injected.injectedMvCount][0] =      // :1565
+                    (std::int32_t)toInjMv.as_int;
+                injected.injectedRefTypes[injected.injectedMvCount] = frameType;  // :1566
+                ++injected.injectedMvCount;                              // :1567
+            }
+            // NEAR (:1570)
+            const std::uint8_t maxDrlIndex = getMaxDrlIndex(refMvCount[frameType], NEARMV_PM);  // :1571
+            std::uint8_t capMaxDrlIndex = 0;                             // :1572
+            if (nearCountCtrlEnabled) {                                  // :1573
+                capMaxDrlIndex = (std::uint8_t)aomMin(nearCount, maxDrlIndex);  // :1574
+            }
+            for (std::uint8_t drli = 0; drli < capMaxDrlIndex; drli++) {  // :1576
+                getAv1MvPredDrl(refMvStack, refMvCount, frameType, 0, NEARMV_PM, drli, nearestmv, nearmv,
+                                refMv);                                   // :1577
+                toInjMv.as_int = nearmv[0].as_int;                        // :1579
+                if ((injected.injectedMvCount == 0 ||                      // :1580
+                     mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int, (std::int32_t)toInjMv.as_int,
+                                         (std::uint8_t)frameType) == false)) {
+                    InterInjectedCandidate* cand = &candArray[candIdx];   // :1583
+                    cand->mode = NEARMV_PM;                               // :1584
+                    cand->motionMode = SIMPLE_TRANSLATION;                // :1585
+                    cand->useIntrabc = 0;                                 // :1586
+                    cand->skipModeAllowed = false;                        // :1587
+                    cand->drlIndex = drli;                                // :1588
+                    cand->refFrame[0] = rf[0];                            // :1589
+                    cand->refFrame[1] = rf[1];                            // :1590
+                    cand->mv[0] = (std::int32_t)toInjMv.as_int;           // :1591
+                    cand->isInterintraUsed = 0;                           // :1592
+                    cand->numProjRef = wmSampleInfoNum[frameType];        // :1593
+                    incMdCandCntA4e(candIdx, maxCanCount);                // :1594
+                    const bool enableIi = true;                           // :1596
+                    const bool enableObmc = true;                         // :1597
+                    const bool enableWarp = nsCtrls.wmUseForMvp ? true : false;  // :1598
+                    injNonSimpleModes(candArray, &candIdx, maxCanCount, enableIi, enableWarp, enableObmc,
+                                      nsCtrls, pruning, filtering, nsWalls);  // :1599
+                    injected.injectedMvs[injected.injectedMvCount][0] =   // :1600
+                        (std::int32_t)toInjMv.as_int;
+                    injected.injectedRefTypes[injected.injectedMvCount] = frameType;  // :1601
+                    ++injected.injectedMvCount;                           // :1602
+                }
+            }
+        } else if (allowBipred) {                                       // :1605
+            const std::uint8_t refIdx0 = getRefFrameIdx(rf[0]);         // :1606
+            const std::uint8_t refIdx1 = getRefFrameIdx(rf[1]);         // :1607
+            const std::uint8_t listIdx0 = getListIdx(rf[0]);            // :1609
+            const std::uint8_t listIdx1 = getListIdx(rf[1]);            // :1610
+            // Always consider the 2 closet ref frames (i.e. ref_idx=0) @ MVP
+            // cand generation (:1615)
+            if (!isValidBipredRef(pruning, filtering, kNrstNearGroupInj, listIdx0, refIdx0, listIdx1,
+                                  refIdx1)) {  // :1616
+                continue;
+            }
+            // NEAREST_NEAREST (:1620)
+            Mv toInjMv0;
+            toInjMv0.as_int = refMvStack[refPair][0].this_mv.as_int;    // :1621
+            Mv toInjMv1;
+            toInjMv1.as_int = refMvStack[refPair][0].comp_mv.as_int;    // :1622
+            if ((injected.injectedMvCount == 0 ||                        // :1623
+                 mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int, (std::int32_t)toInjMv1.as_int,
+                                     (std::uint8_t)refPair) == false)) {
+                const bool isSkipMode = !losslessSegment && skipModeFlag &&  // :1625-1627
+                    (rf[0] == (MvReferenceFrame)skipRefIdx0) &&
+                    (rf[1] == (MvReferenceFrame)skipRefIdx1);
+                InterInjectedCandidate* cand = &candArray[candIdx];     // :1628
+                cand->mode = NEAREST_NEARESTMV_PM;                      // :1629
+                cand->motionMode = SIMPLE_TRANSLATION;                  // :1630
+                cand->isInterintraUsed = 0;                             // :1631
+                cand->useIntrabc = 0;                                   // :1632
+                cand->skipModeAllowed = isSkipMode ? true : false;      // :1633
+                cand->mv[0] = (std::int32_t)toInjMv0.as_int;            // :1634
+                cand->mv[1] = (std::int32_t)toInjMv1.as_int;            // :1635
+                cand->drlIndex = 0;                                     // :1636
+                cand->refFrame[0] = rf[0];                              // :1637
+                cand->refFrame[1] = rf[1];                              // :1638
+                // determine_compound_mode(pcs, ctx, cand, MD_COMP_AVG) (:1639)
+                CompoundModeCarrier blockMi;
+                blockMi.interinterCompType = (CompoundType)cand->compoundType;
+                blockMi.compGroupIdx = cand->compGroupIdx;
+                blockMi.compoundIdx = cand->compoundIdx;
+                blockMi.maskType = cand->maskType;
+                blockMi.searchDiffWedgeCalled = false;
+                determineCompoundMode(&blockMi, MD_COMP_AVG);
+                cand->compoundType = blockMi.interinterCompType;
+                cand->compGroupIdx = blockMi.compGroupIdx;
+                cand->compoundIdx = blockMi.compoundIdx;
+                cand->maskType = blockMi.maskType;
+                incMdCandCntA4e(candIdx, maxCanCount);                  // :1640
+                if (doNearestNearest) {                                 // :1642
+                    // Don't reset ctx->cmp_store.pred0_cnt for MVP (:1643)
+                    injCompModes(candArray, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                 filtering);                            // :1644
+                }
+                injected.injectedMvs[injected.injectedMvCount][0] =     // :1646
+                    (std::int32_t)toInjMv0.as_int;
+                injected.injectedMvs[injected.injectedMvCount][1] =     // :1647
+                    (std::int32_t)toInjMv1.as_int;
+                injected.injectedRefTypes[injected.injectedMvCount] = refPair;  // :1648
+                ++injected.injectedMvCount;                             // :1649
+            }
+            // NEAR_NEAR (:1652)
+            const std::uint8_t maxDrlIndex = getMaxDrlIndex(refMvCount[refPair], NEAR_NEARMV_PM);  // :1653
+            std::uint8_t capMaxDrlIndex = 0;                            // :1654
+            if (nearCountCtrlEnabled) {                                 // :1655
+                capMaxDrlIndex = (std::uint8_t)aomMin(nearNearCount, maxDrlIndex);  // :1656
+            }
+            for (std::uint8_t drli = 0; drli < capMaxDrlIndex; drli++) {  // :1658
+                getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, NEAR_NEARMV_PM, drli, nearestmv, nearmv,
+                                refMv);                                   // :1659
+                toInjMv0.as_int = nearmv[0].as_int;                       // :1661
+                toInjMv1.as_int = nearmv[1].as_int;                       // :1662
+                if ((injected.injectedMvCount == 0 ||                      // :1663
+                     mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int, (std::int32_t)toInjMv1.as_int,
+                                         (std::uint8_t)refPair) == false)) {
+                    InterInjectedCandidate* cand = &candArray[candIdx];   // :1665
+                    cand->mode = NEAR_NEARMV_PM;                          // :1666
+                    cand->motionMode = SIMPLE_TRANSLATION;                // :1667
+                    cand->isInterintraUsed = 0;                           // :1668
+                    cand->useIntrabc = 0;                                 // :1669
+                    cand->skipModeAllowed = false;                        // :1670
+                    cand->mv[0] = (std::int32_t)toInjMv0.as_int;          // :1671
+                    cand->mv[1] = (std::int32_t)toInjMv1.as_int;          // :1672
+                    cand->drlIndex = drli;                                // :1673
+                    cand->refFrame[0] = rf[0];                            // :1674
+                    cand->refFrame[1] = rf[1];                            // :1675
+                    // determine_compound_mode(pcs, ctx, cand, MD_COMP_AVG) (:1676)
+                    CompoundModeCarrier blockMi2;
+                    blockMi2.interinterCompType = (CompoundType)cand->compoundType;
+                    blockMi2.compGroupIdx = cand->compGroupIdx;
+                    blockMi2.compoundIdx = cand->compoundIdx;
+                    blockMi2.maskType = cand->maskType;
+                    blockMi2.searchDiffWedgeCalled = false;
+                    determineCompoundMode(&blockMi2, MD_COMP_AVG);
+                    cand->compoundType = blockMi2.interinterCompType;
+                    cand->compGroupIdx = blockMi2.compGroupIdx;
+                    cand->compoundIdx = blockMi2.compoundIdx;
+                    cand->maskType = blockMi2.maskType;
+                    incMdCandCntA4e(candIdx, maxCanCount);                // :1677
+                    if (doNearNear) {                                     // :1679
+                        // Don't reset ctx->cmp_store.pred0_cnt for MVP (:1680)
+                        injCompModes(candArray, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                     filtering);                          // :1681
+                    }
+                    injected.injectedMvs[injected.injectedMvCount][0] =   // :1683
+                        (std::int32_t)toInjMv0.as_int;
+                    injected.injectedMvs[injected.injectedMvCount][1] =   // :1684
+                        (std::int32_t)toInjMv1.as_int;
+                    injected.injectedRefTypes[injected.injectedMvCount] = refPair;  // :1685
+                    ++injected.injectedMvCount;                           // :1686
+                }
+            }
+        }
+    }
+    // update tot Candidate count (:1692)
+    *candTotCnt = candIdx;
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------
