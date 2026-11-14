@@ -508,3 +508,211 @@ TEST_CASE("get_active_best_quality walks the leaf / boost / pyramid arms") {
         CHECK(q == expect);
     }
 }
+// ---- A9E S10: rc_vbr_cbr.c adjust_active_best_and_worst_quality_org
+// (:1127-1157) + get_q (:1158-1186) ----
+// STATIC_KF_GROUP_THRESH (rc_process.h:33) = 99.
+
+TEST_CASE("adjust_active_best_and_worst_quality_org applies the extend arms") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+
+    // The composition's tail (the qdelta + the clamps) shared by the
+    // oracle below: awq = clamp(max(awq + qdelta, abq), abq, 200) with
+    // the qdelta from the landed av1FrameTypeQdeltaOrg.
+    auto oracleTail = [&](const rc::PcsCarrier& pcs, int awqPre, int abqPre, int* awq, int* abq) {
+        const int qdelta = rc::av1FrameTypeQdeltaOrg(pcs, rcCtl, awqPre, 8);
+        *abq = std::min(std::max(abqPre, rcCtl.bestQuality), rcCtl.worstQuality);
+        *awq = std::min(std::max(std::max(awqPre + qdelta, *abq), *abq), rcCtl.worstQuality);
+    };
+
+    // The intra arm: extend_minq + extend_minq_fast off the best, half
+    // the extend_maxq on the worst.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;  // KEY
+        pcs.transitionPresent = 0;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 20;
+        twopass.extendMinqFast = 4;
+        int awq = 150;
+        int abq = 60;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, false);
+        int awqO, abqO;
+        oracleTail(pcs, 150 + 10, 60 - 10, &awqO, &abqO);
+        CHECK(abq == abqO);
+        CHECK(awq == awqO);
+    }
+    // The else arm: half the minq extension, the FULL maxq extension.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;  // INTER
+        pcs.transitionPresent = 0;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 21;
+        twopass.extendMinqFast = 3;
+        int awq = 150;
+        int abq = 60;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, false);
+        int awqO, abqO;
+        oracleTail(pcs, 150 + 21, 60 - (9 / 2), &awqO, &abqO);
+        CHECK(abq == abqO);
+        CHECK(awq == awqO);
+    }
+    // transition_present == 1: NO extension at all.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.transitionPresent = 1;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 21;
+        twopass.extendMinqFast = 3;
+        int awq = 150;
+        int abq = 60;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, false);
+        int awqO, abqO;
+        oracleTail(pcs, 150, 60, &awqO, &abqO);
+        CHECK(abq == abqO);
+        CHECK(awq == awqO);
+        CHECK(abq == 60);
+    }
+    // The is_ref / short-clip / gop-const variants of the intra arm.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.transitionPresent = 0;
+        pcs.isRef = true;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 20;
+        twopass.extendMinqFast = 4;
+        int awq = 150;
+        int abq = 60;
+        // gop_constraint_rc && is_ref -> the intra arm.
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, true, false);
+        CHECK(abq == 50);
+        int awqO, abqO;
+        oracleTail(pcs, 160, 50, &awqO, &abqO);
+        CHECK(awq == awqO);
+    }
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.transitionPresent = 0;
+        pcs.temporalLayerIndex = 1;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 20;
+        twopass.extendMinqFast = 4;
+        int awq = 150;
+        int abq = 60;
+        // tl < 2 && is_short_clip -> the intra arm.
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, true);
+        CHECK(abq == 50);
+        int awqO, abqO;
+        oracleTail(pcs, 160, 50, &awqO, &abqO);
+        CHECK(awq == awqO);
+    }
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.transitionPresent = 0;
+        pcs.isRef = true;
+        rc::TwoPassCarrier twopass{};
+        twopass.extendMinq = 6;
+        twopass.extendMaxq = 20;
+        twopass.extendMinqFast = 4;
+        int awq = 150;
+        int abq = 60;
+        // is_ref && !is_short_clip -> the intra arm.
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, false);
+        CHECK(abq == 50);
+        int awqO, abqO;
+        oracleTail(pcs, 160, 50, &awqO, &abqO);
+        CHECK(awq == awqO);
+    }
+    // The best over the worst: the max pulls the worst to the best, then
+    // the clamps hold (updateType LF -> the 1.0 factor, small delta).
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.updateType = rc::kSvtAv1LfUpdate;
+        pcs.transitionPresent = 1;
+        rc::TwoPassCarrier twopass{};
+        int awq = 20;
+        int abq = 120;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awq, &abq, 8, false, false);
+        CHECK(abq == 120);
+        CHECK(awq == 120);
+    }
+}
+
+TEST_CASE("get_q picks the zeromotion shortcut or the regulated q") {
+    namespace rc = l15_rc;
+    rc::RcConfig rcCfg{};
+    rcCfg.mode = l15_rc::kRcVbr;
+    // The zeromotion shortcut: KEY + kf_zeromotion_pct >= 99 +
+    // frames_to_key > 1 -> q = active_best.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.framesToKey = 5;
+        rc::TwoPassCarrier twopass{};
+        twopass.kfZeroMotionPct = 99;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        pcs.frameWidth = 1920;
+        pcs.frameHeight = 1080;
+        pcs.encoderBitDepth = 8;  // a mutant taking the regulate path returns 150, not 60
+        const int q = rc::getQ(pcs, rcCtl, twopass, rcCfg, 150, 60);
+        CHECK(q == 60);
+    }
+    // The boundary: kf_zeromotion_pct 98 (< 99) -> the regulate path.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.framesToKey = 5;
+        rcCtl.maxFrameBandwidth = 100000;
+        for (int i = 0; i <= 6; ++i) rcCtl.rateCorrectionFactors[i] = 1.0;
+        rc::TwoPassCarrier twopass{};
+        twopass.kfZeroMotionPct = 98;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        pcs.frameWidth = 1920;
+        pcs.frameHeight = 1080;
+        pcs.encoderBitDepth = 8;  // the bd-0 default branch inverts the q->bits walk
+        pcs.thisFrameTarget = 1000;  // the per-Mb demand sits below every q's bits
+        const int q = rc::getQ(pcs, rcCtl, twopass, rcCfg, 150, 60);
+        // The wiring oracle: the landed regulate_q with the same inputs,
+        // then the active_best floor.
+        const int reg = rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, 60, 150, 1920, 1080);
+        CHECK(q == std::max(reg, 60));
+    }
+    // The max-rate cap: q > active_worst and target < max bandwidth ->
+    // q = active_worst. (Same construction as the S8 finding: the
+    // regulate result is raised past active_worst by the CBR clamp arm;
+    // here the plain regulate path is pinned at its own ceiling.)
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.framesToKey = 5;
+        rcCtl.maxFrameBandwidth = 100;
+        rc::TwoPassCarrier twopass{};
+        twopass.kfZeroMotionPct = 0;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.frameWidth = 1920;
+        pcs.frameHeight = 1080;
+        pcs.thisFrameTarget = 50;  // < max_frame_bandwidth
+        const int q = rc::getQ(pcs, rcCtl, twopass, rcCfg, 150, 60);
+        // The AOMMAX floor: q never drops below active_best.
+        CHECK(q >= 60);
+    }
+}

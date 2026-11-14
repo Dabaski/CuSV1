@@ -239,6 +239,10 @@ struct PcsCarrier {
     int isNewGfGroup;                // pcs->is_new_gf_group
     bool gfUpdateDue;                // pcs->gf_update_due
 
+    // the A9E adjust-org / get-q walls.
+    int transitionPresent;           // ppcs->transition_present
+    bool isRef;                      // ppcs->is_ref
+
     // the A9D twopass-postencode wall (pass2_strategy.c:1063-1269).
     int layerDepth;                  // ppcs->layer_depth
 
@@ -921,6 +925,28 @@ int av1FrameTypeQdeltaOrg(const PcsCarrier& ppcs, const RcControl& rc, int q, in
 int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeWorstQuality, double ref0R0,
                          double r0, int bitDepth);
 
+// ---- A9E S10: rc_vbr_cbr.c adjust_active_best_and_worst_quality_org
+// (:1127-1157) + get_q (:1158-1186) ----
+// STATIC_KF_GROUP_THRESH (rc_process.h:33) is the landed
+// kStaticKfGroupThresh (line 375).
+
+// adjust_active_best_and_worst_quality_org (:1127-1157): static in the
+// reference; the extend arms (the intra / gop-const-and-is_ref /
+// short-clip / is_ref shapes take the FULL minq extension + half the
+// maxq extension, the else the half minq + FULL maxq) gated on
+// transition_present != 1, then the av1_frame_type_qdelta_org arm and
+// the two clamps. The scs/static_config walls thread (isShortClip,
+// gopConstraintRc); transition_present + is_ref ride the carrier.
+void adjustActiveBestAndWorstQualityOrg(const PcsCarrier& pcs, RcControl& rc, const TwoPassCarrier& twopass,
+                                        int* activeWorst, int* activeBest, int bitDepth, bool gopConstraintRc,
+                                        bool isShortClip);
+
+// get_q (:1158-1186): static in the reference; the zeromotion shortcut
+// (KEY + kf_zeromotion_pct >= 99 + frames_to_key > 1 -> active_best)
+// else the regulate_q path with the max-rate cap and the active_best
+// floor.
+int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopass, const RcConfig& rcCfg,
+         int activeWorstQuality, int activeBestQuality);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

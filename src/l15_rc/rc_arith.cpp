@@ -3523,6 +3523,61 @@ int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeW
     return activeBestQuality;
 }
 
+// ---- A9E S10: rc_vbr_cbr.c adjust_active_best_and_worst_quality_org
+// (:1127-1157) + get_q (:1158-1186) ----
+
+// adjust_active_best_and_worst_quality_org (rc_vbr_cbr.c:1127-1157): the
+// composition.
+void adjustActiveBestAndWorstQualityOrg(const PcsCarrier& pcs, RcControl& rc, const TwoPassCarrier& twopass,
+                                        int* activeWorst, int* activeBest, int bitDepth, bool gopConstraintRc,
+                                        bool isShortClip) {
+    int activeBestQuality = *activeBest;
+    int activeWorstQuality = *activeWorst;
+    // Extension to max or min Q if undershoot or overshoot is outside
+    // the permitted range.
+    if (pcs.transitionPresent != 1) {
+        if (frameIsIntraOnly(pcs.frameType) || (gopConstraintRc && pcs.isRef) ||
+            (pcs.temporalLayerIndex < 2 && isShortClip) || (pcs.isRef && !isShortClip)) {
+            activeBestQuality -= twopass.extendMinq + twopass.extendMinqFast;
+            activeWorstQuality += twopass.extendMaxq / 2;
+        } else {
+            activeBestQuality -= (twopass.extendMinq + twopass.extendMinqFast) / 2;
+            activeWorstQuality += twopass.extendMaxq;
+        }
+    }
+    // Static forced key frames Q restrictions dealt with elsewhere.
+    const int qdelta = av1FrameTypeQdeltaOrg(pcs, rc, activeWorstQuality, bitDepth);
+
+    activeWorstQuality = std::max(activeWorstQuality + qdelta, activeBestQuality);
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    *activeBest = activeBestQuality;
+    *activeWorst = activeWorstQuality;
+}
+
+// get_q (rc_vbr_cbr.c:1158-1186): verbatim.
+int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopass, const RcConfig& rcCfg,
+         int activeWorstQuality, int activeBestQuality) {
+    int q;
+    if (frameIsIntraOnly(pcs.frameType) && twopass.kfZeroMotionPct >= kStaticKfGroupThresh &&
+        rc.framesToKey > 1) {
+        q = activeBestQuality;
+    } else {
+        const int width = pcs.frameWidth;
+        const int height = pcs.frameHeight;
+        q = av1RcRegulateQ(rc, rcCfg, pcs, activeBestQuality, activeWorstQuality, width, height);
+        if (q > activeWorstQuality) {
+            // Special case when we are targeting the max allowed rate.
+            if (pcs.thisFrameTarget < rc.maxFrameBandwidth) {
+                q = activeWorstQuality;
+            }
+        }
+        q = std::max(q, activeBestQuality);
+    }
+    return q;
+}
+
 // ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
