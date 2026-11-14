@@ -1,0 +1,337 @@
+// A3F tests: the ME/HME driver arithmetic of motion_estimation.c /
+// me_sad_calculation.c. Every expectation is pinned against an independent
+// test-side scalar transcription of the cited reference span (the A3M
+// "second independent transcription" oracle discipline); the landed SAD
+// kernels are NOT reused by the oracles - the quadrant SADs are recomputed
+// scalar-side so a kernel bug cannot hide a walk bug.
+#include <doctest.h>
+#include <me_drivers.h>
+
+#include <cstdint>
+#include <vector>
+
+using motion::MeCtx;
+
+namespace {
+
+// motion_estimation.c:323 the ext_all offsets table = raster->z-order map
+// for the 16 16x16 blocks of the 64x64.
+const std::uint32_t kRasterToZ[16] = {0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15};
+
+// me_context.h:47/:48/:52/:68 the EbMeTierZeroPu bases the pointer setup
+// uses (64x64=0, 32x32_0=1, 16x16_0=5, 8x8_0=21; SQUARE_PU_COUNT=85).
+constexpr std::uint32_t kPu64 = 0, kPu32 = 1, kPu16 = 5, kPu8 = 21, kPuCount = 85;
+
+// motion_estimation.h:63 MAX_SAD_VALUE (the landed kMaxSadValue twin).
+constexpr std::uint32_t kMaxSadValue = motion::kMaxSadValue;
+
+// The oracle's full best-tree state (me_context.h:367-:387 shape).
+struct OracleTree {
+    // The best trees start at the same initializeBuffer32bits poison the
+    // port's tree carries (MAX_SAD_VALUE); the mv trees start at 0 (the
+    // init_me_hme_data zero fill). The scratch arrays start at 0.
+    std::uint32_t best64[1] = {kMaxSadValue}, bestMv64[1] = {0};
+    std::uint32_t best32[4] = {kMaxSadValue, kMaxSadValue, kMaxSadValue, kMaxSadValue};
+    std::uint32_t bestMv32[4] = {0, 0, 0, 0};
+    std::uint32_t best16[16] = {};
+    std::uint32_t bestMv16[16] = {};
+    std::uint32_t best8[64] = {};
+    std::uint32_t bestMv8[64] = {};
+    std::uint32_t eightSad16[16][8] = {};
+    std::uint32_t eightSad32[4][8] = {};
+    std::uint32_t sad32[4] = {0, 0, 0, 0};
+    std::uint32_t sad16[16] = {};
+    std::uint32_t sad8[64] = {};
+
+    OracleTree() {
+        for (auto& v : best16) v = kMaxSadValue;
+        for (auto& v : best8) v = kMaxSadValue;
+    }
+};
+
+// The scalar EB_ABS_DIFF loop (compute_sad_c.c:21-40) - the oracle's own
+// SAD, independent of the landed nxmSadKernelHelper.
+std::uint32_t oSad(const std::uint8_t* src, std::uint32_t ss, const std::uint8_t* ref, std::uint32_t rs,
+                   std::uint32_t h, std::uint32_t w) {
+    std::uint32_t sad = 0;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            const std::uint8_t a = src[y * ss + x];
+            const std::uint8_t b = ref[y * rs + x];
+            sad += a > b ? (std::uint32_t)(a - b) : (std::uint32_t)(b - a);
+        }
+    }
+    return sad;
+}
+
+// One 8x8 quadrant with the ext-family sub_sad semantics (8x4 over doubled
+// strides, << 1) vs the full 8x8 kernel (motion_estimation.c:106-128).
+std::uint32_t oQuad(const std::uint8_t* src, std::uint32_t ss, const std::uint8_t* ref, std::uint32_t rs,
+                    bool subSad) {
+    if (subSad) {
+        return oSad(src, ss * 2, ref, rs * 2, 4, 8) << 1;
+    }
+    return oSad(src, ss, ref, rs, 8, 8);
+}
+
+std::uint32_t oPackMv(std::int16_t y, std::int16_t x) {
+    return ((std::uint32_t)(std::uint16_t)y << 16) | (std::uint16_t)x;
+}
+
+// ONE search position through the single-point walk (motion_estimation.c
+// :456-750): per raster block r (z = kRasterToZ[r]) the four 8x8 quadrants,
+// the strict-< best updates with the RAW position mv, the 16/32/64 folds
+// over the CURRENT call's sums, and the last-wins p_sad writes.
+void oSingle(OracleTree& t, const std::uint8_t* src, std::uint32_t ss, const std::uint8_t* refBase,
+             std::uint32_t rs, std::int32_t tl, std::uint32_t mv, bool subSad) {
+    std::uint32_t sad16[16];
+    for (int by = 0; by < 4; ++by) {
+        for (int bx = 0; bx < 4; ++bx) {
+            const int r = 4 * by + bx;
+            const int z = (int)kRasterToZ[r];
+            const std::uint8_t* sblk = src + (by * 16) * ss + bx * 16;
+            const std::uint8_t* rblk = refBase + tl + (by * 16) * rs + bx * 16;
+            const std::uint32_t q0 = oQuad(sblk, ss, rblk, rs, subSad);
+            const std::uint32_t q1 = oQuad(sblk + 8, ss, rblk + 8, rs, subSad);
+            const std::uint32_t q2 = oQuad(sblk + 8 * ss, ss, rblk + 8 * rs, rs, subSad);
+            const std::uint32_t q3 = oQuad(sblk + 8 * ss + 8, ss, rblk + 8 * rs + 8, rs, subSad);
+            const std::uint32_t qs[4] = {q0, q1, q2, q3};
+            for (int qq = 0; qq < 4; ++qq) {
+                t.sad8[4 * z + qq] = qs[qq];
+                if (qs[qq] < t.best8[4 * z + qq]) {
+                    t.best8[4 * z + qq] = qs[qq];
+                    t.bestMv8[4 * z + qq] = mv;
+                }
+            }
+            sad16[z] = q0 + q1 + q2 + q3;
+            t.sad16[z] = sad16[z];
+            if (sad16[z] < t.best16[z]) {
+                t.best16[z] = sad16[z];
+                t.bestMv16[z] = mv;
+            }
+        }
+    }
+    for (int quad = 0; quad < 4; ++quad) {
+        const std::uint32_t s32 = sad16[4 * quad + 0] + sad16[4 * quad + 1] + sad16[4 * quad + 2] +
+            sad16[4 * quad + 3];
+        t.sad32[quad] = s32;
+        if (s32 < t.best32[quad]) {
+            t.best32[quad] = s32;
+            t.bestMv32[quad] = mv;
+        }
+    }
+    const std::uint32_t s64 = t.sad32[0] + t.sad32[1] + t.sad32[2] + t.sad32[3];
+    if (s64 < t.best64[0]) {
+        t.best64[0] = s64;
+        t.bestMv64[0] = mv;
+    }
+}
+
+// ONE GROUP of eight horizontal positions through the eight-point walk
+// (motion_estimation.c:408-451): per block, per si 0..7 the four quadrants
+// at ref+si, the p_eight_sad16x16 write, and the per-si 32/64 fold with the
+// mv+search_index updates.
+void oGroup(OracleTree& t, const std::uint8_t* src, std::uint32_t ss, const std::uint8_t* refBase,
+            std::uint32_t rs, std::int32_t tl, std::int16_t yMv, std::int16_t xMv, bool subSad) {
+    for (int by = 0; by < 4; ++by) {
+        for (int bx = 0; bx < 4; ++bx) {
+            const int r = 4 * by + bx;
+            const int z = (int)kRasterToZ[r];
+            const std::uint8_t* sblk = src + (by * 16) * ss + bx * 16;
+            const std::uint8_t* rblk = refBase + tl + (by * 16) * rs + bx * 16;
+            for (int si = 0; si < 8; ++si) {
+                const std::uint32_t q0 = oQuad(sblk, ss, rblk + si, rs, subSad);
+                const std::uint32_t q1 = oQuad(sblk + 8, ss, rblk + si + 8, rs, subSad);
+                const std::uint32_t q2 = oQuad(sblk + 8 * ss, ss, rblk + si + 8 * rs, rs, subSad);
+                const std::uint32_t q3 = oQuad(sblk + 8 * ss + 8, ss, rblk + si + 8 + 8 * rs, rs, subSad);
+                const std::uint32_t qs[4] = {q0, q1, q2, q3};
+                const std::uint32_t mvSi = oPackMv(yMv, (std::int16_t)(xMv + (std::int16_t)si));
+                for (int qq = 0; qq < 4; ++qq) {
+                    if (qs[qq] < t.best8[4 * z + qq]) {
+                        t.best8[4 * z + qq] = qs[qq];
+                        t.bestMv8[4 * z + qq] = mvSi;
+                    }
+                }
+                const std::uint32_t s16 = q0 + q1 + q2 + q3;
+                t.eightSad16[z][si] = s16;
+                if (s16 < t.best16[z]) {
+                    t.best16[z] = s16;
+                    t.bestMv16[z] = mvSi;
+                }
+            }
+        }
+    }
+    for (int si = 0; si < 8; ++si) {
+        std::uint32_t s32[4];
+        for (int quad = 0; quad < 4; ++quad) {
+            s32[quad] = t.eightSad16[4 * quad + 0][si] + t.eightSad16[4 * quad + 1][si] +
+                t.eightSad16[4 * quad + 2][si] + t.eightSad16[4 * quad + 3][si];
+            t.eightSad32[quad][si] = s32[quad];
+            const std::uint32_t mvSi = oPackMv(yMv, (std::int16_t)(xMv + (std::int16_t)si));
+            if (s32[quad] < t.best32[quad]) {
+                t.best32[quad] = s32[quad];
+                t.bestMv32[quad] = mvSi;
+            }
+        }
+        const std::uint32_t s64 = s32[0] + s32[1] + s32[2] + s32[3];
+        if (s64 < t.best64[0]) {
+            t.best64[0] = s64;
+            t.bestMv64[0] = oPackMv(yMv, (std::int16_t)(xMv + (std::int16_t)si));
+        }
+    }
+}
+
+// The fullpel_search_sblock region walk (motion_estimation.c:755-784),
+// oracle-side.
+void oRegion(OracleTree& t, const std::uint8_t* src, std::uint32_t ss, const std::uint8_t* refBase,
+             std::uint32_t rs, std::int32_t stride, std::int16_t xOrigin, std::int16_t yOrigin,
+             std::uint32_t w, std::uint32_t h, bool subSad) {
+    const std::uint32_t rest = w & 7;
+    const std::uint32_t mult = w - rest;
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < mult; x += 8) {
+            const std::int32_t tl = (std::int32_t)(x + y * stride);
+            oGroup(t, src, ss, refBase, rs, tl, (std::int16_t)(yOrigin + (int)y),
+                   (std::int16_t)(xOrigin + (int)x), subSad);
+        }
+        for (std::uint32_t x = mult; x < w; ++x) {
+            const std::int32_t tl = (std::int32_t)(x + y * stride);
+            oSingle(t, src, ss, refBase, rs, tl,
+                    oPackMv((std::int16_t)(yOrigin + (int)y), (std::int16_t)(xOrigin + (int)x)), subSad);
+        }
+    }
+}
+
+// The shared fixture: a 64x64 source, a wide ref plane, a poisoned-then-
+// initialized best tree for (list, ref) = (0, 0), stride 256.
+struct DriverFixture {
+    static constexpr std::uint32_t kStride = 256;
+    static constexpr std::uint32_t kPlaneRows = 160;
+    std::vector<std::uint8_t> src;
+    std::vector<std::uint8_t> refPlane;
+    std::uint32_t sbBest[85], sbMv[85];
+    MeCtx me;
+
+    DriverFixture() {
+        src.resize(64 * 64);
+        for (std::uint32_t i = 0; i < 64 * 64; ++i) {
+            src[i] = (std::uint8_t)((i * 37 + 11) % 256);
+        }
+        refPlane.resize(kStride * kPlaneRows, 0);
+        for (std::uint32_t i = 0; i < kStride * kPlaneRows; ++i) {
+            refPlane[i] = (std::uint8_t)((i * 53 + 29) % 256);
+        }
+        for (std::uint32_t i = 0; i < kPuCount; ++i) {
+            sbBest[i] = 0xdeadbeef;
+            sbMv[i] = 0xdeadbeef;
+        }
+        me = MeCtx{};
+        me.b64SrcPtr = src.data();
+        me.b64SrcStride = 64;
+        me.meSearchMethod = motion::kFullSadSearch;
+        me.interpolatedFullStride[0][0] = kStride;
+        me.integerBufferPtr[0][0] = refPlane.data();
+        me.pBestSad64x64 = &sbBest[kPu64];
+        me.pBestSad32x32 = &sbBest[kPu32];
+        me.pBestSad16x16 = &sbBest[kPu16];
+        me.pBestSad8x8 = &sbBest[kPu8];
+        me.pBestMv64x64 = &sbMv[kPu64];
+        me.pBestMv32x32 = &sbMv[kPu32];
+        me.pBestMv16x16 = &sbMv[kPu16];
+        me.pBestMv8x8 = &sbMv[kPu8];
+        for (std::uint32_t i = 0; i < kPuCount; ++i) {
+            sbBest[i] = kMaxSadValue;
+        }
+    }
+
+    // The walkers' ref base: integer_buffer_ptr + tap/2 + (tap/2)*stride.
+    const std::uint8_t* refBase() const {
+        return me.integerBufferPtr[0][0] + (motion::kMeFilterTap >> 1) +
+            ((motion::kMeFilterTap >> 1) * kStride);
+    }
+
+    void checkTree(const OracleTree& o) const {
+        for (int i = 0; i < 1; ++i) {
+            CHECK(me.pBestSad64x64[i] == o.best64[i]);
+            CHECK(me.pBestMv64x64[i] == o.bestMv64[i]);
+        }
+        for (int i = 0; i < 4; ++i) {
+            CHECK(me.pBestSad32x32[i] == o.best32[i]);
+            CHECK(me.pBestMv32x32[i] == o.bestMv32[i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            CHECK(me.pBestSad16x16[i] == o.best16[i]);
+            CHECK(me.pBestMv16x16[i] == o.bestMv16[i]);
+        }
+        for (int i = 0; i < 64; ++i) {
+            CHECK(me.pBestSad8x8[i] == o.best8[i]);
+            CHECK(me.pBestMv8x8[i] == o.bestMv8[i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            for (int j = 0; j < 8; ++j) {
+                CHECK(me.pEightSad16x16[i][j] == o.eightSad16[i][j]);
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 8; ++j) {
+                CHECK(me.pEightSad32x32[i][j] == o.eightSad32[i][j]);
+            }
+        }
+        for (int i = 0; i < 4; ++i) {
+            CHECK(me.pSad32x32[i] == o.sad32[i]);
+        }
+        for (int i = 0; i < 16; ++i) {
+            CHECK(me.pSad16x16[i] == o.sad16[i]);
+        }
+        for (int i = 0; i < 64; ++i) {
+            CHECK(me.pSad8x8[i] == o.sad8[i]);
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("initializeBuffer32bits fills count128*4 + count32 entries") {
+    // me_sad_calculation.c:14-19: the loop bound is count128 * 4 + count32.
+    std::uint32_t buf[100];
+    for (std::uint32_t& v : buf) {
+        v = 0x12345678;
+    }
+    motion::initializeBuffer32bits(buf, 21, 1, 4242);
+    for (std::uint32_t i = 0; i < 85; ++i) {
+        CHECK(buf[i] == 4242);
+    }
+    for (std::uint32_t i = 85; i < 100; ++i) {
+        CHECK(buf[i] == 0x12345678);
+    }
+}
+
+TEST_CASE("openLoopMeFullpelSearchSblock matches the scalar oracle, mixed region") {
+    // w = 17 -> two eight-point groups + one single-point tail position;
+    // h = 3. FULL_SAD_SEARCH.
+    DriverFixture f;
+    OracleTree o;
+    motion::openLoopMeFullpelSearchSblock(f.me, 0, 0, -9, 5, 17, 3);
+    oRegion(o, f.src.data(), 64, f.refBase(), f.kStride, (std::int32_t)f.kStride, -9, 5, 17, 3, false);
+    f.checkTree(o);
+}
+
+TEST_CASE("openLoopMeFullpelSearchSblock matches the scalar oracle, single point") {
+    // The me_8x8_var_ctrls probe shape: w = 1, h = 1.
+    DriverFixture f;
+    OracleTree o;
+    motion::openLoopMeFullpelSearchSblock(f.me, 0, 0, 3, -2, 1, 1);
+    oRegion(o, f.src.data(), 64, f.refBase(), f.kStride, (std::int32_t)f.kStride, 3, -2, 1, 1, false);
+    f.checkTree(o);
+}
+
+TEST_CASE("openLoopMeFullpelSearchSblock matches the scalar oracle, SUB_SAD_SEARCH") {
+    // The sub-sad branch: every quadrant is an 8x4 kernel over doubled
+    // strides, << 1.
+    DriverFixture f;
+    f.me.meSearchMethod = motion::kSubSadSearch;
+    OracleTree o;
+    motion::openLoopMeFullpelSearchSblock(f.me, 0, 0, -4, 1, 8, 2);
+    oRegion(o, f.src.data(), 64, f.refBase(), f.kStride, (std::int32_t)f.kStride, -4, 1, 8, 2, true);
+    f.checkTree(o);
+}

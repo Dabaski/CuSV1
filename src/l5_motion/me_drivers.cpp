@@ -1,0 +1,223 @@
+// A3F: the ME/HME driver arithmetic (motion_estimation.c). Bodies land
+// slice by slice under the nano-cycle.
+#include "me_drivers.h"
+
+namespace motion {
+
+// me_sad_calculation.c:14-19 svt_initialize_buffer_32bits_c, verbatim.
+void initializeBuffer32bits(std::uint32_t* pointer, std::uint32_t count128, std::uint32_t count32,
+                            std::uint32_t value) {
+    for (std::uint32_t counter = 0; counter < count128 * 4 + count32; ++counter) {
+        pointer[counter] = value;
+    }
+}
+
+// motion_estimation.c:408-451 open_loop_me_get_eight_search_point_results_
+// block, verbatim (the me_ctx->p_best_* pointer indirections carried as the
+// MeCtx pointer fields; the sub_sad gate reads me_ctx->me_search_method).
+void openLoopMeGetEightSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                               std::int32_t searchRegionIndex, std::int32_t xSearchIndex,
+                                               std::int32_t ySearchIndex) {
+    const bool subSad = (meCtx.meSearchMethod == kSubSadSearch);
+    const std::uint32_t refLumaStride = meCtx.interpolatedFullStride[listIndex][refPicIndex];
+    std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] +
+        ((kMeFilterTap >> 1) * meCtx.interpolatedFullStride[listIndex][refPicIndex]) + (kMeFilterTap >> 1) +
+        searchRegionIndex;
+
+    const std::uint32_t currMv1 = (((std::uint32_t)ySearchIndex) << 16);
+    const std::uint16_t currMv2 = ((std::uint16_t)xSearchIndex);
+    const std::uint32_t currMv = currMv1 | currMv2;
+
+    extAllSadCalculation8x8_16x16(meCtx.b64SrcPtr,
+                                  meCtx.b64SrcStride,
+                                  refPtr,
+                                  refLumaStride,
+                                  currMv,
+                                  meCtx.pBestSad8x8,
+                                  meCtx.pBestSad16x16,
+                                  meCtx.pBestMv8x8,
+                                  meCtx.pBestMv16x16,
+                                  meCtx.pEightSad16x16,
+                                  meCtx.pEightSad8x8,
+                                  subSad);
+
+    extEightSadCalculation32x32_64x64(meCtx.pEightSad16x16,
+                                      meCtx.pBestSad32x32,
+                                      meCtx.pBestSad64x64,
+                                      meCtx.pBestMv32x32,
+                                      meCtx.pBestMv64x64,
+                                      currMv,
+                                      meCtx.pEightSad32x32);
+}
+
+// motion_estimation.c:456-750 open_loop_me_get_search_point_results_block,
+// verbatim. The 16 16x16 blocks run in the reference's raster advance
+// (block_index += 16 within a 2x2 group, reset to src_next_16x16_offset *
+// row at the group start); the z-order slot labels 0,1,4,5 / 2,3,6,7 /
+// 8,9,12,13 / 10,11,14,15 follow the same offsets table the eight-point
+// walker uses (motion_estimation.c:323).
+void openLoopMeGetSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                          std::int32_t searchRegionIndex, std::int32_t xSearchIndex,
+                                          std::int32_t ySearchIndex) {
+    const bool subSad = (meCtx.meSearchMethod == kSubSadSearch);
+    const std::uint8_t* srcPtr = meCtx.b64SrcPtr;
+
+    std::uint8_t* refPtr = meCtx.integerBufferPtr[listIndex][refPicIndex] + (kMeFilterTap >> 1) +
+        ((kMeFilterTap >> 1) * meCtx.interpolatedFullStride[listIndex][refPicIndex]);
+    const std::uint32_t refLumaStride = meCtx.interpolatedFullStride[listIndex][refPicIndex];
+    const std::int32_t searchPositionTlIndex = searchRegionIndex;
+    std::int32_t searchPositionIndex;
+    std::int32_t blockIndex;
+    const std::uint32_t refNext16x16Offset = (refLumaStride << 4);
+    const std::uint32_t currMv1 = (((std::uint32_t)ySearchIndex) << 16);
+    const std::uint16_t currMv2 = ((std::uint16_t)xSearchIndex);
+    const std::uint32_t currMv = currMv1 | currMv2;
+    std::uint32_t* pBestSad8x8 = meCtx.pBestSad8x8;
+    std::uint32_t* pBestSad16x16 = meCtx.pBestSad16x16;
+    std::uint32_t* pBestSad32x32 = meCtx.pBestSad32x32;
+    std::uint32_t* pBestSad64x64 = meCtx.pBestSad64x64;
+    std::uint32_t* pBestMv8x8 = meCtx.pBestMv8x8;
+    std::uint32_t* pBestMv16x16 = meCtx.pBestMv16x16;
+    std::uint32_t* pBestMv32x32 = meCtx.pBestMv32x32;
+    std::uint32_t* pBestMv64x64 = meCtx.pBestMv64x64;
+    std::uint32_t* pSad32x32 = meCtx.pSad32x32;
+    std::uint32_t* pSad16x16 = meCtx.pSad16x16;
+    std::uint32_t* pSad8x8 = meCtx.pSad8x8;
+
+    const std::uint32_t srcStride = meCtx.b64SrcStride;
+    const std::int32_t srcNext16x16Offset = (std::int32_t)(srcStride << 4);
+
+    // The per-16x16 call (the reference's svt_ext_sad_calculation_8x8_16x16
+    // argument tuple at the block's slot pair).
+    auto one16x16 = [&](std::int32_t bIdx, std::int32_t spIdx, std::uint32_t z) {
+        extSadCalculation8x8_16x16(srcPtr + bIdx,
+                                   srcStride,
+                                   refPtr + spIdx,
+                                   refLumaStride,
+                                   &pBestSad8x8[4 * z],
+                                   &pBestSad16x16[z],
+                                   &pBestMv8x8[4 * z],
+                                   &pBestMv16x16[z],
+                                   currMv,
+                                   &pSad16x16[z],
+                                   &pSad8x8[4 * z],
+                                   subSad);
+    };
+
+    //---- 16x16 : 0
+    blockIndex = 0;
+    searchPositionIndex = searchPositionTlIndex;
+    one16x16(blockIndex, searchPositionIndex, 0);
+
+    //---- 16x16 : 1
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 1);
+
+    //---- 16x16 : 4
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 4);
+
+    //---- 16x16 : 5
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 5);
+
+    //---- 16x16 : 2
+    blockIndex = srcNext16x16Offset;
+    searchPositionIndex = searchPositionTlIndex + (std::int32_t)refNext16x16Offset;
+    one16x16(blockIndex, searchPositionIndex, 2);
+
+    //---- 16x16 : 3
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 3);
+
+    //---- 16x16 : 6
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 6);
+
+    //---- 16x16 : 7
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 7);
+
+    //---- 16x16 : 8
+    blockIndex = (srcNext16x16Offset << 1);
+    searchPositionIndex = searchPositionTlIndex + ((std::int32_t)refNext16x16Offset << 1);
+    one16x16(blockIndex, searchPositionIndex, 8);
+
+    //---- 16x16 : 9
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 9);
+
+    //---- 16x16 : 12
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 12);
+
+    //---- 16x16 : 13
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 13);
+
+    //---- 16x16 : 10
+    blockIndex = (srcNext16x16Offset * 3);
+    searchPositionIndex = searchPositionTlIndex + ((std::int32_t)refNext16x16Offset * 3);
+    one16x16(blockIndex, searchPositionIndex, 10);
+
+    //---- 16x16 : 11
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 11);
+
+    //---- 16x16 : 14
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 14);
+
+    //---- 16x16 : 15
+    blockIndex = blockIndex + 16;
+    searchPositionIndex = searchPositionIndex + 16;
+    one16x16(blockIndex, searchPositionIndex, 15);
+
+    extSadCalculation32x32_64x64(pSad16x16, pBestSad32x32, pBestSad64x64, pBestMv32x32, pBestMv64x64, currMv,
+                                 pSad32x32);
+}
+
+// motion_estimation.c:755-784 open_loop_me_fullpel_search_sblock, verbatim.
+void openLoopMeFullpelSearchSblock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                   std::int16_t xSearchAreaOrigin, std::int16_t ySearchAreaOrigin,
+                                   std::uint32_t searchAreaWidth, std::uint32_t searchAreaHeight) {
+    std::uint32_t xSearchIndex, ySearchIndex;
+    const std::uint32_t searchAreaWidthRest8 = searchAreaWidth & 7;
+    const std::uint32_t searchAreaWidthMult8 = searchAreaWidth - searchAreaWidthRest8;
+
+    for (ySearchIndex = 0; ySearchIndex < searchAreaHeight; ySearchIndex++) {
+        for (xSearchIndex = 0; xSearchIndex < searchAreaWidthMult8; xSearchIndex += 8) {
+            // this function will do:  x_search_index, +1, +2, ..., +7
+            openLoopMeGetEightSearchPointResultsBlock(
+                meCtx,
+                listIndex,
+                refPicIndex,
+                (std::int32_t)(xSearchIndex + ySearchIndex * meCtx.interpolatedFullStride[listIndex][refPicIndex]),
+                (std::int32_t)xSearchIndex + xSearchAreaOrigin,
+                (std::int32_t)ySearchIndex + ySearchAreaOrigin);
+        }
+
+        for (xSearchIndex = searchAreaWidthMult8; xSearchIndex < searchAreaWidth; xSearchIndex++) {
+            openLoopMeGetSearchPointResultsBlock(
+                meCtx,
+                listIndex,
+                refPicIndex,
+                (std::int32_t)(xSearchIndex + ySearchIndex * meCtx.interpolatedFullStride[listIndex][refPicIndex]),
+                (std::int32_t)xSearchIndex + xSearchAreaOrigin,
+                (std::int32_t)ySearchIndex + ySearchAreaOrigin);
+        }
+    }
+}
+
+}  // namespace motion

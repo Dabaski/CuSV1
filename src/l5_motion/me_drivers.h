@@ -1,0 +1,57 @@
+#pragma once
+
+// A3F (A3 campaign): the ME/HME DRIVER arithmetic of
+// third_party/SVT-AV1/Source/Lib/Codec/motion_estimation.c (the open-loop
+// search-point walkers, the HME level kernels, the b64 drivers) and
+// me_sad_calculation.c. Struct-free port over the A3M carriers: every wall
+// the driver spans consume (MeContext / PictureControlSet /
+// EbPictureBufferDesc) is mirrored as the landed MeCtx / PcsCtx / RefPic
+// carrier structs (motion_search.h); the function bodies are verbatim.
+//
+// Landed siblings NOT re-ported here (A3M): the SAD aggregation quintet,
+// check_00_center, get_zz_sad, check_prehme_early_exit, me_prune_ref,
+// get_worst_quadrant, get_hme_l0_search_area,
+// hme_prune_ref_and_adjust_sr, the construct_me_candidate_array trio,
+// me_static_b64_bypass, init_me_hme_data, compute_distortion,
+// get_scaled_picture_distance, apply_me_sa_boost.
+
+#include <cstdint>
+
+#include "motion_search.h"
+
+namespace motion {
+
+// definitions.h:1804-1806 ME_FILTER_TAP / SUB_SAD_SEARCH / FULL_SAD_SEARCH.
+constexpr int kMeFilterTap = 4;
+constexpr std::uint8_t kSubSadSearch = 0;
+constexpr std::uint8_t kFullSadSearch = 1;
+
+// me_sad_calculation.c:14-19 svt_initialize_buffer_32bits_c.
+void initializeBuffer32bits(std::uint32_t* pointer, std::uint32_t count128, std::uint32_t count32,
+                            std::uint32_t value);
+
+// motion_estimation.c:408-451 open_loop_me_get_eight_search_point_results_
+// block (static in the reference; exported - the cdefSign testability
+// precedent). One GROUP of eight horizontal x-shift positions through the
+// ext_all/ext_eight landed twins.
+void openLoopMeGetEightSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                               std::int32_t searchRegionIndex, std::int32_t xSearchIndex,
+                                               std::int32_t ySearchIndex);
+
+// motion_estimation.c:456-750 open_loop_me_get_search_point_results_block
+// (static in the reference; exported - the cdefSign testability precedent).
+// ONE search position through the landed 16x16 z-order walk + the 32/64
+// fold.
+void openLoopMeGetSearchPointResultsBlock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                          std::int32_t searchRegionIndex, std::int32_t xSearchIndex,
+                                          std::int32_t ySearchIndex);
+
+// motion_estimation.c:755-784 open_loop_me_fullpel_search_sblock (static in
+// the reference; exported - the cdefSign testability precedent): the
+// per-row raster of the region, groups of 8 through the eight-point walker,
+// the width%8 tail through the single-point walker.
+void openLoopMeFullpelSearchSblock(MeCtx& meCtx, std::uint32_t listIndex, std::uint32_t refPicIndex,
+                                   std::int16_t xSearchAreaOrigin, std::int16_t ySearchAreaOrigin,
+                                   std::uint32_t searchAreaWidth, std::uint32_t searchAreaHeight);
+
+}  // namespace motion

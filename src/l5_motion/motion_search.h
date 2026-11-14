@@ -176,6 +176,28 @@ struct MeCtx {
     std::uint32_t meStaticB64Th;
     std::uint32_t b64Width;
     std::uint32_t b64Height;
+    // A3F D1 (me_context.h:367-:387 window): the per-(list,ref) search-tree
+    // pointers + scratch the open-loop search-point walkers consume.
+    std::uint32_t* pBestSad8x8;
+    std::uint32_t* pBestSad16x16;
+    std::uint32_t* pBestSad32x32;
+    std::uint32_t* pBestSad64x64;
+    std::uint32_t* pBestMv8x8;
+    std::uint32_t* pBestMv16x16;
+    std::uint32_t* pBestMv32x32;
+    std::uint32_t* pBestMv64x64;
+    std::uint32_t pSad32x32[4];
+    std::uint32_t pSad16x16[16];
+    std::uint32_t pSad8x8[64];
+    std::uint32_t pEightSad32x32[4][8];
+    std::uint32_t pEightSad16x16[16][8];
+    std::uint32_t pEightSad8x8[64][8];
+    // me_context.h:352/:366/:389: the ME_FILTER_TAP-offset base + stride of
+    // the integer-resolution search plane, and SUB_SAD_SEARCH(0) /
+    // FULL_SAD_SEARCH(1) (definitions.h:1805-:1806).
+    std::uint8_t meSearchMethod;
+    std::uint32_t interpolatedFullStride[kMaxNumOfRefPicList][kMaxRefIdx];
+    std::uint8_t* integerBufferPtr[kMaxNumOfRefPicList][kMaxRefIdx];
     // check_prehme_early_exit
     std::uint32_t zzSad[kMaxNumOfRefPicList][kRefListMaxDepth];
     SearchInfo prehmeData[kMaxNumOfRefPicList][kMaxRefIdx][2];
