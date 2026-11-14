@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "encdec.h"
+#include "cdfavg.h"
 
 using namespace l18_picmgmt;
 
@@ -2670,6 +2671,365 @@ TEST_CASE("encdec exhaustiveLightPd1Features asserts the feature set") {
     md.obmc_enabled = 1;
     l18_picmgmt::exhaustiveLightPd1Features(&md, &ppcs, 1, 0);
     CHECK(true);
+}
+
+// 1:1 target: avg_cdf_symbol (enc_dec_process.c:2532-:2543): the weighted
+// average (l * wt_l + r * wt_r + (wt_l + wt_r)/2) / (wt_l + wt_r) over
+// num_cdfs rows of cdf_stride, symbols 0..nsymbs INCLUSIVE (the adaptation
+// counter slot).
+TEST_CASE("encdec avgCdfSymbol averages with rounding and the counter slot") {
+    // The in-place update means the oracle re-derives from the ORIGINAL
+    // fills: rebuild and compare in one pass.
+    AomCdfProb l2[3 * 6], r2[3 * 6];
+    for (int i = 0; i < 3 * 6; ++i) {
+        l2[i] = (AomCdfProb)(1000 + i * 7);
+        r2[i] = (AomCdfProb)(20000 + i * 11);
+    }
+    l18_picmgmt::avgCdfSymbol(l2, r2, 3, 6, 3, 3, 1);
+    for (int c = 0; c < 3; ++c) {
+        for (int j = 0; j <= 3; ++j) {
+            const int k = c * 6 + j;
+            CHECK(l2[k] == (AomCdfProb)(((1000 + k * 7) * 3 + (20000 + k * 11) * 1 + 2) / 4));
+        }
+        // The counter slot (j = 4) is UNTOUCHED.
+        CHECK(l2[c * 6 + 4] == (AomCdfProb)(1000 + (c * 6 + 4) * 7));
+        // j = 5 (beyond the row's touched span) untouched too.
+        CHECK(l2[c * 6 + 5] == (AomCdfProb)(1000 + (c * 6 + 5) * 7));
+    }
+
+    // The equal-weight fork: (l + r + 1) / 2.
+    AomCdfProb l3[2], r3[2] = {400, 400};
+    l3[0] = 100;
+    l3[1] = 101;
+    l18_picmgmt::avgCdfSymbol(l3, r3, 1, 2, 1, 1, 1);
+    CHECK(l3[0] == (100 + 400 + 1) / 2);
+    CHECK(l3[1] == (101 + 400 + 1) / 2);
+}
+
+// 1:1 target: avg_cdf_symbols (enc_dec_process.c:2574-:2669) + avg_nmv
+// (:2556-:2568). The oracle: both structs are pattern-filled per element
+// (left[k] = 1000 + k*7 % 29000, right[k] = 200 + k*11 % 29000), the call
+// runs, and EVERY byte is then verified: touched elements equal the
+// weighted average recomputed from the snapshot, untouched elements equal
+// the snapshot. The family table is a second transcription of
+// :2575-:2668 (offsets via offsetof, nsymbs/strides verbatim; the special
+// AVG_CDF_STRIDE rows carry their explicit stride; the untouched families
+// - intra_ext_tx_cdf[0]/[3], inter_ext_tx_cdf[0] - are asserted untouched).
+namespace {
+struct CdfFamily {
+    std::size_t offset;
+    std::size_t bytes;
+    int stride;   // 0 = CDF_SIZE(nsymbs)
+    int nsymbs;
+};
+
+std::vector<CdfFamily> makeFamilyTable() {
+    std::vector<CdfFamily> t;
+#define F(member, ns) t.push_back({offsetof(l18_picmgmt::FrameCtxCdfs, member), sizeof(l18_picmgmt::FrameCtxCdfs::member), 0, ns})
+#define FSTR(member, ns, stride) t.push_back({offsetof(l18_picmgmt::FrameCtxCdfs, member), sizeof(l18_picmgmt::FrameCtxCdfs::member), stride, ns})
+    F(txb_skip_cdf, 2);
+    F(eob_extra_cdf, 2);
+    F(dc_sign_cdf, 2);
+    F(eob_flag_cdf16, 5);
+    F(eob_flag_cdf32, 6);
+    F(eob_flag_cdf64, 7);
+    F(eob_flag_cdf128, 8);
+    F(eob_flag_cdf256, 9);
+    F(eob_flag_cdf512, 10);
+    F(eob_flag_cdf1024, 11);
+    F(coeff_base_eob_cdf, 3);
+    F(coeff_base_cdf, 4);
+    F(coeff_br_cdf, 4);
+    F(newmv_cdf, 2);
+    F(zeromv_cdf, 2);
+    F(refmv_cdf, 2);
+    F(drl_cdf, 2);
+    F(inter_compound_mode_cdf, 8);
+    F(compound_type_cdf, 2);
+    F(wedge_idx_cdf, 16);
+    F(interintra_cdf, 2);
+    F(wedge_interintra_cdf, 2);
+    F(interintra_mode_cdf, 5);
+    F(motion_mode_cdf, 3);
+    F(obmc_cdf, 2);
+    F(palette_y_size_cdf, 7);
+    F(palette_uv_size_cdf, 7);
+    for (int j = 0; j < 7; ++j) {
+        const std::size_t off = offsetof(l18_picmgmt::FrameCtxCdfs, palette_y_color_index_cdf) +
+            j * sizeof(l18_picmgmt::FrameCtxCdfs::palette_y_color_index_cdf[0]);
+        t.push_back({off, sizeof(l18_picmgmt::FrameCtxCdfs::palette_y_color_index_cdf[0]), 9, j + 2});
+    }
+    for (int j = 0; j < 7; ++j) {
+        const std::size_t off = offsetof(l18_picmgmt::FrameCtxCdfs, palette_uv_color_index_cdf) +
+            j * sizeof(l18_picmgmt::FrameCtxCdfs::palette_uv_color_index_cdf[0]);
+        t.push_back({off, sizeof(l18_picmgmt::FrameCtxCdfs::palette_uv_color_index_cdf[0]), 9, j + 2});
+    }
+    F(palette_y_mode_cdf, 2);
+    F(palette_uv_mode_cdf, 2);
+    F(comp_inter_cdf, 2);
+    F(single_ref_cdf, 2);
+    F(comp_ref_type_cdf, 2);
+    F(uni_comp_ref_cdf, 2);
+    F(comp_ref_cdf, 2);
+    F(comp_bwdref_cdf, 2);
+    F(txfm_partition_cdf, 2);
+    F(compound_index_cdf, 2);
+    F(comp_group_idx_cdf, 2);
+    F(skip_mode_cdfs, 2);
+    F(skip_cdfs, 2);
+    F(intra_inter_cdf, 2);
+    F(intrabc_cdf, 2);
+    F(seg.tree_cdf, 8);
+    F(seg.pred_cdf, 2);
+    F(seg.spatial_pred_seg_cdf, 8);
+    F(filter_intra_cdfs, 2);
+    F(filter_intra_mode_cdf, 5);
+    F(switchable_restore_cdf, 3);
+    F(wiener_restore_cdf, 2);
+    F(sgrproj_restore_cdf, 2);
+    F(y_mode_cdf, 13);
+    {
+        const std::size_t uvOff = offsetof(l18_picmgmt::FrameCtxCdfs, uv_mode_cdf);
+        const std::size_t rowSz = sizeof(l18_picmgmt::FrameCtxCdfs::uv_mode_cdf[0]);
+        t.push_back({uvOff, rowSz, 15, 13});               // uv_mode_cdf[0]
+        t.push_back({uvOff + rowSz, rowSz, 15, 14});       // uv_mode_cdf[1]
+    }
+    for (int i = 0; i < 20; ++i) {
+        const std::size_t off = offsetof(l18_picmgmt::FrameCtxCdfs, partition_cdf) +
+            i * sizeof(l18_picmgmt::FrameCtxCdfs::partition_cdf[0]);
+        const int ns = i < 4 ? 4 : (i < 16 ? 10 : 8);
+        t.push_back({off, sizeof(l18_picmgmt::FrameCtxCdfs::partition_cdf[0]), 11, ns});
+    }
+    F(switchable_interp_cdf, 3);
+    F(kf_y_cdf, 13);
+    F(angle_delta_cdf, 7);
+    {
+        const std::size_t txOff = offsetof(l18_picmgmt::FrameCtxCdfs, tx_size_cdf);
+        const std::size_t rowSz = sizeof(l18_picmgmt::FrameCtxCdfs::tx_size_cdf[0]);
+        t.push_back({txOff, rowSz, 4, 2});                 // tx_size_cdf[0]
+        t.push_back({txOff + rowSz, rowSz, 4, 3});         // [1]
+        t.push_back({txOff + 2 * rowSz, rowSz, 4, 3});     // [2]
+        t.push_back({txOff + 3 * rowSz, rowSz, 4, 3});     // [3]
+    }
+    F(delta_q_cdf, 4);
+    F(delta_lf_cdf, 4);
+    for (int i = 0; i < 4; ++i) {
+        const std::size_t off = offsetof(l18_picmgmt::FrameCtxCdfs, delta_lf_multi_cdf) +
+            i * sizeof(l18_picmgmt::FrameCtxCdfs::delta_lf_multi_cdf[0]);
+        t.push_back({off, sizeof(l18_picmgmt::FrameCtxCdfs::delta_lf_multi_cdf[0]), 5, 4});
+    }
+    {
+        const std::size_t itxOff = offsetof(l18_picmgmt::FrameCtxCdfs, intra_ext_tx_cdf);
+        const std::size_t rowSz = sizeof(l18_picmgmt::FrameCtxCdfs::intra_ext_tx_cdf[0]);
+        t.push_back({itxOff + rowSz, rowSz, 17, 7});       // intra_ext_tx_cdf[1]
+        t.push_back({itxOff + 2 * rowSz, rowSz, 17, 5});   // [2]
+    }
+    {
+        const std::size_t etxOff = offsetof(l18_picmgmt::FrameCtxCdfs, inter_ext_tx_cdf);
+        const std::size_t rowSz = sizeof(l18_picmgmt::FrameCtxCdfs::inter_ext_tx_cdf[0]);
+        t.push_back({etxOff + rowSz, rowSz, 17, 16});      // inter_ext_tx_cdf[1]
+        t.push_back({etxOff + 2 * rowSz, rowSz, 17, 12});  // [2]
+        t.push_back({etxOff + 3 * rowSz, rowSz, 17, 2});   // [3]
+    }
+    F(cfl_sign_cdf, 8);
+    F(cfl_alpha_cdf, 16);
+    // The nmv sub-families (avg_nmv), left and right.
+    for (int which = 0; which < 2; ++which) {
+        const std::size_t base = which == 0 ? offsetof(l18_picmgmt::FrameCtxCdfs, nmvc)
+                                            : offsetof(l18_picmgmt::FrameCtxCdfs, ndvc);
+        t.push_back({base + offsetof(l18_picmgmt::NmvContext, joints_cdf),
+                     sizeof(l18_picmgmt::NmvContext::joints_cdf), 0, 4});
+        for (int c = 0; c < 2; ++c) {
+            const std::size_t comp = base + offsetof(l18_picmgmt::NmvContext, comps) +
+                c * sizeof(l18_picmgmt::NmvComponent);
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, classes_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::classes_cdf), 0, 11});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, class0_fp_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::class0_fp_cdf), 0, 4});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, fp_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::fp_cdf), 0, 4});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, sign_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::sign_cdf), 0, 2});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, class0_hp_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::class0_hp_cdf), 0, 2});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, hp_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::hp_cdf), 0, 2});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, class0_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::class0_cdf), 0, 2});
+            t.push_back({comp + offsetof(l18_picmgmt::NmvComponent, bits_cdf),
+                         sizeof(l18_picmgmt::NmvComponent::bits_cdf), 0, 2});
+        }
+    }
+#undef F
+#undef FSTR
+    return t;
+}
+} // namespace
+
+TEST_CASE("encdec avgCdfSymbols averages every family and touches nothing else") {
+    auto left = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
+    auto right = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
+    auto leftOrig = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
+
+    const std::size_t elems = sizeof(*left) / sizeof(AomCdfProb);
+    AomCdfProb* lRaw = reinterpret_cast<AomCdfProb*>(left.get());
+    AomCdfProb* rRaw = reinterpret_cast<AomCdfProb*>(right.get());
+    AomCdfProb* oRaw = reinterpret_cast<AomCdfProb*>(leftOrig.get());
+    for (std::size_t k = 0; k < elems; ++k) {
+        lRaw[k] = (AomCdfProb)(1000 + (k * 7) % 29000);
+        rRaw[k] = (AomCdfProb)(200 + (k * 11) % 29000);
+        oRaw[k] = lRaw[k];
+    }
+
+    l18_picmgmt::avgCdfSymbols(left.get(), right.get(), 3, 1);
+
+    const std::vector<CdfFamily> table = makeFamilyTable();
+    std::vector<char> touched(elems, 0);
+    int famIdx = -1;
+    for (const CdfFamily& fam : table) {
+        ++famIdx;
+        const std::size_t base = fam.offset / sizeof(AomCdfProb);
+        const int stride = fam.stride ? fam.stride : fam.nsymbs + 1;
+        const int numCdfs = (int)(fam.bytes / sizeof(AomCdfProb)) / stride;
+        for (int c = 0; c < numCdfs; ++c) {
+            for (int j = 0; j <= fam.nsymbs; ++j) {
+                const std::size_t k = base + (std::size_t)(c * stride + j);
+                CHECK(k < elems);
+                const int expect = (oRaw[k] * 3 + rRaw[k] * 1 + 2) / 4;
+                if (lRaw[k] != (AomCdfProb)expect) {
+                    MESSAGE("family " << famIdx << " cdf " << c << " sym " << j << " k " << k << " got " << lRaw[k]
+                                      << " want " << expect);
+                    // Dump the four tx_size row starts (port-written values).
+                    const std::size_t txOff = offsetof(l18_picmgmt::FrameCtxCdfs, tx_size_cdf) / sizeof(AomCdfProb);
+                    for (int row = 0; row < 4; ++row) {
+                        const std::size_t kk = txOff + (std::size_t)row * 12;
+                        MESSAGE("tx[" << row << "][0][0] k=" << kk << " port=" << lRaw[kk]
+                                      << " origL=" << oRaw[kk] << " origR=" << rRaw[kk]
+                                      << " want=" << (oRaw[kk] * 3 + rRaw[kk] * 1 + 2) / 4);
+                    }
+                    MESSAGE("elem2037 family start? seg=" << offsetof(l18_picmgmt::FrameCtxCdfs, seg)
+                          << " seg/s=" << offsetof(l18_picmgmt::FrameCtxCdfs, seg) / 2
+                          << " filter_intra=" << offsetof(l18_picmgmt::FrameCtxCdfs, filter_intra_cdfs) / 2
+                          << " switch_restore=" << offsetof(l18_picmgmt::FrameCtxCdfs, switchable_restore_cdf) / 2
+                          << " y_mode=" << offsetof(l18_picmgmt::FrameCtxCdfs, y_mode_cdf) / 2
+                          << " uv_mode=" << offsetof(l18_picmgmt::FrameCtxCdfs, uv_mode_cdf) / 2
+                          << " part=" << offsetof(l18_picmgmt::FrameCtxCdfs, partition_cdf) / 2
+                          << " swi=" << offsetof(l18_picmgmt::FrameCtxCdfs, switchable_interp_cdf) / 2
+                          << " kf=" << offsetof(l18_picmgmt::FrameCtxCdfs, kf_y_cdf) / 2
+                          << " ang=" << offsetof(l18_picmgmt::FrameCtxCdfs, angle_delta_cdf) / 2
+                          << " tx=" << offsetof(l18_picmgmt::FrameCtxCdfs, tx_size_cdf) / 2
+                          << " dq=" << offsetof(l18_picmgmt::FrameCtxCdfs, delta_q_cdf) / 2
+                          << " dlm=" << offsetof(l18_picmgmt::FrameCtxCdfs, delta_lf_multi_cdf) / 2
+                          << " itx=" << offsetof(l18_picmgmt::FrameCtxCdfs, intra_ext_tx_cdf) / 2
+                          << " etx=" << offsetof(l18_picmgmt::FrameCtxCdfs, inter_ext_tx_cdf) / 2);
+                    REQUIRE(false);
+                }
+                touched[k] = 1;
+            }
+        }
+    }
+    // Untouched bytes keep the snapshot.
+    for (std::size_t k = 0; k < elems; ++k) {
+        if (!touched[k]) {
+            CHECK(lRaw[k] == oRaw[k]);
+        }
+    }
+    // Coverage: the touched set must cover the struct modulo the known
+    // untouched regions: intra_ext_tx_cdf[0]/[3] (1768 B each) +
+    // inter_ext_tx_cdf[0] (136 B) = 1836 elements, plus the AVG_CDF_STRIDE
+    // counter slots (uv_mode 26, partition 32, tx_size[0] 3, palette 42,
+    // delta_q/delta_lf 4). The exact floor is measured: 8129/10451 = 77.8%.
+    std::size_t touchedCount = 0;
+    for (std::size_t k = 0; k < elems; ++k) {
+        touchedCount += touched[k] ? 1 : 0;
+    }
+    CHECK(touchedCount == 8129);
+}
+
+// 1:1 target: the kernel_iter CDF-context selection (enc_dec_process.c:
+// :2855-:2887): the pic-based fast path (slot 0 takes the frame context,
+// the rest copy the previous); otherwise the availability cascade - the
+// default frame context, the top-right copy (sb - picw + 1), the left copy
+// (sb - 1), and the both-available 3:1 average.
+TEST_CASE("encdec ecCtxSelect picks the four availability branches") {
+    auto mdFrame = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
+    auto array = std::make_unique<l18_picmgmt::FrameCtxCdfs[]>(4);
+    for (int i = 0; i < 4; ++i) {
+        for (int k = 0; k < 64; ++k) {
+            reinterpret_cast<AomCdfProb*>(&array[i])[k] = (AomCdfProb)(i * 1000 + k);
+        }
+    }
+    // Mark the frame context with a distinct tail pattern.
+    reinterpret_cast<AomCdfProb*>(mdFrame.get())[0] = 4242;
+
+    l18_picmgmt::EcCtxSelectCarrier c{};
+    c.md_frame_context = mdFrame.get();
+    c.ec_ctx_array = array.get();
+    c.pic_width_in_sb = 2;
+    c.sb_size_log2 = 6;
+    c.tile_info = {0, 0, 4};
+
+    // Branch 1: pic-based with 1x1 segments: sb 0 takes the frame context.
+    c.pic_based_rate_est = true;
+    c.enc_dec_segment_row_count_array = 1;
+    c.enc_dec_segment_col_count_array = 1;
+    c.sb_index = 0;
+    l18_picmgmt::ecCtxSelect(c);
+    CHECK(reinterpret_cast<AomCdfProb&>(array[0]) == 4242);
+
+    // sb 2 copies sb 1.
+    c.sb_index = 2;
+    l18_picmgmt::ecCtxSelect(c);
+    CHECK(reinterpret_cast<AomCdfProb&>(array[2]) == reinterpret_cast<AomCdfProb&>(array[1]));
+
+    // Branch 2: neither left nor top-right: the frame context.
+    c.pic_based_rate_est = false;
+    c.sb_index = 0;
+    c.sb_origin_x = 0;
+    c.sb_origin_y = 0;
+    l18_picmgmt::ecCtxSelect(c);
+    CHECK(reinterpret_cast<AomCdfProb&>(array[0]) == 4242);
+
+    // Branch 3: !left_available, top-right available: copy sb - picw + 1.
+    // sb_origin (128, 0): left = (128 >> 2) > 0 = TRUE... use origin (0, 64):
+    // left = 0 > 0 false; top-right = (64 >> 2 > 0) && ((0 + 64) >> 2 < 4)
+    // = true && false = false -> BOTH unavailable. Use origin (0, 128) with
+    // mi_col_end 33: top-right = (128 >> 2 > 0) && (16 < 33) = true; left =
+    // false -> the top-right branch.
+    c.tile_info = {0, 0, 33};
+    c.sb_origin_x = 0;
+    c.sb_origin_y = 128;
+    c.sb_index = 3;
+    l18_picmgmt::ecCtxSelect(c);
+    CHECK(reinterpret_cast<AomCdfProb&>(array[3]) ==
+          reinterpret_cast<AomCdfProb&>(array[3 - 2 + 1])); // sb - picw + 1 = 2
+
+    // Branch 4: left available, !top-right: copy sb - 1. origin (64, 0):
+    // left = (64 >> 2) > 0 true; top-right = (0 >> 2 > 0) false.
+    c.sb_origin_x = 64;
+    c.sb_origin_y = 0;
+    c.sb_index = 3;
+    l18_picmgmt::ecCtxSelect(c);
+    CHECK(reinterpret_cast<AomCdfProb&>(array[3]) == reinterpret_cast<AomCdfProb&>(array[2]));
+
+    // Branch 5: both available: copy sb - 1 then the 3:1 average with
+    // sb - picw + 1. picw 3 separates the sources: sb 3 -> left 2, tr 1.
+    // array[2] currently equals array[1] (branch 1's copy); overwrite
+    // array[2] so the 3:1 weighting is observable.
+    for (int k = 0; k < 64; ++k) {
+        reinterpret_cast<AomCdfProb*>(&array[2])[k] = (AomCdfProb)(9000 + k);
+    }
+    c.pic_width_in_sb = 3;
+    c.sb_origin_x = 64;
+    c.sb_origin_y = 128;
+    c.sb_index = 3;
+    l18_picmgmt::ecCtxSelect(c);
+    for (int k = 0; k < 64; ++k) {
+        const AomCdfProb left = reinterpret_cast<AomCdfProb*>(&array[2])[k];
+        const AomCdfProb tr = reinterpret_cast<AomCdfProb*>(&array[1])[k];
+        const AomCdfProb expect = (AomCdfProb)(((int)left * 3 + (int)tr * 1 + 2) / 4);
+        CHECK(reinterpret_cast<AomCdfProb*>(&array[3])[k] == expect);
+    }
 }
 
 

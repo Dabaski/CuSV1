@@ -1,4 +1,4 @@
-add_library(av1_picmgmt STATIC picmgmt.cpp svt_threads.cpp encdec.cpp)
+add_library(av1_picmgmt STATIC picmgmt.cpp svt_threads.cpp encdec.cpp cdfavg.cpp)
 target_include_directories(av1_picmgmt PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(av1_picmgmt PUBLIC av1_core)
 
