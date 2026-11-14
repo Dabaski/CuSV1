@@ -80,6 +80,7 @@ struct RcControl {
     int resizeBufferUnderflow;    // rc->resize_buffer_underflow
 
     // the Wave D3 rate-factor updater / postencode state
+    int arfQ;                     // rc->arf_q (A9E: the pick-q family write)
     int q2Frame;                  // rc->q_2_frame
     int rc1Frame;                 // rc->rc_1_frame
     int rc2Frame;                 // rc->rc_2_frame
@@ -139,6 +140,30 @@ struct RcConfig {
     int minCr;          // rc_cfg->min_cr (the compression-ratio floor, percent)
 };
 
+// TplControls (pcs.h:459-486): the fields the tpl-group pieces consume and
+// write. The enum values are the reference's own ordinals: DC_PRED = 0,
+// PAETH_PRED = 12 (definitions.h:1295-1302, the RE4 errata pin);
+// DEFAULT_SHAPE = 0 / N2_SHAPE = 1 / N4_SHAPE = 2 (definitions.h:2046-2048);
+// EIGHTH_PEL = 0 / QUARTER_PEL = 1 / HALF_PEL = 2 / FULL_PEL = 3
+// (definitions.h:847). Hoisted above PcsCarrier (A9E: the pcs's own
+// tpl_ctrls read surface joined it).
+struct TplControlsCarrier {
+    int enable;                 // uint8
+    int computeRate;            // uint8
+    int enableTplQps;           // uint8
+    int disableIntraPredNref;   // uint8
+    int intraModeEnd;           // PredictionMode
+    int pfShape;                // TxCoeffShape
+    int useSadInSrcSearch;      // uint8
+    int reducedTplGroup;        // int8 (-1 sentinel)
+    double r0AdjustFactor;      // double
+    int dispenserSearchLevel;   // uint8
+    int subsampleTx;            // uint8
+    int synthBlkSize;           // uint8
+    int subpelDepth;            // SUBPEL_FORCE_STOP
+    int subpelDiagRefinement;   // uint8
+};
+
 // PictureParentControlSet mirrors the one-pass target arithmetic consumes.
 struct PcsCarrier {
     int frameType;  // frm_hdr.frame_type (FrameType, definitions.h:1585-1591)
@@ -168,6 +193,7 @@ struct PcsCarrier {
     int sliceType;               // ppcs->slice_type (SliceType, definitions.h:1874-1878)
     int ref0BaseQIdx;            // pcs->ref_base_q_idx[REF_LIST_0][0]
     int ref1BaseQIdx;            // pcs->ref_base_q_idx[REF_LIST_1][0]
+    int refList0CountTry;        // ppcs->ref_list0_count_try (A9E)
     int refList1CountTry;        // ppcs->ref_list1_count_try
     int ref0SliceType;           // pcs->ref_slice_type[REF_LIST_0][0]
     int ref0TmpLayer;            // get_ref_obj(pcs, REF_LIST_0, 0)->tmp_layer_idx
@@ -213,13 +239,46 @@ struct PcsCarrier {
     int isNewGfGroup;                // pcs->is_new_gf_group
     bool gfUpdateDue;                // pcs->gf_update_due
 
+    // the A9E adjust-org / get-q walls.
+    int transitionPresent;           // ppcs->transition_present
+    bool isRef;                      // ppcs->is_ref
+
+    // the A9E crf_qindex_calc wall.
+    bool isHighestLayer;             // ppcs->is_highest_layer
+    bool r0Qps;                      // ppcs->r0_qps
+    std::uint32_t tplGroupSize;      // ppcs->tpl_group_size
+    std::uint32_t usedTplFrameNum;   // ppcs->used_tpl_frame_num
+    int refIntraPercentage;          // pcs->ref_intra_percentage
+
     // the A9D twopass-postencode wall (pass2_strategy.c:1063-1269).
     int layerDepth;                  // ppcs->layer_depth
+
+    // the A9E pick-q bounds (the top/bottom indices the pickers write).
+    int topIndex;                    // ppcs->top_index
+    int bottomIndex;                 // ppcs->bottom_index
 
     // the A9D rc-process walls (rc_process.c:568-605).
     bool disableCdfUpdate;           // frm_hdr.disable_cdf_update
     int overshootSeen;               // ppcs->overshoot_seen
     int undershootSeen;              // ppcs->undershoot_seen
+
+    // the A9E pick-q family walls: the TPL r0 state (the
+    // process_tpl_stats / crf_qindex_calc mutations) and the pcs's own
+    // tpl_ctrls read surface.
+    double r0;                       // ppcs->r0
+    TplControlsCarrier tplCtrls;     // ppcs->tpl_ctrls (the read fields)
+
+    // the A9E restore/store-param walls (rc_vbr_cbr.c:689-778).
+    std::uint64_t statsInOffset;     // ppcs->stats_in_offset
+    std::uint64_t statsInEndOffset;  // ppcs->stats_in_end_offset
+    std::int64_t lastIdrPicture;     // ppcs->last_idr_picture
+    std::uint64_t decodeOrder;       // ppcs->decode_order
+
+    // the A9E capped_crf_reencode wall.
+    int qHigh;                       // ppcs->q_high
+
+    // the A9E sb_setup_lambda wall.
+    bool blkLambdaTuning;            // ppcs->blk_lambda_tuning
 };
 
 // ASSIGN_MINQ_TABLE (rc_tables.h:36-39, the CONFIG_ENABLE_HIGH_BIT_DEPTH=0
@@ -406,10 +465,13 @@ constexpr int kSvtAv1OverlayUpdate = 5;
 
 // GfGroupMemberView: the gf_group[idx] member surface the allocator
 // reads (update_type, layer_depth) and writes (base_frame_target).
+// A9E: stat_struct.total_num_bits joins it (the same_pred distribution's
+// read), the stat_struct's other fields stay parked.
 struct GfGroupMemberView {
     int updateType;       // gf_group[idx]->update_type
     int layerDepth;       // gf_group[idx]->layer_depth
     int baseFrameTarget;  // gf_group[idx]->base_frame_target (OUT)
+    std::uint64_t totalNumBits;  // gf_group[idx]->stat_struct.total_num_bits
 };
 
 // allocate_gf_group_bits (pass2_strategy.c:240-307): verbatim; the pcs wall
@@ -425,6 +487,19 @@ void allocateGfGroupBits(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
 // then allocate_gf_group_bits.
 void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup, int gfInterval,
                          bool isKeyFrame, bool useArf, std::int64_t gfGroupBits);
+
+// ---- A9E: the pass2_strategy.c tails ----
+
+// EncPass (sequence_control_set.h:26-30): ENC_SINGLE_PASS = 0,
+// ENC_FIRST_PASS = 1, ENC_SECOND_PASS = 2.
+constexpr int kEncSinglePass = 0;
+constexpr int kEncFirstPass = 1;
+constexpr int kEncSecondPass = 2;
+
+// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-237): verbatim;
+// the I_SLICE start index (frame_index) skips member 0.
+void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
+                                 double gfGroupErr);
 
 // ---- A9R (the remaining pure arithmetic): rc_process.c rd-multiplier
 // family ----
@@ -676,6 +751,449 @@ struct GfGroupPocView {
 // members' gf_update_due.
 void isNewGfGroup(PcsCarrier& pcs, GfGroupPocView* gfGroup, bool incompMgFrame);
 
+// ---- A9E: the pass2_strategy.c compositions (after the pass2 carriers) ----
+
+// gf_group_rate_assingment (pass2_strategy.c:475-510): the composition -
+// the landed calculate_gf_stats + calculate_total_gf_group_bits +
+// calculate_active_worst_quality, the kf_group_error_left decrement, the
+// reset_fpf_position rewind (the walk position, folded) and the routing:
+// passes == 2 && static_config.pass == ENC_SECOND_PASS (encSecondPass) ->
+// av1_gop_bit_allocation_same_pred, else av1_gop_bit_allocation.
+// gfStats/useAltRef are the composition's own locals, exported (the DF1
+// static-export precedent).
+void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup,
+                           GfGroupStatsCarrier& gfStats, int& useAltRef, std::uint8_t passes,
+                           bool encSecondPass, bool lapRc, int vbrmaxSection, int hierarchicalLevels,
+                           int intraPeriodLength, int framesInSw, int ladMg, std::int64_t targetBitRate,
+                           int mbRows, int encoderBitDepth, bool firstPassDownsample, int maxInputLumaWidth,
+                           int maxInputLumaHeight, int underShootPct, int overShootPct, bool gopConstraintRc);
+
+// ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
+
+// The EbReferenceObject stat fields the three percentage walks read (the
+// ref-object wall threaded as a view; slice_type is SliceType,
+// definitions.h:1873-1878: B_SLICE = 0, I_SLICE = 1).
+struct RefStatsView {
+    int sliceType;                 // ref_obj->slice_type
+    std::uint8_t intraCodedArea;   // ref_obj->intra_coded_area
+    std::uint8_t skipCodedArea;    // ref_obj->skip_coded_area
+    std::int8_t hpCodedArea;       // ref_obj->hp_coded_area
+};
+
+// get_ref_intra_percentage (rc_process.c:65-94): static in the reference;
+// exported for testability (the DF1 precedent). The B_SLICE list-1 gate is
+// slice_type == B_SLICE && ref_list1_count_try. The uint8 += truncation
+// quirk is the reference's own (pinned by test). This resolves the A9D
+// rc_init_frame_stats park note (:616-:618).
+void getRefIntraPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                           const RefStatsView& refL1, std::uint8_t& intraPerc);
+
+// get_ref_skip_percentage (rc_process.c:95-116): static in the reference.
+void getRefSkipPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                          const RefStatsView& refL1, std::uint8_t& skipArea);
+
+// get_ref_hp_percentage (rc_process.c:117-142): static in the reference.
+void getRefHpPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                        const RefStatsView& refL1, std::int16_t& hpArea);
+
+// ---- A9E S4: rc_vbr_cbr.c process_tpl_stats_frame_kf_gfu_boost
+// (:611-648) + the rc_process.c weight tables (:39-47) ----
+
+// svt_av1_tpl_hl_islice_div_factor / svt_av1_tpl_hl_base_frame_div_factor
+// (rc_process.c:43-44), svt_av1_r0_weight (:46) and
+// svt_av1_qp_scale_compress_weight (:47), the non-base qindex weights
+// (:39-41) - the pick-q family's consumed tables, mechanically carried
+// with a runtime diff-verify test against the reference text (the RC1
+// pattern).
+extern const double kTplHlIsliceDivFactor[kMaxTemporalLayers];
+extern const double kTplHlBaseFrameDivFactor[kMaxTemporalLayers];
+extern const double kR0Weight[3];
+extern const double kQpScaleCompressWeight[4];
+extern const int kNonBaseQindexWeightRef[kMaxTemporalLayers];
+extern const int kNonBaseQindexWeightWq[kMaxTemporalLayers];
+
+// MIN_BOOST_COMBINE_FACTOR (rc_vbr_cbr.c:605).
+constexpr double kMinBoostCombineFactor = 4.0;
+
+// VBR_PCT_ADJUSTMENT_LIMIT (rc_vbr_cbr.c:650).
+constexpr int kVbrPctAdjustmentLimit = 50;
+
+// vbr_rate_correction (rc_vbr_cbr.c:649-677): static in the reference;
+// exported for testability. MUTATES thisFrameTarget and the
+// rc->vbr_bits_off_target_fast pool (the fast redistribution drain).
+// The twopass->stats_buf_ctx->total_stats->count wall threads as
+// totalStatsCount (nullable -> 0, the reference's own ternary).
+void vbrRateCorrection(RcControl& rc, const PcsCarrier& pcs, std::int64_t totalStatsCount,
+                       int& thisFrameTarget);
+
+// av1_set_target_rate (rc_vbr_cbr.c:678-688): verbatim; the composition -
+// base_frame_target -> the correction -> this_frame_target.
+void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCount);
+
+// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
+
+// store_param (rc_vbr_cbr.c:766-778): verbatim; RcIntervalParamCarrier
+// gains kfGroupBits/kfGroupErrorLeft (the interval-param context's own
+// kf-group mirror).
+void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam);
+
+// restore_two_pass_param (rc_vbr_cbr.c:689-724): verbatim. The stats-
+// buffer walls thread (stats_in_start as statsInStart, total_stats as
+// totalStats - nullable like the reference's accumulate walk; the
+// accumulate gate last_frame_accumulated threads as the out-param). The
+// walk rewire: stats_in = start + stats_in_offset and
+// stats_buf_ctx->stats_in_end = start + stats_in_end_offset model as the
+// base-relative window (statsIn = base + offset, count = end - offset,
+// pos 0). The dec-order accumulate arm gates on enable_dec_order (1) &&
+// lap_rc && temporal_layer_index == 0; the gop-constraint arm copies the
+// extend fields + the seven rc counters.
+void restoreTwoPassParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                         const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                         std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                         bool enableDecOrder, bool lapRc, bool gopConstraintRc);
+
+// restore_param (rc_vbr_cbr.c:725-765): the composition - the rolling
+// reset (gop_constraint_rc && first_poc == picture_number), the
+// restore_two_pass_param call, the key_max derivation (the lap gate and
+// the hierarchical-mismatch / end-of-sequence-region clamp against
+// last_frame_diff), the frames_since_key / frames_to_key derivation and
+// the lap kf_group_bits rescale (end_of_seq_seen set). The scs walls
+// thread (scsHierarchicalLevels, intraPeriodLength, ladMg).
+void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                  const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                  std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                  bool enableDecOrder, bool lapRc, bool gopConstraintRc, int scsHierarchicalLevels,
+                  int intraPeriodLength, int ladMg);
+
+// ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
+// (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
+
+// A9E S12: the S12 driver consumes CrRefreshCarrier / MeStatCarrier -
+// forward-declared here (the full carriers live with the AQ-series
+// below).
+struct CrRefreshCarrier;
+struct MeStatCarrier;
+
+// EbSvtAv1Enc.h REF_LIST_MAX_DEPTH = 4 (the ref-list arrays are
+// [MAX_NUM_OF_REF_PIC_LIST][REF_LIST_MAX_DEPTH], pcs.h:176-180).
+constexpr int kRefListMaxDepth = 4;
+
+// CbrRefView: the EbReferenceObject fields the CBR best-quality walk and
+// find_min_ref_base_q_idx consume (reference_object.h: ref_poc uint64,
+// tmp_layer_idx uint8; slice_type is SliceType).
+struct CbrRefView {
+    int sliceType;         // ref_obj->slice_type
+    std::uint8_t tmpLayerIdx;  // ref_obj->tmp_layer_idx
+    std::int64_t refPoc;   // ref_obj->ref_poc
+};
+
+// find_min_ref_base_q_idx (rc_vbr_cbr.c:1263-1281): static in the
+// reference; exported for testability. The list is threaded (the pcs->
+// ref_slice_type[k][i] / ref_base_q_idx[k][i] / get_ref_obj(k, i)
+// triple); pic_used = ref->tmp_layer_idx < pcs->temporal_layer_index;
+// the all-skipped result is the reference's own -1.
+int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const int* refSliceTypes,
+                       const std::uint8_t* refBaseQIdx, int cnt);
+
+// calc_active_best_quality_no_stats_cbr (rc_vbr_cbr.c:807-894): static in
+// the reference; exported for testability. The one-pass CBR active-best
+// walk: the KEY arm (kf_active_quality_tpl + the 352x288 small-format
+// adjustment) and the INTER arm (the two ref-list best-q walk, the arf_q
+// write, the rtc_minq table and the tmp-layer halving loop). The
+// pcs->ref_base_q_idx[list][i] arrays thread as parameters.
+int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int activeWorstQuality, int width,
+                                    int height, const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                                    const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx, int bitDepth);
+
+// ---- A9E S8: rc_vbr_cbr.c rc_pick_q_and_bounds_no_stats_cbr
+// (:1002-1065) ----
+
+// QFACTOR (rc_vbr_cbr.c:1000).
+constexpr double kQfactor = 1.1;
+
+// rc_pick_q_and_bounds_no_stats_cbr (:1002-1065): verbatim; the
+// composition - calc_active_worst/best, the two clamps (top/bottom
+// written to the carrier), the KEY top_index qdelta arm (the non-forced
+// key with frame_offset != 0), the forced-key q = last_boosted_qindex
+// arm, the regulate_q + the max-rate special case, the ARF arf_q write
+// and the intra-refresh blend (ip in (-1, 256): the I_SLICE q1 halving
+// at picture 0 / the tl-0 QFACTOR delta). The scs walls thread
+// (intraPeriodLength); the width/height + bit depth read off the
+// carrier.
+int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs,
+                               const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                               const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx,
+                               int frameUpdated, int intraPeriodLength);
+
+// ---- A9E S9: rc_vbr_cbr.c av1_frame_type_qdelta_org (:1066-1080) +
+// get_active_best_quality (:1081-1126) ----
+
+// av1_frame_type_qdelta_org (:1066-1080): static in the reference;
+// exported for testability. The rate_factor_levels lookup by update_type
+// (kRateFactorLevelsMap), the GF_ARF_LOW layer-depth adjustment with the
+// 1.0 floor, and the landed computeQdeltaByRate.
+int av1FrameTypeQdeltaOrg(const PcsCarrier& ppcs, const RcControl& rc, int q, int bitDepth);
+
+// get_active_best_quality (:1081-1126): static in the reference; the
+// two-pass VBR active-best walk - the leaf/overlay arm (the inter_minq
+// table), the GF/ARF arm (the gfu-boost tables + the 1.3 arf_boost_factor
+// when the ref is intra and ref_pic_r0[0] - r0 >= 0.08) and the
+// intrl-arf pyramid halvings. refSlice0 = pcs->ref_slice_type[0][0],
+// ref0R0 = pcs->ref_pic_r0[0][0] (the ref walls threaded).
+int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeWorstQuality, double ref0R0,
+                         double r0, int bitDepth);
+
+// ---- A9E S10: rc_vbr_cbr.c adjust_active_best_and_worst_quality_org
+// (:1127-1157) + get_q (:1158-1186) ----
+// STATIC_KF_GROUP_THRESH (rc_process.h:33) is the landed
+// kStaticKfGroupThresh (line 375).
+
+// adjust_active_best_and_worst_quality_org (:1127-1157): static in the
+// reference; the extend arms (the intra / gop-const-and-is_ref /
+// short-clip / is_ref shapes take the FULL minq extension + half the
+// maxq extension, the else the half minq + FULL maxq) gated on
+// transition_present != 1, then the av1_frame_type_qdelta_org arm and
+// the two clamps. The scs/static_config walls thread (isShortClip,
+// gopConstraintRc); transition_present + is_ref ride the carrier.
+void adjustActiveBestAndWorstQualityOrg(const PcsCarrier& pcs, RcControl& rc, const TwoPassCarrier& twopass,
+                                        int* activeWorst, int* activeBest, int bitDepth, bool gopConstraintRc,
+                                        bool isShortClip);
+
+// get_q (:1158-1186): static in the reference; the zeromotion shortcut
+// (KEY + kf_zeromotion_pct >= 99 + frames_to_key > 1 -> active_best)
+// else the regulate_q path with the max-rate cap and the active_best
+// floor.
+int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopass, const RcConfig& rcCfg,
+         int activeWorstQuality, int activeBestQuality);
+
+// ---- A9E S11: rc_vbr_cbr.c rc_pick_q_and_bounds (:1187-1262) ----
+
+// rc_pick_q_and_bounds (:1187-1262): verbatim; the two-pass VBR picker -
+// the base-layer r0-qstep arm (kR0Weight, kQpScaleCompressWeight, the
+// landed getQIndexFromQstepRatio, the sc_class1 half, the arf_q write)
+// or the non-base arm (the pyramid level's active_best_quality weights
+// or the S9 getActiveBestQuality, then the gf/arf worst pull), the S10
+// adjust-org + get_q composition and the max-rate worst rewrite. The
+// scs walls thread (qpScaleCompressStrength, scsPasses); ref0R0 = the
+// pcs->ref_pic_r0[0][0] wall for the S9 walk.
+int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, const TwoPassCarrier& twopass,
+                     double ref0R0, int qpScaleCompressStrength, std::uint8_t scsPasses);
+
+// ---- A9E S12: rc_vbr_cbr.c svt_av1_rc_calc_qindex_rate_control
+// (:1282-1348) ----
+
+// svt_av1_rc_calc_qindex_rate_control (:1282-1348): verbatim; the
+// mode router (CBR -> the S8 picker, else the S11 picker), the two
+// clamp_qindex passes, the ref-q bound arms (tl != 0: the two
+// find_min_ref_base_q_idx mins with the gop-const limit 2 : 0; the CBR
+// tl-0 arm with limit 4; the transition arm with the sb-me distortion
+// content gate - limit 25 : 6 - and the list1 ref fold) and the CBR CR
+// tail (cyclic_refresh_init + the landed setup + the cr-qdeltas). The
+// ref walls thread (the two lists as CbrRefView + slice-type + base-q
+// arrays, the list-0 sb_me_64x64_dist + r0, the pcs me_64x64_distortion,
+// b64_total_count). The CR walls thread (superBlockSize, sbTotalCount,
+// crSbEnd - the persistent cycling index); the VBR picker's twopass
+// carrier threads for the S10 get_q walk.
+int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, const TwoPassCarrier& twopass,
+                            CrRefreshCarrier& cr, const CbrRefView* refList0, const int* ref0SliceTypes,
+                            const std::uint8_t* ref0BaseQIdx, const CbrRefView* refList1,
+                            const int* ref1SliceTypes, const std::uint8_t* ref1BaseQIdx,
+                            const std::uint64_t* ref0SbMeDist, const std::uint32_t* me64x64Distortion,
+                            std::uint16_t b64TotalCount, double ref0R0, int intraPeriodLength,
+                            int scsHierarchicalLevels, std::uint16_t sbTotalCount, std::uint32_t superBlockSize,
+                            bool gopConstraintRc);
+
+// ---- A9E S13: rc_crf_cqp.c svt_aom_crf_assign_max_rate (:44-156) ----
+
+// CODED_FRAMES_STAT_QUEUE_MAX_DEPTH (rc_process.h:48).
+constexpr int kCodedFramesStatQueueMaxDepth = 2000;
+
+// coded_frames_stats_entry (encode_context.h): the consumed fields.
+struct CodedFramesStatsEntryView {
+    std::int64_t frameTotalBitActual;  // -1 = the empty sentinel
+    std::uint64_t pictureNumber;
+    bool endOfSequenceFlag;
+};
+
+// The coded_frames_stat_queue wall (encode_context.h): the
+// frame_total_bit_actual slots the sliding-window walks consume. A9E
+// S18: the full entry view joins (the picture_number / eos slots the
+// stat-calc walk consumes); the flat view stays for the bits-only
+// walkers.
+struct CodedFramesQueueCarrier {
+    std::int64_t* frameTotalBitActual;  // [kCodedFramesStatQueueMaxDepth]
+    CodedFramesStatsEntryView* entries;  // [kCodedFramesStatQueueMaxDepth] (S18)
+};
+
+// svt_aom_crf_assign_max_rate (:44-156): static in the reference;
+// exported for testability. The sliding-window walk (the wrap-mod
+// start, the two-pass count clamp), the max_bits derivation (the
+// mbr_over_shoot_pct bump), the I-frame / tl0 gf-group size arms (the
+// landed calculateBoostBits + the kf/gfu low-thr bumps), the
+// buffer-level adjustment arm (the OPTIMAL/CRITICAL bands) and the
+// active_worst / max_frame_size / this_frame_target writes. The scs
+// walls thread: maxBitRate, frameRate, mbrOverShootPct,
+// intraPeriodLength, qp, scsPasses, totalStatsCount.
+int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, std::int64_t maxBitRate,
+                     double frameRate, int mbrOverShootPct, int intraPeriodLength, int qp, int maxQpAllowed,
+                     std::uint8_t scsPasses, double totalStatsCount);
+
+// ---- A9E S14: rc_crf_cqp.c svt_av1_frame_type_qdelta (:157-167) +
+// adjust_active_best_and_worst_quality (:168-192) ----
+
+// svt_av1_frame_type_qdelta (:157-167): static in the reference;
+// exported for testability. FINDING: the crf twin's GF_ARF_LOW arm
+// hardcodes the reference's own (0 - 2) * 0.1 -> +0.2 (factor 1.7) -
+// NOT the org twin's (layer_depth - 2) form.
+int crfFrameTypeQdelta(const RcControl& rc, int rfLvl, int q, int bitDepth, int scContent);
+
+// adjust_active_best_and_worst_quality (:168-192): static in the
+// reference; the crf twin - the qdelta gated on !frame_is_intra_only
+// (no extend arms, unlike the org twin), then the two clamps.
+void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, int rfLevel, int* activeWorst,
+                                        int* activeBest, int bitDepth);
+
+// ---- A9E S15: rc_crf_cqp.c crf_qindex_calc (:193-370) ----
+
+// KB (rc_crf_cqp.c:20).
+constexpr int kCrfKb = 400;
+
+// crf_qindex_calc (:193-370): static in the reference; exported for
+// testability. The one-pass CRF qindex: the r0 scaling arms (the KEY
+// islice-div arm with the used_tpl_frame_num * KB clamp; the qstep-gated
+// base-frame arm), the gfu boost (the CONST_SQRT2 min_boost_factor
+// quirk), the qstep arm (the r0 weight, the lad_mg bump, the compress
+// clamp, the landed getQIndexFromQstepRatio) or the ref-based arm (the
+// arf_q seed, the GF_ARF_LOW weight walk with the hl==5
+// ref_intra_percentage bump), the tl arf_q floor, the S14 adjust and
+// the top/bottom writes. The r0 walls thread (r0Qps, tplGroupSize,
+// usedTplFrameNum, inputResolution, ladMg, refIntraPercentage, the two
+// list-[0] base qs + tmp layers, qpScaleCompressStrength);
+// is_highest_layer rides the carrier.
+int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool r0Qps, int tplGroupSize,
+                  std::uint32_t usedTplFrameNum, int inputResolution, bool ladMg, int refIntraPercentage,
+                  int ref0BaseQIdx, int ref1BaseQIdx, int ref0TmpLayer, int ref1TmpLayer,
+                  int qpScaleCompressStrength);
+
+// ---- A9E S16: rc_crf_cqp.c non_base_boost (:371-391) +
+// cqp_qindex_calc (:392-462) ----
+
+// non_base_boost (:371-391): static in the reference; exported for
+// testability. The ref's sb_intra map + sb_total_count thread; the
+// intra-ref walk is skipped (the 0 return).
+std::int8_t nonBaseBoost(int ref0SliceType, const std::uint8_t* sbIntra, std::uint32_t sbTotalCount);
+
+// cqp_qindex_calc (:392-462): static in the reference; exported for
+// testability. The TUNE_CQP_CHROMA_SSIM = 0 branch (EbDebugMacros.h):
+// the allintra / hl-0-INTER passthroughs, the is_ref offset ladder
+// (-1 / idr 0 / min(tl + 1, FIXED_QP_OFFSET_COUNT - 1)) over the
+// landed kPercents table, the LOW_DELAY non_base_boost arm and the
+// qdelta. predStructure threads (PredStructure: ALL_INTRA = 0,
+// LOW_DELAY = 1, RANDOM_ACCESS = 2); the boost arm's ref walls thread
+// (sbIntra nullable = the non-LOW_DELAY shape).
+int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra, int predStructure,
+                  const std::uint8_t* sbIntra = nullptr, std::uint32_t sbTotalCount = 0);
+
+// ---- A9E S17: rc_crf_cqp.c svt_av1_rc_calc_qindex_crf_cqp (:463-581) ----
+
+// The scs->static_config consumed fields the CRF/CQP driver reads
+// (the walls thread as one carrier; qindexOffsets / chromaQindexOffsets
+// index by temporal_layer_index, FIXED_QP_OFFSET_COUNT = 6). Tune
+// (definitions.h:1862-1869): TUNE_IQ = 3, TUNE_VMAF = 5.
+struct CrfCqpCfgCarrier {
+    int qp;                       // static_config.qp
+    int startupQpOffset;          // static_config.startup_qp_offset
+    int extendedCrfQindexOffset;  // static_config.extended_crf_qindex_offset
+    int useFixedQindexOffsets;    // static_config.use_fixed_qindex_offsets (0/1)
+    int qindexOffsets[6];         // static_config.qindex_offsets[tl]
+    int keyFrameQindexOffset;     // static_config.key_frame_qindex_offset
+    int luminanceQpBias;          // static_config.luminance_qp_bias
+    std::int64_t maxBitRate;      // static_config.max_bit_rate
+    int keyFrameChromaQindexOffset;  // static_config.key_frame_chroma_qindex_offset
+    int chromaQindexOffsets[6];   // static_config.chroma_qindex_offsets
+    int tune;                     // static_config.tune
+};
+
+// The ppcs walls the CRF/CQP driver reads/writes (the frm_hdr
+// quantization_params mirror + the qp-state flags).
+struct CrfCqpPcsCarrier {
+    bool seqParamChanged;      // ppcs->seq_param_changed
+    bool qpOnTheFly;           // ppcs->qp_on_the_fly
+    bool isStartupGop;         // ppcs->is_startup_gop
+    std::uint8_t pictureQp;    // ppcs->picture_qp
+    std::uint64_t avgLuma;     // ppcs->avg_luma
+    int sframeQpOffset;        // ppcs->sframe_qp_offset
+    int vmafSharpeningAmount;  // ppcs->vmaf_sharpening_amount
+    // the frm_hdr.quantization_params writes (definitions.h:1604-1620):
+    // base_q_idx and the Cb/Cr dc/ac deltas.
+    int baseQIdx;
+    int deltaQDc[3];  // [1] = Cb, [2] = Cr ([0] luma untouched)
+    int deltaQAc[3];
+};
+
+// svt_av1_rc_calc_qindex_crf_cqp (:463-581): verbatim; the CRF/CQP
+// driver - the qp ladder (the startup offset, the extended-crf offset),
+// the qp_on_the_fly arm, the qp-scaling gate (CRF -> the S15
+// crfQindexCalc with the picture-0 rcInit arm; CQP -> the S16
+// cqpQindexCalc), the fixed-offset / extended-range / luminance-bias /
+// sframe-offset ladders, the max-bit-rate crf assignment (the S13
+// arm), the chroma offsets + the TUNE_IQ boost + the TUNE_VMAF
+// sharpening and the quantization-params writes. The scs walls thread
+// (qpScaling = enable_qp_scaling_flag, twoPassMaxBitRate = the
+// max-bit-rate gate, intraPeriodLength, bitDepth, maxQpAllowed).
+int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, const CrfCqpCfgCarrier& cfg,
+                       const CodedFramesQueueCarrier& queue, bool qpScaling, bool tpl, bool twoPassMaxBitRate,
+                       int inputResolution, bool ladMg, int minQpAllowed, int bitDepth, int maxQpAllowed,
+                       const std::function<void()>& reinitRc);
+
+// ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
+// svt_av1_coded_frames_stat_calc (:672-781) ----
+
+// capped_crf_reencode (:582-671): verbatim; the re-encode q adjuster -
+// the same sliding-window walk as crfAssignMaxRate, then the overshoot
+// binary-search arm (q < worst && projected > max && tl == 0: the
+// active_worst/top_index/q_high rewrite) and the undershoot drain arms
+// (the /5, /8, /12 ladders gated on tl == 0 && loop_count == 0 && the
+// available ratios). This RESOLVES the recodeLoopUpdateQ park (the
+// capped_crf_reencode call at the AOM_Q + max_bit_rate + tl==0 branch).
+void cappedCrfReencode(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, int* q,
+                       std::int64_t maxBitRate, double frameRate, int mbrOverShootPct, int qp, int minQpAllowed,
+                       int maxQpAllowed, std::uint8_t scsPasses, double totalStatsCount);
+
+// svt_av1_coded_frames_stat_calc (:672-781): verbatim; the entry write
+// (total_num_bits / picture_number / the eos flag at the
+// (picture - head_entry_poc + head) % depth slot), the slide walk (the
+// -1 sentinels + the period bound) and the reset (poc += depth, bits =
+// -1) + the head advance. PARKED (named): the max/min_bit_actual_per_
+// gop block - the reference's own #if DEBUG_RC_CAP_LOG (dead in the
+// reference build).
+void codedFramesStatCalc(RcControl& rc, PcsCarrier& pcs, CodedFramesQueueCarrier& queue,
+                         std::uint32_t& queueHeadIndex, double frameRate, double maxBitRate,
+                         bool endOfSequenceFlag);
+// process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
+// MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
+// factor + the base-frame div factor; the KEY arm divides AGAIN by the
+// adjust factor + the islice div factor) and writes rc->kf_boost (with
+// the 10000 clamp) / rc->gfu_boost. The scs->input_resolution wall
+// threads as a parameter (the P1vbrCarrier precedent).
+void processTplStatsFrameKfGfuBoost(PcsCarrier& pcs, RcControl& rc, int inputResolution);
+
+// svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver -
+// the landed process_first_pass_stats, the intra+idr kf path (lap_rc_init +
+// kf_group_rate_assingment), is_new_gf_group and the gated
+// kf_group_error_left rewrite + gf_group_rate_assingment (its own local
+// group stats). The walls thread like gfGroupRateAssignment's.
+void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
+                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
+                   const FirstpassStatsCarrier* statsInStart, GfGroupMemberView* gfGroup,
+                   GfGroupPocView* gfGroupPoc, bool headIncompMgFrame, bool lapRc, std::uint8_t passes,
+                   int encoderBitDepth, int underShootPct, int overShootPct, bool firstPassDownsample,
+                   int maxInputLumaWidth, int maxInputLumaHeight, int intraPeriodLength,
+                   RcIntervalParamCarrier& rcParam, std::int64_t targetBitRate, double newFramerate,
+                   int vbrmaxSection, int vbrminSection, int mbRows, int ladMg, int framesInSw,
+                   bool encSecondPass, bool gopConstraintRc);
+
 // FrameInfo (enc_ctx->frame_info): the set_rc_param writes.
 struct FrameInfoCarrier {
     int frameWidth;   // frame_info->frame_width
@@ -746,29 +1264,6 @@ void twopassZeroStats(FirstpassStatsCarrier* section);
 void accumulateStats(FirstpassStatsCarrier* section, const FirstpassStatsCarrier* frame);
 
 // ---- A9D: initial_rc_process.c (the tpl-group pieces) ----
-
-// TplControls (pcs.h:459-486): the fields the tpl-group pieces consume and
-// write. The enum values are the reference's own ordinals: DC_PRED = 0,
-// PAETH_PRED = 12 (definitions.h:1295-1302, the RE4 errata pin);
-// DEFAULT_SHAPE = 0 / N2_SHAPE = 1 / N4_SHAPE = 2 (definitions.h:2046-2048);
-// EIGHTH_PEL = 0 / QUARTER_PEL = 1 / HALF_PEL = 2 / FULL_PEL = 3
-// (definitions.h:847).
-struct TplControlsCarrier {
-    int enable;                 // uint8
-    int computeRate;            // uint8
-    int enableTplQps;           // uint8
-    int disableIntraPredNref;   // uint8
-    int intraModeEnd;           // PredictionMode
-    int pfShape;                // TxCoeffShape
-    int useSadInSrcSearch;      // uint8
-    int reducedTplGroup;        // int8 (-1 sentinel)
-    double r0AdjustFactor;      // double
-    int dispenserSearchLevel;   // uint8
-    int subsampleTx;            // uint8
-    int synthBlkSize;           // uint8
-    int subpelDepth;            // SUBPEL_FORCE_STOP
-    int subpelDiagRefinement;   // uint8
-};
 
 // TplGroupPicView: the tpl_group[i] member surface the tpl-group pieces
 // consume (the is_pic_skipped twin pd_process.c:998-1003 threads as
@@ -854,6 +1349,7 @@ struct LadPcsView : TplGroupPicView {
     bool delayedIntra;            // svt_aom_is_delayed_intra twin threaded
     bool tplParamsReady;          // pcs->tpl_params_ready (written)
     bool endOfSequenceRegion;     // pcs->end_of_sequence_region (written)
+    std::uint32_t decodeOrder;    // pcs->decode_order (A9E: the LAD push key)
     TplControlsCarrier tplCtrls;  // the member's own tpl_ctrls (written)
 };
 
@@ -864,6 +1360,22 @@ struct LadQueueCarrier {
     LadPcsView** cirBuf;       // cir_buf (an array of nullable pcs pointers)
     std::uint32_t cirBufSize;  // cir_buf_size
 };
+
+// ---- A9E: initial_rc_process.c (the LAD queue tails) ----
+
+// get_lad_q_size (initial_rc_process.c:103-116): verbatim INCLUDING the
+// walk's own quirk - idx starts at the head and the while loop
+// PRE-increments, so the head entry itself is never counted and the reads
+// run head+1, head+2, ... with NO OUT_Q_ADVANCE wrap, stopping at the
+// first NULL (the fixture-pinned observation). PARKED (named):
+// print_lad_queue (:117-136, the SVT_LOG debug dump).
+std::uint32_t getLadQSize(const LadQueueCarrier& queue, std::uint32_t head);
+
+// push_to_lad_queue (initial_rc_process.c:137-149): verbatim minus the
+// NDEBUG-dropped svt_aom_assert_err and the SVT_ERROR print (the log wall
+// - the reference's own else arm stores nothing either, which is the
+// behavior pinned). entry_idx = decode_order % cir_buf_size.
+void pushToLadQueue(LadPcsView* pcs, const LadQueueCarrier& queue);
 
 // OUT_Q_ADVANCE (definitions.h:63): ((h) == (size) - 1) ? 0 : (h) + 1.
 std::uint32_t outQAdvance(std::uint32_t h, std::uint32_t size);
@@ -1460,6 +1972,8 @@ struct RcIntervalParamCarrier {
     int extendMaxq;              // extend_maxq
     int extendMinqFast;          // extend_minq_fast
     std::uint8_t endOfSeqSeen;   // end_of_seq_seen
+    std::int64_t kfGroupBits;       // kf_group_bits (A9E: the store_param write)
+    std::int64_t kfGroupErrorLeft;  // kf_group_error_left (A9E)
 };
 
 // rc_param_reset (rc_process.c:555-566): verbatim; resets the interval-param
@@ -1566,14 +2080,83 @@ void cyclicRefreshComputeCrQdeltas(const RcControl& rc, CrRefreshCarrier& cr, in
 // scs->static_config.max_bit_rate / enc_ctx->recode_tolerance walls thread
 // as recodeLoop / maxBitRate / recodeTolerance; the caller-local
 // out-params (loop/q/q_low/q_high/undershoot_seen/overshoot_seen/
-// low_cr_seen) keep the reference's shapes. PARK (named): the
-// capped_crf_reencode call (rc_crf_cqp.c, out of this file) is dropped
-// at the AOM_Q + max_bit_rate + tl==0 branch - q passes through unchanged.
+// low_cr_seen) keep the reference's shapes. A9E S18: the
+// capped_crf_reencode call (rc_crf_cqp.c) now lands at the AOM_Q +
+// max_bit_rate + tl==0 branch through the S18 arm - the crfQueue
+// pointer defaults to nullptr (the wall absent; the wired callers pass
+// the real queue) and the remaining walls thread as trailing params.
 void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, const CrRefreshCarrier& cr,
                        std::uint16_t b64TotalCount, int recodeLoop, std::int64_t maxBitRate,
                        int recodeTolerance, int bitDepth, int topIndex, int bottomIndex, int loopCount,
                        bool& loop, int& q, int& qLow, int& qHigh, int& undershootSeen, int& overshootSeen,
-                       int& lowCrSeen);
+                       int& lowCrSeen, const CodedFramesQueueCarrier* crfQueue = nullptr, double frameRate = 30.0,
+                       int mbrOverShootPct = 0, int qp = 30, int maxQpAllowed = 63, std::uint8_t scsPasses = 1,
+                       double totalStatsCount = 0.0);
+
+// ---- A9E S19: rc_aq.c sb_setup_lambda (:453-504) +
+// svt_aom_sb_qp_derivation_tpl_la (:511-548) - the TPL wall resolves ----
+
+// The SuperBlock surface sb_setup_lambda reads and the derivation walk
+// writes (org_x/org_y/index are read-only; qindex in/out).
+struct SbLambdaView {
+    std::int32_t orgX;
+    std::int32_t orgY;
+    std::uint32_t index;
+    std::int16_t qindex;
+};
+
+// sb_setup_lambda (:453-504): static in the reference; exported for
+// testability. The mi-geometry walk over the tpl_rdmult_scaling_factors
+// grid (the SB's bcols x brows window at the superres-mapped column),
+// the computeRdMult ratio and the exp(log-mean) scale_adj, the
+// tpl_sb_rdmult_scaling_factors writes and the blk_lambda_tuning flag.
+// The walls thread: superresDenom, the enhanced-unscaled width, mi_rows,
+// synthBlkSize (0 = 16, else 32), seqSbSize (the BlockSize ordinal -
+// BLOCK_64X64 = 12), hbdMd (the effective bit-depth gate).
+void sbSetupLambda(PcsCarrier& ppcs, const SbLambdaView& sb, std::uint8_t meQIndex,
+                   const double* tplRdmultScalingFactors, double* tplSbRdmultScalingFactors, int superresDenom,
+                   int enhancedUnscaledWidth, int miRows, int synthBlkSize, int seqSbSize, bool hbdMd);
+
+// svt_aom_sb_qp_derivation_tpl_la (:511-548): verbatim; the TPL
+// per-SB qindex boost walk - the r0_delta_qp_quant delta_q_present
+// set, the superres/resize sb-count switch, the r0_delta_qp_md &&
+// tpl_is_valid gate, the get_deltaq_offset + the 9*4-1 clamp, the
+// [1, MAXQ] clip and the sb_setup_lambda call per SB. The walls thread
+// (the scs/pcs sb counts, the flags, sliceType, the pa_me_data arrays,
+// the b64_me_qindex read, the geometry set as sbSetupLambda's).
+void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs, std::uint16_t sbCntPcs,
+                         bool frameSuperresEnabled, bool frameResizeEnabled, bool r0DeltaQpQuant,
+                         bool r0DeltaQpMd, bool tplIsValid, const double* tplBeta, SbLambdaView* sbs,
+                         const std::uint8_t* b64MeQindex, const double* tplRdmultScalingFactors,
+                         double* tplSbRdmultScalingFactors, int superresDenom, int enhancedUnscaledWidth,
+                         int miRows, int synthBlkSize, int seqSbSize, bool hbdMd);
+
+// ---- A9E S20: rc_vbr_cbr.c svt_av1_rc_process_rate_allocation
+// (:779-806) ----
+
+// svt_av1_rc_process_rate_allocation (:779-806): verbatim; the
+// composition driver - the reset gate (picture 0 || seq_param_changed
+// -> set_rc_buffer_sizes + rc_init through the reinitRc callable
+// seam), the tpl boost arm (tpl_ctrls.enable && r0 != 0 && the
+// KF/GF/ARF update types -> the S4 arm), the CBR arm (one_pass_rt_
+// rate_alloc, the landed callee) and the VBR arm (restore_param ->
+// process_rc_stat -> av1_set_target_rate -> store_param, all landed).
+// NAMED PARKS: the stat_file_mutex block/release pair (:792, :802).
+// The walls thread like the landed callees' (the reset gate rides the
+// resetGate boolean - picture 0 || seq_param_changed decided by the
+// caller's own field reads).
+void rcProcessRateAllocation(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, TwoPassCarrier& twopass,
+                             RcIntervalParamCarrier& rcParam, FirstpassStatsCarrier* totalStats,
+                             FirstpassStatsCarrier* totalLeftStats, const FirstpassStatsCarrier* statsInStart,
+                             bool resetGate, std::int64_t bandwidth, std::int64_t targetBitRate,
+                             double newFramerate, int frameRateNumerator, int frameRateDenominator,
+                             int hierarchicalLevels, int vbrmaxSection, int vbrminSection, int intraPeriodLength,
+                             int mbRows, int ladMg, int framesInSw, bool gopConstraintRc, int encoderBitDepth,
+                             bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
+                             int inputResolution, GfGroupMemberView* gfGroup, GfGroupPocView* gfGroupPoc,
+                             bool headIncompMgFrame, std::int64_t& lastFrameAccumulated, double totalStatsCount,
+                             bool rtc, bool resizeDynamic, bool singlePass, bool lowDelay,
+                             const std::function<void()>& reinitRc);
 
 // ROUND_POWER_OF_TWO (definitions.h:457): the rounding shift.
 std::int64_t roundPowerOfTwo(std::int64_t value, int n);

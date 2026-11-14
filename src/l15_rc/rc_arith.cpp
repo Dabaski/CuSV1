@@ -2726,7 +2726,9 @@ void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, c
                        std::uint16_t b64TotalCount, int recodeLoop, std::int64_t maxBitRate,
                        int recodeTolerance, int bitDepth, int topIndex, int bottomIndex, int loopCount,
                        bool& loop, int& q, int& qLow, int& qHigh, int& undershootSeen, int& overshootSeen,
-                       int& lowCrSeen) {
+                       int& lowCrSeen, const CodedFramesQueueCarrier* crfQueue, double frameRate,
+                       int mbrOverShootPct, int qp, int maxQpAllowed, std::uint8_t scsPasses,
+                       double totalStatsCount) {
     const bool doDummyPack =
         (recodeLoop >= kAllowRecodeKfMaxBw && !(rcCfg.mode == kRcQ && maxBitRate == 0)) || rcCfg.minCr > 0;
     if (doDummyPack) {
@@ -2766,9 +2768,11 @@ void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, c
     if (rcCfg.mode == kRcQ && maxBitRate) {
         if (ppcs.temporalLayerIndex > 0) {
             return;
-        } else {
-            // capped_crf_reencode(ppcs, &q); - PARKED (rc_crf_cqp.c).
+        } else if (crfQueue != nullptr) {
+            cappedCrfReencode(rc, ppcs, *crfQueue, &q, maxBitRate, frameRate, mbrOverShootPct, qp,
+                              rcCfg.minQpAllowed, maxQpAllowed, scsPasses, totalStatsCount);
         }
+        // (crfQueue == nullptr: the wall absent - the S18 wiring note.)
     }
     const int lastQ = q;
     int frameOverShootLimit = 0;
@@ -3046,7 +3050,6 @@ bool rcHandleSuperres(int pass, int superresMode, int resizeMode, std::uint16_t 
                       SuperresPcsCarrier& ppcs, const SuperresPcsCarrier* tplGroup, std::uint32_t tplGroupSize,
                       int& meSegmentsCompletionCount, int& meProcessedB64Count, bool* release,
                       bool& releaseHead, const std::function<void(bool)>& setGmControls) {
-    constexpr int kEncSinglePass = 0;
     constexpr int kSuperresRandom = 2;
     constexpr int kResizeNone = 0;
     (void)meSegmentsTotalCount;  // the fifo-post park consumes it
@@ -3222,6 +3225,1537 @@ void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
     const int gfArfBits = calculateBoostBits(rc.baselineGfInterval, rc.gfuBoost, gfGroupBits);
     // Allocate bits to each of the frames in the GF group.
     allocateGfGroupBits(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
+}
+
+// ---- A9E S4: rc_vbr_cbr.c process_tpl_stats_frame_kf_gfu_boost
+// (:611-648) + the rc_process.c weight tables (:39-47) ----
+
+// rc_process.c:39-47, verbatim.
+const double kTplHlIsliceDivFactor[kMaxTemporalLayers] = {1, 2, 2, 1, 1, 0.7};
+const double kTplHlBaseFrameDivFactor[kMaxTemporalLayers] = {1, 3, 3, 2, 1, 1};
+const double kR0Weight[3] = {0.75 /* I_SLICE */, 0.9 /* BASE */, 1 /* NON-BASE */};
+const double kQpScaleCompressWeight[4] = {1, 1.125, 1.25, 1.375};
+const int kNonBaseQindexWeightRef[kMaxTemporalLayers] = {100, 100, 100, 100, 100, 100};
+const int kNonBaseQindexWeightWq[kMaxTemporalLayers] = {100, 100, 300, 100, 100, 100};
+
+// process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim.
+void processTplStatsFrameKfGfuBoost(PcsCarrier& pcs, RcControl& rc, int inputResolution) {
+    (void)inputResolution;  // consumed by getCqpKfBoostFromR0's resolution bands (landed callee)
+    // The new tpl only looks at pictures in tpl group, which is fewer than
+    // before, As a results, we defined a factor to adjust r0
+    if (!frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+            // Further scale r0 based on the GOP structure
+            pcs.r0 /= kTplHlBaseFrameDivFactor[pcs.hierarchicalLevels];
+        }
+        rc.gfuBoost =
+            getGfuBoostFromR0Lap(kMinBoostCombineFactor, kMaxGfuBoostFactor, pcs.r0, rc.framesToKey);
+    }
+
+    if (pcs.frameType == kKeyFrame) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+        }
+        // Scale r0 based on the GOP structure
+        pcs.r0 /= kTplHlIsliceDivFactor[pcs.hierarchicalLevels];
+
+        // when frames_to_key not available, i.e. in 1 pass encoding
+        rc.kfBoost = getCqpKfBoostFromR0(pcs.r0, rc.framesToKey, inputResolution);
+        const int maxBoost = 10000;  // ppcs->used_tpl_frame_num * KB;
+        rc.kfBoost = rc.kfBoost < maxBoost ? rc.kfBoost : maxBoost;
+
+        rc.gfuBoost =
+            getGfuBoostFromR0Lap(kMinBoostCombineFactor, kMaxGfuBoostFactor, pcs.r0, rc.framesToKey);
+    }
+}
+
+// ---- A9E S5: rc_vbr_cbr.c vbr_rate_correction (:649-677) +
+// av1_set_target_rate (:678-688) ----
+
+// vbr_rate_correction (rc_vbr_cbr.c:649-677): verbatim. For VBR -
+// adjustment to the frame target based on error from previous frames.
+void vbrRateCorrection(RcControl& rc, const PcsCarrier& pcs, std::int64_t totalStatsCount,
+                       int& thisFrameTarget) {
+    const std::int64_t vbrBitsOffTarget = rc.vbrBitsOffTarget;
+    const int statsCount = totalStatsCount != 0 ? (int)totalStatsCount : 0;
+    const int frameWindow = std::min(16, statsCount - (int)pcs.pictureNumber);
+    if (frameWindow > 0) {
+        const std::int64_t maxDelta = std::min(std::abs((std::int64_t)(int)(vbrBitsOffTarget / frameWindow)),
+                                               (std::int64_t)thisFrameTarget * kVbrPctAdjustmentLimit / 100);
+        const int maxDeltaInt = (int)maxDelta;
+
+        // vbr_bits_off_target > 0 means we have extra bits to spend
+        // vbr_bits_off_target < 0 we are currently overshooting
+        thisFrameTarget += (vbrBitsOffTarget >= 0) ? maxDeltaInt : -maxDeltaInt;
+    }
+
+    // Fast redistribution of bits arising from massive local undershoot.
+    // Dont do it for kf,arf,gf or overlay frames.
+    if (!frameIsKfGfArf(pcs) && !pcs.isOverlay && rc.vbrBitsOffTargetFast) {
+        const int oneFrameBits = std::max(rc.avgFrameBandwidth, thisFrameTarget);
+        int fastExtraBits = (int)std::min((std::int64_t)rc.vbrBitsOffTargetFast, (std::int64_t)oneFrameBits);
+        fastExtraBits = (int)std::min((std::int64_t)fastExtraBits,
+                                      std::max((std::int64_t)(oneFrameBits / 8),
+                                               (std::int64_t)(rc.vbrBitsOffTargetFast / 8)));
+        thisFrameTarget += fastExtraBits;
+        rc.vbrBitsOffTargetFast -= fastExtraBits;
+    }
+}
+
+// av1_set_target_rate (rc_vbr_cbr.c:678-688): verbatim.
+void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCount) {
+    int targetRate = pcs.baseFrameTarget;
+
+    // Correction to rate target based on prior over or under shoot.
+    vbrRateCorrection(rc, pcs, totalStatsCount, targetRate);
+    pcs.thisFrameTarget = targetRate;
+}
+
+// ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
+// (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
+
+// find_min_ref_base_q_idx (rc_vbr_cbr.c:1263-1281): verbatim.
+int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const int* refSliceTypes,
+                       const std::uint8_t* refBaseQIdx, int cnt) {
+    int minRefBaseQIdx = INT_MAX;
+    for (int i = 0; i < cnt; i++) {
+        const bool picUsed = refObjs[i].tmpLayerIdx < (std::uint8_t)pcs.temporalLayerIndex;
+        if (refSliceTypes[i] != kIslice && picUsed) {
+            minRefBaseQIdx = std::min(minRefBaseQIdx, (int)refBaseQIdx[i]);
+        }
+    }
+    return (minRefBaseQIdx < INT_MAX) ? minRefBaseQIdx : -1;
+}
+
+// calc_active_best_quality_no_stats_cbr (rc_vbr_cbr.c:807-894): verbatim.
+int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int activeWorstQuality, int width,
+                                    int height, const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                                    const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx, int bitDepth) {
+    int activeBestQuality = rc.bestQuality;
+    const std::int32_t* rtcMinq = minqTable("rtc_minq", bitDepth);
+
+    if (frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.frameOffset > 0) {
+            // not first frame of one pass and kf_boost is set
+            double qAdjFactor = 1.0;
+            double qVal;
+            activeBestQuality = getKfActiveQualityTpl(rc, rc.avgFrameQindex[kKeyFrame], bitDepth);
+            // Allow somewhat lower kf minq with small image formats.
+            if (width * height <= 352 * 288) {
+                qAdjFactor -= 0.25;
+            }
+            // Convert the adjustment factor to a qindex delta
+            // on active_best_quality.
+            qVal = convertQindexToQ(activeBestQuality, bitDepth);
+            activeBestQuality += computeQdelta(qVal, qVal * qAdjFactor, bitDepth);
+        }
+    } else {
+        // Inherit qp from reference qps. Derive the temporal layer of the
+        // reference pictures
+        std::uint8_t refBaseQIdx = ref0BaseQIdx[0];
+        std::uint8_t maxTmpLayer = refList0[0].tmpLayerIdx;
+        int dist = std::abs((int)pcs.pictureNumber - (int)refList0[0].refPoc);
+        bool bestIsIslice = refList0[0].sliceType == kIslice;
+
+        // Check remaining list0 refs
+        for (int i = 1; i < pcs.refList0CountTry; i++) {
+            if (refList0[i].sliceType != kIslice) {
+                // If ref is from lower temporal layer(or the same but a
+                // temporally closer ref), or the first ref was an I_SLICE,
+                // update the QP info
+                const int iDist = std::abs((int)pcs.pictureNumber - (int)refList0[i].refPoc);
+                if (refList0[i].tmpLayerIdx < maxTmpLayer ||
+                    (refList0[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {
+                    refBaseQIdx = ref0BaseQIdx[i];
+                    maxTmpLayer = refList0[i].tmpLayerIdx;
+                    dist = iDist;
+                    bestIsIslice = false;
+                }
+            }
+        }
+
+        // Check list1 refs
+        for (int i = 0; i < pcs.refList1CountTry; i++) {
+            if (refList1[i].sliceType != kIslice) {
+                // If ref is from lower temporal layer(or the same but a
+                // temporally closer ref), or the first ref was an I_SLICE,
+                // update the QP info
+                const int iDist = std::abs((int)pcs.pictureNumber - (int)refList1[i].refPoc);
+                if (refList1[i].tmpLayerIdx < maxTmpLayer ||
+                    (refList1[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {
+                    refBaseQIdx = ref1BaseQIdx[i];
+                    maxTmpLayer = refList1[i].tmpLayerIdx;
+                    dist = iDist;
+                    bestIsIslice = false;
+                }
+            }
+        }
+        const std::uint8_t refTmpLayer = maxTmpLayer;
+        rc.arfQ = std::max(0, (int)refBaseQIdx - 30);
+        activeBestQuality = rtcMinq[rc.arfQ];
+        const int q = activeWorstQuality;
+        // Adjust wors and boost QP based on the average sad of the current picture
+        std::int8_t tmpLayerDelta = (std::int8_t)pcs.temporalLayerIndex - (std::int8_t)refTmpLayer;
+        // active_best_quality is updated with the q index of the reference
+        while (tmpLayerDelta > 0) {
+            activeBestQuality = (activeBestQuality + q + 1) / 2;
+            tmpLayerDelta--;
+        }
+    }
+    return activeBestQuality;
+}
+
+// ---- A9E S8: rc_vbr_cbr.c rc_pick_q_and_bounds_no_stats_cbr
+// (:1002-1065): verbatim; the composition walks the landed callees.
+
+// rc_pick_q_and_bounds_no_stats_cbr (rc_vbr_cbr.c:1002-1065): verbatim.
+int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs,
+                               const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                               const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx,
+                               int frameUpdated, int intraPeriodLength) {
+    int q;
+    const int bitDepth = ppcs.encoderBitDepth;
+    const int width = ppcs.frameWidth;
+    const int height = ppcs.frameHeight;
+    int activeWorstQuality = calcActiveWorstQualityNoStatsCbr(rc, ppcs, frameUpdated);
+    int activeBestQuality = calcActiveBestQualityNoStatsCbr(ppcs, rc, activeWorstQuality, width, height,
+                                                            refList0, ref0BaseQIdx, refList1, ref1BaseQIdx,
+                                                            bitDepth);
+
+    // Clip the active best and worst quality values to limits
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    ppcs.topIndex = activeWorstQuality;
+    ppcs.bottomIndex = activeBestQuality;
+
+    // Limit Q range for the adaptive loop.
+    if (ppcs.frameType == kKeyFrame && !rc.thisKeyFrameForced && ppcs.frameOffset != 0) {
+        const int qdelta = computeQdeltaByRate(rc.bestQuality, rc.worstQuality, ppcs.frameType,
+                                               activeWorstQuality, 2.0, bitDepth, ppcs.scClass1);
+        ppcs.topIndex = activeWorstQuality + qdelta;
+        ppcs.topIndex = std::max(ppcs.topIndex, ppcs.bottomIndex);
+    }
+
+    // Special case code to try and match quality with forced key frames
+    if (ppcs.frameType == kKeyFrame && rc.thisKeyFrameForced) {
+        q = rc.lastBoostedQindex;
+    } else {
+        q = av1RcRegulateQ(rc, rcCfg, ppcs, activeBestQuality, activeWorstQuality, width, height);
+        if (q > ppcs.topIndex) {
+            // Special case when we are targeting the max allowed rate
+            if (ppcs.thisFrameTarget >= rc.maxFrameBandwidth) {
+                ppcs.topIndex = q;
+            } else {
+                q = ppcs.topIndex;
+            }
+        }
+    }
+    if (ppcs.updateType == kSvtAv1ArfUpdate) {
+        rc.arfQ = q;
+    }
+    const int ip = intraPeriodLength;
+    // if short intra refresh
+    if (ip > -1 && ip < 256) {
+        if (ppcs.sliceType == kIslice) {
+            const int q1 = ppcs.pictureNumber == 0 ? q + 20 : rc.q1Frame;
+            q = (q + q1) / 2;
+        } else if (ppcs.temporalLayerIndex == 0) {
+            const int qdelta = computeQdeltaByRate(rc.bestQuality, rc.worstQuality, ppcs.frameType,
+                                                   activeWorstQuality, kQfactor, bitDepth, ppcs.scClass1);
+            q = q + qdelta;
+        }
+    }
+    return q;
+}
+
+// ---- A9E S9: rc_vbr_cbr.c av1_frame_type_qdelta_org (:1066-1080) +
+// get_active_best_quality (:1081-1126) ----
+
+// av1_frame_type_qdelta_org (rc_vbr_cbr.c:1066-1080): verbatim.
+int av1FrameTypeQdeltaOrg(const PcsCarrier& ppcs, const RcControl& rc, int q, int bitDepth) {
+    const int rfLvl = kRateFactorLevelsMap[ppcs.updateType];
+    const int frameType = (rfLvl == 5 /* KF_STD */) ? kKeyFrame : kInterFrame;
+    double rateFactor = kRateFactorDeltas[rfLvl];
+
+    if (rfLvl == 3 /* GF_ARF_LOW */) {
+        rateFactor -= (ppcs.layerDepth - 2) * 0.1;
+        rateFactor = std::max(rateFactor, 1.0);
+    }
+    return computeQdeltaByRate(rc.bestQuality, rc.worstQuality, frameType, q, rateFactor, bitDepth,
+                               ppcs.scClass1);
+}
+
+// get_active_best_quality (rc_vbr_cbr.c:1081-1126): verbatim.
+int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeWorstQuality, double ref0R0,
+                         double r0, int bitDepth) {
+    const int isIntrlArfBoost = pcs.updateType == kSvtAv1IntnlArfUpdate;
+    const std::int32_t* interMinq = minqTable("inter_minq", bitDepth);
+    int activeBestQuality = 0;
+    const bool isLeafFrame = !(pcs.updateType == kSvtAv1GfUpdate || pcs.updateType == kSvtAv1ArfUpdate ||
+                               isIntrlArfBoost);
+    const bool isOverlayFrame = pcs.isOverlay;
+
+    if (isLeafFrame || isOverlayFrame) {
+        return interMinq[activeWorstQuality];
+    }
+    // Determine active_best_quality for frames that are not leaf or
+    // overlay.
+    int q = activeWorstQuality;
+    // Use the lower of active_worst_quality and recent average Q as basis
+    // for GF/ARF best Q limit unless last frame was a key frame.
+    if (rc.framesSinceKey > 1 && rc.avgFrameQindex[kInterFrame] < activeWorstQuality) {
+        q = rc.avgFrameQindex[kInterFrame];
+    }
+    activeBestQuality = getGfActiveQualityTplLa(rc, q, bitDepth);
+    const int minBoost = getGfHighMotionQuality(q, bitDepth);
+    const int boost = minBoost - activeBestQuality;
+
+    const double arfBoostFactor =
+        (pcs.ref0SliceType == kIslice && ref0R0 - r0 >= 0.08) ? 1.3 : 1.0;
+    activeBestQuality = minBoost - (int)(boost * arfBoostFactor);
+    if (!isIntrlArfBoost) {
+        return activeBestQuality;
+    }
+
+    int thisHeight = pcs.layerDepth;
+    while (thisHeight > 1) {
+        activeBestQuality = (activeBestQuality + activeWorstQuality + 1) / 2;
+        --thisHeight;
+    }
+    return activeBestQuality;
+}
+
+// ---- A9E S10: rc_vbr_cbr.c adjust_active_best_and_worst_quality_org
+// (:1127-1157) + get_q (:1158-1186) ----
+
+// adjust_active_best_and_worst_quality_org (rc_vbr_cbr.c:1127-1157): the
+// composition.
+void adjustActiveBestAndWorstQualityOrg(const PcsCarrier& pcs, RcControl& rc, const TwoPassCarrier& twopass,
+                                        int* activeWorst, int* activeBest, int bitDepth, bool gopConstraintRc,
+                                        bool isShortClip) {
+    int activeBestQuality = *activeBest;
+    int activeWorstQuality = *activeWorst;
+    // Extension to max or min Q if undershoot or overshoot is outside
+    // the permitted range.
+    if (pcs.transitionPresent != 1) {
+        if (frameIsIntraOnly(pcs.frameType) || (gopConstraintRc && pcs.isRef) ||
+            (pcs.temporalLayerIndex < 2 && isShortClip) || (pcs.isRef && !isShortClip)) {
+            activeBestQuality -= twopass.extendMinq + twopass.extendMinqFast;
+            activeWorstQuality += twopass.extendMaxq / 2;
+        } else {
+            activeBestQuality -= (twopass.extendMinq + twopass.extendMinqFast) / 2;
+            activeWorstQuality += twopass.extendMaxq;
+        }
+    }
+    // Static forced key frames Q restrictions dealt with elsewhere.
+    const int qdelta = av1FrameTypeQdeltaOrg(pcs, rc, activeWorstQuality, bitDepth);
+
+    activeWorstQuality = std::max(activeWorstQuality + qdelta, activeBestQuality);
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    *activeBest = activeBestQuality;
+    *activeWorst = activeWorstQuality;
+}
+
+// get_q (rc_vbr_cbr.c:1158-1186): verbatim.
+int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopass, const RcConfig& rcCfg,
+         int activeWorstQuality, int activeBestQuality) {
+    int q;
+    if (frameIsIntraOnly(pcs.frameType) && twopass.kfZeroMotionPct >= kStaticKfGroupThresh &&
+        rc.framesToKey > 1) {
+        q = activeBestQuality;
+    } else {
+        const int width = pcs.frameWidth;
+        const int height = pcs.frameHeight;
+        q = av1RcRegulateQ(rc, rcCfg, pcs, activeBestQuality, activeWorstQuality, width, height);
+        if (q > activeWorstQuality) {
+            // Special case when we are targeting the max allowed rate.
+            if (pcs.thisFrameTarget < rc.maxFrameBandwidth) {
+                q = activeWorstQuality;
+            }
+        }
+        q = std::max(q, activeBestQuality);
+    }
+    return q;
+}
+
+// ---- A9E S11: rc_vbr_cbr.c rc_pick_q_and_bounds (:1187-1262): the
+// composition walks the landed S9/S10 pieces.
+
+// rc_pick_q_and_bounds (rc_vbr_cbr.c:1187-1262): verbatim.
+int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, const TwoPassCarrier& twopass,
+                     double ref0R0, int qpScaleCompressStrength, std::uint8_t scsPasses) {
+    int q;
+    int activeBestQuality = 0;
+    int activeWorstQuality = rc.activeWorstQuality;
+    const int isIntrlArfBoost = ppcs.updateType == kSvtAv1IntnlArfUpdate;
+    const int hierarchicalLevels = ppcs.hierarchicalLevels;
+
+    // Calculated qindex based on r0 using qstep calculation
+    if (ppcs.temporalLayerIndex == 0) {
+        const unsigned int r0WeightIdx = !frameIsIntraOnly(ppcs.frameType);
+        const double weight = kR0Weight[r0WeightIdx];
+        double qstepRatio = std::sqrt(ppcs.r0) * weight * kQpScaleCompressWeight[qpScaleCompressStrength];
+        if (qpScaleCompressStrength) {
+            // clamp qstep_ratio so it doesn't get past the weight value
+            qstepRatio = std::min(weight, qstepRatio);
+        }
+        int qindexFromQstepRatio =
+            getQIndexFromQstepRatio(rc.activeWorstQuality, qstepRatio, ppcs.encoderBitDepth);
+        if (ppcs.scClass1 && scsPasses == 1 && frameIsIntraOnly(ppcs.frameType)) {
+            qindexFromQstepRatio /= 2;
+        }
+        if (!frameIsIntraOnly(ppcs.frameType)) {
+            rc.arfQ = qindexFromQstepRatio;
+        }
+        activeBestQuality = std::min(std::max(qindexFromQstepRatio, rc.bestQuality), rc.activeWorstQuality);
+        activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+    } else {
+        const int pyramidLevel = ppcs.layerDepth;
+        if (pyramidLevel <= 1 || pyramidLevel > kMaxArfLayers) {
+            activeBestQuality = getActiveBestQuality(ppcs, rc, activeWorstQuality, ref0R0, ppcs.r0,
+                                                     ppcs.encoderBitDepth);
+        } else {
+            activeBestQuality = rc.activeBestQuality[pyramidLevel - 1] + 1;
+            const int w1 = kNonBaseQindexWeightRef[hierarchicalLevels];
+            const int w2 = kNonBaseQindexWeightWq[hierarchicalLevels];
+            activeBestQuality =
+                (w1 * activeBestQuality + (w2 * activeWorstQuality) + ((w1 + w2) / 2)) / (w1 + w2);
+        }
+        // For alt_ref and GF frames (including internal arf frames) adjust
+        // the worst allowed quality as well. This insures that even on
+        // hard sections we don't clamp the Q at the same value for arf
+        // frames and leaf (non arf) frames. This is important to the TPL
+        // model which assumes Q drops with each arf level.
+        if (!ppcs.isOverlay &&
+            (ppcs.updateType == kSvtAv1GfUpdate || ppcs.updateType == kSvtAv1ArfUpdate || isIntrlArfBoost)) {
+            activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+        }
+    }
+    adjustActiveBestAndWorstQualityOrg(ppcs, rc, twopass, &activeWorstQuality, &activeBestQuality,
+                                       ppcs.encoderBitDepth, false /* gop_constraint_rc */, false /* short clip */);
+
+    q = getQ(ppcs, rc, twopass, rcCfg, activeWorstQuality, activeBestQuality);
+
+    // Special case when we are targeting the max allowed rate.
+    if (ppcs.thisFrameTarget >= rc.maxFrameBandwidth && q > activeWorstQuality) {
+        activeWorstQuality = q;
+    }
+    ppcs.topIndex = activeWorstQuality;
+    ppcs.bottomIndex = activeBestQuality;
+
+    if (ppcs.updateType == kSvtAv1ArfUpdate) {
+        rc.arfQ = q;
+    }
+
+    return q;
+}
+
+// ---- A9E S12: rc_vbr_cbr.c svt_av1_rc_calc_qindex_rate_control
+// (:1282-1348): verbatim; the composition walks the landed S8/S11
+// pickers, the S7 find_min_ref_base_q_idx and the CR trio.
+
+// svt_av1_rc_calc_qindex_rate_control (rc_vbr_cbr.c:1282-1348): verbatim.
+int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, const TwoPassCarrier& twopass,
+                            CrRefreshCarrier& cr, const CbrRefView* refList0, const int* ref0SliceTypes,
+                            const std::uint8_t* ref0BaseQIdx, const CbrRefView* refList1,
+                            const int* ref1SliceTypes, const std::uint8_t* ref1BaseQIdx,
+                            const std::uint64_t* ref0SbMeDist, const std::uint32_t* me64x64Distortion,
+                            std::uint16_t b64TotalCount, double ref0R0, int intraPeriodLength,
+                            int scsHierarchicalLevels, std::uint16_t sbTotalCount, std::uint32_t superBlockSize,
+                            bool gopConstraintRc) {
+    std::uint32_t crSbEnd = 0;  // the persistent cycling index (the caller's crSbEnd wall)
+    int newQindex;
+    if (rcCfg.mode == kRcCbr) {
+        newQindex = rcPickQAndBoundsNoStatsCbr(rc, rcCfg, pcs, refList0, ref0BaseQIdx, refList1, ref1BaseQIdx,
+                                               0, intraPeriodLength);
+    } else {
+        newQindex = rcPickQAndBounds(rc, pcs, rcCfg, twopass, ref0R0, 0, 1);
+    }
+    newQindex = clampQindex(rcCfg, newQindex);
+
+    // Limit the qindex based on the qindex of the reference frames
+    if (pcs.temporalLayerIndex != 0) {
+        const int list0RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList0, ref0SliceTypes, ref0BaseQIdx, pcs.refList0CountTry);
+        const int list1RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList1, ref1SliceTypes, ref1BaseQIdx, pcs.refList1CountTry);
+        const int refBaseQIdx = std::max(list0RefBaseQIdx, list1RefBaseQIdx);
+        const int limit = gopConstraintRc ? 2 : 0;
+
+        newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+    } else if (rcCfg.mode == kRcCbr) {
+        const int list0RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList0, ref0SliceTypes, ref0BaseQIdx, pcs.refList0CountTry);
+        const int list1RefBaseQIdx =
+            findMinRefBaseQIdx(pcs, refList1, ref1SliceTypes, ref1BaseQIdx, pcs.refList1CountTry);
+        const int refBaseQIdx = std::max(list0RefBaseQIdx, list1RefBaseQIdx);
+        const int limit = 4;
+
+        newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+    } else if (pcs.transitionPresent != 1 && pcs.sliceType != kIslice) {
+        if (!gopConstraintRc) {
+            std::uint64_t curDist = 0;
+            std::uint64_t refDist = 0;
+            for (std::uint32_t sbIndex = 0; sbIndex < b64TotalCount; ++sbIndex) {
+                refDist += ref0SbMeDist[sbIndex];
+                curDist += me64x64Distortion[sbIndex];
+            }
+
+            int limit = 25;
+            if (curDist > 3 * refDist || (pcs.r0 - ref0R0 > 0)) {
+                limit = 6;
+            }
+            int refBaseQIdx = 0;
+            if (ref0SliceTypes[0] != kIslice) {
+                refBaseQIdx = ref0BaseQIdx[0];
+            }
+            if (pcs.sliceType == kBslice && pcs.refList1CountTry && ref1SliceTypes[0] != kIslice) {
+                refBaseQIdx = std::max(refBaseQIdx, (int)ref1BaseQIdx[0]);
+            }
+            newQindex = std::max(newQindex, refBaseQIdx - limit * 4);
+        }
+    }
+
+    newQindex = clampQindex(rcCfg, newQindex);
+
+    if (rcCfg.mode == kRcCbr) {
+        // CR is not used in qindex derivation, so compute it all here
+        cyclicRefreshInit(rc, cr, pcs, (int)superBlockSize, sbTotalCount, crSbEnd, scsHierarchicalLevels);
+        if (cr.applyCyclicRefresh) {
+            MeStatCarrier me{};
+            me.me64x64Distortion = me64x64Distortion;
+            me.b64TotalCount = b64TotalCount;
+            cyclicRefreshSetup(cr, me);
+            cyclicRefreshComputeCrQdeltas(rc, cr, newQindex, pcs.encoderBitDepth, pcs.scClass1);
+        }
+    }
+
+    pcs.baseQIdx = (std::uint8_t)newQindex;
+    return newQindex;
+}
+
+// ---- A9E S13: rc_crf_cqp.c svt_aom_crf_assign_max_rate (:44-156) ----
+
+// svt_aom_crf_assign_max_rate (rc_crf_cqp.c:44-156): verbatim.
+int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, std::int64_t maxBitRate,
+                     double frameRate, int mbrOverShootPct, int intraPeriodLength, int qp, int maxQpAllowed,
+                     std::uint8_t scsPasses, double totalStatsCount) {
+    int framesInSw = (int)rc.rateAveragePeriod;
+    std::int64_t spentBitsSw = 0;
+    std::int64_t availableBitSw;
+    int codedFramesNumSw = 0;
+    // Find the start and the end of the sliding window
+    const int startIndex =
+        (int)(((std::uint64_t)pcs.pictureNumber / (std::uint64_t)framesInSw) * (std::uint64_t)framesInSw) %
+        kCodedFramesStatQueueMaxDepth;
+    int endIndex = startIndex + framesInSw;
+    framesInSw = (scsPasses > 1)
+        ? std::min(endIndex, (int)totalStatsCount) - startIndex
+        : framesInSw;
+    std::int64_t maxBitsSw = (std::int64_t)(maxBitRate * ((double)framesInSw / frameRate));
+    maxBitsSw += (maxBitsSw * mbrOverShootPct / 100);
+
+    // Loop over the sliding window and calculated the spent bits
+    for (int index = startIndex; index < endIndex; index++) {
+        const int queueEntryIndex =
+            (index > kCodedFramesStatQueueMaxDepth - 1) ? index - kCodedFramesStatQueueMaxDepth : index;
+        const std::int64_t frameTotalBitActual = queue.frameTotalBitActual[queueEntryIndex];
+        spentBitsSw += (frameTotalBitActual > 0) ? frameTotalBitActual : 0;
+        codedFramesNumSw += (frameTotalBitActual > 0) ? 1 : 0;
+    }
+    availableBitSw = std::max(maxBitsSw - spentBitsSw, (std::int64_t)0);
+    std::int64_t maxFrameSize = 0;
+    // Based on the kf boost, calculate the frame size for I frames
+    if (pcs.sliceType == kIslice) {
+        const int kfInterval =
+            intraPeriodLength > 0 ? std::min(framesInSw, intraPeriodLength + 1) : framesInSw;
+        maxFrameSize = calculateBoostBits(kfInterval, rc.kfBoost, availableBitSw);
+        const int kfLowThr = kBoostKfLow + (kBoostKfHigh - kBoostKfLow) / 3;
+        if (rc.kfBoost > kfLowThr) {
+            maxFrameSize = maxFrameSize * 14 / 10;
+        }
+    }
+    // Based on the gfu boost, calculate the frame size for I frames
+    else if (pcs.temporalLayerIndex == 0) {
+        const std::int64_t gfGroupBits = availableBitSw * (std::int64_t)(1i64 << pcs.hierarchicalLevels) /
+            (framesInSw - codedFramesNumSw);
+        maxFrameSize = calculateBoostBits((1 << pcs.hierarchicalLevels), rc.gfuBoost, gfGroupBits);
+        const int gfuLowThr = kBoostGfLowTplLa + (kBoostGfHighTplLa - kBoostGfLowTplLa) / 3;
+        if (rc.gfuBoost > gfuLowThr) {
+            maxFrameSize = maxFrameSize * 12 / 10;
+        }
+    }
+    // Increase the qindex based on the status of the spent bits in the window
+    const int remainingFrames = framesInSw - codedFramesNumSw;
+    const int availableBitRatio = (int)(100 * availableBitSw / maxBitsSw);
+    const int availableFramesRatio = 100 * remainingFrames / framesInSw;
+    const int buffLvlStep = (kOptimalBufferLevel - kCriticalBufferLevel);
+    int adjustment = 0;
+    if (availableBitRatio <= kOptimalBufferLevel) {
+        if (availableBitRatio > kCriticalBufferLevel) {
+            const int maxAdjustment =
+                (availableBitRatio + 20 < availableFramesRatio) ? rc.activeWorstQuality
+                                                                : rc.activeWorstQuality / 2;
+            // Adjust up from assigned QP.
+            if (availableBitRatio < availableFramesRatio + 10) {
+                adjustment = (int)(maxAdjustment * (kOptimalBufferLevel - availableBitRatio) / buffLvlStep);
+            }
+        } else {
+            // Set to worst_quality if buffer is below critical level.
+            adjustment = rc.activeWorstQuality;
+        }
+    }
+    // Increase the active_worse_quality based on the adjustment
+    if (pcs.temporalLayerIndex == 0) {
+        rc.activeWorstQuality += (adjustment / 2);
+    }
+    // Decrease the active_worse_quality where undershoot happens and
+    // active_worst_quality is greater than the input QP
+    if (availableBitRatio > availableFramesRatio + 20 && availableFramesRatio < 10 &&
+        rc.activeWorstQuality > kQuantizerToQindex[qp]) {
+        rc.activeWorstQuality -= rc.activeWorstQuality / 10;
+    }
+    rc.activeWorstQuality = clip3(rc.activeWorstQuality, (int)kQuantizerToQindex[qp],
+                                  (int)kQuantizerToQindex[maxQpAllowed]);
+
+    // clip the max frame size to 32 bits
+    pcs.maxFrameSize =
+        (int)clip3((std::int64_t)maxFrameSize, (std::int64_t)1, (std::int64_t)(0xFFFFFFFFull >> 1));
+    // The target is set to 80% of the max.
+    pcs.thisFrameTarget = pcs.maxFrameSize * 8 / 10;
+
+    return adjustment;
+}
+
+// ---- A9E S14: rc_crf_cqp.c svt_av1_frame_type_qdelta (:157-167) +
+// adjust_active_best_and_worst_quality (:168-192) ----
+
+// svt_av1_frame_type_qdelta (rc_crf_cqp.c:157-167): verbatim.
+int crfFrameTypeQdelta(const RcControl& rc, int rfLvl, int q, int bitDepth, int scContent) {
+    const int frameType = (rfLvl == 5 /* KF_STD */) ? kKeyFrame : kInterFrame;
+    double rateFactor = kRateFactorDeltas[rfLvl];
+    if (rfLvl == 3 /* GF_ARF_LOW */) {
+        rateFactor -= (0 - 2) * 0.1;
+        rateFactor = std::max(rateFactor, 1.0);
+    }
+    return computeQdeltaByRate(rc.bestQuality, rc.worstQuality, frameType, q, rateFactor, bitDepth, scContent);
+}
+
+// adjust_active_best_and_worst_quality (rc_crf_cqp.c:168-192): verbatim.
+void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, int rfLevel, int* activeWorst,
+                                        int* activeBest, int bitDepth) {
+    int activeBestQuality = *activeBest;
+    int activeWorstQuality = *activeWorst;
+
+    // Static forced key frames Q restrictions dealt with elsewhere.
+    if (!frameIsIntraOnly(ppcs.frameType)) {
+        const int qdelta = crfFrameTypeQdelta(rc, rfLevel, activeWorstQuality, bitDepth, ppcs.scClass1);
+        activeWorstQuality = std::max(activeWorstQuality + qdelta, activeBestQuality);
+    }
+
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    *activeBest = activeBestQuality;
+    *activeWorst = activeWorstQuality;
+}
+
+// ---- A9E S15: rc_crf_cqp.c crf_qindex_calc (:193-370) ----
+
+// crf_qindex_calc (rc_crf_cqp.c:193-370): verbatim.
+int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool r0Qps, int tplGroupSize,
+                  std::uint32_t usedTplFrameNum, int inputResolution, bool ladMg, int refIntraPercentage,
+                  int ref0BaseQIdx, int ref1BaseQIdx, int ref0TmpLayer, int ref1TmpLayer,
+                  int qpScaleCompressStrength) {
+    const int cqLevel = qindex;
+    int activeBestQuality = 0;
+    int activeWorstQuality = qindex;
+
+    const std::uint8_t temporalLayer = (std::uint8_t)pcs.temporalLayerIndex;
+    const std::uint8_t hierarchicalLevels = (std::uint8_t)pcs.hierarchicalLevels;
+    const int leafFrame = pcs.isHighestLayer;
+    const int isIntrlArfBoost = (temporalLayer > 0 && !leafFrame);
+
+    const int rfLevel = (frameIsIntraOnly(pcs.frameType)) ? 5 /* KF_STD */
+        : (temporalLayer == 0)                            ? 4 /* GF_ARF_STD */
+        : !leafFrame                                      ? 3 /* GF_ARF_LOW */
+                                                          : 0 /* INTER_NORMAL */;
+
+    // Set qindex calc method; r0-based using qstep or ref-frame based
+    const bool useQstepBasedQCalc = r0Qps;
+    // Since many frames can be processed at the same time, storing/using
+    // arf_q in rc param is not sufficient and will create a run to run.
+    // So, for each frame, arf_q is updated based on the qp of its
+    // references.
+    rc.arfQ = ref0BaseQIdx;
+    if (pcs.sliceType == kBslice && pcs.refList1CountTry) {
+        rc.arfQ = std::max(rc.arfQ, ref1BaseQIdx);
+    }
+    // r0 scaling
+    if (frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+        }
+        // Scale r0 based on the GOP structure
+        pcs.r0 /= kTplHlIsliceDivFactor[hierarchicalLevels];
+
+        // when frames_to_key not available, i.e. in 1 pass encoding
+        rc.kfBoost = getCqpKfBoostFromR0(pcs.r0, -1, inputResolution);
+        const int maxBoost = (int)usedTplFrameNum * kCrfKb;
+        rc.kfBoost = rc.kfBoost < maxBoost ? rc.kfBoost : maxBoost;
+    } else {
+        if (useQstepBasedQCalc) {
+            if (pcs.tplCtrls.r0AdjustFactor) {
+                pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+                // Scale r0 based on the GOP structure
+                pcs.r0 /= kTplHlBaseFrameDivFactor[hierarchicalLevels];
+            }
+        }
+        const int numStatsRequiredForGfuBoost = tplGroupSize + (1 << hierarchicalLevels);
+        double minBoostFactor = 1 << (hierarchicalLevels >> 1);
+        if (hierarchicalLevels & 1) {
+            minBoostFactor *= 1.4142135623730950488016887242097 /* CONST_SQRT2, utility.h:166 */;
+        }
+        rc.gfuBoost = getGfuBoostFromR0Lap(minBoostFactor, kMaxGfuBoostFactor, pcs.r0,
+                                           numStatsRequiredForGfuBoost);
+    }
+
+    if (useQstepBasedQCalc) {
+        const unsigned int r0WeightIdx = !frameIsIntraOnly(pcs.frameType) + !!temporalLayer;
+        double weight = kR0Weight[r0WeightIdx];
+        // adjust the weight for base layer frames with shorter minigops
+        if (ladMg && !frameIsIntraOnly(pcs.frameType) &&
+            ((std::uint32_t)tplGroupSize < (std::uint32_t)(2 << hierarchicalLevels))) {
+            weight = std::min(weight + 0.1, 1.0);
+        }
+
+        double qstepRatio = std::sqrt(pcs.r0) * weight * kQpScaleCompressWeight[qpScaleCompressStrength];
+        if (qpScaleCompressStrength) {
+            // clamp qstep_ratio so it doesn't get past the weight value
+            qstepRatio = std::min(weight, qstepRatio);
+        }
+
+        const int qindexFromQstepRatio = getQIndexFromQstepRatio(qindex, qstepRatio, bitDepth);
+        if (!frameIsIntraOnly(pcs.frameType)) {
+            rc.arfQ = qindexFromQstepRatio;
+        }
+        activeBestQuality = std::min(std::max(qindexFromQstepRatio, rc.bestQuality), qindex);
+        activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+    } else {
+        activeBestQuality = cqLevel;
+
+        if (isIntrlArfBoost && !frameIsIntraOnly(pcs.frameType) && !leafFrame) {
+            std::uint8_t refTmpLayer = (std::uint8_t)ref0TmpLayer;
+            if (pcs.sliceType == kBslice && pcs.refList1CountTry) {
+                refTmpLayer = std::max(refTmpLayer, (std::uint8_t)ref1TmpLayer);
+            }
+            activeBestQuality = rc.arfQ;
+            std::int8_t tmpLayerDelta = (std::int8_t)temporalLayer - (std::int8_t)refTmpLayer;
+            if (rfLevel == 3 /* GF_ARF_LOW */) {
+                int w1 = kNonBaseQindexWeightRef[hierarchicalLevels];
+                int w2 = kNonBaseQindexWeightWq[hierarchicalLevels];
+
+                if (temporalLayer > 0 && hierarchicalLevels == 5) {
+                    w1 += refIntraPercentage;
+                }
+
+                while (tmpLayerDelta--) {
+                    activeBestQuality =
+                        (w1 * activeBestQuality + (w2 * cqLevel) + ((w1 + w2) / 2)) / (w1 + w2);
+                }
+            }
+        }
+    }
+
+    if (temporalLayer) {
+        activeBestQuality = std::max(activeBestQuality, rc.arfQ);
+    }
+    crfAdjustActiveBestAndWorstQuality(pcs, rc, rfLevel, &activeWorstQuality, &activeBestQuality, bitDepth);
+    pcs.topIndex = activeWorstQuality;
+    pcs.bottomIndex = activeBestQuality;
+    return activeBestQuality;
+}
+
+// ---- A9E S16: rc_crf_cqp.c non_base_boost (:371-391) +
+// cqp_qindex_calc (:392-462) ----
+
+// non_base_boost (rc_crf_cqp.c:371-391): verbatim.
+std::int8_t nonBaseBoost(int ref0SliceType, const std::uint8_t* sbIntra, std::uint32_t sbTotalCount) {
+    std::int8_t qBoost = 0;
+    std::uint32_t l0WasIntra = 0;
+    if (ref0SliceType != kIslice) {
+        for (std::uint32_t sbIndex = 0; sbIndex < sbTotalCount; sbIndex++) {
+            l0WasIntra += sbIntra[sbIndex];
+        }
+    }
+    if (l0WasIntra) {
+        const std::int8_t intraPercentage = (std::int8_t)((l0WasIntra * 100) / sbTotalCount);
+        qBoost = (std::int8_t)(intraPercentage >> 2);
+    }
+    return qBoost;
+}
+
+// cqp_qindex_calc (rc_crf_cqp.c:392-462): verbatim (the
+// TUNE_CQP_CHROMA_SSIM = 0 branch - the #if arm is the named park).
+int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra, int predStructure,
+                  const std::uint8_t* sbIntra, std::uint32_t sbTotalCount) {
+    if (allIntra) {
+        return qindex;
+    }
+    if (pcs.hierarchicalLevels == 0 && pcs.sliceType != kIslice) {
+        return qindex;
+    }
+    int q;
+    const double qVal = convertQindexToQ(qindex, bitDepth);
+
+    int offsetIdx = -1;
+    if (!pcs.isRef) {
+        offsetIdx = -1;
+    } else if (pcs.idrFlag) {
+        offsetIdx = 0;
+    } else {
+        offsetIdx = std::min(pcs.temporalLayerIndex + 1, 6 - 1 /* FIXED_QP_OFFSET_COUNT - 1 */);
+    }
+
+    double qValTarget = (offsetIdx == -1)
+        ? qVal
+        : std::max(qVal - (qVal * kPercents[pcs.hierarchicalLevels <= 4][offsetIdx] / 100.0), 0.0);
+
+    if (predStructure == 1 /* LOW_DELAY */) {
+        if (pcs.temporalLayerIndex) {
+            const std::int8_t boost = nonBaseBoost(pcs.ref0SliceType, sbIntra, sbTotalCount);
+            if (boost) {
+                qValTarget = std::max(0.0, qValTarget - (boost * qValTarget) / 100);
+            }
+        }
+    }
+    q = qindex + computeQdelta(qVal, qValTarget, bitDepth);
+
+    return q;
+}
+
+// ---- A9E S17: rc_crf_cqp.c svt_av1_rc_calc_qindex_crf_cqp (:463-581) ----
+// MAX_QP_VALUE (definitions.h:1646) is the landed kMaxQpValue; MAXQ is
+// the landed kMaxQ (both header constants).
+
+// svt_av1_rc_calc_qindex_crf_cqp (rc_crf_cqp.c:463-581): verbatim.
+int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, const CrfCqpCfgCarrier& cfg,
+                       const CodedFramesQueueCarrier& queue, bool qpScaling, bool tpl, bool twoPassMaxBitRate,
+                       int inputResolution, bool ladMg, int minQpAllowed, int bitDepth, int maxQpAllowed,
+                       const std::function<void()>& reinitRc) {
+    RcConfig localCfg{};
+    localCfg.minQpAllowed = minQpAllowed;
+    localCfg.maxQpAllowed = maxQpAllowed;
+    const std::uint8_t scsQp = ppcs.isStartupGop ? clampQp(localCfg, cfg.qp + cfg.startupQpOffset)
+                                                 : (std::uint8_t)cfg.qp;
+    const int scsQindex =
+        clampQindex(localCfg, kQuantizerToQindex[scsQp] + cfg.extendedCrfQindexOffset);
+
+    // if RC mode is 0, fixed QP is used
+    // QP scaling based on POC number for Flat IPPP structure
+    if (ppcs.seqParamChanged) {
+        rc.activeWorstQuality = scsQindex;
+    }
+
+    int newQindex = scsQindex;
+    if (ppcs.qpOnTheFly) {
+        newQindex = kQuantizerToQindex[ppcs.pictureQp];
+    } else {
+        if (qpScaling) {
+            // if CRF
+            if (tpl) {
+                if (pcs.pictureNumber == 0) {
+                    rc.activeWorstQuality = scsQindex;
+                    reinitRc();  // svt_av1_rc_init(scs)
+                }
+                newQindex = crfQindexCalc(rc, pcs, rc.activeWorstQuality, bitDepth, pcs.r0Qps, pcs.tplGroupSize,
+                                          pcs.usedTplFrameNum, inputResolution, ladMg, pcs.refIntraPercentage,
+                                          pcs.ref0BaseQIdx, pcs.ref1BaseQIdx, pcs.ref0TmpLayer, 0, 0);
+            } else {  // if CQP
+                newQindex = cqpQindexCalc(pcs, scsQindex, bitDepth, false, 2 /* RANDOM_ACCESS */);
+            }
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        if (cfg.useFixedQindexOffsets) {
+            if (cfg.useFixedQindexOffsets == 1) {
+                newQindex = scsQindex;
+            }
+            if (!frameIsIntraOnly(pcs.frameType)) {
+                newQindex += cfg.qindexOffsets[pcs.temporalLayerIndex];
+            } else {
+                newQindex += cfg.keyFrameQindexOffset;
+            }
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // Extended CRF range (63.25 - 70), add offset to compress QP scaling
+        if (cfg.qp == kMaxQpValue && cfg.extendedCrfQindexOffset) {
+            newQindex += (kMaxQ - newQindex) * cfg.extendedCrfQindexOffset / 56;
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // Luminance QP bias: gives more bitrate to darker scenes
+        if (cfg.luminanceQpBias) {
+            newQindex += (int32_t)std::rint(
+                -std::pow((255.0 - (double)ppcs.avgLuma) /
+                              (1024.0 / ((double)pcs.temporalLayerIndex * 4 *
+                                         (0.01 * (double)cfg.luminanceQpBias))),
+                          0.5) *
+                ((double)newQindex / 8.0));
+            newQindex = clampQindex(localCfg, newQindex);
+        }
+
+        // S-frame QP offset
+        if (ppcs.sframeQpOffset) {
+            const int newQp = clampQp(localCfg, ((newQindex + 2) >> 2) + ppcs.sframeQpOffset);
+            newQindex = clampQindex(localCfg, kQuantizerToQindex[newQp]);
+        }
+
+        if (qpScaling) {
+            // max bit rate is only active for 1 pass CRF
+            if (twoPassMaxBitRate) {
+                newQindex += crfAssignMaxRate(rc, pcs, queue, cfg.maxBitRate, 30.0, 0, 51, cfg.qp, maxQpAllowed,
+                                              1, 0.0);
+                newQindex = clampQindex(localCfg, newQindex);
+            }
+        }
+    }
+
+    // Calculate chroma qindex
+    int chromaQindex = newQindex;
+    if (frameIsIntraOnly(pcs.frameType)) {
+        chromaQindex += cfg.keyFrameChromaQindexOffset;
+    } else {
+        chromaQindex += cfg.chromaQindexOffsets[pcs.temporalLayerIndex];
+    }
+
+    if (cfg.tune == 3 /* TUNE_IQ */) {
+        // Constant chroma boost with gradual ramp-down for very high
+        // qindex levels
+        chromaQindex -= std::min(16, std::max(0, newQindex / 2 - 14));
+    }
+    chromaQindex = clampQindex(localCfg, chromaQindex);
+
+    // Calculate chroma delta q for Cb and Cr
+    ppcs.deltaQDc[1] = ppcs.deltaQAc[1] = std::min(63, std::max(-64, chromaQindex - newQindex));
+    ppcs.deltaQDc[2] = ppcs.deltaQAc[2] = std::min(63, std::max(-64, chromaQindex - newQindex));
+    if (cfg.tune == 5 /* TUNE_VMAF */) {
+        const int cfgOffset = frameIsIntraOnly(pcs.frameType)
+            ? cfg.keyFrameChromaQindexOffset
+            : cfg.chromaQindexOffsets[pcs.temporalLayerIndex];
+        const int baseChromaOffset = cfgOffset;
+        const float norm = (float)ppcs.vmafSharpeningAmount / 32768.0f;
+        float qpScale = (float)newQindex / 128.0f;
+        if (qpScale < 0.5f) {
+            qpScale = 0.5f;
+        }
+        if (qpScale > 2.0f) {
+            qpScale = 2.0f;
+        }
+        const int d = baseChromaOffset - (int)(70.0f * qpScale * norm + 0.5f);
+        ppcs.deltaQDc[1] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQAc[1] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQDc[2] = (std::int8_t)std::min(63, std::max(-64, d));
+        ppcs.deltaQAc[2] = (std::int8_t)std::min(63, std::max(-64, d));
+    }
+    ppcs.baseQIdx = newQindex;
+    return newQindex;
+}
+
+// ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
+// svt_av1_coded_frames_stat_calc (:672-781) ----
+
+// ---- A9E S19: rc_aq.c sb_setup_lambda (:453-504) +
+// svt_aom_sb_qp_derivation_tpl_la (:511-548) ----
+
+namespace {
+
+// mi_size_wide / mi_size_high (common_utils.c:292-293, verbatim).
+const std::uint8_t kMiSizeWide[22] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+const std::uint8_t kMiSizeHigh[22] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+
+// coded_to_superres_mi (resize.h:71): verbatim; SCALE_NUMERATOR = 8
+// (resize.h:23).
+int codedToSuperresMi(int mi, int denom) {
+    return (mi * denom + 8 / 2) / 8;
+}
+
+// SVT_EFFECTIVE_HBD_MD (rc_aq.c:478): the effective bit-depth gate.
+bool svtEffectiveHbdMd(bool hbdMd) {
+    return hbdMd;
+}
+
+}  // namespace
+
+// sb_setup_lambda (rc_aq.c:453-504): verbatim.
+void sbSetupLambda(PcsCarrier& ppcs, const SbLambdaView& sb, std::uint8_t meQIndex,
+                   const double* tplRdmultScalingFactors, double* tplSbRdmultScalingFactors, int superresDenom,
+                   int enhancedUnscaledWidth, int miRows, int synthBlkSize, int seqSbSize, bool hbdMd) {
+    const int miCol = sb.orgX / 4;
+    const int miRow = sb.orgY / 4;
+
+    const int miColSr = codedToSuperresMi(miCol, superresDenom);
+    // ALIGN_POWER_OF_TWO(pixels, 3) >> 2 ??
+    const int miColsSr = ((enhancedUnscaledWidth + 15) / 16) << 2;
+    const int sbMiWidthSr = codedToSuperresMi(kMiSizeWide[seqSbSize], superresDenom);
+    const int bsizeBase = synthBlkSize == 32 ? 9 /* BLOCK_32X32 */ : 6 /* BLOCK_16X16 */;
+    const int numMiW = kMiSizeWide[bsizeBase];
+    const int numMiH = kMiSizeHigh[bsizeBase];
+    const int numCols = (miColsSr + numMiW - 1) / numMiW;
+    const int numRows = (miRows + numMiH - 1) / numMiH;
+    const int numBcols = (sbMiWidthSr + numMiW - 1) / numMiW;
+    const int numBrows = (kMiSizeHigh[seqSbSize] + numMiH - 1) / numMiH;
+
+    std::int32_t baseBlockCount = 0;
+    double logSum = 0.0;
+
+    for (int row = miRow / numMiW; row < numRows && row < miRow / numMiW + numBrows; ++row) {
+        for (int col = miColSr / numMiH; col < numCols && col < miColSr / numMiH + numBcols; ++col) {
+            const int index = row * numCols + col;
+            logSum += std::log(tplRdmultScalingFactors[index]);
+            ++baseBlockCount;
+        }
+    }
+
+    const int bitDepth = svtEffectiveHbdMd(hbdMd) ? 10 : 8;
+    const double origRdmult = (double)computeRdMult(ppcs, (std::uint8_t)ppcs.baseQIdx, (std::uint8_t)ppcs.baseQIdx,
+                                                    bitDepth, false, false);
+    const double newRdmult = (double)computeRdMult(ppcs, (std::uint8_t)sb.qindex, meQIndex, bitDepth, false, false);
+    const double scalingFactor = newRdmult / origRdmult;
+    //double scale_adj = exp(log(scaling_factor) - log_sum / base_block_count);
+    const double scaleAdj = scalingFactor / std::exp(logSum / (double)baseBlockCount);
+
+    for (int row = miRow / numMiW; row < numRows && row < miRow / numMiW + numBrows; ++row) {
+        for (int col = miColSr / numMiH; col < numCols && col < miColSr / numMiH + numBcols; ++col) {
+            const int index = row * numCols + col;
+            tplSbRdmultScalingFactors[index] =
+                scaleAdj * tplRdmultScalingFactors[index];
+        }
+    }
+    ppcs.blkLambdaTuning = true;
+}
+
+// svt_aom_sb_qp_derivation_tpl_la (rc_aq.c:511-548): verbatim.
+void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs, std::uint16_t sbCntPcs,
+                         bool frameSuperresEnabled, bool frameResizeEnabled, bool r0DeltaQpQuant,
+                         bool r0DeltaQpMd, bool tplIsValid, const double* tplBeta, SbLambdaView* sbs,
+                         const std::uint8_t* b64MeQindex, const double* tplRdmultScalingFactors,
+                         double* tplSbRdmultScalingFactors, int superresDenom, int enhancedUnscaledWidth,
+                         int miRows, int synthBlkSize, int seqSbSize, bool hbdMd) {
+    if (r0DeltaQpQuant) {
+        ppcs.deltaQPresent = true;
+    }
+
+    // super res pictures scaled with different sb count, should use
+    // sb_total_count for each picture
+    std::uint16_t sbCnt = sbCntScs;
+    if (frameSuperresEnabled || frameResizeEnabled) {
+        sbCnt = sbCntPcs;
+    }
+    if (r0DeltaQpMd && tplIsValid == true) {
+        for (std::uint32_t sbAddr = 0; sbAddr < sbCnt; ++sbAddr) {
+            const double beta = tplBeta[sbAddr];
+            int offset = getDeltaqOffset(bitDepth, sbs[sbAddr].qindex, beta, ppcs.sliceType == kIslice);
+            offset = std::min(offset, 9 * 4 - 1);
+            offset = std::max(offset, -9 * 4 + 1);
+
+            // read back SB qindex value, and add TPL boost on top
+            // q_index 0 is lossless, and is currently not supported in
+            // SVT-AV1
+            sbs[sbAddr].qindex =
+                (std::int16_t)clip3((int)((std::int16_t)sbs[sbAddr].qindex + (std::int16_t)offset), 1, kMaxQ);
+
+            sbSetupLambda(ppcs, sbs[sbAddr], b64MeQindex[sbs[sbAddr].index], tplRdmultScalingFactors,
+                          tplSbRdmultScalingFactors, superresDenom, enhancedUnscaledWidth, miRows, synthBlkSize,
+                          seqSbSize, hbdMd);
+        }
+    }
+}
+
+// ---- A9E S20: rc_vbr_cbr.c svt_av1_rc_process_rate_allocation
+// (:779-806): verbatim; the composition walks the landed callees.
+
+// svt_av1_rc_process_rate_allocation (rc_vbr_cbr.c:779-806): verbatim.
+void rcProcessRateAllocation(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, TwoPassCarrier& twopass,
+                             RcIntervalParamCarrier& rcParam, FirstpassStatsCarrier* totalStats,
+                             FirstpassStatsCarrier* totalLeftStats, const FirstpassStatsCarrier* statsInStart,
+                             bool resetGate, std::int64_t bandwidth, std::int64_t targetBitRate,
+                             double newFramerate, int frameRateNumerator, int frameRateDenominator,
+                             int hierarchicalLevels, int vbrmaxSection, int vbrminSection, int intraPeriodLength,
+                             int mbRows, int ladMg, int framesInSw, bool gopConstraintRc, int encoderBitDepth,
+                             bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
+                             int inputResolution, GfGroupMemberView* gfGroup, GfGroupPocView* gfGroupPoc,
+                             bool headIncompMgFrame, std::int64_t& lastFrameAccumulated, double totalStatsCount,
+                             bool rtc, bool resizeDynamic, bool singlePass, bool lowDelay,
+                             const std::function<void()>& reinitRc) {
+    if (resetGate) {
+        setRcBufferSizes(rc, rcCfg, bandwidth);
+        reinitRc();  // svt_av1_rc_init(scs) - the seam closure consumes
+                     // the frame-rate pair + the rcInit walls caller-side
+    }
+    (void)frameRateNumerator;    // the reinitRc seam's walls
+    (void)frameRateDenominator;  // the reinitRc seam's walls
+
+    const int updateType = pcs.updateType;
+    if (pcs.tplCtrls.enable && pcs.r0 != 0 &&
+        (updateType == kSvtAv1KfUpdate || updateType == kSvtAv1GfUpdate || updateType == kSvtAv1ArfUpdate)) {
+        processTplStatsFrameKfGfuBoost(pcs, rc, inputResolution);
+    }
+
+    if (rcCfg.mode == kRcCbr) {
+        ResizePendingCarrier pending{};
+        onePassRtRateAlloc(rc, rcCfg, pcs, newFramerate, rtc, resizeDynamic, singlePass, lowDelay,
+                           false /* rcResetFlag */, intraPeriodLength, maxInputLumaWidth, maxInputLumaHeight,
+                           0 /* frameUpdated */, pending);
+    } else {
+        // (the stat_file_mutex block/release pair :792/:802 - the named
+        // park)
+
+        restoreParam(pcs, rc, twopass, statsInStart, totalStats, lastFrameAccumulated, rcParam,
+                     false /* enableDecOrder */, false /* lapRc */, gopConstraintRc, hierarchicalLevels,
+                     intraPeriodLength, ladMg);
+        processRcStat(pcs, rc, rcCfg, twopass, totalStats, totalLeftStats, statsInStart, gfGroup, gfGroupPoc,
+                      headIncompMgFrame, false /* lapRc */, 1 /* passes */, encoderBitDepth, rcCfg.underShootPct,
+                      rcCfg.overShootPct, firstPassDownsample, maxInputLumaWidth, maxInputLumaHeight,
+                      intraPeriodLength, rcParam, targetBitRate, newFramerate, vbrmaxSection, vbrminSection,
+                      mbRows, ladMg, framesInSw, false /* encSecondPass */, gopConstraintRc);
+        av1SetTargetRate(rc, pcs, (std::int64_t)totalStatsCount);
+        storeParam(twopass, rcParam);
+    }
+}
+
+namespace {
+
+// the shared sliding-window walk (crfAssignMaxRate's :60-:74 shape):
+// the start/end derivation, the two-pass clamp, the max-bits bump and
+// the spent/coded loop.
+struct CrfWindow {
+    int framesInSw;
+    std::int64_t maxBitsSw;
+    std::int64_t spentBitsSw;
+    int codedFramesNumSw;
+};
+
+CrfWindow crfWindowScan(const CodedFramesQueueCarrier& queue, std::uint64_t pictureNumber, int framesInSwIn,
+                        std::uint8_t scsPasses, double totalStatsCount, std::int64_t maxBitRate, double frameRate,
+                        int mbrOverShootPct) {
+    CrfWindow w{};
+    w.framesInSw = framesInSwIn;
+    std::int64_t spentBitsSw = 0;
+    int codedFramesNumSw = 0;
+    const int startIndex =
+        (int)(((std::uint64_t)pictureNumber / (std::uint64_t)framesInSwIn) * (std::uint64_t)framesInSwIn) %
+        kCodedFramesStatQueueMaxDepth;
+    int endIndex = startIndex + framesInSwIn;
+    w.framesInSw = (scsPasses > 1) ? std::min(endIndex, (int)totalStatsCount) - startIndex : framesInSwIn;
+    std::int64_t maxBitsSw = (std::int64_t)(maxBitRate * ((double)w.framesInSw / frameRate));
+    maxBitsSw += maxBitsSw * mbrOverShootPct / 100;
+    for (int index = startIndex; index < endIndex; index++) {
+        const int queueEntryIndex =
+            (index > kCodedFramesStatQueueMaxDepth - 1) ? index - kCodedFramesStatQueueMaxDepth : index;
+        const std::int64_t bits = queue.frameTotalBitActual[queueEntryIndex];
+        spentBitsSw += (bits > 0) ? bits : 0;
+        codedFramesNumSw += (bits > 0) ? 1 : 0;
+    }
+    w.maxBitsSw = maxBitsSw;
+    w.spentBitsSw = spentBitsSw;
+    w.codedFramesNumSw = codedFramesNumSw;
+    return w;
+}
+
+}  // namespace
+
+// capped_crf_reencode (rc_crf_cqp.c:582-671): verbatim.
+void cappedCrfReencode(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, int* q,
+                       std::int64_t maxBitRate, double frameRate, int mbrOverShootPct, int qp, int minQpAllowed,
+                       int maxQpAllowed, std::uint8_t scsPasses, double totalStatsCount) {
+    const CrfWindow w =
+        crfWindowScan(queue, pcs.pictureNumber, (int)rc.rateAveragePeriod, scsPasses, totalStatsCount, maxBitRate,
+                      frameRate, mbrOverShootPct);
+    const std::int64_t availableBitSw = std::max(w.maxBitsSw - w.spentBitsSw, (std::int64_t)0);
+
+    const int remainingFrames = w.framesInSw - w.codedFramesNumSw;
+    const int availableBitRatio = (int)(100 * availableBitSw / w.maxBitsSw);
+    const int availableFramesRatio = 100 * remainingFrames / w.framesInSw;
+
+    const int worstQuality = kQuantizerToQindex[maxQpAllowed];
+    if (*q < worstQuality && pcs.projectedFrameSize > pcs.maxFrameSize && pcs.temporalLayerIndex == 0) {
+        const int refQindex = rc.activeWorstQuality;
+        const double refQ = convertQindexToQ(refQindex, pcs.encoderBitDepth);
+        const std::int64_t refBits = (std::int64_t)pcs.projectedFrameSize;
+        const std::int64_t targetBits = pcs.maxFrameSize;
+        int low = rc.bestQuality;
+        int high = rc.worstQuality;
+
+        while (low < high) {
+            const int mid = (low + high) >> 1;
+            const double qTmp1 = convertQindexToQ(mid, pcs.encoderBitDepth);
+            const int midBits = (int)(refBits * refQ / qTmp1);
+
+            if (midBits > targetBits) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        const int tmpQ = low;
+
+        RcConfig localCfg{};
+        localCfg.minQpAllowed = minQpAllowed;
+        localCfg.maxQpAllowed = maxQpAllowed;
+        rc.activeWorstQuality = clampQindex(localCfg, tmpQ);
+        pcs.topIndex = rc.activeWorstQuality;
+        pcs.qHigh = rc.activeWorstQuality;
+    }
+    // Decrease the active worse quality based on the projected frame
+    // size and max frame size
+    else if (pcs.projectedFrameSize < pcs.maxFrameSize && pcs.temporalLayerIndex == 0 &&
+             pcs.loopCount == 0 && rc.activeWorstQuality > kQuantizerToQindex[qp] &&
+             (availableBitRatio > availableFramesRatio)) {
+        if (pcs.projectedFrameSize < pcs.maxFrameSize / 3) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 5;
+        } else if (pcs.projectedFrameSize < pcs.maxFrameSize / 2) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 8;
+        } else if (pcs.projectedFrameSize < 2 * pcs.maxFrameSize / 3) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 12;
+        }
+
+        rc.activeWorstQuality =
+            clip3(rc.activeWorstQuality, (int)kQuantizerToQindex[qp], (int)kQuantizerToQindex[maxQpAllowed]);
+    }
+    (void)q;
+}
+
+// svt_av1_coded_frames_stat_calc (rc_crf_cqp.c:672-781): verbatim.
+void codedFramesStatCalc(RcControl& rc, PcsCarrier& pcs, CodedFramesQueueCarrier& queue,
+                         std::uint32_t& queueHeadIndex, double frameRate, double maxBitRate,
+                         bool endOfSequenceFlag) {
+    (void)frameRate;
+    (void)maxBitRate;
+    bool moveSlideWindowFlag = true;
+    // Determine offset from the Head Ptr
+    int queueEntryIndex =
+        (int)(pcs.pictureNumber - (std::uint64_t)queue.entries[queueHeadIndex].pictureNumber);
+    queueEntryIndex += (int)queueHeadIndex;
+    queueEntryIndex = (queueEntryIndex > kCodedFramesStatQueueMaxDepth - 1)
+        ? queueEntryIndex - kCodedFramesStatQueueMaxDepth
+        : queueEntryIndex;
+
+    CodedFramesStatsEntryView* queueEntryPtr = &queue.entries[queueEntryIndex];
+    queueEntryPtr->frameTotalBitActual = (std::int64_t)pcs.totalNumBits;
+    queueEntryPtr->pictureNumber = pcs.pictureNumber;
+    queueEntryPtr->endOfSequenceFlag = endOfSequenceFlag;
+
+    moveSlideWindowFlag = true;
+    while (moveSlideWindowFlag) {
+        {
+            bool eosFlag = true;
+            // Check if the sliding window condition is valid
+            std::uint32_t queueEntryIndexTemp = queueHeadIndex;
+            if (queue.entries[queueEntryIndexTemp].frameTotalBitActual != -1) {
+                eosFlag = queue.entries[queueEntryIndexTemp].endOfSequenceFlag;
+            } else {
+                eosFlag = false;
+            }
+            while (moveSlideWindowFlag && !eosFlag &&
+                   queueEntryIndexTemp < queueHeadIndex + (std::uint32_t)rc.rateAveragePeriod) {
+                const std::uint32_t queueEntryIndexTemp2 =
+                    (queueEntryIndexTemp > kCodedFramesStatQueueMaxDepth - 1)
+                        ? queueEntryIndexTemp - kCodedFramesStatQueueMaxDepth
+                        : queueEntryIndexTemp;
+
+                moveSlideWindowFlag = moveSlideWindowFlag &&
+                    (queue.entries[queueEntryIndexTemp2].frameTotalBitActual != -1);
+
+                if (queue.entries[queueEntryIndexTemp2].frameTotalBitActual != -1) {
+                    // check if it is the last frame. If we have reached
+                    // the last frame, we would output the buffered
+                    // frames in the Queue.
+                    eosFlag = queue.entries[queueEntryIndexTemp2].endOfSequenceFlag;
+                } else {
+                    eosFlag = false;
+                }
+                queueEntryIndexTemp++;
+            }
+        }
+        if (moveSlideWindowFlag) {
+            // get a new entry spot
+            queueEntryPtr = &queue.entries[queueHeadIndex];
+            // (the max/min_bit_actual_per_gop block is the reference's
+            // own #if DEBUG_RC_CAP_LOG - dead in the reference build;
+            // named park)
+
+            // Reset the Queue Entry
+            queueEntryPtr->pictureNumber += kCodedFramesStatQueueMaxDepth;
+            queueEntryPtr->frameTotalBitActual = -1;
+
+            // Increment the Queue head Ptr
+            queueHeadIndex = (queueHeadIndex == kCodedFramesStatQueueMaxDepth - 1)
+                ? 0
+                : queueHeadIndex + 1;
+        }
+    }
+}
+
+// store_param (rc_vbr_cbr.c:766-778): verbatim.
+void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
+    rcParam.kfGroupBits = twopass.kfGroupBits;
+    rcParam.kfGroupErrorLeft = twopass.kfGroupErrorLeft;
+}
+
+// restore_two_pass_param (rc_vbr_cbr.c:689-724): verbatim.
+void restoreTwoPassParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                         const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                         std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                         bool enableDecOrder, bool lapRc, bool gopConstraintRc) {
+    (void)rc;
+    if (enableDecOrder == 1 && lapRc && pcs.temporalLayerIndex == 0) {
+        for (std::uint64_t numFrames = pcs.statsInOffset; numFrames < pcs.statsInEndOffset; ++numFrames) {
+            const FirstpassStatsCarrier* curFrame = statsInStart + numFrames;
+            if ((std::int64_t)curFrame->frame > lastFrameAccumulated) {
+                accumulateStats(totalStats, curFrame);
+                lastFrameAccumulated = (std::int64_t)curFrame->frame;
+            }
+        }
+    }
+
+    // The walk rewire: stats_in = start + offset; stats_in_end = start +
+    // end_offset - the base-relative window (count = end - offset, pos 0).
+    twopass.statsIn = statsInStart + pcs.statsInOffset;
+    twopass.statsInCount = (int)pcs.statsInEndOffset - (int)pcs.statsInOffset;
+    twopass.statsInPos = 0;
+    twopass.kfGroupBits = rcParam.kfGroupBits;
+    twopass.kfGroupErrorLeft = rcParam.kfGroupErrorLeft;
+    if (gopConstraintRc) {
+        twopass.extendMinq = rcParam.extendMinq;
+        twopass.extendMaxq = rcParam.extendMaxq;
+        twopass.extendMinqFast = rcParam.extendMinqFast;
+        rc.vbrBitsOffTarget = rcParam.vbrBitsOffTarget;
+        rc.vbrBitsOffTargetFast = rcParam.vbrBitsOffTargetFast;
+        rc.rollingTargetBits = rcParam.rollingTargetBits;
+        rc.rollingActualBits = rcParam.rollingActualBits;
+        rc.rateErrorEstimate = rcParam.rateErrorEstimate;
+        rc.totalActualBits = rcParam.totalActualBits;
+        rc.totalTargetBits = rcParam.totalTargetBits;
+    }
+}
+
+// restore_param (rc_vbr_cbr.c:725-765): the composition.
+void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                  const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                  std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                  bool enableDecOrder, bool lapRc, bool gopConstraintRc, int scsHierarchicalLevels,
+                  int intraPeriodLength, int ladMg) {
+    if (gopConstraintRc && rcParam.firstPoc == (std::uint64_t)pcs.pictureNumber) {
+        rcParam.rollingTargetBits = rc.avgFrameBandwidth;
+        rcParam.rollingActualBits = rc.avgFrameBandwidth;
+    }
+
+    restoreTwoPassParam(pcs, rc, twopass, statsInStart, totalStats, lastFrameAccumulated, rcParam,
+                        enableDecOrder, lapRc, gopConstraintRc);
+
+    int keyMax = intraPeriodLength + 1;
+    const std::int64_t lastFrameDiff =
+        (int)(twopass.statsIn[twopass.statsInCount - 1].frame - pcs.lastIdrPicture + 1);
+    if (lapRc) {
+        if (scsHierarchicalLevels != pcs.hierarchicalLevels || pcs.endOfSequenceRegion) {
+            keyMax = (int)std::min((std::int64_t)keyMax, lastFrameDiff);
+        }
+    } else {
+        keyMax = (int)std::min((std::int64_t)keyMax, lastFrameDiff);
+    }
+
+    // For the last minigop of the sequence, when look ahead is not long
+    // enough to find the GOP size, the GOP size is set to kf_cfg->
+    // key_freq_max and the kf_group_bits is calculated based on that.
+    // However, when we get closer to the end, the end of sequence will be
+    // in the look ahead and frames_to_key is updated. In this case,
+    // kf_group_bits is calculated based on the new GOP size
+    rc.framesSinceKey = (int)(pcs.decodeOrder - (std::uint64_t)pcs.lastIdrPicture);
+    rc.framesToKey = keyMax - rc.framesSinceKey;
+    if (lapRc && ((intraPeriodLength + 1) != rc.framesSinceKey) &&
+        (ladMg + 1) * (1 << scsHierarchicalLevels) < intraPeriodLength &&
+        (scsHierarchicalLevels != pcs.hierarchicalLevels || pcs.endOfSequenceRegion) &&
+        !rcParam.endOfSeqSeen) {
+        twopass.kfGroupBits = (std::int64_t)rc.framesToKey * twopass.kfGroupBits /
+            (intraPeriodLength + 1 - rc.framesSinceKey);
+        rcParam.endOfSeqSeen = 1;
+    }
+}
+
+// ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
+
+// get_ref_intra_percentage (rc_process.c:65-94): verbatim; the uint8 +=
+// storage quirk preserved (int promotion, uint8 truncation).
+void getRefIntraPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                           const RefStatsView& refL1, std::uint8_t& intraPerc) {
+    if (sliceType == kIslice) {
+        intraPerc = 100;
+        return;
+    }
+
+    std::uint8_t iperc = 0;
+    std::uint8_t refCnt = 0;
+    if (refL0.sliceType != kIslice) {
+        iperc = refL0.intraCodedArea;
+        refCnt++;
+    }
+    if (sliceType == kBslice && refList1CountTry) {
+        if (refL1.sliceType != kIslice) {
+            iperc += refL1.intraCodedArea;
+            refCnt++;
+        }
+    }
+
+    if (refCnt) {
+        intraPerc = (std::uint8_t)(iperc / refCnt);
+    } else {
+        intraPerc = 0;
+    }
+}
+
+// get_ref_skip_percentage (rc_process.c:95-116): verbatim.
+void getRefSkipPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                          const RefStatsView& refL1, std::uint8_t& skipArea) {
+    if (sliceType == kIslice) {
+        skipArea = 0;
+        return;
+    }
+
+    std::uint8_t skipPerc = 0;
+
+    skipPerc += (refL0.sliceType == kIslice) ? 0 : refL0.skipCodedArea;
+    if (sliceType == kBslice && refList1CountTry) {
+        skipPerc += (refL1.sliceType == kIslice) ? 0 : refL1.skipCodedArea;
+
+        // if have two frames, divide the skip_perc by 2 to get the avg
+        // skip area
+        skipPerc >>= 1;
+    }
+    skipArea = skipPerc;
+}
+
+// get_ref_hp_percentage (rc_process.c:117-142): verbatim.
+void getRefHpPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                        const RefStatsView& refL1, std::int16_t& hpArea) {
+    if (sliceType == kIslice) {
+        hpArea = -1;
+        return;
+    }
+
+    const std::int8_t hpPercL0 = refL0.sliceType == kIslice ? (std::int8_t)-1 : refL0.hpCodedArea;
+
+    std::int8_t hpPercL1 = -1;
+    if (sliceType == kBslice && refList1CountTry) {
+        hpPercL1 = refL1.sliceType == kIslice ? (std::int8_t)-1 : refL1.hpCodedArea;
+    }
+    if (hpPercL0 == -1 && hpPercL1 == -1) {
+        hpArea = -1;
+    } else if (hpPercL1 == -1) {
+        hpArea = hpPercL0;
+    } else if (hpPercL0 == -1) {
+        hpArea = hpPercL1;
+    } else {
+        hpArea = (std::int16_t)((hpPercL0 + hpPercL1) >> 1);
+    }
+}
+
+// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-237): verbatim.
+// The C arithmetic: int64 * uint64 -> uint64 (the product wraps mod 2^64
+// exactly like the reference), / double -> the uint64 converts to double
+// for the division, then the (int) cast truncates.
+void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
+                                 double gfGroupErr) {
+    // For key frames the frame target rate is already set
+    const int frameIndex = (pcs.sliceType == kIslice) ? 1 : 0;
+    for (int idx = frameIndex; idx < pcs.gfInterval; ++idx) {
+        gfGroup[idx].baseFrameTarget =
+            (int)((std::uint64_t)gfGroupBits * gfGroup[idx].totalNumBits / gfGroupErr);
+    }
+}
+
+// gf_group_rate_assingment (pass2_strategy.c:475-510): the composition.
+void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup,
+                           GfGroupStatsCarrier& gfStats, int& useAltRef, std::uint8_t passes,
+                           bool encSecondPass, bool lapRc, int vbrmaxSection, int hierarchicalLevels,
+                           int intraPeriodLength, int framesInSw, int ladMg, std::int64_t targetBitRate,
+                           int mbRows, int encoderBitDepth, bool firstPassDownsample, int maxInputLumaWidth,
+                           int maxInputLumaHeight, int underShootPct, int overShootPct, bool gopConstraintRc) {
+    const int startPos = twopass.statsInPos;  // reset_fpf_position's arg
+    calculateGfStats(pcs, rc, gfStats, thisFrame, useAltRef, twopass);
+
+    // Calculate the bits to be allocated to the gf/arf group as a whole
+    rc.gfGroupBits = calculateTotalGfGroupBits(rc, vbrmaxSection, twopass, lapRc, ladMg, hierarchicalLevels,
+                                               intraPeriodLength, framesInSw, gfStats.gfGroupErr);
+    // Calculate an estimate of the maxq needed for the group.
+    calculateActiveWorstQuality(pcs, gfStats, rc, targetBitRate, mbRows, encoderBitDepth, firstPassDownsample,
+                                maxInputLumaWidth, maxInputLumaHeight, underShootPct, overShootPct,
+                                gopConstraintRc, passes == kEncSinglePass, passes == 2);
+
+    // Adjust KF group bits and error remaining.
+    twopass.kfGroupErrorLeft -= (std::int64_t)gfStats.gfGroupErr;
+
+    // Reset the file position.
+    twopass.statsInPos = startPos;
+    if (passes == 2 && encSecondPass) {
+        av1GopBitAllocationSamePred(pcs, gfGroup, rc.gfGroupBits, gfStats.gfGroupErr);
+    } else {
+        av1GopBitAllocation(pcs, rc, gfGroup, (1 << hierarchicalLevels), pcs.frameType == kKeyFrame, useAltRef,
+                            rc.gfGroupBits);
+    }
+}
+
+// svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver.
+void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
+                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
+                   const FirstpassStatsCarrier* statsInStart, GfGroupMemberView* gfGroup,
+                   GfGroupPocView* gfGroupPoc, bool headIncompMgFrame, bool lapRc, std::uint8_t passes,
+                   int encoderBitDepth, int underShootPct, int overShootPct, bool firstPassDownsample,
+                   int maxInputLumaWidth, int maxInputLumaHeight, int intraPeriodLength,
+                   RcIntervalParamCarrier& rcParam, std::int64_t targetBitRate, double newFramerate,
+                   int vbrmaxSection, int vbrminSection, int mbRows, int ladMg, int framesInSw,
+                   bool encSecondPass, bool gopConstraintRc) {
+    FirstpassStatsCarrier thisFrame{};
+
+    processFirstPassStats(pcs, rc, rcCfg, twopass, thisFrame, totalStats, totalLeftStats, statsInStart, lapRc,
+                          passes, encoderBitDepth, underShootPct, overShootPct, firstPassDownsample,
+                          maxInputLumaWidth, maxInputLumaHeight);
+
+    // Keyframe and section processing.
+    if (frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) {
+        if (lapRc) {
+            lapRcInit(twopass, thisFrame, vbrminSection, vbrmaxSection, targetBitRate, newFramerate);
+        }
+        // Rate assignment for the next kf group
+        kfGroupRateAssignment(pcs, rc, twopass, thisFrame, rcParam, lapRc, intraPeriodLength, targetBitRate,
+                              newFramerate, vbrmaxSection, passes);
+    }
+    // Define a new GF/ARF group. (Should always enter here for key frames).
+    isNewGfGroup(pcs, gfGroupPoc, headIncompMgFrame);
+    if (pcs.isNewGfGroup) {
+        // For 1 pass VBR, as the look ahead moves, the kf_group_error_left
+        // changes. It is because in modified_error calculation, av_weight
+        // and av_err depend on total_stats, which gets updated. So, we
+        // recalculate kf_group_error_left for each mini gop except the
+        // first one after KF
+        if (!(frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) && lapRc) {
+            twopass.kfGroupErrorLeft = (int)lapRcGroupErrorCalc(twopass, thisFrame, rc.framesToKey);
+        }
+
+        GfGroupStatsCarrier gfStats{};
+        int useAltRef = 0;
+        gfGroupRateAssignment(pcs, rc, twopass, thisFrame, gfGroup, gfStats, useAltRef, passes, encSecondPass,
+                              lapRc, vbrmaxSection, pcs.hierarchicalLevels, intraPeriodLength, framesInSw,
+                              ladMg, targetBitRate, mbRows, encoderBitDepth, firstPassDownsample,
+                              maxInputLumaWidth, maxInputLumaHeight, underShootPct, overShootPct,
+                              gopConstraintRc);
+    }
 }
 
 // lap_rc_init (pass2_strategy.c:512-555): verbatim; DOUBLE_DIVIDE_CHECK
@@ -4189,6 +5723,31 @@ void storeExtendedGroup(LadPcsView& head, const LadQueueCarrier& queue, std::uin
                          headInputResolution);
             out.tplGroup[picIndex]->tplParamsReady = 1;
         }
+    }
+}
+
+// ---- A9E: initial_rc_process.c (the LAD queue tails) ----
+
+// get_lad_q_size (initial_rc_process.c:103-116): verbatim; the ++idx walk
+// has no OUT_Q_ADVANCE wrap (the reference's own shape, pinned).
+std::uint32_t getLadQSize(const LadQueueCarrier& queue, std::uint32_t head) {
+    std::uint32_t size = 0;
+    std::uint32_t idx = head;
+    const LadPcsView* queueEntry = queue.cirBuf[idx];
+    while (queueEntry != NULL) {
+        queueEntry = queue.cirBuf[++idx];
+        size++;
+    }
+    return size;
+}
+
+// push_to_lad_queue (initial_rc_process.c:137-149): verbatim minus the
+// NDEBUG-dropped assert and the SVT_ERROR print (the reference's own else
+// arm stores nothing either).
+void pushToLadQueue(LadPcsView* pcs, const LadQueueCarrier& queue) {
+    const std::uint32_t entryIdx = pcs->decodeOrder % queue.cirBufSize;
+    if (queue.cirBuf[entryIdx] == NULL) {
+        queue.cirBuf[entryIdx] = pcs;
     }
 }
 

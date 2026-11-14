@@ -638,3 +638,57 @@ TEST_CASE("process_lad_queue pass_thru and the end-of-sequence clamp") {
         CHECK(ladPcs[0].endOfSequenceRegion == true);  // the clamp still writes the region
     }
 }
+
+// ---- A9E S2: initial_rc_process.c get_lad_q_size (:103-116) +
+// push_to_lad_queue (:137-149) ----
+// PARKED (named): print_lad_queue (:117-136, the SVT_LOG debug dump - dead
+// debug surface), irc_send_picture_out (:150-160, the svt_get_empty_object /
+// svt_post_full_object fifo wall).
+
+TEST_CASE("get_lad_q_size counts the distance to the terminator, quirk included") {
+    // The reference's own walk: idx starts AT the head and the while-loop
+    // PRE-increments, so the head entry itself is never counted and the
+    // walk reads head+1, head+2, ... (no OUT_Q_ADVANCE wrap) until a NULL.
+    // FINDING (the reference's own arithmetic, pinned): the size++
+    // happens on EVERY read INCLUDING the final NULL read, so the return
+    // is the DISTANCE head->terminator, not the entry count - e.g. the
+    // 8-slot fixture with entries [0..6] and the terminator at [7]
+    // reports 7 from head 0. (The function's only reference caller is
+    // print_lad_queue - the debug dump; the body is ported 1:1 anyway.)
+    ladFill();
+    l15_rc::LadQueueCarrier q = ladCarrier();
+    // entries [0..6], NULL at [7]: distance 0 -> 7.
+    CHECK(l15_rc::getLadQSize(q, 0) == 7);
+    // head 2 -> distance 2 -> 7 = 5.
+    CHECK(l15_rc::getLadQSize(q, 2) == 5);
+    // head 6 -> distance 6 -> 7 = 1.
+    CHECK(l15_rc::getLadQSize(q, 6) == 1);
+    // head 7 (the terminator itself): the first read cir_buf[8] is the
+    // reference's own out-of-window read (the raw ++idx has no bound) -
+    // the fixture sizes the buffer one past so the walk observes the same
+    // NULL and returns 0.
+    CHECK(l15_rc::getLadQSize(q, 7) == 0);
+}
+
+TEST_CASE("push_to_lad_queue stores at decode_order modulo the buffer size") {
+    ladFill();
+    l15_rc::LadQueueCarrier q = ladCarrier();
+    // an empty slot: the terminator at [7], decode_order 7 -> stores there.
+    l15_rc::LadPcsView newcomer{};
+    newcomer.decodeOrder = 7;
+    newcomer.pictureNumber = 100;
+    l15_rc::pushToLadQueue(&newcomer, q);
+    CHECK(ladQueue[7] == &newcomer);
+    // decode_order 15 -> slot 15 % 8 = 7 (occupied) -> the SVT_ERROR arm:
+    // NOTHING is stored and the slot keeps its previous entry.
+    l15_rc::LadPcsView second{};
+    second.decodeOrder = 15;
+    l15_rc::pushToLadQueue(&second, q);
+    CHECK(ladQueue[7] == &newcomer);
+    // an occupied slot at the wrap target (decode_order 0 -> slot 0,
+    // occupied by ladPcs[0]) - same no-store behavior.
+    l15_rc::LadPcsView third{};
+    third.decodeOrder = 0;
+    l15_rc::pushToLadQueue(&third, q);
+    CHECK(ladQueue[0] == &ladPcs[0]);
+}
