@@ -758,3 +758,359 @@ TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
         CHECK(cands[2].motionMode == 1);  // OBMC overwrote in place
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-3: unipred_3x3_candidates_injection (mode_decision.c:1121-1200).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo unipred3x3 injects the refinement grid over the ME candidates") {
+    // The oracle: the test-side transcription of mode_decision.c:1121-1200
+    // (the leaf twins - chooseBest/mvIsAlreadyInjected/injNonSimpleModes -
+    // are the landed tested surfaces; the span under test is the loop, the
+    // gating and the bookkeeping around them).
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 const l16_rdo::MeSbResults* meResults, std::uint32_t meBlockOffset,
+                                 std::uint32_t meCandOffset, std::uint8_t allowHighPrecisionMv,
+                                 const l16_rdo::Mv* const sbMeMv[2], std::uint8_t unipred3x3Injection,
+                                 const l16_rdo::CandidateMv refMvStack[l16_rdo::MODE_CTX_REF_FRAMES_MV]
+                                     [MAX_REF_MV_STACK_SIZE_MD],
+                                 const std::uint8_t* refMvCount, const l16_rdo::ChooseBestMvCtx& chooseBest,
+                                 const std::uint8_t* wmSampleInfoNum, const l16_rdo::InjNsCtrls& nsCtrls,
+                                 const l16_rdo::InjNsWalls& nsWalls, const l16_rdo::RefPruningCtrls& pruning,
+                                 const l16_rdo::RefFilteringRes filtering, l16_rdo::InjectedMvCarrier& injected) {
+            std::uint32_t candTotalCnt = total;
+            const std::uint8_t totalMeCnt = meResults->totalMeCandidateIndex[meBlockOffset];
+            const l16_rdo::MeCandidate* meBlockResults = &meResults->meCandidateArray[meCandOffset];
+            for (std::uint8_t meCandidateIndex = 0; meCandidateIndex < totalMeCnt; ++meCandidateIndex) {
+                const l16_rdo::MeCandidate* p = &meBlockResults[meCandidateIndex];
+                const std::uint8_t interDirection = p->direction;
+                const std::uint8_t list0RefIndex = p->refIdxL0;
+                const std::uint8_t list1RefIndex = p->refIdxL1;
+                if (interDirection == 2 /* BI_PRED */) {
+                    continue;
+                }
+                const std::uint8_t listIdx = interDirection;
+                const std::uint8_t refIdx = listIdx == 0 ? list0RefIndex : list1RefIndex;
+                if (!l16_rdo::isValidUnipredRef(pruning, filtering, 1 /* UNI_3x3_GROUP */, listIdx, refIdx)) {
+                    continue;
+                }
+                for (int unipredIndex = 0; unipredIndex < 8; ++unipredIndex) {
+                    if (unipred3x3Injection >= 2) {
+                        if (l16_rdo::allowRefinementFlag[unipredIndex] == 0) {
+                            continue;
+                        }
+                    }
+                    l16_rdo::Mv toInjMv = sbMeMv[listIdx][refIdx];
+                    // :1155-1156 the << !hp lift (the bool operand is cast to
+                    // int for /WX; arithmetic identical).
+                    toInjMv.x += (std::int16_t)(l16_rdo::bipred3x3XPos[unipredIndex]
+                                                << (std::int32_t)(!allowHighPrecisionMv));
+                    toInjMv.y += (std::int16_t)(l16_rdo::bipred3x3YPos[unipredIndex]
+                                                << (std::int32_t)(!allowHighPrecisionMv));
+                    const std::int32_t toInjectRefType = l16_rdo::getRefFrameType(listIdx, refIdx);
+                    if ((injected.injectedMvCount == 0 ||
+                         l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int,
+                                                      (std::int32_t)toInjMv.as_int,
+                                                      (std::uint8_t)toInjectRefType) == false)) {
+                        std::uint8_t drlIndex = 0;
+                        l16_rdo::Mv bestPredMv[2] = {};
+                        l16_rdo::chooseBestAv1MvPred(refMvStack, refMvCount, chooseBest.shutFastRate,
+                                                     chooseBest.approxInterRate, chooseBest.nmvVecCost,
+                                                     chooseBest.nmvCostStack, chooseBest.drlModeFacBits,
+                                                     (l16_rdo::MvReferenceFrame)toInjectRefType, l16_rdo::NEWMV_PM,
+                                                     toInjMv, l16_rdo::Mv{0, 0}, &drlIndex, bestPredMv);
+                        if (!injected.corruptedMvCheck ||
+                            l16_rdo::isValidMvDiff((std::int32_t)bestPredMv[0].as_int,
+                                                   (std::int32_t)bestPredMv[1].as_int,
+                                                   (std::int32_t)toInjMv.as_int, (std::int32_t)toInjMv.as_int, 0)) {
+                            l16_rdo::InterInjectedCandidate* cand = &cands[candTotalCnt];
+                            cand->useIntrabc = 0;
+                            cand->skipModeAllowed = false;
+                            cand->mode = l16_rdo::NEWMV_PM;
+                            cand->motionMode = 0;  // SIMPLE_TRANSLATION
+                            cand->isInterintraUsed = 0;
+                            cand->drlIndex = drlIndex;
+                            cand->mv[0] = (std::int32_t)toInjMv.as_int;
+                            cand->refFrame[0] = toInjectRefType;
+                            cand->refFrame[1] = -1;  // NONE_FRAME
+                            cand->predMv[0] = (std::int32_t)bestPredMv[0].as_int;
+                            cand->numProjRef = wmSampleInfoNum[toInjectRefType];
+                            if (candTotalCnt + 1 < maxCanCount) candTotalCnt++;
+                            // :1186 the nested inj_non_simple_modes (enable_ii
+                            // true; warp/obmc false).
+                            l16_rdo::injNonSimpleModes(cands, &candTotalCnt, maxCanCount, true, false, false,
+                                                       nsCtrls, pruning, filtering,
+                                                       const_cast<l16_rdo::InjNsWalls&>(nsWalls));
+                            injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv.as_int;
+                            injected.injectedRefTypes[injected.injectedMvCount] = toInjectRefType;
+                            ++injected.injectedMvCount;
+                        }
+                    }
+                }
+            }
+            return candTotalCnt;
+        }
+    };
+
+    // The ME fixture: one SB row of candidates at meBlockOffset 0.
+    l16_rdo::MeCandidate meCands[4];
+    meCands[0] = {};  // dir 0 (list 0), ref_idx_l0 = 0
+    meCands[0].direction = 0;
+    meCands[0].refIdxL0 = 0;
+    meCands[1] = {};  // dir 1 (list 1), ref_idx_l1 = 0
+    meCands[1].direction = 1;
+    meCands[1].refIdxL1 = 0;
+    meCands[2] = {};  // dir 2 = BI_PRED: skipped by the unipred injector
+    meCands[2].direction = 2;
+    meCands[2].refIdxL0 = 0;
+    meCands[2].refIdxL1 = 0;
+    std::uint8_t totalMeIdx[2] = {3, 0};
+    l16_rdo::MeSbResults meResults;
+    meResults.totalMeCandidateIndex = totalMeIdx;
+    meResults.meCandidateArray = meCands;
+
+    l16_rdo::Mv sbMeMvStore[2][8];
+    for (int l = 0; l < 2; l++)
+        for (int r = 0; r < 8; r++) {
+            sbMeMvStore[l][r].x = (std::int16_t)(10 + l * 3);
+            sbMeMvStore[l][r].y = (std::int16_t)(-6 + r);
+        }
+    const l16_rdo::Mv* sbMeMvRows[2] = {sbMeMvStore[0], sbMeMvStore[1]};
+
+    // The choose-best fixture: the stack's this_mv == the ME mv for LAST and
+    // BWDREF, so the landed twin returns predMv == the injected mv (diff 0)
+    // and drl 0.
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    std::memset(stack, 0, sizeof(stack));
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+    stack[1][0].this_mv = sbMeMvStore[0][0];   // LAST (type 1)
+    stack[5][0].this_mv = sbMeMvStore[1][0];   // BWDREF (type 5)
+    l16_rdo::ChooseBestMvCtx chooseBest;
+    chooseBest.shutFastRate = false;
+    chooseBest.approxInterRate = 0;
+    static const std::int32_t nmvVecCost[10] = {0};
+    static const std::int32_t* nmvCostStack[2] = {nmvVecCost, nmvVecCost};
+    static const std::int32_t drlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+    chooseBest.nmvVecCost = nmvVecCost;
+    chooseBest.nmvCostStack = nmvCostStack;
+    chooseBest.drlModeFacBits = drlModeFacBits;
+
+    std::uint8_t wmSampleInfoNum[29] = {};
+    wmSampleInfoNum[1] = 7;  // LAST
+    wmSampleInfoNum[5] = 9;  // BWDREF
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    // The nested-injector controls: II disabled so the 3x3 walk is the only
+    // candidate source.
+    l16_rdo::InjNsCtrls nsCtrls;
+    nsCtrls.bsize = l16_rdo::BLOCK_4X4;  // II not allowed at 4x4
+    nsCtrls.shape = l16_rdo::PART_N_MD;
+    nsCtrls.iiEnabled = 1;
+    nsCtrls.interIntraCfg = 1;
+    l16_rdo::InjNsWalls nsWalls = {};
+    nsWalls.iiSearchCalled = false;
+
+    // Fixture A: hp = 0 (full-pel), injection level 1: all 8 positions x 2
+    // uni lists = 16 candidates from 3 ME candidates (BI skipped).
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injected.corruptedMvCheck = 0;
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0 /* hp */, sbMeMvRows,
+                                      1 /* level */, stack, refMvCount, chooseBest, wmSampleInfoNum, nsCtrls,
+                                      nsWalls, pruning, filtering, injected);
+        CHECK(cnt == 16);
+        // The oracle agreement.
+        InterInjectedCandidate oc[64];
+        poisonArray(oc, 64);
+        std::uint32_t ocnt = 0;
+        l16_rdo::InjectedMvCarrier oinj = {};
+        ocnt = Oracle::run(oc, ocnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount, chooseBest,
+                           wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering, oinj);
+        CHECK(ocnt == 16);
+        // The candidate fields: the first 8 come from list 0 (LAST, type 1).
+        // predMv is the landed choose-best's output: with this_mv == the ME
+        // mv on the stack the pred is the stack row (10, -6) for every
+        // position - the pred does not track the refinement offsets.
+        const std::int32_t lastPred = (10 & 0xffff) | (((-6) & 0xffff) << 16);
+        const std::int32_t bwdPred = (13 & 0xffff) | (((-6) & 0xffff) << 16);
+        for (std::uint32_t i = 0; i < 8; i++) {
+            CHECK(cands[i].mode == l16_rdo::NEWMV_PM);
+            CHECK(cands[i].refFrame[0] == 1);  // LAST
+            CHECK(cands[i].refFrame[1] == -1);
+            CHECK(cands[i].skipModeAllowed == false);
+            CHECK(cands[i].useIntrabc == 0);
+            CHECK(cands[i].motionMode == 0);
+            CHECK(cands[i].isInterintraUsed == 0);
+            CHECK(cands[i].numProjRef == 7);
+            // The full-pel lift: pos << 1 (hp = 0).
+            const std::int32_t expectX = 10 + (l16_rdo::bipred3x3XPos[i] << 1);
+            const std::int32_t expectY = -6 + (l16_rdo::bipred3x3YPos[i] << 1);
+            const std::int32_t packed = (expectX & 0xffff) | ((expectY & 0xffff) << 16);
+            CHECK(cands[i].mv[0] == packed);
+            CHECK(cands[i].predMv[0] == lastPred);
+        }
+        // The next 8 come from list 1 (BWDREF, type 5).
+        for (std::uint32_t i = 8; i < 16; i++) {
+            CHECK(cands[i].refFrame[0] == 5);
+            CHECK(cands[i].numProjRef == 9);
+            const std::int32_t expectX = 13 + (l16_rdo::bipred3x3XPos[i - 8] << 1);
+            const std::int32_t expectY = -6 + (l16_rdo::bipred3x3YPos[i - 8] << 1);
+            const std::int32_t packed = (expectX & 0xffff) | ((expectY & 0xffff) << 16);
+            CHECK(cands[i].mv[0] == packed);
+            CHECK(cands[i].predMv[0] == bwdPred);
+        }
+        // The BI ME candidate injected nothing extra.
+        CHECK(cands[16].mode == kPoison);
+        // The bookkeeping: one entry per injected candidate, in order.
+        CHECK(injected.injectedMvCount == 16);
+        for (int i = 0; i < 8; i++) {
+            const std::int32_t expectX = 10 + (l16_rdo::bipred3x3XPos[i] << 1);
+            const std::int32_t expectY = -6 + (l16_rdo::bipred3x3YPos[i] << 1);
+            CHECK(injected.injectedMvs[i][0] == ((expectX & 0xffff) | ((expectY & 0xffff) << 16)));
+            CHECK(injected.injectedRefTypes[i] == 1);
+        }
+        for (int i = 8; i < 16; i++) CHECK(injected.injectedRefTypes[i] == 5);
+        // Oracle field agreement over the whole range.
+        for (std::uint32_t i = 0; i < 16; i++) {
+            CHECK(cands[i].mv[0] == oc[i].mv[0]);
+            CHECK(cands[i].predMv[0] == oc[i].predMv[0]);
+            CHECK(cands[i].refFrame[0] == oc[i].refFrame[0]);
+        }
+    }
+
+    // Fixture B: injection level 2 - only the allow_refinement_flag == 1
+    // positions (0, 2, 4, 6): 4 candidates per list.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 2, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                                      injected);
+        CHECK(cnt == 8);
+        // Positions 0/2/4/6, full-pel: x offsets {-2, 0, +2, 0}.
+        const std::int32_t expectX[4] = {8, 10, 12, 10};
+        const std::int32_t expectY[4] = {-6, -4, -6, -8};
+        for (int i = 0; i < 4; i++) {
+            const std::int32_t packed = (expectX[i] & 0xffff) | ((expectY[i] & 0xffff) << 16);
+            CHECK(cands[i].mv[0] == packed);
+        }
+    }
+
+    // Fixture C: hp = 1 - the shift is 0, raw table positions.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 1 /* hp */, sbMeMvRows, 1, stack,
+                                      refMvCount, chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, pruning,
+                                      filtering, injected);
+        CHECK(cnt == 16);
+        CHECK(cands[0].mv[0] == ((9 & 0xffff) | (((-6) & 0xffff) << 16)));   // x -1
+        CHECK(cands[1].mv[0] == ((9 & 0xffff) | (((-5) & 0xffff) << 16)));   // y +1
+        CHECK(cands[2].mv[0] == ((10 & 0xffff) | (((-5) & 0xffff) << 16)));  // +0/+1
+        CHECK(cands[3].mv[0] == ((11 & 0xffff) | (((-5) & 0xffff) << 16)));  // +1/+1
+    }
+
+    // Fixture D: the duplicate suppression - a pre-loaded injected entry with
+    // position 2's MV and type kills exactly that position.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injected.injectedMvCount = 1;
+        injected.injectedRefTypes[0] = 1;  // LAST
+        const std::int32_t pos2 = ((10 & 0xffff) | (((-4) & 0xffff) << 16));
+        injected.injectedMvs[0][0] = pos2;
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                                      injected);
+        CHECK(cnt == 15);  // one list-0 position suppressed
+        CHECK(cands[2].mv[0] != pos2);
+        CHECK(injected.injectedMvCount == 16);  // 15 new + the pre-loaded one
+    }
+
+    // Fixture E: the UNI_3x3_GROUP pruning gate - filtering[1][0][0] = 0
+    // kills the whole list-0 ME candidate, the list-1 one survives.
+    {
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[1][0][0].doRef = 0;  // UNI_3x3_GROUP, list 0, ref 0
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, p, f, injected);
+        CHECK(cnt == 8);  // only the list-1 candidate's 8 positions
+        CHECK(cands[0].refFrame[0] == 5);
+    }
+
+    // Fixture F: the corrupted-mv arm - corruptedMvCheck = 1 with VALID mvs
+    // still injects (the || is_valid_mv_diff arm passes at diff 0).
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injected.corruptedMvCheck = 1;
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                                      injected);
+        CHECK(cnt == 16);
+    }
+
+    // Fixture G: the max_can_count cap - the count pins at 4 and the
+    // candidate writes continue in place; the injected-mv bookkeeping is
+    // UNCAPPED (the reference's SVT_ERROR arm does not abort the walk).
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        unipred3x3CandidatesInjection(cands, &cnt, 5, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                                      injected);
+        CHECK(cnt == 4);
+        CHECK(injected.injectedMvCount == 16);
+        CHECK(cands[4].refFrame[0] == 5);  // the last in-place write is a list-1
+                                           // candidate (BWDREF type 5)
+    }
+
+    // Fixture H: the nested inj_non_simple_modes runs with enable_ii - the
+    // II branch fires for each 3x3 candidate (wedge split off).
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrls;
+        ns.bsize = l16_rdo::BLOCK_16X16;  // II allowed
+        unipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, 1, stack, refMvCount,
+                                      chooseBest, wmSampleInfoNum, ns, nsWalls, pruning, filtering, injected);
+        // 16 base + 16 II candidates (wedge_mode_sq 0, PART_N).
+        CHECK(cnt == 32);
+        // The first II candidate follows the first 3x3 one.
+        CHECK(cands[1].isInterintraUsed == 1);
+        CHECK(cands[1].refFrame[1] == l16_rdo::INTRA_FRAME_MV);
+        CHECK(cands[1].mv[0] == cands[0].mv[0]);
+        CHECK(nsWalls.iiSearchCalled == true);
+    }
+}

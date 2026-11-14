@@ -145,6 +145,102 @@ void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTot
 }
 
 // ---------------------------------------------------------------------------
+// A4E-3: the 3x3 tables (mode_decision.c:843-845) +
+// unipred_3x3_candidates_injection (:1121-1200).
+// ---------------------------------------------------------------------------
+
+// BIPRED_3x3_REFINMENT_POSITIONS tables (:843-845, verbatim).
+const std::int8_t allowRefinementFlag[BIPRED_3X3_REFINMENT_POSITIONS] = {1, 0, 1, 0, 1, 0, 1, 0};
+const std::int8_t bipred3x3XPos[BIPRED_3X3_REFINMENT_POSITIONS] = {-1, -1, 0, 1, 1, 1, 0, -1};
+const std::int8_t bipred3x3YPos[BIPRED_3X3_REFINMENT_POSITIONS] = {0, 1, 1, 1, 0, -1, -1, -1};
+
+// unipred_3x3_candidates_injection (:1121-1200, verbatim over the carriers).
+void unipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                                   std::uint32_t maxCanCount, const MeSbResults* meResults,
+                                   std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                   std::uint8_t allowHighPrecisionMv, const Mv* const sbMeMv[2],
+                                   std::uint8_t unipred3x3Injection,
+                                   const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                   const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                   const std::uint8_t* wmSampleInfoNum, const InjNsCtrls& nsCtrls,
+                                   InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                                   const RefFilteringRes filtering, InjectedMvCarrier& injected) {
+    std::uint32_t candTotalCnt = (*candidateTotalCnt);  // :1123
+    // (8 Best_L0 neighbors)
+    const std::uint8_t totalMeCnt = meResults->totalMeCandidateIndex[meBlockOffset];         // :1126
+    const MeCandidate* meBlockResults = &meResults->meCandidateArray[meCandOffset];          // :1127
+    for (std::uint8_t meCandidateIndex = 0; meCandidateIndex < totalMeCnt; ++meCandidateIndex) {  // :1131
+        const MeCandidate* meBlockResultsPtr = &meBlockResults[meCandidateIndex];            // :1132
+        const std::uint8_t interDirection = meBlockResultsPtr->direction;                    // :1133
+        const std::uint8_t list0RefIndex = meBlockResultsPtr->refIdxL0;                      // :1134
+        const std::uint8_t list1RefIndex = meBlockResultsPtr->refIdxL1;                      // :1135
+        if (interDirection == BI_PRED_MD) {                                                  // :1136
+            continue;
+        }
+        const std::uint8_t listIdx = interDirection;  // :1140
+        const std::uint8_t refIdx = listIdx == 0 /* REF_LIST_0 */ ? list0RefIndex : list1RefIndex;  // :1141
+        if (!isValidUnipredRef(pruning, filtering, kUni3x3GroupInj, listIdx, refIdx)) {  // :1142
+            continue;
+        }
+        for (int unipredIndex = 0; unipredIndex < BIPRED_3X3_REFINMENT_POSITIONS; ++unipredIndex) {  // :1145
+            // NEWMV L0 (:1147-1153)
+            if (unipred3x3Injection >= 2) {                                      // :1149
+                if (allowRefinementFlag[unipredIndex] == 0) {                    // :1150
+                    continue;
+                }
+            }
+            Mv toInjMv = sbMeMv[listIdx][refIdx];                                // :1154
+            // :1155-1156 the << !hp lift (the bool operand is cast to int for
+            // /WX; arithmetic identical).
+            toInjMv.x += (std::int16_t)(bipred3x3XPos[unipredIndex] << (std::int32_t)(!allowHighPrecisionMv));
+            toInjMv.y += (std::int16_t)(bipred3x3YPos[unipredIndex] << (std::int32_t)(!allowHighPrecisionMv));
+            const std::int32_t toInjectRefType = getRefFrameType(listIdx, refIdx);  // :1157
+            if ((injected.injectedMvCount == 0 ||                                  // :1159
+                 mvIsAlreadyInjected(injected, (std::int32_t)toInjMv.as_int, (std::int32_t)toInjMv.as_int,
+                                     (std::uint8_t)toInjectRefType) == false)) {
+                std::uint8_t drlIndex = 0;                                        // :1161
+                Mv bestPredMv[2] = {{0, 0}, {0, 0}};                              // :1162
+                chooseBestAv1MvPred(refMvStack, refMvCount, chooseBest.shutFastRate,           // :1163
+                                    chooseBest.approxInterRate, chooseBest.nmvVecCost,
+                                    chooseBest.nmvCostStack, chooseBest.drlModeFacBits,
+                                    (MvReferenceFrame)toInjectRefType, NEWMV_PM, toInjMv, Mv{0, 0},
+                                    &drlIndex, bestPredMv);
+                if (!injected.corruptedMvCheck ||                                 // :1165
+                    isValidMvDiff((std::int32_t)bestPredMv[0].as_int, (std::int32_t)bestPredMv[1].as_int,
+                                  (std::int32_t)toInjMv.as_int, (std::int32_t)toInjMv.as_int, 0)) {
+                    InterInjectedCandidate* cand = &candArray[candTotalCnt];      // :1166
+                    cand->useIntrabc = 0;                                         // :1167
+                    cand->skipModeAllowed = false;                                // :1168
+                    cand->mode = NEWMV_PM;                                        // :1169
+                    cand->motionMode = SIMPLE_TRANSLATION;                        // :1170
+                    cand->isInterintraUsed = 0;                                   // :1171
+                    cand->drlIndex = drlIndex;                                    // :1172
+                    cand->mv[0] = (std::int32_t)toInjMv.as_int;                   // :1173
+                    cand->refFrame[0] = toInjectRefType;                          // :1174
+                    cand->refFrame[1] = NONE_FRAME_MV;                            // :1175
+                    cand->predMv[0] = (std::int32_t)bestPredMv[0].as_int;         // :1176
+                    cand->numProjRef = wmSampleInfoNum[toInjectRefType];          // :1177
+                    incMdCandCntA4e(candTotalCnt, maxCanCount);                   // :1179
+                    const bool enableIi = true;                                   // :1181
+                    // OBMC and WM perform a refinement search around the ME
+                    // MV, so they are not injected as unipred3x3 candidates,
+                    // since this is effectively a refinement search (:1182-1185)
+                    const bool enableObmc = false;
+                    const bool enableWarp = false;
+                    injNonSimpleModes(candArray, &candTotalCnt, maxCanCount, enableIi, enableWarp, enableObmc,
+                                      nsCtrls, pruning, filtering, nsWalls);        // :1186
+                    injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv.as_int;  // :1188
+                    injected.injectedRefTypes[injected.injectedMvCount] = toInjectRefType;             // :1189
+                    ++injected.injectedMvCount;                                                        // :1190
+                }
+            }
+        }
+    }
+    // update the total number of candidates injected (:1197)
+    (*candidateTotalCnt) = candTotalCnt;
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

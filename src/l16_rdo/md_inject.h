@@ -13,6 +13,8 @@
 //   A4E-1  inj_comp_modes                  mode_decision.c:1056-1119
 //   A4E-2  warped_motion_mode_allowed      mode_decision.c:222-226
 //   A4E-2  inj_non_simple_modes            mode_decision.c:892-1004
+//   A4E-3  unipred_3x3_candidates_injection mode_decision.c:1121-1200
+//          (+ the :843-845 refinement tables)
 #pragma once
 
 #include <cstdint>
@@ -30,6 +32,12 @@ constexpr std::uint8_t kInterCompGroupInj = 10;
 constexpr std::uint8_t kWarpGroupInj = 7;
 constexpr std::uint8_t kObmcGroupInj = 8;
 constexpr std::uint8_t kInterIntraGroupInj = 9;
+// The A4E-3 group: UNI_3x3_GROUP = 1 (md_process.h:65-80 order). The
+// reference's `MIN(TOT_INTER_GROUP - 1, UNI_3x3_GROUP)` (:1142) folds to 1.
+constexpr std::uint8_t kUni3x3GroupInj = 1;
+// BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
+// _MD suffix keeps the landed macro space clean.
+constexpr std::uint8_t BI_PRED_MD = 2;
 
 // ---------------------------------------------------------------------------
 // A4E-1 carriers.
@@ -131,5 +139,41 @@ struct InjNsWalls {
 void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
                        bool enableIi, bool enableWm, bool enableObmc, const InjNsCtrls& ctrls,
                        const RefPruningCtrls& pruning, const RefFilteringRes filtering, InjNsWalls& walls);
+
+// ---------------------------------------------------------------------------
+// A4E-3: the 3x3 refinement tables (:843-845) + unipred_3x3_candidates_
+// injection (:1121-1200).
+// ---------------------------------------------------------------------------
+
+// BIPRED_3x3_REFINMENT_POSITIONS (mode_decision.c:841) + the three static
+// tables (:843-845, verbatim).
+#define BIPRED_3X3_REFINMENT_POSITIONS 8
+extern const std::int8_t allowRefinementFlag[BIPRED_3X3_REFINMENT_POSITIONS];
+extern const std::int8_t bipred3x3XPos[BIPRED_3X3_REFINMENT_POSITIONS];
+extern const std::int8_t bipred3x3YPos[BIPRED_3X3_REFINMENT_POSITIONS];
+
+// unipred_3x3_candidates_injection (mode_decision.c:1121-1200). Walls
+// threaded per the campaign pattern: me_results + the two offsets (the
+// landed MD1 MeSbResults), frm_hdr->allow_high_precision_mv as the flag,
+// ctx->sb_me_mv as the two list rows, ctx->unipred3x3_injection as the
+// level, the injected-mv bookkeeping through the landed InjectedMvCarrier
+// (mv_is_already_injected + injected_mvs/injected_ref_types/injected_mv_
+// count), the A4M-8 choose-best bundle (ChooseBestMvCtx + the stack/count
+// pair), ctx->wm_sample_info[].num as the wmSampleInfoNum column, the
+// pruning pair for the UNI_3x3_GROUP gate, and the nested
+// inj_non_simple_modes call (:1186) through the landed A4E-2 twin with the
+// reference's own arguments (enable_ii=true, enable_warp=enable_obmc=
+// false). BI_PRED = 2 (definitions.h:1891); REF_LIST_0 = 0 (definitions.h
+// RefList) - the :1141 ref_idx pick.
+void unipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                                   std::uint32_t maxCanCount, const MeSbResults* meResults,
+                                   std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                   std::uint8_t allowHighPrecisionMv, const Mv* const sbMeMv[2],
+                                   std::uint8_t unipred3x3Injection,
+                                   const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                   const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                   const std::uint8_t* wmSampleInfoNum, const InjNsCtrls& nsCtrls,
+                                   InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                                   const RefFilteringRes filtering, InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo
