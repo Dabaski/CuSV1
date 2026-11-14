@@ -612,14 +612,6 @@ int inputStats(TwoPassCarrier& p, FirstpassStatsCarrier& fps) {
 
 }  // namespace
 
-// reset_fpf_position (pass2_strategy.c:33-35): verbatim; the reference
-// assigns twopass->stats_in = (FIRSTPASS_STATS*)position. The carrier's
-// walk is base pointer + count + position, so the saved pointer threads as
-// the position index.
-void resetFpfPosition(TwoPassCarrier& p, int position) {
-    p.statsInPos = position;
-}
-
 // accumulate_this_frame_stats (pass2_strategy.c:168-171): verbatim.
 void accumulateThisFrameStats(const FirstpassStatsCarrier& stats, double modFrameErr,
                               GfGroupStatsCarrier& gfStats) {
@@ -3154,11 +3146,9 @@ std::int64_t calculateTotalGfGroupBits(const RcControl& rc, int vbrmaxSection, T
 // layer_fraction (pass2_strategy.c:238): verbatim.
 const double kLayerFraction[kMaxArfLayers + 1] = {1.0, 0.80, 0.7, 0.60, 0.60, 1.0, 1.0};
 
-// allocate_gf_group_bits (pass2_strategy.c:240-307): the typed body; the
-// concrete wrapper keeps the GfGroupMemberView signature.
-template <typename View>
-void allocateGfGroupBitsTyped(const PcsCarrier& pcs, RcControl& rc, View* gfGroup,
-                              std::int64_t gfGroupBits, int gfArfBits, int gfInterval, bool keyFrame, bool useArf) {
+// allocate_gf_group_bits (pass2_strategy.c:240-307): verbatim.
+void allocateGfGroupBits(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup,
+                         std::int64_t gfGroupBits, int gfArfBits, int gfInterval, bool keyFrame, bool useArf) {
     std::int64_t totalGroupBits = gfGroupBits;
     int baseFrameBits;
     int layerFrames[kMaxArfLayers + 1] = {0};
@@ -3225,92 +3215,13 @@ void allocateGfGroupBitsTyped(const PcsCarrier& pcs, RcControl& rc, View* gfGrou
     }
 }
 
-void allocateGfGroupBits(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup,
-                         std::int64_t gfGroupBits, int gfArfBits, int gfInterval, bool keyFrame, bool useArf) {
-    allocateGfGroupBitsTyped(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, keyFrame, useArf);
-}
-
-// av1_gop_bit_allocation (pass2_strategy.c:457-463): the typed body; the
-// concrete wrapper keeps the GfGroupMemberView signature.
-template <typename View>
-void av1GopBitAllocationTyped(const PcsCarrier& pcs, RcControl& rc, View* gfGroup, int gfInterval,
-                              bool isKeyFrame, bool useArf, std::int64_t gfGroupBits) {
+// av1_gop_bit_allocation (pass2_strategy.c:457-463): verbatim.
+void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup, int gfInterval,
+                         bool isKeyFrame, bool useArf, std::int64_t gfGroupBits) {
     // Calculate the extra bits to be used for boosted frame(s)
     const int gfArfBits = calculateBoostBits(rc.baselineGfInterval, rc.gfuBoost, gfGroupBits);
     // Allocate bits to each of the frames in the GF group.
-    allocateGfGroupBitsTyped(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
-}
-
-void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup, int gfInterval,
-                         bool isKeyFrame, bool useArf, std::int64_t gfGroupBits) {
-    av1GopBitAllocationTyped(pcs, rc, gfGroup, gfInterval, isKeyFrame, useArf, gfGroupBits);
-}
-
-// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-235): the typed
-// body; the concrete wrapper keeps the GfGroupMemberView signature.
-template <typename View>
-void av1GopBitAllocationSamePredTyped(const PcsCarrier& pcs, View* gfGroup, std::int64_t gfGroupBits,
-                                      double gfGroupErr) {
-    // For key frames the frame target rate is already set
-    const int frameIndex = (pcs.sliceType == kIslice) ? 1 : 0;
-    for (int idx = frameIndex; idx < pcs.gfInterval; ++idx) {
-        gfGroup[idx].baseFrameTarget =
-            (int)(gfGroupBits * gfGroup[idx].statNumBits / gfGroupErr);
-    }
-}
-
-void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
-                                 double gfGroupErr) {
-    av1GopBitAllocationSamePredTyped(pcs, gfGroup, gfGroupBits, gfGroupErr);
-}
-
-// gf_group_rate_assingment (pass2_strategy.c:475-505): the typed body; the
-// concrete wrapper keeps the GfGroupMemberView signature.
-template <typename View>
-void gfGroupRateAssignmentTyped(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
-                                FirstpassStatsCarrier thisFrame, View* gfGroup, bool lapRc,
-                                int hierarchicalLevels, int ladMg, int intraPeriodLength, int framesInSw,
-                                int vbrmaxSection, std::int64_t targetBitRate, int mbRows, int encoderBitDepth,
-                                bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
-                                int underShootPct, int overShootPct, bool gopConstraintRc, bool singlePass,
-                                std::uint8_t passes, bool encSecondPass) {
-    const int startPos = twopass.statsInPos;
-    GfGroupStatsCarrier gfStats;
-    int useAltRef;
-    calculateGfStats(pcs, rc, gfStats, thisFrame, useAltRef, twopass);
-
-    // Calculate the bits to be allocated to the gf/arf group as a whole
-    rc.gfGroupBits = calculateTotalGfGroupBits(rc, vbrmaxSection, twopass, lapRc, ladMg, hierarchicalLevels,
-                                               intraPeriodLength, framesInSw, gfStats.gfGroupErr);
-    // Calculate an estimate of the maxq needed for the group.
-    calculateActiveWorstQuality(pcs, gfStats, rc, targetBitRate, mbRows, encoderBitDepth, firstPassDownsample,
-                                maxInputLumaWidth, maxInputLumaHeight, underShootPct, overShootPct,
-                                gopConstraintRc, singlePass, passes == 2);
-
-    // Adjust KF group bits and error remaining.
-    twopass.kfGroupErrorLeft -= (std::int64_t)gfStats.gfGroupErr;
-
-    // Reset the file position.
-    resetFpfPosition(twopass, startPos);
-    if (passes == 2 && encSecondPass) {
-        av1GopBitAllocationSamePredTyped(pcs, gfGroup, rc.gfGroupBits, gfStats.gfGroupErr);
-    } else {
-        av1GopBitAllocationTyped(pcs, rc, gfGroup, (1 << hierarchicalLevels),
-                                 pcs.frameType == kKeyFrame, useAltRef != 0, rc.gfGroupBits);
-    }
-}
-
-void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
-                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup, bool lapRc,
-                           int hierarchicalLevels, int ladMg, int intraPeriodLength, int framesInSw,
-                           int vbrmaxSection, std::int64_t targetBitRate, int mbRows, int encoderBitDepth,
-                           bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
-                           int underShootPct, int overShootPct, bool gopConstraintRc, bool singlePass,
-                           std::uint8_t passes, bool encSecondPass) {
-    gfGroupRateAssignmentTyped(pcs, rc, twopass, thisFrame, gfGroup, lapRc, hierarchicalLevels, ladMg,
-                               intraPeriodLength, framesInSw, vbrmaxSection, targetBitRate, mbRows,
-                               encoderBitDepth, firstPassDownsample, maxInputLumaWidth, maxInputLumaHeight,
-                               underShootPct, overShootPct, gopConstraintRc, singlePass, passes, encSecondPass);
+    allocateGfGroupBits(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
 }
 
 // lap_rc_init (pass2_strategy.c:512-555): verbatim; DOUBLE_DIVIDE_CHECK
@@ -3583,11 +3494,7 @@ void processFirstPassStats(const PcsCarrier& pcs, RcControl& rc, const RcConfig&
 }
 
 // is_new_gf_group (pass2_strategy.c:823-845): verbatim.
-// is_new_gf_group (pass2_strategy.c:823-845): the typed body (the landed
-// concrete wrapper keeps the GfGroupPocView signature; the composition
-// driver walks the combined GfGroupPcsView through the same template).
-template <typename View>
-void isNewGfGroupTyped(PcsCarrier& pcs, View* gfGroup, bool incompMgFrame) {
+void isNewGfGroup(PcsCarrier& pcs, GfGroupPocView* gfGroup, bool incompMgFrame) {
     pcs.isNewGfGroup = 0;
     if (!incompMgFrame) {
         pcs.isNewGfGroup = pcs.gfUpdateDue ? 1 : 0;
@@ -3609,54 +3516,6 @@ void isNewGfGroupTyped(PcsCarrier& pcs, View* gfGroup, bool incompMgFrame) {
                 }
             }
         }
-    }
-}
-
-void isNewGfGroup(PcsCarrier& pcs, GfGroupPocView* gfGroup, bool incompMgFrame) {
-    isNewGfGroupTyped(pcs, gfGroup, incompMgFrame);
-}
-
-// svt_aom_process_rc_stat (pass2_strategy.c:847-873): verbatim through the
-// landed pieces. av1_zero(this_frame) is the whole-struct zero (duration
-// 0 - NOT the firstpass.c twopass_zero_stats twin, which keeps 1.0).
-void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
-                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
-                   const FirstpassStatsCarrier* statsInStart, GfGroupPcsView* gfGroup, bool incompMgFrame,
-                   bool lapRc, std::uint8_t passes, int encoderBitDepth, int underShootPct, int overShootPct,
-                   bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight, int vbrminSection,
-                   int vbrmaxSection, std::int64_t targetBitRate, double newFramerate, int mbRows, int ladMg,
-                   int intraPeriodLength, int framesInSw, int hierarchicalLevels, bool gopConstraintRc,
-                   bool singlePass, bool encSecondPass, RcIntervalParamCarrier& rcParam) {
-    FirstpassStatsCarrier thisFrame{};  // av1_zero(this_frame)
-    processFirstPassStats(pcs, rc, rcCfg, twopass, thisFrame, totalStats, totalLeftStats, statsInStart, lapRc,
-                          passes, encoderBitDepth, underShootPct, overShootPct, firstPassDownsample,
-                          maxInputLumaWidth, maxInputLumaHeight);
-
-    // Keyframe and section processing.
-    if (frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) {
-        if (lapRc) {
-            lapRcInit(twopass, thisFrame, vbrminSection, vbrmaxSection, targetBitRate, newFramerate);
-        }
-        // Rate assignment for the next kf group
-        kfGroupRateAssignment(pcs, rc, twopass, thisFrame, rcParam, lapRc, intraPeriodLength, targetBitRate,
-                              newFramerate, vbrmaxSection, passes);
-    }
-    // Define a new GF/ARF group. (Should always enter here for key frames).
-    isNewGfGroupTyped(pcs, gfGroup, incompMgFrame);
-    if (pcs.isNewGfGroup) {
-        // For 1 pass VBR, as the look ahead moves, the kf_group_error_left
-        // changes. It is because in modified_error calculation, av_weight
-        // and av_err depand on total_stats, which gets updated. So, we
-        // recalculate kf_group_error_left for each mini gop except the
-        // first one after KF
-        if (!(frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) && lapRc) {
-            twopass.kfGroupErrorLeft = (int)lapRcGroupErrorCalc(twopass, thisFrame, rc.framesToKey);
-        }
-
-        gfGroupRateAssignmentTyped(pcs, rc, twopass, thisFrame, gfGroup, lapRc, hierarchicalLevels, ladMg,
-                                   intraPeriodLength, framesInSw, vbrmaxSection, targetBitRate, mbRows,
-                                   encoderBitDepth, firstPassDownsample, maxInputLumaWidth, maxInputLumaHeight,
-                                   underShootPct, overShootPct, gopConstraintRc, singlePass, passes, encSecondPass);
     }
 }
 

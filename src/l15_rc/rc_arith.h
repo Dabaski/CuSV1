@@ -405,49 +405,26 @@ constexpr int kSvtAv1IntnlOverlayUpdate = 4;
 constexpr int kSvtAv1OverlayUpdate = 5;
 
 // GfGroupMemberView: the gf_group[idx] member surface the allocator
-// reads (update_type, layer_depth) and writes (base_frame_target). The
-// statNumBits field is the same_pred allocator's read
-// (gf_group[idx]->stat_struct.total_num_bits, pass2_strategy.c:232); the
-// prior-pass allocator does not read it.
+// reads (update_type, layer_depth) and writes (base_frame_target).
 struct GfGroupMemberView {
     int updateType;       // gf_group[idx]->update_type
     int layerDepth;       // gf_group[idx]->layer_depth
     int baseFrameTarget;  // gf_group[idx]->base_frame_target (OUT)
-    std::uint64_t statNumBits;  // gf_group[idx]->stat_struct.total_num_bits
 };
 
 // allocate_gf_group_bits (pass2_strategy.c:240-307): verbatim; the pcs wall
 // threads (gf_interval drives the loops, hierarchical_levels is
 // max_arf_layer); the gf_interval PARAMETER (the reference's own argument)
 // only feeds the baseline < gf_interval>>1 doubling gate. gfGroup needs
-// >= pcs.gfInterval entries. The body is the typed template (the combined
-// GfGroupPcsView rides it); the concrete wrapper keeps the landed
-// GfGroupMemberView signature.
-template <typename View>
-void allocateGfGroupBitsTyped(const PcsCarrier& pcs, RcControl& rc, View* gfGroup, std::int64_t gfGroupBits,
-                              int gfArfBits, int gfInterval, bool keyFrame, bool useArf);
+// >= pcs.gfInterval entries.
 void allocateGfGroupBits(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup,
                          std::int64_t gfGroupBits, int gfArfBits, int gfInterval, bool keyFrame, bool useArf);
 
 // av1_gop_bit_allocation (pass2_strategy.c:457-463): the composition - the
 // landed calculateBoostBits over rc->baseline_gf_interval / rc->gfu_boost,
 // then allocate_gf_group_bits.
-template <typename View>
-void av1GopBitAllocationTyped(const PcsCarrier& pcs, RcControl& rc, View* gfGroup, int gfInterval,
-                              bool isKeyFrame, bool useArf, std::int64_t gfGroupBits);
 void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup, int gfInterval,
                          bool isKeyFrame, bool useArf, std::int64_t gfGroupBits);
-
-// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-235): verbatim;
-// static in the reference, exported for testability (the DF1 precedent).
-// The assert(gf_stats.gf_group_err != 0) gate is the named NDEBUG park.
-// The product is uint64 arithmetic (int64 * uint64 per the usual
-// conversions), divided by the double group error, then (int)-cast.
-template <typename View>
-void av1GopBitAllocationSamePredTyped(const PcsCarrier& pcs, View* gfGroup, std::int64_t gfGroupBits,
-                                      double gfGroupErr);
-void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
-                                 double gfGroupErr);
 
 // ---- A9R (the remaining pure arithmetic): rc_process.c rd-multiplier
 // family ----
@@ -616,14 +593,6 @@ struct TwoPassCarrier {
     int extendMinqFast;                    // twopass->extend_minq_fast
 };
 
-// reset_fpf_position (pass2_strategy.c:33-35): verbatim; the reference
-// assigns twopass->stats_in = (FIRSTPASS_STATS*)position - a saved stats
-// POINTER. The carrier's walk is base pointer + count + position
-// (TwoPassCarrier note), so the port's argument is the saved position
-// index. Static in the reference; exported for testability (the DF1
-// signedCharClamp precedent).
-void resetFpfPosition(TwoPassCarrier& p, int position);
-
 // lap_rc_init (pass2_strategy.c:512-555): verbatim; the walls thread (the
 // two_pass_cfg vbrmin/vbrmax sections, the static_config target_bit_rate +
 // the scs new_framerate). The `stats_in <= stats_in_end` guard is preserved
@@ -689,34 +658,6 @@ void processFirstPassStats(const PcsCarrier& pcs, RcControl& rc, const RcConfig&
                            int overShootPct, bool firstPassDownsample, int maxInputLumaWidth,
                            int maxInputLumaHeight);
 
-// gf_group_rate_assingment (pass2_strategy.c:475-505): the GF-group
-// composition driver - calculate_gf_stats, calculate_total_gf_group_bits,
-// calculate_active_worst_quality, the kf_group_error_left -=, the
-// reset_fpf_position rewind, then the two allocator arms (same_pred on
-// passes == 2 && static_config.pass == ENC_SECOND_PASS, else
-// av1_gop_bit_allocation with gf_interval (1 << hierarchical_levels) and
-// use_arf = use_alt_ref). Static in the reference; exported for
-// testability. The walls thread exactly as the landed pieces do; thisFrame
-// is by value (the reference's this_frame is consumed by
-// calculate_gf_stats - the caller passes a scratch local). The body is the
-// typed template; the concrete wrapper keeps the GfGroupMemberView
-// signature.
-template <typename View>
-void gfGroupRateAssignmentTyped(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
-                                FirstpassStatsCarrier thisFrame, View* gfGroup, bool lapRc,
-                                int hierarchicalLevels, int ladMg, int intraPeriodLength, int framesInSw,
-                                int vbrmaxSection, std::int64_t targetBitRate, int mbRows, int encoderBitDepth,
-                                bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
-                                int underShootPct, int overShootPct, bool gopConstraintRc, bool singlePass,
-                                std::uint8_t passes, bool encSecondPass);
-void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
-                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup, bool lapRc,
-                           int hierarchicalLevels, int ladMg, int intraPeriodLength, int framesInSw,
-                           int vbrmaxSection, std::int64_t targetBitRate, int mbRows, int encoderBitDepth,
-                           bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
-                           int underShootPct, int overShootPct, bool gopConstraintRc, bool singlePass,
-                           std::uint8_t passes, bool encSecondPass);
-
 // GfGroupPocView: the gf_group[pic_i] member surface is_new_gf_group reads
 // and writes (the NULL check threads as hasPcs; the is_incomp_mg_frame twin
 // threads as incompMgFrame).
@@ -734,47 +675,6 @@ struct GfGroupPocView {
 // reference's own); gfGroup needs >= gfInterval entries. MUTATES the
 // members' gf_update_due.
 void isNewGfGroup(PcsCarrier& pcs, GfGroupPocView* gfGroup, bool incompMgFrame);
-
-// The typed twin: the same body over ANY member view that carries
-// {hasPcs, pictureNumber, gfUpdateDue, incompMgFrame}. The pass2
-// composition driver (process_rc_stat) walks ONE gf_group array that
-// is_new_gf_group AND the allocators touch, so the combined
-// GfGroupPcsView rides the same template (the landed concrete wrapper
-// below keeps the GfGroupPocView signature).
-template <typename View>
-void isNewGfGroupTyped(PcsCarrier& pcs, View* gfGroup, bool incompMgFrame);
-
-// GfGroupPcsView: the combined gf_group[pic_i] member surface the pass2
-// composition drivers touch - the GfGroupPocView face (is_new_gf_group)
-// and the GfGroupMemberView face (the allocators) over ONE array.
-struct GfGroupPcsView {
-    // the GfGroupPocView face
-    bool hasPcs;                    // gf_group[pic_i] != NULL
-    std::uint64_t pictureNumber;    // gf_group[pic_i]->picture_number
-    bool gfUpdateDue;               // read AND cleared
-    bool incompMgFrame;             // svt_aom_is_incomp_mg_frame twin
-    // the GfGroupMemberView face
-    int updateType;                 // gf_group[pic_i]->update_type
-    int layerDepth;                 // gf_group[pic_i]->layer_depth
-    int baseFrameTarget;            // gf_group[pic_i]->base_frame_target (OUT)
-    std::uint64_t statNumBits;      // gf_group[pic_i]->stat_struct.total_num_bits
-};
-
-// svt_aom_process_rc_stat (pass2_strategy.c:847-873): the pass2 entry
-// composition - av1_zero(this_frame), process_first_pass_stats, the
-// intra&&idr arm (lap_rc_init + kf_group_rate_assingment), is_new_gf_group,
-// then the mid-group arm (the lap error-left recalc, gated on
-// !(intra&&idr) && lap_rc, and gf_group_rate_assingment). Static walls
-// thread exactly as each landed piece does (see each piece's own note).
-// The members' gf_update_due clears ride the is_new_gf_group arm only.
-void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
-                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
-                   const FirstpassStatsCarrier* statsInStart, GfGroupPcsView* gfGroup, bool incompMgFrame,
-                   bool lapRc, std::uint8_t passes, int encoderBitDepth, int underShootPct, int overShootPct,
-                   bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight, int vbrminSection,
-                   int vbrmaxSection, std::int64_t targetBitRate, double newFramerate, int mbRows, int ladMg,
-                   int intraPeriodLength, int framesInSw, int hierarchicalLevels, bool gopConstraintRc,
-                   bool singlePass, bool encSecondPass, RcIntervalParamCarrier& rcParam);
 
 // FrameInfo (enc_ctx->frame_info): the set_rc_param writes.
 struct FrameInfoCarrier {
