@@ -14,6 +14,7 @@
 
 #include <pd_helpers.h>
 #include <pd_driver.h>
+#include <pd_pred_struct.h>
 #include <intra.h>
 #include <coding_loop_helpers.h>
 #include <packunpack.h>
@@ -1907,6 +1908,7 @@ TEST_CASE("l6 pd copy_recon copies at the block origin in both bit depths") {
 // composition over the test-side twin.
 // ---------------------------------------------------------------------------
 #include <pd_driver.h>
+#include <pd_pred_struct.h>
 
 namespace pd6 {
 
@@ -2971,4 +2973,162 @@ TEST_CASE("l6 pd is_pic_cutting_short_ra_mg truth table") {
     pcs.idr_flag = 0;
     pcs.cra_flag = 1;
     CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// PD10: the pred_structure.c surface (tables :77-:462, config+get
+// :464-:483, ctor :668-:700, group ctor :726-:743) +
+// get_pred_struct_for_all_frames (pd_process.c:944-:990). Oracles:
+// the six tables diff-verified against the reference file parsed at
+// runtime (the RC1 paired-metric caveat: transcription, not
+// algorithm), structural permutation invariants, and the ctor's
+// RA/non-RA decode-order rule.
+// ---------------------------------------------------------------------------
+#include <fstream>
+#include <sstream>
+
+namespace pd10 {
+
+// Parse the reference pred_structure.c's six tables at runtime.
+struct RefTable {
+    std::uint32_t count;
+    std::uint32_t tl[32];
+    std::uint32_t dof[32];
+};
+
+std::vector<RefTable> parseReferenceTables(const std::string& repo_root) {
+    std::ifstream in(repo_root + "/third_party/SVT-AV1/Source/Lib/Codec/pred_structure.c");
+    CHECK(in.is_open());
+    std::vector<RefTable> tables(6);
+    std::uint32_t table_idx = 0;
+    std::uint32_t entry_idx = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto tl = line.find("Temporal Layer");
+        const auto dof = line.find("Decode Order");
+        const auto entry_shape = line.find("// GOP Index") != std::string::npos &&
+            line.find_first_not_of(" \t") == line.find_first_of("0123456789");
+        if (tl != std::string::npos && entry_shape) {
+            const std::size_t b = line.find_first_not_of(" \t");
+            const std::size_t comma = line.find(',', b);
+            tables[table_idx].tl[entry_idx] = std::stoul(line.substr(b, comma - b));
+        } else if (dof != std::string::npos && entry_shape) {
+            const std::size_t b = line.find_first_not_of(" \t");
+            const std::size_t e = line.find_first_of(" \t", b);
+            tables[table_idx].dof[entry_idx] = std::stoul(line.substr(b, e - b));
+            ++entry_idx;
+            tables[table_idx].count = entry_idx;
+        } else if (line.find("_hierarchical_pred_struct[]") != std::string::npos ||
+                   line.find("flat_pred_struct[]") != std::string::npos) {
+            // A new table starts; the previous one is complete.
+            if (tables[table_idx].count != 0) {
+                ++table_idx;
+                entry_idx = 0;
+            }
+        }
+    }
+    return tables;
+}
+
+}  // namespace pd10
+
+TEST_CASE("l6 pd pred-structure tables diff-verify against the reference file") {
+    const std::vector<pd10::RefTable> ref = pd10::parseReferenceTables(REPO_ROOT);
+    CHECK_EQ(ref.size(), 6u);
+    const std::uint32_t want_counts[6] = {1, 2, 4, 8, 16, 32};
+    for (std::uint32_t lvl = 0; lvl < 6; ++lvl) {
+        INFO("levels=", lvl);
+        CHECK(ref[lvl].count == want_counts[lvl]);
+        const pd::PredStructure& ps = pd::predictionStructureGroup()[pd::predStructIndex(lvl, pd::kPredRandomAccess)];
+        CHECK(ps.pred_struct_entry_count == want_counts[lvl]);
+        for (std::uint32_t e = 0; e < want_counts[lvl]; ++e) {
+            CHECK(ps.pred_struct_entry_ptr_array[e].temporal_layer_index == ref[lvl].tl[e]);
+            CHECK(ps.pred_struct_entry_ptr_array[e].decode_order == ref[lvl].dof[e]);
+        }
+    }
+}
+
+TEST_CASE("l6 pd pred-structure group ctor decode-order rule and permutation invariants") {
+    const pd::PredStructure* group = pd::predictionStructureGroup();
+    for (std::uint32_t lvl = 0; lvl < pd::kMaxTemporalLayers; ++lvl) {
+        for (std::uint8_t pred = 0; pred < pd::kPredTotalCount; ++pred) {
+            const pd::PredStructure& ps = group[pd::predStructIndex(lvl, pred)];
+            CHECK(ps.pred_type == pred);
+            CHECK(ps.init_pic_index == 0);
+            CHECK(ps.pred_struct_entry_count == (1u << lvl));
+            // Non-RA: decode_order == entry index (the ctor rule).
+            if (pred != pd::kPredRandomAccess) {
+                for (std::uint32_t e = 0; e < ps.pred_struct_entry_count; ++e) {
+                    CHECK(ps.pred_struct_entry_ptr_array[e].decode_order == e);
+                }
+            } else {
+                // RA: the DO column is a permutation of 0..n-1 with 0 first.
+                std::vector<std::uint32_t> seen(ps.pred_struct_entry_count, 0);
+                CHECK(ps.pred_struct_entry_ptr_array[0].decode_order == 0);
+                for (std::uint32_t e = 0; e < ps.pred_struct_entry_count; ++e) {
+                    const std::uint32_t d = ps.pred_struct_entry_ptr_array[e].decode_order;
+                    CHECK(d < ps.pred_struct_entry_count);
+                    CHECK(seen[d] == 0);
+                    seen[d] = 1;
+                }
+            }
+        }
+    }
+    // get_prediction_structure resolves the same index arithmetic.
+    for (std::uint32_t lvl = 0; lvl < pd::kMaxTemporalLayers; ++lvl) {
+        for (std::uint8_t pred = 0; pred < pd::kPredTotalCount; ++pred) {
+            CHECK(pd::getPredictionStructure(group, pred, lvl) == &group[pd::predStructIndex(lvl, pred)]);
+        }
+    }
+}
+
+TEST_CASE("l6 pd get_pred_struct_for_all_frames assigns pred structs and startup flags") {
+    pd::PdCtx ctx{};
+    ctx.total_number_of_mini_gops = 2;
+    ctx.mini_gop_start_index[0] = 0;
+    ctx.mini_gop_end_index[0] = 3;
+    ctx.mini_gop_hierarchical_levels[0] = 2;
+    ctx.mini_gop_start_index[1] = 4;
+    ctx.mini_gop_end_index[1] = 5;
+    ctx.mini_gop_hierarchical_levels[1] = 1;
+
+    pd::PredStructPcs pcs[6] = {};  // value-init: the flags must start false
+    pcs[0].idr_flag = true;   // picture 0: the startup KF
+    pcs[0].picture_number = 0;
+    pcs[1].cra_flag = true;   // picture 1: a CRA inside the startup mg
+    pcs[1].picture_number = 1;
+    for (int i = 2; i < 6; ++i) {
+        pcs[i].picture_number = static_cast<std::uint64_t>(i);
+    }
+
+    pd::GetPredStructScs scs{};
+    scs.pred_structure = pd::kPredRandomAccess;
+    scs.hierarchical_levels = 5;
+    scs.startup_mg_size = 4;  // the startup-mg branch is live
+
+    pd::getPredStructForAllFrames(&ctx, scs, pcs, 6);
+
+    // MG0 (levels 2): non-idr pcs take the mg level.
+    CHECK(pcs[0].pred_structure == pd::kPredRandomAccess);
+    CHECK(pcs[0].hierarchical_levels == 5);  // idr -> scs levels
+    CHECK(pcs[0].pred_struct_entry_count == 32);
+    CHECK(pcs[0].pred_struct_index == pd::predStructIndex(5, pd::kPredRandomAccess));
+    CHECK(pcs[1].hierarchical_levels == 2);  // cra, not idr -> mg level
+    CHECK(pcs[1].pred_struct_entry_count == 4);
+    CHECK(pcs[1].pred_struct_index == pd::predStructIndex(2, pd::kPredRandomAccess));
+    CHECK(pcs[2].hierarchical_levels == 2);
+    CHECK(pcs[3].hierarchical_levels == 2);
+    // MG1 (levels 1).
+    CHECK(pcs[4].hierarchical_levels == 1);
+    CHECK(pcs[4].pred_struct_entry_count == 2);
+    CHECK(pcs[5].hierarchical_levels == 1);
+
+    // The startup flags: the idr at picture 0 opens the startup gop;
+    // the CRA at picture 1 closes is_startup_gop; the first plain
+    // frame after (pcs[2]) clears enable_startup_mg.
+    CHECK(ctx.enable_startup_mg == false);  // pcs[2]'s plain frame cleared it
+    CHECK(pcs[0].is_startup_gop == 1);   // idr && picture_number == 0
+    CHECK(pcs[1].is_startup_gop == 0);  // cra after the idr closes it
+    CHECK(pcs[2].is_startup_gop == 0);
+    CHECK(pcs[4].is_startup_gop == 0);
 }
