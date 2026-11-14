@@ -1103,15 +1103,15 @@ void buildQuantTablesBd(std::int32_t qindex, int bd, QuantTables& tables) {
     }
 }
 
-// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), qm/iqm NULL-folded
-// (wt = iwt = 1 << AOM_QM_BITS = 32, inv_transforms.h:27 - the landed
-// quantizeBN fold). The (dequant * iwt + (1 << (AOM_QM_BITS - 1))) >>
-// AOM_QM_BITS fold is exact (= dequant) at iwt = 32. intptr_t idx_arr ->
-// int32_t (indices < 4096 fit, named deviation). Reference-shape memset
-// zero-fill up front.
+// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), the qm/iqm branches LIVE
+// (the A1Q NULL fold RESOLVES: qm/iqm nullptr -> wt = iwt = 1 << AOM_QM_BITS
+// = 32, inv_transforms.h:27). The iwt rounding in the dequant row is the
+// reference's own bias: (dequant * iwt + (1 << (AOM_QM_BITS - 1))) >>
+// AOM_QM_BITS (:127). intptr_t idx_arr -> int32_t (indices < 4096 fit, named
+// deviation). Reference-shape per-position zero-fill.
 void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                  int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                 std::uint16_t* eob) {
+                 std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
     const std::int32_t zbins[2] = {
         static_cast<std::int32_t>((tables.zbin[0] + ((1 << logScale) >> 1)) >> logScale),
         static_cast<std::int32_t>((tables.zbin[1] + ((1 << logScale) >> 1)) >> logScale)};
@@ -1126,7 +1126,7 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
     // Pre-scan pass: collect EVERY out-of-bin index (no early break)
     for (int i = 0; i < nCoeffs; ++i) {
         const int rc = scan[i];
-        const std::int32_t wt = (1 << 5);
+        const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
         const std::int32_t coeffVal = coeff[rc] * wt;
         if (coeffVal >= (zbins[rc != 0] * (1 << 5)) || coeffVal <= (nzbins[rc != 0] * (1 << 5))) {
             idxArr[idx++] = i;
@@ -1137,15 +1137,18 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
         const int rc = scan[idxArr[i]];
         const std::int32_t coeffVal = coeff[rc];
         const int coeffSign = coeffVal < 0 ? -1 : 0;
+        const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
+        const std::int32_t iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
         const std::int32_t absCoeff = (coeffVal ^ coeffSign) - coeffSign;
         const std::int64_t tmp1 =
             absCoeff + ((tables.round[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
-        const std::int64_t tmpw = tmp1 * (1 << 5);
+        const std::int64_t tmpw = tmp1 * wt;
         const std::int64_t tmp2 = ((tmpw * tables.quant[rc != 0]) >> 16) + tmpw;
         const std::int32_t absQcoeff =
             static_cast<std::int32_t>((tmp2 * tables.quantShift[rc != 0]) >> (16 - logScale + 5));
         qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
-        const std::int32_t dequant = tables.dequant[rc != 0];
+        const std::int32_t dequant =
+            (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
         const std::int32_t absDqcoeff = static_cast<std::int32_t>(
             (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
         dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
@@ -1156,15 +1159,49 @@ void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std
     *eob = static_cast<std::uint16_t>(eobVal + 1);
 }
 
-// highbd_quantize_fp_helper_c (full_loop.c:329-397) qm/iqm NULL branch +
-// the svt_av1_highbd_quantize_fp_c facade (:399-418). The qm branch
-// (:342-366) is PARKED with the qm family (q_matrices.h named 0% policy).
-// Reference shape: per-position zeroing in the else branch (no memset).
+// highbd_quantize_fp_helper_c (full_loop.c:329-397) with the qm branch LIVE
+// (:342-:366, the A1Q NULL fold RESOLVES) + the svt_av1_highbd_quantize_fp_c
+// facade (:399-418). The qm threshold is
+// abs_coeff * wt >= dequant << (AOM_QM_BITS - (1 + log_scale)) (:353) and the
+// quant row carries wt into the shift: (tmp * quant_fp * wt) >> (shift +
+// AOM_QM_BITS) (:355). Reference shape: per-position zeroing in the else
+// branch (no memset).
 void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                   int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                  std::uint16_t* eob) {
+                  std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
     const int shift = 16 - logScale;
     int eobVal = -1;
+    if (qm != nullptr || iqm != nullptr) {
+        // Quantization pass: All coefficients with index >= zero_flag are
+        // skippable. Note: zero_flag can be zero.
+        for (int i = 0; i < nCoeffs; ++i) {
+            const int rc = scan[i];
+            const int coeffVal = coeff[rc];
+            const std::int32_t wt = qm != nullptr ? qm[rc] : (1 << 5);
+            const std::int32_t iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
+            const std::int32_t dequant = (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
+            const int coeffSign = coeffVal < 0 ? -1 : 0;
+            const std::int64_t absCoeff = (coeffVal ^ coeffSign) - coeffSign;
+            if (absCoeff * wt >= (tables.dequant[rc != 0] << (5 - (1 + logScale)))) {
+                const std::int64_t tmp =
+                    absCoeff + ((tables.roundFp[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
+                const int absQcoeff = static_cast<int>(
+                    (tmp * tables.quantFp[rc != 0] * wt) >> (shift + 5));
+                qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
+                const std::int32_t absDqcoeff = static_cast<std::int32_t>(
+                    (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
+                dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
+                if (absQcoeff) {
+                    eobVal = i;
+                }
+            } else {
+                qcoeff[rc] = 0;
+                dqcoeff[rc] = 0;
+            }
+        }
+        *eob = static_cast<std::uint16_t>(eobVal + 1);
+        return;
+    }
     const std::int32_t logScaledRoundArr[2] = {
         static_cast<std::int32_t>((tables.roundFp[0] + ((1 << logScale) >> 1)) >> logScale),
         static_cast<std::int32_t>((tables.roundFp[1] + ((1 << logScale) >> 1)) >> logScale)};

@@ -192,23 +192,30 @@ std::int32_t qzbinFactorBd(std::int32_t q, int bd);
 // surface, parked
 void buildQuantTablesBd(std::int32_t qindex, int bd, QuantTables& tables);
 
-// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), qm/iqm NULL-folded
-// (wt = iwt = 1 << AOM_QM_BITS, the landed quantizeBN fold). NO int16 clamp
-// on the round add (that clamp exists only in the lowbd svt_aom_quantize_b_c,
-// :67) and the pre-scan COLLECTS every out-of-bin index (no early break).
+// svt_aom_highbd_quantize_b_c (full_loop.c:85-136), the qm/iqm branches LIVE
+// (:103, :119-:127 - the A1Q NULL fold RESOLVES here: qm/iqm default to
+// nullptr and the branches go live, wt = qm[rc] / iwt = iqm[rc] else
+// 1 << AOM_QM_BITS = 32). NO int16 clamp on the round add (that clamp exists
+// only in the lowbd svt_aom_quantize_b_c, :67) and the pre-scan COLLECTS
+// every out-of-bin index (no early break). The pre-scan product coeff * wt
+// is int32 in the reference - callers keep |coeff| below 2^24 when qm is
+// live.
 void quantizeBHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                  int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                 std::uint16_t* eob);
+                 std::uint16_t* eob, const std::uint8_t* qm = nullptr,
+                 const std::uint8_t* iqm = nullptr);
 
-// highbd_quantize_fp_helper_c (full_loop.c:329-397) qm/iqm NULL branch +
-// the svt_av1_highbd_quantize_fp_c facade (:399-418); zbin/quant_shift/
-// iscan are unused in the NULL branch (the reference (void)s them). NO
-// int16 clamp on the round add (the lowbd quantize_fp_helper_c clamps at
-// :245); the else branch zeroes qcoeff/dqcoeff per position (the scan is a
-// permutation, so every position is written exactly once).
+// highbd_quantize_fp_helper_c (full_loop.c:329-397) with the qm branch LIVE
+// (:342-:366 - the A1Q NULL fold RESOLVES here) + the svt_av1_highbd_
+// quantize_fp_c facade (:399-418). zbin/quant_shift/iscan are unused in the
+// reference helper ((void)s them). NO int16 clamp on the round add (the
+// lowbd quantize_fp_helper_c clamps at :245); the else branch zeroes
+// qcoeff/dqcoeff per position (the scan is a permutation, so every position
+// is written exactly once).
 void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                   int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
-                  std::uint16_t* eob);
+                  std::uint16_t* eob, const std::uint8_t* qm = nullptr,
+                  const std::uint8_t* iqm = nullptr);
 
 // av1_get_tx_scale (coefficients.h:48-52) over tx_size_2d (:44-46): the
 // log_scale used by the quantizer entries

@@ -401,3 +401,260 @@ TEST_CASE("A1R handleTransform16x64: bottom 16x32 energy, no repack") {
     CHECK_EQ(transforms::handleTransform16x64(block), oracle::handleTransform16x64(oracleBlock));
     CHECK_EQ(std::memcmp(block, original, sizeof(block)), 0);
 }
+
+// ---------------------------------------------------------------------------
+// slice 3: the qm/iqm branches of the two highbd quantizer cores
+// (full_loop.c). A1Q landed both cores with qm/iqm NULL-folded
+// (wt = iwt = 1 << AOM_QM_BITS = 32, inv_transforms.h:27); the qm branches
+// were named-parked with the qm family. This slice resolves them: the cores
+// take the QuantParam qmatrix/iqmatrix pointers (QmVal = uint8_t,
+// definitions.h:987) and the branches go live.\r\n// ---------------------------------------------------------------------------\r\n
+
+
+// svt_aom_highbd_quantize_b_c (full_loop.c:85-136) with the qm/iqm branches
+// LIVE, transcribed independently from the reference text. The QuantTables
+// carrier stands in for the reference's five per-plane arrays (the A1Q
+// carrier). The pre-scan product coeff * wt is int32 in the reference - the
+// fixtures keep |coeff| below 2^24 so the int32 product cannot overflow.
+void quantizeBQm(const transforms::QuantTables& tables, const std::int16_t* scan,
+                 const std::int32_t* coeff, int nCoeffs, int logScale, std::int32_t* qcoeff,
+                 std::int32_t* dqcoeff, std::uint16_t* eob, const std::uint8_t* qm,
+                 const std::uint8_t* iqm) {
+    int eobVal = -1;
+    for (int i = 0; i < nCoeffs; ++i) {
+        qcoeff[i] = 0;
+        dqcoeff[i] = 0;
+    }
+    const int zbins[2] = {(tables.zbin[0] + ((1 << logScale) >> 1)) >> logScale,
+                          (tables.zbin[1] + ((1 << logScale) >> 1)) >> logScale};
+    const int nzbins[2] = {zbins[0] * -1, zbins[1] * -1};
+    int idxArr[4096];
+    int idx = 0;
+    for (int i = 0; i < nCoeffs; ++i) {
+        const int rc = scan[i];
+        const int wt = qm != nullptr ? qm[rc] : (1 << 5);
+        const int coeffVal = coeff[rc] * wt;
+        if (coeffVal >= (zbins[rc != 0] * (1 << 5)) || coeffVal <= (nzbins[rc != 0] * (1 << 5))) {
+            idxArr[idx++] = i;
+        }
+    }
+    for (int i = 0; i < idx; ++i) {
+        const int rc = scan[idxArr[i]];
+        const int coeffVal = coeff[rc];
+        const int coeffSign = coeffVal < 0 ? -1 : 0;
+        const int wt = qm != nullptr ? qm[rc] : (1 << 5);
+        const int iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
+        const int absCoeff = (coeffVal ^ coeffSign) - coeffSign;
+        const std::int64_t tmp1 =
+            absCoeff + ((tables.round[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
+        const std::int64_t tmpw = tmp1 * wt;
+        const std::int64_t tmp2 = ((tmpw * tables.quant[rc != 0]) >> 16) + tmpw;
+        const std::int32_t absQcoeff =
+            static_cast<std::int32_t>((tmp2 * tables.quantShift[rc != 0]) >> (16 - logScale + 5));
+        qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
+        const int dequant = (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
+        const std::int32_t absDqcoeff = static_cast<std::int32_t>(
+            (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
+        dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
+        if (absQcoeff) {
+            eobVal = idxArr[i];
+        }
+    }
+    *eob = static_cast<std::uint16_t>(eobVal + 1);
+}
+
+// highbd_quantize_fp_helper_c (full_loop.c:329-397) with the qm branch LIVE
+// (:342-:366). round_ptr/quant_ptr are the round_FP/quant_FP tables (the fp
+// facades pass p->round_fp_qtx / p->quant_fp_qtx) - the QuantTables carrier's
+// roundFp/quantFp rows.
+void quantizeFpQm(const transforms::QuantTables& tables, const std::int16_t* scan,
+                  const std::int32_t* coeff, int nCoeffs, int logScale, std::int32_t* qcoeff,
+                  std::int32_t* dqcoeff, std::uint16_t* eob, const std::uint8_t* qm,
+                  const std::uint8_t* iqm) {
+    int eobVal = -1;
+    const int shift = 16 - logScale;
+    for (int i = 0; i < nCoeffs; ++i) {
+        const int rc = scan[i];
+        const int coeffVal = coeff[rc];
+        const int wt = qm != nullptr ? qm[rc] : (1 << 5);
+        const int iwt = iqm != nullptr ? iqm[rc] : (1 << 5);
+        const int dequant = (tables.dequant[rc != 0] * iwt + (1 << 4)) >> 5;
+        const int coeffSign = coeffVal < 0 ? -1 : 0;
+        const std::int64_t absCoeff = (coeffVal ^ coeffSign) - coeffSign;
+        if (absCoeff * wt >= (tables.dequant[rc != 0] << (5 - (1 + logScale)))) {
+            const std::int64_t tmp =
+                absCoeff + ((tables.roundFp[rc != 0] + ((1 << logScale) >> 1)) >> logScale);
+            const int absQcoeff =
+                static_cast<int>((tmp * tables.quantFp[rc != 0] * wt) >> (shift + 5));
+            qcoeff[rc] = (absQcoeff ^ coeffSign) - coeffSign;
+            const std::int32_t absDqcoeff = static_cast<std::int32_t>(
+                (static_cast<std::int64_t>(absQcoeff) * dequant) >> logScale);
+            dqcoeff[rc] = (absDqcoeff ^ coeffSign) - coeffSign;
+            if (absQcoeff) {
+                eobVal = i;
+            }
+        } else {
+            qcoeff[rc] = 0;
+            dqcoeff[rc] = 0;
+        }
+    }
+    *eob = static_cast<std::uint16_t>(eobVal + 1);
+}
+
+
+// a deterministic 256-entry weight pattern: ramp over the full QmVal band
+void fillQmRamp(std::uint8_t* qm, int n) {
+    for (int i = 0; i < n; ++i) {
+        qm[i] = static_cast<std::uint8_t>((i * 7 + 13) & 0xFF);
+    }
+}
+
+// the fp/b fixtures share a builder: buildQuantTablesBd at a mid qindex
+transforms::QuantTables midTables(int bd) {
+    transforms::QuantTables t;
+    std::memset(&t, 0, sizeof(t));
+    transforms::buildQuantTablesBd(80, bd, t);
+    return t;
+}
+
+TEST_CASE("A1R quantizeBHb qm: NULL derivation equals the landed 8-bit core") {
+    // at qm = iqm = NULL the core must reproduce the A1Q NULL-folded behavior;
+    // the landed 8-bit quantizeB8x8 twin is the derivation oracle at a
+    // moderate band (the two cores differ only at the round-add int16 clamp,
+    // which the highbd core does not carry - the extreme band is covered by
+    // the transcription oracle instead)
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x6eaf3bc1u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 16) - 32768);
+    }
+    std::int32_t qA[64], dqA[64], qB[64], dqB[64];
+    std::uint16_t eobA = 0xBEEF, eobB = 0xBEEF;
+    transforms::quantizeBHb(coeff, t, scan, 64, 0, qA, dqA, &eobA, nullptr, nullptr);
+    transforms::quantizeB8x8(coeff, t, scan, qB, dqB, &eobB);
+    CHECK_EQ(eobA, eobB);
+    CHECK_EQ(std::memcmp(qA, qB, sizeof(qA)), 0);
+    CHECK_EQ(std::memcmp(dqA, dqB, sizeof(dqA)), 0);
+}
+
+TEST_CASE("A1R quantizeBHb qm: live qm/iqm branches match the oracle") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64], iqm[64];
+    fillQmRamp(qm, 64);
+    fillQmRamp(iqm, 64);
+    // the four qm/iqm combinations x three log scales x an adversarial band
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x7fb04cd2u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        // below the int32 overflow bound of the reference pre-scan product
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    for (int logScale = 0; logScale <= 2; ++logScale) {
+        const std::uint8_t* qms[4] = {nullptr, qm, nullptr, qm};
+        const std::uint8_t* iqms[4] = {nullptr, nullptr, iqm, iqm};
+        for (int combo = 0; combo < 4; ++combo) {
+            std::int32_t qP[64], dqP[64], qO[64], dqO[64];
+            std::uint16_t eobP = 0xBEEF, eobO = 0xBEEF;
+            transforms::quantizeBHb(coeff, t, scan, 64, logScale, qP, dqP, &eobP, qms[combo],
+                                    iqms[combo]);
+            quantizeBQm(t, scan, coeff, 64, logScale, qO, dqO, &eobO, qms[combo],
+                                iqms[combo]);
+            CHECK_EQ(eobP, eobO);
+            CHECK_EQ(std::memcmp(qP, qO, sizeof(qP)), 0);
+            CHECK_EQ(std::memcmp(dqP, dqO, sizeof(dqP)), 0);
+        }
+    }
+}
+
+TEST_CASE("A1R quantizeBHb qm: iwt rounding bias is observable") {
+    // the dequant fold (dequant * iwt + (1 << (AOM_QM_BITS - 1))) >> AOM_QM_BITS
+    // differs from a bare >> 5 exactly when the dropped low 5 bits exceed the
+    // bias band: dequant 17 x iwt 33 gives (561 + 16) >> 5 = 18 vs 561 >> 5 = 17
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[4] = {0, 1, 2, 3};
+    std::int32_t coeff[4] = {0, 0, 0, 1000000};
+    std::uint8_t iqm[4] = {255, 255, 255, 33};
+    std::int32_t qP[4], dqP[4];
+    std::uint16_t eobP = 0;
+    transforms::quantizeBHb(coeff, t, scan, 4, 0, qP, dqP, &eobP, nullptr, iqm);
+    // the quantized level is nonzero and its dequant row is a multiple of 18
+    // (the bias-rounded row), not of 17 (the bare-shift row)
+    CHECK_NE(qP[3], 0);
+    CHECK_EQ(std::abs(dqP[3]) % 18, 0);
+    CHECK_NE(std::abs(dqP[3]) % 17, 0);
+}
+
+TEST_CASE("A1R quantizeFpHb qm: NULL derivation equals the landed 8-bit core") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x8ac15de3u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 16) - 32768);
+    }
+    std::int32_t qA[64], dqA[64], qB[64], dqB[64];
+    std::uint16_t eobA = 0xBEEF, eobB = 0xBEEF;
+    transforms::quantizeFpHb(coeff, t, scan, 64, 0, qA, dqA, &eobA, nullptr, nullptr);
+    transforms::quantizeFp8x8(coeff, t, scan, qB, dqB, &eobB);
+    CHECK_EQ(eobA, eobB);
+    CHECK_EQ(std::memcmp(qA, qB, sizeof(qA)), 0);
+    CHECK_EQ(std::memcmp(dqA, dqB, sizeof(dqA)), 0);
+}
+
+TEST_CASE("A1R quantizeFpHb qm: live qm/iqm branches match the oracle") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64], iqm[64];
+    fillQmRamp(qm, 64);
+    fillQmRamp(iqm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x9bd26ef4u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    for (int logScale = 0; logScale <= 2; ++logScale) {
+        const std::uint8_t* qms[4] = {nullptr, qm, nullptr, iqm};
+        const std::uint8_t* iqms[4] = {nullptr, nullptr, iqm, iqm};
+        for (int combo = 0; combo < 4; ++combo) {
+            std::int32_t qP[64], dqP[64], qO[64], dqO[64];
+            std::uint16_t eobP = 0xBEEF, eobO = 0xBEEF;
+            transforms::quantizeFpHb(coeff, t, scan, 64, logScale, qP, dqP, &eobP, qms[combo],
+                                     iqms[combo]);
+            quantizeFpQm(t, scan, coeff, 64, logScale, qO, dqO, &eobO, qms[combo],
+                                 iqms[combo]);
+            CHECK_EQ(eobP, eobO);
+            CHECK_EQ(std::memcmp(qP, qO, sizeof(qP)), 0);
+            CHECK_EQ(std::memcmp(dqP, dqO, sizeof(dqP)), 0);
+        }
+    }
+}
+
+TEST_CASE("A1R quantizeFpHb qm: the wt-scaled threshold admits small coefficients") {
+    // the qm threshold abs_coeff * wt >= dequant << (5 - (1 + log_scale))
+    // ADMITS coefficients the NULL branch ((abs << (1 + log)) >= dequant)
+    // rejects when wt > 2^(1 + log_scale): dequant 17, log 0, wt 255 admits
+    // abs_coeff >= 2 (17 << 4 = 272, 1 * 255 = 255 < 272 rejected,
+    // 2 * 255 = 510 >= 272 admitted), the NULL branch needs abs >= 17
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[2] = {0, 1};
+    std::int32_t coeff[2] = {0, 2};
+    std::uint8_t qm[2] = {255, 255};
+    std::int32_t qP[2], dqP[2], qO[2], dqO[2];
+    std::uint16_t eobP = 0, eobO = 0;
+    transforms::quantizeFpHb(coeff, t, scan, 2, 0, qP, dqP, &eobP, qm, nullptr);
+    quantizeFpQm(t, scan, coeff, 2, 0, qO, dqO, &eobO, qm, nullptr);
+    CHECK_EQ(eobP, eobO);
+    CHECK_EQ(std::memcmp(qP, qO, sizeof(qP)), 0);
+    CHECK_EQ(std::memcmp(dqP, dqO, sizeof(dqP)), 0);
+}
