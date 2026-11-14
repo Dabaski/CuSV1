@@ -38,6 +38,12 @@ std::uint16_t clipPixelHighbd(std::int32_t val, std::int32_t bd) {
     }
 }
 
+// whole_frame_rect over the SaverCm frm_size fields (the reference reads
+// &cm->frm_size; the SaverCm carry mirrors the landed FrameSize fields).
+// Defined with the RS4 block; declared here so the RS5/RS6 spans above
+// that point can reach it.
+Av1PixelRect saverWholeFrameRect(const SaverCm* cm, std::int32_t sub_x, std::int32_t sub_y, std::int32_t is_uv);
+
 } // namespace
 
 // sgr_params (restoration.c:31-49): 16 rows indexed by sgr_params_idx.
@@ -1367,6 +1373,92 @@ void saveCdefBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::
         std::memcpy(bdry_rows + i * bdry_stride, src_rows, line_bytes);
     }
     extendLines(bdry_rows, upscaled_width, restorationCtxVert, bdry_stride, restorationExtraHorz, use_highbd);
+}
+
+// ---------------------------------------------------------------------------
+// RS6: svt_av1_loop_restoration_corners_in_sb (restoration.c:1410-:1489).
+// ---------------------------------------------------------------------------
+
+// svt_av1_loop_restoration_corners_in_sb (restoration.c:1410-:1489). 1:1;
+// the Av1Common/SeqHeader surfaces thread as SaverCm + RestorationInfo +
+// the sb_size scalar; the mi_size_wide/high tables thread as the MiSizeFn
+// callback (the l14-walled lookup).
+std::int32_t loopRestorationCornersInSb(const SaverCm* cm, const RestorationInfo* rsi, std::int32_t plane,
+    std::int32_t mi_row, std::int32_t mi_col, int sb_size, int bsize, std::int32_t* rcol0, std::int32_t* rcol1,
+    std::int32_t* rrow0, std::int32_t* rrow1, std::int32_t* tile_tl_idx, MiSizeFn mi_size) {
+    if (bsize != sb_size) {
+        return 0;
+    }
+    if (rsi->frameRestorationType == RESTORE_NONE) {
+        return 0;
+    }
+
+    const std::int32_t is_uv = plane > 0;
+
+    const Av1PixelRect tile_rect = saverWholeFrameRect(cm, cm->subsamplingX, cm->subsamplingY, is_uv);
+    const std::int32_t tile_w = tile_rect.right - tile_rect.left;
+    const std::int32_t tile_h = tile_rect.bottom - tile_rect.top;
+
+    const std::int32_t mi_top = 0;
+    const std::int32_t mi_left = 0;
+
+    // Compute the mi-unit corners of the superblock relative to the top-left of
+    // the tile
+    const std::int32_t mi_rel_row0 = mi_row - mi_top;
+    const std::int32_t mi_rel_col0 = mi_col - mi_left;
+    const std::int32_t mi_rel_row1 = mi_rel_row0 + mi_size(bsize, 0);
+    const std::int32_t mi_rel_col1 = mi_rel_col0 + mi_size(bsize, 1);
+
+    const std::int32_t size = rsi->restorationUnitSize;
+
+    // Calculate the number of restoration units in this tile (which might be
+    // strictly less than rsi->horz_units_per_tile and rsi->vert_units_per_tile)
+    const std::int32_t horz_units = countUnitsInTile(size, tile_w);
+    const std::int32_t vert_units = countUnitsInTile(size, tile_h);
+
+    // The size of an MI-unit on this plane of the image
+    const std::int32_t ss_x = is_uv && cm->subsamplingX;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+    const std::int32_t mi_size_x = miSize >> ss_x;
+    const std::int32_t mi_size_y = miSize >> ss_y;
+
+    // Write m for the relative mi column or row, D for the superres denominator
+    // and N for the superres numerator. If u is the upscaled (called "unscaled"
+    // elsewhere) pixel offset then we can write the downscaled pixel offset in
+    // two ways as:
+    //
+    //   MI_SIZE * m = N / D u
+    //
+    // from which we get u = D * MI_SIZE * m / N
+
+    const std::int32_t mi_to_num_x = !(cm->frameWidth == cm->superresUpscaledWidth)
+        ? mi_size_x * cm->superresDenominator
+        : mi_size_x;
+    const std::int32_t mi_to_num_y = mi_size_y;
+    const std::int32_t denom_x = !(cm->frameWidth == cm->superresUpscaledWidth) ? size * scaleNumerator : size;
+    const std::int32_t denom_y = size;
+
+    const std::int32_t rnd_x = denom_x - 1;
+    const std::int32_t rnd_y = denom_y - 1;
+
+    // rcol0/rrow0 should be the first column/row of restoration units (relative
+    // to the top-left of the tile) that doesn't start left/below of
+    // mi_col/mi_row. For this calculation, we need to round up the division (if
+    // the sb starts at runit column 10.1, the first matching runit has column
+    // index 11)
+    *rcol0 = (mi_rel_col0 * mi_to_num_x + rnd_x) / denom_x;
+    *rrow0 = (mi_rel_row0 * mi_to_num_y + rnd_y) / denom_y;
+
+    // rel_col1/rel_row1 is the equivalent calculation, but for the superblock
+    // below-right. If we're at the bottom or right of the tile, this restoration
+    // unit might not exist, in which case we'll clamp accordingly.
+    *rcol1 = std::min((mi_rel_col1 * mi_to_num_x + rnd_x) / denom_x, horz_units);
+    *rrow1 = std::min((mi_rel_row1 * mi_to_num_y + rnd_y) / denom_y, vert_units);
+
+    const std::int32_t tile_idx = 0;
+    *tile_tl_idx = tile_idx * rsi->unitsPerTile;
+
+    return *rcol0 < *rcol1 && *rrow0 < *rrow1;
 }
 
 } // namespace restoration

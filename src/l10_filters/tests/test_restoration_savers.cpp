@@ -298,6 +298,127 @@ l10_filters::restoration::SaverCm scaledCm() {
 } // namespace
 
 // ---------------------------------------------------------------------------
+// RS6: svt_av1_loop_restoration_corners_in_sb (restoration.c:1410-:1489).
+// The mi_size_wide/high tables are l14-walled (U1 landed there, l10 does
+// not link l14): the lookup threads as a callback.
+// ---------------------------------------------------------------------------
+
+// the test-side mi_size lookup: a 2nd transcription of the columns the
+// tested BlockSize ordinals need (the cdef_driver bsize threading:
+// BLOCK_128X128 = 22, BLOCK_128X64 = 26, BLOCK_64X128 = 27,
+// BLOCK_64X64 = 18; 16 mi steps per 64x64, 32 per 128 side).
+std::int32_t miSizeStandIn(int bsize, std::int32_t isWide) {
+    if (bsize == 22) return 32;
+    if (bsize == 26) return isWide ? 16 : 32;
+    if (bsize == 27) return isWide ? 32 : 16;
+    if (bsize == 18) return 16;
+    return isWide ? 16 : 16;
+}
+
+// the unscaled path: mi_to_num = MI_SIZE (4), denom = the unit size.
+TEST_CASE("loopRestorationCornersInSb unscaled first sb") {
+    namespace R = l10_filters::restoration;
+    R::SaverCm cm{};
+    cm.frameWidth = 200;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 200;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+    R::RestorationInfo rsi{};
+    rsi.restorationUnitSize = 64;
+    rsi.unitsPerTile = 3;
+    rsi.frameRestorationType = R::RESTORE_WIENER;
+
+    std::int32_t rcol0 = -1, rcol1 = -1, rrow0 = -1, rrow1 = -1, tileTl = -1;
+    const std::int32_t ok = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 0, 18, 18, &rcol0, &rcol1, &rrow0, &rrow1,
+        &tileTl, &miSizeStandIn);
+    // horz_units = count(64, 200) = 3; vert = count(64, 80) = 1;
+    // rcol0 = (0 + 63) / 64 = 0; rcol1 = min((16*4 + 63) / 64, 3) = 1
+    CHECK(ok == 1);
+    CHECK(rcol0 == 0);
+    CHECK(rcol1 == 1);
+    CHECK(rrow0 == 0);
+    CHECK(rrow1 == 1);
+    CHECK(tileTl == 0);
+
+    // the second sb: rcol0 = (16*4 + 63) / 64 = 1, rcol1 = min((32*4+63)/64
+    // = 2, 3) = 2
+    const std::int32_t ok2 = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 16, 18, 18, &rcol0, &rcol1, &rrow0,
+        &rrow1, &tileTl, &miSizeStandIn);
+    CHECK(ok2 == 1);
+    CHECK(rcol0 == 1);
+    CHECK(rcol1 == 2);
+
+    // past the last unit: rcol0 = (3*16*4 + 63)/64 = 3 == horz_units ->
+    // rcol1 clamped to 3 -> 3 < 3 false -> 0
+    const std::int32_t ok3 = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 48, 18, 18, &rcol0, &rcol1, &rrow0,
+        &rrow1, &tileTl, &miSizeStandIn);
+    CHECK(ok3 == 0);
+    CHECK(rcol0 == 3);
+    CHECK(rcol1 == 3);
+}
+
+// the superres path: mi_to_num_x = MI_SIZE * superres_denominator and
+// denom_x = unit_size * SCALE_NUMERATOR (8).
+TEST_CASE("loopRestorationCornersInSb superres denominator path") {
+    namespace R = l10_filters::restoration;
+    R::SaverCm cm{};
+    cm.frameWidth = 100;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 200; // scaled: denominator = 8*100/200 = 4
+    cm.superresDenominator = 4;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+    R::RestorationInfo rsi{};
+    rsi.restorationUnitSize = 64;
+    rsi.unitsPerTile = 3;
+    rsi.frameRestorationType = R::RESTORE_WIENER;
+
+    std::int32_t rcol0 = -1, rcol1 = -1, rrow0 = -1, rrow1 = -1, tileTl = -1;
+    // mi_to_num_x = 4 * 4 = 16; denom_x = 64 * 8 = 512; rnd 511.
+    // sb 0: rcol0 = 511/512 = 0; rcol1 = min((16*16 + 511)/512 = 767/512 =
+    // 1, 3) = 1
+    const std::int32_t ok = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 0, 18, 18, &rcol0, &rcol1, &rrow0, &rrow1,
+        &tileTl, &miSizeStandIn);
+    CHECK(ok == 1);
+    CHECK(rcol0 == 0);
+    CHECK(rcol1 == 1);
+
+    // the RESTORE_NONE gate: 0 regardless of the geometry
+    rsi.frameRestorationType = R::RESTORE_NONE;
+    const std::int32_t ok2 = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 0, 18, 18, &rcol0, &rcol1, &rrow0,
+        &rrow1, &tileTl, &miSizeStandIn);
+    CHECK(ok2 == 0);
+}
+
+// the sb_size gate: bsize != sb_size returns 0 with the outs untouched.
+TEST_CASE("loopRestorationCornersInSb sb size gate") {
+    namespace R = l10_filters::restoration;
+    R::SaverCm cm{};
+    cm.frameWidth = 200;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 200;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+    R::RestorationInfo rsi{};
+    rsi.restorationUnitSize = 64;
+    rsi.frameRestorationType = R::RESTORE_WIENER;
+
+    std::int32_t rcol0 = 41, rcol1 = 42, rrow0 = 43, rrow1 = 44, tileTl = 45;
+    const std::int32_t ok = R::loopRestorationCornersInSb(&cm, &rsi, 0, 0, 0, 18, 26, &rcol0, &rcol1, &rrow0, &rrow1,
+        &tileTl, &miSizeStandIn);
+    CHECK(ok == 0);
+    CHECK(rcol0 == 41);
+    CHECK(rcol1 == 42);
+    CHECK(rrow0 == 43);
+    CHECK(rrow1 == 44);
+    CHECK(tileTl == 45);
+}
+
+// ---------------------------------------------------------------------------
 // RS5: svt_av1_alloc_restoration_struct (restoration.c:75-:108) +
 // svt_av1_alloc_restoration_buffers (:1684-:1732). The EB_MALLOC walls are
 // threaded as an allocator callback (the caller-provided-storage

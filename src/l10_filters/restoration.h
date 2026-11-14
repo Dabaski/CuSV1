@@ -240,6 +240,7 @@ struct SaverCm {
     std::uint16_t frameWidth;
     std::uint16_t frameHeight;
     std::uint16_t superresUpscaledWidth;
+    std::int32_t superresDenominator; // frm_size.superres_denominator (the corners fn)
     std::int32_t subsamplingX;
     std::int32_t subsamplingY;
     std::int32_t bitDepth;
@@ -508,8 +509,29 @@ void loopRestorationSaveBoundaryLines(const SaverFrame* frame, const SaverCm* cm
     RestorationStripeBoundaries* boundaries[3], UpscaleNormativeRowsFn upscale_rows);
 
 // ---------------------------------------------------------------------------
-// RS3 (A8E): the boundary-line savers (restoration.c:1492-:1589).
+// RS6 (A8E): svt_av1_loop_restoration_corners_in_sb
+// (restoration.c:1410-:1489).
 // ---------------------------------------------------------------------------
+
+// SCALE_NUMERATOR (definitions.h:1430).
+constexpr std::int32_t scaleNumerator = 8;
+
+// The mi_size_wide/high lookup wall (utility.h, the l14 U1 surface - l10
+// does not link l14): threads as (bsize, is_wide) -> the mi step count.
+using MiSizeFn = std::int32_t (*)(int bsize, std::int32_t is_wide);
+
+// svt_av1_loop_restoration_corners_in_sb (restoration.c:1410-:1489): the
+// mi-unit corners of the restoration units a top-level sb covers. The
+// gates: bsize != sb_size (the SeqHeader sb_size, threaded) and
+// rst_info[plane].frame_restoration_type == RESTORE_NONE both return 0
+// with the outs untouched; the superres arithmetic
+// (mi_to_num_x = MI_SIZE * superres_denominator, denom_x = unit_size *
+// SCALE_NUMERATOR, the ceil-div outs, the clamps against
+// count_units_in_tile) is 1:1. tile_tl_idx = 0 * units_per_tile (the
+// pinned single tile).
+std::int32_t loopRestorationCornersInSb(const SaverCm* cm, const RestorationInfo* rsi, std::int32_t plane,
+    std::int32_t mi_row, std::int32_t mi_col, int sb_size, int bsize, std::int32_t* rcol0, std::int32_t* rcol1,
+    std::int32_t* rrow0, std::int32_t* rrow1, std::int32_t* tile_tl_idx, MiSizeFn mi_size);
 
 // extend_lines (restoration.c:1492-:1505): per row, fill the `extend`
 // columns left of col 0 with buf[0] and the columns from width with
