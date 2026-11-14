@@ -385,6 +385,16 @@ struct RpsPcs {
     std::uint8_t min_qp_allowed;
     std::uint8_t max_qp_allowed;
     std::uint64_t decode_order;
+    std::int32_t intra_period_length;  // static_config.intra_period_length
+    // the sframe qp outputs (setup_sframe_qp writes through the bridge)
+    std::uint8_t picture_qp;
+    std::uint8_t qp_on_the_fly;
+    std::int8_t sframe_qp_offset;
+    // the ref-mgmt bookkeeping (the PdPcsRefMgmt bridge inputs)
+    std::uint32_t ref_mgmt_store_id;
+    std::uint32_t ref_mgmt_clear_id;
+    std::uint32_t ref_mgmt_use_id;
+    std::uint8_t max_managed_refs;  // scs->static_config.max_managed_refs
     // the display-params window (set_frame_display_params)
     std::uint32_t pred_struct_entry_count;
 };
@@ -421,6 +431,23 @@ void rpsInfoRaHl1(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
 
 // The RA HL2 arm (pd_process.c:2374-:2515).
 void rpsInfoRaHl2(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// The RA HL3 arm (pd_process.c:2516-:2717).
+void rpsInfoRaHl3(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// The RA HL4 arm (pd_process.c:2718-:3018).
+void rpsInfoRaHl4(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// The RA HL5 arm (pd_process.c:3019-:3489).
+void rpsInfoRaHl5(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// The full dispatch (pd_process.c:1913-:3510): the allintra/is-ref
+// head, the I-slice/KF early return, the sframe type gate, the arm
+// chain, the S_FRAME rps, the ref-mgmt events and the overlay mask
+// reset. DEVIATION (named): the reference's final
+// SVT_ERROR("Unsupported MG structure!")+exit(0) arm is a silent
+// no-op - the port has no error channel.
+void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
 }  // namespace pd
 }  // namespace pipeline

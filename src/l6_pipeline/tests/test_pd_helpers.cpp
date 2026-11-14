@@ -4581,3 +4581,528 @@ TEST_CASE("l6 pd rps RA HL1/HL2 arms match the transcription oracle") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// PD16: the RA HL3/HL4/HL5 arms (pd_process.c:2516-:3489) + the
+// generate_rps_info dispatch (:1913-:1957 + :3496-:3509). The oracle
+// is a per-(levels, tl, pic_idx) table transcribed from the
+// reference's GOP-index-commented assignment blocks.
+// ---------------------------------------------------------------------------
+namespace pd16 {
+
+// Index codes into the post-adjustment local set.
+enum Rc {
+    B0 = 0,   // base0 (oldest L0)
+    B1,       // base1
+    B2,       // base2 (newest L0)
+    L10,      // lay1_0 (oldest L1)
+    L11,      // lay1_1 (newest L1)
+    L2,       // lay2
+    L3,       // lay3
+    L4,       // lay4
+    LB,       // long_base (7)
+    S0,       // ref_dpb_index[LAST] as assigned
+    S4        // ref_dpb_index[BWD] as assigned
+};
+
+struct HlRow {
+    int tl;
+    int pic_idx;  // -1 = the overlay arm, -2 = the error arm
+    signed char err_drive;  // the representative invalid pic_idx
+    signed char idx[7];
+    signed char mask_rule;  // 0: lay0 inc -> 1<<ctx; 1: ctx lay1 flip ->
+                            // 1<<(LAY1_OFF+ctx); 2: 1<<LAY2_OFF; 3:
+                            // 1<<lay3; 4: is_ref ? 1<<lay4 : 0; 5: 0;
+                            // 7: 1<<LAY4_OFF; 10: is_ref ? 1<<lay3 : 0
+};
+
+// The tables (transcribed from the reference's per-pic_idx blocks).
+const HlRow kHl3[] = {
+    {0, -3, 0, {B2, B0, S0, S0, B2, B1, S4}, 0},
+    {1, -3, 0, {B1, L11, B0, S0, B2, S4, S4}, 1},
+    {2, 1, 0, {B1, L2, L10, B0, L11, B2, S4}, 2},
+    {2, 5, 0, {L11, L2, B1, L10, B2, S4, S4}, 2},
+    {2, -2, 3, {0, 0, 0, 0, 0, 0, 0}, 2},
+    {3, -1, 0, {B2, B2, B2, B2, B2, B2, B2}, 10},
+    {3, 0, 0, {B1, L10, L3, S0, L2, L11, B2}, 10},
+    {3, 2, 0, {L2, B1, L3, S0, L11, B2, S4}, 10},
+    {3, 4, 0, {L11, B1, L3, S0, L2, B2, S4}, 10},
+    {3, 6, 0, {L2, L11, L3, S0, B2, S4, S4}, 10},
+    {3, -2, 1, {0, 0, 0, 0, 0, 0, 0}, 10},
+};
+
+const HlRow kHl4[] = {
+    {0, -3, 0, {B2, B0, 11, S0, B2, B1, 12}, 0},  // 11: more5L ? L11 : S0; 12: more5L ? L10 : S4
+    {1, -3, 0, {B1, L11, B0, S0, B2, L2, S4}, 1},
+    {2, 3, 0, {B1, L2, L10, B0, L11, B2, 13}, 2},   // 13: more5L ? L3 : S4
+    {2, 11, 0, {L11, L2, B1, L3, B2, L4, 14}, 2},   // 14: more5L ? L10 : S4
+    {2, -2, 1, {0, 0, 0, 0, 0, 0, 0}, 2},
+    {3, 1, 0, {B1, L3, L10, B0, L2, L11, B2}, 3},
+    {3, 5, 0, {L2, L3, B1, L10, L11, B2, 15}, 3},   // 15: more5L ? L4 : S4
+    {3, 9, 0, {L11, L3, B1, L10, L2, B2, S4}, 3},
+    {3, 13, 0, {L2, L3, L11, B1, B2, L4, S4}, 3},
+    {3, -2, 7, {0, 0, 0, 0, 0, 0, 0}, 3},
+    {4, -1, 0, {B2, B2, B2, B2, B2, B2, B2}, 4},
+    {4, 0, 0, {B1, L10, L4, B0, L3, L2, L11}, 4},
+    {4, 2, 0, {L3, B1, L4, L10, L2, L11, B2}, 4},
+    {4, 4, 0, {L2, B1, L4, L10, L3, L11, B2}, 4},
+    {4, 6, 0, {L3, L2, L4, B1, L11, B2, 16}, 4},    // 16: more5L ? L10 : S4
+    {4, 8, 0, {L11, B1, L4, L10, L3, L2, B2}, 4},
+    {4, 10, 0, {L3, L11, L4, B1, L2, B2, S4}, 4},
+    {4, 12, 0, {L2, L11, L4, B1, L3, B2, S4}, 4},
+    {4, 14, 0, {L3, L2, L4, L11, B2, B1, S4}, 4},
+    {4, -2, 1, {0, 0, 0, 0, 0, 0, 0}, 4},
+};
+
+const HlRow kHl5[] = {
+    {0, -3, 0, {B2, B1, B0, S0, B2, L11, S4}, 0},
+    {1, -3, 0, {B1, L11, B0, L10, B2, L2, L3}, 1},
+    {2, 7, 0, {B1, L2, L10, S0, L11, B2, L3}, 2},
+    {2, 23, 0, {L11, L2, B1, S0, B2, L4, L10}, 2},
+    {2, -2, 1, {0, 0, 0, 0, 0, 0, 0}, 2},
+    {3, 3, 0, {B1, L3, L10, B0, L2, L11, B2}, 3},
+    {3, 11, 0, {L2, L3, B1, L10, L11, B2, S4}, 3},
+    {3, 19, 0, {L11, L3, B1, S0, L2, B2, S4}, 3},
+    {3, 27, 0, {L2, L3, L11, B1, B2, B0, S4}, 3},
+    {3, -2, 7, {0, 0, 0, 0, 0, 0, 0}, 3},
+    {4, 1, 0, {B1, L4, L10, B2, L3, L2, L11}, 7},
+    {4, 5, 0, {L3, L4, B1, L10, L2, L11, B2}, 7},
+    {4, 9, 0, {L2, L4, B1, L10, L3, L11, B2}, 7},
+    {4, 13, 0, {L3, L4, L2, B1, L11, B2, S4}, 7},
+    {4, 17, 0, {L11, L4, B1, L10, L3, L2, B2}, 7},
+    {4, 21, 0, {L3, L4, L11, B1, L2, B2, S4}, 7},
+    {4, 25, 0, {L2, L4, L11, B1, L3, B2, S4}, 7},
+    {4, 29, 0, {L3, L4, L2, L11, B2, B1, B0}, 7},
+    {4, -2, 7, {0, 0, 0, 0, 0, 0, 0}, 7},
+    {5, -1, 0, {B2, B2, B2, B2, B2, B2, B2}, 5},
+    {5, 0, 0, {B1, L10, L11, B2, L4, L3, L2}, 5},
+    {5, 2, 0, {L4, B1, L10, B2, L3, L2, L11}, 5},
+    {5, 4, 0, {L3, B1, L10, S0, L4, L2, L11}, 5},
+    {5, 6, 0, {L4, L3, B1, S0, L2, L11, B2}, 5},
+    {5, 8, 0, {L2, B1, L10, S0, L4, L3, L11}, 5},
+    {5, 10, 0, {L4, L2, B1, L10, L3, L11, B2}, 5},
+    {5, 12, 0, {L3, L2, B1, L10, L4, L11, B2}, 5},
+    {5, 14, 0, {L4, L3, L2, L10, L11, B2, B1}, 5},
+    {5, 16, 0, {L11, B1, L10, B2, L4, L3, L2}, 5},
+    {5, 18, 0, {L4, L11, B1, L10, L3, L2, B2}, 5},
+    {5, 20, 0, {L3, L11, B1, L10, L4, L2, B2}, 5},
+    {5, 22, 0, {L4, L3, L11, B1, L2, B2, B0}, 5},
+    {5, 24, 0, {L2, L11, B1, L10, L4, L3, B2}, 5},
+    {5, 26, 0, {L4, L2, L11, B1, L3, B2, B0}, 5},
+    {5, 28, 0, {L3, L2, L11, B1, L4, B2, B0}, 5},
+    {5, 30, 0, {L4, L3, L2, B1, B2, L11, B0}, 5},
+    {5, -2, 1, {0, 0, 0, 0, 0, 0, 0}, 5},
+};
+
+const HlRow* tableFor(int levels, int* count) {
+    if (levels == 3) {
+        *count = 11;
+        return kHl3;
+    }
+    if (levels == 4) {
+        *count = 20;
+        return kHl4;
+    }
+    *count = 35;
+    return kHl5;
+}
+
+}  // namespace pd16
+
+TEST_CASE("l6 pd rps RA HL3/HL4/HL5 arms match the table oracle") {
+    for (int levels = 3; levels <= 5; ++levels) {
+        int row_count = 0;
+        const pd16::HlRow* table = pd16::tableFor(levels, &row_count);
+        for (int row_i = 0; row_i < row_count; ++row_i) {
+            const pd16::HlRow& row = table[row_i];
+            for (std::uint8_t lay0 = 0; lay0 < 3; ++lay0) {
+                for (std::uint8_t lay1 = 0; lay1 < 2; ++lay1) {
+                    for (std::uint8_t pred_type : {pd::kPredRandomAccess, pd::kPredLowDelay}) {
+                        for (int is_ref = 0; is_ref <= 1; ++is_ref) {
+                            for (int is_overlay = 0; is_overlay <= 1; ++is_overlay) {
+                                for (int more5l = 0; more5l <= 1; ++more5l) {
+                                    // Determine the pic_idx to
+                                    // drive: the row's pic_idx, or
+                                    // a representative invalid
+                                    // value for the error arm.
+                                    std::uint32_t drive_idx = 0;
+                                    if (row.pic_idx >= 0) {
+                                        drive_idx = static_cast<std::uint32_t>(row.pic_idx);
+                                    } else if (row.pic_idx == -2) {
+                                        drive_idx = static_cast<std::uint32_t>(row.err_drive);
+                                    }
+                                    const bool overlay_arm = row.pic_idx == -1;
+
+                                    pd::RpsPcs pcs{};
+                                    pcs.slice_type = pd::kBSlice;
+                                    pcs.frame_type = pd::kInterFrame;
+                                    pcs.temporal_layer_index = static_cast<std::uint8_t>(row.tl);
+                                    pcs.hierarchical_levels = static_cast<std::uint8_t>(levels);
+                                    pcs.picture_number = 800;
+                                    pcs.pred_type = pred_type;
+                                    pcs.update_type = pd::kLfUpdate;
+                                    pcs.is_overlay = static_cast<std::uint8_t>(overlay_arm ? 1 : is_overlay);
+                                    pcs.is_ref = static_cast<std::uint8_t>(is_ref);
+                                    pcs.ref_list0_count = 9;
+                                    pcs.ref_list1_count = 9;
+                                    pcs.pred_structure = pd::kPredRandomAccess;
+                                    pcs.rate_control_mode = 0;
+                                    pcs.mrp.base_ref_list0_count = 4;
+                                    pcs.mrp.base_ref_list1_count = 1;
+                                    pcs.mrp.non_base_ref_list0_count = 4;
+                                    pcs.mrp.non_base_ref_list1_count = 1;
+                                    pcs.mrp.more_5L_refs = static_cast<std::uint8_t>(more5l);
+                                    pcs.allintra = 0;
+                                    pcs.rtc = 0;
+                                    pcs.show_frame = 0;
+                                    pcs.has_show_existing = 0;
+                                    pcs.show_existing_frame = 77;
+                                    pcs.pred_struct_entry_count = 4;
+                                    for (int i = 0; i < 7; ++i) {
+                                        pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+                                    }
+                                    pd::PdCtx ctx{};
+                                    ctx.lay0_toggle = lay0;
+                                    ctx.lay1_toggle = lay1;
+                                    for (int i = 0; i < 8; ++i) {
+                                        ctx.dpb_picture_number[i] = 6000 + i;
+                                    }
+
+                                    if (levels == 3) {
+                                        pd::rpsInfoRaHl3(pcs, ctx, drive_idx, 0);
+                                    } else if (levels == 4) {
+                                        pd::rpsInfoRaHl4(pcs, ctx, drive_idx, 0);
+                                    } else {
+                                        pd::rpsInfoRaHl5(pcs, ctx, drive_idx, 0);
+                                    }
+
+                                    // Resolve the oracle row.
+                                    std::uint8_t lay0_adj = lay0;
+                                    std::uint8_t lay1_adj = lay1;
+                                    if (pred_type != pd::kPredRandomAccess && row.tl) {
+                                        lay0_adj = pd13::circInc(lay0, 0, 2);
+                                        const int flip_bound = levels == 3 ? 3 : (levels == 4 ? 7 : 15);
+                                        if (drive_idx < static_cast<std::uint32_t>(flip_bound)) {
+                                            lay1_adj = static_cast<std::uint8_t>(1 - lay1);
+                                        }
+                                    }
+                                    const std::uint8_t local[9] = {
+                                        static_cast<std::uint8_t>(pd13::circDec(pd13::circDec(lay0_adj, 0, 2), 0, 2)),
+                                        pd13::circDec(lay0_adj, 0, 2),
+                                        lay0_adj,
+                                        static_cast<std::uint8_t>(pd13::circDec(
+                                            static_cast<std::uint8_t>(pd::kLay1Off + lay1_adj), pd::kLay1Off,
+                                            pd::kLay1Off + 1)),
+                                        static_cast<std::uint8_t>(pd::kLay1Off + lay1_adj),
+                                        pd::kLay2Off,
+                                        pd::kLay3Off,
+                                        pd::kLay4Off,
+                                        7};
+                                    std::uint8_t want_idx[7];
+                                    bool overlay_row = overlay_arm && row.tl >= 1;
+                                    for (int i = 0; i < 7; ++i) {
+                                        if (row.pic_idx == -2) {
+                                            // The error arm leaves the
+                                            // indices at their pre-call
+                                            // values (0 in the fixture).
+                                            want_idx[i] = 0;
+                                            continue;
+                                        }
+                                        const signed char code = row.idx[i];
+                                        if (code == 11) {
+                                            want_idx[i] = more5l ? local[4] : want_idx[0];
+                                        } else if (code == 12) {
+                                            want_idx[i] = more5l ? local[3] : want_idx[4];
+                                        } else if (code == 13) {
+                                            want_idx[i] = more5l ? local[6] : want_idx[4];
+                                        } else if (code == 14) {
+                                            want_idx[i] = more5l ? local[3] : want_idx[4];
+                                        } else if (code == 15) {
+                                            want_idx[i] = more5l ? local[7] : want_idx[4];
+                                        } else if (code == 16) {
+                                            want_idx[i] = more5l ? local[3] : want_idx[4];
+                                        } else if (code == pd16::S0) {
+                                            want_idx[i] = want_idx[0];
+                                        } else if (code == pd16::S4) {
+                                            want_idx[i] = want_idx[4];
+                                        } else {
+                                            want_idx[i] = local[code];
+                                        }
+                                    }
+                                    // The overlay branch fires whenever
+                                    // is_overlay is set at the
+                                    // overlay-checked (top-layer) case,
+                                    // BEFORE the pic_idx chain (so also
+                                    // on error-arm pic_idx values).
+                                    if (row.tl == levels && pcs.is_overlay != 0) {
+                                        for (int i = 0; i < 7; ++i) {
+                                            want_idx[i] = local[pd16::B2];
+                                        }
+                                    }
+                                    // The mask rule.
+                                    std::uint32_t want_mask = 0;
+                                    std::uint8_t want_lay0 = lay0;
+                                    std::uint8_t want_lay1 = lay1;
+                                    switch (row.mask_rule) {
+                                    case 0:
+                                        want_lay0 = pd13::circInc(lay0, 0, 2);
+                                        want_mask = 1u << want_lay0;
+                                        break;
+                                    case 1:
+                                        want_lay1 = static_cast<std::uint8_t>(1 - lay1);
+                                        want_mask = 1u << (pd::kLay1Off + want_lay1);
+                                        break;
+                                    case 2:
+                                        want_mask = 1u << pd::kLay2Off;
+                                        break;
+                                    case 3:
+                                        want_mask = 1u << pd::kLay3Off;
+                                        break;
+                                    case 4:
+                                        want_mask = is_ref ? (1u << pd::kLay4Off) : 0;
+                                        break;
+                                    case 5:
+                                        want_mask = 0;
+                                        break;
+                                    case 7:
+                                        want_mask = 1u << pd::kLay4Off;
+                                        break;
+                                    case 10:
+                                        want_mask = is_ref ? (1u << pd::kLay3Off) : 0;
+                                        break;
+                                    }
+                                    std::uint64_t want_poc[7];
+                                    for (int i = 0; i < 7; ++i) {
+                                        want_poc[i] = 6000 + want_idx[i];
+                                    }
+                                    pd15::RaTailWant w{};
+                                    for (int i = 0; i < 7; ++i) {
+                                        w.idx[i] = want_idx[i];
+                                        w.poc[i] = want_poc[i];
+                                    }
+                                    // The show-existing map (tl ==
+                                    // levels only); the codes resolve
+                                    // against the post-adjustment
+                                    // locals.
+                                    int map_code = -1;
+                                    if (row.tl == levels && !overlay_row && row.pic_idx >= 0) {
+                                        static const int map3[4] = {5, 4, 5, 2};  // pic 0/2/4/6 -> lay2/lay1_1/lay2/base2
+                                        static const int map4[8] = {6, 5, 6, 4, 6, 5, 6, 2};
+                                        static const int map5[16] = {7, 6, 7, 5, 7, 6, 7, 4,
+                                                                     7, 6, 7, 5, 7, 6, 7, 2};
+                                        const int slot = static_cast<int>(drive_idx) / 2;
+                                        map_code = levels == 3 ? map3[slot] : (levels == 4 ? map4[slot] : map5[slot]);
+                                    }
+                                    const int resolved_map = map_code >= 0 ? local[map_code] : -1;
+                                    pd15::raTailOracle(w, pcs, ctx, true, static_cast<std::uint32_t>(row.tl),
+                                                       static_cast<std::uint32_t>(levels), resolved_map);
+                                    INFO("lvl=", levels, " row=", row_i, " tl=", row.tl, " pic=", row.pic_idx,
+                                         " lay0=", (int)lay0, " lay1=", (int)lay1, " pred=", (int)pred_type,
+                                         " ref=", is_ref, " ovl=", is_overlay, " m5l=", more5l);
+                                    for (int i = 0; i < 7; ++i) {
+                                        CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == w.idx[i]);
+                                        CHECK(pcs.av1_ref_signal.ref_poc_array[i] == w.poc[i]);
+                                    }
+                                    CHECK(ctx.lay0_toggle == want_lay0);
+                                    CHECK(ctx.lay1_toggle == want_lay1);
+                                    CHECK(pcs.av1_ref_signal.refresh_frame_mask == want_mask);
+                                    CHECK(pcs.ref_list0_count == w.l0);
+                                    CHECK(pcs.ref_list1_count == w.l1);
+                                    CHECK(pcs.show_frame == w.show_frame);
+                                    CHECK(pcs.has_show_existing == w.has_show_existing);
+                                    if (row.tl == levels && !overlay_row && row.pic_idx >= 0) {
+                                        CHECK(pcs.show_existing_frame == w.show_existing_frame);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PD16b: the generate_rps_info dispatch (pd_process.c:1913-:1957 +
+// :3496-:3509): the is-ref head, the I-slice/KF early return, the
+// sframe gate, the arm dispatch, the S_FRAME rps, the ref-mgmt events
+// and the overlay mask reset.
+// ---------------------------------------------------------------------------
+TEST_CASE("l6 pd generate_rps_info dispatch reaches the right arms") {
+    // The KF early return: I_SLICE + KEY_FRAME -> mask 0xFF, the ref
+    // list counts zeroed, and the ref-mgmt events applied - no arm.
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kISlice;
+        pcs.frame_type = pd::kKeyFrame;
+        pcs.hierarchical_levels = 2;
+        pcs.temporal_layer_index = 0;
+        pcs.picture_number = 0;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pcs.rtc = 0;
+        pcs.allintra = 0;
+        pcs.sframe_dist = 8;
+        pcs.sframe_mode = pd::kSframeStrictBase;
+        pd::PdCtx ctx{};
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 100 + i;
+        }
+        pd::SframeEnc enc{};
+        enc.elapsed_non_cra_count = 5;
+        pd::generateRpsInfo(pcs, ctx, enc, 0, 0);
+        CHECK(pcs.is_ref == 1);  // tl 0, scheme 0, pic 0 at levels 2
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == 0xFF);
+        CHECK(pcs.ref_list0_count == 0);
+        CHECK(pcs.ref_list1_count == 0);
+    }
+    // The sframe gate: STRICT at an arf with (frames_since_key % dist)
+    // == 0 -> S_FRAME -> set_sframe_rps (mask 0xFF + the toggles reset
+    // + the poc bookmark) -> the arm's mask overwritten by the sframe
+    // rps.
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 0;
+        pcs.temporal_layer_index = 0;
+        pcs.picture_number = 30;
+        pcs.pred_type = pd::kPredRandomAccess;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pcs.rate_control_mode = 0;
+        pcs.rtc = 0;
+        pcs.allintra = 0;
+        pcs.sframe_dist = 10;
+        pcs.sframe_mode = pd::kSframeStrictBase;
+        pcs.mrp.flat_max_refs = 2;
+        pcs.mrp.base_ref_list0_count = 4;
+        pcs.mrp.base_ref_list1_count = 1;
+        pcs.mrp.non_base_ref_list0_count = 4;
+        pcs.mrp.non_base_ref_list1_count = 1;
+        pd::PdCtx ctx{};
+        ctx.key_poc = 20;
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 200 + i;
+        }
+        pd::SframeEnc enc{};
+        pd::generateRpsInfo(pcs, ctx, enc, 0, 0);
+        CHECK(pcs.frame_type == pd::kSFrame);
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == 0xFF);  // the sframe rps write
+        CHECK(ctx.lay0_toggle == 0);
+        CHECK(ctx.sframe_poc == 30);
+        CHECK(enc.elapsed_non_cra_count == 0);
+    }
+    // The dispatch: RA HL1 at tl 0 takes the HL1 arm (base0/lay0-2
+    // pattern), not the RTC/LD arms.
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 1;
+        pcs.temporal_layer_index = 0;
+        pcs.picture_number = 40;
+        pcs.pred_type = pd::kPredRandomAccess;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pcs.rate_control_mode = 0;
+        pcs.rtc = 0;
+        pcs.allintra = 0;
+        pcs.sframe_dist = 0;
+        pcs.mrp.base_ref_list0_count = 4;
+        pcs.mrp.base_ref_list1_count = 1;
+        pcs.mrp.non_base_ref_list0_count = 4;
+        pcs.mrp.non_base_ref_list1_count = 1;
+        pd::PdCtx ctx{};
+        ctx.lay0_toggle = 1;
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 300 + i;
+        }
+        pd::SframeEnc enc{};
+        pd::generateRpsInfo(pcs, ctx, enc, 0, 0);
+        // HL1 tl 0: LAST = base2 = 1, LAST2 = base0 = 2 (post-inc).
+        CHECK(pcs.av1_ref_signal.ref_dpb_index[0] == 1);
+        CHECK(pcs.av1_ref_signal.ref_dpb_index[1] == 2);
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == (1u << 2));
+        CHECK(ctx.lay0_toggle == 2);
+    }
+    // The overlay reset: an overlay frame at the RA HL1 top layer.
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 1;
+        pcs.temporal_layer_index = 1;
+        pcs.picture_number = 41;
+        pcs.pred_type = pd::kPredRandomAccess;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pcs.rate_control_mode = 0;
+        pcs.rtc = 0;
+        pcs.allintra = 0;
+        pcs.is_overlay = 1;
+        pcs.sframe_dist = 0;
+        pcs.mrp.base_ref_list0_count = 4;
+        pcs.mrp.base_ref_list1_count = 1;
+        pcs.mrp.non_base_ref_list0_count = 4;
+        pcs.mrp.non_base_ref_list1_count = 1;
+        pd::PdCtx ctx{};
+        ctx.lay0_toggle = 0;
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 300 + i;
+        }
+        pd::SframeEnc enc{};
+        pd::generateRpsInfo(pcs, ctx, enc, 1, 0);
+        CHECK(pcs.is_ref == 0);  // overlays are never refs
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == 0);  // the overlay reset
+    }
+    // The allintra head: is_ref forced 0 regardless of the band.
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kISlice;
+        pcs.frame_type = pd::kInterFrame;  // the I_SLICE non-KF path
+        pcs.hierarchical_levels = 0;
+        pcs.temporal_layer_index = 0;
+        pcs.picture_number = 5;
+        pcs.allintra = 1;
+        pcs.rtc = 1;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pd::PdCtx ctx{};
+        pd::SframeEnc enc{};
+        pd::generateRpsInfo(pcs, ctx, enc, 0, 0);
+        CHECK(pcs.is_ref == 0);
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == 0xFF);  // the I_SLICE write
+    }
+    // The LD-CQP dispatch: LOW_DELAY + CQP takes the LD-CQP arm (the
+    // long-base refresh bookmark at pn - last_long >= 128).
+    {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 2;
+        pcs.temporal_layer_index = 0;
+        pcs.picture_number = 200;
+        pcs.pred_type = pd::kPredLowDelay;
+        pcs.pred_structure = pd::kPredLowDelay;
+        pcs.rate_control_mode = 0;  // CQP_OR_CRF
+        pcs.rtc = 0;
+        pcs.allintra = 0;
+        pcs.sframe_dist = 0;
+        pcs.mrp.base_ref_list0_count = 4;
+        pcs.mrp.base_ref_list1_count = 1;
+        pcs.mrp.non_base_ref_list0_count = 4;
+        pcs.mrp.non_base_ref_list1_count = 0;
+        pd::PdCtx ctx{};
+        ctx.lay0_toggle = 1;
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 400 + i;
+        }
+        pd::SframeEnc enc{};
+        pd::generateRpsInfo(pcs, ctx, enc, 0, 0);
+        // The LD-CQP tl 0 ld_reduce 0 arm: the lay0 toggle advances and
+        // the long-base refresh fires (200 - 0 >= 128). LAST2 is the
+        // LD-CQP lay1_1 chain value (5), NOT the RA-HL2 base0 (2) - the
+        // discriminator between the arms for this fixture shape.
+        CHECK(ctx.lay0_toggle == 2);
+        CHECK(ctx.last_long_base_pic == 200);
+        CHECK((pcs.av1_ref_signal.refresh_frame_mask & (1u << 7)) != 0);
+        CHECK(pcs.av1_ref_signal.ref_dpb_index[1] == 5);
+    }
+}

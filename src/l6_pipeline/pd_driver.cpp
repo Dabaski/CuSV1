@@ -1582,5 +1582,1141 @@ void rpsInfoRaHl2(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
     }
 }
 
+// The RA HL3 arm (pd_process.c:2516-:2717), verbatim.
+void rpsInfoRaHl3(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    std::uint8_t lay1_toggle = ctx.lay1_toggle;
+    /* The default toggling assumes that the toggle is updated in decode
+    order for an RA configuration. For low-delay configurations, the
+    decode order is the display order, so instead of having the base
+    toggle updated before all other pictures, it is now updated last.
+    Lay 1 pics in RA will typically be decoded second (right after base)
+    so all higher level pics will assume that layer 1 was toggled before
+    them. For low-delay, the first half of the higher level pics will be
+    before the layer 1 toggle, while the second half will come after the
+    toggle. Hence, the layer 1 toggle only needs to be updated for the
+    first half of the pictures. */
+    if (pcs.pred_type != kPredRandomAccess && pcs.temporal_layer_index) {
+        lay0_toggle = circInc(lay0_toggle, 0, 2);
+        if (pic_idx < 3) {
+            lay1_toggle = static_cast<std::uint8_t>(1 - lay1_toggle);
+        }
+    }
+
+    //pic_idx has this order:
+    //         0     2    4      6
+    //            1          5
+    //                 3
+    //                              7(could be an I)
+
+    //DPB: Loc7|Loc6|Loc5|Loc4|Loc3|Loc2|Loc1|Loc0
+    //Layer 0 : circular move 0-1-2
+    //Layer 1 : circular move 3-4
+    //Layer 2 : circular move 5-6
+    //Layer 3 : 7
+    const std::uint8_t base2_idx = lay0_toggle;               // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = static_cast<std::uint8_t>(kLay1Off + lay1_toggle);  // the newest L1 picture
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);        // the oldest L1 picture
+    const std::uint8_t lay2_idx = kLay2Off;  // the newest L2 picture in the DPB
+    const std::uint8_t lay3_idx = kLay3Off;  // the newest L3 picture in the DPB
+
+    switch (pcs.temporal_layer_index) {
+    case 0:
+        //{8, 24, 0, 0},  // GOP Index 0 - Ref List 0
+        //{ 8, 16, 0, 0 } // GOP Index 0 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base2_idx;
+        av1_rps.ref_dpb_index[1] = base0_idx;
+        av1_rps.ref_dpb_index[2] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = base1_idx;
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer0 toggle 0->1->2
+        ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        break;
+    case 1:
+        //{ 4, 8, 12,  0},   // GOP Index 4 - Ref List 0
+        //{-4,  0, 0,  0}     // GOP Index 4 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base1_idx;
+        av1_rps.ref_dpb_index[1] = lay1_1_idx;
+        av1_rps.ref_dpb_index[2] = base0_idx;
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer1 toggle 0->1
+        ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+        break;
+    case 2:
+        if (pic_idx == 1) {
+            //{  2,  4,  6,  10}    // GOP Index 2 - Ref List 0
+            //{ -2, -6,  0,   0}    // GOP Index 2 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 5) {
+            //{ 2, 4, 6, 10}    // GOP Index 6 - Ref List 0
+            //{ -2,  0, 0,  0 } // GOP Index 6 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL3, temporal layer 2")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << lay2_idx);
+        break;
+    case 3:
+        if (pcs.is_overlay) {
+            // update RPS for the overlay frame.
+            //{ 0, 0, 0, 0}        // GOP Index 1 - Ref List 0
+            //{ 0, 0, 0, 0 }       // GOP Index 1 - Ref List 1
+            for (int i = 0; i < 7; ++i) {
+                av1_rps.ref_dpb_index[i] = base2_idx;
+            }
+        } else if (pic_idx == 0) {
+            //{1, 5, 8, 0},     // GOP Index 1 - Ref List 0
+            //{ -1, -3, -7, 0 } // GOP Index 1 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay1_0_idx;
+            av1_rps.ref_dpb_index[2] = lay3_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 2) {
+            //{1, 3, 2, 0}, // GOP Index 3 - Ref List 0
+            //{ -1,  -5, 0,  0 } // GOP Index 3 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay3_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 4) {
+            //{1, 5, 4, 0},    // GOP Index 5 - Ref List 0
+            //{ -1, -3, 0, 0 } // GOP Index 5 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay3_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 6) {
+            //{1, 3, 6, 0},   // GOP Index 7 - Ref List 0
+            //{ -1, 0, 0, 0 } // GOP Index 7 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = lay3_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL3, temporal layer 3")
+        }
+
+        av1_rps.refresh_frame_mask = pcs.is_ref ? static_cast<std::uint8_t>(1 << lay3_idx) : 0;
+        break;
+
+    default:
+        // SVT_ERROR("Unexpected temporal_layer - RPS for HL3")
+        break;
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    const bool display_ok = setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+    if (!display_ok) {
+        if (pcs.temporal_layer_index < pcs.hierarchical_levels) {
+            pcs.show_frame = 0;
+            pcs.has_show_existing = 0;
+        } else {
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 1;
+
+            if (pic_idx == 0) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 2) {
+                pcs.show_existing_frame = lay1_1_idx;
+            } else if (pic_idx == 4) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 6) {
+                pcs.show_existing_frame = base2_idx;
+            } else {
+                // SVT_LOG("Error in GOP indexing for hierarchical level")
+            }
+        }
+    }
+}
+
+// The RA HL4 arm (pd_process.c:2718-:3018), verbatim.
+void rpsInfoRaHl4(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    const std::uint8_t more_5L_refs = pcs.mrp.more_5L_refs;
+    std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    std::uint8_t lay1_toggle = ctx.lay1_toggle;
+    /* The default toggling assumes that the toggle is updated in decode
+    order for an RA configuration. For low-delay configurations, the
+    decode order is the display order, so instead of having the base
+    toggle updated before all other pictures, it is now updated last.
+    Lay 1 pics in RA will typically be decoded second (right after base)
+    so all higher level pics will assume that layer 1 was toggled before
+    them. For low-delay, the first half of the higher level pics will be
+    before the layer 1 toggle, while the second half will come after the
+    toggle. Hence, the layer 1 toggle only needs to be updated for the
+    first half of the pictures. */
+    if (pcs.pred_type != kPredRandomAccess && pcs.temporal_layer_index) {
+        lay0_toggle = circInc(lay0_toggle, 0, 2);
+        if (pic_idx < 7) {
+            lay1_toggle = static_cast<std::uint8_t>(1 - lay1_toggle);
+        }
+    }
+    //pic_idx has this order:
+    //         0     2    4      6    8     10     12      14
+    //            1          5           9            13
+    //                 3                        11
+    //                              7
+    //                                                          15(could be an I)
+
+    //DPB: Loc7|Loc6|Loc5|Loc4|Loc3|Loc2|Loc1|Loc0
+    //Layer 0 : circular move 0-1-2
+    //Layer 1 : circular move 3-4
+    //Layer 2 : DPB Location 5
+    //Layer 3 : DPB Location 6
+    //Layer 4 : DPB Location 7
+    const std::uint8_t base2_idx = lay0_toggle;               // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = static_cast<std::uint8_t>(kLay1Off + lay1_toggle);  // the newest L1 picture
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);        // the oldest L1 picture
+    const std::uint8_t lay2_idx = kLay2Off;  // the newest L2 picture in the DPB
+    const std::uint8_t lay3_idx = kLay3Off;  // the newest L3 picture in the DPB
+    const std::uint8_t lay4_idx = kLay4Off;  // the newest L4 picture in the DPB
+
+    switch (pcs.temporal_layer_index) {
+    case 0:
+        //{16, 48, 0, 0},      // GOP Index 0 - Ref List 0
+        //{16, 32, 0, 0}       // GOP Index 0 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base2_idx;
+        av1_rps.ref_dpb_index[1] = base0_idx;
+        av1_rps.ref_dpb_index[2] = more_5L_refs ? lay1_1_idx : av1_rps.ref_dpb_index[0];  // 48:p24
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = base1_idx;
+        av1_rps.ref_dpb_index[6] = more_5L_refs ? lay1_0_idx : av1_rps.ref_dpb_index[4];  // 48:p8
+
+        // Layer0 toggle 0->1->2
+        ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        break;
+
+    case 1:
+        //{  8, 16, 24, 0},   // GOP Index 8 - Ref List 0
+        //{ -8, 0, 0, 0}      // GOP Index 8 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base1_idx;
+        av1_rps.ref_dpb_index[1] = lay1_1_idx;
+        av1_rps.ref_dpb_index[2] = base0_idx;
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = lay2_idx;
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];  // 40:-30
+
+        // Layer1 toggle 0->1
+        ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+        break;
+
+    case 2:
+        if (pic_idx == 3) {
+            //{  4,   8,  12,  20 },  // GOP Index 4 - Ref List 0
+            //{ -4, -12,  0,  0 }     // GOP Index 4 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = more_5L_refs ? lay3_idx : av1_rps.ref_dpb_index[4];  // 36:+30
+        } else if (pic_idx == 11) {
+            //{ 4, 8, 12, 0},       // GOP Index 12 - Ref List 0
+            //{ -4,  0, 0,  0 }     // GOP Index 12 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay3_idx;
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = lay4_idx;
+            av1_rps.ref_dpb_index[6] = more_5L_refs ? lay1_0_idx : av1_rps.ref_dpb_index[4];  // 44:+24
+        } else {
+            // SVT_LOG("Error in MG indexing - HL4, temporal layer 2")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << kLay2Off);
+        break;
+
+    case 3:
+        if (pic_idx == 1) {
+            //{ 2, 4, 10, 18},        // GOP Index 2 - Ref List 0
+            //{ -2, -6, -14,  0 }   // GOP Index 2 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 5) {
+            //{ 2, 4, 6, 14},        // GOP Index 6 - Ref List 0
+            //{ -2, -10,  0,  0 }   // GOP Index 6 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = more_5L_refs ? lay4_idx : av1_rps.ref_dpb_index[4];  // 38:p35
+        } else if (pic_idx == 9) {
+            //{ 2, 4, 10, 18},       // GOP Index 10 - Ref List 0
+            //{ -2, -6,  0,  0 }    // GOP Index 10 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 13) {
+            //{ 2, 4, 6, 14},    // GOP Index 14 - Ref List 0
+            //{ -2, 0,  0, 0 }   // GOP Index 14 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = lay4_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL4, temporal layer 3")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << lay3_idx);
+        break;
+
+    case 4:
+        if (pcs.is_overlay) {
+            // update RPS for the overlay frame.
+            //{ 0, 0, 0, 0}  // GOP Index 1 - Ref List 0
+            //{ 0, 0, 0, 0 } // GOP Index 1 - Ref List 1
+            for (int i = 0; i < 7; ++i) {
+                av1_rps.ref_dpb_index[i] = base2_idx;
+            }
+        } else if (pic_idx == 0) {
+            //{ 1, 9, 8, 17},   // GOP Index 1 - Ref List 0
+            //{ -1, -3, -7, 0 } // GOP Index 1 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay1_0_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = lay1_1_idx;
+        } else if (pic_idx == 2) {
+            //{ 1, 3, 2, 11},  // GOP Index 3 - Ref List 0
+            //{ -1, -5, -13, 0 }   // GOP Index 3 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 4) {
+            //{ 1, 5, 4, 13},  // GOP Index 5 - Ref List 0
+            //{ -1, -3, -11, 0 }   // GOP Index 5 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 6) {
+            //{ 1, 3, 6, 7},  // GOP Index 7 - Ref List 0
+            //{ -1, -9, 0, 0 }   // GOP Index 7 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = more_5L_refs ? lay1_0_idx : av1_rps.ref_dpb_index[4];  // 39:p24
+        } else if (pic_idx == 8) {
+            //{ 1, 9, 8, 17},  // GOP Index 9 - Ref List 0
+            //{ -1, -3, -7, 0 }   // GOP Index 9 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 10) {
+            //{ 1, 3, 2, 11},  // GOP Index 11 - Ref List 0
+            //{ -1, -5, 0, 0 }   // GOP Index 11 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 12) {
+            //{ 1, 5, 4, 13},  // GOP Index 13 - Ref List 0
+            //{ -1, -3, 0, 0 }   // GOP Index 13 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 14) {
+            //{ 1, 3, 6, 7},  // GOP Index 15 - Ref List 0
+            //{ -1, 0, 0, 0 }   // GOP Index 15 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay4_idx;
+            av1_rps.ref_dpb_index[3] = lay1_1_idx;
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = base1_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL4, temporal layer 4")
+        }
+
+        av1_rps.refresh_frame_mask = pcs.is_ref ? static_cast<std::uint8_t>(1 << lay4_idx) : 0;
+        break;
+
+    default:
+        // SVT_ERROR("Unexpected temporal_layer - RPS for HL4")
+        break;
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    const bool display_ok = setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+    if (!display_ok) {
+        if (pcs.temporal_layer_index < pcs.hierarchical_levels) {
+            pcs.show_frame = 0;
+            pcs.has_show_existing = 0;
+        } else {
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 1;
+
+            if (pic_idx == 0) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 2) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 4) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 6) {
+                pcs.show_existing_frame = lay1_1_idx;
+            } else if (pic_idx == 8) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 10) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 12) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 14) {
+                pcs.show_existing_frame = base2_idx;
+            } else {
+                // SVT_LOG("Error in GOP indexing for hierarchical level")
+            }
+        }
+    }
+}
+
+// The RA HL5 arm (pd_process.c:3019-:3489), verbatim.
+void rpsInfoRaHl5(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    std::uint8_t lay1_toggle = ctx.lay1_toggle;
+    /* The default toggling assumes that the toggle is updated in decode
+    order for an RA configuration. For low-delay configurations, the
+    decode order is the display order, so instead of having the base
+    toggle updated before all other pictures, it is now updated last.
+    Lay 1 pics in RA will typically be decoded second (right after base)
+    so all higher level pics will assume that layer 1 was toggled before
+    them. For low-delay, the first half of the higher level pics will be
+    before the layer 1 toggle, while the second half will come after the
+    toggle. Hence, the layer 1 toggle only needs to be updated for the
+    first half of the pictures. */
+    if (pcs.pred_type != kPredRandomAccess && pcs.temporal_layer_index) {
+        lay0_toggle = circInc(lay0_toggle, 0, 2);
+        if (pic_idx < 15) {
+            lay1_toggle = static_cast<std::uint8_t>(1 - lay1_toggle);
+        }
+    }
+
+    //DPB: Loc7|Loc6|Loc5|Loc4|Loc3|Loc2|Loc1|Loc0
+    //Layer 0 : circular move 0-1-2
+    //Layer 1 : circular move 3-4
+    //Layer 2 : DPB Location 5
+    //Layer 3 : DPB Location 6
+    //Layer 4 : DPB Location 7
+    const std::uint8_t base2_idx = lay0_toggle;               // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = static_cast<std::uint8_t>(kLay1Off + lay1_toggle);  // the newest L1 picture
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);        // the oldest L1 picture
+    const std::uint8_t lay2_idx = kLay2Off;  // the newest L2 picture in the DPB
+    const std::uint8_t lay3_idx = kLay3Off;  // the newest L3 picture in the DPB
+    const std::uint8_t lay4_idx = kLay4Off;  // the newest L4 picture in the DPB
+
+    switch (pcs.temporal_layer_index) {
+    case 0:
+        //{32, 64, 96, 0}, // GOP Index 0 - Ref List 0
+        //{ 32, 48, 0, 0 } // GOP Index 0 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base2_idx;
+        av1_rps.ref_dpb_index[1] = base1_idx;
+        av1_rps.ref_dpb_index[2] = base0_idx;
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = lay1_1_idx;
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer0 toggle 0->1->2
+        ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        break;
+
+    case 1:
+        //{16, 32, 48, 64}, // GOP Index 16 - Ref List 0
+        //{-16, 24, 20, 0} // GOP Index 16 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base1_idx;
+        av1_rps.ref_dpb_index[1] = lay1_1_idx;
+        av1_rps.ref_dpb_index[2] = base0_idx;
+        av1_rps.ref_dpb_index[3] = lay1_0_idx;
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = lay2_idx;
+        av1_rps.ref_dpb_index[6] = lay3_idx;
+
+        // Layer1 toggle 0->1
+        ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+        break;
+    case 2:
+        if (pic_idx == 7) {
+            //{8, 16, 24, 0}, // GOP Index 8 - Ref List 0
+            //{-8, -24, 12, 0 } // GOP Index 8 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = lay3_idx;
+        } else if (pic_idx == 23) {
+            //{8, 16, 24, 0}    // GOP Index 24 - Ref List 0
+            //{-8, 10, 40, 0} // GOP Index 24 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = lay4_idx;
+            av1_rps.ref_dpb_index[6] = lay1_0_idx;
+        } else {
+            // SVT_LOG("Error in MG indexing - HL5, temporal layer 2")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << kLay2Off);
+        break;
+
+    case 3:
+        if (pic_idx == 3) {
+            //{4, 8, 20, 36}, // GOP Index 4 - Ref List 0
+            //{-4, -12, -28, 0} // GOP Index 4 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 11) {
+            //{1, 3, 11, 27}, // GOP Index 12 - Ref List 0
+            //{-4, -20, 5, 0} // GOP Index 12 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 19) {
+            //{4, 8, 20, 0}, // GOP Index 20 - Ref List 0
+            //{-4, -12, 0, 0} // GOP Index 20 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 27) {
+            //{4, 8, 12, 28}, // GOP Index 28 - Ref List 0
+            //{-4, 60, 0, 0} // GOP Index 28 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = base0_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL5, temporal layer 3")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << kLay3Off);
+        break;
+
+    case 4:
+        if (pic_idx == 1) {
+            //{2, 4, 18, -30}, // GOP Index 2 - Ref List 0
+            //{-2, -6, -14, 0} // GOP Index 2 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base2_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = lay1_1_idx;
+        } else if (pic_idx == 5) {
+            //{2, 4, 6, 22}, // GOP Index 6 - Ref List 0
+            //{-2, -10, -26, 0} // GOP Index 6 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 9) {
+            //{2, 4, 10, 26}, // GOP Index 10 - Ref List 0
+            //{-2, -6, -22, 0} // GOP Index 10 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 13) {
+            //{2, 4, 6, 14}, // GOP Index 14 - Ref List 0
+            //{-2, -18, 0, 0} // GOP Index 14 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = lay2_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 17) {
+            //{2, 4, 18,  34}, // GOP Index 18 - Ref List 0
+            //{-2, -6, -14, 0} // GOP Index 18 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 21) {
+            //{2, 4, 6, 22}, // GOP Index 22 - Ref List 0
+            //{-2, -10, 0, 0} // GOP Index 22 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 25) {
+            //{2, 4, 10, 26}, // GOP Index 26 - Ref List 0
+            //{-2, -6, 0, 0} // GOP Index 26 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 29) {
+            //{2, 4, 6, 14}, // GOP Index 30 - Ref List 0
+            //{-2, 30, 62, 0} // GOP Index 30 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay4_idx;
+            av1_rps.ref_dpb_index[2] = lay2_idx;
+            av1_rps.ref_dpb_index[3] = lay1_1_idx;
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = base1_idx;
+            av1_rps.ref_dpb_index[6] = base0_idx;
+        } else {
+            // SVT_LOG("Error in MG indexing - HL5, temporal layer 4")
+        }
+
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << kLay4Off);
+        break;
+
+    case 5:
+        if (pcs.is_overlay) {
+            // update RPS for the overlay frame.
+            //{ 0, 0, 0, 0}  // GOP Index 1 - Ref List 0
+            //{ 0, 0, 0, 0 } // GOP Index 1 - Ref List 1
+            for (int i = 0; i < 7; ++i) {
+                av1_rps.ref_dpb_index[i] = base2_idx;
+            }
+        } else if (pic_idx == 0) {
+            //{1, 17, -15, -31}, // GOP Index 1 - Ref List 0
+            //{-1, -3, -7, 0} // GOP Index 1 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay1_0_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base2_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay3_idx;
+            av1_rps.ref_dpb_index[6] = lay2_idx;
+        } else if (pic_idx == 2) {
+            //{1, 3, 19, -29}, // GOP Index 3 - Ref List 0
+            //{-1, -5, -13, 0} // GOP Index 3 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base2_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = lay1_1_idx;
+        } else if (pic_idx == 4) {
+            //{1, 5, 21, 0}, // GOP Index 5 - Ref List 0
+            //{-1, -3, -11, 0} // GOP Index 5 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = lay1_1_idx;
+        } else if (pic_idx == 6) {
+            //{1, 3, 7, 0}, // GOP Index 7 - Ref List 0
+            //{-1, -9, -25, 0} // GOP Index 7 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 8) {
+            //{1, 9, 25, 0}, // GOP Index 9 - Ref List 0
+            //{-1, -3, -7, 0} // GOP Index 9 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay3_idx;
+            av1_rps.ref_dpb_index[6] = lay1_1_idx;
+        } else if (pic_idx == 10) {
+            //{1, 3, 11, 27}, // GOP Index 11 - Ref List 0
+            //{-1, -5, -21, 0} // GOP Index 11 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 12) {
+            //{1, 5, 13, 29}, // GOP Index 13 - Ref List 0
+            //{-1, -3, -19, 0} // GOP Index 13 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 14) {
+            //{1, 3, 7, 31}, // GOP Index 15 - Ref List 0
+            //{ -1, -17, 15, 0 } // GOP Index 15 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay2_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = base1_idx;
+        } else if (pic_idx == 16) {
+            //{1, 17, 33, -15}, // GOP Index 17 - Ref List 0
+            //{-1, -3, -7, 0} // GOP Index 17 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay1_0_idx;
+            av1_rps.ref_dpb_index[3] = base2_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay3_idx;
+            av1_rps.ref_dpb_index[6] = lay2_idx;
+        } else if (pic_idx == 18) {
+            //{1, 3, 19, 35}, // GOP Index 19 - Ref List 0
+            //{-1, -5, -13, 0} // GOP Index 19 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 20) {
+            //{1, 5, 21, 37}, // GOP Index 21 - Ref List 0
+            //{-1, -3, -11, 0} // GOP Index 21 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay2_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 22) {
+            //{1, 3, 7, 23}, // GOP Index 23 - Ref List 0
+            //{-1, -9, 55, 0} // GOP Index 23 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay2_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = base0_idx;
+        } else if (pic_idx == 24) {
+            //{1, 9, 25, 41}, // GOP Index 25 - Ref List 0
+            //{-1, -3, -7, 0} // GOP Index 25 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay2_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = lay1_0_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = lay3_idx;
+            av1_rps.ref_dpb_index[6] = base2_idx;
+        } else if (pic_idx == 26) {
+            //{1, 3, 11, 27}, // GOP Index 27 - Ref List 0
+            //{-1, -5, 59, 0} // GOP Index 27 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay3_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = base0_idx;
+        } else if (pic_idx == 28) {
+            //{1, 5, 13, 29}, // GOP Index 29 - Ref List 0
+            //{-1, -3, 61, 0} // GOP Index 29 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay3_idx;
+            av1_rps.ref_dpb_index[1] = lay2_idx;
+            av1_rps.ref_dpb_index[2] = lay1_1_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = lay4_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = base0_idx;
+        } else if (pic_idx == 30) {
+            //{1, 3, 7, 31}, // GOP Index 31 - Ref List 0
+            //{ -1, 15, 63, 0 } // GOP Index 31 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay4_idx;
+            av1_rps.ref_dpb_index[1] = lay3_idx;
+            av1_rps.ref_dpb_index[2] = lay2_idx;
+            av1_rps.ref_dpb_index[3] = base1_idx;
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = lay1_1_idx;
+            av1_rps.ref_dpb_index[6] = base0_idx;
+        } else {
+            // SVT_LOG("Error in MG indexing - HL5, temporal layer 5")
+        }
+
+        av1_rps.refresh_frame_mask = 0;
+        break;
+
+    default:
+        // SVT_ERROR("Unexpected temporal_layer - RPS for HL5")
+        break;
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    const bool display_ok = setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+    if (!display_ok) {
+        if (pcs.temporal_layer_index < pcs.hierarchical_levels) {
+            pcs.show_frame = 0;
+            pcs.has_show_existing = 0;
+        } else {
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 1;
+
+            if (pic_idx == 0) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 2) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 4) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 6) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 8) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 10) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 12) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 14) {
+                pcs.show_existing_frame = lay1_1_idx;
+            } else if (pic_idx == 16) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 18) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 20) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 22) {
+                pcs.show_existing_frame = lay2_idx;
+            } else if (pic_idx == 24) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 26) {
+                pcs.show_existing_frame = lay3_idx;
+            } else if (pic_idx == 28) {
+                pcs.show_existing_frame = lay4_idx;
+            } else if (pic_idx == 30) {
+                pcs.show_existing_frame = base2_idx;
+            } else {
+                // SVT_LOG("Error in MG indexing for hierarchical level")
+            }
+        }
+    }
+}
+
+// The RpsPcs -> SframePcs bridge (the set_sframe_type family).
+namespace {
+SframePcs rpsToSframePcs(const RpsPcs& pcs) {
+    SframePcs s{};
+    s.temporal_layer_index = pcs.temporal_layer_index;
+    s.picture_number = pcs.picture_number;
+    s.decode_order = pcs.decode_order;
+    s.frame_type = pcs.frame_type;
+    s.picture_qp = 0;
+    s.qp_on_the_fly = 0;
+    s.sframe_qp_offset = 0;
+    s.sframe_ref_pruned = 0;
+    s.pred_structure = pcs.pred_structure;
+    s.hierarchical_levels = pcs.scs_hierarchical_levels;
+    s.intra_period_length = pcs.intra_period_length;
+    s.sframe_qp = pcs.sframe_qp;
+    s.sframe_qp_offset_cfg = pcs.sframe_qp_offset_cfg;
+    s.min_qp_allowed = pcs.min_qp_allowed;
+    s.max_qp_allowed = pcs.max_qp_allowed;
+    s.sframe_posi = pcs.sframe_posi;
+    s.av1_ref_signal = pcs.av1_ref_signal;
+    s.error_resilient_mode = 0;
+    return s;
+}
+
+// The RpsPcs -> PdPcsRefMgmt bridge (set_key_frame_rps /
+// apply_ref_mgmt_events).
+PdPcsRefMgmt rpsToRefMgmt(const RpsPcs& pcs) {
+    PdPcsRefMgmt m{};
+    m.ref_mgmt = RefMgmt{pcs.ref_mgmt_store_id, pcs.ref_mgmt_clear_id, pcs.ref_mgmt_use_id};
+    m.av1_ref_signal = pcs.av1_ref_signal;
+    m.picture_number = pcs.picture_number;
+    m.temporal_layer_index = pcs.temporal_layer_index;
+    m.is_overlay = pcs.is_overlay;
+    m.ref_list0_count = pcs.ref_list0_count;
+    m.ref_list1_count = pcs.ref_list1_count;
+    m.show_frame = pcs.show_frame;
+    m.has_show_existing = pcs.has_show_existing;
+    m.scs.rtc = pcs.rtc;
+    m.scs.hierarchical_levels = static_cast<std::uint8_t>(pcs.scs_hierarchical_levels);
+    m.scs.pred_structure = pcs.pred_structure;
+    m.scs.max_managed_refs = pcs.max_managed_refs;
+    m.scs.ld_reduce_ref_buffs = pcs.mrp.ld_reduce_ref_buffs;
+    return m;
+}
+
+void refMgmtCopyBack(const PdPcsRefMgmt& m, RpsPcs& pcs) {
+    pcs.av1_ref_signal = m.av1_ref_signal;
+    pcs.ref_list0_count = m.ref_list0_count;
+    pcs.ref_list1_count = m.ref_list1_count;
+    pcs.show_frame = m.show_frame;
+    pcs.has_show_existing = m.has_show_existing;
+    pcs.ref_mgmt_store_id = m.ref_mgmt.store_id;
+    pcs.ref_mgmt_clear_id = m.ref_mgmt.clear_id;
+    pcs.ref_mgmt_use_id = m.ref_mgmt.use_id;
+}
+
+void sframeCopyBack(const SframePcs& s, RpsPcs& pcs) {
+    pcs.frame_type = s.frame_type;
+    pcs.picture_qp = s.picture_qp;
+    pcs.qp_on_the_fly = s.qp_on_the_fly;
+    pcs.sframe_qp_offset = s.sframe_qp_offset;
+    pcs.av1_ref_signal = s.av1_ref_signal;
+}
+}  // namespace
+
+// The dispatch (pd_process.c:1913-:3510), verbatim over the carriers.
+void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    if (pcs.allintra) {
+        pcs.is_ref = 0;
+    } else {
+        pcs.is_ref = isPicUsedAsRef(pcs.hierarchical_levels, pcs.temporal_layer_index, pic_idx,
+                                    pcs.mrp.referencing_scheme, pcs.is_overlay != 0)
+            ? 1
+            : 0;
+    }
+
+    // Set frame type
+    if (pcs.slice_type == kISlice) {
+        pcs.av1_ref_signal.refresh_frame_mask = 0xFF;
+        if (pcs.frame_type == kKeyFrame) {
+            PdPcsRefMgmt m = rpsToRefMgmt(pcs);
+            setKeyFrameRps(m, &ctx);
+            refMgmtCopyBack(m, pcs);
+            rpsSetRefListCountsImpl(pcs, ctx);
+            // IS_SFRAME_FLEXIBLE_INSERT (definitions.h:2185).
+            if (pcs.sframe_mode == kSframeFlexibleBase || pcs.sframe_mode == kSframeDecPosiBase) {
+                SframeCfg cfg{};
+                cfg.sframe_dist = pcs.sframe_dist;
+                cfg.sframe_mode = pcs.sframe_mode;
+                SframePcs s = rpsToSframePcs(pcs);
+                decideSframeMg(&s, cfg, &ctx);
+                sframeCopyBack(s, pcs);
+            }
+            // KF refreshes all 8 slots; set_key_frame_rps already reset
+            // the managed-ref state. If the app STOREd this KF, record
+            // (slot, pic_id) now.
+            PdPcsRefMgmt m2 = rpsToRefMgmt(pcs);
+            applyRefMgmtEvents(m2, &ctx);
+            refMgmtCopyBack(m2, pcs);
+            return;
+        }
+    } else {
+        // test s-frame on base layer inter frames
+        if (pcs.sframe_dist > 0 || pcs.sframe_posi.sframe_posis != nullptr) {
+            SframeCfg cfg{};
+            cfg.sframe_dist = pcs.sframe_dist;
+            cfg.sframe_mode = pcs.sframe_mode;
+            SframePcs s = rpsToSframePcs(pcs);
+            setSframeType(&s, cfg, &ctx);
+            sframeCopyBack(s, pcs);
+        }
+    }
+
+    if (pcs.rtc && pcs.hierarchical_levels == 0) {
+        rpsInfoRtcFlat(pcs, ctx, mg_idx);
+    } else if (pcs.pred_structure == kPredLowDelay && pcs.rate_control_mode == 0 /* CQP_OR_CRF */) {
+        rpsInfoLdCqp(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.pred_structure == kPredLowDelay && pcs.rate_control_mode == 2 /* CBR */) {
+        rpsInfoLdCbr(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.hierarchical_levels == 0) {
+        rpsInfoRaHl0(pcs, ctx, mg_idx);
+    } else if (pcs.hierarchical_levels == 1) {
+        rpsInfoRaHl1(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.hierarchical_levels == 2) {
+        rpsInfoRaHl2(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.hierarchical_levels == 3) {
+        rpsInfoRaHl3(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.hierarchical_levels == 4) {
+        rpsInfoRaHl4(pcs, ctx, pic_idx, mg_idx);
+    } else if (pcs.hierarchical_levels == 5) {
+        rpsInfoRaHl5(pcs, ctx, pic_idx, mg_idx);
+    } else {
+        // SVT_ERROR("Unsupported MG structure!"); exit(0);
+    }
+
+    if (pcs.frame_type == kSFrame) {
+        SframePcs s = rpsToSframePcs(pcs);
+        setSframeRps(&s, &enc, &ctx);
+        sframeCopyBack(s, pcs);
+    }
+
+    // Ref-frame management: apply STORE/USE events after any
+    // branch-specific RPS computation (incl. S-FRAME) but before the
+    // AV1-overlay refresh reset below.
+    {
+        PdPcsRefMgmt m = rpsToRefMgmt(pcs);
+        applyRefMgmtEvents(m, &ctx);
+        refMgmtCopyBack(m, pcs);
+    }
+
+    // This should already be the case
+    if (pcs.is_overlay) {
+        pcs.av1_ref_signal.refresh_frame_mask = 0;
+    }
+}
+
 }  // namespace pd
 }  // namespace pipeline
