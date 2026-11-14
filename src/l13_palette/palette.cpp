@@ -483,6 +483,145 @@ int costColorMap(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexCo
     return costAndTokenizeMap(&color_map_params, nullptr, 1, 0, map_pb_cdf);
 }
 
+// search_palette_luma (palette.c:388-563).
+void searchPaletteLuma(PaletteSearchCtx& c) {
+    int colors;
+    const bool is16bit = c.is16bit > 0;
+    const unsigned palette_bit_depth = is16bit ? 10 /* EB_TEN_BIT */ : 8 /* EB_EIGHT_BIT */;
+
+    const std::uint8_t* const src =
+        c.src8 + ((c.blkOrgX + c.blkOrgY * c.srcStride) << (is16bit ? 1 : 0));
+
+    int block_width, block_height, rows, cols;
+    getBlockDimensions(c.bsize, 0, c.mbToBottomEdge, c.mbToRightEdge, &block_width, &block_height, &rows, &cols);
+
+    int count_buf[1 << 12];
+    const unsigned bit_depth = c.encoderBitDepth;
+
+    if (is16bit) {
+        colors = countColorsHighbd(c.src16 + c.blkOrgX + c.blkOrgY * c.srcStride, c.srcStride, rows, cols,
+                                   static_cast<int>(bit_depth), count_buf);
+    } else {
+        colors = countColors(src, c.srcStride, rows, cols, count_buf);
+    }
+
+    if (colors <= 1 || colors > 64) {
+        return;
+    }
+    // FTR_RTC_INTER_PALETTE (live): the top-8-coverage gate, inter
+    // frames only (palette.c:417-449).
+    if (c.sliceInter && colors > paletteMaxSize) {
+        constexpr int kRtcInterPaletteCovTh = 55;
+        const int nvals = is16bit ? (1 << bit_depth) : 256;
+        int top[paletteMaxSize] = {0}; // PALETTE_MAX_SIZE largest per-value counts, descending
+        for (int v = 0; v < nvals; v++) {
+            const int cnt = count_buf[v];
+            if (cnt > top[paletteMaxSize - 1]) {
+                int j = paletteMaxSize - 1;
+                while (j > 0 && top[j - 1] < cnt) {
+                    top[j] = top[j - 1];
+                    j--;
+                }
+                top[j] = cnt;
+            }
+        }
+        int top8 = 0;
+        for (int i = 0; i < paletteMaxSize; i++) {
+            top8 += top[i];
+        }
+        if (top8 * 100 < rows * cols * kRtcInterPaletteCovTh) {
+            return;
+        }
+    }
+
+    const int max_n = colors < paletteMaxSize ? colors : paletteMaxSize;
+    const int min_n = paletteMinSize;
+
+    int* data = c.kmeansData;
+    int centroids[paletteMaxSize];
+    int lb, ub;
+
+    lb = ub = is16bit ? static_cast<int>(c.src16[c.blkOrgX + c.blkOrgY * c.srcStride]) : static_cast<int>(src[0]);
+
+    for (int r = 0; r < rows; ++r) {
+        for (int col = 0; col < cols; ++col) {
+            const int val = is16bit ? static_cast<int>(c.src16[r * c.srcStride + col])
+                                    : static_cast<int>(src[r * c.srcStride + col]);
+
+            data[r * cols + col] = val;
+            if (val < lb) {
+                lb = val;
+            }
+            if (val > ub) {
+                ub = val;
+            }
+        }
+    }
+    //  Dominant-color search
+    const std::uint8_t dominant_color_step = c.dominantColorStep;
+    if (dominant_color_step != static_cast<std::uint8_t>(~0)) {
+        //  Extract dominant colors
+        int top_colors[paletteMaxSize] = {0};
+        for (int i = 0; i < max_n; ++i) {
+            int max_count = 0;
+            for (int j = 0; j < (1 << palette_bit_depth); ++j) {
+                if (count_buf[j] > max_count) {
+                    max_count = count_buf[j];
+                    top_colors[i] = j;
+                }
+            }
+            count_buf[top_colors[i]] = 0;
+        }
+        for (int n = max_n; n >= min_n; n -= dominant_color_step) {
+            for (int i = 0; i < n; ++i) {
+                centroids[i] = top_colors[i];
+            }
+
+            const std::uint32_t cand_index = *c.totPaletteCands;
+
+            paletteRdY(&c.paletteCand[cand_index], &c.paletteSizeArray[cand_index], c.qpIndex, false, c.bsize,
+                       c.mbToBottomEdge, c.mbToRightEdge, data, centroids, n, nullptr, 0,
+                       static_cast<int>(palette_bit_depth));
+
+            if (c.paletteSizeArray[cand_index] >= paletteMinSize) {
+                (*c.totPaletteCands)++;
+            }
+        }
+    }
+
+    // K-means search
+    const std::uint8_t kmean_color_step = c.kmeanColorStep;
+    if (kmean_color_step != static_cast<std::uint8_t>(~0)) {
+        std::uint16_t color_cache[2 * paletteMaxSize];
+        const int n_cache = getPaletteCacheY(c.mbToTopEdge, &c.above, &c.left, color_cache);
+        for (int n = max_n; n >= min_n; n -= kmean_color_step) {
+            if (colors == paletteMinSize) {
+                centroids[0] = lb;
+                centroids[1] = ub;
+            } else {
+                for (int i = 0; i < n; ++i) {
+                    centroids[i] = lb + (2 * i + 1) * (ub - lb) / n / 2;
+                }
+                kMeans(data, centroids, c.paletteCand[*c.totPaletteCands].colorIdxMap, rows * cols, n, 1,
+                       c.kMeansMaxItr);
+            }
+            if (c.centroidRefinement) {
+                cacheBasedCentroidRefinement(data, rows, cols, n, centroids,
+                                             c.paletteCand[*c.totPaletteCands].colorIdxMap, color_cache, n_cache);
+            }
+            const std::uint32_t cand_index = *c.totPaletteCands;
+
+            paletteRdY(&c.paletteCand[cand_index], &c.paletteSizeArray[cand_index], c.qpIndex, true, c.bsize,
+                       c.mbToBottomEdge, c.mbToRightEdge, data, centroids, n, color_cache, n_cache,
+                       static_cast<int>(palette_bit_depth));
+
+            if (c.paletteSizeArray[cand_index] >= paletteMinSize) {
+                (*c.totPaletteCands)++;
+            }
+        }
+    }
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:

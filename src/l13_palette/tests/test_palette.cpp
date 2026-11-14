@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include <array>
 #include <cstring>
 
 #include "palette.h"
@@ -1167,6 +1168,236 @@ TEST_CASE("tokenizeColorMap emits the first token plus the diagonal walk") {
     // allowUpdateCdf == false: the cdf table is untouched.
     for (int c = 0; c < kPaletteColorIndexContexts; ++c)
         for (int v = 0; v < cdfSize(kPaletteColors); ++v) CHECK(cdfY[2][c][v] == pristine[2][c][v]);
+}
+
+// S6 fixture helper: a 4x4 luma block with a given value list (16 px).
+static void fillTestBlock(std::uint8_t* buf, const int vals[16]) {
+    for (int i = 0; i < 16; ++i) buf[i] = static_cast<std::uint8_t>(vals[i]);
+}
+
+TEST_CASE("searchPaletteLuma early-outs on trivial color counts") {
+    // 1:1 target: search_palette_luma (palette.c:388-416): colors <= 1 or
+    // > 64 returns with NO candidates (tot_palette_cands untouched).
+    uint8_t block[16];
+    fillTestBlock(block, std::array<int, 16>{7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7}.data());
+    int data[16] = {0};
+    l13_palette::PaletteCandInfo cand[2] = {};
+    uint8_t mapA[16], mapB[16];
+    std::memset(mapA, 0xCD, 16);
+    std::memset(mapB, 0xCD, 16);
+    cand[0].colorIdxMap = mapA;
+    cand[1].colorIdxMap = mapB;
+    uint8_t sizes[2] = {0xAB, 0xAB};
+    uint32_t tot = 99;
+    l13_palette::PaletteSearchCtx c{};
+    c.src8 = block;
+    c.src16 = nullptr;
+    c.srcStride = 4;
+    c.is16bit = 0;
+    c.sliceInter = 0;
+    c.encoderBitDepth = 8;
+    c.qpIndex = 50;
+    c.blkOrgX = 0;
+    c.blkOrgY = 0;
+    c.bsize = l13_palette::segmentation::BlockSize::BLOCK_4X4;
+    c.mbToBottomEdge = 1024;
+    c.mbToRightEdge = 1024;
+    c.mbToTopEdge = -520;
+    c.above = {0, nullptr};
+    c.left = {0, nullptr};
+    c.kmeansData = data;
+    c.paletteCand = cand;
+    c.paletteSizeArray = sizes;
+    c.totPaletteCands = &tot;
+    c.dominantColorStep = 1;
+    c.kmeanColorStep = 1;
+    c.kMeansMaxItr = 10;
+    c.centroidRefinement = 0;
+    l13_palette::searchPaletteLuma(c);
+    CHECK(tot == 99); // untouched
+}
+
+TEST_CASE("searchPaletteLuma dominant path emits descending-count candidates") {
+    // 4x4 block: 9x value 10, 5x value 20, 2x value 30 -> colors 3,
+    // max_n 3, dominant step 1 -> candidates n = 3 then n = 2 with the
+    // top_colors extraction (strictly-greater keeps the FIRST max).
+    uint8_t block[16];
+    fillTestBlock(block, std::array<int, 16>{10, 10, 10, 10, 10, 10, 10, 10, 10, 20, 20, 20, 20, 30, 30, 10}.data());
+    int data[16] = {0};
+    l13_palette::PaletteCandInfo cand[4] = {};
+    uint8_t mapA[16], mapB[16], mapC[16], mapD[16];
+    std::memset(mapA, 0xCD, 16);
+    std::memset(mapB, 0xCD, 16);
+    std::memset(mapC, 0xCD, 16);
+    std::memset(mapD, 0xCD, 16);
+    cand[0].colorIdxMap = mapA;
+    cand[1].colorIdxMap = mapB;
+    cand[2].colorIdxMap = mapC;
+    cand[3].colorIdxMap = mapD;
+    uint8_t sizes[4] = {0};
+    uint32_t tot = 0;
+    l13_palette::PaletteSearchCtx c{};
+    c.src8 = block;
+    c.srcStride = 4;
+    c.is16bit = 0;
+    c.sliceInter = 0;
+    c.encoderBitDepth = 8;
+    c.qpIndex = 50;
+    c.bsize = l13_palette::segmentation::BlockSize::BLOCK_4X4;
+    c.mbToBottomEdge = 1024;
+    c.mbToRightEdge = 1024;
+    c.mbToTopEdge = -520;
+    c.above = {0, nullptr};
+    c.left = {0, nullptr};
+    c.kmeansData = data;
+    c.paletteCand = cand;
+    c.paletteSizeArray = sizes;
+    c.totPaletteCands = &tot;
+    c.dominantColorStep = 1;
+    c.kmeanColorStep = 0xFF; // disabled
+    c.kMeansMaxItr = 10;
+    c.centroidRefinement = 0;
+    l13_palette::searchPaletteLuma(c);
+    CHECK(tot == 2);
+    CHECK(sizes[0] == 3);
+    // Dedupe sorts ascending: {10, 20, 30}.
+    CHECK(cand[0].paletteColors[0] == 10);
+    CHECK(cand[0].paletteColors[1] == 20);
+    CHECK(cand[0].paletteColors[2] == 30);
+    CHECK(sizes[1] == 2);
+    CHECK(cand[1].paletteColors[0] == 10);
+    CHECK(cand[1].paletteColors[1] == 20);
+    // The dominant map: 9x10 -> idx 0, 5x20 -> idx 1, 2x30 -> idx 2.
+    CHECK(mapA[0] == 0);
+    CHECK(mapA[9] == 1);
+    CHECK(mapA[13] == 2);
+    // The data buffer was filled with the block scan.
+    CHECK(data[0] == 10);
+    CHECK(data[13] == 30);
+}
+
+TEST_CASE("searchPaletteLuma k-means colors==2 uses the lb/ub branch") {
+    // Two distinct colors -> max_n 2, the centroids {lb, ub} seed, NO
+    // k-means call; kmean step 1 -> ONE candidate.
+    uint8_t block[16];
+    fillTestBlock(block, std::array<int, 16>{5, 200, 5, 200, 5, 200, 5, 200, 5, 200, 5, 200, 5, 200, 5, 200}.data());
+    int data[16] = {0};
+    l13_palette::PaletteCandInfo cand[4] = {};
+    uint8_t mapA[16], mapB[16], mapC[16], mapD[16];
+    std::memset(mapA, 0xCD, 16);
+    std::memset(mapB, 0xCD, 16);
+    std::memset(mapC, 0xCD, 16);
+    std::memset(mapD, 0xCD, 16);
+    cand[0].colorIdxMap = mapA;
+    cand[1].colorIdxMap = mapB;
+    cand[2].colorIdxMap = mapC;
+    cand[3].colorIdxMap = mapD;
+    uint8_t sizes[4] = {0};
+    uint32_t tot = 0;
+    l13_palette::PaletteSearchCtx c{};
+    c.src8 = block;
+    c.srcStride = 4;
+    c.is16bit = 0;
+    c.sliceInter = 0;
+    c.encoderBitDepth = 8;
+    c.qpIndex = 50;
+    c.bsize = l13_palette::segmentation::BlockSize::BLOCK_4X4;
+    c.mbToBottomEdge = 1024;
+    c.mbToRightEdge = 1024;
+    c.mbToTopEdge = -520;
+    c.above = {0, nullptr};
+    c.left = {0, nullptr};
+    c.kmeansData = data;
+    c.paletteCand = cand;
+    c.paletteSizeArray = sizes;
+    c.totPaletteCands = &tot;
+    c.dominantColorStep = 0xFF; // disabled
+    c.kmeanColorStep = 1;
+    c.kMeansMaxItr = 10;
+    c.centroidRefinement = 0;
+    l13_palette::searchPaletteLuma(c);
+    CHECK(tot == 1);
+    CHECK(sizes[0] == 2);
+    CHECK(cand[0].paletteColors[0] == 5);
+    CHECK(cand[0].paletteColors[1] == 200);
+    CHECK(mapA[0] == 0);
+    CHECK(mapA[1] == 1);
+}
+
+TEST_CASE("searchPaletteLuma inter-frame top-8 coverage gate") {
+    // FTR_RTC_INTER_PALETTE (live in the pinned TU via rc_process.h ->
+    // EbDebugMacros.h, define 1): on inter frames with colors > 8 the
+    // top-8 values must cover >= 55% of the block. 16 DISTINCT colors in
+    // a 4x4: top-8 covers 8/16 = 50% < 55 -> return, tot untouched.
+    // Then a 9-distinct block: 15/16 = 93% -> the k-means path runs.
+    uint8_t block[16];
+    for (int i = 0; i < 16; ++i) block[i] = static_cast<uint8_t>(100 + i);
+    int data[16] = {0};
+    l13_palette::PaletteCandInfo cand[4] = {};
+    uint8_t mapA[16], mapB[16], mapC[16], mapD[16];
+    std::memset(mapA, 0xCD, 16);
+    std::memset(mapB, 0xCD, 16);
+    std::memset(mapC, 0xCD, 16);
+    std::memset(mapD, 0xCD, 16);
+    cand[0].colorIdxMap = mapA;
+    cand[1].colorIdxMap = mapB;
+    cand[2].colorIdxMap = mapC;
+    cand[3].colorIdxMap = mapD;
+    uint8_t sizes[4] = {0};
+    uint32_t tot = 77;
+    l13_palette::PaletteSearchCtx c{};
+    c.src8 = block;
+    c.srcStride = 4;
+    c.is16bit = 0;
+    c.sliceInter = 1;
+    c.encoderBitDepth = 8;
+    c.qpIndex = 50;
+    c.bsize = l13_palette::segmentation::BlockSize::BLOCK_4X4;
+    c.mbToBottomEdge = 1024;
+    c.mbToRightEdge = 1024;
+    c.mbToTopEdge = -520;
+    c.above = {0, nullptr};
+    c.left = {0, nullptr};
+    c.kmeansData = data;
+    c.paletteCand = cand;
+    c.paletteSizeArray = sizes;
+    c.totPaletteCands = &tot;
+    c.dominantColorStep = 0xFF;
+    c.kmeanColorStep = 1;
+    c.kMeansMaxItr = 10;
+    c.centroidRefinement = 0;
+    l13_palette::searchPaletteLuma(c);
+    CHECK(tot == 77); // gated out
+
+    // 9 distinct colors: 15 of 16 pixels covered by the top-8 (the
+    // twice-seen value plus 7 singles = 15/16 = 93.75% >= 55) -> runs.
+    // The k-means loop emits max_n - min_n + 1 = 7 candidates (n = 8..2),
+    // so the fixture array must hold 8 slots.
+    uint8_t block2[16];
+    fillTestBlock(block2, std::array<int, 16>{1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 1, 1, 1, 1, 1, 1}.data());
+    l13_palette::PaletteCandInfo cand8[8] = {};
+    uint8_t maps8[8][16];
+    for (int i = 0; i < 8; ++i) {
+        std::memset(maps8[i], 0xCD, 16);
+        cand8[i].colorIdxMap = maps8[i];
+    }
+    uint8_t sizes8[8] = {0};
+    c.paletteCand = cand8;
+    c.paletteSizeArray = sizes8;
+    c.src8 = block2;
+    tot = 0;
+    l13_palette::searchPaletteLuma(c);
+    CHECK(tot == 7); // candidates n = 8..2, all sizes >= 2
+    CHECK(sizes8[6] == 2);
+    // The n = 2 candidate is NOT the lb/ub branch (colors 9 != 2): the
+    // quantile seed is centroids {lb + (ub-lb)/4, lb + 3(ub-lb)/4} =
+    // {3, 7}; kMeans converges in two iterations to {2, 8} (cluster 0 =
+    // eight 1s + {2,3,4,5} -> (22+6)/12 = 2; cluster 1 = {6,7,8,9} ->
+    // (30+2)/4 = 8; iter 2 stable). paletteRdY emits the deduped pair.
+    CHECK(cand8[6].paletteColors[0] == 2);
+    CHECK(cand8[6].paletteColors[1] == 8);
+    CHECK(maps8[6][0] == 0);
+    CHECK(maps8[6][5] == 1); // 6 -> 8
 }
 
 TEST_CASE("tokenizeColorMap updates the cdf row when allowed") {

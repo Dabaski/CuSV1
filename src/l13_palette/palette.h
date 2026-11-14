@@ -272,6 +272,51 @@ int costColorMap(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexCo
                  const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
                  int mbToBottomEdge, int mbToRightEdge, ColorMapType type);
 
+// MAX_PAL_CAND (definitions.h:1896): the palette candidate array bound.
+constexpr std::int32_t maxPalCand = 14;
+
+// The walls of search_palette_luma (palette.c:388-563) threaded as one
+// carrier (the AMVP1/EMC1 mirror-carrier precedent): the PCS side (the
+// selected source plane + stride, the 16-bit flag = SVT_EFFECTIVE_HBD_MD
+// > 0 with CONFIG_ENABLE_HIGH_BIT_DEPTH 1, the inter-frame flag for the
+// FTR_RTC_INTER_PALETTE gate, scs->encoder_bit_depth, the palette
+// controls), the ModeDecisionContext side (qp_index, block origin,
+// bsize, the three mb_to_*_edge values, the av1xd palette neighbors,
+// the kmeans_data_buf) and the candidate array out.
+struct PaletteSearchCtx {
+    const std::uint8_t* src8;
+    const std::uint16_t* src16;
+    int srcStride;
+    int is16bit;
+    int sliceInter; // pcs->slice_type != I_SLICE
+    unsigned encoderBitDepth;
+    int qpIndex;
+    int blkOrgX;
+    int blkOrgY;
+    segmentation::BlockSize bsize;
+    int mbToBottomEdge;
+    int mbToRightEdge;
+    int mbToTopEdge;
+    PaletteNeighborInfo above;
+    PaletteNeighborInfo left;
+    int* kmeansData;
+    PaletteCandInfo* paletteCand; // maxPalCand entries
+    std::uint8_t* paletteSizeArray;
+    std::uint32_t* totPaletteCands;
+    std::uint8_t dominantColorStep;
+    std::uint8_t kmeanColorStep;
+    std::uint8_t kMeansMaxItr;
+    std::uint8_t centroidRefinement;
+};
+
+// search_palette_luma (palette.c:388-563): the palette candidate-search
+// driver. count_colors (lbd/hbd), the FTR_RTC_INTER_PALETTE top-8
+// coverage gate (RTC_INTER_PALETTE_COV_TH 55, live in the pinned TU via
+// rc_process.h -> EbDebugMacros.h define 1), the dominant-color search
+// and the k-means search (the colors == 2 lb/ub branch), each candidate
+// finished through paletteRdY.
+void searchPaletteLuma(PaletteSearchCtx& c);
+
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k
 // centroids of the dim-1 squared distance; the update is STRICTLY
