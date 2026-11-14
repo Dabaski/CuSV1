@@ -1666,3 +1666,139 @@ TEST_CASE("searchWienerSeg prev frame coeffs copy") {
         CHECK(rusi[0].wiener.hfilter[k] == prev[k]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP7: search_wiener_finish (restoration_pick.c:1383-:1430) +
+// search_switchable (:1154-:1218).
+// ---------------------------------------------------------------------------
+
+// search_wiener_finish: the INT64_MAX revert path, the WIENER-cheaper win
+// (equal taps -> the minimal count) and the NONE-cheaper fallback.
+TEST_CASE("searchWienerFinish three outcomes") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.wienerRestoreCost[0] = 64;
+    mb.wienerRestoreCost[1] = 96;
+
+    P::RestSearchCtxt rsc{};
+    rsc.x = &mb;
+    rsc.plane = 0;
+    P::RestUnitSearchInfo rusi[1];
+    P::RestUnitSearchInfo rusiPic[1];
+    rsc.rusi = rusi;
+    rsc.rusiPic = rusiPic;
+    P::setDefaultWiener(&rsc.wiener);
+
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        rusiPic[0].wiener.vfilter[k] = taps[k];
+        rusiPic[0].wiener.hfilter[k] = taps[k];
+    }
+    rusi[0].sse[0] = 400; // the NONE sse
+
+    // (a) the INT64_MAX revert: the wiener search found nothing
+    rusiPic[0].sse[1] = INT64_MAX;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchWienerFinish(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[0] == R::RESTORE_NONE);
+    CHECK(rsc.sse == 400);
+    CHECK(rsc.bits == 64);
+    CHECK(rusi[0].sse[1] == INT64_MAX);
+
+    // (b) the WIENER-cheaper win: the taps equal the ref -> the count is
+    // the params-free minimum (4 tap counts... derived from the landed
+    // countWienerBits)
+    rusiPic[0].sse[1] = 100;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchWienerFinish(nullptr, nullptr, 0, &rsc);
+    const std::int64_t wantCount = P::countWienerBits(7, &rusi[0].wiener, &rsc.wiener);
+    CHECK(wantCount >= 1);
+    CHECK(rusi[0].bestRtype[0] == R::RESTORE_WIENER);
+    CHECK(rsc.sse == 100);
+    CHECK(rsc.bits == 96 + (wantCount << 9));
+    CHECK(rsc.wiener.vfilter[0] == 3);
+    CHECK(rsc.wiener.vfilter[3] == -22);
+
+    // (c) the NONE-cheaper fallback: a huge wiener sse; rsc->wiener NOT
+    // overwritten (poison first)
+    for (std::int32_t k = 0; k < 8; ++k) rsc.wiener.vfilter[k] = 99;
+    rusiPic[0].sse[1] = 100000000;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchWienerFinish(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[0] == R::RESTORE_NONE);
+    CHECK(rsc.sse == 400);
+    CHECK(rsc.bits == 64);
+    CHECK(rsc.wiener.vfilter[0] == 99);
+}
+
+// search_switchable: the 3-way cost enumeration with the skip rule
+// (best_rtype[r-1] == RESTORE_NONE skips that candidate), the r == 0 seed
+// and the winning filter copies.
+TEST_CASE("searchSwitchable enumeration and skip rule") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.switchableRestoreCost[0] = 32;
+    mb.switchableRestoreCost[1] = 96;
+    mb.switchableRestoreCost[2] = 160;
+
+    P::RestSearchCtxt rsc{};
+    rsc.x = &mb;
+    rsc.plane = 0;
+    P::RestUnitSearchInfo rusi[1];
+    rsc.rusi = rusi;
+    P::setDefaultWiener(&rsc.wiener);
+    P::setDefaultSgrproj(&rsc.sgrproj);
+
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        rusi[0].wiener.vfilter[k] = taps[k];
+        rusi[0].wiener.hfilter[k] = taps[k];
+    }
+    rusi[0].sgrproj.ep = 0;
+    rusi[0].sgrproj.xqd[0] = -32;
+    rusi[0].sgrproj.xqd[1] = 31;
+    rusi[0].sse[0] = 400; // NONE
+    rusi[0].sse[1] = 100; // WIENER
+    rusi[0].sse[2] = 150; // SGRPROJ
+    // the per-type prefill: all available (WIENER/SGR prefilled non-NONE)
+    rusi[0].bestRtype[0] = R::RESTORE_WIENER;
+    rusi[0].bestRtype[1] = R::RESTORE_SGRPROJ;
+
+    // (1) WIENER wins: bits_wiener 96 + 18*512 = 9312 (the equal-tap count
+    // 18 = 2+3+4 per filter) -> cost 12945.5; SGR 7328 -> 19314.5; NONE
+    // 32 -> 51208
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchSwitchable(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[2] == R::RESTORE_WIENER);
+    CHECK(rsc.sse == 100);
+    CHECK(rsc.wiener.vfilter[0] == 3);
+    CHECK(rsc.sgrproj.ep == 0); // the sgrproj NOT copied (wiener won)
+
+    // (2) the WIENER candidate skipped (best_rtype[0] = NONE) -> SGRPROJ
+    rusi[0].bestRtype[0] = R::RESTORE_NONE;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    for (std::int32_t k = 0; k < 8; ++k) rsc.wiener.vfilter[k] = 99;
+    P::searchSwitchable(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[2] == R::RESTORE_SGRPROJ);
+    CHECK(rsc.sse == 150);
+    CHECK(rsc.wiener.vfilter[0] == 99); // the wiener NOT copied
+    CHECK(rsc.sgrproj.xqd[0] == -32); // the sgrproj copied
+
+    // (3) both non-NONE candidates skipped -> NONE wins (the r == 0 seed)
+    rusi[0].bestRtype[1] = R::RESTORE_NONE;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchSwitchable(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[2] == R::RESTORE_NONE);
+    CHECK(rsc.sse == 400);
+    CHECK(rsc.bits == 32);
+}

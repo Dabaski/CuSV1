@@ -584,6 +584,29 @@ std::int64_t finerTileSearchWienerSeg(const RestSearchCtxt* rsc,
 void searchWienerSeg(const restoration::RestorationTileLimits* limits,
     const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
 
+// ---------------------------------------------------------------------------
+// A8E RP7: search_wiener_finish + search_switchable
+// (restoration_pick.c:1383-:1430, :1154-:1218).
+// ---------------------------------------------------------------------------
+
+// search_wiener_finish (restoration_pick.c:1383-:1430): the rusi_pic
+// copy; the INT64_MAX revert (bits_none added, the NONE sse added,
+// best_rtype[RESTORE_NONE] = RESTORE_NONE); else the wiener cost
+// comparison (x->wiener_restore_cost + the count_wiener_bits << 9), the
+// best_rtype[RESTORE_NONE] write, the rsc->sse/bits accumulation and the
+// conditional rsc->wiener copy.
+void searchWienerFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// search_switchable (restoration_pick.c:1154-:1218): the 3-way cost
+// enumeration over RESTORE_SWITCHABLE_TYPES - the skip rule (a candidate
+// whose finish search picked RESTORE_NONE is skipped), the r == 0 seed,
+// the coeff cost (count_wiener_bits / count_sgrproj_bits per type), the
+// best_rtype[RESTORE_SWITCHABLE - 1] write, the rsc->sse/bits
+// accumulation and the winning rsc->wiener / rsc->sgrproj copies.
+void searchSwitchable(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

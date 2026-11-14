@@ -1593,6 +1593,121 @@ void searchWienerSeg(const restoration::RestorationTileLimits* limits,
     }
 }
 
+// ---------------------------------------------------------------------------
+// A8E RP7: search_wiener_finish + search_switchable.
+// ---------------------------------------------------------------------------
+
+// search_wiener_finish (restoration_pick.c:1383-:1430). 1:1.
+void searchWienerFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile_rect;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+    const RestCm* cm = rsc->cm;
+    const WnFilterCtrls* wn_ctrls = &cm->wnFilterCtrls;
+    assert(wn_ctrls->filterTapLvl == 1 || wn_ctrls->filterTapLvl == 2);
+    const std::int32_t wiener_win = rsc->plane == 0 ? wienerWin : wienerWinChroma;
+    (void)wn_ctrls;
+    const RestMb* x = rsc->x;
+    const std::int64_t bits_none = x->wienerRestoreCost[0];
+
+    restoration::RestorationUnitInfo rui;
+    std::memset(&rui, 0, sizeof(rui));
+    rui.restoration_type = restoration::RESTORE_WIENER;
+
+    // Filter score computes the value of the function x'*A*x - x'*b for the
+    // learned filter and compares it against identity filer. If there is no
+    // reduction in the function, the filter is reverted back to identity
+
+    rusi->sse[restoration::RESTORE_WIENER] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_WIENER];
+    if (rusi->sse[restoration::RESTORE_WIENER] == INT64_MAX) {
+        rsc->bits += bits_none;
+        rsc->sse += rusi->sse[restoration::RESTORE_NONE];
+        rusi->bestRtype[restoration::RESTORE_NONE] = restoration::RESTORE_NONE;
+        rusi->sse[restoration::RESTORE_WIENER] = INT64_MAX;
+        return;
+    }
+
+    rusi->wiener = rsc->rusiPic[rest_unit_idx].wiener;
+
+    const std::int64_t bits_wiener = x->wienerRestoreCost[1] +
+        (static_cast<std::int64_t>(countWienerBits(wiener_win, &rusi->wiener, &rsc->wiener)) << av1ProbCostShift);
+
+    const double cost_none = rdCostDbl(x->rdmult, bits_none >> 4, rusi->sse[restoration::RESTORE_NONE]);
+    const double cost_wiener = rdCostDbl(x->rdmult, bits_wiener >> 4, rusi->sse[restoration::RESTORE_WIENER]);
+
+    const restoration::RestorationType rtype =
+        (cost_wiener < cost_none) ? restoration::RESTORE_WIENER : restoration::RESTORE_NONE;
+    rusi->bestRtype[restoration::RESTORE_NONE] = rtype;
+
+    rsc->sse += rusi->sse[rtype];
+    rsc->bits += (cost_wiener < cost_none) ? bits_wiener : bits_none;
+    if (cost_wiener < cost_none) {
+        rsc->wiener = rusi->wiener;
+    }
+}
+
+// search_switchable (restoration_pick.c:1154-:1218). 1:1.
+void searchSwitchable(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile_rect;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const RestMb* x = rsc->x;
+
+    const std::int32_t wiener_win = (rsc->plane == 0) ? wienerWin : wienerWinChroma;
+
+    double best_cost = 0;
+    std::int64_t best_bits = 0;
+    restoration::RestorationType best_rtype = restoration::RESTORE_NONE;
+
+    for (std::int32_t rest_type = 0; rest_type < restoration::RESTORE_SWITCHABLE_TYPES; ++rest_type) {
+        const restoration::RestorationType r = (restoration::RestorationType)rest_type;
+
+        // Check for the condition that wiener or sgrproj search could not
+        // find a solution or the solution was worse than RESTORE_NONE.
+        // In either case the best_rtype will be set as RESTORE_NONE. These
+        // should be skipped from the test below.
+        if (r > restoration::RESTORE_NONE) {
+            if (rusi->bestRtype[r - 1] == restoration::RESTORE_NONE) {
+                continue;
+            }
+        }
+        const std::int64_t sse = rusi->sse[r];
+        std::int64_t coeff_pcost = 0;
+        switch (r) {
+        case restoration::RESTORE_NONE: coeff_pcost = 0; break;
+        case restoration::RESTORE_WIENER:
+            coeff_pcost = countWienerBits(wiener_win, &rusi->wiener, &rsc->wiener);
+            break;
+        case restoration::RESTORE_SGRPROJ: coeff_pcost = countSgrprojBits(&rusi->sgrproj, &rsc->sgrproj); break;
+        default: assert(0); break;
+        }
+        const std::int64_t coeff_bits = coeff_pcost << av1ProbCostShift;
+        const std::int64_t bits = x->switchableRestoreCost[r] + coeff_bits;
+        const double cost = rdCostDbl(x->rdmult, bits >> 4, sse);
+        if (r == 0 || cost < best_cost) {
+            best_cost = cost;
+            best_bits = bits;
+            best_rtype = r;
+        }
+    }
+
+    rusi->bestRtype[restoration::RESTORE_SWITCHABLE - 1] = best_rtype;
+
+    rsc->sse += rusi->sse[best_rtype];
+    rsc->bits += best_bits;
+    if (best_rtype == restoration::RESTORE_WIENER) {
+        rsc->wiener = rusi->wiener;
+    }
+    if (best_rtype == restoration::RESTORE_SGRPROJ) {
+        rsc->sgrproj = rusi->sgrproj;
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
