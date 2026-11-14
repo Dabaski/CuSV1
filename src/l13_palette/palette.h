@@ -152,6 +152,24 @@ struct PaletteNeighborInfo {
 int getPaletteCacheY(int mbToTopEdge, const PaletteNeighborInfo* above, const PaletteNeighborInfo* left,
                      std::uint16_t* cache);
 
+// The PaletteInfo (definitions.h:1911-1914) fields palette_rd_y writes,
+// threaded as a carrier: the Y palette_colors + the color_idx_map buffer
+// (MAX_SB_SQUARE bytes, caller-owned).
+struct PaletteCandInfo {
+    std::uint16_t paletteColors[paletteMaxSize];
+    std::uint8_t* colorIdxMap;
+};
+
+// palette_rd_y (palette.c:296-325). DEVIATION (named): the
+// ModeDecisionContext wall is threaded - qp_index (the optimize_palette_
+//_colors argument) and the luma block edges (mb_to_bottom/right_edge,
+// consumed by the landed getBlockDimensions) as parameters. The
+// palette_info wall becomes PaletteCandInfo. opt_colors gates the cache
+// snap; the bit_depth > 8 branch uses clip_pixel_highbd, else clip_pixel.
+void paletteRdY(PaletteCandInfo* cand, std::uint8_t* paletteSizeArray, int qpIndex, bool optColors,
+                segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, const int* data, int* centroids,
+                int n, std::uint16_t* colorCache, int nCache, int bitDepth);
+
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k
 // centroids of the dim-1 squared distance; the update is STRICTLY

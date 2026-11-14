@@ -283,6 +283,62 @@ int getPaletteCacheY(int mbToTopEdge, const PaletteNeighborInfo* above, const Pa
     return n;
 }
 
+// clip_pixel / clip_pixel_highbd (definitions.h:245-247 SVT forms).
+namespace {
+std::uint8_t clipPixel(int value) {
+    if (value > 255) {
+        return 255;
+    }
+    if (value < 0) {
+        return 0;
+    }
+    return static_cast<std::uint8_t>(value);
+}
+std::uint16_t clipPixelHighbd(int value, int bd) {
+    const int max = (1 << bd) - 1;
+    if (value > max) {
+        return static_cast<std::uint16_t>(max);
+    }
+    if (value < 0) {
+        return 0;
+    }
+    return static_cast<std::uint16_t>(value);
+}
+} // namespace
+
+// palette_rd_y (palette.c:296-325).
+void paletteRdY(PaletteCandInfo* cand, std::uint8_t* paletteSizeArray, int qpIndex, bool optColors,
+                segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, const int* data, int* centroids,
+                int n, std::uint16_t* colorCache, int nCache, int bitDepth) {
+    if (optColors) {
+        optimizePaletteColors(colorCache, nCache, n, 1, centroids, bitDepth,
+                              static_cast<std::uint8_t>(qpIndex));
+    }
+    const int k = removeDuplicates(centroids, n);
+    if (k < paletteMinSize) {
+        // Too few unique colors to create a palette. And DC_PRED will work
+        // well for that case anyway. So skip.
+        paletteSizeArray[0] = 0;
+        return;
+    }
+
+    if (bitDepth > 8 /* EB_EIGHT_BIT */) {
+        for (int i = 0; i < k; ++i) {
+            cand->paletteColors[i] = clipPixelHighbd(centroids[i], bitDepth);
+        }
+    } else {
+        for (int i = 0; i < k; ++i) {
+            cand->paletteColors[i] = clipPixel(centroids[i]);
+        }
+    }
+    paletteSizeArray[0] = static_cast<std::uint8_t>(k);
+    std::uint8_t* const color_map = cand->colorIdxMap;
+    int block_width, block_height, rows, cols;
+    getBlockDimensions(bsize, 0, mbToBottomEdge, mbToRightEdge, &block_width, &block_height, &rows, &cols);
+    calcIndices(data, centroids, color_map, rows * cols, k, 1);
+    extendPaletteColorMap(color_map, cols, rows, block_width, block_height);
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:

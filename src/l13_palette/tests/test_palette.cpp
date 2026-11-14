@@ -916,3 +916,111 @@ TEST_CASE("getPaletteCacheY SB-boundary rule suppresses the above list") {
     CHECK(cache2[2] == 50);
     CHECK(cache2[3] == 60);
 }
+
+TEST_CASE("paletteRdY too-few-unique colors leaves the candidate empty") {
+    // 1:1 target: palette_rd_y (palette.c:296-325). k < PALETTE_MIN_SIZE
+    // (2): palette_size_array[0] = 0 and RETURN - the color map is never
+    // touched (poison-pinned).
+    uint8_t map[16];
+    std::memset(map, 0xAB, sizeof(map));
+    uint8_t sizeArray = 0xFF;
+    l13_palette::PaletteCandInfo cand = {};
+    cand.colorIdxMap = map;
+    int centroids[] = {7, 7, 7};
+    const int data[] = {7, 7, 7, 7};
+    l13_palette::paletteRdY(&cand, &sizeArray, 50, false,
+                            l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, 1024, data, centroids, 3,
+                            nullptr, 0, 8);
+    CHECK(sizeArray == 0);
+    CHECK(map[0] == 0xAB);
+    CHECK(cand.paletteColors[0] == 0); // colors untouched too
+}
+
+TEST_CASE("paletteRdY dedupes, clips, indexes, and extends the color map") {
+    // BLOCK_4X4 luma fully inside: width/height 4, rows/cols 4.
+    // centroids {0, 250, 300}: dedupe -> k = 3 (0, 250, 300); clip 8-bit
+    // -> {0, 250, 255} emitted; calc_indices against the UNCLIPPED
+    // centroids. data {300, 10, 130, 260} -> nearest of {0,250,300}:
+    // 300->2, 10->0, 130->0 (|130-0|=130 < |130-250|=120? NO: 130-0=130,
+    // 250-130=120 -> 130 is nearer 250 -> 1), 260->2.
+    uint8_t map[16] = {0};
+    uint8_t sizeArray = 0xFF;
+    l13_palette::PaletteCandInfo cand = {};
+    cand.colorIdxMap = map;
+    int centroids[] = {0, 250, 300};
+    // rows*cols = 16 for a fully-inside 4x4; the tile repeats one row.
+    const int data[] = {300, 10, 130, 260, 300, 10, 130, 260, 300, 10, 130, 260, 300, 10, 130, 260};
+    l13_palette::paletteRdY(&cand, &sizeArray, 50, false,
+                            l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, 1024, data, centroids, 3,
+                            nullptr, 0, 8);
+    CHECK(sizeArray == 3);
+    CHECK(cand.paletteColors[0] == 0);
+    CHECK(cand.paletteColors[1] == 250);
+    CHECK(cand.paletteColors[2] == 255); // clip_pixel
+    // calc_indices runs against the qsort-ASCENDED centroids {0, 250, 300}
+    // (remove_duplicates sorts in place): 300->2, 10->0, 130->1 (120 < 130),
+    // 260->1 (10 < 40).
+    CHECK(map[0] == 2);
+    CHECK(map[1] == 0);
+    CHECK(map[2] == 1);
+    CHECK(map[3] == 1);
+    CHECK(map[15] == 1);
+}
+
+TEST_CASE("paletteRdY extends the map to the padded block dims") {
+    // BLOCK_4X4 with mb_to_right_edge = -8: cols = 3, width = 4 (the
+    // extend path). 12 indices (4 rows x 3 cols), the 4th column repeats
+    // each row's last index; rows stay 4 so no row pad.
+    uint8_t map[16];
+    std::memset(map, 0xEE, sizeof(map));
+    uint8_t sizeArray = 0xFF;
+    l13_palette::PaletteCandInfo cand = {};
+    cand.colorIdxMap = map;
+    int centroids[] = {100, 200};
+    const int data[12] = {100, 200, 100, 200, 100, 100, 200, 200, 100, 200, 200, 100};
+    l13_palette::paletteRdY(&cand, &sizeArray, 50, false,
+                            l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, -8, data, centroids, 2, nullptr,
+                            0, 8);
+    CHECK(sizeArray == 2);
+    // Row 0: {100->0, 200->1, 100->0} + pad col 3 = 0.
+    CHECK(map[0] == 0);
+    CHECK(map[1] == 1);
+    CHECK(map[2] == 0);
+    CHECK(map[3] == 0);
+    // Row 1: {200, 100, 100} + pad 0.
+    CHECK(map[4] == 1);
+    CHECK(map[5] == 0);
+    CHECK(map[6] == 0);
+    CHECK(map[7] == 0);
+    // Row 2 last col pad = row's last (100 -> 0).
+    CHECK(map[11] == 0);
+}
+
+TEST_CASE("paletteRdY 10-bit clip branch and opt_colors cache snap") {
+    // bit_depth 10 > EB_EIGHT_BIT: clip_pixel_highbd at 1023. And
+    // opt_colors true runs optimize_palette_colors with ctx->qp_index
+    // (threaded): centroid 250 snaps to cache 248 (|250-248| = 2 <=
+    // (6 + (50 >> 6)) << 2 = 24), then dedupe/index against the SNAPPED
+    // centroid set. data 248 -> 1, 900 -> 2 (near 1000), 10 -> 0.
+    uint8_t map[16] = {0};
+    uint8_t sizeArray = 0xFF;
+    l13_palette::PaletteCandInfo cand = {};
+    cand.colorIdxMap = map;
+    int centroids[] = {250, 10, 1000};
+    uint16_t cache[] = {248};
+    const int data[] = {248, 10, 900, 10, 900, 248, 10, 900, 10, 10, 248, 900, 900, 248, 900, 10};
+    l13_palette::paletteRdY(&cand, &sizeArray, 50, true,
+                            l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, 1024, data, centroids, 3, cache,
+                            1, 10);
+    CHECK(sizeArray == 3);
+    // remove_duplicates sorts ASCENDING: the snapped set {248, 10, 1000}
+    // emits as {10, 248, 1000}.
+    CHECK(cand.paletteColors[0] == 10);
+    CHECK(cand.paletteColors[1] == 248); // snapped, then emitted unclipped-in-range
+    CHECK(cand.paletteColors[2] == 1000);
+    // Indices vs the sorted centroids {10, 248, 1000}.
+    CHECK(map[0] == 1);  // 248
+    CHECK(map[1] == 0);  // 10
+    CHECK(map[2] == 2);  // 900
+    CHECK(map[15] == 0); // 10
+}
