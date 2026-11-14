@@ -1,4 +1,4 @@
-﻿#include <doctest.h>
+#include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
@@ -597,4 +597,259 @@ TEST_CASE("enc_make_inter_predictor routes plain / masked / wm / 16-bit arms") {
                 CHECK_EQ((int)dst16[i * 16 + j], oracleBlendStaged(m, s0, s1, roundOffset, 4, 1023));
             }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A3G4 - the OBMC chain: av1_setup_build_prediction_by_above/left_pred
+// (enc:773-:793), the four get_single_prediction_for_obmc_* (enc:795-:1122),
+// build_prediction_by_above_preds/left_preds (enc:1339-:1428),
+// build_obmc_inter_pred_above/left + av1_build_obmc_inter_prediction
+// (enc:1442-:1579) and svt_aom_precompute_obmc_data (enc:1822-:1880).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A wired OBMC fixture: a 32x32 ref plane, a 32x32 prediction plane, a
+// poisoned conv staging buffer, and an ObmcXd carrier.
+struct ObmcFixture {
+    static constexpr int kDim = 32;
+    PictureBufferDesc refPic{makeDesc(kDim, kDim)};
+    PictureBufferDesc predPic{makeDesc(kDim, kDim)};
+    std::vector<std::uint8_t> refBuf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0)};
+    std::vector<std::uint8_t> predBuf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0xAA)};
+    std::vector<std::uint16_t> convBuf{std::vector<std::uint16_t>(64 * 64, 0xBEEF)};
+    ObmcFixture() {
+        refPic.yBuffer = refBuf.data();
+        refPic.uBuffer = refBuf.data();
+        refPic.vBuffer = refBuf.data();
+        refPic.yBufferBitInc = nullptr;
+        refPic.uBufferBitInc = nullptr;
+        refPic.vBufferBitInc = nullptr;
+        refPic.bitDepth = 8;
+        refPic.yStride = kDim;
+        refPic.uStride = kDim;
+        refPic.vStride = kDim;
+        predPic.yBuffer = predBuf.data();
+        predPic.uBuffer = predBuf.data();
+        predPic.vBuffer = predBuf.data();
+        predPic.bitDepth = 8;
+        predPic.yStride = kDim;
+        predPic.uStride = kDim;
+        predPic.vStride = kDim;
+        for (int r = 0; r < kDim; ++r)
+            for (int c = 0; c < kDim; ++c) refBuf[(size_t)r * kDim + c] = (std::uint8_t)((r * 11 + c * 7 + 2) % 256);
+    }
+    inter::ObmcXd makeXd(int bsize, int n4W, int n4H) {
+        inter::ObmcXd xd{};
+        xd.bsize = bsize;
+        xd.n4W = n4W;
+        xd.n4H = n4H;
+        xd.miStride = 16;
+        xd.upAvailable = 1;
+        xd.leftAvailable = 1;
+        xd.mbToLeftEdge = -1234;
+        xd.mbToRightEdge = 5678;
+        xd.mbToTopEdge = -111;
+        xd.mbToBottomEdge = 999;
+        return xd;
+    }
+};
+
+} // namespace
+
+// enc:773-:783 av1_setup_build_prediction_by_above_pred: the mv/ref pick and
+// the left/right edge assignments.
+TEST_CASE("setup_build_prediction_by_above_pred picks mv/ref and sets the edges") {
+    ObmcFixture f;
+    WiredGraph g;
+    inter::BuildPredictionCtxt ctxt{};
+    ctxt.miCol = 3;
+    ctxt.mbToFarEdge = 5678;
+    ctxt.pcs = &g.pcs;
+    inter::ObmcXd xd = f.makeXd(6 /*BLOCK_16X16*/, 4, 4);
+    inter::ObmcNbMi nb{};
+    nb.refFrame0 = 1; // LAST_FRAME
+    nb.mv0 = inter::Mv{-12, 34};
+    nb.interpFilters = 7;
+    inter::obmcSetupBuildPredictionByAbovePred(&xd, 2 /*rel_mi_col*/, 3 /*above_mi_width*/, &nb, &ctxt);
+    CHECK_EQ(ctxt.mv.x, -12);
+    CHECK_EQ(ctxt.mv.y, 34);
+    CHECK_EQ(ctxt.refPicList0, &g.refPic); // via the wired ref wrapper
+    CHECK_EQ(xd.mbToLeftEdge, 8 * 4 * -5); // 8*MI_SIZE*(-(3+2))
+    CHECK_EQ(xd.mbToRightEdge, 5678 + (4 - 2 - 3) * 4 * 8);
+}
+
+// enc:785-:793 av1_setup_build_prediction_by_left_pred: the top/bottom twins.
+TEST_CASE("setup_build_prediction_by_left_pred picks mv/ref and sets the edges") {
+    ObmcFixture f;
+    WiredGraph g;
+    inter::BuildPredictionCtxt ctxt{};
+    ctxt.miRow = 5;
+    ctxt.mbToFarEdge = 999;
+    ctxt.pcs = &g.pcs;
+    inter::ObmcXd xd = f.makeXd(6, 4, 4);
+    inter::ObmcNbMi nb{};
+    nb.refFrame0 = 5; // BWDREF_FRAME (list 1, idx 0)
+    nb.mv0 = inter::Mv{7, -8};
+    nb.interpFilters = 3;
+    inter::obmcSetupBuildPredictionByLeftPred(&xd, 1 /*rel_mi_row*/, 2 /*left_mi_height*/, &nb, &ctxt);
+    CHECK_EQ(ctxt.mv.x, 7);
+    CHECK_EQ(ctxt.mv.y, -8);
+    CHECK_EQ(ctxt.refPicList0, &g.refPic); // via the wired ref wrapper
+    CHECK_EQ(xd.mbToTopEdge, 8 * 4 * -6); // 8*MI_SIZE*(-(5+1))
+    CHECK_EQ(xd.mbToBottomEdge, 999 + (4 - 1 - 2) * 4 * 8);
+}
+
+// enc:962-:1020 get_single_prediction_for_obmc_luma: the composition equals a
+// direct encMakeInterPredictor with the same conv/sf/offsets (fullpel identity
+// checked against the ref pixels).
+TEST_CASE("single obmc luma prediction composes the landed chain (8-bit)") {
+    ObmcFixture f;
+    inter::ObmcXd xd = f.makeXd(3 /*BLOCK_8X8*/, 2, 2);
+    inter::getSinglePredictionForObmcLuma(64, 0 /*interp_filters*/, xd, inter::Mv{0, 0}, 8, 8, 8, 8, &f.refPic,
+                                          &f.predPic, 4, 4, f.convBuf.data(), false);
+    // fullpel unscaled: dst[y][x] == ref[8+y][8+x]
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)f.predBuf[(size_t)(4 + i) * 32 + (4 + j)],
+                     (int)f.refBuf[(size_t)(8 + i) * 32 + (8 + j)]);
+    // outside the block, the poisoned pred plane is untouched
+    CHECK_EQ((int)f.predBuf[0], 0xAA);
+    CHECK_EQ((int)f.predBuf[(size_t)12 * 32 + 12], 0xAA);
+}
+
+// enc:1022-:1122 get_single_prediction_for_obmc_chroma: both chroma planes at
+// the ROUND_UV chroma origins.
+TEST_CASE("single obmc chroma prediction covers u and v planes") {
+    ObmcFixture f;
+    inter::ObmcXd xd = f.makeXd(3, 2, 2);
+    inter::getSinglePredictionForObmcChroma(64, 0, xd, inter::Mv{0, 0}, 8, 8, 8, 8, &f.refPic, &f.predPic, 4, 4, 1, 1,
+                                            f.convBuf.data(), false);
+    // chroma origins: ROUND_UV(8) = 8 -> >>1 = 4 for the source; the dst
+    // origin is ROUND_UV(4) = 0 -> >>1 = 0, so the block lands at (0,0).
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (int)f.refBuf[(size_t)(4 + i) * 32 + (4 + j)]);
+        }
+}
+
+// enc:1339-:1382 build_prediction_by_above_preds: the pred_height edge
+// adjustment and its restoration; a no-neighbor grid is a no-op.
+TEST_CASE("build_prediction_by_above_preds adjusts and restores the bottom edge") {
+    ObmcFixture f;
+    WiredGraph g;
+    inter::ObmcXd xd = f.makeXd(6 /*BLOCK_16X16*/, 4, 4);
+    // no up neighbors: overlappable predicate false -> walk is empty but the
+    // edge math still runs
+    inter::ObmcNbMi grid[64] = {};
+    for (int i = 0; i < 64; ++i) grid[i].refFrame0 = 0; // INTRA_FRAME: not overlappable
+    xd.mi = grid + 4 * 8 + 3; // grid[mi_row=4][mi_col=3]
+    xd.upAvailable = 1;
+    const int before = xd.mbToBottomEdge;
+    std::uint8_t* tmp[3] = {f.predBuf.data(), f.predBuf.data(), f.predBuf.data()};
+    int strides[3] = {32, 32, 32};
+    inter::buildPredictionByAbovePreds(inter::kPicBufDescFullMask, 6, &g.pcs, 64, 32, 32, &xd, 4, 3, tmp, strides, 0,
+                                       f.convBuf.data(), 8, 8, 0, 0);
+    CHECK_EQ(xd.mbToBottomEdge, before + (16 - 8) * 8 - (16 - 8) * 8); // net zero
+    CHECK_EQ(xd.mbToLeftEdge, -((3 * 4) * 8));
+    CHECK_EQ(xd.mbToRightEdge, 5678);
+}
+
+// enc:1442-:1523 build_obmc_inter_pred_above/left: the blend identity against
+// the landed vmask/hmask kernels on the same inputs.
+TEST_CASE("build_obmc_inter_pred blends the adjacent staging with the obmc mask") {
+    ObmcFixture f;
+    // separate planes for Y/U/V (the real driver blends three distinct
+    // planes; aliasing them would re-blend the luma result)
+    std::vector<std::uint8_t> dstU((size_t)32 * 32, 0xAA);
+    std::vector<std::uint8_t> dstV((size_t)32 * 32, 0xAA);
+    // final dst = the pred plane; adjacent tmp = a second pattern
+    std::vector<std::uint8_t> tmpPlane((size_t)32 * 32);
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) tmpPlane[(size_t)r * 32 + c] = (std::uint8_t)((r * 5 + c * 13 + 9) % 256);
+    std::uint8_t* adjacent[3] = {tmpPlane.data(), tmpPlane.data(), tmpPlane.data()};
+    int adjacentStride[3] = {32, 32, 32};
+    inter::ObmcInterPredCtxt ctxt{};
+    ctxt.adjacent = adjacent;
+    ctxt.adjacentStride = adjacentStride;
+    ctxt.finalDstPtrY = f.predBuf.data();
+    ctxt.finalDstStrideY = 32;
+    ctxt.finalDstPtrU = dstU.data();
+    ctxt.finalDstStrideU = 32;
+    ctxt.finalDstPtrV = dstV.data();
+    ctxt.finalDstStrideV = 32;
+    ctxt.componentMask = inter::kPicBufDescFullMask;
+    inter::ObmcXd xd = f.makeXd(6 /*BLOCK_16X16*/, 4, 4);
+    // above neighbor of width 2 mi (8 px): overlap = min(16, 64) >> 1 = 8
+    inter::buildObmcInterPredAbove(0, &xd, 1 /*rel_mi_col*/, 2 /*above_mi_width*/, nullptr, &ctxt);
+    // luma: bw = 8, bh = 8, plane_col = 4, mask = obmc_mask_8. The pre-blend
+    // dst is the fixture's 0xAA fill; the blend is in-place over it.
+    const std::uint8_t* mask8 = inter::getObmcMask(8);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const int m = mask8[i];
+            const int t = (int)tmpPlane[(size_t)i * 32 + (4 + j)];
+            const int want = (m * 0xAA + (64 - m) * t + 32) >> 6;
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + (4 + j)], want);
+        }
+    // rows outside the overlap keep the 0xAA fill
+    CHECK_EQ((int)f.predBuf[(size_t)10 * 32 + 4], 0xAA);
+}
+
+// enc:1822-:1880 svt_aom_precompute_obmc_data: the 8-bit buffer plumbing and
+// the ready-flag updates for the three component masks.
+TEST_CASE("precompute_obmc_data fills the obmc buffers and raises the flags") {
+    ObmcFixture f;
+    WiredGraph g;
+    // the walk's ref pic must be a REAL plane: point the wired graph's ref
+    // desc at the fixture's ref buffer (32x32, stride 32)
+    g.refPic.yBuffer = f.refBuf.data();
+    g.refPic.uBuffer = f.refBuf.data();
+    g.refPic.vBuffer = f.refBuf.data();
+    g.refPic.width = 32;
+    g.refPic.height = 32;
+    g.refPic.yStride = 32;
+    g.refPic.uStride = 32;
+    g.refPic.vStride = 32;
+    g.ppcs.enhancedPic = &f.predPic; // the tmp staging dims source (32x32)
+    // a 2x1 mi grid of overlappable above neighbors + one left neighbor
+    inter::ObmcNbMi grid[8 * 8] = {};
+    for (int i = 0; i < 64; ++i) {
+        grid[i].refFrame0 = 1;
+        grid[i].mv0 = inter::Mv{0, 0};
+        grid[i].interpFilters = 0;
+        grid[i].bsize = 3; // BLOCK_8X8
+    }
+    inter::PrecomputeObmcCtx ctx{};
+    std::vector<std::uint8_t> obmc0((size_t)16 * 16 * 4, 0x11);
+    std::vector<std::uint8_t> obmc1((size_t)16 * 16 * 4, 0x22);
+    ctx.obmcBuff0 = obmc0.data();
+    ctx.obmcBuff1 = obmc1.data();
+    ctx.bwidth = 16;
+    ctx.bheight = 16;
+    ctx.bsize = 6; // BLOCK_16X16
+    ctx.hbdMd = 0;
+    ctx.blkOrgX = 8;
+    ctx.blkOrgY = 8;
+    ctx.pcs = &g.pcs;
+    ctx.superBlockSize = 64;
+    inter::ObmcXd xd = f.makeXd(6, 4, 4);
+    xd.mi = grid + 2 * 8 + 2; // grid[mi_row=2][mi_col=2]
+    xd.miStride = 8;
+    ctx.xd = &xd;
+    ctx.obmcConvBuf = f.convBuf.data();
+    ctx.miCols = 8;
+    ctx.miRows = 8;
+    ctx.ssX = 1;
+    ctx.ssY = 1;
+    inter::precomputeObmcData(ctx, inter::kPicBufDescFullMask);
+    // the flags rose for both luma and chroma
+    CHECK_EQ(ctx.obmcNeighborLumaPredReady, 1);
+    CHECK_EQ(ctx.obmcNeighborChromaPredReady, 1);
+    // luma neighbor staging (obmc_buff_0) holds the above predictions: the
+    // top-left 16x16 window is written from the walk; with the 2-mi-wide
+    // above neighbor at rel 0, the first 8 columns carry ref pixels at the
+    // neighbor's mv origin and the poisoned 0x11 remains elsewhere in col 15.
+    CHECK_EQ((int)obmc0[0], (int)f.refBuf[(size_t)8 * 32 + 8]); // first staged pixel (fullpel copy)
+CHECK_EQ((int)obmc0[(size_t)256], (int)f.refBuf[(size_t)4 * 32 + 4]); // the U staging offset
 }

@@ -61,13 +61,16 @@ struct EncDecContextCarrier {
 };
 
 // The PictureParentControlSet read surface for get_recon_pic
-// (pcs.h): is_ref, ref_pic_wrapper, enc_dec_ptr, render size.
+// (pcs.h): is_ref, ref_pic_wrapper, enc_dec_ptr, render size. A3G4 adds the
+// enhanced_pic read (the OBMC tmp staging dims come from
+// pcs->ppcs->enhanced_pic).
 struct PictureParentControlSetGetPicCarrier {
     std::uint8_t isRef;                      // ->is_ref
     EbObjectWrapperCarrier* refPicWrapper;   // ->ref_pic_wrapper
     EncDecContextCarrier* encDecPtr;         // ->enc_dec_ptr
     std::uint32_t renderWidth;               // ->render_width
     std::uint32_t renderHeight;              // ->render_height
+    PictureBufferDesc* enhancedPic;          // ->enhanced_pic
 };
 
 // The PictureControlSet read surface for the two getters (pcs.h:176): the
@@ -167,5 +170,162 @@ void encMakeInterPredictor(int superBlockSize, const std::uint8_t* srcPtr, const
 void encMakeInterPredictorPd0(const std::uint8_t* src, std::uint8_t* dst, SubpelParams* subpelParams,
                               ConvolveParams* convParams, std::uint8_t blkWidth, std::uint8_t blkHeight,
                               std::int32_t srcStride, std::int32_t dstStride);
+
+// ---------- A3G4: the OBMC chain ----------
+
+// pic_buffer_desc.h:23-:29 component-mask flags.
+constexpr std::uint32_t kPicBufDescYFlag = 1;
+constexpr std::uint32_t kPicBufDescCbFlag = 2;
+constexpr std::uint32_t kPicBufDescCrFlag = 4;
+constexpr std::uint32_t kPicBufDescLumaMask = kPicBufDescYFlag;
+constexpr std::uint32_t kPicBufDescChromaMask = kPicBufDescCbFlag | kPicBufDescCrFlag;
+constexpr std::uint32_t kPicBufDescFullMask = kPicBufDescYFlag | kPicBufDescCbFlag | kPicBufDescCrFlag;
+
+// definitions.h:353-:354.
+constexpr int kMiSizeLog2 = 2;
+constexpr int kMiSize = 1 << kMiSizeLog2;
+
+// ROUND_UV, definitions.h:327 - floor to a multiple of 8.
+inline std::uint16_t roundUv(std::uint16_t x) {
+    return (std::uint16_t)((x >> 3) << 3);
+}
+
+// max_neighbor_obmc, enc_inter_prediction.c:707 (input: log2 of length).
+extern const int kMaxNeighborObmc[6];
+
+// The build_prediction_ctxt read surface (enc:681-:703). The cm wall
+// threads as miCols/miRows/ssX/ssY; enhanced_pic dims as tmpWidth/tmpHeight.
+struct BuildPredictionCtxt {
+    int superBlockSize; // the scs wall (scs->sb_size)
+    int miCols;
+    int miRows;
+    int miRow;
+    int miCol;
+    std::uint8_t* tmpBuf[3];
+    int tmpWidth;
+    int tmpHeight;
+    int tmpStride[3];
+    int mbToFarEdge;
+    int ssX;
+    int ssY;
+    const PictureControlSetGetPicCarrier* pcs;
+    Mv mv;
+    std::uint16_t puOriginX;
+    std::uint16_t puOriginY;
+    PictureBufferDesc* refPicList0;
+    PictureBufferDesc predictionPtr; // by value, as in the reference
+    std::uint16_t dstOriginX;
+    std::uint16_t dstOriginY;
+    std::uint32_t componentMask;
+    std::uint16_t* obmcConvBuf;
+};
+
+// av1_setup_build_prediction_by_above_pred, enc:773-:783. NAMED DEVIATION:
+// the reference copies *above_mbmi into a local backup first; the reads are
+// identical on the original, so the copy is dropped.
+void obmcSetupBuildPredictionByAbovePred(ObmcXd* xd, int relMiCol, std::uint8_t aboveMiWidth, const ObmcNbMi* aboveMbmi,
+                                         BuildPredictionCtxt* ctxt);
+
+// av1_setup_build_prediction_by_left_pred, enc:785-:793.
+void obmcSetupBuildPredictionByLeftPred(ObmcXd* xd, int relMiRow, std::uint8_t leftMiHeight, const ObmcNbMi* leftMbmi,
+                                        BuildPredictionCtxt* ctxt);
+
+// get_single_prediction_for_obmc_luma, enc:962-:1020 (8-bit) /
+// get_single_prediction_for_obmc_luma_hbd, enc:795-:855 (is16bit). The scs
+// wall threads as superBlockSize; the xd wall as the ObmcXd carrier.
+void getSinglePredictionForObmcLuma(int superBlockSize, std::uint32_t interpFilters, const ObmcXd& xd, Mv mv,
+                                    std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth,
+                                    std::uint8_t bheight, PictureBufferDesc* refPicList0,
+                                    PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                                    std::uint16_t dstOriginY, std::uint16_t* obmcConvBuf, bool is16bit);
+
+// get_single_prediction_for_obmc_chroma (+_hbd), enc:1022-:1122 / :857-:960.
+void getSinglePredictionForObmcChroma(int superBlockSize, std::uint32_t interpFilters, const ObmcXd& xd, Mv mv,
+                                      std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth,
+                                      std::uint8_t bheight, PictureBufferDesc* refPicList0,
+                                      PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                                      std::uint16_t dstOriginY, int ssX, int ssY, std::uint16_t* obmcConvBuf,
+                                      bool is16bit);
+
+// build_prediction_by_above_preds, enc:1339-:1382. The cm wall threads as
+// (miCols, miRows, ssX, ssY); enhanced_pic dims as (tmpWidth, tmpHeight).
+void buildPredictionByAbovePreds(std::uint32_t componentMask, int bsize, const PictureControlSetGetPicCarrier* pcs,
+                                 int superBlockSize, int tmpWidth, int tmpHeight, ObmcXd* xd, int miRow, int miCol,
+                                 std::uint8_t* tmpBuf[3], int tmpStride[3], std::uint8_t is16bit,
+                                 std::uint16_t* obmcConvBuf, int miCols, int miRows, int ssX, int ssY);
+
+// build_prediction_by_left_preds, enc:1384-:1428.
+void buildPredictionByLeftPreds(std::uint32_t componentMask, int bsize, const PictureControlSetGetPicCarrier* pcs,
+                                int superBlockSize, int tmpWidth, int tmpHeight, ObmcXd* xd, int miRow, int miCol,
+                                std::uint8_t* tmpBuf[3], int tmpStride[3], std::uint8_t is16bit,
+                                std::uint16_t* obmcConvBuf, int miCols, int miRows, int ssX, int ssY);
+
+// obmc_inter_pred_ctxt, enc:1430-:1440.
+struct ObmcInterPredCtxt {
+    std::uint8_t** adjacent;
+    int* adjacentStride;
+    std::uint8_t* finalDstPtrY;
+    std::uint16_t finalDstStrideY;
+    std::uint8_t* finalDstPtrU;
+    std::uint16_t finalDstStrideU;
+    std::uint8_t* finalDstPtrV;
+    std::uint16_t finalDstStrideV;
+    std::uint32_t componentMask;
+};
+
+// build_obmc_inter_pred_above, enc:1442-:1482 (file-local static in the
+// reference; exported for testability, the DF1 precedent).
+void buildObmcInterPredAbove(std::uint8_t is16bit, ObmcXd* xd, int relMiCol, std::uint8_t aboveMiWidth,
+                             const ObmcNbMi* aboveMi, void* funCtxt);
+
+// build_obmc_inter_pred_left, enc:1484-:1523.
+void buildObmcInterPredLeft(std::uint8_t is16bit, ObmcXd* xd, int relMiRow, std::uint8_t leftMiHeight,
+                            const ObmcNbMi* leftMi, void* funCtxt);
+
+// svt_aom_highbd_blend_a64_vmask_16bit / hmask_16bit, inter_prediction.c
+// :2511-:2554 region (the OBMC 16-bit overlap blends; the 8-bit twins are
+// the A3G1 blendA64Vmask/Hmask). NAMED DEVIATION: uint16 planes directly.
+void highbdBlendA64Vmask16bit(std::uint16_t* dst, std::uint32_t dstStride, const std::uint16_t* src0,
+                              std::uint32_t src0Stride, const std::uint16_t* src1, std::uint32_t src1Stride,
+                              const std::uint8_t* mask, int w, int h, int bd);
+void highbdBlendA64Hmask16bit(std::uint16_t* dst, std::uint32_t dstStride, const std::uint16_t* src0,
+                              std::uint32_t src0Stride, const std::uint16_t* src1, std::uint32_t src1Stride,
+                              const std::uint8_t* mask, int w, int h, int bd);
+
+// av1_build_obmc_inter_prediction, enc:1529-:1579.
+void buildObmcInterPrediction(std::uint8_t* finalDstPtrY, std::uint16_t finalDstStrideY, std::uint8_t* finalDstPtrU,
+                              std::uint16_t finalDstStrideU, std::uint8_t* finalDstPtrV,
+                              std::uint16_t finalDstStrideV, std::uint32_t componentMask, int bsize,
+                              const PictureControlSetGetPicCarrier* pcs, ObmcXd* xd, int miRow, int miCol,
+                              std::uint8_t* above[3], int aboveStride[3], std::uint8_t* left[3], int leftStride[3],
+                              std::uint8_t is16bit, int miCols, int miRows);
+
+// The svt_aom_precompute_obmc_data read surface of ModeDecisionContext
+// (+ BlkGeom + BlkStruct->av1xd) (enc:1822-:1880). The three ready flags are
+// in/out.
+struct PrecomputeObmcCtx {
+    std::uint8_t* obmcBuff0;
+    std::uint8_t* obmcBuff1;
+    std::uint32_t bwidth; // blk_geom->bwidth
+    std::uint32_t bheight;
+    int bsize;
+    std::uint8_t hbdMd; // SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)
+    std::int32_t blkOrgX;
+    std::int32_t blkOrgY;
+    std::uint8_t obmcIsLumaNeigh10bit;
+    std::uint8_t obmcNeighborLumaPredReady;
+    std::uint8_t obmcNeighborChromaPredReady;
+    const PictureControlSetGetPicCarrier* pcs;
+    int superBlockSize; // pcs->scs->super_block_size
+    ObmcXd* xd; // blk_ptr->av1xd
+    std::uint16_t* obmcConvBuf;
+    int miCols; // ppcs->av1_cm->mi_cols
+    int miRows;
+    int ssX;
+    int ssY;
+};
+
+// svt_aom_precompute_obmc_data, enc:1822-:1880.
+void precomputeObmcData(PrecomputeObmcCtx& ctx, std::uint32_t componentMask);
 
 } // namespace inter

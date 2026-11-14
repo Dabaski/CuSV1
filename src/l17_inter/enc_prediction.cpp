@@ -1,4 +1,4 @@
-#include "enc_prediction.h"
+﻿#include "enc_prediction.h"
 
 #include <cassert>
 #include <cmath>
@@ -46,6 +46,11 @@ inline bool av1IsScaled(const ScaleFactors* sf) {
 // round helper, definitions.h:457-:468 (file-local, the SYM1 precedent).
 inline std::int32_t roundPowerOfTwo(std::int64_t value, int n) {
     return (std::int32_t)((value + (((std::int64_t)1 << n) >> 1)) >> n);
+}
+
+// clamp, utility.h (the three-argument clamp).
+inline int clampInt(int value, int low, int high) {
+    return value < low ? low : (value > high ? high : value);
 }
 
 // clip_pixel, definitions.h (the 8-bit clamp).
@@ -412,6 +417,553 @@ void encMakeInterPredictorPd0(const std::uint8_t* src, std::uint8_t* dst, Subpel
                               ConvolveParams* convParams, std::uint8_t blkWidth, std::uint8_t blkHeight,
                               std::int32_t srcStride, std::int32_t dstStride) {
     interPredictorPd0(src, srcStride, dst, dstStride, blkWidth, blkHeight, subpelParams, convParams);
+}
+
+// ---------- A3G4: the OBMC chain ----------
+
+// max_neighbor_obmc, enc_inter_prediction.c:707.
+const int kMaxNeighborObmc[6] = {0, 1, 2, 3, 4, 4};
+
+// av1_setup_build_prediction_by_above_pred, enc:773-:783.
+void obmcSetupBuildPredictionByAbovePred(ObmcXd* xd, int relMiCol, std::uint8_t aboveMiWidth, const ObmcNbMi* aboveMbmi,
+                                         BuildPredictionCtxt* ctxt) {
+    const int aboveMiCol = ctxt->miCol + relMiCol;
+
+    //use above mbmi  to set up the reference object from where to read
+    ctxt->mv = aboveMbmi->mv0;
+    ctxt->refPicList0 = getRefPicBuffer(*ctxt->pcs, aboveMbmi->refFrame0);
+    xd->mbToLeftEdge = 8 * kMiSize * (-aboveMiCol);
+    xd->mbToRightEdge = ctxt->mbToFarEdge + (xd->n4W - relMiCol - aboveMiWidth) * kMiSize * 8;
+}
+
+// av1_setup_build_prediction_by_left_pred, enc:785-:793.
+void obmcSetupBuildPredictionByLeftPred(ObmcXd* xd, int relMiRow, std::uint8_t leftMiHeight, const ObmcNbMi* leftMbmi,
+                                        BuildPredictionCtxt* ctxt) {
+    const int leftMiRow = ctxt->miRow + relMiRow;
+
+    ctxt->mv = leftMbmi->mv0;
+    ctxt->refPicList0 = getRefPicBuffer(*ctxt->pcs, leftMbmi->refFrame0);
+    xd->mbToTopEdge = 8 * kMiSize * (-leftMiRow);
+    xd->mbToBottomEdge = ctxt->mbToFarEdge + (xd->n4H - relMiRow - leftMiHeight) * kMiSize * 8;
+}
+
+// get_single_prediction_for_obmc_luma_hbd, enc:795-:855 /
+// get_single_prediction_for_obmc_luma, enc:962-:1020.
+void getSinglePredictionForObmcLuma(int superBlockSize, std::uint32_t interpFilters, const ObmcXd& xd, Mv mv,
+                                    std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth,
+                                    std::uint8_t bheight, PictureBufferDesc* refPicList0,
+                                    PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                                    std::uint16_t dstOriginY, std::uint16_t* obmcConvBuf, bool is16bit) {
+    const std::uint8_t isCompound = 0;
+    const std::uint8_t bitDepth = is16bit ? (std::uint8_t)refPicList0->bitDepth : 8;
+
+    //List0-Y
+    assert(refPicList0 != nullptr);
+    const std::int32_t srcStride = refPicList0->yStride;
+    const std::int32_t dstStride = predictionPtr->yStride;
+    ConvolveParams convParams = getConvParamsNoRound(0, obmcConvBuf, superBlockSize, isCompound, bitDepth);
+
+    ScaleFactors sf;
+    setupScaleFactorsForFrame(&sf, refPicList0->width, refPicList0->height, predictionPtr->width, predictionPtr->height);
+    const std::uint8_t* srcPtr8b = refPicList0->yBuffer;
+    const std::uint8_t* srcPtr2b = refPicList0->yBufferBitInc;
+    std::uint8_t* dstPtr = predictionPtr->yBuffer + dstOriginX + (dstOriginY)*predictionPtr->yStride;
+
+    encMakeInterPredictor(superBlockSize, srcPtr8b, srcPtr2b, dstPtr, (std::int16_t)puOriginY,
+                          (std::int16_t)puOriginX, mv, &sf, &convParams, interpFilters, nullptr, nullptr,
+                          (std::uint16_t)refPicList0->width, (std::uint16_t)refPicList0->height, bwidth, bheight, xd.bsize, xd.mbToLeftEdge,
+                          xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, srcStride, dstStride,
+                          0, // plane
+                          0, // ss_y
+                          0, // ss_x
+                          bitDepth, 0, // use_intrabc
+                          0, // is_masked_compound
+                          is16bit ? 1 : 0, false, nullptr, nullptr /* pack2d */);
+}
+
+// get_single_prediction_for_obmc_chroma_hbd, enc:857-:960 /
+// get_single_prediction_for_obmc_chroma, enc:1022-:1122.
+void getSinglePredictionForObmcChroma(int superBlockSize, std::uint32_t interpFilters, const ObmcXd& xd, Mv mv,
+                                      std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth,
+                                      std::uint8_t bheight, PictureBufferDesc* refPicList0,
+                                      PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                                      std::uint16_t dstOriginY, int ssX, int ssY, std::uint16_t* obmcConvBuf,
+                                      bool is16bit) {
+    const std::uint8_t isCompound = 0;
+    const std::uint8_t bitDepth = is16bit ? (std::uint8_t)refPicList0->bitDepth : 8;
+
+    assert(refPicList0 != nullptr);
+    //List0-Cb
+    std::int32_t srcStride = refPicList0->uStride;
+    std::int32_t dstStride = predictionPtr->uStride;
+    ConvolveParams convParams = getConvParamsNoRound(0, obmcConvBuf, superBlockSize >> ssX, isCompound, bitDepth);
+
+    ScaleFactors sf;
+    setupScaleFactorsForFrame(&sf, refPicList0->width, refPicList0->height, predictionPtr->width, predictionPtr->height);
+    const int puOriginYChroma = roundUv(puOriginY) >> ssY;
+    const int puOriginXChroma = roundUv(puOriginX) >> ssX;
+
+    const std::uint8_t* srcPtr8b = refPicList0->uBuffer;
+    const std::uint8_t* srcPtr2b = refPicList0->uBufferBitInc;
+    std::uint8_t* dstPtr = predictionPtr->uBuffer + (roundUv(dstOriginX) >> ssX) +
+        (roundUv(dstOriginY) >> ssY) * predictionPtr->uStride;
+
+    encMakeInterPredictor(superBlockSize, srcPtr8b, srcPtr2b, dstPtr, (std::int16_t)puOriginYChroma,
+                          (std::int16_t)puOriginXChroma, mv, &sf, &convParams, interpFilters, nullptr, nullptr,
+                          (std::uint16_t)refPicList0->width, (std::uint16_t)refPicList0->height, bwidth, bheight, xd.bsize, xd.mbToLeftEdge,
+                          xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, srcStride, dstStride,
+                          1, // plane
+                          (std::uint32_t)ssY, (std::uint32_t)ssX, bitDepth, 0, 0, is16bit ? 1 : 0, false, nullptr,
+                          nullptr /* pack2d */);
+
+    //List0-Cr
+    srcStride = refPicList0->vStride;
+    dstStride = predictionPtr->vStride;
+    convParams = getConvParamsNoRound(0, obmcConvBuf, superBlockSize >> ssX, isCompound, bitDepth);
+
+    srcPtr8b = refPicList0->vBuffer;
+    srcPtr2b = refPicList0->vBufferBitInc;
+    dstPtr = predictionPtr->vBuffer + (roundUv(dstOriginX) >> ssX) + (roundUv(dstOriginY) >> ssY) * predictionPtr->vStride;
+    encMakeInterPredictor(superBlockSize, srcPtr8b, srcPtr2b, dstPtr, (std::int16_t)puOriginYChroma,
+                          (std::int16_t)puOriginXChroma, mv, &sf, &convParams, interpFilters, nullptr, nullptr,
+                          (std::uint16_t)refPicList0->width, (std::uint16_t)refPicList0->height, bwidth, bheight, xd.bsize, xd.mbToLeftEdge,
+                          xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, srcStride, dstStride,
+                          2, // plane
+                          (std::uint32_t)ssY, (std::uint32_t)ssX, bitDepth, 0, 0, is16bit ? 1 : 0, false, nullptr,
+                          nullptr /* pack2d */);
+}
+
+namespace {
+
+// build_prediction_by_above_pred, enc:1124-:1230 (the foreach visitor).
+void buildPredictionByAbovePred(std::uint8_t is16bit, void* xdVoid, int relMiCol, std::uint8_t aboveMiWidth,
+                                const ObmcNbMi* aboveMbmi, void* funCtxt) {
+    BuildPredictionCtxt* ctxt = (BuildPredictionCtxt*)funCtxt;
+    ObmcXd* xd = (ObmcXd*)xdVoid;
+    const int aboveMiCol = ctxt->miCol + relMiCol;
+    obmcSetupBuildPredictionByAbovePred(xd, relMiCol, aboveMiWidth, aboveMbmi, ctxt);
+
+    ctxt->predictionPtr.yBuffer = ctxt->tmpBuf[0];
+    ctxt->predictionPtr.uBuffer = ctxt->tmpBuf[1];
+    ctxt->predictionPtr.vBuffer = ctxt->tmpBuf[2];
+    ctxt->predictionPtr.yStride = ctxt->tmpStride[0];
+    ctxt->predictionPtr.uStride = ctxt->tmpStride[1];
+    ctxt->predictionPtr.vStride = ctxt->tmpStride[2];
+    ctxt->predictionPtr.width = (std::uint16_t)ctxt->tmpWidth;
+    ctxt->predictionPtr.height = (std::uint16_t)ctxt->tmpHeight;
+
+    ctxt->dstOriginX = (std::uint16_t)(relMiCol << kMiSizeLog2);
+    ctxt->dstOriginY = 0;
+
+    const int miX = aboveMiCol << kMiSizeLog2;
+    const int miY = ctxt->miRow << kMiSizeLog2;
+
+    const int bsize = xd->bsize;
+    const int startPlane = (ctxt->componentMask & kPicBufDescLumaMask) ? 0 : 1;
+    const int endPlane = (ctxt->componentMask & kPicBufDescChromaMask) ? 2 : 1;
+    for (int j = startPlane; j < endPlane; ++j) {
+        const int subsamplingX = j > 0 ? ctxt->ssX : 0;
+        const int subsamplingY = j > 0 ? ctxt->ssY : 0;
+
+        const int bw = (aboveMiWidth * kMiSize) >> subsamplingX;
+        const int bh = clampInt(kBlockSizeHigh[bsize] >> (subsamplingY + 1), 4,
+                                kBlockSizeHigh[12 /*BLOCK_64X64*/] >> (subsamplingY + 1));
+
+        if (skipU4x4PredInObmc(bsize, 0, subsamplingX, subsamplingY)) {
+            continue;
+        }
+
+        if (j == 0) {
+            getSinglePredictionForObmcLuma(ctxt->superBlockSize, aboveMbmi->interpFilters, *xd, ctxt->mv,
+                                           (std::uint16_t)miX, (std::uint16_t)miY, (std::uint8_t)bw,
+                                           (std::uint8_t)bh, ctxt->refPicList0, &ctxt->predictionPtr,
+                                           ctxt->dstOriginX, ctxt->dstOriginY, ctxt->obmcConvBuf, is16bit != 0);
+        } else {
+            getSinglePredictionForObmcChroma(ctxt->superBlockSize, aboveMbmi->interpFilters, *xd, ctxt->mv, (std::uint16_t)miX,
+                                             (std::uint16_t)miY, (std::uint8_t)bw, (std::uint8_t)bh,
+                                             ctxt->refPicList0, &ctxt->predictionPtr, ctxt->dstOriginX,
+                                             ctxt->dstOriginY, ctxt->ssX, ctxt->ssY, ctxt->obmcConvBuf, is16bit != 0);
+        }
+    }
+}
+
+// build_prediction_by_left_pred, enc:1232-:1337 (the foreach visitor).
+void buildPredictionByLeftPred(std::uint8_t is16bit, void* xdVoid, int relMiRow, std::uint8_t leftMiHeight,
+                               const ObmcNbMi* leftMbmi, void* funCtxt) {
+    BuildPredictionCtxt* ctxt = (BuildPredictionCtxt*)funCtxt;
+    ObmcXd* xd = (ObmcXd*)xdVoid;
+    const int leftMiRow = ctxt->miRow + relMiRow;
+    obmcSetupBuildPredictionByLeftPred(xd, relMiRow, leftMiHeight, leftMbmi, ctxt);
+
+    const int miX = ctxt->miCol << kMiSizeLog2;
+    const int miY = leftMiRow << kMiSizeLog2;
+
+    ctxt->predictionPtr.yBuffer = ctxt->tmpBuf[0];
+    ctxt->predictionPtr.uBuffer = ctxt->tmpBuf[1];
+    ctxt->predictionPtr.vBuffer = ctxt->tmpBuf[2];
+    ctxt->predictionPtr.yStride = ctxt->tmpStride[0];
+    ctxt->predictionPtr.uStride = ctxt->tmpStride[1];
+    ctxt->predictionPtr.vStride = ctxt->tmpStride[2];
+    ctxt->predictionPtr.width = (std::uint16_t)ctxt->tmpWidth;
+    ctxt->predictionPtr.height = (std::uint16_t)ctxt->tmpHeight;
+
+    ctxt->dstOriginX = 0;
+    ctxt->dstOriginY = (std::uint16_t)(relMiRow << kMiSizeLog2);
+
+    const int bsize = xd->bsize;
+    const int startPlane = (ctxt->componentMask & kPicBufDescLumaMask) ? 0 : 1;
+    const int endPlane = (ctxt->componentMask & kPicBufDescChromaMask) ? 2 : 1;
+    for (int j = startPlane; j < endPlane; ++j) {
+        const int subsamplingX = j > 0 ? ctxt->ssX : 0;
+        const int subsamplingY = j > 0 ? ctxt->ssY : 0;
+
+        const int bw = clampInt(kBlockSizeWide[bsize] >> (subsamplingX + 1), 4,
+                                kBlockSizeWide[12 /*BLOCK_64X64*/] >> (subsamplingX + 1));
+        const int bh = (leftMiHeight << kMiSizeLog2) >> subsamplingY;
+
+        if (skipU4x4PredInObmc(bsize, 1, subsamplingX, subsamplingY)) {
+            continue;
+        }
+
+        if (j == 0) {
+            getSinglePredictionForObmcLuma(ctxt->superBlockSize, leftMbmi->interpFilters, *xd, ctxt->mv, (std::uint16_t)miX,
+                                           (std::uint16_t)miY, (std::uint8_t)bw, (std::uint8_t)bh, ctxt->refPicList0,
+                                           &ctxt->predictionPtr, ctxt->dstOriginX, ctxt->dstOriginY,
+                                           ctxt->obmcConvBuf, is16bit != 0);
+        } else {
+            getSinglePredictionForObmcChroma(ctxt->superBlockSize, leftMbmi->interpFilters, *xd, ctxt->mv, (std::uint16_t)miX,
+                                             (std::uint16_t)miY, (std::uint8_t)bw, (std::uint8_t)bh,
+                                             ctxt->refPicList0, &ctxt->predictionPtr, ctxt->dstOriginX,
+                                             ctxt->dstOriginY, ctxt->ssX, ctxt->ssY, ctxt->obmcConvBuf, is16bit != 0);
+        }
+    }
+}
+
+} // namespace
+
+// build_prediction_by_above_preds, enc:1339-:1382.
+void buildPredictionByAbovePreds(std::uint32_t componentMask, int bsize, const PictureControlSetGetPicCarrier* pcs,
+                                 int superBlockSize, int tmpWidth, int tmpHeight, ObmcXd* xd, int miRow, int miCol,
+                                 std::uint8_t* tmpBuf[3], int tmpStride[3], std::uint8_t is16bit,
+                                 std::uint16_t* obmcConvBuf, int miCols, int miRows, int ssX, int ssY) {
+    if (!xd->upAvailable) {
+        return;
+    }
+
+    // Adjust mb_to_bottom_edge to have the correct value for the OBMC
+    // prediction block. This is half the height of the original block,
+    // except for 128-wide blocks, where we only use a height of 32.
+    const int thisHeight = xd->n4H * kMiSize;
+    const int predHeight = clampInt(thisHeight / 2, 0, 32);
+    xd->mbToBottomEdge += (thisHeight - predHeight) * 8;
+
+    BuildPredictionCtxt ctxt{};
+
+    ctxt.superBlockSize = superBlockSize;
+    ctxt.miCols = miCols;
+    ctxt.miRows = miRows;
+    ctxt.miRow = miRow;
+    ctxt.miCol = miCol;
+    ctxt.tmpBuf[0] = tmpBuf[0];
+    ctxt.tmpBuf[1] = tmpBuf[1];
+    ctxt.tmpBuf[2] = tmpBuf[2];
+    ctxt.tmpWidth = tmpWidth;
+    ctxt.tmpHeight = tmpHeight;
+    ctxt.tmpStride[0] = tmpStride[0];
+    ctxt.tmpStride[1] = tmpStride[1];
+    ctxt.tmpStride[2] = tmpStride[2];
+    ctxt.mbToFarEdge = xd->mbToRightEdge;
+    ctxt.ssX = ssX;
+    ctxt.ssY = ssY;
+
+    ctxt.pcs = pcs;
+    ctxt.componentMask = componentMask;
+    ctxt.obmcConvBuf = obmcConvBuf;
+    xd->bsize = bsize;
+
+    foreachOverlappableNbAbove(is16bit, miCols, xd, miCol, kMaxNeighborObmc[miSizeWideLog2[bsize]],
+                               buildPredictionByAbovePred, &ctxt);
+
+    xd->mbToLeftEdge = -((miCol * kMiSize) * 8);
+    xd->mbToRightEdge = ctxt.mbToFarEdge;
+    xd->mbToBottomEdge -= (thisHeight - predHeight) * 8;
+}
+
+// build_prediction_by_left_preds, enc:1384-:1428.
+void buildPredictionByLeftPreds(std::uint32_t componentMask, int bsize, const PictureControlSetGetPicCarrier* pcs,
+                                int superBlockSize, int tmpWidth, int tmpHeight, ObmcXd* xd, int miRow, int miCol,
+                                std::uint8_t* tmpBuf[3], int tmpStride[3], std::uint8_t is16bit,
+                                std::uint16_t* obmcConvBuf, int miCols, int miRows, int ssX, int ssY) {
+    if (!xd->leftAvailable) {
+        return;
+    }
+
+    // Adjust mb_to_right_edge to have the correct value for the OBMC
+    // prediction block. This is half the width of the original block,
+    // except for 128-wide blocks, where we only use a width of 32.
+    const int thisWidth = xd->n4W * kMiSize;
+    const int predWidth = clampInt(thisWidth / 2, 0, 32);
+    xd->mbToRightEdge += (thisWidth - predWidth) * 8;
+
+    BuildPredictionCtxt ctxt{};
+
+    ctxt.superBlockSize = superBlockSize;
+    ctxt.miCols = miCols;
+    ctxt.miRows = miRows;
+    ctxt.miRow = miRow;
+    ctxt.miCol = miCol;
+    ctxt.tmpBuf[0] = tmpBuf[0];
+    ctxt.tmpBuf[1] = tmpBuf[1];
+    ctxt.tmpBuf[2] = tmpBuf[2];
+    ctxt.tmpWidth = tmpWidth;
+    ctxt.tmpHeight = tmpHeight;
+    ctxt.tmpStride[0] = tmpStride[0];
+    ctxt.tmpStride[1] = tmpStride[1];
+    ctxt.tmpStride[2] = tmpStride[2];
+    ctxt.mbToFarEdge = xd->mbToBottomEdge;
+    ctxt.ssX = ssX;
+    ctxt.ssY = ssY;
+
+    ctxt.pcs = pcs;
+    ctxt.componentMask = componentMask;
+    ctxt.obmcConvBuf = obmcConvBuf;
+
+    xd->bsize = bsize;
+
+    foreachOverlappableNbLeft(is16bit, miRows, xd, miRow, kMaxNeighborObmc[miSizeHighLog2[bsize]],
+                              buildPredictionByLeftPred, &ctxt);
+
+    xd->mbToTopEdge = -((miRow * kMiSize) * 8);
+    xd->mbToRightEdge -= (thisWidth - predWidth) * 8;
+    xd->mbToBottomEdge = ctxt.mbToFarEdge;
+}
+
+// svt_aom_highbd_blend_a64_vmask_16bit_c, inter_prediction.c (the OBMC 16-bit
+// overlap twin; the 8-bit twins are the A3G1 blendA64Vmask/Hmask). The
+// AOM_BLEND_A64 core is identical; the planes are uint16.
+void highbdBlendA64Vmask16bit(std::uint16_t* dst, std::uint32_t dstStride, const std::uint16_t* src0,
+                              std::uint32_t src0Stride, const std::uint16_t* src1, std::uint32_t src1Stride,
+                              const std::uint8_t* mask, int w, int h, int bd) {
+    (void)bd;
+    assert(h >= 1);
+    assert(w >= 1);
+    for (int i = 0; i < h; ++i) {
+        const int m = mask[i];
+        for (int j = 0; j < w; ++j) {
+            dst[i * dstStride + j] = (std::uint16_t)roundPowerOfTwo(
+                m * src0[i * src0Stride + j] + (kAomBlendA64MaxAlpha - m) * src1[i * src1Stride + j],
+                kAomBlendA64RoundBits);
+        }
+    }
+}
+
+void highbdBlendA64Hmask16bit(std::uint16_t* dst, std::uint32_t dstStride, const std::uint16_t* src0,
+                              std::uint32_t src0Stride, const std::uint16_t* src1, std::uint32_t src1Stride,
+                              const std::uint8_t* mask, int w, int h, int bd) {
+    (void)bd;
+    assert(h >= 1);
+    assert(w >= 1);
+    for (int i = 0; i < h; ++i) {
+        for (int j = 0; j < w; ++j) {
+            dst[i * dstStride + j] = (std::uint16_t)roundPowerOfTwo(
+                mask[j] * src0[i * src0Stride + j] + (kAomBlendA64MaxAlpha - mask[j]) * src1[i * src1Stride + j],
+                kAomBlendA64RoundBits);
+        }
+    }
+}
+
+namespace {
+
+// build_obmc_inter_pred_above, enc:1442-:1482 (the foreach visitor).
+void buildObmcInterPredAboveVisitor(std::uint8_t is16bit, void* xdVoid, int relMiCol, std::uint8_t aboveMiWidth,
+                                    const ObmcNbMi* aboveMi, void* funCtxt) {
+    (void)aboveMi;
+    ObmcInterPredCtxt* ctxt = (ObmcInterPredCtxt*)funCtxt;
+    ObmcXd* xd = (ObmcXd*)xdVoid;
+    const int bsize = xd->bsize;
+
+    const int overlap = clampInt(kBlockSizeHigh[bsize], 0, kBlockSizeHigh[12 /*BLOCK_64X64*/]) >> 1;
+    const int startPlane = (ctxt->componentMask & kPicBufDescLumaMask) ? 0 : 1;
+    const int endPlane = (ctxt->componentMask & kPicBufDescChromaMask) ? 3 : 1;
+    for (int plane = startPlane; plane < endPlane; ++plane) {
+        const int subsamplingX = plane > 0 ? 1 : 0;
+        const int subsamplingY = plane > 0 ? 1 : 0;
+
+        const int bw = (aboveMiWidth * kMiSize) >> subsamplingX;
+        const int bh = overlap >> subsamplingY;
+        const int planeCol = (relMiCol * kMiSize) >> subsamplingX;
+        const int planeColPos = planeCol << is16bit;
+
+        if (skipU4x4PredInObmc(bsize, 0, subsamplingX, subsamplingY)) {
+            continue;
+        }
+
+        const int dstStride = plane == 0 ? ctxt->finalDstStrideY
+                              : plane == 1 ? ctxt->finalDstStrideU
+                                           : ctxt->finalDstStrideV;
+        std::uint8_t* const dst = plane == 0 ? &ctxt->finalDstPtrY[planeColPos]
+                                  : plane == 1 ? &ctxt->finalDstPtrU[planeColPos]
+                                               : &ctxt->finalDstPtrV[planeColPos];
+
+        const int tmpStride = ctxt->adjacentStride[plane];
+        const std::uint8_t* tmp = &ctxt->adjacent[plane][planeColPos];
+        const std::uint8_t* mask = getObmcMask(bh);
+
+        if (is16bit) {
+            highbdBlendA64Vmask16bit((std::uint16_t*)dst, dstStride, (const std::uint16_t*)dst, dstStride,
+                                     (const std::uint16_t*)tmp, tmpStride, mask, bw, bh, 10);
+        } else {
+            blendA64Vmask(dst, dstStride, dst, dstStride, tmp, tmpStride, mask, bw, bh);
+        }
+    }
+}
+
+// build_obmc_inter_pred_left, enc:1484-:1523 (the foreach visitor).
+void buildObmcInterPredLeftVisitor(std::uint8_t is16bit, void* xdVoid, int relMiRow, std::uint8_t leftMiHeight,
+                                   const ObmcNbMi* leftMi, void* funCtxt) {
+    (void)leftMi;
+    ObmcInterPredCtxt* ctxt = (ObmcInterPredCtxt*)funCtxt;
+    ObmcXd* xd = (ObmcXd*)xdVoid;
+    const int bsize = xd->bsize;
+    const int overlap = clampInt(kBlockSizeWide[bsize], 0, kBlockSizeWide[12 /*BLOCK_64X64*/]) >> 1;
+    const int startPlane = (ctxt->componentMask & kPicBufDescLumaMask) ? 0 : 1;
+    const int endPlane = (ctxt->componentMask & kPicBufDescChromaMask) ? 3 : 1;
+    for (int plane = startPlane; plane < endPlane; ++plane) {
+        const int subsamplingX = plane > 0 ? 1 : 0;
+        const int subsamplingY = plane > 0 ? 1 : 0;
+
+        const int bw = overlap >> subsamplingX;
+        const int bh = (leftMiHeight * kMiSize) >> subsamplingY;
+        const int planeRow = (relMiRow * kMiSize) >> subsamplingY;
+        const int planeRowPos = planeRow << is16bit;
+
+        if (skipU4x4PredInObmc(bsize, 1, subsamplingX, subsamplingY)) {
+            continue;
+        }
+
+        const int dstStride = plane == 0 ? ctxt->finalDstStrideY
+                              : plane == 1 ? ctxt->finalDstStrideU
+                                           : ctxt->finalDstStrideV;
+        std::uint8_t* const dst = plane == 0 ? &ctxt->finalDstPtrY[planeRowPos * dstStride]
+                                  : plane == 1 ? &ctxt->finalDstPtrU[planeRowPos * dstStride]
+                                               : &ctxt->finalDstPtrV[planeRowPos * dstStride];
+
+        const int tmpStride = ctxt->adjacentStride[plane];
+        const std::uint8_t* tmp = &ctxt->adjacent[plane][planeRowPos * tmpStride];
+        const std::uint8_t* mask = getObmcMask(bw);
+
+        if (is16bit) {
+            highbdBlendA64Hmask16bit((std::uint16_t*)dst, dstStride, (const std::uint16_t*)dst, dstStride,
+                                     (const std::uint16_t*)tmp, tmpStride, mask, bw, bh, 10);
+        } else {
+            blendA64Hmask(dst, dstStride, dst, dstStride, tmp, tmpStride, mask, bw, bh);
+        }
+    }
+}
+
+} // namespace
+
+// build_obmc_inter_pred_above / build_obmc_inter_pred_left exports (the DF1
+// testability precedent; the tests bind the visitors directly).
+void buildObmcInterPredAbove(std::uint8_t is16bit, ObmcXd* xd, int relMiCol, std::uint8_t aboveMiWidth,
+                             const ObmcNbMi* aboveMi, void* funCtxt) {
+    buildObmcInterPredAboveVisitor(is16bit, xd, relMiCol, aboveMiWidth, aboveMi, funCtxt);
+}
+
+void buildObmcInterPredLeft(std::uint8_t is16bit, ObmcXd* xd, int relMiRow, std::uint8_t leftMiHeight,
+                            const ObmcNbMi* leftMi, void* funCtxt) {
+    buildObmcInterPredLeftVisitor(is16bit, xd, relMiRow, leftMiHeight, leftMi, funCtxt);
+}
+
+// av1_build_obmc_inter_prediction, enc:1529-:1579.
+void buildObmcInterPrediction(std::uint8_t* finalDstPtrY, std::uint16_t finalDstStrideY, std::uint8_t* finalDstPtrU,
+                              std::uint16_t finalDstStrideU, std::uint8_t* finalDstPtrV,
+                              std::uint16_t finalDstStrideV, std::uint32_t componentMask, int bsize,
+                              const PictureControlSetGetPicCarrier* pcs, ObmcXd* xd, int miRow, int miCol,
+                              std::uint8_t* above[3], int aboveStride[3], std::uint8_t* left[3], int leftStride[3],
+                              std::uint8_t is16bit, int miCols, int miRows) {
+    // pcs threads only its ppcs->av1_cm read (mi_cols/mi_rows), carried by
+    // (miCols, miRows); the carrier itself is unused here.
+    (void)pcs;
+    // handle above row
+    ObmcInterPredCtxt ctxtAbove{};
+
+    ctxtAbove.adjacent = above;
+    ctxtAbove.adjacentStride = aboveStride;
+
+    ctxtAbove.finalDstPtrY = finalDstPtrY;
+    ctxtAbove.finalDstStrideY = finalDstStrideY;
+    ctxtAbove.finalDstPtrU = finalDstPtrU;
+    ctxtAbove.finalDstStrideU = finalDstStrideU;
+    ctxtAbove.finalDstPtrV = finalDstPtrV;
+    ctxtAbove.finalDstStrideV = finalDstStrideV;
+    ctxtAbove.componentMask = componentMask;
+
+    foreachOverlappableNbAbove(is16bit, miCols, xd, miCol, kMaxNeighborObmc[miSizeWideLog2[bsize]],
+                               buildObmcInterPredAboveVisitor, &ctxtAbove);
+
+    // handle left column
+    ObmcInterPredCtxt ctxtLeft{};
+
+    ctxtLeft.adjacent = left;
+    ctxtLeft.adjacentStride = leftStride;
+
+    ctxtLeft.finalDstPtrY = finalDstPtrY;
+    ctxtLeft.finalDstStrideY = finalDstStrideY;
+    ctxtLeft.finalDstPtrU = finalDstPtrU;
+    ctxtLeft.finalDstStrideU = finalDstStrideU;
+    ctxtLeft.finalDstPtrV = finalDstPtrV;
+    ctxtLeft.finalDstStrideV = finalDstStrideV;
+    ctxtLeft.componentMask = componentMask;
+
+    foreachOverlappableNbLeft(is16bit, miRows, xd, miRow, kMaxNeighborObmc[miSizeHighLog2[bsize]],
+                              buildObmcInterPredLeftVisitor, &ctxtLeft);
+}
+
+// svt_aom_precompute_obmc_data, enc:1822-:1880.
+void precomputeObmcData(PrecomputeObmcCtx& ctx, std::uint32_t componentMask) {
+    // cppcheck-suppress unassignedVariable
+    std::uint8_t* tmpObmcBufs[2] = {
+        ctx.obmcBuff0,
+        ctx.obmcBuff1,
+    };
+    std::uint8_t* dstBuf1[3];
+    std::uint8_t* dstBuf2[3];
+    int dstStride1[3] = {(int)ctx.bwidth, (int)ctx.bwidth, (int)ctx.bwidth};
+    int dstStride2[3] = {(int)ctx.bwidth, (int)ctx.bwidth, (int)ctx.bwidth};
+
+    if (ctx.hbdMd) {
+        if (componentMask & kPicBufDescLumaMask) {
+            ctx.obmcIsLumaNeigh10bit = 1;
+        }
+        dstBuf1[0] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[0]);
+        dstBuf1[1] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[0] + (ctx.bwidth * ctx.bheight));
+        dstBuf1[2] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[0] + (ctx.bwidth * ctx.bheight) * 2);
+        dstBuf2[0] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[1]);
+        dstBuf2[1] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[1] + (ctx.bwidth * ctx.bheight));
+        dstBuf2[2] = (std::uint8_t*)((std::uint16_t*)tmpObmcBufs[1] + (ctx.bwidth * ctx.bheight) * 2);
+    } else {
+        dstBuf1[0] = tmpObmcBufs[0];
+        dstBuf1[1] = tmpObmcBufs[0] + (ctx.bwidth * ctx.bheight);
+        dstBuf1[2] = tmpObmcBufs[0] + (ctx.bwidth * ctx.bheight) * 2;
+        dstBuf2[0] = tmpObmcBufs[1];
+        dstBuf2[1] = tmpObmcBufs[1] + (ctx.bwidth * ctx.bheight);
+        dstBuf2[2] = tmpObmcBufs[1] + (ctx.bwidth * ctx.bheight) * 2;
+    }
+    const int miRow = ctx.blkOrgY >> 2;
+    const int miCol = ctx.blkOrgX >> 2;
+    buildPredictionByAbovePreds(componentMask, ctx.bsize, ctx.pcs, ctx.superBlockSize, ctx.pcs->ppcs->enhancedPic->width,
+                                ctx.pcs->ppcs->enhancedPic->height, ctx.xd, miRow, miCol, dstBuf1, dstStride1,
+                                ctx.hbdMd, ctx.obmcConvBuf, ctx.miCols, ctx.miRows, ctx.ssX, ctx.ssY);
+    buildPredictionByLeftPreds(componentMask, ctx.bsize, ctx.pcs, ctx.superBlockSize, ctx.pcs->ppcs->enhancedPic->width,
+                               ctx.pcs->ppcs->enhancedPic->height, ctx.xd, miRow, miCol, dstBuf2, dstStride2,
+                               ctx.hbdMd, ctx.obmcConvBuf, ctx.miCols, ctx.miRows, ctx.ssX, ctx.ssY);
+    ctx.obmcNeighborLumaPredReady = componentMask == kPicBufDescFullMask || componentMask == kPicBufDescLumaMask
+        ? 1
+        : ctx.obmcNeighborLumaPredReady;
+    ctx.obmcNeighborChromaPredReady = componentMask == kPicBufDescFullMask || componentMask == kPicBufDescChromaMask
+        ? 1
+        : ctx.obmcNeighborChromaPredReady;
 }
 
 } // namespace inter
