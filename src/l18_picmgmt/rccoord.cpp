@@ -309,4 +309,220 @@ void retrieveResizeEvent(RcScs* scs, std::uint64_t picNum, bool* rcResetFlag, Re
     }
 }
 
+// ---------------------------------------------------------------------------
+// RC4: the on-the-fly event walks.
+// ---------------------------------------------------------------------------
+
+// The shared assert mapping: the reference's svt_aom_assert_err exits the
+// process (named deviation: the port returns EbError::Assert).
+static EbError privNodeAssert(bool ok) {
+    return ok ? EbError::None : EbError::Assert;
+}
+
+// update_input_pic_def (:753-:774).
+EbError updateInputPicDef(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs, bool isKeyPicture) {
+    PrivNode* node = nodes;
+    while (node) {
+        if (node->nodeType == RES_CHANGE_EVENT_) {
+            if (isKeyPicture) {
+                EbError a = privNodeAssert(node->size == sizeof(InputPicDef) && node->data != nullptr);
+                if (a != EbError::None) {
+                    return a; // "invalid private data of type RES_CHANGE_EVENT"
+                }
+                InputPicDef* inputPicDef = (InputPicDef*)node->data;
+                // Check if a resolution change occurred
+                scs->maxInputLumaWidth = inputPicDef->inputLumaWidth;
+                scs->maxInputLumaHeight = inputPicDef->inputLumaHeight;
+                scs->maxInputPadRight = inputPicDef->inputPadRight;
+                scs->maxInputPadBottom = inputPicDef->inputPadBottom;
+                ctx->seqParamChange = true;
+                ctx->videoResChange = true;
+                updateNewParam(scs, ctx->runtimeEncMode);
+            }
+        }
+        node = node->next;
+    }
+    return EbError::None;
+}
+
+// update_rate_info (:777-:795).
+EbError updateRateInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs) {
+    PrivNode* node = nodes;
+    while (node) {
+        if (node->nodeType == RATE_CHANGE_EVENT_) {
+            EbError a = privNodeAssert(node->size == sizeof(RateInfo) && node->data != nullptr);
+            if (a != EbError::None) {
+                return a; // "invalid private data of type RATE_CHANGE_EVENT"
+            }
+            RateInfo* info = (RateInfo*)node->data;
+            if (info->seqQp != 0) {
+                scs->qp = info->seqQp;
+            }
+            if (info->targetBitRate != 0) {
+                scs->targetBitRate = info->targetBitRate;
+                ctx->runtimeTargetBitRate = info->targetBitRate;
+            }
+            ctx->bitrateChanged = true;
+        }
+        node = node->next;
+    }
+    return EbError::None;
+}
+
+// update_frame_rate_info (:798-:816).
+EbError updateFrameRateInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs) {
+    PrivNode* node = nodes;
+    while (node) {
+        if (node->nodeType == FRAME_RATE_CHANGE_EVENT_) {
+            EbError a = privNodeAssert(node->size == sizeof(FrameRateInfo) && node->data != nullptr);
+            if (a != EbError::None) {
+                return a; // "invalid private data of type FRAME_RATE_CHANGE_EVENT"
+            }
+            FrameRateInfo* info = (FrameRateInfo*)node->data;
+            scs->frameRateNumerator = info->frameRateNumerator;
+            scs->frameRateDenominator = info->frameRateDenominator;
+            scs->frameRate = (double)scs->frameRateNumerator / (double)scs->frameRateDenominator;
+            ctx->runtimeFrameRateNumerator = info->frameRateNumerator;
+            ctx->runtimeFrameRateDenominator = info->frameRateDenominator;
+            ctx->frameRateChanged = true;
+        }
+        node = node->next;
+    }
+    return EbError::None;
+}
+
+// update_mg_size_info (:819-:830).
+EbError updateMgSizeInfo(RcCtxCarrier* ctx, PrivNode* nodes) {
+    PrivNode* node = nodes;
+    while (node) {
+        if (node->nodeType == MG_SIZE_CHANGE_EVENT_) {
+            EbError a = privNodeAssert(node->size == sizeof(MgSizeInfo) && node->data != nullptr);
+            if (a != EbError::None) {
+                return a; // "invalid private data of type MG_SIZE_CHANGE_EVENT"
+            }
+            MgSizeInfo* info = (MgSizeInfo*)node->data;
+            ctx->newHierarchicalLayers = info->hierarchicalLevels;
+        }
+        node = node->next;
+    }
+    return EbError::None;
+}
+
+// update_preset_info (:840-:855).
+EbError updatePresetInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs) {
+    (void)scs;
+    PrivNode* node = nodes;
+    while (node) {
+        if (node->nodeType == PRESET_CHANGE_EVENT_) {
+            EbError a = privNodeAssert(node->size == sizeof(PresetInfo) && node->data != nullptr);
+            if (a != EbError::None) {
+                return a; // "invalid private data of type PRESET_CHANGE_EVENT"
+            }
+            PresetInfo* presetInfo = (PresetInfo*)node->data;
+            if (presetInfo->encMode != ctx->runtimeEncMode) {
+                ctx->runtimeEncMode = presetInfo->encMode;
+                // svt_aom_clamp_mrp_ctrls_to_runtime_preset(scs, ...) -
+                // PARKED (the l16 mode-config wall).
+            }
+        }
+        node = node->next;
+    }
+    return EbError::None;
+}
+
+// update_new_param (:713-:750). MIN_BLOCK_SIZE = 8 (definitions.h:2019).
+void updateNewParam(RcScs* scs, std::int8_t encMode) {
+    std::uint16_t subsamplingX = scs->subsamplingX;
+    std::uint16_t subsamplingY = scs->subsamplingY;
+    constexpr std::uint32_t kMinBlockSize = 8;
+    // Update picture width, and picture height
+    if (scs->maxInputLumaWidth % kMinBlockSize) {
+        scs->maxInputPadRight = (std::uint16_t)(kMinBlockSize - (scs->maxInputLumaWidth % kMinBlockSize));
+        scs->maxInputLumaWidth = (std::uint16_t)(scs->maxInputLumaWidth + scs->maxInputPadRight);
+    } else {
+        scs->maxInputPadRight = 0;
+    }
+
+    if (scs->maxInputLumaHeight % kMinBlockSize) {
+        scs->maxInputPadBottom = (std::uint16_t)(kMinBlockSize - (scs->maxInputLumaHeight % kMinBlockSize));
+        scs->maxInputLumaHeight = (std::uint16_t)(scs->maxInputLumaHeight + scs->maxInputPadBottom);
+    } else {
+        scs->maxInputPadBottom = 0;
+    }
+    scs->chromaWidth = scs->maxInputLumaWidth >> subsamplingX;
+    scs->chromaHeight = scs->maxInputLumaHeight >> subsamplingY;
+    scs->sourceWidth = scs->maxInputLumaWidth;
+    scs->sourceHeight = scs->maxInputLumaHeight;
+    scs->seqHeaderMaxFrameWidth = scs->forcedMaxFrameWidth > 0
+        ? scs->forcedMaxFrameWidth
+        : (scs->sframeDist > 0 || scs->sframePosis) ? 16384 : scs->maxInputLumaWidth;
+    scs->seqHeaderMaxFrameHeight = scs->forcedMaxFrameHeight > 0
+        ? scs->forcedMaxFrameHeight
+        : (scs->sframeDist > 0 || scs->sframePosis) ? 8704 : scs->maxInputLumaHeight;
+
+    deriveInputResolution(&scs->inputResolution, scs->maxInputLumaWidth * scs->maxInputLumaHeight);
+
+    // svt_aom_set_mfmv_config(scs, enc_mode) - PARKED (the mode-config
+    // wall); enc_mode stays in the signature 1:1.
+    (void)encMode;
+
+    // Update the number of segments based on the new resolution
+    // set_segments_numbers(scs) - PARKED (the mode-config wall).
+}
+
+// update_frame_event (:857-:920).
+void updateFrameEvent(PpcsEventCarrier* pcs, RcCtxCarrier* ctx, RcScs* scs, std::uint64_t picNum) {
+    PrivNode* node = pcs->inputNodes;
+    // Ref-frame management: default to "no event" each frame (0 is
+    // reserved).
+    pcs->refMgmtStoreId = 0;
+    pcs->refMgmtClearId = 0;
+    pcs->refMgmtUseId = 0;
+    while (node) {
+        if (node->nodeType == REF_FRAME_SCALING_EVENT_) {
+            // The assert (size == sizeof(EbRefFrameScale)) is dropped with
+            // the process exit it guards (named deviation).
+            RefFrameScale* scaling = (RefFrameScale*)node->data;
+            // update scaling event for future pictures
+            ctx->encCtxResizeEvt.scaleMode = (std::int32_t)scaling->scaleMode;
+            ctx->encCtxResizeEvt.scaleDenom = scaling->scaleDenom;
+            ctx->encCtxResizeEvt.scaleKfDenom = scaling->scaleKfDenom;
+            // set reset flag of rate control
+            pcs->rcResetFlag = true;
+        } else if (node->nodeType == ROI_MAP_EVENT_) {
+            ctx->encCtxRoiMapEvt = node->data;
+        } else if (node->nodeType == COMPUTE_QUALITY_EVENT_) {
+            ComputeQualityInfo* qualityInfo = (ComputeQualityInfo*)node->data;
+            pcs->computePsnr = pcs->computePsnr || qualityInfo->computePsnr;
+            pcs->computeSsim = pcs->computeSsim || qualityInfo->computeSsim;
+        } else if (node->nodeType == REF_STORE_EVENT_ || node->nodeType == REF_CLEAR_EVENT_ ||
+                   node->nodeType == REF_USE_EVENT_) {
+            // Ref-frame management: STORE / CLEAR / USE all share the same
+            // single-field payload. The malformed-node SVT_ERROR skip is
+            // kept without the log (named deviation).
+            if (node->size != sizeof(RefFrameCmd) || node->data == nullptr) {
+                // skip
+            } else {
+                const std::uint32_t pid = ((const RefFrameCmd*)node->data)->picId;
+                std::uint32_t* target = (node->nodeType == REF_STORE_EVENT_)
+                    ? &pcs->refMgmtStoreId
+                    : (node->nodeType == REF_CLEAR_EVENT_) ? &pcs->refMgmtClearId : &pcs->refMgmtUseId;
+                if (*target != 0) {
+                    // Duplicate same-type events: keep the FIRST as a
+                    // defensive default (the SVT_ERROR log dropped).
+                } else {
+                    *target = pid;
+                }
+            }
+        }
+        node = node->next;
+    }
+    retrieveResizeEvent(scs, picNum, &pcs->rcResetFlag, &ctx->encCtxResizeEvt);
+    // update current picture scaling event
+    *pcs->resizeEvtOut = ctx->encCtxResizeEvt;
+    if (pcs->enableRoiMap) {
+        pcs->roiMapEvtOut = ctx->encCtxRoiMapEvt;
+    }
+}
+
 } // namespace l18_picmgmt

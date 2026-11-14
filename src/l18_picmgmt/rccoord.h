@@ -9,6 +9,7 @@
 #include <cstdint>
 
 #include "picmgmt.h" // AtomicVarU32, EbErrorType, PicBufferDesc, FrameScaleEvts
+#include "srm.h" // EbError (the assert-mapping error codes)
 
 namespace l18_picmgmt {
 
@@ -193,6 +194,17 @@ struct RcScs {
     std::int32_t forcedMaxFrameHeight;
     std::int32_t sframeDist;
     bool sframePosis; // sframe_posi.sframe_posis != NULL
+    std::uint32_t qp;
+    std::uint32_t targetBitRate;
+    std::uint32_t frameRateNumerator;
+    std::uint32_t frameRateDenominator;
+    double frameRate;
+
+    // update_new_param's derived outputs.
+    std::uint32_t sourceWidth;
+    std::uint32_t sourceHeight;
+    std::int32_t seqHeaderMaxFrameWidth;
+    std::int32_t seqHeaderMaxFrameHeight;
 
     FrameScaleEvts frameScaleEvts;
 };
@@ -219,5 +231,134 @@ void overlayBufferHeaderUpdate(RcScs* scs, PicBufferDesc* inputBuffer, bool noy8
 
 // retrieve_resize_event (:634-:651): the RESIZE_RANDOM_ACCESS scan.
 void retrieveResizeEvent(RcScs* scs, std::uint64_t picNum, bool* rcResetFlag, ResizeEvtCarrier* resizeEvt);
+
+// ---------------------------------------------------------------------------
+// RC4: the on-the-fly event walks (:713-:920).
+// ---------------------------------------------------------------------------
+
+// PrivDataType (EbSvtAv1.h:241-:252), verbatim order.
+enum PrivDataType {
+    PRIVATE_DATA_ = 0,
+    REF_FRAME_SCALING_EVENT_ = 1,
+    ROI_MAP_EVENT_ = 2,
+    RES_CHANGE_EVENT_ = 3,
+    RATE_CHANGE_EVENT_ = 4,
+    FRAME_RATE_CHANGE_EVENT_ = 5,
+    COMPUTE_QUALITY_EVENT_ = 6,
+    PRESET_CHANGE_EVENT_ = 7,
+    REF_STORE_EVENT_ = 8,
+    REF_CLEAR_EVENT_ = 9,
+    REF_USE_EVENT_ = 10,
+    MG_SIZE_CHANGE_EVENT_ = 11,
+};
+
+// EbPrivDataNode (EbSvtAv1.h:255-:261), verbatim fields.
+struct PrivNode {
+    int nodeType;
+    void* data;
+    std::uint32_t size;
+    PrivNode* next;
+};
+
+// The payloads (EbSvtAv1.h:284-:338), verbatim fields.
+struct InputPicDef {
+    std::uint16_t inputLumaWidth;
+    std::uint16_t inputLumaHeight;
+    std::uint16_t inputPadBottom;
+    std::uint16_t inputPadRight;
+};
+struct RateInfo {
+    std::uint32_t seqQp;
+    std::uint32_t targetBitRate;
+};
+struct FrameRateInfo {
+    std::uint32_t frameRateNumerator;
+    std::uint32_t frameRateDenominator;
+};
+struct PresetInfo {
+    std::int8_t encMode;
+};
+struct MgSizeInfo {
+    std::uint32_t hierarchicalLevels;
+};
+struct ComputeQualityInfo {
+    bool computePsnr;
+    bool computeSsim;
+};
+struct RefFrameCmd {
+    std::uint32_t picId; // 0 is the "no event" sentinel
+};
+
+// EbRefFrameScale (EbSvtAv1.h:262-:266).
+struct RefFrameScale {
+    std::uint8_t scaleMode;
+    std::uint32_t scaleDenom;
+    std::uint32_t scaleKfDenom;
+};
+
+// ResourceCoordinationContext, minimal carry: the change flags + the
+// runtime values the walks read/write.
+struct RcCtxCarrier {
+    bool seqParamChange;
+    bool videoResChange;
+    bool bitrateChanged;
+    bool frameRateChanged;
+    std::uint32_t runtimeTargetBitRate;
+    std::uint32_t runtimeFrameRateNumerator;
+    std::uint32_t runtimeFrameRateDenominator;
+    std::uint32_t newHierarchicalLayers;
+    std::int8_t runtimeEncMode;
+    ResizeEvtCarrier encCtxResizeEvt; // scs->enc_ctx->resize_evt
+    void* encCtxRoiMapEvt;            // scs->enc_ctx->roi_map_evt
+};
+
+// RcScs carries the RC4 targets directly (flattened static_config): qp,
+// target_bit_rate, the frame-rate pair + double, the forced max dims and
+// the seq-header outputs.
+
+// PictureParentControlSet, minimal carry for update_frame_event.
+struct PpcsEventCarrier {
+    std::uint32_t refMgmtStoreId;
+    std::uint32_t refMgmtClearId;
+    std::uint32_t refMgmtUseId;
+    bool rcResetFlag;
+    bool computePsnr;
+    bool computeSsim;
+    PrivNode* inputNodes;
+    ResizeEvtCarrier resizeEvtLocal; // the pcs's own resize_evt storage
+    ResizeEvtCarrier* resizeEvtOut;  // pcs->resize_evt (copied from the enc_ctx)
+    void* roiMapEvtOut;              // pcs->roi_map_evt
+    bool enableRoiMap;               // scs->static_config.enable_roi_map
+};
+
+// update_input_pic_def (:753-:774): isKeyPicture threads
+// input_ptr->pic_type == EB_AV1_KEY_PICTURE. The assert maps to EbError::
+// Assert (named deviation).
+EbError updateInputPicDef(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs, bool isKeyPicture);
+
+// update_rate_info (:777-:795).
+EbError updateRateInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs);
+
+// update_frame_rate_info (:798-:816).
+EbError updateFrameRateInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs);
+
+// update_mg_size_info (:819-:830).
+EbError updateMgSizeInfo(RcCtxCarrier* ctx, PrivNode* nodes);
+
+// update_preset_info (:840-:855): the svt_aom_clamp_mrp_ctrls_to_runtime_
+// preset call inside the changed branch is PARKED (the l16 mode-config
+// wall).
+EbError updatePresetInfo(RcCtxCarrier* ctx, PrivNode* nodes, RcScs* scs);
+
+// update_new_param (:713-:750): the pad arithmetic (MIN_BLOCK_SIZE = 8),
+// the chroma dims, the seq-header max-dims ladder, the landed
+// deriveInputResolution. svt_aom_set_mfmv_config and set_segments_numbers
+// are PARKED named.
+void updateNewParam(RcScs* scs, std::int8_t encMode);
+
+// update_frame_event (:857-:920): the node walk + the resize stamping
+// through the landed retrieveResizeEvent. The SVT_ERROR logs are dropped
+// with the skip/keep-first behavior kept (named deviation).
+void updateFrameEvent(PpcsEventCarrier* pcs, RcCtxCarrier* ctx, RcScs* scs, std::uint64_t picNum);
 
 } // namespace l18_picmgmt
