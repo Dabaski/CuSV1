@@ -1707,6 +1707,117 @@ void searchSwitchable(const restoration::RestorationTileLimits* limits,
         rsc->sgrproj = rusi->sgrproj;
     }
 }
+// ---------------------------------------------------------------------------
+// A8E RP8: search_rest_type_finish + rest_finish_search.
+// ---------------------------------------------------------------------------
+
+// search_rest_type_finish (restoration_pick.c:1458-:1467). 1:1; the
+// visitor table folds to the switch (the four finish visitors are the
+// landed functions).
+double searchRestTypeFinish(RestSearchCtxt* rsc, restoration::RestorationType rtype) {
+    resetRsc(rsc);
+
+    RestUnitVisitor fun = nullptr;
+    switch (rtype) {
+    case restoration::RESTORE_NONE: fun = &searchNorestoreFinish; break;
+    case restoration::RESTORE_WIENER: fun = &searchWienerFinish; break;
+    case restoration::RESTORE_SGRPROJ: fun = &searchSgrprojFinish; break;
+    case restoration::RESTORE_SWITCHABLE: fun = &searchSwitchable; break;
+    default: assert(0); break;
+    }
+
+    foreachRestUnitInFrame(rsc->cm, rsc->plane, &rscOnTile, fun, rsc);
+
+    return rdCostDbl(rsc->x->rdmult, rsc->bits >> 4, rsc->sse);
+}
+
+// rest_finish_search (restoration_pick.c:1561-:1646). 1:1; the
+// svt_aom_memalign/free wall parks - the rusi buffer threads as the
+// caller-owned rusi_buf.
+void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitSearchInfo* rusi_buf) {
+    const restoration::RestorationType force_restore_type_d = (cm->wnFilterCtrls.enabled)
+        ? ((cm->sgFilterCtrls.enabled) ? restoration::RESTORE_TYPES : restoration::RESTORE_WIENER)
+        : ((cm->sgFilterCtrls.enabled) ? restoration::RESTORE_SGRPROJ : restoration::RESTORE_NONE);
+    std::int32_t ntiles[2];
+    for (std::int32_t is_uv = 0; is_uv < 2; ++is_uv) {
+        ntiles[is_uv] = restTilesInPlane(cm, is_uv);
+    }
+
+    assert(ntiles[1] <= ntiles[0]);
+
+    // If the restoration unit dimensions are not multiples of
+    // rsi->restoration_unit_size then some elements of the rusi array may be
+    // left uninitialised when we reach copy_unit_info(...). This is not a
+    // problem, as these elements are ignored later, but in order to quiet
+    // Valgrind's warnings we initialise the array below.
+    const std::size_t rusiBytes = sizeof(RestUnitSearchInfo) * static_cast<std::size_t>(ntiles[0]);
+    std::memset(rusi_buf, 0, rusiBytes);
+
+    RestSearchCtxt rsc;
+    const std::int32_t plane_start = 0;
+    const std::int32_t plane_end =
+        ((cm->wnFilterCtrls.enabled && cm->wnFilterCtrls.useChroma) ||
+            (cm->sgFilterCtrls.enabled && cm->sgFilterCtrls.useChroma))
+        ? 2
+        : 0;
+
+    for (std::int32_t plane = plane_start; plane <= plane_end; ++plane) {
+        // init rsc context for this plane
+        rsc.cm = cm;
+        rsc.x = x;
+        rsc.plane = plane;
+        rsc.rusi = rusi_buf;
+        rsc.picNum = cm->pictureNumber;
+        rsc.rusiPic = pcs->rusiPicture[plane];
+
+        const std::int32_t plane_ntiles = ntiles[plane > 0];
+        const restoration::RestorationType num_rtypes =
+            (plane_ntiles > 1) ? restoration::RESTORE_TYPES : restoration::RESTORE_SWITCHABLE_TYPES;
+
+        double best_cost = 0;
+        restoration::RestorationType best_rtype = restoration::RESTORE_NONE;
+
+        for (std::int32_t rest_type = 0; rest_type < num_rtypes; ++rest_type) {
+            const restoration::RestorationType r = (restoration::RestorationType)rest_type;
+
+            if ((force_restore_type_d != restoration::RESTORE_TYPES) && (r != restoration::RESTORE_NONE) &&
+                (r != force_restore_type_d)) {
+                continue;
+            }
+
+            if (plane) {
+                // if current filter was not tested for chroma plane, do not check the cost
+                if ((r == restoration::RESTORE_WIENER && !cm->wnFilterCtrls.useChroma) ||
+                    (r == restoration::RESTORE_SGRPROJ && !cm->sgFilterCtrls.useChroma)) {
+                    continue;
+                }
+            }
+
+            const double cost = searchRestTypeFinish(&rsc, r);
+
+            if (r == 0 || cost < best_cost) {
+                best_cost = cost;
+                best_rtype = r;
+            }
+        }
+        cm->rstInfo[plane].frameRestorationType = best_rtype;
+        if (force_restore_type_d != restoration::RESTORE_TYPES) {
+            assert(best_rtype == force_restore_type_d || best_rtype == restoration::RESTORE_NONE);
+        }
+
+        if (best_rtype != restoration::RESTORE_NONE) {
+            for (std::int32_t u = 0; u < plane_ntiles; ++u) {
+                copyUnitInfo(best_rtype, &rusi_buf[u], &cm->rstInfo[plane].unitInfo[u]);
+            }
+        }
+    }
+
+    // if restoration performed for luma only, set chroma to RESTORE_NONE
+    if (plane_end == 0) {
+        pcs->rstInfo[1].frameRestorationType = restoration::RESTORE_NONE;
+        pcs->rstInfo[2].frameRestorationType = restoration::RESTORE_NONE;
+    }
+}
 
 
 // ---------------------------------------------------------------------------

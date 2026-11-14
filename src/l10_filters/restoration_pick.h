@@ -607,6 +607,33 @@ void searchWienerFinish(const restoration::RestorationTileLimits* limits,
 void searchSwitchable(const restoration::RestorationTileLimits* limits,
     const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
 
+// ---------------------------------------------------------------------------
+// A8E RP8: search_rest_type_finish + rest_finish_search
+// (restoration_pick.c:1458-:1467, :1561-:1646).
+// ---------------------------------------------------------------------------
+
+// The PictureControlSet surface of rest_finish_search: the per-plane
+// rusi_picture arrays and the pcs-side rst_info (the [1]/[2] RESTORE_NONE
+// writes when the search covers luma only). The svt_aom_memalign/free
+// wall parks - the rusi buffer threads as the caller-owned rusiBuf.
+struct RestFinishPcs {
+    RestUnitSearchInfo* rusiPicture[3]; // pcs->rusi_picture[plane]
+    restoration::RestorationInfo rstInfo[3]; // pcs->rst_info[plane]
+};
+
+// search_rest_type_finish (restoration_pick.c:1458-:1467): reset the rsc
+// counters, walk the frame with the rtype's finish visitor
+// (norestore/wiener/sgrproj/switchable) and return the RDCOST_DBL of the
+// accumulated bits/sse.
+double searchRestTypeFinish(RestSearchCtxt* rsc, restoration::RestorationType rtype);
+
+// rest_finish_search (restoration_pick.c:1561-:1646): the force gate
+// (wn/sg enabled combos), the per-plane loop (plane_end from the
+// use_chroma flags), the per-rtype cost search with the force and chroma
+// skip rules, the rst_info frame_restoration_type writes, the
+// copy_unit_info walk and the luma-only chroma NONE forcing.
+void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitSearchInfo* rusi_buf);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

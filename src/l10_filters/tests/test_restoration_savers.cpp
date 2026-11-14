@@ -1303,9 +1303,12 @@ TEST_CASE("searchNorestoreSeg and Finish accumulate") {
 }
 
 // ---------------------------------------------------------------------------
-// A8E RP5: search_sgrproj_seg (:1237-:1273) + search_sgrproj_finish
-// (:1276-:1303).
+// A8E RP5: search_sgrproj_seg + search_sgrproj_finish
+// (restoration_pick.c:1237-:1303).
 // ---------------------------------------------------------------------------
+
+// the shared default wiener tap row for the RP8 fixtures.
+static const std::int16_t taps7[8] = {3, -7, 15, -22, 15, -7, 3, 0};
 
 // search_sgrproj_seg: the plumbing - the dgd/src offsets, the procunit
 // dims (64x64 at ss 0), the search into rusi->sgrproj, then the sse via
@@ -1801,4 +1804,201 @@ TEST_CASE("searchSwitchable enumeration and skip rule") {
     CHECK(rusi[0].bestRtype[2] == R::RESTORE_NONE);
     CHECK(rsc.sse == 400);
     CHECK(rsc.bits == 32);
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP8: search_rest_type_finish (restoration_pick.c:1458-:1467) +
+// rest_finish_search (:1561-:1646).
+// ---------------------------------------------------------------------------
+
+// search_rest_type_finish: the visitor-table dispatch + the reset + the
+// frame walk + the RDCOST_DBL of the accumulated bits/sse.
+TEST_CASE("searchRestTypeFinish dispatches and costs") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.wienerRestoreCost[0] = 64;
+    mb.wienerRestoreCost[1] = 96;
+
+    P::RestCm cm{};
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.frmSize.frameHeight = 64;
+    cm.frmSize.superresUpscaledWidth = 64;
+
+    P::RestUnitSearchInfo rusiPic[1];
+    rusiPic[0].sse[0] = 400;
+    rusiPic[0].sse[1] = 100;
+    rusiPic[0].sse[2] = 150;
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        rusiPic[0].wiener.vfilter[k] = taps[k];
+        rusiPic[0].wiener.hfilter[k] = taps[k];
+    }
+    rusiPic[0].sgrproj.ep = 0;
+    rusiPic[0].sgrproj.xqd[0] = -32;
+    rusiPic[0].sgrproj.xqd[1] = 31;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.x = &mb;
+    rsc.plane = 0;
+    P::RestUnitSearchInfo rusi[1];
+    rsc.rusi = rusi;
+    rsc.rusiPic = rusiPic;
+    P::setDefaultWiener(&rsc.wiener);
+    P::setDefaultSgrproj(&rsc.sgrproj);
+    rusi[0].bestRtype[0] = R::RESTORE_WIENER; // the switchable prefill
+
+    // the NONE walk: the norestore finish accumulates 400
+    const double costNone = P::searchRestTypeFinish(&rsc, R::RESTORE_NONE);
+    CHECK(rsc.sse == 400);
+    CHECK(costNone == (400 * 128));
+
+    // the WIENER walk: 400 vs the 100-cheaper -> the wiener win per unit
+    rsc.wiener.vfilter[0] = 3; // restore the ref taps (the NONE walk left
+    // the rsc->wiener untouched - the finish only copies on a win)
+    const double costWn = P::searchRestTypeFinish(&rsc, R::RESTORE_WIENER);
+    CHECK(rsc.sse == 100);
+    CHECK(rsc.bits == 96 + (18 << 9)); // the equal-tap count 18
+    CHECK(costWn < costNone);
+}
+
+// rest_finish_search: the wn-only force gate (force = RESTORE_WIENER)
+// with chroma disabled - the pcs rst_info[1]/[2] forced RESTORE_NONE and
+// the luma units get the winning wiener through copy_unit_info.
+TEST_CASE("restFinishSearch wiener force chroma off") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.wienerRestoreCost[0] = 64;
+    mb.wienerRestoreCost[1] = 96;
+    mb.sgrprojRestoreCost[0] = 64;
+    mb.sgrprojRestoreCost[1] = 96;
+
+    P::RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = 0;
+    cm.sgFilterCtrls.enabled = 0;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 0;
+    cm.frmSize.frameHeight = 64;
+    cm.frmSize.superresUpscaledWidth = 64;
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.rstInfo[1] = cm.rstInfo[0];
+    cm.rstInfo[2] = cm.rstInfo[0];
+    R::RestorationUnitInfo unitInfos[3][1];
+    cm.rstInfo[0].unitInfo = unitInfos[0];
+    cm.rstInfo[1].unitInfo = unitInfos[1];
+    cm.rstInfo[2].unitInfo = unitInfos[2];
+
+    P::RestFinishPcs pcs{};
+    P::RestUnitSearchInfo rusiPic[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        pcs.rusiPicture[p] = rusiPic[p];
+        rusiPic[p][0].sse[0] = 400;
+        rusiPic[p][0].sse[1] = 100;
+        rusiPic[p][0].sse[2] = 150;
+        for (std::int32_t k = 0; k < 8; ++k) {
+            rusiPic[p][0].wiener.vfilter[k] = taps7[k];
+            rusiPic[p][0].wiener.hfilter[k] = taps7[k];
+        }
+        rusiPic[p][0].sgrproj.ep = 0;
+        rusiPic[p][0].sgrproj.xqd[0] = -32;
+        rusiPic[p][0].sgrproj.xqd[1] = 31;
+    }
+    pcs.rstInfo[1].frameRestorationType = R::RESTORE_SGRPROJ; // poison: forced to NONE
+    pcs.rstInfo[2].frameRestorationType = R::RESTORE_WIENER;
+
+    P::RestUnitSearchInfo rusiBuf[1];
+    P::restFinishSearch(&pcs, &cm, &mb, rusiBuf);
+
+    // the luma force gate picks WIENER (the cheapest walk)
+    CHECK(cm.rstInfo[0].frameRestorationType == R::RESTORE_WIENER);
+    // the unit infos copied from the winning rusi
+    CHECK(unitInfos[0][0].restoration_type == R::RESTORE_WIENER);
+    CHECK(unitInfos[0][0].wiener_info.vfilter[0] == 3);
+    // the chroma planes forced NONE (plane_end == PLANE_Y)
+    CHECK(pcs.rstInfo[1].frameRestorationType == R::RESTORE_NONE);
+    CHECK(pcs.rstInfo[2].frameRestorationType == R::RESTORE_NONE);
+}
+
+// the switchable force gate (wn + sg enabled, chroma on): both types
+// searched per plane; the best type wins per the costs.
+TEST_CASE("restFinishSearch switchable chroma on") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.switchableRestoreCost[0] = 32;
+    mb.switchableRestoreCost[1] = 96;
+    mb.switchableRestoreCost[2] = 160;
+    mb.wienerRestoreCost[0] = 64;
+    mb.wienerRestoreCost[1] = 96;
+    mb.sgrprojRestoreCost[0] = 64;
+    mb.sgrprojRestoreCost[1] = 96;
+
+    P::RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.useChroma = 1;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 0;
+    cm.frmSize.frameHeight = 64;
+    cm.frmSize.superresUpscaledWidth = 64;
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.rstInfo[1] = cm.rstInfo[0];
+    cm.rstInfo[2] = cm.rstInfo[0];
+    R::RestorationUnitInfo unitInfos[3][1];
+    cm.rstInfo[0].unitInfo = unitInfos[0];
+    cm.rstInfo[1].unitInfo = unitInfos[1];
+    cm.rstInfo[2].unitInfo = unitInfos[2];
+
+    P::RestFinishPcs pcs{};
+    P::RestUnitSearchInfo rusiPic[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) {
+        pcs.rusiPicture[p] = rusiPic[p];
+        rusiPic[p][0].sse[0] = 400;
+        rusiPic[p][0].sse[1] = 100;
+        rusiPic[p][0].sse[2] = 150;
+        for (std::int32_t k = 0; k < 8; ++k) {
+            rusiPic[p][0].wiener.vfilter[k] = taps7[k];
+            rusiPic[p][0].wiener.hfilter[k] = taps7[k];
+        }
+        rusiPic[p][0].sgrproj.ep = 0;
+        rusiPic[p][0].sgrproj.xqd[0] = -32;
+        rusiPic[p][0].sgrproj.xqd[1] = 31;
+    }
+
+    P::RestUnitSearchInfo rusiBuf[1];
+    P::restFinishSearch(&pcs, &cm, &mb, rusiBuf);
+
+    // the switchable walk: the SGR walk is cheaper than the wiener walk
+    // (the SGR count 14 < the wiener 18 at the same sse 150 vs 100... the
+    // wiener walk wins here - pinned per the arithmetic)
+    CHECK(cm.rstInfo[0].frameRestorationType == R::RESTORE_WIENER);
+    CHECK(cm.rstInfo[1].frameRestorationType == R::RESTORE_WIENER);
+    CHECK(cm.rstInfo[2].frameRestorationType == R::RESTORE_WIENER);
+    CHECK(unitInfos[1][0].restoration_type == R::RESTORE_WIENER);
 }
