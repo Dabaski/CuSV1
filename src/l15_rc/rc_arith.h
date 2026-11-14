@@ -710,6 +710,34 @@ void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopa
                            int mbRows, int encoderBitDepth, bool firstPassDownsample, int maxInputLumaWidth,
                            int maxInputLumaHeight, int underShootPct, int overShootPct, bool gopConstraintRc);
 
+// ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
+
+// The EbReferenceObject stat fields the three percentage walks read (the
+// ref-object wall threaded as a view; slice_type is SliceType,
+// definitions.h:1873-1878: B_SLICE = 0, I_SLICE = 1).
+struct RefStatsView {
+    int sliceType;                 // ref_obj->slice_type
+    std::uint8_t intraCodedArea;   // ref_obj->intra_coded_area
+    std::uint8_t skipCodedArea;    // ref_obj->skip_coded_area
+    std::int8_t hpCodedArea;       // ref_obj->hp_coded_area
+};
+
+// get_ref_intra_percentage (rc_process.c:65-94): static in the reference;
+// exported for testability (the DF1 precedent). The B_SLICE list-1 gate is
+// slice_type == B_SLICE && ref_list1_count_try. The uint8 += truncation
+// quirk is the reference's own (pinned by test). This resolves the A9D
+// rc_init_frame_stats park note (:616-:618).
+void getRefIntraPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                           const RefStatsView& refL1, std::uint8_t& intraPerc);
+
+// get_ref_skip_percentage (rc_process.c:95-116): static in the reference.
+void getRefSkipPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                          const RefStatsView& refL1, std::uint8_t& skipArea);
+
+// get_ref_hp_percentage (rc_process.c:117-142): static in the reference.
+void getRefHpPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                        const RefStatsView& refL1, std::int16_t& hpArea);
+
 // svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver -
 // the landed process_first_pass_stats, the intra+idr kf path (lap_rc_init +
 // kf_group_rate_assingment), is_new_gf_group and the gated

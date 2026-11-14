@@ -3223,7 +3223,82 @@ void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
     allocateGfGroupBits(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
 }
 
-// ---- A9E: the pass2_strategy.c tails ----
+// ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
+
+// get_ref_intra_percentage (rc_process.c:65-94): verbatim; the uint8 +=
+// storage quirk preserved (int promotion, uint8 truncation).
+void getRefIntraPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                           const RefStatsView& refL1, std::uint8_t& intraPerc) {
+    if (sliceType == kIslice) {
+        intraPerc = 100;
+        return;
+    }
+
+    std::uint8_t iperc = 0;
+    std::uint8_t refCnt = 0;
+    if (refL0.sliceType != kIslice) {
+        iperc = refL0.intraCodedArea;
+        refCnt++;
+    }
+    if (sliceType == kBslice && refList1CountTry) {
+        if (refL1.sliceType != kIslice) {
+            iperc += refL1.intraCodedArea;
+            refCnt++;
+        }
+    }
+
+    if (refCnt) {
+        intraPerc = (std::uint8_t)(iperc / refCnt);
+    } else {
+        intraPerc = 0;
+    }
+}
+
+// get_ref_skip_percentage (rc_process.c:95-116): verbatim.
+void getRefSkipPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                          const RefStatsView& refL1, std::uint8_t& skipArea) {
+    if (sliceType == kIslice) {
+        skipArea = 0;
+        return;
+    }
+
+    std::uint8_t skipPerc = 0;
+
+    skipPerc += (refL0.sliceType == kIslice) ? 0 : refL0.skipCodedArea;
+    if (sliceType == kBslice && refList1CountTry) {
+        skipPerc += (refL1.sliceType == kIslice) ? 0 : refL1.skipCodedArea;
+
+        // if have two frames, divide the skip_perc by 2 to get the avg
+        // skip area
+        skipPerc >>= 1;
+    }
+    skipArea = skipPerc;
+}
+
+// get_ref_hp_percentage (rc_process.c:117-142): verbatim.
+void getRefHpPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
+                        const RefStatsView& refL1, std::int16_t& hpArea) {
+    if (sliceType == kIslice) {
+        hpArea = -1;
+        return;
+    }
+
+    const std::int8_t hpPercL0 = refL0.sliceType == kIslice ? (std::int8_t)-1 : refL0.hpCodedArea;
+
+    std::int8_t hpPercL1 = -1;
+    if (sliceType == kBslice && refList1CountTry) {
+        hpPercL1 = refL1.sliceType == kIslice ? (std::int8_t)-1 : refL1.hpCodedArea;
+    }
+    if (hpPercL0 == -1 && hpPercL1 == -1) {
+        hpArea = -1;
+    } else if (hpPercL1 == -1) {
+        hpArea = hpPercL0;
+    } else if (hpPercL0 == -1) {
+        hpArea = hpPercL1;
+    } else {
+        hpArea = (std::int16_t)((hpPercL0 + hpPercL1) >> 1);
+    }
+}
 
 // av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-237): verbatim.
 // The C arithmetic: int64 * uint64 -> uint64 (the product wraps mod 2^64

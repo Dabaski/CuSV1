@@ -349,3 +349,126 @@ TEST_CASE("process_rc_stat routes the kf path for the intra+idr frame") {
     CHECK(gfGroup[0].baseFrameTarget == -777);
     CHECK(gfGroup[1].baseFrameTarget != -777);
 }
+
+// ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
+// The three ref-stat walks rc_init_frame_stats calls at :616-:618 (the
+// A9D named park - this slice resolves it). The EbReferenceObject fields
+// thread as RefStatsView (slice_type + the three area fields).
+
+TEST_CASE("get_ref_intra_percentage averages the nearest non-intra refs") {
+    namespace rc = l15_rc;
+    // I_SLICE: 100, no ref reads.
+    std::uint8_t out = 7;
+    rc::getRefIntraPercentage(kSliceI, true, rc::RefStatsView{}, rc::RefStatsView{}, out);
+    CHECK(out == 100);
+
+    // B_SLICE with both refs non-intra: (a0 + a1) / 2.
+    rc::RefStatsView l0{}, l1{};
+    l0.sliceType = kSliceB;
+    l0.intraCodedArea = 30;
+    l1.sliceType = kSliceB;
+    l1.intraCodedArea = 10;
+    out = 7;
+    rc::getRefIntraPercentage(kSliceB, true, l0, l1, out);
+    CHECK(out == 20);
+
+    // B_SLICE with no list1 (the P-frame shape - SliceType has no P):
+    out = 7;
+    rc::getRefIntraPercentage(kSliceB, false, l0, l1, out);
+    CHECK(out == 30);
+
+    // The uint8 += truncation quirk: iperc = 200; += 100 -> 300 & 0xFF =
+    // 44; / 2 -> 22 (the reference's own uint8 storage).
+    rc::RefStatsView big0{}, big1{};
+    big0.sliceType = kSliceB;
+    big0.intraCodedArea = 200;
+    big1.sliceType = kSliceB;
+    big1.intraCodedArea = 100;
+    out = 7;
+    rc::getRefIntraPercentage(kSliceB, true, big0, big1, out);
+    CHECK(out == 22);
+
+    // Both refs intra: ref_cnt 0 -> 0.
+    rc::RefStatsView in0{}, in1{};
+    in0.sliceType = kSliceI;
+    in1.sliceType = kSliceI;
+    in0.intraCodedArea = 255;
+    in1.intraCodedArea = 255;
+    out = 7;
+    rc::getRefIntraPercentage(kSliceB, true, in0, in1, out);
+    CHECK(out == 0);
+}
+
+TEST_CASE("get_ref_skip_percentage sums and halves for the two-list case") {
+    namespace rc = l15_rc;
+    // I_SLICE: 0.
+    std::uint8_t out = 7;
+    rc::getRefSkipPercentage(kSliceI, true, rc::RefStatsView{}, rc::RefStatsView{}, out);
+    CHECK(out == 0);
+
+    // B with both refs non-intra: (s0 + s1) >> 1.
+    rc::RefStatsView l0{}, l1{};
+    l0.sliceType = kSliceB;
+    l0.skipCodedArea = 9;
+    l1.sliceType = kSliceB;
+    l1.skipCodedArea = 4;
+    out = 7;
+    rc::getRefSkipPercentage(kSliceB, true, l0, l1, out);
+    CHECK(out == 6);  // (9 + 4) >> 1 = 6 (truncated)
+
+    // B with no list1 (the P-frame shape): s0 alone, no shift.
+    out = 7;
+    rc::getRefSkipPercentage(kSliceB, false, l0, l1, out);
+    CHECK(out == 9);
+
+    // B with an intra l1: the intra ref contributes 0, then the halving
+    // still runs -> (9 + 0) >> 1 = 4.
+    rc::RefStatsView in1{};
+    in1.sliceType = kSliceI;
+    out = 7;
+    rc::getRefSkipPercentage(kSliceB, true, l0, in1, out);
+    CHECK(out == 4);
+}
+
+TEST_CASE("get_ref_hp_percentage picks the live hp or averages the pair") {
+    namespace rc = l15_rc;
+    // I_SLICE: -1.
+    std::int16_t out = 7;
+    rc::getRefHpPercentage(kSliceI, true, rc::RefStatsView{}, rc::RefStatsView{}, out);
+    CHECK(out == -1);
+
+    // Both refs non-intra: (l0 + l1) >> 1.
+    rc::RefStatsView l0{}, l1{};
+    l0.sliceType = kSliceB;
+    l0.hpCodedArea = 13;
+    l1.sliceType = kSliceB;
+    l1.hpCodedArea = 6;
+    out = 7;
+    rc::getRefHpPercentage(kSliceB, true, l0, l1, out);
+    CHECK(out == 9);  // (13 + 6) >> 1 = 9
+
+    // l1 intra (its hp reads -1): l0 wins.
+    rc::RefStatsView in1{};
+    in1.sliceType = kSliceI;
+    out = 7;
+    rc::getRefHpPercentage(kSliceB, true, l0, in1, out);
+    CHECK(out == 13);
+
+    // l0 intra: l1 wins.
+    rc::RefStatsView in0{};
+    in0.sliceType = kSliceI;
+    in0.hpCodedArea = 0;
+    out = 7;
+    rc::getRefHpPercentage(kSliceB, true, in0, l1, out);
+    CHECK(out == 6);
+
+    // B without list1: l0 alone.
+    out = 7;
+    rc::getRefHpPercentage(kSliceB, false, l0, l1, out);
+    CHECK(out == 13);
+
+    // Both intra: -1.
+    out = 7;
+    rc::getRefHpPercentage(kSliceB, true, in0, in1, out);
+    CHECK(out == -1);
+}
