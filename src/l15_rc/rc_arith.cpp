@@ -3381,7 +3381,7 @@ int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int ac
                 // update the QP info
                 const int iDist = std::abs((int)pcs.pictureNumber - (int)refList1[i].refPoc);
                 if (refList1[i].tmpLayerIdx < maxTmpLayer ||
-                    (refList1[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {<= 
+                    (refList1[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {
                     refBaseQIdx = ref1BaseQIdx[i];
                     maxTmpLayer = refList1[i].tmpLayerIdx;
                     dist = iDist;
