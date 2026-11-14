@@ -1277,3 +1277,238 @@ TEST_CASE("inter_intra_prediction gathers neighbors and blends (luma, wedge)") {
             CHECK_EQ((int)dst.at(i, j), blendA64(m, intra, pred.at(i, j)));
         }
 }
+
+// ---------------------------------------------------------------------------
+// A3G7 - the dispatcher: svt_aom_inter_prediction (enc:3211-:3543),
+// inter_chroma_4xn_pred (enc:3030-:3208), av1_inter_prediction_obmc
+// (enc:2932-:3023) and the svt_aom_inter_pu_prediction_av1_obmc wrapper
+// (enc:3882-:3912).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The dispatcher's fully wired carrier: 64x64 enhanced, unscaled, order hints
+// off (the dist-wtd assign is skipped), 4x4 chroma subsampling. The ref
+// wrappers wire at first use (wireRef).
+struct DispCarrier {
+    PictureControlSetGetPicCarrier pcs{};
+    PictureParentControlSetGetPicCarrier ppcs{};
+    inter::EbReferenceObjectCarrier refObj{nullptr};
+    inter::EbObjectWrapperCarrier refWrapper{&refObj};
+    inter::InterPredictionCarrier c{};
+    DispCarrier() {
+        pcs.ppcs = &ppcs;
+        ppcs.isRef = 0;
+        ppcs.isNotScaled = 1;
+        ppcs.renderWidth = 64;
+        ppcs.renderHeight = 64;
+        for (int l = 0; l < 2; ++l)
+            for (int i = 0; i < 4; ++i) pcs.refPicPtrArray[l][i] = &refWrapper;
+        c.pcs = &pcs;
+        c.superBlockSize = 64;
+        c.sfIdentity.xScaleFp = inter::kRefNoScale;
+        c.sfIdentity.yScaleFp = inter::kRefNoScale;
+        c.enableOrderHint = false;
+        c.orderHintBits = 7;
+        c.isNotScaled = 1;
+        c.miCols = 16;
+        c.miRows = 16;
+        c.ssX = 1;
+        c.ssY = 1;
+        c.hasUv = 1;
+    }
+    void wireRef(inter::PictureBufferDesc* ref) { refObj.referencePicture = ref; }
+};
+
+// A pair of 32x32 refs + a 32x32 pred with real planes (the PdFixture shape).
+struct DispFixture {
+    static constexpr int kDim = 32;
+    PictureBufferDesc ref0{makeDesc(kDim, kDim)};
+    PictureBufferDesc ref1{makeDesc(kDim, kDim)};
+    PictureBufferDesc pred{makeDesc(kDim, kDim)};
+    std::vector<std::uint8_t> ref0Buf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0)};
+    std::vector<std::uint8_t> ref1Buf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0)};
+    std::vector<std::uint8_t> predBuf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0xAA)};
+    std::vector<std::uint16_t> convBuf{std::vector<std::uint16_t>(128 * 128 + 64 * 64, 0xBEEF)};
+    std::vector<std::uint8_t> segMask{std::vector<std::uint8_t>(128 * 128, 0x5C)};
+    DispFixture() {
+        for (int r = 0; r < kDim; ++r)
+            for (int c = 0; c < kDim; ++c) {
+                ref0Buf[(size_t)r * kDim + c] = (std::uint8_t)((r * 13 + c * 3 + 1) % 256);
+                ref1Buf[(size_t)r * kDim + c] = (std::uint8_t)((r * 7 + c * 29 + 5) % 256);
+            }
+        for (PictureBufferDesc* d : {&ref0, &ref1, &pred}) {
+            d->yBuffer = d == &ref0 ? ref0Buf.data() : d == &ref1 ? ref1Buf.data() : predBuf.data();
+            d->uBuffer = d->yBuffer;
+            d->vBuffer = d->yBuffer;
+            d->yStride = kDim;
+            d->uStride = kDim;
+            d->vStride = kDim;
+            d->bitDepth = 8;
+        }
+    }
+    inter::BlockMiCarrier mi(std::uint8_t rf1) const {
+        inter::BlockMiCarrier m{};
+        m.mv[0] = Mv{0, 0};
+        m.mv[1] = Mv{0, 0};
+        m.interpFilters = 0;
+        m.refFrame[0] = 1;
+        m.refFrame[1] = rf1;
+        m.mode = 4 /*NEARESTMV*/;
+        m.motionMode = 0 /*TRANSLATION*/;
+        return m;
+    }
+};
+
+} // namespace
+
+// enc:3211-:3543 the dispatcher, single-ref plain fullpel: luma + chroma ==
+// the ref block at the pu origin.
+TEST_CASE("inter_prediction dispatcher single-ref fullpel copies luma+chroma") {
+    DispCarrier dc;
+    DispFixture f;
+    dc.c.tmpConvBuf = f.convBuf.data();
+    dc.c.segMaskBuf = f.segMask.data();
+    dc.c.obmcBuff0 = nullptr;
+    dc.c.obmcBuff1 = nullptr;
+    inter::ObmcXd xd{};
+    xd.bsize = 3; // BLOCK_8X8
+    xd.n4W = 2;
+    xd.n4H = 2;
+    xd.mbToLeftEdge = -32;
+    xd.mbToRightEdge = 32;
+    xd.mbToTopEdge = -32;
+    xd.mbToBottomEdge = 32;
+    inter::interPrediction(dc.c, f.mi(0), nullptr, nullptr, xd, 3, 0, false, false,
+                           nullptr, nullptr, nullptr, &f.ref0, nullptr, 8, 8, &f.pred, 4, 4,
+                           inter::kPicBufDescFullMask, 8, 0, probePredictIntra, nullptr);
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            // chroma origin ROUND_UV(8)>>1 = 4; dst chroma origin ROUND_UV(4)>>1 = 0
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (int)f.ref0Buf[(size_t)(4 + i) * 32 + (4 + j)]);
+        }
+}
+
+// the dispatcher, compound: the rounded average through the jnt staging.
+TEST_CASE("inter_prediction dispatcher compound averages the two refs") {
+    DispCarrier dc;
+    DispFixture f;
+    dc.c.tmpConvBuf = f.convBuf.data();
+    dc.c.segMaskBuf = f.segMask.data();
+    inter::ObmcXd xd{};
+    xd.bsize = 3;
+    xd.n4W = 2;
+    xd.n4H = 2;
+    inter::BlockMiCarrier m = f.mi(5); // compound (rf1 > 0)
+    m.compoundIdx = 1; // compound_idx 1 = the plain-average selection
+    inter::interPrediction(dc.c, m, nullptr, nullptr, xd, 3, 0, false, false,
+                           nullptr, nullptr, nullptr, &f.ref0, &f.ref1, 8, 8, &f.pred, 0, 0,
+                           inter::kPicBufDescLumaMask, 8, 0, probePredictIntra, nullptr);
+    for (int i = 0; i < 1; ++i)
+    MESSAGE("dst row0:");
+    for (int j = 0; j < 8; ++j)
+        MESSAGE("dst[", j, "]=", (int)f.predBuf[j], " stg=", (int)f.convBuf[j], " p1=", (int)f.ref1Buf[8 * 32 + 8 + j]);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const int p0 = (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int p1 = (int)f.ref1Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (p0 + p1 + 1) / 2);
+        }
+}
+
+// the dispatcher, masked compound (wedge): dst == the blend of the ref0
+// staging and the ref1 prediction (the A3G3 identity through the full path).
+TEST_CASE("inter_prediction dispatcher masked wedge composes the blend") {
+    DispCarrier dc;
+    DispFixture f;
+    dc.c.tmpConvBuf = f.convBuf.data();
+    dc.c.segMaskBuf = f.segMask.data();
+    inter::initWedgeMasks();
+    inter::ObmcXd xd{};
+    xd.bsize = 6; // BLOCK_16X16
+    xd.n4W = 4;
+    xd.n4H = 4;
+    inter::BlockMiCarrier m = f.mi(5);
+    m.interinterComp.type = inter::CompoundWedge;
+    m.interinterComp.wedgeIndex = 3;
+    m.interinterComp.wedgeSign = 0;
+    inter::interPrediction(dc.c, m, nullptr, nullptr, xd, 6, 0, false, false,
+                           nullptr, nullptr, nullptr, &f.ref0, &f.ref1, 8, 8, &f.pred, 0, 0,
+                           inter::kPicBufDescLumaMask, 8, 0, probePredictIntra, nullptr);
+    const std::uint8_t* wmask = inter::getContiguousSoftMask(3, 0, 6);
+    for (int i = 0; i < 16; ++i)
+        for (int j = 0; j < 16; ++j) {
+            const int p0 = (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int p1 = (int)f.ref1Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int want = (wmask[i * 16 + j] * p0 + (64 - wmask[i * 16 + j]) * p1 + 32) >> 6;
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], want);
+        }
+}
+
+// the dispatcher, inter-intra hook: single-ref + is_interintra_used -> after
+// the inter pred the wedge inter-intra blend with the injectable's pattern.
+TEST_CASE("inter_prediction dispatcher hooks the inter-intra blend") {
+    DispCarrier dc;
+    DispFixture f;
+    dc.c.tmpConvBuf = f.convBuf.data();
+    dc.c.segMaskBuf = f.segMask.data();
+    inter::initWedgeMasks();
+    inter::ObmcXd xd{};
+    xd.bsize = 3;
+    xd.n4W = 2;
+    xd.n4H = 2;
+    inter::BlockMiCarrier m = f.mi(0);
+    m.isInterintraUsed = 1;
+    m.interintraMode = 2; // II_H_PRED
+    m.useWedgeInterintra = 1;
+    m.interintraWedgeIndex = 1;
+    // the inter-intra gather needs real neighbor arrays (pu 8,8)
+    std::vector<std::uint8_t> naTop(256, 0x77), naLeft(256, 0x88), naTl(256, 0x99);
+    inter::NaUnitCarrier na{naTop.data(), naLeft.data(), naTl.data(), 65};
+    inter::interPrediction(dc.c, m, nullptr, nullptr, xd, 3, 0, false, false,
+                           &na, nullptr, nullptr, &f.ref0, nullptr, 8, 8, &f.pred, 0, 0,
+                           inter::kPicBufDescLumaMask, 8, 0, probePredictIntra, nullptr);
+    const std::uint8_t* wmask = inter::getContiguousSoftMask(1, inter::kInterintraWedgeSign, 3);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const int inter_ = (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int intra = (i * 3 + j * 17 + 4) % 256;
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j],
+                     blendA64(wmask[i * 8 + j], intra, inter_));
+        }
+}
+
+// enc:3030-:3208 inter_chroma_4xn_pred: BLOCK_4X4 luma with the 3x3 mi grid
+// of inter neighbors; the chroma walks rows/cols -1..0 and predicts from each
+// neighbor's ref at the shared chroma origin.
+TEST_CASE("inter_chroma_4xn_pred predicts from the 2x2 mi window") {
+    DispCarrier dc;
+    DispFixture f;
+    dc.wireRef(&f.ref0);
+    dc.c.tmpConvBuf = f.convBuf.data();
+    dc.c.segMaskBuf = f.segMask.data();
+    // the mi grid: 3x3 with the current block at [1][1]; all inter, fullpel,
+    // ref 1 (LAST_FRAME), BLOCK_4X4
+    inter::ObmcNbMi grid[9] = {};
+    for (int i = 0; i < 9; ++i) {
+        grid[i].refFrame0 = 1;
+        grid[i].mv0 = Mv{0, 0};
+        grid[i].interpFilters = 0;
+        grid[i].bsize = 0; // BLOCK_4X4
+    }
+    inter::Chroma4xnXd xd{};
+    xd.mi = grid + 4; // mi[0] = the current block (grid[1][1])
+    xd.miStride = 3;
+    inter::ConvolveParams cpCb = inter::getConvParamsNoRound(0, f.convBuf.data(), 64, 0, 8);
+    inter::ConvolveParams cpCr = inter::getConvParamsNoRound(0, f.convBuf.data(), 64, 0, 8);
+    const std::uint8_t sub8x8 = inter::interChroma4xnPred(dc.c, xd, f.mi(0), &f.pred, 0, 0, 4, 4, 1, 1,
+                                                          0 /*BLOCK_4X4*/, &cpCb, &cpCr, f.segMask.data(), 8,
+                                                          nullptr);
+    CHECK_EQ(sub8x8, 1);
+    // the 2x2 chroma window (b8 = 4) predicts from the grid neighbors: the
+    // first neighbor's ref at the chroma origin (pu (4,4) -> ROUND_UV >> 1
+    // = (4,4) as ROUND_UV floors to 8), dst chroma origin 0
+    for (int i = 0; i < 2; ++i)
+        for (int j = 0; j < 2; ++j)
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (int)f.ref0Buf[(size_t)(4 + i) * 32 + (4 + j)]);
+}

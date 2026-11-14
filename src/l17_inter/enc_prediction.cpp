@@ -1538,4 +1538,491 @@ void interIntraPrediction(int sbSize, std::uint8_t hasUv, const std::uint8_t* co
     }
 }
 
+// ---------- A3G7: the dispatcher ----------
+
+namespace {
+
+// ref_frame_map, inter_prediction.h:461-:473 (TOTAL_COMP_REFS = 12; the
+// MvReferenceFrame values LAST_FRAME=1 .. ALTREF_FRAME=7).
+const std::uint8_t kRefFrameMap[12][2] = {
+    {1, 5}, {2, 5}, {3, 5}, {4, 5}, // + BWDREF_FRAME
+    {1, 6}, {2, 6}, {3, 6}, {4, 6}, // + ALTREF2_FRAME
+    {1, 7}, {2, 7}, {3, 7}, {4, 7}, // + ALTREF_FRAME
+};
+
+// av1_set_ref_frame, inter_prediction.h:487-:496.
+void av1SetRefFrame(std::int8_t refFrameType, int rf[2]) {
+    if (refFrameType >= 8 /*TOTAL_REFS_PER_FRAME*/) {
+        rf[0] = kRefFrameMap[refFrameType - 8][0];
+        rf[1] = kRefFrameMap[refFrameType - 8][1];
+    } else {
+        rf[0] = refFrameType;
+        rf[1] = -1 /*NONE_FRAME*/;
+    }
+}
+
+// is_motion_variation_allowed_bsize, inter_prediction.h:378-:380.
+inline bool isMotionVariationAllowedBsize(int bsize) {
+    return kBlockSizeWide[bsize] >= 8 && kBlockSizeHigh[bsize] >= 8;
+}
+
+// is_global_mv_block, inter_prediction.h:382-:388 (the CONFIG_ENABLE_GLOBAL_
+// MOTION guard is live at 1 - the non-RTC build).
+inline int isGlobalMvBlock(int mode, int bsize, int type) {
+    return (mode == kPredGlobalMv || mode == kPredGlobalGlobalMv) && type > kTransformationTranslation &&
+        isMotionVariationAllowedBsize(bsize);
+}
+
+// is_inter_block, block_structures.h:124-:127. NAMED DEVIATION: the grid
+// ObmcNbMi carrier carries no use_intrabc flag, so is_intrabc_block folds
+// away for the GRID neighbors (the current block's own flag is carried in
+// BlockMiCarrier); intrabc neighbors are not representable.
+inline int isInterBlock(const ObmcNbMi& mi) {
+    return mi.refFrame0 > 0;
+}
+
+} // namespace
+
+// inter_chroma_4xn_pred, enc:3030-:3208.
+std::uint8_t interChroma4xnPred(const InterPredictionCarrier& c, Chroma4xnXd& xd, const BlockMiCarrier& blockMi,
+                                PictureBufferDesc* predPic, std::uint16_t dstOriginX, std::uint16_t dstOriginY,
+                                std::uint16_t puOriginXChroma, std::uint16_t puOriginYChroma, std::uint8_t ssX,
+                                std::uint8_t ssY, int bsize, ConvolveParams* convParamsCb,
+                                ConvolveParams* convParamsCr, std::uint8_t* segMask, std::uint8_t bitDepth,
+                                Pack2dFn pack2d) {
+    assert(bsize < 22);
+    assert(c.pcs != nullptr);
+
+    const std::uint8_t is16bit = bitDepth > 8;
+
+    // CHKN fill current mi from current block
+    // only need to update top left mbmi for partition b/c all other MI blocks will reference the top left
+    ObmcNbMi* mbmi = xd.mi;
+    mbmi->refFrame0 = blockMi.refFrame[0];
+    mbmi->interpFilters = blockMi.interpFilters;
+    mbmi->mv0 = blockMi.mv[0];
+
+    const std::uint8_t sub8x8Inter =
+        (kBlockSizeWide[bsize] < 8 && ssX) || (kBlockSizeHigh[bsize] < 8 && ssY);
+
+    if (!sub8x8Inter || blockMi.useIntrabc) {
+        return 0;
+    }
+
+    // For sub8x8 chroma blocks, we may be covering more than one luma block's
+    // worth of pixels. Thus (mi_x, mi_y) may not be the correct coordinates for
+    // the top-left corner of the prediction source - the correct top-left corner
+    // is at (pre_x, pre_y).
+    const std::int32_t rowStart = (kBlockSizeHigh[bsize] == 4 && ssY) ? -1 : 0;
+    const std::int32_t colStart = (kBlockSizeWide[bsize] == 4 && ssX) ? -1 : 0;
+
+    for (std::int32_t row = rowStart; row <= 0; ++row) {
+        for (std::int32_t col = colStart; col <= 0; ++col) {
+            const ObmcNbMi* thisMbmi = &xd.mi[row * xd.miStride + col];
+            if (!isInterBlock(*thisMbmi)) {
+                return 0;
+            }
+        }
+    }
+
+    assert(sub8x8Inter);
+    // block size
+    const std::int32_t b4W = kBlockSizeWide[bsize] >> ssX;
+    const std::int32_t b4H = kBlockSizeHigh[bsize] >> ssY;
+    const int planeBsize = scaleChromaBsize(bsize, ssX, ssY);
+    assert(planeBsize < 22);
+    const std::int32_t b8W = kBlockSizeWide[planeBsize] >> ssX;
+    const std::int32_t b8H = kBlockSizeHigh[planeBsize] >> ssY;
+
+    ScaleFactors scaleFactors[8];
+    if (!blockMi.useIntrabc && !c.isNotScaled) {
+        // Generate all possible scale factors since we will loop over the neighbours, which could use any of the ref pics
+        for (std::uint32_t refIt = 0; refIt < c.totRefFrameTypes; ++refIt) {
+            int rf[2];
+            av1SetRefFrame((std::int8_t)c.refFrameTypeArr[refIt], rf);
+            //single ref/list
+            if (rf[1] != -1 /*NONE_FRAME*/) {
+                continue;
+            }
+            PictureBufferDesc* refPicPtr = getRefPicBuffer(*c.pcs, rf[0]);
+
+            setupScaleFactorsForFrame(&(scaleFactors[rf[0]]), refPicPtr->width, refPicPtr->height,
+                                      c.enhancedPic->width, c.enhancedPic->height);
+        }
+    }
+
+    std::int32_t row = rowStart;
+    for (std::int32_t y = 0; y < b8H; y += b4H) {
+        std::int32_t col = colStart;
+        for (std::int32_t x = 0; x < b8W; x += b4W) {
+            const ObmcNbMi* thisMbmi = &xd.mi[row * xd.miStride + col];
+            // bipred disallowed when a block dimension is <8, so rf[1] is NONE_FRAME
+            PictureBufferDesc* refPic = getRefPicBuffer(*c.pcs, thisMbmi->refFrame0);
+
+            const ScaleFactors* const sf =
+                (blockMi.useIntrabc || c.isNotScaled) ? &c.sfIdentity : &(scaleFactors[thisMbmi->refFrame0]);
+
+            // Cb
+            const std::uint8_t* srcPtr = refPic->uBuffer;
+
+            const std::uint8_t* srcPtr2b = nullptr;
+            if (refPic->uBufferBitInc) {
+                srcPtr2b = refPic->uBufferBitInc;
+            }
+            std::uint8_t* dstPtr = predPic->uBuffer +
+                (((((dstOriginX >> 3) << 3)) / 2 + (((dstOriginY >> 3) << 3)) / 2 * predPic->uStride) << is16bit);
+            dstPtr += (x + y * predPic->uStride) << is16bit;
+            std::int32_t dstStride = predPic->uStride;
+
+            encMakeInterPredictor(c.superBlockSize, srcPtr, srcPtr2b, dstPtr, (std::int16_t)(puOriginYChroma + y),
+                                  (std::int16_t)(puOriginXChroma + x), thisMbmi->mv0, sf, convParamsCb,
+                                  thisMbmi->interpFilters, nullptr /*interinter_comp*/, segMask, (std::uint16_t)refPic->width,
+                                  (std::uint16_t)refPic->height, (std::uint8_t)b4W, (std::uint8_t)b4H, bsize, xd.mbToLeftEdge,
+                                  xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, refPic->uStride, dstStride, 1,
+                                  ssY, ssX, bitDepth,
+                                  0, //block_mi->use_intrabc, // if was intrabc, exit earlier in the function
+                                  0, is16bit,
+                                  0, // is_wm
+                                  nullptr, pack2d);
+
+            //Cr
+            srcPtr = refPic->vBuffer;
+            srcPtr2b = nullptr;
+            if (refPic->vBufferBitInc) {
+                srcPtr2b = refPic->vBufferBitInc;
+            }
+            dstPtr = predPic->vBuffer +
+                (((((dstOriginX >> 3) << 3)) / 2 + (((dstOriginY >> 3) << 3)) / 2 * predPic->vStride) << is16bit);
+            dstPtr += (x + y * predPic->vStride) << is16bit;
+            dstStride = predPic->vStride;
+
+            encMakeInterPredictor(c.superBlockSize, srcPtr, srcPtr2b, dstPtr, (std::int16_t)(puOriginYChroma + y),
+                                  (std::int16_t)(puOriginXChroma + x), thisMbmi->mv0, sf, convParamsCr,
+                                  thisMbmi->interpFilters, nullptr /*interinter_comp*/, segMask, (std::uint16_t)refPic->width,
+                                  (std::uint16_t)refPic->height, (std::uint8_t)b4W, (std::uint8_t)b4H, bsize, xd.mbToLeftEdge,
+                                  xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, refPic->vStride, dstStride, 2,
+                                  ssY, ssX, bitDepth, 0, 0, is16bit, 0, nullptr, pack2d);
+
+            ++col;
+        }
+        ++row;
+    }
+
+    return sub8x8Inter;
+}
+
+// av1_inter_prediction_obmc, enc:2932-:3023.
+void av1InterPredictionObmc(InterPredictionCarrier& c, const ObmcXd& xd, int bsize, std::uint8_t usePrecomputedObmc,
+                            std::uint16_t puOriginX, std::uint16_t puOriginY, PictureBufferDesc* predPic,
+                            std::uint16_t dstOriginX, std::uint16_t dstOriginY, std::uint32_t componentMask,
+                            std::uint8_t bitDepth, std::uint8_t is16bitPipeline) {
+    const std::uint8_t is16bit = bitDepth > 8 || is16bitPipeline;
+    const int bwidth = kBlockSizeWide[bsize];
+    const int bheight = kBlockSizeHigh[bsize];
+
+    std::uint8_t* dstBuf1[3];
+    std::uint8_t* dstBuf2[3];
+    int dstStride1[3] = {bwidth, bwidth, bwidth};
+    int dstStride2[3] = {bwidth, bwidth, bwidth};
+
+    const int miRow = puOriginY >> 2;
+    const int miCol = puOriginX >> 2;
+
+    if (usePrecomputedObmc) {
+        // the reference's precompute call: the luma gate runs it twice (the
+        // ready-gate pass then the unconditional pass) - 1:1.
+        PrecomputeObmcCtx p{};
+        p.obmcBuff0 = c.obmcBuff0;
+        p.obmcBuff1 = c.obmcBuff1;
+        p.bwidth = c.blkGeomBwidth;
+        p.bheight = c.blkGeomBheight;
+        p.bsize = bsize;
+        // SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) folds to the is16bit the
+        // caller computed (the carrier carries the effective fold)
+        p.hbdMd = is16bit;
+        p.blkOrgX = (std::int32_t)puOriginX;
+        p.blkOrgY = (std::int32_t)puOriginY;
+        p.obmcIsLumaNeigh10bit = c.obmcIsLumaNeigh10bit;
+        p.obmcNeighborLumaPredReady = c.obmcNeighborLumaPredReady;
+        p.obmcNeighborChromaPredReady = c.obmcNeighborChromaPredReady;
+        p.pcs = c.pcs;
+        p.superBlockSize = c.superBlockSize;
+        p.xd = const_cast<ObmcXd*>(&xd);
+        p.obmcConvBuf = c.obmcConvBuf;
+        p.miCols = c.miCols;
+        p.miRows = c.miRows;
+        p.ssX = c.ssX;
+        p.ssY = c.ssY;
+        if ((!c.obmcNeighborLumaPredReady || (!c.obmcIsLumaNeigh10bit && is16bit)) &&
+            (componentMask == kPicBufDescFullMask || componentMask == kPicBufDescLumaMask)) {
+            precomputeObmcData(p, kPicBufDescLumaMask);
+            c.obmcIsLumaNeigh10bit = p.obmcIsLumaNeigh10bit;
+            c.obmcNeighborLumaPredReady = p.obmcNeighborLumaPredReady;
+            c.obmcNeighborChromaPredReady = p.obmcNeighborChromaPredReady;
+        }
+        precomputeObmcData(p, kPicBufDescLumaMask);
+        c.obmcIsLumaNeigh10bit = p.obmcIsLumaNeigh10bit;
+        c.obmcNeighborLumaPredReady = p.obmcNeighborLumaPredReady;
+        c.obmcNeighborChromaPredReady = p.obmcNeighborChromaPredReady;
+
+        if (!c.obmcNeighborChromaPredReady &&
+            (componentMask == kPicBufDescFullMask || componentMask == kPicBufDescChromaMask)) {
+            precomputeObmcData(p, kPicBufDescChromaMask);
+            c.obmcIsLumaNeigh10bit = p.obmcIsLumaNeigh10bit;
+            c.obmcNeighborLumaPredReady = p.obmcNeighborLumaPredReady;
+            c.obmcNeighborChromaPredReady = p.obmcNeighborChromaPredReady;
+        }
+        dstBuf1[0] = c.obmcBuff0;
+        dstBuf1[1] = c.obmcBuff0 + ((bwidth * bheight) << is16bit);
+        dstBuf1[2] = c.obmcBuff0 + ((bwidth * bheight * 2) << is16bit);
+        dstBuf2[0] = c.obmcBuff1;
+        dstBuf2[1] = c.obmcBuff1 + ((bwidth * bheight) << is16bit);
+        dstBuf2[2] = c.obmcBuff1 + ((bwidth * bheight * 2) << is16bit);
+    } else {
+        dstBuf1[0] = c.obmcBuff0;
+        dstBuf1[1] = c.obmcBuff0 + ((bwidth * bheight) << is16bit);
+        dstBuf1[2] = c.obmcBuff0 + ((bwidth * bheight * 2) << is16bit);
+        dstBuf2[0] = c.obmcBuff1;
+        dstBuf2[1] = c.obmcBuff1 + ((bwidth * bheight) << is16bit);
+        dstBuf2[2] = c.obmcBuff1 + ((bwidth * bheight * 2) << is16bit);
+        buildPredictionByAbovePreds(componentMask, bsize, c.pcs, c.superBlockSize, c.enhancedPic->width,
+                                    c.enhancedPic->height, const_cast<ObmcXd*>(&xd), miRow, miCol, dstBuf1,
+                                    dstStride1, is16bit, c.obmcConvBuf, c.miCols, c.miRows, c.ssX, c.ssY);
+        buildPredictionByLeftPreds(componentMask, bsize, c.pcs, c.superBlockSize, c.enhancedPic->width,
+                                   c.enhancedPic->height, const_cast<ObmcXd*>(&xd), miRow, miCol, dstBuf2,
+                                   dstStride2, is16bit, c.obmcConvBuf, c.miCols, c.miRows, c.ssX, c.ssY);
+    }
+
+    std::uint8_t* finalDstPtrY = predPic->yBuffer + ((dstOriginX + (dstOriginY)*predPic->yStride) << is16bit);
+    std::uint16_t finalDstStrideY = (std::uint16_t)predPic->yStride;
+
+    std::uint8_t* finalDstPtrU = predPic->uBuffer +
+        ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->uStride) << is16bit);
+    std::uint16_t finalDstStrideU = (std::uint16_t)predPic->uStride;
+
+    std::uint8_t* finalDstPtrV = predPic->vBuffer +
+        ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->vStride) << is16bit);
+    std::uint16_t finalDstStrideV = (std::uint16_t)predPic->vStride;
+
+    buildObmcInterPrediction(finalDstPtrY, finalDstStrideY, finalDstPtrU, finalDstStrideU, finalDstPtrV,
+                             finalDstStrideV, componentMask, bsize, c.pcs, const_cast<ObmcXd*>(&xd), miRow, miCol,
+                             dstBuf1, dstStride1, dstBuf2, dstStride2, is16bit, c.miCols, c.miRows);
+}
+
+// svt_aom_inter_pu_prediction_av1_obmc, enc:3882-:3912.
+void interPuPredictionAv1Obmc(InterPredictionCarrier& c, const ObmcXd& xd, int bsize, std::uint8_t usePrecomputedObmc,
+                              std::uint16_t puOriginX, std::uint16_t puOriginY, PictureBufferDesc* predPic,
+                              std::uint8_t mdsDoChroma, std::uint8_t bitDepth) {
+    const std::uint32_t componentMask = mdsDoChroma ? kPicBufDescFullMask : kPicBufDescLumaMask;
+
+    // If using 8bit MD for HBD content, can't use pre-computed OBMC to
+    // generate conformant recon
+    av1InterPredictionObmc(c, xd, bsize, usePrecomputedObmc ? 0 : 1, puOriginX, puOriginY, predPic, 0, 0,
+                           componentMask, bitDepth, 0);
+}
+
+// The offset for the ref pic block is (ref_origin_x, ref_origin_y)
+// svt_aom_inter_prediction, enc:3211-:3543.
+void interPrediction(InterPredictionCarrier& c, const BlockMiCarrier& blockMi,
+                     l17_inter::WarpedMotionParams* wmParams0, l17_inter::WarpedMotionParams* wmParams1,
+                     const ObmcXd& xd, int bsize, int shape, bool usePrecomputedObmc, bool usePrecomputedIi,
+                     const NaUnitCarrier* naY, const NaUnitCarrier* naCb, const NaUnitCarrier* naCr,
+                     PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, std::uint16_t refOriginX,
+                     std::uint16_t refOriginY, PictureBufferDesc* predPic, std::uint16_t dstOriginX,
+                     std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
+                     std::uint8_t is16bitPipeline, PredictIntraFn predictIntra, Pack2dFn pack2d) {
+    const std::uint8_t is16bit = (std::uint8_t)(bitDepth > 8) || is16bitPipeline;
+    const std::uint8_t isCompound = blockMi.refFrame[1] > 0; // has_second_ref
+
+    const std::uint8_t* srcPtr;
+    const std::uint8_t* srcPtr2b = nullptr;
+
+    std::int32_t fwdOffset = 0, bckOffset = 0, useDistWtdCompAvg = 0;
+
+    const std::uint8_t bwidth = kBlockSizeWide[bsize];
+    const std::uint8_t bheight = kBlockSizeHigh[bsize];
+
+    ScaleFactors ref0ScaleFactors = c.sfIdentity;
+    if (!c.isNotScaled && refPic0 != nullptr) {
+        setupScaleFactorsForFrame(&ref0ScaleFactors, refPic0->width, refPic0->height, c.enhancedPic->width,
+                                  c.enhancedPic->height);
+    }
+
+    ScaleFactors ref1ScaleFactors = c.sfIdentity;
+    if (!c.isNotScaled && refPic1 != nullptr) {
+        setupScaleFactorsForFrame(&ref1ScaleFactors, refPic1->width, refPic1->height, c.enhancedPic->width,
+                                  c.enhancedPic->height);
+    }
+
+    // Get compound info; computed once at beginning as the data is the same for luma/chroma
+    if (isCompound) {
+        distWtdCompWeightAssign(c.enableOrderHint, c.orderHintBits, (int)c.curOrderHint,
+                                (int)c.refOrderHint[blockMi.refFrame[0] - 1], (int)c.refOrderHint[blockMi.refFrame[1] - 1],
+                                blockMi.compoundIdx, 0, &fwdOffset, &bckOffset, &useDistWtdCompAvg, isCompound);
+    }
+
+    // Perform luma prediction
+    if (componentMask & kPicBufDescLumaMask) {
+        const std::uint8_t ssX = 0;
+        const std::uint8_t ssY = 0;
+        ConvolveParams convParamsY = getConvParamsNoRound(0, c.tmpConvBuf, 128, isCompound, bitDepth);
+        std::uint8_t* dstPtrY = predPic->yBuffer + ((dstOriginX + (dstOriginY)*predPic->yStride) << is16bit);
+
+        for (int refItr = 0; refItr < 1 + isCompound; refItr++) {
+            PictureBufferDesc* refPic = refItr ? refPic1 : refPic0;
+            l17_inter::WarpedMotionParams* wmParams = refItr ? wmParams1 : wmParams0;
+            const bool isWm = blockMi.motionMode == kWarpedCausal ||
+                isGlobalMvBlock(blockMi.mode, bsize, wmParams ? wmParams->wmtype : 0 /*IDENTITY*/);
+            // for 4xN blocks, useWarp will be set to 0 (see section 7.11.3.1 of the AV1 spec)
+            assert(!(isWm && (bwidth < 8 || bheight < 8)));
+            if (refItr /*&& is_compound*/) {
+                convParamsY.doAverage = 1;
+                convParamsY.fwdOffset = fwdOffset;
+                convParamsY.bckOffset = bckOffset;
+                convParamsY.useDistWtdCompAvg = useDistWtdCompAvg;
+                convParamsY.useJntCompAvg = convParamsY.useDistWtdCompAvg;
+            }
+
+            if (refPic->yBufferBitInc) {
+                srcPtr = refPic->yBuffer;
+                srcPtr2b = refPic->yBufferBitInc;
+            } else {
+                srcPtr = refPic->yBuffer;
+                srcPtr2b = nullptr;
+            }
+            // ScaleFactor
+            const ScaleFactors* const sf = (blockMi.useIntrabc || c.isNotScaled) ? &c.sfIdentity
+                : refItr ? &ref1ScaleFactors
+                         : &ref0ScaleFactors;
+
+            encMakeInterPredictor(c.superBlockSize, srcPtr, srcPtr2b, dstPtrY, (std::int16_t)refOriginY,
+                                  (std::int16_t)refOriginX, blockMi.mv[refItr], sf, &convParamsY,
+                                  blockMi.interpFilters, &blockMi.interinterComp, c.segMaskBuf, (std::uint16_t)refPic->width,
+                                  (std::uint16_t)refPic->height, bwidth, bheight, bsize, xd.mbToLeftEdge, xd.mbToRightEdge,
+                                  xd.mbToTopEdge, xd.mbToBottomEdge, refPic->yStride, predPic->yStride, 0, ssY, ssX,
+                                  bitDepth, blockMi.useIntrabc,
+                                  refItr && isMaskedCompoundType(blockMi.interinterComp.type), is16bit, isWm,
+                                  wmParams, pack2d);
+        }
+    }
+
+    // Perform chroma prediction
+    if ((componentMask & kPicBufDescChromaMask)) {
+        assert(c.hasUv);
+        std::uint8_t* dstPtrCb = predPic->uBuffer +
+            ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->uStride) << is16bit);
+        std::uint8_t* dstPtrCr = predPic->vBuffer +
+            ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->vStride) << is16bit);
+        ConvolveParams convParamsCb = getConvParamsNoRound(0, c.tmpConvBuf, 64, isCompound, bitDepth);
+        ConvolveParams convParamsCr =
+            getConvParamsNoRound(0, c.tmpConvBuf ? &c.tmpConvBuf[64 * 64] : nullptr, 64, isCompound, bitDepth);
+        const std::uint8_t ssX = 1;
+        const std::uint8_t ssY = 1;
+        const int bsizeUv = getPlaneBlockSize(bsize, ssX, ssY);
+        const int bwidthUv = kBlockSizeWide[bsizeUv];
+        const int bheightUv = kBlockSizeHigh[bsizeUv];
+        const std::int16_t puOriginYChroma = (std::int16_t)(roundUv(refOriginY) / 2);
+        const std::int16_t puOriginXChroma = (std::int16_t)(roundUv(refOriginX) / 2);
+        std::uint8_t sub8x8Inter = 0;
+
+        // special treatment for chroma in 4XN/NX4 blocks if one of the neighbour blocks of the parent square is
+        // intra the chroma prediction will follow the normal path using the luma MV of the current nsq block which
+        // is the latest sub8x8. for this case: only uniPred is allowed.
+        if ((bwidth == 4 || bheight == 4) && c.pcs) {
+            assert(!isCompound);
+            Chroma4xnXd c4xd{};
+            c4xd.mi = const_cast<ObmcNbMi*>(xd.mi);
+            c4xd.miStride = xd.miStride;
+            c4xd.bsize = bsize;
+            c4xd.mbToLeftEdge = xd.mbToLeftEdge;
+            c4xd.mbToRightEdge = xd.mbToRightEdge;
+            c4xd.mbToTopEdge = xd.mbToTopEdge;
+            c4xd.mbToBottomEdge = xd.mbToBottomEdge;
+            sub8x8Inter = interChroma4xnPred(c, c4xd, blockMi, predPic, dstOriginX, dstOriginY,
+                                             (std::uint16_t)puOriginXChroma, (std::uint16_t)puOriginYChroma, ssX, ssY,
+                                             bsize, &convParamsCb, &convParamsCr, c.segMaskBuf, bitDepth, pack2d);
+        }
+
+        if (!sub8x8Inter) {
+            for (int refItr = 0; refItr < 1 + isCompound; refItr++) {
+                PictureBufferDesc* refPic = refItr ? refPic1 : refPic0;
+                assert(refPic != nullptr);
+                l17_inter::WarpedMotionParams* wmParams = refItr ? wmParams1 : wmParams0;
+                // for block dimensions where chroma would be 4, useWarp will be set to 0 (see section 7.11.3.1 of the AV1 spec),
+                // so use translation prediction for chroma
+                const bool isWm = (blockMi.motionMode == kWarpedCausal ||
+                                   isGlobalMvBlock(blockMi.mode, bsizeUv, wmParams ? wmParams->wmtype : 0)) &&
+                    bwidthUv >= 8 && bheightUv >= 8;
+                if (refItr /*&& is_compound*/) {
+                    convParamsCb.doAverage = 1;
+                    convParamsCb.fwdOffset = fwdOffset;
+                    convParamsCb.bckOffset = bckOffset;
+                    convParamsCb.useDistWtdCompAvg = useDistWtdCompAvg;
+                    convParamsCb.useJntCompAvg = convParamsCb.useDistWtdCompAvg;
+
+                    convParamsCr.doAverage = 1;
+                    convParamsCr.fwdOffset = fwdOffset;
+                    convParamsCr.bckOffset = bckOffset;
+                    convParamsCr.useDistWtdCompAvg = useDistWtdCompAvg;
+                    convParamsCr.useJntCompAvg = convParamsCr.useDistWtdCompAvg;
+                }
+                // ScaleFactor
+                const ScaleFactors* const sf = (blockMi.useIntrabc || c.isNotScaled) ? &c.sfIdentity
+                    : refItr ? &ref1ScaleFactors
+                             : &ref0ScaleFactors;
+
+                // Cb pred
+                if (refPic->uBufferBitInc) {
+                    srcPtr = refPic->uBuffer;
+                    srcPtr2b = refPic->uBufferBitInc;
+                } else {
+                    srcPtr = refPic->uBuffer;
+                    srcPtr2b = nullptr;
+                }
+
+                encMakeInterPredictor(c.superBlockSize, srcPtr, srcPtr2b, dstPtrCb, puOriginYChroma,
+                                      puOriginXChroma, blockMi.mv[refItr], sf, &convParamsCb, blockMi.interpFilters,
+                                      &blockMi.interinterComp, c.segMaskBuf, (std::uint16_t)refPic->width, (std::uint16_t)refPic->height,
+                                      (std::uint8_t)bwidthUv, (std::uint8_t)bheightUv, bsize, xd.mbToLeftEdge,
+                                      xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, refPic->uStride,
+                                      predPic->uStride, 1, ssY, ssX, bitDepth, blockMi.useIntrabc,
+                                      refItr && isMaskedCompoundType(blockMi.interinterComp.type), is16bit, isWm,
+                                      wmParams, pack2d);
+
+                // Pred Cr
+                if (refPic->vBufferBitInc) {
+                    srcPtr = refPic->vBuffer;
+                    srcPtr2b = refPic->vBufferBitInc;
+                } else {
+                    srcPtr = refPic->vBuffer;
+                    srcPtr2b = nullptr;
+                }
+                encMakeInterPredictor(c.superBlockSize, srcPtr, srcPtr2b, dstPtrCr, puOriginYChroma,
+                                      puOriginXChroma, blockMi.mv[refItr], sf, &convParamsCr, blockMi.interpFilters,
+                                      &blockMi.interinterComp, c.segMaskBuf, (std::uint16_t)refPic->width, (std::uint16_t)refPic->height,
+                                      (std::uint8_t)bwidthUv, (std::uint8_t)bheightUv, bsize, xd.mbToLeftEdge,
+                                      xd.mbToRightEdge, xd.mbToTopEdge, xd.mbToBottomEdge, refPic->vStride,
+                                      predPic->vStride, 2, ssY, ssX, bitDepth, blockMi.useIntrabc,
+                                      refItr && isMaskedCompoundType(blockMi.interinterComp.type), is16bit, isWm,
+                                      wmParams, pack2d);
+            }
+        }
+    }
+
+    if (blockMi.isInterintraUsed) { // CONFIG_ENABLE_INTER_INTRA live: the hook is kept
+        interIntraPrediction(c.superBlockSize, c.hasUv, c.intrapredBuf, usePrecomputedIi, predPic,
+                             blockMi.interintraMode, blockMi.useWedgeInterintra, blockMi.interintraWedgeIndex, naY,
+                             naCb, naCr, const_cast<ObmcXd*>(&xd), bsize, shape, refOriginX, refOriginY, dstOriginX,
+                             dstOriginY, componentMask, bitDepth, is16bit, predictIntra);
+    }
+
+    if (blockMi.motionMode == kObmcCausal) {
+        assert(isCompound == 0);
+        assert(bwidth > 4 && bheight > 4);
+        av1InterPredictionObmc(c, xd, bsize, usePrecomputedObmc, refOriginX, refOriginY, predPic, dstOriginX,
+                               dstOriginY, componentMask, bitDepth, 0 /*is_16bit_pipeline*/);
+    }
+
+}
+
 } // namespace inter

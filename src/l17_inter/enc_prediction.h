@@ -362,6 +362,16 @@ struct BlockMiCarrier {
     std::uint32_t interpFilters;
     std::uint8_t refFrame[2]; // block_mi.ref_frame; NONE_FRAME threads as 0
                               // (INTRA_FRAME) - has_second_ref is rf[1] > 0
+    // A3G7 additions (the dispatcher's reads):
+    std::uint8_t useIntrabc;  // block_mi.use_intrabc
+    int mode;                 // block_mi.mode (PredictionMode)
+    int motionMode;           // block_mi.motion_mode (MotionMode)
+    std::uint8_t compoundIdx; // block_mi.compound_idx
+    InterInterCompoundData interinterComp; // block_mi.interinter_comp
+    std::uint8_t isInterintraUsed;         // block_mi.is_interintra_used
+    int interintraMode;                    // block_mi.interintra_mode
+    std::uint8_t useWedgeInterintra;       // block_mi.use_wedge_interintra
+    int interintraWedgeIndex;              // block_mi.interintra_wedge_index
 };
 
 // svt_aom_simple_luma_unipred, enc:2682-:2726. The blk_ptr->av1xd wall
@@ -508,5 +518,98 @@ void interIntraPrediction(int sbSize, std::uint8_t hasUv, const std::uint8_t* co
                           std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint16_t dstOriginX,
                           std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
                           std::uint8_t is16bit, PredictIntraFn predictIntra);
+
+// ---------- A3G7: the dispatcher ----------
+
+// MotionMode (definitions.h:1230-:1233) and the PredictionMode values
+// is_global_mv_block reads (definitions.h:1168-:1192).
+constexpr int kSimpleTranslation = 0;
+constexpr int kObmcCausal = 1;
+constexpr int kWarpedCausal = 2;
+constexpr int kPredGlobalMv = 15;
+constexpr int kPredGlobalGlobalMv = 24;
+constexpr int kTransformationTranslation = 1; // TransformationType, definitions.h:1742
+
+// The svt_aom_inter_prediction read/write surface: the pcs/ppcs/cm/scs walls
+// (the AMVP1 carrier precedent). The OBMC ready flags are in/out.
+struct InterPredictionCarrier {
+    const PictureControlSetGetPicCarrier* pcs; // for getRefPicBuffer (4xn)
+    int superBlockSize;                        // scs->super_block_size
+    ScaleFactors sfIdentity;                   // scs->sf_identity (by value)
+    bool enableOrderHint;                      // seq_header.enable_order_hint
+    int orderHintBits;                         // seq_header.order_hint_info bits
+    std::uint8_t isNotScaled;                  // ppcs->is_not_scaled
+    PictureBufferDesc* enhancedPic;            // ppcs->enhanced_pic (dims)
+    std::uint32_t curOrderHint;                // ppcs->cur_order_hint
+    std::uint32_t refOrderHint[6];             // ppcs->ref_order_hint[INTER_REFS_PER_FRAME]
+    std::uint8_t refFrameTypeArr[20];          // ppcs->ref_frame_type_arr[MODE_CTX_REF_FRAMES]
+    std::uint8_t totRefFrameTypes;
+    int miCols; // ppcs->av1_cm->mi_cols
+    int miRows;
+    int ssX; // ppcs->av1_cm->subsampling_x
+    int ssY;
+    // the ModeDecisionContext read/write surface:
+    std::uint16_t* tmpConvBuf; // ctx->tmp_conv_buf
+    std::uint8_t* segMaskBuf;  // ctx->seg_mask_buf
+    std::uint8_t hasUv;        // ctx->has_uv
+    const std::uint8_t* const* intrapredBuf; // ctx->intrapred_buf[INTERINTRA_MODES]
+    std::uint32_t blkGeomBwidth;  // ctx->blk_geom->bwidth (the OBMC precompute)
+    std::uint32_t blkGeomBheight; // ctx->blk_geom->bheight
+    std::uint8_t* obmcBuff0;   // ctx->obmc_buff_0
+    std::uint8_t* obmcBuff1;
+    std::uint16_t* obmcConvBuf;
+    std::uint8_t obmcIsLumaNeigh10bit;
+    std::uint8_t obmcNeighborLumaPredReady;
+    std::uint8_t obmcNeighborChromaPredReady;
+};
+
+// The inter_chroma_4xn_pred xd read/write surface (the MacroBlockD mi grid,
+// MUTABLE - the function writes the current mbmi at mi[0] - plus the clamp
+// edges the enc_make calls consume).
+struct Chroma4xnXd {
+    ObmcNbMi* mi;
+    int miStride;
+    int bsize;
+    std::int32_t mbToLeftEdge;
+    std::int32_t mbToRightEdge;
+    std::int32_t mbToTopEdge;
+    std::int32_t mbToBottomEdge;
+};
+
+// inter_chroma_4xn_pred, enc:3030-:3208 (file-local static in the reference;
+// exported per the DF1 precedent). Returns whether the sub8x8 prediction ran.
+std::uint8_t interChroma4xnPred(const InterPredictionCarrier& c, Chroma4xnXd& xd, const BlockMiCarrier& blockMi,
+                                PictureBufferDesc* predPic, std::uint16_t dstOriginX, std::uint16_t dstOriginY,
+                                std::uint16_t puOriginXChroma, std::uint16_t puOriginYChroma, std::uint8_t ssX,
+                                std::uint8_t ssY, int bsize, ConvolveParams* convParamsCb,
+                                ConvolveParams* convParamsCr, std::uint8_t* segMask, std::uint8_t bitDepth,
+                                Pack2dFn pack2d);
+
+// av1_inter_prediction_obmc, enc:2932-:3023. The ModeDecisionContext wall
+// threads as the InterPredictionCarrier (the OBMC slice of it).
+void av1InterPredictionObmc(InterPredictionCarrier& c, const ObmcXd& xd, int bsize, std::uint8_t usePrecomputedObmc,
+                            std::uint16_t puOriginX, std::uint16_t puOriginY, PictureBufferDesc* predPic,
+                            std::uint16_t dstOriginX, std::uint16_t dstOriginY, std::uint32_t componentMask,
+                            std::uint8_t bitDepth, std::uint8_t is16bitPipeline);
+
+// svt_aom_inter_pu_prediction_av1_obmc, enc:3882-:3912. The
+// ctx->mds_do_chroma wall threads as mdsDoChroma.
+void interPuPredictionAv1Obmc(InterPredictionCarrier& c, const ObmcXd& xd, int bsize, std::uint8_t usePrecomputedObmc,
+                              std::uint16_t puOriginX, std::uint16_t puOriginY, PictureBufferDesc* predPic,
+                              std::uint8_t mdsDoChroma, std::uint8_t bitDepth);
+
+// svt_aom_inter_prediction, enc:3211-:3543. NAMED DEVIATION: the
+// CONFIG_ENABLE_INTER_INTRA guard is live (= 1, the non-RTC build), so the
+// inter-intra hook is kept; the context-generation for the precomputed-ii
+// path is the caller's wall (the intrapredBuf read threads as nullptr in
+// this slice - the precomputed luma ii path is parked named until wired).
+void interPrediction(InterPredictionCarrier& c, const BlockMiCarrier& blockMi,
+                     l17_inter::WarpedMotionParams* wmParams0, l17_inter::WarpedMotionParams* wmParams1,
+                     const ObmcXd& xd, int bsize, int shape, bool usePrecomputedObmc, bool usePrecomputedIi,
+                     const NaUnitCarrier* naY, const NaUnitCarrier* naCb, const NaUnitCarrier* naCr,
+                     PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, std::uint16_t refOriginX,
+                     std::uint16_t refOriginY, PictureBufferDesc* predPic, std::uint16_t dstOriginX,
+                     std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
+                     std::uint8_t is16bitPipeline, PredictIntraFn predictIntra, Pack2dFn pack2d);
 
 } // namespace inter
