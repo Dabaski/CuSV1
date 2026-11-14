@@ -187,7 +187,7 @@ void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClB
 // update_b (coding_loop.c:1597-:1765), grown in slices
 // ---------------------------------------------------------------------------
 
-bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk) {
+bool updateB(const ClPcs& pcs, ClEdCtx& ctx, ClBlk& blk, ClSb& sb, EcBlk** output) {
     const std::uint32_t blk_area = ctx.bwidth * ctx.bheight;
     const std::uint32_t sb_index = ctx.sb_index;
 
@@ -384,8 +384,93 @@ bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk) {
         ctx.md_bsize = ctx.bsize;
         // svt_aom_update_mi_map_enc_dec(blk_ptr, md_ctx, pcs) - NAMED-PARKED
     }
+
+    // CONFIG_ENABLE_MD_CDF_UPDATE = 1 (the pinned build)
+    if (pcs.update_se) {
+        // Update the partition Neighbor Array
+        neighborArrayUnitModeWritePu(pcs.ep_partition_context_na,
+                                     const_cast<std::uint8_t*>(&partitionContextLookupAbove[ctx.bsize]),
+                                     ctx.blk_org_x, ctx.blk_org_y, ctx.bwidth, ctx.bheight, kNaTopMask);
+        neighborArrayUnitModeWritePu(pcs.ep_partition_context_na,
+                                     const_cast<std::uint8_t*>(&partitionContextLookupLeft[ctx.bsize]),
+                                     ctx.blk_org_x, ctx.blk_org_y, ctx.bwidth, ctx.bheight, kNaLeftMask);
+
+        // Update the CDFs based on the current block
+        blk.tile_ctx = pcs.ec_ctx_array_slice;
+        blk.above_txfm_context = naTopPtrPu(pcs.ep_txfm_context_na, ctx.blk_org_x);
+        blk.left_txfm_context = naLeftPtrPu(pcs.ep_txfm_context_na, ctx.blk_org_y);
+        pcs.txSizeBitsFn(pcs, blk.segment_id, pcs.md_rate_est_ctx, blk.av1xd, blk.mi0,
+                         entropy::txDepthToTxSize[blk.block_mi.tx_depth][ctx.bsize], pcs.tx_mode, ctx.bsize,
+                         static_cast<std::uint8_t>(!blk.block_has_coeff), pcs.ec_ctx_array_slice,
+                         1 /*allow_update_cdf*/);
+        pcs.updateStatsFn(pcs, &blk, ctx.blk_org_y >> kMiSizeLog2, ctx.blk_org_x >> kMiSizeLog2);
+    }
+
+
+    // Copy final symbols and mode info from MD array to SB ptr
+    // Data will be overwritten each iteration, so copying is useful. Data
+    // is updated at EntropyCoding.
+    EcBlk* const final_blk = &sb.final_blk_arr[sb.final_blk_cnt];
+    final_blk->av1xd = nullptr;
+    // ENCDEC palette info buffer
+    {
+        if (entropy::allowPalette(pcs.palette_level, ctx.bsize)) {
+            ecRtimeAllocPaletteInfo(final_blk, pcs.palette_storage, pcs.palette_map_storage);
+        } else {
+            final_blk->palette_info = nullptr;
+        }
+    }
+    const ClBlk* src_cu = &blk;
+    EcBlk* dst_cu = final_blk;
+    if (output) {
+        *output = final_blk;
+    }
+    moveBlkData(pcs.palette_level, ctx.bsize, *src_cu, *dst_cu);
+    final_blk->av1xd = sb.av1xd;
+    ++sb.final_blk_cnt;
+    // MFMV Update
+    if (pcs.mfmv_enabled && pcs.slice_type != pd::kISlice && pcs.is_ref) {
+        const std::int32_t mi_stride = pcs.mi_stride;
+        const std::int32_t mi_row = ctx.blk_org_y >> kMiSizeLog2;
+        const std::int32_t mi_col = ctx.blk_org_x >> kMiSizeLog2;
+        const std::int32_t offset = mi_row * mi_stride + mi_col;
+        const MbModeInfo* mbmi = pcs.mi_grid_entry;
+        (void)offset;
+        const int x_mis = std::min<int>(ctx.bwidth >> kMiSizeLog2, pcs.cm_mi_cols - mi_col);
+        const int y_mis = std::min<int>(ctx.bheight >> kMiSizeLog2, pcs.cm_mi_rows - mi_row);
+
+        CopyFrameMvsMi mi{};
+        mi.ref_frame[0] = mbmi->block_mi.ref_frame[0];
+        mi.ref_frame[1] = mbmi->block_mi.ref_frame[1];
+        mi.mv[0][0] = mbmi->block_mi.mv[0][0];
+        mi.mv[0][1] = mbmi->block_mi.mv[0][1];
+        mi.mv[1][0] = mbmi->block_mi.mv[1][0];
+        mi.mv[1][1] = mbmi->block_mi.mv[1][1];
+        av1CopyFrameMvs(mi, mi_row, mi_col, x_mis, y_mis, pcs.frame_mvs_ref_frame, pcs.frame_mvs_mv,
+                        pcs.frame_mvs_stride, pcs.ref_frame_side);
+    }
     return !ctx.bypass_encdec;
 }
+
+// ---------------------------------------------------------------------------
+// S4c helpers: the na ring pointers + the palette alloc form
+// ---------------------------------------------------------------------------
+
+// neighbor_arrays.h:194-:200.
+std::uint8_t* naTopPtrPu(const NeighborArrayUnit* na, std::uint32_t loc_x) {
+    return na->top_array + (loc_x >> 2);
+}
+
+std::uint8_t* naLeftPtrPu(const NeighborArrayUnit* na, std::uint32_t loc_y) {
+    return na->left_array + (loc_y >> 2);
+}
+
+// ec_rtime_alloc_palette_info (coding_loop.c:34-:39) minus EB_MALLOC.
+void ecRtimeAllocPaletteInfo(EcBlk* blk, PaletteInfo* palette_storage, std::uint8_t* map_storage) {
+    blk->palette_info = palette_storage;
+    blk->palette_info->color_idx_map = map_storage;
+}
+
 
 }  // namespace cl
 }  // namespace pipeline

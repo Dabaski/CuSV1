@@ -1,4 +1,4 @@
-﻿// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
+// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
 // the block-structure predicates (block_structures.h/.c) and the
 // prediction-structure arithmetic (pred_structure.c). Independent oracles
 // throughout: the tile setters against a hand transcription of the
@@ -414,6 +414,16 @@ cl::ClPcs MakeStatsPcs(std::uint8_t* sb_intra, std::uint8_t* sb_skip, std::uint8
     return pcs;
 }
 
+// the tail walk needs a real final_blk_arr slot (the S4a/S4b slices do
+// not observe it, but the reference's :1738-:1751 writes land there)
+cl::ClSb MakeDummySb() {
+    static cl::EcBlk blks[2] = {};
+    cl::ClSb sb{};
+    sb.final_blk_arr = blks;
+    sb.final_blk_cnt = 0;
+    return sb;
+}
+
 cl::ClEdCtx MakeStatsCtx(std::uint32_t bwidth, std::uint32_t bheight, std::uint32_t sq_size) {
     cl::ClEdCtx ctx{};
     ctx.bwidth = bwidth;
@@ -435,7 +445,8 @@ TEST_CASE("l6 cl updateB stats walk: the intra arm accumulates and flags sb_intr
     blk.total_rate = 77;
     blk.block_has_coeff = 1;
 
-    const bool gate = cl::updateB(pcs, ctx, blk);
+    cl::ClSb sb = MakeDummySb(); cl::EcBlk* out = nullptr;
+    const bool gate = cl::updateB(pcs, ctx, blk, sb, &out);
     CHECK(gate == true);  // !bypass_encdec -> the parked mi-map call's gate
     CHECK(ctx.tot.tot_intra_coded_area == 256);
     CHECK(sb_intra[2] == 1);
@@ -464,7 +475,8 @@ TEST_CASE("l6 cl updateB stats walk: the inter arm folds hp/zero-mv/mvp bands") 
         blk.block_mi.ref_frame[0] = 1;
         blk.block_mi.ref_frame[1] = 2;
         blk.block_has_coeff = 1;
-        cl::updateB(pcs, ctx, blk);
+        cl::ClSb sb = MakeDummySb(); cl::EcBlk* out = nullptr;
+        cl::updateB(pcs, ctx, blk, sb, &out);
         CHECK(ctx.tot.tot_cnt_zero_mv == 256);
         CHECK(ctx.tot.tot_hp_coded_area == 0);  // even MVs under allow_hp
         CHECK(sb_intra[2] == 0);
@@ -478,7 +490,8 @@ TEST_CASE("l6 cl updateB stats walk: the inter arm folds hp/zero-mv/mvp bands") 
         blk.block_mi.mv[0][0] = 3;
         blk.block_mi.ref_frame[0] = 1;
         blk.block_has_coeff = 1;
-        cl::updateB(pcs, ctx, blk);
+        cl::ClSb sb = MakeDummySb(); cl::EcBlk* out = nullptr;
+        cl::updateB(pcs, ctx, blk, sb, &out);
         CHECK(ctx.tot.tot_hp_coded_area == 4096);
         CHECK(sb_mvp[2] == 0);  // NEWMV at sq_size == sb_size -> NOT flagged
     }
@@ -491,7 +504,8 @@ TEST_CASE("l6 cl updateB stats walk: the inter arm folds hp/zero-mv/mvp bands") 
         blk.block_mi.mv[0][1] = 6;
         blk.block_mi.ref_frame[0] = 1;
         blk.block_has_coeff = 1;
-        cl::updateB(pcs, ctx, blk);
+        cl::ClSb sb = MakeDummySb(); cl::EcBlk* out = nullptr;
+        cl::updateB(pcs, ctx, blk, sb, &out);
         CHECK(ctx.tot.tot_hp_coded_area == 0);  // even MVs
         CHECK(sb_mvp[2] == 1);
         CHECK(ctx.tot.tot_cnt_zero_mv == 4096);  // |4| < 8 && |6| < 8 -> zero-mv, area 64x64
@@ -509,7 +523,8 @@ TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gat
     blk.block_mi.mv[0][0] = 16;  // sub-8 fails, hp fails
     blk.block_mi.ref_frame[0] = 1;
     blk.block_has_coeff = 0;
-    cl::updateB(pcs, ctx, blk);
+    cl::ClSb sb = MakeDummySb(); cl::EcBlk* out = nullptr;
+    cl::updateB(pcs, ctx, blk, sb, &out);
     CHECK(ctx.tot.tot_skip_coded_area == 512);
     CHECK(sb_skip[2] == 1);
     CHECK(sb_min[2] == 32);
@@ -517,14 +532,14 @@ TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gat
 
     blk.block_has_coeff = 1;
     blk.total_rate = 10;
-    cl::updateB(pcs, ctx, blk);
+    cl::updateB(pcs, ctx, blk, sb, &out);
     CHECK(ctx.tot.tot_skip_coded_area == 512);
     CHECK(sb_skip[2] == 0);
     CHECK(ctx.tot.tot_total_rate == 10);
 
     // the min/max fold across two sizes
     cl::ClEdCtx ctx2 = MakeStatsCtx(64, 64, 64);
-    cl::updateB(pcs, ctx2, blk);
+    cl::updateB(pcs, ctx2, blk, sb, &out);
     CHECK(sb_min[2] == 32);
     CHECK(sb_max[2] == 64);
 
@@ -537,7 +552,7 @@ TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gat
     cl::ClBlk blk2{};
     blk2.block_mi.mode = l16_rdo::DC_PRED;
     blk2.total_rate = 5;
-    const bool gate = cl::updateB(pcs2, ctx3, blk2);
+    const bool gate = cl::updateB(pcs2, ctx3, blk2, sb, &out);
     CHECK(gate == true);
     CHECK(ctx3.tot.tot_intra_coded_area == 0);
     CHECK(sb_intra2[2] == 0);
@@ -550,7 +565,7 @@ TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gat
     cl::ClEdCtx ctx4 = MakeStatsCtx(16, 16, 16);
     ctx4.bypass_encdec = 1;
     ctx4.fixed_partition = 1;
-    const bool gate2 = cl::updateB(pcs2, ctx4, blk2);
+    const bool gate2 = cl::updateB(pcs2, ctx4, blk2, sb, &out);
     CHECK(gate2 == false);
 }
 
@@ -606,7 +621,7 @@ struct S4bFixture {
         pcs.allintra = 0;
         pcs.sb_size = 64;
         pcs.allow_high_precision_mv = 1;
-        pcs.palette_level = 1;
+        pcs.palette_level = 0;  // the S4b walk slices carry no palette storage
         pcs.aligned_width = 64;
         pcs.aligned_height = 64;
         pcs.sb_intra = sb_intra;
@@ -683,7 +698,8 @@ TEST_CASE("l6 cl updateB bypass walk: the txb loop drives qcoeff copies and the 
     for (int i = 0; i < 64; ++i) f.blk.coeff_tmp_u[i] = 200 + i;
     for (int i = 0; i < 64; ++i) f.blk.coeff_tmp_v[i] = 300 + i;
 
-    cl::updateB(f.pcs, f.ctx, f.blk);
+    cl::ClSb fsb = MakeDummySb(); cl::EcBlk* fout = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, fsb, &fout);
 
 
     // one txb (16x16, tx_depth 0): ep_coeff_y = coeff_sb + 256 pulls the
@@ -707,7 +723,8 @@ TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
         f.ctx.fixed_partition = 1;
         f.pcs.update_coef = 0;
         for (int i = 0; i < 256; ++i) f.blk.coeff_tmp_y[i] = 100 + i;
-        cl::updateB(f.pcs, f.ctx, f.blk);
+        cl::ClSb fsb = MakeDummySb(); cl::EcBlk* fout = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, fsb, &fout);
         CHECK(f.coeff_sb[256] == 0);  // no qcoeff copy fired
         CHECK(f.ctx.coded_area_sb_update == 256);  // no loop at all
         CHECK(f.ctx.coded_area_sb_uv_update == 64);
@@ -717,7 +734,8 @@ TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
         S4bFixture f;
         f.ctx.bypass_encdec = 0;
         f.pcs.update_coef = 0;
-        cl::updateB(f.pcs, f.ctx, f.blk);
+        cl::ClSb fsb = MakeDummySb(); cl::EcBlk* fout = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, fsb, &fout);
         CHECK(f.ctx.coded_area_sb_update == 256);
         CHECK(f.ctx.coded_area_sb_uv_update == 64);
     }
@@ -727,7 +745,8 @@ TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
         S4bFixture f;
         f.ctx.bypass_encdec = 0;
         for (int i = 0; i < 256; ++i) f.blk.coeff_tmp_y[i] = 100 + i;
-        cl::updateB(f.pcs, f.ctx, f.blk);
+        cl::ClSb fsb = MakeDummySb(); cl::EcBlk* fout = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, fsb, &fout);
         CHECK(f.coeff_sb[256] == 0);  // bypass off -> no qcoeff copy
         CHECK(f.ctx.coded_area_sb_update == 256 + 256);
         // quant_dc 5 lands on the luma NA at the txb origin (16, 0): 4
@@ -747,7 +766,8 @@ TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
         std::vector<std::uint8_t> md_recon(64 * 64, 0x77);
         f.blk.recon_tmp_y = md_recon.data();
         f.blk.recon_tmp_y_stride = 64;
-        cl::updateB(f.pcs, f.ctx, f.blk);
+        cl::ClSb fsb = MakeDummySb(); cl::EcBlk* fout = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, fsb, &fout);
         CHECK(f.recon[16 + 0 * 64] == 0x77);  // blk_org (16, 0): col 16, row 0
         CHECK(f.recon[16 + 15 * 64 + 15] == 0x77);
         CHECK(f.recon[15] == 0);  // col 15 untouched
@@ -755,4 +775,259 @@ TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// S4c: update_b's tail - the update_se walk (coding_loop.c:1696-:1734),
+// the final-blk copy (:1736-:1751) and the MFMV update (:1752-:1764).
+// ---------------------------------------------------------------------------
 
+namespace {
+// The update_se fixture: the S4b base + the partition/txfm NAs + the
+// threaded-wall recorders (the recorders live in globals because the
+// wall callables are plain function pointers).
+struct WallRec {
+    std::uint8_t segment_id = 0xEE;
+    entropy::TxSize tx_size = static_cast<entropy::TxSize>(0xEE);
+    std::uint32_t tx_mode = 0xFFFF;
+    entropy::BlockSize bsize = static_cast<entropy::BlockSize>(0xEE);
+    std::uint8_t skip = 0xEE;
+    std::int32_t mi_row = -999;
+    std::int32_t mi_col = -999;
+    const void* ec_ctx_seen = nullptr;
+    int calls = 0;
+};
+WallRec g_rec;
+
+std::uint64_t recTxSizeBits(const cl::ClPcs&, std::uint8_t segment_id, l16_rdo::MdRateEstimationContext*,
+                            motion::amvp::MacroBlockD*, const cl::MbModeInfo*, entropy::TxSize ts,
+                            std::uint32_t tx_mode, entropy::BlockSize bs, std::uint8_t skip,
+                            entropy::EcFrameContext* ec_ctx, std::uint8_t) {
+    g_rec.segment_id = segment_id;
+    g_rec.tx_size = ts;
+    g_rec.tx_mode = tx_mode;
+    g_rec.bsize = bs;
+    g_rec.skip = skip;
+    g_rec.ec_ctx_seen = ec_ctx;
+    ++g_rec.calls;
+    return 7;
+}
+void recUpdateStats(const cl::ClPcs&, const cl::ClBlk*, std::int32_t mi_row, std::int32_t mi_col) {
+    g_rec.mi_row = mi_row;
+    g_rec.mi_col = mi_col;
+    ++g_rec.calls;
+}
+
+struct S4cFixture {
+    std::vector<std::uint8_t> part_buf = std::vector<std::uint8_t>(64, 0x11);
+    std::vector<std::uint8_t> txfm_buf = std::vector<std::uint8_t>(64, 0x22);
+    cl::NeighborArrayUnit part_na{}, txfm_na{};
+    entropy::EcFrameContext ec{};
+    cl::MbModeInfo mmi{};
+    cl::PaletteInfo pal{};
+    std::uint8_t pal_map[cl::kMaxPaletteSquare] = {};
+    cl::PaletteInfo blk_pal{};
+    std::uint8_t blk_map[cl::kMaxPaletteSquare] = {};
+
+    cl::ClPcs pcs{};
+    cl::ClEdCtx ctx{};
+    cl::ClBlk blk{};
+    cl::ClSb sb{};
+    std::vector<cl::EcBlk> final_blks = std::vector<cl::EcBlk>(4);
+
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+
+    S4cFixture() {
+        g_rec = WallRec{};
+        part_na.left_array = part_buf.data();
+        part_na.top_array = part_buf.data();
+        part_na.granularity_log2 = 2;
+        txfm_na.left_array = txfm_buf.data();
+        txfm_na.top_array = txfm_buf.data();
+        txfm_na.granularity_log2 = 2;
+        pcs.update_se = 1;
+        pcs.ep_partition_context_na = &part_na;
+        pcs.ep_txfm_context_na = &txfm_na;
+        pcs.tx_mode = 3;
+        pcs.txSizeBitsFn = &recTxSizeBits;
+        pcs.updateStatsFn = &recUpdateStats;
+        pcs.palette_storage = &pal;
+        pcs.palette_map_storage = pal_map;
+        pcs.ec_ctx_array_slice = &ec;
+        pcs.sb_intra = sb_intra;
+        pcs.sb_skip = sb_skip;
+        pcs.sb_64x64_mvp = sb_mvp;
+        pcs.sb_min_sq_size = sb_min;
+        pcs.sb_max_sq_size = sb_max;
+
+
+        ctx.bsize = entropy::BLOCK_16X16;
+        ctx.bwidth = 16;
+        ctx.bheight = 16;
+        ctx.bwidth_uv = 8;
+        ctx.bheight_uv = 8;
+        ctx.sq_size = 16;
+        ctx.blk_org_x = 40;
+        ctx.blk_org_y = 8;
+        ctx.sb_index = 1;
+        ctx.has_uv = 0;
+        ctx.bypass_encdec = 1;
+        ctx.fixed_partition = 1;  // block the S4b walk - this slice is the tail
+        ctx.sb_ptr = &sb;
+        blk.block_mi.tx_depth = 1;
+        blk.block_has_coeff = 1;
+        blk.segment_id = 4;
+        blk.mi0 = nullptr;
+        blk.palette_info = &blk_pal;
+        blk_pal.color_idx_map = blk_map;
+        sb.final_blk_arr = final_blks.data();
+        sb.final_blk_cnt = 1;
+    }
+};
+}  // namespace
+
+TEST_CASE("l6 cl updateB update_se walk: the partition/txfm NA writes and the threaded walls") {
+    S4cFixture f;
+    cl::EcBlk* out = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+
+    // partition NA: above written at (40, 8): top[40>>2 .. 40>>2+3] ==
+    // partitionContextLookupAbove[16X16]; left[8>>2..] == the left value
+    for (int i = 0; i < 4; ++i) {
+        CHECK(f.part_na.top_array[(40 >> 2) + i] == cl::partitionContextLookupAbove[entropy::BLOCK_16X16]);
+        CHECK(f.part_na.left_array[(8 >> 2) + i] == cl::partitionContextLookupLeft[entropy::BLOCK_16X16]);
+    }
+    // the xd ctx-window writes: tile_ctx + the txfm ring pointers
+    CHECK(f.blk.tile_ctx == &f.ec);
+    CHECK(f.blk.above_txfm_context == f.txfm_na.top_array + (40 >> 2));
+    CHECK(f.blk.left_txfm_context == f.txfm_na.left_array + (8 >> 2));
+    // the threaded walls received the derived args
+    CHECK(g_rec.segment_id == 4);
+    CHECK(g_rec.tx_size == entropy::txDepthToTxSize[1][entropy::BLOCK_16X16]);
+    CHECK(g_rec.tx_mode == 3);
+    CHECK(g_rec.bsize == entropy::BLOCK_16X16);
+    CHECK(g_rec.skip == 0);  // !block_has_coeff
+    CHECK(g_rec.mi_row == 2);
+    CHECK(g_rec.mi_col == 10);
+    CHECK(g_rec.ec_ctx_seen == &f.ec);
+    CHECK(g_rec.calls == 2);
+}
+
+TEST_CASE("l6 cl updateB tail: the final-blk copy + the palette gate") {
+    S4cFixture f;
+    f.pcs.update_se = 0;  // the tail slice only
+    f.pcs.palette_level = 1;
+    f.sb.av1xd = reinterpret_cast<motion::amvp::MacroBlockD*>(0x1);
+    f.blk.qindex = 55;
+    f.blk.mds_idx = 12;
+    f.blk.total_rate = 9;
+    f.ctx.tot.tot_total_rate = 0;
+
+    cl::EcBlk* out = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+
+    CHECK(out == &f.final_blks[1]);
+    // the palette gate ON (palette_level 1, 16x16): the caller-owned
+    // palette + map landed on the final blk
+    CHECK(f.final_blks[1].palette_info == &f.pal);
+    CHECK(f.final_blks[1].palette_info->color_idx_map == f.pal_map);
+    CHECK(f.final_blks[1].qindex == 55);
+    CHECK(f.final_blks[1].mds_idx == 12);
+    CHECK(f.sb.final_blk_cnt == 2);
+    CHECK(f.final_blks[1].av1xd == f.sb.av1xd);  // the :1751 pointer assignment
+    CHECK(f.ctx.tot.tot_total_rate == 9);
+
+    // the palette gate OFF (palette_level 0): palette_info = NULL
+    S4cFixture f2;
+    f2.pcs.update_se = 0;
+    f2.pcs.palette_level = 0;
+    cl::EcBlk* out2 = nullptr;
+    cl::updateB(f2.pcs, f2.ctx, f2.blk, f2.sb, &out2);
+    CHECK(f2.final_blks[1].palette_info == nullptr);
+    CHECK(f2.sb.final_blk_cnt == 2);
+}
+
+TEST_CASE("l6 cl updateB tail: the MFMV arm feeds the landed av1CopyFrameMvs") {
+    S4cFixture f;
+    f.pcs.update_se = 0;
+    f.pcs.mfmv_enabled = 1;
+    f.pcs.slice_type = 2;  // B_SLICE
+    f.pcs.is_ref = 1;
+    f.pcs.mi_stride = 20;
+    f.pcs.cm_mi_rows = 20;
+    f.pcs.cm_mi_cols = 20;
+    f.pcs.mi_grid_entry = &f.mmi;
+    f.mmi.block_mi.mode = l16_rdo::NEWMV;
+    f.mmi.block_mi.ref_frame[0] = 1;
+    f.mmi.block_mi.ref_frame[1] = 0;
+    f.mmi.block_mi.mv[0][0] = 100;
+    f.mmi.block_mi.mv[0][1] = -50;
+    std::vector<std::int32_t> fmvs_ref(64, -99);
+    std::vector<std::uint32_t> fmvs_mv(64, 0xFFFFFFFF);
+    f.pcs.frame_mvs_ref_frame = fmvs_ref.data();
+    f.pcs.frame_mvs_mv = fmvs_mv.data();
+    f.pcs.frame_mvs_stride = 8;
+    static const std::int8_t sides[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    f.pcs.ref_frame_side = sides;
+
+    cl::EcBlk* out = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+
+    // mi_row = 8>>2 = 2, mi_col = 40>>2 = 10; x_mis = min(16>>2, 20-10)=4,
+    // y_mis = min(16>>2, 20-2)=4; the landed av1CopyFrameMvs wrote the
+    // (mi_row>>1, mi_col>>1) = (1, 5) 2x2 tile: ref LAST (1), mv packed
+    const std::size_t base = 1 * 8 + 5;
+    for (int h = 0; h < 2; ++h) {
+        for (int w = 0; w < 2; ++w) {
+            const std::size_t at = base + h * 8 + w;
+            CHECK(fmvs_ref[at] == 1);
+            motion::amvp::Mv mv{};
+            mv.as_int = fmvs_mv[at];
+            CHECK(mv.x == 100);
+            CHECK(mv.y == -50);
+        }
+    }
+    CHECK(fmvs_ref[base + 2] == -99);  // outside the 2x2 tile
+}
+
+TEST_CASE("l6 cl updateB tail: the MFMV gate arms (I-slice / non-ref / disabled)") {
+    S4cFixture f;
+    f.pcs.update_se = 0;
+    f.pcs.mfmv_enabled = 1;
+    f.pcs.slice_type = 2;
+    f.pcs.is_ref = 1;
+    f.pcs.mi_grid_entry = &f.mmi;
+    std::vector<std::int32_t> fmvs_ref(64, -99);
+    std::vector<std::uint32_t> fmvs_mv(64, 0xFFFFFFFF);
+    f.pcs.frame_mvs_ref_frame = fmvs_ref.data();
+    f.pcs.frame_mvs_mv = fmvs_mv.data();
+    f.pcs.frame_mvs_stride = 8;
+    static const std::int8_t sides[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    f.pcs.ref_frame_side = sides;
+
+    // I_SLICE: no MFMV write
+    f.pcs.slice_type = 0;
+    cl::EcBlk* out = nullptr;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+    CHECK(fmvs_ref[13] == -99);
+
+    // is_ref 0: no write
+    f.pcs.slice_type = 2;
+    f.pcs.is_ref = 0;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+    CHECK(fmvs_ref[13] == -99);
+
+    // mfmv disabled: no write
+    f.pcs.is_ref = 1;
+    f.pcs.mfmv_enabled = 0;
+    cl::updateB(f.pcs, f.ctx, f.blk, f.sb, &out);
+    CHECK(fmvs_ref[13] == -99);
+}
+
+TEST_CASE("l6 cl ecRtimeAllocPaletteInfo assigns the caller-owned palette + map") {
+    cl::EcBlk blk{};
+    cl::PaletteInfo pal{};
+    std::uint8_t map[cl::kMaxPaletteSquare] = {};
+    cl::ecRtimeAllocPaletteInfo(&blk, &pal, map);
+    CHECK(blk.palette_info == &pal);
+    CHECK(blk.palette_info->color_idx_map == map);
+}

@@ -48,6 +48,11 @@ namespace cl {
 using pd::kIntraFrame;
 using pd::kBwdrefFrame;
 using pd::kPredRandomAccess;
+// the partition-context lookup pair + the Mv alias re-exported at the cl
+// surface for the update_se walk and the test spans.
+using pipeline::partitionContextLookupAbove;
+using pipeline::partitionContextLookupLeft;
+using pipeline::Mv2;
 
 // ---------------------------------------------------------------------------
 // block_structures.h / block_structures.c
@@ -287,6 +292,13 @@ struct ClBlk {
     std::uint32_t recon_tmp_u_stride;
     const std::uint8_t* recon_tmp_v;
     std::uint32_t recon_tmp_v_stride;
+    // the xd ctx-window fields the update_se walk writes
+    // (blk_ptr->av1xd->tile_ctx / above_txfm_context / left_txfm_context;
+    // the xd struct wall is the amvp window's sibling) + the mi[0] row.
+    void* tile_ctx;
+    std::uint8_t* above_txfm_context;
+    std::uint8_t* left_txfm_context;
+    const MbModeInfo* mi0;
 };
 
 // coding_unit.h:214-:237 EcBlkStruct (the SB final_blk_arr element),
@@ -315,6 +327,23 @@ struct EcBlk {
 // memcpy copies the l5 window carrier (the port's MacroBlockD
 // representation); the SVT_ERROR on a null color_idx_map is the silent
 // no-op deviation (no error channel).
+// neighbor_arrays.h:194-:200 svt_aom_na_top/left_ptr_pu (the ring
+// pointer hoists; the A3 file - the update_se walk is their consumer).
+std::uint8_t* naTopPtrPu(const NeighborArrayUnit* na, std::uint32_t loc_x);
+std::uint8_t* naLeftPtrPu(const NeighborArrayUnit* na, std::uint32_t loc_y);
+
+// ec_rtime_alloc_palette_info (coding_loop.c:34-:39) minus the
+// EB_MALLOC_ARRAY wall: the PaletteInfo + the [MAX_PALETTE_SQUARE] map
+// arrive caller-owned; the ported body is the two pointer assignments.
+void ecRtimeAllocPaletteInfo(EcBlk* blk, PaletteInfo* palette_storage, std::uint8_t* map_storage);
+
+// svt_aom_move_blk_data (product_coding_loop.c:7131-:7172). palette_level
+// is pcs->ppcs->palette_level; bsize is ctx->blk_geom->bsize (the
+// svt_av1_allow_palette gate reads); the landed l7 allowPalette is the
+// twin. DEVIATION (named): the dst->av1xd != NULL full-MacroBlockD
+// memcpy copies the l5 window carrier (the port's MacroBlockD
+// representation); the SVT_ERROR on a null color_idx_map is the silent
+// no-op deviation (no error channel).
 void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClBlk& src, EcBlk& dst);
 
 // ---------------------------------------------------------------------------
@@ -323,8 +352,26 @@ void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClB
 // ---------------------------------------------------------------------------
 
 // enc_dec_process.h:58-:62, the tot_* counters.
-struct ClTot {
-    std::uint64_t tot_intra_coded_area;
+// The SuperBlock window (the final_blk_arr walk update_b drives) -
+// declared ahead of the EdCtx carrier's sb_ptr.
+struct ClSb;
+
+// The update_se tail's threaded walls (svt_aom_tx_size_bits, rd_cost.c:
+// 1749+; svt_aom_update_stats, md_rate_estimation.c:823-:1041 - the
+// RE1-named BlkStruct/pcs walls). The pcs wall travels as the ClPcs
+// carrier; mi[0] as the cl MbModeInfo; the ec ctx as the l7 frame
+// context.
+struct ClPcs;
+using TxSizeBitsFn = std::uint64_t (*)(const ClPcs& pcs, std::uint8_t segment_id,
+                                       l16_rdo::MdRateEstimationContext* md_rate_est_ctx,
+                                       motion::amvp::MacroBlockD* xd, const MbModeInfo* mi,
+                                       entropy::TxSize tx_size, std::uint32_t tx_mode,
+                                       entropy::BlockSize bsize, std::uint8_t skip,
+                                       entropy::EcFrameContext* ec_ctx, std::uint8_t allow_update_cdf);
+using UpdateStatsFn = void (*)(const ClPcs& pcs, const ClBlk* blk, std::int32_t mi_row, std::int32_t mi_col);
+
+// enc_dec_process.h:58-:62, the tot_* counters.
+struct ClTot {    std::uint64_t tot_intra_coded_area;
     std::uint64_t tot_skip_coded_area;
     std::uint64_t tot_hp_coded_area;
     std::uint64_t tot_cnt_zero_mv;
@@ -364,6 +411,7 @@ struct ClEdCtx {
     std::uint32_t md_blk_org_x;
     std::uint32_t md_blk_org_y;
     entropy::BlockSize md_bsize;
+    ClSb* sb_ptr;      // md_ctx->sb_ptr
     ClBlk* blk_ptr;
     ClTot tot;
 };
@@ -403,6 +451,22 @@ struct ClPcs {
     std::int32_t* frame_mvs_ref_frame;      // the EbReferenceObject mvs flats
     std::uint32_t* frame_mvs_mv;
     std::int32_t frame_mvs_stride;
+    // the update_se walk's arrays (pcs->ep_partition_context_na /
+    // ep_txfm_context_na at the walk's tile) + the frm_hdr tx_mode
+    NeighborArrayUnit* ep_partition_context_na;
+    NeighborArrayUnit* ep_txfm_context_na;
+    std::uint32_t tx_mode;                  // ppcs->frm_hdr.tx_mode
+
+    // the ec_rtime_alloc_palette_info storage (the EB_MALLOC wall is the
+    // caller's: one PaletteInfo + one [MAX_PALETTE_SQUARE] map)
+    PaletteInfo* palette_storage;
+    std::uint8_t* palette_map_storage;
+    // pcs->ec_ctx_array[sb_index] (pre-resolved; the update_se walk's
+    // tile_ctx + tx-size-bits context)
+    entropy::EcFrameContext* ec_ctx_array_slice;
+    // the update_se tail's threaded walls (the RE1-named parks)
+    TxSizeBitsFn txSizeBitsFn;
+    UpdateStatsFn updateStatsFn;
     // the recon picture (svt_aom_get_recon_pic resolved)
     std::uint8_t* recon_y;
     std::uint32_t recon_y_stride;
@@ -435,10 +499,19 @@ inline bool isIntraMode(l16_rdo::PredictionMode mode) {
     return mode < l16_rdo::INTRA_MODES;
 }
 
+// The SuperBlock window (the final_blk_arr walk update_b drives).
+struct ClSb {
+    EcBlk* final_blk_arr;                // caller-owned
+    std::uint32_t final_blk_cnt;         // read/incremented
+    motion::amvp::MacroBlockD* av1xd;    // sb_ptr->av1xd
+};
+
 // update_b (coding_loop.c:1597-:1765), grown in slices. Returns whether
 // the parked svt_aom_update_mi_map_enc_dec call's gate fired (!md_ctx->
-// bypass_encdec, the A6C parked-call precedent).
-bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk);
+// bypass_encdec, the A6C parked-call precedent); output receives the
+// &final_blk_arr[cnt] the reference writes; blk is the mutable
+// BlkStruct* the xd-window writes land on.
+bool updateB(const ClPcs& pcs, ClEdCtx& ctx, ClBlk& blk, ClSb& sb, EcBlk** output);
 
 }  // namespace cl
 }  // namespace pipeline
