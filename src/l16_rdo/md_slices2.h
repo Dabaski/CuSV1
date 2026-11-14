@@ -524,6 +524,9 @@ struct InterInjectedCandidate {
                                     // value = the sentinel, the RE4 form)
     std::int32_t paletteSize[2];    // cand->palette_size[0/1]
     const void* paletteInfo;        // cand->palette_info
+    // A4E-12 amendment: the stage-0 classification write (:3721/:3725/:3729/
+    // :3735/:3739 cand->cand_class).
+    std::int32_t candClass;         // cand->cand_class (CAND_CLASS_*)
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls

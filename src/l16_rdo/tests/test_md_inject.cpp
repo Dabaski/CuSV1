@@ -59,6 +59,24 @@ void poisonArray(InterInjectedCandidate* cands, std::uint32_t n) {
         c.maskType = kPoison;
         c.transformType = kPoison;
         c.transformTypeUv = kPoison;
+        // The A4E-8/10/12 fields: deterministic poison (the palette info is
+        // a non-null garbage pointer so a missed clear reads as poison).
+        c.interintraMode = kPoison;
+        c.useWedgeInterintra = kPoison;
+        c.wmParamsL0.wmtype = l16_rdo::IDENTITY_TT;
+        c.wmParamsL0.wmmat[0] = kPoison;
+        c.wmParamsL0.wmmat[5] = kPoison;
+        c.wmParamsL1.wmtype = l16_rdo::IDENTITY_TT;
+        c.uvMode = kPoison;
+        c.angleDelta[0] = kPoison;
+        c.angleDelta[1] = kPoison;
+        c.cflAlphaSigns = kPoison;
+        c.cflAlphaIdx = kPoison;
+        c.filterIntraMode = kPoison;
+        c.paletteSize[0] = kPoison;
+        c.paletteSize[1] = kPoison;
+        c.paletteInfo = &c;  // non-null garbage
+        c.candClass = kPoison;
     }
 }
 
@@ -4006,3 +4024,294 @@ TEST_CASE("l16_rdo generateMdStage0CandPd0 / LightPd1 drive the injection chain"
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// A4E-12: the classification walk + generate_md_stage_0_cand
+// (mode_decision.c:3634-3745).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo classifyStage0Candidates splits the five classes") {
+    InterInjectedCandidate cands[8];
+    poisonArray(cands, 8);
+    // [0] plain intra (DC): class 0.
+    cands[0].mode = l16_rdo::DC_PRED_PM;
+    cands[0].paletteInfo = nullptr;
+    cands[0].paletteSize[0] = 0;
+    cands[0].useIntrabc = 0;
+    // [1] palette: paletteInfo set + size > 0: class 3.
+    cands[1].mode = l16_rdo::DC_PRED_PM;
+    static double palDummy = 0;
+    cands[1].paletteInfo = &palDummy;
+    cands[1].paletteSize[0] = 4;
+    cands[1].useIntrabc = 0;
+    // [2] palette with size 0 (info non-null): class 0 (the :3720 || arm).
+    cands[2].mode = l16_rdo::DC_PRED_PM;
+    cands[2].paletteInfo = &palDummy;
+    cands[2].paletteSize[0] = 0;
+    cands[2].useIntrabc = 0;
+    // [3] intrabc: class 4 (the :3723 else-if arm).
+    cands[3].mode = l16_rdo::DC_PRED_PM;
+    cands[3].paletteInfo = nullptr;
+    cands[3].paletteSize[0] = 0;
+    cands[3].useIntrabc = 1;
+    // [4] NEWMV: class 2.
+    cands[4].mode = l16_rdo::NEWMV_PM;
+    // [5] NEARESTMV: class 1.
+    cands[5].mode = l16_rdo::NEARESTMV_PM;
+    // [6] NEW_NEWMV: class 2.
+    cands[6].mode = l16_rdo::NEW_NEWMV_PM;
+
+    std::uint32_t counts[l16_rdo::kCandClassTotalInj] = {};
+    classifyStage0Candidates(cands, 7, counts, false);
+    CHECK(counts[0] == 2);  // plain + palette-size-0
+    CHECK(counts[3] == 1);  // palette
+    CHECK(counts[4] == 1);  // intrabc
+    CHECK(counts[2] == 2);  // NEWMV + NEW_NEWMV
+    CHECK(counts[1] == 1);  // NEARESTMV
+    CHECK(cands[0].candClass == 0);
+    CHECK(cands[1].candClass == 3);
+    CHECK(cands[2].candClass == 0);
+    CHECK(cands[3].candClass == 4);
+    CHECK(cands[4].candClass == 2);
+    CHECK(cands[5].candClass == 1);
+    CHECK(cands[6].candClass == 2);
+    // The memset prologue: re-running resets the counts (the first 2
+    // candidates: plain intra -> 0, palette -> 3).
+    std::uint32_t counts2[l16_rdo::kCandClassTotalInj] = {9, 9, 9, 9, 9};
+    classifyStage0Candidates(cands, 2, counts2, false);
+    CHECK(counts2[0] == 1);
+    CHECK(counts2[3] == 1);
+    CHECK(counts2[1] == 0);
+    // The merge fold: every inter candidate becomes class 2.
+    std::uint32_t counts3[l16_rdo::kCandClassTotalInj] = {};
+    classifyStage0Candidates(cands, 7, counts3, true);
+    CHECK(counts3[2] == 3);  // NEWMV + NEW_NEWMV + NEARESTMV merged
+    CHECK(counts3[1] == 0);
+}
+
+TEST_CASE("l16_rdo generateMdStage0Cand drives the full stage-0 chain") {
+    l16_rdo::ChooseBestMvCtx chooseBest;
+    chooseBest.shutFastRate = false;
+    chooseBest.approxInterRate = 2;
+    static const std::int32_t nmvVecCost[10] = {0};
+    static const std::int32_t* nmvCostStack[2] = {nmvVecCost, nmvVecCost};
+    static const std::int32_t drlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+    chooseBest.nmvVecCost = nmvVecCost;
+    chooseBest.nmvCostStack = nmvCostStack;
+    chooseBest.drlModeFacBits = drlModeFacBits;
+    std::uint8_t wmSampleInfoNum[29] = {};
+
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+
+    // A zero-count ME row (the :3641 inject_new_me = 1 makes the new
+    // injector run).
+    std::uint8_t totalMeIdx[2] = {0, 0};
+    l16_rdo::MeSbResults meResults;
+    meResults.totalMeCandidateIndex = totalMeIdx;
+    l16_rdo::MeCandidate meCands0[1] = {};
+    meResults.meCandidateArray = meCands0;
+    static l16_rdo::Mv sbMeMvZ[2][8];
+    const l16_rdo::Mv* sbMeMvRows[2] = {sbMeMvZ[0], sbMeMvZ[1]};
+
+    const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+    l16_rdo::InjNsCtrls ns;
+    ns.bsize = l16_rdo::BLOCK_16X16;
+    ns.shape = l16_rdo::PART_N_MD;
+    ns.iiEnabled = 0;
+    ns.interIntraCfg = 1;
+    ns.allowWarpedMotion = false;
+    ns.overlappableNeighbors = 0;
+    ns.obmcEnabled = 0;
+    ns.obmcMaxBlkSize = 64;
+    ns.obmcTransFaceOff = 0;
+    ns.isMotionModeSwitchable = false;
+    ns.forceIntegerMv = 1;
+    ns.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+    l16_rdo::InjNsWalls walls = {};
+    l16_rdo::InjectedMvCarrier injected = {};
+    l16_rdo::CmpStore cmpStore = {};
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 0;
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+    l16_rdo::InjectorWallCalls wallCalls = {};
+
+    l16_rdo::InjInterDriver d;
+    d.maxCanCount = 32;
+    d.refFrameTypeArr = refTypes;
+    d.totRefFrameTypes = 1;
+    d.refMvStack = stack;
+    d.refMvCount = refMvCount;
+    d.sbMeMv = sbMeMvRows;
+    d.meResults = &meResults;
+    d.meBlockOffset = 0;
+    d.meCandOffset = 0;
+    d.chooseBest = &chooseBest;
+    d.wmSampleInfoNum = wmSampleInfoNum;
+    d.validPmeMv = nullptr;
+    d.bestPmeMv = nullptr;
+    d.postSubpelMeMvCost = nullptr;
+    d.referenceMode = 0;  // SINGLE: bipred off
+    d.isIntraBordered = false;
+    d.useNeighbouringEnabled = false;
+    d.nearCountCtrlEnabled = false;
+    d.nearCount = 0;
+    d.nearNearCount = 0;
+    d.skipModeFlag = 0;
+    d.skipRefIdx0 = 0;
+    d.skipRefIdx1 = 0;
+    d.losslessSegment = false;
+    d.lpd1MvpBestMeList = 0;
+    d.reduceUnipredCandidates = 0;
+    d.newNearestNearCombInjection = 0;
+    d.doNearestNearest = false;
+    d.doNearNear = false;
+    d.doNearestNearNew = false;
+    d.doMe = false;
+    d.doGlobal = false;
+    d.do3x3Bi = false;
+    d.doPme = false;
+    d.unipred3x3Injection = 0;
+    d.bipred3x3 = nullptr;
+    d.globalMotion = nullptr;
+    d.gmSkipIdentity = false;
+    d.allowHighPrecisionMv = 1;
+    // (fixture B's master dispatch reads bipred3x3->enabled unconditionally,
+    // so the fixtures that reach it point at a disabled ctrl; fixture B
+    // sets it below.)
+    d.miRow = 0;
+    d.miCol = 0;
+    d.cmpStore = &cmpStore;
+    d.compCtrls = &compCtrls;
+    d.bsize = l16_rdo::BLOCK_16X16;
+    d.nsCtrls = &ns;
+    d.nsWalls = &walls;
+    d.pruning = &pruning;
+    d.filtering = (const l16_rdo::RefResults(*)[2][4])filtering;
+    d.injected = &injected;
+    d.wallCalls = &wallCalls;
+
+    l16_rdo::DcOnlyCarrier dc;
+    dc.pruneUsingEdgeInfo = false;
+    dc.superBlockSize = 64;
+    dc.shape = l16_rdo::PART_N_MD;
+    dc.sqSize = 64;
+    dc.blkOrgX = 0;
+    dc.blkOrgY = 0;
+    dc.sbOriginX = 0;
+    dc.sbOriginY = 0;
+    dc.sbIndex = 0;
+    static std::uint16_t sbVar[25] = {0};
+    dc.sbVar = sbVar;
+
+    // Fixture A: I_SLICE, intra on with the dc-elimination fold, palette on
+    // (3 wall candidates), intrabc on with the pc-tree gate passing - the
+    // classification walks the whole array.
+    {
+        const std::uint8_t palSizes[3] = {2, 3, 4};
+        static double palBaseA[3] = {0};
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        std::uint32_t counts[l16_rdo::kCandClassTotalInj] = {};
+        bool countCalled = false, initCalled = false, precompCalled = false;
+        (void)countCalled;
+        bool intraDc = false, evalIntrabc = true;
+        injected.injectedMvCount = 0;
+        const std::int32_t rc = generateMdStage0Cand(
+            cands, &cnt, 32, injected, d, true, false, true, false, false, false, precompCalled,
+            initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0, 0}, false, 1, l16_rdo::IDENTITY_TT, ns,
+            false /* I_SLICE */, true, false, dc, false, ~0u, ~0u, 0, 2 /* intra wall */, intraDc,
+            false, false, 0 /* filter-intra wall */, true /* allow palette */, 3 /* palette wall */,
+            evalIntrabc, true /* md_allow_intrabc */, false /* palette hint */, true /* pc gate */,
+            2 /* intrabc wall */, true /* zz backup wall (unused: cnt > 0) */, false, counts, 255, 50, 64, false, nullptr, nullptr, palSizes, palBaseA, sizeof(double), 0);
+        CHECK(rc == 0);
+        CHECK(cnt == 7);  // intra 2 + palette 3 + intrabc 2
+        CHECK(evalIntrabc == true);  // the palette call grew the count
+        // The classification over the parked walls: the intra/intrabc wall
+        // slots keep the poison (mode -12345 < INTRA_MODES -> the intra
+        // arm; the poisoned palette fields push them to class 4); the REAL
+        // palette slots (DC_PRED, useIntrabc 0, palette size > 0) land in
+        // class 3.
+        CHECK(counts[0] == 0);
+        CHECK(counts[3] == 3);  // the real palette candidates
+        CHECK(counts[4] == 4);  // the parked intra + intrabc wall slots
+        CHECK(injected.injectedMvCount == 0);  // the resets
+        // The palette-gated eval_intrabc: the palette call injects nothing
+        // -> eval_intrabc false -> the intrabc block skipped (palette_hint).
+        InterInjectedCandidate c2[32];
+        poisonArray(c2, 32);
+        std::uint32_t cnt2 = 0;
+        std::uint32_t counts2[l16_rdo::kCandClassTotalInj] = {};
+        bool intraDc2 = false, evalIntrabc2 = true;
+        generateMdStage0Cand(c2, &cnt2, 32, injected, d, true, false, true, false, false, false,
+                             precompCalled, initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0, 0}, false, 1,
+                             l16_rdo::IDENTITY_TT, ns, false, true, false, dc, false, ~0u, ~0u, 0, 2,
+                             intraDc2, false, false, 0, true, 0 /* palette wall: nothing */,
+                             evalIntrabc2, true, true /* palette hint */, true, 2, true, false, counts2,
+                             255, 50, 64, false, nullptr, nullptr, nullptr, nullptr, 0, 0);
+        CHECK(cnt2 == 2);  // intra 2; the palette injects nothing ->
+                           // eval_intrabc false -> the intrabc block skipped
+        CHECK(evalIntrabc2 == false);
+    }
+
+    // Fixture B: inter slice - the inter dispatch adds the MVP NEAREST,
+    // then the sframe walk keeps it, the classification runs.
+    {
+        l16_rdo::Bipred3x3Ctrls bipredOff = {};
+        bipredOff.enabled = 0;
+        d.bipred3x3 = &bipredOff;
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        std::uint32_t counts[l16_rdo::kCandClassTotalInj] = {};
+        bool countCalled = false, initCalled = false, precompCalled = false;
+        (void)countCalled;
+        bool intraDc = false, evalIntrabc = true;
+        injected.injectedMvCount = 0;
+        generateMdStage0Cand(cands, &cnt, 32, injected, d, true, false, true, false, false, false,
+                             precompCalled, initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0, 0}, false, 1,
+                             l16_rdo::IDENTITY_TT, ns, true /* inter */, false, false, dc, false, ~0u, ~0u,
+                             0, 0 /* intra wall off */, intraDc, false, false, 0, false, 0, evalIntrabc,
+                             false, false, true, 0, true /* zz backup wall (cnt > 0) */, false, counts,
+                             255, 50, 64, false, nullptr, nullptr, nullptr, nullptr, 0, 0);
+        CHECK(cnt == 1);  // the MVP NEAREST
+        CHECK(counts[1] == 1);  // NEARESTMV -> class 1
+        // The merge fold: mult 3, qp 50 -> th = (3 * 13) >> 1 = 19;
+        // MIN(me, pme) / 256 with both ~0... the fold reads the walls as
+        // flat params: me ~0 pme ~0 -> MIN = ~0 / 256 huge -> no merge.
+        // With me 100: 100 / 256 = 0 < 19 -> merge -> class 2.
+        InterInjectedCandidate c2[32];
+        poisonArray(c2, 32);
+        std::uint32_t cnt2 = 0;
+        std::uint32_t counts2[l16_rdo::kCandClassTotalInj] = {};
+        bool intraDc2 = false, evalIntrabc2 = true;
+        generateMdStage0Cand(c2, &cnt2, 32, injected, d, true, false, true, false, false, false,
+                             precompCalled, initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0, 0}, false, 1,
+                             l16_rdo::IDENTITY_TT, ns, true, false, false, dc, false, 100 /* me */, ~0u,
+                             0, 0, intraDc2, false, false, 0, false, 0, evalIntrabc2, false, false, true,
+                             0, true, false, counts2, 3 /* mult */, 50, 64, false, nullptr, nullptr, nullptr, nullptr, 0, 0);
+        CHECK(cnt2 == 1);
+        CHECK(counts2[2] == 1);  // the merged NEARESTMV -> class 2
+        // qp 63 -> th 0 -> 0 < 0 false -> class 1.
+        InterInjectedCandidate c3[32];
+        poisonArray(c3, 32);
+        std::uint32_t cnt3 = 0;
+        std::uint32_t counts3[l16_rdo::kCandClassTotalInj] = {};
+        bool intraDc3 = false, evalIntrabc3 = true;
+        generateMdStage0Cand(c3, &cnt3, 32, injected, d, true, false, true, false, false, false,
+                             precompCalled, initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0, 0}, false, 1,
+                             l16_rdo::IDENTITY_TT, ns, true, false, false, dc, false, 100, ~0u, 0, 0,
+                             intraDc3, false, false, 0, false, 0, evalIntrabc3, false, false, true, 0,
+                             true, false, counts3, 3, 63, 64, false, nullptr, nullptr, nullptr, nullptr, 0, 0);
+        CHECK(cnt3 == 1);
+        CHECK(counts3[1] == 1);
+    }
+}

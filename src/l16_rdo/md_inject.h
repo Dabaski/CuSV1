@@ -28,6 +28,8 @@
 //                                           :3544-3562
 //   A4E-11 generate_md_stage_0_cand_pd0 + _light_pd1
 //                                           mode_decision.c:3564-3632
+//   A4E-12 generate_md_stage_0_cand + the classification walk
+//                                           mode_decision.c:3634-3745
 #pragma once
 
 #include <cstdint>
@@ -525,5 +527,49 @@ void generateMdStage0CandLightPd1(InterInjectedCandidate* candArray, std::uint32
                                   bool intraModeEndIsDc, const DcOnlyCarrier& dcCarrier, bool candElimEnabled,
                                   std::uint32_t mdMeDist, std::uint32_t dcOnlyTh, std::uint32_t intraWallCount,
                                   bool zzBackupWallInjects, bool sframeRefPruned, bool& intraWallDcOnly);
+
+// ---------------------------------------------------------------------------
+// A4E-12: generate_md_stage_0_cand + the classification walk (mode_decision
+// .c:3634-3745).
+// ---------------------------------------------------------------------------
+
+// kCandClassTotal (mode_config.h:1719, definitions.h:772).
+constexpr int kCandClassTotalInj = 5;
+
+// the classification walk (:3707-3743), pure over the carrier: the intra
+// candidates split CAND_CLASS_0 (plain) / 3 (palette) / 4 (intrabc) by
+// palette_info/palette_size[0]/use_intrabc; the inter candidates split
+// CAND_CLASS_2 (NEWMV/NEW_NEWMV or the merge fold) / 1; md_stage_0_count
+// accumulates per class (the memset is the walk's prologue).
+void classifyStage0Candidates(InterInjectedCandidate* candArray, std::uint32_t candTotalCnt,
+                              std::uint32_t mdStage0Count[kCandClassTotalInj], bool mergeInterCands);
+
+// generate_md_stage_0_cand (:3634-3745). The inter dispatch (A4E-9), the
+// dc-elimination fold (A4E-10), the palette injector (A4E-10), the sframe
+// reject (A4E-10) and the classification walk are REAL calls; the intra /
+// filter-intra / intrabc injector calls (:3651/:3654/:3687) and the zz
+// backup (:3698) thread as wall calls with their production counts (the
+// carrier-mismatch note from A4E-11); the PC_TREE gating wall
+// (:3671-3684) threads as the pcTreeGatePass flag; the :3659-3664
+// eval_intrabc fold (candidate count grew across the palette call) is
+// REAL and threads as the evalIntrabcOut flag; the merge_inter_cands
+// derivation (:3709-3714) is REAL. The :3640-3642 resets land on the
+// carrier fields.
+std::int32_t generateMdStage0Cand(
+    InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount, std::uint32_t maxCanCount,
+    InjectedMvCarrier& injected, const InjInterDriver& d, bool newNearestInjection,
+    bool newNearestNearCombInjection, bool injectNewMe, bool globalMvInjection, bool injectNewPme,
+    bool updatedEnablePme, bool& precomputeObmcCalled, bool& initWmSamplesCalled,
+    const ObmcCtrlsCarrier& obmcCtrls, bool isMotionModeSwitchable, std::int32_t forceIntegerMv,
+    TransformationType gmTypeRf0, InjNsCtrls& nsCtrls, bool isInterSlice, bool enableIntra,
+    bool intraModeEndIsDc, const DcOnlyCarrier& dcCarrier, bool candElimEnabled, std::uint32_t mdMeDist,
+    std::uint32_t mdPmeDist, std::uint32_t dcOnlyTh, std::uint32_t intraWallCount, bool& intraWallDcOnly,
+    bool filterIntraEnabled, bool filterIntraAllowed, std::uint32_t filterIntraWallCount, bool allowPalette,
+    std::uint32_t paletteWallCount, bool& evalIntrabcOut, bool mdAllowIntrabc, bool paletteHint,
+    bool pcTreeGatePass, std::uint32_t intrabcWallCount, bool zzBackupWallInjects, bool sframeRefPruned,
+    std::uint32_t mdStage0Count[kCandClassTotalInj], std::uint8_t mergeInterCandsMult, std::int32_t qp,
+    std::uint32_t sqSize, bool paletteIndUvAvail, const std::int32_t* paletteBestUvMode,
+    const std::int32_t* paletteBestUvAngle, const std::uint8_t* paletteSizeArray0,
+    const void* paletteCandArray, std::size_t paletteStride, std::int32_t reducedTxSet);
 
 }  // namespace l16_rdo

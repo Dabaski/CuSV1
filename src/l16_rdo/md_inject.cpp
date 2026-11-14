@@ -5,6 +5,7 @@
 #include "md_inject.h"
 
 #include <cstdlib>
+#include <cstring>
 
 namespace l16_rdo {
 
@@ -1479,6 +1480,146 @@ void generateMdStage0CandLightPd1(InterInjectedCandidate* candArray, std::uint32
                                              d.wmSampleInfoNum);  // :3628
     }
     *candidateTotalCount = candTotalCnt;  // :3631
+}
+
+// ---------------------------------------------------------------------------
+// A4E-12: the classification walk (:3707-3743) + generate_md_stage_0_cand
+// (:3634-3745).
+// ---------------------------------------------------------------------------
+
+// is_intra_mode (definitions.h:1595): mode <= PAETH_PRED - the landed enum
+// spells INTRA_MODES = PAETH_PRED + 1.
+static bool isIntraModeMd(std::int32_t mode) {
+    return mode < INTRA_MODES;
+}
+
+void classifyStage0Candidates(InterInjectedCandidate* candArray, std::uint32_t candTotalCnt,
+                              std::uint32_t mdStage0Count[kCandClassTotalInj], bool mergeInterCands) {
+    std::memset(mdStage0Count, 0, kCandClassTotalInj * sizeof(std::uint32_t));  // :3707
+    for (std::uint32_t candI = 0; candI < candTotalCnt; candI++) {              // :3716
+        InterInjectedCandidate* cand = &candArray[candI];                       // :3717
+        if (isIntraModeMd(cand->mode)) {                                        // :3718
+            // Intra prediction (:3719)
+            if ((cand->paletteInfo == nullptr || cand->paletteSize[0] == 0) &&  // :3720
+                cand->useIntrabc == 0) {
+                cand->candClass = 0; /* CAND_CLASS_0 */                         // :3721
+                mdStage0Count[0]++;                                             // :3722
+            } else if (cand->useIntrabc == 0) {                                 // :3723
+                // Palette Prediction (:3724)
+                cand->candClass = 3; /* CAND_CLASS_3 */                         // :3725
+                mdStage0Count[3]++;                                             // :3726
+            } else {
+                // Intra-BC Prediction (:3728)
+                cand->candClass = 4; /* CAND_CLASS_4 */                         // :3729
+                mdStage0Count[4]++;                                             // :3730
+            }
+        } else {  // INTER (:3732)
+            if (cand->mode == NEWMV_PM || cand->mode == NEW_NEWMV_PM || mergeInterCands) {  // :3733
+                // MV Prediction (:3734)
+                cand->candClass = 2; /* CAND_CLASS_2 */                         // :3735
+                mdStage0Count[2]++;                                             // :3736
+            } else {
+                // MVP Prediction (:3738)
+                cand->candClass = 1; /* CAND_CLASS_1 */                         // :3739
+                mdStage0Count[1]++;                                             // :3740
+            }
+        }
+    }
+}
+
+std::int32_t generateMdStage0Cand(
+    InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount, std::uint32_t maxCanCount,
+    InjectedMvCarrier& injected, const InjInterDriver& d, bool newNearestInjection,
+    bool newNearestNearCombInjection, bool injectNewMe, bool globalMvInjection, bool injectNewPme,
+    bool updatedEnablePme, bool& precomputeObmcCalled, bool& initWmSamplesCalled,
+    const ObmcCtrlsCarrier& obmcCtrls, bool isMotionModeSwitchable, std::int32_t forceIntegerMv,
+    TransformationType gmTypeRf0, InjNsCtrls& nsCtrls, bool isInterSlice, bool enableIntra,
+    bool intraModeEndIsDc, const DcOnlyCarrier& dcCarrier, bool candElimEnabled, std::uint32_t mdMeDist,
+    std::uint32_t mdPmeDist, std::uint32_t dcOnlyTh, std::uint32_t intraWallCount, bool& intraWallDcOnly,
+    bool filterIntraEnabled, bool filterIntraAllowed, std::uint32_t filterIntraWallCount, bool allowPalette,
+    std::uint32_t paletteWallCount, bool& evalIntrabcOut, bool mdAllowIntrabc, bool paletteHint,
+    bool pcTreeGatePass, std::uint32_t intrabcWallCount, bool zzBackupWallInjects, bool sframeRefPruned,
+    std::uint32_t mdStage0Count[kCandClassTotalInj], std::uint8_t mergeInterCandsMult, std::int32_t qp,
+    std::uint32_t sqSize, bool paletteIndUvAvail, const std::int32_t* paletteBestUvMode,
+    const std::int32_t* paletteBestUvAngle, const std::uint8_t* paletteSizeArray0,
+    const void* paletteCandArray, std::size_t paletteStride, std::int32_t reducedTxSet) {
+    // Reset duplicates variables (:3639-3642)
+    injected.injectedMvCount = 0;
+    std::uint32_t candTotalCnt = 0;  // :3638
+    // Intra (:3644-3691)
+    if (enableIntra) {  // :3645
+        bool dcCandOnlyFlag =
+            intraModeEndIsDc || isDcOnlySafe(dcCarrier) != 0;  // :3646
+        if (candElimEnabled) {                                 // :3647
+            eliminateCandidateBasedOnPmeMeResults(mdMeDist, mdPmeDist, dcOnlyTh, d.bsize,
+                                                  dcCandOnlyFlag);  // :3648
+        }
+        if (sqSize < 128) {                                     // :3650
+            // the inject_intra_candidates wall (:3651)
+            intraWallDcOnly = dcCandOnlyFlag;
+            candTotalCnt += intraWallCount;
+        }
+        if (filterIntraEnabled && filterIntraAllowed) {         // :3653
+            // the inject_filter_intra_candidates wall (:3654)
+            candTotalCnt += filterIntraWallCount;
+        }
+        bool evalIntrabc = true;                                // :3657
+        if (allowPalette) {                                     // :3659
+            const std::uint32_t paletteStartCnt = candTotalCnt;  // :3660
+            injectPaletteCandidates(candArray, &candTotalCnt, maxCanCount, isInterSlice, mdMeDist,
+                                    mdPmeDist, d.bsize, paletteSizeArray0, paletteWallCount,
+                                    paletteCandArray, paletteStride, paletteIndUvAvail,
+                                    paletteBestUvMode, paletteBestUvAngle, d.losslessSegment,
+                                    reducedTxSet);  // :3662
+            evalIntrabc = candTotalCnt > paletteStartCnt;                // :3664
+        }
+        evalIntrabcOut = evalIntrabc;
+        if (mdAllowIntrabc) {                                   // :3667
+            if (!paletteHint || evalIntrabc) {                  // :3668
+                bool doIntraBc = true;                          // :3669
+                // the PC_TREE gating wall (:3671-3684) threads as the
+                // pcTreeGatePass flag (the parent's use_intrabc read stays
+                // parked with the wall).
+                if (!pcTreeGatePass) {
+                    doIntraBc = false;
+                }
+                if (doIntraBc) {
+                    // the inject_intra_bc_candidates wall (:3687)
+                    candTotalCnt += intrabcWallCount;
+                }
+            }
+        }
+    }
+    if (isInterSlice) {  // :3692
+        injectInterCandidates(candArray, &candTotalCnt, d, newNearestInjection, newNearestNearCombInjection,
+                              injectNewMe, globalMvInjection, injectNewPme, updatedEnablePme,
+                              precomputeObmcCalled, initWmSamplesCalled, obmcCtrls, isMotionModeSwitchable,
+                              forceIntegerMv, gmTypeRf0, nsCtrls);  // :3693
+    }
+    // For I_SLICE, DC is always injected ... (:3695-3699)
+    if (isInterSlice && candTotalCnt == 0) {
+        if (zzBackupWallInjects) {  // :3698 the inject_zz_backup_candidate wall
+            candTotalCnt += 1;
+        }
+    }
+    if (sframeRefPruned) {  // :3701
+        candTotalCnt = rejectCandidateSframe(candArray, candTotalCnt, d.refFrameTypeArr, d.totRefFrameTypes,
+                                             maxCanCount, d.refMvStack, d.refMvCount, *d.chooseBest,
+                                             d.wmSampleInfoNum);  // :3702
+    }
+    *candidateTotalCount = candTotalCnt;  // :3705
+    // the merge_inter_cands derivation (:3708-3714)
+    bool mergeInterCands = false;
+    if (mergeInterCandsMult != (std::uint8_t)~0) {  // :3709
+        const std::uint16_t th =
+            (std::uint16_t)((mergeInterCandsMult * (63 - qp)) >> 1);  // :3710
+        const std::uint32_t bestDist = mdMeDist < mdPmeDist ? mdMeDist : mdPmeDist;  // :3711
+        if ((bestDist / (blockSizeWide[d.bsize] * blockSizeHigh[d.bsize])) < th) {  // :3711
+            mergeInterCands = true;
+        }
+    }
+    classifyStage0Candidates(candArray, candTotalCnt, mdStage0Count, mergeInterCands);  // :3716
+    return 0;  // :3744 EB_ErrorNone
 }
 
 // ---------------------------------------------------------------------------
