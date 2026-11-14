@@ -381,9 +381,17 @@ struct RestUnitSearchInfo {
     restoration::RestorationType bestRtype[3]; // [RESTORE_TYPES - 1]
 };
 
+// The sse_part_extractors call-site wall (restoration_pick.c:38-:47, the
+// svt_psnr.c _part trio - the l14 PS1 surface, l10 does not link l14):
+// threads as the RestSearchCtxt::ssePart field (the carriers grow one
+// field, named deviation). (a, b, plane, hstart, width, vstart, height).
+using SsePartFn = std::int64_t (*)(const RestFrame* a, const RestFrame* b, std::int32_t plane,
+    std::int32_t hstart, std::int32_t width, std::int32_t vstart, std::int32_t height);
+
 // RestSearchCtxt (restoration_pick.c:54-:83), verbatim fields; the
-// Yv12BufferConfig/Av1Common/Macroblock walls are the carriers above.
-// (The C4324 push above covers this struct too.)
+// Yv12BufferConfig/Av1Common/Macroblock walls are the carriers above and
+// the sse_part wall threads as ssePart. (The C4324 push above covers this
+// struct too.)
 struct RestSearchCtxt {
     const RestFrame* src;
     RestFrame* dst;
@@ -410,6 +418,9 @@ struct RestSearchCtxt {
 
     restoration::SgrprojInfo sgrproj;
     restoration::WienerInfo wiener;
+
+    // the threaded sse_part_extractors wall (RP4)
+    SsePartFn ssePart;
 };
 #pragma warning(pop)
 
@@ -494,6 +505,36 @@ void foreachRestUnitInTileSeg(const restoration::Av1PixelRect* tile_rect, std::i
 void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
     RestUnitVisitor on_rest_unit, void* priv, std::uint8_t rest_segments_column_count,
     std::uint8_t rest_segments_row_count, std::uint32_t segment_index);
+
+// ---------------------------------------------------------------------------
+// A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
+// search_norestore_seg/finish (restoration_pick.c:48-:52, :123-:159,
+// :1432-:1455).
+// ---------------------------------------------------------------------------
+
+// sse_restoration_unit (restoration_pick.c:48-:52): the extractor-table
+// dispatch folds to the threaded ssePart call with the arg adaptation
+// (h_end - h_start, v_end - v_start). The hbd table entries
+// (:42-:46) are CONFIG_ENABLE_HIGH_BIT_DEPTH-dead in the pinned build -
+// highbd threads but the dispatch is the lowbd row (named deviation).
+std::int64_t sseRestorationUnit(const restoration::RestorationTileLimits* limits, const RestFrame* src,
+    const RestFrame* dst, std::int32_t plane, std::int32_t highbd, SsePartFn sse_part);
+
+// try_restoration_unit_seg (restoration_pick.c:123-:159): run the filter
+// unit on org_frame_to_show with the rst_info[plane] boundaries and
+// return the unit SSE.
+std::int64_t tryRestorationUnitSeg(const RestSearchCtxt* rsc, const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, const restoration::RestorationUnitInfo* rui);
+
+// search_norestore_seg (restoration_pick.c:1432-:1441): the unfiltered
+// unit SSE (rsc->src vs cm->frame_to_show).
+void searchNorestoreSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// search_norestore_finish (restoration_pick.c:1444-:1455): the rusi_pic
+// SSE copy and the rsc->sse accumulation.
+void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
 
 } // namespace restoration_pick
 

@@ -1318,6 +1318,86 @@ void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileSta
         segment_index);
 }
 
+// ---------------------------------------------------------------------------
+// A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
+// search_norestore_seg/finish.
+// ---------------------------------------------------------------------------
+
+// sse_restoration_unit (restoration_pick.c:48-:52). 1:1 with the
+// extractor-table dispatch folded to the threaded wall.
+std::int64_t sseRestorationUnit(const restoration::RestorationTileLimits* limits, const RestFrame* src,
+    const RestFrame* dst, std::int32_t plane, std::int32_t highbd, SsePartFn sse_part) {
+    (void)highbd; // the hbd table entries are CONFIG-gated dead in the pinned build
+    return sse_part(src, dst, plane, limits->h_start, limits->h_end - limits->h_start, limits->v_start,
+        limits->v_end - limits->v_start);
+}
+
+// try_restoration_unit_seg (restoration_pick.c:123-:159). 1:1.
+std::int64_t tryRestorationUnitSeg(const RestSearchCtxt* rsc, const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, const restoration::RestorationUnitInfo* rui) {
+    const RestCm* cm = rsc->cm;
+    const std::int32_t plane = rsc->plane;
+    const std::int32_t is_uv = plane > 0;
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+    restoration::RestorationLineBuffers rlbs;
+    const std::int32_t bit_depth = cm->bitDepth;
+    const std::int32_t highbd = cm->useHighbd;
+
+    const RestFrame* fts = rsc->orgFrameToShow;
+
+    const std::int32_t optimized_lr = 0;
+
+    // If boundaries are enabled for filtering, recon gets updated using setup/restore
+    // processing_stripe_bounadaries.  Many threads doing so will result in race condition.
+    // Only use boundaries during the filter search if a copy of recon is made for each
+    // thread (controlled with scs->seq_header.use_boundaries_in_rest_search).
+    restoration::loopRestorationFilterUnit(static_cast<std::uint8_t>(cm->useBoundariesInRestSearch),
+        limits,
+        rui,
+        &rsi->boundaries,
+        &rlbs,
+        tile_rect,
+        rsc->tileStripe0,
+        is_uv && cm->subsamplingX,
+        is_uv && cm->subsamplingY,
+        highbd,
+        bit_depth,
+        fts->buf[plane],
+        fts->stride[is_uv],
+        rsc->dst->buf[plane],
+        rsc->dst->stride[is_uv],
+        rsc->tmpbuf,
+        optimized_lr);
+    return sseRestorationUnit(limits, rsc->src, rsc->dst, plane, highbd, rsc->ssePart);
+}
+
+// search_norestore_seg (restoration_pick.c:1432-:1441). 1:1.
+void searchNorestoreSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)tile_rect;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const std::int32_t highbd = rsc->cm->useHighbd;
+    rusi->sse[restoration::RESTORE_NONE] =
+        sseRestorationUnit(limits, rsc->src, rsc->cm->frameToShow, rsc->plane, highbd, rsc->ssePart);
+}
+
+// search_norestore_finish (restoration_pick.c:1444-:1455). 1:1.
+void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)tile_rect;
+    (void)limits;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    rusi->sse[restoration::RESTORE_NONE] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_NONE];
+
+    rsc->sse += rusi->sse[restoration::RESTORE_NONE];
+}
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

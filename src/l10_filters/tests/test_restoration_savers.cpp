@@ -1149,3 +1149,155 @@ TEST_CASE("foreachRestUnitInFrameSeg single segment full grid") {
     for (int k = 0; k < 9; ++k)
         CHECK(g_walk.idx[k] == k);
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP4: sse_restoration_unit (restoration_pick.c:48-:52) +
+// try_restoration_unit_seg (:123-:159) + search_norestore_seg/finish
+// (:1432-:1455). The sse_part_extractors table (the svt_psnr.c
+// _part trio) threads as the RestSearchCtxt::ssePart wall (l14-walled).
+// ---------------------------------------------------------------------------
+
+struct SseRec {
+    int calls;
+    std::int32_t plane, hstart, width, vstart, height;
+} g_sseRec{};
+
+// the test-side sse part walker: the strided byte SSE over the rect, with
+// a plane selector (the [3*highbd + plane] table semantics folded in).
+std::int64_t ssePartStandIn(const l10_filters::restoration_pick::RestFrame* a,
+    const l10_filters::restoration_pick::RestFrame* b, std::int32_t plane, std::int32_t hstart,
+    std::int32_t width, std::int32_t vstart, std::int32_t height) {
+    g_sseRec.calls++;
+    g_sseRec.plane = plane;
+    g_sseRec.hstart = hstart;
+    g_sseRec.width = width;
+    g_sseRec.vstart = vstart;
+    g_sseRec.height = height;
+    const std::uint8_t* pa = a->buf[plane];
+    const std::uint8_t* pb = b->buf[plane];
+    const std::int32_t stride = a->stride[plane > 0 ? 1 : 0];
+    std::int64_t sse = 0;
+    for (std::int32_t r = vstart; r < vstart + height; ++r)
+        for (std::int32_t c = hstart; c < hstart + width; ++c) {
+            const std::int32_t e = static_cast<std::int32_t>(pa[r * stride + c]) - pb[r * stride + c];
+            sse += static_cast<std::int64_t>(e) * e;
+        }
+    return sse;
+}
+
+// sse_restoration_unit: the arg adaptation (h_end - h_start, v_end -
+// v_start) and the plane dispatch.
+TEST_CASE("sseRestorationUnit arg adaptation") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestFrame src{}, dst{};
+    std::vector<std::uint8_t> a(64, 7), b(64, 9);
+    src.buf[0] = a.data();
+    src.stride[0] = 8;
+    dst.buf[0] = b.data();
+    dst.stride[0] = 8;
+    g_sseRec = SseRec{};
+    R::RestorationTileLimits limits{2, 6, 1, 4};
+    const std::int64_t sse = P::sseRestorationUnit(&limits, &src, &dst, 0, 0, &ssePartStandIn);
+    // width = 4, height = 3, h_start 2, v_start 1; each cell |7-9| = 2
+    CHECK(sse == 4 * 3 * 4);
+    CHECK(g_sseRec.plane == 0);
+    CHECK(g_sseRec.hstart == 2);
+    CHECK(g_sseRec.width == 4);
+    CHECK(g_sseRec.vstart == 1);
+    CHECK(g_sseRec.height == 3);
+}
+
+// try_restoration_unit_seg (:123-:159): the filter unit runs on
+// org_frame_to_show with the rst_info boundaries; the sse comes back from
+// the threaded walker. With a RESTORE_NONE unit the dst is the copy of
+// the data and the sse is 0.
+TEST_CASE("tryRestorationUnitSeg none unit copy sse zero") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 8, h = 8, s = 16;
+    std::vector<std::uint8_t> data((h + 8) * s, 77);
+    std::vector<std::uint8_t> srcv((h + 8) * s, 90);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+    P::RestFrame orgFts{}, srcF{}, dstF{};
+    orgFts.buf[0] = data.data() + 4 * s + 4;
+    orgFts.stride[0] = s;
+    orgFts.cropWidth[0] = w;
+    orgFts.cropHeight[0] = h;
+    srcF = orgFts;
+    srcF.buf[0] = srcv.data() + 4 * s + 4;
+    srcF.stride[0] = s;
+    dstF.buf[0] = dstv.data() + 4 * s + 4;
+    dstF.stride[0] = s;
+
+    P::RestCm cm{};
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.useBoundariesInRestSearch = 0;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.plane = 0;
+    rsc.orgFrameToShow = &orgFts;
+    rsc.dst = &dstF;
+    rsc.src = &srcF;
+    rsc.tileStripe0 = 0;
+    rsc.ssePart = &ssePartStandIn;
+
+    R::RestorationUnitInfo rui{};
+    rui.restoration_type = R::RESTORE_NONE;
+    R::Av1PixelRect tile{0, 0, w, h};
+    R::RestorationTileLimits limits{0, w, 0, h};
+    g_sseRec = SseRec{};
+    const std::int64_t sse = P::tryRestorationUnitSeg(&rsc, &limits, &tile, &rui);
+    // the copy: dst == the org data (77); the src plane is 90 -> each cell
+    // |77 - 90| = 13 over 64 cells
+    CHECK(sse == 64 * 13 * 13);
+    CHECK(g_sseRec.calls == 1);
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c)
+            CHECK(dstv[(4 + r) * s + 4 + c] == 77);
+}
+
+// search_norestore_seg (:1432-:1441) + search_norestore_finish
+// (:1444-:1455): the sse lands in rusi->sse[RESTORE_NONE]; the finish
+// copies it from rusi_pic and accumulates into rsc->sse.
+TEST_CASE("searchNorestoreSeg and Finish accumulate") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.useHighbd = 0;
+    cm.frameToShow = nullptr; // the seg visitor reads it via rsc->cm
+    P::RestFrame fts{};
+    std::vector<std::uint8_t> a(64, 5), b(64, 8);
+    fts.buf[0] = a.data();
+    fts.stride[0] = 8;
+    cm.frameToShow = &fts;
+    P::RestFrame srcF{};
+    srcF.buf[0] = b.data();
+    srcF.stride[0] = 8;
+
+    namespace R = l10_filters::restoration;
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.src = &srcF;
+    rsc.plane = 0;
+    rsc.ssePart = &ssePartStandIn;
+    P::RestUnitSearchInfo rusi[2];
+    rsc.rusi = rusi;
+    P::RestUnitSearchInfo rusiPic[2];
+    rsc.rusiPic = rusiPic;
+
+    R::RestorationTileLimits limits{0, 8, 0, 8};
+    P::searchNorestoreSeg(&limits, nullptr, 1, &rsc);
+    // |5 - 8| = 3 over 64 cells
+    CHECK(rusi[1].sse[0] == 64 * 9);
+
+    // the finish: the rusi_pic carry
+    rusiPic[1].sse[0] = 500;
+    rsc.sse = 7;
+    P::searchNorestoreFinish(&limits, nullptr, 1, &rsc);
+    CHECK(rusi[1].sse[0] == 500);
+    CHECK(rsc.sse == 507);
+}
