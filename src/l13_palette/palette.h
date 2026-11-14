@@ -48,6 +48,8 @@
 
 #include <cstdint>
 
+#include "segmentation.h"
+
 namespace l13_palette {
 
 // definitions.h:380 PALETTE_MAX_SIZE / :382 PALETTE_MIN_SIZE.
@@ -109,6 +111,211 @@ int paletteColorCostY(const std::uint16_t* paletteColors, std::uint16_t* colorCa
 // valCount needs >= 256 entries (the search_palette_luma caller passes
 // 1 << 12, palette.c:405).
 int countColors(const std::uint8_t* src, int stride, int rows, int cols, int* valCount);
+
+// svt_av1_count_colors_highbd (pic_analysis_process.c:868-890; declared
+// at palette.c:328): the bit_depth-parameterized twin. QUIRK pinned 1:1:
+// a pixel >= (1 << bit_depth) returns 0 IMMEDIATELY (the 8-bit twin has
+// no such branch - uint8_t is always in range), leaving val_count
+// partially filled.
+int countColorsHighbd(const std::uint16_t* src, int stride, int rows, int cols, int bitDepth, int* valCount);
+
+// block_size_wide / block_size_high (common_utils.c:286-290), the
+// BLOCK_SIZES_ALL (22) order matching segmentation::BlockSize.
+extern const std::uint8_t kBlockSizeWide[22];
+extern const std::uint8_t kBlockSizeHigh[22];
+
+// svt_aom_get_block_dimensions (palette.c:217-246). DEVIATION (named):
+// xd->mb_to_bottom_edge / mb_to_right_edge are threaded as int parameters
+// (the reference's 1/8-pel units); the subsampling is the reference's own
+// hardwired 4:2:0 ternary (plane == 0 ? 0 : 1, palette.c:224-225). The
+// chroma sub8x8 quirk: a plane dim < 4 gets +2 (palette.c:232-233), on
+// both the padded dim and the within-bounds dim. Every out pointer is
+// optional (the reference's `if (width)` guards).
+void getBlockDimensions(segmentation::BlockSize bsize, int plane, int mbToBottomEdge, int mbToRightEdge, int* width,
+                        int* height, int* rowsWithinBounds, int* colsWithinBounds);
+
+// The MbModeInfo::palette_mode_info (definitions.h:1898-1909) fields
+// svt_get_palette_cache_y consumes, threaded as a carrier. A size of 0
+// plays the xd->above_mbmi == NULL / empty-palette role.
+struct PaletteNeighborInfo {
+    int paletteSize;
+    const std::uint16_t* paletteColors;
+};
+
+// svt_get_palette_cache_y (palette.c:164-210), luma only. DEVIATION
+// (named): xd is threaded - mbToTopEdge (1/8-pel, negative inside the
+// frame) drives the SB-boundary rule row = -mbToTopEdge >> 3,
+// row % (1 << MIN_SB_SIZE_LOG2) != 0 (definitions.h:350 -> 64); the
+// above/left MbModeInfo pairs become PaletteNeighborInfo carriers
+// (NULL -> zero size). The merge walk + palette_add_to_cache dedupe are
+// verbatim; cache needs >= 2 * paletteMaxSize slots.
+int getPaletteCacheY(int mbToTopEdge, const PaletteNeighborInfo* above, const PaletteNeighborInfo* left,
+                     std::uint16_t* cache);
+
+// The PaletteInfo (definitions.h:1911-1914) fields palette_rd_y writes,
+// threaded as a carrier: the Y palette_colors + the color_idx_map buffer
+// (MAX_SB_SQUARE bytes, caller-owned).
+struct PaletteCandInfo {
+    std::uint16_t paletteColors[paletteMaxSize];
+    std::uint8_t* colorIdxMap;
+};
+
+void paletteRdY(PaletteCandInfo* cand, std::uint8_t* paletteSizeArray, int qpIndex, bool optColors,
+                segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, const int* data, int* centroids,
+                int n, std::uint16_t* colorCache, int nCache, int bitDepth);
+
+// palette_rd_y (palette.c:296-325). DEVIATION (named): the
+// ModeDecisionContext wall is threaded - qp_index (the optimize_palette_
+//_colors argument) and the luma block edges (mb_to_bottom/right_edge,
+// consumed by the landed getBlockDimensions) as parameters. The
+// palette_info wall becomes PaletteCandInfo. opt_colors gates the cache
+// snap; the bit_depth > 8 branch uses clip_pixel_highbd, else clip_pixel.
+void paletteRdY(PaletteCandInfo* cand, std::uint8_t* paletteSizeArray, int qpIndex, bool optColors,
+                segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, const int* data, int* centroids,
+                int n, std::uint16_t* colorCache, int nCache, int bitDepth);
+
+// The palette token-chain constants: PALETTE_SIZES (definitions.h:1150),
+// PALETTE_COLORS (definitions.h:1162), PALETTE_COLOR_INDEX_CONTEXTS
+// (cabac_context_model.h:238), CDF_SIZE (cabac_context_model.h:38).
+constexpr std::int32_t kPaletteSizes = 7;
+constexpr std::int32_t kPaletteColors = 8;
+constexpr std::int32_t kPaletteColorIndexContexts = 5;
+constexpr std::int32_t cdfSize(std::int32_t n) {
+    return n + 1;
+}
+
+// AomCdfProb (cabac_context_model.h:31) - duplicated from l7 (l13 cannot
+// link l7 without a CMake edit; the SYM1 wb-trio precedent in reverse).
+using AomCdfProb = std::uint16_t;
+
+// COLOR_MAP_TYPE (entropy_coding.h) - only PALETTE_MAP is reachable in
+// the reference (the default arm asserts); kept for the dispatcher shape.
+enum class ColorMapType {
+    paletteMap,
+};
+
+// The test-visible table aliases behind MapCdf/ColorCost.
+using MapCdfTable = AomCdfProb[kPaletteColorIndexContexts][cdfSize(kPaletteColors)];
+using ColorCostTable = int[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors];
+
+// The TOKENEXTRA element (cabac_context_model.h:31-36 via l7's twin):
+// the cdf row pointer plus the symbol.
+struct TokenExtra {
+    AomCdfProb* colorMapCdf;
+    std::uint8_t token;
+};
+
+// Av1ColorMapParam (palette.c:568-576), verbatim field set. DEVIATION
+// (named): MapCdf/ColorCost (palette.c:565-566) keep the reference
+// pointer-to-row types.
+struct Av1ColorMapParam {
+    int rows;
+    int cols;
+    int nColors;
+    int planeWidth;
+    const std::uint8_t* colorMap;
+    AomCdfProb (*mapCdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)];
+    const int (*colorCost)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors];
+};
+
+// get_palette_params (palette.c:578-586): the FRAME_CONTEXT + EcBlkStruct
+// walls thread as the two plane cdf tables, the color map and the plane
+// palette size; the block dims come from the landed getBlockDimensions.
+void getPaletteParams(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                      AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                      const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                      int mbToBottomEdge, int mbToRightEdge, Av1ColorMapParam* params);
+
+// get_color_map_params (palette.c:588-600): the dispatcher (tx_size is
+// consumed as `(void)tx_size` in the reference - dropped, named); the
+// non-PALETTE_MAP arm zeroes the params and returns.
+void getColorMapParams(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                       AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                       const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                       int mbToBottomEdge, int mbToRightEdge, ColorMapType type, Av1ColorMapParam* params);
+
+// get_palette_params_rate (palette.c:602-613): the
+// MdRateEstimationContext wall threads as the palette_ycolor_fac_bitss
+// table pointer (NULL when the uv table would be selected - the
+// reference's `plane ? NULL : (ColorCost)&rate_table->...`).
+void getPaletteParamsRate(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                          const std::uint8_t* colorMap, int paletteSizePlane, int plane,
+                          segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge,
+                          Av1ColorMapParam* params);
+
+// get_color_map_params_rate (palette.c:615-627): the dispatcher.
+void getColorMapParamsRate(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                           const std::uint8_t* colorMap, int paletteSizePlane, int plane,
+                           segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, ColorMapType type,
+                           Av1ColorMapParam* params);
+
+// cost_and_tokenize_map (palette.c:781-815). calcRate 1: sums
+// (*color_cost)[size_idx][ctx][idx] and returns the rate. calcRate 0:
+// emits tokens into the indexed arena (DEVIATION: the reference advances
+// TOKENEXTRA**), optionally updating the cdf rows via the update_cdf
+// twin, and returns 0 (this_rate) - the token count is the caller's
+// rows * cols.
+int costAndTokenizeMap(const Av1ColorMapParam* param, TokenExtra* tokens, int calcRate, int allowUpdateCdf,
+                       AomCdfProb (*mapPbCdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)]);
+
+// svt_av1_tokenize_color_map (palette.c:817-828): the cdf-path wrapper -
+// first token (color_map[0], NULL cdf), then the diagonal walk.
+// DEVIATION (named): returns the token count (1 + the walk), the
+// reference advances the caller's TOKENEXTRA*.
+int tokenizeColorMap(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                     AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                     const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                     int mbToBottomEdge, int mbToRightEdge, ColorMapType type, int allowUpdateCdf, TokenExtra* tokens);
+
+// svt_av1_cost_color_map (palette.c:830-837): the rate-path wrapper.
+int costColorMap(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                 const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                 int mbToBottomEdge, int mbToRightEdge, ColorMapType type);
+
+// MAX_PAL_CAND (definitions.h:1896): the palette candidate array bound.
+constexpr std::int32_t maxPalCand = 14;
+
+// The walls of search_palette_luma (palette.c:388-563) threaded as one
+// carrier (the AMVP1/EMC1 mirror-carrier precedent): the PCS side (the
+// selected source plane + stride, the 16-bit flag = SVT_EFFECTIVE_HBD_MD
+// > 0 with CONFIG_ENABLE_HIGH_BIT_DEPTH 1, the inter-frame flag for the
+// FTR_RTC_INTER_PALETTE gate, scs->encoder_bit_depth, the palette
+// controls), the ModeDecisionContext side (qp_index, block origin,
+// bsize, the three mb_to_*_edge values, the av1xd palette neighbors,
+// the kmeans_data_buf) and the candidate array out.
+struct PaletteSearchCtx {
+    const std::uint8_t* src8;
+    const std::uint16_t* src16;
+    int srcStride;
+    int is16bit;
+    int sliceInter; // pcs->slice_type != I_SLICE
+    unsigned encoderBitDepth;
+    int qpIndex;
+    int blkOrgX;
+    int blkOrgY;
+    segmentation::BlockSize bsize;
+    int mbToBottomEdge;
+    int mbToRightEdge;
+    int mbToTopEdge;
+    PaletteNeighborInfo above;
+    PaletteNeighborInfo left;
+    int* kmeansData;
+    PaletteCandInfo* paletteCand; // maxPalCand entries
+    std::uint8_t* paletteSizeArray;
+    std::uint32_t* totPaletteCands;
+    std::uint8_t dominantColorStep;
+    std::uint8_t kmeanColorStep;
+    std::uint8_t kMeansMaxItr;
+    std::uint8_t centroidRefinement;
+};
+
+// search_palette_luma (palette.c:388-563): the palette candidate-search
+// driver. count_colors (lbd/hbd), the FTR_RTC_INTER_PALETTE top-8
+// coverage gate (RTC_INTER_PALETTE_COV_TH 55, live in the pinned TU via
+// rc_process.h -> EbDebugMacros.h define 1), the dominant-color search
+// and the k-means search (the colors == 2 lb/ub branch), each candidate
+// finished through paletteRdY.
+void searchPaletteLuma(PaletteSearchCtx& c);
 
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k

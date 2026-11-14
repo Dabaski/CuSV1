@@ -148,5 +148,92 @@ extern const std::int32_t kSegFeatureBits[segLvlMax];
 // MAX_LOOP_FILTER (definitions.h:1652) is 63.
 extern const std::int32_t kSegFeatureMax[segLvlMax];
 
+// ---- A12P: the ROI-map apply path (segmentation.c:87-158) ----
+
+// roi_map_apply_segmentation_based_quantization (:87-120), the map read
+// only. DEVIATION (named): the PCS/SuperBlock walls are threaded -
+// sbSize128 = scs->seq_header.sb_size != BLOCK_64X64, maxInputLumaWidth
+// drives stride_b64 = (width + 63) / 64, the SB origin pair and the
+// SvtAv1RoiMapEvt::b64_seg_map pointer are parameters, and the blk_ptr->
+// segment_id WRITE becomes the return value. The sb128 branch takes the
+// MIN segment id over the four intersecting b64 windows (the block
+// geometry from the landed kBlockSizeWide/High tables).
+std::uint8_t roiMapSegmentId(int sbSize128, std::int32_t maxInputLumaWidth, std::int32_t sbOrgX,
+                             std::int32_t sbOrgY, const std::uint8_t* b64SegMap, BlockSize bsize, int orgX,
+                             int orgY);
+
+// The carrier of svt_aom_apply_segmentation_based_quantization
+// (:136-158). The pcs->ppcs->roi_map_evt presence, the SCS sb size, the
+// ROI map, the pcs->ppcs->variance[sb_ptr->index] window pointer, the
+// frame-header segmentation params and base_q_idx thread in; the
+// blk_ptr->segment_id write becomes the return value (named).
+struct RoiSegApply {
+    int hasRoiMap;
+    int sbSize128;
+    std::int32_t maxInputLumaWidth;
+    std::int32_t sbOrgX;
+    std::int32_t sbOrgY;
+    const std::uint8_t* b64SegMap;
+    const std::uint16_t* variancePtr;
+    BlockSize bsize;
+    int orgX;
+    int orgY;
+    const SegmentationParams* segmentationParams;
+    std::int32_t baseQIdx;
+};
+
+// svt_aom_apply_segmentation_based_quantization (:136-158): the roi-map
+// branch (map read + the q > 0 DESCENDING walk from the map id; the
+// fall-through is dead for setup data whose CLIP3 keeps every segment's
+// q positive - the port returns the roi id there, named) and the
+// variance branch (get_variance_for_cu + the landed aqSegmentId walk,
+// function-identity reuse).
+std::uint8_t applySegmentationBasedQuantization(const RoiSegApply& c);
+
+// The svt_av1_pick_filter_level_by_q wall (deblocking_filter.c:1016-1104,
+// landed in l10) threaded as a function pointer + opaque context - the
+// reference's (pcs, qindex, filter_level[4]) shape.
+typedef void (*PickFilterLevelByQFn)(void* pcs, std::int32_t q, std::int32_t filterLevel[4]);
+
+// The carrier of roi_map_setup_segmentation (:160-237): the
+// SvtAv1RoiMapEvt (seg_qp + max_seg_id), the frame-header base_q_idx
+// and the pick-q wall.
+struct RoiMapSetup {
+    const std::int16_t* segQp; // SvtAv1RoiMapEvt::seg_qp[8]
+    std::int8_t maxSegId;
+    std::int32_t baseQIdx;
+    PickFilterLevelByQFn pickQ;
+    void* pickQCtx;
+};
+
+// roi_map_setup_segmentation (:160-237): the flags, the ALT_Q CLIP3
+// (1 - base_q_idx, MAXQ - base_q_idx), the four LF enables, the
+// per-segment qindex_seg = CLIP3(0, 255, base + delta) LF delta
+// derivation through the pick-q wall and calculate_segmentation_data.
+// The DEBUG_ROI block (:210-235) is dead (EbDebugMacros.h:88 define 0).
+void roiMapSetupSegmentation(SegmentationParams* segmentationParams, const RoiMapSetup& c);
+
+// The carrier of svt_aom_setup_segmentation (:239-258): the roi-map
+// presence, scs->static_config.aq_mode and the find_segment_qps walls
+// (the pcs->b64_total_count + pcs->ppcs->variance window pointers).
+struct SegSetupCarrier {
+    int hasRoiMap;
+    const std::int16_t* segQp;
+    std::int8_t maxSegId;
+    std::int32_t baseQIdx;
+    PickFilterLevelByQFn pickQ;
+    void* pickQCtx;
+    int aqMode;
+    std::uint32_t b64TotalCount;
+    const std::uint16_t* const* variance;
+};
+
+// svt_aom_setup_segmentation (:239-258): the roi branch delegates to
+// roiMapSetupSegmentation; the aq branch gates on aq_mode == 1, sets
+// the update flags (temporal stays 0 - the reference's commented-out
+// frame_is_intra_only), runs the landed findSegmentQps, enables ALT_Q
+// for every segment and runs calculateSegmentationData.
+void setupSegmentation(SegmentationParams* segmentationParams, const SegSetupCarrier& c);
+
 } // namespace segmentation
 } // namespace l13_palette
