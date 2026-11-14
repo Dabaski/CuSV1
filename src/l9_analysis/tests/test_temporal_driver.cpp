@@ -532,6 +532,8 @@ struct UnipredRecorder {
 }  // namespace
 
 TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
+    using analysis::temporal::TfBlkEdges;
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::checkPosition;
@@ -548,7 +550,7 @@ TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
     sp.bsize = 64;
     std::uint64_t bestDist = 1000;
     std::int16_t bestMvX = 7, bestMvY = -9;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     CHECK(rec.mvXs.empty());
     CHECK(bestDist == 1000);
@@ -556,7 +558,7 @@ TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
     // (b) best_dist == 0 cannot be beaten: :1441-1443.
     sp.subpelPelMode = 1;
     bestDist = 0;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     CHECK(rec.mvXs.empty());
     CHECK(bestDist == 0);
@@ -568,14 +570,14 @@ TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
     sp.xd = 0;
     sp.yd = 0;
     bestDist = 8000;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     CHECK(rec.mvXs.empty());
     CHECK(bestDist == 8000);
 
     // (d) same threshold, dist at the bound: the search proceeds.
     bestDist = 8192;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     REQUIRE(rec.mvXs.size() == 1);
     CHECK(rec.mvXs[0] == 0);
@@ -585,14 +587,14 @@ TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
     // as bestDist - the strict-< update must keep the OLD mv.
     std::uint64_t probe = ~0ull;
     std::int16_t px = 0, py = 0;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &probe, &px, &py);
     const std::uint64_t candDist = probe;
     REQUIRE(candDist != ~0ull);
     bestDist = candDist;
     bestMvX = 7;
     bestMvY = -9;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     CHECK(bestMvX == 7);
     CHECK(bestMvY == -9);
@@ -600,6 +602,7 @@ TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
 }
 
 TEST_CASE("l9 temporal checkPosition mv resolution clip and strict improvement") {
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::checkPosition;
@@ -621,7 +624,7 @@ TEST_CASE("l9 temporal checkPosition mv resolution clip and strict improvement")
     // Seed a FIXED distortion via the wall stand-in: the caller writes the
     // pred block; the recorder here only records, so the distortion comes
     // from the fixture's pred/src - deterministic.
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     REQUIRE(rec.mvXs.size() == 1);
     CHECK(rec.mvXs[0] == 39);   // mv_x + xd
@@ -635,6 +638,7 @@ TEST_CASE("l9 temporal checkPosition mv resolution clip and strict improvement")
 }
 
 TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance") {
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::checkPosition;
@@ -670,7 +674,7 @@ TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance")
         sp.subsamplingShift = mc.shift;
         std::uint64_t bestDist = ~0ull;
         std::int16_t bestMvX = 0, bestMvY = 0;
-        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                       fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
         std::uint32_t sse = 0;
         const std::uint8_t* predPtr = fx.pred[0] + mc.bsize * 0 * fx.stridePred[0] + mc.bsize * 0;
@@ -690,7 +694,7 @@ TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance")
     sp.idxY = 1;
     std::uint64_t bestDist = ~0ull;
     std::int16_t bestMvX = 0, bestMvY = 0;
-    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     std::uint32_t sse = 0;
     const std::uint8_t* predPtr = fx.pred[0] + 16 * 1 * fx.stridePred[0] + 16 * 1;
@@ -701,6 +705,7 @@ TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance")
 }
 
 TEST_CASE("l9 temporal checkPosition hbd dispatch matches the HIGHBD_VAR instances") {
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::checkPosition;
@@ -729,7 +734,7 @@ TEST_CASE("l9 temporal checkPosition hbd dispatch matches the HIGHBD_VAR instanc
         sp.isHighbd = 1;
         std::uint64_t bestDist = ~0ull;
         std::int16_t bestMvX = 0, bestMvY = 0;
-        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                       fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
         std::uint32_t sse = 0;
         const std::uint16_t* predPtr = fx.pred16[0] + mc.bsize * 0 * fx.stridePred[0] + mc.bsize * 0;
@@ -770,6 +775,7 @@ bool mvSeqEqual(const std::vector<std::int16_t>& got, const std::vector<std::int
 }  // namespace
 
 TEST_CASE("l9 temporal tfSubpelSearch exhaustive candidate enumeration") {
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::tfSubpelSearch;
@@ -786,7 +792,7 @@ TEST_CASE("l9 temporal tfSubpelSearch exhaustive candidate enumeration") {
     UnipredRecorder rec;
     std::uint64_t bestDist = 1ull << 62;
     std::int16_t bestMvX = 10, bestMvY = 20;
-    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                    fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
 
     std::vector<std::int16_t> want;
@@ -815,6 +821,7 @@ TEST_CASE("l9 temporal tfSubpelSearch exhaustive candidate enumeration") {
 }
 
 TEST_CASE("l9 temporal tfSubpelSearch mode gating") {
+    using analysis::temporal::TfBlkEdges;
     using analysis::temporal::TfCtx;
     using analysis::temporal::TfSubpelSearchParams;
     using analysis::temporal::tfSubpelSearch;
@@ -828,7 +835,7 @@ TEST_CASE("l9 temporal tfSubpelSearch mode gating") {
     UnipredRecorder rec;
     std::uint64_t bestDist = 1ull << 62;
     std::int16_t bestMvX = 5, bestMvY = 6;
-    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                    fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     CHECK(rec.mvXs.size() == 1);
     CHECK(rec.mvXs[0] == 5);
@@ -842,7 +849,7 @@ TEST_CASE("l9 temporal tfSubpelSearch mode gating") {
     bestDist = 1ull << 62;
     bestMvX = 5;
     bestMvY = 6;
-    tfSubpelSearch(ctxQ, &sp, UnipredRecorder::call, &recQ, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+    tfSubpelSearch(ctxQ, &sp, UnipredRecorder::call, &recQ, TfBlkEdges{}, nullptr, nullptr, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
                    fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
     std::vector<std::int16_t> wantQ;
     wantQ.push_back(5);
@@ -854,4 +861,289 @@ TEST_CASE("l9 temporal tfSubpelSearch mode gating") {
         CHECK(recQ.mvXs[i] == wantQ[2 * i]);
         CHECK(recQ.mvYs[i] == wantQ[2 * i + 1]);
     }
+}
+
+// A11E-S7: the four subpel drivers (temporal_filtering.c:1660-2100). The
+// tests run with all subpel modes OFF so each driver issues exactly ONE
+// wall call (the centre), which the recorder captures in full: the seeded
+// starting MV (the p_best_mv*/hme carriers), the mb-edge carrier, the
+// prediction/reference descriptor construction, and the packed interp
+// filters.
+namespace {
+
+// Full-capture recorder. The seam's TfPicDesc/TfSubpelSearchParams point
+// into the drivers' stack locals, so the recorder snapshots the POINTED-TO
+// data (the drivers' stack dies when they return).
+struct CallRecorder {
+    struct Snap {
+        std::int16_t mvX, mvY;
+        std::uint8_t subsamplingClip;
+        std::int32_t mbToTopEdge, mbToBottomEdge, mbToLeftEdge, mbToRightEdge;
+        analysis::temporal::TfSubpelSearchParams sp;      // *c.sp
+        bool hasPicRef;
+        analysis::temporal::TfPicDesc picRef;            // *c.picRef
+        analysis::temporal::TfPicDesc prediction;        // *c.prediction
+    };
+    std::vector<Snap> calls;
+    static void call(const analysis::temporal::TfUnipredCall& c, void* ctx) {
+        Snap s;
+        s.mvX = c.mvX;
+        s.mvY = c.mvY;
+        s.subsamplingClip = c.subsamplingClip;
+        s.mbToTopEdge = c.mbToTopEdge;
+        s.mbToBottomEdge = c.mbToBottomEdge;
+        s.mbToLeftEdge = c.mbToLeftEdge;
+        s.mbToRightEdge = c.mbToRightEdge;
+        if (c.sp) s.sp = *c.sp;
+        s.hasPicRef = c.picRef != nullptr;
+        if (c.picRef) s.picRef = *c.picRef;
+        if (c.prediction) s.prediction = *c.prediction;
+        static_cast<CallRecorder*>(ctx)->calls.push_back(s);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("l9 temporal tf64x64SubPelSearch seed edges and descriptors") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 0;
+    ctx.ctrls.quarterPelMode = 0;
+    ctx.ctrls.eightPelMode = 0;
+    ctx.ctrls.subSamplingShift = 1;
+    ctx.ctrls.use2tap = 0;
+    ctx.ctrls.usePred64x64OnlyTh = 5;  // != ~0 -> seed from p_best_mv64x64
+    ctx.pBestMv64x64 = (2u << 16) | 0xFFFFu;  // _MVXT = -1, _MVYT = 2
+    TfPcs pcs{};
+    pcs.miRows = 40;
+    pcs.miCols = 40;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    CallRecorder rec;
+    tf64x64SubPelSearch(ctx, pcs, pcsRef, picRef, CallRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src,
+                        fx.src16, fx.strideSrc, 128, 64, 1, 8);
+    REQUIRE(rec.calls.size() == 1);
+    const auto& c = rec.calls[0];
+    // Starting MV: _MVXT * 8 = -8, _MVYT * 8 = 16; centre (xd=yd=0).
+    CHECK(c.mvX == -8);
+    CHECK(c.mvY == 16);
+    // Edges: mirow = 64>>2 = 16, micol = 128>>2 = 32.
+    CHECK(c.mbToTopEdge == -(16 * 4 * 8));          // -512
+    CHECK(c.mbToBottomEdge == ((40 - 16 - 16) * 32));  // 256
+    CHECK(c.mbToLeftEdge == -(32 * 4 * 8));         // -1024
+    CHECK(c.mbToRightEdge == ((40 - 16 - 32) * 32));   // -256
+    // Prediction descriptor: border 0, strides TF_BW / TF_BW>>1.
+        CHECK(c.prediction.border == 0);
+    CHECK(c.prediction.yStride == 64);
+    CHECK(c.prediction.uStride == 32);
+    CHECK(c.prediction.yBuffer == fx.predY.data());
+    // 8-bit: the reference descriptor IS the caller's.
+    CHECK(c.hasPicRef);
+    // Interp filters packed: EIGHTTAP_REGULAR both axes = 0.
+        CHECK(c.sp.interpFilters == 0u);
+    CHECK(c.sp.bsize == 64);
+    CHECK(c.sp.puOriginX == 128);
+    CHECK(c.sp.puOriginY == 64);
+    CHECK(c.subsamplingClip == 1);
+}
+
+TEST_CASE("l9 temporal tf64x64SubPelSearch hme seed and hbd reference descriptor") {
+    using namespace analysis::temporal;
+    CpFixture fx(true);
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 0;
+    ctx.ctrls.quarterPelMode = 0;
+    ctx.ctrls.eightPelMode = 0;
+    ctx.ctrls.subSamplingShift = 0;
+    ctx.ctrls.usePred64x64OnlyTh = 0xFF;  // ~0 -> seed from hme_sc * 8
+    ctx.hmeScX = 3;
+    ctx.hmeScY = -2;
+    TfPcs pcs{};
+    pcs.miRows = 32;
+    pcs.miCols = 32;
+    TfPcs pcsRef{};
+    std::vector<std::uint16_t> refY(70 * 70, 200);
+    std::vector<std::uint16_t> refU(36 * 36, 100);
+    std::vector<std::uint16_t> refV(36 * 36, 150);
+    pcsRef.altrefBufferHighbd[0] = refY.data();
+    pcsRef.altrefBufferHighbd[1] = refU.data();
+    pcsRef.altrefBufferHighbd[2] = refV.data();
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    CallRecorder rec;
+    tf64x64SubPelSearch(ctx, pcs, pcsRef, picRef, CallRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src,
+                        fx.src16, fx.strideSrc, 0, 0, 1, 10);
+    REQUIRE(rec.calls.size() == 1);
+    const auto& c = rec.calls[0];
+    CHECK(c.mvX == 24);   // 3 * 8
+    CHECK(c.mvY == -16);  // -2 * 8
+    // hbd: the reference descriptor is BUILT (offsets into altref).
+    REQUIRE(c.hasPicRef);
+    CHECK(c.picRef.yBuffer ==
+          reinterpret_cast<std::uint8_t*>(refY.data() + 12 + 70 * 12));
+    CHECK(c.picRef.uBuffer ==
+          reinterpret_cast<std::uint8_t*>(refU.data() + (12 >> 1) + 36 * (12 >> 1)));
+    CHECK(c.picRef.border == 12);
+    CHECK(c.picRef.yStride == 70);
+    CHECK(c.picRef.width == 64);
+    // The prediction descriptor carries the uint16 pred buffers through
+    // the uint8 fields (the CONVERT_TO_SHORTPTR precedent).
+    CHECK(c.prediction.yBuffer == reinterpret_cast<std::uint8_t*>(fx.predY16.data()));
+    CHECK(c.sp.isHighbd == 1);
+    CHECK(c.sp.encoderBitDepth == 10);
+}
+
+TEST_CASE("l9 temporal tf32x32SubPelSearch idx quadrant seeding") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 0;
+    ctx.ctrls.quarterPelMode = 0;
+    ctx.ctrls.eightPelMode = 0;
+    ctx.ctrls.subSamplingShift = 1;
+    ctx.idx32x32 = 2;  // idx_x = 0, idx_y = 1
+    for (int i = 0; i < 4; ++i) ctx.pBestMv32x32[i] = ((i + 1) << 16) | (0xFFFEu - i);
+    TfPcs pcs{};
+    pcs.miRows = 48;
+    pcs.miCols = 48;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    CallRecorder rec;
+    tf32x32SubPelSearch(ctx, pcs, pcsRef, picRef, CallRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src,
+                        fx.src16, fx.strideSrc, 96, 160, 1, 8);
+    REQUIRE(rec.calls.size() == 1);
+    const auto& c = rec.calls[0];
+    // mv[2] = (x = 0xFFFC = -4 -> *8 = -32, y = 3 -> *8 = 24).
+    CHECK(c.mvX == -32);
+    CHECK(c.mvY == 24);
+    // pu = sb + idx*32: (96, 160+32=192); mirow = 192>>2 = 48, micol = 96>>2 = 24.
+    CHECK(c.sp.puOriginX == 96);
+    CHECK(c.sp.puOriginY == 192);
+    CHECK(c.mbToTopEdge == -(48 * 32));
+    CHECK(c.mbToBottomEdge == ((48 - 8 - 48) * 32));   // -256
+    CHECK(c.mbToLeftEdge == -(24 * 32));
+    CHECK(c.mbToRightEdge == ((48 - 8 - 24) * 32));    // 512
+    CHECK(c.sp.bsize == 32);
+    CHECK(c.sp.idxX == 0);
+    CHECK(c.sp.idxY == 1);
+    CHECK(c.sp.localOriginX == 0);
+    CHECK(c.sp.localOriginY == 32);
+    // The seeded slot was idx 2; the value-init carrier's other slots were
+    // never touched by this call.
+    CHECK(ctx.tf32x32BlockError[2] != 2147483647u);
+    CHECK(ctx.tf32x32BlockError[0] == 0);
+    CHECK(ctx.tf32x32BlockError[1] == 0);
+    CHECK(ctx.tf32x32BlockError[3] == 0);
+}
+
+TEST_CASE("l9 temporal tf16x16SubPelSearch four-quadrant walk") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 0;
+    ctx.ctrls.quarterPelMode = 0;
+    ctx.ctrls.eightPelMode = 0;
+    ctx.ctrls.subSamplingShift = 1;
+    ctx.idx32x32 = 1;
+    for (int i = 0; i < 16; ++i) ctx.pBestMv16x16[i] = static_cast<std::uint32_t>((i * 3) << 16 | (i * 7 + 1));
+    TfPcs pcs{};
+    pcs.miRows = 40;
+    pcs.miCols = 40;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    CallRecorder rec;
+    tf16x16SubPelSearch(ctx, pcs, pcsRef, picRef, CallRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src,
+                        fx.src16, fx.strideSrc, 64, 32, 1, 8);
+    // Four subpel searches, one per 16x16 quadrant.
+    REQUIRE(rec.calls.size() == 4);
+    for (unsigned k = 0; k < 4; ++k) {
+        const std::uint32_t puIndex = idx32x32ToIdx16x16[1][k];
+        const std::uint32_t idxY = subblockXy16x16[puIndex][0];
+        const std::uint32_t idxX = subblockXy16x16[puIndex][1];
+        const std::uint32_t mvIndex = tab16x16[puIndex];
+        const auto& c = rec.calls[k];
+        CHECK(c.sp.puOriginX == 64 + idxX * 16);
+        CHECK(c.sp.puOriginY == 32 + idxY * 16);
+        CHECK(c.sp.idxX == idxX);
+        CHECK(c.sp.idxY == idxY);
+        // Seed: (x = (i*7+1), y = i*3) each *8, low 16 signed.
+        const std::int16_t wantX = static_cast<std::int16_t>(mvIndex * 7 + 1);
+        const std::int16_t wantY = static_cast<std::int16_t>(mvIndex * 3);
+        CHECK(c.mvX == static_cast<std::int16_t>(wantX * 8));
+        CHECK(c.mvY == static_cast<std::int16_t>(wantY * 8));
+        CHECK(ctx.tf16x16BlockError[4 + k] != 2147483647ull);
+    }
+    // Only idx_32x32 = 1's four slots were seeded; slots 0-3 were never
+    // written by this call.
+    for (int slot = 0; slot < 4; ++slot) CHECK(ctx.tf16x16BlockError[slot] == 0ull);
+}
+
+TEST_CASE("l9 temporal tf8x8SubPelSearch sixteen-quadrant walk") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 0;
+    ctx.ctrls.quarterPelMode = 0;
+    ctx.ctrls.eightPelMode = 0;
+    ctx.ctrls.subSamplingShift = 0;
+    ctx.idx32x32 = 3;
+    for (int i = 0; i < 64; ++i) ctx.pBestMv8x8[i] = static_cast<std::uint32_t>((i) << 16 | ((2 * i) + 1));
+    TfPcs pcs{};
+    pcs.miRows = 64;
+    pcs.miCols = 64;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    CallRecorder rec;
+    tf8x8SubPelSearch(ctx, pcs, pcsRef, picRef, CallRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src,
+                      fx.src16, fx.strideSrc, 192, 128, 1, 8);
+    REQUIRE(rec.calls.size() == 16);
+    for (unsigned i16 = 0; i16 < 4; ++i16) {
+        for (unsigned i8 = 0; i8 < 4; ++i8) {
+            const std::uint32_t puIndex = idx32x32ToIdx8x8[3][i16][i8];
+            const std::uint32_t idxY = subblockXy8x8[puIndex][0];
+            const std::uint32_t idxX = subblockXy8x8[puIndex][1];
+            const std::uint32_t mvIndex = tab8x8[puIndex];
+            const auto& c = rec.calls[i16 * 4 + i8];
+            CHECK(c.sp.puOriginX == 192 + idxX * 8);
+            CHECK(c.sp.puOriginY == 128 + idxY * 8);
+            const std::int16_t wantX = static_cast<std::int16_t>(2 * mvIndex + 1);
+            const std::int16_t wantY = static_cast<std::int16_t>(mvIndex);
+            CHECK(c.mvX == static_cast<std::int16_t>(wantX * 8));
+            CHECK(c.mvY == static_cast<std::int16_t>(wantY * 8));
+            CHECK(ctx.tf8x8BlockError[3 * 16 + 4 * i16 + i8] != 2147483647ull);
+        }
+    }
+    // Other 32x32 slots untouched (value-init zeros).
+    CHECK(ctx.tf8x8BlockError[0] == 0ull);
+    CHECK(ctx.tf8x8BlockError[47] == 0ull);
 }

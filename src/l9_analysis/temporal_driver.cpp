@@ -49,10 +49,327 @@ const TfVarianceFn16 kTfMefnVfHbd10[8] = {
     highbd10Var16x16, highbd10Var16x8,  highbd10Var8x8,   highbd10Var8x4,
 };
 
+// filter.h:64-68 av1_make_interp_filters CARRY (y low 16, x high 16) and
+// the InterpFilter values (definitions.h:818-827) the drivers use.
+enum TfInterpFilter { kTfEighttapRegular = 0, kTfMultitapSharp = 2, kTfBilinear = 3 };
+
+std::uint32_t tfMakeInterpFilters(std::uint32_t yFilter, std::uint32_t xFilter) {
+    const std::uint16_t y16 = static_cast<std::uint16_t>(yFilter & 0xFFFF);
+    const std::uint16_t x16 = static_cast<std::uint16_t>(xFilter & 0xFFFF);
+    return y16 | (static_cast<std::uint32_t>(x16) << 16);
+}
+
+// The shared subpel-driver scaffolding (temporal_filtering.c:1674-1750 and
+// per-geometry twins): the prediction descriptor (border 0, y_stride
+// TF_BW, chroma TF_BW>>ss_x) and, at hbd, the reference descriptor
+// (altref_buffer_highbd + the pic_ptr_ref border offsets; border/strides/
+// dims/bit_inc copied from pic_ptr_ref).
+void tfBuildPredictionDesc(TfPicDesc& prediction, const std::uint8_t* const* pred,
+                           const std::uint16_t* const* pred16bit, bool isHighbd, std::uint32_t ssX) {
+    prediction.border = 0;
+    prediction.yStride = kTfBw;
+    prediction.uStride = static_cast<std::uint16_t>(kTfBw) >> ssX;
+    prediction.vStride = static_cast<std::uint16_t>(kTfBw) >> ssX;
+    if (!isHighbd) {
+        prediction.yBuffer = const_cast<std::uint8_t*>(pred[0]);
+        prediction.uBuffer = const_cast<std::uint8_t*>(pred[1]);
+        prediction.vBuffer = const_cast<std::uint8_t*>(pred[2]);
+    } else {
+        prediction.yBuffer = reinterpret_cast<std::uint8_t*>(const_cast<std::uint16_t*>(pred16bit[0]));
+        prediction.uBuffer = reinterpret_cast<std::uint8_t*>(const_cast<std::uint16_t*>(pred16bit[1]));
+        prediction.vBuffer = reinterpret_cast<std::uint8_t*>(const_cast<std::uint16_t*>(pred16bit[2]));
+    }
+}
+
+void tfBuildReferenceDescHbd(TfPicDesc& reference, TfPcs& pcsRef, const TfPicDesc& picRef, std::uint32_t ssX) {
+    // ADD_OFFSET_OR_NULL(altref_buffer_highbd[P], border + stride*border)
+    // (the reference's :1696-1704); the chroma offsets are >> ss_x with
+    // the pic's u/v strides.
+    reference.yBuffer = reinterpret_cast<std::uint8_t*>(pcsRef.altrefBufferHighbd[0] + picRef.border +
+                                                        static_cast<std::uint32_t>(picRef.yStride) * picRef.border);
+    reference.uBuffer = reinterpret_cast<std::uint8_t*>(pcsRef.altrefBufferHighbd[1] + (picRef.border >> ssX) +
+                                                        static_cast<std::uint32_t>(picRef.uStride) *
+                                                            (picRef.border >> ssX));
+    reference.vBuffer = reinterpret_cast<std::uint8_t*>(pcsRef.altrefBufferHighbd[2] + (picRef.border >> ssX) +
+                                                        static_cast<std::uint32_t>(picRef.vStride) *
+                                                            (picRef.border >> ssX));
+    reference.border = picRef.border;
+    reference.yStride = picRef.yStride;
+    reference.uStride = picRef.uStride;
+    reference.vStride = picRef.vStride;
+    reference.width = picRef.width;
+    reference.height = picRef.height;
+}
+
+// The mb_to_*_edge carrier (motion_estimation.h:38-41): the reference's
+// per-geometry form, mirow/micol from the pu origin.
+TfBlkEdges tfBuildBlkEdges(const TfPcs& pcs, int mirow, int micol, int miSizeHigh, int miSizeWide) {
+    TfBlkEdges e;
+    e.mbToTopEdge = -static_cast<std::int32_t>((mirow * 4 /*MI_SIZE*/) * 8);
+    e.mbToBottomEdge = ((pcs.miRows - miSizeHigh - mirow) * 4 /*MI_SIZE*/) * 8;
+    e.mbToLeftEdge = -static_cast<std::int32_t>((micol * 4 /*MI_SIZE*/) * 8);
+    e.mbToRightEdge = ((pcs.miCols - miSizeWide - micol) * 4 /*MI_SIZE*/) * 8;
+    return e;
+}
+
 }  // namespace
 
-// C_DEFAULT/variance.c:184-190 VAR(W, H) carries at the two geometries the
-// landed surface covers only in the offs-folded shape.
+// temporal_filtering.c:1660-1768, 1:1.
+void tf64x64SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth) {
+    std::uint32_t interpFilters;
+    if (meCtx.ctrls.use2tap) {
+        interpFilters = tfMakeInterpFilters(kTfBilinear, kTfBilinear);
+    } else {
+        interpFilters = tfMakeInterpFilters(kTfEighttapRegular, kTfEighttapRegular);
+    }
+
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);  // SVT_EFFECTIVE_BIT_DEPTH != 8
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+    std::uint32_t bsize = 64;
+
+    std::uint16_t localOriginX = 0;
+    std::uint16_t localOriginY = 0;
+    std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+    std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+    const std::int32_t mirow = puOriginY >> 2 /*MI_SIZE_LOG2*/;
+    const std::int32_t micol = puOriginX >> 2 /*MI_SIZE_LOG2*/;
+
+    const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 16 /*mi_size_high[64X64]*/,
+                                                16 /*mi_size_wide[64X64]*/);
+
+    // Set the starting MV and distortion
+    meCtx.tf64x64BlockError = 2147483647 /*INT_MAX*/;
+    meCtx.tf64x64MvX = (meCtx.ctrls.usePred64x64OnlyTh == static_cast<std::uint8_t>(~0))
+        ? static_cast<std::int16_t>(meCtx.hmeScX * 8)
+        : static_cast<std::int16_t>(static_cast<std::int16_t>(meCtx.pBestMv64x64 & 0xFFFF) * 8);
+    meCtx.tf64x64MvY = (meCtx.ctrls.usePred64x64OnlyTh == static_cast<std::uint8_t>(~0))
+        ? static_cast<std::int16_t>(meCtx.hmeScY * 8)
+        : static_cast<std::int16_t>(static_cast<std::int16_t>(meCtx.pBestMv64x64 >> 16) * 8);
+
+    TfSubpelSearchParams tfSpParam;
+    tfSpParam.subsamplingShift = meCtx.ctrls.subSamplingShift;
+    tfSpParam.interpFilters = interpFilters;
+    tfSpParam.puOriginX = puOriginX;
+    tfSpParam.puOriginY = puOriginY;
+    tfSpParam.localOriginX = localOriginX;
+    tfSpParam.localOriginY = localOriginY;
+    tfSpParam.bsize = bsize;
+    tfSpParam.isHighbd = isHighbd ? 1 : 0;
+    tfSpParam.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+    tfSpParam.idxX = 0;
+    tfSpParam.idxY = 0;
+
+    // Check centre position
+    tfSubpelSearch(meCtx, &tfSpParam, unipred, unipredCtx, blkEdges, !isHighbd ? &picRef : &reference, &prediction,
+                   pred, pred16bit, stridePred, src, src16bit, strideSrc, &meCtx.tf64x64BlockError,
+                   &meCtx.tf64x64MvX, &meCtx.tf64x64MvY);
+}
+
+// temporal_filtering.c:1770-1878, 1:1.
+void tf32x32SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth) {
+    std::uint32_t interpFilters;
+    if (meCtx.ctrls.use2tap) {
+        interpFilters = tfMakeInterpFilters(kTfBilinear, kTfBilinear);
+    } else {
+        interpFilters = tfMakeInterpFilters(kTfEighttapRegular, kTfEighttapRegular);
+    }
+
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+    std::uint32_t bsize = 32;
+    std::uint32_t idx32x32 = meCtx.idx32x32;
+    std::uint32_t idxX = idx32x32 & 0x1;
+    std::uint32_t idxY = idx32x32 >> 1;
+    std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+    std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+    std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+    std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+    const std::int32_t mirow = puOriginY >> 2;
+    const std::int32_t micol = puOriginX >> 2;
+
+    const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 8 /*mi_size_high[32X32]*/,
+                                                8 /*mi_size_wide[32X32]*/);
+
+    const std::uint32_t mvIndex = idx32x32;
+    // Set starting MV and distortion
+    // AV1 MVs are always in 1/8th pel precision.
+    meCtx.tf32x32BlockError[idx32x32] = 2147483647;
+    meCtx.tf32x32MvX[idx32x32] = static_cast<std::int16_t>(
+        static_cast<std::int16_t>(meCtx.pBestMv32x32[mvIndex] & 0xFFFF) * 8);
+    meCtx.tf32x32MvY[idx32x32] = static_cast<std::int16_t>(
+        static_cast<std::int16_t>(meCtx.pBestMv32x32[mvIndex] >> 16) * 8);
+
+    TfSubpelSearchParams tfSpParam;
+    tfSpParam.subsamplingShift = meCtx.ctrls.subSamplingShift;
+    tfSpParam.interpFilters = interpFilters;
+    tfSpParam.puOriginX = puOriginX;
+    tfSpParam.puOriginY = puOriginY;
+    tfSpParam.localOriginX = localOriginX;
+    tfSpParam.localOriginY = localOriginY;
+    tfSpParam.bsize = bsize;
+    tfSpParam.isHighbd = isHighbd ? 1 : 0;
+    tfSpParam.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+    tfSpParam.idxX = idxX;
+    tfSpParam.idxY = idxY;
+
+    // Perform subpel search for this block
+    tfSubpelSearch(meCtx, &tfSpParam, unipred, unipredCtx, blkEdges, !isHighbd ? &picRef : &reference, &prediction,
+                   pred, pred16bit, stridePred, src, src16bit, strideSrc, &meCtx.tf32x32BlockError[idx32x32],
+                   &meCtx.tf32x32MvX[idx32x32], &meCtx.tf32x32MvY[idx32x32]);
+}
+
+// temporal_filtering.c:1880-1988, 1:1.
+void tf16x16SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth) {
+    // (the reference uses EIGHTTAP_REGULAR unconditionally here, :1884 -
+    // no use_2tap check)
+    const std::uint32_t interpFilters = tfMakeInterpFilters(kTfEighttapRegular, kTfEighttapRegular);
+
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+
+    std::uint32_t bsize = 16;
+    std::uint32_t idx32x32 = meCtx.idx32x32;
+    for (std::uint32_t idx16x16 = 0; idx16x16 < 4; idx16x16++) {
+        std::uint32_t puIndex = idx32x32ToIdx16x16[idx32x32][idx16x16];
+
+        std::uint32_t idxY = subblockXy16x16[puIndex][0];
+        std::uint32_t idxX = subblockXy16x16[puIndex][1];
+        std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+        std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+        std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+        std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+        const std::int32_t mirow = puOriginY >> 2;
+        const std::int32_t micol = puOriginX >> 2;
+
+        const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 4 /*mi_size_high[16X16]*/,
+                                                    4 /*mi_size_wide[16X16]*/);
+
+        TfSubpelSearchParams tfSpParam;
+        tfSpParam.subsamplingShift = meCtx.ctrls.subSamplingShift;
+        tfSpParam.interpFilters = interpFilters;
+        tfSpParam.puOriginX = puOriginX;
+        tfSpParam.puOriginY = puOriginY;
+        tfSpParam.localOriginX = localOriginX;
+        tfSpParam.localOriginY = localOriginY;
+        tfSpParam.bsize = bsize;
+        tfSpParam.isHighbd = isHighbd ? 1 : 0;
+        tfSpParam.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+        tfSpParam.idxX = idxX;
+        tfSpParam.idxY = idxY;
+
+        const std::uint32_t mvIndex = tab16x16[puIndex];
+        // Set starting MV and distortion
+        meCtx.tf16x16BlockError[idx32x32 * 4 + idx16x16] = 2147483647;
+        // AV1 MVs are always in 1/8th pel precision.
+        meCtx.tf16x16MvX[idx32x32 * 4 + idx16x16] = static_cast<std::int16_t>(
+            static_cast<std::int16_t>(meCtx.pBestMv16x16[mvIndex] & 0xFFFF) * 8);
+        meCtx.tf16x16MvY[idx32x32 * 4 + idx16x16] = static_cast<std::int16_t>(
+            static_cast<std::int16_t>(meCtx.pBestMv16x16[mvIndex] >> 16) * 8);
+
+        // Perform subpel search for the block
+        tfSubpelSearch(meCtx, &tfSpParam, unipred, unipredCtx, blkEdges, !isHighbd ? &picRef : &reference,
+                       &prediction, pred, pred16bit, stridePred, src, src16bit, strideSrc,
+                       &meCtx.tf16x16BlockError[idx32x32 * 4 + idx16x16],
+                       &meCtx.tf16x16MvX[idx32x32 * 4 + idx16x16], &meCtx.tf16x16MvY[idx32x32 * 4 + idx16x16]);
+    }
+}
+
+// temporal_filtering.c:1990-2100, 1:1.
+void tf8x8SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                       TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                       const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                       const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                       const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                       std::uint32_t ssX, int encoderBitDepth) {
+    const std::uint32_t interpFilters = tfMakeInterpFilters(kTfEighttapRegular, kTfEighttapRegular);
+
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+
+    std::uint32_t bsize = 8;
+    std::uint32_t idx32x32 = meCtx.idx32x32;
+    for (std::uint32_t idx16x16 = 0; idx16x16 < 4; idx16x16++) {
+        for (std::uint32_t idx8x8 = 0; idx8x8 < 4; idx8x8++) {
+            std::uint32_t puIndex = idx32x32ToIdx8x8[idx32x32][idx16x16][idx8x8];
+
+            std::uint32_t idxY = subblockXy8x8[puIndex][0];
+            std::uint32_t idxX = subblockXy8x8[puIndex][1];
+            std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+            std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+            std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+            std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+            const std::int32_t mirow = puOriginY >> 2;
+            const std::int32_t micol = puOriginX >> 2;
+
+            const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 2 /*mi_size_high[8X8]*/,
+                                                        2 /*mi_size_wide[8X8]*/);
+
+            TfSubpelSearchParams tfSpParam;
+            tfSpParam.subsamplingShift = meCtx.ctrls.subSamplingShift;
+            tfSpParam.interpFilters = interpFilters;
+            tfSpParam.puOriginX = puOriginX;
+            tfSpParam.puOriginY = puOriginY;
+            tfSpParam.localOriginX = localOriginX;
+            tfSpParam.localOriginY = localOriginY;
+            tfSpParam.bsize = bsize;
+            tfSpParam.isHighbd = isHighbd ? 1 : 0;
+            tfSpParam.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+            tfSpParam.idxX = idxX;
+            tfSpParam.idxY = idxY;
+
+            const std::uint32_t mvIndex = tab8x8[puIndex];
+            // Set starting MV and distortion
+            meCtx.tf8x8BlockError[idx32x32 * 16 + 4 * idx16x16 + idx8x8] = 2147483647;
+            // AV1 MVs are always in 1/8th pel precision.
+            meCtx.tf8x8MvX[idx32x32 * 16 + 4 * idx16x16 + idx8x8] = static_cast<std::int16_t>(
+                static_cast<std::int16_t>(meCtx.pBestMv8x8[mvIndex] & 0xFFFF) * 8);
+            meCtx.tf8x8MvY[idx32x32 * 16 + 4 * idx16x16 + idx8x8] = static_cast<std::int16_t>(
+                static_cast<std::int16_t>(meCtx.pBestMv8x8[mvIndex] >> 16) * 8);
+
+            // Search subpel for this block
+            tfSubpelSearch(meCtx, &tfSpParam, unipred, unipredCtx, blkEdges, !isHighbd ? &picRef : &reference,
+                           &prediction, pred, pred16bit, stridePred, src, src16bit, strideSrc,
+                           &meCtx.tf8x8BlockError[idx32x32 * 16 + 4 * idx16x16 + idx8x8],
+                           &meCtx.tf8x8MvX[idx32x32 * 16 + 4 * idx16x16 + idx8x8],
+                           &meCtx.tf8x8MvY[idx32x32 * 16 + 4 * idx16x16 + idx8x8]);
+        }
+    }
+}
 std::uint32_t variance16x16TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
                                   std::uint32_t* sse) {
     int sum;
@@ -71,6 +388,7 @@ std::uint32_t variance8x8TwoBuf(const std::uint8_t* a, int aStride, const std::u
 
 // temporal_filtering.c:1431-1529, 1:1.
 void checkPosition(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn unipred, void* unipredCtx,
+                   const TfBlkEdges& blkEdges, const TfPicDesc* picRef, const TfPicDesc* prediction,
                    const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
                    const std::uint32_t* stridePred, const std::uint8_t* const* src,
                    const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
@@ -100,6 +418,12 @@ void checkPosition(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn un
     call.mvY = static_cast<std::int16_t>(tfSpParam->mvY + tfSpParam->yd);
     call.subsamplingClip =
         (tfSpParam->xd == 0 && tfSpParam->yd == 0) ? tfSpParam->subsamplingShift : 0;
+    call.mbToTopEdge = blkEdges.mbToTopEdge;
+    call.mbToBottomEdge = blkEdges.mbToBottomEdge;
+    call.mbToLeftEdge = blkEdges.mbToLeftEdge;
+    call.mbToRightEdge = blkEdges.mbToRightEdge;
+    call.picRef = picRef;
+    call.prediction = prediction;
     unipred(call, unipredCtx);
 
     TfVarGeom varGeom = kVar64x64;
@@ -245,6 +569,7 @@ void deriveTf32x32BlockSplitFlag(TfCtx& meCtx) {
 
 // temporal_filtering.c:1536-1658, 1:1.
 void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn unipred, void* unipredCtx,
+                    const TfBlkEdges& blkEdges, const TfPicDesc* picRef, const TfPicDesc* prediction,
                     const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
                     const std::uint32_t* stridePred, const std::uint8_t* const* src,
                     const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
@@ -255,8 +580,8 @@ void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn u
     tfSpParam->mvY = *bestMvY;
     tfSpParam->xd = 0;
     tfSpParam->yd = 0;
-    checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit, strideSrc,
-                  bestDist, bestMvX, bestMvY);
+    checkPosition(meCtx, tfSpParam, unipred, unipredCtx, blkEdges, picRef, prediction, pred, pred16bit, stridePred,
+                  src, src16bit, strideSrc, bestDist, bestMvX, bestMvY);
 
     // Perform 1/2 Pel MV Refinement
     if (meCtx.ctrls.halfPelMode) {
@@ -271,8 +596,8 @@ void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn u
 
                 tfSpParam->xd = i;
                 tfSpParam->yd = j;
-                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
-                              strideSrc, bestDist, bestMvX, bestMvY);
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, blkEdges, picRef, prediction, pred, pred16bit,
+                              stridePred, src, src16bit, strideSrc, bestDist, bestMvX, bestMvY);
             }
         }
     }
@@ -290,8 +615,8 @@ void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn u
 
                 tfSpParam->xd = i;
                 tfSpParam->yd = j;
-                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
-                              strideSrc, bestDist, bestMvX, bestMvY);
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, blkEdges, picRef, prediction, pred, pred16bit,
+                              stridePred, src, src16bit, strideSrc, bestDist, bestMvX, bestMvY);
             }
         }
     }
@@ -309,8 +634,8 @@ void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn u
 
                 tfSpParam->xd = i;
                 tfSpParam->yd = j;
-                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
-                              strideSrc, bestDist, bestMvX, bestMvY);
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, blkEdges, picRef, prediction, pred, pred16bit,
+                              stridePred, src, src16bit, strideSrc, bestDist, bestMvX, bestMvY);
             }
         }
     }

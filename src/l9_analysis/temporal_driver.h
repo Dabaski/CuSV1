@@ -19,10 +19,13 @@ namespace temporal {
 // PLANE_Y/U/V = 0/1/2, MAX_PLANES = 3 (definitions.h:683, the Plane enum).
 constexpr std::uint32_t kMaxPlanes = 3;
 
+// The SequenceControlSet walls flattened onto the pcs carrier: the AV1
+// common mi grid (pcs->av1_cm->mi_rows/mi_cols) the mb-edge setup reads.
 // TfControls (definitions.h:158-233), the fields the TF drivers consume.
 // Field order below is the reference's order; the numeric types are the
 // reference's types.
 struct TfCtrls {
+    std::uint8_t use2tap;               // definitions.h:207
     std::uint8_t chromaLvl;             // definitions.h:163
     std::uint8_t useZzBasedFilter;      // :166
     std::uint8_t halfPelMode;           // :190
@@ -135,15 +138,59 @@ struct TfSubpelSearchParams {
 // svt_aom_simple_luma_unipred (enc_inter_prediction.c:2682,
 // enc_inter_prediction.h:35 - the A3 inter-prediction surface, not landed).
 // The injection seam carries exactly the reference call's resolved inputs;
-// the reference's scs/sf_identity/blk_ptr/pic_ptr_ref/prediction_ptr walls
-// stay in the caller's closure.
+// the reference's scs/sf_identity walls stay in the caller's closure.
 struct TfUnipredCall {
     const TfSubpelSearchParams* sp;  // interp filters / origins / bsize / bit depth
     std::int16_t mvX;                // mv.x = tf_sp_param->mv_x + xd (:1456)
     std::int16_t mvY;                // mv.y = tf_sp_param->mv_y + yd (:1457)
     std::uint8_t subsamplingClip;    // xd == 0 && yd == 0 ? subsampling_shift : 0 (:1473)
+    // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), built by
+    // the subpel drivers per block.
+    std::int32_t mbToTopEdge;
+    std::int32_t mbToBottomEdge;
+    std::int32_t mbToLeftEdge;
+    std::int32_t mbToRightEdge;
+    // the picture descriptors the wall consumes: !is_highbd ? pic_ptr_ref
+    // : the driver-built reference_ptr, and the driver-built
+    // prediction_ptr (the hbd descriptor carries uint16 buffers through
+    // the uint8 fields - the CS1/LR1 CONVERT_TO_SHORTPTR precedent).
+    const struct TfPicDesc* picRef;
+    const struct TfPicDesc* prediction;
 };
 using TfUnipredFn = void (*)(const TfUnipredCall& call, void* unipredCtx);
+
+// EbPictureBufferDesc (pic_buffer_desc.h:34-103), the fields the TF
+// drivers read or build: the three plane buffers, strides, dims, border.
+struct TfPicDesc {
+    std::uint8_t* yBuffer;  // :41
+    std::uint8_t* uBuffer;  // :42
+    std::uint8_t* vBuffer;  // :43
+    std::uint16_t yStride;  // :64
+    std::uint16_t uStride;  // :65
+    std::uint16_t vStride;  // :66
+    std::uint16_t width;    // :95
+    std::uint16_t height;   // :96
+    std::uint16_t border;   // :92
+};
+
+// The PictureParentControlSet carrier (pcs.h): the fields the subpel and
+// inter-prediction drivers read.
+struct TfPcs {
+    std::int32_t miRows;  // pcs->av1_cm->mi_rows
+    std::int32_t miCols;  // pcs->av1_cm->mi_cols
+    // pcs_ref->altref_buffer_highbd[3] (pcs.h:1018) - the hbd reference
+    // planes the subpel drivers' reference_ptr setup offsets.
+    std::uint16_t* altrefBufferHighbd[3];
+};
+
+// BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
+// int32 edge bounds the drivers build per block.
+struct TfBlkEdges {
+    std::int32_t mbToTopEdge;
+    std::int32_t mbToBottomEdge;
+    std::int32_t mbToLeftEdge;
+    std::int32_t mbToRightEdge;
+};
 
 // temporal_filtering.c:1431-1529: 1:1 port of svt_check_position over the
 // carrier. The early gates (:1436-1452), the candidate mv (:1455-1457), the
@@ -154,10 +201,50 @@ using TfUnipredFn = void (*)(const TfUnipredCall& call, void* unipredCtx);
 // strides at subsampling (:1501-1505), and the strict-< best update
 // (:1524-1528).
 void checkPosition(TfCtx& ctx, TfSubpelSearchParams* sp, TfUnipredFn unipred, void* unipredCtx,
+                   const TfBlkEdges& blkEdges, const TfPicDesc* picRef, const TfPicDesc* prediction,
                    const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
                    const std::uint32_t* stridePred, const std::uint8_t* const* src,
                    const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
                    std::int16_t* bestMvX, std::int16_t* bestMvY);
+
+// temporal_filtering.c:1660-2100: 1:1 ports of the four per-geometry subpel
+// drivers. Each builds the local BlkStruct/MacroBlockD edge carrier
+// (mirow/micol from the pu origin, the MI_SIZE edges), the prediction
+// descriptor (border 0, y_stride TF_BW, chroma TF_BW>>ss_x) and - at hbd -
+// the reference descriptor (altref_buffer_highbd + the border offsets), then
+// seeds the starting MV/INT_MAX distortion from the p_best_mv*/hme carriers
+// and runs tfSubpelSearch. 64x64: the use_pred_64x64_only_th == ~0 special
+// case seeds from search_results[0][0].hme_sc_*8 (:1732-1737); 32x32: the
+// me_ctx->idx_32x32 quadrant (:1826-1830); 16x16: the 4-quadrant
+// idx_32x32_to_idx_16x16/subblock_xy_16x16/tab16x16 walk (:1934-1987);
+// 8x8: the 16-quadrant idx_32x32_to_idx_8x8/subblock_xy_8x8/tab8x8 walk
+// (:2044-2098). The interp filter: use_2tap selects BILINEAR else
+// EIGHTTAP_REGULAR at 64/32 (both axes); 16/16 and 8x8 use EIGHTTAP_REGULAR
+// unconditionally (:1884, :1994).
+void tf64x64SubPelSearch(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth);
+void tf32x32SubPelSearch(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth);
+void tf16x16SubPelSearch(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                         TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                         const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                         const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                         const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                         std::uint32_t ssX, int encoderBitDepth);
+void tf8x8SubPelSearch(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                       TfUnipredFn unipred, void* unipredCtx, const std::uint8_t* const* pred,
+                       const std::uint16_t* const* pred16bit, const std::uint32_t* stridePred,
+                       const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                       const std::uint32_t* strideSrc, std::uint32_t sbOriginX, std::uint32_t sbOriginY,
+                       std::uint32_t ssX, int encoderBitDepth);
 
 // C_DEFAULT/variance.c:184-190 VAR(W, H) carries at the two geometries the
 // landed analysis:: surface covers only in the offs-folded single-buffer
@@ -174,6 +261,7 @@ std::uint32_t variance8x8TwoBuf(const std::uint8_t* a, int aStride, const std::u
 // and eight (:1632, +-1) refinements, each gated on its tf_ctrls mode, each
 // refreshing mv_x/y from the running best and skipping (0, 0).
 void tfSubpelSearch(TfCtx& ctx, TfSubpelSearchParams* sp, TfUnipredFn unipred, void* unipredCtx,
+                    const TfBlkEdges& blkEdges, const TfPicDesc* picRef, const TfPicDesc* prediction,
                     const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
                     const std::uint32_t* stridePred, const std::uint8_t* const* src,
                     const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
