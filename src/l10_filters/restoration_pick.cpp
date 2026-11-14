@@ -1392,6 +1392,207 @@ void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
     }
 }
 
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg.
+// ---------------------------------------------------------------------------
+
+// finer_tile_search_wiener_seg (restoration_pick.c:1041-:1152). 1:1.
+std::int64_t finerTileSearchWienerSeg(const RestSearchCtxt* rsc,
+    const restoration::RestorationTileLimits* limits, const restoration::Av1PixelRect* tile,
+    restoration::RestorationUnitInfo* rui, std::int32_t wiener_win) {
+    const RestCm* cm = rsc->cm;
+    const std::int32_t plane_off = (wienerWin - wiener_win) >> 1;
+    std::int64_t err = tryRestorationUnitSeg(rsc, limits, tile, rui);
+    restoration::WienerInfo* plane_wiener = &rui->wiener_info;
+
+    if (cm->wnFilterCtrls.useRefinement) {
+        const std::int32_t start_step = 4;
+        const std::int32_t end_step = cm->wnFilterCtrls.maxOneRefinementStep ? 4 : 1;
+        std::int64_t err2;
+        const std::int32_t tap_min[] = {wienerFiltTap0Minv, wienerFiltTap1Minv, wienerFiltTap2Minv};
+        const std::int32_t tap_max[] = {wienerFiltTap0Maxv, wienerFiltTap1Maxv, wienerFiltTap2Maxv};
+        for (std::int32_t s = start_step; s >= end_step; s >>= 1) {
+            for (std::int32_t p = plane_off; p < wienerHalfwin; ++p) {
+                std::int32_t skip = 0;
+                do {
+                    if (plane_wiener->hfilter[p] - s >= tap_min[p]) {
+                        plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] - s);
+                        plane_wiener->hfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] - s);
+                        plane_wiener->hfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] + 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] + s);
+                            plane_wiener->hfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] + s);
+                            plane_wiener->hfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] - 2 * s);
+                        } else {
+                            err = err2;
+                            skip = 1;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+                if (skip) {
+                    break;
+                }
+                do {
+                    if (plane_wiener->hfilter[p] + s <= tap_max[p]) {
+                        plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] + s);
+                        plane_wiener->hfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] + s);
+                        plane_wiener->hfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] - 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] - s);
+                            plane_wiener->hfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] - s);
+                            plane_wiener->hfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] + 2 * s);
+                        } else {
+                            err = err2;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+            }
+            for (std::int32_t p = plane_off; p < wienerHalfwin; ++p) {
+                std::int32_t skip = 0;
+                do {
+                    if (plane_wiener->vfilter[p] - s >= tap_min[p]) {
+                        plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] - s);
+                        plane_wiener->vfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] - s);
+                        plane_wiener->vfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] + 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] + s);
+                            plane_wiener->vfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] + s);
+                            plane_wiener->vfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] - 2 * s);
+                        } else {
+                            err = err2;
+                            skip = 1;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+                if (skip) {
+                    break;
+                }
+                do {
+                    if (plane_wiener->vfilter[p] + s <= tap_max[p]) {
+                        plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] + s);
+                        plane_wiener->vfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] + s);
+                        plane_wiener->vfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] - 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] - s);
+                            plane_wiener->vfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] - s);
+                            plane_wiener->vfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] + 2 * s);
+                        } else {
+                            err = err2;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+            }
+        }
+    }
+    return err;
+}
+
+// search_wiener_seg (restoration_pick.c:1306-:1380). 1:1.
+void searchWienerSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+    const RestCm* cm = rsc->cm;
+    const WnFilterCtrls* wn_ctrls = &cm->wnFilterCtrls;
+    assert(wn_ctrls->filterTapLvl == 1 || wn_ctrls->filterTapLvl == 2);
+    const std::int32_t wn_luma = wn_ctrls->filterTapLvl == 1 ? wienerWin : wienerWinChroma;
+
+    const std::int32_t wiener_win = rsc->plane == 0 ? wn_luma : wienerWinChroma;
+
+    restoration::RestorationUnitInfo rui;
+    std::memset(&rui, 0, sizeof(rui));
+    rui.restoration_type = restoration::RESTORE_WIENER;
+    // Check whether you can use the filter coeffs from previous frames; if not, must generate new coeffs
+    if (wn_ctrls->usePrevFrameCoeffs && !cm->frameIsIntraOnly &&
+        cm->rstInfo[rsc->plane].unitInfo[rest_unit_idx].restoration_type == restoration::RESTORE_WIENER) {
+        // Copy filter info, stored from previous frame(s)
+        rui.wiener_info = cm->rstInfo[rsc->plane].unitInfo[rest_unit_idx].wiener_info;
+    } else {
+        alignas(32) std::int64_t M[wienerWin2];
+        alignas(32) std::int64_t H[wienerWin2 * wienerWin2];
+        std::int32_t vfilterd[wienerWin], hfilterd[wienerWin];
+
+        // The highbd dispatch (CONFIG_ENABLE_HIGH_BIT_DEPTH) is dead in the
+        // pinned build; the lowbd stats always run (named deviation, the
+        // getPixelProjError shape).
+        computeStats(wiener_win,
+            rsc->dgdBuffer,
+            rsc->srcBuffer,
+            limits->h_start,
+            limits->h_end,
+            limits->v_start,
+            limits->v_end,
+            rsc->dgdStride,
+            rsc->srcStride,
+            M,
+            H);
+
+        wienerDecomposeSepSym(wiener_win, M, H, vfilterd, hfilterd);
+        finalizeSymFilter(wiener_win, vfilterd, rui.wiener_info.vfilter);
+        finalizeSymFilter(wiener_win, hfilterd, rui.wiener_info.hfilter);
+
+        // Filter score computes the value of the function x'*A*x - x'*b for the
+        // learned filter and compares it against identity filer. If there is no
+        // reduction in the function, the filter is reverted back to identity
+        if (computeScore(wiener_win, M, H, rui.wiener_info.vfilter, rui.wiener_info.hfilter) > 0) {
+            rusi->sse[restoration::RESTORE_WIENER] = INT64_MAX;
+            return;
+        }
+    }
+    // Perform refinement search for filter coeffs and compute SSE
+    rusi->sse[restoration::RESTORE_WIENER] = finerTileSearchWienerSeg(rsc, limits, tile_rect, &rui, wiener_win);
+    rusi->wiener = rui.wiener_info;
+
+    if (wiener_win != wienerWin) {
+        assert(rui.wiener_info.vfilter[0] == 0 && rui.wiener_info.vfilter[wienerWin - 1] == 0);
+        assert(rui.wiener_info.hfilter[0] == 0 && rui.wiener_info.hfilter[wienerWin - 1] == 0);
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // A8E RP4: sse_restoration_unit + try_restoration_unit_seg +

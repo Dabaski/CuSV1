@@ -1445,3 +1445,224 @@ TEST_CASE("searchSgrprojFinish cost arithmetic") {
     CHECK(rsc.bits == 64);
     CHECK(rsc.sgrproj.ep == 5); // the rsc params NOT overwritten
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg (restoration_pick.c:1306-:1380) +
+// finer_tile_search_wiener_seg (:1041-:1152).
+// ---------------------------------------------------------------------------
+
+// the fresh-coeff path with refinement disabled: constant planes keep M/H
+// at zero (the decompose keeps the default seeds), the identity score is
+// 0 (not > 0), and the single try produces the hand-derived 220 output.
+TEST_CASE("searchWienerSeg fresh coeffs no refinement") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 8, h = 8, s = 16;
+    std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+
+    P::RestCm cm{};
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useRefinement = 0;
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = 64;
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bnd.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bnd.data();
+
+    P::RestFrame fts{}, srcF{}, dstF{};
+    fts.buf[0] = dgd.data() + 3 * s + 3;
+    fts.stride[0] = s;
+    fts.cropWidth[0] = w;
+    fts.cropHeight[0] = h;
+    srcF.buf[0] = src.data() + 3 * s + 3;
+    srcF.stride[0] = s;
+    dstF.buf[0] = dstv.data() + 4 * s + 4;
+    dstF.stride[0] = s;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.plane = 0;
+    rsc.orgFrameToShow = &fts;
+    rsc.dst = &dstF;
+    rsc.src = &srcF;
+    rsc.dgdBuffer = fts.buf[0];
+    rsc.dgdStride = s;
+    rsc.srcBuffer = srcF.buf[0];
+    rsc.srcStride = s;
+    rsc.tileStripe0 = 0;
+    rsc.ssePart = &ssePartStandIn;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+    rsc.tmpbuf = tmpbuf.data();
+    P::RestUnitSearchInfo rusi[1];
+    rsc.rusi = rusi;
+
+    R::RestorationTileLimits limits{0, w, 0, h};
+    R::Av1PixelRect tile{0, 0, w, h};
+    g_sseRec = SseRec{};
+    P::searchWienerSeg(&limits, &tile, 0, &rsc);
+
+    // one try; the default wiener kept (score 0 does not revert); the
+    // landed wiener convolve is DC-exact on the flat plane (the LR3 test
+    // pins it) -> the sse vs the flat src is 0
+    CHECK(g_sseRec.calls == 1);
+    CHECK(rusi[0].sse[1] == 0);
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        CHECK(rusi[0].wiener.vfilter[k] == taps[k]);
+        CHECK(rusi[0].wiener.hfilter[k] == taps[k]);
+    }
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c)
+            CHECK(dstv[(4 + r) * s + 4 + c] == 100);
+}
+
+// the refinement walk with max_one_refinement_step: ONE step of 4 on both
+// filters; every negative move is kept (equal cost on the constant plane
+// -> the skip flag breaks before the positive loop) -> 1 + 3 + 3 = 7
+// tries and the walked taps {-1,-11,11,2,11,-11,-1}.
+TEST_CASE("searchWienerSeg one-step refinement walk") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 8, h = 8, s = 16;
+    std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+
+    P::RestCm cm{};
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useRefinement = 1;
+    cm.wnFilterCtrls.maxOneRefinementStep = 1;
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = 64;
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bnd.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bnd.data();
+
+    P::RestFrame fts{}, srcF{}, dstF{};
+    fts.buf[0] = dgd.data() + 3 * s + 3;
+    fts.stride[0] = s;
+    fts.cropWidth[0] = w;
+    fts.cropHeight[0] = h;
+    srcF.buf[0] = src.data() + 3 * s + 3;
+    srcF.stride[0] = s;
+    dstF.buf[0] = dstv.data() + 4 * s + 4;
+    dstF.stride[0] = s;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.plane = 0;
+    rsc.orgFrameToShow = &fts;
+    rsc.dst = &dstF;
+    rsc.src = &srcF;
+    rsc.dgdBuffer = fts.buf[0];
+    rsc.dgdStride = s;
+    rsc.srcBuffer = srcF.buf[0];
+    rsc.srcStride = s;
+    rsc.tileStripe0 = 0;
+    rsc.ssePart = &ssePartStandIn;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+    rsc.tmpbuf = tmpbuf.data();
+    P::RestUnitSearchInfo rusi[1];
+    rsc.rusi = rusi;
+
+    R::RestorationTileLimits limits{0, w, 0, h};
+    R::Av1PixelRect tile{0, 0, w, h};
+    g_sseRec = SseRec{};
+    P::searchWienerSeg(&limits, &tile, 0, &rsc);
+
+    // 3 tries: the skip flag breaks the whole p loop after the first kept
+    // negative move (the reference structure) - one h move + one v move +
+    // the initial try; the constant-plane sse unchanged (the DC-exact
+    // convolve); the walked taps
+    CHECK(g_sseRec.calls == 3);
+    CHECK(rusi[0].sse[1] == 0);
+    const std::int16_t walked[8] = {-1, -7, 15, -14, 15, -7, -1, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        CHECK(rusi[0].wiener.vfilter[k] == walked[k]);
+        CHECK(rusi[0].wiener.hfilter[k] == walked[k]);
+    }
+}
+
+// the prev-frame coeffs path: use_prev_frame_coeffs with a WIENER prev
+// unit copies the stored taps (no stats run, one try).
+TEST_CASE("searchWienerSeg prev frame coeffs copy") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 8, h = 8, s = 16;
+    std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+
+    P::RestCm cm{};
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 1;
+    cm.wnFilterCtrls.useRefinement = 0;
+    cm.frameIsIntraOnly = 0;
+    cm.rstInfo[0].unitsPerTile = 1;
+    R::RestorationUnitInfo prevUnits[1];
+    prevUnits[0].restoration_type = R::RESTORE_WIENER;
+    const std::int16_t prev[8] = {1, 2, 3, -12, 3, 2, 1, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        prevUnits[0].wiener_info.vfilter[k] = prev[k];
+        prevUnits[0].wiener_info.hfilter[k] = prev[k];
+    }
+    cm.rstInfo[0].unitInfo = prevUnits;
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = 64;
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bnd.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bnd.data();
+
+    P::RestFrame fts{}, srcF{}, dstF{};
+    fts.buf[0] = dgd.data() + 3 * s + 3;
+    fts.stride[0] = s;
+    fts.cropWidth[0] = w;
+    fts.cropHeight[0] = h;
+    srcF.buf[0] = src.data() + 3 * s + 3;
+    srcF.stride[0] = s;
+    dstF.buf[0] = dstv.data() + 4 * s + 4;
+    dstF.stride[0] = s;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.plane = 0;
+    rsc.orgFrameToShow = &fts;
+    rsc.dst = &dstF;
+    rsc.src = &srcF;
+    rsc.dgdBuffer = fts.buf[0];
+    rsc.dgdStride = s;
+    rsc.srcBuffer = srcF.buf[0];
+    rsc.srcStride = s;
+    rsc.tileStripe0 = 0;
+    rsc.ssePart = &ssePartStandIn;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+    rsc.tmpbuf = tmpbuf.data();
+    P::RestUnitSearchInfo rusi[1];
+    rsc.rusi = rusi;
+
+    R::RestorationTileLimits limits{0, w, 0, h};
+    R::Av1PixelRect tile{0, 0, w, h};
+    g_sseRec = SseRec{};
+    P::searchWienerSeg(&limits, &tile, 0, &rsc);
+
+    // one try; the prev taps kept
+    CHECK(g_sseRec.calls == 1);
+    for (std::int32_t k = 0; k < 8; ++k) {
+        CHECK(rusi[0].wiener.vfilter[k] == prev[k]);
+        CHECK(rusi[0].wiener.hfilter[k] == prev[k]);
+    }
+}

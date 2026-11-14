@@ -556,6 +556,34 @@ void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
 void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
     const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv);
 
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg
+// (restoration_pick.c:1306-:1380, :1041-:1152).
+// ---------------------------------------------------------------------------
+
+// finer_tile_search_wiener_seg (restoration_pick.c:1041-:1152): the
+// refinement hill-climb around the unit's wiener taps - start_step 4 down
+// to end_step (4 when max_one_refinement_step, else 1), the hfilter walk
+// then the vfilter walk per step (plane_off..WIENER_HALFWIN), the
+// negative-then-positive do-loops with the skip flag that abandons the
+// positive loop after a kept negative move, the continue-same-direction
+// at the highest step gated on !max_one_refinement_step, and the tap
+// clamp bounds. Returns the best unit SSE through the try chain.
+std::int64_t finerTileSearchWienerSeg(const RestSearchCtxt* rsc,
+    const restoration::RestorationTileLimits* limits, const restoration::Av1PixelRect* tile,
+    restoration::RestorationUnitInfo* rui, std::int32_t wiener_win);
+
+// search_wiener_seg (restoration_pick.c:1306-:1380): the wiener tap
+// selection - the filter_tap_lvl gate (1 -> Y 7-tap, else 5-tap; chroma
+// always 5-tap), the prev-frame coeffs path (use_prev_frame_coeffs && !
+// frame_is_intra_only && the prev unit is WIENER), else the fresh path
+// (computeStats / computeStatsHighbd, wienerDecomposeSepSym,
+// finalizeSymFilter, the compute_score identity revert to INT64_MAX),
+// then finerTileSearchWienerSeg into rusi->sse[RESTORE_WIENER] and the
+// rusi->wiener copy.
+void searchWienerSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters
