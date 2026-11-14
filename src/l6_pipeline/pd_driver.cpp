@@ -717,5 +717,208 @@ void initPdContextDefaults(PdCtx* pd_ctx) {
     pd_ctx->current_input_poc = -1;
 }
 
+// ---------------------------------------------------------------------------
+// PD12: the sframe type/qp/mg/rps decisions.
+// ---------------------------------------------------------------------------
+
+// setup_sframe_qp (pd_process.c:1543-:1560), verbatim.
+void setupSframeQp(SframePcs* pcs, const SframeScs& scs) {
+    const std::uint64_t pic_num =
+        scs.sframe_mode == kSframeDecPosiBase ? pcs->decode_order : pcs->picture_number;
+    const std::uint8_t sframe_qp =
+        scs.sframe_qp > 0 ? static_cast<std::uint8_t>(scs.sframe_qp) : getSframeQp(pcs->sframe_posi, pic_num);
+    if (sframe_qp > 0) {
+        const std::int8_t lo = static_cast<std::int8_t>(scs.min_qp_allowed);
+        const std::int8_t hi = static_cast<std::int8_t>(scs.max_qp_allowed);
+        std::int8_t v = static_cast<std::int8_t>(sframe_qp);
+        v = static_cast<std::int8_t>(v < lo ? lo : (v > hi ? hi : v));
+        pcs->picture_qp = static_cast<std::uint8_t>(v);
+        pcs->qp_on_the_fly = true;
+    }
+    const std::int8_t sframe_qp_offset = scs.sframe_qp_offset != 0
+        ? scs.sframe_qp_offset
+        : getSframeQpOffset(pcs->sframe_posi, pic_num);
+    if (sframe_qp_offset != 0) {
+        pcs->sframe_qp_offset = sframe_qp_offset;
+    }
+}
+
+// set_sframe_type (pd_process.c:1573-:1688), verbatim over the
+// carriers; the DEBUG_SFRAME fprintf block is dead (defined 0).
+void setSframeType(SframePcs* pcs, const SframeCfg& cfg, PdCtx* ctx) {
+    const bool is_arf = pcs->temporal_layer_index == 0;
+    const std::uint64_t frames_since_key = pcs->picture_number - ctx->key_poc;
+    if (cfg.sframe_mode == kSframeStrictBase) {
+        // SFRAME_STRICT_ARF: insert sframe if it matches altref frame.
+        if (is_arf && (frames_since_key % cfg.sframe_dist) == 0) {
+            pcs->frame_type = kSFrame;
+        }
+    } else if (cfg.sframe_mode == kSframeNearestBase) {
+        // SFRAME_NEAREST_ARF: insert sframe at the next available
+        // altref frame.
+        if (pcs->pred_structure == kPredRandomAccess) {
+            // frames in PD are in decode order, when ARF position is in
+            // this miniGop range, the ARF should be the next S-Frame
+            if (is_arf && (frames_since_key % cfg.sframe_dist) < ctx->mg_size) {
+                pcs->frame_type = kSFrame;
+            }
+        } else {
+            if ((frames_since_key % cfg.sframe_dist) == 0) {
+                ctx->sframe_due = 1;
+            }
+            if (ctx->sframe_due && is_arf) {
+                pcs->frame_type = kSFrame;
+                ctx->sframe_due = 0;
+            }
+        }
+    } else {
+        // SFRAME_FLEXIBLE_ARF: if the considered frame is not an
+        // altref frame, modify the mini-GOP structure to promote it to
+        // an altref frame.
+        if (is_arf) {
+            // SFRAME_DEC_POSI_BASE: adjust the frame before insert
+            // position to be ARF, and set the next ARF as S-Frame.
+            // sframe_position_offset (pd_process.c:1565-:1570 inlined
+            // over the carrier fields).
+            const std::int32_t sframe_offset =
+                (cfg.sframe_mode == kSframeDecPosiBase && pcs->pred_structure == kPredRandomAccess) ? 1 : 0;
+            // set this ARF to S-Frame if it is decided by previous
+            // processing
+            if (ctx->next_arf_is_s) {
+                pcs->frame_type = kSFrame;
+                ctx->next_arf_is_s = false;  // reset flag of next ARF setting to S-Frame
+            }
+
+            std::uint32_t next_mg_size = 1u << ctx->sframe_hier_lvls;
+            if (pcs->sframe_posi.sframe_posis) {
+                // When the user specifies the positions of S-Frames,
+                // the encoder retrieves the distances to the next two
+                // S-Frames to assist in deciding the mini-GOP structure.
+                std::int32_t dist_to_next_s = 0;
+                std::int32_t dist_to_s =
+                    getDistToS(pcs->sframe_posi, pcs->picture_number + sframe_offset, &dist_to_next_s);
+                if (dist_to_s == 0) {
+                    if (sframe_offset) {
+                        ctx->next_arf_is_s = true;  // delay setting SFRAME
+                    } else {
+                        pcs->frame_type = kSFrame;
+                    }
+
+                    // After inserting a new S-Frame, reset
+                    // sframe_hier_lvls and use it for the next mini-GOP
+                    // evaluation.
+                    ctx->sframe_hier_lvls = static_cast<std::int32_t>(pcs->hierarchical_levels);
+                    next_mg_size = 1u << ctx->sframe_hier_lvls;
+                    dist_to_s = dist_to_next_s;
+                }
+                if (dist_to_s > 0 && dist_to_s < static_cast<std::int32_t>(next_mg_size)) {
+                    for (std::int32_t lvl = 0; lvl < ctx->sframe_hier_lvls; lvl++) {
+                        if (dist_to_s < (1 << (lvl + 1))) {
+                            ctx->sframe_hier_lvls = lvl;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                if (((frames_since_key + sframe_offset) % cfg.sframe_dist) == 0) {
+                    if (sframe_offset) {
+                        ctx->next_arf_is_s = true;  // delay setting SFRAME
+                    } else {
+                        pcs->frame_type = kSFrame;
+                    }
+
+                    // After inserting a new S-Frame, reset
+                    // sframe_hier_lvls and use it for the next mini-GOP
+                    // evaluation.
+                    ctx->sframe_hier_lvls = static_cast<std::int32_t>(pcs->hierarchical_levels);
+                    next_mg_size = 1u << ctx->sframe_hier_lvls;
+                }
+                // check the next key frame position for if the distance
+                // of next sframe being available
+                if (cfg.sframe_mode != kSframeDecPosiBase || pcs->intra_period_length <= 0 ||
+                    (frames_since_key + next_mg_size <= static_cast<std::uint64_t>(pcs->intra_period_length))) {
+                    // modify hierarchical level of next miniGOP
+                    const std::uint32_t gap_arf = static_cast<std::uint32_t>(
+                        (frames_since_key + sframe_offset + next_mg_size) % cfg.sframe_dist);
+                    if (gap_arf != 0 && gap_arf < next_mg_size) {
+                        // Downgrade the next mini-GOP if it contains
+                        // the upcoming S-Frame.
+                        const std::int32_t arf_dist = static_cast<std::int32_t>(next_mg_size - gap_arf);
+                        for (std::int32_t lvl = 0; lvl < ctx->sframe_hier_lvls; lvl++) {
+                            if (arf_dist < (1 << (lvl + 1))) {
+                                ctx->sframe_hier_lvls = lvl;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            ctx->sframe_last_arf = frames_since_key;
+        }
+    }
+
+    if (pcs->frame_type == kSFrame) {
+        SframeScs scs{};
+        scs.sframe_mode = cfg.sframe_mode;
+        scs.sframe_qp = pcs->sframe_qp;
+        scs.sframe_qp_offset = pcs->sframe_qp_offset_cfg;
+        scs.min_qp_allowed = pcs->min_qp_allowed;
+        scs.max_qp_allowed = pcs->max_qp_allowed;
+        setupSframeQp(pcs, scs);
+    }
+
+    pcs->sframe_ref_pruned = false;
+}
+
+// decide_sframe_mg (pd_process.c:1691-:1725), verbatim; the sframe
+// position offset is inlined over the carrier fields
+// (pd_process.c:1565-:1570).
+void decideSframeMg(SframePcs* pcs, const SframeCfg& cfg, PdCtx* ctx) {
+    std::int32_t sframe_dist = cfg.sframe_dist;
+    const std::int32_t sframe_offset =
+        (cfg.sframe_mode == kSframeDecPosiBase && pcs->pred_structure == kPredRandomAccess) ? 1 : 0;
+    // reset next_arf_sframe when key frame inserted
+    ctx->next_arf_is_s = false;
+    // reset sframe_hier_lvls when key frame inserted
+    ctx->sframe_hier_lvls = static_cast<std::int32_t>(pcs->hierarchical_levels);
+
+    const std::int32_t next_mg_size = 1 << ctx->sframe_hier_lvls;
+    if (pcs->sframe_posi.sframe_posis) {
+        std::int32_t dist_to_next_s = 0;
+        std::int32_t dist_to_s = getDistToS(pcs->sframe_posi, pcs->picture_number + sframe_offset, &dist_to_next_s);
+        if (dist_to_s > 0) {
+            sframe_dist = static_cast<std::int32_t>(dist_to_s);
+        } else if (dist_to_s == 0 && dist_to_next_s > 0) {
+            sframe_dist = static_cast<std::int32_t>(dist_to_next_s);
+        } else {
+            return;
+        }
+    }
+    if (sframe_dist < next_mg_size) {
+        // If the S-Frame falls within the next mini-GOP, downgrade the
+        // next mini-GOP.
+        for (std::int32_t lvl = 0; lvl < ctx->sframe_hier_lvls; lvl++) {
+            if (sframe_dist < (1 << (lvl + 1))) {
+                ctx->sframe_hier_lvls = lvl;
+                break;
+            }
+        }
+    }
+}
+
+// set_sframe_rps (pd_process.c:1728-:1739), verbatim.
+void setSframeRps(SframePcs* pcs, SframeEnc* enc, PdCtx* ctx) {
+    pcs->error_resilient_mode = 1;
+    pcs->av1_ref_signal.refresh_frame_mask = 0xFF;
+
+    ctx->lay0_toggle = 0;
+    ctx->lay1_toggle = 0;
+    // Bookmark latest switch frame poc to prevent following frames
+    // referencing frames before the switch frame
+    ctx->sframe_poc = pcs->picture_number;
+    // Reset pred_struct_position
+    enc->elapsed_non_cra_count = 0;
+}
+
 }  // namespace pd
 }  // namespace pipeline

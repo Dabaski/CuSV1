@@ -263,5 +263,73 @@ bool sceneTransitionDetector(PdCtx* pd_ctx, const SceneScs& scs, const ScenePcs&
 // wall (parked); the tf_pic_array memset is absent with the carrier.
 void initPdContextDefaults(PdCtx* pd_ctx);
 
+// ---------------------------------------------------------------------------
+// PD12: the sframe type/qp/mg/rps decisions.
+// ---------------------------------------------------------------------------
+
+// The enc_ctx->sf_cfg window + the consumed EncodeContext field
+// set_sframe_rps writes (encode_context.h:131).
+struct SframeCfg {
+    std::int32_t sframe_dist;
+    std::uint8_t sframe_mode;
+};
+
+// The scs static_config window setup_sframe_qp consumes
+// (scs->static_config.sframe_mode / sframe_qp / sframe_qp_offset /
+// min_qp_allowed / max_qp_allowed).
+struct SframeScs {
+    std::uint8_t sframe_mode;
+    std::uint32_t sframe_qp;
+    std::int8_t sframe_qp_offset;
+    std::uint8_t min_qp_allowed;
+    std::uint8_t max_qp_allowed;
+};
+
+// The enc_ctx window set_sframe_rps consumes.
+struct SframeEnc {
+    std::uint32_t elapsed_non_cra_count;
+};
+
+// The ppcs window the sframe family consumes.
+struct SframePcs {
+    std::uint8_t temporal_layer_index;
+    std::uint64_t picture_number;
+    std::uint64_t decode_order;
+    std::uint8_t frame_type;        // frm_hdr->frame_type (in/out)
+    std::uint8_t picture_qp;        // out
+    std::uint8_t qp_on_the_fly;     // out
+    std::int8_t sframe_qp_offset;   // out
+    std::uint8_t sframe_ref_pruned;  // out (always false here)
+    // the scs static_config window
+    std::uint8_t pred_structure;
+    std::uint32_t hierarchical_levels;
+    std::int32_t intra_period_length;
+    std::uint32_t sframe_qp;        // static_config.sframe_qp
+    std::int8_t sframe_qp_offset_cfg;  // static_config.sframe_qp_offset
+    std::uint8_t min_qp_allowed;
+    std::uint8_t max_qp_allowed;
+    SFramePositions sframe_posi;
+    Av1RpsNode av1_ref_signal;      // in/out (set_sframe_rps)
+    std::uint8_t error_resilient_mode;  // frm_hdr->error_resilient_mode
+};
+
+// setup_sframe_qp (pd_process.c:1543-:1560): the DEC_POSI picture
+// number fold, the explicit-qp clip through the (int8_t) cast chain,
+// and the qp-offset picks.
+void setupSframeQp(SframePcs* pcs, const SframeScs& scs);
+
+// set_sframe_type (pd_process.c:1573-:1688): the STRICT/NEAREST/
+// FLEXIBLE mode tree; the DEBUG_SFRAME fprintf is dead in the
+// reference (EbDebugMacros.h defines it 0) and not ported. Calls
+// setup_sframe_qp when the frame becomes an S-Frame.
+void setSframeType(SframePcs* pcs, const SframeCfg& cfg, PdCtx* ctx);
+
+// decide_sframe_mg (pd_process.c:1691-:1725): the next_arf_is_s /
+// sframe_hier_lvls resets and the position/dist downgrade.
+void decideSframeMg(SframePcs* pcs, const SframeCfg& cfg, PdCtx* ctx);
+
+// set_sframe_rps (pd_process.c:1728-:1739).
+void setSframeRps(SframePcs* pcs, SframeEnc* enc, PdCtx* ctx);
+
 }  // namespace pd
 }  // namespace pipeline

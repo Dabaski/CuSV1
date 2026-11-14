@@ -3372,3 +3372,311 @@ TEST_CASE("l6 pd initPdContextDefaults restores the ctor field list") {
     // activity init); it stays untouched.
     CHECK(ctx.list0_only == true);
 }
+
+// ---------------------------------------------------------------------------
+// PD12: setup_sframe_qp (pd_process.c:1543-:1560) + set_sframe_type
+// (:1573-:1688) + decide_sframe_mg (:1691-:1725) + set_sframe_rps
+// (:1728-:1739). Independent oracles: the mode/arf/dist-band tree
+// transcribed test-side over the landed getDistToS primitive.
+// ---------------------------------------------------------------------------
+namespace pd12 {
+
+struct SframeTypeOracleState {
+    int frame_type;          // out
+    int sframe_due;          // ctx
+    int next_arf_is_s;       // ctx
+    int sframe_hier_lvls;    // ctx
+    std::uint64_t sframe_last_arf;  // ctx
+    // setup_sframe_qp products
+    int picture_qp;
+    int qp_on_the_fly;
+    int sframe_qp_offset;
+};
+
+SframeTypeOracleState sframeTypeOracle(const pd::SframePcs& pcs_in, const pd::SframeCfg& cfg, pd::PdCtx ctx_in) {
+    SframeTypeOracleState out{};
+    out.frame_type = pcs_in.frame_type;
+    out.sframe_due = ctx_in.sframe_due;
+    out.next_arf_is_s = ctx_in.next_arf_is_s;
+    out.sframe_hier_lvls = ctx_in.sframe_hier_lvls;
+    out.sframe_last_arf = ctx_in.sframe_last_arf;
+    out.picture_qp = pcs_in.picture_qp;
+    out.qp_on_the_fly = pcs_in.qp_on_the_fly;
+    out.sframe_qp_offset = pcs_in.sframe_qp_offset;
+
+    const bool is_arf = pcs_in.temporal_layer_index == 0;
+    const std::uint64_t frames_since_key = pcs_in.picture_number - ctx_in.key_poc;
+    auto setupQpOracle = [&](int mode) {
+        const std::uint64_t pic_num =
+            mode == pd::kSframeDecPosiBase ? pcs_in.decode_order : pcs_in.picture_number;
+        const int sframe_qp =
+            pcs_in.sframe_qp > 0 ? (int)pcs_in.sframe_qp : (int)pd::getSframeQp(pcs_in.sframe_posi, pic_num);
+        if (sframe_qp > 0) {
+            const int8_t lo = (int8_t)pcs_in.min_qp_allowed;
+            const int8_t hi = (int8_t)pcs_in.max_qp_allowed;
+            int8_t v = (int8_t)sframe_qp;
+            v = v < lo ? lo : (v > hi ? hi : v);
+            out.picture_qp = (uint8_t)v;
+            out.qp_on_the_fly = true;
+        }
+        const int8_t qp_offset = pcs_in.sframe_qp_offset != 0
+            ? pcs_in.sframe_qp_offset
+            : pd::getSframeQpOffset(pcs_in.sframe_posi, pic_num);
+        if (qp_offset != 0) {
+            out.sframe_qp_offset = qp_offset;
+        }
+    };
+    auto positionOffsetOracle = [&](int mode) {
+        return (mode == pd::kSframeDecPosiBase && pcs_in.pred_structure == pd::kPredRandomAccess) ? 1 : 0;
+    };
+
+    if (cfg.sframe_mode == pd::kSframeStrictBase) {
+        if (is_arf && (frames_since_key % cfg.sframe_dist) == 0) {
+            out.frame_type = pd::kSFrame;
+        }
+    } else if (cfg.sframe_mode == pd::kSframeNearestBase) {
+        if (pcs_in.pred_structure == pd::kPredRandomAccess) {
+            if (is_arf && (frames_since_key % cfg.sframe_dist) < ctx_in.mg_size) {
+                out.frame_type = pd::kSFrame;
+            }
+        } else {
+            if ((frames_since_key % cfg.sframe_dist) == 0) {
+                out.sframe_due = 1;
+            }
+            if (out.sframe_due && is_arf) {
+                out.frame_type = pd::kSFrame;
+                out.sframe_due = 0;
+            }
+        }
+    } else {
+        if (is_arf) {
+            const int sframe_offset = positionOffsetOracle(cfg.sframe_mode);
+            if (out.next_arf_is_s) {
+                out.frame_type = pd::kSFrame;
+                out.next_arf_is_s = false;
+            }
+            std::uint32_t next_mg_size = 1u << out.sframe_hier_lvls;
+            if (pcs_in.sframe_posi.sframe_posis != nullptr) {
+                int dist_to_next_s = 0;
+                int dist_to_s = pd::getDistToS(pcs_in.sframe_posi, pcs_in.picture_number + sframe_offset, &dist_to_next_s);
+                if (dist_to_s == 0) {
+                    if (sframe_offset) {
+                        out.next_arf_is_s = true;
+                    } else {
+                        out.frame_type = pd::kSFrame;
+                    }
+                    out.sframe_hier_lvls = (int)pcs_in.hierarchical_levels;
+                    next_mg_size = 1u << out.sframe_hier_lvls;
+                    dist_to_s = dist_to_next_s;
+                }
+                if (dist_to_s > 0 && dist_to_s < (int32_t)next_mg_size) {
+                    for (int lvl = 0; lvl < out.sframe_hier_lvls; lvl++) {
+                        if (dist_to_s < (1 << (lvl + 1))) {
+                            out.sframe_hier_lvls = lvl;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                if (((frames_since_key + sframe_offset) % cfg.sframe_dist) == 0) {
+                    if (sframe_offset) {
+                        out.next_arf_is_s = true;
+                    } else {
+                        out.frame_type = pd::kSFrame;
+                    }
+                    out.sframe_hier_lvls = (int)pcs_in.hierarchical_levels;
+                    next_mg_size = 1u << out.sframe_hier_lvls;
+                }
+                if (cfg.sframe_mode != pd::kSframeDecPosiBase || pcs_in.intra_period_length <= 0 ||
+                    (frames_since_key + next_mg_size <= (std::uint64_t)pcs_in.intra_period_length)) {
+                    const std::uint32_t gap_arf =
+                        (std::uint32_t)((frames_since_key + sframe_offset + next_mg_size) % cfg.sframe_dist);
+                    if (gap_arf != 0 && gap_arf < next_mg_size) {
+                        const int32_t arf_dist = (int32_t)next_mg_size - (int32_t)gap_arf;
+                        for (int lvl = 0; lvl < out.sframe_hier_lvls; lvl++) {
+                            if (arf_dist < (1 << (lvl + 1))) {
+                                out.sframe_hier_lvls = lvl;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            out.sframe_last_arf = frames_since_key;
+        }
+    }
+
+    if (out.frame_type == pd::kSFrame) {
+        setupQpOracle(cfg.sframe_mode);
+    }
+    return out;
+}
+
+}  // namespace pd12
+
+TEST_CASE("l6 pd set_sframe_type mode tree matches the oracle") {
+    // The sframe position list: S-frames at pictures 7 and 20.
+    const std::uint64_t positions[3] = {7, 20, 0};
+
+    for (int mode_i = 1; mode_i <= 4; ++mode_i) {
+        for (int dist : {3, 5}) {
+            for (std::uint64_t fs_key = 0; fs_key < 12; ++fs_key) {
+                for (int hier_ctx : {1, 3}) {
+                    for (int pred : {pd::kPredRandomAccess, pd::kPredLowDelay}) {
+                        for (int with_posi = 0; with_posi <= 1; ++with_posi) {
+                            for (int next_arf = 0; next_arf <= 1; ++next_arf) {
+                                pd::SframePcs pcs{};
+                                pcs.temporal_layer_index = 0;  // is_arf true
+                                pcs.picture_number = 100 + fs_key;
+                                pcs.frame_type = pd::kInterFrame;
+                                pcs.picture_qp = 42;
+                                pcs.qp_on_the_fly = 0;
+                                pcs.sframe_qp_offset = 0;
+                                pcs.sframe_qp = 0;
+                                pcs.decode_order = 90 + fs_key;
+                                pcs.pred_structure = static_cast<std::uint8_t>(pred);
+                                pcs.hierarchical_levels = 4;
+                                pcs.intra_period_length = 0;
+                                if (with_posi) {
+                                    pcs.sframe_posi.sframe_posis = positions;
+                                    pcs.sframe_posi.sframe_num = 2;
+                                } else {
+                                    pcs.sframe_posi.sframe_posis = nullptr;
+                                    pcs.sframe_posi.sframe_num = 0;
+                                }
+                                pcs.min_qp_allowed = 10;
+                                pcs.max_qp_allowed = 200;
+
+                                pd::PdCtx ctx{};
+                                ctx.key_poc = 100;
+                                ctx.mg_size = 4;
+                                ctx.sframe_due = (fs_key % 3) == 0 ? 1 : 0;
+                                ctx.next_arf_is_s = next_arf != 0;
+                                ctx.sframe_hier_lvls = hier_ctx;
+                                ctx.sframe_last_arf = 5;
+
+                                pd::SframeCfg cfg{};
+                                cfg.sframe_dist = dist;
+                                cfg.sframe_mode = static_cast<std::uint8_t>(mode_i);
+                                if (!with_posi && (mode_i == pd::kSframeFlexibleBase ||
+                                                   mode_i == pd::kSframeDecPosiBase)) {
+                                    // % by zero guard: the flexible
+                                    // no-posi path uses sframe_dist.
+                                }
+
+                                pd::SframePcs got_pcs = pcs;
+                                pd::PdCtx got_ctx = ctx;
+                                pd::setSframeType(&got_pcs, cfg, &got_ctx);
+
+                                const pd12::SframeTypeOracleState want =
+                                    pd12::sframeTypeOracle(pcs, cfg, ctx);
+                                INFO("mode=", mode_i, " dist=", dist, " fs=", fs_key, " hier=", hier_ctx,
+                                     " pred=", pred, " posi=", with_posi, " narf=", next_arf);
+                                CHECK(got_pcs.frame_type == want.frame_type);
+                                CHECK(got_ctx.sframe_due == want.sframe_due);
+                                CHECK(got_ctx.next_arf_is_s == (want.next_arf_is_s != 0));
+                                CHECK(got_ctx.sframe_hier_lvls == want.sframe_hier_lvls);
+                                CHECK(got_ctx.sframe_last_arf == want.sframe_last_arf);
+                                if (want.frame_type == pd::kSFrame) {
+                                    CHECK(got_pcs.picture_qp == want.picture_qp);
+                                    CHECK(got_pcs.qp_on_the_fly == (want.qp_on_the_fly != 0 ? 1 : 0));
+                                    CHECK(got_pcs.sframe_qp_offset == want.sframe_qp_offset);
+                                }
+                                CHECK(got_pcs.sframe_ref_pruned == 0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("l6 pd setup_sframe_qp explicit qp and offset branches") {
+    const std::uint64_t positions[2] = {3, 0};
+    pd::SframePcs pcs{};
+    pcs.picture_number = 5;
+    pcs.decode_order = 4;
+    pcs.min_qp_allowed = 20;
+    pcs.max_qp_allowed = 180;
+    pcs.sframe_qp = 0;
+    pcs.sframe_qp_offset = 0;
+    pcs.sframe_posi.sframe_posis = positions;
+    pcs.sframe_posi.sframe_num = 1;
+    pd::SframeScs scs{};
+    scs.sframe_mode = pd::kSframeFlexibleBase;
+    scs.sframe_qp = 0;
+    scs.sframe_qp_offset = 0;
+    scs.min_qp_allowed = 20;
+    scs.max_qp_allowed = 180;
+    pd::setupSframeQp(&pcs, scs);
+    // No S-frame at picture 5 in the list: no qp write.
+    CHECK(pcs.qp_on_the_fly == 0);
+    CHECK(pcs.picture_qp == 0);
+    CHECK(pcs.sframe_qp_offset == 0);
+
+    // Explicit scs qp 255 clips to max 180 (the int8 truncation makes
+    // 255 -> -1, which clips up to min 20).
+    pcs.sframe_qp = 255;
+    scs.sframe_qp = 255;
+    pd::setupSframeQp(&pcs, scs);
+    CHECK(pcs.qp_on_the_fly == 1);
+    CHECK(pcs.picture_qp == 20);
+
+    // Explicit offset propagates.
+    pcs.sframe_qp = 0;
+    scs.sframe_qp = 0;
+    scs.sframe_qp_offset = -3;
+    pd::setupSframeQp(&pcs, scs);
+    CHECK(pcs.sframe_qp_offset == -3);
+}
+
+TEST_CASE("l6 pd decide_sframe_mg resets and downgrades") {
+    const std::uint64_t positions[3] = {7, 20, 0};
+    pd::SframePcs pcs{};
+    pcs.picture_number = 10;
+    pcs.hierarchical_levels = 4;
+    pcs.pred_structure = pd::kPredRandomAccess;
+    pcs.sframe_posi.sframe_posis = positions;
+    pcs.sframe_posi.sframe_num = 2;
+    pd::SframeCfg cfg{};
+    cfg.sframe_dist = 8;
+    cfg.sframe_mode = pd::kSframeFlexibleBase;
+    pd::PdCtx ctx{};
+    ctx.next_arf_is_s = true;
+    ctx.sframe_hier_lvls = 2;
+    pd::decideSframeMg(&pcs, cfg, &ctx);
+    // The resets: next_arf_is_s false, hier_lvls = scs levels 4.
+    CHECK(ctx.next_arf_is_s == false);
+    // dist_to_s at picture 10: next S at 20 -> 10 (rebound sframe_dist
+    // 10); 10 < next_mg 16 -> downgrade to lvl 3 (10 < 1<<4).
+    CHECK(ctx.sframe_hier_lvls == 3);
+
+    // picture 14: dist 6 < 16 -> downgrade to lvl where 6 < 1<<(l+1):
+    // l=2 (6 < 8) -> hier_lvls 2.
+    pcs.picture_number = 14;
+    pd::PdCtx ctx2{};
+    ctx2.sframe_hier_lvls = 4;
+    pd::decideSframeMg(&pcs, cfg, &ctx2);
+    CHECK(ctx2.next_arf_is_s == false);
+    CHECK(ctx2.sframe_hier_lvls == 2);
+}
+
+TEST_CASE("l6 pd set_sframe_rps writes the refresh and bookmarks the poc") {
+    pd::SframePcs pcs{};
+    pcs.picture_number = 77;
+    pcs.av1_ref_signal.refresh_frame_mask = 0x00;
+    pd::PdCtx ctx{};
+    ctx.lay0_toggle = 2;
+    ctx.lay1_toggle = 1;
+    ctx.sframe_poc = 3;
+    pd::SframeEnc enc{};
+    enc.elapsed_non_cra_count = 9;
+    pd::setSframeRps(&pcs, &enc, &ctx);
+    CHECK(pcs.error_resilient_mode == 1);
+    CHECK(pcs.av1_ref_signal.refresh_frame_mask == 0xFF);
+    CHECK(ctx.lay0_toggle == 0);
+    CHECK(ctx.lay1_toggle == 0);
+    CHECK(ctx.sframe_poc == 77);
+    CHECK(enc.elapsed_non_cra_count == 0);
+}
