@@ -658,3 +658,187 @@ TEST_CASE("A1R quantizeFpHb qm: the wt-scaled threshold admits small coefficient
     CHECK_EQ(std::memcmp(qP, qO, sizeof(qP)), 0);
     CHECK_EQ(std::memcmp(dqP, dqO, sizeof(dqP)), 0);
 }
+
+// ---------------------------------------------------------------------------
+// slice 4: the highbd quantize facades (full_loop.c, CONFIG=1 surface per
+// the TXH1 hbd-twin precedent) + the QuantParam carrier (transforms.h:85-90).
+//   svt_av1_highbd_quantize_b_facade   (:139-:179, 41 nb) - qm || iqm routing
+//   svt_av1_highbd_quantize_fp_facade  (:535-:572, 38 nb) - qm AND iqm routing
+//   svt_av1_highbd_quantize_fp_qm_c    (:574-:594, 21 nb) - the forwarding
+//     entry (NOT CONFIG-gated in the reference)
+// THE REFERENCE ASYMMETRY: the b facade routes on (qm_ptr || iqm_ptr), the
+// fp facade on (qm_ptr != NULL && iqm_ptr != NULL) - a qm-only input routes
+// DIFFERENTLY through the two facades, and the fixtures pin exactly that.
+// The MacroblockPlane pull (p->zbin_qtx etc.) is threaded as the QuantTables
+// carrier (the A1Q precedent); sc->scan / sc->iscan thread as pointers.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("A1R quantizeBFacadeHb: qm-only routing matches the qm-live core") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64];
+    fillQmRamp(qm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0xaa11bb22u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    // qm-only: the b facade's OR route fires
+    transforms::QuantParamHb qp;
+    qp.logScale = 0;
+    qp.txSize = transforms::TxSize::TX_8X8;
+    qp.qmatrix = qm;
+    qp.iqmatrix = nullptr;
+    std::int32_t qF[64], dqF[64], qD[64], dqD[64];
+    std::uint16_t eobF = 0xBEEF, eobD = 0xBEEF;
+    transforms::quantizeBFacadeHb(coeff, 64, t, scan, scan, qF, dqF, &eobF, qp);
+    transforms::quantizeBHb(coeff, t, scan, 64, 0, qD, dqD, &eobD, qm, nullptr);
+    CHECK_EQ(eobF, eobD);
+    CHECK_EQ(std::memcmp(qF, qD, sizeof(qF)), 0);
+    CHECK_EQ(std::memcmp(dqF, dqD, sizeof(dqF)), 0);
+    // and the routing is OBSERVABLE: the qm-only route differs from the NULL
+    // route on this input
+    std::int32_t qN[64], dqN[64];
+    std::uint16_t eobN = 0xBEEF;
+    transforms::quantizeBHb(coeff, t, scan, 64, 0, qN, dqN, &eobN, nullptr, nullptr);
+    CHECK_NE(std::memcmp(qF, qN, sizeof(qF)), 0);
+}
+
+TEST_CASE("A1R quantizeBFacadeHb: iqm-only routing matches the iqm-live core") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t iqm[64];
+    fillQmRamp(iqm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0xcc33dd44u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    transforms::QuantParamHb qp;
+    qp.logScale = 1;
+    qp.txSize = transforms::TxSize::TX_8X8;
+    qp.qmatrix = nullptr;
+    qp.iqmatrix = iqm;
+    std::int32_t qF[64], dqF[64], qD[64], dqD[64];
+    std::uint16_t eobF = 0xBEEF, eobD = 0xBEEF;
+    transforms::quantizeBFacadeHb(coeff, 64, t, scan, scan, qF, dqF, &eobF, qp);
+    transforms::quantizeBHb(coeff, t, scan, 64, 1, qD, dqD, &eobD, nullptr, iqm);
+    CHECK_EQ(eobF, eobD);
+    CHECK_EQ(std::memcmp(qF, qD, sizeof(qF)), 0);
+    CHECK_EQ(std::memcmp(dqF, dqD, sizeof(dqF)), 0);
+}
+
+TEST_CASE("A1R quantizeBFacadeHb: NULL qparam routes the NULL core") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0xee55ff66u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 16) - 32768);
+    }
+    transforms::QuantParamHb qp;
+    qp.logScale = 2;
+    qp.txSize = transforms::TxSize::TX_8X8;
+    qp.qmatrix = nullptr;
+    qp.iqmatrix = nullptr;
+    std::int32_t qF[64], dqF[64], qD[64], dqD[64];
+    std::uint16_t eobF = 0xBEEF, eobD = 0xBEEF;
+    transforms::quantizeBFacadeHb(coeff, 64, t, scan, scan, qF, dqF, &eobF, qp);
+    transforms::quantizeBHb(coeff, t, scan, 64, 2, qD, dqD, &eobD, nullptr, nullptr);
+    CHECK_EQ(eobF, eobD);
+    CHECK_EQ(std::memcmp(qF, qD, sizeof(qF)), 0);
+    CHECK_EQ(std::memcmp(dqF, dqD, sizeof(dqF)), 0);
+}
+
+TEST_CASE("A1R quantizeFpFacadeHb: the AND gate drops a qm-only input") {
+    // THE REFERENCE ASYMMETRY: the fp facade routes qm-only to the NULL core
+    // (qm != NULL && iqm != NULL fails), unlike the b facade's OR route
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64];
+    fillQmRamp(qm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x11772288u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    transforms::QuantParamHb qp;
+    qp.logScale = 0;
+    qp.txSize = transforms::TxSize::TX_8X8;
+    qp.qmatrix = qm;
+    qp.iqmatrix = nullptr;
+    std::int32_t qF[64], dqF[64], qN[64], dqN[64];
+    std::uint16_t eobF = 0xBEEF, eobN = 0xBEEF;
+    transforms::quantizeFpFacadeHb(coeff, 64, t, scan, scan, qF, dqF, &eobF, qp);
+    // the AND gate dropped the qm: the route is the NULL core
+    transforms::quantizeFpHb(coeff, t, scan, 64, 0, qN, dqN, &eobN, nullptr, nullptr);
+    CHECK_EQ(eobF, eobN);
+    CHECK_EQ(std::memcmp(qF, qN, sizeof(qF)), 0);
+    CHECK_EQ(std::memcmp(dqF, dqN, sizeof(dqF)), 0);
+    // and that differs from the qm-live route (the gate is observable)
+    std::int32_t qQ[64], dqQ[64];
+    std::uint16_t eobQ = 0xBEEF;
+    transforms::quantizeFpHb(coeff, t, scan, 64, 0, qQ, dqQ, &eobQ, qm, nullptr);
+    CHECK_NE(std::memcmp(qF, qQ, sizeof(qF)), 0);
+}
+
+TEST_CASE("A1R quantizeFpFacadeHb: qm+iqm routes the qm-live core") {
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64], iqm[64];
+    fillQmRamp(qm, 64);
+    fillQmRamp(iqm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x22883399u;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    transforms::QuantParamHb qp;
+    qp.logScale = 1;
+    qp.txSize = transforms::TxSize::TX_8X8;
+    qp.qmatrix = qm;
+    qp.iqmatrix = iqm;
+    std::int32_t qF[64], dqF[64], qQ[64], dqQ[64];
+    std::uint16_t eobF = 0xBEEF, eobQ = 0xBEEF;
+    transforms::quantizeFpFacadeHb(coeff, 64, t, scan, scan, qF, dqF, &eobF, qp);
+    transforms::quantizeFpHb(coeff, t, scan, 64, 1, qQ, dqQ, &eobQ, qm, iqm);
+    CHECK_EQ(eobF, eobQ);
+    CHECK_EQ(std::memcmp(qF, qQ, sizeof(qF)), 0);
+    CHECK_EQ(std::memcmp(dqF, dqQ, sizeof(dqF)), 0);
+}
+
+TEST_CASE("A1R quantizeFpQmHb: the forwarding entry matches the qm-live core") {
+    // svt_av1_highbd_quantize_fp_qm_c (full_loop.c:574-594) forwards to the
+    // helper with the qm params; the port's twin forwards to quantizeFpHb
+    const transforms::QuantTables t = midTables(8);
+    std::int16_t scan[64];
+    transforms::defaultScan8x8(scan);
+    std::uint8_t qm[64], iqm[64];
+    fillQmRamp(qm, 64);
+    fillQmRamp(iqm, 64);
+    std::int32_t coeff[64];
+    std::uint32_t lcg = 0x339944aau;
+    for (auto& v : coeff) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r % (1 << 25)) - (1 << 24));
+    }
+    for (int logScale = 0; logScale <= 2; ++logScale) {
+        std::int32_t qF[64], dqF[64], qQ[64], dqQ[64];
+        std::uint16_t eobF = 0xBEEF, eobQ = 0xBEEF;
+        transforms::quantizeFpQmHb(coeff, t, scan, 64, logScale, qF, dqF, &eobF, qm, iqm);
+        transforms::quantizeFpHb(coeff, t, scan, 64, logScale, qQ, dqQ, &eobQ, qm, iqm);
+        CHECK_EQ(eobF, eobQ);
+        CHECK_EQ(std::memcmp(qF, qQ, sizeof(qF)), 0);
+        CHECK_EQ(std::memcmp(dqF, dqQ, sizeof(dqF)), 0);
+    }
+}

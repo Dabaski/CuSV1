@@ -217,6 +217,38 @@ void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const st
                   std::uint16_t* eob, const std::uint8_t* qm = nullptr,
                   const std::uint8_t* iqm = nullptr);
 
+// A1R slice 4: QuantParam (transforms.h:85-90) - the qparam carrier of the
+// quantize facades. QmVal = uint8_t (definitions.h:987).
+struct QuantParamHb {
+    std::int32_t logScale;
+    TxSize txSize;
+    const std::uint8_t* qmatrix;
+    const std::uint8_t* iqmatrix;
+};
+
+// svt_av1_highbd_quantize_b_facade (full_loop.c:139-179, the CONFIG=1
+// surface per the TXH1 hbd-twin precedent). The MacroblockPlane pull
+// (p->zbin_qtx / round_qtx / quant_qtx / quant_shift_qtx / dequant_qtx)
+// threads as the QuantTables carrier; sc->scan / sc->iscan thread as
+// pointers (the cores (void) the iscan, as the reference does). The route
+// is (qmatrix || iqmatrix) -> the qm-live core, else the NULL core.
+void quantizeBFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                       const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                       std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam);
+
+// svt_av1_highbd_quantize_fp_facade (full_loop.c:535-572). THE REFERENCE
+// ASYMMETRY: this facade routes on (qmatrix != NULL && iqmatrix != NULL) -
+// an AND gate, unlike the b facade's OR.
+void quantizeFpFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                        const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                        std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam);
+
+// svt_av1_highbd_quantize_fp_qm_c (full_loop.c:574-594) - the forwarding
+// entry, NOT CONFIG-gated in the reference.
+void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                    int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                    std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm);
+
 // av1_get_tx_scale (coefficients.h:48-52) over tx_size_2d (:44-46): the
 // log_scale used by the quantizer entries
 std::int32_t txScale(TxSize txSize);

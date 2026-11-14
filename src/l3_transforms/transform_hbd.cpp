@@ -1229,6 +1229,49 @@ void quantizeFpHb(const std::int32_t* coeff, const QuantTables& tables, const st
     *eob = static_cast<std::uint16_t>(eobVal + 1);
 }
 
+// A1R slice 4: the highbd quantize facades. The reference signature is
+// (coeff_ptr, n_coeffs, const MacroblockPlane* p, qcoeff_ptr, dqcoeff_ptr,
+// eob_ptr, const ScanOrder* sc, const QuantParam* qparam); the port threads
+// the plane arrays as the QuantTables carrier and sc as two pointers.
+void quantizeBFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                       const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                       std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam) {
+    const std::uint8_t* qmPtr = qparam.qmatrix;
+    const std::uint8_t* iqmPtr = qparam.iqmatrix;
+    if (qmPtr || iqmPtr) {
+        quantizeBHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, qmPtr,
+                    iqmPtr);
+    } else {
+        quantizeBHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, nullptr,
+                    nullptr);
+    }
+    (void)iscan;
+    assert(qparam.logScale <= 2);
+}
+
+void quantizeFpFacadeHb(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                        const std::int16_t* scan, const std::int16_t* iscan, std::int32_t* qcoeff,
+                        std::int32_t* dqcoeff, std::uint16_t* eob, const QuantParamHb& qparam) {
+    const std::uint8_t* qmPtr = qparam.qmatrix;
+    const std::uint8_t* iqmPtr = qparam.iqmatrix;
+    if (qmPtr != nullptr && iqmPtr != nullptr) {
+        quantizeFpHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, qmPtr,
+                     iqmPtr);
+    } else {
+        quantizeFpHb(coeff, tables, scan, nCoeffs, qparam.logScale, qcoeff, dqcoeff, eob, nullptr,
+                     nullptr);
+    }
+    (void)iscan;
+}
+
+// svt_av1_highbd_quantize_fp_qm_c (full_loop.c:574-594): the forwarding
+// entry (NOT CONFIG-gated in the reference)
+void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
+                    int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
+                    std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm) {
+    quantizeFpHb(coeff, tables, scan, nCoeffs, logScale, qcoeff, dqcoeff, eob, qm, iqm);
+}
+
 // tx_size_2d (coefficients.h:44-46, verbatim; the +1 sentinel entry is part
 // of the reference table). Duplicated from l16_rdo/rate_est.cpp:148 - l3
 // cannot link l16 (the SYM1 wb-trio precedent).
