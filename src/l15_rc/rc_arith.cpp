@@ -3223,6 +3223,49 @@ void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
     allocateGfGroupBits(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
 }
 
+// ---- A9E S4: rc_vbr_cbr.c process_tpl_stats_frame_kf_gfu_boost
+// (:611-648) + the rc_process.c weight tables (:39-47) ----
+
+// rc_process.c:39-47, verbatim.
+const double kTplHlIsliceDivFactor[kMaxTemporalLayers] = {1, 2, 2, 1, 1, 0.7};
+const double kTplHlBaseFrameDivFactor[kMaxTemporalLayers] = {1, 3, 3, 2, 1, 1};
+const double kR0Weight[3] = {0.75 /* I_SLICE */, 0.9 /* BASE */, 1 /* NON-BASE */};
+const double kQpScaleCompressWeight[4] = {1, 1.125, 1.25, 1.375};
+const int kNonBaseQindexWeightRef[kMaxTemporalLayers] = {100, 100, 100, 100, 100, 100};
+const int kNonBaseQindexWeightWq[kMaxTemporalLayers] = {100, 100, 300, 100, 100, 100};
+
+// process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim.
+void processTplStatsFrameKfGfuBoost(PcsCarrier& pcs, RcControl& rc, int inputResolution) {
+    (void)inputResolution;  // consumed by getCqpKfBoostFromR0's resolution bands (landed callee)
+    // The new tpl only looks at pictures in tpl group, which is fewer than
+    // before, As a results, we defined a factor to adjust r0
+    if (!frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+            // Further scale r0 based on the GOP structure
+            pcs.r0 /= kTplHlBaseFrameDivFactor[pcs.hierarchicalLevels];
+        }
+        rc.gfuBoost =
+            getGfuBoostFromR0Lap(kMinBoostCombineFactor, kMaxGfuBoostFactor, pcs.r0, rc.framesToKey);
+    }
+
+    if (pcs.frameType == kKeyFrame) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+        }
+        // Scale r0 based on the GOP structure
+        pcs.r0 /= kTplHlIsliceDivFactor[pcs.hierarchicalLevels];
+
+        // when frames_to_key not available, i.e. in 1 pass encoding
+        rc.kfBoost = getCqpKfBoostFromR0(pcs.r0, rc.framesToKey, inputResolution);
+        const int maxBoost = 10000;  // ppcs->used_tpl_frame_num * KB;
+        rc.kfBoost = rc.kfBoost < maxBoost ? rc.kfBoost : maxBoost;
+
+        rc.gfuBoost =
+            getGfuBoostFromR0Lap(kMinBoostCombineFactor, kMaxGfuBoostFactor, pcs.r0, rc.framesToKey);
+    }
+}
+
 // ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
 
 // get_ref_intra_percentage (rc_process.c:65-94): verbatim; the uint8 +=

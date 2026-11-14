@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
+#include <string>
 #include <vector>
 
 #include "rc_arith.h"
@@ -471,4 +473,149 @@ TEST_CASE("get_ref_hp_percentage picks the live hp or averages the pair") {
     out = 7;
     rc::getRefHpPercentage(kSliceB, true, in0, in1, out);
     CHECK(out == -1);
+}
+
+// ---- A9E S4: rc_vbr_cbr.c process_tpl_stats_frame_kf_gfu_boost
+// (:611-648) + the rc_process.c weight tables (:39-47) ----
+// MIN_BOOST_COMBINE_FACTOR (rc_vbr_cbr.c:605) = 4.0.
+
+namespace {
+
+std::string refTextStat(const char* rel) {
+    std::ifstream f(std::string(REPO_ROOT) + rel, std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), rel);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// test-side transcription of process_tpl_stats_frame_kf_gfu_boost
+// (rc_vbr_cbr.c:611-648); the boost callees are the landed (separately
+// tested) getGfuBoostFromR0Lap / getCqpKfBoostFromR0.
+void oracleTplBoost(l15_rc::PcsCarrier& pcs, l15_rc::RcControl& rc, int inputResolution) {
+    const double isliceDiv[6] = {1, 2, 2, 1, 1, 0.7};
+    const double baseDiv[6] = {1, 3, 3, 2, 1, 1};
+    if (!l15_rc::frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+            pcs.r0 /= baseDiv[pcs.hierarchicalLevels];
+        }
+        rc.gfuBoost = l15_rc::getGfuBoostFromR0Lap(4.0, 10.0, pcs.r0, rc.framesToKey);
+    }
+    if (pcs.frameType == 0 /* KEY_FRAME */) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+        }
+        pcs.r0 /= isliceDiv[pcs.hierarchicalLevels];
+        rc.kfBoost = l15_rc::getCqpKfBoostFromR0(pcs.r0, rc.framesToKey, inputResolution);
+        const int maxBoost = 10000;
+        rc.kfBoost = rc.kfBoost < maxBoost ? rc.kfBoost : maxBoost;
+        rc.gfuBoost = l15_rc::getGfuBoostFromR0Lap(4.0, 10.0, pcs.r0, rc.framesToKey);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("the rc_process.c weight tables match the reference entry-for-entry") {
+    const std::string text = refTextStat("/third_party/SVT-AV1/Source/Lib/Codec/rc_process.c");
+    REQUIRE(text.find("const double svt_av1_tpl_hl_islice_div_factor[EB_MAX_TEMPORAL_LAYERS]     = {1, 2, 2, 1, 1, 0.7};") != std::string::npos);
+    REQUIRE(text.find("const double svt_av1_tpl_hl_base_frame_div_factor[EB_MAX_TEMPORAL_LAYERS] = {1, 3, 3, 2, 1, 1};") != std::string::npos);
+    REQUIRE(text.find("const double svt_av1_r0_weight[3]                = {0.75 /* I_SLICE */, 0.9 /* BASE */, 1 /* NON-BASE */};") != std::string::npos);
+    REQUIRE(text.find("const double svt_av1_qp_scale_compress_weight[4] = {1, 1.125, 1.25, 1.375};") != std::string::npos);
+    REQUIRE(text.find("const int svt_av1_non_base_qindex_weight_ref[EB_MAX_TEMPORAL_LAYERS] = {100, 100, 100, 100, 100, 100};") != std::string::npos);
+    REQUIRE(text.find("const int svt_av1_non_base_qindex_weight_wq[EB_MAX_TEMPORAL_LAYERS] = {100, 100, 300, 100, 100, 100};") != std::string::npos);
+    const std::string vbr = refTextStat("/third_party/SVT-AV1/Source/Lib/Codec/rc_vbr_cbr.c");
+    REQUIRE(vbr.find("#define MIN_BOOST_COMBINE_FACTOR 4.0") != std::string::npos);
+    for (int i = 0; i < 6; ++i) {
+        CHECK(l15_rc::kTplHlIsliceDivFactor[i] == (i == 5 ? 0.7 : (i >= 1 && i <= 2 ? 2.0 : 1.0)));
+        CHECK(l15_rc::kTplHlBaseFrameDivFactor[i] == (i == 1 || i == 2 ? 3.0 : (i == 3 ? 2.0 : 1.0)));
+        CHECK(l15_rc::kNonBaseQindexWeightRef[i] == 100);
+        CHECK(l15_rc::kNonBaseQindexWeightWq[i] == (i == 2 ? 300 : 100));
+    }
+    CHECK(l15_rc::kR0Weight[0] == 0.75);
+    CHECK(l15_rc::kR0Weight[1] == 0.9);
+    CHECK(l15_rc::kR0Weight[2] == 1.0);
+    CHECK(l15_rc::kQpScaleCompressWeight[0] == 1.0);
+    CHECK(std::fabs(l15_rc::kQpScaleCompressWeight[1] - 1.125) < 1e-9);
+    CHECK(std::fabs(l15_rc::kQpScaleCompressWeight[2] - 1.25) < 1e-9);
+    CHECK(std::fabs(l15_rc::kQpScaleCompressWeight[3] - 1.375) < 1e-9);
+    CHECK(l15_rc::kMinBoostCombineFactor == 4.0);
+}
+
+TEST_CASE("process_tpl_stats matches the oracle over the frame-type grid") {
+    namespace rc = l15_rc;
+    int bad = 0;
+    // The grid: frame type (INTER/KEY), r0_adjust_factor (0/2), the
+    // hierarchical level (0..5), frames_to_key (1..9), and two r0 scales.
+    // hierarchical level (0..5), frames_to_key (1..9), and two r0 scales.
+    for (int ft = 0; ft <= 1; ++ft) {
+        for (int adj = 0; adj <= 2; adj += 2) {
+            for (int hl = 0; hl <= 5; ++hl) {
+                for (int ftk = 1; ftk <= 9; ftk += 4) {
+                    for (int r0case = 0; r0case < 2; ++r0case) {
+                        l15_rc::PcsCarrier portPcs{};
+                        portPcs.frameType = ft;
+                        portPcs.hierarchicalLevels = hl;
+                        portPcs.r0 = r0case == 0 ? 100.0 : 4.2;
+                        portPcs.tplCtrls.r0AdjustFactor = (double)adj;
+                        l15_rc::RcControl portRc{};
+                        portRc.framesToKey = ftk;
+                        portRc.kfBoost = -1;
+                        portRc.gfuBoost = -1;
+                        l15_rc::PcsCarrier orPcs = portPcs;
+                        l15_rc::RcControl orRc = portRc;
+                        l15_rc::processTplStatsFrameKfGfuBoost(portPcs, portRc, 2 /* 480p-range input */);
+                        oracleTplBoost(orPcs, orRc, 2);
+                        if (portPcs.r0 != orPcs.r0 || portRc.kfBoost != orRc.kfBoost ||
+                            portRc.gfuBoost != orRc.gfuBoost) {
+                            ++bad;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK(bad == 0);
+    // A few pinned absolutes (hl 2, adj 2, ftk 4, r0 100, INTER):
+    // r0 -> 100/2/3 = 16.66..; gfu = rint((200 + 10*4)/16.66..) = 14.
+    {
+        l15_rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.tplCtrls.r0AdjustFactor = 2.0;
+        l15_rc::RcControl rc{};
+        rc.framesToKey = 4;
+        l15_rc::processTplStatsFrameKfGfuBoost(pcs, rc, 2);
+        CHECK(std::fabs(pcs.r0 - 100.0 / 2.0 / 3.0) < 1e-9);
+        CHECK(rc.gfuBoost == 14);
+        CHECK(rc.kfBoost == 0);  // the kf arm never ran (INTER); zero-init
+    }
+    // The KEY-frame arm: the two arms are EXCLUSIVE (the non-intra arm is
+    // skipped for a KEY frame), so the adjust factor applies ONCE -
+    // r0 = 100/2/2 = 25 (islice div 2 at hl 2), and the kf/gfu boosts
+    // both recompute.
+    {
+        l15_rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.tplCtrls.r0AdjustFactor = 2.0;
+        l15_rc::RcControl rc{};
+        rc.framesToKey = 4;
+        l15_rc::processTplStatsFrameKfGfuBoost(pcs, rc, 2);
+        CHECK(std::fabs(pcs.r0 - 100.0 / 2.0 / 2.0) < 1e-9);
+        CHECK(rc.kfBoost > 0);
+        CHECK(rc.gfuBoost > 0);
+    }
+    // The max_boost clamp: a tiny r0 drives the raw kf boost past 10000
+    // (r0 5e-4 -> ~1.14e6) and the pin is the clamp.
+    {
+        l15_rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 1e-3;
+        l15_rc::RcControl rc{};
+        rc.framesToKey = 4;
+        l15_rc::processTplStatsFrameKfGfuBoost(pcs, rc, 2);
+        CHECK(rc.kfBoost == 10000);
+    }
 }

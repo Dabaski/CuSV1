@@ -139,6 +139,30 @@ struct RcConfig {
     int minCr;          // rc_cfg->min_cr (the compression-ratio floor, percent)
 };
 
+// TplControls (pcs.h:459-486): the fields the tpl-group pieces consume and
+// write. The enum values are the reference's own ordinals: DC_PRED = 0,
+// PAETH_PRED = 12 (definitions.h:1295-1302, the RE4 errata pin);
+// DEFAULT_SHAPE = 0 / N2_SHAPE = 1 / N4_SHAPE = 2 (definitions.h:2046-2048);
+// EIGHTH_PEL = 0 / QUARTER_PEL = 1 / HALF_PEL = 2 / FULL_PEL = 3
+// (definitions.h:847). Hoisted above PcsCarrier (A9E: the pcs's own
+// tpl_ctrls read surface joined it).
+struct TplControlsCarrier {
+    int enable;                 // uint8
+    int computeRate;            // uint8
+    int enableTplQps;           // uint8
+    int disableIntraPredNref;   // uint8
+    int intraModeEnd;           // PredictionMode
+    int pfShape;                // TxCoeffShape
+    int useSadInSrcSearch;      // uint8
+    int reducedTplGroup;        // int8 (-1 sentinel)
+    double r0AdjustFactor;      // double
+    int dispenserSearchLevel;   // uint8
+    int subsampleTx;            // uint8
+    int synthBlkSize;           // uint8
+    int subpelDepth;            // SUBPEL_FORCE_STOP
+    int subpelDiagRefinement;   // uint8
+};
+
 // PictureParentControlSet mirrors the one-pass target arithmetic consumes.
 struct PcsCarrier {
     int frameType;  // frm_hdr.frame_type (FrameType, definitions.h:1585-1591)
@@ -220,6 +244,12 @@ struct PcsCarrier {
     bool disableCdfUpdate;           // frm_hdr.disable_cdf_update
     int overshootSeen;               // ppcs->overshoot_seen
     int undershootSeen;              // ppcs->undershoot_seen
+
+    // the A9E pick-q family walls: the TPL r0 state (the
+    // process_tpl_stats / crf_qindex_calc mutations) and the pcs's own
+    // tpl_ctrls read surface.
+    double r0;                       // ppcs->r0
+    TplControlsCarrier tplCtrls;     // ppcs->tpl_ctrls (the read fields)
 };
 
 // ASSIGN_MINQ_TABLE (rc_tables.h:36-39, the CONFIG_ENABLE_HIGH_BIT_DEPTH=0
@@ -738,6 +768,33 @@ void getRefSkipPercentage(int sliceType, bool refList1CountTry, const RefStatsVi
 void getRefHpPercentage(int sliceType, bool refList1CountTry, const RefStatsView& refL0,
                         const RefStatsView& refL1, std::int16_t& hpArea);
 
+// ---- A9E S4: rc_vbr_cbr.c process_tpl_stats_frame_kf_gfu_boost
+// (:611-648) + the rc_process.c weight tables (:39-47) ----
+
+// svt_av1_tpl_hl_islice_div_factor / svt_av1_tpl_hl_base_frame_div_factor
+// (rc_process.c:43-44), svt_av1_r0_weight (:46) and
+// svt_av1_qp_scale_compress_weight (:47), the non-base qindex weights
+// (:39-41) - the pick-q family's consumed tables, mechanically carried
+// with a runtime diff-verify test against the reference text (the RC1
+// pattern).
+extern const double kTplHlIsliceDivFactor[kMaxTemporalLayers];
+extern const double kTplHlBaseFrameDivFactor[kMaxTemporalLayers];
+extern const double kR0Weight[3];
+extern const double kQpScaleCompressWeight[4];
+extern const int kNonBaseQindexWeightRef[kMaxTemporalLayers];
+extern const int kNonBaseQindexWeightWq[kMaxTemporalLayers];
+
+// MIN_BOOST_COMBINE_FACTOR (rc_vbr_cbr.c:605).
+constexpr double kMinBoostCombineFactor = 4.0;
+
+// process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
+// MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
+// factor + the base-frame div factor; the KEY arm divides AGAIN by the
+// adjust factor + the islice div factor) and writes rc->kf_boost (with
+// the 10000 clamp) / rc->gfu_boost. The scs->input_resolution wall
+// threads as a parameter (the P1vbrCarrier precedent).
+void processTplStatsFrameKfGfuBoost(PcsCarrier& pcs, RcControl& rc, int inputResolution);
+
 // svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver -
 // the landed process_first_pass_stats, the intra+idr kf path (lap_rc_init +
 // kf_group_rate_assingment), is_new_gf_group and the gated
@@ -823,29 +880,6 @@ void twopassZeroStats(FirstpassStatsCarrier* section);
 void accumulateStats(FirstpassStatsCarrier* section, const FirstpassStatsCarrier* frame);
 
 // ---- A9D: initial_rc_process.c (the tpl-group pieces) ----
-
-// TplControls (pcs.h:459-486): the fields the tpl-group pieces consume and
-// write. The enum values are the reference's own ordinals: DC_PRED = 0,
-// PAETH_PRED = 12 (definitions.h:1295-1302, the RE4 errata pin);
-// DEFAULT_SHAPE = 0 / N2_SHAPE = 1 / N4_SHAPE = 2 (definitions.h:2046-2048);
-// EIGHTH_PEL = 0 / QUARTER_PEL = 1 / HALF_PEL = 2 / FULL_PEL = 3
-// (definitions.h:847).
-struct TplControlsCarrier {
-    int enable;                 // uint8
-    int computeRate;            // uint8
-    int enableTplQps;           // uint8
-    int disableIntraPredNref;   // uint8
-    int intraModeEnd;           // PredictionMode
-    int pfShape;                // TxCoeffShape
-    int useSadInSrcSearch;      // uint8
-    int reducedTplGroup;        // int8 (-1 sentinel)
-    double r0AdjustFactor;      // double
-    int dispenserSearchLevel;   // uint8
-    int subsampleTx;            // uint8
-    int synthBlkSize;           // uint8
-    int subpelDepth;            // SUBPEL_FORCE_STOP
-    int subpelDiagRefinement;   // uint8
-};
 
 // TplGroupPicView: the tpl_group[i] member surface the tpl-group pieces
 // consume (the is_pic_skipped twin pd_process.c:998-1003 threads as
