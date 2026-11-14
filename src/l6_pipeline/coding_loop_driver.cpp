@@ -1420,6 +1420,105 @@ void performInterCodingLoop(InterCodingLoopCarrier& c) {
         c.bheight_uv, c.has_uv ? kPictureBufferDescFullMask : kPictureBufferDescLumaMask, c.is_16bit != 0);
 }
 
+// ---------------------------------------------------------------------------
+// encode_b (coding_loop.c:1785-:1830)
+// ---------------------------------------------------------------------------
+
+bool encodeB(EncodeBCarrier& c, int mi_row, int mi_col, EcBlk** output) {
+    ClEdCtx& ctx = *c.ed;
+    ClBlk& blk_ptr = *c.blk;
+    // the geometry resolution: ctx->blk_geom = md_ctx->blk_geom =
+    // get_blk_geom_mds(pcs->scs->blk_geom_mds, blk_ptr->mds_idx) - the
+    // landed l14 table read
+    const l14_utility::BlockGeom& geom = c.geom_table[blk_ptr.mds_idx];
+    ctx.bsize = static_cast<entropy::BlockSize>(geom.bsize);
+    ctx.bwidth = geom.bwidth;
+    ctx.bheight = geom.bheight;
+    ctx.bwidth_uv = geom.bwidth_uv;
+    ctx.bheight_uv = geom.bheight_uv;
+    ctx.sq_size = geom.sq_size;
+    ctx.md_bsize = static_cast<entropy::BlockSize>(geom.bsize);
+    ctx.blk_ptr = &blk_ptr;
+    ctx.blk_org_x = static_cast<std::uint32_t>(mi_col) << kMiSizeLog2;
+    ctx.blk_org_y = static_cast<std::uint32_t>(mi_row) << kMiSizeLog2;
+    ctx.md_blk_org_x = ctx.blk_org_x;
+    ctx.md_blk_org_y = ctx.blk_org_y;
+    ctx.has_uv = motion::amvp::isChromaReference(mi_row, mi_col, static_cast<int>(geom.bsize), 1, 1) ? 1 : 0;
+
+    // bypass_encdec is structurally 1 (8-bit, enc_mode>=M7 > M2) -> the ED encode path below is
+    // dead and gets DCE'd via the RTC_BUILD compile constant.
+    if (c.rtc_build || ctx.bypass_encdec) {
+        return updateB(*c.pcs, ctx, blk_ptr, *c.sb, output);
+    }
+
+    /* ED should use the skip decision from MD. If MD signals 0 coeffs, the TX will
+    be bypassed unless MD did not perform chroma (blk_skip_decision) or the block is an
+    INTRA block (since the prediction at MD may not be conformant). */
+    ctx.md_skip_blk = ctx.blk_skip_decision
+        ? ((isIntraMode(blk_ptr.block_mi.mode) || blk_ptr.block_has_coeff) ? 0 : 1)
+        : 0;
+    blk_ptr.block_has_coeff = 0;
+
+    if (isInterBlock(&blk_ptr.block_mi)) {
+        // the inter walk carrier gets the resolved geometry + origins
+        c.inter->bsize = ctx.bsize;
+        c.inter->blk_org_x = ctx.blk_org_x;
+        c.inter->blk_org_y = ctx.blk_org_y;
+        c.inter->bwidth = ctx.bwidth;
+        c.inter->bheight = ctx.bheight;
+        c.inter->bwidth_uv = ctx.bwidth_uv;
+        c.inter->bheight_uv = ctx.bheight_uv;
+        c.inter->has_uv = ctx.has_uv;
+        c.inter->bit_depth = ctx.bit_depth;
+        c.inter->is_16bit = ctx.is_16bit;
+        c.inter->encoder_bit_depth = c.encoder_bit_depth;
+        performInterCodingLoop(*c.inter);
+    } else if (isIntraMode(blk_ptr.block_mi.mode)) {
+        c.intra->bsize = ctx.bsize;
+        c.intra->blk_org_x = ctx.blk_org_x;
+        c.intra->blk_org_y = ctx.blk_org_y;
+        c.intra->bit_depth = ctx.bit_depth;
+        c.intra->is_16bit = ctx.is_16bit;
+        c.intra->has_uv = ctx.has_uv;
+        if (c.encoder_bit_depth > 8 && c.hbd_md == 0 && blk_ptr.palette_size[0] > 0) {
+            //MD was done on 8bit, scale  palette colors to 10bit
+            for (std::uint8_t col = 0; col < blk_ptr.palette_size[0]; col++) {
+                blk_ptr.palette_info->pmi.palette_colors[col] =
+                    static_cast<std::uint16_t>(blk_ptr.palette_info->pmi.palette_colors[col] * 4);
+            }
+        }
+        performIntraCodingLoop(*c.intra);
+    } else {
+        assert(0 && "EB_ENC_CL_ERROR2");  // the CHECK_REPORT_ERROR_NC wall
+    }
+
+    if (c.allow_intrabc && ctx.is_16bit && (ctx.bit_depth == 0 /* EB_EIGHT_BIT */)) {
+        pd::Recon16To8Carrier rc{};
+        rc.y16 = c.recon16_y;
+        rc.y16_stride = c.recon16_y_stride;
+        rc.u16 = c.recon16_u;
+        rc.u16_stride = c.recon16_u_stride;
+        rc.v16 = c.recon16_v;
+        rc.v16_stride = c.recon16_v_stride;
+        rc.y8 = c.recon8_y;
+        rc.y8_stride = c.recon8_y_stride;
+        rc.u8 = c.recon8_u;
+        rc.u8_stride = c.recon8_u_stride;
+        rc.v8 = c.recon8_v;
+        rc.v8_stride = c.recon8_v_stride;
+        rc.blk_org_x = ctx.blk_org_x;
+        rc.blk_org_y = ctx.blk_org_y;
+        rc.bwidth = ctx.bwidth;
+        rc.bheight = ctx.bheight;
+        rc.bwidth_uv = ctx.bwidth_uv;
+        rc.bheight_uv = ctx.bheight_uv;
+        pd::convertRecon16bitTo8bit(rc);
+    }
+
+    // Update block info and neighbour arrays needed for future blocks/pictures
+    return updateB(*c.pcs, ctx, blk_ptr, *c.sb, output);
+}
+
 }  // namespace cl
 }  // namespace pipeline
 

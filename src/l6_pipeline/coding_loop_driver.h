@@ -39,6 +39,7 @@
 #include <coding_loop_helpers.h>
 #include <pd_helpers.h>
 #include <md_core.h>
+#include <utility.h>  // the l14 BlockGeom (get_blk_geom_mds's table row)
 
 namespace pipeline {
 namespace cl {
@@ -923,6 +924,47 @@ struct InterCodingLoopCarrier {
 
 // perform_inter_coding_loop (coding_loop.c:1129-:1342).
 void performInterCodingLoop(InterCodingLoopCarrier& c);
+
+// ---------------------------------------------------------------------------
+// encode_b (coding_loop.c:1785-:1830)
+// ---------------------------------------------------------------------------
+
+// The encode_b window: the two walk carriers pre-assembled (encode_b
+// writes the geometry + origins into them), the geometry resolution
+// (get_blk_geom_mds - the landed l14 table) and the convert-recon
+// buffers. The CHECK_REPORT_ERROR_NC wall (the else arm's EB_ENC_CL_
+// ERROR2) is the named park: the port asserts.
+struct EncodeBCarrier {
+    ClPcs* pcs;
+    ClEdCtx* ed;
+    ClSb* sb;
+    ClBlk* blk;
+    const l14_utility::BlockGeom* geom_table;  // scs->blk_geom_mds
+    std::uint8_t rtc_build;                    // the RTC_BUILD compile constant (0 pinned)
+    std::uint8_t hbd_md;                       // pcs->hbd_md
+    std::uint8_t allow_intrabc;                // ppcs->frm_hdr.allow_intrabc
+    std::uint8_t encoder_bit_depth;            // scs->static_config.encoder_bit_depth
+    IntraCodingLoopCarrier* intra;
+    InterCodingLoopCarrier* inter;
+    // the convert-recon buffers (the 16bit + 8bit recon pictures)
+    const std::uint8_t* recon16_y;
+    std::uint32_t recon16_y_stride;
+    const std::uint8_t* recon16_u;
+    std::uint32_t recon16_u_stride;
+    const std::uint8_t* recon16_v;
+    std::uint32_t recon16_v_stride;
+    std::uint8_t* recon8_y;
+    std::uint32_t recon8_y_stride;
+    std::uint8_t* recon8_u;
+    std::uint32_t recon8_u_stride;
+    std::uint8_t* recon8_v;
+    std::uint32_t recon8_v_stride;
+};
+
+// encode_b (coding_loop.c:1785-:1830): the geometry/origin resolution,
+// the bypass short-circuit, the md_skip derivation, the intra/inter
+// dispatch, the palette-color scaling and the convert-recon gate.
+bool encodeB(EncodeBCarrier& c, int mi_row, int mi_col, EcBlk** output);
 
 }  // namespace cl
 }  // namespace pipeline

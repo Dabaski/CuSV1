@@ -1523,6 +1523,8 @@ struct S7Fixture {
     cl::ClBlk blk{};
     cl::ClPcs pcs{};
     cl::ClEdCtx ed{};
+    cl::PaletteInfo pal{};
+    std::uint8_t pal_map[cl::kMaxPaletteSquare] = {};
     cl::NeighborArrayUnit luma_recon{}, cb_recon{}, cr_recon{};
     cl::NeighborArrayUnit luma_dcs{}, cb_dcs{}, cr_dcs{};
     std::vector<std::uint8_t> luma_recon_buf = std::vector<std::uint8_t>(4096, 0);
@@ -1541,6 +1543,7 @@ struct S7Fixture {
 
     S7Fixture() {
         pipeline::buildTxOrg();  // the txOrg table is built at init (the A6C convention)
+        pal.color_idx_map = pal_map;
         g_s7 = S7Rec{};
         luma_recon.top_array = luma_recon_buf.data();
         luma_recon.left_array = luma_recon_buf.data() + 1024;
@@ -1643,6 +1646,70 @@ struct S7Fixture {
         c.predictIntraBlockFn = &recPredict;
         c.estimateTransformFn = &recEstimate7;
         c.quantizeInvQuantizeFn = &recQuantize7;
+        return c;
+    }
+
+    // the inter-carrier twin (the S8 walk's window over the same buffers)
+    cl::InterCodingLoopCarrier MakeInterCarrier() {
+        cl::InterCodingLoopCarrier c{};
+        c.pcs = &pcs;
+        c.ed = &ed;
+        c.blk = &blk;
+        c.bsize = entropy::BLOCK_16X16;
+        c.blk_org_x = 32;
+        c.blk_org_y = 16;
+        c.bwidth = 16;
+        c.bheight = 16;
+        c.bwidth_uv = 8;
+        c.bheight_uv = 8;
+        c.is_16bit = 0;
+        c.bit_depth = 0;
+        c.has_uv = 1;
+        c.shape = 0;
+        c.coded_area_sb = 64;
+        c.coded_area_sb_uv = 16;
+        c.ep_luma_recon_na = &luma_recon;
+        c.ep_cb_recon_na = &cb_recon;
+        c.ep_cr_recon_na = &cr_recon;
+        c.ep_luma_dc_sign_na = &luma_dcs;
+        c.ep_cb_dc_sign_na = &cb_dcs;
+        c.ep_cr_dc_sign_na = &cr_dcs;
+        c.coeff_sb_y = coeff_sb.data();
+        c.coeff_sb_u = coeff_sb.data() + 1024;
+        c.coeff_sb_v = coeff_sb.data() + 2048;
+        c.recon_y = recon.data();
+        c.recon_y_stride = 64;
+        c.recon_u = recon_uv.data();
+        c.recon_u_stride = 32;
+        c.recon_v = recon_uv.data() + 512;
+        c.recon_v_stride = 32;
+        c.input_y = input.data();
+        c.input_y_stride = 64;
+        c.input_u = input.data();
+        c.input_u_stride = 64;
+        c.input_v = input.data();
+        c.input_v_stride = 64;
+        c.residual_y = residual.data();
+        c.residual_y_stride = 64;
+        c.residual_u = residual.data() + 1024;
+        c.residual_u_stride = 64;
+        c.residual_v = residual.data() + 2048;
+        c.residual_v_stride = 64;
+        c.transform_y = transform.data();
+        c.transform_u = transform.data() + 1024;
+        c.transform_v = transform.data() + 2048;
+        c.inverse_quant_y = inverse_quant.data();
+        c.inverse_quant_u = inverse_quant.data() + 1024;
+        c.inverse_quant_v = inverse_quant.data() + 2048;
+        c.sb_origin_x = 0;
+        c.sb_origin_y = 0;
+        c.full_lambda_md[0] = 500;
+        c.sb_size = 64;
+        c.ref_pic_l0 = input.data();
+        c.ref_l0_stride = 64;
+        c.ref_pic_l1 = nullptr;
+        c.ref_l1_stride = 0;
+        c.encoder_bit_depth = 8;
         return c;
     }
 };
@@ -2092,5 +2159,223 @@ TEST_CASE("l6 cl performInterCodingLoop: the depth-1 walk and the uv_pass rule")
     // the chroma dc-sign write ONCE (txb 0 at the uv origin (4, 4))
     CHECK(f.cb_dcs_buf[(4 >> 2)] == 4);
     CHECK(f.cb_dcs_buf[(4 >> 2) + 1] == 0x80);  // only 1 unit written (4x4 uv); the 0x80 seed stays
+}
+
+
+// ---------------------------------------------------------------------------
+// S9: encode_b (coding_loop.c:1785-:1830) - the geometry/origin
+// resolution, the dispatch and the palette-color scaling.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct S9Rec {
+    int intra_calls = 0;
+    int inter_calls = 0;
+    int update_calls = 0;
+    int convert_calls = 0;
+};
+S9Rec g_s9;
+
+// thin rec-wrappers over the landed walks
+void recPredict9(const cl::ClEdCtx&, const cl::PredictIntraBlockArgs&, std::uint8_t*, std::uint32_t, std::uint8_t*,
+                 std::uint32_t, std::uint8_t*, std::uint32_t) {
+    ++g_s9.intra_calls;
+}
+}  // namespace
+
+TEST_CASE("l6 cl encodeB: the geometry resolution and the bypass short-circuit") {
+    S7Fixture f;
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+    f.pcs.sb_intra = sb_intra;
+    f.pcs.sb_skip = sb_skip;
+    f.pcs.sb_64x64_mvp = sb_mvp;
+    f.pcs.sb_min_sq_size = sb_min;
+    f.pcs.sb_max_sq_size = sb_max;
+    f.pcs.sb_size = 64;
+    f.pcs.allow_high_precision_mv = 0;
+    l14_utility::BlockGeom geoms[85];
+    l14_utility::buildBlkGeom(l14_utility::GEOM_2, geoms);
+    // the GEOM_2 table's first 16x16 square leaf (the walk's mds_idx)
+    int mds16 = -1;
+    for (int i = 0; i < 85; ++i) {
+        if (geoms[i].bsize == l14_utility::BLOCK_16X16 && geoms[i].sq_size == 16) {
+            mds16 = i;
+            break;
+        }
+    }
+    REQUIRE(mds16 >= 0);
+
+    cl::IntraCodingLoopCarrier intra = f.MakeCarrier();
+    cl::InterCodingLoopCarrier inter{};
+    cl::ClSb sb = MakeDummySb();
+    cl::EncodeBCarrier c{};
+    c.pcs = &f.pcs;
+    c.ed = &f.ed;
+    c.sb = &sb;
+    c.blk = &f.blk;
+    c.geom_table = geoms;
+    c.rtc_build = 0;
+    f.ed.bypass_encdec = 1;   // the short-circuit arm
+    f.ed.fixed_partition = 1; // blocks the S4b walk (the S7 pcs carries no recon buffers)
+    f.blk.mds_idx = static_cast<std::uint16_t>(mds16);
+    cl::EcBlk* out = nullptr;
+
+    // the intra carrier's predict = the recorder
+    intra.predictIntraBlockFn = &recPredict9;
+    c.intra = &intra;
+    c.inter = &inter;
+
+    const bool gate = cl::encodeB(c, 4, 8, &out);
+    // the geometry/origin writes landed on the ed
+    CHECK(f.ed.bsize == entropy::BLOCK_16X16);
+    CHECK(f.ed.blk_org_x == 32);
+    CHECK(f.ed.blk_org_y == 16);
+    CHECK(f.ed.bwidth == 16);
+    CHECK(f.ed.bwidth_uv == 8);
+    CHECK(f.ed.has_uv == 1);
+    CHECK(gate == false);          // bypass_encdec -> the parked gate is false
+    CHECK(out == sb.final_blk_arr + 0);  // the tail wrote the first slot
+    CHECK(sb.final_blk_cnt == 1);  // the final-blk copy ran
+    CHECK(g_s9.intra_calls == 0);  // the bypass arm never reached the walks
+}
+
+// the live-dispatch arms: the intra walk + the palette-color scaling,
+// the inter dispatch, and the convert-recon gate
+TEST_CASE("l6 cl encodeB: the intra/inter dispatch, the palette scaling and the convert gate") {
+    {
+        S7Fixture f;
+        std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+        std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+        f.pcs.sb_intra = sb_intra;
+        f.pcs.sb_skip = sb_skip;
+        f.pcs.sb_64x64_mvp = sb_mvp;
+        f.pcs.sb_min_sq_size = sb_min;
+        f.pcs.sb_max_sq_size = sb_max;
+        f.pcs.sb_size = 64;
+        l14_utility::BlockGeom geoms[85];
+        l14_utility::buildBlkGeom(l14_utility::GEOM_2, geoms);
+        int mds16 = -1;
+        for (int i = 0; i < 85; ++i) {
+            if (geoms[i].bsize == l14_utility::BLOCK_16X16 && geoms[i].sq_size == 16) {
+                mds16 = i;
+                break;
+            }
+        }
+        cl::IntraCodingLoopCarrier intra = f.MakeCarrier();
+        intra.predictIntraBlockFn = &recPredict9;
+        intra.estimateTransformFn = &recEstimate7;
+        intra.quantizeInvQuantizeFn = &recQuantize7;
+        cl::InterCodingLoopCarrier inter{};
+        cl::ClSb sb = MakeDummySb();
+        cl::EncodeBCarrier c{};
+        c.pcs = &f.pcs;
+        c.ed = &f.ed;
+        c.sb = &sb;
+        c.blk = &f.blk;
+        c.geom_table = geoms;
+        c.rtc_build = 0;
+        f.ed.bypass_encdec = 0;
+        f.blk.mds_idx = static_cast<std::uint16_t>(mds16);
+        f.blk.palette_size[0] = 3;
+        f.blk.palette_info = &f.pal;
+        f.pal.pmi.palette_colors[0] = 10;
+        f.pal.pmi.palette_colors[1] = 20;
+        f.pal.pmi.palette_colors[2] = 30;
+        c.encoder_bit_depth = 10;  // the MD-was-8bit scale arm
+        c.hbd_md = 0;
+        c.intra = &intra;
+        c.inter = &inter;
+        cl::EcBlk* out = nullptr;
+        const int intra_before = g_s9.intra_calls;
+        const int inter_before = g_s8.inter_calls;
+
+        cl::encodeB(c, 4, 8, &out);
+        CHECK(g_s9.intra_calls - intra_before == 3);  // the intra walk ran (1 luma + 2 chroma predicts)
+        CHECK(g_s8.inter_calls - inter_before == 0);
+        // the palette colors scaled *4
+        CHECK(f.pal.pmi.palette_colors[0] == 40);
+        CHECK(f.pal.pmi.palette_colors[1] == 80);
+        CHECK(f.pal.pmi.palette_colors[2] == 120);
+        CHECK(sb.final_blk_cnt == 1);
+    }    // the inter dispatch + the convert gate
+    {
+        S7Fixture f;
+        std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+        std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+        f.pcs.sb_intra = sb_intra;
+        f.pcs.sb_skip = sb_skip;
+        f.pcs.sb_64x64_mvp = sb_mvp;
+        f.pcs.sb_min_sq_size = sb_min;
+        f.pcs.sb_max_sq_size = sb_max;
+        f.pcs.sb_size = 64;
+        l14_utility::BlockGeom geoms[85];
+        l14_utility::buildBlkGeom(l14_utility::GEOM_2, geoms);
+        int mds16 = -1;
+        for (int i = 0; i < 85; ++i) {
+            if (geoms[i].bsize == l14_utility::BLOCK_16X16 && geoms[i].sq_size == 16) {
+                mds16 = i;
+                break;
+            }
+        }
+        cl::IntraCodingLoopCarrier intra = f.MakeCarrier();
+        intra.predictIntraBlockFn = &recPredict9;
+        intra.estimateTransformFn = &recEstimate7;
+        intra.quantizeInvQuantizeFn = &recQuantize7;
+        cl::InterCodingLoopCarrier inter = f.MakeInterCarrier();
+        inter.interPredictionFn = &recInter;
+        inter.estimateTransformFn = &recEstimate7;
+        inter.quantizeInvQuantizeFn = &recQuantize7;
+        cl::ClSb sb = MakeDummySb();
+        cl::EncodeBCarrier c{};
+        c.pcs = &f.pcs;
+        c.ed = &f.ed;
+        c.sb = &sb;
+        c.blk = &f.blk;
+        c.geom_table = geoms;
+        c.rtc_build = 0;
+        f.ed.bypass_encdec = 0;
+        f.blk.mds_idx = static_cast<std::uint16_t>(mds16);
+        f.blk.block_mi.mode = l16_rdo::NEARESTMV;
+        f.blk.block_mi.ref_frame[0] = 1;
+        c.encoder_bit_depth = 8;
+        c.allow_intrabc = 1;
+        // the convert-recon buffers: the 16bit recon with a known pattern
+        std::vector<std::uint8_t> recon16 = std::vector<std::uint8_t>(64 * 64 * 2, 0);
+        std::vector<std::uint8_t> recon8 = std::vector<std::uint8_t>(64 * 64, 0);
+        for (int i = 0; i < 16; ++i) {
+            for (int j = 0; j < 16; ++j) {
+                reinterpret_cast<std::uint16_t*>(recon16.data())[32 + 16 * 64 + i * 64 + j] =
+                    static_cast<std::uint16_t>(1000 + i * 16 + j);
+            }
+        }
+        c.recon16_y = recon16.data();
+        c.recon16_y_stride = 64;
+        c.recon16_u = recon16.data() + 8192;
+        c.recon16_u_stride = 32;
+        c.recon16_v = recon16.data() + 12288;
+        c.recon16_v_stride = 32;
+        c.recon8_y = recon8.data();
+        c.recon8_y_stride = 64;
+        c.recon8_u = recon8.data() + 4096;
+        c.recon8_u_stride = 32;
+        c.recon8_v = recon8.data() + 5120;
+        c.recon8_v_stride = 32;
+        f.ed.is_16bit = 1;
+        f.ed.bit_depth = 0;
+        c.intra = &intra;
+        c.inter = &inter;
+        cl::EcBlk* out = nullptr;
+        const int intra_before2 = g_s9.intra_calls;
+        const int inter_before2 = g_s8.inter_calls;
+
+        cl::encodeB(c, 4, 8, &out);
+        CHECK(g_s8.inter_calls - inter_before2 == 1);  // the inter walk ran
+        CHECK(g_s9.intra_calls - intra_before2 == 0);
+        // the convert-recon: the 16bit values truncated to the 8bit recon
+        CHECK(recon8[32 + 16 * 64 + 0] == static_cast<std::uint8_t>(1000));
+        CHECK(recon8[32 + 16 * 64 + 15] == static_cast<std::uint8_t>(1000 + 15));
+        CHECK(sb.final_blk_cnt == 1);
+    }
 }
 
