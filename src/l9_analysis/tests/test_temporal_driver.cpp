@@ -1056,6 +1056,118 @@ TEST_CASE("l9 temporal filtUnfiltDist b64 grid sum matches the carried kernel") 
     CHECK(filtUnfiltDist(one, filt, same) == 0);
 }
 
+// A11E-S10: init_temporal_filtering's pure setup
+// (temporal_filtering.c:3937-4104 minus the parked walls).
+TEST_CASE("l9 temporal initPrelude ctrls copy chroma derivation and mv-dist clip") {
+    using namespace analysis::temporal;
+    TfCtx ctx{};
+    TfPcs centre{};
+    centre.ctrls.chromaLvl = 2;
+    centre.ctrls.subSamplingShift = 1;
+    centre.ctrls.refFrameFactor = 2;
+    centre.pastAltrefNframes = 3;
+    centre.futureAltrefNframes = 1;  // the window is 3 + 1 + 1 = 5
+    centre.alignedWidth = 1280;
+    centre.alignedHeight = 700;
+    // Luma noise below both chroma -> high_chroma_noise_lvl true.
+    centre.noiseLevelsLog1pFp16[0] = 100;
+    centre.noiseLevelsLog1pFp16[1] = 200;
+    centre.noiseLevelsLog1pFp16[2] = 150;
+    TfPicDesc pics[5];
+    for (int i = 0; i < 5; ++i) centre.enhancedUnscaledPic = &pics[i];  // (unused here)
+    TfPicDesc* list[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+    TfPcs pcsList[5];
+    for (int i = 0; i < 5; ++i) pcsList[i].enhancedUnscaledPic = &pics[i];
+    (void)list;
+
+    const auto out = initTemporalFilteringPrelude(ctx, centre, 8, list, pcsList, 5);
+    // tf_ctrls copied verbatim from the centre pcs.
+    CHECK(ctx.ctrls.chromaLvl == 2);
+    CHECK(ctx.ctrls.subSamplingShift == 1);
+    CHECK(ctx.ctrls.refFrameFactor == 2);
+    // chroma_lvl == 2 && high_chroma_noise_lvl -> tf_chroma = 1.
+    CHECK(ctx.tfChroma == 1);
+    // index_center = past_altref_nframes; 8-bit -> not highbd.
+    CHECK(out.indexCenter == 3);
+    CHECK(out.isHighbd == false);
+    // The tot counters reset.
+    CHECK(ctx.tfTotHorzBlks == 0);
+    CHECK(ctx.tfTotVertBlks == 0);
+    // CLIP3(64, 450, MIN(700, 1280) - 150) = 550 -> 450.
+    CHECK(ctx.tfMvDistTh == 450);
+    // The list build: pcs_list[i]->enhanced_unscaled_pic.
+    for (int i = 0; i < 5; ++i) CHECK(list[i] == &pics[i]);
+
+    // The other chroma branches.
+    TfCtx ctx2{};
+    TfPcs centre2 = centre;
+    centre2.ctrls.chromaLvl = 1;
+    const auto out2 = initTemporalFilteringPrelude(ctx2, centre2, 8, list, pcsList, 5);
+    CHECK(ctx2.tfChroma == 1);
+    TfCtx ctx3{};
+    TfPcs centre3 = centre;
+    centre3.ctrls.chromaLvl = 2;
+    centre3.noiseLevelsLog1pFp16[0] = 500;  // luma dominates
+    const auto out3 = initTemporalFilteringPrelude(ctx3, centre3, 8, list, pcsList, 5);
+    CHECK(ctx3.tfChroma == 0);
+    TfCtx ctx4{};
+    TfPcs centre4 = centre3;
+    centre4.ctrls.chromaLvl = 0;
+    const auto out4 = initTemporalFilteringPrelude(ctx4, centre4, 8, list, pcsList, 5);
+    CHECK(ctx4.tfChroma == 0);
+    // mv-dist clip lower band: MIN - 150 < 64 -> 64.
+    TfCtx ctx5{};
+    TfPcs centre5 = centre;
+    centre5.alignedWidth = 200;
+    centre5.alignedHeight = 100;
+    const auto out5 = initTemporalFilteringPrelude(ctx5, centre5, 8, list, pcsList, 5);
+    CHECK(ctx5.tfMvDistTh == 64);
+    // mv-dist clip mid band: unclamped.
+    TfCtx ctx6{};
+    TfPcs centre6 = centre;
+    centre6.alignedWidth = 400;
+    centre6.alignedHeight = 400;
+    const auto out6 = initTemporalFilteringPrelude(ctx6, centre6, 8, list, pcsList, 5);
+    CHECK(ctx6.tfMvDistTh == 250);
+    // hbd: encoder_bit_depth 10.
+    TfCtx ctx7{};
+    const auto out7 = initTemporalFilteringPrelude(ctx7, centre, 10, list, pcsList, 5);
+    CHECK(out7.isHighbd == true);
+}
+
+TEST_CASE("l9 temporal tfSaveBuffersDecision dispatch matrix") {
+    using analysis::temporal::tfSaveBuffersDecision;
+    // psnr wins over everything.
+    CHECK(tfSaveBuffersDecision(true, false, 0, 0, 0, 1) == 1);
+    CHECK(tfSaveBuffersDecision(false, true, 0, 0, 0, 1) == 1);
+    // superres recode: mode AUTO (4) AND search DUAL(1)/ALL(0) AND kf(0)/arf(3).
+    CHECK(tfSaveBuffersDecision(false, false, 4, 1, 0, 0) == 1);
+    CHECK(tfSaveBuffersDecision(false, false, 4, 0, 3, 0) == 1);
+    // superres AUTO but wrong search type / wrong frame type: no recode.
+    CHECK(tfSaveBuffersDecision(false, false, 4, 2, 0, 0) == 0);
+    CHECK(tfSaveBuffersDecision(false, false, 4, 1, 1, 0) == 0);   // LF update
+    CHECK(tfSaveBuffersDecision(false, false, 0, 1, 0, 0) == 0);   // mode not AUTO
+    // Otherwise an I-slice saves Y only.
+    CHECK(tfSaveBuffersDecision(false, false, 0, 0, 0, 1) == 2);
+    CHECK(tfSaveBuffersDecision(false, false, 0, 0, 3, 1) == 2);
+    // Non-I slice with nothing set: none.
+    CHECK(tfSaveBuffersDecision(false, false, 0, 0, 0, 0) == 0);
+}
+
+TEST_CASE("l9 temporal tfSegAccStep accumulation and completion gate") {
+    using analysis::temporal::tfSegAccStep;
+    std::uint16_t segAcc = 2;
+    std::uint32_t totH = 100, totV = 50;
+    const bool done = tfSegAccStep(segAcc, 4, totH, totV, 7, 3);
+    CHECK(segAcc == 3);
+    CHECK(totH == 107);
+    CHECK(totV == 53);
+    CHECK(done == false);
+    const bool done2 = tfSegAccStep(segAcc, 4, totH, totV, 1, 1);
+    CHECK(segAcc == 4);
+    CHECK(done2 == true);
+}
+
 TEST_CASE("l9 temporal tf32x32SubPelSearch idx quadrant seeding") {
     using namespace analysis::temporal;
     CpFixture fx(false);

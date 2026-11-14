@@ -428,6 +428,82 @@ std::uint32_t filtUnfiltDist(const TfPcs& ppcs, const TfPicDesc& filt, const TfP
     return (dist / (picWidthInB64 * picHeightInB64));
 }
 
+// temporal_filtering.c:3937-3967 + :4006-4014, the pure prelude.
+TfInitPrelude initTemporalFilteringPrelude(TfCtx& meCtx, const TfPcs& centrePcs, int encoderBitDepth,
+                                           TfPicDesc** listInputPicturePtr, const TfPcs* pcsList,
+                                           std::uint32_t pcsListCount) {
+    meCtx.ctrls = centrePcs.ctrls;  // :3941
+
+    const bool highChromaNoiseLvl =
+        (centrePcs.noiseLevelsLog1pFp16[0] < centrePcs.noiseLevelsLog1pFp16[1] ||
+         centrePcs.noiseLevelsLog1pFp16[0] < centrePcs.noiseLevelsLog1pFp16[2])
+        ? true
+        : false;  // :3943-3946
+    meCtx.tfChroma = centrePcs.ctrls.chromaLvl == 1 ? 1
+        : centrePcs.ctrls.chromaLvl == 2 && highChromaNoiseLvl ? 1
+                                                               : 0;  // :3947-3949
+
+    meCtx.tfTotHorzBlks = 0;
+    meCtx.tfTotVertBlks = 0;  // :3951
+    // index of the central source frame
+    const std::uint8_t indexCenter = centrePcs.pastAltrefNframes;  // :3953
+    // (the reference's assert(pcs_list[index_center] == centre_pcs) is the
+    // queue wall's invariant, carried by the caller's wiring)
+
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);  // :3962
+
+    // :4006-4007: tf_mv_dist_th = CLIP3(64, 450, (int)(MIN(h, w) - 150)).
+    {
+        const std::uint32_t minDim = centrePcs.alignedHeight < centrePcs.alignedWidth
+            ? centrePcs.alignedHeight
+            : centrePcs.alignedWidth;
+        std::int32_t raw = static_cast<std::int32_t>(minDim) - 150;
+        raw = raw < 64 ? 64 : raw > 450 ? 450 : raw;
+        meCtx.tfMvDistTh = static_cast<std::uint16_t>(raw);
+    }
+
+    // :4011-4014: populate source frames picture buffer list over the
+    // past + future + 1 window.
+    const std::uint32_t window =
+        static_cast<std::uint32_t>(centrePcs.pastAltrefNframes + centrePcs.futureAltrefNframes) + 1;
+    for (std::uint32_t i = 0; i < pcsListCount && i < window; ++i) {
+        listInputPicturePtr[i] = pcsList[i].enhancedUnscaledPic;
+    }
+
+    TfInitPrelude out;
+    out.indexCenter = indexCenter;
+    out.isHighbd = isHighbd;
+    return out;
+}
+
+// temporal_filtering.c:3992-4003, the save-buffers dispatch decision.
+int tfSaveBuffersDecision(bool computePsnr, bool computeSsim, int superresMode, int superresSearchType,
+                          std::uint32_t frameUpdateType, int sliceType) {
+    // SUPERRES_MODE: NONE=0, FIXED=1, RANDOM=2, QTHRESH=3, AUTO=4
+    // (EbSvtAv1Enc.h:106-111). SUPERRES_AUTO_SEARCH_TYPE: ALL=0, DUAL=1,
+    // SOLO=2 (:115-119). SvtAv1FrameUpdateType: KF=0, LF=1, GF=2, ARF=3
+    // (:180-189). I_SLICE = 1 (definitions.h:1876).
+    const bool superresRecodeEnabled = (superresMode == 4) &&
+        ((superresSearchType == 1) || (superresSearchType == 0)) &&
+        ((frameUpdateType == 0) || (frameUpdateType == 3));
+    if (computePsnr || computeSsim || superresRecodeEnabled) {
+        return 1;
+    }
+    if (sliceType == 1) {
+        return 2;
+    }
+    return 0;
+}
+
+// temporal_filtering.c:4034-4040, the segment-accumulation tail.
+bool tfSegAccStep(std::uint16_t& tempFiltSegAcc, std::int16_t tfSegmentsTotalCount, std::uint32_t& centreTotHorzBlks,
+                  std::uint32_t& centreTotVertBlks, std::uint32_t meTotHorzBlks, std::uint32_t meTotVertBlks) {
+    ++tempFiltSegAcc;
+    centreTotHorzBlks += meTotHorzBlks;
+    centreTotVertBlks += meTotVertBlks;
+    return tempFiltSegAcc == static_cast<std::uint16_t>(tfSegmentsTotalCount);
+}
+
 // temporal_filtering.c:2102-2197, 1:1.
 void tf64x64InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
                             TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,

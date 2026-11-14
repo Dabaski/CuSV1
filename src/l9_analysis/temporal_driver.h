@@ -185,6 +185,14 @@ struct TfPcs {
     std::uint16_t alignedWidth;   // pcs.h:1032
     std::uint16_t alignedHeight;  // :1033
     std::uint8_t b64Size;         // scs->b64_size (sequence_control_set.h:131)
+    // init_temporal_filtering (temporal_filtering.c:3967/:4013).
+    std::int32_t noiseLevelsLog1pFp16[3];  // centre_pcs->noise_levels_log1p_fp16[0..2]
+    TfPicDesc* enhancedUnscaledPic;        // pcs_list[i]->enhanced_unscaled_pic
+    // the TF controls + fields the init prelude / producers read
+    TfCtrls ctrls;                     // pcs.h:1084 (copied to me_ctx->tf_ctrls at :3941)
+    std::uint8_t pastAltrefNframes;    // pcs.h:1014
+    std::uint8_t futureAltrefNframes;  // :1015
+    std::int16_t tfSegmentsTotalCount;  // :1011
 };
 
 // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
@@ -249,6 +257,35 @@ std::uint64_t spatialFullDistortionKernel(const std::uint8_t* input, std::uint32
 // saved source picture, averaged over the b64 grid (integer division at the
 // end).
 std::uint32_t filtUnfiltDist(const TfPcs& ppcs, const TfPicDesc& filt, const TfPicDesc& unfilt);
+
+// temporal_filtering.c:3937-4104, the PURE-SETUP pieces of
+// svt_av1_init_temporal_filtering (the mutex/semaphore/EB_MALLOC/pack/
+// unpack/DEBUG_TF walls are PARKED named; the produce_* dispatch runs in
+// S11/S12). The prelude: the tf_ctrls copy (:3941), the
+// high_chroma_noise_lvl + tf_chroma derivation (:3943-3949), the
+// tf_tot_*_blks reset and index_center (:3951-3953), the tf_mv_dist_th
+// CLIP3 (:4006-4007) and the list_input_picture_ptr build (:4011-4014).
+struct TfInitPrelude {
+    std::uint8_t indexCenter;  // centre_pcs->past_altref_nframes
+    bool isHighbd;             // SVT_EFFECTIVE_BIT_DEPTH(encoder_bit_depth) != 8
+};
+TfInitPrelude initTemporalFilteringPrelude(TfCtx& meCtx, const TfPcs& centrePcs, int encoderBitDepth,
+                                           TfPicDesc** listInputPicturePtr, const TfPcs* pcsList,
+                                           std::uint32_t pcsListCount);
+
+// temporal_filtering.c:3992-4003, the save-buffers dispatch decision:
+// 0 = none, 1 = save_src_pic_buffers (psnr/ssim needed or superres recode),
+// 2 = save_y_src_pic_buffers (I-slice otherwise). superresMode: 4 =
+// SUPERRES_AUTO; superresSearchType: 0 = ALL, 1 = DUAL; frameUpdateType:
+// 0 = KF_UPDATE, 3 = ARF_UPDATE.
+int tfSaveBuffersDecision(bool computePsnr, bool computeSsim, int superresMode, int superresSearchType,
+                          std::uint32_t frameUpdateType, int sliceType);
+
+// temporal_filtering.c:4034-4040, the segment-accumulation tail: the
+// counter + the two tf_tot_* accumulations; returns whether the last
+// segment finished (the mutex-walled epilogue's gate).
+bool tfSegAccStep(std::uint16_t& tempFiltSegAcc, std::int16_t tfSegmentsTotalCount, std::uint32_t& centreTotHorzBlks,
+                  std::uint32_t& centreTotVertBlks, std::uint32_t meTotHorzBlks, std::uint32_t meTotVertBlks);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one
