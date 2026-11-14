@@ -1221,7 +1221,7 @@ TEST_CASE("l9 temporal tfStrengthCalculation decay bands and KF zeroing") {
     TfStrengthIn in{};
     in.vqSharpnessTf = 0;
     in.calculateVariance = 1;
-    in.qp = 100;  // quantizer_to_qindex[100] = 220
+    in.qp = 50;  // quantizer_to_qindex[50] = 200 (the index range is 0..63)
     in.enableTf = 1;
     in.tfStrength = 3;
     in.isNoiseLevel = 1;
@@ -1594,11 +1594,14 @@ TEST_CASE("l9 temporal produceTemporallyFilteredPic single block walk") {
     TfCtx ctx{};
     ctx.ctrls = pcsList[1].ctrls;
     ctx.tfChroma = 1;
-    // The strength chain ran: set a decay so the planewise weights land
-    // in the exp table's sensitive band (divisor = decay >> 10 = 1024).
-    ctx.tfDecayFactorFp16[0] = 1048576;
-    ctx.tfDecayFactorFp16[1] = 1048576;
-    ctx.tfDecayFactorFp16[2] = 1048576;
+    // The strength chain runs INSIDE produce_pic now; give it filtering
+    // inputs (the same chain the LD test verifies against the landed
+    // calculateDecayFactor: qp 100, tf_strength 3, ARF -> decay ~580503).
+    pcsList[1].isRef = true;
+    pcsList[1].idrFlag = true;
+    pcsList[1].temporalLayerIndex = 0;
+    pcsList[1].hierarchicalLevels = 4;
+    pcsList[1].filtToUnfiltDiff = 0;
     ctx.tfMvDistTh = 450;
 
     TfProduceIn in{};
@@ -1615,6 +1618,12 @@ TEST_CASE("l9 temporal produceTemporallyFilteredPic single block walk") {
     in.regionsPerWidth = 4;   // 1x1 trips the reference's own (14*n)/16
     in.regionsPerHeight = 4;  // == 0 threshold quirk and skips everything
     in.encoderBitDepth = 8;
+    in.vqSharpnessTf = 0;
+    in.calculateVariance = 1;
+    in.qp = 50;
+    in.enableTf = 0;
+    in.tfStrength = 3;
+    in.frameUpdateType = 3;  // ARF
 
     std::vector<std::uint8_t> predictor(kBlkPels * 3, 0);
     // The pred buffer sits 5 below the source: a pred at 0 saturates the
@@ -1702,6 +1711,167 @@ TEST_CASE("l9 temporal produceTemporallyFilteredPic single block walk") {
     // The final filtered output: the centre block was REPLACED by the
     // weighted average - with pred = src - 2 the output luma sum is
     // strictly below the source's.
+    std::uint32_t srcSum = 0, outSum = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        srcSum += origY[i];
+        outSum += picY[i];
+    }
+    CHECK(outSum < srcSum);
+}
+
+// A11E-S12: produce_temporally_filtered_pic_ld (:3170-3545). Same fixture
+// family as S11b; the LD walk runs ONE 64x64 inter prediction per ref
+// frame at the ZEROED mv, then the 32x32 fanout and the mefn block-error
+// update - no subpel searches.
+TEST_CASE("l9 temporal produceTemporallyFilteredPicLd zero-mv walk and 32x32 errors") {
+    using namespace analysis::temporal;
+    using analysis::variance32x16;
+    const unsigned w = 64, h = 64;
+    std::vector<std::uint8_t> picY(68 * 68), picU(36 * 36), picV(36 * 36);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) picY[r * 68 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 7) & 0xFF);
+    for (unsigned r = 0; r < 32; ++r)
+        for (unsigned c = 0; c < 32; ++c) {
+            picU[r * 36 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 50) & 0xFF);
+            picV[r * 36 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 90) & 0xFF);
+        }
+    TfPicDesc pic{};
+    pic.yBuffer = picY.data();
+    pic.uBuffer = picU.data();
+    pic.vBuffer = picV.data();
+    pic.yStride = 68;
+    pic.uStride = 36;
+    pic.vStride = 36;
+    pic.width = 64;
+    pic.height = 64;
+    pic.border = 0;
+    std::vector<std::uint8_t> origY(picY.begin(), picY.end());
+
+    TfPcs pcsList[2];
+    for (int i = 0; i < 2; ++i) {
+        pcsList[i].alignedWidth = 64;
+        pcsList[i].alignedHeight = 64;
+        pcsList[i].b64Size = 64;
+        pcsList[i].noiseLevelsLog1pFp16[0] = 100;
+        pcsList[i].noiseLevelsLog1pFp16[1] = 50;
+        pcsList[i].noiseLevelsLog1pFp16[2] = 50;
+        pcsList[i].ctrls.chromaLvl = 1;
+        pcsList[i].ctrls.subSamplingShift = 1;
+        pcsList[i].ctrls.refFrameFactor = 1;
+        pcsList[i].ctrls.use8bitSubpel = 0;
+        pcsList[i].ctrls.meExitTh = 77;
+        pcsList[i].ctrls.usePred64x64OnlyTh = 9;
+        pcsList[i].ctrls.subpelEarlyExitTh = 11;
+        pcsList[i].pastAltrefNframes = 1;
+        pcsList[i].futureAltrefNframes = 0;
+        pcsList[i].tfSegmentsColumnCount = 1;
+        pcsList[i].tfSegmentsRowCount = 1;
+        pcsList[i].tfSegmentsTotalCount = 1;
+        pcsList[i].sliceType = 1;
+        pcsList[i].isNoiseLevel = 1;
+        pcsList[i].picAvgVariance = 500;
+        pcsList[i].enhancedUnscaledPic = &pic;
+        pcsList[i].tfAhdErrorToCentral = 0;
+        pcsList[i].tfAvgAhdError = 0;
+        pcsList[i].tfAvgLuma = 7;
+        pcsList[i].avgLuma = 7;
+        for (int rw = 0; rw < 4; ++rw)
+            for (int rh = 0; rh < 4; ++rh) pcsList[i].averageIntensityPerRegion[rw][rh] = 100;
+    }
+    TfPicDesc* list[2] = {&pic, &pic};
+
+    TfCtx ctx{};
+    ctx.ctrls = pcsList[1].ctrls;
+    ctx.tfChroma = 1;
+
+    TfProduceIn in{};
+    in.pcsList = pcsList;
+    in.pcsListCount = 2;
+    in.listInputPicturePtr = list;
+    in.listCount = 2;
+    in.indexCenter = 1;
+    in.noiseLevelsLog1pFp16 = pcsList[1].noiseLevelsLog1pFp16;
+    in.segmentIndex = 0;
+    in.isHighbd = false;
+    in.ssX = 1;
+    in.ssY = 1;
+    in.regionsPerWidth = 4;
+    in.regionsPerHeight = 4;
+    in.encoderBitDepth = 8;
+    in.vqSharpnessTf = 0;
+    in.calculateVariance = 1;
+    in.qp = 100;      // > ALT_REF_QP_THRESH: no decrement
+    in.enableTf = 0;  // the tf_strength path
+    in.tfStrength = 3;
+    in.frameUpdateType = 3;  // ARF (non-KF: the decay computes)
+
+    std::vector<std::uint8_t> predictor(kBlkPels * 3, 0);
+    for (unsigned r = 0; r < 64; ++r)
+        for (unsigned c = 0; c < 64; ++c) {
+            const unsigned v = picY[r * 68 + c];
+            predictor[r * 64 + c] = static_cast<std::uint8_t>(v > 5 ? v - 5 : 0);
+        }
+    for (unsigned r = 0; r < 32; ++r)
+        for (unsigned c = 0; c < 32; ++c) {
+            const unsigned u = picU[r * 36 + c];
+            const unsigned v = picV[r * 36 + c];
+            predictor[kBlkPels + r * 32 + c] = static_cast<std::uint8_t>(u > 5 ? u - 5 : 0);
+            predictor[2 * kBlkPels + r * 32 + c] = static_cast<std::uint8_t>(v > 5 ? v - 5 : 0);
+        }
+    std::vector<std::uint32_t> accumulator(kBlkPels * 3, 0);
+    std::vector<std::uint16_t> counter(kBlkPels * 3, 0);
+
+    MeRecorder meRec;
+    IpRecorder ipRec;
+
+    produceTemporallyFilteredPicLd(ctx, in, MeRecorder::call, &meRec, IpRecorder::call, &ipRec, predictor.data(),
+                                   nullptr, accumulator.data(), counter.data());
+
+    // One non-centre frame walked.
+    REQUIRE(meRec.frameIdx.size() == 1);
+    CHECK(meRec.frameIdx[0] == 0);
+    // The carrier writes after the wall: the th sets and the resets.
+    CHECK(ctx.tfMeExitTh == 77);
+    CHECK(ctx.tfUsePred64x64OnlyTh == 9);
+    CHECK(ctx.tfSubpelEarlyExitTh == 11);
+    CHECK(ctx.hmeScX == 0);
+    CHECK(ctx.hmeScY == 0);
+    // ONE interpred call at the zeroed 64x64 mv.
+    REQUIRE(ipRec.calls.size() == 1);
+    CHECK(ipRec.calls[0].mvX == 0);
+    CHECK(ipRec.calls[0].mvY == 0);
+    CHECK(ipRec.calls[0].bsizeGeom == 0);
+    // The 32x32 fanout: all four mvs == the (zeroed) 64x64 mv; the split
+    // flags zeroed.
+    for (int i = 0; i < 4; ++i) {
+        CHECK(ctx.tf32x32MvX[i] == 0);
+        CHECK(ctx.tf32x32MvY[i] == 0);
+        CHECK(ctx.tf32x32BlockSplitFlag[i] == 0);
+    }
+    // The 32x32 block errors: the mefn variances at shift 1 (BLOCK_32X16
+    // over the doubled strides, << 1).
+    for (unsigned idx = 0; idx < 4; ++idx) {
+        const std::uint32_t px = (idx & 1) * 32, py = (idx >> 1) * 32;
+        std::uint32_t sse = 0;
+        const std::uint64_t want =
+            static_cast<std::uint64_t>(variance32x16(predictor.data() + py * 64 + px, 64 << 1,
+                                                     origY.data() + py * 68 + px, 68 << 1, &sse))
+            << 1;
+        CHECK(ctx.tf32x32BlockError[idx] == want);
+    }
+    // The strength chain ran inside: decay_control 3 (qp 100 > 20), the
+    // ARF (non-KF) path at tf_strength 3 -> shift 11; verify against the
+    // landed calculateDecayFactor driven with the same inputs.
+    {
+        std::uint32_t wantDecay[3] = {0, 0, 0};
+        const std::int32_t nDecay = (3 * (45875 + 100)) / 64;
+        calculateDecayFactor(wantDecay, nDecay, 256, 3, 3, 45875, pcsList[1].noiseLevelsLog1pFp16,
+                             static_cast<std::uint8_t>(10 + (4 - 3)), true);
+        CHECK(ctx.tfDecayFactorFp16[0] == wantDecay[0]);
+        CHECK(ctx.tfDecayFactorFp16[1] == wantDecay[1]);
+        CHECK(ctx.tfDecayFactorFp16[2] == wantDecay[2]);
+    }
+    // The output dropped below the source (the pred is 5 below).
     std::uint32_t srcSum = 0, outSum = 0;
     for (unsigned i = 0; i < 64; ++i) {
         srcSum += origY[i];

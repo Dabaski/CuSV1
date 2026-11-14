@@ -208,6 +208,14 @@ struct TfPcs {
     std::uint8_t tfSegmentsColumnCount;  // pcs.h:1012
     std::uint8_t tfSegmentsRowCount;     // :1013
     int sliceType;                       // I_SLICE = 1 (definitions.h:1876)
+    // the tf-strength chain inputs (the scs walls flattened; pcs.h fields)
+    std::int32_t isNoiseLevel;           // pcs.h:1143
+    std::uint16_t picAvgVariance;        // pcs.h:850
+    bool isRef;                          // centre_pcs->is_ref
+    bool idrFlag;                        // pcs.h:782
+    std::uint8_t temporalLayerIndex;     // pcs.h:796
+    std::uint8_t hierarchicalLevels;     // pcs.h:884
+    std::uint32_t filtToUnfiltDiff;      // pcs.h:1151
 };
 
 // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
@@ -356,6 +364,13 @@ struct TfProduceIn {
     std::uint32_t regionsPerWidth;     // scs->picture_analysis_number_of_regions_per_width
     std::uint32_t regionsPerHeight;
     int encoderBitDepth;               // scs->static_config.encoder_bit_depth
+    // the tf-strength chain's scs-wall inputs (both producers)
+    std::uint8_t vqSharpnessTf;        // scs->vq_ctrls.sharpness_ctrls.tf
+    std::uint8_t calculateVariance;    // scs->calculate_variance
+    std::uint32_t qp;                  // scs->static_config.qp
+    std::uint32_t enableTf;            // scs->static_config.enable_tf
+    std::uint32_t tfStrength;          // scs->static_config.tf_strength
+    std::uint32_t frameUpdateType;     // svt_aom_get_frame_update_type, the pcs wall carried
 };
 struct TfMeStepCall {
     int frameIndex;
@@ -366,6 +381,18 @@ void produceTemporallyFilteredPic(TfCtx& ctx, const TfProduceIn& in, TfMeStepFn 
                                   TfUnipredFn unipred, void* unipredCtx, TfInterpredFn interpred,
                                   void* interpredCtx, std::uint8_t* predictor, std::uint16_t* predictor16bit,
                                   std::uint32_t* accumulator, std::uint16_t* counter);
+
+// temporal_filtering.c:3170-3545, the LOW-DELAY variant carrier. Same
+// parked walls as produceTemporallyFilteredPic (the ME step covers
+// :3394-3412; the carrier writes after it - the tf_*_th sets, the hme_sc
+// reset and the tf_64x64_mv zeroing (:3413-3420) - are ported). The LD
+// walk skips the subpel searches entirely: one 64x64 inter prediction at
+// the zeroed mv, the 32x32 mv/flag fanout, the four 32x32 mefn distortions
+// and the planewise apply.
+void produceTemporallyFilteredPicLd(TfCtx& ctx, const TfProduceIn& in, TfMeStepFn meStep, void* meStepCtx,
+                                    TfInterpredFn interpred, void* interpredCtx, std::uint8_t* predictor,
+                                    std::uint16_t* predictor16bit, std::uint32_t* accumulator,
+                                    std::uint16_t* counter);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one

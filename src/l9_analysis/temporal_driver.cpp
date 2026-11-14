@@ -767,6 +767,27 @@ void produceTemporallyFilteredPic(TfCtx& meCtx, const TfProduceIn& in, TfMeStepF
             : nullptr,
     };
 
+    // TF STRENGTH CALCULATION (:2665-2815, the S11a carrier chain).
+    {
+        TfStrengthIn sin;
+        sin.vqSharpnessTf = in.vqSharpnessTf;
+        sin.calculateVariance = in.calculateVariance;
+        sin.qp = in.qp;
+        sin.enableTf = in.enableTf;
+        sin.tfStrength = in.tfStrength;
+        sin.isNoiseLevel = centrePcs.isNoiseLevel;
+        sin.picAvgVariance = centrePcs.picAvgVariance;
+        sin.sliceType = centrePcs.sliceType;
+        sin.isRef = centrePcs.isRef;
+        sin.idrFlag = centrePcs.idrFlag;
+        sin.temporalLayerIndex = centrePcs.temporalLayerIndex;
+        sin.hierarchicalLevels = centrePcs.hierarchicalLevels;
+        sin.filtToUnfiltDiff = centrePcs.filtToUnfiltDiff;
+        sin.frameUpdateType = in.frameUpdateType;
+        std::int32_t nDecayFp10 = 0;
+        tfStrengthCalculation(meCtx, sin, in.noiseLevelsLog1pFp16, &nDecayFp10);
+    }
+
     for (std::uint32_t blkRow = yB64StartIdx; blkRow < yB64EndIdx; blkRow++) {
         for (std::uint32_t blkCol = xB64StartIdx; blkCol < xB64EndIdx; blkCol++) {
             const int blkYSrcOffset =
@@ -993,6 +1014,275 @@ void produceTemporallyFilteredPic(TfCtx& meCtx, const TfProduceIn& in, TfMeStepF
                                                              count, stride, stridePred, kTfBw >> 1, kTfBh >> 1, ssX,
                                                              ssY, static_cast<std::uint32_t>(encoderBitDepth));
                             }
+                        }
+                    }
+                }
+            }
+
+            // Normalize filter output to produce temporally filtered frame
+            getFinalFilteredPixels(meCtx.tfChroma != 0, isHighbd, srcCenterPtrStart, altrefBufferHighbdStart, accum,
+                                   count, stride, blkYSrcOffset, blkChSrcOffset, blkWidthCh, blkHeightCh);
+        }
+    }
+}
+
+// temporal_filtering.c:3170-3545, 1:1 (the LD variant).
+void produceTemporallyFilteredPicLd(TfCtx& meCtx, const TfProduceIn& in, TfMeStepFn meStep, void* meStepCtx,
+                                    TfInterpredFn interpred, void* interpredCtx, std::uint8_t* predictor,
+                                    std::uint16_t* predictor16bit, std::uint32_t* accumulator,
+                                    std::uint16_t* counter) {
+    std::uint32_t* accum[kMaxPlanes] = {accumulator, accumulator + kBlkPels, accumulator + (kBlkPels << 1)};
+    std::uint16_t* count[kMaxPlanes] = {counter, counter + kBlkPels, counter + (kBlkPels << 1)};
+
+    const TfPcs& centrePcs = in.pcsList[in.indexCenter];
+    const TfPicDesc& inputPicture = *in.listInputPicturePtr[in.indexCenter];
+    const bool isHighbd = in.isHighbd;
+
+    const std::uint8_t* predArr[kMaxPlanes] = {predictor, predictor + kBlkPels, predictor + (kBlkPels << 1)};
+    const std::uint16_t* pred16Arr[kMaxPlanes] = {predictor16bit, predictor16bit + kBlkPels,
+                                                  predictor16bit + (kBlkPels << 1)};
+    const int encoderBitDepth = in.encoderBitDepth;
+
+    const std::uint32_t ssX = in.ssX;
+    const std::uint32_t ssY = in.ssY;
+    const std::uint16_t blkWidthCh = static_cast<std::uint16_t>(kTfBw >> ssX);
+    const std::uint16_t blkHeightCh = static_cast<std::uint16_t>(kTfBh >> ssY);
+
+    const std::uint32_t blkCols = (static_cast<std::uint32_t>(inputPicture.width) + kTfBw - 1) / kTfBw;
+    const std::uint32_t blkRows = (static_cast<std::uint32_t>(inputPicture.height) + kTfBh - 1) / kTfBh;
+
+    std::uint32_t stride[kMaxPlanes] = {inputPicture.yStride, inputPicture.uStride, inputPicture.vStride};
+    std::uint32_t stridePred[kMaxPlanes] = {kTfBw, blkWidthCh, blkWidthCh};
+    std::uint32_t xSegIdx;
+    std::uint32_t ySegIdx;
+    const std::uint32_t pictureWidthInB64 = blkCols;
+    const std::uint32_t pictureHeightInB64 = blkRows;
+    ySegIdx = static_cast<std::uint32_t>(in.segmentIndex) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    xSegIdx = static_cast<std::uint32_t>(in.segmentIndex) -
+        ySegIdx * static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t xB64StartIdx =
+        (xSegIdx * pictureWidthInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t xB64EndIdx =
+        ((xSegIdx + 1) * pictureWidthInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t yB64StartIdx =
+        (ySegIdx * pictureHeightInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsRowCount);
+    const std::uint32_t yB64EndIdx =
+        ((ySegIdx + 1) * pictureHeightInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsRowCount);
+
+    std::uint8_t* srcCenterPtrStart[kMaxPlanes] = {inputPicture.yBuffer, inputPicture.uBuffer, inputPicture.vBuffer};
+
+    std::uint16_t* altrefBufferHighbdStart[kMaxPlanes] = {
+        centrePcs.altrefBufferHighbd[0] != nullptr
+            ? centrePcs.altrefBufferHighbd[0] +
+            static_cast<std::uint32_t>(inputPicture.border) * inputPicture.yStride + inputPicture.border
+            : nullptr,
+        centrePcs.altrefBufferHighbd[1] != nullptr
+            ? centrePcs.altrefBufferHighbd[1] + (inputPicture.border >> ssY) * inputPicture.uStride +
+            (inputPicture.border >> ssX)
+            : nullptr,
+        centrePcs.altrefBufferHighbd[2] != nullptr
+            ? centrePcs.altrefBufferHighbd[2] + (inputPicture.border >> ssY) * inputPicture.vStride +
+            (inputPicture.border >> ssX)
+            : nullptr,
+    };
+
+    // LD decay control: ONE value (the reference's :3241-3253).
+    int decayControl;
+    if (in.vqSharpnessTf && centrePcs.isNoiseLevel && in.calculateVariance &&
+        centrePcs.picAvgVariance < 1000 /*VQ_PIC_AVG_VARIANCE_TH*/) {
+        decayControl = 1;
+    } else {
+        // Hyper-parameter for filter weight adjustment.
+        decayControl = 3;
+        // Decrease the filter strength for low QPs
+        if (in.qp <= 20 /*ALT_REF_QP_THRESH*/) {
+            decayControl--;
+        }
+    }
+
+    const std::uint32_t qDecayFp8 = 256;  // :3256
+    const std::int32_t const0dot7Fp16 = 45875;  // 0.7
+    // decay_control * (0.7 + log1p(noise_levels[PLANE_Y]))
+    std::int32_t nDecayFp10 =
+        (decayControl * (const0dot7Fp16 + in.noiseLevelsLog1pFp16[0])) / (static_cast<std::int32_t>(1) << 6);
+
+    // TF STRENGTH CALCULATION (2) - the frame_update_type wall carried.
+    if (in.enableTf > 1) {
+        const std::uint8_t adaptiveTfShiftFactor = calculateTfShiftFactor(meCtx.tf64x64BlockError);
+        const std::uint8_t kfTfShiftFactor = adaptiveTfShiftFactor + 1 > 14
+            ? 14
+            : static_cast<std::uint8_t>(adaptiveTfShiftFactor + 1);
+
+        if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/ && kfTfShiftFactor == 14) {
+            meCtx.tfDecayFactorFp16[0] = 0;
+            meCtx.tfDecayFactorFp16[1] = 0;
+            meCtx.tfDecayFactorFp16[2] = 0;
+        } else if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/) {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl, decayControl,
+                                 const0dot7Fp16, in.noiseLevelsLog1pFp16, kfTfShiftFactor, meCtx.tfChroma != 0);
+        } else {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl, decayControl,
+                                 const0dot7Fp16, in.noiseLevelsLog1pFp16, adaptiveTfShiftFactor,
+                                 meCtx.tfChroma != 0);
+        }
+    } else {
+        const std::uint8_t tfShiftFactor = static_cast<std::uint8_t>(10 + (4 - in.tfStrength));
+
+        std::uint8_t kfTfShiftFactor = tfShiftFactor;
+        if (in.vqSharpnessTf) {
+            kfTfShiftFactor = tfShiftFactor + 1 < 14 ? static_cast<std::uint8_t>(tfShiftFactor + 1) : 14;
+        }
+
+        if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/ && kfTfShiftFactor == 14) {
+            meCtx.tfDecayFactorFp16[0] = 0;
+            meCtx.tfDecayFactorFp16[1] = 0;
+            meCtx.tfDecayFactorFp16[2] = 0;
+        } else if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/) {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl, decayControl,
+                                 const0dot7Fp16, in.noiseLevelsLog1pFp16, kfTfShiftFactor, meCtx.tfChroma != 0);
+        } else {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl, decayControl,
+                                 const0dot7Fp16, in.noiseLevelsLog1pFp16, tfShiftFactor, meCtx.tfChroma != 0);
+        }
+    }
+
+    for (std::uint32_t blkRow = yB64StartIdx; blkRow < yB64EndIdx; blkRow++) {
+        for (std::uint32_t blkCol = xB64StartIdx; blkCol < xB64EndIdx; blkCol++) {
+            const int blkYSrcOffset =
+                static_cast<int>(blkCol * kTfBw) + static_cast<int>(blkRow * kTfBh) * static_cast<int>(stride[0]);
+            const int blkChSrcOffset = static_cast<int>(blkCol * blkWidthCh) +
+                static_cast<int>(blkRow * blkHeightCh) * static_cast<int>(stride[1]);
+
+            // reset accumulator and count
+            std::memset(accumulator, 0, kBlkPels * kMaxPlanes * sizeof(accumulator[0]));
+            std::memset(counter, 0, kBlkPels * kMaxPlanes * sizeof(counter[0]));
+            const std::uint8_t* srcCenterPtr[kMaxPlanes] = {nullptr, nullptr, nullptr};
+            std::uint16_t* altrefBufferHighbdPtr[kMaxPlanes] = {nullptr, nullptr, nullptr};
+            if (!isHighbd || meCtx.ctrls.use8bitSubpel) {
+                srcCenterPtr[0] = srcCenterPtrStart[0] + blkYSrcOffset;
+                if (meCtx.tfChroma) {
+                    srcCenterPtr[1] = srcCenterPtrStart[1] + blkChSrcOffset;
+                    srcCenterPtr[2] = srcCenterPtrStart[2] + blkChSrcOffset;
+                }
+            }
+
+            if (isHighbd) {
+                altrefBufferHighbdPtr[0] = altrefBufferHighbdStart[0] + blkYSrcOffset;
+                if (meCtx.tfChroma) {
+                    altrefBufferHighbdPtr[1] = altrefBufferHighbdStart[1] + blkChSrcOffset;
+                    altrefBufferHighbdPtr[2] = altrefBufferHighbdStart[2] + blkChSrcOffset;
+                }
+            }
+
+            if (!isHighbd) {
+                applyFilteringCentral(meCtx.tfChroma != 0, srcCenterPtr, accum, count, kTfBw, kTfBh, ssX, ssY,
+                                      static_cast<std::uint16_t>(stride[0]));
+            } else {
+                applyFilteringCentralHbd(meCtx.tfChroma != 0,
+                                         reinterpret_cast<const std::uint16_t* const*>(altrefBufferHighbdPtr), accum,
+                                         count, kTfBw, kTfBh, ssX, ssY, static_cast<std::uint16_t>(stride[0]));
+            }
+
+            // for every frame to filter
+            for (int frameIndex = 0;
+                 frameIndex < static_cast<int>(centrePcs.pastAltrefNframes + centrePcs.futureAltrefNframes) + 1;
+                 frameIndex++) {
+                // ------------
+                // Step 1: motion estimation + compensation
+                // ------------
+                meCtx.tfFrameIndex = frameIndex;
+                meCtx.tfIndexCenter = in.indexCenter;
+                // if frame to process is the center frame
+                if (frameIndex != in.indexCenter) {
+                    // [PARKED WALL: create_me_context_and_picture_control +
+                    // the num_of_list/ref_pic/layer/is_ref sets + the
+                    // me_ds_ref_array plumbing, :3394-3412.]
+                    TfMeStepCall meCall;
+                    meCall.frameIndex = frameIndex;
+                    meCall.blkRow = blkRow;
+                    meCall.blkCol = blkCol;
+                    meStep(meCtx, meCall, meStepCtx);
+                    meCtx.tfMeExitTh = centrePcs.ctrls.meExitTh;                 // :3413
+                    meCtx.tfUsePred64x64OnlyTh = centrePcs.ctrls.usePred64x64OnlyTh;
+                    meCtx.tfSubpelEarlyExitTh = centrePcs.ctrls.subpelEarlyExitTh;
+                    meCtx.hmeScX = 0;  // search_results[0][0].hme_sc_* = 0 (:3416-3417)
+                    meCtx.hmeScY = 0;
+
+                    meCtx.tf64x64MvX = 0;  // :3419-3420
+                    meCtx.tf64x64MvY = 0;
+
+                    tf64x64InterPrediction(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                           *in.listInputPicturePtr[frameIndex], interpred, interpredCtx, predArr,
+                                           pred16Arr, static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                           static_cast<std::uint32_t>(blkRow) * kTfBh, ssX, encoderBitDepth);
+
+                    meCtx.tf32x32MvX[0] = meCtx.tf64x64MvX;  // :3433-3448
+                    meCtx.tf32x32MvY[0] = meCtx.tf64x64MvY;
+
+                    meCtx.tf32x32MvX[1] = meCtx.tf64x64MvX;
+                    meCtx.tf32x32MvY[1] = meCtx.tf64x64MvY;
+
+                    meCtx.tf32x32MvX[2] = meCtx.tf64x64MvX;
+                    meCtx.tf32x32MvY[2] = meCtx.tf64x64MvY;
+
+                    meCtx.tf32x32MvX[3] = meCtx.tf64x64MvX;
+                    meCtx.tf32x32MvY[3] = meCtx.tf32x32MvY[1];  // mutated: y[3] <- y[1]
+
+                    meCtx.tf32x32BlockSplitFlag[0] = 0;  // :3445-3448
+                    meCtx.tf32x32BlockSplitFlag[1] = 0;
+                    meCtx.tf32x32BlockSplitFlag[2] = 0;
+                    meCtx.tf32x32BlockSplitFlag[3] = 0;
+
+                    // Update the 32x32 block-error
+                    for (int blockRow = 0; blockRow < 2; blockRow++) {
+                        for (int blockCol = 0; blockCol < 2; blockCol++) {
+                            const std::uint32_t bsize = 32;
+                            std::uint64_t distortion;
+                            meCtx.idx32x32 = static_cast<std::uint32_t>(blockCol + (blockRow << 1));
+
+                            if (!isHighbd) {
+                                const std::uint8_t* predYPtr = predArr[0] + bsize * blockRow * stridePred[0] +
+                                    bsize * blockCol;
+                                const std::uint8_t* srcYPtr = srcCenterPtr[0] + bsize * blockRow * stride[0] +
+                                    bsize * blockCol;
+
+                                const TfVarianceFn vf = meCtx.ctrls.subSamplingShift
+                                    ? kTfMefnVf[kVar32x16]
+                                    : kTfMefnVf[kVar32x32];
+                                std::uint32_t sse;
+                                distortion = static_cast<std::uint64_t>(
+                                    vf(predYPtr, static_cast<int>(stridePred[0] << meCtx.ctrls.subSamplingShift),
+                                       srcYPtr, static_cast<int>(stride[0] << meCtx.ctrls.subSamplingShift), &sse))
+                                    << meCtx.ctrls.subSamplingShift;
+                            } else {
+                                const std::uint16_t* predYPtr = pred16Arr[0] + bsize * blockRow * stridePred[0] +
+                                    bsize * blockCol;
+                                const std::uint16_t* srcYPtr = altrefBufferHighbdPtr[0] +
+                                    bsize * blockRow * stride[0] + bsize * blockCol;
+                                const TfVarianceFn16 vf = meCtx.ctrls.subSamplingShift
+                                    ? kTfMefnVfHbd10[kVar32x16]
+                                    : kTfMefnVfHbd10[kVar32x32];
+
+                                std::uint32_t sse;
+
+                                distortion = static_cast<std::uint64_t>(
+                                    vf(predYPtr, static_cast<int>(stridePred[0] << meCtx.ctrls.subSamplingShift),
+                                       srcYPtr, static_cast<int>(stride[0] << meCtx.ctrls.subSamplingShift), &sse))
+                                    << meCtx.ctrls.subSamplingShift;
+                            }
+                            meCtx.tf32x32BlockError[meCtx.idx32x32] = distortion;
+                        }
+                    }
+
+                    for (int blockRow = 0; blockRow < 2; blockRow++) {
+                        for (int blockCol = 0; blockCol < 2; blockCol++) {
+                            meCtx.tfBlockCol = blockCol;
+                            meCtx.tfBlockRow = blockRow;
+
+                            applyFilteringBlockPlaneWise(meCtx, blockRow, blockCol, srcCenterPtr,
+                                                         altrefBufferHighbdPtr, predArr, pred16Arr, accum, count,
+                                                         stride, stridePred, kTfBw >> 1, kTfBh >> 1, ssX, ssY,
+                                                         static_cast<std::uint32_t>(encoderBitDepth));
                         }
                     }
                 }
