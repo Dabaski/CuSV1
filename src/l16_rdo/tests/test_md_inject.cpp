@@ -1114,3 +1114,450 @@ TEST_CASE("l16_rdo unipred3x3 injects the refinement grid over the ME candidates
         CHECK(nsWalls.iiSearchCalled == true);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-4: bipred_3x3_candidates_injection (mode_decision.c:1202-1355).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo bipred3x3 injects both-list refinement grids") {
+    // The oracle: the test-side transcription of mode_decision.c:1202-1355.
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 const l16_rdo::MeSbResults* meResults, std::uint32_t meBlockOffset,
+                                 std::uint32_t meCandOffset, std::uint8_t allowHighPrecisionMv,
+                                 const l16_rdo::Mv* const sbMeMv[2], const l16_rdo::Bipred3x3Ctrls& ctrls,
+                                 const std::uint32_t* const postSubpelMeMvCost[2], bool do3x3Bi,
+                                 l16_rdo::CmpStore& cmpStore, const l16_rdo::InjCompCtrls& compCtrls, l16_rdo::BlockSize bsize,
+                                 const l16_rdo::CandidateMv refMvStack[l16_rdo::MODE_CTX_REF_FRAMES_MV]
+                                     [MAX_REF_MV_STACK_SIZE_MD],
+                                 const std::uint8_t* refMvCount, const l16_rdo::ChooseBestMvCtx& chooseBest,
+                                 const l16_rdo::RefPruningCtrls& pruning, const l16_rdo::RefFilteringRes filtering,
+                                 l16_rdo::InjectedMvCarrier& injected) {
+            std::uint32_t candTotalCnt = total;
+            const std::uint8_t totalMeCnt = meResults->totalMeCandidateIndex[meBlockOffset];
+            const l16_rdo::MeCandidate* meBlockResults = &meResults->meCandidateArray[meCandOffset];
+            for (std::uint8_t meCandidateIndex = 0; meCandidateIndex < totalMeCnt; ++meCandidateIndex) {
+                const l16_rdo::MeCandidate* p = &meBlockResults[meCandidateIndex];
+                const std::uint8_t interDirection = p->direction;
+                const std::uint8_t list0RefIndex = p->refIdxL0;
+                const std::uint8_t list1RefIndex = p->refIdxL1;
+                if (interDirection < 2 /* BI_PRED */) {
+                    continue;
+                }
+                const std::uint8_t ref0List = p->ref0List;
+                const std::uint8_t ref1List = p->ref1List;
+                if (!l16_rdo::isValidBipredRef(pruning, filtering, 2 /* BI_3x3_GROUP */, ref0List, list0RefIndex,
+                                               ref1List, list1RefIndex)) {
+                    continue;
+                }
+                std::int8_t bestList = -1;
+                const std::int64_t diff =
+                    ((std::int64_t)postSubpelMeMvCost[ref0List][list0RefIndex] -
+                     (std::int64_t)postSubpelMeMvCost[ref1List][list1RefIndex]) *
+                    100;
+                if (ctrls.useL0L1Dev != (std::uint8_t)~0) {
+                    if (std::llabs(diff) >
+                        ((std::int64_t)ctrls.useL0L1Dev * (std::int32_t)postSubpelMeMvCost[ref0List][list0RefIndex])) {
+                        return candTotalCnt;  // NOTE: return, not continue
+                    }
+                }
+                if (ctrls.useBestList) {
+                    bestList = (std::int8_t)ref0List;
+                    if (diff > 0) {
+                        bestList = (std::int8_t)ref1List;
+                    }
+                }
+                const std::int32_t rfArr[2] = {l16_rdo::getRefFrameType(ref0List, list0RefIndex),
+                                               l16_rdo::getRefFrameType(ref1List, list1RefIndex)};
+                const std::int32_t toInjectRefType =
+                    l16_rdo::av1RefFrameType((const std::int32_t*)rfArr);
+                for (int half = 0; half < 2; half++) {
+                    if (!(bestList == -1 || bestList == (std::int8_t)(half == 0 ? ref0List : ref1List))) {
+                        continue;
+                    }
+                    for (std::uint32_t bipredIndex = 0; bipredIndex < 8; ++bipredIndex) {
+                        if (!ctrls.searchDiag) {
+                            if (l16_rdo::allowRefinementFlag[bipredIndex] == 0) {
+                                continue;
+                            }
+                        }
+                        l16_rdo::Mv toInjMv0 = sbMeMv[ref0List][list0RefIndex];
+                        l16_rdo::Mv toInjMv1 = sbMeMv[ref1List][list1RefIndex];
+                        // :1265-1266 / :1311-1312 the first loop refines mv1,
+                        // the second refines mv0 (the * (1 << !hp) form).
+                        if (half == 0) {
+                            toInjMv1.x = (std::int16_t)(toInjMv1.x +
+                                l16_rdo::bipred3x3XPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                            toInjMv1.y = (std::int16_t)(toInjMv1.y +
+                                l16_rdo::bipred3x3YPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                        } else {
+                            toInjMv0.x = (std::int16_t)(toInjMv0.x +
+                                l16_rdo::bipred3x3XPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                            toInjMv0.y = (std::int16_t)(toInjMv0.y +
+                                l16_rdo::bipred3x3YPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                        }
+                        if ((injected.injectedMvCount == 0 ||
+                             l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int,
+                                                          (std::int32_t)toInjMv1.as_int,
+                                                          (std::uint8_t)toInjectRefType) == false)) {
+                            std::uint8_t drlIndex = 0;
+                            l16_rdo::Mv bestPredMv[2] = {};
+                            l16_rdo::chooseBestAv1MvPred(refMvStack, refMvCount, chooseBest.shutFastRate,
+                                                         chooseBest.approxInterRate, chooseBest.nmvVecCost,
+                                                         chooseBest.nmvCostStack, chooseBest.drlModeFacBits,
+                                                         (l16_rdo::MvReferenceFrame)toInjectRefType,
+                                                         l16_rdo::NEW_NEWMV_PM, toInjMv0, toInjMv1, &drlIndex,
+                                                         bestPredMv);
+                            if (!injected.corruptedMvCheck ||
+                                l16_rdo::isValidMvDiff((std::int32_t)bestPredMv[0].as_int,
+                                                       (std::int32_t)bestPredMv[1].as_int,
+                                                       (std::int32_t)toInjMv0.as_int,
+                                                       (std::int32_t)toInjMv1.as_int, 1)) {
+                                l16_rdo::InterInjectedCandidate* cand = &cands[candTotalCnt];
+                                cand->useIntrabc = 0;
+                                cand->skipModeAllowed = false;
+                                cand->drlIndex = drlIndex;
+                                cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                                cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                                cand->mode = l16_rdo::NEW_NEWMV_PM;
+                                cand->motionMode = 0;
+                                cand->isInterintraUsed = 0;
+                                cand->refFrame[0] = rfArr[0];
+                                cand->refFrame[1] = rfArr[1];
+                                cand->predMv[0] = (std::int32_t)bestPredMv[0].as_int;
+                                cand->predMv[1] = (std::int32_t)bestPredMv[1].as_int;
+                                // determine_compound_mode(MD_COMP_AVG)
+                                cand->compoundType = 0;
+                                cand->compGroupIdx = 0;
+                                cand->compoundIdx = 1;
+                                if (candTotalCnt + 1 < maxCanCount) candTotalCnt++;
+                                if (do3x3Bi) {
+                                    cmpStore.pred0Cnt = 0;
+                                    cmpStore.pred1Cnt = 0;
+                                    l16_rdo::injCompModes(cands, &candTotalCnt, maxCanCount, compCtrls, bsize,
+                                                          pruning, filtering);
+                                }
+                                injected.injectedMvs[injected.injectedMvCount][0] =
+                                    (std::int32_t)toInjMv0.as_int;
+                                injected.injectedMvs[injected.injectedMvCount][1] =
+                                    (std::int32_t)toInjMv1.as_int;
+                                injected.injectedRefTypes[injected.injectedMvCount] = toInjectRefType;
+                                ++injected.injectedMvCount;
+                            }
+                        }
+                    }
+                }
+            }
+            return candTotalCnt;
+        }
+    };
+
+    // The ME fixture: one BI candidate (direction 2), ref0 list 0 / idx 0,
+    // ref1 list 1 / idx 1.
+    l16_rdo::MeCandidate meCands[2];
+    meCands[0] = {};
+    meCands[0].direction = 2;
+    meCands[0].refIdxL0 = 0;
+    meCands[0].refIdxL1 = 1;
+    meCands[0].ref0List = 0;
+    meCands[0].ref1List = 1;
+    std::uint8_t totalMeIdx[2] = {1, 0};
+    l16_rdo::MeSbResults meResults;
+    meResults.totalMeCandidateIndex = totalMeIdx;
+    meResults.meCandidateArray = meCands;
+
+    l16_rdo::Mv sbMeMvStore[2][8];
+    for (int l = 0; l < 2; l++)
+        for (int r = 0; r < 8; r++) {
+            sbMeMvStore[l][r].x = (std::int16_t)(4 + l);
+            sbMeMvStore[l][r].y = (std::int16_t)(-2 + r * 2);
+        }
+    const l16_rdo::Mv* sbMeMvRows[2] = {sbMeMvStore[0], sbMeMvStore[1]};
+
+    std::uint32_t cost0[4] = {100, 200, 300, 400};
+    std::uint32_t cost1[4] = {150, 250, 350, 450};
+    const std::uint32_t* postCost[2] = {cost0, cost1};
+
+    // The choose-best fixture: the compound stack row for type 12 carries
+    // this_mv = list0[0] and comp_mv = list1[1], so the landed twin's predMv
+    // is the fixed pair and drlIndex 0.
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+    stack[12][0].this_mv = sbMeMvStore[0][0];  // (4, -2)
+    stack[12][0].comp_mv = sbMeMvStore[1][1];  // (5, 0)
+    const std::int32_t bipredPred0 = (std::int32_t)stack[12][0].this_mv.as_int;
+    const std::int32_t bipredPred1 = (std::int32_t)stack[12][0].comp_mv.as_int;
+    l16_rdo::ChooseBestMvCtx bipredChooseBest;
+    bipredChooseBest.shutFastRate = false;
+    bipredChooseBest.approxInterRate = 0;
+    static const std::int32_t bipredNmvVecCost[10] = {0};
+    static const std::int32_t* bipredNmvCostStack[2] = {bipredNmvVecCost, bipredNmvVecCost};
+    static const std::int32_t bipredDrlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+    bipredChooseBest.nmvVecCost = bipredNmvVecCost;
+    bipredChooseBest.nmvCostStack = bipredNmvCostStack;
+    bipredChooseBest.drlModeFacBits = bipredDrlModeFacBits;
+
+    l16_rdo::Bipred3x3Ctrls ctrls;
+    ctrls.searchDiag = 0;
+    ctrls.useBestList = 0;
+    ctrls.useL0L1Dev = (std::uint8_t)~0;
+
+    l16_rdo::CmpStore cmpStore;
+    cmpStore.pred0Cnt = 0;
+    cmpStore.pred1Cnt = 0;
+
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 0;  // the nested inj_comp_modes gate (A off)
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    // rf = {LAST(1), ALTREF2(6)} -> the compound type 12 (ref_frame_map row 4).
+    const std::int32_t kType126 = 12;
+
+    // Fixture A: search_diag = 0, both loops (best_list == -1): 4 + 4 = 8.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0 /* hp */, sbMeMvRows, ctrls, postCost,
+                                     false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 8);
+        // Oracle agreement.
+        InterInjectedCandidate oc[64];
+        poisonArray(oc, 64);
+        std::uint32_t ocnt = 0;
+        l16_rdo::InjectedMvCarrier oinj = {};
+        l16_rdo::CmpStore ocmp = cmpStore;
+        ocnt = Oracle::run(oc, ocnt, 64, &meResults, 0, 0, 0, sbMeMvRows, ctrls, postCost, false, ocmp,
+                           compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, oinj);
+        CHECK(ocnt == 8);
+        // First loop (Best_L0 fixed): mv0 = list0[0] = (4,-2); mv1 refined
+        // with the full-pel lift (hp = 0: pos * 2).
+        for (int i = 0; i < 4; i++) {
+            const int pos = 2 * i;  // positions 0,2,4,6
+            const std::int32_t mv0 = (4 & 0xffff) | (((-2) & 0xffff) << 16);
+            const std::int32_t x1 = 5 + 2 * l16_rdo::bipred3x3XPos[pos];
+            const std::int32_t y1 = 0 + 2 * l16_rdo::bipred3x3YPos[pos];
+            const std::int32_t mv1 = (x1 & 0xffff) | ((y1 & 0xffff) << 16);
+            CHECK(cands[i].mode == l16_rdo::NEW_NEWMV_PM);
+            CHECK(cands[i].mv[0] == mv0);
+            CHECK(cands[i].mv[1] == mv1);
+            CHECK(cands[i].refFrame[0] == 1);   // LAST
+            CHECK(cands[i].refFrame[1] == 6);   // ALTREF2
+            CHECK(cands[i].compoundType == 0);  // COMPOUND_AVERAGE via MD_COMP_AVG
+            CHECK(cands[i].compGroupIdx == 0);
+            CHECK(cands[i].compoundIdx == 1);
+            CHECK(cands[i].skipModeAllowed == false);
+            // The choose-best outputs: the compound stack row's fixed pair.
+            CHECK(cands[i].predMv[0] == bipredPred0);
+            CHECK(cands[i].predMv[1] == bipredPred1);
+            CHECK(cands[i].drlIndex == 0);
+        }
+        // Second loop (Best_L1 fixed): mv1 = list1[1] = (5,0); mv0 refined.
+        for (int i = 4; i < 8; i++) {
+            const int pos = 2 * (i - 4);
+            const std::int32_t mv1 = (5 & 0xffff) | ((0 & 0xffff) << 16);
+            const std::int32_t x0 = 4 + 2 * l16_rdo::bipred3x3XPos[pos];
+            const std::int32_t y0 = -2 + 2 * l16_rdo::bipred3x3YPos[pos];
+            const std::int32_t mv0 = (x0 & 0xffff) | ((y0 & 0xffff) << 16);
+            CHECK(cands[i].mv[0] == mv0);
+            CHECK(cands[i].mv[1] == mv1);
+        }
+        // The bookkeeping: (mv0, mv1, type) per candidate.
+        CHECK(injected.injectedMvCount == 8);
+        CHECK(injected.injectedRefTypes[0] == kType126);
+        CHECK(injected.injectedMvs[0][0] == cands[0].mv[0]);
+        CHECK(injected.injectedMvs[0][1] == cands[0].mv[1]);
+        // Oracle field agreement.
+        for (std::uint32_t i = 0; i < 8; i++) {
+            CHECK(cands[i].mv[0] == oc[i].mv[0]);
+            CHECK(cands[i].mv[1] == oc[i].mv[1]);
+        }
+    }
+
+    // Fixture B: search_diag = 1 -> all 8 positions per loop: 16.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::Bipred3x3Ctrls c = ctrls;
+        c.searchDiag = 1;
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, c, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 16);
+    }
+
+    // Fixture C: use_best_list = 1 - diff > 0 (cost0 > cost1) -> only the
+    // second loop; diff < 0 -> only the first.
+    {
+        std::uint32_t c0[4] = {300, 200, 300, 400};
+        std::uint32_t c1[4] = {150, 250, 350, 450};
+        const std::uint32_t* pc[2] = {c0, c1};
+        l16_rdo::Bipred3x3Ctrls c = ctrls;
+        c.useBestList = 1;
+        // list0 idx0 = 300 vs list1 idx1 = 250: diff = 50 * 100 = 5000 > 0 ->
+        // best_list = ref1_list = 1: second loop only (4 candidates).
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, c, pc, false, cmpStore,
+                                     compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 4);
+        // The first injected candidate is the second loop's (refined mv0).
+        CHECK(cands[0].mv[1] == ((5 & 0xffff) | (0 << 16)));
+        CHECK(cands[0].mv[0] != ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        // diff < 0: cost0 100 vs cost1 250 -> best_list = ref0_list = 0:
+        // first loop only.
+        std::uint32_t c2[4] = {100, 200, 300, 400};
+        std::uint32_t c3[4] = {250, 250, 350, 450};
+        const std::uint32_t* pc2[2] = {c2, c3};
+        InterInjectedCandidate cands2[64];
+        poisonArray(cands2, 64);
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        bipred3x3CandidatesInjection(cands2, &cnt2, 64, &meResults, 0, 0, 0, sbMeMvRows, c, pc2, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected2);
+        CHECK(cnt2 == 4);
+        CHECK(cands2[0].mv[0] == ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        CHECK(cands2[0].mv[1] != ((5 & 0xffff) | (0 << 16)));
+    }
+
+    // Fixture D: the use_l0_l1_dev RETURN - one oversized deviation ends the
+    // whole injection (not just the candidate). cost0[0]=100, cost1[1]=250
+    // (the ME candidate's list1 idx is 1): diff = -15000; dev 40 -> 15000 >
+    // 4000 -> return. A SECOND ME candidate follows (list0 idx 1, list1
+    // idx 0: diff = (200-150)*100 = 5000, 5000 > 40*200 false -> it would
+    // inject 8) - the return kills it too, a continue would let it inject.
+    {
+        l16_rdo::MeCandidate meCands2[2];
+        meCands2[0] = meCands[0];
+        meCands2[1] = {};
+        meCands2[1].direction = 2;
+        meCands2[1].refIdxL0 = 1;
+        meCands2[1].refIdxL1 = 0;
+        meCands2[1].ref0List = 0;
+        meCands2[1].ref1List = 1;
+        std::uint8_t totalMeIdx2[2] = {2, 0};
+        l16_rdo::MeSbResults meResults2;
+        meResults2.totalMeCandidateIndex = totalMeIdx2;
+        meResults2.meCandidateArray = meCands2;
+        l16_rdo::Bipred3x3Ctrls c = ctrls;
+        c.useL0L1Dev = 40;
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults2, 0, 0, 0, sbMeMvRows, c, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount,
+                                     bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 0);
+        // The boundary: dev 150 -> 15000 > 15000 false -> injects (dev 149
+        // still returns). Both ME candidates inject: 8 + 8.
+        c.useL0L1Dev = 150;
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        bipred3x3CandidatesInjection(cands, &cnt2, 64, &meResults2, 0, 0, 0, sbMeMvRows, c, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount,
+                                     bipredChooseBest, pruning, filtering, injected2);
+        CHECK(cnt2 == 16);
+        c.useL0L1Dev = 149;
+        std::uint32_t cnt3 = 0;
+        l16_rdo::InjectedMvCarrier injected3 = {};
+        bipred3x3CandidatesInjection(cands, &cnt3, 64, &meResults2, 0, 0, 0, sbMeMvRows, c, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount,
+                                     bipredChooseBest, pruning, filtering, injected3);
+        CHECK(cnt3 == 0);
+        // The single-candidate boundary on the original fixture: dev 150.
+        c.useL0L1Dev = 150;
+        std::uint32_t cnt4 = 0;
+        l16_rdo::InjectedMvCarrier injected4 = {};
+        bipred3x3CandidatesInjection(cands, &cnt4, 64, &meResults, 0, 0, 0, sbMeMvRows, c, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount,
+                                     bipredChooseBest, pruning, filtering, injected4);
+        CHECK(cnt4 == 8);
+    }
+
+    // Fixture E: do_3x3_bi - the nested inj_comp_modes runs after each AVG
+    // candidate with the cmp_store reset; 8 AVG + 3 compound each = 32.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjCompCtrls cc = compCtrls;
+        cc.totCompTypes = 4;  // DIST + DIFF0 + WEDGE per AVG
+        l16_rdo::CmpStore cs = cmpStore;
+        cs.pred0Cnt = 7;  // poisoned: the reset must clear it
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, ctrls, postCost, true,
+                                     cs, cc, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 32);
+        // The AVG/compound interleave: candidate 0 AVG, then DIST/DIFF/WEDGE.
+        CHECK(cands[0].compoundType == 0);
+        CHECK(cands[1].compoundType == 1);  // DISTWTD
+        CHECK(cands[2].compoundType == 3);  // DIFFWTD
+        CHECK(cands[3].compoundType == 2);  // WEDGE
+        CHECK(cands[4].compoundType == 0);  // the second AVG
+        CHECK(cs.pred0Cnt == 0);
+        CHECK(cs.pred1Cnt == 0);
+    }
+
+    // Fixture F: the BI_3x3_GROUP pruning gate - filtering[2][0][1].doRef = 0
+    // (list 0 idx 0) with closestRefs[2] = 0 kills the ME candidate.
+    {
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[2][0][0].doRef = 0;
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 0, sbMeMvRows, ctrls, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, p, f, injected);
+        CHECK(cnt == 0);
+    }
+
+    // Fixture G: the cap - the count pins, the writes continue in place, the
+    // bookkeeping keeps growing.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 3, &meResults, 0, 0, 0, sbMeMvRows, ctrls, postCost, false,
+                                     cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 2);  // INC stops at 2 (2+1 < 3 once)
+        CHECK(injected.injectedMvCount == 8);
+    }
+
+    // Fixture H: hp = 1 - the (1 << !hp) factor is 1, raw offsets.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        bipred3x3CandidatesInjection(cands, &cnt, 64, &meResults, 0, 0, 1 /* hp */, sbMeMvRows, ctrls, postCost,
+                                     false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8, stack, refMvCount, bipredChooseBest, pruning, filtering, injected);
+        CHECK(cnt == 8);
+        // First loop position 0: mv1 = list1[1] + (-1, 0) = (4, 0).
+        CHECK(cands[0].mv[1] == ((4 & 0xffff) | (0 << 16)));
+        // Second loop position 0: mv0 = list0[0] + (-1, 0) = (3, -2).
+        CHECK(cands[4].mv[0] == ((3 & 0xffff) | (((-2) & 0xffff) << 16)));
+    }
+}

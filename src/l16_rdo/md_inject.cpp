@@ -241,6 +241,155 @@ void unipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint3
 }
 
 // ---------------------------------------------------------------------------
+// A4E-4: bipred_3x3_candidates_injection (mode_decision.c:1202-1355).
+// ---------------------------------------------------------------------------
+
+// bipred_3x3_candidates_injection (:1202-1355, verbatim over the carriers).
+// NOTE the :1238-1241 use_l0_l1_dev early exit is a RETURN, not a continue.
+void bipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                                  std::uint32_t maxCanCount, const MeSbResults* meResults,
+                                  std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                  std::uint8_t allowHighPrecisionMv, const Mv* const sbMeMv[2],
+                                  const Bipred3x3Ctrls& ctrls, const std::uint32_t* const postSubpelMeMvCost[2],
+                                  bool do3x3Bi, CmpStore& cmpStore, const InjCompCtrls& compCtrls,
+                                  BlockSize bsize,
+                                  const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                  const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                  const RefPruningCtrls& pruning, const RefFilteringRes filtering,
+                                  InjectedMvCarrier& injected) {
+    std::uint32_t candTotalCnt = (*candidateTotalCnt);  // :1204
+    Mv bestPredMv[2] = {{0, 0}, {0, 0}};                // :1210
+    const std::uint8_t totalMeCnt = meResults->totalMeCandidateIndex[meBlockOffset];         // :1207
+    const MeCandidate* meBlockResults = &meResults->meCandidateArray[meCandOffset];          // :1208
+    // NEW_NEWMV (:1212-1214)
+    for (std::uint8_t meCandidateIndex = 0; meCandidateIndex < totalMeCnt; ++meCandidateIndex) {  // :1215
+        const MeCandidate* meBlockResultsPtr = &meBlockResults[meCandidateIndex];            // :1216
+        const std::uint8_t interDirection = meBlockResultsPtr->direction;                    // :1217
+        const std::uint8_t list0RefIndex = meBlockResultsPtr->refIdxL0;                      // :1218
+        const std::uint8_t list1RefIndex = meBlockResultsPtr->refIdxL1;                      // :1219
+        if (interDirection < BI_PRED_MD) {                                                   // :1220
+            continue;
+        }
+        const std::uint8_t ref0List = meBlockResultsPtr->ref0List;   // :1225
+        const std::uint8_t ref1List = meBlockResultsPtr->ref1List;   // :1226
+        if (!isValidBipredRef(pruning, filtering, kBi3x3GroupInj, ref0List, list0RefIndex, ref1List,
+                              list1RefIndex)) {  // :1227
+            continue;
+        }
+        std::int8_t bestList = -1;  // :1231
+        // 64-bit: (cost0 - cost1) * 100 can overflow int (:1232-1235)
+        const std::int64_t diff =
+            ((std::int64_t)postSubpelMeMvCost[ref0List][list0RefIndex] -
+             (std::int64_t)postSubpelMeMvCost[ref1List][list1RefIndex]) *
+            100;
+        if (ctrls.useL0L1Dev != (std::uint8_t)~0) {  // :1237
+                if (std::llabs(diff) > ((std::int64_t)ctrls.useL0L1Dev *
+                                    (std::int32_t)postSubpelMeMvCost[ref0List][list0RefIndex])) {  // :1238
+                return;  // :1240 the reference returns, not continues
+            }
+        }
+        // Best list in terms of distortion reduction (:1244-1250)
+        if (ctrls.useBestList) {
+            bestList = (std::int8_t)ref0List;
+            if (diff > 0) {
+                bestList = (std::int8_t)ref1List;
+            }
+        }
+        const std::int32_t rfArr[2] = {getRefFrameType(ref0List, list0RefIndex),   // :1252
+                                       getRefFrameType(ref1List, list1RefIndex)};
+        const std::int32_t toInjectRefType =
+            av1RefFrameType((const std::int32_t*)rfArr);  // :1254
+        for (int half = 0; half < 2; half++) {
+            // :1255 (Best_L0, 8 Best_L1 neighbors) / :1302 (8 Best_L0
+            // neighbors, Best_L1)
+            if (!(bestList == -1 ||
+                  bestList == (std::int8_t)(half == 0 ? ref0List : ref1List))) {
+                continue;
+            }
+            for (std::uint32_t bipredIndex = 0; bipredIndex < BIPRED_3X3_REFINMENT_POSITIONS;
+                 ++bipredIndex) {  // :1257/:1304
+                if (!ctrls.searchDiag) {  // :1258/:1305
+                    if (allowRefinementFlag[bipredIndex] == 0) {  // :1259/:1306
+                        continue;
+                    }
+                }
+                Mv toInjMv0 = sbMeMv[ref0List][list0RefIndex];  // :1263/:1310
+                Mv toInjMv1 = sbMeMv[ref1List][list1RefIndex];  // :1264/:1313
+                // the first loop refines mv1 (:1265-1266), the second mv0
+                // (:1311-1312); the * (1 << !hp) form.
+                if (half == 0) {
+                    toInjMv1.x = (std::int16_t)(toInjMv1.x +
+                        bipred3x3XPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                    toInjMv1.y = (std::int16_t)(toInjMv1.y +
+                        bipred3x3YPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                } else {
+                    toInjMv0.x = (std::int16_t)(toInjMv0.x +
+                        bipred3x3XPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                    toInjMv0.y = (std::int16_t)(toInjMv0.y +
+                        bipred3x3YPos[bipredIndex] * (1 << (std::int32_t)(!allowHighPrecisionMv)));
+                }
+                if ((injected.injectedMvCount == 0 ||                          // :1267/:1314
+                     mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int, (std::int32_t)toInjMv1.as_int,
+                                         (std::uint8_t)toInjectRefType) == false)) {
+                    std::uint8_t drlIndex = 0;                                // :1269/:1316
+                    chooseBestAv1MvPred(refMvStack, refMvCount, chooseBest.shutFastRate,   // :1270/:1317
+                                        chooseBest.approxInterRate, chooseBest.nmvVecCost,
+                                        chooseBest.nmvCostStack, chooseBest.drlModeFacBits,
+                                        (MvReferenceFrame)toInjectRefType, NEW_NEWMV_PM, toInjMv0, toInjMv1,
+                                        &drlIndex, bestPredMv);
+                    if (!injected.corruptedMvCheck ||                         // :1272/:1319
+                        isValidMvDiff((std::int32_t)bestPredMv[0].as_int, (std::int32_t)bestPredMv[1].as_int,
+                                      (std::int32_t)toInjMv0.as_int, (std::int32_t)toInjMv1.as_int, 1)) {
+                        InterInjectedCandidate* cand = &candArray[candTotalCnt];  // :1273/:1320
+                        cand->useIntrabc = 0;                                 // :1274/:1321
+                        cand->skipModeAllowed = false;                        // :1275/:1322
+                        cand->drlIndex = drlIndex;                            // :1276/:1323
+                        cand->mv[0] = (std::int32_t)toInjMv0.as_int;          // :1277/:1324
+                        cand->mv[1] = (std::int32_t)toInjMv1.as_int;          // :1278/:1325
+                        cand->mode = NEW_NEWMV_PM;                            // :1279/:1326
+                        cand->motionMode = SIMPLE_TRANSLATION;                // :1280/:1327
+                        cand->isInterintraUsed = 0;                           // :1281/:1328
+                        cand->refFrame[0] = rfArr[0];                         // :1282/:1329
+                        cand->refFrame[1] = rfArr[1];                         // :1283/:1330
+                        cand->predMv[0] = (std::int32_t)bestPredMv[0].as_int;  // :1284/:1331
+                        cand->predMv[1] = (std::int32_t)bestPredMv[1].as_int;  // :1285/:1332
+                        // determine_compound_mode(pcs, ctx, cand, MD_COMP_AVG)
+                        // (:1286/:1333) over the landed A4M-3 twin.
+                        CompoundModeCarrier blockMi;
+                        blockMi.interinterCompType = (CompoundType)cand->compoundType;
+                        blockMi.compGroupIdx = cand->compGroupIdx;
+                        blockMi.compoundIdx = cand->compoundIdx;
+                        blockMi.maskType = cand->maskType;
+                        blockMi.searchDiffWedgeCalled = false;
+                        determineCompoundMode(&blockMi, MD_COMP_AVG);
+                        cand->compoundType = blockMi.interinterCompType;
+                        cand->compGroupIdx = blockMi.compGroupIdx;
+                        cand->compoundIdx = blockMi.compoundIdx;
+                        cand->maskType = blockMi.maskType;
+                        incMdCandCntA4e(candTotalCnt, maxCanCount);           // :1287/:1334
+                        if (do3x3Bi) {                                        // :1289/:1336
+                            cmpStore.pred0Cnt = 0;                            // :1290/:1337
+                            cmpStore.pred1Cnt = 0;                            // :1291/:1338
+                            injCompModes(candArray, &candTotalCnt, maxCanCount, compCtrls, bsize,
+                                         pruning, filtering);                 // :1292/:1339
+                        }
+                        injected.injectedMvs[injected.injectedMvCount][0] =
+                            (std::int32_t)toInjMv0.as_int;                    // :1294/:1341
+                        injected.injectedMvs[injected.injectedMvCount][1] =
+                            (std::int32_t)toInjMv1.as_int;                    // :1295/:1342
+                        injected.injectedRefTypes[injected.injectedMvCount] =
+                            toInjectRefType;                                  // :1296/:1343
+                        ++injected.injectedMvCount;                           // :1297/:1344
+                    }
+                }
+            }
+        }
+    }
+    // update the total number of candidates injected (:1352)
+    (*candidateTotalCnt) = candTotalCnt;
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

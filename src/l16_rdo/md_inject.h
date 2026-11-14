@@ -15,6 +15,7 @@
 //   A4E-2  inj_non_simple_modes            mode_decision.c:892-1004
 //   A4E-3  unipred_3x3_candidates_injection mode_decision.c:1121-1200
 //          (+ the :843-845 refinement tables)
+//   A4E-4  bipred_3x3_candidates_injection  mode_decision.c:1202-1355
 #pragma once
 
 #include <cstdint>
@@ -35,6 +36,8 @@ constexpr std::uint8_t kInterIntraGroupInj = 9;
 // The A4E-3 group: UNI_3x3_GROUP = 1 (md_process.h:65-80 order). The
 // reference's `MIN(TOT_INTER_GROUP - 1, UNI_3x3_GROUP)` (:1142) folds to 1.
 constexpr std::uint8_t kUni3x3GroupInj = 1;
+// The A4E-4 group: BI_3x3_GROUP = 2 (md_process.h:65-80 order).
+constexpr std::uint8_t kBi3x3GroupInj = 2;
 // BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
 // _MD suffix keeps the landed macro space clean.
 constexpr std::uint8_t BI_PRED_MD = 2;
@@ -175,5 +178,41 @@ void unipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint3
                                    const std::uint8_t* wmSampleInfoNum, const InjNsCtrls& nsCtrls,
                                    InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
                                    const RefFilteringRes filtering, InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-4: bipred_3x3_candidates_injection (mode_decision.c:1202-1355).
+// ---------------------------------------------------------------------------
+
+// Bipred3x3Controls (md_process.h:190-200), the consumed fields.
+struct Bipred3x3Ctrls {
+    std::uint8_t searchDiag;    // :194
+    std::uint8_t useBestList;   // :196
+    std::uint8_t useL0L1Dev;    // :198 ((uint8_t)~0 = off, :1237)
+};
+
+// bipred_3x3_candidates_injection (mode_decision.c:1202-1355). Walls
+// threaded per the campaign pattern: me_results + the two offsets,
+// frm_hdr->allow_high_precision_mv, ctx->sb_me_mv as the two list rows,
+// ctx->post_subpel_me_mv_cost as the two list rows (md_process.h:1057,
+// [MAX_NUM_OF_REF_PIC_LIST][REF_LIST_MAX_DEPTH]), the Bipred3x3Controls
+// carrier, inter_comp_ctrls.do_3x3_bi as the flag with the ctx->cmp_store
+// reset through the CmpStore carrier, the nested inj_comp_modes call
+// (:1292/:1339) through the landed A4E-1 twin over the InjCompCtrls
+// carrier, the pruning pair for the BI_3x3_GROUP gate, the choose-best
+// bundle and the injected-mv bookkeeping through the landed carriers.
+// BI_3x3_GROUP = 2 (md_process.h:65-80 order). NOTE the :1238-1241
+// use_l0_l1_dev early exit is a RETURN, not a continue - one oversized
+// deviation ends the whole injection.
+void bipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                                  std::uint32_t maxCanCount, const MeSbResults* meResults,
+                                  std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                  std::uint8_t allowHighPrecisionMv, const Mv* const sbMeMv[2],
+                                  const Bipred3x3Ctrls& ctrls, const std::uint32_t* const postSubpelMeMvCost[2],
+                                  bool do3x3Bi, CmpStore& cmpStore, const InjCompCtrls& compCtrls,
+                                  BlockSize bsize,
+                                  const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                  const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                  const RefPruningCtrls& pruning, const RefFilteringRes filtering,
+                                  InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo
