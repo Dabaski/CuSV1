@@ -1144,6 +1144,133 @@ void injectGlobalCandidates(InterInjectedCandidate* candArray, std::uint32_t* ca
 }
 
 // ---------------------------------------------------------------------------
+// A4E-9: the inter-injection DISPATCH drivers (mode_decision.c:2873-2957).
+// ---------------------------------------------------------------------------
+
+// inject_inter_candidates_light_pd1 (:2873-2901, verbatim over the
+// carriers).
+void injectInterCandidatesLightPd1(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt,
+                                   const InjInterDriver& d, bool newNearestInjection, bool injectNewMe,
+                                   bool isMotionModeSwitchable, bool& countOverlappableCalled,
+                                   bool& initWmSamplesCalled, InjNsCtrls& nsCtrls) {
+    // Bipred prediction is only allowed when both dimensions are > 4 and the
+    // frame-header reference mode allows it. See AV1 spec 5.11.25
+    // (:2878-2880; CONFIG_ENABLE_INTER_COMPOUND is live = 1).
+    const bool allowBipred = d.referenceMode != 0 /* SINGLE_REFERENCE */ &&
+        blockSizeWide[d.bsize] != 4 && blockSizeHigh[d.bsize] != 4;
+    // Needed in case WM/OBMC is on at the frame level (even though not used
+    // in light-PD1 path) (:2881-2889)
+    if (isMotionModeSwitchable) {
+        // the svt_av1_count_overlappable_neighbors wall - the mi_row/mi_col
+        // pair and the blk_ptr->overlappable_neighbors write stay parked
+        // with the wall.
+        countOverlappableCalled = true;  // :2885
+    } else {
+        // Overlappable neighbours only needed for non-"SIMPLE_TRANSLATION"
+        // candidates (:2887-2888)
+        nsCtrls.overlappableNeighbors = 0;
+    }
+    initWmSamplesCalled = true;  // :2890 the svt_aom_init_wm_samples wall
+    // Inject MVP candidates (:2891-2895)
+    if (newNearestInjection &&
+        !(d.isIntraBordered && d.useNeighbouringEnabled)) {
+        injectMvpCandidatesIiLightPd1(candArray, candTotCnt, d.maxCanCount, d.refMvStack, d.refMvCount,
+                                      d.refFrameTypeArr, d.totRefFrameTypes, allowBipred, d.wmSampleInfoNum,
+                                      d.lpd1MvpBestMeList, d.meResults, d.meBlockOffset, d.meCandOffset,
+                                      d.nearCountCtrlEnabled, d.nearCount, d.nearNearCount, d.skipModeFlag,
+                                      d.skipRefIdx0, d.skipRefIdx1, d.losslessSegment, *d.injected);
+    }
+    // Inject ME candidates (:2897-2900)
+    if (injectNewMe) {
+        injectNewCandidatesLightPd1(candArray, candTotCnt, d.maxCanCount, d.meResults, d.meBlockOffset,
+                                    d.meCandOffset, d.sbMeMv, d.refMvStack, d.refMvCount, *d.chooseBest,
+                                    d.wmSampleInfoNum, d.reduceUnipredCandidates, allowBipred,
+                                    d.isIntraBordered, d.useNeighbouringEnabled,
+                                    (bool)d.injected->corruptedMvCheck, *d.injected);
+    }
+}
+
+// svt_aom_inject_inter_candidates (:2903-2957, verbatim over the carriers).
+void injectInterCandidates(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, const InjInterDriver& d,
+                           bool newNearestInjection, bool newNearestNearCombInjection, bool injectNewMe,
+                           bool globalMvInjection, bool injectNewPme, bool updatedEnablePme,
+                           bool& precomputeObmcCalled, bool& initWmSamplesCalled,
+                           const ObmcCtrlsCarrier& obmcCtrls, bool isMotionModeSwitchable,
+                           std::int32_t forceIntegerMv, TransformationType gmTypeRf0, InjNsCtrls& nsCtrls) {
+    // Bipred prediction is only allowed when both dimensions are > 4 and the
+    // frame-header reference mode allows it. See AV1 spec 5.11.25
+    // (:2908-2910; CONFIG_ENABLE_INTER_COMPOUND is live = 1).
+    const bool allowBipred = d.referenceMode != 0 /* SINGLE_REFERENCE */ &&
+        blockSizeWide[d.bsize] != 4 && blockSizeHigh[d.bsize] != 4;
+    // the svt_av1_count_overlappable_neighbors wall (:2915) - parked with
+    // the wall (the blk_ptr write).
+    initWmSamplesCalled = true;  // :2916 the svt_aom_init_wm_samples wall
+    if (obmcCtrls.enabled && obmcCtrls.refineLevel == 0) {  // :2918 (CONFIG_ENABLE_OBMC live)
+        const bool isObmcAllowed =
+            obmcMotionModeAllowed(obmcCtrls, isMotionModeSwitchable, forceIntegerMv, gmTypeRf0,
+                                  nsCtrls.overlappableNeighbors, d.bsize, 1, (MvReferenceFrame)-1,
+                                  NEWMV_PM) == OBMC_CAUSAL;  // :2919-2920
+        if (isObmcAllowed) {
+            precomputeObmcCalled = true;  // :2922 the svt_aom_precompute_obmc_data wall
+        }
+    }
+    // MVP (:2926-2932)
+    if (newNearestInjection &&
+        !(d.isIntraBordered && d.useNeighbouringEnabled)) {
+        injectMvpCandidatesIi(candArray, candTotCnt, d.maxCanCount, d.refFrameTypeArr, d.totRefFrameTypes,
+                              d.refMvStack, d.refMvCount, allowBipred, d.nearCountCtrlEnabled, d.nearCount,
+                              d.nearNearCount, d.skipModeFlag, d.skipRefIdx0, d.skipRefIdx1, d.losslessSegment,
+                              d.doNearestNearest, d.doNearNear, *d.cmpStore, *d.compCtrls, d.bsize,
+                              d.wmSampleInfoNum, *d.nsCtrls, *d.nsWalls, *d.pruning, d.filtering,
+                              *d.injected);
+    }
+    // NEAREST_NEWMV, NEW_NEARESTMV, NEAR_NEWMV, NEW_NEARMV (:2933-2938)
+    if (newNearestNearCombInjection && allowBipred) {
+        injectNewNearestNewCombCandidates(candArray, candTotCnt, d.maxCanCount, d.refFrameTypeArr,
+                                          d.totRefFrameTypes, d.refMvStack, d.refMvCount, d.sbMeMv,
+                                          d.meResults, d.meBlockOffset, d.meCandOffset,
+                                          d.newNearestNearCombInjection, d.doNearestNearNew, *d.cmpStore,
+                                          *d.compCtrls, d.bsize, *d.pruning, d.filtering, *d.injected);
+    }
+    if (injectNewMe) {  // :2939-2941
+        injectNewCandidates(candArray, candTotCnt, d.maxCanCount, d.meResults, d.meBlockOffset, d.meCandOffset,
+                            d.reduceUnipredCandidates != 0, allowBipred,
+                            d.isIntraBordered && d.useNeighbouringEnabled, d.sbMeMv, d.refMvStack,
+                            d.refMvCount, *d.chooseBest, d.wmSampleInfoNum, d.doMe, *d.cmpStore,
+                            *d.compCtrls, d.bsize, *d.nsCtrls, *d.nsWalls, *d.pruning, d.filtering,
+                            *d.injected);
+    }
+    if (globalMvInjection) {  // :2942-2944
+        injectGlobalCandidates(candArray, candTotCnt, d.maxCanCount, d.refFrameTypeArr, d.totRefFrameTypes,
+                               allowBipred, d.globalMotion, d.gmSkipIdentity, d.allowHighPrecisionMv, d.bsize,
+                               d.miRow, d.miCol, d.doGlobal, *d.cmpStore, *d.compCtrls, d.wmSampleInfoNum,
+                               *d.nsCtrls, *d.nsWalls, *d.pruning, d.filtering, *d.injected);
+    }
+    if (d.bipred3x3->enabled && allowBipred) {  // :2945-2947
+        bipred3x3CandidatesInjection(candArray, candTotCnt, d.maxCanCount, d.meResults, d.meBlockOffset,
+                                     d.meCandOffset, d.allowHighPrecisionMv, d.sbMeMv, *d.bipred3x3,
+                                     d.postSubpelMeMvCost, d.do3x3Bi, *d.cmpStore, *d.compCtrls, d.bsize,
+                                     d.refMvStack, d.refMvCount, *d.chooseBest, *d.pruning, d.filtering,
+                                     *d.injected);
+    }
+    if (d.unipred3x3Injection) {  // :2949-2951
+        unipred3x3CandidatesInjection(candArray, candTotCnt, d.maxCanCount, d.meResults, d.meBlockOffset,
+                                      d.meCandOffset, d.allowHighPrecisionMv, d.sbMeMv,
+                                      d.unipred3x3Injection, d.refMvStack, d.refMvCount, *d.chooseBest,
+                                      d.wmSampleInfoNum, *d.nsCtrls, *d.nsWalls, *d.pruning, d.filtering,
+                                      *d.injected);
+    }
+    // determine when to inject pme candidates based on size and resolution of
+    // block (:2953-2956)
+    if (injectNewPme && updatedEnablePme) {
+        injectPmeCandidates(candArray, candTotCnt, d.maxCanCount, d.refFrameTypeArr, d.totRefFrameTypes,
+                            d.validPmeMv, d.bestPmeMv, allowBipred, d.refMvStack, d.refMvCount,
+                            *d.chooseBest, d.wmSampleInfoNum, (bool)d.injected->corruptedMvCheck, d.doPme,
+                            *d.injected, *d.wallCalls);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

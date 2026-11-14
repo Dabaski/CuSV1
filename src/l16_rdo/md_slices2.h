@@ -204,11 +204,14 @@ std::int32_t isInterSinglerefMode(PredictionMode mode);
 // is kept (the l7 inter_symbols.cpp:195-198 twin).
 std::int32_t isGlobalMvBlock(PredictionMode mode, BlockSize bsize, TransformationType type);
 
-// ObmcControls (md_process.h:123-135), the consumed fields only.
+// ObmcControls (md_process.h:123-135), the consumed fields. The A4E-9
+// amendment adds refine_level (:132) - the master injector's :2918 gate
+// reads it (the A4M-4 twin does not).
 struct ObmcCtrlsCarrier {
     std::uint8_t enabled;        // :124
     std::uint8_t maxBlkSize;     // :128 max_blk_size (test cap)
     std::uint8_t transFaceOff;   // :133 trans_face_off
+    std::uint8_t refineLevel;    // :132 obmc_ctrls.refine_level
 };
 
 // svt_aom_obmc_motion_mode_allowed (mode_decision.c:228-270). The walls

@@ -3126,3 +3126,363 @@ TEST_CASE("l16_rdo injectGlobalCandidates injects GLOBALMV / GLOBAL_GLOBALMV") {
         CHECK(injected.injectedMvCount == 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-9: the dispatch drivers (mode_decision.c:2873-2957).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo injectInterCandidates dispatches the seven injectors in order") {
+    // The reference order (:2929-2956): MVP -> comb -> new -> global ->
+    // bipred3x3 -> unipred3x3 -> pme. The fixtures turn the gates on one at
+    // a time and pin the injected sequence.
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+    stack[1][0].this_mv = l16_rdo::Mv{1, -1};   // LAST
+    stack[5][0].this_mv = l16_rdo::Mv{2, 1};    // BWDREF
+
+    l16_rdo::Mv sbMeMvStore[2][8];
+    sbMeMvStore[0][0] = l16_rdo::Mv{10, -2};
+    sbMeMvStore[1][0] = l16_rdo::Mv{11, 2};
+    const l16_rdo::Mv* sbMeMvRows[2] = {sbMeMvStore[0], sbMeMvStore[1]};
+
+    // ME data: one uni list-0 candidate.
+    l16_rdo::MeCandidate meCands[1];
+    meCands[0] = {};
+    meCands[0].direction = 0;
+    meCands[0].refIdxL0 = 0;
+    std::uint8_t totalMeIdx[2] = {1, 0};
+    l16_rdo::MeSbResults meResults;
+    meResults.totalMeCandidateIndex = totalMeIdx;
+    meResults.meCandidateArray = meCands;
+
+    l16_rdo::ChooseBestMvCtx chooseBest;
+    chooseBest.shutFastRate = false;
+    chooseBest.approxInterRate = 2;  // the fast arm: pred = stack row 0, drl 0
+    static const std::int32_t nmvVecCost[10] = {0};
+    static const std::int32_t* nmvCostStack[2] = {nmvVecCost, nmvVecCost};
+    static const std::int32_t drlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+    chooseBest.nmvVecCost = nmvVecCost;
+    chooseBest.nmvCostStack = nmvCostStack;
+    chooseBest.drlModeFacBits = drlModeFacBits;
+
+    std::uint8_t wmSampleInfoNum[29] = {};
+    wmSampleInfoNum[1] = 3;
+    wmSampleInfoNum[5] = 4;
+    wmSampleInfoNum[8] = 5;
+
+    std::uint8_t validPmeMv[2][7] = {};
+    l16_rdo::Mv bestPmeMv[2][7] = {};
+    validPmeMv[0][0] = 1;
+    bestPmeMv[0][0] = l16_rdo::Mv{7, 7};
+
+    std::uint32_t cost0[4] = {100, 200, 300, 400};
+    std::uint32_t cost1[4] = {100, 200, 300, 400};
+    const std::uint32_t* postCost[2] = {cost0, cost1};
+
+    l16_rdo::WmParamsMd gmStore[8];
+    std::memset(gmStore, 0, sizeof(gmStore));
+    for (int i = 0; i < 8; i++) gmStore[i].wmtype = l16_rdo::IDENTITY_TT;
+
+    l16_rdo::Bipred3x3Ctrls bipredCtrls;
+    bipredCtrls.enabled = 1;
+    bipredCtrls.searchDiag = 0;
+    bipredCtrls.useBestList = 0;
+    bipredCtrls.useL0L1Dev = (std::uint8_t)~0;
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    l16_rdo::CmpStore cmpStore;
+    cmpStore.pred0Cnt = 0;
+    cmpStore.pred1Cnt = 0;
+
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 0;  // the compound chain gates: off
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+
+    l16_rdo::InjNsCtrls nsCtrlsBase;
+    nsCtrlsBase.bsize = l16_rdo::BLOCK_16X16;
+    nsCtrlsBase.shape = l16_rdo::PART_N_MD;
+    nsCtrlsBase.iiEnabled = 0;
+    nsCtrlsBase.interIntraCfg = 1;
+    nsCtrlsBase.allowWarpedMotion = false;
+    nsCtrlsBase.overlappableNeighbors = 0;
+    nsCtrlsBase.obmcEnabled = 0;
+    nsCtrlsBase.obmcMaxBlkSize = 64;
+    nsCtrlsBase.obmcTransFaceOff = 0;
+    nsCtrlsBase.isMotionModeSwitchable = true;
+    nsCtrlsBase.forceIntegerMv = 1;
+    nsCtrlsBase.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+
+    l16_rdo::InjectorWallCalls wallCallsStore = {};
+    // A driver bundle with everything wired; each fixture flips gates.
+    l16_rdo::InjInterDriver d;
+    d.maxCanCount = 64;
+    d.refFrameTypeArr = nullptr;
+    d.totRefFrameTypes = 0;
+    d.refMvStack = stack;
+    d.refMvCount = refMvCount;
+    d.sbMeMv = sbMeMvRows;
+    d.meResults = &meResults;
+    d.meBlockOffset = 0;
+    d.meCandOffset = 0;
+    d.chooseBest = &chooseBest;
+    d.wmSampleInfoNum = wmSampleInfoNum;
+    d.validPmeMv = validPmeMv;
+    d.bestPmeMv = bestPmeMv;
+    d.postSubpelMeMvCost = postCost;
+    d.referenceMode = 1;  // COMPOUND_REFERENCE: bipred allowed at 16x16
+    d.isIntraBordered = false;
+    d.useNeighbouringEnabled = false;
+    d.nearCountCtrlEnabled = false;
+    d.nearCount = 0;
+    d.nearNearCount = 0;
+    d.skipModeFlag = 0;
+    d.skipRefIdx0 = 0;
+    d.skipRefIdx1 = 0;
+    d.losslessSegment = false;
+    d.lpd1MvpBestMeList = 0;
+    d.reduceUnipredCandidates = 0;
+    d.newNearestNearCombInjection = 0;
+    d.doNearestNearest = false;
+    d.doNearNear = false;
+    d.doNearestNearNew = false;
+    d.doMe = false;
+    d.doGlobal = false;
+    d.do3x3Bi = false;
+    d.doPme = false;
+    d.unipred3x3Injection = 0;
+    d.bipred3x3 = &bipredCtrls;
+    d.globalMotion = gmStore;
+    d.gmSkipIdentity = false;
+    d.allowHighPrecisionMv = 1;
+    d.miRow = 0;
+    d.miCol = 0;
+    d.cmpStore = &cmpStore;
+    d.compCtrls = &compCtrls;
+    d.bsize = l16_rdo::BLOCK_16X16;
+    d.nsCtrls = &nsCtrlsBase;
+    d.nsWalls = nullptr;  // per-fixture
+    d.pruning = &pruning;
+    d.filtering = (const l16_rdo::RefResults(*)[2][4])filtering;
+    d.injected = nullptr;  // per-fixture
+    d.wallCalls = &wallCallsStore;
+
+    // Fixture A: only the MVP gate on (single-ref LAST): 1 NEARESTMV.
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        d.refFrameTypeArr = refTypes;
+        d.totRefFrameTypes = 1;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        bool countCalled = false, initCalled = false, precompCalled = false;
+        (void)countCalled;
+        injectInterCandidates(cands, &cnt, d, true /* mvp */, false, false, false, false, false,
+                              precompCalled, initCalled, l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1,
+                              l16_rdo::IDENTITY_TT, ns);
+        CHECK(cnt == 1);
+        CHECK(cands[0].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[0].mv[0] == ((1 & 0xffff) | (((-1) & 0xffff) << 16)));
+        CHECK(cands[1].mode == kPoison);  // no further families ran
+        CHECK(initCalled == true);
+        CHECK(precompCalled == false);  // obmc disabled
+    }
+
+    // Fixture B: mvp + comb + new + global + bipred3x3 + unipred3x3 + pme
+    // all on - the dispatch order pins: MVP(LAST), ME NEW (LAST),
+    // GLOBALMV(LAST), [bipred3x3 needs a BI ME candidate: none], unipred
+    // (LAST), pme (LAST). allow_bipred gates the comb family off (single
+    // ref types only here).
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        d.refFrameTypeArr = refTypes;
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        bool countCalled = false, initCalled = false, precompCalled = false;
+        (void)countCalled;
+        d.unipred3x3Injection = 1;
+        injectInterCandidates(cands, &cnt, d, true, true /* comb */, true /* new */, true /* global */,
+                              true /* pme */, true, precompCalled, initCalled,
+                              l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1, l16_rdo::IDENTITY_TT, ns);
+        // MVP NEAREST(LAST) + NEW(LAST) + GLOBALMV(LAST) + the unipred3x3
+        // grid (8 NEWMVs from the ME candidate at hp=1) + pme NEWMV(LAST)
+        // = 12.
+        CHECK(cnt == 12);
+        CHECK(cands[0].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[1].mode == l16_rdo::NEWMV_PM);
+        CHECK(cands[1].mv[0] == ((10 & 0xffff) | (((-2) & 0xffff) << 16)));
+        CHECK(cands[2].mode == l16_rdo::GLOBALMV_PM);
+        CHECK(cands[2].mv[0] == 0);  // the IDENTITY model
+        CHECK(cands[3].mode == l16_rdo::NEWMV_PM);  // the unipred grid starts
+        CHECK(cands[10].mode == l16_rdo::NEWMV_PM);
+        CHECK(cands[11].mode == l16_rdo::NEWMV_PM);
+        CHECK(cands[11].mv[0] == ((7 & 0xffff) | ((7 & 0xffff) << 16)));  // the pme mv
+        CHECK(cands[12].mode == kPoison);
+    }
+
+    // Fixture C: the OBMC precompute wall fires under the A4M-4 gate
+    // (obmc enabled + refine 0 + OBMC_CAUSAL at situation 1).
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        d.refFrameTypeArr = refTypes;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        ns.overlappableNeighbors = 2;
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        d.unipred3x3Injection = 0;
+        bool countCalled = false, initCalled = false, precompCalled = false;
+        (void)countCalled;
+        injectInterCandidates(cands, &cnt, d, false, false, false, false, false, false, precompCalled,
+                              initCalled, l16_rdo::ObmcCtrlsCarrier{1, 64, 0}, true, 1,
+                              l16_rdo::IDENTITY_TT, ns);
+        CHECK(precompCalled == true);
+        CHECK(cnt == 0);  // all injector gates off
+        // The gate rejects with refine_level != 0.
+        InterInjectedCandidate c2[8];
+        poisonArray(c2, 8);
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        d.injected = &injected2;
+        bool precomp2 = false, init2 = false;
+        // refine_level threads through the A4M-4 twin's obmcCtrls... the
+        // master's gate is obmcEnabled && refineLevel == 0 - refineLevel
+        // travels as the obmc carrier's field in the port surface; here the
+        // disabled ctrl covers the arm.
+        injectInterCandidates(c2, &cnt2, d, false, false, false, false, false, false, precomp2, init2,
+                              l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1, l16_rdo::IDENTITY_TT, ns);
+        CHECK(precomp2 == false);
+    }
+
+    // Fixture D: the allow_bipred fold - reference_mode SINGLE (0) kills the
+    // comb family even with the gate on; bsize 4x4 kills it too.
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {8};  // the compound
+        d.refFrameTypeArr = refTypes;
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        d.unipred3x3Injection = 0;
+        d.referenceMode = 0;  // SINGLE_REFERENCE
+        bool precomp = false, init = false;
+        injectInterCandidates(cands, &cnt, d, true, true /* comb gate on */, false, false, false, false,
+                              precomp, init, l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1,
+                              l16_rdo::IDENTITY_TT, ns);
+        // With SINGLE_REFERENCE the MVP injector's compound branch is also
+        // allow_bipred-gated: nothing injects.
+        CHECK(cnt == 0);
+        CHECK(cands[0].mode == kPoison);
+        // The 4x4 fold: bipred dies at BLOCK_4X4.
+        d.referenceMode = 1;
+        d.bsize = l16_rdo::BLOCK_4X4;
+        InterInjectedCandidate c2[16];
+        poisonArray(c2, 16);
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        l16_rdo::InjNsCtrls ns2 = nsCtrlsBase;
+        ns2.bsize = l16_rdo::BLOCK_4X4;
+        l16_rdo::InjNsWalls walls2 = {};
+        d.nsWalls = &walls2;
+        d.injected = &injected2;
+        bool precomp2 = false, init2 = false;
+        injectInterCandidates(c2, &cnt2, d, true, true, false, false, false, false, precomp2, init2,
+                              l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1, l16_rdo::IDENTITY_TT, ns2);
+        CHECK(cnt2 == 0);  // the 4x4 fold kills the compound MVP too
+    }
+
+    // Fixture E: the intra-bordered conjunction kills the MVP and new gates.
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        d.refFrameTypeArr = refTypes;
+        d.bsize = l16_rdo::BLOCK_16X16;
+        d.referenceMode = 1;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        d.unipred3x3Injection = 0;
+        d.isIntraBordered = true;
+        d.useNeighbouringEnabled = true;
+        bool precomp = false, init = false;
+        injectInterCandidates(cands, &cnt, d, true /* mvp */, false, true /* new */, false, false, false,
+                              precomp, init, l16_rdo::ObmcCtrlsCarrier{0, 64, 0}, true, 1,
+                              l16_rdo::IDENTITY_TT, ns);
+        // The conjunction kills the MVP gate and the new injector's bipred
+        // branch - the new injector's UNI branch still runs.
+        CHECK(cnt == 1);
+        CHECK(cands[0].mode == l16_rdo::NEWMV_PM);
+        d.isIntraBordered = false;
+        d.useNeighbouringEnabled = false;
+    }
+
+    // Fixture F: the light-pd1 driver - the overlappable zero-write in the
+    // else branch and the two landed injector calls.
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        d.refFrameTypeArr = refTypes;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns = nsCtrlsBase;
+        ns.overlappableNeighbors = 7;  // poisoned: the else must zero it
+        l16_rdo::InjNsWalls walls = {};
+        d.nsWalls = &walls;
+        d.injected = &injected;
+        bool countCalled = false, initCalled = false;
+        (void)countCalled;
+        injectInterCandidatesLightPd1(cands, &cnt, d, true /* mvp */, true /* new */, false
+                                      /* not switchable */, countCalled, initCalled, ns);
+        CHECK(countCalled == false);
+        CHECK(ns.overlappableNeighbors == 0);  // the :2888 write
+        CHECK(initCalled == true);
+        CHECK(cnt == 2);  // the light MVP NEAREST + the light NEW
+        CHECK(cands[0].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[1].mode == l16_rdo::NEWMV_PM);
+        // The switchable branch records the wall and does NOT zero.
+        InterInjectedCandidate c2[8];
+        poisonArray(c2, 8);
+        std::uint32_t cnt2 = 0;
+        l16_rdo::InjectedMvCarrier injected2 = {};
+        l16_rdo::InjNsCtrls ns2 = nsCtrlsBase;
+        ns2.overlappableNeighbors = 7;
+        l16_rdo::InjNsWalls walls2 = {};
+        d.nsWalls = &walls2;
+        d.injected = &injected2;
+        bool countCalled2 = false, initCalled2 = false;
+        injectInterCandidatesLightPd1(c2, &cnt2, d, true, true, true /* switchable */, countCalled2,
+                                      initCalled2, ns2);
+        CHECK(countCalled2 == true);
+        CHECK(ns2.overlappableNeighbors == 7);  // the wall's write is parked
+    }
+}

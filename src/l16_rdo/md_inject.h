@@ -21,6 +21,8 @@
 //   A4E-7  inject_new_candidates            mode_decision.c:2517-2639
 //   A4E-8  inject_global_candidates         mode_decision.c:2641-2759
 //          (+ the gm_get_motion_vector_enc carry)
+//   A4E-9  inject_inter_candidates_light_pd1 + svt_aom_inject_inter_
+//          candidates                       mode_decision.c:2873-2957
 #pragma once
 
 #include <cstdint>
@@ -201,6 +203,7 @@ void unipred3x3CandidatesInjection(InterInjectedCandidate* candArray, std::uint3
 
 // Bipred3x3Controls (md_process.h:190-200), the consumed fields.
 struct Bipred3x3Ctrls {
+    std::uint8_t enabled;       // :192 (the master's :2945 gate)
     std::uint8_t searchDiag;    // :194
     std::uint8_t useBestList;   // :196
     std::uint8_t useL0L1Dev;    // :198 ((uint8_t)~0 = off, :1237)
@@ -344,5 +347,89 @@ void injectGlobalCandidates(InterInjectedCandidate* candArray, std::uint32_t* ca
                             const InjCompCtrls& compCtrls, const std::uint8_t* wmSampleInfoNum,
                             const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
                             const RefFilteringRes filtering, InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-9: the inter-injection DISPATCH drivers (mode_decision.c:2873-2957).
+// ---------------------------------------------------------------------------
+
+// The shared injector-call bundle: every landed injector the two drivers
+// dispatch takes its walls flat; the drivers thread them once (the walls
+// are the ctx/pcs fields the reference passes through). Each field cites
+// the injector that consumes it.
+struct InjInterDriver {
+    std::uint32_t maxCanCount;                    // pcs->ppcs->max_can_count
+    const MvReferenceFrame* refFrameTypeArr;      // ctx->ref_frame_type_arr
+    std::uint32_t totRefFrameTypes;               // ctx->tot_ref_frame_types
+    const CandidateMv (*refMvStack)[MAX_REF_MV_STACK_SIZE_MD];  // ctx->ref_mv_stack (mvp/comb)
+    const std::uint8_t* refMvCount;               // blk_ptr->av1xd->ref_mv_count
+    const Mv* const* sbMeMv;                      // ctx->sb_me_mv rows (new/comb/3x3)
+    const MeSbResults* meResults;                 // ppcs->pa_me_data->me_results[sb]
+    std::uint32_t meBlockOffset;                  // ctx->me_block_offset
+    std::uint32_t meCandOffset;                   // ctx->me_cand_offset
+    const ChooseBestMvCtx* chooseBest;            // the A4M-8 bundle (mvp/new)
+    const std::uint8_t* wmSampleInfoNum;          // ctx->wm_sample_info[].num
+    const std::uint8_t (*validPmeMv)[REFS_PER_FRAME_MV];   // ctx->valid_pme_mv
+    const Mv (*bestPmeMv)[REFS_PER_FRAME_MV];     // ctx->best_pme_mv
+    const std::uint32_t* const* postSubpelMeMvCost;  // ctx->post_subpel_me_mv_cost rows (bipred3x3)
+    // control walls
+    std::int32_t referenceMode;                   // frm_hdr->reference_mode (the allow_bipred fold)
+    bool isIntraBordered;                         // ctx->is_intra_bordered (mvp/new gates)
+    bool useNeighbouringEnabled;                  // use_neighbouring_mode_ctrls.enabled
+    bool nearCountCtrlEnabled;                    // cand_reduction_ctrls (mvp)
+    std::uint8_t nearCount, nearNearCount;
+    std::uint8_t skipModeFlag;                    // frm_hdr->skip_mode_params (mvp)
+    std::int32_t skipRefIdx0, skipRefIdx1;
+    bool losslessSegment;                         // the lossless-segment fold (mvp)
+    std::uint8_t lpd1MvpBestMeList;               // light-pd1 mvp gate
+    std::uint8_t reduceUnipredCandidates;         // cand_reduction_ctrls (new)
+    std::uint8_t newNearestNearCombInjection;     // ctx level (comb)
+    bool doNearestNearest, doNearNear;            // inter_comp_ctrls (mvp)
+    bool doNearestNearNew;                        // inter_comp_ctrls (comb)
+    bool doMe, doGlobal, do3x3Bi, doPme;          // inter_comp_ctrls (new/global/3x3/pme)
+    std::uint8_t unipred3x3Injection;             // ctx level (3x3)
+    const Bipred3x3Ctrls* bipred3x3;              // bipred3x3_ctrls
+    // the global-MV injector walls (A4E-8)
+    const WmParamsMd* globalMotion;               // ppcs->global_motion
+    bool gmSkipIdentity;                          // gm_ctrls.skip_identity
+    std::uint8_t allowHighPrecisionMv;            // frm_hdr->allow_high_precision_mv
+    std::uint32_t miRow, miCol;                   // blk_org >> MI_SIZE_LOG2
+    // the injector ctx
+    CmpStore* cmpStore;                           // ctx->cmp_store
+    const InjCompCtrls* compCtrls;                // the inj_comp_modes wall set
+    BlockSize bsize;                              // ctx->blk_geom->bsize
+    const InjNsCtrls* nsCtrls;                    // the inj_non_simple_modes ctx
+    InjNsWalls* nsWalls;                          // the refinement/search wall records
+    const RefPruningCtrls* pruning;               // ctx->ref_pruning_ctrls
+    const RefResults (*filtering)[2][4];          // ctx->ref_filtering_res
+    InjectedMvCarrier* injected;                  // the injected-mv bookkeeping
+    InjectorWallCalls* wallCalls;                 // the pme injector's wall counters
+};
+
+// inject_inter_candidates_light_pd1 (mode_decision.c:2873-2901). Walls
+// threaded per the campaign pattern: frm_hdr->reference_mode +
+// is_motion_mode_switchable as the flags, the bwidth/bheight pair as the
+// bsize enum, svt_av1_count_overlappable_neighbors (md_process wall) as the
+// called flag - its blk_ptr write stays parked, and the else branch's
+// overlappable_neighbors = 0 is a REAL write to the nsCtrls carrier field
+// (:2888); svt_aom_init_wm_samples (md_process wall) as the called flag.
+// The dispatch calls are REAL through the landed A4M-10/A4M-11 twins, gated
+// on new_nearest_injection (minus the intra-bordered conjunction) and
+// inject_new_me.
+void injectInterCandidatesLightPd1(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt,
+                                   const InjInterDriver& d, bool newNearestInjection, bool injectNewMe,
+                                   bool isMotionModeSwitchable, bool& countOverlappableCalled,
+                                   bool& initWmSamplesCalled, InjNsCtrls& nsCtrls);
+
+// svt_aom_inject_inter_candidates (mode_decision.c:2903-2957): the master
+// dispatch over all seven landed injectors, with the OBMC precompute wall
+// (svt_aom_precompute_obmc_data) as the called flag under the landed A4M-4
+// gate (obmc enabled + refine_level 0 + obmc_motion_mode_allowed at
+// situation 1).
+void injectInterCandidates(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, const InjInterDriver& d,
+                           bool newNearestInjection, bool newNearestNearCombInjection, bool injectNewMe,
+                           bool globalMvInjection, bool injectNewPme, bool updatedEnablePme,
+                           bool& precomputeObmcCalled, bool& initWmSamplesCalled,
+                           const ObmcCtrlsCarrier& obmcCtrls, bool isMotionModeSwitchable,
+                           std::int32_t forceIntegerMv, TransformationType gmTypeRf0, InjNsCtrls& nsCtrls);
 
 }  // namespace l16_rdo
