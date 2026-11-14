@@ -358,6 +358,54 @@ struct PpcsCarrier {
 // gated on color_format >= EB_YUV422 and the frame-geometry copies.
 EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs);
 
+// EncMode (EbSvtAv1Enc.h:45-60), duplicated - l18 cannot link l16 (the
+// SYM1 duplication precedent).
+enum EncMode {
+    ENC_MR = -1,
+    ENC_M0 = 0,
+    ENC_M1 = 1,
+    ENC_M2 = 2,
+    ENC_M3 = 3,
+    ENC_M4 = 4,
+    ENC_M5 = 5,
+    ENC_M6 = 6,
+    ENC_M7 = 7,
+    ENC_M8 = 8,
+    ENC_M9 = 9,
+    ENC_M10 = 10,
+    ENC_M11 = 11,
+    ENC_M12 = 12,
+    ENC_M13 = 13,
+    MAX_ENC_PRESET = ENC_M13,
+};
+
+// SQUARE_PU_COUNT / MAX_SB64_PU_COUNT_NO_8X8 / MAX_SB64_PU_COUNT_WO_16X16
+// (me_sb_results.h:25-27).
+constexpr std::uint32_t squarePuCount = 85;
+constexpr std::uint32_t maxSb64PuCountNo8x8 = 21;
+constexpr std::uint32_t maxSb64PuCountWo16x16 = 5;
+
+// svt_aom_get_enable_me_8x8 (enc_mode_config.c:146-173), duplicated - l18
+// cannot link l16 (the SYM1 duplication precedent).
+std::uint8_t enableMe8x8(EncMode encMode, ResolutionRange inputResolution, bool rtcTune);
+
+// svt_aom_get_enable_me_16x16 (enc_mode_config.c:175-179), duplicated.
+std::uint8_t enableMe16x16(EncMode encMode);
+
+// MotionEstimationData (me_context.h), minimal carry: the field
+// me_update_param writes.
+struct MeDataLite {
+    std::uint16_t b64TotalCount; // me_data->b64_total_count
+};
+
+// me_update_param (pcs.c:1414-1419).
+EbErrorType meUpdateParam(MeDataLite* meData, const Scs* scs);
+
+// The number_of_pus ladder of svt_aom_me_sb_results_ctor (pcs.c:104-110),
+// carved out of the allocation shell for direct testability (named carve,
+// the A10P alloc-size-helper precedent).
+std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bool rtcTune);
+
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.
 struct RefObject {

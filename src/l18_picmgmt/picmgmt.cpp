@@ -216,6 +216,58 @@ EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs) {
     return EB_ErrorNone;
 }
 
+// svt_aom_get_enable_me_8x8 (enc_mode_config.c:146-173), duplicated - l18
+// cannot link l16 (the SYM1 duplication precedent).
+std::uint8_t enableMe8x8(EncMode encMode, ResolutionRange inputResolution, bool rtcTune) {
+    std::uint8_t enableMe8x8Out = 0;
+    if (rtcTune) {
+        if (encMode <= ENC_M8) {
+            if (inputResolution <= INPUT_SIZE_720p_RANGE) {
+                enableMe8x8Out = 1;
+            } else {
+                enableMe8x8Out = 0;
+            }
+        } else {
+            enableMe8x8Out = 0;
+        }
+    } else {
+        if (encMode <= ENC_M5) {
+            enableMe8x8Out = 1;
+        } else if (encMode <= ENC_M8) {
+            if (inputResolution <= INPUT_SIZE_720p_RANGE) {
+                enableMe8x8Out = 1;
+            } else {
+                enableMe8x8Out = 0;
+            }
+        } else {
+            enableMe8x8Out = 0;
+        }
+    }
+
+    return enableMe8x8Out;
+}
+
+// svt_aom_get_enable_me_16x16 (enc_mode_config.c:175-179), duplicated.
+std::uint8_t enableMe16x16(EncMode encMode) {
+    (void)encMode;
+    std::uint8_t enableMe16x16Out = 1;
+    return enableMe16x16Out;
+}
+
+// me_update_param (pcs.c:1414-1419).
+EbErrorType meUpdateParam(MeDataLite* meData, const Scs* scs) {
+    meData->b64TotalCount = scs->b64TotalCount;
+    return EB_ErrorNone;
+}
+
+// The number_of_pus ladder of svt_aom_me_sb_results_ctor (pcs.c:104-110),
+// carved out of the allocation shell (named carve).
+std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bool rtcTune) {
+    return enableMe16x16(encMode)
+        ? enableMe8x8(encMode, resolution, rtcTune) ? squarePuCount : maxSb64PuCountNo8x8
+        : maxSb64PuCountWo16x16;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {

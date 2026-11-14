@@ -1837,6 +1837,62 @@ TEST_CASE("ppcsUpdateParam copies the frame geometry and gates chroma on 422") {
     CHECK(chroma444.yStride == 640 + 2 * 64);
 }
 
+// ---------------------------------------------------------------------------
+// Slice S4: me_update_param (pcs.c:1414-1419) + the number_of_pus ladder
+// carved out of svt_aom_me_sb_results_ctor (pcs.c:104-110, named carve from
+// the allocation shell, the A10P alloc-size-helper precedent) + the
+// enable_me_8x8/16x16 getters duplicated from enc_mode_config.c:146-179
+// (l18 cannot link l16, the SYM1 duplication precedent).
+// ---------------------------------------------------------------------------
+
+// Independent SECOND transcription of enc_mode_config.c:146-173, the test
+// is the authority over the port (the A3M oracle pattern).
+static int oracleEnableMe8x8(int encMode, int res, bool rtc) {
+    if (rtc) {
+        if (encMode <= 8 /*ENC_M8*/) {
+            return res <= 3 /*INPUT_SIZE_720p_RANGE*/ ? 1 : 0;
+        }
+        return 0;
+    }
+    if (encMode <= 5 /*ENC_M5*/) return 1;
+    if (encMode <= 8 /*ENC_M8*/) return res <= 3 ? 1 : 0;
+    return 0;
+}
+
+TEST_CASE("meUpdateParam copies the b64 count") {
+    l18_picmgmt::MeDataLite meData = {};
+    meData.b64TotalCount = 1;
+    l18_picmgmt::Scs scs = {};
+    scs.b64TotalCount = 4321;
+    CHECK(l18_picmgmt::meUpdateParam(&meData, &scs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(meData.b64TotalCount == 4321);
+}
+
+TEST_CASE("meSbResultsPuCount ladder enumerated against the second transcription") {
+    // The three arms (pcs.c:106-110): 16x16 ME on -> SQUARE_PU_COUNT 85;
+    // else 8x8 ME on -> MAX_SB64_PU_COUNT_NO_8X8 21; else
+    // MAX_SB64_PU_COUNT_WO_16X16 5 (me_sb_results.h:25-27).
+    for (int mode = -1; mode <= 13; ++mode) {
+        for (int res = 0; res <= 6; ++res) {
+            for (int rtc = 0; rtc <= 1; ++rtc) {
+                const int me8 = oracleEnableMe8x8(mode, res, rtc != 0);
+                const int expect = (l18_picmgmt::enableMe16x16(static_cast<l18_picmgmt::EncMode>(mode)) != 0)
+                    ? (me8 != 0 ? l18_picmgmt::squarePuCount
+                                : l18_picmgmt::maxSb64PuCountNo8x8)
+                    : l18_picmgmt::maxSb64PuCountWo16x16;
+                const std::uint32_t got = l18_picmgmt::meSbResultsPuCount(
+                    static_cast<l18_picmgmt::EncMode>(mode), static_cast<l18_picmgmt::ResolutionRange>(res),
+                    rtc != 0);
+                if (got != static_cast<std::uint32_t>(expect)) {
+                    CHECK_MESSAGE(got == expect, "mode=" << mode << " res=" << res << " rtc=" << rtc);
+                    return;
+                }
+            }
+        }
+    }
+    CHECK(true);
+}
+
 TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
     runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
 }
