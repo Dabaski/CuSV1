@@ -760,3 +760,196 @@ TEST_CASE("av1_set_target_rate corrects base_frame_target into this_frame_target
     rc::av1SetTargetRate(rcCtl, pcs, 100);
     CHECK(pcs.thisFrameTarget == 1062);
 }
+
+// ---- A9E S6: rc_vbr_cbr.c restore_two_pass_param (:689-724) +
+// restore_param (:725-765) + store_param (:766-778) ----
+
+namespace {
+
+l15_rc::FirstpassStatsCarrier s6Stats[6];
+
+void s6Fill() {
+    for (int k = 0; k < 6; ++k) {
+        s6Stats[k] = l15_rc::FirstpassStatsCarrier{};
+        s6Stats[k].frame = (double)k;
+        s6Stats[k].codedError = 100.0 * (k + 1);
+        s6Stats[k].duration = 1.0;
+        s6Stats[k].count = 1.0;
+        s6Stats[k].statStruct.poc = (std::uint64_t)k;
+        s6Stats[k].statStruct.totalNumBits = (std::uint64_t)(100 * (k + 1));
+    }
+}
+
+}  // namespace
+
+TEST_CASE("store_param copies the kf-group state into the interval-param carrier") {
+    namespace rc = l15_rc;
+    const std::vector<rc::FirstpassStatsCarrier> stats = makeStats(8);
+    rc::TwoPassCarrier twopass = makeTwopass(stats);
+    twopass.kfGroupBits = 800;
+    twopass.kfGroupErrorLeft = 400;
+    rc::RcIntervalParamCarrier rcParam{};
+    rc::storeParam(twopass, rcParam);
+    CHECK(rcParam.kfGroupBits == 800);
+    CHECK(rcParam.kfGroupErrorLeft == 400);
+}
+
+TEST_CASE("restore_two_pass_param rewires the walk and the kf-group state") {
+    namespace rc = l15_rc;
+    s6Fill();
+    rc::PcsCarrier pcs{};
+    pcs.statsInOffset = 2;
+    pcs.statsInEndOffset = 5;
+    pcs.temporalLayerIndex = 1;
+    rc::TwoPassCarrier twopass{};
+    rc::RcIntervalParamCarrier rcParam{};
+    rcParam.kfGroupBits = 700;
+    rcParam.kfGroupErrorLeft = 300;
+    rc::RcControl rcCtl{};
+    rcCtl.vbrBitsOffTarget = 123456;  // must NOT be touched (gop gate off)
+    std::int64_t lastAccum = 1;
+
+    rc::restoreTwoPassParam(pcs, rcCtl, twopass, s6Stats, nullptr, lastAccum, rcParam, false, false, false);
+
+    // The walk: stats_in = start + offset (2), the end offset 5.
+    CHECK(twopass.statsIn == s6Stats + 2);
+    CHECK(twopass.statsInCount == 3);
+    // The kf-group state restored from the interval-param carrier.
+    CHECK(twopass.kfGroupBits == 700);
+    CHECK(twopass.kfGroupErrorLeft == 300);
+    // The gop_constraint arm off: the rc counters untouched.
+    CHECK(rcCtl.vbrBitsOffTarget == 123456);
+    // The dec-order accumulation arm off: lastFrameAccumulated untouched.
+    CHECK(lastAccum == 1);
+}
+
+TEST_CASE("restore_two_pass_param's dec-order arm accumulates the missed frames") {
+    namespace rc = l15_rc;
+    s6Fill();
+    rc::PcsCarrier pcs{};
+    pcs.statsInOffset = 2;
+    pcs.statsInEndOffset = 5;
+    pcs.temporalLayerIndex = 0;
+    rc::TwoPassCarrier twopass{};
+    rc::RcIntervalParamCarrier rcParam{};
+    rc::RcControl rcCtl{};
+    rc::FirstpassStatsCarrier totalStats{};
+    totalStats.count = 2.0;
+    totalStats.codedError = 30.0;
+    std::int64_t lastAccum = 2;  // frames 0..2 already accumulated
+
+    rc::restoreTwoPassParam(pcs, rcCtl, twopass, s6Stats, &totalStats, lastAccum, rcParam, true, true, false);
+
+    // The accumulate walk over [offset, end): frames 2,3,4 - only 3,4 are
+    // newer than last_frame_accumulated (2): count += 2, codedError +=
+    // 100*4 + 100*5 = 900; last_frame_accumulated = 4.
+    CHECK(std::fabs(totalStats.count - 4.0) < 1e-9);
+    CHECK(std::fabs(totalStats.codedError - 930.0) < 1e-9);
+    CHECK(lastAccum == 4);
+    // The accumulate_stats twin also folds the four double fields.
+    CHECK(std::fabs(totalStats.duration - 2.0) < 1e-9);
+}
+
+TEST_CASE("restore_two_pass_param's gop-constraint arm copies the rc counters") {
+    namespace rc = l15_rc;
+    s6Fill();
+    rc::PcsCarrier pcs{};
+    pcs.statsInOffset = 2;
+    pcs.statsInEndOffset = 5;
+    rc::TwoPassCarrier twopass{};
+    rc::RcIntervalParamCarrier rcParam{};
+    rcParam.kfGroupBits = 700;
+    rcParam.kfGroupErrorLeft = 300;
+    rcParam.extendMinq = 4;
+    rcParam.extendMaxq = 6;
+    rcParam.extendMinqFast = 2;
+    rcParam.vbrBitsOffTarget = 111;
+    rcParam.vbrBitsOffTargetFast = 222;
+    rcParam.rollingTargetBits = 333;
+    rcParam.rollingActualBits = 444;
+    rcParam.rateErrorEstimate = 55;
+    rcParam.totalActualBits = 666;
+    rcParam.totalTargetBits = 777;
+    rc::RcControl rcCtl{};
+    std::int64_t lastAccum = 1;
+
+    rc::restoreTwoPassParam(pcs, rcCtl, twopass, s6Stats, nullptr, lastAccum, rcParam, false, false, true);
+
+    CHECK(twopass.extendMinq == 4);
+    CHECK(twopass.extendMaxq == 6);
+    CHECK(twopass.extendMinqFast == 2);
+    CHECK(rcCtl.vbrBitsOffTarget == 111);
+    CHECK(rcCtl.vbrBitsOffTargetFast == 222);
+    CHECK(rcCtl.rollingTargetBits == 333);
+    CHECK(rcCtl.rollingActualBits == 444);
+    CHECK(rcCtl.rateErrorEstimate == 55);
+    CHECK(rcCtl.totalActualBits == 666);
+    CHECK(rcCtl.totalTargetBits == 777);
+}
+
+TEST_CASE("restore_param derives frames_since_key / frames_to_key and the rolling reset") {
+    namespace rc = l15_rc;
+    s6Fill();
+    // The rolling reset arm: gop_constraint_rc && first_poc == picture.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 5;
+        pcs.statsInOffset = 2;
+        pcs.statsInEndOffset = 6;
+        pcs.lastIdrPicture = 2;
+        pcs.decodeOrder = 9;
+        pcs.hierarchicalLevels = 2;
+        rc::TwoPassCarrier twopass{};
+        rc::RcIntervalParamCarrier rcParam{};
+        rcParam.firstPoc = 5;
+        rcParam.kfGroupBits = 700;
+        rcParam.kfGroupErrorLeft = 300;
+        rc::RcControl rcCtl{};
+        rcCtl.avgFrameBandwidth = 9000;
+        std::int64_t lastAccum = 1;
+        rc::restoreParam(pcs, rcCtl, twopass, s6Stats, nullptr, lastAccum, rcParam, false, false, true, 2, 50, 0);
+
+        CHECK(rcParam.rollingTargetBits == 9000);
+        CHECK(rcParam.rollingActualBits == 9000);
+        // key_max = intra_period(50) + 1 = 51; non-lap -> clamp to
+        // last_frame_diff = stats_in_end[-1].frame(5) - last_idr(2) + 1 = 4
+        // -> key_max = 4; frames_since_key = 9 - 2 = 7; frames_to_key = -3.
+        CHECK(rcCtl.framesSinceKey == 7);
+        CHECK(rcCtl.framesToKey == 4 - 7);
+        // The lap rescale arm is gated off (non-lap).
+        CHECK(twopass.kfGroupBits == 700);
+        CHECK(rcParam.endOfSeqSeen == 0);
+    }
+    // The lap rescale arm: lap_rc + the hierarchical mismatch + the LAD
+    // window condition + !end_of_seq_seen -> kf_group_bits rescaled.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 10;
+        pcs.statsInOffset = 2;
+        pcs.statsInEndOffset = 6;
+        pcs.lastIdrPicture = 2;
+        pcs.decodeOrder = 4;
+        pcs.hierarchicalLevels = 3;  // != the scs one (2)
+        pcs.endOfSequenceRegion = true;
+        rc::TwoPassCarrier twopass{};
+        rc::RcIntervalParamCarrier rcParam{};
+        rcParam.firstPoc = 99;  // != picture -> no rolling reset
+        rcParam.kfGroupBits = 700;
+        rcParam.kfGroupErrorLeft = 300;
+        rc::RcControl rcCtl{};
+        rcCtl.avgFrameBandwidth = 9000;
+        std::int64_t lastAccum = 1;
+        // scsHierarchicalLevels=2, intraPeriodLength=17, ladMg=1:
+        // (1+1) * (1<<2) = 8 < 17 -> the window condition holds.
+        rc::restoreParam(pcs, rcCtl, twopass, s6Stats, nullptr, lastAccum, rcParam, false, true, false, 2, 17, 1);
+
+        // key_max: lap + (hierarchical mismatch || eos region) ->
+        // min(18, stats_in_end[-1].frame(5) - 2 + 1 = 4) = 4;
+        // frames_since_key = 4 - 2 = 2; frames_to_key = 2.
+        CHECK(rcCtl.framesSinceKey == 2);
+        CHECK(rcCtl.framesToKey == 2);
+        // The rescale: 2 * 700 / (18 - 2) = 87; end_of_seq_seen set.
+        CHECK(twopass.kfGroupBits == (2 * 700) / (17 + 1 - 2));
+        CHECK(rcParam.endOfSeqSeen == 1);
+    }
+}

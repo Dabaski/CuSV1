@@ -250,6 +250,12 @@ struct PcsCarrier {
     // tpl_ctrls read surface.
     double r0;                       // ppcs->r0
     TplControlsCarrier tplCtrls;     // ppcs->tpl_ctrls (the read fields)
+
+    // the A9E restore/store-param walls (rc_vbr_cbr.c:689-778).
+    std::uint64_t statsInOffset;     // ppcs->stats_in_offset
+    std::uint64_t statsInEndOffset;  // ppcs->stats_in_end_offset
+    std::int64_t lastIdrPicture;     // ppcs->last_idr_picture
+    std::uint64_t decodeOrder;       // ppcs->decode_order
 };
 
 // ASSIGN_MINQ_TABLE (rc_tables.h:36-39, the CONFIG_ENABLE_HIGH_BIT_DEPTH=0
@@ -801,6 +807,41 @@ void vbrRateCorrection(RcControl& rc, const PcsCarrier& pcs, std::int64_t totalS
 // av1_set_target_rate (rc_vbr_cbr.c:678-688): verbatim; the composition -
 // base_frame_target -> the correction -> this_frame_target.
 void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCount);
+
+// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
+
+// store_param (rc_vbr_cbr.c:766-778): verbatim; RcIntervalParamCarrier
+// gains kfGroupBits/kfGroupErrorLeft (the interval-param context's own
+// kf-group mirror).
+void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam);
+
+// restore_two_pass_param (rc_vbr_cbr.c:689-724): verbatim. The stats-
+// buffer walls thread (stats_in_start as statsInStart, total_stats as
+// totalStats - nullable like the reference's accumulate walk; the
+// accumulate gate last_frame_accumulated threads as the out-param). The
+// walk rewire: stats_in = start + stats_in_offset and
+// stats_buf_ctx->stats_in_end = start + stats_in_end_offset model as the
+// base-relative window (statsIn = base + offset, count = end - offset,
+// pos 0). The dec-order accumulate arm gates on enable_dec_order (1) &&
+// lap_rc && temporal_layer_index == 0; the gop-constraint arm copies the
+// extend fields + the seven rc counters.
+void restoreTwoPassParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                         const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                         std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                         bool enableDecOrder, bool lapRc, bool gopConstraintRc);
+
+// restore_param (rc_vbr_cbr.c:725-765): the composition - the rolling
+// reset (gop_constraint_rc && first_poc == picture_number), the
+// restore_two_pass_param call, the key_max derivation (the lap gate and
+// the hierarchical-mismatch / end-of-sequence-region clamp against
+// last_frame_diff), the frames_since_key / frames_to_key derivation and
+// the lap kf_group_bits rescale (end_of_seq_seen set). The scs walls
+// thread (scsHierarchicalLevels, intraPeriodLength, ladMg).
+void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                  const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                  std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                  bool enableDecOrder, bool lapRc, bool gopConstraintRc, int scsHierarchicalLevels,
+                  int intraPeriodLength, int ladMg);
 
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
@@ -1603,6 +1644,8 @@ struct RcIntervalParamCarrier {
     int extendMaxq;              // extend_maxq
     int extendMinqFast;          // extend_minq_fast
     std::uint8_t endOfSeqSeen;   // end_of_seq_seen
+    std::int64_t kfGroupBits;       // kf_group_bits (A9E: the store_param write)
+    std::int64_t kfGroupErrorLeft;  // kf_group_error_left (A9E)
 };
 
 // rc_param_reset (rc_process.c:555-566): verbatim; resets the interval-param

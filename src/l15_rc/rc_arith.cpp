@@ -3308,6 +3308,94 @@ void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCou
     pcs.thisFrameTarget = targetRate;
 }
 
+// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
+
+// store_param (rc_vbr_cbr.c:766-778): verbatim.
+void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
+    rcParam.kfGroupBits = twopass.kfGroupBits;
+    rcParam.kfGroupErrorLeft = twopass.kfGroupErrorLeft;
+}
+
+// restore_two_pass_param (rc_vbr_cbr.c:689-724): verbatim.
+void restoreTwoPassParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                         const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                         std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                         bool enableDecOrder, bool lapRc, bool gopConstraintRc) {
+    (void)rc;
+    if (enableDecOrder == 1 && lapRc && pcs.temporalLayerIndex == 0) {
+        for (std::uint64_t numFrames = pcs.statsInOffset; numFrames < pcs.statsInEndOffset; ++numFrames) {
+            const FirstpassStatsCarrier* curFrame = statsInStart + numFrames;
+            if ((std::int64_t)curFrame->frame > lastFrameAccumulated) {
+                accumulateStats(totalStats, curFrame);
+                lastFrameAccumulated = (std::int64_t)curFrame->frame;
+            }
+        }
+    }
+
+    // The walk rewire: stats_in = start + offset; stats_in_end = start +
+    // end_offset - the base-relative window (count = end - offset, pos 0).
+    twopass.statsIn = statsInStart + pcs.statsInOffset;
+    twopass.statsInCount = (int)pcs.statsInEndOffset - (int)pcs.statsInOffset;
+    twopass.statsInPos = 0;
+    twopass.kfGroupBits = rcParam.kfGroupBits;
+    twopass.kfGroupErrorLeft = rcParam.kfGroupErrorLeft;
+    if (gopConstraintRc) {
+        twopass.extendMinq = rcParam.extendMinq;
+        twopass.extendMaxq = rcParam.extendMaxq;
+        twopass.extendMinqFast = rcParam.extendMinqFast;
+        rc.vbrBitsOffTarget = rcParam.vbrBitsOffTarget;
+        rc.vbrBitsOffTargetFast = rcParam.vbrBitsOffTargetFast;
+        rc.rollingTargetBits = rcParam.rollingTargetBits;
+        rc.rollingActualBits = rcParam.rollingActualBits;
+        rc.rateErrorEstimate = rcParam.rateErrorEstimate;
+        rc.totalActualBits = rcParam.totalActualBits;
+        rc.totalTargetBits = rcParam.totalTargetBits;
+    }
+}
+
+// restore_param (rc_vbr_cbr.c:725-765): the composition.
+void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                  const FirstpassStatsCarrier* statsInStart, FirstpassStatsCarrier* totalStats,
+                  std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
+                  bool enableDecOrder, bool lapRc, bool gopConstraintRc, int scsHierarchicalLevels,
+                  int intraPeriodLength, int ladMg) {
+    if (gopConstraintRc && rcParam.firstPoc == (std::uint64_t)pcs.pictureNumber) {
+        rcParam.rollingTargetBits = rc.avgFrameBandwidth;
+        rcParam.rollingActualBits = rc.avgFrameBandwidth;
+    }
+
+    restoreTwoPassParam(pcs, rc, twopass, statsInStart, totalStats, lastFrameAccumulated, rcParam,
+                        enableDecOrder, lapRc, gopConstraintRc);
+
+    int keyMax = intraPeriodLength + 1;
+    const std::int64_t lastFrameDiff =
+        (int)(twopass.statsIn[twopass.statsInCount - 1].frame - pcs.lastIdrPicture + 1);
+    if (lapRc) {
+        if (scsHierarchicalLevels != pcs.hierarchicalLevels || pcs.endOfSequenceRegion) {
+            keyMax = (int)std::min((std::int64_t)keyMax, lastFrameDiff);
+        }
+    } else {
+        keyMax = (int)std::min((std::int64_t)keyMax, lastFrameDiff);
+    }
+
+    // For the last minigop of the sequence, when look ahead is not long
+    // enough to find the GOP size, the GOP size is set to kf_cfg->
+    // key_freq_max and the kf_group_bits is calculated based on that.
+    // However, when we get closer to the end, the end of sequence will be
+    // in the look ahead and frames_to_key is updated. In this case,
+    // kf_group_bits is calculated based on the new GOP size
+    rc.framesSinceKey = (int)(pcs.decodeOrder - (std::uint64_t)pcs.lastIdrPicture);
+    rc.framesToKey = keyMax - rc.framesSinceKey;
+    if (lapRc && ((intraPeriodLength + 1) != rc.framesSinceKey) &&
+        (ladMg + 1) * (1 << scsHierarchicalLevels) < intraPeriodLength &&
+        (scsHierarchicalLevels != pcs.hierarchicalLevels || pcs.endOfSequenceRegion) &&
+        !rcParam.endOfSeqSeen) {
+        twopass.kfGroupBits = (std::int64_t)rc.framesToKey * twopass.kfGroupBits /
+            (intraPeriodLength + 1 - rc.framesSinceKey);
+        rcParam.endOfSeqSeen = 1;
+    }
+}
+
 // ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
 
 // get_ref_intra_percentage (rc_process.c:65-94): verbatim; the uint8 +=
