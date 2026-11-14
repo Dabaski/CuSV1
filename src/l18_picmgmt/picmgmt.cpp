@@ -105,6 +105,75 @@ EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs) {
     return EB_ErrorNone;
 }
 
+// pcs_update_param (pcs.c:384-456). The reference's
+// svt_picture_buffer_desc_update routes to the landed
+// pictureBufferDescUpdate (pic_buffer_desc.c:192-:219) and
+// set_restoration_unit_size to the landed setRestorationUnitSize.
+EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRestoration) {
+    (void)encMode; // consumed only by the threaded restoration decision (named deviation)
+    const Scs* scs = pcs->scs;
+    // Max/Min CU Sizes
+    const std::uint32_t maxBlkSize = scs->superBlockSize;
+
+    const bool is16bit = effectiveBitDepth(scs->encoderBitDepth) > EB_EIGHT_BIT ? true : false;
+    // Init Picture Init data
+    PicBufferDescInitData coeffBufferDescInitData;
+    const std::uint16_t padding = static_cast<std::uint16_t>(scs->superBlockSize + 32);
+
+    coeffBufferDescInitData.maxWidth = scs->maxInputLumaWidth;
+    coeffBufferDescInitData.maxHeight = scs->maxInputLumaHeight;
+    coeffBufferDescInitData.bitDepth = EB_SIXTEEN_BIT;
+    coeffBufferDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_FULL_MASK;
+    coeffBufferDescInitData.colorFormat = scs->staticConfig.encoderColorFormat;
+
+    coeffBufferDescInitData.border = padding;
+    coeffBufferDescInitData.splitMode = false;
+    coeffBufferDescInitData.is16bitPipeline = effectiveIs16bitPipeline(scs->is16bitPipeline);
+    if ((is16bit) || (effectiveIs16bitPipeline(scs->is16bitPipeline))) {
+        pictureBufferDescUpdate(pcs->inputFrame16bit, &coeffBufferDescInitData);
+    }
+    if (enableRestoration) {
+        setRestorationUnitSize(scs->maxInputLumaWidth, scs->maxInputLumaHeight, 1, 1, pcs->rstInfo);
+    }
+    pcs->frameWidth = scs->maxInputLumaWidth;
+    pcs->frameHeight = scs->maxInputLumaHeight;
+    // SB Array
+    pcs->b64TotalCount = scs->b64TotalCount;
+    std::uint16_t sbOriginX = 0;
+    std::uint16_t sbOriginY = 0;
+
+    const std::uint16_t pictureSbW =
+        static_cast<std::uint16_t>(divideAndCeil(scs->maxInputLumaWidth, scs->sbSize));
+    const std::uint16_t pictureSbH =
+        static_cast<std::uint16_t>(divideAndCeil(scs->maxInputLumaHeight, scs->sbSize));
+    const std::uint16_t allSb = static_cast<std::uint16_t>(pictureSbW * pictureSbH);
+    pcs->sbTotalCount = scs->sbTotalCount;
+
+    for (std::uint16_t sbIndex = 0; sbIndex < allSb; ++sbIndex) {
+        pcs->sbPtrArray[sbIndex]->orgX = static_cast<std::uint32_t>(sbOriginX * maxBlkSize);
+        pcs->sbPtrArray[sbIndex]->orgY = static_cast<std::uint32_t>(sbOriginY * maxBlkSize);
+
+        pcs->sbPtrArray[sbIndex]->index = sbIndex;
+        // Increment the Order in coding order (Raster Scan Order)
+        sbOriginY = (sbOriginX == pictureSbW - 1) ? static_cast<std::uint16_t>(sbOriginY + 1) : sbOriginY;
+        sbOriginX = (sbOriginX == pictureSbW - 1) ? 0 : static_cast<std::uint16_t>(sbOriginX + 1);
+    }
+
+    const std::uint32_t miStride = pictureSbW * (scs->sbSize >> miSizeLog2);
+    for (std::uint16_t miH = 0; miH < pictureSbH * (scs->sbSize >> miSizeLog2); miH++) {
+        for (std::uint16_t miW = 0; miW < pictureSbW * (scs->sbSize >> miSizeLog2); miW++) {
+            const std::uint16_t miGridIdx = static_cast<std::uint16_t>(miH * miStride + miW);
+            const std::uint32_t d =
+                static_cast<std::uint32_t>(pcs->disallow4x4AllFrames + pcs->disallow8x8AllFrames);
+            const std::uint16_t mipIdx = static_cast<std::uint16_t>(
+                (miH >> d) * (miStride >> d) + (miW >> d));
+            pcs->miGridBase[miGridIdx] = static_cast<std::uint8_t*>(pcs->mip) + mipIdx * pcs->mipElemSize;
+        }
+    }
+    pcs->miStride = static_cast<std::int32_t>(pictureSbW * (scs->sbSize >> miSizeLog2));
+    return EB_ErrorNone;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {

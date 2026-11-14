@@ -1617,3 +1617,161 @@ TEST_CASE("reconCoefUpdateParam 8-bit no-scale updates recon and copies b64 coun
     CHECK(recon16.maxWidth == 0); // untouched: poisoned zero-init stays
     CHECK(ed.b64TotalCount == 77);
 }
+
+// ---------------------------------------------------------------------------
+// Slice S2: pcs_update_param (pcs.c:384-456): the PictureControlSet param
+// update for changing the resolution on the fly. Carriers hold exactly the
+// consumed fields; the restoration-enable decision (the enc_mode_config
+// wn/sg cascade, ported in l16 which l18 cannot link) is THREADED as the
+// enableRestoration parameter (named deviation); enc_mode stays in the
+// signature 1:1 but is consumed only by that threaded decision.
+// ---------------------------------------------------------------------------
+
+// Independent oracle for the SuperBlock raster walk (pcs.c:434-442): org
+// advances raster-order, x wrapping at picture_sb_w - 1.
+struct SbWalkExpect {
+    std::uint32_t orgX;
+    std::uint32_t orgY;
+    std::uint32_t index;
+};
+
+static std::vector<SbWalkExpect> expectedSbWalk(std::uint32_t width, std::uint32_t height, std::uint32_t sbSize) {
+    const std::uint32_t sbW = (width + sbSize - 1) / sbSize;
+    const std::uint32_t sbH = (height + sbSize - 1) / sbSize;
+    std::vector<SbWalkExpect> out;
+    std::uint32_t ox = 0, oy = 0;
+    for (std::uint32_t i = 0; i < sbW * sbH; ++i) {
+        out.push_back({ox * sbSize, oy * sbSize, i});
+        oy = (ox == sbW - 1) ? oy + 1 : oy;
+        ox = (ox == sbW - 1) ? 0 : ox + 1;
+    }
+    return out;
+}
+
+static void runPcsUpdateCase(std::uint32_t width, std::uint32_t height, std::uint32_t sbSize, int disallow4,
+                             int disallow8, bool enableRestoration, bool input16bit, bool pipeline16bit) {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = static_cast<std::uint16_t>(width);
+    scs.maxInputLumaHeight = static_cast<std::uint16_t>(height);
+    scs.encoderBitDepth = input16bit ? 10 : 8;
+    scs.sbSize = static_cast<std::uint16_t>(sbSize);
+    scs.superBlockSize = sbSize;
+    scs.b64TotalCount = 4321;
+    scs.sbTotalCount = 8765;
+    scs.is16bitPipeline = pipeline16bit;
+    scs.staticConfig.encoderColorFormat = l18_picmgmt::EB_YUV420;
+
+    const std::uint32_t sbW = (width + sbSize - 1) / sbSize;
+    const std::uint32_t sbH = (height + sbSize - 1) / sbSize;
+    const std::uint32_t allSb = sbW * sbH;
+    const std::uint32_t miDimW = sbW * (sbSize >> 2);
+    const std::uint32_t miDimH = sbH * (sbSize >> 2);
+
+    std::vector<l18_picmgmt::SbPtrLite> sbObjs(allSb);
+    std::memset(sbObjs.data(), 0xAB, sbObjs.size() * sizeof(l18_picmgmt::SbPtrLite));
+    std::vector<l18_picmgmt::SbPtrLite*> sbPtrs(allSb);
+    for (std::uint32_t i = 0; i < allSb; ++i) sbPtrs[i] = &sbObjs[i];
+
+    // Poison the mi arrays, then map through a dummy 16-byte MbModeInfo.
+    const std::size_t miElem = 16;
+    std::vector<std::uint8_t> mipBuf(miElem * ((miDimW >> (disallow4 + disallow8)) * (miDimH >> (disallow4 + disallow8)) + 1), 0);
+    std::vector<void*> miGrid(miDimW * miDimH, reinterpret_cast<void*>(static_cast<std::uintptr_t>(0xDEADBEEF)));
+
+    l18_picmgmt::PcsCarrier pcs = {};
+    pcs.scs = &scs;
+    pcs.rstInfo[0].restorationUnitSize = -1;
+    pcs.rstInfo[1].restorationUnitSize = -2;
+    pcs.rstInfo[2].restorationUnitSize = -3;
+    pcs.sbPtrArray = sbPtrs.data();
+    pcs.miGridBase = miGrid.data();
+    pcs.mip = mipBuf.data();
+    pcs.mipElemSize = miElem;
+    pcs.disallow4x4AllFrames = static_cast<std::uint8_t>(disallow4);
+    pcs.disallow8x8AllFrames = static_cast<std::uint8_t>(disallow8);
+
+    l18_picmgmt::PicBufferDesc input16 = {};
+    input16.maxWidth = 0x1234; // poison: only touched on the 16-bit fork
+    pcs.inputFrame16bit = &input16;
+
+    CHECK(l18_picmgmt::pcsUpdateParam(&pcs, 5, enableRestoration) == l18_picmgmt::EB_ErrorNone);
+
+    // Field copies (pcs.c:422-425, :432, :454).
+    CHECK(pcs.frameWidth == width);
+    CHECK(pcs.frameHeight == height);
+    CHECK(pcs.b64TotalCount == 4321);
+    CHECK(pcs.sbTotalCount == 8765); // copied from scs, NOT all_sb (:432)
+    CHECK(pcs.miStride == static_cast<std::int32_t>(miDimW));
+
+    // The 16-bit input update fork (:409-411). NOTE: svt_picture_buffer_
+    // desc_update (pic_buffer_desc.c:192-:219) does NOT write bit_depth or
+    // buffer_enable_mask - only the layout fields.
+    if (input16bit || pipeline16bit) {
+        CHECK(input16.maxWidth == width);
+        CHECK(input16.border == sbSize + 32); // no superres bump in this span
+        CHECK(input16.yStride == width + 2 * (sbSize + 32));
+    } else {
+        CHECK(input16.maxWidth == 0x1234); // untouched
+    }
+
+    // The restoration fork (:412-421): the threaded decision gates the
+    // set_restoration_unit_size call.
+    if (enableRestoration) {
+        CHECK(pcs.rstInfo[0].restorationUnitSize == 256);
+        CHECK(pcs.rstInfo[1].restorationUnitSize == 256);
+        CHECK(pcs.rstInfo[2].restorationUnitSize == 256);
+    } else {
+        CHECK(pcs.rstInfo[0].restorationUnitSize == -1);
+        CHECK(pcs.rstInfo[1].restorationUnitSize == -2);
+        CHECK(pcs.rstInfo[2].restorationUnitSize == -3);
+    }
+
+    // The SB raster walk, against the independent oracle.
+    const std::vector<SbWalkExpect> expect = expectedSbWalk(width, height, sbSize);
+    for (std::uint32_t i = 0; i < allSb; ++i) {
+        CHECK(sbObjs[i].orgX == expect[i].orgX);
+        CHECK(sbObjs[i].orgY == expect[i].orgY);
+        CHECK(sbObjs[i].index == expect[i].index);
+    }
+
+    // The mi-grid mapping (:444-453): mip_idx = ((mi_h>>d)*(mi_stride>>d)) +
+    // (mi_w>>d); the grid slot holds mip + mip_idx as a byte address.
+    const std::uint32_t d = static_cast<std::uint32_t>(disallow4 + disallow8);
+    for (std::uint32_t miH = 0; miH < miDimH; ++miH) {
+        for (std::uint32_t miW = 0; miW < miDimW; ++miW) {
+            const std::uint32_t gridIdx = miH * miDimW + miW;
+            const std::uint32_t mipIdx = ((miH >> d) * (miDimW >> d)) + (miW >> d);
+            const std::uintptr_t got = reinterpret_cast<std::uintptr_t>(miGrid[gridIdx]);
+            const std::uintptr_t want = reinterpret_cast<std::uintptr_t>(mipBuf.data()) + mipIdx * miElem;
+            if (got != want) {
+                CHECK(got == want);
+                return;
+            }
+        }
+    }
+    CHECK(true);
+}
+
+TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
+    runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
+}
+
+TEST_CASE("pcsUpdateParam ragged 160x144 with disallow forks and 16-bit pipeline") {
+    runPcsUpdateCase(160, 144, 64, 1, 0, true, false, true);
+    runPcsUpdateCase(160, 144, 64, 0, 1, false, true, false);
+}
+
+TEST_CASE("pcsUpdateParam exhaustive small-geometry enumeration") {
+    for (std::uint32_t w : {1u, 63u, 64u, 65u, 128u, 129u, 256u}) {
+        for (std::uint32_t h : {1u, 63u, 64u, 65u, 128u, 129u}) {
+            for (std::uint32_t sb : {64u, 128u}) {
+                for (int d4 = 0; d4 <= 1; ++d4) {
+                    for (int d8 = 0; d8 <= 1; ++d8) {
+                        for (int er = 0; er <= 1; ++er) {
+                            runPcsUpdateCase(w, h, sb, d4, d8, er != 0, false, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

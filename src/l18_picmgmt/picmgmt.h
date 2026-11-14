@@ -276,6 +276,42 @@ struct EncDecSetLite {
 // update the recon descriptors on the 8/16-bit fork and copy the b64 count.
 EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs);
 
+// SuperBlock (coding_unit.h:260-273), minimal carry: the three fields
+// pcs_update_param writes (index :267, org_x :268, org_y :269 - unsigned).
+struct SbPtrLite {
+    std::uint32_t orgX;
+    std::uint32_t orgY;
+    std::uint32_t index;
+};
+
+// PictureControlSet (pcs.h), minimal carry: the fields pcs_update_param
+// (pcs.c:384-456) touches. mi_grid_base is MbModeInfo** and mip is
+// MbModeInfo* (pcs.h:304-305) - opaque to this layer, so the pointers are
+// carried as void* and the reference's pointer-arithmetic element size
+// (sizeof(MbModeInfo)) threads as mipElemSize (named deviation).
+struct PcsCarrier {
+    const Scs* scs;
+    PicBufferDesc* inputFrame16bit; // pcs.h input_frame16bit
+    RestorationInfo rstInfo[3];     // PictureControlSet.rst_info
+    std::uint16_t frameWidth;       // pcs.h:1037
+    std::uint16_t frameHeight;
+    std::uint16_t b64TotalCount;
+    std::uint16_t sbTotalCount;
+    SbPtrLite** sbPtrArray;         // pcs.h:240
+    void** miGridBase;              // pcs.h:304 (MbModeInfo**)
+    void* mip;                      // pcs.h:305 (MbModeInfo*)
+    std::size_t mipElemSize;        // sizeof(MbModeInfo), threaded (named deviation)
+    std::int32_t miStride;          // pcs.h:307
+    std::uint8_t disallow4x4AllFrames; // pcs.h:310
+    std::uint8_t disallow8x8AllFrames; // pcs.h:311
+};
+
+// pcs_update_param (pcs.c:384-456). The restoration-enable decision (the
+// enc_mode_config wn/sg cascade, ported in l16_rdo which l18 cannot link)
+// threads as the enableRestoration parameter (named deviation); enc_mode
+// stays in the signature 1:1 but is consumed only by that threaded decision.
+EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRestoration);
+
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.
 struct RefObject {
