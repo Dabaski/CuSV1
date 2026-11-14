@@ -51,4 +51,21 @@ std::uint8_t getDenomIdx(std::uint8_t scaleDenom);
 // coded_to_superres_mi (resize.h:71-73).
 std::int32_t codedToSuperresMi(std::int32_t miCol, std::int32_t denom);
 
+// A11F R2a: the 1D forward DCT kernels and rounding helpers, duplicated from
+// transforms.c / inv_transforms.{c,h} into l11 (l11 cannot link l3 - the
+// SYM1 wb-trio precedent). Exposed for the tests; consumed by
+// analyzeHorFreq.
+void fdct4(const std::int32_t* input, std::int32_t* output, std::int8_t cosBit,
+           const std::int8_t* stageRange);
+void fdct16(const std::int32_t* input, std::int32_t* output, std::int8_t cosBit,
+            const std::int8_t* stageRange);
+std::int32_t roundShift(std::int64_t value, std::int32_t bit);
+void roundShiftArray(std::int32_t* arr, std::int32_t size, std::int32_t bit);
+// cospi_row: svt_aom_eb_av1_cospi_arr_data rows at cos_bit 12 (row 2) and 13
+// (row 3), mechanically extracted (cospi_tables.inc); the cos_bit_min is 10
+// (inv_transforms.h:243-:246).
+const std::int32_t* cospiRow(std::int32_t bit);
+std::int32_t halfBtf(std::int32_t w0, std::int32_t in0, std::int32_t w1, std::int32_t in1,
+                     std::int32_t bit);
+
 } // namespace resize
