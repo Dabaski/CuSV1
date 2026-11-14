@@ -421,6 +421,13 @@ struct ColorConfig {
 };
 std::int32_t av1NumPlanes(const ColorConfig* color_info);
 
+// get_stats_buf_size - encoder.h:119-:122 verbatim: if lookahead is
+// enabled return num_lap_buffers else num_lag_buffers. The reference's
+// only caller is encode_context.c:22 (num_lap_buffers, MAX_LAG_BUFFERS).
+constexpr std::int32_t getStatsBufSize(std::int32_t numLapBuffer, std::int32_t numLagBuffer) {
+    return numLapBuffer > 0 ? numLapBuffer + 1 : numLagBuffer;
+}
+
 // lcg_pick - random.h:56-:76 verbatim: k distinct values from
 // {0..n-1} by resampling.
 void lcgPick(int n, int k, int* out, unsigned int* seed);

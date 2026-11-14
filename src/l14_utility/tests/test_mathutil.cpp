@@ -636,3 +636,11 @@ TEST_CASE("av1NumPlanes is 1 for mono_chrome and 3 for MAX_PLANES") {
     color.monoChrome = true;
     CHECK(l14_utility::av1NumPlanes(&color) == 1);
 }
+
+// encoder.h get_stats_buf_size (EN1). The reference's only caller is
+// encode_context.c:22 (num_lap_buffers, MAX_LAG_BUFFERS).
+TEST_CASE("getStatsBufSize returns num_lap_buffers + 1 when lookahead is on") {
+    CHECK(l14_utility::getStatsBufSize(0, 17) == 17);  // lookahead off
+    CHECK(l14_utility::getStatsBufSize(1, 17) == 2);   // lap + 1
+    CHECK(l14_utility::getStatsBufSize(5, 17) == 6);
+}
