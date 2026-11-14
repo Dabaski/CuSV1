@@ -3046,7 +3046,6 @@ bool rcHandleSuperres(int pass, int superresMode, int resizeMode, std::uint16_t 
                       SuperresPcsCarrier& ppcs, const SuperresPcsCarrier* tplGroup, std::uint32_t tplGroupSize,
                       int& meSegmentsCompletionCount, int& meProcessedB64Count, bool* release,
                       bool& releaseHead, const std::function<void(bool)>& setGmControls) {
-    constexpr int kEncSinglePass = 0;
     constexpr int kSuperresRandom = 2;
     constexpr int kResizeNone = 0;
     (void)meSegmentsTotalCount;  // the fifo-post park consumes it
@@ -3222,6 +3221,101 @@ void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
     const int gfArfBits = calculateBoostBits(rc.baselineGfInterval, rc.gfuBoost, gfGroupBits);
     // Allocate bits to each of the frames in the GF group.
     allocateGfGroupBits(pcs, rc, gfGroup, gfGroupBits, gfArfBits, gfInterval, isKeyFrame, useArf);
+}
+
+// ---- A9E: the pass2_strategy.c tails ----
+
+// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-237): verbatim.
+// The C arithmetic: int64 * uint64 -> uint64 (the product wraps mod 2^64
+// exactly like the reference), / double -> the uint64 converts to double
+// for the division, then the (int) cast truncates.
+void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
+                                 double gfGroupErr) {
+    // For key frames the frame target rate is already set
+    const int frameIndex = (pcs.sliceType == kIslice) ? 1 : 0;
+    for (int idx = frameIndex; idx < pcs.gfInterval; ++idx) {
+        gfGroup[idx].baseFrameTarget =
+            (int)((std::uint64_t)gfGroupBits * gfGroup[idx].totalNumBits / gfGroupErr);
+    }
+}
+
+// gf_group_rate_assingment (pass2_strategy.c:475-510): the composition.
+void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup,
+                           GfGroupStatsCarrier& gfStats, int& useAltRef, std::uint8_t passes,
+                           bool encSecondPass, bool lapRc, int vbrmaxSection, int hierarchicalLevels,
+                           int intraPeriodLength, int framesInSw, int ladMg, std::int64_t targetBitRate,
+                           int mbRows, int encoderBitDepth, bool firstPassDownsample, int maxInputLumaWidth,
+                           int maxInputLumaHeight, int underShootPct, int overShootPct, bool gopConstraintRc) {
+    const int startPos = twopass.statsInPos;  // reset_fpf_position's arg
+    calculateGfStats(pcs, rc, gfStats, thisFrame, useAltRef, twopass);
+
+    // Calculate the bits to be allocated to the gf/arf group as a whole
+    rc.gfGroupBits = calculateTotalGfGroupBits(rc, vbrmaxSection, twopass, lapRc, ladMg, hierarchicalLevels,
+                                               intraPeriodLength, framesInSw, gfStats.gfGroupErr);
+    // Calculate an estimate of the maxq needed for the group.
+    calculateActiveWorstQuality(pcs, gfStats, rc, targetBitRate, mbRows, encoderBitDepth, firstPassDownsample,
+                                maxInputLumaWidth, maxInputLumaHeight, underShootPct, overShootPct,
+                                gopConstraintRc, passes == kEncSinglePass, passes == 2);
+
+    // Adjust KF group bits and error remaining.
+    twopass.kfGroupErrorLeft -= (std::int64_t)gfStats.gfGroupErr;
+
+    // Reset the file position.
+    twopass.statsInPos = startPos;
+    if (passes == 2 && encSecondPass) {
+        av1GopBitAllocationSamePred(pcs, gfGroup, rc.gfGroupBits, gfStats.gfGroupErr);
+    } else {
+        av1GopBitAllocation(pcs, rc, gfGroup, (1 << hierarchicalLevels), pcs.frameType == kKeyFrame, useAltRef,
+                            rc.gfGroupBits);
+    }
+}
+
+// svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver.
+void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
+                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
+                   const FirstpassStatsCarrier* statsInStart, GfGroupMemberView* gfGroup,
+                   GfGroupPocView* gfGroupPoc, bool headIncompMgFrame, bool lapRc, std::uint8_t passes,
+                   int encoderBitDepth, int underShootPct, int overShootPct, bool firstPassDownsample,
+                   int maxInputLumaWidth, int maxInputLumaHeight, int intraPeriodLength,
+                   RcIntervalParamCarrier& rcParam, std::int64_t targetBitRate, double newFramerate,
+                   int vbrmaxSection, int vbrminSection, int mbRows, int ladMg, int framesInSw,
+                   bool encSecondPass, bool gopConstraintRc) {
+    FirstpassStatsCarrier thisFrame{};
+
+    processFirstPassStats(pcs, rc, rcCfg, twopass, thisFrame, totalStats, totalLeftStats, statsInStart, lapRc,
+                          passes, encoderBitDepth, underShootPct, overShootPct, firstPassDownsample,
+                          maxInputLumaWidth, maxInputLumaHeight);
+
+    // Keyframe and section processing.
+    if (frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) {
+        if (lapRc) {
+            lapRcInit(twopass, thisFrame, vbrminSection, vbrmaxSection, targetBitRate, newFramerate);
+        }
+        // Rate assignment for the next kf group
+        kfGroupRateAssignment(pcs, rc, twopass, thisFrame, rcParam, lapRc, intraPeriodLength, targetBitRate,
+                              newFramerate, vbrmaxSection, passes);
+    }
+    // Define a new GF/ARF group. (Should always enter here for key frames).
+    isNewGfGroup(pcs, gfGroupPoc, headIncompMgFrame);
+    if (pcs.isNewGfGroup) {
+        // For 1 pass VBR, as the look ahead moves, the kf_group_error_left
+        // changes. It is because in modified_error calculation, av_weight
+        // and av_err depend on total_stats, which gets updated. So, we
+        // recalculate kf_group_error_left for each mini gop except the
+        // first one after KF
+        if (!(frameIsIntraOnly(pcs.frameType) && pcs.idrFlag) && lapRc) {
+            twopass.kfGroupErrorLeft = (int)lapRcGroupErrorCalc(twopass, thisFrame, rc.framesToKey);
+        }
+
+        GfGroupStatsCarrier gfStats{};
+        int useAltRef = 0;
+        gfGroupRateAssignment(pcs, rc, twopass, thisFrame, gfGroup, gfStats, useAltRef, passes, encSecondPass,
+                              lapRc, vbrmaxSection, pcs.hierarchicalLevels, intraPeriodLength, framesInSw,
+                              ladMg, targetBitRate, mbRows, encoderBitDepth, firstPassDownsample,
+                              maxInputLumaWidth, maxInputLumaHeight, underShootPct, overShootPct,
+                              gopConstraintRc);
+    }
 }
 
 // lap_rc_init (pass2_strategy.c:512-555): verbatim; DOUBLE_DIVIDE_CHECK

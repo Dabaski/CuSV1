@@ -406,10 +406,13 @@ constexpr int kSvtAv1OverlayUpdate = 5;
 
 // GfGroupMemberView: the gf_group[idx] member surface the allocator
 // reads (update_type, layer_depth) and writes (base_frame_target).
+// A9E: stat_struct.total_num_bits joins it (the same_pred distribution's
+// read), the stat_struct's other fields stay parked.
 struct GfGroupMemberView {
     int updateType;       // gf_group[idx]->update_type
     int layerDepth;       // gf_group[idx]->layer_depth
     int baseFrameTarget;  // gf_group[idx]->base_frame_target (OUT)
+    std::uint64_t totalNumBits;  // gf_group[idx]->stat_struct.total_num_bits
 };
 
 // allocate_gf_group_bits (pass2_strategy.c:240-307): verbatim; the pcs wall
@@ -425,6 +428,19 @@ void allocateGfGroupBits(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView
 // then allocate_gf_group_bits.
 void av1GopBitAllocation(const PcsCarrier& pcs, RcControl& rc, GfGroupMemberView* gfGroup, int gfInterval,
                          bool isKeyFrame, bool useArf, std::int64_t gfGroupBits);
+
+// ---- A9E: the pass2_strategy.c tails ----
+
+// EncPass (sequence_control_set.h:26-30): ENC_SINGLE_PASS = 0,
+// ENC_FIRST_PASS = 1, ENC_SECOND_PASS = 2.
+constexpr int kEncSinglePass = 0;
+constexpr int kEncFirstPass = 1;
+constexpr int kEncSecondPass = 2;
+
+// av1_gop_bit_allocation_same_pred (pass2_strategy.c:226-237): verbatim;
+// the I_SLICE start index (frame_index) skips member 0.
+void av1GopBitAllocationSamePred(const PcsCarrier& pcs, GfGroupMemberView* gfGroup, std::int64_t gfGroupBits,
+                                 double gfGroupErr);
 
 // ---- A9R (the remaining pure arithmetic): rc_process.c rd-multiplier
 // family ----
@@ -675,6 +691,39 @@ struct GfGroupPocView {
 // reference's own); gfGroup needs >= gfInterval entries. MUTATES the
 // members' gf_update_due.
 void isNewGfGroup(PcsCarrier& pcs, GfGroupPocView* gfGroup, bool incompMgFrame);
+
+// ---- A9E: the pass2_strategy.c compositions (after the pass2 carriers) ----
+
+// gf_group_rate_assingment (pass2_strategy.c:475-510): the composition -
+// the landed calculate_gf_stats + calculate_total_gf_group_bits +
+// calculate_active_worst_quality, the kf_group_error_left decrement, the
+// reset_fpf_position rewind (the walk position, folded) and the routing:
+// passes == 2 && static_config.pass == ENC_SECOND_PASS (encSecondPass) ->
+// av1_gop_bit_allocation_same_pred, else av1_gop_bit_allocation.
+// gfStats/useAltRef are the composition's own locals, exported (the DF1
+// static-export precedent).
+void gfGroupRateAssignment(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
+                           FirstpassStatsCarrier thisFrame, GfGroupMemberView* gfGroup,
+                           GfGroupStatsCarrier& gfStats, int& useAltRef, std::uint8_t passes,
+                           bool encSecondPass, bool lapRc, int vbrmaxSection, int hierarchicalLevels,
+                           int intraPeriodLength, int framesInSw, int ladMg, std::int64_t targetBitRate,
+                           int mbRows, int encoderBitDepth, bool firstPassDownsample, int maxInputLumaWidth,
+                           int maxInputLumaHeight, int underShootPct, int overShootPct, bool gopConstraintRc);
+
+// svt_aom_process_rc_stat (pass2_strategy.c:847-879): the pass2 driver -
+// the landed process_first_pass_stats, the intra+idr kf path (lap_rc_init +
+// kf_group_rate_assingment), is_new_gf_group and the gated
+// kf_group_error_left rewrite + gf_group_rate_assingment (its own local
+// group stats). The walls thread like gfGroupRateAssignment's.
+void processRcStat(PcsCarrier& pcs, RcControl& rc, const RcConfig& rcCfg, TwoPassCarrier& twopass,
+                   FirstpassStatsCarrier* totalStats, FirstpassStatsCarrier* totalLeftStats,
+                   const FirstpassStatsCarrier* statsInStart, GfGroupMemberView* gfGroup,
+                   GfGroupPocView* gfGroupPoc, bool headIncompMgFrame, bool lapRc, std::uint8_t passes,
+                   int encoderBitDepth, int underShootPct, int overShootPct, bool firstPassDownsample,
+                   int maxInputLumaWidth, int maxInputLumaHeight, int intraPeriodLength,
+                   RcIntervalParamCarrier& rcParam, std::int64_t targetBitRate, double newFramerate,
+                   int vbrmaxSection, int vbrminSection, int mbRows, int ladMg, int framesInSw,
+                   bool encSecondPass, bool gopConstraintRc);
 
 // FrameInfo (enc_ctx->frame_info): the set_rc_param writes.
 struct FrameInfoCarrier {
