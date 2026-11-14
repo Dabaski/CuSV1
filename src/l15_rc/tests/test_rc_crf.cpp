@@ -557,3 +557,171 @@ TEST_CASE("rc_calc_qindex_crf_cqp's qp ladder and chroma deltas") {
         CHECK(baseQ2 == q63 + (255 - q63) * 56 / 56);
     }
 }
+// ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
+// svt_av1_coded_frames_stat_calc (:672-781) ----
+// This RESOLVES the recodeLoopUpdateQ park (the capped_crf_reencode
+// call site at the AOM_Q + max_bit_rate + tl==0 branch). The queue
+// carrier gains the full entry view; the max/min-bit_actual_per_gop
+// block is the reference's own #if DEBUG_RC_CAP_LOG (dead in the
+// reference build - named park).
+
+TEST_CASE("capped_crf_reencode's overshoot binary search") {
+    namespace rc = l15_rc;
+    std::vector<rc::CodedFramesStatsEntryView> slots(rc::kCodedFramesStatQueueMaxDepth);
+    for (auto& s : slots) {
+        s.frameTotalBitActual = -1;
+        s.pictureNumber = 0;
+        s.endOfSequenceFlag = false;
+    }
+    rc::CodedFramesQueueCarrier queue{};
+    std::vector<std::int64_t> flat(rc::kCodedFramesStatQueueMaxDepth, 0);
+    queue.entries = slots.data();
+    queue.frameTotalBitActual = flat.data();
+
+    rc::RcControl rcCtl{};
+    rcCtl.rateAveragePeriod = 8;
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+    rcCtl.activeWorstQuality = 150;
+    rc::PcsCarrier pcs{};
+    pcs.temporalLayerIndex = 0;
+    pcs.pictureNumber = 0;
+    pcs.projectedFrameSize = 10000;
+    pcs.maxFrameSize = 5000;
+    const int q = 100;
+    int qWork = q;
+
+    rc::cappedCrfReencode(rcCtl, pcs, queue, &qWork, 8000, 30.0, 0, 30, 0, 63, 1, 0.0);
+
+    // The binary search: ref_q = convertQ(150), ref_bits 10000,
+    // target 5000 -> the first q whose 10000 * ref_q / q(mid) <= 5000,
+    // i.e. q(mid) >= 2 * ref_q. The oracle recomputes the walk.
+    const double refQ = rc::convertQindexToQ(rcCtl.activeWorstQuality, 8);
+    int low = rcCtl.bestQuality;
+    int high = rcCtl.worstQuality;
+    while (low < high) {
+        const int mid = (low + high) >> 1;
+        const double qTmp1 = rc::convertQindexToQ(mid, 8);
+        const int midBits = (int)((std::int64_t)(10000 * refQ / qTmp1));
+        if (midBits > 5000) low = mid + 1; else high = mid;
+    }
+    rc::RcConfig clampCfg{};
+    clampCfg.minQpAllowed = 0;
+    clampCfg.maxQpAllowed = 63;
+    CHECK(rcCtl.activeWorstQuality == rc::clampQindex(clampCfg, low));
+    CHECK(pcs.topIndex == rcCtl.activeWorstQuality);
+    CHECK(pcs.qHigh == rcCtl.activeWorstQuality);
+    CHECK(qWork == q);  // q passes through (the reencode mutates the rc state)
+}
+
+TEST_CASE("capped_crf_reencode's undershoot drain arms") {
+    namespace rc = l15_rc;
+    // projected < max/3 -> active_worst /= 5 (clamped at the qp floor).
+    // The drain arm's gate: available_bit_ratio (99, one 10-bit entry
+    // spent) > available_frames_ratio (87, 7 of 8 remaining).
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.rateAveragePeriod = 8;
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.activeWorstQuality = 150;
+        rc::PcsCarrier pcs{};
+        pcs.temporalLayerIndex = 0;
+        pcs.pictureNumber = 0;
+        pcs.loopCount = 0;
+        pcs.projectedFrameSize = 1000;
+        pcs.maxFrameSize = 9000;
+        int qWork = 100;
+        rc::CodedFramesQueueCarrier queue{};
+        std::vector<std::int64_t> flat(rc::kCodedFramesStatQueueMaxDepth, 0);
+        flat[0] = 10;
+        queue.frameTotalBitActual = flat.data();
+        rc::cappedCrfReencode(rcCtl, pcs, queue, &qWork, 8000, 30.0, 0, 30, 0, 63, 1, 0.0);
+        CHECK(rcCtl.activeWorstQuality == 150 - 150 / 5);
+    }
+    // projected in [max/2, 2max/3) -> the /12 arm.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.rateAveragePeriod = 8;
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.activeWorstQuality = 150;
+        rc::PcsCarrier pcs{};
+        pcs.temporalLayerIndex = 0;
+        pcs.loopCount = 0;
+        pcs.projectedFrameSize = 5500;
+        pcs.maxFrameSize = 9000;
+        int qWork = 100;
+        rc::CodedFramesQueueCarrier queue{};
+        std::vector<std::int64_t> flat(rc::kCodedFramesStatQueueMaxDepth, 0);
+        flat[0] = 10;
+        queue.frameTotalBitActual = flat.data();
+        rc::cappedCrfReencode(rcCtl, pcs, queue, &qWork, 8000, 30.0, 0, 30, 0, 63, 1, 0.0);
+        CHECK(rcCtl.activeWorstQuality == 150 - 150 / 12);
+    }
+    // loop_count != 0: the arm is gated off.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.rateAveragePeriod = 8;
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rcCtl.activeWorstQuality = 150;
+        rc::PcsCarrier pcs{};
+        pcs.temporalLayerIndex = 0;
+        pcs.loopCount = 1;
+        pcs.projectedFrameSize = 1000;
+        pcs.maxFrameSize = 9000;
+        int qWork = 100;
+        rc::CodedFramesQueueCarrier queue{};
+        std::vector<std::int64_t> flat(rc::kCodedFramesStatQueueMaxDepth, 0);
+        queue.frameTotalBitActual = flat.data();
+        rc::cappedCrfReencode(rcCtl, pcs, queue, &qWork, 8000, 30.0, 0, 30, 0, 63, 1, 0.0);
+        CHECK(rcCtl.activeWorstQuality == 150);
+    }
+}
+
+TEST_CASE("coded_frames_stat_calc writes the entry and slides the head") {
+    namespace rc = l15_rc;
+    std::vector<rc::CodedFramesStatsEntryView> slots(rc::kCodedFramesStatQueueMaxDepth);
+    for (auto& s : slots) {
+        s.frameTotalBitActual = -1;
+        s.pictureNumber = 0;
+        s.endOfSequenceFlag = false;
+    }
+    rc::CodedFramesQueueCarrier queue{};
+    queue.entries = slots.data();
+
+    rc::RcControl rcCtl{};
+    rcCtl.rateAveragePeriod = 4;
+    rc::PcsCarrier pcs{};
+    pcs.pictureNumber = 10;
+    pcs.totalNumBits = 777;
+    std::uint32_t head = 0;
+
+    // First call: the head entry (-1 sentinel) gets the stats; the slide
+    // walk: [0..4) all filled (3 + the new one at the entry slot... the
+    // entry slot = (10 - queue[head].picture_number) + head wrapped).
+    rc::codedFramesStatCalc(rcCtl, pcs, queue, head, 8000.0, 30.0, false);
+    CHECK(slots[10].frameTotalBitActual == 777);
+    CHECK(slots[10].pictureNumber == 10);
+    // The slide: the head entry (slot 0, still -1) fails the
+    // frame_total_bit_actual != -1 check -> move flag false -> no
+    // advance.
+    CHECK(head == 0);
+
+    // Fill slots 0..3 to open the slide: the head entry (slot 0) filled
+    // -> the walk runs to the period bound -> the reset (poc += 2000,
+    // bits = -1) + the head advance.
+    for (int i = 0; i < 4; ++i) {
+        slots[i].frameTotalBitActual = 100;
+        slots[i].pictureNumber = (std::uint64_t)i;
+    }
+    pcs.pictureNumber = 11;
+    pcs.totalNumBits = 888;
+    rc::codedFramesStatCalc(rcCtl, pcs, queue, head, 8000.0, 30.0, false);
+    CHECK(slots[11].frameTotalBitActual == 888);
+    // The head advanced by one; the reset sentinel at the OLD head.
+    CHECK(head == 1);
+    CHECK(slots[0].frameTotalBitActual == -1);
+    CHECK(slots[0].pictureNumber == 2000);
+}

@@ -273,6 +273,9 @@ struct PcsCarrier {
     std::uint64_t statsInEndOffset;  // ppcs->stats_in_end_offset
     std::int64_t lastIdrPicture;     // ppcs->last_idr_picture
     std::uint64_t decodeOrder;       // ppcs->decode_order
+
+    // the A9E capped_crf_reencode wall.
+    int qHigh;                       // ppcs->q_high
 };
 
 // ASSIGN_MINQ_TABLE (rc_tables.h:36-39, the CONFIG_ENABLE_HIGH_BIT_DEPTH=0
@@ -1003,12 +1006,21 @@ int rcCalcQindexRateControl(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, con
 // CODED_FRAMES_STAT_QUEUE_MAX_DEPTH (rc_process.h:48).
 constexpr int kCodedFramesStatQueueMaxDepth = 2000;
 
+// coded_frames_stats_entry (encode_context.h): the consumed fields.
+struct CodedFramesStatsEntryView {
+    std::int64_t frameTotalBitActual;  // -1 = the empty sentinel
+    std::uint64_t pictureNumber;
+    bool endOfSequenceFlag;
+};
+
 // The coded_frames_stat_queue wall (encode_context.h): the
-// frame_total_bit_actual slots the sliding-window walks consume (the
-// entry's picture_number / end_of_sequence_flag are not consumed by the
-// three A9E walkers).
+// frame_total_bit_actual slots the sliding-window walks consume. A9E
+// S18: the full entry view joins (the picture_number / eos slots the
+// stat-calc walk consumes); the flat view stays for the bits-only
+// walkers.
 struct CodedFramesQueueCarrier {
     std::int64_t* frameTotalBitActual;  // [kCodedFramesStatQueueMaxDepth]
+    CodedFramesStatsEntryView* entries;  // [kCodedFramesStatQueueMaxDepth] (S18)
 };
 
 // svt_aom_crf_assign_max_rate (:44-156): static in the reference;
@@ -1131,6 +1143,31 @@ int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, c
                        const CodedFramesQueueCarrier& queue, bool qpScaling, bool tpl, bool twoPassMaxBitRate,
                        int inputResolution, bool ladMg, int minQpAllowed, int bitDepth, int maxQpAllowed,
                        const std::function<void()>& reinitRc);
+
+// ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
+// svt_av1_coded_frames_stat_calc (:672-781) ----
+
+// capped_crf_reencode (:582-671): verbatim; the re-encode q adjuster -
+// the same sliding-window walk as crfAssignMaxRate, then the overshoot
+// binary-search arm (q < worst && projected > max && tl == 0: the
+// active_worst/top_index/q_high rewrite) and the undershoot drain arms
+// (the /5, /8, /12 ladders gated on tl == 0 && loop_count == 0 && the
+// available ratios). This RESOLVES the recodeLoopUpdateQ park (the
+// capped_crf_reencode call at the AOM_Q + max_bit_rate + tl==0 branch).
+void cappedCrfReencode(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, int* q,
+                       std::int64_t maxBitRate, double frameRate, int mbrOverShootPct, int qp, int minQpAllowed,
+                       int maxQpAllowed, std::uint8_t scsPasses, double totalStatsCount);
+
+// svt_av1_coded_frames_stat_calc (:672-781): verbatim; the entry write
+// (total_num_bits / picture_number / the eos flag at the
+// (picture - head_entry_poc + head) % depth slot), the slide walk (the
+// -1 sentinels + the period bound) and the reset (poc += depth, bits =
+// -1) + the head advance. PARKED (named): the max/min_bit_actual_per_
+// gop block - the reference's own #if DEBUG_RC_CAP_LOG (dead in the
+// reference build).
+void codedFramesStatCalc(RcControl& rc, PcsCarrier& pcs, CodedFramesQueueCarrier& queue,
+                         std::uint32_t& queueHeadIndex, double frameRate, double maxBitRate,
+                         bool endOfSequenceFlag);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the
@@ -2040,14 +2077,18 @@ void cyclicRefreshComputeCrQdeltas(const RcControl& rc, CrRefreshCarrier& cr, in
 // scs->static_config.max_bit_rate / enc_ctx->recode_tolerance walls thread
 // as recodeLoop / maxBitRate / recodeTolerance; the caller-local
 // out-params (loop/q/q_low/q_high/undershoot_seen/overshoot_seen/
-// low_cr_seen) keep the reference's shapes. PARK (named): the
-// capped_crf_reencode call (rc_crf_cqp.c, out of this file) is dropped
-// at the AOM_Q + max_bit_rate + tl==0 branch - q passes through unchanged.
+// low_cr_seen) keep the reference's shapes. A9E S18: the
+// capped_crf_reencode call (rc_crf_cqp.c) now lands at the AOM_Q +
+// max_bit_rate + tl==0 branch through the S18 arm - the crfQueue
+// pointer defaults to nullptr (the wall absent; the wired callers pass
+// the real queue) and the remaining walls thread as trailing params.
 void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, const CrRefreshCarrier& cr,
                        std::uint16_t b64TotalCount, int recodeLoop, std::int64_t maxBitRate,
                        int recodeTolerance, int bitDepth, int topIndex, int bottomIndex, int loopCount,
                        bool& loop, int& q, int& qLow, int& qHigh, int& undershootSeen, int& overshootSeen,
-                       int& lowCrSeen);
+                       int& lowCrSeen, const CodedFramesQueueCarrier* crfQueue = nullptr, double frameRate = 30.0,
+                       int mbrOverShootPct = 0, int qp = 30, int maxQpAllowed = 63, std::uint8_t scsPasses = 1,
+                       double totalStatsCount = 0.0);
 
 // ROUND_POWER_OF_TWO (definitions.h:457): the rounding shift.
 std::int64_t roundPowerOfTwo(std::int64_t value, int n);

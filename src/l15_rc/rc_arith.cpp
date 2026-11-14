@@ -2726,7 +2726,9 @@ void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, c
                        std::uint16_t b64TotalCount, int recodeLoop, std::int64_t maxBitRate,
                        int recodeTolerance, int bitDepth, int topIndex, int bottomIndex, int loopCount,
                        bool& loop, int& q, int& qLow, int& qHigh, int& undershootSeen, int& overshootSeen,
-                       int& lowCrSeen) {
+                       int& lowCrSeen, const CodedFramesQueueCarrier* crfQueue, double frameRate,
+                       int mbrOverShootPct, int qp, int maxQpAllowed, std::uint8_t scsPasses,
+                       double totalStatsCount) {
     const bool doDummyPack =
         (recodeLoop >= kAllowRecodeKfMaxBw && !(rcCfg.mode == kRcQ && maxBitRate == 0)) || rcCfg.minCr > 0;
     if (doDummyPack) {
@@ -2766,9 +2768,11 @@ void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, c
     if (rcCfg.mode == kRcQ && maxBitRate) {
         if (ppcs.temporalLayerIndex > 0) {
             return;
-        } else {
-            // capped_crf_reencode(ppcs, &q); - PARKED (rc_crf_cqp.c).
+        } else if (crfQueue != nullptr) {
+            cappedCrfReencode(rc, ppcs, *crfQueue, &q, maxBitRate, frameRate, mbrOverShootPct, qp,
+                              rcCfg.minQpAllowed, maxQpAllowed, scsPasses, totalStatsCount);
         }
+        // (crfQueue == nullptr: the wall absent - the S18 wiring note.)
     }
     const int lastQ = q;
     int frameOverShootLimit = 0;
@@ -4161,6 +4165,182 @@ int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, c
     }
     ppcs.baseQIdx = newQindex;
     return newQindex;
+}
+
+// ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
+// svt_av1_coded_frames_stat_calc (:672-781) ----
+
+namespace {
+
+// the shared sliding-window walk (crfAssignMaxRate's :60-:74 shape):
+// the start/end derivation, the two-pass clamp, the max-bits bump and
+// the spent/coded loop.
+struct CrfWindow {
+    int framesInSw;
+    std::int64_t maxBitsSw;
+    std::int64_t spentBitsSw;
+    int codedFramesNumSw;
+};
+
+CrfWindow crfWindowScan(const CodedFramesQueueCarrier& queue, std::uint64_t pictureNumber, int framesInSwIn,
+                        std::uint8_t scsPasses, double totalStatsCount, std::int64_t maxBitRate, double frameRate,
+                        int mbrOverShootPct) {
+    CrfWindow w{};
+    w.framesInSw = framesInSwIn;
+    std::int64_t spentBitsSw = 0;
+    int codedFramesNumSw = 0;
+    const int startIndex =
+        (int)(((std::uint64_t)pictureNumber / (std::uint64_t)framesInSwIn) * (std::uint64_t)framesInSwIn) %
+        kCodedFramesStatQueueMaxDepth;
+    int endIndex = startIndex + framesInSwIn;
+    w.framesInSw = (scsPasses > 1) ? std::min(endIndex, (int)totalStatsCount) - startIndex : framesInSwIn;
+    std::int64_t maxBitsSw = (std::int64_t)(maxBitRate * ((double)w.framesInSw / frameRate));
+    maxBitsSw += maxBitsSw * mbrOverShootPct / 100;
+    for (int index = startIndex; index < endIndex; index++) {
+        const int queueEntryIndex =
+            (index > kCodedFramesStatQueueMaxDepth - 1) ? index - kCodedFramesStatQueueMaxDepth : index;
+        const std::int64_t bits = queue.frameTotalBitActual[queueEntryIndex];
+        spentBitsSw += (bits > 0) ? bits : 0;
+        codedFramesNumSw += (bits > 0) ? 1 : 0;
+    }
+    w.maxBitsSw = maxBitsSw;
+    w.spentBitsSw = spentBitsSw;
+    w.codedFramesNumSw = codedFramesNumSw;
+    return w;
+}
+
+}  // namespace
+
+// capped_crf_reencode (rc_crf_cqp.c:582-671): verbatim.
+void cappedCrfReencode(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, int* q,
+                       std::int64_t maxBitRate, double frameRate, int mbrOverShootPct, int qp, int minQpAllowed,
+                       int maxQpAllowed, std::uint8_t scsPasses, double totalStatsCount) {
+    const CrfWindow w =
+        crfWindowScan(queue, pcs.pictureNumber, (int)rc.rateAveragePeriod, scsPasses, totalStatsCount, maxBitRate,
+                      frameRate, mbrOverShootPct);
+    const std::int64_t availableBitSw = std::max(w.maxBitsSw - w.spentBitsSw, (std::int64_t)0);
+
+    const int remainingFrames = w.framesInSw - w.codedFramesNumSw;
+    const int availableBitRatio = (int)(100 * availableBitSw / w.maxBitsSw);
+    const int availableFramesRatio = 100 * remainingFrames / w.framesInSw;
+
+    const int worstQuality = kQuantizerToQindex[maxQpAllowed];
+    if (*q < worstQuality && pcs.projectedFrameSize > pcs.maxFrameSize && pcs.temporalLayerIndex == 0) {
+        const int refQindex = rc.activeWorstQuality;
+        const double refQ = convertQindexToQ(refQindex, pcs.encoderBitDepth);
+        const std::int64_t refBits = (std::int64_t)pcs.projectedFrameSize;
+        const std::int64_t targetBits = pcs.maxFrameSize;
+        int low = rc.bestQuality;
+        int high = rc.worstQuality;
+
+        while (low < high) {
+            const int mid = (low + high) >> 1;
+            const double qTmp1 = convertQindexToQ(mid, pcs.encoderBitDepth);
+            const int midBits = (int)(refBits * refQ / qTmp1);
+
+            if (midBits > targetBits) {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        const int tmpQ = low;
+
+        RcConfig localCfg{};
+        localCfg.minQpAllowed = minQpAllowed;
+        localCfg.maxQpAllowed = maxQpAllowed;
+        rc.activeWorstQuality = clampQindex(localCfg, tmpQ);
+        pcs.topIndex = rc.activeWorstQuality;
+        pcs.qHigh = rc.activeWorstQuality;
+    }
+    // Decrease the active worse quality based on the projected frame
+    // size and max frame size
+    else if (pcs.projectedFrameSize < pcs.maxFrameSize && pcs.temporalLayerIndex == 0 &&
+             pcs.loopCount == 0 && rc.activeWorstQuality > kQuantizerToQindex[qp] &&
+             (availableBitRatio > availableFramesRatio)) {
+        if (pcs.projectedFrameSize < pcs.maxFrameSize / 3) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 5;
+        } else if (pcs.projectedFrameSize < pcs.maxFrameSize / 2) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 8;
+        } else if (pcs.projectedFrameSize < 2 * pcs.maxFrameSize / 3) {
+            rc.activeWorstQuality -= rc.activeWorstQuality / 12;
+        }
+
+        rc.activeWorstQuality =
+            clip3(rc.activeWorstQuality, (int)kQuantizerToQindex[qp], (int)kQuantizerToQindex[maxQpAllowed]);
+    }
+    (void)q;
+}
+
+// svt_av1_coded_frames_stat_calc (rc_crf_cqp.c:672-781): verbatim.
+void codedFramesStatCalc(RcControl& rc, PcsCarrier& pcs, CodedFramesQueueCarrier& queue,
+                         std::uint32_t& queueHeadIndex, double frameRate, double maxBitRate,
+                         bool endOfSequenceFlag) {
+    (void)frameRate;
+    (void)maxBitRate;
+    bool moveSlideWindowFlag = true;
+    // Determine offset from the Head Ptr
+    int queueEntryIndex =
+        (int)(pcs.pictureNumber - (std::uint64_t)queue.entries[queueHeadIndex].pictureNumber);
+    queueEntryIndex += (int)queueHeadIndex;
+    queueEntryIndex = (queueEntryIndex > kCodedFramesStatQueueMaxDepth - 1)
+        ? queueEntryIndex - kCodedFramesStatQueueMaxDepth
+        : queueEntryIndex;
+
+    CodedFramesStatsEntryView* queueEntryPtr = &queue.entries[queueEntryIndex];
+    queueEntryPtr->frameTotalBitActual = (std::int64_t)pcs.totalNumBits;
+    queueEntryPtr->pictureNumber = pcs.pictureNumber;
+    queueEntryPtr->endOfSequenceFlag = endOfSequenceFlag;
+
+    moveSlideWindowFlag = true;
+    while (moveSlideWindowFlag) {
+        {
+            bool eosFlag = true;
+            // Check if the sliding window condition is valid
+            std::uint32_t queueEntryIndexTemp = queueHeadIndex;
+            if (queue.entries[queueEntryIndexTemp].frameTotalBitActual != -1) {
+                eosFlag = queue.entries[queueEntryIndexTemp].endOfSequenceFlag;
+            } else {
+                eosFlag = false;
+            }
+            while (moveSlideWindowFlag && !eosFlag &&
+                   queueEntryIndexTemp < queueHeadIndex + (std::uint32_t)rc.rateAveragePeriod) {
+                const std::uint32_t queueEntryIndexTemp2 =
+                    (queueEntryIndexTemp > kCodedFramesStatQueueMaxDepth - 1)
+                        ? queueEntryIndexTemp - kCodedFramesStatQueueMaxDepth
+                        : queueEntryIndexTemp;
+
+                moveSlideWindowFlag = moveSlideWindowFlag &&
+                    (queue.entries[queueEntryIndexTemp2].frameTotalBitActual != -1);
+
+                if (queue.entries[queueEntryIndexTemp2].frameTotalBitActual != -1) {
+                    // check if it is the last frame. If we have reached
+                    // the last frame, we would output the buffered
+                    // frames in the Queue.
+                    eosFlag = queue.entries[queueEntryIndexTemp2].endOfSequenceFlag;
+                } else {
+                    eosFlag = false;
+                }
+                queueEntryIndexTemp++;
+            }
+        }
+        if (moveSlideWindowFlag) {
+            // get a new entry spot
+            queueEntryPtr = &queue.entries[queueHeadIndex];
+            // (the max/min_bit_actual_per_gop block is the reference's
+            // own #if DEBUG_RC_CAP_LOG - dead in the reference build;
+            // named park)
+
+            // Reset the Queue Entry
+            queueEntryPtr->pictureNumber += kCodedFramesStatQueueMaxDepth;
+            queueEntryPtr->frameTotalBitActual = -1;
+
+            // Increment the Queue head Ptr
+            queueHeadIndex = (queueHeadIndex == kCodedFramesStatQueueMaxDepth - 1)
+                ? 0
+                : queueHeadIndex + 1;
+        }
+    }
 }
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
