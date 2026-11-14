@@ -94,6 +94,69 @@ std::uint32_t lcgNext(std::uint32_t* state) {
     return *state;
 }
 
+// energy_computation (transforms.c:2512-2523), verbatim: int64 SQR of the
+// coefficient column walk over the strided area
+std::uint64_t energyComputation(const std::int32_t* coeff, std::uint32_t coeffStride,
+                                std::uint32_t areaWidth, std::uint32_t areaHeight) {
+    std::uint64_t predictionDistortion = 0;
+    for (std::uint32_t rowIndex = 0; rowIndex < areaHeight; ++rowIndex) {
+        for (std::uint32_t columnIndex = 0; columnIndex < areaWidth; ++columnIndex) {
+            predictionDistortion += static_cast<std::uint64_t>(
+                static_cast<std::int64_t>(static_cast<std::int64_t>(coeff[columnIndex]) *
+                                          static_cast<std::int64_t>(coeff[columnIndex])));
+        }
+        coeff += coeffStride;
+    }
+    return predictionDistortion;
+}
+
+// svt_handle_transform64x64_c (transforms.c:2525-2539): top-right 32x32 +
+// bottom 64x32 energies, then rows 1..31 compact to the first 32 columns
+std::uint64_t handleTransform64x64(std::int32_t* output) {
+    std::uint64_t threeQuadEnergy =
+        energyComputation(output + 32, 64, 32, 32);
+    threeQuadEnergy += energyComputation(output + 32 * 64, 64, 64, 32);
+    for (std::int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform64x32_c (transforms.c:2604-2614)
+std::uint64_t handleTransform64x32(std::int32_t* output) {
+    const std::uint64_t threeQuadEnergy = energyComputation(output + 32, 64, 32, 32);
+    for (std::int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform32x64_c (transforms.c:2627-2631): bottom 32x32 only,
+// no repack
+std::uint64_t handleTransform32x64(std::int32_t* output) {
+    const std::uint64_t threeQuadEnergy =
+        energyComputation(output + 32 * 32, 32, 32, 32);
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform64x16_c (transforms.c:2643-2653): top-right 32x16,
+// rows 1..15 compact
+std::uint64_t handleTransform64x16(std::int32_t* output) {
+    const std::uint64_t threeQuadEnergy = energyComputation(output + 32, 64, 32, 16);
+    for (std::int32_t row = 1; row < 16; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return threeQuadEnergy;
+}
+
+// svt_handle_transform16x64_c (transforms.c:2666-2670): bottom 16x32 only,
+// no repack
+std::uint64_t handleTransform16x64(std::int32_t* output) {
+    const std::uint64_t threeQuadEnergy =
+        energyComputation(output + 16 * 32, 16, 16, 32);
+    return threeQuadEnergy;
+}
+
 }  // namespace oracle
 
 }  // namespace
@@ -199,4 +262,142 @@ TEST_CASE("A1R fwht4x4: lossless composition with the landed iwht4x4_16AddHb") {
             CHECK_EQ(static_cast<int>(dstW[i]), static_cast<int>(src[i]));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// slice 2: energy_computation + the DEFAULT-shape svt_handle_transform*
+// family consumed by the LANDED dispatch path (av1_estimate_transform_default,
+// transforms.c:3197/:3212/:3227/:3242). The N2_N4 variants (:2672-2698) stay
+// parked with the N2/N4 PF-shape family.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("A1R energyComputation: matches the oracle over strided adversarial bands") {
+    // saturation band: INT32 extremes (the int64 SQR keeps the product exact)
+    std::int32_t sat[8] = {INT32_MIN, INT32_MAX, -1, 1, 0, 46340, -46340, 123456789};
+    CHECK_EQ(transforms::energyComputation(sat, 4, 4, 2),
+             oracle::energyComputation(sat, 4, 4, 2));
+    // the oracle's own absolutes: SQR(INT32_MIN) = 2^62 exactly
+    CHECK_EQ(oracle::energyComputation(sat, 8, 1, 1), 4611686018427387904ULL);
+
+    // strided 16x8 block: stride > width (the caller passes stride 64, width 32)
+    std::int32_t block[16 * 12];
+    std::uint32_t lcg = 0x77aa55eeu;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    for (std::uint32_t stride : {std::uint32_t(16), std::uint32_t(20), std::uint32_t(64)}) {
+        CHECK_EQ(transforms::energyComputation(block, stride, 16, 8),
+                 oracle::energyComputation(block, stride, 16, 8));
+    }
+    // sub-rectangle: width 8 height 5 at stride 16
+    CHECK_EQ(transforms::energyComputation(block, 16, 8, 5),
+             oracle::energyComputation(block, 16, 8, 5));
+}
+
+TEST_CASE("A1R handleTransform64x64: oracle energy + compacting repack") {
+    std::int32_t block[64 * 64];
+    std::uint32_t lcg = 0x13571117u;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    std::int32_t original[64 * 64];
+    std::memcpy(original, block, sizeof(block));
+    std::int32_t oracleBlock[64 * 64];
+    std::memcpy(oracleBlock, block, sizeof(block));
+    const std::uint64_t energy = transforms::handleTransform64x64(block);
+    const std::uint64_t wantEnergy = oracle::handleTransform64x64(oracleBlock);
+    CHECK_EQ(energy, wantEnergy);
+    // the repack: rows 1..31 compact to the first 32 columns (row 0 untouched).
+    // The repack is IN-PLACE and its write targets (row r, cols 0..31) overlap
+    // the LATER source rows (row 2r), so only the compaction invariant and the
+    // row-0 row are stable observations.
+    for (int c = 0; c < 32; ++c) {
+        CHECK_EQ(block[c], original[c]);
+    }
+    for (int row = 1; row < 32; ++row) {
+        for (int c = 0; c < 32; ++c) {
+            CHECK_EQ(block[row * 32 + c], original[row * 64 + c]);
+        }
+    }
+    // the energy predates the repack: recompute from the untouched original
+    const std::uint64_t recheck = oracle::energyComputation(original + 32, 64, 32, 32) +
+                                  oracle::energyComputation(original + 32 * 64, 64, 64, 32);
+    CHECK_EQ(energy, recheck);
+}
+
+TEST_CASE("A1R handleTransform64x32: oracle energy + repack, DC row untouched") {
+    std::int32_t block[64 * 32];
+    std::uint32_t lcg = 0x2468ace0u;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    std::int32_t original[64 * 32];
+    std::memcpy(original, block, sizeof(block));
+    std::int32_t oracleBlock[64 * 32];
+    std::memcpy(oracleBlock, block, sizeof(block));
+    CHECK_EQ(transforms::handleTransform64x32(block), oracle::handleTransform64x32(oracleBlock));
+    for (int c = 0; c < 32; ++c) {
+        CHECK_EQ(block[c], original[c]);
+    }
+    for (int row = 1; row < 32; ++row) {
+        for (int c = 0; c < 32; ++c) {
+            CHECK_EQ(block[row * 32 + c], original[row * 64 + c]);
+        }
+    }
+}
+
+TEST_CASE("A1R handleTransform32x64: bottom 32x32 energy, no repack") {
+    std::int32_t block[32 * 64];
+    std::uint32_t lcg = 0x3b6d09e1u;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    std::int32_t original[32 * 64];
+    std::memcpy(original, block, sizeof(block));
+    std::int32_t oracleBlock[32 * 64];
+    std::memcpy(oracleBlock, block, sizeof(block));
+    CHECK_EQ(transforms::handleTransform32x64(block), oracle::handleTransform32x64(oracleBlock));
+    // no repack: the whole block unchanged
+    CHECK_EQ(std::memcmp(block, original, sizeof(block)), 0);
+}
+
+TEST_CASE("A1R handleTransform64x16: top-right 32x16 energy + 16-row repack") {
+    std::int32_t block[64 * 16];
+    std::uint32_t lcg = 0x4c8d1fa2u;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    std::int32_t original[64 * 16];
+    std::memcpy(original, block, sizeof(block));
+    std::int32_t oracleBlock[64 * 16];
+    std::memcpy(oracleBlock, block, sizeof(block));
+    CHECK_EQ(transforms::handleTransform64x16(block), oracle::handleTransform64x16(oracleBlock));
+    for (int c = 0; c < 32; ++c) {
+        CHECK_EQ(block[c], original[c]);
+    }
+    for (int row = 1; row < 16; ++row) {
+        for (int c = 0; c < 32; ++c) {
+            CHECK_EQ(block[row * 32 + c], original[row * 64 + c]);
+        }
+    }
+}
+
+TEST_CASE("A1R handleTransform16x64: bottom 16x32 energy, no repack") {
+    std::int32_t block[16 * 64];
+    std::uint32_t lcg = 0x5d9e2ab3u;
+    for (auto& v : block) {
+        const std::uint32_t r = oracle::lcgNext(&lcg);
+        v = static_cast<std::int32_t>(static_cast<int>(r >> 8) - (1 << 23));
+    }
+    std::int32_t original[16 * 64];
+    std::memcpy(original, block, sizeof(block));
+    std::int32_t oracleBlock[16 * 64];
+    std::memcpy(oracleBlock, block, sizeof(block));
+    CHECK_EQ(transforms::handleTransform16x64(block), oracle::handleTransform16x64(oracleBlock));
+    CHECK_EQ(std::memcmp(block, original, sizeof(block)), 0);
 }
