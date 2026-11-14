@@ -158,6 +158,28 @@ std::uint32_t highbd10Var32x16(const std::uint16_t* a, int aStride,
                                const std::uint16_t* b, int bStride,
                                std::uint32_t* sse);
 
+// A11E-S5: the remaining HIGHBD_VAR(W, H) instances (svt_psnr.c:165-186,
+// the A13 file set) the TF check_position distortion dispatch consumes -
+// verbatim macro-instance bodies, one per geometry the subpel searches use.
+std::uint32_t highbd10Var64x64(const std::uint16_t* a, int aStride,
+                               const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse);
+std::uint32_t highbd10Var64x32(const std::uint16_t* a, int aStride,
+                               const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse);
+std::uint32_t highbd10Var16x16(const std::uint16_t* a, int aStride,
+                               const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse);
+std::uint32_t highbd10Var16x8(const std::uint16_t* a, int aStride,
+                              const std::uint16_t* b, int bStride,
+                              std::uint32_t* sse);
+std::uint32_t highbd10Var8x8(const std::uint16_t* a, int aStride,
+                             const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse);
+std::uint32_t highbd10Var8x4(const std::uint16_t* a, int aStride,
+                             const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse);
+
 // 1:1 port of svt_aom_noise_log1p_fp16 (temporal_filtering.c:568-586).
 int32_t noiseLog1pFp16(int32_t noiseLevelFp16);
 
