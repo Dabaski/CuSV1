@@ -1893,6 +1893,38 @@ TEST_CASE("meSbResultsPuCount ladder enumerated against the second transcription
     CHECK(true);
 }
 
+// ---------------------------------------------------------------------------
+// Slice S5: svt_sequence_control_set_ctor (sequence_control_set.c:69-107)
+// minus the dctor hook (the lifecycle shell is parked): b64_geom = NULL,
+// film_grain_random_seed = 7391, and the sequence-header defaults that
+// write_sequence_header may consume before the first picture.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("scsCtorDefaults writes the sequence-header defaults and the seed") {
+    l18_picmgmt::Scs scs = {};
+    scs.b64Geom = reinterpret_cast<l18_picmgmt::B64Geom*>(0x1); // poison
+    scs.filmGrainRandomSeed = 0xFFFF;
+    scs.seqHeader.frameWidthBits = 0;
+    scs.seqHeader.frameIdNumbersPresentFlag = 0xFF;
+    scs.seqHeader.seqForceScreenContentTools = 0xEE;
+    scs.seqHeader.enableOrderHint = 0;
+    CHECK(l18_picmgmt::scsCtorDefaults(&scs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(scs.b64Geom == nullptr);
+    CHECK(scs.filmGrainRandomSeed == 7391);
+    // The defaults (sequence_control_set.c:83-:105), verbatim values:
+    CHECK(scs.seqHeader.frameWidthBits == 16);
+    CHECK(scs.seqHeader.frameHeightBits == 16);
+    CHECK(scs.seqHeader.frameIdNumbersPresentFlag == 0);
+    CHECK(scs.seqHeader.frameIdLength == 15); // FRAME_ID_LENGTH (definitions.h:1447)
+    CHECK(scs.seqHeader.deltaFrameIdLength == 14); // DELTA_FRAME_ID_LENGTH (:1448)
+    CHECK(scs.seqHeader.enableDualFilter == 0);
+    CHECK(scs.seqHeader.seqForceScreenContentTools == 2);
+    CHECK(scs.seqHeader.seqForceIntegerMv == 2);
+    CHECK(scs.seqHeader.enableRefFrameMvs == 1);
+    CHECK(scs.seqHeader.enableOrderHint == 1);
+    CHECK(scs.seqHeader.orderHintBits == 7);
+}
+
 TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
     runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
 }

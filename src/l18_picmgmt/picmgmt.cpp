@@ -440,6 +440,46 @@ EbErrorType copySequenceControlSet(Scs* dst, const Scs* src) {
     return EB_ErrorNone;
 }
 
+// svt_sequence_control_set_ctor (sequence_control_set.c:69-107) minus the
+// dctor hook (the lifecycle shell is parked, named).
+EbErrorType scsCtorDefaults(Scs* scs) {
+    // Allocation will happen in resource-coordination
+    scs->b64Geom = nullptr;
+
+    scs->filmGrainRandomSeed = 7391;
+
+    // Initialize certain sequence header variables here for write_sequence_header(),
+    // which may be called before the first picture hits resource coordination thread
+    // (e.g. when ffmpeg is used it may be called first to construct mkv/mp4 container headers).
+    // Whenever possible, it is recommended to initialize all sequence header info here
+    // instead of in resource coordination.
+    scs->seqHeader.frameWidthBits = 16;
+    scs->seqHeader.frameHeightBits = 16;
+    scs->seqHeader.frameIdNumbersPresentFlag = 0;
+    scs->seqHeader.frameIdLength = 15; // FRAME_ID_LENGTH
+    scs->seqHeader.deltaFrameIdLength = 14; // DELTA_FRAME_ID_LENGTH
+
+    // 0 - disable dual interpolation filter
+    // 1 - enable vertical and horiz filter selection
+    scs->seqHeader.enableDualFilter = 0;
+
+    // 0 - force off
+    // 1 - force on
+    // 2 - adaptive
+    scs->seqHeader.seqForceScreenContentTools = 2;
+
+    // 0 - Not to force. MV can be in 1/4 or 1/8
+    // 1 - force to integer
+    // 2 - adaptive
+    scs->seqHeader.seqForceIntegerMv = 2;
+
+    scs->seqHeader.enableRefFrameMvs = 1;
+    scs->seqHeader.enableOrderHint = 1;
+    scs->seqHeader.orderHintBits = 7;
+
+    return EB_ErrorNone;
+}
+
 // ---------------------------------------------------------------------------
 // pic_buffer_desc.c spans: the layout math.
 // ---------------------------------------------------------------------------

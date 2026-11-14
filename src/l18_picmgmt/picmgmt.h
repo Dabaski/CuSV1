@@ -222,6 +222,27 @@ struct PicBufferDescInitData {
 // picture_width/height_in_sb (:136-:137), the sb_geom/b64_geom pointers
 // (:68/:70) and the frame_scale_evts / sframe_posi members the copy
 // deep-copies.
+
+// SequenceHeader (av1_structs.h), minimal carry: the fields the SCS ctor
+// defaults write (frame_width_bits :156, frame_height_bits :160,
+// frame_id_numbers_present_flag :178, delta_frame_id_length :182,
+// frame_id_length :186, enable_dual_filter :231,
+// seq_force_screen_content_tools :240, seq_force_integer_mv :246) plus the
+// order_hint_info triple (enable_order_hint :82, enable_ref_frame_mvs :91,
+// order_hint_bits :94).
+struct SeqHeaderLite {
+    std::uint8_t frameWidthBits;
+    std::uint8_t frameHeightBits;
+    std::uint8_t frameIdNumbersPresentFlag;
+    std::uint8_t deltaFrameIdLength;
+    std::uint8_t frameIdLength;
+    std::uint8_t enableDualFilter;
+    std::uint8_t seqForceScreenContentTools;
+    std::uint8_t seqForceIntegerMv;
+    std::uint8_t enableOrderHint;
+    std::uint8_t enableRefFrameMvs;
+    std::uint8_t orderHintBits;
+};
 // ---------------------------------------------------------------------------
 
 // The SvtAv1EncConfiguration carrier: the fields the reference-object
@@ -258,6 +279,8 @@ struct Scs {
     std::uint16_t picWidthInB64;      // :132
     std::uint16_t maxInputPadRight;   // :116
     std::uint16_t maxInputPadBottom;  // :115
+    std::uint16_t filmGrainRandomSeed; // sequence_control_set.h:107
+    SeqHeaderLite seqHeader;          // scs->seq_header (sequence_control_set.h)
     ScsStaticConfig staticConfig;
     SbGeom* sbGeom;                   // :68
     B64Geom* b64Geom;                 // :70
@@ -460,6 +483,11 @@ EbErrorType deriveInputResolution(ResolutionRange* inputResolution, std::uint32_
 // the src pointer is non-null. The carrier's non-carried SCS members are
 // named-parked (the full SCS field surface).
 EbErrorType copySequenceControlSet(Scs* dst, const Scs* src);
+
+// svt_sequence_control_set_ctor (sequence_control_set.c:69-107) minus the
+// dctor hook (the lifecycle shell is parked, named): b64_geom = NULL, the
+// film-grain seed 7391 and the sequence-header defaults.
+EbErrorType scsCtorDefaults(Scs* scs);
 
 // ---------------------------------------------------------------------------
 // pic_buffer_desc.c spans: the layout math.
