@@ -619,3 +619,144 @@ TEST_CASE("process_tpl_stats matches the oracle over the frame-type grid") {
         CHECK(rc.kfBoost == 10000);
     }
 }
+
+// ---- A9E S5: rc_vbr_cbr.c vbr_rate_correction (:649-677) +
+// av1_set_target_rate (:678-688) ----
+// VBR_PCT_ADJUSTMENT_LIMIT (rc_vbr_cbr.c:606) = 50.
+
+TEST_CASE("vbr_rate_correction applies the sliding-window percent delta") {
+    namespace rc = l15_rc;
+    // stats 100, picture 0 -> frame_window = min(16, 100) = 16;
+    // off-target 1000 -> |1000/16| = 62; pct cap 1000*50/100 = 500;
+    // max_delta = 62 -> target 1000 + 62 = 1062.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTarget = 1000;
+        rcCtl.avgFrameBandwidth = 5000;
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 0;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1062);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 0);  // the fast arm never ran (kf-gf-arf KEY gate off)
+    }
+    // The negative branch: -1000 -> target 1000 - 62 = 938.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTarget = -1000;
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 0;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 938);
+    }
+    // The percent cap: off-target huge -> max_delta = target * 50 / 100.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTarget = 100000000;
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 0;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1000 + 500);
+    }
+    // The window gate: stats_count - picture_number <= 0 -> no change.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTarget = 100000000;
+        rc::PcsCarrier pcs{};
+        pcs.pictureNumber = 100;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1000);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 0);
+    }
+}
+
+TEST_CASE("vbr_rate_correction redistributes the fast undershoot pool") {
+    namespace rc = l15_rc;
+    // INTER leaf frame (not kf/gf/arf), not overlay: the fast arm runs.
+    // one_frame_bits = max(5000, 1000) = 5000; fast_extra =
+    // min(10000, 5000) = 5000, then min(5000, max(5000/8, 10000/8) =
+    // max(625, 1250) = 1250) -> 1250; target 1000 + 1250 = 2250; pool
+    // 10000 - 1250 = 8750.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTargetFast = 10000;
+        rcCtl.avgFrameBandwidth = 5000;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;   // INTER
+        pcs.updateType = 0;  // KF_UPDATE: not kf/gf/arf (the twin reads frame type + update)
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 2250);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 8750);
+    }
+    // The pool drains across calls: 8750 -> one_frame 5000; fast =
+    // min(8750, 5000) = 5000 -> min(5000, max(625, 8750/8=1093) = 1093)
+    // -> target 2250 + 1093 = 3343; pool 7657.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTargetFast = 8750;
+        rcCtl.avgFrameBandwidth = 5000;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        int target = 2250;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 3343);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 7657);
+    }
+    // An ARF frame skips the fast arm (kf/gf/arf).
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTargetFast = 10000;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.updateType = rc::kSvtAv1ArfUpdate;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1000);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 10000);
+    }
+    // An overlay skips the fast arm.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTargetFast = 10000;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.isOverlay = true;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1000);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 10000);
+    }
+    // A KEY frame skips the fast arm (frame_is_kf_gf_arf reads the type).
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.vbrBitsOffTargetFast = 10000;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        int target = 1000;
+        rc::vbrRateCorrection(rcCtl, pcs, 100, target);
+        CHECK(target == 1000);
+        CHECK(rcCtl.vbrBitsOffTargetFast == 10000);
+    }
+}
+
+TEST_CASE("av1_set_target_rate corrects base_frame_target into this_frame_target") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.vbrBitsOffTarget = 1000;
+    rcCtl.avgFrameBandwidth = 5000;
+    rc::PcsCarrier pcs{};
+    pcs.frameType = 1;
+    pcs.pictureNumber = 0;
+    pcs.baseFrameTarget = 1000;
+    rc::av1SetTargetRate(rcCtl, pcs, 100);
+    CHECK(pcs.thisFrameTarget == 1062);
+    // The one-pass allocation path calls it twice per picture in the
+    // reference's own walk - the correction is IDEMPOTENT w.r.t. the base
+    // (this_frame_target is recomputed from base_frame_target each time).
+    rc::av1SetTargetRate(rcCtl, pcs, 100);
+    CHECK(pcs.thisFrameTarget == 1062);
+}

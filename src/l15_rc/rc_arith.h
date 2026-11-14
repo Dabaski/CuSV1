@@ -787,6 +787,21 @@ extern const int kNonBaseQindexWeightWq[kMaxTemporalLayers];
 // MIN_BOOST_COMBINE_FACTOR (rc_vbr_cbr.c:605).
 constexpr double kMinBoostCombineFactor = 4.0;
 
+// VBR_PCT_ADJUSTMENT_LIMIT (rc_vbr_cbr.c:650).
+constexpr int kVbrPctAdjustmentLimit = 50;
+
+// vbr_rate_correction (rc_vbr_cbr.c:649-677): static in the reference;
+// exported for testability. MUTATES thisFrameTarget and the
+// rc->vbr_bits_off_target_fast pool (the fast redistribution drain).
+// The twopass->stats_buf_ctx->total_stats->count wall threads as
+// totalStatsCount (nullable -> 0, the reference's own ternary).
+void vbrRateCorrection(RcControl& rc, const PcsCarrier& pcs, std::int64_t totalStatsCount,
+                       int& thisFrameTarget);
+
+// av1_set_target_rate (rc_vbr_cbr.c:678-688): verbatim; the composition -
+// base_frame_target -> the correction -> this_frame_target.
+void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCount);
+
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

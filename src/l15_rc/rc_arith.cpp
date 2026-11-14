@@ -3266,6 +3266,48 @@ void processTplStatsFrameKfGfuBoost(PcsCarrier& pcs, RcControl& rc, int inputRes
     }
 }
 
+// ---- A9E S5: rc_vbr_cbr.c vbr_rate_correction (:649-677) +
+// av1_set_target_rate (:678-688) ----
+
+// vbr_rate_correction (rc_vbr_cbr.c:649-677): verbatim. For VBR -
+// adjustment to the frame target based on error from previous frames.
+void vbrRateCorrection(RcControl& rc, const PcsCarrier& pcs, std::int64_t totalStatsCount,
+                       int& thisFrameTarget) {
+    const std::int64_t vbrBitsOffTarget = rc.vbrBitsOffTarget;
+    const int statsCount = totalStatsCount != 0 ? (int)totalStatsCount : 0;
+    const int frameWindow = std::min(16, statsCount - (int)pcs.pictureNumber);
+    if (frameWindow > 0) {
+        const std::int64_t maxDelta = std::min(std::abs((std::int64_t)(int)(vbrBitsOffTarget / frameWindow)),
+                                               (std::int64_t)thisFrameTarget * kVbrPctAdjustmentLimit / 100);
+        const int maxDeltaInt = (int)maxDelta;
+
+        // vbr_bits_off_target > 0 means we have extra bits to spend
+        // vbr_bits_off_target < 0 we are currently overshooting
+        thisFrameTarget += (vbrBitsOffTarget >= 0) ? maxDeltaInt : -maxDeltaInt;
+    }
+
+    // Fast redistribution of bits arising from massive local undershoot.
+    // Dont do it for kf,arf,gf or overlay frames.
+    if (!frameIsKfGfArf(pcs) && !pcs.isOverlay && rc.vbrBitsOffTargetFast) {
+        const int oneFrameBits = std::max(rc.avgFrameBandwidth, thisFrameTarget);
+        int fastExtraBits = (int)std::min((std::int64_t)rc.vbrBitsOffTargetFast, (std::int64_t)oneFrameBits);
+        fastExtraBits = (int)std::min((std::int64_t)fastExtraBits,
+                                      std::max((std::int64_t)(oneFrameBits / 8),
+                                               (std::int64_t)(rc.vbrBitsOffTargetFast / 8)));
+        thisFrameTarget += fastExtraBits;
+        rc.vbrBitsOffTargetFast -= fastExtraBits;
+    }
+}
+
+// av1_set_target_rate (rc_vbr_cbr.c:678-688): verbatim.
+void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCount) {
+    int targetRate = pcs.baseFrameTarget;
+
+    // Correction to rate target based on prior over or under shoot.
+    vbrRateCorrection(rc, pcs, totalStatsCount, targetRate);
+    pcs.thisFrameTarget = targetRate;
+}
+
 // ---- A9E S3: rc_process.c get_ref_intra/skip/hp_percentage (:65-142) ----
 
 // get_ref_intra_percentage (rc_process.c:65-94): verbatim; the uint8 +=
