@@ -84,6 +84,15 @@ struct PicBuf {
     std::uint8_t* v_buf;
     std::uint32_t u_stride;
     std::uint32_t v_stride;
+    // The compressed 2-bit planes + strides (convert_md_recon_16bit_to_8bit
+    // reads them; null/0 when the pic has none - the reference's
+    // buffer_bit_inc ternary).
+    std::uint8_t* y_bit_inc;
+    std::uint8_t* u_bit_inc;
+    std::uint8_t* v_bit_inc;
+    std::uint32_t y_stride_bit_inc;
+    std::uint32_t u_stride_bit_inc;
+    std::uint32_t v_stride_bit_inc;
 };
 
 // The BlockGeom window (blk_geom) the spans consume.
@@ -351,6 +360,16 @@ struct FlCtx {
     FullLoopPd0Fn fullLoopPd0Fn;
     FullLoopFn fullLoopLightPd1Fn;   // full_loop_core_light_pd1 has the same flattened shape
     IntraUvFastRateFn intraUvFastRateFn;
+    // The A4D recon-copy window.
+    std::uint8_t cflEnabled;         // ctx->cfl_ctrls.enabled
+    std::uint32_t round_origin_x;    // ctx->round_origin_x
+    std::uint32_t round_origin_y;
+    NeighborArrayUnit* reconNeighY;  // ctx->recon_neigh_y
+    NeighborArrayUnit* reconNeighCb;
+    NeighborArrayUnit* reconNeighCr;
+    NeighborArrayUnit* lumaReconNa16bit;  // ctx->luma_recon_na_16bit
+    NeighborArrayUnit* cbReconNa16bit;
+    NeighborArrayUnit* crReconNa16bit;
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =
@@ -873,6 +892,26 @@ void moveBlkData(FlCtx* ctx, const BlkMove& src, EcBlkMove* dst, std::uint8_t pa
 // product_coding_loop.c:7174-:7236 move_blk_data_redund.
 void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_t palette_cfg,
                        std::uint8_t palette_level);
+
+// ---------------------------------------------------------------------------
+// The recon-copy trio (product_coding_loop.c:8375-:8853).
+// ---------------------------------------------------------------------------
+
+// product_coding_loop.c:8375-:8598 copy_recon_md. The blk_ptr window
+// (the six recon pointers + the 16-bit twins) travels as BlkMove; the
+// svt_aom_get_recon_pic walls thread as bypass_recon_pic/recon_tmp on the
+// carrier.
+void copyReconMd(FlCtx* ctx, MdCandBf* cand_bf, BlkMove* blk);
+
+// product_coding_loop.c:8602-:8748 copy_recon_light_pd1. The
+// ctx->recon_neigh_y/cb/cr + the 16-bit NAs travel on the carrier; the
+// bypass arm's ref-pic/recon-pic wall pre-resolves into bypass_recon_pic.
+void copyReconLightPd1(FlCtx* ctx, MdCandBf* cand_bf);
+
+// product_coding_loop.c:8753-:8853 convert_md_recon_16bit_to_8bit. The
+// two svt_aom_get_recon_pic / recon_tmp walls thread as the two PicBufs
+// (the 8-bit pic carries the bit-inc planes).
+void convertMdRecon16bitTo8bit(FlCtx* ctx, const PicBuf& recon_8bit, const PicBuf& recon_16bit);
 
 // ---------------------------------------------------------------------------
 // The post_mds0/1/2_nic_pruning trio (product_coding_loop.c:7734-:7938).

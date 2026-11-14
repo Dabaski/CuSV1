@@ -4430,3 +4430,338 @@ TEST_CASE("l6 mdc moveBlkDataRedund copies the BlkStruct window + the recon poin
     ctx.hbd_md = 0;
 }
 
+// ---------------------------------------------------------------------------
+// S6: copy_recon_md + copy_recon_light_pd1 + convert_md_recon_16bit_to_8bit
+// (product_coding_loop.c:8375-:8853). Oracles: pointer-walk comparisons -
+// the top/bottom-row and left/right-column recon copies against the same
+// gather transcribed in the test; the 16-bit NA half-offset quirk pinned
+// (the CONFIG=0 byte-arithmetic na helpers).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A sample-granularity NA ring over caller-owned storage: left/top rings +
+// the topleft ring of (w + h) entries.
+struct NaRig {
+    pipeline::NeighborArrayUnit na;
+    std::vector<std::uint8_t> left;
+    std::vector<std::uint8_t> top;
+    std::vector<std::uint8_t> tl;
+    NaRig(int w, int h, int unitSize = 1) {
+        left.assign((h >> 0) * unitSize, 0x55);
+        top.assign((w >> 0) * unitSize, 0x55);
+        tl.assign(((w + h) >> 0) * unitSize, 0x55);
+        na.left_array = left.data();
+        na.top_array = top.data();
+        na.top_left_array = tl.data();
+        na.left_array_size = static_cast<std::uint32_t>(left.size());
+        na.top_array_size = static_cast<std::uint32_t>(top.size());
+        na.top_left_array_size = static_cast<std::uint32_t>(tl.size());
+        na.unit_size = static_cast<std::uint8_t>(unitSize);
+        na.granularity_log2 = 0;
+    }
+};
+
+}  // namespace
+
+// trip 38: copy_recon_md (:8375-:8598) - the plain 8-bit arm, the CFL arm,
+// the bypass buffer selection and the 16-bit/hbd arms.
+TEST_CASE("l6 mdc copyReconMd walks the recon edges into the blk window") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_16X16;
+    ctx.geom.bwidth = 16;
+    ctx.geom.bheight = 16;
+    ctx.geom.bwidth_uv = 8;
+    ctx.geom.bheight_uv = 8;
+    ctx.geom.sq_size = 16;
+    ctx.hbd_md = 0;
+    ctx.pd_pass = 1;
+    ctx.has_uv = 1;
+    ctx.uv_mode = 1;   // <= CHROMA_MODE_1
+
+    mdc::BlkMove blk{};
+    std::uint8_t topY[32], leftY[32], topU[16], leftU[16], topV[16], leftV[16];
+    std::uint16_t topY16[32], leftY16[32], topU16[16], leftU16[16], topV16[16], leftV16[16];
+    blk.neigh_top_recon[0] = topY;
+    blk.neigh_left_recon[0] = leftY;
+    blk.neigh_top_recon[1] = topU;
+    blk.neigh_left_recon[1] = leftU;
+    blk.neigh_top_recon[2] = topV;
+    blk.neigh_left_recon[2] = leftV;
+    blk.neigh_top_recon_16bit[0] = topY16;
+    blk.neigh_left_recon_16bit[0] = leftY16;
+    blk.neigh_top_recon_16bit[1] = topU16;
+    blk.neigh_left_recon_16bit[1] = leftU16;
+    blk.neigh_top_recon_16bit[2] = topV16;
+    blk.neigh_left_recon_16bit[2] = leftV16;
+    for (int i = 0; i < 32; ++i) {
+        topY[i] = 0x77; leftY[i] = 0x77; topY16[i] = 0x7777; leftY16[i] = 0x7777;
+    }
+    for (int i = 0; i < 16; ++i) {
+        topU[i] = 0x77; leftU[i] = 0x77; topV[i] = 0x77; leftV[i] = 0x77;
+        topU16[i] = 0x7777; leftU16[i] = 0x7777; topV16[i] = 0x7777; leftV16[i] = 0x7777;
+    }
+
+    // The recon buffer: 16x16 blocks with the bottom row 1..16 and the
+    // right column 101..116; the chroma 8x8 with the bottom row 201..208
+    // and the right column 251..258.
+    mdc::PicBuf recon{};
+    std::vector<std::uint8_t> y(16 * 20, 0);
+    std::vector<std::uint8_t> u(8 * 10, 0);
+    std::vector<std::uint8_t> v(8 * 10, 0);
+    for (int c = 0; c < 15; ++c) y[15 * 16 + c] = static_cast<std::uint8_t>(c + 1);
+    for (int r = 0; r < 15; ++r) y[r * 16 + 15] = static_cast<std::uint8_t>(r + 101);
+    y[15 * 16 + 15] = 0xFF;  // the corner
+    for (int c = 0; c < 7; ++c) u[7 * 8 + c] = static_cast<std::uint8_t>(c + 201);
+    for (int r = 0; r < 8; ++r) u[r * 8 + 7] = static_cast<std::uint8_t>(r + 221);
+    for (int c = 0; c < 7; ++c) v[7 * 8 + c] = static_cast<std::uint8_t>(c + 201);
+    for (int r = 0; r < 8; ++r) v[r * 8 + 7] = static_cast<std::uint8_t>(r + 221);
+    recon.buf = y.data();
+    recon.stride = 16;
+    recon.u_buf = u.data();
+    recon.u_stride = 8;
+    recon.v_buf = v.data();
+    recon.v_stride = 8;
+
+    mdc::MdCandBf bf{};
+    bf.recon = recon;
+
+    mdc::copyReconMd(&ctx, &bf, &blk);
+    for (int c = 0; c < 15; ++c) {
+        CHECK(topY[c] == c + 1);
+        CHECK(leftY[c] == c + 101);
+    }
+    CHECK(topY[15] == 0xFF);   // the corner pixel
+    CHECK(leftY[15] == 0xFF);
+    for (int c = 0; c < 7; ++c) {
+        CHECK(topU[c] == c + 201);
+        CHECK(leftU[c] == c + 221);
+        CHECK(topV[c] == c + 201);
+        CHECK(leftV[c] == c + 221);
+    }
+    CHECK(topU[7] == 228);   // the corner pixel
+    CHECK(topV[7] == 228);
+    // The 16-bit set untouched at hbd 0 without the save-both gate.
+    CHECK(topY16[0] == 0x7777);
+
+    // The bypass arm: fixed_partition routes to the threaded recon pic
+    // (the svt_aom_get_recon_pic wall pre-resolved); else recon_tmp.
+    ctx.bypass_encdec = 1;
+    ctx.fixed_partition = 1;
+    mdc::PicBuf finalRecon{};
+    finalRecon.buf = y.data();
+    finalRecon.stride = 16;
+    finalRecon.u_buf = u.data();
+    finalRecon.u_stride = 8;
+    finalRecon.v_buf = v.data();
+    finalRecon.v_stride = 8;
+    ctx.bypass_recon_pic = finalRecon;
+    ctx.blk_org_x = 0;
+    ctx.blk_org_y = 0;
+    // Re-zero the dst and re-paint the buffer at the block origin: the
+    // bypass read starts at (blk_org_y*stride + blk_org_x) - 0 here.
+    for (int i = 0; i < 32; ++i) {
+        topY[i] = 0x77; leftY[i] = 0x77;
+    }
+    mdc::copyReconMd(&ctx, &bf, &blk);
+    CHECK(topY[0] == 1);    // the bypass read's bottom row (same buffer)
+    // The recon_tmp arm: fixed_partition 0 -> the recon_tmp buffer at
+    // offset 0 (the blk_ptr->recon_tmp wall threaded on the carrier).
+    ctx.fixed_partition = 0;
+    ctx.recon_tmp = finalRecon;
+    for (int i = 0; i < 32; ++i) {
+        topY[i] = 0x77; leftY[i] = 0x77;
+    }
+    mdc::copyReconMd(&ctx, &bf, &blk);
+    CHECK(topY[0] == 1);
+    ctx.bypass_encdec = 0;
+    ctx.recon_tmp = mdc::PicBuf{};
+
+    // The CFL arm: has_uv 0 + cfl enabled -> the luma-only copy into the
+    // cfl_temp window at the SB-relative offset (all 16 recon rows).
+    ctx.has_uv = 0;
+    ctx.cflEnabled = 1;
+    ctx.blk_org_x = 33;
+    ctx.blk_org_y = 16;
+    ctx.sb_origin_x = 32;
+    ctx.sb_origin_y = 16;
+    std::vector<std::uint8_t> cflTemp(256, 0xEE);
+    ctx.cfl_temp_luma_recon = cflTemp.data();
+    mdc::copyReconMd(&ctx, &bf, &blk);
+    // dst_offset = (33-32) + (16-16)*16 = 1. The recon row 15 col 0 = 1.
+    CHECK(cflTemp[1] == 0);                 // recon row 0 col 0
+    CHECK(cflTemp[1 + 15 * 16] == 1);       // recon row 15 col 0
+    CHECK(cflTemp[1 + 15 * 16 + 15] == 0xFF); // the recon corner
+    ctx.cflEnabled = 0;
+    ctx.has_uv = 1;
+}
+
+// trip 39: copy_recon_light_pd1 (:8602-:8748) - the NA ring writes.
+TEST_CASE("l6 mdc copyReconLightPd1 writes the NA rings from the recon") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_16X16;
+    ctx.geom.bwidth = 16;
+    ctx.geom.bheight = 16;
+    ctx.geom.bwidth_uv = 8;
+    ctx.geom.bheight_uv = 8;
+    ctx.blk_org_x = 16;
+    ctx.blk_org_y = 16;
+    ctx.round_origin_x = 16;
+    ctx.round_origin_y = 16;
+    ctx.hbd_md = 0;
+
+    NaRig rigY(64, 64);
+    NaRig rigU(32, 32);
+    NaRig rigV(32, 32);
+    ctx.reconNeighY = &rigY.na;
+    ctx.reconNeighCb = &rigU.na;
+    ctx.reconNeighCr = &rigV.na;
+
+    mdc::PicBuf recon{};
+    std::vector<std::uint8_t> y(32 * 32, 0);
+    std::vector<std::uint8_t> u(16 * 16, 0);
+    std::vector<std::uint8_t> v(16 * 16, 0);
+    // The no-bypass read sits at the BUFFER ORIGIN: the block's bottom row
+    // (y[15*32 + 0..15]) and right column (y[0..15 rows, col 15]).
+    // The no-bypass read sits at the buffer origin (0,0).
+    for (int c = 0; c < 15; ++c) y[15 * 32 + c] = static_cast<std::uint8_t>(c + 1);
+    for (int r = 0; r < 15; ++r) y[r * 32 + 15] = static_cast<std::uint8_t>(r + 101);
+    y[15 * 32 + 15] = 0xFF;  // the corner
+    // The bypass arm reads at (16,16): the same block painted there.
+    for (int c = 0; c < 15; ++c) y[31 * 32 + 16 + c] = static_cast<std::uint8_t>(c + 1);
+    for (int r = 0; r < 15; ++r) y[(16 + r) * 32 + 31] = static_cast<std::uint8_t>(r + 101);
+    y[31 * 32 + 31] = 0xFF;
+    for (int c = 0; c < 7; ++c) u[7 * 16 + c] = static_cast<std::uint8_t>(c + 201);
+    for (int r = 0; r < 8; ++r) u[r * 16 + 7] = static_cast<std::uint8_t>(r + 221);
+    for (int c = 0; c < 7; ++c) v[7 * 16 + c] = static_cast<std::uint8_t>(c + 201);
+    for (int r = 0; r < 8; ++r) v[r * 16 + 7] = static_cast<std::uint8_t>(r + 221);
+    recon.buf = y.data();
+    recon.stride = 32;
+    recon.u_buf = u.data();
+    recon.u_stride = 16;
+    recon.v_buf = v.data();
+    recon.v_stride = 16;
+
+    mdc::MdCandBf bf{};
+    bf.recon = recon;
+
+    // The no-bypass arm: recon = cand_bf->recon, offsets 0.
+    mdc::copyReconLightPd1(&ctx, &bf);
+    // Y: top ring at na top[(16 + 0..15)] = 1..15 + corner; left ring left
+    // [(16 + 0..15)] = 101..115 + corner.
+    for (int c = 0; c < 15; ++c) {
+        CHECK(rigY.top[16 + c] == c + 1);
+        CHECK(rigY.left[16 + c] == c + 101);
+    }
+    CHECK(rigY.top[31] == 0xFF);
+    CHECK(rigY.left[31] == 0xFF);
+    // The botleft/topright ring writes (the topleft offset = left_size + x
+    // - y, left_size 64): the bottom row lands at tl[49..64] = {1..15,
+    // corner}; the right column walks tl[79] down to tl[64] = {101..115,
+    // corner} - tl[64] holds the corner (the last write wins: 0xFF).
+    CHECK(rigY.tl[49] == 1);
+    CHECK(rigY.tl[63] == 15);
+    CHECK(rigY.tl[64] == 0xFF);
+    CHECK(rigY.tl[79] == 101);
+    for (int c = 0; c < 7; ++c) {
+        CHECK(rigU.top[8 + c] == c + 201);
+        CHECK(rigV.top[8 + c] == c + 201);
+    }
+    CHECK(rigU.top[15] == 228);
+    CHECK(rigV.top[15] == 228);
+    // Cb left ring: left[(8 + 0..7)] = 221..228.
+    CHECK(rigU.left[8] == 221);
+    CHECK(rigU.left[15] == 228);
+
+    // The bypass arm: the recon pic threads (the is_ref/recon_pic wall
+    // pre-resolved); the offsets recompute from blk_org.
+    ctx.bypass_encdec = 1;
+    ctx.bypass_recon_pic = recon;
+    NaRig rigY2(64, 64);
+    ctx.reconNeighY = &rigY2.na;
+    mdc::copyReconLightPd1(&ctx, &bf);
+    // rec_luma_offset = 16*32 + 16 = 528; the bottom row source = 528 +
+    // 15*32 + c = 1008 + c = y[1008 + c] = (c + 1) + the corner at 31.
+    CHECK(rigY2.top[16] == 1);
+    CHECK(rigY2.top[31] == 0xFF);
+    ctx.bypass_encdec = 0;
+}
+
+// trip 40: convert_md_recon_16bit_to_8bit (:8753-:8853) - the unpack walk
+// through the landed msbUnPack2d (the svt_aom_un_pack2d C twin).
+TEST_CASE("l6 mdc convertMdRecon16bitTo8bit unpacks through msbUnPack2d") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_16X16;
+    ctx.geom.bwidth = 16;
+    ctx.geom.bheight = 16;
+    ctx.geom.bwidth_uv = 8;
+    ctx.geom.bheight_uv = 8;
+    ctx.blk_org_x = 8;
+    ctx.blk_org_y = 8;
+    ctx.round_origin_x = 8;
+    ctx.round_origin_y = 8;
+
+    // The 16-bit recon (the fixed_partition arm threads the 16-bit pic;
+    // the else arm threads recon_tmp) - 10-bit values.
+    mdc::PicBuf r16{};
+    std::vector<std::uint8_t> y16b(32 * 24 * 2, 0);
+    std::vector<std::uint8_t> u16b(16 * 12 * 2, 0);
+    std::vector<std::uint8_t> v16b(16 * 12 * 2, 0);
+    auto y16 = reinterpret_cast<std::uint16_t*>(y16b.data());
+    auto u16 = reinterpret_cast<std::uint16_t*>(u16b.data());
+    auto v16 = reinterpret_cast<std::uint16_t*>(v16b.data());
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c) y16[(8 + r) * 32 + (8 + c)] = static_cast<std::uint16_t>(r * 16 + c);
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) u16[(4 + r) * 16 + (4 + c)] = static_cast<std::uint16_t>(0x300 + r * 8 + c);
+    for (int r = 0; r < 8; ++r)
+        for (int c = 0; c < 8; ++c) v16[(4 + r) * 16 + (4 + c)] = static_cast<std::uint16_t>(0x3FF - (r * 8 + c));
+    r16.buf = y16b.data();
+    r16.stride = 32;
+    r16.u_buf = u16b.data();
+    r16.u_stride = 16;
+    r16.v_buf = v16b.data();
+    r16.v_stride = 16;
+
+    // The 8-bit recon pic with the bit-inc planes.
+    mdc::PicBuf r8{};
+    std::vector<std::uint8_t> y8(32 * 24, 0xEE);
+    std::vector<std::uint8_t> u8(16 * 12, 0xEE);
+    std::vector<std::uint8_t> v8(16 * 12, 0xEE);
+    std::vector<std::uint8_t> y8n(32 * 24, 0xEE);
+    std::vector<std::uint8_t> u8n(16 * 12, 0xEE);
+    std::vector<std::uint8_t> v8n(16 * 12, 0xEE);
+    r8.buf = y8.data();
+    r8.stride = 32;
+    r8.u_buf = u8.data();
+    r8.u_stride = 16;
+    r8.v_buf = v8.data();
+    r8.v_stride = 16;
+    r8.y_bit_inc = y8n.data();
+    r8.y_stride_bit_inc = 32;
+    r8.u_bit_inc = u8n.data();
+    r8.u_stride_bit_inc = 16;
+    r8.v_bit_inc = v8n.data();
+    r8.v_stride_bit_inc = 16;
+
+    // The fixed_partition arm: the 16-bit offsets are the blk origin.
+    ctx.fixed_partition = 1;
+    mdc::convertMdRecon16bitTo8bit(&ctx, r8, r16);
+    // The unpack semantics (svt_enc_msb_un_pack2_d): out8 = in16 >> 2; the
+    // nbit plane = (in16 & 3) << 6.
+    CHECK(y8[8 * 32 + 8] == (0 >> 2));
+    CHECK(y8[8 * 32 + 9] == (1 >> 2));
+    CHECK(y8[9 * 32 + 8] == (16 >> 2));
+    CHECK(y8n[8 * 32 + 9] == ((1 & 3) << 6));
+    CHECK(u8[4 * 16 + 4] == (0x300 >> 2));
+    CHECK(v8[4 * 16 + 4] == (0x3FF >> 2));
+    CHECK(v8n[4 * 16 + 4] == ((0x3FF & 3) << 6));
+
+    // The recon_tmp arm: the 16-bit offsets fold to 0.
+    ctx.fixed_partition = 0;
+    for (int i = 0; i < y8.size(); ++i) y8[i] = 0xEE;
+    mdc::convertMdRecon16bitTo8bit(&ctx, r8, r16);
+    // The 16-bit read starts at (0,0) of the 16-bit buffer: element 0 = 0.
+    CHECK(y8[8 * 32 + 8] == 0);
+}
+

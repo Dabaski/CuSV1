@@ -235,6 +235,11 @@ static std::int64_t abs64(std::int64_t x) {
 // The reference's IMPLIES (definitions.h).
 #define IMPLIES(a, b) (!(a) || (b))
 
+// definitions.h:319-321 ROUND_UV.
+static std::uint32_t roundUv(std::uint32_t x) {
+    return (x >> 3) << 3;
+}
+
 // definitions.h DIVIDE_AND_ROUND (product_coding_loop.c:47 DIVIDE_AND_ROUND
 // via the local constant; the macro is (a + (b >> 1)) / b).
 static std::uint64_t divideAndRound64(std::uint64_t a, std::uint64_t b) {
@@ -555,6 +560,508 @@ void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_
     // wm
     dst->wm0 = src.wm0;
     dst->wm1 = src.wm1;
+}
+
+// product_coding_loop.c:8375-:8598 copy_recon_md.
+void copyReconMd(FlCtx* ctx, MdCandBf* cand_bf, BlkMove* blk) {
+    const MdGeom& blk_geom = ctx->geom;
+    if (!ctx->has_uv && ctx->cflEnabled) {
+        // Store the luma data for 4x* and *x4 blocks to be used for CFL
+        // Store recon with block origin offset b/c we may access in other blocks (for 4xN/Nx4 cases where chroma
+        // is not allowed for each block).
+        const std::uint32_t dst_org_x = ctx->blk_org_x - ctx->sb_origin_x;
+        const std::uint32_t dst_org_y = ctx->blk_org_y - ctx->sb_origin_y;
+        const std::uint32_t dst_offset = dst_org_x + dst_org_y * cand_bf->recon.stride;
+        const std::uint32_t dst_stride = cand_bf->recon.stride;
+        const PicBuf* recon_ptr = &cand_bf->recon;
+        std::uint32_t rec_luma_offset = 0;
+        if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+            // If using a fixed partition structure (only pred depth and no NSQ, can copy directly to final buffer
+            // b/c no d1 or d2 decision
+            if (ctx->fixed_partition) {
+                recon_ptr = &ctx->bypass_recon_pic;
+                rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+            } else {
+                recon_ptr = &ctx->recon_tmp;
+                rec_luma_offset = 0;
+            }
+        }
+        // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+        if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+            // copy 10bit
+            if (ctx->fixed_partition) {
+                recon_ptr = &ctx->bypass_recon_pic;
+            } else {
+                recon_ptr = &ctx->recon_tmp;
+            }
+
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(ctx->cfl_temp_luma_recon_16bit + dst_offset + j * dst_stride,
+                            reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+                                (rec_luma_offset + j * recon_ptr->stride),
+                            sizeof(std::uint16_t) * blk_geom.bwidth);
+            }
+
+            // Copy 8bit
+            // 8bit recon must be stored in the pic buffers, because the blk_ptr->recon_tmp contains the 10bit recon
+            recon_ptr = &ctx->bypass_recon_pic;
+            rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(&ctx->cfl_temp_luma_recon[dst_offset + j * dst_stride],
+                            recon_ptr->buf + rec_luma_offset + j * recon_ptr->stride,
+                            blk_geom.bwidth);
+            }
+        } else if (ctx->hbd_md) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(ctx->cfl_temp_luma_recon_16bit + dst_offset + j * dst_stride,
+                            reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+                                (rec_luma_offset + j * recon_ptr->stride),
+                            sizeof(std::uint16_t) * blk_geom.bwidth);
+            }
+        } else {
+            for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+                std::memcpy(&ctx->cfl_temp_luma_recon[dst_offset + j * dst_stride],
+                            recon_ptr->buf + rec_luma_offset + j * recon_ptr->stride,
+                            blk_geom.bwidth);
+            }
+        }
+    } // END CFL COPIES
+    //copy neigh recon data in blk_ptr
+    const PicBuf* recon_ptr = &cand_bf->recon;
+    std::uint32_t rec_luma_offset = 0;
+    std::uint32_t rec_cb_offset = 0;
+    std::uint32_t rec_cr_offset = 0;
+
+    // If bypassing MD, recon is stored in different buffer; need to update the buffer to copy from
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        // If using a fixed partition structure (only pred depth and no NSQ, can copy directly to final buffer
+        // b/c no d1 or d2 decision
+        if (ctx->fixed_partition) {
+            recon_ptr = &ctx->bypass_recon_pic;
+            rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+
+            const std::uint32_t round_origin_x = roundUv(ctx->blk_org_x); // for Chroma blocks with size of 4
+            const std::uint32_t round_origin_y = roundUv(ctx->blk_org_y); // for Chroma blocks with size of 4
+            rec_cb_offset = rec_cr_offset = ((round_origin_x + (round_origin_y)*recon_ptr->u_stride) >> 1);
+        } else {
+            recon_ptr = &ctx->recon_tmp;
+            rec_luma_offset = rec_cb_offset = rec_cr_offset = 0;
+        }
+    }
+    // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+        // copy 16bit recon
+        if (ctx->fixed_partition) {
+            recon_ptr = &ctx->bypass_recon_pic;
+        } else {
+            recon_ptr = &ctx->recon_tmp;
+        }
+        std::uint16_t sz = sizeof(std::uint16_t);
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon_16bit[0],
+                    recon_ptr->buf + sz * (rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride),
+                    sz * blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon_16bit[1],
+                        recon_ptr->u_buf + sz * (rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride),
+                        sz * blk_geom.bwidth_uv);
+
+            std::memcpy(blk->neigh_top_recon_16bit[2],
+                        recon_ptr->v_buf + sz * (rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride),
+                        sz * blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon_16bit[0][j] = reinterpret_cast<const std::uint16_t*>(
+                recon_ptr->buf)[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon_16bit[1][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->u_buf)[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon_16bit[2][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->v_buf)[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+
+        // Copy 8bit recon
+        // 8bit recon must be stored in the pic buffers, because the blk_ptr->recon_tmp contains the 10bit recon
+        recon_ptr = &ctx->bypass_recon_pic;
+        rec_luma_offset = (ctx->blk_org_y) * recon_ptr->stride + (ctx->blk_org_x);
+        const std::uint32_t round_origin_x = (ctx->blk_org_x >> 3) << 3; // for Chroma blocks with size of 4
+        const std::uint32_t round_origin_y = (ctx->blk_org_y >> 3) << 3; // for Chroma blocks with size of 4
+        rec_cb_offset = rec_cr_offset = ((round_origin_x + (round_origin_y)*recon_ptr->u_stride) >> 1);
+
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon[0],
+                    recon_ptr->buf + rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride,
+                    blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon[1],
+                        recon_ptr->u_buf + rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride,
+                        blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon[2],
+                        recon_ptr->v_buf + rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride,
+                        blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon[0][j] =
+                recon_ptr->buf[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon[1][j] =
+                    recon_ptr->u_buf[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon[2][j] =
+                    recon_ptr->v_buf[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } else if (!ctx->hbd_md) {
+        // Copy 8bit recon
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon[0],
+                    recon_ptr->buf + rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride,
+                    blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon[1],
+                        recon_ptr->u_buf + rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride,
+                        blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon[2],
+                        recon_ptr->v_buf + rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride,
+                        blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon[0][j] =
+                recon_ptr->buf[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon[1][j] =
+                    recon_ptr->u_buf[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon[2][j] =
+                    recon_ptr->v_buf[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } else {
+        // Copy 16bit recon
+        std::uint16_t sz = sizeof(std::uint16_t);
+
+        // Copy bottom row (used for intra pred of the below block)
+        std::memcpy(blk->neigh_top_recon_16bit[0],
+                    recon_ptr->buf + sz * (rec_luma_offset + (blk_geom.bheight - 1) * recon_ptr->stride),
+                    sz * blk_geom.bwidth);
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            std::memcpy(blk->neigh_top_recon_16bit[1],
+                        recon_ptr->u_buf + sz * (rec_cb_offset + (blk_geom.bheight_uv - 1) * recon_ptr->u_stride),
+                        sz * blk_geom.bwidth_uv);
+            std::memcpy(blk->neigh_top_recon_16bit[2],
+                        recon_ptr->v_buf + sz * (rec_cr_offset + (blk_geom.bheight_uv - 1) * recon_ptr->v_stride),
+                        sz * blk_geom.bwidth_uv);
+        }
+
+        // Copy right column (used for intra pred of the right block)
+        for (std::uint32_t j = 0; j < blk_geom.bheight; ++j) {
+            blk->neigh_left_recon_16bit[0][j] = reinterpret_cast<const std::uint16_t*>(
+                recon_ptr->buf)[rec_luma_offset + blk_geom.bwidth - 1 + j * recon_ptr->stride];
+        }
+
+        if (ctx->has_uv && ctx->uv_mode <= kChromaMode1) {
+            for (std::uint32_t j = 0; j < blk_geom.bheight_uv; ++j) {
+                blk->neigh_left_recon_16bit[1][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->u_buf)[rec_cb_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->u_stride];
+                blk->neigh_left_recon_16bit[2][j] = reinterpret_cast<const std::uint16_t*>(
+                    recon_ptr->v_buf)[rec_cr_offset + blk_geom.bwidth_uv - 1 + j * recon_ptr->v_stride];
+            }
+        }
+    } // END RECON COPIES
+}
+
+// product_coding_loop.c:8602-:8748 copy_recon_light_pd1.
+void copyReconLightPd1(FlCtx* ctx, MdCandBf* cand_bf) {
+    const std::uint32_t blk_org_x = ctx->blk_org_x;
+    const std::uint32_t blk_org_y = ctx->blk_org_y;
+    const std::uint32_t bwidth = ctx->geom.bwidth;
+    const std::uint32_t bheight = ctx->geom.bheight;
+    const std::uint32_t blk_origin_x_uv = ctx->round_origin_x >> 1;
+    const std::uint32_t blk_origin_y_uv = ctx->round_origin_y >> 1;
+    const std::uint32_t bwidth_uv = ctx->geom.bwidth_uv;
+    const std::uint32_t bheight_uv = ctx->geom.bheight_uv;
+
+    //copy neigh recon data in blk_ptr
+    const PicBuf* recon_ptr;
+    std::uint32_t rec_luma_offset;
+    std::uint32_t rec_cb_offset;
+    std::uint32_t rec_cr_offset;
+
+    // If bypassing MD, recon is stored in different buffer; need to update the buffer to copy from
+    if (ctx->bypass_encdec) {
+        // If using only pred depth and no NSQ, can copy directly to final buffer b/c no d1 or d2
+        // decision Assume non-16bit
+        recon_ptr = &ctx->bypass_recon_pic;
+        rec_luma_offset = (blk_org_y)*recon_ptr->stride + (blk_org_x);
+        rec_cb_offset = rec_cr_offset = ((blk_org_x + (blk_org_y)*recon_ptr->u_stride) >> 1);
+    } else {
+        recon_ptr = &cand_bf->recon;
+        rec_luma_offset = 0;
+        rec_cb_offset = 0;
+        rec_cr_offset = 0;
+    }
+
+    // Y
+    // Copy top and bottom rows
+    std::uint8_t* dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighY, blk_org_x);
+    std::uint8_t* dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighY, static_cast<std::int32_t>(blk_org_x),
+                                                             static_cast<std::int32_t>(blk_org_y),
+                                                             static_cast<std::int32_t>(bheight));
+    const std::uint8_t* src_ptr = recon_ptr->buf + rec_luma_offset + (bheight - 1) * recon_ptr->stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighY, blk_org_y);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighY, static_cast<std::int32_t>(blk_org_x),
+                                                static_cast<std::int32_t>(blk_org_y),
+                                                static_cast<std::int32_t>(bwidth));
+    src_ptr = recon_ptr->buf + rec_luma_offset + bwidth - 1;
+    for (std::uint32_t j = 0; j < bheight; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // Cb
+    // Copy top and bottom rows
+    dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighCb, blk_origin_x_uv);
+    dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighCb, static_cast<std::int32_t>(blk_origin_x_uv),
+                                               static_cast<std::int32_t>(blk_origin_y_uv),
+                                               static_cast<std::int32_t>(bheight_uv));
+    src_ptr = recon_ptr->u_buf + rec_cb_offset + (bheight_uv - 1) * recon_ptr->u_stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth_uv);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth_uv);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighCb, blk_origin_y_uv);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighCb, static_cast<std::int32_t>(blk_origin_x_uv),
+                                                static_cast<std::int32_t>(blk_origin_y_uv),
+                                                static_cast<std::int32_t>(bwidth_uv));
+    src_ptr = recon_ptr->u_buf + rec_cb_offset + bwidth_uv - 1;
+    for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->u_stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // Cr
+    // Copy top and bottom rows
+    dst_ptr_top_left = pipeline::naTopPtr(ctx->reconNeighCr, blk_origin_x_uv);
+    dst_ptr_bot_right = pipeline::naBotleftPtr(ctx->reconNeighCr, static_cast<std::int32_t>(blk_origin_x_uv),
+                                               static_cast<std::int32_t>(blk_origin_y_uv),
+                                               static_cast<std::int32_t>(bheight_uv));
+    src_ptr = recon_ptr->v_buf + rec_cr_offset + (bheight_uv - 1) * recon_ptr->v_stride;
+    std::memcpy(dst_ptr_top_left, src_ptr, bwidth_uv);
+    std::memcpy(dst_ptr_bot_right, src_ptr, bwidth_uv);
+
+    // Copy right and left columns
+    dst_ptr_top_left = pipeline::naLeftPtr(ctx->reconNeighCr, blk_origin_y_uv);
+    dst_ptr_bot_right = pipeline::naToprightPtr(ctx->reconNeighCr, static_cast<std::int32_t>(blk_origin_x_uv),
+                                                static_cast<std::int32_t>(blk_origin_y_uv),
+                                                static_cast<std::int32_t>(bwidth_uv));
+    src_ptr = recon_ptr->v_buf + rec_cr_offset + bwidth_uv - 1;
+    for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+        *dst_ptr_bot_right = dst_ptr_top_left[j] = src_ptr[j * recon_ptr->v_stride];
+        dst_ptr_bot_right -= 1;
+    }
+
+    // If bypassing EncDec for 10bit, need to save 8bit and 10bit recon
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec) {
+        recon_ptr = &ctx->bypass_recon_pic;
+        // Y
+        // Copy top and bottom rows
+        std::uint16_t* dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(
+            pipeline::naTopPtr(ctx->lumaReconNa16bit, blk_org_x));
+        std::uint16_t* dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->lumaReconNa16bit, static_cast<std::int32_t>(blk_org_x), static_cast<std::int32_t>(blk_org_y),
+            static_cast<std::int32_t>(bheight)));
+        const std::uint16_t* src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) +
+            rec_luma_offset + (bheight - 1) * recon_ptr->stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit =
+            reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->lumaReconNa16bit, blk_org_y));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->lumaReconNa16bit, static_cast<std::int32_t>(blk_org_x), static_cast<std::int32_t>(blk_org_y),
+            static_cast<std::int32_t>(bwidth)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->buf) + rec_luma_offset + bwidth - 1;
+        for (std::uint32_t j = 0; j < bheight; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+
+        // Cb
+        // Copy top and bottom rows
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naTopPtr(ctx->cbReconNa16bit,
+                                                                                    blk_origin_x_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->cbReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bheight_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->u_buf) + rec_cb_offset +
+            (bheight_uv - 1) * recon_ptr->u_stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->cbReconNa16bit,
+                                                                                      blk_origin_y_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->cbReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bwidth_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->u_buf) + rec_cb_offset + bwidth_uv - 1;
+        for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->u_stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+
+        // Cr
+        // Copy top and bottom rows
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naTopPtr(ctx->crReconNa16bit,
+                                                                                    blk_origin_x_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naBotleftPtr(
+            ctx->crReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bheight_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->v_buf) + rec_cr_offset +
+            (bheight_uv - 1) * recon_ptr->v_stride;
+        std::memcpy(dst_ptr_top_left_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+        std::memcpy(dst_ptr_bot_right_16bit, src_ptr_16bit, bwidth_uv * sizeof(std::uint16_t));
+
+        // Copy right and left columns
+        dst_ptr_top_left_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naLeftPtr(ctx->crReconNa16bit,
+                                                                                      blk_origin_y_uv));
+        dst_ptr_bot_right_16bit = reinterpret_cast<std::uint16_t*>(pipeline::naToprightPtr(
+            ctx->crReconNa16bit, static_cast<std::int32_t>(blk_origin_x_uv),
+            static_cast<std::int32_t>(blk_origin_y_uv), static_cast<std::int32_t>(bwidth_uv)));
+        src_ptr_16bit = reinterpret_cast<const std::uint16_t*>(recon_ptr->v_buf) + rec_cr_offset + bwidth_uv - 1;
+        for (std::uint32_t j = 0; j < bheight_uv; ++j) {
+            *dst_ptr_bot_right_16bit = dst_ptr_top_left_16bit[j] = src_ptr_16bit[j * recon_ptr->v_stride];
+            dst_ptr_bot_right_16bit -= 1;
+        }
+    }
+}
+
+// product_coding_loop.c:8753-:8853 convert_md_recon_16bit_to_8bit.
+void convertMdRecon16bitTo8bit(FlCtx* ctx, const PicBuf& recon_8bit, const PicBuf& recon_16bit) {
+    const PicBuf* recon_buffer_16bit;
+    std::uint32_t pred_buf_x_offest_16bit;
+    std::uint32_t pred_buf_y_offest_16bit;
+    std::uint32_t pred_buf_x_offest_16bit_uv;
+    std::uint32_t pred_buf_y_offest_16bit_uv;
+
+    // 8bit recon must be stored under the pcs because the temp storage in the blk_ptr is used by the 16bit recon.
+    // The 8bit recon picture is only needed temporarily to copy the pixels for intra prediction.
+    const PicBuf& recon_buffer_8bit = recon_8bit;
+    const std::uint32_t pred_buf_x_offest_8bit = ctx->blk_org_x;
+    const std::uint32_t pred_buf_y_offest_8bit = ctx->blk_org_y;
+    const std::uint32_t pred_buf_x_offest_8bit_uv = roundUv(ctx->blk_org_x) >> 1;
+    const std::uint32_t pred_buf_y_offest_8bit_uv = roundUv(ctx->blk_org_y) >> 1;
+
+    if (ctx->fixed_partition) {
+        recon_buffer_16bit = &recon_16bit;
+        pred_buf_x_offest_16bit = ctx->blk_org_x;
+        pred_buf_y_offest_16bit = ctx->blk_org_y;
+        pred_buf_x_offest_16bit_uv = roundUv(ctx->blk_org_x) >> 1;
+        pred_buf_y_offest_16bit_uv = roundUv(ctx->blk_org_y) >> 1;
+    } else {
+        recon_buffer_16bit = &recon_16bit;
+        pred_buf_x_offest_16bit = 0;
+        pred_buf_y_offest_16bit = 0;
+        pred_buf_x_offest_16bit_uv = 0;
+        pred_buf_y_offest_16bit_uv = 0;
+    }
+
+    // Y
+    std::uint16_t* dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->buf) + pred_buf_x_offest_16bit +
+        (pred_buf_y_offest_16bit)*recon_buffer_16bit->stride;
+
+    std::int32_t dst_stride_16bit = recon_buffer_16bit->stride;
+
+    std::uint8_t* dst;
+    std::int32_t dst_stride;
+
+    dst = recon_buffer_8bit.buf + pred_buf_x_offest_8bit + (pred_buf_y_offest_8bit)*recon_buffer_8bit.stride;
+    dst_stride = recon_buffer_8bit.stride;
+
+    std::uint8_t* dst_nbit = recon_buffer_8bit.y_bit_inc
+        ? recon_buffer_8bit.y_bit_inc + pred_buf_x_offest_8bit + (pred_buf_y_offest_8bit)*recon_buffer_8bit.stride
+        : recon_buffer_8bit.y_bit_inc;
+    std::int32_t dst_nbit_stride = recon_buffer_8bit.y_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth,
+                                      ctx->geom.bheight);
+    // CB
+    dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->u_buf) + pred_buf_x_offest_16bit_uv +
+        (pred_buf_y_offest_16bit_uv)*recon_buffer_16bit->u_stride;
+    dst_stride_16bit = recon_buffer_16bit->u_stride;
+
+    dst = recon_buffer_8bit.u_buf + pred_buf_x_offest_8bit_uv +
+        (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.u_stride;
+    dst_stride = recon_buffer_8bit.u_stride;
+
+    dst_nbit = recon_buffer_8bit.u_bit_inc
+        ? recon_buffer_8bit.u_bit_inc + pred_buf_x_offest_8bit_uv +
+            (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.u_stride
+        : recon_buffer_8bit.u_bit_inc;
+    dst_nbit_stride = recon_buffer_8bit.u_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth_uv,
+                                      ctx->geom.bheight_uv);
+
+    // CR
+    dst_16bit = reinterpret_cast<std::uint16_t*>(recon_buffer_16bit->v_buf) +
+        (pred_buf_x_offest_16bit_uv + (pred_buf_y_offest_16bit_uv)*recon_buffer_16bit->v_stride);
+    dst_stride_16bit = recon_buffer_16bit->v_stride;
+
+    dst = recon_buffer_8bit.v_buf + pred_buf_x_offest_8bit_uv +
+        (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.v_stride;
+    dst_stride = recon_buffer_8bit.v_stride;
+
+    dst_nbit = recon_buffer_8bit.v_bit_inc
+        ? recon_buffer_8bit.v_bit_inc + pred_buf_x_offest_8bit_uv +
+            (pred_buf_y_offest_8bit_uv)*recon_buffer_8bit.v_stride
+        : recon_buffer_8bit.v_bit_inc;
+    dst_nbit_stride = recon_buffer_8bit.v_stride_bit_inc;
+
+    analysis::packunpack::msbUnPack2d(dst_16bit,
+                                      dst_stride_16bit,
+                                      dst,
+                                      dst_nbit,
+                                      dst_stride,
+                                      dst_nbit_stride,
+                                      ctx->geom.bwidth_uv,
+                                      ctx->geom.bheight_uv);
 }
 
 // product_coding_loop.c:7734-:7798 post_mds0_nic_pruning. The qp fold
