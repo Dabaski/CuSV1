@@ -207,6 +207,49 @@ void checkPosition(TfCtx& ctx, TfSubpelSearchParams* sp, TfUnipredFn unipred, vo
                    const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
                    std::int16_t* bestMvX, std::int16_t* bestMvY);
 
+// The second parked wall: svt_aom_inter_prediction
+// (enc_inter_prediction.c - the A3 MC driver). The seam carries the
+// reference call's resolved inputs (the BlockModeInfo fields the TF
+// drivers set, the geometry, the descriptors); scs/wm/obmc/ii walls stay
+// in the caller's closure (the reference passes NULL for all of them).
+struct TfInterpredCall {
+    // BlockModeInfo (block structure): the single mv pair, the packed
+    // interp filters, NEWMV/SIMPLE_TRANSLATION/last-frame wiring implied.
+    std::int16_t mvX, mvY;
+    std::uint32_t interpFilters;
+    // the block geometry: BLOCK_64X64 = 0, BLOCK_8X8 = 1, BLOCK_16X16 = 2,
+    // BLOCK_32X32 = 3 (the port's local tag; the reference passes the AV1
+    // BlockSize enum).
+    std::uint32_t bsizeGeom;
+    std::uint16_t puOriginX, puOriginY;
+    std::uint16_t localOriginX, localOriginY;
+    bool tfChroma;  // me_ctx->tf_chroma ? PICTURE_BUFFER_DESC_FULL_MASK : LUMA_MASK
+    std::uint8_t encoderBitDepth;
+    bool isHighbd;
+    const TfBlkEdges* blkEdges;
+    const TfPicDesc* picRef;       // !is_highbd ? pic_ptr_ref : &reference_ptr
+    const TfPicDesc* prediction;   // &prediction_ptr
+};
+using TfInterpredFn = void (*)(const TfInterpredCall& call, void* interpredCtx);
+
+// temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
+// MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one
+// wall call with the tf_64x64 mv pair.
+void tf64x64InterPrediction(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                            TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,
+                            const std::uint16_t* const* pred16bit, std::uint32_t sbOriginX,
+                            std::uint32_t sbOriginY, std::uint32_t ssX, int encoderBitDepth);
+
+// temporal_filtering.c:2199-2424: 1:1 port of tf_32x32_inter_prediction -
+// the split recursion: split -> per 16x16 (further split -> 4x 8x8, else
+// one 16x16); unsplit -> one 32x32. The mv pair comes from the tf_*_mv
+// slots at each level; pu origins from subblock_xy_8x8 /
+// idx_32x32_to_idx_16x16 / the idx quadrant.
+void tf32x32InterPrediction(TfCtx& ctx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                            TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,
+                            const std::uint16_t* const* pred16bit, std::uint32_t sbOriginX,
+                            std::uint32_t sbOriginY, std::uint32_t ssX, int encoderBitDepth);
+
 // temporal_filtering.c:1660-2100: 1:1 ports of the four per-geometry subpel
 // drivers. Each builds the local BlkStruct/MacroBlockD edge carrier
 // (mirow/micol from the pu origin, the MI_SIZE edges), the prediction

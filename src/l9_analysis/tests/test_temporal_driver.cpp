@@ -1147,3 +1147,235 @@ TEST_CASE("l9 temporal tf8x8SubPelSearch sixteen-quadrant walk") {
     CHECK(ctx.tf8x8BlockError[0] == 0ull);
     CHECK(ctx.tf8x8BlockError[47] == 0ull);
 }
+
+// A11E-S8: the inter-prediction drivers (:2102-2424) over the interpred
+// seam. The recorder snapshots each call's resolved inputs; the split
+// recursion is enumerated over all flag combinations.
+namespace {
+
+struct IpRecorder {
+    struct Snap {
+        // flat value fields (the TfInterpredCall scalars)
+        std::int16_t mvX, mvY;
+        std::uint32_t interpFilters, bsizeGeom;
+        std::uint16_t puOriginX, puOriginY, localOriginX, localOriginY;
+        bool tfChroma;
+        std::uint8_t encoderBitDepth;
+        bool isHighbd;
+        // snapshots of the pointees (the drivers' stack dies at return)
+        analysis::temporal::TfBlkEdges blkEdges;
+        bool hasPicRef;
+        analysis::temporal::TfPicDesc picRef;
+        analysis::temporal::TfPicDesc prediction;
+    };
+    std::vector<Snap> calls;
+    static void call(const analysis::temporal::TfInterpredCall& c, void* ctx) {
+        Snap s;
+        s.mvX = c.mvX;
+        s.mvY = c.mvY;
+        s.interpFilters = c.interpFilters;
+        s.bsizeGeom = c.bsizeGeom;
+        s.puOriginX = c.puOriginX;
+        s.puOriginY = c.puOriginY;
+        s.localOriginX = c.localOriginX;
+        s.localOriginY = c.localOriginY;
+        s.tfChroma = c.tfChroma;
+        s.encoderBitDepth = c.encoderBitDepth;
+        s.isHighbd = c.isHighbd;
+        s.blkEdges = *c.blkEdges;
+        s.hasPicRef = c.picRef != nullptr;
+        if (c.picRef) s.picRef = *c.picRef;
+        s.prediction = *c.prediction;
+        static_cast<IpRecorder*>(ctx)->calls.push_back(s);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("l9 temporal tf64x64InterPrediction single MULTITAP_SHARP call") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfCtx ctx{};
+    ctx.tfChroma = 1;
+    ctx.tf64x64MvX = 37;
+    ctx.tf64x64MvY = -41;
+    TfPcs pcs{};
+    pcs.miRows = 40;
+    pcs.miCols = 40;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+    IpRecorder rec;
+    tf64x64InterPrediction(ctx, pcs, pcsRef, picRef, IpRecorder::call, &rec, fx.pred, fx.pred16, 128, 192, 1, 8);
+    REQUIRE(rec.calls.size() == 1);
+    const auto& c = rec.calls[0];
+    CHECK(c.mvX == 37);
+    CHECK(c.mvY == -41);
+    CHECK(c.bsizeGeom == 0);
+    CHECK(c.puOriginX == 128);
+    CHECK(c.puOriginY == 192);
+    CHECK(c.localOriginX == 0);
+    CHECK(c.localOriginY == 0);
+    CHECK(c.tfChroma == true);
+    // packed filters: MULTITAP_SHARP = 2 both axes.
+    CHECK(c.interpFilters == (2u | (2u << 16)));
+    // edges: mirow = 192>>2 = 48, micol = 128>>2 = 32.
+    CHECK(c.blkEdges.mbToTopEdge == -(48 * 32));
+    CHECK(c.blkEdges.mbToBottomEdge == ((40 - 16 - 48) * 32));
+    CHECK(c.blkEdges.mbToLeftEdge == -(32 * 32));
+    CHECK(c.blkEdges.mbToRightEdge == ((40 - 16 - 32) * 32));
+    CHECK(c.hasPicRef);
+    CHECK(c.prediction.yStride == 64);
+}
+
+TEST_CASE("l9 temporal tf32x32InterPrediction split recursion enumeration") {
+    using namespace analysis::temporal;
+    CpFixture fx(false);
+    TfPcs pcs{};
+    pcs.miRows = 40;
+    pcs.miCols = 40;
+    TfPcs pcsRef{};
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 12;
+    picRef.width = 64;
+    picRef.height = 64;
+
+    // (a) unsplit: ONE 32x32 call with the idx-2 mv at the idx-2 pu.
+    TfCtx ctx{};
+    ctx.idx32x32 = 2;
+    ctx.tfChroma = 0;
+    ctx.tf32x32BlockSplitFlag[2] = 0;
+    ctx.tf32x32MvX[2] = 11;
+    ctx.tf32x32MvY[2] = -3;
+    IpRecorder rec;
+    tf32x32InterPrediction(ctx, pcs, pcsRef, picRef, IpRecorder::call, &rec, fx.pred, fx.pred16, 256, 320, 1, 8);
+    REQUIRE(rec.calls.size() == 1);
+    CHECK(rec.calls[0].bsizeGeom == 3);
+    CHECK(rec.calls[0].mvX == 11);
+    CHECK(rec.calls[0].mvY == -3);
+    CHECK(rec.calls[0].puOriginX == 256);
+    CHECK(rec.calls[0].puOriginY == 352);  // idx_y = 1 -> +32
+    CHECK(rec.calls[0].tfChroma == false);
+
+    // (b) split, 16x16 unsplit: FOUR 16x16 calls.
+    TfCtx ctxB{};
+    ctxB.idx32x32 = 1;
+    ctxB.tfChroma = 1;
+    ctxB.tf32x32BlockSplitFlag[1] = 1;
+    for (int i = 0; i < 4; ++i) ctxB.tf16x16BlockSplitFlag[1][i] = 0;
+    for (int i = 0; i < 4; ++i) {
+        ctxB.tf16x16MvX[4 + i] = static_cast<std::int16_t>(100 + i);
+        ctxB.tf16x16MvY[4 + i] = static_cast<std::int16_t>(-50 - i);
+    }
+    IpRecorder recB;
+    tf32x32InterPrediction(ctxB, pcs, pcsRef, picRef, IpRecorder::call, &recB, fx.pred, fx.pred16, 64, 96, 1, 8);
+    REQUIRE(recB.calls.size() == 4);
+    for (unsigned k = 0; k < 4; ++k) {
+        const std::uint32_t puIndex = idx32x32ToIdx16x16[1][k];
+        const std::uint32_t idxY = subblockXy16x16[puIndex][0];
+        const std::uint32_t idxX = subblockXy16x16[puIndex][1];
+        const auto& c = recB.calls[k];
+        CHECK(c.bsizeGeom == 2);
+        CHECK(c.mvX == static_cast<std::int16_t>(100 + k));
+        CHECK(c.mvY == static_cast<std::int16_t>(-50 - k));
+        CHECK(c.puOriginX == 64 + idxX * 16);
+        CHECK(c.puOriginY == 96 + idxY * 16);
+        CHECK(c.tfChroma == true);
+    }
+
+    // (c) split, one 16x16 split: FOUR 8x8 calls for that quadrant and
+    // three 16x16 calls for the others = 7 calls, in idx_16x16 order. The
+    // 16x16 split flags live in row 2 while a DIFFERENT pattern is planted
+    // in row 0, so a row-index mutation is visible.
+    TfCtx ctxC{};
+    ctxC.idx32x32 = 2;
+    ctxC.tfChroma = 0;
+    ctxC.tf32x32BlockSplitFlag[2] = 1;
+    ctxC.tf16x16BlockSplitFlag[0][0] = 0;  // poisoned decoy row (idx 2 is read)
+    ctxC.tf16x16BlockSplitFlag[0][1] = 1;
+    ctxC.tf16x16BlockSplitFlag[0][2] = 1;
+    ctxC.tf16x16BlockSplitFlag[0][3] = 1;
+    ctxC.tf16x16BlockSplitFlag[2][0] = 1;
+    ctxC.tf16x16BlockSplitFlag[2][1] = 0;
+    ctxC.tf16x16BlockSplitFlag[2][2] = 0;
+    ctxC.tf16x16BlockSplitFlag[2][3] = 0;
+    for (int i = 0; i < 16; ++i) {
+        ctxC.tf8x8MvX[i] = static_cast<std::int16_t>(200 + i);
+        ctxC.tf8x8MvY[i] = static_cast<std::int16_t>(-300 - i);
+    }
+    for (int i = 0; i < 4; ++i) {
+        ctxC.tf16x16MvX[2 * 4 + i] = static_cast<std::int16_t>(20 + i);
+        ctxC.tf16x16MvY[2 * 4 + i] = static_cast<std::int16_t>(-30 - i);
+    }
+    IpRecorder recC;
+    tf32x32InterPrediction(ctxC, pcs, pcsRef, picRef, IpRecorder::call, &recC, fx.pred, fx.pred16, 512, 256, 1, 8);
+    REQUIRE(recC.calls.size() == 7);
+    // Quadrant 0 split -> 4x 8x8 first.
+    for (unsigned i8 = 0; i8 < 4; ++i8) {
+        const std::uint32_t puIndex = idx32x32ToIdx8x8[2][0][i8];
+        const std::uint32_t idxY = subblockXy8x8[puIndex][0];
+        const std::uint32_t idxX = subblockXy8x8[puIndex][1];
+        const auto& c = recC.calls[i8];
+        CHECK(c.bsizeGeom == 1);
+        CHECK(c.mvX == static_cast<std::int16_t>(200 + i8));
+        CHECK(c.mvY == static_cast<std::int16_t>(-300 - i8));
+        CHECK(c.puOriginX == 512 + idxX * 8);
+        CHECK(c.puOriginY == 256 + idxY * 8);
+    }
+    // Quadrants 1-3 unsplit -> 16x16.
+    for (unsigned q = 1; q < 4; ++q) {
+        const std::uint32_t puIndex = idx32x32ToIdx16x16[2][q];
+        const std::uint32_t idxY = subblockXy16x16[puIndex][0];
+        const std::uint32_t idxX = subblockXy16x16[puIndex][1];
+        const auto& c = recC.calls[4 + (q - 1)];
+        CHECK(c.bsizeGeom == 2);
+        CHECK(c.mvX == static_cast<std::int16_t>(20 + q));
+        CHECK(c.mvY == static_cast<std::int16_t>(-30 - q));
+        CHECK(c.puOriginX == 512 + idxX * 16);
+        CHECK(c.puOriginY == 256 + idxY * 16);
+    }
+}
+
+TEST_CASE("l9 temporal tf32x32InterPrediction hbd descriptor and geometry tags") {
+    using namespace analysis::temporal;
+    CpFixture fx(true);
+    TfCtx ctx{};
+    ctx.idx32x32 = 0;
+    ctx.tfChroma = 1;
+    ctx.tf32x32BlockSplitFlag[0] = 0;
+    ctx.tf32x32MvX[0] = 5;
+    ctx.tf32x32MvY[0] = 6;
+    TfPcs pcs{};
+    pcs.miRows = 32;
+    pcs.miCols = 32;
+    TfPcs pcsRef{};
+    std::vector<std::uint16_t> refY(70 * 70, 210);
+    std::vector<std::uint16_t> refU(36 * 36, 110);
+    std::vector<std::uint16_t> refV(36 * 36, 160);
+    pcsRef.altrefBufferHighbd[0] = refY.data();
+    pcsRef.altrefBufferHighbd[1] = refU.data();
+    pcsRef.altrefBufferHighbd[2] = refV.data();
+    TfPicDesc picRef{};
+    picRef.yStride = 70;
+    picRef.uStride = 36;
+    picRef.vStride = 36;
+    picRef.border = 16;
+    picRef.width = 64;
+    picRef.height = 64;
+    IpRecorder rec;
+    tf32x32InterPrediction(ctx, pcs, pcsRef, picRef, IpRecorder::call, &rec, fx.pred, fx.pred16, 0, 0, 1, 10);
+    REQUIRE(rec.calls.size() == 1);
+    const auto& c = rec.calls[0];
+    CHECK(c.isHighbd == true);
+    CHECK(c.encoderBitDepth == 10);
+    CHECK(c.picRef.yBuffer == reinterpret_cast<std::uint8_t*>(refY.data() + 16 + 70 * 16));
+    CHECK(c.prediction.yBuffer == reinterpret_cast<std::uint8_t*>(fx.predY16.data()));
+}

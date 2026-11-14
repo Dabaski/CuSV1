@@ -370,6 +370,164 @@ void tf8x8SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPic
         }
     }
 }
+
+// temporal_filtering.c:2102-2197, 1:1.
+void tf64x64InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                            TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,
+                            const std::uint16_t* const* pred16bit, std::uint32_t sbOriginX,
+                            std::uint32_t sbOriginY, std::uint32_t ssX, int encoderBitDepth) {
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+
+    std::uint16_t localOriginX = 0;
+    std::uint16_t localOriginY = 0;
+    std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+    std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+    const std::int32_t mirow = puOriginY >> 2;
+    const std::int32_t micol = puOriginX >> 2;
+
+    const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 16, 16);
+
+    // Perform final pass using the 1/8 MV
+    // AV1 MVs are always in 1/8th pel precision.
+    TfInterpredCall call;
+    call.mvX = meCtx.tf64x64MvX;
+    call.mvY = meCtx.tf64x64MvY;
+    call.interpFilters = tfMakeInterpFilters(kTfMultitapSharp, kTfMultitapSharp);
+    call.bsizeGeom = 0;  // BLOCK_64X64
+    call.puOriginX = puOriginX;
+    call.puOriginY = puOriginY;
+    call.localOriginX = localOriginX;
+    call.localOriginY = localOriginY;
+    call.tfChroma = meCtx.tfChroma != 0;
+    call.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+    call.isHighbd = isHighbd;
+    call.blkEdges = &blkEdges;
+    call.picRef = !isHighbd ? &picRef : &reference;
+    call.prediction = &prediction;
+    interpred(call, interpredCtx);
+}
+
+// temporal_filtering.c:2199-2424, 1:1.
+void tf32x32InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
+                            TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,
+                            const std::uint16_t* const* pred16bit, std::uint32_t sbOriginX,
+                            std::uint32_t sbOriginY, std::uint32_t ssX, int encoderBitDepth) {
+    const bool isHighbd = (((encoderBitDepth + 7) >> 3) != 1);
+    TfPicDesc prediction;
+    tfBuildPredictionDesc(prediction, pred, pred16bit, isHighbd, ssX);
+    TfPicDesc reference;
+    if (isHighbd) {
+        tfBuildReferenceDescHbd(reference, pcsRef, picRef, ssX);
+    }
+
+    std::uint32_t idx32x32 = meCtx.idx32x32;
+    if (meCtx.tf32x32BlockSplitFlag[idx32x32]) {
+        for (std::uint32_t idx16x16 = 0; idx16x16 < 4; idx16x16++) {
+            if (meCtx.tf16x16BlockSplitFlag[idx32x32][idx16x16]) {
+                std::uint32_t bsize = 8;
+
+                for (std::uint32_t idx8x8 = 0; idx8x8 < 4; idx8x8++) {
+                    std::uint32_t puIndex = idx32x32ToIdx8x8[idx32x32][idx16x16][idx8x8];
+
+                    std::uint32_t idxY = subblockXy8x8[puIndex][0];
+                    std::uint32_t idxX = subblockXy8x8[puIndex][1];
+                    std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+                    std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+                    std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+                    std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+                    const std::int32_t mirow = puOriginY >> 2;
+                    const std::int32_t micol = puOriginX >> 2;
+
+                    const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 2, 2);
+                    TfInterpredCall call;
+                    call.mvX = meCtx.tf8x8MvX[idx32x32 * 16 + 4 * idx16x16 + idx8x8];
+                    call.mvY = meCtx.tf8x8MvY[idx32x32 * 16 + 4 * idx16x16 + idx8x8];
+                    call.interpFilters = tfMakeInterpFilters(kTfMultitapSharp, kTfMultitapSharp);
+                    call.bsizeGeom = 1;  // BLOCK_8X8
+                    call.puOriginX = puOriginX;
+                    call.puOriginY = puOriginY;
+                    call.localOriginX = localOriginX;
+                    call.localOriginY = localOriginY;
+                    call.tfChroma = meCtx.tfChroma != 0;
+                    call.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+                    call.isHighbd = isHighbd;
+                    call.blkEdges = &blkEdges;
+                    call.picRef = !isHighbd ? &picRef : &reference;
+                    call.prediction = &prediction;
+                    interpred(call, interpredCtx);
+                }
+            } else {
+                std::uint32_t bsize = 16;
+                std::uint32_t puIndex = idx32x32ToIdx16x16[idx32x32][idx16x16];
+
+                std::uint32_t idxY = subblockXy16x16[puIndex][0];
+                std::uint32_t idxX = subblockXy16x16[puIndex][1];
+                std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+                std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+                std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+                std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+                const std::int32_t mirow = puOriginY >> 2;
+                const std::int32_t micol = puOriginX >> 2;
+
+                const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 4, 4);
+                TfInterpredCall call;
+                call.mvX = meCtx.tf16x16MvX[idx32x32 * 4 + idx16x16];
+                call.mvY = meCtx.tf16x16MvY[idx32x32 * 4 + idx16x16];
+                call.interpFilters = tfMakeInterpFilters(kTfMultitapSharp, kTfMultitapSharp);
+                call.bsizeGeom = 2;  // BLOCK_16X16
+                call.puOriginX = puOriginX;
+                call.puOriginY = puOriginY;
+                call.localOriginX = localOriginX;
+                call.localOriginY = localOriginY;
+                call.tfChroma = meCtx.tfChroma != 0;
+                call.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+                call.isHighbd = isHighbd;
+                call.blkEdges = &blkEdges;
+                call.picRef = !isHighbd ? &picRef : &reference;
+                call.prediction = &prediction;
+                interpred(call, interpredCtx);
+            }
+        }
+    } else {
+        std::uint32_t bsize = 32;
+
+        std::uint32_t idxX = idx32x32 & 0x1;
+        std::uint32_t idxY = idx32x32 >> 1;
+
+        std::uint16_t localOriginX = static_cast<std::uint16_t>(idxX * bsize);
+        std::uint16_t localOriginY = static_cast<std::uint16_t>(idxY * bsize);
+        std::uint16_t puOriginX = static_cast<std::uint16_t>(sbOriginX + localOriginX);
+        std::uint16_t puOriginY = static_cast<std::uint16_t>(sbOriginY + localOriginY);
+        const std::int32_t mirow = puOriginY >> 2;
+        const std::int32_t micol = puOriginX >> 2;
+
+        const TfBlkEdges blkEdges = tfBuildBlkEdges(pcs, mirow, micol, 8, 8);
+
+        TfInterpredCall call;
+        call.mvX = meCtx.tf32x32MvX[idx32x32];
+        call.mvY = meCtx.tf32x32MvY[idx32x32];
+        call.interpFilters = tfMakeInterpFilters(kTfMultitapSharp, kTfMultitapSharp);
+        call.bsizeGeom = 3;  // BLOCK_32X32
+        call.puOriginX = puOriginX;
+        call.puOriginY = puOriginY;
+        call.localOriginX = localOriginX;
+        call.localOriginY = localOriginY;
+        call.tfChroma = meCtx.tfChroma != 0;
+        call.encoderBitDepth = static_cast<std::uint8_t>(encoderBitDepth);
+        call.isHighbd = isHighbd;
+        call.blkEdges = &blkEdges;
+        call.picRef = !isHighbd ? &picRef : &reference;
+        call.prediction = &prediction;
+        interpred(call, interpredCtx);
+    }
+}
+
 std::uint32_t variance16x16TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
                                   std::uint32_t* sse) {
     int sum;
