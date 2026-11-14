@@ -6,6 +6,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 
 namespace l16_rdo {
 
@@ -1620,6 +1621,153 @@ std::int32_t generateMdStage0Cand(
     }
     classifyStage0Candidates(candArray, candTotalCnt, mdStage0Count, mergeInterCands);  // :3716
     return 0;  // :3744 EB_ErrorNone
+}
+
+// ---------------------------------------------------------------------------
+// A4E-13: the md_config_process.c pure config derivations + the MV-rate
+// fill (md_config_process.c:183-213, :383-398, :623-681 +
+// md_rate_estimation.c:449-479).
+// ---------------------------------------------------------------------------
+
+// aom_get_qmlevel (:183-186, verbatim).
+std::int32_t aomGetQmlevel(std::int32_t qindex, std::int32_t first, std::int32_t last) {
+    // mapping qindex(0, 255) to QM level(first, last)
+    return first + (qindex * (last + 1 - first)) / kQindexRangeMd;
+}
+
+// svt_av1_still_get_qmlevel (:189-213, verbatim).
+std::int32_t stillGetQmlevel(std::int32_t qindex, std::int32_t min, std::int32_t max) {
+    // Polynomial coefficients
+    static const double coeffs[] = {1.10464272e-14,
+                                    -9.78597634e-12,
+                                    3.46261763e-09,
+                                    -6.26759877e-07,
+                                    6.10876647e-05,
+                                    -3.04942759e-03,
+                                    4.79930113e-02,
+                                    9.86922373e+00};
+    // Degree of the polynomial
+    const int degree = 7;
+
+    double result  = 0.0;
+    double q_power = 1.0;
+    for (int coeffIdx = degree; coeffIdx >= 0; coeffIdx--) {
+        result += coeffs[coeffIdx] * q_power;
+        q_power *= qindex;
+    }
+
+    const int qmLevel = (int)std::round(result);
+
+    // Clamp the result to the (min, max)
+    return qmLevel < min ? min : (qmLevel > max ? max : qmLevel);
+}
+
+// derive_intra_coeff_level (:623-652, verbatim over the carriers; the pcs
+// reads thread as the three flat params).
+InputCoeffLvlMd deriveIntraCoeffLevel(std::uint64_t picAvgVariance, std::int32_t qp,
+                                      ResolutionRange inputResolution) {
+    const std::uint64_t cmplx = picAvgVariance / (std::uint64_t)(qp > 1 ? qp : 1);  // :624
+    std::uint64_t coeffVlowLevelTh = 25;   // COEFF_LVL_INTRA_TH_0 (definitions.h:254)
+    std::uint64_t coeffLowLevelTh  = 50;   // COEFF_LVL_INTRA_TH_1 (:255)
+    std::uint64_t coeffHighLevelTh = 150;  // COEFF_LVL_INTRA_TH_2 (:256)
+
+    if (inputResolution == INPUT_SIZE_240p_RANGE) {      // :630
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.7);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.7);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.7);
+    } else if (inputResolution <= INPUT_SIZE_480p_RANGE) {  // :634
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.3);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.3);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.3);
+    } else if (inputResolution <= INPUT_SIZE_720p_RANGE) {  // :638
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.2);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.2);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.2);
+    }
+
+    InputCoeffLvlMd lvl = NORMAL_LVL_MD;  // :644
+    if (cmplx < coeffVlowLevelTh) {       // :645
+        lvl = VLOW_LVL_MD;
+    } else if (cmplx < coeffLowLevelTh) {  // :647
+        lvl = LOW_LVL_MD;
+    } else if (cmplx > coeffHighLevelTh) {  // :649
+        lvl = HIGH_LVL_MD;
+    }
+    return lvl;
+}
+
+// derive_inter_coeff_level (:654-681, verbatim over the carriers).
+InputCoeffLvlMd deriveInterCoeffLevel(std::uint64_t normMeDist, std::int32_t qp,
+                                      ResolutionRange inputResolution) {
+    const std::uint64_t cmplx = normMeDist / (std::uint64_t)(qp > 1 ? qp : 1);  // :655
+    std::uint64_t coeffVlowLevelTh = 5833 / 96;   // COEFF_LVL_INTER_TH_0 (definitions.h:258)
+    std::uint64_t coeffLowLevelTh  = 5833 / 48;   // COEFF_LVL_INTER_TH_1 (:259)
+    std::uint64_t coeffHighLevelTh = 16666 / 48;  // COEFF_LVL_INTER_TH_2 (:260)
+    if (inputResolution == INPUT_SIZE_240p_RANGE) {      // :659
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.7);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.7);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.7);
+    } else if (inputResolution <= INPUT_SIZE_480p_RANGE) {  // :663
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.3);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.3);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.3);
+    } else if (inputResolution <= INPUT_SIZE_720p_RANGE) {  // :667
+        coeffVlowLevelTh = (std::uint64_t)((double)coeffVlowLevelTh * 1.2);
+        coeffLowLevelTh  = (std::uint64_t)((double)coeffLowLevelTh * 1.2);
+        coeffHighLevelTh = (std::uint64_t)((double)coeffHighLevelTh * 1.2);
+    }
+
+    InputCoeffLvlMd lvl = NORMAL_LVL_MD;  // :673
+    if (cmplx < coeffVlowLevelTh) {       // :674
+        lvl = VLOW_LVL_MD;
+    } else if (cmplx < coeffLowLevelTh) {  // :676
+        lvl = LOW_LVL_MD;
+    } else if (cmplx > coeffHighLevelTh) {  // :678
+        lvl = HIGH_LVL_MD;
+    }
+    return lvl;
+}
+
+// get_relative_dist (:383-398, verbatim; the landed twin is l5 amvp.cpp
+// getRelativeDist - module-boundary duplication, the l7-l13 precedent).
+std::int32_t getRelativeDistMd(const OrderHintInfoMd* oh, std::int32_t a, std::int32_t b) {
+    if (!oh->enableOrderHint) {  // :384
+        return 0;
+    }
+
+    const int bits = oh->orderHintBits;  // :388
+
+    int diff = a - b;                    // :394
+    const int m = 1 << (bits - 1);       // :395
+    diff = (diff & (m - 1)) - (diff & m);  // :396
+    return diff;                         // :397
+}
+
+// svt_aom_estimate_mv_rate (md_rate_estimation.c:449-479, verbatim over the
+// carrier).
+void estimateMvRate(NmvRateCtx* ctx, bool approxInterRate, bool allowHighPrecisionMv, bool allowIntrabc,
+                    const NmvContext* nmvc, const NmvContext* ndvc) {
+    if (approxInterRate) {  // :450
+        std::memset(ctx->nmvVecCost, 0, sizeof(std::int32_t) * MV_JOINTS);            // :451
+        std::memset(ctx->nmvCosts, 0, sizeof(std::int32_t) * MV_VALS * 2);            // :452
+        ctx->nmvCostStack[0] = &ctx->nmvCosts[0][MV_MAX];                             // :453
+        ctx->nmvCostStack[1] = &ctx->nmvCosts[1][MV_MAX];                             // :454
+        return;
+    }
+    const std::uint8_t allowHp = allowHighPrecisionMv ? 1 : 0;                        // :465
+    std::int32_t* nmvCost[2] = {&ctx->nmvCosts[0][MV_MAX], &ctx->nmvCosts[1][MV_MAX]};   // :457-458
+    std::int32_t* nmvCostHp[2] = {&ctx->nmvCostsHp[0][MV_MAX], &ctx->nmvCostsHp[1][MV_MAX]};  // :459-460
+    buildNmvCostTable(ctx->nmvVecCost,                                                // :466
+                      allowHp ? nmvCostHp : nmvCost,
+                      nmvc, allowHp ? MvSubpelHighPrecision : MvSubpelLowPrecision);
+    ctx->nmvCostStack[0] = allowHp ? &ctx->nmvCostsHp[0][MV_MAX]                      // :470
+                                   : &ctx->nmvCosts[0][MV_MAX];
+    ctx->nmvCostStack[1] = allowHp ? &ctx->nmvCostsHp[1][MV_MAX]                      // :472
+                                   : &ctx->nmvCosts[1][MV_MAX];
+    if (allowIntrabc) {  // :475
+        std::int32_t* dvCost[2] = {&ctx->dvCost[0][MV_MAX], &ctx->dvCost[1][MV_MAX]};  // :476
+        buildNmvCostTable(ctx->dvJointCost, dvCost, ndvc, MvSubpelNone);               // :477
+    }
 }
 
 // ---------------------------------------------------------------------------

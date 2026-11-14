@@ -4315,3 +4315,142 @@ TEST_CASE("l16_rdo generateMdStage0Cand drives the full stage-0 chain") {
         CHECK(counts3[1] == 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-13: the md_config derivations + the MV-rate fill.
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo aomGetQmlevel / stillGetQmlevel derive the QM levels") {
+    // md_config_process.c:183-186: first + qindex * (last + 1 - first) / 256.
+    CHECK(l16_rdo::aomGetQmlevel(0, 0, 15) == 0);
+    CHECK(l16_rdo::aomGetQmlevel(255, 0, 15) == 15);
+    CHECK(l16_rdo::aomGetQmlevel(128, 0, 15) == 8);  // 128 * 16 / 256 = 8
+    CHECK(l16_rdo::aomGetQmlevel(64, 5, 15) == 7);  // 5 + 64 * 11 / 256 = 7? no:
+                                                     // 704/256 = 2 -> 7
+    CHECK(l16_rdo::aomGetQmlevel(255, 3, 12) == 12);  // 3 + 255 * 10 / 256 = 12
+    // :189-213: the degree-7 polynomial, round, clamp.
+    // qindex 0 -> the constant term 9.86922373 -> round 10.
+    CHECK(l16_rdo::stillGetQmlevel(0, 0, 15) == 10);
+    // NOTE: the polynomial is NOT monotone in qindex (it decays past its
+    // peak near q 10 - the still-image tuning); pin the round + clamps.
+    for (int q = 0; q <= 255; q++) {
+        const std::int32_t lvl = l16_rdo::stillGetQmlevel(q, 3, 12);
+        CHECK(lvl >= 3);
+        CHECK(lvl <= 12);
+    }
+    // The clamps bite at the band edges.
+        // The high clamp bites at the peak (q 0 rounds to 10, above band 4).
+    CHECK(l16_rdo::stillGetQmlevel(0, 3, 4) == 4);
+    // q 255 decays to ~4: inside [3, 8], no clamp.
+    CHECK(l16_rdo::stillGetQmlevel(255, 3, 8) == 4);
+}
+
+TEST_CASE("l16_rdo deriveIntraCoeffLevel / deriveInterCoeffLevel fold the ladder") {
+    using l16_rdo::INPUT_SIZE_240p_RANGE;
+    using l16_rdo::INPUT_SIZE_480p_RANGE;
+    using l16_rdo::INPUT_SIZE_720p_RANGE;
+    using l16_rdo::INPUT_SIZE_1080p_RANGE;
+    using l16_rdo::InputCoeffLvlMd;
+    using l16_rdo::VLOW_LVL_MD;
+    using l16_rdo::LOW_LVL_MD;
+    using l16_rdo::NORMAL_LVL_MD;
+    using l16_rdo::HIGH_LVL_MD;
+    // Intra: th ladder 25/50/150 at 1080p; 1.7x at 240p, 1.3x at <=480p,
+    // 1.2x at <=720p.
+    // qp 0 folds MAX(1, 0) = 1.
+    CHECK(l16_rdo::deriveIntraCoeffLevel(24, 0, INPUT_SIZE_1080p_RANGE) == VLOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(25, 0, INPUT_SIZE_1080p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(50, 0, INPUT_SIZE_1080p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(150, 0, INPUT_SIZE_1080p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(151, 0, INPUT_SIZE_1080p_RANGE) == HIGH_LVL_MD);
+    // 240p: th 42.5 -> truncates to 42; 85; 255.
+    CHECK(l16_rdo::deriveIntraCoeffLevel(42, 0, INPUT_SIZE_240p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(43, 0, INPUT_SIZE_240p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(85, 0, INPUT_SIZE_240p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(86, 0, INPUT_SIZE_240p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(255, 0, INPUT_SIZE_240p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(256, 0, INPUT_SIZE_240p_RANGE) == HIGH_LVL_MD);
+    // 480p: th 32.5 -> 32; 65; 195.
+    CHECK(l16_rdo::deriveIntraCoeffLevel(32, 0, INPUT_SIZE_480p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(33, 0, INPUT_SIZE_480p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(195, 0, INPUT_SIZE_480p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(196, 0, INPUT_SIZE_480p_RANGE) == HIGH_LVL_MD);
+    // 720p: th 30; 60; 180.
+    CHECK(l16_rdo::deriveIntraCoeffLevel(30, 0, INPUT_SIZE_720p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(31, 0, INPUT_SIZE_720p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(180, 0, INPUT_SIZE_720p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveIntraCoeffLevel(181, 0, INPUT_SIZE_720p_RANGE) == HIGH_LVL_MD);
+    // qp scaling: cmplx = var / MAX(1, qp).
+    CHECK(l16_rdo::deriveIntraCoeffLevel(2500, 10, INPUT_SIZE_1080p_RANGE) == HIGH_LVL_MD);  // 250 > 150
+    CHECK(l16_rdo::deriveIntraCoeffLevel(1000, 10, INPUT_SIZE_1080p_RANGE) == NORMAL_LVL_MD);  // 100
+    // Inter: th ladder 60/121/347 (5833/96=60, 5833/48=121, 16666/48=347).
+    CHECK(l16_rdo::deriveInterCoeffLevel(59, 0, INPUT_SIZE_1080p_RANGE) == VLOW_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(60, 0, INPUT_SIZE_1080p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(121, 0, INPUT_SIZE_1080p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(347, 0, INPUT_SIZE_1080p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(348, 0, INPUT_SIZE_1080p_RANGE) == HIGH_LVL_MD);
+    // 240p: th 102 (60*1.7 = 102); 205 (121*1.7 = 205.7 -> 205); 589
+    // (347*1.7 = 589.9 -> 589).
+    CHECK(l16_rdo::deriveInterCoeffLevel(102, 0, INPUT_SIZE_240p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(103, 0, INPUT_SIZE_240p_RANGE) == LOW_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(589, 0, INPUT_SIZE_240p_RANGE) == NORMAL_LVL_MD);
+    CHECK(l16_rdo::deriveInterCoeffLevel(590, 0, INPUT_SIZE_240p_RANGE) == HIGH_LVL_MD);
+}
+
+TEST_CASE("l16_rdo getRelativeDistMd carries the l5 twin") {
+    l16_rdo::OrderHintInfoMd oh = {};
+    oh.enableOrderHint = 0;
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 5, 9) == 0);  // disabled: 0
+    oh.enableOrderHint = 1;
+    oh.orderHintBits = 4;
+    // a - b = -4; m = 8: (-4 & 7) - (-4 & 8) = 4 - 0 = 4.
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 5, 9) == -4);
+    // a - b = 4: (4 & 7) - (4 & 8) = 4 - 0 = 4.
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 9, 5) == 4);
+    // a - b = 7 (the wrap boundary): (7 & 7) - (7 & 8) = 7 - 0 = 7.
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 15, 8) == 7);
+    // a - b = 8: (8 & 7) - (8 & 8) = 0 - 8 = -8.
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 8, 0) == -8);
+    // bits 1: m = 1: diff 1 -> (1 & 0) - (1 & 1) = -1.
+    oh.orderHintBits = 1;
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 1, 0) == -1);
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 0, 1) == -1);
+    CHECK(l16_rdo::getRelativeDistMd(&oh, 1, 0) == -1);
+}
+
+TEST_CASE("l16_rdo estimateMvRate fills the MV cost tables") {
+    // The NmvContext fixtures: zeroed contexts give deterministic costs.
+    l16_rdo::NmvContext nmvc = {};
+    l16_rdo::NmvContext ndvc = {};
+    // approx_inter_rate: the zero-fill + the nmv_costs stack arm.
+    l16_rdo::NmvRateCtx ctx;
+    std::memset(&ctx, 0xAA, sizeof(ctx));
+    estimateMvRate(&ctx, true, false, false, &nmvc, &ndvc);
+    for (int j = 0; j < MV_JOINTS; j++) CHECK(ctx.nmvVecCost[j] == 0);
+    for (int r = 0; r < 2; r++)
+        for (int i = 0; i < MV_VALS; i++) CHECK(ctx.nmvCosts[r][i] == 0);
+    CHECK(ctx.nmvCostStack[0] == &ctx.nmvCosts[0][MV_MAX]);
+    CHECK(ctx.nmvCostStack[1] == &ctx.nmvCosts[1][MV_MAX]);
+    // The full path: the landed buildNmvCostTable twin fills; the stack
+    // points at the selected pair. With a zeroed context every cost is the
+    // zero-prob rate; pin the structure (non-aliasing stacks + hp select).
+    std::memset(&ctx, 0xAA, sizeof(ctx));
+    estimateMvRate(&ctx, false, false, false, &nmvc, &ndvc);
+    CHECK(ctx.nmvCostStack[0] == &ctx.nmvCosts[0][MV_MAX]);
+    CHECK(ctx.nmvCostStack[1] == &ctx.nmvCosts[1][MV_MAX]);
+    CHECK(ctx.nmvCostStack[0] != &ctx.nmvCostsHp[0][MV_MAX]);
+    // The hp select: the stack points at the hp pair.
+    std::memset(&ctx, 0xAA, sizeof(ctx));
+    estimateMvRate(&ctx, false, true, false, &nmvc, &ndvc);
+    CHECK(ctx.nmvCostStack[0] == &ctx.nmvCostsHp[0][MV_MAX]);
+    CHECK(ctx.nmvCostStack[1] == &ctx.nmvCostsHp[1][MV_MAX]);
+    // allow_intrabc: the dv tables fill from the ndvc context (non-zero
+    // costs with the zeroed context? the zero cdf gives EC_MIN_PROB rates).
+    std::memset(&ctx, 0xAA, sizeof(ctx));
+    estimateMvRate(&ctx, false, false, true, &nmvc, &ndvc);
+    // The dv stack arm wrote into dvCost via the local pointer pair.
+    CHECK(ctx.dvJointCost[0] != (std::int32_t)0xAAAAAAAA);
+    // allow_intrabc false leaves the dv tables at the poison.
+    std::memset(&ctx, 0xAA, sizeof(ctx));
+    estimateMvRate(&ctx, false, false, false, &nmvc, &ndvc);
+    CHECK(ctx.dvJointCost[0] == (std::int32_t)0xAAAAAAAA);
+}

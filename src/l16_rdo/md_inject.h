@@ -30,6 +30,10 @@
 //                                           mode_decision.c:3564-3632
 //   A4E-12 generate_md_stage_0_cand + the classification walk
 //                                           mode_decision.c:3634-3745
+//   A4E-13 the md_config_process.c derivations + the MV-rate fill
+//                                           md_config_process.c:183-213,
+//                                           :383-398, :623-681 +
+//                                           md_rate_estimation.c:449-479
 #pragma once
 
 #include <cstdint>
@@ -571,5 +575,75 @@ std::int32_t generateMdStage0Cand(
     std::uint32_t sqSize, bool paletteIndUvAvail, const std::int32_t* paletteBestUvMode,
     const std::int32_t* paletteBestUvAngle, const std::uint8_t* paletteSizeArray0,
     const void* paletteCandArray, std::size_t paletteStride, std::int32_t reducedTxSet);
+
+// ---------------------------------------------------------------------------
+// A4E-13: the md_config_process.c pure config derivations + the MV-rate
+// fill (md_config_process.c:183-213, :383-398, :623-681 +
+// md_rate_estimation.c:449-479).
+// ---------------------------------------------------------------------------
+
+// QINDEX_RANGE (definitions.h; the landed quantizer surface uses 256).
+constexpr int kQindexRangeMd = 256;
+
+// aom_get_qmlevel (md_config_process.c:183-186, verbatim).
+std::int32_t aomGetQmlevel(std::int32_t qindex, std::int32_t first, std::int32_t last);
+
+// svt_av1_still_get_qmlevel (:189-213, verbatim): the degree-7 polynomial
+// over the still-image coefficients, round-half-away at (int), CLIP3.
+std::int32_t stillGetQmlevel(std::int32_t qindex, std::int32_t min, std::int32_t max);
+
+// InputCoeffLvl (definitions.h:262-268, verbatim order).
+enum InputCoeffLvlMd {
+    VLOW_LVL_MD = 0,
+    LOW_LVL_MD,
+    NORMAL_LVL_MD,
+    HIGH_LVL_MD,
+    INVALID_LVL_MD = ~0,
+};
+
+// derive_intra_coeff_level (:623-652): the complexity fold
+// pic_avg_variance / MAX(1, qp) against the COEFF_LVL_INTRA_TH_* ladder
+// (definitions.h:254-256) with the resolution-scaled arms (:630-642).
+InputCoeffLvlMd deriveIntraCoeffLevel(std::uint64_t picAvgVariance, std::int32_t qp,
+                                      ResolutionRange inputResolution);
+
+// derive_inter_coeff_level (:654-681): the same fold over norm_me_dist
+// against the COEFF_LVL_INTER_TH_* ladder (definitions.h:258-260).
+InputCoeffLvlMd deriveInterCoeffLevel(std::uint64_t normMeDist, std::int32_t qp,
+                                      ResolutionRange inputResolution);
+
+// OrderHintInfo (av1_structs.h:79-96): the two fields get_relative_dist
+// reads (the landed l5 amvp.h:314-320 twin, module-boundary duplication).
+struct OrderHintInfoMd {
+    std::uint8_t enableOrderHint;
+    std::uint8_t enableJntComp;
+    std::uint8_t enableRefFrameMvs;
+    std::uint8_t orderHintBits;
+};
+
+// get_relative_dist (md_config_process.c:383-398, verbatim; the landed twin
+// is l5 amvp.cpp getRelativeDist).
+std::int32_t getRelativeDistMd(const OrderHintInfoMd* oh, std::int32_t a, std::int32_t b);
+
+// The MV-rate context fields svt_aom_estimate_mv_rate fills
+// (md_rate_estimation.c:449-479; the MdRateEstimationContext's MV family -
+// the landed rate_est.h context parks it, so the fill threads as the
+// carrier).
+struct NmvRateCtx {
+    std::int32_t nmvVecCost[MV_JOINTS];       // :451/:466 out
+    std::int32_t nmvCosts[2][MV_VALS];        // :452/:461-462 out
+    std::int32_t nmvCostsHp[2][MV_VALS];      // :463-464 out
+    std::int32_t* nmvCostStack[2];            // :453-454/:470-473 out
+    std::int32_t dvCost[2][MV_VALS];          // :476 out
+    std::int32_t dvJointCost[MV_JOINTS];      // :477 out
+};
+
+// svt_aom_estimate_mv_rate (md_rate_estimation.c:449-479, verbatim over the
+// carrier): approx_inter_rate zeroes the tables and points the stack at
+// nmv_costs; else the landed buildNmvCostTable twin fills from the fc
+// nmvc/ndvc contexts (allow_intrabc gates the dv fill). allow_high_
+// precision_mv selects the hp pair.
+void estimateMvRate(NmvRateCtx* ctx, bool approxInterRate, bool allowHighPrecisionMv, bool allowIntrabc,
+                    const NmvContext* nmvc, const NmvContext* ndvc);
 
 }  // namespace l16_rdo
