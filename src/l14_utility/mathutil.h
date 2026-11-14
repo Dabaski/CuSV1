@@ -194,6 +194,68 @@ constexpr T addOffsetOrNull(T base, std::int32_t offset) {
     return base ? base + offset : nullptr;
 }
 
+// AOM_LEFT_TOP_MARGIN_PX / AOM_LEFT_TOP_MARGIN_SCALED - definitions.h:81-:82
+// verbatim. The constants the macros fold: AOM_INTERP_EXTEND (definitions.h:80),
+// AOM_BORDER_IN_PIXELS (pic_buffer_desc.h:229, 288) and SCALE_SUBPEL_BITS
+// (definitions.h:441).
+constexpr std::int32_t kAomInterpExtend = 4;
+constexpr std::int32_t kAomBorderInPixels = 288;
+constexpr std::int32_t kScaleSubpelBits = 10;
+constexpr std::int32_t aomLeftTopMarginPx(std::int32_t subsampling) {
+    return (kAomBorderInPixels >> subsampling) - kAomInterpExtend;
+}
+constexpr std::int32_t aomLeftTopMarginScaled(std::int32_t subsampling) {
+    return aomLeftTopMarginPx(subsampling) << kScaleSubpelBits;
+}
+
+// IS_SFRAME_FLEXIBLE_INSERT - definitions.h:2184-:2185 verbatim. The two
+// modes are the EbSFrameMode API enum (EbSvtAv1Enc.h:166-:169):
+// SFRAME_FLEXIBLE_BASE = 3, SFRAME_DEC_POSI_BASE = 4.
+constexpr std::int32_t kSframeFlexibleBase = 3;
+constexpr std::int32_t kSframeDecPosiBase = 4;
+constexpr bool isSframeFlexibleInsert(std::int32_t mode) {
+    return mode == kSframeFlexibleBase || mode == kSframeDecPosiBase;
+}
+
+// AOM_BLEND_A64_ROUND_BITS / AOM_BLEND_A64_MAX_ALPHA - definitions.h:1247-:1248.
+constexpr std::int32_t kAomBlendA64RoundBits = 6;
+constexpr std::int32_t kAomBlendA64MaxAlpha = 1 << kAomBlendA64RoundBits;  // 64
+
+// AOM_BLEND_A64 - definitions.h:1250-:1253 verbatim: the alpha-weighted
+// two-tap blend folded through ROUND_POWER_OF_TWO (definitions.h:457,
+// ((value + ((1 << n) >> 1))) >> n) at n = 6.
+constexpr std::int32_t aomBlendA64(std::int32_t a, std::int32_t v0, std::int32_t v1) {
+    return (a * v0 + (kAomBlendA64MaxAlpha - a) * v1 + ((1 << kAomBlendA64RoundBits) >> 1)) >>
+           kAomBlendA64RoundBits;
+}
+
+// AOM_BLEND_AVG - definitions.h:1254 verbatim: the plain two-tap average.
+constexpr std::int32_t aomBlendAvg(std::int32_t v0, std::int32_t v1) {
+    return (v0 + v1 + ((1 << 1) >> 1)) >> 1;
+}
+
+// IS_2D_TRANSFORM - definitions.h:1101 verbatim. IDTX is the 9th entry of
+// the TxType enum (definitions.h:1020-:1047: DCT_DCT = 0 .. FLIPADST_ADST
+// = 8, IDTX = 9, the 1D types after).
+constexpr std::int32_t kIdtx = 9;
+constexpr bool is2dTransform(std::int32_t tx_type) {
+    return tx_type < kIdtx;
+}
+
+// FWD_RF_OFFSET / BWD_RF_OFFSET - definitions.h:1393-:1394 verbatim.
+// LAST_FRAME = 1 and BWDREF_FRAME = 5 from the frame-type enum
+// (definitions.h:1357-:1386: NONE_FRAME = -1, INTRA_FRAME = 0, LAST_FRAME
+// = 1, LAST2 = 2, LAST3 = 3, GOLDEN = 4, BWDREF = 5, ALTREF2 = 6,
+// ALTREF = 7).
+constexpr std::int32_t kLastFrame = 1;
+constexpr std::int32_t kBwdrefFrame = 5;
+constexpr std::int32_t fwdRfOffset(std::int32_t ref) {
+    return ref - kLastFrame;
+}
+constexpr std::int32_t bwdRfOffset(std::int32_t ref) {
+    return ref - kBwdrefFrame;
+}
+
 // lcg_next - random.h:23-:26 verbatim: advance and return the full
 // 32-bit state.
 std::uint32_t lcgNext(std::uint32_t* state);

@@ -403,6 +403,53 @@ TEST_CASE("addOffsetOrNull returns the offset base or null") {
     CHECK(l14_utility::addOffsetOrNull<int*>(nullptr, 4) == nullptr);
 }
 
+// definitions.h scalar helpers, second batch (D1b).
+TEST_CASE("aomLeftTopMarginPx folds the 288 border down by the interp extend") {
+    CHECK(l14_utility::aomLeftTopMarginPx(0) == 284);   // 288 - 4
+    CHECK(l14_utility::aomLeftTopMarginPx(1) == 140);   // 144 - 4
+    CHECK(l14_utility::aomLeftTopMarginPx(2) == 68);    // 72 - 4
+}
+
+TEST_CASE("aomLeftTopMarginScaled shifts into subpel resolution") {
+    CHECK(l14_utility::aomLeftTopMarginScaled(0) == 290816);  // 284 << 10
+    CHECK(l14_utility::aomLeftTopMarginScaled(1) == 143360);  // 140 << 10
+}
+
+TEST_CASE("isSframeFlexibleInsert admits only modes 3 and 4") {
+    CHECK(!l14_utility::isSframeFlexibleInsert(1));
+    CHECK(!l14_utility::isSframeFlexibleInsert(2));
+    CHECK(l14_utility::isSframeFlexibleInsert(3));
+    CHECK(l14_utility::isSframeFlexibleInsert(4));
+    CHECK(!l14_utility::isSframeFlexibleInsert(5));
+}
+
+TEST_CASE("aomBlendA64 is the alpha-64 weighted round of the two taps") {
+    // a=64 all tap0; a=0 all tap1; a=32 half/half folds the +32 rounding.
+    CHECK(l14_utility::aomBlendA64(64, 100, 200) == 100);  // (6400 + 32) >> 6 = 100
+    CHECK(l14_utility::aomBlendA64(0, 100, 200) == 200);   // (12800 + 32) >> 6 = 200
+    CHECK(l14_utility::aomBlendA64(32, 100, 101) == 101);  // (3200 + 3232 + 32) >> 6 = 101
+    // Remainder-63 fixture: sum 4127, (4127 + 32) >> 6 = 64 -- the +32
+    // half-round is the only thing pushing 63.98 up to 64.
+    CHECK(l14_utility::aomBlendA64(1, 95, 64) == 64);
+}
+
+TEST_CASE("aomBlendAvg is the two-tap average") {
+    CHECK(l14_utility::aomBlendAvg(10, 20) == 15);
+    CHECK(l14_utility::aomBlendAvg(10, 21) == 16);  // (31 + 1) >> 1, rounds half up
+}
+
+TEST_CASE("is2dTransform admits only the 2D tx types below IDTX(9)") {
+    for (int t = 0; t < 9; ++t) CHECK(l14_utility::is2dTransform(t));
+    for (int t = 9; t < 16; ++t) CHECK(!l14_utility::is2dTransform(t));
+}
+
+TEST_CASE("fwdRfOffset/bwdRfOffset are offsets from LAST/BWDREF") {
+    CHECK(l14_utility::fwdRfOffset(1) == 0);   // LAST_FRAME
+    CHECK(l14_utility::fwdRfOffset(4) == 3);   // GOLDEN_FRAME - LAST_FRAME
+    CHECK(l14_utility::bwdRfOffset(5) == 0);   // BWDREF_FRAME
+    CHECK(l14_utility::bwdRfOffset(7) == 2);   // ALTREF_FRAME - BWDREF_FRAME
+}
+
 // multiply_mat - mathutils.h:111-125. [[1,2,3],[4,5,6]] * [[7,8],[9,10],
 // [11,12]] = [[58,64],[139,154]], computed independently.
 TEST_CASE("multiplyMat computes a 2x3 by 3x2 product") {
