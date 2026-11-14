@@ -90,4 +90,12 @@ void* svtAomMemset16(void* dest, std::int32_t val, std::size_t length) {
     return dest;
 }
 
+// EB_DELETE_UNCHECKED - object.h:48-:53 verbatim body.
+void ebDeleteUnchecked(EbBaseObject* pobj) {
+    if (pobj->dctor) {
+        pobj->dctor(pobj);
+    }
+    svtAomFree(pobj);
+}
+
 }  // namespace l14_utility

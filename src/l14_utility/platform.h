@@ -72,4 +72,25 @@ void svtAomFree(void* memblk);
 // returns dest.
 void* svtAomMemset16(void* dest, std::int32_t val, std::size_t length);
 
+// ------------------------------------------------------------------
+// object.h base-object helpers (OB1).
+// ------------------------------------------------------------------
+
+// EbDctor - object.h:46 verbatim: the object destructor signature, the
+// FIRST member of every EB_NEW-allocated object.
+typedef void (*EbDctor)(void* pobj);
+
+// EbBaseObject - the destructor-carrying object head the EB_DELETE
+// family operates on (the dctor-first-member layout object.h:48-:53
+// assumes).
+struct EbBaseObject {
+    EbDctor dctor;
+};
+
+// EB_DELETE_UNCHECKED - object.h:48-:53 verbatim body: run the
+// destructor when present, then free the object through the landed
+// svt_aom_free. The EB_NEW/EB_DELETE/EB_DELETE_PTR_ARRAY macro shells
+// (object.h:58-:99) are PARKED named (macro-over-malloc + EB_CALLOC).
+void ebDeleteUnchecked(EbBaseObject* pobj);
+
 }  // namespace l14_utility
