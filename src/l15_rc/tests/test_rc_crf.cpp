@@ -193,3 +193,114 @@ TEST_CASE("crf_adjust_active_best_and_worst gates the qdelta on !intra") {
         CHECK(awq == 150);
     }
 }
+// ---- A9E S15: rc_crf_cqp.c crf_qindex_calc (:193-370) ----
+// KB (rc_crf_cqp.c:20) = 400; CONST_SQRT2 (utility.h:166) = 1.4142135...
+// The r0 walls thread (r0Qps, tplGroupSize, usedTplFrameNum,
+// inputResolution, ladMg, refIntraPercentage, the two list-[0] base qs,
+// qpScaleCompressStrength); is_highest_layer rides the carrier.
+
+TEST_CASE("crf_qindex_calc's r0 scaling arms") {
+    namespace rc = l15_rc;
+    // The KEY frame: r0 /= adj / islice-div; kf_boost from r0 with the
+    // -1 frames_to_key band and the used_tpl_frame_num * 400 clamp.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;  // KEY
+        pcs.temporalLayerIndex = 0;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.isHighestLayer = true;
+        pcs.tplCtrls.r0AdjustFactor = 2.0;
+        const int q = rc::crfQindexCalc(rcCtl, pcs, 100, 8, true /* r0Qps */, 10, 20, 2, false, 0, 90, 0, 0, 0, 0);
+        // r0 -> 100/2/2 = 25 (islice div 2 at hl 2); kf_boost =
+        // getCqpKfBoostFromR0(25, -1, 2): the -1 band -> factor 7 ->
+        // 4 * (75 + 17 * 7) / 25 = rint(19.12) = 19; max_boost = 20 * 400
+        // = 8000 -> no clamp. r0Qps -> the qstep arm: weight r0_weight[0]
+        // (intra) 0.75 (r0_weight_idx = !intra + !!tl = 0); qstep_ratio =
+        // sqrt(25) * 0.75 * 1.0 = 3.75; qindex_from_qstep = walk from
+        // 100 while q/q(100) > 3.75; the intra arm skips the arf write.
+        CHECK(std::fabs(pcs.r0 - 25.0) < 1e-9);
+        // getCqpKfBoostFromR0(25, -1, 2): the -1 band -> factor 7 -> the
+        // 720p band's 3 * (75 + 17 * 7) / 25 = 23.
+        CHECK(rcCtl.kfBoost == 23);
+        CHECK(pcs.bottomIndex >= 10);
+        CHECK(pcs.bottomIndex <= 100);
+        CHECK(q == pcs.bottomIndex);
+    }
+    // The INTER qstep arm: the r0 weight for a base-layer frame, the
+    // arf_q write and the lad_mg weight bump.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 0;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.isHighestLayer = true;
+        const int q = rc::crfQindexCalc(rcCtl, pcs, 100, 8, true, 2, 20, 2, false, 0, 90, 0, 0, 0, 0);
+        // The gfu arm: r0 unchanged (no adj factor); num_stats = 2 + 4 =
+        // 6; min_boost_factor = 1 << 1 = 2; gfu_boost =
+        // getGfuBoostFromR0Lap(2, 10, 100, 6): sqrt(6) = 2.449 -> in
+        // [2,10] -> (200 + 24.49)/100 -> rint(2.2449) = 2.
+        CHECK(rcCtl.gfuBoost == 2);
+        // qstep: weight r0_weight[1] (0.9) -> ratio sqrt(100)*0.9 = 9.0;
+        // the qstep qindex from 100: >= 100 -> abq clamps to 100; the
+        // arf_q = qstep (NOT the ref 90).
+        CHECK(rcCtl.arfQ >= 100);
+        CHECK(pcs.bottomIndex == 100);
+        CHECK(q == 100);
+    }
+}
+
+TEST_CASE("crf_qindex_calc's ref-based arm and the pyramid weights") {
+    namespace rc = l15_rc;
+    // The non-qstep arm (r0Qps false) on a NON-leaf base: the
+    // GF_ARF_LOW weight walk.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 2;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.isHighestLayer = false;
+        pcs.refList1CountTry = 1;  // the B-slice list-1 max arm
+        const int q = rc::crfQindexCalc(rcCtl, pcs, 120, 8, false, 2, 20, 2, false, 0, 90, 95, 0, 0, 0);
+        // The r0 arms: not intra, not qstep -> only the gfu boost.
+        // The ref-based arm: is_intrl_arf_boost (tl 2 > 0 && !leaf);
+        // arf_q = max(90, 95) = 95; ref_tmp = max(0, 0) = 0 (both tmp
+        // layers threaded 0); delta = 2 -> GF_ARF_LOW w1 100, w2 100
+        // (hl 2): abq = (100*95 + 100*120 + 100) / 200 = 107 (twice:
+        // 107 -> (100*107 + 12000 + 100)/200 = 113); the tl floor
+        // MAX(113, 95) = 113; the adjust (INTER_NORMAL 1.0, INTER) ...
+        CHECK(rcCtl.arfQ == 95);
+        CHECK(q >= 113);
+        CHECK(pcs.bottomIndex == q);
+        CHECK(pcs.topIndex >= q);
+    }
+    // The tl floor: temporal_layer > 0 pulls abq to arf_q when lower.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.bestQuality = 10;
+        rcCtl.worstQuality = 200;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.temporalLayerIndex = 1;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.isHighestLayer = true;  // leaf -> rf INTER_NORMAL; no ref arm
+        const int q = rc::crfQindexCalc(rcCtl, pcs, 20, 8, false, 2, 20, 2, false, 0, 90, 0, 0, 0, 0);
+        // abq = cq_level 20; tl 1 -> MAX(20, arf_q 90) = 90; the adjust:
+        // INTER_NORMAL factor 1.0 -> small qdelta; the clamps.
+        CHECK(rcCtl.arfQ == 90);
+        CHECK(q >= 90);
+        CHECK(pcs.bottomIndex == q);
+    }
+}

@@ -243,6 +243,9 @@ struct PcsCarrier {
     int transitionPresent;           // ppcs->transition_present
     bool isRef;                      // ppcs->is_ref
 
+    // the A9E crf_qindex_calc wall.
+    bool isHighestLayer;             // ppcs->is_highest_layer
+
     // the A9D twopass-postencode wall (pass2_strategy.c:1063-1269).
     int layerDepth;                  // ppcs->layer_depth
 
@@ -1031,6 +1034,28 @@ int crfFrameTypeQdelta(const RcControl& rc, int rfLvl, int q, int bitDepth, int 
 // (no extend arms, unlike the org twin), then the two clamps.
 void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, int rfLevel, int* activeWorst,
                                         int* activeBest, int bitDepth);
+
+// ---- A9E S15: rc_crf_cqp.c crf_qindex_calc (:193-370) ----
+
+// KB (rc_crf_cqp.c:20).
+constexpr int kCrfKb = 400;
+
+// crf_qindex_calc (:193-370): static in the reference; exported for
+// testability. The one-pass CRF qindex: the r0 scaling arms (the KEY
+// islice-div arm with the used_tpl_frame_num * KB clamp; the qstep-gated
+// base-frame arm), the gfu boost (the CONST_SQRT2 min_boost_factor
+// quirk), the qstep arm (the r0 weight, the lad_mg bump, the compress
+// clamp, the landed getQIndexFromQstepRatio) or the ref-based arm (the
+// arf_q seed, the GF_ARF_LOW weight walk with the hl==5
+// ref_intra_percentage bump), the tl arf_q floor, the S14 adjust and
+// the top/bottom writes. The r0 walls thread (r0Qps, tplGroupSize,
+// usedTplFrameNum, inputResolution, ladMg, refIntraPercentage, the two
+// list-[0] base qs + tmp layers, qpScaleCompressStrength);
+// is_highest_layer rides the carrier.
+int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool r0Qps, int tplGroupSize,
+                  std::uint32_t usedTplFrameNum, int inputResolution, bool ladMg, int refIntraPercentage,
+                  int ref0BaseQIdx, int ref1BaseQIdx, int ref0TmpLayer, int ref1TmpLayer,
+                  int qpScaleCompressStrength);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

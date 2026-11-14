@@ -3860,6 +3860,122 @@ void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, i
     *activeWorst = activeWorstQuality;
 }
 
+// ---- A9E S15: rc_crf_cqp.c crf_qindex_calc (:193-370) ----
+
+// crf_qindex_calc (rc_crf_cqp.c:193-370): verbatim.
+int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool r0Qps, int tplGroupSize,
+                  std::uint32_t usedTplFrameNum, int inputResolution, bool ladMg, int refIntraPercentage,
+                  int ref0BaseQIdx, int ref1BaseQIdx, int ref0TmpLayer, int ref1TmpLayer,
+                  int qpScaleCompressStrength) {
+    const int cqLevel = qindex;
+    int activeBestQuality = 0;
+    int activeWorstQuality = qindex;
+
+    const std::uint8_t temporalLayer = (std::uint8_t)pcs.temporalLayerIndex;
+    const std::uint8_t hierarchicalLevels = (std::uint8_t)pcs.hierarchicalLevels;
+    const int leafFrame = pcs.isHighestLayer;
+    const int isIntrlArfBoost = (temporalLayer > 0 && !leafFrame);
+
+    const int rfLevel = (frameIsIntraOnly(pcs.frameType)) ? 5 /* KF_STD */
+        : (temporalLayer == 0)                            ? 4 /* GF_ARF_STD */
+        : !leafFrame                                      ? 3 /* GF_ARF_LOW */
+                                                          : 0 /* INTER_NORMAL */;
+
+    // Set qindex calc method; r0-based using qstep or ref-frame based
+    const bool useQstepBasedQCalc = r0Qps;
+    // Since many frames can be processed at the same time, storing/using
+    // arf_q in rc param is not sufficient and will create a run to run.
+    // So, for each frame, arf_q is updated based on the qp of its
+    // references.
+    rc.arfQ = ref0BaseQIdx;
+    if (pcs.sliceType == kBslice && pcs.refList1CountTry) {
+        rc.arfQ = std::max(rc.arfQ, ref1BaseQIdx);
+    }
+    // r0 scaling
+    if (frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.tplCtrls.r0AdjustFactor) {
+            pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+        }
+        // Scale r0 based on the GOP structure
+        pcs.r0 /= kTplHlIsliceDivFactor[hierarchicalLevels];
+
+        // when frames_to_key not available, i.e. in 1 pass encoding
+        rc.kfBoost = getCqpKfBoostFromR0(pcs.r0, -1, inputResolution);
+        const int maxBoost = (int)usedTplFrameNum * kCrfKb;
+        rc.kfBoost = rc.kfBoost < maxBoost ? rc.kfBoost : maxBoost;
+    } else {
+        if (useQstepBasedQCalc) {
+            if (pcs.tplCtrls.r0AdjustFactor) {
+                pcs.r0 /= pcs.tplCtrls.r0AdjustFactor;
+                // Scale r0 based on the GOP structure
+                pcs.r0 /= kTplHlBaseFrameDivFactor[hierarchicalLevels];
+            }
+        }
+        const int numStatsRequiredForGfuBoost = tplGroupSize + (1 << hierarchicalLevels);
+        double minBoostFactor = 1 << (hierarchicalLevels >> 1);
+        if (hierarchicalLevels & 1) {
+            minBoostFactor *= 1.4142135623730950488016887242097 /* CONST_SQRT2, utility.h:166 */;
+        }
+        rc.gfuBoost = getGfuBoostFromR0Lap(minBoostFactor, kMaxGfuBoostFactor, pcs.r0,
+                                           numStatsRequiredForGfuBoost);
+    }
+
+    if (useQstepBasedQCalc) {
+        const unsigned int r0WeightIdx = !frameIsIntraOnly(pcs.frameType) + !!temporalLayer;
+        double weight = kR0Weight[r0WeightIdx];
+        // adjust the weight for base layer frames with shorter minigops
+        if (ladMg && !frameIsIntraOnly(pcs.frameType) &&
+            ((std::uint32_t)tplGroupSize < (std::uint32_t)(2 << hierarchicalLevels))) {
+            weight = std::min(weight + 0.1, 1.0);
+        }
+
+        double qstepRatio = std::sqrt(pcs.r0) * weight * kQpScaleCompressWeight[qpScaleCompressStrength];
+        if (qpScaleCompressStrength) {
+            // clamp qstep_ratio so it doesn't get past the weight value
+            qstepRatio = std::min(weight, qstepRatio);
+        }
+
+        const int qindexFromQstepRatio = getQIndexFromQstepRatio(qindex, qstepRatio, bitDepth);
+        if (!frameIsIntraOnly(pcs.frameType)) {
+            rc.arfQ = qindexFromQstepRatio;
+        }
+        activeBestQuality = std::min(std::max(qindexFromQstepRatio, rc.bestQuality), qindex);
+        activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+    } else {
+        activeBestQuality = cqLevel;
+
+        if (isIntrlArfBoost && !frameIsIntraOnly(pcs.frameType) && !leafFrame) {
+            std::uint8_t refTmpLayer = (std::uint8_t)ref0TmpLayer;
+            if (pcs.sliceType == kBslice && pcs.refList1CountTry) {
+                refTmpLayer = std::max(refTmpLayer, (std::uint8_t)ref1TmpLayer);
+            }
+            activeBestQuality = rc.arfQ;
+            std::int8_t tmpLayerDelta = (std::int8_t)temporalLayer - (std::int8_t)refTmpLayer;
+            if (rfLevel == 3 /* GF_ARF_LOW */) {
+                int w1 = kNonBaseQindexWeightRef[hierarchicalLevels];
+                int w2 = kNonBaseQindexWeightWq[hierarchicalLevels];
+
+                if (temporalLayer > 0 && hierarchicalLevels == 5) {
+                    w1 += refIntraPercentage;
+                }
+
+                while (tmpLayerDelta--) {
+                    activeBestQuality =
+                        (w1 * activeBestQuality + (w2 * cqLevel) + ((w1 + w2) / 2)) / (w1 + w2);
+                }
+            }
+        }
+    }
+
+    if (temporalLayer) {
+        activeBestQuality = std::max(activeBestQuality, rc.arfQ);
+    }
+    crfAdjustActiveBestAndWorstQuality(pcs, rc, rfLevel, &activeWorstQuality, &activeBestQuality, bitDepth);
+    pcs.topIndex = activeWorstQuality;
+    pcs.bottomIndex = activeBestQuality;
+    return activeBestQuality;
+}
+
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
     rcParam.kfGroupBits = twopass.kfGroupBits;
