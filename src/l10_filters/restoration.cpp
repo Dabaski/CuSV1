@@ -1,4 +1,4 @@
-﻿#include <algorithm>
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 
@@ -640,13 +640,14 @@ void getStripeBoundaryInfo(const RestorationTileLimits* limits, const Av1PixelRe
     }
 }
 
-// setup_processing_stripe_boundary (restoration.c:249-:332). 1:1 with the
-// REAL_PTR calls folded to identity (use_highbd asserted 0; the uint16
-// line buffers and the << use_highbd line-size widening stay in the port).
+// setup_processing_stripe_boundary (restoration.c:249-:332). 1:1. REAL_PTR
+// folds to the port's real-address alias (the A8R precedent): at highbd the
+// data offsets are ELEMENT strides through a uint16 view and the boundary
+// buffer offset (buf_off << use_highbd) is buf_off ELEMENTS; the memcpy
+// byte count stays line_width << 1.
 void setupProcessingStripeBoundary(const RestorationTileLimits* limits, const RestorationStripeBoundaries* rsb,
     std::int32_t rsb_row, std::int32_t use_highbd, std::int32_t h, std::uint8_t* data8, std::int32_t data_stride,
     RestorationLineBuffers* rlbs, std::int32_t copy_above, std::int32_t copy_below, std::int32_t opt) {
-    assert(use_highbd == 0 && "highbd stripe-boundary path parked (LR3)");
     // Offsets within the line buffers. The buffer logically starts at column
     // -RESTORATION_EXTRA_HORZ so the 1st column (at x0 - RESTORATION_EXTRA_HORZ)
     // has column x0 in the buffer.
@@ -656,19 +657,35 @@ void setupProcessingStripeBoundary(const RestorationTileLimits* limits, const Re
     const std::int32_t line_size  = line_width << use_highbd;
 
     const std::int32_t data_x0 = limits->h_start - restorationExtraHorz;
+    // The lowbd branch walks byte pointers (data8 + element offsets); the
+    // highbd branch walks uint16 element pointers (the port's real-address
+    // alias: the reference's half-pointer arithmetic folds to uint16
+    // element indexing, rows advanced in ELEMENTS).
 
     if (!opt) {
         if (copy_above) {
-            std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
-
-            for (std::int32_t i = -restorationBorder; i < 0; ++i) {
-                const std::int32_t buf_row = rsb_row + std::max(i + restorationCtxVert, 0);
-                const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
-                const std::uint8_t* buf     = rsb->stripe_boundary_above + buf_off;
-                std::uint8_t*       dst8    = data8_tl + i * data_stride;
-                // Save old pixels, then replace with data from stripe_boundary_above
-                std::memcpy(rlbs->tmp_save_above[i + restorationBorder], dst8, line_size);
-                std::memcpy(dst8, buf, line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
+                for (std::int32_t i = -restorationBorder; i < 0; ++i) {
+                    const std::int32_t buf_row = rsb_row + std::max(i + restorationCtxVert, 0);
+                    const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
+                    const std::uint8_t* buf = rsb->stripe_boundary_above + buf_off;
+                    std::uint8_t*       dst8 = data8_tl + i * data_stride;
+                    // Save old pixels, then replace with data from stripe_boundary_above
+                    std::memcpy(rlbs->tmp_save_above[i + restorationBorder], dst8, line_size);
+                    std::memcpy(dst8, buf, line_size);
+                }
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                const std::uint16_t* buf16 = reinterpret_cast<const std::uint16_t*>(rsb->stripe_boundary_above);
+                for (std::int32_t i = -restorationBorder; i < 0; ++i) {
+                    const std::int32_t buf_row = rsb_row + std::max(i + restorationCtxVert, 0);
+                    const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
+                    std::uint16_t* dst16 = data16 + data_x0 + (limits->v_start + i) * data_stride;
+                    // Save old pixels, then replace with data from stripe_boundary_above
+                    std::memcpy(rlbs->tmp_save_above[i + restorationBorder], dst16, line_size);
+                    std::memcpy(dst16, buf16 + buf_off, line_size);
+                }
             }
         }
 
@@ -677,49 +694,75 @@ void setupProcessingStripeBoundary(const RestorationTileLimits* limits, const Re
         // for i = 0, 1, 2.
         if (copy_below) {
             const std::int32_t stripe_end = limits->v_start + h;
-            std::uint8_t*      data8_bl   = data8 + data_x0 + stripe_end * data_stride;
-
-            for (std::int32_t i = 0; i < restorationBorder; ++i) {
-                const std::int32_t buf_row = rsb_row + std::min(i, restorationCtxVert - 1);
-                const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
-                const std::uint8_t* src     = rsb->stripe_boundary_below + buf_off;
-
-                std::uint8_t* dst8 = data8_bl + i * data_stride;
-                // Save old pixels, then replace with data from stripe_boundary_below
-                std::memcpy(rlbs->tmp_save_below[i], dst8, line_size);
-                std::memcpy(dst8, src, line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_bl = data8 + data_x0 + stripe_end * data_stride;
+                for (std::int32_t i = 0; i < restorationBorder; ++i) {
+                    const std::int32_t buf_row = rsb_row + std::min(i, restorationCtxVert - 1);
+                    const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
+                    const std::uint8_t* src = rsb->stripe_boundary_below + buf_off;
+                    std::uint8_t* dst8 = data8_bl + i * data_stride;
+                    // Save old pixels, then replace with data from stripe_boundary_below
+                    std::memcpy(rlbs->tmp_save_below[i], dst8, line_size);
+                    std::memcpy(dst8, src, line_size);
+                }
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                const std::uint16_t* buf16 = reinterpret_cast<const std::uint16_t*>(rsb->stripe_boundary_below);
+                for (std::int32_t i = 0; i < restorationBorder; ++i) {
+                    const std::int32_t buf_row = rsb_row + std::min(i, restorationCtxVert - 1);
+                    const std::int32_t buf_off = buf_x0_off + buf_row * buf_stride;
+                    std::uint16_t* dst16 = data16 + data_x0 + (stripe_end + i) * data_stride;
+                    // Save old pixels, then replace with data from stripe_boundary_below
+                    std::memcpy(rlbs->tmp_save_below[i], dst16, line_size);
+                    std::memcpy(dst16, buf16 + buf_off, line_size);
+                }
             }
         }
     } else {
         if (copy_above) {
-            std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
-
-            // Only save and overwrite i=-RESTORATION_BORDER line.
-            std::uint8_t* dst8 = data8_tl + (-restorationBorder) * data_stride;
-            // Save old pixels, then replace with data from stripe_boundary_above
-            std::memcpy(rlbs->tmp_save_above[0], dst8, line_size);
-            std::memcpy(dst8, data8_tl + (-restorationBorder + 1) * data_stride, line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
+                // Only save and overwrite i=-RESTORATION_BORDER line.
+                std::uint8_t* dst8 = data8_tl + (-restorationBorder) * data_stride;
+                // Save old pixels, then replace with data from stripe_boundary_above
+                std::memcpy(rlbs->tmp_save_above[0], dst8, line_size);
+                std::memcpy(dst8, data8_tl + (-restorationBorder + 1) * data_stride, line_size);
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                std::uint16_t* dst16 = data16 + data_x0 + (limits->v_start - restorationBorder) * data_stride;
+                // Save old pixels, then replace with data from stripe_boundary_above
+                std::memcpy(rlbs->tmp_save_above[0], dst16, line_size);
+                std::memcpy(dst16, data16 + data_x0 + (limits->v_start - restorationBorder + 1) * data_stride,
+                    line_size);
+            }
         }
 
         if (copy_below) {
             const std::int32_t stripe_end = limits->v_start + h;
-            std::uint8_t*      data8_bl   = data8 + data_x0 + stripe_end * data_stride;
-
-            // Only save and overwrite i=2 line.
-            std::uint8_t* dst8 = data8_bl + 2 * data_stride;
-            // Save old pixels, then replace with data from stripe_boundary_below
-            std::memcpy(rlbs->tmp_save_below[2], dst8, line_size);
-            std::memcpy(dst8, data8_bl + (2 - 1) * data_stride, line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_bl = data8 + data_x0 + stripe_end * data_stride;
+                // Only save and overwrite i=2 line.
+                std::uint8_t* dst8 = data8_bl + 2 * data_stride;
+                // Save old pixels, then replace with data from stripe_boundary_below
+                std::memcpy(rlbs->tmp_save_below[2], dst8, line_size);
+                std::memcpy(dst8, data8_bl + (2 - 1) * data_stride, line_size);
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                std::uint16_t* dst16 = data16 + data_x0 + (stripe_end + 2) * data_stride;
+                // Save old pixels, then replace with data from stripe_boundary_below
+                std::memcpy(rlbs->tmp_save_below[2], dst16, line_size);
+                std::memcpy(dst16, data16 + data_x0 + (stripe_end + 2 - 1) * data_stride, line_size);
+            }
         }
     }
 }
 
 // restore_processing_stripe_boundary (restoration.c:347-:397). 1:1 with the
-// REAL_PTR calls folded to identity (use_highbd asserted 0).
+// setup twin's explicit lowbd / hbd loop split (the hbd row advance is the
+// uint16 element step).
 void restoreProcessingStripeBoundary(const RestorationTileLimits* limits, const RestorationLineBuffers* rlbs,
     std::int32_t use_highbd, std::int32_t h, std::uint8_t* data8, std::int32_t data_stride, std::int32_t copy_above,
     std::int32_t copy_below, std::int32_t opt) {
-    assert(use_highbd == 0 && "highbd stripe-boundary path parked (LR3)");
     const std::int32_t line_width = (limits->h_end - limits->h_start) + 2 * restorationExtraHorz;
     const std::int32_t line_size  = line_width << use_highbd;
 
@@ -727,42 +770,69 @@ void restoreProcessingStripeBoundary(const RestorationTileLimits* limits, const 
 
     if (!opt) {
         if (copy_above) {
-            std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
-            for (std::int32_t i = -restorationBorder; i < 0; ++i) {
-                std::uint8_t* dst8 = data8_tl + i * data_stride;
-                std::memcpy(dst8, rlbs->tmp_save_above[i + restorationBorder], line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
+                for (std::int32_t i = -restorationBorder; i < 0; ++i) {
+                    std::uint8_t* dst8 = data8_tl + i * data_stride;
+                    std::memcpy(dst8, rlbs->tmp_save_above[i + restorationBorder], line_size);
+                }
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                for (std::int32_t i = -restorationBorder; i < 0; ++i) {
+                    std::uint16_t* dst16 = data16 + data_x0 + (limits->v_start + i) * data_stride;
+                    std::memcpy(dst16, rlbs->tmp_save_above[i + restorationBorder], line_size);
+                }
             }
         }
 
         if (copy_below) {
             const std::int32_t stripe_bottom = limits->v_start + h;
-            std::uint8_t*      data8_bl      = data8 + data_x0 + stripe_bottom * data_stride;
-
-            for (std::int32_t i = 0; i < restorationBorder; ++i) {
-                if (stripe_bottom + i >= limits->v_end + restorationBorder) {
-                    break;
+            if (!use_highbd) {
+                std::uint8_t* data8_bl = data8 + data_x0 + stripe_bottom * data_stride;
+                for (std::int32_t i = 0; i < restorationBorder; ++i) {
+                    if (stripe_bottom + i >= limits->v_end + restorationBorder) {
+                        break;
+                    }
+                    std::uint8_t* dst8 = data8_bl + i * data_stride;
+                    std::memcpy(dst8, rlbs->tmp_save_below[i], line_size);
                 }
-
-                std::uint8_t* dst8 = data8_bl + i * data_stride;
-                std::memcpy(dst8, rlbs->tmp_save_below[i], line_size);
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                for (std::int32_t i = 0; i < restorationBorder; ++i) {
+                    if (stripe_bottom + i >= limits->v_end + restorationBorder) {
+                        break;
+                    }
+                    std::uint16_t* dst16 = data16 + data_x0 + (stripe_bottom + i) * data_stride;
+                    std::memcpy(dst16, rlbs->tmp_save_below[i], line_size);
+                }
             }
         }
     } else {
         if (copy_above) {
-            std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
-
-            // Only restore i=-RESTORATION_BORDER line.
-            std::uint8_t* dst8 = data8_tl + (-restorationBorder) * data_stride;
-            std::memcpy(dst8, rlbs->tmp_save_above[0], line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_tl = data8 + data_x0 + limits->v_start * data_stride;
+                // Only restore i=-RESTORATION_BORDER line.
+                std::uint8_t* dst8 = data8_tl + (-restorationBorder) * data_stride;
+                std::memcpy(dst8, rlbs->tmp_save_above[0], line_size);
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                std::uint16_t* dst16 = data16 + data_x0 + (limits->v_start - restorationBorder) * data_stride;
+                std::memcpy(dst16, rlbs->tmp_save_above[0], line_size);
+            }
         }
 
         if (copy_below) {
             const std::int32_t stripe_bottom = limits->v_start + h;
-            std::uint8_t*      data8_bl      = data8 + data_x0 + stripe_bottom * data_stride;
-
-            // Only restore i=2 line.
-            std::uint8_t* dst8 = data8_bl + 2 * data_stride;
-            std::memcpy(dst8, rlbs->tmp_save_below[2], line_size);
+            if (!use_highbd) {
+                std::uint8_t* data8_bl = data8 + data_x0 + stripe_bottom * data_stride;
+                // Only restore i=2 line.
+                std::uint8_t* dst8 = data8_bl + 2 * data_stride;
+                std::memcpy(dst8, rlbs->tmp_save_below[2], line_size);
+            } else {
+                std::uint16_t* data16 = reinterpret_cast<std::uint16_t*>(data8);
+                std::uint16_t* dst16 = data16 + data_x0 + (stripe_bottom + 2) * data_stride;
+                std::memcpy(dst16, rlbs->tmp_save_below[2], line_size);
+            }
         }
     }
 }
@@ -878,21 +948,26 @@ void wienerFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_widt
     }
 }
 
-// svt_av1_loop_restoration_filter_unit (restoration.c:1040-:1110). Growing
-// with the LR3 slices: the RESTORE_NONE branch first.
+// svt_av1_loop_restoration_filter_unit (restoration.c:1040-:1110). The
+// stripe_filters dispatch table :1031-:1037 folds to the 4-way
+// 2*highbd + (rtype == RESTORE_SGRPROJ) index; the highbd wiener entry
+// takes the threaded convolve wall (RS1). Under the port's real-address
+// alias the element offsets are uint16 steps at highbd.
 void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationTileLimits* limits,
     const RestorationUnitInfo* rui, const RestorationStripeBoundaries* rsb, RestorationLineBuffers* rlbs,
     const Av1PixelRect* tile_rect, std::int32_t tile_stripe0, std::int32_t ss_x, std::int32_t ss_y,
     std::int32_t highbd, std::int32_t bit_depth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
-    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr) {
-    assert(highbd == 0 && "highbd restoration path parked (LR3)");
-
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr, HighbdWienerConvolveFn highbd_convolve) {
     const RestorationType unit_rtype = rui->restoration_type;
 
     const std::int32_t unit_h   = limits->v_end - limits->v_start;
     const std::int32_t unit_w   = limits->h_end - limits->h_start;
-    std::uint8_t* data8_tl = data8 + limits->v_start * stride + limits->h_start;
-    std::uint8_t* dst8_tl  = dst8 + limits->v_start * dst_stride + limits->h_start;
+    const std::int32_t data_tl_off = limits->v_start * stride + limits->h_start;
+    const std::int32_t dst_tl_off  = limits->v_start * dst_stride + limits->h_start;
+    std::uint16_t* data16 = highbd ? reinterpret_cast<std::uint16_t*>(data8) : nullptr;
+    std::uint16_t* dst16 = highbd ? reinterpret_cast<std::uint16_t*>(dst8) : nullptr;
+    std::uint8_t* data8_tl = highbd ? reinterpret_cast<std::uint8_t*>(data16 + data_tl_off) : data8 + data_tl_off;
+    std::uint8_t* dst8_tl = highbd ? reinterpret_cast<std::uint8_t*>(dst16 + dst_tl_off) : dst8 + dst_tl_off;
 
     if (unit_rtype == RESTORE_NONE) {
         copyTile(unit_w, unit_h, data8_tl, stride, dst8_tl, dst_stride, highbd);
@@ -919,7 +994,6 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
             (remaining_stripes.v_start - tile_rect->top + runit_offset) / full_stripe_height;
         const std::int32_t frame_stripe = tile_stripe0 + tile_stripe;
         const std::int32_t rsb_row      = restorationCtxVert * frame_stripe;
-        (void)rsb_row; // consumed by the S11d need_boundaries path
 
         // Calculate this stripe's height, based on two rules:
         // * The topmost stripe in each tile is 8 luma pixels shorter than usual.
@@ -934,7 +1008,23 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
                 optimized_lr);
         }
 
-        if (unit_rtype == RESTORE_SGRPROJ) {
+        if (highbd) {
+            // stripe_filters[2] = wiener_filter_stripe_highbd,
+            // [3] = sgrproj_filter_stripe_highbd (the round-up / plain-min
+            // twins; the slice advance is the uint16 element step).
+            if (unit_rtype == RESTORE_SGRPROJ) {
+                sgrprojFilterStripeHighbd(rui, unit_w, h, procunit_width,
+                    reinterpret_cast<const std::uint8_t*>(data16 + data_tl_off + i * stride), stride,
+                    reinterpret_cast<std::uint8_t*>(dst16 + dst_tl_off + i * dst_stride), dst_stride,
+                    tmpbuf, bit_depth);
+            } else {
+                assert(highbd_convolve != nullptr && "the hbd wiener stripe needs its threaded convolve wall");
+                wienerFilterStripeHighbd(rui, unit_w, h, procunit_width,
+                    reinterpret_cast<const std::uint8_t*>(data16 + data_tl_off + i * stride), stride,
+                    reinterpret_cast<std::uint8_t*>(dst16 + dst_tl_off + i * dst_stride), dst_stride,
+                    tmpbuf, bit_depth, highbd_convolve);
+            }
+        } else if (unit_rtype == RESTORE_SGRPROJ) {
             sgrprojFilterStripe(rui, unit_w, h, procunit_width, data8_tl + i * stride, stride,
                 dst8_tl + i * dst_stride, dst_stride, tmpbuf, bit_depth);
         } else {

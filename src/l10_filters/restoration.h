@@ -387,15 +387,18 @@ void sgrprojFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stri
 // svt_av1_loop_restoration_filter_unit (restoration.c:1040-:1110): filter
 // one restoration unit, stripe by stripe. The non-exported reference name
 // is kept (it is declared non-static in the reference header). The
-// StripeFilterFun dispatch table :1031-:1037 is folded into the two-way
-// 2*highbd + (rtype == RESTORE_SGRPROJ) index (the highbd entries are
-// parked; the SGRPROJ/wiener branch is a direct call, named deviation).
+// StripeFilterFun dispatch table :1031-:1037 folds into the 4-way
+// 2*highbd + (rtype == RESTORE_SGRPROJ) index; the highbd wiener entry
+// takes the threaded convolve wall (the RS1 HighbdWienerConvolveFn), a
+// trailing defaulted parameter (named deviation, the threaded-wall
+// precedent; required non-null on the highbd wiener path, asserted).
 // The Av1Common-walled frame walkers (:1112+) are not ported.
 void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationTileLimits* limits,
     const RestorationUnitInfo* rui, const RestorationStripeBoundaries* rsb, RestorationLineBuffers* rlbs,
     const Av1PixelRect* tile_rect, std::int32_t tile_stripe0, std::int32_t ss_x, std::int32_t ss_y,
     std::int32_t highbd, std::int32_t bit_depth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
-    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr);
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr,
+    HighbdWienerConvolveFn highbd_convolve = nullptr);
 
 } // namespace restoration
 

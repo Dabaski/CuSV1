@@ -1,4 +1,4 @@
-﻿#include <doctest.h>
+#include <doctest.h>
 #include <cstdint>
 #include <vector>
 #include <algorithm>
@@ -266,10 +266,6 @@ TEST_CASE("applySelfguidedRestoration hbd read/write bd 10 transcript + poison")
     }
 }
 
-// ---------------------------------------------------------------------------
-// A8E: the stripe highbd twins (restoration.c:987-:1029).
-// ---------------------------------------------------------------------------
-
 namespace {
 
 // definitions.h:704-:714 clip_pixel_highbd, test-side.
@@ -361,12 +357,7 @@ void highbdWienerConvolveOracle(const std::uint8_t* src8, std::ptrdiff_t srcStri
 }
 
 } // namespace
-
-// wiener_filter_stripe_highbd (restoration.c:987-:1008): the ROUND-UP slice
-// width rule ((stripe_width - j + 15) & ~15) - for stripe_width 20 /
-// procunit 8 the slices are j = 0/8/16 at w = 8/8/8, so dst columns 20..23
-// are OVERWRITTEN past the stripe (poison-pinned) - then the threaded hbd
-// convolve per slice with get_conv_params_wiener(bit_depth).
+// ---------------------------------------------------------------------------
 TEST_CASE("wienerFilterStripeHighbd round-up slices vs 2-stage oracle bd 10") {
     namespace R = l10_filters::restoration;
     const std::int32_t stripeWidth = 20, stripeHeight = 4, procunit = 8, bd = 10;
@@ -472,3 +463,191 @@ TEST_CASE("sgrprojFilterStripeHighbd plain-min slices bd 8") {
         for (std::int32_t c = 20; c < 24; ++c)
             CHECK(dp[r * dstStride + c] == 0xBEEF);
 }
+// A8E: the stripe highbd twins (restoration.c:987-:1029).
+// ---------------------------------------------------------------------------
+
+// RS2 RED: setup/restore_processing_stripe_boundary at highbd = 1
+// (restoration.c:249-:332 / :347-:397, the REAL_PTR paths resolve) +
+// the 4-way stripe_filters dispatch in loop_restoration_filter_unit
+// (:1058-:1060, :1093-:1102). Fixture: stripe 8x4 at v_start 3, copy_above
+// and copy_below 1, opt 0. Under the port's real-address alias the data
+// offsets are ELEMENT strides and the boundary-buffer offset
+// (buf_off << use_highbd) is buf_off ELEMENTS; the memcpy byte count stays
+// line_width << 1.
+TEST_CASE("setup/restore stripe boundary highbd + filter unit 4-way dispatch") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t w = 8, h = 4, s = 16, v0 = 3;
+    const std::int32_t lineW = w + 2 * R::restorationExtraHorz; // 16
+    // data: uint16 plane rows -4..13, cols -4..11 around the (0,0) element.
+    std::vector<std::uint16_t> data(20 * s + 4, 0xBEEF);
+    std::uint16_t* d = data.data() + 4 * s + 4;
+    for (std::int32_t r = -4; r < 14; ++r)
+        for (std::int32_t c = -4; c < 12; ++c)
+            d[r * s + c] = static_cast<std::uint16_t>(100 + 7 * r + c);
+    const std::vector<std::uint16_t> dataOrigCopy = data; // the untouched snapshot for the unit phase
+
+    // the boundary buffers: 2 rows x 32 stride BYTES (the reference's byte
+    // allocation); the port reads them as uint16 rows of 32 elements.
+    const std::int32_t bufStride = 32;
+    std::vector<std::uint8_t> above(4 * bufStride + 8, 0xCD);
+    std::vector<std::uint8_t> below(4 * bufStride + 8, 0xCD);
+    auto* above16 = reinterpret_cast<std::uint16_t*>(above.data());
+    auto* below16 = reinterpret_cast<std::uint16_t*>(below.data());
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < bufStride; ++c) {
+            above16[r * bufStride + c] = static_cast<std::uint16_t>(200 + 10 * r + c);
+            below16[r * bufStride + c] = static_cast<std::uint16_t>(300 + 10 * r + c);
+        }
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bufStride, 0};
+    R::RestorationLineBuffers rlbs{};
+
+    R::RestorationTileLimits limits{0, w, v0, v0 + h};
+    R::Av1PixelRect tile{0, 0, w, 200}; // bottom > stripe reach 67: copy_above/copy_below both 1
+    R::RestorationUnitInfo rui{};
+    rui.restoration_type = R::RESTORE_SGRPROJ;
+    rui.sgrproj_info.ep = 0;
+    rui.sgrproj_info.xqd[0] = 0;
+    rui.sgrproj_info.xqd[1] = 0;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0x7ABCDEF0);
+
+    // snapshot the originals the setup must save (rows v0-3..v0-1 and
+    // v0+h..v0+h+2, cols -4..11)
+    std::vector<std::uint16_t> origAbove, origBelow;
+    for (std::int32_t r = v0 - 3; r < v0; ++r)
+        for (std::int32_t c = -4; c < 12; ++c) origAbove.push_back(d[r * s + c]);
+    for (std::int32_t r = v0 + h; r < v0 + h + 3; ++r)
+        for (std::int32_t c = -4; c < 12; ++c) origBelow.push_back(d[r * s + c]);
+
+    // (1) setup: rows above <- rsb above rows {0,0,1}; below <- rows {0,1,1}
+    R::setupProcessingStripeBoundary(&limits, &rsb, 0, 1, h, reinterpret_cast<std::uint8_t*>(d), s, &rlbs, 1, 1, 0);
+    const std::uint16_t* expAboveRows[3] = {above16, above16, above16 + bufStride};
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t c = -4; c < 12; ++c)
+            CHECK(d[(v0 - 3 + i) * s + c] == expAboveRows[i][c + 4]);
+    const std::uint16_t* expBelowRows[3] = {below16, below16 + bufStride, below16 + bufStride};
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t c = -4; c < 12; ++c)
+            CHECK(d[(v0 + h + i) * s + c] == expBelowRows[i][c + 4]);
+
+    // (2) the saved originals landed in rlbs
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t k = 0; k < lineW; ++k)
+            CHECK(rlbs.tmp_save_above[i][k] == origAbove[i * lineW + k]);
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t k = 0; k < lineW; ++k)
+            CHECK(rlbs.tmp_save_below[i][k] == origBelow[i * lineW + k]);
+
+    // (3) restore: the boundary rows are back to the originals
+    R::restoreProcessingStripeBoundary(&limits, &rlbs, 1, h, reinterpret_cast<std::uint8_t*>(d), s, 1, 1, 0);
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t c = -4; c < 12; ++c) {
+            CHECK(d[(v0 - 3 + i) * s + c] == origAbove[i * lineW + (c + 4)]);
+            CHECK(d[(v0 + h + i) * s + c] == origBelow[i * lineW + (c + 4)]);
+        }
+    // the stripe rows themselves were NOT touched by setup/restore
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c)
+            CHECK(d[(v0 + r) * s + c] == static_cast<std::uint16_t>(100 + 7 * (v0 + r) + c));
+
+    // (4) filter unit (highbd, need_boundaries) on a FRESH plane: the unit's
+    // own setup/restore pair must leave the data rows as the originals and
+    // the stripe must read the REPLACED boundary rows. dst oracle: apply on
+    // the hand-replaced copy (the apply's dst is the stripe origin, so the
+    // oracle rows are stripe-relative).
+    std::vector<std::uint16_t> data2 = data;
+    std::uint16_t* d2 = data2.data() + 4 * s + 4;
+    R::setupProcessingStripeBoundary(&limits, &rsb, 0, 1, h, reinterpret_cast<std::uint8_t*>(d2), s, &rlbs, 1, 1, 0);
+    std::vector<std::uint16_t> want((h + 3) * s + 4, 0xBEEF);
+    std::uint16_t* wp = want.data() + 3 * s + 4;
+    R::applySelfguidedRestoration(reinterpret_cast<const std::uint8_t*>(d2 + v0 * s), w, h, s, 0,
+        rui.sgrproj_info.xqd,
+        reinterpret_cast<std::uint8_t*>(wp), s, tmpbuf.data(), 8, 1);
+
+    std::vector<std::uint16_t> data3 = dataOrigCopy;
+    std::uint16_t* d3 = data3.data() + 4 * s + 4;
+    std::vector<std::uint16_t> dst(20 * s + 4, 0xBEEF);
+    std::uint16_t* dp = dst.data() + 4 * s + 4;
+    R::loopRestorationFilterUnit(1, &limits, &rui, &rsb, &rlbs, &tile, 0, 0, 0, 1, 8,
+        reinterpret_cast<std::uint8_t*>(d3), s, reinterpret_cast<std::uint8_t*>(dp), s, tmpbuf.data(), 0,
+        &highbdWienerConvolveOracle);
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c)
+            CHECK(dp[(v0 + r) * s + c] == wp[r * s + c]);
+    // the unit's internal restore put the fresh originals back
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t c = -4; c < 12; ++c) {
+            CHECK(d3[(v0 - 3 + i) * s + c] == origAbove[i * lineW + (c + 4)]);
+            CHECK(d3[(v0 + h + i) * s + c] == origBelow[i * lineW + (c + 4)]);
+        }
+}
+
+// The 4-way dispatch, wiener branch at highbd: same fixture, RESTORE_WIENER
+// through the threaded convolve. dst oracle: the 2-stage convolve on the
+// boundary-replaced data.
+TEST_CASE("loopRestorationFilterUnit highbd wiener branch") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t w = 8, h = 4, s = 16, v0 = 3;
+    std::vector<std::uint16_t> data(20 * s + 4, 0xBEEF);
+    std::uint16_t* d = data.data() + 4 * s + 4;
+    for (std::int32_t r = -4; r < 14; ++r)
+        for (std::int32_t c = -4; c < 12; ++c)
+            d[r * s + c] = static_cast<std::uint16_t>(100 + 7 * r + c);
+    const std::int32_t bufStride = 32;
+    std::vector<std::uint8_t> above(4 * bufStride + 8, 0xCD);
+    std::vector<std::uint8_t> below(4 * bufStride + 8, 0xCD);
+    auto* above16 = reinterpret_cast<std::uint16_t*>(above.data());
+    auto* below16 = reinterpret_cast<std::uint16_t*>(below.data());
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < bufStride; ++c) {
+            above16[r * bufStride + c] = static_cast<std::uint16_t>(200 + 10 * r + c);
+            below16[r * bufStride + c] = static_cast<std::uint16_t>(300 + 10 * r + c);
+        }
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bufStride, 0};
+    R::RestorationLineBuffers rlbs{};
+
+    R::RestorationTileLimits limits{0, w, v0, v0 + h};
+    R::Av1PixelRect tile{0, 0, w, 200}; // bottom > stripe reach 67: copy_above/copy_below both 1
+    alignas(16) R::WienerInfo wi{};
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        wi.vfilter[k] = taps[k];
+        wi.hfilter[k] = taps[k];
+    }
+    R::RestorationUnitInfo rui{};
+    rui.restoration_type = R::RESTORE_WIENER;
+    rui.wiener_info = wi;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0x7ABCDEF0);
+
+    // dst oracle: the boundary-replaced data through the 2-stage convolve
+    // (the convolve's dst is the stripe origin, so the oracle rows are
+    // stripe-relative).
+    std::vector<std::uint16_t> data2 = data;
+    std::uint16_t* d2 = data2.data() + 4 * s + 4;
+    R::setupProcessingStripeBoundary(&limits, &rsb, 0, 1, h, reinterpret_cast<std::uint8_t*>(d2), s, &rlbs, 1, 1, 0);
+    const convolve::ConvolveParams cp = convolve::getConvParamsWiener(10);
+    std::vector<std::uint16_t> want((h + 3) * s + 4, 0xBEEF);
+    std::uint16_t* wp = want.data() + 3 * s + 4;
+    highbdWienerConvolveOracle(reinterpret_cast<const std::uint8_t*>(d2 + v0 * s), s,
+        reinterpret_cast<std::uint8_t*>(wp), s, wi.hfilter, wi.vfilter, w, h, &cp, 10);
+
+    std::vector<std::uint16_t> dst(20 * s + 4, 0xBEEF);
+    std::uint16_t* dp = dst.data() + 4 * s + 4;
+    R::loopRestorationFilterUnit(1, &limits, &rui, &rsb, &rlbs, &tile, 0, 0, 0, 1, 10,
+        reinterpret_cast<std::uint8_t*>(d), s, reinterpret_cast<std::uint8_t*>(dp), s, tmpbuf.data(), 0,
+        &highbdWienerConvolveOracle);
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c)
+            CHECK(dp[(v0 + r) * s + c] == wp[r * s + c]);
+
+    // the data boundary rows came back (setup/restore ran inside the unit)
+    for (std::int32_t i = 0; i < 3; ++i)
+        for (std::int32_t c = -4; c < 12; ++c)
+            CHECK(d[(v0 - 3 + i) * s + c] == static_cast<std::uint16_t>(100 + 7 * (v0 - 3 + i) + c));
+}
+
+
+// wiener_filter_stripe_highbd (restoration.c:987-:1008): the ROUND-UP slice
+// width rule ((stripe_width - j + 15) & ~15) - for stripe_width 20 /
+// procunit 8 the slices are j = 0/8/16 at w = 8/8/8, so dst columns 20..23
+// are OVERWRITTEN past the stripe (poison-pinned) - then the threaded hbd
+// convolve per slice with get_conv_params_wiener(bit_depth).
