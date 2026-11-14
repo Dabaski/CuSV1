@@ -1282,4 +1282,447 @@ void performPredDepthRefinement(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, 
     refineDepth(pcs, ctx, pc_tree, mds, mi_row, mi_col, max_pd0_size, min_pd0_size);
 }
 
+// DIVIDE_AND_ROUND for the allintra detector (utility.h:96 on ints).
+inline std::int32_t divideAndRound32(std::int32_t x, std::int32_t y) {
+    return (x + (y >> 1)) / y;
+}
+
+// pd0_detector_allintra (enc_dec_process.c:2345-:2392).
+void pd0DetectorAllintra(const DetectorPcs* pcs, DetectorCtx* ctx) {
+    Pd0CtrlsCarrier* pd0_ctrls = ctx->pd0_ctrls;
+    if (pd0_ctrls->pd0_level < PD0_LVL_6) {
+        return;
+    }
+
+    const std::uint16_t* sb_var = pcs->sb_var;
+
+    // Variance accumulation
+    std::int32_t var64 = sb_var[ME_TIER_ZERO_PU_64x64];
+
+    std::int32_t var32 = 0;
+    for (int i = ME_TIER_ZERO_PU_32x32_0; i <= ME_TIER_ZERO_PU_32x32_3; ++i) {
+        var32 += sb_var[i];
+    }
+
+    std::int32_t var16 = 0;
+    for (int i = ME_TIER_ZERO_PU_16x16_0; i <= ME_TIER_ZERO_PU_16x16_15; ++i) {
+        var16 += sb_var[i];
+    }
+
+    // Normalize per block
+    var32 >>= 2; // 4 x 32x32
+    var16 >>= 4; // 16 x 16x16
+
+    // Normalize per pixel
+    const std::int32_t scale_32 = (64 * 64) / (32 * 32); // 4
+    const std::int32_t scale_16 = (64 * 64) / (16 * 16); // 16
+
+    std::int32_t norm_v64 = var64;
+    std::int32_t norm_v32 = var32 * scale_32;
+    std::int32_t norm_v16 = var16 * scale_16;
+
+    // QP-scaled thresholds
+    std::uint32_t q_weight, q_weight_denom;
+    qpBasedThScalingFactors(pcs->qp_scaling_enabled, &q_weight, &q_weight_denom, pcs->qp);
+
+    // Threshold for detecting lack of a dominant depth
+    std::int32_t delta_var_th = 7500;
+
+    delta_var_th = divideAndRound32(delta_var_th * (std::int32_t)q_weight, (std::int32_t)q_weight_denom);
+
+    const std::int32_t a32 = norm_v32 > norm_v64 ? norm_v32 - norm_v64 : norm_v64 - norm_v32;
+    const std::int32_t a16 = norm_v16 > norm_v32 ? norm_v16 - norm_v32 : norm_v32 - norm_v16;
+    if (a32 < delta_var_th && a16 < delta_var_th) {
+        pd0_ctrls->pd0_level--;
+    }
+}
+
+// pd0_detector (enc_dec_process.c:2395-:2508).
+void pd0Detector(const DetectorPcs* pcs, DetectorCtx* ctx, std::uint32_t pic_width_in_sb) {
+    Pd0CtrlsCarrier* pd0_ctrls = ctx->pd0_ctrls;
+
+    for (int pd0_lvl = PD0_LEVELS - 1; pd0_lvl > PD0_LVL_0; pd0_lvl--) {
+        if (pd0_ctrls->pd0_level == pd0_lvl) {
+            // VERY_LIGHT_PD0 is not supported for I_SLICE or when
+            // transition_present because VERY_LIGHT_PD0 only supports INTER
+            // compensation
+            if ((pcs->slice_type == I_SLICE || pcs->transition_present == 1) && pd0_lvl == PD0_LVL_6) {
+                pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                continue;
+            }
+
+            if (pd0_ctrls->use_pd0_detector[pd0_lvl]) {
+                if (pd0_ctrls->use_ref_info[pd0_lvl] && pcs->slice_type != I_SLICE) {
+                    // Get list 0 refs' info
+                    uint8_t l0_was_intra = 0;
+                    uint8_t l0_refs      = 0;
+                    // the frame size of reference pics are different if
+                    // enable reference scaling. sb info can not be reused
+                    // because super blocks are mismatched, so we set the
+                    // reference pic unavailable to avoid using wrong info
+                    const bool is_ref_l0_avail = isRefSameSize(pcs->ref_same_size, 0, 0);
+                    if (pcs->ref_list0_count_try && is_ref_l0_avail) {
+                        if (pcs->ref_obj_l0->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            l0_was_intra += pcs->ref_obj_l0->sb_intra;
+                            l0_refs++;
+                        }
+                    }
+
+                    // Get list 1 refs' info
+                    uint8_t    l1_was_intra    = 0;
+                    uint8_t    l1_refs         = 0;
+                    const bool is_ref_l1_avail = isRefSameSize(pcs->ref_same_size, 1, 0);
+                    if (pcs->ref_list1_count_try && is_ref_l1_avail) {
+                        if (pcs->ref_obj_l1->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            l1_was_intra += pcs->ref_obj_l1->sb_intra;
+                            l1_refs++;
+                        }
+                    }
+
+                    // use_ref_info level 1 (safest)
+                    if (pd0_ctrls->use_ref_info[pd0_lvl] == 1) {
+                        if ((l0_refs && l0_was_intra) || (l1_refs && l1_was_intra)) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                            continue;
+                        }
+                    }
+                    // use_ref_info level 2
+                    else if (pd0_ctrls->use_ref_info[pd0_lvl] == 2) {
+                        if ((l0_refs || l1_refs) && (!l0_refs || l0_was_intra) && (!l1_refs || l1_was_intra)) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                            continue;
+                        }
+                    }
+                    // use_ref_info level 3 (most aggressive)
+                    else {
+                        if ((l0_refs || l1_refs) && (!l0_refs || l0_was_intra) && (!l1_refs || l1_was_intra) &&
+                            pcs->ref_intra_percentage > (std::uint32_t)((50 - (pcs->picture_qp >> 1)) > 1 ? (50 - (pcs->picture_qp >> 1)) : 1)) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                            continue;
+                        }
+                    }
+                }
+
+                // I_SLICE doesn't have ME info
+                if (pcs->slice_type != I_SLICE) {
+                    const std::uint32_t sb_index             = ctx->sb_index;
+                    const std::uint32_t me_8x8_cost_variance = pcs->me_8x8_cost_variance[sb_index];
+                    const std::uint32_t me_64x64_distortion  = pcs->me_64x64_distortion[sb_index];
+                    /* me_8x8_cost_variance_th is shifted by 5 then
+                       mulitplied by the pic QP (max 63).  Therefore, the TH
+                       must be less than (((uint32_t)~0) >> 1) to avoid
+                       overflow issues from the multiplication. */
+                    if (pd0_ctrls->me_8x8_cost_variance_th[pd0_lvl] < (((std::uint32_t)~0) >> 1) &&
+                        me_8x8_cost_variance >
+                            (pd0_ctrls->me_8x8_cost_variance_th[pd0_lvl] >> 5) * pcs->picture_qp) {
+                        pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                        continue;
+                    }
+                    // If the SB origin of one dimension is zero, then this
+                    // SB is the first block in a row/column, so won't have
+                    // neighbours
+                    const std::uint32_t left_sb_index  = sb_index - 1;
+                    const std::uint32_t top_sb_index   = sb_index - pic_width_in_sb;
+                    if (ctx->sb_origin_x == 0 || ctx->sb_origin_y == 0) {
+                        if (me_64x64_distortion > pd0_ctrls->edge_dist_th[pd0_lvl]) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                        }
+                    } else {
+                        if (pd0_ctrls->neigh_me_dist_shift[pd0_lvl] != (std::uint16_t)~0 &&
+                            me_64x64_distortion >
+                                ((pcs->me_64x64_distortion[left_sb_index] +
+                                  pcs->me_64x64_distortion[top_sb_index])
+                                 << pd0_ctrls->neigh_me_dist_shift[pd0_lvl])) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                        } else if (pd0_ctrls->neigh_me_dist_shift[pd0_lvl] != (std::uint16_t)~0 &&
+                                   me_8x8_cost_variance >
+                                       ((pcs->me_8x8_cost_variance[left_sb_index] +
+                                         pcs->me_8x8_cost_variance[top_sb_index])
+                                        << pd0_ctrls->neigh_me_dist_shift[pd0_lvl])) {
+                            pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                        } else if (pd0_ctrls->use_ref_info[pd0_lvl]) {
+                            // Use info from neighbouring SBs
+                            if (pcs->sb_intra[left_sb_index] && pcs->sb_intra[top_sb_index]) {
+                                pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                            } else if (!pcs->sb_skip[left_sb_index] && !pcs->sb_skip[top_sb_index] &&
+                                       (pcs->sb_intra[left_sb_index] || pcs->sb_intra[top_sb_index])) {
+                                pd0_ctrls->pd0_level = (std::uint8_t)(pd0_lvl - 1);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// lpd1_detector_post_pd0 (enc_dec_process.c:2109-:2209).
+void lpd1DetectorPostPd0(const DetectorPcs* pcs, DetectorCtx* ctx, const PcTreeCarrier* pc_tree) {
+    Lpd1CtrlsCarrier* md_ctx_ctrls = ctx->lpd1_ctrls;
+    for (int pd1_lvl = LPD1_LEVELS - 1; pd1_lvl > REGULAR_PD1; pd1_lvl--) {
+        if (pd1_lvl <= (ctx->pd1_lvl_refinement - 1)) {
+            break;
+        }
+        if (md_ctx_ctrls->pd1_level == pd1_lvl) {
+            if (md_ctx_ctrls->use_lpd1_detector[pd1_lvl]) {
+                // Use info from ref frames (if available)
+                if (md_ctx_ctrls->use_ref_info[pd1_lvl] && pcs->slice_type != I_SLICE) {
+                    // Get list 0 refs' info
+                    uint8_t l0_was_intra = 0;
+                    uint8_t l0_refs      = 0;
+                    const bool is_ref_l0_avail = isRefSameSize(pcs->ref_same_size, 0, 0);
+                    if (pcs->ref_list0_count_try && is_ref_l0_avail) {
+                        // flat ipp should not use hierarchical concept
+                        if (pcs->ref_obj_l0->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            l0_was_intra += pcs->ref_obj_l0->sb_intra;
+                            l0_refs++;
+                        }
+                    }
+
+                    // Get list 1 refs' info
+                    uint8_t    l1_was_intra    = 0;
+                    uint8_t    l1_refs         = 0;
+                    const bool is_ref_l1_avail = isRefSameSize(pcs->ref_same_size, 1, 0);
+                    if (pcs->ref_list1_count_try && is_ref_l1_avail) {
+                        if (pcs->ref_obj_l1->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            l1_was_intra += pcs->ref_obj_l1->sb_intra;
+                            l1_refs++;
+                        }
+                    }
+
+                    if ((l0_refs || l1_refs) && (!l0_refs || l0_was_intra) && (!l1_refs || l1_was_intra)) {
+                        md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        continue;
+                    } else if ((l0_refs && l0_was_intra) || (l1_refs && l1_was_intra)) {
+                        md_ctx_ctrls->cost_th_dist[pd1_lvl] >>= 2;
+                        md_ctx_ctrls->cost_th_rate[pd1_lvl] >>= 2;
+                        md_ctx_ctrls->me_8x8_cost_variance_th[pd1_lvl] >>= 1;
+                        md_ctx_ctrls->nz_coeff_th[pd1_lvl] >>= 1;
+                    }
+                }
+
+                /* Use the cost and coeffs of the 64x64 block to avoid looping
+                over all tested blocks to find the selected partitioning. */
+                const std::uint64_t pd0_cost = (std::uint64_t)pc_tree->rd_cost;
+                // If block was not tested in PD0, won't have coeff info, so
+                // set to max and base detection on cost only (which is set
+                // even if 64x64 block is not tested)
+                const std::uint32_t nz_coeffs = pc_tree->tested_blk[PART_N][0]
+                    ? pc_tree->block_data[PART_N][0]->cnt_nz_coeff
+                    : (std::uint32_t)~0;
+
+                const std::uint32_t lambda = ctx->full_sb_lambda_md0; // light-PD1 assumes 8-bit MD
+                const std::uint32_t rate   = md_ctx_ctrls->cost_th_rate[pd1_lvl];
+                const std::uint32_t dist   = md_ctx_ctrls->cost_th_dist[pd1_lvl];
+                /* dist << 14 is equivalent to 64 * 64 * 4 * dist (64 * 64 so
+                the distortion is the per-pixel SSD) and 4 because the
+                distortion of the 64x64 block is shifted by 2 (same as
+                multiplying by 4) in perform_tx_pd0. */
+                const std::uint64_t low_th = (std::uint64_t)RDCOST(lambda, rate, (std::uint64_t)dist << 14);
+                const std::uint32_t nz_coeff_th = md_ctx_ctrls->nz_coeff_th[pd1_lvl];
+                // If the PD0 cost is very high and the number of non-zero
+                // coeffs is high, the block is difficult, so should use
+                // regular PD1
+                if (pd0_cost > low_th && nz_coeffs >= nz_coeff_th) {
+                    md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                }
+
+                // If the best PD0 mode was INTER, check the MV length
+                if (pc_tree->tested_blk[PART_N][0] &&
+                    isInterMode(pc_tree->block_data[PART_N][0]->mode) &&
+                    md_ctx_ctrls->max_mv_length[pd1_lvl] != (std::uint16_t)~0) {
+                    const BlkDataCarrier* blk_ptr = pc_tree->block_data[PART_N][0];
+                    const std::uint16_t max_mv_length = md_ctx_ctrls->max_mv_length[pd1_lvl];
+
+                    // unipred MVs always stored in idx0
+                    if (blk_ptr->mv[0][0] > (std::int16_t)max_mv_length ||
+                        blk_ptr->mv[0][1] > (std::int16_t)max_mv_length) {
+                        md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                    }
+                    if (blk_ptr->ref_frame[1] > 0) { // has_second_ref: ref_frame[1] > INTRA_FRAME
+                        if (blk_ptr->mv[1][0] > (std::int16_t)max_mv_length ||
+                            blk_ptr->mv[1][1] > (std::int16_t)max_mv_length) {
+                            md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        }
+                    }
+                }
+
+                if (pcs->slice_type != I_SLICE) {
+                    /* me_8x8_cost_variance_th is shifted by 5 then mulitplied
+                    by 73 minus pic_qp.  Therefore, the TH must be less than
+                    (((uint32_t)~0) >> 2) to avoid overflow issues from the
+                    multiplication. */
+                    if (md_ctx_ctrls->me_8x8_cost_variance_th[pd1_lvl] < (((std::uint32_t)~0) >> 2) &&
+                        pcs->me_8x8_cost_variance[ctx->sb_index] >
+                            (md_ctx_ctrls->me_8x8_cost_variance_th[pd1_lvl] >> 5) * (73 - pcs->picture_qp)) {
+                        md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// lpd1_detector_skip_pd0 (enc_dec_process.c:2213-:2343).
+void lpd1DetectorSkipPd0(const DetectorPcs* pcs, DetectorCtx* ctx, std::uint32_t pic_width_in_sb) {
+    const std::uint16_t left_sb_index = (std::uint16_t)(ctx->sb_index - 1);
+    const std::uint16_t top_sb_index  = (std::uint16_t)(ctx->sb_index - pic_width_in_sb);
+
+    Lpd1CtrlsCarrier* md_ctx_ctrls = ctx->lpd1_ctrls;
+    for (int pd1_lvl = LPD1_LEVELS - 1; pd1_lvl > REGULAR_PD1; pd1_lvl--) {
+        if (pd1_lvl <= (ctx->pd1_lvl_refinement - 1)) {
+            break;
+        }
+        if (md_ctx_ctrls->pd1_level == pd1_lvl) {
+            if (md_ctx_ctrls->use_lpd1_detector[pd1_lvl]) {
+                // Use info from ref. frames (if available)
+                if (md_ctx_ctrls->use_ref_info[pd1_lvl] && pcs->slice_type != I_SLICE) {
+                    // Keep a complexity score for the SB, based on available
+                    // information. If the score is high, then reduce the
+                    // lpd1_level to be used
+                    int16_t score = 0;
+                    uint8_t refs  = 0;
+
+                    // Get list 0 refs' info
+                    const bool is_ref_l0_avail = isRefSameSize(pcs->ref_same_size, 0, 0);
+                    if (pcs->ref_list0_count_try && is_ref_l0_avail) {
+                        // flat ipp should not use hierarchical concept
+                        if (pcs->ref_obj_l0->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            if (pcs->ref_obj_l0->slice_type != I_SLICE) {
+                                if (pcs->ref_obj_l0->sb_intra) {
+                                    score += 5;
+                                }
+                                if (!pcs->ref_obj_l0->sb_skip) {
+                                    score += 5;
+                                }
+                                if (pcs->me_64x64_distortion[ctx->sb_index] >
+                                    (pcs->ref_obj_l0->sb_me_64x64_dist * 3)) {
+                                    score += 5;
+                                }
+                                if (pcs->me_8x8_cost_variance[ctx->sb_index] >
+                                    (pcs->ref_obj_l0->sb_me_8x8_cost_var * 3)) {
+                                    score += 5;
+                                }
+                            } else {
+                                score += 10;
+                            }
+
+                            refs++;
+                        }
+                    }
+
+                    // Get list 1 refs' info
+                    const bool is_ref_l1_avail = isRefSameSize(pcs->ref_same_size, 1, 0);
+                    if (pcs->ref_list1_count_try && is_ref_l1_avail) {
+                        if (pcs->ref_obj_l1->tmp_layer_idx <= pcs->temporal_layer_index) {
+                            if (pcs->ref_obj_l1->slice_type != I_SLICE) {
+                                if (pcs->ref_obj_l1->sb_intra) {
+                                    score += 5;
+                                }
+                                if (!pcs->ref_obj_l1->sb_skip) {
+                                    score += 5;
+                                }
+                                if (pcs->me_64x64_distortion[ctx->sb_index] >
+                                    (pcs->ref_obj_l1->sb_me_64x64_dist * 3)) {
+                                    score += 5;
+                                }
+                                if (pcs->me_8x8_cost_variance[ctx->sb_index] >
+                                    (pcs->ref_obj_l1->sb_me_8x8_cost_var * 3)) {
+                                    score += 5;
+                                }
+                            } else {
+                                score += 10;
+                            }
+
+                            refs++;
+                        }
+                    }
+
+                    if (refs && score >= 10 * refs) {
+                        md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        continue;
+                    }
+                }
+
+                // I_SLICE doesn't have ME info
+                if (pcs->slice_type != I_SLICE) {
+                    // If the SB origin of one dimension is zero, then this SB
+                    // is the first block in a row/column, so won't have
+                    // neighbours
+                    if (ctx->sb_origin_x == 0 || ctx->sb_origin_y == 0) {
+                        if (pcs->me_64x64_distortion[ctx->sb_index] >
+                            md_ctx_ctrls->skip_pd0_edge_dist_th[pd1_lvl]) {
+                            md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        }
+
+                        /* me_8x8_cost_variance_th is shifted by 5 then
+                            mulitplied by 73 minus pic_qp.  Therefore, the TH
+                            must be less than (((uint32_t)~0) >> 2) to avoid
+                            overflow issues from the multiplication. */
+                        if (md_ctx_ctrls->me_8x8_cost_variance_th[pd1_lvl] < (((std::uint32_t)~0) >> 2) &&
+                            pcs->me_8x8_cost_variance[ctx->sb_index] >
+                                (md_ctx_ctrls->me_8x8_cost_variance_th[pd1_lvl] >> 5) * (73 - pcs->picture_qp)) {
+                            md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        }
+                    } else {
+                        if (md_ctx_ctrls->skip_pd0_me_shift[pd1_lvl] != (std::uint16_t)~0 &&
+                            pcs->me_64x64_distortion[ctx->sb_index] >
+                                ((pcs->me_64x64_distortion[left_sb_index] +
+                                  pcs->me_64x64_distortion[top_sb_index])
+                                 << md_ctx_ctrls->skip_pd0_me_shift[pd1_lvl])) {
+                            md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        } else if (md_ctx_ctrls->skip_pd0_me_shift[pd1_lvl] != (std::uint16_t)~0 &&
+                                   pcs->me_8x8_cost_variance[ctx->sb_index] >
+                                       ((pcs->me_8x8_cost_variance[left_sb_index] +
+                                         pcs->me_8x8_cost_variance[top_sb_index])
+                                        << md_ctx_ctrls->skip_pd0_me_shift[pd1_lvl])) {
+                            md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                        } else if (md_ctx_ctrls->use_ref_info[pd1_lvl]) {
+                            // Use info from neighbouring SBs
+                            if (pcs->sb_intra[left_sb_index] && pcs->sb_intra[top_sb_index]) {
+                                md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                            } else if (!pcs->sb_skip[left_sb_index] && !pcs->sb_skip[top_sb_index] &&
+                                       (pcs->sb_intra[left_sb_index] || pcs->sb_intra[top_sb_index])) {
+                                md_ctx_ctrls->pd1_level = pd1_lvl - 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// exaustive_light_pd1_features (enc_dec_process.c:2078-:2105).
+void exhaustiveLightPd1Features(const Lpd1FeatureCarrier* md_ctx, const Lpd1PpcCarrier* ppcs,
+                                uint8_t use_light_pd1, uint8_t debug_lpd1_features) {
+    if (debug_lpd1_features) {
+        uint8_t light_pd1;
+        (void)use_light_pd1; // consumed by the assert below
+
+        // Use light-PD1 path if the assumed features are off
+        if (md_ctx->obmc_enabled == 0 && md_ctx->md_allow_intrabc == 0 && md_ctx->hbd_md == 0 &&
+            md_ctx->ifs_level == 0 && ppcs->allow_warped_motion == 0 &&
+            md_ctx->inter_intra_comp_enabled == 0 && md_ctx->rate_est_update_skip_ctx == 0 &&
+            md_ctx->spatial_sse_level == 0 && md_ctx->md_sq_me_enabled == 0 &&
+            md_ctx->md_pme_enabled == 0 && md_ctx->txt_enabled == 0 &&
+            md_ctx->unipred3x3_injection == 0 && md_ctx->bipred3x3_enabled == 0 &&
+            md_ctx->inter_comp_tot_comp_types == 1 && md_ctx->filter_intra_enabled == 0 &&
+            md_ctx->new_nearest_near_injection == 0 && md_ctx->md_palette_level == 0 &&
+            ppcs->gm_enabled == 0 &&
+            // If TXS enabled at picture level, there are necessary context
+            // updates that must be added to LPD1
+            ppcs->tx_mode_not_select && md_ctx->txs_enabled == 0 && md_ctx->pred_depth_only &&
+            md_ctx->md_disallow_nsq_search == true && md_ctx->disallow_4x4 == true &&
+            ppcs->super_block_size == 64 && ppcs->ref_list0_count_try == 1 && ppcs->ref_list1_count_try == 1 &&
+            md_ctx->cfl_enabled == 0 && md_ctx->uv_mode == 1) {
+            light_pd1 = 1;
+        } else {
+            light_pd1 = 0;
+        }
+
+        assert(light_pd1 == use_light_pd1); // svt_aom_assert_err
+    }
+}
+
 } // namespace l18_picmgmt

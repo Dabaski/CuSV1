@@ -596,7 +596,9 @@ struct BlkDataCarrier {
     std::uint32_t cnt_nz_coeff;
     std::int16_t mv[2][2];     // block_mi.mv[ref].{x,y}
     std::uint8_t mode;         // block_mi.mode (PredictionMode ordinal; inter iff >= 13)
+    std::uint8_t ref_frame[2]; // block_mi.ref_frame[0..1] (INTRA_FRAME = 0)
 };
+
 
 // PC_TREE (md_process.h:891-:907), the consumed slice.
 struct PcTreeCarrier {
@@ -682,6 +684,155 @@ void getMaxMinPd0Depths(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCa
 // perform_pred_depth_refinement (enc_dec_process.c:1971-:1983).
 void performPredDepthRefinement(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
                                 MdScanCarrier* mds, int mi_row, int mi_col);
+
+// ---------------------------------------------------------------------------
+// enc_dec_process.c: the light-PD0/PD1 detector family (:2078-:2508).
+// ---------------------------------------------------------------------------
+
+// ME_TIER_ZERO_PU_* (me_context.h:47-:58, the consumed bases).
+constexpr int ME_TIER_ZERO_PU_64x64 = 0;
+constexpr int ME_TIER_ZERO_PU_32x32_0 = 1;
+constexpr int ME_TIER_ZERO_PU_32x32_3 = 4;
+constexpr int ME_TIER_ZERO_PU_16x16_0 = 5;
+constexpr int ME_TIER_ZERO_PU_16x16_15 = 20;
+
+// Pd0Ctrls (md_process.h:691-:704), verbatim fields; PD0_LEVELS = 7
+// (definitions.h:741-:750).
+constexpr int PD0_LEVELS = 7;
+constexpr std::uint8_t PD0_LVL_0 = 0;
+constexpr std::uint8_t PD0_LVL_6 = 6;
+struct Pd0CtrlsCarrier {
+    std::uint8_t pd0_level;
+    bool use_pd0_detector[PD0_LEVELS];
+    std::uint8_t use_ref_info[PD0_LEVELS];
+    std::uint32_t me_8x8_cost_variance_th[PD0_LEVELS];
+    std::uint32_t edge_dist_th[PD0_LEVELS];
+    std::uint16_t neigh_me_dist_shift[PD0_LEVELS];
+};
+
+// Lpd1Ctrls (md_process.h:706-:729), verbatim fields.
+struct Lpd1CtrlsCarrier {
+    int pd1_level; // a Pd1Level ordinal (REGULAR_PD1 = -1)
+    bool use_lpd1_detector[LPD1_LEVELS];
+    std::uint8_t use_ref_info[LPD1_LEVELS];
+    std::uint32_t cost_th_dist[LPD1_LEVELS];
+    std::uint32_t cost_th_rate[LPD1_LEVELS];
+    std::uint32_t nz_coeff_th[LPD1_LEVELS];
+    std::uint16_t max_mv_length[LPD1_LEVELS];
+    std::uint32_t me_8x8_cost_variance_th[LPD1_LEVELS];
+    std::uint32_t skip_pd0_edge_dist_th[LPD1_LEVELS];
+    std::uint16_t skip_pd0_me_shift[LPD1_LEVELS];
+};
+
+// One reference object sliced at the current sb_index (the reference reads
+// ref_obj->sb_intra[md_ctx->sb_index] behind the tmp_layer_idx gate).
+struct DetectorRefSlice {
+    std::uint8_t tmp_layer_idx;
+    SliceType slice_type;
+    std::uint8_t sb_intra;
+    std::uint8_t sb_skip;
+    std::uint32_t sb_me_64x64_dist;
+    std::uint32_t sb_me_8x8_cost_var;
+};
+
+// The detector pcs slice.
+struct DetectorPcs {
+    SliceType slice_type;
+    RefSameSizePcs ref_same_size;
+    std::uint8_t ref_list0_count_try;
+    std::uint8_t ref_list1_count_try;
+    const DetectorRefSlice* ref_obj_l0;
+    const DetectorRefSlice* ref_obj_l1;
+    std::uint32_t temporal_layer_index;
+    const std::uint32_t* me_8x8_cost_variance; // ppcs->me_8x8_cost_variance
+    const std::uint32_t* me_64x64_distortion;  // ppcs->me_64x64_distortion
+    const std::uint8_t* sb_intra;              // pcs->sb_intra
+    const std::uint8_t* sb_skip;               // pcs->sb_skip
+    std::uint8_t picture_qp;
+    std::uint8_t transition_present;
+    std::uint32_t ref_intra_percentage;
+    const std::uint16_t* sb_var;               // ppcs->variance[sb_index] (85 entries)
+    std::uint8_t qp_scaling_enabled;           // scs->qp_based_th_scaling_ctrls.lpd0_...
+    std::uint32_t qp;
+};
+
+// The detector md-ctx slice.
+struct DetectorCtx {
+    Pd0CtrlsCarrier* pd0_ctrls;
+    Lpd1CtrlsCarrier* lpd1_ctrls;
+    std::uint8_t pd1_lvl_refinement;
+    std::uint32_t sb_index;
+    std::uint32_t sb_origin_x;
+    std::uint32_t sb_origin_y;
+    std::uint32_t full_sb_lambda_md0; // md_ctx->full_sb_lambda_md[EB_8_BIT_MD]
+    std::uint8_t hbd_md;              // SVT_EFFECTIVE_HBD_MD read (the cost-band fork)
+};
+
+// RDCOST again here (the S5 constexpr).
+// svt_aom_is_ref_same_size reads the DetectorPcs.ref_same_size.
+
+// is_inter_mode (definitions.h:1599-:1601): SINGLE_INTER_MODE_START =
+// NEARESTMV = 13, COMP_INTER_MODE_END = MB_MODE_COUNT = 25.
+constexpr std::uint8_t PREDICTION_MODE_NEARESTMV = 13;
+constexpr std::uint8_t PREDICTION_MODE_MB_MODE_COUNT = 25;
+inline bool isInterMode(std::uint8_t mode) {
+    return mode >= PREDICTION_MODE_NEARESTMV && mode < PREDICTION_MODE_MB_MODE_COUNT;
+}
+
+// pd0_detector_allintra (enc_dec_process.c:2345-:2392).
+void pd0DetectorAllintra(const DetectorPcs* pcs, DetectorCtx* ctx);
+
+// pd0_detector (enc_dec_process.c:2395-:2508).
+void pd0Detector(const DetectorPcs* pcs, DetectorCtx* ctx, std::uint32_t pic_width_in_sb);
+
+// lpd1_detector_post_pd0 (enc_dec_process.c:2109-:2209).
+void lpd1DetectorPostPd0(const DetectorPcs* pcs, DetectorCtx* ctx, const PcTreeCarrier* pc_tree);
+
+// lpd1_detector_skip_pd0 (enc_dec_process.c:2213-:2343).
+void lpd1DetectorSkipPd0(const DetectorPcs* pcs, DetectorCtx* ctx, std::uint32_t pic_width_in_sb);
+
+// exaustive_light_pd1_features (enc_dec_process.c:2078-:2105): the debug
+// assertion over the assumed-off feature set. The md/ppcs fields it reads
+// flatten into the two carriers.
+struct Lpd1FeatureCarrier {
+    std::uint8_t obmc_enabled;
+    std::uint8_t md_allow_intrabc;
+    std::uint8_t hbd_md;               // SVT_EFFECTIVE_HBD_MD read
+    std::uint8_t ifs_level;            // IFS_OFF = 0
+    std::uint8_t inter_intra_comp_enabled;
+    std::uint8_t rate_est_update_skip_ctx;
+    std::uint8_t spatial_sse_level;    // SSSE_OFF = 0
+    std::uint8_t md_sq_me_enabled;
+    std::uint8_t md_pme_enabled;
+    std::uint8_t txt_enabled;
+    std::uint8_t unipred3x3_injection;
+    std::uint8_t bipred3x3_enabled;
+    std::uint32_t inter_comp_tot_comp_types;
+    std::uint8_t filter_intra_enabled;
+    std::uint8_t new_nearest_near_injection;
+    std::uint8_t md_palette_level;
+    std::uint8_t txs_enabled;
+    bool pred_depth_only;
+    bool md_disallow_nsq_search;
+    bool disallow_4x4;
+    std::uint8_t cfl_enabled;
+    std::uint8_t uv_mode;              // CHROMA_MODE_1 = 1
+};
+struct Lpd1PpcCarrier {
+    std::uint8_t allow_warped_motion;
+    std::uint8_t gm_enabled;
+    bool tx_mode_not_select;           // frm_hdr.tx_mode != TX_MODE_SELECT
+    std::uint32_t super_block_size;
+    std::uint8_t ref_list0_count_try;
+    std::uint8_t ref_list1_count_try;
+};
+void exhaustiveLightPd1Features(const Lpd1FeatureCarrier* md_ctx, const Lpd1PpcCarrier* ppcs,
+                                std::uint8_t use_light_pd1, std::uint8_t debug_lpd1_features);
+
+
+// BlkStruct carry extension for the post-pd0 MV check: the S5
+// BlkDataCarrier grows ref_frame[2] (has_second_ref).
+
 
 
 

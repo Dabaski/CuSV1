@@ -2213,6 +2213,465 @@ TEST_CASE("encdec refineDepth walks the pred/split tree") {
     CHECK(mds2Kids[0].tot_shapes == 1);
 }
 
+// 1:1 target: pd0_detector_allintra (enc_dec_process.c:2345-:2392): the
+// variance accumulation over the ME_TIER_ZERO_PU bases (64x64 = 0, 32x32 =
+// 1..4, 16x16 = 5..20), the per-block and per-pixel normalization, the
+// qp-scaled 7500 threshold, and the level decrement when both gaps are
+// small.
+TEST_CASE("encdec pd0DetectorAllintra decrements on flat variance") {
+    // variance[sb] carries ME_TIER_ZERO_PU_* counts (sb layout 0..84).
+    std::uint16_t variance[85];
+    for (int i = 0; i < 85; ++i) {
+        variance[i] = 100; // a flat SB: every gap is 0
+    }
+    l18_picmgmt::DetectorPcs pcs{};
+    pcs.sb_var = variance;
+    pcs.qp_scaling_enabled = 0;
+
+    l18_picmgmt::DetectorCtx ctx{};
+    l18_picmgmt::Pd0CtrlsCarrier pd0{};
+    ctx.pd0_ctrls = &pd0;
+
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 5); // decremented from 6
+
+    // A large 16x16 gap keeps the level.
+    variance[l18_picmgmt::ME_TIER_ZERO_PU_16x16_0] = 40000;
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 6);
+
+    // Below PD0_LVL_6: no-op.
+    pd0.pd0_level = 3;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 3);
+
+    // QP scaling with qp 50 (>= 46): ex = -1.5, w = (1.05 - exp(-1.5)) *
+    // 10000 = 8268 (floor), d = 10000; delta_th = DIVIDE_AND_ROUND(7500 *
+    // 8268, 10000) = (62010000 + 5000) / 10000 = 6201.
+    pcs.qp_scaling_enabled = 1;
+    pcs.qp = 50;
+    for (int i = 0; i < 85; ++i) {
+        variance[i] = 100;
+    }
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 5);
+    // A single 32x32 at V: the 32 gap is ~V + 200. V = 5000 -> gap 5200 <
+    // 6201 (dec); V = 6200 -> gap 6400 > 6201 (no dec).
+    variance[l18_picmgmt::ME_TIER_ZERO_PU_32x32_0] = 5000;
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 5);
+    variance[l18_picmgmt::ME_TIER_ZERO_PU_32x32_0] = 6200;
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0DetectorAllintra(&pcs, &ctx);
+    CHECK(pd0.pd0_level == 6);
+}
+
+// 1:1 target: pd0_detector (enc_dec_process.c:2395-:2508): the level walk
+// from PD0_LEVELS-1 down; the I_SLICE/transition PD0_LVL_6 exclusion; the
+// three use_ref_info levels; the me_8x8_cost_variance_th gate (>>5 * qp);
+// the edge-SB and neighbour-SB branches.
+TEST_CASE("encdec pd0Detector walks the level ladder") {
+    std::uint32_t meVar[64], meDist[64];
+    std::uint8_t sbIntra[64], sbSkip[64];
+    for (int i = 0; i < 64; ++i) {
+        meVar[i] = 100;
+        meDist[i] = 100;
+        sbIntra[i] = 0;
+        sbSkip[i] = 1;
+    }
+    l18_picmgmt::DetectorRefSlice refL0{};
+    refL0.tmp_layer_idx = 0;
+    refL0.slice_type = l18_picmgmt::B_SLICE;
+    refL0.sb_intra = 1; // the colocated SB was intra -> complex
+
+    l18_picmgmt::DetectorPcs pcs{};
+    pcs.slice_type = l18_picmgmt::B_SLICE;
+    pcs.ref_same_size.isBSlice = true;
+    pcs.ref_same_size.refListCountTry[0] = 1;
+    pcs.ref_same_size.refListCountTry[1] = 0;
+    pcs.ref_same_size.refPresent[0][0] = true;
+    pcs.ref_same_size.refPicWidth[0][0] = 64;
+    pcs.ref_same_size.refPicHeight[0][0] = 64;
+    pcs.ref_same_size.frameWidth = 64;
+    pcs.ref_same_size.frameHeight = 64;
+    pcs.ref_list0_count_try = 1;
+    pcs.ref_list1_count_try = 0;
+    pcs.ref_obj_l0 = &refL0;
+    pcs.temporal_layer_index = 3;
+    pcs.me_8x8_cost_variance = meVar;
+    pcs.me_64x64_distortion = meDist;
+    pcs.sb_intra = sbIntra;
+    pcs.sb_skip = sbSkip;
+    pcs.picture_qp = 40;
+    pcs.transition_present = 0;
+    pcs.ref_intra_percentage = 0;
+
+    l18_picmgmt::DetectorCtx ctx{};
+    l18_picmgmt::Pd0CtrlsCarrier pd0{};
+    ctx.pd0_ctrls = &pd0;
+    ctx.sb_index = 5;
+    ctx.sb_origin_x = 64; // a non-edge SB
+    ctx.sb_origin_y = 64;
+
+    // Level 2 (a mid level) with use_ref_info 1: the l0 ref was intra ->
+    // level drops to 1.
+    pd0.pd0_level = 2;
+    pd0.use_pd0_detector[2] = true;
+    pd0.use_ref_info[2] = 1;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 1);
+
+    // use_ref_info level 2: both refs must have been intra; l1 absent ->
+    // (!l0_refs || l0_was_intra) && (!l1_refs || l1_was_intra) with l0 intra
+    // fires -> drop.
+    pd0.pd0_level = 2;
+    pd0.use_ref_info[2] = 2;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 1);
+
+    // use_ref_info level 3 (most aggressive): adds the percentage gate:
+    // ref_intra_percentage > MAX(1, 50 - (qp >> 1)) = 30 -> 0 > 30 false ->
+    // no drop from the ref branch; then the me-var branch: var 100 <= th.
+    refL0.sb_intra = 0;
+    pd0.pd0_level = 2;
+    pd0.use_ref_info[2] = 3;
+    pd0.me_8x8_cost_variance_th[2] = 100000;
+    pd0.edge_dist_th[2] = 100000;
+    pd0.neigh_me_dist_shift[2] = 0xFFFF;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 2);
+
+    // me_8x8_cost_variance gate: var 300 > (th >> 5) * qp with th = 160:
+    // (160 >> 5) * 40 = 5 * 40 = 200 < 300 -> drop to 1. (Var 100 with th
+    // 160: 100 > 200 false -> no drop.)
+    meVar[ctx.sb_index] = 300;
+    pd0.me_8x8_cost_variance_th[2] = 160;
+    pd0.pd0_level = 2;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 1);
+    meVar[ctx.sb_index] = 100;
+
+    // The edge branch (sb_origin 0): meDist > edge_dist_th drops.
+    pd0.me_8x8_cost_variance_th[2] = 100000;
+    pd0.edge_dist_th[2] = 50;
+    pd0.neigh_me_dist_shift[2] = 0xFFFF;
+    ctx.sb_origin_x = 0;
+    pd0.pd0_level = 2;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 1); // meDist 100 > 50
+
+    // The neighbour branch: shift 0, meDist 100 vs (100 + 100) << 0 = 200 ->
+    // no drop on the dist; the variance: 100 vs 200 -> no; the intra
+    // neighbours (sb_intra l/r = 0,0) -> no. sb_index 9 = SB(1,1) matches
+    // sb_origin (64, 64): left = 8, top = 1.
+    ctx.sb_index = 9;
+    ctx.sb_origin_x = 64;
+    pd0.edge_dist_th[2] = 100000;
+    pd0.neigh_me_dist_shift[2] = 0;
+    pd0.pd0_level = 2;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 2);
+
+    // Neighbour drop via the sb_intra branch: both neighbours intra -> drop.
+    // The ref branch must not fire first: the ref's colocated SB is not
+    // intra (l0_was_intra 0) and the percentage gate is closed, so the
+    // use_ref_info-3 pass-through leaves the level for the neighbour walk.
+    refL0.sb_intra = 0;
+    sbIntra[8] = 1;
+    sbIntra[1] = 1;
+    pd0.pd0_level = 2;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 1);
+    sbIntra[8] = 0;
+    sbIntra[1] = 0;
+    refL0.sb_intra = 1;
+    ctx.sb_index = 5;
+
+    // The I_SLICE PD0_LVL_6 exclusion: level 6 -> 5 immediately.
+    pcs.slice_type = l18_picmgmt::I_SLICE;
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 5);
+    pcs.slice_type = l18_picmgmt::B_SLICE;
+
+    // transition_present at level 6 also drops.
+    pcs.transition_present = 1;
+    pd0.pd0_level = 6;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 5);
+    pcs.transition_present = 0;
+
+    // PD0_LVL_0: the loop's lower bound - no walk.
+    pd0.pd0_level = 0;
+    l18_picmgmt::pd0Detector(&pcs, &ctx, 8);
+    CHECK(pd0.pd0_level == 0);
+}
+// 1:1 target: lpd1_detector_post_pd0 (enc_dec_process.c:2109-:2209): the
+// LPD1 walk; the ref-intra floor (pd1_lvl - 1), the cost-threshold
+// RDCOST(lambda, rate, dist << 14) with the nz_coeff gate, the MV-length
+// check on the best PD0 mode, and the me_8x8 variance qp gate.
+TEST_CASE("encdec lpd1DetectorPostPd0 drops levels on cost and refs") {
+    DfFixture fx;
+    l18_picmgmt::DetectorRefSlice refL0{};
+    refL0.tmp_layer_idx = 0;
+    refL0.slice_type = l18_picmgmt::B_SLICE;
+    refL0.sb_intra = 1;
+
+    l18_picmgmt::DetectorPcs pcs{};
+    std::uint32_t meVar[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    pcs.me_8x8_cost_variance = meVar;
+    pcs.slice_type = l18_picmgmt::B_SLICE;
+    pcs.ref_same_size.isBSlice = true;
+    pcs.ref_same_size.refListCountTry[0] = 1;
+    pcs.ref_same_size.refListCountTry[1] = 0;
+    pcs.ref_same_size.refPresent[0][0] = true;
+    pcs.ref_same_size.refPicWidth[0][0] = 64;
+    pcs.ref_same_size.refPicHeight[0][0] = 64;
+    pcs.ref_same_size.frameWidth = 64;
+    pcs.ref_same_size.frameHeight = 64;
+    pcs.ref_list0_count_try = 1;
+    pcs.ref_list1_count_try = 0;
+    pcs.ref_obj_l0 = &refL0;
+    pcs.temporal_layer_index = 3;
+    pcs.picture_qp = 40;
+
+    l18_picmgmt::DetectorCtx ctx{};
+    l18_picmgmt::Lpd1CtrlsCarrier lpd1{};
+    ctx.lpd1_ctrls = &lpd1;
+    ctx.sb_index = 5;
+    ctx.sb_origin_x = 64;
+    ctx.sb_origin_y = 64;
+    ctx.full_sb_lambda_md0 = 512;
+    ctx.pd1_lvl_refinement = 0;
+
+    l18_picmgmt::PcTreeCarrier tree;
+    tree.bsize = l18_picmgmt::BLOCK_64X64;
+    tree.partition = l18_picmgmt::PARTITION_NONE;
+    tree.tested_blk = fx.curTested;
+    tree.block_data[l18_picmgmt::PART_N][0] = &fx.curData;
+    fx.curTested[l18_picmgmt::PART_N][0] = true;
+    fx.curData.cost = 10;             // a cheap PD0 block
+    fx.curData.cnt_nz_coeff = 0;      // no coeffs
+    fx.curData.mode = 1;              // intra (DC_PRED)
+
+    lpd1.pd1_level = 2; // LPD1_LVL_2
+    lpd1.use_lpd1_detector[2] = true;
+    lpd1.use_ref_info[2] = 1;
+    lpd1.cost_th_dist[2] = 1;
+    lpd1.cost_th_rate[2] = 1;
+    lpd1.nz_coeff_th[2] = 2;
+    lpd1.max_mv_length[2] = 100;
+    lpd1.me_8x8_cost_variance_th[2] = 100000;
+
+    // The ref branch: l0 was intra and the block cost is tiny -> the cost
+    // branch (tree.rd_cost 10 > 2097153? no) doesn't fire; the ref floor
+    // (l0_was_intra) drops to 1.
+    tree.rd_cost = 10;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 1);
+
+    // Restore level 2 with the ref branch closed (refs not used): the cost
+    // branch: tree.rd_cost 10 <= 2097153 -> no cost drop. nz 0 < 2 also.
+    tree.rd_cost = 10;
+    lpd1.pd1_level = 2;
+    lpd1.use_ref_info[2] = 0;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 2);
+
+    // The cost branch fires: tree.rd_cost 3000000 > 2097153 with nz 10 >= 2
+    // -> drop to 1. (The reference reads pc_tree->rdc.rd_cost here; the
+    // block_data cost is a separate field.)
+    tree.rd_cost = 3000000;
+    fx.curData.cnt_nz_coeff = 10;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 1);
+
+    // The MV-length branch: an inter mode with |mv| > max_mv_length.
+    fx.curData.cost = 10;
+    fx.curData.cnt_nz_coeff = 0;
+    fx.curData.mode = 13; // NEARESTMV (inter)
+    fx.curData.mv[0][0] = 200;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 1); // |mv.x| 200 > 100
+
+
+    // The variance branch: meVar[sb] > (th >> 5) * (73 - qp). The fixture
+    // discriminates the (73 - qp) term: with qp 40 the product is 32 * 33 =
+    // 1056 (the plain-qp mis-read gives 32 * 40 = 1280); var 1100 sits
+    // between them.
+    meVar[5] = 1100;
+    lpd1.max_mv_length[2] = 0xFFFF; // the MV check off
+    lpd1.me_8x8_cost_variance_th[2] = 1024;
+    fx.curData.mv[0][0] = 0;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 1); // 1100 > 1056
+
+    // pd1_lvl_refinement caps the walk: refinement 3 -> pd1_lvl 2 <= 2
+    // breaks immediately.
+    lpd1.pd1_level = 2;
+    ctx.pd1_lvl_refinement = 3;
+    l18_picmgmt::lpd1DetectorPostPd0(&pcs, &ctx, &tree);
+    CHECK(lpd1.pd1_level == 2);
+}
+
+// 1:1 target: lpd1_detector_skip_pd0 (enc_dec_process.c:2213-:2343): the
+// complexity-score classifier (5 points per ref signal, 10 for an I ref;
+// score >= 10 * refs floors the level), the edge-SB thresholds, and the
+// neighbour-SB branches.
+TEST_CASE("encdec lpd1DetectorSkipPd0 scores the ref complexity") {
+    std::uint32_t meVar[64], meDist[64];
+    std::uint8_t sbIntra[64], sbSkip[64];
+    for (int i = 0; i < 64; ++i) {
+        meVar[i] = 100;
+        meDist[i] = 100;
+        sbIntra[i] = 0;
+        sbSkip[i] = 1;
+    }
+    l18_picmgmt::DetectorRefSlice refL0{};
+    refL0.tmp_layer_idx = 0;
+    refL0.slice_type = l18_picmgmt::B_SLICE; // a non-I ref: the 5-point signals
+    refL0.sb_intra = 1;
+    refL0.sb_skip = 0;
+    refL0.sb_me_64x64_dist = 400;
+    refL0.sb_me_8x8_cost_var = 400;
+
+    l18_picmgmt::DetectorPcs pcs{};
+    std::uint32_t meVarP[64] = {0};
+    pcs.me_8x8_cost_variance = meVarP;
+    pcs.slice_type = l18_picmgmt::B_SLICE;
+    pcs.ref_same_size.isBSlice = true;
+    pcs.ref_same_size.refListCountTry[0] = 1;
+    pcs.ref_same_size.refListCountTry[1] = 0;
+    pcs.ref_same_size.refPresent[0][0] = true;
+    pcs.ref_same_size.refPicWidth[0][0] = 64;
+    pcs.ref_same_size.refPicHeight[0][0] = 64;
+    pcs.ref_same_size.frameWidth = 64;
+    pcs.ref_same_size.frameHeight = 64;
+    pcs.ref_list0_count_try = 1;
+    pcs.ref_list1_count_try = 0;
+    pcs.ref_obj_l0 = &refL0;
+    pcs.temporal_layer_index = 3;
+    pcs.me_64x64_distortion = meDist;
+    pcs.sb_intra = sbIntra;
+    pcs.sb_skip = sbSkip;
+    pcs.picture_qp = 40;
+
+    l18_picmgmt::DetectorCtx ctx{};
+    l18_picmgmt::Lpd1CtrlsCarrier lpd1{};
+    ctx.lpd1_ctrls = &lpd1;
+    ctx.sb_index = 9;
+    ctx.sb_origin_x = 64;
+    ctx.sb_origin_y = 64;
+    ctx.pd1_lvl_refinement = 0;
+
+    // The score branch: the ref was intra (+5) and not skip (+5) -> score 10
+    // >= 10 * 1 -> floor to level 1.
+    lpd1.pd1_level = 2;
+    lpd1.use_lpd1_detector[2] = true;
+    lpd1.use_ref_info[2] = 1;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 1);
+
+    // A clean ref (not intra, skip): score 0 < 10 -> no floor; the edge
+    // branch is off (non-edge SB) -> the neighbour branch: meDist 100 vs
+    // (100 + 100) << 0 = 200 -> no; the variance: 100 vs 200 -> no; the
+    // intra-neighbour branch: l/r not intra -> no. Level 2 stays.
+    refL0.sb_intra = 0;
+    refL0.sb_skip = 1;
+    lpd1.pd1_level = 2;
+    lpd1.use_ref_info[2] = 1;
+    lpd1.skip_pd0_edge_dist_th[2] = 100000;
+    lpd1.skip_pd0_me_shift[2] = 0;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 2);
+
+    // The edge branch (origin 0): meDist > edge_dist_th drops.
+    ctx.sb_origin_x = 0;
+    lpd1.skip_pd0_edge_dist_th[2] = 50;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 1); // meDist 100 > 50
+    ctx.sb_origin_x = 64;
+    lpd1.skip_pd0_edge_dist_th[2] = 100000;
+
+    // The neighbour shift branch: meVar 1000000 > (100 + 100) << 0 = 200.
+    meVarP[9] = 1000000;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 1);
+    meVarP[9] = 100;
+
+    // The neighbour intra branch: both neighbours intra -> drop.
+    sbIntra[8] = 1;
+    sbIntra[1] = 1;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 1);
+    sbIntra[8] = 0;
+    sbIntra[1] = 0;
+
+    // The I_SLICE shortcut: no ME info, no ref branch -> level unchanged.
+    pcs.slice_type = l18_picmgmt::I_SLICE;
+    lpd1.pd1_level = 2;
+    l18_picmgmt::lpd1DetectorSkipPd0(&pcs, &ctx, 8);
+    CHECK(lpd1.pd1_level == 2);
+}
+
+// 1:1 target: exaustive_light_pd1_features (enc_dec_process.c:2078-:2105):
+// the debug assertion that the assumed-off feature set matches
+// use_light_pd1; with debug off it is a no-op.
+TEST_CASE("encdec exhaustiveLightPd1Features asserts the feature set") {
+    l18_picmgmt::Lpd1FeatureCarrier md{};
+    l18_picmgmt::Lpd1PpcCarrier ppcs{};
+    // All assumed-off features off:
+    md.obmc_enabled = 0;
+    md.md_allow_intrabc = 0;
+    md.hbd_md = 0;
+    md.ifs_level = 0; // IFS_OFF
+    ppcs.allow_warped_motion = 0;
+    md.inter_intra_comp_enabled = 0;
+    md.rate_est_update_skip_ctx = 0;
+    md.spatial_sse_level = 0; // SSSE_OFF
+    md.md_sq_me_enabled = 0;
+    md.md_pme_enabled = 0;
+    md.txt_enabled = 0;
+    md.unipred3x3_injection = 0;
+    md.bipred3x3_enabled = 0;
+    md.inter_comp_tot_comp_types = 1;
+    md.filter_intra_enabled = 0;
+    md.new_nearest_near_injection = 0;
+    md.md_palette_level = 0;
+    ppcs.gm_enabled = 0;
+    ppcs.tx_mode_not_select = true;
+    md.txs_enabled = 0;
+    md.pred_depth_only = true;
+    md.md_disallow_nsq_search = true;
+    md.disallow_4x4 = true;
+    ppcs.super_block_size = 64;
+    ppcs.ref_list0_count_try = 1;
+    ppcs.ref_list1_count_try = 1;
+    md.cfl_enabled = 0;
+    md.uv_mode = 1; // CHROMA_MODE_1
+
+    // use_light_pd1 = 1 with the features off: the assert holds (no abort).
+    l18_picmgmt::exhaustiveLightPd1Features(&md, &ppcs, 1, 1);
+    // A mismatch aborts under the assert: flip one feature and set
+    // use_light_pd1 to 0 - the predicate then holds again.
+    md.obmc_enabled = 1;
+    l18_picmgmt::exhaustiveLightPd1Features(&md, &ppcs, 0, 1);
+    // Debug off: no-op for any input.
+    md.obmc_enabled = 1;
+    l18_picmgmt::exhaustiveLightPd1Features(&md, &ppcs, 1, 0);
+    CHECK(true);
+}
+
 
 
 // 1:1 target: the start-array walk (enc_dec_segments.c:84-105). For every SB
