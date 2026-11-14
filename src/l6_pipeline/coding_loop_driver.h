@@ -1,0 +1,147 @@
+// l6_pipeline::cl - the coding-loop drivers (A6, A6R): the coding_loop.c
+// walk helpers (av1_encode_loop, av1_encode_generate_recon,
+// perform_intra_coding_loop, perform_inter_coding_loop, update_b,
+// encode_b, svt_aom_encode_sb), the block-structure predicates
+// (block_structures.h/.c) and the prediction-structure arithmetic
+// (pred_structure.c). The struct-free carrier convention (PO1/SRC1/A6C/
+// A6P/A4C): every wall the ported spans consume travels as a carrier
+// struct with the reference field names; the bodies are verbatim.
+//
+// PARKED (named, not faked):
+//   svt_aom_estimate_transform (transforms.c:3428-:3502) +
+//     av1_estimate_transform_default (:3174-:3427) - the A1 fwd-txfm
+//     dispatch surface (A1's file); threads as the EstimateTransformFn
+//     callable.
+//   svt_aom_quantize_inv_quantize (full_loop.c:1519-:1753) - the A4
+//     quantize/rdoq/shave dispatcher surface; threads as the
+//     QuantizeInvQuantizeFn callable.
+//   svt_av1_predict_intra_block (enc_intra_prediction.c:436+) - the A2
+//     prediction wall; threads as the PredictIntraBlockFn callable.
+//   svt_aom_inter_prediction (enc_inter_prediction.c:3211+) - the A3
+//     inter-prediction wall; threads as the InterPredictionFn callable.
+//   svt_aom_update_mi_map_enc_dec (coding_loop.c:720) - the AMVP1
+//     mi-map quartet wall (update_mi_map_enc_dec / copy_mi_map_grid_c /
+//     get_mbmi / update_mi_map); the ported span reports the gate.
+//   svt_aom_update_stats (md_rate_estimation.c:823-:1041) + svt_aom_
+//     update_part_stats (:1043+) + svt_aom_tx_size_bits (rd_cost.c:1749+)
+//     - the RE1-named BlkStruct/pcs walls; the update_se walk threads
+//     them as callables.
+//   ec_rtime_alloc_palette_info (coding_loop.c:34-:49) - the EB_ALLOC
+//     wall; the ported form returns the would-be allocation state.
+//   move_blk_data_redund (product_coding_loop.c:7174-:7236) - the A4
+//     MD-buffer twin (A4C's file), not the EC walk's callee.
+#pragma once
+
+#include <cstdint>
+#include <cstddef>
+
+#include <entropy.h>
+#include <coding_loop_helpers.h>
+#include <pd_helpers.h>
+
+namespace pipeline {
+namespace cl {
+
+// The MvReferenceFrame ordinals (definitions.h:1358-:1375) live on the
+// pd_helpers surface (the PD-series); the CL spans reuse them - same
+// library, sibling namespace, no duplication.
+using pd::kIntraFrame;
+using pd::kBwdrefFrame;
+
+// ---------------------------------------------------------------------------
+// block_structures.h / block_structures.c
+// ---------------------------------------------------------------------------
+
+// block_structures.h:24-25.
+constexpr std::int32_t kMaxTileWidth = 4096;          // Max Tile width in pixels
+constexpr std::int32_t kMaxTileArea = 4096 * 2304;    // Maximum tile area in pixels
+
+// EbConfigMacros.h:186-:188/:213-:215 - the pinned build (neither
+// RTC_BUILD nor MINIMAL_BUILD) folds both gates live; the predicates
+// carry the values as constexpr so the ported bodies stay verbatim.
+constexpr int kEnableInterCompound = 1;  // CONFIG_ENABLE_INTER_COMPOUND
+constexpr int kEnableIntraBc = 1;        // CONFIG_ENABLE_INTRA_BC
+
+// block_structures.h:27-34, verbatim field set.
+struct TileInfo {
+    std::int32_t mi_row_start;
+    std::int32_t mi_row_end;
+    std::int32_t mi_col_start;
+    std::int32_t mi_col_end;
+    std::int32_t tg_horz_boundary;
+    std::int32_t tile_row;
+    std::int32_t tile_col;
+    std::int32_t tile_rs_index;  // tile index in raster order
+};
+
+// av1_structs.h:287-:337 TilesInfo, the consumed window (the two setters
+// read tile_cols/tile_rows + the start-mi arrays). The arrays are
+// caller-owned flats sized [MAX_TILE_COLS + 1] / [MAX_TILE_ROWS + 1]
+// (the EbPictureBufferDescriptor/PCS allocation-wall convention).
+struct TilesInfo {
+    std::uint8_t tile_cols;
+    std::uint8_t tile_rows;
+    const std::uint16_t* tile_col_start_mi;
+    const std::uint16_t* tile_row_start_mi;
+};
+
+// block_structures.h:36-95 BlockModeInfo, the consumed window (the CL
+// walk's fields; the AMVP1 l5 carrier holds the amvp spans' slice).
+struct BlockModeInfo {
+    entropy::PredictionMode mode;
+    entropy::UvPredictionMode uv_mode;  // Only for INTRA blocks
+    std::int32_t mv[2][2];              // block_mi.mv[idx].x/.y (the packed
+                                        // as_int halves live on the callers
+                                        // that need them)
+    std::int32_t ref_frame[2];
+    std::uint32_t interp_filters;
+    std::uint8_t motion_mode;
+    std::uint8_t interintra_mode;
+    std::int8_t angle_delta[2];  // PLANE_TYPES (rate_est.h:141 = 2, the
+                                 // macro shadows the enum; see the A6C
+                                 // header note)
+    std::uint8_t filter_intra_mode;
+    std::uint8_t cfl_alpha_signs;
+    std::uint8_t cfl_alpha_idx;
+    std::uint8_t tx_depth;
+    unsigned is_interintra_used : 1;
+    unsigned use_wedge_interintra : 1;
+    unsigned comp_group_idx : 1;
+    unsigned compound_idx : 1;
+    unsigned skip : 1;
+    unsigned skip_mode : 1;
+    unsigned use_intrabc : 1;
+};
+
+// block_structures.h:97-104 MbModeInfo.
+struct MbModeInfo {
+    BlockModeInfo block_mi;
+    entropy::BlockSize bsize;
+    entropy::PartitionType partition;
+    std::uint8_t segment_id;
+    std::int8_t cdef_strength;
+};
+
+// block_structures.h:106-:111 has_second_ref.
+int hasSecondRef(const BlockModeInfo* block_mi);
+
+// block_structures.h:113-:116 has_uni_comp_refs.
+int hasUniCompRefs(const BlockModeInfo* block_mi);
+
+// block_structures.h:118-:122 is_intrabc_block.
+int isIntrabcBlock(const BlockModeInfo* block_mi);
+
+// block_structures.h:124-:126 is_inter_block.
+int isInterBlock(const BlockModeInfo* block_mi);
+
+// block_structures.h:131-:135 tile_log2.
+std::int32_t tileLog2(std::int32_t blk_size, std::int32_t target);
+
+// block_structures.c:14-:23 svt_av1_tile_set_row.
+void tileSetRow(TileInfo* tile, TilesInfo* tiles_info, std::int32_t mi_rows, int row);
+
+// block_structures.c:25-:32 svt_av1_tile_set_col.
+void tileSetCol(TileInfo* tile, const TilesInfo* tiles_info, std::int32_t mi_cols, int col);
+
+}  // namespace cl
+}  // namespace pipeline
