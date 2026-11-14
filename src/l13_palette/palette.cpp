@@ -339,6 +339,150 @@ void paletteRdY(PaletteCandInfo* cand, std::uint8_t* paletteSizeArray, int qpInd
     extendPaletteColorMap(color_map, cols, rows, block_width, block_height);
 }
 
+// update_cdf (cabac_context_model.h:76-106), duplicated from l7 (l13
+// cannot link l7 without a CMake edit; the SYM1 wb-trio precedent).
+namespace {
+void updateCdfTwin(AomCdfProb* cdf, int val, int nsymbs) {
+    assert(nsymbs < 17);
+    const int count = cdf[nsymbs];
+    cdf[nsymbs] += (count < 32);
+    const int rate = 4 + (count >> 4) + (nsymbs > 3);
+    int i = 0;
+    for (; i < val; i++) {
+        cdf[i] += static_cast<AomCdfProb>((32768 /* CDF_PROB_TOP */ - cdf[i]) >> rate);
+    }
+    for (; i < nsymbs - 1; i++) {
+        cdf[i] = static_cast<AomCdfProb>(cdf[i] - (cdf[i] >> rate));
+    }
+}
+} // namespace
+
+// get_palette_params (palette.c:578-586).
+void getPaletteParams(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                      AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                      const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                      int mbToBottomEdge, int mbToRightEdge, Av1ColorMapParam* params) {
+    params->colorMap = colorMap;
+    params->mapCdf = plane ? mapCdfUv : mapCdfY;
+    params->colorCost = nullptr;
+    params->nColors = paletteSizePlane;
+    getBlockDimensions(bsize, plane, mbToBottomEdge, mbToRightEdge, &params->planeWidth, nullptr, &params->rows,
+                       &params->cols);
+}
+
+// get_color_map_params (palette.c:588-600). The tx_size wall is dropped
+// (the reference `(void)tx_size`).
+void getColorMapParams(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                       AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                       const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                       int mbToBottomEdge, int mbToRightEdge, ColorMapType type, Av1ColorMapParam* params) {
+    std::memset(params, 0, sizeof(*params));
+    switch (type) {
+    case ColorMapType::paletteMap:
+        getPaletteParams(mapCdfY, mapCdfUv, colorMap, paletteSizePlane, plane, bsize, mbToBottomEdge, mbToRightEdge,
+                         params);
+        break;
+    default:
+        assert(0 && "Invalid color map type");
+        return;
+    }
+}
+
+// get_palette_params_rate (palette.c:602-613).
+void getPaletteParamsRate(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                          const std::uint8_t* colorMap, int paletteSizePlane, int plane,
+                          segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge,
+                          Av1ColorMapParam* params) {
+    params->colorMap = colorMap;
+    params->mapCdf = nullptr;
+    params->colorCost = plane ? nullptr : colorCostTable;
+    params->nColors = paletteSizePlane;
+    getBlockDimensions(bsize, plane, mbToBottomEdge, mbToRightEdge, &params->planeWidth, nullptr, &params->rows,
+                       &params->cols);
+}
+
+// get_color_map_params_rate (palette.c:615-627).
+void getColorMapParamsRate(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                           const std::uint8_t* colorMap, int paletteSizePlane, int plane,
+                           segmentation::BlockSize bsize, int mbToBottomEdge, int mbToRightEdge, ColorMapType type,
+                           Av1ColorMapParam* params) {
+    std::memset(params, 0, sizeof(*params));
+    switch (type) {
+    case ColorMapType::paletteMap:
+        getPaletteParamsRate(colorCostTable, colorMap, paletteSizePlane, plane, bsize, mbToBottomEdge, mbToRightEdge,
+                             params);
+        break;
+    default:
+        assert(0 && "Invalid color map type");
+        return;
+    }
+}
+
+// cost_and_tokenize_map (palette.c:781-815).
+int costAndTokenizeMap(const Av1ColorMapParam* param, TokenExtra* tokens, int calcRate, int allowUpdateCdf,
+                       AomCdfProb (*mapPbCdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)]) {
+    const std::uint8_t* const color_map = param->colorMap;
+    AomCdfProb (*map_cdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)] = param->mapCdf;
+    const int (*color_cost)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors] = param->colorCost;
+    const int plane_block_width = param->planeWidth;
+    const int rows = param->rows;
+    const int cols = param->cols;
+    const int n = param->nColors;
+    const int palette_size_idx = n - paletteMinSize;
+    int this_rate = 0;
+    TokenExtra* t = tokens;
+
+    for (int k = 1; k < rows + cols - 1; ++k) {
+        for (int j = (k < cols - 1 ? k : cols - 1); j >= (0 > k - rows + 1 ? 0 : k - rows + 1); --j) {
+            const int i = k - j;
+            int color_new_idx;
+            const int color_ctx = fastPaletteColorIndexContext(color_map, plane_block_width, i, j, &color_new_idx);
+            assert(color_new_idx >= 0 && color_new_idx < n);
+            if (calcRate) {
+                this_rate += (*color_cost)[palette_size_idx][color_ctx][color_new_idx];
+            } else {
+                t->token = static_cast<std::uint8_t>(color_new_idx);
+                t->colorMapCdf = &mapPbCdf[palette_size_idx][color_ctx][0];
+                ++t;
+                if (allowUpdateCdf) {
+                    updateCdfTwin(&map_cdf[palette_size_idx][color_ctx][0], color_new_idx, n);
+                }
+            }
+        }
+    }
+    return this_rate;
+}
+
+// svt_av1_tokenize_color_map (palette.c:817-828).
+int tokenizeColorMap(AomCdfProb (*mapCdfY)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                     AomCdfProb (*mapCdfUv)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)],
+                     const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                     int mbToBottomEdge, int mbToRightEdge, ColorMapType type, int allowUpdateCdf, TokenExtra* tokens) {
+    assert(plane == 0 || plane == 1);
+    Av1ColorMapParam color_map_params;
+    getColorMapParams(mapCdfY, mapCdfUv, colorMap, paletteSizePlane, plane, bsize, mbToBottomEdge, mbToRightEdge,
+                      type, &color_map_params);
+    // The first color index does not use context or entropy.
+    tokens[0].token = color_map_params.colorMap[0];
+    tokens[0].colorMapCdf = nullptr;
+    AomCdfProb (*map_pb_cdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)] =
+        plane ? mapCdfUv : mapCdfY;
+    costAndTokenizeMap(&color_map_params, tokens + 1, 0, allowUpdateCdf, map_pb_cdf);
+    return 1 + color_map_params.rows * color_map_params.cols - 1;
+}
+
+// svt_av1_cost_color_map (palette.c:830-837).
+int costColorMap(const int (*colorCostTable)[kPaletteSizes][kPaletteColorIndexContexts][kPaletteColors],
+                 const std::uint8_t* colorMap, int paletteSizePlane, int plane, segmentation::BlockSize bsize,
+                 int mbToBottomEdge, int mbToRightEdge, ColorMapType type) {
+    assert(plane == 0 || plane == 1);
+    Av1ColorMapParam color_map_params;
+    getColorMapParamsRate(colorCostTable, colorMap, paletteSizePlane, plane, bsize, mbToBottomEdge, mbToRightEdge,
+                          type, &color_map_params);
+    AomCdfProb (*map_pb_cdf)[kPaletteColorIndexContexts][cdfSize(kPaletteColors)] = nullptr;
+    return costAndTokenizeMap(&color_map_params, nullptr, 1, 0, map_pb_cdf);
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:

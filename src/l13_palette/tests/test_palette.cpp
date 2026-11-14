@@ -1024,3 +1024,191 @@ TEST_CASE("paletteRdY 10-bit clip branch and opt_colors cache snap") {
     CHECK(map[2] == 2);  // 900
     CHECK(map[15] == 0); // 10
 }
+
+TEST_CASE("getColorMapParams fills the cdf-path carrier by plane") {
+    // 1:1 target: get_color_map_params -> get_palette_params
+    // (palette.c:588-600 -> :578-586). The FRAME_CONTEXT/EcBlkStruct walls
+    // thread as the two plane cdf tables + the color map + the plane
+    // palette size. map_cdf selects by plane; color_cost stays NULL; dims
+    // via the landed getBlockDimensions (BLOCK_4X4 luma fully inside:
+    // plane_width 4, rows 4, cols 4; the -8 right edge clips cols to 3
+    // while plane_width stays 4).
+    using l13_palette::cdfSize;
+    using l13_palette::kPaletteColorIndexContexts;
+    using l13_palette::kPaletteColors;
+    using l13_palette::kPaletteSizes;
+    // The FRAME_CONTEXT tables are [PALETTE_SIZES][CTX][CDF]: the whole
+    // [7][5][9] object decays to the MapCdf (*)[5][9] parameter type, per
+    // the reference's `params->map_cdf = frame_context->palette_y_..._cdf`.
+    static l13_palette::MapCdfTable cdfY[kPaletteSizes] = {};
+    static l13_palette::MapCdfTable cdfUv[kPaletteSizes] = {};
+    cdfY[0][0][0] = 11;
+    cdfUv[0][0][0] = 22;
+    uint8_t map[16] = {3, 1, 2, 0, 2, 1, 1, 0, 0, 3, 2, 2, 1, 1, 0, 3};
+    l13_palette::Av1ColorMapParam params;
+    l13_palette::getColorMapParams(cdfY, cdfUv, map, 4, 0, l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024,
+                                   1024, l13_palette::ColorMapType::paletteMap, &params);
+    CHECK(params.mapCdf == cdfY);
+    CHECK(params.colorCost == nullptr);
+    CHECK(params.colorMap == map);
+    CHECK(params.nColors == 4);
+    CHECK(params.planeWidth == 4);
+    CHECK(params.rows == 4);
+    CHECK(params.cols == 4);
+    // Plane 1 selects the uv table.
+    l13_palette::getColorMapParams(cdfY, cdfUv, map, 4, 1, l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024,
+                                   1024, l13_palette::ColorMapType::paletteMap, &params);
+    CHECK(params.mapCdf == cdfUv);
+    // Clipped cols with a negative right edge; plane_width stays the pad.
+    l13_palette::getColorMapParams(cdfY, cdfUv, map, 4, 0, l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, -8,
+                                   l13_palette::ColorMapType::paletteMap, &params);
+    CHECK(params.cols == 3);
+    CHECK(params.planeWidth == 4);
+    CHECK(params.rows == 4);
+}
+
+TEST_CASE("getColorMapParamsRate routes the cost table by plane") {
+    // 1:1 target: get_color_map_params_rate -> get_palette_params_rate
+    // (palette.c:615-627 -> :602-613). plane 0 gets the
+    // rate_table->palette_ycolor_fac_bitss carrier; plane 1 gets NULL and
+    // map_cdf stays NULL on both.
+    using l13_palette::kPaletteColorIndexContexts;
+    using l13_palette::kPaletteSizes;
+    static l13_palette::ColorCostTable cost = {};
+    uint8_t map[16] = {0};
+    l13_palette::Av1ColorMapParam params;
+    l13_palette::getColorMapParamsRate(&cost, map, 4, 0, l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, 1024,
+                                       l13_palette::ColorMapType::paletteMap, &params);
+    CHECK(params.colorCost == &cost);
+    CHECK(params.mapCdf == nullptr);
+    CHECK(params.nColors == 4);
+    l13_palette::getColorMapParamsRate(&cost, map, 4, 1, l13_palette::segmentation::BlockSize::BLOCK_4X4, 1024, 1024,
+                                       l13_palette::ColorMapType::paletteMap, &params);
+    CHECK(params.colorCost == nullptr);
+}
+
+TEST_CASE("costColorMap sums the cost table over the palette diagonal walk") {
+    // 1:1 target: svt_av1_cost_color_map (palette.c:830-837) over
+    // cost_and_tokenize_map (:781-815), calc_rate path. BLOCK_4X4 with
+    // both edges -8 -> rows 3, cols 3, plane_width 4. n 4 ->
+    // palette_size_idx 2. Map (stride 4):
+    //   row 0: 0 1 2 .     row 1: 2 1 0 .     row 2: 1 0 2 .
+    // Walk (k = 1..4): (0,1) L0<C1 -> idx1 ctx0 | (1,0) A0<C2 -> idx2
+    // ctx0 | (0,2) L1<C2 -> idx2 ctx0 | (1,1) {2,1,0} tie-sort {1,2,0},
+    // walk 1==1 -> idx0, hash 2*1+2*2+1*2=8 -> ctx1 | (2,0) A2>C1 -> idx2
+    // ctx0 | (1,2) {1,2,1} merge [0]+=[2] -> {1,2} scores {3,2}, walk
+    // 1>0,2>0 -> idx2, hash 3+4=7 -> ctx2 | (2,1) {1,1,2} -> {1,2}
+    // scores {4,1}, walk idx2, hash 4+2=6 -> ctx3 | (2,2) {0,0,1} ->
+    // {0,1} scores {4,1}, walk 0<C2,1<C2 -> idx2, hash 6 -> ctx3.
+    // Table C[s][c][v] = s*100 + c*10 + v; expected =
+    //   C[2][0][1]+C[2][0][2]+C[2][0][2]+C[2][1][0]+C[2][0][2]
+    //   +C[2][2][2]+C[2][3][2]+C[2][3][2]
+    //   = 201+202+202+210+202+222+232+232 = 1703.
+    using l13_palette::kPaletteColorIndexContexts;
+    using l13_palette::kPaletteColors;
+    using l13_palette::kPaletteSizes;
+    static l13_palette::ColorCostTable cost;
+    for (int s = 0; s < kPaletteSizes; ++s)
+        for (int c = 0; c < kPaletteColorIndexContexts; ++c)
+            for (int v = 0; v < kPaletteColors; ++v) cost[s][c][v] = s * 100 + c * 10 + v;
+    const uint8_t map[12] = {0, 1, 2, 0, 2, 1, 0, 0, 1, 0, 2, 0};
+    CHECK(l13_palette::costColorMap(&cost, map, 4, 0, l13_palette::segmentation::BlockSize::BLOCK_4X4, -8, -8,
+                                    l13_palette::ColorMapType::paletteMap)
+          == 1703);
+}
+
+TEST_CASE("tokenizeColorMap emits the first token plus the diagonal walk") {
+    // 1:1 target: svt_av1_tokenize_color_map (palette.c:817-828). Same
+    // fixture as the cost test: tokens {map[0]} then per-position
+    // {idx, &cdf_row[size_idx][ctx]} with ctx {0,0,0,1,0,2,3,3}.
+    // DEVIATION (named): the arena is indexed, not TOKENEXTRA**.
+    using l13_palette::cdfSize;
+    using l13_palette::kPaletteColorIndexContexts;
+    using l13_palette::kPaletteColors;
+    using l13_palette::kPaletteSizes;
+    static l13_palette::MapCdfTable cdfY[kPaletteSizes];
+    static l13_palette::MapCdfTable cdfUv[kPaletteSizes];
+    static l13_palette::MapCdfTable pristine[kPaletteSizes];
+    // Realistic row: the first n = 4 slots are cdf values (a synthetic
+    // partial row), the counter lives at cdf[nsymbs] = cdf[4] seeded 0
+    // (the slots 5..8 are unused by the n = 4 walk). Seeding the counter
+    // >= 32 pins the update to a no-op - the reference's own gate.
+    static const uint16_t vals[4] = {7568, 15136, 22704, 25232};
+    for (int c = 0; c < kPaletteColorIndexContexts; ++c)
+        for (int v = 0; v < cdfSize(kPaletteColors); ++v) {
+            cdfY[2][c][v] = v < 4 ? vals[v] : 0;
+            cdfUv[2][c][v] = cdfY[2][c][v];
+            pristine[2][c][v] = cdfY[2][c][v];
+        }
+    const uint8_t map[12] = {0, 1, 2, 0, 2, 1, 0, 0, 1, 0, 2, 0};
+    l13_palette::TokenExtra tokens[9];
+    const int nTok = l13_palette::tokenizeColorMap(cdfY, cdfUv, map, 4, 0,
+                                                   l13_palette::segmentation::BlockSize::BLOCK_4X4, -8, -8,
+                                                   l13_palette::ColorMapType::paletteMap, false, tokens);
+    CHECK(nTok == 9);
+    CHECK(tokens[0].token == 0); // the first color index, no context
+    CHECK(tokens[0].colorMapCdf == nullptr);
+    CHECK(tokens[1].token == 1);
+    CHECK(tokens[1].colorMapCdf == cdfY[2][0]);
+    CHECK(tokens[2].token == 2);
+    CHECK(tokens[2].colorMapCdf == cdfY[2][0]);
+    CHECK(tokens[3].token == 2);
+    CHECK(tokens[3].colorMapCdf == cdfY[2][0]);
+    CHECK(tokens[4].token == 0);
+    CHECK(tokens[4].colorMapCdf == cdfY[2][1]);
+    CHECK(tokens[5].token == 2);
+    CHECK(tokens[5].colorMapCdf == cdfY[2][0]);
+    CHECK(tokens[6].token == 2);
+    CHECK(tokens[6].colorMapCdf == cdfY[2][2]);
+    CHECK(tokens[7].token == 2);
+    CHECK(tokens[7].colorMapCdf == cdfY[2][3]);
+    CHECK(tokens[8].token == 2);
+    CHECK(tokens[8].colorMapCdf == cdfY[2][3]);
+    // allowUpdateCdf == false: the cdf table is untouched.
+    for (int c = 0; c < kPaletteColorIndexContexts; ++c)
+        for (int v = 0; v < cdfSize(kPaletteColors); ++v) CHECK(cdfY[2][c][v] == pristine[2][c][v]);
+}
+
+TEST_CASE("tokenizeColorMap updates the cdf row when allowed") {
+    // allow_update_cdf path: after the walk the touched cdf rows must
+    // differ from the pristine copy. update_cdf (cabac_context_model.h:
+    // 76-106, duplicated twin) moves probability mass toward the seen
+    // symbol; pin one concrete cell change.
+    using l13_palette::cdfSize;
+    using l13_palette::kPaletteColorIndexContexts;
+    using l13_palette::kPaletteColors;
+    using l13_palette::kPaletteSizes;
+    static l13_palette::MapCdfTable cdfY[kPaletteSizes];
+    static l13_palette::MapCdfTable cdfUv[kPaletteSizes];
+    static l13_palette::MapCdfTable pristine[kPaletteSizes];
+    // Realistic row: the first n = 4 slots are cdf values (a synthetic
+    // partial row), the counter lives at cdf[nsymbs] = cdf[4] seeded 0
+    // (the slots 5..8 are unused by the n = 4 walk). Seeding the counter
+    // >= 32 pins the update to a no-op - the reference's own gate.
+    static const uint16_t vals[4] = {7568, 15136, 22704, 25232};
+    for (int c = 0; c < kPaletteColorIndexContexts; ++c)
+        for (int v = 0; v < cdfSize(kPaletteColors); ++v) {
+            cdfY[2][c][v] = v < 4 ? vals[v] : 0;
+            cdfUv[2][c][v] = cdfY[2][c][v];
+            pristine[2][c][v] = cdfY[2][c][v];
+        }
+    const uint8_t map[12] = {0, 1, 2, 0, 2, 1, 0, 0, 1, 0, 2, 0};
+    l13_palette::TokenExtra tokens[9];
+    l13_palette::tokenizeColorMap(cdfY, cdfUv, map, 4, 0, l13_palette::segmentation::BlockSize::BLOCK_4X4, -8, -8,
+                                  l13_palette::ColorMapType::paletteMap, true, tokens);
+    bool changed = false;
+    for (int c = 0; c < kPaletteColorIndexContexts; ++c)
+        for (int v = 0; v < cdfSize(kPaletteColors); ++v)
+            if (cdfY[2][c][v] != pristine[2][c][v]) changed = true;
+    CHECK(changed);
+    // One concrete cell chain, hand-traced: row [2][0] sees four updates
+    // (vals {1,2,2,2}); counter 0 -> 4; rate 5 (count < 16 every time).
+    // u1 (val 1): cdf[0] += (32768-7568)>>5 = 787 -> 8355; cdf[1] -= 473;
+    // cdf[2] -= 709.  u2..u4 (val 2): cdf[0] += 762/739/716; cdf[1] +=
+    // 565/548/531; cdf[2] -= 687/665/645/645-chain ending 19998.
+    CHECK(cdfY[2][0][4] == 4);
+    CHECK(cdfY[2][0][0] == 10572);
+    CHECK(cdfY[2][0][1] == 16307);
+    CHECK(cdfY[2][0][2] == 19998);
+}
+
