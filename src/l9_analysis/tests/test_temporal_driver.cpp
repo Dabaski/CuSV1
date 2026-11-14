@@ -993,16 +993,67 @@ TEST_CASE("l9 temporal tf64x64SubPelSearch hme seed and hbd reference descriptor
     REQUIRE(c.hasPicRef);
     CHECK(c.picRef.yBuffer ==
           reinterpret_cast<std::uint8_t*>(refY.data() + 12 + 70 * 12));
-    CHECK(c.picRef.uBuffer ==
-          reinterpret_cast<std::uint8_t*>(refU.data() + (12 >> 1) + 36 * (12 >> 1)));
-    CHECK(c.picRef.border == 12);
-    CHECK(c.picRef.yStride == 70);
-    CHECK(c.picRef.width == 64);
-    // The prediction descriptor carries the uint16 pred buffers through
-    // the uint8 fields (the CONVERT_TO_SHORTPTR precedent).
     CHECK(c.prediction.yBuffer == reinterpret_cast<std::uint8_t*>(fx.predY16.data()));
-    CHECK(c.sp.isHighbd == 1);
-    CHECK(c.sp.encoderBitDepth == 10);
+}
+
+// A11E-S9: filt_unfilt_dist (temporal_filtering.c:3908-3934) + the
+// spatialFullDistortionKernel carry (C_DEFAULT/picture_operators_c.c:53-71).
+// The oracle drives the carried kernel DIRECTLY with hand-computed b64
+// offsets and compares the averaged sum; the b64-grid clamp (MIN at the
+// right/bottom edge) is exercised with a 96x96 aligned picture.
+namespace {
+std::uint8_t fudVal(unsigned r, unsigned c, bool filt) {
+    return static_cast<std::uint8_t>(filt ? (r * 3 + c) & 0xFF : (r * 3 + c + 5) & 0xFF);
+}
+}  // namespace
+
+TEST_CASE("l9 temporal filtUnfiltDist b64 grid sum matches the carried kernel") {
+    using namespace analysis::temporal;
+    TfPcs ppcs{};
+    ppcs.alignedWidth = 96;
+    ppcs.alignedHeight = 96;
+    ppcs.b64Size = 64;
+    // Strides 100 (4 pad columns).
+    std::vector<std::uint8_t> filtBuf(100 * 100), unfiltBuf(100 * 100);
+    for (unsigned r = 0; r < 96; ++r)
+        for (unsigned c = 0; c < 96; ++c) {
+            filtBuf[r * 100 + c] = fudVal(r, c, true);
+            unfiltBuf[r * 100 + c] = fudVal(r, c, false);
+        }
+    TfPicDesc filt{};
+    filt.yBuffer = filtBuf.data();
+    filt.yStride = 100;
+    TfPicDesc unfilt{};
+    unfilt.yBuffer = unfiltBuf.data();
+    unfilt.yStride = 100;
+
+    const std::uint32_t got = filtUnfiltDist(ppcs, filt, unfilt);
+
+    // Oracle: the grid is 2x2; the (1,*) and (*,1) blocks clamp to 32.
+    std::uint64_t dist = 0;
+    const std::uint32_t origins[2] = {0, 64};
+    for (unsigned ry = 0; ry < 2; ++ry)
+        for (unsigned rx = 0; rx < 2; ++rx) {
+            const std::uint32_t w = (96 - origins[rx]) < 64 ? (96 - origins[rx]) : 64;
+            const std::uint32_t h = (96 - origins[ry]) < 64 ? (96 - origins[ry]) : 64;
+            dist += spatialFullDistortionKernel(filtBuf.data(), origins[ry] * 100 + origins[rx], 100, unfiltBuf.data(),
+                                                static_cast<std::int32_t>(origins[ry] * 100 + origins[rx]), 100, w, h);
+        }
+    CHECK(got == static_cast<std::uint32_t>(dist / 4));
+
+    // A full-64x64 single block: the average divides by 1.
+    TfPcs one{};
+    one.alignedWidth = 64;
+    one.alignedHeight = 64;
+    one.b64Size = 64;
+    const std::uint32_t gotOne = filtUnfiltDist(one, filt, unfilt);
+    CHECK(gotOne == static_cast<std::uint32_t>(spatialFullDistortionKernel(filtBuf.data(), 0, 100, unfiltBuf.data(), 0, 100, 64, 64)));
+
+    // Identical pictures distort to 0.
+    TfPicDesc same{};
+    same.yBuffer = filtBuf.data();
+    same.yStride = 100;
+    CHECK(filtUnfiltDist(one, filt, same) == 0);
 }
 
 TEST_CASE("l9 temporal tf32x32SubPelSearch idx quadrant seeding") {

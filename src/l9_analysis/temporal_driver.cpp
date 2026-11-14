@@ -371,6 +371,63 @@ void tf8x8SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPic
     }
 }
 
+// C_DEFAULT/picture_operators_c.c:53-71, 1:1 (the SQR macro widened to the
+// int64 product; the landed l6/l10 copies are unreachable from l9).
+std::uint64_t spatialFullDistortionKernel(const std::uint8_t* input, std::uint32_t inputOffset,
+                                          std::uint32_t inputStride, const std::uint8_t* recon,
+                                          std::int32_t reconOffset, std::uint32_t reconStride,
+                                          std::uint32_t areaWidth, std::uint32_t areaHeight) {
+    std::uint64_t spatialDistortion = 0;
+    input += inputOffset;
+    recon += reconOffset;
+
+    for (std::uint32_t rowIndex = 0; rowIndex < areaHeight; ++rowIndex) {
+        std::uint32_t columnIndex = 0;
+        while (columnIndex < areaWidth) {
+            spatialDistortion +=
+                static_cast<std::int64_t>(static_cast<std::int64_t>(input[columnIndex]) -
+                                          static_cast<std::int64_t>(recon[columnIndex])) *
+                static_cast<std::int64_t>(static_cast<std::int64_t>(input[columnIndex]) -
+                                          static_cast<std::int64_t>(recon[columnIndex]));
+            ++columnIndex;
+        }
+
+        input += inputStride;
+        recon += reconStride;
+    }
+    return spatialDistortion;
+}
+
+// temporal_filtering.c:3908-3934, 1:1.
+std::uint32_t filtUnfiltDist(const TfPcs& ppcs, const TfPicDesc& filt, const TfPicDesc& unfilt) {
+    std::uint32_t picWidthInB64 = (ppcs.alignedWidth + ppcs.b64Size - 1) / ppcs.b64Size;
+    std::uint32_t picHeightInB64 = (ppcs.alignedHeight + ppcs.b64Size - 1) / ppcs.b64Size;
+
+    std::uint32_t dist = 0;
+    for (std::uint32_t yB64Idx = 0; yB64Idx < picHeightInB64; ++yB64Idx) {
+        for (std::uint32_t xB64Idx = 0; xB64Idx < picWidthInB64; ++xB64Idx) {
+            std::uint32_t b64OriginX = xB64Idx * 64;
+            std::uint32_t b64OriginY = yB64Idx * 64;
+
+            std::uint32_t filtOffset = b64OriginY * filt.yStride + b64OriginX;
+            std::uint32_t unfiltOffset = b64OriginY * unfilt.yStride + b64OriginX;
+
+            std::uint32_t b64Width =
+                ppcs.b64Size < static_cast<std::uint32_t>(ppcs.alignedWidth - b64OriginX)
+                    ? ppcs.b64Size
+                    : static_cast<std::uint32_t>(ppcs.alignedWidth - b64OriginX);
+            std::uint32_t b64Height =
+                ppcs.b64Size < static_cast<std::uint32_t>(ppcs.alignedHeight - b64OriginY)
+                    ? ppcs.b64Size
+                    : static_cast<std::uint32_t>(ppcs.alignedHeight - b64OriginY);
+            dist += static_cast<std::uint32_t>(spatialFullDistortionKernel(
+                filt.yBuffer, filtOffset, filt.yStride, unfilt.yBuffer, static_cast<std::int32_t>(unfiltOffset),
+                unfilt.yStride, b64Width, b64Height));
+        }
+    }
+    return (dist / (picWidthInB64 * picHeightInB64));
+}
+
 // temporal_filtering.c:2102-2197, 1:1.
 void tf64x64InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
                             TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,

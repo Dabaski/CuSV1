@@ -181,6 +181,10 @@ struct TfPcs {
     // pcs_ref->altref_buffer_highbd[3] (pcs.h:1018) - the hbd reference
     // planes the subpel drivers' reference_ptr setup offsets.
     std::uint16_t* altrefBufferHighbd[3];
+    // filt_unfilt_dist (temporal_filtering.c:3910-3923).
+    std::uint16_t alignedWidth;   // pcs.h:1032
+    std::uint16_t alignedHeight;  // :1033
+    std::uint8_t b64Size;         // scs->b64_size (sequence_control_set.h:131)
 };
 
 // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
@@ -231,6 +235,20 @@ struct TfInterpredCall {
     const TfPicDesc* prediction;   // &prediction_ptr
 };
 using TfInterpredFn = void (*)(const TfInterpredCall& call, void* interpredCtx);
+
+// C_DEFAULT/picture_operators_c.c:53-71 CARRY (l9 cannot link the landed
+// l6/l10 copies - the SYM1 dup precedent): the 64-bit SSE kernel
+// filt_unfilt_dist composes.
+std::uint64_t spatialFullDistortionKernel(const std::uint8_t* input, std::uint32_t inputOffset,
+                                          std::uint32_t inputStride, const std::uint8_t* recon,
+                                          std::int32_t reconOffset, std::uint32_t reconStride,
+                                          std::uint32_t areaWidth, std::uint32_t areaHeight);
+
+// temporal_filtering.c:3908-3934: 1:1 port of filt_unfilt_dist over the
+// carriers: the per-64x64 spatial distortion between the filtered and the
+// saved source picture, averaged over the b64 grid (integer division at the
+// end).
+std::uint32_t filtUnfiltDist(const TfPcs& ppcs, const TfPicDesc& filt, const TfPicDesc& unfilt);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one
