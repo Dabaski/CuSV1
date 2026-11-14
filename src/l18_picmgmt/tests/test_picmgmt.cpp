@@ -1751,6 +1751,92 @@ static void runPcsUpdateCase(std::uint32_t width, std::uint32_t height, std::uin
     CHECK(true);
 }
 
+// ---------------------------------------------------------------------------
+// Slice S3: ppcs_update_param (pcs.c:1186-1221): the PictureParentControlSet
+// param update. Av1Common/FrameSize carriers hold exactly the consumed
+// fields (av1_structs.h:269-:282, av1_common.h:59-:68).
+// ---------------------------------------------------------------------------
+
+static l18_picmgmt::Scs makeS3Scs(std::uint16_t w, std::uint16_t h, std::uint16_t padR, std::uint16_t padB,
+                                  std::uint16_t border, std::uint16_t picWInB64) {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = w;
+    scs.maxInputLumaHeight = h;
+    scs.b64TotalCount = 4321;
+    scs.picWidthInB64 = picWInB64;
+    scs.maxInputPadRight = padR;
+    scs.maxInputPadBottom = padB;
+    scs.border = border;
+    return scs;
+}
+
+TEST_CASE("ppcsUpdateParam copies the frame geometry and gates chroma on 422") {
+    // (a) The 420 path: no chroma_downsampled_pic update, geometry only.
+    l18_picmgmt::Scs scs = makeS3Scs(960, 544, 8, 16, 80, 15);
+    l18_picmgmt::Av1CmLite cm = {};
+    cm.colorFormat = l18_picmgmt::EB_YUV420;
+    cm.miStride = -77;
+    cm.frmSize.frameWidth = 0x1111;
+    cm.frmSize.superresDenominator = 0x22;
+    l18_picmgmt::PicBufferDesc chroma = {};
+    chroma.maxWidth = 0x3333; // poison: must stay untouched on the 420 path
+    l18_picmgmt::PpcsCarrier ppcs = {};
+    ppcs.scs = &scs;
+    ppcs.av1Cm = &cm;
+    ppcs.chromaDownsampledPic = &chroma;
+    ppcs.b64TotalCount = 1;
+    ppcs.alignedWidth = 0x4444;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ppcs.b64TotalCount == 4321);
+    CHECK(cm.miStride == 15 * 16); // scs->pic_width_in_b64 * (BLOCK_SIZE_64/4)
+    CHECK(cm.frmSize.frameWidth == 960 - 8);
+    CHECK(cm.frmSize.frameHeight == 544 - 16);
+    CHECK(cm.frmSize.superresUpscaledWidth == 960 - 8);
+    CHECK(cm.frmSize.superresUpscaledHeight == 544 - 16);
+    CHECK(cm.frmSize.superresDenominator == 8); // SCALE_NUMERATOR (definitions.h:1430)
+    CHECK(cm.miCols == 960 >> 2);
+    CHECK(cm.miRows == 544 >> 2);
+    CHECK(ppcs.alignedWidth == 960);
+    CHECK(ppcs.alignedHeight == 544);
+    CHECK(ppcs.frameWidth == 960);
+    CHECK(ppcs.frameHeight == 544);
+    CHECK(ppcs.renderWidth == 960);
+    CHECK(ppcs.renderHeight == 544);
+    CHECK(chroma.maxWidth == 0x3333); // untouched: color_format < EB_YUV422
+
+    // (b) The 422 path: the chroma_downsampled_pic update fires with the
+    // 8-bit/CHROMA-mask/420 init data (:1191-:1199).
+    l18_picmgmt::Scs scs422 = makeS3Scs(640, 480, 0, 0, 64, 10);
+    l18_picmgmt::Av1CmLite cm422 = {};
+    cm422.colorFormat = l18_picmgmt::EB_YUV422;
+    l18_picmgmt::PicBufferDesc chroma422 = {};
+    l18_picmgmt::PpcsCarrier ppcs422 = {};
+    ppcs422.scs = &scs422;
+    ppcs422.av1Cm = &cm422;
+    ppcs422.chromaDownsampledPic = &chroma422;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs422) == l18_picmgmt::EB_ErrorNone);
+    CHECK(chroma422.maxWidth == 640);
+    CHECK(chroma422.maxHeight == 480);
+    CHECK(chroma422.border == 64);
+    CHECK(chroma422.yStride == 640 + 2 * 64);
+    // svt_picture_buffer_desc_update writes LAYOUT only - bit_depth,
+    // color_format and buffer_enable_mask are NOT written
+    // (pic_buffer_desc.c:192-:219), so the init data's 8-bit / CHROMA_MASK /
+    // EB_YUV420 entries cannot be observed on the descriptor.
+
+    // (c) The 444 path takes the same branch (>= EB_YUV422).
+    l18_picmgmt::Av1CmLite cm444 = {};
+    cm444.colorFormat = l18_picmgmt::EB_YUV444;
+    l18_picmgmt::PicBufferDesc chroma444 = {};
+    l18_picmgmt::PpcsCarrier ppcs444 = {};
+    ppcs444.scs = &scs422;
+    ppcs444.av1Cm = &cm444;
+    ppcs444.chromaDownsampledPic = &chroma444;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs444) == l18_picmgmt::EB_ErrorNone);
+    CHECK(chroma444.maxWidth == 640);
+    CHECK(chroma444.yStride == 640 + 2 * 64);
+}
+
 TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
     runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
 }

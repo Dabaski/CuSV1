@@ -255,6 +255,9 @@ struct Scs {
     std::uint32_t superBlockSize;     // :253
     std::uint8_t mfmvEnabled;         // :102
     bool is16bitPipeline;             // :248
+    std::uint16_t picWidthInB64;      // :132
+    std::uint16_t maxInputPadRight;   // :116
+    std::uint16_t maxInputPadBottom;  // :115
     ScsStaticConfig staticConfig;
     SbGeom* sbGeom;                   // :68
     B64Geom* b64Geom;                 // :70
@@ -311,6 +314,49 @@ struct PcsCarrier {
 // threads as the enableRestoration parameter (named deviation); enc_mode
 // stays in the signature 1:1 but is consumed only by that threaded decision.
 EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRestoration);
+
+// SCALE_NUMERATOR (definitions.h:1430).
+constexpr std::uint32_t scaleNumerator = 8;
+
+// FrameSize (av1_structs.h:269-:282), minimal carry: the five fields
+// ppcs_update_param writes.
+struct FrameSizeLite {
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t superresUpscaledWidth;
+    std::uint16_t superresUpscaledHeight;
+    std::uint8_t superresDenominator; // :280
+};
+
+// Av1Common (av1_common.h), minimal carry: the fields ppcs_update_param
+// writes (color_format :68, mi_stride :63, frm_size :86, mi_cols :60,
+// mi_rows :59).
+struct Av1CmLite {
+    std::int32_t colorFormat;
+    std::int32_t miStride;
+    FrameSizeLite frmSize;
+    std::int32_t miCols;
+    std::int32_t miRows;
+};
+
+// PictureParentControlSet (pcs.h), minimal carry: the fields
+// ppcs_update_param (pcs.c:1186-1221) touches.
+struct PpcsCarrier {
+    const Scs* scs;
+    Av1CmLite* av1Cm;
+    PicBufferDesc* chromaDownsampledPic; // ppcs->chroma_downsampled_pic
+    std::uint16_t b64TotalCount;
+    std::uint16_t alignedWidth;
+    std::uint16_t alignedHeight;
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t renderWidth;
+    std::uint16_t renderHeight;
+};
+
+// ppcs_update_param (pcs.c:1186-1221): the chroma_downsampled_pic update
+// gated on color_format >= EB_YUV422 and the frame-geometry copies.
+EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs);
 
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.

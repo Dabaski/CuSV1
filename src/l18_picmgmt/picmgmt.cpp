@@ -174,6 +174,48 @@ EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRest
     return EB_ErrorNone;
 }
 
+// ppcs_update_param (pcs.c:1186-1221). The reference's
+// svt_picture_buffer_desc_update routes to the landed pictureBufferDescUpdate.
+EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs) {
+    const Scs* scs = ppcs->scs;
+
+    if (ppcs->av1Cm->colorFormat >= EB_YUV422) {
+        PicBufferDescInitData inputPicBufDescInitData;
+        inputPicBufDescInitData.maxWidth = scs->maxInputLumaWidth;
+        inputPicBufDescInitData.maxHeight = scs->maxInputLumaHeight;
+        inputPicBufDescInitData.bitDepth = EB_EIGHT_BIT; // Should be 8bit
+        inputPicBufDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_CHROMA_MASK;
+        inputPicBufDescInitData.border = scs->border;
+        inputPicBufDescInitData.colorFormat = EB_YUV420; // set to 420 for MD
+        inputPicBufDescInitData.splitMode = false;
+        pictureBufferDescUpdate(ppcs->chromaDownsampledPic, &inputPicBufDescInitData);
+    }
+    // GOP
+    ppcs->b64TotalCount = scs->b64TotalCount;
+    ppcs->av1Cm->miStride = static_cast<std::int32_t>(scs->picWidthInB64 * (64u / 4));
+
+    ppcs->av1Cm->frmSize.frameWidth =
+        static_cast<std::uint16_t>(scs->maxInputLumaWidth - scs->maxInputPadRight);
+    ppcs->av1Cm->frmSize.frameHeight =
+        static_cast<std::uint16_t>(scs->maxInputLumaHeight - scs->maxInputPadBottom);
+    ppcs->av1Cm->frmSize.superresUpscaledWidth =
+        static_cast<std::uint16_t>(scs->maxInputLumaWidth - scs->maxInputPadRight);
+    ppcs->av1Cm->frmSize.superresUpscaledHeight =
+        static_cast<std::uint16_t>(scs->maxInputLumaHeight - scs->maxInputPadBottom);
+    ppcs->av1Cm->frmSize.superresDenominator = static_cast<std::uint8_t>(scaleNumerator);
+    ppcs->av1Cm->miCols = scs->maxInputLumaWidth >> miSizeLog2;
+    ppcs->av1Cm->miRows = scs->maxInputLumaHeight >> miSizeLog2;
+
+    ppcs->alignedWidth = scs->maxInputLumaWidth;
+    ppcs->alignedHeight = scs->maxInputLumaHeight;
+    ppcs->frameWidth = scs->maxInputLumaWidth;
+    ppcs->frameHeight = scs->maxInputLumaHeight;
+    ppcs->renderWidth = scs->maxInputLumaWidth;
+    ppcs->renderHeight = scs->maxInputLumaHeight;
+
+    return EB_ErrorNone;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {
