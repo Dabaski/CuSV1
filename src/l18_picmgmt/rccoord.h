@@ -361,4 +361,57 @@ void updateNewParam(RcScs* scs, std::int8_t encMode);
 // with the skip/keep-first behavior kept (named deviation).
 void updateFrameEvent(PpcsEventCarrier* pcs, RcCtxCarrier* ctx, RcScs* scs, std::uint64_t picNum);
 
+// ---------------------------------------------------------------------------
+// RC5: speed_buffer_control (:153-:307), time-threaded.
+// ---------------------------------------------------------------------------
+
+// svt_av1_compute_overall_elapsed_time_ms (svt_time.c:31-:36), ported for
+// the speed control's two durations.
+double elapsedMs(std::uint64_t startSeconds, std::uint64_t startUseconds, std::uint64_t finishSeconds,
+                 std::uint64_t finishUseconds);
+
+// The speed-control constants (definitions.h:1788-:1792).
+constexpr std::int64_t kScFramesToIgnore = 1000;
+constexpr std::int64_t kScFramesIntervalSpeed = 60;
+constexpr std::int64_t kScFramesIntervalT1 = 60;
+constexpr std::int64_t kScFramesIntervalT2 = 180;
+constexpr std::int64_t kScFramesIntervalT3 = 120;
+
+// ResourceCoordinationContext, minimal carry: the speed-control state
+// (resource_coordination_process.c:32-:82).
+struct RcSpeedCtx {
+    std::int8_t prevEncModeDelta;
+    std::uint8_t prevChangeCond;
+    std::int64_t previousModeChangeBuffer;
+    std::int64_t previousModeChangeFrameIn;
+    std::int64_t previousBufferCheck1;
+    std::int64_t previousFrameInCheck1;
+    std::int64_t previousFrameInCheck2;
+    std::int64_t previousFrameInCheck3;
+    std::uint64_t curSpeed; // speed x 1000
+    std::uint64_t prevsTimeSeconds;
+    std::uint64_t prevsTimeUseconds;
+    std::int64_t prevFrameOut;
+    std::uint64_t firstInPicArrivedTimeSeconds;
+    std::uint64_t firstInPicArrivedTimeUseconds;
+    bool startFlag;
+    std::uint64_t averageEncMod;
+    std::uint8_t prevEncMod;
+};
+
+// scs->enc_ctx, minimal carry: the speed-control fields.
+struct RcEncCtxCarrier {
+    std::int64_t scFrameIn;
+    std::int64_t scFrameOut;
+    std::int64_t scBuffer;
+    std::int8_t encMode;
+};
+
+// speed_buffer_control (:153-:307): the three-gated ladder. The wall-clock
+// reads (svt_av1_get_time) are threaded as the curs time parameters and
+// the sc_buffer_mutex block is PARKED (both named deviations). pcs->enc_
+// mode is written through pcsEncMode.
+void speedBufferControl(RcSpeedCtx* ctx, RcEncCtxCarrier* encCtx, std::uint8_t* pcsEncMode,
+                        std::uint64_t cursTimeSeconds, std::uint64_t cursTimeUseconds);
+
 } // namespace l18_picmgmt
