@@ -139,3 +139,57 @@ TEST_CASE("crf_assign_max_rate's two-pass window and the spent-bit wrap") {
     CHECK(adjustment == 0);
     CHECK(rcCtl.activeWorstQuality == 120);
 }
+
+// ---- A9E S14: rc_crf_cqp.c svt_av1_frame_type_qdelta (:157-167) +
+// adjust_active_best_and_worst_quality (:168-192) ----
+// FINDING (pinned): the crf twin's GF_ARF_LOW arm hardcodes the
+// reference's own (0 - 2) * 0.1 -> +0.2 (factor 1.7), NOT the org's
+// (layer_depth - 2) form.
+
+TEST_CASE("crf_frame_type_qdelta hardcodes the +0.2 gf_arf_low factor") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+    // GF_ARF_LOW (3): 1.5 - (0 - 2) * 0.1 = 1.7.
+    const int qdelta = rc::crfFrameTypeQdelta(rcCtl, 3, 120, 8, 0);
+    const int expect = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 120, 1.7, 8, 0);
+    CHECK(qdelta == expect);
+    // KF_STD (5): the KEY frame type, factor 2.0, no adjustment.
+    const int qdeltaKf = rc::crfFrameTypeQdelta(rcCtl, 5, 120, 8, 0);
+    const int expectKf = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 0, 120, 2.0, 8, 0);
+    CHECK(qdeltaKf == expectKf);
+    // INTER_NORMAL (0): factor 1.0, INTER.
+    const int qdeltaIn = rc::crfFrameTypeQdelta(rcCtl, 0, 120, 8, 0);
+    const int expectIn = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 120, 1.0, 8, 0);
+    CHECK(qdeltaIn == expectIn);
+}
+
+TEST_CASE("crf_adjust_active_best_and_worst gates the qdelta on !intra") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+    // The INTER frame: the qdelta applies (GF_UPDATE -> GF_ARF_STD 2.0).
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.scClass1 = false;
+        int awq = 150;
+        int abq = 60;
+        rc::crfAdjustActiveBestAndWorstQuality(pcs, rcCtl, 4, &awq, &abq, 8);
+        const int qdelta = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 150, 2.0, 8, 0);
+        CHECK(abq == 60);
+        CHECK(awq == std::max(std::min(std::max(std::max(150 + qdelta, 60), 60), 200), 60));
+    }
+    // The KEY frame: NO qdelta (the gate), only the clamps.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;
+        int awq = 150;
+        int abq = 60;
+        rc::crfAdjustActiveBestAndWorstQuality(pcs, rcCtl, 5, &awq, &abq, 8);
+        CHECK(abq == 60);
+        CHECK(awq == 150);
+    }
+}

@@ -1016,6 +1016,21 @@ struct CodedFramesQueueCarrier {
 int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarrier& queue, std::int64_t maxBitRate,
                      double frameRate, int mbrOverShootPct, int intraPeriodLength, int qp, int maxQpAllowed,
                      std::uint8_t scsPasses, double totalStatsCount);
+
+// ---- A9E S14: rc_crf_cqp.c svt_av1_frame_type_qdelta (:157-167) +
+// adjust_active_best_and_worst_quality (:168-192) ----
+
+// svt_av1_frame_type_qdelta (:157-167): static in the reference;
+// exported for testability. FINDING: the crf twin's GF_ARF_LOW arm
+// hardcodes the reference's own (0 - 2) * 0.1 -> +0.2 (factor 1.7) -
+// NOT the org twin's (layer_depth - 2) form.
+int crfFrameTypeQdelta(const RcControl& rc, int rfLvl, int q, int bitDepth, int scContent);
+
+// adjust_active_best_and_worst_quality (:168-192): static in the
+// reference; the crf twin - the qdelta gated on !frame_is_intra_only
+// (no extend arms, unlike the org twin), then the two clamps.
+void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, int rfLevel, int* activeWorst,
+                                        int* activeBest, int bitDepth);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

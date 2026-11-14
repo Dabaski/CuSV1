@@ -3827,6 +3827,39 @@ int crfAssignMaxRate(RcControl& rc, PcsCarrier& pcs, const CodedFramesQueueCarri
     return adjustment;
 }
 
+// ---- A9E S14: rc_crf_cqp.c svt_av1_frame_type_qdelta (:157-167) +
+// adjust_active_best_and_worst_quality (:168-192) ----
+
+// svt_av1_frame_type_qdelta (rc_crf_cqp.c:157-167): verbatim.
+int crfFrameTypeQdelta(const RcControl& rc, int rfLvl, int q, int bitDepth, int scContent) {
+    const int frameType = (rfLvl == 5 /* KF_STD */) ? kKeyFrame : kInterFrame;
+    double rateFactor = kRateFactorDeltas[rfLvl];
+    if (rfLvl == 3 /* GF_ARF_LOW */) {
+        rateFactor -= (0 - 2) * 0.1;
+        rateFactor = std::max(rateFactor, 1.0);
+    }
+    return computeQdeltaByRate(rc.bestQuality, rc.worstQuality, frameType, q, rateFactor, bitDepth, scContent);
+}
+
+// adjust_active_best_and_worst_quality (rc_crf_cqp.c:168-192): verbatim.
+void crfAdjustActiveBestAndWorstQuality(const PcsCarrier& ppcs, RcControl& rc, int rfLevel, int* activeWorst,
+                                        int* activeBest, int bitDepth) {
+    int activeBestQuality = *activeBest;
+    int activeWorstQuality = *activeWorst;
+
+    // Static forced key frames Q restrictions dealt with elsewhere.
+    if (!frameIsIntraOnly(ppcs.frameType)) {
+        const int qdelta = crfFrameTypeQdelta(rc, rfLevel, activeWorstQuality, bitDepth, ppcs.scClass1);
+        activeWorstQuality = std::max(activeWorstQuality + qdelta, activeBestQuality);
+    }
+
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    *activeBest = activeBestQuality;
+    *activeWorst = activeWorstQuality;
+}
+
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
     rcParam.kfGroupBits = twopass.kfGroupBits;
