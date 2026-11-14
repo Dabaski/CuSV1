@@ -277,6 +277,14 @@ struct MeCtx {
     std::int16_t yHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::uint8_t performedPhme[kMaxNumOfRefPicList][kRefListMaxDepth][2];
     bool enableHmeFlag;
+    // A3F D8 (me_context.h:390-:393, :399-:400): the per-level HME enable
+    // flags and the best-(list, ref) pick set_final_search_centre_sb
+    // writes.
+    bool enableHmeLevel0Flag;
+    bool enableHmeLevel1Flag;
+    bool enableHmeLevel2Flag;
+    std::uint8_t bestListIdx;
+    std::uint8_t bestRefIdx;
     int meType;  // EbMeType; kMeMctf = 1
     // construct_me_candidate_array
     std::int32_t pruneMeCandidatesTh;

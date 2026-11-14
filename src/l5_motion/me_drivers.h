@@ -136,4 +136,11 @@ void hmeLevel1B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
 // early-exit / do-ref fills exist at this level.
 void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber);
 
+// motion_estimation.c:2025-2189 set_final_search_centre_sb (the reference
+// exports it). Picks the enabled HME level's best quadrant (the nested
+// width/height scan from [1][0], strict <) into the per-(list, ref)
+// search_results hme_sc/hme_sad, zeroing for the base-layer list 1 and
+// for HME-off, and tracks best_list_idx/best_ref_idx over the hme_sad.
+void setFinalSearchCentreSb(MeCtx& meCtx);
+
 }  // namespace motion

@@ -1847,3 +1847,259 @@ TEST_CASE("hmeLevel2B64 sweeps with the prev-stage copy and no fills") {
     CHECK(o.sad[0][1][0][0] == 100);
     CHECK(o.sad[0][0][0][0] != 5000);
 }
+
+// ---------------------------------------------------------------------------
+// set_final_search_centre_sb (motion_estimation.c:2025-2189). The oracle
+// transcribes the per-level quadrant scan ([1][0] start, row-major,
+// strict <) and the best-(list, ref) tracking.
+// ---------------------------------------------------------------------------
+
+// The per-level scan oracle (motion_estimation.c:2064-:2092 shape):
+// seeds [0][0], scans w=1.. then rows, strict <.
+void oScanLevel(const std::uint64_t (&sad)[2][2], const std::int16_t (&xc)[2][2], const std::int16_t (&yc)[2][2],
+                std::int16_t* xOut, std::int16_t* yOut, std::uint64_t* sadOut) {
+    std::int16_t x = xc[0][0], y = yc[0][0];
+    std::uint64_t best = sad[0][0];
+    std::uint32_t w = 1, h = 0;
+    while (h < 2) {
+        while (w < 2) {
+            if (sad[w][h] < best) {
+                x = xc[w][h];
+                y = yc[w][h];
+                best = sad[w][h];
+            }
+            ++w;
+        }
+        w = 0;
+        ++h;
+    }
+    *xOut = x;
+    *yOut = y;
+    *sadOut = best;
+}
+
+// The set_final_search_centre_sb oracle. NOTE: hmeMvSad lives OUTSIDE the
+// loops like the reference's local - the base-layer list 1 inherits the
+// stale list-0 value (the reference's own "not valid in all cases" quirk).
+void oSetFinal(OHme0& l0, OHme0& l1, OHme0& l2, std::uint8_t numOfList, const std::uint8_t (&numOfRef)[2],
+               std::uint8_t temporalLayer, bool enableHme, bool e0, bool e1, bool e2,
+               std::int16_t outX[2][4], std::int16_t outY[2][4], std::uint64_t outSad[2][4],
+               std::uint8_t* bestList, std::uint8_t* bestRef) {
+    std::uint64_t bestCost = ~0ull;
+    std::uint64_t hmeMvSad = 0;
+    *bestList = 0;
+    *bestRef = 0;
+    for (int listIndex = 0; listIndex < (int)numOfList; ++listIndex) {
+        for (int refPicIndex = 0; refPicIndex < (int)numOfRef[listIndex]; ++refPicIndex) {
+            std::int16_t xCenter = 0, yCenter = 0;
+            if (temporalLayer > 0 || listIndex == 0) {
+                if (enableHme) {
+                    // The three sequential if-blocks: the LAST enabled
+                    // level's scan output stands.
+                    if (e0 && !e1 && !e2) {
+                        oScanLevel(l0.sad[listIndex][refPicIndex], l0.xc[listIndex][refPicIndex],
+                                   l0.yc[listIndex][refPicIndex], &xCenter, &yCenter, &hmeMvSad);
+                    }
+                    if (e1 && !e2) {
+                        oScanLevel(l1.sad[listIndex][refPicIndex], l1.xc[listIndex][refPicIndex],
+                                   l1.yc[listIndex][refPicIndex], &xCenter, &yCenter, &hmeMvSad);
+                    }
+                    if (e2) {
+                        oScanLevel(l2.sad[listIndex][refPicIndex], l2.xc[listIndex][refPicIndex],
+                                   l2.yc[listIndex][refPicIndex], &xCenter, &yCenter, &hmeMvSad);
+                    }
+                }
+            } else {
+                xCenter = 0;
+                yCenter = 0;
+            }
+            outX[listIndex][refPicIndex] = xCenter;
+            outY[listIndex][refPicIndex] = yCenter;
+            outSad[listIndex][refPicIndex] = hmeMvSad;
+            if (hmeMvSad < bestCost) {
+                bestCost = hmeMvSad;
+                *bestList = (std::uint8_t)listIndex;
+                *bestRef = (std::uint8_t)refPicIndex;
+            }
+        }
+    }
+}
+
+TEST_CASE("setFinalSearchCentreSb picks the enabled level's best quadrant") {
+    // Distinct quadrant sads at every level; the scan order is [0][0]
+    // seed then [1][0], [0][1], [1][1] with strict <; L2 beats L1 beats
+    // L0 when several levels are enabled; base-layer list 1 zeroes; the
+    // best (list, ref) tracks the smallest sad.
+    PrehmeFixture fx;
+    MeCtx me{};
+    me.numOfListToSearch = 2;
+    me.numOfRefPicToSearch[0] = 2;
+    me.numOfRefPicToSearch[1] = 1;
+    me.temporalLayerIndex = 1;
+    me.enableHmeFlag = true;
+    me.enableHmeLevel0Flag = true;
+    me.enableHmeLevel1Flag = false;
+    me.enableHmeLevel2Flag = false;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+        }
+    }
+
+    OHme0 l0, l1, l2;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            for (int sy = 0; sy < 2; ++sy) {
+                for (int sx = 0; sx < 2; ++sx) {
+                    l0.sad[l][r][sx][sy] = 1000 + 100 * r + 10 * sx + sy;
+                    l0.xc[l][r][sx][sy] = (std::int16_t)(-3 * sx);
+                    l0.yc[l][r][sx][sy] = (std::int16_t)(7 * sy);
+                    l1.sad[l][r][sx][sy] = 2000 + 100 * r + 10 * sx + sy;
+                    l1.xc[l][r][sx][sy] = (std::int16_t)(-5 * sx);
+                    l1.yc[l][r][sx][sy] = (std::int16_t)(11 * sy);
+                    l2.sad[l][r][sx][sy] = 3000 + 100 * r + 10 * sx + sy;
+                    l2.xc[l][r][sx][sy] = (std::int16_t)(-9 * sx);
+                    l2.yc[l][r][sx][sy] = (std::int16_t)(13 * sy);
+                }
+            }
+            me.xHmeLevel0SearchCenter[l][r][0][0] = l0.xc[l][r][0][0];
+            me.xHmeLevel0SearchCenter[l][r][1][0] = l0.xc[l][r][1][0];
+            me.xHmeLevel0SearchCenter[l][r][0][1] = l0.xc[l][r][0][1];
+            me.xHmeLevel0SearchCenter[l][r][1][1] = l0.xc[l][r][1][1];
+            me.yHmeLevel0SearchCenter[l][r][0][0] = l0.yc[l][r][0][0];
+            me.yHmeLevel0SearchCenter[l][r][1][0] = l0.yc[l][r][1][0];
+            me.yHmeLevel0SearchCenter[l][r][0][1] = l0.yc[l][r][0][1];
+            me.yHmeLevel0SearchCenter[l][r][1][1] = l0.yc[l][r][1][1];
+            me.hmeLevel0Sad[l][r][0][0] = l0.sad[l][r][0][0];
+            me.hmeLevel0Sad[l][r][1][0] = l0.sad[l][r][1][0];
+            me.hmeLevel0Sad[l][r][0][1] = l0.sad[l][r][0][1];
+            me.hmeLevel0Sad[l][r][1][1] = l0.sad[l][r][1][1];
+            me.xHmeLevel1SearchCenter[l][r][0][0] = l1.xc[l][r][0][0];
+            me.xHmeLevel1SearchCenter[l][r][1][0] = l1.xc[l][r][1][0];
+            me.xHmeLevel1SearchCenter[l][r][0][1] = l1.xc[l][r][0][1];
+            me.xHmeLevel1SearchCenter[l][r][1][1] = l1.xc[l][r][1][1];
+            me.yHmeLevel1SearchCenter[l][r][0][0] = l1.yc[l][r][0][0];
+            me.yHmeLevel1SearchCenter[l][r][1][0] = l1.yc[l][r][1][0];
+            me.yHmeLevel1SearchCenter[l][r][0][1] = l1.yc[l][r][0][1];
+            me.yHmeLevel1SearchCenter[l][r][1][1] = l1.yc[l][r][1][1];
+            me.hmeLevel1Sad[l][r][0][0] = l1.sad[l][r][0][0];
+            me.hmeLevel1Sad[l][r][1][0] = l1.sad[l][r][1][0];
+            me.hmeLevel1Sad[l][r][0][1] = l1.sad[l][r][0][1];
+            me.hmeLevel1Sad[l][r][1][1] = l1.sad[l][r][1][1];
+            me.xHmeLevel2SearchCenter[l][r][0][0] = l2.xc[l][r][0][0];
+            me.xHmeLevel2SearchCenter[l][r][1][0] = l2.xc[l][r][1][0];
+            me.xHmeLevel2SearchCenter[l][r][0][1] = l2.xc[l][r][0][1];
+            me.xHmeLevel2SearchCenter[l][r][1][1] = l2.xc[l][r][1][1];
+            me.yHmeLevel2SearchCenter[l][r][0][0] = l2.yc[l][r][0][0];
+            me.yHmeLevel2SearchCenter[l][r][1][0] = l2.yc[l][r][1][0];
+            me.yHmeLevel2SearchCenter[l][r][0][1] = l2.yc[l][r][0][1];
+            me.yHmeLevel2SearchCenter[l][r][1][1] = l2.yc[l][r][1][1];
+            me.hmeLevel2Sad[l][r][0][0] = l2.sad[l][r][0][0];
+            me.hmeLevel2Sad[l][r][1][0] = l2.sad[l][r][1][0];
+            me.hmeLevel2Sad[l][r][0][1] = l2.sad[l][r][0][1];
+            me.hmeLevel2Sad[l][r][1][1] = l2.sad[l][r][1][1];
+        }
+    }
+
+    std::int16_t ox[2][4], oy[2][4];
+    std::uint64_t osad[2][4];
+    std::uint8_t obList = 0, obRef = 0;
+    oSetFinal(l0, l1, l2, 2, me.numOfRefPicToSearch, 1, true, true, false, false, ox, oy, osad, &obList, &obRef);
+    motion::setFinalSearchCentreSb(me);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < (int)me.numOfRefPicToSearch[l]; ++r) {
+            INFO("sc[", l, "][", r, "]");
+            CHECK(me.searchResults[l][r].hmeScX == ox[l][r]);
+            CHECK(me.searchResults[l][r].hmeScY == oy[l][r]);
+            CHECK(me.searchResults[l][r].hmeSad == osad[l][r]);
+        }
+    }
+    CHECK(me.bestListIdx == obList);
+    CHECK(me.bestRefIdx == obRef);
+    // The L0 min is at [0][0] (1000): the winner is list 0 ref 0.
+    CHECK(me.bestListIdx == 0);
+    CHECK(me.bestRefIdx == 0);
+
+    // L1 + L2 enabled: L2 wins; the winner's sad is L2's.
+    me.enableHmeLevel1Flag = true;
+    me.enableHmeLevel2Flag = true;
+    oSetFinal(l0, l1, l2, 2, me.numOfRefPicToSearch, 1, true, true, true, true, ox, oy, osad, &obList, &obRef);
+    motion::setFinalSearchCentreSb(me);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < (int)me.numOfRefPicToSearch[l]; ++r) {
+            INFO("sc2[", l, "][", r, "]");
+            CHECK(me.searchResults[l][r].hmeScX == ox[l][r]);
+            CHECK(me.searchResults[l][r].hmeScY == oy[l][r]);
+            CHECK(me.searchResults[l][r].hmeSad == osad[l][r]);
+        }
+    }
+
+    // HME off: the centers zero and the sad stays 0.
+    me.enableHmeFlag = false;
+    oSetFinal(l0, l1, l2, 2, me.numOfRefPicToSearch, 1, false, true, true, true, ox, oy, osad, &obList, &obRef);
+    motion::setFinalSearchCentreSb(me);
+    CHECK(me.searchResults[0][0].hmeScX == 0);
+    CHECK(me.searchResults[0][0].hmeSad == 0);
+
+    // Base-layer list 1 zeroes even with HME on (temporalLayerIndex = 0).
+    me.enableHmeFlag = true;
+    me.temporalLayerIndex = 0;
+    oSetFinal(l0, l1, l2, 2, me.numOfRefPicToSearch, 0, true, true, true, true, ox, oy, osad, &obList, &obRef);
+    motion::setFinalSearchCentreSb(me);
+    CHECK(me.searchResults[1][0].hmeScX == 0);
+    CHECK(me.searchResults[1][0].hmeScY == 0);
+    // The hme_sad is the STALE list-0 value (the reference does not reset
+    // hmeMvSad in the else branch; its own comment: "not valid in all
+    // cases").
+    CHECK(me.searchResults[1][0].hmeSad == osad[1][0]);
+    // With L2 enabled the stale value is list 0 ref 1's L2 scan result.
+    CHECK(me.searchResults[1][0].hmeSad == 3100);
+    CHECK(me.searchResults[0][0].hmeScX == l2.xc[0][0][0][0]);
+    CHECK(me.searchResults[0][0].hmeSad == l2.sad[0][0][0][0]);
+}
+
+TEST_CASE("setFinalSearchCentreSb scan order: first minimum wins, seed on ties") {
+    // All four quadrants equal: strict < keeps the [0][0] seed's x/y.
+    // A later minimum displaces it in the [1][0], [0][1], [1][1] order.
+    PrehmeFixture fx;
+    MeCtx me{};
+    me.numOfListToSearch = 1;
+    me.numOfRefPicToSearch[0] = 1;
+    me.numOfRefPicToSearch[1] = 0;
+    me.temporalLayerIndex = 1;
+    me.enableHmeFlag = true;
+    me.enableHmeLevel0Flag = true;
+    me.enableHmeLevel1Flag = false;
+    me.enableHmeLevel2Flag = false;
+    me.numHmeSaW = 2;
+    me.numHmeSaH = 2;
+    me.meDsRefArray[0][0] = fx.dsRef[0][0];
+
+    // (a) all equal -> seed.
+    for (int sy = 0; sy < 2; ++sy) {
+        for (int sx = 0; sx < 2; ++sx) {
+            me.xHmeLevel0SearchCenter[0][0][sx][sy] = (std::int16_t)(10 * sx);
+            me.yHmeLevel0SearchCenter[0][0][sx][sy] = (std::int16_t)(20 * sy);
+            me.hmeLevel0Sad[0][0][sx][sy] = 500;
+        }
+    }
+    motion::setFinalSearchCentreSb(me);
+    CHECK(me.searchResults[0][0].hmeScX == 0);
+    CHECK(me.searchResults[0][0].hmeScY == 0);
+    CHECK(me.searchResults[0][0].hmeSad == 500);
+
+    // (b) [0][1] is the unique minimum.
+    me.hmeLevel0Sad[0][0][0][1] = 400;
+    motion::setFinalSearchCentreSb(me);
+    CHECK(me.searchResults[0][0].hmeScX == 0);
+    CHECK(me.searchResults[0][0].hmeScY == 20);
+    CHECK(me.searchResults[0][0].hmeSad == 400);
+
+    // (c) [1][0] is the unique minimum (scanned before [0][1]).
+    me.hmeLevel0Sad[0][0][0][1] = 500;
+    me.hmeLevel0Sad[0][0][1][0] = 300;
+    motion::setFinalSearchCentreSb(me);
+    CHECK(me.searchResults[0][0].hmeScX == 10);
+    CHECK(me.searchResults[0][0].hmeScY == 0);
+    CHECK(me.searchResults[0][0].hmeSad == 300);
+}

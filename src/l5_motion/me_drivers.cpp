@@ -896,6 +896,177 @@ void hmeLevel1B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
     }  // End list loop
 }
 
+// motion_estimation.c:2025-2189 set_final_search_centre_sb, verbatim (the
+// pcs wall is unused: UNUSED(pcs) in the reference).
+void setFinalSearchCentreSb(MeCtx& meCtx) {
+    // Hierarchical ME Search Center
+    std::int16_t xHmeSearchCenter = 0;
+    std::int16_t yHmeSearchCenter = 0;
+
+    // Final ME Search Center
+    std::int16_t xSearchCenter = 0;
+    std::int16_t ySearchCenter = 0;
+
+    // Search Center SADs
+    std::uint64_t hmeMvSad = 0;
+    std::uint32_t numOfListToSearch;
+    std::uint32_t listIndex;
+    std::uint8_t refPicIndex;
+    // Configure HME level 0, level 1 and level 2 from static config
+    // parameters
+    const bool enableHmeLevel0Flag = meCtx.enableHmeLevel0Flag;
+    const bool enableHmeLevel1Flag = meCtx.enableHmeLevel1Flag;
+    const bool enableHmeLevel2Flag = meCtx.enableHmeLevel2Flag;
+
+    std::uint64_t bestCost = (std::uint64_t)~0;
+    meCtx.bestListIdx = 0;
+    meCtx.bestRefIdx = 0;
+    numOfListToSearch = meCtx.numOfListToSearch;
+
+    // Uni-Prediction motion estimation loop
+    // List Loop
+    for (listIndex = 0; listIndex < numOfListToSearch; ++listIndex) {
+        const std::uint8_t numOfRefPicToSearch = meCtx.numOfRefPicToSearch[listIndex];
+        // Ref Picture Loop
+        for (refPicIndex = 0; refPicIndex < numOfRefPicToSearch; ++refPicIndex) {
+            if (meCtx.temporalLayerIndex > 0 || listIndex == 0) {
+                if (meCtx.enableHmeFlag) {
+                    // Hierarchical ME - Search Center
+                    if (enableHmeLevel0Flag && !enableHmeLevel1Flag && !enableHmeLevel2Flag) {
+                        xHmeSearchCenter = meCtx.xHmeLevel0SearchCenter[listIndex][refPicIndex][0][0];
+                        yHmeSearchCenter = meCtx.yHmeLevel0SearchCenter[listIndex][refPicIndex][0][0];
+                        hmeMvSad = meCtx.hmeLevel0Sad[listIndex][refPicIndex][0][0];
+
+                        std::uint32_t searchRegionNumberInWidth = 1;
+                        std::uint32_t searchRegionNumberInHeight = 0;
+                        while (searchRegionNumberInHeight < meCtx.numHmeSaH) {
+                            while (searchRegionNumberInWidth < meCtx.numHmeSaW) {
+                                xHmeSearchCenter =
+                                    (meCtx.hmeLevel0Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.xHmeLevel0SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : xHmeSearchCenter;
+                                yHmeSearchCenter =
+                                    (meCtx.hmeLevel0Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.yHmeLevel0SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : yHmeSearchCenter;
+                                hmeMvSad =
+                                    (meCtx.hmeLevel0Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.hmeLevel0Sad[listIndex][refPicIndex]
+                                                            [searchRegionNumberInWidth]
+                                                            [searchRegionNumberInHeight]
+                                        : hmeMvSad;
+                                searchRegionNumberInWidth++;
+                            }
+                            searchRegionNumberInWidth = 0;
+                            searchRegionNumberInHeight++;
+                        }
+                    }
+
+                    if (enableHmeLevel1Flag && !enableHmeLevel2Flag) {
+                        xHmeSearchCenter = meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][0][0];
+                        yHmeSearchCenter = meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][0][0];
+                        hmeMvSad = meCtx.hmeLevel1Sad[listIndex][refPicIndex][0][0];
+
+                        std::uint32_t searchRegionNumberInWidth = 1;
+                        std::uint32_t searchRegionNumberInHeight = 0;
+                        while (searchRegionNumberInHeight < meCtx.numHmeSaH) {
+                            while (searchRegionNumberInWidth < meCtx.numHmeSaW) {
+                                xHmeSearchCenter =
+                                    (meCtx.hmeLevel1Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : xHmeSearchCenter;
+                                yHmeSearchCenter =
+                                    (meCtx.hmeLevel1Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : yHmeSearchCenter;
+                                hmeMvSad =
+                                    (meCtx.hmeLevel1Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.hmeLevel1Sad[listIndex][refPicIndex]
+                                                            [searchRegionNumberInWidth]
+                                                            [searchRegionNumberInHeight]
+                                        : hmeMvSad;
+                                searchRegionNumberInWidth++;
+                            }
+                            searchRegionNumberInWidth = 0;
+                            searchRegionNumberInHeight++;
+                        }
+                    }
+
+                    if (enableHmeLevel2Flag) {
+                        xHmeSearchCenter = meCtx.xHmeLevel2SearchCenter[listIndex][refPicIndex][0][0];
+                        yHmeSearchCenter = meCtx.yHmeLevel2SearchCenter[listIndex][refPicIndex][0][0];
+                        hmeMvSad = meCtx.hmeLevel2Sad[listIndex][refPicIndex][0][0];
+
+                        std::uint32_t searchRegionNumberInWidth = 1;
+                        std::uint32_t searchRegionNumberInHeight = 0;
+                        while (searchRegionNumberInHeight < meCtx.numHmeSaH) {
+                            while (searchRegionNumberInWidth < meCtx.numHmeSaW) {
+                                xHmeSearchCenter =
+                                    (meCtx.hmeLevel2Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.xHmeLevel2SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : xHmeSearchCenter;
+                                yHmeSearchCenter =
+                                    (meCtx.hmeLevel2Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.yHmeLevel2SearchCenter[listIndex][refPicIndex]
+                                                                      [searchRegionNumberInWidth]
+                                                                      [searchRegionNumberInHeight]
+                                        : yHmeSearchCenter;
+                                hmeMvSad =
+                                    (meCtx.hmeLevel2Sad[listIndex][refPicIndex][searchRegionNumberInWidth]
+                                                       [searchRegionNumberInHeight] < hmeMvSad)
+                                        ? meCtx.hmeLevel2Sad[listIndex][refPicIndex]
+                                                            [searchRegionNumberInWidth]
+                                                            [searchRegionNumberInHeight]
+                                        : hmeMvSad;
+                                searchRegionNumberInWidth++;
+                            }
+                            searchRegionNumberInWidth = 0;
+                            searchRegionNumberInHeight++;
+                        }
+                    }
+
+                    xSearchCenter = xHmeSearchCenter;
+                    ySearchCenter = yHmeSearchCenter;
+                }
+            } else {
+                xSearchCenter = 0;
+                ySearchCenter = 0;
+            }
+
+            // sc valid for all cases. 0,0 if hme not done.
+            meCtx.searchResults[listIndex][refPicIndex].hmeScX = xSearchCenter;
+            meCtx.searchResults[listIndex][refPicIndex].hmeScY = ySearchCenter;
+
+            meCtx.searchResults[listIndex][refPicIndex].hmeSad =
+                hmeMvSad;  // this is not valid in all cases. only when HME is done, and when HMELevel2 is done
+            // also for base layer some references are redundant!!
+            if (hmeMvSad < bestCost) {
+                bestCost = hmeMvSad;
+                meCtx.bestListIdx = (std::uint8_t)listIndex;
+                meCtx.bestRefIdx = refPicIndex;
+            }
+        }
+    }
+}
+
 // motion_estimation.c:1971-2019 hme_level2_b64, verbatim.
 void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber) {
     const std::uint32_t blockWidth = meCtx.b64Width;
