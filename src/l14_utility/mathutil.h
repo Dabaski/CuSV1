@@ -370,6 +370,57 @@ std::uint32_t lcgRandint(std::uint32_t* state, std::uint32_t n);
 // lcg_randrange - random.h:44-:47 verbatim: [lo, hi).
 std::uint32_t lcgRandrange(std::uint32_t* state, std::uint32_t lo, std::uint32_t hi);
 
+// definitions.h INLINE helpers, remaining surface (D1c). Only the
+// NOT-yet-landed helpers land here; per-TU copies already landed elsewhere
+// are named in the commit and NOT re-ported (is_intra_mode/is_inter_mode/
+// is_inter_compound_mode/is_inter_singleref_mode at l6/l16, clamp*/fclamp/
+// clip_pixel* at l6/l10/l15/l17).
+
+// CandClass - definitions.h:766-:774 verbatim. The l14 mirror precedent
+// (the TxSize mirror above): l14 cannot link l6/l16 (they link l14).
+enum CandClass {
+    CAND_CLASS_0,
+    CAND_CLASS_1,
+    CAND_CLASS_2,
+    CAND_CLASS_3,
+    CAND_CLASS_4,
+    CAND_CLASS_TOTAL
+};
+
+// is_intra_class - definitions.h:784-:786 verbatim. If adding a class,
+// the reference's own comment (:765) requires updating this function and
+// MD_STAGE_NICS.
+constexpr bool isIntraClass(CandClass c) {
+    return (c == CAND_CLASS_0 || c == CAND_CLASS_3 || c == CAND_CLASS_4);
+}
+
+// is_valid_seq_level_idx - definitions.h:1457-:1470 verbatim. Level 31
+// plus the < 24 band minus the ten undefined levels.
+constexpr std::int32_t isValidSeqLevelIdx(std::uint8_t seq_level_idx) {
+    return seq_level_idx == 31 || (seq_level_idx < 24 && seq_level_idx != 2 && seq_level_idx != 3 &&
+                                   seq_level_idx != 6 && seq_level_idx != 7 && seq_level_idx != 10 &&
+                                   seq_level_idx != 11 && seq_level_idx != 20 && seq_level_idx != 21 &&
+                                   seq_level_idx != 22 && seq_level_idx != 23);
+}
+
+// Plane - definitions.h:683 verbatim. MAX_PLANES is the enum sentinel.
+enum Plane {
+    PLANE_Y,
+    PLANE_U,
+    PLANE_V,
+    MAX_PLANES
+};
+constexpr std::int32_t kMaxPlanes = MAX_PLANES;
+
+// ColorConfig - the API struct EbColorConfig (API/EbSvtAv1.h:197-:232),
+// MINIMAL carry: only the one field av1_num_planes reads (named deviation,
+// the RestorationInfo precedent in picmgmt.h). av1_num_planes -
+// definitions.h:720-:722 verbatim.
+struct ColorConfig {
+    bool monoChrome;
+};
+std::int32_t av1NumPlanes(const ColorConfig* color_info);
+
 // lcg_pick - random.h:56-:76 verbatim: k distinct values from
 // {0..n-1} by resampling.
 void lcgPick(int n, int k, int* out, unsigned int* seed);

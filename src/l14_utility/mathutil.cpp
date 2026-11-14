@@ -282,4 +282,11 @@ void lcgPick(int n, int k, int* out, unsigned int* seed) {
     }
 }
 
+// ------------------------------------------------------------------
+// definitions.h INLINE helpers (D1c).
+// ------------------------------------------------------------------
+std::int32_t av1NumPlanes(const ColorConfig* color_info) {
+    return color_info->monoChrome ? 1 : MAX_PLANES;
+}
+
 }  // namespace l14_utility

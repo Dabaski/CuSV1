@@ -592,3 +592,47 @@ TEST_CASE("multiplyMat strides discriminate inner dim from m2 cols") {
     CHECK(res[4] == doctest::Approx(5.0));
     CHECK(res[5] == doctest::Approx(6.0));
 }
+
+// definitions.h INLINE helpers not landed anywhere (D1c). Independent
+// oracles: the enum is mirrored (definitions.h:766-:774), the seq-level
+// set is enumerated over the full 0..255 range.
+TEST_CASE("isIntraClass admits only classes 0, 3 and 4") {
+    // CAND_CLASS_0..CAND_CLASS_TOTAL (definitions.h:766-:774).
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_0));
+    CHECK(!l14_utility::isIntraClass(l14_utility::CAND_CLASS_1));
+    CHECK(!l14_utility::isIntraClass(l14_utility::CAND_CLASS_2));
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_3));
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_4));
+    CHECK(l14_utility::CAND_CLASS_TOTAL == 5);
+    CHECK(!l14_utility::isIntraClass(static_cast<l14_utility::CandClass>(l14_utility::CAND_CLASS_TOTAL)));
+}
+
+TEST_CASE("isValidSeqLevelIdx admits only the 15 defined levels") {
+    // The oracle set: 31, or (idx < 24 && idx not in {2,3,6,7,10,11,20,21,22,23}).
+    const std::uint8_t valid[] = {0, 1, 4, 5, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 31};
+    int validCount = 0;
+    for (int idx = 0; idx < 256; ++idx) {
+        bool expectValid = false;
+        for (int v : valid) {
+            if (v == idx) {
+                expectValid = true;
+            }
+        }
+        if (l14_utility::isValidSeqLevelIdx(static_cast<std::uint8_t>(idx))) {
+            CHECK(expectValid);
+            ++validCount;
+        } else {
+            CHECK(!expectValid);
+        }
+    }
+    CHECK(validCount == 15);
+}
+
+TEST_CASE("av1NumPlanes is 1 for mono_chrome and 3 for MAX_PLANES") {
+    l14_utility::ColorConfig color;
+    color.monoChrome = false;
+    CHECK(l14_utility::av1NumPlanes(&color) == 3);
+    CHECK(l14_utility::kMaxPlanes == 3);
+    color.monoChrome = true;
+    CHECK(l14_utility::av1NumPlanes(&color) == 1);
+}
