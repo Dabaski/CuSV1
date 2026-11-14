@@ -741,8 +741,454 @@ void encodeLoop(EncodeLoopCarrier& c, std::uint32_t org_x, std::uint32_t org_y, 
     }
 }
 
+// ---------------------------------------------------------------------------
+// perform_intra_coding_loop (coding_loop.c:722-:1034)
+// ---------------------------------------------------------------------------
+
+// enc_intra_prediction.h:24-:41 svt_aom_intra_unit (the 13 intra modes).
+const IntraSize intraUnit[13] = {{1, 1}, {1, 1}, {1, 1}, {2, 1}, {1, 1}, {1, 1}, {1, 1},
+                                 {1, 2}, {2, 1}, {1, 1}, {1, 1}, {1, 1}, {2, 2}};
+
+namespace {
+// the :258-:261 txb-unit width clamps (entropy_coding.c's pcs wrapper;
+// the A6C carrier convention passes the unclamped units - named).
+inline std::int32_t txbUnitW(entropy::TxSize tx_size, std::int32_t plane_shift, const ClPcs& pcs,
+                             std::uint32_t origin_x) {
+    const std::int32_t unit = entropy::ebTxSizeWideUnit[tx_size];
+    const std::int32_t avail = (std::int32_t)((pcs.aligned_width >> plane_shift) - origin_x) >> 2;
+    return unit < avail ? unit : avail;
+}
+inline std::int32_t txbUnitH(entropy::TxSize tx_size, std::int32_t plane_shift, const ClPcs& pcs,
+                             std::uint32_t origin_y) {
+    const std::int32_t unit = entropy::ebTxSizeHighUnit[tx_size];
+    const std::int32_t avail = (std::int32_t)((pcs.aligned_height >> plane_shift) - origin_y) >> 2;
+    return unit < avail ? unit : avail;
+}
+}  // namespace
+
+void performIntraCodingLoop(IntraCodingLoopCarrier& c) {
+    ClBlk* blk_ptr = c.blk;
+    const std::uint8_t is_inter = 0;  // set to 0 b/c this is the intra path
+
+    blk_ptr->y_has_coeff = 0;
+    blk_ptr->u_has_coeff = 0;
+    blk_ptr->v_has_coeff = 0;
+    std::uint16_t eobs[kMaxTxbCount][3];
+    const std::uint8_t tx_depth = blk_ptr->block_mi.tx_depth;
+    const entropy::TxSize tx_size = entropy::txDepthToTxSize[tx_depth][c.bsize];
+    const int tx_width = entropy::txSizeWide[tx_size];
+    const int tx_height = entropy::txSizeHigh[tx_size];
+    const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(c.bsize, 1, 1);
+    const int tx_width_uv = entropy::txSizeWide[tx_size_uv];
+    const int tx_height_uv = entropy::txSizeHigh[tx_size_uv];
+    const std::uint32_t tot_tu = entropy::txBlocksPerDepth[c.bsize][tx_depth];
+    const std::uint32_t sb_size_luma = c.sb_size;
+    const std::uint32_t sb_size_chroma = c.sb_size >> 1;
+
+    // Luma path
+    for (c.txb_itr = 0; c.txb_itr < tot_tu; c.txb_itr++) {
+        const std::uint16_t txb_origin_x = static_cast<std::uint16_t>(
+            c.blk_org_x + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].x);
+        const std::uint16_t txb_origin_y = static_cast<std::uint16_t>(
+            c.blk_org_y + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].y);
+        c.luma_txb_skip_context = 0;
+        c.luma_dc_sign_context = 0;
+        int luma_skip = 0;
+        int luma_dc = 0;
+        {
+            const NeighborArrayUnit* na = c.ep_luma_dc_sign_na;
+            entropy::getTxbCtx(na->top_array + (txb_origin_x >> na->granularity_log2),
+                               na->left_array + (txb_origin_y >> na->granularity_log2),
+                               txbUnitW(tx_size, 0, *c.pcs, txb_origin_x), txbUnitH(tx_size, 0, *c.pcs, txb_origin_y),
+                               0, c.bsize, tx_size, &luma_skip, &luma_dc);
+        }
+        c.luma_txb_skip_context = static_cast<std::int16_t>(luma_skip);
+        c.luma_dc_sign_context = static_cast<std::int16_t>(luma_dc);
+
+        // Copy neighbour arrays for intra prediction
+        const l16_rdo::PredictionMode mode = blk_ptr->block_mi.mode;
+        const int ang = blk_ptr->block_mi.angle_delta[0];  // PLANE_TYPE_Y
+        const IntraSize intra_size = ang == 0 ? intraUnit[mode] : IntraSize{2, 2};
+        std::uint8_t top_neigh_array[(64 * 2 + 1) << 1];
+        std::uint8_t left_neigh_array[(64 * 2 + 1) << 1];
+        std::memset(top_neigh_array, 0, sizeof(top_neigh_array));
+        std::memset(left_neigh_array, 0, sizeof(left_neigh_array));
+        const NeighborArrayUnit* ep_luma_recon_na = c.ep_luma_recon_na;
+        if (txb_origin_y != 0) {
+            std::memcpy(top_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit),
+                        ep_luma_recon_na->top_array + (txb_origin_x << c.is_16bit),
+                        static_cast<std::size_t>((tx_width * intra_size.top) << c.is_16bit));
+        }
+
+        if (txb_origin_x != 0) {
+            const std::uint16_t multipler =
+                (txb_origin_y % sb_size_luma + tx_height * intra_size.left) > sb_size_luma ? 1 : intra_size.left;
+            std::memcpy(left_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit),
+                        ep_luma_recon_na->left_array + (txb_origin_y << c.is_16bit),
+                        static_cast<std::size_t>((tx_height * multipler) << c.is_16bit));
+        }
+
+        if (txb_origin_y != 0 && txb_origin_x != 0) {
+            const std::uint32_t tl_offset =
+                getNeighborArrayUnitTopLeftIndex(ep_luma_recon_na, txb_origin_x, txb_origin_y);
+            if (c.is_16bit) {
+                std::uint16_t* top_hbd = reinterpret_cast<std::uint16_t*>(top_neigh_array);
+                std::uint16_t* left_hbd = reinterpret_cast<std::uint16_t*>(left_neigh_array);
+                top_hbd[0] = left_hbd[0] =
+                    reinterpret_cast<const std::uint16_t*>(ep_luma_recon_na->top_left_array)[tl_offset];
+
+            } else {
+                top_neigh_array[0] = left_neigh_array[0] = ep_luma_recon_na->top_left_array[tl_offset];
+            }
+        }
+
+        PredictIntraBlockArgs pa{};
+        pa.bsize = c.bsize;
+        pa.tx_size = tx_size;
+        pa.mode = mode;
+        pa.angle_delta = blk_ptr->block_mi.angle_delta[0];
+        pa.use_palette = blk_ptr->palette_size[0] > 0 ? 1 : 0;
+        pa.filter_intra_mode = blk_ptr->block_mi.filter_intra_mode;
+        pa.top_neigh = top_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit);
+        pa.left_neigh = left_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit);
+    pa.plane = 0;  // PLANE_Y
+    pa.shape = c.shape;
+    pa.dst_offset_x = txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].x >> 2;
+        pa.dst_offset_y = txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].y >> 2;
+        pa.txb_origin_x = txb_origin_x;
+        pa.txb_origin_y = txb_origin_y;
+        pa.bit_depth = c.bit_depth;
+        c.predictIntraBlockFn(*c.ed, pa, c.recon_y, c.recon_y_stride, c.recon_u, c.recon_u_stride, c.recon_v,
+                              c.recon_v_stride);
+
+        // Encode Transform Unit -INTRA-
+        {
+            EncodeLoopCarrier el{};
+            el.pcs = c.pcs;
+            el.ed = c.ed;
+            el.blk = blk_ptr;
+            el.bsize = c.bsize;
+            el.bwidth = 0;
+            el.bheight = 0;
+            el.bwidth_uv = 0;
+            el.bheight_uv = 0;
+            el.txb_itr = c.txb_itr;
+            el.coded_area_sb = c.coded_area_sb;
+            el.coded_area_sb_uv = c.coded_area_sb_uv;
+            el.is_16bit = c.is_16bit;
+            el.bit_depth = c.bit_depth;
+            el.md_skip_blk = 0;
+            el.component_mask = kPictureBufferDescLumaMask;
+            el.three_quad_energy = 0;
+            el.sb_origin_x = c.sb_origin_x;
+            el.sb_origin_y = c.sb_origin_y;
+            el.md_blk_org_x = c.blk_org_x;
+            el.md_blk_org_y = c.blk_org_y;
+            el.input_y = c.input_y;
+            el.input_y_stride = c.input_y_stride;
+            el.input_u = c.input_u;
+            el.input_u_stride = c.input_u_stride;
+            el.input_v = c.input_v;
+            el.input_v_stride = c.input_v_stride;
+            el.pred_y = c.recon_y;
+            el.pred_y_stride = c.recon_y_stride;
+            el.pred_u = c.recon_u;
+            el.pred_u_stride = c.recon_u_stride;
+            el.pred_v = c.recon_v;
+            el.pred_v_stride = c.recon_v_stride;
+            el.coeff_sb_y = c.coeff_sb_y;
+            el.coeff_sb_u = c.coeff_sb_u;
+            el.coeff_sb_v = c.coeff_sb_v;
+            el.residual_y = c.residual_y;
+            el.residual_y_stride = c.residual_y_stride;
+            el.residual_u = c.residual_u;
+            el.residual_u_stride = c.residual_u_stride;
+            el.residual_v = c.residual_v;
+            el.residual_v_stride = c.residual_v_stride;
+            el.transform_y = c.transform_y;
+            el.transform_u = c.transform_u;
+            el.transform_v = c.transform_v;
+            el.inverse_quant_y = c.inverse_quant_y;
+            el.inverse_quant_u = c.inverse_quant_u;
+            el.inverse_quant_v = c.inverse_quant_v;
+            el.qindex = blk_ptr->qindex;
+            el.seg_qp = 0;
+            el.full_lambda_md[0] = c.full_lambda_md[0];
+            el.full_lambda_md[1] = c.full_lambda_md[1];
+            el.luma_txb_skip_context = c.luma_txb_skip_context;
+            el.luma_dc_sign_context = c.luma_dc_sign_context;
+            el.cb_txb_skip_context = c.cb_txb_skip_context;
+            el.cb_dc_sign_context = c.cb_dc_sign_context;
+            el.cr_txb_skip_context = c.cr_txb_skip_context;
+            el.cr_dc_sign_context = c.cr_dc_sign_context;
+            el.estimateTransformFn = c.estimateTransformFn;
+            el.quantizeInvQuantizeFn = c.quantizeInvQuantizeFn;
+            std::uint16_t* eob = eobs[c.txb_itr];
+            encodeLoop(el, txb_origin_x, txb_origin_y, eob);
+        }
+        {
+            EncodeReconCarrier er{};
+            er.blk = blk_ptr;
+            er.bsize = c.bsize;
+            er.txb_itr = c.txb_itr;
+            er.coded_area_sb = c.coded_area_sb;
+            er.coded_area_sb_uv = c.coded_area_sb_uv;
+            er.hbd = 0;
+            er.lossless = 0;
+            er.pred_y = c.recon_y;
+            er.pred_y_stride = c.recon_y_stride;
+            er.pred_u = c.recon_u;
+            er.pred_u_stride = c.recon_u_stride;
+            er.pred_v = c.recon_v;
+            er.pred_v_stride = c.recon_v_stride;
+            er.res_y = c.inverse_quant_y;
+            er.res_u = c.inverse_quant_u;
+            er.res_v = c.inverse_quant_v;
+            er.component_mask = kPictureBufferDescLumaMask;
+            er.eob = eobs[c.txb_itr];
+            encodeGenerateRecon(er, txb_origin_x, txb_origin_y);
+        }
+
+        // Update Recon Samples-INTRA-
+        encodePassUpdateReconSampleNeighbourArrays(c.ep_luma_recon_na, c.ep_cb_recon_na, c.ep_cr_recon_na,
+                                                   c.recon_y, c.recon_y_stride, c.recon_u, c.recon_u_stride,
+                                                   c.recon_v, c.recon_v_stride, txb_origin_x, txb_origin_y,
+                                                   tx_width, tx_height, tx_width_uv, tx_height_uv,
+                                                   kPictureBufferDescLumaMask, c.is_16bit != 0);
+
+        c.coded_area_sb += tx_width * tx_height;
+
+        // Update the luma Dc Sign Level Coeff Neighbor Array
+        {
+            std::uint8_t dc_sign_level_coeff = blk_ptr->quant_dc.y[c.txb_itr];
+            neighborArrayUnitModeWritePu(c.ep_luma_dc_sign_na, &dc_sign_level_coeff, txb_origin_x, txb_origin_y,
+                                         tx_width, tx_height, kNaTopAndLeftOnlyMask);
+        }
+    }  // Transform Loop
+
+    // Chroma path
+
+    if (c.has_uv) {
+        int cb_skip = 0;
+        int cb_dc = 0;
+        int cr_skip = 0;
+        int cr_dc = 0;
+        c.txb_itr = 0;
+        const std::uint16_t txb_origin_x = static_cast<std::uint16_t>(
+            c.blk_org_x + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].x);
+        const std::uint16_t txb_origin_y = static_cast<std::uint16_t>(
+            c.blk_org_y + txOrg[c.bsize][is_inter][tx_depth][c.txb_itr].y);
+        const std::uint32_t blk_originx_uv = (c.blk_org_x >> 3 << 3) >> 1;
+        const std::uint32_t blk_originy_uv = (c.blk_org_y >> 3 << 3) >> 1;
+
+        c.cb_txb_skip_context = 0;
+        c.cb_dc_sign_context = 0;
+        {
+            const NeighborArrayUnit* na = c.ep_cb_dc_sign_na;
+            entropy::getTxbCtx(na->top_array + (blk_originx_uv >> na->granularity_log2),
+                               na->left_array + (blk_originy_uv >> na->granularity_log2),
+                               txbUnitW(tx_size_uv, 1, *c.pcs, blk_originx_uv),
+                               txbUnitH(tx_size_uv, 1, *c.pcs, blk_originy_uv), 1, getPlaneBlockSize(c.bsize, 1, 1),
+                               tx_size_uv, &cb_skip, &cb_dc);
+        }
+
+        c.cr_txb_skip_context = 0;
+        c.cr_dc_sign_context = 0;
+        {
+            const NeighborArrayUnit* na = c.ep_cr_dc_sign_na;
+            entropy::getTxbCtx(na->top_array + (blk_originx_uv >> na->granularity_log2),
+                               na->left_array + (blk_originy_uv >> na->granularity_log2),
+                               txbUnitW(tx_size_uv, 1, *c.pcs, blk_originx_uv),
+                               txbUnitH(tx_size_uv, 1, *c.pcs, blk_originy_uv), 1, getPlaneBlockSize(c.bsize, 1, 1),
+                               tx_size_uv, &cr_skip, &cr_dc);
+        }
+
+        c.cb_txb_skip_context = static_cast<std::int16_t>(cb_skip);
+        c.cb_dc_sign_context = static_cast<std::int16_t>(cb_dc);
+        c.cr_txb_skip_context = static_cast<std::int16_t>(cr_skip);
+        c.cr_dc_sign_context = static_cast<std::int16_t>(cr_dc);
+
+        // Generate prediction for both chroma planes
+        for (int plane = 1; plane <= 2; ++plane) {
+            std::uint8_t top_neigh_array[(64 * 2 + 1) << 1];
+            std::uint8_t left_neigh_array[(64 * 2 + 1) << 1];
+            std::memset(top_neigh_array, 0, sizeof(top_neigh_array));
+            std::memset(left_neigh_array, 0, sizeof(left_neigh_array));
+
+            // Copy neighbour arrays for intra prediction
+            const l16_rdo::PredictionMode mode =
+                (blk_ptr->block_mi.uv_mode == entropy::UV_CFL_PRED) ? l16_rdo::DC_PRED
+                                                                    : (l16_rdo::PredictionMode)blk_ptr->block_mi.uv_mode;
+            const int ang = blk_ptr->block_mi.angle_delta[1];  // PLANE_TYPE_UV
+            const IntraSize intra_size = ang == 0 ? intraUnit[mode] : IntraSize{2, 2};
+            NeighborArrayUnit* eb_uv_neigh_array = plane == 1 ? c.ep_cb_recon_na : c.ep_cr_recon_na;
+            if (blk_originy_uv != 0) {
+                std::memcpy(top_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit),
+                            eb_uv_neigh_array->top_array + (blk_originx_uv << c.is_16bit),
+                            static_cast<std::size_t>((c.bwidth_uv * intra_size.top) << c.is_16bit));
+            }
+
+            if (blk_originx_uv != 0) {
+                const std::uint16_t multipler = (blk_originy_uv % sb_size_chroma + c.bheight_uv * intra_size.left) >
+                                                        sb_size_chroma
+                                                    ? 1
+                                                    : intra_size.left;
+                std::memcpy(left_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit),
+                            eb_uv_neigh_array->left_array + (blk_originy_uv << c.is_16bit),
+                            static_cast<std::size_t>((c.bheight_uv * multipler) << c.is_16bit));
+            }
+
+            if (blk_originy_uv != 0 && blk_originx_uv != 0) {
+                const std::uint32_t tl_offset =
+                    getNeighborArrayUnitTopLeftIndex(eb_uv_neigh_array, blk_originx_uv, blk_originy_uv);
+                if (c.is_16bit) {
+                    std::uint16_t* top_hbd = reinterpret_cast<std::uint16_t*>(top_neigh_array);
+                    std::uint16_t* left_hbd = reinterpret_cast<std::uint16_t*>(left_neigh_array);
+                    top_hbd[0] = left_hbd[0] =
+                        reinterpret_cast<const std::uint16_t*>(eb_uv_neigh_array->top_left_array)[tl_offset];
+                } else {
+                    top_neigh_array[0] = left_neigh_array[0] = eb_uv_neigh_array->top_left_array[tl_offset];
+                }
+            }
+
+            PredictIntraBlockArgs pa{};
+            pa.bsize = c.bsize;
+            pa.tx_size = tx_size_uv;
+            pa.mode = mode;
+            pa.angle_delta = blk_ptr->block_mi.angle_delta[1];
+            pa.use_palette = 0;  // chroma
+            pa.filter_intra_mode = 5;  // FILTER_INTRA_MODES (the sentinel)
+            pa.top_neigh = top_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit);
+            pa.left_neigh = left_neigh_array + (static_cast<std::size_t>(1) << c.is_16bit);
+            pa.plane = plane;
+            pa.shape = c.shape;
+            pa.dst_offset_x = 0;
+            pa.dst_offset_y = 0;
+            pa.txb_origin_x = roundUv(c.blk_org_x) >> 1;
+            pa.txb_origin_y = roundUv(c.blk_org_y) >> 1;
+            pa.bit_depth = c.bit_depth;
+            c.predictIntraBlockFn(*c.ed, pa, c.recon_y, c.recon_y_stride, c.recon_u, c.recon_u_stride, c.recon_v,
+                                  c.recon_v_stride);
+        }
+
+        // Encode Transform Unit -INTRA-
+        {
+            EncodeLoopCarrier el{};
+            // (the chroma mask assembly)
+            el.pcs = c.pcs;
+            el.ed = c.ed;
+            el.blk = blk_ptr;
+            el.bsize = c.bsize;
+            el.txb_itr = c.txb_itr;
+            el.coded_area_sb = c.coded_area_sb;
+            el.coded_area_sb_uv = c.coded_area_sb_uv;
+            el.is_16bit = c.is_16bit;
+            el.bit_depth = c.bit_depth;
+            el.md_skip_blk = 0;
+            el.component_mask = kPictureBufferDescChromaMask;
+            el.three_quad_energy = 0;
+            el.sb_origin_x = c.sb_origin_x;
+            el.sb_origin_y = c.sb_origin_y;
+            el.md_blk_org_x = c.blk_org_x;
+            el.md_blk_org_y = c.blk_org_y;
+            el.input_y = c.input_y;
+            el.input_y_stride = c.input_y_stride;
+            el.input_u = c.input_u;
+            el.input_u_stride = c.input_u_stride;
+            el.input_v = c.input_v;
+            el.input_v_stride = c.input_v_stride;
+            el.pred_y = c.recon_y;
+            el.pred_y_stride = c.recon_y_stride;
+            el.pred_u = c.recon_u;
+            el.pred_u_stride = c.recon_u_stride;
+            el.pred_v = c.recon_v;
+            el.pred_v_stride = c.recon_v_stride;
+            el.coeff_sb_y = c.coeff_sb_y;
+            el.coeff_sb_u = c.coeff_sb_u;
+            el.coeff_sb_v = c.coeff_sb_v;
+            el.residual_y = c.residual_y;
+            el.residual_y_stride = c.residual_y_stride;
+            el.residual_u = c.residual_u;
+            el.residual_u_stride = c.residual_u_stride;
+            el.residual_v = c.residual_v;
+            el.residual_v_stride = c.residual_v_stride;
+            el.transform_y = c.transform_y;
+            el.transform_u = c.transform_u;
+            el.transform_v = c.transform_v;
+            el.inverse_quant_y = c.inverse_quant_y;
+            el.inverse_quant_u = c.inverse_quant_u;
+            el.inverse_quant_v = c.inverse_quant_v;
+            el.qindex = blk_ptr->qindex;
+            el.seg_qp = 0;
+            el.full_lambda_md[0] = c.full_lambda_md[0];
+            el.full_lambda_md[1] = c.full_lambda_md[1];
+            el.luma_txb_skip_context = c.luma_txb_skip_context;
+            el.luma_dc_sign_context = c.luma_dc_sign_context;
+            el.cb_txb_skip_context = c.cb_txb_skip_context;
+            el.cb_dc_sign_context = c.cb_dc_sign_context;
+            el.cr_txb_skip_context = c.cr_txb_skip_context;
+            el.cr_dc_sign_context = c.cr_dc_sign_context;
+            el.estimateTransformFn = c.estimateTransformFn;
+            el.quantizeInvQuantizeFn = c.quantizeInvQuantizeFn;
+            std::uint16_t* eob = eobs[c.txb_itr];
+            encodeLoop(el, txb_origin_x, txb_origin_y, eob);
+        }
+        {
+            EncodeReconCarrier er{};
+            er.blk = blk_ptr;
+            er.bsize = c.bsize;
+            er.txb_itr = c.txb_itr;
+            er.coded_area_sb = c.coded_area_sb;
+            er.coded_area_sb_uv = c.coded_area_sb_uv;
+            er.hbd = 0;
+            er.lossless = 0;
+            er.pred_y = c.recon_y;
+            er.pred_y_stride = c.recon_y_stride;
+            er.pred_u = c.recon_u;
+            er.pred_u_stride = c.recon_u_stride;
+            er.pred_v = c.recon_v;
+            er.pred_v_stride = c.recon_v_stride;
+            er.res_y = c.inverse_quant_y;
+            er.res_u = c.inverse_quant_u;
+            er.res_v = c.inverse_quant_v;
+            er.component_mask = kPictureBufferDescChromaMask;
+            er.eob = eobs[c.txb_itr];
+            encodeGenerateRecon(er, txb_origin_x, txb_origin_y);
+        }
+
+        // Update Recon Samples-INTRA-
+        encodePassUpdateReconSampleNeighbourArrays(c.ep_luma_recon_na, c.ep_cb_recon_na, c.ep_cr_recon_na,
+                                                   c.recon_y, c.recon_y_stride, c.recon_u, c.recon_u_stride,
+                                                   c.recon_v, c.recon_v_stride, txb_origin_x, txb_origin_y,
+                                                   tx_width, tx_height, tx_width_uv, tx_height_uv,
+                                                   kPictureBufferDescChromaMask, c.is_16bit != 0);
+
+        c.coded_area_sb_uv += tx_width_uv * tx_height_uv;
+
+        // Update the cb Dc Sign Level Coeff Neighbor Array
+        {
+            std::uint8_t dc_sign_level_coeff = blk_ptr->quant_dc.u[c.txb_itr];
+            neighborArrayUnitModeWritePu(c.ep_cb_dc_sign_na, &dc_sign_level_coeff, roundUv(txb_origin_x) >> 1,
+                                         roundUv(txb_origin_y) >> 1, tx_width_uv, tx_height_uv,
+                                         kNaTopAndLeftOnlyMask);
+        }
+
+        // Update the cr DC Sign Level Coeff Neighbor Array
+        {
+            std::uint8_t dc_sign_level_coeff = blk_ptr->quant_dc.v[c.txb_itr];
+            neighborArrayUnitModeWritePu(c.ep_cr_dc_sign_na, &dc_sign_level_coeff, roundUv(txb_origin_x) >> 1,
+                                         roundUv(txb_origin_y) >> 1, tx_width_uv, tx_height_uv,
+                                         kNaTopAndLeftOnlyMask);
+        }
+    }  // Transform Loop
+    assert(c.has_uv || (blk_ptr->u_has_coeff == 0 && blk_ptr->v_has_coeff == 0));  // IMPLIES(!has_uv, ...)
+    blk_ptr->block_has_coeff = (blk_ptr->y_has_coeff || blk_ptr->u_has_coeff || blk_ptr->v_has_coeff) ? 1 : 0;
+}
+
 }  // namespace cl
 }  // namespace pipeline
+
+
 
 
 

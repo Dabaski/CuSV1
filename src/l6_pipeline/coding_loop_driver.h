@@ -702,5 +702,122 @@ struct EncodeLoopCarrier {
 // (eobs[txb] in the callers).
 void encodeLoop(EncodeLoopCarrier& c, std::uint32_t org_x, std::uint32_t org_y, std::uint16_t* eob);
 
+// ---------------------------------------------------------------------------
+// perform_intra_coding_loop (coding_loop.c:722-:1034)
+// ---------------------------------------------------------------------------
+
+// enc_intra_prediction.h:21-:41 IntraSize + svt_aom_intra_unit (the
+// 13 intra modes; mechanically transcribed).
+struct IntraSize {
+    std::uint8_t top;
+    std::uint8_t left;
+};
+extern const IntraSize intraUnit[13];
+
+// svt_av1_predict_intra_block (enc_intra_prediction.c:436+) - the A2
+// prediction wall, threaded: the xd/palette/seq-header walls live inside
+// the callable; the ported walk passes the consumed window.
+struct PredictIntraBlockArgs {
+    entropy::BlockSize bsize;
+    entropy::TxSize tx_size;
+    l16_rdo::PredictionMode mode;
+    std::int8_t angle_delta;
+    std::uint8_t use_palette;        // blk_ptr->palette_size[0] > 0 (0 on chroma)
+    std::uint8_t filter_intra_mode;
+    const std::uint8_t* top_neigh;   // + (1 << is_16bit)
+    const std::uint8_t* left_neigh;
+    int plane;                       // the reference's int32 plane (0 Y / 1 U / 2 V)
+    std::uint8_t shape;              // md_ctx->shape (Part)
+    std::uint32_t dst_offset_x;      // the tx_org>>2 / the ROUND_UV origins
+    std::uint32_t dst_offset_y;
+    std::uint32_t txb_origin_x;      // the walk origin (the callers'
+                                     // svt_aom_get_recon_pic window)
+    std::uint32_t txb_origin_y;
+    std::uint8_t bit_depth;
+};
+using PredictIntraBlockFn = void (*)(const ClEdCtx& ed, const PredictIntraBlockArgs& a, std::uint8_t* recon_y,
+                                     std::uint32_t recon_y_stride, std::uint8_t* recon_u,
+                                     std::uint32_t recon_u_stride, std::uint8_t* recon_v,
+                                     std::uint32_t recon_v_stride);
+
+// The perform_intra_coding_loop window. The ep NAs are the per-tile
+// pre-resolved pairs (the 16bit twin pick is the caller's - the
+// A6C carrier convention); the recon picture is the
+// svt_aom_get_recon_pic resolution; the md_ctx scratch set feeds the
+// inner encodeLoop carrier.
+struct IntraCodingLoopCarrier {
+    const ClPcs* pcs;                // the txb-unit clamps + the ed view
+    ClEdCtx* ed;
+    ClBlk* blk;
+    entropy::BlockSize bsize;        // ed_ctx->blk_geom->bsize
+    std::uint32_t blk_org_x;         // ed_ctx->blk_org_x
+    std::uint32_t blk_org_y;
+    std::uint32_t bwidth_uv;         // blk_geom->bwidth_uv
+    std::uint32_t bheight_uv;
+    std::uint8_t is_16bit;
+    std::uint8_t bit_depth;
+    std::uint8_t has_uv;             // md_ctx->has_uv
+    std::uint8_t shape;              // md_ctx->shape (Part)
+    std::uint8_t txb_itr;            // ed_ctx->txb_itr (written)
+    std::uint32_t coded_area_sb;     // written
+    std::uint32_t coded_area_sb_uv;  // written
+    // the ep neighbour arrays (per tile)
+    NeighborArrayUnit* ep_luma_recon_na;
+    NeighborArrayUnit* ep_cb_recon_na;
+    NeighborArrayUnit* ep_cr_recon_na;
+    NeighborArrayUnit* ep_luma_dc_sign_na;
+    NeighborArrayUnit* ep_cb_dc_sign_na;
+    NeighborArrayUnit* ep_cr_dc_sign_na;
+    // the SB coeff buffer
+    std::int32_t* coeff_sb_y;
+    std::int32_t* coeff_sb_u;
+    std::int32_t* coeff_sb_v;
+    // the recon picture
+    std::uint8_t* recon_y;
+    std::uint32_t recon_y_stride;
+    std::uint8_t* recon_u;
+    std::uint32_t recon_u_stride;
+    std::uint8_t* recon_v;
+    std::uint32_t recon_v_stride;
+    // the input picture (the encode_loop reads)
+    const std::uint8_t* input_y;
+    std::uint32_t input_y_stride;
+    const std::uint8_t* input_u;
+    std::uint32_t input_u_stride;
+    const std::uint8_t* input_v;
+    std::uint32_t input_v_stride;
+    // the md_ctx scratch set (temp_residual / tx_coeffs / rec_coeff)
+    std::int16_t* residual_y;
+    std::uint32_t residual_y_stride;
+    std::int16_t* residual_u;
+    std::uint32_t residual_u_stride;
+    std::int16_t* residual_v;
+    std::uint32_t residual_v_stride;
+    std::int32_t* transform_y;
+    std::int32_t* transform_u;
+    std::int32_t* transform_v;
+    std::int32_t* inverse_quant_y;
+    std::int32_t* inverse_quant_u;
+    std::int32_t* inverse_quant_v;
+    // the md_ctx encode-loop window
+    std::uint32_t sb_origin_x;
+    std::uint32_t sb_origin_y;
+    std::uint32_t full_lambda_md[2];
+    std::int16_t luma_txb_skip_context;   // written by the txb-ctx read
+    std::int16_t luma_dc_sign_context;
+    std::int16_t cb_txb_skip_context;
+    std::int16_t cb_dc_sign_context;
+    std::int16_t cr_txb_skip_context;
+    std::int16_t cr_dc_sign_context;
+    // the walls
+    std::uint32_t sb_size;                // pcs->ppcs->scs->sb_size
+    PredictIntraBlockFn predictIntraBlockFn;
+    EstimateTransformFn estimateTransformFn;
+    QuantizeInvQuantizeFn quantizeInvQuantizeFn;
+};
+
+// perform_intra_coding_loop (coding_loop.c:722-:1034).
+void performIntraCodingLoop(IntraCodingLoopCarrier& c);
+
 }  // namespace cl
 }  // namespace pipeline

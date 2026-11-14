@@ -1469,3 +1469,294 @@ TEST_CASE("l6 cl encodeLoop: the CFL dispatch gate and the tune branches") {
     CHECK(g_s6.ssim_mi_row == 6);
     CHECK(g_s6.ssim_mi_col == 10);
 }
+
+// ---------------------------------------------------------------------------
+// S7: perform_intra_coding_loop (coding_loop.c:722-:1034) - the txb
+// walk with the neighbour gathers, the predict wall and the landed
+// encode/recon twins.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct S7Rec {
+    // the predict calls (up to 3: luma + the two chroma planes)
+    cl::PredictIntraBlockArgs pi[3];
+    int pi_calls = 0;
+    // the encode-loop chain (via the estimate/quantize recorders)
+    const std::int16_t* est_residual[3] = {nullptr, nullptr, nullptr};
+    entropy::TxSize est_tx[3] = {};
+    int est_calls = 0;
+    int q_calls = 0;
+    std::uint16_t* q_eob[3] = {nullptr, nullptr, nullptr};
+};
+S7Rec g_s7;
+
+std::uint8_t g_s7_top[3][131] = {};
+std::uint8_t g_s7_left[3][131] = {};
+
+void recPredict(const cl::ClEdCtx&, const cl::PredictIntraBlockArgs& a, std::uint8_t*, std::uint32_t, std::uint8_t*,
+                std::uint32_t, std::uint8_t*, std::uint32_t) {
+    if (g_s7.pi_calls < 3) {
+        g_s7.pi[g_s7.pi_calls] = a;
+        // the gather buffers are walk-iteration locals: snapshot them
+        // (the [0] slot is the topleft corner at top_neigh[-1])
+        std::memcpy(g_s7_top[g_s7.pi_calls], a.top_neigh - 1, 131);
+        std::memcpy(g_s7_left[g_s7.pi_calls], a.left_neigh - 1, 131);
+    }
+    ++g_s7.pi_calls;
+}
+void recEstimate7(const cl::ClPcs&, const cl::ClEdCtx&, const cl::EstimateTransformArgs& a) {
+    if (g_s7.est_calls < 3) {
+        g_s7.est_residual[g_s7.est_calls] = a.residual;
+        g_s7.est_tx[g_s7.est_calls] = a.tx_size;
+    }
+    ++g_s7.est_calls;
+    *a.three_quad_energy = 7;
+}
+std::uint8_t recQuantize7(const cl::ClPcs&, const cl::ClEdCtx&, const cl::QuantizeInvQuantizeArgs& a) {
+    if (g_s7.q_calls < 3) g_s7.q_eob[g_s7.q_calls] = a.eob;
+    ++g_s7.q_calls;
+    *a.eob = 3;
+    return 4;
+}
+
+struct S7Fixture {
+    cl::ClBlk blk{};
+    cl::ClPcs pcs{};
+    cl::ClEdCtx ed{};
+    cl::NeighborArrayUnit luma_recon{}, cb_recon{}, cr_recon{};
+    cl::NeighborArrayUnit luma_dcs{}, cb_dcs{}, cr_dcs{};
+    std::vector<std::uint8_t> luma_recon_buf = std::vector<std::uint8_t>(4096, 0);
+    std::vector<std::uint8_t> cb_recon_buf = std::vector<std::uint8_t>(2048, 0);
+    std::vector<std::uint8_t> cr_recon_buf = std::vector<std::uint8_t>(2048, 0);
+    std::vector<std::uint8_t> luma_dcs_buf = std::vector<std::uint8_t>(1024, 0x10);
+    std::vector<std::uint8_t> cb_dcs_buf = std::vector<std::uint8_t>(512, 0x80);
+    std::vector<std::uint8_t> cr_dcs_buf = std::vector<std::uint8_t>(512, 0x80);
+    std::vector<std::uint8_t> recon = std::vector<std::uint8_t>(64 * 64, 64);
+    std::vector<std::uint8_t> recon_uv = std::vector<std::uint8_t>(64 * 64, 64);
+    std::vector<std::uint8_t> input = std::vector<std::uint8_t>(64 * 64, 200);
+    std::vector<std::int16_t> residual = std::vector<std::int16_t>(64 * 64, 0);
+    std::vector<std::int32_t> transform = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> inverse_quant = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> coeff_sb = std::vector<std::int32_t>(64 * 64, 0);
+
+    S7Fixture() {
+        pipeline::buildTxOrg();  // the txOrg table is built at init (the A6C convention)
+        g_s7 = S7Rec{};
+        luma_recon.top_array = luma_recon_buf.data();
+        luma_recon.left_array = luma_recon_buf.data() + 1024;
+        luma_recon.top_left_array = luma_recon_buf.data() + 2048;
+        luma_recon.granularity_log2 = 1;  // the sample NA
+        luma_recon.unit_size = 1;
+        luma_recon.left_array_size = 64;  // the SB-height left extent
+        cb_recon.top_array = cb_recon_buf.data();
+        cb_recon.left_array = cb_recon_buf.data() + 512;
+        cb_recon.top_left_array = cb_recon_buf.data() + 1024;
+        cb_recon.granularity_log2 = 1;
+        cb_recon.unit_size = 1;
+        cb_recon.left_array_size = 32;
+        cr_recon.top_array = cr_recon_buf.data();
+        cr_recon.left_array = cr_recon_buf.data() + 512;
+        cr_recon.top_left_array = cr_recon_buf.data() + 1024;
+        cr_recon.granularity_log2 = 1;
+        cr_recon.unit_size = 1;
+        cr_recon.left_array_size = 32;
+        luma_dcs.top_array = luma_dcs_buf.data();
+        luma_dcs.left_array = luma_dcs_buf.data() + 256;
+        luma_dcs.granularity_log2 = 2;
+        cb_dcs.top_array = cb_dcs_buf.data();
+        cb_dcs.left_array = cb_dcs_buf.data() + 128;
+        cb_dcs.granularity_log2 = 2;
+        cr_dcs.top_array = cr_dcs_buf.data();
+        cr_dcs.left_array = cr_dcs_buf.data() + 128;
+        cr_dcs.granularity_log2 = 2;
+        // seed the recon NA: the top row bytes 0x5A..., the left column
+        // 0xA5..., the topleft at [left_size + 32 - 16] = 0x33 (the
+        // gather positions are the PIXEL indexes: the txb origin
+        // (32, 16))
+        for (int i = 0; i < 64; ++i) luma_recon_buf[i] = static_cast<std::uint8_t>(0x5A + (i % 16));
+        for (int i = 0; i < 64; ++i) luma_recon_buf[1024 + i] = static_cast<std::uint8_t>(0xA5 + (i % 16));
+        luma_recon_buf[2048 + 72] = 0x33;  // the gather's topleft slot
+        pcs.aligned_width = 64;
+        pcs.aligned_height = 64;
+        blk.block_mi.mode = l16_rdo::DC_PRED;
+        blk.block_mi.uv_mode = entropy::UV_DC_PRED;
+        blk.block_mi.tx_depth = 0;
+        blk.qindex = 60;
+        ed.bit_depth = 0;
+    }
+
+    cl::IntraCodingLoopCarrier MakeCarrier() {
+        cl::IntraCodingLoopCarrier c{};
+        c.pcs = &pcs;
+        c.ed = &ed;
+        c.blk = &blk;
+        c.bsize = entropy::BLOCK_16X16;
+        c.blk_org_x = 32;
+        c.blk_org_y = 16;
+        c.bwidth_uv = 8;
+        c.bheight_uv = 8;
+        c.is_16bit = 0;
+        c.bit_depth = 0;
+        c.has_uv = 1;
+        c.shape = 0;
+        c.txb_itr = 0;
+        c.coded_area_sb = 64;
+        c.coded_area_sb_uv = 16;
+        c.ep_luma_recon_na = &luma_recon;
+        c.ep_cb_recon_na = &cb_recon;
+        c.ep_cr_recon_na = &cr_recon;
+        c.ep_luma_dc_sign_na = &luma_dcs;
+        c.ep_cb_dc_sign_na = &cb_dcs;
+        c.ep_cr_dc_sign_na = &cr_dcs;
+        c.coeff_sb_y = coeff_sb.data();
+        c.coeff_sb_u = coeff_sb.data() + 1024;
+        c.coeff_sb_v = coeff_sb.data() + 2048;
+        c.recon_y = recon.data();
+        c.recon_y_stride = 64;
+        c.recon_u = recon_uv.data();
+        c.recon_u_stride = 32;
+        c.recon_v = recon_uv.data() + 512;
+        c.recon_v_stride = 32;
+        c.input_y = input.data();
+        c.input_y_stride = 64;
+        c.input_u = input.data();
+        c.input_u_stride = 64;
+        c.input_v = input.data();
+        c.input_v_stride = 64;
+        c.residual_y = residual.data();
+        c.residual_y_stride = 64;
+        c.residual_u = residual.data() + 1024;
+        c.residual_u_stride = 64;
+        c.residual_v = residual.data() + 2048;
+        c.residual_v_stride = 64;
+        c.transform_y = transform.data();
+        c.transform_u = transform.data() + 1024;
+        c.transform_v = transform.data() + 2048;
+        c.inverse_quant_y = inverse_quant.data();
+        c.inverse_quant_u = inverse_quant.data() + 1024;
+        c.inverse_quant_v = inverse_quant.data() + 2048;
+        c.sb_origin_x = 0;
+        c.sb_origin_y = 0;
+        c.full_lambda_md[0] = 500;
+        c.full_lambda_md[1] = 600;
+        c.sb_size = 64;
+        c.predictIntraBlockFn = &recPredict;
+        c.estimateTransformFn = &recEstimate7;
+        c.quantizeInvQuantizeFn = &recQuantize7;
+        return c;
+    }
+};
+}  // namespace
+
+TEST_CASE("l6 cl performIntraCodingLoop: the luma txb walk, the gathers and the chain") {
+    S7Fixture f;
+    cl::IntraCodingLoopCarrier c = f.MakeCarrier();
+    cl::performIntraCodingLoop(c);
+
+    // one txb (16x16 depth 0) at (32, 16): the top gather copies 16
+    // bytes from top_array + 32 (the PIXEL index - the sample NA), the
+    // left 16 bytes from left_array + 16, the topleft corner lands at
+    // left_array_size + (32>>1) - (16>>1) = 64 + 16 - 8 = 72 in the
+    // top_left array. The seeded values: top 0x5A + ((32+i) % 16) -
+    // the seeded left column at [16..31] is 0xA5 + ((16+i) % 16) = the
+    // wrap pattern (the recon-NA left region the WALK later overwrites
+    // is asserted only through the snapshot)
+    for (int i = 0; i < 16; ++i) {
+        CHECK(g_s7_top[0][1 + i] == f.luma_recon_buf[32 + i]);
+        CHECK(g_s7_left[0][1 + i] == static_cast<std::uint8_t>(0xA5 + ((16 + i) % 16)));
+    }
+    CHECK(g_s7_top[0][0] == 0x33);
+    CHECK(g_s7_left[0][0] == 0x33);
+    CHECK(g_s7.pi[0].plane == 0);
+    CHECK(g_s7.pi[0].mode == l16_rdo::DC_PRED);
+    CHECK(g_s7.pi[0].dst_offset_x == 0);
+    CHECK(g_s7.pi_calls == 3);  // luma + 2 chroma planes
+    // the luma chain: one estimate + one quantize; the residual at the
+    // tx origin
+    CHECK(g_s7.est_calls == 3);
+    CHECK(g_s7.q_calls == 3);
+    CHECK(g_s7.est_tx[0] == entropy::TX_16X16);
+    CHECK(g_s7.est_residual[0] == f.residual.data() + (32 + 16 * 64));
+    // the dc-sign writes: luma quant_dc 4 at (32, 16): top[8..11]
+    for (int i = 0; i < 4; ++i) {
+        CHECK(f.luma_dcs_buf[8 + i] == 4);
+        CHECK(f.luma_dcs_buf[256 + 4 + i] == 4);
+    }
+    // the coded-area folds
+    CHECK(c.coded_area_sb == 64 + 256);
+    CHECK(c.coded_area_sb_uv == 16 + 64);
+    // block_has_coeff folded
+    CHECK(f.blk.block_has_coeff == 1);
+    CHECK(f.blk.eob.y[0] == 3);
+    CHECK(f.blk.quant_dc.y[0] == 4);
+}
+
+TEST_CASE("l6 cl performIntraCodingLoop: the chroma arm origins and the plane pairs") {
+    S7Fixture f;
+    cl::IntraCodingLoopCarrier c = f.MakeCarrier();
+    cl::performIntraCodingLoop(c);
+
+    // the chroma predicts: plane 1 (U) then 2 (V), the UV mode folded,
+    // the origins at the ROUND_UV halves (16, 8)
+    CHECK(g_s7.pi[1].plane == 1);
+    CHECK(g_s7.pi[2].plane == 2);
+    CHECK(g_s7.pi[1].tx_size == entropy::TX_8X8);
+    CHECK(g_s7.pi[1].dst_offset_x == 0);
+    CHECK(g_s7.pi[1].txb_origin_x == 16);
+    CHECK(g_s7.pi[1].txb_origin_y == 8);
+    CHECK(g_s7.pi[1].use_palette == 0);
+    // the chroma DC-sign writes at the uv origins
+    for (int i = 0; i < 2; ++i) {
+        CHECK(f.cb_dcs_buf[(16 >> 2) + i] == 4);
+        CHECK(f.cr_dcs_buf[(16 >> 2) + i] == 4);
+    }
+    // the txb contexts ran: the seeded 0x80 carry sign 2 (=+1, bits 7-6)
+    // in every byte -> dc_sign > 0 -> ctx 2
+    CHECK(c.cb_dc_sign_context == 2);
+    CHECK(c.cr_dc_sign_context == 2);
+}
+
+TEST_CASE("l6 cl performIntraCodingLoop: the has_uv gate and the intra_size rule") {
+    // has_uv 0: no chroma predicts, no UV chain
+    S7Fixture f;
+    cl::IntraCodingLoopCarrier c = f.MakeCarrier();
+    c.has_uv = 0;
+    cl::performIntraCodingLoop(c);
+    CHECK(g_s7.pi_calls == 1);
+    CHECK(g_s7.est_calls == 1);
+    CHECK(g_s7.q_calls == 1);
+    CHECK(c.coded_area_sb_uv == 16);
+
+    // the D203_PRED intra_size {1, 2}: the left copy doubles
+    S7Fixture f2;
+    f2.blk.block_mi.mode = l16_rdo::D203_PRED;
+    cl::IntraCodingLoopCarrier c2 = f2.MakeCarrier();
+    cl::performIntraCodingLoop(c2);
+    // the top copy stays 16 bytes (top 1): snapshot [1+i] = buf[32+i]
+    CHECK(g_s7_top[0][1 + 15] == f2.luma_recon_buf[32 + 15]);
+    // the left copy is 32 bytes (left 2): snapshot [1+31] = buf[1024+16+31]
+    CHECK(g_s7_left[0][1 + 31] == f2.luma_recon_buf[1024 + 16 + 31]);
+
+    // THE BOUNDARY: blk_org_y = 32, tx_height 16, left 2 -> the sum hits
+    // sb_size exactly (32 % 64 + 32 = 64): the reference's strict > keeps
+    // the doubling (32 left bytes); >= would clip to 1 (16 bytes)
+    S7Fixture f3;
+    f3.blk.block_mi.mode = l16_rdo::D203_PRED;
+    cl::IntraCodingLoopCarrier c3 = f3.MakeCarrier();
+    c3.blk_org_y = 32;
+    cl::performIntraCodingLoop(c3);
+    CHECK(g_s7_left[0][1 + 31] == f3.luma_recon_buf[1024 + 16 + 31]);  // the 32-byte copy
+}
+
+TEST_CASE("l6 cl intraUnit mirrors the reference table") {
+    CHECK(cl::intraUnit[0].top == 1);
+    CHECK(cl::intraUnit[0].left == 1);
+    CHECK(cl::intraUnit[3].top == 2);
+    CHECK(cl::intraUnit[3].left == 1);
+    CHECK(cl::intraUnit[7].top == 1);
+    CHECK(cl::intraUnit[7].left == 2);
+    CHECK(cl::intraUnit[8].top == 2);
+    CHECK(cl::intraUnit[8].left == 1);
+    CHECK(cl::intraUnit[12].top == 2);
+    CHECK(cl::intraUnit[12].left == 2);
+}
