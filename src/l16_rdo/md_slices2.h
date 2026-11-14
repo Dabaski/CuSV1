@@ -470,6 +470,16 @@ void setTunedBlkLambda(MdLambdaCarrier* ctx, const SbLambdaPcs* pcs, BlockSize b
 // each cited to its write site (the AN17 struct-carry precedent); Mv
 // travels as its packed as_int form (the RE3 precedent).
 // ---------------------------------------------------------------------------
+
+// WarpedMotionParams (definitions.h:1755-1760), the wmtype + wmmat[6] shape
+// of the landed l5 amvp.h:306-312 twin - module-boundary duplication (the
+// l7-l13 precedent; l16_rdo cannot link l5_motion). The alpha/beta/gamma/
+// delta tail is parked with the l5 twin.
+struct WmParamsMd {
+    TransformationType wmtype;
+    std::int32_t wmmat[6];
+};
+
 struct InterInjectedCandidate {
     std::int32_t mode;        // block_mi.mode
     std::int32_t motionMode;  // block_mi.motion_mode
@@ -494,7 +504,13 @@ struct InterInjectedCandidate {
     // (mode_decision.c:919/:931-:932/:946-:947).
     std::int32_t interintraMode;    // block_mi.interintra_mode
     std::int32_t useWedgeInterintra;  // block_mi.use_wedge_interintra
-    std::int32_t wmTypeL0;          // cand->wm_params_l0.wmtype (:947 AFFINE)
+    // A4E-8 amendment: wm_params_l0/l1 are the FULL WarpedMotionParams the
+    // global-MV injector copies (:2679-2680/:2735-2736); A4E-2's :947 write
+    // (wm_params_l0.wmtype = AFFINE) lands on the same field. The wmtype +
+    // wmmat[6] shape is the landed l5 amvp.h:306-312 twin (definitions.h
+    // :1755-:1760; the alpha/beta/gamma/delta tail is parked there).
+    WmParamsMd wmParamsL0;          // cand->wm_params_l0
+    WmParamsMd wmParamsL1;          // cand->wm_params_l1
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls

@@ -484,7 +484,7 @@ TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
                 cands[candCount] = simple;
                 cands[candCount].isInterintraUsed = 0;
                 cands[candCount].motionMode = 2;  // WARPED_CAUSAL
-                cands[candCount].wmTypeL0 = 3;    // AFFINE
+                cands[candCount].wmParamsL0.wmtype = l16_rdo::AFFINE_TT;    // AFFINE
                 std::uint8_t motionModeValid = 1;
                 if (cands[candCount].mode == l16_rdo::NEWMV_PM && ctrls.wmRefineIters &&
                     ctrls.wmRefineLevel == 0) {
@@ -587,7 +587,7 @@ TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
         CHECK(cands[2].useWedgeInterintra == 0);
         // WARP candidate (:942-968).
         CHECK(cands[3].motionMode == 2);  // WARPED_CAUSAL
-        CHECK(cands[3].wmTypeL0 == 3);    // AFFINE
+        CHECK(cands[3].wmParamsL0.wmtype == 3);  // AFFINE
         CHECK(cands[3].isInterintraUsed == 0);
         // OBMC candidate (:982-996).
         CHECK(cands[4].motionMode == 1);  // OBMC_CAUSAL
@@ -657,7 +657,7 @@ TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
         injNonSimpleModes(cands, &cnt2, 8, false, true, false, c, pruning, filtering, w);
         CHECK(cnt2 == 2);
         CHECK(cands[1].motionMode == 2);
-        CHECK(cands[1].wmTypeL0 == 3);
+        CHECK(cands[1].wmParamsL0.wmtype == 3);
         // The parameters wall gates after the refinement (:956-965).
         w.wmRefineValid = 1;
         w.wmParamsValid = 0;
@@ -2815,5 +2815,314 @@ TEST_CASE("l16_rdo injectNewCandidates injects raw ME mvs + the NEW_NEWMV chain"
                             nsCtrls, nsWalls, pruning, filtering, injected);
         CHECK(cnt == 1);  // INC stops at 1 (1+1 < 2 once)
         CHECK(injected.injectedMvCount == 3);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A4E-8: gmGetMotionVectorEncMd + inject_global_candidates (mode_decision.c
+// :2641-2759).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo gmGetMotionVectorEncMd carries the l5 twin") {
+    // IDENTITY -> the zero Mv (:985-988).
+    l16_rdo::WmParamsMd gm;
+    std::memset(&gm, 0, sizeof(gm));
+    gm.wmtype = l16_rdo::IDENTITY_TT;
+    l16_rdo::Mv res = l16_rdo::gmGetMotionVectorEncMd(gm, 0, l16_rdo::BLOCK_16X16, 0, 0, 0);
+    CHECK(res.as_int == 0);
+    // TRANSLATION: res.y = wmmat[0] >> 13, res.x = wmmat[1] >> 13 - the spec
+    // bug's reversed assignments (:990-997).
+    gm.wmtype = l16_rdo::TRANSLATION_TT;
+    gm.wmmat[0] = 81920;  // >> 13 = 10
+    gm.wmmat[1] = -40960; // >> 13 = -5
+    res = l16_rdo::gmGetMotionVectorEncMd(gm, 1, l16_rdo::BLOCK_16X16, 0, 0, 0);
+    CHECK(res.y == 10);
+    CHECK(res.x == -5);
+    // ROTZOOM: the mat[2..5] walk through block_center + convert_to_trans_
+    // prec. mi 0, 16x16: center x = 0*4 + 8 - 1 = 7 (MI_SIZE 4).
+    gm.wmtype = l16_rdo::ROTZOOM_TT;
+    gm.wmmat[2] = 1 << 16;  // the model's identity diagonal
+    gm.wmmat[5] = 1 << 16;
+    gm.wmmat[3] = 1 << 13;  // the x shear
+    gm.wmmat[4] = 0;
+    gm.wmmat[0] = 0;
+    gm.wmmat[1] = 0;
+    // xc = (2^16 - 2^16)*7 + 2^13*7 + 0 = 57344; hp: ROUND(57344, 13) = 7;
+    // yc = 0*7 + (2^16 - 2^16)*7 + 0 = 0.
+    res = l16_rdo::gmGetMotionVectorEncMd(gm, 1, l16_rdo::BLOCK_16X16, 0, 0, 0);
+    CHECK(res.x == 7);
+    CHECK(res.y == 0);
+    // isInteger rounds both halves to the 8-pel grid.
+    gm.wmmat[3] = 0;
+    res = l16_rdo::gmGetMotionVectorEncMd(gm, 1, l16_rdo::BLOCK_16X16, 0, 0, 0);
+    CHECK(res.x == 0);
+    CHECK(res.y == 0);
+    gm.wmmat[0] = 65536;  // the translation term: xc = 2^16
+    res = l16_rdo::gmGetMotionVectorEncMd(gm, 1, l16_rdo::BLOCK_16X16, 0, 0, 1);
+    CHECK(res.x == 8);  // 2^16 -> ROUND(,13) = 8 -> integer grid
+}
+
+TEST_CASE("l16_rdo injectGlobalCandidates injects GLOBALMV / GLOBAL_GLOBALMV") {
+    // The oracle: the test-side transcription of mode_decision.c:2641-2759.
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 const l16_rdo::MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                                 bool allowBipred, const l16_rdo::WmParamsMd* globalMotion, bool gmSkipIdentity,
+                                 std::uint8_t allowHighPrecisionMv, l16_rdo::BlockSize bsize, std::uint32_t miRow,
+                                 std::uint32_t miCol, bool doGlobal, l16_rdo::CmpStore& cmpStore,
+                                 const l16_rdo::InjCompCtrls& compCtrls, const std::uint8_t* wmSampleInfoNum,
+                                 const l16_rdo::InjNsCtrls& nsCtrls, l16_rdo::InjNsWalls& nsWalls,
+                                 const l16_rdo::RefPruningCtrls& pruning, const l16_rdo::RefFilteringRes filtering,
+                                 l16_rdo::InjectedMvCarrier& injected) {
+            std::uint32_t candTotalCnt = total;
+            for (std::uint32_t refIt = 0; refIt < totRefFrameTypes; ++refIt) {
+                const l16_rdo::MvReferenceFrame refPair = refFrameTypeArr[refIt];
+                l16_rdo::MvReferenceFrame rf[2];
+                l16_rdo::av1SetRefFrame(rf, (std::int8_t)refPair);
+                if (rf[1] == NONE_FRAME_MV) {
+                    const l16_rdo::MvReferenceFrame frameType = rf[0];
+                    const std::uint8_t listIdx = l16_rdo::getListIdx(rf[0]);
+                    const std::uint8_t refIdx = l16_rdo::getRefFrameIdx(rf[0]);
+                    if (!l16_rdo::isValidUnipredRef(pruning, filtering, 6 /* GLOBAL_GROUP */, listIdx, refIdx)) {
+                        continue;
+                    }
+                    const l16_rdo::WmParamsMd gmParams = globalMotion[frameType];
+                    if (gmSkipIdentity && gmParams.wmtype == l16_rdo::IDENTITY_TT) {
+                        continue;
+                    }
+                    const l16_rdo::Mv toInjMv = l16_rdo::gmGetMotionVectorEncMd(
+                        gmParams, allowHighPrecisionMv, bsize, (std::int32_t)miCol, (std::int32_t)miRow, 0);
+                    l16_rdo::InterInjectedCandidate* cand = &cands[candTotalCnt];
+                    cand->mode = l16_rdo::GLOBALMV_PM;
+                    cand->motionMode = 0;
+                    cand->isInterintraUsed = 0;
+                    cand->wmParamsL0 = gmParams;
+                    cand->wmParamsL1 = gmParams;
+                    cand->useIntrabc = 0;
+                    cand->skipModeAllowed = false;
+                    cand->mv[0] = (std::int32_t)toInjMv.as_int;
+                    cand->drlIndex = 0;
+                    cand->refFrame[0] = rf[0];
+                    cand->refFrame[1] = rf[1];
+                    cand->numProjRef = wmSampleInfoNum[frameType];
+                    if (candTotalCnt + 1 < maxCanCount) candTotalCnt++;
+                    l16_rdo::injNonSimpleModes(cands, &candTotalCnt, maxCanCount, true, false, false, nsCtrls,
+                                               pruning, filtering, nsWalls);
+                    injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv.as_int;
+                    injected.injectedRefTypes[injected.injectedMvCount] = frameType;
+                    ++injected.injectedMvCount;
+                } else if (allowBipred) {
+                    const std::uint8_t refIdx0 = l16_rdo::getRefFrameIdx(rf[0]);
+                    const std::uint8_t refIdx1 = l16_rdo::getRefFrameIdx(rf[1]);
+                    const std::uint8_t listIdx0 = l16_rdo::getListIdx(rf[0]);
+                    const std::uint8_t listIdx1 = l16_rdo::getListIdx(rf[1]);
+                    if (!l16_rdo::isValidBipredRef(pruning, filtering, 6 /* GLOBAL_GROUP */, listIdx0, refIdx0,
+                                                   listIdx1, refIdx1)) {
+                        return candTotalCnt;  // NOTE: return, not continue
+                    }
+                    const l16_rdo::WmParamsMd gmParams0 =
+                        globalMotion[l16_rdo::getRefFrameType(listIdx0, refIdx0)];
+                    const l16_rdo::WmParamsMd gmParams1 =
+                        globalMotion[l16_rdo::getRefFrameType(listIdx1, refIdx1)];
+                    if (gmSkipIdentity && (gmParams0.wmtype == l16_rdo::IDENTITY_TT ||
+                                           gmParams1.wmtype == l16_rdo::IDENTITY_TT)) {
+                        continue;
+                    }
+                    const l16_rdo::Mv toInjMv0 = l16_rdo::gmGetMotionVectorEncMd(
+                        gmParams0, allowHighPrecisionMv, bsize, (std::int32_t)miCol, (std::int32_t)miRow, 0);
+                    const l16_rdo::Mv toInjMv1 = l16_rdo::gmGetMotionVectorEncMd(
+                        gmParams1, allowHighPrecisionMv, bsize, (std::int32_t)miCol, (std::int32_t)miRow, 0);
+                    l16_rdo::InterInjectedCandidate* cand = &cands[candTotalCnt];
+                    cand->useIntrabc = 0;
+                    cand->skipModeAllowed = false;
+                    cand->mode = l16_rdo::GLOBAL_GLOBALMV_PM;
+                    cand->motionMode = 0;
+                    cand->wmParamsL0 = gmParams0;
+                    cand->wmParamsL1 = gmParams1;
+                    cand->isInterintraUsed = 0;
+                    cand->drlIndex = 0;
+                    cand->refFrame[0] = rf[0];
+                    cand->refFrame[1] = rf[1];
+                    cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                    cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                    cand->compoundType = 0;
+                    cand->compGroupIdx = 0;
+                    cand->compoundIdx = 1;
+                    if (candTotalCnt + 1 < maxCanCount) candTotalCnt++;
+                    if (doGlobal) {
+                        cmpStore.pred0Cnt = 0;
+                        cmpStore.pred1Cnt = 0;
+                        l16_rdo::injCompModes(cands, &candTotalCnt, maxCanCount, compCtrls, bsize, pruning,
+                                              filtering);
+                    }
+                    injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv0.as_int;
+                    injected.injectedMvs[injected.injectedMvCount][1] = (std::int32_t)toInjMv1.as_int;
+                    injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                    ++injected.injectedMvCount;
+                }
+            }
+            return candTotalCnt;
+        }
+    };
+
+    // The global-motion fixture: LAST gets a TRANSLATION model, BWDREF
+    // IDENTITY, the LAST+BWDREF compound pair reads both.
+    l16_rdo::WmParamsMd gmStore[8];
+    std::memset(gmStore, 0, sizeof(gmStore));
+    for (int i = 0; i < 8; i++) gmStore[i].wmtype = l16_rdo::IDENTITY_TT;
+    gmStore[1].wmtype = l16_rdo::TRANSLATION_TT;  // LAST
+    gmStore[1].wmmat[0] = 81920;                  // y = 10
+    gmStore[1].wmmat[1] = -40960;                 // x = -5
+
+    const l16_rdo::MvReferenceFrame refTypes[2] = {1, 8};  // LAST, LAST+BWDREF
+    std::uint8_t wmSampleInfoNum[29] = {};
+    wmSampleInfoNum[1] = 3;
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    l16_rdo::CmpStore cmpStore;
+    cmpStore.pred0Cnt = 5;
+    cmpStore.pred1Cnt = 6;
+
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 0;
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+
+    l16_rdo::InjNsCtrls nsCtrls;
+    nsCtrls.bsize = l16_rdo::BLOCK_4X4;
+    nsCtrls.shape = l16_rdo::PART_N_MD;
+    nsCtrls.iiEnabled = 1;
+    nsCtrls.interIntraCfg = 1;
+    nsCtrls.allowWarpedMotion = false;
+    nsCtrls.overlappableNeighbors = 0;
+    nsCtrls.obmcEnabled = 1;
+    nsCtrls.obmcMaxBlkSize = 64;
+    nsCtrls.obmcTransFaceOff = 0;
+    nsCtrls.isMotionModeSwitchable = true;
+    nsCtrls.forceIntegerMv = 1;
+    nsCtrls.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+    l16_rdo::InjNsWalls nsWalls = {};
+
+    // Fixture A: single-ref LAST only (no bipred) - the TRANSLATION gm.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::CmpStore cs = cmpStore;
+        injectGlobalCandidates(cands, &cnt, 16, refTypes, 2, false, gmStore, false, 1, l16_rdo::BLOCK_16X16, 0,
+                               0, false, cs, compCtrls, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                               injected);
+        CHECK(cnt == 1);
+        CHECK(cands[0].mode == l16_rdo::GLOBALMV_PM);
+        CHECK(cands[0].mv[0] == (((-5) & 0xffff) | ((10 & 0xffff) << 16)));  // x -5, y 10
+        CHECK(cands[0].wmParamsL0.wmtype == l16_rdo::TRANSLATION_TT);
+        CHECK(cands[0].wmParamsL0.wmmat[0] == 81920);
+        CHECK(cands[0].wmParamsL1.wmmat[0] == 81920);  // both lists carry the model
+        CHECK(cands[0].numProjRef == 3);
+        CHECK(cs.pred0Cnt == 5);  // do_global off: no reset
+        // The oracle agreement.
+        InterInjectedCandidate oc[16];
+        poisonArray(oc, 16);
+        std::uint32_t ocnt = 0;
+        l16_rdo::InjectedMvCarrier oinj = {};
+        l16_rdo::CmpStore ocs = cmpStore;
+        l16_rdo::InjNsWalls owalls = nsWalls;
+        ocnt = Oracle::run(oc, ocnt, 16, refTypes, 2, false, gmStore, false, 1, l16_rdo::BLOCK_16X16, 0, 0,
+                           false, ocs, compCtrls, wmSampleInfoNum, nsCtrls, owalls, pruning, filtering, oinj);
+        CHECK(ocnt == 1);
+        CHECK(cands[0].mv[0] == oc[0].mv[0]);
+        CHECK(cands[0].wmParamsL0.wmmat[0] == oc[0].wmParamsL0.wmmat[0]);
+    }
+
+    // Fixture B: the compound branch - GLOBAL_GLOBALMV with both models and
+    // do_global's 3 compound modes.
+    {
+        InterInjectedCandidate cands[32];
+        poisonArray(cands, 32);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjCompCtrls cc = compCtrls;
+        cc.totCompTypes = 4;
+        l16_rdo::CmpStore cs = cmpStore;
+        injectGlobalCandidates(cands, &cnt, 32, refTypes, 2, true, gmStore, false, 1, l16_rdo::BLOCK_16X16, 0,
+                               0, true, cs, cc, wmSampleInfoNum, nsCtrls, nsWalls, pruning, filtering,
+                               injected);
+        // LAST: GLOBALMV; compound: GLOBAL_GLOBALMV + 3 compound modes.
+        CHECK(cnt == 5);
+        CHECK(cands[0].mode == l16_rdo::GLOBALMV_PM);
+        CHECK(cands[1].mode == l16_rdo::GLOBAL_GLOBALMV_PM);
+        // mv0 from the LAST model (x -5, y 10); mv1 from BWDREF's IDENTITY
+        // (0, 0).
+        CHECK(cands[1].mv[0] == (((-5) & 0xffff) | ((10 & 0xffff) << 16)));
+        CHECK(cands[1].mv[1] == 0);
+        CHECK(cands[1].wmParamsL0.wmtype == l16_rdo::TRANSLATION_TT);
+        CHECK(cands[1].wmParamsL1.wmtype == l16_rdo::IDENTITY_TT);
+        CHECK(cands[1].compoundType == 0);
+        CHECK(cands[2].compoundType == 1);
+        CHECK(cands[3].compoundType == 3);
+        CHECK(cands[4].compoundType == 2);
+        CHECK(cs.pred0Cnt == 0);
+        CHECK(cs.pred1Cnt == 0);
+    }
+
+    // Fixture C: skip_identity - BWDREF's IDENTITY is skipped, the compound
+    // branch also skips when either side is IDENTITY.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectGlobalCandidates(cands, &cnt, 16, refTypes, 2, true, gmStore, true, 1, l16_rdo::BLOCK_16X16, 0,
+                               0, false, cmpStore, compCtrls, wmSampleInfoNum, nsCtrls, nsWalls, pruning,
+                               filtering, injected);
+        CHECK(cnt == 1);  // the single-ref LAST has a TRANSLATION model, so it
+                          // injects; the compound branch skips (BWDREF's
+                          // IDENTITY side).
+        CHECK(cands[0].mode == l16_rdo::GLOBALMV_PM);
+    }
+
+    // Fixture D: the GLOBAL_GROUP bipred pruning RETURN - the first compound
+    // pair (LAST+BWD, type 8: list0 refIdx 0) hits the gate, which RETURNS;
+    // a second pair (GOLDEN+BWD, type 11: refIdx 3) would inject if the gate
+    // were a continue.
+    {
+        const l16_rdo::MvReferenceFrame refTypes2[2] = {8, 11};  // LAST+BWD, GOLDEN+BWD
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[6][0][0].doRef = 0;  // GLOBAL_GROUP, list 0, ref 0 (LAST)
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectGlobalCandidates(cands, &cnt, 16, refTypes2, 2, true, gmStore, false, 1, l16_rdo::BLOCK_16X16,
+                               0, 0, false, cmpStore, compCtrls, wmSampleInfoNum, nsCtrls, nsWalls, p, f,
+                               injected);
+        CHECK(cnt == 0);  // the first pair's RETURN ends the injection
+    }
+
+    // Fixture E: the cap.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectGlobalCandidates(cands, &cnt, 2, refTypes, 2, false, gmStore, false, 1, l16_rdo::BLOCK_16X16, 0,
+                               0, false, cmpStore, compCtrls, wmSampleInfoNum, nsCtrls, nsWalls, pruning,
+                               filtering, injected);
+        CHECK(cnt == 1);  // the LAST GLOBALMV injects; the compound branch is
+                          // skipped (allow_bipred false)
+        CHECK(injected.injectedMvCount == 1);
     }
 }

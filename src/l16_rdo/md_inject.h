@@ -19,6 +19,8 @@
 //   A4E-5  inject_mvp_candidates_ii         mode_decision.c:1520-1693
 //   A4E-6  inject_new_nearest_new_comb_candidates mode_decision.c:1695-1908
 //   A4E-7  inject_new_candidates            mode_decision.c:2517-2639
+//   A4E-8  inject_global_candidates         mode_decision.c:2641-2759
+//          (+ the gm_get_motion_vector_enc carry)
 #pragma once
 
 #include <cstdint>
@@ -50,6 +52,8 @@ constexpr std::uint8_t kNrstNewNearGroupInj = 3;
 // The A4E-7 group: PA_ME_GROUP = 0 (md_process.h:65-80 order); the
 // :2546/:2587 MIN(TOT_INTER_GROUP - 1, PA_ME_GROUP) folds to 0.
 constexpr std::uint8_t kPaMeGroupInj = 0;
+// The A4E-8 group: GLOBAL_GROUP = 6 (md_process.h:65-80 order).
+constexpr std::uint8_t kGlobalGroupInj = 6;
 // BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
 // _MD suffix keeps the landed macro space clean.
 constexpr std::uint8_t BI_PRED_MD = 2;
@@ -303,5 +307,42 @@ void injectNewCandidates(InterInjectedCandidate* candArray, std::uint32_t* candi
                          const InjCompCtrls& compCtrls, BlockSize bsize, const InjNsCtrls& nsCtrls,
                          InjNsWalls& nsWalls, const RefPruningCtrls& pruning, const RefFilteringRes filtering,
                          InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-8: the GM carries + inject_global_candidates (mode_decision.c
+// :2641-2759).
+// ---------------------------------------------------------------------------
+
+// svt_aom_gm_get_motion_vector_enc (adaptive_mv_pred.c:983-1036).
+// Module-boundary carry: the landed twin is l5 amvp.cpp:967 (l16_rdo cannot
+// link l5_motion; the l7-l13 duplication precedent), with its helper chain
+// (convert_to_trans_prec utility.h:217-223, block_center_x/y
+// adaptive_mv_pred.c:973-981, integer_mv_precision inter_prediction.h
+// :201-205, ROUND_POWER_OF_TWO_SIGNED). GM_TRANS_ONLY_PREC_DIFF = 13; the
+// wmmat[0]/[1] swap under TRANSLATION is the documented AV1 spec bug the
+// reference preserves (https://crbug.com/aomedia/3328).
+Mv gmGetMotionVectorEncMd(const WmParamsMd& gm, std::int32_t allowHp, BlockSize bsize, std::int32_t miCol,
+                          std::int32_t miRow, std::int32_t isInteger);
+
+// inject_global_candidates (:2641-2759). Walls threaded per the campaign
+// pattern: the ref-type walk, the pruning pair for the GLOBAL_GROUP (= 6)
+// gates, ppcs->global_motion as the contiguous per-frame-type WmParamsMd
+// array (indexed INTRA_FRAME..ALTREF_FRAME = 0..7), ppcs->gm_ctrls.
+// skip_identity as the flag, frm_hdr->allow_high_precision_mv as the flag,
+// the blk_org>>MI_SIZE_LOG2 pair as mi_row/mi_col, inter_comp_ctrls.
+// do_global with the cmp_store reset and the nested inj_comp_modes (:2749)
+// through the landed A4E-1 twin, the nested inj_non_simple_modes (:2693)
+// with the reference's own enable flags (ii=true, obmc=false, warp=false),
+// the wm_sample_info num column, and the injected-mv bookkeeping through
+// the landed carrier. NOTE the :2704 bipred pruning exit is a RETURN, not
+// a continue.
+void injectGlobalCandidates(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                            std::uint32_t maxCanCount, const MvReferenceFrame* refFrameTypeArr,
+                            std::uint32_t totRefFrameTypes, bool allowBipred, const WmParamsMd* globalMotion,
+                            bool gmSkipIdentity, std::uint8_t allowHighPrecisionMv, BlockSize bsize,
+                            std::uint32_t miRow, std::uint32_t miCol, bool doGlobal, CmpStore& cmpStore,
+                            const InjCompCtrls& compCtrls, const std::uint8_t* wmSampleInfoNum,
+                            const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                            const RefFilteringRes filtering, InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo

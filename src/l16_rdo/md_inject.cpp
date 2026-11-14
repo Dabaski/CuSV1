@@ -103,7 +103,7 @@ void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTot
         *cand = simpleTransCand;                               // :943
         cand->isInterintraUsed = 0;                            // :945
         cand->motionMode = WARPED_CAUSAL;                      // :946
-        cand->wmTypeL0 = AFFINE_TT;                            // :947
+        cand->wmParamsL0.wmtype = AFFINE_TT;                   // :947
         std::uint8_t motionModeValid = 1;                      // :949
         if (cand->mode == NEWMV_PM && ctrls.wmRefineIters && ctrls.wmRefineLevel == 0) {  // :950
             // Perform refinement; if refinement is off, then MV is valid,
@@ -954,6 +954,192 @@ void injectNewCandidates(InterInjectedCandidate* candArray, std::uint32_t* candi
         }
     }
     // update the total number of candidates injected (:2638)
+    (*candidateTotalCnt) = candTotalCnt;
+}
+
+// ---------------------------------------------------------------------------
+// A4E-8: the GM carries + inject_global_candidates (mode_decision.c
+// :2641-2759).
+// ---------------------------------------------------------------------------
+
+// ROUND_POWER_OF_TWO_SIGNED (the aom macro; the l5 amvp.cpp:54-56 file-local
+// twin, duplicated - the l7-l13 precedent).
+static std::int32_t roundPowerOfTwoSignedMd(std::int32_t value, int n) {
+    return value < 0 ? -(((-value) + (1 << (n - 1))) >> n) : ((value + (1 << (n - 1))) >> n);
+}
+
+// utility.h:217-223 convert_to_trans_prec, verbatim (the l5 amvp.cpp:69-75
+// twin). WARPEDMODEL_PREC_BITS = 16 (definitions.h).
+static int convertToTransPrecMd(int allowHp, int coor) {
+    if (allowHp) {
+        return roundPowerOfTwoSignedMd(coor, 16 - 3);
+    } else {
+        return roundPowerOfTwoSignedMd(coor, 16 - 2) * 2;
+    }
+}
+
+// adaptive_mv_pred.c:973-976 / :978-981 block_center_x/y, verbatim (the l5
+// amvp.cpp:953-961 twins; MI_SIZE_LOG2 = 2, the landed tables).
+static int blockCenterXMd(int miCol, BlockSize bs) {
+    const int bw = blockSizeWide[bs];
+    return miCol * 4 + bw / 2 - 1;
+}
+
+static int blockCenterYMd(int miRow, BlockSize bs) {
+    const int bh = blockSizeHigh[bs];
+    return miRow * 4 + bh / 2 - 1;
+}
+
+// inter_prediction.h:201-205 integer_mv_precision, verbatim (the l5
+// amvp.cpp:38-42 twin).
+static void integerMvPrecisionMd(Mv* mv) {
+    // round to nearest multiple of 8, ties (|rem|==4) toward zero
+    mv->x = (mv->x + 3 + (mv->x < 0)) & ~7;
+    mv->y = (mv->y + 3 + (mv->y < 0)) & ~7;
+}
+
+// svt_aom_gm_get_motion_vector_enc (adaptive_mv_pred.c:983-1036), verbatim
+// over the WmParamsMd carry (the l5 amvp.cpp:967-997 twin).
+Mv gmGetMotionVectorEncMd(const WmParamsMd& gm, std::int32_t allowHp, BlockSize bsize, std::int32_t miCol,
+                          std::int32_t miRow, std::int32_t isInteger) {
+    Mv res;
+    if (gm.wmtype == IDENTITY_TT) {  // :988-991
+        res.as_int = 0;
+        return res;
+    }
+    if (gm.wmtype == TRANSLATION_TT) {  // :992-999
+        // All global motion vectors are stored with WARPEDMODEL_PREC_BITS
+        // (16) bits of fractional precision. After the right shifts, there
+        // are 3 fractional bits of precision. If allow_hp is false, the
+        // bottom bit is always zero. Note: the spec's assignments are
+        // accidentally reversed, and this incorrect logic must be kept to
+        // match the spec. (adaptive_mv_pred.c:994-999)
+        constexpr int kGmTransOnlyPrecDiff = 16 - 3;  // definitions.h
+        res.y = (std::int16_t)(gm.wmmat[0] >> kGmTransOnlyPrecDiff);
+        res.x = (std::int16_t)(gm.wmmat[1] >> kGmTransOnlyPrecDiff);
+    } else {  // :1000-1016
+        const std::int32_t* mat = gm.wmmat;
+        const int x = blockCenterXMd(miCol, bsize);
+        const int y = blockCenterYMd(miRow, bsize);
+        const int xc = (mat[2] - (1 << 16)) * x + mat[3] * y + mat[0];
+        const int yc = mat[4] * x + (mat[5] - (1 << 16)) * y + mat[1];
+        const int tx = convertToTransPrecMd(allowHp, xc);
+        const int ty = convertToTransPrecMd(allowHp, yc);
+        res.y = (std::int16_t)ty;
+        res.x = (std::int16_t)tx;
+    }
+    if (isInteger) {  // :1017-1019
+        integerMvPrecisionMd(&res);
+    }
+    return res;
+}
+
+// inject_global_candidates (:2641-2759, verbatim over the carriers). NOTE
+// the :2704 bipred pruning exit is a RETURN, not a continue.
+void injectGlobalCandidates(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                            std::uint32_t maxCanCount, const MvReferenceFrame* refFrameTypeArr,
+                            std::uint32_t totRefFrameTypes, bool allowBipred, const WmParamsMd* globalMotion,
+                            bool gmSkipIdentity, std::uint8_t allowHighPrecisionMv, BlockSize bsize,
+                            std::uint32_t miRow, std::uint32_t miCol, bool doGlobal, CmpStore& cmpStore,
+                            const InjCompCtrls& compCtrls, const std::uint8_t* wmSampleInfoNum,
+                            const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
+                            const RefFilteringRes filtering, InjectedMvCarrier& injected) {
+    std::uint32_t candTotalCnt = (*candidateTotalCnt);  // :2644
+    for (std::uint32_t refIt = 0; refIt < totRefFrameTypes; ++refIt) {  // :2648
+        const MvReferenceFrame refPair = refFrameTypeArr[refIt];        // :2649
+        MvReferenceFrame rf[2];
+        av1SetRefFrame(rf, (std::int8_t)refPair);                       // :2651
+        // single ref/list (:2653)
+        if (rf[1] == NONE_FRAME_MV) {
+            const MvReferenceFrame frameType = rf[0];                   // :2655
+            const std::uint8_t listIdx = getListIdx(rf[0]);             // :2656
+            const std::uint8_t refIdx = getRefFrameIdx(rf[0]);          // :2657
+            if (!isValidUnipredRef(pruning, filtering, kGlobalGroupInj, listIdx, refIdx)) {  // :2659
+                continue;
+            }
+            // Get gm params (:2662)
+            const WmParamsMd gmParams = globalMotion[frameType];        // :2663
+            if (gmSkipIdentity && gmParams.wmtype == IDENTITY_TT) {     // :2664
+                continue;
+            }
+            const Mv toInjMv = gmGetMotionVectorEncMd(gmParams, allowHighPrecisionMv, bsize,  // :2667-2672
+                                                      (std::int32_t)miCol, (std::int32_t)miRow, 0);
+            InterInjectedCandidate* cand = &candArray[candTotalCnt];    // :2675
+            cand->mode = GLOBALMV_PM;                                   // :2676
+            cand->motionMode = SIMPLE_TRANSLATION;                      // :2677
+            cand->isInterintraUsed = 0;                                 // :2678
+            cand->wmParamsL0 = gmParams;                                // :2679
+            cand->wmParamsL1 = gmParams;                                // :2680
+            cand->useIntrabc = 0;                                       // :2681
+            cand->skipModeAllowed = false;                              // :2682
+            cand->mv[0] = (std::int32_t)toInjMv.as_int;                 // :2683
+            cand->drlIndex = 0;                                         // :2684
+            cand->refFrame[0] = rf[0];                                  // :2685
+            cand->refFrame[1] = rf[1];                                  // :2686
+            cand->numProjRef = wmSampleInfoNum[frameType];              // :2687
+            incMdCandCntA4e(candTotalCnt, maxCanCount);                 // :2688
+            const bool enableIi = true;                                 // :2690
+            const bool enableObmc = false;                              // :2691
+            const bool enableWarp = false;                              // :2692
+            injNonSimpleModes(candArray, &candTotalCnt, maxCanCount, enableIi, enableWarp, enableObmc,
+                              nsCtrls, pruning, filtering, nsWalls);    // :2693
+            injected.injectedMvs[injected.injectedMvCount][0] =         // :2694
+                (std::int32_t)toInjMv.as_int;
+            injected.injectedRefTypes[injected.injectedMvCount] = frameType;  // :2695
+            ++injected.injectedMvCount;                                 // :2696
+        } else if (allowBipred) {                                       // :2697
+            const std::uint8_t refIdx0 = getRefFrameIdx(rf[0]);         // :2698
+            const std::uint8_t refIdx1 = getRefFrameIdx(rf[1]);         // :2699
+            const std::uint8_t listIdx0 = getListIdx(rf[0]);            // :2700
+            const std::uint8_t listIdx1 = getListIdx(rf[1]);            // :2701
+            if (!isValidBipredRef(pruning, filtering, kGlobalGroupInj, listIdx0, refIdx0, listIdx1,
+                                  refIdx1)) {  // :2703
+                return;  // :2704 the reference returns, not continues
+            }
+            // Get gm params (:2706)
+            const WmParamsMd gmParams0 =
+                globalMotion[getRefFrameType(listIdx0, refIdx0)];       // :2707
+            const WmParamsMd gmParams1 =
+                globalMotion[getRefFrameType(listIdx1, refIdx1)];       // :2709
+            if (gmSkipIdentity && (gmParams0.wmtype == IDENTITY_TT ||   // :2711
+                                   gmParams1.wmtype == IDENTITY_TT)) {
+                continue;
+            }
+            const Mv toInjMv0 = gmGetMotionVectorEncMd(gmParams0, allowHighPrecisionMv, bsize,  // :2715
+                                                       (std::int32_t)miCol, (std::int32_t)miRow, 0);
+            const Mv toInjMv1 = gmGetMotionVectorEncMd(gmParams1, allowHighPrecisionMv, bsize,  // :2722
+                                                       (std::int32_t)miCol, (std::int32_t)miRow, 0);
+            const std::int32_t toInjectRefType = av1RefFrameType((const std::int32_t*)rf);  // :2728
+            InterInjectedCandidate* cand = &candArray[candTotalCnt];    // :2730
+            cand->useIntrabc = 0;                                       // :2731
+            cand->skipModeAllowed = false;                              // :2732
+            cand->mode = GLOBAL_GLOBALMV_PM;                            // :2733
+            cand->motionMode = SIMPLE_TRANSLATION;                      // :2734
+            cand->wmParamsL0 = gmParams0;                               // :2735
+            cand->wmParamsL1 = gmParams1;                               // :2736
+            cand->isInterintraUsed = 0;                                 // :2737
+            cand->drlIndex = 0;                                         // :2738
+            cand->refFrame[0] = rf[0];                                  // :2739
+            cand->refFrame[1] = rf[1];                                  // :2740
+            cand->mv[0] = (std::int32_t)toInjMv0.as_int;                // :2741
+            cand->mv[1] = (std::int32_t)toInjMv1.as_int;                // :2742
+            determineCompoundModeFromCarrier(cand);                     // :2743 (MD_COMP_AVG)
+            incMdCandCntA4e(candTotalCnt, maxCanCount);                 // :2744
+            if (doGlobal) {                                             // :2746
+                cmpStore.pred0Cnt = 0;                                  // :2747
+                cmpStore.pred1Cnt = 0;                                  // :2748
+                injCompModes(candArray, &candTotalCnt, maxCanCount, compCtrls, bsize, pruning,
+                             filtering);                                // :2749
+            }
+            injected.injectedMvs[injected.injectedMvCount][0] =         // :2751
+                (std::int32_t)toInjMv0.as_int;
+            injected.injectedMvs[injected.injectedMvCount][1] =         // :2752
+                (std::int32_t)toInjMv1.as_int;
+            injected.injectedRefTypes[injected.injectedMvCount] = toInjectRefType;  // :2753
+            ++injected.injectedMvCount;                                 // :2754
+        }
+    }
+    // update the total number of candidates injected (:2758)
     (*candidateTotalCnt) = candTotalCnt;
 }
 
