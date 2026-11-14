@@ -269,6 +269,36 @@ TEST_CASE("l6 cl getPredictionStructure resolves the full 6x3 domain") {
 // ClBlk / EcBlk carriers.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// S3: svt_aom_move_blk_data (product_coding_loop.c:7131-:7172) over the
+// ClBlk / EcBlk carriers.
+// ---------------------------------------------------------------------------
+
+// update_b's only live caller shape: dst->av1xd pre-set to NULL
+// (coding_loop.c:1738) so the move fires with the copy branch dead and
+// the caller assigns the SB's own xd pointer afterwards (:1751); the
+// MD-side palette info buffer is the caller's.
+TEST_CASE("l6 cl moveBlkData from a pre-nulled EcBlk matches the update_b shape") {
+    cl::PaletteInfo src_pal{};
+    std::uint8_t src_map[cl::kMaxPaletteSquare] = {};
+    src_pal.color_idx_map = src_map;
+    cl::ClBlk src{};
+    src.palette_info = &src_pal;
+    src.qindex = 5;
+    src.mds_idx = 9;
+    cl::PaletteInfo dst_pal{};
+    std::uint8_t dst_map[cl::kMaxPaletteSquare] = {};
+    dst_pal.color_idx_map = dst_map;
+    cl::EcBlk dst{};
+    dst.av1xd = nullptr;
+    dst.palette_info = &dst_pal;
+    cl::moveBlkData(1, entropy::BLOCK_32X32, src, dst);
+    CHECK(dst.qindex == 5);
+    CHECK(dst.mds_idx == 9);
+    CHECK(dst.av1xd == nullptr);
+    CHECK(std::memcmp(dst_map, src_map, cl::kMaxPaletteSquare) == 0);
+}
+
 TEST_CASE("l6 cl moveBlkData copies every field and gates the palette on allow_palette") {
     cl::PaletteInfo src_pal{}, dst_pal{};
     std::uint8_t src_map[cl::kMaxPaletteSquare], dst_map[cl::kMaxPaletteSquare];
@@ -364,30 +394,163 @@ TEST_CASE("l6 cl moveBlkData copies every field and gates the palette on allow_p
     CHECK(dst4.av1xd == nullptr);
 }
 
-// update_b's only live caller shape: dst->av1xd pre-set to NULL
-// (coding_loop.c:1738) so the move fires with the copy branch dead and
-// the caller assigns the SB's own xd pointer afterwards (:1751); the
-// MD-side palette_info is always valid under a live allow_palette (the
-// md palette_mem alloc), mirrored here.
-TEST_CASE("l6 cl moveBlkData from a pre-nulled EcBlk matches the update_b shape") {
-    cl::PaletteInfo src_pal{};
-    std::uint8_t src_map[cl::kMaxPaletteSquare] = {};
-    src_pal.color_idx_map = src_map;
-    cl::ClBlk src{};
-    src.palette_info = &src_pal;
-    src.qindex = 5;
-    src.mds_idx = 9;
-    cl::PaletteInfo dst_pal{};
-    std::uint8_t dst_map[cl::kMaxPaletteSquare] = {};
-    dst_pal.color_idx_map = dst_map;
-    cl::EcBlk dst{};
-    dst.av1xd = nullptr;
-    dst.palette_info = &dst_pal;
-    cl::moveBlkData(1, entropy::BLOCK_32X32, src, dst);
-    CHECK(dst.qindex == 5);
-    CHECK(dst.mds_idx == 9);
-    CHECK(dst.av1xd == nullptr);
-    CHECK(std::memcmp(dst_map, src_map, cl::kMaxPaletteSquare) == 0);
+// ---------------------------------------------------------------------------
+// S4a: update_b's stats walk (coding_loop.c:1597-:1646) + the parked
+// mi-map gate (:1690-:1695).
+// ---------------------------------------------------------------------------
+
+namespace {
+cl::ClPcs MakeStatsPcs(std::uint8_t* sb_intra, std::uint8_t* sb_skip, std::uint8_t* sb_mvp,
+                       std::uint32_t* sb_min, std::uint32_t* sb_max) {
+    cl::ClPcs pcs{};
+    pcs.allintra = 0;
+    pcs.sb_size = 64;
+    pcs.allow_high_precision_mv = 1;
+    pcs.sb_intra = sb_intra;
+    pcs.sb_skip = sb_skip;
+    pcs.sb_64x64_mvp = sb_mvp;
+    pcs.sb_min_sq_size = sb_min;
+    pcs.sb_max_sq_size = sb_max;
+    return pcs;
+}
+
+cl::ClEdCtx MakeStatsCtx(std::uint32_t bwidth, std::uint32_t bheight, std::uint32_t sq_size) {
+    cl::ClEdCtx ctx{};
+    ctx.bwidth = bwidth;
+    ctx.bheight = bheight;
+    ctx.sq_size = sq_size;
+    ctx.sb_index = 2;
+    ctx.bypass_encdec = 0;
+    return ctx;
+}
+}  // namespace
+
+TEST_CASE("l6 cl updateB stats walk: the intra arm accumulates and flags sb_intra") {
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+    cl::ClPcs pcs = MakeStatsPcs(sb_intra, sb_skip, sb_mvp, sb_min, sb_max);
+    cl::ClEdCtx ctx = MakeStatsCtx(16, 16, 16);
+    cl::ClBlk blk{};
+    blk.block_mi.mode = l16_rdo::DC_PRED;
+    blk.total_rate = 77;
+    blk.block_has_coeff = 1;
+
+    const bool gate = cl::updateB(pcs, ctx, blk);
+    CHECK(gate == true);  // !bypass_encdec -> the parked mi-map call's gate
+    CHECK(ctx.tot.tot_intra_coded_area == 256);
+    CHECK(sb_intra[2] == 1);
+    CHECK(ctx.tot.tot_total_rate == 77);
+    CHECK(sb_min[2] == 16);
+    CHECK(sb_max[2] == 16);
+    CHECK(sb_mvp[2] == 0);   // the intra arm skips the mvp flag
+    CHECK(sb_skip[2] == 0);  // has_coeff -> the sb_skip clear is skipped
+    CHECK(ctx.tot.tot_skip_coded_area == 0);
+}
+
+TEST_CASE("l6 cl updateB stats walk: the inter arm folds hp/zero-mv/mvp bands") {
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+    cl::ClPcs pcs = MakeStatsPcs(sb_intra, sb_skip, sb_mvp, sb_min, sb_max);
+
+    // zero-MV compound: both refs sub-8 -> tot_cnt_zero_mv
+    {
+        cl::ClEdCtx ctx = MakeStatsCtx(16, 16, 16);
+        cl::ClBlk blk{};
+        blk.block_mi.mode = l16_rdo::NEAREST_NEARESTMV;
+        blk.block_mi.mv[0][0] = 0;
+        blk.block_mi.mv[0][1] = 0;
+        blk.block_mi.mv[1][0] = 0;
+        blk.block_mi.mv[1][1] = 0;
+        blk.block_mi.ref_frame[0] = 1;
+        blk.block_mi.ref_frame[1] = 2;
+        blk.block_has_coeff = 1;
+        cl::updateB(pcs, ctx, blk);
+        CHECK(ctx.tot.tot_cnt_zero_mv == 256);
+        CHECK(ctx.tot.tot_hp_coded_area == 0);  // even MVs under allow_hp
+        CHECK(sb_intra[2] == 0);
+        CHECK(sb_mvp[2] == 0);  // sq_size 16 != sb_size 64
+    }
+    // half-pel single ref: tot_hp
+    {
+        cl::ClEdCtx ctx = MakeStatsCtx(64, 64, 64);
+        cl::ClBlk blk{};
+        blk.block_mi.mode = l16_rdo::NEWMV;
+        blk.block_mi.mv[0][0] = 3;
+        blk.block_mi.ref_frame[0] = 1;
+        blk.block_has_coeff = 1;
+        cl::updateB(pcs, ctx, blk);
+        CHECK(ctx.tot.tot_hp_coded_area == 4096);
+        CHECK(sb_mvp[2] == 0);  // NEWMV at sq_size == sb_size -> NOT flagged
+    }
+    // non-NEWMV at the SB square: sb_64x64_mvp flags
+    {
+        cl::ClEdCtx ctx = MakeStatsCtx(64, 64, 64);
+        cl::ClBlk blk{};
+        blk.block_mi.mode = l16_rdo::GLOBALMV;
+        blk.block_mi.mv[0][0] = 4;
+        blk.block_mi.mv[0][1] = 6;
+        blk.block_mi.ref_frame[0] = 1;
+        blk.block_has_coeff = 1;
+        cl::updateB(pcs, ctx, blk);
+        CHECK(ctx.tot.tot_hp_coded_area == 0);  // even MVs
+        CHECK(sb_mvp[2] == 1);
+        CHECK(ctx.tot.tot_cnt_zero_mv == 4096);  // |4| < 8 && |6| < 8 -> zero-mv, area 64x64
+    }
+}
+
+TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gate") {
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {1, 1, 1, 1}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+    cl::ClPcs pcs = MakeStatsPcs(sb_intra, sb_skip, sb_mvp, sb_min, sb_max);
+
+    // no coeffs -> tot_skip; then coeffs -> sb_skip clears
+    cl::ClEdCtx ctx = MakeStatsCtx(32, 16, 32);
+    cl::ClBlk blk{};
+    blk.block_mi.mode = l16_rdo::NEWMV;
+    blk.block_mi.mv[0][0] = 16;  // sub-8 fails, hp fails
+    blk.block_mi.ref_frame[0] = 1;
+    blk.block_has_coeff = 0;
+    cl::updateB(pcs, ctx, blk);
+    CHECK(ctx.tot.tot_skip_coded_area == 512);
+    CHECK(sb_skip[2] == 1);
+    CHECK(sb_min[2] == 32);
+    CHECK(sb_max[2] == 32);
+
+    blk.block_has_coeff = 1;
+    blk.total_rate = 10;
+    cl::updateB(pcs, ctx, blk);
+    CHECK(ctx.tot.tot_skip_coded_area == 512);
+    CHECK(sb_skip[2] == 0);
+    CHECK(ctx.tot.tot_total_rate == 10);
+
+    // the min/max fold across two sizes
+    cl::ClEdCtx ctx2 = MakeStatsCtx(64, 64, 64);
+    cl::updateB(pcs, ctx2, blk);
+    CHECK(sb_min[2] == 32);
+    CHECK(sb_max[2] == 64);
+
+    // allintra: only total_rate moves
+    std::uint8_t sb_intra2[4] = {}, sb_skip2[4] = {}, sb_mvp2[4] = {};
+    std::uint32_t sb_min2[4] = {255, 255, 255, 255}, sb_max2[4] = {};
+    cl::ClPcs pcs2 = MakeStatsPcs(sb_intra2, sb_skip2, sb_mvp2, sb_min2, sb_max2);
+    pcs2.allintra = 1;
+    cl::ClEdCtx ctx3 = MakeStatsCtx(16, 16, 16);
+    cl::ClBlk blk2{};
+    blk2.block_mi.mode = l16_rdo::DC_PRED;
+    blk2.total_rate = 5;
+    const bool gate = cl::updateB(pcs2, ctx3, blk2);
+    CHECK(gate == true);
+    CHECK(ctx3.tot.tot_intra_coded_area == 0);
+    CHECK(sb_intra2[2] == 0);
+    CHECK(sb_min2[2] == 255);
+    CHECK(sb_max2[2] == 0);
+    CHECK(ctx3.tot.tot_total_rate == 5);
+
+    // the parked mi-map gate: bypass_encdec -> false
+    cl::ClEdCtx ctx4 = MakeStatsCtx(16, 16, 16);
+    ctx4.bypass_encdec = 1;
+    const bool gate2 = cl::updateB(pcs2, ctx4, blk2);
+    CHECK(gate2 == false);
 }
 
 

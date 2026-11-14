@@ -88,8 +88,11 @@ struct TilesInfo {
 
 // block_structures.h:36-95 BlockModeInfo, the consumed window (the CL
 // walk's fields; the AMVP1 l5 carrier holds the amvp spans' slice).
+// mode is the l16 PredictionMode - the full intra+inter surface the CL
+// walk reads (NEWMV/NEW_NEWMV at update_b; the intra ordinals are the
+// l7 subset's).
 struct BlockModeInfo {
-    entropy::PredictionMode mode;
+    l16_rdo::PredictionMode mode;
     entropy::UvPredictionMode uv_mode;  // Only for INTRA blocks
     std::int32_t mv[2][2];              // block_mi.mv[idx].x/.y (the packed
                                         // as_int halves live on the callers
@@ -300,6 +303,98 @@ struct EcBlk {
 // representation); the SVT_ERROR on a null color_idx_map is the silent
 // no-op deviation (no error channel).
 void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClBlk& src, EcBlk& dst);
+
+// ---------------------------------------------------------------------------
+// The coding-loop walk carriers (the EncDecContext / PictureControlSet
+// windows) + update_b
+// ---------------------------------------------------------------------------
+
+// enc_dec_process.h:58-:62, the tot_* counters.
+struct ClTot {
+    std::uint64_t tot_intra_coded_area;
+    std::uint64_t tot_skip_coded_area;
+    std::uint64_t tot_hp_coded_area;
+    std::uint64_t tot_cnt_zero_mv;
+    std::uint64_t tot_total_rate;
+};
+
+// The EncDecContext + ModeDecisionContext window (enc_dec_process.h +
+// md_process.h) the CL walk reads/writes. The two blk_org pairs are the
+// ed_ctx's and md_ctx's (update_b copies ed -> md at :1691-:1693).
+struct ClEdCtx {
+    // the blk_geom window (ctx->blk_geom)
+    entropy::BlockSize bsize;
+    std::uint32_t bwidth;
+    std::uint32_t bheight;
+    std::uint32_t bwidth_uv;
+    std::uint32_t bheight_uv;
+    std::uint32_t sq_size;
+    std::uint32_t blk_org_x;
+    std::uint32_t blk_org_y;
+    std::uint32_t sb_index;
+    std::uint16_t tile_index;
+    std::uint8_t txb_itr;
+    std::uint32_t coded_area_sb;
+    std::uint32_t coded_area_sb_uv;
+    std::uint32_t coded_area_sb_update;
+    std::uint32_t coded_area_sb_uv_update;
+    std::uint64_t three_quad_energy;
+    std::uint8_t is_16bit;
+    std::uint8_t bit_depth;  // EB_EIGHT_BIT = 0, EB_TEN_BIT = 1
+    std::uint8_t md_skip_blk;
+    // the md_ctx window
+    std::uint8_t has_uv;
+    std::uint8_t bypass_encdec;
+    std::uint8_t fixed_partition;
+    std::uint8_t blk_skip_decision;
+    std::uint8_t shape;  // md_ctx->shape (Part)
+    std::uint32_t md_blk_org_x;
+    std::uint32_t md_blk_org_y;
+    entropy::BlockSize md_bsize;
+    ClBlk* blk_ptr;
+    ClTot tot;
+};
+
+// The PictureControlSet window (pcs.h) the CL walk reads. The five per-SB
+// stat arrays (:246-:250) are caller-owned flats indexed by sb_index; the
+// mi-grid entry is pre-resolved (the pcs mi-grid wall - the carrier holds
+// the row the MFMV walk reads); the frame-mvs flats are the landed
+// av1CopyFrameMvs arrays.
+struct ClPcs {
+    std::uint8_t allintra;                  // pcs->scs->allintra
+    std::uint32_t sb_size;                  // pcs->scs->sb_size
+    std::uint8_t slice_type;                // I_SLICE = 0
+    std::uint8_t is_ref;                    // ppcs->is_ref
+    std::uint8_t mfmv_enabled;              // pcs->scs->mfmv_enabled
+    std::uint8_t allow_high_precision_mv;   // ppcs->frm_hdr...
+    std::int32_t palette_level;             // ppcs->palette_level
+    std::int32_t mi_stride;                 // pcs->mi_stride
+    std::int32_t cm_mi_rows;                // ppcs->av1_cm->mi_rows
+    std::int32_t cm_mi_cols;                // ppcs->av1_cm->mi_cols
+    std::uint8_t update_coef;               // pcs->cdf_ctrl.update_coef
+    std::uint8_t update_se;                 // pcs->cdf_ctrl.update_se
+    std::uint8_t* sb_intra;
+    std::uint8_t* sb_skip;
+    std::uint8_t* sb_64x64_mvp;
+    std::uint32_t* sb_min_sq_size;
+    std::uint32_t* sb_max_sq_size;
+    const MbModeInfo* mi_grid_entry;  // pcs->mi_grid_base[offset]
+    const std::int8_t* ref_frame_side;      // pcs->ref_frame_side
+    std::int32_t* frame_mvs_ref_frame;      // the EbReferenceObject mvs flats
+    std::uint32_t* frame_mvs_mv;
+    std::int32_t frame_mvs_stride;
+};
+
+// definitions.h:1595-:1597 is_intra_mode (mode < INTRA_MODE_END; the
+// landed l16 PredictionMode carries the inter block too).
+inline bool isIntraMode(l16_rdo::PredictionMode mode) {
+    return mode < l16_rdo::INTRA_MODES;
+}
+
+// update_b (coding_loop.c:1597-:1765), grown in slices. Returns whether
+// the parked svt_aom_update_mi_map_enc_dec call's gate fired (!md_ctx->
+// bypass_encdec, the A6C parked-call precedent).
+bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk);
 
 }  // namespace cl
 }  // namespace pipeline

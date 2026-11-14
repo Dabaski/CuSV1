@@ -182,5 +182,71 @@ void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClB
     dst.drl_ctx_near[1] = src.drl_ctx_near[1];
 }
 
+// ---------------------------------------------------------------------------
+// update_b (coding_loop.c:1597-:1765), grown in slices
+// ---------------------------------------------------------------------------
+
+bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk) {
+    const std::uint32_t blk_area = ctx.bwidth * ctx.bheight;
+    const std::uint32_t sb_index = ctx.sb_index;
+
+    if (!pcs.allintra) {
+        if (isIntraMode(blk.block_mi.mode)) {
+            ctx.tot.tot_intra_coded_area += blk_area;
+            pcs.sb_intra[sb_index] = 1;
+        } else {
+            if (pcs.allow_high_precision_mv) {
+                bool hp = (blk.block_mi.mv[0][0] % 2 != 0 || blk.block_mi.mv[0][1] % 2 != 0);
+                if (!hp && hasSecondRef(&blk.block_mi)) {
+                    hp = (blk.block_mi.mv[1][0] % 2 != 0 || blk.block_mi.mv[1][1] % 2 != 0);
+                }
+                if (hp) {
+                    ctx.tot.tot_hp_coded_area += blk_area;
+                }
+            }
+            bool is_zero_mv = 0;
+            if (std::abs(blk.block_mi.mv[0][0]) < 8 && std::abs(blk.block_mi.mv[0][1]) < 8) {
+                is_zero_mv = 1;
+            }
+            if (hasSecondRef(&blk.block_mi)) {
+                if (std::abs(blk.block_mi.mv[1][0]) < 8 && std::abs(blk.block_mi.mv[1][1]) < 8) {
+                    is_zero_mv = 1;
+                }
+            }
+            if (is_zero_mv) {
+                ctx.tot.tot_cnt_zero_mv += blk_area;
+            }
+            if (ctx.sq_size == pcs.sb_size && blk.block_mi.mode != l16_rdo::NEWMV &&
+                blk.block_mi.mode != l16_rdo::NEW_NEWMV) {
+                pcs.sb_64x64_mvp[sb_index] = 1;
+            }
+        }
+
+        if (blk.block_has_coeff == 0) {
+            ctx.tot.tot_skip_coded_area += blk_area;
+        } else {
+            pcs.sb_skip[sb_index] = 0;
+        }
+        pcs.sb_min_sq_size[sb_index] = std::min(ctx.sq_size, pcs.sb_min_sq_size[sb_index]);
+        pcs.sb_max_sq_size[sb_index] = std::max(ctx.sq_size, pcs.sb_max_sq_size[sb_index]);
+    }
+    ctx.tot.tot_total_rate += blk.total_rate;
+
+    // If needed, copy recon and qcoeffs from MD buffers to EC buffers and
+    // update coeff-related CDFs (the S4b slice; the gate report is the
+    // S4a observable).
+
+    // If not bypassed, the parked svt_aom_update_mi_map_enc_dec call
+    // (coding_loop.c:1694; the AMVP1 mi-map quartet wall) consumes the
+    // md_ctx blk_org/geom writes the reference makes first:
+    if (!ctx.bypass_encdec) {
+        ctx.md_blk_org_x = ctx.blk_org_x;
+        ctx.md_blk_org_y = ctx.blk_org_y;
+        ctx.md_bsize = ctx.bsize;
+        // svt_aom_update_mi_map_enc_dec(blk_ptr, md_ctx, pcs) - NAMED-PARKED
+    }
+    return !ctx.bypass_encdec;
+}
+
 }  // namespace cl
 }  // namespace pipeline
