@@ -41,6 +41,9 @@ struct PictureBufferDesc {
     std::uint8_t* yBufferBitInc;
     std::uint8_t* uBufferBitInc;
     std::uint8_t* vBufferBitInc;
+    std::int32_t yStrideBitInc; // A3G5: the light-pd1 ADD_OFFSET_OR_NULL reads
+    std::int32_t uStrideBitInc;
+    std::int32_t vStrideBitInc;
 };
 
 // The EbReferenceObject read surface (reference_object.h): the reference
@@ -71,6 +74,7 @@ struct PictureParentControlSetGetPicCarrier {
     std::uint32_t renderWidth;               // ->render_width
     std::uint32_t renderHeight;              // ->render_height
     PictureBufferDesc* enhancedPic;          // ->enhanced_pic
+    std::uint8_t isNotScaled;                // ->is_not_scaled (A3G5)
 };
 
 // The PictureControlSet read surface for the two getters (pcs.h:176): the
@@ -327,5 +331,73 @@ struct PrecomputeObmcCtx {
 
 // svt_aom_precompute_obmc_data, enc:1822-:1880.
 void precomputeObmcData(PrecomputeObmcCtx& ctx, std::uint32_t componentMask);
+
+// ---------- A3G5: the pd0 / light-PD1 drivers ----------
+
+// COMPONENT_TYPE, definitions.h (the values the light-pd1 wrapper maps).
+constexpr int kComponentLuma = 0;
+constexpr int kComponentChroma = 1;
+constexpr int kComponentChromaCb = 2;
+constexpr int kComponentChromaCr = 3;
+
+// The ModeDecisionContext read surface the pd0/light drivers consume
+// (mode_decision.h blk_geom + blk_org + tmp_conv_buf; blk_ptr->av1xd as the
+// ObmcXd carrier).
+struct InterPdCtxCarrier {
+    std::uint32_t bwidth;   // blk_geom->bwidth
+    std::uint32_t bheight;  // blk_geom->bheight
+    std::uint32_t bwidthUv; // blk_geom->bwidth_uv
+    std::uint32_t bheightUv;
+    int bsize;              // blk_geom->bsize
+    std::int32_t blkOrgX;   // ctx->blk_org_x
+    std::int32_t blkOrgY;
+    std::uint16_t* tmpConvBuf; // ctx->tmp_conv_buf
+    const ObmcXd* xd;          // blk_ptr->av1xd (the clamp edges; may be null
+                               // when the caller guarantees an unscaled sf)
+};
+
+// The BlockModeInfo read surface the drivers consume (block_structures.h).
+struct BlockMiCarrier {
+    Mv mv[2];
+    std::uint32_t interpFilters;
+    std::uint8_t refFrame[2]; // block_mi.ref_frame; NONE_FRAME threads as 0
+                              // (INTRA_FRAME) - has_second_ref is rf[1] > 0
+};
+
+// svt_aom_simple_luma_unipred, enc:2682-:2726. The blk_ptr->av1xd wall
+// threads as the four mb_to_*_edge parameters.
+void simpleLumaUnipred(int superBlockSize, const ScaleFactors& sfIdentity, std::uint32_t interpFilters, Mv mv,
+                       std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth, std::uint8_t bheight,
+                       PictureBufferDesc* refPicList0, PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                       std::uint16_t dstOriginY, std::uint8_t bitDepth, std::uint8_t subsamplingShift,
+                       std::int32_t mbToLeftEdge, std::int32_t mbToRightEdge, std::int32_t mbToTopEdge,
+                       std::int32_t mbToBottomEdge);
+
+// av1_inter_prediction_pd0, enc:2728-:2782. NAMED DEVIATION: the reference's
+// EB_UNLIKELY(av1_is_scaled(sf)) guard reads the sf unconditionally in the
+// port (the predicate is total).
+void av1InterPredictionPd0(int superBlockSize, const InterPdCtxCarrier& ctx, const BlockMiCarrier& blockMi,
+                           PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, PictureBufferDesc* pred,
+                           const ScaleFactors* sf0, const ScaleFactors* sf1);
+
+// av1_inter_prediction_light_pd1, enc:2787-:2929. hbdMd is the FOLDED
+// SVT_EFFECTIVE_HBD_MD; the PO1-parked pack2d threads as the injectable
+// callee.
+void av1InterPredictionLightPd1(int superBlockSize, const InterPdCtxCarrier& ctx, const BlockMiCarrier& blockMi,
+                                PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, PictureBufferDesc* predPic,
+                                std::uint32_t componentMask, std::uint8_t hbdMd, const ScaleFactors* sf0,
+                                const ScaleFactors* sf1, Pack2dFn pack2d);
+
+// svt_aom_inter_pu_prediction_av1_pd0, enc:3731-:3767. The scs->sf_identity
+// default threads as sfIdentity.
+void interPuPredictionAv1Pd0(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
+                             const PictureControlSetGetPicCarrier& pcs, int superBlockSize, const ScaleFactors& sfIdentity,
+                             const BlockMiCarrier& blockMi, PictureBufferDesc* pred);
+
+// svt_aom_inter_pu_prediction_av1_light_pd1, enc:3772-:3814.
+void interPuPredictionAv1LightPd1(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
+                                  const PictureControlSetGetPicCarrier& pcs, int superBlockSize, const ScaleFactors& sfIdentity,
+                                  const BlockMiCarrier& blockMi, PictureBufferDesc* pred, int mdStage,
+                                  int lpd1ChromaComp);
 
 } // namespace inter

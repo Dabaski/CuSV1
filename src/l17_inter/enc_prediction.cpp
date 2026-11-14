@@ -966,4 +966,235 @@ void precomputeObmcData(PrecomputeObmcCtx& ctx, std::uint32_t componentMask) {
         : ctx.obmcNeighborChromaPredReady;
 }
 
+// ---------- A3G5: the pd0 / light-PD1 drivers ----------
+
+namespace {
+
+// ADD_OFFSET_OR_NULL, definitions.h.
+inline std::uint8_t* addOffsetOrNull(std::uint8_t* base, std::int32_t offset) {
+    return base ? base + offset : nullptr;
+}
+
+} // namespace
+
+// svt_aom_simple_luma_unipred, enc:2682-:2726.
+void simpleLumaUnipred(int superBlockSize, const ScaleFactors& sfIdentity, std::uint32_t interpFilters, Mv mv,
+                       std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint8_t bwidth, std::uint8_t bheight,
+                       PictureBufferDesc* refPicList0, PictureBufferDesc* predictionPtr, std::uint16_t dstOriginX,
+                       std::uint16_t dstOriginY, std::uint8_t bitDepth, std::uint8_t subsamplingShift,
+                       std::int32_t mbToLeftEdge, std::int32_t mbToRightEdge, std::int32_t mbToTopEdge,
+                       std::int32_t mbToBottomEdge) {
+    const std::uint8_t is16bit = bitDepth > 8;
+    alignas(32) std::uint16_t tmpDstY[128 * 128]; //move this to context if stack does not hold.
+
+    const std::uint8_t isCompound = 0;
+
+    const std::uint8_t* srcPtr = refPicList0->yBuffer;
+    std::uint8_t* dstPtr =
+        predictionPtr->yBuffer + ((dstOriginX + (dstOriginY)*predictionPtr->yStride) << is16bit);
+
+    const std::int32_t dstStride = predictionPtr->yStride;
+    /*ScaleFactor*/
+    const ScaleFactors* const sf = &sfIdentity;
+    ConvolveParams convParams = getConvParamsNoRound(0, tmpDstY, 128, isCompound, bitDepth);
+
+    tfInterPredictor(superBlockSize, srcPtr, dstPtr, (std::int16_t)puOriginY, (std::int16_t)puOriginX, mv, sf,
+                     &convParams, interpFilters, (std::uint16_t)refPicList0->width, (std::uint16_t)refPicList0->height, bwidth, bheight,
+                     mbToLeftEdge, mbToRightEdge, mbToTopEdge, mbToBottomEdge, refPicList0->yStride, dstStride,
+                     bitDepth, subsamplingShift);
+}
+
+// av1_inter_prediction_pd0, enc:2728-:2782.
+void av1InterPredictionPd0(int superBlockSize, const InterPdCtxCarrier& ctx, const BlockMiCarrier& blockMi,
+                           PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, PictureBufferDesc* pred,
+                           const ScaleFactors* sf0, const ScaleFactors* sf1) {
+    const std::uint16_t refOriginX = (std::uint16_t)ctx.blkOrgX;
+    const std::uint16_t refOriginY = (std::uint16_t)ctx.blkOrgY;
+    const std::uint16_t dstOriginX = 0;
+    const std::uint16_t dstOriginY = 0;
+    const std::uint8_t bwidth = (std::uint8_t)ctx.bwidth;
+    const std::uint8_t bheight = (std::uint8_t)ctx.bheight;
+    const std::uint8_t isCompound = blockMi.refFrame[1] > 0; // has_second_ref
+    std::uint16_t* tmpDstY = ctx.tmpConvBuf;
+    const std::int32_t convBufStride = superBlockSize == 128 ? 128 : 64;
+    std::uint8_t* dstPtr = pred->yBuffer + ((dstOriginX + (dstOriginY)*pred->yStride));
+    const std::int32_t dstStride = pred->yStride;
+
+    ConvolveParams convParams = getConvParamsNoRound(0, tmpDstY, convBufStride, isCompound, 8);
+    for (int refItr = 0; refItr < 1 + isCompound; refItr++) {
+        SubpelParams subpelParams{kScaleSubpelShifts, kScaleSubpelShifts, 0, 0};
+        std::int32_t posX = refOriginX + (blockMi.mv[refItr].x >> 3);
+        std::int32_t posY = refOriginY + (blockMi.mv[refItr].y >> 3);
+
+        PictureBufferDesc* refPic = refItr ? refPic1 : refPic0;
+        const ScaleFactors* sf = refItr ? sf1 : sf0;
+        assert(refPic != nullptr);
+        if (av1IsScaled(sf)) {
+            computeSubpelParams(superBlockSize, (std::int16_t)refOriginY, (std::int16_t)refOriginX, blockMi.mv[refItr],
+                                sf, (std::uint16_t)refPic->width, (std::uint16_t)refPic->height, bwidth, bheight, ctx.xd->mbToLeftEdge,
+                                ctx.xd->mbToRightEdge, ctx.xd->mbToTopEdge, ctx.xd->mbToBottomEdge, 0, 0,
+                                &subpelParams, &posY, &posX);
+        }
+
+        const std::uint8_t* srcPtr = refPic->yBuffer + ((posX + (posY)*refPic->yStride));
+
+        if (refItr /*&& is_compound*/) {
+            convParams.doAverage = 1;
+            convParams.useDistWtdCompAvg = 0;
+        }
+
+        assert(!(convParams.doAverage && !isCompound));
+        encMakeInterPredictorPd0(srcPtr, dstPtr, &subpelParams, &convParams, bwidth, bheight, refPic->yStride,
+                                 dstStride);
+    }
+}
+
+// av1_inter_prediction_light_pd1, enc:2787-:2929.
+void av1InterPredictionLightPd1(int superBlockSize, const InterPdCtxCarrier& ctx, const BlockMiCarrier& blockMi,
+                                PictureBufferDesc* refPic0, PictureBufferDesc* refPic1, PictureBufferDesc* predPic,
+                                std::uint32_t componentMask, std::uint8_t hbdMd, const ScaleFactors* sf0,
+                                const ScaleFactors* sf1, Pack2dFn pack2d) {
+    const std::uint8_t hbd = hbdMd; // SVT_FOLD_HBD_MD: the carrier is pre-folded
+    const std::uint16_t refOriginX = (std::uint16_t)ctx.blkOrgX;
+    const std::uint16_t refOriginY = (std::uint16_t)ctx.blkOrgY;
+    const std::uint16_t dstOriginX = 0;
+    const std::uint16_t dstOriginY = 0;
+    const std::uint8_t bwidth = (std::uint8_t)ctx.bwidth;
+    const std::uint8_t bheight = (std::uint8_t)ctx.bheight;
+    const std::int32_t bitDepth = hbd ? 10 : 8;
+    const std::uint8_t is16bit = hbd ? 1 : 0;
+    const std::uint8_t isCompound = blockMi.refFrame[1] > 0;
+    std::uint16_t* tmpDstY = ctx.tmpConvBuf;
+    const std::uint8_t* srcMod;
+    const std::uint8_t* srcMod2b;
+
+    // Luma prediction
+    if (componentMask & kPicBufDescLumaMask) {
+        ConvolveParams convParamsY = getConvParamsNoRound(0, tmpDstY, 64, isCompound, bitDepth);
+        std::uint8_t* dstPtrY = predPic->yBuffer + ((dstOriginX + (dstOriginY)*predPic->yStride) << is16bit);
+
+        for (int i = 0; i < 1 + isCompound; i++) {
+            PictureBufferDesc* refPic = i ? refPic1 : refPic0;
+            const ScaleFactors* sf = i ? sf1 : sf0;
+            assert(refPic != nullptr);
+            SubpelParams subpelParams;
+            std::int32_t posY, posX;
+            computeSubpelParams(superBlockSize, (std::int16_t)refOriginY, (std::int16_t)refOriginX, blockMi.mv[i], sf,
+                                (std::uint16_t)refPic->width, (std::uint16_t)refPic->height, bwidth, bheight, ctx.xd->mbToLeftEdge,
+                                ctx.xd->mbToRightEdge, ctx.xd->mbToTopEdge, ctx.xd->mbToBottomEdge, 0, 0,
+                                &subpelParams, &posY, &posX);
+
+            if (i /*&& is_compound*/) {
+                convParamsY.doAverage = 1;
+                convParamsY.useDistWtdCompAvg = 0;
+            }
+
+            assert(!(convParamsY.doAverage && !isCompound));
+            srcMod = refPic->yBuffer + ((posX + (posY)*refPic->yStride));
+            srcMod2b = addOffsetOrNull(refPic->yBufferBitInc, posX + (posY)*refPic->yStrideBitInc);
+            interPredictorLightPd1(srcMod, srcMod2b, refPic->yStride, dstPtrY, predPic->yStride, bwidth, bheight,
+                                   blockMi.interpFilters, &subpelParams, &convParamsY, bitDepth, pack2d);
+        }
+    }
+
+    // Chroma prediction
+    if (componentMask & kPicBufDescChromaMask) {
+        std::uint16_t* tmpDstCb = tmpDstY;
+        std::uint16_t* tmpDstCr = &tmpDstY[32 * 32];
+        std::uint8_t* dstPtrCb =
+            predPic->uBuffer + (((dstOriginX) / 2 + (dstOriginY) / 2 * predPic->uStride) << is16bit);
+        std::uint8_t* dstPtrCr =
+            predPic->vBuffer + (((dstOriginX) / 2 + (dstOriginY) / 2 * predPic->vStride) << is16bit);
+        ConvolveParams convParamsCb = getConvParamsNoRound(0, tmpDstCb, 32, isCompound, bitDepth);
+        ConvolveParams convParamsCr = getConvParamsNoRound(0, tmpDstCr, 32, isCompound, bitDepth);
+        const std::int16_t refOriginYChroma = (std::int16_t)(refOriginY / 2);
+        const std::int16_t refOriginXChroma = (std::int16_t)(refOriginX / 2);
+
+        for (int i = 0; i < 1 + isCompound; i++) {
+            PictureBufferDesc* refPic = i ? refPic1 : refPic0;
+            const ScaleFactors* sf = i ? sf1 : sf0;
+            assert(refPic != nullptr);
+
+            if (i /*&& is_compound*/) {
+                convParamsCb.doAverage = 1;
+                convParamsCr.doAverage = 1;
+                convParamsCb.useDistWtdCompAvg = 0;
+                convParamsCr.useDistWtdCompAvg = 0;
+            }
+            SubpelParams subpelParams;
+            std::int32_t posY, posX;
+            computeSubpelParams(superBlockSize, refOriginYChroma, refOriginXChroma, blockMi.mv[i], sf,
+                                (std::uint16_t)refPic->width, (std::uint16_t)refPic->height, bwidth, bheight,
+                                ctx.xd->mbToLeftEdge, ctx.xd->mbToRightEdge,
+                                ctx.xd->mbToTopEdge, ctx.xd->mbToBottomEdge, 1, 1, &subpelParams, &posY, &posX);
+            if (componentMask & kPicBufDescCbFlag) {
+                srcMod = refPic->uBuffer + (posX + posY * refPic->uStride);
+                srcMod2b = addOffsetOrNull(refPic->uBufferBitInc, posX + posY * refPic->uStrideBitInc);
+                interPredictorLightPd1(srcMod, srcMod2b, refPic->uStride, dstPtrCb, predPic->uStride,
+                                       (std::uint8_t)ctx.bwidthUv, (std::uint8_t)ctx.bheightUv,
+                                       blockMi.interpFilters, &subpelParams, &convParamsCb, bitDepth, pack2d);
+            }
+
+            if (componentMask & kPicBufDescCrFlag) {
+                srcMod = refPic->vBuffer + ((posX + (posY)*refPic->vStride));
+                srcMod2b = addOffsetOrNull(refPic->vBufferBitInc, posX + (posY)*refPic->vStrideBitInc);
+                interPredictorLightPd1(srcMod, srcMod2b, refPic->vStride, dstPtrCr, predPic->vStride,
+                                       (std::uint8_t)ctx.bwidthUv, (std::uint8_t)ctx.bheightUv,
+                                       blockMi.interpFilters, &subpelParams, &convParamsCr, bitDepth, pack2d);
+            }
+        }
+    }
+}
+
+// svt_aom_inter_pu_prediction_av1_pd0, enc:3731-:3767.
+void interPuPredictionAv1Pd0(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
+                             const PictureControlSetGetPicCarrier& pcs, int superBlockSize, const ScaleFactors& sfIdentity,
+                             const BlockMiCarrier& blockMi, PictureBufferDesc* pred) {
+    (void)hbdMd;
+    PictureBufferDesc* refPicList0 = getRefPicBuffer(pcs, blockMi.refFrame[0]);
+    PictureBufferDesc* refPicList1 = getRefPicBuffer(pcs, blockMi.refFrame[1]);
+    ScaleFactors ref0ScaleFactors = sfIdentity;
+    if (!pcs.ppcs->isNotScaled && refPicList0 != nullptr) {
+        setupScaleFactorsForFrame(&ref0ScaleFactors, refPicList0->width, refPicList0->height,
+                                  pcs.ppcs->enhancedPic->width, pcs.ppcs->enhancedPic->height);
+    }
+
+    ScaleFactors ref1ScaleFactors = sfIdentity;
+    if (!pcs.ppcs->isNotScaled && refPicList1 != nullptr) {
+        setupScaleFactorsForFrame(&ref1ScaleFactors, refPicList1->width, refPicList1->height,
+                                  pcs.ppcs->enhancedPic->width, pcs.ppcs->enhancedPic->height);
+    }
+
+    av1InterPredictionPd0(superBlockSize, ctx, blockMi, refPicList0, refPicList1, pred, &ref0ScaleFactors,
+                          &ref1ScaleFactors);
+}
+
+// svt_aom_inter_pu_prediction_av1_light_pd1, enc:3772-:3814.
+void interPuPredictionAv1LightPd1(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
+                                  const PictureControlSetGetPicCarrier& pcs, int superBlockSize, const ScaleFactors& sfIdentity,
+                                  const BlockMiCarrier& blockMi, PictureBufferDesc* pred, int mdStage,
+                                  int lpd1ChromaComp) {
+    PictureBufferDesc* refPicList0 = getRefPicBuffer(pcs, blockMi.refFrame[0]);
+    PictureBufferDesc* refPicList1 = getRefPicBuffer(pcs, blockMi.refFrame[1]);
+    //for light PD1 inter prediction is Luma only for MDS0 and Chroma only for MDS3
+    std::uint32_t componentMask = mdStage == 0 /*MD_STAGE_0*/ ? kPicBufDescLumaMask
+        : lpd1ChromaComp == kComponentChroma ? kPicBufDescChromaMask
+        : lpd1ChromaComp == kComponentChromaCb ? kPicBufDescCbFlag
+                                               : kPicBufDescCrFlag;
+    ScaleFactors ref0ScaleFactors = sfIdentity;
+    if (!pcs.ppcs->isNotScaled && refPicList0 != nullptr) {
+        setupScaleFactorsForFrame(&ref0ScaleFactors, refPicList0->width, refPicList0->height,
+                                  pcs.ppcs->enhancedPic->width, pcs.ppcs->enhancedPic->height);
+    }
+
+    ScaleFactors ref1ScaleFactors = sfIdentity;
+    if (!pcs.ppcs->isNotScaled && refPicList1 != nullptr) {
+        setupScaleFactorsForFrame(&ref1ScaleFactors, refPicList1->width, refPicList1->height,
+                                  pcs.ppcs->enhancedPic->width, pcs.ppcs->enhancedPic->height);
+    }
+
+    av1InterPredictionLightPd1(superBlockSize, ctx, blockMi, refPicList0, refPicList1, pred, componentMask, hbdMd,
+                               &ref0ScaleFactors, &ref1ScaleFactors, nullptr /* pack2d */);
+}
+
 } // namespace inter

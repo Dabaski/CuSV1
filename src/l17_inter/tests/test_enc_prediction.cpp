@@ -1,4 +1,4 @@
-#include <doctest.h>
+﻿#include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +24,7 @@ using inter::EbObjectWrapperCarrier;
 using inter::EncDecContextCarrier;
 using inter::PictureParentControlSetGetPicCarrier;
 using inter::PictureControlSetGetPicCarrier;
+using inter::Mv;
 
 struct Plane16 {
     std::vector<std::uint16_t> buf;
@@ -852,4 +853,201 @@ TEST_CASE("precompute_obmc_data fills the obmc buffers and raises the flags") {
     // neighbor's mv origin and the poisoned 0x11 remains elsewhere in col 15.
     CHECK_EQ((int)obmc0[0], (int)f.refBuf[(size_t)8 * 32 + 8]); // first staged pixel (fullpel copy)
 CHECK_EQ((int)obmc0[(size_t)256], (int)f.refBuf[(size_t)4 * 32 + 4]); // the U staging offset
+}
+
+// ---------------------------------------------------------------------------
+// A3G5 - the pd0 / light-PD1 drivers: svt_aom_simple_luma_unipred
+// (enc:2682-:2726), av1_inter_prediction_pd0 (enc:2728-:2782),
+// av1_inter_prediction_light_pd1 (enc:2787-:2929) and the two
+// svt_aom_inter_pu_prediction_av1_pd0 / _light_pd1 wrappers (enc:3731-:3814).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A 32x32 fixture pair for the pd drivers.
+struct PdFixture {
+    static constexpr int kDim = 32;
+    PictureBufferDesc ref0{makeDesc(kDim, kDim)};
+    PictureBufferDesc ref1{makeDesc(kDim, kDim)};
+    PictureBufferDesc pred{makeDesc(kDim, kDim)};
+    std::vector<std::uint8_t> ref0Buf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0)};
+    std::vector<std::uint8_t> ref1Buf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0)};
+    std::vector<std::uint8_t> predBuf{std::vector<std::uint8_t>((size_t)kDim * kDim, 0xAA)};
+    std::vector<std::uint16_t> convBuf{std::vector<std::uint16_t>(64 * 64 + 32 * 32, 0xBEEF)};
+    PdFixture() {
+        for (int r = 0; r < kDim; ++r)
+            for (int c = 0; c < kDim; ++c) {
+                ref0Buf[(size_t)r * kDim + c] = (std::uint8_t)((r * 13 + c * 3 + 1) % 256);
+                ref1Buf[(size_t)r * kDim + c] = (std::uint8_t)((r * 7 + c * 29 + 5) % 256);
+            }
+        for (PictureBufferDesc* d : {&ref0, &ref1, &pred}) {
+            d->yBuffer = d == &ref0 ? ref0Buf.data() : d == &ref1 ? ref1Buf.data() : predBuf.data();
+            d->uBuffer = d->yBuffer;
+            d->vBuffer = d->yBuffer;
+            d->yStride = kDim;
+            d->uStride = kDim;
+            d->vStride = kDim;
+            d->bitDepth = 8;
+        }
+    }
+    inter::ObmcXd xdStorage{};
+    inter::InterPdCtxCarrier makeCtx(int bsize, int bw, int bh) {
+        xdStorage.bsize = bsize;
+        xdStorage.n4W = bw / 4;
+        xdStorage.n4H = bh / 4;
+        xdStorage.miStride = 16;
+        xdStorage.upAvailable = 1;
+        xdStorage.leftAvailable = 1;
+        xdStorage.mbToLeftEdge = 0;
+        xdStorage.mbToRightEdge = 0;
+        xdStorage.mbToTopEdge = 0;
+        xdStorage.mbToBottomEdge = 0;
+        inter::InterPdCtxCarrier c{};
+        c.bwidth = (std::uint32_t)bw;
+        c.bheight = (std::uint32_t)bh;
+        c.bwidthUv = (std::uint32_t)bw / 2;
+        c.bheightUv = (std::uint32_t)bh / 2;
+        c.blkOrgX = 8;
+        c.blkOrgY = 8;
+        c.tmpConvBuf = convBuf.data();
+        c.xd = &xdStorage;
+        c.bsize = bsize;
+        return c;
+    }
+    static inter::BlockMiCarrier makeMi(Mv mv0, Mv mv1, std::uint8_t rf1) {
+        inter::BlockMiCarrier mi{};
+        mi.mv[0] = mv0;
+        mi.mv[1] = mv1;
+        mi.interpFilters = 0;
+        mi.refFrame[0] = 1;
+        mi.refFrame[1] = rf1;
+        return mi;
+    }
+};
+
+} // namespace
+
+// enc:2728-:2782 av1_inter_prediction_pd0, single-ref fullpel: dst == ref0 at
+// (org + mv>>3).
+TEST_CASE("pd0 single-ref fullpel copies the ref block") {
+    PdFixture f;
+    inter::BlockMiCarrier mi = PdFixture::makeMi(inter::Mv{16, 8}, inter::Mv{0, 0}, 0 /* NONE_FRAME */);
+    inter::ScaleFactors sfId{};
+    sfId.xScaleFp = inter::kRefNoScale;
+    sfId.yScaleFp = inter::kRefNoScale;
+    inter::av1InterPredictionPd0(64, f.makeCtx(3 /*BLOCK_8X8*/, 8, 8), mi, &f.ref0, &f.ref1, &f.pred, &sfId,
+                                 &sfId);
+    // pos = (8 + 2, 8 + 1); dst origin (0,0)
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (int)f.ref0Buf[(size_t)(9 + i) * 32 + (10 + j)]);
+    CHECK_EQ((int)f.predBuf[(size_t)8 * 32], 0xAA); // outside untouched
+}
+
+// enc:2728-:2782 av1_inter_prediction_pd0, compound: the rounded average of
+// the two fullpel ref blocks.
+TEST_CASE("pd0 compound averages the two ref blocks") {
+    PdFixture f;
+    inter::BlockMiCarrier mi = PdFixture::makeMi(inter::Mv{0, 0}, inter::Mv{0, 0}, 5 /* BWDREF: compound */);
+    inter::ScaleFactors sfId{};
+    sfId.xScaleFp = inter::kRefNoScale;
+    sfId.yScaleFp = inter::kRefNoScale;
+    inter::av1InterPredictionPd0(64, f.makeCtx(3, 8, 8), mi, &f.ref0, &f.ref1, &f.pred, &sfId, &sfId);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const int p0 = (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int p1 = (int)f.ref1Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (p0 + p1 + 1) / 2);
+        }
+}
+
+// enc:2787-:2929 av1_inter_prediction_light_pd1, 8-bit luma fullpel compound:
+// the same rounded-average identity through the light-pd1 staging chain.
+TEST_CASE("light_pd1 luma compound averages the two ref blocks (8-bit)") {
+    PdFixture f;
+    inter::BlockMiCarrier mi = PdFixture::makeMi(inter::Mv{0, 0}, inter::Mv{0, 0}, 5);
+    inter::ScaleFactors sfId2{};
+    sfId2.xScaleFp = inter::kRefNoScale;
+    sfId2.yScaleFp = inter::kRefNoScale;
+    inter::av1InterPredictionLightPd1(64, f.makeCtx(3, 8, 8), mi, &f.ref0, &f.ref1, &f.pred,
+                                      inter::kPicBufDescLumaMask, 0, &sfId2, &sfId2, nullptr);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j) {
+            const int p0 = (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            const int p1 = (int)f.ref1Buf[(size_t)(8 + i) * 32 + (8 + j)];
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (p0 + p1 + 1) / 2);
+        }
+}
+
+// enc:2787-:2929 light_pd1 chroma flags: Cb-only writes the U plane only.
+TEST_CASE("light_pd1 chroma flag routing writes only the requested plane") {
+    PdFixture f;
+    inter::BlockMiCarrier mi = PdFixture::makeMi(inter::Mv{0, 0}, inter::Mv{0, 0}, 0);
+    // Cb only (16x16 luma -> 8x8 chroma at org/2)
+    inter::ScaleFactors sfId3{};
+    sfId3.xScaleFp = inter::kRefNoScale;
+    sfId3.yScaleFp = inter::kRefNoScale;
+    inter::av1InterPredictionLightPd1(64, f.makeCtx(6, 16, 16), mi, &f.ref0, &f.ref1, &f.pred,
+                                      inter::kPicBufDescCbFlag, 0, &sfId3, &sfId3, nullptr);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)f.predBuf[(size_t)i * 32 + j], (int)f.ref0Buf[(size_t)(4 + i) * 32 + (4 + j)]);
+}
+
+// enc:2682-:2726 svt_aom_simple_luma_unipred: the tf path with the identity
+// scale factors; fullpel mv -> the ref block at the pu origin.
+TEST_CASE("simple_luma_unipred copies the ref block through the tf predictor") {
+    PdFixture f;
+    inter::ScaleFactors sfId{};
+    sfId.xScaleFp = inter::kRefNoScale;
+    sfId.yScaleFp = inter::kRefNoScale;
+    inter::simpleLumaUnipred(64, sfId, 0, inter::Mv{0, 0}, 8, 8, 8, 8, &f.ref0, &f.pred, 4, 4, 8, 0, 0, 0, 0, 0);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)f.predBuf[(size_t)(4 + i) * 32 + (4 + j)], (int)f.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)]);
+}
+
+// enc:3731-:3767 / :3772-:3814 the wrappers: routing through getRefPicBuffer
+// and the component-mask mapping (md_stage 0 -> luma; lpd1_chroma_comp
+// 1/2/3 -> chroma/Cb/Cr).
+TEST_CASE("inter_pu_prediction wrappers route refs and component masks") {
+    ObmcFixture f;
+    WiredGraph g;
+    g.ppcs.enhancedPic = &f.predPic;
+    PdFixture pd;
+    // wire the graph's refs to the pd fixture planes so the routed refs are
+    // observable
+    g.refPic = pd.ref0;
+    g.refPic.yBuffer = pd.ref0Buf.data();
+    g.refPic.uBuffer = pd.ref0Buf.data();
+    g.refPic.vBuffer = pd.ref0Buf.data();
+    g.refPic.yStride = 32;
+    g.refPic.uStride = 32;
+    g.refPic.vStride = 32;
+    g.ppcs.isNotScaled = 1;
+    inter::BlockMiCarrier mi = PdFixture::makeMi(inter::Mv{0, 0}, inter::Mv{0, 0}, 0);
+    inter::InterPdCtxCarrier ctx = pd.makeCtx(3, 8, 8);
+    inter::ScaleFactors sfIdW{};
+    sfIdW.xScaleFp = inter::kRefNoScale;
+    sfIdW.yScaleFp = inter::kRefNoScale;
+    // pd0 wrapper: the routed ref0 (== pd.ref0) lands at the block
+    inter::interPuPredictionAv1Pd0(0, ctx, g.pcs, 64, sfIdW, mi, &pd.pred);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)pd.predBuf[(size_t)i * 32 + j], (int)pd.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)]);
+
+    // light wrapper: md_stage 0 -> luma mask; lpd1_chroma_comp 2 -> Cb flag
+    inter::interPuPredictionAv1LightPd1(0, ctx, g.pcs, 64, sfIdW, mi, &pd.pred, 0 /* MD_STAGE_0 */, 1);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)pd.predBuf[(size_t)i * 32 + j], (int)pd.ref0Buf[(size_t)(8 + i) * 32 + (8 + j)]);
+    // re-poison so the Cb-only write is observable on its own; the Cb block
+    // is 8x8 chroma, so the carrier must carry the 16x16 luma geometry
+    std::fill(pd.predBuf.begin(), pd.predBuf.end(), (std::uint8_t)0xAA);
+    inter::InterPdCtxCarrier ctx16 = pd.makeCtx(6, 16, 16);
+    inter::interPuPredictionAv1LightPd1(0, ctx16, g.pcs, 64, sfIdW, mi, &pd.pred, 3 /* MD_STAGE_3 */,
+                                        2 /* COMPONENT_CHROMA_CB */);
+    for (int i = 0; i < 8; ++i)
+        for (int j = 0; j < 8; ++j)
+            CHECK_EQ((int)pd.predBuf[(size_t)i * 32 + j], (int)pd.ref0Buf[(size_t)(4 + i) * 32 + (4 + j)]);
 }
