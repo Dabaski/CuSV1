@@ -134,6 +134,24 @@ extern const std::uint8_t kBlockSizeHigh[22];
 void getBlockDimensions(segmentation::BlockSize bsize, int plane, int mbToBottomEdge, int mbToRightEdge, int* width,
                         int* height, int* rowsWithinBounds, int* colsWithinBounds);
 
+// The MbModeInfo::palette_mode_info (definitions.h:1898-1909) fields
+// svt_get_palette_cache_y consumes, threaded as a carrier. A size of 0
+// plays the xd->above_mbmi == NULL / empty-palette role.
+struct PaletteNeighborInfo {
+    int paletteSize;
+    const std::uint16_t* paletteColors;
+};
+
+// svt_get_palette_cache_y (palette.c:164-210), luma only. DEVIATION
+// (named): xd is threaded - mbToTopEdge (1/8-pel, negative inside the
+// frame) drives the SB-boundary rule row = -mbToTopEdge >> 3,
+// row % (1 << MIN_SB_SIZE_LOG2) != 0 (definitions.h:350 -> 64); the
+// above/left MbModeInfo pairs become PaletteNeighborInfo carriers
+// (NULL -> zero size). The merge walk + palette_add_to_cache dedupe are
+// verbatim; cache needs >= 2 * paletteMaxSize slots.
+int getPaletteCacheY(int mbToTopEdge, const PaletteNeighborInfo* above, const PaletteNeighborInfo* left,
+                     std::uint16_t* cache);
+
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k
 // centroids of the dim-1 squared distance; the update is STRICTLY

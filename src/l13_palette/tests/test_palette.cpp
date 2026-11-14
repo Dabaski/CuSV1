@@ -829,3 +829,90 @@ TEST_CASE("getBlockDimensions bottom/right clamps bite only on negative edges") 
                                     nullptr);
     CHECK(rows == 8);
 }
+
+TEST_CASE("getPaletteCacheY with no neighbors returns 0 and touches nothing") {
+    // 1:1 target: svt_get_palette_cache_y (palette.c:164-210). above_n == 0
+    // && left_n == 0 -> return 0 before the merge walk.
+    uint16_t cache[2 * l13_palette::paletteMaxSize];
+    for (int i = 0; i < 16; ++i) cache[i] = 0xBEEF;
+    l13_palette::PaletteNeighborInfo above = {0, nullptr};
+    l13_palette::PaletteNeighborInfo left = {0, nullptr};
+    const int n = l13_palette::getPaletteCacheY(1234, &above, &left, cache);
+    CHECK(n == 0);
+    CHECK(cache[0] == 0xBEEF);
+}
+
+TEST_CASE("getPaletteCacheY drains a single neighbor list") {
+    uint16_t cache[16] = {0};
+    const uint16_t leftColors[] = {30, 70};
+    l13_palette::PaletteNeighborInfo above = {0, nullptr};
+    l13_palette::PaletteNeighborInfo left = {2, leftColors};
+    CHECK(l13_palette::getPaletteCacheY(640, &above, &left, cache) == 2);
+    CHECK(cache[0] == 30);
+    CHECK(cache[1] == 70);
+
+    const uint16_t aboveColors[] = {5, 9, 12};
+    l13_palette::PaletteNeighborInfo above2 = {3, aboveColors};
+    l13_palette::PaletteNeighborInfo left2 = {0, nullptr};
+    uint16_t cache2[16] = {0};
+    CHECK(l13_palette::getPaletteCacheY(640, &above2, &left2, cache2) == 3);
+    CHECK(cache2[0] == 5);
+    CHECK(cache2[1] == 9);
+    CHECK(cache2[2] == 12);
+}
+
+TEST_CASE("getPaletteCacheY merges two sorted lists and consumes shared colors once") {
+    // above {5, 9, 12}, left {3, 9}: the walk emits 3 (left), 5 (above),
+    // then 9 == 9 emits ONE 9 and consumes both, then 12. n = 4. A
+    // merge that double-counts shared values answers 5.
+    const uint16_t aboveColors[] = {5, 9, 12};
+    const uint16_t leftColors[] = {3, 9};
+    l13_palette::PaletteNeighborInfo above = {3, aboveColors};
+    l13_palette::PaletteNeighborInfo left = {2, leftColors};
+    uint16_t cache[16] = {0};
+    const int n = l13_palette::getPaletteCacheY(640, &above, &left, cache);
+    CHECK(n == 4);
+    CHECK(cache[0] == 3);
+    CHECK(cache[1] == 5);
+    CHECK(cache[2] == 9);
+    CHECK(cache[3] == 12);
+}
+
+TEST_CASE("getPaletteCacheY full 8+8 distinct fill reaches 16") {
+    // The assert(n <= 2 * PALETTE_MAX_SIZE) bound (palette.c:208): eight
+    // above + eight left, disjoint ranges, merge to a full 16-slot cache.
+    const uint16_t aboveColors[] = {100, 101, 102, 103, 104, 105, 106, 107};
+    const uint16_t leftColors[] = {0, 1, 2, 3, 4, 5, 6, 7};
+    l13_palette::PaletteNeighborInfo above = {8, aboveColors};
+    l13_palette::PaletteNeighborInfo left = {8, leftColors};
+    uint16_t cache[16] = {0};
+    const int n = l13_palette::getPaletteCacheY(640, &above, &left, cache);
+    CHECK(n == 16);
+    // The walk emits the smaller head first, so the 0..7 left list drains
+    // before the 100..107 above list.
+    for (int i = 0; i < 8; ++i) CHECK(cache[i] == i);
+    for (int i = 0; i < 8; ++i) CHECK(cache[8 + i] == 100 + i);
+}
+
+TEST_CASE("getPaletteCacheY SB-boundary rule suppresses the above list") {
+    // palette.c:165-167: row = -mb_to_top_edge >> 3; the above neighbor is
+    // consulted only when row % (1 << MIN_SB_SIZE_LOG2) != 0 (MIN_SB_SIZE_
+    // LOG2 = 6, definitions.h:350 -> 64). At a 64-row SB boundary the
+    // above list is dropped; at row 65 it is used. (mb_to_top_edge is
+    // 1/8-pel NEGATIVE inside the frame: row 65 -> -520.)
+    const uint16_t aboveColors[] = {50, 60};
+    const uint16_t leftColors[] = {10, 20};
+    l13_palette::PaletteNeighborInfo above = {2, aboveColors};
+    l13_palette::PaletteNeighborInfo left = {2, leftColors};
+    uint16_t cache[16] = {0};
+    CHECK(l13_palette::getPaletteCacheY(-512, &above, &left, cache) == 2); // row 64: boundary
+    CHECK(cache[0] == 10);
+    CHECK(cache[1] == 20);
+    uint16_t cache2[16] = {0};
+    const int n = l13_palette::getPaletteCacheY(-520, &above, &left, cache2); // row 65
+    CHECK(n == 4);
+    CHECK(cache2[0] == 10);
+    CHECK(cache2[1] == 20);
+    CHECK(cache2[2] == 50);
+    CHECK(cache2[3] == 60);
+}

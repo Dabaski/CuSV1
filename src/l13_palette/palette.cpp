@@ -229,6 +229,60 @@ void getBlockDimensions(segmentation::BlockSize bsize, int plane, int mbToBottom
     }
 }
 
+// svt_get_palette_cache_y (palette.c:164-210). Definitions.h:350:
+// MIN_SB_SIZE_LOG2 = 6 -> the 64-row boundary modulus.
+int getPaletteCacheY(int mbToTopEdge, const PaletteNeighborInfo* above, const PaletteNeighborInfo* left,
+                     std::uint16_t* cache) {
+    constexpr int kMinSbSizeLog2 = 6;
+    const int row = -mbToTopEdge >> 3;
+    (void)row;
+    // Do not refer to above SB row when on SB boundary.
+    // Do not refer to above SB row when on SB boundary.
+    const PaletteNeighborInfo* above_mi = (row % (1 << kMinSbSizeLog2)) ? above : nullptr;
+    const PaletteNeighborInfo* left_mi = left;
+    int above_n = 0, left_n = 0;
+    if (above_mi) {
+        above_n = above_mi->paletteSize;
+    }
+    if (left_mi) {
+        left_n = left_mi->paletteSize;
+    }
+    if (above_n == 0 && left_n == 0) {
+        return 0;
+    }
+    int above_idx = 0;
+    int left_idx = 0;
+    int n = 0;
+    const std::uint16_t* above_colors = above_mi ? above_mi->paletteColors : nullptr;
+    const std::uint16_t* left_colors = left_mi ? left_mi->paletteColors : nullptr;
+    // Merge the sorted lists of base colors from above and left to get
+    // combined sorted color cache.
+    while (above_n > 0 && left_n > 0) {
+        const std::uint16_t v_above = above_colors[above_idx];
+        const std::uint16_t v_left = left_colors[left_idx];
+        if (v_left < v_above) {
+            paletteAddToCache(cache, &n, v_left);
+            ++left_idx, --left_n;
+        } else {
+            paletteAddToCache(cache, &n, v_above);
+            ++above_idx, --above_n;
+            if (v_left == v_above) {
+                ++left_idx, --left_n;
+            }
+        }
+    }
+    while (above_n-- > 0) {
+        const std::uint16_t val = above_colors[above_idx++];
+        paletteAddToCache(cache, &n, val);
+    }
+    while (left_n-- > 0) {
+        const std::uint16_t val = left_colors[left_idx++];
+        paletteAddToCache(cache, &n, val);
+    }
+    assert(n <= 2 * paletteMaxSize);
+    return n;
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:
