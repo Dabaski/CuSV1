@@ -3976,6 +3976,64 @@ int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool
     return activeBestQuality;
 }
 
+// ---- A9E S16: rc_crf_cqp.c non_base_boost (:371-391) +
+// cqp_qindex_calc (:392-462) ----
+
+// non_base_boost (rc_crf_cqp.c:371-391): verbatim.
+std::int8_t nonBaseBoost(int ref0SliceType, const std::uint8_t* sbIntra, std::uint32_t sbTotalCount) {
+    std::int8_t qBoost = 0;
+    std::uint32_t l0WasIntra = 0;
+    if (ref0SliceType != kIslice) {
+        for (std::uint32_t sbIndex = 0; sbIndex < sbTotalCount; sbIndex++) {
+            l0WasIntra += sbIntra[sbIndex];
+        }
+    }
+    if (l0WasIntra) {
+        const std::int8_t intraPercentage = (std::int8_t)((l0WasIntra * 100) / sbTotalCount);
+        qBoost = (std::int8_t)(intraPercentage >> 2);
+    }
+    return qBoost;
+}
+
+// cqp_qindex_calc (rc_crf_cqp.c:392-462): verbatim (the
+// TUNE_CQP_CHROMA_SSIM = 0 branch - the #if arm is the named park).
+int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra, int predStructure,
+                  const std::uint8_t* sbIntra, std::uint32_t sbTotalCount) {
+    if (allIntra) {
+        return qindex;
+    }
+    if (pcs.hierarchicalLevels == 0 && pcs.sliceType != kIslice) {
+        return qindex;
+    }
+    int q;
+    const double qVal = convertQindexToQ(qindex, bitDepth);
+
+    int offsetIdx = -1;
+    if (!pcs.isRef) {
+        offsetIdx = -1;
+    } else if (pcs.idrFlag) {
+        offsetIdx = 0;
+    } else {
+        offsetIdx = std::min(pcs.temporalLayerIndex + 1, 6 - 1 /* FIXED_QP_OFFSET_COUNT - 1 */);
+    }
+
+    double qValTarget = (offsetIdx == -1)
+        ? qVal
+        : std::max(qVal - (qVal * kPercents[pcs.hierarchicalLevels <= 4][offsetIdx] / 100.0), 0.0);
+
+    if (predStructure == 1 /* LOW_DELAY */) {
+        if (pcs.temporalLayerIndex) {
+            const std::int8_t boost = nonBaseBoost(pcs.ref0SliceType, sbIntra, sbTotalCount);
+            if (boost) {
+                qValTarget = std::max(0.0, qValTarget - (boost * qValTarget) / 100);
+            }
+        }
+    }
+    q = qindex + computeQdelta(qVal, qValTarget, bitDepth);
+
+    return q;
+}
+
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
     rcParam.kfGroupBits = twopass.kfGroupBits;

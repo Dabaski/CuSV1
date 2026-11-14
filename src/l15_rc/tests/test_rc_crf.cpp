@@ -304,3 +304,114 @@ TEST_CASE("crf_qindex_calc's ref-based arm and the pyramid weights") {
         CHECK(pcs.bottomIndex == q);
     }
 }
+// ---- A9E S16: rc_crf_cqp.c non_base_boost (:371-391) +
+// cqp_qindex_calc (:392-462) ----
+// FIXED_QP_OFFSET_COUNT (md_process.h:1320) = 6; TUNE_CQP_CHROMA_SSIM
+// (EbDebugMacros.h) = 0 -> the #else branch is live; PredStructure
+// (EbSvtAv1Enc.h:134): ALL_INTRA = 0, LOW_DELAY = 1, RANDOM_ACCESS = 2.
+
+TEST_CASE("non_base_boost averages the ref sb_intra map") {
+    namespace rc = l15_rc;
+    // A 4-SB ref with 2 intra blocks: 50% -> 50 >> 2 = 12.
+    const std::uint8_t sbIntra[4] = {1, 0, 1, 0};
+    CHECK(rc::nonBaseBoost(rc::kBslice, sbIntra, 4) == 12);
+    // All intra: 100% -> 25.
+    const std::uint8_t allIntra[2] = {1, 1};
+    CHECK(rc::nonBaseBoost(rc::kBslice, allIntra, 2) == 25);
+    // No intra: 0.
+    const std::uint8_t none[2] = {0, 0};
+    CHECK(rc::nonBaseBoost(rc::kBslice, none, 2) == 0);
+    // An intra ref: the walk is skipped -> 0 (even with a dirty map).
+    CHECK(rc::nonBaseBoost(rc::kIslice, allIntra, 2) == 0);
+    // Truncation: 3 of 8 -> 37% -> 9.
+    const std::uint8_t three[8] = {1, 1, 1, 0, 0, 0, 0, 0};
+    CHECK(rc::nonBaseBoost(rc::kBslice, three, 8) == 9);
+}
+
+TEST_CASE("cqp_qindex_calc offsets and the low-delay boost") {
+    namespace rc = l15_rc;
+    // allintra: the qindex passthrough.
+    {
+        rc::PcsCarrier pcs{};
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, true, 1 /* LOW_DELAY */);
+        CHECK(q == 100);
+    }
+    // hl == 0 && !I: the passthrough.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 0;
+        pcs.sliceType = rc::kBslice;
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 1);
+        CHECK(q == 100);
+    }
+    // The non-ref arm: offset_idx -1 -> no offset -> q == qindex.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 2;
+        pcs.isRef = false;
+        pcs.sliceType = rc::kBslice;
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 1);
+        CHECK(q == 100);
+    }
+    // The idr ref: offset_idx 0 -> the percents[hl<=4][0] cut.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 2;
+        pcs.isRef = true;
+        pcs.idrFlag = true;
+        pcs.sliceType = rc::kBslice;
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 1);
+        const double qVal = rc::convertQindexToQ(100, 8);
+        const int pct = rc::kPercents[1][0];
+        const double target = std::max(qVal - (qVal * pct / 100.0), 0.0);
+        const int expect = 100 + rc::computeQdelta(qVal, target, 8);
+        CHECK(q == expect);
+        CHECK(q != 100);
+    }
+    // The non-idr ref at tl 1: offset_idx min(2, 5) = 2.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 2;
+        pcs.isRef = true;
+        pcs.temporalLayerIndex = 1;
+        pcs.sliceType = rc::kBslice;
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 2 /* RANDOM_ACCESS: no boost arm */);
+        const double qVal = rc::convertQindexToQ(100, 8);
+        const int pct = rc::kPercents[1][2];
+        const double target = std::max(qVal - (qVal * pct / 100.0), 0.0);
+        const int expect = 100 + rc::computeQdelta(qVal, target, 8);
+        CHECK(q == expect);
+    }
+    // The high-tl ref: offset min(5, 5) = 5 (the cap pin).
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 2;
+        pcs.isRef = true;
+        pcs.temporalLayerIndex = 4;
+        pcs.sliceType = rc::kBslice;
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 2);
+        const double qVal = rc::convertQindexToQ(100, 8);
+        const int pct = rc::kPercents[1][5];
+        const double target = std::max(qVal - (qVal * pct / 100.0), 0.0);
+        const int expect = 100 + rc::computeQdelta(qVal, target, 8);
+        CHECK(q == expect);
+    }
+    // The LOW_DELAY boost: tl 1 non-idr ref + the ref sb map 50% ->
+    // the percent target cut further by 12%.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.hierarchicalLevels = 2;
+        pcs.isRef = true;
+        pcs.temporalLayerIndex = 1;
+        pcs.sliceType = rc::kBslice;
+        const std::uint8_t sbIntra[4] = {1, 0, 1, 0};
+        const int q = rc::cqpQindexCalc(pcs, 100, 8, false, 1, sbIntra, 4);
+        const double qVal = rc::convertQindexToQ(100, 8);
+        const int pct = rc::kPercents[1][2];
+        double target = std::max(qVal - (qVal * pct / 100.0), 0.0);
+        const int boost = 12;
+        target = std::max(0.0, target - (boost * target) / 100);
+        const int expect = 100 + rc::computeQdelta(qVal, target, 8);
+        CHECK(q == expect);
+    }
+}

@@ -1056,6 +1056,25 @@ int crfQindexCalc(RcControl& rc, PcsCarrier& pcs, int qindex, int bitDepth, bool
                   std::uint32_t usedTplFrameNum, int inputResolution, bool ladMg, int refIntraPercentage,
                   int ref0BaseQIdx, int ref1BaseQIdx, int ref0TmpLayer, int ref1TmpLayer,
                   int qpScaleCompressStrength);
+
+// ---- A9E S16: rc_crf_cqp.c non_base_boost (:371-391) +
+// cqp_qindex_calc (:392-462) ----
+
+// non_base_boost (:371-391): static in the reference; exported for
+// testability. The ref's sb_intra map + sb_total_count thread; the
+// intra-ref walk is skipped (the 0 return).
+std::int8_t nonBaseBoost(int ref0SliceType, const std::uint8_t* sbIntra, std::uint32_t sbTotalCount);
+
+// cqp_qindex_calc (:392-462): static in the reference; exported for
+// testability. The TUNE_CQP_CHROMA_SSIM = 0 branch (EbDebugMacros.h):
+// the allintra / hl-0-INTER passthroughs, the is_ref offset ladder
+// (-1 / idr 0 / min(tl + 1, FIXED_QP_OFFSET_COUNT - 1)) over the
+// landed kPercents table, the LOW_DELAY non_base_boost arm and the
+// qdelta. predStructure threads (PredStructure: ALL_INTRA = 0,
+// LOW_DELAY = 1, RANDOM_ACCESS = 2); the boost arm's ref walls thread
+// (sbIntra nullable = the non-LOW_DELAY shape).
+int cqpQindexCalc(const PcsCarrier& pcs, int qindex, int bitDepth, bool allIntra, int predStructure,
+                  const std::uint8_t* sbIntra = nullptr, std::uint32_t sbTotalCount = 0);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the
