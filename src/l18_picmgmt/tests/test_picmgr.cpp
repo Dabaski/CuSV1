@@ -152,3 +152,98 @@ TEST_CASE("heapSiftDown restores the heap property after the pop's root replacem
         CHECK(ok);
     }
 }
+
+// ---------------------------------------------------------------------------
+// PM1: get_token_alloc (pic_manager_process.c:31-:43), the reference-queue
+// entry ctor (pic_manager_queue.c:24-:28) and search_ref_in_ref_queue
+// (pic_manager_process.c:178-:188).
+// ---------------------------------------------------------------------------
+
+// Independent oracle for get_token_alloc: align-up + floor-divide written
+// test-side, differently factored from the port.
+unsigned oTokenAlloc(unsigned mbRows, unsigned mbCols, unsigned sbSizeLog2, unsigned numPlanes) {
+    unsigned shift = sbSizeLog2 - 4;
+    unsigned sbSize = 1u << sbSizeLog2;
+    unsigned mask = (1u << shift) - 1;
+    unsigned sbRows = ((mbRows + mask) & ~mask) >> shift;
+    unsigned sbCols = ((mbCols + mask) & ~mask) >> shift;
+    unsigned planes = numPlanes < 2 ? numPlanes : 2;
+    return sbRows * sbCols * planes * sbSize * sbSize;
+}
+
+// Exhaustive over the whole input space the tile loop can reach
+// (pic_manager_process.c:781-:783 passes (tile_mb_rows, tile_mb_cols,
+// sb_size_log2 + 2, 2); rtime_alloc passes (mb_rows, mb_cols,
+// MAX_SB_SIZE_LOG2=7, 2)).
+TEST_CASE("getTokenAlloc matches the independent oracle over the enumerated input space") {
+    for (unsigned rows = 0; rows <= 40; ++rows) {
+        for (unsigned cols = 0; cols <= 40; ++cols) {
+            for (unsigned log2 : {4u, 5u, 6u, 7u, 8u}) {
+                for (unsigned planes = 0; planes <= 3; ++planes) {
+                    unsigned expected = oTokenAlloc(rows, cols, log2, planes);
+                    unsigned got = l18_picmgmt::getTokenAlloc((int)rows, (int)cols, (int)log2, (int)planes);
+                    if (got != expected) {
+                        CHECK_MESSAGE(false, "getTokenAlloc mismatch at rows=" << rows << " cols=" << cols
+                                                        << " log2=" << log2 << " planes=" << planes << " got=" << got
+                                                        << " expected=" << expected);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(true);
+}
+
+// The AOMMIN(2, num_planes) quirk: 0 and 1 planes yield 0/1 tokens per
+// pixel; 2 and 3 both yield 2.
+TEST_CASE("getTokenAlloc clamps planes at 2") {
+    CHECK(l18_picmgmt::getTokenAlloc(4, 4, 7, 0) == 0);
+    CHECK(l18_picmgmt::getTokenAlloc(4, 4, 7, 1) == 16384);
+    CHECK(l18_picmgmt::getTokenAlloc(4, 4, 7, 2) == 32768);
+    CHECK(l18_picmgmt::getTokenAlloc(4, 4, 7, 3) == 32768);
+}
+
+// svt_aom_reference_queue_entry_ctor (pic_manager_queue.c:24-:28): the ~0u
+// seed is a 32-bit one's complement widened into the uint64 field, so the
+// fresh entry reads 4294967295, not UINT64_MAX - pinned.
+TEST_CASE("referenceQueueEntryCtor seeds the ~0u picture number and invalid flag") {
+    l18_picmgmt::RefQueueEntry entry;
+    entry.pictureNumber = 0x1234;
+    entry.isValid = true;
+    l18_picmgmt::referenceQueueEntryCtor(&entry);
+    CHECK(entry.pictureNumber == 4294967295ull);
+    CHECK(entry.isValid == false);
+}
+
+// search_ref_in_ref_queue (pic_manager_process.c:178-:188): first valid
+// entry with the matching picture number wins; invalid entries and
+// non-matching ones are skipped; no match returns NULL.
+TEST_CASE("searchRefInRefQueue returns the first valid entry matching the poc") {
+    l18_picmgmt::RefQueueEntry a, b, c;
+    l18_picmgmt::referenceQueueEntryCtor(&a);
+    l18_picmgmt::referenceQueueEntryCtor(&b);
+    l18_picmgmt::referenceQueueEntryCtor(&c);
+    a.isValid = true;
+    a.pictureNumber = 10;
+    b.pictureNumber = 20; // invalid - must be skipped even on a poc match
+    c.isValid = true;
+    c.pictureNumber = 20;
+
+    std::vector<l18_picmgmt::RefQueueEntry*> list = {&a, &b, &c};
+    l18_picmgmt::EncCtxCarrier ctx;
+    ctx.refPicList = list;
+    ctx.refPicListLength = 3;
+
+    CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 10) == &a);
+    CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 20) == &c);
+    CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 30) == nullptr);
+
+    // Length truncation: an entry beyond ref_pic_list_length is invisible.
+    ctx.refPicListLength = 2;
+    CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 20) == nullptr);
+    // Empty queue.
+    ctx.refPicList.clear();
+    ctx.refPicListLength = 0;
+    CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 10) == nullptr);
+}
