@@ -1138,6 +1138,86 @@ void saveDeblockBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, st
 }
 
 // ---------------------------------------------------------------------------
+// RS5: svt_av1_alloc_restoration_struct + svt_av1_alloc_restoration_buffers
+// (restoration.c:75-:108, :1684-:1732).
+// ---------------------------------------------------------------------------
+
+// svt_av1_alloc_restoration_struct (restoration.c:75-:108). 1:1; the
+// EB_MALLOC_ARRAY wall threads as the allocator callback.
+void allocRestorationStruct(FrameSize* frm_size, RestorationInfo* rsi, std::int32_t is_uv, std::int32_t sub_x,
+    std::int32_t sub_y, RestAllocFn alloc) {
+    // We need to allocate enough space for restoration units to cover the
+    // largest tile. Without CONFIG_MAX_TILE, this is always the tile at the
+    // top-left and we can use av1_get_tile_rect(). With CONFIG_MAX_TILE, we have
+    // to do the computation ourselves, iterating over the tiles and keeping
+    // track of the largest width and height, then upscaling.
+    const Av1PixelRect tile_rect = wholeFrameRect(frm_size, sub_x, sub_y, is_uv);
+    const std::int32_t max_tile_w = tile_rect.right - tile_rect.left;
+    const std::int32_t max_tile_h = tile_rect.bottom - tile_rect.top;
+
+    const std::int32_t unit_size = rsi->restorationUnitSize;
+    const std::int32_t hpertile = countUnitsInTile(unit_size, max_tile_w);
+    const std::int32_t vpertile = countUnitsInTile(unit_size, max_tile_h);
+
+    rsi->unitsPerTile = hpertile * vpertile;
+    rsi->horzUnitsPerTile = hpertile;
+    rsi->vertUnitsPerTile = vpertile;
+
+    const std::int32_t ntiles = 1;
+    const std::int32_t nunits = ntiles * rsi->unitsPerTile;
+
+    rsi->unitInfo = static_cast<RestorationUnitInfo*>(alloc(nunits * static_cast<std::int32_t>(sizeof(
+        RestorationUnitInfo))));
+}
+
+// svt_av1_alloc_restoration_buffers (restoration.c:1684-:1732). 1:1; the
+// EB_MALLOC walls thread as the allocator callback; rst[3] is the
+// pcs->rst_info carry and rst_end_stripe the caller's array (the pinned
+// single-tile-row walk).
+void allocRestorationBuffers(const SaverCm* cm, RestorationInfo* rst, std::int32_t* rst_end_stripe,
+    RestAllocFn alloc) {
+    const std::int32_t num_planes = 3;
+    for (std::int32_t p = 0; p < num_planes; ++p) {
+        FrameSize fs{cm->frameHeight, cm->superresUpscaledWidth};
+        allocRestorationStruct(&fs, &rst[p], p > 0, cm->subsamplingX, cm->subsamplingY, alloc);
+    }
+
+    // For striped loop restoration, we divide each row of tiles into "stripes",
+    // of height 64 luma pixels but with an offset by RESTORATION_UNIT_OFFSET
+    // luma pixels to match the output from CDEF. We will need to store 2 *
+    // RESTORATION_CTX_VERT lines of data for each stripe, and also need to be
+    // able to quickly answer the question "Where is the <n>'th stripe for tile
+    // row <m>?" To make that efficient, we generate the rst_last_stripe array.
+    std::int32_t num_stripes = 0;
+    for (std::int32_t i = 0; i < 1; ++i) {
+        const std::int32_t mi_h = (cm->frameHeight + miSize - 1) >> miSizeLog2;
+        const std::int32_t ext_h = restorationUnitOffset + (mi_h << miSizeLog2);
+        const std::int32_t tile_stripes = (ext_h + 63) / 64;
+        num_stripes += tile_stripes;
+        rst_end_stripe[i] = num_stripes;
+    }
+
+    // Now we need to allocate enough space to store the line buffers for the
+    // stripes
+    const std::int32_t frame_w = cm->superresUpscaledWidth;
+
+    for (std::int32_t p = 0; p < num_planes; ++p) {
+        const std::int32_t is_uv = p > 0;
+        const std::int32_t ss_x = is_uv && cm->subsamplingX;
+        const std::int32_t plane_w = ((frame_w + ss_x) >> ss_x) + 2 * restorationExtraHorz;
+        const std::int32_t stride = alignPowerOfTwo(plane_w, 5);
+        const std::int32_t buf_size = num_stripes * stride * restorationCtxVert << 1;
+        RestorationStripeBoundaries* boundaries = &rst[p].boundaries;
+
+        boundaries->stripe_boundary_above = static_cast<std::uint8_t*>(alloc(buf_size));
+        boundaries->stripe_boundary_below = static_cast<std::uint8_t*>(alloc(buf_size));
+
+        boundaries->stripe_boundary_size = buf_size;
+        boundaries->stripe_boundary_stride = stride;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // RS4: save_tile_row_boundary_lines + the frame walk
 // (restoration.c:1591-:1682).
 // ---------------------------------------------------------------------------

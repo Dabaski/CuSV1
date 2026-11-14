@@ -425,6 +425,56 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
     HighbdWienerConvolveFn highbd_convolve = nullptr);
 
 // ---------------------------------------------------------------------------
+// RS5 (A8E): the restoration allocation pair (restoration.c:75-:108,
+// :1684-:1732). The EB_MALLOC walls thread as an allocator callback.
+// ---------------------------------------------------------------------------
+
+// RestorationInfo (restoration.h:224-:241), minimal carry: the fields the
+// ported spans consume (the alloc pair, the unit walkers and the pick
+// drivers).
+struct RestorationInfo {
+    RestorationType frameRestorationType;
+    std::int32_t restorationUnitSize;
+    std::int32_t unitsPerTile;
+    std::int32_t vertUnitsPerTile;
+    std::int32_t horzUnitsPerTile;
+    RestorationUnitInfo* unitInfo;
+    RestorationStripeBoundaries boundaries;
+    std::int32_t optimizedLr;
+};
+
+// MI_SIZE_LOG2 (definitions.h:353) / MI_SIZE (definitions.h:354).
+constexpr std::int32_t miSizeLog2 = 2;
+constexpr std::int32_t miSize = 1 << miSizeLog2;
+// ALIGN_POWER_OF_TWO (definitions.h:996).
+constexpr std::int32_t alignPowerOfTwo(std::int32_t value, std::int32_t n) {
+    return (value + ((1 << n) - 1)) & ~((1 << n) - 1);
+}
+
+// The EB_MALLOC / EB_MALLOC_ARRAY walls (svt_malloc.h; the allocation
+// walls park - the caller owns the storage through this callback).
+using RestAllocFn = void* (*)(std::int32_t size);
+
+// svt_av1_alloc_restoration_struct (restoration.c:75-:108): whole_frame_rect
+// over the frm_size fields (with the cm subsampling flags threaded), count_units_in_tile both dims
+// (round-to-nearest, floored at 1), units_per_tile = horz * vert, then the unit_info
+// allocation of 1 tile's units (ntiles = 1, the pinned single-tile walk).
+void allocRestorationStruct(FrameSize* frm_size, RestorationInfo* rsi, std::int32_t is_uv, std::int32_t sub_x,
+    std::int32_t sub_y, RestAllocFn alloc);
+
+// svt_av1_alloc_restoration_buffers (restoration.c:1684-:1732): the struct
+// alloc per plane, the single-tile-row stripe count (ext_h =
+// RESTORATION_UNIT_OFFSET + mi_rows << MI_SIZE_LOG2; tile_stripes =
+// (ext_h + 63) / 64 accumulated into rst_end_stripe[0] - the cm->tile_rows
+// walk is pinned to 1 in the reference), then the per-plane boundary
+// buffer sizing: plane_w = ((frame_w + ss_x) >> ss_x) + 2 * EXTRA_HORZ,
+// stride = ALIGN_POWER_OF_TWO(plane_w, 5), buf_size = num_stripes * stride
+// * CTX_VERT << 1. rst[3] is the pcs->rst_info carry; rst_end_stripe the
+// caller's array.
+void allocRestorationBuffers(const SaverCm* cm, RestorationInfo* rst, std::int32_t* rst_end_stripe,
+    RestAllocFn alloc);
+
+// ---------------------------------------------------------------------------
 // RS4 (A8E): the per-plane stripe walk + the frame entry
 // (restoration.c:1591-:1682).
 // ---------------------------------------------------------------------------

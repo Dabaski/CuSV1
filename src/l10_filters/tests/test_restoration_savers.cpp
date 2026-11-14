@@ -278,8 +278,6 @@ TEST_CASE("loopRestorationSaveBoundaryLines three planes") {
                 vBuf.data()[3 * cs + (28 + r) * cs + c]);
 }
 
-// extend_lines (restoration.c:1492-:1505), lowbd: per row, the extend
-
 l10_filters::restoration::SaverCm unscaledCm() {
     l10_filters::restoration::SaverCm cm{};
     cm.frameWidth = 12;
@@ -298,6 +296,98 @@ l10_filters::restoration::SaverCm scaledCm() {
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// RS5: svt_av1_alloc_restoration_struct (restoration.c:75-:108) +
+// svt_av1_alloc_restoration_buffers (:1684-:1732). The EB_MALLOC walls are
+// threaded as an allocator callback (the caller-provided-storage
+// precedent); rst_end_stripe threads as the caller's array.
+// ---------------------------------------------------------------------------
+
+struct RestAllocRec {
+    std::vector<std::int32_t> sizes;
+    std::vector<std::vector<std::uint8_t>> storage;
+} g_restAlloc{};
+
+void* restAlloc(std::int32_t size) {
+    g_restAlloc.sizes.push_back(size);
+    g_restAlloc.storage.emplace_back(static_cast<std::size_t>(size), static_cast<std::uint8_t>(0xAB));
+    return g_restAlloc.storage.back().data();
+}
+
+// alloc_restoration_struct: whole_frame_rect over the frm_size fields,
+// count_units_in_tile both dims (round-to-nearest, floored at 1), then
+// units_per_tile = horz * vert and the unit_info allocation.
+TEST_CASE("allocRestorationStruct counts and allocates the unit array") {
+    namespace R = l10_filters::restoration;
+    R::FrameSize fs{80, 12};
+    R::RestorationInfo rsi{};
+    rsi.restorationUnitSize = 64;
+    g_restAlloc = RestAllocRec{};
+    R::allocRestorationStruct(&fs, &rsi, 0, 0, 0, &restAlloc);
+    // hpertile = count(64, 12) = 1; vpertile = count(64, 80) = 1
+    CHECK(rsi.unitsPerTile == 1);
+    CHECK(rsi.horzUnitsPerTile == 1);
+    CHECK(rsi.vertUnitsPerTile == 1);
+    REQUIRE(g_restAlloc.sizes.size() == 1);
+    CHECK(g_restAlloc.sizes[0] == 1 * static_cast<std::int32_t>(sizeof(R::RestorationUnitInfo)));
+
+    // a wider frame: 200x80 -> hpertile = (200+32)/64 = 3, vpertile 1
+    R::FrameSize fs2{80, 200};
+    R::RestorationInfo rsi2{};
+    rsi2.restorationUnitSize = 64;
+    g_restAlloc = RestAllocRec{};
+    R::allocRestorationStruct(&fs2, &rsi2, 0, 0, 0, &restAlloc);
+    CHECK(rsi2.unitsPerTile == 3);
+    CHECK(rsi2.horzUnitsPerTile == 3);
+    CHECK(rsi2.vertUnitsPerTile == 1);
+    CHECK(g_restAlloc.sizes[0] == 3 * static_cast<std::int32_t>(sizeof(R::RestorationUnitInfo)));
+}
+
+// alloc_restoration_buffers: the single-tile-row stripe count
+// (ext_h = UNIT_OFFSET + mi_rows << MI_SIZE_LOG2; tile_stripes =
+// (ext_h + 63) / 64, accumulated into rst_end_stripe[0]), then the
+// per-plane boundary buffer sizing: plane_w = ((frame_w + ss_x) >> ss_x)
+// + 2 * EXTRA_HORZ, stride = ALIGN(plane_w, 5), buf_size = num_stripes *
+// stride * CTX << 1.
+TEST_CASE("allocRestorationBuffers stripe count and boundary sizing") {
+    namespace R = l10_filters::restoration;
+    R::SaverCm cm{};
+    cm.frameWidth = 12;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 12;
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+
+    R::RestorationInfo rst[3];
+    for (std::int32_t p = 0; p < 3; ++p) rst[p].restorationUnitSize = 64;
+    std::int32_t rstEndStripe[1] = {-7};
+
+    g_restAlloc = RestAllocRec{};
+    R::allocRestorationBuffers(&cm, rst, rstEndStripe, &restAlloc);
+
+    // mi_rows = 80 / 4 = 20; ext_h = 8 + 80 = 88; tile_stripes = 2
+    CHECK(rstEndStripe[0] == 2);
+    // per plane: the struct alloc (p 0,1,2) then above + below per plane
+    REQUIRE(g_restAlloc.sizes.size() == 3 + 6);
+    // plane 0: plane_w = 12 + 8 = 20 -> stride 32; buf = 2 * 32 * 2 << 1
+    CHECK(rst[0].boundaries.stripe_boundary_stride == 32);
+    CHECK(rst[0].boundaries.stripe_boundary_size == 256);
+    // planes 1/2: plane_w = ((12 + 1) >> 1) + 8 = 14 -> stride 32
+    CHECK(rst[1].boundaries.stripe_boundary_stride == 32);
+    CHECK(rst[1].boundaries.stripe_boundary_size == 256);
+    CHECK(rst[2].boundaries.stripe_boundary_stride == 32);
+    CHECK(rst[2].boundaries.stripe_boundary_size == 256);
+    // the allocation order: struct units x3 (1 unit each here), then the
+    // above/below pairs per plane
+    CHECK(g_restAlloc.sizes[0] == static_cast<std::int32_t>(sizeof(R::RestorationUnitInfo)));
+    CHECK(g_restAlloc.sizes[1] == static_cast<std::int32_t>(sizeof(R::RestorationUnitInfo)));
+    CHECK(g_restAlloc.sizes[2] == static_cast<std::int32_t>(sizeof(R::RestorationUnitInfo)));
+    CHECK(g_restAlloc.sizes[3] == 256);
+    CHECK(g_restAlloc.sizes[4] == 256);
+    CHECK(g_restAlloc.sizes[8] == 256);
+}
 
 // extend_lines (restoration.c:1492-:1505), lowbd: per row, the extend
 // columns left of col 0 become buf[0] and the columns from width become
