@@ -725,3 +725,132 @@ TEST_CASE("coded_frames_stat_calc writes the entry and slides the head") {
     CHECK(slots[0].frameTotalBitActual == -1);
     CHECK(slots[0].pictureNumber == 2000);
 }
+// ---- A9E S19: rc_aq.c sb_setup_lambda (:453-504) +
+// svt_aom_sb_qp_derivation_tpl_la (:511-548) - the TPL wall resolves.
+// The mi tables carry (miSizeWide/miSizeHigh, common_utils.c:292-293);
+// coded_to_superres_mi (resize.h:71) = (mi * denom + SCALE_NUMERATOR/2)
+// / SCALE_NUMERATOR (SCALE_NUMERATOR = 8, resize.h).
+
+TEST_CASE("sb_setup_lambda scales the tpl rdmult grid") {
+    namespace rc = l15_rc;
+    // A 64x64 SB at (0,0) on a 128x128 luma (mi_rows 32), synth 16, no
+    // superres: the grid = 8x8 base blocks of 16x16 (num_mi 4) ->
+    // num_cols/rows 8/8; the SB covers bcols 4 x brows 4 = 16 blocks.
+    const int N = 64;
+    std::vector<double> factors(N, 2.0);
+    std::vector<double> sbFactors(N, 0.0);
+    rc::PcsCarrier pcs{};
+    pcs.frameWidth = 128;
+    pcs.frameHeight = 128;
+    pcs.baseQIdx = 100;
+
+    rc::SbLambdaView sb{};
+    sb.orgX = 0;
+    sb.orgY = 0;
+    sb.index = 0;
+    sb.qindex = 120;
+
+    rc::sbSetupLambda(pcs, sb, 110 /* me qindex */, factors.data(), sbFactors.data(), 8 /* denom: SCALE_NUMERATOR, the no-superres default */,
+                      128 /* unscaled width */, 32 /* mi_rows */, 0 /* synth blk 16 */, 12 /* BLOCK_64X64 */,
+                      false /* !hbd */);
+
+    // The oracle: orig = computeRdMult(100, 100); new = computeRdMult(
+    // 120, 110); scale = new/orig; log_sum = 16 * log(2.0);
+    // scale_adj = scale / exp(log(2.0)) = scale / 2; the 16 blocks
+    // (indices 0..3 + 8..11 + 16..19 + 24..27) *= scale_adj.
+    const double orig = (double)rc::computeRdMult(pcs, 100, 100, 8, false, false);
+    const double newRd = (double)rc::computeRdMult(pcs, 120, 110, 8, false, false);
+    const double scaleAdj = newRd / orig / 2.0;
+    int touched = 0;
+    int untouched = 0;
+    for (int i = 0; i < N; ++i) {
+        const int row = i / 8;
+        const int col = i % 8;
+        const bool inSb = row < 4 && col < 4;
+        if (inSb) {
+            ++touched;
+            CHECK(std::fabs(sbFactors[i] - 2.0 * scaleAdj) < 1e-9);
+        } else {
+            ++untouched;
+            CHECK(std::fabs(sbFactors[i] - 0.0) < 1e-9);
+        }
+    }
+    CHECK(touched == 16);
+    CHECK(untouched == 48);
+    CHECK(pcs.blkLambdaTuning == true);
+}
+
+TEST_CASE("sb_qp_derivation_tpl_la gates and clamps the sb walk") {
+    namespace rc = l15_rc;
+    // Four SBs on a 128x128 luma (the lambda grid walk reaches 8x8 = 64
+    // cells); the tpl walk applies get_deltaq_offset + the 35-clamp +
+    // the [1, 255] clip + the lambda arm.
+    const int N = 4;
+    std::vector<double> factors(64, 2.0);
+    std::vector<double> sbFactors(64, 0.0);
+    std::vector<double> beta(N, 0.01);
+    std::vector<std::int16_t> qindex(N, 100);
+    std::vector<std::uint8_t> meQ(N, 100);
+    std::vector<rc::SbLambdaView> sbs(N);
+    for (int i = 0; i < N; ++i) {
+        sbs[i] = rc::SbLambdaView{};
+        sbs[i].orgX = (i % 2) * 64;
+        sbs[i].orgY = (i / 2) * 64;
+        sbs[i].index = (std::uint32_t)i;
+        sbs[i].qindex = 100;
+    }
+    rc::PcsCarrier pcs{};
+    pcs.sliceType = rc::kBslice;
+    pcs.frameWidth = 128;
+    pcs.frameHeight = 128;
+    pcs.baseQIdx = 100;
+
+    rc::sbQpDerivationTplLa(pcs, 8, N, N, false, false, true /* r0DeltaQpQuant */, true /* r0DeltaQpMd */,
+                            true /* tplIsValid */, beta.data(), sbs.data(), meQ.data(), factors.data(),
+                            sbFactors.data(), 8, 128, 32, 0, 12, false);
+
+    // The delta per SB: get_deltaq_offset(bd 8, 100, 0.01, !intra) ->
+    // clamp [-35, 35] -> qindex = CLIP3(1, 255, 100 + offset).
+    for (int i = 0; i < N; ++i) {
+        const int offset = rc::getDeltaqOffset(8, 100, 0.01, false);
+        const int clamped = std::min(35, std::max(-35, offset));
+        const int expect = std::min(255, std::max(1, 100 + clamped));
+        CHECK(sbs[i].qindex == expect);
+        CHECK(pcs.deltaQPresent == true);
+    }
+    // The gates: tpl_is_valid 0 -> the walk skipped entirely.
+    {
+        std::vector<std::int16_t> q2(N, 100);
+        std::vector<rc::SbLambdaView> sbs2(N);
+        for (int i = 0; i < N; ++i) sbs2[i] = rc::SbLambdaView{};
+        rc::PcsCarrier pcs2{};
+        rc::sbQpDerivationTplLa(pcs2, 8, N, N, false, false, true, true, false /* tplIsValid */, beta.data(),
+                                sbs2.data(), meQ.data(), factors.data(), sbFactors.data(), 8, 128, 32, 0, 12,
+                                false);
+        CHECK(sbs2[0].qindex == 0);
+    }
+    // The 9*4-1 clamp: a large beta drives the raw offset past +-35 ->
+    // the clip binds (q 100 -> 65 / 135).
+    {
+        std::vector<double> bigBeta(N, 1e-4);
+        std::vector<std::int16_t> q2(N, 100);
+        std::vector<rc::SbLambdaView> sbs2(N);
+        for (int i = 0; i < N; ++i) {
+            sbs2[i] = rc::SbLambdaView{};
+        sbs2[i].orgX = (i % 2) * 64;
+        sbs2[i].orgY = (i / 2) * 64;
+        sbs2[i].index = (std::uint32_t)i;
+        sbs2[i].qindex = 100;
+    }
+        rc::PcsCarrier pcs2{};
+        pcs2.sliceType = rc::kBslice;
+        pcs2.frameWidth = 128;
+        pcs2.frameHeight = 128;
+        pcs2.baseQIdx = 100;
+        rc::sbQpDerivationTplLa(pcs2, 8, N, N, false, false, true, true, true, bigBeta.data(), sbs2.data(),
+                                meQ.data(), factors.data(), sbFactors.data(), 8, 128, 32, 0, 12, false);
+        const int raw = rc::getDeltaqOffset(8, 100, 1e-4, false);
+        REQUIRE(std::abs(raw) > 35);  // the fixture must exceed the band
+        CHECK(sbs2[0].qindex == (std::int16_t)std::min(255, std::max(1, 100 + std::min(35, std::max(-35, raw)))));
+    }
+}

@@ -4170,6 +4170,113 @@ int rcCalcQindexCrfCqp(RcControl& rc, PcsCarrier& pcs, CrfCqpPcsCarrier& ppcs, c
 // ---- A9E S18: rc_crf_cqp.c capped_crf_reencode (:582-671) +
 // svt_av1_coded_frames_stat_calc (:672-781) ----
 
+// ---- A9E S19: rc_aq.c sb_setup_lambda (:453-504) +
+// svt_aom_sb_qp_derivation_tpl_la (:511-548) ----
+
+namespace {
+
+// mi_size_wide / mi_size_high (common_utils.c:292-293, verbatim).
+const std::uint8_t kMiSizeWide[22] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+const std::uint8_t kMiSizeHigh[22] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+
+// coded_to_superres_mi (resize.h:71): verbatim; SCALE_NUMERATOR = 8
+// (resize.h:23).
+int codedToSuperresMi(int mi, int denom) {
+    return (mi * denom + 8 / 2) / 8;
+}
+
+// SVT_EFFECTIVE_HBD_MD (rc_aq.c:478): the effective bit-depth gate.
+bool svtEffectiveHbdMd(bool hbdMd) {
+    return hbdMd;
+}
+
+}  // namespace
+
+// sb_setup_lambda (rc_aq.c:453-504): verbatim.
+void sbSetupLambda(PcsCarrier& ppcs, const SbLambdaView& sb, std::uint8_t meQIndex,
+                   const double* tplRdmultScalingFactors, double* tplSbRdmultScalingFactors, int superresDenom,
+                   int enhancedUnscaledWidth, int miRows, int synthBlkSize, int seqSbSize, bool hbdMd) {
+    const int miCol = sb.orgX / 4;
+    const int miRow = sb.orgY / 4;
+
+    const int miColSr = codedToSuperresMi(miCol, superresDenom);
+    // ALIGN_POWER_OF_TWO(pixels, 3) >> 2 ??
+    const int miColsSr = ((enhancedUnscaledWidth + 15) / 16) << 2;
+    const int sbMiWidthSr = codedToSuperresMi(kMiSizeWide[seqSbSize], superresDenom);
+    const int bsizeBase = synthBlkSize == 32 ? 9 /* BLOCK_32X32 */ : 6 /* BLOCK_16X16 */;
+    const int numMiW = kMiSizeWide[bsizeBase];
+    const int numMiH = kMiSizeHigh[bsizeBase];
+    const int numCols = (miColsSr + numMiW - 1) / numMiW;
+    const int numRows = (miRows + numMiH - 1) / numMiH;
+    const int numBcols = (sbMiWidthSr + numMiW - 1) / numMiW;
+    const int numBrows = (kMiSizeHigh[seqSbSize] + numMiH - 1) / numMiH;
+
+    std::int32_t baseBlockCount = 0;
+    double logSum = 0.0;
+
+    for (int row = miRow / numMiW; row < numRows && row < miRow / numMiW + numBrows; ++row) {
+        for (int col = miColSr / numMiH; col < numCols && col < miColSr / numMiH + numBcols; ++col) {
+            const int index = row * numCols + col;
+            logSum += std::log(tplRdmultScalingFactors[index]);
+            ++baseBlockCount;
+        }
+    }
+
+    const int bitDepth = svtEffectiveHbdMd(hbdMd) ? 10 : 8;
+    const double origRdmult = (double)computeRdMult(ppcs, (std::uint8_t)ppcs.baseQIdx, (std::uint8_t)ppcs.baseQIdx,
+                                                    bitDepth, false, false);
+    const double newRdmult = (double)computeRdMult(ppcs, (std::uint8_t)sb.qindex, meQIndex, bitDepth, false, false);
+    const double scalingFactor = newRdmult / origRdmult;
+    //double scale_adj = exp(log(scaling_factor) - log_sum / base_block_count);
+    const double scaleAdj = scalingFactor / std::exp(logSum / (double)baseBlockCount);
+
+    for (int row = miRow / numMiW; row < numRows && row < miRow / numMiW + numBrows; ++row) {
+        for (int col = miColSr / numMiH; col < numCols && col < miColSr / numMiH + numBcols; ++col) {
+            const int index = row * numCols + col;
+            tplSbRdmultScalingFactors[index] =
+                scaleAdj * tplRdmultScalingFactors[index];
+        }
+    }
+    ppcs.blkLambdaTuning = true;
+}
+
+// svt_aom_sb_qp_derivation_tpl_la (rc_aq.c:511-548): verbatim.
+void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs, std::uint16_t sbCntPcs,
+                         bool frameSuperresEnabled, bool frameResizeEnabled, bool r0DeltaQpQuant,
+                         bool r0DeltaQpMd, bool tplIsValid, const double* tplBeta, SbLambdaView* sbs,
+                         const std::uint8_t* b64MeQindex, const double* tplRdmultScalingFactors,
+                         double* tplSbRdmultScalingFactors, int superresDenom, int enhancedUnscaledWidth,
+                         int miRows, int synthBlkSize, int seqSbSize, bool hbdMd) {
+    if (r0DeltaQpQuant) {
+        ppcs.deltaQPresent = true;
+    }
+
+    // super res pictures scaled with different sb count, should use
+    // sb_total_count for each picture
+    std::uint16_t sbCnt = sbCntScs;
+    if (frameSuperresEnabled || frameResizeEnabled) {
+        sbCnt = sbCntPcs;
+    }
+    if (r0DeltaQpMd && tplIsValid == true) {
+        for (std::uint32_t sbAddr = 0; sbAddr < sbCnt; ++sbAddr) {
+            const double beta = tplBeta[sbAddr];
+            int offset = getDeltaqOffset(bitDepth, sbs[sbAddr].qindex, beta, ppcs.sliceType == kIslice);
+            offset = std::min(offset, 9 * 4 - 1);
+            offset = std::max(offset, -9 * 4 + 1);
+
+            // read back SB qindex value, and add TPL boost on top
+            // q_index 0 is lossless, and is currently not supported in
+            // SVT-AV1
+            sbs[sbAddr].qindex =
+                (std::int16_t)clip3((int)((std::int16_t)sbs[sbAddr].qindex + (std::int16_t)offset), 1, kMaxQ);
+
+            sbSetupLambda(ppcs, sbs[sbAddr], b64MeQindex[sbs[sbAddr].index], tplRdmultScalingFactors,
+                          tplSbRdmultScalingFactors, superresDenom, enhancedUnscaledWidth, miRows, synthBlkSize,
+                          seqSbSize, hbdMd);
+        }
+    }
+}
+
 namespace {
 
 // the shared sliding-window walk (crfAssignMaxRate's :60-:74 shape):

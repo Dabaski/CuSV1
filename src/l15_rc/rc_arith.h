@@ -276,6 +276,9 @@ struct PcsCarrier {
 
     // the A9E capped_crf_reencode wall.
     int qHigh;                       // ppcs->q_high
+
+    // the A9E sb_setup_lambda wall.
+    bool blkLambdaTuning;            // ppcs->blk_lambda_tuning
 };
 
 // ASSIGN_MINQ_TABLE (rc_tables.h:36-39, the CONFIG_ENABLE_HIGH_BIT_DEPTH=0
@@ -2089,6 +2092,44 @@ void recodeLoopUpdateQ(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs, c
                        int& lowCrSeen, const CodedFramesQueueCarrier* crfQueue = nullptr, double frameRate = 30.0,
                        int mbrOverShootPct = 0, int qp = 30, int maxQpAllowed = 63, std::uint8_t scsPasses = 1,
                        double totalStatsCount = 0.0);
+
+// ---- A9E S19: rc_aq.c sb_setup_lambda (:453-504) +
+// svt_aom_sb_qp_derivation_tpl_la (:511-548) - the TPL wall resolves ----
+
+// The SuperBlock surface sb_setup_lambda reads and the derivation walk
+// writes (org_x/org_y/index are read-only; qindex in/out).
+struct SbLambdaView {
+    std::int32_t orgX;
+    std::int32_t orgY;
+    std::uint32_t index;
+    std::int16_t qindex;
+};
+
+// sb_setup_lambda (:453-504): static in the reference; exported for
+// testability. The mi-geometry walk over the tpl_rdmult_scaling_factors
+// grid (the SB's bcols x brows window at the superres-mapped column),
+// the computeRdMult ratio and the exp(log-mean) scale_adj, the
+// tpl_sb_rdmult_scaling_factors writes and the blk_lambda_tuning flag.
+// The walls thread: superresDenom, the enhanced-unscaled width, mi_rows,
+// synthBlkSize (0 = 16, else 32), seqSbSize (the BlockSize ordinal -
+// BLOCK_64X64 = 12), hbdMd (the effective bit-depth gate).
+void sbSetupLambda(PcsCarrier& ppcs, const SbLambdaView& sb, std::uint8_t meQIndex,
+                   const double* tplRdmultScalingFactors, double* tplSbRdmultScalingFactors, int superresDenom,
+                   int enhancedUnscaledWidth, int miRows, int synthBlkSize, int seqSbSize, bool hbdMd);
+
+// svt_aom_sb_qp_derivation_tpl_la (:511-548): verbatim; the TPL
+// per-SB qindex boost walk - the r0_delta_qp_quant delta_q_present
+// set, the superres/resize sb-count switch, the r0_delta_qp_md &&
+// tpl_is_valid gate, the get_deltaq_offset + the 9*4-1 clamp, the
+// [1, MAXQ] clip and the sb_setup_lambda call per SB. The walls thread
+// (the scs/pcs sb counts, the flags, sliceType, the pa_me_data arrays,
+// the b64_me_qindex read, the geometry set as sbSetupLambda's).
+void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs, std::uint16_t sbCntPcs,
+                         bool frameSuperresEnabled, bool frameResizeEnabled, bool r0DeltaQpQuant,
+                         bool r0DeltaQpMd, bool tplIsValid, const double* tplBeta, SbLambdaView* sbs,
+                         const std::uint8_t* b64MeQindex, const double* tplRdmultScalingFactors,
+                         double* tplSbRdmultScalingFactors, int superresDenom, int enhancedUnscaledWidth,
+                         int miRows, int synthBlkSize, int seqSbSize, bool hbdMd);
 
 // ROUND_POWER_OF_TWO (definitions.h:457): the rounding shift.
 std::int64_t roundPowerOfTwo(std::int64_t value, int n);
