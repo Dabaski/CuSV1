@@ -1243,6 +1243,58 @@ int32_t getGrainParameters(AomNoiseModel* const noiseModel, AomFilmGrain* filmGr
     return 1;
 }
 
+// A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
+// template over INT_TYPE; the lowbd instantiation is ditherAndQuantizeLowbd.
+// The highbd instantiation (noise_model.c:2002) is PARKED with the 8-bit
+// discipline (named).
+template <typename IntType>
+void ditherAndQuantize(float* result, int32_t result_stride, IntType* denoised, int32_t w, int32_t h,
+                       int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
+                       int32_t block_size, float block_normalization) {
+    for (int32_t y = 0; y < (h >> chroma_sub_h); ++y) {
+        for (int32_t x = 0; x < (w >> chroma_sub_w); ++x) {
+            const int32_t result_idx = (y + (block_size >> chroma_sub_h)) * result_stride + x +
+                (block_size >> chroma_sub_w);
+            IntType new_val = (IntType)std::min(
+                std::max(result[result_idx] * block_normalization + 0.5f, 0.f), block_normalization);
+            const float err = -(((float)new_val) / block_normalization - result[result_idx]);
+            denoised[y * stride + x] = new_val;
+            if (x + 1 < (w >> chroma_sub_w)) {
+                result[result_idx + 1] += err * 7.0f / 16.0f;
+            }
+            if (y + 1 < (h >> chroma_sub_h)) {
+                if (x > 0) {
+                    result[result_idx + result_stride - 1] += err * 3.0f / 16.0f;
+                }
+                result[result_idx + result_stride] += err * 5.0f / 16.0f;
+                if (x + 1 < (w >> chroma_sub_w)) {
+                    result[result_idx + result_stride + 1] += err * 1.0f / 16.0f;
+                }
+            }
+        }
+    }
+}
+
+void ditherAndQuantizeLowbd(float* result, int32_t resultStride, uint8_t* denoised, int32_t w,
+                            int32_t h, int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
+                            int32_t block_size, float block_normalization) {
+    ditherAndQuantize(result, resultStride, denoised, w, h, stride, chroma_sub_w, chroma_sub_h,
+                      block_size, block_normalization);
+}
+
+// 1:1 port of svt_av1_apply_window_function_to_plane_c (noise_model.c:
+// 2004-:2012).
+void applyWindowFunctionToPlaneC(int32_t y_size, int32_t x_size, float* result_ptr,
+                                 uint32_t result_stride, float* block, float* plane,
+                                 const float* window_function) {
+    for (int32_t y = 0; y < y_size; ++y) {
+        for (int32_t x = 0; x < x_size; ++x) {
+            result_ptr[y * result_stride + x] +=
+                (block[y * x_size + x] + plane[y * x_size + x]) * window_function[y * x_size + x];
+        }
+    }
+}
+
 // 1:1 port of svt_aom_noise_model_save_latest (noise_model.c:1147-:1157).
 void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     for (int32_t c = 0; c < 3; c++) {

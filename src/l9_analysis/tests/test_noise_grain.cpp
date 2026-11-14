@@ -270,3 +270,114 @@ TEST_CASE("getHalfCosWindow returns distinct tables and rejects other sizes") {
     CHECK(analysis::getHalfCosWindow(3) == nullptr);
     CHECK(analysis::getHalfCosWindow(128) == nullptr);
 }
+
+// ---------------------------------------------------------------------------
+// T4 (A11F N4): the DITHER_AND_QUANTIZE macro body (noise_model.c:1966-:1999,
+// the lowbd uint8_t instantiation :2001; the highbd instantiation :2002 is
+// PARKED with the 8-bit discipline) and
+// svt_av1_apply_window_function_to_plane_c (:2004-:2012).
+//
+// The dither oracle is a test-side transcription of the reference loop
+// (float ops, same order) PLUS hand-derived endpoint values: for the 2x2
+// fixture {0.998, 0.005; 0.996, 0.001} with normalization 255 the Floyd-
+// Steinberg walk yields denoised {254, 1, 254, 1} - the 254s pin the
+// truncate-toward-zero semantics (round-to-nearest would give 255).
+// ---------------------------------------------------------------------------
+namespace {
+
+std::vector<float> ditherOracle(const std::vector<float> resultIn, int32_t resultStride, int32_t w, int32_t h,
+                                int32_t stride, int32_t chromaSubW, int32_t chromaSubH, int32_t blockSize,
+                                float blockNormalization) {
+    std::vector<float> result = resultIn;
+    std::vector<std::uint8_t> denoised((std::size_t)stride * (h >> chromaSubH), 0xAA);
+    for (int32_t y = 0; y < (h >> chromaSubH); ++y) {
+        for (int32_t x = 0; x < (w >> chromaSubW); ++x) {
+            const int32_t result_idx = (y + (blockSize >> chromaSubH)) * resultStride + x +
+                (blockSize >> chromaSubW);
+            std::uint8_t new_val = (std::uint8_t)std::min(
+                std::max(result[result_idx] * blockNormalization + 0.5f, 0.0f), blockNormalization);
+            const float err = -(((float)new_val) / blockNormalization - result[result_idx]);
+            denoised[y * stride + x] = new_val;
+            if (x + 1 < (w >> chromaSubW)) {
+                result[result_idx + 1] += err * 7.0f / 16.0f;
+            }
+            if (y + 1 < (h >> chromaSubH)) {
+                if (x > 0) {
+                    result[result_idx + resultStride - 1] += err * 3.0f / 16.0f;
+                }
+                result[result_idx + resultStride] += err * 5.0f / 16.0f;
+                if (x + 1 < (w >> chromaSubW)) {
+                    result[result_idx + resultStride + 1] += err * 1.0f / 16.0f;
+                }
+            }
+        }
+    }
+    return std::vector<float>(denoised.begin(), denoised.end());
+}
+
+}  // namespace
+
+TEST_CASE("ditherAndQuantize walks the Floyd-Steinberg diffusion exactly") {
+    const int32_t stride = 8;
+    std::vector<float> result(8 * 8, 0.0f);
+    result[4 * 8 + 4] = 0.998f;
+    result[4 * 8 + 5] = 0.005f;
+    result[5 * 8 + 4] = 0.996f;
+    result[5 * 8 + 5] = 0.001f;
+    std::vector<std::uint8_t> denoised(4, 0xAA);
+    analysis::ditherAndQuantizeLowbd(result.data(), stride, denoised.data(), 2, 2, 2, 0, 0, 4, 255.0f);
+    REQUIRE(denoised.size() == 4);
+    CHECK(denoised[0] == 254);
+    CHECK(denoised[1] == 1);
+    CHECK(denoised[2] == 254);
+    CHECK(denoised[3] == 1);
+}
+
+TEST_CASE("ditherAndQuantize matches the transcribed oracle over a 6x4 band") {
+    const int32_t w = 6, h = 4, chromaSubW = 1, chromaSubH = 1, blockSize = 8;
+    const int32_t resultStride = 8;
+    // The reference's diffusion writes one row below and one column right of
+    // the last active cell; the reference's own buffer shape
+    // ((num_blocks + 2) * block_size rows) bounds those writes. 8 rows x 8
+    // cols bounds the fixture's writes (max row 6, max col 7).
+    std::vector<float> result(resultStride * 8, 0.0f);
+    // normalized plane values in [0, 1]
+    for (int32_t y = 0; y < (h >> chromaSubH); ++y) {
+        for (int32_t x = 0; x < (w >> chromaSubW); ++x) {
+            result[(y + (blockSize >> chromaSubH)) * resultStride + x + (blockSize >> chromaSubW)] =
+                0.25f * (float)((x * 3 + y * 7) % 5) / 4.0f + 0.002f * (float)(x + y);
+        }
+    }
+    std::vector<std::uint8_t> denoised((std::size_t)w * (h >> chromaSubH), 0xAA);
+    const std::vector<float> resultBefore = result;  // the port mutates in place
+    analysis::ditherAndQuantizeLowbd(result.data(), resultStride, denoised.data(), w, h, w, chromaSubW,
+                                     chromaSubH, blockSize, 255.0f);
+    const std::vector<float> expect = ditherOracle(resultBefore, resultStride, w, h, w, chromaSubW,
+                                                   chromaSubH, blockSize, 255.0f);
+    REQUIRE(expect.size() == denoised.size());
+    for (std::size_t i = 0; i < expect.size(); ++i) {
+        CHECK(denoised[i] == (std::uint8_t)expect[i]);
+    }
+}
+
+TEST_CASE("ditherAndQuantize single-cell frame diffuses nothing") {
+    std::vector<float> result(4 * 4, 0.0f);
+    result[2 * 4 + 2] = 0.5f;
+    std::vector<std::uint8_t> denoised(1, 0xAA);
+    analysis::ditherAndQuantizeLowbd(result.data(), 4, denoised.data(), 1, 1, 1, 0, 0, 2, 255.0f);
+    CHECK(denoised[0] == 128);  // 0.5*255 + 0.5 = 128.0 exactly -> 128
+}
+
+TEST_CASE("applyWindowFunctionToPlane accumulates the windowed plane sum") {
+    float block[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    float plane[4] = {10.0f, 20.0f, 30.0f, 40.0f};
+    const float window[4] = {0.5f, 0.25f, 0.25f, 0.5f};
+    std::vector<float> result(6 * 3, -7.0f);  // poisoned
+    float* ptr = result.data() + 1 * 6 + 2;   // one row down, two cols right
+    analysis::applyWindowFunctionToPlaneC(2, 2, ptr, 6, block, plane, window);
+    CHECK(result[0] == -7.0f);
+    CHECK(result[1 * 6 + 2 + 0] == -7.0f + (1.0f + 10.0f) * 0.5f);
+    CHECK(result[1 * 6 + 2 + 1] == -7.0f + (2.0f + 20.0f) * 0.25f);
+    CHECK(result[2 * 6 + 2 + 0] == -7.0f + (3.0f + 30.0f) * 0.25f);
+    CHECK(result[2 * 6 + 2 + 1] == -7.0f + (4.0f + 40.0f) * 0.5f);
+}

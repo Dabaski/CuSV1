@@ -1208,6 +1208,25 @@ struct AomFilmGrain {
     std::int32_t ignore_ref; // :428
 };
 
+// A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
+// template over INT_TYPE; the lowbd uint8_t instantiation (:2001) is live,
+// the highbd instantiation (:2002) is PARKED with the 8-bit discipline
+// (named).
+template <typename IntType>
+void ditherAndQuantize(float* result, int32_t resultStride, IntType* denoised, int32_t w,
+                       int32_t h, int32_t stride, int32_t chromaSubW, int32_t chromaSubH,
+                       int32_t blockSize, float blockNormalization);
+void ditherAndQuantizeLowbd(float* result, int32_t resultStride, std::uint8_t* denoised,
+                            int32_t w, int32_t h, int32_t stride, int32_t chromaSubW,
+                            int32_t chromaSubH, int32_t blockSize,
+                            float blockNormalization);
+
+// A11F N4: 1:1 port of svt_av1_apply_window_function_to_plane_c
+// (noise_model.c:2004-:2012).
+void applyWindowFunctionToPlaneC(int32_t ySize, int32_t xSize, float* resultPtr,
+                                 std::uint32_t resultStride, float* block, float* plane,
+                                 const float* windowFunction);
+
 // A11F N3: 1:1 port of get_half_cos_window (noise_model.c:1941-:1964).
 // The tables live in window_tables.cpp (mechanically extracted).
 const float* getHalfCosWindow(int32_t blockSize);
