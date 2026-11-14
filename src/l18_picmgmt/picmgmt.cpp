@@ -58,6 +58,311 @@ void segmentationMapDctor(SegmentationNeighborMap* segNeighborMap) {
     std::free(segNeighborMap->data);
 }
 
+// SVT_EFFECTIVE_BIT_DEPTH / SVT_EFFECTIVE_IS_16BIT_PIPELINE
+// (EbConfigMacros.h:292-294): both are the identity macro in the pinned
+// build (CONFIG_ENABLE_HIGH_BIT_DEPTH 1), folded to constexpr helpers.
+constexpr std::uint32_t effectiveBitDepth(std::uint32_t bitDepth) {
+    return bitDepth;
+}
+constexpr bool effectiveIs16bitPipeline(std::uint32_t v) {
+    return v != 0;
+}
+
+// recon_coef_update_param (pcs.c:261-293). The reference's
+// svt_recon_picture_buffer_desc_update calls route to the landed
+// reconPictureBufferDescUpdate (pic_buffer_desc.c:417-:442).
+EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs) {
+    PicBufferDescInitData inputPicBufDescInitData;
+    const bool is16bit = effectiveBitDepth(scs->encoderBitDepth) > EB_EIGHT_BIT ? true : false;
+    // Init Picture Init data
+    inputPicBufDescInitData.maxWidth = scs->maxInputLumaWidth;
+    inputPicBufDescInitData.maxHeight = scs->maxInputLumaHeight;
+    inputPicBufDescInitData.bitDepth = static_cast<EbBitDepth>(scs->encoderBitDepth);
+    inputPicBufDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_FULL_MASK;
+    inputPicBufDescInitData.colorFormat = scs->staticConfig.encoderColorFormat;
+    std::uint16_t padding = static_cast<std::uint16_t>(scs->sbSize + 32);
+    if (scs->staticConfig.superresMode > superresNone || scs->staticConfig.resizeMode > resizeNone) {
+        padding = static_cast<std::uint16_t>(padding + scs->sbSize);
+    }
+    inputPicBufDescInitData.border = padding;
+    inputPicBufDescInitData.splitMode = false;
+
+    //  Reconstructed Picture Buffer
+    if (is16bit) {
+        reconPictureBufferDescUpdate(encDecSet->reconPic16bit, &inputPicBufDescInitData);
+        reconPictureBufferDescUpdate(encDecSet->reconPic, &inputPicBufDescInitData);
+    } else {
+        reconPictureBufferDescUpdate(encDecSet->reconPic, &inputPicBufDescInitData);
+        if (effectiveIs16bitPipeline(scs->is16bitPipeline)) {
+            inputPicBufDescInitData.bitDepth = EB_SIXTEEN_BIT;
+            reconPictureBufferDescUpdate(encDecSet->reconPic16bit, &inputPicBufDescInitData);
+        }
+    }
+
+    // SB Array
+    encDecSet->b64TotalCount = scs->b64TotalCount;
+
+    return EB_ErrorNone;
+}
+
+// pcs_update_param (pcs.c:384-456). The reference's
+// svt_picture_buffer_desc_update routes to the landed
+// pictureBufferDescUpdate (pic_buffer_desc.c:192-:219) and
+// set_restoration_unit_size to the landed setRestorationUnitSize.
+EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRestoration) {
+    (void)encMode; // consumed only by the threaded restoration decision (named deviation)
+    const Scs* scs = pcs->scs;
+    // Max/Min CU Sizes
+    const std::uint32_t maxBlkSize = scs->superBlockSize;
+
+    const bool is16bit = effectiveBitDepth(scs->encoderBitDepth) > EB_EIGHT_BIT ? true : false;
+    // Init Picture Init data
+    PicBufferDescInitData coeffBufferDescInitData;
+    const std::uint16_t padding = static_cast<std::uint16_t>(scs->superBlockSize + 32);
+
+    coeffBufferDescInitData.maxWidth = scs->maxInputLumaWidth;
+    coeffBufferDescInitData.maxHeight = scs->maxInputLumaHeight;
+    coeffBufferDescInitData.bitDepth = EB_SIXTEEN_BIT;
+    coeffBufferDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_FULL_MASK;
+    coeffBufferDescInitData.colorFormat = scs->staticConfig.encoderColorFormat;
+
+    coeffBufferDescInitData.border = padding;
+    coeffBufferDescInitData.splitMode = false;
+    coeffBufferDescInitData.is16bitPipeline = effectiveIs16bitPipeline(scs->is16bitPipeline);
+    if ((is16bit) || (effectiveIs16bitPipeline(scs->is16bitPipeline))) {
+        pictureBufferDescUpdate(pcs->inputFrame16bit, &coeffBufferDescInitData);
+    }
+    if (enableRestoration) {
+        setRestorationUnitSize(scs->maxInputLumaWidth, scs->maxInputLumaHeight, 1, 1, pcs->rstInfo);
+    }
+    pcs->frameWidth = scs->maxInputLumaWidth;
+    pcs->frameHeight = scs->maxInputLumaHeight;
+    // SB Array
+    pcs->b64TotalCount = scs->b64TotalCount;
+    std::uint16_t sbOriginX = 0;
+    std::uint16_t sbOriginY = 0;
+
+    const std::uint16_t pictureSbW =
+        static_cast<std::uint16_t>(divideAndCeil(scs->maxInputLumaWidth, scs->sbSize));
+    const std::uint16_t pictureSbH =
+        static_cast<std::uint16_t>(divideAndCeil(scs->maxInputLumaHeight, scs->sbSize));
+    const std::uint16_t allSb = static_cast<std::uint16_t>(pictureSbW * pictureSbH);
+    pcs->sbTotalCount = scs->sbTotalCount;
+
+    for (std::uint16_t sbIndex = 0; sbIndex < allSb; ++sbIndex) {
+        pcs->sbPtrArray[sbIndex]->orgX = static_cast<std::uint32_t>(sbOriginX * maxBlkSize);
+        pcs->sbPtrArray[sbIndex]->orgY = static_cast<std::uint32_t>(sbOriginY * maxBlkSize);
+
+        pcs->sbPtrArray[sbIndex]->index = sbIndex;
+        // Increment the Order in coding order (Raster Scan Order)
+        sbOriginY = (sbOriginX == pictureSbW - 1) ? static_cast<std::uint16_t>(sbOriginY + 1) : sbOriginY;
+        sbOriginX = (sbOriginX == pictureSbW - 1) ? 0 : static_cast<std::uint16_t>(sbOriginX + 1);
+    }
+
+    const std::uint32_t miStride = pictureSbW * (scs->sbSize >> miSizeLog2);
+    for (std::uint16_t miH = 0; miH < pictureSbH * (scs->sbSize >> miSizeLog2); miH++) {
+        for (std::uint16_t miW = 0; miW < pictureSbW * (scs->sbSize >> miSizeLog2); miW++) {
+            const std::uint16_t miGridIdx = static_cast<std::uint16_t>(miH * miStride + miW);
+            const std::uint32_t d =
+                static_cast<std::uint32_t>(pcs->disallow4x4AllFrames + pcs->disallow8x8AllFrames);
+            const std::uint16_t mipIdx = static_cast<std::uint16_t>(
+                (miH >> d) * (miStride >> d) + (miW >> d));
+            pcs->miGridBase[miGridIdx] = static_cast<std::uint8_t*>(pcs->mip) + mipIdx * pcs->mipElemSize;
+        }
+    }
+    pcs->miStride = static_cast<std::int32_t>(pictureSbW * (scs->sbSize >> miSizeLog2));
+    return EB_ErrorNone;
+}
+
+// ppcs_update_param (pcs.c:1186-1221). The reference's
+// svt_picture_buffer_desc_update routes to the landed pictureBufferDescUpdate.
+EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs) {
+    const Scs* scs = ppcs->scs;
+
+    if (ppcs->av1Cm->colorFormat >= EB_YUV422) {
+        PicBufferDescInitData inputPicBufDescInitData;
+        inputPicBufDescInitData.maxWidth = scs->maxInputLumaWidth;
+        inputPicBufDescInitData.maxHeight = scs->maxInputLumaHeight;
+        inputPicBufDescInitData.bitDepth = EB_EIGHT_BIT; // Should be 8bit
+        inputPicBufDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_CHROMA_MASK;
+        inputPicBufDescInitData.border = scs->border;
+        inputPicBufDescInitData.colorFormat = EB_YUV420; // set to 420 for MD
+        inputPicBufDescInitData.splitMode = false;
+        pictureBufferDescUpdate(ppcs->chromaDownsampledPic, &inputPicBufDescInitData);
+    }
+    // GOP
+    ppcs->b64TotalCount = scs->b64TotalCount;
+    ppcs->av1Cm->miStride = static_cast<std::int32_t>(scs->picWidthInB64 * (64u / 4));
+
+    ppcs->av1Cm->frmSize.frameWidth =
+        static_cast<std::uint16_t>(scs->maxInputLumaWidth - scs->maxInputPadRight);
+    ppcs->av1Cm->frmSize.frameHeight =
+        static_cast<std::uint16_t>(scs->maxInputLumaHeight - scs->maxInputPadBottom);
+    ppcs->av1Cm->frmSize.superresUpscaledWidth =
+        static_cast<std::uint16_t>(scs->maxInputLumaWidth - scs->maxInputPadRight);
+    ppcs->av1Cm->frmSize.superresUpscaledHeight =
+        static_cast<std::uint16_t>(scs->maxInputLumaHeight - scs->maxInputPadBottom);
+    ppcs->av1Cm->frmSize.superresDenominator = static_cast<std::uint8_t>(scaleNumerator);
+    ppcs->av1Cm->miCols = scs->maxInputLumaWidth >> miSizeLog2;
+    ppcs->av1Cm->miRows = scs->maxInputLumaHeight >> miSizeLog2;
+
+    ppcs->alignedWidth = scs->maxInputLumaWidth;
+    ppcs->alignedHeight = scs->maxInputLumaHeight;
+    ppcs->frameWidth = scs->maxInputLumaWidth;
+    ppcs->frameHeight = scs->maxInputLumaHeight;
+    ppcs->renderWidth = scs->maxInputLumaWidth;
+    ppcs->renderHeight = scs->maxInputLumaHeight;
+
+    return EB_ErrorNone;
+}
+
+// svt_aom_get_enable_me_8x8 (enc_mode_config.c:146-173), duplicated - l18
+// cannot link l16 (the SYM1 duplication precedent).
+std::uint8_t enableMe8x8(EncMode encMode, ResolutionRange inputResolution, bool rtcTune) {
+    std::uint8_t enableMe8x8Out = 0;
+    if (rtcTune) {
+        if (encMode <= ENC_M8) {
+            if (inputResolution <= INPUT_SIZE_720p_RANGE) {
+                enableMe8x8Out = 1;
+            } else {
+                enableMe8x8Out = 0;
+            }
+        } else {
+            enableMe8x8Out = 0;
+        }
+    } else {
+        if (encMode <= ENC_M5) {
+            enableMe8x8Out = 1;
+        } else if (encMode <= ENC_M8) {
+            if (inputResolution <= INPUT_SIZE_720p_RANGE) {
+                enableMe8x8Out = 1;
+            } else {
+                enableMe8x8Out = 0;
+            }
+        } else {
+            enableMe8x8Out = 0;
+        }
+    }
+
+    return enableMe8x8Out;
+}
+
+// svt_aom_get_enable_me_16x16 (enc_mode_config.c:175-179), duplicated.
+std::uint8_t enableMe16x16(EncMode encMode) {
+    (void)encMode;
+    std::uint8_t enableMe16x16Out = 1;
+    return enableMe16x16Out;
+}
+
+// me_update_param (pcs.c:1414-1419).
+EbErrorType meUpdateParam(MeDataLite* meData, const Scs* scs) {
+    meData->b64TotalCount = scs->b64TotalCount;
+    return EB_ErrorNone;
+}
+
+// The number_of_pus ladder of svt_aom_me_sb_results_ctor (pcs.c:104-110),
+// carved out of the allocation shell (named carve).
+std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bool rtcTune) {
+    return enableMe16x16(encMode)
+        ? enableMe8x8(encMode, resolution, rtcTune) ? squarePuCount : maxSb64PuCountNo8x8
+        : maxSb64PuCountWo16x16;
+}
+
+// get_stats_buf_size (encoder.h:119-122).
+int getStatsBufSize(int numLapBuffer, int numLagBuffer) {
+    /* if lookahead is enabled return num_lap_buffers else num_lag_buffers */
+    return (numLapBuffer > 0 ? numLapBuffer + 1 : numLagBuffer);
+}
+
+// svt_av1_twopass_zero_stats (firstpass.c:133-139), duplicated.
+void twopassZeroStats(FirstpassStatsLite* section) {
+    section->frame = 0.0;
+    section->codedError = 0.0;
+    section->count = 0.0;
+    section->duration = 1.0;
+    std::memset(&section->statStruct, 0, sizeof(StatStructLite));
+}
+
+// create_stats_buffer (encode_context.c:18-49). The EB_MALLOC_ARRAY
+// allocations are the standard heap here (named deviation) - new[] for the
+// ring and the two totals; the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched, named deviation).
+EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBufferCtxLite* statsBufContext,
+                              int numLapBuffers) {
+    const int size = getStatsBufSize(numLapBuffers, maxLagBuffers);
+    *frameStatsBuffer = new FirstpassStatsLite[size];
+    if (*frameStatsBuffer == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+
+    statsBufContext->statsInStart = *frameStatsBuffer;
+    statsBufContext->statsInEndWrite = statsBufContext->statsInStart;
+    statsBufContext->statsInEnd = statsBufContext->statsInStart;
+    statsBufContext->statsInBufEnd = statsBufContext->statsInStart + size;
+
+    statsBufContext->totalLeftStats = new FirstpassStatsLite[1];
+    if (statsBufContext->totalLeftStats == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+    twopassZeroStats(statsBufContext->totalLeftStats);
+    statsBufContext->totalStats = new FirstpassStatsLite[1];
+    if (statsBufContext->totalStats == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+    twopassZeroStats(statsBufContext->totalStats);
+    statsBufContext->lastFrameAccumulated = -1;
+
+    return EB_ErrorNone;
+}
+
+// The svt_aom_encode_context_ctor field-init span (encode_context.c:101-166),
+// carved from the allocation shell (named carve).
+EbErrorType encodeContextFieldInit(EncCtxLite* encCtx) {
+    encCtx->pictureDecisionReorderQueueSize = 0;
+    // input pic list allocated in svt_av1_enc_init based on number of ppcs
+    encCtx->picMgrInputPicListSize = 0;
+
+    encCtx->initialPicture = true;
+
+    // Sequence Termination Flags
+    encCtx->terminatingPictureNumber = ~0u;
+    encCtx->encMode = ENC_M5; // SPEED_CONTROL_INIT_MOD (definitions.h:1880)
+    encCtx->recodeTolerance = 25;
+    encCtx->rcCfgMinCr = 0;
+    encCtx->numLapBuffers = 0; // lap not supported for now
+
+    encCtx->rcParamQueueHeadIndex = 0;
+    encCtx->crSbEnd = 0;
+    encCtx->crSbIndex = 0;
+    encCtx->framesSinceLastCdfUpdate = 0;
+
+    return EB_ErrorNone;
+}
+
+// The ctor's coded-frames ring-slot seed (encode_context.c:134-135).
+void codedFramesStatEntryInit(CodedFramesStatEntryLite* entry, std::uint64_t pictureIndex) {
+    entry->pictureNumber = pictureIndex;
+    entry->frameTotalBitActual = -1;
+}
+
+// The ctor's interval-param entry init (encode_context.c:144-157).
+void rcParamQueueEntryInit(RcParamQueueEntryLite* entry, int avgFrameBandwidth) {
+    entry->firstPoc = 0;
+    entry->processedFrameNumber = 0;
+    entry->size = -1;
+    entry->endOfSeqSeen = 0;
+    entry->vbrBitsOffTarget = 0;
+    entry->vbrBitsOffTargetFast = 0;
+    entry->rollingTargetBits = avgFrameBandwidth;
+    entry->rollingActualBits = avgFrameBandwidth;
+    entry->rateErrorEstimate = 0;
+    entry->totalActualBits = 0;
+    entry->totalTargetBits = 0;
+    entry->extendMinq = 0;
+    entry->extendMaxq = 0;
+    entry->extendMinqFast = 0;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {
@@ -226,6 +531,46 @@ EbErrorType copySequenceControlSet(Scs* dst, const Scs* src) {
     // Continue this process for all other pointers within the struct...
     // (the reference's own comment :225 - the remaining SCS pointer members
     // are the named-parked full-field surface)
+
+    return EB_ErrorNone;
+}
+
+// svt_sequence_control_set_ctor (sequence_control_set.c:69-107) minus the
+// dctor hook (the lifecycle shell is parked, named).
+EbErrorType scsCtorDefaults(Scs* scs) {
+    // Allocation will happen in resource-coordination
+    scs->b64Geom = nullptr;
+
+    scs->filmGrainRandomSeed = 7391;
+
+    // Initialize certain sequence header variables here for write_sequence_header(),
+    // which may be called before the first picture hits resource coordination thread
+    // (e.g. when ffmpeg is used it may be called first to construct mkv/mp4 container headers).
+    // Whenever possible, it is recommended to initialize all sequence header info here
+    // instead of in resource coordination.
+    scs->seqHeader.frameWidthBits = 16;
+    scs->seqHeader.frameHeightBits = 16;
+    scs->seqHeader.frameIdNumbersPresentFlag = 0;
+    scs->seqHeader.frameIdLength = 15; // FRAME_ID_LENGTH
+    scs->seqHeader.deltaFrameIdLength = 14; // DELTA_FRAME_ID_LENGTH
+
+    // 0 - disable dual interpolation filter
+    // 1 - enable vertical and horiz filter selection
+    scs->seqHeader.enableDualFilter = 0;
+
+    // 0 - force off
+    // 1 - force on
+    // 2 - adaptive
+    scs->seqHeader.seqForceScreenContentTools = 2;
+
+    // 0 - Not to force. MV can be in 1/4 or 1/8
+    // 1 - force to integer
+    // 2 - adaptive
+    scs->seqHeader.seqForceIntegerMv = 2;
+
+    scs->seqHeader.enableRefFrameMvs = 1;
+    scs->seqHeader.enableOrderHint = 1;
+    scs->seqHeader.orderHintBits = 7;
 
     return EB_ErrorNone;
 }

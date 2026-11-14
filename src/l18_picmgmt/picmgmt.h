@@ -76,6 +76,7 @@ struct SframePosi {
 // EbErrorType (EbSvtAv1.h:122-140): only the values the ported spans return.
 enum EbErrorType {
     EB_ErrorNone = 0,
+    EB_ErrorInsufficientResources = static_cast<int>(0x80001000), // :128
     EB_ErrorSemaphoreUnresponsive = static_cast<int>(0x80002021),
     EB_ErrorDestroySemaphoreFailed = static_cast<int>(0x80002022),
     EB_ErrorMutexUnresponsive = static_cast<int>(0x80002031),
@@ -222,6 +223,27 @@ struct PicBufferDescInitData {
 // picture_width/height_in_sb (:136-:137), the sb_geom/b64_geom pointers
 // (:68/:70) and the frame_scale_evts / sframe_posi members the copy
 // deep-copies.
+
+// SequenceHeader (av1_structs.h), minimal carry: the fields the SCS ctor
+// defaults write (frame_width_bits :156, frame_height_bits :160,
+// frame_id_numbers_present_flag :178, delta_frame_id_length :182,
+// frame_id_length :186, enable_dual_filter :231,
+// seq_force_screen_content_tools :240, seq_force_integer_mv :246) plus the
+// order_hint_info triple (enable_order_hint :82, enable_ref_frame_mvs :91,
+// order_hint_bits :94).
+struct SeqHeaderLite {
+    std::uint8_t frameWidthBits;
+    std::uint8_t frameHeightBits;
+    std::uint8_t frameIdNumbersPresentFlag;
+    std::uint8_t deltaFrameIdLength;
+    std::uint8_t frameIdLength;
+    std::uint8_t enableDualFilter;
+    std::uint8_t seqForceScreenContentTools;
+    std::uint8_t seqForceIntegerMv;
+    std::uint8_t enableOrderHint;
+    std::uint8_t enableRefFrameMvs;
+    std::uint8_t orderHintBits;
+};
 // ---------------------------------------------------------------------------
 
 // The SvtAv1EncConfiguration carrier: the fields the reference-object
@@ -255,12 +277,275 @@ struct Scs {
     std::uint32_t superBlockSize;     // :253
     std::uint8_t mfmvEnabled;         // :102
     bool is16bitPipeline;             // :248
+    std::uint16_t picWidthInB64;      // :132
+    std::uint16_t maxInputPadRight;   // :116
+    std::uint16_t maxInputPadBottom;  // :115
+    std::uint16_t filmGrainRandomSeed; // sequence_control_set.h:107
+    SeqHeaderLite seqHeader;          // scs->seq_header (sequence_control_set.h)
     ScsStaticConfig staticConfig;
     SbGeom* sbGeom;                   // :68
     B64Geom* b64Geom;                 // :70
     FrameScaleEvts frameScaleEvts;    // static_config.frame_scale_evts (EbSvtAv1Enc.h:192-197)
     SframePosi sframePosi;            // static_config.sframe_posi (EbSvtAv1Enc.h:199-205)
 };
+
+// EncDecSet (pcs.h), minimal carry: the fields recon_coef_update_param
+// touches. The quantized_coeff pool surfaces are parked with the ctor
+// (the allocation shell).
+struct EncDecSetLite {
+    PicBufferDesc* reconPic;      // EncDecSet.recon_pic
+    PicBufferDesc* reconPic16bit; // EncDecSet.recon_pic_16bit
+    std::uint16_t b64TotalCount;  // EncDecSet.b64_total_count
+};
+
+// recon_coef_update_param (pcs.c:261-293): rebuild the recon-buffer init
+// data from the SCS (the sb_size + 32 border with the superres/resize bump),
+// update the recon descriptors on the 8/16-bit fork and copy the b64 count.
+EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs);
+
+// SuperBlock (coding_unit.h:260-273), minimal carry: the three fields
+// pcs_update_param writes (index :267, org_x :268, org_y :269 - unsigned).
+struct SbPtrLite {
+    std::uint32_t orgX;
+    std::uint32_t orgY;
+    std::uint32_t index;
+};
+
+// PictureControlSet (pcs.h), minimal carry: the fields pcs_update_param
+// (pcs.c:384-456) touches. mi_grid_base is MbModeInfo** and mip is
+// MbModeInfo* (pcs.h:304-305) - opaque to this layer, so the pointers are
+// carried as void* and the reference's pointer-arithmetic element size
+// (sizeof(MbModeInfo)) threads as mipElemSize (named deviation).
+struct PcsCarrier {
+    const Scs* scs;
+    PicBufferDesc* inputFrame16bit; // pcs.h input_frame16bit
+    RestorationInfo rstInfo[3];     // PictureControlSet.rst_info
+    std::uint16_t frameWidth;       // pcs.h:1037
+    std::uint16_t frameHeight;
+    std::uint16_t b64TotalCount;
+    std::uint16_t sbTotalCount;
+    SbPtrLite** sbPtrArray;         // pcs.h:240
+    void** miGridBase;              // pcs.h:304 (MbModeInfo**)
+    void* mip;                      // pcs.h:305 (MbModeInfo*)
+    std::size_t mipElemSize;        // sizeof(MbModeInfo), threaded (named deviation)
+    std::int32_t miStride;          // pcs.h:307
+    std::uint8_t disallow4x4AllFrames; // pcs.h:310
+    std::uint8_t disallow8x8AllFrames; // pcs.h:311
+};
+
+// pcs_update_param (pcs.c:384-456). The restoration-enable decision (the
+// enc_mode_config wn/sg cascade, ported in l16_rdo which l18 cannot link)
+// threads as the enableRestoration parameter (named deviation); enc_mode
+// stays in the signature 1:1 but is consumed only by that threaded decision.
+EbErrorType pcsUpdateParam(PcsCarrier* pcs, std::int8_t encMode, bool enableRestoration);
+
+// SCALE_NUMERATOR (definitions.h:1430).
+constexpr std::uint32_t scaleNumerator = 8;
+
+// FrameSize (av1_structs.h:269-:282), minimal carry: the five fields
+// ppcs_update_param writes.
+struct FrameSizeLite {
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t superresUpscaledWidth;
+    std::uint16_t superresUpscaledHeight;
+    std::uint8_t superresDenominator; // :280
+};
+
+// Av1Common (av1_common.h), minimal carry: the fields ppcs_update_param
+// writes (color_format :68, mi_stride :63, frm_size :86, mi_cols :60,
+// mi_rows :59).
+struct Av1CmLite {
+    std::int32_t colorFormat;
+    std::int32_t miStride;
+    FrameSizeLite frmSize;
+    std::int32_t miCols;
+    std::int32_t miRows;
+};
+
+// PictureParentControlSet (pcs.h), minimal carry: the fields
+// ppcs_update_param (pcs.c:1186-1221) touches.
+struct PpcsCarrier {
+    const Scs* scs;
+    Av1CmLite* av1Cm;
+    PicBufferDesc* chromaDownsampledPic; // ppcs->chroma_downsampled_pic
+    std::uint16_t b64TotalCount;
+    std::uint16_t alignedWidth;
+    std::uint16_t alignedHeight;
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t renderWidth;
+    std::uint16_t renderHeight;
+};
+
+// ppcs_update_param (pcs.c:1186-1221): the chroma_downsampled_pic update
+// gated on color_format >= EB_YUV422 and the frame-geometry copies.
+EbErrorType ppcsUpdateParam(PpcsCarrier* ppcs);
+
+// EncMode (EbSvtAv1Enc.h:45-60), duplicated - l18 cannot link l16 (the
+// SYM1 duplication precedent).
+enum EncMode {
+    ENC_MR = -1,
+    ENC_M0 = 0,
+    ENC_M1 = 1,
+    ENC_M2 = 2,
+    ENC_M3 = 3,
+    ENC_M4 = 4,
+    ENC_M5 = 5,
+    ENC_M6 = 6,
+    ENC_M7 = 7,
+    ENC_M8 = 8,
+    ENC_M9 = 9,
+    ENC_M10 = 10,
+    ENC_M11 = 11,
+    ENC_M12 = 12,
+    ENC_M13 = 13,
+    MAX_ENC_PRESET = ENC_M13,
+};
+
+// SQUARE_PU_COUNT / MAX_SB64_PU_COUNT_NO_8X8 / MAX_SB64_PU_COUNT_WO_16X16
+// (me_sb_results.h:25-27).
+constexpr std::uint32_t squarePuCount = 85;
+constexpr std::uint32_t maxSb64PuCountNo8x8 = 21;
+constexpr std::uint32_t maxSb64PuCountWo16x16 = 5;
+
+// svt_aom_get_enable_me_8x8 (enc_mode_config.c:146-173), duplicated - l18
+// cannot link l16 (the SYM1 duplication precedent).
+std::uint8_t enableMe8x8(EncMode encMode, ResolutionRange inputResolution, bool rtcTune);
+
+// svt_aom_get_enable_me_16x16 (enc_mode_config.c:175-179), duplicated.
+std::uint8_t enableMe16x16(EncMode encMode);
+
+// MotionEstimationData (me_context.h), minimal carry: the field
+// me_update_param writes.
+struct MeDataLite {
+    std::uint16_t b64TotalCount; // me_data->b64_total_count
+};
+
+// me_update_param (pcs.c:1414-1419).
+EbErrorType meUpdateParam(MeDataLite* meData, const Scs* scs);
+
+// The number_of_pus ladder of svt_aom_me_sb_results_ctor (pcs.c:104-110),
+// carved out of the allocation shell for direct testability (named carve,
+// the A10P alloc-size-helper precedent).
+std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bool rtcTune);
+
+// ---------------------------------------------------------------------------
+// encode_context.c spans.
+// ---------------------------------------------------------------------------
+
+// MAX_LAG_BUFFERS (firstpass.h:25).
+constexpr int maxLagBuffers = 35;
+
+// EbHandle (definitions.h:1918) - declared early so the stats ctx can use
+// it (the svt_threads section below repeats the alias identically).
+using EbHandle = void*;
+
+// StatStruct (definitions.h:2155-2161), verbatim fields.
+struct StatStructLite {
+    std::uint64_t poc;
+    std::uint64_t totalNumBits;
+    std::uint8_t qindex;
+    std::uint8_t worstQindex;
+    std::uint8_t temporalLayerIndex;
+};
+
+// FIRSTPASS_STATS (firstpass.h:30-50), verbatim fields.
+struct FirstpassStatsLite {
+    double frame;
+    double codedError;
+    double duration;
+    double count;
+    StatStructLite statStruct;
+};
+
+// STATS_BUFFER_CTX (firstpass.h:58-68), verbatim fields; the mutex is an
+// EbHandle and is left untouched by createStatsBuffer (the OS wall parked).
+struct StatsBufferCtxLite {
+    FirstpassStatsLite* statsInStart;
+    FirstpassStatsLite* statsInEndWrite;
+    FirstpassStatsLite* statsInEnd;
+    FirstpassStatsLite* statsInBufEnd;
+    FirstpassStatsLite* totalStats;
+    FirstpassStatsLite* totalLeftStats;
+    std::int64_t lastFrameAccumulated;
+    EbHandle statsInWriteMutex;
+};
+
+// get_stats_buf_size (encoder.h:119-122).
+int getStatsBufSize(int numLapBuffer, int numLagBuffer);
+
+// svt_av1_twopass_zero_stats (firstpass.c:133-139), duplicated - l18 cannot
+// link the firstpass layer (the SYM1 duplication precedent).
+void twopassZeroStats(FirstpassStatsLite* section);
+
+// create_stats_buffer (encode_context.c:18-49): the stats ring + the two
+// zeroed totals. The EB_MALLOC_ARRAY allocations are the standard heap here
+// (named deviation); the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched).
+EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBufferCtxLite* statsBufContext,
+                              int numLapBuffers);
+
+// EncodeContext (encode_context.h), minimal carry: the scalar fields the
+// ctor's field-init span writes. initial_picture :132,
+// terminating_picture_number :136, enc_mode :147, num_lap_buffers :168,
+// recode_tolerance :175, rc_param_queue_head_index :179, cr_sb_end :184,
+// cr_sb_index :185, frames_since_last_cdf_update :191,
+// picture_decision_reorder_queue_size / pic_mgr_input_pic_list_size (the
+// size_t members the ctor zeroes).
+struct EncCtxLite {
+    bool initialPicture;
+    std::uint64_t terminatingPictureNumber;
+    int encMode;
+    int recodeTolerance;
+    int rcCfgMinCr;
+    int numLapBuffers;
+    std::int32_t rcParamQueueHeadIndex;
+    std::uint32_t crSbEnd;
+    std::uint32_t crSbIndex;
+    std::uint32_t framesSinceLastCdfUpdate;
+    std::size_t pictureDecisionReorderQueueSize;
+    std::size_t picMgrInputPicListSize;
+};
+
+// coded_frames_stats_entry (rc_process.h), minimal carry: the two fields
+// the ctor seeds (picture_number :81, frame_total_bit_actual :82).
+struct CodedFramesStatEntryLite {
+    std::uint64_t pictureNumber;
+    std::int64_t frameTotalBitActual;
+};
+
+// RateControlIntervalParamContext (encode_context.h:46-66), minimal carry:
+// the fourteen fields the ctor's interval init writes.
+struct RcParamQueueEntryLite {
+    std::uint64_t firstPoc;
+    std::uint8_t endOfSeqSeen;
+    std::int32_t processedFrameNumber;
+    std::int32_t size;
+    std::int64_t vbrBitsOffTarget;
+    std::int64_t vbrBitsOffTargetFast;
+    int rollingTargetBits;
+    int rollingActualBits;
+    int rateErrorEstimate;
+    std::int64_t totalActualBits;
+    std::int64_t totalTargetBits;
+    int extendMinq;
+    int extendMaxq;
+    int extendMinqFast;
+};
+
+// The svt_aom_encode_context_ctor field-init span (encode_context.c:101-166),
+// carved from the allocation shell (named carve, the A10P alloc-size-helper
+// precedent). SPEED_CONTROL_INIT_MOD = ENC_M5 (definitions.h:1880).
+EbErrorType encodeContextFieldInit(EncCtxLite* encCtx);
+
+// The ctor's coded-frames ring-slot seed (encode_context.c:134-135).
+void codedFramesStatEntryInit(CodedFramesStatEntryLite* entry, std::uint64_t pictureIndex);
+
+// The ctor's interval-param entry init (encode_context.c:144-157); the
+// reference reads enc_ctx->rc.avg_frame_bandwidth, threaded here as
+// avgFrameBandwidth (named deviation).
+void rcParamQueueEntryInit(RcParamQueueEntryLite* entry, int avgFrameBandwidth);
 
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.
@@ -316,6 +601,11 @@ EbErrorType deriveInputResolution(ResolutionRange* inputResolution, std::uint32_
 // the src pointer is non-null. The carrier's non-carried SCS members are
 // named-parked (the full SCS field surface).
 EbErrorType copySequenceControlSet(Scs* dst, const Scs* src);
+
+// svt_sequence_control_set_ctor (sequence_control_set.c:69-107) minus the
+// dctor hook (the lifecycle shell is parked, named): b64_geom = NULL, the
+// film-grain seed 7391 and the sequence-header defaults.
+EbErrorType scsCtorDefaults(Scs* scs);
 
 // ---------------------------------------------------------------------------
 // pic_buffer_desc.c spans: the layout math.

@@ -1567,3 +1567,531 @@ TEST_CASE("runOnce runs exactly once across repeated and concurrent calls") {
     }
     CHECK(onceCounter == 1);
 }
+
+// ---------------------------------------------------------------------------
+// Slice S1: recon_coef_update_param (pcs.c:261-293): the EncDecSet param
+// update for changing the resolution on the fly. The carrier holds exactly
+// the three EncDecSet fields the span touches (recon_pic, recon_pic_16bit,
+// b64_total_count); scs is consumed at max_input_luma_width/height,
+// encoder_bit_depth, static_config.encoder_color_format, sb_size,
+// static_config.superres_mode/resize_mode, is_16bit_pipeline, b64_total_count.
+// SVT_EFFECTIVE_BIT_DEPTH is the identity macro in the pinned build
+// (EbConfigMacros.h:292-294, CONFIG_ENABLE_HIGH_BIT_DEPTH 1), so
+// is_16bit == (encoder_bit_depth > 8); SVT_EFFECTIVE_IS_16BIT_PIPELINE is
+// likewise identity (:294).
+// ---------------------------------------------------------------------------
+
+static l18_picmgmt::Scs makeS1Scs() {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = 960;
+    scs.maxInputLumaHeight = 540;
+    scs.encoderBitDepth = 8;
+    scs.sbSize = 64;
+    scs.b64TotalCount = 77;
+    scs.is16bitPipeline = false;
+    scs.staticConfig.encoderColorFormat = l18_picmgmt::EB_YUV420;
+    scs.staticConfig.superresMode = l18_picmgmt::superresNone;
+    scs.staticConfig.resizeMode = l18_picmgmt::resizeNone;
+    return scs;
+}
+
+TEST_CASE("reconCoefUpdateParam 8-bit no-scale updates recon and copies b64 count") {
+    l18_picmgmt::PicBufferDesc recon = {};
+    l18_picmgmt::PicBufferDesc recon16 = {};
+    l18_picmgmt::EncDecSetLite ed = {};
+    ed.reconPic = &recon;
+    ed.reconPic16bit = &recon16;
+    ed.b64TotalCount = 1;
+    l18_picmgmt::Scs scs = makeS1Scs();
+    CHECK(l18_picmgmt::reconCoefUpdateParam(&ed, &scs) == l18_picmgmt::EB_ErrorNone);
+    // The 8-bit path updates recon_pic FIRST (:282), then the 16-bit one ONLY
+    // when the pipeline is 16-bit (:283-286) - here it is not, so recon16 is
+    // untouched (still its poisoned pre-state) and recon carries the init data.
+    CHECK(recon.maxWidth == 960);
+    CHECK(recon.maxHeight == 540);
+    CHECK(recon.bitDepth == l18_picmgmt::EB_EIGHT_BIT);
+    CHECK(recon.colorFormat == l18_picmgmt::EB_YUV420);
+    CHECK(recon.bufferEnableMask == l18_picmgmt::PICTURE_BUFFER_DESC_FULL_MASK);
+    CHECK(recon.border == 64 + 32); // sb_size + 32, no superres/resize bump
+    CHECK(recon.packedFlag == false); // split_mode = false -> packed_flag false
+    CHECK(recon16.maxWidth == 0); // untouched: poisoned zero-init stays
+    CHECK(ed.b64TotalCount == 77);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S2: pcs_update_param (pcs.c:384-456): the PictureControlSet param
+// update for changing the resolution on the fly. Carriers hold exactly the
+// consumed fields; the restoration-enable decision (the enc_mode_config
+// wn/sg cascade, ported in l16 which l18 cannot link) is THREADED as the
+// enableRestoration parameter (named deviation); enc_mode stays in the
+// signature 1:1 but is consumed only by that threaded decision.
+// ---------------------------------------------------------------------------
+
+// Independent oracle for the SuperBlock raster walk (pcs.c:434-442): org
+// advances raster-order, x wrapping at picture_sb_w - 1.
+struct SbWalkExpect {
+    std::uint32_t orgX;
+    std::uint32_t orgY;
+    std::uint32_t index;
+};
+
+static std::vector<SbWalkExpect> expectedSbWalk(std::uint32_t width, std::uint32_t height, std::uint32_t sbSize) {
+    const std::uint32_t sbW = (width + sbSize - 1) / sbSize;
+    const std::uint32_t sbH = (height + sbSize - 1) / sbSize;
+    std::vector<SbWalkExpect> out;
+    std::uint32_t ox = 0, oy = 0;
+    for (std::uint32_t i = 0; i < sbW * sbH; ++i) {
+        out.push_back({ox * sbSize, oy * sbSize, i});
+        oy = (ox == sbW - 1) ? oy + 1 : oy;
+        ox = (ox == sbW - 1) ? 0 : ox + 1;
+    }
+    return out;
+}
+
+static void runPcsUpdateCase(std::uint32_t width, std::uint32_t height, std::uint32_t sbSize, int disallow4,
+                             int disallow8, bool enableRestoration, bool input16bit, bool pipeline16bit) {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = static_cast<std::uint16_t>(width);
+    scs.maxInputLumaHeight = static_cast<std::uint16_t>(height);
+    scs.encoderBitDepth = input16bit ? 10 : 8;
+    scs.sbSize = static_cast<std::uint16_t>(sbSize);
+    scs.superBlockSize = sbSize;
+    scs.b64TotalCount = 4321;
+    scs.sbTotalCount = 8765;
+    scs.is16bitPipeline = pipeline16bit;
+    scs.staticConfig.encoderColorFormat = l18_picmgmt::EB_YUV420;
+
+    const std::uint32_t sbW = (width + sbSize - 1) / sbSize;
+    const std::uint32_t sbH = (height + sbSize - 1) / sbSize;
+    const std::uint32_t allSb = sbW * sbH;
+    const std::uint32_t miDimW = sbW * (sbSize >> 2);
+    const std::uint32_t miDimH = sbH * (sbSize >> 2);
+
+    std::vector<l18_picmgmt::SbPtrLite> sbObjs(allSb);
+    std::memset(sbObjs.data(), 0xAB, sbObjs.size() * sizeof(l18_picmgmt::SbPtrLite));
+    std::vector<l18_picmgmt::SbPtrLite*> sbPtrs(allSb);
+    for (std::uint32_t i = 0; i < allSb; ++i) sbPtrs[i] = &sbObjs[i];
+
+    // Poison the mi arrays, then map through a dummy 16-byte MbModeInfo.
+    const std::size_t miElem = 16;
+    std::vector<std::uint8_t> mipBuf(miElem * ((miDimW >> (disallow4 + disallow8)) * (miDimH >> (disallow4 + disallow8)) + 1), 0);
+    std::vector<void*> miGrid(miDimW * miDimH, reinterpret_cast<void*>(static_cast<std::uintptr_t>(0xDEADBEEF)));
+
+    l18_picmgmt::PcsCarrier pcs = {};
+    pcs.scs = &scs;
+    pcs.rstInfo[0].restorationUnitSize = -1;
+    pcs.rstInfo[1].restorationUnitSize = -2;
+    pcs.rstInfo[2].restorationUnitSize = -3;
+    pcs.sbPtrArray = sbPtrs.data();
+    pcs.miGridBase = miGrid.data();
+    pcs.mip = mipBuf.data();
+    pcs.mipElemSize = miElem;
+    pcs.disallow4x4AllFrames = static_cast<std::uint8_t>(disallow4);
+    pcs.disallow8x8AllFrames = static_cast<std::uint8_t>(disallow8);
+
+    l18_picmgmt::PicBufferDesc input16 = {};
+    input16.maxWidth = 0x1234; // poison: only touched on the 16-bit fork
+    pcs.inputFrame16bit = &input16;
+
+    CHECK(l18_picmgmt::pcsUpdateParam(&pcs, 5, enableRestoration) == l18_picmgmt::EB_ErrorNone);
+
+    // Field copies (pcs.c:422-425, :432, :454).
+    CHECK(pcs.frameWidth == width);
+    CHECK(pcs.frameHeight == height);
+    CHECK(pcs.b64TotalCount == 4321);
+    CHECK(pcs.sbTotalCount == 8765); // copied from scs, NOT all_sb (:432)
+    CHECK(pcs.miStride == static_cast<std::int32_t>(miDimW));
+
+    // The 16-bit input update fork (:409-411). NOTE: svt_picture_buffer_
+    // desc_update (pic_buffer_desc.c:192-:219) does NOT write bit_depth or
+    // buffer_enable_mask - only the layout fields.
+    if (input16bit || pipeline16bit) {
+        CHECK(input16.maxWidth == width);
+        CHECK(input16.border == sbSize + 32); // no superres bump in this span
+        CHECK(input16.yStride == width + 2 * (sbSize + 32));
+    } else {
+        CHECK(input16.maxWidth == 0x1234); // untouched
+    }
+
+    // The restoration fork (:412-421): the threaded decision gates the
+    // set_restoration_unit_size call.
+    if (enableRestoration) {
+        CHECK(pcs.rstInfo[0].restorationUnitSize == 256);
+        CHECK(pcs.rstInfo[1].restorationUnitSize == 256);
+        CHECK(pcs.rstInfo[2].restorationUnitSize == 256);
+    } else {
+        CHECK(pcs.rstInfo[0].restorationUnitSize == -1);
+        CHECK(pcs.rstInfo[1].restorationUnitSize == -2);
+        CHECK(pcs.rstInfo[2].restorationUnitSize == -3);
+    }
+
+    // The SB raster walk, against the independent oracle.
+    const std::vector<SbWalkExpect> expect = expectedSbWalk(width, height, sbSize);
+    for (std::uint32_t i = 0; i < allSb; ++i) {
+        CHECK(sbObjs[i].orgX == expect[i].orgX);
+        CHECK(sbObjs[i].orgY == expect[i].orgY);
+        CHECK(sbObjs[i].index == expect[i].index);
+    }
+
+    // The mi-grid mapping (:444-453): mip_idx = ((mi_h>>d)*(mi_stride>>d)) +
+    // (mi_w>>d); the grid slot holds mip + mip_idx as a byte address.
+    const std::uint32_t d = static_cast<std::uint32_t>(disallow4 + disallow8);
+    for (std::uint32_t miH = 0; miH < miDimH; ++miH) {
+        for (std::uint32_t miW = 0; miW < miDimW; ++miW) {
+            const std::uint32_t gridIdx = miH * miDimW + miW;
+            const std::uint32_t mipIdx = ((miH >> d) * (miDimW >> d)) + (miW >> d);
+            const std::uintptr_t got = reinterpret_cast<std::uintptr_t>(miGrid[gridIdx]);
+            const std::uintptr_t want = reinterpret_cast<std::uintptr_t>(mipBuf.data()) + mipIdx * miElem;
+            if (got != want) {
+                CHECK(got == want);
+                return;
+            }
+        }
+    }
+    CHECK(true);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S3: ppcs_update_param (pcs.c:1186-1221): the PictureParentControlSet
+// param update. Av1Common/FrameSize carriers hold exactly the consumed
+// fields (av1_structs.h:269-:282, av1_common.h:59-:68).
+// ---------------------------------------------------------------------------
+
+static l18_picmgmt::Scs makeS3Scs(std::uint16_t w, std::uint16_t h, std::uint16_t padR, std::uint16_t padB,
+                                  std::uint16_t border, std::uint16_t picWInB64) {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = w;
+    scs.maxInputLumaHeight = h;
+    scs.b64TotalCount = 4321;
+    scs.picWidthInB64 = picWInB64;
+    scs.maxInputPadRight = padR;
+    scs.maxInputPadBottom = padB;
+    scs.border = border;
+    return scs;
+}
+
+TEST_CASE("ppcsUpdateParam copies the frame geometry and gates chroma on 422") {
+    // (a) The 420 path: no chroma_downsampled_pic update, geometry only.
+    l18_picmgmt::Scs scs = makeS3Scs(960, 544, 8, 16, 80, 15);
+    l18_picmgmt::Av1CmLite cm = {};
+    cm.colorFormat = l18_picmgmt::EB_YUV420;
+    cm.miStride = -77;
+    cm.frmSize.frameWidth = 0x1111;
+    cm.frmSize.superresDenominator = 0x22;
+    l18_picmgmt::PicBufferDesc chroma = {};
+    chroma.maxWidth = 0x3333; // poison: must stay untouched on the 420 path
+    l18_picmgmt::PpcsCarrier ppcs = {};
+    ppcs.scs = &scs;
+    ppcs.av1Cm = &cm;
+    ppcs.chromaDownsampledPic = &chroma;
+    ppcs.b64TotalCount = 1;
+    ppcs.alignedWidth = 0x4444;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ppcs.b64TotalCount == 4321);
+    CHECK(cm.miStride == 15 * 16); // scs->pic_width_in_b64 * (BLOCK_SIZE_64/4)
+    CHECK(cm.frmSize.frameWidth == 960 - 8);
+    CHECK(cm.frmSize.frameHeight == 544 - 16);
+    CHECK(cm.frmSize.superresUpscaledWidth == 960 - 8);
+    CHECK(cm.frmSize.superresUpscaledHeight == 544 - 16);
+    CHECK(cm.frmSize.superresDenominator == 8); // SCALE_NUMERATOR (definitions.h:1430)
+    CHECK(cm.miCols == 960 >> 2);
+    CHECK(cm.miRows == 544 >> 2);
+    CHECK(ppcs.alignedWidth == 960);
+    CHECK(ppcs.alignedHeight == 544);
+    CHECK(ppcs.frameWidth == 960);
+    CHECK(ppcs.frameHeight == 544);
+    CHECK(ppcs.renderWidth == 960);
+    CHECK(ppcs.renderHeight == 544);
+    CHECK(chroma.maxWidth == 0x3333); // untouched: color_format < EB_YUV422
+
+    // (b) The 422 path: the chroma_downsampled_pic update fires with the
+    // 8-bit/CHROMA-mask/420 init data (:1191-:1199).
+    l18_picmgmt::Scs scs422 = makeS3Scs(640, 480, 0, 0, 64, 10);
+    l18_picmgmt::Av1CmLite cm422 = {};
+    cm422.colorFormat = l18_picmgmt::EB_YUV422;
+    l18_picmgmt::PicBufferDesc chroma422 = {};
+    l18_picmgmt::PpcsCarrier ppcs422 = {};
+    ppcs422.scs = &scs422;
+    ppcs422.av1Cm = &cm422;
+    ppcs422.chromaDownsampledPic = &chroma422;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs422) == l18_picmgmt::EB_ErrorNone);
+    CHECK(chroma422.maxWidth == 640);
+    CHECK(chroma422.maxHeight == 480);
+    CHECK(chroma422.border == 64);
+    CHECK(chroma422.yStride == 640 + 2 * 64);
+    // svt_picture_buffer_desc_update writes LAYOUT only - bit_depth,
+    // color_format and buffer_enable_mask are NOT written
+    // (pic_buffer_desc.c:192-:219), so the init data's 8-bit / CHROMA_MASK /
+    // EB_YUV420 entries cannot be observed on the descriptor.
+
+    // (c) The 444 path takes the same branch (>= EB_YUV422).
+    l18_picmgmt::Av1CmLite cm444 = {};
+    cm444.colorFormat = l18_picmgmt::EB_YUV444;
+    l18_picmgmt::PicBufferDesc chroma444 = {};
+    l18_picmgmt::PpcsCarrier ppcs444 = {};
+    ppcs444.scs = &scs422;
+    ppcs444.av1Cm = &cm444;
+    ppcs444.chromaDownsampledPic = &chroma444;
+    CHECK(l18_picmgmt::ppcsUpdateParam(&ppcs444) == l18_picmgmt::EB_ErrorNone);
+    CHECK(chroma444.maxWidth == 640);
+    CHECK(chroma444.yStride == 640 + 2 * 64);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S4: me_update_param (pcs.c:1414-1419) + the number_of_pus ladder
+// carved out of svt_aom_me_sb_results_ctor (pcs.c:104-110, named carve from
+// the allocation shell, the A10P alloc-size-helper precedent) + the
+// enable_me_8x8/16x16 getters duplicated from enc_mode_config.c:146-179
+// (l18 cannot link l16, the SYM1 duplication precedent).
+// ---------------------------------------------------------------------------
+
+// Independent SECOND transcription of enc_mode_config.c:146-173, the test
+// is the authority over the port (the A3M oracle pattern).
+static int oracleEnableMe8x8(int encMode, int res, bool rtc) {
+    if (rtc) {
+        if (encMode <= 8 /*ENC_M8*/) {
+            return res <= 3 /*INPUT_SIZE_720p_RANGE*/ ? 1 : 0;
+        }
+        return 0;
+    }
+    if (encMode <= 5 /*ENC_M5*/) return 1;
+    if (encMode <= 8 /*ENC_M8*/) return res <= 3 ? 1 : 0;
+    return 0;
+}
+
+TEST_CASE("meUpdateParam copies the b64 count") {
+    l18_picmgmt::MeDataLite meData = {};
+    meData.b64TotalCount = 1;
+    l18_picmgmt::Scs scs = {};
+    scs.b64TotalCount = 4321;
+    CHECK(l18_picmgmt::meUpdateParam(&meData, &scs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(meData.b64TotalCount == 4321);
+}
+
+TEST_CASE("meSbResultsPuCount ladder enumerated against the second transcription") {
+    // The three arms (pcs.c:106-110): 16x16 ME on -> SQUARE_PU_COUNT 85;
+    // else 8x8 ME on -> MAX_SB64_PU_COUNT_NO_8X8 21; else
+    // MAX_SB64_PU_COUNT_WO_16X16 5 (me_sb_results.h:25-27).
+    for (int mode = -1; mode <= 13; ++mode) {
+        for (int res = 0; res <= 6; ++res) {
+            for (int rtc = 0; rtc <= 1; ++rtc) {
+                const int me8 = oracleEnableMe8x8(mode, res, rtc != 0);
+                const int expect = (l18_picmgmt::enableMe16x16(static_cast<l18_picmgmt::EncMode>(mode)) != 0)
+                    ? (me8 != 0 ? l18_picmgmt::squarePuCount
+                                : l18_picmgmt::maxSb64PuCountNo8x8)
+                    : l18_picmgmt::maxSb64PuCountWo16x16;
+                const std::uint32_t got = l18_picmgmt::meSbResultsPuCount(
+                    static_cast<l18_picmgmt::EncMode>(mode), static_cast<l18_picmgmt::ResolutionRange>(res),
+                    rtc != 0);
+                if (got != static_cast<std::uint32_t>(expect)) {
+                    CHECK_MESSAGE(got == expect, "mode=" << mode << " res=" << res << " rtc=" << rtc);
+                    return;
+                }
+            }
+        }
+    }
+    CHECK(true);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S5: svt_sequence_control_set_ctor (sequence_control_set.c:69-107)
+// minus the dctor hook (the lifecycle shell is parked): b64_geom = NULL,
+// film_grain_random_seed = 7391, and the sequence-header defaults that
+// write_sequence_header may consume before the first picture.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("scsCtorDefaults writes the sequence-header defaults and the seed") {
+    l18_picmgmt::Scs scs = {};
+    scs.b64Geom = reinterpret_cast<l18_picmgmt::B64Geom*>(0x1); // poison
+    scs.filmGrainRandomSeed = 0xFFFF;
+    scs.seqHeader.frameWidthBits = 0;
+    scs.seqHeader.frameIdNumbersPresentFlag = 0xFF;
+    scs.seqHeader.seqForceScreenContentTools = 0xEE;
+    scs.seqHeader.enableOrderHint = 0;
+    CHECK(l18_picmgmt::scsCtorDefaults(&scs) == l18_picmgmt::EB_ErrorNone);
+    CHECK(scs.b64Geom == nullptr);
+    CHECK(scs.filmGrainRandomSeed == 7391);
+    // The defaults (sequence_control_set.c:83-:105), verbatim values:
+    CHECK(scs.seqHeader.frameWidthBits == 16);
+    CHECK(scs.seqHeader.frameHeightBits == 16);
+    CHECK(scs.seqHeader.frameIdNumbersPresentFlag == 0);
+    CHECK(scs.seqHeader.frameIdLength == 15); // FRAME_ID_LENGTH (definitions.h:1447)
+    CHECK(scs.seqHeader.deltaFrameIdLength == 14); // DELTA_FRAME_ID_LENGTH (:1448)
+    CHECK(scs.seqHeader.enableDualFilter == 0);
+    CHECK(scs.seqHeader.seqForceScreenContentTools == 2);
+    CHECK(scs.seqHeader.seqForceIntegerMv == 2);
+    CHECK(scs.seqHeader.enableRefFrameMvs == 1);
+    CHECK(scs.seqHeader.enableOrderHint == 1);
+    CHECK(scs.seqHeader.orderHintBits == 7);
+}
+
+// ---------------------------------------------------------------------------
+// Slice S6: create_stats_buffer (encode_context.c:18-49) + get_stats_buf_size
+// (encoder.h:119-122) + the svt_av1_twopass_zero_stats duplicate
+// (firstpass.c:133-139). The EB_MALLOC_ARRAY allocations are the standard
+// heap here (named deviation); the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("getStatsBufSize prefers the lookahead count else the lag count") {
+    // (num_lap_buffer > 0 ? num_lap_buffer + 1 : num_lag_buffer)
+    CHECK(l18_picmgmt::getStatsBufSize(0, 35) == 35);
+    CHECK(l18_picmgmt::getStatsBufSize(2, 35) == 3);
+    CHECK(l18_picmgmt::getStatsBufSize(7, 35) == 8);
+    CHECK(l18_picmgmt::getStatsBufSize(1, 0) == 2);
+}
+
+TEST_CASE("twopassZeroStats zeroes the section and pins duration at 1.0") {
+    l18_picmgmt::FirstpassStatsLite st = {};
+    st.frame = 1.5;
+    st.codedError = 2.5;
+    st.duration = 99.0;
+    st.count = 4.0;
+    st.statStruct.poc = 0xDEAD;
+    l18_picmgmt::twopassZeroStats(&st);
+    CHECK(st.frame == 0.0);
+    CHECK(st.codedError == 0.0);
+    CHECK(st.count == 0.0);
+    CHECK(st.duration == 1.0); // NOT zeroed: duration = 1.0 (firstpass.c:137)
+    CHECK(st.statStruct.poc == 0); // memset of the StatStruct
+}
+
+TEST_CASE("createStatsBuffer wires the ring pointers and zeroes the totals") {
+    l18_picmgmt::StatsBufferCtxLite ctx = {};
+    ctx.lastFrameAccumulated = 0x77; // poison: must be overwritten with -1
+    ctx.statsInStart = reinterpret_cast<l18_picmgmt::FirstpassStatsLite*>(0x1);
+    l18_picmgmt::FirstpassStatsLite* frameStats = nullptr;
+
+    CHECK(l18_picmgmt::createStatsBuffer(&frameStats, &ctx, 0) == l18_picmgmt::EB_ErrorNone);
+    // num_lap_buffers 0 -> size = MAX_LAG_BUFFERS 35 (firstpass.h:25).
+    CHECK(ctx.statsInStart == frameStats);
+    CHECK(ctx.statsInEndWrite == ctx.statsInStart);
+    CHECK(ctx.statsInEnd == ctx.statsInStart);
+    CHECK(ctx.statsInBufEnd == ctx.statsInStart + 35);
+    CHECK(ctx.lastFrameAccumulated == -1);
+    CHECK(ctx.totalLeftStats != nullptr);
+    CHECK(ctx.totalStats != nullptr);
+    // The two totals start zeroed (svt_av1_twopass_zero_stats semantics).
+    CHECK(ctx.totalLeftStats->duration == 1.0);
+    CHECK(ctx.totalStats->frame == 0.0);
+    delete[] frameStats;
+    delete ctx.totalLeftStats;
+    delete ctx.totalStats;
+
+    // The lookahead fork: 2 lap buffers -> 3 entries.
+    l18_picmgmt::StatsBufferCtxLite ctx2 = {};
+    l18_picmgmt::FirstpassStatsLite* frameStats2 = nullptr;
+    CHECK(l18_picmgmt::createStatsBuffer(&frameStats2, &ctx2, 2) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ctx2.statsInBufEnd == ctx2.statsInStart + 3);
+    CHECK(ctx2.lastFrameAccumulated == -1);
+    delete[] frameStats2;
+    delete ctx2.totalLeftStats;
+    delete ctx2.totalStats;
+}
+
+// ---------------------------------------------------------------------------
+// Slice S7: the svt_aom_encode_context_ctor field/queue-entry init arithmetic
+// (encode_context.c:101-166), carved from the allocation shell (named carve,
+// the A10P alloc-size-helper precedent). SPEED_CONTROL_INIT_MOD = ENC_M5
+// (definitions.h:1880); terminating_picture_number = ~0u (:118).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("encodeContextFieldInit writes the ctor's scalar defaults") {
+    l18_picmgmt::EncCtxLite ctx = {};
+    ctx.initialPicture = false;
+    ctx.terminatingPictureNumber = 12345;
+    ctx.encMode = -99;
+    ctx.recodeTolerance = 0xEEEE;
+    ctx.numLapBuffers = 0xEEEE;
+    ctx.rcParamQueueHeadIndex = 0xEEEE;
+    ctx.crSbEnd = 0xEEEE;
+    ctx.crSbIndex = 0xEEEE;
+    ctx.framesSinceLastCdfUpdate = 0xEEEE;
+    CHECK(l18_picmgmt::encodeContextFieldInit(&ctx) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ctx.pictureDecisionReorderQueueSize == 0); // :101
+    CHECK(ctx.picMgrInputPicListSize == 0);          // :105
+    CHECK(ctx.initialPicture == true);               // :115
+    CHECK(ctx.terminatingPictureNumber == 0xFFFFFFFFu); // ~0u (:118)
+    CHECK(ctx.encMode == 5);                         // SPEED_CONTROL_INIT_MOD = ENC_M5 (:120)
+    CHECK(ctx.recodeTolerance == 25);                // :121
+    CHECK(ctx.rcCfgMinCr == 0);                      // :122
+    CHECK(ctx.numLapBuffers == 0);                   // :124 ("lap not supported for now")
+    CHECK(ctx.rcParamQueueHeadIndex == 0);           // :159
+    CHECK(ctx.crSbEnd == 0);                         // :160
+    CHECK(ctx.crSbIndex == 0);                       // :161
+    CHECK(ctx.framesSinceLastCdfUpdate == 0);        // :162
+}
+
+TEST_CASE("codedFramesStatEntryInit seeds the ring slot") {
+    l18_picmgmt::CodedFramesStatEntryLite entry = {};
+    entry.pictureNumber = 0xEE;
+    entry.frameTotalBitActual = 0xEE;
+    l18_picmgmt::codedFramesStatEntryInit(&entry, 17);
+    CHECK(entry.pictureNumber == 17);           // :134
+    CHECK(entry.frameTotalBitActual == -1);     // :135
+    l18_picmgmt::codedFramesStatEntryInit(&entry, 0);
+    CHECK(entry.pictureNumber == 0);
+}
+
+TEST_CASE("rcParamQueueEntryInit seeds all fourteen interval fields") {
+    l18_picmgmt::RcParamQueueEntryLite entry = {};
+    entry.firstPoc = 0xEE;
+    entry.processedFrameNumber = 0xEE;
+    entry.size = 0xEE;
+    entry.endOfSeqSeen = 0xEE;
+    entry.vbrBitsOffTarget = 0xEE;
+    entry.vbrBitsOffTargetFast = 0xEE;
+    entry.rollingTargetBits = 0xEE;
+    entry.rollingActualBits = 0xEE;
+    entry.rateErrorEstimate = 0xEE;
+    entry.totalActualBits = 0xEE;
+    entry.totalTargetBits = 0xEE;
+    entry.extendMinq = 0xEE;
+    entry.extendMaxq = 0xEE;
+    entry.extendMinqFast = 0xEE;
+    l18_picmgmt::rcParamQueueEntryInit(&entry, 1234);
+    CHECK(entry.firstPoc == 0);                    // :144
+    CHECK(entry.processedFrameNumber == 0);        // :145
+    CHECK(entry.size == -1);                       // :146
+    CHECK(entry.endOfSeqSeen == 0);                // :147
+    CHECK(entry.vbrBitsOffTarget == 0);            // :148
+    CHECK(entry.vbrBitsOffTargetFast == 0);        // :149
+    CHECK(entry.rollingTargetBits == 1234);        // :150 = rc.avg_frame_bandwidth
+    CHECK(entry.rollingActualBits == 1234);        // :151
+    CHECK(entry.rateErrorEstimate == 0);           // :152
+    CHECK(entry.totalActualBits == 0);             // :153
+    CHECK(entry.totalTargetBits == 0);             // :154
+    CHECK(entry.extendMinq == 0);                  // :155
+    CHECK(entry.extendMaxq == 0);                  // :156
+    CHECK(entry.extendMinqFast == 0);              // :157
+    // The avg_frame_bandwidth parameter is threaded per the reference's
+    // enc_ctx->rc.avg_frame_bandwidth read - verify a different seed value.
+    l18_picmgmt::rcParamQueueEntryInit(&entry, -7);
+    CHECK(entry.rollingTargetBits == -7);
+    CHECK(entry.rollingActualBits == -7);
+}
+
+TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
+    runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
+}
+
+TEST_CASE("pcsUpdateParam ragged 160x144 with disallow forks and 16-bit pipeline") {
+    runPcsUpdateCase(160, 144, 64, 1, 0, true, false, true);
+    runPcsUpdateCase(160, 144, 64, 0, 1, false, true, false);
+}
+
+TEST_CASE("pcsUpdateParam exhaustive small-geometry enumeration") {
+    for (std::uint32_t w : {1u, 63u, 64u, 65u, 128u, 129u, 256u}) {
+        for (std::uint32_t h : {1u, 63u, 64u, 65u, 128u, 129u}) {
+            for (std::uint32_t sb : {64u, 128u}) {
+                for (int d4 = 0; d4 <= 1; ++d4) {
+                    for (int d8 = 0; d8 <= 1; ++d8) {
+                        for (int er = 0; er <= 1; ++er) {
+                            runPcsUpdateCase(w, h, sb, d4, d8, er != 0, false, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
