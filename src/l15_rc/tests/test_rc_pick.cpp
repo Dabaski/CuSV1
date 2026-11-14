@@ -187,3 +187,196 @@ TEST_CASE("calc_active_best_quality_no_stats_cbr INTER path picks the best ref")
     for (int i = 0; i < 2; ++i) expect2 = (expect2 + awq + 1) / 2;
     CHECK(q2 == expect2);
 }
+
+// ---- A9E S8: rc_vbr_cbr.c rc_pick_q_and_bounds_no_stats_cbr
+// (:1002-1065) - the one-pass CBR q picker (QFACTOR = 1.1, :1000).
+// The composition walks the landed callees (calc_active_worst_quality_
+// no_stats_cbr, calc_active_best_quality_no_stats_cbr, the clamps,
+// av1_rc_regulate_q, the QFACTOR/refresh blend); the wiring oracle
+// recomputes the same chain from the landed callees, and the routing
+// arms get their own exact pins.
+
+namespace {
+
+l15_rc::RcControl makeRc8() {
+    l15_rc::RcControl rc{};
+    rc.bestQuality = 10;
+    rc.worstQuality = 200;
+    rc.activeWorstQuality = 100;
+    rc.avgFrameQindex[0] = 120;
+    rc.avgFrameQindex[1] = 120;
+    rc.optimalBufferLevel = 80000;
+    rc.bufferLevel = 80000;
+    rc.startingBufferLevel = 80000;
+    rc.avgFrameBandwidth = 50000;
+    rc.maxFrameBandwidth = 100000;
+    rc.framesSinceKey = 5;
+    rc.kfBoost = 400;
+    rc.gfuBoost = 300;
+    rc.thisKeyFrameForced = 0;
+    rc.lastBoostedQindex = 33;
+    rc.arfQ = 0;
+    return rc;
+}
+
+l15_rc::PcsCarrier makePcs8() {
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = 1;  // INTER
+    pcs.sliceType = l15_rc::kBslice;
+    pcs.pictureNumber = 10;
+    pcs.temporalLayerIndex = 1;
+    pcs.refList0CountTry = 1;
+    pcs.refList1CountTry = 0;
+    pcs.frameWidth = 1920;
+    pcs.frameHeight = 1080;
+    pcs.encoderBitDepth = 8;
+    pcs.frameOffset = 3;
+    pcs.thisFrameTarget = 50000;
+    pcs.updateType = l15_rc::kSvtAv1LfUpdate;
+    pcs.scClass1 = false;
+    return pcs;
+}
+
+l15_rc::CbrRefView makeRef8() {
+    return l15_rc::CbrRefView{l15_rc::kBslice, 1, 8};
+}
+
+int clampI(int v, int lo, int hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+}  // namespace
+
+TEST_CASE("rc_pick_q_and_bounds_no_stats_cbr matches the wiring oracle on a plain INTER frame") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl = makeRc8();
+    rc::PcsCarrier pcs = makePcs8();
+    l15_rc::CbrRefView refs[1];
+    refs[0] = makeRef8();
+    const std::uint8_t refQ[1] = {100};
+    rc::RcConfig rcCfg{};
+    rcCfg.mode = l15_rc::kRcCbr;
+    rcCfg.maxQpAllowed = 63;
+    rcCfg.minQpAllowed = 0;
+
+    const int q = rc::rcPickQAndBoundsNoStatsCbr(rcCtl, rcCfg, pcs, refs, refQ, nullptr, nullptr, 0, -1);
+
+    // The wiring oracle (the landed callees, the reference's own order).
+    const int awq0 = rc::calcActiveWorstQualityNoStatsCbr(rcCtl, pcs, 0);
+    const int abq0 = rc::calcActiveBestQualityNoStatsCbr(pcs, rcCtl, awq0, 1920, 1080, refs, refQ, nullptr,
+                                                         nullptr, 8);
+    const int abq = clampI(abq0, rcCtl.bestQuality, rcCtl.worstQuality);
+    const int awq = clampI(awq0, abq, rcCtl.worstQuality);
+    CHECK(pcs.bottomIndex == abq);
+    CHECK(pcs.topIndex == awq);
+    const int qExp = rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, abq, awq, 1920, 1080);
+    // ip = -1 -> the intra-refresh blend never runs.
+    CHECK(q == qExp);
+}
+
+TEST_CASE("rc_pick_q_and_bounds_no_stats_cbr routes the forced-key and max-rate arms") {
+    namespace rc = l15_rc;
+    // The forced-key arm: q = last_boosted_qindex, no regulate_q.
+    {
+        rc::RcControl rcCtl = makeRc8();
+        rcCtl.thisKeyFrameForced = 1;
+        rc::PcsCarrier pcs = makePcs8();
+        pcs.frameType = 0;  // KEY
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rcCfg.maxQpAllowed = 63;
+        rcCfg.minQpAllowed = 0;
+        const int q = rc::rcPickQAndBoundsNoStatsCbr(rcCtl, rcCfg, pcs, nullptr, nullptr, nullptr, nullptr, 0,
+                                                     -1);
+        CHECK(q == 33);
+        // The KEY + forced gate: the top_index qdelta arm is skipped -
+        // top_index is the plain clamp of the two active qualities.
+        const int awq0 = rc::calcActiveWorstQualityNoStatsCbr(rcCtl, pcs, 0);
+        const int abq0 = rc::calcActiveBestQualityNoStatsCbr(pcs, rcCtl, awq0, 1920, 1080, nullptr, nullptr,
+                                                             nullptr, nullptr, 8);
+        const int abq = clampI(abq0, rcCtl.bestQuality, rcCtl.worstQuality);
+        CHECK(pcs.topIndex == clampI(awq0, abq, rcCtl.worstQuality));
+    }
+    // The max-rate special case: regulate_q lands above top_index with
+    // this_frame_target >= max_frame_bandwidth -> top_index = q. The
+    // fixture: the buffer sits above optimal (active_worst ~109 = top)
+    // while the q1Frame resonance clamp in adjust_q_cbr RAISES the
+    // regulating result back toward q1_frame (190 - max_delta) - the
+    // only way q exceeds the clamped active_worst (adjust_q_cbr clamps
+    // to rc.worst_quality, not the active one).
+    {
+        rc::RcControl rcCtl = makeRc8();
+        rcCtl.bufferLevel = 1000000;
+        rcCtl.maximumBufferSize = 1200000;
+        rcCtl.q1Frame = 190;
+        rcCtl.prevAvgFrameBandwidth = 50000;  // no bandwidth change -> the clamp runs
+        rc::PcsCarrier pcs = makePcs8();
+        pcs.thisFrameTarget = 200000000;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rcCfg.maxQpAllowed = 63;
+        rcCfg.minQpAllowed = 0;
+        l15_rc::CbrRefView refs[1];
+        refs[0] = makeRef8();
+        const std::uint8_t refQ[1] = {100};
+        const int q = rc::rcPickQAndBoundsNoStatsCbr(rcCtl, rcCfg, pcs, refs, refQ, nullptr, nullptr, 0, -1);
+        // The top_index arm: q > top -> target >= max_frame_bandwidth ->
+        // top_index = q.
+        CHECK(q > 109);
+        CHECK(pcs.topIndex == q);
+    }
+}
+
+TEST_CASE("rc_pick_q_and_bounds_no_stats_cbr blends the intra-refresh and the QFACTOR arms") {
+    namespace rc = l15_rc;
+    // The I_SLICE blend at picture 0 (ip = 100 inside [0, 256)):
+    // q1 = q + 20 -> q = (q + q + 20) / 2 = q + 10.
+    {
+        rc::RcControl rcCtl = makeRc8();
+        rc::PcsCarrier pcs = makePcs8();
+        pcs.sliceType = l15_rc::kIslice;
+        pcs.pictureNumber = 0;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rcCfg.maxQpAllowed = 63;
+        rcCfg.minQpAllowed = 0;
+        l15_rc::CbrRefView refs[1];
+        refs[0] = makeRef8();
+        const std::uint8_t refQ[1] = {100};
+        const int q = rc::rcPickQAndBoundsNoStatsCbr(rcCtl, rcCfg, pcs, refs, refQ, nullptr, nullptr, 0, 100);
+        const int qExp = rc::av1RcRegulateQ(rcCtl, rcCfg, pcs,
+                                            clampI(rc::calcActiveBestQualityNoStatsCbr(
+                                                       pcs, rcCtl,
+                                                       clampI(rc::calcActiveWorstQualityNoStatsCbr(rcCtl, pcs, 0),
+                                                              rcCtl.bestQuality, rcCtl.worstQuality),
+                                                       1920, 1080, refs, refQ, nullptr, nullptr, 8),
+                                                   rcCtl.bestQuality, rcCtl.worstQuality),
+                                            clampI(rc::calcActiveWorstQualityNoStatsCbr(rcCtl, pcs, 0),
+                                                   rcCtl.bestQuality, rcCtl.worstQuality),
+                                            1920, 1080);
+        CHECK(q == (qExp + qExp + 20) / 2);
+    }
+    // The tl-0 QFACTOR blend (non-I, tl 0): q = q + compute_qdelta_by_rate(
+    // INTER, awq, 1.1).
+    {
+        rc::RcControl rcCtl = makeRc8();
+        rc::PcsCarrier pcs = makePcs8();
+        pcs.temporalLayerIndex = 0;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rcCfg.maxQpAllowed = 63;
+        rcCfg.minQpAllowed = 0;
+        l15_rc::CbrRefView refs[1];
+        refs[0] = makeRef8();
+        const std::uint8_t refQ[1] = {100};
+        const int q = rc::rcPickQAndBoundsNoStatsCbr(rcCtl, rcCfg, pcs, refs, refQ, nullptr, nullptr, 0, 100);
+        const int awq = clampI(rc::calcActiveWorstQualityNoStatsCbr(rcCtl, pcs, 0), rcCtl.bestQuality,
+                               rcCtl.worstQuality);
+        const int abq = clampI(rc::calcActiveBestQualityNoStatsCbr(pcs, rcCtl, awq, 1920, 1080, refs, refQ,
+                                                                   nullptr, nullptr, 8),
+                               rcCtl.bestQuality, rcCtl.worstQuality);
+        const int qExp = rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, abq, awq, 1920, 1080);
+        const int qdelta = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, awq, 1.1, 8, 0);
+        CHECK(q == qExp + qdelta);
+    }
+}

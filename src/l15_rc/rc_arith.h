@@ -242,6 +242,10 @@ struct PcsCarrier {
     // the A9D twopass-postencode wall (pass2_strategy.c:1063-1269).
     int layerDepth;                  // ppcs->layer_depth
 
+    // the A9E pick-q bounds (the top/bottom indices the pickers write).
+    int topIndex;                    // ppcs->top_index
+    int bottomIndex;                 // ppcs->bottom_index
+
     // the A9D rc-process walls (rc_process.c:568-605).
     bool disableCdfUpdate;           // frm_hdr.disable_cdf_update
     int overshootSeen;               // ppcs->overshoot_seen
@@ -878,6 +882,26 @@ int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const i
 int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int activeWorstQuality, int width,
                                     int height, const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
                                     const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx, int bitDepth);
+
+// ---- A9E S8: rc_vbr_cbr.c rc_pick_q_and_bounds_no_stats_cbr
+// (:1002-1065) ----
+
+// QFACTOR (rc_vbr_cbr.c:1000).
+constexpr double kQfactor = 1.1;
+
+// rc_pick_q_and_bounds_no_stats_cbr (:1002-1065): verbatim; the
+// composition - calc_active_worst/best, the two clamps (top/bottom
+// written to the carrier), the KEY top_index qdelta arm (the non-forced
+// key with frame_offset != 0), the forced-key q = last_boosted_qindex
+// arm, the regulate_q + the max-rate special case, the ARF arf_q write
+// and the intra-refresh blend (ip in (-1, 256): the I_SLICE q1 halving
+// at picture 0 / the tl-0 QFACTOR delta). The scs walls thread
+// (intraPeriodLength); the width/height + bit depth read off the
+// carrier.
+int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs,
+                               const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                               const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx,
+                               int frameUpdated, int intraPeriodLength);
 
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust

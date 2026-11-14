@@ -3311,8 +3311,6 @@ void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCou
 // ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
 // (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
 
-// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
-
 // find_min_ref_base_q_idx (rc_vbr_cbr.c:1263-1281): verbatim.
 int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const int* refSliceTypes,
                        const std::uint8_t* refBaseQIdx, int cnt) {
@@ -3403,6 +3401,72 @@ int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int ac
     }
     return activeBestQuality;
 }
+
+// ---- A9E S8: rc_vbr_cbr.c rc_pick_q_and_bounds_no_stats_cbr
+// (:1002-1065): verbatim; the composition walks the landed callees.
+
+// rc_pick_q_and_bounds_no_stats_cbr (rc_vbr_cbr.c:1002-1065): verbatim.
+int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier& ppcs,
+                               const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                               const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx,
+                               int frameUpdated, int intraPeriodLength) {
+    int q;
+    const int bitDepth = ppcs.encoderBitDepth;
+    const int width = ppcs.frameWidth;
+    const int height = ppcs.frameHeight;
+    int activeWorstQuality = calcActiveWorstQualityNoStatsCbr(rc, ppcs, frameUpdated);
+    int activeBestQuality = calcActiveBestQualityNoStatsCbr(ppcs, rc, activeWorstQuality, width, height,
+                                                            refList0, ref0BaseQIdx, refList1, ref1BaseQIdx,
+                                                            bitDepth);
+
+    // Clip the active best and worst quality values to limits
+    activeBestQuality = std::min(std::max(activeBestQuality, rc.bestQuality), rc.worstQuality);
+    activeWorstQuality = std::min(std::max(activeWorstQuality, activeBestQuality), rc.worstQuality);
+
+    ppcs.topIndex = activeWorstQuality;
+    ppcs.bottomIndex = activeBestQuality;
+
+    // Limit Q range for the adaptive loop.
+    if (ppcs.frameType == kKeyFrame && !rc.thisKeyFrameForced && ppcs.frameOffset != 0) {
+        const int qdelta = computeQdeltaByRate(rc.bestQuality, rc.worstQuality, ppcs.frameType,
+                                               activeWorstQuality, 2.0, bitDepth, ppcs.scClass1);
+        ppcs.topIndex = activeWorstQuality + qdelta;
+        ppcs.topIndex = std::max(ppcs.topIndex, ppcs.bottomIndex);
+    }
+
+    // Special case code to try and match quality with forced key frames
+    if (ppcs.frameType == kKeyFrame && rc.thisKeyFrameForced) {
+        q = rc.lastBoostedQindex;
+    } else {
+        q = av1RcRegulateQ(rc, rcCfg, ppcs, activeBestQuality, activeWorstQuality, width, height);
+        if (q > ppcs.topIndex) {
+            // Special case when we are targeting the max allowed rate
+            if (ppcs.thisFrameTarget >= rc.maxFrameBandwidth) {
+                ppcs.topIndex = q;
+            } else {
+                q = ppcs.topIndex;
+            }
+        }
+    }
+    if (ppcs.updateType == kSvtAv1ArfUpdate) {
+        rc.arfQ = q;
+    }
+    const int ip = intraPeriodLength;
+    // if short intra refresh
+    if (ip > -1 && ip < 256) {
+        if (ppcs.sliceType == kIslice) {
+            const int q1 = ppcs.pictureNumber == 0 ? q + 20 : rc.q1Frame;
+            q = (q + q1) / 2;
+        } else if (ppcs.temporalLayerIndex == 0) {
+            const int qdelta = computeQdeltaByRate(rc.bestQuality, rc.worstQuality, ppcs.frameType,
+                                                   activeWorstQuality, kQfactor, bitDepth, ppcs.scClass1);
+            q = q + qdelta;
+        }
+    }
+    return q;
+}
+
+// ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
