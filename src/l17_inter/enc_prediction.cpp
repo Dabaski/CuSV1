@@ -1,6 +1,10 @@
 #include "enc_prediction.h"
 
 #include <cassert>
+#include <cmath>
+#include <cstring>
+
+#include "blend.h"
 
 namespace inter {
 
@@ -15,6 +19,39 @@ const std::uint8_t kRefTypeToRefIdx[8] = {0, 0, 1, 2, 3, 0, 1, 2};
 // convolve.h:22-:23.
 constexpr int kRound0Bits = 3;
 constexpr int kCompoundRound1Bits = 7;
+
+// definitions.h:338-:346.
+constexpr int kMaxSbSize = 128;               // MAX_SB_SIZE
+constexpr int kMaxSbSquare = kMaxSbSize * kMaxSbSize; // MAX_SB_SQUARE
+constexpr int kInterpolationOffset = 8;       // INTERPOLATION_OFFSET
+constexpr int kPackedBufferSize =
+    (kMaxSbSize + (kInterpolationOffset << 1)) * (kMaxSbSize + (kInterpolationOffset << 1));
+
+// ALIGN_POWER_OF_TWO, definitions.h:996.
+inline int alignPowerOfTwo(int value, int n) {
+    return (value + ((1 << n) - 1)) & ~((1 << n) - 1);
+}
+
+// av1_is_valid_scale / av1_is_scaled, inter_prediction.h:161-:167 (the landed
+// inter_prediction.cpp twins are TU-local; this 3-line replica is the SYM1
+// precedent).
+inline bool av1IsValidScale(const ScaleFactors* sf) {
+    return sf->xScaleFp != kRefInvalidScale && sf->yScaleFp != kRefInvalidScale;
+}
+
+inline bool av1IsScaled(const ScaleFactors* sf) {
+    return av1IsValidScale(sf) && (sf->xScaleFp != kRefNoScale || sf->yScaleFp != kRefNoScale);
+}
+
+// round helper, definitions.h:457-:468 (file-local, the SYM1 precedent).
+inline std::int32_t roundPowerOfTwo(std::int64_t value, int n) {
+    return (std::int32_t)((value + (((std::int64_t)1 << n) >> 1)) >> n);
+}
+
+// clip_pixel, definitions.h (the 8-bit clamp).
+inline std::uint8_t clipPixel8(int value) {
+    return (std::uint8_t)(value < 0 ? 0 : (value > 255 ? 255 : value));
+}
 
 } // namespace
 
@@ -85,6 +122,296 @@ ConvolveParams getConvParamsNoRound(int doAverage, ConvBufType* dst, int dstStri
     convParams.useDistWtdCompAvg = 0;
 
     return convParams;
+}
+
+// ---------- A3G3: the masked-compound chain ----------
+
+// mi_size_wide_log2 / mi_size_high_log2, common_utils.c:211-:212.
+const std::uint8_t miSizeWideLog2[22] = {0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4};
+const std::uint8_t miSizeHighLog2[22] = {0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2};
+
+// diffwtd_mask_d16, C_DEFAULT/inter_prediction_c.c:15-:28.
+static void diffwtdMaskD16(std::uint8_t* mask, int whichInverse, int maskBase, const ConvBufType* src0,
+                           int src0Stride, const ConvBufType* src1, int src1Stride, int h, int w,
+                           const ConvolveParams* convParams, int bd) {
+    const int round = 2 * convolve::filterBits - convParams->round0 - convParams->round1 + (bd - 8);
+    int i, j, m, diff;
+    for (i = 0; i < h; ++i) {
+        for (j = 0; j < w; ++j) {
+            diff = std::abs((int)src0[i * src0Stride + j] - (int)src1[i * src1Stride + j]);
+            diff = roundPowerOfTwo(diff, round);
+            m = maskBase + (diff / (1 << kDiffFactorLog2) /* DIFF_FACTOR */);
+            m = m < 0 ? 0 : (m > kAomBlendA64MaxAlpha ? kAomBlendA64MaxAlpha : m);
+            mask[i * w + j] = (std::uint8_t)(whichInverse ? kAomBlendA64MaxAlpha - m : m);
+        }
+    }
+}
+
+// svt_av1_build_compound_diffwtd_mask_d16_c, C_DEFAULT/inter_prediction_c.c
+// :30-:43.
+void buildCompoundDiffwtdMaskD16(std::uint8_t* mask, int maskType, const ConvBufType* src0, int src0Stride,
+                                 const ConvBufType* src1, int src1Stride, int h, int w,
+                                 const ConvolveParams* convParams, int bd) {
+    switch (maskType) {
+    case Diffwtd38:
+        diffwtdMaskD16(mask, 0, 38, src0, src0Stride, src1, src1Stride, h, w, convParams, bd);
+        break;
+    case Diffwtd38Inv:
+        diffwtdMaskD16(mask, 1, 38, src0, src0Stride, src1, src1Stride, h, w, convParams, bd);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+// av1_get_compound_type_mask, inter_prediction.c:2343-:2356.
+const std::uint8_t* getCompoundTypeMask(const InterInterCompoundData* compData, std::uint8_t* segMask, int bsize) {
+    assert(isMaskedCompoundType(compData->type));
+    (void)bsize;
+    switch (compData->type) {
+    case CompoundWedge:
+        return getContiguousSoftMask(compData->wedgeIndex, compData->wedgeSign, bsize);
+    case CompoundDiffwtd:
+        return segMask;
+    default:
+        assert(0);
+        return nullptr;
+    }
+}
+
+// svt_aom_build_masked_compound_no_round, inter_prediction.c:2358-:2399.
+void buildMaskedCompoundNoRound(std::uint8_t* dst, int dstStride, const ConvBufType* src0, int src0Stride,
+                                const ConvBufType* src1, int src1Stride, const InterInterCompoundData* compData,
+                                std::uint8_t* segMask, int bsize, int h, int w, const ConvolveParams* convParams,
+                                std::uint8_t bitDepth, bool is16bit) {
+    // Derive subsampling from h and w passed in. May be refactored to
+    // pass in subsampling factors directly.
+    const int subh = (2 << miSizeHighLog2[bsize]) == h;
+    const int subw = (2 << miSizeWideLog2[bsize]) == w;
+    const std::uint8_t* mask = getCompoundTypeMask(compData, segMask, bsize);
+
+    if (is16bit) {
+        blendA64D16MaskHighbd((std::uint16_t*)dst, dstStride, src0, src0Stride, src1, src1Stride, mask,
+                              kBlockSizeWide[bsize], w, h, subw, subh, convParams, bitDepth);
+    } else {
+        blendA64D16MaskLowbd(dst, dstStride, src0, src0Stride, src1, src1Stride, mask, kBlockSizeWide[bsize], w, h,
+                             subw, subh, convParams);
+    }
+}
+
+// av1_make_masked_scaled_inter_predictor, enc_inter_prediction.c:77-:195.
+void makeMaskedScaledInterPredictor(const std::uint8_t* srcPtr, const std::uint8_t* srcPtr2b, std::uint32_t srcStride,
+                                    std::uint8_t* dstPtr, std::uint32_t dstStride, int bsize, std::uint8_t bwidth,
+                                    std::uint8_t bheight, std::uint32_t interpFilters, const SubpelParams* subpelParams,
+                                    const ScaleFactors* sf, ConvolveParams* convParams,
+                                    const InterInterCompoundData* compData, std::uint8_t* segMask,
+                                    std::uint8_t bitdepth, std::uint8_t plane, std::uint8_t useIntrabc,
+                                    std::uint8_t is16bit, Pack2dFn pack2d) {
+    //We come here when we have a prediction done using regular path for the ref0 stored in conv_param.dst.
+    //use regular path to generate a prediction for ref1 into  a temporary buffer,
+    //then  blend that temporary buffer with that from the first reference.
+    alignas(32) std::uint8_t tmpBuf[2 * kMaxSbSquare];
+    const int tmpBufStride = kMaxSbSize;
+
+    ConvBufType* orgDst = convParams->dst; //save the ref0 prediction pointer
+    int orgDstStride = convParams->dstStride;
+    ConvBufType* tmpBuf16 = (ConvBufType*)tmpBuf;
+    convParams->dst = tmpBuf16;
+    convParams->dstStride = tmpBufStride;
+    assert(convParams->doAverage == 0);
+
+    if (bitdepth > 8 || is16bit) {
+        // for super-res, the reference frame block might be 2x than predictor in maximum
+        // for reference scaling, it might be 4x since both width and height is scaled 2x
+        // should pack enough buffer for scaled reference
+        alignas(16) std::uint16_t src16[kPackedBufferSize * 4];
+        const std::uint16_t* srcPtr10b;
+        std::int32_t srcStride16;
+        if (srcPtr2b) {
+            // pack the reference into temp 16bit buffer
+            std::uint8_t offset = kInterpolationOffset;
+            std::uint32_t widthScale = 1;
+            std::uint32_t heightScale = 1;
+            if (av1IsScaled(sf)) {
+                widthScale = sf->xScaleFp != kRefNoScale ? 2 : 1;
+                heightScale = sf->yScaleFp != kRefNoScale ? 2 : 1;
+            }
+            // optimize stride from MAX_SB_SIZE to bwidth to minimum the block buffer size
+            srcStride16 = bwidth * widthScale + (offset << 1);
+            // 16-byte align of src16
+            if (srcStride16 % 8) {
+                srcStride16 = alignPowerOfTwo(srcStride16, 3);
+            }
+
+            packBlock(srcPtr - offset - (offset * (std::int32_t)srcStride), (std::uint32_t)srcStride,
+                      srcPtr2b - offset - (offset * (std::int32_t)srcStride), (std::uint32_t)srcStride, src16,
+                      (std::uint32_t)srcStride16, bwidth * widthScale + (offset << 1),
+                      bheight * heightScale + (offset << 1), pack2d);
+            srcPtr10b = src16 + offset + (offset * srcStride16);
+        } else {
+            srcPtr10b = (const std::uint16_t*)srcPtr;
+            srcStride16 = (std::int32_t)srcStride;
+        }
+        highbdInterPredictor(srcPtr10b, srcStride16, (std::uint16_t*)dstPtr, (std::int32_t)dstStride, subpelParams, sf,
+                             bwidth, bheight, convParams, interpFilters, useIntrabc, bitdepth);
+    } else {
+        interPredictor(srcPtr, (std::int32_t)srcStride, dstPtr, (std::int32_t)dstStride, subpelParams, sf, bwidth,
+                       bheight, convParams, interpFilters, useIntrabc);
+    }
+
+    if (!plane && compData->type == CompoundDiffwtd) {
+        //CHKN  for DIFF: need to compute the mask  comp_data->seg_mask is the output computed from the two preds org_dst and tmp_buf16
+        //for WEDGE the mask is fixed from the table based on wedge_sign/index
+        buildCompoundDiffwtdMaskD16(segMask, compData->maskType, orgDst, orgDstStride, tmpBuf16, tmpBufStride, bheight,
+                                    bwidth, convParams, bitdepth);
+    }
+
+    buildMaskedCompoundNoRound(dstPtr, (int)dstStride, orgDst, orgDstStride, tmpBuf16, tmpBufStride, compData, segMask,
+                               bsize, bheight, bwidth, convParams, bitdepth, is16bit != 0);
+}
+
+// av1_make_masked_warp_inter_predictor, enc_inter_prediction.c:1638-:1713.
+void makeMaskedWarpInterPredictor(const std::uint8_t* srcPtr, const std::uint8_t* src2bPtr, std::uint32_t srcStride,
+                                  std::uint16_t bufWidth, std::uint16_t bufHeight, std::uint8_t* dstPtr,
+                                  std::uint32_t dstStride, int bsize, std::uint8_t bwidth, std::uint8_t bheight,
+                                  ConvolveParams* convParams, const InterInterCompoundData* compData,
+                                  std::uint8_t* segMask, std::uint8_t bitdepth, std::uint8_t plane,
+                                  std::uint16_t puOriginX, std::uint16_t puOriginY,
+                                  l17_inter::WarpedMotionParams* wmParamsL1, bool is16bit) {
+    //We come here when we have a prediction done using regular path for the ref0 stored in conv_param.dst.
+    //use regular path to generate a prediction for ref1 into  a temporary buffer,
+    //then  blend that temporary buffer with that from the first reference.
+    alignas(32) std::uint8_t tmpBuf[2 * kMaxSbSquare];
+    std::uint8_t* tmpDst = tmpBuf;
+    const int tmpBufStride = kMaxSbSize;
+
+    ConvBufType* orgDst = convParams->dst; //save the ref0 prediction pointer
+    int orgDstStride = convParams->dstStride;
+    ConvBufType* tmpBuf16 = (ConvBufType*)tmpBuf;
+    convParams->dst = tmpBuf16;
+    convParams->dstStride = tmpBufStride;
+    assert(convParams->doAverage == 0);
+
+    std::uint8_t ssX = plane == 0 ? 0 : 1; // subsamplings
+    std::uint8_t ssY = plane == 0 ? 0 : 1;
+
+    // svt_av1_warp_plane dispatch (warped_motion.c:868-:904): the use_hbd arm
+    // ASSERT-PARKS (the hbd warp twin is parked in the landed warp port);
+    // the 8-bit arm is the landed warpPlane. src2bPtr is consumed only by the
+    // parked hbd arm.
+    assert(!is16bit);
+    (void)src2bPtr;
+    l17_inter::warpPlane(wmParamsL1, srcPtr, (int)bufWidth, (int)bufHeight, (int)srcStride, tmpDst, puOriginX, puOriginY,
+                         bwidth, bheight, kMaxSbSquare, ssX, ssY, convParams);
+
+    if (!plane && compData->type == CompoundDiffwtd) {
+        //CHKN  for DIFF: need to compute the mask  comp_data->seg_mask is the output computed from the two preds org_dst and tmp_buf16
+        //for WEDGE the mask is fixed from the table based on wedge_sign/index
+        buildCompoundDiffwtdMaskD16(segMask, compData->maskType, orgDst, orgDstStride, tmpBuf16, tmpBufStride, bheight,
+                                    bwidth, convParams, bitdepth);
+    }
+
+    buildMaskedCompoundNoRound(dstPtr, (int)dstStride, orgDst, orgDstStride, tmpBuf16, tmpBufStride, compData, segMask,
+                               bsize, bheight, bwidth, convParams, bitdepth, is16bit);
+    convParams->dst = nullptr; // null out the pointer to avoid misuse
+}
+
+// svt_aom_enc_make_inter_predictor, enc_inter_prediction.c:2509-:2680.
+void encMakeInterPredictor(int superBlockSize, const std::uint8_t* srcPtr, const std::uint8_t* srcPtr2b,
+                           std::uint8_t* dstPtr, std::int16_t preY, std::int16_t preX, Mv mv, const ScaleFactors* sf,
+                           ConvolveParams* convParams, std::uint32_t interpFilters,
+                           const InterInterCompoundData* interinterComp, std::uint8_t* segMask,
+                           std::uint16_t frameWidth, std::uint16_t frameHeight, std::uint8_t blkWidth,
+                           std::uint8_t blkHeight, int bsize, int mbToLeftEdge, int mbToRightEdge, int mbToTopEdge,
+                           int mbToBottomEdge, std::int32_t srcStride, std::int32_t dstStride, std::uint8_t plane,
+                           std::uint32_t ssY, std::uint32_t ssX, std::uint8_t bitDepth, std::uint8_t useIntrabc,
+                           std::uint8_t isMaskedCompound, std::uint8_t is16bit, bool isWm,
+                           l17_inter::WarpedMotionParams* wmParams, Pack2dFn pack2d) {
+    if (isWm) {
+        if (isMaskedCompound) {
+            convParams->doAverage = 0;
+            makeMaskedWarpInterPredictor(srcPtr, srcPtr2b, (std::uint32_t)srcStride, frameWidth >> ssX,
+                                         frameHeight >> ssY, dstPtr, (std::uint32_t)dstStride, bsize, blkWidth,
+                                         blkHeight, convParams, interinterComp, segMask, bitDepth, plane,
+                                         (std::uint16_t)preX, (std::uint16_t)preY, wmParams, is16bit != 0);
+            return;
+        }
+        // svt_av1_warp_plane dispatch (warped_motion.c:868-:904): the use_hbd
+        // arm ASSERT-PARKS (the hbd warp twin is parked in the landed warp
+        // port); the 8-bit arm is the landed warpPlane.
+        assert(!is16bit);
+        l17_inter::warpPlane(wmParams, srcPtr, (int)(frameWidth >> ssX), (int)(frameHeight >> ssY), srcStride, dstPtr,
+                             preX, preY, blkWidth, blkHeight, dstStride, (int)ssX, (int)ssY, convParams);
+    } else {
+        SubpelParams subpelParams;
+        std::int32_t posY, posX;
+
+        computeSubpelParams(superBlockSize, preY, preX, mv, sf, frameWidth, frameHeight, blkWidth, blkHeight,
+                            mbToLeftEdge, mbToRightEdge, mbToTopEdge, mbToBottomEdge, ssY, ssX, &subpelParams, &posY,
+                            &posX);
+
+        const std::uint8_t* srcMod;
+        const std::uint8_t* srcMod2b = nullptr;
+        if (srcPtr2b) {
+            srcMod = srcPtr + (posX + (posY * srcStride));
+            srcMod2b = srcPtr2b + (posX + (posY * srcStride));
+        } else {
+            srcMod = srcPtr + ((posX + (posY * srcStride)) * (1 << is16bit));
+        }
+        if (isMaskedCompound) {
+            convParams->doAverage = 0;
+            makeMaskedScaledInterPredictor(srcMod, srcMod2b, (std::uint32_t)srcStride, dstPtr, (std::uint32_t)dstStride,
+                                           bsize, blkWidth, blkHeight, interpFilters, &subpelParams, sf, convParams,
+                                           interinterComp, segMask, bitDepth, plane ? 1 : 0, useIntrabc, is16bit,
+                                           pack2d);
+            return;
+        }
+        if (is16bit) {
+            // for super-res, the reference frame block might be 2x than predictor in maximum
+            // for reference scaling, it might be 4x since both width and height is scaled 2x
+            // should pack enough buffer for scaled reference
+            alignas(16) std::uint16_t src16[kPackedBufferSize * 4];
+            const std::uint16_t* src16Ptr;
+            std::int32_t srcStride16;
+            if (srcPtr2b) {
+                // pack the reference into temp 16bit buffer
+                std::uint8_t offset = kInterpolationOffset;
+                std::uint32_t widthScale = 1;
+                std::uint32_t heightScale = 1;
+                if (av1IsScaled(sf)) {
+                    widthScale = sf->xScaleFp != kRefNoScale ? 2 : 1;
+                    heightScale = sf->yScaleFp != kRefNoScale ? 2 : 1;
+                }
+                // optimize stride from MAX_SB_SIZE to blk_width to minimum the block buffer size
+                srcStride16 = blkWidth * widthScale + (offset << 1);
+                // 16-byte align of src16
+                if (srcStride16 % 8) {
+                    srcStride16 = alignPowerOfTwo(srcStride16, 3);
+                }
+
+                packBlock(srcMod - offset - (offset * srcStride), (std::uint32_t)srcStride,
+                          srcMod2b - offset - (offset * srcStride), (std::uint32_t)srcStride, src16,
+                          (std::uint32_t)srcStride16, blkWidth * widthScale + (offset << 1),
+                          blkHeight * heightScale + (offset << 1), pack2d);
+                src16Ptr = src16 + offset + (offset * srcStride16);
+            } else {
+                src16Ptr = (const std::uint16_t*)srcMod;
+                srcStride16 = srcStride;
+            }
+            highbdInterPredictor(src16Ptr, srcStride16, (std::uint16_t*)dstPtr, dstStride, &subpelParams, sf, blkWidth,
+                                 blkHeight, convParams, interpFilters, useIntrabc, bitDepth);
+        } else {
+            interPredictor(srcMod, srcStride, dstPtr, dstStride, &subpelParams, sf, blkWidth, blkHeight, convParams,
+                           interpFilters, useIntrabc);
+        }
+    }
+}
+
+// enc_make_inter_predictor_pd0, enc_inter_prediction.c:2503-:2507.
+void encMakeInterPredictorPd0(const std::uint8_t* src, std::uint8_t* dst, SubpelParams* subpelParams,
+                              ConvolveParams* convParams, std::uint8_t blkWidth, std::uint8_t blkHeight,
+                              std::int32_t srcStride, std::int32_t dstStride) {
+    interPredictorPd0(src, srcStride, dst, dstStride, blkWidth, blkHeight, subpelParams, convParams);
 }
 
 } // namespace inter

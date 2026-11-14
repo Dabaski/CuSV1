@@ -2395,9 +2395,27 @@ void interPredictor(const std::uint8_t* src, std::int32_t srcStride, std::uint8_
             return;
         }
 
-        if (sp.subpelX != 0 && sp.subpelY != 0) {
-            convolve2dSr(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX,
-                         sp.subpelY, convParams);
+        if (convParams->isCompound) {
+            // The [x][y][is_compound=1] slots of svt_aom_convolve
+            // (inter_prediction.c:1126-:1129) - live under the pinned build's
+            // CONFIG_ENABLE_INTER_COMPOUND=1 (the A3E J1 finding). The MC1
+            // sr-only dispatch RESOLVES here.
+            if (sp.subpelX != 0 && sp.subpelY != 0) {
+                jntConvolve2d(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX,
+                              sp.subpelY, convParams);
+            } else if (sp.subpelX != 0) {
+                jntConvolveX(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX, 0,
+                             convParams);
+            } else if (sp.subpelY != 0) {
+                jntConvolveY(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, 0, sp.subpelY,
+                             convParams);
+            } else {
+                jntConvolve2dCopy(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX,
+                                  sp.subpelY, convParams);
+            }
+        } else if (sp.subpelX != 0 && sp.subpelY != 0) {
+            convolve2dSr(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX, sp.subpelY,
+                         convParams);
         } else if (sp.subpelX != 0) {
             convolveXSR(src, srcStride, dst, dstStride, w, h, &filterParamsX, &filterParamsY, sp.subpelX, 0,
                         convParams);
