@@ -1016,6 +1016,189 @@ void rpsInfoRtcFlat(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx) {
     pcs.has_show_existing = disp.has_show_existing;
 }
 
+// The LD-CBR arm (pd_process.c:2069-:2242), verbatim over the
+// carriers; the SVT_ERROR/SVT_LOG default arms are silent no-ops (the
+// named deviation - no error channel).
+void rpsInfoLdCbr(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    const std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    const std::uint8_t lay1_toggle = ctx.lay1_toggle;
+
+    const std::uint8_t base2_idx = lay0_toggle;                // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);   // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);   // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = pcs.mrp.ld_reduce_ref_buffs == 2
+        ? static_cast<std::uint8_t>(!lay0_toggle)
+        : (pcs.mrp.ld_reduce_ref_buffs == 1 ? kLay1Off
+                                            : static_cast<std::uint8_t>(kLay1Off + lay1_toggle));
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);  // the oldest L1 picture
+    const std::uint8_t lay2_idx = kLay2Off;  // the newest L2 picture in the DPB
+    const std::uint8_t long_base_idx = 7;
+    const std::uint16_t long_base_pic = 128;
+
+    if (pcs.hierarchical_levels == 1) {
+        switch (pcs.temporal_layer_index) {
+        case 0:
+            av1_rps.ref_dpb_index[0] = base2_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = long_base_idx;
+            av1_rps.ref_dpb_index[3] = base0_idx;
+
+            av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+            if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+                // Only 2 DPB entries should be used, so fill in
+                // remaining entries to remove old pics (free up ref
+                // buffers)
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xfc);
+            } else if (pcs.mrp.ld_reduce_ref_buffs == 1) {
+                // Layer0 toggle 0->1->2
+                ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+                // Only 5 DPB entries should be used, so fill in
+                // remaining entries to remove old pics (free up ref
+                // buffers)
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xf0);
+            } else {
+                // Layer0 toggle 0->1->2
+                ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+            }
+            break;
+        case 1:
+            av1_rps.ref_dpb_index[0] = base2_idx;
+            av1_rps.ref_dpb_index[1] =
+                pcs.mrp.referencing_scheme == 0 ? base1_idx : lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.refresh_frame_mask = 0;
+            if (pcs.is_ref) {
+                if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+                    // Only 2 DPB entries should be used, so fill in
+                    // remaining entries to remove old pics (free up ref
+                    // buffers)
+                    av1_rps.refresh_frame_mask =
+                        static_cast<std::uint8_t>((1 << static_cast<std::uint8_t>(!ctx.lay0_toggle)) | 0xfc);
+                } else if (pcs.mrp.ld_reduce_ref_buffs == 1) {
+                    // Only 5 DPB entries should be used, so fill in
+                    // remaining entries to remove old pics (free up ref
+                    // buffers)
+                    av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << kLay1Off) | 0xf0);
+                } else {
+                    // Layer1 toggle 0->1
+                    ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+                    av1_rps.refresh_frame_mask =
+                        static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+                }
+            }
+            break;
+        default:
+            // SVT_ERROR("Unexpected temporal_layer - RPS for LD CBR HL1")
+            break;
+        }
+    } else {
+        // LD CBR only supports flat/1L/2L
+        switch (pcs.temporal_layer_index) {
+        case 0:
+            av1_rps.ref_dpb_index[0] = base2_idx;
+            av1_rps.ref_dpb_index[1] = base0_idx;
+            av1_rps.ref_dpb_index[2] = long_base_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+            if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xfc);
+            } else if (pcs.mrp.ld_reduce_ref_buffs == 1) {
+                ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xf0);
+            } else {
+                ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+            }
+            break;
+
+        case 1:  // Phoenix
+            av1_rps.ref_dpb_index[0] = base2_idx;
+            av1_rps.ref_dpb_index[1] = lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base1_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+            if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+                av1_rps.refresh_frame_mask =
+                    static_cast<std::uint8_t>((1 << static_cast<std::uint8_t>(!ctx.lay0_toggle)) | 0xfc);
+            } else if (pcs.mrp.ld_reduce_ref_buffs == 1) {
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << kLay1Off) | 0xf0);
+            } else {
+                // Layer1 toggle 0->1
+                ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+            }
+            break;
+
+        case 2:
+            if (pic_idx == 0) {
+                av1_rps.ref_dpb_index[0] = base2_idx;
+                av1_rps.ref_dpb_index[1] = lay1_1_idx;
+                av1_rps.ref_dpb_index[2] = base1_idx;
+                av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            } else if (pic_idx == 2) {
+                av1_rps.ref_dpb_index[0] = lay1_1_idx;
+                av1_rps.ref_dpb_index[1] = base2_idx;
+                av1_rps.ref_dpb_index[2] = lay1_0_idx;
+                av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+            } else {
+                // SVT_LOG("Error in MG indexing - LD CBR HL2")
+            }
+
+            av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.refresh_frame_mask = pcs.is_ref ? static_cast<std::uint8_t>(1 << lay2_idx) : 0;
+            // This check should be redundant, but is added to avoid
+            // hangs if settings are not set correctly
+            if (pcs.mrp.ld_reduce_ref_buffs) {
+                av1_rps.refresh_frame_mask = 0;
+            }
+            break;
+        default:
+            // SVT_ERROR("Unexpected temporal_layer - RPS for LD CBR HL2")
+            break;
+        }
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    // to make sure the long base reference is in base layer
+    if (pcs.pred_structure == kPredLowDelay &&
+        (pcs.picture_number - ctx.last_long_base_pic) >= long_base_pic && pcs.temporal_layer_index == 0) {
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(av1_rps.refresh_frame_mask | (1 << long_base_idx));
+        ctx.last_long_base_pic = pcs.picture_number;
+    }
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+}
+
 // The LD-CQP arm (pd_process.c:1991-:2068), verbatim over the
 // carriers.
 void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {

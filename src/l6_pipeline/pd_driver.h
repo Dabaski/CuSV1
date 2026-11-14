@@ -410,5 +410,8 @@ void rpsInfoRtcFlat(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx);
 // own parameter (the reference reads pic_idx, not a pcs field).
 void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
+// The LD-CBR arm (pd_process.c:2069-:2242).
+void rpsInfoLdCbr(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
 }  // namespace pd
 }  // namespace pipeline

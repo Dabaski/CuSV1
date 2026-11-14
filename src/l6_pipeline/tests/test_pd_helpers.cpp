@@ -4001,3 +4001,218 @@ TEST_CASE("l6 pd rps LD-CQP arm matches the transcription oracle") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// PD14: the LD-CBR arm (pd_process.c:2069-:2242). Independent oracle:
+// the HL1/HL2 switches + masks transcribed test-side, then the counts
+// + prune chain.
+// ---------------------------------------------------------------------------
+TEST_CASE("l6 pd rps LD-CBR arm matches the transcription oracle") {
+    for (int hl = 1; hl <= 2; ++hl) {
+        const int tl_max = hl == 1 ? 1 : 2;
+        for (int tl = 0; tl <= tl_max; ++tl) {
+            for (std::uint8_t ld_reduce = 0; ld_reduce <= 2; ++ld_reduce) {
+                for (std::uint8_t lay0 = 0; lay0 < 3; ++lay0) {
+                    for (std::uint8_t lay1 = 0; lay1 < 2; ++lay1) {
+                        for (std::uint32_t pic_idx = 0; pic_idx < 4; ++pic_idx) {
+                            for (std::uint8_t scheme = 0; scheme <= 1; ++scheme) {
+                                for (int is_ref = 0; is_ref <= 1; ++is_ref) {
+                                    pd::RpsPcs pcs{};
+                                    pcs.slice_type = pd::kBSlice;
+                                    pcs.frame_type = pd::kInterFrame;
+                                    pcs.temporal_layer_index = static_cast<std::uint8_t>(tl);
+                                    pcs.hierarchical_levels = static_cast<std::uint8_t>(hl);
+                                    pcs.picture_number = 300;
+                                    pcs.pred_type = pd::kPredLowDelay;
+                                    pcs.update_type = pd::kLfUpdate;
+                                    pcs.is_overlay = 0;
+                                    pcs.is_ref = static_cast<std::uint8_t>(is_ref);
+                                    pcs.ref_list0_count = 9;
+                                    pcs.ref_list1_count = 9;
+                                    pcs.pred_structure = pd::kPredLowDelay;
+                                    pcs.rate_control_mode = 2;  // CBR
+                                    pcs.mrp.base_ref_list0_count = 4;
+                                    pcs.mrp.base_ref_list1_count = 1;
+                                    pcs.mrp.non_base_ref_list0_count = 4;
+                                    pcs.mrp.non_base_ref_list1_count = 0;
+                                    pcs.mrp.referencing_scheme = scheme;
+                                    pcs.mrp.ld_reduce_ref_buffs = ld_reduce;
+                                    pcs.allintra = 0;
+                                    pcs.rtc = 0;
+                                    pcs.show_frame = 1;
+                                    pcs.has_show_existing = 0;
+                                    pcs.pred_struct_entry_count = 4;
+                                    for (int i = 0; i < 7; ++i) {
+                                        pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+                                        pcs.av1_ref_signal.ref_poc_array[i] = 0;
+                                    }
+                                    pd::PdCtx ctx{};
+                                    ctx.lay0_toggle = lay0;
+                                    ctx.lay1_toggle = lay1;
+                                    for (int i = 0; i < 8; ++i) {
+                                        ctx.dpb_picture_number[i] = 3000 + i;
+                                    }
+                                    ctx.sframe_poc = 0;
+                                    ctx.last_long_base_pic = 0;
+
+                                    pd::rpsInfoLdCbr(pcs, ctx, pic_idx, 0);
+
+                                    // Transcription oracle.
+                                    const std::uint8_t base2 = lay0;
+                                    const std::uint8_t base1 = pd13::circDec(base2, 0, 2);
+                                    const std::uint8_t base0 = pd13::circDec(base1, 0, 2);
+                                    const std::uint8_t lay1_1 = ld_reduce == 2
+                                        ? static_cast<std::uint8_t>(!lay0)
+                                        : (ld_reduce == 1 ? pd::kLay1Off
+                                                          : static_cast<std::uint8_t>(pd::kLay1Off + lay1));
+                                    const std::uint8_t lay1_0 = pd13::circDec(lay1_1, pd::kLay1Off, pd::kLay1Off + 1);
+                                    const std::uint8_t lay2 = pd::kLay2Off;
+                                    std::uint8_t want_idx[7];
+                                    std::uint8_t want_lay0 = lay0;
+                                    std::uint8_t want_lay1 = lay1;
+                                    std::uint32_t want_mask = 0;
+                                    if (hl == 1) {
+                                        if (tl == 0) {
+                                            want_idx[0] = base2;
+                                            want_idx[1] = base1;
+                                            want_idx[2] = 7;
+                                            want_idx[3] = base0;
+                                            want_idx[4] = base2;
+                                            want_idx[5] = base2;
+                                            want_idx[6] = base2;
+                                            if (ld_reduce == 2) {
+                                                want_mask = (1u << lay0) | 0xfc;
+                                            } else if (ld_reduce == 1) {
+                                                want_lay0 = pd13::circInc(lay0, 0, 2);
+                                                want_mask = (1u << want_lay0) | 0xf0;
+                                            } else {
+                                                want_lay0 = pd13::circInc(lay0, 0, 2);
+                                                want_mask = 1u << want_lay0;
+                                            }
+                                        } else {
+                                            want_idx[0] = base2;
+                                            want_idx[1] = scheme == 0 ? base1 : lay1_1;
+                                            want_idx[2] = base1;
+                                            want_idx[3] = base2;
+                                            want_idx[4] = base2;
+                                            want_idx[5] = base2;
+                                            want_idx[6] = base2;
+                                            if (is_ref) {
+                                                if (ld_reduce == 2) {
+                                                    want_mask = (1u << (lay0 ? 0 : 1)) | 0xfc;
+                                                } else if (ld_reduce == 1) {
+                                                    want_mask = (1u << pd::kLay1Off) | 0xf0;
+                                                } else {
+                                                    want_lay1 = static_cast<std::uint8_t>(1 - lay1);
+                                                    want_mask = 1u << (pd::kLay1Off + want_lay1);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        if (tl == 0) {
+                                            want_idx[0] = base2;
+                                            want_idx[1] = base0;
+                                            want_idx[2] = 7;
+                                            want_idx[3] = base2;
+                                            want_idx[4] = base2;
+                                            want_idx[5] = base2;
+                                            want_idx[6] = base2;
+                                            if (ld_reduce == 2) {
+                                                want_mask = (1u << lay0) | 0xfc;
+                                            } else if (ld_reduce == 1) {
+                                                want_lay0 = pd13::circInc(lay0, 0, 2);
+                                                want_mask = (1u << want_lay0) | 0xf0;
+                                            } else {
+                                                want_lay0 = pd13::circInc(lay0, 0, 2);
+                                                want_mask = 1u << want_lay0;
+                                            }
+                                        } else if (tl == 1) {
+                                            want_idx[0] = base2;
+                                            want_idx[1] = lay1_1;
+                                            want_idx[2] = base1;
+                                            want_idx[3] = base2;
+                                            want_idx[4] = base2;
+                                            want_idx[5] = base2;
+                                            want_idx[6] = base2;
+                                            // The reference's HL2 Phoenix
+                                            // case has NO is_ref guard
+                                            // (unlike HL1 case 1).
+                                            if (ld_reduce == 2) {
+                                                want_mask = (1u << (lay0 ? 0 : 1)) | 0xfc;
+                                            } else if (ld_reduce == 1) {
+                                                want_mask = (1u << pd::kLay1Off) | 0xf0;
+                                            } else {
+                                                want_lay1 = static_cast<std::uint8_t>(1 - lay1);
+                                                want_mask = 1u << (pd::kLay1Off + want_lay1);
+                                            }
+                                        } else {
+                                            if (pic_idx == 0) {
+                                                want_idx[0] = base2;
+                                                want_idx[1] = lay1_1;
+                                                want_idx[2] = base1;
+                                                want_idx[3] = base2;
+                                            } else if (pic_idx == 2) {
+                                                want_idx[0] = lay1_1;
+                                                want_idx[1] = base2;
+                                                want_idx[2] = lay1_0;
+                                                want_idx[3] = lay1_1;
+                                            } else {
+                                                // The reference's error
+                                                // arm: the indices stay
+                                                // unassigned.
+                                                for (int i = 0; i < 4; ++i) {
+                                                    want_idx[i] = 0;
+                                                }
+                                            }
+                                            want_idx[4] = want_idx[0];
+                                            want_idx[5] = want_idx[0];
+                                            want_idx[6] = want_idx[0];
+                                            want_mask = is_ref ? (1u << lay2) : 0;
+                                            if (ld_reduce) {
+                                                want_mask = 0;
+                                            }
+                                        }
+                                    }
+                                    std::uint64_t want_poc[7];
+                                    for (int i = 0; i < 7; ++i) {
+                                        want_poc[i] = 3000 + want_idx[i];
+                                    }
+                                    // The long-base refresh (the
+                                    // reference re-checks pred ==
+                                    // LOW_DELAY).
+                                    bool long_fired = false;
+                                    if ((pcs.picture_number - 0) >= 128 && tl == 0) {
+                                        want_mask |= (1u << 7);
+                                        long_fired = true;
+                                    }
+                                    std::uint8_t want_l0 = 0;
+                                    std::uint8_t want_l1 = 0;
+                                    pd13::countsOracle(want_poc, false, 4, 1, 4, 0, false, false, pd::kPredLowDelay,
+                                                       pcs.picture_number, 0, &want_l0, &want_l1);
+                                    pd13::pruneOracle(want_idx, want_poc, want_l0, want_l1);
+                                    INFO("hl=", hl, " tl=", tl, " ld=", (int)ld_reduce, " lay0=", (int)lay0,
+                                         " lay1=", (int)lay1, " idx=", pic_idx, " sch=", (int)scheme,
+                                         " ref=", is_ref);
+                                    for (int i = 0; i < 7; ++i) {
+                                        CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == want_idx[i]);
+                                        CHECK(pcs.av1_ref_signal.ref_poc_array[i] == want_poc[i]);
+                                    }
+                                    CHECK(ctx.lay0_toggle == want_lay0);
+                                    CHECK(ctx.lay1_toggle == want_lay1);
+                                    CHECK(pcs.av1_ref_signal.refresh_frame_mask == want_mask);
+                                    CHECK(pcs.ref_list0_count == want_l0);
+                                    CHECK(pcs.ref_list1_count == want_l1);
+                                    if (long_fired) {
+                                        CHECK(ctx.last_long_base_pic == pcs.picture_number);
+                                    } else {
+                                        CHECK(ctx.last_long_base_pic == 0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
