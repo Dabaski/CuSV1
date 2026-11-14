@@ -3466,6 +3466,63 @@ int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier&
     return q;
 }
 
+// ---- A9E S9: rc_vbr_cbr.c av1_frame_type_qdelta_org (:1066-1080) +
+// get_active_best_quality (:1081-1126) ----
+
+// av1_frame_type_qdelta_org (rc_vbr_cbr.c:1066-1080): verbatim.
+int av1FrameTypeQdeltaOrg(const PcsCarrier& ppcs, const RcControl& rc, int q, int bitDepth) {
+    const int rfLvl = kRateFactorLevelsMap[ppcs.updateType];
+    const int frameType = (rfLvl == 5 /* KF_STD */) ? kKeyFrame : kInterFrame;
+    double rateFactor = kRateFactorDeltas[rfLvl];
+
+    if (rfLvl == 3 /* GF_ARF_LOW */) {
+        rateFactor -= (ppcs.layerDepth - 2) * 0.1;
+        rateFactor = std::max(rateFactor, 1.0);
+    }
+    return computeQdeltaByRate(rc.bestQuality, rc.worstQuality, frameType, q, rateFactor, bitDepth,
+                               ppcs.scClass1);
+}
+
+// get_active_best_quality (rc_vbr_cbr.c:1081-1126): verbatim.
+int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeWorstQuality, double ref0R0,
+                         double r0, int bitDepth) {
+    const int isIntrlArfBoost = pcs.updateType == kSvtAv1IntnlArfUpdate;
+    const std::int32_t* interMinq = minqTable("inter_minq", bitDepth);
+    int activeBestQuality = 0;
+    const bool isLeafFrame = !(pcs.updateType == kSvtAv1GfUpdate || pcs.updateType == kSvtAv1ArfUpdate ||
+                               isIntrlArfBoost);
+    const bool isOverlayFrame = pcs.isOverlay;
+
+    if (isLeafFrame || isOverlayFrame) {
+        return interMinq[activeWorstQuality];
+    }
+    // Determine active_best_quality for frames that are not leaf or
+    // overlay.
+    int q = activeWorstQuality;
+    // Use the lower of active_worst_quality and recent average Q as basis
+    // for GF/ARF best Q limit unless last frame was a key frame.
+    if (rc.framesSinceKey > 1 && rc.avgFrameQindex[kInterFrame] < activeWorstQuality) {
+        q = rc.avgFrameQindex[kInterFrame];
+    }
+    activeBestQuality = getGfActiveQualityTplLa(rc, q, bitDepth);
+    const int minBoost = getGfHighMotionQuality(q, bitDepth);
+    const int boost = minBoost - activeBestQuality;
+
+    const double arfBoostFactor =
+        (pcs.ref0SliceType == kIslice && ref0R0 - r0 >= 0.08) ? 1.3 : 1.0;
+    activeBestQuality = minBoost - (int)(boost * arfBoostFactor);
+    if (!isIntrlArfBoost) {
+        return activeBestQuality;
+    }
+
+    int thisHeight = pcs.layerDepth;
+    while (thisHeight > 1) {
+        activeBestQuality = (activeBestQuality + activeWorstQuality + 1) / 2;
+        --thisHeight;
+    }
+    return activeBestQuality;
+}
+
 // ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.

@@ -903,6 +903,24 @@ int rcPickQAndBoundsNoStatsCbr(RcControl& rc, const RcConfig& rcCfg, PcsCarrier&
                                const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx,
                                int frameUpdated, int intraPeriodLength);
 
+// ---- A9E S9: rc_vbr_cbr.c av1_frame_type_qdelta_org (:1066-1080) +
+// get_active_best_quality (:1081-1126) ----
+
+// av1_frame_type_qdelta_org (:1066-1080): static in the reference;
+// exported for testability. The rate_factor_levels lookup by update_type
+// (kRateFactorLevelsMap), the GF_ARF_LOW layer-depth adjustment with the
+// 1.0 floor, and the landed computeQdeltaByRate.
+int av1FrameTypeQdeltaOrg(const PcsCarrier& ppcs, const RcControl& rc, int q, int bitDepth);
+
+// get_active_best_quality (:1081-1126): static in the reference; the
+// two-pass VBR active-best walk - the leaf/overlay arm (the inter_minq
+// table), the GF/ARF arm (the gfu-boost tables + the 1.3 arf_boost_factor
+// when the ref is intra and ref_pic_r0[0] - r0 >= 0.08) and the
+// intrl-arf pyramid halvings. refSlice0 = pcs->ref_slice_type[0][0],
+// ref0R0 = pcs->ref_pic_r0[0][0] (the ref walls threaded).
+int getActiveBestQuality(const PcsCarrier& pcs, const RcControl& rc, int activeWorstQuality, double ref0R0,
+                         double r0, int bitDepth);
+
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

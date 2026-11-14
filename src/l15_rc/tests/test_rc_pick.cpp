@@ -380,3 +380,131 @@ TEST_CASE("rc_pick_q_and_bounds_no_stats_cbr blends the intra-refresh and the QF
         CHECK(q == qExp + qdelta);
     }
 }
+// ---- A9E S9: rc_vbr_cbr.c av1_frame_type_qdelta_org (:1066-1080) +
+// get_active_best_quality (:1081-1126) - the two-pass VBR qdelta and the
+// GF/ARF active-best walk. The ref-list0 [0] slice type + ref_pic_r0
+// thread as parameters (refSlice0 + ref0R0); inter_minq
+// (rc_tables.h:130) is the ASSIGN_MINQ_TABLE name target.
+
+TEST_CASE("av1_frame_type_qdelta_org maps the update type to the rate factor") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+    // The GF_ARF_LOW arm: layer_depth adjusts the factor.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1IntnlArfUpdate;  // -> GF_ARF_LOW (3)
+        pcs.layerDepth = 3;
+        pcs.scClass1 = false;
+        // factor = 1.5 - (3 - 2) * 0.1 = 1.4.
+        const int qdelta = rc::av1FrameTypeQdeltaOrg(pcs, rcCtl, 120, 8);
+        const int expect = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 120, 1.4, 8, 0);
+        CHECK(qdelta == expect);
+    }
+    // The floor: layer_depth 8 would push the factor to 0.7 -> clamped 1.0.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1IntnlArfUpdate;
+        pcs.layerDepth = 8;
+        const int qdelta = rc::av1FrameTypeQdeltaOrg(pcs, rcCtl, 120, 8);
+        const int expect = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 120, 1.0, 8, 0);
+        CHECK(qdelta == expect);
+    }
+    // KF_STD: frame_type KEY, factor 2.0.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1KfUpdate;
+        const int qdelta = rc::av1FrameTypeQdeltaOrg(pcs, rcCtl, 120, 8);
+        const int expect = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 0, 120, 2.0, 8, 0);
+        CHECK(qdelta == expect);
+    }
+    // GF_UPDATE -> GF_ARF_STD (4): factor 2.0, frame INTER.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1GfUpdate;
+        const int qdelta = rc::av1FrameTypeQdeltaOrg(pcs, rcCtl, 120, 8);
+        const int expect = rc::computeQdeltaByRate(rcCtl.bestQuality, rcCtl.worstQuality, 1, 120, 2.0, 8, 0);
+        CHECK(qdelta == expect);
+    }
+}
+
+TEST_CASE("get_active_best_quality walks the leaf / boost / pyramid arms") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rcCtl.bestQuality = 10;
+    rcCtl.worstQuality = 200;
+    rcCtl.framesSinceKey = 5;
+    rcCtl.avgFrameQindex[1] = 100;  // the INTER average
+    rcCtl.gfuBoost = 1000;
+    // The leaf arm: a LF_UPDATE frame -> inter_minq[active_worst].
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1LfUpdate;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, 150, 1.0, 0.0, 8);
+        CHECK(q == rc::minqTable("inter_minq", 8)[150]);
+    }
+    // The overlay arm: same table read.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1OverlayUpdate;
+        pcs.isOverlay = true;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, 150, 1.0, 0.0, 8);
+        CHECK(q == rc::minqTable("inter_minq", 8)[150]);
+    }
+    // The GF/ARF arm: q starts at min(avg INTER 100, awq 150) = 100;
+    // best = get_gf_active_quality_tpl_la(100); min_boost =
+    // get_gf_high_motion_quality(100); arf_boost_factor 1.0 (the ref
+    // slice is B) -> best = min_boost - boost.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1GfUpdate;
+        pcs.ref0SliceType = rc::kBslice;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, 150, 1.0, 0.0, 8);
+        const int base = rc::getGfActiveQualityTplLa(rcCtl, 100, 8);
+        const int minBoost = rc::getGfHighMotionQuality(100, 8);
+        const int expect = minBoost - (minBoost - base);
+        CHECK(q == expect);
+        CHECK(q == base);
+    }
+    // The 1.3 arf_boost_factor: ref slice I + ref r0 - r0 >= 0.08.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1GfUpdate;
+        pcs.ref0SliceType = rc::kIslice;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, 150, 1.0, 0.0, 8);
+        const int base = rc::getGfActiveQualityTplLa(rcCtl, 100, 8);
+        const int minBoost = rc::getGfHighMotionQuality(100, 8);
+        const int expect = minBoost - (int)((minBoost - base) * 1.3);
+        CHECK(q == expect);
+    }
+    // The exact threshold: ref r0 - r0 = double(0.08) EXACTLY (r0 = 0,
+    // ref r0 = the 0.08 literal's own double) -> the factor applies (>=).
+    // (A 1.08/1.0 pair lands at 0.08000000000000007 - ABOVE the literal -
+    // which is a just-above control, not the boundary, and lets a
+    // > mutant survive.)
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1GfUpdate;
+        pcs.ref0SliceType = rc::kIslice;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, 150, 0.08, 0.0, 8);
+        const int base = rc::getGfActiveQualityTplLa(rcCtl, 100, 8);
+        const int minBoost = rc::getGfHighMotionQuality(100, 8);
+        const int expect = minBoost - (int)((minBoost - base) * 1.3);
+        CHECK(q == expect);
+    }
+    // The intrl-arf pyramid: layer_depth halvings toward active_worst.
+    {
+        rc::PcsCarrier pcs{};
+        pcs.updateType = rc::kSvtAv1IntnlArfUpdate;
+        pcs.layerDepth = 3;
+        pcs.ref0SliceType = rc::kBslice;
+        const int awq = 150;
+        const int q = rc::getActiveBestQuality(pcs, rcCtl, awq, 1.0, 0.0, 8);
+        const int base = rc::getGfActiveQualityTplLa(rcCtl, 100, 8);
+        const int minBoost = rc::getGfHighMotionQuality(100, 8);
+        int expect = minBoost - (minBoost - base);
+        for (int h = 3; h > 1; --h) expect = (expect + awq + 1) / 2;
+        CHECK(q == expect);
+    }
+}
