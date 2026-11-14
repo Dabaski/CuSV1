@@ -1272,6 +1272,43 @@ void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const 
     quantizeFpHb(coeff, tables, scan, nCoeffs, logScale, qcoeff, dqcoeff, eob, qm, iqm);
 }
 
+// A1R slice 5: is_rect_tx (transforms.h:44-46). TX_SIZES = TX_4X8 = index 5
+// (the l14 mathutil.h:143 sentinel); the port's TxSize enum carries the
+// same order.
+bool isRectTx(TxSize size) {
+    return size >= TxSize::TX_4X8;
+}
+
+// is_rect_tx_allowed_bsize (transforms.h:48-75): the 22-entry lut verbatim
+// in BLOCK_SIZES_ALL order.
+bool isRectTxAllowedBsize(int bsize) {
+    static const bool lut[22] = {
+        false,  // BLOCK_4X4
+        true,   // BLOCK_4X8
+        true,   // BLOCK_8X4
+        false,  // BLOCK_8X8
+        true,   // BLOCK_8X16
+        true,   // BLOCK_16X8
+        false,  // BLOCK_16X16
+        true,   // BLOCK_16X32
+        true,   // BLOCK_32X16
+        false,  // BLOCK_32X32
+        true,   // BLOCK_32X64
+        true,   // BLOCK_64X32
+        false,  // BLOCK_64X64
+        false,  // BLOCK_64X128
+        false,  // BLOCK_128X64
+        false,  // BLOCK_128X128
+        true,   // BLOCK_4X16
+        true,   // BLOCK_16X4
+        true,   // BLOCK_8X32
+        true,   // BLOCK_32X8
+        true,   // BLOCK_16X64
+        true,   // BLOCK_64X16
+    };
+    return lut[bsize];
+}
+
 // tx_size_2d (coefficients.h:44-46, verbatim; the +1 sentinel entry is part
 // of the reference table). Duplicated from l16_rdo/rate_est.cpp:148 - l3
 // cannot link l16 (the SYM1 wb-trio precedent).

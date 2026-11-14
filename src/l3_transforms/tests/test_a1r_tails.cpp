@@ -842,3 +842,61 @@ TEST_CASE("A1R quantizeFpQmHb: the forwarding entry matches the qm-live core") {
         CHECK_EQ(std::memcmp(dqF, dqQ, sizeof(dqF)), 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// slice 5: is_rect_tx / is_rect_tx_allowed_bsize (transforms.h:44-:82).
+// Consumers in the reference are the NDEBUG-dead IMPLIES asserts
+// (entropy_coding.c:4639, rd_cost.c:1739); the helpers are pure and the lut
+// is real tx-size machinery. is_rect_tx_allowed (the MbModeInfo-walled
+// third, :77-:82) stays PARKED. The bsize threads as the BLOCK_SIZES_ALL
+// index (the l14 blocksizeToTxsize precedent); the TxSize comparison is
+// tx_size >= TX_SIZES (TX_SIZES = TX_4X8 = index 5, the l14 mathutil.h:143
+// sentinel).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("A1R isRectTxAllowedBsize: the 22-entry lut enumerated") {
+    // transforms.h:49-72, verbatim values in BLOCK_SIZES_ALL order
+    const int want[22] = {0,  // BLOCK_4X4
+                          1,  // BLOCK_4X8
+                          1,  // BLOCK_8X4
+                          0,  // BLOCK_8X8
+                          1,  // BLOCK_8X16
+                          1,  // BLOCK_16X8
+                          0,  // BLOCK_16X16
+                          1,  // BLOCK_16X32
+                          1,  // BLOCK_32X16
+                          0,  // BLOCK_32X32
+                          1,  // BLOCK_32X64
+                          1,  // BLOCK_64X32
+                          0,  // BLOCK_64X64
+                          0,  // BLOCK_64X128
+                          0,  // BLOCK_128X64
+                          0,  // BLOCK_128X128
+                          1,  // BLOCK_4X16
+                          1,  // BLOCK_16X4
+                          1,  // BLOCK_8X32
+                          1,  // BLOCK_32X8
+                          1,  // BLOCK_16X64
+                          1};  // BLOCK_64X16
+    for (int bs = 0; bs < 22; ++bs) {
+        CHECK_EQ(transforms::isRectTxAllowedBsize(bs), want[bs] != 0);
+    }
+    // the allowed set is exactly the 14 rect shapes
+    int allowed = 0;
+    for (int bs = 0; bs < 22; ++bs) {
+        allowed += transforms::isRectTxAllowedBsize(bs) ? 1 : 0;
+    }
+    CHECK_EQ(allowed, 14);
+}
+
+TEST_CASE("A1R isRectTx: rect iff the size is past the TX_SIZES sentinel") {
+    // tx_size >= TX_SIZES (TX_SIZES = TX_4X8 = 5): the five squares are NOT
+    // rect, the fourteen rect shapes are
+    const bool want[19] = {false, false, false, false, false, true,  true,  true, true,
+                           true,  true,  true,  true,  true,  true,  true,  true, true,
+                           true};
+    for (int i = 0; i < 19; ++i) {
+        const auto size = static_cast<transforms::TxSize>(i);
+        CHECK_EQ(transforms::isRectTx(size), want[i]);
+    }
+}

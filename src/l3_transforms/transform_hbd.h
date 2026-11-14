@@ -249,6 +249,14 @@ void quantizeFpQmHb(const std::int32_t* coeff, const QuantTables& tables, const 
                     int nCoeffs, int logScale, std::int32_t* qcoeff, std::int32_t* dqcoeff,
                     std::uint16_t* eob, const std::uint8_t* qm, const std::uint8_t* iqm);
 
+// A1R slice 5: the rect-tx pair (transforms.h:44-:82). is_rect_tx is
+// tx_size >= TX_SIZES (TX_SIZES = TX_4X8 = index 5); is_rect_tx_allowed_
+// bsize carries the 22-entry BLOCK_SIZES_ALL lut verbatim (bsize threads as
+// the BLOCK_SIZES_ALL index, the l14 blocksizeToTxsize precedent). The
+// MbModeInfo-walled is_rect_tx_allowed (:77-:82) stays parked.
+bool isRectTx(TxSize size);
+bool isRectTxAllowedBsize(int bsize);
+
 // av1_get_tx_scale (coefficients.h:48-52) over tx_size_2d (:44-46): the
 // log_scale used by the quantizer entries
 std::int32_t txScale(TxSize txSize);
