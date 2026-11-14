@@ -610,4 +610,88 @@ void prehmeCore(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_
     prehmeData->valid = 1;
 }
 
+// motion_estimation.c:1594-1669 prehme_b64, verbatim (get_me_reference
+// routed to getMeReference; frame_is_boosted threaded as frameBoosted;
+// MAX_U32 = 0xFFFFFFFF, definitions.h:2182).
+void prehmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber,
+               bool frameBoosted) {
+    const std::uint32_t blockWidth = meCtx.b64Width;
+    const std::uint32_t blockHeight = meCtx.b64Height;
+    std::uint32_t bestSad = 0xFFFFFFFFu;
+    // List Loop
+    for (int listI = 0; listI < meCtx.numOfListToSearch; ++listI) {
+        // Ref Picture Loop
+        const std::uint8_t numOfRefPicToSearch = meCtx.numOfRefPicToSearch[listI];
+        for (std::uint8_t refI = 0; refI < numOfRefPicToSearch; ++refI) {
+            std::uint16_t dist = 0;
+            const RefPic& sixteenthRefPic = getMeReference(meCtx.meDsRefArray[listI][refI], 0, pictureNumber, &dist);
+
+            if (meCtx.temporalLayerIndex > 0 || listI == 0) {
+                const std::uint32_t hmeSrFactor = getScaledPictureDistance(dist);
+
+                for (std::uint8_t srI = 0; srI < 2; ++srI) {
+                    if (checkPrehmeEarlyExit(meCtx, (std::uint8_t)listI, refI, srI)) {
+                        continue;
+                    }
+
+                    SearchInfo* prehmeData = &meCtx.prehmeData[listI][refI][srI];
+                    if (!meCtx.searchResults[listI][refI].doRef) {
+                        prehmeData->bestMv.as_int = 0;
+                        prehmeData->sad = 0xFFFFFFFFu;
+                        continue;
+                    }
+                    prehmeData->sa.width = (std::uint16_t)std::min<std::uint32_t>(
+                        ((std::uint32_t)meCtx.prehmeSaCfg[srI].saMin.width * hmeSrFactor),
+                        meCtx.prehmeSaCfg[srI].saMax.width);
+                    prehmeData->sa.height = (std::uint16_t)std::min<std::uint32_t>(
+                        ((std::uint32_t)meCtx.prehmeSaCfg[srI].saMin.height * hmeSrFactor),
+                        meCtx.prehmeSaCfg[srI].saMax.height);
+
+                    prehmeCore(meCtx,
+                               ((std::int16_t)orgX) >> 2,
+                               ((std::int16_t)orgY) >> 2,
+                               blockWidth >> 2,
+                               blockHeight >> 2,
+                               sixteenthRefPic,
+                               prehmeData);
+                    meCtx.performedPhme[listI][refI][srI] = 1;
+                }
+                const std::uint32_t minSad =
+                    (std::uint32_t)(meCtx.prehmeData[listI][refI][0].sad < meCtx.prehmeData[listI][refI][1].sad
+                        ? meCtx.prehmeData[listI][refI][0].sad
+                        : meCtx.prehmeData[listI][refI][1].sad);
+                bestSad = (bestSad < minSad) ? bestSad : minSad;
+            } else {
+                // PW: Does this account for base pictures
+                for (std::uint8_t srI = 0; srI < 2; ++srI) {
+                    meCtx.prehmeData[1][refI][srI].bestMv.x = -meCtx.prehmeData[0][refI][srI].bestMv.x;
+                    meCtx.prehmeData[1][refI][srI].bestMv.y = -meCtx.prehmeData[0][refI][srI].bestMv.y;
+                    meCtx.prehmeData[1][refI][srI].sad = meCtx.prehmeData[0][refI][srI].sad;
+                }
+            }
+        }  // End ref pic loop
+    }  // End list loop
+    if (!frameBoosted && bestSad < meCtx.phmeSadTh) {
+        for (int listI = 0; listI < meCtx.numOfListToSearch; ++listI) {
+            for (std::uint8_t refI = 0; refI < meCtx.numOfRefPicToSearch[listI]; ++refI) {
+                if (!meCtx.searchResults[listI][refI].doRef) {
+                    continue;
+                }
+                if (refI == 0) {
+                    continue;
+                }
+
+                const std::uint32_t prhmeTh = meCtx.phmeSadPct;
+                const std::uint32_t prehmeSad =
+                    (std::uint32_t)(meCtx.prehmeData[listI][refI][0].sad < meCtx.prehmeData[listI][refI][1].sad
+                        ? meCtx.prehmeData[listI][refI][0].sad
+                        : meCtx.prehmeData[listI][refI][1].sad);
+                if ((prehmeSad - bestSad) * 100 > (prhmeTh * bestSad)) {
+                    meCtx.searchResults[listI][refI].doRef = 0;
+                }
+            }
+        }
+    }
+}
+
 }  // namespace motion

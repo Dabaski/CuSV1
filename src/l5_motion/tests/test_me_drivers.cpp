@@ -796,3 +796,406 @@ TEST_CASE("prehmeCore matches the scalar oracle over the edge grid, both methods
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// prehme_b64 (motion_estimation.c:1594-1669). The oracle transcribes the
+// full decision structure: dist -> hme_sr_factor -> sa sizes -> the
+// prehme sweep per (list, ref, sr), the early-exit / do_ref fills, the
+// base-layer mirror and the phme prune tail.
+// ---------------------------------------------------------------------------
+
+// DIVIDE_AND_CEIL(dist*5, 8) (utility.h:97) - the landed
+// getScaledPictureDistance twin, transcribed test-side.
+std::uint16_t oScaledDist(std::uint16_t dist) {
+    return (std::uint16_t)(((std::uint32_t)dist * 5 + 7) >> 3);
+}
+
+// The prehme_core transcription over a fixture plane (the D4 span), used
+// by the prehme_b64 oracle below. Returns the filled SearchInfo.
+motion::SearchInfo oPrehmeCore(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uint8_t* refY,
+                               std::uint32_t refStride, std::uint16_t refW, std::uint16_t refH,
+                               std::uint16_t border, std::uint8_t method, std::uint8_t skipLine,
+                               std::int16_t orgX, std::int16_t orgY, std::uint16_t saW, std::uint16_t saH) {
+    std::int16_t saWidth = (std::int16_t)saW, saHeight = (std::int16_t)saH;
+    std::int16_t saOriginX = (std::int16_t)(-(saWidth >> 1));
+    std::int16_t saOriginY = (std::int16_t)(-(saHeight >> 1));
+    oEdgeCorrect(orgX, orgY, &saWidth, &saHeight, &saOriginX, &saOriginY, (std::int16_t)border - 1,
+                 (std::int16_t)border - 1, refW, refH);
+    const std::int32_t searchRegionIndex = (std::int16_t)(orgX + saOriginX) + (std::int16_t)(orgY + saOriginY) *
+        (std::int32_t)refStride;
+    const bool full = (method == motion::kFullSadSearch);
+    motion::SearchInfo out{};
+    oSweepSkip(b64,
+               full ? b64Stride : b64Stride * 2,
+               refY + searchRegionIndex,
+               full ? refStride : refStride * 2,
+               full ? 16 : 8,
+               16,
+               &out.sad,
+               &out.bestMv.x,
+               &out.bestMv.y,
+               refStride,
+               skipLine,
+               saWidth,
+               saHeight);
+    out.sad = full ? out.sad : out.sad * 2;
+    out.bestMv.x = (std::int16_t)((out.bestMv.x + saOriginX) * 4);
+    out.bestMv.y = (std::int16_t)((out.bestMv.y + saOriginY) * 4);
+    out.valid = 1;
+    return out;
+}
+
+struct OPrehme {
+    // [list][ref][sr]
+    motion::SearchInfo pd[2][4][2];
+    std::uint8_t performed[2][4][2];
+    std::uint8_t doRef[2][4];
+
+    OPrehme() {
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                doRef[l][r] = 1;
+                performed[l][r][0] = 0;
+                performed[l][r][1] = 0;
+                for (int s = 0; s < 2; ++s) {
+                    pd[l][r][s].sad = 0;
+                    pd[l][r][s].bestMv.x = 0;
+                    pd[l][r][s].bestMv.y = 0;
+                    pd[l][r][s].valid = 0;
+                    pd[l][r][s].sa.width = 0;
+                    pd[l][r][s].sa.height = 0;
+                }
+            }
+        }
+    }
+};
+
+// The prehme_b64 oracle (motion_estimation.c:1594-1669): the lists/refs
+// walk, the early-exit / do_ref fills, the sweep, the mirror and the
+// prune tail.
+void oPrehmeB64(OPrehme& t, const OPrehme& start, const motion::MeDsRef (&dsRef)[2][4], std::uint64_t pictureNumber,
+                std::uint8_t numOfList, const std::uint8_t (&numOfRef)[2], std::uint8_t temporalLayer,
+                std::uint32_t meEarlyExitTh, const std::uint32_t (&zzSad)[2][4], std::uint8_t l1EarlyExit,
+                const motion::RefPic (&planes)[2][4], const std::uint8_t* b64, std::uint32_t b64Stride,
+                std::uint8_t method, std::uint8_t skipLine, std::int16_t orgX, std::int16_t orgY,
+                const motion::SearchAreaMinMax (&saCfg)[2], std::uint32_t phmeSadTh, std::uint16_t phmeSadPct,
+                bool frameBoosted) {
+    t = start;
+    std::uint32_t bestSad = 0xFFFFFFFFu;
+    for (int listI = 0; listI < (int)numOfList; ++listI) {
+        const std::uint8_t nRefs = numOfRef[listI];
+        for (int refI = 0; refI < (int)nRefs; ++refI) {
+            std::uint16_t dist = 0;
+            const motion::RefPic& sixteenth = getMeReference(dsRef[listI][refI], 0, pictureNumber, &dist);
+            (void)sixteenth;
+            if (temporalLayer > 0 || listI == 0) {
+                const std::uint32_t hmeSrFactor = oScaledDist(dist);
+                for (int srI = 0; srI < 2; ++srI) {
+                    // check_prehme_early_exit (motion_estimation.c:1566-1592)
+                    bool early = false;
+                    if (meEarlyExitTh) {
+                        if (zzSad[listI][refI] < meEarlyExitTh) {
+                            t.pd[listI][refI][srI].bestMv.x = 0;
+                            t.pd[listI][refI][srI].bestMv.y = 0;
+                            t.pd[listI][refI][srI].sad = 0;
+                            t.pd[listI][refI][srI].valid = 1;
+                            early = true;
+                        }
+                    }
+                    if (!early && l1EarlyExit) {
+                        if (listI == 1 && t.pd[0][refI][srI].valid &&
+                            ((t.pd[0][refI][srI].sad < (32 * 32)) ||
+                             ((std::abs(t.pd[0][refI][srI].bestMv.x) < 16) &&
+                              (std::abs(t.pd[0][refI][srI].bestMv.y) < 16)))) {
+                            t.pd[1][refI][srI].bestMv.x = -t.pd[0][refI][srI].bestMv.x;
+                            t.pd[1][refI][srI].bestMv.y = -t.pd[0][refI][srI].bestMv.y;
+                            t.pd[1][refI][srI].sad = t.pd[0][refI][srI].sad;
+                            t.pd[1][refI][srI].valid = 1;
+                            early = true;
+                        }
+                    }
+                    if (early) {
+                        continue;
+                    }
+                    if (!t.doRef[listI][refI]) {
+                        t.pd[listI][refI][srI].bestMv.x = 0;
+                        t.pd[listI][refI][srI].bestMv.y = 0;
+                        t.pd[listI][refI][srI].sad = 0xFFFFFFFFu;
+                        continue;
+                    }
+                    t.pd[listI][refI][srI].sa.width = (std::uint16_t)std::min<std::uint32_t>(
+                        (std::uint32_t)saCfg[srI].saMin.width * hmeSrFactor, saCfg[srI].saMax.width);
+                    t.pd[listI][refI][srI].sa.height = (std::uint16_t)std::min<std::uint32_t>(
+                        (std::uint32_t)saCfg[srI].saMin.height * hmeSrFactor, saCfg[srI].saMax.height);
+                    {
+                        // Field-wise: the sweep result does NOT carry the
+                        // sa fields (prehme_core only writes sad / best_mv
+                        // / valid over the caller's sa).
+                        const motion::SearchInfo swept = oPrehmeCore(
+                            b64, b64Stride, planes[listI][refI].yBuffer, planes[listI][refI].yStride,
+                            (std::uint16_t)planes[listI][refI].width, (std::uint16_t)planes[listI][refI].height,
+                            (std::uint16_t)planes[listI][refI].border, method, skipLine,
+                            (std::int16_t)(orgX >> 2), (std::int16_t)(orgY >> 2), t.pd[listI][refI][srI].sa.width,
+                            t.pd[listI][refI][srI].sa.height);
+                        t.pd[listI][refI][srI].sad = swept.sad;
+                        t.pd[listI][refI][srI].bestMv = swept.bestMv;
+                        t.pd[listI][refI][srI].valid = swept.valid;
+                    }
+                    t.performed[listI][refI][srI] = 1;
+                }
+                const std::uint32_t minSad = (std::uint32_t)std::min<std::uint64_t>(t.pd[listI][refI][0].sad,
+                                                                                    t.pd[listI][refI][1].sad);
+                bestSad = std::min<std::uint32_t>(bestSad, minSad);
+            } else {
+                for (int srI = 0; srI < 2; ++srI) {
+                    t.pd[1][refI][srI].bestMv.x = -t.pd[0][refI][srI].bestMv.x;
+                    t.pd[1][refI][srI].bestMv.y = -t.pd[0][refI][srI].bestMv.y;
+                    t.pd[1][refI][srI].sad = t.pd[0][refI][srI].sad;
+                }
+            }
+        }
+    }
+    if (!frameBoosted && bestSad < phmeSadTh) {
+        for (int listI = 0; listI < (int)numOfList; ++listI) {
+            for (int refI = 0; refI < (int)numOfRef[listI]; ++refI) {
+                if (!t.doRef[listI][refI]) {
+                    continue;
+                }
+                if (refI == 0) {
+                    continue;
+                }
+                const std::uint32_t prhmeTh = phmeSadPct;
+                const std::uint32_t prehmeSad = (std::uint32_t)std::min<std::uint64_t>(t.pd[listI][refI][0].sad,
+                                                                                       t.pd[listI][refI][1].sad);
+                if ((prehmeSad - bestSad) * 100 > (prhmeTh * bestSad)) {
+                    t.doRef[listI][refI] = 0;
+                }
+            }
+        }
+    }
+}
+
+// The prehme_b64 fixture: 1-2 lists, 2 refs, distinct per-ref planes, and
+// a per-case driver.
+struct PrehmeFixture {
+    static constexpr std::uint32_t kStride = 128;
+    static constexpr std::uint16_t kW = 64, kH = 64, kBorder = 8;
+    std::vector<std::uint8_t> planes[2][4];
+    std::vector<std::uint8_t> b64;
+    motion::MeDsRef dsRef[2][4];
+    motion::RefPic rp[2][4];
+
+    PrehmeFixture() {
+        b64.resize(16 * 16);
+        for (std::uint32_t i = 0; i < b64.size(); ++i) {
+            b64[i] = (std::uint8_t)((i * 37 + 11) % 256);
+        }
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                planes[l][r].resize(kStride * 200, 0);
+                const std::uint8_t seed = (std::uint8_t)(13 + 7 * l + 5 * r);
+                for (std::uint32_t i = 0; i < kStride * 200; ++i) {
+                    planes[l][r][i] = (std::uint8_t)((i * (37 + 3 * r) + seed) % 256);
+                }
+                dsRef[l][r] = motion::MeDsRef{};
+                dsRef[l][r].sixteenthPicture.yStride = kStride;
+                dsRef[l][r].sixteenthPicture.width = kW;
+                dsRef[l][r].sixteenthPicture.height = kH;
+                dsRef[l][r].sixteenthPicture.border = kBorder;
+                dsRef[l][r].sixteenthPicture.yBuffer = planes[l][r].data() + kBorder * kStride + kBorder;
+                dsRef[l][r].pictureNumber = 100 + 10 * r;
+                rp[l][r] = dsRef[l][r].sixteenthPicture;
+            }
+        }
+    }
+
+    static motion::SearchAreaMinMax saCfg(std::uint16_t minW, std::uint16_t minH, std::uint16_t maxW,
+                                          std::uint16_t maxH) {
+        motion::SearchAreaMinMax sa{};
+        sa.saMin.width = minW;
+        sa.saMin.height = minH;
+        sa.saMax.width = maxW;
+        sa.saMax.height = maxH;
+        return sa;
+    }
+
+    void comparePre(const MeCtx& me, const OPrehme& o, std::uint8_t numOfList, const std::uint8_t (&numOfRef)[2]) const {
+        for (int l = 0; l < (int)numOfList; ++l) {
+            for (int r = 0; r < (int)numOfRef[l]; ++r) {
+                for (int s = 0; s < 2; ++s) {
+                    INFO("pd[", l, "][", r, "][", s, "]");
+                    CHECK(me.prehmeData[l][r][s].sad == o.pd[l][r][s].sad);
+                    CHECK(me.prehmeData[l][r][s].bestMv.x == o.pd[l][r][s].bestMv.x);
+                    CHECK(me.prehmeData[l][r][s].bestMv.y == o.pd[l][r][s].bestMv.y);
+                    CHECK(me.prehmeData[l][r][s].sa.width == o.pd[l][r][s].sa.width);
+                    CHECK(me.prehmeData[l][r][s].sa.height == o.pd[l][r][s].sa.height);
+                    CHECK(me.prehmeData[l][r][s].valid == o.pd[l][r][s].valid);
+                    CHECK(me.performedPhme[l][r][s] == o.performed[l][r][s]);
+                }
+                CHECK(me.searchResults[l][r].doRef == o.doRef[l][r]);
+            }
+        }
+    }
+};
+
+TEST_CASE("prehmeB64 sweeps list0 refs and prunes the pct tail") {
+    // temporal_layer_index = 1, one list, two refs: both sweep both
+    // regions; the prune tail is LIVE (best_sad < phme_sad_th) and prunes
+    // exactly the ref whose sad-deviation exceeds the pct. Ref 0's plane
+    // is the tiled b64 source (near-zero best), ref 1's is a distinct
+    // pattern, so the fixture precondition below pins the prune's
+    // direction before it is asserted.
+    PrehmeFixture fx;
+    // Ref 0's plane tiles the b64 source so its best sad is tiny.
+    for (std::uint32_t y = 0; y < 200; ++y) {
+        for (std::uint32_t x = 0; x < PrehmeFixture::kStride; ++x) {
+            fx.planes[0][0][y * PrehmeFixture::kStride + x] =
+                fx.b64[((y % 16) * 16) + (x % 16)];
+        }
+    }
+
+    MeCtx me{};
+    me.numOfListToSearch = 1;
+    me.numOfRefPicToSearch[0] = 2;
+    me.numOfRefPicToSearch[1] = 0;
+    me.temporalLayerIndex = 1;
+    me.meEarlyExitTh = 0;
+    me.prehmeL1EarlyExit = 0;
+    me.hmeSearchMethod = motion::kFullSadSearch;
+    me.prehmeSkipSearchLine = 0;
+    me.sixteenthB64Buffer = fx.b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.b64Width = 64;
+    me.b64Height = 64;
+    me.prehmeSaCfg[0] = PrehmeFixture::saCfg(32, 16, 96, 48);
+    me.prehmeSaCfg[1] = PrehmeFixture::saCfg(16, 16, 64, 32);
+    me.phmeSadTh = 0xFFFFFFFFu;
+    me.phmeSadPct = 5;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me.searchResults[l][r].doRef = 1;
+        }
+    }
+
+    OPrehme start{};
+    OPrehme o;
+    oPrehmeB64(o, start, fx.dsRef, 900, 1, me.numOfRefPicToSearch, 1, 0, me.zzSad, 0, fx.rp, fx.b64.data(), 16,
+               motion::kFullSadSearch, 0, 200, 200, me.prehmeSaCfg, 0xFFFFFFFFu, 5, false);
+
+    // Fixture precondition: ref 1's deviation is far beyond the pct so the
+    // prune is forced for ref 1 and impossible for ref 0.
+    const std::uint32_t s0 = (std::uint32_t)std::min<std::uint64_t>(o.pd[0][0][0].sad, o.pd[0][0][1].sad);
+    const std::uint32_t s1 = (std::uint32_t)std::min<std::uint64_t>(o.pd[0][1][0].sad, o.pd[0][1][1].sad);
+    const bool precondition = (s0 == 0 && s1 > 0) || (s1 > 2 * s0 && (s1 - s0) * 100 > 5 * s0);
+    CHECK(precondition);
+
+    motion::prehmeB64(me, 200, 200, 900, false);
+    fx.comparePre(me, o, 1, me.numOfRefPicToSearch);
+    // The prune actually fired for ref 1 and never for ref 0.
+    CHECK(o.doRef[0][1] == 0);
+    CHECK(o.doRef[0][0] == 1);
+}
+
+TEST_CASE("prehmeB64 mirrors list1 for base-layer pictures without sweeping") {
+    // temporal_layer_index = 0, two lists: list 0 sweeps, list 1 MIRRORS
+    // (negated MVs, same sad, performed stays 0).
+    PrehmeFixture fx;
+    MeCtx me{};
+    me.numOfListToSearch = 2;
+    me.numOfRefPicToSearch[0] = 1;
+    me.numOfRefPicToSearch[1] = 1;
+    me.temporalLayerIndex = 0;
+    me.meEarlyExitTh = 0;
+    me.prehmeL1EarlyExit = 0;
+    me.hmeSearchMethod = motion::kFullSadSearch;
+    me.prehmeSkipSearchLine = 0;
+    me.sixteenthB64Buffer = fx.b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.b64Width = 64;
+    me.b64Height = 64;
+    me.prehmeSaCfg[0] = PrehmeFixture::saCfg(32, 16, 96, 48);
+    me.prehmeSaCfg[1] = PrehmeFixture::saCfg(16, 16, 64, 32);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me.searchResults[l][r].doRef = 1;
+        }
+    }
+
+    OPrehme start{};
+    OPrehme o;
+    oPrehmeB64(o, start, fx.dsRef, 900, 2, me.numOfRefPicToSearch, 0, 0, me.zzSad, 0, fx.rp, fx.b64.data(), 16,
+               motion::kFullSadSearch, 0, 200, 200, me.prehmeSaCfg, 0, 0, false);
+
+    motion::prehmeB64(me, 200, 200, 900, false);
+    fx.comparePre(me, o, 2, me.numOfRefPicToSearch);
+    // The mirror actually fired: list1's sad equals list0's and its MVs
+    // are negated; list1 never performed a sweep.
+    CHECK(o.pd[1][0][0].sad == o.pd[0][0][0].sad);
+    CHECK(o.pd[1][0][0].bestMv.x == -o.pd[0][0][0].bestMv.x);
+    CHECK(o.pd[1][0][0].bestMv.y == -o.pd[0][0][0].bestMv.y);
+    CHECK(o.performed[1][0][0] == 0);
+    CHECK(o.performed[0][0][0] == 1);
+}
+
+TEST_CASE("prehmeB64 fills skipped references and honors the early exits") {
+    // (a) do_ref = 0: the fill is mv 0 / sad MAX_U32, no sweep, performed
+    //     stays 0. (b) me_early_exit_th with a low zz_sad: both regions
+    //     early-exit to mv 0 / sad 0 / valid 1.
+    PrehmeFixture fx;
+    MeCtx me{};
+    me.numOfListToSearch = 1;
+    me.numOfRefPicToSearch[0] = 2;
+    me.numOfRefPicToSearch[1] = 0;
+    me.temporalLayerIndex = 1;
+    me.prehmeL1EarlyExit = 0;
+    me.hmeSearchMethod = motion::kFullSadSearch;
+    me.prehmeSkipSearchLine = 0;
+    me.sixteenthB64Buffer = fx.b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.b64Width = 64;
+    me.b64Height = 64;
+    me.prehmeSaCfg[0] = PrehmeFixture::saCfg(32, 16, 96, 48);
+    me.prehmeSaCfg[1] = PrehmeFixture::saCfg(16, 16, 64, 32);
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            me.meDsRefArray[l][r] = fx.dsRef[l][r];
+            me.searchResults[l][r].doRef = 1;
+        }
+    }
+
+    // (a) do_ref = 0 on ref 1.
+    me.searchResults[0][1].doRef = 0;
+    OPrehme start{};
+    start.doRef[0][1] = 0;
+    OPrehme o;
+    oPrehmeB64(o, start, fx.dsRef, 900, 1, me.numOfRefPicToSearch, 1, 0, me.zzSad, 0, fx.rp, fx.b64.data(), 16,
+               motion::kFullSadSearch, 0, 200, 200, me.prehmeSaCfg, 0, 0, false);
+    motion::prehmeB64(me, 200, 200, 900, false);
+    fx.comparePre(me, o, 1, me.numOfRefPicToSearch);
+    CHECK(o.pd[0][1][0].sad == 0xFFFFFFFFu);
+    CHECK(o.pd[0][1][0].bestMv.x == 0);
+    CHECK(o.performed[0][1][0] == 0);
+
+    // (b) early exit on ref 0 (zz_sad below the threshold). The me_ctx
+    // carries (a)'s sa fields forward - the reference's early exit does
+    // not clear them - so the oracle starts from (a)'s end state too.
+    me.searchResults[0][1].doRef = 1;
+    OPrehme startB = o;
+    startB.doRef[0][1] = 1;
+    me.meEarlyExitTh = 1000;
+    me.zzSad[0][0] = 10;
+    OPrehme o2;
+    oPrehmeB64(o2, startB, fx.dsRef, 900, 1, me.numOfRefPicToSearch, 1, 1000, me.zzSad, 0, fx.rp, fx.b64.data(),
+               16, motion::kFullSadSearch, 0, 200, 200, me.prehmeSaCfg, 0, 0, false);
+    motion::prehmeB64(me, 200, 200, 900, false);
+    fx.comparePre(me, o2, 1, me.numOfRefPicToSearch);
+    CHECK(o2.pd[0][0][0].sad == 0);
+    CHECK(o2.pd[0][0][0].bestMv.x == 0);
+    CHECK(o2.pd[0][0][0].bestMv.y == 0);
+    CHECK(o2.pd[0][0][0].valid == 1);
+    // performed stays the (a)-carried 1: the early exit skips the sweep
+    // but does not reset the flag (the reference leaves it untouched).
+    CHECK(o2.performed[0][0][0] == 1);
+}

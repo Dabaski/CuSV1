@@ -102,4 +102,16 @@ const RefPic& getMeReference(const MeDsRef& dsRef, std::uint8_t level, std::uint
 void prehmeCore(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t sbWidth, std::uint32_t sbHeight,
                 const RefPic& sixteenthRefPic, SearchInfo* prehmeData);
 
+// motion_estimation.c:1594-1669 prehme_b64 (static in the reference;
+// exported - the cdefSign testability precedent). The pre-HME driver for
+// one 64x64 block: per (list, ref) the sixteenth reference via
+// getMeReference, the scaled-search-region factor, the two search regions
+// with the early-exit / do_ref fills, the base-layer list-1 mirror, and
+// the phme_sad pruning tail (frame_is_boosted threaded as the
+// frameBoosted parameter; the pcs wall threaded as scalars - the A3M
+// precedent). Named deviation: the input-picture w/h parameters exist in
+// the reference only to feed get_me_reference's dropped SVT_WARN.
+void prehmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber,
+               bool frameBoosted);
+
 }  // namespace motion

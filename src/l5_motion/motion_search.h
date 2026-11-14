@@ -229,6 +229,13 @@ struct MeCtx {
     // A3F D4 (me_context.h:323-:328 PreHmeCtrls.skip_search_line): 1 skips
     // every other search region line in the pre-HME sweep.
     std::uint8_t prehmeSkipSearchLine;
+    // A3F D5 (me_context.h:324-:325 PreHmeCtrls.enable + prehme_sa_cfg,
+    // :440 temporal_layer_index, :270-:271 the phme prune thresholds).
+    std::uint8_t prehmeEnable;
+    SearchAreaMinMax prehmeSaCfg[2];
+    std::uint8_t temporalLayerIndex;
+    std::uint32_t phmeSadTh;
+    std::uint16_t phmeSadPct;
     // A3F D4: the me_ds_ref_array (me_context.h:443), per (list, ref).
     MeDsRef meDsRefArray[kMaxNumOfRefPicList][kRefListMaxDepth];
     // me_prune_ref / hme_prune_ref_and_adjust_sr / the construct family
