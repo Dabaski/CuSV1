@@ -395,7 +395,7 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
                     // if MD is done on 8bit( when HBD is 0 and bypass encdec is ON)
                     // Scale  palette colors to 10bit
                     for (std::uint8_t col = 0; col < cand->palette_size[0]; col++) {
-                        cand->palette_colors[col] *= 4;
+                        cand->palette_colors[col] = static_cast<std::uint16_t>(cand->palette_colors[col] * 4);
                     }
                 }
             }
@@ -412,6 +412,149 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
 
         ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
     }
+}
+
+// product_coding_loop.c:7131-:7172 svt_aom_move_blk_data.
+void moveBlkData(FlCtx* ctx, const BlkMove& src, EcBlkMove* dst, std::uint8_t palette_cfg,
+                 std::uint8_t palette_level) {
+    dst->palette_size[0] = src.palette_size[0];
+    dst->palette_size[1] = src.palette_size[1];
+    if (l16_rdo::allowPalette(palette_cfg, palette_level, static_cast<l16_rdo::BlockSize>(ctx->geom.bsize))) {
+        if (dst->palette_colors) {
+            for (std::uint32_t i = 0; i < kPmiColorCount; ++i) {
+                dst->palette_colors[i] = src.palette_colors[i];
+            }
+        }
+        if (dst->palette_idx_map && src.palette_idx_map) {
+            for (std::uint32_t i = 0; i < kMaxPaletteSquare; ++i) {
+                dst->palette_idx_map[i] = src.palette_idx_map[i];
+            }
+        }
+    }
+
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->eob_y[i] = src.eob_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->eob_u[i] = src.eob_u[i];
+        dst->eob_v[i] = src.eob_v[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->tx_type[i] = src.tx_type[i];
+    dst->tx_type_uv = src.tx_type_uv;
+
+    dst->overlappable_neighbors = src.overlappable_neighbors;
+
+    dst->qindex = src.qindex;
+
+    // Don't copy if dest. is NULL
+    if (dst->av1xd != nullptr && src.av1xd_bytes) {
+        for (std::uint32_t i = 0; i < src.av1xd_size; ++i) dst->av1xd[i] = src.av1xd_bytes[i];
+    }
+
+    dst->inter_mode_ctx = src.inter_mode_ctx;
+    dst->drl_index = src.drl_index;
+
+    dst->predmv_as_int[0] = src.predmv_as_int[0];
+    dst->predmv_as_int[1] = src.predmv_as_int[1];
+
+    dst->mds_idx = src.mds_idx;
+    dst->drl_ctx[0] = src.drl_ctx[0];
+    dst->drl_ctx[1] = src.drl_ctx[1];
+    dst->drl_ctx_near[0] = src.drl_ctx_near[0];
+    dst->drl_ctx_near[1] = src.drl_ctx_near[1];
+}
+
+// product_coding_loop.c:7174-:7236 move_blk_data_redund.
+void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_t palette_cfg,
+                       std::uint8_t palette_level) {
+    dst->segment_id = src.segment_id;
+    if (l16_rdo::allowPalette(palette_cfg, palette_level, static_cast<l16_rdo::BlockSize>(ctx->geom.bsize))) {
+        if (dst->palette_colors && src.palette_colors) {
+            for (std::uint32_t i = 0; i < kPmiColorCount; ++i) {
+                dst->palette_colors[i] = src.palette_colors[i];
+            }
+        }
+        if (dst->palette_idx_map && src.palette_idx_map) {
+            for (std::uint32_t i = 0; i < kMaxPaletteSquare; ++i) {
+                dst->palette_idx_map[i] = src.palette_idx_map[i];
+            }
+        }
+        dst->palette_size[0] = src.palette_size[0];
+        dst->palette_size[1] = src.palette_size[1];
+    }
+
+    if (dst->block_mi_bytes && src.block_mi_bytes) {
+        for (std::uint32_t i = 0; i < src.block_mi_size; ++i) dst->block_mi_bytes[i] = src.block_mi_bytes[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->eob_y[i] = src.eob_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->eob_u[i] = src.eob_u[i];
+        dst->eob_v[i] = src.eob_v[i];
+    }
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->tx_type[i] = src.tx_type[i];
+    dst->tx_type_uv = src.tx_type_uv;
+    for (std::uint32_t i = 0; i < kMaxTxbCount; ++i) dst->quant_dc_y[i] = src.quant_dc_y[i];
+    for (std::uint32_t i = 0; i < kMaxTxbCountUv; ++i) {
+        dst->quant_dc_u[i] = src.quant_dc_u[i];
+        dst->quant_dc_v[i] = src.quant_dc_v[i];
+    }
+    dst->y_has_coeff = src.y_has_coeff;
+    dst->u_has_coeff = src.u_has_coeff;
+    dst->v_has_coeff = src.v_has_coeff;
+    dst->overlappable_neighbors = src.overlappable_neighbors;
+    dst->block_has_coeff = src.block_has_coeff;
+    dst->qindex = src.qindex;
+    if (dst->av1xd_bytes && src.av1xd_bytes) {
+        for (std::uint32_t i = 0; i < src.av1xd_size; ++i) dst->av1xd_bytes[i] = src.av1xd_bytes[i];
+    }
+
+    dst->inter_mode_ctx = src.inter_mode_ctx;
+    dst->drl_index = src.drl_index;
+
+    dst->predmv_as_int[0] = src.predmv_as_int[0];
+    dst->predmv_as_int[1] = src.predmv_as_int[1];
+    dst->drl_ctx[0] = src.drl_ctx[0];
+    dst->drl_ctx[1] = src.drl_ctx[1];
+    dst->drl_ctx_near[0] = src.drl_ctx_near[0];
+    dst->drl_ctx_near[1] = src.drl_ctx_near[1];
+    dst->cnt_nz_coeff = src.cnt_nz_coeff;
+    dst->full_dist = src.full_dist;
+    dst->cost = src.cost;
+    // only for MD
+    std::uint16_t bwidth = static_cast<std::uint16_t>(ctx->geom.bwidth);
+    std::uint16_t bheight = static_cast<std::uint16_t>(ctx->geom.bheight);
+    std::uint16_t bwidth_uv = static_cast<std::uint16_t>(ctx->geom.bwidth_uv);
+    std::uint16_t bheight_uv = static_cast<std::uint16_t>(ctx->geom.bheight_uv);
+    // if using 8bit MD and bypassing encdec, need to save 8bit and 10bit recon
+    const bool save_both_recon = ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md &&
+        ctx->pd_pass == 1;
+    if (save_both_recon || !ctx->hbd_md) {
+        for (std::uint32_t i = 0; i < bheight; ++i) dst->neigh_left_recon[0][i] = src.neigh_left_recon[0][i];
+        for (std::uint32_t i = 0; i < bheight_uv; ++i) {
+            dst->neigh_left_recon[1][i] = src.neigh_left_recon[1][i];
+            dst->neigh_left_recon[2][i] = src.neigh_left_recon[2][i];
+        }
+        for (std::uint32_t i = 0; i < bwidth; ++i) dst->neigh_top_recon[0][i] = src.neigh_top_recon[0][i];
+        for (std::uint32_t i = 0; i < bwidth_uv; ++i) {
+            dst->neigh_top_recon[1][i] = src.neigh_top_recon[1][i];
+            dst->neigh_top_recon[2][i] = src.neigh_top_recon[2][i];
+        }
+    }
+    if (save_both_recon || ctx->hbd_md) {
+        for (std::uint32_t i = 0; i < bheight; ++i)
+            dst->neigh_left_recon_16bit[0][i] = src.neigh_left_recon_16bit[0][i];
+        for (std::uint32_t i = 0; i < bheight_uv; ++i) {
+            dst->neigh_left_recon_16bit[1][i] = src.neigh_left_recon_16bit[1][i];
+            dst->neigh_left_recon_16bit[2][i] = src.neigh_left_recon_16bit[2][i];
+        }
+        for (std::uint32_t i = 0; i < bwidth; ++i) dst->neigh_top_recon_16bit[0][i] = src.neigh_top_recon_16bit[0][i];
+        for (std::uint32_t i = 0; i < bwidth_uv; ++i) {
+            dst->neigh_top_recon_16bit[1][i] = src.neigh_top_recon_16bit[1][i];
+            dst->neigh_top_recon_16bit[2][i] = src.neigh_top_recon_16bit[2][i];
+        }
+    }
+
+    // wm
+    dst->wm0 = src.wm0;
+    dst->wm1 = src.wm1;
 }
 
 // product_coding_loop.c:7734-:7798 post_mds0_nic_pruning. The qp fold

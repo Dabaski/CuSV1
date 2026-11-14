@@ -91,6 +91,8 @@ struct MdGeom {
     entropy::BlockSize bsize;
     std::uint32_t bwidth;
     std::uint32_t bheight;
+    std::uint32_t bwidth_uv;
+    std::uint32_t bheight_uv;
     std::uint32_t sq_size;
 };
 
@@ -116,7 +118,7 @@ struct MdCand {
     std::uint8_t transform_type_uv; // cand->transform_type_uv
     std::uint8_t palette_size[2];   // cand->palette_size (int32 in the ref; the
                                     // 0/non-0 tests are the only reads here)
-    std::int32_t* palette_colors;   // cand->palette_info->pmi.palette_colors
+    std::uint16_t* palette_colors;  // cand->palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
                                     // (the A4D md_stage_3 scale walk; null = no palette_info)
 };
 
@@ -162,6 +164,7 @@ struct FlCtx {
     std::uint32_t sb_origin_x;                     // ctx->sb_origin_x
     std::uint32_t sb_origin_y;
     std::uint8_t hbd_md;                           // SVT_EFFECTIVE_HBD_MD input
+    std::uint8_t encoder_bit_depth_gt_8;           // SVT_EFFECTIVE_BIT_DEPTH > EB_EIGHT_BIT
     std::uint8_t shut_fast_rate;                   // ctx->shut_fast_rate
     std::uint8_t pd_pass;                          // PD_PASS_0 = 0 / PD_PASS_1 = 1
     std::uint8_t has_uv;                           // ctx->has_uv
@@ -781,6 +784,95 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
 
 // product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
 void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf);
+
+// ---------------------------------------------------------------------------
+// The move_blk_data pair (product_coding_loop.c:7131-:7236).
+// ---------------------------------------------------------------------------
+
+// definitions.h:378 MAX_PALETTE_SQUARE.
+constexpr std::uint32_t kMaxPaletteSquare = 64 * 64;
+constexpr std::uint32_t kPaletteMaxSize = 8;  // definitions.h:380 PALETTE_MAX_SIZE
+constexpr std::uint32_t kPmiColorCount = 3 * kPaletteMaxSize;  // pmi.palette_colors
+
+// The BlkStruct window (coding_unit.h:159-:223): the scalars the two move
+// helpers read/write + the byte windows for the blind-copied composites
+// (block_mi, av1xd) and the six recon pointers the redund tail copies.
+struct BlkMove {
+    std::uint8_t segment_id;
+    std::uint8_t palette_size[2];
+    std::uint16_t* palette_colors;  // palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
+    std::uint8_t* palette_idx_map;  // palette_info->color_idx_map
+    std::uint16_t eob_y[kMaxTxbCount];
+    std::uint16_t eob_u[kMaxTxbCountUv];
+    std::uint16_t eob_v[kMaxTxbCountUv];
+    std::uint8_t tx_type[kMaxTxbCount];   // TxType
+    std::uint8_t tx_type_uv;
+    std::uint8_t quant_dc_y[kMaxTxbCount];
+    std::uint8_t quant_dc_u[kMaxTxbCountUv];
+    std::uint8_t quant_dc_v[kMaxTxbCountUv];
+    std::uint16_t y_has_coeff;
+    std::uint8_t u_has_coeff;
+    std::uint8_t v_has_coeff;
+    std::uint32_t overlappable_neighbors;
+    std::uint8_t block_has_coeff;
+    std::uint8_t qindex;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint32_t predmv_as_int[2];   // predmv[0/1].as_int
+    std::uint16_t cnt_nz_coeff;
+    std::uint64_t full_dist;
+    std::uint64_t cost;
+    motion::amvp::WarpedMotionParams wm0;   // wm_params_l0
+    motion::amvp::WarpedMotionParams wm1;   // wm_params_l1
+    // The blind memcpy windows: block_mi (redund) and MacroBlockD.
+    std::uint8_t* block_mi_bytes;
+    std::uint32_t block_mi_size;
+    std::uint8_t* av1xd_bytes;   // moveBlkData reads the SOURCE bytes through
+                                 // this window; moveBlkDataRedund copies
+                                 // dst<-src through the two windows.
+    std::uint32_t av1xd_size;
+    std::uint8_t* neigh_left_recon[3];
+    std::uint8_t* neigh_top_recon[3];
+    std::uint16_t* neigh_left_recon_16bit[3];
+    std::uint16_t* neigh_top_recon_16bit[3];
+};
+
+// The EcBlkStruct window (coding_unit.h) - svt_aom_move_blk_data's dst.
+struct EcBlkMove {
+    std::uint16_t eob_y[kMaxTxbCount];
+    std::uint16_t eob_u[kMaxTxbCountUv];
+    std::uint16_t eob_v[kMaxTxbCountUv];
+    std::uint8_t tx_type[kMaxTxbCount];
+    std::uint8_t tx_type_uv;
+    std::uint8_t palette_size[2];
+    std::uint16_t* palette_colors;
+    std::uint8_t* palette_idx_map;
+    std::uint32_t overlappable_neighbors;
+    std::uint8_t qindex;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint32_t predmv_as_int[2];
+    // The null-guarded MacroBlockD copy.
+    std::uint8_t* av1xd;
+    std::uint32_t av1xd_size;
+};
+
+// product_coding_loop.c:7131-:7172 svt_aom_move_blk_data. The pcs->ppcs->
+// palette_level and the CONFIG_ENABLE_PALETTE thread as palette_level /
+// palette_cfg (the EMC1 runtime-parameter convention; the pinned build's
+// CONFIG_ENABLE_PALETTE = 0 selects the always-false arm).
+void moveBlkData(FlCtx* ctx, const BlkMove& src, EcBlkMove* dst, std::uint8_t palette_cfg,
+                 std::uint8_t palette_level);
+
+// product_coding_loop.c:7174-:7236 move_blk_data_redund.
+void moveBlkDataRedund(FlCtx* ctx, const BlkMove& src, BlkMove* dst, std::uint8_t palette_cfg,
+                       std::uint8_t palette_level);
 
 // ---------------------------------------------------------------------------
 // The post_mds0/1/2_nic_pruning trio (product_coding_loop.c:7734-:7938).

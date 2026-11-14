@@ -3651,7 +3651,7 @@ TEST_CASE("l6 mdc mdStage3 folds IFS levels and walks the best-candidate array")
     g_fl_fired.clear();
 
     // The plain walk: palette colors untouched, 3 calls in best order.
-    std::int32_t paletteColors[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::uint16_t paletteColors[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     rig.cands[3].mode = l16_rdo::DC_PRED;
     rig.cands[3].palette_colors = paletteColors;
     rig.cands[3].palette_size[0] = 4;
@@ -4094,6 +4094,17 @@ TEST_CASE("l6 mdc postMds2NicPruning i-multiply class fold + cand walk") {
     cB.i_mds3_class_th_mult = 0;   // 25
     mdc::postMds2NicPruning(&ctxB, cB, 900);
     CHECK(ctxB.md_stage_3_count[0] == 0);
+}
+
+// The mds3 cand walk + class kill (class 2, post-MDS2 full costs).
+TEST_CASE("l6 mdc postMds2NicPruning cand walk + class kill") {
+    mdc::MdCandBf bf0{}, bf1{}, bf2{};
+    std::uint64_t fl0 = 1000, fl1 = 1050, fl2 = 1010;
+    bf0.full_cost = &fl0;
+    bf1.full_cost = &fl1;
+    bf2.full_cost = &fl2;
+    std::vector<mdc::MdCandBf*> ptrs{&bf0, &bf1, &bf2};
+    std::uint32_t idx2[8] = {2, 1};
 
     // The cand walk on class 2: best fl2 1010; (fl1 1050-1010)*100/1010
     // = 3 < 10 -> keep 2.
@@ -4123,5 +4134,299 @@ TEST_CASE("l6 mdc postMds2NicPruning i-multiply class fold + cand walk") {
     mdc::postMds2NicPruning(&ctx3, c3, 900);
     CHECK(ctx3.md_stage_3_count[2] == 0);
     CHECK(ctx3.md_stage_3_total_count == 0);
+}
+
+// ---------------------------------------------------------------------------
+// S5: svt_aom_move_blk_data + move_blk_data_redund (product_coding_loop.c
+// :7131-:7236). Oracles: field-by-field copy comparisons; the palette gate
+// runs through the landed allowPalette (CONFIG threaded); the blind
+// byte-window copies are compared byte-by-byte.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+mdc::BlkMove makeBlkMove() {
+    mdc::BlkMove m{};
+    m.segment_id = 3;
+    m.palette_size[0] = 2;
+    m.palette_size[1] = 0;
+    m.eob_y[0] = 11;
+    m.eob_y[15] = 12;
+    m.eob_u[0] = 13;
+    m.eob_v[3] = 14;
+    for (int i = 0; i < pipeline::kMaxTxbCount; ++i) m.tx_type[i] = static_cast<std::uint8_t>(i + 1);
+    m.tx_type_uv = 7;
+    for (int i = 0; i < pipeline::kMaxTxbCount; ++i) m.quant_dc_y[i] = static_cast<std::uint8_t>(i * 2);
+    for (int i = 0; i < pipeline::kMaxTxbCountUv; ++i) {
+        m.quant_dc_u[i] = 9;
+        m.quant_dc_v[i] = 10;
+    }
+    m.y_has_coeff = 0x0F0F;
+    m.u_has_coeff = 1;
+    m.v_has_coeff = 1;
+    m.overlappable_neighbors = 5;
+    m.block_has_coeff = 1;
+    m.qindex = 42;
+    m.inter_mode_ctx = -3;
+    m.mds_idx = 77;
+    m.drl_index = 4;
+    m.drl_ctx[0] = -1;
+    m.drl_ctx[1] = 2;
+    m.drl_ctx_near[0] = 3;
+    m.drl_ctx_near[1] = -4;
+    m.predmv_as_int[0] = 0x12345678;
+    m.predmv_as_int[1] = 0x9ABCDEF0;
+    m.cnt_nz_coeff = 33;
+    m.full_dist = 12345;
+    m.cost = 6789;
+    m.wm0.wmtype = motion::amvp::IDENTITY;
+    m.wm0.wmmat[0] = 111;
+    m.wm1.wmtype = motion::amvp::AFFINE;
+    m.wm1.wmmat[3] = 222;
+    return m;
+}
+
+}  // namespace
+
+TEST_CASE("l6 mdc moveBlkData copies the EcBlkStruct window with the palette gate") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_32X32;
+    ctx.geom.bwidth = 32;
+    ctx.geom.bheight = 32;
+    ctx.geom.bwidth_uv = 16;
+    ctx.geom.bheight_uv = 16;
+
+    mdc::BlkMove src = makeBlkMove();
+    std::uint16_t colors[24] = {5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    src.palette_colors = colors;
+    mdc::EcBlkMove dst{};
+
+    // The palette gate (CONFIG_ENABLE_PALETTE threaded as 0 - the pinned
+    // build): the palette copy is skipped, sizes copied.
+    mdc::moveBlkData(&ctx, src, &dst, 0 /* palette cfg */, 1 /* palette level */);
+    CHECK(dst.palette_size[0] == 2);
+    CHECK(dst.eob_y[15] == 12);
+    CHECK(dst.eob_v[3] == 14);
+    CHECK(dst.tx_type[5] == 6);
+    CHECK(dst.tx_type_uv == 7);
+    CHECK(dst.overlappable_neighbors == 5);
+    CHECK(dst.qindex == 42);
+    CHECK(dst.inter_mode_ctx == -3);
+    CHECK(dst.mds_idx == 77);
+    CHECK(dst.drl_index == 4);
+    CHECK(dst.drl_ctx[1] == 2);
+    CHECK(dst.drl_ctx_near[0] == 3);
+    CHECK(dst.predmv_as_int[0] == 0x12345678);
+    CHECK(dst.predmv_as_int[1] == 0x9ABCDEF0);
+    // The null-guarded av1xd copy: null dst -> nothing to observe; a
+    // non-null dst window receives src bytes.
+    std::uint8_t xdSrc[64], xdDst[64];
+    for (int i = 0; i < 64; ++i) {
+        xdSrc[i] = static_cast<std::uint8_t>(i * 3);
+        xdDst[i] = 0xEE;
+    }
+    src.av1xd_bytes = xdSrc;
+    src.av1xd_size = 64;
+    dst.av1xd = xdDst;
+    dst.av1xd_size = 64;
+    mdc::moveBlkData(&ctx, src, &dst, 0, 1);
+    CHECK(xdDst[0] == 0);
+    CHECK(xdDst[63] == 189);
+    // The palette arm live (cfg 1): the colors + idx map copy.
+    std::uint8_t idxMap[4096] = {1, 2, 3, 4, 5, 6, 7, 8};
+    src.palette_idx_map = idxMap;
+    std::uint16_t dstColors[24] = {0};
+    std::uint8_t dstIdx[4096] = {0};
+    dst.palette_colors = dstColors;
+    dst.palette_idx_map = dstIdx;
+    mdc::moveBlkData(&ctx, src, &dst, 1, 1);
+    CHECK(dstColors[0] == 5);
+    CHECK(dstColors[1] == 6);
+    CHECK(dstColors[7] == 0);
+    CHECK(dstIdx[0] == 1);
+    CHECK(dstIdx[7] == 8);
+    CHECK(dstIdx[8] == 0);
+    // The bsize gate: 4x4 -> allowPalette false even with cfg 1.
+    ctx.geom.bsize = entropy::BLOCK_4X4;
+    ctx.geom.bwidth = 4;
+    ctx.geom.bheight = 4;
+    ctx.geom.bwidth_uv = 2;
+    ctx.geom.bheight_uv = 2;
+    for (int i = 0; i < 24; ++i) dstColors[i] = 0;
+    mdc::moveBlkData(&ctx, src, &dst, 1, 1);
+    CHECK(dstColors[0] == 0);
+}
+
+TEST_CASE("l6 mdc moveBlkDataRedund copies the BlkStruct window + the recon pointers") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_32X32;
+    ctx.geom.bwidth = 32;
+    ctx.geom.bheight = 32;
+    ctx.geom.bwidth_uv = 16;
+    ctx.geom.bheight_uv = 16;
+    ctx.pd_pass = 1;
+    ctx.hbd_md = 0;
+
+    mdc::BlkMove src = makeBlkMove();
+    mdc::BlkMove dst{};
+
+    std::uint16_t colors[24] = {5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    std::uint8_t idxMap[4096] = {1, 2, 3, 4, 5, 6, 7, 8};
+    src.palette_colors = colors;
+    src.palette_idx_map = idxMap;
+    std::uint16_t dstColors[24] = {0};
+    std::uint8_t dstIdx[4096] = {0};
+    dst.palette_colors = dstColors;
+    dst.palette_idx_map = dstIdx;
+
+    std::uint8_t bmSrc[16], bmDst[16];
+    for (int i = 0; i < 16; ++i) {
+        bmSrc[i] = static_cast<std::uint8_t>(i + 7);
+        bmDst[i] = 0xDD;
+    }
+    src.block_mi_bytes = bmSrc;
+    src.block_mi_size = 16;
+    dst.block_mi_bytes = bmDst;
+    dst.block_mi_size = 16;
+    std::uint8_t xdSrc[8], xdDst[8];
+    for (int i = 0; i < 8; ++i) {
+        xdSrc[i] = static_cast<std::uint8_t>(i + 100);
+        xdDst[i] = 0xCC;
+    }
+    src.av1xd_bytes = xdSrc;
+    src.av1xd_size = 8;
+    dst.av1xd_bytes = xdDst;
+    dst.av1xd_size = 8;
+
+    // The recon-pointer buffers must be bound BEFORE the first call - the
+    // redundant walk always copies through the six pointers.
+    std::uint8_t srcL[32], srcL1[16], srcL2[16], srcT[32], srcT1[16], srcT2[16];
+    std::uint8_t dstL[32], dstL1[16], dstL2[16], dstT[32], dstT1[16], dstT2[16];
+    std::uint16_t srcL16[32], srcL16b[16], srcL16c[16], srcT16[32], srcT16b[16], srcT16c[16];
+    std::uint16_t dstL16[32], dstL16b[16], dstL16c[16], dstT16[32], dstT16b[16], dstT16c[16];
+    for (int i = 0; i < 32; ++i) {
+        srcL[i] = static_cast<std::uint8_t>(i + 1);
+        dstL[i] = 0;
+        srcT[i] = static_cast<std::uint8_t>(i + 2);
+        dstT[i] = 0;
+        srcL16[i] = static_cast<std::uint16_t>(i + 500);
+        dstL16[i] = 7;
+        srcT16[i] = static_cast<std::uint16_t>(i + 600);
+        dstT16[i] = 7;
+    }
+    for (int i = 0; i < 16; ++i) {
+        srcL1[i] = 21; dstL1[i] = 0;
+        srcL2[i] = 22; dstL2[i] = 0;
+        srcT1[i] = 23; dstT1[i] = 0;
+        srcT2[i] = 24; dstT2[i] = 0;
+        srcL16b[i] = 41; dstL16b[i] = 7;
+        srcL16c[i] = 42; dstL16c[i] = 7;
+        srcT16b[i] = 43; dstT16b[i] = 7;
+        srcT16c[i] = 44; dstT16c[i] = 7;
+    }
+    src.neigh_left_recon[0] = srcL;
+    src.neigh_left_recon[1] = srcL1;
+    src.neigh_left_recon[2] = srcL2;
+    src.neigh_top_recon[0] = srcT;
+    src.neigh_top_recon[1] = srcT1;
+    src.neigh_top_recon[2] = srcT2;
+    src.neigh_left_recon_16bit[0] = srcL16;
+    src.neigh_left_recon_16bit[1] = srcL16b;
+    src.neigh_left_recon_16bit[2] = srcL16c;
+    src.neigh_top_recon_16bit[0] = srcT16;
+    src.neigh_top_recon_16bit[1] = srcT16b;
+    src.neigh_top_recon_16bit[2] = srcT16c;
+    dst.neigh_left_recon[0] = dstL;
+    dst.neigh_left_recon[1] = dstL1;
+    dst.neigh_left_recon[2] = dstL2;
+    dst.neigh_top_recon[0] = dstT;
+    dst.neigh_top_recon[1] = dstT1;
+    dst.neigh_top_recon[2] = dstT2;
+    dst.neigh_left_recon_16bit[0] = dstL16;
+    dst.neigh_left_recon_16bit[1] = dstL16b;
+    dst.neigh_left_recon_16bit[2] = dstL16c;
+    dst.neigh_top_recon_16bit[0] = dstT16;
+    dst.neigh_top_recon_16bit[1] = dstT16b;
+    dst.neigh_top_recon_16bit[2] = dstT16c;
+
+    mdc::moveBlkDataRedund(&ctx, src, &dst, 1 /* palette cfg */, 1 /* palette level */);
+    CHECK(dst.segment_id == 3);
+    CHECK(dstColors[0] == 5);
+    CHECK(dstColors[1] == 6);
+    CHECK(dstColors[2] == 0);
+    CHECK(dstIdx[7] == 8);
+    CHECK(dstIdx[8] == 0);
+    CHECK(dst.palette_size[0] == 2);
+    CHECK(dst.y_has_coeff == 0x0F0F);
+    CHECK(dst.u_has_coeff == 1);
+    CHECK(dst.overlappable_neighbors == 5);
+    CHECK(dst.block_has_coeff == 1);
+    CHECK(dst.qindex == 42);
+    for (int i = 0; i < 16; ++i) CHECK(bmDst[i] == (i + 7));
+    for (int i = 0; i < 8; ++i) CHECK(xdDst[i] == (i + 100));
+    CHECK(dst.drl_ctx[1] == 2);
+    CHECK(dst.cnt_nz_coeff == 33);
+    CHECK(dst.full_dist == 12345);
+    CHECK(dst.cost == 6789);
+    CHECK(dst.wm0.wmmat[0] == 111);
+    CHECK(dst.wm1.wmmat[3] == 222);
+    CHECK(dst.tx_type[0] == 1);
+    CHECK(dst.quant_dc_y[1] == 2);
+    CHECK(dstL[0] == 1);
+    CHECK(dstL[31] == 32);
+    CHECK(dstT[0] == 2);
+    CHECK(dstT[31] == 33);
+    CHECK(dstL1[0] == 21);
+    CHECK(dstL2[15] == 22);
+    CHECK(dstT1[15] == 23);
+    CHECK(dstT2[0] == 24);
+    // The 16-bit set untouched at hbd 0 without the save-both gate.
+    CHECK(dstL16[0] == 7);
+    CHECK(dstT16[31] == 7);
+
+    // The save-both gate: bit-depth > 8 + bypass + hbd_md 0 + PD_PASS_1.
+    ctx.encoder_bit_depth_gt_8 = 1;
+    ctx.bypass_encdec = 1;
+    mdc::moveBlkDataRedund(&ctx, src, &dst, 1, 1);
+    CHECK(dstL16[0] == 500);
+    CHECK(dstL16[31] == 531);
+    CHECK(dstT16[0] == 600);
+    CHECK(dstT16[31] == 631);
+    // And the 8-bit set copied too.
+    CHECK(dstL[0] == 1);
+    ctx.encoder_bit_depth_gt_8 = 0;
+    ctx.bypass_encdec = 0;
+
+    // The hbd walk: hbd_md 1 copies ONLY the 16-bit set.
+    ctx.hbd_md = 1;
+    for (int i = 0; i < 32; ++i) {
+        dstL[i] = 0xEE;
+        dstT[i] = 0xEE;
+        dstL16[i] = 7;
+        dstT16[i] = 7;
+    }
+    mdc::moveBlkDataRedund(&ctx, src, &dst, 1, 1);
+    CHECK(dstL[0] == 0xEE);
+    CHECK(dstT[31] == 0xEE);
+    CHECK(dstL16[0] == 500);
+    CHECK(dstT16[31] == 631);
+    // The save-both gate's !hbd_md term: hbd 1 + bd>8 + bypass + PD_PASS_1
+    // still does NOT copy the 8-bit set (the hbd_md arm alone runs).
+    for (int i = 0; i < 32; ++i) {
+        dstL[i] = 0xEE;
+        dstT[i] = 0xEE;
+        dstL16[i] = 7;
+        dstT16[i] = 7;
+    }
+    ctx.encoder_bit_depth_gt_8 = 1;
+    ctx.bypass_encdec = 1;
+    mdc::moveBlkDataRedund(&ctx, src, &dst, 1, 1);
+    CHECK(dstL[0] == 0xEE);
+    CHECK(dstT[31] == 0xEE);
+    CHECK(dstL16[0] == 500);
+    CHECK(dstT16[31] == 631);
+    ctx.encoder_bit_depth_gt_8 = 0;
+    ctx.bypass_encdec = 0;
+    ctx.hbd_md = 0;
 }
 
