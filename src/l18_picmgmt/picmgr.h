@@ -13,6 +13,7 @@
 
 #include "picmgmt.h" // miSizeLog2 (MI_SIZE_LOG2, definitions.h:353)
 #include "segments.h" // SegCarrier (the per-tile-group segment state)
+#include "srm.h" // Wrapper / MuxingQueue (the SRM2 state machine)
 
 namespace l18_picmgmt {
 
@@ -57,7 +58,7 @@ enum SliceType { I_SLICE = 0, P_SLICE = 1, B_SLICE = 2 };
 struct RefQueueEntry {
     std::uint64_t pictureNumber;
     std::uint64_t decodeOrder;
-    void* referenceObjectPtr;
+    Wrapper* referenceObjectPtr; // EbObjectWrapper* in the reference
     bool releaseEnable;
     bool referenceAvailable;
     bool isRef;
@@ -169,5 +170,108 @@ SbDims superresDims(std::uint32_t alignedWidth, std::uint32_t alignedHeight, std
 // The kernel-iter twin (pic_manager_process.c:709-:710, uint16 locals, no
 // truncation) plus the mi_stride it writes (:755).
 SbDims kernelSbDims(std::uint32_t alignedWidth, std::uint32_t alignedHeight, std::uint32_t sbSize);
+
+// ---------------------------------------------------------------------------
+// PM3: the kernel ref-queue state machine (pic_manager_process.c
+// :421-:599, :683-:707, :888-:923). The CHECK_REPORT_ERROR fatals map to
+// error returns (named deviation: the reference reports and exits); the
+// ref_pic_list_mutex blocks and the semaphore posts are PARKED.
+// ---------------------------------------------------------------------------
+
+constexpr int kRefFrames = 8; // REF_FRAMES (definitions.h:1367 enum position)
+constexpr int kInterRefs = 7; // LAST..ALT (REF_FRAME_MINUS1, pred_structure.h:63)
+
+// InputQueueEntry (pic_manager_queue.h:29-:36), minimal carry: only
+// input_object_ptr is read/written by the ported spans.
+struct InputQueueEntry {
+    Wrapper* inputObjectPtr;
+};
+
+// PictureParentControlSet, minimal carry: the fields the kernel's
+// ref-queue/availability/release spans read or write.
+struct PcsRefInfo {
+    std::uint64_t pictureNumber;
+    std::uint64_t decodeOrder;
+    bool isRef;
+    bool isOverlay;
+    bool isAltRef;
+    SliceType sliceType;
+    std::uint8_t temporalLayerIndex;
+    std::uint8_t refreshFrameMask; // av1_ref_signal.refresh_frame_mask
+    bool frameEndCdfUpdateMode;
+    std::uint64_t refPocArray[kInterRefs]; // av1_ref_signal.ref_poc_array
+    std::uint64_t releasedPics[kRefFrames + 1]; // pcs.h:807
+    std::uint8_t releasedPicsCount;             // pcs.h:808
+};
+
+// SequenceControlSet / EncodeContext flags the gate and availability spans
+// read. terminating_sequence_flag_received lives in EncodeContext in the
+// reference and is threaded here (named deviation).
+struct ScsPmCarrier {
+    bool enableDecOrder;
+    bool enablePicMgrDecOrder;
+    std::uint32_t referencePictureBufferInitCount;
+    bool rateControlMode; // static_config.rate_control_mode != 0
+    bool terminatingSequenceFlagReceived;
+};
+
+// The input-queue slot assignment (:421-:429): the first slot whose
+// input_object_ptr is NULL takes the wrapper; returns its index, or -1
+// when the list is full (the reference falls through without an
+// assignment).
+int inputQueueAssign(std::vector<InputQueueEntry*>& list, Wrapper* wrapper);
+
+// The ref-queue entry open (:434-:456): the first invalid entry is claimed,
+// fully initialized from the pcs fields and returned; an all-valid list is
+// the EB_ENC_PM_ERROR5 fatal -> nullptr + *err != None.
+RefQueueEntry* refQueueOpenEntry(EncCtxCarrier* encCtx, const PcsRefInfo& pcs, EbError* err);
+
+// The reference-match assignment (:471-:486): the valid entry matching
+// pic_num gets the wrapper + reference_available; a miss is the
+// EB_ENC_PM_ERROR5/8 fatal -> nullptr + *err != None.
+RefQueueEntry* refQueueAssignReference(EncCtxCarrier* encCtx, std::uint64_t picNum, Wrapper* refWrapper,
+                                       EbError* err);
+
+// The feedback mark (:495-:506): a match sets feedback_arrived +
+// frame_context_updated; an absence is silent (the delayed-I drop note).
+RefQueueEntry* refQueueMarkFeedback(EncCtxCarrier* encCtx, std::uint64_t picNum);
+
+// The B-slice availability chain (:572-:599): every ref in LAST..ALT must
+// pass the four-way ternary (absent / rc-feedback gate / cdf gate /
+// reference_available).
+bool refsAvailableForStart(const EncCtxCarrier* encCtx, const PcsRefInfo& entry, const ScsPmCarrier& scs);
+
+// The start gate (:536-:570): the four skip conditions. slotNull means the
+// input-queue slot is empty.
+bool canStartEntry(const InputQueueEntry* slot, const PcsRefInfo& entry, const ScsPmCarrier& scs,
+                   std::uint64_t ctxDecodeOrder, std::uint64_t pmgrDecOrder, std::uint64_t consecutiveDecOrder);
+
+// The decode-order heap state (context_ptr->started_pics_dec_order and the
+// counts, pic_manager_process.c:683-:684 + the context fields).
+struct DecOrderState {
+    std::vector<std::uint64_t> heap;
+    int count;
+    int capacity;
+    std::uint64_t consecutiveDecOrder;
+};
+
+// The decode-order advance (:683-:707): an in-order arrival advances the
+// consecutive pointer, drains the heap's immediately-following orders and
+// reports restart_list; an out-of-order arrival pushes into the heap; an
+// at-or-below arrival is a no-op.
+void advanceDecOrder(DecOrderState* st, std::uint64_t entryDecodeOrder, bool* restartList);
+
+// The dec_order_of_last_ref marking (:888-:898): every valid entry whose
+// decode_order matches one of the pcs's released_pics gets stamped with
+// the pcs's decode_order.
+void markDecOrderOfLastRef(EncCtxCarrier* encCtx, const PcsRefInfo& entryPpcs);
+
+// The release sweep (:903-:923): every valid entry satisfying the five-way
+// predicate (dec_order_of_last_ref <= consecutive && release_enable &&
+// reference_available && reference_object_ptr && (!cdf_required ||
+// cdf_updated)) releases its reference object through the SRM releaseObject
+// (the nominal live_count release), resets its fields and counts. The
+// ref_buffer_available_semaphore post is PARKED. Returns the count.
+int releaseReadyRefEntries(EncCtxCarrier* encCtx, std::uint64_t consecutiveDecOrder, MuxingQueue* emptyQueue);
 
 } // namespace l18_picmgmt

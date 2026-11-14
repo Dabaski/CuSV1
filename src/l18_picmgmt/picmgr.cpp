@@ -231,4 +231,223 @@ SbDims kernelSbDims(std::uint32_t alignedWidth, std::uint32_t alignedHeight, std
     return d;
 }
 
+// ---------------------------------------------------------------------------
+// PM3: the kernel ref-queue state machine.
+// ---------------------------------------------------------------------------
+
+// get_list_idx / get_ref_frame_idx (inter_prediction.h:505-:515) -
+// DUPLICATED from l17 (l18 cannot link l17; the SYM1 wb-trio precedent).
+// ref_type_to_list_idx = {0, 0, 0, 0, 0, 1, 1, 1};
+// ref_type_to_ref_idx = {0, 0, 1, 2, 3, 0, 1, 2}.
+namespace {
+std::uint8_t getListIdx(std::uint8_t refType) {
+    static const std::uint8_t kRefTypeToListIdx[kInterRefs + 1 + 1] = {0, 0, 0, 0, 0, 1, 1, 1};
+    return kRefTypeToListIdx[refType];
+}
+std::uint8_t getRefFrameIdx(std::uint8_t refType) {
+    static const std::uint8_t kRefTypeToRefIdx[kInterRefs + 1 + 1] = {0, 0, 1, 2, 3, 0, 1, 2};
+    return kRefTypeToRefIdx[refType];
+}
+} // namespace
+
+// The input-queue slot assignment (:421-:429).
+int inputQueueAssign(std::vector<InputQueueEntry*>& list, Wrapper* wrapper) {
+    for (std::uint32_t inputListIdx = 0; inputListIdx < list.size(); inputListIdx++) {
+        InputQueueEntry* inputEntry = list[inputListIdx];
+        // If list entry available, add input pic to that slot
+        if (inputEntry->inputObjectPtr == nullptr) {
+            inputEntry->inputObjectPtr = wrapper;
+            return (int)inputListIdx;
+        }
+    }
+    return -1;
+}
+
+// The ref-queue entry open (:434-:456).
+RefQueueEntry* refQueueOpenEntry(EncCtxCarrier* encCtx, const PcsRefInfo& pcs, EbError* err) {
+    RefQueueEntry* refEntry = nullptr;
+    *err = EbError::None;
+    for (std::uint32_t i = 0; i < encCtx->refPicListLength; i++) {
+        refEntry = encCtx->refPicList[i];
+        if (!refEntry->isValid) {
+            refEntry->isValid = true;
+            refEntry->pictureNumber = pcs.pictureNumber;
+            refEntry->referenceObjectPtr = nullptr;
+            refEntry->releaseEnable = true;
+            refEntry->referenceAvailable = false;
+            refEntry->sliceType = pcs.sliceType;
+            refEntry->temporalLayerIndex = pcs.temporalLayerIndex;
+            refEntry->frameContextUpdated = false;
+            refEntry->isAltRef = pcs.isAltRef;
+            refEntry->feedbackArrived = false;
+            refEntry->isRef = pcs.isRef;
+            refEntry->decodeOrder = pcs.decodeOrder;
+            refEntry->refreshFrameMask = pcs.refreshFrameMask;
+            refEntry->decOrderOfLastRef = 0xFFFFFFFFFFFFFFFFull; // UINT64_MAX, :455
+            refEntry->frameEndCdfUpdateRequired = pcs.frameEndCdfUpdateMode;
+            return refEntry;
+        }
+        // Check if the reference list is full - the CHECK_REPORT_ERROR
+        // (EB_ENC_PM_ERROR5) fires on the last entry; mapped to the error
+        // return here (named deviation).
+        if (i == encCtx->refPicListLength - 1) {
+            *err = EbError::Assert;
+            return nullptr;
+        }
+    }
+    // Empty list: the loop never ran; the reference's CHECK fires through
+    // the same EB_ENC_PM_ERROR5 path only when i reaches length-1, so an
+    // empty list is unreachable there (length >= 1 in the reference).
+    return nullptr;
+}
+
+// The reference-match assignment (:471-:486).
+RefQueueEntry* refQueueAssignReference(EncCtxCarrier* encCtx, std::uint64_t picNum, Wrapper* refWrapper,
+                                       EbError* err) {
+    RefQueueEntry* refEntry = nullptr;
+    *err = EbError::None;
+    for (std::uint32_t i = 0; i < encCtx->refPicListLength; i++) {
+        refEntry = encCtx->refPicList[i];
+        if (refEntry->isValid && refEntry->pictureNumber == picNum) {
+            // Assign the reference object if there is a match
+            refEntry->referenceObjectPtr = refWrapper;
+            // Set the reference availability
+            refEntry->referenceAvailable = true;
+            return refEntry;
+        }
+        // Check if the reference list is full (:481-:482).
+        if (i == encCtx->refPicListLength - 1) {
+            *err = EbError::Assert; // EB_ENC_PM_ERROR5
+            return nullptr;
+        }
+    }
+    return nullptr;
+}
+
+// The feedback mark (:495-:506).
+RefQueueEntry* refQueueMarkFeedback(EncCtxCarrier* encCtx, std::uint64_t picNum) {
+    for (std::uint32_t i = 0; i < encCtx->refPicListLength; i++) {
+        RefQueueEntry* refEntry = encCtx->refPicList[i];
+        if (refEntry->isValid && refEntry->pictureNumber == picNum) {
+            // Set the feedback arrived
+            refEntry->feedbackArrived = true;
+            refEntry->frameContextUpdated = true;
+            return refEntry;
+        }
+        // Sometimes the reference may not be in the queue (:503-:505) -
+        // silently absent.
+    }
+    return nullptr;
+}
+
+// The B-slice availability chain (:572-:599).
+bool refsAvailableForStart(const EncCtxCarrier* encCtx, const PcsRefInfo& entry, const ScsPmCarrier& scs) {
+    bool refsAvailable = true;
+    // For INTER frames, check that all references are available before
+    // starting the pic
+    if (entry.sliceType == B_SLICE) {
+        for (int ref = 0; ref < kInterRefs; ref++) { // LAST..ALT
+            if (!refsAvailable) {
+                break;
+            }
+            // hardcode the reference for the overlay frame
+            std::uint64_t refPoc = entry.isOverlay ? entry.pictureNumber : entry.refPocArray[ref];
+            const RefQueueEntry* refEntry = searchRefInRefQueue(const_cast<EncCtxCarrier*>(encCtx), refPoc);
+
+            refsAvailable = (refEntry == nullptr) ? false
+                : (scs.rateControlMode && entry.temporalLayerIndex == 0 && !refEntry->feedbackArrived &&
+                   !scs.terminatingSequenceFlagReceived)
+                    ? false
+                    : (entry.frameEndCdfUpdateMode && !refEntry->frameContextUpdated)
+                        ? false
+                        : refEntry->referenceAvailable;
+        }
+    }
+    return refsAvailable;
+}
+
+// The start gate (:536-:570).
+bool canStartEntry(const InputQueueEntry* slot, const PcsRefInfo& entry, const ScsPmCarrier& scs,
+                   std::uint64_t ctxDecodeOrder, std::uint64_t pmgrDecOrder, std::uint64_t consecutiveDecOrder) {
+    // If list entry invalid/unavailable, check next entry (:543-:545).
+    if (slot == nullptr || slot->inputObjectPtr == nullptr) {
+        return false;
+    }
+    if (entry.decodeOrder != ctxDecodeOrder && scs.enableDecOrder) {
+        return false;
+    }
+    // pic mgr starts pictures in dec order (no need to wait for feedback)
+    if (scs.enablePicMgrDecOrder) {
+        if (entry.pictureNumber > 0 && entry.decodeOrder != pmgrDecOrder + 1) {
+            return false;
+        }
+    }
+    // Only start pictures that can be reached with the given number of
+    // reference buffers (:559-:570).
+    if (!scs.enableDecOrder &&
+        entry.decodeOrder > (consecutiveDecOrder + scs.referencePictureBufferInitCount - kRefFrames)) {
+        return false;
+    }
+    return true;
+}
+
+// The decode-order advance (:683-:707).
+void advanceDecOrder(DecOrderState* st, std::uint64_t entryDecodeOrder, bool* restartList) {
+    if (entryDecodeOrder == st->consecutiveDecOrder + 1) {
+        // Next expected picture arrived
+        st->consecutiveDecOrder++;
+        // Consume consecutive values already waiting in the heap
+        while (st->count > 0 && heapMin(st->heap.data(), st->count) == st->consecutiveDecOrder + 1) {
+            heapPopMin(st->heap.data(), &st->count);
+            st->consecutiveDecOrder++;
+        }
+        *restartList = true;
+    } else if (entryDecodeOrder > st->consecutiveDecOrder) {
+        // Out-of-order arrival, push directly
+        heapPush(st->heap.data(), &st->count, st->capacity, entryDecodeOrder);
+    }
+    // An at-or-below arrival falls through: neither advanced nor queued.
+}
+
+// The dec_order_of_last_ref marking (:888-:898).
+void markDecOrderOfLastRef(EncCtxCarrier* encCtx, const PcsRefInfo& entryPpcs) {
+    for (std::uint32_t i = 0; i < encCtx->refPicListLength; i++) {
+        RefQueueEntry* refEntry = encCtx->refPicList[i];
+        if (refEntry->isValid) {
+            for (std::uint8_t idx = 0; idx < entryPpcs.releasedPicsCount; idx++) {
+                if (refEntry->decodeOrder == entryPpcs.releasedPics[idx]) {
+                    refEntry->decOrderOfLastRef = entryPpcs.decodeOrder;
+                }
+            }
+        }
+    }
+}
+
+// The release sweep (:903-:923).
+int releaseReadyRefEntries(EncCtxCarrier* encCtx, std::uint64_t consecutiveDecOrder, MuxingQueue* emptyQueue) {
+    int released = 0;
+    for (std::uint32_t i = 0; i < encCtx->refPicListLength; i++) {
+        RefQueueEntry* refEntry = encCtx->refPicList[i];
+        if (refEntry->isValid) {
+            // Remove the entry & release the reference if there are no
+            // remaining references
+            if (refEntry->decOrderOfLastRef <= consecutiveDecOrder && refEntry->releaseEnable &&
+                refEntry->referenceAvailable && refEntry->referenceObjectPtr &&
+                (!refEntry->frameEndCdfUpdateRequired || refEntry->frameContextUpdated)) {
+                // Release the nominal live_count value
+                releaseObject(refEntry->referenceObjectPtr, emptyQueue);
+                refEntry->referenceObjectPtr = nullptr;
+                refEntry->referenceAvailable = false;
+                refEntry->isRef = false;
+                refEntry->isValid = false;
+                refEntry->frameContextUpdated = false;
+                refEntry->feedbackArrived = false;
+                // the ref_buffer_available_semaphore post - PARKED.
+                ++released;
+            }
+        }
+    }
+    return released;
+}
+
 } // namespace l18_picmgmt
