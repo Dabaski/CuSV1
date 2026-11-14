@@ -190,5 +190,50 @@ struct RoiSegApply {
 // function-identity reuse).
 std::uint8_t applySegmentationBasedQuantization(const RoiSegApply& c);
 
+// The svt_av1_pick_filter_level_by_q wall (deblocking_filter.c:1016-1104,
+// landed in l10) threaded as a function pointer + opaque context - the
+// reference's (pcs, qindex, filter_level[4]) shape.
+typedef void (*PickFilterLevelByQFn)(void* pcs, std::int32_t q, std::int32_t filterLevel[4]);
+
+// The carrier of roi_map_setup_segmentation (:160-237): the
+// SvtAv1RoiMapEvt (seg_qp + max_seg_id), the frame-header base_q_idx
+// and the pick-q wall.
+struct RoiMapSetup {
+    const std::int16_t* segQp; // SvtAv1RoiMapEvt::seg_qp[8]
+    std::int8_t maxSegId;
+    std::int32_t baseQIdx;
+    PickFilterLevelByQFn pickQ;
+    void* pickQCtx;
+};
+
+// roi_map_setup_segmentation (:160-237): the flags, the ALT_Q CLIP3
+// (1 - base_q_idx, MAXQ - base_q_idx), the four LF enables, the
+// per-segment qindex_seg = CLIP3(0, 255, base + delta) LF delta
+// derivation through the pick-q wall and calculate_segmentation_data.
+// The DEBUG_ROI block (:210-235) is dead (EbDebugMacros.h:88 define 0).
+void roiMapSetupSegmentation(SegmentationParams* segmentationParams, const RoiMapSetup& c);
+
+// The carrier of svt_aom_setup_segmentation (:239-258): the roi-map
+// presence, scs->static_config.aq_mode and the find_segment_qps walls
+// (the pcs->b64_total_count + pcs->ppcs->variance window pointers).
+struct SegSetupCarrier {
+    int hasRoiMap;
+    const std::int16_t* segQp;
+    std::int8_t maxSegId;
+    std::int32_t baseQIdx;
+    PickFilterLevelByQFn pickQ;
+    void* pickQCtx;
+    int aqMode;
+    std::uint32_t b64TotalCount;
+    const std::uint16_t* const* variance;
+};
+
+// svt_aom_setup_segmentation (:239-258): the roi branch delegates to
+// roiMapSetupSegmentation; the aq branch gates on aq_mode == 1, sets
+// the update flags (temporal stays 0 - the reference's commented-out
+// frame_is_intra_only), runs the landed findSegmentQps, enables ALT_Q
+// for every segment and runs calculateSegmentationData.
+void setupSegmentation(SegmentationParams* segmentationParams, const SegSetupCarrier& c);
+
 } // namespace segmentation
 } // namespace l13_palette

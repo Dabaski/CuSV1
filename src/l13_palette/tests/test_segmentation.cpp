@@ -100,6 +100,84 @@ TEST_CASE("applySegmentationBasedQuantization variance branch reuses the landed 
     CHECK(seg::applySegmentationBasedQuantization(c) == 0);
 }
 
+TEST_CASE("roiMapSetupSegmentation clamps the seg_qp and derives the LF deltas") {
+    // 1:1 target: roi_map_setup_segmentation (segmentation.c:160-237).
+    // base_q_idx 30, seg_qp {10, 200, -50, 5, 0, 300, 1, 1}, max_seg_id 5
+    // (ids 6..7 untouched). feature_data[i][ALT_Q] = CLIP3(1-30, 255-30,
+    // qp[i]): {10, 200, -29, 5, 1, 225, 0, 0}. The four LF enables set
+    // for i <= 5. The pick-q callback oracle: level = q >> 5 for q > 0
+    // else 0 (deterministic, monotone); delta = seg level - base level.
+    seg::SegmentationParams sp = {};
+    static const std::int16_t qp[8] = {10, 200, -50, 5, 0, 300, 7, 9};
+    uint8_t map[8] = {0};
+    (void)map;
+    seg::RoiMapSetup c{};
+    c.baseQIdx = 30;
+    c.segQp = qp;
+    c.maxSegId = 5;
+    c.pickQ = [](void*, std::int32_t q, std::int32_t out[4]) {
+        const std::int32_t clamped = q < 0 ? 0 : (q > 255 ? 255 : q);
+        out[0] = out[1] = out[2] = out[3] = clamped >> 5;
+    };
+    c.pickQCtx = nullptr;
+    seg::roiMapSetupSegmentation(&sp, c);
+    CHECK(sp.segmentation_enabled == 1);
+    CHECK(sp.segmentation_update_data == 1);
+    CHECK(sp.segmentation_update_map == 1);
+    CHECK(sp.segmentation_temporal_update == 0);
+    CHECK(sp.feature_data[0][seg::segLvlAltQ] == 10);
+    CHECK(sp.feature_data[2][seg::segLvlAltQ] == -29); // 1 - 30
+    CHECK(sp.feature_data[5][seg::segLvlAltQ] == 225); // 255 - 30
+    CHECK(sp.feature_data[6][seg::segLvlAltQ] == 0);   // untouched (max_seg_id 5)
+    CHECK(sp.feature_enabled[5][seg::segLvlAltLfYV] == 1);
+    CHECK(sp.feature_enabled[6][seg::segLvlAltLfYV] == 0);
+    // LF deltas: base level = 30 >> 5 = 0. seg 0: qindex 40 >> 5 = 1 ->
+    // delta 1. seg 2: qindex 1 >> 5 = 0 -> delta 0. seg 5: qindex 255 >>
+    // 5 = 7 -> delta 7.
+    CHECK(sp.feature_data[0][seg::segLvlAltLfYV] == 1);
+    CHECK(sp.feature_data[0][seg::segLvlAltLfYH] == 1);
+    CHECK(sp.feature_data[0][seg::segLvlAltLfU] == 1);
+    CHECK(sp.feature_data[0][seg::segLvlAltLfV] == 1);
+    CHECK(sp.feature_data[2][seg::segLvlAltLfYV] == 0);
+    CHECK(sp.feature_data[5][seg::segLvlAltLfYV] == 7);
+    // calculate_segmentation_data ran: last_active = 5.
+    CHECK(sp.last_active_seg_id == 5);
+}
+
+TEST_CASE("setupSegmentation aq_mode gate runs the landed find_segment_qps") {
+    // 1:1 target: svt_aom_setup_segmentation (segmentation.c:239-258).
+    // aq_mode != 1 -> enabled 0, nothing else touched. aq_mode 1 -> the
+    // flags, find_segment_qps over the variance windows, the ALT_Q
+    // enables and calculate_segmentation_data.
+    seg::SegmentationParams sp = {};
+    uint16_t var0[100];
+    for (int i = 0; i < 100; ++i) var0[i] = static_cast<uint16_t>(i);
+    const uint16_t* windows[1] = {var0};
+    seg::SegSetupCarrier c{};
+    c.hasRoiMap = 0;
+    c.aqMode = 0;
+    c.b64TotalCount = 1;
+    c.variance = windows;
+    seg::setupSegmentation(&sp, c);
+    CHECK(sp.segmentation_enabled == 0);
+
+    sp = seg::SegmentationParams{};
+    c.aqMode = 1;
+    seg::setupSegmentation(&sp, c);
+    CHECK(sp.segmentation_enabled == 1);
+    CHECK(sp.segmentation_update_data == 1);
+    CHECK(sp.segmentation_update_map == 1);
+    CHECK(sp.segmentation_temporal_update == 0);
+    for (int i = 0; i < seg::maxSegments; ++i) CHECK(sp.feature_enabled[i][seg::segLvlAltQ] == 1);
+    // find_segment_qps produced bin edges from the var range (the 8x8
+    // window 21..84 -> min 21 log 4, max 84 log 6; span 2 <= 8 -> step
+    // 1): the loop writes i = 7..0 with bin_edge starting 5, so
+    // edge[7] = POW2(5) = 32 and edge[0] = POW2(12) = 4096.
+    CHECK(sp.variance_bin_edge[0] == 4096);
+    CHECK(sp.variance_bin_edge[7] == 32);
+    CHECK(sp.last_active_seg_id == 7);
+}
+
 TEST_CASE("kSegFeatureSigned over SEG_LVL_MAX (segmentation_params.c:16)") {
     const std::int32_t expect[seg::segLvlMax] = {1, 1, 1, 1, 1, 0, 0, 0};
     for (int j = 0; j < seg::segLvlMax; ++j) {

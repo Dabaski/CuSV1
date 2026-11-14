@@ -253,5 +253,97 @@ std::uint8_t applySegmentationBasedQuantization(const RoiSegApply& c) {
     return aqSegmentId(variance, c.segmentationParams, c.baseQIdx);
 }
 
+// ---- A12P: the setup path (segmentation.c:160-258) ----
+
+namespace {
+// CLIP3 (utility.h).
+inline std::int32_t clip3(std::int32_t minVal, std::int32_t maxVal, std::int32_t value) {
+    if (value < minVal) {
+        return minVal;
+    }
+    if (value > maxVal) {
+        return maxVal;
+    }
+    return value;
+}
+} // namespace
+
+// roi_map_setup_segmentation (:160-237).
+void roiMapSetupSegmentation(SegmentationParams* segmentation_params, const RoiMapSetup& c) {
+    segmentation_params->segmentation_enabled = 1;
+    segmentation_params->segmentation_update_data = 1;
+    segmentation_params->segmentation_update_map = 1;
+    segmentation_params->segmentation_temporal_update = 0;
+
+    // A per-segment qindex of 0 is lossless, which SVT-AV1 does not support, and
+    // base_q_idx + delta > 255 overflows the qindex range. Clamp the user's ROI
+    // delta so the resulting segment qindex stays in [1, MAXQ].
+    const int base_q_idx = c.baseQIdx;
+    for (int i = 0; i <= c.maxSegId; i++) {
+        segmentation_params->feature_enabled[i][segLvlAltQ] = 1;
+        segmentation_params->feature_data[i][segLvlAltQ] =
+            static_cast<std::int16_t>(clip3(1 - base_q_idx, 255 - base_q_idx, c.segQp[i]));
+        segmentation_params->feature_enabled[i][segLvlAltLfYV] = 1;
+        segmentation_params->feature_enabled[i][segLvlAltLfYH] = 1;
+        segmentation_params->feature_enabled[i][segLvlAltLfU] = 1;
+        segmentation_params->feature_enabled[i][segLvlAltLfV] = 1;
+    }
+
+    // setup loop filter data
+    std::int32_t filter_level[4];
+    const std::uint8_t qindex = static_cast<std::uint8_t>(base_q_idx);
+    c.pickQ(c.pickQCtx, qindex, filter_level);
+    for (int i = 0; i <= c.maxSegId; i++) {
+        const std::uint8_t qindex_seg =
+            static_cast<std::uint8_t>(clip3(0, 255, qindex + segmentation_params->feature_data[i][segLvlAltQ]));
+        std::int32_t filter_level_seg[4];
+        c.pickQ(c.pickQCtx, qindex_seg, filter_level_seg);
+        if (segmentation_params->feature_enabled[i][segLvlAltLfYV]) {
+            segmentation_params->feature_data[i][segLvlAltLfYV] =
+                static_cast<std::int16_t>(filter_level_seg[0] - filter_level[0]);
+        }
+        if (segmentation_params->feature_enabled[i][segLvlAltLfYH]) {
+            segmentation_params->feature_data[i][segLvlAltLfYH] =
+                static_cast<std::int16_t>(filter_level_seg[1] - filter_level[1]);
+        }
+        if (segmentation_params->feature_enabled[i][segLvlAltLfU]) {
+            segmentation_params->feature_data[i][segLvlAltLfU] =
+                static_cast<std::int16_t>(filter_level_seg[2] - filter_level[2]);
+        }
+        if (segmentation_params->feature_enabled[i][segLvlAltLfV]) {
+            segmentation_params->feature_data[i][segLvlAltLfV] =
+                static_cast<std::int16_t>(filter_level_seg[3] - filter_level[3]);
+        }
+    }
+    calculateSegmentationData(segmentation_params);
+}
+
+// svt_aom_setup_segmentation (:239-258).
+void setupSegmentation(SegmentationParams* segmentation_params, const SegSetupCarrier& c) {
+    if (c.hasRoiMap) {
+        RoiMapSetup roi{};
+        roi.segQp = c.segQp;
+        roi.maxSegId = c.maxSegId;
+        roi.baseQIdx = c.baseQIdx;
+        roi.pickQ = c.pickQ;
+        roi.pickQCtx = c.pickQCtx;
+        roiMapSetupSegmentation(segmentation_params, roi);
+        return;
+    }
+    segmentation_params->segmentation_enabled = c.aqMode == 1 ? 1 : 0;
+    if (segmentation_params->segmentation_enabled) {
+        segmentation_params->segmentation_update_data =
+            1; //always updating for now. Need to set this based on actual deltas
+        segmentation_params->segmentation_update_map = 1;
+        segmentation_params->segmentation_temporal_update = 0; //!frame_is_intra_only(pcs->ppcs);
+        findSegmentQps(segmentation_params, c.b64TotalCount, c.variance);
+        for (int i = 0; i < maxSegments; i++) {
+            segmentation_params->feature_enabled[i][segLvlAltQ] = 1;
+        }
+
+        calculateSegmentationData(segmentation_params);
+    }
+}
+
 } // namespace segmentation
 } // namespace l13_palette
