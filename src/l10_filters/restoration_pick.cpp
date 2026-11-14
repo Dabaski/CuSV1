@@ -1031,6 +1031,91 @@ void finalizeSymFilter(std::int32_t wiener_win, std::int32_t* f, restoration::Wi
     fi[3] = (std::int16_t)(-2 * (fi[0] + fi[1] + fi[2]));
 }
 
+// ---------------------------------------------------------------------------
+// A8E RP1: the restoration_pick driver plumbing.
+// ---------------------------------------------------------------------------
+
+// set_default_sgrproj (restoration.h:243-:246). 1:1.
+void setDefaultSgrproj(restoration::SgrprojInfo* sgrproj_info) {
+    sgrproj_info->xqd[0] = (sgrprojPrjMin0 + sgrprojPrjMax0) / 2;
+    sgrproj_info->xqd[1] = (sgrprojPrjMin1 + sgrprojPrjMax1) / 2;
+}
+
+// set_default_wiener (restoration.h:248-:257). 1:1.
+void setDefaultWiener(restoration::WienerInfo* wiener_info) {
+    wiener_info->vfilter[0] = wiener_info->hfilter[0] = wienerFiltTap0Midv;
+    wiener_info->vfilter[1] = wiener_info->hfilter[1] = wienerFiltTap1Midv;
+    wiener_info->vfilter[2] = wiener_info->hfilter[2] = wienerFiltTap2Midv;
+    wiener_info->vfilter[wienerHalfwin] = wiener_info->hfilter[wienerHalfwin] =
+        -2 * (wienerFiltTap2Midv + wienerFiltTap1Midv + wienerFiltTap0Midv);
+    wiener_info->vfilter[4] = wiener_info->hfilter[4] = wienerFiltTap2Midv;
+    wiener_info->vfilter[5] = wiener_info->hfilter[5] = wienerFiltTap1Midv;
+    wiener_info->vfilter[6] = wiener_info->hfilter[6] = wienerFiltTap0Midv;
+}
+
+// rsc_on_tile (restoration_pick.c:85-:93). 1:1; the cm->child_pcs->
+// rst_end_stripe read is the threaded RestCm::rstEndStripe.
+void rscOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv) {
+    (void)tile_col;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    setDefaultSgrproj(&rsc->sgrproj);
+    setDefaultWiener(&rsc->wiener);
+
+    rsc->tileStripe0 = (tile_row == 0) ? 0 : rsc->cm->rstEndStripe[tile_row - 1];
+}
+
+// reset_rsc (restoration_pick.c:95-:98). 1:1.
+void resetRsc(RestSearchCtxt* rsc) {
+    rsc->sse = 0;
+    rsc->bits = 0;
+}
+
+// init_rsc_seg (restoration_pick.c:100-:121). 1:1; the Yv12 walls are the
+// RestFrame carriers; the crop identity asserts are the callers' fixtures.
+void initRscSeg(RestFrame* org_fts, const RestFrame* src, RestCm* cm, const RestMb* x, std::int32_t plane,
+    RestUnitSearchInfo* rusi, RestFrame* dst, RestSearchCtxt* rsc) {
+    rsc->src = src;
+    rsc->dst = dst;
+    rsc->cm = cm;
+    rsc->x = x;
+    rsc->plane = plane;
+    rsc->rusi = rusi;
+
+    rsc->orgFrameToShow = org_fts;
+
+    const RestFrame* dgd = org_fts;
+    const std::int32_t is_uv = plane != 0;
+    rsc->planeWidth = src->cropWidth[is_uv];
+    rsc->planeHeight = src->cropHeight[is_uv];
+    rsc->srcBuffer = src->buf[plane];
+    rsc->srcStride = src->stride[is_uv];
+    rsc->dgdBuffer = dgd->buf[plane];
+    rsc->dgdStride = dgd->stride[is_uv];
+    assert(src->cropWidth[is_uv] == dgd->cropWidth[is_uv]);
+    assert(src->cropHeight[is_uv] == dgd->cropHeight[is_uv]);
+}
+
+// copy_unit_info (restoration_pick.c:1220-:1229). 1:1.
+void copyUnitInfo(restoration::RestorationType frame_rtype, const RestUnitSearchInfo* rusi,
+    restoration::RestorationUnitInfo* rui) {
+    if (frame_rtype >= 1) {
+        rui->restoration_type = rusi->bestRtype[frame_rtype - 1];
+    }
+    if (rui->restoration_type == restoration::RESTORE_WIENER) {
+        rui->wiener_info = rusi->wiener;
+    } else {
+        rui->sgrproj_info = rusi->sgrproj;
+    }
+}
+
+// rest_tiles_in_plane (restoration_pick.c:1231-:1234). 1:1; the
+// cm->child_pcs->rst_info[plane] read is the threaded RestCm::rstInfo.
+std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane) {
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+    return rsi->unitsPerTile;
+}
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

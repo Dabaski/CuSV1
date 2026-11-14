@@ -4,6 +4,11 @@
 
 #include "restoration.h"
 
+// A8E RP: the DRIVER spans of restoration_pick.c land in this header's
+// tail (the RestSearchCtxt carrier + the search/finish/seg drivers, one
+// slice per span group). The SgFilterCtrls minimal carry below gains
+// enabled/use_chroma in RP1 (the search drivers gate on them).
+
 // A8R (A8 campaign): 1:1 port of the PURE-MATH spans of
 // third_party/SVT-AV1/Source/Lib/Codec/restoration_pick.c:
 //   svt_av1_lowbd_pixel_proj_error_c :161-:226,
@@ -218,15 +223,16 @@ void applySgr(std::int32_t sgr_params_idx, const std::uint8_t* dat8, std::int32_
     std::int32_t dat_stride, std::int32_t use_highbd, std::int32_t bit_depth, std::int32_t pu_width,
     std::int32_t pu_height, std::int32_t* flt0, std::int32_t* flt1, std::int32_t flt_stride);
 
-// SgFilterCtrls (av1_common.h:47-:56), minimal carry: only the four
-// per-plane search control arrays search_selfguided_restoration reads; the
-// enabled/use_chroma bools are unread by the ported span (named deviation,
-// the RE8A DeblockContext precedent). PLANE_TYPES = 2.
+// SgFilterCtrls (av1_common.h:47-:56): the four per-plane search control
+// arrays search_selfguided_restoration reads PLUS enabled/use_chroma
+// (RP1 - the search drivers gate on them; the A8R minimal carry grows).
 struct SgFilterCtrls {
+    bool enabled;
     std::int8_t startEp[2];
     std::int8_t endEp[2];
     std::int8_t epInc[2];
     std::int8_t refine[2];
+    bool useChroma;
 };
 
 // search_selfguided_restoration (restoration_pick.c:554-:630): the SGR
@@ -310,6 +316,141 @@ std::int64_t computeScore(std::int32_t wiener_win, std::int64_t* M, std::int64_t
 // then mirror and set fi[3] = -2*(fi[0]+fi[1]+fi[2]). Static in the
 // reference; exported (named deviation).
 void finalizeSymFilter(std::int32_t wiener_win, std::int32_t* f, restoration::WienerKernel fi);
+
+// ---------------------------------------------------------------------------
+// A8E RP1: the driver carriers + the rsc plumbing
+// (restoration_pick.c:54-:121, :1220-:1234; restoration.h:243-:257,
+// :347-:358; av1_common.h:32-:56; coding_unit.h:113-:118).
+// ---------------------------------------------------------------------------
+
+// WnFilterCtrls (av1_common.h:32-:45), verbatim.
+struct WnFilterCtrls {
+    bool enabled;
+    std::uint8_t filterTapLvl; // 1 = Y-7tap/UV-5tap; 2 = 5/5; 3 = 3/3
+    bool useRefinement;
+    bool maxOneRefinementStep;
+    bool usePrevFrameCoeffs;
+    bool useChroma;
+};
+
+// The Yv12BufferConfig surface the drivers consume: per-plane buffers +
+// the [is_uv]-indexed strides/crop dims (the reference's crop_widths[2]).
+struct RestFrame {
+    std::uint8_t* buf[3];
+    std::int32_t stride[2];
+    std::int32_t cropWidth[2];
+    std::int32_t cropHeight[2];
+};
+
+// The threaded Av1Common + child_pcs + ppcs surface of the restoration
+// search drivers (av1_common.h:58-:89), one field per consumed reference
+// field (the DeblockContext pattern).
+struct RestCm {
+    restoration::FrameSize frmSize; // cm->frm_size
+    std::int32_t subsamplingX;
+    std::int32_t subsamplingY;
+    std::int32_t bitDepth;
+    std::int32_t useHighbd;
+    std::int32_t useBoundariesInRestSearch;
+    WnFilterCtrls wnFilterCtrls;
+    SgFilterCtrls sgFilterCtrls;
+    const RestFrame* frameToShow; // cm->frame_to_show
+    std::int32_t* rstEndStripe; // cm->child_pcs->rst_end_stripe
+    restoration::RestorationInfo rstInfo[3]; // cm->child_pcs->rst_info[plane]
+    bool frameIsIntraOnly; // frame_is_intra_only(cm->child_pcs->ppcs)
+    std::uint32_t pictureNumber; // ppcs->picture_number
+};
+
+// The Macroblock surface (coding_unit.h:113-:118), verbatim fields.
+struct RestMb {
+    std::int32_t rdmult;
+    std::int32_t switchableRestoreCost[4]; // RESTORE_SWITCHABLE_TYPES
+    std::int32_t wienerRestoreCost[2];
+    std::int32_t sgrprojRestoreCost[2];
+};
+
+// RestUnitSearchInfo (restoration.h:347-:358), verbatim fields.
+// C4324 (alignment padding from the WienerInfo alignas) expected - the
+// landed restoration.h pragma pattern.
+#pragma warning(push)
+#pragma warning(disable : 4324)
+struct RestUnitSearchInfo {
+    restoration::WienerInfo wiener;
+    restoration::SgrprojInfo sgrproj;
+    std::int64_t sse[3]; // [RESTORE_SWITCHABLE_TYPES]
+    restoration::RestorationType bestRtype[3]; // [RESTORE_TYPES - 1]
+};
+
+// RestSearchCtxt (restoration_pick.c:54-:83), verbatim fields; the
+// Yv12BufferConfig/Av1Common/Macroblock walls are the carriers above.
+// (The C4324 push above covers this struct too.)
+struct RestSearchCtxt {
+    const RestFrame* src;
+    RestFrame* dst;
+    RestCm* cm;
+    const RestMb* x;
+    std::int32_t plane;
+    std::int32_t planeWidth;
+    std::int32_t planeHeight;
+    RestUnitSearchInfo* rusi;
+    RestUnitSearchInfo* rusiPic;
+    std::uint32_t picNum;
+    RestFrame* orgFrameToShow;
+    std::int32_t* tmpbuf;
+
+    std::uint8_t* dgdBuffer;
+    std::int32_t dgdStride;
+    const std::uint8_t* srcBuffer;
+    std::int32_t srcStride;
+
+    std::int64_t sse;
+    std::int64_t bits;
+    std::int32_t tileY0;
+    std::int32_t tileStripe0;
+
+    restoration::SgrprojInfo sgrproj;
+    restoration::WienerInfo wiener;
+};
+#pragma warning(pop)
+
+// rd_cost.h AV1_PROB_COST_SHIFT (= 9) and restoration.h:341-:345
+// RDCOST_DBL / RDDIV_BITS (= 7), carried locally (l10 does not link l16).
+constexpr std::int32_t av1ProbCostShift = 9;
+constexpr std::int32_t rddivBits = 7;
+inline double rdCostDbl(std::int32_t rdmult, std::int64_t rate, std::int64_t dist) {
+    return ((static_cast<double>(rate) * rdmult) / static_cast<double>(1 << av1ProbCostShift)) +
+        static_cast<double>(dist) * (1 << rddivBits);
+}
+// set_default_sgrproj (restoration.h:243-:246) / set_default_wiener
+// (restoration.h:248-:257): the reference HEADER statics; exported (named
+// deviation).
+void setDefaultSgrproj(restoration::SgrprojInfo* sgrproj_info);
+void setDefaultWiener(restoration::WienerInfo* wiener_info);
+
+// The visitor shapes (restoration.h:306-:309).
+using RestUnitVisitor = void (*)(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+using RestTileStartVisitor = void (*)(std::int32_t tile_row, std::int32_t tile_col, void* priv);
+
+// rsc_on_tile (restoration_pick.c:85-:93): reset both filter defaults and
+// read tile_stripe0 from rst_end_stripe[tile_row - 1] (tile_row 0 -> 0).
+void rscOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv);
+
+// reset_rsc (restoration_pick.c:95-:98).
+void resetRsc(RestSearchCtxt* rsc);
+
+// init_rsc_seg (restoration_pick.c:100-:121): the field copies; the
+// crop-width/height identity asserts are pinned by the caller fixtures.
+void initRscSeg(RestFrame* org_fts, const RestFrame* src, RestCm* cm, const RestMb* x, std::int32_t plane,
+    RestUnitSearchInfo* rusi, RestFrame* dst, RestSearchCtxt* rsc);
+
+// copy_unit_info (restoration_pick.c:1220-:1229): the frame_rtype >= 1
+// type selection and the wiener/sgrproj filter copy.
+void copyUnitInfo(restoration::RestorationType frame_rtype, const RestUnitSearchInfo* rusi,
+    restoration::RestorationUnitInfo* rui);
+
+// rest_tiles_in_plane (restoration_pick.c:1231-:1234).
+std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane);
 
 } // namespace restoration_pick
 

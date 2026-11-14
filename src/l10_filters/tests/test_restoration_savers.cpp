@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include <restoration.h>
+#include <restoration_pick.h>
 
 // A8E RS3: the boundary-line savers of restoration.c:
 //   extend_lines :1492-:1505,
@@ -743,4 +744,168 @@ TEST_CASE("saveCdefBoundaryLines duplicates the row into both context lines") {
             CHECK(bd[r * bs - c] == bd[r * bs]);
             CHECK(bd[r * bs + sw - 1 + c] == bd[r * bs + sw - 1]);
         }
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP1: the restoration_pick driver plumbing (restoration_pick.c
+// :85-:121, :1220-:1234 + the restoration.h:243-:257 defaults and the
+// restoration.h:347-:358 RestUnitSearchInfo).
+// ---------------------------------------------------------------------------
+
+// set_default_sgrproj (restoration.h:243-:246): the mid-range xqd pair.
+TEST_CASE("setDefaultSgrproj mid-range xqd") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    R::SgrprojInfo s{99, {99, 99}};
+    P::setDefaultSgrproj(&s);
+    // (SGRPROJ_PRJ_MIN0 + MAX0) / 2 with MIN0 = -96, MAX0 = 31 -> -32;
+    // MIN1 = -32, MAX1 = 95 -> 31
+    CHECK(s.xqd[0] == -32);
+    CHECK(s.xqd[1] == 31);
+}
+
+// set_default_wiener (restoration.h:248-:257): the symmetric 7-tap row.
+TEST_CASE("setDefaultWiener symmetric taps") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    R::WienerInfo w{};
+    for (std::int32_t k = 0; k < 8; ++k) w.vfilter[k] = 77;
+    P::setDefaultWiener(&w);
+    const std::int16_t taps[7] = {3, -7, 15, -2 * (15 - 7 + 3), 15, -7, 3};
+    for (std::int32_t k = 0; k < 7; ++k)
+        CHECK(w.vfilter[k] == taps[k]);
+    for (std::int32_t k = 0; k < 7; ++k)
+        CHECK(w.hfilter[k] == taps[k]);
+}
+
+// rsc_on_tile (restoration_pick.c:85-:93): reset both defaults and read
+// tile_stripe0 from the threaded rst_end_stripe.
+TEST_CASE("rscOnTile defaults and tile stripe read") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    std::int32_t rstEndStripe[2] = {5, 9};
+    cm.rstEndStripe = rstEndStripe;
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    // poison the defaults
+    rsc.sgrproj.xqd[0] = 77;
+    rsc.sgrproj.xqd[1] = 78;
+    for (std::int32_t k = 0; k < 8; ++k) rsc.wiener.vfilter[k] = 66;
+    rsc.tileStripe0 = 55;
+
+    P::rscOnTile(0, 0, &rsc);
+    CHECK(rsc.sgrproj.xqd[0] == -32);
+    CHECK(rsc.sgrproj.xqd[1] == 31);
+    CHECK(rsc.wiener.vfilter[0] == 3);
+    CHECK(rsc.tileStripe0 == 0); // tile_row 0 -> 0 (not the array)
+
+    P::rscOnTile(1, 0, &rsc);
+    CHECK(rsc.tileStripe0 == 5); // rst_end_stripe[tile_row - 1]
+
+    P::rscOnTile(2, 0, &rsc);
+    CHECK(rsc.tileStripe0 == 9);
+}
+
+// reset_rsc (restoration_pick.c:95-:98).
+TEST_CASE("resetRsc zeroes sse and bits") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestSearchCtxt rsc{};
+    rsc.sse = 42;
+    rsc.bits = 17;
+    P::resetRsc(&rsc);
+    CHECK(rsc.sse == 0);
+    CHECK(rsc.bits == 0);
+}
+
+// init_rsc_seg (restoration_pick.c:100-:121): the field copies and the
+// crop-width identity assert.
+TEST_CASE("initRscSeg field copies") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestFrame orgFts{};
+    P::RestFrame srcF{};
+    P::RestFrame dstF{};
+    P::RestCm cm{};
+    P::RestMb mb{};
+    P::RestUnitSearchInfo rusi[3];
+    std::vector<std::uint8_t> ybuf(10 * 20 + 4, 0xEF);
+    orgFts.buf[0] = ybuf.data() + 20;
+    orgFts.stride[0] = 20;
+    orgFts.cropWidth[0] = 16;
+    orgFts.cropHeight[0] = 8;
+    srcF.buf[0] = ybuf.data() + 20;
+    srcF.stride[0] = 20;
+    srcF.cropWidth[0] = 16;
+    srcF.cropHeight[0] = 8;
+    dstF.buf[0] = ybuf.data() + 20;
+    dstF.stride[0] = 20;
+
+    P::RestSearchCtxt rsc{};
+    P::initRscSeg(&orgFts, &srcF, &cm, &mb, 0, rusi, &dstF, &rsc);
+    CHECK(rsc.src == &srcF);
+    CHECK(rsc.dst == &dstF);
+    CHECK(rsc.cm == &cm);
+    CHECK(rsc.x == &mb);
+    CHECK(rsc.plane == 0);
+    CHECK(rsc.rusi == rusi);
+    CHECK(rsc.orgFrameToShow == &orgFts);
+    CHECK(rsc.planeWidth == 16);
+    CHECK(rsc.planeHeight == 8);
+    CHECK(rsc.srcBuffer == srcF.buf[0]);
+    CHECK(rsc.srcStride == 20);
+    CHECK(rsc.dgdBuffer == orgFts.buf[0]);
+    CHECK(rsc.dgdStride == 20);
+}
+
+// copy_unit_info (restoration_pick.c:1220-:1229): the frame_rtype >= 1
+// selection and the wiener/sgrproj branch.
+TEST_CASE("copyUnitInfo selects and copies") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestUnitSearchInfo rusi{};
+    rusi.bestRtype[0] = R::RESTORE_WIENER;
+    rusi.bestRtype[1] = R::RESTORE_SGRPROJ;
+    for (std::int32_t k = 0; k < 8; ++k) rusi.wiener.vfilter[k] = static_cast<std::int16_t>(5 + k);
+    rusi.sgrproj.ep = 9;
+    rusi.sgrproj.xqd[0] = 11;
+    rusi.sgrproj.xqd[1] = 13;
+
+    R::RestorationUnitInfo rui{};
+    rui.restoration_type = R::RESTORE_NONE;
+
+    // frame_rtype = RESTORE_WIENER (1): rui type <- best_rtype[0] = WIENER,
+    // then the wiener copy
+    P::copyUnitInfo(R::RESTORE_WIENER, &rusi, &rui);
+    CHECK(rui.restoration_type == R::RESTORE_WIENER);
+    CHECK(rui.wiener_info.vfilter[0] == 5);
+    CHECK(rui.wiener_info.vfilter[7] == 12);
+
+    // frame_rtype = RESTORE_SGRPROJ (2): rui type <- best_rtype[1] =
+    // SGRPROJ, then the sgrproj copy
+    R::RestorationUnitInfo rui2{};
+    rui2.restoration_type = R::RESTORE_NONE;
+    P::copyUnitInfo(R::RESTORE_SGRPROJ, &rusi, &rui2);
+    CHECK(rui2.restoration_type == R::RESTORE_SGRPROJ);
+    CHECK(rui2.sgrproj_info.ep == 9);
+    CHECK(rui2.sgrproj_info.xqd[0] == 11);
+
+    // frame_rtype = RESTORE_NONE (0): the type is UNTOUCHED, but the filter
+    // branch still runs (the sgrproj copy on the NONE type)
+    R::RestorationUnitInfo rui3{};
+    rui3.restoration_type = R::RESTORE_NONE;
+    P::copyUnitInfo(R::RESTORE_NONE, &rusi, &rui3);
+    CHECK(rui3.restoration_type == R::RESTORE_NONE);
+    CHECK(rui3.sgrproj_info.ep == 9);
+}
+
+// rest_tiles_in_plane (restoration_pick.c:1231-:1234).
+TEST_CASE("restTilesInPlane reads units_per_tile") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.rstInfo[0].unitsPerTile = 5;
+    cm.rstInfo[1].unitsPerTile = 3;
+    cm.rstInfo[2].unitsPerTile = 3;
+    CHECK(P::restTilesInPlane(&cm, 0) == 5);
+    CHECK(P::restTilesInPlane(&cm, 1) == 3);
+    CHECK(P::restTilesInPlane(&cm, 2) == 3);
 }
