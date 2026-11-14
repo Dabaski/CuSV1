@@ -1,4 +1,4 @@
-add_library(av1_pipeline STATIC pipeline.cpp picops.cpp src_ops.cpp coding_loop_helpers.cpp pd_helpers.cpp md_core.cpp)
+add_library(av1_pipeline STATIC pipeline.cpp picops.cpp src_ops.cpp coding_loop_helpers.cpp pd_helpers.cpp pd_driver.cpp md_core.cpp)
 target_include_directories(av1_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # av1_rc joins under the LR3 court-order precedent (one line): the A6C
 # lambda chain consumes l15's dcQuantQtx/acQuantQtx registry. av1_utility

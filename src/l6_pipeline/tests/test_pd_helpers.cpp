@@ -1894,3 +1894,338 @@ TEST_CASE("l6 pd copy_recon copies at the block origin in both bit depths") {
         CHECK(epv[kW] == 0x11);
     }
 }
+
+// ---------------------------------------------------------------------------
+// PD6: early_hme_b64 (pd_process.c:405-:490) + mrp_detector_hme_level0
+// (:494-:532). Independent oracles: the edge-clamp arithmetic is
+// transcribed test-side on the raw scalars (the left/top sa_width
+// no-op quirk included) and the SAD minimum is brute-forced with a
+// naive test-side |a-b| accumulator; the detector is the same
+// composition over the test-side twin.
+// ---------------------------------------------------------------------------
+#include <pd_driver.h>
+
+namespace pd6 {
+
+// The A3M-l5 sadLoopKernel contract, restated: min over the search area
+// of the per-position SAD; strict < updates (first minimum wins both
+// axes); best_sad is overwritten with 0xffffff at entry (the C kernel's
+// own first statement); the region advances by src_stride_raw per row.
+struct B64Oracle {
+    std::uint64_t best_sad;
+    std::int16_t x_center;
+    std::int16_t y_center;
+};
+
+B64Oracle earlyHmeB64Oracle(const std::uint8_t* src, std::uint32_t src_stride, std::uint8_t hme_search_method,
+                             std::int16_t org_x, std::int16_t org_y, std::uint32_t block_width,
+                             std::uint32_t block_height, std::int16_t sa_width_in, std::int16_t sa_height_in,
+                             const pd::SixtPic& ref_pic) {
+    // The test-side naive SAD: |a-b| over the sampled rows.
+    auto naiveSad = [](const std::uint8_t* s, std::uint32_t s_stride, const std::uint8_t* r, std::uint32_t r_stride,
+                       std::uint32_t h, std::uint32_t w) {
+        std::uint64_t sad = 0;
+        for (std::uint32_t row = 0; row < h; ++row) {
+            for (std::uint32_t col = 0; col < w; ++col) {
+                sad += s[row * s_stride + col] > r[row * r_stride + col] ? s[row * s_stride + col] - r[row * r_stride + col]
+                                                                         : r[row * r_stride + col] - s[row * s_stride + col];
+            }
+        }
+        return sad;
+    };
+
+    // The clamp arithmetic, transcribed from pd_process.c:417-:455
+    // (the reference's own int16 arithmetic, quirk for quirk).
+    std::int16_t sa_width = static_cast<std::int16_t>((sa_width_in + 7) & ~0x07);
+    std::int16_t pad_width = static_cast<std::int16_t>(ref_pic.border - 1);
+    std::int16_t pad_height = static_cast<std::int16_t>(ref_pic.border - 1);
+    std::int16_t sa_origin_x = static_cast<std::int16_t>(-(sa_width >> 1));
+    std::int16_t sa_origin_y = static_cast<std::int16_t>(-(sa_height_in >> 1));
+
+    if (org_x + sa_origin_x < -pad_width) {
+        sa_origin_x = static_cast<std::int16_t>(-pad_width - org_x);
+        sa_width = static_cast<std::int16_t>(sa_width - (-pad_width - (org_x + sa_origin_x)));
+    }
+    if (org_x + sa_origin_x > ref_pic.width - 1) {
+        sa_origin_x = static_cast<std::int16_t>(sa_origin_x - ((org_x + sa_origin_x) - (ref_pic.width - 1)));
+    }
+    if (org_x + sa_origin_x + sa_width > ref_pic.width) {
+        std::int16_t shrink = static_cast<std::int16_t>((org_x + sa_origin_x + sa_width) - ref_pic.width);
+        sa_width = static_cast<std::int16_t>(sa_width - shrink < 1 ? 1 : sa_width - shrink);
+    }
+    sa_width = static_cast<std::int16_t>(sa_width < 8 ? sa_width : sa_width & ~0x07);
+
+    if (org_y + sa_origin_y < -pad_height) {
+        sa_origin_y = static_cast<std::int16_t>(-pad_height - org_y);
+        // The reference's second term is 0 after the correction (quirk).
+        std::int32_t sa_height = sa_height_in - (-pad_height - (org_y + sa_origin_y));
+        (void)sa_height;
+    }
+    if (org_y + sa_origin_y > ref_pic.height - 1) {
+        sa_origin_y = static_cast<std::int16_t>(sa_origin_y - ((org_y + sa_origin_y) - (ref_pic.height - 1)));
+    }
+    std::int16_t sa_height = sa_height_in;
+    if (org_y + sa_origin_y + sa_height > ref_pic.height) {
+        std::int32_t shrink = (org_y + sa_origin_y + sa_height) - ref_pic.height;
+        sa_height = static_cast<std::int16_t>(sa_height - shrink < 1 ? 1 : sa_height - shrink);
+    }
+
+    const std::int16_t x_top_left = static_cast<std::int16_t>(org_x + sa_origin_x);
+    const std::int16_t y_top_left = static_cast<std::int16_t>(org_y + sa_origin_y);
+    const std::int32_t search_region_index =
+        x_top_left + y_top_left * static_cast<std::int32_t>(ref_pic.y_stride);
+
+    const std::uint32_t src_stride_used = (hme_search_method == pd::kFullSadSearch) ? src_stride : src_stride * 2;
+    const std::uint32_t ref_stride_used =
+        (hme_search_method == pd::kFullSadSearch) ? ref_pic.y_stride : ref_pic.y_stride * 2;
+    const std::uint32_t height_used = (hme_search_method == pd::kFullSadSearch) ? block_height : block_height >> 1;
+
+    B64Oracle out{};
+    out.best_sad = 0xffffff;
+    out.x_center = 0;
+    out.y_center = 0;
+    for (std::int32_t y_index = 0; y_index < sa_height; ++y_index) {
+        // ref row advance: src_stride_raw per row (the kernel's quirk).
+        const std::uint8_t* ref_row = ref_pic.y_buffer + search_region_index + y_index * ref_pic.y_stride;
+        for (std::int32_t x_index = 0; x_index < sa_width; ++x_index) {
+            const std::uint64_t sad =
+                naiveSad(src, src_stride_used, ref_row + x_index, ref_stride_used, height_used, block_width);
+            if (sad < out.best_sad) {
+                out.best_sad = sad;
+                out.x_center = static_cast<std::int16_t>(x_index);
+                out.y_center = static_cast<std::int16_t>(y_index);
+            }
+        }
+    }
+    if (hme_search_method != pd::kFullSadSearch) {
+        out.best_sad *= 2;
+    }
+    out.x_center = static_cast<std::int16_t>((out.x_center + sa_origin_x) * 4);
+    out.y_center = static_cast<std::int16_t>((out.y_center + sa_origin_y) * 4);
+    return out;
+}
+
+}  // namespace pd6
+
+TEST_CASE("l6 pd early_hme_b64 interior zero-SAD match at the known offset") {
+    constexpr std::uint32_t kBorder = 8;
+    constexpr std::uint32_t kW = 64, kH = 64;
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((7 * r + 3 * c) & 0xFF);
+        }
+    }
+    pd::SixtPic pic{};
+    pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    pic.y_stride = kStride;
+    pic.width = static_cast<std::int32_t>(kW);
+    pic.height = static_cast<std::int32_t>(kH);
+    pic.border = kBorder;
+
+    // Source block: the ref shifted by (-2, +1) inside the search area.
+    std::vector<std::uint8_t> src(16 * 16);
+    for (std::uint32_t r = 0; r < 16; ++r) {
+        for (std::uint32_t c = 0; c < 16; ++c) {
+            // ref row (r+1-4+8... ) - the src block must equal
+            // ref[y_top_left + dy + r][x_top_left + dx + c] at the best spot.
+            const std::int32_t abs_row = kBorder + 1 + static_cast<std::int32_t>(r);
+            const std::int32_t abs_col = kBorder - 2 + static_cast<std::int32_t>(c);
+            src[r * 16 + c] = ref[static_cast<std::size_t>(abs_row) * kStride + abs_col];
+        }
+    }
+
+    std::uint64_t best_sad = ~0ull;
+    pd::PdMv center{};
+    pd::earlyHmeB64(src.data(), 16, pd::kFullSadSearch, 0, 0, 16, 16, 8, 8, pic, &best_sad, &center);
+    CHECK(best_sad == 0);
+    CHECK(center.x == -8);
+    CHECK(center.y == 4);
+}
+
+// SUB_SAD_SEARCH: src stride doubles, sampled height halves, the final
+// SAD doubles. Row-graded ref fixture makes the SAD hand-computable.
+TEST_CASE("l6 pd early_hme_b64 sub-sad doubles the half-height sad") {
+    constexpr std::uint32_t kBorder = 8;
+    constexpr std::uint32_t kW = 64, kH = 64;
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>(r);  // row-graded
+        }
+    }
+    pd::SixtPic pic{};
+    pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    pic.y_stride = kStride;
+    pic.width = static_cast<std::int32_t>(kW);
+    pic.height = static_cast<std::int32_t>(kH);
+    pic.border = kBorder;
+
+    // Zero source block: the sad at (dx, dy) is 16 * sum of the sampled
+    // ref rows (y_tl + dy + 2k), independent of dx.
+    std::vector<std::uint8_t> src(16 * 16, 0);
+
+    const std::int16_t y_tl = -4;  // sa 8x8 interior, org (0,0)
+    std::uint64_t best = 0;
+    for (int k = 0; k < 8; ++k) {
+        best += 16ull * static_cast<std::uint64_t>(static_cast<std::int64_t>(kBorder) + y_tl + 2 * k);
+    }
+    best *= 2;  // the SUB_SAD doubling
+
+    std::uint64_t best_sad = ~0ull;
+    pd::PdMv center{};
+    pd::earlyHmeB64(src.data(), 16, pd::kSubSadSearch, 0, 0, 16, 16, 8, 8, pic, &best_sad, &center);
+    CHECK(best_sad == best);
+    CHECK(center.x == -16);  // (0 + (-4)) * 4
+    CHECK(center.y == -16);
+}
+
+// Left-edge clamp: border 4 (pad 3) forces sa_origin_x to -3 while the
+// sa_width shrink is the reference's own no-op quirk.
+TEST_CASE("l6 pd early_hme_b64 left-edge clamp matches the clamp oracle") {
+    constexpr std::uint32_t kBorder = 4;
+    constexpr std::uint32_t kW = 64, kH = 64;
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((11 * r + 5 * c + 1) & 0xFF);
+        }
+    }
+    pd::SixtPic pic{};
+    pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    pic.y_stride = kStride;
+    pic.width = static_cast<std::int32_t>(kW);
+    pic.height = static_cast<std::int32_t>(kH);
+    pic.border = kBorder;
+
+    // Randomized src, FULL + SUB, orgs across the clamp bands: compare
+    // against the test-side transcription + naive-SAD oracle.
+    std::uint32_t seed = 0x9E3779B9u;
+    auto lcg = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 24;
+    };
+    for (int t = 0; t < 12; ++t) {
+        std::vector<std::uint8_t> src(16 * 16);
+        for (auto& v : src) {
+            v = static_cast<std::uint8_t>(lcg());
+        }
+        const std::int16_t org_x = static_cast<std::int16_t>(lcg() % 8);
+        const std::int16_t org_y = static_cast<std::int16_t>(lcg() % 8);
+        const std::uint8_t method = static_cast<std::uint8_t>(t & 1);
+        const pd6::B64Oracle want = pd6::earlyHmeB64Oracle(src.data(), 16, method, org_x, org_y, 16, 16, 16, 16, pic);
+        std::uint64_t best_sad = ~0ull;
+        pd::PdMv center{};
+        pd::earlyHmeB64(src.data(), 16, method, org_x, org_y, 16, 16, 16, 16, pic, &best_sad, &center);
+        INFO("t=", t, " org=", org_x, ",", org_y, " method=", (int)method, " best=", best_sad, "/",
+             want.best_sad, " c=", center.x, ",", center.y, "/", want.x_center, ",", want.y_center);
+        CHECK(best_sad == want.best_sad);
+        CHECK(center.x == want.x_center);
+        CHECK(center.y == want.y_center);
+    }
+}
+
+// Bottom/right overflow: org near the picture corner shrinks the area.
+TEST_CASE("l6 pd early_hme_b64 corner overflow matches the clamp oracle") {
+    constexpr std::uint32_t kBorder = 8;
+    constexpr std::uint32_t kW = 32, kH = 32;
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((13 * r + 17 * c + 9) & 0xFF);
+        }
+    }
+    pd::SixtPic pic{};
+    pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    pic.y_stride = kStride;
+    pic.width = static_cast<std::int32_t>(kW);
+    pic.height = static_cast<std::int32_t>(kH);
+    pic.border = kBorder;
+
+    std::uint32_t seed = 0xDEADBEEFu;
+    auto lcg = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 24;
+    };
+    for (int t = 0; t < 12; ++t) {
+        std::vector<std::uint8_t> src(16 * 16);
+        for (auto& v : src) {
+            v = static_cast<std::uint8_t>(lcg());
+        }
+        const std::int16_t org_x = static_cast<std::int16_t>(24 + lcg() % 8);
+        const std::int16_t org_y = static_cast<std::int16_t>(24 + lcg() % 8);
+        const std::uint8_t method = static_cast<std::uint8_t>(t & 1);
+        const pd6::B64Oracle want = pd6::earlyHmeB64Oracle(src.data(), 16, method, org_x, org_y, 16, 16, 16, 16, pic);
+        std::uint64_t best_sad = ~0ull;
+        pd::PdMv center{};
+        pd::earlyHmeB64(src.data(), 16, method, org_x, org_y, 16, 16, 16, 16, pic, &best_sad, &center);
+        INFO("t=", t, " org=", org_x, ",", org_y, " best=", best_sad, "/", want.best_sad);
+        CHECK(best_sad == want.best_sad);
+        CHECK(center.x == want.x_center);
+        CHECK(center.y == want.y_center);
+    }
+}
+
+// mrp_detector_hme_level0: the per-b64 loop over the 1/16 DS pictures.
+// The sixteenth DS picture is at max_input_luma >> 2 with border
+// b64_size >> 2 (reference_object.c:270-:275), so aligned 128 -> a 32x32
+// DS picture holding a 2x2 b64 grid of 16x16 blocks.
+TEST_CASE("l6 pd mrp_detector_hme_level0 sums the per-b64 sads") {
+    constexpr std::uint32_t kBorder = 16;
+    constexpr std::uint32_t kW = 32, kH = 32;  // the DS picture for aligned 128
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH);
+    std::vector<std::uint8_t> src(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((3 * r + 7 * c) & 0xFF);
+            src[r * kStride + c] = static_cast<std::uint8_t>((5 * r + 2 * c + 11) & 0xFF);
+        }
+    }
+    pd::SixtPic ref_pic{};
+    ref_pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    ref_pic.y_stride = kStride;
+    ref_pic.width = static_cast<std::int32_t>(kW);
+    ref_pic.height = static_cast<std::int32_t>(kH);
+    ref_pic.border = kBorder;
+    pd::SixtPic src_pic{};
+    src_pic.y_buffer = src.data() + kBorder * kStride + kBorder;
+    src_pic.y_stride = kStride;
+    src_pic.width = static_cast<std::int32_t>(kW);
+    src_pic.height = static_cast<std::int32_t>(kH);
+    src_pic.border = kBorder;
+
+    // Independent composition: for each b64, the oracle twin of
+    // early_hme_b64 at (b64>>2) org with block 16x16, sa 8x8 FULL.
+    std::uint64_t want = 0;
+    for (std::uint32_t by = 0; by < 2; ++by) {
+        for (std::uint32_t bx = 0; bx < 2; ++bx) {
+            const std::uint32_t b64_origin_x = bx * 64;
+            const std::uint32_t b64_origin_y = by * 64;
+            const std::uint32_t buffer_index = (b64_origin_y >> 2) * kStride + (b64_origin_x >> 2);
+            const pd6::B64Oracle o = pd6::earlyHmeB64Oracle(
+                src_pic.y_buffer + buffer_index, kStride, pd::kFullSadSearch,
+                static_cast<std::int16_t>(b64_origin_x >> 2), static_cast<std::int16_t>(b64_origin_y >> 2), 16, 16, 8,
+                8, ref_pic);
+            want += o.best_sad;
+        }
+    }
+
+    pd::MrpDetectorCarrier c{};
+    c.aligned_width = 128;
+    c.aligned_height = 128;
+    c.b64_size = 64;
+    c.src_sixt = src_pic;
+    c.ref_sixt = ref_pic;
+    const std::uint64_t got = pd::mrpDetectorHmeLevel0(c);
+    CHECK(got == want);
+}
