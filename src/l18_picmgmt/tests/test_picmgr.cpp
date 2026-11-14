@@ -247,3 +247,162 @@ TEST_CASE("searchRefInRefQueue returns the first valid entry matching the poc") 
     ctx.refPicListLength = 0;
     CHECK(l18_picmgmt::searchRefInRefQueue(&ctx, 10) == nullptr);
 }
+
+// ---------------------------------------------------------------------------
+// PM2: svt_aom_init_enc_dec_segement (pic_manager_process.c:190-:269) with
+// the walled svt_aom_set_tile_info threaded as an input carrier, and the
+// pure dims of superres_setup_child_pcs (:277-:311) with the
+// LargestCodingUnit ctor walk parked.
+// ---------------------------------------------------------------------------
+
+// sb_size_log2 is log2 of the SB size in MI units (enc_handle.c sets 5 for a
+// 128px SB = 32 MI and 4 for a 64px SB = 16 MI), so tile_col_start_mi >>
+// sb_size_log2 converts a MI boundary into an SB index.
+TEST_CASE("initEncDecSegment derives the tile-group info and resets the EC tiles") {
+    // 512x512 picture, 64px SBs -> 8x8 SBs; 4x4 tiles -> 2x2 tile groups.
+    // Tile boundaries in MI: 0, 32, 64, 96, 128.
+    l18_picmgmt::PpcsCarrier p;
+    p.alignedWidth = 512;
+    p.alignedHeight = 512;
+    p.sbSize = 64;
+    p.sbSizeLog2 = 4;
+    p.encDecSegColCount = 4;
+    p.encDecSegRowCount = 4;
+    p.tiles.tileCols = 4;
+    p.tiles.tileRows = 4;
+    p.tiles.tileColStartMi = {0, 32, 64, 96, 128};
+    p.tiles.tileRowStartMi = {0, 32, 64, 96, 128};
+    p.tileGroupColCountArray = 2;
+    p.tileGroupRowCountArray = 2;
+    p.tileGroupInfo.assign(4, {});
+    p.ecTileDone.assign(64, true); // poison: everything starts "done"
+
+    std::vector<l18_picmgmt::SegCarrier> segs(4);
+    for (auto& s : segs) {
+        s.segmentMaxRowCount = 8;
+        s.segmentMaxBandCount = 16;
+        s.segmentMaxTotalCount = 128;
+        s.xStartArray.assign(128, 0);
+        s.yStartArray.assign(128, 0);
+        s.validSbCountArray.assign(128, 0);
+        s.depMap.assign(128, 0);
+        s.rowArray.assign(8, {});
+    }
+    // The reference indexes ppcs->child_pcs->enc_dec_segment_ctrl[i]; the
+    // carrier holds the pointers.
+    p.encDecSegmentCtrl = {&segs[0], &segs[1], &segs[2], &segs[3]};
+
+    l18_picmgmt::initEncDecSegment(&p);
+
+    // tile_group_cols/rows = MIN(tile_cols, count_array) = 2 each.
+    CHECK(p.tileGroupColsOut == 2);
+    CHECK(p.tileGroupRowsOut == 2);
+    // Tile-group (1,1): top-left tile (2,2), bottom-right tile (4,4).
+    const l18_picmgmt::TileGroupInfo& tg = p.tileGroupInfo[1 * 2 + 1];
+    CHECK(tg.tileGroupTileStartX == 2);
+    CHECK(tg.tileGroupTileStartY == 2);
+    CHECK(tg.tileGroupTileEndX == 4);
+    CHECK(tg.tileGroupTileEndY == 4);
+    CHECK(tg.tileGroupSbStartX == 4);  // tile_col_start_mi[2]=64 >> 4
+    CHECK(tg.tileGroupSbStartY == 4);
+    CHECK(tg.tileGroupSbEndX == 8);    // tile_col_start_mi[4]=128 >> 4
+    CHECK(tg.tileGroupSbEndY == 8);
+    CHECK(tg.tileGroupWidthInSb == 4);
+    CHECK(tg.tileGroupHeightInSb == 4);
+    // Every EC tile flag inside the picture's 4x4 tiles reset; slots beyond
+    // the 16 tiles keep their poison (true).
+    for (int i = 0; i < 16; ++i) {
+        CHECK(p.ecTileDone[i] == false);
+    }
+    for (int i = 16; i < 64; ++i) {
+        CHECK(p.ecTileDone[i] == true);
+    }
+    CHECK(p.entropyCodingPicResetFlag == true);
+    // The segment carrier for group (0,0) got the MIN'd counts:
+    // seg_col = MIN(4, 8/2=4) = 4, seg_row = MIN(4, 8/2=4) = 4.
+    CHECK(segs[0].segmentRowCount == 4);
+    CHECK(segs[0].segmentBandCount == 7); // 4 + 4 - 1
+    CHECK(segs[0].segmentTtlCount == 28);
+    CHECK(segs[0].sbRowCount == 4);
+    CHECK(segs[0].sbBandCount == 7);
+    // (row0,band0): the group extent is 4x4 SBs, so band = (x+y)*7/7 = x+y
+    // and only SB (0,0) lands in (row0,band0).
+    CHECK(segs[0].validSbCountArray[0] == 1);
+}
+
+// The seg-count MIN quirk only applies when tile_group_cols * rows > 1
+// (pic_manager_process.c:204-:207); a single tile-group keeps the raw
+// counts. Seg-col/row are also clamped against the tile-group's SB extent
+// there (pic_width_in_sb / tile_group_cols).
+TEST_CASE("initEncDecSegment keeps raw segment counts for a single tile group") {
+    l18_picmgmt::PpcsCarrier p;
+    p.alignedWidth = 256;
+    p.alignedHeight = 256;
+    p.sbSize = 64;
+    p.sbSizeLog2 = 4;
+    p.encDecSegColCount = 3;
+    p.encDecSegRowCount = 3;
+    p.tiles.tileCols = 1;
+    p.tiles.tileRows = 1;
+    p.tiles.tileColStartMi = {0, 64};
+    p.tiles.tileRowStartMi = {0, 64};
+    p.tileGroupColCountArray = 8;
+    p.tileGroupRowCountArray = 8;
+    p.tileGroupInfo.assign(1, {});
+    p.ecTileDone.assign(1, true);
+    std::vector<l18_picmgmt::SegCarrier> segs(1);
+    segs[0].segmentMaxRowCount = 8;
+    segs[0].segmentMaxBandCount = 16;
+    segs[0].segmentMaxTotalCount = 128;
+    segs[0].xStartArray.assign(128, 0);
+    segs[0].yStartArray.assign(128, 0);
+    segs[0].validSbCountArray.assign(128, 0);
+    segs[0].depMap.assign(128, 0);
+    segs[0].rowArray.assign(8, {});
+    p.encDecSegmentCtrl = {&segs[0]};
+
+    l18_picmgmt::initEncDecSegment(&p);
+
+    CHECK(p.tileGroupColsOut == 1);
+    CHECK(p.tileGroupRowsOut == 1);
+    CHECK(segs[0].segmentRowCount == 3); // un-MIN'd: still 3
+    CHECK(segs[0].segmentBandCount == 5);
+    CHECK(segs[0].sbRowCount == 4);
+    CHECK(segs[0].sbBandCount == 7);
+    // (row0,band0) collects the SBs with y in {0,1} and x+y <= 1.
+    CHECK(segs[0].validSbCountArray[0] == 3);
+    CHECK(segs[0].xStartArray[0] == 0);
+    CHECK(segs[0].yStartArray[0] == 0);
+    // The tile-group info: one group covering the whole picture.
+    CHECK(p.tileGroupInfo[0].tileGroupTileStartX == 0);
+    CHECK(p.tileGroupInfo[0].tileGroupTileEndX == 1);
+    CHECK(p.tileGroupInfo[0].tileGroupSbStartX == 0);
+    CHECK(p.tileGroupInfo[0].tileGroupSbEndX == 4);
+    CHECK(p.tileGroupInfo[0].tileGroupWidthInSb == 4);
+    CHECK(p.tileGroupInfo[0].tileGroupHeightInSb == 4);
+    CHECK(p.ecTileDone[0] == false);
+    CHECK(p.entropyCodingPicResetFlag == true);
+}
+
+// The superres dims: sb_total_count and mi_stride
+// (pic_manager_process.c:279-:283 and :311) with the uint8 truncation quirk
+// on the SB counts at 256+ SBs.
+TEST_CASE("superresDims mirrors the uint8 truncation and the mi stride") {
+    // 2048px / 64 = 32 SBs -> fits uint8.
+    l18_picmgmt::SbDims d = l18_picmgmt::superresDims(2048, 2048, 64);
+    CHECK(d.picWidthInSb == 32);
+    CHECK(d.picHeightInSb == 32);
+    CHECK(d.sbTotalCount == 1024);
+    CHECK(d.miStride == 32 * 16); // sb_size >> MI_SIZE_LOG2 = 16
+    // 256+ SBs: (16384+63)/64 = 256 -> the uint8_t local wraps to 0.
+    d = l18_picmgmt::superresDims(16384, 64, 64);
+    CHECK(d.picWidthInSb == 0);   // uint8 truncation quirk, pinned
+    CHECK(d.picHeightInSb == 1);
+    CHECK(d.sbTotalCount == 0);   // 0 * 1
+    // The kernel-iter twin (pic_manager_process.c:709-:710) uses uint16 and
+    // does NOT truncate.
+    l18_picmgmt::SbDims k = l18_picmgmt::kernelSbDims(16384, 64, 64);
+    CHECK(k.picWidthInSb == 256);
+    CHECK(k.picHeightInSb == 1);
+    CHECK(k.sbTotalCount == 256);
+}

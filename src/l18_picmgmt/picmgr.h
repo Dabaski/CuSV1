@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+#include "picmgmt.h" // miSizeLog2 (MI_SIZE_LOG2, definitions.h:353)
+#include "segments.h" // SegCarrier (the per-tile-group segment state)
+
 namespace l18_picmgmt {
 
 // ---------------------------------------------------------------------------
@@ -88,5 +91,83 @@ RefQueueEntry* searchRefInRefQueue(EncCtxCarrier* encCtx, std::uint64_t refPoc);
 // get_token_alloc (pic_manager_process.c:31-:43): the palette-token budget.
 // ALIGN_POWER_OF_TWO (definitions.h:996) and AOMMIN folded testably.
 unsigned getTokenAlloc(int mbRows, int mbCols, int sbSizeLog2, int numPlanes);
+
+// ---------------------------------------------------------------------------
+// PM2: svt_aom_init_enc_dec_segement (pic_manager_process.c:190-:269) and
+// the pure dims of superres_setup_child_pcs (:277-:311).
+// ---------------------------------------------------------------------------
+
+// TileGroupInfo (pcs.h), the fields the walk writes.
+struct TileGroupInfo {
+    std::uint16_t tileGroupTileStartX;
+    std::uint16_t tileGroupTileEndX;
+    std::uint16_t tileGroupTileStartY;
+    std::uint16_t tileGroupTileEndY;
+    std::uint16_t tileGroupSbStartX;
+    std::uint16_t tileGroupSbStartY;
+    std::uint16_t tileGroupSbEndX;
+    std::uint16_t tileGroupSbEndY;
+    std::uint16_t tileGroupHeightInSb;
+    std::uint16_t tileGroupWidthInSb;
+};
+
+// Av1Common::TileInfoData (av1_structs.h), minimal carry: the tile counts
+// and the MI-unit start boundaries the walk reads. The set_tile_info
+// computation that derives them is PARKED (the walled svt_aom_set_tile_info
+// call at pic_manager_process.c:194).
+struct TilesInfoCarrier {
+    int tileCols;
+    int tileRows;
+    std::vector<int> tileColStartMi; // size tileCols + 1
+    std::vector<int> tileRowStartMi; // size tileRows + 1
+};
+
+// PictureParentControlSet + child PictureControlSet, minimal carry for the
+// init walk. The child_pcs indirection flattens onto the carrier (named
+// deviation, the A10P carrier precedent): enc_dec_segment_ctrl[i] are the
+// per-tile-group SegCarrier pointers; ec_info[i] flattens to the
+// entropy_coding_tile_done flags. The av1_cm/frm_hdr walls are not carried.
+struct PpcsCarrier {
+    std::uint32_t alignedWidth;
+    std::uint32_t alignedHeight;
+    std::uint32_t sbSize;
+    int sbSizeLog2;                     // scs->seq_header.sb_size_log2
+    std::uint32_t encDecSegColCount;    // scs->enc_dec_segment_col_count_array
+    std::uint32_t encDecSegRowCount;    // scs->enc_dec_segment_row_count_array
+    TilesInfoCarrier tiles;             // ppcs->av1_cm->tiles_info (set_tile_info parked)
+    std::uint8_t tileGroupColCountArray; // scs->tile_group_col_count_array
+    std::uint8_t tileGroupRowCountArray; // scs->tile_group_row_count_array
+
+    std::vector<TileGroupInfo> tileGroupInfo;
+    std::vector<SegCarrier*> encDecSegmentCtrl;
+    std::vector<bool> ecTileDone;       // child_pcs->ec_info[i]->entropy_coding_tile_done
+    bool entropyCodingPicResetFlag;
+
+    std::uint8_t tileGroupColsOut;      // ppcs->tile_group_cols
+    std::uint8_t tileGroupRowsOut;      // ppcs->tile_group_rows
+};
+
+// svt_aom_init_enc_dec_segement (pic_manager_process.c:190-:269) minus the
+// two walls: svt_aom_set_tile_info (:194, PARKED - the tiles_info carrier
+// is an input) and the child_pcs indirection (flattened). The segment init
+// routes to the landed segInit (SEG1).
+void initEncDecSegment(PpcsCarrier* ppcs);
+
+// The dims of superres_setup_child_pcs (pic_manager_process.c:277-:311):
+// the uint8-truncated SB counts and the mi_stride. The sb_ptr_array
+// LargestCodingUnit dctor/ctor walk (:285-:308) is PARKED (the ctor wall);
+// the caller composes initEncDecSegment and the tile loop itself, as the
+// reference does.
+struct SbDims {
+    unsigned picWidthInSb;   // superres form: the uint8_t local's value
+    unsigned picHeightInSb;
+    int sbTotalCount;
+    std::uint32_t miStride;
+};
+SbDims superresDims(std::uint32_t alignedWidth, std::uint32_t alignedHeight, std::uint32_t sbSize);
+
+// The kernel-iter twin (pic_manager_process.c:709-:710, uint16 locals, no
+// truncation) plus the mi_stride it writes (:755).
+SbDims kernelSbDims(std::uint32_t alignedWidth, std::uint32_t alignedHeight, std::uint32_t sbSize);
 
 } // namespace l18_picmgmt
