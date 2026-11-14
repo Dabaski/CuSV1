@@ -1879,6 +1879,124 @@ TEST_CASE("l9 temporal produceTemporallyFilteredPicLd zero-mv walk and 32x32 err
     }
     CHECK(outSum < srcSum);
 }
+
+// A11E-S13: pad_and_decimate_filtered_pic (temporal_filtering.c:3735-3774)
+// over the landed pad/padding/downsample primitives.
+TEST_CASE("l9 temporal padAndDecimateFilteredPic gate padding and downsample") {
+    using namespace analysis::temporal;
+    using analysis::downsampleFilteringInputPicture;
+    using analysis::generatePadding;
+    using analysis::padToMinBlkSizeDimensions;
+    // 100x72 picture, pad_right 4 / pad_bottom 0: (100-4) % 8 == 0 and
+    // (72-0) % 8 == 0 -> the min-blk pad gate is OFF. border 8.
+    const unsigned w = 100, h = 72, stride = 116, border = 8;
+    const unsigned bufW = stride, bufH = h + 2 * border;
+    std::vector<std::uint8_t> picY(bufW * bufH, 0);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) picY[(r + border) * bufW + (c + border)] = static_cast<std::uint8_t>((r + c) & 0xFF);
+    TfPicDesc pic{};
+    pic.yBuffer = picY.data() + border * bufW + border;  // the content origin
+    pic.yStride = static_cast<std::uint16_t>(bufW);
+    pic.width = static_cast<std::uint16_t>(w);
+    pic.height = static_cast<std::uint16_t>(h);
+    pic.border = static_cast<std::uint16_t>(border);
+
+    TfPcs centre{};
+    centre.ctrls.chromaLvl = 0;  // luma only
+    centre.enableHmeFlag = true;
+    centre.enableHmeLevel1Flag = true;
+    centre.enableHmeLevel0Flag = true;
+
+    // The quarter/sixteenth targets: quarter 50x36 (border 4, stride 60),
+    // sixteenth 25x18 (border 2, stride 32).
+    const unsigned qw = 50, qh = 36, qstride = 60, qborder = 4;
+    std::vector<std::uint8_t> quarter(qstride * (qh + 2 * qborder), 0xAA);
+    TfPicDesc qpic{};
+    qpic.yBuffer = quarter.data() + qborder * qstride + qborder;
+    qpic.yStride = static_cast<std::uint16_t>(qstride);
+    qpic.width = static_cast<std::uint16_t>(qw);
+    qpic.height = static_cast<std::uint16_t>(qh);
+    qpic.border = static_cast<std::uint16_t>(qborder);
+    const unsigned sw = 25, sh = 18, sstride = 32, sborder = 2;
+    std::vector<std::uint8_t> sixteenth(sstride * (sh + 2 * sborder), 0xAA);
+    TfPicDesc spic{};
+    spic.yBuffer = sixteenth.data() + sborder * sstride + sborder;
+    spic.yStride = static_cast<std::uint16_t>(sstride);
+    spic.width = static_cast<std::uint16_t>(sw);
+    spic.height = static_cast<std::uint16_t>(sh);
+    spic.border = static_cast<std::uint16_t>(sborder);
+
+    padAndDecimateFilteredPic(centre, pic, 4, 0, qpic, spic);
+
+    // The quarter/sixteenth must match a direct drive of the landed
+    // downsample driver on the same (post-padding) input.
+    std::vector<std::uint8_t> quarter2(quarter.size(), 0xAA), sixteenth2(sixteenth.size(), 0xAA);
+    downsampleFilteringInputPicture(pic.yBuffer, pic.yStride, pic.width, pic.height,
+                                    quarter2.data() + qborder * qstride + qborder, qstride, qw, qh, qborder,
+                                    sixteenth2.data() + sborder * sstride + sborder, sstride, sw, sh, sborder,
+                                    true, false, true, false, true, false);
+    CHECK(quarter == quarter2);
+    CHECK(sixteenth == sixteenth2);
+    // The luma border regenerated: the left border column mirrors the
+    // first content column.
+    CHECK(picY[(border) * bufW + border - 1] == picY[(border) * bufW + border]);
+    CHECK(picY[(border) * bufW + border - 2] == picY[(border) * bufW + border]);
+
+    // The gate ON: width 101 (101 - 4 = 97, % 8 != 0) -> the min-blk pad
+    // runs: the (content) right column region gets filled to the 8-multiple.
+    const unsigned w2 = 101;
+    std::vector<std::uint8_t> picY2(bufW * bufH, 0);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w2; ++c)
+            picY2[(r + border) * bufW + (c + border)] = static_cast<std::uint8_t>((r + c) & 0xFF);
+    TfPicDesc pic2{};
+    pic2.yBuffer = picY2.data() + border * bufW + border;
+    pic2.yStride = static_cast<std::uint16_t>(bufW);
+    pic2.width = static_cast<std::uint16_t>(w2);
+    pic2.height = static_cast<std::uint16_t>(h);
+    pic2.border = static_cast<std::uint16_t>(border);
+    TfPicDesc q3 = qpic, s3 = spic;
+    const std::uint8_t fillVal = 0xAA;
+    std::fill(quarter.begin(), quarter.end(), fillVal);
+    std::fill(sixteenth.begin(), sixteenth.end(), fillVal);
+    padAndDecimateFilteredPic(centre, pic2, 4, 0, q3, s3);
+    // padToMinBlkSizeDimensions pads to width 104: the columns 101..103 of
+    // the content row now carry the edge pixel (the padInputPicture fill).
+    CHECK(picY2[(border) * bufW + border + 101] == picY2[(border) * bufW + border + 100]);
+    CHECK(picY2[(border) * bufW + border + 103] == picY2[(border) * bufW + border + 100]);
+
+    // The chroma branch: chroma_lvl 1 regenerates the U/V borders too.
+    const unsigned cw = 50, ch = 36, cstride = 60;
+    std::vector<std::uint8_t> picU2(cstride * (ch + 2 * border), 0);
+    std::vector<std::uint8_t> picV2(cstride * (ch + 2 * border), 0);
+    for (unsigned r = 0; r < ch; ++r)
+        for (unsigned c = 0; c < cw; ++c) {
+            picU2[(r + border) * cstride + (c + border)] = static_cast<std::uint8_t>((r * 2 + c + 37) & 0xFF);
+            picV2[(r + border) * cstride + (c + border)] = static_cast<std::uint8_t>((r + c * 2 + 53) & 0xFF);
+        }
+    TfPicDesc picY3 = pic;
+    TfPicDesc picU{};
+    picU.yBuffer = picU2.data() + border * cstride + border;
+    picU.yStride = static_cast<std::uint16_t>(cstride);
+    picU.width = static_cast<std::uint16_t>(cw);
+    picU.height = static_cast<std::uint16_t>(ch);
+    picU.border = static_cast<std::uint16_t>(border);
+    TfPicDesc picV = picU;
+    picV.yBuffer = picV2.data() + border * cstride + border;
+    // A 4:2:0 picture halves the luma dims into the chroma descriptors.
+    TfPicDesc lumaForChroma = pic;
+    lumaForChroma.uBuffer = picU.yBuffer;
+    lumaForChroma.vBuffer = picV.yBuffer;
+    lumaForChroma.uStride = picU.yStride;
+    lumaForChroma.vStride = picV.yStride;
+    TfPcs centreC{};
+    centreC.ctrls.chromaLvl = 1;
+    TfPicDesc q4 = qpic, s4 = spic;
+    padAndDecimateFilteredPic(centreC, lumaForChroma, 4, 0, q4, s4);
+    // The chroma left border mirrors the first content column.
+    CHECK(picU2[(border) * cstride + border - 1] == picU2[(border) * cstride + border]);
+    CHECK(picV2[(border) * cstride + border - 1] == picV2[(border) * cstride + border]);
+}
 TEST_CASE("l9 temporal tf64x64InterPrediction single MULTITAP_SHARP call") {
     using namespace analysis::temporal;
     CpFixture fx(false);

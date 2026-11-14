@@ -1295,6 +1295,36 @@ void produceTemporallyFilteredPicLd(TfCtx& meCtx, const TfProduceIn& in, TfMeSte
     }
 }
 
+// temporal_filtering.c:3735-3774, 1:1 (the scs/pa-ref walls threaded).
+void padAndDecimateFilteredPic(const TfPcs& centrePcs, TfPicDesc& inputPic, std::uint32_t padRight,
+                               std::uint32_t padBottom, TfPicDesc& quarterPic, TfPicDesc& sixteenthPic) {
+    // Refine the non-8 padding
+    if (((inputPic.width - padRight) % 8 != 0) || ((inputPic.height - padBottom) % 8 != 0)) {
+        padToMinBlkSizeDimensions(inputPic.yBuffer, inputPic.yStride, inputPic.uBuffer, inputPic.uStride,
+                                  inputPic.vBuffer, inputPic.vStride, nullptr, nullptr, nullptr, inputPic.width,
+                                  inputPic.height, padRight, padBottom, false, ColorFormat::Yuv420);
+    }
+
+    // Generate padding first, then copy
+    generatePadding(inputPic.yBuffer, inputPic.yStride, inputPic.width, inputPic.height, inputPic.border,
+                    inputPic.border);
+    // Padding chroma after altref
+    if (centrePcs.ctrls.chromaLvl) {
+        generatePadding(inputPic.uBuffer, inputPic.uStride, inputPic.width >> 1, inputPic.height >> 1,
+                        inputPic.border >> 1, inputPic.border >> 1);
+        generatePadding(inputPic.vBuffer, inputPic.vStride, inputPic.width >> 1, inputPic.height >> 1,
+                        inputPic.border >> 1, inputPic.border >> 1);
+    }
+
+    // 1/4 & 1/16 input picture downsampling
+    downsampleFilteringInputPicture(
+        inputPic.yBuffer, inputPic.yStride, inputPic.width, inputPic.height, quarterPic.yBuffer,
+        quarterPic.yStride, quarterPic.width, quarterPic.height, quarterPic.border, sixteenthPic.yBuffer,
+        sixteenthPic.yStride, sixteenthPic.width, sixteenthPic.height, sixteenthPic.border,
+        centrePcs.enableHmeFlag, centrePcs.tfEnableHmeFlag, centrePcs.enableHmeLevel1Flag,
+        centrePcs.tfEnableHmeLevel1Flag, centrePcs.enableHmeLevel0Flag, centrePcs.tfEnableHmeLevel0Flag);
+}
+
 // temporal_filtering.c:2102-2197, 1:1.
 void tf64x64InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
                             TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,

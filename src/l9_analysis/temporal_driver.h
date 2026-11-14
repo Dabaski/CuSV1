@@ -216,6 +216,13 @@ struct TfPcs {
     std::uint8_t temporalLayerIndex;     // pcs.h:796
     std::uint8_t hierarchicalLevels;     // pcs.h:884
     std::uint32_t filtToUnfiltDiff;      // pcs.h:1151
+    // the downsample-filtering flags (pcs.h) pad_and_decimate threads
+    bool enableHmeFlag;
+    bool tfEnableHmeFlag;
+    bool enableHmeLevel1Flag;
+    bool tfEnableHmeLevel1Flag;
+    bool enableHmeLevel0Flag;
+    bool tfEnableHmeLevel0Flag;
 };
 
 // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
@@ -393,6 +400,16 @@ void produceTemporallyFilteredPicLd(TfCtx& ctx, const TfProduceIn& in, TfMeStepF
                                     TfInterpredFn interpred, void* interpredCtx, std::uint8_t* predictor,
                                     std::uint16_t* predictor16bit, std::uint32_t* accumulator,
                                     std::uint16_t* counter);
+
+// temporal_filtering.c:3735-3774: 1:1 port of pad_and_decimate_filtered_pic
+// over the carriers: the non-8-aligned min-blk pad gate, the luma (and
+// chroma at chroma_lvl) border regeneration, and the quarter/sixteenth
+// downsample via the landed analysis::downsampleFilteringInputPicture.
+// The scs pad fields and the EbPaReferenceObject quarter/sixteenth
+// descriptors are threaded (the pa_ref_pic_wrapper wall stays with the
+// caller).
+void padAndDecimateFilteredPic(const TfPcs& centrePcs, TfPicDesc& inputPic, std::uint32_t padRight,
+                               std::uint32_t padBottom, TfPicDesc& quarterPic, TfPicDesc& sixteenthPic);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one
