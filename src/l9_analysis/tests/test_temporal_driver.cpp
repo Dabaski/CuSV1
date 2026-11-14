@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "temporal_driver.h"
+#include "temporal_filter.h"
 
 // A11E-S2: derive_tf_32x32_block_split_flag (temporal_filtering.c:152-202)
 // over the TfCtx carrier. The oracle is a SECOND INDEPENDENT TRANSCRIPTION
@@ -157,4 +158,242 @@ TEST_CASE("l9 temporal deriveSplitFlag threshold bands pinned exactly") {
     deriveTf32x32BlockSplitFlag(ctx4);
     CHECK(ctx4.tf16x16BlockSplitFlag[0][0] == 0);
     CHECK(ctx4.tf16x16BlockError[0] == 150);
+}
+
+// A11E-S3: apply_filtering_block_plane_wise (temporal_filtering.c:1289-1424)
+// over the carrier. The oracle is an independent OFFSET transcription: the
+// test computes the six per-plane sub-block offsets by hand, then drives the
+// landed TF1/TF2 planewise kernels DIRECTLY with those pointers on a second
+// accumulator pair. src/pred content varies across the whole 64x64, so a
+// wrong sub-block offset in the port lands different values and the arrays
+// diverge entry for entry.
+namespace {
+
+// Deterministic 64x64 content varying per plane and per pixel. The diffs
+// are kept small (1-2) so the planewise weight stays in the exp-table's
+// SENSITIVE region: window/block errors under ~1100 keep scaledDiff16 in
+// [0..112) unsaturated (the M3 lesson - a saturated weight hides src
+// offset mutations; the V-plane window error must reach the weight).
+unsigned char srcVal(unsigned plane, unsigned r, unsigned c) {
+    return static_cast<unsigned char>((plane * 3 + r + c * 2 + (r & 1) + 1) & 0xFF);
+}
+unsigned char predVal(unsigned plane, unsigned r, unsigned c) {
+    return static_cast<unsigned char>((plane * 3 + r + c * 2) & 0xFF);
+}
+std::uint16_t srcVal16(unsigned plane, unsigned r, unsigned c) {
+    return static_cast<std::uint16_t>(200 + ((plane * 3 + r + c * 2 + (r & 1) + 1) & 0x2FF));
+}
+std::uint16_t predVal16(unsigned plane, unsigned r, unsigned c) {
+    return static_cast<std::uint16_t>(200 + ((plane * 3 + r + c * 2) & 0x2FF));
+}
+
+struct BpwFixture {
+    // src: stride 68 luma (4 pad), chroma strides 36/40 (distinct so a
+    // V-offset stride mutation is observable); 64x64 + pads.
+    std::vector<std::uint8_t> srcY, srcU, srcV;
+    std::vector<std::uint16_t> srcY16, srcU16, srcV16;
+    std::vector<std::uint8_t> predY, predU, predV;
+    std::vector<std::uint16_t> predY16, predU16, predV16;
+    std::uint32_t stride[3] = {68, 36, 40};
+    std::uint32_t stridePred[3] = {64, 32, 34};
+
+    explicit BpwFixture(bool hbd) {
+        srcY.resize(68 * 66);
+        srcU.resize(36 * 34);
+        srcV.resize(40 * 34);
+        predY.resize(64 * 64);
+        predU.resize(32 * 32);
+        predV.resize(34 * 32);
+        for (unsigned r = 0; r < 64; ++r)
+            for (unsigned c = 0; c < 64; ++c) {
+                srcY[r * 68 + c] = srcVal(0, r, c);
+                predY[r * 64 + c] = predVal(0, r, c);
+            }
+        for (unsigned r = 0; r < 32; ++r)
+            for (unsigned c = 0; c < 32; ++c) {
+                srcU[r * 36 + c] = srcVal(1, r, c);
+                srcV[r * 40 + c] = srcVal(2, r, c);
+                predU[r * 32 + c] = predVal(1, r, c);
+                predV[r * 34 + c] = predVal(2, r, c);
+            }
+        if (hbd) {
+            srcY16.resize(68 * 66);
+            srcU16.resize(36 * 34);
+            srcV16.resize(40 * 34);
+            predY16.resize(64 * 64);
+            predU16.resize(32 * 32);
+            predV16.resize(34 * 32);
+            for (unsigned r = 0; r < 64; ++r)
+                for (unsigned c = 0; c < 64; ++c) {
+                    srcY16[r * 68 + c] = srcVal16(0, r, c);
+                    predY16[r * 64 + c] = predVal16(0, r, c);
+                }
+            for (unsigned r = 0; r < 32; ++r)
+                for (unsigned c = 0; c < 32; ++c) {
+                    srcU16[r * 36 + c] = srcVal16(1, r, c);
+                    srcV16[r * 40 + c] = srcVal16(2, r, c);
+                    predU16[r * 32 + c] = predVal16(1, r, c);
+                    predV16[r * 34 + c] = predVal16(2, r, c);
+                }
+        }
+    }
+};
+
+// Fill with poison; compare whole buffers at the end.
+constexpr std::uint32_t kAccumPoison = 0xDEADBEEFu;
+constexpr std::uint16_t kCountPoison = 0xBEEF;
+
+void poisonAccum(std::uint32_t* a, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) a[i] = kAccumPoison;
+}
+void poisonCount(std::uint16_t* a, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) a[i] = kCountPoison;
+}
+
+}  // namespace
+
+// One comparison run: drive the port over the 2x2 sub-blocks on fixture A
+// and the independent oracle on fixture B, compare accum/count including
+// the untouched tails.
+void runBpwCompare(const analysis::temporal::TfCtx& ctxIn, bool hbd, bool useZz,
+                   analysis::temporal::TfCtx* oracleCtx) {
+    using namespace analysis::temporal;
+    using analysis::temporal::applyFilteringBlockPlaneWise;
+
+    BpwFixture fx(hbd);
+    BpwFixture fxRef(hbd);
+
+    std::vector<std::uint32_t> accum(kBlkPels * kMaxPlanes, kAccumPoison);
+    std::vector<std::uint16_t> count(kBlkPels * kMaxPlanes, kCountPoison);
+    std::vector<std::uint32_t> accumRef(kBlkPels * kMaxPlanes, kAccumPoison);
+    std::vector<std::uint16_t> countRef(kBlkPels * kMaxPlanes, kCountPoison);
+
+    std::uint8_t* srcArr[3] = {fx.srcY.data(), fx.srcU.data(), fx.srcV.data()};
+    std::uint16_t* srcArr16[3] = {fx.srcY16.data(), fx.srcU16.data(), fx.srcV16.data()};
+    const std::uint8_t* predArr[3] = {fx.predY.data(), fx.predU.data(), fx.predV.data()};
+    const std::uint16_t* predArr16[3] = {fx.predY16.data(), fx.predU16.data(), fx.predV16.data()};
+    std::uint32_t* accumArr[3] = {accum.data(), accum.data() + kBlkPels, accum.data() + 2 * kBlkPels};
+    std::uint16_t* countArr[3] = {count.data(), count.data() + kBlkPels, count.data() + 2 * kBlkPels};
+    std::uint32_t* accumArrRef[3] = {accumRef.data(), accumRef.data() + kBlkPels, accumRef.data() + 2 * kBlkPels};
+    std::uint16_t* countArrRef[3] = {countRef.data(), countRef.data() + kBlkPels, countRef.data() + 2 * kBlkPels};
+
+    TfCtx ctx = ctxIn;
+    // The 2x2 walk sets tf_block_row/col per sub-block (the reference
+    // :3118-3119); each sub-block gets its own distinct state so a
+    // mis-resolved slice is observable.
+    for (int blockRow = 0; blockRow < 2; ++blockRow) {
+        for (int blockCol = 0; blockCol < 2; ++blockCol) {
+            ctx.tfBlockRow = blockRow;
+            ctx.tfBlockCol = blockCol;
+            applyFilteringBlockPlaneWise(ctx, blockRow, blockCol, srcArr, srcArr16, predArr, predArr16, accumArr,
+                                         countArr, fx.stride, fx.stridePred, kTfBw >> 1, kTfBh >> 1, 1, 1, hbd ? 10 : 8);
+        }
+    }
+    TfCtx ctxRef = ctxIn;
+    // The oracle: hand-computed sub-block offsets (the function's actual
+    // job) + the landed kernels driven DIRECTLY, fixture B.
+    for (int blockRow = 0; blockRow < 2; ++blockRow) {
+        for (int blockCol = 0; blockCol < 2; ++blockCol) {
+            ctxRef.tfBlockRow = blockRow;
+            ctxRef.tfBlockCol = blockCol;
+            // Independent offset transcription (reference :1296-1313).
+            int offY = blockRow * 32 * fxRef.stride[0] + blockCol * 32;
+            int offU = blockRow * (32 >> 1) * fxRef.stride[1] + blockCol * (32 >> 1);
+            int offV = blockRow * (32 >> 1) * fxRef.stride[2] + blockCol * (32 >> 1);
+            std::uint32_t* apY = accumArrRef[0] + offY;
+            std::uint32_t* apU = accumArrRef[1] + offU;
+            std::uint32_t* apV = accumArrRef[2] + offV;
+            std::uint16_t* cpY = countArrRef[0] + offY;
+            std::uint16_t* cpU = countArrRef[1] + offU;
+            std::uint16_t* cpV = countArrRef[2] + offV;
+            unsigned idx = static_cast<unsigned>(blockCol + blockRow * 2);
+            if (useZz) {
+                if (!hbd) {
+                    applyZzBasedTemporalFilterPlanewiseMedium(
+                        ctxRef.tf32x32BlockSplitFlag[idx] != 0, &ctxRef.tf16x16BlockError[idx * 4],
+                        ctxRef.tf32x32BlockError[idx], fxRef.predY.data() + offY, fxRef.stridePred[0],
+                        fxRef.predU.data() + offU, fxRef.predV.data() + offV, fxRef.stridePred[1], 32, 32, 1, 1, apY, cpY,
+                        apU, cpU, apV, cpV, ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0);
+                } else {
+                    applyZzBasedTemporalFilterPlanewiseMediumHbd(
+                        ctxRef.tf32x32BlockSplitFlag[idx] != 0, &ctxRef.tf16x16BlockError[idx * 4],
+                        ctxRef.tf32x32BlockError[idx], fxRef.predY16.data() + offY, fxRef.stridePred[0],
+                        fxRef.predU16.data() + offU, fxRef.predV16.data() + offV, fxRef.stridePred[1], 32, 32, 1, 1, apY, cpY,
+                        apU, cpU, apV, cpV, ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0);
+                }
+            } else {
+                if (!hbd) {
+                    applyTemporalFilterPlanewiseMedium(
+                        ctxRef.tfMvDistTh, ctxRef.tf32x32BlockSplitFlag[idx] != 0,
+                        &ctxRef.tf16x16MvX[idx * 4], &ctxRef.tf16x16MvY[idx * 4],
+                        &ctxRef.tf16x16BlockError[idx * 4], ctxRef.tf32x32MvX[idx], ctxRef.tf32x32MvY[idx],
+                        ctxRef.tf32x32BlockError[idx], fxRef.srcY.data() + offY, fxRef.stride[0],
+                        fxRef.predY.data() + offY, fxRef.stridePred[0], fxRef.srcU.data() + offU, fxRef.srcV.data() + offV,
+                        fxRef.stride[1], fxRef.predU.data() + offU, fxRef.predV.data() + offV, fxRef.stridePred[1], 32, 32,
+                        1, 1, apY, cpY, apU, cpU, apV, cpV, ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0);
+                } else {
+                    applyTemporalFilterPlanewiseMediumHbd(
+                        ctxRef.tfMvDistTh, ctxRef.tf32x32BlockSplitFlag[idx] != 0,
+                        &ctxRef.tf16x16MvX[idx * 4], &ctxRef.tf16x16MvY[idx * 4],
+                        &ctxRef.tf16x16BlockError[idx * 4], ctxRef.tf32x32MvX[idx], ctxRef.tf32x32MvY[idx],
+                        ctxRef.tf32x32BlockError[idx], fxRef.srcY16.data() + offY, fxRef.stride[0],
+                        fxRef.predY16.data() + offY, fxRef.stridePred[0], fxRef.srcU16.data() + offU,
+                        fxRef.srcV16.data() + offV, fxRef.stride[1], fxRef.predU16.data() + offU,
+                        fxRef.predV16.data() + offV, fxRef.stridePred[1], 32, 32, 1, 1, apY, cpY, apU, cpU, apV, cpV,
+                        ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0, 10);
+                }
+            }
+        }
+    }
+    for (std::size_t i = 0; i < accum.size(); ++i) {
+        CHECK(accum[i] == accumRef[i]);
+    }
+    for (std::size_t i = 0; i < count.size(); ++i) {
+        CHECK(count[i] == countRef[i]);
+    }
+    (void)oracleCtx;
+}
+
+// Distinct per-sub-block carrier state: the four 32x32 slices get
+// recognisable values so a mis-resolved idx changes the payload.
+analysis::temporal::TfCtx bpwCtx() {
+    using analysis::temporal::TfCtx;
+    TfCtx ctx{};
+    ctx.ctrls.useZzBasedFilter = 1;
+    ctx.ctrls.chromaLvl = 1;
+    ctx.tfChroma = 1;
+    ctx.tfMvDistTh = 450;
+    for (int i = 0; i < 3; ++i) ctx.tfDecayFactorFp16[i] = 40000u + 1234u * i;
+    for (int idx = 0; idx < 4; ++idx) {
+        ctx.tf32x32BlockError[idx] = 200u + 40u * idx;
+        ctx.tf32x32BlockSplitFlag[idx] = idx % 2;  // split on odd idx
+        ctx.tf32x32MvX[idx] = static_cast<std::int16_t>(3 + idx);
+        ctx.tf32x32MvY[idx] = static_cast<std::int16_t>(-2 - idx);
+        for (int i = 0; i < 4; ++i) {
+            ctx.tf16x16BlockError[idx * 4 + i] = 40u * (idx + 1) + 5u * i;
+            ctx.tf16x16MvX[idx * 4 + i] = static_cast<std::int16_t>(5 + 2 * idx + i);
+            ctx.tf16x16MvY[idx * 4 + i] = static_cast<std::int16_t>(-1 - 2 * idx - i);
+        }
+    }
+    return ctx;
+}
+
+TEST_CASE("l9 temporal applyFilteringBlockPlaneWise zz 8-bit 2x2 walk matches offsets") {
+    runBpwCompare(bpwCtx(), /*hbd=*/false, /*useZz=*/true, nullptr);
+}
+
+TEST_CASE("l9 temporal applyFilteringBlockPlaneWise non-zz 8-bit 2x2 walk matches offsets") {
+    analysis::temporal::TfCtx ctx = bpwCtx();
+    ctx.ctrls.useZzBasedFilter = 0;
+    runBpwCompare(ctx, /*hbd=*/false, /*useZz=*/false, nullptr);
+}
+
+TEST_CASE("l9 temporal applyFilteringBlockPlaneWise zz hbd 2x2 walk matches offsets") {
+    runBpwCompare(bpwCtx(), /*hbd=*/true, /*useZz=*/true, nullptr);
+}
+
+TEST_CASE("l9 temporal applyFilteringBlockPlaneWise non-zz hbd 2x2 walk matches offsets") {
+    analysis::temporal::TfCtx ctx = bpwCtx();
+    ctx.ctrls.useZzBasedFilter = 0;
+    runBpwCompare(ctx, /*hbd=*/true, /*useZz=*/false, nullptr);
 }

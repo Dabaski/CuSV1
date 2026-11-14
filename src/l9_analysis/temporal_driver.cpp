@@ -74,6 +74,105 @@ void deriveTf32x32BlockSplitFlag(TfCtx& meCtx) {
 }
 
 
+// temporal_filtering.c:1289-1424, 1:1: the sub-block offsets, the per-plane
+// accum/count pointers, then the four kernel dispatches with the resolved
+// 32x32 slices (idx = tfBlockCol + tfBlockRow*2, the reference's internal
+// :1112 form resolved at the carrier level; the ADD_OFFSET_OR_NULL src
+// offsets are plain adds here - the src buffers are non-null per the
+// carrier contract, the reference's NULL-guard degenerates to the same
+// arithmetic).
+void applyFilteringBlockPlaneWise(TfCtx& meCtx, int blockRow, int blockCol, const std::uint8_t* const* src,
+                                  const std::uint16_t* const* src16bit, const std::uint8_t* const* pred,
+                                  const std::uint16_t* const* pred16bit, std::uint32_t** accum,
+                                  std::uint16_t** count, const std::uint32_t* stride,
+                                  const std::uint32_t* stridePred, int blockWidth, int blockHeight,
+                                  std::uint32_t ssX, std::uint32_t ssY, std::uint32_t encoderBitDepth) {
+    int blkH = blockHeight;
+    int blkW = blockWidth;
+    int offsetSrcBufferY = blockRow * blkH * static_cast<int>(stride[0]) + blockCol * blkW;
+    int offsetSrcBufferU =
+        blockRow * (blkH >> ssY) * static_cast<int>(stride[1]) + blockCol * (blkW >> ssX);
+    int offsetSrcBufferV =
+        blockRow * (blkH >> ssY) * static_cast<int>(stride[2]) + blockCol * (blkW >> ssX);
+
+    int offsetBlockBufferY = blockRow * blkH * static_cast<int>(stridePred[0]) + blockCol * blkW;
+    int offsetBlockBufferU =
+        blockRow * (blkH >> ssY) * static_cast<int>(stridePred[1]) + blockCol * (blkW >> ssX);
+    int offsetBlockBufferV =
+        blockRow * (blkH >> ssY) * static_cast<int>(stridePred[2]) + blockCol * (blkW >> ssX);
+
+    std::uint32_t* accumPtr[kMaxPlanes];
+    std::uint16_t* countPtr[kMaxPlanes];
+
+    accumPtr[0] = accum[0] + offsetBlockBufferY;
+    accumPtr[1] = accum[1] + offsetBlockBufferU;
+    accumPtr[2] = accum[2] + offsetBlockBufferV;
+
+    countPtr[0] = count[0] + offsetBlockBufferY;
+    countPtr[1] = count[1] + offsetBlockBufferU;
+    countPtr[2] = count[2] + offsetBlockBufferV;
+
+    // SVT_EFFECTIVE_BIT_DEPTH(encoder_bit_depth) == 8 (definitions.h:2020):
+    // > 8 -> (bd + 7) >> 3 == 2.
+    const bool is8bit = ((encoderBitDepth + 7) >> 3) == 1;
+    const unsigned idx32x32 =
+        static_cast<unsigned>(meCtx.tfBlockCol + meCtx.tfBlockRow * 2);
+
+    if (is8bit) {
+        const std::uint8_t* predPtr[kMaxPlanes] = {
+            pred[0] + offsetBlockBufferY, pred[1] + offsetBlockBufferU, pred[2] + offsetBlockBufferV};
+        if (meCtx.ctrls.useZzBasedFilter) {
+            applyZzBasedTemporalFilterPlanewiseMedium(meCtx.tf32x32BlockSplitFlag[idx32x32] != 0,
+                                                      &meCtx.tf16x16BlockError[idx32x32 * 4],
+                                                      meCtx.tf32x32BlockError[idx32x32], predPtr[0],
+                                                      static_cast<int>(stridePred[0]), predPtr[1], predPtr[2],
+                                                      static_cast<int>(stridePred[1]), static_cast<unsigned>(blockWidth),
+                                                      static_cast<unsigned>(blockHeight), static_cast<int>(ssX),
+                                                      static_cast<int>(ssY), accumPtr[0], countPtr[0], accumPtr[1],
+                                                      countPtr[1], accumPtr[2], countPtr[2], meCtx.tfDecayFactorFp16,
+                                                      meCtx.tfChroma != 0);
+        } else {
+            const std::uint8_t* srcPtr[kMaxPlanes] = {
+                src[0] + offsetSrcBufferY, src[1] + offsetSrcBufferU, src[2] + offsetSrcBufferV};
+            applyTemporalFilterPlanewiseMedium(
+                meCtx.tfMvDistTh, meCtx.tf32x32BlockSplitFlag[idx32x32] != 0,
+                &meCtx.tf16x16MvX[idx32x32 * 4], &meCtx.tf16x16MvY[idx32x32 * 4],
+                &meCtx.tf16x16BlockError[idx32x32 * 4], meCtx.tf32x32MvX[idx32x32], meCtx.tf32x32MvY[idx32x32],
+                meCtx.tf32x32BlockError[idx32x32], srcPtr[0], static_cast<int>(stride[0]), predPtr[0],
+                static_cast<int>(stridePred[0]), srcPtr[1], srcPtr[2], static_cast<int>(stride[1]), predPtr[1],
+                predPtr[2], static_cast<int>(stridePred[1]), static_cast<unsigned>(blockWidth),
+                static_cast<unsigned>(blockHeight), static_cast<int>(ssX), static_cast<int>(ssY), accumPtr[0],
+                countPtr[0], accumPtr[1], countPtr[1], accumPtr[2], countPtr[2], meCtx.tfDecayFactorFp16,
+                meCtx.tfChroma != 0);
+        }
+    } else {
+        const std::uint16_t* predPtr16bit[kMaxPlanes] = {
+            pred16bit[0] + offsetBlockBufferY, pred16bit[1] + offsetBlockBufferU, pred16bit[2] + offsetBlockBufferV};
+        if (meCtx.ctrls.useZzBasedFilter) {
+            applyZzBasedTemporalFilterPlanewiseMediumHbd(
+                meCtx.tf32x32BlockSplitFlag[idx32x32] != 0, &meCtx.tf16x16BlockError[idx32x32 * 4],
+                meCtx.tf32x32BlockError[idx32x32], predPtr16bit[0], static_cast<int>(stridePred[0]), predPtr16bit[1],
+                predPtr16bit[2], static_cast<int>(stridePred[1]), static_cast<unsigned>(blockWidth),
+                static_cast<unsigned>(blockHeight), static_cast<int>(ssX), static_cast<int>(ssY), accumPtr[0],
+                countPtr[0], accumPtr[1], countPtr[1], accumPtr[2], countPtr[2], meCtx.tfDecayFactorFp16,
+                meCtx.tfChroma != 0);
+        } else {
+            const std::uint16_t* srcPtr16bit[kMaxPlanes] = {
+                src16bit[0] + offsetSrcBufferY, src16bit[1] + offsetSrcBufferU, src16bit[2] + offsetSrcBufferV};
+            applyTemporalFilterPlanewiseMediumHbd(
+                meCtx.tfMvDistTh, meCtx.tf32x32BlockSplitFlag[idx32x32] != 0,
+                &meCtx.tf16x16MvX[idx32x32 * 4], &meCtx.tf16x16MvY[idx32x32 * 4],
+                &meCtx.tf16x16BlockError[idx32x32 * 4], meCtx.tf32x32MvX[idx32x32], meCtx.tf32x32MvY[idx32x32],
+                meCtx.tf32x32BlockError[idx32x32], srcPtr16bit[0], static_cast<int>(stride[0]), predPtr16bit[0],
+                static_cast<int>(stridePred[0]), srcPtr16bit[1], srcPtr16bit[2], static_cast<int>(stride[1]),
+                predPtr16bit[1], predPtr16bit[2], static_cast<int>(stridePred[1]),
+                static_cast<unsigned>(blockWidth), static_cast<unsigned>(blockHeight), static_cast<int>(ssX),
+                static_cast<int>(ssY), accumPtr[0], countPtr[0], accumPtr[1], countPtr[1], accumPtr[2], countPtr[2],
+                meCtx.tfDecayFactorFp16, meCtx.tfChroma != 0, encoderBitDepth);
+        }
+    }
+}
+
 // temporal_filtering.c:46-61.
 const std::uint32_t subblockXy16x16[16][2] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 0}, {1, 1}, {1, 2},
                                               {1, 3}, {2, 0}, {2, 1}, {2, 2}, {2, 3}, {3, 0}, {3, 1},

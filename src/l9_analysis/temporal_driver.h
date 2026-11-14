@@ -11,8 +11,13 @@
 
 #include <cstdint>
 
+#include "temporal_filter.h"
+
 namespace analysis {
 namespace temporal {
+
+// PLANE_Y/U/V = 0/1/2, MAX_PLANES = 3 (definitions.h:683, the Plane enum).
+constexpr std::uint32_t kMaxPlanes = 3;
 
 // TfControls (definitions.h:158-233), the fields the TF drivers consume.
 // Field order below is the reference's order; the numeric types are the
@@ -116,6 +121,20 @@ extern const std::uint32_t tab8x8[64];
 // OVERWRITTEN with the 8x8 sum, and the 32x32 split decision is
 // err32*14 < sum16*16.
 void deriveTf32x32BlockSplitFlag(TfCtx& ctx);
+
+// temporal_filtering.c:1289-1424: 1:1 port of apply_filtering_block_plane_wise
+// over the TfCtx carrier. The caller sets ctx.tfBlockRow/tfBlockCol (the
+// reference's produce_temporally_filtered_pic :3118-3119/:3498-3499); the
+// 32x32-slice resolution idx = tfBlockCol + tfBlockRow*2 is the port's job
+// (the reference resolves it inside the me_ctx-taking kernels, e.g. :1112).
+// Dispatches to the landed TF1/TF2 planewise kernels with the resolved
+// slices; the four branches are use_zz_based_filter x 8-bit vs hbd.
+void applyFilteringBlockPlaneWise(TfCtx& ctx, int blockRow, int blockCol,
+                                  const std::uint8_t* const* src, const std::uint16_t* const* src16bit,
+                                  const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
+                                  std::uint32_t** accum, std::uint16_t** count, const std::uint32_t* stride,
+                                  const std::uint32_t* stridePred, int blockWidth, int blockHeight,
+                                  std::uint32_t ssX, std::uint32_t ssY, std::uint32_t encoderBitDepth);
 
 }  // namespace temporal
 }  // namespace analysis
