@@ -4277,6 +4277,58 @@ void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs,
     }
 }
 
+// ---- A9E S20: rc_vbr_cbr.c svt_av1_rc_process_rate_allocation
+// (:779-806): verbatim; the composition walks the landed callees.
+
+// svt_av1_rc_process_rate_allocation (rc_vbr_cbr.c:779-806): verbatim.
+void rcProcessRateAllocation(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, TwoPassCarrier& twopass,
+                             RcIntervalParamCarrier& rcParam, FirstpassStatsCarrier* totalStats,
+                             FirstpassStatsCarrier* totalLeftStats, const FirstpassStatsCarrier* statsInStart,
+                             bool resetGate, std::int64_t bandwidth, std::int64_t targetBitRate,
+                             double newFramerate, int frameRateNumerator, int frameRateDenominator,
+                             int hierarchicalLevels, int vbrmaxSection, int vbrminSection, int intraPeriodLength,
+                             int mbRows, int ladMg, int framesInSw, bool gopConstraintRc, int encoderBitDepth,
+                             bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
+                             int inputResolution, GfGroupMemberView* gfGroup, GfGroupPocView* gfGroupPoc,
+                             bool headIncompMgFrame, std::int64_t& lastFrameAccumulated, double totalStatsCount,
+                             bool rtc, bool resizeDynamic, bool singlePass, bool lowDelay,
+                             const std::function<void()>& reinitRc) {
+    if (resetGate) {
+        setRcBufferSizes(rc, rcCfg, bandwidth);
+        reinitRc();  // svt_av1_rc_init(scs) - the seam closure consumes
+                     // the frame-rate pair + the rcInit walls caller-side
+    }
+    (void)frameRateNumerator;    // the reinitRc seam's walls
+    (void)frameRateDenominator;  // the reinitRc seam's walls
+
+    const int updateType = pcs.updateType;
+    if (pcs.tplCtrls.enable && pcs.r0 != 0 &&
+        (updateType == kSvtAv1KfUpdate || updateType == kSvtAv1GfUpdate || updateType == kSvtAv1ArfUpdate)) {
+        processTplStatsFrameKfGfuBoost(pcs, rc, inputResolution);
+    }
+
+    if (rcCfg.mode == kRcCbr) {
+        ResizePendingCarrier pending{};
+        onePassRtRateAlloc(rc, rcCfg, pcs, newFramerate, rtc, resizeDynamic, singlePass, lowDelay,
+                           false /* rcResetFlag */, intraPeriodLength, maxInputLumaWidth, maxInputLumaHeight,
+                           0 /* frameUpdated */, pending);
+    } else {
+        // (the stat_file_mutex block/release pair :792/:802 - the named
+        // park)
+
+        restoreParam(pcs, rc, twopass, statsInStart, totalStats, lastFrameAccumulated, rcParam,
+                     false /* enableDecOrder */, false /* lapRc */, gopConstraintRc, hierarchicalLevels,
+                     intraPeriodLength, ladMg);
+        processRcStat(pcs, rc, rcCfg, twopass, totalStats, totalLeftStats, statsInStart, gfGroup, gfGroupPoc,
+                      headIncompMgFrame, false /* lapRc */, 1 /* passes */, encoderBitDepth, rcCfg.underShootPct,
+                      rcCfg.overShootPct, firstPassDownsample, maxInputLumaWidth, maxInputLumaHeight,
+                      intraPeriodLength, rcParam, targetBitRate, newFramerate, vbrmaxSection, vbrminSection,
+                      mbRows, ladMg, framesInSw, false /* encSecondPass */, gopConstraintRc);
+        av1SetTargetRate(rc, pcs, (std::int64_t)totalStatsCount);
+        storeParam(twopass, rcParam);
+    }
+}
+
 namespace {
 
 // the shared sliding-window walk (crfAssignMaxRate's :60-:74 shape):

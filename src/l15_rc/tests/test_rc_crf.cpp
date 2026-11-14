@@ -854,3 +854,119 @@ TEST_CASE("sb_qp_derivation_tpl_la gates and clamps the sb walk") {
         CHECK(sbs2[0].qindex == (std::int16_t)std::min(255, std::max(1, 100 + std::min(35, std::max(-35, raw)))));
     }
 }
+// ---- A9E S20: rc_vbr_cbr.c svt_av1_rc_process_rate_allocation
+// (:779-806) - the composition driver (the mutex pair is the named
+// park). The CBR arm routes one_pass_rt_rate_alloc; the VBR arm runs
+// restore_param -> process_rc_stat -> set_target_rate -> store_param.
+
+TEST_CASE("rc_process_rate_allocation routes the arms and the reset gate") {
+    namespace rc = l15_rc;
+    // The VBR arm at picture 0: the reset gate fires (set_rc_buffer_sizes
+    // + rc_init), the tpl boost arm (KF + tpl + r0), then the VBR walk.
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.avgFrameBandwidth = 10000;
+        rcCtl.maxFrameBandwidth = 50000;
+        rcCtl.kfBoost = 400;
+        rcCtl.gfuBoost = 300;
+        rcCtl.framesSinceKey = 1;
+        rcCtl.rateAveragePeriod = 8;
+        rcCtl.vbrBitsOffTarget = 1000;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rcCfg.underShootPct = 25;
+        rcCfg.overShootPct = 25;
+        rcCfg.bestAllowedQ = 0;
+        rcCfg.worstAllowedQ = 255;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 0;  // KEY
+        pcs.pictureNumber = 0;
+        pcs.updateType = rc::kSvtAv1KfUpdate;
+        pcs.temporalLayerIndex = 0;
+        pcs.hierarchicalLevels = 2;
+        pcs.r0 = 100.0;
+        pcs.tplCtrls.enable = 1;
+        pcs.baseFrameTarget = 9000;
+        rc::TwoPassCarrier twopass{};
+        rc::RcIntervalParamCarrier rcParam{};
+        rc::RcIntervalParamCarrier rcParamIn = rcParam;
+        std::vector<rc::FirstpassStatsCarrier> stats(8);
+        for (int k = 0; k < 8; ++k) {
+            stats[k] = rc::FirstpassStatsCarrier{};
+            stats[k].frame = (double)k;
+            stats[k].codedError = 1000.0;
+            stats[k].duration = 1.0;
+            stats[k].count = 1.0;
+            stats[k].statStruct.totalNumBits = 1000;
+        }
+        twopass.statsIn = stats.data();
+        twopass.statsInCount = 8;
+        twopass.hasTotalStats = true;
+        twopass.kfGroupBits = 9200;
+        twopass.kfGroupErrorLeft = 4600;
+
+        bool reinitCalled = false;
+        std::int64_t lastAccum = 0;
+        rc::GfGroupMemberView gfGroup[4];
+        rc::GfGroupPocView poc[4];
+        for (int i = 0; i < 4; ++i) {
+            gfGroup[i] = rc::GfGroupMemberView{};
+            gfGroup[i].totalNumBits = 460 * (i + 1);
+            gfGroup[i].baseFrameTarget = -777;
+            poc[i] = rc::GfGroupPocView{};
+            poc[i].hasPcs = true;
+            poc[i].pictureNumber = (std::uint64_t)(i + 1);
+            poc[i].gfUpdateDue = true;
+        }
+        rc::rcProcessRateAllocation(rcCtl, rcCfg, pcs, twopass, rcParam, nullptr, nullptr, stats.data(),
+                                    true /* resetGate: picture 0 */, 8 /* bandwidth */,
+                                    500000 /* targetBitRate */, 30.0 /* newFramerate */, 0, 1 /* num/den */,
+                                    2 /* hierarchical */, 190 /* vbrmaxSection */, 40 /* vbrminSection */,
+                                    51 /* intraPeriod */, 68 /* mbRows */, 0 /* ladMg */, 16 /* framesInSw */,
+                                    false /* gopConst */, 8 /* bitDepth */, false /* downsample */, 1920, 1080,
+                                    2 /* inputResolution */, gfGroup, poc, false, lastAccum, 100.0, false, false,
+                                    false, false, [&reinitCalled]() { reinitCalled = true; });
+
+        CHECK(reinitCalled == true);
+        // The tpl boost arm ran: r0 mutated by the KEY arm (no adjust
+        // factor -> 100 / islice-div(2) = 50).
+        CHECK(std::fabs(pcs.r0 - 50.0) < 1e-9);
+        // The store_param arm wrote the interval-param kf-group state.
+        CHECK(rcParam.kfGroupBits == twopass.kfGroupBits);
+        CHECK(rcParam.kfGroupErrorLeft == twopass.kfGroupErrorLeft);
+        // The set_target_rate arm wrote this_frame_target from base.
+        CHECK(pcs.thisFrameTarget == 9000 + 62);
+    }
+    // The CBR arm: one_pass_rt_rate_alloc routes (the buffer level walk).
+    {
+        rc::RcControl rcCtl{};
+        rcCtl.avgFrameBandwidth = 10000;
+        rcCtl.maxFrameBandwidth = 50000;
+        rcCtl.optimalBufferLevel = 80000;
+        rcCtl.bufferLevel = 80000;
+        rcCtl.startingBufferLevel = 80000;
+        rcCtl.kfBoost = 400;
+        rcCtl.gfuBoost = 300;
+        rcCtl.framesSinceKey = 1;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcCbr;
+        rc::PcsCarrier pcs{};
+        pcs.frameType = 1;
+        pcs.pictureNumber = 5;  // no reset gate
+        pcs.updateType = rc::kSvtAv1LfUpdate;
+        pcs.baseFrameTarget = 9000;
+        rc::TwoPassCarrier twopass{};
+        rc::RcIntervalParamCarrier rcParam{};
+        bool called = false;
+        std::int64_t lastAccum = 0;
+        rc::rcProcessRateAllocation(rcCtl, rcCfg, pcs, twopass, rcParam, nullptr, nullptr, nullptr, false, 0,
+                                    500000, 30.0, 0, 1, 2, 190, 40, 51, 68, 0, 16, false, 8, false, 1920, 1080,
+                                    2, nullptr, nullptr, false, lastAccum, 0.0, false, false, false, false,
+                                    [&called]() { called = true; });
+        CHECK(called == false);
+        // The CBR target: the one-pass walk's own arithmetic (the landed
+        // calcPframeTargetSizeOnePassCbr over the diff 0) - the target
+        // moves to the diff-0 base target.
+        CHECK(pcs.thisFrameTarget == 10000);
+    }
+}

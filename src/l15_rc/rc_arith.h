@@ -2131,6 +2131,33 @@ void sbQpDerivationTplLa(PcsCarrier& ppcs, int bitDepth, std::uint16_t sbCntScs,
                          double* tplSbRdmultScalingFactors, int superresDenom, int enhancedUnscaledWidth,
                          int miRows, int synthBlkSize, int seqSbSize, bool hbdMd);
 
+// ---- A9E S20: rc_vbr_cbr.c svt_av1_rc_process_rate_allocation
+// (:779-806) ----
+
+// svt_av1_rc_process_rate_allocation (:779-806): verbatim; the
+// composition driver - the reset gate (picture 0 || seq_param_changed
+// -> set_rc_buffer_sizes + rc_init through the reinitRc callable
+// seam), the tpl boost arm (tpl_ctrls.enable && r0 != 0 && the
+// KF/GF/ARF update types -> the S4 arm), the CBR arm (one_pass_rt_
+// rate_alloc, the landed callee) and the VBR arm (restore_param ->
+// process_rc_stat -> av1_set_target_rate -> store_param, all landed).
+// NAMED PARKS: the stat_file_mutex block/release pair (:792, :802).
+// The walls thread like the landed callees' (the reset gate rides the
+// resetGate boolean - picture 0 || seq_param_changed decided by the
+// caller's own field reads).
+void rcProcessRateAllocation(RcControl& rc, RcConfig& rcCfg, PcsCarrier& pcs, TwoPassCarrier& twopass,
+                             RcIntervalParamCarrier& rcParam, FirstpassStatsCarrier* totalStats,
+                             FirstpassStatsCarrier* totalLeftStats, const FirstpassStatsCarrier* statsInStart,
+                             bool resetGate, std::int64_t bandwidth, std::int64_t targetBitRate,
+                             double newFramerate, int frameRateNumerator, int frameRateDenominator,
+                             int hierarchicalLevels, int vbrmaxSection, int vbrminSection, int intraPeriodLength,
+                             int mbRows, int ladMg, int framesInSw, bool gopConstraintRc, int encoderBitDepth,
+                             bool firstPassDownsample, int maxInputLumaWidth, int maxInputLumaHeight,
+                             int inputResolution, GfGroupMemberView* gfGroup, GfGroupPocView* gfGroupPoc,
+                             bool headIncompMgFrame, std::int64_t& lastFrameAccumulated, double totalStatsCount,
+                             bool rtc, bool resizeDynamic, bool singlePass, bool lowDelay,
+                             const std::function<void()>& reinitRc);
+
 // ROUND_POWER_OF_TWO (definitions.h:457): the rounding shift.
 std::int64_t roundPowerOfTwo(std::int64_t value, int n);
 
