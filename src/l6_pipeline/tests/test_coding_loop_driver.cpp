@@ -498,8 +498,7 @@ TEST_CASE("l6 cl updateB stats walk: the inter arm folds hp/zero-mv/mvp bands") 
     }
 }
 
-TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gate") {
-    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {1, 1, 1, 1}, sb_mvp[4] = {};
+TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gate") {    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {1, 1, 1, 1}, sb_mvp[4] = {};
     std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
     cl::ClPcs pcs = MakeStatsPcs(sb_intra, sb_skip, sb_mvp, sb_min, sb_max);
 
@@ -546,11 +545,214 @@ TEST_CASE("l6 cl updateB stats walk: the skip/min-max folds and the allintra gat
     CHECK(sb_max2[2] == 0);
     CHECK(ctx3.tot.tot_total_rate == 5);
 
-    // the parked mi-map gate: bypass_encdec -> false
+    // the parked mi-map gate: bypass_encdec -> false (fixed_partition
+    // blocks the S4b bypass walk - the S4a pcs carries no recon buffers)
     cl::ClEdCtx ctx4 = MakeStatsCtx(16, 16, 16);
     ctx4.bypass_encdec = 1;
+    ctx4.fixed_partition = 1;
     const bool gate2 = cl::updateB(pcs2, ctx4, blk2);
     CHECK(gate2 == false);
+}
+
+
+
+// ---------------------------------------------------------------------------
+// S4b: update_b's cdf/bypass walk (coding_loop.c:1648-:1689) - the
+// landed copy_recon / copy_qcoeffs / update_coeff_cdf twins assembled
+// from the walk's own accumulators.
+// ---------------------------------------------------------------------------
+
+namespace {
+// The full S4b fixture: a 16x16 block with UV, bypass on, coeffs on.
+struct S4bFixture {
+    std::vector<std::uint8_t> recon = std::vector<std::uint8_t>(64 * 64 * 2, 0);
+    std::vector<std::uint8_t> recon_uv = std::vector<std::uint8_t>(32 * 32 * 2, 0);
+    std::vector<std::int32_t> coeff_sb = std::vector<std::int32_t>(4096, 0);
+    std::vector<std::int32_t> coeff_tmp = std::vector<std::int32_t>(4096, 0);
+    std::uint8_t sb_intra[4] = {}, sb_skip[4] = {}, sb_mvp[4] = {};
+    std::uint32_t sb_min[4] = {255, 255, 255, 255}, sb_max[4] = {};
+    cl::NeighborArrayUnit luma_na{}, cb_na{}, cr_na{};
+    std::vector<std::uint8_t> luma_buf = std::vector<std::uint8_t>(64, 0xAA);
+    std::vector<std::uint8_t> cb_buf = std::vector<std::uint8_t>(32, 0xAA);
+    std::vector<std::uint8_t> cr_buf = std::vector<std::uint8_t>(32, 0xAA);
+    l16_rdo::FcTokenCdfs fc{};
+    l16_rdo::FcSyntaxCdfs fs{};
+    l16_rdo::MdRateEstimationContext me{};
+    std::uint8_t levels_buf[16] = {};
+    std::int8_t coeff_contexts[16] = {};
+    cl::PaletteInfo pal{};
+    std::uint8_t pal_map[cl::kMaxPaletteSquare] = {};
+
+    cl::ClPcs pcs{};
+    cl::ClEdCtx ctx{};
+    cl::ClBlk blk{};
+
+    S4bFixture() {
+        pal.color_idx_map = pal_map;
+
+        luma_buf.assign(64, 0xAA);
+        cb_buf.assign(32, 0xAA);
+        cr_buf.assign(32, 0xAA);
+        luma_na.left_array = luma_buf.data();
+        luma_na.top_array = luma_buf.data();
+        luma_na.granularity_log2 = 2;
+        cb_na.left_array = cb_buf.data();
+        cb_na.top_array = cb_buf.data();
+        cb_na.granularity_log2 = 2;
+        cr_na.left_array = cr_buf.data();
+        cr_na.top_array = cr_buf.data();
+        cr_na.granularity_log2 = 2;
+
+        pcs.allintra = 0;
+        pcs.sb_size = 64;
+        pcs.allow_high_precision_mv = 1;
+        pcs.palette_level = 1;
+        pcs.aligned_width = 64;
+        pcs.aligned_height = 64;
+        pcs.sb_intra = sb_intra;
+        pcs.sb_skip = sb_skip;
+        pcs.sb_64x64_mvp = sb_mvp;
+        pcs.sb_min_sq_size = sb_min;
+        pcs.sb_max_sq_size = sb_max;
+        pcs.recon_y = recon.data();
+        pcs.recon_y_stride = 64;
+        pcs.recon_u = recon_uv.data();
+        pcs.recon_u_stride = 32;
+        pcs.recon_v = recon_uv.data() + 512;
+        pcs.recon_v_stride = 32;
+        pcs.coeff_sb_y = coeff_sb.data();
+        pcs.coeff_sb_u = coeff_sb.data() + 1024;
+        pcs.coeff_sb_v = coeff_sb.data() + 2048;
+        pcs.ep_luma_dc_sign_na_update = &luma_na;
+        pcs.ep_cb_dc_sign_na_update = &cb_na;
+        pcs.ep_cr_dc_sign_na_update = &cr_na;
+        pcs.update_coef = 1;  // the CDF walk lives (the skip-path estimate)
+        pcs.ec_ctx = &fc;
+        pcs.ec_syntax_ctx = &fs;
+        pcs.md_rate_est_ctx = &me;
+        pcs.levels_buf = levels_buf;
+        pcs.coeff_contexts = coeff_contexts;
+
+        ctx.bsize = entropy::BLOCK_16X16;
+        ctx.bwidth = 16;
+        ctx.bheight = 16;
+        ctx.bwidth_uv = 8;
+        ctx.bheight_uv = 8;
+        ctx.sq_size = 16;
+        ctx.blk_org_x = 16;
+        ctx.blk_org_y = 0;
+        ctx.sb_index = 2;
+        ctx.coded_area_sb_update = 256;
+        ctx.coded_area_sb_uv_update = 64;
+        ctx.has_uv = 1;
+        ctx.bypass_encdec = 1;
+        ctx.fixed_partition = 0;
+        ctx.bit_depth = 0;  // EB_EIGHT_BIT
+
+        blk.block_mi.tx_depth = 0;
+        blk.y_has_coeff = 1;
+        blk.u_has_coeff = 1;
+        blk.v_has_coeff = 1;
+        blk.eob.y[0] = 0;  // the skip-path estimate (the A6C fixture convention)
+        blk.eob.u[0] = 0;
+        blk.eob.v[0] = 0;
+        blk.quant_dc.y[0] = 5;
+        blk.quant_dc.u[0] = 6;
+        blk.quant_dc.v[0] = 7;
+        blk.tx_type[0] = entropy::DCT_DCT;
+        blk.tx_type_uv = entropy::DCT_DCT;
+        blk.coeff_tmp_y = coeff_tmp.data();
+        blk.coeff_tmp_u = coeff_tmp.data() + 256;
+        blk.coeff_tmp_v = coeff_tmp.data() + 320;
+        blk.recon_tmp_y = recon.data() + 1000;
+        blk.recon_tmp_y_stride = 64;
+        blk.recon_tmp_u = recon_uv.data() + 100;
+        blk.recon_tmp_u_stride = 32;
+        blk.recon_tmp_v = recon_uv.data() + 300;
+        blk.recon_tmp_v_stride = 32;
+        blk.palette_info = &pal;
+    }
+};
+}  // namespace
+
+TEST_CASE("l6 cl updateB bypass walk: the txb loop drives qcoeff copies and the coded-area folds") {
+    S4bFixture f;
+    // the MD quantized coeffs the copy pulls from (Y [0..255], U [256..319],
+    // V [320..383] - disjoint planes)
+    for (int i = 0; i < 256; ++i) f.blk.coeff_tmp_y[i] = 100 + i;
+    for (int i = 0; i < 64; ++i) f.blk.coeff_tmp_u[i] = 200 + i;
+    for (int i = 0; i < 64; ++i) f.blk.coeff_tmp_v[i] = 300 + i;
+
+    cl::updateB(f.pcs, f.ctx, f.blk);
+
+
+    // one txb (16x16, tx_depth 0): ep_coeff_y = coeff_sb + 256 pulls the
+    // MD coeffs; the UV ep slices sit at coded_area_sb_uv_update = 64
+    CHECK(f.coeff_sb[256] == 100);
+    CHECK(f.coeff_sb[256 + 255] == 100 + 255);
+    CHECK(f.coeff_sb[1024 + 64] == 200);
+    CHECK(f.coeff_sb[1024 + 64 + 63] == 200 + 63);
+    CHECK(f.coeff_sb[2048 + 64] == 300);
+    CHECK(f.coeff_sb[2048 + 64 + 63] == 300 + 63);
+    // the accumulator folds: coded_area_sb_update 256 -> 512 (one 16x16)
+    CHECK(f.ctx.coded_area_sb_update == 256 + 256);
+    CHECK(f.ctx.coded_area_sb_uv_update == 64 + 64);
+}
+
+TEST_CASE("l6 cl updateB bypass walk: the gates pick which pieces run") {
+    // fixed_partition blocks the bypass copy AND the whole walk (the
+    // reference gate: update_coef || (bypass && !fixed))
+    {
+        S4bFixture f;
+        f.ctx.fixed_partition = 1;
+        f.pcs.update_coef = 0;
+        for (int i = 0; i < 256; ++i) f.blk.coeff_tmp_y[i] = 100 + i;
+        cl::updateB(f.pcs, f.ctx, f.blk);
+        CHECK(f.coeff_sb[256] == 0);  // no qcoeff copy fired
+        CHECK(f.ctx.coded_area_sb_update == 256);  // no loop at all
+        CHECK(f.ctx.coded_area_sb_uv_update == 64);
+    }
+    // both gates off (update_coef 0, bypass off): no loop at all
+    {
+        S4bFixture f;
+        f.ctx.bypass_encdec = 0;
+        f.pcs.update_coef = 0;
+        cl::updateB(f.pcs, f.ctx, f.blk);
+        CHECK(f.ctx.coded_area_sb_update == 256);
+        CHECK(f.ctx.coded_area_sb_uv_update == 64);
+    }
+    // update_coef alone (bypass off): the loop runs, no qcoeff copy, and
+    // the landed updateCoeffCdf's dc-sign writes land at the txb origin
+    {
+        S4bFixture f;
+        f.ctx.bypass_encdec = 0;
+        for (int i = 0; i < 256; ++i) f.blk.coeff_tmp_y[i] = 100 + i;
+        cl::updateB(f.pcs, f.ctx, f.blk);
+        CHECK(f.coeff_sb[256] == 0);  // bypass off -> no qcoeff copy
+        CHECK(f.ctx.coded_area_sb_update == 256 + 256);
+        // quant_dc 5 lands on the luma NA at the txb origin (16, 0): 4
+        // top units + 4 left units; the uv NAs get 6/7 at (8, 0): 2 units
+        CHECK(f.luma_na.top_array[4] == 5);
+        CHECK(f.luma_na.top_array[7] == 5);
+        CHECK(f.luma_na.left_array[0] == 5);
+        CHECK(f.luma_na.left_array[3] == 5);
+        CHECK(f.cb_na.top_array[2] == 6);
+        CHECK(f.cb_na.top_array[3] == 6);
+        CHECK(f.cr_na.top_array[2] == 7);
+        CHECK(f.cr_na.left_array[2] == 7);
+    }
+    // bypass on: the recon copy pulled the MD recon rows into the ep recon
+    {
+        S4bFixture f;
+        std::vector<std::uint8_t> md_recon(64 * 64, 0x77);
+        f.blk.recon_tmp_y = md_recon.data();
+        f.blk.recon_tmp_y_stride = 64;
+        cl::updateB(f.pcs, f.ctx, f.blk);
+        CHECK(f.recon[16 + 0 * 64] == 0x77);  // blk_org (16, 0): col 16, row 0
+        CHECK(f.recon[16 + 15 * 64 + 15] == 0x77);
+        CHECK(f.recon[15] == 0);  // col 15 untouched
+        CHECK(f.recon[16 + 16] == 0);  // col 32 untouched
+    }
 }
 
 

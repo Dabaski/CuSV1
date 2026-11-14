@@ -1,9 +1,10 @@
-// l6_pipeline::cl - the coding-loop drivers implementation (A6, A6R).
+﻿// l6_pipeline::cl - the coding-loop drivers implementation (A6, A6R).
 // Provenance: third_party/SVT-AV1/Source/Lib/Codec/{coding_loop.c,
 // block_structures.c, block_structures.h, pred_structure.c} per span.
 #include "coding_loop_driver.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cassert>
 
 namespace pipeline {
@@ -233,8 +234,146 @@ bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk) {
     ctx.tot.tot_total_rate += blk.total_rate;
 
     // If needed, copy recon and qcoeffs from MD buffers to EC buffers and
-    // update coeff-related CDFs (the S4b slice; the gate report is the
-    // S4a observable).
+    // update coeff-related CDFs
+    if (pcs.update_coef || (ctx.bypass_encdec && !ctx.fixed_partition)) {
+        // Copy recon to EncDec buffers if EncDec was bypassed; if pred
+        // depth only was used and NSQ is OFF data was copied directly to
+        // EncDec buffers in MD
+        if (ctx.bypass_encdec && !ctx.fixed_partition) {
+            pd::CopyReconCarrier rc{};
+            rc.ep_y = pcs.recon_y;
+            rc.ep_y_stride = pcs.recon_y_stride;
+            rc.md_y = blk.recon_tmp_y;
+            rc.md_y_stride = blk.recon_tmp_y_stride;
+            rc.ep_u = pcs.recon_u;
+            rc.ep_u_stride = pcs.recon_u_stride;
+            rc.md_u = blk.recon_tmp_u;
+            rc.md_u_stride = blk.recon_tmp_u_stride;
+            rc.ep_v = pcs.recon_v;
+            rc.ep_v_stride = pcs.recon_v_stride;
+            rc.md_v = blk.recon_tmp_v;
+            rc.md_v_stride = blk.recon_tmp_v_stride;
+            rc.blk_org_x = ctx.blk_org_x;
+            rc.blk_org_y = ctx.blk_org_y;
+            rc.bwidth = ctx.bwidth;
+            rc.bheight = ctx.bheight;
+            rc.bwidth_uv = ctx.bwidth_uv;
+            rc.bheight_uv = ctx.bheight_uv;
+            rc.has_uv = ctx.has_uv;
+            rc.hbd = pcs.encoder_bit_depth > 8 ? 1 : 0;  // EB_EIGHT_BIT
+                        pd::copyRecon(rc);
+        }
+
+        // Initialize the Transform Loop
+        const std::uint8_t tx_depth = blk.block_mi.tx_depth;
+        const std::uint16_t txb_count = entropy::txBlocksPerDepth[static_cast<int>(ctx.bsize)][tx_depth];
+        const entropy::TxSize tx_size = entropy::txDepthToTxSize[tx_depth][static_cast<int>(ctx.bsize)];
+        const int tx_width = entropy::txSizeWide[tx_size];
+        const int tx_height = entropy::txSizeHigh[tx_size];
+        const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(ctx.bsize, 1, 1);
+        const int tx_width_uv = entropy::txSizeWide[tx_size_uv];
+        const int tx_height_uv = entropy::txSizeHigh[tx_size_uv];
+        std::uint32_t blk_coded_area = 0;
+        std::uint32_t blk_coded_area_uv = 0;
+        for (ctx.txb_itr = 0; ctx.txb_itr < txb_count; ++ctx.txb_itr) {
+            const std::uint8_t uv_pass = tx_depth && ctx.txb_itr ? 0 : 1;  //NM: 128x128 exeption
+
+            // Copy quantized coeffs to EncDec buffers if EncDec was
+            // bypassed; if pred depth only was used and NSQ is OFF data
+            // was copied directly to EncDec buffers in MD
+            if (ctx.bypass_encdec && !ctx.fixed_partition) {
+                CopyQcoeffsCtx qc{};
+                qc.txb_itr = ctx.txb_itr;
+                qc.has_uv = ctx.has_uv;
+                copyQcoeffs(qc, ctx.bsize, tx_depth, pcs.coeff_sb_y + ctx.coded_area_sb_update,
+                            blk.coeff_tmp_y + blk_coded_area, pcs.coeff_sb_u + ctx.coded_area_sb_uv_update,
+                            blk.coeff_tmp_u + blk_coded_area_uv, pcs.coeff_sb_v + ctx.coded_area_sb_uv_update,
+                            blk.coeff_tmp_v + blk_coded_area_uv, blk.y_has_coeff, blk.u_has_coeff,
+                            blk.v_has_coeff);
+            }
+
+            // Perform CDF update (MD feature) if enabled: the landed
+            // updateCoeffCdf with the carrier assembled from the walk
+            // (the pcs/ctx/blk derivation the reference's own
+            // update_coeff_cdf preamble resolves).
+            if (pcs.update_coef) {
+                UpdateCoeffCdfCarrier c{};
+                c.tx_depth = tx_depth;
+                c.txb_itr = ctx.txb_itr;
+                c.has_uv = ctx.has_uv;
+                c.is_inter = static_cast<std::uint8_t>(isInterBlock(&blk.block_mi));
+                c.bsize = ctx.bsize;
+                c.tx_size = tx_size;
+                c.tx_size_uv = tx_size_uv;
+                c.tx_type = blk.tx_type[ctx.txb_itr];
+                c.tx_type_uv = blk.tx_type_uv;
+                c.y_has_coeff = blk.y_has_coeff;
+                c.u_has_coeff = blk.u_has_coeff;
+                c.v_has_coeff = blk.v_has_coeff;
+                c.eob_y = blk.eob.y[ctx.txb_itr];
+                // clamp chroma index: eob.u/v are [MAX_TXB_COUNT_UV], only
+                // used when in range
+                c.eob_u = blk.eob.u[ctx.txb_itr < kMaxTxbCountUv ? ctx.txb_itr : 0];
+                c.eob_v = blk.eob.v[ctx.txb_itr < kMaxTxbCountUv ? ctx.txb_itr : 0];
+                c.quant_dc_y = blk.quant_dc.y[ctx.txb_itr];
+                c.quant_dc_u = blk.quant_dc.u[ctx.txb_itr];
+                c.quant_dc_v = blk.quant_dc.v[ctx.txb_itr];
+                c.blk_org_x = ctx.blk_org_x;
+                c.blk_org_y = ctx.blk_org_y;
+                c.coded_area_sb_update = ctx.coded_area_sb_update;
+                c.coded_area_sb_uv_update = ctx.coded_area_sb_uv_update;
+                c.coeff_y = pcs.coeff_sb_y + ctx.coded_area_sb_update;
+                c.coeff_u = pcs.coeff_sb_u + ctx.coded_area_sb_uv_update;
+                c.coeff_v = pcs.coeff_sb_v + ctx.coded_area_sb_uv_update;
+                c.reduced_tx_set = pcs.reduced_tx_set;
+                c.md_rate_est_ctx = pcs.md_rate_est_ctx;
+                c.ec_ctx = pcs.ec_ctx;
+                c.ec_syntax_ctx = pcs.ec_syntax_ctx;
+                c.levels_buf = pcs.levels_buf;
+                c.coeff_contexts = pcs.coeff_contexts;
+                c.fast_coeff_est_level = pcs.fast_coeff_est_level;
+                c.subres_step = pcs.subres_step;
+                c.lumaMode = blk.block_mi.mode;
+                c.filterIntraMode = static_cast<std::int32_t>(blk.block_mi.filter_intra_mode);
+                // the NA ring hoists (entropy_coding.c:252-:254 na_top/left_
+                // ptr_pu) + the unit widths (eb_tx_size_*_unit; the :258-:261
+                // frame-edge clamp is the A6C named carrier-convention park)
+                const NeighborArrayUnit* luma_na = pcs.ep_luma_dc_sign_na_update;
+                const NeighborArrayUnit* cb_na = pcs.ep_cb_dc_sign_na_update;
+                const NeighborArrayUnit* cr_na = pcs.ep_cr_dc_sign_na_update;
+                const std::uint32_t txb_origin_x =
+                    ctx.blk_org_x + txOrg[ctx.bsize][c.is_inter][tx_depth][ctx.txb_itr].x;
+                const std::uint32_t txb_origin_y =
+                    ctx.blk_org_y + txOrg[ctx.bsize][c.is_inter][tx_depth][ctx.txb_itr].y;
+                c.ep_luma_na_above = luma_na->top_array + (txb_origin_x >> luma_na->granularity_log2);
+                c.ep_luma_na_left = luma_na->left_array + (txb_origin_y >> luma_na->granularity_log2);
+                c.luma_txb_w_unit = entropy::ebTxSizeWideUnit[tx_size];
+                c.luma_txb_h_unit = entropy::ebTxSizeHighUnit[tx_size];
+                c.ep_luma_dc_sign_na_write = pcs.ep_luma_dc_sign_na_update;
+                const std::uint32_t uv_origin_x = (txb_origin_x & ~(kRoundUvX - 1)) >> 1;
+                const std::uint32_t uv_origin_y = (txb_origin_y & ~(kRoundUvX - 1)) >> 1;
+                c.ep_cb_na_above = cb_na->top_array + (uv_origin_x >> cb_na->granularity_log2);
+                c.ep_cb_na_left = cb_na->left_array + (uv_origin_y >> cb_na->granularity_log2);
+                c.ep_cr_na_above = cr_na->top_array + (uv_origin_x >> cr_na->granularity_log2);
+                c.ep_cr_na_left = cr_na->left_array + (uv_origin_y >> cr_na->granularity_log2);
+                c.ep_cb_dc_sign_na_write = pcs.ep_cb_dc_sign_na_update;
+                c.ep_cr_dc_sign_na_write = pcs.ep_cr_dc_sign_na_update;
+                std::uint64_t y_bits = 0;
+                std::uint64_t cb_bits = 0;
+                std::uint64_t cr_bits = 0;
+                updateCoeffCdf(c, &y_bits, &cb_bits, &cr_bits);
+            }
+
+            blk_coded_area += tx_width * tx_height;
+            ctx.coded_area_sb_update += tx_width * tx_height;
+
+
+            if (ctx.has_uv && uv_pass) {
+                blk_coded_area_uv += tx_width_uv * tx_height_uv;
+                ctx.coded_area_sb_uv_update += tx_width_uv * tx_height_uv;
+            }
+        }
+    }
 
     // If not bypassed, the parked svt_aom_update_mi_map_enc_dec call
     // (coding_loop.c:1694; the AMVP1 mi-map quartet wall) consumes the
@@ -250,3 +389,7 @@ bool updateB(const ClPcs& pcs, ClEdCtx& ctx, const ClBlk& blk) {
 
 }  // namespace cl
 }  // namespace pipeline
+
+
+
+

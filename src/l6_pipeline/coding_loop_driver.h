@@ -214,6 +214,7 @@ PredictionStructure* getPredictionStructure(PredictionStructure** pred_struct_gr
 // surface for the carriers and the test spans.
 using pipeline::kMaxTxbCount;
 using pipeline::kMaxTxbCountUv;
+using pipeline::NeighborArrayUnit;
 
 // definitions.h:380 PALETTE_MAX_SIZE; :378 MAX_PALETTE_SQUARE.
 constexpr std::uint32_t kPaletteMaxSize = 8;
@@ -247,9 +248,10 @@ struct QuantDcData {
 };
 
 // coding_unit.h:159-:212 BlkStruct, the CL consumed window (the MD
-// neighbour-recon/coeff_tmp/recon_tmp buffers stay on the A4 carriers;
-// cost/full_dist stay on the MdCandBf costs). The av1xd points at the
-// l5 window carrier (the amvp convention).
+// neighbour-recon pointers stay on the A4 carriers; cost/full_dist stay
+// on the MdCandBf costs). The av1xd points at the l5 window carrier
+// (the amvp convention); coeff_tmp/recon_tmp are the EncDec-bypass
+// buffers (coding_unit.h:166-:171), planes caller-owned.
 struct ClBlk {
     motion::amvp::MacroBlockD* av1xd;
     std::uint64_t total_rate;
@@ -274,6 +276,17 @@ struct ClBlk {
     std::uint8_t segment_id;
     unsigned cnt_nz_coeff : 12;
     unsigned block_has_coeff : 1;  // ec; skip coeff only (spec 6.10.11)
+    // coeff_tmp (the MD quantized coeffs; int32 through the byte-pointer
+    // convention) + recon_tmp (the MD recon), the plane bases.
+    std::int32_t* coeff_tmp_y;
+    std::int32_t* coeff_tmp_u;
+    std::int32_t* coeff_tmp_v;
+    const std::uint8_t* recon_tmp_y;
+    std::uint32_t recon_tmp_y_stride;
+    const std::uint8_t* recon_tmp_u;
+    std::uint32_t recon_tmp_u_stride;
+    const std::uint8_t* recon_tmp_v;
+    std::uint32_t recon_tmp_v_stride;
 };
 
 // coding_unit.h:214-:237 EcBlkStruct (the SB final_blk_arr element),
@@ -359,7 +372,11 @@ struct ClEdCtx {
 // stat arrays (:246-:250) are caller-owned flats indexed by sb_index; the
 // mi-grid entry is pre-resolved (the pcs mi-grid wall - the carrier holds
 // the row the MFMV walk reads); the frame-mvs flats are the landed
-// av1CopyFrameMvs arrays.
+// av1CopyFrameMvs arrays. The recon picture is the svt_aom_get_recon_pic
+// resolution (the enc_inter_prediction.c:25 wall, pre-resolved); the
+// quantized_coeff SB slice is pre-resolved; the ep coeff-CDF window is
+// the update_ NA set at the walk's tile + the l16 rate-est pointers the
+// landed updateCoeffCdf carrier assembly consumes.
 struct ClPcs {
     std::uint8_t allintra;                  // pcs->scs->allintra
     std::uint32_t sb_size;                  // pcs->scs->sb_size
@@ -373,6 +390,9 @@ struct ClPcs {
     std::int32_t cm_mi_cols;                // ppcs->av1_cm->mi_cols
     std::uint8_t update_coef;               // pcs->cdf_ctrl.update_coef
     std::uint8_t update_se;                 // pcs->cdf_ctrl.update_se
+    std::int32_t aligned_width;             // ppcs->aligned_width
+    std::int32_t aligned_height;            // ppcs->aligned_height
+    std::uint8_t encoder_bit_depth;         // scs->static_config.encoder_bit_depth
     std::uint8_t* sb_intra;
     std::uint8_t* sb_skip;
     std::uint8_t* sb_64x64_mvp;
@@ -383,6 +403,30 @@ struct ClPcs {
     std::int32_t* frame_mvs_ref_frame;      // the EbReferenceObject mvs flats
     std::uint32_t* frame_mvs_mv;
     std::int32_t frame_mvs_stride;
+    // the recon picture (svt_aom_get_recon_pic resolved)
+    std::uint8_t* recon_y;
+    std::uint32_t recon_y_stride;
+    std::uint8_t* recon_u;
+    std::uint32_t recon_u_stride;
+    std::uint8_t* recon_v;
+    std::uint32_t recon_v_stride;
+    // ppcs->enc_dec_ptr->quantized_coeff[sb_index] (pre-resolved bases)
+    std::int32_t* coeff_sb_y;
+    std::int32_t* coeff_sb_u;
+    std::int32_t* coeff_sb_v;
+    // the ep coeff-CDF update window (the *_update arrays at the walk's
+    // tile; pcs->ec_ctx_array[sb_index] + the MD rate-est ctx)
+    NeighborArrayUnit* ep_luma_dc_sign_na_update;
+    NeighborArrayUnit* ep_cb_dc_sign_na_update;
+    NeighborArrayUnit* ep_cr_dc_sign_na_update;
+    l16_rdo::FcTokenCdfs* ec_ctx;
+    l16_rdo::FcSyntaxCdfs* ec_syntax_ctx;
+    l16_rdo::MdRateEstimationContext* md_rate_est_ctx;
+    std::uint8_t* levels_buf;               // md_ctx->levels_buffer
+    std::int8_t* coeff_contexts;            // md_ctx->coeff_contexts
+    std::int32_t fast_coeff_est_level;      // md_ctx->fast_coeff_est_level
+    std::int32_t subres_step;               // md_ctx->subres_step
+    std::uint8_t reduced_tx_set;            // md_ctx->reduced_tx_set
 };
 
 // definitions.h:1595-:1597 is_intra_mode (mode < INTRA_MODE_END; the
