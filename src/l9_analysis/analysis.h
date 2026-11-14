@@ -1208,6 +1208,10 @@ struct AomFilmGrain {
     std::int32_t ignore_ref; // :428
 };
 
+// A11F N3: 1:1 port of get_half_cos_window (noise_model.c:1941-:1964).
+// The tables live in window_tables.cpp (mechanically extracted).
+const float* getHalfCosWindow(int32_t blockSize);
+
 // A11F N2: 1:1 port of svt_aom_noise_model_get_grain_parameters
 // (noise_model.c:1159-:1291). SVT_ERROR logging dropped (named deviation).
 int32_t getGrainParameters(AomNoiseModel* noiseModel, AomFilmGrain* filmGrain);

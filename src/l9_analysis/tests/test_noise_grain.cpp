@@ -2,6 +2,8 @@
 #include <analysis.h>
 
 #include <cmath>
+#include <fstream>
+#include <string>
 #include <vector>
 
 // A11F: the remaining noise_model.c surface not in AN14-17 - the film-grain
@@ -190,4 +192,81 @@ TEST_CASE("getGrainParameters zero-state falls back to the clamp bounds") {
         CHECK(grain.ar_coeffs_y[i] == 0);
     }
     analysis::noiseModelFree(&model);
+}
+
+// ---------------------------------------------------------------------------
+// T3 (A11F N3): the half-cosine window tables (noise_model.c:1300-:1939)
+// + get_half_cos_window (:1941-:1964). ORACLE: the reference tables are
+// parsed from noise_model.c at runtime (the RC1 mechanical pattern) and
+// diffed entry-for-entry against getHalfCosWindow's memory at float
+// equality - 5,460 entries across the six sizes. A float literal in the
+// reference text is the correctly-rounded float of its decimal, so the
+// oracle casts the parsed decimal to float before comparing.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::vector<float> refWindowTable(const std::string& text, int size, int expected) {
+    const std::string decl = "window_function_half_cos_window_" + std::to_string(size) + "[";
+    const std::size_t at = text.find(decl);
+    REQUIRE_MESSAGE(at != std::string::npos, decl);
+    const std::size_t start = text.find('{', at) + 1;
+    const std::size_t end = text.find("};", start);
+    REQUIRE(end != std::string::npos);
+    const std::string body = text.substr(start, end - start);
+    std::vector<float> ref;
+    std::string num;
+    for (const char c : body) {
+        if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == '-' || c == '+') {
+            num += c;
+        } else if (!num.empty()) {
+            ref.push_back((float)std::stod(num));
+            num.clear();
+        }
+    }
+    if (!num.empty()) ref.push_back((float)std::stod(num));
+    REQUIRE((int)ref.size() == expected);
+    return ref;
+}
+
+}  // namespace
+
+TEST_CASE("half-cos window tables match the reference entry for entry") {
+    const std::string text = [] {
+        std::ifstream f(std::string(REPO_ROOT) +
+                        "/third_party/SVT-AV1/Source/Lib/Codec/noise_model.c", std::ios::binary);
+        REQUIRE_MESSAGE(f.good(), "noise_model.c");
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }();
+    const int sizes[6] = {2, 4, 8, 16, 32, 64};
+    const int lens[6] = {4, 16, 64, 256, 1024, 4096};
+    for (int s = 0; s < 6; ++s) {
+        const std::vector<float> ref = refWindowTable(text, sizes[s], lens[s]);
+        const float* port = analysis::getHalfCosWindow(sizes[s]);
+        REQUIRE(port != nullptr);
+        bool allEqual = true;
+        for (int i = 0; i < lens[s]; ++i) {
+            if (port[i] != ref[i]) {
+                allEqual = false;
+                break;
+            }
+        }
+        CHECK_MESSAGE(allEqual, "window table size differs from reference");
+    }
+}
+
+TEST_CASE("getHalfCosWindow returns distinct tables and rejects other sizes") {
+    const float* w2 = analysis::getHalfCosWindow(2);
+    const float* w4 = analysis::getHalfCosWindow(4);
+    const float* w8 = analysis::getHalfCosWindow(8);
+    const float* w16 = analysis::getHalfCosWindow(16);
+    const float* w32 = analysis::getHalfCosWindow(32);
+    const float* w64 = analysis::getHalfCosWindow(64);
+    REQUIRE(w2 != nullptr);
+    CHECK(w2 != w4);
+    CHECK(w4 != w8);
+    CHECK(w8 != w16);
+    CHECK(w16 != w32);
+    CHECK(w32 != w64);
+    CHECK(analysis::getHalfCosWindow(3) == nullptr);
+    CHECK(analysis::getHalfCosWindow(128) == nullptr);
 }
