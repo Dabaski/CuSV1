@@ -4,6 +4,7 @@
 // resize.h.
 #pragma once
 
+#include <cassert>
 #include <cstdint>
 
 namespace resize {
@@ -83,5 +84,29 @@ void fwdDct2d16x4(const std::int16_t* input, std::uint32_t inputStride, std::int
 // deviation - scalar paths, no alignment requirement).
 void analyzeHorFreq(const std::uint8_t* in, std::int32_t width, std::int32_t height,
                     std::int32_t yStride, double* energy);
+
+// A11F R3: the qindex/energy threshold family. The consumed
+// pcs/scs/rc fields are threaded as scalars. FrameType values are
+// definitions.h:1585-:1590; SvtAv1FrameUpdateType values are
+// EbSvtAv1Enc.h:181-:190 (KF 0, LF 1, GF 2, ARF 3, OVERLAY 4,
+// INTNL_OVERLAY 5, INTNL_ARF 6).
+std::int32_t getFrameUpdateType(std::int32_t frameType, std::int32_t hierarchicalLevels,
+                                std::int32_t temporalLayerIndex);
+// get_energy_by_q2_thresh (resize.c:1218-:1234): framesToKey = rc->
+// frames_to_key; other update types hit assert(0) (dead under NDEBUG) and
+// return 0 - the reference's own fallthrough.
+double getEnergyByQ2Thresh(std::int32_t framesToKey, std::int32_t frameUpdateType);
+// av1_superres_in_recode_allowed (resize.c:1235-:1243).
+std::int32_t superresInRecodeAllowed(std::uint8_t superresMode,
+                                     std::uint8_t superresAutoSearchType);
+// svt_aom_ac_quant_qtx at 8 bit (inv_transforms.c:3484-:3499, the
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 build) over the mechanically extracted
+// ac_qlookup row; convert_qindex_to_q's 8-bit branch is
+// acQuantQtx(qindex, 0, 8) / 4.0 (rc_process.c:185-:189).
+std::int16_t acQuantQtx(std::int32_t qindex, std::int32_t delta, std::int32_t bitDepth);
+double convertQindexToQ(std::int32_t qindex, std::int32_t bitDepth);
+// get_superres_denom_from_qindex_energy (resize.c:1246-:1259).
+std::uint8_t getSuperresDenomFromQindexEnergy(std::int32_t qindex, const double* energy,
+                                              double threshq, double threshp);
 
 } // namespace resize

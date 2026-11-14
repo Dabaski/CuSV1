@@ -4,7 +4,10 @@
 
 #include <superres.h>
 
+#include <cmath>
 #include <cospi_tables.inc>
+
+#include <ac_qlookup.inc>
 
 namespace resize {
 
@@ -341,6 +344,110 @@ void analyzeHorFreq(const std::uint8_t* in, std::int32_t width, std::int32_t hei
             energy[k] = 1e+20;
         }
     }
+}
+
+// A11F R3: the SUPERRES_ENERGY_BY_Q2_THRESH / AC defines
+// (resize.c:1212-:1215).
+constexpr double kSuperresEnergyByQ2ThreshKeyframeSolo = 0.012;
+constexpr double kSuperresEnergyByQ2ThreshKeyframe = 0.008;
+constexpr double kSuperresEnergyByQ2ThreshArfframe = 0.008;
+constexpr double kSuperresEnergyByAcThresh = 0.2;
+
+// SvtAv1FrameUpdateType (EbSvtAv1Enc.h:181-:190).
+constexpr std::int32_t kSvtAv1KfUpdate = 0;
+constexpr std::int32_t kSvtAv1LfUpdate = 1;
+constexpr std::int32_t kSvtAv1GfUpdate = 2;
+constexpr std::int32_t kSvtAv1ArfUpdate = 3;
+
+// FrameType (definitions.h:1585-:1590).
+constexpr std::int32_t kKeyFrame = 0;
+
+// 1:1 port of svt_aom_get_frame_update_type (resize.c:1261-:1281). The
+// pcs->frm_hdr.frame_type / pcs->hierarchical_levels /
+// pcs->temporal_layer_index walls are threaded as scalars.
+std::int32_t getFrameUpdateType(std::int32_t frame_type, std::int32_t hierarchical_levels,
+                                std::int32_t temporal_layer_index) {
+    if (frame_type == kKeyFrame) {
+        return kSvtAv1KfUpdate;
+    }
+
+    if (hierarchical_levels > 0) {
+        if (temporal_layer_index == 0) {
+            return kSvtAv1ArfUpdate;
+        } else if (temporal_layer_index == hierarchical_levels) {
+            return kSvtAv1LfUpdate;
+        } else {
+            return 6;  // SVT_AV1_INTNL_ARF_UPDATE
+        }
+    } else {
+        return kSvtAv1LfUpdate;
+    }
+}
+
+// 1:1 port of get_energy_by_q2_thresh (resize.c:1218-:1234). frames_to_key
+// is threaded from the RATE_CONTROL wall as a scalar. The assert(0)
+// fallthrough for non-KF/ARF types is dead under NDEBUG and returns 0 -
+// the reference's own behavior.
+double getEnergyByQ2Thresh(std::int32_t frames_to_key, std::int32_t frame_update_type) {
+    if (frame_update_type == kSvtAv1ArfUpdate) {
+        return kSuperresEnergyByQ2ThreshArfframe;
+    } else if (frame_update_type == kSvtAv1KfUpdate) {
+        if (frames_to_key <= 1) {
+            return kSuperresEnergyByQ2ThreshKeyframeSolo;
+        } else {
+            return kSuperresEnergyByQ2ThreshKeyframe;
+        }
+    } else {
+        assert(0);
+    }
+    return 0;
+}
+
+// 1:1 port of av1_superres_in_recode_allowed (resize.c:1235-:1243). The
+// scs->static_config fields are threaded as scalars.
+std::int32_t superresInRecodeAllowed(std::uint8_t superres_mode,
+                                     std::uint8_t superres_auto_search_type) {
+    // Empirically found to not be beneficial for image coding.
+    return superres_mode == 4 /* SUPERRES_AUTO */ &&
+        superres_auto_search_type != 2 /* SUPERRES_AUTO_SOLO */;
+}
+
+// 1:1 port of svt_aom_ac_quant_qtx (inv_transforms.c:3484-:3499) restricted
+// to the 8-bit case the pinned build compiles (the 10/12-bit rows are
+// #if CONFIG_ENABLE_HIGH_BIT_DEPTH, dead here); the default branch keeps
+// the assert-removed -> -1 behavior.
+std::int16_t acQuantQtx(std::int32_t qindex, std::int32_t delta, std::int32_t bit_depth) {
+    const std::int32_t q_clamped =
+        qindex + delta < 0 ? 0 : (qindex + delta > 255 ? 255 : qindex + delta);
+    switch (bit_depth) {
+    case 8 /* EB_EIGHT_BIT */: return kAcQLookupQtx[q_clamped];
+    default: return -1;
+    }
+}
+
+// 1:1 port of svt_av1_convert_qindex_to_q (rc_process.c:185-:198) restricted
+// to the depths the pinned build compiles (HBD dead).
+double convertQindexToQ(std::int32_t qindex, std::int32_t bit_depth) {
+    switch (bit_depth) {
+    case 8: return acQuantQtx(qindex, 0, bit_depth) / 4.0;
+    default: return -1.0;
+    }
+}
+
+// 1:1 port of get_superres_denom_from_qindex_energy (resize.c:1246-:1259).
+std::uint8_t getSuperresDenomFromQindexEnergy(std::int32_t qindex, const double* energy,
+                                              double threshq, double threshp) {
+    const double q = convertQindexToQ(qindex, 8 /* EB_EIGHT_BIT */);
+    const double tq = threshq * q * q;
+    const double tp = threshp * energy[1];
+    const double thresh = tq < tp ? tq : tp;
+    std::int32_t k;
+    for (k = kScaleNumerator * 2; k > kScaleNumerator; --k) {
+        if (energy[k - 1] > thresh) {
+            break;
+        }
+    }
+    return (std::uint8_t)(3 * kScaleNumerator - k);
 }
 
 } // namespace resize

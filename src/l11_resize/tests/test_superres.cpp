@@ -441,3 +441,127 @@ TEST_CASE("analyzeHorFreq matches the recomposition oracle over a random band") 
     // Non-trivial content: the energies are not all zero.
     CHECK(expect[1] > 0.0);
 }
+
+// ---------------------------------------------------------------------------
+// T5 (A11F R3): the qindex/energy threshold family -
+// svt_aom_get_frame_update_type (resize.c:1261-:1281),
+// get_energy_by_q2_thresh (:1218-:1234),
+// av1_superres_in_recode_allowed (:1235-:1243) and
+// get_superres_denom_from_qindex_energy (:1246-:1259). The consumed
+// pcs/scs/rc fields are threaded as scalars (the AMVP1 pattern):
+// frameType (definitions.h:1585-:1590: KEY 0 / INTER 1 / INTRA_ONLY 2 /
+// S 3), hierarchicalLevels, temporalLayerIndex, framesToKey,
+// superresMode, superresAutoSearchType. The SvtAv1FrameUpdateType values
+// are EbSvtAv1Enc.h:181-:190 (KF 0, LF 1, GF 2, ARF 3, OVERLAY 4,
+// INTNL_OVERLAY 5, INTNL_ARF 6). The threshold defines (:1212-:1215):
+// KEYFRAME_SOLO 0.012, KEYFRAME 0.008, ARFFRAME 0.008, AC 0.2.
+// convert_qindex_to_q is the 8-bit svt_aom_ac_quant_qtx(q, 0, 8) / 4.0
+// (rc_process.c:185-:189) over the mechanically extracted ac_qlookup row.
+// ---------------------------------------------------------------------------
+namespace {
+
+std::vector<int> parseNumbers(const std::string& body) {
+    std::vector<int> ref;
+    std::string num;
+    for (const char c : body) {
+        if (c >= '0' && c <= '9') {
+            num += c;
+        } else if (!num.empty()) {
+            ref.push_back(std::atoi(num.c_str()));
+            num.clear();
+        }
+    }
+    if (!num.empty()) ref.push_back(std::atoi(num.c_str()));
+    return ref;
+}
+
+}  // namespace
+
+TEST_CASE("the extracted ac_qlookup row matches inv_transforms.c entry for entry") {
+    std::ifstream f(std::string(REPO_ROOT) +
+                    "/third_party/SVT-AV1/Source/Lib/Codec/inv_transforms.c", std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), "inv_transforms.c");
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::size_t at = text.find("static const int16_t ac_qlookup_QTX[QINDEX_RANGE] = {");
+    REQUIRE(at != std::string::npos);
+    const std::size_t start = text.find('{', at) + 1;
+    const std::size_t end = text.find("};", start);
+    REQUIRE(end != std::string::npos);
+    const std::vector<int> ref = parseNumbers(text.substr(start, end - start));
+    REQUIRE((int)ref.size() == 256);
+    for (int i = 0; i < 256; ++i) {
+        CHECK_EQ(resize::acQuantQtx(i, 0, 8), (std::int16_t)ref[i]);
+    }
+}
+
+TEST_CASE("getFrameUpdateType enumerates the full key/level matrix") {
+    // KEY_FRAME -> KF_UPDATE (0) regardless of the levels.
+    CHECK(resize::getFrameUpdateType(0, 3, 0) == 0);
+    CHECK(resize::getFrameUpdateType(0, 0, 0) == 0);
+    // hierarchical_levels == 0 -> LF_UPDATE (1).
+    CHECK(resize::getFrameUpdateType(1, 0, 1) == 1);
+    // levels > 0: temporal_layer_index 0 -> ARF (3); index == levels -> LF (1);
+    // otherwise INTNL_ARF (6).
+    CHECK(resize::getFrameUpdateType(1, 3, 0) == 3);
+    CHECK(resize::getFrameUpdateType(1, 3, 3) == 1);
+    CHECK(resize::getFrameUpdateType(1, 3, 1) == 6);
+    CHECK(resize::getFrameUpdateType(1, 3, 2) == 6);
+}
+
+TEST_CASE("getEnergyByQ2Thresh pins the four threshold defines") {
+    // ARF -> 0.008 regardless of frames_to_key.
+    CHECK(resize::getEnergyByQ2Thresh(5, 3) == 0.008);
+    // KF with frames_to_key > 1 -> 0.008; KF solo (<= 1) -> 0.012.
+    CHECK(resize::getEnergyByQ2Thresh(2, 0) == 0.008);
+    CHECK(resize::getEnergyByQ2Thresh(1, 0) == 0.012);
+    CHECK(resize::getEnergyByQ2Thresh(0, 0) == 0.012);
+}
+
+TEST_CASE("superresInRecodeAllowed requires AUTO with a non-SOLO search type") {
+    CHECK(resize::superresInRecodeAllowed(4, 0) == 1);  // AUTO + ALL
+    CHECK(resize::superresInRecodeAllowed(4, 1) == 1);  // AUTO + DUAL
+    CHECK(resize::superresInRecodeAllowed(4, 2) == 0);  // AUTO + SOLO
+    CHECK(resize::superresInRecodeAllowed(3, 0) == 0);  // QTHRES + ALL
+    CHECK(resize::superresInRecodeAllowed(0, 0) == 0);  // NONE
+}
+
+
+TEST_CASE("getSuperresDenomFromQindexEnergy scans down to the first energy above thresh") {
+    // Loop shape (resize.c:1252-:1256): k = 16 down to 9 INCLUSIVE; if no
+    // break, k exits at 8. denom = 24 - k, so the reachable range is
+    // [8, 16]. tq = threshq * q^2 with q = acQtx(qindex)/4; tp = threshp *
+    // energy[1]; thresh = min(tq, tp). The cases below set threshq/threshp
+    // so the thresholds are round numbers independent of the q table value.
+    // All-zero energies: thresh = min(tq, 0) = 0; no break -> k = 8 ->
+    // denom = 16.
+    double energy[16] = {0};
+    CHECK(resize::getSuperresDenomFromQindexEnergy(100, energy, 1e9, 1e9) == 16);
+    // tq governs at 100: threshq = 100 / q^2 so tq = 100.0 (q from the
+    // diff-verified table through the landed convertQindexToQ).
+    const double q100 = resize::convertQindexToQ(100, 8);
+    const double threshq100 = 100.0 / (q100 * q100);
+    double top[16] = {0};
+    top[1] = 1e9;
+    top[15] = 101.0;
+    CHECK(resize::getSuperresDenomFromQindexEnergy(100, top, threshq100, 1e-6) == 8);
+    // break at k = 10 (energy[9] = 101 > 100) -> denom = 14.
+    double mid[16] = {0};
+    mid[1] = 1e9;
+    mid[9] = 101.0;
+    CHECK(resize::getSuperresDenomFromQindexEnergy(100, mid, threshq100, 1e-6) == 14);
+    // No break below the top: energy[8] = 99 <= 100 and everything above it
+    // is 99 too -> k exits at 8 -> 16.
+    double low[16] = {0};
+    low[1] = 1e9;
+    for (int k = 8; k < 16; ++k) {
+        low[k] = 99.0;
+    }
+    CHECK(resize::getSuperresDenomFromQindexEnergy(100, low, threshq100, 1e-6) == 16);
+    // tp governs: energy[1] = 1 -> tp = 0.2; energies all 1 -> break at
+    // k = 16 -> 8.
+    double tiny[16] = {0};
+    for (int k = 1; k < 16; ++k) {
+        tiny[k] = 1.0;
+    }
+    CHECK(resize::getSuperresDenomFromQindexEnergy(100, tiny, 1e9, 0.2) == 8);
+}
