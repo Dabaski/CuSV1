@@ -450,4 +450,156 @@ std::uint8_t getSuperresDenomFromQindexEnergy(std::int32_t qindex, const double*
     return (std::uint8_t)(3 * kScaleNumerator - k);
 }
 
+// A11F R4: quantizer_to_qindex (md_process.c:20-:23), mechanically
+// extracted - byte-identical values.
+const std::uint8_t kQuantizerToQindex[64] = {
+    0,   4,   8,   12,  16,  20,  24,  28,  32,  36,  40,  44,  48,  52,  56,  60,  64,  68,  72,  76,  80,  84,
+    88,  92,  96,  100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172,
+    176, 180, 184, 188, 192, 196, 200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244, 249, 255};
+
+// 1:1 port of lcg_rand16 (random.h:23-:31) - the reference's own static
+// INLINE header copy (every includer carries a duplicate); the A13U l14
+// twin is a prior port of the same header.
+std::uint32_t lcgRand16(std::uint32_t* state) {
+    *state = (std::uint32_t)(*state * 1103515245ULL + 12345);
+    return (*state / 65536) % 32768;
+}
+
+// 1:1 port of frame_is_intra_only (entropy_coding.h:61-:63); the
+// pcs->frm_hdr.frame_type field is threaded as a scalar.
+std::int32_t frameIsIntraOnly(std::int32_t frame_type) {
+    return frame_type == 0 /* KEY_FRAME */ || frame_type == 2 /* INTRA_ONLY_FRAME */;
+}
+
+// 1:1 port of get_superres_denom_for_qindex (resize.c:1283-:1322). The
+// scs/pcs walls are threaded: pcs carries the enhanced picture +
+// frm_hdr/pyramid fields, cfg carries the static_config pair the recode
+// nudge reads.
+std::uint8_t getSuperresDenomForQindex(const SuperresPcsCarrier* pcs, const SuperresCfgCarrier* cfg,
+                                       std::int32_t qindex, std::int32_t sr_kf, std::int32_t sr_arf) {
+    // Use superres for Key-frames and Alt-ref frames only.
+    const std::int32_t update_type =
+        getFrameUpdateType(pcs->frameType, pcs->hierarchicalLevels, pcs->temporalLayerIndex);
+    if (update_type != kSvtAv1KfUpdate && update_type != kSvtAv1ArfUpdate) {
+        return kScaleNumerator;
+    }
+    if (update_type == kSvtAv1KfUpdate && !sr_kf) {
+        return kScaleNumerator;
+    }
+    if (update_type == kSvtAv1ArfUpdate && !sr_arf) {
+        return kScaleNumerator;
+    }
+
+    double energy[16];
+    analyzeHorFreq(pcs->enhancedY, pcs->enhancedWidth, pcs->enhancedHeight, pcs->enhancedYStride,
+                   energy);
+
+    const double energy_by_q2_thresh = getEnergyByQ2Thresh(2 /* the rc wall: frames_to_key */, update_type);
+    std::int32_t denom = getSuperresDenomFromQindexEnergy(qindex, energy, energy_by_q2_thresh,
+                                                          kSuperresEnergyByAcThresh);
+
+    if (superresInRecodeAllowed(cfg->superresMode, cfg->superresAutoSearchType)) {
+        // Force superres to be tried in the recode loop, as full-res is also
+        // going to be tried anyway.
+        denom = denom > kScaleNumerator + 1 ? denom : (std::int32_t)kScaleNumerator + 1;
+    }
+    return (std::uint8_t)denom;
+}
+
+// 1:1 port of calc_superres_params (resize.c:1329-:1417). The pcs walls are
+// threaded as carriers; the function-local static seed (34567) becomes an
+// explicit caller-owned cell (named deviation); the quantizer_to_qindex /
+// frame_is_intra_only / lcg_rand16 walls resolve to the landed twins.
+void calcSuperresParams(SuperresPcsCarrier* pcs, const SuperresCfgCarrier& cfg,
+                        SuperresOutCarrier* spr_params, std::uint32_t* seed) {
+    pcs->superresTotalRecodeLoop = 0;
+    pcs->superresRecodeLoop = 0;
+    spr_params->superresDenom = kScaleNumerator;
+    static std::uint32_t defaultSeed = 34567;
+    if (seed == nullptr) {
+        seed = &defaultSeed;
+    }
+
+    const std::uint8_t superres_mode = cfg.superresMode;
+    const std::uint8_t cfg_denom = cfg.superresDenom;
+    const std::uint8_t cfg_kf_denom = cfg.superresKfDenom;
+    const std::uint8_t superres_qthres = kQuantizerToQindex[cfg.superresQthres];
+    const std::uint8_t superres_kf_qthres = kQuantizerToQindex[cfg.superresKfQthres];
+
+    // super-res can only be enabled in case allow_intrabc is disabled
+    if (pcs->allowIntrabc) {
+        return;
+    }
+
+    switch (superres_mode) {
+    case 0 /* SUPERRES_NONE */:
+        spr_params->superresDenom = kScaleNumerator;
+        break;
+    case 1 /* SUPERRES_FIXED */:
+        if (pcs->frameType == 0 /* KEY_FRAME */) {
+            spr_params->superresDenom = cfg_kf_denom;
+        } else {
+            spr_params->superresDenom = cfg_denom;
+        }
+        break;
+    case 2 /* SUPERRES_RANDOM */:
+        spr_params->superresDenom = (std::uint8_t)(lcgRand16(seed) % 9 + 8);
+        break;
+    case 3 /* SUPERRES_QTHRESH */: {
+        // Do not use superres when screen content tools are used.
+        if (pcs->allowScreenContentTools) {
+            break;
+        }
+
+        const std::int32_t q = kQuantizerToQindex[pcs->pictureQp];
+        const std::int32_t qthresh =
+            frameIsIntraOnly(pcs->frameType) ? superres_kf_qthres : superres_qthres;
+        if (q <= qthresh) {
+            spr_params->superresDenom = kScaleNumerator;
+        } else {
+            spr_params->superresDenom =
+                getSuperresDenomForQindex(pcs, &cfg, q, 1, 1);
+        }
+        break;
+    }
+    case 4 /* SUPERRES_AUTO */: {
+        const std::int32_t q = kQuantizerToQindex[pcs->pictureQp];
+
+        const std::int32_t sr_search_type = cfg.superresAutoSearchType;
+        const std::int32_t qthresh = (sr_search_type == 2 /* SUPERRES_AUTO_SOLO */) ? 128 : 0;
+        if (q <= qthresh) {
+            spr_params->superresDenom = kScaleNumerator;  // Don't use superres.
+        } else {
+            if (sr_search_type == 2 /* SUPERRES_AUTO_SOLO */) {
+                spr_params->superresDenom = getSuperresDenomForQindex(pcs, &cfg, q, 1, 1);
+            } else if (sr_search_type == 1 /* SUPERRES_AUTO_DUAL */) {
+                pcs->superresDenomArray[0] = getSuperresDenomForQindex(pcs, &cfg, q, 1, 1);
+                if (pcs->superresDenomArray[0] != kScaleNumerator) {
+                    pcs->superresDenomArray[1] = kScaleNumerator;
+                    spr_params->superresDenom = pcs->superresDenomArray[0];
+                    pcs->superresTotalRecodeLoop = 2;
+                }
+            } else {  // SUPERRES_AUTO_ALL
+                const std::int32_t update_type = getFrameUpdateType(
+                    pcs->frameType, pcs->hierarchicalLevels, pcs->temporalLayerIndex);
+                if (update_type == kSvtAv1KfUpdate || update_type == kSvtAv1ArfUpdate) {
+                    for (std::int32_t i = 0; i < (std::int32_t)kNumSrScales + 1; i++) {
+                        if (i < (std::int32_t)kScaleNumerator) {
+                            pcs->superresDenomArray[i] = (std::uint8_t)(kScaleNumerator + 1 + i);
+                        } else {
+                            pcs->superresDenomArray[i] = kScaleNumerator;
+                        }
+                    }
+                    spr_params->superresDenom = pcs->superresDenomArray[0];
+                    pcs->superresTotalRecodeLoop = kScaleNumerator + 1;
+                }
+            }
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 } // namespace resize

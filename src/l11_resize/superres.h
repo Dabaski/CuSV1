@@ -109,4 +109,66 @@ double convertQindexToQ(std::int32_t qindex, std::int32_t bitDepth);
 std::uint8_t getSuperresDenomFromQindexEnergy(std::int32_t qindex, const double* energy,
                                               double threshq, double threshp);
 
+// A11F R4: the calc_superres_params family. The pcs walls are threaded as
+// carriers: SuperresPcsCarrier holds the pcs.h:787/:1059-:1062 fields plus
+// the frm_hdr gates and the enhanced-picture fields analyze_hor_freq
+// consumes; SuperresCfgCarrier holds the EbSvtAv1Enc.h:659-:664
+// static_config fields; SuperresOutCarrier is superres_params_type
+// (resize.h:34-:38) plus the recode-loop outputs calc_superres_params
+// writes into pcs.
+struct SuperresPcsCarrier {
+    std::int32_t frameType = 0;                 // frm_hdr.frame_type
+    std::int32_t allowIntrabc = 0;              // frm_hdr.allow_intrabc
+    std::int32_t allowScreenContentTools = 0;   // frm_hdr.allow_screen_content_tools
+    std::int32_t hierarchicalLevels = 0;
+    std::int32_t temporalLayerIndex = 0;
+    std::uint8_t pictureQp = 0;                 // pcs->picture_qp (pcs.h:787)
+    std::uint8_t superresDenomArray[9] = {0};   // pcs.h:1062 (NUM_SR_SCALES + 1)
+    std::int32_t superresTotalRecodeLoop = 0;   // pcs.h:1061
+    std::int32_t superresRecodeLoop = 0;        // pcs.h:1060
+    // the enhanced_pic fields analyze_hor_freq consumes
+    const std::uint8_t* enhancedY = nullptr;
+    std::int32_t enhancedWidth = 0;
+    std::int32_t enhancedHeight = 0;
+    std::int32_t enhancedYStride = 0;
+};
+
+struct SuperresCfgCarrier {
+    std::uint8_t superresMode = 0;
+    std::uint8_t superresDenom = 0;
+    std::uint8_t superresKfDenom = 0;
+    std::uint8_t superresQthres = 0;
+    std::uint8_t superresKfQthres = 0;
+    std::uint8_t superresAutoSearchType = 0;
+};
+
+struct SuperresOutCarrier {
+    std::uint16_t encodingWidth = 0;
+    std::uint16_t encodingHeight = 0;
+    std::uint8_t superresDenom = 0;
+};
+
+// quantizer_to_qindex (md_process.c:20-:23), mechanically extracted.
+extern const std::uint8_t kQuantizerToQindex[64];
+
+// lcg_rand16 (random.h:23-:31) - the reference's own static INLINE header
+// copy, duplicated into l11.
+std::uint32_t lcgRand16(std::uint32_t* state);
+
+// frame_is_intra_only (entropy_coding.h:61-:63).
+std::int32_t frameIsIntraOnly(std::int32_t frameType);
+
+// get_superres_denom_for_qindex (resize.c:1283-:1322).
+std::uint8_t getSuperresDenomForQindex(const SuperresPcsCarrier* pcs, const SuperresCfgCarrier* cfg,
+                                       std::int32_t qindex, std::int32_t srKf, std::int32_t srArf);
+
+// calc_superres_params (resize.c:1329-:1417). The static seed (34567,
+// resize.c:1334) is threaded as an explicit caller-owned cell (named
+// deviation); seed == nullptr skips the SUPERRES_RANDOM band. The
+// recode-loop counts and the denom array are written into the pcs carrier
+// (the reference writes pcs->superres_total_recode_loop /
+// superres_recode_loop / superres_denom_array).
+void calcSuperresParams(SuperresPcsCarrier* pcs, const SuperresCfgCarrier& cfg,
+                        SuperresOutCarrier* sprParams, std::uint32_t* seed);
+
 } // namespace resize

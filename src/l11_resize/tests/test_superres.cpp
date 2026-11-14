@@ -565,3 +565,226 @@ TEST_CASE("getSuperresDenomFromQindexEnergy scans down to the first energy above
     }
     CHECK(resize::getSuperresDenomFromQindexEnergy(100, tiny, 1e9, 0.2) == 8);
 }
+
+// ---------------------------------------------------------------------------
+// T6 (A11F R4): get_superres_denom_for_qindex (resize.c:1283-:1322) and
+// calc_superres_params (:1329-:1417). Carrier-able fields threaded: the
+// pcs carrier (frm_hdr frame_type / allow_intrabc /
+// allow_screen_content_tools, hierarchical_levels, temporal_layer_index,
+// picture_qp, superres_denom_array[9], superres_total_recode_loop,
+// superres_recode_loop) and the cfg scalars (superres_mode / denom /
+// kf_denom / qthres / kf_qthres / auto_search_type) + the scs
+// superres_mode/auto_search_type pair for the recode check. The
+// quantizer_to_qindex table (md_process.c:20-:23) is mechanically
+// extracted; frame_is_intra_only is entropy_coding.h:61-:63; lcg_rand16
+// (random.h:23-:31, the reference's own static INLINE header copy)
+// duplicated; the SUPERRES_RANDOM static seed (34567,
+// resize.c:1334) is threaded as an explicit seed cell owned by the caller
+// (named deviation - the reference's function-local static).
+// ---------------------------------------------------------------------------
+namespace {
+
+std::vector<int> parseNumbers2(const std::string& body) {
+    std::vector<int> ref;
+    std::string num;
+    for (const char c : body) {
+        if (c >= '0' && c <= '9') {
+            num += c;
+        } else if (!num.empty()) {
+            ref.push_back(std::atoi(num.c_str()));
+            num.clear();
+        }
+    }
+    if (!num.empty()) ref.push_back(std::atoi(num.c_str()));
+    return ref;
+}
+
+}  // namespace
+
+TEST_CASE("the extracted quantizer_to_qindex table matches md_process.c entry for entry") {
+    std::ifstream f(std::string(REPO_ROOT) +
+                    "/third_party/SVT-AV1/Source/Lib/Codec/md_process.c", std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), "md_process.c");
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::size_t at = text.find("const uint8_t quantizer_to_qindex[64] = {");
+    REQUIRE(at != std::string::npos);
+    const std::size_t start = text.find('{', at) + 1;
+    const std::size_t end = text.find("};", start);
+    REQUIRE(end != std::string::npos);
+    const std::vector<int> ref = parseNumbers2(text.substr(start, end - start));
+    REQUIRE((int)ref.size() == 64);
+    for (int i = 0; i < 64; ++i) {
+        CHECK_EQ(resize::kQuantizerToQindex[i], (std::uint8_t)ref[i]);
+    }
+}
+
+TEST_CASE("lcgRand16 duplicates the reference header inline copy") {
+    // random.h:23-:31: the first draw from seed 34567 (resize.c:1334),
+    // hand-computed: state = state * 1103515245 + 12345; rand16 =
+    // (state / 65536) % 32768. The helper parameter defeats constant
+    // folding so the truncation is a runtime op (C4310).
+    auto trunc32 = [](std::uint64_t v) { return (std::uint32_t)v; };
+    std::uint32_t s = 34567;
+    const std::uint32_t next = trunc32(34567ULL * 1103515245ULL + 12345);
+    CHECK(resize::lcgRand16(&s) == (next / 65536) % 32768);
+    CHECK(s == next);
+}
+
+TEST_CASE("getSuperresDenomForQindex gates on the update type and the kf/arf enables") {
+    // The energy scan consumes the carrier's enhanced-picture fields; a
+    // constant 20x8 frame gives all-zero AC energies -> no-break denom 16.
+    resize::SuperresPcsCarrier pcs{};
+    std::vector<std::uint8_t> img(20 * 8, 40);
+    pcs.enhancedY = img.data();
+    pcs.enhancedWidth = 20;
+    pcs.enhancedHeight = 8;
+    pcs.enhancedYStride = 20;
+    resize::SuperresCfgCarrier cfg{};
+    cfg.superresMode = 0;  // no recode nudge
+    cfg.superresAutoSearchType = 0;
+
+    // Non intra-eligible frame (INTER, levels 0 -> LF): SCALE_NUMERATOR.
+    pcs.frameType = 1;
+    pcs.hierarchicalLevels = 0;
+    pcs.temporalLayerIndex = 1;
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1) == 8);
+    // KF with sr_kf disabled -> SCALE_NUMERATOR.
+    pcs.frameType = 0;
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 0, 1) == 8);
+    // KF enabled: the all-zero-energy scan path.
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1) == 16);
+    // ARF (levels 3, layer 0) with sr_arf enabled.
+    pcs.frameType = 1;
+    pcs.hierarchicalLevels = 3;
+    pcs.temporalLayerIndex = 0;
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1) == 16);
+    // ARF with sr_arf disabled -> SCALE_NUMERATOR.
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 0) == 8);
+    // recode-allowed nudge: superres_mode AUTO (4) + ALL (0) forces
+    // denom >= 9.
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1) == 16);
+    cfg.superresMode = 4;
+    CHECK(resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1) == 16);
+    // AUTO + DUAL keeps the nudge too (>= 9); the all-zero energies already
+    // give 16 so the nudge is invisible here - drive a 9-forcing case:
+    // energy[15] > 0 with the rest zero breaks at k = 16 -> 8, nudged to 9.
+    std::vector<std::uint8_t> img2(20 * 8, 0);
+    img2[0] = 255;  // nonzero block -> nonzero energies
+    pcs.enhancedY = img2.data();
+    cfg.superresMode = 4;
+    cfg.superresAutoSearchType = 1;
+    const std::uint8_t d1 = resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1);
+    CHECK(d1 >= 9);
+    // SOLO: no nudge.
+    cfg.superresAutoSearchType = 2;
+    const std::uint8_t d2 = resize::getSuperresDenomForQindex(&pcs, &cfg, 100, 1, 1);
+    CHECK(d2 <= 8);
+}
+
+TEST_CASE("calcSuperresParams routes every mode band") {
+    resize::SuperresPcsCarrier pcs{};
+    pcs.frameType = 0;
+    resize::SuperresCfgCarrier cfg{};
+    resize::SuperresOutCarrier out{};
+    out.superresDenom = 0xAA;
+
+    // allow_intrabc -> early return with the recode loops zeroed and the
+    // denom untouched (the reference returns before touching spr_params).
+    pcs.allowIntrabc = 1;
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(pcs.superresTotalRecodeLoop == 0);
+    CHECK(pcs.superresRecodeLoop == 0);
+    pcs.allowIntrabc = 0;
+
+    // SUPERRES_NONE -> SCALE_NUMERATOR.
+    cfg.superresMode = 0;
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(out.superresDenom == 8);
+
+    // SUPERRES_FIXED: KEY frame -> cfg_kf_denom; non-key -> cfg_denom.
+    cfg.superresMode = 1;
+    cfg.superresKfDenom = 12;
+    cfg.superresDenom = 10;
+    pcs.frameType = 0;  // KEY
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(out.superresDenom == 12);
+    pcs.frameType = 1;  // INTER
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(out.superresDenom == 10);
+
+    // SUPERRES_RANDOM: the LCG band [8, 16] from the caller-owned seed.
+    cfg.superresMode = 2;
+    std::uint32_t seed = 34567;
+    resize::calcSuperresParams(&pcs, cfg, &out, &seed);
+    CHECK(out.superresDenom >= 8);
+    CHECK(out.superresDenom <= 16);
+    CHECK(seed != 34567);  // consumed
+
+    // SUPERRES_QTHRESH: screen content tools -> SCALE_NUMERATOR regardless
+    // of q; otherwise the q <= qthresh band holds the numerator.
+    cfg.superresMode = 3;
+    pcs.allowScreenContentTools = 1;
+    pcs.pictureQp = 0;  // qindex 0 <= qthresh
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(out.superresDenom == 8);
+    pcs.allowScreenContentTools = 0;
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(out.superresDenom == 8);
+
+    // SUPERRES_AUTO_DUAL: denom != SCALE_NUMERATOR -> the two-loop band
+    // fills the denom array. A constant 20x8 picture gives all-zero AC
+    // energies -> denom 16 (pcs.picture_qp = 199 -> qindex 249 per the
+    // table; the q > qthresh band with qthresh 0 -> the energy scan runs)
+    // scan runs).
+    std::vector<std::uint8_t> img3(20 * 8, 40);
+    pcs.enhancedY = img3.data();
+    pcs.enhancedWidth = 20;
+    pcs.enhancedHeight = 8;
+    pcs.enhancedYStride = 20;
+    cfg.superresMode = 4;
+    cfg.superresAutoSearchType = 1;
+    pcs.pictureQp = 40;  // qindex(kQuantizerToQindex[40]) = 160
+    pcs.frameType = 0;  // KEY -> update type KF
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(pcs.superresTotalRecodeLoop == 2);
+    CHECK(pcs.superresDenomArray[0] == 16);
+    CHECK(pcs.superresDenomArray[1] == 8);
+    CHECK(out.superresDenom == 16);
+}
+
+TEST_CASE("calcSuperresParams AUTO_ALL fills the whole denom array for KF and ARF") {
+    resize::SuperresPcsCarrier pcs{};
+    pcs.frameType = 0;  // KEY
+    pcs.pictureQp = 40;  // qindex(kQuantizerToQindex[40]) = 160
+    // A constant picture: all-zero AC energies -> the energy scan denom is
+    // the no-break 16.
+    std::vector<std::uint8_t> img4(20 * 8, 40);
+    pcs.enhancedY = img4.data();
+    pcs.enhancedWidth = 20;
+    pcs.enhancedHeight = 8;
+    pcs.enhancedYStride = 20;
+    resize::SuperresCfgCarrier cfg{};
+    cfg.superresMode = 4;
+    cfg.superresAutoSearchType = 0;  // ALL
+    resize::SuperresOutCarrier out{};
+    resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+    CHECK(pcs.superresTotalRecodeLoop == 9);
+    for (std::uint32_t i = 0; i < 8; ++i) {
+        CHECK(pcs.superresDenomArray[i] == 9 + i);
+    }
+    CHECK(pcs.superresDenomArray[8] == 8);
+    CHECK(out.superresDenom == 9);
+    // ARF frames take the same path.
+    pcs.frameType = 1;
+    pcs.hierarchicalLevels = 3;
+    pcs.temporalLayerIndex = 0;
+    resize::SuperresOutCarrier out2{};
+    resize::calcSuperresParams(&pcs, cfg, &out2, nullptr);
+    CHECK(pcs.superresTotalRecodeLoop == 9);
+    // LF frames (levels 0) are not eligible: no array fill, recode loop 0.
+    pcs.hierarchicalLevels = 0;
+    pcs.temporalLayerIndex = 1;
+    resize::SuperresOutCarrier out3{};
+    resize::calcSuperresParams(&pcs, cfg, &out3, nullptr);
+    CHECK(pcs.superresTotalRecodeLoop == 0);
+}
