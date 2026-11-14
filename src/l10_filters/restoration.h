@@ -243,6 +243,7 @@ struct SaverCm {
     std::int32_t subsamplingX;
     std::int32_t subsamplingY;
     std::int32_t bitDepth;
+    std::int32_t useHighbd; // cm->use_highbitdepth
 };
 
 // The svt_av1_upscale_normative_rows call-site wall (super_res.c, the
@@ -422,6 +423,39 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
     std::int32_t highbd, std::int32_t bit_depth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
     std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr,
     HighbdWienerConvolveFn highbd_convolve = nullptr);
+
+// ---------------------------------------------------------------------------
+// RS4 (A8E): the per-plane stripe walk + the frame entry
+// (restoration.c:1591-:1682).
+// ---------------------------------------------------------------------------
+
+// The threaded Yv12BufferConfig surface of
+// svt_av1_loop_restoration_save_boundary_lines: per-plane buffer + stride
+// and the is_uv-indexed crop dims.
+struct SaverFrame {
+    std::uint8_t* buf[3];
+    std::int32_t stride[3];
+    std::int32_t cropWidth[2];
+    std::int32_t cropHeight[2];
+};
+
+// svt_aom_save_tile_row_boundary_lines (restoration.c:1591-:1662): the
+// stripe walk - stripe_height = PROC_UNIT >> ss_y, offset UNIT_OFFSET >>
+// ss_y; per stripe, rel_y0/y1 clamped to the tile rect (whole_frame_rect
+// over the SaverCm frm_size fields); the deblock walk (after_cdef = 0)
+// saves the internal boundaries through the deblock saver (the scaled
+// path through the threaded upscale wall) and skips the frame edges; the
+// CDEF walk (after_cdef = 1) row-duplicates ONLY the frame edges
+// (frame_stripe 0 above, y1 == plane_height below).
+void saveTileRowBoundaryLines(std::uint8_t* src, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, std::int32_t use_highbd, std::int32_t plane, const SaverCm* cm,
+    std::int32_t after_cdef, RestorationStripeBoundaries* boundaries, UpscaleNormativeRowsFn upscale_rows);
+
+// svt_av1_loop_restoration_save_boundary_lines (restoration.c:1667-:1682):
+// the 3-plane walk; boundaries[p] is the rst_info[p].boundaries of the
+// reference (threaded; the alloc wall stays parked).
+void loopRestorationSaveBoundaryLines(const SaverFrame* frame, const SaverCm* cm, std::int32_t after_cdef,
+    RestorationStripeBoundaries* boundaries[3], UpscaleNormativeRowsFn upscale_rows);
 
 // ---------------------------------------------------------------------------
 // RS3 (A8E): the boundary-line savers (restoration.c:1492-:1589).

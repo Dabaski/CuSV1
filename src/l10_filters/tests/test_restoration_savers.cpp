@@ -18,6 +18,268 @@ namespace {
 constexpr std::int32_t kExtra = l10_filters::restoration::restorationExtraHorz; // 4
 constexpr std::int32_t kCtx = l10_filters::restoration::restorationCtxVert; // 2
 
+// ---------------------------------------------------------------------------
+// RS4: save_tile_row_boundary_lines (restoration.c:1591-:1662) +
+// svt_av1_loop_restoration_save_boundary_lines (:1667-:1682).
+// ---------------------------------------------------------------------------
+
+// the test-side stand-in for svt_av1_upscale_normative_rows (only reached
+// on the scaled path): row-fill a marker pattern and record.
+struct UpRec4 {
+    const std::uint8_t* src;
+    std::int32_t srcStride;
+    std::int32_t rows;
+    std::int32_t subX;
+    int calls;
+} g_upRec4{};
+
+void upscaleStandIn4(const std::uint8_t* src, std::int32_t srcStride, std::uint8_t* dst, std::int32_t dstStride,
+    std::int32_t rows, std::int32_t subX, std::int32_t bitDepth, std::int32_t useHighbd) {
+    (void)bitDepth;
+    (void)useHighbd;
+    for (std::int32_t r = 0; r < rows; ++r)
+        for (std::int32_t c = 0; c < 64; ++c) dst[r * dstStride + c] = static_cast<std::uint8_t>(90 + r);
+    g_upRec4.src = src;
+    g_upRec4.srcStride = srcStride;
+    g_upRec4.rows = rows;
+    g_upRec4.subX = subX;
+    ++g_upRec4.calls;
+}
+
+// save_tile_row_boundary_lines, deblock path (after_cdef = 0), luma: for
+// an 80-high frame the walk saves the BELOW boundary of stripe 0 (src rows
+// y1 = 56,57) and the ABOVE boundary of stripe 1 (src rows y0 - 2 = 54,55);
+// the frame-edge stripes save nothing.
+TEST_CASE("saveTileRowBoundaryLines deblock walk luma") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t sw = 12, sh = 80, ss = 32;
+    std::vector<std::uint8_t> src((sh + 6) * ss, 0xEF);
+    std::uint8_t* sp = src.data() + 3 * ss;
+    for (std::int32_t r = 0; r < sh; ++r)
+        for (std::int32_t c = 0; c < sw; ++c) sp[r * ss + c] = static_cast<std::uint8_t>(10 + 2 * r + c);
+
+    const std::int32_t bs = 24;
+    std::vector<std::uint8_t> above(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> below(8 * bs + 32, 0xCD);
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bs, 0};
+
+    R::SaverCm cm{};
+    cm.frameWidth = sw;
+    cm.frameHeight = sh;
+    cm.superresUpscaledWidth = sw; // unscaled
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+
+    R::saveTileRowBoundaryLines(sp, ss, sw, sh, 0, 0, &cm, 0, &rsb, nullptr);
+
+    // stripe 0 below: deblocked rows 56,57 saved into below at stripe 0
+    std::uint8_t* bd0 = below.data() + kExtra;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(bd0[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * (56 + r) + c));
+    // stripe 1 above: rows 54,55 at CTX*1 rows down
+    std::uint8_t* bd1 = above.data() + kExtra + kCtx * bs;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(bd1[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * (54 + r) + c));
+    // the frame-edge boundaries were NOT saved by the deblock walk
+    CHECK(above[0] == 0xCD);
+    CHECK(below[8 * bs + 31] == 0xCD);
+}
+
+// the CDEF walk (after_cdef = 1) on the same frame: ONLY the frame-edge
+// boundaries get the cdef row duplication (above[stripe 0] = row 0,
+// below[stripe 1] = row 79); the internal boundaries are left to the
+// pre-CDEF deblock pass.
+TEST_CASE("saveTileRowBoundaryLines cdef walk edge duplication") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t sw = 12, sh = 80, ss = 32;
+    std::vector<std::uint8_t> src((sh + 6) * ss, 0xEF);
+    std::uint8_t* sp = src.data() + 3 * ss;
+    for (std::int32_t r = 0; r < sh; ++r)
+        for (std::int32_t c = 0; c < sw; ++c) sp[r * ss + c] = static_cast<std::uint8_t>(10 + 2 * r + c);
+
+    const std::int32_t bs = 24;
+    std::vector<std::uint8_t> above(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> below(8 * bs + 32, 0xCD);
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bs, 0};
+
+    R::SaverCm cm{};
+    cm.frameWidth = sw;
+    cm.frameHeight = sh;
+    cm.superresUpscaledWidth = sw;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+
+    R::saveTileRowBoundaryLines(sp, ss, sw, sh, 0, 0, &cm, 1, &rsb, nullptr);
+
+    std::uint8_t* ac0 = above.data() + kExtra;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(ac0[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * 0 + c));
+    std::uint8_t* bc1 = below.data() + kExtra + kCtx * bs;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(bc1[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * (sh - 1) + c));
+    // the internal boundaries untouched (the pre-CDEF pass owns them)
+    std::uint8_t* bd1 = above.data() + kExtra + kCtx * bs;
+    std::uint8_t* bd0 = below.data() + kExtra;
+    for (std::int32_t c = 0; c < bs; ++c) {
+        CHECK(bd1[c] == 0xCD);
+        CHECK(bd0[c] == 0xCD);
+    }
+}
+
+// save_tile_row_boundary_lines, chroma plane with ss_y = 1: stripe height
+// 32, offset 4; the whole_frame_rect bottom is the subsampled height.
+TEST_CASE("saveTileRowBoundaryLines deblock walk chroma ss 1") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t sw = 6, sh = 40, ss = 24; // chroma of an 80-high 4:2:0 frame
+    std::vector<std::uint8_t> src((sh + 6) * ss, 0xEF);
+    std::uint8_t* sp = src.data() + 3 * ss;
+    for (std::int32_t r = 0; r < sh; ++r)
+        for (std::int32_t c = 0; c < sw; ++c) sp[r * ss + c] = static_cast<std::uint8_t>(10 + 2 * r + c);
+
+    const std::int32_t bs = 24;
+    std::vector<std::uint8_t> above(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> below(8 * bs + 32, 0xCD);
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bs, 0};
+
+    R::SaverCm cm{};
+    cm.frameWidth = 12;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 12;
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+
+    R::saveTileRowBoundaryLines(sp, ss, sw, sh, 0, 2, &cm, 0, &rsb, nullptr);
+
+    // stripe 0: y0 0, y1 = min(32 - 4, 40) = 28 < plane_height 40 -> below
+    // saved at row 28
+    std::uint8_t* bd0 = below.data() + kExtra;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(bd0[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * (28 + r) + c));
+    // stripe 1: y0 = 32 - 4 = 28; y1 = min(64 - 4, 40) = 40 -> below not
+    // saved (y1 == plane_height); above saved at y0 - 2 = 26
+    std::uint8_t* bd1 = above.data() + kExtra + kCtx * bs;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < sw; ++c)
+            CHECK(bd1[r * bs + c] == static_cast<std::uint8_t>(10 + 2 * (26 + r) + c));
+}
+
+// the SCALED deblock walk (after_cdef = 0): the internal boundaries route
+// through the threaded upscale wall; the frame-edge stripes save nothing
+// (the deblock walk skips frame_stripe 0 above and the y1 == plane_height
+// below).
+TEST_CASE("saveTileRowBoundaryLines scaled deblock threads the upscale wall") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t sw = 12, sh = 80, ss = 32;
+    std::vector<std::uint8_t> src((sh + 6) * ss, 0xEF);
+    std::uint8_t* sp = src.data() + 3 * ss;
+    for (std::int32_t r = 0; r < sh; ++r)
+        for (std::int32_t c = 0; c < sw; ++c) sp[r * ss + c] = static_cast<std::uint8_t>(10 + 2 * r + c);
+
+    const std::int32_t bs = 24;
+    std::vector<std::uint8_t> above(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> below(8 * bs + 32, 0xCD);
+    R::RestorationStripeBoundaries rsb{above.data(), below.data(), bs, 0};
+
+    R::SaverCm cm{};
+    cm.frameWidth = 9; // scaled
+    cm.frameHeight = sh;
+    cm.superresUpscaledWidth = 12;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.bitDepth = 8;
+
+    g_upRec4 = {};
+    R::saveTileRowBoundaryLines(sp, ss, sw, sh, 0, 0, &cm, 0, &rsb, &upscaleStandIn4);
+
+    // the two internal boundaries: stripe 0 below (rows 56,57) and
+    // stripe 1 above (rows 54,55) through the upscale wall
+    CHECK(g_upRec4.calls == 2);
+    CHECK(g_upRec4.rows == 2);
+    CHECK(g_upRec4.subX == 0);
+    CHECK(g_upRec4.srcStride == ss);
+    CHECK(g_upRec4.src == sp + 54 * ss); // the last call
+    std::uint8_t* bd1 = above.data() + kExtra + kCtx * bs;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < 12; ++c)
+            CHECK(bd1[r * bs + c] == static_cast<std::uint8_t>(90 + r));
+    // the below boundary rows too (the first call's output)
+    std::uint8_t* bd0 = below.data() + kExtra;
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < 12; ++c)
+            CHECK(bd0[r * bs + c] == static_cast<std::uint8_t>(90 + r));
+    // the frame-edge CDEF boundaries were NOT touched (the deblock walk
+    // skips them)
+    CHECK(above[0] == 0xCD);
+    CHECK(below[8 * bs + 31] == 0xCD);
+}
+
+// svt_av1_loop_restoration_save_boundary_lines (:1667-:1682): the 3-plane
+// walk - per-plane buffers + strides + crop dims from the threaded frame
+// carrier.
+TEST_CASE("loopRestorationSaveBoundaryLines three planes") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t ss = 32, cs = 24;
+    std::vector<std::uint8_t> yBuf((80 + 6) * ss, 0xEF);
+    std::vector<std::uint8_t> uBuf((40 + 6) * cs, 0xEF);
+    std::vector<std::uint8_t> vBuf((40 + 6) * cs, 0xEF);
+
+    R::SaverFrame frame{};
+    frame.buf[0] = yBuf.data() + 3 * ss;
+    frame.buf[1] = uBuf.data() + 3 * cs;
+    frame.buf[2] = vBuf.data() + 3 * cs;
+    frame.stride[0] = ss;
+    frame.stride[1] = cs;
+    frame.stride[2] = cs;
+    frame.cropWidth[0] = 12;
+    frame.cropWidth[1] = 6;
+    frame.cropHeight[0] = 80;
+    frame.cropHeight[1] = 40;
+
+    R::SaverCm cm{};
+    cm.frameWidth = 12;
+    cm.frameHeight = 80;
+    cm.superresUpscaledWidth = 12;
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+
+    const std::int32_t bs = 24;
+    std::vector<std::uint8_t> a0(8 * bs + 32, 0xCD), b0(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> a1(8 * bs + 32, 0xCD), b1(8 * bs + 32, 0xCD);
+    std::vector<std::uint8_t> a2(8 * bs + 32, 0xCD), b2(8 * bs + 32, 0xCD);
+    R::RestorationStripeBoundaries bda[3] = {{a0.data(), b0.data(), bs, 0}, {a1.data(), b1.data(), bs, 0},
+        {a2.data(), b2.data(), bs, 0}};
+    R::RestorationStripeBoundaries* bd[3] = {&bda[0], &bda[1], &bda[2]};
+
+    R::loopRestorationSaveBoundaryLines(&frame, &cm, 0, bd, nullptr);
+
+    // luma stripe 0 below = rows 56,57 of the luma plane
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < 12; ++c)
+            CHECK(bda[0].stripe_boundary_below[kExtra + r * bs + c] ==
+                yBuf.data()[3 * ss + (56 + r) * ss + c]);
+    // chroma plane 1 stripe 0 below = rows 28,29 of the chroma plane
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < 6; ++c)
+            CHECK(bda[1].stripe_boundary_below[kExtra + r * bs + c] ==
+                uBuf.data()[3 * cs + (28 + r) * cs + c]);
+    // plane 2 mirrors plane 1
+    for (std::int32_t r = 0; r < 2; ++r)
+        for (std::int32_t c = 0; c < 6; ++c)
+            CHECK(bda[2].stripe_boundary_below[kExtra + r * bs + c] ==
+                vBuf.data()[3 * cs + (28 + r) * cs + c]);
+}
+
+// extend_lines (restoration.c:1492-:1505), lowbd: per row, the extend
+
 l10_filters::restoration::SaverCm unscaledCm() {
     l10_filters::restoration::SaverCm cm{};
     cm.frameWidth = 12;

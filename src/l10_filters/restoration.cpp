@@ -1137,6 +1137,120 @@ void saveDeblockBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, st
     extendLines(bdry_rows, upscaled_width, restorationCtxVert, bdry_stride, restorationExtraHorz, use_highbd);
 }
 
+// ---------------------------------------------------------------------------
+// RS4: save_tile_row_boundary_lines + the frame walk
+// (restoration.c:1591-:1682).
+// ---------------------------------------------------------------------------
+
+// whole_frame_rect over the SaverCm frm_size fields (the reference reads
+// &cm->frm_size; the SaverCm carry mirrors the landed FrameSize fields).
+namespace {
+Av1PixelRect saverWholeFrameRect(const SaverCm* cm, std::int32_t sub_x, std::int32_t sub_y, std::int32_t is_uv) {
+    Av1PixelRect rect;
+    const std::int32_t ss_x = is_uv && sub_x;
+    const std::int32_t ss_y = is_uv && sub_y;
+    rect.top = 0;
+    rect.bottom = roundPowerOfTwoI32(cm->frameHeight, ss_y);
+    rect.left = 0;
+    rect.right = roundPowerOfTwoI32(cm->superresUpscaledWidth, ss_x);
+    return rect;
+}
+} // namespace
+
+// svt_aom_save_tile_row_boundary_lines (restoration.c:1591-:1662). 1:1.
+void saveTileRowBoundaryLines(std::uint8_t* src, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, std::int32_t use_highbd, std::int32_t plane, const SaverCm* cm,
+    std::int32_t after_cdef, RestorationStripeBoundaries* boundaries, UpscaleNormativeRowsFn upscale_rows) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+    const std::int32_t stripe_height = restorationProcUnitSize >> ss_y;
+    const std::int32_t stripe_off = restorationUnitOffset >> ss_y;
+
+    // Get the tile rectangle, with height rounded up to the next multiple of 8
+    // luma pixels (only relevant for the bottom tile of the frame)
+    const Av1PixelRect tile_rect = saverWholeFrameRect(cm, cm->subsamplingX, cm->subsamplingY, is_uv);
+    const std::int32_t stripe0 = 0;
+
+    const std::int32_t plane_height = roundPowerOfTwoI32(cm->frameHeight, ss_y);
+
+    for (std::int32_t tile_stripe = 0;; ++tile_stripe) {
+        const std::int32_t rel_y0 = std::max(0, tile_stripe * stripe_height - stripe_off);
+        const std::int32_t y0 = tile_rect.top + rel_y0;
+        if (y0 >= tile_rect.bottom) {
+            break;
+        }
+
+        const std::int32_t rel_y1 = (tile_stripe + 1) * stripe_height - stripe_off;
+        const std::int32_t y1 = std::min(tile_rect.top + rel_y1, tile_rect.bottom);
+
+        const std::int32_t frame_stripe = stripe0 + tile_stripe;
+
+        std::int32_t use_deblock_above, use_deblock_below;
+        // In this case, we should only use CDEF pixels at the top
+        // and bottom of the frame as a whole; internal tile boundaries
+        // can use deblocked pixels from adjacent tiles for context.
+        use_deblock_above = (frame_stripe > 0);
+        use_deblock_below = (y1 < plane_height);
+
+        if (!after_cdef) {
+            // Save deblocked context where needed.
+            if (use_deblock_above) {
+                saveDeblockBoundaryLines(src,
+                    src_stride,
+                    src_width,
+                    src_height,
+                    cm,
+                    plane,
+                    y0 - restorationCtxVert,
+                    frame_stripe,
+                    use_highbd,
+                    1,
+                    boundaries,
+                    upscale_rows);
+            }
+            if (use_deblock_below) {
+                saveDeblockBoundaryLines(
+                    src, src_stride, src_width, src_height, cm, plane, y1, frame_stripe, use_highbd, 0, boundaries,
+                    upscale_rows);
+            }
+        } else {
+            // Save CDEF context where needed. Note that we need to save the CDEF
+            // context for a particular boundary iff we *didn't* save deblocked
+            // context for that boundary.
+            //
+            // In addition, we need to save copies of the outermost line within
+            // the tile, rather than using data from outside the tile.
+            if (!use_deblock_above) {
+                saveCdefBoundaryLines(
+                    src, src_stride, src_width, cm, plane, y0, frame_stripe, use_highbd, 1, boundaries);
+            }
+            if (!use_deblock_below) {
+                saveCdefBoundaryLines(
+                    src, src_stride, src_width, cm, plane, y1 - 1, frame_stripe, use_highbd, 0, boundaries);
+            }
+        }
+    }
+}
+
+// svt_av1_loop_restoration_save_boundary_lines (restoration.c:1667-:1682).
+// 1:1; the REAL_PTR fold is the port's real-address convention (the frame
+// carrier holds real plane pointers; element strides).
+void loopRestorationSaveBoundaryLines(const SaverFrame* frame, const SaverCm* cm, std::int32_t after_cdef,
+    RestorationStripeBoundaries* boundaries[3], UpscaleNormativeRowsFn upscale_rows) {
+    const std::int32_t use_highbd = cm->useHighbd;
+    for (std::int32_t p = 0; p < 3; ++p) {
+        const std::int32_t is_uv = p > 0;
+        const std::int32_t crop_width = frame->cropWidth[is_uv];
+        const std::int32_t crop_height = frame->cropHeight[is_uv];
+        std::uint8_t* src_buf = frame->buf[p];
+        const std::int32_t src_stride = frame->stride[is_uv];
+
+        saveTileRowBoundaryLines(
+            src_buf, src_stride, crop_width, crop_height, use_highbd, p, cm, after_cdef, boundaries[p],
+            upscale_rows);
+    }
+}
+
 // save_cdef_boundary_lines (restoration.c:1561-:1589). 1:1; the same hbd
 // alias convention as the deblock saver.
 void saveCdefBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
