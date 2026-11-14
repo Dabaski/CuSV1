@@ -490,6 +490,11 @@ struct InterInjectedCandidate {
     std::int32_t maskType;          // block_mi.interinter_comp.mask_type
     std::int32_t transformType;     // cand->transform_type[0]
     std::int32_t transformTypeUv;   // cand->transform_type_uv
+    // A4E-2 extension: the fields inj_non_simple_modes writes/reads
+    // (mode_decision.c:919/:931-:932/:946-:947).
+    std::int32_t interintraMode;    // block_mi.interintra_mode
+    std::int32_t useWedgeInterintra;  // block_mi.use_wedge_interintra
+    std::int32_t wmTypeL0;          // cand->wm_params_l0.wmtype (:947 AFFINE)
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls

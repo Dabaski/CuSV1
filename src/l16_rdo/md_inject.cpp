@@ -33,6 +33,118 @@ inline std::int32_t mvY(std::int32_t packed) {
 }  // namespace
 
 // ---------------------------------------------------------------------------
+// A4E-2: warped_motion_mode_allowed (mode_decision.c:222-226) +
+// inj_non_simple_modes (:892-1004).
+// ---------------------------------------------------------------------------
+
+// warped_motion_mode_allowed (:222-226, verbatim; the walls thread as the
+// two flags + the neighbour count; has_overlappable_candidates is
+// adaptive_mv_pred.h:47-49, neighbours != 0).
+bool warpedMotionModeAllowed(bool allowWarpedMotion, std::uint32_t overlappableNeighbors, BlockSize bsize,
+                             std::uint8_t wmEnabled) {
+    return allowWarpedMotion && (overlappableNeighbors != 0) &&
+        (blockSizeWide[bsize] >= 8) && (blockSizeHigh[bsize] >= 8) && wmEnabled;
+}
+
+// inj_non_simple_modes (:892-1004, verbatim over the carriers; the three
+// picture-buffer walls thread per the InjNsWalls contract in md_inject.h).
+void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
+                       bool enableIi, bool enableWm, bool enableObmc, const InjNsCtrls& ctrls,
+                       const RefPruningCtrls& pruning, const RefFilteringRes filtering, InjNsWalls& walls) {
+    // index of simple translation candidate (to be used to copy cand info for
+    // other modes); assumes the simple trans cand is the previously injected
+    // candidate (:894-897)
+    const std::uint32_t simpleTransCandIdx = *candTotCnt - 1;
+    const InterInjectedCandidate simpleTransCand = candArray[simpleTransCandIdx];
+
+    // The candidate count to be used to track number of inj cands, and the
+    // index of fast_cand_array for new candidates (:900)
+    std::uint32_t candCount = *candTotCnt;
+
+    const std::uint8_t listIdx = getListIdx((MvReferenceFrame)simpleTransCand.refFrame[0]);   // :903
+    const std::uint8_t refIdx = getRefFrameIdx((MvReferenceFrame)simpleTransCand.refFrame[0]); // :904
+
+    // INJECT INTER-INTRA (:906-935)
+    const std::int32_t simpleRf[2] = {simpleTransCand.refFrame[0], simpleTransCand.refFrame[1]};
+    const bool isIiAllowed =
+        isValidUnipredRef(pruning, filtering, kInterIntraGroupInj, listIdx, refIdx) &&
+        isInterintraAllowed(ctrls.iiEnabled, ctrls.interIntraCfg, ctrls.bsize,
+                            (PredictionMode)simpleTransCand.mode, simpleRf);
+    if (enableIi && isIiAllowed) {
+        InterInjectedCandidate* cand = &candArray[candCount];  // :913
+        *cand = simpleTransCand;                               // :914
+        walls.iiSearchCalled = true;                           // :916 the wall (writes parked)
+        cand->isInterintraUsed = 1;                            // :917
+        cand->refFrame[1] = INTRA_FRAME_MV;                    // :918
+        const std::int32_t iiMode = cand->interintraMode;      // :919 (the wall's write)
+        incMdCandCntA4e(candCount, maxCanCount);               // :920
+        // if ii_wedge_mode is 1, then inject wedge/non-wedge as separate
+        // candidates; OW, only inject the best (above) (:922-924)
+        const std::uint8_t iiWedgeMode =
+            ctrls.shape == PART_N_MD ? ctrls.wedgeModeSq : ctrls.wedgeModeNsq;
+        if (iiWedgeMode == 1) {  // :925
+            cand = &candArray[candCount];  // :926
+            *cand = simpleTransCand;       // :927
+            cand->isInterintraUsed = 1;    // :929
+            cand->refFrame[1] = INTRA_FRAME_MV;   // :930
+            cand->interintraMode = iiMode;        // :931
+            cand->useWedgeInterintra = 0;         // :932
+            incMdCandCntA4e(candCount, maxCanCount);  // :933
+        }
+    }
+
+    // INJECT WARP (:937-970; CONFIG_ENABLE_OBMC = 1 under the pinned build)
+    const bool isWarpAllowed =
+        warpedMotionModeAllowed(ctrls.allowWarpedMotion, ctrls.overlappableNeighbors, ctrls.bsize,
+                                ctrls.wmEnabled) &&
+        isValidUnipredRef(pruning, filtering, kWarpGroupInj, listIdx, refIdx);  // :939-940
+    if (enableWm && isWarpAllowed) {  // :941
+        InterInjectedCandidate* cand = &candArray[candCount];  // :942
+        *cand = simpleTransCand;                               // :943
+        cand->isInterintraUsed = 0;                            // :945
+        cand->motionMode = WARPED_CAUSAL;                      // :946
+        cand->wmTypeL0 = AFFINE_TT;                            // :947
+        std::uint8_t motionModeValid = 1;                      // :949
+        if (cand->mode == NEWMV_PM && ctrls.wmRefineIters && ctrls.wmRefineLevel == 0) {  // :950
+            // Perform refinement; if refinement is off, then MV is valid,
+            // since it's been checked above (:951)
+            motionModeValid = walls.wmRefineValid;             // :952 the wall
+        }
+        if (motionModeValid) {                                 // :955
+            motionModeValid = walls.wmParamsValid;             // :956 the wall
+        }
+        if (motionModeValid) {                                 // :967
+            incMdCandCntA4e(candCount, maxCanCount);           // :968
+        }
+    }
+
+    // INJECT OBMC (:972-997)
+    const bool isObmcAllowed =
+        isValidUnipredRef(pruning, filtering, kObmcGroupInj, listIdx, refIdx) &&  // :973
+        (obmcMotionModeAllowed(
+             ObmcCtrlsCarrier{ctrls.obmcEnabled, ctrls.obmcMaxBlkSize, ctrls.obmcTransFaceOff},
+             ctrls.isMotionModeSwitchable, ctrls.forceIntegerMv, ctrls.gmTypeRf0,
+             ctrls.overlappableNeighbors, ctrls.bsize, 0,
+             (MvReferenceFrame)simpleTransCand.refFrame[1],
+             (PredictionMode)simpleTransCand.mode) == OBMC_CAUSAL);  // :974-980
+    if (enableObmc && isObmcAllowed) {  // :981
+        InterInjectedCandidate* cand = &candArray[candCount];  // :982
+        *cand = simpleTransCand;                               // :983
+        cand->isInterintraUsed = 0;                            // :985
+        cand->motionMode = OBMC_CAUSAL;                        // :986
+        std::uint8_t motionModeValid = 1;                      // :988
+        if (cand->mode == NEWMV_PM && ctrls.obmcRefineLevel == 0) {  // :989
+            motionModeValid = walls.obmcRefineValid;           // :991 the wall
+        }
+        if (motionModeValid) {                                 // :994
+            incMdCandCntA4e(candCount, maxCanCount);           // :995
+        }
+    }
+
+    *candTotCnt = candCount;  // :1003
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

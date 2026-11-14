@@ -421,3 +421,340 @@ TEST_CASE("l16_rdo injCompModes injects DIST/DIFF/WEDGE copies of the avg candid
         CHECK(cands[6].compoundType == kPoison);
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-2: warped_motion_mode_allowed + inj_non_simple_modes.
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo warpedMotionModeAllowed gates on size, neighbours, flags") {
+    // mode_decision.c:222-226: allow_warped_motion && overlappable != 0 &&
+    // bwidth >= 8 && bheight >= 8 && wm_ctrls.enabled.
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 1, l16_rdo::BLOCK_8X8, 1) == true);
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 0, l16_rdo::BLOCK_8X8, 1) == false);  // no neighbours
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 1, l16_rdo::BLOCK_8X8, 0) == false);  // wm off
+    CHECK(l16_rdo::warpedMotionModeAllowed(false, 1, l16_rdo::BLOCK_8X8, 1) == false);  // hdr off
+    // 4x4: bwidth 4 < 8 -> false; 8x4 rect: bheight 4 < 8 -> false.
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 1, l16_rdo::BLOCK_4X4, 1) == false);
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 1, l16_rdo::BLOCK_8X4, 1) == false);
+    // 8x8 is the smallest passing geometry.
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 3, l16_rdo::BLOCK_8X8, 1) == true);
+    CHECK(l16_rdo::warpedMotionModeAllowed(true, 1, l16_rdo::BLOCK_16X16, 1) == true);
+}
+
+TEST_CASE("l16_rdo injNonSimpleModes injects II/wedge/WARP/OBMC copies") {
+    // The oracle: the test-side transcription of mode_decision.c:892-1004.
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 bool enableIi, bool enableWm, bool enableObmc, const l16_rdo::InjNsCtrls& ctrls,
+                                 const l16_rdo::RefPruningCtrls& pruning, const l16_rdo::RefFilteringRes filtering,
+                                 const l16_rdo::InjNsWalls& walls) {
+            std::uint32_t candCount = total;
+            const std::uint32_t simpleIdx = total - 1;
+            const InterInjectedCandidate simple = cands[simpleIdx];
+            const std::uint8_t listIdx = l16_rdo::getListIdx((l16_rdo::MvReferenceFrame)simple.refFrame[0]);
+            const std::uint8_t refIdx = l16_rdo::getRefFrameIdx((l16_rdo::MvReferenceFrame)simple.refFrame[0]);
+            // :906-935 INTER-INTRA
+            const bool isIiAllowed =
+                l16_rdo::isValidUnipredRef(pruning, filtering, 9 /* INTER_INTRA_GROUP */, listIdx, refIdx) &&
+                l16_rdo::isInterintraAllowed(ctrls.iiEnabled, ctrls.interIntraCfg, ctrls.bsize,
+                                             (l16_rdo::PredictionMode)simple.mode, simple.refFrame);
+            if (enableIi && isIiAllowed) {
+                cands[candCount] = simple;
+                (void)walls.iiSearchCalled;  // the wall's candidate writes park
+                cands[candCount].isInterintraUsed = 1;
+                cands[candCount].refFrame[1] = l16_rdo::INTRA_FRAME_MV;
+                const std::int32_t iiMode = cands[candCount].interintraMode;  // :919 (the wall's write)
+                if (candCount + 1 < maxCanCount) candCount++;
+                const std::uint8_t iiWedgeMode =
+                    ctrls.shape == l16_rdo::PART_N_MD ? ctrls.wedgeModeSq : ctrls.wedgeModeNsq;
+                if (iiWedgeMode == 1) {
+                    cands[candCount] = simple;
+                    cands[candCount].isInterintraUsed = 1;
+                    cands[candCount].refFrame[1] = l16_rdo::INTRA_FRAME_MV;
+                    cands[candCount].interintraMode = iiMode;
+                    cands[candCount].useWedgeInterintra = 0;
+                    if (candCount + 1 < maxCanCount) candCount++;
+                }
+            }
+            // :937-970 WARP
+            const bool isWarpAllowed =
+                l16_rdo::warpedMotionModeAllowed(ctrls.allowWarpedMotion, ctrls.overlappableNeighbors,
+                                                 ctrls.bsize, ctrls.wmEnabled) &&
+                l16_rdo::isValidUnipredRef(pruning, filtering, 7 /* WARP_GROUP */, listIdx, refIdx);
+            if (enableWm && isWarpAllowed) {
+                cands[candCount] = simple;
+                cands[candCount].isInterintraUsed = 0;
+                cands[candCount].motionMode = 2;  // WARPED_CAUSAL
+                cands[candCount].wmTypeL0 = 3;    // AFFINE
+                std::uint8_t motionModeValid = 1;
+                if (cands[candCount].mode == l16_rdo::NEWMV_PM && ctrls.wmRefineIters &&
+                    ctrls.wmRefineLevel == 0) {
+                    motionModeValid = walls.wmRefineValid;
+                }
+                if (motionModeValid) {
+                    motionModeValid = walls.wmParamsValid;
+                }
+                if (motionModeValid) {
+                    if (candCount + 1 < maxCanCount) candCount++;
+                }
+            }
+            // :972-997 OBMC
+            const bool isObmcAllowed =
+                l16_rdo::isValidUnipredRef(pruning, filtering, 8 /* OBMC_GROUP */, listIdx, refIdx) &&
+                (l16_rdo::obmcMotionModeAllowed(
+                     l16_rdo::ObmcCtrlsCarrier{ctrls.obmcEnabled, ctrls.obmcMaxBlkSize, ctrls.obmcTransFaceOff},
+                     ctrls.isMotionModeSwitchable, ctrls.forceIntegerMv, ctrls.gmTypeRf0,
+                     ctrls.overlappableNeighbors, ctrls.bsize, 0, (l16_rdo::MvReferenceFrame)simple.refFrame[1],
+                     (l16_rdo::PredictionMode)simple.mode) == l16_rdo::OBMC_CAUSAL);
+            if (enableObmc && isObmcAllowed) {
+                cands[candCount] = simple;
+                cands[candCount].isInterintraUsed = 0;
+                cands[candCount].motionMode = 1;  // OBMC_CAUSAL
+                std::uint8_t motionModeValid = 1;
+                if (cands[candCount].mode == l16_rdo::NEWMV_PM && ctrls.obmcRefineLevel == 0) {
+                    motionModeValid = walls.obmcRefineValid;
+                }
+                if (motionModeValid) {
+                    if (candCount + 1 < maxCanCount) candCount++;
+                }
+            }
+            return candCount;
+        }
+    };
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    // The simple-translation candidate (the previously injected candidate):
+    // unipred LAST, NEARESTMV. Poisoned interintra fields stand in for the
+    // parked inter_intra_search wall's writes.
+    l16_rdo::InjNsCtrls ctrls;
+    ctrls.bsize = l16_rdo::BLOCK_16X16;
+    ctrls.shape = l16_rdo::PART_N_MD;
+    ctrls.iiEnabled = 1;
+    ctrls.interIntraCfg = 1;
+    ctrls.wedgeModeSq = 1;
+    ctrls.wedgeModeNsq = 0;
+    ctrls.wmUseForMvp = 0;
+    ctrls.wmRefineLevel = 0;
+    ctrls.wmRefineIters = 0;
+    ctrls.obmcEnabled = 1;
+    ctrls.obmcMaxBlkSize = 64;
+    ctrls.obmcTransFaceOff = 0;
+    ctrls.obmcRefineLevel = 1;
+    ctrls.isMotionModeSwitchable = true;
+    ctrls.forceIntegerMv = 1;
+    ctrls.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+    ctrls.overlappableNeighbors = 2;
+    ctrls.allowWarpedMotion = true;
+    ctrls.wmEnabled = 1;
+
+    l16_rdo::InjNsWalls walls;
+    walls.iiSearchCalled = true;
+    walls.wmRefineValid = 1;
+    walls.wmParamsValid = 1;
+    walls.obmcRefineValid = 1;
+
+    // Fixture A: all three branches enabled, wedge_mode_sq = 1 (shape PART_N):
+    // base 1 + II + II-wedge + WARP + OBMC = 5.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        cands[0].mode = l16_rdo::NEARESTMV_PM;
+        cands[0].motionMode = 0;  // SIMPLE_TRANSLATION
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        cands[0].interintraMode = 2;  // the parked wall's write, read at :919
+        std::uint32_t cnt = 1;
+        injNonSimpleModes(cands, &cnt, 16, true, true, true, ctrls, pruning, filtering, walls);
+        CHECK(cnt == 5);
+        std::uint32_t ocnt = 1;
+        InterInjectedCandidate oc[16];
+        poisonArray(oc, 16);
+        oc[0] = cands[0];
+        ocnt = Oracle::run(oc, ocnt, 16, true, true, true, ctrls, pruning, filtering, walls);
+        CHECK(ocnt == 5);
+        // II candidate (:913-920): the copy carries the simple candidate; the
+        // II writes land.
+        CHECK(cands[1].isInterintraUsed == 1);
+        CHECK(cands[1].refFrame[1] == l16_rdo::INTRA_FRAME_MV);
+        CHECK(cands[1].refFrame[0] == LAST_FRAME_MV);
+        CHECK(cands[1].mode == l16_rdo::NEARESTMV_PM);
+        // II-wedge candidate (:926-934): the :919 ii_mode propagates.
+        CHECK(cands[2].isInterintraUsed == 1);
+        CHECK(cands[2].refFrame[1] == l16_rdo::INTRA_FRAME_MV);
+        CHECK(cands[2].interintraMode == 2);
+        CHECK(cands[2].useWedgeInterintra == 0);
+        // WARP candidate (:942-968).
+        CHECK(cands[3].motionMode == 2);  // WARPED_CAUSAL
+        CHECK(cands[3].wmTypeL0 == 3);    // AFFINE
+        CHECK(cands[3].isInterintraUsed == 0);
+        // OBMC candidate (:982-996).
+        CHECK(cands[4].motionMode == 1);  // OBMC_CAUSAL
+        CHECK(cands[4].isInterintraUsed == 0);
+        // Field-for-field oracle agreement over the written range.
+        for (std::uint32_t i = 1; i < 5; i++) {
+            CHECK(cands[i].isInterintraUsed == oc[i].isInterintraUsed);
+            CHECK(cands[i].motionMode == oc[i].motionMode);
+            CHECK(cands[i].refFrame[1] == oc[i].refFrame[1]);
+            CHECK(cands[i].interintraMode == oc[i].interintraMode);
+            CHECK(cands[i].useWedgeInterintra == oc[i].useWedgeInterintra);
+        }
+        // The poisoned tail stays poisoned.
+        CHECK(cands[5].mode == kPoison);
+    }
+
+    // Fixture B: only enable_ii, and the wedge-mode split follows the SHAPE:
+    // PART_H_MD selects wedge_mode_nsq (:923-924).
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        cands[0].mode = l16_rdo::NEARESTMV_PM;
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        cands[0].interintraMode = 1;
+        l16_rdo::InjNsCtrls c = ctrls;
+        c.shape = l16_rdo::PART_H_MD;
+        c.wedgeModeSq = 0;
+        c.wedgeModeNsq = 1;
+        std::uint32_t cnt = 1;
+        injNonSimpleModes(cands, &cnt, 8, true, false, false, c, pruning, filtering, walls);
+        CHECK(cnt == 3);  // base + II + II-wedge (nsq mode selected)
+        // The nsq arm: wedge_mode_sq is irrelevant; nsq=1 splits.
+        CHECK(cands[2].interintraMode == 1);
+        CHECK(cands[2].useWedgeInterintra == 0);
+        // And the no-split variant.
+        InterInjectedCandidate c2[8];
+        poisonArray(c2, 8);
+        c2[0] = cands[0];
+        c.wedgeModeNsq = 0;
+        std::uint32_t cnt2 = 1;
+        injNonSimpleModes(c2, &cnt2, 8, true, false, false, c, pruning, filtering, walls);
+        CHECK(cnt2 == 2);
+    }
+
+    // Fixture C: WARP branch gating - the refinement wall return poisons the
+    // INC when the NEWMV + refine_level==0 + iters condition holds, and is
+    // IGNORED otherwise (the reference calls the wall only inside :950-953).
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        cands[0].mode = l16_rdo::NEWMV_PM;
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        l16_rdo::InjNsWalls w = walls;
+        w.wmRefineValid = 0;  // the poisoned refinement return
+        w.wmParamsValid = 1;
+        std::uint32_t cnt = 1;
+        l16_rdo::InjNsCtrls c = ctrls;
+        c.wmRefineLevel = 0;
+        c.wmRefineIters = 3;
+        injNonSimpleModes(cands, &cnt, 8, false, true, false, c, pruning, filtering, w);
+        CHECK(cnt == 1);  // the refinement rejected: no candidate
+        // The valid chain passes.
+        w.wmRefineValid = 1;
+        std::uint32_t cnt2 = 1;
+        injNonSimpleModes(cands, &cnt2, 8, false, true, false, c, pruning, filtering, w);
+        CHECK(cnt2 == 2);
+        CHECK(cands[1].motionMode == 2);
+        CHECK(cands[1].wmTypeL0 == 3);
+        // The parameters wall gates after the refinement (:956-965).
+        w.wmRefineValid = 1;
+        w.wmParamsValid = 0;
+        std::uint32_t cnt3 = 1;
+        injNonSimpleModes(cands, &cnt3, 8, false, true, false, c, pruning, filtering, w);
+        CHECK(cnt3 == 1);
+        // NEARESTMV does not refine: the poisoned refinement return is inert
+        // (the :950 condition is mode == NEWMV), only wm_params gates.
+        InterInjectedCandidate c3[8];
+        poisonArray(c3, 8);
+        c3[0].mode = l16_rdo::NEARESTMV_PM;
+        c3[0].refFrame[0] = LAST_FRAME_MV;
+        c3[0].refFrame[1] = NONE_FRAME_MV;
+        w.wmParamsValid = 1;
+        std::uint32_t cnt4 = 1;
+        injNonSimpleModes(c3, &cnt4, 8, false, true, false, c, pruning, filtering, w);
+        CHECK(cnt4 == 2);
+        // The wm_use_wm_for_mvp caller flag: off -> no WARP branch at all
+        // (the caller passes enable_wm = use_wm_for_mvp, :1563).
+        std::uint32_t cnt5 = 1;
+        injNonSimpleModes(c3, &cnt5, 8, false, false, false, c, pruning, filtering, w);
+        CHECK(cnt5 == 1);
+    }
+
+    // Fixture D: OBMC branch - the obmc_motion_mode_allowed twin must return
+    // OBMC_CAUSAL, the poisoned refinement return is inert for NEARESTMV.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        cands[0].mode = l16_rdo::NEARESTMV_PM;
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        l16_rdo::InjNsWalls w = walls;
+        w.obmcRefineValid = 1;
+        std::uint32_t cnt = 1;
+        injNonSimpleModes(cands, &cnt, 8, false, false, true, ctrls, pruning, filtering, w);
+        CHECK(cnt == 2);
+        CHECK(cands[1].motionMode == 1);
+        // The refinement gate bites for NEWMV at refine_level 0.
+        InterInjectedCandidate c2[8];
+        poisonArray(c2, 8);
+        c2[0].mode = l16_rdo::NEWMV_PM;
+        c2[0].refFrame[0] = LAST_FRAME_MV;
+        c2[0].refFrame[1] = NONE_FRAME_MV;
+        w.obmcRefineValid = 0;
+        l16_rdo::InjNsCtrls c0 = ctrls;
+        c0.obmcRefineLevel = 0;
+        std::uint32_t cnt2 = 1;
+        injNonSimpleModes(c2, &cnt2, 8, false, false, true, c0, pruning, filtering, w);
+        CHECK(cnt2 == 1);
+        // refine_level != 0 does not refine at all.
+        l16_rdo::InjNsCtrls c3 = ctrls;
+        c3.obmcRefineLevel = 2;
+        std::uint32_t cnt3 = 1;
+        injNonSimpleModes(c2, &cnt3, 8, false, false, true, c3, pruning, filtering, w);
+        CHECK(cnt3 == 2);
+    }
+
+    // Fixture E: the INTER_INTRA pruning gate - filtering[9][list][ref].
+    // doRef == 0 kills the II branch while WARP/OBMC (groups 7/8) stay alive.
+    {
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[9][0][0].doRef = 0;  // INTER_INTRA_GROUP, list 0, ref 0 (LAST)
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        cands[0].mode = l16_rdo::NEARESTMV_PM;
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        cands[0].interintraMode = 0;
+        std::uint32_t cnt = 1;
+        injNonSimpleModes(cands, &cnt, 8, true, true, true, ctrls, p, f, walls);
+        CHECK(cnt == 3);  // base + WARP + OBMC (no II, no wedge)
+    }
+
+    // Fixture F: the max_can_count cap - the II pair (2 slots) fits, the rest
+    // writes in place.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        cands[0].mode = l16_rdo::NEARESTMV_PM;
+        cands[0].refFrame[0] = LAST_FRAME_MV;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        cands[0].interintraMode = 0;
+        std::uint32_t cnt = 1;
+        injNonSimpleModes(cands, &cnt, 3, true, true, true, ctrls, pruning, filtering, walls);
+        // INC at 1: 2<3 -> 2 (II); at 2: 3<3 false -> stays 2 (wedge written
+        // in place); WARP at 2: stays 2; OBMC at 2: stays 2.
+        CHECK(cnt == 2);
+        CHECK(cands[1].isInterintraUsed == 1);
+        CHECK(cands[2].motionMode == 1);  // OBMC overwrote in place
+    }
+}

@@ -11,6 +11,8 @@
 //
 // Span map (grow per commit):
 //   A4E-1  inj_comp_modes                  mode_decision.c:1056-1119
+//   A4E-2  warped_motion_mode_allowed      mode_decision.c:222-226
+//   A4E-2  inj_non_simple_modes            mode_decision.c:892-1004
 #pragma once
 
 #include <cstdint>
@@ -23,6 +25,11 @@ namespace l16_rdo {
 // INTER_COMP_GROUP (md_process.h:65-80): the 11th enumerator; spelled here
 // because the landed md_slices.h define owns TOT_INTER_GROUP only.
 constexpr std::uint8_t kInterCompGroupInj = 10;
+// The A4E-2 injector groups (md_process.h:65-80 order): WARP=7, OBMC=8,
+// INTER_INTRA=9.
+constexpr std::uint8_t kWarpGroupInj = 7;
+constexpr std::uint8_t kObmcGroupInj = 8;
+constexpr std::uint8_t kInterIntraGroupInj = 9;
 
 // ---------------------------------------------------------------------------
 // A4E-1 carriers.
@@ -63,5 +70,66 @@ struct InjCompCtrls {
 void injCompModes(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
                   const InjCompCtrls& ctrls, BlockSize bsize, const RefPruningCtrls& pruning,
                   const RefFilteringRes filtering);
+
+// ---------------------------------------------------------------------------
+// A4E-2: warped_motion_mode_allowed (:222-226) + inj_non_simple_modes
+// (:892-1004).
+// ---------------------------------------------------------------------------
+
+// warped_motion_mode_allowed (mode_decision.c:222-226): has_overlappable_
+// candidates (adaptive_mv_pred.h:47-49) threads as the neighbour count
+// (nonzero = true); the blk_geom->bwidth/bheight pair threads as the bsize
+// enum; the frm_hdr->allow_warped_motion and ctx->wm_ctrls.enabled walls as
+// the two flags.
+bool warpedMotionModeAllowed(bool allowWarpedMotion, std::uint32_t overlappableNeighbors, BlockSize bsize,
+                             std::uint8_t wmEnabled);
+
+// The ctx ctrl walls of inj_non_simple_modes. Every field cites its read.
+struct InjNsCtrls {
+    BlockSize bsize;                // ctx->blk_geom->bsize (:909/:956/:976)
+    Part shape;                     // ctx->shape (:923)
+    std::uint8_t iiEnabled;         // inter_intra_comp_ctrls.enabled (:908)
+    std::uint8_t interIntraCfg;     // the is_interintra_allowed_bsize CONFIG
+                                    // gate (the landed MD1 twin's parameter)
+    std::uint8_t wedgeModeSq;       // inter_intra_comp_ctrls.wedge_mode_sq (:923)
+    std::uint8_t wedgeModeNsq;      // inter_intra_comp_ctrls.wedge_mode_nsq (:924)
+    std::uint8_t wmUseForMvp;       // wm_ctrls.use_wm_for_mvp (:1563 caller)
+    std::uint8_t wmRefineLevel;     // wm_ctrls.refine_level (:950)
+    std::uint32_t wmRefineIters;    // wm_ctrls.refinement_iterations (:950)
+    std::uint8_t obmcEnabled;       // obmc_ctrls.enabled (A4M-4 carrier)
+    std::uint8_t obmcMaxBlkSize;    // obmc_ctrls.max_blk_size
+    std::uint8_t obmcTransFaceOff;  // obmc_ctrls.trans_face_off
+    std::uint8_t obmcRefineLevel;   // obmc_ctrls.refine_level (:989)
+    bool isMotionModeSwitchable;    // frm_hdr (:975 via the A4M-4 twin)
+    std::int32_t forceIntegerMv;    // frm_hdr (:975)
+    TransformationType gmTypeRf0;   // ppcs->global_motion[rf0].wmtype (:975)
+    std::uint32_t overlappableNeighbors;  // blk_ptr (:224/:975)
+    bool allowWarpedMotion;         // frm_hdr->allow_warped_motion (:224)
+    std::uint8_t wmEnabled;         // wm_ctrls.enabled (:225)
+};
+
+// The refinement/search walls of inj_non_simple_modes: each field is the
+// wall's RETURN value (the candidate-mutating side of each wall stays parked
+// with the wall - the A4M-3 searchDiffWedgeCalled precedent). inter_intra_
+// search (:916) has no gate on its return, so it threads as the called flag;
+// its cand->block_mi.interintra_mode write is parked, and the :919 ii_mode
+// read stays on the carrier field (deviation, named). The three refinement
+// returns gate the INC - the port reads the field ONLY under the reference's
+// own call condition (:950/:989), so a poisoned field exposes a wrong read.
+struct InjNsWalls {
+    bool iiSearchCalled;          // :916 the inter_intra_search wall
+    std::uint8_t wmRefineValid;   // :952 svt_aom_wm_motion_refinement return
+    std::uint8_t wmParamsValid;   // :956 svt_aom_warped_motion_parameters return
+    std::uint8_t obmcRefineValid; // :991 svt_aom_obmc_motion_refinement return
+};
+
+// inj_non_simple_modes (mode_decision.c:892-1004, verbatim over the
+// carriers). The simple-translation candidate IS the previously injected
+// candidate (:894-897, the caller contract); pruning/filtering thread for
+// the three svt_aom_is_valid_unipred_ref gates (INTER_INTRA_GROUP=9 /
+// WARP_GROUP=7 / OBMC_GROUP=8).
+void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
+                       bool enableIi, bool enableWm, bool enableObmc, const InjNsCtrls& ctrls,
+                       const RefPruningCtrls& pruning, const RefFilteringRes filtering, InjNsWalls& walls);
 
 }  // namespace l16_rdo
