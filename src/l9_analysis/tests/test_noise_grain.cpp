@@ -1,4 +1,4 @@
-#include <doctest.h>
+﻿#include <doctest.h>
 #include <analysis.h>
 
 #include <cmath>
@@ -560,4 +560,162 @@ TEST_CASE("wienerDenoise2d rejects mismatched chroma subsampling and unsupported
     CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaBad, noisePsd, 8, 8, 0) == 0);
     int32_t chromaOk[2] = {0, 0};
     CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaOk, noisePsd, 3, 8, 0) == 0);
+}
+
+
+// ---------------------------------------------------------------------------
+// T6 (A11F F1): the firstpass.c stats-out machinery - realloc_stats_out
+// (firstpass.c:50-:81), output_stats (:83-:131), svt_av1_end_first_pass
+// (:148-:161), update_firstpass_stats (:173-:210) and
+// first_pass_frame_end_one_pass (:212-:233) over the writeBase+index
+// carriers. Two buffer regimes, both pinned: two-pass mode addresses a
+// SEPARATE frame_stats_buffer (encode_context.c:22-:36); LAP mode aliases
+// out->stat (firstpass.c:65-:73 takes the offsets from out->stat).
+// ENC_FIRST_PASS = 1 (sequence_control_set.h:26-:30).
+// ---------------------------------------------------------------------------
+TEST_CASE("reallocStatsOut grows to the INIT capability and then the GROW formula") {
+    analysis::FirstPassStatsOut out;
+    analysis::FirstpassStatsBuffer buf;
+    // frame 0 on an empty out: 0 >= capability-1 (-1) -> grow; 0 < INIT-1 ->
+    // capability = STATS_CAPABILITY_INIT = 100; size = 1.
+    CHECK(analysis::reallocStatsOut(&out, &buf, 0) == 0);
+    CHECK(out.capability == 100);
+    CHECK(out.size == 1);
+    CHECK(out.stat.size() == 100);
+    // frame_number < size: early return, nothing moves.
+    CHECK(analysis::reallocStatsOut(&out, &buf, 0) == 0);
+    CHECK(out.size == 1);
+    // Below the grow threshold: capability holds, size extends.
+    CHECK(analysis::reallocStatsOut(&out, &buf, 98) == 0);
+    CHECK(out.capability == 100);
+    CHECK(out.size == 99);
+    // frame 99 hits capability-1 == 99 and 99 >= INIT-1 -> GROW(99) = 148.
+    CHECK(analysis::reallocStatsOut(&out, &buf, 99) == 0);
+    CHECK(out.capability == 148);
+    CHECK(out.size == 100);
+}
+
+TEST_CASE("outputStats stores the stats at the frame index after the implicit realloc") {
+    analysis::FirstPassStatsOut out;
+    analysis::FirstpassStatsBuffer buf;
+    analysis::FirstpassStats stats{};
+    stats.frame = 42.0;
+    stats.codedError = 0.5;
+    analysis::outputStats(&out, &buf, &stats, 7);
+    REQUIRE(out.stat.size() == 100);
+    CHECK(out.stat[7].frame == 42.0);
+    CHECK(out.stat[7].codedError == 0.5);
+    CHECK(out.size == 8);
+}
+
+TEST_CASE("updateFirstpassStats builds the fps, writes both targets and accumulates the total") {
+    analysis::FirstPassStatsOut out;
+    // 8 entries: the pass-2 sharpened case advances statsInEndWrite past the
+    // bufEnd 3 without wrapping (the reference's linear-buffer regime), so
+    // writeBase[2] stays the deepest write.
+    std::vector<analysis::FirstpassStats> statsBuf(8);
+    analysis::FirstpassStatsBuffer buf;
+    buf.writeBase = statsBuf.data();  // two-pass: the separate frame_stats_buffer
+    buf.statsInBufEnd = 3;
+    analysis::FirstpassStats total{};
+    buf.totalStats = &total;
+    analysis::FirstpassStatStruct ss{};
+    ss.poc = 11;
+    ss.qindex = 22;
+    ss.totalNumBits = 33;
+    ss.temporalLayerIndex = 4;
+    ss.worstQindex = 55;
+    // pass = ENC_FIRST_PASS (1): accumulates into total, wraps.
+    analysis::updateFirstpassStats(&out, &buf, 1, 100, 0, 0.25, &ss);
+    CHECK(statsBuf[0].frame == 0.0);  // the direct stats_in_end_write slot
+    CHECK(statsBuf[0].statStruct.poc == 11);
+    CHECK(statsBuf[0].statStruct.qindex == 22);
+    CHECK(statsBuf[0].statStruct.totalNumBits == 33);
+    CHECK(statsBuf[0].statStruct.temporalLayerIndex == 4);
+    CHECK(statsBuf[0].statStruct.worstQindex == 55);
+    CHECK(statsBuf[0].duration == 0.25);
+    CHECK(statsBuf[0].codedError == 0.0);
+    CHECK(out.stat[100].frame == 0.0);   // output_stats slot (picture_number)
+    CHECK(out.stat[100].count == 1.0);
+    CHECK(buf.statsInEndWrite == 1);
+    CHECK(total.count == 1.0);
+    CHECK(total.duration == 0.25);
+    // wrap: two more writes reach bufEnd 3 -> back to statsInStart 0.
+    analysis::updateFirstpassStats(&out, &buf, 1, 101, 1, 0.5, &ss);
+    analysis::updateFirstpassStats(&out, &buf, 1, 102, 2, 0.5, &ss);
+    CHECK(buf.statsInEndWrite == 0);
+    CHECK(total.count == 3.0);
+    // pass != ENC_FIRST_PASS: no accumulate, and the advance does NOT wrap
+    // even at the bufEnd boundary (the LAP linear-buffer asymmetry).
+    analysis::FirstpassStats total2{};
+    buf.totalStats = &total2;
+    buf.statsInEndWrite = 2;
+    analysis::updateFirstpassStats(&out, &buf, 2, 103, 3, 1.0, &ss);
+    CHECK(total2.count == 0.0);
+    CHECK(buf.statsInEndWrite == 3);
+}
+
+TEST_CASE("firstPassFrameEndOnePass stores a zeroed fps and advances without wrap") {
+    analysis::FirstPassStatsOut out;
+    std::vector<analysis::FirstpassStats> statsBuf(8);
+    analysis::FirstpassStatsBuffer buf;
+    buf.writeBase = statsBuf.data();
+    buf.statsInBufEnd = 2;
+    buf.statsInEndWrite = 5;
+    analysis::firstPassFrameEndOnePass(&out, &buf, 9, 0.75);
+    CHECK(statsBuf[5].frame == 9.0);
+    CHECK(statsBuf[5].count == 1.0);
+    CHECK(statsBuf[5].duration == 0.75);
+    CHECK(statsBuf[5].codedError == 0.0);
+    CHECK(statsBuf[5].statStruct.poc == 0);
+    CHECK(out.stat[9].frame == 9.0);
+    CHECK(buf.statsInEndWrite == 6);  // no wrap even past bufEnd
+}
+
+TEST_CASE("reallocStatsOut LAP branch re-points writeBase at the resized out->stat") {
+    analysis::FirstPassStatsOut out;
+    analysis::FirstpassStatsBuffer buf;
+    buf.lapRc = 1;
+    buf.statsInStart = 2;
+    buf.statsIn = 3;
+    buf.statsInEndWrite = 4;
+    CHECK(analysis::reallocStatsOut(&out, &buf, 0) == 0);
+    // The realloc happened (capability 100) and the reference's pointer
+    // restore re-points the stats_in_* at the NEW out->stat: writeBase must
+    // alias it, and at frame 0 the offsets reset to zero (the reference's
+    // own if (frame_number) guard leaves them 0).
+    REQUIRE(out.stat.size() == 100);
+    CHECK(buf.writeBase == out.stat.data());
+    CHECK(buf.statsInStart == 0);
+    CHECK(buf.statsIn == 0);
+    CHECK(buf.statsInEndWrite == 0);
+    // Non-zero frame: the saved offsets survive the realloc.
+    buf.statsInStart = 5;
+    buf.statsIn = 6;
+    buf.statsInEndWrite = 7;
+    CHECK(analysis::reallocStatsOut(&out, &buf, 99) == 0);
+    CHECK(out.capability == 148);
+    CHECK(buf.writeBase == out.stat.data());
+    CHECK(buf.statsInStart == 5);
+    CHECK(buf.statsIn == 6);
+    CHECK(buf.statsInEndWrite == 7);
+    // A write through the refreshed writeBase lands in out->stat.
+    analysis::FirstpassStats fps{};
+    fps.frame = 1234.0;
+    buf.writeBase[7] = fps;
+    CHECK(out.stat[7].frame == 1234.0);
+}
+
+TEST_CASE("endFirstPass appends the total at pictureNumber + 1 only when it exists") {
+    analysis::FirstPassStatsOut out;
+    analysis::FirstpassStatsBuffer buf;
+    analysis::FirstpassStats total{};
+    total.frame = 77.0;
+    buf.totalStats = &total;
+    analysis::endFirstPass(&out, &buf, 20);
+    CHECK(out.stat[21].frame == 77.0);
+    buf.totalStats = nullptr;
+    analysis::FirstPassStatsOut out2;
+    analysis::endFirstPass(&out2, &buf, 5);
+    CHECK(out2.stat.empty());
 }

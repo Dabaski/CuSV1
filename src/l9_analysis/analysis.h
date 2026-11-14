@@ -1175,6 +1175,59 @@ void twopassZeroStats(FirstpassStats* section);
 // the four doubles.
 void accumulateStats(FirstpassStats* section, const FirstpassStats* frame);
 
+// A11F F1: FirstPassStatsOut (encode_context.h:40-44); the malloc'd stat
+// array becomes a vector (named deviation - allocation cannot fail).
+struct FirstPassStatsOut {
+    std::vector<FirstpassStats> stat;
+    std::uint64_t size = 0;
+    std::uint64_t capability = 0;
+};
+
+// A11F F1: STATS_BUFFER_CTX (firstpass.h:60-69) + the scs->lap_rc flag,
+// threaded as a carrier. The reference's stats_in_* POINTERS address either
+// the separate frame_stats_buffer (two-pass, encode_context.c:22-:36) or
+// out->stat itself (LAP: the realloc_stats_out offsets at firstpass.c:65-:73
+// are taken from out->stat). The carrier keeps writeBase + indices-from-
+// writeBase, which models both; reallocStatsOut re-points writeBase at the
+// resized out->stat in the LAP branch - that refresh is the observable
+// content of the reference's pointer restore. The write mutex wall is
+// PARKED (named).
+struct FirstpassStatsBuffer {
+    FirstpassStats* writeBase = nullptr;
+    std::uint64_t statsInStart = 0;
+    std::uint64_t statsIn = 0;
+    std::uint64_t statsInEndWrite = 0;
+    std::uint64_t statsInEnd = 0;
+    std::uint64_t statsInBufEnd = 0;
+    FirstpassStats* totalStats = nullptr;
+    std::int64_t lastFrameAccumulated = 0;
+    std::int32_t lapRc = 0;
+};
+
+// A11F F1: realloc_stats_out (firstpass.c:50-:81). EbErrorType -> 0 =
+// EB_ErrorNone (the only reachable outcome under throwing resize).
+std::int32_t reallocStatsOut(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                             std::uint64_t frameNumber);
+
+// A11F F1: output_stats (firstpass.c:83-:131). The mutex wall and the
+// OUTPUT_FPF debug block (#if 0, grep-verified dead) are dropped.
+void outputStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                 const FirstpassStats* stats, std::uint64_t frameNumber);
+
+// A11F F1: update_firstpass_stats (firstpass.c:173-:210). The pcs/scs/mutex
+// walls are threaded: bufCtx + encPass + pictureNumber as carriers/scalars.
+void updateFirstpassStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, std::int32_t encPass,
+                          std::uint64_t pictureNumber, std::int32_t frameNumber, double tsDuration,
+                          const FirstpassStatStruct* statStruct);
+
+// A11F F1: first_pass_frame_end_one_pass (firstpass.c:212-:233).
+void firstPassFrameEndOnePass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                              std::uint64_t pictureNumber, double tsDuration);
+
+// A11F F1: svt_av1_end_first_pass (firstpass.c:148-:161).
+void endFirstPass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, std::uint64_t pictureNumber);
+
+
 // A11F N2: 1:1 port of AomFilmGrain (Source/API/EbSvtAv1.h:355-:429).
 // Field names and order verbatim; the l10_filters grain.h twin is a prior
 // field-verbatim copy of the same reference struct (l9 cannot link l10).
