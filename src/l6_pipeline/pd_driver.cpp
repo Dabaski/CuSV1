@@ -142,5 +142,150 @@ std::uint64_t mrpDetectorHmeLevel0(const MrpDetectorCarrier& c) {
     return tot_dist;
 }
 
+// dg_detector_hme_level0 (pd_process.c:534-:630), verbatim over the
+// carrier; the mutex pairs and the frame_done_sem post are no-ops (the
+// named deviation in the header).
+void dgDetectorHmeLevel0(const DgPcs& pcs, std::uint32_t seg_idx) {
+    const SixtPic& src_sixt_ds_pic = pcs.src_sixt;
+    const SixtPic& ref_sixt_ds_pic = pcs.dg_ref_sixt;
+
+    const std::int16_t sa_width = pcs.input_resolution <= kInputSize360pRange ? 16
+        : pcs.input_resolution <= kInputSize480pRange                         ? 64
+                                                                              : 128;
+    const std::int16_t sa_height = pcs.input_resolution <= kInputSize360pRange ? 16
+        : pcs.input_resolution <= kInputSize480pRange                          ? 64
+                                                                               : 128;
+
+    std::uint64_t hme_level0_sad = (std::uint64_t)~0;
+    PdMv sr_center{};  // {.as_int = 0}
+
+    const std::uint8_t hme_search_method = kFullSadSearch;
+
+    // determine the starting and ending block for each segment
+    const std::uint32_t pic_width_in_b64 = (pcs.aligned_width + pcs.b64_size - 1) / pcs.b64_size;
+    const std::uint32_t pic_height_in_b64 = (pcs.aligned_height + pcs.b64_size - 1) / pcs.b64_size;
+    const std::uint32_t y_seg_idx = seg_idx / pcs.me_segments_column_count;
+    const std::uint32_t x_seg_idx = seg_idx - y_seg_idx * pcs.me_segments_column_count;
+    const std::uint32_t x_b64_start_idx = (x_seg_idx * pic_width_in_b64) / pcs.me_segments_column_count;
+    const std::uint32_t x_b64_end_idx = ((x_seg_idx + 1) * pic_width_in_b64) / pcs.me_segments_column_count;
+    const std::uint32_t y_b64_start_idx = (y_seg_idx * pic_height_in_b64) / pcs.me_segments_row_count;
+    const std::uint32_t y_b64_end_idx = ((y_seg_idx + 1) * pic_height_in_b64) / pcs.me_segments_row_count;
+
+    for (std::uint32_t y_b64_idx = y_b64_start_idx; y_b64_idx < y_b64_end_idx; ++y_b64_idx) {
+        for (std::uint32_t x_b64_idx = x_b64_start_idx; x_b64_idx < x_b64_end_idx; ++x_b64_idx) {
+            const std::uint32_t b64_origin_x = x_b64_idx * 64;
+            const std::uint32_t b64_origin_y = y_b64_idx * 64;
+
+            const std::uint32_t buffer_index = (b64_origin_y >> 2) * src_sixt_ds_pic.y_stride + (b64_origin_x >> 2);
+
+            hme_level0_sad = (std::uint64_t)~0;
+            earlyHmeB64(src_sixt_ds_pic.y_buffer + buffer_index,
+                        src_sixt_ds_pic.y_stride,
+                        hme_search_method,
+                        static_cast<std::int16_t>((static_cast<std::int16_t>(b64_origin_x)) >> 2),
+                        static_cast<std::int16_t>((static_cast<std::int16_t>(b64_origin_y)) >> 2),
+                        16,
+                        16,
+                        sa_width,
+                        sa_height,
+                        ref_sixt_ds_pic,
+                        &hme_level0_sad,
+                        &sr_center);
+
+            // lock the dg metrics calculation using a mutex, only one
+            // segment can modify the data at a time (the port's no-op)
+            pcs.dg->metrics.tot_dist += hme_level0_sad;
+
+            pcs.dg->metrics.tot_cplx += (hme_level0_sad > (16 * 16 * 30));
+            pcs.dg->metrics.tot_active += ((sr_center.x < 0 ? -sr_center.x : sr_center.x) > 0 ||
+                                           (sr_center.y < 0 ? -sr_center.y : sr_center.y) > 0);
+            if (y_b64_idx < pic_height_in_b64 / 2) {
+                if (sr_center.y > 0) {
+                    --pcs.dg->metrics.sum_in_vectors;
+                } else if (sr_center.y < 0) {
+                    ++pcs.dg->metrics.sum_in_vectors;
+                }
+            } else if (y_b64_idx > pic_height_in_b64 / 2) {
+                if (sr_center.y > 0) {
+                    ++pcs.dg->metrics.sum_in_vectors;
+                } else if (sr_center.y < 0) {
+                    --pcs.dg->metrics.sum_in_vectors;
+                }
+            }
+
+            // Does the col vector point inwards or outwards?
+            if (x_b64_idx < pic_width_in_b64 / 2) {
+                if (sr_center.x > 0) {
+                    --pcs.dg->metrics.sum_in_vectors;
+                } else if (sr_center.x < 0) {
+                    ++pcs.dg->metrics.sum_in_vectors;
+                }
+            } else if (x_b64_idx > pic_width_in_b64 / 2) {
+                if (sr_center.x > 0) {
+                    ++pcs.dg->metrics.sum_in_vectors;
+                } else if (sr_center.x < 0) {
+                    --pcs.dg->metrics.sum_in_vectors;
+                }
+            }
+        }
+    }
+    ++pcs.dg->metrics.seg_completed;
+    // The frame_done_sem post when seg_completed reaches the segment
+    // total is the caller's (named deviation).
+}
+
+// early_hme (pd_process.c:632-:685), verbatim over the carrier; the
+// CONFIG_SINGLE_THREAD_KERNEL fork is the pinned build's live branch
+// and the FIFO dispatch + semaphore are the named walls.
+void earlyHme(EarlyHmeCtx* ctx, const EarlyHmePcs& src_pcs, const SixtPic& ref_sixt) {
+    // store the ref pic so it can be used by dg detector when the src
+    // picture is sent to the motion estimation kernel
+    src_pcs.dg->ref_sixt = ref_sixt;
+
+    const std::uint16_t dg_detector_seg_total_count =
+        static_cast<std::uint16_t>(src_pcs.me_segments_column_count) *
+        static_cast<std::uint16_t>(src_pcs.me_segments_row_count);
+    // reset all metrics for the frame, must be performed here since the
+    // frame can be used again in a future comparison
+    src_pcs.dg->metrics.seg_completed = 0;
+    src_pcs.dg->metrics.sum_in_vectors = 0;
+    src_pcs.dg->metrics.tot_dist = 0;
+    src_pcs.dg->metrics.tot_cplx = 0;
+    src_pcs.dg->metrics.tot_active = 0;
+
+    // ST mode: run DG detector segments inline (the pinned build's
+    // CONFIG_SINGLE_THREAD_KERNEL branch at scs->lp == 1; the MT FIFO
+    // dispatch of TASK_DG_DETECTOR_HME is the parked wall - the metric
+    // outcome is identical, the integer accumulation is
+    // order-independent). The frame_done_sem block is implicit.
+    {
+        DgPcs pcs{};
+        pcs.input_resolution = 0;  // not consumed by the metric path
+        pcs.aligned_width = src_pcs.aligned_width;
+        pcs.aligned_height = src_pcs.aligned_height;
+        pcs.b64_size = src_pcs.b64_size;
+        pcs.me_segments_column_count = src_pcs.me_segments_column_count;
+        pcs.me_segments_row_count = src_pcs.me_segments_row_count;
+        pcs.src_sixt = src_pcs.src_sixt;
+        pcs.dg_ref_sixt = ref_sixt;
+        pcs.dg = src_pcs.dg;
+        for (std::uint16_t seg_idx = 0; seg_idx < dg_detector_seg_total_count; ++seg_idx) {
+            dgDetectorHmeLevel0(pcs, seg_idx);
+        }
+    }
+
+    // 64x64 Block Loop
+    const std::uint32_t pic_width_in_b64 = (src_pcs.aligned_width + 63) / 64;
+    const std::uint32_t pic_height_in_b64 = (src_pcs.aligned_height + 63) / 64;
+
+    ctx->mv_in_out_count = static_cast<std::int16_t>(src_pcs.dg->metrics.sum_in_vectors * 100 /
+                                                     static_cast<int>(pic_height_in_b64 * pic_width_in_b64));
+    ctx->norm_dist = src_pcs.dg->metrics.tot_dist / (pic_height_in_b64 * pic_width_in_b64);
+    ctx->perc_cplx =
+        static_cast<std::uint8_t>((src_pcs.dg->metrics.tot_cplx * 100) / (pic_height_in_b64 * pic_width_in_b64));
+    ctx->perc_active =
+        static_cast<std::uint8_t>((src_pcs.dg->metrics.tot_active * 100) / (pic_height_in_b64 * pic_width_in_b64));
+}
+
 }  // namespace pd
 }  // namespace pipeline

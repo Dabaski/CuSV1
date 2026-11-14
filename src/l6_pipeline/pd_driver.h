@@ -65,5 +65,76 @@ struct MrpDetectorCarrier {
 // between the current frame's 1/4-DS picture and the reference's.
 std::uint64_t mrpDetectorHmeLevel0(const MrpDetectorCarrier& c);
 
+// definitions.h:1809-:1816 the INPUT_SIZE_*_RANGE band ordinals.
+constexpr std::uint8_t kInputSize360pRange = 1;
+constexpr std::uint8_t kInputSize480pRange = 2;
+
+// The DgDetector window (pcs.h dg_detector): the metrics fields
+// dg_detector_hme_level0 accumulates + the ref pic it stores. The
+// metrics_mutex / frame_done_sem walls are the port's no-ops (named in
+// pd_driver.cpp) - the port runs the segments on the calling thread.
+struct DgMetrics {
+    std::int64_t seg_completed;
+    std::int64_t sum_in_vectors;
+    std::uint64_t tot_dist;
+    std::uint64_t tot_cplx;
+    std::uint64_t tot_active;
+};
+
+struct DgDetector {
+    DgMetrics metrics;
+    SixtPic ref_sixt;  // dg_detector->ref_pic (the stored ref's 1/4-DS pic)
+};
+
+// The ppcs window dg_detector_hme_level0 (:534-:630) consumes.
+struct DgPcs {
+    std::uint8_t input_resolution;  // the INPUT_SIZE_*_RANGE band
+    std::uint32_t aligned_width;
+    std::uint32_t aligned_height;
+    std::uint32_t b64_size;  // scs->b64_size
+    std::uint32_t me_segments_column_count;
+    std::uint32_t me_segments_row_count;
+    SixtPic src_sixt;     // the ppcs pa-ref object's 1/4-DS picture
+    SixtPic dg_ref_sixt;  // dg_detector->ref_pic's 1/4-DS picture
+    DgDetector* dg;
+};
+
+// dg_detector_hme_level0 (pd_process.c:534-:630): one segment's
+// contribution to the DG metrics. DEVIATION (named): the
+// svt_block_on_mutex/svt_release_mutex pairs and the frame_done_sem
+// post are the port's no-ops - the metrics arithmetic and the
+// seg_completed == total condition are preserved; the semaphore is the
+// caller's (the ST path consumes it implicitly by completing the loop).
+void dgDetectorHmeLevel0(const DgPcs& pcs, std::uint32_t seg_idx);
+
+// The src_pcs window early_hme (:632-:685) consumes.
+struct EarlyHmePcs {
+    std::uint32_t aligned_width;
+    std::uint32_t aligned_height;
+    std::uint32_t b64_size;  // scs->b64_size (the dg segment grid)
+    std::uint32_t me_segments_column_count;
+    std::uint32_t me_segments_row_count;
+    std::uint8_t lp;  // scs->lp (the CONFIG_SINGLE_THREAD_KERNEL fork)
+    SixtPic src_sixt;
+    DgDetector* dg;
+};
+
+// The PictureDecisionContext fields early_hme writes (pd_process.h:132-:135).
+struct EarlyHmeCtx {
+    std::uint64_t norm_dist;
+    std::uint8_t perc_cplx;
+    std::uint8_t perc_active;
+    std::int16_t mv_in_out_count;
+};
+
+// early_hme (pd_process.c:632-:685): store the ref pic, reset the
+// metrics, run the DG segments (the pinned build's
+// CONFIG_SINGLE_THREAD_KERNEL inline path; the FIFO dispatch of
+// TASK_DG_DETECTOR_HME to the ME kernel is the parked wall - the
+// metric outcome is identical, the integer accumulation is
+// order-independent), then fold the four ctx fields over the b64 grid
+// (hard 64).
+void earlyHme(EarlyHmeCtx* ctx, const EarlyHmePcs& src_pcs, const SixtPic& ref_sixt);
+
 }  // namespace pd
 }  // namespace pipeline

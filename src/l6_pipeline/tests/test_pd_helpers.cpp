@@ -2229,3 +2229,191 @@ TEST_CASE("l6 pd mrp_detector_hme_level0 sums the per-b64 sads") {
     const std::uint64_t got = pd::mrpDetectorHmeLevel0(c);
     CHECK(got == want);
 }
+
+// ---------------------------------------------------------------------------
+// PD7: dg_detector_hme_level0 (pd_process.c:534-:630) + early_hme
+// (:632-:685). Independent oracles: the segment-index mapping and the
+// metric accumulation rules transcribed test-side over the pd6 b64
+// oracle twin; early_hme's four ctx folds transcribed on the raw sums.
+// ---------------------------------------------------------------------------
+namespace pd7 {
+
+// The test-side composition twin of dg_detector_hme_level0.
+struct DgMetrics {
+    std::int64_t seg_completed;
+    std::int64_t sum_in_vectors;
+    std::uint64_t tot_dist;
+    std::uint64_t tot_cplx;
+    std::uint64_t tot_active;
+};
+
+DgMetrics dgOracle(const pd::DgPcs& pcs, std::uint32_t seg_idx) {
+    DgMetrics m{};
+    const std::uint32_t pic_width_in_b64 = (pcs.aligned_width + pcs.b64_size - 1) / pcs.b64_size;
+    const std::uint32_t pic_height_in_b64 = (pcs.aligned_height + pcs.b64_size - 1) / pcs.b64_size;
+    const std::uint32_t y_seg_idx = seg_idx / pcs.me_segments_column_count;
+    const std::uint32_t x_seg_idx = seg_idx - y_seg_idx * pcs.me_segments_column_count;
+    const std::uint32_t x_b64_start_idx = (x_seg_idx * pic_width_in_b64) / pcs.me_segments_column_count;
+    const std::uint32_t x_b64_end_idx = ((x_seg_idx + 1) * pic_width_in_b64) / pcs.me_segments_column_count;
+    const std::uint32_t y_b64_start_idx = (y_seg_idx * pic_height_in_b64) / pcs.me_segments_row_count;
+    const std::uint32_t y_b64_end_idx = ((y_seg_idx + 1) * pic_height_in_b64) / pcs.me_segments_row_count;
+
+    const std::int16_t sa_width = pcs.input_resolution <= 1 ? 16 : (pcs.input_resolution <= 2 ? 64 : 128);
+    const std::int16_t sa_height = sa_width;
+
+    pd::PdMv sr_center{};  // loop-scoped in the reference
+    for (std::uint32_t y_b64_idx = y_b64_start_idx; y_b64_idx < y_b64_end_idx; ++y_b64_idx) {
+        for (std::uint32_t x_b64_idx = x_b64_start_idx; x_b64_idx < x_b64_end_idx; ++x_b64_idx) {
+            const std::uint32_t b64_origin_x = x_b64_idx * 64;
+            const std::uint32_t b64_origin_y = y_b64_idx * 64;
+            const std::uint32_t buffer_index = (b64_origin_y >> 2) * pcs.src_sixt.y_stride + (b64_origin_x >> 2);
+            const pd6::B64Oracle o = pd6::earlyHmeB64Oracle(
+                pcs.src_sixt.y_buffer + buffer_index, pcs.src_sixt.y_stride, pd::kFullSadSearch,
+                static_cast<std::int16_t>((static_cast<std::int16_t>(b64_origin_x)) >> 2),
+                static_cast<std::int16_t>((static_cast<std::int16_t>(b64_origin_y)) >> 2), 16, 16, sa_width,
+                sa_height, pcs.dg_ref_sixt);
+            const std::uint64_t hme_level0_sad = o.best_sad;
+            sr_center.x = o.x_center;
+            sr_center.y = o.y_center;
+            m.tot_dist += hme_level0_sad;
+            m.tot_cplx += (hme_level0_sad > (16 * 16 * 30)) ? 1 : 0;
+            m.tot_active += ((sr_center.x < 0 ? -sr_center.x : sr_center.x) > 0 ||
+                             (sr_center.y < 0 ? -sr_center.y : sr_center.y) > 0)
+                ? 1
+                : 0;
+            if (y_b64_idx < pic_height_in_b64 / 2) {
+                if (sr_center.y > 0) {
+                    --m.sum_in_vectors;
+                } else if (sr_center.y < 0) {
+                    ++m.sum_in_vectors;
+                }
+            } else if (y_b64_idx > pic_height_in_b64 / 2) {
+                if (sr_center.y > 0) {
+                    ++m.sum_in_vectors;
+                } else if (sr_center.y < 0) {
+                    --m.sum_in_vectors;
+                }
+            }
+            if (x_b64_idx < pic_width_in_b64 / 2) {
+                if (sr_center.x > 0) {
+                    --m.sum_in_vectors;
+                } else if (sr_center.x < 0) {
+                    ++m.sum_in_vectors;
+                }
+            } else if (x_b64_idx > pic_width_in_b64 / 2) {
+                if (sr_center.x > 0) {
+                    ++m.sum_in_vectors;
+                } else if (sr_center.x < 0) {
+                    --m.sum_in_vectors;
+                }
+            }
+        }
+    }
+    ++m.seg_completed;
+    return m;
+}
+
+}  // namespace pd7
+
+TEST_CASE("l6 pd dg_detector_hme_level0 segment metrics match the oracle") {
+    constexpr std::uint32_t kBorder = 16;
+    constexpr std::uint32_t kW = 64, kH = 64;  // aligned 256 -> 4x4 b64 grid
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH), src(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((7 * r + 13 * c + 3) & 0xFF);
+            src[r * kStride + c] = static_cast<std::uint8_t>((17 * r + 5 * c + 101) & 0xFF);
+        }
+    }
+    pd::SixtPic ref_pic{};
+    ref_pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    ref_pic.y_stride = kStride;
+    ref_pic.width = static_cast<std::int32_t>(kW);
+    ref_pic.height = static_cast<std::int32_t>(kH);
+    ref_pic.border = kBorder;
+    pd::SixtPic src_pic = ref_pic;
+    src_pic.y_buffer = src.data() + kBorder * kStride + kBorder;
+
+    pd::DgDetector dg{};
+    pd::DgPcs pcs{};
+    pcs.input_resolution = 5;  // 4K band -> sa 128 (clamped inside)
+    pcs.aligned_width = 256;
+    pcs.aligned_height = 256;
+    pcs.b64_size = 64;
+    pcs.me_segments_column_count = 2;
+    pcs.me_segments_row_count = 2;
+    pcs.src_sixt = src_pic;
+    pcs.dg_ref_sixt = ref_pic;
+    pcs.dg = &dg;
+
+    // Accumulate all four segments into the oracle; the port mutates the
+    // shared dg detector per call exactly as the reference does.
+    pd7::DgMetrics want{};
+    for (std::uint32_t seg = 0; seg < 4; ++seg) {
+        pd::dgDetectorHmeLevel0(pcs, seg);
+        const pd7::DgMetrics o = pd7::dgOracle(pcs, seg);
+        want.tot_dist += o.tot_dist;
+        want.tot_cplx += o.tot_cplx;
+        want.tot_active += o.tot_active;
+        want.sum_in_vectors += o.sum_in_vectors;
+        want.seg_completed += o.seg_completed;
+    }
+    CHECK(dg.metrics.seg_completed == want.seg_completed);
+    CHECK(dg.metrics.tot_dist == want.tot_dist);
+    CHECK(dg.metrics.tot_cplx == want.tot_cplx);
+    CHECK(dg.metrics.tot_active == want.tot_active);
+    CHECK(dg.metrics.sum_in_vectors == want.sum_in_vectors);
+    // The seg_completed == total condition is the frame-done signal.
+    CHECK(dg.metrics.seg_completed == 4);
+}
+
+TEST_CASE("l6 pd early_hme folds the dg metrics into the ctx fields") {
+    constexpr std::uint32_t kBorder = 16;
+    constexpr std::uint32_t kW = 32, kH = 32;  // aligned 128 -> 2x2 b64
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> ref(kStride * kBufH), src(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            ref[r * kStride + c] = static_cast<std::uint8_t>((11 * r + 29 * c + 5) & 0xFF);
+            src[r * kStride + c] = static_cast<std::uint8_t>((3 * r + 23 * c + 77) & 0xFF);
+        }
+    }
+    pd::SixtPic ref_pic{};
+    ref_pic.y_buffer = ref.data() + kBorder * kStride + kBorder;
+    ref_pic.y_stride = kStride;
+    ref_pic.width = static_cast<std::int32_t>(kW);
+    ref_pic.height = static_cast<std::int32_t>(kH);
+    ref_pic.border = kBorder;
+    pd::SixtPic src_pic = ref_pic;
+    src_pic.y_buffer = src.data() + kBorder * kStride + kBorder;
+
+    pd::DgDetector dg{};
+    pd::EarlyHmePcs pcs{};
+    pcs.aligned_width = 128;
+    pcs.aligned_height = 128;
+    pcs.b64_size = 64;
+    pcs.me_segments_column_count = 1;
+    pcs.me_segments_row_count = 1;
+    pcs.lp = 1;
+    pcs.dg = &dg;
+    pcs.src_sixt = src_pic;
+
+    pd::EarlyHmeCtx ctx{};
+    pd::earlyHme(&ctx, pcs, ref_pic);
+
+    // Independent folds over the accumulated dg metrics.
+    const std::uint32_t pw = (128 + 63) / 64;
+    const std::uint32_t ph = (128 + 63) / 64;
+    CHECK(ctx.mv_in_out_count ==
+          static_cast<std::int16_t>(dg.metrics.sum_in_vectors * 100 / static_cast<int>(ph * pw)));
+    CHECK(ctx.norm_dist == dg.metrics.tot_dist / (ph * pw));
+    CHECK(ctx.perc_cplx == static_cast<std::uint8_t>(dg.metrics.tot_cplx * 100 / (ph * pw)));
+    CHECK(ctx.perc_active == static_cast<std::uint8_t>(dg.metrics.tot_active * 100 / (ph * pw)));
+    // The reset ran before the segments: metrics reflect exactly one pass.
+    CHECK(dg.metrics.seg_completed == 1);
+    // The ref pic was stored for the dg detector (the ref_pic write).
+    CHECK(dg.ref_sixt.y_buffer == ref_pic.y_buffer);
+}
