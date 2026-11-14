@@ -83,4 +83,23 @@ void hmeLevel2(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t
                std::int16_t hmeL1ScX, std::int16_t hmeL1ScY, std::uint64_t* bestSad, std::int16_t* hmeL2ScX,
                std::int16_t* hmeL2ScY);
 
+// motion_estimation.c:1128-1149 get_me_reference (static in the reference;
+// exported - the cdefSign testability precedent). level 0 = sixteenth,
+// 1 = quarter, 2 = original picture; *dist = |pcs->picture_number -
+// me_ds_ref_array[list][ref].picture_number| (pcs->picture_number travels
+// as the pictureNumber parameter). Named deviation: the reference's
+// SVT_WARN resolution-mismatch log wall produces no data effect and is
+// not carried.
+const RefPic& getMeReference(const MeDsRef& dsRef, std::uint8_t level, std::uint64_t pictureNumber,
+                             std::uint16_t* dist);
+
+// motion_estimation.c:1457-1538 prehme_core (static in the reference;
+// exported - the cdefSign testability precedent). The
+// pre-HME kernel: edge-corrected search area over the sixteenth plane
+// with the prehme_ctrl.skip_search_line flag threaded into the sweep,
+// *2 sub-sad rescale and *4 MV rescale, written into the prehme_data
+// SearchInfo (sad / best_mv / valid = 1).
+void prehmeCore(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t sbWidth, std::uint32_t sbHeight,
+                const RefPic& sixteenthRefPic, SearchInfo* prehmeData);
+
 }  // namespace motion

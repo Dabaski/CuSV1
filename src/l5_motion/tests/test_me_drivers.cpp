@@ -659,3 +659,140 @@ TEST_CASE("hmeLevel2 matches the scalar oracle over the edge grid and input-MV b
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// get_me_reference (motion_estimation.c:1128-1149) + prehme_core
+// (:1457-1538). The prehme oracle transcribes the span: the edge
+// corrections over the sixteenth plane, the sweep with the skip branch
+// (compute_sad_c.c:79-:84), the *2 sad and *4 MV rescales, valid = 1.
+// ---------------------------------------------------------------------------
+
+// The reference sweep with the skip branch (the prehme path passes
+// me_ctx->prehme_ctrl.skip_search_line, which CAN fire at the 16-wide
+// pre-HME block).
+void oSweepSkip(const std::uint8_t* src, std::uint32_t srcStride, const std::uint8_t* ref, std::uint32_t refStride,
+                std::uint32_t blockHeight, std::uint32_t blockWidth, std::uint64_t* bestSad, std::int16_t* scX,
+                std::int16_t* scY, std::uint32_t strideRaw, std::uint8_t skipLine, std::int16_t saW,
+                std::int16_t saH) {
+    *bestSad = 0xffffff;
+    for (std::int16_t yi = 0; yi < saH; ++yi) {
+        if (blockWidth == 16 && blockHeight <= 16 && skipLine) {
+            if ((yi & 1) == 0) {
+                ref += strideRaw;
+                continue;
+            }
+        }
+        for (std::int16_t xi = 0; xi < saW; ++xi) {
+            const std::uint32_t sad = oSad(src, srcStride, ref + xi, refStride, blockHeight, blockWidth);
+            if (sad < *bestSad) {
+                *bestSad = sad;
+                *scX = xi;
+                *scY = yi;
+            }
+        }
+        ref += strideRaw;
+    }
+}
+
+TEST_CASE("getMeReference selects the level's picture and derives dist") {
+    // motion_estimation.c:1132-:1134 the three-way level select;
+    // :1146-:1147 *dist = ABS(pcs picture_number - ds picture_number).
+    static std::uint8_t pics[3] = {11, 22, 33};
+    motion::MeDsRef ds{};
+    ds.sixteenthPicture.yBuffer = &pics[0];
+    ds.quarterPicture.yBuffer = &pics[1];
+    ds.picture.yBuffer = &pics[2];
+    ds.pictureNumber = 100;
+
+    std::uint16_t dist = 999;
+    const motion::RefPic& l0 = motion::getMeReference(ds, 0, 900, &dist);
+    CHECK(l0.yBuffer == &pics[0]);
+    CHECK(dist == 800);
+    dist = 999;
+    const motion::RefPic& l1 = motion::getMeReference(ds, 1, 900, &dist);
+    CHECK(l1.yBuffer == &pics[1]);
+    CHECK(dist == 800);
+    dist = 999;
+    const motion::RefPic& l2 = motion::getMeReference(ds, 2, 900, &dist);
+    CHECK(l2.yBuffer == &pics[2]);
+    CHECK(dist == 800);
+    dist = 999;
+    motion::getMeReference(ds, 2, 40, &dist);
+    CHECK(dist == 60);
+}
+
+TEST_CASE("prehmeCore matches the scalar oracle over the edge grid, both methods, skip on/off") {
+    // The pre-HME block is the 64x64 >> 2 = 16x16; the skip branch is LIVE
+    // at this width for skip_search_line = 1.
+    constexpr std::uint32_t kStride = 128;
+    constexpr std::uint16_t kW = 64, kH = 64, kBorder = 8;
+    std::vector<std::uint8_t> plane(kStride * 200, 0);
+    for (std::uint32_t i = 0; i < plane.size(); ++i) {
+        plane[i] = (std::uint8_t)((i * 47 + 13) % 256);
+    }
+    std::vector<std::uint8_t> b64(16 * 16);
+    for (std::uint32_t i = 0; i < b64.size(); ++i) {
+        b64[i] = (std::uint8_t)((i * 41 + 9) % 256);
+    }
+    motion::RefPic rp;
+    rp.yStride = kStride;
+    rp.width = kW;
+    rp.height = kH;
+    rp.border = kBorder;
+    rp.yBuffer = plane.data() + kBorder * kStride + kBorder;
+
+    const std::int16_t orgs[] = {0, -7, -8, 20, 56, 63, 64};
+    for (std::uint8_t method : {motion::kFullSadSearch, motion::kSubSadSearch}) {
+        for (std::uint8_t skip : {(std::uint8_t)0u, (std::uint8_t)1u}) {
+            for (std::int16_t oy : orgs) {
+                for (std::int16_t ox : orgs) {
+                    MeCtx me{};
+                    me.hmeSearchMethod = method;
+                    me.sixteenthB64Buffer = b64.data();
+                    me.sixteenthB64BufferStride = 16;
+                    me.prehmeSkipSearchLine = skip;
+                    motion::SearchInfo pdP{};
+                    pdP.sad = 0xAAAAAAAAAAAAAAAAull;
+                    // The port's span: sa sizes come from prehme_data->sa.
+                    pdP.sa.width = 48;
+                    pdP.sa.height = 24;
+                    motion::prehmeCore(me, ox, oy, 16, 16, rp, &pdP);
+
+                    // The oracle.
+                    std::int16_t saWidth = 48, saHeight = 24;
+                    std::int16_t saOriginX = (std::int16_t)(-(saWidth >> 1));
+                    std::int16_t saOriginY = (std::int16_t)(-(saHeight >> 1));
+                    oEdgeCorrect(ox, oy, &saWidth, &saHeight, &saOriginX, &saOriginY, (std::int16_t)kBorder - 1,
+                                 (std::int16_t)kBorder - 1, kW, kH);
+                    const std::int32_t searchRegionIndex =
+                        (std::int16_t)(ox + saOriginX) + (std::int16_t)(oy + saOriginY) * (std::int32_t)kStride;
+                    const bool full = (method == motion::kFullSadSearch);
+                    std::uint64_t sadO = 0;
+                    std::int16_t xO = 0, yO = 0;
+                    oSweepSkip(b64.data(),
+                               full ? 16 : 32,
+                               rp.yBuffer + searchRegionIndex,
+                               full ? kStride : kStride * 2,
+                               full ? 16 : 8,
+                               16,
+                               &sadO,
+                               &xO,
+                               &yO,
+                               kStride,
+                               skip,
+                               saWidth,
+                               saHeight);
+                    sadO = full ? sadO : sadO * 2;
+                    xO = (std::int16_t)((xO + saOriginX) * 4);
+                    yO = (std::int16_t)((yO + saOriginY) * 4);
+
+                    INFO("method=", (int)method, " skip=", (int)skip, " org=(", (int)ox, ", ", (int)oy, ")");
+                    CHECK(pdP.sad == sadO);
+                    CHECK(pdP.bestMv.x == xO);
+                    CHECK(pdP.bestMv.y == yO);
+                    CHECK(pdP.valid == 1);
+                }
+            }
+        }
+    }
+}

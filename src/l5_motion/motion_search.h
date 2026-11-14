@@ -168,6 +168,16 @@ constexpr int kMaxSb64PuCountWo16x16 = 5;
 // motion_estimation.h:63 MAX_SAD_VALUE.
 constexpr std::uint32_t kMaxSadValue = 128u * 128u * 255u;
 
+
+// A3F D4 (pcs.h:52-:57 EbDownScaledBufDescPtrArray): the ME reference
+// triplet per (list, ref) - the ME level 0/1/2 planes plus the reference's
+// picture number for the dist derivation.
+struct MeDsRef {
+    RefPic picture;
+    RefPic quarterPicture;
+    RefPic sixteenthPicture;
+    std::uint64_t pictureNumber;
+};
 // The consumed MeContext surface (me_context.h:331-:493 window). Every
 // ported span's reads/writes; the huge MeContext shrinks to this.
 struct MeCtx {
@@ -216,6 +226,11 @@ struct MeCtx {
     std::uint32_t zzSad[kMaxNumOfRefPicList][kRefListMaxDepth];
     SearchInfo prehmeData[kMaxNumOfRefPicList][kMaxRefIdx][2];
     std::uint8_t prehmeL1EarlyExit;  // prehme_ctrl.l1_early_exit
+    // A3F D4 (me_context.h:323-:328 PreHmeCtrls.skip_search_line): 1 skips
+    // every other search region line in the pre-HME sweep.
+    std::uint8_t prehmeSkipSearchLine;
+    // A3F D4: the me_ds_ref_array (me_context.h:443), per (list, ref).
+    MeDsRef meDsRefArray[kMaxNumOfRefPicList][kRefListMaxDepth];
     // me_prune_ref / hme_prune_ref_and_adjust_sr / the construct family
     std::uint8_t numOfListToSearch;
     std::uint8_t numOfRefPicToSearch[kMaxNumOfRefPicList];
@@ -257,6 +272,7 @@ struct MeCtx {
     // me_static_b64_bypass: me_ds_ref_array[0][0].picture_ptr threaded
     RefPic dsRef00;
 };
+
 
 // B64Geom (pcs.h:406-:412, verbatim).
 struct B64Geom {
