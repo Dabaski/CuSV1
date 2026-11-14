@@ -1116,6 +1116,87 @@ std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane) {
     return rsi->unitsPerTile;
 }
 
+// ---------------------------------------------------------------------------
+// A8E RP2: the unit walkers (restoration.c:1227-:1297).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile (restoration.c:1227-:1272). 1:1.
+void foreachRestUnitInTile(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv) {
+    const std::int32_t tile_w = tile_rect->right - tile_rect->left;
+    const std::int32_t tile_h = tile_rect->bottom - tile_rect->top;
+    const std::int32_t ext_size = unit_size * 3 / 2;
+
+    const std::int32_t tile_idx = tile_col + tile_row * tile_cols;
+    const std::int32_t unit_idx0 = tile_idx * units_per_tile;
+
+    std::int32_t y0 = 0, i = 0;
+    while (y0 < tile_h) {
+        const std::int32_t remaining_h = tile_h - y0;
+        const std::int32_t h = (remaining_h < ext_size) ? remaining_h : unit_size;
+
+        restoration::RestorationTileLimits limits;
+        limits.v_start = tile_rect->top + y0;
+        limits.v_end = tile_rect->top + y0 + h;
+        assert(limits.v_end <= tile_rect->bottom);
+        // Offset the tile upwards to align with the restoration processing stripe
+        const std::int32_t voffset = restoration::restorationUnitOffset >> ss_y;
+        limits.v_start = (limits.v_start - voffset) > tile_rect->top ? (limits.v_start - voffset)
+                                                                     : tile_rect->top;
+        if (limits.v_end < tile_rect->bottom) {
+            limits.v_end -= voffset;
+        }
+
+        std::int32_t x0 = 0, j = 0;
+        while (x0 < tile_w) {
+            const std::int32_t remaining_w = tile_w - x0;
+            const std::int32_t w = (remaining_w < ext_size) ? remaining_w : unit_size;
+
+            limits.h_start = tile_rect->left + x0;
+            limits.h_end = tile_rect->left + x0 + w;
+            assert(limits.h_end <= tile_rect->right);
+
+            const std::int32_t unit_idx = unit_idx0 + i * hunits_per_tile + j;
+            on_rest_unit(&limits, tile_rect, unit_idx, priv);
+
+            x0 += w;
+            ++j;
+        }
+
+        y0 += h;
+        ++i;
+    }
+}
+
+// svt_aom_foreach_rest_unit_in_frame (restoration.c:1274-:1297). 1:1.
+void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+
+    restoration::FrameSize frm_size = cm->frmSize; // wholeFrameRect takes FrameSize*
+    const restoration::Av1PixelRect tile_rect = restoration::wholeFrameRect(
+        &frm_size, cm->subsamplingX, cm->subsamplingY, is_uv);
+
+    if (on_tile) {
+        on_tile(0, 0, priv);
+    }
+
+    foreachRestUnitInTile(&tile_rect,
+        0,
+        0,
+        1,
+        rsi->horzUnitsPerTile,
+        rsi->unitsPerTile,
+        rsi->restorationUnitSize,
+        ss_y,
+        on_rest_unit,
+        priv);
+}
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

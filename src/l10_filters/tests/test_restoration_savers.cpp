@@ -909,3 +909,159 @@ TEST_CASE("restTilesInPlane reads units_per_tile") {
     CHECK(P::restTilesInPlane(&cm, 1) == 3);
     CHECK(P::restTilesInPlane(&cm, 2) == 3);
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP2: the unit walkers (restoration.c:1227-:1297).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The recorder the visitor pushes into.
+struct WalkRec {
+    std::int32_t hStart[64], hEnd[64], vStart[64], vEnd[64], idx[64];
+    std::int32_t tileTop[64], tileBottom[64], tileLeft[64], tileRight[64];
+    int n;
+} g_walk{};
+
+void walkVisitor(const l10_filters::restoration::RestorationTileLimits* limits,
+    const l10_filters::restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)priv;
+    WalkRec& w = g_walk;
+    w.hStart[w.n] = limits->h_start;
+    w.hEnd[w.n] = limits->h_end;
+    w.vStart[w.n] = limits->v_start;
+    w.vEnd[w.n] = limits->v_end;
+    w.idx[w.n] = rest_unit_idx;
+    w.tileTop[w.n] = tile_rect->top;
+    w.tileBottom[w.n] = tile_rect->bottom;
+    w.tileLeft[w.n] = tile_rect->left;
+    w.tileRight[w.n] = tile_rect->right;
+    ++w.n;
+}
+
+} // namespace
+
+// foreach_rest_unit_in_frame (restoration.c:1227-:1297), luma 200x80 with
+// unit 64: the 3x2 unit grid with the 8-pixel voffset shift and the 150%
+// edge extension; the sequence is pinned against the test-side
+// transcription of :1227-:1297.
+TEST_CASE("foreachRestUnitInFrame luma grid transcription") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.frmSize.frameHeight = 80;
+    cm.frmSize.superresUpscaledWidth = 200;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.rstInfo[0].unitsPerTile = 3;
+    cm.rstInfo[0].horzUnitsPerTile = 3;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrame(&cm, 0, nullptr, &walkVisitor, nullptr);
+
+    // the test-side transcription of restoration.c:1227-:1297. NOTE the
+    // 150% rule: an 80-high tile with unit 64 / ext 96 merges into ONE row
+    // (remaining 80 < 96 -> h = 80); the columns split 64/64/72.
+    struct { std::int32_t hs, he, vs, ve, idx; } want[3];
+    {
+        const std::int32_t tile_w = 200, tile_h = 80, ext = 96, unit = 64, voffset = 8;
+        int n = 0;
+        std::int32_t y0 = 0, i = 0;
+        while (y0 < tile_h) {
+            std::int32_t rem_h = tile_h - y0;
+            std::int32_t h = (rem_h < ext) ? rem_h : unit;
+            std::int32_t vs = (y0 - voffset) > 0 ? (y0 - voffset) : 0;
+            std::int32_t ve = y0 + h;
+            if (ve < tile_h) ve -= voffset;
+            std::int32_t x0 = 0, j = 0;
+            while (x0 < tile_w) {
+                std::int32_t rem_w = tile_w - x0;
+                std::int32_t w = (rem_w < ext) ? rem_w : unit;
+                want[n].hs = x0;
+                want[n].he = x0 + w;
+                want[n].vs = vs;
+                want[n].ve = ve;
+                want[n].idx = i * 3 + j;
+                ++n;
+                x0 += w;
+                ++j;
+            }
+            y0 += h;
+            ++i;
+        }
+        CHECK(n == 3);
+    }
+    REQUIRE(g_walk.n == 3);
+    for (int k = 0; k < 3; ++k) {
+        CHECK(g_walk.hStart[k] == want[k].hs);
+        CHECK(g_walk.hEnd[k] == want[k].he);
+        CHECK(g_walk.vStart[k] == want[k].vs);
+        CHECK(g_walk.vEnd[k] == want[k].ve);
+        CHECK(g_walk.idx[k] == want[k].idx);
+        CHECK(g_walk.tileTop[k] == 0);
+        CHECK(g_walk.tileBottom[k] == 80);
+        CHECK(g_walk.tileLeft[k] == 0);
+        CHECK(g_walk.tileRight[k] == 200);
+    }
+    // the single merged row: vs = max(0, -8) = 0, ve = 80 (the tile
+    // bottom gets no voffset subtraction)
+    CHECK(g_walk.vStart[0] == 0);
+    CHECK(g_walk.vEnd[0] == 80);
+    // the right-edge unit extends to 200 (the 150% rule)
+    CHECK(g_walk.hEnd[2] == 200);
+}
+
+// the chroma plane: ss_y 1 halves the voffset (4) and the rect is the
+// subsampled frame.
+TEST_CASE("foreachRestUnitInFrame chroma ss 1") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.frmSize.frameHeight = 80;
+    cm.frmSize.superresUpscaledWidth = 200;
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.rstInfo[1].unitsPerTile = 4;
+    cm.rstInfo[1].horzUnitsPerTile = 2;
+    cm.rstInfo[1].vertUnitsPerTile = 2;
+    cm.rstInfo[1].restorationUnitSize = 32;
+
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrame(&cm, 1, nullptr, &walkVisitor, nullptr);
+    // chroma rect 100x40; unit 32; ext 48; voffset 4: the 150% rule merges
+    // the 40-high tile into ONE row (remaining 40 < 48); the columns split
+    // 32/32/36.
+    REQUIRE(g_walk.n == 3);
+    CHECK(g_walk.hStart[2] == 64);
+    CHECK(g_walk.hEnd[2] == 100);
+    CHECK(g_walk.vStart[2] == 0);
+    CHECK(g_walk.vEnd[2] == 40);
+    CHECK(g_walk.idx[2] == 2);
+}
+
+// foreach_rest_unit_in_tile (:1227-:1245): the multi-tile index arithmetic
+// (tile_idx = tile_col + tile_row * tile_cols).
+TEST_CASE("foreachRestUnitInTile tile index arithmetic") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    R::Av1PixelRect tile{100, 200, 300, 400}; // 200x200 at (100, 200)
+    g_walk = WalkRec{};
+    P::foreachRestUnitInTile(&tile, 1, 2, 2, 4, 8, 64, 0, &walkVisitor, nullptr);
+    // tile 200x200, unit 64, ext 96: cols w {64,64,72}, rows h {64,64,72};
+    // hunits 4, units_per_tile 8; unit_idx0 = (2 + 1*2) * 8 = 32; 9 units.
+    REQUIRE(g_walk.n == 9);
+    CHECK(g_walk.idx[0] == 32);
+    CHECK(g_walk.idx[3] == 36); // row 1 col 0: 32 + 1*4
+    CHECK(g_walk.idx[6] == 40); // row 2 col 0: 32 + 2*4
+    CHECK(g_walk.tileTop[0] == 200);
+    CHECK(g_walk.tileLeft[0] == 100);
+    CHECK(g_walk.vStart[0] == 200); // top + max(0, 0-8) = 200
+    CHECK(g_walk.vEnd[0] == 256); // 200+64-8
+    // the merged bottom row: h = 72, v_start 320 (200+128-8), v_end 400
+    // (the tile bottom, no subtraction)
+    CHECK(g_walk.vStart[6] == 320);
+    CHECK(g_walk.vEnd[6] == 400);
+    CHECK(g_walk.hStart[0] == 100);
+    CHECK(g_walk.hEnd[2] == 300); // 100 + 64+64+72
+}

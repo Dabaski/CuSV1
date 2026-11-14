@@ -452,6 +452,26 @@ void copyUnitInfo(restoration::RestorationType frame_rtype, const RestUnitSearch
 // rest_tiles_in_plane (restoration_pick.c:1231-:1234).
 std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane);
 
+// ---------------------------------------------------------------------------
+// A8E RP2: the unit walkers (restoration.c:1227-:1297).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile (restoration.c:1227-:1272): the restoration
+// unit grid walk over one tile - the ext_size = unit_size * 3 / 2 edge
+// extension, the RESTORATION_UNIT_OFFSET >> ss_y voffset shift (clamped at
+// the tile top, skipped at the tile bottom) and the unit index arithmetic
+// (tile_idx * units_per_tile + i * hunits_per_tile + j). File-local static
+// in the reference; exported (named deviation).
+void foreachRestUnitInTile(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv);
+
+// svt_aom_foreach_rest_unit_in_frame (restoration.c:1274-:1297): the
+// whole-frame rect (whole_frame_rect over the RestCm frm_size + the
+// subsampling) and the single-tile walk (tile 0,0; tile_cols 1).
+void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters
