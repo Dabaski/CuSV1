@@ -1065,3 +1065,87 @@ TEST_CASE("foreachRestUnitInTile tile index arithmetic") {
     CHECK(g_walk.hStart[0] == 100);
     CHECK(g_walk.hEnd[2] == 300); // 100 + 64+64+72
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP3: the segment unit walkers (restoration.c:1299-:1408).
+// ---------------------------------------------------------------------------
+
+// The 2x2 segment split over a 3x3 unit grid (unit 64, 192x192 tile): the
+// SEGMENT_*_IDX arithmetic (av1_common.h:25-:30) maps segment_index to
+// the unit-rect ranges; the visit order is the row walk.
+TEST_CASE("foreachRestUnitInFrameSeg segment split enumeration") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.frmSize.frameHeight = 192;
+    cm.frmSize.superresUpscaledWidth = 192;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.rstInfo[0].unitsPerTile = 9;
+    cm.rstInfo[0].horzUnitsPerTile = 3;
+    cm.rstInfo[0].vertUnitsPerTile = 3;
+    cm.rstInfo[0].restorationUnitSize = 64;
+
+    // segment 0 (x[0,1) y[0,1)): unit 0 only
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrameSeg(&cm, 0, nullptr, &walkVisitor, nullptr, 2, 2, 0);
+    REQUIRE(g_walk.n == 1);
+    CHECK(g_walk.idx[0] == 0);
+    CHECK(g_walk.hStart[0] == 0);
+    CHECK(g_walk.hEnd[0] == 64);
+    CHECK(g_walk.vStart[0] == 0);
+    CHECK(g_walk.vEnd[0] == 56); // 64 - 8 voffset (interior row end)
+
+    // segment 1 (x[1,3) y[0,1)): units 1,2
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrameSeg(&cm, 0, nullptr, &walkVisitor, nullptr, 2, 2, 1);
+    REQUIRE(g_walk.n == 2);
+    CHECK(g_walk.idx[0] == 1);
+    CHECK(g_walk.idx[1] == 2);
+    CHECK(g_walk.hStart[1] == 128);
+    CHECK(g_walk.hEnd[1] == 192);
+
+    // segment 2 (x[0,1) y[1,3)): units 3,6 (the rows stride 3)
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrameSeg(&cm, 0, nullptr, &walkVisitor, nullptr, 2, 2, 2);
+    REQUIRE(g_walk.n == 2);
+    CHECK(g_walk.idx[0] == 3);
+    CHECK(g_walk.idx[1] == 6);
+    CHECK(g_walk.vStart[0] == 56); // 64 - 8
+    CHECK(g_walk.vEnd[0] == 120); // 128 - 8 (the interior voffset subtraction)
+
+    // segment 3 (x[1,3) y[1,3)): units 4,5,7,8
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrameSeg(&cm, 0, nullptr, &walkVisitor, nullptr, 2, 2, 3);
+    REQUIRE(g_walk.n == 4);
+    CHECK(g_walk.idx[0] == 4);
+    CHECK(g_walk.idx[1] == 5);
+    CHECK(g_walk.idx[2] == 7);
+    CHECK(g_walk.idx[3] == 8);
+    // the last row: v_start 120 (128 - 8), v_end 192 (the tile bottom, no
+    // subtraction)
+    CHECK(g_walk.vStart[2] == 120);
+    CHECK(g_walk.vEnd[2] == 192);
+    // the right-edge unit extends (the 150% rule: remaining 64 >= ext 96?
+    // no: 64 < 96 -> w = 64 -> h_end 192 exactly)
+    CHECK(g_walk.hEnd[3] == 192);
+}
+
+// the single-segment form degenerates to the full grid.
+TEST_CASE("foreachRestUnitInFrameSeg single segment full grid") {
+    namespace P = l10_filters::restoration_pick;
+    P::RestCm cm{};
+    cm.frmSize.frameHeight = 192;
+    cm.frmSize.superresUpscaledWidth = 192;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.rstInfo[0].unitsPerTile = 9;
+    cm.rstInfo[0].horzUnitsPerTile = 3;
+    cm.rstInfo[0].vertUnitsPerTile = 3;
+    cm.rstInfo[0].restorationUnitSize = 64;
+
+    g_walk = WalkRec{};
+    P::foreachRestUnitInFrameSeg(&cm, 0, nullptr, &walkVisitor, nullptr, 1, 1, 0);
+    REQUIRE(g_walk.n == 9);
+    for (int k = 0; k < 9; ++k)
+        CHECK(g_walk.idx[k] == k);
+}

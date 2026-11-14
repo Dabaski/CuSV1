@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "restoration_pick.h"
 
 #include <cassert>
@@ -1195,6 +1197,125 @@ void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartV
         ss_y,
         on_rest_unit,
         priv);
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP3: the segment unit walkers (restoration.c:1299-:1408).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile_seg (restoration.c:1299-:1374). 1:1; the
+// SEGMENT_* macros (av1_common.h:25-:30) unfold to their arithmetic.
+void foreachRestUnitInTileSeg(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv,
+    std::int32_t vunits_per_tile, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index) {
+    const std::int32_t tile_w = tile_rect->right - tile_rect->left;
+    const std::int32_t tile_h = tile_rect->bottom - tile_rect->top;
+    const std::int32_t ext_size = unit_size * 3 / 2;
+
+    const std::int32_t tile_idx = tile_col + tile_row * tile_cols;
+    const std::int32_t unit_idx0 = tile_idx * units_per_tile;
+
+    std::uint32_t x_seg_idx;
+    std::uint32_t y_seg_idx;
+    std::uint32_t picture_width_in_units = static_cast<std::uint32_t>(hunits_per_tile);
+    std::uint32_t picture_height_in_units = static_cast<std::uint32_t>(vunits_per_tile);
+    // SEGMENT_CONVERT_IDX_TO_XY (av1_common.h:25-:28).
+    y_seg_idx = segment_index / rest_segments_column_count;
+    x_seg_idx = segment_index - y_seg_idx * rest_segments_column_count;
+    const std::uint32_t x_unit_start_idx =
+        x_seg_idx * picture_width_in_units / rest_segments_column_count;
+    const std::uint32_t x_unit_end_idx =
+        (x_seg_idx + 1) * picture_width_in_units / rest_segments_column_count;
+    const std::uint32_t y_unit_start_idx =
+        y_seg_idx * picture_height_in_units / rest_segments_row_count;
+    const std::uint32_t y_unit_end_idx =
+        (y_seg_idx + 1) * picture_height_in_units / rest_segments_row_count;
+
+    std::int32_t y0 = static_cast<std::int32_t>(y_unit_start_idx) * unit_size;
+    std::int32_t yend = (static_cast<std::int32_t>(y_unit_end_idx) ==
+                            static_cast<std::int32_t>(picture_height_in_units))
+        ? tile_h
+        : static_cast<std::int32_t>(y_unit_end_idx) * unit_size;
+    std::int32_t i = static_cast<std::int32_t>(y_unit_start_idx);
+
+    while (y0 < yend) {
+        std::int32_t remaining_h = tile_h - y0;
+        std::int32_t h = (remaining_h < ext_size) ? remaining_h : unit_size;
+
+        restoration::RestorationTileLimits limits;
+        limits.v_start = tile_rect->top + y0;
+        limits.v_end = tile_rect->top + y0 + h;
+        assert(limits.v_end <= tile_rect->bottom);
+        // Offset the tile upwards to align with the restoration processing stripe
+        const std::int32_t voffset = restoration::restorationUnitOffset >> ss_y;
+        limits.v_start = (limits.v_start - voffset) > tile_rect->top ? (limits.v_start - voffset)
+                                                                     : tile_rect->top;
+        if (limits.v_end < tile_rect->bottom) {
+            limits.v_end -= voffset;
+        }
+
+        std::int32_t x0 = static_cast<std::int32_t>(x_unit_start_idx) * unit_size;
+        // for the superblock below-right. If we're at the bottom or right of the tile,
+        // this restoration unit might not exist, in which case we'll clamp accordingly.
+        std::int32_t xend = (static_cast<std::int32_t>(x_unit_end_idx) ==
+                                static_cast<std::int32_t>(picture_width_in_units))
+            ? tile_w
+            : std::min(static_cast<std::int32_t>(x_unit_end_idx) * unit_size, tile_w);
+        std::int32_t j = static_cast<std::int32_t>(x_unit_start_idx);
+
+        while (x0 < xend) {
+            std::int32_t remaining_w = tile_w - x0;
+            std::int32_t w = (remaining_w < ext_size) ? remaining_w : unit_size;
+
+            limits.h_start = tile_rect->left + x0;
+            limits.h_end = tile_rect->left + x0 + w;
+            assert(limits.h_end <= tile_rect->right);
+
+            const std::int32_t unit_idx = unit_idx0 + i * hunits_per_tile + j;
+            on_rest_unit(&limits, tile_rect, unit_idx, priv);
+
+            x0 += w;
+            ++j;
+        }
+
+        y0 += h;
+        ++i;
+    }
+}
+
+// svt_aom_foreach_rest_unit_in_frame_seg (restoration.c:1379-:1408). 1:1.
+void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+
+    restoration::FrameSize frm_size = cm->frmSize; // wholeFrameRect takes FrameSize*
+    const restoration::Av1PixelRect tile_rect = restoration::wholeFrameRect(
+        &frm_size, cm->subsamplingX, cm->subsamplingY, is_uv);
+
+    if (on_tile) {
+        on_tile(0, 0, priv);
+    }
+
+    foreachRestUnitInTileSeg(&tile_rect,
+        0,
+        0,
+        1,
+        rsi->horzUnitsPerTile,
+        rsi->unitsPerTile,
+        rsi->restorationUnitSize,
+        ss_y,
+        on_rest_unit,
+        priv,
+        rsi->vertUnitsPerTile,
+        rest_segments_column_count,
+        rest_segments_row_count,
+        segment_index);
 }
 
 } // namespace restoration_pick

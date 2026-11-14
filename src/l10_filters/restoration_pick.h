@@ -472,6 +472,29 @@ void foreachRestUnitInTile(const restoration::Av1PixelRect* tile_rect, std::int3
 void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
     RestUnitVisitor on_rest_unit, void* priv);
 
+// ---------------------------------------------------------------------------
+// A8E RP3: the segment unit walkers (restoration.c:1299-:1408).
+// The SEGMENT_* macros (av1_common.h:25-:30): CONVERT_IDX_TO_XY (y = index
+// / column_count, x = the remainder), START_IDX (index * size / num_seg),
+// END_IDX ((index + 1) * size / num_seg).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile_seg (restoration.c:1299-:1374): the segmented
+// form of the tile walk - the walk covers the segment's unit-rect range
+// (x/y start/end from the SEGMENT_*_IDX arithmetic over the per-tile unit
+// counts), with the interior end clamp AOMMIN(x_end * unit, tile_w) and
+// the same 150%/voffset rules inside the walk.
+void foreachRestUnitInTileSeg(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv,
+    std::int32_t vunits_per_tile, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index);
+
+// svt_aom_foreach_rest_unit_in_frame_seg (restoration.c:1379-:1408).
+void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters
