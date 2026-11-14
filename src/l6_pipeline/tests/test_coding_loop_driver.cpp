@@ -19,6 +19,7 @@
 #include <sstream>
 
 namespace cl = pipeline::cl;
+namespace mdc = pipeline::mdc;
 
 // The reference source for the table-parse oracles (REPO_ROOT is the
 // test target's compile definition).
@@ -1030,4 +1031,111 @@ TEST_CASE("l6 cl ecRtimeAllocPaletteInfo assigns the caller-owned palette + map"
     cl::ecRtimeAllocPaletteInfo(&blk, &pal, map);
     CHECK(blk.palette_info == &pal);
     CHECK(blk.palette_info->color_idx_map == map);
+}
+
+// ---------------------------------------------------------------------------
+// S5: av1_encode_generate_recon (coding_loop.c:596-:679) - the landed
+// mdc::invTransformReconWrapper dispatched by the has_coeff/skip gates.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct S5Fixture {
+    cl::ClBlk blk{};
+    std::vector<std::uint8_t> pred = std::vector<std::uint8_t>(64 * 64, 0x40);
+    std::vector<std::uint8_t> pred_uv = std::vector<std::uint8_t>(32 * 32, 0x40);
+    std::vector<std::int32_t> res = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> res_uv = std::vector<std::int32_t>(32 * 32, 0);
+    std::uint16_t eobs[3] = {4, 4, 4};
+
+    cl::EncodeReconCarrier MakeCarrier(std::uint32_t mask) {
+        cl::EncodeReconCarrier c{};
+        c.blk = &blk;
+        c.bsize = entropy::BLOCK_8X8;
+        c.txb_itr = 0;
+        c.coded_area_sb = 0;
+        c.coded_area_sb_uv = 0;
+        c.hbd = 0;
+        c.lossless = 0;
+        c.pred_y = pred.data();
+        c.pred_y_stride = 64;
+        c.pred_u = pred_uv.data();
+        c.pred_u_stride = 32;
+        c.pred_v = pred_uv.data() + 512;
+        c.pred_v_stride = 32;
+        c.res_y = res.data();
+        c.res_u = res_uv.data();
+        c.res_v = res_uv.data() + 128;
+        c.component_mask = mask;
+        c.eob = eobs;
+        return c;
+    }
+};
+}  // namespace
+
+TEST_CASE("l6 cl encodeGenerateRecon: the 4x4 luma recon equals the landed wrapper applied in place") {
+    S5Fixture f;
+    f.blk.y_has_coeff = 1;
+    f.blk.u_has_coeff = 1;
+    f.blk.v_has_coeff = 1;
+    f.blk.tx_type[0] = entropy::DCT_DCT;
+    f.blk.tx_type_uv = entropy::DCT_DCT;
+    for (int i = 0; i < 4; ++i) f.res[i] = 10 + i;  // the eob-4 residual row
+
+    // the oracle: the landed wrapper applied at the same (12, 20) on a copy
+    std::vector<std::uint8_t> want = f.pred;
+    mdc::invTransformReconWrapper(f.res.data(), 0, want.data(), 20 * 64 + 12, 64, want.data(), 20 * 64 + 12, 64,
+                                  false, entropy::TX_4X4, entropy::DCT_DCT, 4, false);
+
+
+    cl::EncodeReconCarrier c = f.MakeCarrier(cl::kPictureBufferDescLumaMask);
+    cl::encodeGenerateRecon(c, 12, 20);
+    // the recon lands at org (12, 20): 4x4
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const std::size_t at = 20 * 64 + 12 + i * 64 + j;
+            CHECK(f.pred[at] == want[at]);
+        }
+    }
+    CHECK(f.pred[0] == 0x40);  // outside the 4x4 untouched
+}
+
+TEST_CASE("l6 cl encodeGenerateRecon: the chroma arm at the ROUND_UV origin and the gate arms") {
+    S5Fixture f;
+    f.blk.y_has_coeff = 0;
+    f.blk.u_has_coeff = 1;
+    f.blk.v_has_coeff = 1;
+    f.blk.tx_type[0] = entropy::DCT_DCT;
+    f.blk.tx_type_uv = entropy::DCT_DCT;
+    for (int i = 0; i < 4; ++i) f.res_uv[i] = 7 + i;
+    for (int i = 0; i < 4; ++i) f.res_uv[128 + i] = 7 + i;  // the Cr plane coeffs
+
+    std::vector<std::uint8_t> want = f.pred_uv;
+    mdc::invTransformReconWrapper(f.res_uv.data(), 0, want.data(), 4 * 32 + 0, 32, want.data(), 4 * 32 + 0, 32,
+                                  false, entropy::TX_4X4, entropy::DCT_DCT, 4, false);
+
+    // org (6, 10): ROUND_UV(6) = 0, ROUND_UV(10) = 8 -> cb offset (0, 4)
+    cl::EncodeReconCarrier c = f.MakeCarrier(cl::kPictureBufferDescChromaMask);
+    cl::encodeGenerateRecon(c, 6, 10);
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const std::size_t at_cb = 4 * 32 + 0 + i * 32 + j;
+            CHECK(f.pred_uv[at_cb] == want[at_cb]);
+            const std::size_t at_cr = 512 + at_cb;
+            CHECK(f.pred_uv[at_cr] == want[at_cb]);
+        }
+    }
+
+    // the skip_mode gate: the recon write is skipped
+    S5Fixture f2;
+    f2.blk.y_has_coeff = 1;
+    f2.blk.block_mi.skip_mode = 1;
+    cl::EncodeReconCarrier c2 = f2.MakeCarrier(cl::kPictureBufferDescFullMask);
+    cl::encodeGenerateRecon(c2, 0, 0);
+    CHECK(f2.pred[0] == 0x40);
+
+    // the has_coeff gate: no coeffs -> no write
+    S5Fixture f3;
+    cl::EncodeReconCarrier c3 = f3.MakeCarrier(cl::kPictureBufferDescFullMask);
+    cl::encodeGenerateRecon(c3, 0, 0);
+    CHECK(f3.pred[0] == 0x40);
 }

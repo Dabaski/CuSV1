@@ -471,6 +471,58 @@ void ecRtimeAllocPaletteInfo(EcBlk* blk, PaletteInfo* palette_storage, std::uint
     blk->palette_info->color_idx_map = map_storage;
 }
 
+// ---------------------------------------------------------------------------
+// av1_encode_generate_recon (coding_loop.c:596-:679)
+// ---------------------------------------------------------------------------
+
+void encodeGenerateRecon(const EncodeReconCarrier& c, std::uint32_t org_x, std::uint32_t org_y) {
+    const ClBlk* blk_ptr = c.blk;
+
+    //**********************************
+    // Luma
+    //**********************************
+    if (c.component_mask & kPictureBufferDescLumaMask) {
+        if ((blk_ptr->y_has_coeff & (1 << c.txb_itr)) && blk_ptr->block_mi.skip_mode == false) {
+            const entropy::TxSize tx_size =
+                entropy::txDepthToTxSize[blk_ptr->block_mi.tx_depth][c.bsize];
+            const std::uint32_t pred_luma_offset = (org_y * c.pred_y_stride) + org_x;
+            mdc::invTransformReconWrapper(c.res_y, c.coded_area_sb, c.pred_y, pred_luma_offset, c.pred_y_stride,
+                                          c.pred_y, pred_luma_offset, c.pred_y_stride, c.hbd != 0, tx_size,
+                                          blk_ptr->tx_type[c.txb_itr], c.eob[0], c.lossless != 0);
+        }
+    }
+
+    //**********************************
+    // Chroma
+    //**********************************
+    if (c.component_mask & kPictureBufferDescChromaMask) {
+        const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(c.bsize, 1, 1);
+        const std::uint32_t round_origin_x = (org_x >> 3) << 3;  // ROUND_UV
+        const std::uint32_t round_origin_y = (org_y >> 3) << 3;
+
+        //**********************************
+        // Cb
+        //**********************************
+        if ((blk_ptr->u_has_coeff & (1 << c.txb_itr)) && blk_ptr->block_mi.skip_mode == false) {
+
+            const std::uint32_t pred_offset_cb = ((round_origin_y >> 1) * c.pred_u_stride) + (round_origin_x >> 1);
+            mdc::invTransformReconWrapper(c.res_u, c.coded_area_sb_uv, c.pred_u, pred_offset_cb, c.pred_u_stride,
+                                          c.pred_u, pred_offset_cb, c.pred_u_stride, c.hbd != 0, tx_size_uv,
+                                          blk_ptr->tx_type_uv, c.eob[1], c.lossless != 0);
+        }
+
+        //**********************************
+        // Cr
+        //**********************************
+        if ((blk_ptr->v_has_coeff & (1 << c.txb_itr)) && blk_ptr->block_mi.skip_mode == false) {
+            const std::uint32_t pred_offset_cr = ((round_origin_y >> 1) * c.pred_v_stride) + (round_origin_x >> 1);
+            mdc::invTransformReconWrapper(c.res_v, c.coded_area_sb_uv, c.pred_v, pred_offset_cr, c.pred_v_stride,
+                                          c.pred_v, pred_offset_cr, c.pred_v_stride, c.hbd != 0, tx_size_uv,
+                                          blk_ptr->tx_type_uv, c.eob[2], c.lossless != 0);
+        }
+    }
+}
+
 
 }  // namespace cl
 }  // namespace pipeline

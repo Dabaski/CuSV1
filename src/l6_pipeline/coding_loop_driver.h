@@ -38,6 +38,7 @@
 #include <entropy.h>
 #include <coding_loop_helpers.h>
 #include <pd_helpers.h>
+#include <md_core.h>
 
 namespace pipeline {
 namespace cl {
@@ -512,6 +513,45 @@ struct ClSb {
 // &final_blk_arr[cnt] the reference writes; blk is the mutable
 // BlkStruct* the xd-window writes land on.
 bool updateB(const ClPcs& pcs, ClEdCtx& ctx, ClBlk& blk, ClSb& sb, EcBlk** output);
+
+// ---------------------------------------------------------------------------
+// av1_encode_generate_recon (coding_loop.c:596-:679)
+// ---------------------------------------------------------------------------
+
+// picture_buffer_desc.h:43-46, the component masks (the A6C constants
+// re-exported + the FULL fold).
+using pipeline::kPictureBufferDescLumaMask;
+using pipeline::kPictureBufferDescChromaMask;
+constexpr std::uint32_t kPictureBufferDescFullMask =
+    kPictureBufferDescLumaMask | kPictureBufferDescChromaMask;
+
+// The av1_encode_generate_recon window: the pred picture planes (the
+// recon destination == the pred buffer), the residual16bit int32 planes,
+// and the ed/blk fields the gates read. The inv-transform callee is the
+// landed mdc::invTransformReconWrapper (the full_loop.c:1755 twin).
+struct EncodeReconCarrier {
+    const ClBlk* blk;              // ed_ctx->blk_ptr
+    entropy::BlockSize bsize;      // ed_ctx->blk_geom->bsize
+    std::uint8_t txb_itr;          // ed_ctx->txb_itr
+    std::uint32_t coded_area_sb;
+    std::uint32_t coded_area_sb_uv;
+    std::uint8_t hbd;              // ed_ctx->bit_depth == EB_TEN_BIT ? 1 : 0
+    std::uint8_t lossless;         // svt_av1_is_lossless_segment(pcs, segment_id)
+    std::uint8_t* pred_y;
+    std::uint32_t pred_y_stride;
+    std::uint8_t* pred_u;
+    std::uint32_t pred_u_stride;
+    std::uint8_t* pred_v;
+    std::uint32_t pred_v_stride;
+    std::int32_t* res_y;           // (int32_t*)residual16bit->y_buffer
+    std::int32_t* res_u;
+    std::int32_t* res_v;
+    std::uint32_t component_mask;
+    const std::uint16_t* eob;      // the per-txb triple
+};
+
+// av1_encode_generate_recon (coding_loop.c:596-:679).
+void encodeGenerateRecon(const EncodeReconCarrier& c, std::uint32_t org_x, std::uint32_t org_y);
 
 }  // namespace cl
 }  // namespace pipeline
