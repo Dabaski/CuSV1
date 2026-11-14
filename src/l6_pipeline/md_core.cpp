@@ -58,6 +58,9 @@ static std::int64_t roundPowerOfTwo64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
 }
 
+// rd_cost.h:36-38 RDCOST (forward decl; defined beside the fast-loop spans).
+static std::int64_t rdCost(std::uint64_t lambda, std::uint64_t rate, std::uint64_t dist);
+
 // rd_cost.c:1822-:1867 svt_aom_partition_rate_cost. mi_size_wide_log2 (the
 // common_utils.c:211 table) folds to getMsb(miSizeWide) for the square
 // bsizes the reference's assert admits.
@@ -106,6 +109,415 @@ std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entro
     }
 
     return static_cast<std::int64_t>(split_rate);
+}
+
+// product_coding_loop.c:9632-:9769 update_skip_nsq_based_on_split_rate.
+bool updateSkipNsqBasedOnSplitRate(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls, bool split_flag,
+                                   bool do_md_recon, int cm_mi_rows, int cm_mi_cols,
+                                   const l16_rdo::MdRateEstimationContext& me) {
+    const pipeline::Part shape = ctx.shape;
+    const int sq_size = static_cast<int>(ctx.sq_size);
+
+    // return immediately if SQ, or NSQ but Parent not available
+    if (shape == pipeline::PART_N || !tree.testedN0) {
+        return false;
+    }
+
+    // if hbd_md is 0, we may still use 10bit lambda to generate final costs if we are bypassing encdec for 10bit content.
+    const bool used_10bit_at_mds3 = (ctx.encoder_bit_depth_gt_8 && ctx.bypass_encdec && ctx.pd_pass == 1 &&
+                                     do_md_recon);
+    const std::uint32_t full_lambda = ctx.hbd_md || used_10bit_at_mds3 ? ctx.full_sb_lambda_md[1]
+                                                                       : ctx.full_sb_lambda_md[0];
+    std::uint32_t nsq_split_cost_th = ctrls.nsq_split_cost_th;
+    // Get the rate cost of splitting into the current NSQ shape.
+    // If the cost of the split rate is significant, then the shape is unlikely to be selected.
+    if (nsq_split_cost_th) {
+        if (sq_size <= 16) {
+            nsq_split_cost_th = nsq_split_cost_th - ctrls.rate_th_offset_lte16 > 1
+                ? nsq_split_cost_th - ctrls.rate_th_offset_lte16
+                : 1;
+        }
+        const std::uint64_t split_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx,
+                              static_cast<l16_rdo::PartitionType>(pipeline::fromShapeToPart[shape])));
+        const std::int64_t part_cost = rdCost(full_lambda, split_rate, 0);
+
+        if (static_cast<std::uint64_t>(part_cost) * 1000 > tree.n0.cost * nsq_split_cost_th) {
+            return true;
+        }
+    }
+    std::uint32_t H_vs_V_split_rate_th = ctrls.H_vs_V_split_rate_th;
+    // Skip H/V if the rate cost of signaling H/V is significantly bigger than the rate cost of signaling V/H
+    if (H_vs_V_split_rate_th && (shape == pipeline::PART_H || shape == pipeline::PART_V)) {
+        if (sq_size <= 16) {
+            H_vs_V_split_rate_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t H_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_HORZ));
+        const std::int64_t H_rate_cost = rdCost(full_lambda, H_rate, 0);
+
+        const std::uint64_t V_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_VERT));
+        const std::int64_t V_rate_cost = rdCost(full_lambda, V_rate, 0);
+
+        if (shape == pipeline::PART_H &&
+            static_cast<std::uint64_t>(H_rate_cost) * H_vs_V_split_rate_th > static_cast<std::uint64_t>(V_rate_cost) * 100) {
+            return true;
+        }
+
+        if (shape == pipeline::PART_V &&
+            static_cast<std::uint64_t>(V_rate_cost) * H_vs_V_split_rate_th > static_cast<std::uint64_t>(H_rate_cost) * 100) {
+            return true;
+        }
+    }
+    std::uint32_t non_HV_split_rate_th = ctrls.non_HV_split_rate_th;
+    // Skip non-H/V if the rate cost of signaling the shape is significantly bigger than the rate cost of signaling the current best shape
+    if (non_HV_split_rate_th && !(shape == pipeline::PART_H || shape == pipeline::PART_V)) {
+        if (sq_size <= 16) {
+            non_HV_split_rate_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t part_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx,
+                              static_cast<l16_rdo::PartitionType>(pipeline::fromShapeToPart[shape])));
+        const std::int64_t part_cost = rdCost(full_lambda, part_rate, 0);
+
+        const std::uint64_t best_part_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, tree.partition));
+        const std::int64_t best_part_cost = rdCost(full_lambda, best_part_rate, 0);
+
+        if (static_cast<std::uint64_t>(part_cost) * non_HV_split_rate_th >
+            static_cast<std::uint64_t>(best_part_cost) * 100) {
+            return true;
+        }
+    }
+    std::uint32_t lower_depth_split_cost_th = ctrls.lower_depth_split_cost_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (lower_depth_split_cost_th && split_flag) {
+        if (sq_size <= 16) {
+            lower_depth_split_cost_th += ctrls.rate_th_offset_lte16;
+        }
+        const std::uint64_t split_rate = static_cast<std::uint64_t>(
+            partitionRateCost(me, tree.bsize, tree.mi_row, tree.mi_col, cm_mi_rows, cm_mi_cols, tree.left_part_ctx,
+                              tree.above_part_ctx, l16_rdo::PARTITION_SPLIT));
+        const std::int64_t split_cost = rdCost(full_lambda, split_rate, 0);
+        if (static_cast<std::uint64_t>(split_cost) * 10000 < tree.n0.cost * lower_depth_split_cost_th) {
+            return true;
+        }
+    }
+    const std::uint32_t component_multiple_th = ctrls.component_multiple_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (component_multiple_th) {
+        const std::int64_t parent_rate_cost = rdCost(full_lambda, tree.n0.total_rate, 0);
+        const std::int64_t parent_dist_cost = rdCost(full_lambda, 0, tree.n0.full_dist);
+
+        const std::int64_t max_comp = parent_rate_cost > parent_dist_cost ? parent_rate_cost : parent_dist_cost;
+        const std::int64_t min_comp = parent_rate_cost > parent_dist_cost ? parent_dist_cost : parent_rate_cost;
+
+        if (static_cast<std::uint64_t>(max_comp) > static_cast<std::uint64_t>(component_multiple_th) *
+                                                       static_cast<std::uint64_t>(min_comp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// rd_cost.h:36-38 ABS (definitions.h ABS(x) = ((x) < 0 ? -(x) : (x))).
+static std::int64_t abs64(std::int64_t x) {
+    return x < 0 ? -x : x;
+}
+
+// product_coding_loop.c:9771-:9895 update_skip_nsq_based_on_sq_recon_dist.
+bool updateSkipNsqBasedOnSqReconDist(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls) {
+    std::uint32_t max_part0_to_part1_dev = ctrls.max_part0_to_part1_dev;
+    const pipeline::Part shape = ctx.shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or max_part0_to_part1_dev is off
+    if (shape == pipeline::PART_N || !tree.testedN0 || max_part0_to_part1_dev == 0) {
+        return false;
+    }
+
+    const NsqSqBlk& sq_blk_ptr = tree.n0;
+
+    // Derive the distortion/cost ratio
+    const std::uint32_t full_lambda =
+        ctx.hbd_md ? ctx.full_lambda_md[1] : ctx.full_lambda_md[0];
+    const std::int64_t dist = rdCost(full_lambda, 0, sq_blk_ptr.full_dist);
+    const std::uint64_t dist_cost_ratio =
+        static_cast<std::uint64_t>((dist * 100) / static_cast<std::int64_t>(sq_blk_ptr.cost));
+    const std::uint64_t min_ratio = 50;
+    const std::uint64_t max_ratio = 100;
+    const std::uint64_t modulated_th =
+        (100 * (dist_cost_ratio - min_ratio)) / (max_ratio - min_ratio);
+
+    // Modulate TH based on parent SQ pred_mode
+    switch (sq_blk_ptr.mode) {
+    case l16_rdo::NEWMV:
+    case l16_rdo::NEW_NEWMV:
+        max_part0_to_part1_dev = ((max_part0_to_part1_dev * 75) / 100);
+        break;
+    case l16_rdo::DC_PRED:
+    case l16_rdo::H_PRED:
+    case l16_rdo::V_PRED:
+    case l16_rdo::NEAREST_NEARESTMV:
+    case l16_rdo::NEAR_NEARMV:
+        max_part0_to_part1_dev *= 2;
+        break;
+    case l16_rdo::D45_PRED:
+    case l16_rdo::D135_PRED:
+    case l16_rdo::D113_PRED:
+    case l16_rdo::D157_PRED:
+    case l16_rdo::D203_PRED:
+    case l16_rdo::D67_PRED:
+    case l16_rdo::SMOOTH_PRED:
+    case l16_rdo::SMOOTH_H_PRED:
+    case l16_rdo::SMOOTH_V_PRED:
+    case l16_rdo::PAETH_PRED:
+    case l16_rdo::GLOBALMV:
+    case l16_rdo::GLOBAL_GLOBALMV:
+        max_part0_to_part1_dev <<= 2;
+        break;
+    default:
+        break;
+    }
+
+    if (shape == pipeline::PART_H || shape == pipeline::PART_HA || shape == pipeline::PART_HB ||
+        shape == pipeline::PART_H4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D67 / V / D113 (H_path)
+        if (sq_blk_ptr.mode == l16_rdo::V_PRED || sq_blk_ptr.mode == l16_rdo::D67_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D113_PRED || sq_blk_ptr.mode == l16_rdo::D45_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr.mode == l16_rdo::H_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const std::uint64_t dist_q0 = 1 > ctx.rec_dist_per_quadrant[0] ? 1 : ctx.rec_dist_per_quadrant[0];
+        const std::uint64_t dist_q1 = 1 > ctx.rec_dist_per_quadrant[1] ? 1 : ctx.rec_dist_per_quadrant[1];
+        const std::uint64_t dist_q2 = 1 > ctx.rec_dist_per_quadrant[2] ? 1 : ctx.rec_dist_per_quadrant[2];
+        const std::uint64_t dist_q3 = 1 > ctx.rec_dist_per_quadrant[3] ? 1 : ctx.rec_dist_per_quadrant[3];
+
+        const std::uint64_t dist_h0 = dist_q0 + dist_q1;
+        const std::uint64_t dist_h1 = dist_q2 + dist_q3;
+
+        const std::uint32_t dev = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_h0) - static_cast<std::int64_t>(dist_h1))) * 100) /
+            (dist_h0 < dist_h1 ? dist_h0 : dist_h1));
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0 - to - q1 deviation, and dev_1 is q2 - to - q3 deviation
+        const std::uint32_t quad_dev_t = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q0) - static_cast<std::int64_t>(dist_q1))) * 100) /
+            (dist_q0 < dist_q1 ? dist_q0 : dist_q1));
+        const std::uint32_t quad_dev_b = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q2) - static_cast<std::int64_t>(dist_q3))) * 100) /
+            (dist_q2 < dist_q3 ? dist_q2 : dist_q3));
+        max_part0_to_part1_dev = max_part0_to_part1_dev +
+            ((static_cast<std::uint64_t>(max_part0_to_part1_dev) * (quad_dev_t < quad_dev_b ? quad_dev_t : quad_dev_b)) /
+             100);
+
+        max_part0_to_part1_dev = static_cast<std::uint32_t>((dist_cost_ratio <= min_ratio)
+                                                                ? 0
+                                                                : (dist_cost_ratio <= max_ratio)
+                                                                ? (static_cast<std::uint64_t>(max_part0_to_part1_dev) *
+                                                                   modulated_th) /
+                                                            100
+                                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+
+    if (shape == pipeline::PART_V || shape == pipeline::PART_VA || shape == pipeline::PART_VB ||
+        shape == pipeline::PART_V4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D157 / H / D203 (V_path)
+        if (sq_blk_ptr.mode == l16_rdo::H_PRED || sq_blk_ptr.mode == l16_rdo::D157_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D203_PRED || sq_blk_ptr.mode == l16_rdo::D45_PRED ||
+            sq_blk_ptr.mode == l16_rdo::D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr.mode == l16_rdo::V_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const std::uint64_t dist_q0 = 1 > ctx.rec_dist_per_quadrant[0] ? 1 : ctx.rec_dist_per_quadrant[0];
+        const std::uint64_t dist_q1 = 1 > ctx.rec_dist_per_quadrant[1] ? 1 : ctx.rec_dist_per_quadrant[1];
+        const std::uint64_t dist_q2 = 1 > ctx.rec_dist_per_quadrant[2] ? 1 : ctx.rec_dist_per_quadrant[2];
+        const std::uint64_t dist_q3 = 1 > ctx.rec_dist_per_quadrant[3] ? 1 : ctx.rec_dist_per_quadrant[3];
+
+        const std::uint64_t dist_v0 = dist_q0 + dist_q2;
+        const std::uint64_t dist_v1 = dist_q1 + dist_q3;
+
+        const std::uint32_t dev = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_v0) - static_cast<std::int64_t>(dist_v1))) * 100) /
+            (dist_v0 < dist_v1 ? dist_v0 : dist_v1));
+
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0-to-q2 deviation, and dev_1 is q1-to-q3 deviation
+        const std::uint32_t quad_dev_l = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q0) - static_cast<std::int64_t>(dist_q2))) * 100) /
+            (dist_q0 < dist_q2 ? dist_q0 : dist_q2));
+        const std::uint32_t quad_dev_r = static_cast<std::uint32_t>(
+            ((abs64(static_cast<std::int64_t>(dist_q1) - static_cast<std::int64_t>(dist_q3))) * 100) /
+            (dist_q1 < dist_q3 ? dist_q1 : dist_q3));
+        max_part0_to_part1_dev = max_part0_to_part1_dev +
+            ((static_cast<std::uint64_t>(max_part0_to_part1_dev) * (quad_dev_l < quad_dev_r ? quad_dev_l : quad_dev_r)) /
+             100);
+
+        max_part0_to_part1_dev = static_cast<std::uint32_t>((dist_cost_ratio <= min_ratio)
+                                                                ? 0
+                                                                : (dist_cost_ratio <= max_ratio)
+                                                                ? (static_cast<std::uint64_t>(max_part0_to_part1_dev) *
+                                                                   modulated_th) /
+                                                            100
+                                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// product_coding_loop.c:9909-:9986 update_skip_nsq_shapes.
+bool updateSkipNsqShapes(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls) {
+    const pipeline::Part shape = ctx.shape;
+    std::uint8_t skip_nsq = 0;
+    std::uint32_t sq_weight = ctrls.sq_weight;
+    // return immediately if the skip nsq threshold is infinite
+    if (sq_weight == 0xFFFFFFFFu) {
+        return skip_nsq;
+    }
+
+    // use a conservative threshold for H4, V4 blocks
+    if (shape == pipeline::PART_H4 || shape == pipeline::PART_V4) {
+        sq_weight += static_cast<std::uint32_t>(kConservativeOffset0);
+    }
+
+    if (shape == pipeline::PART_HA || shape == pipeline::PART_HB || shape == pipeline::PART_H4) {
+        if (tree.testedN0 && tree.testedH0 && tree.testedH1) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == pipeline::PART_HA) {
+                if (!tree.h0.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+            if (shape == pipeline::PART_HB) {
+                if (!tree.h1.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+
+            // compute the cost of the SQ block and H block
+            const std::uint64_t sq_cost = tree.n0.cost;
+            const std::uint64_t h_cost = tree.h0.cost + tree.h1.cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and H blocks
+            skip_nsq = h_cost > ((sq_cost * sq_weight) / 100);
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && tree.testedV0 && tree.testedV1) {
+                //compute the cost of V partition
+                const std::uint64_t v_cost = tree.v0.cost + tree.v1.cost;
+                const std::uint32_t v_weight = ctrls.hv_weight;
+                //if the cost of H partition is bigger than the V partition by a certain percentage
+                skip_nsq = h_cost > ((v_cost * v_weight) / 100);
+            }
+        }
+    }
+
+    if (shape == pipeline::PART_VA || shape == pipeline::PART_VB || shape == pipeline::PART_V4) {
+        if (tree.testedN0 && tree.testedV0 && tree.testedV1) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == pipeline::PART_VA) {
+                if (!tree.v0.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+            if (shape == pipeline::PART_VB) {
+                if (!tree.v1.blockHasCoeff) {
+                    sq_weight = static_cast<std::uint32_t>(static_cast<std::int32_t>(sq_weight) + kAggressiveOffset1);
+                }
+            }
+
+            // compute the cost of the SQ block and V block
+            const std::uint64_t sq_cost = tree.n0.cost;
+            const std::uint64_t v_cost = tree.v0.cost + tree.v1.cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and V blocks
+            skip_nsq = v_cost > ((sq_cost * sq_weight) / 100);
+
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && tree.testedH0 && tree.testedH1) {
+                const std::uint64_t h_cost = tree.h0.cost + tree.h1.cost;
+                const std::uint32_t h_weight = ctrls.hv_weight;
+                //if the cost of V partition is bigger than the H partition by a certain percentage
+                skip_nsq = v_cost > ((h_cost * h_weight) / 100);
+            }
+        }
+    }
+
+    return skip_nsq;
+}
+
+// product_coding_loop.c:9988-:10024 update_skip_nsq_based_on_sq_txs.
+bool updateSkipNsqBasedOnSqTxs(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqPsqTxsCtrls& txs) {
+    const pipeline::Part shape = ctx.shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or sq_txs is off
+    if (shape == pipeline::PART_N || !tree.testedN0 || !txs.enabled) {
+        return false;
+    }
+
+    const NsqSqBlk& sq_md_blk_arr_nsq = tree.n0;
+    if ((ctx.min_nz_h != 0xFFFF) && (ctx.min_nz_v != 0xFFFF)) {
+        const std::uint32_t hv_to_sq_th = txs.hv_to_sq_th;
+        const std::uint32_t h_to_v_th = txs.h_to_v_th;
+        const std::uint16_t cnt_h_min = ctx.min_nz_h;
+        const std::uint16_t cnt_v_min = ctx.min_nz_v;
+        const std::uint16_t cnt_h_best = static_cast<std::uint16_t>(cnt_h_min << 1);
+        const std::uint16_t cnt_v_best = static_cast<std::uint16_t>(cnt_v_min << 1);
+
+        if ((cnt_h_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * hv_to_sq_th) / 100)) &&
+            (cnt_v_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * hv_to_sq_th) / 100))) {
+            return true;
+        }
+
+        if (shape == pipeline::PART_H || shape == pipeline::PART_HA || shape == pipeline::PART_HB ||
+            shape == pipeline::PART_H4) {
+            if ((cnt_v_best <= cnt_h_best) &&
+                (cnt_h_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+
+        if (shape == pipeline::PART_V || shape == pipeline::PART_VA || shape == pipeline::PART_VB ||
+            shape == pipeline::PART_V4) {
+            if ((cnt_h_best <= cnt_v_best) &&
+                (cnt_v_best >= ((sq_md_blk_arr_nsq.cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// product_coding_loop.c:10279-:10295 get_skip_processing_nsq_block.
+bool getSkipProcessingNsqBlock(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls,
+                               const NsqPsqTxsCtrls& txs, bool split_flag, bool do_md_recon, int cm_mi_rows,
+                               int cm_mi_cols, const l16_rdo::MdRateEstimationContext& me) {
+    if (updateSkipNsqBasedOnSplitRate(ctx, tree, ctrls, split_flag, do_md_recon, cm_mi_rows, cm_mi_cols, me)) {
+        return true;
+    }
+    if (updateSkipNsqBasedOnSqTxs(ctx, tree, txs)) {
+        return true;
+    }
+    if (updateSkipNsqBasedOnSqReconDist(ctx, tree, ctrls)) {
+        return true;
+    }
+    if (updateSkipNsqShapes(ctx, tree, ctrls)) {
+        return true;
+    }
+    return false;
 }
 
 // AOMMIN over the uint32 distortion pair (definitions.h).

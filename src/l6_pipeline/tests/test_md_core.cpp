@@ -2931,3 +2931,517 @@ TEST_CASE("l6 mdc partitionRateCost matches the partition-context derivation ove
     // bsize < 8x8: the rate is 0 regardless of the tables.
     CHECK(mdc::partitionRateCost(me, entropy::BLOCK_4X4, 0, 0, 16, 16, 0, 0, l16_rdo::PARTITION_SPLIT) == 0);
 }
+
+// ---------------------------------------------------------------------------
+// S2: the update_skip_nsq family (product_coding_loop.c:9632-:10024,
+// :10279-:10295) + get_skip_processing_nsq_block. Oracles: independent
+// test-side transcriptions of each gate's arithmetic, with the fixture
+// values chosen so every band boundary is exercised by a named case.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A deterministic rate-table carrier for the skip tests (distinct per cell).
+l16_rdo::MdRateEstimationContext makeSkipRateCtx() {
+    l16_rdo::MdRateEstimationContext me{};
+    for (int i = 0; i < 20; ++i)
+        for (int j = 0; j < 10; ++j) me.partitionFacBits[i][j] = 11 + i * 10 + j;
+    return me;
+}
+
+// The lambda expected by the split-rate walk: hbd||10bit -> slot 1, else 0.
+std::uint32_t skipFullLambda(const mdc::NsqSkipCtx& c, bool used10Bit) {
+    return (c.hbd_md || used10Bit) ? c.full_sb_lambda_md[1] : c.full_sb_lambda_md[0];
+}
+
+// The RDCOST transcription (rd_cost.h:36-38).
+std::int64_t rdCostO(std::uint32_t lambda, std::uint64_t rate, std::uint64_t dist) {
+    const std::int64_t rm = static_cast<std::int64_t>(rate) * static_cast<std::int64_t>(lambda);
+    return ((rm + ((static_cast<std::int64_t>(1) << 9) >> 1)) >> 9) +
+        static_cast<std::int64_t>(dist) * 128;
+}
+
+// A base tree: square parent available; every shape present with distinct
+// costs the caller overwrites.
+mdc::NsqTree makeSkipTree(entropy::BlockSize bsize) {
+    mdc::NsqTree t{};
+    t.bsize = bsize;
+    t.mi_row = 0;
+    t.mi_col = 0;
+    t.partition = l16_rdo::PARTITION_HORZ;
+    t.left_part_ctx = 0;
+    t.above_part_ctx = 0;
+    t.testedN0 = true;
+    t.testedH0 = t.testedH1 = t.testedV0 = t.testedV1 = true;
+    
+    t.n0.cost = 400000;
+    t.n0.full_dist = 3000;
+    t.n0.total_rate = 500;
+    t.n0.mode = l16_rdo::NEARESTMV;
+    t.n0.cnt_nz_coeff = 100;
+    t.n0.blockHasCoeff = 1;
+    t.h0.cost = 200000;
+    t.h1.cost = 200000;
+    t.h0.blockHasCoeff = 1;
+    t.h1.blockHasCoeff = 1;
+    t.v0.cost = 200000;
+    t.v1.cost = 200000;
+    t.v0.blockHasCoeff = 1;
+    t.v1.blockHasCoeff = 1;
+    t.ha0.cost = 190000;
+    t.hb1.cost = 190000;
+    return t;
+}
+
+}  // namespace
+
+// trip 28: update_skip_nsq_based_on_split_rate's five gates. The oracle is
+// the second transcription of :9632-:9769; the rate lookups run through the
+// landed partitionRateCost (S1). Rate arithmetic (ctxIdx = 0 + 2*4 = 8,
+// lambda 1000): HORZ 92 -> RDCOST = round(92*1000/512) = 180; VERT 93 ->
+// 182; HORZ_4 99 -> 193; SPLIT 94 -> 184; HORZ_A 95 -> 186; lambda 4000:
+// HORZ 92 -> 719.
+TEST_CASE("l6 mdc updateSkipNsqBasedOnSplitRate gates") {
+    l16_rdo::MdRateEstimationContext me = makeSkipRateCtx();
+    mdc::NsqSkipCtx c{};
+    c.shape = pipeline::PART_N;
+    c.sq_size = 32;
+    c.hbd_md = 0;
+    c.full_sb_lambda_md[0] = 1000;
+    c.full_sb_lambda_md[1] = 4000;
+
+    mdc::NsqCtrls ctrls{};
+    ctrls.nsq_split_cost_th = 40;        // split-cost band (the only active gate here)
+    ctrls.rate_th_offset_lte16 = 10;
+    ctrls.H_vs_V_split_rate_th = 0;      // H/V band (own fixture)
+    ctrls.non_HV_split_rate_th = 0;      // non-HV band (own fixture)
+    ctrls.lower_depth_split_cost_th = 0;
+    ctrls.component_multiple_th = 0;
+
+    // PART_N: immediate false, no lookup at all.
+    mdc::NsqTree t = makeSkipTree(entropy::BLOCK_32X32);
+    t.n0.cost = 10000;
+    CHECK(!mdc::updateSkipNsqBasedOnSplitRate(c, t, ctrls, true, false, 64, 64, me));
+    // Parent untested: false.
+    t.testedN0 = false;
+    c.shape = pipeline::PART_H;
+    CHECK(!mdc::updateSkipNsqBasedOnSplitRate(c, t, ctrls, true, false, 64, 64, me));
+    t.testedN0 = true;
+
+    // Gate 1: the 8-bit lambda slot (1000) leaves 180*1000 = 180000 below
+    // 10000*40 = 400000 (no skip); the 10-bit slot (4000) lifts 719*1000
+    // over it (skip).
+    c.hbd_md = 1;
+    CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, t, ctrls, true, false, 64, 64, me));
+    c.hbd_md = 0;
+    CHECK(!mdc::updateSkipNsqBasedOnSplitRate(c, t, ctrls, true, false, 64, 64, me));
+
+    // H_vs_V band: gate 1 disabled (th 0), cost 0. H/V rates 92/93 -> 8-bit
+    // costs 180/182: 180*200 > 182*100 (H arm) and 182*200 > 180*100 (V
+    // arm) both fire.
+    {
+        mdc::NsqTree tv = makeSkipTree(entropy::BLOCK_32X32);
+        tv.n0.cost = 0;
+        mdc::NsqCtrls g1{};
+        g1.nsq_split_cost_th = 0;
+        g1.H_vs_V_split_rate_th = 200;
+        g1.non_HV_split_rate_th = 200;
+        g1.lower_depth_split_cost_th = 7000;
+        c.shape = pipeline::PART_H;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tv, g1, true, false, 64, 64, me));
+        c.shape = pipeline::PART_V;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tv, g1, true, false, 64, 64, me));
+        // The same fixture with H/V gates off and shape HA: only the
+        // non-HV band can fire (HORZ_A 95 -> 186 vs best HORZ 92 -> 180:
+        // 186*200 > 180*100 -> skip).
+        g1.H_vs_V_split_rate_th = 0;
+        c.shape = pipeline::PART_HA;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tv, g1, true, false, 64, 64, me));
+    }
+
+    // non_HV band: PART_H4 with a costly shape rate vs the tested parent
+    // partition (PARTITION_HORZ, cheap) -> skip (193*200 > 180*100).
+    {
+        mdc::NsqTree tn = makeSkipTree(entropy::BLOCK_32X32);
+        tn.n0.cost = 0;
+        mdc::NsqCtrls g1{};
+        g1.nsq_split_cost_th = 0;
+        g1.non_HV_split_rate_th = 200;
+        g1.lower_depth_split_cost_th = 7000;
+        c.shape = pipeline::PART_H4;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tn, g1, true, false, 64, 64, me));
+        // The best partition rate dominates: set the tree partition to
+        // VERT_4 (rate 103 -> 201) - 193*200 = 38600 > 201*100 = 20100
+        // still skips; then pick a cheap shape partition NONE (rate 90 ->
+        // 175): 175*200 = 35000 > 180*100 = 18000 still. The verdict flips
+        // only when the shape rate is CHEAP: tree partition HORZ_4 (193)
+        // vs shape NONE (175): 175*200 = 35000 > 19300 still true. Use th
+        // 500: 175*500 = 87500 > 193*100 = 19300 true; th 150:
+        // 175*150 = 26250 > 19300 true; th 100: 17500 < 19300 false.
+        tn.partition = l16_rdo::PARTITION_HORZ_4;
+        mdc::NsqCtrls g1b{};
+        g1b.nsq_split_cost_th = 0;
+        g1b.non_HV_split_rate_th = 100;
+        g1b.lower_depth_split_cost_th = 7000;
+        c.shape = pipeline::PART_H;
+        CHECK(!mdc::updateSkipNsqBasedOnSplitRate(c, tn, g1b, true, false, 64, 64, me));
+        g1b.non_HV_split_rate_th = 0;
+    }
+
+    // lower-depth band: cost 300, split rate 94 -> 184; 184*10000 = 1840000
+    // < 300*7000 = 2100000 -> skip; without split_flag -> false.
+    {
+        mdc::NsqTree tl = makeSkipTree(entropy::BLOCK_32X32);
+        tl.n0.cost = 300;
+        mdc::NsqCtrls g1{};
+        g1.nsq_split_cost_th = 0;
+        g1.lower_depth_split_cost_th = 7000;
+        c.shape = pipeline::PART_HA;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tl, g1, true, false, 64, 64, me));
+        CHECK(!mdc::updateSkipNsqBasedOnSplitRate(c, tl, g1, false, false, 64, 64, me));
+    }
+
+    // component band: a huge total_rate with a tiny full_dist -> skip.
+    {
+        mdc::NsqTree tc = makeSkipTree(entropy::BLOCK_32X32);
+        tc.n0.cost = 1;
+        tc.n0.total_rate = 900000;
+        tc.n0.full_dist = 1;
+        mdc::NsqCtrls g1{};
+        g1.nsq_split_cost_th = 0;
+        g1.component_multiple_th = 10;
+        c.shape = pipeline::PART_HA;
+        const std::int64_t pr = rdCostO(skipFullLambda(c, false), 900000, 0);
+        const std::int64_t pd = rdCostO(skipFullLambda(c, false), 0, 1);
+        const std::int64_t mx = pr > pd ? pr : pd;
+        const std::int64_t mn = pr > pd ? pd : pr;
+        const bool want = mx > 10 * mn;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, tc, g1, true, false, 64, 64, me) == want);
+    }
+
+    // The used_10bit path: bit-depth > 8 + bypass + PD_PASS_1 + do_recon
+    // forces slot 1 lambda through gate 1 (cost 8000, th 40: 8-bit 180000
+    // < 320000 no-skip; 10-bit 719000 > 320000 skip).
+    {
+        mdc::NsqTree t10 = makeSkipTree(entropy::BLOCK_32X32);
+        c.shape = pipeline::PART_H;
+        t10.n0.cost = 8000;
+        c.hbd_md = 0;
+        const std::uint32_t lam0 = skipFullLambda(c, false);
+        const std::uint32_t lam1 = skipFullLambda(c, true);
+        const std::uint64_t hR = static_cast<std::uint64_t>(me.partitionFacBits[8][l16_rdo::PARTITION_HORZ]);
+        const std::int64_t pc0 = rdCostO(lam0, hR, 0);
+        const std::int64_t pc1 = rdCostO(lam1, hR, 0);
+        REQUIRE((pc0 * 1000 > 8000 * 40) == false);
+        REQUIRE((pc1 * 1000 > 8000 * 40) == true);
+        mdc::NsqCtrls c10{};
+        c10.nsq_split_cost_th = 40;
+        c.encoder_bit_depth_gt_8 = 1;
+        c.bypass_encdec = 1;
+        c.pd_pass = 1;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, t10, c10, true, false, 64, 64, me) == false);
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, t10, c10, true, true, 64, 64, me) == true);
+        c.encoder_bit_depth_gt_8 = 0;
+        c.bypass_encdec = 0;
+        c.pd_pass = 0;
+    }
+
+    // The 16x16 offset fold: sq_size <= 16 subtracts rate_th_offset_lte16
+    // from nsq_split_cost_th with a floor of 1. 16x16 rate 52 -> 102; th
+    // 40-10 = 30; cost 3400 -> 102000 > 102000 false; cost 3399 -> fires.
+    {
+        mdc::NsqTree t16 = makeSkipTree(entropy::BLOCK_16X16);
+        c.shape = pipeline::PART_H;
+        c.sq_size = 16;
+        const std::uint64_t hR = static_cast<std::uint64_t>(me.partitionFacBits[4][l16_rdo::PARTITION_HORZ]);
+        const std::int64_t pc = rdCostO(skipFullLambda(c, false), hR, 0);
+        REQUIRE(pc * 1000 == 102000);
+        const std::uint64_t costAt = static_cast<std::uint64_t>(pc * 1000) / 30;
+        t16.n0.cost = costAt;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, t16, ctrls, true, false, 64, 64, me) == false);
+        t16.n0.cost = costAt - 1;
+        CHECK(mdc::updateSkipNsqBasedOnSplitRate(c, t16, ctrls, true, false, 64, 64, me) == true);
+        c.sq_size = 32;
+    }
+}
+
+// trip 29: update_skip_nsq_based_on_sq_recon_dist (:9771-:9895) - the
+// mode-modulated TH + the quadrant deviations. Fixture arithmetic (hbd 0,
+// lambda 1000): dist = RDCOST(1000, 0, 3000) = 3000*128 = 384000; with cost
+// 384000 the dist_cost_ratio r = 100 -> the modulation is the identity
+// (modTh = 100). Base TH 50: NEW_NEWMV 37 -> 40 after the quad term; the
+// *2 class -> 110; the diagonal class -> 220.
+TEST_CASE("l6 mdc updateSkipNsqBasedOnSqReconDist modulates the threshold") {
+    mdc::NsqSkipCtx c{};
+    c.shape = pipeline::PART_H;
+    c.hbd_md = 0;
+    c.full_lambda_md[0] = 1000;
+    c.full_lambda_md[1] = 4000;
+
+    mdc::NsqCtrls ctrls{};
+    ctrls.max_part0_to_part1_dev = 50;
+
+    // PART_N / parent-untested / TH 0 -> false.
+    mdc::NsqTree t = makeSkipTree(entropy::BLOCK_32X32);
+    t.n0.cost = 384000;
+    t.n0.full_dist = 3000;
+    c.shape = pipeline::PART_N;
+    CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+    c.shape = pipeline::PART_H;
+    t.testedN0 = false;
+    CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+    t.testedN0 = true;
+    mdc::NsqCtrls off{};
+    off.max_part0_to_part1_dev = 0;
+    CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, off));
+
+    // Fixture A: quads (1000, 3000, 1000, 3000). H arm: h0 = h1 = 4000 ->
+    // dev 0 < th -> SKIP. V arm: v0 = 2000, v1 = 6000 -> dev
+    // 4000*100/2000 = 200, th 100 (quad_l = |1000-1000| = 0) -> NO SKIP.
+    {
+        c.rec_dist_per_quadrant[0] = 1000;
+        c.rec_dist_per_quadrant[1] = 3000;
+        c.rec_dist_per_quadrant[2] = 1000;
+        c.rec_dist_per_quadrant[3] = 3000;
+        c.shape = pipeline::PART_H;
+        t.n0.mode = l16_rdo::NEARESTMV;
+        CHECK(mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        c.shape = pipeline::PART_V;
+        CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+    }
+
+    // Fixture B: quads (1000, 1100, 2100, 1050). H arm: h0 = 2100,
+    // h1 = 3150 -> dev = 1050*100/2100 = 50; quad_t = 100, quad_b = 100 ->
+    // min 10? (|1000-1100|*100/1000 = 10; |2100-1050|*100/1050 = 100; min
+    // 10) -> th = base + base*10/100. NEW_NEWMV: 37+3 = 40 -> 50 < 40
+    // FALSE; NEARESTMV: 110 -> TRUE; D45_PRED: 220 -> TRUE.
+    {
+        c.rec_dist_per_quadrant[0] = 1000;
+        c.rec_dist_per_quadrant[1] = 1100;
+        c.rec_dist_per_quadrant[2] = 2100;
+        c.rec_dist_per_quadrant[3] = 1050;
+        c.shape = pipeline::PART_H;
+        t.n0.mode = l16_rdo::NEW_NEWMV;
+        CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        t.n0.mode = l16_rdo::NEARESTMV;
+        CHECK(mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        t.n0.mode = l16_rdo::D45_PRED;
+        CHECK(mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        // The r > 100 arm: cost below dist -> th = r itself (max 100);
+        // with dev 50 the NEW_NEWMV 40-TH still cannot skip but a cost of
+        // half gives r = 200 -> th 200 -> the NEW verdict flips.
+        t.n0.cost = 192000;
+        t.n0.mode = l16_rdo::NEW_NEWMV;
+        CHECK(mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        t.n0.cost = 384000;
+    }
+
+    // The H arm's parent-mode H_PRED kills the TH to 0 -> NO SKIP; V_PRED
+    // (not H_PRED) survives.
+    {
+        c.rec_dist_per_quadrant[0] = 1000;
+        c.rec_dist_per_quadrant[1] = 1100;
+        c.rec_dist_per_quadrant[2] = 2100;
+        c.rec_dist_per_quadrant[3] = 1050;
+        t.n0.mode = l16_rdo::H_PRED;
+        CHECK(!mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+        t.n0.mode = l16_rdo::V_PRED;
+        CHECK(mdc::updateSkipNsqBasedOnSqReconDist(c, t, ctrls));
+    }
+}
+
+// trip 30: update_skip_nsq_shapes (:9909-:9986) - the sq/H/V cost ratios
+// with the conservative + aggressive offsets and the uint32 wrap quirk.
+TEST_CASE("l6 mdc updateSkipNsqShapes cost ratios") {
+    mdc::NsqSkipCtx c{};
+    c.shape = pipeline::PART_N;
+    mdc::NsqTree t = makeSkipTree(entropy::BLOCK_32X32);
+    mdc::NsqCtrls ctrls{};
+    ctrls.sq_weight = 100;
+    ctrls.hv_weight = 100;
+
+    // PART_N -> false; sq_weight ~0 -> false.
+    CHECK(!mdc::updateSkipNsqShapes(c, t, ctrls));
+    c.shape = pipeline::PART_HA;
+    mdc::NsqCtrls inf{};
+    inf.sq_weight = 0xFFFFFFFFu;
+    CHECK(!mdc::updateSkipNsqShapes(c, t, inf));
+
+    // H4 arm, both bands below the THs: h 400000 vs sq 400000*105/100 =
+    // 420000 (not skip); V band: h 400000 vs v 500000 (not skip).
+    c.shape = pipeline::PART_H4;
+    t.n0.cost = 400000;
+    t.h0.cost = 200000;
+    t.h1.cost = 200000;
+    t.v0.cost = 250000;
+    t.v1.cost = 250000;
+    CHECK(!mdc::updateSkipNsqShapes(c, t, ctrls));
+    // H expensive vs sq: h 600000 > 420000 -> skip.
+    t.h0.cost = 300000;
+    t.h1.cost = 300000;
+    CHECK(mdc::updateSkipNsqShapes(c, t, ctrls));
+
+    // The conservative offset: H4 adds 5 to sq_weight.
+    c.shape = pipeline::PART_H4;
+    t.h0.cost = 200000;
+    t.h1.cost = 200000;   // h 400000
+    t.v0.cost = 100000;
+    t.v1.cost = 100000;   // v 200000
+    // th = (400000 * 105)/100 = 420000 -> 400000 not > 420000; V band:
+    // 400000 > 200000 -> skip.
+    CHECK(mdc::updateSkipNsqShapes(c, t, ctrls));
+    // The +5 offset is the H4/HA distinguisher at hv_weight 300: sq 340000,
+    // h 350000, v 200000. HA: th = 340000 -> 350000 > 340000 -> skip. H4:
+    // th = 357000 -> no; V band: 350000 > 600000 -> no -> false.
+    {
+        t.n0.cost = 340000;
+        t.h0.cost = 175000;
+        t.h1.cost = 175000;
+        mdc::NsqCtrls w300{};
+        w300.sq_weight = 100;
+        w300.hv_weight = 300;
+        c.shape = pipeline::PART_HA;
+        const bool ha = mdc::updateSkipNsqShapes(c, t, w300);
+        c.shape = pipeline::PART_H4;
+        const bool h4 = mdc::updateSkipNsqShapes(c, t, w300);
+        CHECK(ha == true);
+        CHECK(h4 == false);
+    }
+
+    // The aggressive offset: HA with h0 missing coeffs adds -10 (uint32
+    // wrap for sq_weight < 10; a huge TH -> never skip via SQ; the V band
+    // below its TH too).
+    {
+        mdc::NsqTree tw = makeSkipTree(entropy::BLOCK_32X32);
+        tw.n0.cost = 1000;
+        tw.h0.cost = 500;
+        tw.h1.cost = 500;
+        tw.h0.blockHasCoeff = 0;
+        tw.v0.cost = 100000;
+        tw.v1.cost = 100000;
+        c.shape = pipeline::PART_HA;
+        mdc::NsqCtrls small{};
+        small.sq_weight = 5;
+        small.hv_weight = 100;
+        // sq_weight 5 -> (int32)5 - 10 = -5 -> uint32 wrap 0xFFFFFFFB.
+        // h 1000 > (1000 * huge)/100 -> false; V band 1000 > 200000 false.
+        CHECK(!mdc::updateSkipNsqShapes(c, tw, small));
+    }
+
+    // The V arm mirrors H.
+    {
+        mdc::NsqTree tv = makeSkipTree(entropy::BLOCK_32X32);
+        tv.n0.cost = 400000;
+        tv.v0.cost = 300000;
+        tv.v1.cost = 300000;
+        tv.h0.cost = 100000;
+        tv.h1.cost = 100000;
+        c.shape = pipeline::PART_V4;
+        CHECK(mdc::updateSkipNsqShapes(c, tv, ctrls));
+        // The untested V -> false.
+        tv.testedV0 = false;
+        CHECK(!mdc::updateSkipNsqShapes(c, tv, ctrls));
+    }
+}
+
+// trip 31: update_skip_nsq_based_on_sq_txs (:9988-:10024).
+TEST_CASE("l6 mdc updateSkipNsqBasedOnSqTxs nz bands") {
+    mdc::NsqSkipCtx c{};
+    c.shape = pipeline::PART_H;
+    c.min_nz_h = 20;
+    c.min_nz_v = 20;
+    mdc::NsqTree t = makeSkipTree(entropy::BLOCK_32X32);
+    t.n0.cnt_nz_coeff = 100;
+    mdc::NsqPsqTxsCtrls txs{};
+    txs.enabled = 1;
+    txs.hv_to_sq_th = 100;
+    txs.h_to_v_th = 100;
+
+    // cnt_h_best = 40, cnt_v_best = 40; sq_nz * 100/100 = 100 -> 40 >= 100
+    // false; H band 40 >= 100 false -> false.
+    CHECK(!mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    // hv band: sq_nz 100 * 150/100 = 150; still > 40 -> false.
+    txs.hv_to_sq_th = 40;
+    // 40 >= 40 -> true.
+    CHECK(mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    // Disable: off.
+    txs.hv_to_sq_th = 100;
+    txs.enabled = 0;
+    CHECK(!mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    txs.enabled = 1;
+    // min_nz sentinel: (uint16)~0 -> the whole walk is guarded false.
+    c.min_nz_h = 0xFFFF;
+    CHECK(!mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    c.min_nz_h = 20;
+    // PART_N -> false.
+    c.shape = pipeline::PART_N;
+    CHECK(!mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    // The H/V asymmetric bands: cnt_h_best 40, cnt_v_best 30; the hv band
+    // (th 100 -> 100) cannot fire; h_to_v 30: 40 >= 30 and 30 <= 40 ->
+    // H arm skip.
+    c.min_nz_v = 15;
+    c.shape = pipeline::PART_H;
+    txs.h_to_v_th = 30;
+    CHECK(mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+    c.shape = pipeline::PART_V;
+    // V arm: h_best 80 <= v_best 60? false -> no skip.
+    CHECK(!mdc::updateSkipNsqBasedOnSqTxs(c, t, txs));
+}
+
+// trip 32: get_skip_processing_nsq_block (:10279-:10295) - the four gates
+// in order (split-rate, sq-txs, sq-recon-dist, shapes); each alone can
+// fire.
+TEST_CASE("l6 mdc getSkipProcessingNsqBlock composes the four gates") {
+    l16_rdo::MdRateEstimationContext me = makeSkipRateCtx();
+    mdc::NsqSkipCtx c{};
+    c.shape = pipeline::PART_H;
+    c.sq_size = 32;
+    c.hbd_md = 0;
+    c.full_lambda_md[0] = 1000;
+    c.full_lambda_md[1] = 4000;
+    c.full_sb_lambda_md[0] = 1000;
+    c.full_sb_lambda_md[1] = 4000;
+    c.rec_dist_per_quadrant[0] = 1000;
+    c.rec_dist_per_quadrant[1] = 3000;
+    c.rec_dist_per_quadrant[2] = 1000;
+    c.rec_dist_per_quadrant[3] = 3000;
+    c.min_nz_h = 20;
+    c.min_nz_v = 20;
+    mdc::NsqTree t = makeSkipTree(entropy::BLOCK_32X32);
+    t.n0.cost = 384000;
+    mdc::NsqCtrls ctrls{};
+    ctrls.sq_weight = 100;
+    ctrls.hv_weight = 100;
+    ctrls.max_part0_to_part1_dev = 50;
+    ctrls.nsq_split_cost_th = 0;
+    mdc::NsqPsqTxsCtrls txs{};
+
+    // The recon-dist gate alone: NEARESTMV th 100 + quad 200 = 300; H dev
+    // 0 < 300 -> skip.
+    CHECK(mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
+    // With the dist gate disabled the txs gate can fire alone.
+    ctrls.max_part0_to_part1_dev = 0;
+    txs.enabled = 1;
+    txs.hv_to_sq_th = 100;
+    txs.h_to_v_th = 30;
+    c.min_nz_v = 15;
+    CHECK(mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
+    // All off -> false.
+    txs.enabled = 0;
+    c.min_nz_v = 20;
+    CHECK(!mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
+    // The split-rate gate alone: th 40 with cost 0.
+    ctrls.nsq_split_cost_th = 40;
+    t.n0.cost = 0;
+    CHECK(mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
+    // The shapes gate alone: HA with h_cost over the sq ratio.
+    ctrls.nsq_split_cost_th = 0;
+    c.shape = pipeline::PART_HA;
+    t.n0.cost = 1000;
+    t.h0.cost = 900;
+    t.h1.cost = 900;   // h 1800 > (1000 * 100)/100
+    t.v0.cost = 100;
+    t.v1.cost = 100;
+    CHECK(mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
+}
+

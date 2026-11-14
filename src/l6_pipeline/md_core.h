@@ -692,5 +692,107 @@ std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entro
                                int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
                                std::uint8_t above_ctx, l16_rdo::PartitionType p);
 
+// ---------------------------------------------------------------------------
+// The update_skip_nsq family (product_coding_loop.c:9632-:10024 +
+// get_skip_processing_nsq_block :10279-:10295).
+// ---------------------------------------------------------------------------
+
+// definitions.h:247-252 SqWeightOffsets.
+constexpr std::int32_t kConservativeOffset0 = 5;
+constexpr std::int32_t kAggressiveOffset1 = -10;
+
+// The pc_tree block_data window the skip family reads (coding_unit.h
+// BlkStruct, the consumed fields).
+struct NsqSqBlk {
+    l16_rdo::PredictionMode mode;   // block_mi.mode
+    std::uint64_t cost;
+    std::uint64_t full_dist;
+    std::uint64_t total_rate;
+    std::uint16_t cnt_nz_coeff;     // cnt_nz_coeff
+    std::uint8_t blockHasCoeff;     // block_has_coeff
+};
+
+// The PC_TREE window (md_process.h) for the skip family: the tested-blk
+// flags + the per-shape block windows the walks read. PART_HB's first
+// block is [PART_H][1] (the reference's shape indexing), PART_VB's [V][1].
+struct NsqTree {
+    entropy::BlockSize bsize;
+    int mi_row;
+    int mi_col;
+    l16_rdo::PartitionType partition;      // the tested parent partition
+    std::uint8_t left_part_ctx;            // PartitionContextType
+    std::uint8_t above_part_ctx;
+    bool testedN0;
+    bool testedH0;
+    bool testedH1;
+    bool testedV0;
+    bool testedV1;
+    bool testedHA0;
+    bool testedHB1;
+    NsqSqBlk n0, h0, h1, v0, v1, ha0, hb1;
+};
+
+// NsqSearchCtrls (md_process.h:546-:584, the consumed fields).
+struct NsqCtrls {
+    std::uint8_t enabled;
+    std::uint32_t sq_weight;
+    std::uint32_t hv_weight;
+    std::uint32_t max_part0_to_part1_dev;
+    std::uint32_t nsq_split_cost_th;
+    std::uint32_t lower_depth_split_cost_th;
+    std::uint32_t H_vs_V_split_rate_th;
+    std::uint32_t non_HV_split_rate_th;
+    std::uint32_t rate_th_offset_lte16;
+    std::uint32_t component_multiple_th;
+    std::uint8_t sub_depth_block_lvl;
+};
+
+// NsqPsqTxsCtrls (md_process.h:420-:427).
+struct NsqPsqTxsCtrls {
+    std::uint8_t enabled;
+    std::uint32_t hv_to_sq_th;
+    std::uint32_t h_to_v_th;
+};
+
+// The ModeDecisionContext window the skip family reads (the SVT_EFFECTIVE
+// folds land as their input bits; rec_dist_per_quadrant is the ctx-owned
+// array calc_scr_to_recon_dist_per_quadrant writes).
+struct NsqSkipCtx {
+    pipeline::Part shape;                        // ctx->shape
+    std::uint32_t sq_size;                       // blk_geom->sq_size
+    std::uint8_t encoder_bit_depth_gt_8;         // SVT_EFFECTIVE_BIT_DEPTH > EB_EIGHT_BIT
+    std::uint8_t bypass_encdec;
+    std::uint8_t pd_pass;                        // PD_PASS_1 = 1
+    std::uint8_t hbd_md;                         // SVT_EFFECTIVE_HBD_MD
+    std::uint32_t full_sb_lambda_md[2];          // [EB_8_BIT_MD / EB_10_BIT_MD]
+    std::uint32_t full_lambda_md[2];
+    std::uint64_t rec_dist_per_quadrant[4];
+    std::uint16_t min_nz_h;                      // (uint16)~0 = sentinel off
+    std::uint16_t min_nz_v;
+};
+
+// product_coding_loop.c:9632-:9769 update_skip_nsq_based_on_split_rate.
+// The svt_aom_do_md_recon result (full_loop.c:2544, the ppcs wall) threads
+// as do_md_recon; the partition rate lookups run through the S1
+// partitionRateCost (the MdRateEstimationContext window travels on the
+// me carrier here instead of the ctx's).
+bool updateSkipNsqBasedOnSplitRate(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls, bool split_flag,
+                                   bool do_md_recon, int cm_mi_rows, int cm_mi_cols,
+                                   const l16_rdo::MdRateEstimationContext& me);
+
+// product_coding_loop.c:9771-:9895 update_skip_nsq_based_on_sq_recon_dist.
+bool updateSkipNsqBasedOnSqReconDist(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls);
+
+// product_coding_loop.c:9909-:9986 update_skip_nsq_shapes.
+bool updateSkipNsqShapes(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls);
+
+// product_coding_loop.c:9988-:10024 update_skip_nsq_based_on_sq_txs.
+bool updateSkipNsqBasedOnSqTxs(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqPsqTxsCtrls& txs);
+
+// product_coding_loop.c:10279-:10295 get_skip_processing_nsq_block.
+bool getSkipProcessingNsqBlock(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls,
+                               const NsqPsqTxsCtrls& txs, bool split_flag, bool do_md_recon, int cm_mi_rows,
+                               int cm_mi_cols, const l16_rdo::MdRateEstimationContext& me);
+
 }  // namespace mdc
 }  // namespace pipeline
