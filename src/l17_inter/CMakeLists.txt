@@ -1,4 +1,4 @@
-add_library(av1_inter STATIC inter_prediction.cpp warped_motion.cpp ransac.cpp blend.cpp enc_prediction.cpp)
+add_library(av1_inter STATIC inter_prediction.cpp warped_motion.cpp ransac.cpp blend.cpp enc_prediction.cpp l17_inter_cost.cpp)
 target_include_directories(av1_inter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(av1_inter PUBLIC av1_core av1_convolve)
 
