@@ -370,6 +370,17 @@ struct FlCtx {
     NeighborArrayUnit* lumaReconNa16bit;  // ctx->luma_recon_na_16bit
     NeighborArrayUnit* cbReconNa16bit;
     NeighborArrayUnit* crReconNa16bit;
+    // The A4D block-init window (update_neighbour_arrays' write targets +
+    // the init writes).
+    std::uint16_t tile_index;             // ctx->tile_index
+    NeighborArrayUnit* leafPartitionNa;   // ctx->leaf_partition_na
+    NeighborArrayUnit* lumaDcSignLevelCoeffNa;   // ctx->luma_dc_sign_level_coeff_na
+    NeighborArrayUnit* cbDcSignLevelCoeffNa;
+    NeighborArrayUnit* crDcSignLevelCoeffNa;
+    NeighborArrayUnit* txfmContextArray;  // ctx->txfm_context_array
+    std::uint8_t sb64SbSizeIs64;          // scs->super_block_size == 64
+    std::uint8_t sb64_sq_no4xn_geom;      // ctx->sb64_sq_no4xn_geom (written)
+    std::uint8_t redundant_blk;           // ctx->redundant_blk
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =
@@ -818,6 +829,7 @@ constexpr std::uint32_t kPmiColorCount = 3 * kPaletteMaxSize;  // pmi.palette_co
 // (block_mi, av1xd) and the six recon pointers the redund tail copies.
 struct BlkMove {
     std::uint8_t segment_id;
+    std::uint8_t palette_mem;       // blk_ptr->palette_mem (the alloc gate)
     std::uint8_t palette_size[2];
     std::uint16_t* palette_colors;  // palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
     std::uint8_t* palette_idx_map;  // palette_info->color_idx_map
@@ -857,6 +869,12 @@ struct BlkMove {
     std::uint8_t* neigh_top_recon[3];
     std::uint16_t* neigh_left_recon_16bit[3];
     std::uint16_t* neigh_top_recon_16bit[3];
+    // The update_redundant windows: the recon_tmp pic + the coeff_tmp
+    // int32 arrays (the reference's int32 casts of the byte buffers).
+    PicBuf reconTmp;
+    std::int32_t* coeffY;
+    std::int32_t* coeffU;
+    std::int32_t* coeffV;
 };
 
 // The EcBlkStruct window (coding_unit.h) - svt_aom_move_blk_data's dst.
@@ -1071,6 +1089,50 @@ bool updateSkipNsqBasedOnSqTxs(const NsqSkipCtx& ctx, const NsqTree& tree, const
 bool getSkipProcessingNsqBlock(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls,
                                const NsqPsqTxsCtrls& txs, bool split_flag, bool do_md_recon, int cm_mi_rows,
                                int cm_mi_cols, const l16_rdo::MdRateEstimationContext& me);
+
+// ---------------------------------------------------------------------------
+// The block-init / neighbour-NA select / redundant / skip-cond family
+// (product_coding_loop.c:10112-:10349).
+// ---------------------------------------------------------------------------
+
+// SkipSubDepthCtrls (md_process.h:823-:833).
+struct SkipSubDepthCtrls {
+    std::uint8_t enabled;
+    std::uint8_t max_size;
+    int quad_deviation_th;
+    std::uint8_t coeff_perc;
+};
+
+// product_coding_loop.c:10112-:10115 update_neighbour_arrays_pd0.
+void updateNeighbourArraysPd0(FlCtx* ctx, const pipeline::MdPcs& pcs);
+
+// product_coding_loop.c:10120-:10145 update_neighbour_arrays. The
+// three-arm select (save-both / !hbd / hbd) over the [slot] pcs arrays
+// (the tile dimension flattened on the carrier, the A6C convention).
+void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs);
+
+// product_coding_loop.c:10158-:10187 init_block_data. The palette alloc
+// (md_rtime_alloc_palette_info :10147-:10152) is the caller-owned bind
+// behind the palette_mem gate (the A6C EB_MALLOC deviation): the two
+// buffers arrive pre-allocated; the gate binds them once.
+void initBlockData(FlCtx* ctx, BlkMove* blk, int mi_row, int mi_col, pipeline::Part shape, std::uint32_t blk_idx_mds,
+                   std::uint8_t palette_cfg, std::uint8_t palette_level, std::uint16_t* palette_colors_buf,
+                   std::uint8_t* palette_idx_map_buf);
+
+// product_coding_loop.c:10193-:10277 update_redundant. The match tree is
+// the NsqTree window; the recon_tmp/coeff_tmp windows travel on BlkMove.
+bool updateRedundant(FlCtx* ctx, const NsqTree& tree, const BlkMove& src, BlkMove* dst, unsigned nsi,
+                     std::uint8_t palette_cfg, std::uint8_t palette_level);
+
+// product_coding_loop.c:10297-:10325 eval_sub_depth_skip_cond1. The
+// sq_size + rec_dist_per_quadrant window travels on NsqSkipCtx.
+bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const SkipSubDepthCtrls& ctrls);
+
+// product_coding_loop.c:10328-:10349 faster_md_settings_nsq. The
+// ppcs->gm_ctrls pair + the ctx writes (params_status/global_mv_injection)
+// thread as scalars/outs; the NsqSearchCtrls folds run in place.
+void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
+                         std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection);
 
 }  // namespace mdc
 }  // namespace pipeline

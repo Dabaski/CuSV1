@@ -4765,3 +4765,316 @@ TEST_CASE("l6 mdc convertMdRecon16bitTo8bit unpacks through msbUnPack2d") {
     CHECK(y8[8 * 32 + 8] == 0);
 }
 
+
+// ---------------------------------------------------------------------------
+// S7: init_block_data + update_neighbour_arrays(+pd0) + the palette alloc
+// gate + update_redundant + eval_sub_depth_skip_cond1 + faster_md_settings
+// _nsq (product_coding_loop.c:10112-:10349). Oracles: the arithmetic
+// transcriptions (the mi/ROUND_UV folds, the three-arm NA select, the
+// float std-dev gate, the MIN/MAX settings folds).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("l6 mdc initBlockData derives the block geometry state") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_16X16;
+    ctx.geom.bwidth = 16;
+    ctx.geom.bheight = 16;
+    ctx.geom.bwidth_uv = 8;
+    ctx.geom.bheight_uv = 8;
+    ctx.geom.sq_size = 16;
+    ctx.qp_index = 33;
+    ctx.sb64SbSizeIs64 = 1;   // scs->super_block_size == 64
+
+    mdc::BlkMove blk{};
+        std::uint16_t palColors[24];
+    std::uint8_t palIdx[4096];
+    mdc::initBlockData(&ctx, &blk, 8 /* mi_row */, 4 /* mi_col */, pipeline::PART_H, 7 /* blk_idx_mds */,
+                       1 /* palette cfg */, 1 /* palette level */, palColors, palIdx);
+    CHECK(blk.palette_colors == palColors);
+    CHECK(blk.palette_idx_map == palIdx);
+    CHECK(blk.palette_mem == 1);
+    // The mem gate: a second init does not rebind.
+    mdc::initBlockData(&ctx, &blk, 8, 4, pipeline::PART_H, 7, 1, 1, nullptr, nullptr);
+    CHECK(blk.palette_colors == palColors);
+    // The palette gate off: no bind, no mem.
+    mdc::BlkMove blk2{};
+    mdc::initBlockData(&ctx, &blk2, 8, 4, pipeline::PART_H, 7, 0, 1, palColors, palIdx);
+    CHECK(blk2.palette_colors == nullptr);
+    CHECK(blk2.palette_mem == 0);
+    CHECK(ctx.scalePalette == 0);
+    CHECK(ctx.blk_org_x == 16);   // mi_col << MI_SIZE_LOG2
+    CHECK(ctx.blk_org_y == 32);
+    CHECK(ctx.round_origin_x == 16);   // ROUND_UV
+    CHECK(ctx.round_origin_y == 32);
+    CHECK(ctx.has_uv == 1);       // is_chroma_reference(8, 4, 16x16, 1, 1)
+    CHECK(ctx.shape == pipeline::PART_H);
+    CHECK(blk.mds_idx == 7);
+    CHECK(blk.qindex == 33);
+    CHECK(blk.palette_size[0] == 0);
+    CHECK(blk.palette_size[1] == 0);
+    CHECK(ctx.sb64_sq_no4xn_geom == 1);   // 64 SB + square + > BLOCK_8X4
+
+    // The 8x4 gate: bwidth != bheight -> the flag stays 0.
+    ctx.geom.bsize = entropy::BLOCK_8X16;
+    ctx.geom.bwidth = 8;
+    ctx.geom.bheight = 16;
+    ctx.sb64_sq_no4xn_geom = 0;
+    mdc::initBlockData(&ctx, &blk, 0, 0, pipeline::PART_N, 0, 1, 1, nullptr, nullptr);
+    CHECK(ctx.sb64_sq_no4xn_geom == 0);
+
+    // The chroma gate: 8x8 at (1,1) IS a chroma reference (bh even); the
+    // 4x4 at (1, 0) is not (odd-row 4x4 carries no chroma).
+    ctx.geom.bsize = entropy::BLOCK_8X8;
+    mdc::initBlockData(&ctx, &blk, 1, 1, pipeline::PART_N, 0, 1, 1, nullptr, nullptr);
+    CHECK(ctx.has_uv == 1);
+    ctx.geom.bsize = entropy::BLOCK_4X4;
+    ctx.geom.bwidth = 4;
+    ctx.geom.bheight = 4;
+    ctx.geom.bwidth_uv = 2;
+    ctx.geom.bheight_uv = 2;
+    mdc::initBlockData(&ctx, &blk, 1, 0, pipeline::PART_N, 0, 1, 1, nullptr, nullptr);
+    CHECK(ctx.has_uv == 0);
+}
+
+TEST_CASE("l6 mdc updateNeighbourArrays selects the NA set per depth state") {
+    mdc::FlCtx ctx{};
+    ctx.encoder_bit_depth_gt_8 = 0;
+    ctx.bypass_encdec = 0;
+    ctx.hbd_md = 0;
+    ctx.pd_pass = 0;
+    ctx.tile_index = 1;
+
+    pipeline::NeighborArrayUnit na;
+    pipeline::MdPcs nas{};
+    // Slot MD_NEIGHBOR_ARRAY_INDEX = 1, tile 1: the selected set.
+    nas.mdleaf_partition_na[1] = &na;
+    nas.md_luma_recon_na[1] = &na;
+    nas.md_cb_recon_na[1] = &na;
+    nas.md_cr_recon_na[1] = &na;
+    nas.md_luma_recon_na_16bit[1] = &na;
+    nas.md_cb_recon_na_16bit[1] = &na;
+    nas.md_cr_recon_na_16bit[1] = &na;
+    nas.md_y_dcs_na[1] = &na;
+    nas.md_cb_dc_sign_level_coeff_na[1] = &na;
+    nas.md_cr_dc_sign_level_coeff_na[1] = &na;
+    nas.md_txfm_context_array[1] = &na;
+
+    // The !hbd arm: the 8-bit recon set + the dc/txfm set.
+    mdc::updateNeighbourArrays(&ctx, nas);
+    CHECK(ctx.reconNeighY == &na);
+    CHECK(ctx.reconNeighCb == &na);
+    CHECK(ctx.reconNeighCr == &na);
+    CHECK(ctx.lumaReconNa16bit == nullptr);   // untouched
+    CHECK(ctx.leafPartitionNa == &na);
+    CHECK(ctx.lumaDcSignLevelCoeffNa == &na);
+    CHECK(ctx.cbDcSignLevelCoeffNa == &na);
+    CHECK(ctx.crDcSignLevelCoeffNa == &na);
+    CHECK(ctx.txfmContextArray == &na);
+
+    // The hbd arm: ONLY the 16-bit set + the dc/txfm set.
+    ctx.reconNeighY = nullptr;
+    ctx.hbd_md = 1;
+    mdc::updateNeighbourArrays(&ctx, nas);
+    CHECK(ctx.reconNeighY == nullptr);
+    CHECK(ctx.lumaReconNa16bit == &na);
+
+    // The save-both arm: BOTH sets (bd>8 + bypass + !hbd + PD_PASS_1).
+    ctx.hbd_md = 0;
+    ctx.encoder_bit_depth_gt_8 = 1;
+    ctx.bypass_encdec = 1;
+    ctx.pd_pass = 1;
+    mdc::updateNeighbourArrays(&ctx, nas);
+    CHECK(ctx.reconNeighY == &na);
+    CHECK(ctx.lumaReconNa16bit == &na);
+
+    // The pd0 arm: recon_neigh_y only.
+    mdc::FlCtx ctx2{};
+    ctx2.tile_index = 1;
+    mdc::updateNeighbourArraysPd0(&ctx2, nas);
+    CHECK(ctx2.reconNeighY == &na);
+    CHECK(ctx2.reconNeighCb == nullptr);
+}
+
+TEST_CASE("l6 mdc updateRedundant copies the redundant block under the gates") {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_16X16;
+    ctx.geom.bwidth = 16;
+    ctx.geom.bheight = 16;
+    ctx.geom.bwidth_uv = 8;
+    ctx.geom.bheight_uv = 8;
+    ctx.shape = pipeline::PART_N;   // SQ -> no redundancy
+    ctx.redundant_blk = 1;
+
+    mdc::BlkMove src = makeBlkMove();
+    mdc::BlkMove dst{};
+    // The redund move always walks the six recon pointers - bind them on
+    // every BlkMove the walk targets.
+    std::uint8_t sL0[16], sL1[8], sL2[8], sT0[16], sT1[8], sT2[8];
+    std::uint8_t dL0[16], dL1[8], dL2[8], dT0[16], dT1[8], dT2[8];
+    std::uint16_t sL16[16], sT16[16], dL16[16], dT16[16];
+    std::uint16_t dL16b[16], dL16c[16], dT16b[16], dT16c[16];
+    std::uint16_t sL16b[16], sL16c[16], sT16b[16], sT16c[16];
+    auto bindRecon = [](mdc::BlkMove& m, std::uint8_t l0[16], std::uint8_t l1[8], std::uint8_t l2[8],
+                        std::uint8_t t0[16], std::uint8_t t1[8], std::uint8_t t2[8], std::uint16_t l16[16],
+                        std::uint16_t l16b[16], std::uint16_t l16c[16], std::uint16_t t16[16],
+                        std::uint16_t t16b[16], std::uint16_t t16c[16]) {
+        m.neigh_left_recon[0] = l0; m.neigh_left_recon[1] = l1; m.neigh_left_recon[2] = l2;
+        m.neigh_top_recon[0] = t0; m.neigh_top_recon[1] = t1; m.neigh_top_recon[2] = t2;
+        m.neigh_left_recon_16bit[0] = l16; m.neigh_left_recon_16bit[1] = l16b; m.neigh_left_recon_16bit[2] = l16c;
+        m.neigh_top_recon_16bit[0] = t16; m.neigh_top_recon_16bit[1] = t16b; m.neigh_top_recon_16bit[2] = t16c;
+    };
+    bindRecon(src, sL0, sL1, sL2, sT0, sT1, sT2, sL16, sL16b, sL16c, sT16, sT16b, sT16c);
+    bindRecon(dst, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+    mdc::NsqTree tree = makeSkipTree(entropy::BLOCK_16X16);
+    tree.testedH0 = true;
+    tree.testedHA0 = false;
+    tree.testedV0 = false;
+
+    // SQ -> false.
+    CHECK(!mdc::updateRedundant(&ctx, tree, src, &dst, 0, 1, 1));
+    // HB with nsi 0 and tested H0 -> redundant from h0.
+    ctx.shape = pipeline::PART_HB;
+    tree.testedH0 = true;
+    CHECK(mdc::updateRedundant(&ctx, tree, src, &dst, 0, 1, 1));
+    CHECK(dst.segment_id == 3);
+    CHECK(dst.qindex == 42);
+    CHECK(dst.cost == 6789);
+    CHECK(dst.y_has_coeff == 0x0F0F);
+    // The nsi != 0 arm: PART_HB at nsi 1 needs tested[PART_H][1].
+    mdc::BlkMove dst2{};
+    bindRecon(dst2, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+    tree.testedH1 = false;
+    CHECK(mdc::updateRedundant(&ctx, tree, src, &dst2, 1, 1, 1) == false);
+    tree.testedH1 = true;
+    mdc::BlkMove dst3{};
+    bindRecon(dst3, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+    CHECK(mdc::updateRedundant(&ctx, tree, src, &dst3, 1, 1, 1));
+    // The VA arm: nsi 0 needs tested[PART_HA][0].
+    ctx.shape = pipeline::PART_VA;
+    tree.testedHA0 = true;
+    mdc::BlkMove dst4{};
+    bindRecon(dst4, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+    CHECK(mdc::updateRedundant(&ctx, tree, src, &dst4, 0, 1, 1));
+    // The redundant_blk off gate.
+    ctx.redundant_blk = 0;
+    mdc::BlkMove dst5{};
+    bindRecon(dst5, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+    CHECK(!mdc::updateRedundant(&ctx, tree, src, &dst5, 0, 1, 1));
+    ctx.redundant_blk = 1;
+
+    // The bypass copy: recon_tmp + coeff windows copied under
+    // bypass + PD_PASS_1.
+    ctx.shape = pipeline::PART_HB;
+    ctx.bypass_encdec = 1;
+    ctx.pd_pass = 1;
+    mdc::BlkMove src2 = makeBlkMove();
+    mdc::BlkMove dst6{};
+    bindRecon(src2, sL0, sL1, sL2, sT0, sT1, sT2, sL16, sL16b, sL16c, sT16, sT16b, sT16c);
+    bindRecon(dst6, dL0, dL1, dL2, dT0, dT1, dT2, dL16, dL16b, dL16c, dT16, dT16b, dT16c);
+
+    mdc::PicBuf st{}, dt{};
+    std::vector<std::uint8_t> sy(16 * 16, 0x11), su(8 * 8, 0x22), sv(8 * 8, 0x33);
+    std::vector<std::uint8_t> dy(16 * 16, 0), du(8 * 8, 0), dv(8 * 8, 0);
+    st.buf = sy.data(); st.stride = 16; st.u_buf = su.data(); st.u_stride = 8; st.v_buf = sv.data(); st.v_stride = 8;
+    dt.buf = dy.data(); dt.stride = 16; dt.u_buf = du.data(); dt.u_stride = 8; dt.v_buf = dv.data(); dt.v_stride = 8;
+    src2.reconTmp = st;
+    dst6.reconTmp = dt;
+    std::int32_t cy[16 * 16], cu[8 * 8], cv[8 * 8];
+    std::int32_t dy_c[16 * 16], du_c[8 * 8], dv_c[8 * 8];
+    for (int i = 0; i < 16 * 16; ++i) { cy[i] = i; dy_c[i] = -1; }
+    for (int i = 0; i < 8 * 8; ++i) { cu[i] = 100 + i; du_c[i] = -1; cv[i] = 200 + i; dv_c[i] = -1; }
+    src2.coeffY = cy; src2.coeffU = cu; src2.coeffV = cv;
+    dst6.coeffY = dy_c; dst6.coeffU = du_c; dst6.coeffV = dv_c;
+    mdc::updateRedundant(&ctx, tree, src2, &dst6, 0, 1, 1);
+    for (int i = 0; i < 16 * 4; ++i) CHECK(dy[i] == 0x11);
+    for (int i = 0; i < 8 * 4; ++i) {
+        CHECK(du[i] == 0x22);
+        CHECK(dv[i] == 0x33);
+    }
+    CHECK(dy_c[0] == 0);
+    CHECK(dy_c[15] == 15);
+    CHECK(du_c[0] == 100);
+    CHECK(dv_c[7] == 207);
+}
+
+TEST_CASE("l6 mdc evalSubDepthSkipCond1 gates on the quad std-dev + coeff percent") {
+    mdc::NsqSkipCtx c{};
+    c.sq_size = 16;
+    mdc::NsqTree tree = makeSkipTree(entropy::BLOCK_16X16);
+    tree.n0.cnt_nz_coeff = 10;   // coeff_perc = 1000/256 = 3 (int div)
+    mdc::SkipSubDepthCtrls ctrls{};
+    ctrls.quad_deviation_th = 100;
+    ctrls.coeff_perc = 5;
+
+    // Equal quadrants: std_dev 0 < 100 and 3 < 5 -> skip.
+    c.rec_dist_per_quadrant[0] = 1000;
+    c.rec_dist_per_quadrant[1] = 1000;
+    c.rec_dist_per_quadrant[2] = 1000;
+    c.rec_dist_per_quadrant[3] = 1000;
+    CHECK(mdc::evalSubDepthSkipCond1(c, tree, ctrls));
+
+    // Spread quadrants: mean 1000, deviations 300/100 each -> variance =
+    // (90000*2 + 10000*2)/4 = 50000 -> std ~223.6 > 100 -> no skip.
+    c.rec_dist_per_quadrant[0] = 700;
+    c.rec_dist_per_quadrant[1] = 900;
+    c.rec_dist_per_quadrant[2] = 1100;
+    c.rec_dist_per_quadrant[3] = 1300;
+    CHECK(!mdc::evalSubDepthSkipCond1(c, tree, ctrls));
+
+    // The coeff-percent gate: cnt 20 -> 2000/256 = 7 >= 5 -> no skip
+    // (std-dev still 0).
+    c.rec_dist_per_quadrant[0] = 1000;
+    c.rec_dist_per_quadrant[1] = 1000;
+    c.rec_dist_per_quadrant[2] = 1000;
+    c.rec_dist_per_quadrant[3] = 1000;
+    tree.n0.cnt_nz_coeff = 20;
+    CHECK(!mdc::evalSubDepthSkipCond1(c, tree, ctrls));
+}
+
+TEST_CASE("l6 mdc fasterMdSettingsNsq folds the NSQ settings") {
+    mdc::FlCtx ctx{};
+    ctx.pd_pass = 1;
+    mdc::NsqTree tree = makeSkipTree(entropy::BLOCK_32X32);
+    tree.n0.mode = l16_rdo::NEARESTMV;
+    mdc::NsqCtrls ctrls{};
+    ctrls.sq_weight = 90;
+    ctrls.nsq_split_cost_th = 70;
+    ctrls.H_vs_V_split_rate_th = 50;
+    ctrls.non_HV_split_rate_th = 50;
+    ctrls.sub_depth_block_lvl = 1;
+    std::uint8_t params_status = 0;
+    std::uint8_t gm_injection = 1;
+
+    // The sub-depth arm: the four folds + params_status.
+    mdc::fasterMdSettingsNsq(&ctx, tree, ctrls, true /* is_child */, 1 /* gm enabled */,
+                             1 /* inj_psq_glb */, &params_status, &gm_injection);
+    CHECK(ctrls.sq_weight == 85);            // MIN(85, 90)
+    CHECK(ctrls.nsq_split_cost_th == 60);    // MIN(60, 70)
+    CHECK(ctrls.H_vs_V_split_rate_th == 60); // MAX(60, 50)
+    CHECK(ctrls.non_HV_split_rate_th == 60);
+    CHECK(params_status == 1);
+
+    // The GM arm: the SQ mode not GLOBAL* -> the injection cleared.
+    mdc::NsqTree tree2 = makeSkipTree(entropy::BLOCK_32X32);
+    tree2.n0.mode = l16_rdo::NEARESTMV;
+    tree2.testedN0 = true;
+    params_status = 0;
+    gm_injection = 1;
+    mdc::fasterMdSettingsNsq(&ctx, tree2, ctrls, false, 1, 1, &params_status, &gm_injection);
+    CHECK(params_status == 1);
+    CHECK(gm_injection == 0);
+
+    // The SQ GLOBALMV mode: the injection survives.
+    mdc::NsqTree tree3 = makeSkipTree(entropy::BLOCK_32X32);
+    tree3.n0.mode = l16_rdo::GLOBALMV;
+    params_status = 0;
+    gm_injection = 1;
+    mdc::fasterMdSettingsNsq(&ctx, tree3, ctrls, false, 1, 1, &params_status, &gm_injection);
+    CHECK(gm_injection == 1);
+    CHECK(params_status == 0);
+
+    // The child gate off: the folds do not run.
+    mdc::NsqCtrls before = ctrls;
+    mdc::fasterMdSettingsNsq(&ctx, tree, ctrls, false, 0, 0, &params_status, &gm_injection);
+    CHECK(ctrls.sq_weight == before.sq_weight);
+}

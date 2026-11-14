@@ -1064,6 +1064,208 @@ void convertMdRecon16bitTo8bit(FlCtx* ctx, const PicBuf& recon_8bit, const PicBu
                                       ctx->geom.bheight_uv);
 }
 
+// product_coding_loop.c:10112-:10115 update_neighbour_arrays_pd0.
+void updateNeighbourArraysPd0(FlCtx* ctx, const pipeline::MdPcs& pcs) {
+    ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+}
+
+// product_coding_loop.c:10120-:10145 update_neighbour_arrays.
+void updateNeighbourArrays(FlCtx* ctx, const pipeline::MdPcs& pcs) {
+    ctx->leafPartitionNa = pcs.mdleaf_partition_na[pipeline::kMdNeighborArrayIndex];
+    if (ctx->encoder_bit_depth_gt_8 && ctx->bypass_encdec && !ctx->hbd_md && ctx->pd_pass == 1) {
+        ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCb = pcs.md_cb_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCr = pcs.md_cr_recon_na[pipeline::kMdNeighborArrayIndex];
+
+        ctx->lumaReconNa16bit = pcs.md_luma_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->cbReconNa16bit = pcs.md_cb_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->crReconNa16bit = pcs.md_cr_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+    } else if (!ctx->hbd_md) {
+        ctx->reconNeighY = pcs.md_luma_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCb = pcs.md_cb_recon_na[pipeline::kMdNeighborArrayIndex];
+        ctx->reconNeighCr = pcs.md_cr_recon_na[pipeline::kMdNeighborArrayIndex];
+    } else {
+        ctx->lumaReconNa16bit = pcs.md_luma_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->cbReconNa16bit = pcs.md_cb_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+        ctx->crReconNa16bit = pcs.md_cr_recon_na_16bit[pipeline::kMdNeighborArrayIndex];
+    }
+    ctx->lumaDcSignLevelCoeffNa = pcs.md_y_dcs_na[pipeline::kMdNeighborArrayIndex];
+    ctx->cbDcSignLevelCoeffNa = pcs.md_cb_dc_sign_level_coeff_na[pipeline::kMdNeighborArrayIndex];
+    ctx->crDcSignLevelCoeffNa = pcs.md_cr_dc_sign_level_coeff_na[pipeline::kMdNeighborArrayIndex];
+    ctx->txfmContextArray = pcs.md_txfm_context_array[pipeline::kMdNeighborArrayIndex];
+}
+
+// product_coding_loop.c:10158-:10187 init_block_data.
+void initBlockData(FlCtx* ctx, BlkMove* blk, int mi_row, int mi_col, pipeline::Part shape, std::uint32_t blk_idx_mds,
+                   std::uint8_t palette_cfg, std::uint8_t palette_level, std::uint16_t* palette_colors_buf,
+                   std::uint8_t* palette_idx_map_buf) {
+    const MdGeom& blk_geom = ctx->geom;
+    ctx->scalePalette = 0;
+    ctx->blk_org_x = mi_col << kMiSizeLog2;
+    ctx->blk_org_y = mi_row << kMiSizeLog2;
+    ctx->round_origin_x = roundUv(ctx->blk_org_x);
+    ctx->round_origin_y = roundUv(ctx->blk_org_y);
+    ctx->has_uv = l16_rdo::isChromaReference(mi_row, mi_col, static_cast<l16_rdo::BlockSize>(blk_geom.bsize), 1, 1) ? 1 : 0;
+    ctx->shape = static_cast<std::uint8_t>(shape);
+
+    blk->mds_idx = static_cast<std::uint16_t>(blk_idx_mds);
+    blk->qindex = ctx->qp_index;
+    //  MD palette info buffer
+    if (l16_rdo::allowPalette(palette_cfg, palette_level,
+                              static_cast<l16_rdo::BlockSize>(blk_geom.bsize))) {
+        if (blk->palette_mem == 0) {
+            // md_rtime_alloc_palette_info (:10147-:10152): the caller-owned
+            // bind (the A6C EB_MALLOC deviation).
+            blk->palette_colors = palette_colors_buf;
+            blk->palette_idx_map = palette_idx_map_buf;
+            blk->palette_mem = 1;
+        }
+    }
+
+    blk->palette_size[0] = 0;
+    blk->palette_size[1] = 0;
+    ctx->sb64_sq_no4xn_geom = 0;
+    if (ctx->sb64SbSizeIs64 && blk_geom.bwidth == blk_geom.bheight && blk_geom.bsize > entropy::BLOCK_8X4) {
+        ctx->sb64_sq_no4xn_geom = 1;
+    }
+}
+
+// product_coding_loop.c:10193-:10277 update_redundant.
+bool updateRedundant(FlCtx* ctx, const NsqTree& tree, const BlkMove& src, BlkMove* dst, unsigned nsi,
+                     std::uint8_t palette_cfg, std::uint8_t palette_level) {
+    const MdGeom& blk_geom = ctx->geom;
+
+    // For SQ blocks, certain calculations are performed on the predicted/recon samples that
+    // cannot be copied from the higher depth's redundant blocks (e.g. rec_dist_per_quadrant).
+    // To avoid basing decisions on this uncomputed data (or copying erroneous data) do not
+    // skip processing SQ blocks.
+    if (ctx->shape == pipeline::PART_N || !ctx->redundant_blk) {
+        return false;
+    }
+
+    // if PART_HB and nsi==0 --> if tested[PART_H][0] -> match
+    // if PART_VB and nsi==0 --> if tested[PART_V][0] -> match
+    // if PART_VA and nsi==0 --> if tested[PART_HA][0] -> match
+    const BlkMove* redund_blk_ptr = nullptr;
+    if (ctx->shape == pipeline::PART_HB && nsi == 0 && tree.testedH0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VB && nsi == 0 && tree.testedV0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VA && nsi == 0 && tree.testedHA0) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_HB && nsi == 1 && tree.testedH1) {
+        redund_blk_ptr = &src;
+    } else if (ctx->shape == pipeline::PART_VB && nsi == 1 && tree.testedV1) {
+        redund_blk_ptr = &src;
+    }
+
+    // if no redundant block identified, exit
+    if (!redund_blk_ptr) {
+        return false;
+    }
+
+    // Copy results
+    moveBlkDataRedund(ctx, *redund_blk_ptr, dst, palette_cfg, palette_level);
+
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        // If a redundant block is being tested, there must be a search over NSQ shapes and/or depth.
+        // Therefore, we save the recon and coeffs under the blk_ptr, instead of writing directly to
+        // a final buffer.  Once the final partition is selected, the recon/coeff will be copied to
+        // the final buffer in svt_aom_encdec_update.
+
+        // Copy recon
+        const std::uint8_t bwidth = static_cast<std::uint8_t>(blk_geom.bwidth);
+        const std::uint8_t bheight = static_cast<std::uint8_t>(blk_geom.bheight);
+        const std::uint8_t bwidth_uv = static_cast<std::uint8_t>(blk_geom.bwidth_uv);
+        const std::uint8_t bheight_uv = static_cast<std::uint8_t>(blk_geom.bheight_uv);
+        const std::uint16_t sz = ctx->encoder_bit_depth_gt_8 ? sizeof(std::uint16_t) : sizeof(std::uint8_t);
+
+        std::uint32_t dst_stride = dst->reconTmp.stride;
+        std::uint32_t src_stride = redund_blk_ptr->reconTmp.stride;
+        for (std::uint32_t i = 0; i < bheight; i++) {
+            std::memcpy(dst->reconTmp.buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.buf + (i * src_stride) * sz,
+                        bwidth * sz);
+        }
+
+        dst_stride = dst->reconTmp.u_stride;
+        src_stride = redund_blk_ptr->reconTmp.u_stride;
+        for (std::uint32_t i = 0; i < bheight_uv; i++) {
+            std::memcpy(dst->reconTmp.u_buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.u_buf + (i * src_stride) * sz,
+                        bwidth_uv * sz);
+        }
+
+        dst_stride = dst->reconTmp.v_stride;
+        src_stride = redund_blk_ptr->reconTmp.v_stride;
+        for (std::uint32_t i = 0; i < bheight_uv; i++) {
+            std::memcpy(dst->reconTmp.v_buf + (i * dst_stride) * sz,
+                        redund_blk_ptr->reconTmp.v_buf + (i * src_stride) * sz,
+                        bwidth_uv * sz);
+        }
+
+        // Copy coeffs
+        std::memcpy(dst->coeffY, redund_blk_ptr->coeffY, bheight * bwidth * sizeof(std::int32_t));
+        std::memcpy(dst->coeffU, redund_blk_ptr->coeffU, bheight_uv * bwidth_uv * sizeof(std::int32_t));
+        std::memcpy(dst->coeffV, redund_blk_ptr->coeffV, bheight_uv * bwidth_uv * sizeof(std::int32_t));
+    }
+    return true;
+}
+
+// product_coding_loop.c:10297-:10325 eval_sub_depth_skip_cond1.
+bool evalSubDepthSkipCond1(const NsqSkipCtx& ctx, const NsqTree& tree, const SkipSubDepthCtrls& ctrls) {
+    const std::uint8_t n = 4;
+    float average, variance, std_deviation, sum = 0, sum1 = 0;
+
+    // Compute the sum of all dist
+    for (std::uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum = sum + static_cast<float>(ctx.rec_dist_per_quadrant[q_idx]);
+    }
+    average = sum / static_cast<float>(n);
+
+    // Compute variance and standard deviation
+    for (std::uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum1 = sum1 + static_cast<float>(pow(static_cast<float>(ctx.rec_dist_per_quadrant[q_idx]) - average, 2));
+    }
+    variance = sum1 / n;
+    std_deviation = sqrtf(variance);
+
+    const std::uint32_t count_non_zero_coeffs = tree.n0.cnt_nz_coeff;
+
+    const std::uint32_t total_samples = (ctx.sq_size * ctx.sq_size);
+    const std::uint32_t coeff_perc = (count_non_zero_coeffs * 100) / total_samples;
+
+    if (std_deviation < static_cast<float>(ctrls.quad_deviation_th) && coeff_perc < ctrls.coeff_perc) {
+        return true;
+    }
+
+    return false;
+}
+
+// product_coding_loop.c:10328-:10349 faster_md_settings_nsq.
+void fasterMdSettingsNsq(FlCtx* ctx, const NsqTree& tree, NsqCtrls& ctrls, bool is_child, std::uint8_t gm_enabled,
+                         std::uint8_t inj_psq_glb, std::uint8_t* params_status, std::uint8_t* gm_injection) {
+    // Update GM settings based on SQ block mode
+    if (gm_enabled && inj_psq_glb) {
+        if (tree.testedN0) {
+            const l16_rdo::PredictionMode sq_mode = tree.n0.mode;
+            if (sq_mode != l16_rdo::GLOBAL_GLOBALMV && sq_mode != l16_rdo::GLOBALMV) {
+                *params_status = 1;
+                *gm_injection = 0;
+            }
+        }
+    }
+
+    // Update settings for sub_depth_block_lvl feature
+    if (ctrls.sub_depth_block_lvl && ctx->pd_pass == 1 && is_child) {
+        ctrls.sq_weight = 85 < ctrls.sq_weight ? 85 : ctrls.sq_weight;
+        ctrls.nsq_split_cost_th = 60 < ctrls.nsq_split_cost_th ? 60 : ctrls.nsq_split_cost_th;
+        ctrls.H_vs_V_split_rate_th = ctrls.H_vs_V_split_rate_th > 60 ? ctrls.H_vs_V_split_rate_th : 60;
+        ctrls.non_HV_split_rate_th = ctrls.non_HV_split_rate_th > 60 ? ctrls.non_HV_split_rate_th : 60;
+        *params_status = 1;
+    }
+}
+
 // product_coding_loop.c:7734-:7798 post_mds0_nic_pruning. The qp fold
 // threads as qp_scaling_enable/qp (the landed getQpBasedThScalingFactors).
 void postMds0NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
