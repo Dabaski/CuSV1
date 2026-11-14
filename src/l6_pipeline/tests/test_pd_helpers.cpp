@@ -3132,3 +3132,243 @@ TEST_CASE("l6 pd get_pred_struct_for_all_frames assigns pred structs and startup
     CHECK(pcs[2].is_startup_gop == 0);
     CHECK(pcs[4].is_startup_gop == 0);
 }
+
+// ---------------------------------------------------------------------------
+// PD11: prune_refs (pd_process.c:1102-:1129) +
+// scene_transition_detector (:258-:376) + the picture-decision context
+// init arithmetic (:208-:256). Independent oracles: the prune fold
+// transcribed test-side; the scene detector fully transcribed (float
+// region-count threshold included) over a randomized sweep.
+// ---------------------------------------------------------------------------
+namespace pd11 {
+
+// The test-side transcription of scene_transition_detector.
+struct SceneFixture {
+    std::uint32_t regions_w;
+    std::uint32_t regions_h;
+    std::uint32_t width;
+    std::uint32_t height;
+    bool reset_running_avg;
+    std::uint32_t ahd_running[4][4];
+    std::uint64_t prev_intensity[4][4];
+    std::uint32_t cur_hist[4][4][256];
+    std::uint32_t prev_hist[4][4][256];
+    std::uint64_t cur_intensity[4][4];
+    std::uint64_t fut_intensity[4][4];
+};
+
+bool sceneOracle(SceneFixture& f, std::uint32_t* out_abrupt_count, std::uint32_t* out_running_w0h0) {
+    const uint32_t region_count_threshold =
+        (uint32_t)(((float)((f.regions_w * f.regions_h) * 50) / 100) + 0.5);
+    const uint32_t region_width = f.width / f.regions_w;
+    const uint32_t region_height = f.height / f.regions_h;
+    std::uint32_t abrupt_count = 0;
+    std::uint32_t scene_count = 0;
+    for (std::uint32_t w = 0; w < f.regions_w; ++w) {
+        for (std::uint32_t h = 0; h < f.regions_h; ++h) {
+            bool is_abrupt = false;
+            bool is_scene = false;
+            std::uint32_t ahd = 0;
+            std::uint32_t rw = region_width;
+            std::uint32_t rh = region_height;
+            if (w == f.regions_w - 1) {
+                rw = rw + f.width - (f.regions_w * region_width);
+            }
+            if (h == f.regions_h - 1) {
+                rh = rh + f.height - (f.regions_h * region_height);
+            }
+            const uint32_t region_threshold = 3000u * ((rw * rh) >> 12);
+            for (int bin = 0; bin < 256; ++bin) {
+                const std::int32_t d = (std::int32_t)f.cur_hist[w][h][bin] - (std::int32_t)f.prev_hist[w][h][bin];
+                ahd += d < 0 ? -d : d;
+            }
+            if (f.reset_running_avg) {
+                f.ahd_running[w][h] = ahd;
+            }
+            const std::uint32_t ahd_error =
+                f.ahd_running[w][h] > ahd ? f.ahd_running[w][h] - ahd : ahd - f.ahd_running[w][h];
+            if (ahd_error > region_threshold && ahd >= ahd_error) {
+                is_abrupt = true;
+            }
+            if (is_abrupt) {
+                const int64_t a_fp = (int64_t)f.fut_intensity[w][h] - (int64_t)f.prev_intensity[w][h];
+                const int64_t a_fpr = (int64_t)f.fut_intensity[w][h] - (int64_t)f.cur_intensity[w][h];
+                const int64_t a_pp = (int64_t)f.cur_intensity[w][h] - (int64_t)f.prev_intensity[w][h];
+                const uint8_t aid_future_past = (uint8_t)(a_fp < 0 ? -a_fp : a_fp);
+                const uint8_t aid_future_present = (uint8_t)(a_fpr < 0 ? -a_fpr : a_fpr);
+                const uint8_t aid_present_past = (uint8_t)(a_pp < 0 ? -a_pp : a_pp);
+                if (aid_future_past < 5 && aid_future_present >= 5 && aid_present_past >= 5) {
+                    // flash: neither branch
+                } else if (aid_future_present < 3 && aid_present_past < 3) {
+                    // fade: neither branch
+                } else {
+                    is_scene = true;
+                }
+            } else {
+                f.ahd_running[w][h] = (3 * f.ahd_running[w][h] + ahd) / 4;
+            }
+            abrupt_count += is_abrupt;
+            scene_count += is_scene;
+        }
+    }
+    *out_abrupt_count = abrupt_count;
+    *out_running_w0h0 = f.ahd_running[0][0];
+    return scene_count >= region_count_threshold;
+}
+
+}  // namespace pd11
+
+TEST_CASE("l6 pd prune_refs folds the ref lists exactly") {
+    for (std::uint32_t l0 = 0; l0 <= 4; ++l0) {
+        for (std::uint32_t l1 = 0; l1 <= 4; ++l1) {
+            pd::Av1RpsNode rps{};
+            for (int i = 0; i < 7; ++i) {
+                rps.ref_dpb_index[i] = static_cast<std::uint8_t>(10 + i);
+                rps.ref_poc_array[i] = 100 + i;
+            }
+            pd::pruneRefs(rps, l0, l1);
+            // Independent transcription of the fold rules.
+            struct Want {
+                std::uint8_t idx;
+                std::uint64_t poc;
+            };
+            Want want[7];
+            for (int i = 0; i < 7; ++i) {
+                want[i] = {static_cast<std::uint8_t>(10 + i), 100ull + static_cast<std::uint64_t>(i)};
+            }
+            if (l0 < 4) {
+                want[3] = want[0];
+            }
+            if (l0 < 3) {
+                want[2] = want[0];
+            }
+            if (l0 < 2) {
+                want[1] = want[0];
+            }
+            if (l1 < 1) {
+                want[4] = want[0];
+            }
+            if (l1 < 3) {
+                want[6] = want[4];
+            }
+            if (l1 < 2) {
+                want[5] = want[4];
+            }
+            for (int i = 0; i < 7; ++i) {
+                INFO("l0=", l0, " l1=", l1, " i=", i);
+                CHECK(rps.ref_dpb_index[i] == want[i].idx);
+                CHECK(rps.ref_poc_array[i] == want[i].poc);
+            }
+        }
+    }
+}
+
+TEST_CASE("l6 pd scene_transition_detector matches the transcription oracle") {
+    std::uint32_t seed = 0x1234567u;
+    auto lcg = [&seed]() {
+        seed = seed * 1664525u + 1013904223u;
+        return seed >> 16;
+    };
+    const std::uint32_t region_bands[3] = {1, 2, 4};
+    for (int t = 0; t < 24; ++t) {
+        const std::uint32_t rw = region_bands[t % 3];
+        const std::uint32_t rh = region_bands[(t / 3) % 3];
+        const std::uint32_t width = 256 + (lcg() % 3) * 128;
+        const std::uint32_t height = 256 + (lcg() % 3) * 128;
+        pd11::SceneFixture f{};
+        f.regions_w = rw;
+        f.regions_h = rh;
+        f.width = width;
+        f.height = height;
+        f.reset_running_avg = (t % 5) == 0;
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                f.ahd_running[w][h] = lcg() % 200000;
+                f.prev_intensity[w][h] = lcg() % 256;
+                f.cur_intensity[w][h] = lcg() % 256;
+                f.fut_intensity[w][h] = lcg() % 256;
+                for (int bin = 0; bin < 256; ++bin) {
+                    f.cur_hist[w][h][bin] = lcg() % 2000;
+                    f.prev_hist[w][h][bin] = lcg() % 2000;
+                }
+            }
+        }
+        // Drive the port with a copy of the fixture state.
+        pd::PdCtx ctx{};
+        ctx.reset_running_avg = f.reset_running_avg;
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                ctx.ahd_running_avg[w][h] = f.ahd_running[w][h];
+                ctx.prev_average_intensity_per_region[w][h] = f.prev_intensity[w][h];
+                for (int bin = 0; bin < 256; ++bin) {
+                    ctx.prev_picture_histogram_flat[((w * 4) + h) * 256 + bin] = f.prev_hist[w][h][bin];
+                }
+            }
+        }
+        pd::ScenePcs cur{};
+        cur.enhanced_width = width;
+        cur.enhanced_height = height;
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                cur.average_intensity_per_region[w][h] = f.cur_intensity[w][h];
+                for (int bin = 0; bin < 256; ++bin) {
+                    cur.picture_histogram[((w * 4) + h) * 256 + bin] = f.cur_hist[w][h][bin];
+                }
+            }
+        }
+        pd::ScenePcs fut{};
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                fut.average_intensity_per_region[w][h] = f.fut_intensity[w][h];
+            }
+        }
+        pd::SceneScs scs{};
+        scs.regions_per_width = rw;
+        scs.regions_per_height = rh;
+        const bool got = pd::sceneTransitionDetector(&ctx, scs, cur, fut);
+
+        pd11::SceneFixture copy = f;  // the oracle mutates its own state
+        std::uint32_t abrupt = 0;
+        std::uint32_t running = 0;
+        const bool want = pd11::sceneOracle(copy, &abrupt, &running);
+        INFO("t=", t, " rw=", rw, " rh=", rh, " got=", got, " want=", want);
+        CHECK(got == want);
+        CHECK(ctx.reset_running_avg == (abrupt >= (std::uint32_t)(((float)((rw * rh) * 50) / 100) + 0.5)));
+        CHECK(ctx.ahd_running_avg[0][0] == running);
+    }
+}
+
+TEST_CASE("l6 pd initPdContextDefaults restores the ctor field list") {
+    pd::PdCtx ctx{};
+    ctx.reset_running_avg = false;
+    ctx.mg_progress_id = 77;
+    ctx.last_i_noise_levels_log1p_fp16 = 99;
+    ctx.transition_detected = 3;
+    ctx.sframe_poc = 55;
+    ctx.sframe_due = 4;
+    ctx.last_long_base_pic = 33;
+    ctx.enable_startup_mg = true;
+    ctx.is_startup_gop = true;
+    ctx.sframe_hier_lvls = 6;
+    ctx.sframe_last_arf = 22;
+    ctx.next_arf_is_s = true;
+    ctx.current_input_poc = 11;
+    ctx.list0_only = true;
+    pd::initPdContextDefaults(&ctx);
+    CHECK(ctx.reset_running_avg == true);
+    CHECK(ctx.mg_progress_id == 0);
+    CHECK(ctx.last_i_noise_levels_log1p_fp16 == 0);
+    CHECK(ctx.transition_detected == -1);
+    CHECK(ctx.sframe_poc == 0);
+    CHECK(ctx.sframe_due == 0);
+    CHECK(ctx.last_long_base_pic == 0);
+    CHECK(ctx.enable_startup_mg == false);
+    CHECK(ctx.is_startup_gop == false);
+    CHECK(ctx.sframe_hier_lvls == 0);
+    CHECK(ctx.sframe_last_arf == 0);
+    CHECK(ctx.next_arf_is_s == false);
+    CHECK(ctx.current_input_poc == -1);
+    // list0_only is NOT in the ctor list (it is set later by the
+    // activity init); it stays untouched.
+    CHECK(ctx.list0_only == true);
+}

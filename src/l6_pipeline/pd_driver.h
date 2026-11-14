@@ -223,5 +223,45 @@ struct CutShortPcs {
 // is_pic_cutting_short_ra_mg (pd_process.c:930-:939).
 std::uint8_t isPicCuttingShortRaMg(const PdCtx& ctx, const CutShortPcs& pcs, std::uint32_t mg_idx);
 
+// ---------------------------------------------------------------------------
+// PD11: prune_refs + the scene-transition detector + the context init
+// arithmetic.
+// ---------------------------------------------------------------------------
+
+// prune_refs (pd_process.c:1102-:1129): the list-count folds over the
+// RPS node (the landed Av1RpsNode carrier).
+void pruneRefs(Av1RpsNode& av1_rps, std::uint32_t ref_list0_count, std::uint32_t ref_list1_count);
+
+// The pcs window scene_transition_detector (:258-:376) consumes. The
+// reference's uint32_t*** picture_histogram travels as a flat
+// [(w*4+h)*256 + bin] array (the named flattening deviation); the
+// EbPtr-allocated ahd_running_avg/prev-average 2D arrays are the
+// PdCtx's fixed [4][4] members.
+struct ScenePcs {
+    std::uint32_t picture_histogram[kMaxRegionsInWidth * kMaxRegionsInHeight * kHistogramNumberOfBins];
+    std::uint64_t average_intensity_per_region[kMaxRegionsInWidth][kMaxRegionsInHeight];
+    std::uint32_t enhanced_width;
+    std::uint32_t enhanced_height;
+};
+
+// The scs window: picture_analysis_number_of_regions_per_width/height
+// (sequence_control_set.h:145-:146).
+struct SceneScs {
+    std::uint32_t regions_per_width;
+    std::uint32_t regions_per_height;
+};
+
+// scene_transition_detector (pd_process.c:258-:376): current =
+// parent_pcs_window[1], future = parent_pcs_window[2]. Mutates the
+// running average + reset_running_avg on the ctx; returns the
+// scene-change decision.
+bool sceneTransitionDetector(PdCtx* pd_ctx, const SceneScs& scs, const ScenePcs& current, const ScenePcs& future);
+
+// svt_aom_picture_decision_context_ctor (pd_process.c:208-:256), the
+// field-init arithmetic minus the walls: the FIFO pointer fetches and
+// the prev_picture_histogram/ahd EB_ALLOCs are the EbPtr allocation
+// wall (parked); the tf_pic_array memset is absent with the carrier.
+void initPdContextDefaults(PdCtx* pd_ctx);
+
 }  // namespace pd
 }  // namespace pipeline

@@ -173,6 +173,15 @@ struct Av1RpsNode {
     std::uint64_t ref_poc_array[7];
 };
 
+// pcs.h:39-:41 the histogram/region constants.
+constexpr std::uint32_t kHistogramNumberOfBins = 256;
+constexpr std::uint32_t kMaxRegionsInWidth = 4;
+constexpr std::uint32_t kMaxRegionsInHeight = 4;
+// pd_process.c:172-:174 the scene-transition thresholds.
+constexpr std::uint32_t kFlashTh = 5;
+constexpr std::uint32_t kFadeTh = 3;
+constexpr std::uint32_t kSceneTh = 3000;
+
 // utility.h:168-:171 the mini-GOP window constants + definitions.h:2030
 // MAX_TEMPORAL_LAYERS.
 constexpr std::uint32_t kMiniGopMaxCount = 31;
@@ -215,6 +224,19 @@ struct PdCtx {
     bool next_arf_is_s = false;
     std::int32_t sframe_due = 0;
     std::uint64_t sframe_poc = 0;
+    // PD11: the scene-transition surface (pd_process.h:67-:75, :70).
+    bool reset_running_avg = true;
+    std::uint32_t ahd_running_avg[kMaxRegionsInWidth][kMaxRegionsInHeight] = {};
+    std::uint64_t prev_average_intensity_per_region[kMaxRegionsInWidth][kMaxRegionsInHeight] = {};
+    // The reference's uint32_t*** prev_picture_histogram (the EbPtr
+    // allocation wall) flattened to [(w*4+h)*256 + bin].
+    std::uint32_t prev_picture_histogram_flat
+        [kMaxRegionsInWidth * kMaxRegionsInHeight * kHistogramNumberOfBins] = {};
+    std::uint32_t tf_pic_arr_cnt = 0;
+    std::int8_t transition_detected = -1;
+    std::int64_t current_input_poc = -1;
+    std::int64_t mg_progress_id = 0;
+    std::int32_t last_i_noise_levels_log1p_fp16 = 0;
 };
 
 // The SequenceControlSet window the family reads: static_config.rtc /

@@ -542,5 +542,180 @@ std::uint8_t isPicCuttingShortRaMg(const PdCtx& ctx, const CutShortPcs& pcs, std
     }
 }
 
+// prune_refs (pd_process.c:1102-:1129), verbatim.
+void pruneRefs(Av1RpsNode& av1_rps, std::uint32_t ref_list0_count, std::uint32_t ref_list1_count) {
+    if (ref_list0_count < 4) {
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_poc_array[3] = av1_rps.ref_poc_array[0];
+    }
+    if (ref_list0_count < 3) {
+        av1_rps.ref_dpb_index[2] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_poc_array[2] = av1_rps.ref_poc_array[0];
+    }
+    if (ref_list0_count < 2) {
+        av1_rps.ref_dpb_index[1] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_poc_array[1] = av1_rps.ref_poc_array[0];
+    }
+
+    // If not list 1 refs are used, set the refs to the list 0 ref
+    if (ref_list1_count < 1) {
+        av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_poc_array[4] = av1_rps.ref_poc_array[0];
+    }
+    if (ref_list1_count < 3) {
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        av1_rps.ref_poc_array[6] = av1_rps.ref_poc_array[4];
+    }
+    if (ref_list1_count < 2) {
+        av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+        av1_rps.ref_poc_array[5] = av1_rps.ref_poc_array[4];
+    }
+}
+
+// scene_transition_detector (pd_process.c:258-:376), verbatim over the
+// carriers; the histogram flattening is [(w*4+h)*256 + bin].
+bool sceneTransitionDetector(PdCtx* pd_ctx, const SceneScs& scs, const ScenePcs& current, const ScenePcs& future) {
+    std::uint32_t region_threshold;
+
+    bool is_abrupt_change;  // this variable signals an abrupt change (scene change or flash)
+    bool is_scene_change;   // this variable signals a frame representing a scene change
+
+    std::uint32_t is_abrupt_change_count = 0;
+    std::uint32_t is_scene_change_count = 0;
+
+    const std::uint32_t region_count_threshold =
+        static_cast<std::uint32_t>(
+            (static_cast<float>((scs.regions_per_width * scs.regions_per_height) * 50) / 100) + 0.5);
+
+    std::uint32_t region_width = current.enhanced_width / scs.regions_per_width;
+    std::uint32_t region_height = current.enhanced_height / scs.regions_per_height;
+
+    // Loop over regions inside the picture
+    for (std::uint32_t region_in_picture_width_index = 0;
+         region_in_picture_width_index < scs.regions_per_width;
+         region_in_picture_width_index++) {  // loop over horizontal regions
+        for (std::uint32_t region_in_picture_height_index = 0;
+             region_in_picture_height_index < scs.regions_per_height;
+             region_in_picture_height_index++) {  // loop over vertical regions
+
+            is_abrupt_change = false;
+            is_scene_change = false;
+
+            // accumulative histogram (absolute) differences between the
+            // past and current frame
+            std::uint32_t ahd = 0;
+
+            const std::uint32_t region_width_offset =
+                (region_in_picture_width_index == scs.regions_per_width - 1)
+                ? current.enhanced_width - (scs.regions_per_width * region_width)
+                : 0;
+
+            const std::uint32_t region_height_offset =
+                (region_in_picture_height_index == scs.regions_per_height - 1)
+                ? current.enhanced_height - (scs.regions_per_height * region_height)
+                : 0;
+
+            region_width += region_width_offset;
+            region_height += region_height_offset;
+
+            // NUM64x64INPIC(w, h) = (w * h) >> (svt_log2f(BLOCK_SIZE_64)
+            // << 1) with BLOCK_SIZE_64 = 64u (definitions.h:2017).
+            region_threshold = kSceneTh * ((region_width * region_height) >> 12);
+
+            const std::uint32_t region_base =
+                ((region_in_picture_width_index * kMaxRegionsInHeight) + region_in_picture_height_index) *
+                kHistogramNumberOfBins;
+            for (std::uint32_t bin = 0; bin < kHistogramNumberOfBins; ++bin) {
+                const std::int32_t d =                 static_cast<std::int32_t>(current.picture_histogram[region_base + bin]) -
+                    static_cast<std::int32_t>(
+                        pd_ctx->prev_picture_histogram_flat[region_base + bin]);
+                ahd += d < 0 ? static_cast<std::uint32_t>(-d) : static_cast<std::uint32_t>(d);
+            }
+
+            if (pd_ctx->reset_running_avg) {
+                pd_ctx->ahd_running_avg[region_in_picture_width_index][region_in_picture_height_index] = ahd;
+            }
+
+            const std::uint32_t run =
+                pd_ctx->ahd_running_avg[region_in_picture_width_index][region_in_picture_height_index];
+            const std::uint32_t ahd_error = run > ahd ? run - ahd : ahd - run;
+
+            if (ahd_error > region_threshold && ahd >= ahd_error) {
+                is_abrupt_change = true;
+            }
+            if (is_abrupt_change) {
+                // this variable denotes the average intensity difference
+                // between the next and the past frames; the uint64
+                // intensities truncate through (int16_t) and the ABS
+                // result truncates through (uint8_t) (the reference's
+                // own cast chain).
+                const std::int32_t d_future_past = static_cast<std::int32_t>(static_cast<std::int16_t>(
+                    future.average_intensity_per_region[region_in_picture_width_index]
+                                                       [region_in_picture_height_index])) -
+                    static_cast<std::int16_t>(pd_ctx->prev_average_intensity_per_region
+                                                  [region_in_picture_width_index]
+                                                  [region_in_picture_height_index]);
+                const std::int32_t d_future_present = static_cast<std::int32_t>(static_cast<std::int16_t>(
+                    future.average_intensity_per_region[region_in_picture_width_index]
+                                                       [region_in_picture_height_index])) -
+                    static_cast<std::int16_t>(current.average_intensity_per_region
+                                                  [region_in_picture_width_index]
+                                                  [region_in_picture_height_index]);
+                const std::int32_t d_present_past = static_cast<std::int32_t>(static_cast<std::int16_t>(
+                    current.average_intensity_per_region[region_in_picture_width_index]
+                                                        [region_in_picture_height_index])) -
+                    static_cast<std::int16_t>(pd_ctx->prev_average_intensity_per_region
+                                                  [region_in_picture_width_index]
+                                                  [region_in_picture_height_index]);
+
+                const std::uint8_t aid_future_past = static_cast<std::uint8_t>(d_future_past < 0 ? -d_future_past
+                                                                                                 : d_future_past);
+                const std::uint8_t aid_future_present =
+                    static_cast<std::uint8_t>(d_future_present < 0 ? -d_future_present : d_future_present);
+                const std::uint8_t aid_present_past =
+                    static_cast<std::uint8_t>(d_present_past < 0 ? -d_present_past : d_present_past);
+
+                if (aid_future_past < kFlashTh && aid_future_present >= kFlashTh && aid_present_past >= kFlashTh) {
+                    // flash: neither branch
+                } else if (aid_future_present < kFadeTh && aid_present_past < kFadeTh) {
+                    // fade: neither branch
+                } else {
+                    is_scene_change = true;
+                }
+            } else {
+                pd_ctx->ahd_running_avg[region_in_picture_width_index][region_in_picture_height_index] =
+                    (3 * pd_ctx->ahd_running_avg[region_in_picture_width_index][region_in_picture_height_index] +
+                     ahd) /
+                    4;
+            }
+            is_abrupt_change_count += is_abrupt_change;
+            is_scene_change_count += is_scene_change;
+        }
+    }
+
+    pd_ctx->reset_running_avg = is_abrupt_change_count >= region_count_threshold;
+    return is_scene_change_count >= region_count_threshold;
+}
+
+// svt_aom_picture_decision_context_ctor (pd_process.c:208-:256), the
+// field-init arithmetic minus the walls (named in the header).
+void initPdContextDefaults(PdCtx* pd_ctx) {
+    pd_ctx->tf_pic_arr_cnt = 0;
+    pd_ctx->reset_running_avg = true;
+
+    pd_ctx->mg_progress_id = 0;
+    pd_ctx->last_i_noise_levels_log1p_fp16 = 0;
+    pd_ctx->transition_detected = -1;
+    pd_ctx->sframe_poc = 0;
+    pd_ctx->sframe_due = 0;
+    pd_ctx->last_long_base_pic = 0;
+    pd_ctx->enable_startup_mg = false;
+    pd_ctx->is_startup_gop = false;
+    pd_ctx->sframe_hier_lvls = 0;
+    pd_ctx->sframe_last_arf = 0;
+    pd_ctx->next_arf_is_s = false;
+    pd_ctx->current_input_poc = -1;
+}
+
 }  // namespace pd
 }  // namespace pipeline
