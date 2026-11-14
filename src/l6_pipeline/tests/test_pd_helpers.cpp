@@ -13,9 +13,12 @@
 #include <vector>
 
 #include <pd_helpers.h>
+#include <pd_driver.h>
 #include <intra.h>
 #include <coding_loop_helpers.h>
 #include <packunpack.h>
+#include <utility.h>
+#include <mathutil.h>
 
 namespace pd = pipeline::pd;
 
@@ -2645,4 +2648,327 @@ TEST_CASE("l6 pd eval_sub_mini_gop identical pics leave the array unchanged") {
     CHECK(ctx.mini_gop_activity_array[0] == false);  // cond1 failed (active 0)
     CHECK(ctx.mini_gop_activity_array[1] == true);   // untouched
     CHECK(ctx.mini_gop_activity_array[16] == true);  // untouched
+}
+
+// ---------------------------------------------------------------------------
+// PD9: initialize_mini_gop_activity_array (pd_process.c:761-:852) +
+// generate_picture_window_split (:859-:887) +
+// handle_incomplete_picture_window_map (:894-:924) +
+// is_pic_cutting_short_ra_mg (:930-:939). Independent oracles: the
+// pre-assignment ladder and the window-split stepping transcribed
+// test-side over the landed l14 getMiniGopStats table.
+// ---------------------------------------------------------------------------
+namespace pd9 {
+
+// The test-side ladder oracle: which MinigopIndex slots the
+// pre_assignment_buffer_count/idr ladder clears.
+void ladderOracle(bool* activity, std::uint32_t count, bool idr) {
+    if (count >= 32 && !(count == 32 && idr)) {
+        activity[0] = false;  // L6_INDEX
+    } else if (count >= 16 && !(count == 16 && idr)) {
+        activity[1] = false;  // L5_0_INDEX
+        if (count - 16 >= 8 && !((count - 16) == 8 && idr)) {
+            activity[17] = false;  // L4_2_INDEX
+            if (count - 24 >= 4 && !((count - 24) == 4 && idr)) {
+                activity[25] = false;  // L3_6_INDEX
+                if (count - 28 >= 2 && !((count - 28) == 2 && idr)) {
+                    activity[29] = false;  // L2_14_INDEX
+                }
+            } else if (count - 24 >= 2 && !((count - 24) == 2 && idr)) {
+                activity[26] = false;  // L2_12_INDEX
+            }
+        } else if (count - 16 >= 4 && !((count - 16) == 4 && idr)) {
+            activity[18] = false;  // L3_4_INDEX
+            if (count - 20 >= 2 && !((count - 20) == 2 && idr)) {
+                activity[22] = false;  // L2_10_INDEX
+            }
+        } else if (count - 16 >= 2 && !((count - 16) == 2 && idr)) {
+            activity[19] = false;  // L2_8_INDEX
+        }
+    } else if (count >= 8 && !(count == 8 && idr)) {
+        activity[2] = false;  // L4_0_INDEX
+        if (count - 8 >= 4 && !((count - 8) == 4 && idr)) {
+            activity[10] = false;  // L3_2_INDEX
+            if (count - 12 >= 2 && !((count - 12) == 2 && idr)) {
+                activity[14] = false;  // L2_6_INDEX
+            }
+        } else if (count - 8 >= 2 && !((count - 8) == 2 && idr)) {
+            activity[11] = false;  // L2_4_INDEX
+        }
+    } else if (count >= 4 && !(count == 4 && idr)) {
+        activity[3] = false;  // L3_0_INDEX
+        if (count - 4 >= 2 && !((count - 4) == 2 && idr)) {
+            activity[7] = false;  // L2_2_INDEX
+        }
+    } else if (count >= 2 && !(count == 2 && idr)) {
+        activity[4] = false;  // L2_0_INDEX
+    }
+}
+
+}  // namespace pd9
+
+TEST_CASE("l6 pd initialize_mini_gop_activity_array ladder over the full count band") {
+    for (std::uint32_t count = 0; count <= 40; ++count) {
+        for (int idr = 0; idr <= 1; ++idr) {
+            pd::PdCtx ctx{};
+            pd::EarlyHmePcs buf[33];
+            for (auto& b : buf) {
+                b.aligned_width = 128;
+                b.aligned_height = 128;
+                b.b64_size = 64;
+                b.me_segments_column_count = 1;
+                b.me_segments_row_count = 1;
+                b.lp = 1;
+                b.input_resolution = 5;
+            }
+            pd::MgActivityEnc enc{};
+            enc.mini_gop_cnt_per_gop = 1;
+            enc.previous_mini_gop_hierarchical_levels = 5;
+            pd::initializeMiniGopActivityArray(&ctx, buf, count, 5, idr != 0, /*enable_dg=*/false,
+                                               /*list0_only_base=*/false, enc);
+
+            // The base init: activity = stats levels > 1.
+            bool want[pd::kMiniGopMaxCount] = {};
+            for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+                want[g] = l14_utility::getMiniGopStats(g)->hierarchical_levels > 1;
+            }
+            // enable_dg = false: no eval_sub_mini_gop call.
+            pd9::ladderOracle(want, count, idr != 0);
+            for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+                if (ctx.mini_gop_activity_array[g] != want[g]) {
+                    INFO("count=", count, " idr=", idr, " g=", g);
+                    CHECK(ctx.mini_gop_activity_array[g] == want[g]);
+                }
+            }
+            CHECK(ctx.list0_only == false);
+        }
+    }
+}
+
+TEST_CASE("l6 pd initialize_mini_gop_activity_array list0_only and dg eval") {
+    // list0_only_base propagates.
+    {
+        pd::PdCtx ctx{};
+        pd::EarlyHmePcs buf[8];
+        pd::MgActivityEnc enc{};
+        enc.mini_gop_cnt_per_gop = 1;
+        enc.previous_mini_gop_hierarchical_levels = 5;
+        pd::initializeMiniGopActivityArray(&ctx, buf, 8, 5, false, false, true, enc);
+        CHECK(ctx.list0_only == true);
+    }
+    // enable_dg with an inactive L6 runs eval_sub_mini_gop over the
+    // three selected pcs (start [0], mid [(1<<hier)>>1 - 1], end
+    // [count-1]) - the detectors observe which pcs served as src.
+    {
+        constexpr std::uint32_t kBorder = 16;
+        constexpr std::uint32_t kStride = 32 + 2 * kBorder;
+        std::vector<std::uint8_t> v(kStride * (32 + 2 * kBorder), 7);
+        pd::SixtPic pic{};
+        pic.y_buffer = v.data() + kBorder * kStride + kBorder;
+        pic.y_stride = kStride;
+        pic.width = 32;
+        pic.height = 32;
+        pic.border = kBorder;
+        pd::DgDetector dets[8];
+        pd::EarlyHmePcs buf[8];
+        for (int i = 0; i < 8; ++i) {
+            buf[i].aligned_width = 128;
+            buf[i].aligned_height = 128;
+            buf[i].b64_size = 64;
+            buf[i].me_segments_column_count = 1;
+            buf[i].me_segments_row_count = 1;
+            buf[i].lp = 1;
+            buf[i].input_resolution = 5;
+            buf[i].src_sixt = pic;
+            buf[i].dg = &dets[i];
+        }
+        pd::PdCtx ctx{};
+        pd::MgActivityEnc enc{};
+        enc.mini_gop_cnt_per_gop = 1;
+        enc.previous_mini_gop_hierarchical_levels = 5;
+        // count 8, hier 5 -> mid index ((1<<5)>>1)-1 = 15 -> clamped?
+        // The reference indexes buffer[15] on an 8-entry buffer - the
+        // OOB read is the reference's own shape; the port indexes the
+        // carrier span the same way, so the test passes count 32's
+        // shape instead: use count 32 with hier 5 -> mid = 15.
+        pd::EarlyHmePcs big[32];
+        pd::DgDetector big_dets[32];
+        for (int i = 0; i < 32; ++i) {
+            big[i] = buf[i % 8];
+            big[i].dg = &big_dets[i];
+        }
+        // All-constant pics: every search position ties, (0,0) wins,
+        // sr_center = -64 -> every block active.
+        pd::initializeMiniGopActivityArray(&ctx, big, 32, 5, false, true, false, enc);
+        // eval ran with src = end (big[31], calls 1 and 2, reset each),
+        // then src = mid (big[15], call 3); start (big[0]) is only a
+        // ref.
+        CHECK(big_dets[31].metrics.seg_completed == 1);
+        CHECK(big_dets[15].metrics.seg_completed == 1);
+        CHECK(big_dets[0].metrics.seg_completed == 0);
+        CHECK(ctx.norm_dist == big_dets[15].metrics.tot_dist / 1024);
+    }
+}
+
+TEST_CASE("l6 pd generate_picture_window_split stepping matches the oracle") {
+    struct Split {
+        std::uint32_t total;
+        std::uint32_t start[16];
+        std::uint32_t end[16];
+        std::uint32_t length[16];
+        std::uint32_t levels[16];
+    };
+    auto splitOracle = [](const bool* activity, std::uint32_t count, std::uint32_t intra, std::uint32_t idr) {
+        Split out{};
+        for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount;) {
+            const l14_utility::MiniGopStats* st = l14_utility::getMiniGopStats(g);
+            if (st->end_index < count && !activity[g]) {
+                out.start[out.total] = st->start_index;
+                out.end[out.total] = st->end_index;
+                out.length[out.total] = st->length;
+                out.levels[out.total] = st->hierarchical_levels;
+                ++out.total;
+            }
+            g += activity[g] ? 1u : l14_utility::miniGopOffset[st->hierarchical_levels - 1];
+        }
+        if (out.total != 0) {
+            (void)intra;
+            (void)idr;
+        }
+        return out;
+    };
+
+    // Case 1: the default all-levels>1-true array, count 32: only the
+    // L2 slots are inactive; the stepping skips whole subtrees.
+    {
+        pd::PdCtx ctx{};
+        for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+            ctx.mini_gop_activity_array[g] = l14_utility::getMiniGopStats(g)->hierarchical_levels > 1;
+        }
+        pd::generatePictureWindowSplit(&ctx, 32, 3, 1);
+        bool act[pd::kMiniGopMaxCount];
+        for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+            act[g] = ctx.mini_gop_activity_array[g];
+        }
+        const Split want = splitOracle(act, 32, 3, 1);
+        CHECK(ctx.total_number_of_mini_gops == want.total);
+        for (std::uint32_t m = 0; m < want.total; ++m) {
+            CHECK(ctx.mini_gop_start_index[m] == want.start[m]);
+            CHECK(ctx.mini_gop_end_index[m] == want.end[m]);
+            CHECK(ctx.mini_gop_length[m] == want.length[m]);
+            CHECK(ctx.mini_gop_hierarchical_levels[m] == want.levels[m]);
+            if (m + 1 < want.total) {
+                CHECK(ctx.mini_gop_intra_count[m] == 0);
+                CHECK(ctx.mini_gop_idr_count[m] == 0);
+            }
+        }
+        // The last recorded MG carries the buffer counts.
+        CHECK(ctx.mini_gop_intra_count[ctx.total_number_of_mini_gops - 1] == 3);
+        CHECK(ctx.mini_gop_idr_count[ctx.total_number_of_mini_gops - 1] == 1);
+    }
+    // Case 2: everything inactive -> the stepping jumps the whole L6
+    // subtree (offset 31), so only count >= 32 records anything.
+    {
+        pd::PdCtx ctx{};
+        for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+            ctx.mini_gop_activity_array[g] = false;
+        }
+        pd::generatePictureWindowSplit(&ctx, 32, 0, 0);
+        CHECK(ctx.total_number_of_mini_gops == 1);
+        CHECK(ctx.mini_gop_start_index[0] == 0);
+        CHECK(ctx.mini_gop_end_index[0] == 31);
+        CHECK(ctx.mini_gop_length[0] == 32);
+        CHECK(ctx.mini_gop_hierarchical_levels[0] == 5);
+
+        pd::PdCtx ctx2{};
+        for (std::uint32_t g = 0; g < pd::kMiniGopMaxCount; ++g) {
+            ctx2.mini_gop_activity_array[g] = false;
+        }
+        pd::generatePictureWindowSplit(&ctx2, 8, 0, 0);
+        CHECK(ctx2.total_number_of_mini_gops == 0);
+    }
+    // Case 3: L6 active (step 1), the rest inactive, count 24 -> the
+    // L5_0 MG (0..15) records; L5_1 (end 31) does not fit.
+    {
+        pd::PdCtx ctx{};
+        ctx.mini_gop_activity_array[0] = true;
+        for (std::uint32_t g = 1; g < pd::kMiniGopMaxCount; ++g) {
+            ctx.mini_gop_activity_array[g] = false;
+        }
+        pd::generatePictureWindowSplit(&ctx, 24, 9, 4);
+        CHECK(ctx.total_number_of_mini_gops == 1);
+        CHECK(ctx.mini_gop_start_index[0] == 0);
+        CHECK(ctx.mini_gop_end_index[0] == 15);
+        CHECK(ctx.mini_gop_length[0] == 16);
+        CHECK(ctx.mini_gop_hierarchical_levels[0] == 4);
+        CHECK(ctx.mini_gop_intra_count[0] == 9);
+        CHECK(ctx.mini_gop_idr_count[0] == 4);
+    }
+}
+
+TEST_CASE("l6 pd handle_incomplete_picture_window_map branches") {
+    // Empty window: one MG covering the whole buffer at the clamped level.
+    {
+        pd::PdCtx ctx{};
+        pd::handleIncompletePictureWindowMap(&ctx, 4, 10, 2, 1);
+        CHECK(ctx.total_number_of_mini_gops == 1);
+        CHECK(ctx.mini_gop_start_index[0] == 0);
+        CHECK(ctx.mini_gop_end_index[0] == 9);
+        CHECK(ctx.mini_gop_length[0] == 10);
+        CHECK(ctx.mini_gop_hierarchical_levels[0] == 1);  // MIN(1, 4)
+        CHECK(ctx.mini_gop_intra_count[0] == 2);
+        CHECK(ctx.mini_gop_idr_count[0] == 1);
+    }
+    // Non-empty window with a gap: appends the remainder MG.
+    {
+        pd::PdCtx ctx{};
+        ctx.total_number_of_mini_gops = 1;
+        ctx.mini_gop_end_index[0] = 5;
+        pd::handleIncompletePictureWindowMap(&ctx, 4, 10, 7, 3);
+        CHECK(ctx.total_number_of_mini_gops == 2);
+        CHECK(ctx.mini_gop_start_index[1] == 6);
+        CHECK(ctx.mini_gop_end_index[1] == 9);
+        CHECK(ctx.mini_gop_length[1] == 4);
+        CHECK(ctx.mini_gop_hierarchical_levels[1] == 1);
+        CHECK(ctx.mini_gop_intra_count[0] == 0);  // the prior MG's counts zeroed
+        CHECK(ctx.mini_gop_idr_count[0] == 0);
+        CHECK(ctx.mini_gop_intra_count[1] == 7);
+        CHECK(ctx.mini_gop_idr_count[1] == 3);
+    }
+    // Non-empty window with no gap: only the final count writes.
+    {
+        pd::PdCtx ctx{};
+        ctx.total_number_of_mini_gops = 1;
+        ctx.mini_gop_end_index[0] = 9;
+        pd::handleIncompletePictureWindowMap(&ctx, 4, 10, 5, 2);
+        CHECK(ctx.total_number_of_mini_gops == 1);
+        CHECK(ctx.mini_gop_intra_count[0] == 5);
+        CHECK(ctx.mini_gop_idr_count[0] == 2);
+    }
+}
+
+TEST_CASE("l6 pd is_pic_cutting_short_ra_mg truth table") {
+    pd::PdCtx ctx{};
+    ctx.mini_gop_length[0] = 8;
+    ctx.mini_gop_idr_count[0] = 0;
+    pd::CutShortPcs pcs{};
+    pcs.pred_struct_entry_count = 8;
+    pcs.pred_type = pd::kPredRandomAccess;
+    pcs.idr_flag = 0;
+    pcs.cra_flag = 0;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 0);
+    ctx.mini_gop_length[0] = 7;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 1);
+    ctx.mini_gop_length[0] = 8;
+    ctx.mini_gop_idr_count[0] = 1;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 1);
+    ctx.mini_gop_idr_count[0] = 0;
+    pcs.pred_type = pd::kPredLowDelay;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 0);
+    pcs.pred_type = pd::kPredRandomAccess;
+    pcs.idr_flag = 1;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 0);
+    pcs.idr_flag = 0;
+    pcs.cra_flag = 1;
+    CHECK(pd::isPicCuttingShortRaMg(ctx, pcs, 0) == 0);
 }

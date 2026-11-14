@@ -2,6 +2,9 @@
 
 #include <motion.h>
 
+#include <mathutil.h>
+#include <utility.h>
+
 namespace pipeline {
 namespace pd {
 
@@ -377,6 +380,166 @@ void evalSubMiniGop(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_laye
                         mv_in_out_count_end_start,
                         mv_in_out_count_end_mid,
                         mv_in_out_count_mid_start);
+}
+
+// initialize_mini_gop_activity_array (pd_process.c:761-:852), verbatim
+// over the carrier span (the pre_assignment_buffer EbObjectWrapper
+// dereference is the caller's).
+void initializeMiniGopActivityArray(PdCtx* ctx, const EarlyHmePcs* pre_assignment_buffer,
+                                    std::uint32_t pre_assignment_buffer_count, std::uint32_t hierarchical_levels,
+                                    bool idr_flag, bool enable_dg, bool list0_only_base,
+                                    const MgActivityEnc& enc) {
+    // Loop over all mini GOPs to initialize the activity
+    for (std::uint32_t gopindex = 0; gopindex < kMiniGopMaxCount; ++gopindex) {
+        ctx->mini_gop_activity_array[gopindex] =
+            l14_utility::getMiniGopStats(gopindex)->hierarchical_levels > kMinHierarchicalLevel;
+    }
+
+    // Assign the MGs to be used; if the MG is incomplete, the
+    // pre-assignment buffer will hold fewer than
+    // (1 << scs->static_config.hierarchical_levels) pics
+    if (pre_assignment_buffer_count >= 32 && !(pre_assignment_buffer_count == 32 && idr_flag)) {
+        ctx->mini_gop_activity_array[kL6Index] = false;
+    } else if (pre_assignment_buffer_count >= 16 && !(pre_assignment_buffer_count == 16 && idr_flag)) {
+        ctx->mini_gop_activity_array[kL5_0Index] = false;
+
+        if ((pre_assignment_buffer_count - 16) >= 8 && !((pre_assignment_buffer_count - 16) == 8 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL4_2Index] = false;
+
+            if ((pre_assignment_buffer_count - 16 - 8) >= 4 &&
+                !((pre_assignment_buffer_count - 16 - 8) == 4 && idr_flag)) {
+                ctx->mini_gop_activity_array[kL3_6Index] = false;
+
+                if ((pre_assignment_buffer_count - 16 - 8 - 4) >= 2 &&
+                    !((pre_assignment_buffer_count - 16 - 8 - 4) == 2 && idr_flag)) {
+                    ctx->mini_gop_activity_array[kL2_14Index] = false;
+                }
+            } else if ((pre_assignment_buffer_count - 16 - 8) >= 2 &&
+                       !((pre_assignment_buffer_count - 16 - 8) == 2 && idr_flag)) {
+                ctx->mini_gop_activity_array[kL2_12Index] = false;
+            }
+        } else if ((pre_assignment_buffer_count - 16) >= 4 &&
+                   !((pre_assignment_buffer_count - 16) == 4 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL3_4Index] = false;
+
+            if ((pre_assignment_buffer_count - 16 - 4) >= 2 &&
+                !((pre_assignment_buffer_count - 16 - 4) == 2 && idr_flag)) {
+                ctx->mini_gop_activity_array[kL2_10Index] = false;
+            }
+        } else if ((pre_assignment_buffer_count - 16) >= 2 &&
+                   !((pre_assignment_buffer_count - 16) == 2 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL2_8Index] = false;
+        }
+    } else if (pre_assignment_buffer_count >= 8 && !(pre_assignment_buffer_count == 8 && idr_flag)) {
+        ctx->mini_gop_activity_array[kL4_0Index] = false;
+
+        if ((pre_assignment_buffer_count - 8) >= 4 && !((pre_assignment_buffer_count - 8) == 4 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL3_2Index] = false;
+
+            if ((pre_assignment_buffer_count - 8 - 4) >= 2 &&
+                !((pre_assignment_buffer_count - 8 - 4) == 2 && idr_flag)) {
+                ctx->mini_gop_activity_array[kL2_6Index] = false;
+            }
+        } else if ((pre_assignment_buffer_count - 8) >= 2 &&
+                   !((pre_assignment_buffer_count - 8) == 2 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL2_4Index] = false;
+        }
+    } else if (pre_assignment_buffer_count >= 4 && !(pre_assignment_buffer_count == 4 && idr_flag)) {
+        ctx->mini_gop_activity_array[kL3_0Index] = false;
+
+        if ((pre_assignment_buffer_count - 4) >= 2 && !((pre_assignment_buffer_count - 4) == 2 && idr_flag)) {
+            ctx->mini_gop_activity_array[kL2_2Index] = false;
+        }
+    } else if ((pre_assignment_buffer_count) >= 2 && !((pre_assignment_buffer_count) == 2 && idr_flag)) {
+        ctx->mini_gop_activity_array[kL2_0Index] = false;
+    }
+
+    // 6L vs. 5L
+    if (enable_dg && ctx->mini_gop_activity_array[kL6Index] == false) {
+        const EarlyHmePcs& start_pcs = pre_assignment_buffer[0];
+        const EarlyHmePcs& mid_pcs = pre_assignment_buffer[((1u << hierarchical_levels) >> 1) - 1];
+        const EarlyHmePcs& end_pcs = pre_assignment_buffer[pre_assignment_buffer_count - 1];
+        evalSubMiniGop(ctx, enc, kL6Index, kL5_0Index, kL5_1Index, start_pcs, mid_pcs, end_pcs);
+    }
+    ctx->list0_only = false;
+    if (list0_only_base) {
+        ctx->list0_only = true;
+    }
+}
+
+// generate_picture_window_split (pd_process.c:859-:887), verbatim.
+void generatePictureWindowSplit(PdCtx* ctx, std::uint32_t pre_assignment_buffer_count,
+                                std::uint32_t pre_assignment_buffer_intra_count,
+                                std::uint32_t pre_assignment_buffer_idr_count) {
+    ctx->total_number_of_mini_gops = 0;
+    // Loop over all mini GOPs
+    for (std::uint32_t gopindex = 0; gopindex < kMiniGopMaxCount;
+         gopindex += ctx->mini_gop_activity_array[gopindex]
+             ? 1u
+             : l14_utility::miniGopOffset[l14_utility::getMiniGopStats(gopindex)->hierarchical_levels -
+                                          kMinHierarchicalLevel]) {
+        // Only for a valid mini GOP
+        if (l14_utility::getMiniGopStats(gopindex)->end_index < pre_assignment_buffer_count &&
+            !ctx->mini_gop_activity_array[gopindex]) {
+            ctx->mini_gop_start_index[ctx->total_number_of_mini_gops] =
+                l14_utility::getMiniGopStats(gopindex)->start_index;
+            ctx->mini_gop_end_index[ctx->total_number_of_mini_gops] =
+                l14_utility::getMiniGopStats(gopindex)->end_index;
+            ctx->mini_gop_length[ctx->total_number_of_mini_gops] = l14_utility::getMiniGopStats(gopindex)->length;
+            ctx->mini_gop_hierarchical_levels[ctx->total_number_of_mini_gops] =
+                l14_utility::getMiniGopStats(gopindex)->hierarchical_levels;
+            ctx->mini_gop_intra_count[ctx->total_number_of_mini_gops] = 0;
+            ctx->mini_gop_idr_count[ctx->total_number_of_mini_gops] = 0;
+            ctx->total_number_of_mini_gops++;
+        }
+    }
+    // Only in presence of at least 1 valid mini GOP
+    if (ctx->total_number_of_mini_gops != 0) {
+        ctx->mini_gop_intra_count[ctx->total_number_of_mini_gops - 1] = pre_assignment_buffer_intra_count;
+        ctx->mini_gop_idr_count[ctx->total_number_of_mini_gops - 1] = pre_assignment_buffer_idr_count;
+    }
+}
+
+// handle_incomplete_picture_window_map (pd_process.c:894-:924), verbatim.
+void handleIncompletePictureWindowMap(PdCtx* ctx, std::uint32_t hierarchical_level,
+                                      std::uint32_t pre_assignment_buffer_count,
+                                      std::uint32_t pre_assignment_buffer_intra_count,
+                                      std::uint32_t pre_assignment_buffer_idr_count) {
+    if (ctx->total_number_of_mini_gops == 0) {
+        hierarchical_level = hierarchical_level < kMinHierarchicalLevel ? hierarchical_level : kMinHierarchicalLevel;
+        ctx->mini_gop_start_index[ctx->total_number_of_mini_gops] = 0;
+        ctx->mini_gop_end_index[ctx->total_number_of_mini_gops] = pre_assignment_buffer_count - 1;
+        ctx->mini_gop_length[ctx->total_number_of_mini_gops] =
+            pre_assignment_buffer_count - ctx->mini_gop_start_index[ctx->total_number_of_mini_gops];
+        ctx->mini_gop_hierarchical_levels[ctx->total_number_of_mini_gops] = hierarchical_level;
+
+        ctx->total_number_of_mini_gops++;
+    } else if (ctx->mini_gop_end_index[ctx->total_number_of_mini_gops - 1] < pre_assignment_buffer_count - 1) {
+        ctx->mini_gop_start_index[ctx->total_number_of_mini_gops] =
+            ctx->mini_gop_end_index[ctx->total_number_of_mini_gops - 1] + 1;
+        ctx->mini_gop_end_index[ctx->total_number_of_mini_gops] = pre_assignment_buffer_count - 1;
+        ctx->mini_gop_length[ctx->total_number_of_mini_gops] =
+            pre_assignment_buffer_count - ctx->mini_gop_start_index[ctx->total_number_of_mini_gops];
+        ctx->mini_gop_hierarchical_levels[ctx->total_number_of_mini_gops] = kMinHierarchicalLevel;
+        ctx->mini_gop_intra_count[ctx->total_number_of_mini_gops - 1] = 0;
+        ctx->mini_gop_idr_count[ctx->total_number_of_mini_gops - 1] = 0;
+
+        ctx->total_number_of_mini_gops++;
+    }
+
+    ctx->mini_gop_intra_count[ctx->total_number_of_mini_gops - 1] = pre_assignment_buffer_intra_count;
+    ctx->mini_gop_idr_count[ctx->total_number_of_mini_gops - 1] = pre_assignment_buffer_idr_count;
+}
+
+// is_pic_cutting_short_ra_mg (pd_process.c:930-:939), verbatim.
+std::uint8_t isPicCuttingShortRaMg(const PdCtx& ctx, const CutShortPcs& pcs, std::uint32_t mg_idx) {
+    // if the size < complete MG or if there is usage of closed GOP
+    if ((ctx.mini_gop_length[mg_idx] < pcs.pred_struct_entry_count || ctx.mini_gop_idr_count[mg_idx] > 0) &&
+        pcs.pred_type == kPredRandomAccess && pcs.idr_flag == false && pcs.cra_flag == false) {
+        return 1;
+    } else {
+        return 0;
+    }
 }
 
 }  // namespace pd

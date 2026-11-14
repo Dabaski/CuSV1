@@ -166,5 +166,62 @@ void evalSubMiniGop(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_laye
                     std::uint64_t sub_layer_idx1, const EarlyHmePcs& start_pcs, const EarlyHmePcs& mid_pcs,
                     const EarlyHmePcs& end_pcs);
 
+// The MinigopIndex ordinals (utility.h:183-:215), the slots the
+// pre-assignment ladder clears.
+constexpr std::uint32_t kL6Index = 0;
+constexpr std::uint32_t kL5_0Index = 1;
+constexpr std::uint32_t kL4_0Index = 2;
+constexpr std::uint32_t kL3_0Index = 3;
+constexpr std::uint32_t kL2_0Index = 4;
+constexpr std::uint32_t kL2_2Index = 7;
+constexpr std::uint32_t kL3_2Index = 10;
+constexpr std::uint32_t kL2_4Index = 11;
+constexpr std::uint32_t kL2_6Index = 14;
+constexpr std::uint32_t kL5_1Index = 16;
+constexpr std::uint32_t kL4_2Index = 17;
+constexpr std::uint32_t kL3_4Index = 18;
+constexpr std::uint32_t kL2_8Index = 19;
+constexpr std::uint32_t kL2_10Index = 22;
+constexpr std::uint32_t kL4_3Index = 24;
+constexpr std::uint32_t kL3_6Index = 25;
+constexpr std::uint32_t kL2_12Index = 26;
+constexpr std::uint32_t kL3_7Index = 28;
+constexpr std::uint32_t kL2_14Index = 29;
+
+// initialize_mini_gop_activity_array (pd_process.c:761-:852): the base
+// init from the l14 mini-GOP stats table, the pre-assignment ladder,
+// the enable_dg eval_sub_mini_gop call over the three selected pcs,
+// and the list0_only write. The pre_assignment_buffer is the carrier
+// span; the reference's EbObjectWrapper dereference is the caller's.
+void initializeMiniGopActivityArray(PdCtx* ctx, const EarlyHmePcs* pre_assignment_buffer,
+                                    std::uint32_t pre_assignment_buffer_count, std::uint32_t hierarchical_levels,
+                                    bool idr_flag, bool enable_dg, bool list0_only_base,
+                                    const MgActivityEnc& enc);
+
+// generate_picture_window_split (pd_process.c:859-:887): the activity-
+// stepping walk over the mini-GOP stats table; the last recorded MG
+// carries the buffer intra/idr counts.
+void generatePictureWindowSplit(PdCtx* ctx, std::uint32_t pre_assignment_buffer_count,
+                                std::uint32_t pre_assignment_buffer_intra_count,
+                                std::uint32_t pre_assignment_buffer_idr_count);
+
+// handle_incomplete_picture_window_map (pd_process.c:894-:924): the
+// empty-window and gap-append branches + the final count writes.
+void handleIncompletePictureWindowMap(PdCtx* ctx, std::uint32_t hierarchical_level,
+                                      std::uint32_t pre_assignment_buffer_count,
+                                      std::uint32_t pre_assignment_buffer_intra_count,
+                                      std::uint32_t pre_assignment_buffer_idr_count);
+
+// The pcs window is_pic_cutting_short_ra_mg (:930-:939) consumes.
+struct CutShortPcs {
+    std::uint32_t pred_struct_entry_count;  // pred_struct_ptr->pred_struct_entry_count
+    std::uint8_t pred_type;                 // pred_struct_ptr->pred_type
+    std::uint8_t idr_flag;
+    std::uint8_t cra_flag;
+};
+
+// is_pic_cutting_short_ra_mg (pd_process.c:930-:939).
+std::uint8_t isPicCuttingShortRaMg(const PdCtx& ctx, const CutShortPcs& pcs, std::uint32_t mg_idx);
+
 }  // namespace pd
 }  // namespace pipeline
