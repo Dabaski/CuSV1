@@ -1925,6 +1925,70 @@ TEST_CASE("scsCtorDefaults writes the sequence-header defaults and the seed") {
     CHECK(scs.seqHeader.orderHintBits == 7);
 }
 
+// ---------------------------------------------------------------------------
+// Slice S6: create_stats_buffer (encode_context.c:18-49) + get_stats_buf_size
+// (encoder.h:119-122) + the svt_av1_twopass_zero_stats duplicate
+// (firstpass.c:133-139). The EB_MALLOC_ARRAY allocations are the standard
+// heap here (named deviation); the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("getStatsBufSize prefers the lookahead count else the lag count") {
+    // (num_lap_buffer > 0 ? num_lap_buffer + 1 : num_lag_buffer)
+    CHECK(l18_picmgmt::getStatsBufSize(0, 35) == 35);
+    CHECK(l18_picmgmt::getStatsBufSize(2, 35) == 3);
+    CHECK(l18_picmgmt::getStatsBufSize(7, 35) == 8);
+    CHECK(l18_picmgmt::getStatsBufSize(1, 0) == 2);
+}
+
+TEST_CASE("twopassZeroStats zeroes the section and pins duration at 1.0") {
+    l18_picmgmt::FirstpassStatsLite st = {};
+    st.frame = 1.5;
+    st.codedError = 2.5;
+    st.duration = 99.0;
+    st.count = 4.0;
+    st.statStruct.poc = 0xDEAD;
+    l18_picmgmt::twopassZeroStats(&st);
+    CHECK(st.frame == 0.0);
+    CHECK(st.codedError == 0.0);
+    CHECK(st.count == 0.0);
+    CHECK(st.duration == 1.0); // NOT zeroed: duration = 1.0 (firstpass.c:137)
+    CHECK(st.statStruct.poc == 0); // memset of the StatStruct
+}
+
+TEST_CASE("createStatsBuffer wires the ring pointers and zeroes the totals") {
+    l18_picmgmt::StatsBufferCtxLite ctx = {};
+    ctx.lastFrameAccumulated = 0x77; // poison: must be overwritten with -1
+    ctx.statsInStart = reinterpret_cast<l18_picmgmt::FirstpassStatsLite*>(0x1);
+    l18_picmgmt::FirstpassStatsLite* frameStats = nullptr;
+
+    CHECK(l18_picmgmt::createStatsBuffer(&frameStats, &ctx, 0) == l18_picmgmt::EB_ErrorNone);
+    // num_lap_buffers 0 -> size = MAX_LAG_BUFFERS 35 (firstpass.h:25).
+    CHECK(ctx.statsInStart == frameStats);
+    CHECK(ctx.statsInEndWrite == ctx.statsInStart);
+    CHECK(ctx.statsInEnd == ctx.statsInStart);
+    CHECK(ctx.statsInBufEnd == ctx.statsInStart + 35);
+    CHECK(ctx.lastFrameAccumulated == -1);
+    CHECK(ctx.totalLeftStats != nullptr);
+    CHECK(ctx.totalStats != nullptr);
+    // The two totals start zeroed (svt_av1_twopass_zero_stats semantics).
+    CHECK(ctx.totalLeftStats->duration == 1.0);
+    CHECK(ctx.totalStats->frame == 0.0);
+    delete[] frameStats;
+    delete ctx.totalLeftStats;
+    delete ctx.totalStats;
+
+    // The lookahead fork: 2 lap buffers -> 3 entries.
+    l18_picmgmt::StatsBufferCtxLite ctx2 = {};
+    l18_picmgmt::FirstpassStatsLite* frameStats2 = nullptr;
+    CHECK(l18_picmgmt::createStatsBuffer(&frameStats2, &ctx2, 2) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ctx2.statsInBufEnd == ctx2.statsInStart + 3);
+    CHECK(ctx2.lastFrameAccumulated == -1);
+    delete[] frameStats2;
+    delete ctx2.totalLeftStats;
+    delete ctx2.totalStats;
+}
+
 TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
     runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
 }

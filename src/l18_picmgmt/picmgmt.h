@@ -76,6 +76,7 @@ struct SframePosi {
 // EbErrorType (EbSvtAv1.h:122-140): only the values the ported spans return.
 enum EbErrorType {
     EB_ErrorNone = 0,
+    EB_ErrorInsufficientResources = static_cast<int>(0x80001000), // :128
     EB_ErrorSemaphoreUnresponsive = static_cast<int>(0x80002021),
     EB_ErrorDestroySemaphoreFailed = static_cast<int>(0x80002022),
     EB_ErrorMutexUnresponsive = static_cast<int>(0x80002031),
@@ -428,6 +429,62 @@ EbErrorType meUpdateParam(MeDataLite* meData, const Scs* scs);
 // carved out of the allocation shell for direct testability (named carve,
 // the A10P alloc-size-helper precedent).
 std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bool rtcTune);
+
+// ---------------------------------------------------------------------------
+// encode_context.c spans.
+// ---------------------------------------------------------------------------
+
+// MAX_LAG_BUFFERS (firstpass.h:25).
+constexpr int maxLagBuffers = 35;
+
+// EbHandle (definitions.h:1918) - declared early so the stats ctx can use
+// it (the svt_threads section below repeats the alias identically).
+using EbHandle = void*;
+
+// StatStruct (definitions.h:2155-2161), verbatim fields.
+struct StatStructLite {
+    std::uint64_t poc;
+    std::uint64_t totalNumBits;
+    std::uint8_t qindex;
+    std::uint8_t worstQindex;
+    std::uint8_t temporalLayerIndex;
+};
+
+// FIRSTPASS_STATS (firstpass.h:30-50), verbatim fields.
+struct FirstpassStatsLite {
+    double frame;
+    double codedError;
+    double duration;
+    double count;
+    StatStructLite statStruct;
+};
+
+// STATS_BUFFER_CTX (firstpass.h:58-68), verbatim fields; the mutex is an
+// EbHandle and is left untouched by createStatsBuffer (the OS wall parked).
+struct StatsBufferCtxLite {
+    FirstpassStatsLite* statsInStart;
+    FirstpassStatsLite* statsInEndWrite;
+    FirstpassStatsLite* statsInEnd;
+    FirstpassStatsLite* statsInBufEnd;
+    FirstpassStatsLite* totalStats;
+    FirstpassStatsLite* totalLeftStats;
+    std::int64_t lastFrameAccumulated;
+    EbHandle statsInWriteMutex;
+};
+
+// get_stats_buf_size (encoder.h:119-122).
+int getStatsBufSize(int numLapBuffer, int numLagBuffer);
+
+// svt_av1_twopass_zero_stats (firstpass.c:133-139), duplicated - l18 cannot
+// link the firstpass layer (the SYM1 duplication precedent).
+void twopassZeroStats(FirstpassStatsLite* section);
+
+// create_stats_buffer (encode_context.c:18-49): the stats ring + the two
+// zeroed totals. The EB_MALLOC_ARRAY allocations are the standard heap here
+// (named deviation); the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched).
+EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBufferCtxLite* statsBufContext,
+                              int numLapBuffers);
 
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.

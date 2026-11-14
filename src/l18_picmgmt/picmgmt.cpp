@@ -268,6 +268,53 @@ std::uint32_t meSbResultsPuCount(EncMode encMode, ResolutionRange resolution, bo
         : maxSb64PuCountWo16x16;
 }
 
+// get_stats_buf_size (encoder.h:119-122).
+int getStatsBufSize(int numLapBuffer, int numLagBuffer) {
+    /* if lookahead is enabled return num_lap_buffers else num_lag_buffers */
+    return (numLapBuffer > 0 ? numLapBuffer + 1 : numLagBuffer);
+}
+
+// svt_av1_twopass_zero_stats (firstpass.c:133-139), duplicated.
+void twopassZeroStats(FirstpassStatsLite* section) {
+    section->frame = 0.0;
+    section->codedError = 0.0;
+    section->count = 0.0;
+    section->duration = 1.0;
+    std::memset(&section->statStruct, 0, sizeof(StatStructLite));
+}
+
+// create_stats_buffer (encode_context.c:18-49). The EB_MALLOC_ARRAY
+// allocations are the standard heap here (named deviation) - new[] for the
+// ring and the two totals; the EB_CREATE_MUTEX OS wall is parked
+// (stats_in_write_mutex left untouched, named deviation).
+EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBufferCtxLite* statsBufContext,
+                              int numLapBuffers) {
+    const int size = getStatsBufSize(numLapBuffers, maxLagBuffers);
+    *frameStatsBuffer = new FirstpassStatsLite[size];
+    if (*frameStatsBuffer == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+
+    statsBufContext->statsInStart = *frameStatsBuffer;
+    statsBufContext->statsInEndWrite = statsBufContext->statsInStart;
+    statsBufContext->statsInEnd = statsBufContext->statsInStart;
+    statsBufContext->statsInBufEnd = statsBufContext->statsInStart + size;
+
+    statsBufContext->totalLeftStats = new FirstpassStatsLite[1];
+    if (statsBufContext->totalLeftStats == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+    twopassZeroStats(statsBufContext->totalLeftStats);
+    statsBufContext->totalStats = new FirstpassStatsLite[1];
+    if (statsBufContext->totalStats == nullptr) {
+        return EB_ErrorInsufficientResources;
+    }
+    twopassZeroStats(statsBufContext->totalStats);
+    statsBufContext->lastFrameAccumulated = -1;
+
+    return EB_ErrorNone;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {
