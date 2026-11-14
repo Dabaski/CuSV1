@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cassert>
 
+#include "palette.h"
 #include "segmentation.h"
 
 namespace l13_palette {
@@ -183,6 +184,73 @@ std::uint16_t getVarianceForCu(BlockSize bsize, int orgX, int orgY, const std::u
         break;
     }
     return static_cast<std::uint16_t>((variancePtr[index0] + variancePtr[index1]) >> 1);
+}
+
+// ---- A12P: the ROI-map apply path (segmentation.c:87-158) ----
+
+// roi_map_apply_segmentation_based_quantization (:87-120), the map read.
+std::uint8_t roiMapSegmentId(int sbSize128, std::int32_t maxInputLumaWidth, std::int32_t sbOrgX,
+                             std::int32_t sbOrgY, const std::uint8_t* b64SegMap, BlockSize bsize, int orgX,
+                             int orgY) {
+    const int stride_b64 = (maxInputLumaWidth + 63) / 64;
+    std::uint8_t segment_id = maxSegments;
+    if (!sbSize128) {
+        const int column_b64 = sbOrgX >> 6;
+        const int row_b64 = sbOrgY >> 6;
+        segment_id = b64SegMap[row_b64 * stride_b64 + column_b64];
+    } else { // sb128
+        // 4 b64 blocks to check intersection
+        const int b64_seg_columns[4] = {sbOrgX, sbOrgX + 64, sbOrgX, sbOrgX + 64};
+        const int b64_seg_rows[4] = {sbOrgY, sbOrgY, sbOrgY + 64, sbOrgY + 64};
+        const int blk_org_x = sbOrgX + orgX;
+        const int blk_org_y = sbOrgY + orgY;
+        const int bwidth = l13_palette::kBlockSizeWide[static_cast<int>(bsize)];
+        const int bheight = l13_palette::kBlockSizeHigh[static_cast<int>(bsize)];
+        for (int i = 0; i < 4; ++i) {
+            if (blk_org_x < b64_seg_columns[i] + 64 && blk_org_x + bwidth > b64_seg_columns[i] &&
+                blk_org_y < b64_seg_rows[i] + 64 && blk_org_y + bheight > b64_seg_rows[i]) {
+                const int column_b64 = b64_seg_columns[i] >> 6;
+                const int row_b64 = b64_seg_rows[i] >> 6;
+                segment_id =
+                    segment_id < b64SegMap[row_b64 * stride_b64 + column_b64]
+                        ? segment_id
+                        : b64SegMap[row_b64 * stride_b64 + column_b64];
+            }
+        }
+    }
+    assert(segment_id != maxSegments);
+    if (segment_id == maxSegments) {
+        // No intersection with any segment, assign to segment 0
+        segment_id = 0;
+    }
+    return segment_id;
+}
+
+// svt_aom_apply_segmentation_based_quantization (:136-158).
+std::uint8_t applySegmentationBasedQuantization(const RoiSegApply& c) {
+    if (c.hasRoiMap) {
+        const std::uint8_t roi_id =
+            roiMapSegmentId(c.sbSize128, c.maxInputLumaWidth, c.sbOrgX, c.sbOrgY, c.b64SegMap, c.bsize, c.orgX,
+                            c.orgY);
+        // The descending q > 0 walk (:122-130). The fall-through is dead
+        // for setup data (the CLIP3 keeps base + delta >= 1 per segment);
+        // the port returns the roi id there (named).
+        std::uint8_t segment_id = roi_id;
+        for (int i = segment_id; i >= 0; i--) {
+            const std::int32_t q_index = c.baseQIdx + c.segmentationParams->feature_data[i][segLvlAltQ];
+            // Avoid lossless since SVT-AV1 doesn't support it.
+            if (q_index > 0) {
+                segment_id = static_cast<std::uint8_t>(i);
+                break;
+            }
+            if (i == 0) {
+                return roi_id;
+            }
+        }
+        return segment_id;
+    }
+    const std::uint16_t variance = getVarianceForCu(c.bsize, c.orgX, c.orgY, c.variancePtr);
+    return aqSegmentId(variance, c.segmentationParams, c.baseQIdx);
 }
 
 } // namespace segmentation

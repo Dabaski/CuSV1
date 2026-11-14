@@ -148,5 +148,47 @@ extern const std::int32_t kSegFeatureBits[segLvlMax];
 // MAX_LOOP_FILTER (definitions.h:1652) is 63.
 extern const std::int32_t kSegFeatureMax[segLvlMax];
 
+// ---- A12P: the ROI-map apply path (segmentation.c:87-158) ----
+
+// roi_map_apply_segmentation_based_quantization (:87-120), the map read
+// only. DEVIATION (named): the PCS/SuperBlock walls are threaded -
+// sbSize128 = scs->seq_header.sb_size != BLOCK_64X64, maxInputLumaWidth
+// drives stride_b64 = (width + 63) / 64, the SB origin pair and the
+// SvtAv1RoiMapEvt::b64_seg_map pointer are parameters, and the blk_ptr->
+// segment_id WRITE becomes the return value. The sb128 branch takes the
+// MIN segment id over the four intersecting b64 windows (the block
+// geometry from the landed kBlockSizeWide/High tables).
+std::uint8_t roiMapSegmentId(int sbSize128, std::int32_t maxInputLumaWidth, std::int32_t sbOrgX,
+                             std::int32_t sbOrgY, const std::uint8_t* b64SegMap, BlockSize bsize, int orgX,
+                             int orgY);
+
+// The carrier of svt_aom_apply_segmentation_based_quantization
+// (:136-158). The pcs->ppcs->roi_map_evt presence, the SCS sb size, the
+// ROI map, the pcs->ppcs->variance[sb_ptr->index] window pointer, the
+// frame-header segmentation params and base_q_idx thread in; the
+// blk_ptr->segment_id write becomes the return value (named).
+struct RoiSegApply {
+    int hasRoiMap;
+    int sbSize128;
+    std::int32_t maxInputLumaWidth;
+    std::int32_t sbOrgX;
+    std::int32_t sbOrgY;
+    const std::uint8_t* b64SegMap;
+    const std::uint16_t* variancePtr;
+    BlockSize bsize;
+    int orgX;
+    int orgY;
+    const SegmentationParams* segmentationParams;
+    std::int32_t baseQIdx;
+};
+
+// svt_aom_apply_segmentation_based_quantization (:136-158): the roi-map
+// branch (map read + the q > 0 DESCENDING walk from the map id; the
+// fall-through is dead for setup data whose CLIP3 keeps every segment's
+// q positive - the port returns the roi id there, named) and the
+// variance branch (get_variance_for_cu + the landed aqSegmentId walk,
+// function-identity reuse).
+std::uint8_t applySegmentationBasedQuantization(const RoiSegApply& c);
+
 } // namespace segmentation
 } // namespace l13_palette

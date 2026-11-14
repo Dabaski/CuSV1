@@ -5,6 +5,101 @@
 
 namespace seg = l13_palette::segmentation;
 
+namespace {
+
+// A SegmentationParams fixture with ALT_Q deltas that keep q > 0 down to
+// `floor` and go non-positive above it (base_q_idx 30).
+seg::SegmentationParams roiSpFixture(int floorIdx) {
+    seg::SegmentationParams sp = {};
+    for (int i = 0; i < seg::maxSegments; ++i) {
+        // segment i qualifies while base 30 + delta > 0; below the floor
+        // the delta drops the sum to 0 or less.
+        sp.feature_data[i][seg::segLvlAltQ] = static_cast<std::int16_t>(i > floorIdx ? 0 : -30);
+    }
+    return sp;
+}
+
+} // namespace
+
+TEST_CASE("roiMapSegmentId sb64 reads the map cell directly") {
+    // 1:1 target: roi_map_apply_segmentation_based_quantization
+    // (segmentation.c:87-120). SB at (0,0) on a 64-wide frame (stride
+    // 1): the cell is seg_map[0]; SB (64,0) -> column 1.
+    uint8_t map[16] = {5, 2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(seg::roiMapSegmentId(0, 64, 0, 0, map, seg::BlockSize::BLOCK_8X8, 8, 8) == 5);
+    CHECK(seg::roiMapSegmentId(0, 64, 64, 0, map, seg::BlockSize::BLOCK_8X8, 8, 8) == 2);
+}
+
+TEST_CASE("roiMapSegmentId sb128 takes the MIN over the intersecting b64 cells") {
+    // SB at (64,0) (sb128: four b64 windows {64,128} x {0,64}). A 16x16
+    // block at block-org (56,0) -> frame x [120..136) intersects BOTH
+    // b64 column 1 ([64..128)) and column 2 ([128..192)); y stays inside
+    // row 0. MIN(id(cell(64,0))=2, id(cell(128,0))=6) = 2 - the SMALLER
+    // id is in the EARLIER cell, so a last-hit-wins walk answers 6.
+    uint8_t map[16] = {0, 2, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(seg::roiMapSegmentId(1, 192, 64, 0, map, seg::BlockSize::BLOCK_16X16, 56, 0) == 2);
+    // A block entirely inside column 1: x [64..80) -> only cell 1.
+    CHECK(seg::roiMapSegmentId(1, 192, 64, 0, map, seg::BlockSize::BLOCK_16X16, 0, 0) == 2);
+}
+
+TEST_CASE("applySegmentationBasedQuantization roi walk descends while q <= 0") {
+    // segmentation.c:122-130: start at the map's segment id and walk
+    // DOWN while base_q_idx + feature_data[i][ALT_Q] <= 0.
+    uint8_t map[16] = {5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    seg::SegmentationParams sp = roiSpFixture(3); // ids 0..3 have q == 0
+    seg::RoiSegApply c{};
+    c.hasRoiMap = 1;
+    c.sbSize128 = 0;
+    c.maxInputLumaWidth = 64;
+    c.sbOrgX = 0;
+    c.sbOrgY = 0;
+    c.b64SegMap = map;
+    c.bsize = seg::BlockSize::BLOCK_8X8;
+    c.orgX = 0;
+    c.orgY = 0;
+    c.segmentationParams = &sp;
+    c.baseQIdx = 30;
+    // Map id 5 has q > 0 (delta 0) -> stays 5.
+    CHECK(seg::applySegmentationBasedQuantization(c) == 5);
+    // Map id 1 (q == 0) descends to id 0? No: id 0 also has q == 0 ->
+    // the walk falls through (dead for setup data; the port returns the
+    // roi id - named).
+    map[0] = 1;
+    CHECK(seg::applySegmentationBasedQuantization(c) == 1);
+    // ids 2..7 keep q > 0 here: map id 2 -> 2.
+    map[0] = 2;
+    CHECK(seg::applySegmentationBasedQuantization(c) == 2);
+}
+
+TEST_CASE("applySegmentationBasedQuantization variance branch reuses the landed walk") {
+    // segmentation.c:142-158 (the non-roi path): get_variance_for_cu +
+    // the segment-id scan (the landed aqSegmentId walk).
+    uint16_t var[100];
+    for (int i = 0; i < 100; ++i) var[i] = static_cast<uint16_t>(1000 + i);
+    seg::SegmentationParams sp = {};
+    for (int i = 0; i < seg::maxSegments; ++i) sp.feature_data[i][seg::segLvlAltQ] = 10;
+    for (int i = 0; i < seg::maxSegments; ++i) sp.variance_bin_edge[i] = static_cast<std::int16_t>(1000 + 50 * i);
+    // The scan starts at id 7 (the HIGHEST edge 1350) and breaks at the
+    // first (highest) id whose edge holds the variance AND whose
+    // q = base + 10 > 0: variance 1038 <= 1350 -> id 7.
+    seg::RoiSegApply c{};
+    c.hasRoiMap = 0;
+    c.sbSize128 = 0;
+    c.maxInputLumaWidth = 64;
+    c.sbOrgX = 0;
+    c.sbOrgY = 0;
+    c.variancePtr = var;
+    c.bsize = seg::BlockSize::BLOCK_8X8;
+    c.orgX = 8; // index 21 + 1 + 16 = 38 -> variance 1038
+    c.orgY = 16;
+    c.segmentationParams = &sp;
+    c.baseQIdx = 30;
+    CHECK(seg::applySegmentationBasedQuantization(c) == 7);
+    // q <= 0 everywhere -> the walk leaves the default 0.
+    for (int i = 0; i < seg::maxSegments; ++i) sp.feature_data[i][seg::segLvlAltQ] = -40;
+    CHECK(seg::applySegmentationBasedQuantization(c) == 0);
+}
+
 TEST_CASE("kSegFeatureSigned over SEG_LVL_MAX (segmentation_params.c:16)") {
     const std::int32_t expect[seg::segLvlMax] = {1, 1, 1, 1, 1, 0, 0, 0};
     for (int j = 0; j < seg::segLvlMax; ++j) {
