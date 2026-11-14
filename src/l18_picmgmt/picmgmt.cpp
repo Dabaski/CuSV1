@@ -315,6 +315,54 @@ EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBuffer
     return EB_ErrorNone;
 }
 
+// The svt_aom_encode_context_ctor field-init span (encode_context.c:101-166),
+// carved from the allocation shell (named carve).
+EbErrorType encodeContextFieldInit(EncCtxLite* encCtx) {
+    encCtx->pictureDecisionReorderQueueSize = 0;
+    // input pic list allocated in svt_av1_enc_init based on number of ppcs
+    encCtx->picMgrInputPicListSize = 0;
+
+    encCtx->initialPicture = true;
+
+    // Sequence Termination Flags
+    encCtx->terminatingPictureNumber = ~0u;
+    encCtx->encMode = ENC_M5; // SPEED_CONTROL_INIT_MOD (definitions.h:1880)
+    encCtx->recodeTolerance = 25;
+    encCtx->rcCfgMinCr = 0;
+    encCtx->numLapBuffers = 0; // lap not supported for now
+
+    encCtx->rcParamQueueHeadIndex = 0;
+    encCtx->crSbEnd = 0;
+    encCtx->crSbIndex = 0;
+    encCtx->framesSinceLastCdfUpdate = 0;
+
+    return EB_ErrorNone;
+}
+
+// The ctor's coded-frames ring-slot seed (encode_context.c:134-135).
+void codedFramesStatEntryInit(CodedFramesStatEntryLite* entry, std::uint64_t pictureIndex) {
+    entry->pictureNumber = pictureIndex;
+    entry->frameTotalBitActual = -1;
+}
+
+// The ctor's interval-param entry init (encode_context.c:144-157).
+void rcParamQueueEntryInit(RcParamQueueEntryLite* entry, int avgFrameBandwidth) {
+    entry->firstPoc = 0;
+    entry->processedFrameNumber = 0;
+    entry->size = -1;
+    entry->endOfSeqSeen = 0;
+    entry->vbrBitsOffTarget = 0;
+    entry->vbrBitsOffTargetFast = 0;
+    entry->rollingTargetBits = avgFrameBandwidth;
+    entry->rollingActualBits = avgFrameBandwidth;
+    entry->rateErrorEstimate = 0;
+    entry->totalActualBits = 0;
+    entry->totalTargetBits = 0;
+    entry->extendMinq = 0;
+    entry->extendMaxq = 0;
+    entry->extendMinqFast = 0;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {

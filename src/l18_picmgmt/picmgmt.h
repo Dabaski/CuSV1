@@ -486,6 +486,67 @@ void twopassZeroStats(FirstpassStatsLite* section);
 EbErrorType createStatsBuffer(FirstpassStatsLite** frameStatsBuffer, StatsBufferCtxLite* statsBufContext,
                               int numLapBuffers);
 
+// EncodeContext (encode_context.h), minimal carry: the scalar fields the
+// ctor's field-init span writes. initial_picture :132,
+// terminating_picture_number :136, enc_mode :147, num_lap_buffers :168,
+// recode_tolerance :175, rc_param_queue_head_index :179, cr_sb_end :184,
+// cr_sb_index :185, frames_since_last_cdf_update :191,
+// picture_decision_reorder_queue_size / pic_mgr_input_pic_list_size (the
+// size_t members the ctor zeroes).
+struct EncCtxLite {
+    bool initialPicture;
+    std::uint64_t terminatingPictureNumber;
+    int encMode;
+    int recodeTolerance;
+    int rcCfgMinCr;
+    int numLapBuffers;
+    std::int32_t rcParamQueueHeadIndex;
+    std::uint32_t crSbEnd;
+    std::uint32_t crSbIndex;
+    std::uint32_t framesSinceLastCdfUpdate;
+    std::size_t pictureDecisionReorderQueueSize;
+    std::size_t picMgrInputPicListSize;
+};
+
+// coded_frames_stats_entry (rc_process.h), minimal carry: the two fields
+// the ctor seeds (picture_number :81, frame_total_bit_actual :82).
+struct CodedFramesStatEntryLite {
+    std::uint64_t pictureNumber;
+    std::int64_t frameTotalBitActual;
+};
+
+// RateControlIntervalParamContext (encode_context.h:46-66), minimal carry:
+// the fourteen fields the ctor's interval init writes.
+struct RcParamQueueEntryLite {
+    std::uint64_t firstPoc;
+    std::uint8_t endOfSeqSeen;
+    std::int32_t processedFrameNumber;
+    std::int32_t size;
+    std::int64_t vbrBitsOffTarget;
+    std::int64_t vbrBitsOffTargetFast;
+    int rollingTargetBits;
+    int rollingActualBits;
+    int rateErrorEstimate;
+    std::int64_t totalActualBits;
+    std::int64_t totalTargetBits;
+    int extendMinq;
+    int extendMaxq;
+    int extendMinqFast;
+};
+
+// The svt_aom_encode_context_ctor field-init span (encode_context.c:101-166),
+// carved from the allocation shell (named carve, the A10P alloc-size-helper
+// precedent). SPEED_CONTROL_INIT_MOD = ENC_M5 (definitions.h:1880).
+EbErrorType encodeContextFieldInit(EncCtxLite* encCtx);
+
+// The ctor's coded-frames ring-slot seed (encode_context.c:134-135).
+void codedFramesStatEntryInit(CodedFramesStatEntryLite* entry, std::uint64_t pictureIndex);
+
+// The ctor's interval-param entry init (encode_context.c:144-157); the
+// reference reads enc_ctx->rc.avg_frame_bandwidth, threaded here as
+// avgFrameBandwidth (named deviation).
+void rcParamQueueEntryInit(RcParamQueueEntryLite* entry, int avgFrameBandwidth);
+
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.
 struct RefObject {

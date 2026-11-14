@@ -1989,6 +1989,88 @@ TEST_CASE("createStatsBuffer wires the ring pointers and zeroes the totals") {
     delete ctx2.totalStats;
 }
 
+// ---------------------------------------------------------------------------
+// Slice S7: the svt_aom_encode_context_ctor field/queue-entry init arithmetic
+// (encode_context.c:101-166), carved from the allocation shell (named carve,
+// the A10P alloc-size-helper precedent). SPEED_CONTROL_INIT_MOD = ENC_M5
+// (definitions.h:1880); terminating_picture_number = ~0u (:118).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("encodeContextFieldInit writes the ctor's scalar defaults") {
+    l18_picmgmt::EncCtxLite ctx = {};
+    ctx.initialPicture = false;
+    ctx.terminatingPictureNumber = 12345;
+    ctx.encMode = -99;
+    ctx.recodeTolerance = 0xEEEE;
+    ctx.numLapBuffers = 0xEEEE;
+    ctx.rcParamQueueHeadIndex = 0xEEEE;
+    ctx.crSbEnd = 0xEEEE;
+    ctx.crSbIndex = 0xEEEE;
+    ctx.framesSinceLastCdfUpdate = 0xEEEE;
+    CHECK(l18_picmgmt::encodeContextFieldInit(&ctx) == l18_picmgmt::EB_ErrorNone);
+    CHECK(ctx.pictureDecisionReorderQueueSize == 0); // :101
+    CHECK(ctx.picMgrInputPicListSize == 0);          // :105
+    CHECK(ctx.initialPicture == true);               // :115
+    CHECK(ctx.terminatingPictureNumber == 0xFFFFFFFFu); // ~0u (:118)
+    CHECK(ctx.encMode == 5);                         // SPEED_CONTROL_INIT_MOD = ENC_M5 (:120)
+    CHECK(ctx.recodeTolerance == 25);                // :121
+    CHECK(ctx.rcCfgMinCr == 0);                      // :122
+    CHECK(ctx.numLapBuffers == 0);                   // :124 ("lap not supported for now")
+    CHECK(ctx.rcParamQueueHeadIndex == 0);           // :159
+    CHECK(ctx.crSbEnd == 0);                         // :160
+    CHECK(ctx.crSbIndex == 0);                       // :161
+    CHECK(ctx.framesSinceLastCdfUpdate == 0);        // :162
+}
+
+TEST_CASE("codedFramesStatEntryInit seeds the ring slot") {
+    l18_picmgmt::CodedFramesStatEntryLite entry = {};
+    entry.pictureNumber = 0xEE;
+    entry.frameTotalBitActual = 0xEE;
+    l18_picmgmt::codedFramesStatEntryInit(&entry, 17);
+    CHECK(entry.pictureNumber == 17);           // :134
+    CHECK(entry.frameTotalBitActual == -1);     // :135
+    l18_picmgmt::codedFramesStatEntryInit(&entry, 0);
+    CHECK(entry.pictureNumber == 0);
+}
+
+TEST_CASE("rcParamQueueEntryInit seeds all fourteen interval fields") {
+    l18_picmgmt::RcParamQueueEntryLite entry = {};
+    entry.firstPoc = 0xEE;
+    entry.processedFrameNumber = 0xEE;
+    entry.size = 0xEE;
+    entry.endOfSeqSeen = 0xEE;
+    entry.vbrBitsOffTarget = 0xEE;
+    entry.vbrBitsOffTargetFast = 0xEE;
+    entry.rollingTargetBits = 0xEE;
+    entry.rollingActualBits = 0xEE;
+    entry.rateErrorEstimate = 0xEE;
+    entry.totalActualBits = 0xEE;
+    entry.totalTargetBits = 0xEE;
+    entry.extendMinq = 0xEE;
+    entry.extendMaxq = 0xEE;
+    entry.extendMinqFast = 0xEE;
+    l18_picmgmt::rcParamQueueEntryInit(&entry, 1234);
+    CHECK(entry.firstPoc == 0);                    // :144
+    CHECK(entry.processedFrameNumber == 0);        // :145
+    CHECK(entry.size == -1);                       // :146
+    CHECK(entry.endOfSeqSeen == 0);                // :147
+    CHECK(entry.vbrBitsOffTarget == 0);            // :148
+    CHECK(entry.vbrBitsOffTargetFast == 0);        // :149
+    CHECK(entry.rollingTargetBits == 1234);        // :150 = rc.avg_frame_bandwidth
+    CHECK(entry.rollingActualBits == 1234);        // :151
+    CHECK(entry.rateErrorEstimate == 0);           // :152
+    CHECK(entry.totalActualBits == 0);             // :153
+    CHECK(entry.totalTargetBits == 0);             // :154
+    CHECK(entry.extendMinq == 0);                  // :155
+    CHECK(entry.extendMaxq == 0);                  // :156
+    CHECK(entry.extendMinqFast == 0);              // :157
+    // The avg_frame_bandwidth parameter is threaded per the reference's
+    // enc_ctx->rc.avg_frame_bandwidth read - verify a different seed value.
+    l18_picmgmt::rcParamQueueEntryInit(&entry, -7);
+    CHECK(entry.rollingTargetBits == -7);
+    CHECK(entry.rollingActualBits == -7);
+}
+
 TEST_CASE("pcsUpdateParam 64x64 single-SB base case") {
     runPcsUpdateCase(64, 64, 64, 0, 0, true, false, false);
 }
