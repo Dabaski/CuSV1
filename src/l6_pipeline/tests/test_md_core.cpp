@@ -3815,3 +3815,313 @@ TEST_CASE("l6 mdc updateIntraChromaMode rewrites the chroma mode for intra-only 
     CHECK(rig.bfs[0].fast_chroma_rate == 7);
 }
 
+// ---------------------------------------------------------------------------
+// S4: the post_mds0/1/2_nic_pruning trio (product_coding_loop.c
+// :7734-:7938). Oracles: hand-derived band arithmetic at named boundaries
+// (the qp-scaled THs, the class kill/dev bands, the rank-factor cand
+// walks, the uint64 sentinel ~0 arm). Cost arithmetic: fc0 1000, fc1 1090,
+// fc2 1080 (fast); fl0 1000, fl1 1010, fl2 1090 (full).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("l6 mdc postMds0NicPruning class + cand bands") {
+    // The qp fold: nic_pruning_qp_based_th_scaling disabled -> 1/1 (the
+    // landed getQpBasedThScalingFactors default); the trio's THs scale by
+    // DIVIDE_AND_ROUND(th * w, d).
+    {
+        std::uint32_t w = 0, d = 0;
+        l16_rdo::mode_config::getQpBasedThScalingFactors(false, &w, &d, 50);
+        CHECK(w == 1);
+        CHECK(d == 1);
+    }
+
+    mdc::MdCandBf bf0{}, bf1{}, bf2{};
+    std::uint64_t fc0 = 1000, fc1 = 1090, fc2 = 1080;
+    bf0.fast_cost = &fc0;
+    bf1.fast_cost = &fc1;
+    bf2.fast_cost = &fc2;
+    std::vector<mdc::MdCandBf*> ptrs{&bf0, &bf1, &bf2};
+    std::uint32_t idx0[8] = {0, 2};
+    std::uint32_t idx1[8] = {1};
+
+    // Fixture A: the inter class kill + the intra cand walk.
+    mdc::NicPruneCtx ctx{};
+    ctx.slice_type_is_i = 0;
+    ctx.md_stage_0_count[1] = 1;
+    ctx.md_stage_1_count[1] = 1;
+    ctx.md_stage_0_count[0] = 1;
+    ctx.md_stage_1_count[0] = 2;
+    ctx.cand_buff_indices[1] = idx1;
+    ctx.cand_buff_indices[0] = idx0;
+    ctx.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls ctrl{};
+    ctrl.mds1_class_th = 5;    // dev 9 >= 5 -> kill class 1 (class 0's best == stage -> skipped)
+    ctrl.mds1_band_cnt = 0;
+    ctrl.mds1_cand_base_th_intra = 100;
+    ctrl.mds1_cand_base_th_inter = 100;
+    ctrl.mds1_cand_th_rank_factor = 0;
+    ctx.perform_mds1 = 1;
+
+    mdc::postMds0NicPruning(&ctx, ctrl, 1000);
+    // Class 1: best 1090 vs stage 1000 -> dev 9 >= 5 -> killed; class 0's best == stage -> its class-th block is skipped.
+    CHECK(ctx.md_stage_1_count[1] == 0);
+    // Class 0: idx0[0] = fc0 1000; the walk: (fc2 1080-1000)*100/1000 = 8
+    // < 100/1 -> count 2; loop ends (count == 2).
+    CHECK(ctx.md_stage_1_count[0] == 2);
+    CHECK(ctx.md_stage_1_total_count == 2);
+    // Two surviving cands -> no MDS1 skip.
+    CHECK(ctx.perform_mds1 == 1);
+
+    // Fixture A2: one survivor -> enable_skipping_mds1 clears perform_mds1.
+    mdc::NicPruneCtx ctxA{};
+    ctxA.slice_type_is_i = 0;
+    ctxA.md_stage_0_count[0] = 1;
+    ctxA.md_stage_1_count[0] = 1;
+    std::uint32_t idxA[8] = {0};
+    ctxA.cand_buff_indices[0] = idxA;
+    ctxA.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls a2{};
+    a2.mds1_class_th = (std::uint64_t)~0;
+    a2.mds1_cand_base_th_intra = (std::uint64_t)~0;
+    a2.enable_skipping_mds1 = 1;
+    ctxA.perform_mds1 = 1;
+    // stage cost == best (1000) -> the class-th block skipped; the cand
+    // walk keeps 1 -> total 1.
+    mdc::postMds0NicPruning(&ctxA, a2, 1000);
+    CHECK(ctxA.md_stage_1_count[0] == 1);
+    CHECK(ctxA.md_stage_1_total_count == 1);
+    CHECK(ctxA.perform_mds1 == 0);
+
+    // Fixture B: the band split (no kill) + the intra/inter TH split.
+    // class 3 idx {2,1}: best 1080 vs stage 1030 -> dev 4 < 10; band_cnt
+    // 3, count 2 -> band 0 -> count DIVIDE_AND_ROUND(2, 1) = 2; the cand
+    // walk (intra th 100): (1090-1080)*100/1080 = 0 < 100 -> keeps 2. The
+    // inter TH is 0 - an inter-classed walk would stop at 1.
+    mdc::NicPruneCtx ctx2{};
+    ctx2.slice_type_is_i = 0;
+    ctx2.md_stage_0_count[3] = 1;
+    ctx2.md_stage_1_count[3] = 2;
+    std::uint32_t idx3[8] = {2, 1};
+    ctx2.cand_buff_indices[3] = idx3;
+    ctx2.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls b{};
+    b.mds1_class_th = 10;
+    b.mds1_band_cnt = 3;
+    b.mds1_cand_base_th_intra = 100;
+    b.mds1_cand_base_th_inter = 0;
+    ctx2.perform_mds1 = 1;
+    mdc::postMds0NicPruning(&ctx2, b, 1030);
+    CHECK(ctx2.md_stage_1_count[3] == 2);
+    CHECK(ctx2.md_stage_1_total_count == 2);
+
+    // Fixture C: the qp-scaled TH with the fold live (w 10, d 63 at qp 10):
+    // class th 30 -> DIVIDE_AND_ROUND(300, 63) = 5; dev (1080-900)*100/900
+    // = 20 >= 5 -> killed (the unscaled 30 would have kept it).
+    mdc::NicPruneCtx ctx3{};
+    ctx3.slice_type_is_i = 0;
+    ctx3.qp_scaling_enable = 1;
+    ctx3.qp = 10;
+    ctx3.md_stage_0_count[1] = 1;
+    ctx3.md_stage_1_count[1] = 2;
+    std::uint32_t idx1b[8] = {2, 1};
+    ctx3.cand_buff_indices[1] = idx1b;
+    ctx3.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls c{};
+    c.mds1_class_th = 30;
+    c.mds1_cand_base_th_inter = 10;
+    ctx3.perform_mds1 = 1;
+    mdc::postMds0NicPruning(&ctx3, c, 900);
+    CHECK(ctx3.md_stage_1_count[1] == 0);
+
+    // Fixture D: the sentinel ~0 cand TH keeps the whole pre-count.
+    mdc::NicPruneCtx ctx4{};
+    ctx4.slice_type_is_i = 0;
+    ctx4.md_stage_0_count[1] = 1;
+    ctx4.md_stage_1_count[1] = 3;
+    std::uint32_t idx1c[8] = {0, 2, 1};
+    ctx4.cand_buff_indices[1] = idx1c;
+    ctx4.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls d{};
+    d.mds1_class_th = (std::uint64_t)~0;
+    d.mds1_cand_base_th_inter = (std::uint64_t)~0;
+    ctx4.perform_mds1 = 1;
+    mdc::postMds0NicPruning(&ctx4, d, 900);
+    CHECK(ctx4.md_stage_1_count[1] == 3);
+    CHECK(ctx4.md_stage_1_total_count == 3);
+}
+
+TEST_CASE("l6 mdc postMds1NicPruning relative-deviation cand walk") {
+    mdc::MdCandBf bf0{}, bf1{}, bf2{};
+    std::uint64_t fl0 = 1000, fl1 = 1010, fl2 = 1090;
+    bf0.full_cost = &fl0;
+    bf1.full_cost = &fl1;
+    bf2.full_cost = &fl2;
+    std::vector<mdc::MdCandBf*> ptrs{&bf0, &bf1, &bf2};
+    std::uint32_t idx1[8] = {0, 1, 2};
+
+    mdc::NicPruneCtx ctx{};
+    ctx.slice_type_is_i = 0;
+    ctx.md_stage_1_count[1] = 3;
+    ctx.md_stage_2_count[1] = 3;
+    ctx.cand_buff_indices[1] = idx1;
+    ctx.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls ctrl{};
+    ctrl.mds2_class_th = (std::uint64_t)~0;
+    ctrl.mds2_cand_base_th = 10;
+    ctrl.mds2_cand_th_rank_factor = 0;
+    ctrl.mds2_relative_dev_th = 0;
+    // best 1000; dev(1) = 1 < 10 -> keep; dev(2) = 9 < 10 -> keep; count 3.
+    mdc::postMds1NicPruning(&ctx, ctrl, 900);
+    CHECK(ctx.md_stage_2_count[1] == 3);
+    CHECK(ctx.md_stage_2_total_count == 3);
+
+    // The rank-factor bump: cidx != mds1_best_class_it adds 3.
+    mdc::NicPruneCtx ctx2{};
+    ctx2.slice_type_is_i = 0;
+    ctx2.md_stage_1_count[2] = 2;
+    ctx2.md_stage_2_count[2] = 2;
+    std::uint32_t idx2[8] = {1, 2};
+    ctx2.cand_buff_indices[2] = idx2;
+    ctx2.cand_bf_ptr_array = ptrs.data();
+    ctx2.mds1_best_class_it = 1;  // class 2 != 1 -> +3
+    mdc::NicPruningCtrls rf{};
+    rf.mds2_class_th = (std::uint64_t)~0;
+    rf.mds2_cand_base_th = 5;
+    rf.mds2_cand_th_rank_factor = 1;
+    rf.mds2_relative_dev_th = 0;
+    // best = fl1 = 1010; dev(fl2) = 80*100/1010 = 7; th = 5/(1+3) = 1 ->
+    // 7 < 1 false -> count 1.
+    mdc::postMds1NicPruning(&ctx2, rf, 900);
+    CHECK(ctx2.md_stage_2_count[2] == 1);
+    CHECK(ctx2.md_stage_2_total_count == 1);
+
+    // The mds0_best_idx == mds1_best_idx bump (+2) on the same class.
+    mdc::NicPruneCtx ctx3{};
+    ctx3.slice_type_is_i = 0;
+    ctx3.md_stage_1_count[1] = 2;
+    ctx3.md_stage_2_count[1] = 2;
+    ctx3.cand_buff_indices[1] = idx1;
+    ctx3.cand_bf_ptr_array = ptrs.data();
+    ctx3.mds1_best_class_it = 1;
+    ctx3.mds0_best_idx = 0;
+    ctx3.mds1_best_idx = 0;
+    mdc::NicPruningCtrls rf2{};
+    rf2.mds2_class_th = (std::uint64_t)~0;
+    rf2.mds2_cand_base_th = 5;
+    rf2.mds2_cand_th_rank_factor = 1;
+    rf2.mds2_relative_dev_th = 0;
+    // best fl0 1000; dev(fl1) = 1; th = 5/3 = 1 -> 1 < 1 false -> 1.
+    mdc::postMds1NicPruning(&ctx3, rf2, 900);
+    CHECK(ctx3.md_stage_2_count[1] == 1);
+
+    // The relative-dev gate extends: dev(1) = 1 <= 0 + 100 AND dev(1) = 1
+    // < 1 false... the fl2 arm: dev = 9 <= 1 + 100 AND 9 < 1 false. Both
+    // blocked by the abs TH -> count 1.
+    mdc::NicPruneCtx ctx4{};
+    ctx4.slice_type_is_i = 0;
+    ctx4.md_stage_1_count[1] = 3;
+    ctx4.md_stage_2_count[1] = 3;
+    ctx4.cand_buff_indices[1] = idx1;
+    ctx4.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls rel{};
+    rel.mds2_class_th = (std::uint64_t)~0;
+    rel.mds2_cand_base_th = 1;
+    rel.mds2_cand_th_rank_factor = 0;
+    rel.mds2_relative_dev_th = 100;
+    mdc::postMds1NicPruning(&ctx4, rel, 900);
+    CHECK(ctx4.md_stage_2_count[1] == 1);
+
+    // The relative-dev arm LIVE: th 1000 (huge) keeps everything below the
+    // absolute band at the first candidate: dev 1 < 1000 -> keep; count 2
+    // then dev 9 <= 1 + 1000 and 9 < 1000 -> keep 3.
+    mdc::NicPruningCtrls rel2{};
+    rel2.mds2_class_th = (std::uint64_t)~0;
+    rel2.mds2_cand_base_th = 1000;
+    rel2.mds2_cand_th_rank_factor = 0;
+    rel2.mds2_relative_dev_th = 100;
+    mdc::postMds1NicPruning(&ctx, rel2, 900);
+    CHECK(ctx.md_stage_2_count[1] == 3);
+}
+
+TEST_CASE("l6 mdc postMds2NicPruning i-multiply class fold + cand walk") {
+    mdc::MdCandBf bf0{}, bf1{}, bf2{};
+    std::uint64_t fl0 = 1000, fl1 = 1050, fl2 = 1010;
+    bf0.full_cost = &fl0;
+    bf1.full_cost = &fl1;
+    bf2.full_cost = &fl2;
+    std::vector<mdc::MdCandBf*> ptrs{&bf0, &bf1, &bf2};
+    std::uint32_t idx0[8] = {0};
+    std::uint32_t idx2[8] = {2, 1};
+
+    // The I_SLICE class fold: MAX(25, 20*2) = 40; dev (1000-900)*100/900
+    // = 11 < 40 -> no kill; band_cnt 0; the cand walk with the ~0 sentinel
+    // keeps the pre-count.
+    mdc::NicPruneCtx ctx{};
+    ctx.slice_type_is_i = 1;
+    ctx.md_stage_2_count[0] = 2;
+    ctx.md_stage_3_count[0] = 3;
+    ctx.cand_buff_indices[0] = idx0;
+    ctx.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls ctrl{};
+    ctrl.mds3_class_th = 20;
+    ctrl.i_mds3_class_th_mult = 2;
+    ctrl.mds3_band_cnt = 0;
+    ctrl.mds3_cand_base_th = (std::uint64_t)~0;
+    mdc::postMds2NicPruning(&ctx, ctrl, 900);
+    CHECK(ctx.md_stage_3_count[0] == 3);
+    CHECK(ctx.md_stage_3_total_count == 3);
+
+    // The I-multiply fold is the live distinguisher at dev 33: best 1200
+    // vs stage 900 -> dev = 300*100/900 = 33. mult 2 -> MAX(25, 40) = 40
+    // -> 33 < 40 survives; mult 0 -> MAX(25, 0) = 25 -> 33 >= 25 kills.
+    mdc::MdCandBf bf3{};
+    std::uint64_t fl3 = 1200;
+    bf3.full_cost = &fl3;
+    std::vector<mdc::MdCandBf*> ptrs2{&bf3};
+    std::uint32_t idxA[8] = {0};
+    mdc::NicPruneCtx ctxB{};
+    ctxB.slice_type_is_i = 1;
+    ctxB.md_stage_2_count[0] = 1;
+    ctxB.md_stage_3_count[0] = 1;
+    ctxB.cand_buff_indices[0] = idxA;
+    ctxB.cand_bf_ptr_array = ptrs2.data();
+    mdc::NicPruningCtrls cB{};
+    cB.mds3_class_th = 20;
+    cB.i_mds3_class_th_mult = 2;   // 40
+    cB.mds3_band_cnt = 0;
+    cB.mds3_cand_base_th = (std::uint64_t)~0;
+    mdc::postMds2NicPruning(&ctxB, cB, 900);
+    CHECK(ctxB.md_stage_3_count[0] == 1);
+    cB.i_mds3_class_th_mult = 0;   // 25
+    mdc::postMds2NicPruning(&ctxB, cB, 900);
+    CHECK(ctxB.md_stage_3_count[0] == 0);
+
+    // The cand walk on class 2: best fl2 1010; (fl1 1050-1010)*100/1010
+    // = 3 < 10 -> keep 2.
+    mdc::NicPruneCtx ctx2{};
+    ctx2.slice_type_is_i = 0;
+    ctx2.md_stage_2_count[2] = 2;
+    ctx2.md_stage_3_count[2] = 2;
+    ctx2.cand_buff_indices[2] = idx2;
+    ctx2.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls c2{};
+    c2.mds3_class_th = (std::uint64_t)~0;
+    c2.mds3_cand_base_th = 10;
+    mdc::postMds2NicPruning(&ctx2, c2, 900);
+    CHECK(ctx2.md_stage_3_count[2] == 2);
+    CHECK(ctx2.md_stage_3_total_count == 2);
+
+    // The class kill: dev (1010-900)*100/900 = 12 >= 5 -> zero.
+    mdc::NicPruneCtx ctx3{};
+    ctx3.slice_type_is_i = 0;
+    ctx3.md_stage_2_count[2] = 2;
+    ctx3.md_stage_3_count[2] = 2;
+    ctx3.cand_buff_indices[2] = idx2;
+    ctx3.cand_bf_ptr_array = ptrs.data();
+    mdc::NicPruningCtrls c3{};
+    c3.mds3_class_th = 5;
+    c3.mds3_cand_base_th = 10;
+    mdc::postMds2NicPruning(&ctx3, c3, 900);
+    CHECK(ctx3.md_stage_3_count[2] == 0);
+    CHECK(ctx3.md_stage_3_total_count == 0);
+}
+

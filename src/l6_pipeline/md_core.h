@@ -783,6 +783,63 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
 void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf);
 
 // ---------------------------------------------------------------------------
+// The post_mds0/1/2_nic_pruning trio (product_coding_loop.c:7734-:7938).
+// ---------------------------------------------------------------------------
+
+// NicPruningCtrls (md_process.h:459-:514). The bool travels as uint8 (the
+// A6C carrier convention).
+struct NicPruningCtrls {
+    std::uint64_t mds1_class_th;
+    std::uint8_t mds1_band_cnt;
+    std::uint64_t mds2_class_th;
+    std::uint8_t mds2_band_cnt;
+    std::uint64_t mds3_class_th;
+    std::uint8_t i_mds3_class_th_mult;
+    std::uint8_t mds3_band_cnt;
+    std::uint64_t mds1_cand_base_th_intra;
+    std::uint64_t mds1_cand_base_th_inter;
+    std::uint16_t mds1_cand_th_rank_factor;
+    std::uint64_t mds2_cand_base_th;
+    std::uint16_t mds2_cand_th_rank_factor;
+    std::uint16_t mds2_relative_dev_th;
+    std::uint64_t mds3_cand_base_th;
+    std::uint8_t enable_skipping_mds1;
+    std::uint8_t merge_inter_cands_mult;
+};
+
+// The pruning-walk window (the ModeDecisionContext counts + the pcs slice
+// gate; the pcs->scs->qp_based_th_scaling_ctrls.
+// nic_pruning_qp_based_th_scaling enable + static_config.qp thread as
+// qp_scaling_enable/qp).
+struct NicPruneCtx {
+    std::uint8_t slice_type_is_i;                     // pcs->slice_type == I_SLICE
+    std::uint8_t qp_scaling_enable;                   // the qp-fold enable
+    std::uint32_t qp;                                 // scs->static_config.qp
+    std::uint32_t md_stage_0_count[kCandClassTotal];
+    std::uint32_t md_stage_1_count[kCandClassTotal];
+    std::uint32_t md_stage_2_count[kCandClassTotal];
+    std::uint32_t md_stage_3_count[kCandClassTotal];
+    std::uint32_t md_stage_1_total_count;             // +=
+    std::uint32_t md_stage_2_total_count;
+    std::uint32_t md_stage_3_total_count;
+    std::uint32_t* cand_buff_indices[kCandClassTotal]; // ctx->cand_buff_indices[class]
+    std::uint8_t perform_mds1;                        // ctx->perform_mds1
+    std::uint8_t mds0_best_idx;                       // ctx->mds0_best_idx
+    std::uint8_t mds1_best_idx;                       // ctx->mds1_best_idx
+    std::uint8_t mds1_best_class_it;                  // ctx->mds1_best_class_it
+    MdCandBf** cand_bf_ptr_array;
+};
+
+// product_coding_loop.c:7734-:7798 post_mds0_nic_pruning.
+void postMds0NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// product_coding_loop.c:7800-:7876 post_mds1_nic_pruning.
+void postMds1NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// product_coding_loop.c:7878-:7938 post_mds2_nic_pruning.
+void postMds2NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost);
+
+// ---------------------------------------------------------------------------
 // The update_skip_nsq family (product_coding_loop.c:9632-:10024 +
 // get_skip_processing_nsq_block :10279-:10295).
 // ---------------------------------------------------------------------------

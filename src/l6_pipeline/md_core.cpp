@@ -5,6 +5,7 @@
 #include <cassert>
 
 #include <md_slices.h>
+#include <mode_config.h>
 #include <motion.h>
 #include <motion_search.h>
 #include <packunpack.h>
@@ -234,6 +235,17 @@ static std::int64_t abs64(std::int64_t x) {
 // The reference's IMPLIES (definitions.h).
 #define IMPLIES(a, b) (!(a) || (b))
 
+// definitions.h DIVIDE_AND_ROUND (product_coding_loop.c:47 DIVIDE_AND_ROUND
+// via the local constant; the macro is (a + (b >> 1)) / b).
+static std::uint64_t divideAndRound64(std::uint64_t a, std::uint64_t b) {
+    return (a + (b >> 1)) / b;
+}
+
+// definitions.h:784-786 is_intra_class.
+static bool isIntraClass(std::uint32_t c) {
+    return c == 0 || c == 3 || c == 4;
+}
+
 // definitions.h:1595-1597 is_intra_mode (the mdStage2 txt arm; the
 // forward decl - the definition sits beside the fast-loop spans).
 static bool isIntraMode(l16_rdo::PredictionMode mode);
@@ -399,6 +411,212 @@ void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_in
         }
 
         ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:7734-:7798 post_mds0_nic_pruning. The qp fold
+// threads as qp_scaling_enable/qp (the landed getQpBasedThScalingFactors).
+void postMds0NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    std::uint64_t mds1_class_th = (ctx->slice_type_is_i || pruning_ctrls.mds1_class_th == (std::uint64_t)~0)
+        ? (std::uint64_t)~0
+        : divideAndRound64(pruning_ctrls.mds1_class_th * q_weight, q_weight_denom);
+    std::uint8_t mds1_band_cnt = pruning_ctrls.mds1_band_cnt;
+    std::uint16_t mds1_cand_th_rank_factor = pruning_ctrls.mds1_cand_th_rank_factor;
+
+    std::uint64_t mds1_cand_base_th_intra = (pruning_ctrls.mds1_cand_base_th_intra == (std::uint64_t)~0)
+        ? pruning_ctrls.mds1_cand_base_th_intra
+        : divideAndRound64(pruning_ctrls.mds1_cand_base_th_intra * q_weight, q_weight_denom);
+
+    std::uint64_t mds1_cand_base_th_inter = (pruning_ctrls.mds1_cand_base_th_inter == (std::uint64_t)~0)
+        ? pruning_ctrls.mds1_cand_base_th_inter
+        : divideAndRound64(pruning_ctrls.mds1_cand_base_th_inter * q_weight, q_weight_denom);
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        const std::uint64_t mds1_cand_th = isIntraClass(cidx) ? mds1_cand_base_th_intra : mds1_cand_base_th_inter;
+        if ((mds1_cand_th != (std::uint64_t)~0 || mds1_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_0_count[cidx] > 0 && ctx->md_stage_1_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->fast_cost;
+            // inter class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds1_class_th == 0) {
+                    ctx->md_stage_1_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds1_class_th) {
+                        ctx->md_stage_1_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds1_band_cnt >= 3 && ctx->md_stage_1_count[cidx] > 1) {
+                        const std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds1_band_cnt - 1) / mds1_class_th);
+                        ctx->md_stage_1_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_1_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            std::uint32_t cand_count = 1;
+            if (best_cost) {
+                while (cand_count < ctx->md_stage_1_count[cidx] &&
+                       (*cand_bf_arr[cand_buff[cand_count]]->fast_cost - best_cost) * 100 / best_cost <
+                           mds1_cand_th / (mds1_cand_th_rank_factor ? mds1_cand_th_rank_factor * cand_count : 1)) {
+                    cand_count++;
+                }
+            }
+            ctx->md_stage_1_count[cidx] = cand_count;
+        }
+        ctx->md_stage_1_total_count += ctx->md_stage_1_count[cidx];
+    }
+
+    // If enabled, skip MDS1 when we have only one candidate
+    if (pruning_ctrls.enable_skipping_mds1 && ctx->md_stage_1_total_count == 1) {
+        ctx->perform_mds1 = 0;
+    }
+}
+
+// product_coding_loop.c:7800-:7876 post_mds1_nic_pruning.
+void postMds1NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    const std::uint64_t mds2_cand_th = (pruning_ctrls.mds2_cand_base_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds2_cand_base_th
+        : divideAndRound64(pruning_ctrls.mds2_cand_base_th * q_weight, q_weight_denom);
+
+    const std::uint64_t mds2_class_th = (ctx->slice_type_is_i || pruning_ctrls.mds2_class_th == (std::uint64_t)~0)
+        ? (std::uint64_t)~0
+        : divideAndRound64(pruning_ctrls.mds2_class_th * q_weight, q_weight_denom);
+    const std::uint8_t mds2_band_cnt = pruning_ctrls.mds2_band_cnt;
+    const std::uint16_t mds2_relative_dev_th = pruning_ctrls.mds2_relative_dev_th;
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        if ((mds2_cand_th != (std::uint64_t)~0 || mds2_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_1_count[cidx] > 0 && ctx->md_stage_2_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
+
+            // class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds2_class_th == 0) {
+                    ctx->md_stage_2_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds2_class_th) {
+                        ctx->md_stage_2_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds2_band_cnt >= 3 && ctx->md_stage_2_count[cidx] > 1) {
+                        std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds2_band_cnt - 1) / mds2_class_th);
+                        ctx->md_stage_2_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_2_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            // candidate pruning
+            if (ctx->md_stage_2_count[cidx] > 0) {
+                std::uint32_t cand_count = 1;
+                if (best_cost && cand_count < ctx->md_stage_2_count[cidx]) {
+                    std::uint16_t mds2_cand_th_rank_factor = pruning_ctrls.mds2_cand_th_rank_factor;
+                    // When enabled, modify the rank factor based on info from previous MD stages
+                    if (mds2_cand_th_rank_factor) {
+                        if (cidx != ctx->mds1_best_class_it) {
+                            mds2_cand_th_rank_factor += 3;
+                        } else if (ctx->mds0_best_idx == ctx->mds1_best_idx) {
+                            mds2_cand_th_rank_factor += 2;
+                        }
+                    }
+                    std::uint64_t dev =
+                        (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
+                    std::uint64_t prev_dev = dev;
+                    while (
+                        (!mds2_relative_dev_th || dev <= prev_dev + mds2_relative_dev_th) &&
+                        (dev < mds2_cand_th / (mds2_cand_th_rank_factor ? mds2_cand_th_rank_factor * cand_count : 1))) {
+                        cand_count++;
+                        // Break out of loop if reached max cand_count to avoid accessing unallocated candidate buffer
+                        if (cand_count >= ctx->md_stage_2_count[cidx]) {
+                            break;
+                        }
+                        prev_dev = dev;
+                        dev = (*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100 / best_cost;
+                    }
+                }
+                ctx->md_stage_2_count[cidx] = cand_count;
+            }
+        }
+        ctx->md_stage_2_total_count += ctx->md_stage_2_count[cidx];
+    }
+}
+
+// product_coding_loop.c:7878-:7938 post_mds2_nic_pruning.
+void postMds2NicPruning(NicPruneCtx* ctx, const NicPruningCtrls& ctrl, std::uint64_t best_md_stage_cost) {
+    const NicPruningCtrls& pruning_ctrls = ctrl;
+
+    std::uint32_t q_weight, q_weight_denom;
+    l16_rdo::mode_config::getQpBasedThScalingFactors(ctx->qp_scaling_enable != 0, &q_weight, &q_weight_denom, ctx->qp);
+    const std::uint64_t mds3_cand_th = (pruning_ctrls.mds3_cand_base_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds3_cand_base_th
+        : divideAndRound64(pruning_ctrls.mds3_cand_base_th * q_weight, q_weight_denom);
+
+    std::uint64_t mds3_class_th = (pruning_ctrls.mds3_class_th == (std::uint64_t)~0)
+        ? pruning_ctrls.mds3_class_th
+        : divideAndRound64(pruning_ctrls.mds3_class_th * q_weight, q_weight_denom);
+    if (ctx->slice_type_is_i && mds3_class_th != (std::uint64_t)~0) {
+        mds3_class_th = 25 > (mds3_class_th * pruning_ctrls.i_mds3_class_th_mult)
+            ? 25
+            : (mds3_class_th * pruning_ctrls.i_mds3_class_th_mult);
+    }
+
+    const std::uint8_t mds3_band_cnt = pruning_ctrls.mds3_band_cnt;
+    MdCandBf** cand_bf_arr = ctx->cand_bf_ptr_array;
+    ctx->md_stage_3_total_count = 0;
+    for (std::uint32_t cidx = 0; cidx < kCandClassTotal; cidx++) {
+        if ((mds3_cand_th != (std::uint64_t)~0 || mds3_class_th != (std::uint64_t)~0) &&
+            ctx->md_stage_2_count[cidx] > 0 &&
+            // Perform pruning with post-MDS2 THs to preserve the onion ring
+            ctx->md_stage_3_count[cidx] > 0) {
+            const std::uint32_t* cand_buff = ctx->cand_buff_indices[cidx];
+            const std::uint64_t best_cost = *cand_bf_arr[cand_buff[0]]->full_cost;
+
+            // inter class pruning
+            if (best_cost && best_md_stage_cost && best_cost != best_md_stage_cost) {
+                if (mds3_class_th == 0) {
+                    ctx->md_stage_3_count[cidx] = 0;
+                    continue;
+                }
+                std::uint64_t dev = ((best_cost - best_md_stage_cost) * 100) / best_md_stage_cost;
+                if (dev) {
+                    if (dev >= mds3_class_th) {
+                        ctx->md_stage_3_count[cidx] = 0;
+                        continue;
+                    }
+                    if (mds3_band_cnt >= 3 && ctx->md_stage_3_count[cidx] > 1) {
+                        const std::uint8_t band_idx = static_cast<std::uint8_t>(dev * (mds3_band_cnt - 1) / mds3_class_th);
+                        ctx->md_stage_3_count[cidx] =
+                            static_cast<std::uint32_t>(divideAndRound64(ctx->md_stage_3_count[cidx], band_idx + 1));
+                    }
+                }
+            }
+            // intra class pruning
+            std::uint32_t cand_count = 1;
+            if (best_cost) {
+                while (
+                    cand_count < ctx->md_stage_3_count[cidx] &&
+                    (((*cand_bf_arr[cand_buff[cand_count]]->full_cost - best_cost) * 100) / best_cost < mds3_cand_th)) {
+                    cand_count++;
+                }
+            }
+            ctx->md_stage_3_count[cidx] = cand_count;
+        }
+        ctx->md_stage_3_total_count += ctx->md_stage_3_count[cidx];
     }
 }
 
