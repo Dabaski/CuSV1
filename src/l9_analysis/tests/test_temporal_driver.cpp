@@ -1307,7 +1307,7 @@ TEST_CASE("l9 temporal tf32x32InterPrediction split recursion enumeration") {
     ctxC.tf16x16BlockSplitFlag[2][1] = 0;
     ctxC.tf16x16BlockSplitFlag[2][2] = 0;
     ctxC.tf16x16BlockSplitFlag[2][3] = 0;
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 64; ++i) {
         ctxC.tf8x8MvX[i] = static_cast<std::int16_t>(200 + i);
         ctxC.tf8x8MvY[i] = static_cast<std::int16_t>(-300 - i);
     }
@@ -1318,15 +1318,15 @@ TEST_CASE("l9 temporal tf32x32InterPrediction split recursion enumeration") {
     IpRecorder recC;
     tf32x32InterPrediction(ctxC, pcs, pcsRef, picRef, IpRecorder::call, &recC, fx.pred, fx.pred16, 512, 256, 1, 8);
     REQUIRE(recC.calls.size() == 7);
-    // Quadrant 0 split -> 4x 8x8 first.
+    // Quadrant 0 split -> 4x 8x8 first (slots 32..35, the idx-2 base).
     for (unsigned i8 = 0; i8 < 4; ++i8) {
         const std::uint32_t puIndex = idx32x32ToIdx8x8[2][0][i8];
         const std::uint32_t idxY = subblockXy8x8[puIndex][0];
         const std::uint32_t idxX = subblockXy8x8[puIndex][1];
         const auto& c = recC.calls[i8];
         CHECK(c.bsizeGeom == 1);
-        CHECK(c.mvX == static_cast<std::int16_t>(200 + i8));
-        CHECK(c.mvY == static_cast<std::int16_t>(-300 - i8));
+        CHECK(c.mvX == static_cast<std::int16_t>(200 + 32 + i8));
+        CHECK(c.mvY == static_cast<std::int16_t>(-300 - 32 - i8));
         CHECK(c.puOriginX == 512 + idxX * 8);
         CHECK(c.puOriginY == 256 + idxY * 8);
     }
