@@ -791,6 +791,67 @@ void sgrprojFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_wid
     }
 }
 
+// wiener_filter_stripe_highbd (restoration.c:987-:1008). 1:1: the round-up
+// slice rule, get_conv_params_wiener(bit_depth), then the threaded hbd
+// convolve per slice (the l12 CV1 park threaded, HighbdWienerConvolveFn).
+void wienerFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth, HighbdWienerConvolveFn highbd_convolve) {
+    (void)tmpbuf;
+    const convolve::ConvolveParams conv_params = convolve::getConvParamsWiener(bit_depth);
+    // The reference's src8 + j advances j ELEMENTS through the half-pointer
+    // convention (CONVERT_TO_SHORTPTR undoes it in the convolve); under the
+    // port's real-address alias the same advance is a uint16 step (the S2
+    // element-stride convention).
+    const std::uint16_t* src16 = reinterpret_cast<const std::uint16_t*>(src8);
+    std::uint16_t* dst16 = reinterpret_cast<std::uint16_t*>(dst8);
+
+    for (std::int32_t j = 0; j < stripe_width; j += procunit_width) {
+        std::int32_t w = std::min(procunit_width, (stripe_width - j + 15) & ~15);
+        const std::uint8_t* src8_p = reinterpret_cast<const std::uint8_t*>(src16 + j);
+        std::uint8_t* dst8_p = reinterpret_cast<std::uint8_t*>(dst16 + j);
+        highbd_convolve(src8_p,
+            src_stride,
+            dst8_p,
+            dst_stride,
+            rui->wiener_info.hfilter,
+            rui->wiener_info.vfilter,
+            w,
+            stripe_height,
+            &conv_params,
+            bit_depth);
+    }
+}
+
+// sgrproj_filter_stripe_highbd (restoration.c:1010-:1029). 1:1: the plain-
+// min slice rule, then the landed applySelfguidedRestoration at highbd = 1
+// (the S2 hbd staging resolves the callee).
+void sgrprojFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth) {
+    // The reference's src8 + j advances j ELEMENTS (half-pointer
+    // convention); under the port's real-address alias the same advance is
+    // a uint16 step (the S2 element-stride convention).
+    const std::uint16_t* src16 = reinterpret_cast<const std::uint16_t*>(src8);
+    std::uint16_t* dst16 = reinterpret_cast<std::uint16_t*>(dst8);
+
+    for (std::int32_t j = 0; j < stripe_width; j += procunit_width) {
+        std::int32_t w = std::min(procunit_width, stripe_width - j);
+
+        applySelfguidedRestoration(reinterpret_cast<const std::uint8_t*>(src16 + j),
+            w,
+            stripe_height,
+            src_stride,
+            rui->sgrproj_info.ep,
+            rui->sgrproj_info.xqd,
+            reinterpret_cast<std::uint8_t*>(dst16 + j),
+            dst_stride,
+            tmpbuf,
+            bit_depth,
+            1);
+    }
+}
+
 // wiener_filter_stripe (restoration.c:399-:421). 1:1: the round-up slice
 // width rule, then the landed wienerConvolveAddSrc per slice.
 void wienerFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,

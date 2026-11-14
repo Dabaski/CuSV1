@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // LR1 (A8 campaign): 1:1 port of the restoration math core of
@@ -41,6 +42,10 @@
 // ("0 -> 96 else 128 - 3*xqd[0], xqd[1] -> 5*xqd[1]") is the OLD spec
 // decode_xq and does NOT exist in this tree; the vendored :597-:608 is the
 // params-aware version ported above (grep-verified).
+
+namespace convolve {
+struct ConvolveParams;
+}
 
 namespace l10_filters {
 
@@ -352,6 +357,31 @@ void sgrprojFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_wid
 // the highbd twin :987-:1008 is not ported.
 void wienerFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
     std::int32_t procunit_width, const std::uint8_t* src, std::int32_t src_stride, std::uint8_t* dst,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth);
+
+// The svt_av1_highbd_wiener_convolve_add_src_c call-site wall
+// (convolve.c:200-:243, the l12 CV1 park - the pinned build keeps
+// CONFIG_ENABLE_HIGH_BIT_DEPTH 0): threaded (the AcQuantQtxFn /
+// UpscaleNormativeRowsFn precedent). The uint8 params carry REAL uint16
+// addresses under the port's alias convention (CONVERT_TO_SHORTPTR folds
+// to the identity cast).
+using HighbdWienerConvolveFn = void (*)(const std::uint8_t* src8, std::ptrdiff_t src_stride, std::uint8_t* dst8,
+    std::ptrdiff_t dst_stride, const std::int16_t* filter_x, const std::int16_t* filter_y, std::int32_t w,
+    std::int32_t h, const convolve::ConvolveParams* conv_params, std::int32_t bd);
+
+// wiener_filter_stripe_highbd (restoration.c:987-:1008): the same ROUND-UP
+// slice rule, get_conv_params_wiener(bit_depth), then the threaded hbd
+// convolve per slice. tmpbuf is unread ((void)tmpbuf, 1:1). The hbd
+// convolve call-site wall is threaded as highbdConvolve.
+void wienerFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth, HighbdWienerConvolveFn highbd_convolve);
+
+// sgrproj_filter_stripe_highbd (restoration.c:1010-:1029): the PLAIN-MIN
+// slice rule, then the landed applySelfguidedRestoration at highbd = 1
+// (the S2 hbd staging resolves the callee).
+void sgrprojFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
     std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth);
 
 // svt_av1_loop_restoration_filter_unit (restoration.c:1040-:1110): filter
