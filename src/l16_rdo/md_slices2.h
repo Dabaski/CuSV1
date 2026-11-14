@@ -484,6 +484,10 @@ struct InterInjectedCandidate {
     std::int32_t compGroupIdx;      // block_mi.comp_group_idx
     std::int32_t compoundIdx;       // block_mi.compound_idx
     std::int32_t compoundType;      // block_mi.interinter_comp.type (CompoundType)
+    // A4E-1 extension: mask_type is written by determine_compound_mode's
+    // DIFF0 arm (:535, the landed A4M-3 carrier field) - inj_comp_modes runs
+    // that twin for real, so the field must be carried.
+    std::int32_t maskType;          // block_mi.interinter_comp.mask_type
     std::int32_t transformType;     // cand->transform_type[0]
     std::int32_t transformTypeUv;   // cand->transform_type_uv
 };
