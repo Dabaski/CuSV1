@@ -514,6 +514,16 @@ struct InterInjectedCandidate {
     // :1755-:1760; the alpha/beta/gamma/delta tail is parked there).
     WmParamsMd wmParamsL0;          // cand->wm_params_l0
     WmParamsMd wmParamsL1;          // cand->wm_params_l1
+    // A4E-10 amendment: the fields the palette injector (:3439-:3462) and
+    // the stage-0 classification walk (:3720) write/read.
+    std::int32_t uvMode;            // block_mi.uv_mode
+    std::int32_t angleDelta[2];     // block_mi.angle_delta[PLANE_TYPE_Y/UV]
+    std::int32_t cflAlphaSigns;     // block_mi.cfl_alpha_signs
+    std::int32_t cflAlphaIdx;       // block_mi.cfl_alpha_idx
+    std::int32_t filterIntraMode;   // block_mi.filter_intra_mode (the count
+                                    // value = the sentinel, the RE4 form)
+    std::int32_t paletteSize[2];    // cand->palette_size[0/1]
+    const void* paletteInfo;        // cand->palette_info
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls

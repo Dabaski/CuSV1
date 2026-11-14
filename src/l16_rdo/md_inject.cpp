@@ -1271,6 +1271,124 @@ void injectInterCandidates(InterInjectedCandidate* candArray, std::uint32_t* can
 }
 
 // ---------------------------------------------------------------------------
+// A4E-10: inject_palette_candidates (:3404-3476) + eliminate_candidate
+// (:3478-3487) + reject_candidate_sframe (:3544-3562).
+// ---------------------------------------------------------------------------
+
+// inject_palette_candidates (:3404-3476, verbatim over the carriers).
+void injectPaletteCandidates(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                             std::uint32_t maxCanCount, bool isInterSlice, std::uint32_t mdMeDist,
+                             std::uint32_t mdPmeDist, BlockSize bsize, const std::uint8_t* paletteSizeArray0,
+                             std::uint32_t totPaletteCands, const void* paletteCandArray, std::size_t paletteInfoStride,
+                             bool indUvAvail,
+                             const std::int32_t* bestUvMode, const std::int32_t* bestUvAngle,
+                             bool isLosslessSegment, std::int32_t reducedTxSet) {
+    // FTR_RTC_INTER_PALETTE = 1 (EbDebugMacros.h:37): skip the palette
+    // search on inter blocks where inter prediction is essentially perfect
+    // (:3405-3426).
+    if (isInterSlice) {
+        std::uint32_t bestMe = (std::uint32_t)~0;
+        if (mdMeDist != (std::uint32_t)~0) {          // :3413
+            bestMe = mdMeDist;
+        }
+        if (mdPmeDist != (std::uint32_t)~0 && mdPmeDist < bestMe) {  // :3416
+            bestMe = mdPmeDist;
+        }
+        if (bestMe != (std::uint32_t)~0) {
+            const std::uint32_t perPix =
+                bestMe / (blockSizeWide[bsize] * blockSizeHigh[bsize]);  // :3420
+            if (perPix <= RTC_INTER_PALETTE_RES_FLOOR) {  // :3421
+                return;
+            }
+        }
+    }
+    std::uint32_t canTotalCnt = *candidateTotalCnt;       // :3427
+    const std::int32_t txSizeUv = maxUvTxsize(bsize, 1, 1);  // :3429
+    // the search_palette_luma wall (:3435) - its OUTPUTS (the palette-size
+    // array and the count) thread as the flat carriers; the search itself
+    // is the l13 palette wall.
+    for (std::uint32_t candI = 0; candI < totPaletteCands; ++candI) {  // :3437
+        InterInjectedCandidate* cand = &candArray[canTotalCnt];            // :3438
+        cand->isInterintraUsed = 0;                                        // :3439
+        cand->paletteSize[0] = paletteSizeArray0[candI];                   // :3440
+        // Palette is not supported for chroma (:3441-3442)
+        cand->paletteSize[1] = 0;
+        cand->paletteInfo = (const char*)paletteCandArray + candI * paletteInfoStride;  // :3443
+        //to re check these fields (:3445-3446)
+        cand->skipModeAllowed = false;
+        cand->mode = DC_PRED_PM;                                           // :3447
+        cand->useIntrabc = 0;                                              // :3448
+        cand->filterIntraMode = FILTER_INTRA_MODE_COUNT;                   // :3450
+        cand->angleDelta[0] = 0;                                           // :3451
+        // Palette is not supported for chroma mode, so we can set the intra
+        // chroma mode to anything (:3452-3455)
+        cand->uvMode = indUvAvail ? bestUvMode[DC_PRED_PM]
+                                  : intraLumaToChroma[DC_PRED_PM];
+        cand->angleDelta[1] = indUvAvail ? bestUvAngle[DC_PRED_PM]
+                                         : cand->angleDelta[0];            // :3456-3457
+        cand->cflAlphaSigns = 0;                                           // :3458
+        cand->cflAlphaIdx = 0;                                             // :3459
+        cand->transformType = 0;                                           // :3460 (DCT_DCT)
+        cand->transformTypeUv = getIntraUvTxType(cand->uvMode, txSizeUv,   // :3461-3462
+                                                 reducedTxSet);
+        if (isLosslessSegment && cand->transformTypeUv != 0 /* DCT_DCT */) {  // :3463
+            continue;
+        }
+        cand->refFrame[0] = INTRA_FRAME_MV;                                // :3466
+        cand->refFrame[1] = NONE_FRAME_MV;                                 // :3467
+        cand->motionMode = SIMPLE_TRANSLATION;                             // :3468
+        incMdCandCntA4e(canTotalCnt, maxCanCount);                         // :3469
+    }
+    // update the total number of candidates injected (:3473)
+    (*candidateTotalCnt) = canTotalCnt;
+}
+
+// eliminate_candidate_based_on_pme_me_results (:3478-3487, verbatim over
+// the carriers).
+void eliminateCandidateBasedOnPmeMeResults(std::uint32_t mdMeDist, std::uint32_t mdPmeDist,
+                                           std::uint32_t dcOnlyTh, BlockSize bsize, bool& dcCandOnlyFlag) {
+    if (mdPmeDist != (std::uint32_t)~0 || mdMeDist != (std::uint32_t)~0) {  // :3479
+        std::uint32_t th = dcOnlyTh;                                        // :3480
+        th *= blockSizeHigh[bsize] * blockSizeWide[bsize];                  // :3481
+        const std::uint32_t bestMeDistotion = mdPmeDist < mdMeDist ? mdPmeDist : mdMeDist;  // :3482
+        if (bestMeDistotion < th) {                                         // :3483
+            dcCandOnlyFlag = true;                                          // :3484
+        }
+    }
+}
+
+// reject_candidate_sframe (:3544-3562, verbatim over the carriers).
+std::uint32_t rejectCandidateSframe(InterInjectedCandidate* candArray, std::uint32_t candTotalCnt,
+                                    const MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                                    std::uint32_t maxCanCount,
+                                    const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                    const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                    const std::uint8_t* wmSampleInfoNum) {
+    for (std::uint32_t i = 0; i < candTotalCnt;) {                          // :3545
+        const MvReferenceFrame rf[2] = {(MvReferenceFrame)candArray[i].refFrame[0],
+                                        (MvReferenceFrame)candArray[i].refFrame[1]};
+        if (!validRefFrameType(rf, refFrameTypeArr, (std::uint8_t)totRefFrameTypes)) {  // :3546
+            for (std::uint32_t j = i; j < candTotalCnt; j++) {              // :3548
+                // the reference copies cand[j+1] - one PAST the last valid
+                // slot (within the real fast_cand_array); the port reads the
+                // same slot.
+                candArray[j] = candArray[j + 1];                            // :3549
+            }
+            candTotalCnt--;
+            continue;
+        }
+        i++;
+    }
+    // zero candidate in fast cand array risks in md stage 0, add a candidate
+    // from ref list1 as backup (:3556-3559)
+    if (candTotalCnt == 0) {
+        injectSframeBackupCandidate(candArray, &candTotalCnt, maxCanCount, refMvStack, refMvCount,
+                                    chooseBest, wmSampleInfoNum, false);
+    }
+    return candTotalCnt;                                                    // :3561
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

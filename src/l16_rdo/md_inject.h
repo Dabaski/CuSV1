@@ -23,6 +23,9 @@
 //          (+ the gm_get_motion_vector_enc carry)
 //   A4E-9  inject_inter_candidates_light_pd1 + svt_aom_inject_inter_
 //          candidates                       mode_decision.c:2873-2957
+//   A4E-10 inject_palette_candidates + eliminate_candidate + reject_
+//          candidate_sframe                 mode_decision.c:3404-3487,
+//                                           :3544-3562
 #pragma once
 
 #include <cstdint>
@@ -431,5 +434,50 @@ void injectInterCandidates(InterInjectedCandidate* candArray, std::uint32_t* can
                            bool& precomputeObmcCalled, bool& initWmSamplesCalled,
                            const ObmcCtrlsCarrier& obmcCtrls, bool isMotionModeSwitchable,
                            std::int32_t forceIntegerMv, TransformationType gmTypeRf0, InjNsCtrls& nsCtrls);
+
+// ---------------------------------------------------------------------------
+// A4E-10: the palette injector + the elimination + the sframe reject
+// (mode_decision.c:3404-3487, :3544-3562).
+// ---------------------------------------------------------------------------
+
+// RTC_INTER_PALETTE_RES_FLOOR (mode_decision.c:3401, FTR_RTC_INTER_PALETTE
+// = 1, EbDebugMacros.h:37 - the guard is LIVE).
+#define RTC_INTER_PALETTE_RES_FLOOR 4
+
+// inject_palette_candidates (:3404-3476). Walls threaded per the campaign
+// pattern: the search_palette_luma wall (mode_decision.c:3395 declaration;
+// the search itself is the l13 palette wall) threads as its OUTPUTS - the
+// palette-size array (ctx->palette_size_array_0) and the produced count;
+// the palette_cand_array base pointer travels for the palette_info write
+// (:3443); the lossless-segment fold, ind_uv_avail + the best_uv arrays,
+// and frm_hdr->reduced_tx_set as the flat carriers (the landed RE4
+// intra-injector form). The FTR_RTC_INTER_PALETTE guard is LIVE (= 1), so
+// the :3405-3426 inter-frame residual floor is ported (md_me_dist /
+// md_pme_dist, ~0 = absent).
+void injectPaletteCandidates(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCnt,
+                             std::uint32_t maxCanCount, bool isInterSlice, std::uint32_t mdMeDist,
+                             std::uint32_t mdPmeDist, BlockSize bsize, const std::uint8_t* paletteSizeArray0,
+                             std::uint32_t totPaletteCands, const void* paletteCandArray, std::size_t paletteInfoStride,
+                             bool indUvAvail,
+                             const std::int32_t* bestUvMode, const std::int32_t* bestUvAngle,
+                             bool isLosslessSegment, std::int32_t reducedTxSet);
+
+// eliminate_candidate_based_on_pme_me_results (:3478-3487): the
+// cand_elimination_ctrls.dc_only_th wall + the blk_geom dims + the two
+// md dist walls (~0 = absent) thread as the flat carriers.
+void eliminateCandidateBasedOnPmeMeResults(std::uint32_t mdMeDist, std::uint32_t mdPmeDist,
+                                           std::uint32_t dcOnlyTh, BlockSize bsize, bool& dcCandOnlyFlag);
+
+// reject_candidate_sframe (:3544-3562): the shift loop and the zero-count
+// backup (the landed A4M-12 injectSframeBackupCandidate twin, a real call).
+// NOTE the reference's shift reads cand[j+1] for j = count-1 - one PAST the
+// last valid slot (within the real fast_cand_array); the port copies the
+// same slot (the test array carries one extra poisoned slot).
+std::uint32_t rejectCandidateSframe(InterInjectedCandidate* candArray, std::uint32_t candTotalCnt,
+                                    const MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                                    std::uint32_t maxCanCount,
+                                    const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                    const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                    const std::uint8_t* wmSampleInfoNum);
 
 }  // namespace l16_rdo

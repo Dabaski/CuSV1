@@ -3486,3 +3486,172 @@ TEST_CASE("l16_rdo injectInterCandidates dispatches the seven injectors in order
         CHECK(ns2.overlappableNeighbors == 7);  // the wall's write is parked
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-10: inject_palette_candidates + eliminate_candidate +
+// reject_candidate_sframe (mode_decision.c:3404-3487, :3544-3562).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo injectPaletteCandidates / eliminate / rejectSframe") {
+    // fixture helper: a palette-size array + a candidate array.
+    std::uint8_t palSizes[4] = {3, 5, 2, 7};
+    double palBase[4] = {0};
+    const void* palBasePtr = palBase;
+
+    // inject_palette_candidates: the inter-frame residual floor (the LIVE
+    // FTR_RTC_INTER_PALETTE guard) + the per-candidate writes.
+    {
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        // I_SLICE: no floor gate; 3 palette candidates.
+        injectPaletteCandidates(cands, &cnt, 16, false /* intra slice */, ~0u, ~0u, l16_rdo::BLOCK_16X16,
+                                palSizes, 3, palBasePtr, sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt == 3);
+        CHECK(cands[0].mode == l16_rdo::DC_PRED_PM);
+        CHECK(cands[0].paletteSize[0] == 3);
+        CHECK(cands[0].paletteSize[1] == 0);  // chroma unsupported
+        CHECK(cands[0].paletteInfo == palBasePtr);   // &array[0]
+        CHECK(cands[1].paletteInfo == (const void*)((double*)palBasePtr + 1));
+        CHECK(cands[2].paletteSize[0] == 2);
+        CHECK(cands[0].skipModeAllowed == false);
+        CHECK(cands[0].useIntrabc == 0);
+        CHECK(cands[0].uvMode == l16_rdo::intraLumaToChroma[0]);  // DC -> UV_DC
+        CHECK(cands[0].angleDelta[0] == 0);
+        CHECK(cands[0].cflAlphaSigns == 0);
+        CHECK(cands[0].transformType == 0);
+        // transform_type_uv from the landed getIntraUvTxType twin.
+        CHECK(cands[0].transformTypeUv == l16_rdo::getIntraUvTxType(cands[0].uvMode, 1, 0));
+        CHECK(cands[0].refFrame[0] == l16_rdo::INTRA_FRAME_MV);
+        CHECK(cands[0].refFrame[1] == NONE_FRAME_MV);
+        CHECK(cands[3].mode == kPoison);
+        // The inter-frame floor: md_me_dist 16x16=256 pixels, per-pix <= 4
+        // kills the search (me dist 1000 / 256 = 3 <= 4).
+        InterInjectedCandidate c2[16];
+        poisonArray(c2, 16);
+        std::uint32_t cnt2 = 0;
+        injectPaletteCandidates(c2, &cnt2, 16, true, 1000, ~0u, l16_rdo::BLOCK_16X16, palSizes, 3, palBasePtr,
+                                sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt2 == 0);
+        // per-pix 5 > 4: the search runs (me dist 1280 / 256 = 5).
+        InterInjectedCandidate c3[16];
+        poisonArray(c3, 16);
+        std::uint32_t cnt3 = 0;
+        injectPaletteCandidates(c3, &cnt3, 16, true, 1280, ~0u, l16_rdo::BLOCK_16X16, palSizes, 3, palBasePtr,
+                                sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt3 == 3);
+        // The pme dist wins when smaller.
+        InterInjectedCandidate c4[16];
+        poisonArray(c4, 16);
+        std::uint32_t cnt4 = 0;
+        injectPaletteCandidates(c4, &cnt4, 16, true, 1280, 256, l16_rdo::BLOCK_16X16, palSizes, 3, palBasePtr,
+                                sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt4 == 0);  // pme 256/256 = 1 <= 4
+        // The boundary: per-pix exactly 4 (me dist 1024 / 256) still floors
+        // (the <= gate).
+        InterInjectedCandidate c6[16];
+        poisonArray(c6, 16);
+        std::uint32_t cnt6 = 0;
+        injectPaletteCandidates(c6, &cnt6, 16, true, 1024, ~0u, l16_rdo::BLOCK_16X16, palSizes, 3, palBasePtr,
+                                sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt6 == 0);
+        // The absent dists pass through.
+        InterInjectedCandidate c5[16];
+        poisonArray(c5, 16);
+        std::uint32_t cnt5 = 0;
+        injectPaletteCandidates(c5, &cnt5, 16, true, ~0u, ~0u, l16_rdo::BLOCK_16X16, palSizes, 3, palBasePtr,
+                                sizeof(double), false, nullptr, nullptr, false, 0);
+        CHECK(cnt5 == 3);
+    }
+
+    // eliminate_candidate_based_on_pme_me_results.
+    {
+        bool dc = false;
+        // Both absent: no flag.
+        eliminateCandidateBasedOnPmeMeResults(~0u, ~0u, 10, l16_rdo::BLOCK_16X16, dc);
+        CHECK(dc == false);
+        // me dist 500, th 10 * 256 = 2560: 500 < 2560 -> flag.
+        eliminateCandidateBasedOnPmeMeResults(500, ~0u, 10, l16_rdo::BLOCK_16X16, dc);
+        CHECK(dc == true);
+        // me dist above th: no flag.
+        dc = false;
+        eliminateCandidateBasedOnPmeMeResults(5000, ~0u, 10, l16_rdo::BLOCK_16X16, dc);
+        CHECK(dc == false);
+        // pme wins (MIN).
+        dc = false;
+        eliminateCandidateBasedOnPmeMeResults(5000, 100, 10, l16_rdo::BLOCK_16X16, dc);
+        CHECK(dc == true);
+        // The block-size scaling: 4x4 -> th 10 * 16 = 160: 200 stays above.
+        dc = false;
+        eliminateCandidateBasedOnPmeMeResults(200, ~0u, 10, l16_rdo::BLOCK_4X4, dc);
+        CHECK(dc == false);
+    }
+
+    // reject_candidate_sframe.
+    {
+        // The ref-type fixture: LAST (1) valid, the stale type 9 invalid.
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+        std::memset(stack, 0, sizeof(stack));
+        std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+        for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+        l16_rdo::ChooseBestMvCtx chooseBest;
+        chooseBest.shutFastRate = true;  // the landed twin's no-op arm
+        static const std::int32_t nmvVecCost[10] = {0};
+        static const std::int32_t* nmvCostStack[2] = {nmvVecCost, nmvVecCost};
+        static const std::int32_t drlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+        chooseBest.nmvVecCost = nmvVecCost;
+        chooseBest.nmvCostStack = nmvCostStack;
+        chooseBest.drlModeFacBits = drlModeFacBits;
+        std::uint8_t wmSampleInfoNum[29] = {};
+
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        // 4 candidates: LAST, stale 9, LAST, LAST. The stale one shifts the
+        // tail left.
+        cands[0].refFrame[0] = 1;
+        cands[0].refFrame[1] = NONE_FRAME_MV;
+        cands[1].refFrame[0] = 9;  // not in the ref-type array
+        cands[1].refFrame[1] = NONE_FRAME_MV;
+        cands[2].refFrame[0] = 1;
+        cands[2].refFrame[1] = NONE_FRAME_MV;
+        cands[3].refFrame[0] = 1;
+        cands[3].refFrame[1] = NONE_FRAME_MV;
+        std::uint32_t cnt = 4;
+        cnt = rejectCandidateSframe(cands, cnt, refTypes, 1, 8, stack, refMvCount, chooseBest,
+                                    wmSampleInfoNum);
+        CHECK(cnt == 3);
+        CHECK(cands[0].refFrame[0] == 1);
+        CHECK(cands[1].refFrame[0] == 1);  // the old cands[2]
+        CHECK(cands[2].refFrame[0] == 1);  // the old cands[3]
+        // The compound candidate whose pair IS in the array survives.
+        const l16_rdo::MvReferenceFrame refTypes2[2] = {1, 8};
+        InterInjectedCandidate c2[8];
+        poisonArray(c2, 8);
+        c2[0].refFrame[0] = 1;
+        c2[0].refFrame[1] = NONE_FRAME_MV;
+        c2[1].refFrame[0] = 1;
+        c2[1].refFrame[1] = 5;  // LAST+BWDREF = compound 8: valid
+        c2[2].refFrame[0] = 9;
+        c2[2].refFrame[1] = NONE_FRAME_MV;
+        std::uint32_t cnt2 = 3;
+        cnt2 = rejectCandidateSframe(c2, cnt2, refTypes2, 2, 8, stack, refMvCount, chooseBest,
+                                     wmSampleInfoNum);
+        CHECK(cnt2 == 2);
+        CHECK(c2[0].refFrame[0] == 1);
+        CHECK(c2[1].refFrame[1] == 5);
+        // The zero-count backup: the landed injectSframeBackupCandidate twin
+        // injects the zero-MV BWDREF candidate (drl via the choose-best
+        // no-op arm).
+        InterInjectedCandidate c3[8];
+        poisonArray(c3, 8);
+        c3[0].refFrame[0] = 9;
+        c3[0].refFrame[1] = NONE_FRAME_MV;
+        std::uint32_t cnt3 = 1;
+        cnt3 = rejectCandidateSframe(c3, cnt3, refTypes, 1, 8, stack, refMvCount, chooseBest,
+                                     wmSampleInfoNum);
+        CHECK(cnt3 == 1);
+        CHECK(c3[0].refFrame[0] == 5);  // BWDREF (list 1 ref 0)
+        CHECK(c3[0].mode == l16_rdo::NEWMV_PM);
+        CHECK(c3[0].mv[0] == 0);
+    }
+}
