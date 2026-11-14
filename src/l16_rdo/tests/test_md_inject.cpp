@@ -2028,3 +2028,419 @@ TEST_CASE("l16_rdo injectMvpCandidatesIi injects NEAREST/NEAR and the compound N
         CHECK(cands[1].refFrame[0] == 5);  // written in place at the capped index
     }
 }
+
+// ---------------------------------------------------------------------------
+// A4E-6: inject_new_nearest_new_comb_candidates (mode_decision.c:1695-1908).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo injectNewNearestNewComb injects the NN/NEW_NEAREST/NEW_NEAR/NEAR_NEW set") {
+    // The oracle: the test-side transcription of mode_decision.c:1695-1908.
+    struct Oracle {
+        static std::uint32_t run(InterInjectedCandidate* cands, std::uint32_t total, std::uint32_t maxCanCount,
+                                 const l16_rdo::MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+                                 const l16_rdo::CandidateMv refMvStack[l16_rdo::MODE_CTX_REF_FRAMES_MV]
+                                     [MAX_REF_MV_STACK_SIZE_MD],
+                                 const std::uint8_t* refMvCount, const l16_rdo::Mv* const sbMeMv[2],
+                                 const l16_rdo::MeSbResults* meResults, std::uint32_t meBlockOffset,
+                                 std::uint32_t meCandOffset, std::uint8_t newNearestNearCombInjection,
+                                 bool doNearestNearNew, l16_rdo::CmpStore& cmpStore,
+                                 const l16_rdo::InjCompCtrls& compCtrls, l16_rdo::BlockSize bsize,
+                                 const l16_rdo::RefPruningCtrls& pruning, const l16_rdo::RefFilteringRes filtering,
+                                 l16_rdo::InjectedMvCarrier& injected) {
+            std::uint32_t candIdx = total;
+            l16_rdo::Mv nearestmv[2], nearmv[2], refMv[2];
+            for (std::uint32_t refIt = 0; refIt < totRefFrameTypes; ++refIt) {
+                const l16_rdo::MvReferenceFrame refPair = refFrameTypeArr[refIt];
+                l16_rdo::MvReferenceFrame rf[2];
+                l16_rdo::av1SetRefFrame(rf, (std::int8_t)refPair);
+                if (rf[1] == NONE_FRAME_MV) {
+                    continue;
+                }
+                const std::uint8_t refIdx0 = l16_rdo::getRefFrameIdx(rf[0]);
+                const std::uint8_t refIdx1 = l16_rdo::getRefFrameIdx(rf[1]);
+                const std::uint8_t listIdx0 = l16_rdo::getListIdx(rf[0]);
+                const std::uint8_t listIdx1 = l16_rdo::getListIdx(rf[1]);
+                if (!l16_rdo::isValidUnipredRef(pruning, filtering, 3 /* NRST_NEW_NEAR_GROUP */, listIdx0,
+                                                refIdx0) ||
+                    !l16_rdo::isValidUnipredRef(pruning, filtering, 3, listIdx1, refIdx1)) {
+                    continue;
+                }
+                l16_rdo::Mv toInjMv0, toInjMv1;
+                {  // NEAREST_NEWMV
+                    toInjMv0.as_int = refMvStack[refPair][0].this_mv.as_int;
+                    toInjMv1 = sbMeMv[listIdx1][refIdx1];
+                    const bool injMv = (injected.injectedMvCount == 0 ||
+                                        !l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int,
+                                                                      (std::int32_t)toInjMv1.as_int,
+                                                                      (std::uint8_t)refPair)) &&
+                        l16_rdo::isMeDataPresent(meBlockOffset, meCandOffset, meResults,
+                                                 l16_rdo::getListIdx(rf[1]), refIdx1);
+                    if (injMv) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, l16_rdo::NEAREST_NEWMV_PM, 0,
+                                                 nearestmv, nearmv, refMv);
+                        l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                        cand->mode = l16_rdo::NEAREST_NEWMV_PM;
+                        cand->motionMode = 0;
+                        cand->isInterintraUsed = 0;
+                        cand->useIntrabc = 0;
+                        cand->skipModeAllowed = false;
+                        cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                        cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                        cand->drlIndex = 0;
+                        cand->refFrame[0] = rf[0];
+                        cand->refFrame[1] = rf[1];
+                        cand->predMv[1] = (std::int32_t)refMv[1].as_int;
+                        cand->compoundType = 0;
+                        cand->compGroupIdx = 0;
+                        cand->compoundIdx = 1;
+                        if (candIdx + 1 < maxCanCount) candIdx++;
+                        if (doNearestNearNew) {
+                            cmpStore.pred0Cnt = 0;
+                            cmpStore.pred1Cnt = 0;
+                            l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                  filtering);
+                        }
+                        injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv0.as_int;
+                        injected.injectedMvs[injected.injectedMvCount][1] = (std::int32_t)toInjMv1.as_int;
+                        injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                        ++injected.injectedMvCount;
+                    }
+                }
+                {  // NEW_NEARESTMV
+                    toInjMv0 = sbMeMv[listIdx0][refIdx0];
+                    toInjMv1.as_int = refMvStack[refPair][0].comp_mv.as_int;
+                    const bool injMv = (injected.injectedMvCount == 0 ||
+                                        !l16_rdo::mvIsAlreadyInjected(injected, (std::int32_t)toInjMv0.as_int,
+                                                                      (std::int32_t)toInjMv1.as_int,
+                                                                      (std::uint8_t)refPair)) &&
+                        l16_rdo::isMeDataPresent(meBlockOffset, meCandOffset, meResults, 0, refIdx0);
+                    if (injMv) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, l16_rdo::NEW_NEARESTMV_PM, 0,
+                                                 nearestmv, nearmv, refMv);
+                        l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                        cand->mode = l16_rdo::NEW_NEARESTMV_PM;
+                        cand->motionMode = 0;
+                        cand->isInterintraUsed = 0;
+                        cand->useIntrabc = 0;
+                        cand->skipModeAllowed = false;
+                        cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                        cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                        cand->drlIndex = 0;
+                        cand->refFrame[0] = rf[0];
+                        cand->refFrame[1] = rf[1];
+                        cand->predMv[0] = (std::int32_t)refMv[0].as_int;
+                        cand->compoundType = 0;
+                        cand->compGroupIdx = 0;
+                        cand->compoundIdx = 1;
+                        if (candIdx + 1 < maxCanCount) candIdx++;
+                        if (doNearestNearNew) {
+                            cmpStore.pred0Cnt = 0;
+                            cmpStore.pred1Cnt = 0;
+                            l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                  filtering);
+                        }
+                        injected.injectedMvs[injected.injectedMvCount][0] = (std::int32_t)toInjMv0.as_int;
+                        injected.injectedMvs[injected.injectedMvCount][1] = (std::int32_t)toInjMv1.as_int;
+                        injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                        ++injected.injectedMvCount;
+                    }
+                }
+                if (newNearestNearCombInjection >= 2) {
+                    continue;
+                }
+                {  // NEW_NEARMV
+                    const std::uint8_t maxDrlIndex =
+                        l16_rdo::getMaxDrlIndex(refMvCount[refPair], l16_rdo::NEW_NEARMV_PM);
+                    for (std::uint8_t drli = 0; drli < maxDrlIndex; drli++) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, l16_rdo::NEW_NEARMV_PM, drli,
+                                                 nearestmv, nearmv, refMv);
+                        toInjMv0 = sbMeMv[listIdx0][refIdx0];
+                        toInjMv1.as_int = nearmv[1].as_int;
+                        const bool injMv = (injected.injectedMvCount == 0 ||
+                                            !l16_rdo::mvIsAlreadyInjected(injected,
+                                                                          (std::int32_t)toInjMv0.as_int,
+                                                                          (std::int32_t)toInjMv1.as_int,
+                                                                          (std::uint8_t)refPair)) &&
+                            l16_rdo::isMeDataPresent(meBlockOffset, meCandOffset, meResults, 0, refIdx0);
+                        if (injMv) {
+                            l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                            cand->mode = l16_rdo::NEW_NEARMV_PM;
+                            cand->motionMode = 0;
+                            cand->isInterintraUsed = 0;
+                            cand->useIntrabc = 0;
+                            cand->skipModeAllowed = false;
+                            cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                            cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                            cand->drlIndex = drli;
+                            cand->refFrame[0] = rf[0];
+                            cand->refFrame[1] = rf[1];
+                            cand->predMv[0] = (std::int32_t)refMv[0].as_int;
+                            cand->compoundType = 0;
+                            cand->compGroupIdx = 0;
+                            cand->compoundIdx = 1;
+                            if (candIdx + 1 < maxCanCount) candIdx++;
+                            if (doNearestNearNew) {
+                                cmpStore.pred0Cnt = 0;
+                                cmpStore.pred1Cnt = 0;
+                                l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                      filtering);
+                            }
+                            injected.injectedMvs[injected.injectedMvCount][0] =
+                                (std::int32_t)toInjMv0.as_int;
+                            injected.injectedMvs[injected.injectedMvCount][1] =
+                                (std::int32_t)toInjMv1.as_int;
+                            injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                            ++injected.injectedMvCount;
+                        }
+                    }
+                }
+                {  // NEAR_NEWMV
+                    const std::uint8_t maxDrlIndex =
+                        l16_rdo::getMaxDrlIndex(refMvCount[refPair], l16_rdo::NEAR_NEWMV_PM);
+                    for (std::uint8_t drli = 0; drli < maxDrlIndex; drli++) {
+                        l16_rdo::getAv1MvPredDrl(refMvStack, refMvCount, refPair, 1, l16_rdo::NEAR_NEWMV_PM, drli,
+                                                 nearestmv, nearmv, refMv);
+                        toInjMv0.as_int = nearmv[0].as_int;
+                        toInjMv1 = sbMeMv[listIdx1][refIdx1];
+                        const bool injMv = (injected.injectedMvCount == 0 ||
+                                            !l16_rdo::mvIsAlreadyInjected(injected,
+                                                                          (std::int32_t)toInjMv0.as_int,
+                                                                          (std::int32_t)toInjMv1.as_int,
+                                                                          (std::uint8_t)refPair)) &&
+                            l16_rdo::isMeDataPresent(meBlockOffset, meCandOffset, meResults, listIdx1, refIdx1);
+                        if (injMv) {
+                            l16_rdo::InterInjectedCandidate* cand = &cands[candIdx];
+                            cand->mode = l16_rdo::NEAR_NEWMV_PM;
+                            cand->motionMode = 0;
+                            cand->isInterintraUsed = 0;
+                            cand->useIntrabc = 0;
+                            cand->skipModeAllowed = false;
+                            cand->mv[0] = (std::int32_t)toInjMv0.as_int;
+                            cand->mv[1] = (std::int32_t)toInjMv1.as_int;
+                            cand->drlIndex = drli;
+                            cand->refFrame[0] = rf[0];
+                            cand->refFrame[1] = rf[1];
+                            cand->predMv[1] = (std::int32_t)refMv[1].as_int;
+                            cand->compoundType = 0;
+                            cand->compGroupIdx = 0;
+                            cand->compoundIdx = 1;
+                            if (candIdx + 1 < maxCanCount) candIdx++;
+                            if (doNearestNearNew) {
+                                cmpStore.pred0Cnt = 0;
+                                cmpStore.pred1Cnt = 0;
+                                l16_rdo::injCompModes(cands, &candIdx, maxCanCount, compCtrls, bsize, pruning,
+                                                      filtering);
+                            }
+                            injected.injectedMvs[injected.injectedMvCount][0] =
+                                (std::int32_t)toInjMv0.as_int;
+                            injected.injectedMvs[injected.injectedMvCount][1] =
+                                (std::int32_t)toInjMv1.as_int;
+                            injected.injectedRefTypes[injected.injectedMvCount] = refPair;
+                            ++injected.injectedMvCount;
+                        }
+                    }
+                }
+            }
+            return candIdx;
+        }
+    };
+
+    const l16_rdo::MvReferenceFrame refTypes[1] = {12};  // LAST + ALTREF2
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 3;
+    stack[12][0].this_mv = l16_rdo::Mv{4, -2};
+    stack[12][0].comp_mv = l16_rdo::Mv{5, 0};
+    stack[12][1].this_mv = l16_rdo::Mv{6, -4};
+    stack[12][1].comp_mv = l16_rdo::Mv{7, 1};
+    stack[12][2].this_mv = l16_rdo::Mv{8, -6};
+    stack[12][2].comp_mv = l16_rdo::Mv{9, 2};
+
+    l16_rdo::Mv sbMeMvStore[2][8];
+    for (int l = 0; l < 2; l++)
+        for (int r = 0; r < 8; r++) {
+            sbMeMvStore[l][r].x = (std::int16_t)(20 + l * 10);
+            sbMeMvStore[l][r].y = (std::int16_t)(5 + r);
+        }
+    const l16_rdo::Mv* sbMeMvRows[2] = {sbMeMvStore[0], sbMeMvStore[1]};
+
+    // ME data present for (list0, ref0) and (list1, ref1) - the ALTREF2 slot
+    // is ref_idx 1 of list 1, which the NN/NEAR_NEW gates probe.
+    l16_rdo::MeCandidate meCands[2];
+    meCands[0] = {};
+    meCands[0].direction = 0;
+    meCands[0].refIdxL0 = 0;
+    meCands[0].ref0List = 0;
+    meCands[1] = {};
+    meCands[1].direction = 1;
+    meCands[1].refIdxL1 = 1;
+    meCands[1].ref1List = 1;
+    std::uint8_t totalMeIdx[2] = {2, 0};
+    l16_rdo::MeSbResults meResults;
+    meResults.totalMeCandidateIndex = totalMeIdx;
+    meResults.meCandidateArray = meCands;
+
+    l16_rdo::RefPruningCtrls pruning;
+    l16_rdo::RefFilteringRes filtering;
+    makePassEverything(pruning, filtering);
+
+    l16_rdo::CmpStore cmpStore;
+    cmpStore.pred0Cnt = 5;
+    cmpStore.pred1Cnt = 6;
+
+    l16_rdo::InjCompCtrls compCtrls;
+    compCtrls.totCompTypes = 4;
+    compCtrls.maxMvLength = 0;
+    compCtrls.noSymDist = 0;
+    compCtrls.skipOnRefInfo = false;
+    compCtrls.maskedCompoundError = false;
+
+    // Fixture A: level 1, do_nearest_near_new: 6 base + 3 compound each = 24.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::CmpStore cs = cmpStore;
+        injectNewNearestNewCombCandidates(cands, &cnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults, 0, 0, 1, true, cs, compCtrls, l16_rdo::BLOCK_8X8,
+                                          pruning, filtering, injected);
+        CHECK(cnt == 24);
+        // NEAREST_NEWMV: mv0 = stack, mv1 = sb_me_mv[list1][0] = (30, 5).
+        CHECK(cands[0].mode == l16_rdo::NEAREST_NEWMV_PM);
+        CHECK(cands[0].mv[0] == ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        CHECK(cands[0].mv[1] == ((30 & 0xffff) | ((6 & 0xffff) << 16)));  // sb_me_mv[list1][1]
+        CHECK(cands[0].predMv[1] == ((5 & 0xffff) | ((0 & 0xffff) << 16)));  // stack comp_mv
+        CHECK(cands[0].compoundType == 0);
+        // Its 3 compound modes.
+        CHECK(cands[1].compoundType == 1);
+        CHECK(cands[2].compoundType == 3);
+        CHECK(cands[3].compoundType == 2);
+        // NEW_NEARESTMV: mv0 = sb_me_mv[list0][0] = (20, 5), mv1 = stack comp.
+        CHECK(cands[4].mode == l16_rdo::NEW_NEARESTMV_PM);
+        CHECK(cands[4].mv[0] == ((20 & 0xffff) | ((5 & 0xffff) << 16)));
+        CHECK(cands[4].mv[1] == ((5 & 0xffff) | ((0 & 0xffff) << 16)));
+        CHECK(cands[4].predMv[0] == ((4 & 0xffff) | (((-2) & 0xffff) << 16)));
+        // NEW_NEARMV(0): mv0 = (20,5), mv1 = nearmv[1] = stack[12][1].comp_mv.
+        CHECK(cands[8].mode == l16_rdo::NEW_NEARMV_PM);
+        CHECK(cands[8].mv[1] == ((7 & 0xffff) | ((1 & 0xffff) << 16)));
+        CHECK(cands[8].predMv[0] == ((6 & 0xffff) | (((-4) & 0xffff) << 16)));
+        // NEAR_NEWMV(0): mv0 = nearmv[0] = stack[12][1].this_mv, mv1 = ME mv.
+        CHECK(cands[16].mode == l16_rdo::NEAR_NEWMV_PM);
+        CHECK(cands[16].mv[0] == ((6 & 0xffff) | (((-4) & 0xffff) << 16)));
+        CHECK(cands[16].mv[1] == ((30 & 0xffff) | ((6 & 0xffff) << 16)));  // sb_me_mv[list1][1]
+        CHECK(cands[16].predMv[1] == ((7 & 0xffff) | ((1 & 0xffff) << 16)));
+        // The cmp_store resets happened (the last write cleared both).
+        CHECK(cs.pred0Cnt == 0);
+        CHECK(cs.pred1Cnt == 0);
+        // The oracle agreement.
+        InterInjectedCandidate oc[64];
+        poisonArray(oc, 64);
+        std::uint32_t ocnt = 0;
+        l16_rdo::InjectedMvCarrier oinj = {};
+        l16_rdo::CmpStore ocs = cmpStore;
+        ocnt = Oracle::run(oc, ocnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows, &meResults, 0, 0, 1, true,
+                           ocs, compCtrls, l16_rdo::BLOCK_8X8, pruning, filtering, oinj);
+        CHECK(ocnt == 24);
+        for (std::uint32_t i = 0; i < 24; i++) {
+            CHECK(cands[i].mode == oc[i].mode);
+            CHECK(cands[i].mv[0] == oc[i].mv[0]);
+            CHECK(cands[i].mv[1] == oc[i].mv[1]);
+            CHECK(cands[i].drlIndex == oc[i].drlIndex);
+        }
+    }
+
+    // Fixture B: level 2 - only NN + NEW_NEAREST (+ compounds) = 8.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectNewNearestNewCombCandidates(cands, &cnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults, 0, 0, 2, true, cmpStore, compCtrls, l16_rdo::BLOCK_8X8,
+                                          pruning, filtering, injected);
+        CHECK(cnt == 8);
+        CHECK(cands[4].mode == l16_rdo::NEW_NEARESTMV_PM);
+        CHECK(cands[5].compoundType == 1);
+        CHECK(cands[6].compoundType == 3);
+        CHECK(cands[7].compoundType == 2);
+        CHECK(cands[8].mode == kPoison);  // the level-2 cut
+    }
+
+    // Fixture C: me data missing for list1 -> NN and NEAR_NEW skipped; the
+    // NEW_NEAREST and NEW_NEAR families (gated on list0 data) survive.
+    {
+        std::uint8_t totalMeIdx1[2] = {1, 0};
+        l16_rdo::MeSbResults meResults1;
+        meResults1.totalMeCandidateIndex = totalMeIdx1;
+        meResults1.meCandidateArray = meCands;  // only the list-0 entry
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectNewNearestNewCombCandidates(cands, &cnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults1, 0, 0, 1, false, cmpStore, compCtrls,
+                                          l16_rdo::BLOCK_8X8, pruning, filtering, injected);
+        // NEW_NEAREST (1) + NEW_NEAR x2 = 3 (no compounds, do flag off).
+        CHECK(cnt == 3);
+        CHECK(cands[0].mode == l16_rdo::NEW_NEARESTMV_PM);
+        CHECK(cands[1].mode == l16_rdo::NEW_NEARMV_PM);
+        CHECK(cands[2].mode == l16_rdo::NEW_NEARMV_PM);
+        CHECK(cands[2].drlIndex == 1);
+    }
+
+    // Fixture D: the duplicate suppression - pre-load the NN pair.
+    {
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injected.injectedMvCount = 1;
+        injected.injectedRefTypes[0] = 12;
+        injected.injectedMvs[0][0] = (4 & 0xffff) | (((-2) & 0xffff) << 16);
+        injected.injectedMvs[0][1] = (30 & 0xffff) | ((6 & 0xffff) << 16);
+        injectNewNearestNewCombCandidates(cands, &cnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults, 0, 0, 1, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8,
+                                          pruning, filtering, injected);
+        CHECK(cnt == 5);  // NN killed: NEW_NEAREST + 2 NEW_NEAR + 2 NEAR_NEW
+        CHECK(cands[0].mode == l16_rdo::NEW_NEARESTMV_PM);
+    }
+
+    // Fixture E: the NRST_NEW_NEAR_GROUP gate - filtering[3][1][0] = 0 kills
+    // the whole ref pair (list 1 = ALTREF2's list).
+    {
+        l16_rdo::RefPruningCtrls p = pruning;
+        l16_rdo::RefFilteringRes f;
+        makePassEverything(p, f);
+        p.enabled = 1;
+        std::memset(f, 0, sizeof(f));
+        for (int g = 0; g < TOT_INTER_GROUP; g++)
+            for (int l = 0; l < MAX_NUM_OF_REF_PIC_LIST; l++)
+                for (int d = 0; d < REF_LIST_MAX_DEPTH; d++)
+                    f[g][l][d].doRef = 1;
+        f[3][1][1].doRef = 0;
+        InterInjectedCandidate cands[64];
+        poisonArray(cands, 64);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectNewNearestNewCombCandidates(cands, &cnt, 64, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults, 0, 0, 1, false, cmpStore, compCtrls, l16_rdo::BLOCK_8X8,
+                                          p, f, injected);
+        CHECK(cnt == 0);
+    }
+
+    // Fixture F: the cap.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        l16_rdo::InjectedMvCarrier injected = {};
+        injectNewNearestNewCombCandidates(cands, &cnt, 5, refTypes, 1, stack, refMvCount, sbMeMvRows,
+                                          &meResults, 0, 0, 1, true, cmpStore, compCtrls, l16_rdo::BLOCK_8X8,
+                                          pruning, filtering, injected);
+        CHECK(cnt == 4);  // INC stops at 4 (4+1 < 5 once)
+        // inj_comp_modes adds no bookkeeping (it records no injected mvs) -
+        // only the 6 base candidates grew the carrier.
+        CHECK(injected.injectedMvCount == 6);
+    }
+}

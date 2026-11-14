@@ -17,6 +17,7 @@
 //          (+ the :843-845 refinement tables)
 //   A4E-4  bipred_3x3_candidates_injection  mode_decision.c:1202-1355
 //   A4E-5  inject_mvp_candidates_ii         mode_decision.c:1520-1693
+//   A4E-6  inject_new_nearest_new_comb_candidates mode_decision.c:1695-1908
 #pragma once
 
 #include <cstdint>
@@ -42,6 +43,9 @@ constexpr std::uint8_t kBi3x3GroupInj = 2;
 // The A4E-5 group: NRST_NEAR_GROUP = 4 (md_process.h:65-80 order); the
 // :1540/:1616 MIN(TOT_INTER_GROUP - 1, NRST_NEAR_GROUP) folds to 4.
 constexpr std::uint8_t kNrstNearGroupInj = 4;
+// The A4E-6 group: NRST_NEW_NEAR_GROUP = 3 (md_process.h:65-80 order); the
+// :1712 MIN(TOT_INTER_GROUP - 1, NRST_NEW_NEAR_GROUP) folds to 3.
+constexpr std::uint8_t kNrstNewNearGroupInj = 3;
 // BI_PRED (definitions.h:1891) - the PredDirection enum's third value; the
 // _MD suffix keeps the landed macro space clean.
 constexpr std::uint8_t BI_PRED_MD = 2;
@@ -246,5 +250,28 @@ void injectMvpCandidatesIi(InterInjectedCandidate* candArray, std::uint32_t* can
                            const InjCompCtrls& compCtrls, BlockSize bsize, const std::uint8_t* wmSampleInfoNum,
                            const InjNsCtrls& nsCtrls, InjNsWalls& nsWalls, const RefPruningCtrls& pruning,
                            const RefFilteringRes filtering, InjectedMvCarrier& injected);
+
+// ---------------------------------------------------------------------------
+// A4E-6: inject_new_nearest_new_comb_candidates (mode_decision.c:1695-1908).
+// ---------------------------------------------------------------------------
+
+// inject_new_nearest_new_comb_candidates (:1695-1908). Walls threaded per
+// the campaign pattern: the ref-type walk + the ref_mv_stack/ref_mv_count
+// pair, ctx->sb_me_mv as the two list rows, me_results + the two offsets
+// (the is_me_data_present gates are real through the landed MD1 twin), the
+// new_nearest_near_comb_injection level, inter_comp_ctrls.
+// do_nearest_near_new with the cmp_store reset (:1755-1756/:1801-1802/
+// :1848-1849/:1893-1894), the nested inj_comp_modes through the landed
+// A4E-1 twin, the NRST_NEW_NEAR_GROUP (= 3, md_process.h:65-80 order;
+// the :1712 MIN folds to 3) pruning gates, and the injected-mv bookkeeping
+// through the landed carrier.
+void injectNewNearestNewCombCandidates(
+    InterInjectedCandidate* candArray, std::uint32_t* candTotCnt, std::uint32_t maxCanCount,
+    const MvReferenceFrame* refFrameTypeArr, std::uint32_t totRefFrameTypes,
+    const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+    const std::uint8_t* refMvCount, const Mv* const sbMeMv[2], const MeSbResults* meResults,
+    std::uint32_t meBlockOffset, std::uint32_t meCandOffset, std::uint8_t newNearestNearCombInjection,
+    bool doNearestNearNew, CmpStore& cmpStore, const InjCompCtrls& compCtrls, BlockSize bsize,
+    const RefPruningCtrls& pruning, const RefFilteringRes filtering, InjectedMvCarrier& injected);
 
 }  // namespace l16_rdo
