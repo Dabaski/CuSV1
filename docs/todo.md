@@ -2713,6 +2713,51 @@ A0. SLICE-LEVEL STATE (the live register)
 |    19/19 (278.30/278.37/278.31 s); the campaign-close 274.92 s run was
 |    a lucky pass over the latent fixtures.
 
+- [x] **A9E (2026-11-14, the rate-control driver remainder)**: twenty
+|    slices ported the remaining pure / carrier-able rate-control
+|    surface into rc_arith.{h,cpp} - 1,493 nb measured (the per-slice
+|    totals correct three commit-message figures: S11 76 -> 69, S12
+|    67 -> 57, S13 113 -> 109 - re-measured spans). Coverage-only: the
+|    printed coverage number does not move until the areas file is
+|    re-judged (this campaign did not touch coverage_areas.txt by
+|    brief); no conformance movement, the GATE re-verified 885,347 B /
+|    427 lines, byte-identical. Slices: S1 pass2 tails (same_pred
+|    :226-237 + gf_group_rate_assingment :475-510 +
+|    svt_aom_process_rc_stat :847-879, 72); S2 initial_rc LAD tails
+|    (get_lad_q_size + push_to_lad_queue, 25; print_lad_queue +
+|    irc_send_picture_out parked named); S3 rc_process percentage trio
+|    (:65-142, 68 - the A9D rcInitFrameStats park resolves); S4 the TPL
+|    r0-boost driver (:611-648, 40) + the six pick-q weight tables; S5
+|    vbr_rate_correction + av1_set_target_rate (:649-688, 35); S6 the
+|    interval-param restore/store family (:689-778, 83;
+|    reset_fpf_position folded); S7 the CBR active-best walk
+|    (:807-894 + :1263-1281, 102); S8 rc_pick_q_and_bounds_no_stats_
+|    cbr (:1002-1065, 58); S9 the two-pass qdelta + the GF/ARF
+|    active-best (:1066-1126, 55); S10 the org adjuster + get_q
+|    (:1127-1186, 56); S11 rc_pick_q_and_bounds (:1187-1262, 69); S12
+|    svt_av1_rc_calc_qindex_rate_control (:1282-1348, 57); S13
+|    crf_assign_max_rate (rc_crf_cqp.c :44-156, 109); S14 the crf
+|    qdelta + adjuster (:157-192, 31; the (0 - 2) literal finding
+|    pinned); S15 crf_qindex_calc (:193-370, 163; the CONST_SQRT2
+|    quirk named dead-by-construction); S16 non_base_boost +
+|    cqp_qindex_calc (:371-462, 85; the TUNE_CQP_CHROMA_SSIM #if arm
+|    parked); S17 svt_av1_rc_calc_qindex_crf_cqp (:463-581, 107); S18
+|    capped_crf_reencode + coded_frames_stat_calc (:582-781, 175; THE
+|    recodeLoopUpdateQ park resolves; the max/min_bit_actual_per_gop
+|    block is the reference's own #if DEBUG_RC_CAP_LOG, parked); S19
+|    the rc_aq.c TPL wall resolves (sb_setup_lambda :453-504 +
+|    sb_qp_derivation_tpl_la :511-548, 80; the A9D Wave A 85-nb park
+|    note resolves); S20 svt_av1_rc_process_rate_allocation
+|    (:779-806, 23; the stat_file_mutex pair parked named). 20
+|    mutations (M1-M20) captured failing and reverted (survive-then-
+|    sharpen cycles: M7 the strictly-closer tie-break, M9 the 0.08
+|    double boundary, M11 the worst-pull formula, M16 the offset cap,
+|    M17 the TUNE_IQ ramp). NOT PORTED (named): rc_process.c
+|    free_private_data_list + rate_control_context_dctor (the
+|    allocation walls), the rate_control_kernel /
+|    initial_rate_control_kernel shells. ctest l15_rc 273/273 cases;
+|    full suite 19/19 (293.80 s) at the close.
+
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
 ------------------------------------------------------------
