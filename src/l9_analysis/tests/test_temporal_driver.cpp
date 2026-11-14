@@ -651,6 +651,7 @@ TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance")
     using analysis::variance32x16;
     using analysis::variance32x32;
     using analysis::variance64x32;
+    using analysis::variance32x16;
     using analysis::variance64x64;
     using analysis::temporal::variance8x8TwoBuf;
     using analysis::temporal::variance16x16TwoBuf;
@@ -1172,6 +1173,8 @@ TEST_CASE("l9 temporal tfSegAccStep accumulation and completion gate") {
     CHECK(done2 == true);
 }
 
+
+
 // A11E-S11a: the tf-strength chain (temporal_filtering.c:2665-2815). The
 // RC carries are diff-verified against the reference files parsed at test
 // time (the RC1 runtime diff-verify pattern; the PAIRED-METRIC CAVEAT:
@@ -1443,6 +1446,8 @@ TEST_CASE("l9 temporal tf8x8SubPelSearch sixteen-quadrant walk") {
     CHECK(ctx.tf8x8BlockError[47] == 0ull);
 }
 
+
+
 // A11E-S8: the inter-prediction drivers (:2102-2424) over the interpred
 // seam. The recorder snapshots each call's resolved inputs; the split
 // recursion is enumerated over all flag combinations.
@@ -1487,6 +1492,223 @@ struct IpRecorder {
 
 }  // namespace
 
+// A11E-S11b: produce_temporally_filtered_pic's block loop
+// (:2816-3166). The integration fixture: a 64x64 picture (one b64 block),
+// one past frame + the centre (the segment walk visits exactly one
+// non-centre frame), all subpel modes off, and recording seams for the ME
+// step, the unipred wall and the interpred wall. The ME stand-in seeds the
+// p_best_mv/sad carriers deterministically.
+namespace {
+
+struct MeRecorder {
+    std::vector<std::int32_t> frameIdx;
+    std::vector<std::uint32_t> rows, cols;
+    static void call(analysis::temporal::TfCtx& ctx, const analysis::temporal::TfMeStepCall& c, void* me) {
+        auto* rec = static_cast<MeRecorder*>(me);
+        rec->frameIdx.push_back(c.frameIndex);
+        rec->rows.push_back(c.blkRow);
+        rec->cols.push_back(c.blkCol);
+        // The wall's outputs, seeded deterministically (the reference's ME
+        // would fill p_best_mv*/sad).
+        ctx.pBestMv32x32[0] = (1u << 16) | 2u;
+        ctx.pBestMv32x32[1] = (1u << 16) | 2u;
+        ctx.pBestMv32x32[2] = (1u << 16) | 2u;
+        ctx.pBestMv32x32[3] = (1u << 16) | 2u;
+        ctx.pBestMv16x16[0] = (1u << 16) | 2u;
+        for (int i = 1; i < 16; ++i) ctx.pBestMv16x16[i] = (1u << 16) | 2u;
+        for (int i = 0; i < 64; ++i) ctx.pBestMv8x8[i] = (1u << 16) | 2u;
+        ctx.pBestSad32x32[0] = 400;
+        ctx.pBestSad32x32[1] = 400;
+        ctx.pBestSad32x32[2] = 400;
+        ctx.pBestSad32x32[3] = 400;
+        ctx.pBestSad64x64 = 1700;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("l9 temporal produceTemporallyFilteredPic single block walk") {
+    using namespace analysis::temporal;
+    using analysis::variance64x64;
+    using analysis::variance64x32;
+    using analysis::variance32x16;
+    // 64x64 4:2:0 picture, stride 68/36.
+    const unsigned w = 64, h = 64;
+    std::vector<std::uint8_t> picY(68 * 68), picU(36 * 36), picV(36 * 36);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) {
+            picY[r * 68 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 7) & 0xFF);
+        }
+    for (unsigned r = 0; r < 32; ++r)
+        for (unsigned c = 0; c < 32; ++c) {
+            picU[r * 36 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 50) & 0xFF);
+            picV[r * 36 + c] = static_cast<std::uint8_t>((r * 3 + c * 5 + 90) & 0xFF);
+        }
+    TfPicDesc pic{};
+    pic.yBuffer = picY.data();
+    pic.uBuffer = picU.data();
+    pic.vBuffer = picV.data();
+    pic.yStride = 68;
+    pic.uStride = 36;
+    pic.vStride = 36;
+    pic.width = 64;
+    pic.height = 64;
+    pic.border = 0;
+    std::vector<std::uint8_t> origY(picY.begin(), picY.end());  // the pre-call luma
+
+    TfPcs pcsList[2];
+    for (int i = 0; i < 2; ++i) {
+        pcsList[i].alignedWidth = 64;
+        pcsList[i].alignedHeight = 64;
+        pcsList[i].b64Size = 64;
+        pcsList[i].noiseLevelsLog1pFp16[0] = 100;
+        pcsList[i].noiseLevelsLog1pFp16[1] = 50;
+        pcsList[i].noiseLevelsLog1pFp16[2] = 50;
+        pcsList[i].ctrls.chromaLvl = 1;
+        pcsList[i].ctrls.subSamplingShift = 1;
+        pcsList[i].ctrls.refFrameFactor = 1;
+        pcsList[i].ctrls.halfPelMode = 0;
+        pcsList[i].ctrls.quarterPelMode = 0;
+        pcsList[i].ctrls.eightPelMode = 0;
+        pcsList[i].ctrls.enable8x8Pred = false;
+        pcsList[i].ctrls.usePred64x64OnlyTh = 0;
+        pcsList[i].ctrls.predError32x32Th = 0;  // always the split-search path
+        pcsList[i].ctrls.useZzBasedFilter = 0;
+        pcsList[i].ctrls.use8bitSubpel = 0;
+        pcsList[i].pastAltrefNframes = 1;
+        pcsList[i].futureAltrefNframes = 0;
+        pcsList[i].tfSegmentsColumnCount = 1;
+        pcsList[i].tfSegmentsRowCount = 1;
+        pcsList[i].tfSegmentsTotalCount = 1;
+        pcsList[i].sliceType = 1;  // I_SLICE
+        pcsList[i].enhancedUnscaledPic = &pic;
+        pcsList[i].tfAhdErrorToCentral = 0;  // gates off
+        pcsList[i].tfAvgAhdError = 0;
+        pcsList[i].tfAvgLuma = 7;
+        pcsList[i].avgLuma = 7;
+        for (int rw = 0; rw < 4; ++rw)
+            for (int rh = 0; rh < 4; ++rh) pcsList[i].averageIntensityPerRegion[rw][rh] = 100;
+    }
+    TfPicDesc* list[2] = {&pic, &pic};
+
+    TfCtx ctx{};
+    ctx.ctrls = pcsList[1].ctrls;
+    ctx.tfChroma = 1;
+    // The strength chain ran: set a decay so the planewise weights land
+    // in the exp table's sensitive band (divisor = decay >> 10 = 1024).
+    ctx.tfDecayFactorFp16[0] = 1048576;
+    ctx.tfDecayFactorFp16[1] = 1048576;
+    ctx.tfDecayFactorFp16[2] = 1048576;
+    ctx.tfMvDistTh = 450;
+
+    TfProduceIn in{};
+    in.pcsList = pcsList;
+    in.pcsListCount = 2;
+    in.listInputPicturePtr = list;
+    in.listCount = 2;
+    in.indexCenter = 1;
+    in.noiseLevelsLog1pFp16 = pcsList[1].noiseLevelsLog1pFp16;
+    in.segmentIndex = 0;
+    in.isHighbd = false;
+    in.ssX = 1;
+    in.ssY = 1;
+    in.regionsPerWidth = 4;   // 1x1 trips the reference's own (14*n)/16
+    in.regionsPerHeight = 4;  // == 0 threshold quirk and skips everything
+    in.encoderBitDepth = 8;
+
+    std::vector<std::uint8_t> predictor(kBlkPels * 3, 0);
+    // The pred buffer sits 5 below the source: a pred at 0 saturates the
+    // exp weight table (expfTabFp16[112]*1000 >> 16 == 0) and an exact
+    // pred rounds back to the source under OD_DIVU; -5 at decay 1<<20
+    // (weight ~731) moves the rounded average strictly below the source.
+    for (unsigned r = 0; r < 64; ++r)
+        for (unsigned c = 0; c < 64; ++c) {
+            const unsigned v = picY[r * 68 + c];
+            predictor[r * 64 + c] = static_cast<std::uint8_t>(v > 5 ? v - 5 : 0);
+        }
+    for (unsigned r = 0; r < 32; ++r)
+        for (unsigned c = 0; c < 32; ++c) {
+            const unsigned u = picU[r * 36 + c];
+            const unsigned v = picV[r * 36 + c];
+            predictor[kBlkPels + r * 32 + c] = static_cast<std::uint8_t>(u > 5 ? u - 5 : 0);
+            predictor[2 * kBlkPels + r * 32 + c] = static_cast<std::uint8_t>(v > 5 ? v - 5 : 0);
+        }
+    std::vector<std::uint32_t> accumulator(kBlkPels * 3, 0);
+    std::vector<std::uint16_t> counter(kBlkPels * 3, 0);
+
+    MeRecorder meRec;
+    CallRecorder upRec;
+    IpRecorder ipRec;
+
+    produceTemporallyFilteredPic(ctx, in, MeRecorder::call, &meRec, CallRecorder::call, &upRec,
+                                 IpRecorder::call, &ipRec, predictor.data(), nullptr, accumulator.data(),
+                                 counter.data());
+
+    // The segment walk: exactly ONE non-centre frame (frame 0, segment 0).
+    REQUIRE(meRec.frameIdx.size() == 1);
+    CHECK(meRec.frameIdx[0] == 0);
+    CHECK(meRec.rows[0] == 0);
+    CHECK(meRec.cols[0] == 0);
+    // The subpel dispatch: 64x64 (call 0) + 4x 32x32 (calls 1-4); the
+    // 16x16 path is branch-dependent (asserted below).
+    REQUIRE(upRec.calls.size() >= 5);
+    CHECK(upRec.calls[0].sp.bsize == 64);
+    CHECK(upRec.calls[0].sp.puOriginX == 0);
+    CHECK(upRec.calls[0].sp.puOriginY == 0);
+    for (unsigned k = 1; k < 5; ++k) {
+        CHECK(upRec.calls[k].sp.bsize == 32);
+        CHECK(upRec.calls[k].sp.puOriginX == ((k % 2) == 1 ? 0 : 32));
+        CHECK(upRec.calls[k].sp.puOriginY == (k < 3 ? 0 : 32));
+    }
+    // The 64x64 error was seeded INT_MAX then updated by the centre
+    // candidate: it equals the mefn variance at the fixture's shift 1
+    // (BLOCK_64X32 over the doubled strides, << 1).
+    {
+        std::uint32_t sse = 0;
+        const std::uint64_t want =
+            static_cast<std::uint64_t>(variance64x32(predictor.data(), 64 << 1, origY.data(), 68 << 1, &sse)) << 1;
+        CHECK(ctx.tf64x64BlockError == want);
+    }
+    // usePred64x64OnlyTh = 0 -> the else path ran; compute the SECOND
+    // branch from the landed instances (the reference's own :3030-3031
+    // condition over the four 32x32 centre errors).
+    std::uint64_t sum32x32 = 0;
+    for (unsigned idx = 0; idx < 4; ++idx) {
+        const std::uint32_t px = (idx & 1) * 32, py = (idx >> 1) * 32;
+        std::uint32_t sse = 0;
+        sum32x32 += static_cast<std::uint64_t>(
+                        variance32x16(predictor.data() + py * 64 + px, 64 << 1, origY.data() + py * 68 + px, 68 << 1, &sse))
+            << 1;
+    }
+    const bool took64Inter = (ctx.tf64x64BlockError * 14 < sum32x32 * 16) && (ctx.tf64x64BlockError < (1ull << 18));
+    if (took64Inter) {
+        // The 64x64 inter + convert path: ONE interpred call, the 32x32
+        // mvs/errors converted from the 64x64 pair.
+        REQUIRE(ipRec.calls.size() == 1);
+        CHECK(ipRec.calls[0].bsizeGeom == 0);
+        for (int i = 0; i < 4; ++i) {
+            CHECK(ctx.tf32x32MvX[i] == ctx.tf64x64MvX);
+            CHECK(ctx.tf32x32MvY[i] == ctx.tf64x64MvY);
+        }
+    } else {
+        // The 16x16 subpel path: 16 more unipred calls (bsize 16).
+        REQUIRE(upRec.calls.size() == 21);
+        for (unsigned k = 5; k < 21; ++k) CHECK(upRec.calls[k].sp.bsize == 16);
+        CHECK(ipRec.calls.size() >= 4);
+    }
+    // The block-plane-wise apply ran (count entries carry the planewise
+    // weights).
+    CHECK(counter[0] != 0);
+    // The final filtered output: the centre block was REPLACED by the
+    // weighted average - with pred = src - 2 the output luma sum is
+    // strictly below the source's.
+    std::uint32_t srcSum = 0, outSum = 0;
+    for (unsigned i = 0; i < 64; ++i) {
+        srcSum += origY[i];
+        outSum += picY[i];
+    }
+    CHECK(outSum < srcSum);
+}
 TEST_CASE("l9 temporal tf64x64InterPrediction single MULTITAP_SHARP call") {
     using namespace analysis::temporal;
     CpFixture fx(false);

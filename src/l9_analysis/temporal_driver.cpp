@@ -700,6 +700,311 @@ void tfStrengthCalculation(TfCtx& meCtx, const TfStrengthIn& in, const std::int3
     }
 }
 
+// temporal_filtering.c:2594-3166, 1:1 over the carriers (the ME step and
+// the predictor allocation parked; see temporal_driver.h).
+void produceTemporallyFilteredPic(TfCtx& meCtx, const TfProduceIn& in, TfMeStepFn meStep, void* meStepCtx,
+                                  TfUnipredFn unipred, void* unipredCtx, TfInterpredFn interpred,
+                                  void* interpredCtx, std::uint8_t* predictor, std::uint16_t* predictor16bit,
+                                  std::uint32_t* accumulator, std::uint16_t* counter) {
+    std::uint32_t* accum[kMaxPlanes] = {accumulator, accumulator + kBlkPels, accumulator + (kBlkPels << 1)};
+    std::uint16_t* count[kMaxPlanes] = {counter, counter + kBlkPels, counter + (kBlkPels << 1)};
+
+    const TfPcs& centrePcs = in.pcsList[in.indexCenter];
+    const TfPicDesc& inputPicture = *in.listInputPicturePtr[in.indexCenter];
+    const bool isHighbd = in.isHighbd;
+
+    // pred[MAX_PLANES] (the reference's ADD_OFFSET_OR_NULL on the
+    // caller-owned predictor).
+    const std::uint8_t* predArr[kMaxPlanes] = {predictor, predictor + kBlkPels, predictor + (kBlkPels << 1)};
+    const std::uint16_t* pred16Arr[kMaxPlanes] = {predictor16bit, predictor16bit + kBlkPels,
+                                                  predictor16bit + (kBlkPels << 1)};
+    const int encoderBitDepth = in.encoderBitDepth;
+
+    // chroma subsampling
+    const std::uint32_t ssX = in.ssX;
+    const std::uint32_t ssY = in.ssY;
+    const std::uint16_t blkWidthCh = static_cast<std::uint16_t>(kTfBw >> ssX);
+    const std::uint16_t blkHeightCh = static_cast<std::uint16_t>(kTfBh >> ssY);
+
+    const std::uint32_t blkCols = (static_cast<std::uint32_t>(inputPicture.width) + kTfBw - 1) / kTfBw;
+    const std::uint32_t blkRows = (static_cast<std::uint32_t>(inputPicture.height) + kTfBh - 1) / kTfBh;
+
+    std::uint32_t stride[kMaxPlanes] = {inputPicture.yStride, inputPicture.uStride, inputPicture.vStride};
+    std::uint32_t stridePred[kMaxPlanes] = {kTfBw, blkWidthCh, blkWidthCh};
+    std::uint32_t xSegIdx;
+    std::uint32_t ySegIdx;
+    const std::uint32_t pictureWidthInB64 = blkCols;
+    const std::uint32_t pictureHeightInB64 = blkRows;
+    // SEGMENT_CONVERT_IDX_TO_XY (av1_common.h:25-28): y = index / width;
+    // x = index - y * width. SEGMENT_START/END_IDX (:29-:30).
+    ySegIdx = static_cast<std::uint32_t>(in.segmentIndex) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    xSegIdx = static_cast<std::uint32_t>(in.segmentIndex) -
+        ySegIdx * static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t xB64StartIdx =
+        (xSegIdx * pictureWidthInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t xB64EndIdx =
+        ((xSegIdx + 1) * pictureWidthInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsColumnCount);
+    const std::uint32_t yB64StartIdx =
+        (ySegIdx * pictureHeightInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsRowCount);
+    const std::uint32_t yB64EndIdx =
+        ((ySegIdx + 1) * pictureHeightInB64) / static_cast<std::uint32_t>(centrePcs.tfSegmentsRowCount);
+
+    // first position of the frame buffer according to the index center
+    std::uint8_t* srcCenterPtrStart[kMaxPlanes] = {inputPicture.yBuffer, inputPicture.uBuffer, inputPicture.vBuffer};
+
+    std::uint16_t* altrefBufferHighbdStart[kMaxPlanes] = {
+        centrePcs.altrefBufferHighbd[0] != nullptr
+            ? centrePcs.altrefBufferHighbd[0] +
+            static_cast<std::uint32_t>(inputPicture.border) * inputPicture.yStride + inputPicture.border
+            : nullptr,
+        centrePcs.altrefBufferHighbd[1] != nullptr
+            ? centrePcs.altrefBufferHighbd[1] + (inputPicture.border >> ssY) * inputPicture.uStride +
+            (inputPicture.border >> ssX)
+            : nullptr,
+        centrePcs.altrefBufferHighbd[2] != nullptr
+            ? centrePcs.altrefBufferHighbd[2] + (inputPicture.border >> ssY) * inputPicture.vStride +
+            (inputPicture.border >> ssX)
+            : nullptr,
+    };
+
+    for (std::uint32_t blkRow = yB64StartIdx; blkRow < yB64EndIdx; blkRow++) {
+        for (std::uint32_t blkCol = xB64StartIdx; blkCol < xB64EndIdx; blkCol++) {
+            const int blkYSrcOffset =
+                static_cast<int>(blkCol * kTfBw) + static_cast<int>(blkRow * kTfBh) * static_cast<int>(stride[0]);
+            const int blkChSrcOffset = static_cast<int>(blkCol * blkWidthCh) +
+                static_cast<int>(blkRow * blkHeightCh) * static_cast<int>(stride[1]);
+
+            // reset accumulator and count
+            std::memset(accumulator, 0, kBlkPels * kMaxPlanes * sizeof(accumulator[0]));
+            std::memset(counter, 0, kBlkPels * kMaxPlanes * sizeof(counter[0]));
+
+            const std::uint8_t* srcCenterPtr[kMaxPlanes] = {nullptr, nullptr, nullptr};
+            std::uint16_t* altrefBufferHighbdPtr[kMaxPlanes] = {nullptr, nullptr, nullptr};
+            // Prep 8bit source if 8bit content or using 8bit for subpel
+            if (!isHighbd || meCtx.ctrls.use8bitSubpel) {
+                srcCenterPtr[0] = srcCenterPtrStart[0] + blkYSrcOffset;
+                if (meCtx.tfChroma) {
+                    srcCenterPtr[1] = srcCenterPtrStart[1] + blkChSrcOffset;
+                    srcCenterPtr[2] = srcCenterPtrStart[2] + blkChSrcOffset;
+                }
+            }
+
+            if (isHighbd) {
+                altrefBufferHighbdPtr[0] = altrefBufferHighbdStart[0] + blkYSrcOffset;
+                if (meCtx.tfChroma) {
+                    altrefBufferHighbdPtr[1] = altrefBufferHighbdStart[1] + blkChSrcOffset;
+                    altrefBufferHighbdPtr[2] = altrefBufferHighbdStart[2] + blkChSrcOffset;
+                }
+            }
+
+            if (!isHighbd) {
+                applyFilteringCentral(meCtx.tfChroma != 0, srcCenterPtr, accum, count, kTfBw, kTfBh, ssX, ssY,
+                                      static_cast<std::uint16_t>(stride[0]));
+            } else {
+                applyFilteringCentralHbd(meCtx.tfChroma != 0,
+                                         reinterpret_cast<const std::uint16_t* const*>(altrefBufferHighbdPtr), accum,
+                                         count, kTfBw, kTfBh, ssX, ssY, static_cast<std::uint16_t>(stride[0]));
+            }
+
+            // 1st segment: past pics - from closest to farthest
+            // 2nd segment: current pic
+            // 3rd segment: future pics - from closest to farthest
+
+            const int startFrameIndex[3] = {0, centrePcs.pastAltrefNframes,
+                                            static_cast<int>(centrePcs.pastAltrefNframes) + 1};
+
+            const int endFrameIndex[3] = {static_cast<int>(centrePcs.pastAltrefNframes) - 1,
+                                          centrePcs.pastAltrefNframes,
+                                          static_cast<int>(centrePcs.pastAltrefNframes + centrePcs.futureAltrefNframes)};
+
+            for (int segmentIdx = 0; segmentIdx < 3; segmentIdx++) {
+                for (int frameIndex = startFrameIndex[segmentIdx];
+                     frameIndex <= endFrameIndex[segmentIdx];
+                     frameIndex = frameIndex + static_cast<int>(meCtx.ctrls.refFrameFactor)) {
+                    // Use ahd-error to central/avg to identify/skip outlier ref-frame(s)
+                    if (frameIndex != in.indexCenter) {
+                        const std::uint32_t lowAhdErr =
+                            static_cast<std::uint32_t>(centrePcs.alignedWidth) * centrePcs.alignedHeight;
+                        const std::uint8_t th = (centrePcs.sliceType == 1 /*I_SLICE*/) ? 20 : 40;
+                        if (in.pcsList[frameIndex].tfAhdErrorToCentral > lowAhdErr &&
+                            ((int)((static_cast<int>(in.pcsList[frameIndex].tfAhdErrorToCentral) -
+                                    static_cast<int>(centrePcs.tfAvgAhdError)) *
+                                   100)) >
+                                (th * static_cast<int>(centrePcs.tfAvgAhdError))) {
+                            continue;
+                        }
+
+                        std::uint32_t brightChangeRegionCnt = 0;
+                        for (std::uint32_t regionInPictureWidthIndex = 0;
+                             regionInPictureWidthIndex < in.regionsPerWidth;
+                             regionInPictureWidthIndex++) {  // loop over horizontal regions
+                            for (std::uint32_t regionInPictureHeightIndex = 0;
+                                 regionInPictureHeightIndex < in.regionsPerHeight;
+                                 regionInPictureHeightIndex++) {  // loop over vertical regions
+
+                                if (std::abs(static_cast<int>(in.pcsList[frameIndex].averageIntensityPerRegion
+                                                                  [regionInPictureWidthIndex]
+                                                                  [regionInPictureHeightIndex]) -
+                                             static_cast<int>(centrePcs.averageIntensityPerRegion
+                                                                  [regionInPictureWidthIndex]
+                                                                  [regionInPictureHeightIndex])) > 2 &&
+                                    in.pcsList[frameIndex].avgLuma != centrePcs.tfAvgLuma) {
+                                    brightChangeRegionCnt++;
+                                }
+                            }
+                        }
+                        if (brightChangeRegionCnt >=
+                            ((14 * in.regionsPerWidth * in.regionsPerHeight) / 16)) {
+                            continue;
+                        }
+                    }
+                    // ------------
+                    // Step 1: motion estimation + compensation
+                    // ------------
+                    meCtx.tfFrameIndex = frameIndex;
+                    meCtx.tfIndexCenter = in.indexCenter;
+                    if (frameIndex != in.indexCenter) {
+                        // [PARKED WALL: create_me_context_and_picture_control
+                        // + the me_ds_ref_array plumbing + the tf_*_th sets
+                        // + set_hme_search_params_mctf(ctx, 0) +
+                        // svt_aom_motion_estimation_b64,
+                        // temporal_filtering.c:2915-2948.]
+                        TfMeStepCall meCall;
+                        meCall.frameIndex = frameIndex;
+                        meCall.blkRow = blkRow;
+                        meCall.blkCol = blkCol;
+                        meStep(meCtx, meCall, meStepCtx);
+
+                        const int subpelBitDepth =
+                            meCtx.ctrls.use8bitSubpel ? 8 /*EB_EIGHT_BIT*/ : encoderBitDepth;
+                        if (meCtx.ctrls.usePred64x64OnlyTh &&
+                            (meCtx.ctrls.usePred64x64OnlyTh == static_cast<std::uint8_t>(~0) ||
+                             tfUse64x64Pred(meCtx.pBestSad32x32, meCtx.pBestSad64x64,
+                                            meCtx.ctrls.usePred64x64OnlyTh) != 0)) {
+                            tf64x64SubPelSearch(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                                *in.listInputPicturePtr[frameIndex], unipred, unipredCtx, predArr,
+                                                pred16Arr, stridePred, srcCenterPtr, altrefBufferHighbdPtr, stride,
+                                                static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                static_cast<std::uint32_t>(blkRow) * kTfBh, ssX, subpelBitDepth);
+
+                            // Perform MC using the information acquired using the ME step
+                            tf64x64InterPrediction(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                                   *in.listInputPicturePtr[frameIndex], interpred, interpredCtx,
+                                                   predArr, pred16Arr, static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                   static_cast<std::uint32_t>(blkRow) * kTfBh, ssX, encoderBitDepth);
+                            convert64x64InfoTo32x32Info(
+                                meCtx.ctrls.subSamplingShift, meCtx.tf64x64MvX, meCtx.tf64x64MvY,
+                                meCtx.tf32x32MvX, meCtx.tf32x32MvY, meCtx.tf32x32BlockSplitFlag,
+                                &meCtx.tf16x16BlockSplitFlag[0][0], meCtx.tf32x32BlockError, predArr, pred16Arr,
+                                stridePred, srcCenterPtr, altrefBufferHighbdPtr, stride, isHighbd);
+                        } else {
+                            // 64x64 Sub-Pel search
+                            tf64x64SubPelSearch(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                                *in.listInputPicturePtr[frameIndex], unipred, unipredCtx, predArr,
+                                                pred16Arr, stridePred, srcCenterPtr, altrefBufferHighbdPtr, stride,
+                                                static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                static_cast<std::uint32_t>(blkRow) * kTfBh, ssX, subpelBitDepth);
+
+                            // 32x32 Sub-Pel search
+                            for (int blockRow = 0; blockRow < 2; blockRow++) {
+                                for (int blockCol = 0; blockCol < 2; blockCol++) {
+                                    meCtx.idx32x32 = static_cast<std::uint32_t>(blockCol + (blockRow << 1));
+
+                                    tf32x32SubPelSearch(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                                        *in.listInputPicturePtr[frameIndex], unipred, unipredCtx,
+                                                        predArr, pred16Arr, stridePred, srcCenterPtr,
+                                                        altrefBufferHighbdPtr, stride,
+                                                        static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                        static_cast<std::uint32_t>(blkRow) * kTfBh, ssX,
+                                                        subpelBitDepth);
+                                }
+                            }
+
+                            const std::uint64_t sum32x32BlockError = meCtx.tf32x32BlockError[0] +
+                                meCtx.tf32x32BlockError[1] + meCtx.tf32x32BlockError[2] +
+                                meCtx.tf32x32BlockError[3];
+                            if ((meCtx.tf64x64BlockError * 14 < sum32x32BlockError * 16) &&
+                                meCtx.tf64x64BlockError < (1ull << 18)) {
+                                tf64x64InterPrediction(meCtx, in.pcsList[frameIndex], in.pcsList[frameIndex],
+                                                       *in.listInputPicturePtr[frameIndex], interpred, interpredCtx,
+                                                       predArr, pred16Arr,
+                                                       static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                       static_cast<std::uint32_t>(blkRow) * kTfBh, ssX,
+                                                       encoderBitDepth);
+                                convert64x64InfoTo32x32Info(
+                                    meCtx.ctrls.subSamplingShift, meCtx.tf64x64MvX, meCtx.tf64x64MvY,
+                                    meCtx.tf32x32MvX, meCtx.tf32x32MvY, meCtx.tf32x32BlockSplitFlag,
+                                    &meCtx.tf16x16BlockSplitFlag[0][0], meCtx.tf32x32BlockError, predArr, pred16Arr,
+                                    stridePred, srcCenterPtr, altrefBufferHighbdPtr, stride, isHighbd);
+                            } else {
+                                // 16x16 Sub-Pel search, and 32x32 partitioning
+                                for (int blockRow = 0; blockRow < 2; blockRow++) {
+                                    for (int blockCol = 0; blockCol < 2; blockCol++) {
+                                        meCtx.idx32x32 = static_cast<std::uint32_t>(blockCol + (blockRow << 1));
+                                        if (meCtx.tf32x32BlockError[meCtx.idx32x32] <
+                                            meCtx.ctrls.predError32x32Th) {
+                                            meCtx.tf32x32BlockSplitFlag[meCtx.idx32x32] = 0;
+                                            std::memset(&meCtx.tf16x16BlockSplitFlag[meCtx.idx32x32][0], 0,
+                                                        sizeof(meCtx.tf16x16BlockSplitFlag[meCtx.idx32x32][0]) * 4);
+                                        } else {
+                                            tf16x16SubPelSearch(meCtx, in.pcsList[frameIndex],
+                                                                in.pcsList[frameIndex],
+                                                                *in.listInputPicturePtr[frameIndex], unipred, unipredCtx,
+                                                                predArr, pred16Arr, stridePred, srcCenterPtr,
+                                                                altrefBufferHighbdPtr, stride,
+                                                                static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                                static_cast<std::uint32_t>(blkRow) * kTfBh, ssX,
+                                                                subpelBitDepth);
+
+                                            if (meCtx.ctrls.enable8x8Pred) {
+                                                tf8x8SubPelSearch(meCtx, in.pcsList[frameIndex],
+                                                                  in.pcsList[frameIndex],
+                                                                  *in.listInputPicturePtr[frameIndex], unipred,
+                                                                  unipredCtx, predArr, pred16Arr, stridePred,
+                                                                  srcCenterPtr, altrefBufferHighbdPtr, stride,
+                                                                  static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                                  static_cast<std::uint32_t>(blkRow) * kTfBh, ssX,
+                                                                  subpelBitDepth);
+                                            }
+
+                                            // Derive tf_32x32_block_split_flag
+                                            deriveTf32x32BlockSplitFlag(meCtx);
+                                        }
+                                        // Perform MC using the information acquired using the ME step
+                                        tf32x32InterPrediction(meCtx, in.pcsList[frameIndex],
+                                                               in.pcsList[frameIndex],
+                                                               *in.listInputPicturePtr[frameIndex], interpred,
+                                                               interpredCtx, predArr, pred16Arr,
+                                                               static_cast<std::uint32_t>(blkCol) * kTfBw,
+                                                               static_cast<std::uint32_t>(blkRow) * kTfBh, ssX,
+                                                               encoderBitDepth);
+                                    }
+                                }
+                            }
+                        }
+
+                        for (int blockRow = 0; blockRow < 2; blockRow++) {
+                            for (int blockCol = 0; blockCol < 2; blockCol++) {
+                                meCtx.tfBlockCol = blockCol;
+                                meCtx.tfBlockRow = blockRow;
+
+                                applyFilteringBlockPlaneWise(meCtx, blockRow, blockCol, srcCenterPtr,
+                                                             altrefBufferHighbdPtr, predArr, pred16Arr, accum,
+                                                             count, stride, stridePred, kTfBw >> 1, kTfBh >> 1, ssX,
+                                                             ssY, static_cast<std::uint32_t>(encoderBitDepth));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Normalize filter output to produce temporally filtered frame
+            getFinalFilteredPixels(meCtx.tfChroma != 0, isHighbd, srcCenterPtrStart, altrefBufferHighbdStart, accum,
+                                   count, stride, blkYSrcOffset, blkChSrcOffset, blkWidthCh, blkHeightCh);
+        }
+    }
+}
+
 // temporal_filtering.c:2102-2197, 1:1.
 void tf64x64InterPrediction(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
                             TfInterpredFn interpred, void* interpredCtx, const std::uint8_t* const* pred,

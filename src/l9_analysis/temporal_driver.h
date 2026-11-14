@@ -81,6 +81,10 @@ struct TfCtx {
     std::uint32_t pBestMv32x32[4];
     std::uint32_t pBestMv16x16[16];
     std::uint32_t pBestMv8x8[64];
+    // p_best_sad_32x32[4] / p_best_sad_64x64 (me_context.h:377-:378), the
+    // ME wall's outputs tf_use_64x64_pred reads.
+    std::uint32_t pBestSad32x32[4];
+    std::uint32_t pBestSad64x64;
 };
 
 
@@ -193,6 +197,17 @@ struct TfPcs {
     std::uint8_t pastAltrefNframes;    // pcs.h:1014
     std::uint8_t futureAltrefNframes;  // :1015
     std::int16_t tfSegmentsTotalCount;  // :1011
+    // the produce_temporally_filtered_pic ahd/bright-change gates
+    // (pcs.h:1153-:1156, :853, avg_luma).
+    std::uint32_t tfAhdErrorToCentral;  // :1153
+    std::uint32_t tfAvgAhdError;        // :1155
+    std::uint64_t tfAvgLuma;            // :1156
+    std::uint64_t avgLuma;              // pcs.h (avg_luma)
+    std::uint64_t averageIntensityPerRegion[4][4];  // :853 (MAX_NUMBER_OF_REGIONS = 4)
+    // the produce_pic segment math + slice gate
+    std::uint8_t tfSegmentsColumnCount;  // pcs.h:1012
+    std::uint8_t tfSegmentsRowCount;     // :1013
+    int sliceType;                       // I_SLICE = 1 (definitions.h:1876)
 };
 
 // BlkStruct->av1xd->mb_to_*_edge (motion_estimation.h:38-41), the four
@@ -318,6 +333,39 @@ int tfSaveBuffersDecision(bool computePsnr, bool computeSsim, int superresMode, 
 // segment finished (the mutex-walled epilogue's gate).
 bool tfSegAccStep(std::uint16_t& tempFiltSegAcc, std::int16_t tfSegmentsTotalCount, std::uint32_t& centreTotHorzBlks,
                   std::uint32_t& centreTotVertBlks, std::uint32_t meTotHorzBlks, std::uint32_t meTotVertBlks);
+
+// temporal_filtering.c:2594-3166, the produce_temporally_filtered_pic
+// carrier. The parked walls: the ME step (:2915-2948 - the
+// create_me_context_and_picture_control setup, the me_ds_ref_array
+// plumbing, svt_aom_motion_estimation_b64) threaded as the TfMeStepFn
+// seam; the EB_MALLOC predictor allocation (the buffers are
+// caller-owned); svt_aom_get_frame_update_type (S11a's carrier input).
+// The accumulator/counter arrays are caller-owned (BLK_PELS * MAX_PLANES
+// each, the reference's stack DECLARE_ALIGNED layout); the predictor
+// buffer is caller-owned (BLK_PELS * MAX_PLANES bytes or uint16s).
+struct TfProduceIn {
+    const TfPcs* pcsList;              // [index] per frame
+    std::uint32_t pcsListCount;
+    TfPicDesc* const* listInputPicturePtr;  // the S10-built list
+    std::uint32_t listCount;
+    std::uint8_t indexCenter;
+    const std::int32_t* noiseLevelsLog1pFp16;
+    std::int32_t segmentIndex;
+    bool isHighbd;
+    std::uint32_t ssX, ssY;            // scs->subsampling_x/y
+    std::uint32_t regionsPerWidth;     // scs->picture_analysis_number_of_regions_per_width
+    std::uint32_t regionsPerHeight;
+    int encoderBitDepth;               // scs->static_config.encoder_bit_depth
+};
+struct TfMeStepCall {
+    int frameIndex;
+    std::uint32_t blkRow, blkCol;
+};
+using TfMeStepFn = void (*)(TfCtx& ctx, const TfMeStepCall& call, void* meStepCtx);
+void produceTemporallyFilteredPic(TfCtx& ctx, const TfProduceIn& in, TfMeStepFn meStep, void* meStepCtx,
+                                  TfUnipredFn unipred, void* unipredCtx, TfInterpredFn interpred,
+                                  void* interpredCtx, std::uint8_t* predictor, std::uint16_t* predictor16bit,
+                                  std::uint32_t* accumulator, std::uint16_t* counter);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one
