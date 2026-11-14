@@ -1040,6 +1040,141 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
     }
 }
 
+// ---------------------------------------------------------------------------
+// RS3: the boundary-line savers (restoration.c:1492-:1589).
+// ---------------------------------------------------------------------------
+
+// extend_lines (restoration.c:1492-:1505). 1:1; the svt_aom_memset16 calls
+// are the verbatim element fill loop of svt_malloc.h:95-:102 (the helper
+// itself is cdef.cpp-local; named deviation).
+void extendLines(std::uint8_t* buf, std::int32_t width, std::int32_t height, std::int32_t stride,
+    std::int32_t extend, std::int32_t use_highbd) {
+    if (use_highbd) {
+        // The caller's stride is in BYTES (the reference passes
+        // stripe_boundary_stride << use_highbd); the extend distances are
+        // in ELEMENTS (svt_aom_memset16).
+        std::uint8_t* b = buf;
+        for (std::int32_t i = 0; i < height; ++i) {
+            std::uint16_t* buf16 = reinterpret_cast<std::uint16_t*>(b);
+            for (std::int32_t k = 0; k < extend; ++k) {
+                buf16[-extend + k] = buf16[0];
+                buf16[width + k] = buf16[width - 1];
+            }
+            b += stride;
+        }
+    } else {
+        for (std::int32_t i = 0; i < height; ++i) {
+            std::memset(buf - extend, buf[0], extend);
+            std::memset(buf + width, buf[width - 1], extend);
+            buf += stride;
+        }
+    }
+}
+
+// save_deblock_boundary_lines (restoration.c:1507-:1559). 1:1. The hbd
+// arithmetic follows the port's real-address alias: the src offsets are
+// ELEMENT strides through a uint16 view (the reference's half-pointer
+// src_stride << use_highbd byte math), and the boundary buffer offsets
+// (EXTRA << use_highbd) / (CTX * stripe * stride << use_highbd) are
+// ELEMENT offsets; the memcpy byte counts stay upscaled_width << 1.
+void saveDeblockBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe,
+    std::int32_t use_highbd, std::int32_t is_above, RestorationStripeBoundaries* boundaries,
+    UpscaleNormativeRowsFn upscale_rows) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t src_stride_eff = src_stride << use_highbd;
+    std::uint8_t* src_rows = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(src_buf) + row * src_stride)
+        : src_buf + row * src_stride_eff;
+
+    std::uint8_t* bdry_buf = is_above ? boundaries->stripe_boundary_above : boundaries->stripe_boundary_below;
+    std::uint8_t* bdry_start = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(bdry_buf) + restorationExtraHorz)
+        : bdry_buf + (restorationExtraHorz << use_highbd);
+    const std::int32_t bdry_stride = boundaries->stripe_boundary_stride << use_highbd;
+    std::uint8_t* bdry_rows = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(bdry_start) +
+                                          restorationCtxVert * stripe * boundaries->stripe_boundary_stride)
+        : bdry_start + restorationCtxVert * stripe * bdry_stride;
+
+    // There is a rare case in which a processing stripe can end 1px above the
+    // crop border. In this case, we do want to use deblocked pixels from below
+    // the stripe (hence why we ended up in this function), but instead of
+    // fetching 2 "below" rows we need to fetch one and duplicate it.
+    // This is equivalent to clamping the sample locations against the crop border
+    const std::int32_t lines_to_save = std::min(restorationCtxVert, src_height - row);
+
+    assert(lines_to_save == 1 || lines_to_save == 2);
+
+    std::int32_t upscaled_width;
+    std::int32_t line_bytes;
+
+    if (!(cm->frameWidth == cm->superresUpscaledWidth)) {
+        const std::int32_t sx = is_uv && cm->subsamplingX;
+        upscaled_width = (cm->superresUpscaledWidth + sx) >> sx;
+        line_bytes = upscaled_width << use_highbd;
+
+        upscale_rows(src_rows,
+            src_stride,
+            bdry_rows,
+            boundaries->stripe_boundary_stride,
+            lines_to_save,
+            sx,
+            cm->bitDepth,
+            use_highbd);
+    } else {
+        upscaled_width = src_width;
+        line_bytes = upscaled_width << use_highbd;
+        for (std::int32_t i = 0; i < lines_to_save; i++) {
+            std::memcpy(bdry_rows + i * bdry_stride, src_rows + i * src_stride_eff, line_bytes);
+        }
+    }
+    // If we only saved one line, then copy it into the second line buffer
+    if (lines_to_save == 1) {
+        std::memcpy(bdry_rows + bdry_stride, bdry_rows, line_bytes);
+    }
+
+    extendLines(bdry_rows, upscaled_width, restorationCtxVert, bdry_stride, restorationExtraHorz, use_highbd);
+}
+
+// save_cdef_boundary_lines (restoration.c:1561-:1589). 1:1; the same hbd
+// alias convention as the deblock saver.
+void saveCdefBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe, std::int32_t use_highbd,
+    std::int32_t is_above, RestorationStripeBoundaries* boundaries) {
+    const std::int32_t is_uv = plane > 0;
+    std::uint8_t* src_rows = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(src_buf) + row * src_stride)
+        : src_buf + (src_stride << use_highbd) * row;
+
+    std::uint8_t* bdry_buf = is_above ? boundaries->stripe_boundary_above : boundaries->stripe_boundary_below;
+    std::uint8_t* bdry_start = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(bdry_buf) + restorationExtraHorz)
+        : bdry_buf + (restorationExtraHorz << use_highbd);
+    const std::int32_t bdry_stride = boundaries->stripe_boundary_stride << use_highbd;
+    std::uint8_t* bdry_rows = use_highbd
+        ? reinterpret_cast<std::uint8_t*>(reinterpret_cast<std::uint16_t*>(bdry_start) +
+                                          restorationCtxVert * stripe * boundaries->stripe_boundary_stride)
+        : bdry_start + restorationCtxVert * stripe * bdry_stride;
+
+    // At the point where this function is called, we've already applied
+    // superres. So we don't need to extend the lines here, we can just
+    // pull directly from the topmost row of the upscaled frame.
+    const std::int32_t ss_x = is_uv && cm->subsamplingX;
+    const std::int32_t upscaled_width = (cm->frameWidth == cm->superresUpscaledWidth)
+        ? src_width
+        : (cm->superresUpscaledWidth + ss_x) >> ss_x;
+    const std::int32_t line_bytes = upscaled_width << use_highbd;
+    for (std::int32_t i = 0; i < restorationCtxVert; i++) {
+        // Copy the line at 'row' into both context lines. This is because
+        // we want to (effectively) extend the outermost row of CDEF data
+        // from this tile to produce a border, rather than using deblocked
+        // pixels from the tile above/below.
+        std::memcpy(bdry_rows + i * bdry_stride, src_rows, line_bytes);
+    }
+    extendLines(bdry_rows, upscaled_width, restorationCtxVert, bdry_stride, restorationExtraHorz, use_highbd);
+}
+
 } // namespace restoration
 
 } // namespace l10_filters

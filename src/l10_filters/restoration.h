@@ -224,11 +224,34 @@ struct Av1PixelRect {
 
 // FrameSize (av1_structs.h:269-:285), minimal carry: whole_frame_rect
 // reads ONLY frame_height and superres_upscaled_width (:58/:60); the other
-// five fields are not carried (named deviation).
+// five fields are not carried (named deviation). The RS3 savers consume
+// frame_width too (av1_superres_unscaled), threaded through SaverCm.
 struct FrameSize {
     std::uint16_t frameHeight;
     std::uint16_t superresUpscaledWidth;
 };
+
+// The threaded Av1Common surface of the boundary-line savers
+// (restoration.c:1507-:1682): the frm_size fields + the subsampling flags
+// and bit depth, one field per consumed reference field (the DeblockContext
+// pattern). frame_width == superres_upscaled_width selects the unscaled
+// branch (av1_superres_unscaled, restoration.h:300-:302).
+struct SaverCm {
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t superresUpscaledWidth;
+    std::int32_t subsamplingX;
+    std::int32_t subsamplingY;
+    std::int32_t bitDepth;
+};
+
+// The svt_av1_upscale_normative_rows call-site wall (super_res.c, the
+// resize driver - l11-walled): threaded (the A8D UpscaleNormativeRowsFn
+// precedent). (src rows pointer, src stride, dst rows pointer, dst stride,
+// lines_to_save, sx, bit_depth, use_highbd).
+using UpscaleNormativeRowsFn = void (*)(const std::uint8_t* src, std::int32_t src_stride, std::uint8_t* dst,
+    std::int32_t dst_stride, std::int32_t rows, std::int32_t sub_x, std::int32_t bit_depth,
+    std::int32_t use_highbd);
 
 // count_units_in_tile (restoration.c:71-:73): round-to-nearest division
 // (the right/bottom unit may extend to up to 150% its size), floored at 1
@@ -399,6 +422,38 @@ void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationT
     std::int32_t highbd, std::int32_t bit_depth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
     std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr,
     HighbdWienerConvolveFn highbd_convolve = nullptr);
+
+// ---------------------------------------------------------------------------
+// RS3 (A8E): the boundary-line savers (restoration.c:1492-:1589).
+// ---------------------------------------------------------------------------
+
+// extend_lines (restoration.c:1492-:1505): per row, fill the `extend`
+// columns left of col 0 with buf[0] and the columns from width with
+// buf[width-1]; the hbd branch is the svt_aom_memset16 twin (the helper is
+// cdef.cpp-local; the fill is the verbatim element loop of
+// svt_malloc.h:95-:102 - named deviation). File-local static in the
+// reference; exported for direct testability (named deviation).
+void extendLines(std::uint8_t* buf, std::int32_t width, std::int32_t height, std::int32_t stride,
+    std::int32_t extend, std::int32_t use_highbd);
+
+// svt_aom_save_deblock_boundary_lines (restoration.c:1507-:1559): save
+// min(RESTORATION_CTX_VERT, src_height - row) deblocked rows into the
+// boundary buffer at RESTORATION_CTX_VERT*stripe (+ the
+// RESTORATION_EXTRA_HORZ left offset); the single-row case duplicates it
+// into the second context line; extend_lines over the upscaled width. The
+// superres branch routes through the threaded upscale wall; the unscaled
+// branch row-copies. The Av1Common surface is threaded as SaverCm.
+void saveDeblockBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe,
+    std::int32_t use_highbd, std::int32_t is_above, RestorationStripeBoundaries* boundaries,
+    UpscaleNormativeRowsFn upscale_rows);
+
+// svt_aom_save_cdef_boundary_lines (restoration.c:1561-:1589): BOTH
+// context lines carry the single row at 'row' (the outermost row of CDEF
+// data extends the tile border), then extend_lines.
+void saveCdefBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe, std::int32_t use_highbd,
+    std::int32_t is_above, RestorationStripeBoundaries* boundaries);
 
 } // namespace restoration
 
