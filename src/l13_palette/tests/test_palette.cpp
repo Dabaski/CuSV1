@@ -697,3 +697,32 @@ TEST_CASE("fastPaletteColorIndexContext equal-score tie break drives color_idx")
     CHECK(l13_palette::fastPaletteColorIndexContext(map, 3, 1, 1, &idx) == 1);
     CHECK(idx == 0);
 }
+
+TEST_CASE("countColorsHighbd histograms rows*cols pixels over 1<<bit_depth bins") {
+    // 1:1 target: svt_av1_count_colors_highbd (pic_analysis_process.c:868-890):
+    // memset the first 1<<bit_depth bins, accumulate, then count non-zero
+    // bins. 10-bit block {500, 500, 1023, 7} -> 3 distinct, counts
+    // 500:2, 7:1, 1023:1; everything else 0.
+    const uint16_t src[] = {500, 500, 1023, 7};
+    int counts[1 << 10];
+    const int n = l13_palette::countColorsHighbd(src, 2, 2, 2, 10, counts);
+    CHECK(n == 3);
+    CHECK(counts[500] == 2);
+    CHECK(counts[7] == 1);
+    CHECK(counts[1023] == 1);
+    CHECK(counts[0] == 0);
+    CHECK(counts[255] == 0);
+}
+
+TEST_CASE("countColorsHighbd out-of-range pixel returns 0 mid-walk") {
+    // The early-return quirk (pic_analysis_process.c:877-879): a pixel >=
+    // max_pix_val returns 0 IMMEDIATELY (val_count left partially
+    // filled); the landed 8-bit count_colors has no such branch (uint8_t
+    // is always in range) - reproduced here, not unified.
+    const uint16_t src[] = {3, 3, 4, 3};
+    int counts[1 << 2] = {0};
+    const int n = l13_palette::countColorsHighbd(src, 2, 2, 2, 2, counts);
+    CHECK(n == 0);
+    CHECK(counts[3] == 2); // only the first TWO pixels were counted
+    CHECK(counts[0] == 0); // nothing else touched
+}

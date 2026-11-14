@@ -165,6 +165,30 @@ int countColors(const std::uint8_t* src, int stride, int rows, int cols, int* va
     return n;
 }
 
+// svt_av1_count_colors_highbd (pic_analysis_process.c:868-890).
+int countColorsHighbd(const std::uint16_t* src, int stride, int rows, int cols, int bitDepth, int* valCount) {
+    assert(bitDepth <= 12);
+    const int max_pix_val = 1 << bitDepth;
+    std::memset(valCount, 0, max_pix_val * sizeof(valCount[0]));
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const int this_val = src[r * stride + c];
+            assert(this_val < max_pix_val);
+            if (this_val >= max_pix_val) {
+                return 0;
+            }
+            ++valCount[this_val];
+        }
+    }
+    int n = 0;
+    for (int i = 0; i < max_pix_val; ++i) {
+        if (valCount[i]) {
+            ++n;
+        }
+    }
+    return n;
+}
+
 namespace {
 
 // calc_dist, the AV1_K_MEANS_DIM = 1 instantiation (k_means_template.h:

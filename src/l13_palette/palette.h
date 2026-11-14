@@ -110,6 +110,13 @@ int paletteColorCostY(const std::uint16_t* paletteColors, std::uint16_t* colorCa
 // 1 << 12, palette.c:405).
 int countColors(const std::uint8_t* src, int stride, int rows, int cols, int* valCount);
 
+// svt_av1_count_colors_highbd (pic_analysis_process.c:868-890; declared
+// at palette.c:328): the bit_depth-parameterized twin. QUIRK pinned 1:1:
+// a pixel >= (1 << bit_depth) returns 0 IMMEDIATELY (the 8-bit twin has
+// no such branch - uint8_t is always in range), leaving val_count
+// partially filled.
+int countColorsHighbd(const std::uint16_t* src, int stride, int rows, int cols, int bitDepth, int* valCount);
+
 // k_means_template.h, the AV1_K_MEANS_DIM = 1 instantiation (included at
 // palette.c:55-57). calc_indices (:33-45): indices[i] = argmin over the k
 // centroids of the dim-1 squared distance; the update is STRICTLY
