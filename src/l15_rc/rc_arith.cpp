@@ -4286,6 +4286,31 @@ void storeExtendedGroup(LadPcsView& head, const LadQueueCarrier& queue, std::uin
     }
 }
 
+// ---- A9E: initial_rc_process.c (the LAD queue tails) ----
+
+// get_lad_q_size (initial_rc_process.c:103-116): verbatim; the ++idx walk
+// has no OUT_Q_ADVANCE wrap (the reference's own shape, pinned).
+std::uint32_t getLadQSize(const LadQueueCarrier& queue, std::uint32_t head) {
+    std::uint32_t size = 0;
+    std::uint32_t idx = head;
+    const LadPcsView* queueEntry = queue.cirBuf[idx];
+    while (queueEntry != NULL) {
+        queueEntry = queue.cirBuf[++idx];
+        size++;
+    }
+    return size;
+}
+
+// push_to_lad_queue (initial_rc_process.c:137-149): verbatim minus the
+// NDEBUG-dropped assert and the SVT_ERROR print (the reference's own else
+// arm stores nothing either).
+void pushToLadQueue(LadPcsView* pcs, const LadQueueCarrier& queue) {
+    const std::uint32_t entryIdx = pcs->decodeOrder % queue.cirBufSize;
+    if (queue.cirBuf[entryIdx] == NULL) {
+        queue.cirBuf[entryIdx] = pcs;
+    }
+}
+
 // process_lad_queue (initial_rc_process.c:527-636): verbatim; the parked
 // call sites are named in the header.
 void processLadQueue(LadQueueCarrier& queue, std::uint32_t& queueHead, bool passThru, int headLadMg,

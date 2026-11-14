@@ -903,6 +903,7 @@ struct LadPcsView : TplGroupPicView {
     bool delayedIntra;            // svt_aom_is_delayed_intra twin threaded
     bool tplParamsReady;          // pcs->tpl_params_ready (written)
     bool endOfSequenceRegion;     // pcs->end_of_sequence_region (written)
+    std::uint32_t decodeOrder;    // pcs->decode_order (A9E: the LAD push key)
     TplControlsCarrier tplCtrls;  // the member's own tpl_ctrls (written)
 };
 
@@ -913,6 +914,22 @@ struct LadQueueCarrier {
     LadPcsView** cirBuf;       // cir_buf (an array of nullable pcs pointers)
     std::uint32_t cirBufSize;  // cir_buf_size
 };
+
+// ---- A9E: initial_rc_process.c (the LAD queue tails) ----
+
+// get_lad_q_size (initial_rc_process.c:103-116): verbatim INCLUDING the
+// walk's own quirk - idx starts at the head and the while loop
+// PRE-increments, so the head entry itself is never counted and the reads
+// run head+1, head+2, ... with NO OUT_Q_ADVANCE wrap, stopping at the
+// first NULL (the fixture-pinned observation). PARKED (named):
+// print_lad_queue (:117-136, the SVT_LOG debug dump).
+std::uint32_t getLadQSize(const LadQueueCarrier& queue, std::uint32_t head);
+
+// push_to_lad_queue (initial_rc_process.c:137-149): verbatim minus the
+// NDEBUG-dropped svt_aom_assert_err and the SVT_ERROR print (the log wall
+// - the reference's own else arm stores nothing either, which is the
+// behavior pinned). entry_idx = decode_order % cir_buf_size.
+void pushToLadQueue(LadPcsView* pcs, const LadQueueCarrier& queue);
 
 // OUT_Q_ADVANCE (definitions.h:63): ((h) == (size) - 1) ? 0 : (h) + 1.
 std::uint32_t outQAdvance(std::uint32_t h, std::uint32_t size);
