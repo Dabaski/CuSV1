@@ -580,15 +580,20 @@ extern const std::uint8_t miSizeHigh[22];
 
 // The walker's read surface of MbModeInfo (the AMVP1 carrier precedent):
 // is_neighbor_overlappable (inter_prediction.h:242-:244) reads
-// block_mi.ref_frame[0] > INTRA_FRAME; the step reads bsize.
+// block_mi.ref_frame[0] > INTRA_FRAME; the step reads bsize. A3G4 adds the
+// mv[0] + interp_filters reads the OBMC build/blend visitors consume
+// (additive fields; the A3E aggregate-init call sites stay valid).
 struct ObmcNbMi {
     std::int32_t refFrame0;
     std::uint8_t bsize;
+    Mv mv0;                  // block_mi.mv[0]
+    std::uint32_t interpFilters; // block_mi.interp_filters
 };
 
 // The walker's read surface of MacroBlockD: the mi pointer INTO the grid,
 // the row stride, the block extent in mi units, and the availability
-// flags.
+// flags. A3G4 adds the mutable bsize + mb_to_*_edge surface the OBMC
+// drivers adjust and the single predictors clamp against.
 struct ObmcXd {
     const ObmcNbMi* mi;
     int miStride;
@@ -596,6 +601,11 @@ struct ObmcXd {
     int n4H;
     int upAvailable;
     int leftAvailable;
+    int bsize;
+    std::int32_t mbToLeftEdge;
+    std::int32_t mbToRightEdge;
+    std::int32_t mbToTopEdge;
+    std::int32_t mbToBottomEdge;
 };
 
 // overlappable_nb_visitor_t, enc_inter_prediction.c:709-:710 (the xd/nb
