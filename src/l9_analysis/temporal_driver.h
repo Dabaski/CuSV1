@@ -111,6 +111,63 @@ extern const std::uint32_t tab16x16[16];
 // motion_estimation.h:87-94 CARRY: the 8x8 Z-order MV index of 8x8 pu.
 extern const std::uint32_t tab8x8[64];
 
+// TF_SUBPEL_SEARCH_PARAMS (temporal_filtering.h:102-119), verbatim fields.
+struct TfSubpelSearchParams {
+    std::uint8_t subpelPelMode;       // :103
+    std::int16_t xd;                  // :104
+    std::int16_t yd;                  // :105
+    std::int16_t mvX;                 // :106
+    std::int16_t mvY;                 // :107
+    std::uint32_t interpFilters;      // :108
+    std::uint16_t puOriginX;          // :109
+    std::uint16_t puOriginY;          // :110
+    std::uint16_t localOriginX;       // :111
+    std::uint16_t localOriginY;       // :112
+    std::uint32_t bsize;              // :113
+    std::uint8_t isHighbd;            // :114
+    std::uint8_t encoderBitDepth;     // :115
+    std::uint8_t subsamplingShift;    // :116
+    std::uint32_t idxX;               // :117
+    std::uint32_t idxY;               // :118
+};
+
+// The PARKED WALL behind check_position's prediction step:
+// svt_aom_simple_luma_unipred (enc_inter_prediction.c:2682,
+// enc_inter_prediction.h:35 - the A3 inter-prediction surface, not landed).
+// The injection seam carries exactly the reference call's resolved inputs;
+// the reference's scs/sf_identity/blk_ptr/pic_ptr_ref/prediction_ptr walls
+// stay in the caller's closure.
+struct TfUnipredCall {
+    const TfSubpelSearchParams* sp;  // interp filters / origins / bsize / bit depth
+    std::int16_t mvX;                // mv.x = tf_sp_param->mv_x + xd (:1456)
+    std::int16_t mvY;                // mv.y = tf_sp_param->mv_y + yd (:1457)
+    std::uint8_t subsamplingClip;    // xd == 0 && yd == 0 ? subsampling_shift : 0 (:1473)
+};
+using TfUnipredFn = void (*)(const TfUnipredCall& call, void* unipredCtx);
+
+// temporal_filtering.c:1431-1529: 1:1 port of svt_check_position over the
+// carrier. The early gates (:1436-1452), the candidate mv (:1455-1457), the
+// unipred wall call, the bsize->variance-geometry mapping (:1475-1491, the
+// fn_ptr->vf dispatch as direct calls - the MC1 convention; l9 cannot link
+// l6's mefnVf so the 8-bit table is the landed analysis:: VAR instances and
+// the hbd table the landed svt_psnr.c HIGHBD_VAR instances), the doubled
+// strides at subsampling (:1501-1505), and the strict-< best update
+// (:1524-1528).
+void checkPosition(TfCtx& ctx, TfSubpelSearchParams* sp, TfUnipredFn unipred, void* unipredCtx,
+                   const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
+                   const std::uint32_t* stridePred, const std::uint8_t* const* src,
+                   const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
+                   std::int16_t* bestMvX, std::int16_t* bestMvY);
+
+// C_DEFAULT/variance.c:184-190 VAR(W, H) carries at the two geometries the
+// landed analysis:: surface covers only in the offs-folded single-buffer
+// shape (variance16x16(src, stride, sse)); the checkPosition dispatch needs
+// the GENERAL two-buffer form. Same macro body as the PU1 instances.
+std::uint32_t variance16x16TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
+                                  std::uint32_t* sse);
+std::uint32_t variance8x8TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
+                                std::uint32_t* sse);
+
 // temporal_filtering.c:3589-3619: 1:1 port of
 // svt_estimate_noise_highbd_fp16_c (the uint16 twin of the landed
 // vmafEstimateNoiseFp16; bd is threaded; the edge/smooth gating constants

@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "analysis.h"
+
 namespace analysis {
 namespace temporal {
 
@@ -26,7 +28,132 @@ int tfRoundPowerOfTwo(int value, int n) {
     return n > 0 ? (value + (1 << (n - 1))) >> n : value;
 }
 
+// svt_aom_mefn_ptr (av1me.h:69) folded to the checkPosition dispatch - the
+// fn_ptr->vf dispatch as direct calls (the MC1 convention; l9 cannot link
+// l6's mefnVf so the table is the landed analysis:: VAR instances plus the
+// two-buffer 16x16/8x8 carries). Index order mirrors the bsize mapping in
+// checkPosition.
+using TfVarianceFn = std::uint32_t (*)(const std::uint8_t*, int, const std::uint8_t*, int, std::uint32_t*);
+enum TfVarGeom { kVar64x64 = 0, kVar64x32, kVar32x32, kVar32x16, kVar16x16, kVar16x8, kVar8x8, kVar8x4 };
+
+const TfVarianceFn kTfMefnVf[8] = {
+    variance64x64,  variance64x32,  variance32x32,  variance32x16,
+    variance16x16TwoBuf, variance16x8, variance8x8TwoBuf, variance8x4,
+};
+
+// svt_aom_mefn_ptr's vf_hbd_10 column: the landed svt_psnr.c HIGHBD_VAR
+// instances.
+using TfVarianceFn16 = std::uint32_t (*)(const std::uint16_t*, int, const std::uint16_t*, int, std::uint32_t*);
+const TfVarianceFn16 kTfMefnVfHbd10[8] = {
+    highbd10Var64x64, highbd10Var64x32, highbd10Var32x32, highbd10Var32x16,
+    highbd10Var16x16, highbd10Var16x8,  highbd10Var8x8,   highbd10Var8x4,
+};
+
 }  // namespace
+
+// C_DEFAULT/variance.c:184-190 VAR(W, H) carries at the two geometries the
+// landed surface covers only in the offs-folded shape.
+std::uint32_t variance16x16TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
+                                  std::uint32_t* sse) {
+    int sum;
+    varianceCore(a, aStride, b, bStride, 16, 16, sse, &sum);
+    const std::int64_t var = static_cast<std::int64_t>(*sse) - (static_cast<std::int64_t>(sum) * sum) / (16 * 16);
+    return (var >= 0) ? static_cast<std::uint32_t>(var) : 0;
+}
+
+std::uint32_t variance8x8TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
+                                std::uint32_t* sse) {
+    int sum;
+    varianceCore(a, aStride, b, bStride, 8, 8, sse, &sum);
+    const std::int64_t var = static_cast<std::int64_t>(*sse) - (static_cast<std::int64_t>(sum) * sum) / (8 * 8);
+    return (var >= 0) ? static_cast<std::uint32_t>(var) : 0;
+}
+
+// temporal_filtering.c:1431-1529, 1:1.
+void checkPosition(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn unipred, void* unipredCtx,
+                   const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
+                   const std::uint32_t* stridePred, const std::uint8_t* const* src,
+                   const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
+                   std::int16_t* bestMvX, std::int16_t* bestMvY) {
+    if (tfSpParam->subpelPelMode >= 2 && tfSpParam->xd != 0 && tfSpParam->yd != 0) {
+        return;
+    }
+
+    // If the best distortion is already 0, the new point cannot beat it, so
+    // no need to test
+    if (*bestDist == 0) {
+        return;
+    }
+
+    // If previously checked position is good enough then quit
+    if (meCtx.tfSubpelEarlyExitTh) {
+        std::uint64_t dist = *bestDist;
+        if (dist < ((static_cast<std::uint64_t>(tfSpParam->bsize) * tfSpParam->bsize) * meCtx.tfSubpelEarlyExitTh)
+                << tfSpParam->isHighbd) {
+            return;
+        }
+    }
+
+    TfUnipredCall call;
+    call.sp = tfSpParam;
+    call.mvX = static_cast<std::int16_t>(tfSpParam->mvX + tfSpParam->xd);
+    call.mvY = static_cast<std::int16_t>(tfSpParam->mvY + tfSpParam->yd);
+    call.subsamplingClip =
+        (tfSpParam->xd == 0 && tfSpParam->yd == 0) ? tfSpParam->subsamplingShift : 0;
+    unipred(call, unipredCtx);
+
+    TfVarGeom varGeom = kVar64x64;
+    switch (tfSpParam->bsize) {
+    case 64:
+        varGeom = tfSpParam->subsamplingShift ? kVar64x32 : kVar64x64;
+        break;
+    case 32:
+        varGeom = tfSpParam->subsamplingShift ? kVar32x16 : kVar32x32;
+        break;
+    case 16:
+        varGeom = tfSpParam->subsamplingShift ? kVar16x8 : kVar16x16;
+        break;
+    case 8:
+        varGeom = tfSpParam->subsamplingShift ? kVar8x4 : kVar8x8;
+        break;
+    default:
+        varGeom = kVar64x64;  // the reference's assert(0) branch - unreachable
+        break;
+    }
+    std::uint64_t distortion;
+    if (!tfSpParam->isHighbd) {
+        const std::uint8_t* predYPtr =
+            pred[0] + static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxY * stridePred[0] +
+            static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxX;
+        const std::uint8_t* srcYPtr =
+            src[0] + static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxY * strideSrc[0] +
+            static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxX;
+        std::uint32_t sse;
+        distortion = static_cast<std::uint64_t>(kTfMefnVf[varGeom](
+            predYPtr, static_cast<int>(stridePred[0] << tfSpParam->subsamplingShift), srcYPtr,
+            static_cast<int>(strideSrc[0] << tfSpParam->subsamplingShift), &sse))
+            << tfSpParam->subsamplingShift;
+    } else {
+        const std::uint16_t* predYPtr =
+            pred16bit[0] + static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxY * stridePred[0] +
+            static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxX;
+        const std::uint16_t* srcYPtr =
+            src16bit[0] + static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxY * strideSrc[0] +
+            static_cast<std::size_t>(tfSpParam->bsize) * tfSpParam->idxX;
+        std::uint32_t sse;
+        distortion = static_cast<std::uint64_t>(kTfMefnVfHbd10[varGeom](
+            predYPtr, static_cast<int>(stridePred[0] << tfSpParam->subsamplingShift), srcYPtr,
+            static_cast<int>(strideSrc[0] << tfSpParam->subsamplingShift), &sse))
+            << tfSpParam->subsamplingShift;
+    }
+
+    // If the new point is better than the old, update MV and distortion
+    if (distortion < *bestDist) {
+        *bestDist = distortion;
+        *bestMvX = call.mvX;
+        *bestMvY = call.mvY;
+    }
+}
 
 // temporal_filtering.c:3589-3619, 1:1. EDGE_THRESHOLD 50 / SMOOTH_THRESHOLD
 // 16 / SQRT_PI_BY_2_FP16 82137 (temporal_filtering.h:19-21).

@@ -6,6 +6,9 @@
 
 #include "temporal_driver.h"
 #include "temporal_filter.h"
+#include "analysis.h"
+
+#include <cstring>
 
 // A11E-S2: derive_tf_32x32_block_split_flag (temporal_filtering.c:152-202)
 // over the TfCtx carrier. The oracle is a SECOND INDEPENDENT TRANSCRIPTION
@@ -461,4 +464,279 @@ TEST_CASE("l9 temporal estimateNoiseHighbdFp16 bd-8 equality and tiny-plane bran
     // Too few smooth pels -> -65536 (the reference's :3613-3615).
     std::vector<std::uint16_t> tiny(4 * 4, 128);
     CHECK(estimateNoiseHighbdFp16(tiny.data(), 4, 4, 4, 10) == -65536);
+}
+
+// A11E-S5: svt_check_position (temporal_filtering.c:1431-1529) over the
+// carrier. The recording unipred callback stands in for the parked wall
+// (svt_aom_simple_luma_unipred, enc_inter_prediction.c:2682) and gives the
+// caller a hook to WRITE the predicted block; the distortion half is checked
+// against the landed variance instances called DIRECTLY with the same
+// pointers/strides.
+namespace {
+
+// 64x64 pred (stride 64) + 64x64 src (stride 68) with content that makes
+// each variance geometry produce a distinct value.
+struct CpFixture {
+    std::vector<std::uint8_t> predY;
+    std::vector<std::uint8_t> srcY;
+    std::vector<std::uint16_t> predY16;
+    std::vector<std::uint16_t> srcY16;
+    std::uint32_t stridePred[3] = {64, 32, 32};
+    std::uint32_t strideSrc[3] = {68, 36, 36};
+    const std::uint8_t* pred[3];
+    const std::uint16_t* pred16[3];
+    const std::uint8_t* src[3];
+    const std::uint16_t* src16[3];
+
+    explicit CpFixture(bool hbd) {
+        predY.resize(64 * 64);
+        srcY.resize(68 * 66);
+        for (unsigned r = 0; r < 64; ++r)
+            for (unsigned c = 0; c < 64; ++c) {
+                predY[r * 64 + c] = static_cast<std::uint8_t>((r + c + 3) & 0xFF);
+                srcY[r * 68 + c] = static_cast<std::uint8_t>((r * 2 + c + 11) & 0xFF);
+            }
+        if (hbd) {
+            predY16.resize(64 * 64);
+            srcY16.resize(68 * 66);
+            for (unsigned r = 0; r < 64; ++r)
+                for (unsigned c = 0; c < 64; ++c) {
+                    predY16[r * 64 + c] = static_cast<std::uint16_t>(300 + ((r + c + 3) & 0x3F));
+                    srcY16[r * 68 + c] = static_cast<std::uint16_t>(300 + ((r * 2 + c + 11) & 0x3F));
+                }
+            pred16[0] = predY16.data();
+            pred16[1] = pred16[2] = predY16.data();
+            src16[0] = srcY16.data();
+            src16[1] = src16[2] = srcY16.data();
+            pred[0] = pred[1] = pred[2] = predY.data();
+            src[0] = src[1] = src[2] = srcY.data();
+        } else {
+            pred[0] = pred[1] = pred[2] = predY.data();
+            src[0] = src[1] = src[2] = srcY.data();
+        }
+    }
+};
+
+// The recording wall: appends the resolved mv and clip; writes nothing.
+struct UnipredRecorder {
+    std::vector<std::int16_t> mvXs, mvYs;
+    std::vector<std::uint8_t> clips;
+    static void call(const analysis::temporal::TfUnipredCall& c, void* ctx) {
+        auto* rec = static_cast<UnipredRecorder*>(ctx);
+        rec->mvXs.push_back(c.mvX);
+        rec->mvYs.push_back(c.mvY);
+        rec->clips.push_back(c.subsamplingClip);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("l9 temporal checkPosition gates fire before the wall") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::checkPosition;
+    CpFixture fx(false);
+    UnipredRecorder rec;
+    TfCtx ctx{};
+
+    // (a) subpel_pel_mode >= 2 with a diagonal candidate: the reference's
+    // :1436-1438 early return.
+    TfSubpelSearchParams sp{};
+    sp.subpelPelMode = 2;
+    sp.xd = -1;
+    sp.yd = 1;
+    sp.bsize = 64;
+    std::uint64_t bestDist = 1000;
+    std::int16_t bestMvX = 7, bestMvY = -9;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    CHECK(rec.mvXs.empty());
+    CHECK(bestDist == 1000);
+
+    // (b) best_dist == 0 cannot be beaten: :1441-1443.
+    sp.subpelPelMode = 1;
+    bestDist = 0;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    CHECK(rec.mvXs.empty());
+    CHECK(bestDist == 0);
+
+    // (c) the subpel early-exit: dist < (bsize^2 * th) << is_highbd.
+    // bsize 64: 4096 * 2 = 8192; bestDist 8000 -> return.
+    ctx.tfSubpelEarlyExitTh = 2;
+    sp.subpelPelMode = 1;
+    sp.xd = 0;
+    sp.yd = 0;
+    bestDist = 8000;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    CHECK(rec.mvXs.empty());
+    CHECK(bestDist == 8000);
+
+    // (d) same threshold, dist at the bound: the search proceeds.
+    bestDist = 8192;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    REQUIRE(rec.mvXs.size() == 1);
+    CHECK(rec.mvXs[0] == 0);
+    CHECK(rec.mvYs[0] == 0);
+    CHECK(rec.clips[0] == 0);  // xd == 0 && yd == 0 -> subsampling_shift = 0
+    // (e) the tie: probe the candidate's exact distortion, then re-offer it
+    // as bestDist - the strict-< update must keep the OLD mv.
+    std::uint64_t probe = ~0ull;
+    std::int16_t px = 0, py = 0;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &probe, &px, &py);
+    const std::uint64_t candDist = probe;
+    REQUIRE(candDist != ~0ull);
+    bestDist = candDist;
+    bestMvX = 7;
+    bestMvY = -9;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    CHECK(bestMvX == 7);
+    CHECK(bestMvY == -9);
+    CHECK(bestDist == candDist);
+}
+
+TEST_CASE("l9 temporal checkPosition mv resolution clip and strict improvement") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::checkPosition;
+    CpFixture fx(false);
+    UnipredRecorder rec;
+    TfCtx ctx{};
+    ctx.tfSubpelEarlyExitTh = 0;  // the gate off
+
+    TfSubpelSearchParams sp{};
+    sp.subpelPelMode = 1;
+    sp.mvX = 41;
+    sp.mvY = -13;
+    sp.xd = -2;
+    sp.yd = 2;
+    sp.bsize = 64;
+    sp.subsamplingShift = 1;
+    std::uint64_t bestDist = ~0ull;
+    std::int16_t bestMvX = 0, bestMvY = 0;
+    // Seed a FIXED distortion via the wall stand-in: the caller writes the
+    // pred block; the recorder here only records, so the distortion comes
+    // from the fixture's pred/src - deterministic.
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    REQUIRE(rec.mvXs.size() == 1);
+    CHECK(rec.mvXs[0] == 39);   // mv_x + xd
+    CHECK(rec.mvYs[0] == -11);  // mv_y + yd
+    CHECK(rec.clips[0] == 0);   // xd != 0 -> clip 0 even with shift 1
+    // The candidate lost (dist >= ~0 seeded MAX means it won) - check the
+    // mv bookkeeping.
+    CHECK(bestMvX == 39);
+    CHECK(bestMvY == -11);
+    CHECK(bestDist < ~0ull);
+}
+
+TEST_CASE("l9 temporal checkPosition bsize mapping selects the landed variance") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::checkPosition;
+    using analysis::variance8x4;
+    using analysis::variance16x8;
+    using analysis::variance32x16;
+    using analysis::variance32x32;
+    using analysis::variance64x32;
+    using analysis::variance64x64;
+    using analysis::temporal::variance8x8TwoBuf;
+    using analysis::temporal::variance16x16TwoBuf;
+    CpFixture fx(false);
+    UnipredRecorder rec;
+    TfCtx ctx{};
+    ctx.tfSubpelEarlyExitTh = 0;
+
+    // For each (bsize, shift) the port's distortion must equal the landed
+    // instance the reference's fn_ptr dispatch names, evaluated at the same
+    // pointers and doubled strides.
+    struct MapCase {
+        std::uint32_t bsize;
+        std::uint8_t shift;
+        std::uint32_t (*vf)(const std::uint8_t*, int, const std::uint8_t*, int, std::uint32_t*);
+    };
+    const MapCase cases[8] = {
+        {64, 0, variance64x64}, {64, 1, variance64x32}, {32, 0, variance32x32}, {32, 1, variance32x16},
+        {16, 0, variance16x16TwoBuf}, {16, 1, variance16x8},  {8, 0, variance8x8TwoBuf},    {8, 1, variance8x4},
+    };
+    for (const auto& mc : cases) {
+        TfSubpelSearchParams sp{};
+        sp.subpelPelMode = 1;
+        sp.bsize = mc.bsize;
+        sp.subsamplingShift = mc.shift;
+        std::uint64_t bestDist = ~0ull;
+        std::int16_t bestMvX = 0, bestMvY = 0;
+        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                      fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+        std::uint32_t sse = 0;
+        const std::uint8_t* predPtr = fx.pred[0] + mc.bsize * 0 * fx.stridePred[0] + mc.bsize * 0;
+        const std::uint8_t* srcPtr = fx.src[0] + mc.bsize * 0 * fx.strideSrc[0] + mc.bsize * 0;
+        std::uint64_t expect = static_cast<std::uint64_t>(mc.vf(predPtr, fx.stridePred[0] << mc.shift, srcPtr,
+                                                                fx.strideSrc[0] << mc.shift, &sse))
+            << mc.shift;
+        CHECK(bestDist == expect);
+    }
+
+    // With idx (1, 1) the pointers advance by bsize: verify one geometry at
+    // the nonzero quadrant.
+    TfSubpelSearchParams sp{};
+    sp.subpelPelMode = 1;
+    sp.bsize = 16;
+    sp.idxX = 1;
+    sp.idxY = 1;
+    std::uint64_t bestDist = ~0ull;
+    std::int16_t bestMvX = 0, bestMvY = 0;
+    checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                  fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    std::uint32_t sse = 0;
+    const std::uint8_t* predPtr = fx.pred[0] + 16 * 1 * fx.stridePred[0] + 16 * 1;
+    const std::uint8_t* srcPtr = fx.src[0] + 16 * 1 * fx.strideSrc[0] + 16 * 1;
+    std::uint64_t expect = static_cast<std::uint64_t>(variance16x16TwoBuf(predPtr, fx.stridePred[0], srcPtr,
+                                                                          fx.strideSrc[0], &sse));
+    CHECK(bestDist == expect);
+}
+
+TEST_CASE("l9 temporal checkPosition hbd dispatch matches the HIGHBD_VAR instances") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::checkPosition;
+    using analysis::temporal::highbd10Var64x64;
+    using analysis::temporal::highbd10Var64x32;
+    using analysis::temporal::highbd10Var32x32;
+    using analysis::temporal::highbd10Var32x16;
+    CpFixture fx(true);
+    UnipredRecorder rec;
+    TfCtx ctx{};
+    ctx.tfSubpelEarlyExitTh = 0;
+
+    struct MapCase {
+        std::uint32_t bsize;
+        std::uint8_t shift;
+        std::uint32_t (*vf)(const std::uint16_t*, int, const std::uint16_t*, int, std::uint32_t*);
+    };
+    const MapCase cases[4] = {
+        {64, 0, highbd10Var64x64}, {64, 1, highbd10Var64x32}, {32, 0, highbd10Var32x32}, {32, 1, highbd10Var32x16},
+    };
+    for (const auto& mc : cases) {
+        TfSubpelSearchParams sp{};
+        sp.subpelPelMode = 1;
+        sp.bsize = mc.bsize;
+        sp.subsamplingShift = mc.shift;
+        sp.isHighbd = 1;
+        std::uint64_t bestDist = ~0ull;
+        std::int16_t bestMvX = 0, bestMvY = 0;
+        checkPosition(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                      fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+        std::uint32_t sse = 0;
+        const std::uint16_t* predPtr = fx.pred16[0] + mc.bsize * 0 * fx.stridePred[0] + mc.bsize * 0;
+        const std::uint16_t* srcPtr = fx.src16[0] + mc.bsize * 0 * fx.strideSrc[0] + mc.bsize * 0;
+        std::uint64_t expect = static_cast<std::uint64_t>(mc.vf(predPtr, fx.stridePred[0] << mc.shift, srcPtr,
+                                                                fx.strideSrc[0] << mc.shift, &sse))
+            << mc.shift;
+        CHECK(bestDist == expect);
+    }
 }

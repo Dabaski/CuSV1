@@ -1041,6 +1041,75 @@ std::uint32_t highbd10Var32x16(const std::uint16_t* a, int aStride, const std::u
     return (var >= 0) ? (std::uint32_t)var : 0;
 }
 
+// A11E-S5: the remaining HIGHBD_VAR(W, H) instances (svt_psnr.c:165-186,
+// the A13 file set) the TF check_position distortion dispatch consumes -
+// verbatim macro-instance bodies, one per geometry the subpel searches use.
+std::uint32_t highbd10Var64x64(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 64, 64, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (64 * 64);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var64x32(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 64, 32, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (64 * 32);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var16x16(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                               std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 16, 16, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (16 * 16);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var16x8(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                              std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 16, 8, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (16 * 8);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var8x8(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 8, 8, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (8 * 8);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
+std::uint32_t highbd10Var8x4(const std::uint16_t* a, int aStride, const std::uint16_t* b, int bStride,
+                             std::uint32_t* sse) {
+    std::uint64_t sseLong = 0;
+    std::int64_t sumLong = 0;
+    highbd10VarCore(a, aStride, b, bStride, 8, 4, &sseLong, &sumLong);
+    *sse = (std::uint32_t)((sseLong + 8) >> 4);
+    const std::int32_t sum = (std::int32_t)((sumLong + 2) >> 2);
+    const std::int64_t var = (std::int64_t)(*sse) - ((std::int64_t)sum * sum) / (8 * 4);
+    return (var >= 0) ? (std::uint32_t)var : 0;
+}
+
 // A11D-T4: 1:1 port of convert_64x64_info_to_32x32_info
 // (temporal_filtering.c:2509-2569). The four 32x32 sub-blocks of the
 // 64x64 luma block; each block-error = fn_ptr->vf(pred, stride << shift,
