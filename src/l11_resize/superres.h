@@ -74,4 +74,14 @@ std::int32_t halfBtf(std::int32_t w0, std::int32_t in0, std::int32_t w1, std::in
 // rect_type 2 (the sqrt2 stage is dead). Consumed by analyzeHorFreq.
 void fwdDct2d16x4(const std::int16_t* input, std::uint32_t inputStride, std::int32_t* output);
 
+// A11F R2c: 1:1 port of analyze_hor_freq (resize.c:1165-:1210). The
+// pcs->enhanced_pic wall is threaded as scalars (the AMVP1 pattern): in =
+// pcs->enhanced_pic->y_buffer, yStride = ->y_stride. The transform call is
+// svt_av1_fwd_txfm2d_16x4(src16, coeff, 16, H_DCT, EB_EIGHT_BIT)
+// (resize.c:1186) - H_DCT = DCT_DCT, the specialization landed as
+// fwdDct2d16x4. DECLARE_ALIGNED(64) stacks become plain arrays (named
+// deviation - scalar paths, no alignment requirement).
+void analyzeHorFreq(const std::uint8_t* in, std::int32_t width, std::int32_t height,
+                    std::int32_t yStride, double* energy);
+
 } // namespace resize

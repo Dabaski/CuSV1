@@ -349,3 +349,95 @@ TEST_CASE("fwdDct2d16x4 matches the core recomposition oracle over a random band
         CHECK_EQ(out[i], expect[i]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// T4 (A11F R2c): analyze_hor_freq (resize.c:1165-:1210). The
+// pcs->enhanced_pic wall is threaded as scalars (in, width, height,
+// y_stride); H_DCT = DCT_DCT resolves to the landed fwdDct2d16x4.
+// Oracles: a test-side recomposition of the accumulation + the cumulative
+// fold (resize.c:1179-:1208 transcribed independently), the n == 0
+// dead-frame path (1e+20), and a hand-derived constant-frame anchor
+// (constant input -> DC-only coefficients -> zero AC energies; energy[k]
+// after the fold equals sum_{j>=k} e[j] with e[] all zero).
+// ---------------------------------------------------------------------------
+namespace {
+
+void analyzeOracle(const std::uint8_t* in, std::int32_t width, std::int32_t height,
+                   std::int32_t yStride, double* energy) {
+    std::uint64_t freqEnergy[16] = {0};
+    int32_t coeff[16 * 4];
+    int16_t src16[16 * 4];
+    int n = 0;
+    for (int i = 0; i < height - 4; i += 4) {
+        for (int j = 0; j < width - 16; j += 16) {
+            for (int ii = 0; ii < 4; ++ii) {
+                for (int jj = 0; jj < 16; ++jj) {
+                    src16[ii * 16 + jj] = in[(i + ii) * yStride + (j + jj)];
+                }
+            }
+            resize::fwdDct2d16x4(src16, 16, coeff);
+            for (int k = 1; k < 16; ++k) {
+                const std::uint64_t thisEnergy = ((std::int64_t)coeff[k] * coeff[k]) +
+                    ((std::int64_t)coeff[k + 16] * coeff[k + 16]) +
+                    ((std::int64_t)coeff[k + 32] * coeff[k + 32]) +
+                    ((std::int64_t)coeff[k + 48] * coeff[k + 48]);
+                freqEnergy[k] += (thisEnergy + 3) >> 2;  // ROUND_POWER_OF_TWO(x, 2)
+            }
+            n++;
+        }
+    }
+    if (n) {
+        for (int k = 1; k < 16; ++k) {
+            energy[k] = (double)freqEnergy[k] / n;
+        }
+        for (int k = 14; k > 0; --k) {
+            energy[k] += energy[k + 1];
+        }
+    } else {
+        for (int k = 1; k < 16; ++k) {
+            energy[k] = 1e+20;
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("analyzeHorFreq zero AC energies for a constant frame and 1e+20 for the dead frame") {
+    // 20x8: exactly one 16x4 block; constant 40 -> DC-only -> all AC 0.
+    std::vector<std::uint8_t> img(20 * 8, 40);
+    double energy[16] = {0};
+    resize::analyzeHorFreq(img.data(), 20, 8, 20, energy);
+    for (int k = 1; k < 16; ++k) {
+        CHECK(energy[k] == 0.0);
+    }
+    // width <= 16: no block -> the 1e+20 fallback.
+    std::vector<std::uint8_t> small(16 * 8, 77);
+    double energy2[16] = {0};
+    resize::analyzeHorFreq(small.data(), 16, 8, 16, energy2);
+    for (int k = 1; k < 16; ++k) {
+        CHECK(energy2[k] == 1e+20);
+    }
+    // height <= 4: same.
+    std::vector<std::uint8_t> flat(32 * 4, 9);
+    double energy3[16] = {0};
+    resize::analyzeHorFreq(flat.data(), 32, 4, 32, energy3);
+    CHECK(energy3[1] == 1e+20);
+}
+
+TEST_CASE("analyzeHorFreq matches the recomposition oracle over a random band") {
+    std::uint32_t seed = 20261118;
+    const std::int32_t width = 40, height = 24;
+    std::vector<std::uint8_t> img((std::size_t)width * height);
+    for (auto& v : img) {
+        v = (std::uint8_t)(testLcg(seed) % 256);
+    }
+    double energy[16] = {0};
+    double expect[16] = {0};
+    resize::analyzeHorFreq(img.data(), width, height, width, energy);
+    analyzeOracle(img.data(), width, height, width, expect);
+    for (int k = 1; k < 16; ++k) {
+        CHECK_EQ(energy[k], expect[k]);
+    }
+    // Non-trivial content: the energies are not all zero.
+    CHECK(expect[1] > 0.0);
+}

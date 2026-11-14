@@ -293,4 +293,54 @@ void fwdDct2d16x4(const std::int16_t* input, std::uint32_t input_stride, std::in
     }
 }
 
+// 1:1 port of analyze_hor_freq (resize.c:1165-:1210). The pcs/enhanced_pic
+// wall is threaded as scalars; the CONFIG_ENABLE_RESIZE gate is live in the
+// pinned non-RTC build (EbConfigMacros.h:237-:239). DECLARE_ALIGNED(64)
+// stacks become plain arrays (named deviation).
+void analyzeHorFreq(const std::uint8_t* in, std::int32_t width, std::int32_t height,
+                    std::int32_t y_stride, double* energy) {
+    std::uint64_t freq_energy[16] = {0};
+
+    const std::int32_t w = width;
+    const std::int32_t h = height;
+
+    std::int32_t coeff[16 * 4];
+    std::int32_t n = 0;
+
+    // All treated as 8-bit input. For 10-bit input, uses high 8 bit (pointed by input_pic->y_buffer)
+    std::int16_t src16[16 * 4];
+    for (std::int32_t i = 0; i < h - 4; i += 4) {
+        for (std::int32_t j = 0; j < w - 16; j += 16) {
+            for (std::int32_t ii = 0; ii < 4; ++ii) {
+                for (std::int32_t jj = 0; jj < 16; ++jj) {
+                    src16[ii * 16 + jj] = in[(i + ii) * y_stride + (j + jj)];
+                }
+            }
+            fwdDct2d16x4(src16, 16, coeff);
+            for (std::int32_t k = 1; k < 16; ++k) {
+                const std::uint64_t this_energy = ((std::int64_t)coeff[k] * coeff[k]) +
+                    ((std::int64_t)coeff[k + 16] * coeff[k + 16]) +
+                    ((std::int64_t)coeff[k + 32] * coeff[k + 32]) +
+                    ((std::int64_t)coeff[k + 48] * coeff[k + 48]);
+                freq_energy[k] += (this_energy + 3) >> 2;  // ROUND_POWER_OF_TWO(x, 2)
+            }
+            n++;
+        }
+    }
+
+    if (n) {
+        for (std::int32_t k = 1; k < 16; ++k) {
+            energy[k] = (double)freq_energy[k] / n;
+        }
+        // Convert to cumulative energy
+        for (std::int32_t k = 14; k > 0; --k) {
+            energy[k] += energy[k + 1];
+        }
+    } else {
+        for (std::int32_t k = 1; k < 16; ++k) {
+            energy[k] = 1e+20;
+        }
+    }
+}
+
 } // namespace resize
