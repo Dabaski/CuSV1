@@ -9,6 +9,7 @@
 // parse is the authority).
 #include <doctest.h>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -262,4 +263,131 @@ TEST_CASE("l6 cl getPredictionStructure resolves the full 6x3 domain") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// S3: svt_aom_move_blk_data (product_coding_loop.c:7131-:7172) over the
+// ClBlk / EcBlk carriers.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("l6 cl moveBlkData copies every field and gates the palette on allow_palette") {
+    cl::PaletteInfo src_pal{}, dst_pal{};
+    std::uint8_t src_map[cl::kMaxPaletteSquare], dst_map[cl::kMaxPaletteSquare];
+    std::memset(src_map, 0x5A, sizeof(src_map));
+    std::memset(dst_map, 0xA5, sizeof(dst_map));  // the poison that must be overwritten
+    src_pal.color_idx_map = src_map;
+    dst_pal.color_idx_map = dst_map;
+
+    motion::amvp::MacroBlockD src_xd{}, dst_xd{};
+    std::memset(&src_xd, 0x3C, sizeof(src_xd));
+    std::memset(&dst_xd, 0xC3, sizeof(dst_xd));  // the poison
+
+    cl::ClBlk src{};
+    src.palette_size[0] = 7;
+    src.palette_size[1] = 3;
+    src.palette_info = &src_pal;
+    for (int i = 0; i < 3 * cl::kPaletteMaxSize; ++i) src_pal.pmi.palette_colors[i] = static_cast<std::uint16_t>(100 + i);
+    for (int t = 0; t < cl::kMaxTxbCount; ++t) src.eob.y[t] = static_cast<std::uint16_t>(t + 1);
+    for (int t = 0; t < cl::kMaxTxbCountUv; ++t) {
+        src.eob.u[t] = static_cast<std::uint16_t>(10 + t);
+        src.eob.v[t] = static_cast<std::uint16_t>(20 + t);
+    }
+    for (int t = 0; t < cl::kMaxTxbCount; ++t) src.tx_type[t] = static_cast<entropy::TxType>(t % 16);
+    src.tx_type_uv = entropy::ADST_ADST;
+    src.overlappable_neighbors = 99;
+    src.qindex = 111;
+    src.av1xd = &src_xd;
+    src.inter_mode_ctx = -5;
+    src.drl_index = 2;
+    src.predmv[0].as_int = 0x12345678;
+    src.predmv[1].as_int = 0x87654321;
+    src.mds_idx = 42;
+    src.drl_ctx[0] = 1;
+    src.drl_ctx[1] = 2;
+    src.drl_ctx_near[0] = 3;
+    src.drl_ctx_near[1] = 4;
+
+    cl::EcBlk dst{};
+    dst.av1xd = &dst_xd;
+    dst.palette_info = &dst_pal;
+
+    // allow_palette live (palette_level 1, bsize 16x16 passes the
+    // bsize <= 64 && >= 8x8 gate; the l7 allowPalette is the landed twin)
+    cl::moveBlkData(1, entropy::BLOCK_16X16, src, dst);
+
+    CHECK(dst.palette_size[0] == 7);
+    CHECK(dst.palette_size[1] == 3);
+    for (int i = 0; i < 3 * cl::kPaletteMaxSize; ++i) {
+        CHECK(dst.palette_info->pmi.palette_colors[i] == src_pal.pmi.palette_colors[i]);
+    }
+    CHECK(std::memcmp(dst_map, src_map, cl::kMaxPaletteSquare) == 0);
+    for (int t = 0; t < cl::kMaxTxbCount; ++t) CHECK(dst.eob.y[t] == src.eob.y[t]);
+    for (int t = 0; t < cl::kMaxTxbCountUv; ++t) {
+        CHECK(dst.eob.u[t] == src.eob.u[t]);
+        CHECK(dst.eob.v[t] == src.eob.v[t]);
+    }
+    for (int t = 0; t < cl::kMaxTxbCount; ++t) CHECK(dst.tx_type[t] == src.tx_type[t]);
+    CHECK(dst.tx_type_uv == entropy::ADST_ADST);
+    CHECK(dst.overlappable_neighbors == 99);
+    CHECK(dst.qindex == 111);
+    // the av1xd window copy (dst non-null): the full struct memcpy
+    CHECK(std::memcmp(&dst_xd, &src_xd, sizeof(dst_xd)) == 0);
+    CHECK(dst.inter_mode_ctx == -5);
+    CHECK(dst.drl_index == 2);
+    CHECK(dst.predmv[0].as_int == 0x12345678);
+    CHECK(dst.predmv[1].as_int == 0x87654321);
+    CHECK(dst.mds_idx == 42);
+    CHECK(dst.drl_ctx[0] == 1);
+    CHECK(dst.drl_ctx[1] == 2);
+    CHECK(dst.drl_ctx_near[0] == 3);
+    CHECK(dst.drl_ctx_near[1] == 4);
+
+    // the palette gate OFF (palette_level 0): the palette write is skipped
+    cl::EcBlk dst2{};
+    dst2.palette_size[0] = 0xEE;
+    dst2.palette_info = &dst_pal;
+    cl::moveBlkData(0, entropy::BLOCK_16X16, src, dst2);
+    CHECK(dst2.palette_size[0] == 7);   // palette_size copies unconditionally
+    CHECK(dst2.palette_size[1] == 3);
+    // the color_idx_map poison survives (no palette copy fired)
+    CHECK(dst_map[0] == 0x5A);
+
+    // the size gate OFF (bsize 4x4 < BLOCK_8X8)
+    std::memset(dst_map, 0xA5, sizeof(dst_map));
+    cl::EcBlk dst3{};
+    dst3.palette_info = &dst_pal;
+    cl::moveBlkData(1, entropy::BLOCK_4X4, src, dst3);
+    CHECK(dst_map[0] == 0xA5);
+
+    // the av1xd NULL branch: no copy, no crash, the pointer stays null
+    cl::EcBlk dst4{};
+    cl::moveBlkData(0, entropy::BLOCK_16X16, src, dst4);
+    CHECK(dst4.av1xd == nullptr);
+}
+
+// update_b's only live caller shape: dst->av1xd pre-set to NULL
+// (coding_loop.c:1738) so the move fires with the copy branch dead and
+// the caller assigns the SB's own xd pointer afterwards (:1751); the
+// MD-side palette_info is always valid under a live allow_palette (the
+// md palette_mem alloc), mirrored here.
+TEST_CASE("l6 cl moveBlkData from a pre-nulled EcBlk matches the update_b shape") {
+    cl::PaletteInfo src_pal{};
+    std::uint8_t src_map[cl::kMaxPaletteSquare] = {};
+    src_pal.color_idx_map = src_map;
+    cl::ClBlk src{};
+    src.palette_info = &src_pal;
+    src.qindex = 5;
+    src.mds_idx = 9;
+    cl::PaletteInfo dst_pal{};
+    std::uint8_t dst_map[cl::kMaxPaletteSquare] = {};
+    dst_pal.color_idx_map = dst_map;
+    cl::EcBlk dst{};
+    dst.av1xd = nullptr;
+    dst.palette_info = &dst_pal;
+    cl::moveBlkData(1, entropy::BLOCK_32X32, src, dst);
+    CHECK(dst.qindex == 5);
+    CHECK(dst.mds_idx == 9);
+    CHECK(dst.av1xd == nullptr);
+    CHECK(std::memcmp(dst_map, src_map, cl::kMaxPaletteSquare) == 0);
+}
+
 

@@ -203,5 +203,103 @@ void predictionStructureCtor(PredictionStructure* pred_struct, const PredictionS
 PredictionStructure* getPredictionStructure(PredictionStructure** pred_struct_group_array,
                                             std::uint32_t pred_struct, std::uint32_t levels_of_hierarchy);
 
+// ---------------------------------------------------------------------------
+// The BlkStruct / EcBlkStruct carriers + svt_aom_move_blk_data
+// ---------------------------------------------------------------------------
+
+// The token-table counts (definitions.h:324/:325) re-exported at the cl
+// surface for the carriers and the test spans.
+using pipeline::kMaxTxbCount;
+using pipeline::kMaxTxbCountUv;
+
+// definitions.h:380 PALETTE_MAX_SIZE; :378 MAX_PALETTE_SQUARE.
+constexpr std::uint32_t kPaletteMaxSize = 8;
+constexpr std::uint32_t kMaxPaletteSquare = 64 * 64;
+
+// definitions.h:1905-:1909 PaletteModeInfo, verbatim.
+struct PaletteModeInfo {
+    std::uint16_t palette_colors[3 * kPaletteMaxSize];
+};
+
+// definitions.h:1911-:1914 PaletteInfo; color_idx_map is the
+// caller-owned [MAX_PALETTE_SQUARE] flat (the ec_rtime_alloc_palette_info
+// allocation wall threads here).
+struct PaletteInfo {
+    PaletteModeInfo pmi;
+    std::uint8_t* color_idx_map;
+};
+
+// coding_unit.h:147-:151 EobData, verbatim.
+struct EobData {
+    std::uint16_t y[kMaxTxbCount];
+    std::uint16_t u[kMaxTxbCountUv];
+    std::uint16_t v[kMaxTxbCountUv];
+};
+
+// coding_unit.h:153-:157 QuantDcData, verbatim.
+struct QuantDcData {
+    std::uint8_t y[kMaxTxbCount];
+    std::uint8_t u[kMaxTxbCountUv];
+    std::uint8_t v[kMaxTxbCountUv];
+};
+
+// coding_unit.h:159-:212 BlkStruct, the CL consumed window (the MD
+// neighbour-recon/coeff_tmp/recon_tmp buffers stay on the A4 carriers;
+// cost/full_dist stay on the MdCandBf costs). The av1xd points at the
+// l5 window carrier (the amvp convention).
+struct ClBlk {
+    motion::amvp::MacroBlockD* av1xd;
+    std::uint64_t total_rate;
+    QuantDcData quant_dc;
+    EobData eob;
+    entropy::TxType tx_type[kMaxTxbCount];
+    entropy::TxType tx_type_uv;
+    std::uint16_t y_has_coeff;
+    std::uint8_t u_has_coeff;
+    std::uint8_t v_has_coeff;
+    PaletteInfo* palette_info;
+    std::uint8_t palette_size[2];
+    BlockModeInfo block_mi;
+    Mv2 predmv[2];  // unipred MV stored in idx 0
+    std::uint32_t overlappable_neighbors;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t qindex;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+    std::uint8_t segment_id;
+    unsigned cnt_nz_coeff : 12;
+    unsigned block_has_coeff : 1;  // ec; skip coeff only (spec 6.10.11)
+};
+
+// coding_unit.h:214-:237 EcBlkStruct (the SB final_blk_arr element),
+// verbatim field set.
+struct EcBlk {
+    motion::amvp::MacroBlockD* av1xd;
+    EobData eob;
+    entropy::TxType tx_type[kMaxTxbCount];
+    entropy::TxType tx_type_uv;
+    PaletteInfo* palette_info;
+    std::uint8_t palette_size[2];
+    Mv2 predmv[2];
+    std::uint32_t overlappable_neighbors;
+    std::int16_t inter_mode_ctx;
+    std::uint16_t mds_idx;
+    std::uint8_t qindex;
+    std::uint8_t drl_index;
+    std::int8_t drl_ctx[2];
+    std::int8_t drl_ctx_near[2];
+};
+
+// svt_aom_move_blk_data (product_coding_loop.c:7131-:7172). palette_level
+// is pcs->ppcs->palette_level; bsize is ctx->blk_geom->bsize (the
+// svt_av1_allow_palette gate reads); the landed l7 allowPalette is the
+// twin. DEVIATION (named): the dst->av1xd != NULL full-MacroBlockD
+// memcpy copies the l5 window carrier (the port's MacroBlockD
+// representation); the SVT_ERROR on a null color_idx_map is the silent
+// no-op deviation (no error channel).
+void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClBlk& src, EcBlk& dst);
+
 }  // namespace cl
 }  // namespace pipeline

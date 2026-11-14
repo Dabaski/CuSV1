@@ -139,5 +139,48 @@ PredictionStructure* getPredictionStructure(PredictionStructure** pred_struct_gr
     return pred_struct_group_array[pred_struct_index];
 }
 
+// ---------------------------------------------------------------------------
+// svt_aom_move_blk_data (product_coding_loop.c:7131-:7172)
+// ---------------------------------------------------------------------------
+
+void moveBlkData(std::int32_t palette_level, entropy::BlockSize bsize, const ClBlk& src, EcBlk& dst) {
+    dst.palette_size[0] = src.palette_size[0];
+    dst.palette_size[1] = src.palette_size[1];
+    if (entropy::allowPalette(palette_level, bsize)) {
+        dst.palette_info->pmi = src.palette_info->pmi;
+        assert(dst.palette_info->color_idx_map != nullptr && "palette: Not-Enough-Memory");
+        if (dst.palette_info->color_idx_map != nullptr) {
+            std::memcpy(dst.palette_info->color_idx_map, src.palette_info->color_idx_map, kMaxPaletteSquare);
+        } else {
+            // SVT_ERROR("palette: Not-Enough-Memory\n") - the silent no-op
+            // deviation (the port has no error channel).
+        }
+    }
+
+    dst.eob = src.eob;
+    std::memcpy(dst.tx_type, src.tx_type, sizeof(src.tx_type[0]) * kMaxTxbCount);
+    dst.tx_type_uv = src.tx_type_uv;
+
+    dst.overlappable_neighbors = src.overlappable_neighbors;
+
+    dst.qindex = src.qindex;
+
+    // Don't copy if dest. is NULL
+    if (dst.av1xd != nullptr) {
+        std::memcpy(dst.av1xd, src.av1xd, sizeof(*dst.av1xd));
+    }
+
+    dst.inter_mode_ctx = src.inter_mode_ctx;
+    dst.drl_index = src.drl_index;
+
+    std::memcpy(dst.predmv, src.predmv, 2 * sizeof(dst.predmv[0]));
+
+    dst.mds_idx = src.mds_idx;
+    dst.drl_ctx[0] = src.drl_ctx[0];
+    dst.drl_ctx[1] = src.drl_ctx[1];
+    dst.drl_ctx_near[0] = src.drl_ctx_near[0];
+    dst.drl_ctx_near[1] = src.drl_ctx_near[1];
+}
+
 }  // namespace cl
 }  // namespace pipeline
