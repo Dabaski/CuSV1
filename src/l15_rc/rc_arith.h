@@ -947,6 +947,19 @@ void adjustActiveBestAndWorstQualityOrg(const PcsCarrier& pcs, RcControl& rc, co
 // floor.
 int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopass, const RcConfig& rcCfg,
          int activeWorstQuality, int activeBestQuality);
+
+// ---- A9E S11: rc_vbr_cbr.c rc_pick_q_and_bounds (:1187-1262) ----
+
+// rc_pick_q_and_bounds (:1187-1262): verbatim; the two-pass VBR picker -
+// the base-layer r0-qstep arm (kR0Weight, kQpScaleCompressWeight, the
+// landed getQIndexFromQstepRatio, the sc_class1 half, the arf_q write)
+// or the non-base arm (the pyramid level's active_best_quality weights
+// or the S9 getActiveBestQuality, then the gf/arf worst pull), the S10
+// adjust-org + get_q composition and the max-rate worst rewrite. The
+// scs walls thread (qpScaleCompressStrength, scsPasses); ref0R0 = the
+// pcs->ref_pic_r0[0][0] wall for the S9 walk.
+int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, const TwoPassCarrier& twopass,
+                     double ref0R0, int qpScaleCompressStrength, std::uint8_t scsPasses);
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust
 // factor + the base-frame div factor; the KEY arm divides AGAIN by the

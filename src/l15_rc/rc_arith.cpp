@@ -3578,6 +3578,78 @@ int getQ(const PcsCarrier& pcs, const RcControl& rc, const TwoPassCarrier& twopa
     return q;
 }
 
+// ---- A9E S11: rc_vbr_cbr.c rc_pick_q_and_bounds (:1187-1262): the
+// composition walks the landed S9/S10 pieces.
+
+// rc_pick_q_and_bounds (rc_vbr_cbr.c:1187-1262): verbatim.
+int rcPickQAndBounds(RcControl& rc, PcsCarrier& ppcs, const RcConfig& rcCfg, const TwoPassCarrier& twopass,
+                     double ref0R0, int qpScaleCompressStrength, std::uint8_t scsPasses) {
+    int q;
+    int activeBestQuality = 0;
+    int activeWorstQuality = rc.activeWorstQuality;
+    const int isIntrlArfBoost = ppcs.updateType == kSvtAv1IntnlArfUpdate;
+    const int hierarchicalLevels = ppcs.hierarchicalLevels;
+
+    // Calculated qindex based on r0 using qstep calculation
+    if (ppcs.temporalLayerIndex == 0) {
+        const unsigned int r0WeightIdx = !frameIsIntraOnly(ppcs.frameType);
+        const double weight = kR0Weight[r0WeightIdx];
+        double qstepRatio = std::sqrt(ppcs.r0) * weight * kQpScaleCompressWeight[qpScaleCompressStrength];
+        if (qpScaleCompressStrength) {
+            // clamp qstep_ratio so it doesn't get past the weight value
+            qstepRatio = std::min(weight, qstepRatio);
+        }
+        int qindexFromQstepRatio =
+            getQIndexFromQstepRatio(rc.activeWorstQuality, qstepRatio, ppcs.encoderBitDepth);
+        if (ppcs.scClass1 && scsPasses == 1 && frameIsIntraOnly(ppcs.frameType)) {
+            qindexFromQstepRatio /= 2;
+        }
+        if (!frameIsIntraOnly(ppcs.frameType)) {
+            rc.arfQ = qindexFromQstepRatio;
+        }
+        activeBestQuality = std::min(std::max(qindexFromQstepRatio, rc.bestQuality), rc.activeWorstQuality);
+        activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+    } else {
+        const int pyramidLevel = ppcs.layerDepth;
+        if (pyramidLevel <= 1 || pyramidLevel > kMaxArfLayers) {
+            activeBestQuality = getActiveBestQuality(ppcs, rc, activeWorstQuality, ref0R0, ppcs.r0,
+                                                     ppcs.encoderBitDepth);
+        } else {
+            activeBestQuality = rc.activeBestQuality[pyramidLevel - 1] + 1;
+            const int w1 = kNonBaseQindexWeightRef[hierarchicalLevels];
+            const int w2 = kNonBaseQindexWeightWq[hierarchicalLevels];
+            activeBestQuality =
+                (w1 * activeBestQuality + (w2 * activeWorstQuality) + ((w1 + w2) / 2)) / (w1 + w2);
+        }
+        // For alt_ref and GF frames (including internal arf frames) adjust
+        // the worst allowed quality as well. This insures that even on
+        // hard sections we don't clamp the Q at the same value for arf
+        // frames and leaf (non arf) frames. This is important to the TPL
+        // model which assumes Q drops with each arf level.
+        if (!ppcs.isOverlay &&
+            (ppcs.updateType == kSvtAv1GfUpdate || ppcs.updateType == kSvtAv1ArfUpdate || isIntrlArfBoost)) {
+            activeWorstQuality = (activeBestQuality + (3 * activeWorstQuality) + 2) / 4;
+        }
+    }
+    adjustActiveBestAndWorstQualityOrg(ppcs, rc, twopass, &activeWorstQuality, &activeBestQuality,
+                                       ppcs.encoderBitDepth, false /* gop_constraint_rc */, false /* short clip */);
+
+    q = getQ(ppcs, rc, twopass, rcCfg, activeWorstQuality, activeBestQuality);
+
+    // Special case when we are targeting the max allowed rate.
+    if (ppcs.thisFrameTarget >= rc.maxFrameBandwidth && q > activeWorstQuality) {
+        activeWorstQuality = q;
+    }
+    ppcs.topIndex = activeWorstQuality;
+    ppcs.bottomIndex = activeBestQuality;
+
+    if (ppcs.updateType == kSvtAv1ArfUpdate) {
+        rc.arfQ = q;
+    }
+
+    return q;
+}
+
 // ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.

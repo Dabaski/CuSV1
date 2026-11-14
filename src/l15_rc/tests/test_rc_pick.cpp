@@ -716,3 +716,160 @@ TEST_CASE("get_q picks the zeromotion shortcut or the regulated q") {
         CHECK(q >= 60);
     }
 }
+// ---- A9E S11: rc_vbr_cbr.c rc_pick_q_and_bounds (:1187-1262) - the
+// two-pass VBR picker: the r0-qstep base-layer arm, the pyramid /
+// get_active_best_quality non-base arm, the gf/arf worst pull, the
+// adjust-org + get_q composition and the max-rate worst rewrite.
+
+namespace {
+
+l15_rc::RcControl makeRc11() {
+    l15_rc::RcControl rc{};
+    rc.bestQuality = 10;
+    rc.worstQuality = 200;
+    rc.activeWorstQuality = 150;
+    rc.avgFrameQindex[0] = 120;
+    rc.avgFrameQindex[1] = 120;
+    rc.maxFrameBandwidth = 100000;
+    rc.framesSinceKey = 5;
+    rc.framesToKey = 5;
+    rc.gfuBoost = 1000;
+    rc.kfBoost = 400;
+    rc.activeBestQuality[0] = 40;
+    rc.activeBestQuality[1] = 50;
+    rc.arfQ = 0;
+    return rc;
+}
+
+l15_rc::PcsCarrier makePcs11() {
+    l15_rc::PcsCarrier pcs{};
+    pcs.frameType = 1;  // INTER
+    pcs.sliceType = l15_rc::kBslice;
+    pcs.pictureNumber = 10;
+    pcs.temporalLayerIndex = 0;
+    pcs.hierarchicalLevels = 2;
+    pcs.layerDepth = 1;
+    pcs.updateType = l15_rc::kSvtAv1LfUpdate;
+    pcs.frameWidth = 1920;
+    pcs.frameHeight = 1080;
+    pcs.encoderBitDepth = 8;
+    pcs.frameOffset = 3;
+    pcs.thisFrameTarget = 50000;
+    pcs.r0 = 0.5;  // the qstep ratio 0.636 lands the base qindex BELOW the active worst
+    pcs.ref0SliceType = l15_rc::kBslice;
+    pcs.scClass1 = false;
+    return pcs;
+}
+
+}  // namespace
+
+TEST_CASE("rc_pick_q_and_bounds base layer: the r0 qstep arm") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl = makeRc11();
+    rc::PcsCarrier pcs = makePcs11();
+    rc::RcConfig rcCfg{};
+    rcCfg.mode = l15_rc::kRcVbr;
+    rc::TwoPassCarrier twopass{};
+    twopass.kfZeroMotionPct = 0;
+    for (int i = 0; i <= 6; ++i) rcCtl.rateCorrectionFactors[i] = 1.0;
+
+    const int q = rc::rcPickQAndBounds(rcCtl, pcs, rcCfg, twopass, 1.0, 0, 1);
+
+    // The wiring oracle: the base-layer arm only.
+    const double weight = rc::kR0Weight[1];  // !intra -> BASE
+    double qstepRatio = std::sqrt(pcs.r0) * weight * rc::kQpScaleCompressWeight[0];
+    // compress strength 0 -> no clamp.
+    const int qstep = rc::getQIndexFromQstepRatio(150, qstepRatio, 8);
+    CHECK(rcCtl.arfQ == qstep);  // !intra -> the arf_q write
+    int abq = std::min(std::max(qstep, rcCtl.bestQuality), 150);
+    CHECK(pcs.bottomIndex == abq);
+    // The rest rides adjust-org (transition_present 0 + the qdelta) +
+    // get_q + the max-rate gate (50000 < 100000 -> no rewrite).
+    int awq = (abq + 3 * 150 + 2) / 4;
+    int awqAdj = awq;
+    int abqAdj = abq;
+    rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awqAdj, &abqAdj, 8, false, false);
+    const int qExp = std::max(rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, abqAdj, awqAdj, 1920, 1080), abqAdj);
+    CHECK(q == qExp);
+    CHECK(pcs.topIndex == awqAdj);
+}
+
+TEST_CASE("rc_pick_q_and_bounds non-base: the pyramid and the gf/arf pull") {
+    namespace rc = l15_rc;
+    // tl 1, layer_depth 3 (a pyramid level): the active_best_quality
+    // [level-1] + the non-base weights.
+    {
+        rc::RcControl rcCtl = makeRc11();
+        rc::PcsCarrier pcs = makePcs11();
+        pcs.temporalLayerIndex = 1;
+        pcs.layerDepth = 3;
+        pcs.updateType = l15_rc::kSvtAv1ArfUpdate;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rc::TwoPassCarrier twopass{};
+        for (int i = 0; i <= 6; ++i) rcCtl.rateCorrectionFactors[i] = 1.0;
+
+        const int q = rc::rcPickQAndBounds(rcCtl, pcs, rcCfg, twopass, 1.0, 0, 1);
+
+        const int w1 = rc::kNonBaseQindexWeightRef[2];
+        const int w2 = rc::kNonBaseQindexWeightWq[2];
+        int abq = (w1 * (rcCtl.activeBestQuality[2] + 1) + (w2 * 150) + ((w1 + w2) / 2)) / (w1 + w2);
+        // The gf/arf pull (ARF_UPDATE, not overlay).
+        int awq = (abq + 3 * 150 + 2) / 4;
+        int awqAdj = awq;
+        int abqAdj = abq;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awqAdj, &abqAdj, 8, false, false);
+        const int qExp = std::max(rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, abqAdj, awqAdj, 1920, 1080), abqAdj);
+        CHECK(q == qExp);
+        CHECK(pcs.bottomIndex == abqAdj);
+        CHECK(pcs.topIndex == awqAdj);
+        // The ARF arm writes rc->arf_q = q.
+        CHECK(rcCtl.arfQ == q);
+    }
+    // The non-pyramid branch (layer_depth 1): get_active_best_quality.
+    {
+        rc::RcControl rcCtl = makeRc11();
+        rc::PcsCarrier pcs = makePcs11();
+        pcs.temporalLayerIndex = 1;
+        pcs.layerDepth = 1;
+        pcs.updateType = l15_rc::kSvtAv1GfUpdate;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rc::TwoPassCarrier twopass{};
+        for (int i = 0; i <= 6; ++i) rcCtl.rateCorrectionFactors[i] = 1.0;
+
+        const int q = rc::rcPickQAndBounds(rcCtl, pcs, rcCfg, twopass, 1.0, 0, 1);
+
+        int abq = rc::getActiveBestQuality(pcs, rcCtl, 150, 1.0, pcs.r0, 8);
+        int awq = (abq + 3 * 150 + 2) / 4;
+        int awqAdj = awq;
+        int abqAdj = abq;
+        rc::adjustActiveBestAndWorstQualityOrg(pcs, rcCtl, twopass, &awqAdj, &abqAdj, 8, false, false);
+        const int qExp = std::max(rc::av1RcRegulateQ(rcCtl, rcCfg, pcs, abqAdj, awqAdj, 1920, 1080), abqAdj);
+        CHECK(q == qExp);
+    }
+    // The sc_class1 half-arm: sc_class1 && passes == 1 && KEY -> the
+    // qstep qindex halves.
+    {
+        rc::RcControl rcCtl = makeRc11();
+        rc::PcsCarrier pcs = makePcs11();
+        pcs.frameType = 0;  // KEY
+        pcs.scClass1 = true;
+        pcs.updateType = l15_rc::kSvtAv1KfUpdate;
+        rc::RcConfig rcCfg{};
+        rcCfg.mode = l15_rc::kRcVbr;
+        rc::TwoPassCarrier twopass{};
+        for (int i = 0; i <= 6; ++i) rcCtl.rateCorrectionFactors[i] = 1.0;
+
+        const int q = rc::rcPickQAndBounds(rcCtl, pcs, rcCfg, twopass, 1.0, 0, 1);
+
+        const double weight = rc::kR0Weight[0];  // intra -> I_SLICE weight
+        const double qstepRatio = std::sqrt(pcs.r0) * weight * rc::kQpScaleCompressWeight[0];
+        int qstep = rc::getQIndexFromQstepRatio(150, qstepRatio, 8);
+        qstep /= 2;
+        int abq = std::min(std::max(qstep, rcCtl.bestQuality), 150);
+        CHECK(rcCtl.arfQ == 0);  // intra -> no arf_q write
+        CHECK(pcs.bottomIndex == abq);
+        CHECK(q > 0);
+    }
+}
