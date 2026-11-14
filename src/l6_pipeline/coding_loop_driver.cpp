@@ -63,5 +63,81 @@ void tileSetCol(TileInfo* tile, const TilesInfo* tiles_info, std::int32_t mi_col
     assert(tile->mi_col_end > tile->mi_col_start);
 }
 
+// ---------------------------------------------------------------------------
+// pred_structure.h / pred_structure.c
+// ---------------------------------------------------------------------------
+
+// pred_structure.c:21 PRED_STRUCT_INDEX (the macro body).
+std::uint32_t predStructIndex(std::uint32_t hierarchical_levels, std::uint32_t pred_type) {
+    return hierarchical_levels * kPredTotalCount + pred_type;
+}
+
+// pred_structure.c:77-:80 flat.
+static const PredictionStructureEntry kFlatPredStruct[1] = {{0, 0}};
+// :95-:104 two-level hierarchical.
+static const PredictionStructureEntry kTwoLevelHierarchicalPredStruct[2] = {{0, 0}, {1, 1}};
+// :123-:140 three-level hierarchical.
+static const PredictionStructureEntry kThreeLevelHierarchicalPredStruct[4] = {
+    {0, 0}, {2, 2}, {1, 1}, {2, 3}};
+// :165-:198 four-level hierarchical.
+static const PredictionStructureEntry kFourLevelHierarchicalPredStruct[8] = {
+    {0, 0}, {3, 3}, {2, 2}, {3, 4}, {1, 1}, {3, 6}, {2, 5}, {3, 7}};
+// :224-:290 five-level hierarchical.
+static const PredictionStructureEntry kFiveLevelHierarchicalPredStruct[16] = {
+    {0, 0}, {4, 4}, {3, 3}, {4, 5}, {2, 2}, {4, 7}, {3, 6}, {4, 8},
+    {1, 1}, {4, 11}, {3, 10}, {4, 12}, {2, 9}, {4, 14}, {3, 13}, {4, 15}};
+// :319-:448 six-level hierarchical.
+static const PredictionStructureEntry kSixLevelHierarchicalPredStruct[32] = {
+    {0, 0}, {5, 5}, {4, 4}, {5, 6}, {3, 3}, {5, 8}, {4, 7}, {5, 9},
+    {2, 2}, {5, 12}, {4, 11}, {5, 13}, {3, 10}, {5, 15}, {4, 14}, {5, 16},
+    {1, 1}, {5, 20}, {4, 19}, {5, 21}, {3, 18}, {5, 23}, {4, 22}, {5, 24},
+    {2, 17}, {5, 27}, {4, 26}, {5, 28}, {3, 25}, {5, 30}, {4, 29}, {5, 31}};
+
+// pred_structure.c:464-:472 (six rows + the terminating zero/null row).
+static const PredictionStructureConfig kPredictionStructureConfigArray[7] = {
+    {1, kFlatPredStruct},
+    {2, kTwoLevelHierarchicalPredStruct},
+    {4, kThreeLevelHierarchicalPredStruct},
+    {8, kFourLevelHierarchicalPredStruct},
+    {16, kFiveLevelHierarchicalPredStruct},
+    {32, kSixLevelHierarchicalPredStruct},
+    {0, nullptr}  // Terminating Code, must always come last!
+};
+
+const PredictionStructureConfig& predictionStructureConfig(std::uint32_t levels_of_hierarchy) {
+    assert(levels_of_hierarchy <= 6);
+    return kPredictionStructureConfigArray[levels_of_hierarchy];
+}
+
+void predictionStructureCtor(PredictionStructure* pred_struct, const PredictionStructureConfig* pred_struct_cfg,
+                             std::uint32_t pred_type, PredictionStructureEntry* entry_storage) {
+    // the EB_CALLOC_2D'd 2D pointer array travels as the caller's flat
+    // storage (the named allocation-wall deviation); the ported body is
+    // the two per-entry writes.
+    pred_struct->pred_struct_entry_count = pred_struct_cfg->entry_count;
+    pred_struct->pred_struct_entry_ptr_array = entry_storage;
+    pred_struct->init_pic_index = 0;
+    pred_struct->pred_type = pred_type;
+
+    for (unsigned int entry_idx = 0; entry_idx < pred_struct->pred_struct_entry_count; ++entry_idx) {
+        const PredictionStructureEntry* cfg_entry = &pred_struct_cfg->entry_array[entry_idx];
+        PredictionStructureEntry* pred_entry = &pred_struct->pred_struct_entry_ptr_array[entry_idx];
+
+        // Set the Temporal Layer Index
+        pred_entry->temporal_layer_index = cfg_entry->temporal_layer_index;
+
+        // Set the Decode Order
+        pred_entry->decode_order = (pred_type == kPredRandomAccess) ? cfg_entry->decode_order : entry_idx;
+    }
+}
+
+PredictionStructure* getPredictionStructure(PredictionStructure** pred_struct_group_array,
+                                            std::uint32_t pred_struct, std::uint32_t levels_of_hierarchy) {
+    // Determine the Index value
+    const std::uint32_t pred_struct_index = predStructIndex(levels_of_hierarchy, pred_struct);
+
+    return pred_struct_group_array[pred_struct_index];
+}
+
 }  // namespace cl
 }  // namespace pipeline

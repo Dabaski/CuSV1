@@ -47,6 +47,7 @@ namespace cl {
 // library, sibling namespace, no duplication.
 using pd::kIntraFrame;
 using pd::kBwdrefFrame;
+using pd::kPredRandomAccess;
 
 // ---------------------------------------------------------------------------
 // block_structures.h / block_structures.c
@@ -142,6 +143,65 @@ void tileSetRow(TileInfo* tile, TilesInfo* tiles_info, std::int32_t mi_rows, int
 
 // block_structures.c:25-:32 svt_av1_tile_set_col.
 void tileSetCol(TileInfo* tile, const TilesInfo* tiles_info, std::int32_t mi_cols, int col);
+
+// ---------------------------------------------------------------------------
+// pred_structure.h / pred_structure.c
+// ---------------------------------------------------------------------------
+
+// EbSvtAv1Enc.h:134 PredStructure (ALL_INTRA = 0, LOW_DELAY = 1,
+// RANDOM_ACCESS = 2, PRED_TOTAL_COUNT = 3, PRED_INVALID = 0xFF); the
+// pd::kPred* constants carry the ordinals (the pd_helpers PD-series).
+// pred_structure.h:27-30, verbatim.
+struct PredictionStructureEntry {
+    std::uint32_t temporal_layer_index;
+    std::uint32_t decode_order;
+};
+
+// pred_structure.c:21 PRED_STRUCT_INDEX.
+std::uint32_t predStructIndex(std::uint32_t hierarchical_levels, std::uint32_t pred_type);
+
+// definitions.h:2030 MAX_TEMPORAL_LAYERS; PRED_TOTAL_COUNT = 3.
+constexpr std::uint32_t kMaxTemporalLayers = 6;
+constexpr std::uint32_t kPredTotalCount = 3;
+// pred_structure.c:729 prediction_structure_count.
+constexpr std::uint32_t kPredictionStructureGroupCount = kMaxTemporalLayers * kPredTotalCount;
+
+// pred_structure.c:456-:459 PredictionStructureConfig + the config
+// array :464-:472 (six rows + the terminating zero/null row :471).
+struct PredictionStructureConfig {
+    std::uint32_t entry_count;
+    const PredictionStructureEntry* entry_array;
+};
+
+// The six steady-state tables (pred_structure.c:77-:448) + the config
+// array; predictionStructureConfig(i) is the row accessor (row 6 = the
+// terminating {0, NULL}).
+const PredictionStructureConfig& predictionStructureConfig(std::uint32_t levels_of_hierarchy);
+
+// pred_structure.h:37-:44 PredictionStructure, the consumed window (the
+// EbDctor dctor and the EB_FREE_2D'd ptr-array allocation travel as the
+// caller's storage - the named allocation-wall deviation).
+struct PredictionStructure {
+    std::uint32_t pred_struct_entry_count;
+    PredictionStructureEntry* pred_struct_entry_ptr_array;  // caller-owned flat
+    std::uint32_t pred_type;                                // PredStructure
+    std::uint32_t init_pic_index;
+};
+
+// prediction_structure_ctor (pred_structure.c:668-:700) minus
+// EB_CALLOC_2D: the entry storage arrives caller-owned (the same shape
+// the reference's 2D array holds - [entry_count][1]); the ported body
+// is the two per-entry writes. pred_type is the PredStructure ordinal
+// (RANDOM_ACCESS = 2 selects the cfg decode-order branch).
+void predictionStructureCtor(PredictionStructure* pred_struct, const PredictionStructureConfig* pred_struct_cfg,
+                             std::uint32_t pred_type, PredictionStructureEntry* entry_storage);
+
+// pred_structure.c:477-:483 svt_aom_get_prediction_structure; the
+// group's pointer array is the caller's flat [18] array (the EB_ALLOC
+// wall is the group ctor's named park). pred_struct is the PredStructure
+// ordinal.
+PredictionStructure* getPredictionStructure(PredictionStructure** pred_struct_group_array,
+                                            std::uint32_t pred_struct, std::uint32_t levels_of_hierarchy);
 
 }  // namespace cl
 }  // namespace pipeline
