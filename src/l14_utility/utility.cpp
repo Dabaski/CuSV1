@@ -119,6 +119,11 @@ int getMsb(std::uint32_t n) {
     return log;
 }
 
+// get_blk_geom_mds - utility.h:66-:68 verbatim.
+const BlockGeom* getBlkGeomMds(const BlockGeom* blk_geom_table, std::uint32_t bidx_mds) {
+    return &blk_geom_table[bidx_mds];
+}
+
 // count_total_num_of_active_blks (utility.c:291-327) verbatim; the MIN
 // macro becomes std::min (utility.h:99).
 std::uint32_t countTotalNumOfActiveBlks(std::uint8_t min_nsq_bsize, std::uint32_t max_sb, std::uint32_t max_depth,

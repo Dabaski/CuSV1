@@ -307,3 +307,75 @@ TEST_CASE("getNumNsPerPart over the full admitted domain") {
         }
     }
 }
+
+// utility.h remaining surface (U2).
+TEST_CASE("MinigopIndex enumerates the 31-entry mini-GOP map") {
+    // utility.h:183-215 verbatim order: L6, then per-level interleaving.
+    const int expected[31] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30};
+    CHECK((int)l14_utility::L6_INDEX == expected[0]);
+    CHECK((int)l14_utility::L5_0_INDEX == expected[1]);
+    CHECK((int)l14_utility::L4_0_INDEX == expected[2]);
+    CHECK((int)l14_utility::L3_0_INDEX == expected[3]);
+    CHECK((int)l14_utility::L2_0_INDEX == expected[4]);
+    CHECK((int)l14_utility::L2_1_INDEX == expected[5]);
+    CHECK((int)l14_utility::L3_1_INDEX == expected[6]);
+    CHECK((int)l14_utility::L2_2_INDEX == expected[7]);
+    CHECK((int)l14_utility::L2_3_INDEX == expected[8]);
+    CHECK((int)l14_utility::L4_1_INDEX == expected[9]);
+    CHECK((int)l14_utility::L3_2_INDEX == expected[10]);
+    CHECK((int)l14_utility::L2_4_INDEX == expected[11]);
+    CHECK((int)l14_utility::L2_5_INDEX == expected[12]);
+    CHECK((int)l14_utility::L3_3_INDEX == expected[13]);
+    CHECK((int)l14_utility::L2_6_INDEX == expected[14]);
+    CHECK((int)l14_utility::L2_7_INDEX == expected[15]);
+    CHECK((int)l14_utility::L5_1_INDEX == expected[16]);
+    CHECK((int)l14_utility::L4_2_INDEX == expected[17]);
+    CHECK((int)l14_utility::L3_4_INDEX == expected[18]);
+    CHECK((int)l14_utility::L2_8_INDEX == expected[19]);
+    CHECK((int)l14_utility::L2_9_INDEX == expected[20]);
+    CHECK((int)l14_utility::L3_5_INDEX == expected[21]);
+    CHECK((int)l14_utility::L2_10_INDEX == expected[22]);
+    CHECK((int)l14_utility::L2_11_INDEX == expected[23]);
+    CHECK((int)l14_utility::L4_3_INDEX == expected[24]);
+    CHECK((int)l14_utility::L3_6_INDEX == expected[25]);
+    CHECK((int)l14_utility::L2_12_INDEX == expected[26]);
+    CHECK((int)l14_utility::L2_13_INDEX == expected[27]);
+    CHECK((int)l14_utility::L3_7_INDEX == expected[28]);
+    CHECK((int)l14_utility::L2_14_INDEX == expected[29]);
+    CHECK((int)l14_utility::L2_15_INDEX == expected[30]);
+}
+
+TEST_CASE("mini-GOP count constants are 31 and 16") {
+    CHECK(l14_utility::kMiniGopMaxCount == 31);
+    CHECK(l14_utility::kMiniGopWindowMaxCount == 16);
+}
+
+TEST_CASE("maxCuCount is (4^d - 1)/3 over the depth domain") {
+    // Independent oracle: the finite geometric sum SUM_{k=1..n} 4^(k-1).
+    for (int d = 1; d <= 6; ++d) {
+        int sum = 0;
+        for (int k = 1; k <= d; ++k) sum += 1 << (2 * (k - 1));
+        CHECK(l14_utility::maxCuCount(d) == (std::uint32_t)sum);
+    }
+    CHECK(l14_utility::maxCuCount(4) == 85);   // 1+4+16+64
+    CHECK(l14_utility::maxCuCount(6) == 1365); // 1+4+16+64+256+1024
+}
+
+TEST_CASE("getBlkGeomMds indexes the geom table") {
+    l14_utility::BlockGeom table[3];
+    for (int i = 0; i < 3; ++i) table[i].sq_size = (std::uint8_t)(64 + i);
+    CHECK(l14_utility::getBlkGeomMds(table, 0) == &table[0]);
+    CHECK(l14_utility::getBlkGeomMds(table, 2) == &table[2]);
+    CHECK(l14_utility::getBlkGeomMds(table, 2)->sq_size == 66);
+}
+
+TEST_CASE("BlockList stores a max of 3 redundant blocks") {
+    l14_utility::BlockList bl;
+    bl.list_size = 3;
+    bl.blk_mds_table[0] = 5;
+    bl.blk_mds_table[1] = 11;
+    bl.blk_mds_table[2] = 17;
+    CHECK(bl.list_size == 3);
+    CHECK(bl.blk_mds_table[2] == 17);
+}

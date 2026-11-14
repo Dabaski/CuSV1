@@ -173,4 +173,61 @@ int getMsb(std::uint32_t n);
 // NOT_USED_VALUE - utility.h:95 (#define 0); marks unused offset columns.
 constexpr std::uint32_t kNotUsedValue = 0;
 
+// get_blk_geom_mds - utility.h:66-:68 verbatim: the geom-table accessor.
+const BlockGeom* getBlkGeomMds(const BlockGeom* blk_geom_table, std::uint32_t bidx_mds);
+
+// BlockList - utility.h:25-:28 verbatim: stores a max of 3 redundant
+// blocks.
+struct BlockList {
+    std::uint8_t list_size;
+    std::uint16_t blk_mds_table[3];
+};
+
+// MAX_CU_COUNT - utility.h:152-:157 verbatim: the finite geometric sum
+// SUM_{k=1..n} 4^(k-1) = (4^n - 1)/3, the total partition count at max
+// depth n.
+constexpr std::uint32_t maxCuCount(std::int32_t max_depth_count) {
+    return (((1 << max_depth_count) * (1 << max_depth_count)) - 1) / 3;
+}
+
+// MINI_GOP_MAX_COUNT / MINI_GOP_WINDOW_MAX_COUNT - utility.h:168-:169.
+constexpr std::uint32_t kMiniGopMaxCount = 31;
+constexpr std::uint32_t kMiniGopWindowMaxCount = 16;
+
+// MinigopIndex - utility.h:183-:215 verbatim: the 31-entry mini-GOP map
+// (L6, then per-level interleaving down to L2_15).
+enum MinigopIndex {
+    L6_INDEX    = 0,
+    L5_0_INDEX  = 1,
+    L4_0_INDEX  = 2,
+    L3_0_INDEX  = 3,
+    L2_0_INDEX  = 4,
+    L2_1_INDEX  = 5,
+    L3_1_INDEX  = 6,
+    L2_2_INDEX  = 7,
+    L2_3_INDEX  = 8,
+    L4_1_INDEX  = 9,
+    L3_2_INDEX  = 10,
+    L2_4_INDEX  = 11,
+    L2_5_INDEX  = 12,
+    L3_3_INDEX  = 13,
+    L2_6_INDEX  = 14,
+    L2_7_INDEX  = 15,
+    L5_1_INDEX  = 16,
+    L4_2_INDEX  = 17,
+    L3_4_INDEX  = 18,
+    L2_8_INDEX  = 19,
+    L2_9_INDEX  = 20,
+    L3_5_INDEX  = 21,
+    L2_10_INDEX = 22,
+    L2_11_INDEX = 23,
+    L4_3_INDEX  = 24,
+    L3_6_INDEX  = 25,
+    L2_12_INDEX = 26,
+    L2_13_INDEX = 27,
+    L3_7_INDEX  = 28,
+    L2_14_INDEX = 29,
+    L2_15_INDEX = 30
+};
+
 }  // namespace l14_utility
