@@ -80,6 +80,7 @@ struct RcControl {
     int resizeBufferUnderflow;    // rc->resize_buffer_underflow
 
     // the Wave D3 rate-factor updater / postencode state
+    int arfQ;                     // rc->arf_q (A9E: the pick-q family write)
     int q2Frame;                  // rc->q_2_frame
     int rc1Frame;                 // rc->rc_1_frame
     int rc2Frame;                 // rc->rc_2_frame
@@ -192,6 +193,7 @@ struct PcsCarrier {
     int sliceType;               // ppcs->slice_type (SliceType, definitions.h:1874-1878)
     int ref0BaseQIdx;            // pcs->ref_base_q_idx[REF_LIST_0][0]
     int ref1BaseQIdx;            // pcs->ref_base_q_idx[REF_LIST_1][0]
+    int refList0CountTry;        // ppcs->ref_list0_count_try (A9E)
     int refList1CountTry;        // ppcs->ref_list1_count_try
     int ref0SliceType;           // pcs->ref_slice_type[REF_LIST_0][0]
     int ref0TmpLayer;            // get_ref_obj(pcs, REF_LIST_0, 0)->tmp_layer_idx
@@ -842,6 +844,40 @@ void restoreParam(PcsCarrier& pcs, RcControl& rc, TwoPassCarrier& twopass,
                   std::int64_t& lastFrameAccumulated, RcIntervalParamCarrier& rcParam,
                   bool enableDecOrder, bool lapRc, bool gopConstraintRc, int scsHierarchicalLevels,
                   int intraPeriodLength, int ladMg);
+
+// ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
+// (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
+
+// EbSvtAv1Enc.h REF_LIST_MAX_DEPTH = 4 (the ref-list arrays are
+// [MAX_NUM_OF_REF_PIC_LIST][REF_LIST_MAX_DEPTH], pcs.h:176-180).
+constexpr int kRefListMaxDepth = 4;
+
+// CbrRefView: the EbReferenceObject fields the CBR best-quality walk and
+// find_min_ref_base_q_idx consume (reference_object.h: ref_poc uint64,
+// tmp_layer_idx uint8; slice_type is SliceType).
+struct CbrRefView {
+    int sliceType;         // ref_obj->slice_type
+    std::uint8_t tmpLayerIdx;  // ref_obj->tmp_layer_idx
+    std::int64_t refPoc;   // ref_obj->ref_poc
+};
+
+// find_min_ref_base_q_idx (rc_vbr_cbr.c:1263-1281): static in the
+// reference; exported for testability. The list is threaded (the pcs->
+// ref_slice_type[k][i] / ref_base_q_idx[k][i] / get_ref_obj(k, i)
+// triple); pic_used = ref->tmp_layer_idx < pcs->temporal_layer_index;
+// the all-skipped result is the reference's own -1.
+int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const int* refSliceTypes,
+                       const std::uint8_t* refBaseQIdx, int cnt);
+
+// calc_active_best_quality_no_stats_cbr (rc_vbr_cbr.c:807-894): static in
+// the reference; exported for testability. The one-pass CBR active-best
+// walk: the KEY arm (kf_active_quality_tpl + the 352x288 small-format
+// adjustment) and the INTER arm (the two ref-list best-q walk, the arf_q
+// write, the rtc_minq table and the tmp-layer halving loop). The
+// pcs->ref_base_q_idx[list][i] arrays thread as parameters.
+int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int activeWorstQuality, int width,
+                                    int height, const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                                    const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx, int bitDepth);
 
 // process_tpl_stats_frame_kf_gfu_boost (rc_vbr_cbr.c:611-648): verbatim;
 // MUTATES the ppcs r0 mirror (the non-intra arm divides by the adjust

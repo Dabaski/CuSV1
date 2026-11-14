@@ -3308,7 +3308,101 @@ void av1SetTargetRate(RcControl& rc, PcsCarrier& pcs, std::int64_t totalStatsCou
     pcs.thisFrameTarget = targetRate;
 }
 
+// ---- A9E S7: rc_vbr_cbr.c calc_active_best_quality_no_stats_cbr
+// (:807-894) + find_min_ref_base_q_idx (:1263-1281) ----
+
 // ---- A9E S6: rc_vbr_cbr.c restore/store params (:689-778) ----
+
+// find_min_ref_base_q_idx (rc_vbr_cbr.c:1263-1281): verbatim.
+int findMinRefBaseQIdx(const PcsCarrier& pcs, const CbrRefView* refObjs, const int* refSliceTypes,
+                       const std::uint8_t* refBaseQIdx, int cnt) {
+    int minRefBaseQIdx = INT_MAX;
+    for (int i = 0; i < cnt; i++) {
+        const bool picUsed = refObjs[i].tmpLayerIdx < (std::uint8_t)pcs.temporalLayerIndex;
+        if (refSliceTypes[i] != kIslice && picUsed) {
+            minRefBaseQIdx = std::min(minRefBaseQIdx, (int)refBaseQIdx[i]);
+        }
+    }
+    return (minRefBaseQIdx < INT_MAX) ? minRefBaseQIdx : -1;
+}
+
+// calc_active_best_quality_no_stats_cbr (rc_vbr_cbr.c:807-894): verbatim.
+int calcActiveBestQualityNoStatsCbr(const PcsCarrier& pcs, RcControl& rc, int activeWorstQuality, int width,
+                                    int height, const CbrRefView* refList0, const std::uint8_t* ref0BaseQIdx,
+                                    const CbrRefView* refList1, const std::uint8_t* ref1BaseQIdx, int bitDepth) {
+    int activeBestQuality = rc.bestQuality;
+    const std::int32_t* rtcMinq = minqTable("rtc_minq", bitDepth);
+
+    if (frameIsIntraOnly(pcs.frameType)) {
+        if (pcs.frameOffset > 0) {
+            // not first frame of one pass and kf_boost is set
+            double qAdjFactor = 1.0;
+            double qVal;
+            activeBestQuality = getKfActiveQualityTpl(rc, rc.avgFrameQindex[kKeyFrame], bitDepth);
+            // Allow somewhat lower kf minq with small image formats.
+            if (width * height <= 352 * 288) {
+                qAdjFactor -= 0.25;
+            }
+            // Convert the adjustment factor to a qindex delta
+            // on active_best_quality.
+            qVal = convertQindexToQ(activeBestQuality, bitDepth);
+            activeBestQuality += computeQdelta(qVal, qVal * qAdjFactor, bitDepth);
+        }
+    } else {
+        // Inherit qp from reference qps. Derive the temporal layer of the
+        // reference pictures
+        std::uint8_t refBaseQIdx = ref0BaseQIdx[0];
+        std::uint8_t maxTmpLayer = refList0[0].tmpLayerIdx;
+        int dist = std::abs((int)pcs.pictureNumber - (int)refList0[0].refPoc);
+        bool bestIsIslice = refList0[0].sliceType == kIslice;
+
+        // Check remaining list0 refs
+        for (int i = 1; i < pcs.refList0CountTry; i++) {
+            if (refList0[i].sliceType != kIslice) {
+                // If ref is from lower temporal layer(or the same but a
+                // temporally closer ref), or the first ref was an I_SLICE,
+                // update the QP info
+                const int iDist = std::abs((int)pcs.pictureNumber - (int)refList0[i].refPoc);
+                if (refList0[i].tmpLayerIdx < maxTmpLayer ||
+                    (refList0[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {
+                    refBaseQIdx = ref0BaseQIdx[i];
+                    maxTmpLayer = refList0[i].tmpLayerIdx;
+                    dist = iDist;
+                    bestIsIslice = false;
+                }
+            }
+        }
+
+        // Check list1 refs
+        for (int i = 0; i < pcs.refList1CountTry; i++) {
+            if (refList1[i].sliceType != kIslice) {
+                // If ref is from lower temporal layer(or the same but a
+                // temporally closer ref), or the first ref was an I_SLICE,
+                // update the QP info
+                const int iDist = std::abs((int)pcs.pictureNumber - (int)refList1[i].refPoc);
+                if (refList1[i].tmpLayerIdx < maxTmpLayer ||
+                    (refList1[i].tmpLayerIdx == maxTmpLayer && iDist < dist) || bestIsIslice) {<= 
+                    refBaseQIdx = ref1BaseQIdx[i];
+                    maxTmpLayer = refList1[i].tmpLayerIdx;
+                    dist = iDist;
+                    bestIsIslice = false;
+                }
+            }
+        }
+        const std::uint8_t refTmpLayer = maxTmpLayer;
+        rc.arfQ = std::max(0, (int)refBaseQIdx - 30);
+        activeBestQuality = rtcMinq[rc.arfQ];
+        const int q = activeWorstQuality;
+        // Adjust wors and boost QP based on the average sad of the current picture
+        std::int8_t tmpLayerDelta = (std::int8_t)pcs.temporalLayerIndex - (std::int8_t)refTmpLayer;
+        // active_best_quality is updated with the q index of the reference
+        while (tmpLayerDelta > 0) {
+            activeBestQuality = (activeBestQuality + q + 1) / 2;
+            tmpLayerDelta--;
+        }
+    }
+    return activeBestQuality;
+}
 
 // store_param (rc_vbr_cbr.c:766-778): verbatim.
 void storeParam(const TwoPassCarrier& twopass, RcIntervalParamCarrier& rcParam) {
