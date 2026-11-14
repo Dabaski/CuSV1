@@ -1295,6 +1295,132 @@ void applyWindowFunctionToPlaneC(int32_t y_size, int32_t x_size, float* result_p
     }
 }
 
+// 1:1 port of svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147). The
+// malloc/free working set becomes vectors and the DECLARE_ALIGNED(32) block
+// buffer loses its alignment guarantee (the landed scalar fft path reads
+// floats pointwise); the use_highbd dither branch is PARKED with the highbd
+// instantiation - the lowbd path is taken unconditionally; the two rtcd
+// dispatch wrappers resolve as direct calls to the _c twins.
+int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,
+                        int32_t* stride, int32_t* chroma_sub, float* noise_psd, int32_t block_size,
+                        int32_t bit_depth, int32_t use_highbd) {
+    const float* window_full = nullptr;
+    const float* window_chroma = nullptr;
+    std::vector<float> plane;
+    std::vector<float> block;
+    std::vector<double> block_d;
+    std::vector<double> plane_d;
+    NoiseTx* tx_full = nullptr;
+    NoiseTx* tx_chroma = nullptr;
+    const int32_t num_blocks_w = (w + block_size - 1) / block_size;
+    const int32_t num_blocks_h = (h + block_size - 1) / block_size;
+    const int32_t result_stride = (num_blocks_w + 2) * block_size;
+    const int32_t result_height = (num_blocks_h + 2) * block_size;
+    std::vector<float> result;
+    int32_t init_success = 1;
+    AomFlatBlockFinder block_finder_full;
+    AomFlatBlockFinder block_finder_chroma;
+    const float k_block_normalization = (float)((1 << bit_depth) - 1);
+    if (chroma_sub[0] != chroma_sub[1]) {
+        return 0;
+    }
+    init_success &= flatBlockFinderInit(&block_finder_full, block_size, bit_depth, use_highbd);
+    result.assign((std::size_t)result_stride * result_height, 0.0f);
+    plane.assign((std::size_t)block_size * block_size, 0.0f);
+    block.assign((std::size_t)2 * block_size * block_size, 0.0f);
+    block_d.assign((std::size_t)block_size * block_size, 0.0);
+    plane_d.assign((std::size_t)block_size * block_size, 0.0);
+    window_full = getHalfCosWindow(block_size);
+    tx_full = noiseTxMalloc(block_size);
+
+    if (chroma_sub[0] != 0) {
+        init_success &= flatBlockFinderInit(&block_finder_chroma, block_size >> chroma_sub[0],
+                                            bit_depth, use_highbd);
+        window_chroma = getHalfCosWindow(block_size >> chroma_sub[0]);
+        tx_chroma = noiseTxMalloc(block_size >> chroma_sub[0]);
+    } else {
+        window_chroma = window_full;
+        tx_chroma = tx_full;
+    }
+
+    init_success &= (int32_t)((tx_full != nullptr) && (tx_chroma != nullptr) && !plane.empty() &&
+                              !plane_d.empty() && !block.empty() && !block_d.empty() &&
+                              (window_full != nullptr) && (window_chroma != nullptr) &&
+                              !result.empty());
+    for (int32_t c = init_success ? 0 : 3; c < 3; ++c) {
+        const float* window_function = c == 0 ? window_full : window_chroma;
+        AomFlatBlockFinder* block_finder = &block_finder_full;
+        const int32_t chroma_sub_h = c > 0 ? chroma_sub[1] : 0;
+        const int32_t chroma_sub_w = c > 0 ? chroma_sub[0] : 0;
+        NoiseTx* tx = (c > 0 && chroma_sub[0] > 0) ? tx_chroma : tx_full;
+        if (!data[c] || !denoised[c]) {
+            continue;
+        }
+        if (c > 0 && chroma_sub[0] != 0) {
+            block_finder = &block_finder_chroma;
+        }
+        std::fill(result.begin(), result.end(), 0.0f);
+        // Do overlapped block processing (half overlapped). The block rows can
+        // easily be done in parallel
+        for (int32_t offsy = 0; offsy < (block_size >> chroma_sub_h); offsy += (block_size >> chroma_sub_h) / 2) {
+            for (int32_t offsx = 0; offsx < (block_size >> chroma_sub_w); offsx += (block_size >> chroma_sub_w) / 2) {
+                // Pad the boundary when processing each block-set.
+                for (int32_t by = -1; by < num_blocks_h; ++by) {
+                    for (int32_t bx = -1; bx < num_blocks_w; ++bx) {
+                        const int32_t pixels_per_block = (block_size >> chroma_sub_w) * (block_size >> chroma_sub_h);
+                        flatBlockFinderExtractBlock(block_finder,
+                                                    data[c],
+                                                    w >> chroma_sub_w,
+                                                    h >> chroma_sub_h,
+                                                    stride[c],
+                                                    bx * (block_size >> chroma_sub_w) + offsx,
+                                                    by * (block_size >> chroma_sub_h) + offsy,
+                                                    plane_d.data(),
+                                                    block_d.data());
+                        pointwiseMultiplyC(window_function, plane.data(), block.data(), plane_d.data(),
+                                           block_d.data(), pixels_per_block);
+                        noiseTxForward(tx, block.data());
+                        noiseTxFilterC(tx->block_size, tx->tx_block, noise_psd[c]);
+                        noiseTxInverse(tx, block.data());
+
+                        // Apply window function to the plane approximation (we will apply
+                        // it to the sum of plane + block when composing the results).
+
+                        const int y_size = (block_size >> chroma_sub_h);
+                        const int x_size = (block_size >> chroma_sub_w);
+                        float* result_ptr = result.data() + ((by + 1) * y_size + offsy) * result_stride +
+                            (bx + 1) * x_size + offsx;
+                        applyWindowFunctionToPlaneC(
+                            y_size, x_size, result_ptr, result_stride, block.data(), plane.data(),
+                            window_function);
+                    }
+                }
+            }
+        }
+        // PARKED: the use_highbd dither_and_quantize instantiation
+        // (noise_model.c:2109-:2119) - the lowbd path is taken unconditionally.
+        ditherAndQuantizeLowbd(result.data(),
+                               result_stride,
+                               denoised[c],
+                               w,
+                               h,
+                               stride[c],
+                               chroma_sub_w,
+                               chroma_sub_h,
+                               block_size,
+                               k_block_normalization);
+    }
+
+    noiseTxFree(tx_full);
+
+    flatBlockFinderFree(&block_finder_full);
+    if (chroma_sub[0] != 0) {
+        flatBlockFinderFree(&block_finder_chroma);
+        noiseTxFree(tx_chroma);
+    }
+    return init_success;
+}
+
 // 1:1 port of svt_aom_noise_model_save_latest (noise_model.c:1147-:1157).
 void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     for (int32_t c = 0; c < 3; c++) {

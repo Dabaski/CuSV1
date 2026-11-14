@@ -381,3 +381,183 @@ TEST_CASE("applyWindowFunctionToPlane accumulates the windowed plane sum") {
     CHECK(result[2 * 6 + 2 + 0] == -7.0f + (3.0f + 30.0f) * 0.25f);
     CHECK(result[2 * 6 + 2 + 1] == -7.0f + (4.0f + 40.0f) * 0.5f);
 }
+
+// ---------------------------------------------------------------------------
+// T5 (A11F N5): svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147). The
+// driver composes only LANDED primitives (flat finder, window tables,
+// pointwise multiply, noise tx, apply window, dither). ORACLE: a test-side
+// recomposition of the reference algorithm over the same landed primitives
+// with its own buffer bookkeeping - byte-for-byte equality of the denoised
+// planes. A bookkeeping slip in the driver (offsets, strides, overlay
+// passes, channel routing) cannot agree with the recomposition.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Test-side recomposition of noise_model.c:2061-:2131 (the per-channel body
+// plus the initialization routing :2017-:2060, malloc/free -> vectors).
+void wienerRecompose(const std::uint8_t* const data[3], std::uint8_t* denoised[3], int32_t w, int32_t h,
+                     const int32_t* stride, const int32_t* chromaSub, const float* noisePsd,
+                     int32_t blockSize, int32_t bitDepth) {
+    const int32_t numBlocksW = (w + blockSize - 1) / blockSize;
+    const int32_t numBlocksH = (h + blockSize - 1) / blockSize;
+    const int32_t resultStride = (numBlocksW + 2) * blockSize;
+    const int32_t resultHeight = (numBlocksH + 2) * blockSize;
+    const float kBlockNormalization = (float)((1 << bitDepth) - 1);
+
+    analysis::AomFlatBlockFinder finderFull;
+    analysis::flatBlockFinderInit(&finderFull, blockSize, bitDepth, 0);
+    analysis::AomFlatBlockFinder finderChroma;
+    const bool haveChroma = chromaSub[0] != 0;
+    if (haveChroma) {
+        analysis::flatBlockFinderInit(&finderChroma, blockSize >> chromaSub[0], bitDepth, 0);
+    }
+    const float* windowFull = analysis::getHalfCosWindow(blockSize);
+    const float* windowChroma = haveChroma ? analysis::getHalfCosWindow(blockSize >> chromaSub[0])
+                                           : windowFull;
+    analysis::NoiseTx* txFull = analysis::noiseTxMalloc(blockSize);
+    analysis::NoiseTx* txChroma = haveChroma ? analysis::noiseTxMalloc(blockSize >> chromaSub[0]) : txFull;
+
+    std::vector<float> result((std::size_t)resultStride * resultHeight, 0.0f);
+    std::vector<float> plane((std::size_t)blockSize * blockSize, 0.0f);
+    std::vector<float> block((std::size_t)2 * blockSize * blockSize, 0.0f);
+    std::vector<double> blockD((std::size_t)blockSize * blockSize, 0.0);
+    std::vector<double> planeD((std::size_t)blockSize * blockSize, 0.0);
+
+    for (int32_t c = 0; c < 3; ++c) {
+        if (!data[c] || !denoised[c]) {
+            continue;
+        }
+        const float* windowFunction = c == 0 ? windowFull : windowChroma;
+        analysis::AomFlatBlockFinder* blockFinder = &finderFull;
+        const int32_t chromaSubH = c > 0 ? chromaSub[1] : 0;
+        const int32_t chromaSubW = c > 0 ? chromaSub[0] : 0;
+        analysis::NoiseTx* tx = (c > 0 && chromaSub[0] > 0) ? txChroma : txFull;
+        if (c > 0 && chromaSub[0] != 0) {
+            blockFinder = &finderChroma;
+        }
+        std::fill(result.begin(), result.end(), 0.0f);
+        for (int32_t offsy = 0; offsy < (blockSize >> chromaSubH); offsy += (blockSize >> chromaSubH) / 2) {
+            for (int32_t offsx = 0; offsx < (blockSize >> chromaSubW); offsx += (blockSize >> chromaSubW) / 2) {
+                for (int32_t by = -1; by < numBlocksH; ++by) {
+                    for (int32_t bx = -1; bx < numBlocksW; ++bx) {
+                        const int32_t pixelsPerBlock = (blockSize >> chromaSubW) * (blockSize >> chromaSubH);
+                        analysis::flatBlockFinderExtractBlock(blockFinder, data[c], w >> chromaSubW,
+                                                              h >> chromaSubH, stride[c],
+                                                              bx * (blockSize >> chromaSubW) + offsx,
+                                                              by * (blockSize >> chromaSubH) + offsy,
+                                                              planeD.data(), blockD.data());
+                        analysis::pointwiseMultiplyC(windowFunction, plane.data(), block.data(),
+                                                     planeD.data(), blockD.data(), pixelsPerBlock);
+                        analysis::noiseTxForward(tx, block.data());
+                        analysis::noiseTxFilterC(tx->block_size, tx->tx_block, noisePsd[c]);
+                        analysis::noiseTxInverse(tx, block.data());
+                        const int32_t ySize = blockSize >> chromaSubH;
+                        const int32_t xSize = blockSize >> chromaSubW;
+                        float* resultPtr = result.data() +
+                            ((by + 1) * ySize + offsy) * resultStride + (bx + 1) * xSize + offsx;
+                        analysis::applyWindowFunctionToPlaneC(ySize, xSize, resultPtr, resultStride,
+                                                              block.data(), plane.data(), windowFunction);
+                    }
+                }
+            }
+        }
+        analysis::ditherAndQuantizeLowbd(result.data(), resultStride, denoised[c], w, h, stride[c],
+                                         chromaSubW, chromaSubH, blockSize, kBlockNormalization);
+    }
+    analysis::noiseTxFree(txFull);
+    if (haveChroma) {
+        analysis::noiseTxFree(txChroma);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("wienerDenoise2d matches the recomposition oracle on a noisy 16x16 luma frame") {
+    const int32_t w = 16, h = 16, blockSize = 8;
+    std::vector<std::uint8_t> src(w * h);
+    std::vector<std::uint8_t> dst(w * h, 0xAA);
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            src[y * w + x] = (std::uint8_t)(128 + 20 * ((x * 7 + y * 11) % 5) - 40 + ((x * 13 + y * 3) % 7));
+        }
+    }
+    const std::uint8_t* data[3] = {src.data(), nullptr, nullptr};
+    std::uint8_t* denoised[3] = {dst.data(), nullptr, nullptr};
+    int32_t stride[3] = {w, 0, 0};
+    int32_t chromaSub[2] = {0, 0};
+    const float psdBase = analysis::noisePsdGetDefaultValue(blockSize, 2.5f);
+    float noisePsd[3] = {psdBase, psdBase, psdBase};
+    REQUIRE(analysis::wienerDenoise2d(data, denoised, w, h, stride, chromaSub, noisePsd, blockSize, 8, 0) == 1);
+
+    std::vector<std::uint8_t> expect(w * h, 0xAA);
+    std::uint8_t* expectPtr[3] = {expect.data(), nullptr, nullptr};
+    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8);
+    bool allEqual = true;
+    for (std::size_t i = 0; i < expect.size(); ++i) {
+        if (dst[i] != expect[i]) {
+            allEqual = false;
+            break;
+        }
+    }
+    CHECK_MESSAGE(allEqual, "wiener denoiser bookkeeping diverges from the recomposition");
+
+    // Denoising property: the noisy flat-ish image moves toward its mean.
+    double sum = 0;
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            sum += dst[y * w + x];
+        }
+    }
+    const double mean = sum / (w * h);
+    double errIn = 0, errOut = 0;
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            errIn += ((double)src[y * w + x] - mean) * ((double)src[y * w + x] - mean);
+            errOut += ((double)dst[y * w + x] - mean) * ((double)dst[y * w + x] - mean);
+        }
+    }
+    CHECK(errOut < errIn);
+}
+
+TEST_CASE("wienerDenoise2d matches the recomposition oracle with 4:2:0 chroma") {
+    const int32_t w = 16, h = 16, blockSize = 8;
+    std::vector<std::uint8_t> y(w * h), u((w / 2) * (h / 2)), v((w / 2) * (h / 2));
+    std::vector<std::uint8_t> yd(w * h, 0xAA), ud(u.size(), 0xAA), vd(v.size(), 0xAA);
+    for (int32_t r = 0; r < h; ++r) {
+        for (int32_t c0 = 0; c0 < w; ++c0) {
+            y[r * w + c0] = (std::uint8_t)(100 + ((r * 5 + c0 * 3) % 9));
+        }
+    }
+    for (int32_t r = 0; r < h / 2; ++r) {
+        for (int32_t c0 = 0; c0 < w / 2; ++c0) {
+            u[r * (w / 2) + c0] = (std::uint8_t)(120 + ((r * 3 + c0) % 5));
+            v[r * (w / 2) + c0] = (std::uint8_t)(130 + ((r + c0 * 5) % 5));
+        }
+    }
+    const std::uint8_t* data[3] = {y.data(), u.data(), v.data()};
+    std::uint8_t* denoised[3] = {yd.data(), ud.data(), vd.data()};
+    int32_t stride[3] = {w, w / 2, w / 2};
+    int32_t chromaSub[2] = {1, 1};
+    const float psdBase = analysis::noisePsdGetDefaultValue(blockSize, 2.5f);
+    float noisePsd[3] = {psdBase, psdBase, psdBase};
+    REQUIRE(analysis::wienerDenoise2d(data, denoised, w, h, stride, chromaSub, noisePsd, blockSize, 8, 0) == 1);
+
+    std::vector<std::uint8_t> ey(w * h, 0xAA), eu(u.size(), 0xAA), ev(v.size(), 0xAA);
+    std::uint8_t* expectPtr[3] = {ey.data(), eu.data(), ev.data()};
+    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8);
+    CHECK(std::equal(yd.begin(), yd.end(), ey.begin()));
+    CHECK(std::equal(ud.begin(), ud.end(), eu.begin()));
+    CHECK(std::equal(vd.begin(), vd.end(), ev.begin()));
+}
+
+TEST_CASE("wienerDenoise2d rejects mismatched chroma subsampling and unsupported block sizes") {
+    std::vector<std::uint8_t> src(64, 128), dst(64, 0);
+    const std::uint8_t* data[3] = {src.data(), nullptr, nullptr};
+    std::uint8_t* denoised[3] = {dst.data(), nullptr, nullptr};
+    int32_t stride[3] = {8, 0, 0};
+    float noisePsd[3] = {1.0f, 1.0f, 1.0f};
+    int32_t chromaBad[2] = {1, 2};
+    CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaBad, noisePsd, 8, 8, 0) == 0);
+    int32_t chromaOk[2] = {0, 0};
+    CHECK(analysis::wienerDenoise2d(data, denoised, 8, 8, stride, chromaOk, noisePsd, 3, 8, 0) == 0);
+}

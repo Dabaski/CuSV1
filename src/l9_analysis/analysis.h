@@ -1208,6 +1208,19 @@ struct AomFilmGrain {
     std::int32_t ignore_ref; // :428
 };
 
+// A11F N5: 1:1 port of svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147).
+// The malloc/free working set becomes vectors and the DECLARE_ALIGNED(32)
+// block buffer loses its alignment guarantee (the landed scalar fft path
+// reads floats pointwise - the NoiseTx comment pins the same reasoning).
+// The use_highbd dither branch (noise_model.c:2109-:2119) is PARKED with
+// the highbd dither_and_quantize instantiation - the lowbd path is taken
+// unconditionally (the flatBlockFinderExtractBlock precedent). The rtcd
+// dispatch wrappers (svt_av1_pointwise_multiply / apply_window_function_
+// to_plane at :2091/:2103) resolve as direct calls to the _c twins.
+int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,
+                        int32_t* stride, int32_t* chromaSub, float* noisePsd, int32_t blockSize,
+                        int32_t bitDepth, int32_t useHighbd);
+
 // A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
 // template over INT_TYPE; the lowbd uint8_t instantiation (:2001) is live,
 // the highbd instantiation (:2002) is PARKED with the 8-bit discipline
