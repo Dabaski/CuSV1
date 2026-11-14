@@ -169,6 +169,31 @@ TxSize av1GetTxSize(std::int32_t bsize, int tx_depth, int plane);
 // the port carries one copy here.
 // ------------------------------------------------------------------
 
+// ------------------------------------------------------------------
+// definitions.h scalar helpers, remaining surface (D1). Only the
+// NOT-yet-landed helpers land here; per-TU copies already landed
+// elsewhere are named and NOT re-ported (roundPowerOfTwoSigned/64 at
+// l17/l4/l5/l6, roundUv, svtCtz at l6 pd_helpers, _MVXT/_MVYT at l5
+// motion_search file-local, DIFF_FACTOR family at l17).
+// ------------------------------------------------------------------
+
+// svt_ctzll - definitions.h:614-:624, the _MSC_VER branch (the build's
+// branch): count trailing zeros of a 64-bit value via _BitScanForward64.
+// x must be != 0 (the reference has no guard; callers guarantee it).
+int svtCtzll(std::uint64_t x);
+
+// ALIGN_POWER_OF_TWO - definitions.h:996 verbatim.
+constexpr std::int32_t alignPowerOfTwo(std::int32_t value, std::int32_t n) {
+    return (value + ((1 << n) - 1)) & ~((1 << n) - 1);
+}
+
+// ADD_OFFSET_OR_NULL - definitions.h:1005 verbatim: base + offset, or
+// nullptr when the base is null.
+template <typename T>
+constexpr T addOffsetOrNull(T base, std::int32_t offset) {
+    return base ? base + offset : nullptr;
+}
+
 // lcg_next - random.h:23-:26 verbatim: advance and return the full
 // 32-bit state.
 std::uint32_t lcgNext(std::uint32_t* state);

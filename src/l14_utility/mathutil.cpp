@@ -89,6 +89,13 @@ void multiplyMat(const double* m1, const double* m2, double* res, const std::int
     }
 }
 
+// svt_ctzll - definitions.h:614-:624, the _MSC_VER branch.
+int svtCtzll(std::uint64_t x) {
+    unsigned long k;
+    _BitScanForward64(&k, x);
+    return static_cast<int>(k);
+}
+
 // definitions.h / utility.h helpers (MU2).
 void memPutLe16(void* vmem, std::int32_t val) {
     std::uint8_t* mem = static_cast<std::uint8_t*>(vmem);

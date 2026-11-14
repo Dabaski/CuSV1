@@ -373,6 +373,36 @@ TEST_CASE("leastSquaresSolve returns 0 when the normal system is singular") {
     CHECK(l14_utility::leastSquaresSolve(mat, y, x, 2) == 0);
 }
 
+// definitions.h scalar helpers (D1a). Independent oracles.
+TEST_CASE("svtCtzll counts trailing zeros of a 64-bit value") {
+    CHECK(l14_utility::svtCtzll(1u) == 0);
+    CHECK(l14_utility::svtCtzll(2u) == 1);
+    CHECK(l14_utility::svtCtzll(0x100000000ull) == 32);
+    CHECK(l14_utility::svtCtzll(0x8000000000000000ull) == 63);
+    CHECK(l14_utility::svtCtzll(0xF0ull) == 4);
+}
+
+TEST_CASE("svtCtzll lowest set bit position over a shift ladder") {
+    for (int i = 0; i < 64; ++i) {
+        CHECK(l14_utility::svtCtzll(1ull << i) == i);
+    }
+}
+
+TEST_CASE("alignPowerOfTwo rounds up to a power of two") {
+    CHECK(l14_utility::alignPowerOfTwo(0, 3) == 0);
+    CHECK(l14_utility::alignPowerOfTwo(1, 3) == 8);
+    CHECK(l14_utility::alignPowerOfTwo(8, 3) == 8);
+    CHECK(l14_utility::alignPowerOfTwo(9, 3) == 16);
+    CHECK(l14_utility::alignPowerOfTwo(17, 3) == 24);
+}
+
+TEST_CASE("addOffsetOrNull returns the offset base or null") {
+    int storage = 0;
+    int* base = &storage;
+    CHECK(l14_utility::addOffsetOrNull(base, 4) == base + 4);
+    CHECK(l14_utility::addOffsetOrNull<int*>(nullptr, 4) == nullptr);
+}
+
 // multiply_mat - mathutils.h:111-125. [[1,2,3],[4,5,6]] * [[7,8],[9,10],
 // [11,12]] = [[58,64],[139,154]], computed independently.
 TEST_CASE("multiplyMat computes a 2x3 by 3x2 product") {
