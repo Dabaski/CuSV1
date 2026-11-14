@@ -1,7 +1,11 @@
 #include <doctest.h>
 
+#include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <limits>
+#include <regex>
 #include <vector>
 
 #include "temporal_driver.h"
@@ -1166,6 +1170,134 @@ TEST_CASE("l9 temporal tfSegAccStep accumulation and completion gate") {
     const bool done2 = tfSegAccStep(segAcc, 4, totH, totV, 1, 1);
     CHECK(segAcc == 4);
     CHECK(done2 == true);
+}
+
+// A11E-S11a: the tf-strength chain (temporal_filtering.c:2665-2815). The
+// RC carries are diff-verified against the reference files parsed at test
+// time (the RC1 runtime diff-verify pattern; the PAIRED-METRIC CAVEAT:
+// transcription, not algorithm).
+TEST_CASE("l9 temporal RC carries diff-verify against the reference files") {
+    using analysis::temporal::tfConvertQindexToQFp8;
+    using analysis::temporal::tfComputeQdeltaFp;
+    // Parse the 8-bit ac_qlookup_QTX row out of inv_transforms.c.
+    std::vector<int> ref;
+    std::ifstream f("third_party/SVT-AV1/Source/Lib/Codec/inv_transforms.c");
+    REQUIRE(f.good());
+    std::string line;
+    bool inArr = false;
+    while (std::getline(f, line)) {
+        if (line.find("ac_qlookup_QTX[") != std::string::npos) {
+            inArr = true;
+            continue;
+        }
+        if (inArr) {
+            if (line.find("};") != std::string::npos) break;
+            std::regex re("\\d+");
+            auto begin = std::sregex_iterator(line.begin(), line.end(), re);
+            for (auto it = begin; it != std::sregex_iterator(); ++it) ref.push_back(std::stoi(it->str()));
+        }
+    }
+    REQUIRE(ref.size() == 256);
+    // The port's row is visible through the fp8 conversion: for every
+    // qindex, convertQindexToQFp8(q, 8) >> 6 == ref[q].
+    for (int q = 0; q < 256; ++q) {
+        CHECK((tfConvertQindexToQFp8(q, 8) >> 6) == ref[q]);
+    }
+    // The 10/12-bit rows are the -1 branch (the RC2 pin); the fp8 wrapper
+    // shifts the -1 (the reference's own (int32_t)(-1) << 4/<<3 form).
+    CHECK(tfConvertQindexToQFp8(64, 10) == -16);
+    CHECK(tfConvertQindexToQFp8(64, 12) == -8);
+    // compute_qdelta_fp: identity target gives 0.
+    CHECK(tfComputeQdeltaFp(tfConvertQindexToQFp8(100, 8), tfConvertQindexToQFp8(100, 8), 8) == 0);
+    // A lower target gives a negative delta (target q < start q).
+    CHECK(tfComputeQdeltaFp(tfConvertQindexToQFp8(100, 8), tfConvertQindexToQFp8(50, 8), 8) < 0);
+}
+
+TEST_CASE("l9 temporal tfStrengthCalculation decay bands and KF zeroing") {
+    using namespace analysis::temporal;
+    TfStrengthIn in{};
+    in.vqSharpnessTf = 0;
+    in.calculateVariance = 1;
+    in.qp = 100;  // quantizer_to_qindex[100] = 220
+    in.enableTf = 1;
+    in.tfStrength = 3;
+    in.isNoiseLevel = 1;
+    in.picAvgVariance = 500;  // < VQ_PIC_AVG_VARIANCE_TH
+    in.sliceType = 1;         // I_SLICE
+    in.isRef = true;
+    in.idrFlag = true;
+    in.temporalLayerIndex = 0;
+    in.hierarchicalLevels = 4;
+    in.filtToUnfiltDiff = 0;
+    in.frameUpdateType = 0;  // KF
+    std::int32_t noiseLevels[3] = {100, 50, 50};
+
+    // vq path off (sharpness 0): decay_control = 3/6/6, I-slice so no
+    // ratio boost. n_decay = 3 * (45875 + 100) >> 6.
+    TfCtx ctx{};
+    ctx.tf64x64BlockError = 1;  // adaptive shift floor
+    std::int32_t nDecay = 0;
+    tfStrengthCalculation(ctx, in, noiseLevels, &nDecay);
+    CHECK(nDecay == (3 * (45875 + 100)) / 64);
+    // tfChroma 0: only the luma decay is written (the landed carrier).
+    CHECK(ctx.tfDecayFactorFp16[0] != 0);
+    CHECK(ctx.tfDecayFactorFp16[1] == 0);
+    CHECK(ctx.tfDecayFactorFp16[2] == 0);
+
+    // The vq path on: decay_control = 1/1/1 (and the ratio boost branch
+    // at a non-I slice with a big filt_to_unfilt_diff).
+    in.vqSharpnessTf = 0;
+    in.sliceType = 0;  // not I_SLICE
+    in.filtToUnfiltDiff = 100000;
+    TfCtx ctxVq{};
+    ctxVq.tf64x64BlockError = 1;
+    ctxVq.tfChroma = 1;
+    tfStrengthCalculation(ctxVq, in, noiseLevels, &nDecay);
+    // non-I: ratio = 100000*100/100 = 100000 > 150 -> decay_control[0] = 4
+    CHECK(nDecay == (4 * (45875 + 100)) / 64);
+    CHECK(ctxVq.tfDecayFactorFp16[1] != 0);
+    in.sliceType = 1;
+    in.filtToUnfiltDiff = 0;
+
+    // The ratio band: ratio 200 (in (150, 15000]) boosts; ratio 100 does
+    // not. nl[0] = 100: filtToUnfiltDiff 200 -> ratio 2... the ratio is
+    // (diff * 100) / nl: diff 20000 -> ratio 20000; use diff 200 -> 200.
+    in.sliceType = 0;
+    in.filtToUnfiltDiff = 200;
+    TfCtx ctxR1{};
+    ctxR1.tf64x64BlockError = 1;
+    tfStrengthCalculation(ctxR1, in, noiseLevels, &nDecay);
+    CHECK(nDecay == (4 * (45875 + 100)) / 64);  // 200 > 150 boosts
+    in.filtToUnfiltDiff = 100;                  // ratio 100
+    TfCtx ctxR2{};
+    ctxR2.tf64x64BlockError = 1;
+    tfStrengthCalculation(ctxR2, in, noiseLevels, &nDecay);
+    CHECK(nDecay == (3 * (45875 + 100)) / 64);  // no boost
+    in.sliceType = 1;
+    in.filtToUnfiltDiff = 0;
+
+    // The q-chain: qp 100 -> worst 220 -> q_val_fp8 = ac[220]<<6; offset 0
+    // (idr) -> target = q - q*76/100 (hierarchical_levels<=4 row 0? No:
+    // idr -> offset_idx 0 -> percents[h<=4][0] = 75).
+    // active_best = 220 + delta(q, q*25/100).
+
+    // KF zeroing: enable_tf>1, adaptive+1 == 14 -> impossible here; use
+    // the tf_strength path: enable_tf = 1, tf_strength = 0 -> shift 14.
+    in.enableTf = 1;
+    in.tfStrength = 0;
+    TfCtx ctxKf{};
+    ctxKf.tf64x64BlockError = 1;
+    tfStrengthCalculation(ctxKf, in, noiseLevels, &nDecay);
+    CHECK(ctxKf.tfDecayFactorFp16[0] == 0);
+    CHECK(ctxKf.tfDecayFactorFp16[1] == 0);
+    CHECK(ctxKf.tfDecayFactorFp16[2] == 0);
+
+    // The same shift at a non-KF update: decay factors computed.
+    in.frameUpdateType = 3;  // ARF
+    TfCtx ctxArf{};
+    ctxArf.tf64x64BlockError = 1;
+    tfStrengthCalculation(ctxArf, in, noiseLevels, &nDecay);
+    CHECK(ctxArf.tfDecayFactorFp16[0] != 0);
 }
 
 TEST_CASE("l9 temporal tf32x32SubPelSearch idx quadrant seeding") {

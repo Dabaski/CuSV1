@@ -1,3 +1,5 @@
+
+
 // l9_analysis - the temporal_filtering.c DRIVER surface implementation
 // (A11E). See temporal_driver.h for the carrier map.
 #include "temporal_driver.h"
@@ -12,6 +14,52 @@ namespace analysis {
 namespace temporal {
 
 namespace {
+
+// inv_transforms.c:3357-3373 CARRY (the 8-bit ac_qlookup_QTX row; the
+// 10/12-bit rows are the CONFIG_ENABLE_HIGH_BIT_DEPTH=0 -1 branch, the
+// RC2 pin; mechanically extracted, diff-verified by the runtime
+// reference-parse test).
+const std::int16_t kAcQLookupQtx[256] = {
+        4,    8,    9,   10,   11,   12,   13,   14,   15,   16,   17,   18,   19,   20,   21,   22,
+       23,   24,   25,   26,   27,   28,   29,   30,   31,   32,   33,   34,   35,   36,   37,   38,
+       39,   40,   41,   42,   43,   44,   45,   46,   47,   48,   49,   50,   51,   52,   53,   54,
+       55,   56,   57,   58,   59,   60,   61,   62,   63,   64,   65,   66,   67,   68,   69,   70,
+       71,   72,   73,   74,   75,   76,   77,   78,   79,   80,   81,   82,   83,   84,   85,   86,
+       87,   88,   89,   90,   91,   92,   93,   94,   95,   96,   97,   98,   99,  100,  101,  102,
+      104,  106,  108,  110,  112,  114,  116,  118,  120,  122,  124,  126,  128,  130,  132,  134,
+      136,  138,  140,  142,  144,  146,  148,  150,  152,  155,  158,  161,  164,  167,  170,  173,
+      176,  179,  182,  185,  188,  191,  194,  197,  200,  203,  207,  211,  215,  219,  223,  227,
+      231,  235,  239,  243,  247,  251,  255,  260,  265,  270,  275,  280,  285,  290,  295,  300,
+      305,  311,  317,  323,  329,  335,  341,  347,  353,  359,  366,  373,  380,  387,  394,  401,
+      408,  416,  424,  432,  440,  448,  456,  465,  474,  483,  492,  501,  510,  520,  530,  540,
+      550,  560,  571,  582,  593,  604,  615,  627,  639,  651,  663,  676,  689,  702,  715,  729,
+      743,  757,  771,  786,  801,  816,  832,  848,  864,  881,  898,  915,  933,  951,  969,  988,
+     1007, 1026, 1046, 1066, 1087, 1108, 1129, 1151, 1173, 1196, 1219, 1243, 1267, 1292, 1317, 1343,
+      1369, 1396, 1423, 1451, 1479, 1508, 1537, 1567, 1597, 1628, 1660, 1692, 1725, 1759, 1793, 1828
+};
+
+// md_process.c:20-23 CARRY: quantizer_to_qindex (mechanically extracted).
+const std::uint8_t kQuantizerToQindex[64] = {
+    0,  4,  8,  12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84,
+    88, 92, 96, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168, 172,
+    176, 180, 184, 188, 192, 196, 200, 204, 208, 212, 216, 220, 224, 228, 232, 236, 240, 244, 249, 255};
+
+// md_process.h:1320-1321 / md_process.c:25-27 CARRY: percents (the libaom
+// offsets; FIXED_QP_OFFSET_COUNT = 6).
+constexpr int kFixedQpOffsetCount = 6;
+const int kPercents[2][kFixedQpOffsetCount] = {
+    {75, 70, 60, 20, 15, 0}, {76, 60, 30, 15, 8, 4}};
+
+// inv_transforms.c:3484-3499 svt_aom_ac_quant_qtx CARRY (8-bit row live,
+// the 10/12-bit rows the CONFIG_ENABLE_HIGH_BIT_DEPTH=0 -1 branch - the
+// RC2 pin).
+std::int16_t tfAcQuantQtx(int qindex, int delta, int bitDepth) {
+    const int qClamped = qindex + delta < 0 ? 0 : qindex + delta > 255 ? 255 : qindex + delta;
+    switch (bitDepth) {
+    case 8 /*EB_EIGHT_BIT*/: return kAcQLookupQtx[qClamped];
+    default: return -1;
+    }
+}
 
 // definitions.h:1878/:1880 AOMMIN/AOMMAX (int forms).
 int tfAomMinInt(int a, int b) {
@@ -113,6 +161,39 @@ TfBlkEdges tfBuildBlkEdges(const TfPcs& pcs, int mirow, int micol, int miSizeHig
 }
 
 }  // namespace
+
+// rc_aq.c:24-37 svt_av1_convert_qindex_to_q_fp8 CARRY (l9 cannot link l15
+// - the SYM1 dup precedent; 8-bit row live, the 10/12-bit rows the
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 -1 branch, the RC2 pin).
+std::int32_t tfConvertQindexToQFp8(int qindex, int bitDepth) {
+    switch (bitDepth) {
+    case 8 /*EB_EIGHT_BIT*/: return tfAcQuantQtx(qindex, 0, bitDepth) << 6;
+    case 10 /*EB_TEN_BIT*/: return tfAcQuantQtx(qindex, 0, bitDepth) << 4;
+    case 12 /*EB_TWELVE_BIT*/: return tfAcQuantQtx(qindex, 0, bitDepth) << 3;
+    default: return -1;
+    }
+}
+
+// rc_aq.c:39-61 svt_av1_compute_qdelta_fp CARRY. The loop bound is i < MAXQ
+// so an unsatisfiable target leaves the index at its last assignment (the
+// landed l15 computeQdeltaFp's measured semantics).
+std::int32_t tfComputeQdeltaFp(std::int32_t qStartFp8, std::int32_t qTargetFp8, int bitDepth) {
+    std::int32_t startIndex = 255 /*MAXQ*/;
+    std::int32_t targetIndex = 255 /*MAXQ*/;
+    for (int i = 0 /*MINQ*/; i < 255 /*MAXQ*/; ++i) {
+        startIndex = i;
+        if (tfConvertQindexToQFp8(i, bitDepth) >= qStartFp8) {
+            break;
+        }
+    }
+    for (int i = 0 /*MINQ*/; i < 255 /*MAXQ*/; ++i) {
+        targetIndex = i;
+        if (tfConvertQindexToQFp8(i, bitDepth) >= qTargetFp8) {
+            break;
+        }
+    }
+    return targetIndex - startIndex;
+}
 
 // temporal_filtering.c:1660-1768, 1:1.
 void tf64x64SubPelSearch(TfCtx& meCtx, const TfPcs& pcs, TfPcs pcsRef, const TfPicDesc& picRef,
@@ -502,6 +583,121 @@ bool tfSegAccStep(std::uint16_t& tempFiltSegAcc, std::int16_t tfSegmentsTotalCou
     centreTotHorzBlks += meTotHorzBlks;
     centreTotVertBlks += meTotVertBlks;
     return tempFiltSegAcc == static_cast<std::uint16_t>(tfSegmentsTotalCount);
+}
+
+// temporal_filtering.c:2665-2733, 1:1: the decay_control derivation, the
+// q/q_decay chain, n_decay_fp10.
+void tfStrengthCalculation(TfCtx& meCtx, const TfStrengthIn& in, const std::int32_t* noiseLevelsLog1pFp16,
+                           std::int32_t* nDecayFp10Out) {
+    int decayControl[3];
+
+    if (in.vqSharpnessTf && in.isNoiseLevel && in.calculateVariance && in.picAvgVariance < 1000 /*VQ_PIC_AVG_VARIANCE_TH*/) {
+        decayControl[0] = 1;
+        decayControl[1] = 1;
+        decayControl[2] = 1;
+    } else {
+        decayControl[0] = 3;
+        decayControl[1] = 6;
+        decayControl[2] = 6;
+
+        if (in.sliceType != 1 /*I_SLICE*/) {
+            int ratio = noiseLevelsLog1pFp16[0]
+                ? static_cast<int>((in.filtToUnfiltDiff * 100) / static_cast<std::uint32_t>(noiseLevelsLog1pFp16[0]))
+                : 0;
+
+            if (ratio > 150) {
+                decayControl[0] += 1;
+            }
+        }
+    }
+
+    // Adjust filtering based on q.
+    // Larger q -> stronger filtering -> larger weight.
+    // Smaller q -> weaker filtering -> smaller weight.
+
+    // Fixed-QP offsets are use here since final picture QP(s) are not
+    // generated @ this early stage
+    const int bitDepth = 8;  // scs->static_config.encoder_bit_depth, the 8-bit live row
+    int activeBestQuality = 0;
+    const int activeWorstQuality = kQuantizerToQindex[static_cast<std::uint8_t>(in.qp)];
+    int q;
+    int offsetIdx;
+    if (!in.isRef) {
+        offsetIdx = -1;
+    } else if (in.idrFlag) {
+        offsetIdx = 0;
+    } else {
+        offsetIdx = tfAomMinInt(in.temporalLayerIndex + 1, kFixedQpOffsetCount - 1);
+    }
+
+    // Fixed-QP offsets are use here since final picture QP(s) are not
+    // generated @ this early stage
+    const std::int32_t qValFp8 = tfConvertQindexToQFp8(activeWorstQuality, bitDepth);
+
+    const std::int32_t qValTargetFp8 = (offsetIdx == -1)
+        ? qValFp8
+        : tfAomMaxInt(qValFp8 - (qValFp8 * kPercents[in.hierarchicalLevels <= 4][offsetIdx] / 100), 0);
+
+    const std::int32_t deltaQindexF = tfComputeQdeltaFp(qValFp8, qValTargetFp8, bitDepth);
+    activeBestQuality = static_cast<std::int32_t>(activeWorstQuality + deltaQindexF);
+    q = activeBestQuality;
+
+    // Max q_factor is 255, therefore the upper bound of q_decay is 8.
+    // We do not need a clip here.
+    std::uint32_t qDecayFp8 = 256;
+    if (q >= 128 /*TF_QINDEX_CUTOFF*/) {
+        qDecayFp8 = static_cast<std::uint32_t>(q * q) >> 5;
+    } else {
+        qDecayFp8 = q << 2 > 1 ? static_cast<std::uint32_t>(q << 2) : 1;
+    }
+    const std::int32_t const0dot7Fp16 = 45875;  // 0.7
+    // decay_control * (0.7 + log1p(noise_levels[PLANE_Y]))
+    std::int32_t nDecayFp10 =
+        (decayControl[0] * (const0dot7Fp16 + noiseLevelsLog1pFp16[0])) / (static_cast<std::int32_t>(1) << 6);
+    *nDecayFp10Out = nDecayFp10;
+
+    // TF STRENGTH CALCULATION
+    // (the frame_update_type wall is the carrier value in.frameUpdateType)
+    if (in.enableTf > 1) {
+        const std::uint8_t adaptiveTfShiftFactor = calculateTfShiftFactor(meCtx.tf64x64BlockError);
+        const std::uint8_t kfTfShiftFactor = adaptiveTfShiftFactor + 1 < 0 ? 0
+            : adaptiveTfShiftFactor + 1 > 14 ? 14
+                                             : static_cast<std::uint8_t>(adaptiveTfShiftFactor + 1);
+
+        if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/ && kfTfShiftFactor == 14) {
+            meCtx.tfDecayFactorFp16[0] = 0;
+            meCtx.tfDecayFactorFp16[1] = 0;
+            meCtx.tfDecayFactorFp16[2] = 0;
+        } else if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/) {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl[1], decayControl[2],
+                                 const0dot7Fp16, noiseLevelsLog1pFp16, kfTfShiftFactor, meCtx.tfChroma != 0);
+        } else {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl[1], decayControl[2],
+                                 const0dot7Fp16, noiseLevelsLog1pFp16, adaptiveTfShiftFactor, meCtx.tfChroma != 0);
+        }
+    } else {
+        // tf_shift_factor is manually adjusted by the user via --tf-strength
+        const std::uint8_t tfShiftFactor = static_cast<std::uint8_t>(10 + (4 - in.tfStrength));
+
+        // kf_tf_shift_factor is 1 + tf strength when using Tune 0 (VQ)
+        std::uint8_t kfTfShiftFactor = tfShiftFactor;
+        if (in.vqSharpnessTf) {
+            kfTfShiftFactor = tfShiftFactor + 1 < 14 ? static_cast<std::uint8_t>(tfShiftFactor + 1) : 14;
+        }
+
+        // when kf_tf_shift_factor is 14, we disable tf on keyframes
+        if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/ && kfTfShiftFactor == 14) {
+            meCtx.tfDecayFactorFp16[0] = 0;
+            meCtx.tfDecayFactorFp16[1] = 0;
+            meCtx.tfDecayFactorFp16[2] = 0;
+        } else if (in.frameUpdateType == 0 /*SVT_AV1_KF_UPDATE*/) {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl[1], decayControl[2],
+                                 const0dot7Fp16, noiseLevelsLog1pFp16, kfTfShiftFactor, meCtx.tfChroma != 0);
+        } else {
+            calculateDecayFactor(meCtx.tfDecayFactorFp16, nDecayFp10, qDecayFp8, decayControl[1], decayControl[2],
+                                 const0dot7Fp16, noiseLevelsLog1pFp16, tfShiftFactor, meCtx.tfChroma != 0);
+        }
+    }
 }
 
 // temporal_filtering.c:2102-2197, 1:1.

@@ -273,6 +273,38 @@ TfInitPrelude initTemporalFilteringPrelude(TfCtx& meCtx, const TfPcs& centrePcs,
                                            TfPicDesc** listInputPicturePtr, const TfPcs* pcsList,
                                            std::uint32_t pcsListCount);
 
+// rc_aq.c:24-37/:39-61 CARRIES (l9 cannot link l15 - the SYM1 dup
+// precedent): the fp8 quantizer conversion and the qdelta the tf-strength
+// chain composes. 8-bit row live; the 10/12-bit rows are the
+// CONFIG_ENABLE_HIGH_BIT_DEPTH=0 -1 branch (the RC2 pin).
+std::int32_t tfConvertQindexToQFp8(int qindex, int bitDepth);
+std::int32_t tfComputeQdeltaFp(std::int32_t qStartFp8, std::int32_t qTargetFp8, int bitDepth);
+
+// temporal_filtering.c:2665-2815, the tf-strength calculation carrier (the
+// decay_control derivation, the q/q_decay_fp8 chain, the enable_tf branch
+// and the KF-zeroing) - the frame_update_type wall
+// (svt_aom_get_frame_update_type, pcs.c) threaded as the carrier value.
+struct TfStrengthIn {
+    std::uint8_t vqSharpnessTf;      // scs->vq_ctrls.sharpness_ctrls.tf
+    std::uint8_t calculateVariance;  // scs->calculate_variance
+    std::uint32_t qp;                // scs->static_config.qp
+    std::uint32_t enableTf;          // scs->static_config.enable_tf
+    std::uint32_t tfStrength;        // scs->static_config.tf_strength
+    std::int32_t isNoiseLevel;       // centre_pcs->is_noise_level
+    std::uint16_t picAvgVariance;    // centre_pcs->pic_avg_variance
+    int sliceType;                   // I_SLICE = 1
+    bool isRef;                      // centre_pcs->is_ref
+    bool idrFlag;                    // centre_pcs->idr_flag
+    std::uint8_t temporalLayerIndex;
+    std::uint8_t hierarchicalLevels;
+    std::uint32_t filtToUnfiltDiff;
+    std::uint32_t frameUpdateType;  // the pcs wall, carried
+};
+// Writes ctx.tfDecayFactorFp16[3]; nDecayFp10 is the reference's in/out
+// (temporal_filtering.c:2732-2733 consumed by calculate_decay_factor).
+void tfStrengthCalculation(TfCtx& ctx, const TfStrengthIn& in, const std::int32_t* noiseLevelsLog1pFp16,
+                           std::int32_t* nDecayFp10Out);
+
 // temporal_filtering.c:3992-4003, the save-buffers dispatch decision:
 // 0 = none, 1 = save_src_pic_buffers (psnr/ssim needed or superres recode),
 // 2 = save_y_src_pic_buffers (I-slice otherwise). superresMode: 4 =
