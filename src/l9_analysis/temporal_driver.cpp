@@ -2,8 +2,77 @@
 // (A11E). See temporal_driver.h for the carrier map.
 #include "temporal_driver.h"
 
+#include <climits>
+#include <cstring>
+
 namespace analysis {
 namespace temporal {
+
+namespace {
+
+// definitions.h:1878/:1880 AOMMIN/AOMMAX (int forms).
+int tfAomMinInt(int a, int b) {
+    return ((a) <= (b)) ? (a) : (b);
+}
+int tfAomMaxInt(int a, int b) {
+    return ((a) >= (b)) ? (a) : (b);
+}
+
+}  // namespace
+
+// temporal_filtering.c:152-202, 1:1 (the MeContext fields read through the
+// TfCtx carrier; INT_MAX = 2147483647, limits.h).
+void deriveTf32x32BlockSplitFlag(TfCtx& meCtx) {
+    int subblockErrors[4];
+    std::uint32_t idx32x32 = meCtx.idx32x32;
+    int blockError = static_cast<int>(meCtx.tf32x32BlockError[idx32x32]);
+
+    // `block_error` is initialized as INT_MAX and will be overwritten after
+    // motion search with reference frame, therefore INT_MAX can ONLY be
+    // accessed by to-filter frame. (reference :157-159)
+    if (blockError == INT_MAX) {
+        meCtx.tf32x32BlockSplitFlag[idx32x32] = 0;
+        std::memset(&meCtx.tf16x16BlockSplitFlag[idx32x32][0], 0,
+                    sizeof(meCtx.tf16x16BlockSplitFlag[idx32x32][0]) * 4);
+        return;
+    }
+
+    int minSubblockError = INT_MAX;
+    int maxSubblockError = INT_MIN;
+    int sumSubblockError = 0;
+    for (int i = 0; i < 4; ++i) {
+        subblockErrors[i] = static_cast<int>(meCtx.tf16x16BlockError[idx32x32 * 4 + i]);
+
+        if (meCtx.ctrls.enable8x8Pred) {
+            // check 8x8
+            int error8x8 = 0;
+            for (int idx8x8 = 0; idx8x8 < 4; ++idx8x8) {
+                error8x8 += static_cast<int>(meCtx.tf8x8BlockError[idx32x32 * 16 + 4 * i + idx8x8]);
+            }
+
+            // Determine if 16x16 should be split into 8x8
+            if (subblockErrors[i] * 8 < error8x8 * 16) {  // No split.
+                meCtx.tf16x16BlockSplitFlag[idx32x32][i] = 0;
+            } else {  // Do split.
+                meCtx.tf16x16BlockSplitFlag[idx32x32][i] = 1;
+                meCtx.tf16x16BlockError[idx32x32 * 4 + i] = static_cast<std::uint64_t>(error8x8);
+                subblockErrors[i] = error8x8;
+            }
+        } else {
+            meCtx.tf16x16BlockSplitFlag[idx32x32][i] = 0;
+        }
+
+        sumSubblockError += subblockErrors[i];
+        minSubblockError = tfAomMinInt(minSubblockError, subblockErrors[i]);
+        maxSubblockError = tfAomMaxInt(maxSubblockError, subblockErrors[i]);
+    }
+    if (blockError * 14 < sumSubblockError * 16) {  // No split.
+        meCtx.tf32x32BlockSplitFlag[idx32x32] = 0;
+    } else {  // Do split.
+        meCtx.tf32x32BlockSplitFlag[idx32x32] = 1;
+    }
+}
+
 
 // temporal_filtering.c:46-61.
 const std::uint32_t subblockXy16x16[16][2] = {{0, 0}, {0, 1}, {0, 2}, {0, 3}, {1, 0}, {1, 1}, {1, 2},

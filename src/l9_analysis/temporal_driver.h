@@ -14,6 +14,68 @@
 namespace analysis {
 namespace temporal {
 
+// TfControls (definitions.h:158-233), the fields the TF drivers consume.
+// Field order below is the reference's order; the numeric types are the
+// reference's types.
+struct TfCtrls {
+    std::uint8_t chromaLvl;             // definitions.h:163
+    std::uint8_t useZzBasedFilter;      // :166
+    std::uint8_t halfPelMode;           // :190
+    std::uint8_t quarterPelMode;        // :195
+    std::uint8_t eightPelMode;          // :198
+    std::uint8_t use8bitSubpel;         // :201
+    std::uint8_t subSamplingShift;      // :210
+    std::uint64_t predError32x32Th;     // :213
+    bool enable8x8Pred;                 // :215
+    std::uint32_t meExitTh;             // :220
+    std::uint8_t usePred64x64OnlyTh;    // :225
+    std::uint8_t subpelEarlyExitTh;     // :228
+    std::uint8_t refFrameFactor;        // :230
+};
+
+// MeContext tf_* state (me_context.h:355-:479): the fields the TF drivers
+// read and write. The p_best_mv* pointer array (me_context.h:371-374, the
+// ME wall's output) is carried BY VALUE: the parked ME step
+// (svt_aom_motion_estimation_b64) would fill it in the live encoder.
+struct TfCtx {
+    TfCtrls ctrls;                   // me_ctx->tf_ctrls
+    std::uint32_t tfDecayFactorFp16[3];  // me_context.h:355
+    std::uint8_t tfChroma;           // :445
+    int tfFrameIndex;                // :446
+    int tfIndexCenter;               // :447
+    std::int16_t tf64x64MvX;         // :448
+    std::int16_t tf64x64MvY;         // :449
+    std::uint64_t tf64x64BlockError; // :450
+    std::int16_t tf16x16MvX[16];     // :451
+    std::int16_t tf16x16MvY[16];     // :452
+    std::uint64_t tf16x16BlockError[16];  // :453
+    std::int16_t tf8x8MvX[64];       // :454
+    std::int16_t tf8x8MvY[64];       // :455
+    std::uint64_t tf8x8BlockError[64];    // :456
+    int tf16x16BlockSplitFlag[4][4]; // :457
+    std::int16_t tf32x32MvX[4];      // :458
+    std::int16_t tf32x32MvY[4];      // :459
+    std::uint64_t tf32x32BlockError[4];   // :460
+    int tf32x32BlockSplitFlag[4];    // :461
+    int tfBlockRow;                  // :462
+    int tfBlockCol;                  // :463
+    std::uint32_t idx32x32;          // :464
+    std::uint16_t tfMvDistTh;        // :465
+    std::uint32_t tfMeExitTh;        // :471
+    std::uint8_t tfUsePred64x64OnlyTh;    // :472
+    std::uint8_t tfSubpelEarlyExitTh;     // :473
+    std::uint32_t tfTotVertBlks;     // :478
+    std::uint32_t tfTotHorzBlks;     // :479
+    // search_results[0][0].hme_sc_x/y (me_context.h:333-334) and the
+    // p_best_mv* arrays (me_context.h:371-374) as value carriers.
+    std::int16_t hmeScX, hmeScY;
+    std::uint32_t pBestMv64x64;
+    std::uint32_t pBestMv32x32[4];
+    std::uint32_t pBestMv16x16[16];
+    std::uint32_t pBestMv8x8[64];
+};
+
+
 // temporal_filtering.h:23-25: the TF block geometry.
 constexpr int kTfBw = 64;
 constexpr int kTfBh = 64;
@@ -43,6 +105,17 @@ extern const std::uint32_t tab16x16[16];
 
 // motion_estimation.h:87-94 CARRY: the 8x8 Z-order MV index of 8x8 pu.
 extern const std::uint32_t tab8x8[64];
+
+// temporal_filtering.c:152-202: 1:1 port of
+// derive_tf_32x32_block_split_flag. The consumed MeContext fields are the
+// TfCtx carrier (idx_32x32, tf_32x32_block_error/split_flag,
+// tf_16x16_block_error/split_flag, tf_8x8_block_error, tf_ctrls.
+// enable_8x8_pred). The INT_MAX seed means no split (the reference's
+// :160-166 early return); with 8x8 prediction on, a 16x16 whose error does
+// not satisfy err16*8 < sum8*16 splits, its tf_16x16_block_error entry is
+// OVERWRITTEN with the 8x8 sum, and the 32x32 split decision is
+// err32*14 < sum16*16.
+void deriveTf32x32BlockSplitFlag(TfCtx& ctx);
 
 }  // namespace temporal
 }  // namespace analysis
