@@ -5302,3 +5302,384 @@ TEST_CASE("l6 pd initialize_overlay_frame copies the alt-ref fields") {
     // The analysis composition ran as its tail.
     CHECK(rec.n == 5);
 }
+
+// ---------------------------------------------------------------------------
+// PD18: the remaining carrier-able helpers: calc_ahd (:56-:84),
+// tf_max_ref_per_struct (enc_handle.c:2502-:2516), the low-delay TF
+// store/release (:4140-:4182), set_layer_depth/set_frame_update_type/
+// set_gf_group_param (:4597-:4636), get_pic_idx_in_mg (:4893-:4913),
+// set_ref_frame_sign_bias (:4915-:4927),
+// update_sframe_ref_order_hint (:4542-:4561),
+// get_similar_ref_brightness (:4272-:4287), update_count_try
+// (:4528-:4537), copy_histograms (:4724-:4738),
+// perform_scene_change_detection (:4703-:4721).
+// ---------------------------------------------------------------------------
+TEST_CASE("l6 pd calc_ahd sums the region histogram deltas") {
+    // Two 2x2 regions on a 256x256-equivalent region grid: region
+    // dims 32x32 (the region_width/height inputs).
+    std::vector<std::uint32_t> histA(4 * 4 * 256, 0), histB(4 * 4 * 256, 0);
+    for (std::uint32_t bin = 0; bin < 256; ++bin) {
+        histA[bin] = bin;              // region (0,0)
+        histB[bin] = 300 - bin;        // region (0,0) of the ref
+    }
+    // Region (0,1) identical -> zero ahd, not active.
+    for (std::uint32_t bin = 0; bin < 256; ++bin) {
+        histA[256 + bin] = 50;
+        histB[256 + bin] = 50;
+    }
+    std::uint8_t active = 0;
+    const std::uint32_t got = pd::calcAhd(histA.data(), histB.data(), 2, 2, 32, 32, &active);
+    // Region (0,0): sum |bin - (300-bin)| = sum over bins of
+    // |2*bin - 300|... the region delta is |histA - histB| accumulated.
+    std::uint32_t want = 0;
+    for (std::uint32_t bin = 0; bin < 256; ++bin) {
+        want += histA[bin] > histB[bin] ? histA[bin] - histB[bin] : histB[bin] - histA[bin];
+    }
+    CHECK(got == want);
+    // Region (0,0) ahd per-region (sum of the deltas) > 32*32 -> active.
+    CHECK(active == 1);
+}
+
+TEST_CASE("l6 pd tf_max_ref_per_struct bands") {
+    for (std::uint32_t levels = 0; levels <= 5; ++levels) {
+        CHECK(pd::tfMaxRefPerStruct(levels, 0, false) == (1u << levels));
+        CHECK(pd::tfMaxRefPerStruct(levels, 1, false) == pd::kTfMaxBaseRefPics);
+        CHECK(pd::tfMaxRefPerStruct(levels, 2, false) == (levels < 5 ? pd::kTfMaxL1RefPicsSub6L : pd::kTfMaxL1RefPics6L));
+        CHECK(pd::tfMaxRefPerStruct(levels, 1, true) == pd::kTfMaxBaseRefPics);  // direction ignored
+    }
+}
+
+TEST_CASE("l6 pd low-delay TF store/release") {
+    pd::PdCtx ctx{};
+    int dummy_b = 0;
+    void* b = &dummy_b;
+    int inc_calls = 0, rel_calls = 0;
+    pd::TfLiveCountWall wall{};
+    wall.inc = [](void* user, void*) {
+        ++*static_cast<int*>(user);
+    };
+    wall.user = &inc_calls;
+    wall.releaseEntry = [](void* user, void*) {
+        ++*static_cast<int*>(user);
+    };
+
+    // The store condition: non-base + pic_idx + 1 + tot_past >= mg_size.
+    pd::LowDelayScs scs_like{};
+    scs_like.sframe_mode = pd::kSframeStrictBase;  // not flexible -> hier levels path
+    scs_like.hierarchical_levels = 2;
+    scs_like.max_num_past_pics = 1;
+    scs_like.temporal_layer_index = 1;
+    scs_like.pic_idx_in_mg = 1;
+    // mg_size = 1 << 2 = 4; 1 + 1 + 1 = 3 < 4 -> NOT stored.
+    pd::lowDelayStoreTfPictures(&ctx, &b, scs_like, wall);
+    CHECK(ctx.tf_pic_arr_cnt == 0);
+    CHECK(inc_calls == 0);
+    // pic_idx_in_mg = 2: 2 + 1 + 1 = 4 >= 4 -> stored.
+    scs_like.pic_idx_in_mg = 2;
+    pd::lowDelayStoreTfPictures(&ctx, &b, scs_like, wall);
+    CHECK(ctx.tf_pic_arr_cnt == 1);
+    CHECK(ctx.tf_pic_array[0] == &b);
+    CHECK(inc_calls == 1);
+    // The flexible mode uses sframe_hier_lvls instead.
+    pd::PdCtx ctx2{};
+    scs_like.sframe_mode = pd::kSframeFlexibleBase;
+    ctx2.sframe_hier_lvls = 1;  // mg_size 2
+    scs_like.pic_idx_in_mg = 0;
+    scs_like.temporal_layer_index = 1;
+    pd::lowDelayStoreTfPictures(&ctx2, &b, scs_like, wall);
+    CHECK(ctx2.tf_pic_arr_cnt == 1);
+    CHECK(inc_calls == 2);
+
+    // Release: every stored entry released, then the array reset.
+    rel_calls = 0;
+    wall.user = &rel_calls;  // the release wall counts into rel_calls
+    pd::lowDelayReleaseTfPictures(&ctx2, wall);
+    CHECK(rel_calls == 1);  // the release order: input, y8b, pa_ref, scs, pcs (the wall sees one call per entry here)
+    CHECK(ctx2.tf_pic_arr_cnt == 0);
+}
+
+TEST_CASE("l6 pd set_layer_depth and set_frame_update_type") {
+    // KF: depth 0, KF_UPDATE.
+    {
+        pd::TfPcsLike pcs{};
+        pcs.frame_type = pd::kKeyFrame;
+        pd::setLayerDepth(pcs);
+        CHECK(pcs.layer_depth == 0);
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kKfUpdate);
+    }
+    // HL > 0: base -> ARF, leaf -> LF, mid -> INTNL.
+    {
+        pd::TfPcsLike pcs{};
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 3;
+        pcs.temporal_layer_index = 0;
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kArfUpdate);
+        pcs.temporal_layer_index = 3;
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kLfUpdate);
+        pcs.temporal_layer_index = 2;
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kIntnlArfUpdate);
+        pd::setLayerDepth(pcs);
+        CHECK(pcs.layer_depth == 3);
+    }
+    // HL == 0: the frame_offset bands.
+    {
+        pd::TfPcsLike pcs{};
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 0;
+        pcs.frame_offset = 8;  // 8 % MAX(4, 1) == 0 -> GF
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kGfUpdate);
+        pcs.frame_offset = 5;  // odd -> LF
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kLfUpdate);
+        pcs.frame_offset = 6;  // even non-multiple -> INTNL
+        pd::setFrameUpdateType(pcs);
+        CHECK(pcs.update_type == pd::kIntnlArfUpdate);
+    }
+    // set_gf_group_param runs both.
+    {
+        pd::TfPcsLike pcs{};
+        pcs.frame_type = pd::kInterFrame;
+        pcs.hierarchical_levels = 2;
+        pcs.temporal_layer_index = 1;
+        pd::setGfGroupParam(pcs);
+        CHECK(pcs.update_type == pd::kIntnlArfUpdate);
+        CHECK(pcs.layer_depth == 2);
+    }
+}
+
+TEST_CASE("l6 pd get_pic_idx_in_mg bands") {
+    // RA: pic_idx - mg_start.
+    {
+        pd::PdCtx ctx{};
+        ctx.mini_gop_start_index[0] = 3;
+        pd::TfPcsLike pcs{};
+        pd::GetPicIdxScs scs{};
+        scs.pred_structure = pd::kPredRandomAccess;
+        scs.sframe_mode = pd::kSframeStrictBase;
+        CHECK(pd::getPicIdxInMg(pcs, ctx, scs, 7, 0) == 4);
+    }
+    // LD: the pred_struct_position fold + the flexible sframe override.
+    {
+        pd::PdCtx ctx{};
+        pd::TfPcsLike pcs{};
+        pcs.picture_number = 50;
+        pd::GetPicIdxScs scs{};
+        scs.pred_structure = pd::kPredLowDelay;
+        scs.sframe_mode = pd::kSframeStrictBase;
+        scs.pred_struct_position = 9;
+        scs.pred_struct_entry_count = 8;
+        scs.last_idr_picture = 48;
+        CHECK(pd::getPicIdxInMg(pcs, ctx, scs, 0, 0) == 0);  // (9-1) % 8
+        CHECK(pcs.frame_offset == 2);                       // 50 - 48
+        // Flexible: distance past the last ARF.
+        scs.sframe_mode = pd::kSframeFlexibleBase;
+        ctx.sframe_last_arf = 1;
+        pd::TfPcsLike pcs2{};
+        pcs2.picture_number = 50;
+        CHECK(pd::getPicIdxInMg(pcs2, ctx, scs, 0, 0) == 0);  // 2 - 1 - 1
+        CHECK(pcs2.frame_offset == 2);
+    }
+}
+
+TEST_CASE("l6 pd set_ref_frame_sign_bias bands") {
+    pd::PdCtx ctx{};  // not consumed; the hints travel on the pcs
+    pd::SignBiasPcs pcs{};
+    pcs.enable_order_hint = 1;
+    pcs.order_hint_bits = 8;
+    pcs.cur_order_hint = 100;
+    for (int i = 0; i < 7; ++i) {
+        pcs.ref_order_hint[i] = 100;  // same hint -> dist 0 -> bias 0
+    }
+    pcs.ref_order_hint[6] = 99;  // ALT: dist (99-100 wrapped) = -1 -> bias 0
+    pd::setRefFrameSignBias(pcs);
+    for (int i = 0; i < 7; ++i) {
+        CHECK(pcs.ref_frame_sign_bias[i] == 0);
+    }
+    // Future refs: hint 105 -> dist +5 -> bias 1 at indices 1..7;
+    // index 0 (NONE_FRAME) stays memset-zero (the loop covers
+    // LAST_FRAME..ALTREF_FRAME = 1..7).
+    for (int i = 0; i < 7; ++i) {
+        pcs.ref_order_hint[i] = 105;
+    }
+    pd::setRefFrameSignBias(pcs);
+    CHECK(pcs.ref_frame_sign_bias[0] == 0);
+    for (int i = 1; i <= 6; ++i) {
+        CHECK(pcs.ref_frame_sign_bias[i] == 1);
+    }
+    // Disabled order hint: all zeros.
+    pd::SignBiasPcs pcs2{};
+    pcs2.enable_order_hint = 0;
+    pcs2.ref_order_hint[0] = 105;
+    pd::setRefFrameSignBias(pcs2);
+    CHECK(pcs2.ref_frame_sign_bias[0] == 0);
+}
+
+TEST_CASE("l6 pd update_sframe_ref_order_hint") {
+    pd::PdCtx ctx{};
+    ctx.key_poc = 10;
+    for (int i = 0; i < 8; ++i) {
+        ctx.ref_order_hint[i] = 20 + i;
+    }
+    pd::SignBiasPcs pcs{};
+    pcs.pred_structure = pd::kPredLowDelay;
+    pcs.picture_number = 42;
+    pcs.order_hint_bits = 6;
+    pcs.refresh_mask = 0x00;  // no refresh -> the hints unchanged
+    pd::updateSframeRefOrderHint(pcs, ctx);
+    // LD: relative to the key frame.
+    for (int i = 0; i < 8; ++i) {
+        CHECK(pcs.dpb_order_hint[i] == 10 + i);
+    }
+    // Refresh: the refreshed slots take the current order hint.
+    pcs.refresh_mask = 0x0C;  // slots 2, 3
+    pcs.picture_number = 70;
+    pd::updateSframeRefOrderHint(pcs, ctx);
+    CHECK(ctx.ref_order_hint[2] == 70 % 64);
+    CHECK(ctx.ref_order_hint[3] == 70 % 64);
+    CHECK(ctx.ref_order_hint[0] == 20);
+    // RA: the plain copy.
+    pd::SignBiasPcs pcs2{};
+    pcs2.pred_structure = pd::kPredRandomAccess;
+    pd::updateSframeRefOrderHint(pcs2, ctx);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(pcs2.dpb_order_hint[i] == ctx.ref_order_hint[i]);
+    }
+}
+
+TEST_CASE("l6 pd update_count_try and get_similar_ref_brightness") {
+    // update_count_try: the boosted vs non-boosted caps.
+    {
+        pd::TryPcs pcs{};
+        pcs.frame_type = pd::kInterFrame;
+        pcs.update_type = pd::kArfUpdate;  // boosted
+        pcs.ref_list0_count = 9;
+        pcs.ref_list1_count = 9;
+        pd::TryMrp mrp{};
+        mrp.base_ref_list0_count = 4;
+        mrp.base_ref_list1_count = 1;
+        mrp.non_base_ref_list0_count = 3;
+        mrp.non_base_ref_list1_count = 0;
+        pd::updateCountTry(pcs, mrp);
+        CHECK(pcs.ref_list0_count_try == 4);
+        CHECK(pcs.ref_list1_count_try == 1);
+        pcs.update_type = pd::kLfUpdate;  // not boosted
+        pd::updateCountTry(pcs, mrp);
+        CHECK(pcs.ref_list0_count_try == 3);
+        CHECK(pcs.ref_list1_count_try == 0);
+    }
+    // get_similar_ref_brightness: the B + HL>0 + list1 gate.
+    {
+        pd::TryPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.hierarchical_levels = 2;
+        pcs.ref_list1_count_try = 1;
+        pcs.avg_luma = 100;
+        pcs.ref0_avg_luma = 101;   // within 5
+        pcs.ref1_avg_luma = 98;    // within 5
+        pd::TryPcs out = pcs;
+        CHECK(pd::getSimilarRefBrightness(out) == true);
+        pcs.ref1_avg_luma = 110;  // beyond 5
+        out = pcs;
+        CHECK(pd::getSimilarRefBrightness(out) == false);
+        // The INVALID_LUMA gate.
+        pcs.ref1_avg_luma = pd::kInvalidLuma;
+        out = pcs;
+        CHECK(pd::getSimilarRefBrightness(out) == false);
+        // The P-slice gate.
+        pcs.ref1_avg_luma = 98;
+        pcs.slice_type = pd::kPSlice;
+        out = pcs;
+        CHECK(pd::getSimilarRefBrightness(out) == false);
+    }
+}
+
+TEST_CASE("l6 pd copy_histograms and perform_scene_change_detection") {
+    // copy_histograms: the flat ctx columns get the pcs window.
+    {
+        pd::PdCtx ctx{};
+        pd::ScenePcs pcs{};
+        for (std::uint32_t i = 0; i < 4 * 4 * 256; ++i) {
+            pcs.picture_histogram[i] = static_cast<std::uint32_t>(i);
+        }
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                pcs.average_intensity_per_region[w][h] = 1000 + w * 4 + h;
+            }
+        }
+        pd::copyHistograms(pcs, &ctx);
+        CHECK(ctx.prev_picture_histogram_flat[0] == 0);
+        CHECK(ctx.prev_picture_histogram_flat[4095] == 4095);
+        CHECK(ctx.prev_picture_histogram_flat[2000] == 2000);
+        CHECK(ctx.prev_average_intensity_per_region[3][3] == 1000 + 15);
+    }
+    // perform_scene_change_detection: the two scs gates. The detector
+    // needs TWO calls - the first seeds the running average (reset_
+    // running_avg starts true, so ahd_error is 0 and nothing
+    // detects); the second, against a changed histogram, fires.
+    {
+        pd::PdCtx ctx{};
+        ctx.transition_detected = -1;
+        pd::ScenePcs cur{}, fut{};
+        pd::SceneScsLike scs{};
+        scs.scene_change_detection = 1;
+        scs.regions_per_width = 1;
+        scs.regions_per_height = 1;
+        // The seed pass: an empty histogram (running avg <- ahd 0) and
+        // non-trivial intensities (future/present 100, past 0) so the
+        // second pass lands on the scene branch, not the fade branch.
+        cur.enhanced_width = 256;
+        cur.enhanced_height = 256;
+        for (int w = 0; w < 4; ++w) {
+            for (int h = 0; h < 4; ++h) {
+                cur.average_intensity_per_region[w][h] = 100;
+                fut.average_intensity_per_region[w][h] = 100;
+            }
+        }
+        pd::ScenePcs pcs_win[3] = {};
+        pcs_win[1] = cur;
+        pcs_win[2] = fut;
+        pd::TfPcsLike pcs{};
+        pd::performSceneChangeDetection(pcs, ctx, scs, pcs_win);  // seeds
+        CHECK(pcs.scene_change_flag == 0);                        // the seed pass detects nothing
+        // The second pass: the running average is 0; a filled
+        // histogram makes ahd >= ahd_error > the threshold.
+        for (std::uint32_t bin = 0; bin < 256; ++bin) {
+            cur.picture_histogram[bin] = 4000;
+        }
+        pcs_win[1] = cur;
+        pd::TfPcsLike pcs_b{};
+        pcs_b.cra_flag = 0;
+        pd::performSceneChangeDetection(pcs_b, ctx, scs, pcs_win);
+        CHECK(pcs_b.scene_change_flag == 1);
+        CHECK(pcs_b.cra_flag == 1);
+        CHECK(ctx.is_scene_change_detected == true);
+        // The disabled gate with the sharpness fallback: the seed pass
+        // uses the EMPTY histogram (running <- 0), the detection pass
+        // the filled one (ahd >= ahd_error > threshold).
+        pd::PdCtx ctx2{};
+        ctx2.transition_detected = -1;
+        scs.scene_change_detection = 0;
+        scs.sharpness_scene_transition = 1;
+        for (std::uint32_t bin = 0; bin < 256; ++bin) {
+            cur.picture_histogram[bin] = 0;
+        }
+        pcs_win[1] = cur;
+        pd::TfPcsLike pcs2{};
+        pd::performSceneChangeDetection(pcs2, ctx2, scs, pcs_win);  // seeds
+        CHECK(ctx2.transition_detected == 0);                       // false -> 0
+        for (std::uint32_t bin = 0; bin < 256; ++bin) {
+            cur.picture_histogram[bin] = 4000;
+        }
+        pcs_win[1] = cur;
+        pd::TfPcsLike pcs2b{};
+        pd::performSceneChangeDetection(pcs2b, ctx2, scs, pcs_win);
+        CHECK(pcs2b.scene_change_flag == 0);
+        CHECK(ctx2.transition_detected == 1);  // the detector ran and set it
+        CHECK(pcs2b.cra_flag == 0);            // not overwritten from false
+    }
+}

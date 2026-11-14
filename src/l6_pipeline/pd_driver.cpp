@@ -607,6 +607,7 @@ bool sceneTransitionDetector(PdCtx* pd_ctx, const SceneScs& scs, const ScenePcs&
             // past and current frame
             std::uint32_t ahd = 0;
 
+
             const std::uint32_t region_width_offset =
                 (region_in_picture_width_index == scs.regions_per_width - 1)
                 ? current.enhanced_width - (scs.regions_per_width * region_width)
@@ -2771,8 +2772,7 @@ void performSimplePictureAnalysisForOverlay(OverlayPcs& pcs, void* scs, const Ov
 }
 
 // initialize_overlay_frame (pd_process.c:3573-:3594), verbatim.
-void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, const OverlayCallees& callees) {
-    pcs.scene_change_flag = 0;
+void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, const OverlayCallees& callees) {    pcs.scene_change_flag = 0;
     pcs.cra_flag = 0;
     pcs.idr_flag = 0;
     pcs.last_idr_picture = alt_ref_pcs.last_idr_picture;
@@ -2792,6 +2792,285 @@ void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, cons
     pcs.ref_list1_count = 0;
 
     performSimplePictureAnalysisForOverlay(pcs, nullptr, callees);
+}
+
+// ---------------------------------------------------------------------------
+// PD18: the remaining carrier-able helpers.
+// ---------------------------------------------------------------------------
+
+// calc_ahd (pd_process.c:56-:84), verbatim over the flat columns.
+std::uint32_t calcAhd(const std::uint32_t* input_hist, const std::uint32_t* ref_hist,
+                      std::uint32_t regions_per_width, std::uint32_t regions_per_height,
+                      std::uint32_t region_width, std::uint32_t region_height, std::uint8_t* active_region_cnt) {
+    std::uint32_t ahd = 0;
+    // Loop over regions inside the picture
+
+    for (std::uint32_t region_in_picture_width_index = 0;
+         region_in_picture_width_index < regions_per_width;
+         region_in_picture_width_index++) {  // loop over horizontal regions
+        for (std::uint32_t region_in_picture_height_index = 0;
+             region_in_picture_height_index < regions_per_height;
+             region_in_picture_height_index++) {  // loop over vertical regions
+            std::uint32_t ahd_per_region = 0;
+            const std::uint32_t region_base =
+                ((region_in_picture_width_index * kMaxRegionsInHeight) + region_in_picture_height_index) *
+                kHistogramNumberOfBins;
+            for (std::uint32_t bin = 0; bin < kHistogramNumberOfBins; ++bin) {
+                const std::int32_t d = static_cast<std::int32_t>(input_hist[region_base + bin]) -
+                    static_cast<std::int32_t>(ref_hist[region_base + bin]);
+                ahd_per_region += d < 0 ? static_cast<std::uint32_t>(-d) : static_cast<std::uint32_t>(d);
+            }
+
+            ahd += ahd_per_region;
+            if (ahd_per_region > (region_width * region_height)) {
+                (*active_region_cnt)++;
+            }
+        }
+    }
+    return ahd;
+}
+
+// svt_aom_tf_max_ref_per_struct (Globals/enc_handle.c:2502-:2516).
+std::uint32_t tfMaxRefPerStruct(std::uint32_t hierarchical_levels, std::uint8_t type, bool direction) {
+    std::uint32_t max_ref_per;
+    (void)direction;
+    if (type == 0) {  // I_SLICE
+        max_ref_per = 1u << hierarchical_levels;
+    } else if (type == 1) {  // BASE
+        max_ref_per = kTfMaxBaseRefPics;
+    } else {  // L1
+        max_ref_per = hierarchical_levels < 5 ? kTfMaxL1RefPicsSub6L : kTfMaxL1RefPics6L;
+    }
+
+    return max_ref_per;
+}
+
+// low_delay_store_tf_pictures (pd_process.c:4140-:4158).
+void lowDelayStoreTfPictures(PdCtx* ctx, void* pic, const LowDelayScs& scs, const TfLiveCountWall& wall) {
+    const std::uint32_t mg_size = 1u << (scs.sframe_mode == kSframeFlexibleBase ||
+                                                 scs.sframe_mode == kSframeDecPosiBase
+                                             ? static_cast<std::uint32_t>(ctx->sframe_hier_lvls)
+                                             : scs.hierarchical_levels);
+    const std::uint32_t tot_past = scs.max_num_past_pics;
+    // The pcs window: temporal_layer_index / pic_idx_in_mg travel as
+    // the two scalars the caller extracted (the store condition).
+    // The reference reads them from the pcs; the port threads them
+    // through the LowDelayScs carrier's companion fields.
+    if (scs.temporal_layer_index != 0 && scs.pic_idx_in_mg + 1 + tot_past >= mg_size) {
+        // store this picture to be used for TF-ing upcoming base
+        ctx->tf_pic_array[ctx->tf_pic_arr_cnt++] = pic;
+
+        // increment live count of these ressources to be used by TF of
+        // upcoming base. will be released once TF is done (the wall).
+        wall.inc(wall.user, pic);
+    }
+}
+
+// low_delay_release_tf_pictures (pd_process.c:4164-:4182).
+void lowDelayReleaseTfPictures(PdCtx* ctx, const TfLiveCountWall& wall) {
+    for (std::uint32_t pic_it = 0; pic_it < ctx->tf_pic_arr_cnt; pic_it++) {
+        void* past_pcs = ctx->tf_pic_array[pic_it];
+
+        // The reference releases input_pic, y8b (when present),
+        // pa_ref_pic, scs and the pcs wrapper - one wall call per
+        // stored entry here.
+        wall.releaseEntry(wall.user, past_pcs);
+    }
+
+    std::memset(ctx->tf_pic_array, 0, ctx->tf_pic_arr_cnt * sizeof(void*));
+    ctx->tf_pic_arr_cnt = 0;
+}
+
+// set_layer_depth (pd_process.c:4597-:4604).
+void setLayerDepth(TfPcsLike& pcs) {
+    if (pcs.frame_type == kKeyFrame) {
+        pcs.layer_depth = 0;
+    } else {
+        pcs.layer_depth = pcs.temporal_layer_index + 1;
+    }
+}
+
+// set_frame_update_type (pd_process.c:4612-:4631).
+void setFrameUpdateType(TfPcsLike& pcs) {
+    if (pcs.frame_type == kKeyFrame) {
+        pcs.update_type = kKfUpdate;
+    } else if (pcs.hierarchical_levels > 0) {
+        if (pcs.temporal_layer_index == 0) {
+            pcs.update_type = kArfUpdate;
+        } else if (pcs.temporal_layer_index == pcs.hierarchical_levels) {
+            pcs.update_type = kLfUpdate;
+        } else {
+            pcs.update_type = kIntnlArfUpdate;
+        }
+    } else if ((pcs.frame_offset % (4u > (1u << pcs.hierarchical_levels) ? 4u : (1u << pcs.hierarchical_levels))) ==
+               0) {
+        pcs.update_type = kGfUpdate;
+    } else if (pcs.frame_offset & 0x1) {
+        // frames with odd offset correspond to leaf layer pics in RA
+        // structures
+        pcs.update_type = kLfUpdate;
+    } else {
+        pcs.update_type = kIntnlArfUpdate;
+    }
+}
+
+// set_gf_group_param (pd_process.c:4633-:4636).
+void setGfGroupParam(TfPcsLike& pcs) {
+    setFrameUpdateType(pcs);
+    setLayerDepth(pcs);
+}
+
+// get_pic_idx_in_mg (pd_process.c:4893-:4913).
+std::uint32_t getPicIdxInMg(TfPcsLike& pcs, const PdCtx& ctx, const GetPicIdxScs& scs, std::uint32_t pic_idx,
+                            std::uint32_t mini_gop_index) {
+    std::uint32_t pic_idx_in_mg = 0;
+    if (scs.pred_structure == kPredRandomAccess) {
+        pic_idx_in_mg = pic_idx - ctx.mini_gop_start_index[mini_gop_index];
+    } else if (scs.pred_structure == kPredLowDelay) {
+        const std::uint64_t mg_pos = scs.pred_struct_position;
+        pic_idx_in_mg = (mg_pos == 0) ? 0 : static_cast<std::uint32_t>((mg_pos - 1) % scs.pred_struct_entry_count);
+        const std::uint64_t distance_to_last_idr = pcs.picture_number - scs.last_idr_picture;
+        // In S-Frame flexible insertion mode, hierarchical levels are
+        // adjusted based on the S-Frame position. Picture indices in
+        // the low-delay mini-GOP are calculated from the last saved
+        // ARF.
+        if (scs.sframe_mode == kSframeFlexibleBase || scs.sframe_mode == kSframeDecPosiBase) {
+            pic_idx_in_mg = distance_to_last_idr > ctx.sframe_last_arf
+                ? static_cast<std::uint32_t>(distance_to_last_idr - ctx.sframe_last_arf - 1)
+                : 0;
+        }
+        pcs.frame_offset = static_cast<std::uint32_t>(distance_to_last_idr);
+    }
+
+    return pic_idx_in_mg;
+}
+
+// set_ref_frame_sign_bias (pd_process.c:4915-:4927).
+void setRefFrameSignBias(SignBiasPcs& pcs) {
+    for (int i = 0; i < kRefFrames; ++i) {
+        pcs.ref_frame_sign_bias[i] = 0;
+    }
+
+    if (pcs.enable_order_hint) {
+        for (std::int32_t ref_frame = kLastFrame; ref_frame <= kAltrefFrame; ++ref_frame) {
+            OrderHintInfo oh{};
+            oh.enable_order_hint = pcs.enable_order_hint;
+            oh.order_hint_bits = pcs.order_hint_bits;
+            pcs.ref_frame_sign_bias[ref_frame] =
+                (getRelativeDist(&oh, static_cast<std::int32_t>(pcs.ref_order_hint[ref_frame - 1]),
+                                 static_cast<std::int32_t>(pcs.cur_order_hint)) <= 0)
+                ? 0
+                : 1;
+        }
+    }
+}
+
+// update_sframe_ref_order_hint (pd_process.c:4542-:4561).
+void updateSframeRefOrderHint(SignBiasPcs& pcs, PdCtx& ctx) {
+    if (pcs.pred_structure == kPredLowDelay) {
+        for (std::int32_t i = 0; i < kRefFrames; i++) {
+            // dpd_order_hint should be updated with relative position
+            // of key frame
+            pcs.dpb_order_hint[i] = static_cast<std::uint32_t>(ctx.ref_order_hint[i] - ctx.key_poc);
+        }
+    } else {
+        std::memcpy(pcs.dpb_order_hint, ctx.ref_order_hint, sizeof(pcs.dpb_order_hint));
+    }
+    if (pcs.refresh_mask != 0) {
+        const std::uint32_t cur_order_hint = static_cast<std::uint32_t>(
+            pcs.picture_number % ((std::uint64_t)1 << pcs.order_hint_bits));
+        for (std::int32_t i = 0; i < kRefFrames; i++) {
+            if ((pcs.refresh_mask >> i) & 1) {
+                ctx.ref_order_hint[i] = cur_order_hint;
+            }
+        }
+    }
+}
+
+// update_count_try (pd_process.c:4528-:4537).
+void updateCountTry(TryPcs& pcs, const TryMrp& mrp) {
+    // frame_is_boosted (enc_mode_config.h:108-:110).
+    const bool intra_only = pcs.frame_type == kKeyFrame || pcs.frame_type == kIntraOnlyFrame;
+    const bool boosted = intra_only || pcs.update_type == kArfUpdate || pcs.update_type == kGfUpdate;
+    if (boosted) {
+        pcs.ref_list0_count_try = pcs.ref_list0_count < mrp.base_ref_list0_count ? pcs.ref_list0_count
+                                                                                 : mrp.base_ref_list0_count;
+        pcs.ref_list1_count_try = pcs.ref_list1_count < mrp.base_ref_list1_count ? pcs.ref_list1_count
+                                                                                 : mrp.base_ref_list1_count;
+    } else {
+        pcs.ref_list0_count_try = pcs.ref_list0_count < mrp.non_base_ref_list0_count ? pcs.ref_list0_count
+                                                                                     : mrp.non_base_ref_list0_count;
+        pcs.ref_list1_count_try = pcs.ref_list1_count < mrp.non_base_ref_list1_count ? pcs.ref_list1_count
+                                                                                     : mrp.non_base_ref_list1_count;
+    }
+}
+
+// get_similar_ref_brightness (pd_process.c:4272-:4287).
+bool getSimilarRefBrightness(const TryPcs& pcs) {
+    bool similar_brightness_refs = false;
+    if (pcs.slice_type == kBSlice && pcs.hierarchical_levels > 0 && pcs.ref_list1_count_try > 0) {
+        if (pcs.ref0_avg_luma != static_cast<std::uint64_t>(kInvalidLuma) &&
+            pcs.ref1_avg_luma != static_cast<std::uint64_t>(kInvalidLuma)) {
+            const std::int32_t luma_th = 5;
+            const std::int64_t d0 = static_cast<std::int64_t>(pcs.ref0_avg_luma) -
+                static_cast<std::int64_t>(pcs.avg_luma);
+            const std::int64_t d1 = static_cast<std::int64_t>(pcs.ref1_avg_luma) -
+                static_cast<std::int64_t>(pcs.avg_luma);
+            const std::int32_t a0 = static_cast<std::int32_t>(d0 < 0 ? -d0 : d0);
+            const std::int32_t a1 = static_cast<std::int32_t>(d1 < 0 ? -d1 : d1);
+            if (a0 < luma_th && a1 < luma_th) {
+                similar_brightness_refs = true;
+            }
+        }
+    }
+
+    return similar_brightness_refs;
+}
+
+// copy_histograms (pd_process.c:4724-:4738), over the flat columns.
+void copyHistograms(const ScenePcs& pcs, PdCtx* ctx) {
+    for (std::uint32_t region_in_picture_width_index = 0;
+         region_in_picture_width_index < kMaxRegionsInWidth;
+         region_in_picture_width_index++) {
+        for (std::uint32_t region_in_picture_height_index = 0;
+             region_in_picture_height_index < kMaxRegionsInHeight;
+             region_in_picture_height_index++) {
+            const std::uint32_t region_base =
+                ((region_in_picture_width_index * kMaxRegionsInHeight) + region_in_picture_height_index) *
+                kHistogramNumberOfBins;
+            std::memcpy(&ctx->prev_picture_histogram_flat[region_base], &pcs.picture_histogram[region_base],
+                        kHistogramNumberOfBins * sizeof(std::uint32_t));
+
+            ctx->prev_average_intensity_per_region[region_in_picture_width_index]
+                                                  [region_in_picture_height_index] =
+                pcs.average_intensity_per_region[region_in_picture_width_index]
+                                                [region_in_picture_height_index];
+        }
+    }
+}
+
+// perform_scene_change_detection (pd_process.c:4703-:4721).
+void performSceneChangeDetection(TfPcsLike& pcs, PdCtx& ctx, const SceneScsLike& scs, const ScenePcs* pd_window) {
+    SceneScs scene_scs{};
+    scene_scs.regions_per_width = scs.regions_per_width;
+    scene_scs.regions_per_height = scs.regions_per_height;
+    if (scs.scene_change_detection) {
+        pcs.scene_change_flag = sceneTransitionDetector(&ctx, scene_scs, pd_window[1], pd_window[2]) ? 1 : 0;
+
+    } else {
+        pcs.scene_change_flag = 0;
+
+        if (scs.sharpness_scene_transition &&
+            (ctx.transition_detected == -1 || ctx.transition_detected == 0)) {
+            ctx.transition_detected =
+                sceneTransitionDetector(&ctx, scene_scs, pd_window[1], pd_window[2]) ? 1 : 0;
+        }
+    }
+
+    pcs.cra_flag = (pcs.scene_change_flag == 1) ? 1 : pcs.cra_flag;
+
+    // Store scene change in context
+    ctx.is_scene_change_detected = pcs.scene_change_flag != 0;
 }
 
 }  // namespace pd

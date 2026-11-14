@@ -525,5 +525,161 @@ void performSimplePictureAnalysisForOverlay(OverlayPcs& pcs, void* scs, const Ov
 // copies + the analysis composition tail.
 void initializeOverlayFrame(OverlayPcs& pcs, const OverlayPcs& alt_ref_pcs, const OverlayCallees& callees);
 
+// ---------------------------------------------------------------------------
+// PD18: the remaining carrier-able helpers.
+// ---------------------------------------------------------------------------
+
+// calc_ahd (pd_process.c:56-:84): the histogram AHD over the region
+// grid; the reference's uint32_t*** histograms travel as the flat
+// [(w*4+h)*256 + bin] columns (the named flattening deviation).
+std::uint32_t calcAhd(const std::uint32_t* input_hist, const std::uint32_t* ref_hist,
+                      std::uint32_t regions_per_width, std::uint32_t regions_per_height,
+                      std::uint32_t region_width, std::uint32_t region_height, std::uint8_t* active_region_cnt);
+
+// definitions.h:320-:322 the TF caps; INVALID_LUMA = 256 (:93).
+constexpr std::uint32_t kTfMaxBaseRefPics = 7;
+constexpr std::uint32_t kTfMaxL1RefPics6L = 2;
+constexpr std::uint32_t kTfMaxL1RefPicsSub6L = 1;
+constexpr std::int32_t kInvalidLuma = 256;
+
+// svt_aom_tf_max_ref_per_struct (Globals/enc_handle.c:2502-:2516 - the
+// named cross-area dependency of the pd TF spans; the direction param
+// is the reference's own (void)).
+std::uint32_t tfMaxRefPerStruct(std::uint32_t hierarchical_levels, std::uint8_t type, bool direction);
+
+// The low-delay TF store/release windows.
+struct LowDelayScs {
+    std::uint8_t sframe_mode;
+    std::uint32_t hierarchical_levels;   // static_config
+    std::uint32_t max_num_past_pics;     // tf_params_per_type[1]
+    std::uint8_t temporal_layer_index;   // pcs->temporal_layer_index
+    std::uint32_t pic_idx_in_mg;         // pcs->pic_idx_in_mg
+};
+
+// The live-count wall (the svt_object_inc_live_count/svt_release_
+// object calls) threaded as callables.
+struct TfLiveCountWall {
+    void* user;
+    void (*inc)(void* user, void* pic);
+    void (*releaseEntry)(void* user, void* pic);
+};
+
+// low_delay_store_tf_pictures (pd_process.c:4140-:4158): the store
+// condition + the tf_pic_array append; the five live-count
+// increments are the wall (one wall call per stored picture).
+void lowDelayStoreTfPictures(PdCtx* ctx, void* pic, const LowDelayScs& scs, const TfLiveCountWall& wall);
+
+// low_delay_release_tf_pictures (pd_process.c:4164-:4182): the
+// releases (one wall call per entry) + the array reset.
+void lowDelayReleaseTfPictures(PdCtx* ctx, const TfLiveCountWall& wall);
+
+// The pcs window of the per-picture decision helpers.
+struct TfPcsLike {
+    std::uint8_t frame_type;
+    std::uint8_t slice_type;
+    std::uint8_t pred_structure;
+    std::uint32_t hierarchical_levels;
+    std::uint8_t temporal_layer_index;
+    std::uint32_t frame_offset;
+    std::uint8_t update_type;
+    std::uint32_t layer_depth;
+    std::uint64_t picture_number;
+    std::uint8_t scene_change_flag;
+    std::uint8_t cra_flag;
+    std::uint64_t avg_luma;
+};
+
+// set_layer_depth (pd_process.c:4597-:4604).
+void setLayerDepth(TfPcsLike& pcs);
+
+// set_frame_update_type (pd_process.c:4612-:4631); kIntnlArfUpdate is
+// the SVT_AV1_INTNL_ARF_UPDATE ordinal 4.
+constexpr std::uint8_t kIntnlArfUpdate = 4;
+
+void setFrameUpdateType(TfPcsLike& pcs);
+
+// set_gf_group_param (pd_process.c:4633-:4636).
+void setGfGroupParam(TfPcsLike& pcs);
+
+// The scs window get_pic_idx_in_mg consumes.
+struct GetPicIdxScs {
+    std::uint8_t pred_structure;
+    std::uint8_t sframe_mode;
+    std::uint64_t pred_struct_position;      // enc_ctx->pred_struct_position
+    std::uint32_t pred_struct_entry_count;   // pcs->pred_struct_ptr->pred_struct_entry_count
+    std::uint64_t last_idr_picture;          // scs->enc_ctx->last_idr_picture
+};
+
+// get_pic_idx_in_mg (pd_process.c:4893-:4913); the pcs out is
+// frame_offset.
+std::uint32_t getPicIdxInMg(TfPcsLike& pcs, const PdCtx& ctx, const GetPicIdxScs& scs, std::uint32_t pic_idx,
+                            std::uint32_t mini_gop_index);
+
+// The pcs window set_ref_frame_sign_bias + update_sframe_ref_order_
+// hint consume.
+struct SignBiasPcs {
+    std::uint8_t enable_order_hint;
+    std::uint8_t order_hint_bits;
+    std::uint32_t cur_order_hint;
+    std::uint32_t ref_order_hint[kRefFrames];
+    std::int32_t ref_frame_sign_bias[kRefFrames];
+    std::uint32_t dpb_order_hint[kRefFrames];
+    std::uint8_t pred_structure;
+    std::uint64_t picture_number;
+    std::uint8_t refresh_mask;  // av1_ref_signal.refresh_frame_mask
+};
+
+// set_ref_frame_sign_bias (pd_process.c:4915-:4927).
+void setRefFrameSignBias(SignBiasPcs& pcs);
+
+// update_sframe_ref_order_hint (pd_process.c:4542-:4561).
+void updateSframeRefOrderHint(SignBiasPcs& pcs, PdCtx& ctx);
+
+// The MrpCtrls window update_count_try consumes.
+struct TryMrp {
+    std::uint8_t base_ref_list0_count;
+    std::uint8_t base_ref_list1_count;
+    std::uint8_t non_base_ref_list0_count;
+    std::uint8_t non_base_ref_list1_count;
+};
+
+// The pcs window update_count_try / get_similar_ref_brightness consume.
+struct TryPcs {
+    std::uint8_t slice_type;
+    std::uint8_t frame_type;
+    std::uint8_t update_type;
+    std::uint32_t hierarchical_levels;
+    std::uint8_t ref_list0_count;
+    std::uint8_t ref_list1_count;
+    std::uint8_t ref_list0_count_try;
+    std::uint8_t ref_list1_count_try;
+    std::uint64_t avg_luma;
+    std::uint64_t ref0_avg_luma;
+    std::uint64_t ref1_avg_luma;
+};
+
+// update_count_try (pd_process.c:4528-:4537): frame_is_boosted picks
+// the caps.
+void updateCountTry(TryPcs& pcs, const TryMrp& mrp);
+
+// get_similar_ref_brightness (pd_process.c:4272-:4287): the pa-ref
+// avg_luma fields flattened onto the carrier.
+bool getSimilarRefBrightness(const TryPcs& pcs);
+
+// copy_histograms (pd_process.c:4724-:4738): the flat ctx columns.
+void copyHistograms(const ScenePcs& pcs, PdCtx* ctx);
+
+// The scs window perform_scene_change_detection consumes.
+struct SceneScsLike {
+    std::uint8_t scene_change_detection;
+    std::uint8_t sharpness_scene_transition;  // vq_ctrls.sharpness_ctrls
+    std::uint32_t regions_per_width;
+    std::uint32_t regions_per_height;
+};
+
+// perform_scene_change_detection (pd_process.c:4703-:4721): the
+// pd_window travels as the three-pcs span (past/current/future).
+void performSceneChangeDetection(TfPcsLike& pcs, PdCtx& ctx, const SceneScsLike& scs, const ScenePcs* pd_window);
+
 }  // namespace pd
 }  // namespace pipeline

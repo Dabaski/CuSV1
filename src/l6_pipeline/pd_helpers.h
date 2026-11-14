@@ -233,6 +233,9 @@ struct PdCtx {
     std::uint32_t prev_picture_histogram_flat
         [kMaxRegionsInWidth * kMaxRegionsInHeight * kHistogramNumberOfBins] = {};
     std::uint32_t tf_pic_arr_cnt = 0;
+    void* tf_pic_array[1 << kMaxHierarchicalLevel] = {};  // definitions.h MAX_TEMPORAL_LAYERS
+    std::uint32_t ref_order_hint[kRefFrames] = {};        // pd_process.h:127, spec 6.8.2
+    bool is_scene_change_detected = false;
     std::int8_t transition_detected = -1;
     std::int64_t current_input_poc = -1;
     std::int64_t mg_progress_id = 0;
