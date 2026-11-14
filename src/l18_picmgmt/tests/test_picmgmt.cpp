@@ -1567,3 +1567,53 @@ TEST_CASE("runOnce runs exactly once across repeated and concurrent calls") {
     }
     CHECK(onceCounter == 1);
 }
+
+// ---------------------------------------------------------------------------
+// Slice S1: recon_coef_update_param (pcs.c:261-293): the EncDecSet param
+// update for changing the resolution on the fly. The carrier holds exactly
+// the three EncDecSet fields the span touches (recon_pic, recon_pic_16bit,
+// b64_total_count); scs is consumed at max_input_luma_width/height,
+// encoder_bit_depth, static_config.encoder_color_format, sb_size,
+// static_config.superres_mode/resize_mode, is_16bit_pipeline, b64_total_count.
+// SVT_EFFECTIVE_BIT_DEPTH is the identity macro in the pinned build
+// (EbConfigMacros.h:292-294, CONFIG_ENABLE_HIGH_BIT_DEPTH 1), so
+// is_16bit == (encoder_bit_depth > 8); SVT_EFFECTIVE_IS_16BIT_PIPELINE is
+// likewise identity (:294).
+// ---------------------------------------------------------------------------
+
+static l18_picmgmt::Scs makeS1Scs() {
+    l18_picmgmt::Scs scs = {};
+    scs.maxInputLumaWidth = 960;
+    scs.maxInputLumaHeight = 540;
+    scs.encoderBitDepth = 8;
+    scs.sbSize = 64;
+    scs.b64TotalCount = 77;
+    scs.is16bitPipeline = false;
+    scs.staticConfig.encoderColorFormat = l18_picmgmt::EB_YUV420;
+    scs.staticConfig.superresMode = l18_picmgmt::superresNone;
+    scs.staticConfig.resizeMode = l18_picmgmt::resizeNone;
+    return scs;
+}
+
+TEST_CASE("reconCoefUpdateParam 8-bit no-scale updates recon and copies b64 count") {
+    l18_picmgmt::PicBufferDesc recon = {};
+    l18_picmgmt::PicBufferDesc recon16 = {};
+    l18_picmgmt::EncDecSetLite ed = {};
+    ed.reconPic = &recon;
+    ed.reconPic16bit = &recon16;
+    ed.b64TotalCount = 1;
+    l18_picmgmt::Scs scs = makeS1Scs();
+    CHECK(l18_picmgmt::reconCoefUpdateParam(&ed, &scs) == l18_picmgmt::EB_ErrorNone);
+    // The 8-bit path updates recon_pic FIRST (:282), then the 16-bit one ONLY
+    // when the pipeline is 16-bit (:283-286) - here it is not, so recon16 is
+    // untouched (still its poisoned pre-state) and recon carries the init data.
+    CHECK(recon.maxWidth == 960);
+    CHECK(recon.maxHeight == 540);
+    CHECK(recon.bitDepth == l18_picmgmt::EB_EIGHT_BIT);
+    CHECK(recon.colorFormat == l18_picmgmt::EB_YUV420);
+    CHECK(recon.bufferEnableMask == l18_picmgmt::PICTURE_BUFFER_DESC_FULL_MASK);
+    CHECK(recon.border == 64 + 32); // sb_size + 32, no superres/resize bump
+    CHECK(recon.packedFlag == false); // split_mode = false -> packed_flag false
+    CHECK(recon16.maxWidth == 0); // untouched: poisoned zero-init stays
+    CHECK(ed.b64TotalCount == 77);
+}

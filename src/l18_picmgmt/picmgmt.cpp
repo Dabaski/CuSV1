@@ -58,6 +58,53 @@ void segmentationMapDctor(SegmentationNeighborMap* segNeighborMap) {
     std::free(segNeighborMap->data);
 }
 
+// SVT_EFFECTIVE_BIT_DEPTH / SVT_EFFECTIVE_IS_16BIT_PIPELINE
+// (EbConfigMacros.h:292-294): both are the identity macro in the pinned
+// build (CONFIG_ENABLE_HIGH_BIT_DEPTH 1), folded to constexpr helpers.
+constexpr std::uint32_t effectiveBitDepth(std::uint32_t bitDepth) {
+    return bitDepth;
+}
+constexpr bool effectiveIs16bitPipeline(std::uint32_t v) {
+    return v != 0;
+}
+
+// recon_coef_update_param (pcs.c:261-293). The reference's
+// svt_recon_picture_buffer_desc_update calls route to the landed
+// reconPictureBufferDescUpdate (pic_buffer_desc.c:417-:442).
+EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs) {
+    PicBufferDescInitData inputPicBufDescInitData;
+    const bool is16bit = effectiveBitDepth(scs->encoderBitDepth) > EB_EIGHT_BIT ? true : false;
+    // Init Picture Init data
+    inputPicBufDescInitData.maxWidth = scs->maxInputLumaWidth;
+    inputPicBufDescInitData.maxHeight = scs->maxInputLumaHeight;
+    inputPicBufDescInitData.bitDepth = static_cast<EbBitDepth>(scs->encoderBitDepth);
+    inputPicBufDescInitData.bufferEnableMask = PICTURE_BUFFER_DESC_FULL_MASK;
+    inputPicBufDescInitData.colorFormat = scs->staticConfig.encoderColorFormat;
+    std::uint16_t padding = static_cast<std::uint16_t>(scs->sbSize + 32);
+    if (scs->staticConfig.superresMode > superresNone || scs->staticConfig.resizeMode > resizeNone) {
+        padding = static_cast<std::uint16_t>(padding + scs->sbSize);
+    }
+    inputPicBufDescInitData.border = padding;
+    inputPicBufDescInitData.splitMode = false;
+
+    //  Reconstructed Picture Buffer
+    if (is16bit) {
+        reconPictureBufferDescUpdate(encDecSet->reconPic16bit, &inputPicBufDescInitData);
+        reconPictureBufferDescUpdate(encDecSet->reconPic, &inputPicBufDescInitData);
+    } else {
+        reconPictureBufferDescUpdate(encDecSet->reconPic, &inputPicBufDescInitData);
+        if (effectiveIs16bitPipeline(scs->is16bitPipeline)) {
+            inputPicBufDescInitData.bitDepth = EB_SIXTEEN_BIT;
+            reconPictureBufferDescUpdate(encDecSet->reconPic16bit, &inputPicBufDescInitData);
+        }
+    }
+
+    // SB Array
+    encDecSet->b64TotalCount = scs->b64TotalCount;
+
+    return EB_ErrorNone;
+}
+
 // b64_geom_init (pcs.c:1488-1510): verbatim walk. MIN(width - org_x,
 // b64_size) at :1504-:1505; is_complete at :1506.
 EbErrorType b64GeomInit(Scs* scs, std::uint16_t width, std::uint16_t height, B64Geom** b64Geoms) {

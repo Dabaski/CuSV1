@@ -262,6 +262,20 @@ struct Scs {
     SframePosi sframePosi;            // static_config.sframe_posi (EbSvtAv1Enc.h:199-205)
 };
 
+// EncDecSet (pcs.h), minimal carry: the fields recon_coef_update_param
+// touches. The quantized_coeff pool surfaces are parked with the ctor
+// (the allocation shell).
+struct EncDecSetLite {
+    PicBufferDesc* reconPic;      // EncDecSet.recon_pic
+    PicBufferDesc* reconPic16bit; // EncDecSet.recon_pic_16bit
+    std::uint16_t b64TotalCount;  // EncDecSet.b64_total_count
+};
+
+// recon_coef_update_param (pcs.c:261-293): rebuild the recon-buffer init
+// data from the SCS (the sb_size + 32 border with the superres/resize bump),
+// update the recon descriptors on the 8/16-bit fork and copy the b64 count.
+EbErrorType reconCoefUpdateParam(EncDecSetLite* encDecSet, const Scs* scs);
+
 // EbReferenceObject (reference_object.h), minimal carry: the fields
 // svt_reference_param_update / svt_reference_object_reset consume.
 struct RefObject {
