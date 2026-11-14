@@ -188,22 +188,26 @@ std::uint16_t predVal16(unsigned plane, unsigned r, unsigned c) {
 }
 
 struct BpwFixture {
-    // src: stride 68 luma (4 pad), chroma strides 36/40 (distinct so a
-    // V-offset stride mutation is observable); 64x64 + pads.
+    // src: stride 68 luma (4 pad), chroma 36; pred: stride 64 luma, chroma
+    // 32. The chroma src strides are EQUAL (36/36) and the chroma pred
+    // strides EQUAL (32/32) - the reference's own invariant (the kernel is
+    // passed stride[PLANE_U]/stride_pred[PLANE_U] for BOTH chroma planes,
+    // temporal_filtering.c:1351/:1354); the src-vs-pred stride gap (36 vs
+    // 32) is what makes a src-offset-vs-pred-offset mutation observable.
     std::vector<std::uint8_t> srcY, srcU, srcV;
     std::vector<std::uint16_t> srcY16, srcU16, srcV16;
     std::vector<std::uint8_t> predY, predU, predV;
     std::vector<std::uint16_t> predY16, predU16, predV16;
-    std::uint32_t stride[3] = {68, 36, 40};
-    std::uint32_t stridePred[3] = {64, 32, 34};
+    std::uint32_t stride[3] = {68, 36, 36};
+    std::uint32_t stridePred[3] = {64, 32, 32};
 
     explicit BpwFixture(bool hbd) {
         srcY.resize(68 * 66);
         srcU.resize(36 * 34);
-        srcV.resize(40 * 34);
+        srcV.resize(36 * 34);
         predY.resize(64 * 64);
         predU.resize(32 * 32);
-        predV.resize(34 * 32);
+        predV.resize(32 * 32);
         for (unsigned r = 0; r < 64; ++r)
             for (unsigned c = 0; c < 64; ++c) {
                 srcY[r * 68 + c] = srcVal(0, r, c);
@@ -212,17 +216,17 @@ struct BpwFixture {
         for (unsigned r = 0; r < 32; ++r)
             for (unsigned c = 0; c < 32; ++c) {
                 srcU[r * 36 + c] = srcVal(1, r, c);
-                srcV[r * 40 + c] = srcVal(2, r, c);
+                srcV[r * 36 + c] = srcVal(2, r, c);
                 predU[r * 32 + c] = predVal(1, r, c);
-                predV[r * 34 + c] = predVal(2, r, c);
+                predV[r * 32 + c] = predVal(2, r, c);
             }
         if (hbd) {
             srcY16.resize(68 * 66);
             srcU16.resize(36 * 34);
-            srcV16.resize(40 * 34);
+            srcV16.resize(36 * 34);
             predY16.resize(64 * 64);
             predU16.resize(32 * 32);
-            predV16.resize(34 * 32);
+            predV16.resize(32 * 32);
             for (unsigned r = 0; r < 64; ++r)
                 for (unsigned c = 0; c < 64; ++c) {
                     srcY16[r * 68 + c] = srcVal16(0, r, c);
@@ -231,9 +235,9 @@ struct BpwFixture {
             for (unsigned r = 0; r < 32; ++r)
                 for (unsigned c = 0; c < 32; ++c) {
                     srcU16[r * 36 + c] = srcVal16(1, r, c);
-                    srcV16[r * 40 + c] = srcVal16(2, r, c);
+                    srcV16[r * 36 + c] = srcVal16(2, r, c);
                     predU16[r * 32 + c] = predVal16(1, r, c);
-                    predV16[r * 34 + c] = predVal16(2, r, c);
+                    predV16[r * 32 + c] = predVal16(2, r, c);
                 }
         }
     }
@@ -296,10 +300,14 @@ void runBpwCompare(const analysis::temporal::TfCtx& ctxIn, bool hbd, bool useZz,
         for (int blockCol = 0; blockCol < 2; ++blockCol) {
             ctxRef.tfBlockRow = blockRow;
             ctxRef.tfBlockCol = blockCol;
-            // Independent offset transcription (reference :1296-1313).
-            int offY = blockRow * 32 * fxRef.stride[0] + blockCol * 32;
-            int offU = blockRow * (32 >> 1) * fxRef.stride[1] + blockCol * (32 >> 1);
-            int offV = blockRow * (32 >> 1) * fxRef.stride[2] + blockCol * (32 >> 1);
+            // Independent offset transcription (reference :1296-1313): the
+            // src offsets use stride[], the PRED offsets use stride_pred[].
+            int offSrcY = blockRow * 32 * fxRef.stride[0] + blockCol * 32;
+            int offSrcU = blockRow * (32 >> 1) * fxRef.stride[1] + blockCol * (32 >> 1);
+            int offSrcV = blockRow * (32 >> 1) * fxRef.stride[2] + blockCol * (32 >> 1);
+            int offY = blockRow * 32 * fxRef.stridePred[0] + blockCol * 32;
+            int offU = blockRow * (32 >> 1) * fxRef.stridePred[1] + blockCol * (32 >> 1);
+            int offV = blockRow * (32 >> 1) * fxRef.stridePred[2] + blockCol * (32 >> 1);
             std::uint32_t* apY = accumArrRef[0] + offY;
             std::uint32_t* apU = accumArrRef[1] + offU;
             std::uint32_t* apV = accumArrRef[2] + offV;
@@ -327,8 +335,8 @@ void runBpwCompare(const analysis::temporal::TfCtx& ctxIn, bool hbd, bool useZz,
                         ctxRef.tfMvDistTh, ctxRef.tf32x32BlockSplitFlag[idx] != 0,
                         &ctxRef.tf16x16MvX[idx * 4], &ctxRef.tf16x16MvY[idx * 4],
                         &ctxRef.tf16x16BlockError[idx * 4], ctxRef.tf32x32MvX[idx], ctxRef.tf32x32MvY[idx],
-                        ctxRef.tf32x32BlockError[idx], fxRef.srcY.data() + offY, fxRef.stride[0],
-                        fxRef.predY.data() + offY, fxRef.stridePred[0], fxRef.srcU.data() + offU, fxRef.srcV.data() + offV,
+                        ctxRef.tf32x32BlockError[idx], fxRef.srcY.data() + offSrcY, fxRef.stride[0],
+                        fxRef.predY.data() + offY, fxRef.stridePred[0], fxRef.srcU.data() + offSrcU, fxRef.srcV.data() + offSrcV,
                         fxRef.stride[1], fxRef.predU.data() + offU, fxRef.predV.data() + offV, fxRef.stridePred[1], 32, 32,
                         1, 1, apY, cpY, apU, cpU, apV, cpV, ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0);
                 } else {
@@ -336,13 +344,19 @@ void runBpwCompare(const analysis::temporal::TfCtx& ctxIn, bool hbd, bool useZz,
                         ctxRef.tfMvDistTh, ctxRef.tf32x32BlockSplitFlag[idx] != 0,
                         &ctxRef.tf16x16MvX[idx * 4], &ctxRef.tf16x16MvY[idx * 4],
                         &ctxRef.tf16x16BlockError[idx * 4], ctxRef.tf32x32MvX[idx], ctxRef.tf32x32MvY[idx],
-                        ctxRef.tf32x32BlockError[idx], fxRef.srcY16.data() + offY, fxRef.stride[0],
-                        fxRef.predY16.data() + offY, fxRef.stridePred[0], fxRef.srcU16.data() + offU,
-                        fxRef.srcV16.data() + offV, fxRef.stride[1], fxRef.predU16.data() + offU,
+                        ctxRef.tf32x32BlockError[idx], fxRef.srcY16.data() + offSrcY, fxRef.stride[0],
+                        fxRef.predY16.data() + offY, fxRef.stridePred[0], fxRef.srcU16.data() + offSrcU,
+                        fxRef.srcV16.data() + offSrcV, fxRef.stride[1], fxRef.predU16.data() + offU,
                         fxRef.predV16.data() + offV, fxRef.stridePred[1], 32, 32, 1, 1, apY, cpY, apU, cpU, apV, cpV,
                         ctxRef.tfDecayFactorFp16, ctxRef.tfChroma != 0, 10);
                 }
             }
+        }
+    }
+    for (std::size_t i = 0; i < accum.size(); ++i) {
+        if (accum[i] != accumRef[i]) {
+            MESSAGE("first accum mismatch i=" << i << " port=" << accum[i] << " oracle=" << accumRef[i]);
+            break;
         }
     }
     for (std::size_t i = 0; i < accum.size(); ++i) {
