@@ -1093,6 +1093,17 @@ AomNoiseStatus noiseModelUpdate(AomNoiseModel* const noise_model, const uint8_t*
     return AomNoiseStatus::Ok;
 }
 
+// 1:1 port of svt_av1_pointwise_multiply_c (noise_model.c:1293-:1298). The
+// (float) narrowing of the double domains happens BEFORE the product - the
+// cast is load-bearing (A11F N1).
+void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
+                        const double* cD, int32_t n) {
+    for (int32_t i = 0; i < n; i++) {
+        b[i] = a[i] * (float)bD[i];
+        c[i] = a[i] * (float)cD[i];
+    }
+}
+
 // 1:1 port of svt_aom_noise_model_save_latest (noise_model.c:1147-:1157).
 void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     for (int32_t c = 0; c < 3; c++) {

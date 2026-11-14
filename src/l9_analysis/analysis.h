@@ -1174,4 +1174,10 @@ void twopassZeroStats(FirstpassStats* section);
 // NOTE: stat_struct is NOT accumulated - the reference accumulates only
 // the four doubles.
 void accumulateStats(FirstpassStats* section, const FirstpassStats* frame);
+
+// A11F N1: 1:1 port of svt_av1_pointwise_multiply_c
+// (noise_model.c:1293-:1298). The reference narrows the double domains to
+// float BEFORE the product - the (float) cast is load-bearing.
+void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
+                        const double* cD, int32_t n);
 }  // namespace analysis
