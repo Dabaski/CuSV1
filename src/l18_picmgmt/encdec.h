@@ -409,6 +409,9 @@ constexpr int SUB_PARTITIONS_SPLIT = 4;
 // block_size_wide / mi_size_wide (common_utils.c:286/:292, verbatim rows).
 extern const std::uint8_t block_size_wide[BLOCK_SIZES_ALL];
 extern const std::uint8_t mi_size_wide[BLOCK_SIZES_ALL];
+// block_size_high (common_utils.c:289-:290, verbatim row).
+extern const std::uint8_t block_size_high[BLOCK_SIZES_ALL];
+
 
 // MdScan (mode_decision.h:857-:869), the consumed field set (index/mds_idx
 // are written once at setup and never read by these spans; carried anyway
@@ -486,6 +489,200 @@ void setBlocksToBeTested(const void* scs, const MdScanPcsCarrier* pcs, MdScanCtx
 // set_child_to_be_tested (enc_dec_process.c:1513-:1534).
 void setChildToBeTested(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, MdScanCarrier* mds, int e_depth,
                         int mi_row, int mi_col);
+
+// ---------------------------------------------------------------------------
+// enc_dec_process.c: the depth-refinement family (:1536-:1983). The carried
+// rd_cost.c/enc_mode_config.c helpers duplicate l16 (the SYM1 precedent).
+// ---------------------------------------------------------------------------
+
+// PARTITION_PLOFFSET / PARTITION_CONTEXTS / EXT_PARTITION_TYPES
+// (definitions.h:943-:945, verbatim).
+constexpr int PARTITION_PLOFFSET = 4;
+constexpr int PARTITION_BLOCK_SIZES = 5;
+constexpr int PARTITION_CONTEXTS = PARTITION_BLOCK_SIZES * PARTITION_PLOFFSET;
+constexpr int EXT_PARTITION_TYPES = 10;
+// PartitionType (definitions.h:914-:925), the ordinals the rate cost reads.
+enum PartitionType {
+    PARTITION_NONE,
+    PARTITION_HORZ,
+    PARTITION_VERT,
+    PARTITION_SPLIT,
+    PARTITION_HORZ_A,
+    PARTITION_HORZ_B,
+    PARTITION_VERT_A,
+    PARTITION_VERT_B,
+    PARTITION_HORZ_4,
+    PARTITION_VERT_4,
+};
+
+// mi_size_wide_log2 (common_utils.c:211, verbatim row).
+extern const std::uint8_t mi_size_wide_log2[BLOCK_SIZES_ALL];
+
+// MdRateEstimationContext (md_rate_estimation.h:51-:55), minimal carry: the
+// five partition tables the duplicate consumes.
+struct PartRateEstCtx {
+    std::int32_t partition_fac_bits[PARTITION_CONTEXTS][EXT_PARTITION_TYPES];
+    std::int32_t partition_vert_alike_fac_bits[PARTITION_CONTEXTS][2];
+    std::int32_t partition_horz_alike_fac_bits[PARTITION_CONTEXTS][2];
+    std::int32_t partition_vert_alike_128x128_fac_bits[PARTITION_CONTEXTS][2];
+    std::int32_t partition_horz_alike_128x128_fac_bits[PARTITION_CONTEXTS][2];
+};
+
+// svt_aom_partition_rate_cost (rd_cost.c:1822-:1866). The ppcs slice
+// (av1_cm->mi_rows/cols) threads as two ints.
+std::int64_t partitionRateCost(const PartRateEstCtx* md_rate_est_ctx, BlockSize bsize, int mi_row, int mi_col,
+                               int mi_rows, int mi_cols, PartitionType p, std::int8_t left_ctx,
+                               std::int8_t above_ctx);
+
+// svt_aom_get_qp_based_th_scaling_factors (enc_mode_config.c:26-:54).
+void qpBasedThScalingFactors(bool enable_qp_based_th_scaling, std::uint32_t* ret_q_weight,
+                             std::uint32_t* ret_q_weight_denom, std::uint32_t qp);
+
+// svt_aom_is_ref_same_size (enc_mode_config.c:2925-:2941); the carrier
+// mirrors l16's RefSameSizePcs (mode_config.h:731-:739).
+struct RefSameSizePcs {
+    bool isBSlice;
+    std::uint8_t refListCountTry[2];
+    bool refPresent[2][8];
+    std::uint32_t refPicWidth[2][8];
+    std::uint32_t refPicHeight[2][8];
+    std::uint32_t frameWidth;
+    std::uint32_t frameHeight;
+};
+bool isRefSameSize(const RefSameSizePcs& pcs, std::uint8_t list_idx, std::uint8_t ref_idx);
+
+// MAX_QP_VALUE (definitions.h:1646), DIVIDE_AND_ROUND (utility.h:96),
+// MIN_SIGNED_VALUE (utility.h:164), MAX_SIGNED_VALUE (utility.h:165),
+// RDCOST (rd_cost.h:36-:38 with RDDIV_BITS 7 + AV1_PROB_COST_SHIFT 9).
+constexpr std::uint32_t MAX_QP_VALUE = 63;
+constexpr std::int32_t RDDIV_BITS = 7;
+constexpr std::int32_t AV1_PROB_COST_SHIFT = 9;
+constexpr std::int64_t RDCOST(std::int64_t rm, std::int64_t r, std::int64_t d) {
+    return (((r)* (rm) + ((int64_t)1 << (AV1_PROB_COST_SHIFT - 1))) >> AV1_PROB_COST_SHIFT) +
+        ((d) * ((int64_t)1 << RDDIV_BITS));
+}
+constexpr std::int64_t MIN_SIGNED_VALUE = -2147483648LL; // utility.h:164: ~0 - (signed)(~0u >> 1) = INT32_MIN
+constexpr std::int64_t MAX_SIGNED_VALUE_CONST = 2147483647LL; // utility.h:165: (signed)(~0u >> 1) = INT32_MAX
+
+
+// DepthRefinementCtrls (md_process.h:231-:276), verbatim fields.
+struct DepthRefinementCtrlsCarrier {
+    std::uint8_t mode; // PD0_DEPTH_* (0 no restriction / 1 adaptive / 2 pred-part only)
+    std::uint8_t s1_parent_to_current_th;
+    std::uint8_t s2_parent_to_current_th;
+    std::uint8_t e1_sub_to_current_th;
+    std::uint8_t e2_sub_to_current_th;
+    std::uint16_t parent_max_cost_th_mult;
+    std::uint8_t coeff_lvl_modulation;
+    std::uint8_t cost_band_based_modulation;
+    std::uint16_t max_cost_multiplier;
+    std::uint8_t max_band_cnt;
+    std::int64_t decrement_per_band[8]; // MAX_RANGE_CNT
+    std::uint32_t lower_depth_split_cost_th;
+    std::uint32_t split_rate_th;
+    std::uint8_t limit_max_min_to_pd0;
+    std::uint8_t use_ref_info;
+    std::uint8_t q_weight;
+    std::uint32_t pd0_unavail_mode_depth;
+};
+constexpr int MAX_RANGE_CNT = 8;
+constexpr std::uint8_t PD0_DEPTH_NO_RESTRICTION = 0;
+constexpr std::uint8_t PD0_DEPTH_ADAPTIVE = 1;
+constexpr std::uint8_t PD0_DEPTH_PRED_PART_ONLY = 2;
+
+// BlkStruct (block_structures.h), the fields the family reads.
+struct BlkDataCarrier {
+    std::uint64_t cost;        // blk_ptr->cost
+    std::uint32_t cnt_nz_coeff;
+    std::int16_t mv[2][2];     // block_mi.mv[ref].{x,y}
+    std::uint8_t mode;         // block_mi.mode (PredictionMode ordinal; inter iff >= 13)
+};
+
+// PC_TREE (md_process.h:891-:907), the consumed slice.
+struct PcTreeCarrier {
+    BlockSize bsize;
+    std::uint8_t partition; // PartitionType ordinal
+    std::int64_t rd_cost;   // rdc.rd_cost
+    BlkDataCarrier* block_data[9][4];
+    PcTreeCarrier* split[4];
+    PcTreeCarrier* parent;
+    bool (*tested_blk)[4]; // tested_blk[PART_S][4]
+    int mi_row;
+    int mi_col;
+};
+
+// EbReferenceObject (reference_object.h), the fields the ref-info branch
+// reads.
+struct DfRefObject {
+    std::uint8_t sb_min_sq_size[1024];
+    std::uint8_t sb_max_sq_size[1024];
+};
+
+// The pcs slice the family reads.
+struct DepthRefinePcs {
+    SliceType slice_type;
+    RefSameSizePcs ref_same_size;        // the svt_aom_is_ref_same_size inputs
+    const DfRefObject* ref_obj_l0;       // pcs->ref_pic_ptr_array[REF_LIST_0][0]
+    const DfRefObject* ref_obj_l1;       // ... [REF_LIST_1][0]
+    std::uint32_t super_block_size;      // pcs->scs->super_block_size
+    std::uint8_t block128SeqHeader;      // scs->seq_header.sb_size == BLOCK_128X128
+    int mi_rows;                          // ppcs->av1_cm->mi_rows (the rate cost)
+    int mi_cols;
+    std::uint8_t ref_list1_count_try;    // ppcs->ref_list1_count_try
+    std::uint8_t depths_qp_based_th_scaling; // scs->qp_based_th_scaling_ctrls.depths_qp_based_th_scaling
+    std::uint32_t qp;                    // scs->static_config.qp
+    std::uint8_t coeff_lvl;              // pcs->coeff_lvl (set_start_end_depth)
+    std::uint8_t LOW_LVL;                // the coeff_lvl gate constants (pcs.h)
+    std::uint8_t VLOW_LVL;
+};
+
+
+
+// The md-ctx slice the family reads.
+struct DepthRefineCtx {
+    std::uint8_t hbd_md;                          // SVT_EFFECTIVE_HBD_MD reads this
+    std::uint32_t full_lambda_md[2];              // [EB_8_BIT_MD], [EB_10_BIT_MD]
+    std::uint32_t full_sb_lambda_md[2];
+    const PartRateEstCtx* md_rate_est_ctx;
+    std::uint32_t sb_index;
+    DepthRefinementCtrlsCarrier depth_refinement_ctrls;
+    bool pred_depth_only;
+    bool disallow_8x8;
+    bool disallow_4x4;
+    std::uint32_t max_block_size;
+    std::uint32_t max_tx_size;
+    DepthRemovalCtrlsCarrier depth_removal_ctrls;
+};
+
+
+// update_pred_th_offset (enc_dec_process.c:1536-:1633).
+void updatePredThOffset(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, int* s_depth,
+                        int* e_depth, std::int64_t* s_th_offset, std::int64_t* e_th_offset);
+
+// is_parent_to_current_deviation_small (enc_dec_process.c:1635-:1693).
+void isParentToCurrentDeviationSmall(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                     std::int64_t th_offset, int* s_depth);
+
+// is_child_to_current_deviation_small (enc_dec_process.c:1695-:1771).
+void isChildToCurrentDeviationSmall(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                    std::int64_t th_offset, int* e_depth);
+
+// set_start_end_depth (enc_dec_process.c:1773-:1883).
+void setStartEndDepth(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, int max_pd0_size,
+                      int min_pd0_size, int* s_depth_ret, int* e_depth_ret);
+
+// refine_depth (enc_dec_process.c:1887-:1943).
+int refineDepth(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, MdScanCarrier* mds,
+                int mi_row, int mi_col, int max_pd0_size, int min_pd0_size);
+
+// get_max_min_pd0_depths (enc_dec_process.c:1945-:1969).
+void getMaxMinPd0Depths(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, int mi_row,
+                        int mi_col, int* max_pd0_size_out, int* min_pd0_size_out);
+
+// perform_pred_depth_refinement (enc_dec_process.c:1971-:1983).
+void performPredDepthRefinement(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                MdScanCarrier* mds, int mi_row, int mi_col);
+
 
 
 

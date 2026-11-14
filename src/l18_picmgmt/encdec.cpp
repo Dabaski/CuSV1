@@ -545,6 +545,10 @@ std::int64_t getSse10bit(const std::uint8_t* a_hi, std::int32_t a_hi_stride, con
 const std::uint8_t block_size_wide[BLOCK_SIZES_ALL] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
                                                        64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
 const std::uint8_t mi_size_wide[BLOCK_SIZES_ALL] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+// block_size_high (common_utils.c:289-:290, verbatim row).
+const std::uint8_t block_size_high[BLOCK_SIZES_ALL] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                                                       32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
+
 
 // set_blocks_to_test (enc_dec_process.c:1394-:1438). The shapes/tot_shapes
 // outputs land in the caller's arrays (the reference writes mds->shapes via
@@ -698,6 +702,584 @@ void setChildToBeTested(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx
             setChildToBeTested(pcs, ctx, mds->split[i], e_depth - 1, mi_row + y_idx, mi_col + x_idx);
         }
     }
+}
+
+// mi_size_wide_log2 (common_utils.c:211, verbatim row).
+const std::uint8_t mi_size_wide_log2[BLOCK_SIZES_ALL] = {0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4};
+
+// svt_aom_partition_rate_cost (rd_cost.c:1822-:1866).
+std::int64_t partitionRateCost(const PartRateEstCtx* md_rate_est_ctx, BlockSize bsize, int mi_row, int mi_col,
+                               int mi_rows, int mi_cols, PartitionType p, std::int8_t left_ctx,
+                               std::int8_t above_ctx) {
+    if (bsize < BLOCK_8X8) {
+        return 0;
+    }
+
+    const int hbs      = mi_size_wide[bsize] >> 1;
+    const int has_rows = (mi_row + hbs) < mi_rows;
+    const int has_cols = (mi_col + hbs) < mi_cols;
+    // Don't consider invalid partitions or blocks outside the picture
+    if (!has_rows && !has_cols) {
+        return 0;
+    }
+
+    const int bsl = mi_size_wide_log2[bsize] - mi_size_wide_log2[BLOCK_8X8];
+
+    const int      above = (above_ctx >> bsl) & 1, left = (left_ctx >> bsl) & 1;
+    const std::uint32_t context_index = (std::uint32_t)((left * 2 + above) + bsl * PARTITION_PLOFFSET);
+
+    std::uint64_t split_rate = 0;
+
+    if (has_rows && has_cols) {
+        split_rate = (std::uint64_t)md_rate_est_ctx->partition_fac_bits[context_index][p];
+    } else if (!has_rows && has_cols) {
+        split_rate = bsize == BLOCK_128X128
+            ? (std::uint64_t)md_rate_est_ctx->partition_vert_alike_128x128_fac_bits[context_index][p == PARTITION_SPLIT]
+            : (std::uint64_t)md_rate_est_ctx->partition_vert_alike_fac_bits[context_index][p == PARTITION_SPLIT];
+    } else {
+        split_rate = bsize == BLOCK_128X128
+            ? (std::uint64_t)md_rate_est_ctx->partition_horz_alike_128x128_fac_bits[context_index][p == PARTITION_SPLIT]
+            : (std::uint64_t)md_rate_est_ctx->partition_horz_alike_fac_bits[context_index][p == PARTITION_SPLIT];
+    }
+
+    return (std::int64_t)split_rate;
+}
+
+// svt_aom_get_qp_based_th_scaling_factors (enc_mode_config.c:26-:54).
+void qpBasedThScalingFactors(bool enable_qp_based_th_scaling, std::uint32_t* ret_q_weight,
+                             std::uint32_t* ret_q_weight_denom, std::uint32_t qp) {
+    if (enable_qp_based_th_scaling) {
+        // limit scaling for low QPs to 10/63 to avoid extreme actions. 10
+        // chosen arbitrarily.
+        std::uint32_t q_weight       = (10 > (int)qp) ? 10 : qp;
+        std::uint32_t q_weight_denom = MAX_QP_VALUE;
+        // The QP boundary where we change from exponential to linear scaling
+        // was chosen so that the scaling will be more aggressive for lower QP
+        // and so there would not be a large jump between the two methods.
+        if (qp >= 46) {
+            // The reference casts qp to double before the MAX and the /10
+            // (enc_mode_config.c:39): the division is real, not integer.
+            double ex           = -((40 > (double)qp ? 40 : (double)qp) - 35) / 10;
+            double q_weight_int = std::exp(ex);
+            q_weight_int        = 1.05 - q_weight_int;
+            q_weight_int *= 10000;
+
+            q_weight       = (std::uint32_t)q_weight_int;
+            q_weight_denom = 10000;
+        }
+        *ret_q_weight       = q_weight;
+        *ret_q_weight_denom = q_weight_denom;
+    } else {
+        *ret_q_weight       = 1;
+        *ret_q_weight_denom = 1;
+        return;
+    }
+}
+
+// svt_aom_is_ref_same_size (enc_mode_config.c:2925-:2941).
+bool isRefSameSize(const RefSameSizePcs& pcs, std::uint8_t list_idx, std::uint8_t ref_idx) {
+    if (!pcs.isBSlice) {
+        return false;
+    }
+    const std::uint8_t ref_count = (list_idx == 0) ? pcs.refListCountTry[0] : pcs.refListCountTry[1];
+    if (ref_count == 0 || !pcs.refPresent[list_idx][ref_idx]) {
+        return false;
+    }
+
+    return pcs.refPicWidth[list_idx][ref_idx] == pcs.frameWidth &&
+        pcs.refPicHeight[list_idx][ref_idx] == pcs.frameHeight;
+}
+
+// MAX_SIGNED_VALUE (utility.h:165) lives in the header
+// (MAX_SIGNED_VALUE_CONST); MIN_SIGNED_VALUE is the header's
+// (utility.h:164, INT32_MIN).
+
+// DIVIDE_AND_ROUND (utility.h:96): ((x) + ((y) >> 1)) / (y).
+inline std::int64_t divideAndRound(std::int64_t x, std::int64_t y) {
+    return (x + (y >> 1)) / y;
+}
+// MAX/MIN on int64/uint64 scalars (the macro's arithmetic form).
+inline std::int64_t maxi64(std::int64_t a, std::int64_t b) { return a > b ? a : b; }
+inline std::int64_t mini64(std::int64_t a, std::int64_t b) { return a < b ? a : b; }
+inline std::uint64_t maxu64(std::uint64_t a, std::uint64_t b) { return a > b ? a : b; }
+inline std::uint64_t minu64(std::uint64_t a, std::uint64_t b) { return a < b ? a : b; }
+inline int maxi32(int a, int b) { return a > b ? a : b; }
+inline int mini32(int a, int b) { return a < b ? a : b; }
+
+
+// update_pred_th_offset (enc_dec_process.c:1536-:1633).
+void updatePredThOffset(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, int* s_depth,
+                        int* e_depth, std::int64_t* s_th_offset, std::int64_t* e_th_offset) {
+    const int bwidth  = block_size_wide[pc_tree->bsize];
+    const int bheight = block_size_high[pc_tree->bsize];
+    const int sq_size = bwidth;
+
+    if (ctx->depth_refinement_ctrls.cost_band_based_modulation) {
+        std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+
+        // cost-band-based modulation
+        std::uint64_t max_cost = (std::uint64_t)RDCOST(full_lambda, 16,
+                                                       (std::int64_t)ctx->depth_refinement_ctrls.max_cost_multiplier *
+                                                           bwidth * bheight);
+
+        // For incomplete blocks, H/V partitions may be allowed, while square
+        // is not. In those cases, the selected depth may not have a valid SQ
+        // cost, so we need to check that the SQ block is available before
+        // using the cost
+        if (pc_tree->tested_blk[PART_N][0] && pc_tree->block_data[PART_N][0]->cost <= max_cost) {
+            std::uint64_t band_size = max_cost / ctx->depth_refinement_ctrls.max_band_cnt;
+            std::uint64_t band_idx  = pc_tree->block_data[PART_N][0]->cost / band_size;
+            if (ctx->depth_refinement_ctrls.decrement_per_band[band_idx] == MAX_SIGNED_VALUE_CONST) {
+                *s_depth = 0;
+                *e_depth = 0;
+            } else {
+                *s_th_offset = -ctx->depth_refinement_ctrls.decrement_per_band[band_idx];
+                *e_th_offset = -ctx->depth_refinement_ctrls.decrement_per_band[band_idx];
+            }
+        }
+    }
+
+    if (*s_depth) {
+        const std::uint32_t lower_depth_split_cost_th = ctx->depth_refinement_ctrls.lower_depth_split_cost_th;
+        // Skip testing NSQ shapes at parent depth if the rate cost of
+        // splitting is very low
+        if (lower_depth_split_cost_th && pc_tree->parent->tested_blk[PART_N][0]) {
+            const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_sb_lambda_md[1] : ctx->full_sb_lambda_md[0];
+            const std::uint64_t split_rate  = (std::uint64_t)partitionRateCost(ctx->md_rate_est_ctx,
+                                                                              pc_tree->parent->bsize,
+                                                                              pc_tree->parent->mi_row,
+                                                                              pc_tree->parent->mi_col,
+                                                                              pcs->mi_rows,
+                                                                              pcs->mi_cols,
+                                                                              PARTITION_SPLIT,
+                                                                              0,
+                                                                              0);
+            const std::uint64_t split_cost  = (std::uint64_t)RDCOST(full_lambda, (std::int64_t)split_rate, 0);
+            if (split_cost * 10000 < pc_tree->parent->block_data[PART_N][0]->cost * lower_depth_split_cost_th) {
+                *s_depth = 0;
+            }
+        }
+    }
+
+    std::uint32_t split_cost_th = ctx->depth_refinement_ctrls.split_rate_th;
+    // Skip testing child depth if the rate cost of splitting is high
+    if (split_cost_th && pc_tree->tested_blk[PART_N][0]) {
+        split_cost_th += 20;
+        const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_sb_lambda_md[1] : ctx->full_sb_lambda_md[0];
+        const std::uint64_t split_rate  = (std::uint64_t)partitionRateCost(ctx->md_rate_est_ctx,
+                                                                          pc_tree->bsize,
+                                                                          pc_tree->mi_row,
+                                                                          pc_tree->mi_col,
+                                                                          pcs->mi_rows,
+                                                                          pcs->mi_cols,
+                                                                          PARTITION_SPLIT,
+                                                                          0, // partition ctxs not updated in PD0
+                                                                          0);
+        const std::uint64_t split_cost  = (std::uint64_t)RDCOST(full_lambda, (std::int64_t)split_rate, 0);
+
+        if (split_cost * 1000 > pc_tree->block_data[PART_N][0]->cost * split_cost_th) {
+            *e_depth = 0;
+        }
+    }
+
+    // Use info from ref. frames (if available)
+    if (ctx->depth_refinement_ctrls.use_ref_info) {
+        const bool is_ref_l0_avail = isRefSameSize(pcs->ref_same_size, 0 /* REF_LIST_0 */, 0);
+        const bool is_ref_l1_avail = isRefSameSize(pcs->ref_same_size, 1 /* REF_LIST_1 */, 0);
+
+        if (pcs->slice_type != I_SLICE && is_ref_l0_avail) {
+            std::uint8_t sb_min_sq_size = pcs->ref_obj_l0->sb_min_sq_size[ctx->sb_index];
+            std::uint8_t sb_max_sq_size = pcs->ref_obj_l0->sb_max_sq_size[ctx->sb_index];
+
+            if (pcs->slice_type == B_SLICE && is_ref_l1_avail && pcs->ref_list1_count_try) {
+                sb_min_sq_size = (sb_min_sq_size < pcs->ref_obj_l1->sb_min_sq_size[ctx->sb_index])
+                    ? sb_min_sq_size
+                    : pcs->ref_obj_l1->sb_min_sq_size[ctx->sb_index];
+                sb_max_sq_size = (sb_max_sq_size > pcs->ref_obj_l1->sb_max_sq_size[ctx->sb_index])
+                    ? sb_max_sq_size
+                    : pcs->ref_obj_l1->sb_max_sq_size[ctx->sb_index];
+            }
+
+            if ((sq_size == 128 && pcs->super_block_size == 128) ||
+                (sq_size == 64 && pcs->super_block_size == 64)) {
+                if (sq_size == sb_min_sq_size && sq_size == sb_max_sq_size) {
+                    *s_depth = 0;
+                    *e_depth = 0;
+                }
+            }
+        }
+    }
+}
+
+// is_parent_to_current_deviation_small (enc_dec_process.c:1635-:1693).
+void isParentToCurrentDeviationSmall(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                     std::int64_t th_offset, int* s_depth) {
+    if (pc_tree->parent->tested_blk[PART_N][0]) {
+        int64_t s1_parent_to_current_th = (int64_t)ctx->depth_refinement_ctrls.s1_parent_to_current_th;
+        int64_t s2_parent_to_current_th = (int64_t)ctx->depth_refinement_ctrls.s2_parent_to_current_th;
+
+        if (ctx->depth_refinement_ctrls.q_weight) {
+            uint32_t q_weight, q_weight_denom;
+            qpBasedThScalingFactors(pcs->depths_qp_based_th_scaling,
+                                    &q_weight,
+                                    &q_weight_denom,
+                                    pcs->qp);
+            s1_parent_to_current_th = s1_parent_to_current_th == (uint8_t)~0
+                ? MIN_SIGNED_VALUE
+                : divideAndRound(s1_parent_to_current_th * q_weight, q_weight_denom);
+            s2_parent_to_current_th = s2_parent_to_current_th == (uint8_t)~0
+                ? MIN_SIGNED_VALUE
+                : divideAndRound(s2_parent_to_current_th * q_weight, q_weight_denom);
+        }
+
+        s1_parent_to_current_th = s1_parent_to_current_th == MIN_SIGNED_VALUE
+            ? MIN_SIGNED_VALUE
+            : ctx->depth_refinement_ctrls.s1_parent_to_current_th + th_offset;
+        s2_parent_to_current_th = s2_parent_to_current_th == MIN_SIGNED_VALUE
+            ? MIN_SIGNED_VALUE
+            : ctx->depth_refinement_ctrls.s2_parent_to_current_th + th_offset;
+
+        const int      bwidth      = block_size_wide[pc_tree->bsize];
+        const int      bheight     = block_size_high[pc_tree->bsize];
+        const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+
+        std::uint64_t max_cost = ctx->depth_refinement_ctrls.parent_max_cost_th_mult
+            ? (std::uint64_t)RDCOST(full_lambda,
+                                    18000 * ctx->depth_refinement_ctrls.parent_max_cost_th_mult,
+                                    (std::int64_t)60 * ctx->depth_refinement_ctrls.parent_max_cost_th_mult * bwidth *
+                                        bheight * 4)
+            : 0;
+
+        int64_t parent_to_current_deviation =
+            (int64_t)(((int64_t)maxu64(pc_tree->parent->block_data[PART_N][0]->cost, 1) -
+                       (int64_t)maxu64(pc_tree->block_data[PART_N][0]->cost * 4, 1)) *
+                      100) /
+            (int64_t)maxu64(pc_tree->block_data[PART_N][0]->cost * 4, 1);
+
+        if (parent_to_current_deviation >= s1_parent_to_current_th &&
+            pc_tree->parent->block_data[PART_N][0]->cost >= max_cost) {
+            *s_depth = 0;
+        } else if (parent_to_current_deviation >= s2_parent_to_current_th) {
+            *s_depth = -1;
+        } else {
+            *s_depth = maxi32(*s_depth, -2);
+        }
+    } else {
+        if (ctx->depth_refinement_ctrls.pd0_unavail_mode_depth == 0) {
+            *s_depth = 0;
+        } else if (ctx->depth_refinement_ctrls.pd0_unavail_mode_depth == 1) {
+            *s_depth = maxi32(*s_depth, -1);
+        }
+    }
+}
+
+// is_child_to_current_deviation_small (enc_dec_process.c:1695-:1771).
+void isChildToCurrentDeviationSmall(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                    std::int64_t th_offset, int* e_depth) {
+    uint64_t child_cost = 0;
+    uint8_t  child_cnt  = 0;
+    if (pc_tree->split[0]->tested_blk[PART_N][0]) {
+        child_cost += pc_tree->split[0]->block_data[PART_N][0]->cost;
+        child_cnt++;
+    }
+    if (pc_tree->split[1]->tested_blk[PART_N][0]) {
+        child_cost += pc_tree->split[1]->block_data[PART_N][0]->cost;
+        child_cnt++;
+    }
+    if (pc_tree->split[2]->tested_blk[PART_N][0]) {
+        child_cost += pc_tree->split[2]->block_data[PART_N][0]->cost;
+        child_cnt++;
+    }
+    if (pc_tree->split[3]->tested_blk[PART_N][0]) {
+        child_cost += pc_tree->split[3]->block_data[PART_N][0]->cost;
+        child_cnt++;
+    }
+
+    if (child_cnt) {
+        int64_t e1_sub_to_current_th = (int64_t)ctx->depth_refinement_ctrls.e1_sub_to_current_th;
+        int64_t e2_sub_to_current_th = (int64_t)ctx->depth_refinement_ctrls.e2_sub_to_current_th;
+
+        if (ctx->depth_refinement_ctrls.q_weight) {
+            uint32_t q_weight, q_weight_denom;
+            qpBasedThScalingFactors(pcs->depths_qp_based_th_scaling, &q_weight, &q_weight_denom, pcs->qp);
+            e1_sub_to_current_th = e1_sub_to_current_th == (uint8_t)~0
+                ? MIN_SIGNED_VALUE
+                : divideAndRound(e1_sub_to_current_th * q_weight, q_weight_denom);
+            e2_sub_to_current_th = e2_sub_to_current_th == (uint8_t)~0
+                ? MIN_SIGNED_VALUE
+                : divideAndRound(e2_sub_to_current_th * q_weight, q_weight_denom);
+        }
+
+        e1_sub_to_current_th = e1_sub_to_current_th == MIN_SIGNED_VALUE ? MIN_SIGNED_VALUE
+                                                                        : e1_sub_to_current_th + th_offset;
+
+        e2_sub_to_current_th = e2_sub_to_current_th == MIN_SIGNED_VALUE ? MIN_SIGNED_VALUE
+                                                                        : e2_sub_to_current_th + th_offset;
+
+        int64_t child_to_current_deviation;
+        child_cost                      = (child_cost / child_cnt) * 4;
+        const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_sb_lambda_md[1] : ctx->full_sb_lambda_md[0];
+        const std::uint64_t child_split_rate = (std::uint64_t)partitionRateCost(ctx->md_rate_est_ctx,
+                                                                                pc_tree->bsize,
+                                                                                pc_tree->mi_row,
+                                                                                pc_tree->mi_col,
+                                                                                pcs->mi_rows,
+                                                                                pcs->mi_cols,
+                                                                                PARTITION_SPLIT,
+                                                                                0, // partition ctxs not updated in pd0
+                                                                                0);
+        child_cost += (std::uint64_t)RDCOST(full_lambda, (std::int64_t)child_split_rate, 0);
+        child_to_current_deviation =
+            (int64_t)(((int64_t)maxu64(child_cost, 1) - (int64_t)maxu64(pc_tree->block_data[PART_N][0]->cost, 1)) * 100) /
+            (int64_t)(maxu64(pc_tree->block_data[PART_N][0]->cost, 1));
+
+        if (child_to_current_deviation >= e1_sub_to_current_th) {
+            *e_depth = 0;
+        } else if (child_to_current_deviation >= e2_sub_to_current_th) {
+            *e_depth = 1;
+        } else {
+            *e_depth = mini32(*e_depth, 2);
+        }
+    } else {
+        if (ctx->depth_refinement_ctrls.pd0_unavail_mode_depth == 0) {
+            *e_depth = 0;
+        } else if (ctx->depth_refinement_ctrls.pd0_unavail_mode_depth == 1) {
+            *e_depth = mini32(*e_depth, 1);
+        }
+    }
+}
+
+// set_start_end_depth (enc_dec_process.c:1773-:1883).
+void setStartEndDepth(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, const int max_pd0_size,
+                      const int min_pd0_size, int* s_depth_ret, int* e_depth_ret) {
+    const int sq_size = block_size_wide[pc_tree->bsize];
+
+    int s_depth = ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY ? 0 : -2;
+    int e_depth = ctx->depth_refinement_ctrls.mode == PD0_DEPTH_PRED_PART_ONLY ? 0 : 2;
+    if (s_depth == 0 && e_depth == 0) {
+        *s_depth_ret = 0;
+        *e_depth_ret = 0;
+        return;
+    }
+
+    // 4x4 blocks have no children
+    if (sq_size == 4) {
+        e_depth = 0;
+    }
+    // Check that the start and end depth are in allowed range, given other
+    // features which restrict allowable depths
+    if (ctx->disallow_8x8) {
+        e_depth = (sq_size <= 16) ? 0
+            : (sq_size == 32)     ? mini32(1, e_depth)
+            : (sq_size == 64)     ? mini32(2, e_depth)
+            : (sq_size == 128)    ? mini32(3, e_depth)
+                                  : e_depth;
+    } else if (ctx->disallow_4x4) {
+        e_depth = (sq_size == 8) ? 0 : (sq_size == 16) ? mini32(1, e_depth) : (sq_size == 32) ? mini32(2, e_depth) : e_depth;
+    }
+    if (ctx->depth_removal_ctrls.enabled) {
+        if (ctx->depth_removal_ctrls.disallow_below_64x64) {
+            e_depth = (sq_size <= 64) ? 0 : (sq_size == 128) ? mini32(1, e_depth) : e_depth;
+        } else if (ctx->depth_removal_ctrls.disallow_below_32x32) {
+            e_depth = (sq_size <= 32) ? 0
+                : (sq_size == 64)     ? mini32(1, e_depth)
+                : (sq_size == 128)    ? mini32(2, e_depth)
+                                      : e_depth;
+        } else if (ctx->depth_removal_ctrls.disallow_below_16x16) {
+            e_depth = (sq_size <= 16) ? 0
+                : (sq_size == 32)     ? mini32(1, e_depth)
+                : (sq_size == 64)     ? mini32(2, e_depth)
+                : (sq_size == 128)    ? mini32(3, e_depth)
+                                      : e_depth;
+        }
+    }
+    int32_t max_sq_size = (int32_t)ctx->max_block_size;
+    if (ctx->max_tx_size == 32) {
+        max_sq_size = (max_sq_size < 32) ? max_sq_size : 32;
+    }
+
+    if (sq_size == max_sq_size) {
+        s_depth = 0;
+    } else if (s_depth == -2 && sq_size << 1 == max_sq_size) {
+        s_depth = -1;
+    }
+    uint8_t add_parent_depth = 1;
+    uint8_t add_sub_depth    = 1;
+    if (ctx->depth_refinement_ctrls.mode == PD0_DEPTH_ADAPTIVE && (s_depth != 0 || e_depth != 0)) {
+        add_parent_depth = 0;
+        add_sub_depth    = 0;
+
+        if (ctx->depth_refinement_ctrls.limit_max_min_to_pd0 &&
+            (max_pd0_size / min_pd0_size) > (int)ctx->depth_refinement_ctrls.limit_max_min_to_pd0) {
+            // If PD0 selected multiple depths, don't test depths above the
+            // largest or below the smallest block sizes
+            if (sq_size == max_pd0_size) {
+                s_depth = 0;
+            }
+            if (sq_size == min_pd0_size) {
+                e_depth = 0;
+            }
+
+            if (s_depth == -2 && sq_size << 1 == max_pd0_size) {
+                s_depth = -1;
+            }
+
+            if (e_depth == 2 && sq_size >> 1 == min_pd0_size) {
+                e_depth = 1;
+            }
+        }
+
+        if (ctx->depth_refinement_ctrls.coeff_lvl_modulation) {
+            if (pcs->slice_type != I_SLICE && pcs->coeff_lvl != pcs->LOW_LVL && pcs->coeff_lvl != pcs->VLOW_LVL) {
+                s_depth = maxi32(s_depth, -1);
+                e_depth = mini32(e_depth, 1);
+            }
+        }
+
+        int64_t s_th_offset = 0;
+        int64_t e_th_offset = 0;
+
+        updatePredThOffset(pcs, ctx, pc_tree, &s_depth, &e_depth, &s_th_offset, &e_th_offset);
+        if (s_depth &&
+            // Check tested_blk b/c use block's cost inside
+            pc_tree->tested_blk[PART_N][0] &&
+            sq_size < (pcs->block128SeqHeader ? 128 : 64)) {
+            isParentToCurrentDeviationSmall(pcs, ctx, pc_tree, s_th_offset, &s_depth);
+            if (s_depth) {
+                add_parent_depth = 1;
+            }
+        }
+
+        if (e_depth &&
+            // Check tested_blk b/c use block's cost inside
+            pc_tree->tested_blk[PART_N][0] && sq_size > 4) {
+            isChildToCurrentDeviationSmall(pcs, ctx, pc_tree, e_th_offset, &e_depth);
+            if (e_depth) {
+                add_sub_depth = 1;
+            }
+        }
+    }
+
+    *s_depth_ret = add_parent_depth ? s_depth : 0;
+    *e_depth_ret = add_sub_depth ? e_depth : 0;
+}
+
+// refine_depth (enc_dec_process.c:1887-:1943).
+int refineDepth(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, MdScanCarrier* mds,
+                const int mi_row, const int mi_col, const int max_pd0_size, const int min_pd0_size) {
+    // add check that blocks are in bounds
+    if (mi_col >= pcs->mi_cols || mi_row >= pcs->mi_rows) {
+        mds->split_flag = false;
+        mds->is_child   = false;
+        mds->tot_shapes = 0;
+        return 0;
+    }
+
+    int s_depth = 0;
+    if (pc_tree->partition != PARTITION_SPLIT) {
+        // Add current pred depth to be tested. tot_shapes = 1 signals to test
+        // this depth; the blocks to be tested will be updated in
+        // set_blocks_to_be_tested after proper PD1 settings (esp. for NSQ)
+        // have been updated.
+        mds->split_flag = false;
+        mds->is_child   = false;
+        mds->tot_shapes = 1;
+
+        int e_depth = 0;
+        setStartEndDepth(pcs, ctx, pc_tree, max_pd0_size, min_pd0_size, &s_depth, &e_depth);
+
+        if (e_depth || s_depth) {
+            ctx->pred_depth_only = false;
+        }
+
+        if (e_depth) {
+            // The reference passes pcs/ctx; set_child_to_be_tested reads
+            // only the mi bounds and the disallow flags off them.
+            MdScanPcsCarrier scanPcs;
+            scanPcs.mi_rows = pcs->mi_rows;
+            scanPcs.mi_cols = pcs->mi_cols;
+            MdScanCtxCarrier scanCtx;
+            scanCtx.disallow_4x4 = ctx->disallow_4x4;
+            scanCtx.disallow_8x8 = ctx->disallow_8x8;
+            setChildToBeTested(&scanPcs, &scanCtx, mds, e_depth, mi_row, mi_col);
+        }
+    } else {
+        // Set flags to signal this depth shouldn't be tested (unless later
+        // updated via depth refinement)
+        mds->split_flag = true;
+        mds->tot_shapes = 0;
+        mds->is_child   = false;
+
+        const int mi_step = mi_size_wide[mds->bsize] / 2;
+        for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+            const int x_idx        = (i & 1) * mi_step;
+            const int y_idx        = (i >> 1) * mi_step;
+            int       s_depth_temp = refineDepth(pcs,
+                                       ctx,
+                                       pc_tree->split[i],
+                                       mds->split[i],
+                                       mi_row + y_idx,
+                                       mi_col + x_idx,
+                                       max_pd0_size,
+                                       min_pd0_size);
+            s_depth = mini32(s_depth, s_depth_temp);
+        }
+
+        const int sq_size        = block_size_wide[mds->bsize];
+        uint8_t   is_blk_allowed = pcs->slice_type != I_SLICE ? 1 : (sq_size < 128) ? 1 : 0;
+        if (s_depth && is_blk_allowed) {
+            // Add current pred depth to be tested. tot_shapes = 1 signals to
+            // test this depth; the blocks to be tested will be updated in
+            // set_blocks_to_be_tested after proper PD1 settings (esp. for
+            // NSQ) have been updated.
+            mds->tot_shapes = 1;
+            s_depth++;
+        }
+    }
+
+    return s_depth;
+}
+
+// get_max_min_pd0_depths (enc_dec_process.c:1945-:1969).
+void getMaxMinPd0Depths(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree, const int mi_row,
+                        const int mi_col, int* max_pd0_size_out, int* min_pd0_size_out) {
+    // check that blocks are in bounds
+    if (mi_col >= pcs->mi_cols || mi_row >= pcs->mi_rows) {
+        return;
+    }
+
+    if (pc_tree->partition != PARTITION_SPLIT) {
+        const int sq_size = block_size_wide[pc_tree->bsize];
+        if (sq_size > *max_pd0_size_out) {
+            *max_pd0_size_out = sq_size;
+        }
+        if (sq_size < *min_pd0_size_out) {
+            *min_pd0_size_out = sq_size;
+        }
+    } else {
+        const int mi_step = mi_size_wide[pc_tree->bsize] / 2;
+        for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+            const int x_idx = (i & 1) * mi_step;
+            const int y_idx = (i >> 1) * mi_step;
+            getMaxMinPd0Depths(pcs, ctx, pc_tree->split[i], mi_row + y_idx, mi_col + x_idx, max_pd0_size_out,
+                               min_pd0_size_out);
+        }
+    }
+}
+
+// perform_pred_depth_refinement (enc_dec_process.c:1971-:1983).
+void performPredDepthRefinement(const DepthRefinePcs* pcs, DepthRefineCtx* ctx, PcTreeCarrier* pc_tree,
+                                MdScanCarrier* mds, const int mi_row, const int mi_col) {
+    // Get max/min PD0 selected block sizes
+    int max_pd0_size = 0;
+    int min_pd0_size = 255;
+    if (ctx->depth_refinement_ctrls.limit_max_min_to_pd0) {
+        getMaxMinPd0Depths(pcs, ctx, pc_tree, mi_row, mi_col, &max_pd0_size, &min_pd0_size);
+    }
+
+    ctx->pred_depth_only = true;
+
+    refineDepth(pcs, ctx, pc_tree, mds, mi_row, mi_col, max_pd0_size, min_pd0_size);
 }
 
 } // namespace l18_picmgmt

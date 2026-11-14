@@ -1,7 +1,9 @@
 #include <doctest.h>
 
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -1415,6 +1417,800 @@ TEST_CASE("encdec setChildToBeTested marks the split children") {
     l18_picmgmt::setChildToBeTested(&pcs, &ctx, &nodeT, 1, 0, 0);
     CHECK(kidsT[0].is_child == true);
     CHECK(grand[0].is_child == false); // e_depth 1: no recursion
+}
+
+// 1:1 target: svt_aom_partition_rate_cost (rd_cost.c:1822-:1866). The
+// table-indexed split rate: the context index ((left*2 + above) + bsl*4)
+// over the square table; the vert/horz alike branches outside the picture;
+// 0 below 8x8 and when both edges are out.
+TEST_CASE("encdec partitionRateCost reads the partition tables") {
+    l18_picmgmt::PartRateEstCtx est;
+    for (int c = 0; c < l18_picmgmt::PARTITION_CONTEXTS; ++c) {
+        for (int p = 0; p < l18_picmgmt::EXT_PARTITION_TYPES; ++p) {
+            est.partition_fac_bits[c][p] = 100 * c + p;
+        }
+        for (int k = 0; k < 2; ++k) {
+            est.partition_vert_alike_fac_bits[c][k] = 2000 + 10 * c + k;
+            est.partition_horz_alike_fac_bits[c][k] = 4000 + 10 * c + k;
+            est.partition_vert_alike_128x128_fac_bits[c][k] = 6000 + 10 * c + k;
+            est.partition_horz_alike_128x128_fac_bits[c][k] = 8000 + 10 * c + k;
+        }
+    }
+    const int mi_rows = 16, mi_cols = 16;
+
+    // A complete 64x64 at (0,0): bsl = mi_size_wide_log2[64x64] -
+    // mi_size_wide_log2[8x8] = 4 - 1 = 3; ctx 0 (left 0, above 0):
+    // idx = 0*2+0 + 3*4 = 12; PARTITION_SPLIT (3) -> 100*12 + 3.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 0, 0, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 1203);
+
+    // above = 1: the split bit sits at bsl (bit 3 for 64x64), ctx 8.
+    // idx 13 -> 100*13+3.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 0, 0, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 8) == 1303);
+    // left = 1 -> idx (1*2+0)+12 = 14 -> 100*14+3.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 0, 0, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 8, 0) == 1403);
+
+    // Vert-alike (has_cols, !has_rows) at 64x64 (mi_row 8 with 16 rows):
+    // idx 12 -> vert table[12][1]; the [1] slot is (p == PARTITION_SPLIT).
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 8, 0, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 2000 + 10 * 12 + 1);
+    // Horz-alike.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 0, 8, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 4000 + 10 * 12 + 1);
+
+    // Both out -> 0; below 8x8 -> 0.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_64X64, 16, 16, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 0);
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_4X4, 0, 0, mi_rows, mi_cols,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 0);
+
+    // 128x128: bsl = 5 - 1 = 4; idx = 0 + 4*4 = 16.
+    // Vert-alike (mi_row 16 of 32): 128 table[16][1].
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_128X128, 16, 0, 32, 32,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 6000 + 10 * 16 + 1);
+    // The 128 square branch reads the square table at idx 16.
+    CHECK(l18_picmgmt::partitionRateCost(&est, l18_picmgmt::BLOCK_128X128, 0, 0, 32, 32,
+                                         l18_picmgmt::PARTITION_SPLIT, 0, 0) == 100 * 16 + 3);
+}
+
+// 1:1 target: svt_aom_get_qp_based_th_scaling_factors (enc_mode_config.c:
+// 26-:54): disabled -> 1/1; enabled qp < 46 -> max(10, qp)/63; qp >= 46 ->
+// (1.05 - exp(-(max(40,qp) - 35)/10)) * 10000 / 10000.
+TEST_CASE("encdec qpBasedThScalingFactors ladders on the qp") {
+    std::uint32_t w = 0xEE, d = 0xEE;
+    l18_picmgmt::qpBasedThScalingFactors(false, &w, &d, 50);
+    CHECK(w == 1);
+    CHECK(d == 1);
+
+    // qp 0 clamps to 10.
+    l18_picmgmt::qpBasedThScalingFactors(true, &w, &d, 0);
+    CHECK(w == 10);
+    CHECK(d == 63);
+    // qp 45: 45/63.
+    l18_picmgmt::qpBasedThScalingFactors(true, &w, &d, 45);
+    CHECK(w == 45);
+    CHECK(d == 63);
+    // qp 63: exp(-(63-35)/10) = exp(-2.8); (1.05 - e^-2.8) * 10000 -> cast.
+    l18_picmgmt::qpBasedThScalingFactors(true, &w, &d, 63);
+    const double exp63 = (1.05 - std::exp(-2.8)) * 10000;
+    CHECK(w == (std::uint32_t)exp63);
+    CHECK(d == 10000);
+    // qp 46: ex = -(46-35)/10 = -1.1 (the max(40,qp) keeps 46).
+    l18_picmgmt::qpBasedThScalingFactors(true, &w, &d, 46);
+    const double exp46 = (1.05 - std::exp(-1.1)) * 10000;
+    CHECK(w == (std::uint32_t)exp46);
+}
+
+// 1:1 target: svt_aom_is_ref_same_size (enc_mode_config.c:2925-:2941): the
+// B_SLICE gate, the count/presence gates, the frame-dims comparison.
+TEST_CASE("encdec isRefSameSize gates on slice, count and dims") {
+    l18_picmgmt::RefSameSizePcs pcs;
+    pcs.isBSlice = true;
+    pcs.refListCountTry[0] = 1;
+    pcs.refListCountTry[1] = 0;
+    pcs.refPresent[0][0] = true;
+    pcs.refPicWidth[0][0] = 1920;
+    pcs.refPicHeight[0][0] = 1080;
+    pcs.frameWidth = 1920;
+    pcs.frameHeight = 1080;
+
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 0, 0) == true);
+    // Not B_SLICE -> false.
+    pcs.isBSlice = false;
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 0, 0) == false);
+    pcs.isBSlice = true;
+    // Zero count -> false.
+    pcs.refListCountTry[0] = 0;
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 0, 0) == false);
+    pcs.refListCountTry[0] = 1;
+    // Missing ref -> false.
+    pcs.refPresent[0][0] = false;
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 0, 0) == false);
+    pcs.refPresent[0][0] = true;
+    // Dims mismatch -> false.
+    pcs.refPicWidth[0][0] = 1280;
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 0, 0) == false);
+    pcs.refPicWidth[0][0] = 1920;
+    // List 1 with zero count -> false.
+    CHECK(l18_picmgmt::isRefSameSize(pcs, 1, 0) == false);
+}
+
+namespace {
+// A shared depth-refinement fixture: a 64x64 tree with a parent, four
+// 32x32 children, and block data at PART_N.
+struct DfFixture {
+    l18_picmgmt::PartRateEstCtx est;
+    l18_picmgmt::BlkDataCarrier parentData;
+    l18_picmgmt::BlkDataCarrier curData;
+    l18_picmgmt::BlkDataCarrier childData[4];
+    l18_picmgmt::PcTreeCarrier parent;
+    l18_picmgmt::PcTreeCarrier cur;
+    l18_picmgmt::PcTreeCarrier kids[4];
+    bool parentTested[9][4];
+    bool curTested[9][4];
+    bool kidTested[4][9][4];
+    l18_picmgmt::DfRefObject refL0;
+    l18_picmgmt::DfRefObject refL1;
+
+    DfFixture() {
+        for (int c = 0; c < l18_picmgmt::PARTITION_CONTEXTS; ++c) {
+            for (int p = 0; p < l18_picmgmt::EXT_PARTITION_TYPES; ++p) {
+                est.partition_fac_bits[c][p] = 100 * c + p;
+            }
+            for (int k = 0; k < 2; ++k) {
+                est.partition_vert_alike_fac_bits[c][k] = 2000 + 10 * c + k;
+                est.partition_horz_alike_fac_bits[c][k] = 4000 + 10 * c + k;
+                est.partition_vert_alike_128x128_fac_bits[c][k] = 6000 + 10 * c + k;
+                est.partition_horz_alike_128x128_fac_bits[c][k] = 8000 + 10 * c + k;
+            }
+        }
+        std::memset(parentTested, 0, sizeof(parentTested));
+        std::memset(curTested, 0, sizeof(curTested));
+        for (int k = 0; k < 4; ++k) {
+            std::memset(kidTested[k], 0, sizeof(kidTested[k]));
+        }
+        parentData.cost = 100000;
+        curData.cost = 40000;
+        for (int k = 0; k < 4; ++k) {
+            childData[k].cost = 8000 + k;
+        }
+        parent.bsize = l18_picmgmt::BLOCK_64X64;
+        parent.partition = l18_picmgmt::PARTITION_SPLIT;
+        parent.tested_blk = parentTested;
+        parent.block_data[l18_picmgmt::PART_N][0] = &parentData;
+        parent.split[0] = &cur;
+        parent.split[1] = nullptr;
+        parent.split[2] = nullptr;
+        parent.split[3] = nullptr;
+        parent.parent = nullptr;
+        parent.mi_row = 0;
+        parent.mi_col = 0;
+        cur.bsize = l18_picmgmt::BLOCK_64X64;
+        cur.partition = l18_picmgmt::PARTITION_NONE;
+        cur.tested_blk = curTested;
+        cur.block_data[l18_picmgmt::PART_N][0] = &curData;
+        for (int k = 0; k < 4; ++k) {
+            kids[k].bsize = l18_picmgmt::BLOCK_32X32;
+            kids[k].tested_blk = kidTested[k];
+            kids[k].block_data[l18_picmgmt::PART_N][0] = &childData[k];
+            kids[k].parent = &cur;
+            kids[k].mi_row = (k >> 1) * 8;
+            kids[k].mi_col = (k & 1) * 8;
+            cur.split[k] = &kids[k];
+        }
+        cur.parent = &parent;
+        cur.mi_row = 0;
+        cur.mi_col = 0;
+    }
+};
+
+l18_picmgmt::DepthRefinePcs makeDfPcs() {
+    l18_picmgmt::DepthRefinePcs p{};
+    p.slice_type = l18_picmgmt::B_SLICE;
+    p.ref_same_size.isBSlice = true;
+    p.ref_same_size.refListCountTry[0] = 1;
+    p.ref_same_size.refListCountTry[1] = 0;
+    p.ref_same_size.refPresent[0][0] = true;
+    p.ref_same_size.refPresent[1][0] = false;
+    p.ref_same_size.refPicWidth[0][0] = 1920;
+    p.ref_same_size.refPicHeight[0][0] = 1080;
+    p.ref_same_size.frameWidth = 1920;
+    p.ref_same_size.frameHeight = 1080;
+    p.super_block_size = 64;
+    p.block128SeqHeader = 0;
+    p.mi_rows = 16;
+    p.mi_cols = 16;
+    p.ref_list1_count_try = 0;
+    p.depths_qp_based_th_scaling = 1;
+    p.qp = 50;
+    p.coeff_lvl = 0;
+    p.LOW_LVL = 1;
+    p.VLOW_LVL = 2;
+    return p;
+}
+} // namespace
+
+// 1:1 target: update_pred_th_offset (enc_dec_process.c:1536-:1633): the
+// cost-band modulation, the MAX_SIGNED_VALUE early zero, the two split-cost
+// gates (10000x / 1000x with the +20 bump), and the ref-info sq-size match.
+TEST_CASE("encdec updatePredThOffset modulates depths by band and split cost") {
+    DfFixture fx;
+    l18_picmgmt::DepthRefinePcs pcs = makeDfPcs();
+    pcs.ref_obj_l0 = &fx.refL0;
+    pcs.ref_obj_l1 = &fx.refL1;
+
+    l18_picmgmt::DepthRefineCtx ctx{};
+    ctx.hbd_md = 0;
+    ctx.full_lambda_md[0] = 512;
+    ctx.full_lambda_md[1] = 512;
+    ctx.full_sb_lambda_md[0] = 512;
+    ctx.full_sb_lambda_md[1] = 512;
+    ctx.md_rate_est_ctx = &fx.est;
+    ctx.sb_index = 0;
+    ctx.disallow_8x8 = false;
+    ctx.disallow_4x4 = false;
+    ctx.max_block_size = 64;
+    ctx.max_tx_size = 64;
+    ctx.pred_depth_only = true;
+
+    // Case A: cost-band modulation. lambda 512, rate 16, mult 1:
+    // max_cost = RPOT(16*512, 9) + (1*64*64 << 7) = 16 + 524288 = 524304.
+    // max_band_cnt 4 -> band_size 131076; cost 40000 <= max_cost:
+    // band_idx = 0 -> decrement_per_band[0] = 7 -> offsets -7.
+    ctx.depth_refinement_ctrls = {};
+    ctx.depth_refinement_ctrls.cost_band_based_modulation = 1;
+    ctx.depth_refinement_ctrls.max_cost_multiplier = 1;
+    ctx.depth_refinement_ctrls.max_band_cnt = 4;
+    ctx.depth_refinement_ctrls.decrement_per_band[0] = 7;
+    fx.curTested[l18_picmgmt::PART_N][0] = true;
+
+    int s = 3, e = 3;
+    std::int64_t sOff = 123, eOff = 123;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(sOff == -7);
+    CHECK(eOff == -7);
+    CHECK(s == 3);
+    CHECK(e == 3);
+
+    // Case B: the band decrement at the MAX_SIGNED_VALUE sentinel zeroes both
+    // depths. cost 40000 -> band 0.
+    ctx.depth_refinement_ctrls.decrement_per_band[0] = l18_picmgmt::MAX_SIGNED_VALUE_CONST;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(s == 0);
+    CHECK(e == 0);
+    ctx.depth_refinement_ctrls.cost_band_based_modulation = 0;
+
+    // Case D: the child gate. lambda 512, the SPLIT rate for the 64x64
+    // (bsl 3) at ctx 12: 1203. split_cost = RPOT(1203*512, 9) = 1203.
+    // th after the +20 bump: 1203 * 1000 > 40000 * th?
+    // th 32: 1203000 > 1280000 NO -> e unchanged; th 31 (ctrl 11):
+    // 1240000 > 1203000 YES -> e 0.
+    ctx.depth_refinement_ctrls.split_rate_th = 12; // +20 -> 32
+    e = 3;
+    s = 3;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(e == 3);
+    // Bump the threshold past the balance: ctrl 10 -> 30:
+    // 1203 * 1000 = 1203000 > 40000 * 30 = 1200000 -> e 0.
+    ctx.depth_refinement_ctrls.split_rate_th = 10;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(e == 0);
+    ctx.depth_refinement_ctrls.split_rate_th = 0;
+
+    // Case C: the parent gate. The parent 64x64 (bsl 3) at ctx 12:
+    // rate = 1203; split_cost = RPOT(1203*512, 9) = 1203.
+    // 1203 * 10000 < parent_cost * th: with cost 100000, th 1 ->
+    // 12030000 < 100000 NO -> s unchanged.
+    fx.parentTested[l18_picmgmt::PART_N][0] = true;
+    ctx.depth_refinement_ctrls.lower_depth_split_cost_th = 1;
+    s = 3;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(s == 3);
+    // A huge parent cost fires the prune: 16030000 < 1e9 -> s_depth 0.
+    fx.parentData.cost = 1000000000ULL;
+    s = 3;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(s == 0);
+    ctx.depth_refinement_ctrls.lower_depth_split_cost_th = 0;
+    fx.parentData.cost = 100000;
+
+    // Case E: the ref-info branch. B_SLICE, ref l0 same size, l1 absent:
+    // sb_min/sb_max 64 == sq_size 64 and super_block_size 64 -> both 0.
+    ctx.depth_refinement_ctrls.use_ref_info = 1;
+    for (int i = 0; i < 1024; ++i) {
+        fx.refL0.sb_min_sq_size[i] = 64;
+        fx.refL0.sb_max_sq_size[i] = 64;
+    }
+    s = 3;
+    e = 3;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(s == 0);
+    CHECK(e == 0);
+    // A mismatched ref max keeps them.
+    fx.refL0.sb_max_sq_size[0] = 32;
+    s = 3;
+    e = 3;
+    l18_picmgmt::updatePredThOffset(&pcs, &ctx, &fx.cur, &s, &e, &sOff, &eOff);
+    CHECK(s == 3);
+    CHECK(e == 3);
+}
+
+// 1:1 target: is_parent_to_current_deviation_small (enc_dec_process.c:
+// :1635-:1693) and is_child_to_current_deviation_small (:1695-:1771): the
+// deviation formula and the s1/s2/e1/e2 ladder.
+TEST_CASE("encdec depth deviation helpers apply the s/e ladders") {
+    DfFixture fx;
+    l18_picmgmt::DepthRefinePcs pcs = makeDfPcs();
+    pcs.ref_obj_l0 = &fx.refL0;
+    pcs.ref_obj_l1 = &fx.refL1;
+
+    l18_picmgmt::DepthRefineCtx ctx{};
+    ctx.hbd_md = 0;
+    ctx.full_lambda_md[0] = 512;
+    ctx.full_sb_lambda_md[0] = 512;
+    ctx.md_rate_est_ctx = &fx.est;
+    ctx.depth_refinement_ctrls = {};
+    fx.parentTested[l18_picmgmt::PART_N][0] = true;
+    fx.curTested[l18_picmgmt::PART_N][0] = true;
+
+    // parent cost 100000, current 40000: current*4 = 160000.
+    // deviation = (100000 - 160000)*100 / 160000 = -37 (floor of -37.5).
+    int s = 5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    // s1/s2 default 0: deviation (-37) >= 0? no; >= 0? no -> MAX(s, -2) = 5.
+    CHECK(s == 5);
+    // s1 = 200: -37 >= 200 no; s2 = 255 (the uint8 max): no -> MAX(s, -2).
+    ctx.depth_refinement_ctrls.s1_parent_to_current_th = 200;
+    ctx.depth_refinement_ctrls.s2_parent_to_current_th = 255;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == -2);
+    // s1 = 50: -37 >= 50 no; s2 = 40: -37 >= 40 no -> MAX(s,-2).
+    ctx.depth_refinement_ctrls.s1_parent_to_current_th = 50;
+    ctx.depth_refinement_ctrls.s2_parent_to_current_th = 40;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == -2);
+    // s2 = 37: -37 >= 37 no (strictly greater deviation needed)... -37 < 37.
+    // Make the parent SMALLER than 4x current: parent 100000, current 10000
+    // -> current*4 = 40000; dev = (100000-40000)*100/40000 = 150.
+    fx.curData.cost = 10000;
+    ctx.depth_refinement_ctrls.s1_parent_to_current_th = 100;
+    ctx.depth_refinement_ctrls.s2_parent_to_current_th = 200;
+    ctx.depth_refinement_ctrls.parent_max_cost_th_mult = 0;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == 0); // 150 >= 100 and parent cost >= max_cost 0
+    ctx.depth_refinement_ctrls.s1_parent_to_current_th = 200;
+    ctx.depth_refinement_ctrls.s2_parent_to_current_th = 100;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == -1); // 150 >= 100 (s2), < 200 (s1)
+
+    // The th_offset adds to the s thresholds.
+    ctx.depth_refinement_ctrls.s1_parent_to_current_th = 100;
+    ctx.depth_refinement_ctrls.s2_parent_to_current_th = 100;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 60, &s);
+    // th_offset adds to the RAW ctrl value: 100 + 60 = 160: 150 < 160 for
+    // both -> MAX(s,-2) = -2.
+    CHECK(s == -2);
+
+    // The untested-parent branch: pd0_unavail_mode_depth 0 -> s 0; 1 ->
+    // MAX(s,-1).
+    fx.parentTested[l18_picmgmt::PART_N][0] = false;
+    ctx.depth_refinement_ctrls.pd0_unavail_mode_depth = 0;
+    s = 5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == 0);
+    ctx.depth_refinement_ctrls.pd0_unavail_mode_depth = 1;
+    s = -5;
+    l18_picmgmt::isParentToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &s);
+    CHECK(s == -1);
+    fx.parentTested[l18_picmgmt::PART_N][0] = true;
+    fx.curData.cost = 40000;
+
+    // Child helper: children costs 8000..8003 -> sum 32006 / 4 = 8001,
+    // *4 = 32004; the 32x32 SPLIT rate (bsl 2) at ctx 8: 803 ->
+    // RDCOST(512, 803, 0) = 803; total 32807.
+    // deviation = (32807 - 40000)*100 / 40000 = -17 (truncation).
+    for (int k = 0; k < 4; ++k) {
+        fx.kidTested[k][l18_picmgmt::PART_N][0] = true;
+    }
+    int e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    // e1/e2 default 0: -17 >= 0 no -> MIN(e, 2) = 2.
+    CHECK(e == 2);
+    ctx.depth_refinement_ctrls.e1_sub_to_current_th = 10;
+    ctx.depth_refinement_ctrls.e2_sub_to_current_th = 5;
+    e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == 2); // -17 < 10 and < 5 -> MIN(e, 2)
+    // Sharpened discriminator with uint8-valid thresholds: children at
+    // 100000 each -> (sum/cnt)*4 = 400000 + 803 rate vs parent 200000:
+    // deviation = (400803 - 200000)*100 / 200000 = +100 -> e_depth 0 at
+    // e1 = 100. The sum/(cnt*4) mis-read gives (25803 - 200000) -> negative
+    // -> MIN(e, 2) = 2 instead.
+    for (int k = 0; k < 4; ++k) {
+        fx.childData[k].cost = 100000;
+    }
+    fx.curData.cost = 200000;
+    ctx.depth_refinement_ctrls.e1_sub_to_current_th = 100;
+    ctx.depth_refinement_ctrls.e2_sub_to_current_th = 100;
+    e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == 0);
+    // Restore the original fixture costs.
+    for (int k = 0; k < 4; ++k) {
+        fx.childData[k].cost = 8000 + k;
+    }
+    fx.curData.cost = 40000;
+    ctx.depth_refinement_ctrls.e1_sub_to_current_th = 10;
+    ctx.depth_refinement_ctrls.e2_sub_to_current_th = 5;
+    e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == 2); // -17 < 10 and < 5 -> MIN(e, 2)
+    // Children cheaper than the parent: 8000 avg -> 32004+1201 vs parent
+    // 100000: dev = (33205-100000)*100/100000 = -67 -> same MIN path.
+    fx.curData.cost = 100000;
+    e = -3;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == -3);
+    // The untested-children branch.
+    for (int k = 0; k < 4; ++k) {
+        fx.kidTested[k][l18_picmgmt::PART_N][0] = false;
+    }
+    ctx.depth_refinement_ctrls.pd0_unavail_mode_depth = 0;
+    e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == 0);
+    ctx.depth_refinement_ctrls.pd0_unavail_mode_depth = 1;
+    e = 5;
+    l18_picmgmt::isChildToCurrentDeviationSmall(&pcs, &ctx, &fx.cur, 0, &e);
+    CHECK(e == 1);
+    for (int k = 0; k < 4; ++k) {
+        fx.kidTested[k][l18_picmgmt::PART_N][0] = true;
+    }
+    fx.curData.cost = 40000;
+}
+
+// 1:1 target: set_start_end_depth (enc_dec_process.c:1773-:1883): the
+// PRED_PART_ONLY short-circuit, the disallow/depth-removal e ladders, the
+// max-block-size s rule, and the PD0_DEPTH_ADAPTIVE block.
+TEST_CASE("encdec setStartEndDepth ladders the depth bounds") {
+    DfFixture fx;
+    l18_picmgmt::DepthRefinePcs pcs = makeDfPcs();
+    pcs.ref_obj_l0 = &fx.refL0;
+    pcs.ref_obj_l1 = &fx.refL1;
+
+    l18_picmgmt::DepthRefineCtx ctx{};
+    ctx.hbd_md = 0;
+    ctx.full_lambda_md[0] = 512;
+    ctx.full_sb_lambda_md[0] = 512;
+    ctx.md_rate_est_ctx = &fx.est;
+    ctx.sb_index = 0;
+    ctx.disallow_8x8 = false;
+    ctx.disallow_4x4 = false;
+    ctx.max_block_size = 64;
+    ctx.max_tx_size = 64;
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+    ctx.depth_refinement_ctrls = {};
+    fx.curTested[l18_picmgmt::PART_N][0] = true;
+    fx.parentTested[l18_picmgmt::PART_N][0] = false;
+
+    // PRED_PART_ONLY: 0/0 immediately.
+    ctx.depth_refinement_ctrls.mode = l18_picmgmt::PD0_DEPTH_PRED_PART_ONLY;
+    int s = 99, e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &fx.cur, 64, 8, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 0);
+
+    // No restriction (mode 0): s = -2, e = 2; the 64x64 == max_block_size
+    // forces s = 0. All outputs returned (mode != ADAPTIVE).
+    ctx.depth_refinement_ctrls.mode = l18_picmgmt::PD0_DEPTH_NO_RESTRICTION;
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &fx.cur, 64, 8, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 2);
+
+    // disallow_8x8: sq 32 -> e = min(1, 2) = 1.
+    l18_picmgmt::PcTreeCarrier mid;
+    mid.bsize = l18_picmgmt::BLOCK_32X32;
+    mid.partition = l18_picmgmt::PARTITION_NONE;
+    mid.tested_blk = fx.curTested;
+    mid.block_data[l18_picmgmt::PART_N][0] = &fx.curData;
+    mid.parent = &fx.parent;
+    mid.split[0] = &fx.kids[0];
+    mid.split[1] = &fx.kids[1];
+    mid.split[2] = &fx.kids[2];
+    mid.split[3] = &fx.kids[3];
+    mid.mi_row = 0;
+    mid.mi_col = 0;
+    // The ADAPTIVE deviation calls read the kids' tested flags.
+    for (int k = 0; k < 4; ++k) {
+        fx.kidTested[k][l18_picmgmt::PART_N][0] = true;
+    }
+    ctx.disallow_8x8 = true;
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &mid, 64, 8, &s, &e);
+    CHECK(e == 1);
+    // s: sq 32 != max 64; s_depth == -2 && sq<<1 == max (64) -> s = -1.
+    CHECK(s == -1);
+    ctx.disallow_8x8 = false;
+
+    // depth_removal disallow_below_64x64: sq 32 -> e = 0.
+    ctx.depth_removal_ctrls = {1, 1, 0, 0};
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &mid, 64, 8, &s, &e);
+    CHECK(e == 0);
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+
+    // 4x4: e forced 0; the sq==4 max_part... s: sq 4 != max; 4<<1 = 8 != 64
+    // -> s = -2.
+    l18_picmgmt::PcTreeCarrier leaf4;
+    leaf4.bsize = l18_picmgmt::BLOCK_4X4;
+    leaf4.partition = l18_picmgmt::PARTITION_NONE;
+    leaf4.tested_blk = fx.curTested;
+    leaf4.block_data[l18_picmgmt::PART_N][0] = &fx.curData;
+    leaf4.parent = &fx.parent;
+    leaf4.mi_row = 0;
+    leaf4.mi_col = 0;
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &leaf4, 64, 8, &s, &e);
+    CHECK(e == 0);
+    CHECK(s == -2);
+
+    // ADAPTIVE with everything off: add flags reset to 0, then the deviation
+    // calls re-enable them when the depths survive. For the 64x64 with
+    // tested cur and children: s_depth = 0 (sq == max) so the parent call is
+    // skipped; e_depth = 2 && tested && sq > 4 -> isChild -> MIN(e,2) = 2
+    // (e1/e2 = 0) -> add_sub_depth 1 -> e_ret 2; s_ret 0 (add_parent 0).
+    ctx.depth_refinement_ctrls.mode = l18_picmgmt::PD0_DEPTH_ADAPTIVE;
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &fx.cur, 64, 8, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 2);
+
+    // ADAPTIVE + limit_max_min_to_pd0 with a wide PD0 span: (64/16) = 4 > 1
+    // -> the max/min pins fire. For the 32x32 mid with max_pd0 64, min_pd0
+    // 16: s: sq != max_pd0; 32<<1 == 64 == max_pd0 -> s = -1; e: 32>>1 ==
+    // 16 == min_pd0 and e == 2 -> e = 1. THEN the deviation calls: the
+    // parent is UNTESTED (parentTested false) -> pd0_unavail_mode_depth 0
+    // zeroes s_depth; the kids are tested -> the child deviation keeps
+    // e_depth truthy (1).
+    ctx.depth_refinement_ctrls.limit_max_min_to_pd0 = 1;
+    s = 99;
+    e = 99;
+    l18_picmgmt::setStartEndDepth(&pcs, &ctx, &mid, 64, 16, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 1);
+}
+
+// 1:1 target: refine_depth (enc_dec_process.c:1887-:1943) +
+// perform_pred_depth_refinement (:1971-:1983) + get_max_min_pd0_depths
+// (:1945-:1969): the pred/split walk and the PD0 span collection.
+TEST_CASE("encdec refineDepth walks the pred/split tree") {
+    DfFixture fx;
+    l18_picmgmt::DepthRefinePcs pcs = makeDfPcs();
+    pcs.ref_obj_l0 = &fx.refL0;
+    pcs.ref_obj_l1 = &fx.refL1;
+
+    l18_picmgmt::DepthRefineCtx ctx{};
+    ctx.hbd_md = 0;
+    ctx.full_lambda_md[0] = 512;
+    ctx.full_sb_lambda_md[0] = 512;
+    ctx.md_rate_est_ctx = &fx.est;
+    ctx.sb_index = 0;
+    ctx.disallow_8x8 = false;
+    ctx.disallow_4x4 = false;
+    ctx.max_block_size = 64;
+    ctx.max_tx_size = 64;
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+    ctx.depth_refinement_ctrls = {};
+    ctx.depth_refinement_ctrls.mode = l18_picmgmt::PD0_DEPTH_NO_RESTRICTION;
+    fx.curTested[l18_picmgmt::PART_N][0] = true;
+    fx.parentTested[l18_picmgmt::PART_N][0] = false;
+    for (int k = 0; k < 4; ++k) {
+        fx.kidTested[k][l18_picmgmt::PART_N][0] = true;
+    }
+
+    // A pred (non-split) root: tot_shapes 1, is_child false; the walk marks
+    // the full mds subtree (64->32->16->8, split_flag true at every visited
+    // level).
+    std::vector<l18_picmgmt::MdScanCarrier> nodes(512);
+    int next = 0;
+    l18_picmgmt::MdScanCarrier mdsRoot;
+    mdsRoot.bsize = l18_picmgmt::BLOCK_64X64;
+    mdsRoot.tot_shapes = 0xEE;
+    std::function<void(l18_picmgmt::MdScanCarrier*, int)> build;
+    build = [&](l18_picmgmt::MdScanCarrier* node, int depth) {
+        node->bsize = sizeAtDepth(depth + 1); // the children are one level down
+        node->split_flag = true;
+        node->is_child = false;
+        node->tot_shapes = 0xEE;
+        for (int i = 0; i < 4; ++i) {
+            if (depth < 3) {
+                node->split[i] = &nodes[next++];
+                build(node->split[i], depth + 1);
+            } else {
+                node->split[i] = nullptr;
+            }
+        }
+    };
+    for (int k = 0; k < 4; ++k) {
+        mdsRoot.split[k] = &nodes[next++];
+        build(mdsRoot.split[k], 1);
+    }
+    fx.cur.partition = l18_picmgmt::PARTITION_NONE;
+    const int sDepth = l18_picmgmt::refineDepth(&pcs, &ctx, &fx.cur, &mdsRoot, 0, 0, 64, 8);
+    CHECK(mdsRoot.tot_shapes == 1);
+    CHECK(mdsRoot.is_child == false);
+    CHECK(ctx.pred_depth_only == false); // s or e nonzero clears it
+    // The children were marked by set_child_to_be_tested (e_depth 2).
+    CHECK(mdsRoot.split[0]->is_child == true);
+    CHECK(mdsRoot.split[0]->tot_shapes == 1);
+    CHECK(mdsRoot.split[0]->split_flag == true);
+    CHECK(mdsRoot.split[0]->split[0]->is_child == true);
+    CHECK(sDepth == 0);
+
+    // A split root: the recursion descends; the 32x32 kids are pred blocks
+    // (PARTITION_NONE) with their own mds subtrees.
+    fx.cur.partition = l18_picmgmt::PARTITION_SPLIT;
+    for (int k = 0; k < 4; ++k) {
+        fx.kids[k].partition = l18_picmgmt::PARTITION_NONE;
+        fx.kids[k].parent = &fx.cur;
+        fx.kids[k].tested_blk = fx.kidTested[k];
+        fx.kids[k].block_data[l18_picmgmt::PART_N][0] = &fx.childData[k];
+    }
+    l18_picmgmt::MdScanCarrier mds2;
+    mds2.bsize = l18_picmgmt::BLOCK_64X64;
+    next = 0;
+    l18_picmgmt::MdScanCarrier mds2Kids[4];
+    for (int k = 0; k < 4; ++k) {
+        mds2Kids[k].bsize = l18_picmgmt::BLOCK_32X32;
+        mds2Kids[k].split_flag = false;
+        mds2Kids[k].tot_shapes = 0xEE;
+        for (int l = 0; l < 4; ++l) {
+            mds2Kids[k].split[l] = &nodes[next++]; // 16 leaves: 32->16 only
+            mds2Kids[k].split[l]->bsize = l18_picmgmt::BLOCK_16X16;
+            mds2Kids[k].split[l]->split_flag = false;
+            mds2Kids[k].split[l]->tot_shapes = 0xEE;
+            for (int m = 0; m < 4; ++m) {
+                mds2Kids[k].split[l]->split[m] = &nodes[next++]; // 64 leaves
+                mds2Kids[k].split[l]->split[m]->bsize = l18_picmgmt::BLOCK_8X8;
+                mds2Kids[k].split[l]->split[m]->split_flag = false;
+                mds2Kids[k].split[l]->split[m]->tot_shapes = 0xEE;
+                for (int n = 0; n < 4; ++n) {
+                    mds2Kids[k].split[l]->split[m]->split[n] = &nodes[next++]; // 256
+                    mds2Kids[k].split[l]->split[m]->split[n]->bsize = l18_picmgmt::BLOCK_4X4;
+                    mds2Kids[k].split[l]->split[m]->split[n]->split_flag = false;
+                    mds2Kids[k].split[l]->split[m]->split[n]->tot_shapes = 0xEE;
+                    mds2Kids[k].split[l]->split[m]->split[n]->split[0] = nullptr;
+                    mds2Kids[k].split[l]->split[m]->split[n]->split[1] = nullptr;
+                    mds2Kids[k].split[l]->split[m]->split[n]->split[2] = nullptr;
+                    mds2Kids[k].split[l]->split[m]->split[n]->split[3] = nullptr;
+                }
+            }
+        }
+        mds2.split[k] = &mds2Kids[k];
+    }
+    ctx.pred_depth_only = true;
+    const int sDepth2 = l18_picmgmt::refineDepth(&pcs, &ctx, &fx.cur, &mds2, 0, 0, 64, 8);
+    CHECK(mds2.split_flag == true);
+    // The s_depth (-1) nonzero path sets tot_shapes 1 and increments to 0.
+    CHECK(mds2.tot_shapes == 1);
+    // The 32x32 pred kids: s_depth from set_start_end_depth: sq 32 != max 64;
+    // 32<<1 == 64 -> s = -1; e = 2 -> pred_depth_only cleared + kids marked.
+    CHECK(mds2Kids[0].tot_shapes == 1);
+    CHECK(mds2Kids[0].split_flag == true);
+    // s_depth aggregation: MIN over kids of (-1 + 1) = 0 (the +1 after
+    // tot_shapes = 1 when s_depth nonzero and allowed).
+    CHECK(sDepth2 == 0);
+
+    // The I_SLICE 128 gate: a 128x128 SPLIT root with pred kids at
+    // max_block_size 128: each kid returns s_depth -2; with I_SLICE the
+    // sq-128 block is not allowed -> tot_shapes stays 0 and s_depth stays
+    // -2. (With B_SLICE the block is allowed: tot 1, s -1.)
+    ctx.max_block_size = 128;
+    std::vector<l18_picmgmt::MdScanCarrier> nodes3(341);
+    for (int i = 0; i < 341; ++i) {
+        nodes3[i].split[0] = nodes3[i].split[1] = nodes3[i].split[2] = nodes3[i].split[3] = nullptr;
+        nodes3[i].bsize = l18_picmgmt::BLOCK_4X4;
+        nodes3[i].split_flag = false;
+        nodes3[i].is_child = false;
+        nodes3[i].tot_shapes = 0xEE;
+    }
+    // Wire the full 128x128 tree iteratively: level sizes 128/64/32/16/8/4
+    // with 4^d children per node.
+    static const l18_picmgmt::BlockSize levelSizes[6] = {
+        l18_picmgmt::BLOCK_128X128, l18_picmgmt::BLOCK_64X64, l18_picmgmt::BLOCK_32X32,
+        l18_picmgmt::BLOCK_16X16, l18_picmgmt::BLOCK_8X8, l18_picmgmt::BLOCK_4X4};
+    // Node layout: index = start of the level block; level d has 4^d nodes.
+    int levelStart[7];
+    levelStart[0] = 0;
+    for (int d = 0; d < 6; ++d) {
+        levelStart[d + 1] = levelStart[d] + (1 << (2 * d));
+    }
+    for (int d = 0; d < 5; ++d) {
+        const int parentStart = levelStart[d];
+        const int childStart = levelStart[d + 1];
+        const int parentCount = 1 << (2 * d);
+        for (int p = 0; p < parentCount; ++p) {
+            for (int i = 0; i < 4; ++i) {
+                nodes3[parentStart + p].split[i] = &nodes3[childStart + p * 4 + i];
+            }
+            nodes3[parentStart + p].bsize = levelSizes[d];
+        }
+    }
+    // The 4x4 leaves keep null splits; the last level start holds the 256
+    // leaves, whose bsize is set above (BLOCK_4X4); fix the 8x8 level's
+    // bsize (level 4 covers 8x8: parentStart of the leaves).
+    for (int d = 1; d < 5; ++d) {
+        // bsize per level: level d holds the children of level d-1: its size
+        // is levelSizes[d].
+        const int start = levelStart[d];
+        const int count = 1 << (2 * d);
+        for (int p = 0; p < count; ++p) {
+            nodes3[start + p].bsize = levelSizes[d];
+        }
+    }
+    l18_picmgmt::MdScanCarrier mds3;
+    mds3.bsize = l18_picmgmt::BLOCK_128X128;
+    for (int i = 0; i < 4; ++i) {
+        mds3.split[i] = &nodes3[i]; // the 64x64 level sits at 0..3
+    }
+    mds3.split_flag = false;
+    mds3.tot_shapes = 0xEE;
+    MESSAGE("tree wired");
+    fx.cur.bsize = l18_picmgmt::BLOCK_128X128;
+    fx.cur.partition = l18_picmgmt::PARTITION_SPLIT;
+    for (int k = 0; k < 4; ++k) {
+        // The 64x64 pred kids inside a 16x16-mi picture: kids 2/3 are out of
+        // bounds (mi 8+8 = 16) -> they return 0 early.
+        fx.kids[k].partition = l18_picmgmt::PARTITION_NONE;
+    }
+    pcs.slice_type = l18_picmgmt::I_SLICE;
+    const int sDepth3 = l18_picmgmt::refineDepth(&pcs, &ctx, &fx.cur, &mds3, 0, 0, 64, 8);
+    CHECK(mds3.tot_shapes == 0); // the I_SLICE sq-128 gate blocked the add
+    CHECK(sDepth3 == -2); // the kids' -2 stays (the gate skips the bump)
+    // The B_SLICE twin: allowed -> tot 1 and s_depth -1... the s_depth
+    // increments past the gate: MIN over kids (-2) + 1 = -1? The kids are
+    // 32x32 preds: s = -2 each; allowed -> tot 1, s_depth++ -> -1.
+    pcs.slice_type = l18_picmgmt::B_SLICE;
+    const std::vector<l18_picmgmt::MdScanCarrier> nodes3Save = nodes3;
+    l18_picmgmt::MdScanCarrier mds4 = mds3;
+    for (int i = 0; i < 341; ++i) {
+        nodes3[i] = nodes3Save[i]; // restore the walk-mutated flags
+    }
+    const int sDepth4 = l18_picmgmt::refineDepth(&pcs, &ctx, &fx.cur, &mds4, 0, 0, 64, 8);
+    CHECK(mds4.tot_shapes == 1);
+    CHECK(sDepth4 == -1);
+    fx.cur.bsize = l18_picmgmt::BLOCK_64X64;
+    ctx.max_block_size = 64;
+
+    // getMaxMinPd0Depths: a 64x64 split over four 32x32 preds -> max 32,
+    // min 32.
+    int mx = 0, mn = 255;
+    l18_picmgmt::getMaxMinPd0Depths(&pcs, &ctx, &fx.cur, 0, 0, &mx, &mn);
+    CHECK(mx == 32);
+    CHECK(mn == 32);
+
+    // perform_pred_depth_refinement with the limit on: max/min collected
+    // first, then refine_depth runs; it SETS pred_depth_only true, and the
+    // walk's e/s depth clears it again (kids with depths to test).
+    ctx.depth_refinement_ctrls.limit_max_min_to_pd0 = 1;
+    ctx.pred_depth_only = false;
+    const std::vector<l18_picmgmt::MdScanCarrier> nodesSave = nodes;
+    l18_picmgmt::performPredDepthRefinement(&pcs, &ctx, &fx.cur, &mds2, 0, 0);
+    CHECK(ctx.pred_depth_only == false); // the walk cleared it
+    CHECK(mds2Kids[0].tot_shapes == 1);
 }
 
 
