@@ -1,0 +1,54 @@
+// l11_resize - the resize.c superres/resize decision surface (A11, A11F).
+// Reference: third_party/SVT-AV1/Source/Lib/Codec/resize.c (the
+// CONFIG_ENABLE_RESIZE=1 non-RTC build, EbConfigMacros.h:237-:239) and
+// resize.h.
+#pragma once
+
+#include <cstdint>
+
+namespace resize {
+
+// The reference enums live in Source/API/EbSvtAv1Enc.h:105-:130 (outside the
+// coverage denominator); values verbatim.
+enum SuperresMode {
+    SUPERRES_NONE = 0,     // :106
+    SUPERRES_FIXED = 1,    // :107
+    SUPERRES_RANDOM = 2,   // :108
+    SUPERRES_QTHRESH = 3,  // :109
+    SUPERRES_AUTO = 4,     // :110
+};
+
+enum SuperresAutoSearchType {
+    SUPERRES_AUTO_ALL = 0,   // :116
+    SUPERRES_AUTO_DUAL = 1,  // :117
+    SUPERRES_AUTO_SOLO = 2,  // :118
+};
+
+enum ResizeMode {
+    RESIZE_NONE = 0,          // :124
+    RESIZE_FIXED = 1,         // :125
+    RESIZE_RANDOM = 2,        // :126
+    RESIZE_DYNAMIC = 3,       // :127
+    RESIZE_RANDOM_ACCESS = 4, // :128
+};
+
+// SCALE_NUMERATOR (definitions.h:1430) and friends.
+constexpr std::uint8_t kScaleNumerator = 8;
+constexpr std::uint8_t kScaleDenominatorMax = 16;  // definitions.h:1435
+constexpr std::uint8_t kScaleThreeQuater = 17;     // definitions.h:1436
+constexpr std::uint32_t kNumSrScales = 8;          // definitions.h:1433
+
+// superres_params_type (resize.h:34-38).
+struct SuperresParams {
+    std::uint16_t encodingWidth;
+    std::uint16_t encodingHeight;
+    std::uint8_t superresDenom;
+};
+
+// svt_aom_get_denom_idx (resize.c:1444-:1447).
+std::uint8_t getDenomIdx(std::uint8_t scaleDenom);
+
+// coded_to_superres_mi (resize.h:71-73).
+std::int32_t codedToSuperresMi(std::int32_t miCol, std::int32_t denom);
+
+} // namespace resize
