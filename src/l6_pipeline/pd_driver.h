@@ -115,6 +115,7 @@ struct EarlyHmePcs {
     std::uint32_t me_segments_column_count;
     std::uint32_t me_segments_row_count;
     std::uint8_t lp;  // scs->lp (the CONFIG_SINGLE_THREAD_KERNEL fork)
+    std::uint8_t input_resolution;  // ppcs->input_resolution (the dg sa fold)
     SixtPic src_sixt;
     DgDetector* dg;
 };
@@ -135,6 +136,35 @@ struct EarlyHmeCtx {
 // order-independent), then fold the four ctx fields over the b64 grid
 // (hard 64).
 void earlyHme(EarlyHmeCtx* ctx, const EarlyHmePcs& src_pcs, const SixtPic& ref_sixt);
+
+// pd_process.c:684-:685 the activity thresholds.
+constexpr std::uint64_t kHighDistTh = 16ull * 16 * 18;
+constexpr std::uint64_t kLowDistTh = 16ull * 16 * 2;
+
+// The EncodeContext window calc_mini_gop_activity consumes
+// (encode_context.h:150-:151).
+struct MgActivityEnc {
+    std::uint64_t mini_gop_cnt_per_gop;
+    std::uint32_t previous_mini_gop_hierarchical_levels;
+};
+
+// calc_mini_gop_activity (pd_process.c:687-:713): the three-cond fold
+// over the top/sub layer metric bands; top_layer_mv_in_out_count is
+// the reference's own (void) parameter. Writes the activity array.
+void calcMiniGopActivity(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_layer_idx,
+                         std::uint64_t top_layer_dist, std::uint8_t top_layer_perc_active,
+                         std::uint8_t top_layer_perc_cplx, std::uint64_t sub_layer_idx0,
+                         std::uint64_t sub_layer_dist0, std::uint8_t sub_layer0_perc_active,
+                         std::uint8_t sub_layer0_perc_cplx, std::uint64_t sub_layer_idx1,
+                         std::uint64_t sub_layer_dist1, std::uint8_t sub_layer1_perc_active,
+                         std::uint8_t sub_layer1_perc_cplx, std::int16_t top_layer_mv_in_out_count,
+                         std::int16_t sub_layer_mv_in_out_count1, std::int16_t sub_layer_mv_in_out_count2);
+
+// eval_sub_mini_gop (pd_process.c:715-:755): the three early_hme pairs
+// (end,start), (end,mid), (mid,start) folded into calc_mini_gop_activity.
+void evalSubMiniGop(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_layer_idx, std::uint64_t sub_layer_idx0,
+                    std::uint64_t sub_layer_idx1, const EarlyHmePcs& start_pcs, const EarlyHmePcs& mid_pcs,
+                    const EarlyHmePcs& end_pcs);
 
 }  // namespace pd
 }  // namespace pipeline

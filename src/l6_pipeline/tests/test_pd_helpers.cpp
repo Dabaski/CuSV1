@@ -1,4 +1,4 @@
-// A6P tests: the pd_process.c pure/carrier helpers (PD-series).
+﻿// A6P tests: the pd_process.c pure/carrier helpers (PD-series).
 // Independent oracles: the relative-dist wrap is checked against a
 // test-side modular transcription, the skip-mode gate over the full
 // order-hint bands, the ref-mgmt slot state machine over exhaustive
@@ -2416,4 +2416,233 @@ TEST_CASE("l6 pd early_hme folds the dg metrics into the ctx fields") {
     CHECK(dg.metrics.seg_completed == 1);
     // The ref pic was stored for the dg detector (the ref_pic write).
     CHECK(dg.ref_sixt.y_buffer == ref_pic.y_buffer);
+}
+
+// ---------------------------------------------------------------------------
+// PD8: calc_mini_gop_activity (pd_process.c:687-:713) +
+// eval_sub_mini_gop (:715-:755). Independent oracles: the three-cond
+// bias fold transcribed test-side; eval_sub_mini_gop verified over
+// fixtures whose metric outcomes are forced by construction.
+// ---------------------------------------------------------------------------
+namespace pd8 {
+
+struct MgActivityOracle {
+    bool fire;
+    bool top_true;
+    bool sub0_false;
+    bool sub1_false;
+};
+
+MgActivityOracle calcOracle(const pd::MgActivityEnc& enc, std::uint64_t top_layer_dist,
+                            std::uint8_t top_layer_perc_active, std::uint8_t top_layer_perc_cplx,
+                            std::uint64_t sub_layer_dist0, std::uint8_t sub_layer0_perc_active,
+                            std::uint8_t sub_layer0_perc_cplx, std::uint64_t sub_layer_dist1,
+                            std::uint8_t sub_layer1_perc_active, std::uint8_t sub_layer1_perc_cplx,
+                            std::int16_t sub_layer_mv_in_out_count1, std::int16_t sub_layer_mv_in_out_count2) {
+    const int bias = (enc.mini_gop_cnt_per_gop > 1 && enc.previous_mini_gop_hierarchical_levels == 5) ? 25 : 75;
+    const bool cond1 = top_layer_perc_active >= 95 && !(sub_layer0_perc_active >= 95 && sub_layer1_perc_active < 75) &&
+        !(sub_layer0_perc_active < 75 && sub_layer1_perc_active >= 95);
+    const bool cond2 = top_layer_dist > (16ull * 16 * 2) && sub_layer_dist0 < (16ull * 16 * 18) &&
+        sub_layer_dist1 < (16ull * 16 * 18) && top_layer_perc_cplx > 0 && sub_layer0_perc_cplx < 25 &&
+        sub_layer1_perc_cplx < 25 &&
+        (((sub_layer_dist0 + sub_layer_dist1) / 2) < (static_cast<std::uint64_t>(bias) * top_layer_dist) / 100);
+    const int lo = sub_layer_mv_in_out_count1 < sub_layer_mv_in_out_count2 ? sub_layer_mv_in_out_count1
+                                                                           : sub_layer_mv_in_out_count2;
+    const int hi = sub_layer_mv_in_out_count1 > sub_layer_mv_in_out_count2 ? sub_layer_mv_in_out_count1
+                                                                           : sub_layer_mv_in_out_count2;
+    const bool cond3 = lo > 40 && hi > 55;
+    MgActivityOracle out{};
+    out.fire = cond1 && (cond2 || cond3);
+    out.top_true = out.fire;
+    out.sub0_false = out.fire;
+    out.sub1_false = out.fire;
+    return out;
+}
+
+}  // namespace pd8
+
+TEST_CASE("l6 pd calc_mini_gop_activity cond bands match the oracle") {
+    // Representative values across every cond band + the bias fork.
+    struct Row {
+        std::uint64_t mini_gop_cnt_per_gop;
+        std::uint32_t prev_levels;
+        std::uint64_t top_dist;
+        std::uint8_t top_act;
+        std::uint8_t top_cplx;
+        std::uint64_t d0, d1;
+        std::uint8_t a0, a1, c0, c1;
+        std::int16_t mv1, mv2;
+    };
+    const Row rows[] = {
+        // cond1 T + cond2 T (bias 75): top active, subs mixed, small sub dists
+        {1, 5, 100000, 100, 50, 100, 200, 96, 30, 0, 0, 0, 0},
+        // cond2 fails on sub dist (HIGH_DIST_TH): 16*16*18 = 4608
+        {1, 5, 100000, 100, 50, 5000, 200, 96, 30, 0, 0, 0, 0},
+        // cond2 fails on top dist (LOW_DIST_TH = 512)
+        {1, 5, 500, 100, 50, 100, 200, 96, 30, 0, 0, 0, 0},
+        // cond2 fails on top cplx 0
+        {1, 5, 100000, 100, 0, 100, 200, 96, 30, 0, 0, 0, 0},
+        // cond1 fails on top active 94
+        {1, 5, 100000, 94, 50, 100, 200, 96, 30, 0, 0, 0, 0},
+        // cond1 fails: sub0 >= 95 and sub1 < 75
+        {1, 5, 100000, 100, 50, 100, 200, 96, 74, 0, 0, 0, 0},
+        // cond1 fails: sub0 < 75 and sub1 >= 95
+        {1, 5, 100000, 100, 50, 100, 200, 74, 96, 0, 0, 0, 0},
+        // cond3 fires: mv bands (41, 56); a0/a1 at 80 keep cond1 true so
+        // the cond3 band is the discriminator (sharpened after M1
+        // survived the a0=100 form, which fails cond1 regardless).
+        {1, 5, 0, 100, 0, 0, 0, 80, 80, 0, 0, 41, 56},
+        // cond3 fails on the min band (40)
+        {1, 5, 0, 100, 0, 0, 0, 80, 80, 0, 0, 40, 56},
+        // cond3 fails on the max band (55)
+        {1, 5, 0, 100, 0, 0, 0, 80, 80, 0, 0, 41, 55},
+        // bias fork: cnt > 1 + prev 5 -> bias 25 tightens cond2's fold
+        {2, 5, 1000, 100, 50, 100, 200, 96, 30, 0, 0, 0, 0},
+        // bias fork: prev 4 -> bias 75
+        {2, 4, 1000, 100, 50, 100, 200, 96, 30, 0, 0, 0, 0},
+    };
+    for (const Row& r : rows) {
+        pd::PdCtx ctx{};
+        for (std::uint32_t i = 0; i < pd::kMiniGopMaxCount; ++i) {
+            ctx.mini_gop_activity_array[i] = true;
+        }
+        ctx.mini_gop_activity_array[0] = false;  // the write target starts unset
+        pd::MgActivityEnc enc{};
+        enc.mini_gop_cnt_per_gop = r.mini_gop_cnt_per_gop;
+        enc.previous_mini_gop_hierarchical_levels = r.prev_levels;
+        pd::calcMiniGopActivity(&ctx, enc, 0, r.top_dist, r.top_act, r.top_cplx, 1, r.d0, r.a0, r.c0, 2, r.d1, r.a1,
+                                r.c1, 0, r.mv1, r.mv2);
+        const pd8::MgActivityOracle want = pd8::calcOracle(enc, r.top_dist, r.top_act, r.top_cplx, r.d0, r.a0, r.c0,
+                                                           r.d1, r.a1, r.c1, r.mv1, r.mv2);
+        INFO("cnt=", r.mini_gop_cnt_per_gop, " prev=", r.prev_levels, " topd=", r.top_dist, " topa=", (int)r.top_act,
+             " mv=", r.mv1, ",", r.mv2);
+        CHECK(ctx.mini_gop_activity_array[0] == want.fire);
+        if (want.fire) {
+            CHECK(ctx.mini_gop_activity_array[1] == false);
+            CHECK(ctx.mini_gop_activity_array[2] == false);
+        } else {
+            CHECK(ctx.mini_gop_activity_array[1] == true);
+            CHECK(ctx.mini_gop_activity_array[2] == true);
+        }
+    }
+}
+
+// eval_sub_mini_gop wiring: three constant pics with distinct levels
+// (start 100, end 200, mid 0) make every search position tie, so the
+// first (0,0) position wins and sr_center is nonzero -> all bands
+// active; cond2 fails on the sub dist, cond3 fires on the mv bands.
+TEST_CASE("l6 pd eval_sub_mini_gop fires the cond3 branch") {
+    constexpr std::uint32_t kBorder = 16;
+    constexpr std::uint32_t kW = 32, kH = 32;  // aligned 128 -> 2x2 b64
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    std::vector<std::uint8_t> v_start(kStride * kBufH, 100), v_end(kStride * kBufH, 200),
+        v_mid(kStride * kBufH, 0);
+    auto makePic = [&](const std::vector<std::uint8_t>& plane) {
+        pd::SixtPic p{};
+        p.y_buffer = plane.data() + kBorder * kStride + kBorder;
+        p.y_stride = kStride;
+        p.width = static_cast<std::int32_t>(kW);
+        p.height = static_cast<std::int32_t>(kH);
+        p.border = kBorder;
+        return p;
+    };
+    const pd::SixtPic start_pic = makePic(v_start);
+    const pd::SixtPic end_pic = makePic(v_end);
+    const pd::SixtPic mid_pic = makePic(v_mid);
+
+    pd::DgDetector det_start{}, det_mid{}, det_end{};
+    auto makePcs = [&](const pd::SixtPic& p, pd::DgDetector* d) {
+        pd::EarlyHmePcs pcs{};
+        pcs.aligned_width = 128;
+        pcs.aligned_height = 128;
+        pcs.b64_size = 64;
+        pcs.me_segments_column_count = 1;
+        pcs.me_segments_row_count = 1;
+        pcs.lp = 1;
+        pcs.input_resolution = 5;
+        pcs.src_sixt = p;
+        pcs.dg = d;
+        return pcs;
+    };
+    const pd::EarlyHmePcs start_pcs = makePcs(start_pic, &det_start);
+    const pd::EarlyHmePcs mid_pcs = makePcs(mid_pic, &det_mid);
+    const pd::EarlyHmePcs end_pcs = makePcs(end_pic, &det_end);
+
+    pd::PdCtx ctx{};
+    for (std::uint32_t i = 0; i < pd::kMiniGopMaxCount; ++i) {
+        ctx.mini_gop_activity_array[i] = true;
+    }
+    pd::MgActivityEnc enc{};
+    enc.mini_gop_cnt_per_gop = 1;
+    enc.previous_mini_gop_hierarchical_levels = 5;
+    pd::evalSubMiniGop(&ctx, enc, 0 /*L6_INDEX*/, 1 /*L5_0_INDEX*/, 16 /*L5_1_INDEX*/, start_pcs, mid_pcs, end_pcs);
+
+    // The three earlyHme calls ran (end,start), (end,mid), (mid,start):
+    // each RESETS its src detector before its 1-segment run, so the
+    // observable is one pass per detector that served as src.
+    CHECK(det_end.metrics.seg_completed == 1);   // src of calls 1 and 2 (reset each)
+    CHECK(det_mid.metrics.seg_completed == 1);   // src of call 3
+    CHECK(det_start.metrics.seg_completed == 0); // start is only a ref
+    CHECK(ctx.mini_gop_activity_array[0] == true);
+    CHECK(ctx.mini_gop_activity_array[1] == false);
+    CHECK(ctx.mini_gop_activity_array[16] == false);
+    // The ctx four-field window holds the LAST call's fold (mid,start).
+    CHECK(ctx.norm_dist == det_mid.metrics.tot_dist / 4);
+}
+
+// All three pics identical: every zero-SAD match lands at dx=dy=4 ->
+// sr_center = 0 -> perc_active 0 -> cond1 fails -> array unchanged.
+TEST_CASE("l6 pd eval_sub_mini_gop identical pics leave the array unchanged") {
+    constexpr std::uint32_t kBorder = 16;
+    constexpr std::uint32_t kW = 32, kH = 32;
+    constexpr std::uint32_t kStride = kW + 2 * kBorder;
+    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    // The quadratic term breaks the linear-shift mod-256 collisions a
+    // purely linear pattern has (the (29,7) pattern repeats at
+    // (-15,-11): 29*-15 + 7*-11 = -512).
+    std::vector<std::uint8_t> v(kStride * kBufH);
+    for (std::uint32_t r = 0; r < kBufH; ++r) {
+        for (std::uint32_t c = 0; c < kStride; ++c) {
+            v[r * kStride + c] = static_cast<std::uint8_t>((11 * r * r + 29 * r + 7 * c) & 0xFF);
+        }
+    }
+    pd::SixtPic pic{};
+    pic.y_buffer = v.data() + kBorder * kStride + kBorder;
+    pic.y_stride = kStride;
+    pic.width = static_cast<std::int32_t>(kW);
+    pic.height = static_cast<std::int32_t>(kH);
+    pic.border = kBorder;
+
+    pd::DgDetector d0{}, d1{}, d2{};
+    auto makePcs = [&](pd::DgDetector* d) {
+        pd::EarlyHmePcs pcs{};
+        pcs.aligned_width = 128;
+        pcs.aligned_height = 128;
+        pcs.b64_size = 64;
+        pcs.me_segments_column_count = 1;
+        pcs.me_segments_row_count = 1;
+        pcs.lp = 1;
+        pcs.input_resolution = 5;
+        pcs.src_sixt = pic;
+        pcs.dg = d;
+        return pcs;
+    };
+    const pd::EarlyHmePcs start_pcs = makePcs(&d0);
+    const pd::EarlyHmePcs mid_pcs = makePcs(&d1);
+    const pd::EarlyHmePcs end_pcs = makePcs(&d2);
+
+    pd::PdCtx ctx{};
+    for (std::uint32_t i = 0; i < pd::kMiniGopMaxCount; ++i) {
+        ctx.mini_gop_activity_array[i] = true;
+    }
+    ctx.mini_gop_activity_array[0] = false;  // the write target starts unset
+    pd::MgActivityEnc enc{};
+    enc.mini_gop_cnt_per_gop = 1;
+    enc.previous_mini_gop_hierarchical_levels = 5;
+    pd::evalSubMiniGop(&ctx, enc, 0, 1, 16, start_pcs, mid_pcs, end_pcs);
+
+    CHECK(ctx.mini_gop_activity_array[0] == false);  // cond1 failed (active 0)
+    CHECK(ctx.mini_gop_activity_array[1] == true);   // untouched
+    CHECK(ctx.mini_gop_activity_array[16] == true);  // untouched
 }

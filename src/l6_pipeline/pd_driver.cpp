@@ -260,7 +260,7 @@ void earlyHme(EarlyHmeCtx* ctx, const EarlyHmePcs& src_pcs, const SixtPic& ref_s
     // order-independent). The frame_done_sem block is implicit.
     {
         DgPcs pcs{};
-        pcs.input_resolution = 0;  // not consumed by the metric path
+        pcs.input_resolution = src_pcs.input_resolution;
         pcs.aligned_width = src_pcs.aligned_width;
         pcs.aligned_height = src_pcs.aligned_height;
         pcs.b64_size = src_pcs.b64_size;
@@ -285,6 +285,98 @@ void earlyHme(EarlyHmeCtx* ctx, const EarlyHmePcs& src_pcs, const SixtPic& ref_s
         static_cast<std::uint8_t>((src_pcs.dg->metrics.tot_cplx * 100) / (pic_height_in_b64 * pic_width_in_b64));
     ctx->perc_active =
         static_cast<std::uint8_t>((src_pcs.dg->metrics.tot_active * 100) / (pic_height_in_b64 * pic_width_in_b64));
+}
+
+// calc_mini_gop_activity (pd_process.c:687-:713), verbatim.
+void calcMiniGopActivity(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_layer_idx,
+                         std::uint64_t top_layer_dist, std::uint8_t top_layer_perc_active,
+                         std::uint8_t top_layer_perc_cplx, std::uint64_t sub_layer_idx0,
+                         std::uint64_t sub_layer_dist0, std::uint8_t sub_layer0_perc_active,
+                         std::uint8_t sub_layer0_perc_cplx, std::uint64_t sub_layer_idx1,
+                         std::uint64_t sub_layer_dist1, std::uint8_t sub_layer1_perc_active,
+                         std::uint8_t sub_layer1_perc_cplx, std::int16_t top_layer_mv_in_out_count,
+                         std::int16_t sub_layer_mv_in_out_count1, std::int16_t sub_layer_mv_in_out_count2) {
+    (void)top_layer_mv_in_out_count;
+    // The bias is function of the previous mini-gop structure towards
+    // less switch(es) within the same gop.
+    const int bias =
+        (enc.mini_gop_cnt_per_gop > 1 && enc.previous_mini_gop_hierarchical_levels == 5) ? 25 : 75;
+    const bool cond1 = top_layer_perc_active >= 95 && !(sub_layer0_perc_active >= 95 && sub_layer1_perc_active < 75) &&
+        !(sub_layer0_perc_active < 75 && sub_layer1_perc_active >= 95);
+    const bool cond2 = top_layer_dist > kLowDistTh && sub_layer_dist0 < kHighDistTh &&
+        sub_layer_dist1 < kHighDistTh && top_layer_perc_cplx > 0 && sub_layer0_perc_cplx < 25 &&
+        sub_layer1_perc_cplx < 25 &&
+        (((sub_layer_dist0 + sub_layer_dist1) / 2) < (static_cast<std::uint64_t>(bias) * top_layer_dist) / 100);
+
+    const bool cond3 = (sub_layer_mv_in_out_count1 < sub_layer_mv_in_out_count2
+                            ? sub_layer_mv_in_out_count1
+                            : sub_layer_mv_in_out_count2) > 40 &&
+        (sub_layer_mv_in_out_count1 > sub_layer_mv_in_out_count2 ? sub_layer_mv_in_out_count1
+                                                                 : sub_layer_mv_in_out_count2) > 55;
+
+    if (cond1 && (cond2 || cond3)) {
+        ctx->mini_gop_activity_array[top_layer_idx] = true;
+        ctx->mini_gop_activity_array[sub_layer_idx0] = false;
+        ctx->mini_gop_activity_array[sub_layer_idx1] = false;
+    }
+}
+
+// eval_sub_mini_gop (pd_process.c:715-:755), verbatim; the EarlyHmeCtx
+// is the four-field window of PdCtx and the reference writes the ctx
+// fields directly, so each call's fold is synced back.
+void evalSubMiniGop(PdCtx* ctx, const MgActivityEnc& enc, std::uint64_t top_layer_idx, std::uint64_t sub_layer_idx0,
+                    std::uint64_t sub_layer_idx1, const EarlyHmePcs& start_pcs, const EarlyHmePcs& mid_pcs,
+                    const EarlyHmePcs& end_pcs) {
+    EarlyHmeCtx hme{};
+    earlyHme(&hme, end_pcs, start_pcs.src_sixt);
+    ctx->norm_dist = hme.norm_dist;
+    ctx->perc_cplx = hme.perc_cplx;
+    ctx->perc_active = hme.perc_active;
+    ctx->mv_in_out_count = hme.mv_in_out_count;
+
+    const std::uint64_t dist_end_start = hme.norm_dist;
+    const std::uint8_t perc_cplx_end_start = hme.perc_cplx;
+    const std::uint8_t perc_active_end_start = hme.perc_active;
+    const std::int16_t mv_in_out_count_end_start = hme.mv_in_out_count;
+    earlyHme(&hme, end_pcs, mid_pcs.src_sixt);
+    ctx->norm_dist = hme.norm_dist;
+    ctx->perc_cplx = hme.perc_cplx;
+    ctx->perc_active = hme.perc_active;
+    ctx->mv_in_out_count = hme.mv_in_out_count;
+
+    const std::uint64_t dist_end_mid = hme.norm_dist;
+    const std::uint8_t perc_cplx_end_mid = hme.perc_cplx;
+    const std::uint8_t perc_active_end_mid = hme.perc_active;
+    const std::int16_t mv_in_out_count_end_mid = hme.mv_in_out_count;
+
+    earlyHme(&hme, mid_pcs, start_pcs.src_sixt);
+    ctx->norm_dist = hme.norm_dist;
+    ctx->perc_cplx = hme.perc_cplx;
+    ctx->perc_active = hme.perc_active;
+    ctx->mv_in_out_count = hme.mv_in_out_count;
+
+    const std::uint64_t dist_mid_start = hme.norm_dist;
+    const std::uint8_t perc_cplx_mid_start = hme.perc_cplx;
+    const std::uint8_t perc_active_mid_start = hme.perc_active;
+    const std::int16_t mv_in_out_count_mid_start = hme.mv_in_out_count;
+
+    calcMiniGopActivity(ctx,
+                        enc,
+                        top_layer_idx,
+                        dist_end_start,
+                        perc_active_end_start,
+                        perc_cplx_end_start,
+                        sub_layer_idx0,
+                        dist_mid_start,
+                        perc_active_mid_start,
+                        perc_cplx_mid_start,
+                        sub_layer_idx1,
+                        dist_end_mid,
+                        perc_active_end_mid,
+                        perc_cplx_end_mid,
+                        mv_in_out_count_end_start,
+                        mv_in_out_count_end_mid,
+                        mv_in_out_count_mid_start);
 }
 
 }  // namespace pd

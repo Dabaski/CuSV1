@@ -173,14 +173,48 @@ struct Av1RpsNode {
     std::uint64_t ref_poc_array[7];
 };
 
+// utility.h:168-:171 the mini-GOP window constants + definitions.h:2030
+// MAX_TEMPORAL_LAYERS.
+constexpr std::uint32_t kMiniGopMaxCount = 31;
+constexpr std::uint32_t kMiniGopWindowMaxCount = 16;
+constexpr std::uint32_t kMinHierarchicalLevel = 1;
+constexpr std::uint32_t kMaxHierarchicalLevel = 6;
+
 // The PictureDecisionContext window (pd_process.h:98-:99, :148 + the
 // dpb). NAMED DEVIATION: the reference's dpb is a DpbEntry array; the
 // carrier holds the consumed picture_number column flat.
+// PD8+: the dynamic-GOP / sframe fields the pd drivers mutate
+// (pd_process.h:84-:92, :100, :110-:111, :117, :126-:143) joined the
+// carrier with default initializers.
 struct PdCtx {
     std::uint32_t pic_id_per_dpb_slot[kRefFrames];
     std::uint64_t dpb_picture_number[kRefFrames];
     std::uint8_t lay0_toggle;
     std::uint8_t lay1_toggle;
+    std::uint32_t total_number_of_mini_gops = 0;
+    std::uint32_t mini_gop_start_index[kMiniGopWindowMaxCount] = {};
+    std::uint32_t mini_gop_end_index[kMiniGopWindowMaxCount] = {};
+    std::uint32_t mini_gop_length[kMiniGopWindowMaxCount] = {};
+    std::uint32_t mini_gop_intra_count[kMiniGopWindowMaxCount] = {};
+    std::uint32_t mini_gop_idr_count[kMiniGopWindowMaxCount] = {};
+    std::uint32_t mini_gop_hierarchical_levels[kMiniGopWindowMaxCount] = {};
+    bool mini_gop_activity_array[kMiniGopMaxCount] = {};
+    std::uint8_t cut_short_ra_mg = 0;
+    std::uint64_t last_long_base_pic = 0;
+    std::uint64_t key_poc = 0;
+    std::uint32_t mg_size = 0;
+    std::uint64_t norm_dist = 0;
+    std::uint8_t perc_cplx = 0;
+    std::uint8_t perc_active = 0;
+    std::int16_t mv_in_out_count = 0;
+    bool enable_startup_mg = false;
+    bool list0_only = false;
+    bool is_startup_gop = false;
+    std::int32_t sframe_hier_lvls = 0;
+    std::uint64_t sframe_last_arf = 0;
+    bool next_arf_is_s = false;
+    std::int32_t sframe_due = 0;
+    std::uint64_t sframe_poc = 0;
 };
 
 // The SequenceControlSet window the family reads: static_config.rtc /
@@ -212,6 +246,9 @@ struct PdPcsRefMgmt {
 // LAY1_OFF / LAY2_OFF (pd_process.c:46-:47).
 constexpr std::uint32_t kLay1Off = 3;
 constexpr std::uint32_t kLay2Off = 5;
+// LAY3_OFF / LAY4_OFF (pd_process.c:48-:49).
+constexpr std::uint32_t kLay3Off = 6;
+constexpr std::uint32_t kLay4Off = 7;
 
 // definitions.h:649-:654 svt_numbits, verbatim.
 std::int32_t svtNumbits(unsigned int x);
