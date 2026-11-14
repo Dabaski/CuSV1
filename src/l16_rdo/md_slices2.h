@@ -204,11 +204,14 @@ std::int32_t isInterSinglerefMode(PredictionMode mode);
 // is kept (the l7 inter_symbols.cpp:195-198 twin).
 std::int32_t isGlobalMvBlock(PredictionMode mode, BlockSize bsize, TransformationType type);
 
-// ObmcControls (md_process.h:123-135), the consumed fields only.
+// ObmcControls (md_process.h:123-135), the consumed fields. The A4E-9
+// amendment adds refine_level (:132) - the master injector's :2918 gate
+// reads it (the A4M-4 twin does not).
 struct ObmcCtrlsCarrier {
     std::uint8_t enabled;        // :124
     std::uint8_t maxBlkSize;     // :128 max_blk_size (test cap)
     std::uint8_t transFaceOff;   // :133 trans_face_off
+    std::uint8_t refineLevel;    // :132 obmc_ctrls.refine_level
 };
 
 // svt_aom_obmc_motion_mode_allowed (mode_decision.c:228-270). The walls
@@ -470,6 +473,16 @@ void setTunedBlkLambda(MdLambdaCarrier* ctx, const SbLambdaPcs* pcs, BlockSize b
 // each cited to its write site (the AN17 struct-carry precedent); Mv
 // travels as its packed as_int form (the RE3 precedent).
 // ---------------------------------------------------------------------------
+
+// WarpedMotionParams (definitions.h:1755-1760), the wmtype + wmmat[6] shape
+// of the landed l5 amvp.h:306-312 twin - module-boundary duplication (the
+// l7-l13 precedent; l16_rdo cannot link l5_motion). The alpha/beta/gamma/
+// delta tail is parked with the l5 twin.
+struct WmParamsMd {
+    TransformationType wmtype;
+    std::int32_t wmmat[6];
+};
+
 struct InterInjectedCandidate {
     std::int32_t mode;        // block_mi.mode
     std::int32_t motionMode;  // block_mi.motion_mode
@@ -484,8 +497,36 @@ struct InterInjectedCandidate {
     std::int32_t compGroupIdx;      // block_mi.comp_group_idx
     std::int32_t compoundIdx;       // block_mi.compound_idx
     std::int32_t compoundType;      // block_mi.interinter_comp.type (CompoundType)
+    // A4E-1 extension: mask_type is written by determine_compound_mode's
+    // DIFF0 arm (:535, the landed A4M-3 carrier field) - inj_comp_modes runs
+    // that twin for real, so the field must be carried.
+    std::int32_t maskType;          // block_mi.interinter_comp.mask_type
     std::int32_t transformType;     // cand->transform_type[0]
     std::int32_t transformTypeUv;   // cand->transform_type_uv
+    // A4E-2 extension: the fields inj_non_simple_modes writes/reads
+    // (mode_decision.c:919/:931-:932/:946-:947).
+    std::int32_t interintraMode;    // block_mi.interintra_mode
+    std::int32_t useWedgeInterintra;  // block_mi.use_wedge_interintra
+    // A4E-8 amendment: wm_params_l0/l1 are the FULL WarpedMotionParams the
+    // global-MV injector copies (:2679-2680/:2735-2736); A4E-2's :947 write
+    // (wm_params_l0.wmtype = AFFINE) lands on the same field. The wmtype +
+    // wmmat[6] shape is the landed l5 amvp.h:306-312 twin (definitions.h
+    // :1755-:1760; the alpha/beta/gamma/delta tail is parked there).
+    WmParamsMd wmParamsL0;          // cand->wm_params_l0
+    WmParamsMd wmParamsL1;          // cand->wm_params_l1
+    // A4E-10 amendment: the fields the palette injector (:3439-:3462) and
+    // the stage-0 classification walk (:3720) write/read.
+    std::int32_t uvMode;            // block_mi.uv_mode
+    std::int32_t angleDelta[2];     // block_mi.angle_delta[PLANE_TYPE_Y/UV]
+    std::int32_t cflAlphaSigns;     // block_mi.cfl_alpha_signs
+    std::int32_t cflAlphaIdx;       // block_mi.cfl_alpha_idx
+    std::int32_t filterIntraMode;   // block_mi.filter_intra_mode (the count
+                                    // value = the sentinel, the RE4 form)
+    std::int32_t paletteSize[2];    // cand->palette_size[0/1]
+    const void* paletteInfo;        // cand->palette_info
+    // A4E-12 amendment: the stage-0 classification write (:3721/:3725/:3729/
+    // :3735/:3739 cand->cand_class).
+    std::int32_t candClass;         // cand->cand_class (CAND_CLASS_*)
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls
