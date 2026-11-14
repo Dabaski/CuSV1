@@ -1,4 +1,4 @@
-﻿#include <pd_driver.h>
+#include <pd_driver.h>
 
 #include <motion.h>
 
@@ -918,6 +918,186 @@ void setSframeRps(SframePcs* pcs, SframeEnc* enc, PdCtx* ctx) {
     ctx->sframe_poc = pcs->picture_number;
     // Reset pred_struct_position
     enc->elapsed_non_cra_count = 0;
+}
+
+// ---------------------------------------------------------------------------
+// PD13+: av1_generate_rps_info.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The set_ref_list_counts bridge body (shared by the arms).
+void rpsSetRefListCountsImpl(RpsPcs& pcs, const PdCtx& ctx) {
+    PdPcsRefCounts rc{};
+    rc.slice_type = pcs.slice_type;
+    for (int i = 0; i < 7; ++i) {
+        rc.ref_poc_array[i] = pcs.av1_ref_signal.ref_poc_array[i];
+    }
+    rc.base_ref_list0_count = pcs.mrp.base_ref_list0_count;
+    rc.base_ref_list1_count = pcs.mrp.base_ref_list1_count;
+    rc.non_base_ref_list0_count = pcs.mrp.non_base_ref_list0_count;
+    rc.non_base_ref_list1_count = pcs.mrp.non_base_ref_list1_count;
+    // frame_is_boosted (enc_mode_config.h:108-:110): intra-only or an
+    // ARF/GF update.
+    const bool intra_only =
+        pcs.frame_type == kKeyFrame || pcs.frame_type == kIntraOnlyFrame;
+    rc.is_base = (intra_only || pcs.update_type == kArfUpdate || pcs.update_type == kGfUpdate) ? 1 : 0;
+    rc.is_incomp_mg = isIncompMgFrame(pcs.pred_type, pcs.pred_structure) ? 1 : 0;
+    rc.is_overlay = pcs.is_overlay;
+    rc.pred_structure = pcs.pred_structure;
+    rc.picture_number = pcs.picture_number;
+    rc.sframe_poc = ctx.sframe_poc;
+    setRefListCounts(rc);
+    pcs.ref_list0_count = rc.ref_list0_count;
+    pcs.ref_list1_count = rc.ref_list1_count;
+}
+
+// The set_frame_display_params bridge (the landed PD3 carrier built
+// from the RpsPcs window; the PdDisplayCtx mini_gop_length pointer is
+// threaded by the caller of the arms).
+PdPcsDisplay rpsDisplayCarrier(const RpsPcs& pcs) {
+    PdPcsDisplay d{};
+    d.pred_type = pcs.pred_type;
+    d.is_overlay = pcs.is_overlay;
+    d.slice_type = pcs.slice_type;
+    d.pred_struct_entry_count = pcs.pred_struct_entry_count;
+    d.show_frame = pcs.show_frame;
+    d.has_show_existing = pcs.has_show_existing;
+    return d;
+}
+
+}  // namespace
+
+// The set_ref_list_counts bridge (declared in the header).
+void rpsSetRefListCounts(RpsPcs& pcs, const PdCtx& ctx) {
+    rpsSetRefListCountsImpl(pcs, ctx);
+}
+
+// The RTC-flat arm (pd_process.c:1958-:1990), verbatim over the
+// carriers.
+void rpsInfoRtcFlat(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    const std::uint8_t max_refs = pcs.mrp.flat_max_refs;
+    const std::uint8_t lay0_toggle = ctx.lay0_toggle;
+
+    // Use up to 4 previous frames as refs
+    const std::uint8_t pic0_idx = lay0_toggle;  // newest pic
+    const std::uint8_t pic1_idx = circDec(pic0_idx, 0, max_refs - 1);
+    const std::uint8_t pic2_idx = circDec(pic1_idx, 0, max_refs - 1);
+    const std::uint8_t pic3_idx = circDec(pic2_idx, 0, max_refs - 1);
+
+    // Only use the previous frames as ref
+    av1_rps.ref_dpb_index[0] = pic0_idx;
+    av1_rps.ref_dpb_index[1] = pic1_idx;
+    av1_rps.ref_dpb_index[2] = pic2_idx;
+    av1_rps.ref_dpb_index[3] = pic3_idx;
+
+    av1_rps.ref_dpb_index[4] = av1_rps.ref_dpb_index[0];
+    av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[0];
+    av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[0];
+
+    // Layer0 toggle 0->1->2->3
+    ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, max_refs - 1);
+    // Only max_refs DPB entries should be used, so fill in remaining
+    // entries to remove old pics (free up ref buffers)
+    av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xf0);
+    for (int i = 3; i >= max_refs; i--) {
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(av1_rps.refresh_frame_mask | (1 << i));
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+}
+
+// The LD-CQP arm (pd_process.c:1991-:2068), verbatim over the
+// carriers.
+void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    const std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    const std::uint8_t lay1_toggle = ctx.lay1_toggle;  // lay1 toggle is for all non-base pics in LD
+
+    // For LD, the prediction structure is generally the previous 3
+    // non-base frames + the previous 3 base frames + 1 long-term ref
+    const std::uint8_t base2_idx = lay0_toggle;              // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_offset = pcs.mrp.ld_reduce_ref_buffs == 0 ? kLay1Off : 1;
+    const std::uint8_t lay1_2_idx =
+        pcs.mrp.ld_reduce_ref_buffs == 2 ? 1 : static_cast<std::uint8_t>(lay1_offset + lay1_toggle);
+    const std::uint8_t lay1_1_idx = circDec(lay1_2_idx, lay1_offset, lay1_offset + 2);
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, lay1_offset, lay1_offset + 2);
+    const std::uint8_t long_base_idx = 7;
+    const std::uint16_t long_base_pic = 128;
+
+    const bool is_base = pcs.temporal_layer_index == 0;
+    const std::uint8_t ref_list1_count =
+        is_base ? pcs.mrp.base_ref_list1_count : pcs.mrp.non_base_ref_list1_count;
+
+    const std::uint8_t lay1_pic_idx =
+        (pcs.hierarchical_levels == 0) ? 0 : static_cast<std::uint8_t>((1 << (pcs.hierarchical_levels - 1)) - 1);
+    // When list1 is not used, the pics after the layer 1 pic should use
+    // the layer 1 pic as ref instead of previous base
+    av1_rps.ref_dpb_index[0] =
+        ((pic_idx > lay1_pic_idx) && !is_base && ref_list1_count == 0) ? lay1_2_idx : base2_idx;
+    av1_rps.ref_dpb_index[1] = lay1_1_idx;
+    av1_rps.ref_dpb_index[2] = long_base_idx;
+    av1_rps.ref_dpb_index[3] = base0_idx;
+
+    av1_rps.ref_dpb_index[4] = lay1_2_idx;
+    av1_rps.ref_dpb_index[5] = lay1_0_idx;
+    av1_rps.ref_dpb_index[6] = base1_idx;
+
+    if (pcs.temporal_layer_index == 0) {
+        if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+            // Only 2 DPB entries should be used, so fill in remaining
+            // entries to remove old pics (free up ref buffers)
+            av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xfc);
+        } else if (pcs.mrp.ld_reduce_ref_buffs == 1) {
+            // Only 4 DPB entries should be used, so fill in remaining
+            // entries to remove old pics (free up ref buffers)
+            av1_rps.refresh_frame_mask = static_cast<std::uint8_t>((1 << ctx.lay0_toggle) | 0xf0);
+        } else {
+            // Layer0 toggle 0->1->2
+            ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+            av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        }
+    } else {
+        if (pcs.is_ref) {
+            if (pcs.mrp.ld_reduce_ref_buffs == 2) {
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << 1);
+            } else {
+                // Layer1 toggle 0->1->2
+                ctx.lay1_toggle = circInc(ctx.lay1_toggle, 0, 2);
+                av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (lay1_offset + ctx.lay1_toggle));
+            }
+        } else {
+            av1_rps.refresh_frame_mask = 0;
+        }
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    // to make sure the long base reference is in base layer
+    if ((pcs.picture_number - ctx.last_long_base_pic) >= long_base_pic && pcs.temporal_layer_index == 0) {
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(av1_rps.refresh_frame_mask | (1 << long_base_idx));
+        ctx.last_long_base_pic = pcs.picture_number;
+    }
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
 }
 
 }  // namespace pd

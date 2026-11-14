@@ -3680,3 +3680,324 @@ TEST_CASE("l6 pd set_sframe_rps writes the refresh and bookmarks the poc") {
     CHECK(ctx.sframe_poc == 77);
     CHECK(enc.elapsed_non_cra_count == 0);
 }
+
+// ---------------------------------------------------------------------------
+// PD13: av1_generate_rps_info part 1 - the carrier + the RTC-flat arm
+// (pd_process.c:1958-:1990) + the LD-CQP arm (:1991-:2068).
+// Independent oracles: the CIRC_DEC/INC toggling and the per-slot
+// assignments transcribed test-side.
+// ---------------------------------------------------------------------------
+namespace pd13 {
+
+std::uint8_t circDec(std::uint8_t val, int start, int end) {
+    return ((int)val - 1 < start) ? (std::uint8_t)end : (std::uint8_t)(val - 1);
+}
+std::uint8_t circInc(std::uint8_t val, int start, int end) {
+    return ((int)(val + 1) > end) ? (std::uint8_t)start : (std::uint8_t)(val + 1);
+}
+
+// The test-side transcriptions of the set_ref_list_counts duplicate
+// walk (pd_process.c:1806-:1901) and the prune fold (:1102-:1129) -
+// the arms' tails fold the assigned indices, so the oracles must run
+// the same chain.
+void countsOracle(const std::uint64_t pocs[7], bool is_base, std::uint8_t cap0_base, std::uint8_t cap1_base,
+                  std::uint8_t cap0_non, std::uint8_t cap1_non, bool incomp_mg, bool is_overlay,
+                  std::uint8_t pred_structure, std::uint64_t picture_number, std::uint64_t sframe_poc,
+                  std::uint8_t* l0, std::uint8_t* l1) {
+    if (false) {  // I_SLICE handled by the callers' fixtures (B_SLICE here)
+    }
+    std::uint8_t list0 = 1;
+    bool breakout = false;
+    for (int i = 1; i <= 3; ++i) {
+        if (breakout) {
+            break;
+        }
+        for (int j = 0; j < i; ++j) {
+            if (pocs[i] == pocs[j]) {
+                breakout = true;
+                break;
+            }
+        }
+        if (!breakout) {
+            list0++;
+        }
+    }
+    const std::uint8_t cap0 = is_base ? cap0_base : cap0_non;
+    *l0 = list0 < cap0 ? list0 : cap0;
+
+    if (incomp_mg || is_overlay) {
+        *l1 = 0;
+        return;
+    }
+    std::uint8_t list1 = 0;
+    breakout = false;
+    for (int i = 4; i <= 6; ++i) {
+        if (breakout) {
+            break;
+        }
+        for (int j = (i == 4) ? 1 : 0; j < i; ++j) {
+            if (j <= 3 && j + 1 > *l0) {
+                continue;
+            }
+            if (pred_structure == pd::kPredRandomAccess && picture_number < sframe_poc && j <= 3 &&
+                pocs[j] == sframe_poc) {
+                continue;
+            }
+            if (pocs[i] == pocs[j]) {
+                breakout = true;
+                break;
+            }
+        }
+        if (!breakout) {
+            list1++;
+        }
+    }
+    const std::uint8_t cap1 = is_base ? cap1_base : cap1_non;
+    *l1 = list1 < cap1 ? list1 : cap1;
+}
+
+void pruneOracle(std::uint8_t idx[7], std::uint64_t pocs[7], std::uint8_t l0, std::uint8_t l1) {
+    if (l0 < 4) {
+        idx[3] = idx[0];
+        pocs[3] = pocs[0];
+    }
+    if (l0 < 3) {
+        idx[2] = idx[0];
+        pocs[2] = pocs[0];
+    }
+    if (l0 < 2) {
+        idx[1] = idx[0];
+        pocs[1] = pocs[0];
+    }
+    if (l1 < 1) {
+        idx[4] = idx[0];
+        pocs[4] = pocs[0];
+    }
+    if (l1 < 3) {
+        idx[6] = idx[4];
+        pocs[6] = pocs[4];
+    }
+    if (l1 < 2) {
+        idx[5] = idx[4];
+        pocs[5] = pocs[4];
+    }
+}
+
+}  // namespace pd13
+
+TEST_CASE("l6 pd rps RTC-flat arm matches the transcription oracle") {
+    for (std::uint8_t lay0 = 0; lay0 < 8; ++lay0) {
+        for (std::uint8_t max_refs = 1; max_refs <= 4; ++max_refs) {
+            pd::RpsPcs pcs{};
+            pcs.slice_type = pd::kBSlice;
+            pcs.frame_type = pd::kInterFrame;
+            pcs.temporal_layer_index = 0;
+            pcs.hierarchical_levels = 0;
+            pcs.picture_number = 500;
+            pcs.pred_type = pd::kPredRandomAccess;
+            pcs.update_type = pd::kLfUpdate;
+            pcs.is_overlay = 0;
+            pcs.ref_list0_count = 9;
+            pcs.ref_list1_count = 9;
+            pcs.pred_structure = pd::kPredRandomAccess;
+            pcs.rate_control_mode = 0;
+            pcs.mrp.base_ref_list0_count = 4;
+            pcs.mrp.base_ref_list1_count = 1;
+            pcs.mrp.non_base_ref_list0_count = 4;
+            pcs.mrp.non_base_ref_list1_count = 1;
+            pcs.allintra = 0;
+            pcs.rtc = 1;
+            pcs.mrp.flat_max_refs = max_refs;
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 0;
+            pcs.pred_struct_entry_count = 32;
+            for (int i = 0; i < 7; ++i) {
+                pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+                pcs.av1_ref_signal.ref_poc_array[i] = 0;
+            }
+            pd::PdCtx ctx{};
+            ctx.lay0_toggle = lay0;
+            ctx.lay1_toggle = 0;
+            for (int i = 0; i < 8; ++i) {
+                ctx.dpb_picture_number[i] = 1000 + i;
+            }
+            ctx.sframe_poc = 0;
+
+            pd::rpsInfoRtcFlat(pcs, ctx, 3);
+
+            // The transcription oracle: the assigned indices, then the
+            // counts over the assigned pocs, then the prune fold (the
+            // circular wrap reuses slots, so the pocs repeat and the
+            // prune is NOT a no-op for max_refs < 4).
+            const std::uint8_t pic0 = lay0;
+            const std::uint8_t pic1 = pd13::circDec(pic0, 0, max_refs - 1);
+            const std::uint8_t pic2 = pd13::circDec(pic1, 0, max_refs - 1);
+            const std::uint8_t pic3 = pd13::circDec(pic2, 0, max_refs - 1);
+            std::uint8_t want_idx[7] = {pic0, pic1, pic2, pic3, pic0, pic0, pic0};
+            std::uint64_t want_poc[7];
+            for (int i = 0; i < 7; ++i) {
+                want_poc[i] = 1000 + want_idx[i];
+            }
+            // update_type LfUpdate + B_SLICE: not boosted -> the
+            // non-base caps; not incomp mg, not overlay.
+            std::uint8_t want_l0 = 0;
+            std::uint8_t want_l1 = 0;
+            pd13::countsOracle(want_poc, false, 4, 1, 4, 1, false, false, pd::kPredRandomAccess, 500, 0, &want_l0,
+                               &want_l1);
+            pd13::pruneOracle(want_idx, want_poc, want_l0, want_l1);
+            INFO("lay0=", (int)lay0, " max_refs=", (int)max_refs);
+            for (int i = 0; i < 7; ++i) {
+                CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == want_idx[i]);
+                CHECK(pcs.av1_ref_signal.ref_poc_array[i] == want_poc[i]);
+            }
+            const std::uint8_t new_toggle = pd13::circInc(lay0, 0, max_refs - 1);
+            CHECK(ctx.lay0_toggle == new_toggle);
+            std::uint8_t want_mask = static_cast<std::uint8_t>((1 << new_toggle) | 0xf0);
+            for (int i = 3; i >= max_refs; i--) {
+                want_mask = static_cast<std::uint8_t>(want_mask | (1 << i));
+            }
+            CHECK(pcs.av1_ref_signal.refresh_frame_mask == want_mask);
+            CHECK(pcs.ref_list0_count == want_l0);
+            CHECK(pcs.ref_list1_count == want_l1);
+            CHECK(pcs.show_frame == 1);
+            CHECK(pcs.has_show_existing == 0);
+        }
+    }
+}
+
+TEST_CASE("l6 pd rps LD-CQP arm matches the transcription oracle") {
+    for (std::uint8_t ld_reduce = 0; ld_reduce <= 2; ++ld_reduce) {
+        for (std::uint8_t tl = 0; tl <= 1; ++tl) {
+            for (std::uint8_t lay0 = 0; lay0 < 3; ++lay0) {
+                for (std::uint8_t lay1 = 0; lay1 < 2; ++lay1) {
+                    for (std::uint32_t pic_idx = 0; pic_idx < 4; ++pic_idx) {
+                        for (std::uint64_t last_long = 0; last_long <= 128; last_long += 128) {
+                            pd::RpsPcs pcs{};
+                            pcs.slice_type = pd::kBSlice;
+                            pcs.frame_type = pd::kInterFrame;
+                            pcs.temporal_layer_index = tl;
+                            pcs.hierarchical_levels = 2;
+                            pcs.picture_number = last_long + 100;
+                            pcs.pred_type = pd::kPredLowDelay;
+                            pcs.update_type = pd::kLfUpdate;
+                            pcs.is_overlay = 0;
+                            pcs.is_ref = tl != 0 ? 1 : 0;
+                            pcs.ref_list0_count = 9;
+                            pcs.ref_list1_count = 9;
+                            pcs.pred_structure = pd::kPredLowDelay;
+                            pcs.rate_control_mode = 0;  // CQP_OR_CRF
+                            pcs.mrp.base_ref_list0_count = 4;
+                            pcs.mrp.base_ref_list1_count = 1;
+                            pcs.mrp.non_base_ref_list0_count = 4;
+                            pcs.mrp.non_base_ref_list1_count = 0;  // list1 unused for non-base
+                            pcs.allintra = 0;
+                            pcs.rtc = 0;
+                            pcs.show_frame = 1;
+                            pcs.has_show_existing = 0;
+                            pcs.pred_struct_entry_count = 8;
+                            pcs.mrp.ld_reduce_ref_buffs = ld_reduce;
+                            for (int i = 0; i < 7; ++i) {
+                                pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+                                pcs.av1_ref_signal.ref_poc_array[i] = 0;
+                            }
+                            pd::PdCtx ctx{};
+                            ctx.lay0_toggle = lay0;
+                            ctx.lay1_toggle = lay1;
+                            for (int i = 0; i < 8; ++i) {
+                                ctx.dpb_picture_number[i] = 2000 + i;
+                            }
+                            ctx.sframe_poc = 0;
+                            ctx.last_long_base_pic = last_long;
+
+                            pd::rpsInfoLdCqp(pcs, ctx, pic_idx, 1);
+
+                            // The transcription oracle.
+                            const std::uint8_t base2 = lay0;
+                            const std::uint8_t base1 = pd13::circDec(base2, 0, 2);
+                            const std::uint8_t base0 = pd13::circDec(base1, 0, 2);
+                            const std::uint8_t lay1_offset = ld_reduce == 0 ? 3 : 1;
+                            const std::uint8_t lay1_2 = ld_reduce == 2 ? 1 : lay1_offset + lay1;
+                            const std::uint8_t lay1_1 = pd13::circDec(lay1_2, lay1_offset, lay1_offset + 2);
+                            const std::uint8_t lay1_0 = pd13::circDec(lay1_1, lay1_offset, lay1_offset + 2);
+                            const bool is_base = tl == 0;
+                            const std::uint8_t ref_list1_count = is_base ? 1 : 0;
+                            const std::uint8_t lay1_pic_idx =
+                                (pcs.hierarchical_levels == 0) ? 0 : ((1 << (pcs.hierarchical_levels - 1)) - 1);
+                            std::uint8_t want_idx[7];
+                            want_idx[0] =
+                                (pic_idx > lay1_pic_idx) && !is_base && ref_list1_count == 0 ? lay1_2 : base2;
+                            want_idx[1] = lay1_1;
+                            want_idx[2] = 7;
+                            want_idx[3] = base0;
+                            want_idx[4] = lay1_2;
+                            want_idx[5] = lay1_0;
+                            want_idx[6] = base1;
+                            std::uint64_t want_poc[7];
+                            for (int i = 0; i < 7; ++i) {
+                                want_poc[i] = 2000 + want_idx[i];
+                            }
+                            INFO("ld=", (int)ld_reduce, " tl=", (int)tl, " lay0=", (int)lay0, " lay1=", (int)lay1,
+                                 " idx=", pic_idx, " last_long=", last_long);
+                            // The counts (update_type LfUpdate + B_SLICE
+                            // -> not boosted -> the non-base caps 4/0;
+                            // LD pred is not incomp-mg here) + the
+                            // prune fold over the assigned pocs.
+                            std::uint8_t want_l0 = 0;
+                            std::uint8_t want_l1 = 0;
+                            pd13::countsOracle(want_poc, false, 4, 1, 4, 0, false, false, pd::kPredLowDelay,
+                                               pcs.picture_number, 0, &want_l0, &want_l1);
+                            pd13::pruneOracle(want_idx, want_poc, want_l0, want_l1);
+                            for (int i = 0; i < 7; ++i) {
+                                CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == want_idx[i]);
+                                CHECK(pcs.av1_ref_signal.ref_poc_array[i] == want_poc[i]);
+                            }
+                            // The mask + toggle updates.
+                            std::uint8_t want_lay0 = lay0;
+                            std::uint8_t want_lay1 = lay1;
+                            std::uint32_t want_mask;
+                            if (tl == 0) {
+                                if (ld_reduce == 2) {
+                                    want_mask = (1u << lay0) | 0xfc;
+                                } else if (ld_reduce == 1) {
+                                    want_mask = (1u << lay0) | 0xf0;
+                                } else {
+                                    want_lay0 = pd13::circInc(lay0, 0, 2);
+                                    want_mask = 1u << want_lay0;
+                                }
+                            } else {
+                                if (pcs.is_ref) {
+                                    if (ld_reduce == 2) {
+                                        want_mask = 1u << 1;
+                                    } else {
+                                        want_lay1 = pd13::circInc(lay1, 0, 2);
+                                        want_mask = 1u << (lay1_offset + want_lay1);
+                                    }
+                                } else {
+                                    want_mask = 0;
+                                }
+                            }
+                            // The long-base refresh.
+                            bool long_base_fired = false;
+                            if ((pcs.picture_number - last_long) >= 128 && tl == 0) {
+                                want_mask |= (1u << 7);
+                                long_base_fired = true;
+                            }
+                            CHECK(ctx.lay0_toggle == want_lay0);
+                            CHECK(ctx.lay1_toggle == want_lay1);
+                            CHECK(pcs.av1_ref_signal.refresh_frame_mask == want_mask);
+                            CHECK(pcs.ref_list0_count == want_l0);
+                            CHECK(pcs.ref_list1_count == want_l1);
+                            CHECK(pcs.show_frame == 1);  // the LD display write
+                            CHECK(pcs.has_show_existing == 0);
+                            if (long_base_fired) {
+                                CHECK(ctx.last_long_base_pic == pcs.picture_number);
+                            } else {
+                                CHECK(ctx.last_long_base_pic == last_long);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,4 +1,4 @@
-// l6_pipeline - the pd_process.c carrier-able drivers (A6, PD6+).
+﻿// l6_pipeline - the pd_process.c carrier-able drivers (A6, PD6+).
 // Reference: third_party/SVT-AV1/Source/Lib/Codec/pd_process.c (the spans
 // cited per function below). The struct-free convention (PO1/SRC1/A6C and
 // the RE8A DeblockContext / EMC1 carrier precedents): every wall the
@@ -330,6 +330,85 @@ void decideSframeMg(SframePcs* pcs, const SframeCfg& cfg, PdCtx* ctx);
 
 // set_sframe_rps (pd_process.c:1728-:1739).
 void setSframeRps(SframePcs* pcs, SframeEnc* enc, PdCtx* ctx);
+
+// ---------------------------------------------------------------------------
+// PD13+: av1_generate_rps_info (pd_process.c:1913-:3510). The arms
+// land as standalone 1:1 functions; the dispatching skeleton joins in
+// the last slice.
+// ---------------------------------------------------------------------------
+
+// The scs->mrp_ctrls window the arms consume.
+struct RpsMrpCtrls {
+    std::uint8_t flat_max_refs;
+    std::uint8_t more_5L_refs;
+    std::uint8_t referencing_scheme;
+    std::uint8_t ld_reduce_ref_buffs;
+    std::uint8_t base_ref_list0_count;
+    std::uint8_t base_ref_list1_count;
+    std::uint8_t non_base_ref_list0_count;
+    std::uint8_t non_base_ref_list1_count;
+};
+
+// The pcs/scs window av1_generate_rps_info consumes (the ppcs + scs +
+// enc_ctx->sf_cfg walls flattened onto one carrier; the
+// pred_struct_ptr dereference flattened to pred_type +
+// pred_struct_entry_count).
+struct RpsPcs {
+    std::uint8_t slice_type;
+    std::uint8_t frame_type;           // frm_hdr->frame_type (in/out)
+    std::uint8_t temporal_layer_index;
+    std::uint8_t hierarchical_levels;  // pcs->hierarchical_levels
+    std::uint8_t is_overlay;
+    std::uint64_t picture_number;
+    std::uint8_t pred_type;            // pred_struct_ptr->pred_type
+    std::uint8_t update_type;          // pcs->update_type (frame_is_boosted)
+    std::uint8_t is_ref;               // in/out
+    std::uint8_t ref_list0_count;      // in/out
+    std::uint8_t ref_list1_count;      // in/out
+    std::uint8_t show_frame;           // frm_hdr->show_frame (in/out)
+    std::uint8_t has_show_existing;    // pcs->has_show_existing (in/out)
+    std::uint8_t show_existing_frame;  // frm_hdr->show_existing_frame (the index, in/out)
+    Av1RpsNode av1_ref_signal;         // in/out
+    // the scs window
+    std::uint8_t allintra;
+    std::uint8_t rtc;                  // static_config.rtc
+    std::uint8_t pred_structure;       // static_config.pred_structure
+    std::uint8_t rate_control_mode;    // static_config.rate_control_mode
+    std::uint32_t scs_hierarchical_levels;  // static_config.hierarchical_levels
+    RpsMrpCtrls mrp;
+    // enc_ctx->sf_cfg + the sframe static_config fields
+    std::int32_t sframe_dist;
+    std::uint8_t sframe_mode;
+    SFramePositions sframe_posi;
+    std::uint32_t sframe_qp;
+    std::int8_t sframe_qp_offset_cfg;
+    std::uint8_t min_qp_allowed;
+    std::uint8_t max_qp_allowed;
+    std::uint64_t decode_order;
+    // the display-params window (set_frame_display_params)
+    std::uint32_t pred_struct_entry_count;
+};
+
+// pd_process.c:169-:170 CIRC_INC/CIRC_DEC, verbatim.
+constexpr std::uint8_t circInc(std::uint8_t val, int start, int end) {
+    return ((int)(val + 1) > end) ? static_cast<std::uint8_t>(start) : static_cast<std::uint8_t>(val + 1);
+}
+constexpr std::uint8_t circDec(std::uint8_t val, int start, int end) {
+    return (((int)val - 1) < start) ? static_cast<std::uint8_t>(end) : static_cast<std::uint8_t>(val - 1);
+}
+
+// The set_ref_list_counts bridge: the landed PD4 carrier built from
+// the RpsPcs window (frame_is_boosted = frame_is_intra_only ||
+// update_type ARF/GF, enc_mode_config.h:97-:110; the incomp-mg rule
+// is the landed isIncompMgFrame).
+void rpsSetRefListCounts(RpsPcs& pcs, const PdCtx& ctx);
+
+// The RTC-flat arm (pd_process.c:1958-:1990).
+void rpsInfoRtcFlat(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx);
+
+// The LD-CQP arm (pd_process.c:1991-:2068); pic_idx is the function's
+// own parameter (the reference reads pic_idx, not a pcs field).
+void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
 }  // namespace pd
 }  // namespace pipeline
