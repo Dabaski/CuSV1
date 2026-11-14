@@ -821,4 +821,129 @@ void hmeLevel0B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
     }  // End list loop
 }
 
+// motion_estimation.c:1894-1966 hme_level1_b64, verbatim.
+void hmeLevel1B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber) {
+    const std::uint32_t blockWidth = meCtx.b64Width;
+    const std::uint32_t blockHeight = meCtx.b64Height;
+
+    // List Loop
+    const std::uint8_t numOfListToSearch = meCtx.numOfListToSearch;
+    for (std::uint32_t listIndex = 0; listIndex < numOfListToSearch; ++listIndex) {
+        // Ref Picture Loop
+        const std::uint8_t numOfRefPicToSearch = meCtx.numOfRefPicToSearch[listIndex];
+        for (std::uint8_t refPicIndex = 0; refPicIndex < numOfRefPicToSearch; ++refPicIndex) {
+            std::uint16_t dist = 0;
+            const RefPic& quarterRefPic =
+                getMeReference(meCtx.meDsRefArray[listIndex][refPicIndex], 1, pictureNumber, &dist);
+
+            if (meCtx.temporalLayerIndex > 0 || listIndex == 0) {
+                // If me_early_exit_th is enabled, skip HME L0 for the
+                // current block if the zero-zero SAD is low
+                if (meCtx.meEarlyExitTh) {
+                    if (meCtx.zzSad[listIndex][refPicIndex] < (meCtx.meEarlyExitTh >> 2)) {
+                        for (std::uint32_t srIdxY = 0; srIdxY < meCtx.numHmeSaH; srIdxY++) {
+                            for (std::uint32_t srIdxX = 0; srIdxX < meCtx.numHmeSaW; srIdxX++) {
+                                meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srIdxX][srIdxY] = 0;
+                                meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srIdxX][srIdxY] = 0;
+                                meCtx.hmeLevel1Sad[listIndex][refPicIndex][srIdxX][srIdxY] = 0;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if (!meCtx.searchResults[listIndex][refPicIndex].doRef) {
+                    for (std::uint32_t srIdxY = 0; srIdxY < meCtx.numHmeSaH; srIdxY++) {
+                        for (std::uint32_t srIdxX = 0; srIdxX < meCtx.numHmeSaW; srIdxX++) {
+                            meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srIdxX][srIdxY] = 0;
+                            meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srIdxX][srIdxY] = 0;
+                            meCtx.hmeLevel1Sad[listIndex][refPicIndex][srIdxX][srIdxY] = 0xFFFFFFFFu;
+                        }
+                    }
+                    continue;
+                }
+                for (std::uint8_t srH = 0; srH < meCtx.numHmeSaH; srH++) {
+                    for (std::uint8_t srW = 0; srW < meCtx.numHmeSaW; srW++) {
+                        if (meCtx.prevMeStageBasedExitTh) {
+                            if (meCtx.hmeLevel0Sad[listIndex][refPicIndex][srW][srH] <
+                                (meCtx.prevMeStageBasedExitTh >> 5)) {
+                                meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.xHmeLevel0SearchCenter[listIndex][refPicIndex][srW][srH];
+                                meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.yHmeLevel0SearchCenter[listIndex][refPicIndex][srW][srH];
+                                meCtx.hmeLevel1Sad[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.hmeLevel0Sad[listIndex][refPicIndex][srW][srH];
+                                continue;
+                            }
+                        }
+
+                        hmeLevel1(meCtx,
+                                  ((std::int16_t)orgX) >> 1,
+                                  ((std::int16_t)orgY) >> 1,
+                                  blockWidth >> 1,
+                                  blockHeight >> 1,
+                                  quarterRefPic,
+                                  (std::int16_t)meCtx.hmeL1Sa.width,
+                                  (std::int16_t)meCtx.hmeL1Sa.height,
+                                  meCtx.xHmeLevel0SearchCenter[listIndex][refPicIndex][srW][srH] >> 1,
+                                  meCtx.yHmeLevel0SearchCenter[listIndex][refPicIndex][srW][srH] >> 1,
+                                  &(meCtx.hmeLevel1Sad[listIndex][refPicIndex][srW][srH]),
+                                  &(meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH]),
+                                  &(meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH]));
+                    }
+                }
+            }
+        }  // End ref pic loop
+    }  // End list loop
+}
+
+// motion_estimation.c:1971-2019 hme_level2_b64, verbatim.
+void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber) {
+    const std::uint32_t blockWidth = meCtx.b64Width;
+    const std::uint32_t blockHeight = meCtx.b64Height;
+    // List Loop
+    const std::uint8_t numOfListToSearch = meCtx.numOfListToSearch;
+    for (int listIndex = 0; listIndex < numOfListToSearch; ++listIndex) {
+        // Ref Picture Loop
+        const std::uint8_t numOfRefPicToSearch = meCtx.numOfRefPicToSearch[listIndex];
+        for (std::uint8_t refPicIndex = 0; refPicIndex < numOfRefPicToSearch; ++refPicIndex) {
+            std::uint16_t dist = 0;
+            const RefPic& refPic =
+                getMeReference(meCtx.meDsRefArray[listIndex][refPicIndex], 2, pictureNumber, &dist);
+
+            if (meCtx.temporalLayerIndex > 0 || listIndex == 0) {
+                for (std::uint8_t srH = 0; srH < meCtx.numHmeSaH; srH++) {
+                    for (std::uint8_t srW = 0; srW < meCtx.numHmeSaW; srW++) {
+                        if (meCtx.prevMeStageBasedExitTh) {
+                            if (meCtx.hmeLevel1Sad[listIndex][refPicIndex][srW][srH] <
+                                (meCtx.prevMeStageBasedExitTh >> 2)) {
+                                meCtx.xHmeLevel2SearchCenter[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH];
+                                meCtx.yHmeLevel2SearchCenter[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH];
+                                meCtx.hmeLevel2Sad[listIndex][refPicIndex][srW][srH] =
+                                    meCtx.hmeLevel1Sad[listIndex][refPicIndex][srW][srH];
+                                continue;
+                            }
+                        }
+
+                        hmeLevel2(meCtx,
+                                  (std::int16_t)orgX,
+                                  (std::int16_t)orgY,
+                                  blockWidth,
+                                  blockHeight,
+                                  refPic,
+                                  (std::int16_t)meCtx.hmeL2Sa.width,
+                                  (std::int16_t)meCtx.hmeL2Sa.height,
+                                  meCtx.xHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH],
+                                  meCtx.yHmeLevel1SearchCenter[listIndex][refPicIndex][srW][srH],
+                                  &(meCtx.hmeLevel2Sad[listIndex][refPicIndex][srW][srH]),
+                                  &(meCtx.xHmeLevel2SearchCenter[listIndex][refPicIndex][srW][srH]),
+                                  &(meCtx.yHmeLevel2SearchCenter[listIndex][refPicIndex][srW][srH]));
+                    }
+                }
+            }
+        }  // End ref pic loop
+    }  // End list loop
+}
+
 }  // namespace motion

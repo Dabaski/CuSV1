@@ -122,4 +122,18 @@ void prehmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64
 // prehmectl-enable worst-quadrant replacement.
 void hmeLevel0B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber);
 
+// motion_estimation.c:1894-1966 hme_level1_b64 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-1 b64
+// driver: the me_early_exit_th / do_ref fills and the per-quadrant
+// prev-me-stage copy (L0 sad < th >> 5) over the landed hmeLevel1 kernel
+// with the L0 centre >> 1 as its input MV.
+void hmeLevel1B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber);
+
+// motion_estimation.c:1971-2019 hme_level2_b64 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-2 b64
+// driver: the per-quadrant prev-me-stage copy (L1 sad < th >> 2) over the
+// landed hmeLevel2 kernel with the L1 centre as its input MV. No
+// early-exit / do-ref fills exist at this level.
+void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber);
+
 }  // namespace motion

@@ -270,6 +270,9 @@ struct MeCtx {
     std::uint64_t hmeLevel0Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t xHmeLevel1SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t yHmeLevel1SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
+    // A3F D7 (me_context.h:425-:426, :431-:432): the Level-1/2 SAD grids.
+    std::uint64_t hmeLevel1Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
+    std::uint64_t hmeLevel2Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t xHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t yHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::uint8_t performedPhme[kMaxNumOfRefPicList][kRefListMaxDepth][2];
