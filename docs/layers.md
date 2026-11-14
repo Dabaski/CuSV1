@@ -65,6 +65,8 @@ the layers above can hold it; they have no SVT counterpart.
 
 ## l3_transforms - transforms + quantizer
 
+ A1R (2026-11-14) added the lossless WHT fwd, the energy/handleTransform helpers, the qm/iqm quantize branches, the highbd quantize facades + QuantParamHb and isRectTx/isRectTxAllowedBsize (268 nb).
+
 A1Q (2026-11-14) added the highbd quantizer family in transform_hbd.cpp: the bd-threaded buildQuantTables, quantizeBHb/quantizeFpHb, the 10/12-bit QTX rows and txScale (270 nb). The qm/iqm branches stay parked.
 
 TXH1 (2026-11-13) added the highbd twin in `transform_hbd.{h,cpp}`: the bd-parameterized inverse core over uint16 r/w buffers, the bd stage-range ladder, the 16-type facades, the lossless iwht pair, the recon/dispatch chain and the fwd chain. 482 nb newly charged; the TX1 surface is not re-counted.
@@ -179,6 +181,8 @@ quartet, `init_wm_samples` and `warped_motion_parameters` stay parked
 named. 91 cases / 783 assertions.
 
 ## l6_pipeline - composition + decision
+
+ A6Q (2026-11-14) added pd_driver.{h,cpp} + pd_pred_struct.{h,cpp} (2,902 nb): the pd_process.c RPS/mini-gop/sframe/HME/overlay drivers and the pred_structure.c surface.
 
 A6P (2026-11-14) added pd_helpers.{h,cpp} (1,062 nb A6): the pd_process.c ref-management/skip-mode/sframe helpers, the pic_operators pack2d/driver remainder and the coding_loop.c CFL/recon-copy helpers. The CFL helpers themselves are intra_prediction.c surface (42 nb charged to A2).
 
@@ -326,6 +330,8 @@ color4 last-43-V-bytes gap at RT21) per the conformance matrix
 (docs/decode_conformance.md).
 
 ## l9_analysis - content analysis (AN-series)
+
+ A11E (2026-11-14) added temporal_driver.{h,cpp} (2,209 nb): the temporal_filtering.c driver surface (block-plane-wise, subpel searches, inter-prediction drivers, produce-pic carriers, pad/decimate, save buffers).
 
 Host-only primitives 1:1 with SVT's analysis C
 (`pic_analysis_process.c`, `noise_model.c`, `noise_util.c`,
@@ -476,7 +482,9 @@ filter tables, mechanically transcribed + diff-verified) and
 `upsampledPred` (the C_DEFAULT body's four paths; the brief had
 misplaced it in inter_prediction.c - grep 0 hits there).
 
-## l13_palette - palette + k-means + segmentation (PAL1/SEG1)
+## l13_palette - palette + k-means + segmentation (PAL1/SEG1/A12P)
+
+ A12P (2026-11-14) added the palette.c remainder (countColorsHighbd, block dimensions, cache, palette_rd_y, search_palette_luma, color-map params/cost/tokenize) + the segmentation ROI-map surface (549 nb).
 
 - Palette (PAL1): 389 nb of `palette.c` plus the `count_colors` body
   (its definition lives in `pic_analysis_process.c` - the one
@@ -503,6 +511,8 @@ all 11 geometries and the GEOM_2 85-block cross-check against
 through the algorithm) pin the tables. Host only.
 
 ## l15_rc - rate-control tables + arithmetic (RC1/RC2)
+
+ A9E (2026-11-14) added the rate-control driver remainder (1,493 nb reported; 1,000 A9 + 72 A4 judge-charged): the pass2 tails, LAD queue, rc_process percentage trio, TPL r0-boost/pick-q tables, VBR correction, interval-param, CBR active-best, q pickers, CRF/CQP family, qindex driver and rate-allocation composition.
 
 A9D (2026-11-14) added 1,691 nb: the rc_process reset/update/init/superres/sb-qindex surface, the pass2 GF allocation/interval/lap/kf/postencode families and the initial_rc tpl-group/LAD surface.
 
@@ -531,6 +541,8 @@ the mutex ops, the debug prints and the pick-q/rate-allocation shell
 stay parked named.
 
 ## l16_rdo - rate estimation + trellis + symbol costs (RE-series)
+
+ A4D (2026-11-14) added the product_coding_loop.c stage/pruning/move/recon remainder + rd_cost partition cost (1,423 nb A4 + 37 A3). A4E (2026-11-14) added the candidate-injection family + md_config derivations (1,450 nb A4 + 74 A3). A4F (2026-11-14) added the full_loop.c remainder (765 nb).
 
 A4M (2026-11-14) added md_slices2 (1,087 nb): the mode_decision.c remainder. A4C (2026-11-14) added md_core (2,125 nb): the product_coding_loop.c fast-loop/stage/search/recon-chain remainder and the md_process.c tail.
 
@@ -649,7 +661,9 @@ mode-config conveyor and the pure-arithmetic mode-decision helpers).
   `mv_is_already_injected`, the uni/bipred validity pairs). 23
   TEST_CASEs; coverage-only.
 
-## l17_inter - inter prediction (MC1 + A3W + A3E)
+## l17_inter - inter prediction (MC1 + A3W + A3E + A3G)
+
+ A3G (2026-11-14) added the enc_inter_prediction.c masked-compound/OBMC/pd0/light-pd1/inter-intra/dispatcher drivers + the global-motion cost/warp helpers (2,790 nb A3) and blend_a64_mask.c (314 nb A12).
 
 MC1 (2026-11-12) landed the inter-prediction compound/dist-weighted/scale
 surface and the sr-convolve family in `inter_prediction.{h,cpp}` (524 nb).
@@ -659,8 +673,8 @@ projection/affine/shear fit, the 8-bit warp, the shear params, the sample
 selection, and the RANSAC scoring/fitting/internal walk. The hbd warp twins
 and the dead `USE_LIMITED_PREC_MULT` branch stay parked. Host only.
 
-## l18_picmgmt - picture management + threading (A10P)
-A10P (2026-11-14) created the first picture-management layer (913 nb, ctest target l18_picmgmt): pic_buffer_desc layout calc/assign + ctor/update, reference_object ring/param updates, sequence_control_set resolution/copy, svt_threads synchronization primitives, and the pcs.c geometry/alloc-size helpers. Host only; the allocation/ctor/dctor walls are parked named.
+## l18_picmgmt - picture management + threading (A10P/A10Q/A10R/A10S)
+A10P (2026-11-14) created the first picture-management layer (913 nb, ctest target l18_picmgmt): pic_buffer_desc layout calc/assign + ctor/update, reference_object ring/param updates, sequence_control_set resolution/copy, svt_threads synchronization primitives, and the pcs.c geometry/alloc-size helpers. A10R (2026-11-14) added resource coordination/sys resource/pic manager (1,397 nb). A10S (2026-11-14) added pcs/SCS/encode-context updates (251 A10 + 32 A4 + 7 A11 + 4 A13). A10Q (2026-11-14) added encdec.{h,cpp} + cdfavg.{h,cpp} (1,504 A10 + 15 A3 + 82 A4 + 6 A13): the enc_dec_process/segments/tasks/results surface, the MD-scan family, the PD0/light-PD1 detectors, the SSIM/SSE quality arithmetic and the avg_cdf_symbol family. Host only; the allocation/ctor/dctor walls are parked named.
 
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 

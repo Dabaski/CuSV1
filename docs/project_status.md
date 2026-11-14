@@ -9,8 +9,8 @@ implementations are ported from the pinned SVT-AV1 snapshot in
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
 JIT-compiled with NVRTC.
 
-**Portable-C coverage: 45.8%**, measured 2026-11-14 by
-`powershell -File tools\coverage.ps1` (72,279 of 157,718 non-blank reference
+**Portable-C coverage: 56.7%**, measured 2026-11-14 by
+`powershell -File tools\coverage.ps1` (89,430 of 157,718 non-blank reference
 lines). This is a source-coverage progress measure, not an overall completion
 or production-readiness claim. The denominator, exclusions, per-area
 judgements, and paired conformance measure are documented by the coverage
@@ -19,12 +19,11 @@ instrument and `AGENTS.md`.
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-11-14 (278.30 s; the campaign-close run recorded
-  274.92 s before three latent l5 test-fixture OOBs were repaired
-  test-side; three post-repair runs measured 278.30/278.37/278.31 s).
+  19/19 passing on 2026-11-14 (293.85 s; the 45.8% close recorded 274.92 s
+  and the l5-repair verification runs 278.30/278.37/278.31 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
   2026-11-14 (885,347 B; the RE7 tx-type regen, unchanged by the
-  conformance-free 45.8% campaign).
+  conformance-free 56.7% campaign).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in
@@ -47,8 +46,8 @@ assembly, content analysis, post-filter kernels, resize and convolution
 kernels, palette and segmentation utilities, general utilities, rate-control
 tables and arithmetic, the coding-loop helpers, the inter symbol and
 frame-header writer surfaces, the packetizer helpers, the picture-management
-layout/thread primitives, and the mode-config and mode-decision surfaces of
-the RDO layer.
+layout/thread/resource-coordination primitives, the temporal-filtering
+drivers, and the mode-config and mode-decision surfaces of the RDO layer.
 
 The detailed layer-by-layer inventory and boundaries are in
 [the layer stack](layers.md). Emission order is in [emission walks](emission.md),
