@@ -685,5 +685,12 @@ void mdStage0(FlCtx* ctx, MdCandBf** cand_bf_ptr_array_base, MdCand* fast_candid
 using pipeline::kMaxModeCost;
 using pipeline::kMaxCuCost;
 
+// rd_cost.c:1822-:1867 svt_aom_partition_rate_cost. The ppcs->av1_cm
+// mi_rows/mi_cols windows thread as parameters; mi_size_wide is the landed
+// l16 table; PARTITION_PLOFFSET = 4 (entropy.h:440).
+std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entropy::BlockSize bsize, int mi_row,
+                               int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
+                               std::uint8_t above_ctx, l16_rdo::PartitionType p);
+
 }  // namespace mdc
 }  // namespace pipeline

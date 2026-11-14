@@ -2850,3 +2850,84 @@ TEST_CASE("l6 mdc resetModeDecision walks the tile group and configureSb assigns
     mdc::modeDecisionConfigureSb(&ctx2, 41, 43, pcs);
     CHECK(ctx2.qp_index == 100);
 }
+
+// trip 27: svt_aom_partition_rate_cost (rd_cost.c:1822-:1867). Oracle: an
+// independent test-side derivation of the AV1 partition-context arithmetic -
+// bsl from the mi width, the 2-bit above/left context at bsl, and the
+// has_rows/has_cols gate - compared against the port over the FULL
+// admissible range: every square bsize >= 8x8, every partition type, all
+// four above/left bit pairs, and all four has_rows/has_cols combinations.
+TEST_CASE("l6 mdc partitionRateCost matches the partition-context derivation over the full range") {
+    // The rate-table carrier: distinct deterministic values per cell so a
+    // table-substitution bug cannot pass (the RE1 M3 lesson - the fixture
+    // must diverge).
+    l16_rdo::MdRateEstimationContext me{};
+    for (int i = 0; i < 20; ++i)
+        for (int j = 0; j < 10; ++j) me.partitionFacBits[i][j] = 100 + i * 10 + j;
+    for (int i = 0; i < 20; ++i) {
+        me.partitionVertAlikeFacBits[i][0] = 200 + i;
+        me.partitionVertAlikeFacBits[i][1] = 250 + i;
+        me.partitionHorzAlikeFacBits[i][0] = 300 + i;
+        me.partitionHorzAlikeFacBits[i][1] = 350 + i;
+        me.partitionVertAlike128FacBits[i][0] = 400 + i;
+        me.partitionVertAlike128FacBits[i][1] = 450 + i;
+        me.partitionHorzAlike128FacBits[i][0] = 500 + i;
+        me.partitionHorzAlike128FacBits[i][1] = 550 + i;
+    }
+
+    // The five square bsizes >= 8x8 (miSizeWide == miSizeHigh).
+    const entropy::BlockSize sizes[] = {entropy::BLOCK_8X8,   entropy::BLOCK_16X16, entropy::BLOCK_32X32,
+                                        entropy::BLOCK_64X64, entropy::BLOCK_128X128};
+    const l16_rdo::PartitionType parts[] = {
+        l16_rdo::PARTITION_NONE, l16_rdo::PARTITION_HORZ, l16_rdo::PARTITION_VERT, l16_rdo::PARTITION_SPLIT,
+        l16_rdo::PARTITION_HORZ_A, l16_rdo::PARTITION_HORZ_B, l16_rdo::PARTITION_VERT_A,
+        l16_rdo::PARTITION_VERT_B, l16_rdo::PARTITION_HORZ_4, l16_rdo::PARTITION_VERT_4};
+
+    for (const entropy::BlockSize bsize : sizes) {
+        const int mi_w = l16_rdo::miSizeWide[bsize];
+        const int hbs = mi_w >> 1;
+        int bsl = 0;
+        while ((1 << (bsl + 1)) < mi_w) ++bsl;  // bsl = mi_size_wide_log2 - 1 (8x8 is 2 mi wide)
+        for (int above_bit = 0; above_bit <= 1; ++above_bit) {
+            for (int left_bit = 0; left_bit <= 1; ++left_bit) {
+                const int context_index = (left_bit * 2 + above_bit) + bsl * 4 /* PARTITION_PLOFFSET */;
+                for (const l16_rdo::PartitionType p : parts) {
+                    // All four has_rows/has_cols combinations per bsl + mi_rows/mi_cols.
+                    for (int has_rows = 0; has_rows <= 1; ++has_rows) {
+                        for (int has_cols = 0; has_cols <= 1; ++has_cols) {
+                            const int mi_row = has_rows ? 0 : 1024 - hbs;
+                            const int mi_col = has_cols ? 0 : 1024 - hbs;
+                            const int mi_rows = has_rows ? 1024 : 1024 - hbs + 1;
+                            const int mi_cols = has_cols ? 1024 : 1024 - hbs + 1;
+                            // The oracle recomputes the expected rate from the
+                            // same four-table split the reference reads; the
+                            // 128x128 block reads the 128-specific tables.
+                            const bool is_128 = bsize == entropy::BLOCK_128X128;
+                            std::uint64_t want = 0;
+                            if (has_rows && has_cols) {
+                                want = static_cast<std::uint64_t>(me.partitionFacBits[context_index][p]);
+                            } else if (!has_rows && has_cols) {
+                                const std::int32_t v = is_128 ? me.partitionVertAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT ? 1 : 0]
+                                                              : me.partitionVertAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT ? 1 : 0];
+                                want = static_cast<std::uint64_t>(v);
+                            } else if (has_rows && !has_cols) {
+                                const std::int32_t v = is_128 ? me.partitionHorzAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT ? 1 : 0]
+                                                              : me.partitionHorzAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT ? 1 : 0];
+                                want = static_cast<std::uint64_t>(v);
+                            }
+                            // The reference's gate: both out -> 0.
+                            if (!has_rows && !has_cols) want = 0;
+                            CHECK(mdc::partitionRateCost(me, bsize, mi_row, mi_col, mi_rows, mi_cols,
+                                                         static_cast<std::uint8_t>(left_bit << bsl),
+                                                         static_cast<std::uint8_t>(above_bit << bsl),
+                                                         p) ==
+                                  static_cast<std::int64_t>(want));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // bsize < 8x8: the rate is 0 regardless of the tables.
+    CHECK(mdc::partitionRateCost(me, entropy::BLOCK_4X4, 0, 0, 16, 16, 0, 0, l16_rdo::PARTITION_SPLIT) == 0);
+}

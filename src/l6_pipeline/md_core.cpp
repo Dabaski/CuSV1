@@ -11,6 +11,7 @@
 #include <picops.h>
 #include <subpel.h>
 #include <transform_hbd.h>
+#include <utility.h>
 
 namespace pipeline {
 namespace mdc {
@@ -55,6 +56,56 @@ const std::uint32_t puSearchIndexMap[kSquarePuCount][2] = {
 // definitions.h:457 ROUND_POWER_OF_TWO (the local-helper precedent).
 static std::int64_t roundPowerOfTwo64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
+}
+
+// rd_cost.c:1822-:1867 svt_aom_partition_rate_cost. mi_size_wide_log2 (the
+// common_utils.c:211 table) folds to getMsb(miSizeWide) for the square
+// bsizes the reference's assert admits.
+std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entropy::BlockSize bsize, int mi_row,
+                               int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
+                               std::uint8_t above_ctx, l16_rdo::PartitionType p) {
+    if (bsize < entropy::BLOCK_8X8) {
+        return 0;
+    }
+    assert(l16_rdo::miSizeWide[bsize] == l16_rdo::miSizeHigh[bsize]);
+
+    const int hbs = l16_rdo::miSizeWide[bsize] >> 1;
+    const int has_rows = (mi_row + hbs) < cm_mi_rows;
+    const int has_cols = (mi_col + hbs) < cm_mi_cols;
+    // Don't consider invalid partitions or blocks outside the picture
+    if (!has_rows && !has_cols) {
+        return 0;
+    }
+
+    const int bsl = l14_utility::getMsb(l16_rdo::miSizeWide[bsize]) - 1;
+    assert(bsl >= 0);
+
+    const int above = (above_ctx >> bsl) & 1, left = (left_ctx >> bsl) & 1;
+    const std::uint32_t context_index = static_cast<std::uint32_t>((left * 2 + above) + bsl * 4 /* PARTITION_PLOFFSET */);
+
+    std::uint64_t split_rate = 0;
+
+    if (has_rows && has_cols) {
+        split_rate = static_cast<std::uint64_t>(me.partitionFacBits[context_index][p]);
+    } else if (!has_rows && has_cols) {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert partition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the partition CDFs for 16x16 and larger blocks
+        assert(bsize != entropy::BLOCK_8X8);
+        split_rate = bsize == entropy::BLOCK_128X128
+            ? static_cast<std::uint64_t>(me.partitionVertAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT])
+            : static_cast<std::uint64_t>(me.partitionVertAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT]);
+    } else {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert partition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the partition CDFs for 16x16 and larger blocks
+        assert(bsize != entropy::BLOCK_8X8);
+        split_rate = bsize == entropy::BLOCK_128X128
+            ? static_cast<std::uint64_t>(me.partitionHorzAlike128FacBits[context_index][p == l16_rdo::PARTITION_SPLIT])
+            : static_cast<std::uint64_t>(me.partitionHorzAlikeFacBits[context_index][p == l16_rdo::PARTITION_SPLIT]);
+    }
+
+    return static_cast<std::int64_t>(split_rate);
 }
 
 // AOMMIN over the uint32 distortion pair (definitions.h).
