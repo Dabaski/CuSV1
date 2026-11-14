@@ -1199,3 +1199,351 @@ TEST_CASE("prehmeB64 fills skipped references and honors the early exits") {
     // but does not reset the flag (the reference leaves it untouched).
     CHECK(o2.performed[0][0][0] == 1);
 }
+
+// ---------------------------------------------------------------------------
+// hme_level0_b64 (motion_estimation.c:1768-1889). The oracle transcribes
+// the decision structure + the get_hme_l0_search_area span + the
+// worst-quadrant replacement.
+// ---------------------------------------------------------------------------
+
+// The get_hme_l0_search_area transcription (motion_estimation.c:1673-1731)
+// over a mutable sa state.
+void oHmeL0Sa(std::uint16_t& saMinW, std::uint16_t& saMinH, std::uint16_t& saMaxW, std::uint16_t& saMaxH,
+              std::uint8_t enableSrAdj, std::uint8_t distanceBased, std::uint8_t thMin, std::uint8_t thMax,
+              std::uint8_t listIndex, std::uint8_t refPicIndex, std::int16_t l0Mvx, std::int16_t l0Mvy,
+              std::uint16_t numHmeSaW, std::uint16_t numHmeSaH, std::uint16_t dist, std::int16_t* saWidth,
+              std::int16_t* saHeight) {
+    if (enableSrAdj && distanceBased) {
+        std::uint8_t isHor = 1, isVer = 1, isStill = 0;
+        if (thMin && thMax) {
+            if (listIndex || refPicIndex) {
+                isVer = (std::abs(l0Mvx) < thMin && std::abs(l0Mvy) > thMax) ? 1 : 0;
+                isHor = (std::abs(l0Mvx) > thMax && std::abs(l0Mvy) < thMin) ? 1 : 0;
+                isStill = (std::abs(l0Mvx) < (thMin * 3) && std::abs(l0Mvy) < (thMin * 3)) ? 1 : 0;
+            }
+        }
+        std::uint8_t xOffset = 1, yOffset = 1;
+        if (!isVer) {
+            yOffset = 2;
+        }
+        if (!isHor) {
+            xOffset = 2;
+        }
+        saMinW = (std::uint16_t)(saMinW / (xOffset + refPicIndex));
+        saMinH = (std::uint16_t)(saMinH / (yOffset + refPicIndex));
+        saMaxW = (std::uint16_t)(saMaxW / (xOffset + refPicIndex));
+        saMaxH = (std::uint16_t)(saMaxH / (yOffset + refPicIndex));
+    }
+
+    const std::int32_t hmeSrFactor = oScaledDist(dist);
+    std::int16_t searchAreaWidth = (std::int16_t)(saMinW / numHmeSaW);
+    searchAreaWidth = (std::int16_t)std::min<std::int32_t>((((searchAreaWidth * hmeSrFactor) + 15) & ~0x0F),
+                                                           (((saMaxW / numHmeSaW) + 15) & ~0x0F));
+    std::int16_t searchAreaHeight = (std::int16_t)(saMinH / numHmeSaH);
+    searchAreaHeight =
+        (std::int16_t)std::min<std::int32_t>((searchAreaHeight * hmeSrFactor), saMaxH / numHmeSaH);
+    *saWidth = searchAreaWidth;
+    *saHeight = searchAreaHeight;
+}
+
+struct OHme0 {
+    std::int16_t xc[2][4][2][2], yc[2][4][2][2];
+    std::uint64_t sad[2][4][2][2];
+    std::uint16_t saMinW, saMinH, saMaxW, saMaxH;
+
+    OHme0() {
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r)
+                for (int x = 0; x < 2; ++x)
+                    for (int y = 0; y < 2; ++y) {
+                        xc[l][r][x][y] = 0;
+                        yc[l][r][x][y] = 0;
+                        sad[l][r][x][y] = 0;
+                    }
+        saMinW = saMinH = saMaxW = saMaxH = 0;
+    }
+};
+
+// The hme_level0_b64 oracle (motion_estimation.c:1768-1889).
+void oHmeLevel0B64(OHme0& t, const OPrehme& prehme, const motion::MeDsRef (&dsRef)[2][4],
+                   std::uint64_t pictureNumber, std::uint8_t numOfList, const std::uint8_t (&numOfRef)[2],
+                   std::uint8_t temporalLayer, std::uint32_t meEarlyExitTh, const std::uint32_t (&zzSad)[2][4],
+                   std::uint32_t prevStageTh, const std::uint8_t (&doRef)[2][4], std::uint16_t saMinW,
+                   std::uint16_t saMinH, std::uint16_t saMaxW, std::uint16_t saMaxH, std::uint8_t enableSrAdj,
+                   std::uint8_t distanceBased, std::uint8_t thMin, std::uint8_t thMax, std::uint16_t numHmeSaW,
+                   std::uint16_t numHmeSaH, std::uint8_t prehmeEnable, const motion::RefPic (&planes)[2][4],
+                   const std::uint8_t* b64, std::uint32_t b64Stride, std::uint8_t method, std::uint32_t orgX,
+                   std::uint32_t orgY) {
+    // The sa state starts at the base fixture sizes; the base copies feed
+    // the end-of-block reset the reference performs.
+    t.saMinW = saMinW;
+    t.saMinH = saMinH;
+    t.saMaxW = saMaxW;
+    t.saMaxH = saMaxH;
+    const std::uint16_t baseMinW = saMinW, baseMinH = saMinH, baseMaxW = saMaxW, baseMaxH = saMaxH;
+    const std::uint32_t blockWidth = 64, blockHeight = 64;
+    for (int listIndex = 0; listIndex < (int)numOfList; ++listIndex) {
+        for (int refPicIndex = 0; refPicIndex < (int)numOfRef[listIndex]; ++refPicIndex) {
+            if (meEarlyExitTh) {
+                if (zzSad[listIndex][refPicIndex] < (meEarlyExitTh >> 2)) {
+                    for (int sy = 0; sy < (int)numHmeSaH; ++sy)
+                        for (int sx = 0; sx < (int)numHmeSaW; ++sx) {
+                            t.xc[listIndex][refPicIndex][sx][sy] = 0;
+                            t.yc[listIndex][refPicIndex][sx][sy] = 0;
+                            t.sad[listIndex][refPicIndex][sx][sy] = 0;
+                        }
+                    continue;
+                }
+            }
+            if (prevStageTh) {
+                const std::uint8_t srI = prehme.pd[listIndex][refPicIndex][0].sad <=
+                        prehme.pd[listIndex][refPicIndex][1].sad
+                    ? 0
+                    : 1;
+                if (prehme.performed[listIndex][refPicIndex][srI]) {
+                    if (prehme.pd[listIndex][refPicIndex][srI].sad < (prevStageTh >> 4)) {
+                        for (int sy = 0; sy < (int)numHmeSaH; ++sy)
+                            for (int sx = 0; sx < (int)numHmeSaW; ++sx) {
+                                t.xc[listIndex][refPicIndex][sx][sy] =
+                                    prehme.pd[listIndex][refPicIndex][srI].bestMv.x;
+                                t.yc[listIndex][refPicIndex][sx][sy] =
+                                    prehme.pd[listIndex][refPicIndex][srI].bestMv.y;
+                                t.sad[listIndex][refPicIndex][sx][sy] =
+                                    prehme.pd[listIndex][refPicIndex][srI].sad;
+                            }
+                        continue;
+                    }
+                }
+            }
+            if (!doRef[listIndex][refPicIndex]) {
+                for (int sy = 0; sy < (int)numHmeSaH; ++sy)
+                    for (int sx = 0; sx < (int)numHmeSaW; ++sx) {
+                        t.xc[listIndex][refPicIndex][sx][sy] = 0;
+                        t.yc[listIndex][refPicIndex][sx][sy] = 0;
+                        t.sad[listIndex][refPicIndex][sx][sy] = 0xFFFFFFFFu;
+                    }
+                continue;
+            }
+            if (temporalLayer > 0 || listIndex == 0) {
+                std::uint16_t dist = 0;
+                getMeReference(dsRef[listIndex][refPicIndex], 0, pictureNumber, &dist);
+                std::int16_t saWidth = 0, saHeight = 0;
+                oHmeL0Sa(t.saMinW, t.saMinH, t.saMaxW, t.saMaxH, enableSrAdj, distanceBased, thMin, thMax,
+                         (std::uint8_t)listIndex, (std::uint8_t)refPicIndex, t.xc[0][0][0][0], t.yc[0][0][0][0],
+                         numHmeSaW, numHmeSaH, dist, &saWidth, &saHeight);
+                for (int srH = 0; srH < (int)numHmeSaH; ++srH) {
+                    for (int srW = 0; srW < (int)numHmeSaW; ++srW) {
+                        std::uint64_t sadO = 0;
+                        std::int16_t xO = 0, yO = 0;
+                        oHmeLevel0(b64, b64Stride, planes[listIndex][refPicIndex].yBuffer,
+                                   planes[listIndex][refPicIndex].yStride,
+                                   (std::uint16_t)planes[listIndex][refPicIndex].width,
+                                   (std::uint16_t)planes[listIndex][refPicIndex].height,
+                                   (std::uint16_t)planes[listIndex][refPicIndex].border, method,
+                                   (std::int16_t)(orgX >> 2), (std::int16_t)(orgY >> 2), blockWidth >> 2,
+                                   blockHeight >> 2, saWidth, saHeight, (std::uint32_t)srW, (std::uint32_t)srH,
+                                   numHmeSaW, numHmeSaH, &sadO, &xO, &yO);
+                        t.sad[listIndex][refPicIndex][srW][srH] = sadO;
+                        t.xc[listIndex][refPicIndex][srW][srH] = xO;
+                        t.yc[listIndex][refPicIndex][srW][srH] = yO;
+                    }
+                }
+                if (prehmeEnable) {
+                    // get_worst_quadrant (motion_estimation.c:1736-1763).
+                    std::uint8_t bestW = 0, bestH = 0;
+                    std::uint64_t maxSad = 0;
+                    if (t.sad[listIndex][refPicIndex][0][0] > maxSad) {
+                        maxSad = t.sad[listIndex][refPicIndex][0][0];
+                        bestW = 0;
+                        bestH = 0;
+                    }
+                    if (t.sad[listIndex][refPicIndex][1][0] > maxSad) {
+                        maxSad = t.sad[listIndex][refPicIndex][1][0];
+                        bestW = 1;
+                        bestH = 0;
+                    }
+                    if (t.sad[listIndex][refPicIndex][0][1] > maxSad) {
+                        maxSad = t.sad[listIndex][refPicIndex][0][1];
+                        bestW = 0;
+                        bestH = 1;
+                    }
+                    if (t.sad[listIndex][refPicIndex][1][1] > maxSad) {
+                        bestW = 1;
+                        bestH = 1;
+                    }
+                    const std::uint8_t srI = prehme.pd[listIndex][refPicIndex][0].sad <=
+                            prehme.pd[listIndex][refPicIndex][1].sad
+                        ? 0
+                        : 1;
+                    if (prehme.pd[listIndex][refPicIndex][srI].sad <
+                        t.sad[listIndex][refPicIndex][bestW][bestH]) {
+                        t.sad[listIndex][refPicIndex][bestW][bestH] = prehme.pd[listIndex][refPicIndex][srI].sad;
+                        t.xc[listIndex][refPicIndex][bestW][bestH] =
+                            prehme.pd[listIndex][refPicIndex][srI].bestMv.x;
+                        t.yc[listIndex][refPicIndex][bestW][bestH] =
+                            prehme.pd[listIndex][refPicIndex][srI].bestMv.y;
+                    }
+                }
+
+                // reset base HME area
+                if (enableSrAdj && distanceBased) {
+                    t.saMinW = baseMinW;
+                    t.saMinH = baseMinH;
+                    t.saMaxW = baseMaxW;
+                    t.saMaxH = baseMaxH;
+                }
+            }
+        }
+    }
+}
+
+// The D6 comparator over the full quadrant grid.
+void compareHme0(const MeCtx& me, const OHme0& o, std::uint8_t numOfList, const std::uint8_t (&numOfRef)[2],
+                 std::uint16_t numHmeSaW, std::uint16_t numHmeSaH) {
+    for (int l = 0; l < (int)numOfList; ++l) {
+        for (int r = 0; r < (int)numOfRef[l]; ++r) {
+            for (int sy = 0; sy < (int)numHmeSaH; ++sy) {
+                for (int sx = 0; sx < (int)numHmeSaW; ++sx) {
+                    INFO("q[", l, "][", r, "][", sx, "][", sy, "]");
+                    CHECK(me.xHmeLevel0SearchCenter[l][r][sx][sy] == o.xc[l][r][sx][sy]);
+                    CHECK(me.yHmeLevel0SearchCenter[l][r][sx][sy] == o.yc[l][r][sx][sy]);
+                    CHECK(me.hmeLevel0Sad[l][r][sx][sy] == o.sad[l][r][sx][sy]);
+                }
+            }
+        }
+    }
+    CHECK(me.hmeL0Sa.saMin.width == o.saMinW);
+    CHECK(me.hmeL0Sa.saMin.height == o.saMinH);
+    CHECK(me.hmeL0Sa.saMax.width == o.saMaxW);
+    CHECK(me.hmeL0Sa.saMax.height == o.saMaxH);
+}
+
+// The shared D6 fixture.
+struct Hme0Fixture {
+    PrehmeFixture fx;
+    MeCtx me;
+
+    Hme0Fixture() {
+        me = MeCtx{};
+        me.numOfListToSearch = 1;
+        me.numOfRefPicToSearch[0] = 2;
+        me.numOfRefPicToSearch[1] = 0;
+        me.temporalLayerIndex = 1;
+        me.meEarlyExitTh = 0;
+        me.prevMeStageBasedExitTh = 0;
+        me.hmeSearchMethod = motion::kFullSadSearch;
+        me.prehmeSkipSearchLine = 0;
+        me.sixteenthB64Buffer = fx.b64.data();
+        me.sixteenthB64BufferStride = 16;
+        me.b64Width = 64;
+        me.b64Height = 64;
+        me.numHmeSaW = 2;
+        me.numHmeSaH = 2;
+        me.hmeL0Sa.saMin.width = 128;
+        me.hmeL0Sa.saMin.height = 64;
+        me.hmeL0Sa.saMax.width = 512;
+        me.hmeL0Sa.saMax.height = 256;
+        me.prehmeEnable = 0;
+        me.enableMeSrAdjustment = 0;
+        me.distanceBasedHmeResizing = 0;
+        me.reduceHmeL0SrThMin = 0;
+        me.reduceHmeL0SrThMax = 0;
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                me.meDsRefArray[l][r] = fx.dsRef[l][r];
+                me.searchResults[l][r].doRef = 1;
+            }
+        }
+    }
+};
+
+TEST_CASE("hmeLevel0B64 sweeps the quadrants and resets the base sa") {
+    Hme0Fixture f;
+    OPrehme start{};
+    OHme0 o;
+    oHmeLevel0B64(o, start, f.fx.dsRef, 900, 1, f.me.numOfRefPicToSearch, 1, 0, f.me.zzSad, 0, start.doRef, 128,
+                  64, 512, 256, 0, 0, 0, 0, 2, 2, 0, f.fx.rp, f.fx.b64.data(), 16, motion::kFullSadSearch, 200,
+                  200);
+    motion::hmeLevel0B64(f.me, 200, 200, 900);
+    compareHme0(f.me, o, 1, f.me.numOfRefPicToSearch, 2, 2);
+    // The base sa was reset (the mutation never happened: adjustment off).
+    CHECK(f.me.hmeL0Sa.saMin.width == 128);
+    CHECK(f.me.hmeL0Sa.saMax.height == 256);
+}
+
+TEST_CASE("hmeLevel0B64 honors the early-exit, prev-stage and do-ref fills") {
+    // (a) me_early_exit_th: zz < th >> 2 zeroes ref 0's quadrants.
+    // (b) prev_me_stage_based_exit_th with a low prehme sad copies it.
+    // (c) do_ref = 0 fills sad MAX_U32.
+    Hme0Fixture f;
+    OPrehme start{};
+    start.pd[0][0][0].sad = 100;
+    start.pd[0][0][0].bestMv.x = -30;
+    start.pd[0][0][0].bestMv.y = -40;
+    start.pd[0][0][0].valid = 1;
+    start.pd[0][0][1].sad = 200;
+    start.performed[0][0][0] = 1;
+    start.performed[0][0][1] = 1;
+    start.doRef[0][1] = 0;
+
+    f.me.meEarlyExitTh = 4000;
+    f.me.zzSad[0][0] = 500;   // < 4000 >> 2 = 1000 -> ref 0 zeroes
+    f.me.zzSad[0][1] = 99999; // ref 1 does not early exit
+    f.me.prevMeStageBasedExitTh = 8000;  // >> 4 = 500
+    f.me.prehmeData[0][0][0] = start.pd[0][0][0];
+    f.me.prehmeData[0][0][1] = start.pd[0][0][1];
+    f.me.performedPhme[0][0][0] = 1;
+    f.me.performedPhme[0][0][1] = 1;
+    f.me.searchResults[0][1].doRef = 0;
+
+    OPrehme o;
+    OHme0 oH;
+    oHmeLevel0B64(oH, start, f.fx.dsRef, 900, 1, f.me.numOfRefPicToSearch, 1, 4000, f.me.zzSad, 8000, start.doRef,
+                  128, 64, 512, 256, 0, 0, 0, 0, 2, 2, 0, f.fx.rp, f.fx.b64.data(), 16, motion::kFullSadSearch,
+                  200, 200);
+    motion::hmeLevel0B64(f.me, 200, 200, 900);
+    compareHme0(f.me, oH, 1, f.me.numOfRefPicToSearch, 2, 2);
+    // The fills are live: ref 0 zeroed, ref 1 MAX_U32-filled.
+    CHECK(oH.sad[0][0][0][0] == 0);
+    CHECK(oH.sad[0][1][1][1] == 0xFFFFFFFFu);
+}
+
+TEST_CASE("hmeLevel0B64 replaces the worst quadrant from prehme and resizes the sa") {
+    // prehme_ctrl.enable = 1 with a LOW prehme sad: the worst quadrant of
+    // every ref is replaced. enable_me_sr_adjustment = 1 with
+    // distance_based_hme_resizing: the sa mutates per ref then resets.
+    Hme0Fixture f;
+    OPrehme start{};
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            for (int s = 0; s < 2; ++s) {
+                start.pd[l][r][s].sad = 30 + 5 * s;
+                start.pd[l][r][s].bestMv.x = (std::int16_t)(-12 - 3 * r);
+                start.pd[l][r][s].bestMv.y = (std::int16_t)(9 + 2 * r);
+                start.pd[l][r][s].valid = 1;
+                start.performed[l][r][s] = 1;
+            }
+        }
+    }
+    f.me.prehmeEnable = 1;
+    f.me.prehmeData[0][0][0] = start.pd[0][0][0];
+    f.me.prehmeData[0][0][1] = start.pd[0][0][1];
+    f.me.prehmeData[0][1][0] = start.pd[0][1][0];
+    f.me.prehmeData[0][1][1] = start.pd[0][1][1];
+    f.me.enableMeSrAdjustment = 1;
+    f.me.distanceBasedHmeResizing = 1;
+    f.me.reduceHmeL0SrThMin = 8;
+    f.me.reduceHmeL0SrThMax = 16;
+
+    OPrehme o;
+    OHme0 oH;
+    oHmeLevel0B64(oH, start, f.fx.dsRef, 900, 1, f.me.numOfRefPicToSearch, 1, 0, f.me.zzSad, 0, start.doRef, 128,
+                  64, 512, 256, 1, 1, 8, 16, 2, 2, 1, f.fx.rp, f.fx.b64.data(), 16, motion::kFullSadSearch, 200,
+                  200);
+    motion::hmeLevel0B64(f.me, 200, 200, 900);
+    compareHme0(f.me, oH, 1, f.me.numOfRefPicToSearch, 2, 2);
+    // The replacement actually fired (prehme sad 30 is below any sweep
+    // result) and the sa was reset to base afterwards.
+    CHECK(f.me.hmeL0Sa.saMin.width == 128);
+    CHECK(f.me.hmeL0Sa.saMax.height == 256);
+}

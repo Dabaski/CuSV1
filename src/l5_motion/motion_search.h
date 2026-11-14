@@ -236,6 +236,8 @@ struct MeCtx {
     std::uint8_t temporalLayerIndex;
     std::uint32_t phmeSadTh;
     std::uint16_t phmeSadPct;
+    // A3F D6 (me_context.h:483): the previous-stage early-exit threshold.
+    std::uint32_t prevMeStageBasedExitTh;
     // A3F D4: the me_ds_ref_array (me_context.h:443), per (list, ref).
     MeDsRef meDsRefArray[kMaxNumOfRefPicList][kRefListMaxDepth];
     // me_prune_ref / hme_prune_ref_and_adjust_sr / the construct family

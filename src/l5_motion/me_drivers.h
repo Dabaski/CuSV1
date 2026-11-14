@@ -114,4 +114,12 @@ void prehmeCore(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_
 void prehmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber,
                bool frameBoosted);
 
+// motion_estimation.c:1768-1889 hme_level0_b64 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-0 b64
+// driver: the me_early_exit_th / prev_me_stage_based_exit_th / do_ref
+// fills, the per-quadrant hmeLevel0 sweep over the landed
+// getHmeL0SearchArea sizes, the base search-area reset and the
+// prehmectl-enable worst-quadrant replacement.
+void hmeLevel0B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber);
+
 }  // namespace motion
