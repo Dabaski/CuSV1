@@ -1283,5 +1283,304 @@ void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
     pcs.has_show_existing = disp.has_show_existing;
 }
 
+// ---------------------------------------------------------------------------
+// PD15: the RA HL0/HL1/HL2 arms (pd_process.c:2244-:2515).
+// ---------------------------------------------------------------------------
+
+// The RA HL0 flat arm (pd_process.c:2244-:2275), verbatim.
+void rpsInfoRaHl0(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    const std::uint8_t base0_idx = ctx.lay0_toggle;           // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base0_idx, 0, 7);  // the 2nd-newest L0 picture in the DPB
+    const std::uint8_t base2_idx = circDec(base1_idx, 0, 7);  // the 3rd-newest L0 picture in the DPB
+    const std::uint8_t base3_idx = circDec(base2_idx, 0, 7);  // the 4th-newest L0 picture in the DPB
+    const std::uint8_t base4_idx = circDec(base3_idx, 0, 7);  // the 5th-newest L0 picture in the DPB
+    const std::uint8_t base5_idx = circDec(base4_idx, 0, 7);  // the 6th-newest L0 picture in the DPB
+    const std::uint8_t base7_idx = circDec(base5_idx, 0, 7);  // the oldest L0 picture in the DPB
+
+    // {1, 3, 5, 7},   // GOP Index 0 - Ref List 0
+    // { 2, 4, 6, 0 }  // GOP Index 0 - Ref List 1
+    av1_rps.ref_dpb_index[0] = base0_idx;
+    av1_rps.ref_dpb_index[1] = base2_idx;
+    av1_rps.ref_dpb_index[2] = base4_idx;
+    av1_rps.ref_dpb_index[3] = base7_idx;
+
+    av1_rps.ref_dpb_index[4] = base1_idx;
+    av1_rps.ref_dpb_index[5] = base3_idx;
+    av1_rps.ref_dpb_index[6] = base5_idx;
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 7);
+    av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+
+    // Flat mode, output all frames
+    {
+        PdDisplayCtx disp_ctx{};
+        disp_ctx.mini_gop_length = ctx.mini_gop_length;
+        PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+        setFrameDisplayParams(disp, disp_ctx, mg_idx);
+        pcs.show_frame = disp.show_frame;
+        pcs.has_show_existing = disp.has_show_existing;
+    }
+    pcs.show_frame = 1;
+    pcs.has_show_existing = 0;
+}
+
+// The RA HL1 arm (pd_process.c:2276-:2373), verbatim.
+void rpsInfoRaHl1(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    std::uint8_t lay1_toggle = ctx.lay1_toggle;
+    /* The default toggling assumes that the toggle is updated in decode
+    order for an RA configuration. For low-delay configurations, the
+    decode order is the display order, so instead of having the base
+    toggle updated before all other pictures, it is now updated last.
+    Lay 1 pics in RA will typically be decoded second (right after base)
+    so all higher level pics will assume that layer 1 was toggled before
+    them. For low-delay, the first half of the higher level pics will be
+    before the layer 1 toggle, while the second half will come after the
+    toggle. Hence, the layer 1 toggle only needs to be updated for the
+    first half of the pictures. */
+    if (pcs.pred_type != kPredRandomAccess && pcs.temporal_layer_index) {
+        lay0_toggle = circInc(lay0_toggle, 0, 2);
+        // No layer 1 toggling needed because there's only one non-base
+        // frame
+    }
+
+    const std::uint8_t base2_idx = lay0_toggle;               // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = static_cast<std::uint8_t>(kLay1Off + lay1_toggle);  // the newest L1 picture
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);        // the oldest L1 picture
+
+    switch (pcs.temporal_layer_index) {
+    case 0:
+        //{ 2, 6, 0, 0},  // GOP Index 0 - Ref List 0
+        //{ 2, 4, 0, 0 } // GOP Index 0 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base2_idx;
+        av1_rps.ref_dpb_index[1] = base0_idx;
+        av1_rps.ref_dpb_index[2] = av1_rps.ref_dpb_index[0];
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = base1_idx;
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer0 toggle 0->1->2
+        ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        break;
+    case 1:
+        if (pcs.is_overlay) {
+            // update RPS for the overlay frame.
+            //{ 0, 0, 0, 0}         // GOP Index 1 - Ref List 0
+            //{ 0, 0, 0, 0 }       // GOP Index 1 - Ref List 1
+            for (int i = 0; i < 7; ++i) {
+                av1_rps.ref_dpb_index[i] = base2_idx;
+            }
+            av1_rps.refresh_frame_mask = 0;
+        } else {
+            //{ 1, 2, 3,  0},   // GOP Index 4 - Ref List 0
+            //{-1,  0, 0,  0}     // GOP Index 4 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = pcs.mrp.referencing_scheme == 0 ? base0_idx : lay1_1_idx;
+            av1_rps.ref_dpb_index[2] = base0_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = pcs.mrp.referencing_scheme == 0 ? av1_rps.ref_dpb_index[4] : lay1_0_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+            // Layer1 toggle 0->1
+            ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+            av1_rps.refresh_frame_mask =
+                pcs.is_ref ? static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle)) : 0;
+        }
+        break;
+    default:
+        // SVT_ERROR("Unexpected temporal_layer - RPS for HL1")
+        break;
+    }
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    const bool display_ok = setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+    if (!display_ok) {
+        if (pcs.temporal_layer_index < pcs.hierarchical_levels) {
+            pcs.show_frame = 0;
+            pcs.has_show_existing = 0;
+        } else {
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 1;
+
+            if (pic_idx == 0) {
+                pcs.show_existing_frame = base2_idx;
+            } else {
+                // SVT_LOG("Error in GOP indexing for hierarchical level")
+            }
+        }
+    }
+}
+
+// The RA HL2 arm (pd_process.c:2374-:2515), verbatim.
+void rpsInfoRaHl2(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx) {
+    Av1RpsNode& av1_rps = pcs.av1_ref_signal;
+    std::uint8_t lay0_toggle = ctx.lay0_toggle;
+    std::uint8_t lay1_toggle = ctx.lay1_toggle;
+    /* The default toggling assumes that the toggle is updated in decode
+    order for an RA configuration. For low-delay configurations, the
+    decode order is the display order, so instead of having the base
+    toggle updated before all other pictures, it is now updated last.
+    Lay 1 pics in RA will typically be decoded second (right after base)
+    so all higher level pics will assume that layer 1 was toggled before
+    them. For low-delay, the first half of the higher level pics will be
+    before the layer 1 toggle, while the second half will come after the
+    toggle. Hence, the layer 1 toggle only needs to be updated for the
+    first half of the pictures. */
+    if (pcs.pred_type != kPredRandomAccess && pcs.temporal_layer_index) {
+        lay0_toggle = circInc(lay0_toggle, 0, 2);
+        if (pic_idx == 0) {
+            lay1_toggle = static_cast<std::uint8_t>(1 - lay1_toggle);
+        }
+    }
+
+    const std::uint8_t base2_idx = lay0_toggle;               // the newest L0 picture in the DPB
+    const std::uint8_t base1_idx = circDec(base2_idx, 0, 2);  // the middle L0 picture in the DPB
+    const std::uint8_t base0_idx = circDec(base1_idx, 0, 2);  // the oldest L0 picture in the DPB
+
+    const std::uint8_t lay1_1_idx = static_cast<std::uint8_t>(kLay1Off + lay1_toggle);  // the newest L1 picture
+    const std::uint8_t lay1_0_idx = circDec(lay1_1_idx, kLay1Off, kLay1Off + 1);        // the oldest L1 picture
+    const std::uint8_t lay2_idx = kLay2Off;  // the newest L2 picture in the DPB
+    const std::uint8_t long_base_idx = 7;
+    const std::uint16_t long_base_pic = 128;
+
+    switch (pcs.temporal_layer_index) {
+    case 0:
+        //{4, 12, 0, 0}, // GOP Index 0 - Ref List 0
+        //{ 4, 8, 0, 0 } // GOP Index 0 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base2_idx;
+        av1_rps.ref_dpb_index[1] = base0_idx;
+        if (pcs.pred_structure == kPredLowDelay) {
+            av1_rps.ref_dpb_index[2] = long_base_idx;
+        } else {
+            av1_rps.ref_dpb_index[2] = av1_rps.ref_dpb_index[0];
+        }
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = base1_idx;
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer0 toggle 0->1->2
+        ctx.lay0_toggle = circInc(ctx.lay0_toggle, 0, 2);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << ctx.lay0_toggle);
+        break;
+
+    case 1:  // Phoenix
+        //{ 2, 4, 6, 0}   // GOP Index 2 - Ref List 0
+        //{-2, 0, 0, 0}   // GOP Index 2 - Ref List 1
+        av1_rps.ref_dpb_index[0] = base1_idx;
+        av1_rps.ref_dpb_index[1] = lay1_1_idx;
+        av1_rps.ref_dpb_index[2] = base0_idx;
+        av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+        av1_rps.ref_dpb_index[4] = base2_idx;
+        av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+        av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+
+        // Layer1 toggle 0->1
+        ctx.lay1_toggle = static_cast<std::uint8_t>(1 - ctx.lay1_toggle);
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(1 << (kLay1Off + ctx.lay1_toggle));
+        break;
+
+    case 2:
+        if (pcs.is_overlay) {
+            // update RPS for the overlay frame.
+            //{ 0, 0, 0, 0}         // GOP Index 1 - Ref List 0
+            //{ 0, 0, 0, 0 }       // GOP Index 1 - Ref List 1
+            for (int i = 0; i < 7; ++i) {
+                av1_rps.ref_dpb_index[i] = base2_idx;
+            }
+        } else if (pic_idx == 0) {
+            //{ 1, 3, 5, 0}      // GOP Index 1 - Ref List 0
+            //{ -1, -3, 0, 0}    // GOP Index 1 - Ref List 1
+            av1_rps.ref_dpb_index[0] = base1_idx;
+            av1_rps.ref_dpb_index[1] = lay1_0_idx;
+            av1_rps.ref_dpb_index[2] = base0_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = lay1_1_idx;
+            av1_rps.ref_dpb_index[5] = base2_idx;
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else if (pic_idx == 2) {
+            // { 1, 3, 2, 0},     // GOP Index 3 - Ref List 0
+            // { -1,0, 0, 0}      // GOP Index 3 - Ref List 1
+            av1_rps.ref_dpb_index[0] = lay1_1_idx;
+            av1_rps.ref_dpb_index[1] = base1_idx;
+            av1_rps.ref_dpb_index[2] = lay2_idx;
+            av1_rps.ref_dpb_index[3] = av1_rps.ref_dpb_index[0];
+
+            av1_rps.ref_dpb_index[4] = base2_idx;
+            av1_rps.ref_dpb_index[5] = av1_rps.ref_dpb_index[4];
+            av1_rps.ref_dpb_index[6] = av1_rps.ref_dpb_index[4];
+        } else {
+            // SVT_LOG("Error in MG indexing - HL2, temporal layer 2")
+        }
+
+        av1_rps.refresh_frame_mask = pcs.is_ref ? static_cast<std::uint8_t>(1 << lay2_idx) : 0;
+        break;
+    default:
+        // SVT_ERROR("Unexpected temporal_layer - RPS for HL2")
+        break;
+    }
+
+    updateRefPocArray(av1_rps.ref_dpb_index, av1_rps.ref_poc_array, ctx.dpb_picture_number);
+
+    rpsSetRefListCountsImpl(pcs, ctx);
+    // to make sure the long base reference is in base layer
+    if (pcs.pred_structure == kPredLowDelay &&
+        (pcs.picture_number - ctx.last_long_base_pic) >= long_base_pic && pcs.temporal_layer_index == 0) {
+        av1_rps.refresh_frame_mask = static_cast<std::uint8_t>(av1_rps.refresh_frame_mask | (1 << long_base_idx));
+        ctx.last_long_base_pic = pcs.picture_number;
+    }
+    pruneRefs(av1_rps, pcs.ref_list0_count, pcs.ref_list1_count);
+
+    PdDisplayCtx disp_ctx{};
+    disp_ctx.mini_gop_length = ctx.mini_gop_length;
+    PdPcsDisplay disp = rpsDisplayCarrier(pcs);
+    const bool display_ok = setFrameDisplayParams(disp, disp_ctx, mg_idx);
+    pcs.show_frame = disp.show_frame;
+    pcs.has_show_existing = disp.has_show_existing;
+    if (!display_ok) {
+        if (pcs.temporal_layer_index < pcs.hierarchical_levels) {
+            pcs.show_frame = 0;
+            pcs.has_show_existing = 0;
+        } else {
+            pcs.show_frame = 1;
+            pcs.has_show_existing = 1;
+
+            if (pic_idx == 0) {
+                pcs.show_existing_frame = lay1_1_idx;
+            } else if (pic_idx == 2) {
+                pcs.show_existing_frame = base2_idx;
+            } else {
+                // SVT_LOG("Error in GOP indexing for hierarchical level")
+            }
+        }
+    }
+}
+
 }  // namespace pd
 }  // namespace pipeline

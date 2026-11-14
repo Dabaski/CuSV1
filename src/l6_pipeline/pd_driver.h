@@ -413,5 +413,14 @@ void rpsInfoLdCqp(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
 // The LD-CBR arm (pd_process.c:2069-:2242).
 void rpsInfoLdCbr(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
+// The RA HL0 flat arm (pd_process.c:2244-:2275).
+void rpsInfoRaHl0(RpsPcs& pcs, PdCtx& ctx, std::uint32_t mg_idx);
+
+// The RA HL1 arm (pd_process.c:2276-:2373).
+void rpsInfoRaHl1(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
+// The RA HL2 arm (pd_process.c:2374-:2515).
+void rpsInfoRaHl2(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t mg_idx);
+
 }  // namespace pd
 }  // namespace pipeline

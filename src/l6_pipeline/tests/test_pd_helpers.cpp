@@ -4216,3 +4216,368 @@ TEST_CASE("l6 pd rps LD-CBR arm matches the transcription oracle") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// PD15: the RA HL0/HL1/HL2 arms (pd_process.c:2244-:2515). Independent
+// oracle: the per-level switches transcribed test-side + the counts +
+// prune chain + the show-existing block.
+// ---------------------------------------------------------------------------
+namespace pd15 {
+
+// The common RA tail: counts, prune, display, and the show-existing
+// override. Returns the display call's return via out param.
+struct RaTailWant {
+    std::uint8_t idx[7];
+    std::uint64_t poc[7];
+    std::uint8_t l0;
+    std::uint8_t l1;
+    std::uint8_t show_frame;
+    std::uint8_t has_show_existing;
+    std::uint8_t show_existing_frame;
+};
+
+void raTailOracle(RaTailWant& w, const pd::RpsPcs& pcs_in, const pd::PdCtx& ctx_in,
+                  bool is_ra_show_existing_arm, std::uint32_t tl, std::uint32_t levels, int map_val) {
+    std::uint8_t l0 = 0;
+    std::uint8_t l1 = 0;
+    const bool boosted = pcs_in.frame_type == pd::kKeyFrame || pcs_in.frame_type == pd::kIntraOnlyFrame ||
+        pcs_in.update_type == pd::kArfUpdate || pcs_in.update_type == pd::kGfUpdate;
+    pd13::countsOracle(w.poc, boosted, pcs_in.mrp.base_ref_list0_count, pcs_in.mrp.base_ref_list1_count,
+                       pcs_in.mrp.non_base_ref_list0_count, pcs_in.mrp.non_base_ref_list1_count,
+                       pcs_in.pred_type == pd::kPredLowDelay && pcs_in.pred_structure == pd::kPredRandomAccess,
+                       pcs_in.is_overlay != 0, pcs_in.pred_structure, pcs_in.picture_number, ctx_in.sframe_poc, &l0,
+                       &l1);
+    w.l0 = l0;
+    w.l1 = l1;
+    pd13::pruneOracle(w.idx, w.poc, l0, l1);
+    // The display call: LOW_DELAY pred or overlay write show=1/has=0
+    // and return true; the RA b-frame branch (B_SLICE + RA + not
+    // overlay) returns false leaving the fields.
+    const bool display_false =
+        pcs_in.pred_type == pd::kPredRandomAccess && pcs_in.slice_type == pd::kBSlice && pcs_in.is_overlay == 0;
+    if (!display_false) {
+        w.show_frame = 1;
+        w.has_show_existing = 0;
+        w.show_existing_frame = pcs_in.show_existing_frame;
+    } else if (is_ra_show_existing_arm) {
+        if (tl < levels) {
+            w.show_frame = 0;
+            w.has_show_existing = 0;
+            w.show_existing_frame = pcs_in.show_existing_frame;
+        } else {
+            w.show_frame = 1;
+            w.has_show_existing = 1;
+            // map_val < 0 (the error arm) keeps the prior value.
+            w.show_existing_frame =
+                map_val >= 0 ? static_cast<std::uint8_t>(map_val) : pcs_in.show_existing_frame;
+        }
+    } else {
+        // The HL0 flat override: output all frames.
+        w.show_frame = 1;
+        w.has_show_existing = 0;
+        w.show_existing_frame = pcs_in.show_existing_frame;
+    }
+}
+
+}  // namespace pd15
+
+TEST_CASE("l6 pd rps RA HL0 flat arm matches the transcription oracle") {
+    for (std::uint8_t lay0 = 0; lay0 < 8; ++lay0) {
+        pd::RpsPcs pcs{};
+        pcs.slice_type = pd::kBSlice;
+        pcs.frame_type = pd::kInterFrame;
+        pcs.temporal_layer_index = 0;
+        pcs.hierarchical_levels = 0;
+        pcs.picture_number = 600;
+        pcs.pred_type = pd::kPredRandomAccess;
+        pcs.update_type = pd::kLfUpdate;
+        pcs.is_overlay = 0;
+        pcs.is_ref = 1;
+        pcs.ref_list0_count = 9;
+        pcs.ref_list1_count = 9;
+        pcs.pred_structure = pd::kPredRandomAccess;
+        pcs.rate_control_mode = 0;
+        pcs.mrp.base_ref_list0_count = 4;
+        pcs.mrp.base_ref_list1_count = 1;
+        pcs.mrp.non_base_ref_list0_count = 4;
+        pcs.mrp.non_base_ref_list1_count = 1;
+        pcs.allintra = 0;
+        pcs.rtc = 0;
+        pcs.show_frame = 0;
+        pcs.has_show_existing = 0;
+        pcs.show_existing_frame = 0;
+        pcs.pred_struct_entry_count = 1;
+        for (int i = 0; i < 7; ++i) {
+            pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+        }
+        pd::PdCtx ctx{};
+        ctx.lay0_toggle = lay0;
+        for (int i = 0; i < 8; ++i) {
+            ctx.dpb_picture_number[i] = 4000 + i;
+        }
+
+        pd::rpsInfoRaHl0(pcs, ctx, 0);
+
+        // The {1,3,5,7}/{2,4,6,0} flat pattern over the 8-deep chain.
+        const std::uint8_t b0 = lay0;
+        const std::uint8_t b1 = pd13::circDec(b0, 0, 7);
+        const std::uint8_t b2 = pd13::circDec(b1, 0, 7);
+        const std::uint8_t b3 = pd13::circDec(b2, 0, 7);
+        const std::uint8_t b4 = pd13::circDec(b3, 0, 7);
+        const std::uint8_t b5 = pd13::circDec(b4, 0, 7);
+        const std::uint8_t b7 = pd13::circDec(b5, 0, 7);
+        pd15::RaTailWant w{};
+        w.idx[0] = b0;
+        w.idx[1] = b2;
+        w.idx[2] = b4;
+        w.idx[3] = b7;
+        w.idx[4] = b1;
+        w.idx[5] = b3;
+        w.idx[6] = b5;
+        for (int i = 0; i < 7; ++i) {
+            w.poc[i] = 4000 + w.idx[i];
+        }
+        pd15::raTailOracle(w, pcs, ctx, false, 0, 0, -1);
+        INFO("lay0=", (int)lay0);
+        for (int i = 0; i < 7; ++i) {
+            CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == w.idx[i]);
+            CHECK(pcs.av1_ref_signal.ref_poc_array[i] == w.poc[i]);
+        }
+        const std::uint8_t new_toggle = pd13::circInc(lay0, 0, 7);
+        CHECK(ctx.lay0_toggle == new_toggle);
+        CHECK(pcs.av1_ref_signal.refresh_frame_mask == (1u << new_toggle));
+        CHECK(pcs.ref_list0_count == w.l0);
+        CHECK(pcs.ref_list1_count == w.l1);
+        // Flat mode: output all frames.
+        CHECK(pcs.show_frame == 1);
+        CHECK(pcs.has_show_existing == 0);
+    }
+}
+
+namespace pd15 {
+
+// The RA HL1/HL2 transcription: fills idx/mask/toggles for one combo.
+struct RaArmWant {
+    std::uint8_t idx[7];
+    std::uint32_t mask;
+    std::uint8_t lay0;
+    std::uint8_t lay1;
+};
+
+void raHl12Oracle(RaArmWant& w, int levels, int tl, std::uint8_t lay0_in, std::uint8_t lay1_in,
+                  std::uint32_t pic_idx, std::uint8_t pred_type, std::uint8_t scheme, bool is_ref,
+                  bool is_overlay) {
+    std::uint8_t lay0 = lay0_in;
+    std::uint8_t lay1 = lay1_in;
+    // The low-delay-adjustment block (levels 1: no lay1 flip; levels 2:
+    // flip at pic_idx == 0).
+    if (pred_type != pd::kPredRandomAccess && tl) {
+        lay0 = pd13::circInc(lay0, 0, 2);
+        if (levels == 2 && pic_idx == 0) {
+            lay1 = static_cast<std::uint8_t>(1 - lay1);
+        }
+    }
+    const std::uint8_t base2 = lay0;
+    const std::uint8_t base1 = pd13::circDec(base2, 0, 2);
+    const std::uint8_t base0 = pd13::circDec(base1, 0, 2);
+    const std::uint8_t lay1_1 = static_cast<std::uint8_t>(pd::kLay1Off + lay1);
+    const std::uint8_t lay1_0 = pd13::circDec(lay1_1, pd::kLay1Off, pd::kLay1Off + 1);
+    const std::uint8_t lay2 = pd::kLay2Off;
+
+    w.lay0 = lay0_in;
+    w.lay1 = lay1_in;
+    if (levels == 1) {
+        switch (tl) {
+        case 0:
+            w.idx[0] = base2;
+            w.idx[1] = base0;
+            w.idx[2] = base2;   // LAST3 = LAST
+            w.idx[3] = base2;   // GOLD = LAST
+            w.idx[4] = base2;
+            w.idx[5] = base1;
+            w.idx[6] = base2;   // ALT = BWD
+            w.lay0 = pd13::circInc(lay0_in, 0, 2);
+            w.mask = 1u << w.lay0;
+            break;
+        case 1:
+            if (is_overlay) {
+                for (int i = 0; i < 7; ++i) {
+                    w.idx[i] = base2;
+                }
+                w.mask = 0;
+            } else {
+                w.idx[0] = base1;
+                w.idx[1] = scheme == 0 ? base0 : lay1_1;
+                w.idx[2] = base0;
+                w.idx[3] = base1;  // GOLD = LAST
+                w.idx[4] = base2;
+                w.idx[5] = scheme == 0 ? base2 : lay1_0;
+                w.idx[6] = base2;  // ALT = BWD
+                // The case-1 flip applies to the CONTEXT field (the
+                // entry value), not the post-adjustment local.
+                w.lay1 = static_cast<std::uint8_t>(1 - lay1_in);
+                w.mask = is_ref ? (1u << (pd::kLay1Off + w.lay1)) : 0;
+            }
+            break;
+        }
+    } else {
+        switch (tl) {
+        case 0:
+            w.idx[0] = base2;
+            w.idx[1] = base0;
+            w.idx[2] = base2;  // LAST3 = LAST (RA pred here)
+            w.idx[3] = base2;
+            w.idx[4] = base2;
+            w.idx[5] = base1;
+            w.idx[6] = base2;
+            w.lay0 = pd13::circInc(lay0_in, 0, 2);
+            w.mask = 1u << w.lay0;
+            break;
+        case 1:
+            w.idx[0] = base1;
+            w.idx[1] = lay1_1;
+            w.idx[2] = base0;
+            w.idx[3] = base1;
+            w.idx[4] = base2;
+            w.idx[5] = base2;
+            w.idx[6] = base2;
+            w.lay1 = static_cast<std::uint8_t>(1 - lay1_in);
+            w.mask = 1u << (pd::kLay1Off + w.lay1);
+            break;
+        case 2:
+            if (is_overlay) {
+                for (int i = 0; i < 7; ++i) {
+                    w.idx[i] = base2;
+                }
+            } else if (pic_idx == 0) {
+                w.idx[0] = base1;
+                w.idx[1] = lay1_0;
+                w.idx[2] = base0;
+                w.idx[3] = base1;
+                w.idx[4] = lay1_1;
+                w.idx[5] = base2;
+                w.idx[6] = lay1_1;  // ALT = BWD
+            } else if (pic_idx == 2) {
+                w.idx[0] = lay1_1;
+                w.idx[1] = base1;
+                w.idx[2] = lay2;
+                w.idx[3] = lay1_1;
+                w.idx[4] = base2;
+                w.idx[5] = base2;
+                w.idx[6] = base2;
+            } else {
+                for (int i = 0; i < 7; ++i) {
+                    w.idx[i] = 0;  // the error arm leaves them
+                }
+            }
+            w.mask = is_ref ? (1u << lay2) : 0;
+            break;
+        }
+    }
+}
+
+}  // namespace pd15
+
+TEST_CASE("l6 pd rps RA HL1/HL2 arms match the transcription oracle") {
+    // The show-existing maps: HL1 pic0 -> base2; HL2 pic0 -> lay1_1,
+    // pic2 -> base2 (only for tl == levels).
+    for (int levels = 1; levels <= 2; ++levels) {
+        const int tl_max = levels;
+        for (int tl = 0; tl <= tl_max; ++tl) {
+            for (std::uint8_t lay0 = 0; lay0 < 3; ++lay0) {
+                for (std::uint8_t lay1 = 0; lay1 < 2; ++lay1) {
+                    for (std::uint32_t pic_idx = 0; pic_idx < 4; ++pic_idx) {
+                        for (std::uint8_t pred_type : {pd::kPredRandomAccess, pd::kPredLowDelay}) {
+                            for (std::uint8_t scheme = 0; scheme <= 1; ++scheme) {
+                                for (int is_ref = 0; is_ref <= 1; ++is_ref) {
+                                    for (int is_overlay = 0; is_overlay <= 1; ++is_overlay) {
+                                        pd::RpsPcs pcs{};
+                                        pcs.slice_type = pd::kBSlice;
+                                        pcs.frame_type = pd::kInterFrame;
+                                        pcs.temporal_layer_index = static_cast<std::uint8_t>(tl);
+                                        pcs.hierarchical_levels = static_cast<std::uint8_t>(levels);
+                                        pcs.picture_number = 700;
+                                        pcs.pred_type = pred_type;
+                                        pcs.update_type = pd::kLfUpdate;
+                                        pcs.is_overlay = static_cast<std::uint8_t>(is_overlay);
+                                        pcs.is_ref = static_cast<std::uint8_t>(is_ref);
+                                        pcs.ref_list0_count = 9;
+                                        pcs.ref_list1_count = 9;
+                                        pcs.pred_structure = pd::kPredRandomAccess;
+                                        pcs.rate_control_mode = 0;
+                                        pcs.mrp.base_ref_list0_count = 4;
+                                        pcs.mrp.base_ref_list1_count = 1;
+                                        pcs.mrp.non_base_ref_list0_count = 4;
+                                        pcs.mrp.non_base_ref_list1_count = 1;
+                                        pcs.mrp.referencing_scheme = scheme;
+                                        pcs.allintra = 0;
+                                        pcs.rtc = 0;
+                                        pcs.show_frame = 0;
+                                        pcs.has_show_existing = 0;
+                                        pcs.show_existing_frame = 0;
+                                        pcs.pred_struct_entry_count = 4;
+                                        for (int i = 0; i < 7; ++i) {
+                                            pcs.av1_ref_signal.ref_dpb_index[i] = 0;
+                                        }
+                                        pd::PdCtx ctx{};
+                                        ctx.lay0_toggle = lay0;
+                                        ctx.lay1_toggle = lay1;
+                                        for (int i = 0; i < 8; ++i) {
+                                            ctx.dpb_picture_number[i] = 5000 + i;
+                                        }
+
+                                        if (levels == 1) {
+                                            pd::rpsInfoRaHl1(pcs, ctx, pic_idx, 0);
+                                        } else {
+                                            pd::rpsInfoRaHl2(pcs, ctx, pic_idx, 0);
+                                        }
+
+                                        pd15::RaArmWant aw{};
+                                        pd15::raHl12Oracle(aw, levels, tl, lay0, lay1, pic_idx, pred_type, scheme,
+                                                           is_ref != 0, is_overlay != 0);
+                                        pd15::RaTailWant w{};
+                                        for (int i = 0; i < 7; ++i) {
+                                            w.idx[i] = aw.idx[i];
+                                            w.poc[i] = 5000 + aw.idx[i];
+                                        }
+                                        // The show-existing map (the
+                                        // reference's pic_idx chains,
+                                        // over the post-adjustment
+                                        // indices).
+                                        int map_val = -1;
+                                        if (levels == 1 && pic_idx == 0) {
+                                            map_val = aw.lay0;  // base2_idx post-adjust
+                                        } else if (levels == 2 && pic_idx == 0) {
+                                            map_val = pd::kLay1Off + aw.lay1;  // lay1_1 post-adjust
+                                        } else if (levels == 2 && pic_idx == 2) {
+                                            map_val = aw.lay0;  // base2 post-adjust
+                                        }
+                                        pd15::raTailOracle(w, pcs, ctx, true, static_cast<std::uint32_t>(tl),
+                                                           static_cast<std::uint32_t>(levels), map_val);
+                                        INFO("lvl=", levels, " tl=", tl, " lay0=", (int)lay0, " lay1=", (int)lay1,
+                                             " idx=", pic_idx, " pred=", (int)pred_type, " sch=", (int)scheme,
+                                             " ref=", is_ref, " ovl=", is_overlay);
+                                        for (int i = 0; i < 7; ++i) {
+                                            CHECK(pcs.av1_ref_signal.ref_dpb_index[i] == w.idx[i]);
+                                            CHECK(pcs.av1_ref_signal.ref_poc_array[i] == w.poc[i]);
+                                        }
+                                        CHECK(ctx.lay0_toggle == aw.lay0);
+                                        CHECK(ctx.lay1_toggle == aw.lay1);
+                                        CHECK(pcs.av1_ref_signal.refresh_frame_mask == aw.mask);
+                                        CHECK(pcs.ref_list0_count == w.l0);
+                                        CHECK(pcs.ref_list1_count == w.l1);
+                                        CHECK(pcs.show_frame == w.show_frame);
+                                        CHECK(pcs.has_show_existing == w.has_show_existing);
+                                        if (tl == levels) {
+                                            CHECK(pcs.show_existing_frame == w.show_existing_frame);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
