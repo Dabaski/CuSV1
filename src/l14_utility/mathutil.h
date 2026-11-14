@@ -13,6 +13,107 @@
 
 namespace l14_utility {
 
+// ------------------------------------------------------------------
+// utility.h macros, definition-only batch (U2b). The reference carries
+// these as macros at utility.h:103-:119 and :141-:148; the port carries
+// them as constexpr helpers.
+// ------------------------------------------------------------------
+
+// BITDEPTH_MIDRANGE_VALUE - utility.h:103.
+constexpr std::int32_t bitdepthMidrangeValue(std::int32_t precision) {
+    return 1 << (precision - 1);
+}
+
+// EB_DIFF_SQR - utility.h:106.
+template <typename T>
+constexpr T ebDiffSqr(T a, T b) {
+    return (a - b) * (a - b);
+}
+
+// SIGN - utility.h:109.
+constexpr std::int32_t signOf(std::int32_t a, std::int32_t b) {
+    return (a - b) < 0 ? -1 : ((a - b) > 0 ? 1 : 0);
+}
+
+// UNSIGNED_DEC - utility.h:111-:113.
+constexpr std::int32_t unsignedDec(std::int32_t x) {
+    return x > 0 ? x - 1 : 0;
+}
+
+// CIRCULAR_ADD - utility.h:114.
+constexpr std::int32_t circularAdd(std::int32_t x, std::int32_t max) {
+    return x >= max ? x - max : (x < 0 ? max + x : x);
+}
+
+// CIRCULAR_ADD_UNSIGNED - utility.h:115.
+constexpr std::uint32_t circularAddUnsigned(std::uint32_t x, std::uint32_t max) {
+    return x >= max ? x - max : x;
+}
+
+// CEILING - utility.h:116.
+constexpr std::int32_t ceiling(std::int32_t x, std::int32_t base) {
+    return ((x + base - 1) / base) * base;
+}
+
+// POW2_CHECK - utility.h:117: x is a power of two iff x == x & -x.
+constexpr bool pow2Check(std::int32_t x) {
+    return x == (x & (-x));
+}
+
+// ROUND_UP_MUL_8 - utility.h:118.
+constexpr std::int32_t roundUpMul8(std::int32_t x) {
+    return x + ((8 - (x & 0x7)) & 0x7);
+}
+
+// ROUND_UP_MULT - utility.h:119 (power-of-two mult).
+constexpr std::int32_t roundUpMult(std::int32_t x, std::int32_t mult) {
+    return x + ((mult - (x & (mult - 1))) & (mult - 1));
+}
+
+// FLOOR_POW2 - utility.h:122-:129 (the OR-shift trick, value form).
+constexpr std::uint32_t floorPow2(std::uint32_t x) {
+    x |= (x >> 1);
+    x |= (x >> 2);
+    x |= (x >> 4);
+    x |= (x >> 8);
+    x |= (x >> 16);
+    return x - (x >> 1);
+}
+
+// CEIL_POW2 - utility.h:132-:140.
+constexpr std::uint32_t ceilPow2(std::uint32_t x) {
+    x -= 1;
+    x |= (x >> 1);
+    x |= (x >> 2);
+    x |= (x >> 4);
+    x |= (x >> 8);
+    x |= (x >> 16);
+    return x + 1;
+}
+
+// LOG2F_8 - utility.h:141-:148: the 0..6 cascade saturating at 64.
+constexpr std::uint32_t log2f8(std::uint32_t x) {
+    return x < 0x0002u ? 0u : x < 0x0004u ? 1u : x < 0x0008u ? 2u : x < 0x0010u ? 3u : x < 0x0020u ? 4u
+                                                      : x < 0x0040u ? 5u
+                                                                    : 6u;
+}
+
+// MAX_UNSIGNED_VALUE / MAX_SIGNED_VALUE / CONST_SQRT2 - utility.h:163/:165/:166.
+constexpr std::uint32_t kMaxUnsignedValue = ~0u;
+constexpr std::int32_t kMaxSignedValue = static_cast<std::int32_t>(~0u >> 1);
+constexpr double kConstSqrt2 = 1.4142135623730950488016887242097;
+
+// FLOAT2FP / FP2FLOAT - utility.h:226/:229-:230.
+template <typename FP>
+constexpr FP float2fp(double x_float, std::int32_t base_move) {
+    return static_cast<FP>(x_float * static_cast<double>(static_cast<FP>(1) << base_move));
+}
+
+template <typename FP>
+constexpr double fp2float(FP x_fp, std::int32_t base_move) {
+    return static_cast<double>(x_fp) / static_cast<double>(static_cast<FP>(1) << base_move);
+}
+
 // linsolve - mathutils.h:22-65 verbatim. Solves Ax = b, where x and b are
 // column vectors of size nx1 and A is nxn. Returns 1 on success, 0 when a
 // pivot magnitude falls below tiny_near_zero (singular).

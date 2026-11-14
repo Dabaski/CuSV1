@@ -1,5 +1,119 @@
 #include <doctest.h>
 #include <mathutil.h>
+#include <utility.h>
+
+// utility.h macros, definition-only batch (U2b). Independent oracles;
+// all definition-only in the reference (dead surface).
+TEST_CASE("bitdepthMidrangeValue is 2^(p-1)") {
+    CHECK(l14_utility::bitdepthMidrangeValue(8) == 128);
+    CHECK(l14_utility::bitdepthMidrangeValue(10) == 512);
+    CHECK(l14_utility::bitdepthMidrangeValue(12) == 2048);
+}
+
+TEST_CASE("ebDiffSqr is the squared difference") {
+    CHECK(l14_utility::ebDiffSqr(10, 4) == 36);
+    CHECK(l14_utility::ebDiffSqr(4, 10) == 36);
+    CHECK(l14_utility::ebDiffSqr(0, 0) == 0);
+}
+
+TEST_CASE("signOf is the three-way sign") {
+    CHECK(l14_utility::signOf(1, 2) == -1);
+    CHECK(l14_utility::signOf(2, 1) == 1);
+    CHECK(l14_utility::signOf(5, 5) == 0);
+}
+
+TEST_CASE("unsignedDec floors at zero") {
+    CHECK(l14_utility::unsignedDec(5) == 4);
+    CHECK(l14_utility::unsignedDec(1) == 0);
+    CHECK(l14_utility::unsignedDec(0) == 0);
+}
+
+TEST_CASE("circularAdd wraps both directions") {
+    CHECK(l14_utility::circularAdd(5, 8) == 5);
+    CHECK(l14_utility::circularAdd(8, 8) == 0);
+    CHECK(l14_utility::circularAdd(10, 8) == 2);
+    CHECK(l14_utility::circularAdd(-2, 8) == 6);
+    CHECK(l14_utility::circularAdd(0, 8) == 0);
+}
+
+TEST_CASE("circularAddUnsigned wraps above only") {
+    CHECK(l14_utility::circularAddUnsigned(10, 8) == 2);
+    CHECK(l14_utility::circularAddUnsigned(5, 8) == 5);
+}
+
+TEST_CASE("ceiling rounds the multiple up") {
+    CHECK(l14_utility::ceiling(10, 8) == 16);
+    CHECK(l14_utility::ceiling(8, 8) == 8);
+    CHECK(l14_utility::ceiling(0, 8) == 0);
+}
+
+TEST_CASE("pow2Check accepts exactly the powers of two") {
+    CHECK(l14_utility::pow2Check(1));
+    CHECK(l14_utility::pow2Check(64));
+    CHECK(l14_utility::pow2Check(0x10000));
+    CHECK(!l14_utility::pow2Check(6));
+    // x=0 is TRUE by the formula (0 == 0 & -0) -- the isPowerOfTwo quirk,
+    // pinned in mathutil.h for the definitions.h twin.
+    CHECK(l14_utility::pow2Check(0));
+    CHECK(!l14_utility::pow2Check(96));
+}
+
+TEST_CASE("roundUpMul8 pads to the 8-boundary") {
+    CHECK(l14_utility::roundUpMul8(0) == 0);
+    CHECK(l14_utility::roundUpMul8(1) == 8);
+    CHECK(l14_utility::roundUpMul8(8) == 8);
+    CHECK(l14_utility::roundUpMul8(9) == 16);
+    CHECK(l14_utility::roundUpMul8(15) == 16);
+}
+
+TEST_CASE("roundUpMult pads to an arbitrary power-of-two multiple") {
+    CHECK(l14_utility::roundUpMult(0, 16) == 0);
+    CHECK(l14_utility::roundUpMult(1, 16) == 16);
+    CHECK(l14_utility::roundUpMult(16, 16) == 16);
+    CHECK(l14_utility::roundUpMult(17, 16) == 32);
+    CHECK(l14_utility::roundUpMult(5, 4) == 8);
+}
+
+TEST_CASE("floorPow2/ceilPow2 fold to the adjacent power of two") {
+    CHECK(l14_utility::floorPow2(0) == 0);
+    CHECK(l14_utility::floorPow2(1) == 1);
+    CHECK(l14_utility::floorPow2(5) == 4);
+    CHECK(l14_utility::floorPow2(63) == 32);
+    CHECK(l14_utility::floorPow2(64) == 64);
+    CHECK(l14_utility::ceilPow2(1) == 1);
+    CHECK(l14_utility::ceilPow2(2) == 2);
+    CHECK(l14_utility::ceilPow2(5) == 8);
+    CHECK(l14_utility::ceilPow2(33) == 64);
+}
+
+TEST_CASE("log2f8 saturates the 0..6 cascade at 64") {
+    CHECK(l14_utility::log2f8(0) == 0);
+    CHECK(l14_utility::log2f8(1) == 0);
+    CHECK(l14_utility::log2f8(2) == 1);
+    CHECK(l14_utility::log2f8(3) == 1);
+    CHECK(l14_utility::log2f8(7) == 2);
+    CHECK(l14_utility::log2f8(33) == 5);
+    CHECK(l14_utility::log2f8(64) == 6);
+    CHECK(l14_utility::log2f8(1000) == 6);
+}
+
+TEST_CASE("the min/max value constants are the integer extremes") {
+    CHECK(l14_utility::kMaxUnsignedValue == 0xFFFFFFFFu);
+    CHECK(l14_utility::kMaxSignedValue == 0x7FFFFFFF);
+}
+
+TEST_CASE("kConstSqrt2 is the 34-digit literal") {
+    CHECK(l14_utility::kConstSqrt2 == doctest::Approx(1.4142135623730950488));
+}
+
+TEST_CASE("float2fp/fp2float are the fixed-point inverse pair") {
+    // FLOAT2FP(0.5, 16, int32_t) = (int32_t)(0.5 * 65536) = 32768.
+    CHECK(l14_utility::float2fp<std::int32_t>(0.5, 16) == 32768);
+    CHECK(l14_utility::float2fp<std::int32_t>(1.5, 16) == 98304);
+    CHECK(l14_utility::fp2float<std::int32_t>(32768, 16) == doctest::Approx(0.5));
+    CHECK(l14_utility::fp2float<std::int32_t>(98304, 16) == doctest::Approx(1.5));
+}
+
 
 // random.h - the LCG family. The fixture values are computed
 // independently (state = state * 1103515245 + 12345 mod 2^32, seed 1):
