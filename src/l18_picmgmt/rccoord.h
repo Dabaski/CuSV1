@@ -8,6 +8,8 @@
 
 #include <cstdint>
 
+#include "picmgmt.h" // AtomicVarU32, EbErrorType (the svt_threads surface)
+
 namespace l18_picmgmt {
 
 // The quantizer_to_qindex table (md_process.c:20-:23), duplicated from l15
@@ -25,8 +27,128 @@ struct RcCoordCarrier {
 // assign_film_grain_random_seed (resource_coordination_process.c:310-:317).
 void assignFilmGrainRandomSeed(RcCoordCarrier* pcs);
 
+// The two-pointer form the reset_pcs_av1 carrier consumes (:470); the
+// RcCoordCarrier form delegates to it.
+void assignFilmGrainRandomSeedPtr(std::uint16_t* scsSeed, std::uint16_t* hdrSeed);
+
 // get_delta_q_res (:319-:342): the qindex ladder, gated on
 // enable_variance_boost; DEFAULT_DELTA_Q_RES = 1 (definitions.h:1336).
 std::uint8_t deltaQRes(std::uint8_t qp, bool enableVarianceBoost);
+
+// ---------------------------------------------------------------------------
+// RC2: reset_pcs_av1 (resource_coordination_process.c:344-:473).
+// ---------------------------------------------------------------------------
+
+// FrameHeader, minimal carry: exactly the fields reset_pcs_av1 writes
+// (frm_hdr.h surface). Enum identity values cited per field.
+struct ResetFrmHdr {
+    int skipModeAllowed;  // skip_mode_params.skip_mode_allowed
+    int skipModeFlag;     // skip_mode_params.skip_mode_flag
+    int frameType;        // KEY_FRAME = 0 (definitions.h:1586)
+    int showFrame;
+    int showableFrame;
+    int disableCdfUpdate;
+    int allowHighPrecisionMv;
+    int forceIntegerMv;
+    int allowWarpedMotion;
+    int baseQIdx;
+    int deltaQAc[3]; // [PLANE_Y, PLANE_U, PLANE_V]
+    int deltaQDc[3];
+    int usingQmatrix;
+    int qm[3];
+    int isMotionModeSwitchable;
+    int filterLevel[2];
+    int filterLevelU;
+    int filterLevelV;
+    int sharpnessLevel;
+    int modeRefDeltaEnabled;
+    int modeRefDeltaUpdate;
+    int modeDeltas[2];
+    int refDeltas[8];
+    int allLossless;
+    int codedLossless;
+    int reducedTxSet;
+    int referenceMode; // SINGLE_REFERENCE = 0 (definitions.h:1472)
+    int primaryRefFrame;
+    int errorResilientMode;
+    int cdefDamping;
+    std::uint8_t cdefYStrength[16];  // CDEF_MAX_STRENGTHS (definitions.h:1440)
+    std::uint8_t cdefUvStrength[16];
+    int cdefBits;
+    int deltaQPresent;
+    int deltaQRes;
+    int deltaLfPresent;
+    int deltaLfRes;
+    int deltaLfMulti;
+    std::int64_t currentFrameId;
+    int frameRefsShortSignaling;
+};
+
+// The scs->static_config reads, flattened onto the carrier (the A10P
+// carrier precedent).
+struct ResetScsConfig {
+    int lumaYDcQindexOffset;
+    int chromaUAcQindexOffset;
+    int chromaUDcQindexOffset;
+    int chromaVAcQindexOffset;
+    int chromaVDcQindexOffset;
+    int enableQm;
+    std::uint32_t qp;
+    bool enableVarianceBoost;
+    int rateControlMode; // SVT_AV1_RC_MODE_CBR = 2 (EbSvtAv1Enc.h:178)
+    int intraPeriodLength;
+    std::uint32_t meSegmentColCountArray;
+    std::uint32_t meSegmentRowCountArray;
+};
+
+// PictureParentControlSet, minimal carry: the fields reset_pcs_av1 writes
+// plus the frm_hdr it drives. The me_ready cond-var create and the
+// me_data_wrapper / downscaled_pic_wrapper / ds_pics pointer NULLs are
+// carried as their pointer fields; svt_create_cond_var is PARKED.
+struct PcsAv1Carrier {
+    ResetFrmHdr frmHdr;
+
+    std::uint32_t filtToUnfiltDiff;
+    bool gmPpDetected;
+    bool gmPpEnabled;
+    int isGmOn;
+    std::uint32_t gfInterval;
+    int referenceReleased;
+    int refreshFrameContext; // REFRESH_FRAME_CONTEXT_DISABLED = 0
+    int frameContextIdx;
+    int fbOfContextType[8]; // REF_FRAMES
+    std::uint64_t frameOffset;
+    int largeScaleTile;
+    int uniformTileSpacingFlag; // cm->tiles_info.uniform_tile_spacing_flag
+    int nbCdefStrengths;
+    bool allowCompInterInter;
+    void* meDataWrapper;
+    void* downscaledPicWrapper;
+    void* dsPicsPicturePtr;
+    void* dsPicsQuarterPicturePtr;
+    void* dsPicsSixteenthPicturePtr;
+    int maxNumberOfPusPerSb;
+    AtomicVarU32* paMeDone;
+    int meSegmentsCompletionCount;
+    std::uint8_t meSegmentsColumnCount;
+    std::uint8_t meSegmentsRowCount;
+    std::uint16_t meSegmentsTotalCount;
+    int tplDispCodedSbCount;
+    int tplSrcDataReady;
+    int tfMotionDirection;
+    std::uint64_t pictureNumber;
+    ResetScsConfig scsConfig;
+
+    // The film-grain seed walk (:470 -> :310-:317): the scs's running seed
+    // and the frame header's consumed seed.
+    std::uint16_t scsFilmGrainRandomSeed;
+    std::uint16_t frmHdrRandomSeed;
+};
+
+// reset_pcs_av1 (:344-:473): the field reset plus the CBR frame_offset
+// modulo, the me-segment arithmetic and the film-grain seed assignment.
+// The svt_create_cond_var(&pcs->me_ready) call is PARKED (the OS cond-var
+// wall); the atomic routes to the landed svt_threads atomicSetU32.
+EbErrorType resetPcsAv1(PcsAv1Carrier* pcs);
 
 } // namespace l18_picmgmt
