@@ -1389,6 +1389,99 @@ std::uint32_t rejectCandidateSframe(InterInjectedCandidate* candArray, std::uint
 }
 
 // ---------------------------------------------------------------------------
+// A4E-11: generate_md_stage_0_cand_pd0 (:3564-3591) + _light_pd1
+// (:3596-3632).
+// ---------------------------------------------------------------------------
+
+std::int32_t generateMdStage0CandPd0(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount,
+                                     std::uint32_t maxCanCount, bool isInterSlice, bool enableIntra,
+                                     std::uint32_t sqSize, const MeSbResultsPd0* meResults,
+                                     std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                     std::uint8_t maxRefs, std::uint8_t maxL0, Pd0Level pd0Level, BlockSize pd0Bsize,
+                                     std::int32_t referenceMode, bool zzBackupWallInjects,
+                                     bool sframeRefPruned, const MvReferenceFrame* refFrameTypeArr,
+                                     std::uint32_t totRefFrameTypes,
+                                     const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                     const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                     const std::uint8_t* wmSampleInfoNum) {
+    // const SliceType slice_type = pcs->slice_type (:3566)
+    std::uint32_t candTotalCnt = 0;  // :3567
+    // Intra (:3569-3572): the inject_intra_candidates_pd0 wall - the landed
+    // RE4 twin writes the InjectedCandidate carrier; its production (1) and
+    // its candidate writes stay parked with the wall.
+    if (sqSize < 128 && enableIntra) {
+        candTotalCnt += 1;  // :3571 the wall's production
+    }
+    if (isInterSlice) {  // :3574
+        injectInterCandidatesPd0(candArray, &candTotalCnt, maxCanCount, meResults, meBlockOffset, meCandOffset,
+                                 maxRefs, maxL0, pd0Level, (ReferenceMode)referenceMode, pd0Bsize);
+    }
+    // For I_SLICE, DC is always injected ... (:3578-3582)
+    if (isInterSlice && candTotalCnt == 0) {
+        if (zzBackupWallInjects) {  // :3581 the inject_zz_backup_candidate wall
+            candTotalCnt += 1;
+        }
+    }
+    if (sframeRefPruned) {  // :3584
+        candTotalCnt = rejectCandidateSframe(candArray, candTotalCnt, refFrameTypeArr, totRefFrameTypes,
+                                             maxCanCount, refMvStack, refMvCount, chooseBest,
+                                             wmSampleInfoNum);  // :3585
+    }
+    *candidateTotalCount = candTotalCnt;  // :3588
+    return 0;                             // :3590 EB_ErrorNone
+}
+
+void generateMdStage0CandLightPd1(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount,
+                                  std::uint32_t maxCanCount, bool isInterSlice, bool enableIntra,
+                                  std::uint32_t sqSize, InjectedMvCarrier& injected, const InjInterDriver& d,
+                                  bool newNearestInjection, bool isMotionModeSwitchable,
+                                  bool& countOverlappableCalled, bool& initWmSamplesCalled, InjNsCtrls& nsCtrls,
+                                  bool intraModeEndIsDc, const DcOnlyCarrier& dcCarrier, bool candElimEnabled,
+                                  std::uint32_t mdMeDist, std::uint32_t dcOnlyTh, std::uint32_t intraWallCount,
+                                  bool zzBackupWallInjects, bool sframeRefPruned, bool& intraWallDcOnly) {
+    // Reset duplicates variables (:3600-3602)
+    injected.injectedMvCount = 0;
+    // inject_new_me = 1 - the driver gate reads it as the caller's
+    // injectNewMe argument (the A4E-9 light driver takes it flat).
+    std::uint32_t candTotalCnt = 0;  // :3599
+    if (isInterSlice) {  // :3603
+        injectInterCandidatesLightPd1(candArray, &candTotalCnt, d, newNearestInjection, true /* inject_new_me */,
+                                      isMotionModeSwitchable, countOverlappableCalled, initWmSamplesCalled,
+                                      nsCtrls);  // :3604
+    }
+    // Intra (:3606-3619)
+    if (enableIntra && sqSize < 128) {
+        bool dcCandOnlyFlag =
+            intraModeEndIsDc || isDcOnlySafe(dcCarrier) != 0;  // :3609
+        if (candElimEnabled && !dcCandOnlyFlag &&
+            mdMeDist != (std::uint32_t)~0) {  // :3610-3611
+            std::uint32_t th = dcOnlyTh;      // :3612
+            th *= blockSizeHigh[d.bsize] * blockSizeWide[d.bsize];  // :3613
+            if (mdMeDist < th) {              // :3614
+                dcCandOnlyFlag = true;
+            }
+        }
+        // the inject_intra_candidates wall (:3618) - the landed RE4 twin's
+        // production threads as the count and its dc_cand_only_flag INPUT as
+        // the out-flag.
+        intraWallDcOnly = dcCandOnlyFlag;
+        candTotalCnt += intraWallCount;
+    }
+    // For I_SLICE, DC is always injected ... (:3621-3625)
+    if (isInterSlice && candTotalCnt == 0) {
+        if (zzBackupWallInjects) {  // :3624 the inject_zz_backup_candidate wall
+            candTotalCnt += 1;
+        }
+    }
+    if (sframeRefPruned) {  // :3627
+        candTotalCnt = rejectCandidateSframe(candArray, candTotalCnt, d.refFrameTypeArr, d.totRefFrameTypes,
+                                             maxCanCount, d.refMvStack, d.refMvCount, *d.chooseBest,
+                                             d.wmSampleInfoNum);  // :3628
+    }
+    *candidateTotalCount = candTotalCnt;  // :3631
+}
+
+// ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).
 // ---------------------------------------------------------------------------

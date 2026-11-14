@@ -3655,3 +3655,354 @@ TEST_CASE("l16_rdo injectPaletteCandidates / eliminate / rejectSframe") {
         CHECK(c3[0].mv[0] == 0);
     }
 }
+// ---------------------------------------------------------------------------
+// A4E-11: the stage-0 drivers (mode_decision.c:3564-3632).
+// ---------------------------------------------------------------------------
+TEST_CASE("l16_rdo generateMdStage0CandPd0 / LightPd1 drive the injection chain") {
+    l16_rdo::ChooseBestMvCtx chooseBest;
+    chooseBest.shutFastRate = false;
+    chooseBest.approxInterRate = 2;
+    static const std::int32_t nmvVecCost[10] = {0};
+    static const std::int32_t* nmvCostStack[2] = {nmvVecCost, nmvVecCost};
+    static const std::int32_t drlModeFacBits[3][2] = {{0, 0}, {0, 0}, {0, 0}};
+    chooseBest.nmvVecCost = nmvVecCost;
+    chooseBest.nmvCostStack = nmvCostStack;
+    chooseBest.drlModeFacBits = drlModeFacBits;
+    std::uint8_t wmSampleInfoNum[29] = {};
+
+    l16_rdo::CandidateMv stack[l16_rdo::MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD];
+    std::memset(stack, 0, sizeof(stack));
+    std::uint8_t refMvCount[l16_rdo::MODE_CTX_REF_FRAMES_MV] = {};
+    for (int i = 0; i < l16_rdo::MODE_CTX_REF_FRAMES_MV; i++) refMvCount[i] = 1;
+
+    // Fixture A: pd0, I_SLICE with intra on: the intra wall's 1 candidate.
+    {
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        const std::int32_t rc = generateMdStage0CandPd0(cands, &cnt, 8, false /* I_SLICE */, true, 64, nullptr,
+                                                        0, 0, 1, 1, l16_rdo::PD0_LVL_0_MD, l16_rdo::BLOCK_8X8, 0, true, false,
+                                                        nullptr, 0, stack, refMvCount, chooseBest,
+                                                        wmSampleInfoNum);
+        CHECK(rc == 0);  // EB_ErrorNone
+        CHECK(cnt == 1); // the intra wall's production
+        CHECK(cands[0].mode == kPoison);  // the wall's writes stay parked
+    }
+
+    // Fixture B: pd0, inter slice: the intra wall (1) + the pd0 inter
+    // injector (the raw ME rows: 1 uni candidate).
+    {
+        l16_rdo::MeCandidate meCands[1];
+        meCands[0] = {};
+        meCands[0].direction = 0;
+        meCands[0].refIdxL0 = 0;
+        std::uint8_t totalMeIdx[2] = {1, 0};
+        l16_rdo::Mv meMv[8];
+        meMv[0] = l16_rdo::Mv{5, -5};
+        l16_rdo::MeSbResultsPd0 meResults;
+        meResults.totalMeCandidateIndex = totalMeIdx;
+        meResults.meCandidateArray = meCands;
+        meResults.meMvArray = meMv;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        generateMdStage0CandPd0(cands, &cnt, 8, true, true, 64, &meResults, 0, 0, 1, 1,
+                                l16_rdo::PD0_LVL_0_MD, l16_rdo::BLOCK_8X8, 1, true, false, nullptr, 0, stack, refMvCount,
+                                chooseBest, wmSampleInfoNum);
+        CHECK(cnt == 2);  // intra wall + the ME uni row
+        CHECK(cands[0].mode == kPoison);   // the intra wall parked
+        CHECK(cands[1].mode == l16_rdo::NEWMV_PM);
+        // The landed pd0 twin's <<3 sub-pel lift (the A4M-13 note).
+        CHECK(cands[1].mv[0] == (((5 << 3) & 0xffff) | ((((-5) << 3) & 0xffff) << 16)));
+        CHECK(cands[1].refFrame[0] == 1);  // LAST
+    }
+
+    // Fixture C: pd0 with zero ME rows -> the zz backup wall fires (its
+    // production threaded true).
+    {
+        std::uint8_t totalMeIdx0[2] = {0, 0};
+        l16_rdo::MeSbResultsPd0 meResults0;
+        meResults0.totalMeCandidateIndex = totalMeIdx0;
+        l16_rdo::MeCandidate meCands0[1] = {};
+        meResults0.meCandidateArray = meCands0;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        generateMdStage0CandPd0(cands, &cnt, 8, true, false /* intra off */, 64, &meResults0, 0, 0, 1, 1,
+                                l16_rdo::PD0_LVL_0_MD, l16_rdo::BLOCK_8X8, 1, true, false, nullptr, 0, stack, refMvCount,
+                                chooseBest, wmSampleInfoNum);
+        CHECK(cnt == 1);  // the zz backup wall's production
+        CHECK(cands[0].mode == kPoison);  // parked (the wall writes InjectedCandidate)
+    }
+
+    // Fixture D: pd0 with the sframe reject - a stale-type candidate from
+    // the ME row is rejected, the count follows.
+    {
+        const l16_rdo::MvReferenceFrame refTypes[1] = {5};  // BWDREF only
+        l16_rdo::MeCandidate meCands[1];
+        meCands[0] = {};
+        meCands[0].direction = 0;
+        meCands[0].refIdxL0 = 0;  // -> LAST (1), not in the array
+        std::uint8_t totalMeIdx[2] = {1, 0};
+        l16_rdo::Mv meMv[8];
+        meMv[0] = l16_rdo::Mv{5, -5};
+        l16_rdo::MeSbResultsPd0 meResults;
+        meResults.totalMeCandidateIndex = totalMeIdx;
+        meResults.meCandidateArray = meCands;
+        meResults.meMvArray = meMv;
+        InterInjectedCandidate cands[8];
+        poisonArray(cands, 8);
+        std::uint32_t cnt = 0;
+        generateMdStage0CandPd0(cands, &cnt, 8, true, false, 64, &meResults, 0, 0, 1, 1,
+                                l16_rdo::PD0_LVL_0_MD, l16_rdo::BLOCK_8X8, 1, true, true /* sframe pruned */, refTypes, 1, stack,
+                                refMvCount, chooseBest, wmSampleInfoNum);
+        // intra off; the ME candidate (LAST) rejects; the count 0... the
+        // reject's backup fires (the landed A4M-12 twin, a REAL call):
+        // BWDREF zero-MV.
+        CHECK(cnt == 1);
+        CHECK(cands[0].refFrame[0] == 5);
+        CHECK(cands[0].mv[0] == 0);
+    }
+
+    // Fixture E: light_pd1 - the dc-elimination fold and the gates.
+    {
+        l16_rdo::DcOnlyCarrier dc;
+        dc.pruneUsingEdgeInfo = false;
+        dc.superBlockSize = 64;
+        dc.shape = l16_rdo::PART_N_MD;
+        dc.sqSize = 64;
+        dc.blkOrgX = 0;
+        dc.blkOrgY = 0;
+        dc.sbOriginX = 0;
+        dc.sbOriginY = 0;
+        dc.sbIndex = 0;
+        static std::uint16_t sbVar[25] = {0};
+        dc.sbVar = sbVar;
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjNsCtrls ns;
+        ns.bsize = l16_rdo::BLOCK_16X16;
+        ns.shape = l16_rdo::PART_N_MD;
+        ns.iiEnabled = 0;
+        ns.interIntraCfg = 1;
+        ns.allowWarpedMotion = false;
+        ns.overlappableNeighbors = 0;
+        ns.obmcEnabled = 0;
+        ns.obmcMaxBlkSize = 64;
+        ns.obmcTransFaceOff = 0;
+        ns.isMotionModeSwitchable = true;
+        ns.forceIntegerMv = 1;
+        ns.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+        l16_rdo::InjNsWalls walls = {};
+        l16_rdo::InjInterDriver d;
+        d.maxCanCount = 16;
+        d.refFrameTypeArr = nullptr;
+        d.totRefFrameTypes = 0;
+        d.refMvStack = stack;
+        d.refMvCount = refMvCount;
+        d.sbMeMv = nullptr;
+        d.meResults = nullptr;
+        d.meBlockOffset = 0;
+        d.meCandOffset = 0;
+        d.chooseBest = &chooseBest;
+        d.wmSampleInfoNum = wmSampleInfoNum;
+        d.validPmeMv = nullptr;
+        d.bestPmeMv = nullptr;
+        d.postSubpelMeMvCost = nullptr;
+        d.referenceMode = 1;
+        d.isIntraBordered = false;
+        d.useNeighbouringEnabled = false;
+        d.nearCountCtrlEnabled = false;
+        d.nearCount = 0;
+        d.nearNearCount = 0;
+        d.skipModeFlag = 0;
+        d.skipRefIdx0 = 0;
+        d.skipRefIdx1 = 0;
+        d.losslessSegment = false;
+        d.lpd1MvpBestMeList = 0;
+        d.reduceUnipredCandidates = 0;
+        d.newNearestNearCombInjection = 0;
+        d.doNearestNearest = false;
+        d.doNearNear = false;
+        d.doNearestNearNew = false;
+        d.doMe = false;
+        d.doGlobal = false;
+        d.do3x3Bi = false;
+        d.doPme = false;
+        d.unipred3x3Injection = 0;
+        d.bipred3x3 = nullptr;
+        d.globalMotion = nullptr;
+        d.gmSkipIdentity = false;
+        d.allowHighPrecisionMv = 1;
+        d.miRow = 0;
+        d.miCol = 0;
+        d.cmpStore = nullptr;
+        d.compCtrls = nullptr;
+        d.bsize = l16_rdo::BLOCK_16X16;
+        d.nsCtrls = &ns;
+        d.nsWalls = &walls;
+        d.pruning = nullptr;
+        d.filtering = nullptr;
+        d.injected = &injected;
+        d.wallCalls = nullptr;
+
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        bool countCalled = false, initCalled = false;
+        bool intraDc = false;
+        // I_SLICE: no inter driver; intra on with the dc-elimination fold
+        // (candElim on, me dist below th -> dc-only) + the intra wall
+        // production 2.
+        generateMdStage0CandLightPd1(cands, &cnt, 16, false, true, 64, injected, d, true, false, countCalled,
+                                     initCalled, ns, false /* intra_mode_end != DC */, dc, true /* elim on */,
+                                     100 /* md_me_dist */, 1 /* th = 1 * 256 = 256 */, 2, true, false, intraDc);
+        CHECK(cnt == 2);
+        CHECK(intraDc == true);  // me dist 100 < 256
+        CHECK(injected.injectedMvCount == 0);  // the :3601 reset + no inter
+        // The me dist ABOVE th keeps dc-only off (the wall production is
+        // threaded either way - the driver's own logic is the fold).
+        InterInjectedCandidate c2[16];
+        poisonArray(c2, 16);
+        std::uint32_t cnt2 = 0;
+        bool count2 = false, init2 = false;
+        generateMdStage0CandLightPd1(c2, &cnt2, 16, false, true, 64, injected, d, true, false, count2,
+                                     init2, ns, false, dc, true, 5000, 1, 2, true, false, intraDc);
+        CHECK(cnt2 == 2);
+        CHECK(intraDc == false);  // me dist 5000 > 256
+        // intra_mode_end == DC forces dc-only without the elimination.
+        InterInjectedCandidate c3[16];
+        poisonArray(c3, 16);
+        std::uint32_t cnt3 = 0;
+        bool count3 = false, init3 = false;
+        generateMdStage0CandLightPd1(c3, &cnt3, 16, false, true, 64, injected, d, true, false, count3,
+                                     init3, ns, true /* intra_mode_end == DC */, dc, false, 0, 0, 1, true,
+                                     false, intraDc);
+        CHECK(cnt3 == 1);
+        // sq_size >= 128 kills the intra block entirely.
+        InterInjectedCandidate c4[16];
+        poisonArray(c4, 16);
+        std::uint32_t cnt4 = 0;
+        bool count4 = false, init4 = false;
+        generateMdStage0CandLightPd1(c4, &cnt4, 16, false, true, 128, injected, d, true, false, count4,
+                                     init4, ns, false, dc, false, 0, 0, 0, true, false, intraDc);
+        CHECK(cnt4 == 0);
+        // The absent me dist (~0) skips the fold entirely.
+        InterInjectedCandidate c7[16];
+        poisonArray(c7, 16);
+        std::uint32_t cnt7 = 0;
+        bool count7 = false, init7 = false;
+        generateMdStage0CandLightPd1(c7, &cnt7, 16, false, true, 64, injected, d, true, false, count7,
+                                     init7, ns, false, dc, true, (std::uint32_t)~0, 1, 1, true, false,
+                                     intraDc);
+        CHECK(cnt7 == 1);
+        CHECK(intraDc == false);  // the absent dist never enters the fold
+    }
+
+    // Fixture F: light_pd1 inter slice - the light driver runs (the MVP
+    // NEAREST), then the intra wall, then the sframe reject. The light
+    // driver's new injector reads the ME row (the reference's ctx->
+    // inject_new_me = 1 set at :3602), so the bundle carries a zero-count
+    // ME row.
+    {
+        std::uint8_t totalMeIdxF[2] = {0, 0};
+        l16_rdo::MeSbResults meResultsF;
+        meResultsF.totalMeCandidateIndex = totalMeIdxF;
+        l16_rdo::MeCandidate meCandsF[1] = {};
+        meResultsF.meCandidateArray = meCandsF;
+        const l16_rdo::MvReferenceFrame refTypes[1] = {1};
+        l16_rdo::InjNsCtrls ns;
+        ns.bsize = l16_rdo::BLOCK_16X16;
+        ns.shape = l16_rdo::PART_N_MD;
+        ns.iiEnabled = 0;
+        ns.interIntraCfg = 1;
+        ns.allowWarpedMotion = false;
+        ns.overlappableNeighbors = 0;
+        ns.obmcEnabled = 0;
+        ns.obmcMaxBlkSize = 64;
+        ns.obmcTransFaceOff = 0;
+        ns.isMotionModeSwitchable = false;
+        ns.forceIntegerMv = 1;
+        ns.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+        l16_rdo::InjNsWalls walls = {};
+        l16_rdo::InjectedMvCarrier injected = {};
+        l16_rdo::InjInterDriver d;
+        d.maxCanCount = 16;
+        d.refFrameTypeArr = refTypes;
+        d.totRefFrameTypes = 1;
+        d.refMvStack = stack;
+        d.refMvCount = refMvCount;
+        static l16_rdo::Mv sbMeMvF[2][8];
+        const l16_rdo::Mv* sbMeMvRowsF[2] = {sbMeMvF[0], sbMeMvF[1]};
+        d.sbMeMv = sbMeMvRowsF;
+        d.meResults = &meResultsF;
+        d.meBlockOffset = 0;
+        d.meCandOffset = 0;
+        d.chooseBest = &chooseBest;
+        d.wmSampleInfoNum = wmSampleInfoNum;
+        d.validPmeMv = nullptr;
+        d.bestPmeMv = nullptr;
+        d.postSubpelMeMvCost = nullptr;
+        d.referenceMode = 0;  // SINGLE: bipred off
+        d.isIntraBordered = false;
+        d.useNeighbouringEnabled = false;
+        d.nearCountCtrlEnabled = false;
+        d.nearCount = 0;
+        d.nearNearCount = 0;
+        d.skipModeFlag = 0;
+        d.skipRefIdx0 = 0;
+        d.skipRefIdx1 = 0;
+        d.losslessSegment = false;
+        d.lpd1MvpBestMeList = 0;
+        d.reduceUnipredCandidates = 0;
+        d.newNearestNearCombInjection = 0;
+        d.doNearestNearest = false;
+        d.doNearNear = false;
+        d.doNearestNearNew = false;
+        d.doMe = false;
+        d.doGlobal = false;
+        d.do3x3Bi = false;
+        d.doPme = false;
+        d.unipred3x3Injection = 0;
+        d.bipred3x3 = nullptr;
+        d.globalMotion = nullptr;
+        d.gmSkipIdentity = false;
+        d.allowHighPrecisionMv = 1;
+        d.miRow = 0;
+        d.miCol = 0;
+        d.cmpStore = nullptr;
+        d.compCtrls = nullptr;
+        d.bsize = l16_rdo::BLOCK_16X16;
+        d.nsCtrls = &ns;
+        d.nsWalls = &walls;
+        d.pruning = nullptr;
+        d.filtering = nullptr;
+        d.injected = &injected;
+        d.wallCalls = nullptr;
+
+        InterInjectedCandidate cands[16];
+        poisonArray(cands, 16);
+        std::uint32_t cnt = 0;
+        bool countCalled = false, initCalled = false;
+        bool intraDcF = false;
+        generateMdStage0CandLightPd1(cands, &cnt, 16, true, false, 64, injected, d, true, false, countCalled,
+                                     initCalled, ns, false, l16_rdo::DcOnlyCarrier{}, false, 0, 0, 1, true,
+                                     false, intraDcF);
+        CHECK(cnt == 1);  // the light MVP NEAREST
+        CHECK(cands[0].mode == l16_rdo::NEARESTMV_PM);
+        CHECK(cands[0].mv[0] == 0);  // stack[1][0] zeroed
+        CHECK(injected.injectedMvCount == 1);
+        // The sframe reject: the NEAREST (LAST) is valid for refTypes, stays.
+        // (the sframe flag was false; run again with it set)
+        InterInjectedCandidate c2[16];
+        poisonArray(c2, 16);
+        std::uint32_t cnt2 = 0;
+        bool count2 = false, init2 = false;
+        bool intraDcF2 = false;
+        generateMdStage0CandLightPd1(c2, &cnt2, 16, true, false, 64, injected, d, true, false, count2,
+                                     init2, ns, false, l16_rdo::DcOnlyCarrier{}, false, 0, 0, 1, true,
+                                     true /* sframe pruned */, intraDcF2);
+        CHECK(cnt2 == 1);
+        CHECK(c2[0].refFrame[0] == 1);  // the LAST candidate survives the walk
+    }
+}
+

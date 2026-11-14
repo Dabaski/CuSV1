@@ -26,6 +26,8 @@
 //   A4E-10 inject_palette_candidates + eliminate_candidate + reject_
 //          candidate_sframe                 mode_decision.c:3404-3487,
 //                                           :3544-3562
+//   A4E-11 generate_md_stage_0_cand_pd0 + _light_pd1
+//                                           mode_decision.c:3564-3632
 #pragma once
 
 #include <cstdint>
@@ -479,5 +481,49 @@ std::uint32_t rejectCandidateSframe(InterInjectedCandidate* candArray, std::uint
                                     const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
                                     const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
                                     const std::uint8_t* wmSampleInfoNum);
+
+// ---------------------------------------------------------------------------
+// A4E-11: the stage-0 candidate generation drivers (mode_decision.c
+// :3564-3632).
+// ---------------------------------------------------------------------------
+
+// generate_md_stage_0_cand_pd0 (:3564-3591). The inter injectors are REAL
+// calls (the landed A4M-13 injectInterCandidatesPd0 twin + the A4E-10
+// rejectCandidateSframe twin); the INTRA-family calls
+// (inject_intra_candidates_pd0 :3571, inject_zz_backup_candidate :3581)
+// thread as WALL CALLS with their candidate-count production - the landed
+// RE4 twins write the InjectedCandidate carrier, whose layout differs from
+// the InterInjectedCandidate this driver runs on (the carrier mismatch is
+// named; the call sites are pinned and the production counts are the
+// walls' observable outputs: the pd0 intra injector produces exactly 1 on
+// its empty array; the zz backup produces 1 iff the corrupted-mv gate
+// passes). sframe_ref_pruned threads as the flag.
+std::int32_t generateMdStage0CandPd0(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount,
+                                     std::uint32_t maxCanCount, bool isInterSlice, bool enableIntra,
+                                     std::uint32_t sqSize, const MeSbResultsPd0* meResults,
+                                     std::uint32_t meBlockOffset, std::uint32_t meCandOffset,
+                                     std::uint8_t maxRefs, std::uint8_t maxL0, Pd0Level pd0Level, BlockSize pd0Bsize,
+                                     std::int32_t referenceMode, bool zzBackupWallInjects,
+                                     bool sframeRefPruned, const MvReferenceFrame* refFrameTypeArr,
+                                     std::uint32_t totRefFrameTypes,
+                                     const CandidateMv refMvStack[MODE_CTX_REF_FRAMES_MV][MAX_REF_MV_STACK_SIZE_MD],
+                                     const std::uint8_t* refMvCount, const ChooseBestMvCtx& chooseBest,
+                                     const std::uint8_t* wmSampleInfoNum);
+
+// generate_md_stage_0_cand_light_pd1 (:3596-3632). The light-pd1 inter
+// driver (A4E-9) is a REAL call; is_dc_only_safe (the landed A4M-7 twin)
+// and the dc-elimination fold are REAL; the intra injector
+// (inject_intra_candidates :3618) and the zz backup (:3624) thread as wall
+// calls with their production counts (the same carrier-mismatch note);
+// the injected_mv_count reset (:3601) and inject_new_me = 1 (:3602) write
+// the carrier fields.
+void generateMdStage0CandLightPd1(InterInjectedCandidate* candArray, std::uint32_t* candidateTotalCount,
+                                  std::uint32_t maxCanCount, bool isInterSlice, bool enableIntra,
+                                  std::uint32_t sqSize, InjectedMvCarrier& injected, const InjInterDriver& d,
+                                  bool newNearestInjection, bool isMotionModeSwitchable,
+                                  bool& countOverlappableCalled, bool& initWmSamplesCalled, InjNsCtrls& nsCtrls,
+                                  bool intraModeEndIsDc, const DcOnlyCarrier& dcCarrier, bool candElimEnabled,
+                                  std::uint32_t mdMeDist, std::uint32_t dcOnlyTh, std::uint32_t intraWallCount,
+                                  bool zzBackupWallInjects, bool sframeRefPruned, bool& intraWallDcOnly);
 
 }  // namespace l16_rdo
