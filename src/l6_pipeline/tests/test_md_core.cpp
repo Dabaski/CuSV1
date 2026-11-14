@@ -3445,3 +3445,373 @@ TEST_CASE("l6 mdc getSkipProcessingNsqBlock composes the four gates") {
     CHECK(mdc::getSkipProcessingNsqBlock(c, t, ctrls, txs, false, false, 64, 64, me));
 }
 
+// ---------------------------------------------------------------------------
+// S3: the md_stage_1/2/3 family + update_intra_chroma_mode
+// (product_coding_loop.c:6964-:7129). The full-loop entries thread as
+// callables; the oracles record the fired sequence and compare the flag
+// writes against the enumerated level tables.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// IfsLevel (definitions.h:856-862) / SpatialSseLevel (:864-869) ordinals.
+constexpr int kIfsMds1 = 2, kIfsMds2 = 3, kIfsMds3 = 4;
+constexpr int kSsseMds1 = 0, kSsseMds2 = 1, kSsseMds3 = 2;
+
+// The full-loop recorder: pushes the fired cand pointers.
+std::vector<mdc::MdCandBf*> g_fl_fired;
+void flRecord(mdc::FlCtx* ctx, mdc::MdCandBf* bf, const mdc::PicBuf& input, std::uint32_t origin) {
+    (void)ctx;
+    (void)input;
+    (void)origin;
+    g_fl_fired.push_back(bf);
+}
+void flRecordPd0(mdc::FlCtx* ctx, mdc::MdCandBf* bf, const mdc::PicBuf& input, std::uint32_t origin,
+                 std::uint32_t blk_origin) {
+    (void)ctx;
+    (void)input;
+    (void)origin;
+    (void)blk_origin;
+    g_fl_fired.push_back(bf);
+}
+void flRecordLight(mdc::FlCtx* ctx, mdc::MdCandBf* bf, const mdc::PicBuf& input, std::uint32_t origin) {
+    (void)ctx;
+    (void)input;
+    (void)origin;
+    g_fl_fired.push_back(bf);
+}
+
+// A deterministic intra-uv fast-rate callable: returns 7*use_accurate_cfl.
+std::uint64_t fastRate7(mdc::FlCtx& ctx, mdc::MdCandBf& bf, bool use_accurate_cfl) {
+    (void)ctx;
+    (void)bf;
+    return use_accurate_cfl ? 7 : 3;
+}
+
+mdc::FlCtx makeStageCtx() {
+    mdc::FlCtx ctx{};
+    ctx.geom.bsize = entropy::BLOCK_32X32;
+    ctx.geom.bwidth = 32;
+    ctx.geom.bheight = 32;
+    ctx.geom.sq_size = 32;
+    ctx.has_uv = 1;
+    ctx.pd_pass = 1;
+    ctx.reducedTxSet = 1;
+    ctx.ifs_level = kIfsMds1;
+    ctx.spatialSseLevel = kSsseMds1;
+    ctx.txtEnabled = 1;
+    ctx.performMds1 = 1;
+    ctx.subresStep = 2;
+    ctx.rateEstPd0FastCoeffEstLevel = 4;
+    ctx.fullLoopFn = flRecord;
+    ctx.fullLoopPd0Fn = flRecordPd0;
+    ctx.fullLoopLightPd1Fn = flRecordLight;
+    ctx.intraUvFastRateFn = fastRate7;
+    return ctx;
+}
+
+// cand_bf_ptr_array of NB buffers, each carrying its own cand + costs.
+struct StageRig {
+    std::vector<mdc::MdCand> cands;
+    std::vector<std::uint64_t> fast_costs;
+    std::vector<std::uint64_t> full_costs;
+    std::vector<mdc::MdCandBf> bfs;
+    std::vector<mdc::MdCandBf*> ptrs;
+    StageRig(int n) {
+        cands.resize(n);
+        fast_costs.resize(n);
+        full_costs.resize(n);
+        bfs.resize(n);
+        ptrs.resize(n);
+        for (int i = 0; i < n; ++i) {
+            bfs[i].cand = &cands[i];
+            bfs[i].fast_cost = &fast_costs[i];
+            bfs[i].full_cost = &full_costs[i];
+            ptrs[i] = &bfs[i];
+        }
+    }
+};
+
+}  // namespace
+
+// trip 33: md_stage_1 (:6964-:6983) - the flag writes + the class walk.
+TEST_CASE("l6 mdc mdStage1 sets the MDS1 staging flags and walks the class indices") {
+    g_fl_fired.clear();
+    mdc::FlCtx ctx = makeStageCtx();
+    StageRig rig(4);
+    ctx.cand_bf_ptr_array = rig.ptrs.data();
+    std::uint32_t idx0[3] = {2, 0, 1};
+    std::uint32_t idx1[3] = {1, 3, 2};
+    ctx.candBuffIndices[0] = idx0;
+    ctx.candBuffIndices[1] = idx1;
+    ctx.candBuffIndices[2] = idx0;
+    ctx.candBuffIndices[3] = idx0;
+    ctx.md_stage_1_count[1] = 3;
+    ctx.target_class = 1;
+    ctx.rateEstPd0FastCoeffEstLevel = 4;
+    ctx.subresStep = 2;
+    ctx.ifs_level = kIfsMds1;
+    ctx.spatialSseLevel = kSsseMds1;
+
+    mdc::PicBuf input{};
+    mdc::mdStage1(&ctx, input, 0);
+
+    CHECK(ctx.mds_do_txs == 0);
+    CHECK(ctx.mds_do_txt == 0);
+    CHECK(ctx.mds_do_spatial_sse == 1);   // SSSE_MDS1 <= SSSE_MDS1
+    CHECK(ctx.mds_fast_coeff_est_level == 1);  // pd_pass 1 -> the pd1 arm
+    CHECK(ctx.mds_subres_step == 2);
+    CHECK(ctx.mds_do_chroma == 0);
+    CHECK(ctx.mds_do_ifs == 1);           // IFS_MDS1
+    CHECK(ctx.mds_do_rdoq == 0);
+    REQUIRE(g_fl_fired.size() == 3);
+    CHECK(g_fl_fired[0] == rig.ptrs[1]);
+    CHECK(g_fl_fired[1] == rig.ptrs[3]);
+    CHECK(g_fl_fired[2] == rig.ptrs[2]);
+}
+
+// trip 34: md_stage_2 (:6985-:7018) - the IFS/MDS1-bypass fold, the inter
+// skip gate, the txt decision per lossless/intra.
+TEST_CASE("l6 mdc mdStage2 staging flags, the inter skip and the txt arm") {
+    mdc::FlCtx ctx = makeStageCtx();
+    StageRig rig(4);
+    ctx.cand_bf_ptr_array = rig.ptrs.data();
+    std::uint32_t idx[2] = {0, 1};
+    ctx.candBuffIndices[1] = idx;
+    ctx.mdStage2Count[1] = 2;
+    ctx.target_class = 1;
+    ctx.subresStep = 3;
+    // Two inter candidates -> both skipped unless IFS/first-ssse applies.
+    rig.cands[0].mode = l16_rdo::NEARESTMV;
+    rig.cands[1].mode = l16_rdo::NEARESTMV;
+    g_fl_fired.clear();
+
+    // No IFS at MDS2 (level IFS_MDS1 + mds1 performed), no first-ssse ->
+    // both inter candidates skipped; zero calls.
+    ctx.ifs_level = kIfsMds1;
+    ctx.spatialSseLevel = kSsseMds1;
+    ctx.pd_pass = 1;
+    mdc::PicBuf input{};
+    mdc::mdStage2(&ctx, input, 0, mdc::MdLosslessSeg{0, nullptr, 0}, 0);
+    CHECK(g_fl_fired.empty());
+    CHECK(ctx.mds_do_ifs == 0);
+    CHECK(ctx.mds_do_txs == 0);
+    CHECK(ctx.mds_do_rdoq == 0);
+    CHECK(ctx.mds_do_spatial_sse == 1);
+    CHECK(ctx.mds_fast_coeff_est_level == 1);
+    CHECK(ctx.mds_subres_step == 0);   // pd1 -> 0
+    CHECK(ctx.mds_do_chroma == 0);
+
+    // IFS_MDS2 -> mds_do_ifs 1: the inter candidates are NOT skipped.
+    ctx.ifs_level = kIfsMds2;
+    g_fl_fired.clear();
+    mdc::mdStage2(&ctx, input, 0, mdc::MdLosslessSeg{0, nullptr, 0}, 0);
+    CHECK(ctx.mds_do_ifs == 1);
+    CHECK(g_fl_fired.size() == 2);
+    // txt: inter candidates -> 0 (the lossless-off arm).
+    CHECK(ctx.mds_do_txt == 0);
+
+    // The lossless arm (CONFIG threaded as 1 per the EMC1 convention)
+    // forces txt 0 even for intra candidates.
+    g_fl_fired.clear();
+    rig.cands[0].mode = l16_rdo::PAETH_PRED;
+    rig.cands[1].mode = l16_rdo::PAETH_PRED;
+    ctx.txtEnabled = 1;
+    std::uint8_t lossless[8] = {0, 0, 0, 1, 0, 0, 0, 0};
+    ctx.ifs_level = kIfsMds2;
+    mdc::mdStage2(&ctx, input, 0, mdc::MdLosslessSeg{1, lossless, 1}, 3);
+    CHECK(ctx.mds_do_txt == 0);
+    CHECK(g_fl_fired.size() == 2);
+
+    // The intra arm: txt = txt_ctrls.enabled (lossless off at segment 0).
+    std::uint8_t losslessOff[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    ctx.ifs_level = kIfsMds2;
+    mdc::mdStage2(&ctx, input, 0, mdc::MdLosslessSeg{1, losslessOff, 1}, 0);
+    CHECK(ctx.mds_do_txt == 1);
+}
+
+// trip 35: md_stage_3 (:7084-:7129) - the three-way IFS fold, the DC
+// palette scale, the ind-uv chroma update and the txt decision.
+TEST_CASE("l6 mdc mdStage3 folds IFS levels and walks the best-candidate array") {
+    mdc::FlCtx ctx = makeStageCtx();
+    StageRig rig(4);
+    ctx.cand_bf_ptr_array = rig.ptrs.data();
+    std::uint8_t losslessOff3[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    std::uint32_t best[3] = {3, 1, 2};
+    ctx.bestCandidateIndexArray = best;
+    ctx.mdStage3Count[1] = 3;
+    ctx.target_class = 1;
+    ctx.txsEnabled = 1;
+    ctx.subresStep = 2;
+    ctx.ifs_level = kIfsMds3;
+    ctx.spatialSseLevel = kSsseMds2;
+    ctx.uv_mode = pipeline::kChromaMode1;  // chroma allowed
+    ctx.scalePalette = 0;
+    ctx.indUvAvail = 0;
+    g_fl_fired.clear();
+
+    // The plain walk: palette colors untouched, 3 calls in best order.
+    std::int32_t paletteColors[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    rig.cands[3].mode = l16_rdo::DC_PRED;
+    rig.cands[3].palette_colors = paletteColors;
+    rig.cands[3].palette_size[0] = 4;
+    rig.cands[3].palette_size[1] = 0;
+    mdc::PicBuf input{};
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    REQUIRE(g_fl_fired.size() == 3);
+    CHECK(g_fl_fired[0] == rig.ptrs[3]);
+    CHECK(g_fl_fired[1] == rig.ptrs[1]);
+    CHECK(g_fl_fired[2] == rig.ptrs[2]);
+    CHECK(ctx.mds_do_txs == 1);
+    CHECK(ctx.mds_do_rdoq == 1);
+    CHECK(ctx.mds_do_spatial_sse == 1);   // SSSE_MDS2 <= SSSE_MDS3
+    CHECK(ctx.mds_fast_coeff_est_level == 1);
+    CHECK(ctx.mds_subres_step == 0);      // pd1 -> 0
+    CHECK(ctx.mds_do_chroma == 1);
+    CHECK(paletteColors[0] == 1);         // scale_palette off
+
+    // The palette scale: scale_palette on + DC + size > 0 -> colors *4.
+    ctx.scalePalette = 1;
+    g_fl_fired.clear();
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(paletteColors[0] == 4);
+    CHECK(paletteColors[3] == 16);
+    CHECK(paletteColors[4] == 5);   // beyond palette_size[0]
+    // The second pass would scale again - reset.
+    ctx.scalePalette = 0;
+    paletteColors[0] = 1;
+    paletteColors[1] = 2;
+    paletteColors[2] = 3;
+    paletteColors[3] = 4;
+
+    // The IFS fold: IFS_MDS1 with both stages bypassed -> mds_do_ifs 1.
+    ctx.ifs_level = kIfsMds1;
+    ctx.performMds1 = 0;
+    ctx.bypassMdStage1 = 1;
+    ctx.bypassMdStage2 = 1;
+    g_fl_fired.clear();
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(ctx.mds_do_ifs == 1);
+    // IFS_MDS1, mds1 performed, stage 1 bypassed but not 2 -> 0.
+    ctx.performMds1 = 1;
+    ctx.bypassMdStage1 = 1;
+    ctx.bypassMdStage2 = 0;
+    g_fl_fired.clear();
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(ctx.mds_do_ifs == 0);
+    // IFS_MDS2 + mds1 performed + stage2 not bypassed -> 0.
+    ctx.ifs_level = kIfsMds2;
+    g_fl_fired.clear();
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(ctx.mds_do_ifs == 0);
+
+    // The ind-uv chroma update arm runs through updateIntraChromaMode.
+    ctx.ifs_level = kIfsMds3;
+    ctx.indUvAvail = 1;
+    ctx.indUvLastMds = 1;
+    g_fl_fired.clear();
+    rig.cands[3].mode = l16_rdo::PAETH_PRED;  // intra
+    rig.cands[3].uv_mode = 0;                  // UV_DC_PRED
+    rig.cands[3].angle_delta_uv = 0;
+    ctx.bestUvMode[l16_rdo::PAETH_PRED] = 1;  // UV_V_PRED
+    ctx.bestUvAngle[l16_rdo::PAETH_PRED] = -1;
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(rig.cands[3].uv_mode == 1);
+    CHECK(rig.cands[3].angle_delta_uv == -1);
+    CHECK(rig.cands[3].transform_type_uv == l16_rdo::getIntraUvTxType(1, entropy::TX_16X16, 1));
+    CHECK(rig.bfs[3].fast_chroma_rate == 7);
+    // Chroma off (uv_mode > CHROMA_MODE_1) -> mds_do_chroma 0.
+    ctx.uv_mode = 2;
+    g_fl_fired.clear();
+    mdc::mdStage3(&ctx, input, 0, 3, mdc::MdLosslessSeg{0, losslessOff3, 0}, 0);
+    CHECK(ctx.mds_do_chroma == 0);
+}
+
+// trip 36: md_stage_3_pd0 + md_stage_3_light_pd1 (:7047-:7082).
+TEST_CASE("l6 mdc mdStage3Pd0/LightPd1 staging") {
+    mdc::FlCtx ctx = makeStageCtx();
+    StageRig rig(2);
+    ctx.cand_bf_ptr_array = rig.ptrs.data();
+    ctx.mds0_best_idx = 1;
+    ctx.subresStep = 2;
+    g_fl_fired.clear();
+
+    // pd0: 32x32 -> subres step 2; the callable fires on ptrs[1].
+    mdc::PicBuf input{};
+    mdc::mdStage3Pd0(&ctx, input, 0, 4);
+    CHECK(ctx.mds_subres_step == 2);
+    REQUIRE(g_fl_fired.size() == 1);
+    CHECK(g_fl_fired[0] == rig.ptrs[1]);
+
+    // pd0 with 8x8: MIN(1, 2) = 1.
+    ctx.geom.bsize = entropy::BLOCK_8X8;
+    ctx.geom.sq_size = 8;
+    ctx.mds_subres_step = 2;
+    g_fl_fired.clear();
+    mdc::mdStage3Pd0(&ctx, input, 0, 4);
+    CHECK(ctx.mds_subres_step == 1);
+    ctx.geom.bsize = entropy::BLOCK_32X32;
+    ctx.geom.sq_size = 32;
+
+    // light pd1: chroma + uv_intra_comp_only + rdoq; the bypass clears.
+    ctx.bypass_encdec = 1;
+    ctx.rdoqSkipUv = 1;
+    ctx.rdoqDctDctOnly = 1;
+    g_fl_fired.clear();
+    mdc::mdStage3LightPd1(&ctx, input, 0);
+    CHECK(ctx.mds_do_chroma == 1);
+    CHECK(ctx.uv_intra_comp_only == 1);
+    CHECK(ctx.rdoqSkipUv == 0);
+    CHECK(ctx.rdoqDctDctOnly == 0);
+    CHECK(ctx.mds_do_rdoq == 1);
+    CHECK(ctx.mds_fast_coeff_est_level == 1);
+    CHECK(ctx.mds_subres_step == 0);
+    REQUIRE(g_fl_fired.size() == 1);
+    CHECK(g_fl_fired[0] == rig.ptrs[1]);
+}
+
+// trip 37: update_intra_chroma_mode (:7020-:7045).
+TEST_CASE("l6 mdc updateIntraChromaMode rewrites the chroma mode for intra-only blocks") {
+    mdc::FlCtx ctx = makeStageCtx();
+    StageRig rig(1);
+    ctx.cand_bf_ptr_array = rig.ptrs.data();
+
+    // Inter -> nothing.
+    rig.cands[0].mode = l16_rdo::NEARESTMV;
+    rig.cands[0].uv_mode = 0;
+    mdc::updateIntraChromaMode(&ctx, &rig.bfs[0]);
+    CHECK(rig.cands[0].uv_mode == 0);
+
+    // sq_size 128 gate.
+    rig.cands[0].mode = l16_rdo::PAETH_PRED;
+    ctx.geom.sq_size = 128;
+    ctx.geom.bsize = entropy::BLOCK_128X128;
+    mdc::updateIntraChromaMode(&ctx, &rig.bfs[0]);
+    CHECK(rig.cands[0].uv_mode == 0);
+    ctx.geom.sq_size = 32;
+    ctx.geom.bsize = entropy::BLOCK_32X32;
+
+    // No uv -> nothing.
+    ctx.has_uv = 0;
+    mdc::updateIntraChromaMode(&ctx, &rig.bfs[0]);
+    CHECK(rig.cands[0].uv_mode == 0);
+    ctx.has_uv = 1;
+
+    // Same mode + angle -> no rewrite, no rate call.
+    rig.cands[0].uv_mode = 1;
+    rig.cands[0].angle_delta_uv = -1;
+    ctx.bestUvMode[l16_rdo::PAETH_PRED] = 1;
+    ctx.bestUvAngle[l16_rdo::PAETH_PRED] = -1;
+    mdc::updateIntraChromaMode(&ctx, &rig.bfs[0]);
+    CHECK(rig.cands[0].uv_mode == 1);
+    CHECK(rig.cands[0].transform_type_uv == 0);  // untouched (zero-init)
+
+    // Different mode -> the rewrite + the derived tx type + the rate.
+    ctx.bestUvMode[l16_rdo::PAETH_PRED] = 2;  // UV_H_PRED
+    mdc::updateIntraChromaMode(&ctx, &rig.bfs[0]);
+    CHECK(rig.cands[0].uv_mode == 2);
+    CHECK(rig.cands[0].angle_delta_uv == -1);
+    CHECK(rig.cands[0].transform_type_uv == l16_rdo::getIntraUvTxType(2, entropy::TX_16X16, 1));
+    CHECK(rig.bfs[0].fast_chroma_rate == 7);
+}
+

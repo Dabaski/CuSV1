@@ -102,6 +102,8 @@ struct MdCand {
     std::uint8_t use_intrabc;       // block_mi.use_intrabc
     std::uint8_t cand_class;        // cand->cand_class
     std::int8_t angle_delta_y;      // block_mi.angle_delta[PLANE_TYPE_Y]
+    std::int8_t angle_delta_uv;     // block_mi.angle_delta[PLANE_TYPE_UV]
+    std::uint8_t uv_mode;           // block_mi.uv_mode (UvPredictionMode)
     std::uint8_t filter_intra_mode; // block_mi.filter_intra_mode (FILTER_INTRA_MODES sentinel = 5)
     std::uint8_t motion_mode;       // block_mi.motion_mode (MotionMode)
     std::uint8_t is_interintra_used;
@@ -111,6 +113,11 @@ struct MdCand {
     std::uint32_t interp_filters;   // block_mi.interp_filters (InterpFilters)
     std::uint32_t mv_as_int[2];     // block_mi.mv[0/1].as_int
     std::uint32_t pred_mv_as_int[2];
+    std::uint8_t transform_type_uv; // cand->transform_type_uv
+    std::uint8_t palette_size[2];   // cand->palette_size (int32 in the ref; the
+                                    // 0/non-0 tests are the only reads here)
+    std::int32_t* palette_colors;   // cand->palette_info->pmi.palette_colors
+                                    // (the A4D md_stage_3 scale walk; null = no palette_info)
 };
 
 // The ModeDecisionCandidateBuffer window. fast_cost/full_cost are the
@@ -299,6 +306,48 @@ struct FlCtx {
     std::uint8_t allow_warped_motion;
     std::uint8_t gm_type_rf0;
     std::uint32_t overlappable_neighbors;
+    // ---------------------------------------------------------------------------
+    // The A4D stage-walk window (md_process.h, the consumed fields).
+    // ---------------------------------------------------------------------------
+    std::uint8_t mds_do_txs;               // ctx->mds_do_txs (written)
+    std::uint8_t mds_do_txt;               // ctx->mds_do_txt (written)
+    std::uint8_t mds_do_spatial_sse;       // ctx->mds_do_spatial_sse (written)
+    std::uint8_t mds_do_rdoq;              // ctx->mds_do_rdoq (written)
+    std::uint8_t mds_fast_coeff_est_level; // ctx->mds_fast_coeff_est_level (written)
+    std::uint8_t spatialSseLevel;          // ctx->spatial_sse_ctrls.level (SpatialSseLevel)
+    std::uint8_t txtEnabled;               // ctx->txt_ctrls.enabled
+    std::uint8_t txsEnabled;               // ctx->txs_ctrls.enabled
+    std::uint8_t performMds1;              // ctx->perform_mds1
+    std::uint8_t bypassMdStage1;           // ctx->bypass_md_stage_1
+    std::uint8_t bypassMdStage2;           // ctx->bypass_md_stage_2
+    std::uint8_t subresStep;               // ctx->subres_ctrls.step
+    std::uint8_t rateEstPd0FastCoeffEstLevel;  // ctx->rate_est_ctrls.pd0_fast_coeff_est_level
+    std::uint32_t* candBuffIndices[kCandClassTotal];  // ctx->cand_buff_indices[class]
+    std::uint32_t* bestCandidateIndexArray;           // ctx->best_candidate_index_array
+    std::uint32_t mdStage2Count[kCandClassTotal];     // ctx->md_stage_2_count
+    std::uint32_t mdStage3Count[kCandClassTotal];     // ctx->md_stage_3_count
+    std::uint8_t indUvAvail;               // ctx->ind_uv_avail
+    std::uint8_t indUvLastMds;             // ctx->uv_ctrls.ind_uv_last_mds
+    std::uint8_t bestUvMode[l16_rdo::MB_MODE_COUNT];  // ctx->best_uv_mode (UvPredictionMode)
+    std::int32_t bestUvAngle[l16_rdo::MB_MODE_COUNT]; // ctx->best_uv_angle
+    std::uint64_t bestUvCost[l16_rdo::MB_MODE_COUNT]; // ctx->best_uv_cost
+    std::uint8_t rdoqSkipUv;               // ctx->rdoq_ctrls.skip_uv
+    std::uint8_t rdoqDctDctOnly;           // ctx->rdoq_ctrls.dct_dct_only
+    std::uint8_t pfShape;                  // ctx->pf_ctrls.pf_shape
+    std::uint8_t scalePalette;             // ctx->scale_palette
+    std::uint8_t reducedTxSet;             // ppcs->frm_hdr.reduced_tx_set
+    // The full-loop entries (the A4D walls threaded as callables - the
+    // predTable/fastCostTable convention). full_loop_core takes the
+    // BlockLocation* flattened to input_origin_index (the A4C fold).
+    using FullLoopFn = void (*)(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                std::uint32_t input_origin_index);
+    using FullLoopPd0Fn = void (*)(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                                   std::uint32_t input_origin_index, std::uint32_t blk_origin_index);
+    using IntraUvFastRateFn = std::uint64_t (*)(FlCtx& ctx, MdCandBf& cand_bf, bool use_accurate_cfl);
+    FullLoopFn fullLoopFn;
+    FullLoopPd0Fn fullLoopPd0Fn;
+    FullLoopFn fullLoopLightPd1Fn;   // full_loop_core_light_pd1 has the same flattened shape
+    IntraUvFastRateFn intraUvFastRateFn;
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =
@@ -691,6 +740,47 @@ using pipeline::kMaxCuCost;
 std::int64_t partitionRateCost(const l16_rdo::MdRateEstimationContext& me, entropy::BlockSize bsize, int mi_row,
                                int mi_col, int cm_mi_rows, int cm_mi_cols, std::uint8_t left_ctx,
                                std::uint8_t above_ctx, l16_rdo::PartitionType p);
+
+// ---------------------------------------------------------------------------
+// The md_stage_1/2/3 family (product_coding_loop.c:6964-:7129).
+// ---------------------------------------------------------------------------
+
+// definitions.h:856-862 IfsLevel + :864-869 SpatialSseLevel.
+enum IfsLevel { IFS_OFF = 0, IFS_MDS0 = 1, IFS_MDS1 = 2, IFS_MDS2 = 3, IFS_MDS3 = 4 };
+enum SpatialSseLevel { SSSE_MDS1 = 0, SSSE_MDS2 = 1, SSSE_MDS3 = 2, SSSE_OFF = 3 };
+
+// The svt_av1_is_lossless_segment inputs (the landed l16 twin threads the
+// CONFIG + frame-header windows as scalars).
+struct MdLosslessSeg {
+    std::uint8_t lossless_cfg;    // CONFIG_ENABLE_LOSSLESS (pinned 0)
+    const std::uint8_t* lossless; // scs->lossless
+    std::uint8_t seg_enabled;     // frm_hdr.segmentation_params.enabled
+};
+
+// product_coding_loop.c:6964-:6983 md_stage_1. The full-loop entry
+// (full_loop_core, :6772) threads as ctx->fullLoopFn (the A4D wall - the
+// TX-search machinery is the named park).
+void mdStage1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:6985-:7018 md_stage_2.
+void mdStage2(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, const MdLosslessSeg& lossless,
+              std::int8_t segment_id);
+
+// product_coding_loop.c:7047-:7061 md_stage_3_pd0. The
+// full_loop_core_pd0 (:5891) entry threads as ctx->fullLoopPd0Fn.
+void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index,
+                 std::uint32_t blk_origin_index);
+
+// product_coding_loop.c:7066-:7082 md_stage_3_light_pd1. The
+// full_loop_core_light_pd1 (:6473) entry threads as ctx->fullLoopLightPd1Fn.
+void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index);
+
+// product_coding_loop.c:7084-:7129 md_stage_3.
+void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, std::uint32_t cand_total_cnt,
+              const MdLosslessSeg& lossless, std::int8_t segment_id);
+
+// product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
+void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf);
 
 // ---------------------------------------------------------------------------
 // The update_skip_nsq family (product_coding_loop.c:9632-:10024 +

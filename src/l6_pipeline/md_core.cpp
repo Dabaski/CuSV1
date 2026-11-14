@@ -231,6 +231,177 @@ static std::int64_t abs64(std::int64_t x) {
     return x < 0 ? -x : x;
 }
 
+// The reference's IMPLIES (definitions.h).
+#define IMPLIES(a, b) (!(a) || (b))
+
+// definitions.h:1595-1597 is_intra_mode (the mdStage2 txt arm; the
+// forward decl - the definition sits beside the fast-loop spans).
+static bool isIntraMode(l16_rdo::PredictionMode mode);
+
+// product_coding_loop.c:6964-:6983 md_stage_1.
+void mdStage1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
+    // Set MD Staging full_loop_core settings
+    ctx->mds_do_txs = false;
+    ctx->mds_do_txt = false;
+
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS1;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = ctx->subresStep;
+    ctx->mds_do_chroma = false;
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS1);
+    ctx->mds_do_rdoq = false;
+    for (std::uint32_t cand_cnt = 0; cand_cnt < ctx->md_stage_1_count[ctx->target_class]; cand_cnt++) {
+        const std::uint32_t cand_bf_index = ctx->candBuffIndices[ctx->target_class][cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_index];
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:6985-:7018 md_stage_2.
+void mdStage2(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, const MdLosslessSeg& lossless,
+              std::int8_t segment_id) {
+    // If IFS is set to MDS1, but MDS1 is bypassed, perform IFS in MDS2 instead. Note if ctx->perform_mds1 is false, MDS2 is also skipped
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS2 ||
+                       (ctx->ifs_level == IFS_MDS1 && (!ctx->performMds1 || ctx->bypassMdStage1)));
+    ctx->mds_do_txs = false;
+    ctx->mds_do_rdoq = false;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS2;
+    // If MDS2 is the first MD stage to use spatial SSE, we must test every candidate (typically
+    // inter candidates are skipped in MDS2 because the features are the same as those used in MDS1.
+    const bool first_ssse_mds = ctx->spatialSseLevel == SSSE_MDS2;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = (ctx->pd_pass == 1) ? 0 : ctx->subresStep;
+    ctx->mds_do_chroma = false;
+    // Set MD Staging full_loop_core settings
+    for (std::uint32_t cand_cnt = 0; cand_cnt < ctx->mdStage2Count[ctx->target_class]; cand_cnt++) {
+        std::uint32_t cand_bf_idx = ctx->candBuffIndices[ctx->target_class][cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_idx];
+        MdCand* cand = cand_bf->cand;
+        // There is no difference between MDS1/MDS2 for inter candidates, so no need to recompute.
+        // If spatial SSE is used in MDS2 (but not MDS1) we must check all candidates, otherwise the inter vs. intra cost
+        // will be inaccurate. If IFS is performed in MDS2, we much test all inter candidates.
+        if (isInterMode(cand->mode) && !ctx->mds_do_ifs && !first_ssse_mds) {
+            continue;
+        }
+        ctx->mds_do_txt = l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless, lossless.seg_enabled,
+                                                     segment_id)
+            ? 0
+            : isIntraMode(cand->mode) ? ctx->txtEnabled : 0;
+
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
+// product_coding_loop.c:7047-:7061 md_stage_3_pd0.
+void mdStage3Pd0(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index,
+                 std::uint32_t blk_origin_index) {
+    MdCandBf* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+
+    // For 8x8 blocks, can't use 4x subsampling b/c no 8x2 transform
+    ctx->mds_subres_step = ctx->geom.sq_size >= 16 ? ctx->subresStep : (1 < ctx->subresStep ? 1 : ctx->subresStep);
+
+    assert(IMPLIES(ctx->mds_subres_step == 2, ctx->geom.sq_size >= 16));
+    assert(IMPLIES(ctx->mds_subres_step == 1, ctx->geom.sq_size >= 8));
+
+    ctx->fullLoopPd0Fn(ctx, cand_bf, input_pic, input_origin_index, blk_origin_index);
+}
+
+// product_coding_loop.c:7066-:7082 md_stage_3_light_pd1.
+void mdStage3LightPd1(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
+    MdCandBf* cand_bf = ctx->cand_bf_ptr_array[ctx->mds0_best_idx];
+
+    // chroma is performed for all blocks b/c LDP1 assumes 4xN/Nx4 blocks are disabled (blk_geom->has_uv assumed true)
+    ctx->mds_do_chroma = true;
+    ctx->uv_intra_comp_only = true;
+    // If EncDec is bypassed, disable features affecting the TX that are usually disabled in EncDec
+    if (ctx->bypass_encdec) {
+        ctx->rdoqSkipUv = 0;
+        ctx->rdoqDctDctOnly = 0;
+    }
+    ctx->mds_do_rdoq = true;
+    ctx->mds_fast_coeff_est_level = 1;
+    ctx->mds_subres_step = 0;
+    ctx->fullLoopLightPd1Fn(ctx, cand_bf, input_pic, input_origin_index);
+}
+
+// product_coding_loop.c:7020-:7045 update_intra_chroma_mode.
+void updateIntraChromaMode(FlCtx* ctx, MdCandBf* cand_bf) {
+    MdCand* cand = cand_bf->cand;
+    const std::uint8_t is_inter = (isInterMode(cand->mode) || cand->use_intrabc);
+    if (!is_inter && ctx->geom.sq_size < 128 && ctx->has_uv) {
+        // If palette is used for the chroma mode (currently not supported) the intra_chroma_mode must be UV_DC_PRED
+        assert(cand->palette_colors == nullptr || cand->palette_size[1] == 0);
+
+        const std::uint8_t intra_chroma_mode = ctx->bestUvMode[cand->mode];
+        const std::int32_t angle_delta = ctx->bestUvAngle[cand->mode];
+
+        if (cand->uv_mode != intra_chroma_mode || cand->angle_delta_uv != static_cast<std::int8_t>(angle_delta)) {
+            // Update intra_chroma_mode
+            cand->uv_mode = intra_chroma_mode;
+            cand->angle_delta_uv = static_cast<std::int8_t>(angle_delta);
+
+            // Update transform_type_uv
+            const entropy::TxSize tx_size_uv =
+                pipeline::av1GetMaxUvTxsize(ctx->geom.bsize, 1, 1);
+            cand->transform_type_uv = static_cast<std::uint8_t>(
+                l16_rdo::getIntraUvTxType(cand->uv_mode, tx_size_uv, ctx->reducedTxSet));
+
+            // Update fast_chroma_rate
+            cand_bf->fast_chroma_rate = ctx->intraUvFastRateFn(*ctx, *cand_bf, true);
+        }
+    }
+}
+
+// product_coding_loop.c:7084-:7129 md_stage_3.
+void mdStage3(FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index, std::uint32_t cand_total_cnt,
+              const MdLosslessSeg& lossless, std::int8_t segment_id) {
+    // If EncDec is bypassed, disable features affecting the TX that are usually disabled in EncDec
+    if (ctx->bypass_encdec && ctx->pd_pass == 1) {
+        ctx->pfShape = 0 /* DEFAULT_SHAPE */;
+        ctx->rdoqSkipUv = 0;
+        ctx->rdoqDctDctOnly = 0;
+    }
+
+    // If IFS is set to a previous MD stage, but that MD stage is bypassed, perform IFS in MDS3 instead
+    ctx->mds_do_ifs = (ctx->ifs_level == IFS_MDS3 ||
+                       (ctx->ifs_level == IFS_MDS1 &&
+                        (!ctx->performMds1 || (ctx->bypassMdStage1 && ctx->bypassMdStage2))) ||
+                       (ctx->ifs_level == IFS_MDS2 && (!ctx->performMds1 || ctx->bypassMdStage2)));
+    ctx->mds_do_txs = ctx->txsEnabled;
+    ctx->mds_do_rdoq = true;
+    ctx->mds_do_spatial_sse = ctx->spatialSseLevel <= SSSE_MDS3;
+    ctx->mds_fast_coeff_est_level = (ctx->pd_pass == 1) ? 1 : ctx->rateEstPd0FastCoeffEstLevel;
+    ctx->mds_subres_step = (ctx->pd_pass == 1) ? 0 : ctx->subresStep;
+    ctx->mds_do_chroma = (ctx->has_uv && ctx->uv_mode <= kChromaMode1) ? true : false;
+    for (std::uint32_t cand_cnt = 0; cand_cnt < cand_total_cnt; cand_cnt++) {
+        std::uint32_t cand_bf_index = ctx->bestCandidateIndexArray[cand_cnt];
+        MdCandBf* cand_bf = ctx->cand_bf_ptr_array[cand_bf_index];
+        MdCand* cand = cand_bf->cand;
+        if (cand_bf->cand->mode == l16_rdo::DC_PRED) {
+            if (ctx->scalePalette) {
+                if (cand->palette_colors != nullptr && cand->palette_size[0] > 0) {
+                    // if MD is done on 8bit( when HBD is 0 and bypass encdec is ON)
+                    // Scale  palette colors to 10bit
+                    for (std::uint8_t col = 0; col < cand->palette_size[0]; col++) {
+                        cand->palette_colors[col] *= 4;
+                    }
+                }
+            }
+        }
+        ctx->mds_do_txt =
+            l16_rdo::isLosslessSegment(lossless.lossless_cfg, lossless.lossless, lossless.seg_enabled, segment_id)
+                ? 0
+                : ctx->txtEnabled;
+
+        // If independent chroma search was performed before the last MD stage, update the chroma data
+        if (ctx->indUvAvail && ctx->indUvLastMds) {
+            updateIntraChromaMode(ctx, cand_bf);
+        }
+
+        ctx->fullLoopFn(ctx, cand_bf, input_pic, input_origin_index);
+    }
+}
+
 // product_coding_loop.c:9771-:9895 update_skip_nsq_based_on_sq_recon_dist.
 bool updateSkipNsqBasedOnSqReconDist(const NsqSkipCtx& ctx, const NsqTree& tree, const NsqCtrls& ctrls) {
     std::uint32_t max_part0_to_part1_dev = ctrls.max_part0_to_part1_dev;
