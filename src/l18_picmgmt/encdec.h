@@ -296,6 +296,58 @@ struct RestResults {
     std::uint16_t tile_index;
 };
 
+// ---------------------------------------------------------------------------
+// enc_dec_process.c: the SSIM/SSE quality arithmetic (the file's own copies;
+// svt_aom_similarity itself landed in l16_rdo/md_slices as MD1's charge -
+// this file's span re-lands it here with the named deviation that the
+// arithmetic is duplicated in-tree, the SYM1 precedent).
+// ---------------------------------------------------------------------------
+
+// svt_aom_ssim_parms_8x8_c (enc_dec_process.c:607-619): the five 8x8-window
+// sums over the strided uint8 planes.
+void ssimParms8x8(const std::uint8_t* s, int sp, const std::uint8_t* r, int rp, std::uint32_t* sum_s,
+                  std::uint32_t* sum_r, std::uint32_t* sum_sq_s, std::uint32_t* sum_sq_r, std::uint32_t* sum_sxr);
+
+// svt_aom_highbd_ssim_parms_8x8_c (enc_dec_process.c:621-:636): the hbd
+// twins. The uint16 planes alias through the uint8-typed parameters (the
+// svt_aom_ssim_calculations call sites cast at :867-:889, the l17 sseHighbd
+// aliasing deviation).
+void ssimParms8x8Highbd(const std::uint8_t* s, int sp, const std::uint8_t* sinc, int spinc, const std::uint16_t* r,
+                        int rp, std::uint32_t* sum_s, std::uint32_t* sum_r, std::uint32_t* sum_sq_s,
+                        std::uint32_t* sum_sq_r, std::uint32_t* sum_sxr);
+
+// svt_aom_similarity (enc_dec_process.c:645-671) + the cc ladder
+// (:638-:643, verbatim values). DEVIATION (named): this arithmetic landed
+// in l16_rdo/md_slices as MD1's charge (enc_dec_process.c:638-:671 was
+// quoted there); the l18 link wall duplicates it here (the SYM1
+// precedent) so the file's own span is self-contained.
+double similarity(std::uint32_t sum_s, std::uint32_t sum_r, std::uint32_t sum_sq_s, std::uint32_t sum_sq_r,
+                  std::uint32_t sum_sxr, int count, std::uint32_t bd);
+
+// ssim_8x8 (enc_dec_process.c:673-:677) + highbd_ssim_8x8 (:679-:690): the
+// per-window compositions (parms + similarity, the hbd twin shifting the
+// sums by shift and 2*shift).
+double ssim8x8(const std::uint8_t* s, int sp, const std::uint8_t* r, int rp);
+double highbdSsim8x8(const std::uint8_t* s, int sp, const std::uint8_t* sinc, int spinc, const std::uint16_t* r,
+                     int rp, std::uint32_t bd, std::uint32_t shift);
+
+// aom_ssim2 (enc_dec_process.c:692-:717) + aom_highbd_ssim2 (:719-:744):
+// the 8x8 moving window on the 4x4 grid; NAN when width <= 8 or height <= 8.
+double aomSsim2(const std::uint8_t* img1, int stride_img1, const std::uint8_t* img2, int stride_img2, int width,
+                int height);
+double aomHighbdSsim2(const std::uint8_t* img1, int stride_img1, const std::uint8_t* img1inc, int stride_img1inc,
+                      const std::uint16_t* img2, int stride_img2, int width, int height, std::uint32_t bd,
+                      std::uint32_t shift);
+
+// get_sse_10bit (enc_dec_process.c:909-:924).
+std::int64_t getSse10bit(const std::uint8_t* a_hi, std::int32_t a_hi_stride, const std::uint8_t* a_lo,
+                         std::int32_t a_lo_stride, const std::uint16_t* b, std::int32_t b_stride, std::int32_t width,
+                         std::int32_t height);
+
+
+
+
+
 
 
 

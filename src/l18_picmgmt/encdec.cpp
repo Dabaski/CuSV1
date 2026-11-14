@@ -1,10 +1,18 @@
 // l18_picmgmt - the enc_dec_segments.c spans (A10Q).
 #include "encdec.h"
 
+#include <cassert>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 
 namespace l18_picmgmt {
+
+// SQR (utility.h:107): ((x) * (x)); get_sse_10bit's diff promotes to int64
+// at the accumulator (the A6 picops shift-free int64 SQR convention).
+inline std::int64_t SQR(std::int32_t x) {
+    return static_cast<std::int64_t>(x) * static_cast<std::int64_t>(x);
+}
 
 // enc_dec_segments_dctor (enc_dec_segments.c:17-34). EB_FREE_ARRAY nulls the
 // pointer after free (svt_malloc.h:205-:212), so the reference's duplicated
@@ -374,6 +382,163 @@ void resetEncDec(ResetEncDecCarrier* c, std::uint32_t segment_index) {
             }
         }
     }
+}
+
+// svt_aom_ssim_parms_8x8_c (enc_dec_process.c:607-619).
+void ssimParms8x8(const std::uint8_t* s, int sp, const std::uint8_t* r, int rp, std::uint32_t* sum_s,
+                  std::uint32_t* sum_r, std::uint32_t* sum_sq_s, std::uint32_t* sum_sq_r,
+                  std::uint32_t* sum_sxr) {
+    int i, j;
+    for (i = 0; i < 8; i++, s += sp, r += rp) {
+        for (j = 0; j < 8; j++) {
+            *sum_s += s[j];
+            *sum_r += r[j];
+            *sum_sq_s += s[j] * s[j];
+            *sum_sq_r += r[j] * r[j];
+            *sum_sxr += s[j] * r[j];
+        }
+    }
+}
+
+// svt_aom_highbd_ssim_parms_8x8_c (enc_dec_process.c:621-:636).
+void ssimParms8x8Highbd(const std::uint8_t* s, int sp, const std::uint8_t* sinc, int spinc, const std::uint16_t* r,
+                        int rp, std::uint32_t* sum_s, std::uint32_t* sum_r, std::uint32_t* sum_sq_s,
+                        std::uint32_t* sum_sq_r, std::uint32_t* sum_sxr) {
+    int i, j;
+    uint32_t ss;
+    for (i = 0; i < 8; i++, s += sp, sinc += spinc, r += rp) {
+        for (j = 0; j < 8; j++) {
+            ss = (int64_t)(s[j] << 2) + ((sinc[j] >> 6) & 0x3);
+            *sum_s += ss;
+            *sum_r += r[j];
+            *sum_sq_s += ss * ss;
+            *sum_sq_r += r[j] * r[j];
+            *sum_sxr += ss * r[j];
+        }
+    }
+}
+
+// svt_aom_similarity (enc_dec_process.c:638-:671), the cc ladder verbatim.
+double similarity(std::uint32_t sum_s, std::uint32_t sum_r, std::uint32_t sum_sq_s, std::uint32_t sum_sq_r,
+                  std::uint32_t sum_sxr, int count, std::uint32_t bd) {
+    double  ssim_n, ssim_d;
+    int64_t c1, c2;
+
+    if (bd == 8) {
+        // scale the constants by number of pixels
+        c1 = (26634LL * count * count) >> 12;
+        c2 = (239708LL * count * count) >> 12;
+    } else if (bd == 10) {
+        c1 = (428658LL * count * count) >> 12;
+        c2 = (3857925LL * count * count) >> 12;
+    } else if (bd == 12) {
+        c1 = (6868593LL * count * count) >> 12;
+        c2 = (61817334LL * count * count) >> 12;
+    } else {
+        c1 = c2 = 0;
+        assert(0);
+    }
+
+    ssim_n = (2.0 * sum_s * sum_r + c1) * (2.0 * count * sum_sxr - 2.0 * sum_s * sum_r + c2);
+
+    ssim_d = ((double)sum_s * sum_s + (double)sum_r * sum_r + c1) *
+        ((double)count * sum_sq_s - (double)sum_s * sum_s + (double)count * sum_sq_r - (double)sum_r * sum_r + c2);
+
+    return ssim_n / ssim_d;
+}
+
+// ssim_8x8 (enc_dec_process.c:673-:677).
+double ssim8x8(const std::uint8_t* s, int sp, const std::uint8_t* r, int rp) {
+    uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+    ssimParms8x8(s, sp, r, rp, &sum_s, &sum_r, &sum_sq_s, &sum_sq_r, &sum_sxr);
+    return similarity(sum_s, sum_r, sum_sq_s, sum_sq_r, sum_sxr, 64, 8);
+}
+
+// highbd_ssim_8x8 (enc_dec_process.c:679-:690).
+double highbdSsim8x8(const std::uint8_t* s, int sp, const std::uint8_t* sinc, int spinc, const std::uint16_t* r,
+                     int rp, uint32_t bd, uint32_t shift) {
+    uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+    ssimParms8x8Highbd(s, sp, sinc, spinc, r, rp, &sum_s, &sum_r, &sum_sq_s, &sum_sq_r, &sum_sxr);
+    return similarity(sum_s >> shift,
+                      sum_r >> shift,
+                      sum_sq_s >> (2 * shift),
+                      sum_sq_r >> (2 * shift),
+                      sum_sxr >> (2 * shift),
+                      64,
+                      bd);
+}
+
+// aom_ssim2 (enc_dec_process.c:692-:717): the 8x8 moving window with starting
+// locations on the 4x4 pixel grid.
+double aomSsim2(const std::uint8_t* img1, int stride_img1, const std::uint8_t* img2, int stride_img2, int width,
+                int height) {
+    int    i, j;
+    int    samples    = 0;
+    double ssim_total = 0;
+
+    // region too small to compute meaningful SSIM score
+    if (width <= 8 || height <= 8) {
+        return NAN;
+    }
+
+    // sample point start with each 4x4 location
+    for (i = 0; i <= height - 8; i += 4, img1 += stride_img1 * 4, img2 += stride_img2 * 4) {
+        for (j = 0; j <= width - 8; j += 4) {
+            double v = ssim8x8(img1 + j, stride_img1, img2 + j, stride_img2);
+            ssim_total += v;
+            samples++;
+        }
+    }
+    assert(samples > 0);
+    ssim_total /= samples;
+    return ssim_total;
+}
+
+// aom_highbd_ssim2 (enc_dec_process.c:719-:744).
+double aomHighbdSsim2(const std::uint8_t* img1, int stride_img1, const std::uint8_t* img1inc, int stride_img1inc,
+                      const std::uint16_t* img2, int stride_img2, int width, int height, uint32_t bd,
+                      uint32_t shift) {
+    int    i, j;
+    int    samples    = 0;
+    double ssim_total = 0;
+
+    // region too small to compute meaningful SSIM score
+    if (width <= 8 || height <= 8) {
+        return NAN;
+    }
+
+    // sample point start with each 4x4 location
+    for (i = 0; i <= height - 8;
+         i += 4, img1 += stride_img1 * 4, img1inc += stride_img1inc * 4, img2 += stride_img2 * 4) {
+        for (j = 0; j <= width - 8; j += 4) {
+            double v = highbdSsim8x8(
+                (img1 + j), stride_img1, (img1inc + j), stride_img1inc, (img2 + j), stride_img2, bd, shift);
+            ssim_total += v;
+            samples++;
+        }
+    }
+    assert(samples > 0);
+    ssim_total /= samples;
+    return ssim_total;
+}
+
+// get_sse_10bit (enc_dec_process.c:909-:924).
+std::int64_t getSse10bit(const std::uint8_t* a_hi, std::int32_t a_hi_stride, const std::uint8_t* a_lo,
+                         std::int32_t a_lo_stride, const std::uint16_t* b, std::int32_t b_stride, std::int32_t width,
+                         std::int32_t height) {
+    int64_t sse = 0;
+
+    for (int j = 0; j < height; ++j) {
+        for (int i = 0; i < width; ++i) {
+            sse += SQR(((a_hi[i] << 2) | (a_lo[i] >> 6)) - b[i]);
+        }
+
+        a_hi += a_hi_stride;
+        a_lo += a_lo_stride;
+        b += b_stride;
+    }
+
+    return sse;
 }
 
 } // namespace l18_picmgmt

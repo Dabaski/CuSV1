@@ -651,6 +651,315 @@ TEST_CASE("encdec resetEncDec threads the lambda hook and walks the tile group")
     }
 }
 
+// 1:1 target: svt_aom_ssim_parms_8x8_c (enc_dec_process.c:607-619): the five
+// 8x8-window sums (sum_s, sum_r, sum_sq_s, sum_sq_r, sum_sxr) accumulated
+// into caller-owned counters over the strided uint8 planes.
+TEST_CASE("encdec ssimParms8x8 accumulates the five window sums") {
+    std::uint8_t s[64], r[64];
+    for (int i = 0; i < 64; ++i) {
+        s[i] = static_cast<std::uint8_t>(i * 3 + 1);
+        r[i] = static_cast<std::uint8_t>(i * 2 + 7);
+    }
+    // Independent oracle: direct elementwise sums over the same fixture.
+    std::uint32_t os = 0, orr = 0, oss = 0, osr = 0, osxr = 0;
+    for (int i = 0; i < 64; ++i) {
+        os += s[i];
+        orr += r[i];
+        oss += s[i] * s[i];
+        osr += r[i] * r[i];
+        osxr += s[i] * r[i];
+    }
+
+    std::uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+    l18_picmgmt::ssimParms8x8(s, 8, r, 8, &sum_s, &sum_r, &sum_sq_s, &sum_sq_r, &sum_sxr);
+    CHECK(sum_s == os);
+    CHECK(sum_r == orr);
+    CHECK(sum_sq_s == oss);
+    CHECK(sum_sq_r == osr);
+    CHECK(sum_sxr == osxr);
+
+    // The stride path: two side-by-side 8x8 windows sharing a row stride of
+    // 16 -> only the first half of each row participates.
+    std::uint8_t s2[128], r2[128];
+    for (int i = 0; i < 128; ++i) {
+        s2[i] = static_cast<std::uint8_t>(i);
+        r2[i] = static_cast<std::uint8_t>(255 - i);
+    }
+    std::uint32_t os2 = 0, or2 = 0, oss2 = 0, osr2 = 0, osxr2 = 0;
+    for (int row = 0; row < 8; ++row) {
+        for (int col = 0; col < 8; ++col) {
+            const std::uint8_t sv = s2[row * 16 + col];
+            const std::uint8_t rv = r2[row * 16 + col];
+            os2 += sv;
+            or2 += rv;
+            oss2 += sv * sv;
+            osr2 += rv * rv;
+            osxr2 += sv * rv;
+        }
+    }
+    std::uint32_t s2_s = 0, s2_r = 0, s2_ss = 0, s2_sr = 0, s2_sxr = 0;
+    l18_picmgmt::ssimParms8x8(s2, 16, r2, 16, &s2_s, &s2_r, &s2_ss, &s2_sr, &s2_sxr);
+    CHECK(s2_s == os2);
+    CHECK(s2_r == or2);
+    CHECK(s2_ss == oss2);
+    CHECK(s2_sr == osr2);
+    CHECK(s2_sxr == osxr2);
+
+    // Pre-seeded counters accumulate on top (the reference passes nonzero
+    // sums across windows in svt_aom_ssim_calculations' reuse? no - fresh
+    // per window; the accumulate-on-top behavior is still the code's).
+    std::uint32_t pre_s = 100;
+    l18_picmgmt::ssimParms8x8(s, 8, r, 8, &pre_s, &sum_r, &sum_sq_s, &sum_sq_r, &sum_sxr);
+    CHECK(pre_s == 100 + os);
+}
+
+// 1:1 target: svt_aom_highbd_ssim_parms_8x8_c (enc_dec_process.c:621-:636).
+// The hbd SOURCE plane is split across two 8-bit planes: the MSBs in s and
+// the packed 2-bit LSBs in sinc; ss = (s[j] << 2) + ((sinc[j] >> 6) & 3)
+// reconstructs the 10-bit sample. The REFERENCE plane r is uint16 (in the
+// uint8-typed signature per the l17 sseHighbd aliasing deviation).
+TEST_CASE("encdec ssimParms8x8Highbd reconstructs the split 10-bit source") {
+    std::uint8_t s_ms[64], s_ls[64];
+    std::uint16_t r10[64];
+    std::uint32_t os = 0, orr = 0, oss = 0, osr = 0, osxr = 0;
+    for (int i = 0; i < 64; ++i) {
+        const std::uint32_t v10 = static_cast<std::uint32_t>(i * 13 + 5) & 0x3FF;
+        s_ms[i] = static_cast<std::uint8_t>(v10 >> 2);
+        s_ls[i] = static_cast<std::uint8_t>((v10 & 3) << 6); // LSBs in bits 7-6
+        r10[i] = static_cast<std::uint16_t>((i * 7 + 3) & 0x3FF);
+        const std::uint32_t ss = (s_ms[i] << 2) + ((s_ls[i] >> 6) & 3);
+        os += ss;
+        orr += r10[i];
+        oss += ss * ss;
+        osr += r10[i] * r10[i];
+        osxr += ss * r10[i];
+    }
+    std::uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+    l18_picmgmt::ssimParms8x8Highbd(s_ms, 8, s_ls, 8, r10, 8, &sum_s, &sum_r, &sum_sq_s, &sum_sq_r, &sum_sxr);
+    CHECK(sum_s == os);
+    CHECK(sum_r == orr);
+    CHECK(sum_sq_s == oss);
+    CHECK(sum_sq_r == osr);
+    CHECK(sum_sxr == osxr);
+}
+
+// 1:1 target: svt_aom_similarity (enc_dec_process.c:645-671). The cc
+// constants (638-643) are the bd ladder: cc1/cc2 at 8, cc1_10/cc2_10 at 10,
+// cc1_12/cc2_12 at 12, scaled by count*count >> 12; then
+//   n = (2*s*r + c1) * (2*count*sxr - 2*s*r + c2)
+//   d = (s^2 + r^2 + c1) * (count*ss - s^2 + count*sr - r^2 + c2)
+// Hand-derived fact: two identical flat planes at bd 8 give SSIM 1.0
+// exactly (numerator == denominator).
+TEST_CASE("encdec similarity is 1.0 for identical flat windows and matches the cc ladder") {
+    // Flat 255 vs flat 255, count 64: sums s = r = 64*255, sq = 64*255^2,
+    // sxr = 64*255^2.
+    const std::uint32_t s = 64u * 255u, r = 64u * 255u;
+    const std::uint32_t ss = 64u * 255u * 255u, rr = 64u * 255u * 255u;
+    const std::uint32_t sxr = 64u * 255u * 255u;
+    const double v8 = l18_picmgmt::similarity(s, r, ss, rr, sxr, 64, 8);
+    CHECK(v8 == 1.0);
+
+    // Hand-derived for a nontrivial window (bd 8, count 64):
+    // s = 128, r = 64, sq_s = 512, sq_r = 128, sxr = 256.
+    const std::uint32_t hs = 128, hr = 64, hss = 512, hrr = 128, hsxr = 256;
+    // c1 = (26634 * 64 * 64) >> 12 = 26634
+    // c2 = (239708 * 64 * 64) >> 12 = 239708
+    // n = (2*128*64 + 26634) * (2*64*256 - 2*128*64 + 239708)
+    //   = (16384 + 26634) * (32768 - 16384 + 239708) = 43018 * 256092
+    // d = (128^2 + 64^2 + 26634) * (64*512 - 128^2 + 64*128 - 64^2 + 239708)
+    //   = (16384 + 4096 + 26634) * (20480 + 239708) = 47114 * 260188
+    const double expect = (43018.0 * 256092.0) / (47114.0 * 260188.0);
+    const double v = l18_picmgmt::similarity(hs, hr, hss, hrr, hsxr, 64, 8);
+    CHECK(v == expect);
+
+    // The bd 10 and bd 12 constants are distinct: a flat window scores 1.0
+    // at every bd, but the intermediate differs - pin bd 10 with a hand
+    // value too:
+    // c1_10 = (428658 * 64^2) >> 12 = 428658, c2_10 = 3857925.
+    const double v10 = l18_picmgmt::similarity(hs, hr, hss, hrr, hsxr, 64, 10);
+    const double expect10 = (2.0 * hs * hr + 428658.0) *
+        (2.0 * 64 * hsxr - 2.0 * hs * hr + 3857925.0);
+    const double den10 = (1.0 * hs * hs + 1.0 * hr * hr + 428658.0) *
+        (1.0 * 64 * hss - 1.0 * hs * hs + 1.0 * 64 * hrr - 1.0 * hr * hr + 3857925.0);
+    CHECK(v10 == expect10 / den10);
+}
+
+// 1:1 target: aom_ssim2 (enc_dec_process.c:692-:717): the 8x8 moving window
+// with start locations on the 4x4 grid; regions too small (<= 8 in either
+// dimension) return NaN; the windows average.
+//
+// Independent oracle: the per-window SSIM recomputed from the fixture with
+// the landed ssimParms8x8 + similarity (both independently pinned above) and
+// the same 4x4-grid walk written in the test.
+TEST_CASE("encdec aomSsim2 walks the 4x4 window grid and averages") {
+    // 16x16 planes -> 3x3 = 9 windows (starts 0,4,8).
+    const int W = 16, H = 16;
+    std::uint8_t img1[16 * 16], img2[16 * 16];
+    for (int i = 0; i < W * H; ++i) {
+        img1[i] = static_cast<std::uint8_t>((i * 11 + 3) & 0xFF);
+        img2[i] = static_cast<std::uint8_t>((i * 5 + 30) & 0xFF);
+    }
+    double total = 0;
+    int samples = 0;
+    for (int i = 0; i <= H - 8; i += 4) {
+        for (int j = 0; j <= W - 8; j += 4) {
+            std::uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::uint8_t sv = img1[(i + y) * W + (j + x)];
+                    const std::uint8_t rv = img2[(i + y) * W + (j + x)];
+                    sum_s += sv;
+                    sum_r += rv;
+                    sum_sq_s += sv * sv;
+                    sum_sq_r += rv * rv;
+                    sum_sxr += sv * rv;
+                }
+            }
+            total += l18_picmgmt::similarity(sum_s, sum_r, sum_sq_s, sum_sq_r, sum_sxr, 64, 8);
+            ++samples;
+        }
+    }
+    const double expect = total / samples;
+
+    const double v = l18_picmgmt::aomSsim2(img1, W, img2, W, W, H);
+    CHECK(v == expect);
+
+    // Too-small regions return NaN.
+    std::uint8_t small[9 * 9];
+    std::memset(small, 7, sizeof(small));
+    const double nan8 = l18_picmgmt::aomSsim2(small, 9, small, 9, 9, 8);
+    CHECK(nan8 != nan8); // NaN
+    const double nan8b = l18_picmgmt::aomSsim2(small, 9, small, 9, 8, 9);
+    CHECK(nan8b != nan8b);
+
+    // The guard is inclusive at 8: an exact 8x8 region is "too small".
+    std::uint8_t f8[64];
+    std::memset(f8, 200, sizeof(f8));
+    CHECK(l18_picmgmt::aomSsim2(f8, 8, f8, 8, 8, 8) != l18_picmgmt::aomSsim2(f8, 8, f8, 8, 8, 8)); // NaN
+    // The smallest allowed region is 9x9: one window, flat planes -> 1.0.
+    std::uint8_t f9[81];
+    std::memset(f9, 200, sizeof(f9));
+    CHECK(l18_picmgmt::aomSsim2(f9, 9, f9, 9, 9, 9) == 1.0);
+}
+
+// 1:1 target: aom_highbd_ssim2 (enc_dec_process.c:719-:744): the hbd twin -
+// the split source (MSB plane + packed-LSB plane) vs the uint16 reference;
+// the per-window sums shift by bd before similarity.
+TEST_CASE("encdec aomHighbdSsim2 walks the hbd window grid") {
+    const int W = 16, H = 16;
+    std::uint8_t img1_ms[16 * 16], img1_ls[16 * 16];
+    std::uint16_t img2[16 * 16];
+    for (int i = 0; i < W * H; ++i) {
+        const std::uint32_t v10 = (i * 37 + 11) & 0x3FF;
+        img1_ms[i] = static_cast<std::uint8_t>(v10 >> 2);
+        img1_ls[i] = static_cast<std::uint8_t>((v10 & 3) << 6);
+        img2[i] = static_cast<std::uint16_t>((i * 53 + 400) & 0x3FF);
+    }
+    double total = 0;
+    int samples = 0;
+    for (int i = 0; i <= H - 8; i += 4) {
+        for (int j = 0; j <= W - 8; j += 4) {
+            std::uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::uint32_t ss = (img1_ms[(i + y) * W + (j + x)] << 2) +
+                        ((img1_ls[(i + y) * W + (j + x)] >> 6) & 3);
+                    const std::uint32_t rv = img2[(i + y) * W + (j + x)];
+                    sum_s += ss;
+                    sum_r += rv;
+                    sum_sq_s += ss * ss;
+                    sum_sq_r += rv * rv;
+                    sum_sxr += ss * rv;
+                }
+            }
+            // highbd_ssim_8x8 shifts the sums by shift (0 here) before
+            // similarity(bd = 10).
+            total += l18_picmgmt::similarity(sum_s, sum_r, sum_sq_s, sum_sq_r, sum_sxr, 64, 10);
+            ++samples;
+        }
+    }
+    const double expect = total / samples;
+
+    const double v = l18_picmgmt::aomHighbdSsim2(img1_ms, W, img1_ls, W, img2, W, W, H, 10, 0);
+    CHECK(v == expect);
+
+    // shift = 2: the sums shift right by 2 (and sq by 4) before similarity.
+    total = 0;
+    samples = 0;
+    for (int i = 0; i <= H - 8; i += 4) {
+        for (int j = 0; j <= W - 8; j += 4) {
+            std::uint32_t sum_s = 0, sum_r = 0, sum_sq_s = 0, sum_sq_r = 0, sum_sxr = 0;
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::uint32_t ss = (img1_ms[(i + y) * W + (j + x)] << 2) +
+                        ((img1_ls[(i + y) * W + (j + x)] >> 6) & 3);
+                    const std::uint32_t rv = img2[(i + y) * W + (j + x)];
+                    sum_s += ss;
+                    sum_r += rv;
+                    sum_sq_s += ss * ss;
+                    sum_sq_r += rv * rv;
+                    sum_sxr += ss * rv;
+                }
+            }
+            total += l18_picmgmt::similarity(sum_s >> 2, sum_r >> 2, sum_sq_s >> 4, sum_sq_r >> 4, sum_sxr >> 4, 64, 10);
+            ++samples;
+        }
+    }
+    const double vShift = l18_picmgmt::aomHighbdSsim2(img1_ms, W, img1_ls, W, img2, W, W, H, 10, 2);
+    CHECK(vShift == total / samples);
+
+    // Too-small region: NaN.
+    std::uint8_t ms9[9 * 9], ls9[9 * 9];
+    std::memset(ms9, 1, sizeof(ms9));
+    std::memset(ls9, 0, sizeof(ls9));
+    std::uint16_t r9[9 * 9];
+    std::memset(r9, 0, sizeof(r9));
+    const double n = l18_picmgmt::aomHighbdSsim2(ms9, 9, ls9, 9, r9, 9, 8, 9, 10, 0);
+    CHECK(n != n);
+}
+
+// 1:1 target: get_sse_10bit (enc_dec_process.c:909-:924): the SSE between a
+// packed 10-bit source split across two 8-bit planes ((hi << 2) | (lo >> 6))
+// and a uint16 reference plane, over width x height with strides.
+TEST_CASE("encdec getSse10bit accumulates the split-plane SSE") {
+    const int W = 13, H = 7;
+    std::uint8_t hi[W * H], lo[W * H];
+    std::uint16_t b[W * H];
+    std::int64_t expect = 0;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const int idx = y * W + x;
+            const std::uint32_t v10 = (idx * 97 + 12) & 0x3FF;
+            hi[idx] = static_cast<std::uint8_t>(v10 >> 2);
+            lo[idx] = static_cast<std::uint8_t>((v10 & 3) << 6);
+            b[idx] = static_cast<std::uint16_t>((idx * 31) & 0x3FF);
+            const std::int32_t recon = (hi[idx] << 2) | (lo[idx] >> 6);
+            const std::int32_t diff = recon - b[idx];
+            expect += static_cast<std::int64_t>(diff) * diff;
+        }
+    }
+    CHECK(l18_picmgmt::getSse10bit(hi, W, lo, W, b, W, W, H) == expect);
+
+    // The stride path: a wider row, only the first W columns sampled.
+    std::uint8_t hi2[20 * 7], lo2[20 * 7];
+    std::uint16_t b2[20 * 7];
+    for (int i = 0; i < 20 * 7; ++i) {
+        hi2[i] = static_cast<std::uint8_t>(i);
+        lo2[i] = static_cast<std::uint8_t>(0);
+        b2[i] = static_cast<std::uint16_t>(1000 + i);
+    }
+    std::int64_t expect2 = 0;
+    for (int y = 0; y < 7; ++y) {
+        for (int x = 0; x < 10; ++x) {
+            const int idx = y * 20 + x;
+            const std::int32_t recon = (hi2[idx] << 2) | (lo2[idx] >> 6);
+            const std::int32_t diff = recon - b2[idx];
+            expect2 += static_cast<std::int64_t>(diff) * diff;
+        }
+    }
+    CHECK(l18_picmgmt::getSse10bit(hi2, 20, lo2, 20, b2, 20, 10, 7) == expect2);
+}
+
 
 
 // 1:1 target: the start-array walk (enc_dec_segments.c:84-105). For every SB
