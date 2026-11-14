@@ -1301,3 +1301,147 @@ TEST_CASE("searchNorestoreSeg and Finish accumulate") {
     CHECK(rusi[1].sse[0] == 500);
     CHECK(rsc.sse == 507);
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP5: search_sgrproj_seg (:1237-:1273) + search_sgrproj_finish
+// (:1276-:1303).
+// ---------------------------------------------------------------------------
+
+// search_sgrproj_seg: the plumbing - the dgd/src offsets, the procunit
+// dims (64x64 at ss 0), the search into rusi->sgrproj, then the sse via
+// the try chain with a RESTORE_SGRPROJ unit.
+TEST_CASE("searchSgrprojSeg plumbing and sse write") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 16, h = 16, s = 32;
+    std::vector<std::uint8_t> dgd((h + 6) * s + 6, 0);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 0);
+    std::uint8_t* dp = dgd.data() + 3 * s + 3;
+    std::uint8_t* sp = src.data() + 3 * s + 3;
+    for (std::int32_t r = -3; r < h + 3; ++r)
+        for (std::int32_t c = -3; c < w + 3; ++c) {
+            dp[r * s + c] = static_cast<std::uint8_t>(40 + 3 * r + 5 * c);
+            sp[r * s + c] = static_cast<std::uint8_t>(44 + 3 * r + 5 * c);
+        }
+
+    P::RestCm cm{};
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.subsamplingX = 0;
+    cm.subsamplingY = 0;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.startEp[0] = 0;
+    cm.sgFilterCtrls.endEp[0] = 3;
+    cm.sgFilterCtrls.epInc[0] = 1;
+    cm.sgFilterCtrls.refine[0] = 1;
+    const std::int32_t bndStride = 64;
+    std::vector<std::uint8_t> bndAbove(8 * bndStride + 16, 0xCD);
+    std::vector<std::uint8_t> bndBelow(8 * bndStride + 16, 0xCD);
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = bndStride;
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bndAbove.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bndBelow.data();
+
+    P::RestFrame fts{}, srcF{}, dstF{};
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+    fts.buf[0] = dp; // the dgd IS the org frame to show
+    fts.stride[0] = s;
+    fts.cropWidth[0] = w;
+    fts.cropHeight[0] = h;
+    srcF.buf[0] = sp;
+    srcF.stride[0] = s;
+    dstF.buf[0] = dstv.data() + 4 * s + 4;
+    dstF.stride[0] = s;
+
+    P::RestSearchCtxt rsc{};
+    rsc.cm = &cm;
+    rsc.plane = 0;
+    rsc.orgFrameToShow = &fts;
+    rsc.dst = &dstF;
+    rsc.src = &srcF;
+    rsc.dgdBuffer = dp;
+    rsc.dgdStride = s;
+    rsc.srcBuffer = sp;
+    rsc.srcStride = s;
+    rsc.tileStripe0 = 0;
+    rsc.ssePart = &ssePartStandIn;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+    rsc.tmpbuf = tmpbuf.data();
+    P::RestUnitSearchInfo rusi[2];
+    rsc.rusi = rusi;
+
+    R::RestorationTileLimits limits{0, w, 0, h};
+    R::Av1PixelRect tile{0, 0, w, h};
+    P::searchSgrprojSeg(&limits, &tile, 1, &rsc);
+
+    // the search landed a params set in rusi->sgrproj (the ep range 0..2)
+    CHECK(rusi[1].sgrproj.ep >= 0);
+    CHECK(rusi[1].sgrproj.ep < 3);
+    // the sse[RESTORE_SGRPROJ] came from the try chain (the noisy src vs
+    // the filtered dgd is nonzero and exact per the stand-in)
+    CHECK(rusi[1].sse[2] > 0);
+    // the oracle: the landed searchSelfguidedRestoration with the same args
+    P::SgFilterCtrls ctrls = cm.sgFilterCtrls;
+    R::SgrprojInfo want = P::searchSelfguidedRestoration(dp, w, h, s, sp, s, 0, 8, 64, 64, tmpbuf.data(), &ctrls,
+        0);
+    CHECK(rusi[1].sgrproj.ep == want.ep);
+    CHECK(rusi[1].sgrproj.xqd[0] == want.xqd[0]);
+    CHECK(rusi[1].sgrproj.xqd[1] == want.xqd[1]);
+}
+
+// search_sgrproj_finish: the cost arithmetic - the cheaper side wins,
+// best_rtype[SGRPROJ-1] is written, rsc->sse/bits accumulate and the
+// winning params are copied into rsc->sgrproj.
+TEST_CASE("searchSgrprojFinish cost arithmetic") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    P::RestMb mb{};
+    mb.rdmult = 128;
+    mb.sgrprojRestoreCost[0] = 64; // bits_none
+    mb.sgrprojRestoreCost[1] = 96; // bits_sgr base
+
+    P::RestSearchCtxt rsc{};
+    rsc.x = &mb;
+    P::RestUnitSearchInfo rusi[1];
+    P::RestUnitSearchInfo rusiPic[1];
+    rsc.rusi = rusi;
+    rsc.rusiPic = rusiPic;
+    // the reference params for the bit count: the mid defaults
+    P::setDefaultSgrproj(&rsc.sgrproj);
+
+    // the rusi_pic carry: the searched params + sse
+    rusiPic[0].sgrproj.ep = 0;
+    rusiPic[0].sgrproj.xqd[0] = -32; // == the ref xqd[0] -> zero count bits
+    rusiPic[0].sgrproj.xqd[1] = 31; // == the ref xqd[1]
+    rusiPic[0].sse[2] = 100; // the SGR sse
+    rusi[0].sse[0] = 400; // the NONE sse
+
+    // bits_none = 64; bits_sgr = 96 + (count << 9) - the count_sgrproj_bits
+    // of the equal-params pair is >= SGRPROJ_PARAMS_BITS (4) even at zero
+    // xqd deltas (the landed A8R chain: 4 params + the two per-radius
+    // refsubexpfin counts). The finish copies rusiPic's params into
+    // rusi[0] BEFORE the count, so wantCount is derived from the copied
+    // pair after the run.
+    // cost_none = (64 * 128) / 512 + 400 * 128; cost_sgr with bits_sgr =
+    // 96 + (count << 9) stays cheaper at sse 100 vs 400 -> SGRPROJ
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchSgrprojFinish(nullptr, nullptr, 0, &rsc);
+    const std::int64_t wantCount = P::countSgrprojBits(&rusi[0].sgrproj, &rsc.sgrproj);
+    CHECK(wantCount >= 4);
+    CHECK(rusi[0].bestRtype[1] == R::RESTORE_SGRPROJ);
+    CHECK(rsc.sse == 100);
+    CHECK(rsc.bits == 96 + (wantCount << 9));
+    CHECK(rsc.sgrproj.ep == 0);
+    CHECK(rsc.sgrproj.xqd[0] == -32);
+
+    // the NONE-cheaper side: a huge sgr sse; rsc->sgrproj NOT overwritten
+    rsc.sgrproj.ep = 5;
+    rusiPic[0].sse[2] = 1000000;
+    rsc.sse = 0;
+    rsc.bits = 0;
+    P::searchSgrprojFinish(nullptr, nullptr, 0, &rsc);
+    CHECK(rusi[0].bestRtype[1] == R::RESTORE_NONE);
+    CHECK(rsc.sse == 400);
+    CHECK(rsc.bits == 64);
+    CHECK(rsc.sgrproj.ep == 5); // the rsc params NOT overwritten
+}

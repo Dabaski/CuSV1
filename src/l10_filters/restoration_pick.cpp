@@ -1319,6 +1319,81 @@ void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileSta
 }
 
 // ---------------------------------------------------------------------------
+// A8E RP5: search_sgrproj_seg + search_sgrproj_finish.
+// ---------------------------------------------------------------------------
+
+// search_sgrproj_seg (restoration_pick.c:1237-:1273). 1:1.
+void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv) {
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    RestCm* cm = rsc->cm;
+    const std::int32_t highbd = cm->useHighbd;
+    const std::int32_t bit_depth = cm->bitDepth;
+
+    std::uint8_t* dgd_start = rsc->dgdBuffer + limits->v_start * rsc->dgdStride + limits->h_start;
+    const std::uint8_t* src_start = rsc->srcBuffer + limits->v_start * rsc->srcStride + limits->h_start;
+
+    const std::int32_t is_uv = rsc->plane > 0;
+    const std::int32_t ss_x = is_uv && cm->subsamplingX;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+    const std::int32_t procunit_width = restoration::restorationProcUnitSize >> ss_x;
+    const std::int32_t procunit_height = restoration::restorationProcUnitSize >> ss_y;
+
+    rusi->sgrproj = searchSelfguidedRestoration(dgd_start,
+        limits->h_end - limits->h_start,
+        limits->v_end - limits->v_start,
+        rsc->dgdStride,
+        src_start,
+        rsc->srcStride,
+        highbd,
+        bit_depth,
+        procunit_width,
+        procunit_height,
+        rsc->tmpbuf,
+        &cm->sgFilterCtrls,
+        rsc->plane);
+    restoration::RestorationUnitInfo rui;
+    rui.restoration_type = restoration::RESTORE_SGRPROJ;
+    rui.sgrproj_info = rusi->sgrproj;
+
+    rusi->sse[restoration::RESTORE_SGRPROJ] = tryRestorationUnitSeg(rsc, limits, tile, &rui);
+}
+
+// search_sgrproj_finish (restoration_pick.c:1276-:1303). 1:1.
+void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const RestMb* x = rsc->x;
+
+    rusi->sse[restoration::RESTORE_SGRPROJ] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_SGRPROJ];
+    rusi->sgrproj = rsc->rusiPic[rest_unit_idx].sgrproj;
+
+    const std::int64_t bits_none = x->sgrprojRestoreCost[0];
+    const std::int64_t bits_sgr = x->sgrprojRestoreCost[1] +
+        (static_cast<std::int64_t>(countSgrprojBits(&rusi->sgrproj, &rsc->sgrproj)) << av1ProbCostShift);
+
+    const double cost_none = rdCostDbl(x->rdmult, bits_none >> 4, rusi->sse[restoration::RESTORE_NONE]);
+    const double cost_sgr = rdCostDbl(x->rdmult, bits_sgr >> 4, rusi->sse[restoration::RESTORE_SGRPROJ]);
+
+    const restoration::RestorationType rtype =
+        (cost_sgr < cost_none) ? restoration::RESTORE_SGRPROJ : restoration::RESTORE_NONE;
+    rusi->bestRtype[restoration::RESTORE_SGRPROJ - 1] = rtype;
+
+    rsc->sse += rusi->sse[rtype];
+    rsc->bits += (cost_sgr < cost_none) ? bits_sgr : bits_none;
+    if (cost_sgr < cost_none) {
+        rsc->sgrproj = rusi->sgrproj;
+    }
+}
+
+
+// ---------------------------------------------------------------------------
 // A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
 // search_norestore_seg/finish.
 // ---------------------------------------------------------------------------

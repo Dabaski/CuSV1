@@ -536,6 +536,26 @@ void searchNorestoreSeg(const restoration::RestorationTileLimits* limits,
 void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
     const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
 
+// ---------------------------------------------------------------------------
+// A8E RP5: search_sgrproj_seg + search_sgrproj_finish
+// (restoration_pick.c:1237-:1303).
+// ---------------------------------------------------------------------------
+
+// search_sgrproj_seg (restoration_pick.c:1237-:1273): the selfguided
+// search into rusi->sgrproj (the landed searchSelfguidedRestoration with
+// the procunit dims RESTORATION_PROC_UNIT_SIZE >> ss_x/y) and the unit
+// SSE through the try chain with a RESTORE_SGRPROJ unit.
+void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv);
+
+// search_sgrproj_finish (restoration_pick.c:1276-:1303): the rusi_pic
+// copy, the bits_none/bits_sgr costs (x->sgrproj_restore_cost + the
+// count_sgrproj_bits << AV1_PROB_COST_SHIFT), the RDCOST_DBL comparison,
+// the best_rtype[RESTORE_SGRPROJ - 1] write, the rsc->sse/bits
+// accumulation and the winning-params copy into rsc->sgrproj.
+void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters
