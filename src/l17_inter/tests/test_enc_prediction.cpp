@@ -1,9 +1,12 @@
-﻿#include <doctest.h>
+#include <doctest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
+#include <regex>
+#include <string>
 #include <vector>
 
 #include "blend.h"
@@ -25,6 +28,38 @@ using inter::EncDecContextCarrier;
 using inter::PictureParentControlSetGetPicCarrier;
 using inter::PictureControlSetGetPicCarrier;
 using inter::Mv;
+
+// The inter_prediction.c text + initializer-body parser for the runtime
+// table diff-verify (the RC1 precedent; the test_inter.cpp twins live in
+// that TU's anon namespace).
+std::string referenceTextIp() {
+    std::ifstream f(REPO_ROOT "/third_party/SVT-AV1/Source/Lib/Codec/inter_prediction.c", std::ios::binary);
+    REQUIRE(f.good());
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+std::string tableBodyIp(const std::string& text, const std::string& name) {
+    const std::size_t decl = text.find(name);
+    REQUIRE_MESSAGE(decl != std::string::npos, name.c_str());
+    const std::size_t open = text.find("= {", decl);
+    REQUIRE_MESSAGE(open != std::string::npos, name.c_str());
+    const std::size_t close = text.find("};", open);
+    REQUIRE_MESSAGE(close != std::string::npos, name.c_str());
+    return text.substr(open + 3, close - open - 3);
+}
+
+std::vector<int> bodyIntsIp(const std::string& body) {
+    std::vector<int> out;
+    const std::regex numRe(R"(-?\d+)");
+    for (auto n = std::sregex_iterator(body.begin(), body.end(), numRe); n != std::sregex_iterator(); ++n)
+        out.push_back(std::atoi(n->str().c_str()));
+    return out;
+}
+
+// AOM_BLEND_A64 oracle (definitions.h:1248-:1251).
+int blendA64(int a, int v0, int v1) {
+    return (a * v0 + (64 - a) * v1 + 32) >> 6;
+}
 
 struct Plane16 {
     std::vector<std::uint16_t> buf;
@@ -1050,4 +1085,195 @@ TEST_CASE("inter_pu_prediction wrappers route refs and component masks") {
     for (int i = 0; i < 8; ++i)
         for (int j = 0; j < 8; ++j)
             CHECK_EQ((int)pd.predBuf[(size_t)i * 32 + j], (int)pd.ref0Buf[(size_t)(4 + i) * 32 + (4 + j)]);
+}
+
+// ---------------------------------------------------------------------------
+// A3G6 - the inter-intra chain: ii_weights1d + ii_size_scales +
+// build_smooth_interintra_mask + init_ii_masks/get_ii_mask (inter_prediction
+// .c:2228-:2307), svt_aom_combine_interintra (+_highbd) (:2309-:2341,
+// :2479-:2509) and inter_intra_prediction (enc:2211-:2392).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The recording probe for the injectable svt_av1_predict_intra_block: writes
+// a deterministic pattern into the recon buffer and records the args (the
+// Pack2dFn probe precedent; the intra driver itself is the A2 partition).
+struct PredictIntraSeen {
+    int bsize;
+    int txSize;
+    int mode;
+    int plane;
+    int bitDepth;
+    const std::uint8_t* topNeigh;
+    const std::uint8_t* leftNeigh;
+    std::uint8_t top0;
+    std::uint8_t left0;
+    std::vector<std::uint8_t> top;
+    std::vector<std::uint8_t> left;
+};
+PredictIntraSeen g_piSeen{};
+std::vector<std::uint8_t> g_intraCopy;
+
+void probePredictIntra(void* xd, int bsize, int txSize, int mode, int angleDelta, int usePalette, void* paletteInfo,
+                       int filterIntraMode, const std::uint8_t* topNeighArray, const std::uint8_t* leftNeighArray,
+                       inter::PictureBufferDesc* reconBuffer, int colOff, int rowOff, int plane, int shape,
+                       std::uint32_t dstOffsetX, std::uint32_t dstOffsetY, int bitDepth) {
+    (void)xd;
+    (void)angleDelta;
+    (void)usePalette;
+    (void)paletteInfo;
+    (void)filterIntraMode;
+    (void)colOff;
+    (void)rowOff;
+    (void)shape;
+    (void)dstOffsetX;
+    (void)dstOffsetY;
+    g_piSeen.bsize = bsize;
+    g_piSeen.txSize = txSize;
+    g_piSeen.mode = mode;
+    g_piSeen.plane = plane;
+    g_piSeen.bitDepth = bitDepth;
+    g_piSeen.topNeigh = topNeighArray;
+    g_piSeen.leftNeigh = leftNeighArray;
+    g_piSeen.top0 = topNeighArray[-1]; // the callee sees the +1 offset arrays
+    g_piSeen.left0 = leftNeighArray[-1];
+    const int w = 8, h = 8;
+    g_piSeen.top.assign(topNeighArray, topNeighArray + 2 * w);
+    g_piSeen.left.assign(leftNeighArray, leftNeighArray + 2 * h);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            reconBuffer->yBuffer[(size_t)r * reconBuffer->yStride + c] = (std::uint8_t)((r * 3 + c * 17 + 4) % 256);
+    g_intraCopy.assign(reconBuffer->yBuffer, reconBuffer->yBuffer + (size_t)reconBuffer->yStride * h);
+}
+
+} // namespace
+
+// The ii tables, diff-verified against the reference file text (the RC1
+// precedent) plus the size-scale semantics.
+TEST_CASE("ii weights and size scales match the reference tables") {
+    const std::string text = referenceTextIp();
+    const auto weights = bodyIntsIp(tableBodyIp(text, "ii_weights1d[MAX_SB_SIZE]"));
+    const auto scales = bodyIntsIp(tableBodyIp(text, "ii_size_scales[BLOCK_SIZES_ALL]"));
+    REQUIRE(weights.size() == 128);
+    REQUIRE(scales.size() == 22);
+    for (int i = 0; i < 128; ++i) CHECK_EQ((int)inter::iiWeights1d()[i], weights[(size_t)i]);
+    for (int i = 0; i < 22; ++i) CHECK_EQ((int)inter::iiSizeScales()[i], scales[(size_t)i]);
+}
+
+// inter_prediction.c:2244-:2283 build_smooth_interintra_mask over every
+// allowed bsize and all four II modes, against the per-mode oracle.
+TEST_CASE("init_ii_masks builds the smooth masks per the mode oracle") {
+    inter::initIiMasks();
+    for (int bsize = 0; bsize <= 9; ++bsize) { // BLOCK_4X4 .. BLOCK_32X32
+        const int bw = inter::kBlockSizeWide[bsize];
+        const int bh = inter::kBlockSizeHigh[bsize];
+        const int scale = inter::iiSizeScales()[bsize];
+        for (int mode = 0; mode < 4; ++mode) {
+            const std::uint8_t* mask = inter::getIiMask(bsize, mode);
+            REQUIRE(mask != nullptr);
+            for (int i = 0; i < bh; ++i)
+                for (int j = 0; j < bw; ++j) {
+                    int want;
+                    switch (mode) {
+                    case 1: want = inter::iiWeights1d()[i * scale]; break; // II_V_PRED
+                    case 2: want = inter::iiWeights1d()[j * scale]; break; // II_H_PRED
+                    case 3: want = inter::iiWeights1d()[(i < j ? i : j) * scale]; break; // II_SMOOTH_PRED
+                    default: want = 32; break; // II_DC_PRED
+                    }
+                    CHECK_EQ((int)mask[(size_t)i * bw + j], want);
+                }
+        }
+    }
+    // bsize > BLOCK_32X32 has no ii mask (smooth_ii_masks stays null)
+    CHECK_EQ(inter::getIiMask(12 /*BLOCK_64X64*/, 0), nullptr);
+}
+
+// inter_prediction.c:2479-:2509 svt_aom_combine_interintra: the wedge path
+// blends with the soft mask; the non-wedge path with the ii mask; the
+// wedge-not-used gate is a no-op.
+TEST_CASE("combine_interintra blends via the wedge or the ii mask") {
+    const int bsize = 6; // BLOCK_16X16
+    const int w = 16, h = 16;
+    Plane8 inter_(w, h, 16);
+    Plane8 intra(w, h, 16);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            inter_.at(r, c) = (std::uint8_t)((r * 7 + c * 11) % 256);
+            intra.at(r, c) = (std::uint8_t)((r * 13 + c * 5 + 3) % 256);
+        }
+    inter::initWedgeMasks();
+    inter::initIiMasks();
+
+    // wedge path: mask = soft mask, comppred = blend(intra, inter)
+    Plane8 dst(w, h, 16);
+    dst.fill(0x5A);
+    std::memcpy(dst.buf.data(), inter_.buf.data(), (size_t)w * h);
+    inter::combineInterintra(1 /*II_V_PRED*/, 1 /*use_wedge*/, 4, 0, bsize, bsize, dst.buf.data(), dst.stride,
+                             dst.buf.data(), dst.stride, intra.buf.data(), intra.stride);
+    const std::uint8_t* wmask = inter::getContiguousSoftMask(4, 0, bsize);
+    for (int i = 0; i < h; ++i)
+        for (int j = 0; j < w; ++j)
+            CHECK_EQ((int)dst.at(i, j),
+                     blendA64(wmask[i * 16 + j], intra.at(i, j), inter_.at(i, j)));
+
+    // non-wedge path: mask = the ii mask (stride = plane width)
+    Plane8 dst2(w, h, 16);
+    std::memcpy(dst2.buf.data(), inter_.buf.data(), (size_t)w * h);
+    inter::combineInterintra(2 /*II_H_PRED*/, 0, 0, 0, bsize, bsize, dst2.buf.data(), dst2.stride, dst2.buf.data(),
+                             dst2.stride, intra.buf.data(), intra.stride);
+    const std::uint8_t* imask = inter::getIiMask(bsize, 2);
+    for (int i = 0; i < h; ++i)
+        for (int j = 0; j < w; ++j)
+            CHECK_EQ((int)dst2.at(i, j), blendA64(imask[i * 16 + j], intra.at(i, j), inter_.at(i, j)));
+}
+
+// enc:2211-:2392 inter_intra_prediction, luma plane only: the neighbor
+// gather, the injectable intra predictor's view, and the final blend.
+TEST_CASE("inter_intra_prediction gathers neighbors and blends (luma, wedge)") {
+    const int bsize = 3; // BLOCK_8X8
+    const int w = 8, h = 8;
+    Plane8 pred(w, h, 16);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) pred.at(r, c) = (std::uint8_t)((r * 19 + c * 3) % 256);
+    // neighbor arrays: the gather reads top_array + pu_origin_x (2*bwidth
+    // bytes), left_array + pu_origin_y (bheight*multiplier bytes) and
+    // top_left_array[left_array_size + x - y]; the arrays are filled
+    // DIRECTLY at those index spaces.
+    std::vector<std::uint8_t> topArr(256, 0x77), leftArr(256, 0x88), tlArr(256, 0x99);
+    for (int i = 0; i < 128; ++i) {
+        topArr[(size_t)i] = (std::uint8_t)(i * 2 + 1);
+        leftArr[(size_t)i] = (std::uint8_t)(i * 2 + 2);
+    }
+    inter::NaUnitCarrier na{topArr.data(), leftArr.data(), tlArr.data(), 65 /*left_array_size*/};
+    inter::initWedgeMasks();
+    inter::initIiMasks();
+    Plane8 dst(w, h, 16);
+    std::memcpy(dst.buf.data(), pred.buf.data(), (size_t)dst.stride * h); // full plane
+
+    g_piSeen = PredictIntraSeen{};
+    inter::PictureBufferDesc predDesc{};
+    predDesc.yBuffer = dst.buf.data();
+    predDesc.uBuffer = dst.buf.data();
+    predDesc.vBuffer = dst.buf.data();
+    predDesc.yStride = dst.stride;
+    predDesc.uStride = dst.stride / 2;
+    predDesc.vStride = dst.stride / 2;
+    inter::interIntraPrediction(64 /*sb_size*/, 0 /*has_uv*/, nullptr /*intrapred_buf*/, false /*use_precomputed*/,
+                                &predDesc, 1 /*II_V_PRED*/, 1 /*use_wedge*/, 2, &na, nullptr, nullptr,
+                                nullptr /*xd*/, bsize, 0 /*shape*/, 8, 8, 0, 0, inter::kPicBufDescLumaMask, 8, 0,
+                                probePredictIntra);
+    // the probe saw the gathered neighbors at its +1 offset arrays
+    CHECK_EQ(g_piSeen.mode, 1); // interintra_to_intra_mode[II_V_PRED] = V_PRED
+    CHECK_EQ(g_piSeen.top0, 0x99); // the top-left corner byte
+    CHECK_EQ((int)g_piSeen.top[0], (int)topArr[(size_t)8]); // top_array + pu_origin_x
+    CHECK_EQ((int)g_piSeen.left[0], (int)leftArr[(size_t)8]); // left_array + pu_origin_y
+    // the blend: dst == AOM_BLEND_A64(wedge mask, intra pattern, inter pred)
+    const std::uint8_t* wmask = inter::getContiguousSoftMask(2, inter::kInterintraWedgeSign, bsize);
+    for (int i = 0; i < h; ++i)
+        for (int j = 0; j < w; ++j) {
+            const int m = wmask[i * 8 + j];
+            const int intra = (i * 3 + j * 17 + 4) % 256;
+            CHECK_EQ((int)dst.at(i, j), blendA64(m, intra, pred.at(i, j)));
+        }
 }

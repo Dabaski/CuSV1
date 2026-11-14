@@ -396,8 +396,117 @@ void interPuPredictionAv1Pd0(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
 
 // svt_aom_inter_pu_prediction_av1_light_pd1, enc:3772-:3814.
 void interPuPredictionAv1LightPd1(std::uint8_t hbdMd, const InterPdCtxCarrier& ctx,
-                                  const PictureControlSetGetPicCarrier& pcs, int superBlockSize, const ScaleFactors& sfIdentity,
-                                  const BlockMiCarrier& blockMi, PictureBufferDesc* pred, int mdStage,
-                                  int lpd1ChromaComp);
+                                  const PictureControlSetGetPicCarrier& pcs, int superBlockSize,
+                                  const ScaleFactors& sfIdentity, const BlockMiCarrier& blockMi,
+                                  PictureBufferDesc* pred, int mdStage, int lpd1ChromaComp);
+
+// ---------- A3G6: the inter-intra chain ----------
+
+// INTERINTRA_WEDGE_SIGN / MAX_INTERINTRA_SB_SQUARE, inter_prediction.h:64-:65.
+constexpr int kInterintraWedgeSign = 0;
+constexpr int kMaxInterintraSbSquare = 32 * 32;
+constexpr int kInterintraModes = 4; // INTERINTRA_MODES, definitions.h:1241
+
+// InterIntraMode, definitions.h:1236-:1241.
+enum InterIntraMode {
+    IiDcPred = 0,
+    IiVPred,
+    IiHPred,
+    IiSmoothPred,
+};
+
+// TxSize, definitions.h (the TX_SIZES_ALL order; the port threads TxSize as
+// this int enum). TX_INVALID threads as 255.
+enum TxSize {
+    Tx4x4 = 0,
+    Tx8x8,
+    Tx16x16,
+    Tx32x32,
+    Tx64x64,
+    Tx4x8,
+    Tx8x4,
+    Tx8x16,
+    Tx16x8,
+    Tx16x32,
+    Tx32x16,
+    Tx32x64,
+    Tx64x32,
+    Tx4x16,
+    Tx16x4,
+    Tx8x32,
+    Tx32x8,
+    Tx16x64,
+    Tx64x16,
+    TxSizesAll,
+};
+constexpr int kTxInvalid = 255;
+
+// The PredictionMode values interintra_to_intra_mode maps to
+// (definitions.h:1168-:1177).
+constexpr int kPredDcPred = 0;
+constexpr int kPredVPred = 1;
+constexpr int kPredHPred = 2;
+constexpr int kPredSmoothPred = 9;
+
+// interintra_to_intra_mode, inter_prediction.h:148.
+extern const int kInterintraToIntraMode[kInterintraModes];
+
+// ii_weights1d / ii_size_scales, inter_prediction.c:2228-:2241 (file-local
+// statics in the reference; pointer accessors per the DF1 testability
+// precedent).
+const std::uint8_t* iiWeights1d();
+const std::uint8_t* iiSizeScales();
+
+// build_smooth_interintra_mask, inter_prediction.c:2244-:2283 (file-local
+// static; exported for the test oracle).
+void buildSmoothInterintraMask(std::uint8_t* mask, int stride, int planeBsize, int mode);
+
+// init_ii_masks / get_ii_mask, inter_prediction.c:2293-:2307. The masks are
+// runtime-built (the wedge-mask precedent); bsize > BLOCK_32X32 yields
+// nullptr.
+void initIiMasks();
+const std::uint8_t* getIiMask(int bsize, int iiMode);
+
+// svt_aom_combine_interintra, inter_prediction.c:2479-:2509.
+void combineInterintra(int mode, int useWedgeInterintra, int wedgeIndex, int wedgeSign, int bsize, int planeBsize,
+                       std::uint8_t* comppred, int compStride, const std::uint8_t* interpred, int interStride,
+                       const std::uint8_t* intrapred, int intraStride);
+
+// svt_aom_combine_interintra_highbd, inter_prediction.c:2309-:2341. NAMED
+// DEVIATION: uint16 planes directly.
+void combineInterintraHighbd(int mode, std::uint8_t useWedgeInterintra, std::uint8_t wedgeIndex,
+                             std::uint8_t wedgeSign, int bsize, int planeBsize, std::uint8_t* comppred8,
+                             int compStride, const std::uint8_t* interpred8, int interStride,
+                             const std::uint8_t* intrapred8, int intraStride, int bd);
+
+// The NeighborArrayUnit read surface inter_intra_prediction consumes
+// (neighbor_arrays.h): the three ring arrays + left_array_size for the
+// top-left offset helper (:74-:76).
+struct NaUnitCarrier {
+    const std::uint8_t* topArray;
+    const std::uint8_t* leftArray;
+    const std::uint8_t* topLeftArray;
+    std::uint32_t leftArraySize;
+};
+
+// svt_av1_predict_intra_block, enc_intra_prediction.h:58-:63, threaded as an
+// INJECTABLE callee (the Pack2dFn precedent): the intra driver is the A2
+// partition's surface. The seq_header wall is caller-side (named deviation).
+using PredictIntraFn = void (*)(void* xd, int bsize, int txSize, int mode, int angleDelta, int usePalette,
+                                void* paletteInfo, int filterIntraMode, const std::uint8_t* topNeighArray,
+                                const std::uint8_t* leftNeighArray, PictureBufferDesc* reconBuffer, int colOff,
+                                int rowOff, int plane, int shape, std::uint32_t dstOffsetX, std::uint32_t dstOffsetY,
+                                int bitDepth);
+
+// inter_intra_prediction, enc:2211-:2392. The pcs wall threads as sbSize
+// (pcs->scs->sb_size); the ctx walls as hasUv + intrapredBuf (the
+// ctx->intrapred_buf[INTERINTRA_MODES] read for the precomputed luma path).
+void interIntraPrediction(int sbSize, std::uint8_t hasUv, const std::uint8_t* const* intrapredBuf,
+                          bool usePrecomputedIntra, PictureBufferDesc* predPic, int interintraMode,
+                          std::uint8_t useWedgeInterintra, int interintraWedgeIndex, const NaUnitCarrier* naY,
+                          const NaUnitCarrier* naCb, const NaUnitCarrier* naCr, void* xd, int bsize, int shape,
+                          std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint16_t dstOriginX,
+                          std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
+                          std::uint8_t is16bit, PredictIntraFn predictIntra);
 
 } // namespace inter

@@ -1197,4 +1197,345 @@ void interPuPredictionAv1LightPd1(std::uint8_t hbdMd, const InterPdCtxCarrier& c
                                &ref0ScaleFactors, &ref1ScaleFactors, nullptr /* pack2d */);
 }
 
+// ---------- A3G6: the inter-intra chain ----------
+
+// ii_weights1d, inter_prediction.c:2228-:2236.
+namespace {
+const std::uint8_t kIiWeights1d[128] = {
+    60, 58, 56, 54, 52, 50, 48, 47, 45, 44, 42, 41, 39, 38, 37, 35, 34, 33, 32,
+    31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 22, 21, 20, 19, 19, 18, 18, 17, 16,
+    16, 15, 15, 14, 14, 13, 13, 12, 12, 12, 11, 11, 10, 10, 10,  9,  9,  9,  8,
+    8,  8,  8,  7,  7,  7,  7,  6,  6,  6,  6,  6,  5,  5,  5,  5,  5,  4,  4,
+    4,  4,  4,  4,  4,  4,  3,  3,  3,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,
+    2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  2,  1,  1,  1,  1,  1,  1,  1,  1,
+    1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1
+};
+} // namespace
+
+const std::uint8_t* iiWeights1d() {
+    return kIiWeights1d;
+}
+
+// ii_size_scales, inter_prediction.c:2237-:2241.
+const std::uint8_t kIiSizeScales[22] = {
+    32, 16, 16, 16, 8, 8, 8, 4,
+    4,  4,  2,  2,  2, 1, 1, 1,
+    8,  8,  4,  4,  2, 2
+};
+
+const std::uint8_t* iiSizeScales() {
+    return kIiSizeScales;
+}
+
+// interintra_to_intra_mode, inter_prediction.h:148.
+const int kInterintraToIntraMode[kInterintraModes] = {kPredDcPred, kPredVPred, kPredHPred, kPredSmoothPred};
+
+// build_smooth_interintra_mask, inter_prediction.c:2244-:2283.
+void buildSmoothInterintraMask(std::uint8_t* mask, int stride, int planeBsize, int mode) {
+    const int bw = kBlockSizeWide[planeBsize];
+    const int bh = kBlockSizeHigh[planeBsize];
+    const int sizeScale = kIiSizeScales[planeBsize];
+
+    switch (mode) {
+    case IiVPred:
+        for (int i = 0; i < bh; ++i) {
+            std::memset(mask, kIiWeights1d[i * sizeScale], bw * sizeof(mask[0]));
+            mask += stride;
+        }
+        break;
+
+    case IiHPred:
+        for (int i = 0; i < bh; ++i) {
+            for (int j = 0; j < bw; ++j) {
+                mask[j] = kIiWeights1d[j * sizeScale];
+            }
+            mask += stride;
+        }
+        break;
+
+    case IiSmoothPred:
+        for (int i = 0; i < bh; ++i) {
+            for (int j = 0; j < bw; ++j) {
+                mask[j] = kIiWeights1d[(i < j ? i : j) * sizeScale];
+            }
+            mask += stride;
+        }
+        break;
+
+    case IiDcPred:
+    default:
+        for (int i = 0; i < bh; ++i) {
+            std::memset(mask, 32, bw * sizeof(mask[0]));
+            mask += stride;
+        }
+        break;
+    }
+}
+
+namespace {
+
+// ii_masks + smooth_ii_masks, inter_prediction.c:2288-:2289. The masks
+// storage for BLOCK_4X4..BLOCK_32X32 (9 rows) x 4 modes x 32x32.
+std::uint8_t kIiMasksStorage[(32 - 4 + 1)][kInterintraModes][kMaxInterintraSbSquare];
+std::uint8_t* kSmoothIiMasks[22][kInterintraModes];
+
+// svt_aom_ss_size_lookup, common_utils.c:239-:263.
+const int kSsSizeLookup[22][2][2] = {
+    {{0, 0}, {0, 0}},          {{1, 0}, {-1 /*BLOCK_INVALID*/, 0}}, {{2, -1}, {0, 0}},
+    {{3, 2}, {1, 0}},          {{4, 3}, {-1, 1}},                   {{5, -1}, {3, 2}},
+    {{6, 5}, {4, 3}},          {{7, 6}, {-1, 4}},                   {{8, -1}, {6, 5}},
+    {{9, 8}, {7, 6}},          {{10, 9}, {-1, 7}},                  {{11, -1}, {9, 8}},
+    {{12, 11}, {10, 9}},       {{13, 12}, {-1, 10}},                {{14, -1}, {12, 11}},
+    {{15, 14}, {13, 12}},      {{16, 1}, {-1, 1}},                  {{17, -1}, {2, 2}},
+    {{18, 4}, {-1, 16}},       {{19, -1}, {5, 2}},                  {{20, 7}, {-1, 18}},
+    {{21, -1}, {8, 19}},
+};
+
+// get_plane_block_size, common_utils.h:130-:140.
+inline int getPlaneBlockSize(int bsize, int subsamplingX, int subsamplingY) {
+    return kSsSizeLookup[bsize][subsamplingX][subsamplingY];
+}
+
+// tx_depth_to_tx_size, common_utils.c:95-:113.
+const int kTxDepthToTxSize[3][22] = {
+    {Tx4x4, Tx4x8, Tx8x4, Tx8x8, Tx8x16, Tx16x8, Tx16x16, Tx16x32, Tx32x16, Tx32x32, Tx32x64, Tx64x32, Tx64x64,
+     Tx64x64, Tx64x64, Tx64x64, Tx4x16, Tx16x4, Tx8x32, Tx32x8, Tx16x64, Tx64x16},
+    {Tx4x4, Tx4x8, Tx8x4, Tx4x4, Tx8x8, Tx8x8, Tx8x8, Tx16x16, Tx16x16, Tx16x16, Tx32x32, Tx32x32, Tx32x32, Tx64x64,
+     Tx64x64, Tx64x64, Tx4x8, Tx8x4, Tx8x16, Tx16x8, Tx16x32, Tx32x16},
+    {Tx4x4, Tx4x8, Tx8x4, Tx8x8, Tx4x4, Tx4x4, Tx4x4, Tx8x8, Tx8x8, Tx8x8, Tx16x16, Tx16x16, Tx16x16, Tx64x64,
+     Tx64x64, Tx64x64, Tx4x4, Tx4x4, Tx8x8, Tx8x8, Tx16x16, Tx16x16},
+};
+
+// blocksize_to_txsize, common_utils.c:214-:236.
+const int kBlocksizeToTxsize[22] = {Tx4x4, Tx4x8, Tx8x4, Tx8x8, Tx8x16, Tx16x8, Tx16x16, Tx16x32, Tx32x16, Tx32x32,
+                                    Tx32x64, Tx64x32, Tx64x64, Tx64x64, Tx64x64, Tx64x64, Tx4x16, Tx16x4, Tx8x32,
+                                    Tx32x8, Tx16x64, Tx64x16};
+
+// av1_get_adjusted_tx_size, common_utils.h:100-:113.
+inline int av1GetAdjustedTxSize(int txSize) {
+    switch (txSize) {
+    case Tx64x64:
+    case Tx64x32:
+    case Tx32x64:
+        return Tx32x32;
+    case Tx64x16:
+        return Tx32x16;
+    case Tx16x64:
+        return Tx16x32;
+    default:
+        return txSize;
+    }
+}
+
+// av1_get_max_uv_txsize, common_utils.h:142-:149.
+inline int av1GetMaxUvTxsize(int bsize, int subsamplingX, int subsamplingY) {
+    const int planeBsize = getPlaneBlockSize(bsize, subsamplingX, subsamplingY);
+    int uvTx = kTxInvalid;
+    if (planeBsize >= 0 && planeBsize < 22) {
+        uvTx = kBlocksizeToTxsize[planeBsize];
+    }
+    return av1GetAdjustedTxSize(uvTx);
+}
+
+} // namespace
+
+// init_ii_masks, inter_prediction.c:2293-:2302.
+void initIiMasks() {
+    std::memset(kSmoothIiMasks, 0 /*NULL*/, sizeof(kSmoothIiMasks));
+    for (int bsize = 0; bsize <= 9; ++bsize) { // BLOCK_4X4..BLOCK_32X32
+        const int bw = kBlockSizeWide[bsize];
+        for (int iiMode = 0; iiMode < kInterintraModes; ++iiMode) {
+            buildSmoothInterintraMask(kIiMasksStorage[bsize][iiMode], bw, bsize, iiMode);
+            kSmoothIiMasks[bsize][iiMode] = kIiMasksStorage[bsize][iiMode];
+        }
+    }
+}
+
+// get_ii_mask, inter_prediction.c:2305-:2307.
+const std::uint8_t* getIiMask(int bsize, int iiMode) {
+    return kSmoothIiMasks[bsize][iiMode];
+}
+
+// svt_aom_combine_interintra_highbd, inter_prediction.c:2309-:2341.
+void combineInterintraHighbd(int mode, std::uint8_t useWedgeInterintra, std::uint8_t wedgeIndex,
+                             std::uint8_t wedgeSign, int bsize, int planeBsize, std::uint8_t* comppred8,
+                             int compStride, const std::uint8_t* interpred8, int interStride,
+                             const std::uint8_t* intrapred8, int intraStride, int bd) {
+    const int bw = kBlockSizeWide[planeBsize];
+    const int bh = kBlockSizeHigh[planeBsize];
+
+    if (useWedgeInterintra) {
+        if (isInterIntraWedgeUsed(bsize)) {
+            const std::uint8_t* mask = getContiguousSoftMask(wedgeIndex, wedgeSign, bsize);
+            const int subh = 2 * miSizeHigh[bsize] == bh;
+            const int subw = 2 * miSizeWide[bsize] == bw;
+            highbdBlendA64Mask((std::uint16_t*)comppred8, compStride, (const std::uint16_t*)intrapred8, intraStride,
+                               (const std::uint16_t*)interpred8, interStride, mask, kBlockSizeWide[bsize], bw, bh,
+                               subw, subh, bd);
+        }
+        return;
+    }
+
+    const std::uint8_t* mask = getIiMask(planeBsize, mode);
+    highbdBlendA64Mask((std::uint16_t*)comppred8, compStride, (const std::uint16_t*)intrapred8, intraStride,
+                       (const std::uint16_t*)interpred8, interStride, mask, bw, bw, bh, 0, 0, bd);
+}
+
+// svt_aom_combine_interintra, inter_prediction.c:2479-:2509.
+void combineInterintra(int mode, int useWedgeInterintra, int wedgeIndex, int wedgeSign, int bsize, int planeBsize,
+                       std::uint8_t* comppred, int compStride, const std::uint8_t* interpred, int interStride,
+                       const std::uint8_t* intrapred, int intraStride) {
+    const int bw = kBlockSizeWide[planeBsize];
+    const int bh = kBlockSizeHigh[planeBsize];
+
+    if (useWedgeInterintra) {
+        if (isInterIntraWedgeUsed(bsize)) {
+            const std::uint8_t* mask = getContiguousSoftMask(wedgeIndex, wedgeSign, bsize);
+            const int subw = 2 * miSizeWide[bsize] == bw;
+            const int subh = 2 * miSizeHigh[bsize] == bh;
+            blendA64Mask(comppred, compStride, intrapred, intraStride, interpred, interStride, mask,
+                         kBlockSizeWide[bsize], bw, bh, subw, subh);
+        }
+        return;
+    } else {
+        const std::uint8_t* mask = getIiMask(planeBsize, mode);
+        blendA64Mask(comppred, compStride, intrapred, intraStride, interpred, interStride, mask, bw, bw, bh, 0, 0);
+    }
+}
+
+// inter_intra_prediction, enc:2211-:2392.
+void interIntraPrediction(int sbSize, std::uint8_t hasUv, const std::uint8_t* const* intrapredBuf,
+                          bool usePrecomputedIntra, PictureBufferDesc* predPic, int interintraMode,
+                          std::uint8_t useWedgeInterintra, int interintraWedgeIndex, const NaUnitCarrier* naY,
+                          const NaUnitCarrier* naCb, const NaUnitCarrier* naCr, void* xd, int bsize, int shape,
+                          std::uint16_t puOriginX, std::uint16_t puOriginY, std::uint16_t dstOriginX,
+                          std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
+                          std::uint8_t is16bit, PredictIntraFn predictIntra) {
+    const std::size_t is16 = is16bit; // the shift width for the pointer math
+    (void)hasUv; // the ctx->has_uv wall: the IMPLIES assert is debug-only
+    const std::int32_t startPlane = (componentMask & kPicBufDescLumaMask) ? 0 : 1;
+    const std::int32_t endPlane = (componentMask & kPicBufDescChromaMask) ? 3 : 1;
+    assert(!(endPlane == 3 && !hasUv));
+
+    // temp buffer for intra pred (luma/chroma computed separately, so can re-use buffer)
+    alignas(16) std::uint8_t intraPred[kMaxSbSquare];
+
+    std::uint8_t* dst;
+    std::int32_t dstStride, intraStride;
+    std::uint32_t sbSizeLuma = (std::uint32_t)sbSize;
+    std::uint32_t sbSizeChroma = (std::uint32_t)sbSize >> 1;
+    const int bwidth = kBlockSizeWide[bsize];
+    const int bheight = kBlockSizeHigh[bsize];
+
+    PictureBufferDesc intraPredDesc{};
+    intraPredDesc.yStride = bwidth;
+    intraPredDesc.uStride = bwidth >> 1;
+    intraPredDesc.vStride = bwidth >> 1;
+    intraPredDesc.yBuffer = intraPred;
+    intraPredDesc.uBuffer = intraPred;
+    intraPredDesc.vBuffer = intraPred;
+
+    for (std::int32_t plane = startPlane; plane < endPlane; ++plane) {
+        const int ssx = plane ? 1 : 0;
+        const int ssy = plane ? 1 : 0;
+        const int planeBsize = getPlaneBlockSize(bsize, ssx, ssy);
+        const int bwidthUv = kBlockSizeWide[planeBsize];
+        const int bheightUv = kBlockSizeHigh[planeBsize];
+        //av1_build_interintra_predictors_sbp
+        std::uint8_t topNeighArray[(64 * 2 + 1) << 1];
+        std::uint8_t leftNeighArray[(64 * 2 + 1) << 1];
+
+        const std::uint32_t blkOriginxUv = roundUv(puOriginX) >> 1;
+        const std::uint32_t blkOriginyUv = roundUv(puOriginY) >> 1;
+
+        if (plane == 0) {
+            dst = predPic->yBuffer + ((dstOriginX + (dstOriginY)*predPic->yStride) << is16bit);
+            dstStride = predPic->yStride;
+            intraStride = intraPredDesc.yStride;
+
+            if (!usePrecomputedIntra) {
+                if (puOriginY != 0) {
+                    std::memcpy(topNeighArray + ((std::size_t)1 << is16), naY->topArray + ((std::size_t)puOriginX << is16),
+                                (std::size_t)(bwidth * 2) << is16);
+                }
+
+                if (puOriginX != 0) {
+                    std::uint16_t multipler = ((puOriginY % sbSizeLuma + bheight * 2) > sbSizeLuma) ? 1 : 2;
+                    std::memcpy(leftNeighArray + ((std::size_t)1 << is16), naY->leftArray + ((std::size_t)puOriginY << is16),
+                                (std::size_t)(bheight * multipler) << is16);
+                }
+
+                if (puOriginY != 0 && puOriginX != 0) {
+                    topNeighArray[0] = leftNeighArray[0] =
+                        naY->topLeftArray[((std::size_t)(naY->leftArraySize + puOriginX - puOriginY)) << is16];
+                }
+            }
+        }
+
+        else if (plane == 1) {
+            dst = predPic->uBuffer +
+                ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->uStride) << is16bit);
+            dstStride = predPic->uStride;
+            intraStride = intraPredDesc.uStride;
+
+            if (blkOriginyUv != 0) {
+                std::memcpy(topNeighArray + ((std::size_t)1 << is16), naCb->topArray + ((std::size_t)blkOriginxUv << is16),
+                            (std::size_t)(bwidthUv * 2) << is16);
+            }
+
+            if (blkOriginxUv != 0) {
+                std::uint16_t multipler = ((blkOriginyUv % sbSizeChroma + bheightUv * 2) > sbSizeChroma) ? 1 : 2;
+                std::memcpy(leftNeighArray + ((std::size_t)1 << is16), naCb->leftArray + ((std::size_t)blkOriginyUv << is16),
+                            (std::size_t)(bheightUv * multipler) << is16);
+            }
+
+            if (blkOriginyUv != 0 && blkOriginxUv != 0) {
+                topNeighArray[0] = leftNeighArray[0] =
+                    naCb->topLeftArray[((std::size_t)(naCb->leftArraySize + blkOriginxUv - blkOriginyUv / 2)) << is16];
+            }
+        } else {
+            dst = predPic->vBuffer +
+                ((roundUv(dstOriginX) / 2 + roundUv(dstOriginY) / 2 * predPic->vStride) << is16bit);
+            dstStride = predPic->vStride;
+            intraStride = intraPredDesc.vStride;
+
+            if (blkOriginyUv != 0) {
+                std::memcpy(topNeighArray + ((std::size_t)1 << is16), naCr->topArray + ((std::size_t)blkOriginxUv << is16),
+                            (std::size_t)(bwidthUv * 2) << is16);
+            }
+
+            if (blkOriginxUv != 0) {
+                std::uint16_t multipler = ((blkOriginyUv % sbSizeChroma + bheightUv * 2) > sbSizeChroma) ? 1 : 2;
+                std::memcpy(leftNeighArray + ((std::size_t)1 << is16), naCr->leftArray + ((std::size_t)blkOriginyUv << is16),
+                            (std::size_t)(bheightUv * multipler) << is16);
+            }
+
+            if (blkOriginyUv != 0 && blkOriginxUv != 0) {
+                topNeighArray[0] = leftNeighArray[0] =
+                    naCr->topLeftArray[((std::size_t)(naCr->leftArraySize + blkOriginxUv - blkOriginyUv / 2)) << is16];
+            }
+        }
+        const int txSize = kTxDepthToTxSize[0][bsize];
+        const int txSizeUv = av1GetMaxUvTxsize(bsize, 1, 1);
+
+        if (!usePrecomputedIntra || plane) {
+            predictIntra(xd, bsize, plane ? txSizeUv : txSize, kInterintraToIntraMode[interintraMode], 0, 0, nullptr,
+                         5 /*FILTER_INTRA_MODES*/, topNeighArray + ((std::size_t)1 << is16),
+                         leftNeighArray + ((std::size_t)1 << is16), &intraPredDesc, 0, 0, plane, shape, 0, 0, bitDepth);
+        }
+
+        if (is16bit) {
+            combineInterintraHighbd(interintraMode, useWedgeInterintra, (std::uint8_t)interintraWedgeIndex,
+                                    kInterintraWedgeSign, bsize, planeBsize, dst, dstStride, dst, dstStride,
+                                    usePrecomputedIntra && !plane ? intrapredBuf[interintraMode] : intraPred,
+                                    usePrecomputedIntra && !plane ? bwidth : intraStride, bitDepth);
+        } else {
+            combineInterintra(interintraMode, useWedgeInterintra, interintraWedgeIndex, kInterintraWedgeSign, bsize,
+                              planeBsize, dst, dstStride, dst, dstStride,
+                              usePrecomputedIntra && !plane ? intrapredBuf[interintraMode] : intraPred,
+                              usePrecomputedIntra && !plane ? bwidth : intraStride);
+        }
+    }
+}
+
 } // namespace inter
