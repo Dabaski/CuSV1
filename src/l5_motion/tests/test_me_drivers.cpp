@@ -7,6 +7,7 @@
 #include <doctest.h>
 #include <me_drivers.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -334,4 +335,146 @@ TEST_CASE("openLoopMeFullpelSearchSblock matches the scalar oracle, SUB_SAD_SEAR
     motion::openLoopMeFullpelSearchSblock(f.me, 0, 0, -4, 1, 8, 2);
     oRegion(o, f.src.data(), 64, f.refBase(), f.kStride, (std::int32_t)f.kStride, -4, 1, 8, 2, true);
     f.checkTree(o);
+}
+
+// ---------------------------------------------------------------------------
+// hme_level_0 (motion_estimation.c:787-875) - the oracle is a scalar
+// transcription of the whole span: the eight-ruple edge corrections, the
+// sadLoopKernel sweep semantics, and the *2 /*4 rescales.
+// ---------------------------------------------------------------------------
+
+// The reference sweep (C_DEFAULT/compute_sad_c.c:63-101), oracle-side:
+// strict-< updates, init 0xffffff, skip branch dead (skip_search_line = 0).
+void oSweep(const std::uint8_t* src, std::uint32_t srcStride, const std::uint8_t* ref, std::uint32_t refStride,
+            std::uint32_t blockHeight, std::uint32_t blockWidth, std::uint64_t* bestSad, std::int16_t* scX,
+            std::int16_t* scY, std::uint32_t strideRaw, std::int16_t saW, std::int16_t saH) {
+    *bestSad = 0xffffff;
+    for (std::int16_t yi = 0; yi < saH; ++yi) {
+        for (std::int16_t xi = 0; xi < saW; ++xi) {
+            const std::uint32_t sad = oSad(src, srcStride, ref + xi, refStride, blockHeight, blockWidth);
+            if (sad < *bestSad) {
+                *bestSad = sad;
+                *scX = xi;
+                *scY = yi;
+            }
+        }
+        ref += strideRaw;
+    }
+}
+
+// The hme_level_0 oracle body: verbatim edge arithmetic + the sweep +
+// the rescales.
+void oHmeLevel0(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uint8_t* refY, std::uint32_t refStride,
+                std::uint16_t refW, std::uint16_t refH, std::uint16_t border, std::uint8_t hmeMethod,
+                std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth, std::uint32_t blockHeight,
+                std::int16_t saWidth, std::int16_t saHeight, std::uint32_t srW, std::uint32_t srH,
+                std::uint16_t numHmeSaW, std::uint16_t numHmeSaH, std::uint64_t* bestSad, std::int16_t* scX,
+                std::int16_t* scY) {
+    saWidth = (std::int16_t)((saWidth + 7) & ~0x07);
+    const std::int16_t padWidth = (std::int16_t)border - 1;
+    const std::int16_t padHeight = (std::int16_t)border - 1;
+
+    const std::int16_t xSearchRegionDistance = (std::int16_t)(saWidth * (std::int16_t)srW);
+    const std::int16_t ySearchRegionDistance = (std::int16_t)(saHeight * (std::int16_t)srH);
+    std::int16_t saOriginX = (std::int16_t)(-(std::int16_t)((saWidth * (std::int16_t)numHmeSaW) >> 1) +
+        xSearchRegionDistance);
+    std::int16_t saOriginY = (std::int16_t)(-(std::int16_t)((saHeight * (std::int16_t)numHmeSaH) >> 1) +
+        ySearchRegionDistance);
+    if (((std::int16_t)(orgX + saOriginX) < -padWidth)) {
+        saOriginX = (std::int16_t)(-padWidth - orgX);
+        saWidth = (std::int16_t)(saWidth - (-padWidth - (std::int16_t)(orgX + saOriginX)));
+    }
+    if (((std::int16_t)(orgX + saOriginX) > (std::int16_t)refW - 1)) {
+        saOriginX = (std::int16_t)(saOriginX - ((std::int16_t)(orgX + saOriginX) - ((std::int16_t)refW - 1)));
+    }
+    if (((std::int16_t)(orgX + saOriginX + saWidth) > (std::int16_t)refW)) {
+        saWidth = (std::int16_t)std::max<std::int32_t>(
+            1, saWidth - ((std::int16_t)(orgX + saOriginX + saWidth) - (std::int16_t)refW));
+    }
+    saWidth = (saWidth < 8) ? saWidth : (std::int16_t)(saWidth & ~0x07);
+    if (((std::int16_t)(orgY + saOriginY) < -padHeight)) {
+        saOriginY = (std::int16_t)(-padHeight - orgY);
+        saHeight = (std::int16_t)(saHeight - (-padHeight - (std::int16_t)(orgY + saOriginY)));
+    }
+    if (((std::int16_t)(orgY + saOriginY) > (std::int16_t)refH - 1)) {
+        saOriginY = (std::int16_t)(saOriginY - ((std::int16_t)(orgY + saOriginY) - ((std::int16_t)refH - 1)));
+    }
+    if ((std::int16_t)(orgY + saOriginY + saHeight) > (std::int16_t)refH) {
+        saHeight = (std::int16_t)std::max<std::int32_t>(
+            1, saHeight - ((std::int16_t)(orgY + saOriginY + saHeight) - (std::int16_t)refH));
+    }
+
+    const std::int16_t xTopLeft = (std::int16_t)(orgX + saOriginX);
+    const std::int16_t yTopLeft = (std::int16_t)(orgY + saOriginY);
+    const std::int32_t searchRegionIndex = xTopLeft + yTopLeft * (std::int32_t)refStride;
+
+    const bool full = (hmeMethod == motion::kFullSadSearch);
+    oSweep(b64,
+           full ? b64Stride : b64Stride * 2,
+           refY + searchRegionIndex,
+           full ? refStride : refStride * 2,
+           full ? blockHeight : blockHeight >> 1,
+           blockWidth,
+           bestSad,
+           scX,
+           scY,
+           refStride,
+           saWidth,
+           saHeight);
+
+    *bestSad = full ? *bestSad : *bestSad * 2;
+    *scX = (std::int16_t)((*scX + saOriginX) * 4);
+    *scY = (std::int16_t)((*scY + saOriginY) * 4);
+}
+
+TEST_CASE("hmeLevel0 matches the scalar oracle over the edge grid, both methods") {
+    // A sixteenth-resolution picture 64x64 with border 8 in a padded plane;
+    // the org grid walks interior, left, right, top, bottom and corner
+    // corrections; both FULL and SUB search methods; both search regions
+    // (sr_w/sr_h in {0, 1}) with num_hme_sa_w/h = 2.
+    constexpr std::uint32_t kStride = 128;
+    constexpr std::uint16_t kW = 64, kH = 64, kBorder = 8;
+    std::vector<std::uint8_t> plane(kStride * 200, 0);
+    for (std::uint32_t i = 0; i < plane.size(); ++i) {
+        plane[i] = (std::uint8_t)((i * 61 + 17) % 256);
+    }
+    std::vector<std::uint8_t> b64(16 * 16);
+    for (std::uint32_t i = 0; i < b64.size(); ++i) {
+        b64[i] = (std::uint8_t)((i * 29 + 5) % 256);
+    }
+    motion::RefPic rp;
+    rp.yStride = kStride;
+    rp.width = kW;
+    rp.height = kH;
+    rp.border = kBorder;
+    rp.yBuffer = plane.data() + kBorder * kStride + kBorder;
+
+    MeCtx me{};
+    me.sixteenthB64Buffer = b64.data();
+    me.sixteenthB64BufferStride = 16;
+    me.numHmeSaW = 2;
+    me.numHmeSaH = 2;
+
+    const std::int16_t orgs[] = {0, -7, -8, 20, 56, 63, 64};
+    for (std::uint8_t method : {motion::kFullSadSearch, motion::kSubSadSearch}) {
+        me.hmeSearchMethod = method;
+        for (std::int16_t oy : orgs) {
+            for (std::int16_t ox : orgs) {
+                for (std::uint32_t srH : {0u, 1u}) {
+                    for (std::uint32_t srW : {0u, 1u}) {
+                        std::uint64_t sadP = 0, sadO = 0;
+                        std::int16_t xP = 0, yP = 0, xO = 0, yO = 0;
+                        motion::hmeLevel0(me, ox, oy, 16, 16, 48, 24, rp, srW, srH, &sadP, &xP, &yP);
+                        oHmeLevel0(b64.data(), 16, rp.yBuffer, kStride, kW, kH, kBorder, method, ox, oy, 16, 16,
+                                   48, 24, srW, srH, 2, 2, &sadO, &xO, &yO);
+                        INFO("method=", (int)method, " org=(", (int)ox, ", ", (int)oy, ") sr=(", srW, ", ", srH,
+                             ")");
+                        CHECK(sadP == sadO);
+                        CHECK(xP == xO);
+                        CHECK(yP == yO);
+                    }
+                }
+            }
+        }
+    }
 }

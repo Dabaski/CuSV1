@@ -102,12 +102,14 @@ struct SearchCtx {
 // ---------------------------------------------------------------------------
 
 // The EbPictureBufferDesc consumed surface (the y plane only - every ported
-// span reads y_buffer / y_stride and check_00_center adds width / height).
+// span reads y_buffer / y_stride and check_00_center adds width / height;
+// the HME level kernels add border, pic_buffer_desc.h:92 uint16_t).
 struct RefPic {
     const std::uint8_t* yBuffer;
     std::uint32_t yStride;
     std::uint32_t width;
     std::uint32_t height;
+    std::uint16_t border;
 };
 
 // SearchArea / SearchAreaMinMax / SearchInfo / SearchResults
@@ -198,6 +200,12 @@ struct MeCtx {
     std::uint8_t meSearchMethod;
     std::uint32_t interpolatedFullStride[kMaxNumOfRefPicList][kMaxRefIdx];
     std::uint8_t* integerBufferPtr[kMaxNumOfRefPicList][kMaxRefIdx];
+    // A3F D2 (me_context.h:362-:365, :388): the sixteenth-resolution b64
+    // source twin and the HME search method (FULL_SAD_SEARCH=1 /
+    // SUB_SAD_SEARCH=0, definitions.h:1805-:1806).
+    std::uint8_t* sixteenthB64Buffer;
+    std::uint32_t sixteenthB64BufferStride;
+    std::uint8_t hmeSearchMethod;
     // check_prehme_early_exit
     std::uint32_t zzSad[kMaxNumOfRefPicList][kRefListMaxDepth];
     SearchInfo prehmeData[kMaxNumOfRefPicList][kMaxRefIdx][2];

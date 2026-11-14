@@ -2,6 +2,10 @@
 // slice by slice under the nano-cycle.
 #include "me_drivers.h"
 
+#include "motion.h"
+
+#include <algorithm>
+
 namespace motion {
 
 // me_sad_calculation.c:14-19 svt_initialize_buffer_32bits_c, verbatim.
@@ -218,6 +222,105 @@ void openLoopMeFullpelSearchSblock(MeCtx& meCtx, std::uint32_t listIndex, std::u
                 (std::int32_t)ySearchIndex + ySearchAreaOrigin);
         }
     }
+}
+
+// The utility.h MAX macro on the int16 search-area sizes.
+static std::int16_t maxInt16(std::int32_t a, std::int32_t b) {
+    return (std::int16_t)(a > b ? a : b);
+}
+
+// motion_estimation.c:787-875 hme_level_0, verbatim (the
+// svt_sad_loop_kernel rtcd call routed to the landed sadLoopKernel; the
+// skip_search_line argument is the reference's literal 0).
+void hmeLevel0(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth,
+               std::uint32_t blockHeight, std::int16_t saWidth, std::int16_t saHeight,
+               const RefPic& sixteenthRefPic, std::uint32_t srW, std::uint32_t srH, std::uint64_t* bestSad,
+               std::int16_t* hmeL0ScX, std::int16_t* hmeL0ScY) {
+    // round up the search region width to nearest multiple of 8 because the
+    // SAD calculation performance (for intrinsic functions) is the same for
+    // search region width from 1 to 8
+    saWidth = (std::int16_t)((saWidth + 7) & ~0x07);
+    const std::int16_t padWidth = (std::int16_t)sixteenthRefPic.border - 1;
+    const std::int16_t padHeight = (std::int16_t)sixteenthRefPic.border - 1;
+
+    const std::int16_t xSearchRegionDistance = (std::int16_t)(saWidth * (std::int16_t)srW);
+    const std::int16_t ySearchRegionDistance = (std::int16_t)(saHeight * (std::int16_t)srH);
+    std::int16_t saOriginX = (std::int16_t)(
+        -(std::int16_t)((saWidth * (std::int16_t)meCtx.numHmeSaW) >> 1) + xSearchRegionDistance);
+    std::int16_t saOriginY = (std::int16_t)(
+        -(std::int16_t)((saHeight * (std::int16_t)meCtx.numHmeSaH) >> 1) + ySearchRegionDistance);
+    // Correct the left edge of the Search Area if it is not on the reference
+    // picture
+    if (((std::int16_t)(orgX + saOriginX) < -padWidth)) {
+        saOriginX = (std::int16_t)(-padWidth - orgX);
+        saWidth = (std::int16_t)(saWidth - (-padWidth - (std::int16_t)(orgX + saOriginX)));
+    }
+
+    // Correct the right edge of the Search Area if its not on the reference
+    // picture
+    if (((std::int16_t)(orgX + saOriginX) > (std::int16_t)sixteenthRefPic.width - 1)) {
+        saOriginX = (std::int16_t)(saOriginX -
+            ((std::int16_t)(orgX + saOriginX) - ((std::int16_t)sixteenthRefPic.width - 1)));
+    }
+
+    if (((std::int16_t)(orgX + saOriginX + saWidth) > (std::int16_t)sixteenthRefPic.width)) {
+        saWidth = maxInt16(1, saWidth - ((std::int16_t)(orgX + saOriginX + saWidth) -
+                                          (std::int16_t)sixteenthRefPic.width));
+    }
+    // Constrain x_HME_L1 to be a multiple of 8 (round down as cropping alrea
+    // performed)
+    saWidth = (saWidth < 8) ? saWidth : (std::int16_t)(saWidth & ~0x07);
+    // Correct the top edge of the Search Area if it is not on the reference
+    // picture
+    if (((std::int16_t)(orgY + saOriginY) < -padHeight)) {
+        saOriginY = (std::int16_t)(-padHeight - orgY);
+        saHeight = (std::int16_t)(saHeight - (-padHeight - (std::int16_t)(orgY + saOriginY)));
+    }
+
+    // Correct the bottom edge of the Search Area if its not on the reference
+    // picture
+    if (((std::int16_t)(orgY + saOriginY) > (std::int16_t)sixteenthRefPic.height - 1)) {
+        saOriginY = (std::int16_t)(saOriginY -
+            ((std::int16_t)(orgY + saOriginY) - ((std::int16_t)sixteenthRefPic.height - 1)));
+    }
+
+    if ((std::int16_t)(orgY + saOriginY + saHeight) > (std::int16_t)sixteenthRefPic.height) {
+        saHeight = maxInt16(1, saHeight - ((std::int16_t)(orgY + saOriginY + saHeight) -
+                                             (std::int16_t)sixteenthRefPic.height));
+    }
+
+    // Move to the top left of the search region
+    const std::int16_t xTopLeftSearchRegion = (std::int16_t)(orgX + saOriginX);
+    const std::int16_t yTopLeftSearchRegion = (std::int16_t)(orgY + saOriginY);
+    const std::int32_t searchRegionIndex =
+        xTopLeftSearchRegion + yTopLeftSearchRegion * (std::int32_t)sixteenthRefPic.yStride;
+
+    // Put the first search location into level0 results
+    sadLoopKernel(&meCtx.sixteenthB64Buffer[0],
+                  (meCtx.hmeSearchMethod == kFullSadSearch) ? meCtx.sixteenthB64BufferStride
+                                                            : meCtx.sixteenthB64BufferStride * 2,
+                  &sixteenthRefPic.yBuffer[searchRegionIndex],
+                  (meCtx.hmeSearchMethod == kFullSadSearch) ? sixteenthRefPic.yStride
+                                                            : sixteenthRefPic.yStride * 2,
+                  (meCtx.hmeSearchMethod == kFullSadSearch) ? blockHeight : blockHeight >> 1,
+                  blockWidth,
+                  /* results */
+                  bestSad,
+                  hmeL0ScX,
+                  hmeL0ScY,
+                  /* range */
+                  sixteenthRefPic.yStride,
+                  0,  // skip search line
+                  saWidth,
+                  saHeight);
+
+    *bestSad = (meCtx.hmeSearchMethod == kFullSadSearch)
+        ? *bestSad
+        : *bestSad * 2;  // Multiply by 2 because considered only ever other line
+    *hmeL0ScX += saOriginX;
+    *hmeL0ScX *= 4;  // Multiply by 4 because operating on 1/4 resolution
+    *hmeL0ScY += saOriginY;
+    *hmeL0ScY *= 4;  // Multiply by 4 because operating on 1/4 resolution
 }
 
 }  // namespace motion

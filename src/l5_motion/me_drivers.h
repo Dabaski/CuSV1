@@ -54,4 +54,15 @@ void openLoopMeFullpelSearchSblock(MeCtx& meCtx, std::uint32_t listIndex, std::u
                                    std::int16_t xSearchAreaOrigin, std::int16_t ySearchAreaOrigin,
                                    std::uint32_t searchAreaWidth, std::uint32_t searchAreaHeight);
 
+// motion_estimation.c:787-875 hme_level_0 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-0 kernel:
+// the edge-corrected search area over the SIXTEENTH-resolution plane, the
+// svt_sad_loop_kernel sweep, the *2 sub-sad rescale and the *4
+// quarter-resolution MV rescale. The EbPictureBufferDesc wall travels as
+// the RefPic carrier (sixteenth_ref_pic_ptr).
+void hmeLevel0(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth,
+               std::uint32_t blockHeight, std::int16_t saWidth, std::int16_t saHeight,
+               const RefPic& sixteenthRefPic, std::uint32_t srW, std::uint32_t srH, std::uint64_t* bestSad,
+               std::int16_t* hmeL0ScX, std::int16_t* hmeL0ScY);
+
 }  // namespace motion
