@@ -115,7 +115,7 @@ unsigned getTokenAlloc(int mbRows, int mbCols, int sbSizeLog2, int numPlanes) {
 // PM2: svt_aom_init_enc_dec_segement (pic_manager_process.c:190-:269).
 // ---------------------------------------------------------------------------
 
-void initEncDecSegment(PpcsCarrier* ppcs) {
+void initEncDecSegment(PicMgrPpcsCarrier* ppcs) {
     // :192-:193 - the uint8-truncated SB dims off the ALIGNED dims.
     std::uint8_t picWidthInSb = (std::uint8_t)((ppcs->alignedWidth + ppcs->sbSize - 1) / ppcs->sbSize);
     std::uint8_t pictureHeightInSb = (std::uint8_t)((ppcs->alignedHeight + ppcs->sbSize - 1) / ppcs->sbSize);

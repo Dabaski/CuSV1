@@ -128,7 +128,7 @@ struct TilesInfoCarrier {
 // deviation, the A10P carrier precedent): enc_dec_segment_ctrl[i] are the
 // per-tile-group SegCarrier pointers; ec_info[i] flattens to the
 // entropy_coding_tile_done flags. The av1_cm/frm_hdr walls are not carried.
-struct PpcsCarrier {
+struct PicMgrPpcsCarrier {
     std::uint32_t alignedWidth;
     std::uint32_t alignedHeight;
     std::uint32_t sbSize;
@@ -152,7 +152,7 @@ struct PpcsCarrier {
 // two walls: svt_aom_set_tile_info (:194, PARKED - the tiles_info carrier
 // is an input) and the child_pcs indirection (flattened). The segment init
 // routes to the landed segInit (SEG1).
-void initEncDecSegment(PpcsCarrier* ppcs);
+void initEncDecSegment(PicMgrPpcsCarrier* ppcs);
 
 // The dims of superres_setup_child_pcs (pic_manager_process.c:277-:311):
 // the uint8-truncated SB counts and the mi_stride. The sb_ptr_array

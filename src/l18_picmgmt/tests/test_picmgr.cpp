@@ -176,10 +176,12 @@ unsigned oTokenAlloc(unsigned mbRows, unsigned mbCols, unsigned sbSizeLog2, unsi
 // sb_size_log2 + 2, 2); rtime_alloc passes (mb_rows, mb_cols,
 // MAX_SB_SIZE_LOG2=7, 2)).
 TEST_CASE("getTokenAlloc matches the independent oracle over the enumerated input space") {
+    std::uint32_t checked = 0;
     for (unsigned rows = 0; rows <= 40; ++rows) {
         for (unsigned cols = 0; cols <= 40; ++cols) {
             for (unsigned log2 : {4u, 5u, 6u, 7u, 8u}) {
                 for (unsigned planes = 0; planes <= 3; ++planes) {
+                    ++checked;
                     unsigned expected = oTokenAlloc(rows, cols, log2, planes);
                     unsigned got = l18_picmgmt::getTokenAlloc((int)rows, (int)cols, (int)log2, (int)planes);
                     if (got != expected) {
@@ -192,7 +194,7 @@ TEST_CASE("getTokenAlloc matches the independent oracle over the enumerated inpu
             }
         }
     }
-    CHECK(true);
+    CHECK_EQ(checked, 41u * 41u * 5u * 4u);
 }
 
 // The AOMMIN(2, num_planes) quirk: 0 and 1 planes yield 0/1 tokens per
@@ -261,7 +263,7 @@ TEST_CASE("searchRefInRefQueue returns the first valid entry matching the poc") 
 TEST_CASE("initEncDecSegment derives the tile-group info and resets the EC tiles") {
     // 512x512 picture, 64px SBs -> 8x8 SBs; 4x4 tiles -> 2x2 tile groups.
     // Tile boundaries in MI: 0, 32, 64, 96, 128.
-    l18_picmgmt::PpcsCarrier p;
+    l18_picmgmt::PicMgrPpcsCarrier p;
     p.alignedWidth = 512;
     p.alignedHeight = 512;
     p.sbSize = 64;
@@ -335,7 +337,7 @@ TEST_CASE("initEncDecSegment derives the tile-group info and resets the EC tiles
 // counts. Seg-col/row are also clamped against the tile-group's SB extent
 // there (pic_width_in_sb / tile_group_cols).
 TEST_CASE("initEncDecSegment keeps raw segment counts for a single tile group") {
-    l18_picmgmt::PpcsCarrier p;
+    l18_picmgmt::PicMgrPpcsCarrier p;
     p.alignedWidth = 256;
     p.alignedHeight = 256;
     p.sbSize = 64;

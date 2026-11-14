@@ -1736,8 +1736,10 @@ static void runPcsUpdateCase(std::uint32_t width, std::uint32_t height, std::uin
     // The mi-grid mapping (:444-453): mip_idx = ((mi_h>>d)*(mi_stride>>d)) +
     // (mi_w>>d); the grid slot holds mip + mip_idx as a byte address.
     const std::uint32_t d = static_cast<std::uint32_t>(disallow4 + disallow8);
+    std::uint32_t miChecked = 0;
     for (std::uint32_t miH = 0; miH < miDimH; ++miH) {
         for (std::uint32_t miW = 0; miW < miDimW; ++miW) {
+            ++miChecked;
             const std::uint32_t gridIdx = miH * miDimW + miW;
             const std::uint32_t mipIdx = ((miH >> d) * (miDimW >> d)) + (miW >> d);
             const std::uintptr_t got = reinterpret_cast<std::uintptr_t>(miGrid[gridIdx]);
@@ -1748,7 +1750,7 @@ static void runPcsUpdateCase(std::uint32_t width, std::uint32_t height, std::uin
             }
         }
     }
-    CHECK(true);
+    CHECK_EQ(miChecked, miDimH * miDimW);
 }
 
 // ---------------------------------------------------------------------------
@@ -1872,9 +1874,11 @@ TEST_CASE("meSbResultsPuCount ladder enumerated against the second transcription
     // The three arms (pcs.c:106-110): 16x16 ME on -> SQUARE_PU_COUNT 85;
     // else 8x8 ME on -> MAX_SB64_PU_COUNT_NO_8X8 21; else
     // MAX_SB64_PU_COUNT_WO_16X16 5 (me_sb_results.h:25-27).
+    std::uint32_t ladderChecked = 0;
     for (int mode = -1; mode <= 13; ++mode) {
         for (int res = 0; res <= 6; ++res) {
             for (int rtc = 0; rtc <= 1; ++rtc) {
+                ++ladderChecked;
                 const int me8 = oracleEnableMe8x8(mode, res, rtc != 0);
                 const int expect = (l18_picmgmt::enableMe16x16(static_cast<l18_picmgmt::EncMode>(mode)) != 0)
                     ? (me8 != 0 ? l18_picmgmt::squarePuCount
@@ -1890,7 +1894,7 @@ TEST_CASE("meSbResultsPuCount ladder enumerated against the second transcription
             }
         }
     }
-    CHECK(true);
+    CHECK_EQ(ladderChecked, 15u * 7u * 2u);
 }
 
 // ---------------------------------------------------------------------------

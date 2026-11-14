@@ -63,7 +63,9 @@ TEST_CASE("filmGrainSeed advances by 3381 and never lands on zero") {
 
     // Exhaustive: walk the whole 16-bit state space and check every
     // property.
+    std::uint32_t seedChecked = 0;
     for (unsigned start = 0; start < 65536; ++start) {
+        ++seedChecked;
         pcs.scsFilmGrainRandomSeed = (std::uint16_t)start;
         l18_picmgmt::assignFilmGrainRandomSeed(&pcs);
         std::uint16_t consumed = (std::uint16_t)start;
@@ -85,7 +87,7 @@ TEST_CASE("filmGrainSeed advances by 3381 and never lands on zero") {
             return;
         }
     }
-    CHECK(true);
+    CHECK_EQ(seedChecked, 65536u);
 }
 
 // The wrap boundary: 65536 - 3381 = 62155 is the last seed whose +3381
@@ -110,7 +112,9 @@ TEST_CASE("deltaQRes ladder matches the reference table over the whole qp domain
     std::vector<int> ref = parseReferenceQindexTable();
     REQUIRE(ref.size() == 64);
 
+    std::uint32_t qpChecked = 0;
     for (int qp = 0; qp < 64; ++qp) {
+        ++qpChecked;
         // Boost off: DEFAULT_DELTA_Q_RES (1) regardless of qp.
         CHECK(l18_picmgmt::deltaQRes((std::uint8_t)qp, false) == 1);
 
@@ -133,7 +137,7 @@ TEST_CASE("deltaQRes ladder matches the reference table over the whole qp domain
             return;
         }
     }
-    CHECK(true);
+    CHECK_EQ(qpChecked, 64u);
 }
 
 // The ladder's band edges in qp terms (quantizer_to_qindex[qp] = 4*qp for

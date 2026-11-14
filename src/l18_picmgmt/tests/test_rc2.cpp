@@ -193,9 +193,11 @@ TEST_CASE("resetPcsAv1 writes every reset field over a poisoned carrier") {
 TEST_CASE("resetPcsAv1 frame_offset CBR modulo") {
     const int periods[] = {-1, 0, 5, 8};
     const std::uint64_t pics[] = {0, 1, 7, 16};
+    std::uint32_t checked = 0;
     for (int mode = 0; mode <= 2; ++mode) {
         for (int period : periods) {
             for (std::uint64_t pic : pics) {
+                ++checked;
                 l18_picmgmt::PcsAv1Carrier pcs{};
                 pcs.scsConfig.rateControlMode = mode;
                 pcs.scsConfig.intraPeriodLength = period;
@@ -213,7 +215,7 @@ TEST_CASE("resetPcsAv1 frame_offset CBR modulo") {
             }
         }
     }
-    CHECK(true);
+    CHECK_EQ(checked, 3u * 4u * 4u);
 }
 
 // The me-segment uint8 truncation: the reference casts the uint32 scs

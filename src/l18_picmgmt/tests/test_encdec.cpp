@@ -398,7 +398,11 @@ TEST_CASE("encdec resetSegmentationMap fills 0xFF and skips null") {
     nullMap.data = nullptr;
     nullMap.mapSize = 100;
     l18_picmgmt::resetSegmentationMap(&nullMap); // must not crash
-    CHECK(true);
+    // The null reset must not touch the real map, and the null carrier keeps
+    // its null pointer (the guard is a genuine no-op, not a write elsewhere).
+    CHECK(backing[0] == 0xFF);
+    CHECK(backing[7] == 0xFF);
+    CHECK(nullMap.data == nullptr);
 }
 
 // 1:1 target: svt_aom_neighbor_array_unit_reset (neighbor_arrays.c:54-68):
@@ -2670,7 +2674,8 @@ TEST_CASE("encdec exhaustiveLightPd1Features asserts the feature set") {
     // Debug off: no-op for any input.
     md.obmc_enabled = 1;
     l18_picmgmt::exhaustiveLightPd1Features(&md, &ppcs, 1, 0);
-    CHECK(true);
+    // Debug-off is a no-op: the carrier field the predicate reads is unchanged.
+    CHECK(md.obmc_enabled == 1);
 }
 
 // 1:1 target: avg_cdf_symbol (enc_dec_process.c:2532-:2543): the weighted
