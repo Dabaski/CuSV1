@@ -845,6 +845,65 @@ void genFwdStageRangeHb(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
     }
 }
 
+// svt_av1_fwht4x4_c (transforms.c:3369-3421). The first pass runs the
+// butterfly over COLUMNS (ip_pass0 advances one input column per iteration,
+// reading down the stride) and stores each column's outputs TRANSPOSED
+// (op[0]=a1, op[1]=c1, op[2]=d1, op[3]=b1, :3389-:3392); the second pass then
+// reads that transposed temp per column (ip[4*0..4*3]) and scales by
+// UNIT_QUANT_FACTOR (transforms.h:25-26).
+void fwdFwht4x4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride) {
+    std::int64_t a1 = 0, b1 = 0, c1 = 0, d1 = 0, e1 = 0;
+    const std::int16_t* ipPass0 = input;
+    const std::int32_t* ip = nullptr;
+    std::int32_t* op = output;
+
+    for (int i = 0; i < 4; i++) {
+        a1 = ipPass0[0 * stride];
+        b1 = ipPass0[1 * stride];
+        c1 = ipPass0[2 * stride];
+        d1 = ipPass0[3 * stride];
+
+        a1 += b1;
+        d1 = d1 - c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[0] = static_cast<std::int32_t>(a1);
+        op[1] = static_cast<std::int32_t>(c1);
+        op[2] = static_cast<std::int32_t>(d1);
+        op[3] = static_cast<std::int32_t>(b1);
+
+        ipPass0++;
+        op += 4;
+    }
+    ip = output;
+    op = output;
+
+    for (int i = 0; i < 4; i++) {
+        a1 = ip[4 * 0];
+        b1 = ip[4 * 1];
+        c1 = ip[4 * 2];
+        d1 = ip[4 * 3];
+
+        a1 += b1;
+        d1 -= c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[4 * 0] = static_cast<std::int32_t>(a1 * (1 << 2));
+        op[4 * 1] = static_cast<std::int32_t>(c1 * (1 << 2));
+        op[4 * 2] = static_cast<std::int32_t>(d1 * (1 << 2));
+        op[4 * 3] = static_cast<std::int32_t>(b1 * (1 << 2));
+
+        ip++;
+        op++;
+    }
+}
+
 // svt_av1_wht_fwd_txfm (transforms.c:4037-4057)
 void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txSize,
                   TxCoeffShapeHb pfShape, int bitDepth, int isHbd) {

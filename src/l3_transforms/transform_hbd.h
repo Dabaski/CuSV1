@@ -159,6 +159,11 @@ enum class TxCoeffShapeHb { DEFAULT_SHAPE = 0, N2_SHAPE = 1, N4_SHAPE = 2, ONLY_
 void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txSize,
                   TxCoeffShapeHb pfShape, int bitDepth, int isHbd);
 
+// svt_av1_fwht4x4_c (transforms.c:3369-3421), the fwd side of the lossless
+// WHT pair (transforms.h:113 declares it as av1_fwht4x4_c); UNIT_QUANT_FACTOR
+// = 4 (transforms.h:25-26). bd-free.
+void fwdFwht4x4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride);
+
 // svt_av1_highbd_fwd_txfm (transforms.c:3970-4035) + the default-shape
 // per-size statics (:3726-3834); TX_4X4 is the reference's no-op (the hack
 // comment); the behavior is bd-free
