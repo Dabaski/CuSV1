@@ -1104,6 +1104,145 @@ void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
     }
 }
 
+// 1:1 port of svt_aom_noise_model_get_grain_parameters (noise_model.c:
+// 1159-:1291). The SVT_ERROR print is dropped; the memset of the film-grain
+// struct becomes a value-clear (named deviation, same effect - random_seed
+// is saved and restored around it exactly as the reference does).
+int32_t getGrainParameters(AomNoiseModel* const noiseModel, AomFilmGrain* filmGrain) {
+    if (noiseModel->params.lag > 3) {
+        return 0;
+    }
+    const uint16_t random_seed = filmGrain->random_seed;
+    *filmGrain = AomFilmGrain{};
+    filmGrain->random_seed = random_seed;
+
+    filmGrain->apply_grain = 1;
+    filmGrain->update_parameters = 1;
+    filmGrain->ignore_ref = 0;
+
+    filmGrain->ar_coeff_lag = noiseModel->params.lag;
+
+    // Convert the scaling functions to 8 bit values
+    AomNoiseStrengthLut scaling_points[3];
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[0].strengthSolver, 14, &scaling_points[0]);
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[1].strengthSolver, 10, &scaling_points[1]);
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[2].strengthSolver, 10, &scaling_points[2]);
+
+    // Both the domain and the range of the scaling functions in the film_grain
+    // are normalized to 8-bit (e.g., they are implicitly scaled during grain
+    // synthesis).
+    const double strength_divisor = 1 << (noiseModel->params.bitDepth - 8);
+    double max_scaling_value = 1e-4;
+    for (int32_t c = 0; c < 3; ++c) {
+        for (int32_t i = 0; i < scaling_points[c].numPoints; ++i) {
+            scaling_points[c].points[i][0] =
+                std::min(255.0, scaling_points[c].points[i][0] / strength_divisor);
+            scaling_points[c].points[i][1] =
+                std::min(255.0, scaling_points[c].points[i][1] / strength_divisor);
+            max_scaling_value = std::max(scaling_points[c].points[i][1], max_scaling_value);
+        }
+    }
+
+    // Scaling_shift values are in the range [8,11]
+    const int32_t max_scaling_value_log2 =
+        clampi((int32_t)floor(log2(max_scaling_value) + 1), 2, 5);
+    filmGrain->scaling_shift = 5 + (8 - max_scaling_value_log2);
+
+    const double scale_factor = 1 << (8 - max_scaling_value_log2);
+    filmGrain->num_y_points = scaling_points[0].numPoints;
+    filmGrain->num_cb_points = scaling_points[1].numPoints;
+    filmGrain->num_cr_points = scaling_points[2].numPoints;
+
+    int32_t (*film_grain_scaling[3])[2] = {
+        filmGrain->scaling_points_y,
+        filmGrain->scaling_points_cb,
+        filmGrain->scaling_points_cr,
+    };
+    for (int32_t c = 0; c < 3; c++) {
+        for (int32_t i = 0; i < scaling_points[c].numPoints; ++i) {
+            film_grain_scaling[c][i][0] = (int32_t)(scaling_points[c].points[i][0] + 0.5);
+            film_grain_scaling[c][i][1] =
+                clampi((int32_t)(scale_factor * scaling_points[c].points[i][1] + 0.5), 0, 255);
+        }
+    }
+    noiseStrengthLutFree(&scaling_points[0]);
+    noiseStrengthLutFree(&scaling_points[1]);
+    noiseStrengthLutFree(&scaling_points[2]);
+
+    // Convert the ar_coeffs into 8-bit values
+    const int32_t n_coeff = noiseModel->combinedState[0].eqns.n;
+    double max_coeff = 1e-4, min_coeff = -1e-4;
+    double y_corr[2] = {0, 0};
+    double avg_luma_strength = 0;
+    for (int32_t c = 0; c < 3; c++) {
+        AomEquationSystem* eqns = &noiseModel->combinedState[c].eqns;
+        for (int32_t i = 0; i < n_coeff; ++i) {
+            max_coeff = std::max(max_coeff, eqns->x[i]);
+            min_coeff = std::min(min_coeff, eqns->x[i]);
+        }
+        // Since the correlation between luma/chroma was computed in an already
+        // scaled space, we adjust it in the un-scaled space.
+        AomNoiseStrengthSolver* solver = &noiseModel->combinedState[c].strengthSolver;
+        // Compute a weighted average of the strength for the channel.
+        double average_strength = 0, total_weight = 0;
+        for (int32_t i = 0; i < solver->eqns.n; ++i) {
+            double w = 0;
+            for (int32_t j = 0; j < solver->eqns.n; ++j) {
+                w += solver->eqns.a[i * solver->eqns.n + j];
+            }
+            w = sqrt(w);
+            average_strength += solver->eqns.x[i] * w;
+            total_weight += w;
+        }
+        if (total_weight == 0) {
+            average_strength = 1;
+        } else {
+            average_strength /= total_weight;
+        }
+        if (c == 0) {
+            avg_luma_strength = average_strength;
+        } else {
+            y_corr[c - 1] = avg_luma_strength * eqns->x[n_coeff] / average_strength;
+            max_coeff = std::max(max_coeff, y_corr[c - 1]);
+            min_coeff = std::min(min_coeff, y_corr[c - 1]);
+        }
+    }
+    // Shift value: AR coeffs range (values 6-9)
+    // 6: [-2, 2),  7: [-1, 1), 8: [-0.5, 0.5), 9: [-0.25, 0.25)
+    filmGrain->ar_coeff_shift =
+        clampi(7 - (int32_t)std::max(1 + floor(log2(max_coeff)), ceil(log2(-min_coeff))), 6, 9);
+    const double scale_ar_coeff = 1 << filmGrain->ar_coeff_shift;
+    int32_t* ar_coeffs[3] = {
+        filmGrain->ar_coeffs_y,
+        filmGrain->ar_coeffs_cb,
+        filmGrain->ar_coeffs_cr,
+    };
+    for (int32_t c = 0; c < 3; ++c) {
+        AomEquationSystem* eqns = &noiseModel->combinedState[c].eqns;
+        for (int32_t i = 0; i < n_coeff; ++i) {
+            ar_coeffs[c][i] = clampi((int32_t)round(scale_ar_coeff * eqns->x[i]), -128, 127);
+        }
+        if (c > 0) {
+            ar_coeffs[c][n_coeff] = clampi((int32_t)round(scale_ar_coeff * y_corr[c - 1]), -128, 127);
+        }
+    }
+
+    // At the moment, the noise modeling code assumes that the chroma scaling
+    // functions are a function of luma.
+    filmGrain->cb_mult = 128;      // 8 bits
+    filmGrain->cb_luma_mult = 192; // 8 bits
+    filmGrain->cb_offset = 256;    // 9 bits
+
+    filmGrain->cr_mult = 128;      // 8 bits
+    filmGrain->cr_luma_mult = 192; // 8 bits
+    filmGrain->cr_offset = 256;    // 9 bits
+
+    filmGrain->chroma_scaling_from_luma = 0;
+    filmGrain->grain_scale_shift = 0;
+    filmGrain->overlap_flag = 1;
+    return 1;
+}
+
 // 1:1 port of svt_aom_noise_model_save_latest (noise_model.c:1147-:1157).
 void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     for (int32_t c = 0; c < 3; c++) {

@@ -1175,6 +1175,43 @@ void twopassZeroStats(FirstpassStats* section);
 // the four doubles.
 void accumulateStats(FirstpassStats* section, const FirstpassStats* frame);
 
+// A11F N2: 1:1 port of AomFilmGrain (Source/API/EbSvtAv1.h:355-:429).
+// Field names and order verbatim; the l10_filters grain.h twin is a prior
+// field-verbatim copy of the same reference struct (l9 cannot link l10).
+struct AomFilmGrain {
+    std::int32_t apply_grain; // :357
+    std::int32_t update_parameters; // :360
+    std::int32_t scaling_points_y[14][2]; // :363
+    std::int32_t num_y_points; // :364
+    std::int32_t scaling_points_cb[10][2]; // :367
+    std::int32_t num_cb_points; // :368
+    std::int32_t scaling_points_cr[10][2]; // :371
+    std::int32_t num_cr_points; // :372
+    std::int32_t scaling_shift; // :375
+    std::int32_t ar_coeff_lag; // :378
+    std::int32_t ar_coeffs_y[24]; // :381
+    std::int32_t ar_coeffs_cb[25]; // :382
+    std::int32_t ar_coeffs_cr[25]; // :383
+    std::int32_t ar_coeff_shift; // :390
+    std::int32_t cb_mult; // :394
+    std::int32_t cb_luma_mult; // :397
+    std::int32_t cb_offset; // :399
+    std::int32_t cr_mult; // :403
+    std::int32_t cr_luma_mult; // :406
+    std::int32_t cr_offset; // :408
+    std::int32_t overlap_flag; // :411
+    std::int32_t clip_to_restricted_range; // :414
+    std::int32_t bit_depth; // :416
+    std::int32_t chroma_scaling_from_luma; // :419
+    std::int32_t grain_scale_shift; // :422
+    std::uint16_t random_seed; // :425
+    std::int32_t ignore_ref; // :428
+};
+
+// A11F N2: 1:1 port of svt_aom_noise_model_get_grain_parameters
+// (noise_model.c:1159-:1291). SVT_ERROR logging dropped (named deviation).
+int32_t getGrainParameters(AomNoiseModel* noiseModel, AomFilmGrain* filmGrain);
+
 // A11F N1: 1:1 port of svt_av1_pointwise_multiply_c
 // (noise_model.c:1293-:1298). The reference narrows the double domains to
 // float BEFORE the product - the (float) cast is load-bearing.

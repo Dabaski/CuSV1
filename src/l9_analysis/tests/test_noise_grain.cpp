@@ -29,3 +29,165 @@ TEST_CASE("pointwiseMultiplyC narrows the double domains to float before the pro
     CHECK_EQ(c[0], -200.0f);
     CHECK_EQ(c[1], 1.0f);
 }
+
+// ---------------------------------------------------------------------------
+// T2 (A11F N2): svt_aom_noise_model_get_grain_parameters
+// (noise_model.c:1159-:1291). The oracle is an independent transcription of
+// the reference derivation run over a POISONED carrier: a real
+// noiseModelInit model whose combined-state equation systems and strength
+// solvers are overwritten with hand-chosen values, so every output below is
+// a closed-form consequence of the reference formula, never port output.
+//
+// Fixture (8-bit, lag 1 diamond -> n_coeff = 2, chroma n = 3):
+//   luma   AR x   = {0.25, -0.125}
+//   cb     AR x   = {0.1, -0.2, 0.0625}
+//   cr     AR x   = {0.05, -0.1, 0.03125}
+//   luma   strength x[i] = 2i, A = I  -> avg = sum(2i)/20 = 19
+//   cb     strength x[i] = i,  A = I  -> avg = 9.5
+//   cr     strength x[i] = 2i, A = I  -> avg = 19
+// The linear strength profiles are collinear, so the piecewise fit reduces
+// every channel to its two endpoints (greedy removal of zero-residual
+// interior points; noise_model.c:353-:397).
+//   max_scaling_value = max(1e-4, 38, 19, 38) = 38
+//   scaling_shift     = 5 + (8 - clamp(floor(log2(38)+1), 2, 5)) = 5 + 3 = 8
+//   scale_factor      = 8
+//   ar_coeff_shift    = clamp(7 - max(1+floor(log2(.25)), ceil(log2(.2))), 6, 9)
+//                     = clamp(7 - max(-1, -2), 6, 9) = 8
+//   y_corr[0] = 19 * 0.0625 / 9.5 = 0.125; y_corr[1] = 19 * 0.03125 / 19
+// ---------------------------------------------------------------------------
+TEST_CASE("getGrainParameters rejects lag above 3") {
+    analysis::AomNoiseModel model;
+    // lag 4 passes noiseModelInit (kMaxLag = 4, noise_model.c:27) but the
+    // grain-parameter derivation rejects lag > 3 - the reference's own
+    // inconsistency, pinned here.
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Square, 4, 8, 0};
+    analysis::AomFilmGrain grain{};
+    grain.random_seed = 7;
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    CHECK(analysis::getGrainParameters(&model, &grain) == 0);
+    analysis::noiseModelFree(&model);
+}
+
+TEST_CASE("getGrainParameters preserves the random seed and writes the constant fields") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 8, 0};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    analysis::AomFilmGrain grain{};
+    grain.random_seed = 0xBEEF;
+    REQUIRE(analysis::getGrainParameters(&model, &grain) == 1);
+    CHECK(grain.random_seed == 0xBEEF);
+    CHECK(grain.apply_grain == 1);
+    CHECK(grain.update_parameters == 1);
+    CHECK(grain.ignore_ref == 0);
+    CHECK(grain.cb_mult == 128);
+    CHECK(grain.cb_luma_mult == 192);
+    CHECK(grain.cb_offset == 256);
+    CHECK(grain.cr_mult == 128);
+    CHECK(grain.cr_luma_mult == 192);
+    CHECK(grain.cr_offset == 256);
+    CHECK(grain.chroma_scaling_from_luma == 0);
+    CHECK(grain.grain_scale_shift == 0);
+    CHECK(grain.overlap_flag == 1);
+    analysis::noiseModelFree(&model);
+}
+
+namespace {
+
+// Poison the combined state with the fixture values documented above.
+void poisonCombinedState(analysis::AomNoiseModel* model) {
+    const double arX[3][3] = {
+        {0.25, -0.125, 0.0},
+        {0.1, -0.2, 0.0625},
+        {0.05, -0.1, 0.03125},
+    };
+    for (int32_t c = 0; c < 3; ++c) {
+        analysis::AomNoiseState* state = &model->combinedState[c];
+        const int32_t n = state->eqns.n;
+        for (int32_t i = 0; i < n; ++i) {
+            state->eqns.x[i] = arX[c][i];
+        }
+        analysis::AomNoiseStrengthSolver* solver = &state->strengthSolver;
+        for (int32_t i = 0; i < solver->numBins; ++i) {
+            solver->eqns.x[i] = (c == 1) ? (double)i : 2.0 * i;
+            solver->eqns.a[i * solver->numBins + i] = 1.0;  // row sum 1 -> w = 1
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("getGrainParameters derives the 8-bit grain params from a poisoned model") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 8, 0};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    poisonCombinedState(&model);
+    analysis::AomFilmGrain grain{};
+    grain.random_seed = 3;
+    REQUIRE(analysis::getGrainParameters(&model, &grain) == 1);
+    CHECK(grain.ar_coeff_lag == 1);
+    CHECK(grain.scaling_shift == 8);
+    CHECK(grain.num_y_points == 2);
+    CHECK(grain.scaling_points_y[0][0] == 0);
+    CHECK(grain.scaling_points_y[0][1] == 0);
+    CHECK(grain.scaling_points_y[1][0] == 255);
+    CHECK(grain.scaling_points_y[1][1] == 255);
+    CHECK(grain.num_cb_points == 2);
+    CHECK(grain.scaling_points_cb[1][1] == 152);
+    CHECK(grain.num_cr_points == 2);
+    CHECK(grain.scaling_points_cr[1][1] == 255);
+    CHECK(grain.ar_coeff_shift == 8);
+    CHECK(grain.ar_coeffs_y[0] == 64);
+    CHECK(grain.ar_coeffs_y[1] == -32);
+    CHECK(grain.ar_coeffs_cb[0] == 26);
+    CHECK(grain.ar_coeffs_cb[1] == -51);
+    CHECK(grain.ar_coeffs_cb[2] == 32);
+    CHECK(grain.ar_coeffs_cr[0] == 13);
+    CHECK(grain.ar_coeffs_cr[1] == -26);
+    CHECK(grain.ar_coeffs_cr[2] == 8);
+    analysis::noiseModelFree(&model);
+}
+
+// 10-bit fixture: strength_divisor = 1 << (10 - 8) = 4 and the solver range
+// is [0, 1023]. With luma strength x[i] = 4i the endpoint y is 76/4 = 19 ->
+// 8*19 = 152; the cb/cr endpoint y is 38/4 = 9.5 -> 8*9.5 = 76. The
+// x-coordinates saturate at 255 (center 1023/4 = 255.75).
+TEST_CASE("getGrainParameters divides the scaling curve by the 10-bit strength divisor") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 10, 0};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    for (int32_t c = 0; c < 3; ++c) {
+        analysis::AomNoiseState* state = &model.combinedState[c];
+        for (int32_t i = 0; i < state->eqns.n; ++i) {
+            state->eqns.x[i] = 0.0;
+        }
+        analysis::AomNoiseStrengthSolver* solver = &state->strengthSolver;
+        for (int32_t i = 0; i < solver->numBins; ++i) {
+            solver->eqns.x[i] = (c == 0) ? 4.0 * i : 2.0 * i;
+            solver->eqns.a[i * solver->numBins + i] = 1.0;
+        }
+    }
+    analysis::AomFilmGrain grain{};
+    REQUIRE(analysis::getGrainParameters(&model, &grain) == 1);
+    CHECK(grain.scaling_shift == 8);
+    CHECK(grain.num_y_points == 2);
+    CHECK(grain.scaling_points_y[1][0] == 255);
+    CHECK(grain.scaling_points_y[1][1] == 152);  // 8 * (76 / 4)
+    CHECK(grain.scaling_points_cb[1][1] == 76);  // 8 * (38 / 4)
+    analysis::noiseModelFree(&model);
+}
+
+// All-zero state: max_scaling_value stays at its 1e-4 seed -> floor(log2+
+// 1) = -13 -> clamp 2 -> scaling_shift 11; the AR side clamps to shift 9.
+TEST_CASE("getGrainParameters zero-state falls back to the clamp bounds") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 8, 0};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    analysis::AomFilmGrain grain{};
+    REQUIRE(analysis::getGrainParameters(&model, &grain) == 1);
+    CHECK(grain.scaling_shift == 11);
+    CHECK(grain.ar_coeff_shift == 9);
+    for (int32_t i = 0; i < 24; ++i) {
+        CHECK(grain.ar_coeffs_y[i] == 0);
+    }
+    analysis::noiseModelFree(&model);
+}
