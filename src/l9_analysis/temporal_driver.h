@@ -168,6 +168,17 @@ std::uint32_t variance16x16TwoBuf(const std::uint8_t* a, int aStride, const std:
 std::uint32_t variance8x8TwoBuf(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
                                 std::uint32_t* sse);
 
+// temporal_filtering.c:1536-1658: 1:1 port of tf_subpel_search. The centre
+// position always searched (:1541-1561, subpel_pel_mode = half_pel_mode even
+// when 0), then the half (:1568, +-4 step 4), quarter (:1600, +-2 step 2)
+// and eight (:1632, +-1) refinements, each gated on its tf_ctrls mode, each
+// refreshing mv_x/y from the running best and skipping (0, 0).
+void tfSubpelSearch(TfCtx& ctx, TfSubpelSearchParams* sp, TfUnipredFn unipred, void* unipredCtx,
+                    const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
+                    const std::uint32_t* stridePred, const std::uint8_t* const* src,
+                    const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
+                    std::int16_t* bestMvX, std::int16_t* bestMvY);
+
 // temporal_filtering.c:3589-3619: 1:1 port of
 // svt_estimate_noise_highbd_fp16_c (the uint16 twin of the landed
 // vmafEstimateNoiseFp16; bd is threaded; the edge/smooth gating constants

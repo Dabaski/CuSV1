@@ -243,6 +243,79 @@ void deriveTf32x32BlockSplitFlag(TfCtx& meCtx) {
 }
 
 
+// temporal_filtering.c:1536-1658, 1:1.
+void tfSubpelSearch(TfCtx& meCtx, TfSubpelSearchParams* tfSpParam, TfUnipredFn unipred, void* unipredCtx,
+                    const std::uint8_t* const* pred, const std::uint16_t* const* pred16bit,
+                    const std::uint32_t* stridePred, const std::uint8_t* const* src,
+                    const std::uint16_t* const* src16bit, const std::uint32_t* strideSrc, std::uint64_t* bestDist,
+                    std::int16_t* bestMvX, std::int16_t* bestMvY) {
+    // Check centre position
+    tfSpParam->subpelPelMode = meCtx.ctrls.halfPelMode;
+    tfSpParam->mvX = *bestMvX;
+    tfSpParam->mvY = *bestMvY;
+    tfSpParam->xd = 0;
+    tfSpParam->yd = 0;
+    checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit, strideSrc,
+                  bestDist, bestMvX, bestMvY);
+
+    // Perform 1/2 Pel MV Refinement
+    if (meCtx.ctrls.halfPelMode) {
+        tfSpParam->subpelPelMode = meCtx.ctrls.halfPelMode;
+        tfSpParam->mvX = *bestMvX;
+        tfSpParam->mvY = *bestMvY;
+        for (signed short i = -4; i <= 4; i = static_cast<signed short>(i + 4)) {
+            for (signed short j = -4; j <= 4; j = static_cast<signed short>(j + 4)) {
+                if (i == 0 && j == 0) {  // point already searched
+                    continue;
+                }
+
+                tfSpParam->xd = i;
+                tfSpParam->yd = j;
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
+                              strideSrc, bestDist, bestMvX, bestMvY);
+            }
+        }
+    }
+
+    // Perform 1/4 Pel MV Refinement
+    if (meCtx.ctrls.quarterPelMode) {
+        tfSpParam->subpelPelMode = meCtx.ctrls.quarterPelMode;
+        tfSpParam->mvX = *bestMvX;
+        tfSpParam->mvY = *bestMvY;
+        for (signed short i = -2; i <= 2; i = static_cast<signed short>(i + 2)) {
+            for (signed short j = -2; j <= 2; j = static_cast<signed short>(j + 2)) {
+                if (i == 0 && j == 0) {  // point already searched
+                    continue;
+                }
+
+                tfSpParam->xd = i;
+                tfSpParam->yd = j;
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
+                              strideSrc, bestDist, bestMvX, bestMvY);
+            }
+        }
+    }
+
+    // Perform 1/8 Pel MV Refinement
+    if (meCtx.ctrls.eightPelMode) {
+        tfSpParam->subpelPelMode = meCtx.ctrls.eightPelMode;
+        tfSpParam->mvX = *bestMvX;
+        tfSpParam->mvY = *bestMvY;
+        for (signed short i = -1; i <= 1; ++i) {
+            for (signed short j = -1; j <= 1; ++j) {
+                if (i == 0 && j == 0) {  // point already searched
+                    continue;
+                }
+
+                tfSpParam->xd = i;
+                tfSpParam->yd = j;
+                checkPosition(meCtx, tfSpParam, unipred, unipredCtx, pred, pred16bit, stridePred, src, src16bit,
+                              strideSrc, bestDist, bestMvX, bestMvY);
+            }
+        }
+    }
+}
+
 // temporal_filtering.c:1289-1424, 1:1: the sub-block offsets, the per-plane
 // accum/count pointers, then the four kernel dispatches with the resolved
 // 32x32 slices (idx = tfBlockCol + tfBlockRow*2, the reference's internal

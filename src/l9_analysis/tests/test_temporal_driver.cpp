@@ -740,3 +740,118 @@ TEST_CASE("l9 temporal checkPosition hbd dispatch matches the HIGHBD_VAR instanc
         CHECK(bestDist == expect);
     }
 }
+
+// A11E-S6: tf_subpel_search (temporal_filtering.c:1536-1658). The recorder
+// sees every candidate the search offers, so the enumeration is exhaustive:
+// with all three modes on, exactly 25 candidates (centre + 8x3 rings) in the
+// reference's ring order; with a mode off, its ring disappears.
+namespace {
+
+std::vector<std::int16_t> ringMvs(std::int16_t baseX, std::int16_t baseY, int step) {
+    std::vector<std::int16_t> xs, ys;
+    std::vector<std::int16_t> out;
+    const int offs[3] = {-step, 0, step};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            if (offs[i] == 0 && offs[j] == 0) continue;
+            out.push_back(static_cast<std::int16_t>(baseX + offs[i]));
+            out.push_back(static_cast<std::int16_t>(baseY + offs[j]));
+        }
+    return out;
+}
+
+bool mvSeqEqual(const std::vector<std::int16_t>& got, const std::vector<std::int16_t>& want) {
+    if (got.size() != want.size()) return false;
+    for (std::size_t i = 0; i < want.size(); ++i)
+        if (got[i] != want[i]) return false;
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("l9 temporal tfSubpelSearch exhaustive candidate enumeration") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::tfSubpelSearch;
+    CpFixture fx(false);
+
+    // All three modes on: centre + the +-4, +-2, +-1 rings in order.
+    TfCtx ctx{};
+    ctx.ctrls.halfPelMode = 1;
+    ctx.ctrls.quarterPelMode = 1;
+    ctx.ctrls.eightPelMode = 1;
+    ctx.tfSubpelEarlyExitTh = 0;
+    TfSubpelSearchParams sp{};
+    sp.bsize = 32;
+    UnipredRecorder rec;
+    std::uint64_t bestDist = 1ull << 62;
+    std::int16_t bestMvX = 10, bestMvY = 20;
+    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+
+    std::vector<std::int16_t> want;
+    want.push_back(10);  // centre (mv refreshed from best)
+    want.push_back(20);
+    auto half = ringMvs(10, 20, 4);
+    want.insert(want.end(), half.begin(), half.end());
+    auto quarter = ringMvs(10, 20, 2);
+    want.insert(want.end(), quarter.begin(), quarter.end());
+    auto eight = ringMvs(10, 20, 1);
+    want.insert(want.end(), eight.begin(), eight.end());
+    // Exact check on interleaved (x,y) pairs:
+    REQUIRE(rec.mvXs.size() == want.size() / 2);
+    for (std::size_t i = 0; i < want.size() / 2; ++i) {
+        CHECK(rec.mvXs[i] == want[2 * i]);
+        CHECK(rec.mvYs[i] == want[2 * i + 1]);
+    }
+    // The centre carries the subsampling clip; every ring candidate has
+    // xd or yd != 0 -> clip 0.
+    CHECK(rec.clips[0] == sp.subsamplingShift);
+    for (std::size_t i = 1; i < rec.clips.size(); ++i) CHECK(rec.clips[i] == 0);
+    // best stays at the seed (all candidates evaluate to the same fixture
+    // distortion, the strict < keeps the first).
+    CHECK(bestMvX == 10);
+    CHECK(bestMvY == 20);
+}
+
+TEST_CASE("l9 temporal tfSubpelSearch mode gating") {
+    using analysis::temporal::TfCtx;
+    using analysis::temporal::TfSubpelSearchParams;
+    using analysis::temporal::tfSubpelSearch;
+    CpFixture fx(false);
+    TfSubpelSearchParams sp{};
+    sp.bsize = 16;
+
+    // All modes off: ONLY the centre.
+    TfCtx ctx{};
+    ctx.tfSubpelEarlyExitTh = 0;
+    UnipredRecorder rec;
+    std::uint64_t bestDist = 1ull << 62;
+    std::int16_t bestMvX = 5, bestMvY = 6;
+    tfSubpelSearch(ctx, &sp, UnipredRecorder::call, &rec, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    CHECK(rec.mvXs.size() == 1);
+    CHECK(rec.mvXs[0] == 5);
+    CHECK(rec.mvYs[0] == 6);
+
+    // Only the quarter mode: centre + the +-2 ring (8).
+    TfCtx ctxQ{};
+    ctxQ.ctrls.quarterPelMode = 1;
+    ctxQ.tfSubpelEarlyExitTh = 0;
+    UnipredRecorder recQ;
+    bestDist = 1ull << 62;
+    bestMvX = 5;
+    bestMvY = 6;
+    tfSubpelSearch(ctxQ, &sp, UnipredRecorder::call, &recQ, fx.pred, fx.pred16, fx.stridePred, fx.src, fx.src16,
+                   fx.strideSrc, &bestDist, &bestMvX, &bestMvY);
+    std::vector<std::int16_t> wantQ;
+    wantQ.push_back(5);
+    wantQ.push_back(6);
+    auto q = ringMvs(5, 6, 2);
+    wantQ.insert(wantQ.end(), q.begin(), q.end());
+    REQUIRE(recQ.mvXs.size() == wantQ.size() / 2);
+    for (std::size_t i = 0; i < wantQ.size() / 2; ++i) {
+        CHECK(recQ.mvXs[i] == wantQ[2 * i]);
+        CHECK(recQ.mvYs[i] == wantQ[2 * i + 1]);
+    }
+}
