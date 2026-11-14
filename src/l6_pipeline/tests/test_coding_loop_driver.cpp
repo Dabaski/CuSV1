@@ -1139,3 +1139,333 @@ TEST_CASE("l6 cl encodeGenerateRecon: the chroma arm at the ROUND_UV origin and 
     cl::encodeGenerateRecon(c3, 0, 0);
     CHECK(f3.pred[0] == 0x40);
 }
+
+// ---------------------------------------------------------------------------
+// S6: av1_encode_loop (coding_loop.c:307-:575) - the residual/estimate/
+// quantize walk with the threaded walls recorded.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct S6Rec {
+    const std::int16_t* est_residual[3] = {nullptr, nullptr, nullptr};
+    std::uint32_t est_stride[3] = {};
+    std::int32_t* est_coeff[3] = {nullptr, nullptr, nullptr};
+    entropy::TxSize est_tx[3] = {};
+    int est_component[3] = {};
+    int est_calls = 0;
+    const std::int32_t* q_coeff[3] = {nullptr, nullptr, nullptr};
+    std::int32_t* q_quant[3] = {nullptr, nullptr, nullptr};
+    std::int32_t* q_recon[3] = {nullptr, nullptr, nullptr};
+    std::uint32_t q_qindex[3] = {};
+    std::int32_t q_seg_qp[3] = {};
+    entropy::TxSize q_tx[3] = {};
+    std::uint16_t* q_eob[3] = {nullptr, nullptr, nullptr};
+    std::uint32_t q_component[3] = {};
+    entropy::TxType q_tx_type[3] = {};
+    std::int16_t q_skip_ctx[3] = {};
+    std::int16_t q_dc_ctx[3] = {};
+    l16_rdo::PredictionMode q_mode[3] = {};
+    std::uint32_t q_lambda[3] = {};
+    int q_calls = 0;
+    int cfl_calls = 0;
+    int tune_calls = 0;
+    int ssim_calls = 0;
+    std::int32_t ssim_mi_row = -1;
+    std::int32_t ssim_mi_col = -1;
+};
+S6Rec g_s6;
+std::uint8_t g_s6_eob_out = 2;
+
+void recEstimate(const cl::ClPcs&, const cl::ClEdCtx&, const cl::EstimateTransformArgs& a) {
+    g_s6.est_residual[g_s6.est_calls] = a.residual;
+    g_s6.est_stride[g_s6.est_calls] = a.residual_stride;
+    g_s6.est_coeff[g_s6.est_calls] = a.coeff_buffer;
+    g_s6.est_tx[g_s6.est_calls] = a.tx_size;
+    g_s6.est_component[g_s6.est_calls] = a.component_type;
+    *a.three_quad_energy = 42;
+    ++g_s6.est_calls;
+}
+
+std::uint8_t recQuantize(const cl::ClPcs&, const cl::ClEdCtx&, const cl::QuantizeInvQuantizeArgs& a) {
+    g_s6.q_coeff[g_s6.q_calls] = a.coeff;
+    g_s6.q_quant[g_s6.q_calls] = a.quant_coeff;
+    g_s6.q_recon[g_s6.q_calls] = a.recon_coeff;
+    g_s6.q_qindex[g_s6.q_calls] = a.qindex;
+    g_s6.q_seg_qp[g_s6.q_calls] = a.segmentation_qp_offset;
+    g_s6.q_tx[g_s6.q_calls] = a.txsize;
+    g_s6.q_eob[g_s6.q_calls] = a.eob;
+    g_s6.q_component[g_s6.q_calls] = a.component_type;
+    g_s6.q_tx_type[g_s6.q_calls] = a.tx_type;
+    g_s6.q_skip_ctx[g_s6.q_calls] = a.txb_skip_context;
+    g_s6.q_dc_ctx[g_s6.q_calls] = a.dc_sign_context;
+    g_s6.q_mode[g_s6.q_calls] = a.pred_mode;
+    g_s6.q_lambda[g_s6.q_calls] = a.lambda;
+    ++g_s6.q_calls;
+    *a.eob = g_s6_eob_out;
+    return 3;
+}
+void recCfl(const cl::ClEdCtx&) {
+    ++g_s6.cfl_calls;
+}
+void recTune(const cl::ClEdCtx&) {
+    ++g_s6.tune_calls;
+}
+void recSsim(const cl::ClEdCtx&, std::int32_t mi_row, std::int32_t mi_col) {
+    ++g_s6.ssim_calls;
+    g_s6.ssim_mi_row = mi_row;
+    g_s6.ssim_mi_col = mi_col;
+}
+
+struct S6Fixture {
+    cl::ClBlk blk{};
+    cl::ClPcs pcs{};
+    cl::ClEdCtx ed{};
+    std::vector<std::uint8_t> input = std::vector<std::uint8_t>(64 * 64, 200);
+    std::vector<std::uint8_t> pred = std::vector<std::uint8_t>(64 * 64, 64);
+    std::vector<std::uint8_t> pred_uv = std::vector<std::uint8_t>(64 * 64, 64);
+    std::vector<std::int16_t> residual = std::vector<std::int16_t>(64 * 64, 0);
+    std::vector<std::int32_t> transform = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> coeff_sb = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> inverse_quant = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> transform_uv = std::vector<std::int32_t>(32 * 32, 0);
+    std::vector<std::int32_t> coeff_sb_uv = std::vector<std::int32_t>(32 * 32, 0);
+    std::vector<std::int32_t> inverse_quant_uv = std::vector<std::int32_t>(32 * 32, 0);
+
+    S6Fixture() {
+        g_s6 = S6Rec{};
+        g_s6_eob_out = 2;
+        blk.block_mi.mode = l16_rdo::DC_PRED;
+        blk.block_mi.uv_mode = entropy::UV_DC_PRED;
+        blk.tx_type[0] = entropy::DCT_DCT;
+        blk.tx_type_uv = entropy::DCT_DCT;
+        ed.bsize = entropy::BLOCK_4X4;
+        ed.bwidth = 4;
+        ed.bheight = 4;
+        ed.bwidth_uv = 4;
+        ed.bheight_uv = 4;
+        ed.bit_depth = 0;
+        ed.md_blk_org_x = 40;
+        ed.md_blk_org_y = 24;
+    }
+
+    cl::EncodeLoopCarrier MakeCarrier() {
+        cl::EncodeLoopCarrier c{};
+        c.pcs = &pcs;
+        c.ed = &ed;
+        c.blk = &blk;
+        c.bsize = entropy::BLOCK_4X4;
+        c.bwidth = 4;
+        c.bheight = 4;
+        c.bwidth_uv = 4;
+        c.bheight_uv = 4;
+        c.txb_itr = 0;
+        c.coded_area_sb = 16;
+        c.coded_area_sb_uv = 8;
+        c.is_16bit = 0;
+        c.bit_depth = 0;
+        c.md_skip_blk = 0;
+        c.component_mask = cl::kPictureBufferDescFullMask;
+        c.sb_origin_x = 8;
+        c.sb_origin_y = 8;
+        c.md_blk_org_x = 40;
+        c.md_blk_org_y = 24;
+        c.input_y = input.data();
+        c.input_y_stride = 64;
+        c.input_u = input.data();
+        c.input_u_stride = 64;
+        c.input_v = input.data();
+        c.input_v_stride = 64;
+        c.pred_y = pred.data();
+        c.pred_y_stride = 64;
+        c.pred_u = pred_uv.data();
+        c.pred_u_stride = 64;
+        c.pred_v = pred_uv.data() + 512;
+        c.pred_v_stride = 64;
+        c.coeff_sb_y = coeff_sb.data();
+        c.coeff_sb_u = coeff_sb_uv.data();
+        c.coeff_sb_v = coeff_sb_uv.data() + 256;
+        c.residual_y = residual.data();
+        c.residual_y_stride = 64;
+        c.residual_u = residual.data() + 1024;
+        c.residual_u_stride = 64;
+        c.residual_v = residual.data() + 2048;
+        c.residual_v_stride = 64;
+        c.transform_y = transform.data();
+        c.transform_u = transform_uv.data();
+        c.transform_v = transform_uv.data() + 512;
+        c.inverse_quant_y = inverse_quant.data();
+        c.inverse_quant_u = inverse_quant_uv.data();
+        c.inverse_quant_v = inverse_quant_uv.data() + 256;
+        c.qindex = 77;
+        c.seg_qp = 5;
+        c.full_lambda_md[0] = 1111;
+        c.full_lambda_md[1] = 2222;
+        c.luma_txb_skip_context = 1;
+        c.luma_dc_sign_context = 2;
+        c.cb_txb_skip_context = 3;
+        c.cb_dc_sign_context = 4;
+        c.cr_txb_skip_context = 5;
+        c.cr_dc_sign_context = 6;
+        c.estimateTransformFn = &recEstimate;
+        c.quantizeInvQuantizeFn = &recQuantize;
+        c.tuneLambdaFn = &recTune;
+        c.ssimRdmultFn = &recSsim;
+        c.cflPredFn = &recCfl;
+        return c;
+    }
+};
+}  // namespace
+
+TEST_CASE("l6 cl encodeLoop: the residual/estimate/quantize chain at the derived offsets") {
+    S6Fixture f;
+    cl::EncodeLoopCarrier c = f.MakeCarrier();
+    std::uint16_t eob[3] = {0, 0, 0};
+    cl::encodeLoop(c, 12, 20, eob);
+
+    // the residual kernel (landed): input - pred over the 4x4 at the tx
+    // origin; tx_org = (12-8, 20-8) = (4, 12) -> scratch = 4 + 12*64 = 772
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            CHECK(f.residual[772 + i * 64 + j] == 136);
+        }
+    }
+    // the estimate args: the residual AT the scratch, the coeff at the
+    // coded area, the 4x4 tx, the luma plane
+    CHECK(g_s6.est_residual[0] == f.residual.data() + 772);
+    CHECK(g_s6.est_stride[0] == 64);
+    CHECK(g_s6.est_coeff[0] == f.transform.data() + 16);
+    CHECK(g_s6.est_tx[0] == entropy::TX_4X4);
+    CHECK(g_s6.est_component[0] == 0);
+    // the quantize args
+    CHECK(g_s6.q_coeff[0] == f.transform.data() + 16);
+    CHECK(g_s6.q_quant[0] == f.coeff_sb.data() + 16);
+    CHECK(g_s6.q_recon[0] == f.inverse_quant.data() + 16);
+    CHECK(g_s6.q_qindex[0] == 77);
+    CHECK(g_s6.q_seg_qp[0] == 5);
+    CHECK(g_s6.q_tx[0] == entropy::TX_4X4);
+    CHECK(g_s6.q_eob[0] == &eob[0]);
+    CHECK(g_s6.q_component[0] == 0);
+    CHECK(g_s6.q_tx_type[0] == entropy::DCT_DCT);
+    CHECK(g_s6.q_skip_ctx[0] == 1);
+    CHECK(g_s6.q_dc_ctx[0] == 2);
+    CHECK(g_s6.q_mode[0] == l16_rdo::DC_PRED);
+    CHECK(g_s6.q_lambda[0] == 1111);  // the 8-bit lambda slot
+    // the writes: quant_dc/eob/has_coeff
+    CHECK(f.blk.quant_dc.y[0] == 3);
+    CHECK(f.blk.eob.y[0] == 2);
+    CHECK((f.blk.y_has_coeff & 1) == 1);
+    // the chroma chain at the ROUND_UV offsets: tx_org (4, 12) ->
+    // roundUv(4) = 0, roundUv(12) = 8 -> scratch_cb = 0/2 + 8/2*64 = 256
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            CHECK(f.residual[1024 + 256 + i * 64 + j] == 136);
+        }
+    }
+    CHECK(g_s6.q_component[2] == 2);  // the LAST quantize call is the Cr plane
+    CHECK(g_s6.est_calls == 3);       // luma + cb + cr
+    CHECK(g_s6.q_calls == 3);
+    CHECK(f.blk.quant_dc.u[0] == 3);
+    CHECK(f.blk.quant_dc.v[0] == 3);
+    CHECK(f.blk.eob.u[0] == 2);
+    CHECK(f.blk.eob.v[0] == 2);
+    CHECK((f.blk.u_has_coeff & 1) == 1);
+    CHECK((f.blk.v_has_coeff & 1) == 1);
+    CHECK(c.three_quad_energy == 42);
+    // no tune branch, no cfl
+    CHECK(g_s6.tune_calls == 0);
+    CHECK(g_s6.ssim_calls == 0);
+    CHECK(g_s6.cfl_calls == 0);
+}
+
+TEST_CASE("l6 cl encodeLoop: the md_skip_blk path zeroes the chain") {
+    S6Fixture f;
+    cl::EncodeLoopCarrier c = f.MakeCarrier();
+    c.md_skip_blk = 1;
+    std::uint16_t eob[3] = {9, 9, 9};
+    cl::encodeLoop(c, 12, 20, eob);
+    CHECK(eob[0] == 0);
+    CHECK(eob[1] == 0);
+    CHECK(eob[2] == 0);
+    CHECK(f.blk.quant_dc.y[0] == 0);
+    CHECK(f.blk.quant_dc.u[0] == 0);
+    CHECK(f.blk.quant_dc.v[0] == 0);
+    CHECK(f.blk.eob.y[0] == 0);
+    CHECK(f.blk.eob.u[0] == 0);
+    CHECK(f.blk.eob.v[0] == 0);
+    CHECK((f.blk.y_has_coeff & 1) == 0);
+    CHECK(g_s6.est_calls == 0);
+    CHECK(g_s6.q_calls == 0);
+}
+
+TEST_CASE("l6 cl encodeLoop: the eob-0 tx-type reset and the inter chroma follow") {
+    // the inter block at txb 0: both the luma type and tx_type_uv reset
+    S6Fixture f;
+    f.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f.blk.block_mi.ref_frame[0] = 1;
+    f.blk.tx_type[0] = entropy::ADST_ADST;
+    f.blk.tx_type_uv = entropy::ADST_ADST;
+    g_s6_eob_out = 0;  // the zero-eob quantize wall (after the ctor's reset)
+    cl::EncodeLoopCarrier c = f.MakeCarrier();
+    std::uint16_t eob[3] = {0, 0, 0};
+    cl::encodeLoop(c, 12, 20, eob);
+    CHECK(f.blk.tx_type[0] == entropy::DCT_DCT);
+    CHECK(f.blk.tx_type_uv == entropy::DCT_DCT);
+
+    // the intra block: only the luma type resets
+    S6Fixture f2;
+    f2.blk.tx_type[0] = entropy::ADST_ADST;
+    f2.blk.tx_type_uv = entropy::ADST_ADST;
+    g_s6_eob_out = 0;
+    cl::EncodeLoopCarrier c2 = f2.MakeCarrier();
+    cl::encodeLoop(c2, 12, 20, eob);
+    CHECK(f2.blk.tx_type[0] == entropy::DCT_DCT);
+    CHECK(f2.blk.tx_type_uv == entropy::ADST_ADST);
+
+    // the non-zero eob keeps the type
+    g_s6_eob_out = 2;
+    S6Fixture f3;
+    f3.blk.tx_type[0] = entropy::ADST_ADST;
+    cl::EncodeLoopCarrier c3 = f3.MakeCarrier();
+    cl::encodeLoop(c3, 12, 20, eob);
+    CHECK(f3.blk.tx_type[0] == entropy::ADST_ADST);
+}
+
+TEST_CASE("l6 cl encodeLoop: the CFL dispatch gate and the tune branches") {
+    // intra + UV_CFL_PRED -> the cfl callable fires
+    S6Fixture f;
+    f.blk.block_mi.uv_mode = entropy::UV_CFL_PRED;
+    cl::EncodeLoopCarrier c = f.MakeCarrier();
+    std::uint16_t eob[3] = {0, 0, 0};
+    cl::encodeLoop(c, 12, 20, eob);
+    CHECK(g_s6.cfl_calls == 1);
+
+    // the inter block with UV_CFL_PRED: no cfl
+    S6Fixture f2;
+    f2.blk.block_mi.mode = l16_rdo::NEARESTMV;
+    f2.blk.block_mi.uv_mode = entropy::UV_CFL_PRED;
+    cl::EncodeLoopCarrier c2 = f2.MakeCarrier();
+    const int cfl_before = g_s6.cfl_calls;
+    cl::encodeLoop(c2, 12, 20, eob);
+    CHECK(g_s6.cfl_calls == cfl_before);  // unchanged (no second call)
+
+    // the lambda-tune branch
+    S6Fixture f3;
+    f3.ed.blk_org_x = 40;
+    f3.ed.blk_org_y = 24;
+    cl::EncodeLoopCarrier c3 = f3.MakeCarrier();
+    c3.blk_lambda_tuning = 1;
+    cl::encodeLoop(c3, 12, 20, eob);
+    CHECK(g_s6.tune_calls == 1);
+    CHECK(g_s6.ssim_calls == 0);
+
+    // the ssim branch (tune == TUNE_SSIM): the mi fold
+    S6Fixture f4;
+    f4.ed.blk_org_x = 40;
+    f4.ed.blk_org_y = 24;
+    cl::EncodeLoopCarrier c4 = f4.MakeCarrier();
+    c4.tune = cl::kTuneSsim;
+    cl::encodeLoop(c4, 12, 20, eob);
+    CHECK(g_s6.ssim_calls == 1);
+    CHECK(g_s6.ssim_mi_row == 6);
+    CHECK(g_s6.ssim_mi_col == 10);
+}

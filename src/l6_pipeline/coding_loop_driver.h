@@ -553,5 +553,154 @@ struct EncodeReconCarrier {
 // av1_encode_generate_recon (coding_loop.c:596-:679).
 void encodeGenerateRecon(const EncodeReconCarrier& c, std::uint32_t org_x, std::uint32_t org_y);
 
+// ---------------------------------------------------------------------------
+// av1_encode_loop (coding_loop.c:307-:575)
+// ---------------------------------------------------------------------------
+
+// svt_aom_estimate_transform (transforms.c:3428-:3502 + the
+// av1_estimate_transform_default :3174-:3427 dispatch) - the A1 park,
+// threaded. coeff_stride is NOT_USED_VALUE; the shape is DEFAULT_SHAPE.
+struct EstimateTransformArgs {
+    const std::int16_t* residual;
+    std::uint32_t residual_stride;
+    std::int32_t* coeff_buffer;
+    entropy::TxSize tx_size;
+    std::uint64_t* three_quad_energy;
+    std::uint32_t bit_depth;
+    entropy::TxType tx_type;
+    int component_type;  // PLANE_TYPE_Y / PLANE_TYPE_UV
+};
+using EstimateTransformFn = void (*)(const ClPcs& pcs, const ClEdCtx& ed, const EstimateTransformArgs& a);
+
+// svt_aom_quantize_inv_quantize (full_loop.c:1519-:1753) - the A4
+// quantize/rdoq/shave dispatcher park, threaded. Returns the cul_level.
+struct QuantizeInvQuantizeArgs {
+    const std::int32_t* coeff;
+    std::int32_t* quant_coeff;
+    std::int32_t* recon_coeff;
+    std::uint32_t qindex;
+    std::int32_t segmentation_qp_offset;
+    entropy::TxSize txsize;
+    std::uint16_t* eob;
+    std::uint32_t component_type;  // COMPONENT_LUMA 0 / CHROMA_CB 1 / CHROMA_CR 2
+    std::uint32_t bit_depth;
+    entropy::TxType tx_type;
+    std::int16_t txb_skip_context;
+    std::int16_t dc_sign_context;
+    l16_rdo::PredictionMode pred_mode;
+    std::uint32_t lambda;
+};
+using QuantizeInvQuantizeFn = std::uint8_t (*)(const ClPcs& pcs, const ClEdCtx& ed,
+                                               const QuantizeInvQuantizeArgs& a);
+
+// svt_aom_set_tuned_blk_lambda (mode_decision.c:4176+, landed l16
+// setTunedBlkLambda) + aom_av1_set_ssim_rdmult (:4131-:4174, landed l16
+// aomAv1SetSsimRdmult) - the lambda-tune branches thread as callables
+// (the landed l16 functions are the real bindings).
+using TuneLambdaFn = void (*)(const ClEdCtx& ed);
+using SsimRdmultFn = void (*)(const ClEdCtx& ed, std::int32_t mi_row, std::int32_t mi_col);
+
+// av1_encode_generate_cfl_prediction (coding_loop.c:199-:287, landed
+// pd::generateCflPrediction) - the dispatch gate is encode_loop's; the
+// call threads as the callable (the landed pd function is the binding).
+using CflPredFn = void (*)(const ClEdCtx& ed);
+
+// EB_8_BIT_MD = 0 / EB_10_BIT_MD = 1 (mode_decision.h:203-:204); the
+// lambda pick index.
+constexpr std::uint32_t kEb8BitMd = 0;
+constexpr std::uint32_t kEb10BitMd = 1;
+
+// The Tune ordinals (definitions.h:1862-:1868).
+constexpr std::uint32_t kTuneSsim = 2;
+constexpr std::uint32_t kTuneIq = 3;
+constexpr std::uint32_t kTuneMsSsim = 4;
+
+// The av1_encode_loop window. The residual16bit picture is the int16
+// scratch; transform16bit the TranLow (int32) scratch; coeff_samples_sb
+// the SB coefficient buffer; inverse_quant_buffer the int32 dqcoeff
+// scratch. The md_ctx window travels inline (sb_origin, the txb
+// contexts, the lambdas).
+struct EncodeLoopCarrier {
+    const ClPcs* pcs;                    // the callables' pcs wall view
+    ClEdCtx* ed;                         // the callables' ed view
+    ClBlk* blk;                          // ed_ctx->blk_ptr (the quant_dc/eob/tx_type writes)
+    entropy::BlockSize bsize;            // ed_ctx->blk_geom->bsize
+    std::uint32_t bwidth;                // blk_geom (the CFL dispatch)
+    std::uint32_t bheight;
+    std::uint32_t bwidth_uv;
+    std::uint32_t bheight_uv;
+    std::uint8_t txb_itr;                // ed_ctx->txb_itr
+    std::uint32_t coded_area_sb;
+    std::uint32_t coded_area_sb_uv;
+    std::uint8_t is_16bit;
+    std::uint8_t bit_depth;              // EB_EIGHT_BIT = 0 / EB_TEN_BIT = 1
+    std::uint8_t md_skip_blk;
+    std::uint64_t three_quad_energy;
+    std::uint32_t component_mask;  // picture_buffer_desc.h:43-46
+    // the md_ctx origins (the tx_org/scratch derivations)
+    std::uint32_t sb_origin_x;
+    std::uint32_t sb_origin_y;
+    std::uint32_t md_blk_org_x;
+    std::uint32_t md_blk_org_y;
+    // the input picture (the 16bit variant when is_16bit)
+    const std::uint8_t* input_y;
+    std::uint32_t input_y_stride;
+    const std::uint8_t* input_u;
+    std::uint32_t input_u_stride;
+    const std::uint8_t* input_v;
+    std::uint32_t input_v_stride;
+    // the pred picture (recon_buffer)
+    std::uint8_t* pred_y;
+    std::uint32_t pred_y_stride;
+    std::uint8_t* pred_u;
+    std::uint32_t pred_u_stride;
+    std::uint8_t* pred_v;
+    std::uint32_t pred_v_stride;
+    // the SB scratch set
+    std::int32_t* coeff_sb_y;
+    std::int32_t* coeff_sb_u;
+    std::int32_t* coeff_sb_v;
+    std::int16_t* residual_y;            // residual16bit->y_buffer
+    std::uint32_t residual_y_stride;
+    std::int16_t* residual_u;
+    std::uint32_t residual_u_stride;
+    std::int16_t* residual_v;
+    std::uint32_t residual_v_stride;
+    std::int32_t* transform_y;           // (TranLow*)transform16bit->y_buffer
+    std::int32_t* transform_u;
+    std::int32_t* transform_v;
+    std::int32_t* inverse_quant_y;
+    std::int32_t* inverse_quant_u;
+    std::int32_t* inverse_quant_v;
+    // the quantize window
+    std::uint32_t qindex;                // blk_ptr->qindex
+    std::int32_t seg_qp;                 // the SEG_LVL_ALT_Q feature (0 when off)
+    std::uint32_t full_lambda_md[2];
+    std::int16_t luma_txb_skip_context;
+    std::int16_t luma_dc_sign_context;
+    std::int16_t cb_txb_skip_context;
+    std::int16_t cb_dc_sign_context;
+    std::int16_t cr_txb_skip_context;
+    std::int16_t cr_dc_sign_context;
+    // the lambda-tune branches
+    std::uint8_t blk_lambda_tuning;      // ppcs->blk_lambda_tuning
+    std::uint32_t tune;                  // scs->static_config.tune (TUNE_SSIM 0 / TUNE_MS_SSIM 1 / TUNE_IQ 2? the
+                                         // three-way gate; see definitions.h TUNE_* ordinals)
+    // the CFL dispatch inputs
+    std::int16_t* pred_buf_q3;
+    std::int32_t cfl_alpha_idx;
+    std::int32_t cfl_alpha_signs;
+    // the threaded walls
+    EstimateTransformFn estimateTransformFn;
+    QuantizeInvQuantizeFn quantizeInvQuantizeFn;
+    TuneLambdaFn tuneLambdaFn;
+    SsimRdmultFn ssimRdmultFn;
+    CflPredFn cflPredFn;
+};
+
+// av1_encode_loop (coding_loop.c:307-:575). eob is the per-txb triple
+// (eobs[txb] in the callers).
+void encodeLoop(EncodeLoopCarrier& c, std::uint32_t org_x, std::uint32_t org_y, std::uint16_t* eob);
+
 }  // namespace cl
 }  // namespace pipeline

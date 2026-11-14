@@ -1,4 +1,4 @@
-﻿// l6_pipeline::cl - the coding-loop drivers implementation (A6, A6R).
+// l6_pipeline::cl - the coding-loop drivers implementation (A6, A6R).
 // Provenance: third_party/SVT-AV1/Source/Lib/Codec/{coding_loop.c,
 // block_structures.c, block_structures.h, pred_structure.c} per span.
 #include "coding_loop_driver.h"
@@ -493,7 +493,7 @@ void encodeGenerateRecon(const EncodeReconCarrier& c, std::uint32_t org_x, std::
     }
 
     //**********************************
-    // Chroma
+    // Cr
     //**********************************
     if (c.component_mask & kPictureBufferDescChromaMask) {
         const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(c.bsize, 1, 1);
@@ -523,6 +523,223 @@ void encodeGenerateRecon(const EncodeReconCarrier& c, std::uint32_t org_x, std::
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// av1_encode_loop (coding_loop.c:307-:575)
+// ---------------------------------------------------------------------------
+
+// definitions.h:327 ROUND_UV.
+namespace {
+inline std::uint32_t roundUv(std::uint32_t x) {
+    return (x >> 3) << 3;
+}
+}  // namespace
+
+void encodeLoop(EncodeLoopCarrier& c, std::uint32_t org_x, std::uint32_t org_y, std::uint16_t* eob) {
+    const ClBlk* blk_ptr = c.blk;
+    const std::uint32_t qindex = c.qindex;
+    const bool is_16bit = c.is_16bit != 0;
+    const std::uint32_t bit_depth = c.bit_depth;
+
+    const bool is_inter = isInterBlock(&blk_ptr->block_mi) != 0;
+    const std::uint32_t round_origin_x = roundUv(org_x);  // for Chroma blocks with size of 4
+    const std::uint32_t round_origin_y = roundUv(org_y);
+    const std::uint8_t tx_depth = blk_ptr->block_mi.tx_depth;
+    // Get the tx origin coordinates within the SB (not frame)
+    const std::uint16_t tx_org_x = static_cast<std::uint16_t>(org_x - c.sb_origin_x);
+    const std::uint16_t tx_org_y = static_cast<std::uint16_t>(org_y - c.sb_origin_y);
+
+    std::uint32_t input_luma_offset, input_cb_offset, input_cr_offset;
+    std::uint32_t pred_luma_offset, pred_cb_offset, pred_cr_offset;
+    std::uint32_t scratch_luma_offset, scratch_cb_offset, scratch_cr_offset;
+    if (is_16bit) {
+        input_luma_offset = tx_org_x + tx_org_y * c.input_y_stride;
+        input_cb_offset = roundUv(tx_org_x) / 2 + roundUv(tx_org_y) / 2 * c.input_u_stride;
+        input_cr_offset = roundUv(tx_org_x) / 2 + roundUv(tx_org_y) / 2 * c.input_v_stride;
+        pred_luma_offset = (org_y * c.pred_y_stride) + org_x;
+        pred_cb_offset = (round_origin_x >> 1) + ((round_origin_y >> 1) * c.pred_u_stride);
+        pred_cr_offset = (round_origin_x >> 1) + ((round_origin_y >> 1) * c.pred_v_stride);
+    } else {
+        input_luma_offset = (org_y * c.input_y_stride) + org_x;
+        input_cb_offset = ((round_origin_y >> 1) * c.input_u_stride) + (round_origin_x >> 1);
+        input_cr_offset = ((round_origin_y >> 1) * c.input_v_stride) + (round_origin_x >> 1);
+
+        pred_luma_offset = org_x + (org_y * c.pred_y_stride);
+        pred_cb_offset = (round_origin_x >> 1) + ((round_origin_y >> 1) * c.pred_u_stride);
+        pred_cr_offset = (round_origin_x >> 1) + ((round_origin_y >> 1) * c.pred_v_stride);
+    }
+
+    if (c.bit_depth != 0 /* EB_EIGHT_BIT */) {
+        // Get the block origin coordinates within the SB (not frame)
+        const std::uint16_t blk_org_x_in_sb = static_cast<std::uint16_t>(c.md_blk_org_x - c.sb_origin_x);
+        const std::uint16_t blk_org_y_in_sb = static_cast<std::uint16_t>(c.md_blk_org_y - c.sb_origin_y);
+        scratch_luma_offset = blk_org_x_in_sb + blk_org_y_in_sb * c.residual_y_stride;
+        scratch_cb_offset = roundUv(blk_org_x_in_sb) / 2 + roundUv(blk_org_y_in_sb) / 2 * c.residual_u_stride;
+        scratch_cr_offset = roundUv(blk_org_x_in_sb) / 2 + roundUv(blk_org_y_in_sb) / 2 * c.residual_v_stride;
+    } else {
+        scratch_luma_offset = tx_org_x + tx_org_y * c.residual_y_stride;
+        scratch_cb_offset = roundUv(tx_org_x) / 2 + roundUv(tx_org_y) / 2 * c.residual_u_stride;
+        scratch_cr_offset = roundUv(tx_org_x) / 2 + roundUv(tx_org_y) / 2 * c.residual_v_stride;
+    }
+    c.three_quad_energy = 0;
+
+    if (c.blk_lambda_tuning) {
+        c.tuneLambdaFn(*c.ed);
+    } else if (c.tune == kTuneSsim || c.tune == kTuneIq || c.tune == kTuneMsSsim) {
+        c.ssimRdmultFn(*c.ed, c.md_blk_org_y / 4, c.md_blk_org_x / 4);
+    }
+
+    //**********************************
+    // Luma
+    //**********************************
+    if (c.component_mask == kPictureBufferDescFullMask || c.component_mask == kPictureBufferDescLumaMask) {
+        if (c.md_skip_blk) {
+        eob[0] = 0;
+        c.blk->quant_dc.y[c.txb_itr] = 0;
+    } else {
+        const entropy::TxSize tx_size = entropy::txDepthToTxSize[tx_depth][c.bsize];
+        const int tx_width = entropy::txSizeWide[tx_size];
+        const int tx_height = entropy::txSizeHigh[tx_size];
+        residualKernel(c.input_y, input_luma_offset, c.input_y_stride, c.pred_y, pred_luma_offset, c.pred_y_stride,
+                       c.residual_y, scratch_luma_offset, c.residual_y_stride, is_16bit, tx_width, tx_height);
+        EstimateTransformArgs ea{};
+        ea.residual = c.residual_y + scratch_luma_offset;
+        ea.residual_stride = c.residual_y_stride;
+        ea.coeff_buffer = c.transform_y + c.coded_area_sb;
+        ea.tx_size = tx_size;
+        ea.three_quad_energy = &c.three_quad_energy;
+        ea.bit_depth = bit_depth;
+        ea.tx_type = blk_ptr->tx_type[c.txb_itr];
+        ea.component_type = 0;  // PLANE_TYPE_Y
+        c.estimateTransformFn(*c.pcs, *c.ed, ea);
+
+        QuantizeInvQuantizeArgs qa{};
+        qa.coeff = c.transform_y + c.coded_area_sb;
+        qa.quant_coeff = c.coeff_sb_y + c.coded_area_sb;
+        qa.recon_coeff = c.inverse_quant_y + c.coded_area_sb;
+        qa.qindex = qindex;
+        qa.segmentation_qp_offset = c.seg_qp;
+        qa.txsize = tx_size;
+        qa.eob = &eob[0];
+        qa.component_type = 0;  // COMPONENT_LUMA
+        qa.bit_depth = bit_depth;
+        qa.tx_type = blk_ptr->tx_type[c.txb_itr];
+        qa.txb_skip_context = c.luma_txb_skip_context;
+        qa.dc_sign_context = c.luma_dc_sign_context;
+        qa.pred_mode = blk_ptr->block_mi.mode;
+        qa.lambda = c.full_lambda_md[(bit_depth == 1 /* EB_TEN_BIT */) ? kEb10BitMd : kEb8BitMd];
+        c.blk->quant_dc.y[c.txb_itr] = c.quantizeInvQuantizeFn(*c.pcs, *c.ed, qa);
+        }
+    }
+
+    c.blk->y_has_coeff |= (eob[0] > 0) << c.txb_itr;
+    c.blk->eob.y[c.txb_itr] = eob[0];
+
+    if (eob[0] == 0) {
+        c.blk->tx_type[c.txb_itr] = entropy::DCT_DCT;
+        // INTER. Chroma follows Luma in transform type
+        if (c.txb_itr == 0 && is_inter) {
+            c.blk->tx_type_uv = entropy::DCT_DCT;
+        }
+    }
+
+    if (c.component_mask == kPictureBufferDescFullMask || c.component_mask == kPictureBufferDescChromaMask) {
+        // If chroma uses CfL prediction, generate predicted samples based on
+        // previously computed recon luma samples. The recon luma samples must
+        // be from a previous call to av1_encode_loop/av1_encode_generate_recon
+        // because this function does not generate reconstructed samples.
+        if (isIntraMode(blk_ptr->block_mi.mode) && blk_ptr->block_mi.uv_mode == entropy::UV_CFL_PRED) {
+            c.cflPredFn(*c.ed);
+        }
+
+        //**********************************
+        // Chroma
+        //**********************************
+        if (c.md_skip_blk) {
+            eob[1] = 0;
+            c.blk->quant_dc.u[c.txb_itr] = 0;
+            eob[2] = 0;
+            c.blk->quant_dc.v[c.txb_itr] = 0;
+        } else {
+            const entropy::TxSize tx_size_uv = av1GetMaxUvTxsize(c.bsize, 1, 1);
+            const int tx_width_uv = entropy::txSizeWide[tx_size_uv];
+            const int tx_height_uv = entropy::txSizeHigh[tx_size_uv];
+            //**********************************
+            // Cb
+            //**********************************
+            residualKernel(c.input_u, input_cb_offset, c.input_u_stride, c.pred_u, pred_cb_offset, c.pred_u_stride,
+                           c.residual_u, scratch_cb_offset, c.residual_u_stride, is_16bit, tx_width_uv,
+                           tx_height_uv);
+            EstimateTransformArgs ea{};
+            ea.residual = c.residual_u + scratch_cb_offset;
+            ea.residual_stride = c.residual_u_stride;
+            ea.coeff_buffer = c.transform_u + c.coded_area_sb_uv;
+            ea.tx_size = tx_size_uv;
+            ea.three_quad_energy = &c.three_quad_energy;
+            ea.bit_depth = bit_depth;
+            ea.tx_type = blk_ptr->tx_type_uv;
+            ea.component_type = 1;  // PLANE_TYPE_UV
+            c.estimateTransformFn(*c.pcs, *c.ed, ea);
+
+            QuantizeInvQuantizeArgs qa{};
+            qa.coeff = c.transform_u + c.coded_area_sb_uv;
+            qa.quant_coeff = c.coeff_sb_u + c.coded_area_sb_uv;
+            qa.recon_coeff = c.inverse_quant_u + c.coded_area_sb_uv;
+            qa.qindex = qindex;
+            qa.segmentation_qp_offset = c.seg_qp;
+            qa.txsize = tx_size_uv;
+            qa.eob = &eob[1];
+            qa.component_type = 1;  // COMPONENT_CHROMA_CB
+            qa.bit_depth = bit_depth;
+            qa.tx_type = blk_ptr->tx_type_uv;
+            qa.txb_skip_context = c.cb_txb_skip_context;
+            qa.dc_sign_context = c.cb_dc_sign_context;
+            qa.pred_mode = blk_ptr->block_mi.mode;
+            qa.lambda = c.full_lambda_md[(bit_depth == 1) ? kEb10BitMd : kEb8BitMd];
+            c.blk->quant_dc.u[c.txb_itr] = c.quantizeInvQuantizeFn(*c.pcs, *c.ed, qa);
+
+            //**********************************
+            // Cr
+            //**********************************
+            residualKernel(c.input_v, input_cr_offset, c.input_v_stride, c.pred_v, pred_cr_offset, c.pred_v_stride,
+                           c.residual_v, scratch_cr_offset, c.residual_v_stride, is_16bit, tx_width_uv,
+                           tx_height_uv);
+            EstimateTransformArgs ea2{};
+            // the reference's own :537 scratch_cb_offset read for the V row
+            ea2.residual = c.residual_v + scratch_cb_offset;
+            ea2.residual_stride = c.residual_v_stride;
+            ea2.coeff_buffer = c.transform_v + c.coded_area_sb_uv;
+            ea2.tx_size = tx_size_uv;
+            ea2.three_quad_energy = &c.three_quad_energy;
+            ea2.bit_depth = bit_depth;
+            ea2.tx_type = blk_ptr->tx_type_uv;
+            ea2.component_type = 1;  // PLANE_TYPE_UV
+            c.estimateTransformFn(*c.pcs, *c.ed, ea2);
+
+            QuantizeInvQuantizeArgs qa2{};
+            qa2.coeff = c.transform_v + c.coded_area_sb_uv;
+            qa2.quant_coeff = c.coeff_sb_v + c.coded_area_sb_uv;
+            qa2.recon_coeff = c.inverse_quant_v + c.coded_area_sb_uv;
+            qa2.qindex = qindex;
+            qa2.segmentation_qp_offset = c.seg_qp;
+            qa2.txsize = tx_size_uv;
+            qa2.eob = &eob[2];
+            qa2.component_type = 2;  // COMPONENT_CHROMA_CR
+            qa2.bit_depth = bit_depth;
+            qa2.tx_type = blk_ptr->tx_type_uv;
+            qa2.txb_skip_context = c.cr_txb_skip_context;
+            qa2.dc_sign_context = c.cr_dc_sign_context;
+            qa2.pred_mode = blk_ptr->block_mi.mode;
+            qa2.lambda = c.full_lambda_md[(bit_depth == 1) ? kEb10BitMd : kEb8BitMd];
+            c.blk->quant_dc.v[c.txb_itr] = c.quantizeInvQuantizeFn(*c.pcs, *c.ed, qa2);
+        }
+
+        c.blk->u_has_coeff |= (eob[1] > 0) << c.txb_itr;
+        c.blk->v_has_coeff |= (eob[2] > 0) << c.txb_itr;
+        c.blk->eob.u[c.txb_itr] = eob[1];
+        c.blk->eob.v[c.txb_itr] = eob[2];
+    }
+}
 
 }  // namespace cl
 }  // namespace pipeline
