@@ -175,6 +175,13 @@ struct TfPicDesc {
     std::uint16_t width;    // :95
     std::uint16_t height;   // :96
     std::uint16_t border;   // :92
+    // the 16-bit compressed planes (save_src_pic_buffers unpacks them)
+    std::uint8_t* yBufferBitInc;   // :53
+    std::uint8_t* uBufferBitInc;   // :54
+    std::uint8_t* vBufferBitInc;   // :55
+    std::uint16_t yStrideBitInc;   // :75
+    std::uint16_t uStrideBitInc;   // :76
+    std::uint16_t vStrideBitInc;   // :77
 };
 
 // The PictureParentControlSet carrier (pcs.h): the fields the subpel and
@@ -410,6 +417,22 @@ void produceTemporallyFilteredPicLd(TfCtx& ctx, const TfProduceIn& in, TfMeStepF
 // caller).
 void padAndDecimateFilteredPic(const TfPcs& centrePcs, TfPicDesc& inputPic, std::uint32_t padRight,
                                std::uint32_t padBottom, TfPicDesc& quarterPic, TfPicDesc& sixteenthPic);
+
+// temporal_filtering.c:3776-3858 / :3860-3906: 1:1 ports of
+// save_src_pic_buffers and save_y_src_pic_buffers over the carriers. The
+// EB_NEW svt_picture_buffer_desc_ctor walls are PARKED named: the saved
+// picture descriptor is CALLER-PROVIDED (buffers + strides preset); the
+// port does the init-data-derived ss_x/ss_y derivation, the three
+// copy_wxh_8bit row copies (the C_DEFAULT carry) and, at 16-bit, the
+// three unpack-compressed-10bit copies off the enhanced_pic bit-inc
+// planes. saveYSrcPicBuffers is the luma-only twin (PICTURE_BUFFER_DESC_
+// LUMA_MASK).
+std::uint32_t copyWxh8bit(const std::uint8_t* src, std::uint32_t srcStride, std::uint8_t* dst,
+                          std::uint32_t dstStride, std::uint32_t height, std::uint32_t width);
+void saveSrcPicBuffers(const TfPicDesc& srcPic, TfPicDesc& savedPic, const TfPicDesc& enhancedPic, bool is16bit,
+                       std::uint32_t colorFormat);
+void saveYSrcPicBuffers(const TfPicDesc& srcPic, TfPicDesc& savedPic, const TfPicDesc& enhancedPic, bool is16bit,
+                        std::uint32_t colorFormat);
 
 // temporal_filtering.c:2102-2197: 1:1 port of tf_64x64_inter_prediction.
 // MULTITAP_SHARP both axes, the 64x64 edges from the sb origin, and one

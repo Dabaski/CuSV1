@@ -11,6 +11,7 @@
 #include "temporal_driver.h"
 #include "temporal_filter.h"
 #include "analysis.h"
+#include "packunpack.h"
 
 #include <cstring>
 
@@ -1996,6 +1997,123 @@ TEST_CASE("l9 temporal padAndDecimateFilteredPic gate padding and downsample") {
     // The chroma left border mirrors the first content column.
     CHECK(picU2[(border) * cstride + border - 1] == picU2[(border) * cstride + border]);
     CHECK(picV2[(border) * cstride + border - 1] == picV2[(border) * cstride + border]);
+}
+
+// A11E-S14: save_src_pic_buffers / save_y_src_pic_buffers
+// (temporal_filtering.c:3776-3858 / :3860-3906). The ctor walls are
+// parked: the saved descriptor is caller-provided, poison-filled, and the
+// copy footprints asserted byte for byte.
+TEST_CASE("l9 temporal saveSrcPicBuffers copies and unpack footprints") {
+    using namespace analysis::temporal;
+    // 4:2:0 (colorFormat 1): ss_x = ss_y = 1. src 40x30 in stride 44/24.
+    const unsigned w = 40, h = 30, ys = 44, cs = 24;
+    std::vector<std::uint8_t> srcY(ys * h), srcU(cs * (h / 2)), srcV(cs * (h / 2));
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) srcY[r * ys + c] = static_cast<std::uint8_t>((r * 3 + c) & 0xFF);
+    for (unsigned r = 0; r < h / 2; ++r)
+        for (unsigned c = 0; c < w / 2; ++c) {
+            srcU[r * cs + c] = static_cast<std::uint8_t>((r + c * 2) & 0xFF);
+            srcV[r * cs + c] = static_cast<std::uint8_t>((r * 2 + c + 9) & 0xFF);
+        }
+    TfPicDesc src{};
+    src.yBuffer = srcY.data();
+    src.uBuffer = srcU.data();
+    src.vBuffer = srcV.data();
+    src.yStride = static_cast<std::uint16_t>(ys);
+    src.uStride = static_cast<std::uint16_t>(cs);
+    src.vStride = static_cast<std::uint16_t>(cs);
+    src.width = static_cast<std::uint16_t>(w);
+    src.height = static_cast<std::uint16_t>(h);
+
+    // The saved descriptor (the parked ctor's output): strides 40/20. The
+    // chroma buffers carry 15 poison rows of SLACK below the real 15 so a
+    // wrong ss_y derivation (copying full-height chroma) fails the poison
+    // check instead of corrupting the heap.
+    std::vector<std::uint8_t> savY(w * h, 0x5A), savU((w / 2) * h, 0x5A), savV((w / 2) * h, 0x5A);
+    TfPicDesc sav{};
+    sav.yBuffer = savY.data();
+    sav.uBuffer = savU.data();
+    sav.vBuffer = savV.data();
+    sav.yStride = static_cast<std::uint16_t>(w);
+    sav.uStride = static_cast<std::uint16_t>(w / 2);
+    sav.vStride = static_cast<std::uint16_t>(w / 2);
+
+    saveSrcPicBuffers(src, sav, src, false, 1 /*EB_YUV420*/);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) CHECK(savY[r * w + c] == srcY[r * ys + c]);
+    for (unsigned r = 0; r < h / 2; ++r)
+        for (unsigned c = 0; c < w / 2; ++c) {
+            CHECK(savU[r * (w / 2) + c] == srcU[r * cs + c]);
+            CHECK(savV[r * (w / 2) + c] == srcV[r * cs + c]);
+        }
+    // The chroma slack rows stay poison (the ss_y footprint).
+    for (unsigned r = h / 2; r < h; ++r)
+        for (unsigned c = 0; c < w / 2; ++c) {
+            CHECK(savU[r * (w / 2) + c] == 0x5A);
+            CHECK(savV[r * (w / 2) + c] == 0x5A);
+        }
+
+    // The 16-bit unpack path: enhanced bit-inc planes -> the saved ones.
+    // The inn stride is y_stride_bit_inc / 4 = 44/4 = 11 bytes per row;
+    // the out stride is the saved descriptor's y_stride_bit_inc = 40
+    // bytes per row (the per-pixel 2-bit plane).
+    const unsigned innStrideY = ys / 4, outStrideY = w;
+    const unsigned innStrideU = cs / 4, outStrideU = w / 2;
+    std::vector<std::uint8_t> incY(innStrideY * h, 0), incU(innStrideU * (h / 2), 0),
+        incV(innStrideU * (h / 2), 0);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < innStrideY; ++c) incY[r * innStrideY + c] = static_cast<std::uint8_t>((r * 7 + c * 3) & 0xFF);
+    for (unsigned r = 0; r < h / 2; ++r)
+        for (unsigned c = 0; c < innStrideU; ++c) {
+            incU[r * innStrideU + c] = static_cast<std::uint8_t>((r + c) & 0xFF);
+            incV[r * innStrideU + c] = static_cast<std::uint8_t>((r * 2 + c) & 0xFF);
+        }
+    TfPicDesc enh = src;
+    enh.yBufferBitInc = incY.data();
+    enh.uBufferBitInc = incU.data();
+    enh.vBufferBitInc = incV.data();
+    enh.yStrideBitInc = static_cast<std::uint16_t>(ys);
+    enh.uStrideBitInc = static_cast<std::uint16_t>(cs);
+    enh.vStrideBitInc = static_cast<std::uint16_t>(cs);
+    std::vector<std::uint8_t> savIncY(outStrideY * h, 0x5A), savIncU(outStrideU * (h / 2), 0x5A),
+        savIncV(outStrideU * (h / 2), 0x5A);
+    sav.yBufferBitInc = savIncY.data();
+    sav.uBufferBitInc = savIncU.data();
+    sav.vBufferBitInc = savIncV.data();
+    sav.yStrideBitInc = static_cast<std::uint16_t>(w);
+    sav.uStrideBitInc = static_cast<std::uint16_t>(w / 2);
+    sav.vStrideBitInc = static_cast<std::uint16_t>(w / 2);
+
+    saveSrcPicBuffers(src, sav, enh, true, 1 /*EB_YUV420*/);
+    // The unpack is the landed analysis::packunpack::unpackCompressed10bit
+    // - verify against a direct drive on the Y plane.
+    std::vector<std::uint8_t> wantIncY(savIncY.size(), 0x5A);
+    analysis::packunpack::unpackCompressed10bit(incY.data(), innStrideY, wantIncY.data(), outStrideY, w, h);
+    CHECK(savIncY == wantIncY);
+    std::vector<std::uint8_t> wantIncU(savIncU.size(), 0x5A);
+    analysis::packunpack::unpackCompressed10bit(incU.data(), innStrideU, wantIncU.data(), outStrideU, w / 2, h / 2);
+    CHECK(savIncU == wantIncU);
+}
+
+TEST_CASE("l9 temporal saveYSrcPicBuffers luma-only footprint") {
+    using namespace analysis::temporal;
+    const unsigned w = 24, h = 16, ys = 28;
+    std::vector<std::uint8_t> srcY(ys * h);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) srcY[r * ys + c] = static_cast<std::uint8_t>((r + c * 5) & 0xFF);
+    TfPicDesc src{};
+    src.yBuffer = srcY.data();
+    src.yStride = static_cast<std::uint16_t>(ys);
+    src.width = static_cast<std::uint16_t>(w);
+    src.height = static_cast<std::uint16_t>(h);
+
+    std::vector<std::uint8_t> savY(w * h, 0x5A);
+    TfPicDesc sav{};
+    sav.yBuffer = savY.data();
+    sav.yStride = static_cast<std::uint16_t>(w);
+    saveYSrcPicBuffers(src, sav, src, false, 1);
+    for (unsigned r = 0; r < h; ++r)
+        for (unsigned c = 0; c < w; ++c) CHECK(savY[r * w + c] == srcY[r * ys + c]);
 }
 TEST_CASE("l9 temporal tf64x64InterPrediction single MULTITAP_SHARP call") {
     using namespace analysis::temporal;

@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "analysis.h"
+#include "packunpack.h"
 
 namespace analysis {
 namespace temporal {
@@ -1323,6 +1324,76 @@ void padAndDecimateFilteredPic(const TfPcs& centrePcs, TfPicDesc& inputPic, std:
         sixteenthPic.yStride, sixteenthPic.width, sixteenthPic.height, sixteenthPic.border,
         centrePcs.enableHmeFlag, centrePcs.tfEnableHmeFlag, centrePcs.enableHmeLevel1Flag,
         centrePcs.tfEnableHmeLevel1Flag, centrePcs.enableHmeLevel0Flag, centrePcs.tfEnableHmeLevel0Flag);
+}
+
+// C_DEFAULT/picture_operators_c.c:323-329 svt_av1_copy_wxh_8bit_c CARRY
+// (l9 cannot link the landed l6 copy - the SYM1 dup precedent). Returns
+// the copied byte count for the test's poison discipline.
+std::uint32_t copyWxh8bit(const std::uint8_t* src, std::uint32_t srcStride, std::uint8_t* dst,
+                          std::uint32_t dstStride, std::uint32_t height, std::uint32_t width) {
+    std::uint32_t copied = 0;
+    for (std::uint32_t j = 0; j < height; j++) {
+        std::memcpy(dst + j * dstStride, src + j * srcStride, width);
+        copied += width;
+    }
+    return copied;
+}
+
+// temporal_filtering.c:3776-3858, 1:1 (the ctor wall parked: savedPic is
+// caller-provided). ss_x = (cf == EB_YUV444 ? 0 : 1), ss_y = (cf >=
+// EB_YUV422 ? 0 : 1) - EB_YUV400=0, 420=1, 422=2, 444=3.
+void saveSrcPicBuffers(const TfPicDesc& srcPic, TfPicDesc& savedPic, const TfPicDesc& enhancedPic, bool is16bit,
+                       std::uint32_t colorFormat) {
+    const std::uint8_t ssX = (colorFormat == 3 /*EB_YUV444*/) ? 0 : 1;
+    const std::uint8_t ssY = (colorFormat >= 2 /*EB_YUV422*/) ? 0 : 1;
+
+    // Copy the picture data
+    // Y
+    const std::uint32_t heightY = srcPic.height;
+    const std::uint32_t widthY = srcPic.width;
+    copyWxh8bit(srcPic.yBuffer, srcPic.yStride, savedPic.yBuffer, savedPic.yStride, heightY, widthY);
+
+    const std::uint32_t heightUv = heightY >> ssY;
+    const std::uint32_t widthUv = widthY >> ssX;
+    // U
+    copyWxh8bit(srcPic.uBuffer, srcPic.uStride, savedPic.uBuffer, savedPic.uStride, heightUv, widthUv);
+
+    // V
+    copyWxh8bit(srcPic.vBuffer, srcPic.vStride, savedPic.vBuffer, savedPic.vStride, heightUv, widthUv);
+
+    // if highbd, copy bit inc buffers
+    if (is16bit) {
+        // Y
+        packunpack::unpackCompressed10bit(enhancedPic.yBufferBitInc, enhancedPic.yStrideBitInc / 4, savedPic.yBufferBitInc,
+                              savedPic.yStrideBitInc, widthY, heightY);
+
+        // U
+        packunpack::unpackCompressed10bit(enhancedPic.uBufferBitInc, enhancedPic.uStrideBitInc / 4, savedPic.uBufferBitInc,
+                              savedPic.uStrideBitInc, widthUv, heightUv);
+
+        // V
+        packunpack::unpackCompressed10bit(enhancedPic.vBufferBitInc, enhancedPic.vStrideBitInc / 4, savedPic.vBufferBitInc,
+                              savedPic.vStrideBitInc, widthUv, heightUv);
+    }
+}
+
+// temporal_filtering.c:3860-3906, 1:1 (the luma-only twin; the ctor wall
+// parked: savedPic is caller-provided).
+void saveYSrcPicBuffers(const TfPicDesc& srcPic, TfPicDesc& savedPic, const TfPicDesc& enhancedPic, bool is16bit,
+                        std::uint32_t colorFormat) {
+    (void)colorFormat;  // the reference derives ss_* but never uses them here
+    // Copy the picture data
+    // Y
+    const std::uint32_t heightY = srcPic.height;
+    const std::uint32_t widthY = srcPic.width;
+    copyWxh8bit(srcPic.yBuffer, srcPic.yStride, savedPic.yBuffer, savedPic.yStride, heightY, widthY);
+
+    // if highbd, copy bit inc buffers
+    if (is16bit) {
+        // Y
+        packunpack::unpackCompressed10bit(enhancedPic.yBufferBitInc, enhancedPic.yStrideBitInc / 4, savedPic.yBufferBitInc,
+                              savedPic.yStrideBitInc, widthY, heightY);
+    }
 }
 
 // temporal_filtering.c:2102-2197, 1:1.
