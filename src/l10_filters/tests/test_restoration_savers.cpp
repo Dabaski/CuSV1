@@ -2002,3 +2002,221 @@ TEST_CASE("restFinishSearch switchable chroma on") {
     CHECK(cm.rstInfo[2].frameRestorationType == R::RESTORE_WIENER);
     CHECK(unitInfos[1][0].restoration_type == R::RESTORE_WIENER);
 }
+
+// ---------------------------------------------------------------------------
+// A8E RP9: restoration_seg_search (restoration_pick.c:1474-:1556). The
+// mutex walls park (the single-threaded form, the A8D RestKernelWalls
+// precedent); the pcs surface threads as RestSegPcs.
+// ---------------------------------------------------------------------------
+
+// the chain: the extend (the align16 pad arithmetic), then the
+// norestore/wiener/sgrproj walks per plane; the extend flag makes the
+// second run skip the border rewrite.
+TEST_CASE("restorationSegSearch chain and extend flag") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 16, h = 16, s = 48; // stride covers the 10-col extension
+    const std::int32_t cw = 8, ch = 8, cs = 64; // the chroma planes (the 12-col extension)
+    std::vector<std::uint8_t> dgd((h + 8) * s + 24, 0x5A);
+    std::vector<std::uint8_t> dgdC1((ch + 8) * cs + 32, 0x5A);
+    std::vector<std::uint8_t> dgdC2((ch + 8) * cs + 32, 0x5A);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 0);
+    std::vector<std::uint8_t> srcC1((ch + 6) * cs + 12, 0);
+    std::vector<std::uint8_t> srcC2((ch + 6) * cs + 12, 0);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+    std::vector<std::uint8_t> dstC1((ch + 8) * cs, 0xB4);
+    std::vector<std::uint8_t> dstC2((ch + 8) * cs, 0xB4);
+    std::uint8_t* dp = dgd.data() + 4 * s + 4;
+    std::uint8_t* dpc1 = dgdC1.data() + 4 * cs + 16;
+    std::uint8_t* dpc2 = dgdC2.data() + 4 * cs + 16;
+    std::uint8_t* sp = src.data() + 3 * s + 3;
+    std::uint8_t* spc1 = srcC1.data() + 3 * cs + 8;
+    std::uint8_t* spc2 = srcC2.data() + 3 * cs + 8;
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c) {
+            dp[r * s + c] = static_cast<std::uint8_t>(40 + 3 * r + 5 * c);
+            sp[r * s + c] = static_cast<std::uint8_t>(44 + 3 * r + 5 * c);
+        }
+    for (std::int32_t r = 0; r < ch; ++r)
+        for (std::int32_t c = 0; c < cw; ++c) {
+            dpc1[r * cs + c] = static_cast<std::uint8_t>(60 + 2 * r + 3 * c);
+            dpc2[r * cs + c] = static_cast<std::uint8_t>(70 + 2 * r + 3 * c);
+            spc1[r * cs + c] = static_cast<std::uint8_t>(64 + 2 * r + 3 * c);
+            spc2[r * cs + c] = static_cast<std::uint8_t>(74 + 2 * r + 3 * c);
+        }
+
+    P::RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.useChroma = 1;
+    cm.sgFilterCtrls.startEp[0] = 0;
+    cm.sgFilterCtrls.endEp[0] = 3;
+    cm.sgFilterCtrls.epInc[0] = 1;
+    cm.sgFilterCtrls.refine[0] = 1;
+    cm.wnFilterCtrls.usePrevFrameCoeffs = 0;
+    cm.wnFilterCtrls.useRefinement = 0;
+    cm.frameIsIntraOnly = 1; // the prev-frame path off
+    cm.frmSize.frameHeight = h;
+    cm.frmSize.superresUpscaledWidth = w;
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    cm.rstInfo[1] = cm.rstInfo[0];
+    cm.rstInfo[2] = cm.rstInfo[0];
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    for (std::int32_t p = 0; p < 3; ++p) {
+        cm.rstInfo[p].boundaries.stripe_boundary_stride = 64;
+        cm.rstInfo[p].boundaries.stripe_boundary_above = bnd.data();
+        cm.rstInfo[p].boundaries.stripe_boundary_below = bnd.data();
+    }
+
+    P::RestSegPcs pcs{};
+    P::RestUnitSearchInfo rusiPic[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) pcs.rusiPicture[p] = rusiPic[p];
+    pcs.ssePart = &ssePartStandIn;
+    pcs.restExtendFlag[0] = false;
+    pcs.restExtendFlag[1] = false;
+    pcs.restExtendFlag[2] = false;
+    pcs.restSegmentsColumnCount = 1;
+    pcs.restSegmentsRowCount = 1;
+    pcs.ssePart = &ssePartStandIn;
+
+    P::RestFrame orgFts{}, srcF{}, trialF{};
+    orgFts.buf[0] = dp;
+    orgFts.buf[1] = dpc1;
+    orgFts.buf[2] = dpc2;
+    orgFts.stride[0] = s;
+    orgFts.stride[1] = cs;
+    orgFts.cropWidth[0] = w;
+    orgFts.cropWidth[1] = cw;
+    orgFts.cropHeight[0] = h;
+    orgFts.cropHeight[1] = ch;
+    srcF.buf[0] = sp;
+    srcF.buf[1] = spc1;
+    srcF.buf[2] = spc2;
+    srcF.stride[0] = s;
+    srcF.stride[1] = cs;
+    srcF.cropWidth[0] = w;
+    srcF.cropWidth[1] = cw;
+    srcF.cropHeight[0] = h;
+    srcF.cropHeight[1] = ch;
+    trialF.buf[0] = dstv.data() + 4 * s + 4;
+    trialF.buf[1] = dstC1.data() + 4 * cs;
+    trialF.buf[2] = dstC2.data() + 4 * cs;
+    trialF.stride[0] = s;
+    trialF.stride[1] = cs;
+
+    cm.frameToShow = &orgFts;
+    P::RestMb mb{};
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+
+    P::restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+
+    // the extend flags set on all three planes
+    CHECK(pcs.restExtendFlag[0] == true);
+    CHECK(pcs.restExtendFlag[1] == true);
+    CHECK(pcs.restExtendFlag[2] == true);
+    // the extend ran with border 3 + 1 + 10 = 14 horz (the align16 pad for
+    // width 16 is 0 -> 3 + 1 + 0 = 4) and 3 vert: the row-end replication
+    // at col w..w+3 (the +1)
+    for (std::int32_t r = 0; r < h; ++r)
+        CHECK(dp[r * s + w] == dp[r * s + w - 1]);
+    // the top border rows copied
+    for (std::int32_t c = -4; c < w + 4; ++c)
+        CHECK(dp[(0 - 1) * s + c] == dp[0 * s + c]);
+    // the search chain wrote all three sse slots on every plane
+    for (std::int32_t p = 0; p < 3; ++p) {
+        CHECK(rusiPic[p][0].sse[0] >= 0);
+        CHECK(rusiPic[p][0].sse[1] >= 0);
+        CHECK(rusiPic[p][0].sse[2] >= 0);
+    }
+
+    // the second run: the extend flag skips the border rewrite (poison it
+    // first; the run must not touch it)
+    for (std::int32_t r = 0; r < h; ++r) dp[r * s + w] = 0x77;
+    P::restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+    for (std::int32_t r = 0; r < h; ++r)
+        CHECK(dp[r * s + w] == 0x77);
+}
+
+// the luma-only gate: use_chroma off on both filters -> plane_end 0 and
+// the chroma planes untouched.
+TEST_CASE("restorationSegSearch luma only") {
+    namespace R = l10_filters::restoration;
+    namespace P = l10_filters::restoration_pick;
+    const std::int32_t w = 16, h = 16, s = 48;
+    std::vector<std::uint8_t> dgd((h + 8) * s + 24, 0x5A);
+    std::vector<std::uint8_t> src((h + 6) * s + 6, 0);
+    std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
+    std::uint8_t* dp = dgd.data() + 4 * s + 4;
+    std::uint8_t* sp = src.data() + 3 * s + 3;
+    for (std::int32_t r = 0; r < h; ++r)
+        for (std::int32_t c = 0; c < w; ++c) {
+            dp[r * s + c] = static_cast<std::uint8_t>(40 + 3 * r + 5 * c);
+            sp[r * s + c] = static_cast<std::uint8_t>(44 + 3 * r + 5 * c);
+        }
+
+    P::RestCm cm{};
+    cm.subsamplingX = 1;
+    cm.subsamplingY = 1;
+    cm.bitDepth = 8;
+    cm.useHighbd = 0;
+    cm.wnFilterCtrls.enabled = 1;
+    cm.wnFilterCtrls.filterTapLvl = 1;
+    cm.wnFilterCtrls.useChroma = 0;
+    cm.sgFilterCtrls.enabled = 1;
+    cm.sgFilterCtrls.useChroma = 0;
+    cm.sgFilterCtrls.startEp[0] = 0;
+    cm.sgFilterCtrls.endEp[0] = 3;
+    cm.sgFilterCtrls.epInc[0] = 1;
+    cm.sgFilterCtrls.refine[0] = 1;
+    cm.frameIsIntraOnly = 1;
+    cm.frmSize.frameHeight = h;
+    cm.frmSize.superresUpscaledWidth = w;
+    cm.rstInfo[0].unitsPerTile = 1;
+    cm.rstInfo[0].horzUnitsPerTile = 1;
+    cm.rstInfo[0].vertUnitsPerTile = 1;
+    cm.rstInfo[0].restorationUnitSize = 64;
+    std::vector<std::uint8_t> bnd(8 * 64 + 16, 0xCD);
+    cm.rstInfo[0].boundaries.stripe_boundary_stride = 64;
+    cm.rstInfo[0].boundaries.stripe_boundary_above = bnd.data();
+    cm.rstInfo[0].boundaries.stripe_boundary_below = bnd.data();
+
+    P::RestSegPcs pcs{};
+    P::RestUnitSearchInfo rusiPic[3][1];
+    for (std::int32_t p = 0; p < 3; ++p) pcs.rusiPicture[p] = rusiPic[p];
+    pcs.ssePart = &ssePartStandIn;
+    pcs.restSegmentsColumnCount = 1;
+    pcs.restSegmentsRowCount = 1;
+
+    P::RestFrame orgFts{}, srcF{}, trialF{};
+    orgFts.buf[0] = dp;
+    orgFts.stride[0] = s;
+    orgFts.cropWidth[0] = w;
+    orgFts.cropHeight[0] = h;
+    srcF.buf[0] = sp;
+    srcF.stride[0] = s;
+    srcF.cropWidth[0] = w;
+    srcF.cropHeight[0] = h;
+    trialF.buf[0] = dstv.data() + 4 * s + 4;
+    trialF.stride[0] = s;
+
+    cm.frameToShow = &orgFts;
+    P::RestMb mb{};
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0);
+    P::restorationSegSearch(tmpbuf.data(), &orgFts, &srcF, &trialF, &pcs, &cm, &mb, 0);
+
+    // only plane 0 extended / searched
+    CHECK(pcs.restExtendFlag[0] == true);
+    CHECK(pcs.restExtendFlag[1] == false);
+    CHECK(pcs.restExtendFlag[2] == false);
+    CHECK(rusiPic[0][0].sse[1] >= 0);
+    CHECK(rusiPic[0][0].sse[2] >= 0);
+}

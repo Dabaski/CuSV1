@@ -1818,6 +1818,87 @@ void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitS
         pcs->rstInfo[2].frameRestorationType = restoration::RESTORE_NONE;
     }
 }
+// ---------------------------------------------------------------------------
+// A8E RP9: restoration_seg_search.
+// ---------------------------------------------------------------------------
+
+// restoration_seg_search (restoration_pick.c:1474-:1556). 1:1; the mutex
+// walls park - the single-threaded form runs (the A8D RestKernelWalls
+// precedent).
+void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
+    RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index) {
+    // RestSearchCtxt rsc; this context is specific for this segment
+    RestSearchCtxt rsc;
+
+    const std::int32_t plane_start = 0;
+    const std::int32_t plane_end =
+        ((cm->wnFilterCtrls.enabled && cm->wnFilterCtrls.useChroma) ||
+            (cm->sgFilterCtrls.enabled && cm->sgFilterCtrls.useChroma))
+        ? 2
+        : 0;
+
+    for (std::int32_t plane = plane_start; plane <= plane_end; ++plane) {
+        RestUnitSearchInfo* rusi = pcs->rusiPicture[plane];
+
+        initRscSeg(org_fts, src, cm, x, plane, rusi, trial_frame_rst, &rsc);
+
+        rsc.tmpbuf = rst_tmpbuf;
+        rsc.ssePart = pcs->ssePart;
+
+        const std::int32_t highbd = rsc.cm->useHighbd;
+        if (!pcs->restExtendFlag[plane]) {
+            // Add additional padding to align 16 pixel in width to address uninitialized memory warning in sanitizer.
+            // There is a width extension of 16 pixel alignment in wiener_filter_stripe for SIMD, it causes warning of
+            // access uninitialized memory reported in "C" code path when pictures are downscaled and are not aligned.
+            // For the unscaled pictures, there will be no additional padding added.
+            const std::int32_t align16_pad = (rsc.planeWidth % 16) ? 16 - (rsc.planeWidth % 16) : 0;
+            // The horizontal padding is increased by 1 to address an uninitialized memory access when
+            // using the "C" code path.  In svt_aom_horz_scalar_product, where the wiener filter is applied to the pixels,
+            // the right-edge pixels will need 3 padded pixels to perform a 7-tap filter. However, the filter is applied
+            // over 8 (SUBPEL_TAPS) pixels, with the final 8th weight being zero. Therefore, the extra right-most pixel
+            // will not affect the result, but will cause a sanitizer failure if not initialized.
+            restoration::extendFrame(rsc.dgdBuffer,
+                rsc.planeWidth,
+                rsc.planeHeight,
+                rsc.dgdStride,
+                restoration::restorationBorder + 1 + align16_pad,
+                restoration::restorationBorder,
+                highbd);
+            pcs->restExtendFlag[plane] = true;
+        }
+
+        foreachRestUnitInFrameSeg(rsc.cm,
+            rsc.plane,
+            &rscOnTile,
+            &searchNorestoreSeg,
+            &rsc,
+            pcs->restSegmentsColumnCount,
+            pcs->restSegmentsRowCount,
+            segment_index);
+
+        if (cm->wnFilterCtrls.enabled && (!plane || cm->wnFilterCtrls.useChroma)) {
+            foreachRestUnitInFrameSeg(rsc.cm,
+                rsc.plane,
+                &rscOnTile,
+                &searchWienerSeg,
+                &rsc,
+                pcs->restSegmentsColumnCount,
+                pcs->restSegmentsRowCount,
+                segment_index);
+        }
+
+        if (cm->sgFilterCtrls.enabled && (!plane || cm->sgFilterCtrls.useChroma)) {
+            foreachRestUnitInFrameSeg(rsc.cm,
+                rsc.plane,
+                &rscOnTile,
+                &searchSgrprojSeg,
+                &rsc,
+                pcs->restSegmentsColumnCount,
+                pcs->restSegmentsRowCount,
+                segment_index);
+        }
+    }
+}
 
 
 // ---------------------------------------------------------------------------

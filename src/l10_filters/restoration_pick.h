@@ -632,7 +632,37 @@ double searchRestTypeFinish(RestSearchCtxt* rsc, restoration::RestorationType rt
 // use_chroma flags), the per-rtype cost search with the force and chroma
 // skip rules, the rst_info frame_restoration_type writes, the
 // copy_unit_info walk and the luma-only chroma NONE forcing.
+// rest_finish_search (restoration_pick.c:1561-:1646): the force gate
+// (wn/sg enabled combos), the per-plane loop (plane_end from the
+// use_chroma flags), the per-rtype cost search with the force and chroma
+// skip rules, the rst_info frame_restoration_type writes, the
+// copy_unit_info walk and the luma-only chroma NONE forcing.
 void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitSearchInfo* rusi_buf);
+
+// ---------------------------------------------------------------------------
+// A8E RP9: restoration_seg_search (restoration_pick.c:1474-:1556).
+// ---------------------------------------------------------------------------
+
+// The PictureControlSet surface of restoration_seg_search: the per-plane
+// rusi_picture arrays, the rest_extend_flag[3] (rw - the one-shot extend
+// gate) and the segment counts. The svt_block_on_mutex /
+// svt_release_mutex walls park - the single-threaded form runs (the A8D
+// RestKernelWalls precedent).
+struct RestSegPcs {
+    RestUnitSearchInfo* rusiPicture[3];
+    bool restExtendFlag[3];
+    std::uint8_t restSegmentsColumnCount;
+    std::uint8_t restSegmentsRowCount;
+    SsePartFn ssePart; // the threaded sse_part_extractors wall (RP4)
+};
+
+// restoration_seg_search (restoration_pick.c:1474-:1556): per plane (the
+// use_chroma gate) - init_rsc_seg, the one-shot dgd extend (the align16
+// pad: border = RESTORATION_BORDER + 1 + ((plane_width % 16) ? 16 - pad :
+// 0) horz, RESTORATION_BORDER vert), then the norestore walk and the
+// wn/sg gated wiener/sgrproj seg walks.
+void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
+    RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index);
 
 } // namespace restoration_pick
 
