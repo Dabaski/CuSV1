@@ -344,6 +344,151 @@ std::int64_t getSse10bit(const std::uint8_t* a_hi, std::int32_t a_hi_stride, con
                          std::int32_t a_lo_stride, const std::uint16_t* b, std::int32_t b_stride, std::int32_t width,
                          std::int32_t height);
 
+// ---------------------------------------------------------------------------
+// enc_dec_process.c: the MD scan family (:1394-:1534). The BlockSize / Part
+// / PdPass / Pd1Level enums and the geometry tables duplicate l7/l16 (the
+// SYM1 precedent); values verbatim from common_utils.c:286-:293 and
+// definitions.h:883-:940.
+// ---------------------------------------------------------------------------
+
+// BlockSize (definitions.h:883-:905), verbatim order.
+enum BlockSize {
+    BLOCK_4X4,
+    BLOCK_4X8,
+    BLOCK_8X4,
+    BLOCK_8X8,
+    BLOCK_8X16,
+    BLOCK_16X8,
+    BLOCK_16X16,
+    BLOCK_16X32,
+    BLOCK_32X16,
+    BLOCK_32X32,
+    BLOCK_32X64,
+    BLOCK_64X32,
+    BLOCK_64X64,
+    BLOCK_64X128,
+    BLOCK_128X64,
+    BLOCK_128X128,
+    BLOCK_4X16,
+    BLOCK_16X4,
+    BLOCK_8X32,
+    BLOCK_32X8,
+    BLOCK_16X64,
+    BLOCK_64X16,
+};
+constexpr int BLOCK_SIZES_ALL = 22;
+
+// Part (definitions.h:929-:940), verbatim order.
+enum Part {
+    PART_N,
+    PART_H,
+    PART_V,
+    PART_H4,
+    PART_V4,
+    PART_HA,
+    PART_HB,
+    PART_VA,
+    PART_VB,
+    PART_S,
+};
+
+// PdPass (definitions.h:735-:737).
+enum PdPass { PD_PASS_0, PD_PASS_1 };
+
+// Pd1Level (definitions.h:752-:763): REGULAR_PD1 = -1; the light-PD1 levels
+// 0..6.
+constexpr int REGULAR_PD1 = -1;
+constexpr int LPD1_LEVELS = 7;
+
+// SliceType (definitions.h:1874-:1878).
+enum SliceType { B_SLICE = 0, I_SLICE = 1, INVALID_SLICE = 0xFF };
+
+// SUB_PARTITIONS_SPLIT (common_utils.c:302).
+constexpr int SUB_PARTITIONS_SPLIT = 4;
+
+// block_size_wide / mi_size_wide (common_utils.c:286/:292, verbatim rows).
+extern const std::uint8_t block_size_wide[BLOCK_SIZES_ALL];
+extern const std::uint8_t mi_size_wide[BLOCK_SIZES_ALL];
+
+// MdScan (mode_decision.h:857-:869), the consumed field set (index/mds_idx
+// are written once at setup and never read by these spans; carried anyway
+// for the carrier contract).
+struct MdScanCarrier {
+    Part shapes[9]; // PART_S = 9
+    std::uint8_t tot_shapes;
+    MdScanCarrier* split[4];
+    int index;
+    BlockSize bsize;
+    std::uint32_t mds_idx;
+    bool split_flag;
+    bool is_child;
+};
+
+// The pcs slice (pcs->ppcs->av1_cm->mi_rows/cols + the
+// set_blocks_to_be_tested gates).
+struct MdScanPcsCarrier {
+    int mi_rows;
+    int mi_cols;
+    SliceType slice_type;
+    bool mimic_only_tx_4x4;
+};
+
+// NsqGeomCtrls (mode_decision.h), the fields the ladder reads.
+struct NsqGeomCtrlsCarrier {
+    std::uint8_t enabled;
+    std::uint32_t min_nsq_block_size;
+    std::uint8_t allow_HVA_HVB;
+    std::uint8_t allow_HV4;
+};
+
+// DepthRemovalCtrls (mode_decision.h:227-:276 the mode constants), the
+// fields the ladder reads.
+struct DepthRemovalCtrlsCarrier {
+    std::uint8_t enabled;
+    std::uint8_t disallow_below_64x64;
+    std::uint8_t disallow_below_32x32;
+    std::uint8_t disallow_below_16x16;
+};
+
+// The ModeDecisionContext slice the MD scan family reads/writes.
+struct MdScanCtxCarrier {
+    PdPass pd_pass;
+    int pd1_level; // Lpd1Ctrls.pd1_level (a Pd1Level ordinal)
+    NsqGeomCtrlsCarrier nsq_geom_ctrls;
+    bool md_disallow_nsq_search;
+    bool disallow_8x8;
+    bool disallow_4x4;
+    std::uint32_t max_block_size;
+    std::uint32_t max_tx_size; // scs->static_config.max_tx_size (set_blocks_to_be_tested)
+    DepthRemovalCtrlsCarrier depth_removal_ctrls;
+    std::uint32_t sb_origin_x;
+    std::uint32_t sb_origin_y;
+    bool pred_depth_only;
+    bool* testedBlk;             // ctx->tested_blk (the flat bool array)
+    int blocks_to_alloc;         // the memset extent
+};
+
+// set_blocks_to_test (enc_dec_process.c:1394-:1438).
+void setBlocksToTest(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, const MdScanCarrier* mds, int mi_row,
+                     int mi_col, Part shapes[9], std::uint8_t* tot_shapes);
+
+// init_md_scan (enc_dec_process.c:1441-:1480). The shapes/tot_shapes outputs
+// write through the mds carrier.
+void initMdScan(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, MdScanCarrier* mds, int mi_row, int mi_col,
+                int min_sq_size, int max_sq_size, bool use_predetermined_depths);
+
+// set_blocks_to_be_tested (enc_dec_process.c:1482-:1511). The scs carrier
+// carries only static_config.max_tx_size (threaded as the ctx's max_tx_size;
+// the scs parameter stays for the 1:1 signature).
+void setBlocksToBeTested(const void* scs, const MdScanPcsCarrier* pcs, MdScanCtxCarrier* ctx, MdScanCarrier* mds,
+                         bool use_predetermined_depths);
+
+// set_child_to_be_tested (enc_dec_process.c:1513-:1534).
+void setChildToBeTested(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, MdScanCarrier* mds, int e_depth,
+                        int mi_row, int mi_col);
+
+
+
 
 
 

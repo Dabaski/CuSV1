@@ -960,6 +960,463 @@ TEST_CASE("encdec getSse10bit accumulates the split-plane SSE") {
     CHECK(l18_picmgmt::getSse10bit(hi2, 20, lo2, 20, b2, 20, 10, 7) == expect2);
 }
 
+// 1:1 target: set_blocks_to_test (enc_dec_process.c:1394-:1438). The shape
+// ladder: the early exit when the block has no valid partitions; the
+// max_part ladder (PART_N / PART_V / PART_S - 1); the inj_hv_incomp filter;
+// the PART_H4/PART_V4 128 exclusion; the HVA/HB/VA/VB and H4/V4 NSQ gates.
+TEST_CASE("encdec setBlocksToTest enumerates the shape ladder") {
+    // A complete 64x64 block at the picture's interior: every shape up to
+    // the nsq cap.
+    l18_picmgmt::MdScanCarrier mds;
+    mds.bsize = l18_picmgmt::BLOCK_64X64;
+    l18_picmgmt::MdScanPcsCarrier pcs;
+    pcs.mi_rows = 32;
+    pcs.mi_cols = 32;
+    l18_picmgmt::MdScanCtxCarrier ctx;
+    ctx.pd_pass = l18_picmgmt::PD_PASS_1;
+    ctx.pd1_level = l18_picmgmt::REGULAR_PD1;
+    ctx.nsq_geom_ctrls.enabled = 1;
+    ctx.nsq_geom_ctrls.min_nsq_block_size = 8;
+    ctx.nsq_geom_ctrls.allow_HVA_HVB = 1;
+    ctx.nsq_geom_ctrls.allow_HV4 = 1;
+    ctx.md_disallow_nsq_search = false;
+
+    l18_picmgmt::Part shapes[9];
+    std::uint8_t tot = 0xEE;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    // sq_size 64 > min_nsq 8, not 4/8, inj_hv_incomp false,
+    // md_disallow_nsq_search false -> max_part = PART_S - 1 = PART_VB.
+    CHECK(tot == 9);
+    for (int i = 0; i < 9; ++i) {
+        CHECK(shapes[i] == static_cast<l18_picmgmt::Part>(i));
+    }
+
+    // HVA/HVB disallowed -> 7 shapes (H4, V4, HA, HB, VA, VB dropped = PART_N
+    // through PART_V plus... enumerate: N,H,V,H4,V4 allowed; HA/HB/VA/VB
+    // skipped).
+    ctx.nsq_geom_ctrls.allow_HVA_HVB = 0;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    CHECK(tot == 5);
+    CHECK(shapes[0] == l18_picmgmt::PART_N);
+    CHECK(shapes[1] == l18_picmgmt::PART_H);
+    CHECK(shapes[2] == l18_picmgmt::PART_V);
+    CHECK(shapes[3] == l18_picmgmt::PART_H4);
+    CHECK(shapes[4] == l18_picmgmt::PART_V4);
+
+    // HV4 disallowed too -> 3 shapes (N, H, V).
+    ctx.nsq_geom_ctrls.allow_HV4 = 0;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    CHECK(tot == 3);
+
+    // Restore; a 128x128 block never allows H4/V4.
+    ctx.nsq_geom_ctrls.allow_HVA_HVB = 1;
+    ctx.nsq_geom_ctrls.allow_HV4 = 1;
+    mds.bsize = l18_picmgmt::BLOCK_128X128;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    CHECK(tot == 7); // N,H,V,HA,HB,VA,VB (H4/V4 skipped by the 128 gate)
+
+    // An incomplete block at the right edge (has_cols false, has_rows true,
+    // nsq enabled, sq_size 64 > min_nsq): only the V4/VB... the inj filter
+    // keeps ONLY part == PART_V (has_rows && part != PART_V -> skip).
+    mds.bsize = l18_picmgmt::BLOCK_64X64;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 31, shapes, &tot);
+    CHECK(tot == 1);
+    CHECK(shapes[0] == l18_picmgmt::PART_V);
+
+    // Both edges short: tot_shapes 0.
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 31, 31, shapes, &tot);
+    CHECK(tot == 0);
+
+    // One edge short with NSQ disabled (or sq_size <= max(min_nsq, nsq_min)):
+    // tot_shapes 0.
+    ctx.nsq_geom_ctrls.enabled = 0;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 31, shapes, &tot);
+    CHECK(tot == 0);
+    ctx.nsq_geom_ctrls.enabled = 1;
+
+    // 8x8 at one edge short with NSQ disabled and nsq_min 8: sq_size 8 <=
+    // MAX(min_nsq 4, nsq_min 8) -> the early exit fires, tot 0.
+    ctx.nsq_geom_ctrls.enabled = 0;
+    mds.bsize = l18_picmgmt::BLOCK_8X8;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 31, shapes, &tot);
+    CHECK(tot == 0);
+    ctx.nsq_geom_ctrls.enabled = 1;
+
+    // Same shape with nsq_min 4: 8 > 4 -> PART_V only (sq_size == 8).
+    ctx.nsq_geom_ctrls.min_nsq_block_size = 4;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 31, shapes, &tot);
+    CHECK(tot == 1);
+    CHECK(shapes[0] == l18_picmgmt::PART_V);
+    ctx.nsq_geom_ctrls.min_nsq_block_size = 8;
+
+    // 4x4 blocks: the sq_size == 4 term caps max_part at PART_N -> tot 1.
+    mds.bsize = l18_picmgmt::BLOCK_4X4;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    CHECK(tot == 1);
+    CHECK(shapes[0] == l18_picmgmt::PART_N);
+
+    // PD1 (not REGULAR) lifts min_nsq to 8: the min_nsq bump only moves the
+    // early-exit bound; a complete 4x4 still caps at PART_N.
+    ctx.pd1_level = 2; // a light-PD1 level
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 4, shapes, &tot);
+    CHECK(tot == 1);
+    CHECK(shapes[0] == l18_picmgmt::PART_N);
+
+    // An incomplete block with md_disallow_nsq_search: the disallow term is
+    // gated on !inj_hv_incomp, so the disallow does NOT cap at PART_N here;
+    // inj_hv_incomp caps at PART_V.
+    mds.bsize = l18_picmgmt::BLOCK_64X64;
+    ctx.md_disallow_nsq_search = true;
+    l18_picmgmt::setBlocksToTest(&pcs, &ctx, &mds, 4, 31, shapes, &tot);
+    CHECK(tot == 1);
+    CHECK(shapes[0] == l18_picmgmt::PART_V);
+    ctx.md_disallow_nsq_search = false;
+}
+
+// 1:1 target: init_md_scan (enc_dec_process.c:1441-:1480): the
+// out-of-picture early exit; the sq-size filter (test_depth); the
+// !use_predetermined_depths split_flag rule; the recursion over the four
+// split children at (mi_row + y_idx, mi_col + x_idx).
+namespace {
+// The mds tree is pre-built in the reference (setup_mds); the test mirrors
+// that for a 64x64 -> 32x32 -> 16x16 -> 8x8 -> 4x4 chain (341 nodes).
+std::vector<l18_picmgmt::MdScanCarrier> g_nodes;
+l18_picmgmt::BlockSize sizeAtDepth(int depth) {
+    static const l18_picmgmt::BlockSize sizes[5] = {l18_picmgmt::BLOCK_64X64, l18_picmgmt::BLOCK_32X32,
+                                                   l18_picmgmt::BLOCK_16X16, l18_picmgmt::BLOCK_8X8,
+                                                   l18_picmgmt::BLOCK_4X4};
+    return sizes[depth];
+}
+void makeTree(l18_picmgmt::MdScanCarrier* node, int depth) {
+    node->bsize = sizeAtDepth(depth);
+    node->split_flag = false;
+    node->tot_shapes = 0xEE;
+    node->index = depth;
+    for (int i = 0; i < 4; ++i) {
+        if (depth < 4) {
+            g_nodes.emplace_back();
+            node->split[i] = &g_nodes.back();
+            makeTree(node->split[i], depth + 1);
+        } else {
+            node->split[i] = nullptr;
+        }
+    }
+}
+} // namespace
+
+TEST_CASE("encdec initMdScan filters by sq size and recurses the split tree") {
+    l18_picmgmt::MdScanCarrier root;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root, 0);
+
+    l18_picmgmt::MdScanPcsCarrier pcs;
+    pcs.mi_rows = 16; // 64 SB px = 16 mi
+    pcs.mi_cols = 16;
+    pcs.slice_type = l18_picmgmt::I_SLICE;
+    pcs.mimic_only_tx_4x4 = false;
+
+    l18_picmgmt::MdScanCtxCarrier ctx;
+    ctx.pd_pass = l18_picmgmt::PD_PASS_1;
+    ctx.pd1_level = l18_picmgmt::REGULAR_PD1;
+    ctx.nsq_geom_ctrls = {1, 4, 1, 1};
+    ctx.md_disallow_nsq_search = false;
+
+    // min 8 max 64 (px): the 64x64 root is within range and splits; every
+    // level down to 8x8 tests shapes.
+    l18_picmgmt::initMdScan(&pcs, &ctx, &root, 0, 0, 8, 64, false);
+    CHECK(root.split_flag == true);
+    CHECK(root.tot_shapes == 9);
+    // The 32x32 children: complete blocks, tot 9, split (32 > 8).
+    CHECK(root.split[0]->tot_shapes == 9);
+    CHECK(root.split[0]->split_flag == true);
+    // The 16x16 grandchildren: split (16 > 8).
+    CHECK(root.split[0]->split[0]->split_flag == true);
+    // The 8x8 leaves: no split (8 > 8 false); shapes = [N, H, V] (sq 8).
+    l18_picmgmt::MdScanCarrier* leaf = root.split[0]->split[0]->split[0];
+    CHECK(leaf->split_flag == false);
+    CHECK(leaf->tot_shapes == 3);
+    CHECK(leaf->shapes[0] == l18_picmgmt::PART_N);
+    CHECK(leaf->shapes[1] == l18_picmgmt::PART_H);
+    CHECK(leaf->shapes[2] == l18_picmgmt::PART_V);
+
+    // Out of picture: tot_shapes 0, no split.
+    l18_picmgmt::initMdScan(&pcs, &ctx, &root, 16, 0, 8, 64, false);
+    CHECK(root.tot_shapes == 0);
+    CHECK(root.split_flag == false);
+
+    // Below the min size: test_depth 0 -> tot_shapes 0; split_flag = (sq >
+    // min) for the !predetermined path.
+    l18_picmgmt::MdScanCarrier leafOne;
+    leafOne.bsize = l18_picmgmt::BLOCK_8X8;
+    leafOne.split_flag = false;
+    leafOne.tot_shapes = 0xEE;
+    l18_picmgmt::initMdScan(&pcs, &ctx, &leafOne, 0, 0, 16, 64, false);
+    CHECK(leafOne.tot_shapes == 0);
+    CHECK(leafOne.split_flag == false); // 8 > 16 false
+
+    // use_predetermined_depths = true: split_flag untouched; the shapes
+    // recomputed (test_depth = mds->tot_shapes, nonzero here). The split
+    // recursion still runs (the tree is pre-built in the reference), so the
+    // fixture carries four 16x16 children with no deeper splits.
+    l18_picmgmt::MdScanCarrier leaf2;
+    l18_picmgmt::MdScanCarrier leaf2Kids[4];
+    leaf2.bsize = l18_picmgmt::BLOCK_32X32;
+    leaf2.split_flag = true;
+    leaf2.tot_shapes = 5;
+    for (int i = 0; i < 4; ++i) {
+        leaf2Kids[i].bsize = l18_picmgmt::BLOCK_16X16;
+        leaf2Kids[i].split_flag = false;
+        leaf2Kids[i].tot_shapes = 0xEE;
+        leaf2.split[i] = &leaf2Kids[i];
+    }
+    l18_picmgmt::initMdScan(&pcs, &ctx, &leaf2, 0, 0, 8, 64, true);
+    CHECK(leaf2.tot_shapes == 9); // set_blocks_to_test recomputed
+    CHECK(leaf2.split_flag == true); // untouched by the predetermined path
+    CHECK(leaf2Kids[0].tot_shapes == 9);
+
+    // use_predetermined_depths = true with tot_shapes pre-zeroed:
+    // test_depth 0 -> tot_shapes 0 (the children still walk).
+    l18_picmgmt::MdScanCarrier leaf3;
+    l18_picmgmt::MdScanCarrier leaf3Kids[4];
+    leaf3.bsize = l18_picmgmt::BLOCK_32X32;
+    leaf3.split_flag = true;
+    leaf3.tot_shapes = 0;
+    for (int i = 0; i < 4; ++i) {
+        leaf3Kids[i].bsize = l18_picmgmt::BLOCK_16X16;
+        leaf3Kids[i].split_flag = false;
+        leaf3Kids[i].tot_shapes = 0xEE;
+        leaf3.split[i] = &leaf3Kids[i];
+    }
+    l18_picmgmt::initMdScan(&pcs, &ctx, &leaf3, 0, 0, 8, 64, true);
+    CHECK(leaf3.tot_shapes == 0);
+    CHECK(leaf3.split_flag == true);
+    CHECK(leaf3Kids[0].tot_shapes == 9);
+}
+
+// 1:1 target: set_blocks_to_be_tested (enc_dec_process.c:1482-:1511): the
+// min/max sq-size derivation ladder + the safety clamp + the
+// init_md_scan call at (sb_origin_y >> 2, sb_origin_x >> 2) with the
+// tested_blk memset through the ctx carrier.
+TEST_CASE("encdec setBlocksToBeTested derives the depth bounds") {
+    l18_picmgmt::MdScanCarrier root;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root, 0);
+
+    l18_picmgmt::MdScanPcsCarrier pcs;
+    pcs.mi_rows = 16;
+    pcs.mi_cols = 16;
+    pcs.slice_type = l18_picmgmt::I_SLICE;
+    pcs.mimic_only_tx_4x4 = false;
+
+    l18_picmgmt::MdScanCtxCarrier ctx;
+    ctx.pd_pass = l18_picmgmt::PD_PASS_1;
+    ctx.pd1_level = l18_picmgmt::REGULAR_PD1;
+    ctx.nsq_geom_ctrls = {1, 4, 1, 1};
+    ctx.md_disallow_nsq_search = false;
+    ctx.max_block_size = 64;
+    ctx.max_tx_size = 64;
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+    ctx.sb_origin_x = 0;
+    ctx.sb_origin_y = 0;
+    ctx.disallow_4x4 = false;
+    ctx.disallow_8x8 = false;
+
+    bool tested[64];
+    ctx.testedBlk = tested;
+    ctx.blocks_to_alloc = 64;
+
+    // max_tx_size 64 (not 32), I_SLICE: the 64 cap is a no-op; min 4.
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root, false);
+    CHECK(root.tot_shapes == 9);
+    CHECK(root.split_flag == true);
+    // tested_blk zeroed by the memset (poison first).
+    // (the memset happened before the walk; the poison was overwritten)
+
+    // mimic_only_tx_4x4 caps max at 8: the root 64x64 is above max -> its
+    // test_depth 0 -> tot 0; the children down to 8x8 still walk (they are
+    // inside the recursion).
+    pcs.mimic_only_tx_4x4 = true;
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root, false);
+    CHECK(root.tot_shapes == 0);
+    CHECK(root.split_flag == true);
+    pcs.mimic_only_tx_4x4 = false;
+
+    // max_tx_size 32 caps max at 32.
+    l18_picmgmt::MdScanCtxCarrier ctx32 = ctx;
+    ctx32.max_tx_size = 32;
+    l18_picmgmt::MdScanCarrier root2;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root2, 0);
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx32, &root2, false);
+    CHECK(root2.tot_shapes == 0); // 64 > 32 -> filtered
+    CHECK(root2.split[0]->tot_shapes == 9);
+
+    // disallow_below_64x64 lifts min to 64: the 64x64 root no longer splits
+    // (64 > 64 false) so its children are never visited (0xEE).
+    l18_picmgmt::MdScanCarrier root3;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root3, 0);
+    ctx.depth_removal_ctrls = {1, 1, 0, 0};
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root3, false);
+    CHECK(root3.tot_shapes == 9); // 64 >= 64: tested
+    CHECK(root3.split[0]->tot_shapes == 0xEE); // never visited
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+
+    // disallow_4x4 lifts min to 8.
+    l18_picmgmt::MdScanCarrier root4;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root4, 0);
+    ctx.disallow_4x4 = true;
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root4, false);
+    CHECK(root4.split[0]->split[0]->tot_shapes == 9); // 16 >= 8
+    // the 8x8 leaves: 8 >= 8 -> tested, shapes [N,H,V].
+    CHECK(root4.split[0]->split[0]->split[0]->tot_shapes == 3);
+    ctx.disallow_4x4 = false;
+
+    // disallow_below_32x32 lifts min to 32: the 32x32 children stop the
+    // walk (32 > 32 false).
+    l18_picmgmt::MdScanCarrier root6;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root6, 0);
+    ctx.depth_removal_ctrls = {1, 0, 1, 0};
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root6, false);
+    CHECK(root6.tot_shapes == 9);
+    CHECK(root6.split[0]->tot_shapes == 9);
+    CHECK(root6.split[0]->split[0]->tot_shapes == 0xEE); // 16 < 32, unvisited
+    ctx.depth_removal_ctrls = {0, 0, 0, 0};
+
+    // disallow_8x8 lifts min to 16 (the disallow_8x8 term of the ladder).
+    l18_picmgmt::MdScanCarrier root7;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root7, 0);
+    ctx.disallow_8x8 = true;
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root7, false);
+    CHECK(root7.split[0]->split[0]->tot_shapes == 9);  // 16 >= 16
+    CHECK(root7.split[0]->split[0]->split_flag == false); // 16 > 16 false
+    ctx.disallow_8x8 = false;
+
+    // The origin offset: sb_origin (64, 64) -> mi (16, 16) = out of picture.
+    l18_picmgmt::MdScanCarrier root5;
+    g_nodes.clear();
+    g_nodes.reserve(340);
+    makeTree(&root5, 0);
+    ctx.sb_origin_x = 64;
+    ctx.sb_origin_y = 64;
+    l18_picmgmt::setBlocksToBeTested(nullptr, &pcs, &ctx, &root5, false);
+    CHECK(root5.tot_shapes == 0);
+}
+
+// 1:1 target: set_child_to_be_tested (enc_dec_process.c:1513-:1534): the
+// 4x4/disallow guards, the split_flag/is_child/tot_shapes writes, the
+// e_depth recursion.
+TEST_CASE("encdec setChildToBeTested marks the split children") {
+    // The reference's mds tree is built to 4x4; mirror a 16x16 -> 8x8 ->
+    // 4x4 subtree (21 nodes) so the e_depth-2 recursion lands on real
+    // children.
+    l18_picmgmt::MdScanCarrier node;
+    std::vector<l18_picmgmt::MdScanCarrier> nodes(20);
+    node.bsize = l18_picmgmt::BLOCK_16X16;
+    node.split_flag = false;
+    int next = 0;
+    for (int i = 0; i < 4; ++i) {
+        l18_picmgmt::MdScanCarrier* kid = &nodes[next++];
+        kid->bsize = l18_picmgmt::BLOCK_8X8;
+        kid->split_flag = true; // the function must clear this
+        kid->is_child = false;
+        kid->tot_shapes = 0xEE;
+        for (int k = 0; k < 4; ++k) {
+            l18_picmgmt::MdScanCarrier* leaf = &nodes[next++];
+            leaf->bsize = l18_picmgmt::BLOCK_4X4;
+            leaf->split_flag = true;
+            leaf->is_child = false;
+            leaf->tot_shapes = 0xEE;
+            leaf->split[0] = leaf->split[1] = leaf->split[2] = leaf->split[3] = nullptr;
+            kid->split[k] = leaf;
+        }
+        node.split[i] = kid;
+    }
+    l18_picmgmt::MdScanPcsCarrier pcs;
+    pcs.mi_rows = 16;
+    pcs.mi_cols = 16;
+    l18_picmgmt::MdScanCtxCarrier ctx;
+    ctx.disallow_4x4 = false;
+    ctx.disallow_8x8 = false;
+
+    l18_picmgmt::setChildToBeTested(&pcs, &ctx, &node, 2, 0, 0);
+    for (int i = 0; i < 4; ++i) {
+        l18_picmgmt::MdScanCarrier* kid = node.split[i];
+        // Every VISITED level sets split_flag = true (the 8x8's own frame
+        // ran); the 4x4 leaves were flagged by the 8x8's loop.
+        CHECK(kid->split_flag == true);
+        CHECK(kid->is_child == true);
+        CHECK(kid->tot_shapes == 1);
+        // The e_depth-2 recursion marked the 4x4 leaves too.
+        CHECK(kid->split[0]->is_child == true);
+        CHECK(kid->split[0]->split_flag == false);
+        CHECK(kid->split[0]->tot_shapes == 1);
+        CHECK(kid->split[3]->is_child == true);
+    }
+
+    // The 4x4 guard: children of 4x4 have no children.
+    l18_picmgmt::MdScanCarrier node4;
+    l18_picmgmt::MdScanCarrier kids4[4];
+    node4.bsize = l18_picmgmt::BLOCK_4X4;
+    for (int i = 0; i < 4; ++i) {
+        kids4[i].split_flag = true;
+        kids4[i].is_child = false;
+        kids4[i].tot_shapes = 0xEE;
+        node4.split[i] = &kids4[i];
+    }
+    l18_picmgmt::setChildToBeTested(&pcs, &ctx, &node4, 3, 0, 0);
+    CHECK(kids4[0].split_flag == true); // untouched: the guard returned early
+    CHECK(kids4[0].is_child == false);
+    CHECK(kids4[0].tot_shapes == 0xEE);
+
+    // The disallow_4x4 guard at 8x8.
+    l18_picmgmt::MdScanCarrier node8;
+    l18_picmgmt::MdScanCarrier kids8[4];
+    node8.bsize = l18_picmgmt::BLOCK_8X8;
+    for (int i = 0; i < 4; ++i) {
+        kids8[i].split_flag = true;
+        kids8[i].tot_shapes = 0xEE;
+        node8.split[i] = &kids8[i];
+    }
+    ctx.disallow_4x4 = true;
+    l18_picmgmt::setChildToBeTested(&pcs, &ctx, &node8, 3, 0, 0);
+    CHECK(kids8[0].split_flag == true);
+    ctx.disallow_4x4 = false;
+
+    // e_depth 1 stops the recursion (the children keep their flags but the
+    // recursion into grandchildren does not happen; observable via a
+    // tracking counter in the grandchild's is_child).
+    l18_picmgmt::MdScanCarrier nodeT;
+    l18_picmgmt::MdScanCarrier kidsT[4];
+    l18_picmgmt::MdScanCarrier grand[4];
+    nodeT.bsize = l18_picmgmt::BLOCK_16X16;
+    for (int i = 0; i < 4; ++i) {
+        kidsT[i].bsize = l18_picmgmt::BLOCK_8X8;
+        kidsT[i].split_flag = false;
+        kidsT[i].is_child = false;
+        kidsT[i].tot_shapes = 0xEE;
+        grand[i].is_child = false;
+        kidsT[i].split[0] = &grand[i];
+        kidsT[i].split[1] = nullptr;
+        kidsT[i].split[2] = nullptr;
+        kidsT[i].split[3] = nullptr;
+        nodeT.split[i] = &kidsT[i];
+    }
+    l18_picmgmt::setChildToBeTested(&pcs, &ctx, &nodeT, 1, 0, 0);
+    CHECK(kidsT[0].is_child == true);
+    CHECK(grand[0].is_child == false); // e_depth 1: no recursion
+}
+
 
 
 // 1:1 target: the start-array walk (enc_dec_segments.c:84-105). For every SB

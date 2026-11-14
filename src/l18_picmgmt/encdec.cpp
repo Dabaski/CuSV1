@@ -541,4 +541,163 @@ std::int64_t getSse10bit(const std::uint8_t* a_hi, std::int32_t a_hi_stride, con
     return sse;
 }
 
+// block_size_wide / mi_size_wide (common_utils.c:286/:292, verbatim rows).
+const std::uint8_t block_size_wide[BLOCK_SIZES_ALL] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                                                       64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+const std::uint8_t mi_size_wide[BLOCK_SIZES_ALL] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+
+// set_blocks_to_test (enc_dec_process.c:1394-:1438). The shapes/tot_shapes
+// outputs land in the caller's arrays (the reference writes mds->shapes via
+// the mds carrier; the port threads them as parameters, the A10P carrier
+// pattern).
+void setBlocksToTest(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, const MdScanCarrier* mds, int mi_row,
+                     int mi_col, Part shapes[9], std::uint8_t* tot_shapes) {
+    const int sq_size  = block_size_wide[mds->bsize];
+    const int hbs      = mi_size_wide[mds->bsize] >> 1;
+    const int has_rows = mi_row + hbs < pcs->mi_rows;
+    const int has_cols = mi_col + hbs < pcs->mi_cols;
+    const std::uint32_t min_nsq = (ctx->pd_pass == PD_PASS_1 && ctx->pd1_level != REGULAR_PD1) ? 8 : 4;
+
+    // If block has no valid partitions (i.e. must be SPLIT) exit immediately.
+    // For an incomplete block if SQ shape is not allowed, H or V may still be
+    // allowed, but only if the NSQ geom allows for it.
+    if ((!has_cols && !has_rows) ||
+        ((!has_cols || !has_rows) &&
+         (!ctx->nsq_geom_ctrls.enabled ||
+          sq_size <= (int)((min_nsq > ctx->nsq_geom_ctrls.min_nsq_block_size) ? min_nsq
+                                                                            : ctx->nsq_geom_ctrls.min_nsq_block_size)))) {
+        *tot_shapes = 0;
+        return;
+    }
+
+    const bool inj_hv_incomp = (!has_cols || !has_rows);
+    uint8_t    shapes_idx    = 0;
+    const Part max_part      = (!ctx->nsq_geom_ctrls.enabled || (sq_size <= (int)ctx->nsq_geom_ctrls.min_nsq_block_size) ||
+                            sq_size == 4 || (ctx->md_disallow_nsq_search && !inj_hv_incomp))
+             ? PART_N
+             : (sq_size == 8 || inj_hv_incomp) ? PART_V
+                                               : (Part)(PART_S - 1);
+    for (Part part = PART_N; part <= max_part; part = (Part)(part + 1)) {
+        if (inj_hv_incomp) {
+            if ((has_cols && part != PART_H) || (has_rows && part != PART_V)) {
+                continue;
+            }
+        }
+        if ((part == PART_H4 || part == PART_V4) && sq_size == 128) {
+            continue;
+        }
+        if (!ctx->nsq_geom_ctrls.allow_HVA_HVB &&
+            (part == PART_HA || part == PART_HB || part == PART_VA || part == PART_VB)) {
+            continue;
+        }
+        if (!ctx->nsq_geom_ctrls.allow_HV4 && (part == PART_H4 || part == PART_V4)) {
+            continue;
+        }
+        shapes[shapes_idx++] = part;
+    }
+    *tot_shapes = shapes_idx;
+}
+
+// init_md_scan (enc_dec_process.c:1441-:1480). The reference writes
+// mds->shapes / mds->tot_shapes through set_blocks_to_test's out-params; the
+// port passes the carrier's own arrays.
+void initMdScan(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, MdScanCarrier* mds, int mi_row, int mi_col,
+                int min_sq_size, int max_sq_size, bool use_predetermined_depths) {
+    const int sq_size = block_size_wide[mds->bsize];
+    if (mi_col >= pcs->mi_cols || mi_row >= pcs->mi_rows) {
+        mds->split_flag = false;
+        mds->tot_shapes = 0;
+        return;
+    }
+
+    // SQ/NSQ block(s) filter based on the SQ size
+    const bool test_depth = (sq_size < min_sq_size) || (sq_size > max_sq_size) ? 0
+        : use_predetermined_depths                                             ? mds->tot_shapes
+                                                                               : 1;
+
+    if (!use_predetermined_depths) {
+        mds->split_flag = (sq_size > min_sq_size);
+    }
+    if (test_depth) {
+        setBlocksToTest(pcs, ctx, mds, mi_row, mi_col, mds->shapes, &mds->tot_shapes);
+    } else {
+        mds->tot_shapes = 0;
+    }
+
+    if (mds->split_flag) {
+        const int mi_step = mi_size_wide[mds->bsize] / 2;
+        for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+            const int x_idx = (i & 1) * mi_step;
+            const int y_idx = (i >> 1) * mi_step;
+            initMdScan(pcs,
+                       ctx,
+                       mds->split[i],
+                       mi_row + y_idx,
+                       mi_col + x_idx,
+                       min_sq_size,
+                       max_sq_size,
+                       use_predetermined_depths);
+        }
+    }
+}
+
+// set_blocks_to_be_tested (enc_dec_process.c:1482-:1511).
+void setBlocksToBeTested(const void* scs, const MdScanPcsCarrier* pcs, MdScanCtxCarrier* ctx, MdScanCarrier* mds,
+                         bool use_predetermined_depths) {
+    (void)scs; // the max_tx_size is threaded on the ctx carrier
+    std::memset(ctx->testedBlk, false, sizeof(*(ctx->testedBlk)) * ctx->blocks_to_alloc);
+    int min_sq_size = (ctx->depth_removal_ctrls.enabled && ctx->depth_removal_ctrls.disallow_below_64x64) ? 64
+        : (ctx->depth_removal_ctrls.enabled && ctx->depth_removal_ctrls.disallow_below_32x32)             ? 32
+        : (ctx->disallow_8x8 || (ctx->depth_removal_ctrls.enabled && ctx->depth_removal_ctrls.disallow_below_16x16))
+        ? 16
+        : ctx->disallow_4x4 ? 8
+                            : 4;
+    int max_sq_size = (int)ctx->max_block_size;
+    if (pcs->mimic_only_tx_4x4) {
+        max_sq_size = (max_sq_size < 8) ? max_sq_size : 8;
+    } else if (ctx->max_tx_size == 32) {
+        max_sq_size = (max_sq_size < 32) ? max_sq_size : 32;
+    } else if (pcs->slice_type == I_SLICE) {
+        max_sq_size = (max_sq_size < 64) ? max_sq_size : 64;
+    }
+    // Safety check: Restrict min sq size so mode decision can always find at
+    // least one valid partition scheme
+    min_sq_size = (min_sq_size < (int)ctx->max_tx_size) ? min_sq_size : (int)ctx->max_tx_size;
+    assert(min_sq_size <= max_sq_size);
+
+    initMdScan(pcs,
+               ctx,
+               mds,
+               (int)(ctx->sb_origin_y >> 2),
+               (int)(ctx->sb_origin_x >> 2),
+               min_sq_size,
+               max_sq_size,
+               use_predetermined_depths);
+}
+
+// set_child_to_be_tested (enc_dec_process.c:1513-:1534).
+void setChildToBeTested(const MdScanPcsCarrier* pcs, const MdScanCtxCarrier* ctx, MdScanCarrier* mds, int e_depth,
+                        const int mi_row, const int mi_col) {
+    const int sq_size = block_size_wide[mds->bsize];
+    if (sq_size <= 4 || // 4x4 blocks have no children
+        (sq_size == 8 && ctx->disallow_4x4) || (sq_size == 16 && ctx->disallow_8x8)) {
+        return;
+    }
+    mds->split_flag   = true;
+    const int mi_step = mi_size_wide[mds->bsize] / 2;
+    for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+        const int x_idx           = (i & 1) * mi_step;
+        const int y_idx           = (i >> 1) * mi_step;
+        mds->split[i]->is_child   = true;
+        mds->split[i]->split_flag = false;
+        // Set tot_shapes to 1 because the actual number of shapes must be set
+        // later in set_blocks_to_be_tested once the proper NSQ settings are
+        // applied.
+        mds->split[i]->tot_shapes = 1;
+        if (e_depth > 1) {
+            setChildToBeTested(pcs, ctx, mds->split[i], e_depth - 1, mi_row + y_idx, mi_col + x_idx);
+        }
+    }
+}
+
 } // namespace l18_picmgmt
