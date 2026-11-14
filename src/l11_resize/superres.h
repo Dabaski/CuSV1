@@ -68,4 +68,10 @@ const std::int32_t* cospiRow(std::int32_t bit);
 std::int32_t halfBtf(std::int32_t w0, std::int32_t in0, std::int32_t w1, std::int32_t in1,
                      std::int32_t bit);
 
+// A11F R2b: the TX_16X4 DCT_DCT specialization of av1_tranform_two_d_core_c
+// (transforms.c:2398-:2469) configured by svt_aom_transform_config
+// (:2494-:2510): no flips, shift {2,-1,0}, cos_bit_col 13 / cos_bit_row 12,
+// rect_type 2 (the sqrt2 stage is dead). Consumed by analyzeHorFreq.
+void fwdDct2d16x4(const std::int16_t* input, std::uint32_t inputStride, std::int32_t* output);
+
 } // namespace resize

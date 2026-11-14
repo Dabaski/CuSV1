@@ -242,3 +242,110 @@ TEST_CASE("the extracted cospi rows match inv_transforms.c entry for entry") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// T3 (A11F R2b): the TX_16X4 DCT_DCT specialization of
+// av1_tranform_two_d_core_c (transforms.c:2398-:2469) as configured by
+// svt_aom_transform_config (:2494-:2510): no flips, shift {2,-1,0}
+// (fwd_txfm_shift_ls[TX_16X4]), cos_bit_col 13 (fdct4) / cos_bit_row 12
+// (fdct16) from fwd_cos_bit_col/row[2][0] (transforms.c:19-:22), rect_type
+// = get_rect_tx_log_ratio(16, 4) = 2 so the sqrt2 stage is dead.
+//
+// Oracles: a test-side recomposition of the core loop over the LANDED
+// resize::fdct4/fdct16/roundShiftArray (the core bookkeeping - shifts,
+// scratch aliasing, column/row order - is the independently transcribed
+// part), constant-block anchors derived through the composition
+// (c = 1 -> 68, c = 2 -> 136, c = 3 -> 192; the derivation chain is in the
+// assertions' comment) and the zero block.
+// ---------------------------------------------------------------------------
+namespace {
+
+void coreOracle(const int16_t* input, uint32_t inputStride, int32_t* output) {
+    int32_t buf[16 * 4];
+    for (int32_t c = 0; c < 16; ++c) {
+        // temp_in = output (the reference's scratch aliasing)
+        for (int32_t r = 0; r < 4; ++r) {
+            output[r] = input[r * inputStride + c];
+        }
+        resize::roundShiftArray(output, 4, -2);
+        resize::fdct4(output, output + 4, 13, nullptr);
+        resize::roundShiftArray(output + 4, 4, 1);
+        for (int32_t r = 0; r < 4; ++r) {
+            buf[r * 16 + c] = output[4 + r];
+        }
+    }
+    for (int32_t r = 0; r < 4; ++r) {
+        resize::fdct16(buf + r * 16, output + r * 16, 12, nullptr);
+        resize::roundShiftArray(output + r * 16, 16, 0);
+    }
+}
+
+// Deterministic LCG in the test (independent of the port's lcg twin).
+std::uint32_t testLcg(std::uint32_t& state) {
+    state = (std::uint32_t)(state * 1103515245ULL + 12345);
+    return (state / 65536) % 32768;
+}
+
+}  // namespace
+
+TEST_CASE("fwdDct2d16x4 zero block transforms to zero") {
+    int16_t in[64] = {0};
+    int32_t out[64];
+    for (int i = 0; i < 64; ++i) {
+        out[i] = 0x7ABCDEF0;
+    }
+    resize::fwdDct2d16x4(in, 16, out);
+    for (int i = 0; i < 64; ++i) {
+        CHECK(out[i] == 0);
+    }
+}
+
+TEST_CASE("fwdDct2d16x4 constant block maps to the DC coefficient only") {
+    // Chain: col pass scales x4, fdct4 DC = (23172*(4c) + 4096) >> 13, the
+    // post-column round_shift(+1), then the row fdct16 DC =
+    // (46336*dc + 2048) >> 12.
+    struct Case { int c; int dc; };
+    const Case cases[] = {{1, 68}, {2, 136}, {3, 192}};
+    for (const Case& tc : cases) {
+        int16_t in[64];
+        for (auto& v : in) {
+            v = (int16_t)tc.c;
+        }
+        int32_t out[64];
+        resize::fwdDct2d16x4(in, 16, out);
+        CHECK(out[0] == tc.dc);
+        for (int i = 1; i < 64; ++i) {
+            CHECK(out[i] == 0);
+        }
+    }
+}
+
+TEST_CASE("fwdDct2d16x4 matches the core recomposition oracle over a random band") {
+    std::uint32_t seed = 20261116;
+    for (int t = 0; t < 24; ++t) {
+        int16_t in[64];
+        for (auto& v : in) {
+            v = (int16_t)(testLcg(seed) % 256);
+        }
+        int32_t out[64];
+        int32_t expect[64];
+        resize::fwdDct2d16x4(in, 16, out);
+        coreOracle(in, 16, expect);
+        for (int i = 0; i < 64; ++i) {
+            CHECK_EQ(out[i], expect[i]);
+        }
+    }
+    // A strided variant: 16x4 block inside a wider plane.
+    seed = 20261117;
+    int16_t plane[20 * 8];
+    for (auto& v : plane) {
+        v = (int16_t)(testLcg(seed) % 256);
+    }
+    int32_t out[64];
+    int32_t expect[64];
+    resize::fwdDct2d16x4(plane + 1 * 20 + 2, 20, out);
+    coreOracle(plane + 1 * 20 + 2, 20, expect);
+    for (int i = 0; i < 64; ++i) {
+        CHECK_EQ(out[i], expect[i]);
+    }
+}

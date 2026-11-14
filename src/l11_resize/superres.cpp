@@ -98,6 +98,9 @@ void fdct4(const std::int32_t* input, std::int32_t* output, std::int8_t cos_bit,
     bf1[3] = bf0[3];
 }
 
+// 1:1 port of svt_av1_fdct16_new (transforms.c:268-:420), mechanically
+// extracted (see the file header for the rename map).
+
 void fdct16(const std::int32_t* input, std::int32_t* output, std::int8_t cos_bit, const std::int8_t* stage_range) {
     (void)stage_range;
     const std::int32_t* cospi;
@@ -250,6 +253,44 @@ void fdct16(const std::int32_t* input, std::int32_t* output, std::int8_t cos_bit
     bf1[13] = bf0[11];
     bf1[14] = bf0[7];
     bf1[15] = bf0[15];
+}
+
+// 1:1 port of the TX_16X4 DCT_DCT specialization of av1_tranform_two_d_core_c
+// (transforms.c:2398-:2469) as configured by svt_aom_transform_config
+// (:2494-:2510) for (TX_16X4, DCT_DCT): ud_flip = lr_flip = 0 (set_flip_cfg,
+// inv_transforms.h:139-:181), shift = fwd_txfm_shift_ls[TX_16X4] = {2,-1,0}
+// (transforms.c:142-:160), cos_bit_col = fwd_cos_bit_col[2][0] = 13 and
+// cos_bit_row = fwd_cos_bit_row[2][0] = 12 (transforms.c:19-:22),
+// txfm_type_col/row = DCT4/DCT16 (av1_txfm_type_ls, the DCT_DCT column).
+// The forward kernels void the stage ranges, so they are not materialized.
+// rect_type = get_rect_tx_log_ratio(16, 4) = 2 (inv_transforms.h:293-:303):
+// abs(rect_type) == 1 is false, so the sqrt2 stage is dead. The reference
+// uses the output buffer as scratch (temp_in = output, temp_out = output +
+// txfm_size_row); the aliasing is preserved.
+void fwdDct2d16x4(const std::int16_t* input, std::uint32_t input_stride, std::int32_t* output) {
+    std::int32_t buf[16 * 4];
+    const std::int32_t txfm_size_col = 16;
+    const std::int32_t txfm_size_row = 4;
+    // shift = {2,-1,0}: -shift[0] = -2, -shift[1] = +1, -shift[2] = 0.
+
+    // Columns
+    for (std::int32_t c = 0; c < txfm_size_col; ++c) {
+        for (std::int32_t r = 0; r < txfm_size_row; ++r) {
+            output[r] = input[r * input_stride + c];
+        }
+        roundShiftArray(output, txfm_size_row, -2);
+        fdct4(output, output + txfm_size_row, 13, nullptr);
+        roundShiftArray(output + txfm_size_row, txfm_size_row, 1);
+        for (std::int32_t r = 0; r < txfm_size_row; ++r) {
+            buf[r * txfm_size_col + c] = output[txfm_size_row + r];
+        }
+    }
+
+    // Rows
+    for (std::int32_t r = 0; r < txfm_size_row; ++r) {
+        fdct16(buf + r * txfm_size_col, output + r * txfm_size_col, 12, nullptr);
+        roundShiftArray(output + r * txfm_size_col, txfm_size_col, 0);
+    }
 }
 
 } // namespace resize
