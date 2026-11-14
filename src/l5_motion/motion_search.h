@@ -206,6 +206,12 @@ struct MeCtx {
     std::uint8_t* sixteenthB64Buffer;
     std::uint32_t sixteenthB64BufferStride;
     std::uint8_t hmeSearchMethod;
+    // A3F D3 (me_context.h:362-:363, :408-:409): the quarter-resolution b64
+    // source twin and the per-level HME search areas.
+    std::uint8_t* quarterB64Buffer;
+    std::uint32_t quarterB64BufferStride;
+    SearchArea hmeL1Sa;
+    SearchArea hmeL2Sa;
     // check_prehme_early_exit
     std::uint32_t zzSad[kMaxNumOfRefPicList][kRefListMaxDepth];
     SearchInfo prehmeData[kMaxNumOfRefPicList][kMaxRefIdx][2];

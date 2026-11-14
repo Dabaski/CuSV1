@@ -362,6 +362,37 @@ void oSweep(const std::uint8_t* src, std::uint32_t srcStride, const std::uint8_t
     }
 }
 
+// The shared HME edge-correction skeleton (motion_estimation.c:811-:840
+// L0, :902-:933 L1, :995-:1026 L2), oracle-side; pad and picture come from
+// the caller so one skeleton serves all three levels.
+void oEdgeCorrect(std::int16_t orgX, std::int16_t orgY, std::int16_t* saWidth, std::int16_t* saHeight,
+                  std::int16_t* saOriginX, std::int16_t* saOriginY, std::int16_t padWidth, std::int16_t padHeight,
+                  std::uint16_t picW, std::uint16_t picH) {
+    if (((std::int16_t)(orgX + *saOriginX) < -padWidth)) {
+        *saOriginX = (std::int16_t)(-padWidth - orgX);
+        *saWidth = (std::int16_t)(*saWidth - (-padWidth - (std::int16_t)(orgX + *saOriginX)));
+    }
+    if (((std::int16_t)(orgX + *saOriginX) > (std::int16_t)picW - 1)) {
+        *saOriginX = (std::int16_t)(*saOriginX - ((std::int16_t)(orgX + *saOriginX) - ((std::int16_t)picW - 1)));
+    }
+    if (((std::int16_t)(orgX + *saOriginX + *saWidth) > (std::int16_t)picW)) {
+        *saWidth = (std::int16_t)std::max<std::int32_t>(
+            1, *saWidth - ((std::int16_t)(orgX + *saOriginX + *saWidth) - (std::int16_t)picW));
+    }
+    *saWidth = (*saWidth < 8) ? *saWidth : (std::int16_t)(*saWidth & ~0x07);
+    if (((std::int16_t)(orgY + *saOriginY) < -padHeight)) {
+        *saOriginY = (std::int16_t)(-padHeight - orgY);
+        *saHeight = (std::int16_t)(*saHeight - (-padHeight - (std::int16_t)(orgY + *saOriginY)));
+    }
+    if (((std::int16_t)(orgY + *saOriginY) > (std::int16_t)picH - 1)) {
+        *saOriginY = (std::int16_t)(*saOriginY - ((std::int16_t)(orgY + *saOriginY) - ((std::int16_t)picH - 1)));
+    }
+    if ((std::int16_t)(orgY + *saOriginY + *saHeight) > (std::int16_t)picH) {
+        *saHeight = (std::int16_t)std::max<std::int32_t>(
+            1, *saHeight - ((std::int16_t)(orgY + *saOriginY + *saHeight) - (std::int16_t)picH));
+    }
+}
+
 // The hme_level_0 oracle body: verbatim edge arithmetic + the sweep +
 // the rescales.
 void oHmeLevel0(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uint8_t* refY, std::uint32_t refStride,
@@ -380,29 +411,7 @@ void oHmeLevel0(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uin
         xSearchRegionDistance);
     std::int16_t saOriginY = (std::int16_t)(-(std::int16_t)((saHeight * (std::int16_t)numHmeSaH) >> 1) +
         ySearchRegionDistance);
-    if (((std::int16_t)(orgX + saOriginX) < -padWidth)) {
-        saOriginX = (std::int16_t)(-padWidth - orgX);
-        saWidth = (std::int16_t)(saWidth - (-padWidth - (std::int16_t)(orgX + saOriginX)));
-    }
-    if (((std::int16_t)(orgX + saOriginX) > (std::int16_t)refW - 1)) {
-        saOriginX = (std::int16_t)(saOriginX - ((std::int16_t)(orgX + saOriginX) - ((std::int16_t)refW - 1)));
-    }
-    if (((std::int16_t)(orgX + saOriginX + saWidth) > (std::int16_t)refW)) {
-        saWidth = (std::int16_t)std::max<std::int32_t>(
-            1, saWidth - ((std::int16_t)(orgX + saOriginX + saWidth) - (std::int16_t)refW));
-    }
-    saWidth = (saWidth < 8) ? saWidth : (std::int16_t)(saWidth & ~0x07);
-    if (((std::int16_t)(orgY + saOriginY) < -padHeight)) {
-        saOriginY = (std::int16_t)(-padHeight - orgY);
-        saHeight = (std::int16_t)(saHeight - (-padHeight - (std::int16_t)(orgY + saOriginY)));
-    }
-    if (((std::int16_t)(orgY + saOriginY) > (std::int16_t)refH - 1)) {
-        saOriginY = (std::int16_t)(saOriginY - ((std::int16_t)(orgY + saOriginY) - ((std::int16_t)refH - 1)));
-    }
-    if ((std::int16_t)(orgY + saOriginY + saHeight) > (std::int16_t)refH) {
-        saHeight = (std::int16_t)std::max<std::int32_t>(
-            1, saHeight - ((std::int16_t)(orgY + saOriginY + saHeight) - (std::int16_t)refH));
-    }
+    oEdgeCorrect(orgX, orgY, &saWidth, &saHeight, &saOriginX, &saOriginY, padWidth, padHeight, refW, refH);
 
     const std::int16_t xTopLeft = (std::int16_t)(orgX + saOriginX);
     const std::int16_t yTopLeft = (std::int16_t)(orgY + saOriginY);
@@ -468,6 +477,178 @@ TEST_CASE("hmeLevel0 matches the scalar oracle over the edge grid, both methods"
                         oHmeLevel0(b64.data(), 16, rp.yBuffer, kStride, kW, kH, kBorder, method, ox, oy, 16, 16,
                                    48, 24, srW, srH, 2, 2, &sadO, &xO, &yO);
                         INFO("method=", (int)method, " org=(", (int)ox, ", ", (int)oy, ") sr=(", srW, ", ", srH,
+                             ")");
+                        CHECK(sadP == sadO);
+                        CHECK(xP == xO);
+                        CHECK(yP == yO);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The hme_level_1 oracle (motion_estimation.c:878-968): origin centred on
+// the Level-0 MV, pad = quarter border - 1, *2 MV rescale.
+void oHmeLevel1(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uint8_t* refY, std::uint32_t refStride,
+                std::uint16_t refW, std::uint16_t refH, std::uint16_t border, std::uint8_t hmeMethod,
+                std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth, std::uint32_t blockHeight,
+                std::int16_t saWidth, std::int16_t saHeight, std::int16_t l0X, std::int16_t l0Y,
+                std::uint64_t* bestSad, std::int16_t* scX, std::int16_t* scY) {
+    saWidth = (std::int16_t)((saWidth + 7) & ~0x07);
+    const std::int16_t padWidth = (std::int16_t)border - 1;
+    const std::int16_t padHeight = (std::int16_t)border - 1;
+
+    std::int16_t saOriginX = (std::int16_t)(-(saWidth >> 1) + l0X);
+    std::int16_t saOriginY = (std::int16_t)(-(saHeight >> 1) + l0Y);
+    oEdgeCorrect(orgX, orgY, &saWidth, &saHeight, &saOriginX, &saOriginY, padWidth, padHeight, refW, refH);
+
+    const std::int16_t xTopLeft = (std::int16_t)(orgX + saOriginX);
+    const std::int16_t yTopLeft = (std::int16_t)(orgY + saOriginY);
+    const std::int32_t searchRegionIndex = xTopLeft + yTopLeft * (std::int32_t)refStride;
+
+    const bool full = (hmeMethod == motion::kFullSadSearch);
+    oSweep(b64,
+           full ? b64Stride : b64Stride * 2,
+           refY + searchRegionIndex,
+           full ? refStride : refStride * 2,
+           full ? blockHeight : blockHeight >> 1,
+           blockWidth,
+           bestSad,
+           scX,
+           scY,
+           refStride,
+           saWidth,
+           saHeight);
+
+    *bestSad = full ? *bestSad : *bestSad * 2;
+    *scX = (std::int16_t)((*scX + saOriginX) * 2);
+    *scY = (std::int16_t)((*scY + saOriginY) * 2);
+}
+
+// The hme_level_2 oracle (motion_estimation.c:971-1058): origin centred on
+// the Level-1 MV, pad fixed at BLOCK_SIZE_64 - 1, NO MV rescale.
+void oHmeLevel2(const std::uint8_t* b64, std::uint32_t b64Stride, const std::uint8_t* refY, std::uint32_t refStride,
+                std::uint16_t refW, std::uint16_t refH, std::uint8_t hmeMethod, std::int16_t orgX,
+                std::int16_t orgY, std::uint32_t blockWidth, std::uint32_t blockHeight, std::int16_t saWidth,
+                std::int16_t saHeight, std::int16_t l1X, std::int16_t l1Y, std::uint64_t* bestSad,
+                std::int16_t* scX, std::int16_t* scY) {
+    saWidth = (std::int16_t)((saWidth + 7) & ~0x07);
+    const std::int16_t padWidth = 64 - 1;   // BLOCK_SIZE_64 - 1
+    const std::int16_t padHeight = 64 - 1;  // BLOCK_SIZE_64 - 1
+
+    std::int16_t saOriginX = (std::int16_t)(-(saWidth >> 1) + l1X);
+    std::int16_t saOriginY = (std::int16_t)(-(saHeight >> 1) + l1Y);
+    oEdgeCorrect(orgX, orgY, &saWidth, &saHeight, &saOriginX, &saOriginY, padWidth, padHeight, refW, refH);
+
+    const std::int16_t xTopLeft = (std::int16_t)(orgX + saOriginX);
+    const std::int16_t yTopLeft = (std::int16_t)(orgY + saOriginY);
+    const std::int32_t searchRegionIndex = xTopLeft + yTopLeft * (std::int32_t)refStride;
+
+    const bool full = (hmeMethod == motion::kFullSadSearch);
+    oSweep(b64,
+           full ? b64Stride : b64Stride * 2,
+           refY + searchRegionIndex,
+           full ? refStride : refStride * 2,
+           full ? blockHeight : blockHeight >> 1,
+           blockWidth,
+           bestSad,
+           scX,
+           scY,
+           refStride,
+           saWidth,
+           saHeight);
+
+    *bestSad = full ? *bestSad : *bestSad * 2;
+    *scX = (std::int16_t)(*scX + saOriginX);
+    *scY = (std::int16_t)(*scY + saOriginY);
+}
+
+TEST_CASE("hmeLevel1 matches the scalar oracle over the edge grid and input-MV band") {
+    // A quarter-resolution picture 128x128 with border 8; org grid covers
+    // interior/edge/corner corrections; the L0-centre band covers negative,
+    // zero and positive input MVs; both search methods.
+    constexpr std::uint32_t kStride = 200;
+    constexpr std::uint16_t kW = 128, kH = 128, kBorder = 8;
+    std::vector<std::uint8_t> plane(kStride * 260, 0);
+    for (std::uint32_t i = 0; i < plane.size(); ++i) {
+        plane[i] = (std::uint8_t)((i * 89 + 31) % 256);
+    }
+    std::vector<std::uint8_t> b64(32 * 32);
+    for (std::uint32_t i = 0; i < b64.size(); ++i) {
+        b64[i] = (std::uint8_t)((i * 23 + 7) % 256);
+    }
+    motion::RefPic rp;
+    rp.yStride = kStride;
+    rp.width = kW;
+    rp.height = kH;
+    rp.border = kBorder;
+    rp.yBuffer = plane.data() + kBorder * kStride + kBorder;
+
+    MeCtx me{};
+    me.quarterB64Buffer = b64.data();
+    me.quarterB64BufferStride = 32;
+
+    const std::int16_t orgs[] = {0, -7, -8, 60, 120, 127, 128};
+    const std::int16_t l0s[] = {-40, -10, 0, 10, 40};
+    for (std::uint8_t method : {motion::kFullSadSearch, motion::kSubSadSearch}) {
+        me.hmeSearchMethod = method;
+        for (std::int16_t oy : orgs) {
+            for (std::int16_t ox : orgs) {
+                for (std::int16_t l0y : l0s) {
+                    for (std::int16_t l0x : l0s) {
+                        std::uint64_t sadP = 0, sadO = 0;
+                        std::int16_t xP = 0, yP = 0, xO = 0, yO = 0;
+                        motion::hmeLevel1(me, ox, oy, 32, 32, rp, 40, 40, l0x, l0y, &sadP, &xP, &yP);
+                        oHmeLevel1(b64.data(), 32, rp.yBuffer, kStride, kW, kH, kBorder, method, ox, oy, 32, 32,
+                                   40, 40, l0x, l0y, &sadO, &xO, &yO);
+                        INFO("method=", (int)method, " org=(", (int)ox, ", ", (int)oy, ") l0=(", l0x, ", ", l0y,
+                             ")");
+                        CHECK(sadP == sadO);
+                        CHECK(xP == xO);
+                        CHECK(yP == yO);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("hmeLevel2 matches the scalar oracle over the edge grid and input-MV band") {
+    // A full-resolution picture 128x128; pad fixed at BLOCK_SIZE_64 - 1
+    // regardless of the picture's own border (the border field here is a
+    // decoy 32 to prove the constant pad); no MV rescale.
+    constexpr std::uint32_t kStride = 220;
+    constexpr std::uint16_t kW = 128, kH = 128, kBorder = 32;
+    std::vector<std::uint8_t> plane(kStride * 300, 0);
+    for (std::uint32_t i = 0; i < plane.size(); ++i) {
+        plane[i] = (std::uint8_t)((i * 71 + 3) % 256);
+    }
+    motion::RefPic rp;
+    rp.yStride = kStride;
+    rp.width = kW;
+    rp.height = kH;
+    rp.border = kBorder;
+    rp.yBuffer = plane.data() + kBorder * kStride + kBorder;
+
+    MeCtx me{};
+    me.b64SrcPtr = plane.data() + kBorder * kStride + kBorder;  // any 64x64 source
+    me.b64SrcStride = kStride;
+
+    const std::int16_t orgs[] = {0, -7, -8, 60, 120, 127, 128};
+    const std::int16_t l1s[] = {-40, -10, 0, 10, 40};
+    for (std::uint8_t method : {motion::kFullSadSearch, motion::kSubSadSearch}) {
+        me.hmeSearchMethod = method;
+        for (std::int16_t oy : orgs) {
+            for (std::int16_t ox : orgs) {
+                for (std::int16_t l1y : l1s) {
+                    for (std::int16_t l1x : l1s) {
+                        std::uint64_t sadP = 0, sadO = 0;
+                        std::int16_t xP = 0, yP = 0, xO = 0, yO = 0;
+                        motion::hmeLevel2(me, ox, oy, 64, 64, rp, 48, 48, l1x, l1y, &sadP, &xP, &yP);
+                        oHmeLevel2(me.b64SrcPtr, kStride, rp.yBuffer, kStride, kW, kH, method, ox, oy, 64, 64,
+                                   48, 48, l1x, l1y, &sadO, &xO, &yO);
+                        INFO("method=", (int)method, " org=(", (int)ox, ", ", (int)oy, ") l1=(", l1x, ", ", l1y,
                              ")");
                         CHECK(sadP == sadO);
                         CHECK(xP == xO);

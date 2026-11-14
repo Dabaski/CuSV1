@@ -65,4 +65,22 @@ void hmeLevel0(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t
                const RefPic& sixteenthRefPic, std::uint32_t srW, std::uint32_t srH, std::uint64_t* bestSad,
                std::int16_t* hmeL0ScX, std::int16_t* hmeL0ScY);
 
+// motion_estimation.c:878-968 hme_level_1 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-1 kernel
+// over the QUARTER-resolution plane, centred on the Level-0 MV, *2 MV
+// rescale. hme_l1_sa (me_context.h:408) supplies the caller's sa.
+void hmeLevel1(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth,
+               std::uint32_t blockHeight, const RefPic& quarterRefPic, std::int16_t saWidth, std::int16_t saHeight,
+               std::int16_t hmeL0ScX, std::int16_t hmeL0ScY, std::uint64_t* bestSad, std::int16_t* hmeL1ScX,
+               std::int16_t* hmeL1ScY);
+
+// motion_estimation.c:971-1058 hme_level_2 (static in the reference;
+// exported - the cdefSign testability precedent). The HME Level-2 kernel
+// over the FULL-resolution plane, centred on the Level-1 MV, pad fixed at
+// BLOCK_SIZE_64 - 1, NO MV rescale multiplier.
+void hmeLevel2(MeCtx& meCtx, std::int16_t orgX, std::int16_t orgY, std::uint32_t blockWidth,
+               std::uint32_t blockHeight, const RefPic& refPic, std::int16_t saWidth, std::int16_t saHeight,
+               std::int16_t hmeL1ScX, std::int16_t hmeL1ScY, std::uint64_t* bestSad, std::int16_t* hmeL2ScX,
+               std::int16_t* hmeL2ScY);
+
 }  // namespace motion
