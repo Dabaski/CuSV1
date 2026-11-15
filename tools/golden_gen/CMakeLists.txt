@@ -46,3 +46,15 @@ if(MSVC)
   target_compile_options(golden_rdo PRIVATE /GS-)
   target_include_directories(golden_rdo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
+
+# G3: the md_core independent oracle (main_mdcore.c includes svt_mdcore_gen.c,
+# the verbatim SVT extracts from extract_mdcore.ps1). stdout =
+# expected_mdcore.txt, replayed against the port by
+# src/l6_pipeline/tests/test_md_core_golden.cpp. /GS- for the same reason as
+# golden_rdo (the reference builds tolerate its own one-past writes; the
+# extracted bodies are not read back).
+if(MSVC)
+  add_executable(golden_mdcore main_mdcore.c)
+  target_compile_options(golden_mdcore PRIVATE /GS-)
+  target_include_directories(golden_mdcore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
