@@ -352,19 +352,22 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   the 45.8% close. All coverage-only: no conformance movement, the nine
   artifacts untouched.
 - **The second and third numbers (2026-11-15, after the external-review
-  remediation): WIRED SHARE 37.0%** (35,041 of 94,730 covered lines are in
-  areas wired into the emission) and **INDEPENDENCE 13 of 108 test files**
-  (12.0%) have a golden/committed oracle (12 golden + 1 committed; 36
-  runtime-parse, 59 self-authored). Mutation evidence: **108 of 108 files**
-  (100%) audited. The line-share independence is an estimated **12.8%** of
-  covered lines (12,114 / 94,730; `tools/line_independence.ps1`, a
-  citation-heuristic estimate). The remediation added independent
-  compiled-SVT goldens for the RC arithmetic (19 functions, 1,365 cases),
-  rate estimation + mode config (33 extracts, 5,111 cases) and md_core (288
-  cases), and a mutation audit of all layers (M1-M6: 53 + 34 + 22 + 26 + 72
-  mutations, 28 survivors fixed). See
-  `docs/remediation_2026-11-15.md`. The coverage number is not to be quoted
-  without these two.
+  remediation and the pre-70% gate work): WIRED SHARE 37.0%** (35,041 of
+  94,730 covered lines are in areas wired into the emission) and
+  **INDEPENDENCE 18 of 113 test files** (15.9%) have a golden/committed
+  oracle (17 golden + 1 committed; 36 runtime-parse, 59 self-authored).
+  Mutation evidence: **113 of 113 files** (100%) audited. The line-share
+  independence is an estimated **52.4%** of covered lines (49,650 / 94,730;
+  `tools/line_independence.ps1`, a citation-heuristic estimate). The
+  remediation added independent compiled-SVT goldens for the RC arithmetic
+  (19 functions, 1,365 cases), rate estimation + mode config (33 extracts,
+  5,111 cases), md_core (288 cases), A3 (A3M + A3W, 2,530 golden lines), A8
+  (deblocking + CDEF, 6,267 cases) and A11 (70 functions, 600 golden lines,
+  which caught three latent port bugs), and a mutation audit of all layers
+  (M1-M6: 53 + 34 + 22 + 26 + 72 mutations, 28 survivors fixed). A6 remains
+  the one zero-independent gate area. See
+  `docs/remediation_2026-11-15.md` and `docs/pre_70_gate_2026-11-15.md`.
+  The coverage number is not to be quoted without these two.
 - **PRE-70% GATE (2026-11-15): the 70% milestone is GATED on the remaining
   test-quality fixes.** `docs/pre_70_gate_2026-11-15.md` records the
   evidence: A3 (17,738 lines), A6 (13,928), A8 (10,600), A10 (9,662), A11
@@ -1490,8 +1493,8 @@ was coverage-only and largely self-checked; the remediation
 (`docs/remediation_2026-11-15.md`) added independent compiled-SVT goldens for
 the RC and rate-estimation surfaces and a mutation audit, and the reporting
 rule above is now mandatory. The measured state at the remediation close:
-60.1% coverage, 37.0% wired share, 13 of 108 test files independent, 108 of
-108 mutation-audited, 12.8% estimated line-share independence. Do not quote the coverage number without the other
+60.1% coverage, 37.0% wired share, 18 of 113 test files independent, 113 of
+113 mutation-audited, 52.4% estimated line-share independence. Do not quote the coverage number without the other
 two.
 
 **Coverage is not quality.** A5 at 55% and A1 at 33% are the two softest

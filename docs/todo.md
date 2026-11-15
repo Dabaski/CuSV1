@@ -2847,6 +2847,12 @@ A0. SLICE-LEVEL STATE (the live register)
 |    non-zero in line_independence.ps1); (3) make the line-share a
 |    per-slice register, not a per-test-file heuristic; (4) re-measure the
 |    gate state. Do not start the 70% campaign until these land.
+|    STATUS 2026-11-15: (1) DONE (cd9e52b, l10 ASan clean); (2) A3/A8/A11
+|    DONE (G4/G6b/G7), A6 PENDING (two attempts hit the model context wall;
+|    the next attempt must be a narrow block_structures/coding_loop slice);
+|    (3) the 5th test_map field is the per-test golden-file register, the
+|    per-slice span register is still open; (4) line-share independence is
+|    now 52.4% (49,650/94,730), independence 18/113 test files.
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
