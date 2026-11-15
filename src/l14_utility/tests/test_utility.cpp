@@ -30,6 +30,11 @@ TEST_CASE("d1DepthOffset: a GEOM_1 32x32 emits 5 blocks before its first child")
 
 TEST_CASE("getPlaneBlockSize 4:2:0 halves 8x8 to 4x4") {
     CHECK(l14_utility::getPlaneBlockSize(l14_utility::BLOCK_8X8, 1, 1) == l14_utility::BLOCK_4X4);
+    // The ss_x=1 ss_y=0 cell of the BLOCK_8X8 row: the only non-square
+    // subsampling cell this row carries (ssSizeLookup[3][1][0]).
+    CHECK(l14_utility::getPlaneBlockSize(l14_utility::BLOCK_8X8, 1, 0) == l14_utility::BLOCK_4X8);
+    CHECK(l14_utility::getPlaneBlockSize(l14_utility::BLOCK_8X8, 0, 1) == l14_utility::BLOCK_8X4);
+    CHECK(l14_utility::getPlaneBlockSize(l14_utility::BLOCK_INVALID, 1, 1) == l14_utility::BLOCK_INVALID);
 }
 
 TEST_CASE("countTotalNumOfActiveBlks counts GEOM_0 as 21") {
@@ -201,6 +206,20 @@ TEST_CASE("miniGopStats entries satisfy length == end-start+1 == 1<<levels") {
         CHECK(st->length == st->end_index - st->start_index + 1);
         CHECK(st->length == (1u << st->hierarchical_levels));
     }
+    // The invariant alone cannot see an index shift (every row is
+    // self-consistent, and a +1 shift only shows at the out-of-bounds
+    // 32nd read), so pin the first and last rows exactly
+    // (utility.c:132 and :162).
+    const l14_utility::MiniGopStats* first = l14_utility::getMiniGopStats(0);
+    CHECK(first->hierarchical_levels == 5);
+    CHECK(first->start_index == 0);
+    CHECK(first->end_index == 31);
+    CHECK(first->length == 32);
+    const l14_utility::MiniGopStats* last = l14_utility::getMiniGopStats(30);
+    CHECK(last->hierarchical_levels == 1);
+    CHECK(last->start_index == 30);
+    CHECK(last->end_index == 31);
+    CHECK(last->length == 2);
 }
 
 TEST_CASE("getCodedBlkStats corners match the reference rows") {

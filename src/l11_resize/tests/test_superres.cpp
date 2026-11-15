@@ -26,6 +26,10 @@ TEST_CASE("getDenomIdx subtracts the numerator and codedToSuperresMi rounds") {
     CHECK(resize::codedToSuperresMi(1, 16) == 2);   // (16 + 4) / 8 = 2
     CHECK(resize::codedToSuperresMi(7, 8) == 7);    // (56 + 4) / 8 = 7
     CHECK(resize::codedToSuperresMi(9, 8) == 9);    // (72 + 4) / 8 = 9
+    // A case where mi*denom mod 8 is in [5,7]: the rounding bias is the
+    // only thing lifting (45 + 4) / 8 to 6 over the truncated 45 / 8 = 5.
+    // denom 9 is an admissible superres denom (SCALE_NUMERATOR..2*SN).
+    CHECK(resize::codedToSuperresMi(5, 9) == 6);    // (45 + 4) / 8 = 6
 }
 
 
@@ -492,6 +496,18 @@ TEST_CASE("the extracted ac_qlookup row matches inv_transforms.c entry for entry
     for (int i = 0; i < 256; ++i) {
         CHECK_EQ(resize::acQuantQtx(i, 0, 8), (std::int16_t)ref[i]);
     }
+    // The clamp branches are dead in the 0..255 sweep above; pin them at
+    // the boundaries (the table is strictly increasing, so a wrong clamp
+    // bound lands one row off) and the unsupported-depth default.
+    CHECK(resize::acQuantQtx(260, 0, 8) == resize::acQuantQtx(255, 0, 8));
+    CHECK(resize::acQuantQtx(255, 3, 8) == resize::acQuantQtx(255, 0, 8));
+    CHECK(resize::acQuantQtx(-3, 0, 8) == resize::acQuantQtx(0, 0, 8));
+    CHECK(resize::acQuantQtx(2, -5, 8) == resize::acQuantQtx(0, 0, 8));
+    CHECK(resize::acQuantQtx(100, 0, 10) == -1);
+    // convert_qindex_to_q is ac_quant_qtx / 4.0 (rc_process.c:185-:198);
+    // qindex 0 pins the /4 scale over the diff-verified table[0] = 4.
+    CHECK(resize::convertQindexToQ(0, 8) == 1.0);
+    CHECK(resize::convertQindexToQ(255, 8) == ref[255] / 4.0);
 }
 
 TEST_CASE("getFrameUpdateType enumerates the full key/level matrix") {
@@ -719,6 +735,20 @@ TEST_CASE("calcSuperresParams routes every mode band") {
     CHECK(out.superresDenom >= 8);
     CHECK(out.superresDenom <= 16);
     CHECK(seed != 34567);  // consumed
+    // The exact draw, from a test-side transcription of random.h:23-:31
+    // (state = state * 1103515245 + 12345; / 65536 % 32768) and the
+    // resize.c:1334 seed 34567 with the resize.c:1354 shape % 9 + 8. This
+    // pins the band, not just its bounds.
+    {
+        // The truncating helper defeats constant folding (C4310), the
+        // same pattern the lcgRand16 case uses.
+        auto trunc32 = [](std::uint64_t v) { return (std::uint32_t)v; };
+        const std::uint32_t st = trunc32(34567ULL * 1103515245ULL + 12345);
+        const std::uint8_t wantRandom = (std::uint8_t)((st / 65536) % 32768 % 9 + 8);
+        std::uint32_t seed2 = 34567;
+        resize::calcSuperresParams(&pcs, cfg, &out, &seed2);
+        CHECK(out.superresDenom == wantRandom);
+    }
 
     // SUPERRES_QTHRESH: screen content tools -> SCALE_NUMERATOR regardless
     // of q; otherwise the q <= qthresh band holds the numerator.
@@ -730,6 +760,42 @@ TEST_CASE("calcSuperresParams routes every mode band") {
     pcs.allowScreenContentTools = 0;
     resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
     CHECK(out.superresDenom == 8);
+    // The q == qthresh boundary: qp 1 -> q = 4, kf_qthres 1 -> 4, so the
+    // <= holds the numerator (a strict < would take the energy path).
+    {
+        std::vector<std::uint8_t> imgQ(20 * 8, 40);
+        pcs.enhancedY = imgQ.data();
+        pcs.enhancedWidth = 20;
+        pcs.enhancedHeight = 8;
+        pcs.enhancedYStride = 20;
+        pcs.frameType = 0;  // KEY
+        pcs.pictureQp = 1;  // q = kQuantizerToQindex[1] = 4
+        cfg.superresKfQthres = 1;  // qthresh = 4 -> q == qthresh
+        cfg.superresQthres = 10;
+        resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+        CHECK(out.superresDenom == 8);
+        // Strictly above: q = 8 > 4 -> the energy scan runs (constant
+        // picture -> the no-break denom 16).
+        pcs.pictureQp = 2;
+        resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+        CHECK(out.superresDenom == 16);
+        // INTRA_ONLY (frame_type 2) is intra-only for the qthresh pick:
+        // with kf_qthres 0 the q = 20 band is above it -> the energy path;
+        // the INTER control with qthres 40 (cfg qthres 10) stays at 8.
+        pcs.frameType = 2;  // INTRA_ONLY_FRAME
+        pcs.hierarchicalLevels = 3;  // -> ARF update, passes the gate
+        pcs.temporalLayerIndex = 0;
+        pcs.pictureQp = 5;  // q = 20
+        cfg.superresKfQthres = 0;
+        resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+        CHECK(out.superresDenom == 16);
+        pcs.frameType = 1;  // INTER -> qthresh = kQuantizerToQindex[10] = 40
+        resize::calcSuperresParams(&pcs, cfg, &out, nullptr);
+        CHECK(out.superresDenom == 8);
+        pcs.hierarchicalLevels = 0;
+        pcs.temporalLayerIndex = 0;
+        pcs.pictureQp = 0;
+    }
 
     // SUPERRES_AUTO_DUAL: denom != SCALE_NUMERATOR -> the two-loop band
     // fills the denom array. A constant 20x8 picture gives all-zero AC
