@@ -89,7 +89,7 @@ what was fixed, what was measured, and what remains.
   (12,114 / 94,730) are in reference files whose citing test has a
   golden/committed oracle; golden-only 12.1%. This is a citation-heuristic
   estimate (`tools/line_independence.ps1`), not a per-slice measurement.
-- ctest 19/19 (319.95 s; one transient l3 failure in the first full run did
+- ctest 19/19 (315.18 s; one transient l3 failure in the first full run did
   not reproduce in 20 isolated l3 runs or the second full run); GATE 427/427,
   885,347 B, diff 0; nine artifacts untouched.
 

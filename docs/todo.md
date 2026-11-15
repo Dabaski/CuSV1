@@ -2830,7 +2830,7 @@ A0. SLICE-LEVEL STATE (the live register)
 |    MEASURED AFTER: coverage 60.1% (94,730/157,718), WIRED SHARE 37.0%
 |    (35,041/94,730), INDEPENDENCE 13/108 test files (12 golden + 1
 |    committed), mutation 108/108 audited, estimated line-share
-|    independence 12.8% (12,114/94,730). ctest 19/19 (319.95 s), GATE
+|    independence 12.8% (12,114/94,730). ctest 19/19 (315.18 s), GATE
 |    427/427 diff 0. The coverage number is not to be quoted without the
 |    two second numbers. REMAINING (named): 59 self-authored; the
 |    line-share is a citation-heuristic estimate; the host-only areas are
