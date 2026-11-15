@@ -1215,7 +1215,7 @@ TEST_CASE("sseRestorationUnit arg adaptation") {
 TEST_CASE("tryRestorationUnitSeg none unit copy sse zero") {
     namespace R = l10_filters::restoration;
     namespace P = l10_filters::restoration_pick;
-    const std::int32_t w = 8, h = 8, s = 16;
+    const std::int32_t w = 8, h = 8, s = 24; // the wiener stripe rounds w up to 16 and reads 3 taps past it
     std::vector<std::uint8_t> data((h + 8) * s, 77);
     std::vector<std::uint8_t> srcv((h + 8) * s, 90);
     std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
@@ -1460,7 +1460,7 @@ TEST_CASE("searchSgrprojFinish cost arithmetic") {
 TEST_CASE("searchWienerSeg fresh coeffs no refinement") {
     namespace R = l10_filters::restoration;
     namespace P = l10_filters::restoration_pick;
-    const std::int32_t w = 8, h = 8, s = 16;
+    const std::int32_t w = 8, h = 8, s = 24; // the wiener stripe rounds w up to 16 and reads 3 taps past it
     std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
@@ -1532,7 +1532,7 @@ TEST_CASE("searchWienerSeg fresh coeffs no refinement") {
 TEST_CASE("searchWienerSeg one-step refinement walk") {
     namespace R = l10_filters::restoration;
     namespace P = l10_filters::restoration_pick;
-    const std::int32_t w = 8, h = 8, s = 16;
+    const std::int32_t w = 8, h = 8, s = 24; // the wiener stripe rounds w up to 16 and reads 3 taps past it
     std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
@@ -1601,7 +1601,7 @@ TEST_CASE("searchWienerSeg one-step refinement walk") {
 TEST_CASE("searchWienerSeg prev frame coeffs copy") {
     namespace R = l10_filters::restoration;
     namespace P = l10_filters::restoration_pick;
-    const std::int32_t w = 8, h = 8, s = 16;
+    const std::int32_t w = 8, h = 8, s = 24; // the wiener stripe rounds w up to 16 and reads 3 taps past it
     std::vector<std::uint8_t> dgd((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> src((h + 6) * s + 6, 100);
     std::vector<std::uint8_t> dstv((h + 8) * s, 0xB4);
