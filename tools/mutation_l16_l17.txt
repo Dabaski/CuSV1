@@ -1,0 +1,22 @@
+M2 mutation audit: l16_rdo + l17_inter
+Branch cov_m2_l16l17, base master 8ec5eee, 2026-11-15.
+Method: one realistic mutation per in-scope test file applied to the port
+source, layer test binary rebuilt and run, result recorded, mutation
+reverted. Scope: the 11 non-harness test files under src/l16_rdo/tests/ and
+src/l17_inter/tests/ (test_harness.cpp is a 64-byte shim, not a test file).
+Result: 11 mutations run, 11 KILLED, 0 SURVIVED, 0 equivalences. No test
+strengthening was needed. Every mutation was reverted; the tree is green.
+
+Format: test_file|port_file|mutation|killed|notes
+
+src/l16_rdo/tests/test_rate_est.cpp|src/l16_rdo/rate_est.cpp|updateCdf wrong shift (count >> 4) -> (count >> 3)|KILLED|Killed by the updateCdf cases at test_rate_est.cpp:2900 (first adaptation) and :2908-2926 (count-32 saturation + the val/nsymbs oracle sweep); 3 cases failed, 791 assertions.
+src/l16_rdo/tests/test_full_loop.cpp|src/l16_rdo/full_loop.cpp|quantizeBFullLoop wrong quant-multiplier shift >> 16 -> >> 15|KILLED|Killed by the quantizeBFullLoop qm-parameterized oracle at test_full_loop.cpp:785-786 (qc[i]/dqc[i] mismatches); 2 cases failed, 58 assertions.
+src/l16_rdo/tests/test_md_inject.cpp|src/l16_rdo/md_inject.cpp|aomGetQmlevel off-by-one (last + 1 - first) -> (last - first)|KILLED|Killed by the QM-level boundary pins at test_md_inject.cpp:4325-4326 (qindex 255 -> 15 and 128 -> 8 both become wrong); 1 case failed, 3 assertions.
+src/l16_rdo/tests/test_md_slices.cpp|src/l16_rdo/md_slices.cpp|checkMvValidity boundary y > MV_LOW -> y >= MV_LOW (low bound made inclusive)|KILLED|Killed by the exclusive-bound pins at test_md_slices.cpp:709 (0, -16384, 0) and :714 (0, -8192, 1 shifted); 1 case failed, 2 assertions.
+src/l16_rdo/tests/test_md_slices2.cpp|src/l16_rdo/md_slices2.cpp|determineCompoundMode toAv1CompoundLut middle entries swapped (DIFFWTD <-> WEDGE)|KILLED|Killed by test_md_inject.cpp:244 (injCompModes compound types) AND test_md_slices2.cpp's own determineCompoundMode per-slot spell-out among the 7 failed cases (26 assertions); both files are in scope.
+src/l16_rdo/tests/test_mode_config.cpp|src/l16_rdo/mode_config.cpp|getQpBasedThScalingFactors boundary qp >= 46 -> qp >= 45|KILLED|Killed by the linear-band oracle at test_mode_config.cpp:258-259 (qp 45 must stay MAX(10,qp)/63, not 7171/10000); 4 cases failed, 184 assertions.
+src/l17_inter/tests/test_blend.cpp|src/l17_inter/blend.cpp|blendA64D16MaskLowbd subw==0/subh==0 arm: mask polarity flipped (m * src0 + (kMaxAlpha - m) * src1) -> ((kMaxAlpha - m) * src0 + m * src1)|KILLED|Killed by the round-offset oracle over all sub arms at test_blend.cpp:134 (dst.at(i,j) mismatch in the subw==0/subh==0 fixture); 7 cases failed, 1669 assertions.
+src/l17_inter/tests/test_enc_prediction.cpp|src/l17_inter/enc_prediction.cpp|diffwtdMaskD16 whichInverse branch arms swapped (mask -> kAomBlendA64MaxAlpha - m <-> m)|KILLED|Killed by the C_DEFAULT diffwtd-mask oracle at test_enc_prediction.cpp:330 (mask[i] != want[i]); 1 case failed, 384 assertions.
+src/l17_inter/tests/test_inter.cpp|src/l17_inter/inter_prediction.cpp|distWtdCompWeightAssign order comparison inverted d0 <= d1 -> d0 >= d1|KILLED|Killed by the dist-wtd weight-assign pins at test_inter.cpp:346-347 (fwd 13 / bck 3 become swapped); 1 case failed, 10 assertions.
+src/l17_inter/tests/test_ransac.cpp|src/l17_inter/ransac.cpp|scoreTranslation sign flip proj_x = x1 + mat[0] -> x1 - mat[0]|KILLED|Killed by the inlier-count/SSE pins at test_ransac.cpp:203-204 (num_inliers 3 -> 0 expected, sse 1.0 -> 0.0); 2 cases failed, 8 assertions.
+src/l17_inter/tests/test_warped_motion.cpp|src/l17_inter/warped_motion.cpp|resolveDivisor32 half-ULP rounding addend perturbed ((e + half) + 1) >> (shift - kDivLutBits)|KILLED|Killed by the dense [1, 65536] oracle sweep at test_warped_motion.cpp:163-169 (dense-domain mismatch breaks the loop, checked < 65536) and the boundary-band CHECK at :187; 1 case failed, 6 assertions.
