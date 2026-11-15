@@ -21,3 +21,9 @@ target_include_directories(golden_primitives PRIVATE
 
 add_executable(golden_frame main_frame.c)
 target_include_directories(golden_frame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# G1: the rate-control arithmetic oracle (main_rc.c includes svt_rc_gen.c,
+# the verbatim SVT extracts from extract_rc.ps1). stdout = expected_rc.txt,
+# replayed against the port by src/l15_rc/tests/test_rc_golden.cpp.
+add_executable(golden_rc main_rc.c)
+target_include_directories(golden_rc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
