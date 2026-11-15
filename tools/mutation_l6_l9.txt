@@ -1,0 +1,32 @@
+# Mutation audit l6-l9 (M4, branch cov_m4_l6l9)
+# Format: test_file|port_file|mutation|killed|notes
+# Each mutation applied to the port source, the layer target rebuilt, the
+# filtered test case run, then reverted. Survivors were fixed by
+# strengthening the test and the mutation re-run to prove the kill.
+# All 11 in-scope test files audited; 22 mutations; 19 killed outright,
+# 3 survived and were fixed.
+src/l6_pipeline/tests/test_picops.cpp|src/l6_pipeline/picops.cpp|residualKernel8bit input - pred -> pred - input (operand swap)|killed|"residual8bit subtracts with independent strides" 6/8 assertions fail (sign flip)
+src/l6_pipeline/tests/test_picops.cpp|src/l6_pipeline/picops.cpp|generatePadding16Bit rightValue row[width-1] -> row[0]|killed|"generatePadding16Bit pads left right then replicates rows" 5/14 fail (right pad becomes the left value)
+src/l6_pipeline/tests/test_src_ops.cpp|src/l6_pipeline/src_ops.cpp|rateEstimator rateCost = eob + 1 -> eob + 2|killed|"rateEstimator boundary cases" and "walks the DCT scan order" 4/4 fail
+src/l6_pipeline/tests/test_src_ops.cpp|src_ops.cpp|roundFloor negative branch -(1 + (-refPos - 1) / bsizePix) -> -((-refPos) / bsizePix) (truncates toward zero)|killed|"roundFloor floors toward negative infinity" 2/8 fail
+src/l6_pipeline/tests/test_coding_loop_helpers.cpp|coding_loop_helpers.cpp|getNeighborArrayUnitTopLeftIndex (loc_y >> g) subtract -> add (sign flip)|killed|six NA test cases fail (sampleWrite x2, updateReconNeighborArray x2, copyNeighArr, modeWrite); on a second full-suite run the OOB top_left write died 0xc0000374 (heap corruption) - killed by crash as well
+src/l6_pipeline/tests/test_coding_loop_helpers.cpp|coding_loop_helpers.cpp|clipMvOnPicBoundary right band ref_max_width + ref_border -> - 1 (shrunk band)|survived|the four-band fixture never lands exactly ON the boundary (60 + 12 + 8 == 80)
+src/l6_pipeline/tests/test_coding_loop_helpers.cpp|coding_loop_helpers.cpp|clipMvOnPicBoundary right band (re-run after the fix)|killed|FIXED: added the boundary pin mvx = 96 (60 + 12 + 8 == 80 must NOT clamp) and the one-past mvx = 104; re-run 1/9 fails, green 9/9 after revert
+src/l6_pipeline/tests/test_md_core.cpp|md_core.cpp|invTransformReconWrapper (pred + off != rec + off) -> == (inverted force-eob gate)|survived|the TX_8X8 fixture cannot see the rule: outside TX_4X4 lossless the staging inverse consumes eob NOT AT ALL, so the forced-eob rule is unobservable at those sizes (equivalence, see next line)
+src/l6_pipeline/tests/test_md_core.cpp|md_core.cpp|invTransformReconWrapper inverted gate (re-run after the fix)|killed|FIXED with TX_4X4 LOSSLESS discriminators, both arms: (a) r != w, eob 1, AC coeff present must equal the staging twin at the forced max eob 16 (iwht4x4_16); (b) r == w, eob 1 must equal the staging twin at eob 1 (iwht4x4_1 ignores every coefficient but in[0]). Re-run: acDiff (test_md_core.cpp:2568) and inPlaceDiff (:2590) both fail; green 70/70 after revert
+src/l6_pipeline/tests/test_md_core.cpp|md_core.cpp|evalSubDepthSkipCond1 std-dev AND coeff-perc -> OR|killed|"composes the four gates" 2/3 fail
+src/l6_pipeline/tests/test_fs3_emission.cpp|pipeline.cpp|encodeFrameAuto4x4Q writeSkip ctx 0 -> 1|killed|FS3 byte gate fails (58/10914 assertions in the FS3 case) plus the frame auto 16x16Q, CS4 chroma-walk and FI DC-deciding emission cases (first batch run, full suite)
+src/l6_pipeline/tests/test_fs3_emission.cpp|pipeline.cpp|encodeFrameAuto32x32Q writePartition PARTITION_NONE -> PARTITION_SPLIT|killed|FS3 case 58/10914 assertions fail (the fs232 byte gate)
+src/l6_pipeline/tests/test_coding_loop_driver.cpp|coding_loop_driver.cpp|tileLog2 (blk_size << k) < target -> <= (boundary)|killed|"tileLog2 matches the doubling oracle over a sweep" 30/73 fail
+src/l6_pipeline/tests/test_coding_loop_driver.cpp|coding_loop_driver.cpp|predStructIndex h * kPredTotalCount + p -> p * kPredTotalCount + h (operand transposition)|killed|"predStructIndex is h * 3 + p over the full group domain" 15/18 fail
+src/l7_entropy/tests/test_header_symbols.cpp|header_symbols.cpp|hdTileLog2 (blk_size << k) < target -> <= (boundary)|killed|TileLimits + setTileInfo oracle tests 14/148 fail
+src/l7_entropy/tests/test_header_symbols.cpp|header_symbols.cpp|encodeCdef cdef_damping - 3 -> - 2|killed|"encodeCdef damping/bits/strength grid" 1/3 fail
+src/l7_entropy/tests/test_inter_symbols.cpp|inter_symbols.cpp|getIntraInterContext both-edges left_intra || above_intra -> && (returns 0 instead of 1)|killed|"getIntraInterContext exhaustive vs oracle" 2/9 fail
+src/l7_entropy/tests/test_inter_symbols.cpp|inter_symbols.cpp|motionModeAllowed overlappable_neighbors == 0 -> != 0 (inverted gate)|killed|"motionModeAllowed gate matrix vs oracle" 442/6914 fail
+src/l8_bitstream/tests/test_bitstream.cpp|bitstream.cpp|ulebEncode value >>= 7 -> >>= 8|killed|"uleb boundary classes match gate" 7/29 fail
+src/l8_bitstream/tests/test_bitstream.cpp|bitstream.cpp|writeObuHeader obu_has_payload_length_field 1 -> 0|killed|"OBU header bytes per type match gate" 3/6 fail
+src/l9_analysis/tests/test_fft2d.cpp|fft2d.cpp|unpack2dOutput y-loop y <= n/2 -> y < n/2 (drops the mirror row)|killed|5 of the 6 fft2d cases fail (5/10 assertions)
+src/l9_analysis/tests/test_fft2d.cpp|fft2d.cpp|unpack2dOutput imag mirror -colFft[y2*n+x] -> + (conjugate sign flip)|survived|every committed fft2d fixture is an impulse or rank-1 ramp, so the mirrored rows' imag parts are identically zero and the sign is unobservable
+src/l9_analysis/tests/test_fft2d.cpp|fft2d.cpp|unpack2dOutput imag mirror sign (re-run after the fix)|killed|FIXED: added "fft2d4 generic non-symmetric image matches a naive 2D DFT" - a fixed pseudo-random 4x4 real image checked against a naive O(n^4) double-precision 2D DFT computed in the test (independent of the radix kernels and of the unpack algebra), kEpsilon 1e-4 per the file's tolerance discipline; re-run 1/1 fails, green 329/329 after revert
+src/l9_analysis/tests/test_noise_grain.cpp|noise_model.cpp|getGrainParameters strength_divisor 1 << (bitDepth - 8) -> 1 << (bitDepth - 7)|killed|"divides the scaling curve by the 10-bit strength divisor" 2/7 fail
+src/l9_analysis/tests/test_noise_grain.cpp|noise_model.cpp|ditherAndQuantize Floyd-Steinberg right-neighbor weight 7/16 -> 5/16|killed|"ditherAndQuantize walks the Floyd-Steinberg diffusion exactly" and the 6x4-band oracle 2/19 fail

@@ -940,6 +940,16 @@ TEST_CASE("l6 cl clipMvOnPicBoundary clamps the four bands") {
     mvx = -256;
     cl::clipMvOnPicBoundary(4, 4, 8, 8, 64, 64, 40, &mvx, &mvy);
     CHECK(mvx == -256);
+    // Boundary pin (mutation audit): landing EXACTLY on ref_max + border
+    // (60 + 12 + 8 == 80) is NOT a clamp under the reference's strict `>`;
+    // a >= / shrunk-band mutation clamps it.
+    mvx = 96;
+    cl::clipMvOnPicBoundary(60, 10, 8, 8, 64, 64, 16, &mvx, &mvy);
+    CHECK(mvx == 96);
+    // One pixel past the boundary still clamps.
+    mvx = 104;
+    cl::clipMvOnPicBoundary(60, 10, 8, 8, 64, 64, 16, &mvx, &mvy);
+    CHECK(mvx == (64 - 60) * 8);
 }
 
 // trip 29: check_spatial_mv_size (:2219-:2241): the threshold bands and

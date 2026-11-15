@@ -251,3 +251,48 @@ TEST_CASE("fft2d32 impulse: all-ones image is DC only") {
     }
     CHECK(checkNear(output, expected, kEpsilon));
 }
+
+// ---------------------------------------------------------------------------
+// Mutation-audit fixture (M-audit l6-l9): a GENERIC non-symmetric real image.
+// Every fixture above is an impulse or a rank-1 ramp, so the mirrored rows'
+// imag parts are identically zero and a sign flip in unpack2dOutput's
+// yExtra branch (output[2*((n-y)*n+x)+1] = -colFft[y2*n+x] + ...) is
+// unobservable. The oracle is a naive O(n^4) double-precision 2D DFT
+// computed here - independent of the ported radix kernels and of the
+// unpack's half-packing algebra.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("fft2d4 generic non-symmetric image matches a naive 2D DFT") {
+    // Fixed pseudo-random 4x4 real image (non-symmetric under both flips).
+    const float input[16] = {3, 17, 5, 1,
+                             11, 2, 24, 8,
+                             7, 19, 4, 13,
+                             21, 6, 15, 9};
+    std::vector<float> temp(16, 0.0f);
+    std::vector<float> output(32, -99.0f);
+    analysis::fft2d4(input, temp.data(), output.data());
+
+    // Naive DFT: F(y, x) = sum_{yy, xx} f[yy][xx] * exp(-2*pi*i*(x*xx + y*yy)/n).
+    const int n = 4;
+    int badCount = 0;
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x <= n / 2; ++x) {
+            double re = 0.0, im = 0.0;
+            for (int yy = 0; yy < n; ++yy) {
+                for (int xx = 0; xx < n; ++xx) {
+                    const double ang = -2.0 * 3.14159265358979323846 *
+                                       (double)(x * xx + y * yy) / (double)n;
+                    re += (double)input[yy * n + xx] * std::cos(ang);
+                    im += (double)input[yy * n + xx] * std::sin(ang);
+                }
+            }
+            const float gotRe = output[2 * (y * n + x)];
+            const float gotIm = output[2 * (y * n + x) + 1];
+            if (std::fabs(gotRe - (float)re) > kEpsilon ||
+                std::fabs(gotIm - (float)im) > kEpsilon) {
+                ++badCount;
+            }
+        }
+    }
+    CHECK(badCount == 0);
+}
