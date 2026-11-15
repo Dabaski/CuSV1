@@ -1812,4 +1812,124 @@ void accumulateStats(FirstpassStats* section, const FirstpassStats* frame) {
     section->count += frame->count;
     section->duration += frame->duration;
 }
+
+// A11F F1: realloc_stats_out (firstpass.c:50-:81). EB_REALLOC_ARRAY becomes
+// a resize; the growth arithmetic is verbatim: below INIT-1 (99) the
+// capability is STATS_CAPABILITY_INIT (100), otherwise
+// STATS_CAPABILITY_GROW(frame) = frame * 3 / 2 (firstpass.c:46-:48). In the
+// LAP branch the stats_in_* offsets (pointer differences from out->stat at
+// firstpass.c:65-:73) are the carrier's indices and the pointer restore
+// becomes the writeBase refresh onto the resized vector - that refresh is
+// the observable content of the reference's restore; the index save/restore
+// itself is vacuous under indices (named deviation).
+int32_t reallocStatsOut(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, uint64_t frame_number) {
+    if (frame_number < out->size) {
+        return 0;
+    }
+    if ((int64_t)frame_number >= (int64_t)out->capability - 1) {
+        uint64_t capability = (int64_t)frame_number >= (int64_t)100 - 1 ? (frame_number * 3 / 2)
+                                                                        : (uint64_t)100;
+        if (bufCtx->lapRc) {
+            // store the data points before re-allocation
+            uint64_t stats_in_start_offset = 0;
+            uint64_t stats_in_offset = 0;
+            uint64_t stats_in_end_offset = 0;
+            if (frame_number) {
+                stats_in_start_offset = bufCtx->statsInStart;
+                stats_in_offset = bufCtx->statsIn;
+                stats_in_end_offset = bufCtx->statsInEndWrite;
+            }
+            out->stat.resize((std::size_t)capability);
+            // restore the pointers after re-allocation is done
+            bufCtx->writeBase = out->stat.data();
+            bufCtx->statsInStart = stats_in_start_offset;
+            bufCtx->statsIn = stats_in_offset;
+            bufCtx->statsInEndWrite = stats_in_end_offset;
+        } else {
+            out->stat.resize((std::size_t)capability);
+        }
+        out->capability = capability;
+    }
+    out->size = frame_number + 1;
+    return 0;
+}
+
+// A11F F1: output_stats (firstpass.c:83-:131). The mutex wall is PARKED;
+// the OUTPUT_FPF debug block is #if 0 in the reference (grep-verified dead).
+void outputStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, const FirstpassStats* stats,
+                 uint64_t frame_number) {
+    if (reallocStatsOut(out, bufCtx, frame_number) != 0) {
+        // SVT_ERROR print dropped - the failure branch is unreachable under
+        // the throwing resize.
+        return;
+    }
+    out->stat[(std::size_t)frame_number] = *stats;
+}
+
+// A11F F1: update_firstpass_stats (firstpass.c:173-:210). The mutex wall is
+// PARKED; encPass = scs->static_config.pass, pictureNumber =
+// pcs->picture_number.
+void updateFirstpassStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, int32_t encPass,
+                          uint64_t picture_number, int32_t frame_number, double ts_duration,
+                          const FirstpassStatStruct* stat_struct) {
+    FirstpassStats fps;
+    fps.frame = frame_number;
+    fps.codedError = 0;
+    fps.count = 1.0;
+    // TODO(paulwilkins):  Handle the case when duration is set to 0, or
+    // something less than the full time between subsequent values of
+    // cpi->source_time_stamp.
+    fps.duration = (double)ts_duration;
+    std::memset(&fps.statStruct, 0, sizeof(FirstpassStatStruct));
+    fps.statStruct.poc = stat_struct->poc;
+    fps.statStruct.qindex = stat_struct->qindex;
+    fps.statStruct.totalNumBits = stat_struct->totalNumBits;
+    fps.statStruct.temporalLayerIndex = stat_struct->temporalLayerIndex;
+    fps.statStruct.worstQindex = stat_struct->worstQindex;
+    // We will store the stats inside the persistent twopass struct (and NOT the
+    // local variable 'fps'), and then cpi->output_pkt_list will point to it.
+    bufCtx->writeBase[(std::size_t)bufCtx->statsInEndWrite] = fps;
+    outputStats(out, bufCtx, &fps, picture_number);
+    if (bufCtx->totalStats != nullptr && encPass == 1 /* ENC_FIRST_PASS */) {
+        accumulateStats(bufCtx->totalStats, &fps);
+    }
+    /*In the case of two pass, first pass uses it as a circular buffer,
+   when LAP is enabled it is used as a linear buffer*/
+    bufCtx->statsInEndWrite++;
+    if (encPass == 1 /* ENC_FIRST_PASS */ &&
+        (bufCtx->statsInEndWrite >= bufCtx->statsInBufEnd)) {
+        bufCtx->statsInEndWrite = bufCtx->statsInStart;
+    }
+}
+
+// A11F F1: first_pass_frame_end_one_pass (firstpass.c:212-:233). The mutex
+// wall is PARKED; note the advance has NO wrap here (the reference's own
+// asymmetry vs update_firstpass_stats).
+void firstPassFrameEndOnePass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                              uint64_t picture_number, double ts_duration) {
+    FirstpassStats fps;
+    std::memset(&fps, 0, sizeof(FirstpassStats));
+    std::memset(&fps.statStruct, 0, sizeof(FirstpassStatStruct));
+    fps.frame = (double)picture_number;
+    fps.count = 1.0;
+    fps.duration = (double)ts_duration;
+
+    // We will store the stats inside the persistent twopass struct (and NOT the
+    // local variable 'fps'), and then cpi->output_pkt_list will point to it.
+    bufCtx->writeBase[(std::size_t)bufCtx->statsInEndWrite] = fps;
+    outputStats(out, bufCtx, &fps, picture_number);
+    /*In the case of two pass, first pass uses it as a circular buffer,
+   when LAP is enabled it is used as a linear buffer*/
+    bufCtx->statsInEndWrite++;
+}
+
+// A11F F1: svt_av1_end_first_pass (firstpass.c:148-:161). The mutex wall is
+// PARKED.
+void endFirstPass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, uint64_t picture_number) {
+    if (bufCtx->totalStats) {
+        // add the total to the end of the file
+        FirstpassStats total_stats = *bufCtx->totalStats;
+        outputStats(out, bufCtx, &total_stats, picture_number + 1);
+    }
+}
 }  // namespace analysis

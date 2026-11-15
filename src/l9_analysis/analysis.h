@@ -1174,4 +1174,136 @@ void twopassZeroStats(FirstpassStats* section);
 // NOTE: stat_struct is NOT accumulated - the reference accumulates only
 // the four doubles.
 void accumulateStats(FirstpassStats* section, const FirstpassStats* frame);
+
+// A11F F1: FirstPassStatsOut (encode_context.h:40-44); the malloc'd stat
+// array becomes a vector (named deviation - allocation cannot fail).
+struct FirstPassStatsOut {
+    std::vector<FirstpassStats> stat;
+    std::uint64_t size = 0;
+    std::uint64_t capability = 0;
+};
+
+// A11F F1: STATS_BUFFER_CTX (firstpass.h:60-69) + the scs->lap_rc flag,
+// threaded as a carrier. The reference's stats_in_* POINTERS address either
+// the separate frame_stats_buffer (two-pass, encode_context.c:22-:36) or
+// out->stat itself (LAP: the realloc_stats_out offsets at firstpass.c:65-:73
+// are taken from out->stat). The carrier keeps writeBase + indices-from-
+// writeBase, which models both; reallocStatsOut re-points writeBase at the
+// resized out->stat in the LAP branch - that refresh is the observable
+// content of the reference's pointer restore. The write mutex wall is
+// PARKED (named).
+struct FirstpassStatsBuffer {
+    FirstpassStats* writeBase = nullptr;
+    std::uint64_t statsInStart = 0;
+    std::uint64_t statsIn = 0;
+    std::uint64_t statsInEndWrite = 0;
+    std::uint64_t statsInEnd = 0;
+    std::uint64_t statsInBufEnd = 0;
+    FirstpassStats* totalStats = nullptr;
+    std::int64_t lastFrameAccumulated = 0;
+    std::int32_t lapRc = 0;
+};
+
+// A11F F1: realloc_stats_out (firstpass.c:50-:81). EbErrorType -> 0 =
+// EB_ErrorNone (the only reachable outcome under throwing resize).
+std::int32_t reallocStatsOut(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                             std::uint64_t frameNumber);
+
+// A11F F1: output_stats (firstpass.c:83-:131). The mutex wall and the
+// OUTPUT_FPF debug block (#if 0, grep-verified dead) are dropped.
+void outputStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                 const FirstpassStats* stats, std::uint64_t frameNumber);
+
+// A11F F1: update_firstpass_stats (firstpass.c:173-:210). The pcs/scs/mutex
+// walls are threaded: bufCtx + encPass + pictureNumber as carriers/scalars.
+void updateFirstpassStats(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, std::int32_t encPass,
+                          std::uint64_t pictureNumber, std::int32_t frameNumber, double tsDuration,
+                          const FirstpassStatStruct* statStruct);
+
+// A11F F1: first_pass_frame_end_one_pass (firstpass.c:212-:233).
+void firstPassFrameEndOnePass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx,
+                              std::uint64_t pictureNumber, double tsDuration);
+
+// A11F F1: svt_av1_end_first_pass (firstpass.c:148-:161).
+void endFirstPass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, std::uint64_t pictureNumber);
+
+
+// A11F N2: 1:1 port of AomFilmGrain (Source/API/EbSvtAv1.h:355-:429).
+// Field names and order verbatim; the l10_filters grain.h twin is a prior
+// field-verbatim copy of the same reference struct (l9 cannot link l10).
+struct AomFilmGrain {
+    std::int32_t apply_grain; // :357
+    std::int32_t update_parameters; // :360
+    std::int32_t scaling_points_y[14][2]; // :363
+    std::int32_t num_y_points; // :364
+    std::int32_t scaling_points_cb[10][2]; // :367
+    std::int32_t num_cb_points; // :368
+    std::int32_t scaling_points_cr[10][2]; // :371
+    std::int32_t num_cr_points; // :372
+    std::int32_t scaling_shift; // :375
+    std::int32_t ar_coeff_lag; // :378
+    std::int32_t ar_coeffs_y[24]; // :381
+    std::int32_t ar_coeffs_cb[25]; // :382
+    std::int32_t ar_coeffs_cr[25]; // :383
+    std::int32_t ar_coeff_shift; // :390
+    std::int32_t cb_mult; // :394
+    std::int32_t cb_luma_mult; // :397
+    std::int32_t cb_offset; // :399
+    std::int32_t cr_mult; // :403
+    std::int32_t cr_luma_mult; // :406
+    std::int32_t cr_offset; // :408
+    std::int32_t overlap_flag; // :411
+    std::int32_t clip_to_restricted_range; // :414
+    std::int32_t bit_depth; // :416
+    std::int32_t chroma_scaling_from_luma; // :419
+    std::int32_t grain_scale_shift; // :422
+    std::uint16_t random_seed; // :425
+    std::int32_t ignore_ref; // :428
+};
+
+// A11F N5: 1:1 port of svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147).
+// The malloc/free working set becomes vectors and the DECLARE_ALIGNED(32)
+// block buffer loses its alignment guarantee (the landed scalar fft path
+// reads floats pointwise - the NoiseTx comment pins the same reasoning).
+// The use_highbd dither branch (noise_model.c:2109-:2119) is PARKED with
+// the highbd dither_and_quantize instantiation - the lowbd path is taken
+// unconditionally (the flatBlockFinderExtractBlock precedent). The rtcd
+// dispatch wrappers (svt_av1_pointwise_multiply / apply_window_function_
+// to_plane at :2091/:2103) resolve as direct calls to the _c twins.
+int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,
+                        int32_t* stride, int32_t* chromaSub, float* noisePsd, int32_t blockSize,
+                        int32_t bitDepth, int32_t useHighbd);
+
+// A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
+// template over INT_TYPE; the lowbd uint8_t instantiation (:2001) is live,
+// the highbd instantiation (:2002) is PARKED with the 8-bit discipline
+// (named).
+template <typename IntType>
+void ditherAndQuantize(float* result, int32_t resultStride, IntType* denoised, int32_t w,
+                       int32_t h, int32_t stride, int32_t chromaSubW, int32_t chromaSubH,
+                       int32_t blockSize, float blockNormalization);
+void ditherAndQuantizeLowbd(float* result, int32_t resultStride, std::uint8_t* denoised,
+                            int32_t w, int32_t h, int32_t stride, int32_t chromaSubW,
+                            int32_t chromaSubH, int32_t blockSize,
+                            float blockNormalization);
+
+// A11F N4: 1:1 port of svt_av1_apply_window_function_to_plane_c
+// (noise_model.c:2004-:2012).
+void applyWindowFunctionToPlaneC(int32_t ySize, int32_t xSize, float* resultPtr,
+                                 std::uint32_t resultStride, float* block, float* plane,
+                                 const float* windowFunction);
+
+// A11F N3: 1:1 port of get_half_cos_window (noise_model.c:1941-:1964).
+// The tables live in window_tables.cpp (mechanically extracted).
+const float* getHalfCosWindow(int32_t blockSize);
+
+// A11F N2: 1:1 port of svt_aom_noise_model_get_grain_parameters
+// (noise_model.c:1159-:1291). SVT_ERROR logging dropped (named deviation).
+int32_t getGrainParameters(AomNoiseModel* noiseModel, AomFilmGrain* filmGrain);
+
+// A11F N1: 1:1 port of svt_av1_pointwise_multiply_c
+// (noise_model.c:1293-:1298). The reference narrows the double domains to
+// float BEFORE the product - the (float) cast is load-bearing.
+void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
+                        const double* cD, int32_t n);
 }  // namespace analysis

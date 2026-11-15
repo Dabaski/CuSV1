@@ -1093,6 +1093,334 @@ AomNoiseStatus noiseModelUpdate(AomNoiseModel* const noise_model, const uint8_t*
     return AomNoiseStatus::Ok;
 }
 
+// 1:1 port of svt_av1_pointwise_multiply_c (noise_model.c:1293-:1298). The
+// (float) narrowing of the double domains happens BEFORE the product - the
+// cast is load-bearing (A11F N1).
+void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
+                        const double* cD, int32_t n) {
+    for (int32_t i = 0; i < n; i++) {
+        b[i] = a[i] * (float)bD[i];
+        c[i] = a[i] * (float)cD[i];
+    }
+}
+
+// 1:1 port of svt_aom_noise_model_get_grain_parameters (noise_model.c:
+// 1159-:1291). The SVT_ERROR print is dropped; the memset of the film-grain
+// struct becomes a value-clear (named deviation, same effect - random_seed
+// is saved and restored around it exactly as the reference does).
+int32_t getGrainParameters(AomNoiseModel* const noiseModel, AomFilmGrain* filmGrain) {
+    if (noiseModel->params.lag > 3) {
+        return 0;
+    }
+    const uint16_t random_seed = filmGrain->random_seed;
+    *filmGrain = AomFilmGrain{};
+    filmGrain->random_seed = random_seed;
+
+    filmGrain->apply_grain = 1;
+    filmGrain->update_parameters = 1;
+    filmGrain->ignore_ref = 0;
+
+    filmGrain->ar_coeff_lag = noiseModel->params.lag;
+
+    // Convert the scaling functions to 8 bit values
+    AomNoiseStrengthLut scaling_points[3];
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[0].strengthSolver, 14, &scaling_points[0]);
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[1].strengthSolver, 10, &scaling_points[1]);
+    noiseStrengthSolverFitPiecewise(&noiseModel->combinedState[2].strengthSolver, 10, &scaling_points[2]);
+
+    // Both the domain and the range of the scaling functions in the film_grain
+    // are normalized to 8-bit (e.g., they are implicitly scaled during grain
+    // synthesis).
+    const double strength_divisor = 1 << (noiseModel->params.bitDepth - 8);
+    double max_scaling_value = 1e-4;
+    for (int32_t c = 0; c < 3; ++c) {
+        for (int32_t i = 0; i < scaling_points[c].numPoints; ++i) {
+            scaling_points[c].points[i][0] =
+                std::min(255.0, scaling_points[c].points[i][0] / strength_divisor);
+            scaling_points[c].points[i][1] =
+                std::min(255.0, scaling_points[c].points[i][1] / strength_divisor);
+            max_scaling_value = std::max(scaling_points[c].points[i][1], max_scaling_value);
+        }
+    }
+
+    // Scaling_shift values are in the range [8,11]
+    const int32_t max_scaling_value_log2 =
+        clampi((int32_t)floor(log2(max_scaling_value) + 1), 2, 5);
+    filmGrain->scaling_shift = 5 + (8 - max_scaling_value_log2);
+
+    const double scale_factor = 1 << (8 - max_scaling_value_log2);
+    filmGrain->num_y_points = scaling_points[0].numPoints;
+    filmGrain->num_cb_points = scaling_points[1].numPoints;
+    filmGrain->num_cr_points = scaling_points[2].numPoints;
+
+    int32_t (*film_grain_scaling[3])[2] = {
+        filmGrain->scaling_points_y,
+        filmGrain->scaling_points_cb,
+        filmGrain->scaling_points_cr,
+    };
+    for (int32_t c = 0; c < 3; c++) {
+        for (int32_t i = 0; i < scaling_points[c].numPoints; ++i) {
+            film_grain_scaling[c][i][0] = (int32_t)(scaling_points[c].points[i][0] + 0.5);
+            film_grain_scaling[c][i][1] =
+                clampi((int32_t)(scale_factor * scaling_points[c].points[i][1] + 0.5), 0, 255);
+        }
+    }
+    noiseStrengthLutFree(&scaling_points[0]);
+    noiseStrengthLutFree(&scaling_points[1]);
+    noiseStrengthLutFree(&scaling_points[2]);
+
+    // Convert the ar_coeffs into 8-bit values
+    const int32_t n_coeff = noiseModel->combinedState[0].eqns.n;
+    double max_coeff = 1e-4, min_coeff = -1e-4;
+    double y_corr[2] = {0, 0};
+    double avg_luma_strength = 0;
+    for (int32_t c = 0; c < 3; c++) {
+        AomEquationSystem* eqns = &noiseModel->combinedState[c].eqns;
+        for (int32_t i = 0; i < n_coeff; ++i) {
+            max_coeff = std::max(max_coeff, eqns->x[i]);
+            min_coeff = std::min(min_coeff, eqns->x[i]);
+        }
+        // Since the correlation between luma/chroma was computed in an already
+        // scaled space, we adjust it in the un-scaled space.
+        AomNoiseStrengthSolver* solver = &noiseModel->combinedState[c].strengthSolver;
+        // Compute a weighted average of the strength for the channel.
+        double average_strength = 0, total_weight = 0;
+        for (int32_t i = 0; i < solver->eqns.n; ++i) {
+            double w = 0;
+            for (int32_t j = 0; j < solver->eqns.n; ++j) {
+                w += solver->eqns.a[i * solver->eqns.n + j];
+            }
+            w = sqrt(w);
+            average_strength += solver->eqns.x[i] * w;
+            total_weight += w;
+        }
+        if (total_weight == 0) {
+            average_strength = 1;
+        } else {
+            average_strength /= total_weight;
+        }
+        if (c == 0) {
+            avg_luma_strength = average_strength;
+        } else {
+            y_corr[c - 1] = avg_luma_strength * eqns->x[n_coeff] / average_strength;
+            max_coeff = std::max(max_coeff, y_corr[c - 1]);
+            min_coeff = std::min(min_coeff, y_corr[c - 1]);
+        }
+    }
+    // Shift value: AR coeffs range (values 6-9)
+    // 6: [-2, 2),  7: [-1, 1), 8: [-0.5, 0.5), 9: [-0.25, 0.25)
+    filmGrain->ar_coeff_shift =
+        clampi(7 - (int32_t)std::max(1 + floor(log2(max_coeff)), ceil(log2(-min_coeff))), 6, 9);
+    const double scale_ar_coeff = 1 << filmGrain->ar_coeff_shift;
+    int32_t* ar_coeffs[3] = {
+        filmGrain->ar_coeffs_y,
+        filmGrain->ar_coeffs_cb,
+        filmGrain->ar_coeffs_cr,
+    };
+    for (int32_t c = 0; c < 3; ++c) {
+        AomEquationSystem* eqns = &noiseModel->combinedState[c].eqns;
+        for (int32_t i = 0; i < n_coeff; ++i) {
+            ar_coeffs[c][i] = clampi((int32_t)round(scale_ar_coeff * eqns->x[i]), -128, 127);
+        }
+        if (c > 0) {
+            ar_coeffs[c][n_coeff] = clampi((int32_t)round(scale_ar_coeff * y_corr[c - 1]), -128, 127);
+        }
+    }
+
+    // At the moment, the noise modeling code assumes that the chroma scaling
+    // functions are a function of luma.
+    filmGrain->cb_mult = 128;      // 8 bits
+    filmGrain->cb_luma_mult = 192; // 8 bits
+    filmGrain->cb_offset = 256;    // 9 bits
+
+    filmGrain->cr_mult = 128;      // 8 bits
+    filmGrain->cr_luma_mult = 192; // 8 bits
+    filmGrain->cr_offset = 256;    // 9 bits
+
+    filmGrain->chroma_scaling_from_luma = 0;
+    filmGrain->grain_scale_shift = 0;
+    filmGrain->overlap_flag = 1;
+    return 1;
+}
+
+// A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
+// template over INT_TYPE; the lowbd instantiation is ditherAndQuantizeLowbd.
+// The highbd instantiation (noise_model.c:2002) is PARKED with the 8-bit
+// discipline (named).
+template <typename IntType>
+void ditherAndQuantize(float* result, int32_t result_stride, IntType* denoised, int32_t w, int32_t h,
+                       int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
+                       int32_t block_size, float block_normalization) {
+    for (int32_t y = 0; y < (h >> chroma_sub_h); ++y) {
+        for (int32_t x = 0; x < (w >> chroma_sub_w); ++x) {
+            const int32_t result_idx = (y + (block_size >> chroma_sub_h)) * result_stride + x +
+                (block_size >> chroma_sub_w);
+            IntType new_val = (IntType)std::min(
+                std::max(result[result_idx] * block_normalization + 0.5f, 0.f), block_normalization);
+            const float err = -(((float)new_val) / block_normalization - result[result_idx]);
+            denoised[y * stride + x] = new_val;
+            if (x + 1 < (w >> chroma_sub_w)) {
+                result[result_idx + 1] += err * 7.0f / 16.0f;
+            }
+            if (y + 1 < (h >> chroma_sub_h)) {
+                if (x > 0) {
+                    result[result_idx + result_stride - 1] += err * 3.0f / 16.0f;
+                }
+                result[result_idx + result_stride] += err * 5.0f / 16.0f;
+                if (x + 1 < (w >> chroma_sub_w)) {
+                    result[result_idx + result_stride + 1] += err * 1.0f / 16.0f;
+                }
+            }
+        }
+    }
+}
+
+void ditherAndQuantizeLowbd(float* result, int32_t resultStride, uint8_t* denoised, int32_t w,
+                            int32_t h, int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
+                            int32_t block_size, float block_normalization) {
+    ditherAndQuantize(result, resultStride, denoised, w, h, stride, chroma_sub_w, chroma_sub_h,
+                      block_size, block_normalization);
+}
+
+// 1:1 port of svt_av1_apply_window_function_to_plane_c (noise_model.c:
+// 2004-:2012).
+void applyWindowFunctionToPlaneC(int32_t y_size, int32_t x_size, float* result_ptr,
+                                 uint32_t result_stride, float* block, float* plane,
+                                 const float* window_function) {
+    for (int32_t y = 0; y < y_size; ++y) {
+        for (int32_t x = 0; x < x_size; ++x) {
+            result_ptr[y * result_stride + x] +=
+                (block[y * x_size + x] + plane[y * x_size + x]) * window_function[y * x_size + x];
+        }
+    }
+}
+
+// 1:1 port of svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147). The
+// malloc/free working set becomes vectors and the DECLARE_ALIGNED(32) block
+// buffer loses its alignment guarantee (the landed scalar fft path reads
+// floats pointwise); the use_highbd dither branch is PARKED with the highbd
+// instantiation - the lowbd path is taken unconditionally; the two rtcd
+// dispatch wrappers resolve as direct calls to the _c twins.
+int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,
+                        int32_t* stride, int32_t* chroma_sub, float* noise_psd, int32_t block_size,
+                        int32_t bit_depth, int32_t use_highbd) {
+    const float* window_full = nullptr;
+    const float* window_chroma = nullptr;
+    std::vector<float> plane;
+    std::vector<float> block;
+    std::vector<double> block_d;
+    std::vector<double> plane_d;
+    NoiseTx* tx_full = nullptr;
+    NoiseTx* tx_chroma = nullptr;
+    const int32_t num_blocks_w = (w + block_size - 1) / block_size;
+    const int32_t num_blocks_h = (h + block_size - 1) / block_size;
+    const int32_t result_stride = (num_blocks_w + 2) * block_size;
+    const int32_t result_height = (num_blocks_h + 2) * block_size;
+    std::vector<float> result;
+    int32_t init_success = 1;
+    AomFlatBlockFinder block_finder_full;
+    AomFlatBlockFinder block_finder_chroma;
+    const float k_block_normalization = (float)((1 << bit_depth) - 1);
+    if (chroma_sub[0] != chroma_sub[1]) {
+        return 0;
+    }
+    init_success &= flatBlockFinderInit(&block_finder_full, block_size, bit_depth, use_highbd);
+    result.assign((std::size_t)result_stride * result_height, 0.0f);
+    plane.assign((std::size_t)block_size * block_size, 0.0f);
+    block.assign((std::size_t)2 * block_size * block_size, 0.0f);
+    block_d.assign((std::size_t)block_size * block_size, 0.0);
+    plane_d.assign((std::size_t)block_size * block_size, 0.0);
+    window_full = getHalfCosWindow(block_size);
+    tx_full = noiseTxMalloc(block_size);
+
+    if (chroma_sub[0] != 0) {
+        init_success &= flatBlockFinderInit(&block_finder_chroma, block_size >> chroma_sub[0],
+                                            bit_depth, use_highbd);
+        window_chroma = getHalfCosWindow(block_size >> chroma_sub[0]);
+        tx_chroma = noiseTxMalloc(block_size >> chroma_sub[0]);
+    } else {
+        window_chroma = window_full;
+        tx_chroma = tx_full;
+    }
+
+    init_success &= (int32_t)((tx_full != nullptr) && (tx_chroma != nullptr) && !plane.empty() &&
+                              !plane_d.empty() && !block.empty() && !block_d.empty() &&
+                              (window_full != nullptr) && (window_chroma != nullptr) &&
+                              !result.empty());
+    for (int32_t c = init_success ? 0 : 3; c < 3; ++c) {
+        const float* window_function = c == 0 ? window_full : window_chroma;
+        AomFlatBlockFinder* block_finder = &block_finder_full;
+        const int32_t chroma_sub_h = c > 0 ? chroma_sub[1] : 0;
+        const int32_t chroma_sub_w = c > 0 ? chroma_sub[0] : 0;
+        NoiseTx* tx = (c > 0 && chroma_sub[0] > 0) ? tx_chroma : tx_full;
+        if (!data[c] || !denoised[c]) {
+            continue;
+        }
+        if (c > 0 && chroma_sub[0] != 0) {
+            block_finder = &block_finder_chroma;
+        }
+        std::fill(result.begin(), result.end(), 0.0f);
+        // Do overlapped block processing (half overlapped). The block rows can
+        // easily be done in parallel
+        for (int32_t offsy = 0; offsy < (block_size >> chroma_sub_h); offsy += (block_size >> chroma_sub_h) / 2) {
+            for (int32_t offsx = 0; offsx < (block_size >> chroma_sub_w); offsx += (block_size >> chroma_sub_w) / 2) {
+                // Pad the boundary when processing each block-set.
+                for (int32_t by = -1; by < num_blocks_h; ++by) {
+                    for (int32_t bx = -1; bx < num_blocks_w; ++bx) {
+                        const int32_t pixels_per_block = (block_size >> chroma_sub_w) * (block_size >> chroma_sub_h);
+                        flatBlockFinderExtractBlock(block_finder,
+                                                    data[c],
+                                                    w >> chroma_sub_w,
+                                                    h >> chroma_sub_h,
+                                                    stride[c],
+                                                    bx * (block_size >> chroma_sub_w) + offsx,
+                                                    by * (block_size >> chroma_sub_h) + offsy,
+                                                    plane_d.data(),
+                                                    block_d.data());
+                        pointwiseMultiplyC(window_function, plane.data(), block.data(), plane_d.data(),
+                                           block_d.data(), pixels_per_block);
+                        noiseTxForward(tx, block.data());
+                        noiseTxFilterC(tx->block_size, tx->tx_block, noise_psd[c]);
+                        noiseTxInverse(tx, block.data());
+
+                        // Apply window function to the plane approximation (we will apply
+                        // it to the sum of plane + block when composing the results).
+
+                        const int y_size = (block_size >> chroma_sub_h);
+                        const int x_size = (block_size >> chroma_sub_w);
+                        float* result_ptr = result.data() + ((by + 1) * y_size + offsy) * result_stride +
+                            (bx + 1) * x_size + offsx;
+                        applyWindowFunctionToPlaneC(
+                            y_size, x_size, result_ptr, result_stride, block.data(), plane.data(),
+                            window_function);
+                    }
+                }
+            }
+        }
+        // PARKED: the use_highbd dither_and_quantize instantiation
+        // (noise_model.c:2109-:2119) - the lowbd path is taken unconditionally.
+        ditherAndQuantizeLowbd(result.data(),
+                               result_stride,
+                               denoised[c],
+                               w,
+                               h,
+                               stride[c],
+                               chroma_sub_w,
+                               chroma_sub_h,
+                               block_size,
+                               k_block_normalization);
+    }
+
+    noiseTxFree(tx_full);
+
+    flatBlockFinderFree(&block_finder_full);
+    if (chroma_sub[0] != 0) {
+        flatBlockFinderFree(&block_finder_chroma);
+        noiseTxFree(tx_chroma);
+    }
+    return init_success;
+}
+
 // 1:1 port of svt_aom_noise_model_save_latest (noise_model.c:1147-:1157).
 void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     for (int32_t c = 0; c < 3; c++) {
