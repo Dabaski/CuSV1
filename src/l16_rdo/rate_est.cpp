@@ -935,7 +935,16 @@ void estimateCoefficientsRate(MdRateEstimationContext* me, const FcTokenCdfs* fc
                 getSyntaxRateFromCdf(pcost->dcSignCost[ctx], &fc->dcSignCdf[plane][ctx][0], nullptr);
             }
             for (int ctx = 0; ctx < LEVEL_CONTEXTS; ++ctx) {
-                std::int32_t br_rate[BR_CDF_SIZE];
+                // NAMED DEVIATION (G2 golden slice): the reference's local is
+                // br_rate[BR_CDF_SIZE] (md_rate_estimation.c:554) while
+                // svt_aom_get_syntax_rate_from_cdf writes n+1 entries (the
+                // terminator cost included) - the same one-past stack write
+                // the sign_fac_bits local below carries at +1 sizing (the
+                // RE5 wiring-rung deviation): under MSVC /GS the reference
+                // shape kills the process (cookie overwrite, 0xC0000409).
+                // The overflow cell is never read; the asserted VALUES are
+                // unchanged (costs[0..BR_CDF_SIZE-1]).
+                std::int32_t br_rate[BR_CDF_SIZE + 1];
                 std::int32_t prev_cost = 0;
                 int i, j;
                 getSyntaxRateFromCdf(br_rate, &fc->coeffBrCdf[tx_size][plane][ctx][0], nullptr);

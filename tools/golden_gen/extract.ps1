@@ -633,3 +633,10 @@ Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_gen.c") -Encoding ASCII
 Write-Host "svt_gen.c written:" $out.Length "chars"
 
+# NOTE (G2): the RDO-golden extraction lives in its own script,
+# extract_rdo.ps1 (writes svt_rdo_gen.c). Do NOT fold it back into this
+# script: the committed svt_gen.c has drifted from this script's output
+# (later slices appended to it by hand - the RE5 rung), so regenerating
+# svt_gen.c from here would silently drop those hand-appended extracts
+# and break the golden_primitives gate. This script's svt_gen.c output is
+# therefore HISTORICAL; the committed file is the source of truth.
