@@ -37,11 +37,15 @@ function Count-NonBlank([string]$path) {
 # ---------------------------------------------------------------- test map
 $oracleRank = @{ 'self' = 1; 'runtime-parse' = 2; 'committed' = 3; 'golden' = 4 }
 $testOracle = @{}
+$testGoldenFiles = @{}
 foreach ($raw in [IO.File]::ReadAllLines($mapFile)) {
     $line = $raw.Trim()
     if ($line.Length -eq 0 -or $line.StartsWith('#')) { continue }
     $p = $line.Split('|')
     if ($p.Count -ge 2) { $testOracle[$p[0]] = $p[1] }
+    if ($p.Count -ge 5 -and $p[4].Trim().Length -gt 0) {
+        $testGoldenFiles[$p[0]] = @($p[4].Split(';') | ForEach-Object { $_.Trim() } | Where-Object { $_.Length -gt 0 })
+    }
 }
 
 # ---------------------------------------------------------------- surface
@@ -73,12 +77,22 @@ foreach ($a in $areas) {
 $fileOracle = @{}
 foreach ($base in $fileLines.Keys) { $fileOracle[$base] = 'self' }
 foreach ($t in $testOracle.Keys) {
+    $type = $testOracle[$t]
+    if ($testGoldenFiles.ContainsKey($t)) {
+        # Explicit per-test golden-file register (the 5th test_map field):
+        # the test's independent oracle covers exactly these reference files.
+        foreach ($base in $testGoldenFiles[$t]) {
+            if ($fileLines.ContainsKey($base)) {
+                if ($oracleRank[$type] -gt $oracleRank[$fileOracle[$base]]) { $fileOracle[$base] = $type }
+            }
+        }
+        continue
+    }
     $full = Join-Path $root $t
     if (-not (Test-Path -LiteralPath $full)) { continue }
     $all = [IO.File]::ReadAllLines($full)
     $head = ($all | Select-Object -First 60) -join "`n"
     $txt = $head
-    $type = $testOracle[$t]
     foreach ($m in [regex]::Matches($txt, '\b([A-Za-z0-9_]+\.(?:c|h))\b')) {
         $base = $m.Groups[1].Value
         if ($fileLines.ContainsKey($base)) {

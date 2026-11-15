@@ -54,7 +54,7 @@ src/l16_rdo/tests/test_full_loop.cpp|self|yes|
 src/l16_rdo/tests/test_md_inject.cpp|self|yes|
 src/l16_rdo/tests/test_md_slices.cpp|self|yes|
 src/l16_rdo/tests/test_md_slices2.cpp|self|yes|
-src/l16_rdo/tests/test_mode_config.cpp|golden|yes|
+src/l16_rdo/tests/test_mode_config.cpp|golden|yes||enc_mode_config.c
 src/l16_rdo/tests/test_rate_est.cpp|runtime-parse|yes|
 src/l17_inter/tests/test_blend.cpp|runtime-parse|yes|
 src/l17_inter/tests/test_enc_prediction.cpp|runtime-parse|yes|
@@ -75,27 +75,27 @@ src/l18_picmgmt/tests/test_srm.cpp|self|yes|
 src/l18_picmgmt/tests/test_srm2.cpp|self|yes|
 src/l2_gpurt/tests/test_gpurt.cpp|self|yes|
 src/l3_transforms/tests/test_a1r_tails.cpp|runtime-parse|yes|
-src/l3_transforms/tests/test_transform.cpp|golden|yes|
+src/l3_transforms/tests/test_transform.cpp|golden|yes||transforms.c;inv_transforms.c
 src/l3_transforms/tests/test_transform_hbd.cpp|runtime-parse|yes|
-src/l3_transforms/tests/test_txshapes.cpp|golden|yes|
-src/l4_intra/tests/test_intra.cpp|golden|yes|
+src/l3_transforms/tests/test_txshapes.cpp|golden|yes||transforms.c;inv_transforms.c
+src/l4_intra/tests/test_intra.cpp|golden|yes||intra_prediction.c;enc_intra_prediction.c
 src/l5_motion/tests/test_amvp.cpp|self|yes|
 src/l5_motion/tests/test_me_drivers.cpp|self|yes|
-src/l5_motion/tests/test_motion.cpp|golden|yes|
+src/l5_motion/tests/test_motion.cpp|golden|yes||compute_sad_c.c;sad_av1.c
 src/l5_motion/tests/test_motion_search.cpp|self|yes|
 src/l6_pipeline/tests/test_coding_loop_driver.cpp|runtime-parse|yes|
 src/l6_pipeline/tests/test_coding_loop_helpers.cpp|self|yes|
-src/l6_pipeline/tests/test_fs3_emission.cpp|golden|yes|
+src/l6_pipeline/tests/test_fs3_emission.cpp|golden|yes||entropy_coding.c;bitstream_unit.c
 src/l6_pipeline/tests/test_md_core.cpp|runtime-parse|yes|
 src/l6_pipeline/tests/test_pd_helpers.cpp|runtime-parse|yes|
 src/l6_pipeline/tests/test_picops.cpp|self|yes|
-src/l6_pipeline/tests/test_pipeline.cpp|golden|yes|
+src/l6_pipeline/tests/test_pipeline.cpp|golden|yes||product_coding_loop.c;entropy_coding.c
 src/l6_pipeline/tests/test_src_ops.cpp|runtime-parse|yes|
-src/l7_entropy/tests/test_entropy.cpp|golden|yes|
+src/l7_entropy/tests/test_entropy.cpp|golden|yes||entropy_coding.c;cabac_context_model.c
 src/l7_entropy/tests/test_header_symbols.cpp|runtime-parse|yes|
 src/l7_entropy/tests/test_inter_symbols.cpp|self|yes|
-src/l8_bitstream/tests/test_bitstream.cpp|golden|yes|
-src/l8_bitstream/tests/test_packet_helpers.cpp|committed|yes|
+src/l8_bitstream/tests/test_bitstream.cpp|golden|yes||packetization_process.c;entropy_coding.c
+src/l8_bitstream/tests/test_packet_helpers.cpp|committed|yes||packetization_process.c;bitstream_unit.c
 src/l9_analysis/tests/test_downsample_filtering.cpp|runtime-parse|yes|
 src/l9_analysis/tests/test_fft1d.cpp|runtime-parse|yes|
 src/l9_analysis/tests/test_fft2d.cpp|runtime-parse|yes|
@@ -109,6 +109,6 @@ src/l9_analysis/tests/test_subpel.cpp|runtime-parse|yes|
 src/l9_analysis/tests/test_temporal.cpp|self|yes|
 src/l9_analysis/tests/test_temporal_driver.cpp|runtime-parse|yes|
 src/l9_analysis/tests/test_variance.cpp|runtime-parse|yes|
-src/l15_rc/tests/test_rc_golden.cpp|golden|yes|G1: 1,365 cases from compiled SVT C (expected_rc.txt)
-src/l16_rdo/tests/test_rdo_golden.cpp|golden|yes|G2: 5,111 cases from compiled SVT C (expected_rdo.txt)
-src/l6_pipeline/tests/test_md_core_golden.cpp|golden|yes|G3: 288 cases from compiled SVT C (expected_mdcore.txt)
+src/l15_rc/tests/test_rc_golden.cpp|golden|yes|G1: 1,365 cases from compiled SVT C (expected_rc.txt)|rc_process.c;rc_vbr_cbr.c;rc_rtc_cbr.c;rc_crf_cqp.c;rc_aq.c;pass2_strategy.c
+src/l16_rdo/tests/test_rdo_golden.cpp|golden|yes|G2: 5,111 cases from compiled SVT C (expected_rdo.txt)|md_rate_estimation.c;enc_mode_config.c
+src/l6_pipeline/tests/test_md_core_golden.cpp|golden|yes|G3: 288 cases from compiled SVT C (expected_mdcore.txt)|product_coding_loop.c;rd_cost.c;full_loop.c

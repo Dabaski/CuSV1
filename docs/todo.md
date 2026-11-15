@@ -2836,6 +2836,17 @@ A0. SLICE-LEVEL STATE (the live register)
 |    line-share is a citation-heuristic estimate; the host-only areas are
 |    not wired; one ASan restoration-test fixture OOB is open (the cdef
 |    and grain fixture OOBs found in the same pass were fixed).
+|  - [ ] **PRE-70% GATE (2026-11-15) - the 70% milestone is BLOCKED on the
+|    remaining test-quality fixes.** `docs/pre_70_gate_2026-11-15.md` is the
+|    evidence: A3 (17,738 lines), A6 (13,928), A8 (10,600), A10 (9,662),
+|    A11 (12,028), A12 (1,612) and A13 (5,357) are at ZERO independent
+|    lines; a 70% campaign would add ~15,673 covered lines in the same
+|    self-authored style and lower the independent share. The gate:
+|    (1) fix the open ASan restoration-test fixture OOB (l10 ASan clean);
+|    (2) add independent compiled-SVT goldens for A3/A6/A8/A11 (each
+|    non-zero in line_independence.ps1); (3) make the line-share a
+|    per-slice register, not a per-test-file heuristic; (4) re-measure the
+|    gate state. Do not start the 70% campaign until these land.
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)

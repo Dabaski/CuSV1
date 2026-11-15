@@ -365,6 +365,17 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   mutations, 28 survivors fixed). See
   `docs/remediation_2026-11-15.md`. The coverage number is not to be quoted
   without these two.
+- **PRE-70% GATE (2026-11-15): the 70% milestone is GATED on the remaining
+  test-quality fixes.** `docs/pre_70_gate_2026-11-15.md` records the
+  evidence: A3 (17,738 lines), A6 (13,928), A8 (10,600), A10 (9,662), A11
+  (12,028), A12 (1,612) and A13 (5,357) are at ZERO independent lines, and a
+  70% campaign would add ~15,673 covered lines in the same self-authored
+  style, lowering the independent share. The gate requires, before 70%:
+  (1) the open ASan restoration-test fixture OOB fixed (l10 ASan clean);
+  (2) independent compiled-SVT goldens for A3/A6/A8/A11 (each non-zero in
+  `line_independence.ps1`); (3) the line-share made a per-slice register,
+  not a per-test-file heuristic; (4) a re-measured gate state. Do not start
+  the 70% campaign until these land.
 - **ctest: 19/19 passed, 0 failed, 301.26 s** (re-measured 2026-11-14 on
   the campaign-close tree; the 56.7% close recorded 293.85 s, a
   doc-currency re-run 277.88 s, the 45.8% close 274.92 s and the
