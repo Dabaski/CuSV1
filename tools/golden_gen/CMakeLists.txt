@@ -58,3 +58,21 @@ if(MSVC)
   target_compile_options(golden_mdcore PRIVATE /GS-)
   target_include_directories(golden_mdcore PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
+
+# G4a: the A3 motion-search independent oracle (main_a3m.c includes
+# svt_a3m_gen.c, the verbatim SVT extracts from extract_a3m.ps1). stdout =
+# expected_a3m.txt, replayed against the port by
+# src/l5_motion/tests/test_motion_golden.cpp.
+add_executable(golden_a3m main_a3m.c)
+target_include_directories(golden_a3m PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# G4b: the A3 warp/RANSAC/inter-pure independent oracle (main_a3w.c includes
+# svt_a3w_gen.c, the verbatim SVT extracts from extract_a3w.ps1). stdout =
+# expected_a3w.txt, replayed against the port by
+# src/l17_inter/tests/test_inter_golden.cpp. /GS- per the golden_rdo
+# precedent (the extracted bodies are not read back past their own writes).
+if(MSVC)
+  add_executable(golden_a3w main_a3w.c)
+  target_compile_options(golden_a3w PRIVATE /GS-)
+  target_include_directories(golden_a3w PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
