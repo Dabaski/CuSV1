@@ -1,0 +1,61 @@
+# Mutation audit l0-l5 (M3, branch cov_m3_core)
+# Format: test_file|port_file|mutation|killed|notes
+# Each mutation applied to the port source, built, run, then reverted.
+# The tree at commit time carries no mutation (verified: git diff shows only
+# the strengthened test files). Rows marked FIXED follow the l15_l18
+# precedent: first row = the pre-fix result, second row = the re-run with the
+# added discriminating fixture.
+src/l0_core/tests/test_core.cpp|src/l0_core/core.h|blockWidth 4 << -> 2 <<|killed|blockWidth 4x4/8x8 CHECKs fail (2 vs 4, 4 vs 8)
+src/l0_core/tests/test_core.cpp|src/l0_core/core.h|blockHeight 4 << -> 4 *|killed|blockHeight 8x8 == 8 fails (4 * 1 = 4)
+src/l0_core/tests/test_core.cpp|src/l0_core/core.h|planeCount 3 -> 2|killed|planeCount == 3 fails
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|stride width_ + 2 * padding_ -> width_ + padding_|killed|stride == 16 fails (12)
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|at() drops the (y + padding_) row offset|survived|existing tests never touch negative-y rows; read and write share the mutated map so every round-trip passes
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|at() drops the (y + padding_) row offset|killed|FIXED: added full-padded-region round-trip fixture (y in [-4, 7]); y = -1 maps to a negative index -> heap corruption 0xC0000374
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|at() drops the (x + padding_) col offset|killed|same fixture: x = -4 at row 0 maps negative -> SIGSEGV (killed by the P-M2 fix's fixture)
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|ctor data_ height + 2 * padding -> height + padding|survived|64-byte overrun lands in heap slack; reads stay self-consistent, no CHECK can fail
+src/l1_pixels/tests/test_pixels.cpp|src/l1_pixels/pixels.h|ctor data_ height + 2 * padding -> height + padding|killed|FIXED: added large-padding-geometry fixture (Plane(1, 1, 4095), full padded region); the bottom-padding rows start ~33 MB past the mutated allocation -> heap corruption
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|ptxEntryNames marker ".entry " -> ".entr "|killed|entry list empty: size == 1 fails and at(0) throws
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|ptxEntryNames substr end - pos -> end - pos + 1 (name keeps the '(')|killed|cuModuleGetFunction CUresult 500 on "add("; kill rides the GPU test (device present on this machine)
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|compileToPtx drops the --gpu-architecture option|survived|nvrtc default arch compiles the fixtures fine; the arch parameter was never validated
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|compileToPtx drops the --gpu-architecture option|killed|FIXED: added compute_99-rejection fixture (invalid arch -> nullopt); the option-less default arch still compiles so CHECK_FALSE fails
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|DeviceBuffer::uploadFrom cuMemcpyHtoD -> cuMemcpyDtoH|killed|outData[3] == 5 fails (device buffer never receives the input)
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|Kernel::launch swaps gridX and blockX|survived|1D coverage is invariant under any grid x block factorization of the same thread count (i = bx*blockDim + tx covers [0, gx*bx) identically)
+src/l2_gpurt/tests/test_gpurt.cpp|src/l2_gpurt/gpurt.cpp|Kernel::launch swaps gridX and blockX|killed|FIXED: added launch-probe fixture (kernel writes blockDim.x * 100 + blockIdx.x at b[threadIdx.x]); the swap leaves out[1] unwritten (0 vs 200)
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|kCospi13[16] 7568 -> 7567|killed|cospi13(16) direct CHECK + the gpu-vs-host vectors downstream
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|roundShift drops the rounding addend|killed|roundShift(96784, 13) == 12 fails (11) + dozens of golden vectors and the hbd/txshapes binaries
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|fdct4B bf1[1] input[1] + input[2] -> input[1] - input[2]|killed|fdct4 golden outputs fail
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|quantizeFpN threshold absCoeff << (1 + logScale) -> << logScale|killed|the log_scale-1 32x32 gate vectors fail (threshold halved at log_scale 1)
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|defaultScan4x4 incr (d & 1) -> 1 (all diagonals r-increasing)|survived|scan4 was never directly pinned (scans 8/16/32/64 have spot checks); the quantize gate vectors index qcoeff by raster rc and the fixtures' nonzero set keeps its max scan position under the permutation, so eob is unchanged
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|defaultScan4x4 incr (d & 1) -> 1 (all diagonals r-increasing)|killed|FIXED: added qscan4 full-16-entry spot check {0,1,4,8,5,2,3,6,9,12,13,10,7,11,14,15}; scanOk fails
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|buildQuantTables roundFp (64 * quantQtx) >> 7 -> >> 6|killed|qtab_q100 table pin + the quantize gate vectors fail
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|invertQuant *shift = 1 << (16 - l) -> 1 << (15 - l)|killed|quantShift pins in qtab_q100 fail
+src/l3_transforms/tests/test_transform.cpp|src/l3_transforms/transform.cpp|kIntraModeToTxType[5] (D117) ADST_DCT -> DCT_ADST|killed|the 13-entry intraUvTxType LUT enumeration fails
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|uv2y UV_CFL_PRED fold DC_PRED -> V_PRED|killed|the 16-entry uv2y golden vector fails at index 13
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|edgeFilterStrength 24-band d >= 16 -> 2 becomes d >= 12 -> 2|survived|the band (blk_wh in (16, 24]) has no direct fixture; the only direct probe is (4,4,56,0) and no builder fixture uses a 24-px geometry
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|edgeFilterStrength 24-band d >= 16 -> 2 becomes d >= 12 -> 2|killed|FIXED: added 24-band boundary fixtures (16,8,7/8/12/16/32,0) == 0/1/1/2/3; the exactly-12 probe fails
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|useIntraEdgeUpsample d >= 40 -> d >= 39|survived|the only d = 39 probe is (16,16,39,0), where both branches return 0; a lowered bound flips only small-block probes
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|useIntraEdgeUpsample d >= 40 -> d >= 39|killed|FIXED: added (4,4,39,0) == 1 boundary; the mutated bound returns 0 there
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|filterIntraEdge kernel[0] row {0,4,8,4,0} -> {0,4,8,4,1}|killed|the direct fixture p[4] == 48 fails
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|drZ1 maxBaseX drops << upsampleAbove|killed|the gpu==host upsampled-edge test fails (the host drZ1 is the reference side)
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|getDy drIntraDerivative[angle - 90] -> [angle - 89]|killed|getDy(157) == 27 fails
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|smoothPredict log2Scale 1 + 8 -> 1 + 7|killed|the four-edge weight fixture dst[0] == 8 fails
+src/l4_intra/tests/test_intra.cpp|src/l4_intra/intra.cpp|getScaledLumaQ0 rounding (x + 32) >> 6 -> (x + 16) >> 5|killed|cflPredictLbd pins dst[0] == 104 / dst[1] == 96 fail
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|clampMv clamps x with the row bounds and y with the col bounds|killed|all four clamp CHECKs fail
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|integerMvPrecision x += 3 -> += 4|killed|the tie-toward-zero pins (4 -> 0, -5 -> -8) fail
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|getMvProjection clamp_min kMvLow + 1 -> kMvLow|survived|only the UPPER clamp (16383) was probed; the lower clamp -16383 had no fixture
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|getMvProjection clamp_min kMvLow + 1 -> kMvLow|killed|FIXED: added the lower-clamp probe (ref -8000, num 31, den 3 -> -16383); the mutated clamp returns -16384
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|convertToTransPrec non-hp * 2 -> * 4|killed|the reference-shift pins (8192 -> 2/-2) fail
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|addRefMvCandidate dedup weight += weight * len -> =|killed|the dedup-accumulate pin stack[0].weight == 16 fails
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|scanRowMbmi default weight = 2 -> = 1|killed|the n8w8-band max() takes the default in, so the fixture's stack[0].weight == 4 fails (2)
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|sortMvpTable bubble < -> <=|killed|the stable-order pins (equal weights keep insertion order) fail
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|getRelativeDist drops the -(diff & m) sign fold|killed|getRelativeDist(oh, 2, 5) == -3 fails
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|isDvValid SB delay src_sb64 >= active - delay -> >|survived|the boundary src_sb64 == active_sb64 - 4 was not probed (the fixture's delay case sits at 9 vs 4)
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|isDvValid SB delay src_sb64 >= active - delay -> >|killed|FIXED: added the boundary probe (dy = -520 puts src_sb64 at exactly active - 4, still rejected); the > gate accepts it
+src/l5_motion/tests/test_amvp.cpp|src/l5_motion/amvp.cpp|gmGetMotionVectorEnc TRANSLATION unswaps the wmmat read|killed|the spec's accidentally-reversed assignment pin (y from wmmat[0]) fails
+# Totals: 34 mutations run. 25 killed by the existing tests. 9 survived; all 9
+# fixed by strengthening the test (5 test files, 9 added fixtures/probes).
+# 0 survivors remain. No pure equivalence survived: the two nearest cases are
+# recorded with their observability analysis (the l1_pixels indexing
+# mutations are only observable through OOB faults because at() read and
+# write share one map; the Kernel::launch grid/block swap is coverage-invariant
+# for any 1D factorization, made observable by probing blockDim/gridDim).
