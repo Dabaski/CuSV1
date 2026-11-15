@@ -76,3 +76,10 @@ if(MSVC)
   target_compile_options(golden_a3w PRIVATE /GS-)
   target_include_directories(golden_a3w PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
+
+# G6b: the A8 deblocking (8-bit) + CDEF kernel oracle (main_a8.c includes
+# svt_a8_gen.c, the verbatim SVT extracts from extract_a8.ps1). stdout =
+# expected_a8.txt, replayed against the port by
+# src/l10_filters/tests/test_filters_golden.cpp.
+add_executable(golden_a8 main_a8.c)
+target_include_directories(golden_a8 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
