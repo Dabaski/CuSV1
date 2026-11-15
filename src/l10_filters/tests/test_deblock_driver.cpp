@@ -66,6 +66,17 @@ TEST_CASE("setupPredPlane pulls the odd-mi chroma origin back one mi unit") {
     CHECK(dst.buf == src + 4 * 80 + 4);
 }
 
+// M5 mutation-audit fixture: the odd-mi gate is the LOW bit (mi_row & 0x01,
+// deblocking_filter.c:115-116). An even mi unit must NOT step back; an
+    // (mi_row & 0x03) mask would pull mi_row 2 back to 1 and halve the offset.
+TEST_CASE("setupPredPlane an even mi unit (bit 1 set, bit 0 clear) does not step back") {
+    std::uint8_t src[80 * 80] = {};
+    l10_filters::deblock::DeblockPlane dst{};
+    l10_filters::deblock::setupPredPlane(&dst, 0 /* BLOCK_4X4 */, src, 32, 32, 80, 2, 2, 1, 1, false);
+    // No adjustment: y = (4*2)>>1 = 4, x = (4*2)>>1 = 4.
+    CHECK(dst.buf == src + 4 * 80 + 4);
+}
+
 TEST_CASE("setupDstPlanes fills the three planes from the threaded frame") {
     // deblocking_filter.c:145-193: plane 0 gets the full unpadded dims and
     // buffer; planes 1/2 get the >>1 dims and their own buffers, each at

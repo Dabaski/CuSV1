@@ -414,6 +414,58 @@ TEST_CASE("wienerFilterStripeHighbd round-up slices vs 2-stage oracle bd 10") {
         CHECK(dp[stripeHeight * dstStride + c] == 0xBEEF);
 }
 
+// M5 mutation-audit fixture: the round-up slice rule (restoration.c:993-:1007)
+// rounds the LAST slice's remainder UP to a multiple of 16, and with
+// procunit 16 the min() lets that 16 through. stripeWidth 20: the last
+// slice j=16 has remainder 4 -> w = (4+15)&~15 = 16, so dst cols 24..31
+// are FILTERED. A round-to-8 rule would slice w = 8 and leave them poison
+// (the min() clamp hides the rule whenever procunit <= 8, which the
+// procunit-8 fixture above cannot discriminate).
+TEST_CASE("wienerFilterStripeHighbd round-up with procunit 16: the last narrow slice rounds to 16") {
+    namespace R = l10_filters::restoration;
+    const std::int32_t stripeWidth = 20, stripeHeight = 4, procunit = 16, bd = 10;
+    const std::int32_t s = 40;
+    std::vector<std::uint16_t> src(16 * s + 4, 0xBEEF);
+    std::uint16_t* sp = src.data() + 3 * s + 6;
+    for (std::int32_t r = -3; r < stripeHeight + 8; ++r)
+        for (std::int32_t c = -6; c < 28; ++c)
+            sp[r * s + c] = static_cast<std::uint16_t>((37 + 5 * r + 3 * c) % 900);
+    const std::int32_t dstStride = 32;
+    std::vector<std::uint16_t> dst(16 * dstStride + 4, 0xBEEF);
+    std::uint16_t* dp = dst.data() + 3 * dstStride;
+    std::vector<std::int32_t> tmpbuf(2 * R::restorationUnitpelsMax, 0x7ABCDEF0);
+
+    alignas(16) R::WienerInfo wi{};
+    const std::int16_t taps[8] = {3, -7, 15, -22, 15, -7, 3, 0};
+    for (std::int32_t k = 0; k < 8; ++k) {
+        wi.vfilter[k] = taps[k];
+        wi.hfilter[k] = taps[k];
+    }
+    R::RestorationUnitInfo rui{};
+    rui.restoration_type = R::RESTORE_WIENER;
+    rui.wiener_info = wi;
+
+    R::wienerFilterStripeHighbd(&rui, stripeWidth, stripeHeight, procunit,
+        reinterpret_cast<const std::uint8_t*>(sp), s, reinterpret_cast<std::uint8_t*>(dp), dstStride,
+        tmpbuf.data(), bd, &highbdWienerConvolveOracle);
+
+    // the last slice j=16: remainder 4 rounds UP to 16 -> col 31 is filtered
+    for (std::int32_t r = 0; r < stripeHeight; ++r)
+        CHECK(dp[r * dstStride + 31] != 0xBEEF);
+    // and the full port-vs-oracle agreement over BOTH 16-wide slices
+    const convolve::ConvolveParams cp = convolve::getConvParamsWiener(bd);
+    for (std::int32_t j = 0; j < stripeWidth; j += procunit) {
+        const std::int32_t w = (procunit < ((stripeWidth - j + 15) & ~15)) ? procunit : (stripeWidth - j + 15) & ~15;
+        std::vector<std::uint16_t> want((stripeHeight + 3) * dstStride + 4, 0xBEEF);
+        std::uint16_t* wp = want.data() + 3 * dstStride;
+        highbdWienerConvolveOracle(reinterpret_cast<const std::uint8_t*>(sp + j), s,
+            reinterpret_cast<std::uint8_t*>(wp), dstStride, wi.hfilter, wi.vfilter, w, stripeHeight, &cp, bd);
+        for (std::int32_t r = 0; r < stripeHeight; ++r)
+            for (std::int32_t c = 0; c < w; ++c)
+                CHECK(dp[r * dstStride + j + c] == wp[r * dstStride + c]);
+    }
+}
+
 // sgrproj_filter_stripe_highbd (restoration.c:1010-:1029): the PLAIN-MIN
 // slice width rule - for stripe_width 20 / procunit 8 the slices are
 // j = 0/8/16 at w = 8/8/4, so dst columns 20..23 STAY poison (the plain-min
