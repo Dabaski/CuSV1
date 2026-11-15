@@ -2536,6 +2536,58 @@ TEST_CASE("l6 mdc invTransformReconWrapper forces the eob when r != w") {
     CHECK(mdc::av1GetMaxEob(entropy::TX_8X8) == 64);
     CHECK(mdc::av1GetMaxEob(entropy::TX_64X64) == 1024);
     CHECK(mdc::av1GetMaxEob(entropy::TX_16X64) == 512);
+
+    // Mutation-audit discriminators. The forced-eob rule is only observable
+    // at TX_4X4 LOSSLESS - there eob > 1 vs eob <= 1 selects iwht4x4_16 vs
+    // iwht4x4_1, and iwht4x4_1 ignores every coefficient but in[0]; at every
+    // other size the staging inverse consumes eob not at all (equivalence,
+    // recorded in tools/mutation_l6_l9.txt).
+    // (a) r != w, TX_4X4 lossless, eob 1, AC present: the forced max eob
+    // (16) runs the full WHT - equals the staging twin at that eob.
+    std::vector<std::int32_t> coeffAc(16, 0);
+    coeffAc[0] = 100;
+    coeffAc[1] = 40;
+    std::vector<std::uint8_t> predAc(16, 0), reconAc(16, 0);
+    mdc::invTransformReconWrapper(coeffAc.data(), 0, predAc.data(), 0, 4, reconAc.data(), 0, 4,
+                                  false, entropy::TX_4X4, entropy::DCT_DCT, 1, true);
+    std::vector<std::uint8_t> wantAc(16, 0);
+    std::vector<std::int32_t> dq4(16, 0);
+    std::memcpy(dq4.data(), coeffAc.data(), sizeof(std::int32_t) * 16);
+    transforms::TxfmParamHb pF{};
+    pF.txType = transforms::TxType::DCT_DCT;
+    pF.txSize = transforms::TxSize::TX_4X4;
+    pF.eob = mdc::av1GetMaxEob(entropy::TX_4X4);
+    pF.lossless = 1;
+    pF.bd = 8;
+    pF.isHbd = 1;
+    transforms::invTxfmAddStagingHb(dq4.data(), predAc.data(), 4, wantAc.data(), 4, pF);
+    int acDiff = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (reconAc[i] != wantAc[i]) ++acDiff;
+    }
+    CHECK(acDiff == 0);
+    CHECK(mdc::av1GetMaxEob(entropy::TX_4X4) == 16);
+    // (b) r == w does NOT force the eob: the in-place path with eob 1 must
+    // match a staging twin run at the SAME eob 1 (an inverted condition
+    // would force the max eob and take the full-WHT branch).
+    std::vector<std::uint8_t> bufInPlace(16, 0), wantInPlace(16, 0);
+    mdc::invTransformReconWrapper(coeffAc.data(), 0, bufInPlace.data(), 0, 4,
+                                  bufInPlace.data(), 0, 4, false, entropy::TX_4X4,
+                                  entropy::DCT_DCT, 1, true);
+    transforms::TxfmParamHb p1{};
+    p1.txType = transforms::TxType::DCT_DCT;
+    p1.txSize = transforms::TxSize::TX_4X4;
+    p1.eob = 1;
+    p1.lossless = 1;
+    p1.bd = 8;
+    p1.isHbd = 1;
+    std::vector<std::uint8_t> zeroInPlace(16, 0);
+    transforms::invTxfmAddStagingHb(dq4.data(), zeroInPlace.data(), 4, wantInPlace.data(), 4, p1);
+    int inPlaceDiff = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (bufInPlace[i] != wantInPlace[i]) ++inPlaceDiff;
+    }
+    CHECK(inPlaceDiff == 0);
 }
 
 // trip 24: av1_perform_inverse_transform_recon_luma (product_coding_loop.c
