@@ -83,3 +83,10 @@ endif()
 # src/l10_filters/tests/test_filters_golden.cpp.
 add_executable(golden_a8 main_a8.c)
 target_include_directories(golden_a8 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# G-A11: the analysis-surface independent oracle (main_a11.c includes
+# svt_a11_gen.c, the verbatim SVT extracts from extract_a11.ps1). stdout =
+# expected_a11.txt, replayed against the port by
+# src/l9_analysis/tests/test_analysis_golden.cpp +
+# src/l11_resize/tests/test_resize_golden.cpp.
+add_executable(golden_a11 main_a11.c)
+target_include_directories(golden_a11 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

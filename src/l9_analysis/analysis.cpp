@@ -559,7 +559,18 @@ ScClasses isScreenContent(const std::uint8_t* y, std::uint32_t yStride,
 
                 if (isValidPaletteNbColors(src, static_cast<int>(yStride), blkH, blkW, colorThresh)) {
                     ++counts1;
-                    const int var = static_cast<int>(getSbyPerpixelVariance8x8(src, static_cast<int>(yStride)));
+                    // THE REFERENCE'S OWN QUIRK (pic_analysis_process.c:1366,
+                    // :1417): fn_ptr is captured ONCE as
+                    // &svt_aom_mefn_ptr[BLOCK_16X16] BEFORE both loops, so the
+                    // 8x8 pass computes the 16x16 VARIANCE (a 16x16 window at
+                    // the 8x8 block position - the callers' buffers carry the
+                    // border rows/cols this reads into) rounded by the 8x8
+                    // shift (eb_num_pels_log2_lookup[BLOCK_8X8] = 6). The
+                    // first draft called the 8x8 variance here - the
+                    // independent compiled-SVT golden (expected_a11.txt issc
+                    // lines) caught the divergence.
+                    std::uint32_t sse;
+                    const int var = static_cast<int>((variance16x16(src, static_cast<int>(yStride), &sse) + 32) >> 6);
                     if (var > varThresh) {
                         ++counts2;
                     }
