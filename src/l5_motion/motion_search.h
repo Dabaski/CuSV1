@@ -102,12 +102,14 @@ struct SearchCtx {
 // ---------------------------------------------------------------------------
 
 // The EbPictureBufferDesc consumed surface (the y plane only - every ported
-// span reads y_buffer / y_stride and check_00_center adds width / height).
+// span reads y_buffer / y_stride and check_00_center adds width / height;
+// the HME level kernels add border, pic_buffer_desc.h:92 uint16_t).
 struct RefPic {
     const std::uint8_t* yBuffer;
     std::uint32_t yStride;
     std::uint32_t width;
     std::uint32_t height;
+    std::uint16_t border;
 };
 
 // SearchArea / SearchAreaMinMax / SearchInfo / SearchResults
@@ -166,6 +168,16 @@ constexpr int kMaxSb64PuCountWo16x16 = 5;
 // motion_estimation.h:63 MAX_SAD_VALUE.
 constexpr std::uint32_t kMaxSadValue = 128u * 128u * 255u;
 
+
+// A3F D4 (pcs.h:52-:57 EbDownScaledBufDescPtrArray): the ME reference
+// triplet per (list, ref) - the ME level 0/1/2 planes plus the reference's
+// picture number for the dist derivation.
+struct MeDsRef {
+    RefPic picture;
+    RefPic quarterPicture;
+    RefPic sixteenthPicture;
+    std::uint64_t pictureNumber;
+};
 // The consumed MeContext surface (me_context.h:331-:493 window). Every
 // ported span's reads/writes; the huge MeContext shrinks to this.
 struct MeCtx {
@@ -176,10 +188,58 @@ struct MeCtx {
     std::uint32_t meStaticB64Th;
     std::uint32_t b64Width;
     std::uint32_t b64Height;
+    // A3F D1 (me_context.h:367-:387 window): the per-(list,ref) search-tree
+    // pointers + scratch the open-loop search-point walkers consume.
+    std::uint32_t* pBestSad8x8;
+    std::uint32_t* pBestSad16x16;
+    std::uint32_t* pBestSad32x32;
+    std::uint32_t* pBestSad64x64;
+    std::uint32_t* pBestMv8x8;
+    std::uint32_t* pBestMv16x16;
+    std::uint32_t* pBestMv32x32;
+    std::uint32_t* pBestMv64x64;
+    std::uint32_t pSad32x32[4];
+    std::uint32_t pSad16x16[16];
+    std::uint32_t pSad8x8[64];
+    std::uint32_t pEightSad32x32[4][8];
+    std::uint32_t pEightSad16x16[16][8];
+    std::uint32_t pEightSad8x8[64][8];
+    // me_context.h:352/:366/:389: the ME_FILTER_TAP-offset base + stride of
+    // the integer-resolution search plane, and SUB_SAD_SEARCH(0) /
+    // FULL_SAD_SEARCH(1) (definitions.h:1805-:1806).
+    std::uint8_t meSearchMethod;
+    std::uint32_t interpolatedFullStride[kMaxNumOfRefPicList][kMaxRefIdx];
+    const std::uint8_t* integerBufferPtr[kMaxNumOfRefPicList][kMaxRefIdx];
+    // A3F D2 (me_context.h:362-:365, :388): the sixteenth-resolution b64
+    // source twin and the HME search method (FULL_SAD_SEARCH=1 /
+    // SUB_SAD_SEARCH=0, definitions.h:1805-:1806).
+    std::uint8_t* sixteenthB64Buffer;
+    std::uint32_t sixteenthB64BufferStride;
+    std::uint8_t hmeSearchMethod;
+    // A3F D3 (me_context.h:362-:363, :408-:409): the quarter-resolution b64
+    // source twin and the per-level HME search areas.
+    std::uint8_t* quarterB64Buffer;
+    std::uint32_t quarterB64BufferStride;
+    SearchArea hmeL1Sa;
+    SearchArea hmeL2Sa;
     // check_prehme_early_exit
     std::uint32_t zzSad[kMaxNumOfRefPicList][kRefListMaxDepth];
     SearchInfo prehmeData[kMaxNumOfRefPicList][kMaxRefIdx][2];
     std::uint8_t prehmeL1EarlyExit;  // prehme_ctrl.l1_early_exit
+    // A3F D4 (me_context.h:323-:328 PreHmeCtrls.skip_search_line): 1 skips
+    // every other search region line in the pre-HME sweep.
+    std::uint8_t prehmeSkipSearchLine;
+    // A3F D5 (me_context.h:324-:325 PreHmeCtrls.enable + prehme_sa_cfg,
+    // :440 temporal_layer_index, :270-:271 the phme prune thresholds).
+    std::uint8_t prehmeEnable;
+    SearchAreaMinMax prehmeSaCfg[2];
+    std::uint8_t temporalLayerIndex;
+    std::uint32_t phmeSadTh;
+    std::uint16_t phmeSadPct;
+    // A3F D6 (me_context.h:483): the previous-stage early-exit threshold.
+    std::uint32_t prevMeStageBasedExitTh;
+    // A3F D4: the me_ds_ref_array (me_context.h:443), per (list, ref).
+    MeDsRef meDsRefArray[kMaxNumOfRefPicList][kRefListMaxDepth];
     // me_prune_ref / hme_prune_ref_and_adjust_sr / the construct family
     std::uint8_t numOfListToSearch;
     std::uint8_t numOfRefPicToSearch[kMaxNumOfRefPicList];
@@ -210,10 +270,47 @@ struct MeCtx {
     std::uint64_t hmeLevel0Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t xHmeLevel1SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t yHmeLevel1SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
+    // A3F D7 (me_context.h:425-:426, :431-:432): the Level-1/2 SAD grids.
+    std::uint64_t hmeLevel1Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
+    std::uint64_t hmeLevel2Sad[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t xHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::int16_t yHmeLevel2SearchCenter[kMaxNumOfRefPicList][kMaxRefIdx][2][2];
     std::uint8_t performedPhme[kMaxNumOfRefPicList][kRefListMaxDepth][2];
     bool enableHmeFlag;
+    // A3F D10 (me_context.h:289-:302 Me8x8VarCtrls, :339-:347
+    // MvBasedSearchAdj, :401 me_sa, :468 sc_class_me_boost, :442 is_ref).
+    struct Me8x8VarCtrls {
+        std::uint8_t enabled;
+        std::uint32_t meSrDiv4Th;
+        std::uint32_t meSrDiv2Th;
+        std::uint32_t meSrMult2Th;
+    };
+    struct MvBasedSearchAdj {
+        bool enabled;
+        bool nearestRefOnly;
+        std::uint16_t mvSizeTh;
+        std::uint16_t saMultiplier;
+    };
+    Me8x8VarCtrls me8x8VarCtrls;
+    MvBasedSearchAdj mvBasedSaAdj;
+    SearchAreaMinMax meSa;
+    std::uint8_t scClassMeBoost;
+    bool isRef;
+    // A3F D9 (me_context.h:268-:269, :477-:479): the zz prune thresholds,
+    // the safe-limit threshold and the TF h/v motion counters.
+    std::uint32_t zzSadTh;
+    std::uint16_t zzSadPct;
+    std::uint32_t meSafeLimitZzTh;
+    std::uint32_t tfTotVertBlks;
+    std::uint32_t tfTotHorzBlks;
+    // A3F D8 (me_context.h:390-:393, :399-:400): the per-level HME enable
+    // flags and the best-(list, ref) pick set_final_search_centre_sb
+    // writes.
+    bool enableHmeLevel0Flag;
+    bool enableHmeLevel1Flag;
+    bool enableHmeLevel2Flag;
+    std::uint8_t bestListIdx;
+    std::uint8_t bestRefIdx;
     int meType;  // EbMeType; kMeMctf = 1
     // construct_me_candidate_array
     std::int32_t pruneMeCandidatesTh;
@@ -221,6 +318,7 @@ struct MeCtx {
     // me_static_b64_bypass: me_ds_ref_array[0][0].picture_ptr threaded
     RefPic dsRef00;
 };
+
 
 // B64Geom (pcs.h:406-:412, verbatim).
 struct B64Geom {
