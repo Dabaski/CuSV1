@@ -85,6 +85,10 @@ TEST_CASE("copyFrameBufferOverlay 8-bit row walk copies the cropped region") {
         }
     }
     CHECK(dst.arena[4160 + 19 * dst.desc.uStride + 30] == 0xEE);
+    // The first row beyond the copied chroma region stays untouched (row 20
+    // discriminates a loop bound of lumaHeight instead of lumaHeight >> 1).
+    CHECK(dst.arena[4160 + 20 * dst.desc.uStride + 0] == 0xEE);
+    CHECK(dst.arena[6208 + 20 * dst.desc.vStride + 0] == 0xEE);
 }
 
 // The 16-bit packed path (:514-:557): the whole-buffer memcpys with the
