@@ -81,6 +81,7 @@ foreach ($raw in [IO.File]::ReadAllLines($areasFile)) {
         Covered = [double]$p[2].Trim()
         Why     = $p[3].Trim()
         Globs   = $globs
+        Wired   = if ($p.Count -ge 6) { [int]$p[5].Trim() } else { 0 }
         Files   = New-Object System.Collections.ArrayList
     })
 }
@@ -127,6 +128,7 @@ foreach ($a in $areas) {
     [void]$rows.Add([PSCustomObject]@{
         Id = $a.Id; Name = $a.Name; Files = $a.Files.Count; Lines = $loc
         Covered = $a.Covered; Points = [math]::Round($loc * $a.Covered, 0)
+        Wired = $a.Wired
     })
 }
 
@@ -151,6 +153,8 @@ foreach ($f in $surface) { $totalLines += Count-NonBlank $f.Full }
 
 $coveredTotal = ($rows | Measure-Object -Property Points -Sum).Sum
 $pct = if ($totalLines -gt 0) { 100.0 * $coveredTotal / $totalLines } else { 0 }
+$wiredCovered = ($rows | Where-Object { $_.Wired -eq 1 } | Measure-Object -Property Points -Sum).Sum
+$wiredPct = if ($coveredTotal -gt 0) { 100.0 * $wiredCovered / $coveredTotal } else { 0 }
 
 # ------------------------------------------------------------------- report
 $bar = '=============================================================================='
@@ -194,7 +198,14 @@ $bar.Substring(0, 78)
 $bar
 ''
 'PORTABLE-C COVERAGE: {0:N1}%  ({1:N0} / {2:N0} non-blank lines)' -f $pct, $coveredTotal, $totalLines
+'WIRED SHARE: {0:N1}% of the covered lines are in areas wired into the emission ({1:N0} / {2:N0})' -f $wiredPct, $wiredCovered, $coveredTotal
 "+1.0 point = {0:N0} non-blank reference lines" -f ($totalLines / 100)
+$map = Join-Path $PSScriptRoot 'test_map.txt'
+if (Test-Path -LiteralPath $map) {
+    $tm = @([IO.File]::ReadAllLines($map) | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') })
+    $ind = @($tm | Where-Object { $_.Split('|')[1] -in @('golden','committed') }).Count
+    'INDEPENDENCE: {0} of {1} test files have a golden/committed oracle (see tools/independence.ps1)' -f $ind, $tm.Count
+}
 ''
 if ($dupes.Count) {
     'CLASSIFICATION BUG - a file is claimed by more than one area:'

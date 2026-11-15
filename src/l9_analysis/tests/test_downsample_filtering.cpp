@@ -122,14 +122,16 @@ void buildExpectedPadded(std::uint8_t* dst, std::uint32_t stride,
 // 0xEE poison visible).
 void checkBuffer(const std::uint8_t* actual, const std::uint8_t* expected,
                  std::uint32_t bufBytes, const char* name) {
+    std::uint32_t checked = 0;
     for (std::uint32_t i = 0; i < bufBytes; ++i) {
+        ++checked;
         if (actual[i] != expected[i]) {
             INFO(name << " byte " << i << ": actual " << static_cast<int>(actual[i])
                       << ", expected " << static_cast<int>(expected[i]));
             REQUIRE(false);
         }
     }
-    CHECK(true);
+    CHECK_EQ(checked, bufBytes);
 }
 
 }  // namespace

@@ -368,6 +368,7 @@ TEST_CASE("l10 grain initScalingFunction: 0-mismatch oracle, four sets") {
     const std::int32_t* sets[4] = {&y14[0][0], &cb10[0][0], &one1[0][0],
                                    &wiggle[0][0]};
     const int ns[4] = {14, 10, 1, 3};
+    int checked = 0;
     for (int s = 0; s < 4; ++s) {
         std::int32_t lut[256];
         for (int i = 0; i < 256; ++i) {
@@ -378,13 +379,14 @@ TEST_CASE("l10 grain initScalingFunction: 0-mismatch oracle, four sets") {
         oracleInitScaling(
             reinterpret_cast<const std::int32_t (*)[2]>(sets[s]), ns[s]);
         for (int i = 0; i < 256; ++i) {
+            ++checked;
             if (lut[i] != oracleScalingLut[i]) {
                 FAIL("set ", s, " lut[", i, "] port ", lut[i], " oracle ",
                      oracleScalingLut[i]);
             }
         }
     }
-    CHECK(true);
+    CHECK_EQ(checked, 4 * 256);
 }
 
 // num_points == 0 leaves the LUT untouched (the caller's zeroing supplies

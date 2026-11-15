@@ -137,8 +137,13 @@ TEST_CASE("generatePadding vertical copy spans src_stride bytes, overhang includ
 }
 
 TEST_CASE("generatePadding null pointer is a silent return") {
-    analysis::generatePadding(nullptr, 8, 4, 2, 2, 2);
-    CHECK(true);
+    analysis::generatePadding(nullptr, 8, 4, 2, 2, 2); // must not crash
+    // The null call must not disturb a real buffer; a real call still pads.
+    std::uint8_t buf[8 * 8];
+    std::memset(buf, 0x11, sizeof(buf));
+    analysis::generatePadding(buf, 8, 4, 2, 2, 2);
+    CHECK(buf[0] == 0x11);        // top-left pad replicates the first pixel
+    CHECK(buf[7 * 8 + 0] == 0x11); // bottom-left pad
 }
 
 TEST_CASE("generatePaddingCompressed10bit pads MSB-first 2-bit bytes") {
@@ -179,8 +184,12 @@ TEST_CASE("generatePaddingCompressed10bit pads MSB-first 2-bit bytes") {
 }
 
 TEST_CASE("generatePaddingCompressed10bit null pointer is a silent return") {
-    analysis::generatePaddingCompressed10bit(nullptr, 4, 8, 2, 4, 2);
-    CHECK(true);
+    analysis::generatePaddingCompressed10bit(nullptr, 4, 8, 2, 4, 2); // must not crash
+    std::uint8_t buf[6 * 4];
+    std::memset(buf, 0x11, sizeof(buf));
+    analysis::generatePaddingCompressed10bit(buf, 4, 8, 2, 4, 2);
+    CHECK(buf[0] == 0x11);        // top-left pad replicates the first byte
+    CHECK(buf[5 * 4 + 0] == 0x11); // bottom-left pad
 }
 
 TEST_CASE("padInputPicture right pad replicates the last content pixel") {
@@ -278,8 +287,12 @@ TEST_CASE("padInputPicture zero pad is a no-op") {
 }
 
 TEST_CASE("padInputPicture null pointer is a silent return") {
-    analysis::padInputPicture(nullptr, 8, 4, 2, 2, 2);
-    CHECK(true);
+    analysis::padInputPicture(nullptr, 8, 4, 2, 2, 2); // must not crash
+    std::uint8_t buf[6 * 8];
+    std::memset(buf, 0x11, sizeof(buf));
+    analysis::padInputPicture(buf, 8, 4, 2, 2, 2);
+    CHECK(buf[4] == 0x11);        // right pad replicates the last content pixel
+    CHECK(buf[2 * 8 + 0] == 0x11); // bottom pad
 }
 
 TEST_CASE("padInputPicture16bit right and bottom pads at uint16") {
