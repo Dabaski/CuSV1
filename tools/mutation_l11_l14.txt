@@ -1,0 +1,120 @@
+// M6: mutation audit of l11-l14 (the mutation=unknown rows in tools/test_map.txt).
+// Format: test_file|port_file|mutation|killed|notes
+// killed: killed | survived-fixed | build-break | equivalence
+// Method: one realistic mutation at a time (small attribution batches where each
+// mutation targets a distinct named doctest case; survivors and any ambiguous
+// batch member re-run in isolation). Every port mutation reverted after the run.
+// Totals: 73 attempts - 72 mutations applied and run (62 killed, 9 survived-fixed,
+// 1 equivalence finding) plus 1 build-break attempt (replaced by a testable
+// mutation). 3 test files strengthened; tree green with all mutations reverted.
+
+// ---- src/l11_resize/tests/test_superres.cpp -> src/l11_resize/superres.cpp ----
+// 17 mutations: 12 killed, 5 survived-fixed. Fixtures added: codedToSuperresMi(5,9)==6;
+// acQuantQtx clamp boundaries + unsupported-depth -1; convertQindexToQ(0,8)==1.0 and
+// convertQindexToQ(255,8)==ref[255]/4.0; QTHRESH q==qthresh boundary and INTRA_ONLY
+// (frame_type 2) routing in calcSuperresParams; SUPERRES_RANDOM exact draw pinned
+// from a test-side transcription of random.h + the resize.c % 9 + 8 shape.
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|getDenomIdx swapped operands (scale_denom - SN -> SN - scale_denom)|killed|getDenomIdx(9) -> 255 != 1 (uint8 wrap); case "getDenomIdx subtracts the numerator"
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|codedToSuperresMi drops the +SN/2 rounding bias|survived-fixed|all original fixtures have mi*denom == 0 mod 8, so the bias is invisible; killed after adding codedToSuperresMi(5, 9) == 6 ((45+4)/8 = 6 vs 45/8 = 5)
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|roundShift drops the rounding bias (value + (1<<(bit-1)) -> value)|killed|roundShift(5,1) -> 2 != 3; also cascades into the fwdDct2d16x4 constant anchors
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|fdct4 stage-3 reorder bf1[1] = bf0[2] -> bf0[1]|killed|the source-text token-identity oracle (transforms.c diff) catches any body edit; case "fdct4 and fdct16 source text matches"
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|analyzeHorFreq row step i += 4 -> i += 2|killed|overlapping rows vs the test-side recomposition oracle; case "analyzeHorFreq matches the recomposition oracle over a random band"
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|getFrameUpdateType temporal_layer_index == hierarchical_levels -> == levels-1|killed|getFrameUpdateType(1,3,3) -> 6 != 1; case "getFrameUpdateType enumerates the full key/level matrix"
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|getEnergyByQ2Thresh frames_to_key <= 1 -> < 1|killed|getEnergyByQ2Thresh(1, 0) -> 0.008 != 0.012
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|superresInRecodeAllowed != 2 -> != 1|killed|allowed(4,1) -> 0 != 1 and allowed(4,2) -> 1 != 0
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|lcgRand16 % 32768 -> % 16384|killed|test computes the expected draw from the random.h formula
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|acQuantQtx clamp > 255 ? 255 -> ? 254|survived-fixed|the 0..255 table sweep never clamps; killed by acQuantQtx(260,0,8) == acQuantQtx(255,0,8) and (255,3,8) == (255,0,8) (table strictly increasing)
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|convertQindexToQ / 4.0 -> / 8.0|survived-fixed|the denom tests derive threshq FROM the port's own convertQindexToQ (self-consistent), so the scale cancels; killed by convertQindexToQ(0,8) == 1.0 and (255,8) == ref[255]/4.0
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|frameIsIntraOnly drops the || frame_type == 2 branch|survived-fixed|no INTRA_ONLY case reached it observably (update-type gate needs levels>0); killed by a QTHRESH case frame_type=2/ARF/qp 5 expecting the kf_qthres=0 energy path (denom 16) with the INTER control at 8
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|getSuperresDenomFromQindexEnergy min -> max (tq < tp ? tq : tp -> ? tp : tq)|killed|the tp-governs fixture (tiny energies, threshp 0.2) flips denom 8 -> 16
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|getSuperresDenomForQindex inverts the kf gate (!sr_kf -> sr_kf)|killed|KF with sr_kf=0 continues into the scan instead of returning 8
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|calcSuperresParams SUPERRES_RANDOM % 9 + 8 -> % 9 + 9|survived-fixed|the original range check (8..16) admits 9..16 draws; killed by pinning the exact draw from the test-side random.h transcription (seed 34567 -> 12)
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|calcSuperresParams AUTO_ALL denom array SN + 1 + i -> SN + 2 + i|killed|array[i] == 9+i fails at i=0
+src/l11_resize/tests/test_superres.cpp|src/l11_resize/superres.cpp|calcSuperresParams QTHRESH q <= qthresh -> q < qthresh|survived-fixed|the original fixtures sit at q=0/qthresh=0, and the mutated path still lands on denom 8 through the dead-frame scan; killed by a q == qthresh = 4 boundary case (expects numerator 8) with a q > qthresh control (16)
+
+// ---- src/l12_convolve/tests/test_convolve.cpp -> src/l12_convolve/convolve.cpp ----
+// 9 mutations attempted: 8 killed, 1 build-break (replaced by a testable mutation).
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|getFilterBase mask ~0xFF -> ~0x7F|killed|the mid-window 16-aligned fixture (0x90) and the row-index sweep both fail
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|convolveAddSrcHorizHip rounding (1 << (bd+filterBits-1)) -> -2|killed|single-pixel phase-0 oracle and the 16-phase full-dst sweep
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|convolveAddSrcVertHip rounding sign - (1 << ...) -> +|killed|single-pixel vert oracle and the transposed 16-phase sweep
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|getConvParamsWiener round0 += overflow -> -=|killed|bd=12 expects round0 5 / round1 9, mutation gives 1 / 13
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|wienerConvolveAddSrc intermediateHeight + taps - 1 -> - 2|killed|DC-exact flat case and the non-flat 2-stage oracle (sentinel row moves)
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|convolveVert dst[y * dstStride] -> dst[y]|build-break|dstStride becomes unreferenced -> C4100 treated as an error (W4 warnings-as-errors); replaced with the subpelBits mutation below. Side finding: the first cycle-6 run executed a STALE exe after this failed build and mis-attributed failures; rerun discipline added (build error line is checked before running)
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|convolveVert phase shift (yQ4 >> subpelBits) -> >> (subpelBits - 1)|killed|vert phase-0 reproduction and the 16-phase sweep
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|convolve8Horiz derives x0Q4 from the filter pointer -> hardcoded 0|killed|the 16-phase horiz sweep collapses to the phase-0 kernel
+src/l12_convolve/tests/test_convolve.cpp|src/l12_convolve/convolve.cpp|upsampledPred 2D intermediateHeight + taps -> + taps - 1|killed|the 2D staged-composition case (last staged row missing -> garbage row)
+
+// ---- src/l12_convolve/tests/test_interpfilters.cpp -> src/l12_convolve/convolve.cpp ----
+src/l12_convolve/tests/test_interpfilters.cpp|src/l12_convolve/convolve.cpp|subPelFilters8sharp row 2 tap 124 -> 123|killed|the 128-entry independent-transcription diff
+src/l12_convolve/tests/test_interpfilters.cpp|src/l12_convolve/convolve.cpp|interp4tap taps 8 -> 4 (drops the zero-padded quirk)|killed|the quirk case and the subpel-kernel getter (8 * 14 row step)
+src/l12_convolve/tests/test_interpfilters.cpp|src/l12_convolve/convolve.cpp|getInterpFilterParamsWithBlockSize w <= 4 -> w < 4|killed|w=4 REGULAR must route to the 4-tap table
+src/l12_convolve/tests/test_interpfilters.cpp|src/l12_convolve/convolve.cpp|makeInterpFilters swaps the x/y halves|killed|getConvolveFilterParams x=SHARP/w=4 expects the 4-tap regular table
+src/l12_convolve/tests/test_interpfilters.cpp|src/l12_convolve/convolve.cpp|getFilter USE_4_TAPS returns interp4tap[1] instead of [0]|killed|the subpel_search routing case
+
+// ---- src/l13_palette/tests/test_segmentation.cpp -> src/l13_palette/segmentation.cpp ----
+// 9 mutations, all killed. The aqSegmentId <= -> < row was re-run in isolation
+// because its batch run shared a binary with the findSegmentQps mutations.
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|aqSegmentId variance <= edge -> <|killed|isolated run: the wrapped-edges case (variance 0 must hit the 0 edge bin at <=) flips id 3 -> 0
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|findSegmentQps localAvg >> 6 -> >> 5|killed|avg_log shifts -> bin edges and deltas move (uniform-4096 and multi-SB fixtures)
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|findSegmentQps binCenter = binEdge >> 1 -> binEdge|killed|delta chain doubles (uniform and all-zero fixtures)
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|findSegmentQps avoid-lossless clamp writes feature_data[1] instead of [0]|killed|clamp fixture expects delta[0] = 0 and delta[1] = -4
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|getVarianceForCu BLOCK_8X16 index1 = index0 + 1 -> index0|killed|the 8x16 pairing fixture (i1 = 31 vs 30)
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|roiMapSegmentId sb128 MIN -> MAX|killed|the sb128 intersection fixture expects 2, mutation returns 6
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|roiMapSetupSegmentation clip3(1-base, 255-base, qp) -> clip3(0, 255, qp)|killed|feature_data[2] expects -29 (1-30), mutation gives 0
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|setupSegmentation aqMode == 1 -> != 1|killed|the aq_mode gate case (aqMode 0 must leave segmentation disabled)
+src/l13_palette/tests/test_segmentation.cpp|src/l13_palette/segmentation.cpp|calculateSegmentationData j >= segLvlRefFrame -> j >|killed|the seg_id_pre_skip boundary case (REF_FRAME itself counts)
+
+// ---- src/l14_utility/tests/test_av1common.cpp -> src/l14_utility/av1common.h ----
+src/l14_utility/tests/test_av1common.cpp|src/l14_utility/av1common.h|segmentRowCompletionTest band mask (1ull << width) -> (1ull << (width-1))|killed|the all-ones band fixtures
+src/l14_utility/tests/test_av1common.cpp|src/l14_utility/av1common.h|segmentConvertIdxToXY y = index / pic_width_in_sb -> index %|killed|x = 13 - 1*4 = 9 != 1 at (13, width 4)
+src/l14_utility/tests/test_av1common.cpp|src/l14_utility/av1common.h|segmentStartIdx swaps the operands (index * num_of_seg / pic_size)|killed|(5, 16, 10) -> 3 != 8
+
+// ---- src/l14_utility/tests/test_kerneldispatch.cpp -> src/l14_utility/kerneldispatch.cpp ----
+src/l14_utility/tests/test_kerneldispatch.cpp|src/l14_utility/kerneldispatch.cpp|svtKernelDispatcherInit memsets sizeof(SvtKernelDesc) instead of the dispatcher|killed|the poison-then-init case (slots 1..31 keep 0xFF)
+src/l14_utility/tests/test_kerneldispatch.cpp|src/l14_utility/kerneldispatch.cpp|svtKernelDispatcherRegister pre-increments num_kernels|killed|kernels[0] stays empty; the later 32-slot case then writes past the array and the process dies (OOB write) - the case itself failed first, so the mutation is killed, with the crash recorded as a side effect
+
+// ---- src/l14_utility/tests/test_log.cpp -> src/l14_utility/log.h ----
+src/l14_utility/tests/test_log.cpp|src/l14_utility/log.h|logLevelStr WARN returns "error"|killed|the level->string mapping case
+src/l14_utility/tests/test_log.cpp|src/l14_utility/log.h|defaultLoggerLevelGate level <= filter -> <|killed|the enumerated 5x5 gate grid (level == filter must print)
+src/l14_utility/tests/test_log.cpp|src/l14_utility/log.h|isValidLogLevel >= SVT_AV1_LOG_ALL -> >|killed|isValidLogLevel(-1) must be true
+
+// ---- src/l14_utility/tests/test_mathutil.cpp -> src/l14_utility/mathutil.cpp ----
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|linsolve pivot comparison < -> > (largest-magnitude walk inverted)|killed|the zero-first-pivot 2x2 fixture (no swap -> wrong division)
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|linsolve backward substitution (b[i] - c) -> (b[i] + c)|killed|the 3x3 system with nonzero off-diagonals (the pivot fixture alone has c == 0 after elimination and does NOT discriminate - the 3x3 and least-squares fixtures do)
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|multiplyMat m1 stride uses m2_cols instead of inner_dim|killed|the 2x3 * 3x2 fixture (strides differ)
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|lcgRand16 / 65536 -> / 32768|killed|the seed-1 expected sequence
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|av1GetTxSize luma gate plane == 0 -> plane >= 0|killed|luma BLOCK_32X32 -> TX_16X16 via the chroma path
+src/l14_utility/tests/test_mathutil.cpp|src/l14_utility/mathutil.cpp|memPutLe16 second byte (val >> 8) -> (val >> 4)|killed|0x1234 fixture (mem[1] 0x23 != 0x12)
+
+// ---- src/l14_utility/tests/test_platform.cpp -> src/l14_utility/platform.cpp ----
+// 6 mutations: 4 killed, 2 survived-fixed. Fixtures added: the dctor argument
+// is recorded and checked to be the object pointer; getAlignedMallocSize pinned
+// directly (16,16) == 39, (1,8) == 16, (33,64) == 97.
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|computeOverallElapsedTimeMs fudge + 0.5 -> - 0.5|killed|1500.5 vs 1499.5
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|alignAddr rounds down ((addr - (align-1)) & mask)|killed|0x1013 -> 0x1000 != 0x1020; also corrupts the allocator in svtAomMemalign (the memalign case fails as a cascade)
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|checkSizeArgumentOverflow size > cap/nmemb -> >=|killed|the exact-cap case (2, 4 GiB) must pass
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|svtAomMemset16 stores (uint16_t)(val >> 1)|killed|the 0xABCD fill check
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|ebDeleteUnchecked passes nullptr to the dctor|survived-fixed|the fixture's counting dctor ignored its argument; killed by recording the dctor argument and checking it equals the object pointer (object.h:48-:53)
+src/l14_utility/tests/test_platform.cpp|src/l14_utility/platform.cpp|getAlignedMallocSize drops the -1 (size + align + storage)|survived-fixed|behaviorally invisible through the allocator contract (1 spare byte); killed by direct pins of the declared helper
+
+// ---- src/l14_utility/tests/test_psnr.cpp -> src/l14_utility/psnr.cpp ----
+// Re-run in isolation after the alignAddr heap corruption aborted the batch
+// run before the psnr cases executed.
+src/l14_utility/tests/test_psnr.cpp|src/l14_utility/psnr.cpp|variance accumulates (a[j] + b[j])^2|killed|the flat SSE oracle
+src/l14_utility/tests/test_psnr.cpp|src/l14_utility/psnr.cpp|getSse dw mask width & 15 -> & 7|killed|the dim sweep (the {15,16} and {31,31} dims discriminate)
+src/l14_utility/tests/test_psnr.cpp|src/l14_utility/psnr.cpp|getSse row strip origin (height - dh + 1)|killed|the dim sweep (dh > 0 dims)
+src/l14_utility/tests/test_psnr.cpp|src/l14_utility/psnr.cpp|mse16x16 calls variance with (15, 16)|killed|the 16x16 flat oracle
+
+// ---- src/l14_utility/tests/test_utility.cpp -> src/l14_utility/utility.cpp ----
+// 9 mutations: 6 killed, 2 survived-fixed, 1 equivalence. Fixtures added:
+// getPlaneBlockSize (1,0)/(0,1) cells + the BLOCK_INVALID guard; exact
+// miniGopStats row 0 / row 30 pins.
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|getNumNsPerPart part_it < 3 -> < 4|killed|the full-domain enumeration (p=3 -> 2 instead of 4/3) and the GEOM_8/GEOM_9 shape sequences
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|getNumNsPerPart sq_size < 128 -> <= 128|killed|the full-domain enumeration (p=3, sq=128 -> 4 instead of 3)
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|getMsb cascade loop starts at i=3 instead of i=4|killed|svtLog2fSafe(0x80000000) -> 23 != 31 (cross-file: the mutation is in utility.cpp, the killer is test_mathutil.cpp)
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|countTotalNumOfActiveBlks sq_size <= min_nsq -> <|killed|GEOM_4 (min_nsq 8, depth-3 square 8) miscounts 169
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|ssSizeLookup row BLOCK_8X8 ss_x=1 ss_y=0 BLOCK_4X8 -> BLOCK_8X8|survived-fixed|only the (1,1) cells were exercised; killed by pinning getPlaneBlockSize(BLOCK_8X8, 1, 0) == BLOCK_4X8 and the (0,1) cell
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|getMiniGopStats returns row index + 1|survived-fixed|every row satisfies the self-consistency invariant, so the shift only showed as an out-of-bounds 32nd read (fragile); killed deterministically by pinning row 0 {5,0,31,32} and row 30 {1,30,31,2}
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|hvsizeToBsize [5][5] BLOCK_128X128 -> BLOCK_128X64|killed|the corners case
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|getBlkGeomMds returns &table[bidx + 1]|killed|the pointer-identity case
+src/l14_utility/tests/test_utility.cpp|src/l14_utility/utility.cpp|mdScanAllBlks swaps the recursion order of the (x,y) and (x+half,y) quadrant walks|equivalence|the port's BlockGeom output (bwidth/bheight/bsize/uv dims/depth offsets/sq_size sequence) is independent of (x, y) - x and y are only forwarded - so the swap is unobservable on this surface, and the reference's build_blk_geom output likewise carries no position; no fixture can distinguish it without adding position tracking the reference itself does not produce here

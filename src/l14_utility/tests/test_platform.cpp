@@ -83,8 +83,10 @@ TEST_CASE("svtAomFree accepts null") {
 // then the raw base is freed.
 namespace {
 int g_dctorRuns = 0;
-void countingDctor(void*) {
+const void* g_dctorArg = nullptr;
+void countingDctor(void* ctx) {
     ++g_dctorRuns;
+    g_dctorArg = ctx;
 }
 void nullDctor(void*) {
     ++g_dctorRuns;
@@ -97,8 +99,18 @@ TEST_CASE("ebDeleteUnchecked runs the destructor then frees") {
     REQUIRE(obj != nullptr);
     obj->dctor = countingDctor;
     g_dctorRuns = 0;
+    g_dctorArg = nullptr;
     l14_utility::ebDeleteUnchecked(obj);
     CHECK(g_dctorRuns == 1);
+    // The destructor receives the object pointer itself (object.h:48-:53).
+    CHECK(g_dctorArg == obj);
+}
+
+TEST_CASE("getAlignedMallocSize pads by align-1 plus the address slot") {
+    // svt_malloc.h:50-:52: size + align - 1 + ADDRESS_STORAGE_SIZE.
+    CHECK(l14_utility::getAlignedMallocSize(16, 16) == 16 + 16 - 1 + 8);
+    CHECK(l14_utility::getAlignedMallocSize(1, 8) == 1 + 8 - 1 + 8);
+    CHECK(l14_utility::getAlignedMallocSize(33, 64) == 33 + 64 - 1 + 8);
 }
 
 TEST_CASE("ebDeleteUnchecked with a null destructor only frees") {
