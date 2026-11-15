@@ -355,7 +355,8 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   59,297 at the 2026-11-13 37.6% close. All coverage-only: no
   conformance movement, the nine artifacts untouched.
 - **ctest: 19/19 passed, 0 failed, 293.85 s** (re-measured 2026-11-14 on
-  the campaign-close tree; the 45.8% close recorded 274.92 s and the
+  the campaign-close tree; a doc-currency re-run measured 19/19 in
+  277.88 s; the 45.8% close recorded 274.92 s and the
   l5-repair verification run 278.30 s. The suite is 19 targets since A10P
   added l18_picmgmt; l4_intra is the slow one, `pipeline` (about 54 s) and
   `l3_transforms` next; the rest under 1 s). THE VERIFICATION FLAKE (found
@@ -386,7 +387,7 @@ Quote these numbers only with their date; they are re-measured, not permanent.
 - **GATE: 427/427 lines, diff 0.** `expected_primitives.txt` is **885,347
   bytes**, 427 lines (the RE7 tx-type regen: +450 B from the RE6 884,897 -
   the derived-type emission's token/tx-type symbols; rebuilt and
-  byte-identical to the committed file at the 45.8% campaign close
+  byte-identical to the committed file at the 56.7% campaign close
   2026-11-14, and the campaign touched neither tools/golden_gen nor the
   artifact set). History, not a figure to chase: 884,897 B at RE6,
   884,651 B at RE5, 884,851 B from the RT21 regen through the RE4 landing;
@@ -397,11 +398,11 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   ecs44_coeffs, ecs44_recon_v, tu_color4). The earlier numbers are correct
   statements about their own commits. Always re-measure; `git log` carries
   stale numbers by design.
-- **Coverage history, waves 6-17** (span-measured; register entries in docs/todo.md section A0): wave 6 (TX2 +205 in A1,
+- **Coverage history, waves 6-18** (span-measured; register entries in docs/todo.md section A0): wave 6 (TX2 +205 in A1,
   SYM1 +436 in A5 + +45 in A12) and wave 7 (IP1 +203 across A3/A13/A14,
   SUB1 +149 in A14) and wave 8 (SW1 +119 the SAD wrapper instances, HB1
-  +168 the hbd twins) and wave 9 (RS2 +273 the hbd resize 1D family - the hbd park resolves, AM1+AN20 +386 the vmaf activity-masking family + the preprocessing statistics + the firstpass pure pair - the A4 RDO input side) and wave 10 (RE1 +485 in A4 - the rate-estimation core, the campaign's foundation slice, conformance-free) and wave 11 (RE2 +1,222 the optimize_b trellis + the scan/tx carries + the nz-map LUT carry - charged A1+A4+A5+A13; the JUDGE'S J3 SURVIVOR sharpened - the fast-path zbin-trim had no boundary fixture) and wave 12 (RE3 +576 the rd_cost.c symbol-cost surface - three carry double-counts struck at merge, three judge probes all killed) and wave 13 (RE4 +476 the ac_bias psy-distortion family + the intra candidate-injection family + the FI ERRATA - FILTER_INTRA_MODES 7 -> 5 with the mis-citation fixed and the fimodeToIntradir content corrected) and wave 14 (TF2 +234 the temporal-filtering hbd twins - the TF1 park resolves; the block-error pre-shifts are HARD-CODED >>4/>>6 at hbd, not bd-parameterized) and wave 15 (the 30.3% campaign: AMVP1 +1,523 + MC1 +524 in A3; EMC1 +4,050 + MD1 +572 in A4; SRC1 +380 in A6; A8W1 +770 in A8; RC2 +2,447 in A9) and wave 16 (the 37.6% campaign: TXH1 +482 in A1; A3W +1,019 + A3M +1,361 in A3; EMC2 +4,174 in A4; A5E +818 in A5; A6C +2,420 in A6; A8R +831 in A8; A9R +470 in A9) and wave 17 (the 45.8% campaign: A1Q +270 in A1; A2 +42; A3E +1,380 in A3; A4M +1,087 and A4C +2,125 in A4; A5H +1,831 in A5; A6P +1,062 in A6; A7P +421 in A7; A8D +1,583 in A8; A9D +1,691 in A9; A10P +913 in A10; A11D +197 in A11; A13U +380 in A13) - all span-measured; register entries in docs/todo.md
-  section A0); A1 prints 44% (11,883 of 27,008), A2 92% (3,198 of 3,478), A3 41% (7,287 of 17,738), A4 50% (15,679 of 31,088), A5 92% (7,816 of 8,460), A6 25% (3,483 of 13,928), A7 69% (995 of 1,436), A8 67% (7,113 of 10,600), A9 82% (4,886 of 5,951), A10 9% (913 of 9,662), A11 44% (5,244 of 12,028), A13 33% (1,766 of 5,357), A14 prints 100% (1,466 of 1,466 - COMPLETE). All of it is COVERAGE-ONLY (it moves no conformance count).
+  +168 the hbd twins) and wave 9 (RS2 +273 the hbd resize 1D family - the hbd park resolves, AM1+AN20 +386 the vmaf activity-masking family + the preprocessing statistics + the firstpass pure pair - the A4 RDO input side) and wave 10 (RE1 +485 in A4 - the rate-estimation core, the campaign's foundation slice, conformance-free) and wave 11 (RE2 +1,222 the optimize_b trellis + the scan/tx carries + the nz-map LUT carry - charged A1+A4+A5+A13; the JUDGE'S J3 SURVIVOR sharpened - the fast-path zbin-trim had no boundary fixture) and wave 12 (RE3 +576 the rd_cost.c symbol-cost surface - three carry double-counts struck at merge, three judge probes all killed) and wave 13 (RE4 +476 the ac_bias psy-distortion family + the intra candidate-injection family + the FI ERRATA - FILTER_INTRA_MODES 7 -> 5 with the mis-citation fixed and the fimodeToIntradir content corrected) and wave 14 (TF2 +234 the temporal-filtering hbd twins - the TF1 park resolves; the block-error pre-shifts are HARD-CODED >>4/>>6 at hbd, not bd-parameterized) and wave 15 (the 30.3% campaign: AMVP1 +1,523 + MC1 +524 in A3; EMC1 +4,050 + MD1 +572 in A4; SRC1 +380 in A6; A8W1 +770 in A8; RC2 +2,447 in A9) and wave 16 (the 37.6% campaign: TXH1 +482 in A1; A3W +1,019 + A3M +1,361 in A3; EMC2 +4,174 in A4; A5E +818 in A5; A6C +2,420 in A6; A8R +831 in A8; A9R +470 in A9) and wave 17 (the 45.8% campaign: A1Q +270 in A1; A2 +42; A3E +1,380 in A3; A4M +1,087 and A4C +2,125 in A4; A5H +1,831 in A5; A6P +1,062 in A6; A7P +421 in A7; A8D +1,583 in A8; A9D +1,691 in A9; A10P +913 in A10; A11D +197 in A11; A13U +380 in A13) and wave 18 (the 56.7% campaign: A1R +268 in A1; A3G +2,790 and A4E/A4D/A10Q +126 in A3; A4D +1,423, A4E +1,450, A4F +765, A10S +32, A9E +72 and A10Q +82 in A4; A6Q +2,902 in A6; A9E +1,000 in A9; A10R +1,397, A10S +251 and A10Q +1,504 in A10; A11E +2,209 and A10S +7 in A11; A12P +549 and A3G +314 in A12; A10S/A10Q +10 in A13) - all span-measured; register entries in docs/todo.md
+  section A0); A1 prints 45% (12,151 of 27,008), A2 92% (3,198 of 3,478), A3 58% (10,203 of 17,738), A4 63% (19,503 of 31,088), A5 92% (7,816 of 8,460), A6 46% (6,385 of 13,928), A7 69% (995 of 1,436), A8 67% (7,113 of 10,600), A9 99% (5,886 of 5,951), A10 42% (4,065 of 9,662), A11 62% (7,460 of 12,028), A12 88% (1,413 of 1,612), A13 33% (1,776 of 5,357), A14 prints 100% (1,466 of 1,466 - COMPLETE). All of it is COVERAGE-ONLY (it moves no conformance count).
   PARSE-BUG EPISODE (recorded, wave 4): an embedded
   pipe in a prose sentence (get_msb(x|1)) split the A12 row's 5 fields
   and the tool silently printed A12 as 0 files/0 lines - caught by the
