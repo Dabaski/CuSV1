@@ -1,0 +1,63 @@
+# Mutation audit l15 + l18 (M1, branch cov_m1_l15l18)
+# Format: test_file|port_file|mutation|killed|notes
+# l15_rc mutations run in this session (M1); each mutation applied, built, run, reverted.
+src/l15_rc/tests/test_rc.cpp|src/l15_rc/rc_tables.cpp|table corruption: kf_low_motion_minq_cqp_8 entry 0 -> 1|killed|REQUIRE mismatch == 0 fails (mismatches == 1)
+src/l15_rc/tests/test_rc_alloc.cpp|src/l15_rc/rc_arith.cpp|calcActiveWorstQualityNoStatsCbr maxAdjustmentDown /3 -> /4|killed|calc_active_worst adjusts down above optimal fails
+src/l15_rc/tests/test_rc_alloc.cpp|src/l15_rc/rc_arith.cpp|dynamicResizeOnePassCbr window 3*framerate -> 2*framerate|killed|dynamic_resize gates fail
+src/l15_rc/tests/test_rc_aq.cpp|src/l15_rc/rc_arith.cpp|getDeltaqSbVarianceBoost curve-1 slope +8 -> +7|killed|curve-1 anchors fail
+src/l15_rc/tests/test_rc_aq.cpp|src/l15_rc/rc_arith.cpp|cyclicRefreshSetup seg2Dist divisor actualNumSeg2Sbs -> actualNumSeg1Sbs|killed|cyclic_refresh_setup segments fails
+src/l15_rc/tests/test_rc_cr.cpp|src/l15_rc/rc_arith.cpp|cyclicRefreshInit maxQdeltaPerc 60 -> 50|killed|cyclicRefreshInit qp_max_thresh gate fails
+src/l15_rc/tests/test_rc_cr.cpp|src/l15_rc/rc_arith.cpp|computeCrDeltaq maxQdelta floor /100 -> /200|killed|computeCrDeltaq pins the deltaq search and the max_qdelta floor fails
+src/l15_rc/tests/test_rc_driver.cpp|src/l15_rc/rc_arith.cpp|rcInit rcf init 0.7 -> 0.75|killed|rcInit CBR/VBR rcf init pins fail
+src/l15_rc/tests/test_rc_driver.cpp|src/l15_rc/rc_arith.cpp|updateRcCounts framesSinceKey++ -> --|killed|update_rc_counts walks the showable gate fails
+src/l15_rc/tests/test_rc_driver.cpp|src/l15_rc/rc_arith.cpp|rcParamReset size = -1 -> 0|killed|rc_param_reset resets the interval-param carrier fails
+src/l15_rc/tests/test_rc_lambda.cpp|src/l15_rc/rc_arith.cpp|defInterRdMultiplier slope 0.0015 -> 0.0016|killed|computeRdMult(interLf, 100, 100, 8) == 40616 fails (40729)
+src/l15_rc/tests/test_rc_lambda.cpp|src/l15_rc/rc_arith.cpp|kRdFrameTypeFactor[1][6] 128 -> 129|killed|rd_frame_type_factor entry-for-entry fails
+src/l15_rc/tests/test_rc_lambda.cpp|src/l15_rc/rc_arith.cpp|updateLambda qdiff <= 4 ? 135 -> 130|killed|update_lambda anchors fail
+src/l15_rc/tests/test_rc_q.cpp|src/l15_rc/rc_arith.cpp|convertQindexToQ 8-bit /4.0 -> /8.0|killed|compute_qdelta pins fail
+src/l15_rc/tests/test_rc_q.cpp|src/l15_rc/rc_arith.cpp|computeQdelta loop bound i < kMaxQ -> kMaxQ - 1|killed|compute_qdelta loop-overflow semantics fail
+src/l15_rc/tests/test_rc_recode.cpp|src/l15_rc/rc_arith.cpp|getCompressionRatio encodedFrameSize - 128 -> - 127|killed|getCompressionRatio pins the profile factor and the 128 overhead fails
+src/l15_rc/tests/test_rc_recode.cpp|src/l15_rc/rc_arith.cpp|getKfQTpl <= prevDif -> < prevDif|killed|getKfQTpl pins the iterative kf quality search fails
+src/l15_rc/tests/test_rc_rtc.cpp|src/l15_rc/rc_arith.cpp|estimateBitsAtQindex 5600 -> 5616|killed|estimate_bits_at_qindex keeps 5600 for KEY fails
+src/l15_rc/tests/test_rc_rtc.cpp|src/l15_rc/rc_arith.cpp|estimateFrameSize 512 scale -> 256|killed|estimate_frame_size simple, weighted and the 512 scale fails
+src/l15_rc/tests/test_rc_stat.cpp|src/l15_rc/rc_arith.cpp|av1GopBitAllocationSamePred frameIndex (kIslice ? 1 : 0) -> 0|killed|gfGroupI[0].baseFrameTarget == -777 fails (920)
+src/l15_rc/tests/test_rc_tpl.cpp|src/l15_rc/rc_arith.cpp|set1pVbrParam weight 1.5 -> 2.0|killed|set_1pvbr_param weight paths fail
+src/l15_rc/tests/test_rc_tpl.cpp|src/l15_rc/rc_arith.h|isFrameAlreadyExists return true -> false|killed|is_frame_already_exists walks the tpl group fails
+src/l15_rc/tests/test_rc_updater.cpp|src/l15_rc/rc_arith.cpp|rcUpdateRateCorrectionFactors rc1Frame gate > 110 -> >= 110|survived|boundary 110 not exercised by the deadband/overshoot/undershoot fixtures
+src/l15_rc/tests/test_rc_updater.cpp|src/l15_rc/rc_arith.cpp|rcUpdateRateCorrectionFactors rc1Frame gate > 110 -> >= 110|killed|FIXED: added boundary fixture (exactly 110) pins rc1Frame == 0 and rcf 0.714
+src/l15_rc/tests/test_rc_arith.cpp|src/l15_rc/rc_arith.cpp|getActiveQuality interpolation rounding (gap >> 1) -> (gap >> 2)|killed|test_rc_arith.cpp:84,:87,:120,:127,:128 fail (adjustment off by half)
+src/l15_rc/tests/test_rc_arith.cpp|src/l15_rc/rc_arith.cpp|setRcBufferSizes starting * bandwidth / 1000 -> / 100|killed|test_rc_driver.cpp:241,:266,:298 fail (startingBufferLevel 30M vs 300M)
+src/l15_rc/tests/test_rc_arith.cpp|src/l15_rc/rc_arith.cpp|calcPframeTargetSizeOnePassCbr pctLow (target * pct) / 200 -> / 100|killed|test_rc_arith.cpp:206,:212 fail (9550 vs 9500) + test_rc_alloc.cpp:539,:540
+src/l15_rc/tests/test_rc_arith.cpp|src/l15_rc/rc_arith.cpp|rcClampIframeTargetSize cap order swapped|killed-eq|EQUIVALENCE: both caps are std::min applications, min is commutative; the inverted maxIntraBitratePct gate (mutation 4b) is killed by test_rc_arith.cpp:257,:261,:268,:272 + test_rc_alloc.cpp:556,:557
+src/l15_rc/tests/test_rc_arith.cpp|src/l15_rc/rc_arith.cpp|updateBufferLevel clamp std::min -> std::max|killed|test_rc_arith.cpp:319,:320,:324,:325,:331,:332 fail (clip becomes anti-clip)
+src/l18_picmgmt/tests/test_rc3.cpp|src/l18_picmgmt/rccoord.cpp|copyFrameBufferOverlay 8-bit chroma row bound (lumaHeight >> 1) -> lumaHeight|survived|chroma rows 20..39 unchecked; extra rows land in the 0xEE pad
+src/l18_picmgmt/tests/test_rc3.cpp|src/l18_picmgmt/rccoord.cpp|copyFrameBufferOverlay 8-bit chroma row bound (lumaHeight >> 1) -> lumaHeight|killed|FIXED: added check dst.arena[4160 + 20 * uStride + 0] == 0xEE (row 20) and the V twin
+src/l18_picmgmt/tests/test_rc4.cpp|src/l18_picmgmt/rccoord.cpp|updateRateInfo zero-gate seqQp != 0 -> == 0|killed|test_rc4.cpp:87, :96 fail (qp not applied / zero applied)
+src/l18_picmgmt/tests/test_rc4.cpp|src/l18_picmgmt/rccoord.cpp|updateFrameRateInfo frameRate numerator/denominator swapped|killed|test_rc4.cpp:114, :123 fail (frameRate 1/30 vs 30.0)
+src/l18_picmgmt/tests/test_rc4.cpp|src/l18_picmgmt/rccoord.cpp|updateFrameEvent keep-first guard *target != 0 -> == 0|killed|test_rc4.cpp:256-:257, :288, :299 fail (ids 0 instead of 5/7/3/8)
+src/l18_picmgmt/tests/test_rc5.cpp|src/l18_picmgmt/rccoord.cpp|speedBufferControl targetFps 60 >> 16 -> 60 << 16|killed|test_rc5.cpp:256 grid oracle catches the quirk (targetFps 0 vs 3932160)
+src/l18_picmgmt/tests/test_rc5.cpp|src/l18_picmgmt/rccoord.cpp|speedBufferControl inputFramesCount (60 >> 16) -> (60 << 16)|killed|test_rc5.cpp:256, :269, :288 fail (sc_buffer -1500 vs -5274000)
+src/l18_picmgmt/tests/test_rc5.cpp|src/l18_picmgmt/rccoord.cpp|speedBufferControl start-flag kSpeed scale * 1000 / -> * 100 /|killed|test_rc5.cpp:256, :308, :317 fail (curSpeed 25 vs 2)
+src/l18_picmgmt/tests/test_rc2.cpp|src/l18_picmgmt/rccoord.cpp|resetPcsAv1 frameOffset CBR modulo intraPeriodLength + 1 -> + 2|killed|test_rc2.cpp:212 grid oracle fails
+src/l18_picmgmt/tests/test_rc2.cpp|src/l18_picmgmt/rccoord.cpp|resetPcsAv1 deltaQRes call site always boost (true)|killed|test_rc2.cpp:243 fail (deltaQRes 1 vs 2 with boost off)
+src/l18_picmgmt/tests/test_rc2.cpp|src/l18_picmgmt/rccoord.cpp|resetPcsAv1 meSegmentsTotalCount uses raw config values instead of the truncated fields|killed|test_rc2.cpp:232 fail (260*3=780 vs 12)
+src/l18_picmgmt/tests/test_rccoord.cpp|src/l18_picmgmt/rccoord.cpp|assignFilmGrainRandomSeedPtr 3381 step -> 3382|killed|test_rccoord.cpp:82,:100,:105 fail (wrap boundary 62155/62156 pins)
+src/l18_picmgmt/tests/test_rccoord.cpp|src/l18_picmgmt/rccoord.cpp|assignFilmGrainRandomSeedPtr 7391 zero-wrap bump -> 7392|killed|test_rccoord.cpp:82,:100 fail (62155+3381 wrap pin)
+src/l18_picmgmt/tests/test_rccoord.cpp|src/l18_picmgmt/rccoord.cpp|deltaQRes 160 band edge >= 160 -> >= 159|killed-eq|EQUIVALENCE: quantizer_to_qindex is 4*qp, so qindex 159 is unreachable over the whole qp domain
+src/l18_picmgmt/tests/test_rccoord.cpp|src/l18_picmgmt/rccoord.cpp|deltaQRes 160 band edge >= 160 -> > 160|killed|test_rccoord.cpp:136,:151 fail (qp 40 qindex 160 lands in the 120 band)
+src/l18_picmgmt/tests/test_rccoord.cpp|src/l18_picmgmt/rccoord.cpp|deltaQRes 120 band edge >= 120 -> > 120|killed|test_rccoord.cpp:136,:149 fail (qp 30 qindex 120 lands in the 80 band)
+src/l18_picmgmt/tests/test_encdec.cpp|src/l18_picmgmt/encdec.cpp|similarity C1 8-bit constant 26634LL -> 26635LL|killed|test_encdec.cpp:84 cc ladder fails (v8 != 1.0 for the flat window)
+src/l18_picmgmt/tests/test_encdec.cpp|src/l18_picmgmt/cdfavg.cpp|avgCdfSymbol rounding constant ((wt_left + wt_tr) / 2) -> / 3|killed|test_encdec.cpp:2711 equal-weight fork fails (l3[1] 250 vs 251)
+src/l18_picmgmt/tests/test_encdec.cpp|src/l18_picmgmt/cdfavg.h|AVG_CDF_WEIGHT_LEFT 3 -> 1 (the 3:1 average becomes 1:1)|killed|test_encdec.cpp:3036 the 3:1 weighting fixture fails (dozens of per-element CHECKs)
+src/l18_picmgmt/tests/test_picmgmt.cpp|src/l18_picmgmt/picmgmt.cpp|getOutBufferSize * 3 / 2 / 4 -> / 2|killed|test_picmgmt.cpp:24 size pin fails (1920x1080 -> 3110400 vs 1555200)
+src/l18_picmgmt/tests/test_picmgmt.cpp|src/l18_picmgmt/picmgmt.cpp|picBufDescCalc split-mode bytesPerPixel 1 -> 2|killed|test_picmgmt.cpp:506,:623-:627 fail (packedFlag + allocSz + plane sizes)
+src/l18_picmgmt/tests/test_picmgmt.cpp|src/l18_picmgmt/picmgmt.cpp|picBufDescCalc ssX ternary -> 0 unconditionally|killed|test_picmgmt.cpp:501 uStride pin fails (420 chroma stride becomes full stride)
+src/l18_picmgmt/tests/test_pm3.cpp|src/l18_picmgmt/picmgr.cpp|inputQueueAssign bound list.size() -> list.size() - 1|killed|test_pm3.cpp:84 fail (slot 2 unreachable)
+src/l18_picmgmt/tests/test_pm3.cpp|src/l18_picmgmt/picmgr.cpp|refQueueOpenEntry !refEntry->isValid -> refEntry->isValid|killed|test_pm3.cpp:107,:131,:132 fail (valid entry claimed instead of the invalid one)
+src/l18_picmgmt/tests/test_pm3.cpp|src/l18_picmgmt/picmgr.cpp|refQueueAssignReference pictureNumber == picNum -> != picNum|killed|test_pm3.cpp:146,:153,:154 fail (no match, err Assert)
+src/l18_picmgmt/tests/test_segments.cpp|src/l18_picmgmt/segments.h|bandIndex (x + y) * segBands / sbBands -> x * y|killed|test_segments.cpp:158-:176 enumerated grid oracle fails
+src/l18_picmgmt/tests/test_segments.cpp|src/l18_picmgmt/segments.cpp|rowControl yLast ((rowIndex_ + 1) * sbRows + (segRows - 1)) / segRows - 1 -> (rowIndex_ + 2)|killed|test_segments.cpp:176-:200 row controls fail
+src/l18_picmgmt/tests/test_srm.cpp|src/l18_picmgmt/srm.cpp|fifoPopFront tail update ? nullptr : fifoPtr->lastPtr -> ? nullptr : nullptr|killed|test_srm.cpp:66 the still-one-element pin fails (lastPtr nulled early)
+src/l18_picmgmt/tests/test_srm.cpp|src/l18_picmgmt/srm.cpp|circPushBack rollover boundary == bufferTotalCount - 1 -> == bufferTotalCount|killed|test_srm.cpp:152 the 3^8 deque oracle fails (tail index out of bounds)
+src/l18_picmgmt/tests/test_srm2.cpp|src/l18_picmgmt/srm.cpp|releaseObject 0-clamp quirk (liveCount == 0) -> (liveCount == 1)|killed|test_srm2.cpp:182,:183,:186,:192,:193 + test_pm3.cpp:475 fail (the sentinel not reached)
+src/l15_rc/tests/test_rc_tpl.cpp|src/l15_rc/rc_arith.h|isFrameAlreadyExists == picNum -> != picNum|killed|validatePicForTpl duplicate-POC gate: 8 assertions fail (test_rc_tpl.cpp:507,:559 usedTplFrameNum 1 vs 6/5)

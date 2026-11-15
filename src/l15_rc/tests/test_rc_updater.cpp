@@ -120,6 +120,19 @@ TEST_CASE("rcUpdateRateCorrectionFactors deadband: q/rc frames shift, rcf holds"
     CHECK(std::fabs(rc.rateCorrectionFactors[1] - 0.7) <= 1e-9);  // VBR slot tl+1
 }
 
+TEST_CASE("rcUpdateRateCorrectionFactors boundary: exactly 110 stays in the deadband") {
+    l15_rc::RcControl rc = upRc();
+    l15_rc::PcsCarrier pcs = upPcs();
+    const l15_rc::CrRefreshCarrier cr = upCr();
+    // projected = 438281: correction_factor = (int)(100*438281/398437) = 110
+    // exactly - the '> 110' gate must NOT flip rc1 to -1.
+    pcs.projectedFrameSize = 438281;
+    l15_rc::rcUpdateRateCorrectionFactors(rc, upCfg(), pcs, cr, 100, 1920, 1080, 8);
+    CHECK(rc.rc1Frame == 0);  // 110 is NOT > 110
+    CHECK(rc.rc2Frame == 0);
+    CHECK(std::fabs(rc.rateCorrectionFactors[1] - 0.714) <= 1e-9);  // 0.7 * 102/100
+}
+
 TEST_CASE("rcUpdateRateCorrectionFactors overshoot: the 10x clamp to al 0.75") {
     l15_rc::RcControl rc = upRc();
     l15_rc::PcsCarrier pcs = upPcs();
