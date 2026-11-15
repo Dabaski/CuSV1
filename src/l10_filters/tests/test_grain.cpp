@@ -1044,13 +1044,16 @@ TEST_CASE("l10 grain generateChromaGrainBlocks: zero points memsets zero") {
     params.num_cr_points = 0;
     params.chroma_scaling_from_luma = 0;
 
-    std::vector<std::int32_t> luma(36, 7), cb(18, -555), cr(18, -555);
+    // lag 1 needs a 1-cell border: the AR positions include (-1,-1), so
+    // the caller must pass leftPad/topPad/rightPad/bottomPad = 1 (the
+    // reference caller does). A 0-pad fixture reads before the block.
+    std::vector<std::int32_t> luma(36, 7), cb(24, -555), cr(24, -555);
     const l10_filters::grain::PredPosRow pos[5] = {
         {-1, -1, 0}, {-1, 0, 0}, {-1, 1, 0}, {0, -1, 0}, {0, 0, 1}};
     l10_filters::grain::generateChromaGrainBlocks(&params, pos,
-        luma.data(), cb.data(), cr.data(), 6, 3, 2, 6, 0, 0, 0, 0, 1, 1);
+        luma.data(), cb.data(), cr.data(), 6, 4, 4, 6, 1, 1, 1, 1, 1, 1);
     bool allZero = true;
-    for (int i = 0; i < 18; ++i) {
+    for (int i = 0; i < 24; ++i) {
         if (cb[i] != 0 || cr[i] != 0) {
             allZero = false;
         }

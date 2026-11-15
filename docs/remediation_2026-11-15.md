@@ -79,30 +79,40 @@ what was fixed, what was measured, and what remains.
   remediation added tests, not ported lines.
 - **WIRED SHARE: 37.0%** (35,041 / 94,730 covered lines are in areas wired
   into the emission).
-- **INDEPENDENCE: 12 of 107 test files** (11.2%) have a golden/committed
-  oracle: 11 golden + 1 committed. 36 are runtime-parse, 59 self-authored.
-- **Mutation: 71 of 107 test files** (66.4%) have captured mutation evidence;
-  36 remain unknown.
-- ctest 19/19 (301.26 s); GATE 427/427, 885,347 B, diff 0; nine artifacts
-  untouched.
+- **INDEPENDENCE: 13 of 108 test files** (12.0%) have a golden/committed
+  oracle: 12 golden + 1 committed. 36 are runtime-parse, 59 self-authored.
+- **Mutation: 108 of 108 test files** (100%) have captured mutation evidence.
+  The second pass (M3-M6) audited the 36 remaining files: 34 mutations in
+  l0-l5 (9 survivors fixed), 22 in l6-l9 (3 fixed), 26 in l10 (5 fixed), 72
+  in l11-l14 (9 fixed). The first pass (M1/M2) covered l15-l18.
+- **Line-share independence (estimated): 12.8%** of covered lines
+  (12,114 / 94,730) are in reference files whose citing test has a
+  golden/committed oracle; golden-only 12.1%. This is a citation-heuristic
+  estimate (`tools/line_independence.ps1`), not a per-slice measurement.
+- ctest 19/19 (319.95 s; one transient l3 failure in the first full run did
+  not reproduce in 20 isolated l3 runs or the second full run); GATE 427/427,
+  885,347 B, diff 0; nine artifacts untouched.
 
 ## What remains (named, not hidden)
 
-1. **The line-share of golden-backed coverage is not computed.** The
-   independence number is a TEST-FILE share, not a line share; a line share
-   needs a per-slice mapping from test files to reference spans, which the
-   repo does not yet carry. Do not quote the 11.2% as a line share.
-2. **36 test files still have no mutation evidence.** The next mutation pass
-   should cover them; the manifest names them.
-3. **59 test files are self-authored.** The golden generator now covers the
-   highest-risk pure surfaces (RC, rate estimation, mode config); the
-   remaining self-authored files are mostly struct-carried drivers where a
-   compiled-SVT golden needs a larger shim.
-4. **The host-only areas (A3/A4/A8/A9/A10/A11/A12) are not wired.** Their
+1. **The line-share is an estimate, not a measurement.** The file->test
+   mapping is a basename-citation heuristic; a per-slice register would be
+   needed to make it exact. Quote the 12.8% as an estimate.
+2. **59 test files are self-authored.** The golden generator now covers the
+   highest-risk pure surfaces (RC, rate estimation, mode config, md_core);
+   the remaining self-authored files are mostly struct-carried drivers where
+   a compiled-SVT golden needs a larger shim.
+3. **The host-only areas (A3/A4/A8/A9/A10/A11/A12) are not wired.** Their
    coverage is ported surface, not encoder behavior. The WIRED SHARE makes
    this visible; it does not make the port production-ready.
-5. **The conformance count did not move.** The campaign remains
+4. **The conformance count did not move.** The campaign remains
    coverage-only; the nine artifacts are unchanged.
+5. **One ASan finding remains open.** The l10 ASan run found a read past a
+   restoration-test source buffer (`wienerFilterStripe` ->
+   `convolve::horzScalarProduct`); the Release suite is green, so it is a
+   latent test-fixture OOB, not a port failure. The cdef and grain fixture
+   OOBs found in the same pass were fixed (the cdef recon top border and the
+   grain chroma lag-1 padding).
 
 ## The reporting rule from here
 
@@ -111,7 +121,9 @@ Quote the coverage number only with its two second numbers:
 ```
 PORTABLE-C COVERAGE: 60.1%  (94,730 / 157,718)
 WIRED SHARE: 37.0%  (35,041 / 94,730)
-INDEPENDENCE: 12 of 107 test files have a golden/committed oracle
+INDEPENDENCE: 13 of 108 test files have a golden/committed oracle
+mutation: 108 of 108 test files audited
+line-share independence (estimated): 12.8% of covered lines
 ```
 
 A coverage-only slice is progress in ported surface, not in verified

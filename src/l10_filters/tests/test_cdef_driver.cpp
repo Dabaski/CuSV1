@@ -775,6 +775,8 @@ int gCdefListCalls = 0;
 
 struct FrameFixture {
     static constexpr std::int32_t kMiStride = 40;
+    static constexpr std::int32_t kBorder = 3; // CDEF_VBORDER top/bottom pad
+    std::int32_t lumaStride = 0, chromaStride = 0;
     CdefMb miGrid[kMiStride * kMiStride];
     l10_filters::cdef_driver::CdefFbEntry fbList[4];
     l10_filters::cdef_driver::CdefDirData dirData[4];
@@ -799,31 +801,41 @@ struct FrameFixture {
         rowCdef.assign(64, 0xEE);
         const std::int32_t lumaPx = miCols * 4, lumaRows = miRows * 4;
         const std::int32_t chromaPx = lumaPx / 2, chromaRows = lumaRows / 2;
-        recon8.assign((lumaRows + 4) * (lumaPx + 16), 0x5A);
-        recon8U.assign((chromaRows + 4) * (chromaPx + 16), 0x5A);
-        recon8V.assign((chromaRows + 4) * (chromaPx + 16), 0x5A);
-        recon16.assign((lumaRows + 4) * (lumaPx + 16), 0x5A5A);
+        lumaStride = lumaPx + 16;
+        chromaStride = chromaPx + 16;
+        // The reference's recon buffer is PADDED: the CDEF top halo reads
+        // rows -1..-3 above the content origin (enc_cdef.c:226-232). The
+        // fixture must provide that border, or the port's correct read is an
+        // OOB (ASan: heap-buffer-overflow, 128 B before the vector).
+        recon8.assign((lumaRows + 2 * kBorder) * lumaStride, 0x5A);
+        recon8U.assign((chromaRows + 2 * kBorder) * chromaStride, 0x5A);
+        recon8V.assign((chromaRows + 2 * kBorder) * chromaStride, 0x5A);
+        recon16.assign((lumaRows + 2 * kBorder) * lumaStride, 0x5A5A);
         // deterministic noise in the content region
         std::uint32_t s = 12345;
         for (std::int32_t r = 0; r < lumaRows; ++r)
             for (std::int32_t c = 0; c < lumaPx; ++c) {
                 s = s * 1664525u + 1013904223u;
-                recon8[r * (lumaPx + 16) + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
-                recon16[r * (lumaPx + 16) + c] = static_cast<std::uint16_t>((s >> 16) & 0xFF);
+                recon8[(r + kBorder) * lumaStride + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
+                recon16[(r + kBorder) * lumaStride + c] = static_cast<std::uint16_t>((s >> 16) & 0xFF);
             }
         for (std::int32_t r = 0; r < chromaRows; ++r)
             for (std::int32_t c = 0; c < chromaPx; ++c) {
                 s = s * 1664525u + 1013904223u;
-                recon8U[r * (chromaPx + 16) + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
-                recon8V[r * (chromaPx + 16) + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
+                recon8U[(r + kBorder) * chromaStride + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
+                recon8V[(r + kBorder) * chromaStride + c] = static_cast<std::uint8_t>((s >> 16) & 0xFF);
             }
         src16.assign(l10_filters::cdef_driver::kCdefInbufSize, 0x1111);
         src8.assign(l10_filters::cdef_driver::kCdefInbufSize, 0x11);
         // halo buffers at the reference's alloc sizes (uint16 elements)
-        const std::int32_t stride = lumaPx + 16;
+        const std::int32_t stride = lumaStride;
         for (int p = 0; p < 3; ++p) {
             linebuf[p].assign(3 * stride, 0x2222);
-            colbuf[p].assign(((p == 0 ? 64 : 32) + 6) * 8, 0x3333);
+            // The reference sizes colbuf for a full 64x64 CDEF block, not the
+            // frame: ((CDEF_BLOCKSIZE << mi_high_l2) + 2*CDEF_VBORDER) *
+            // CDEF_HBORDER uint16 (enc_cdef.c:362-363). The old 64/32-row
+            // fixture was undersized and the right-halo write ran past it.
+            colbuf[p].assign(((p == 0 ? 256 : 128) + 6) * 8, 0x3333);
         }
         for (int i = 0; i < 4; ++i) {
             fbList[i].cdefCount = -1;
@@ -849,14 +861,14 @@ struct FrameFixture {
         ctx.is16bit = sixteenBit;
         ctx.numPlanes = planes;
         if (sixteenBit) {
-            ctx.reconBuf[0] = reinterpret_cast<std::uint8_t*>(recon16.data());
+            ctx.reconBuf[0] = reinterpret_cast<std::uint8_t*>(recon16.data() + kBorder * lumaStride);
         } else {
-            ctx.reconBuf[0] = recon8.data();
+            ctx.reconBuf[0] = recon8.data() + kBorder * lumaStride;
         }
-        ctx.reconBuf[1] = planes > 1 ? recon8U.data() : nullptr;
-        ctx.reconBuf[2] = planes > 1 ? recon8V.data() : nullptr;
-        ctx.reconStride[0] = lumaPx + 16;
-        ctx.reconStride[1] = ctx.reconStride[2] = chromaPx + 16;
+        ctx.reconBuf[1] = planes > 1 ? recon8U.data() + kBorder * chromaStride : nullptr;
+        ctx.reconBuf[2] = planes > 1 ? recon8V.data() + kBorder * chromaStride : nullptr;
+        ctx.reconStride[0] = lumaStride;
+        ctx.reconStride[1] = ctx.reconStride[2] = chromaStride;
         ctx.rowCdef = rowCdef.data();
         for (int p = 0; p < 3; ++p) {
             ctx.linebuf[p] = linebuf[p].data();
@@ -949,10 +961,11 @@ TEST_CASE("cdefFrame 8-bit filtering matches the composed cdefApplyFb") {
     std::int32_t var[16][16] = {};
     int dirinit = 1;
     std::vector<std::uint8_t> src8(l10_filters::cdef_driver::kCdefInbufSize, 0x11);
-    std::vector<std::uint16_t> linebuf(3 * 144 + 16, 0x2222);
-    std::vector<std::uint16_t> colbuf(70 * 8, 0x3333);
-    l10_filters::cdefApplyFb(g.recon8.data(), 80, src8.data(), reinterpret_cast<std::uint8_t*>(linebuf.data()),
-        reinterpret_cast<std::uint8_t*>(colbuf.data()), rowFlags + 1, 0, 0, 1, 1, 0, 2, 2, 16, 16, 80, 64, 64, 0, 1, dir,
+    std::vector<std::uint16_t> linebuf(3 * g.lumaStride, 0x2222);
+    std::vector<std::uint16_t> colbuf((256 + 6) * 8, 0x3333);
+    l10_filters::cdefApplyFb(g.recon8.data() + FrameFixture::kBorder * g.lumaStride, g.lumaStride, src8.data(),
+        reinterpret_cast<std::uint8_t*>(linebuf.data()),
+        reinterpret_cast<std::uint8_t*>(colbuf.data()), rowFlags + 1, 0, 0, 1, 1, 0, 2, 2, 16, 16, g.lumaStride, 64, 64, 0, 1, dir,
         &dirinit, var, 0, dlist, 64, 47, 3, 0, 0, 0, 1, 1, 1, 1);
     CHECK(f.recon8 == g.recon8);
 }
@@ -995,14 +1008,14 @@ TEST_CASE("cdefFrame 16-bit sentinel path fills the frame-edge halos") {
     CHECK(f.src16[2 * l10_filters::kCdefBstride + 6] == sentinel);
     // the body origin (row 3, col 8) carries the widened recon content;
     // the body is eRbot x (eCright - eCs) = 64 x 64 recon cells
-    CHECK(f.src16[3 * l10_filters::kCdefBstride + 8] == f.recon16[0]);
-    CHECK(f.src16[3 * l10_filters::kCdefBstride + 8 + 63] == f.recon16[63]);
+    CHECK(f.src16[3 * l10_filters::kCdefBstride + 8] == f.recon16[FrameFixture::kBorder * f.lumaStride + 0]);
+    CHECK(f.src16[3 * l10_filters::kCdefBstride + 8 + 63] == f.recon16[FrameFixture::kBorder * f.lumaStride + 63]);
     // col 72 (past the body) is inside the frameRight fill -> sentinel
     CHECK(f.src16[3 * l10_filters::kCdefBstride + 72] == sentinel);
     // the recon was written through the dst16 path (uint16 cells changed)
     FrameFixture g(16, 16, 1, true);
     CHECK(f.recon16 != g.recon16);
-    CHECK(f.recon16[0] <= 255); // clipped to the 8-bit range by the filter
+    CHECK(f.recon16[FrameFixture::kBorder * f.lumaStride + 0] <= 255); // clipped to the 8-bit range by the filter
 }
 
 TEST_CASE("cdefFrame chroma_filter_off skips the UV planes") {

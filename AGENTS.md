@@ -353,13 +353,16 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   artifacts untouched.
 - **The second and third numbers (2026-11-15, after the external-review
   remediation): WIRED SHARE 37.0%** (35,041 of 94,730 covered lines are in
-  areas wired into the emission) and **INDEPENDENCE 12 of 107 test files**
-  (11.2%) have a golden/committed oracle (11 golden + 1 committed; 36
-  runtime-parse, 59 self-authored). Mutation evidence: 71 of 107 files
-  (66.4%) audited. The remediation added independent compiled-SVT goldens
-  for the RC arithmetic (19 functions, 1,365 cases) and rate estimation +
-  mode config (33 extracts, 5,111 cases), and a mutation audit of l15-l18
-  (53 mutations, 2 survivors fixed). See
+  areas wired into the emission) and **INDEPENDENCE 13 of 108 test files**
+  (12.0%) have a golden/committed oracle (12 golden + 1 committed; 36
+  runtime-parse, 59 self-authored). Mutation evidence: **108 of 108 files**
+  (100%) audited. The line-share independence is an estimated **12.8%** of
+  covered lines (12,114 / 94,730; `tools/line_independence.ps1`, a
+  citation-heuristic estimate). The remediation added independent
+  compiled-SVT goldens for the RC arithmetic (19 functions, 1,365 cases),
+  rate estimation + mode config (33 extracts, 5,111 cases) and md_core (288
+  cases), and a mutation audit of all layers (M1-M6: 53 + 34 + 22 + 26 + 72
+  mutations, 28 survivors fixed). See
   `docs/remediation_2026-11-15.md`. The coverage number is not to be quoted
   without these two.
 - **ctest: 19/19 passed, 0 failed, 301.26 s** (re-measured 2026-11-14 on
@@ -1476,8 +1479,8 @@ was coverage-only and largely self-checked; the remediation
 (`docs/remediation_2026-11-15.md`) added independent compiled-SVT goldens for
 the RC and rate-estimation surfaces and a mutation audit, and the reporting
 rule above is now mandatory. The measured state at the remediation close:
-60.1% coverage, 37.0% wired share, 12 of 107 test files independent, 71 of
-107 mutation-audited. Do not quote the coverage number without the other
+60.1% coverage, 37.0% wired share, 13 of 108 test files independent, 108 of
+108 mutation-audited, 12.8% estimated line-share independence. Do not quote the coverage number without the other
 two.
 
 **Coverage is not quality.** A5 at 55% and A1 at 33% are the two softest

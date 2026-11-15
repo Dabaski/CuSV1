@@ -2828,12 +2828,14 @@ A0. SLICE-LEVEL STATE (the live register)
 |    (G2: 33 extracts, 5,111 cases); (6) a mutation audit of l15-l18
 |    (M1: 42 mutations, 2 survivors fixed; M2: 11 mutations, 11 killed).
 |    MEASURED AFTER: coverage 60.1% (94,730/157,718), WIRED SHARE 37.0%
-|    (35,041/94,730), INDEPENDENCE 12/107 test files (11 golden + 1
-|    committed), mutation 71/107 audited. ctest 19/19 (301.26 s), GATE
+|    (35,041/94,730), INDEPENDENCE 13/108 test files (12 golden + 1
+|    committed), mutation 108/108 audited, estimated line-share
+|    independence 12.8% (12,114/94,730). ctest 19/19 (319.95 s), GATE
 |    427/427 diff 0. The coverage number is not to be quoted without the
-|    two second numbers. REMAINING (named): 36 test files still
-|    mutation-unknown; 59 self-authored; the independence number is a
-|    test-file share, not a line share; the host-only areas are not wired.
+|    two second numbers. REMAINING (named): 59 self-authored; the
+|    line-share is a citation-heuristic estimate; the host-only areas are
+|    not wired; one ASan restoration-test fixture OOB is open (the cdef
+|    and grain fixture OOBs found in the same pass were fixed).
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
