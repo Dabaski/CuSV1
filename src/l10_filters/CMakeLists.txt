@@ -8,6 +8,7 @@ add_executable(av1_l10_filters_tests tests/test_harness.cpp tests/test_filters.c
                                      tests/test_grain.cpp tests/test_deblock_driver.cpp
                                      tests/test_deblock_hbd.cpp tests/test_deblock_walls.cpp
                                      tests/test_restoration_pick.cpp tests/test_restoration_hbd.cpp
+                                     tests/test_restoration_savers.cpp
                                      tests/test_grain_hbd.cpp tests/test_cdef_driver.cpp)
 target_include_directories(av1_l10_filters_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_link_libraries(av1_l10_filters_tests PRIVATE av1_filters)

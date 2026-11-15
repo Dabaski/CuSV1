@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 // LR1 (A8 campaign): 1:1 port of the restoration math core of
@@ -41,6 +42,10 @@
 // ("0 -> 96 else 128 - 3*xqd[0], xqd[1] -> 5*xqd[1]") is the OLD spec
 // decode_xq and does NOT exist in this tree; the vendored :597-:608 is the
 // params-aware version ported above (grep-verified).
+
+namespace convolve {
+struct ConvolveParams;
+}
 
 namespace l10_filters {
 
@@ -219,11 +224,36 @@ struct Av1PixelRect {
 
 // FrameSize (av1_structs.h:269-:285), minimal carry: whole_frame_rect
 // reads ONLY frame_height and superres_upscaled_width (:58/:60); the other
-// five fields are not carried (named deviation).
+// five fields are not carried (named deviation). The RS3 savers consume
+// frame_width too (av1_superres_unscaled), threaded through SaverCm.
 struct FrameSize {
     std::uint16_t frameHeight;
     std::uint16_t superresUpscaledWidth;
 };
+
+// The threaded Av1Common surface of the boundary-line savers
+// (restoration.c:1507-:1682): the frm_size fields + the subsampling flags
+// and bit depth, one field per consumed reference field (the DeblockContext
+// pattern). frame_width == superres_upscaled_width selects the unscaled
+// branch (av1_superres_unscaled, restoration.h:300-:302).
+struct SaverCm {
+    std::uint16_t frameWidth;
+    std::uint16_t frameHeight;
+    std::uint16_t superresUpscaledWidth;
+    std::int32_t superresDenominator; // frm_size.superres_denominator (the corners fn)
+    std::int32_t subsamplingX;
+    std::int32_t subsamplingY;
+    std::int32_t bitDepth;
+    std::int32_t useHighbd; // cm->use_highbitdepth
+};
+
+// The svt_av1_upscale_normative_rows call-site wall (super_res.c, the
+// resize driver - l11-walled): threaded (the A8D UpscaleNormativeRowsFn
+// precedent). (src rows pointer, src stride, dst rows pointer, dst stride,
+// lines_to_save, sx, bit_depth, use_highbd).
+using UpscaleNormativeRowsFn = void (*)(const std::uint8_t* src, std::int32_t src_stride, std::uint8_t* dst,
+    std::int32_t dst_stride, std::int32_t rows, std::int32_t sub_x, std::int32_t bit_depth,
+    std::int32_t use_highbd);
 
 // count_units_in_tile (restoration.c:71-:73): round-to-nearest division
 // (the right/bottom unit may extend to up to 150% its size), floored at 1
@@ -354,18 +384,182 @@ void wienerFilterStripe(const RestorationUnitInfo* rui, std::int32_t stripe_widt
     std::int32_t procunit_width, const std::uint8_t* src, std::int32_t src_stride, std::uint8_t* dst,
     std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth);
 
+// The svt_av1_highbd_wiener_convolve_add_src_c call-site wall
+// (convolve.c:200-:243, the l12 CV1 park - the pinned build keeps
+// CONFIG_ENABLE_HIGH_BIT_DEPTH 0): threaded (the AcQuantQtxFn /
+// UpscaleNormativeRowsFn precedent). The uint8 params carry REAL uint16
+// addresses under the port's alias convention (CONVERT_TO_SHORTPTR folds
+// to the identity cast).
+using HighbdWienerConvolveFn = void (*)(const std::uint8_t* src8, std::ptrdiff_t src_stride, std::uint8_t* dst8,
+    std::ptrdiff_t dst_stride, const std::int16_t* filter_x, const std::int16_t* filter_y, std::int32_t w,
+    std::int32_t h, const convolve::ConvolveParams* conv_params, std::int32_t bd);
+
+// wiener_filter_stripe_highbd (restoration.c:987-:1008): the same ROUND-UP
+// slice rule, get_conv_params_wiener(bit_depth), then the threaded hbd
+// convolve per slice. tmpbuf is unread ((void)tmpbuf, 1:1). The hbd
+// convolve call-site wall is threaded as highbdConvolve.
+void wienerFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth, HighbdWienerConvolveFn highbd_convolve);
+
+// sgrproj_filter_stripe_highbd (restoration.c:1010-:1029): the PLAIN-MIN
+// slice rule, then the landed applySelfguidedRestoration at highbd = 1
+// (the S2 hbd staging resolves the callee).
+void sgrprojFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stripe_width, std::int32_t stripe_height,
+    std::int32_t procunit_width, const std::uint8_t* src8, std::int32_t src_stride, std::uint8_t* dst8,
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t bit_depth);
+
 // svt_av1_loop_restoration_filter_unit (restoration.c:1040-:1110): filter
 // one restoration unit, stripe by stripe. The non-exported reference name
 // is kept (it is declared non-static in the reference header). The
-// StripeFilterFun dispatch table :1031-:1037 is folded into the two-way
-// 2*highbd + (rtype == RESTORE_SGRPROJ) index (the highbd entries are
-// parked; the SGRPROJ/wiener branch is a direct call, named deviation).
+// StripeFilterFun dispatch table :1031-:1037 folds into the 4-way
+// 2*highbd + (rtype == RESTORE_SGRPROJ) index; the highbd wiener entry
+// takes the threaded convolve wall (the RS1 HighbdWienerConvolveFn), a
+// trailing defaulted parameter (named deviation, the threaded-wall
+// precedent; required non-null on the highbd wiener path, asserted).
 // The Av1Common-walled frame walkers (:1112+) are not ported.
 void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationTileLimits* limits,
     const RestorationUnitInfo* rui, const RestorationStripeBoundaries* rsb, RestorationLineBuffers* rlbs,
     const Av1PixelRect* tile_rect, std::int32_t tile_stripe0, std::int32_t ss_x, std::int32_t ss_y,
     std::int32_t highbd, std::int32_t bit_depth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
-    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr);
+    std::int32_t dst_stride, std::int32_t* tmpbuf, std::int32_t optimized_lr,
+    HighbdWienerConvolveFn highbd_convolve = nullptr);
+
+// ---------------------------------------------------------------------------
+// RS5 (A8E): the restoration allocation pair (restoration.c:75-:108,
+// :1684-:1732). The EB_MALLOC walls thread as an allocator callback.
+// ---------------------------------------------------------------------------
+
+// RestorationInfo (restoration.h:224-:241), minimal carry: the fields the
+// ported spans consume (the alloc pair, the unit walkers and the pick
+// drivers).
+struct RestorationInfo {
+    RestorationType frameRestorationType;
+    std::int32_t restorationUnitSize;
+    std::int32_t unitsPerTile;
+    std::int32_t vertUnitsPerTile;
+    std::int32_t horzUnitsPerTile;
+    RestorationUnitInfo* unitInfo;
+    RestorationStripeBoundaries boundaries;
+    std::int32_t optimizedLr;
+};
+
+// MI_SIZE_LOG2 (definitions.h:353) / MI_SIZE (definitions.h:354).
+constexpr std::int32_t miSizeLog2 = 2;
+constexpr std::int32_t miSize = 1 << miSizeLog2;
+// ALIGN_POWER_OF_TWO (definitions.h:996).
+constexpr std::int32_t alignPowerOfTwo(std::int32_t value, std::int32_t n) {
+    return (value + ((1 << n) - 1)) & ~((1 << n) - 1);
+}
+
+// The EB_MALLOC / EB_MALLOC_ARRAY walls (svt_malloc.h; the allocation
+// walls park - the caller owns the storage through this callback).
+using RestAllocFn = void* (*)(std::int32_t size);
+
+// svt_av1_alloc_restoration_struct (restoration.c:75-:108): whole_frame_rect
+// over the frm_size fields (with the cm subsampling flags threaded), count_units_in_tile both dims
+// (round-to-nearest, floored at 1), units_per_tile = horz * vert, then the unit_info
+// allocation of 1 tile's units (ntiles = 1, the pinned single-tile walk).
+void allocRestorationStruct(FrameSize* frm_size, RestorationInfo* rsi, std::int32_t is_uv, std::int32_t sub_x,
+    std::int32_t sub_y, RestAllocFn alloc);
+
+// svt_av1_alloc_restoration_buffers (restoration.c:1684-:1732): the struct
+// alloc per plane, the single-tile-row stripe count (ext_h =
+// RESTORATION_UNIT_OFFSET + mi_rows << MI_SIZE_LOG2; tile_stripes =
+// (ext_h + 63) / 64 accumulated into rst_end_stripe[0] - the cm->tile_rows
+// walk is pinned to 1 in the reference), then the per-plane boundary
+// buffer sizing: plane_w = ((frame_w + ss_x) >> ss_x) + 2 * EXTRA_HORZ,
+// stride = ALIGN_POWER_OF_TWO(plane_w, 5), buf_size = num_stripes * stride
+// * CTX_VERT << 1. rst[3] is the pcs->rst_info carry; rst_end_stripe the
+// caller's array.
+void allocRestorationBuffers(const SaverCm* cm, RestorationInfo* rst, std::int32_t* rst_end_stripe,
+    RestAllocFn alloc);
+
+// ---------------------------------------------------------------------------
+// RS4 (A8E): the per-plane stripe walk + the frame entry
+// (restoration.c:1591-:1682).
+// ---------------------------------------------------------------------------
+
+// The threaded Yv12BufferConfig surface of
+// svt_av1_loop_restoration_save_boundary_lines: per-plane buffer + stride
+// and the is_uv-indexed crop dims.
+struct SaverFrame {
+    std::uint8_t* buf[3];
+    std::int32_t stride[3];
+    std::int32_t cropWidth[2];
+    std::int32_t cropHeight[2];
+};
+
+// svt_aom_save_tile_row_boundary_lines (restoration.c:1591-:1662): the
+// stripe walk - stripe_height = PROC_UNIT >> ss_y, offset UNIT_OFFSET >>
+// ss_y; per stripe, rel_y0/y1 clamped to the tile rect (whole_frame_rect
+// over the SaverCm frm_size fields); the deblock walk (after_cdef = 0)
+// saves the internal boundaries through the deblock saver (the scaled
+// path through the threaded upscale wall) and skips the frame edges; the
+// CDEF walk (after_cdef = 1) row-duplicates ONLY the frame edges
+// (frame_stripe 0 above, y1 == plane_height below).
+void saveTileRowBoundaryLines(std::uint8_t* src, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, std::int32_t use_highbd, std::int32_t plane, const SaverCm* cm,
+    std::int32_t after_cdef, RestorationStripeBoundaries* boundaries, UpscaleNormativeRowsFn upscale_rows);
+
+// svt_av1_loop_restoration_save_boundary_lines (restoration.c:1667-:1682):
+// the 3-plane walk; boundaries[p] is the rst_info[p].boundaries of the
+// reference (threaded; the alloc wall stays parked).
+void loopRestorationSaveBoundaryLines(const SaverFrame* frame, const SaverCm* cm, std::int32_t after_cdef,
+    RestorationStripeBoundaries* boundaries[3], UpscaleNormativeRowsFn upscale_rows);
+
+// ---------------------------------------------------------------------------
+// RS6 (A8E): svt_av1_loop_restoration_corners_in_sb
+// (restoration.c:1410-:1489).
+// ---------------------------------------------------------------------------
+
+// SCALE_NUMERATOR (definitions.h:1430).
+constexpr std::int32_t scaleNumerator = 8;
+
+// The mi_size_wide/high lookup wall (utility.h, the l14 U1 surface - l10
+// does not link l14): threads as (bsize, is_wide) -> the mi step count.
+using MiSizeFn = std::int32_t (*)(int bsize, std::int32_t is_wide);
+
+// svt_av1_loop_restoration_corners_in_sb (restoration.c:1410-:1489): the
+// mi-unit corners of the restoration units a top-level sb covers. The
+// gates: bsize != sb_size (the SeqHeader sb_size, threaded) and
+// rst_info[plane].frame_restoration_type == RESTORE_NONE both return 0
+// with the outs untouched; the superres arithmetic
+// (mi_to_num_x = MI_SIZE * superres_denominator, denom_x = unit_size *
+// SCALE_NUMERATOR, the ceil-div outs, the clamps against
+// count_units_in_tile) is 1:1. tile_tl_idx = 0 * units_per_tile (the
+// pinned single tile).
+std::int32_t loopRestorationCornersInSb(const SaverCm* cm, const RestorationInfo* rsi, std::int32_t plane,
+    std::int32_t mi_row, std::int32_t mi_col, int sb_size, int bsize, std::int32_t* rcol0, std::int32_t* rcol1,
+    std::int32_t* rrow0, std::int32_t* rrow1, std::int32_t* tile_tl_idx, MiSizeFn mi_size);
+
+// extend_lines (restoration.c:1492-:1505): per row, fill the `extend`
+// columns left of col 0 with buf[0] and the columns from width with
+// buf[width-1]; the hbd branch is the svt_aom_memset16 twin (the helper is
+// cdef.cpp-local; the fill is the verbatim element loop of
+// svt_malloc.h:95-:102 - named deviation). File-local static in the
+// reference; exported for direct testability (named deviation).
+void extendLines(std::uint8_t* buf, std::int32_t width, std::int32_t height, std::int32_t stride,
+    std::int32_t extend, std::int32_t use_highbd);
+
+// svt_aom_save_deblock_boundary_lines (restoration.c:1507-:1559): save
+// min(RESTORATION_CTX_VERT, src_height - row) deblocked rows into the
+// boundary buffer at RESTORATION_CTX_VERT*stripe (+ the
+// RESTORATION_EXTRA_HORZ left offset); the single-row case duplicates it
+// into the second context line; extend_lines over the upscaled width. The
+// superres branch routes through the threaded upscale wall; the unscaled
+// branch row-copies. The Av1Common surface is threaded as SaverCm.
+void saveDeblockBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    std::int32_t src_height, const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe,
+    std::int32_t use_highbd, std::int32_t is_above, RestorationStripeBoundaries* boundaries,
+    UpscaleNormativeRowsFn upscale_rows);
+
+// svt_aom_save_cdef_boundary_lines (restoration.c:1561-:1589): BOTH
+// context lines carry the single row at 'row' (the outermost row of CDEF
+// data extends the tile border), then extend_lines.
+void saveCdefBoundaryLines(std::uint8_t* src_buf, std::int32_t src_stride, std::int32_t src_width,
+    const SaverCm* cm, std::int32_t plane, std::int32_t row, std::int32_t stripe, std::int32_t use_highbd,
+    std::int32_t is_above, RestorationStripeBoundaries* boundaries);
 
 } // namespace restoration
 

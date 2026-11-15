@@ -4,6 +4,11 @@
 
 #include "restoration.h"
 
+// A8E RP: the DRIVER spans of restoration_pick.c land in this header's
+// tail (the RestSearchCtxt carrier + the search/finish/seg drivers, one
+// slice per span group). The SgFilterCtrls minimal carry below gains
+// enabled/use_chroma in RP1 (the search drivers gate on them).
+
 // A8R (A8 campaign): 1:1 port of the PURE-MATH spans of
 // third_party/SVT-AV1/Source/Lib/Codec/restoration_pick.c:
 //   svt_av1_lowbd_pixel_proj_error_c :161-:226,
@@ -218,15 +223,16 @@ void applySgr(std::int32_t sgr_params_idx, const std::uint8_t* dat8, std::int32_
     std::int32_t dat_stride, std::int32_t use_highbd, std::int32_t bit_depth, std::int32_t pu_width,
     std::int32_t pu_height, std::int32_t* flt0, std::int32_t* flt1, std::int32_t flt_stride);
 
-// SgFilterCtrls (av1_common.h:47-:56), minimal carry: only the four
-// per-plane search control arrays search_selfguided_restoration reads; the
-// enabled/use_chroma bools are unread by the ported span (named deviation,
-// the RE8A DeblockContext precedent). PLANE_TYPES = 2.
+// SgFilterCtrls (av1_common.h:47-:56): the four per-plane search control
+// arrays search_selfguided_restoration reads PLUS enabled/use_chroma
+// (RP1 - the search drivers gate on them; the A8R minimal carry grows).
 struct SgFilterCtrls {
+    bool enabled;
     std::int8_t startEp[2];
     std::int8_t endEp[2];
     std::int8_t epInc[2];
     std::int8_t refine[2];
+    bool useChroma;
 };
 
 // search_selfguided_restoration (restoration_pick.c:554-:630): the SGR
@@ -310,6 +316,353 @@ std::int64_t computeScore(std::int32_t wiener_win, std::int64_t* M, std::int64_t
 // then mirror and set fi[3] = -2*(fi[0]+fi[1]+fi[2]). Static in the
 // reference; exported (named deviation).
 void finalizeSymFilter(std::int32_t wiener_win, std::int32_t* f, restoration::WienerKernel fi);
+
+// ---------------------------------------------------------------------------
+// A8E RP1: the driver carriers + the rsc plumbing
+// (restoration_pick.c:54-:121, :1220-:1234; restoration.h:243-:257,
+// :347-:358; av1_common.h:32-:56; coding_unit.h:113-:118).
+// ---------------------------------------------------------------------------
+
+// WnFilterCtrls (av1_common.h:32-:45), verbatim.
+struct WnFilterCtrls {
+    bool enabled;
+    std::uint8_t filterTapLvl; // 1 = Y-7tap/UV-5tap; 2 = 5/5; 3 = 3/3
+    bool useRefinement;
+    bool maxOneRefinementStep;
+    bool usePrevFrameCoeffs;
+    bool useChroma;
+};
+
+// The Yv12BufferConfig surface the drivers consume: per-plane buffers +
+// the [is_uv]-indexed strides/crop dims (the reference's crop_widths[2]).
+struct RestFrame {
+    std::uint8_t* buf[3];
+    std::int32_t stride[2];
+    std::int32_t cropWidth[2];
+    std::int32_t cropHeight[2];
+};
+
+// The threaded Av1Common + child_pcs + ppcs surface of the restoration
+// search drivers (av1_common.h:58-:89), one field per consumed reference
+// field (the DeblockContext pattern).
+struct RestCm {
+    restoration::FrameSize frmSize; // cm->frm_size
+    std::int32_t subsamplingX;
+    std::int32_t subsamplingY;
+    std::int32_t bitDepth;
+    std::int32_t useHighbd;
+    std::int32_t useBoundariesInRestSearch;
+    WnFilterCtrls wnFilterCtrls;
+    SgFilterCtrls sgFilterCtrls;
+    const RestFrame* frameToShow; // cm->frame_to_show
+    std::int32_t* rstEndStripe; // cm->child_pcs->rst_end_stripe
+    restoration::RestorationInfo rstInfo[3]; // cm->child_pcs->rst_info[plane]
+    bool frameIsIntraOnly; // frame_is_intra_only(cm->child_pcs->ppcs)
+    std::uint32_t pictureNumber; // ppcs->picture_number
+};
+
+// The Macroblock surface (coding_unit.h:113-:118), verbatim fields.
+struct RestMb {
+    std::int32_t rdmult;
+    std::int32_t switchableRestoreCost[4]; // RESTORE_SWITCHABLE_TYPES
+    std::int32_t wienerRestoreCost[2];
+    std::int32_t sgrprojRestoreCost[2];
+};
+
+// RestUnitSearchInfo (restoration.h:347-:358), verbatim fields.
+// C4324 (alignment padding from the WienerInfo alignas) expected - the
+// landed restoration.h pragma pattern.
+#pragma warning(push)
+#pragma warning(disable : 4324)
+struct RestUnitSearchInfo {
+    restoration::WienerInfo wiener;
+    restoration::SgrprojInfo sgrproj;
+    std::int64_t sse[3]; // [RESTORE_SWITCHABLE_TYPES]
+    restoration::RestorationType bestRtype[3]; // [RESTORE_TYPES - 1]
+};
+
+// The sse_part_extractors call-site wall (restoration_pick.c:38-:47, the
+// svt_psnr.c _part trio - the l14 PS1 surface, l10 does not link l14):
+// threads as the RestSearchCtxt::ssePart field (the carriers grow one
+// field, named deviation). (a, b, plane, hstart, width, vstart, height).
+using SsePartFn = std::int64_t (*)(const RestFrame* a, const RestFrame* b, std::int32_t plane,
+    std::int32_t hstart, std::int32_t width, std::int32_t vstart, std::int32_t height);
+
+// RestSearchCtxt (restoration_pick.c:54-:83), verbatim fields; the
+// Yv12BufferConfig/Av1Common/Macroblock walls are the carriers above and
+// the sse_part wall threads as ssePart. (The C4324 push above covers this
+// struct too.)
+struct RestSearchCtxt {
+    const RestFrame* src;
+    RestFrame* dst;
+    RestCm* cm;
+    const RestMb* x;
+    std::int32_t plane;
+    std::int32_t planeWidth;
+    std::int32_t planeHeight;
+    RestUnitSearchInfo* rusi;
+    RestUnitSearchInfo* rusiPic;
+    std::uint32_t picNum;
+    RestFrame* orgFrameToShow;
+    std::int32_t* tmpbuf;
+
+    std::uint8_t* dgdBuffer;
+    std::int32_t dgdStride;
+    const std::uint8_t* srcBuffer;
+    std::int32_t srcStride;
+
+    std::int64_t sse;
+    std::int64_t bits;
+    std::int32_t tileY0;
+    std::int32_t tileStripe0;
+
+    restoration::SgrprojInfo sgrproj;
+    restoration::WienerInfo wiener;
+
+    // the threaded sse_part_extractors wall (RP4)
+    SsePartFn ssePart;
+};
+#pragma warning(pop)
+
+// rd_cost.h AV1_PROB_COST_SHIFT (= 9) and restoration.h:341-:345
+// RDCOST_DBL / RDDIV_BITS (= 7), carried locally (l10 does not link l16).
+constexpr std::int32_t av1ProbCostShift = 9;
+constexpr std::int32_t rddivBits = 7;
+inline double rdCostDbl(std::int32_t rdmult, std::int64_t rate, std::int64_t dist) {
+    return ((static_cast<double>(rate) * rdmult) / static_cast<double>(1 << av1ProbCostShift)) +
+        static_cast<double>(dist) * (1 << rddivBits);
+}
+// set_default_sgrproj (restoration.h:243-:246) / set_default_wiener
+// (restoration.h:248-:257): the reference HEADER statics; exported (named
+// deviation).
+void setDefaultSgrproj(restoration::SgrprojInfo* sgrproj_info);
+void setDefaultWiener(restoration::WienerInfo* wiener_info);
+
+// The visitor shapes (restoration.h:306-:309).
+using RestUnitVisitor = void (*)(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+using RestTileStartVisitor = void (*)(std::int32_t tile_row, std::int32_t tile_col, void* priv);
+
+// rsc_on_tile (restoration_pick.c:85-:93): reset both filter defaults and
+// read tile_stripe0 from rst_end_stripe[tile_row - 1] (tile_row 0 -> 0).
+void rscOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv);
+
+// reset_rsc (restoration_pick.c:95-:98).
+void resetRsc(RestSearchCtxt* rsc);
+
+// init_rsc_seg (restoration_pick.c:100-:121): the field copies; the
+// crop-width/height identity asserts are pinned by the caller fixtures.
+void initRscSeg(RestFrame* org_fts, const RestFrame* src, RestCm* cm, const RestMb* x, std::int32_t plane,
+    RestUnitSearchInfo* rusi, RestFrame* dst, RestSearchCtxt* rsc);
+
+// copy_unit_info (restoration_pick.c:1220-:1229): the frame_rtype >= 1
+// type selection and the wiener/sgrproj filter copy.
+void copyUnitInfo(restoration::RestorationType frame_rtype, const RestUnitSearchInfo* rusi,
+    restoration::RestorationUnitInfo* rui);
+
+// rest_tiles_in_plane (restoration_pick.c:1231-:1234).
+std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane);
+
+// ---------------------------------------------------------------------------
+// A8E RP2: the unit walkers (restoration.c:1227-:1297).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile (restoration.c:1227-:1272): the restoration
+// unit grid walk over one tile - the ext_size = unit_size * 3 / 2 edge
+// extension, the RESTORATION_UNIT_OFFSET >> ss_y voffset shift (clamped at
+// the tile top, skipped at the tile bottom) and the unit index arithmetic
+// (tile_idx * units_per_tile + i * hunits_per_tile + j). File-local static
+// in the reference; exported (named deviation).
+void foreachRestUnitInTile(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv);
+
+// svt_aom_foreach_rest_unit_in_frame (restoration.c:1274-:1297): the
+// whole-frame rect (whole_frame_rect over the RestCm frm_size + the
+// subsampling) and the single-tile walk (tile 0,0; tile_cols 1).
+void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv);
+
+// ---------------------------------------------------------------------------
+// A8E RP3: the segment unit walkers (restoration.c:1299-:1408).
+// The SEGMENT_* macros (av1_common.h:25-:30): CONVERT_IDX_TO_XY (y = index
+// / column_count, x = the remainder), START_IDX (index * size / num_seg),
+// END_IDX ((index + 1) * size / num_seg).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile_seg (restoration.c:1299-:1374): the segmented
+// form of the tile walk - the walk covers the segment's unit-rect range
+// (x/y start/end from the SEGMENT_*_IDX arithmetic over the per-tile unit
+// counts), with the interior end clamp AOMMIN(x_end * unit, tile_w) and
+// the same 150%/voffset rules inside the walk.
+void foreachRestUnitInTileSeg(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv,
+    std::int32_t vunits_per_tile, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index);
+
+// svt_aom_foreach_rest_unit_in_frame_seg (restoration.c:1379-:1408).
+void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index);
+
+// ---------------------------------------------------------------------------
+// A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
+// search_norestore_seg/finish (restoration_pick.c:48-:52, :123-:159,
+// :1432-:1455).
+// ---------------------------------------------------------------------------
+
+// sse_restoration_unit (restoration_pick.c:48-:52): the extractor-table
+// dispatch folds to the threaded ssePart call with the arg adaptation
+// (h_end - h_start, v_end - v_start). The hbd table entries
+// (:42-:46) are CONFIG_ENABLE_HIGH_BIT_DEPTH-dead in the pinned build -
+// highbd threads but the dispatch is the lowbd row (named deviation).
+std::int64_t sseRestorationUnit(const restoration::RestorationTileLimits* limits, const RestFrame* src,
+    const RestFrame* dst, std::int32_t plane, std::int32_t highbd, SsePartFn sse_part);
+
+// try_restoration_unit_seg (restoration_pick.c:123-:159): run the filter
+// unit on org_frame_to_show with the rst_info[plane] boundaries and
+// return the unit SSE.
+std::int64_t tryRestorationUnitSeg(const RestSearchCtxt* rsc, const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, const restoration::RestorationUnitInfo* rui);
+
+// search_norestore_seg (restoration_pick.c:1432-:1441): the unfiltered
+// unit SSE (rsc->src vs cm->frame_to_show).
+void searchNorestoreSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// search_norestore_finish (restoration_pick.c:1444-:1455): the rusi_pic
+// SSE copy and the rsc->sse accumulation.
+void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// ---------------------------------------------------------------------------
+// A8E RP5: search_sgrproj_seg + search_sgrproj_finish
+// (restoration_pick.c:1237-:1303).
+// ---------------------------------------------------------------------------
+
+// search_sgrproj_seg (restoration_pick.c:1237-:1273): the selfguided
+// search into rusi->sgrproj (the landed searchSelfguidedRestoration with
+// the procunit dims RESTORATION_PROC_UNIT_SIZE >> ss_x/y) and the unit
+// SSE through the try chain with a RESTORE_SGRPROJ unit.
+void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv);
+
+// search_sgrproj_finish (restoration_pick.c:1276-:1303): the rusi_pic
+// copy, the bits_none/bits_sgr costs (x->sgrproj_restore_cost + the
+// count_sgrproj_bits << AV1_PROB_COST_SHIFT), the RDCOST_DBL comparison,
+// the best_rtype[RESTORE_SGRPROJ - 1] write, the rsc->sse/bits
+// accumulation and the winning-params copy into rsc->sgrproj.
+void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv);
+
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg
+// (restoration_pick.c:1306-:1380, :1041-:1152).
+// ---------------------------------------------------------------------------
+
+// finer_tile_search_wiener_seg (restoration_pick.c:1041-:1152): the
+// refinement hill-climb around the unit's wiener taps - start_step 4 down
+// to end_step (4 when max_one_refinement_step, else 1), the hfilter walk
+// then the vfilter walk per step (plane_off..WIENER_HALFWIN), the
+// negative-then-positive do-loops with the skip flag that abandons the
+// positive loop after a kept negative move, the continue-same-direction
+// at the highest step gated on !max_one_refinement_step, and the tap
+// clamp bounds. Returns the best unit SSE through the try chain.
+std::int64_t finerTileSearchWienerSeg(const RestSearchCtxt* rsc,
+    const restoration::RestorationTileLimits* limits, const restoration::Av1PixelRect* tile,
+    restoration::RestorationUnitInfo* rui, std::int32_t wiener_win);
+
+// search_wiener_seg (restoration_pick.c:1306-:1380): the wiener tap
+// selection - the filter_tap_lvl gate (1 -> Y 7-tap, else 5-tap; chroma
+// always 5-tap), the prev-frame coeffs path (use_prev_frame_coeffs && !
+// frame_is_intra_only && the prev unit is WIENER), else the fresh path
+// (computeStats / computeStatsHighbd, wienerDecomposeSepSym,
+// finalizeSymFilter, the compute_score identity revert to INT64_MAX),
+// then finerTileSearchWienerSeg into rusi->sse[RESTORE_WIENER] and the
+// rusi->wiener copy.
+void searchWienerSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// ---------------------------------------------------------------------------
+// A8E RP7: search_wiener_finish + search_switchable
+// (restoration_pick.c:1383-:1430, :1154-:1218).
+// ---------------------------------------------------------------------------
+
+// search_wiener_finish (restoration_pick.c:1383-:1430): the rusi_pic
+// copy; the INT64_MAX revert (bits_none added, the NONE sse added,
+// best_rtype[RESTORE_NONE] = RESTORE_NONE); else the wiener cost
+// comparison (x->wiener_restore_cost + the count_wiener_bits << 9), the
+// best_rtype[RESTORE_NONE] write, the rsc->sse/bits accumulation and the
+// conditional rsc->wiener copy.
+void searchWienerFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// search_switchable (restoration_pick.c:1154-:1218): the 3-way cost
+// enumeration over RESTORE_SWITCHABLE_TYPES - the skip rule (a candidate
+// whose finish search picked RESTORE_NONE is skipped), the r == 0 seed,
+// the coeff cost (count_wiener_bits / count_sgrproj_bits per type), the
+// best_rtype[RESTORE_SWITCHABLE - 1] write, the rsc->sse/bits
+// accumulation and the winning rsc->wiener / rsc->sgrproj copies.
+void searchSwitchable(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// ---------------------------------------------------------------------------
+// A8E RP8: search_rest_type_finish + rest_finish_search
+// (restoration_pick.c:1458-:1467, :1561-:1646).
+// ---------------------------------------------------------------------------
+
+// The PictureControlSet surface of rest_finish_search: the per-plane
+// rusi_picture arrays and the pcs-side rst_info (the [1]/[2] RESTORE_NONE
+// writes when the search covers luma only). The svt_aom_memalign/free
+// wall parks - the rusi buffer threads as the caller-owned rusiBuf.
+struct RestFinishPcs {
+    RestUnitSearchInfo* rusiPicture[3]; // pcs->rusi_picture[plane]
+    restoration::RestorationInfo rstInfo[3]; // pcs->rst_info[plane]
+};
+
+// search_rest_type_finish (restoration_pick.c:1458-:1467): reset the rsc
+// counters, walk the frame with the rtype's finish visitor
+// (norestore/wiener/sgrproj/switchable) and return the RDCOST_DBL of the
+// accumulated bits/sse.
+double searchRestTypeFinish(RestSearchCtxt* rsc, restoration::RestorationType rtype);
+
+// rest_finish_search (restoration_pick.c:1561-:1646): the force gate
+// (wn/sg enabled combos), the per-plane loop (plane_end from the
+// use_chroma flags), the per-rtype cost search with the force and chroma
+// skip rules, the rst_info frame_restoration_type writes, the
+// copy_unit_info walk and the luma-only chroma NONE forcing.
+// rest_finish_search (restoration_pick.c:1561-:1646): the force gate
+// (wn/sg enabled combos), the per-plane loop (plane_end from the
+// use_chroma flags), the per-rtype cost search with the force and chroma
+// skip rules, the rst_info frame_restoration_type writes, the
+// copy_unit_info walk and the luma-only chroma NONE forcing.
+void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitSearchInfo* rusi_buf);
+
+// ---------------------------------------------------------------------------
+// A8E RP9: restoration_seg_search (restoration_pick.c:1474-:1556).
+// ---------------------------------------------------------------------------
+
+// The PictureControlSet surface of restoration_seg_search: the per-plane
+// rusi_picture arrays, the rest_extend_flag[3] (rw - the one-shot extend
+// gate) and the segment counts. The svt_block_on_mutex /
+// svt_release_mutex walls park - the single-threaded form runs (the A8D
+// RestKernelWalls precedent).
+struct RestSegPcs {
+    RestUnitSearchInfo* rusiPicture[3];
+    bool restExtendFlag[3];
+    std::uint8_t restSegmentsColumnCount;
+    std::uint8_t restSegmentsRowCount;
+    SsePartFn ssePart; // the threaded sse_part_extractors wall (RP4)
+};
+
+// restoration_seg_search (restoration_pick.c:1474-:1556): per plane (the
+// use_chroma gate) - init_rsc_seg, the one-shot dgd extend (the align16
+// pad: border = RESTORATION_BORDER + 1 + ((plane_width % 16) ? 16 - pad :
+// 0) horz, RESTORATION_BORDER vert), then the norestore walk and the
+// wn/sg gated wiener/sgrproj seg walks.
+void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
+    RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index);
 
 } // namespace restoration_pick
 

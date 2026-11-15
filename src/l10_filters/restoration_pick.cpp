@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "restoration_pick.h"
 
 #include <cassert>
@@ -1029,6 +1031,954 @@ void finalizeSymFilter(std::int32_t wiener_win, std::int32_t* f, restoration::Wi
     fi[wienerWin - 3] = fi[2];
     // The central element has an implicit +WIENER_FILT_STEP
     fi[3] = (std::int16_t)(-2 * (fi[0] + fi[1] + fi[2]));
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP1: the restoration_pick driver plumbing.
+// ---------------------------------------------------------------------------
+
+// set_default_sgrproj (restoration.h:243-:246). 1:1.
+void setDefaultSgrproj(restoration::SgrprojInfo* sgrproj_info) {
+    sgrproj_info->xqd[0] = (sgrprojPrjMin0 + sgrprojPrjMax0) / 2;
+    sgrproj_info->xqd[1] = (sgrprojPrjMin1 + sgrprojPrjMax1) / 2;
+}
+
+// set_default_wiener (restoration.h:248-:257). 1:1.
+void setDefaultWiener(restoration::WienerInfo* wiener_info) {
+    wiener_info->vfilter[0] = wiener_info->hfilter[0] = wienerFiltTap0Midv;
+    wiener_info->vfilter[1] = wiener_info->hfilter[1] = wienerFiltTap1Midv;
+    wiener_info->vfilter[2] = wiener_info->hfilter[2] = wienerFiltTap2Midv;
+    wiener_info->vfilter[wienerHalfwin] = wiener_info->hfilter[wienerHalfwin] =
+        -2 * (wienerFiltTap2Midv + wienerFiltTap1Midv + wienerFiltTap0Midv);
+    wiener_info->vfilter[4] = wiener_info->hfilter[4] = wienerFiltTap2Midv;
+    wiener_info->vfilter[5] = wiener_info->hfilter[5] = wienerFiltTap1Midv;
+    wiener_info->vfilter[6] = wiener_info->hfilter[6] = wienerFiltTap0Midv;
+}
+
+// rsc_on_tile (restoration_pick.c:85-:93). 1:1; the cm->child_pcs->
+// rst_end_stripe read is the threaded RestCm::rstEndStripe.
+void rscOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv) {
+    (void)tile_col;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    setDefaultSgrproj(&rsc->sgrproj);
+    setDefaultWiener(&rsc->wiener);
+
+    rsc->tileStripe0 = (tile_row == 0) ? 0 : rsc->cm->rstEndStripe[tile_row - 1];
+}
+
+// reset_rsc (restoration_pick.c:95-:98). 1:1.
+void resetRsc(RestSearchCtxt* rsc) {
+    rsc->sse = 0;
+    rsc->bits = 0;
+}
+
+// init_rsc_seg (restoration_pick.c:100-:121). 1:1; the Yv12 walls are the
+// RestFrame carriers; the crop identity asserts are the callers' fixtures.
+void initRscSeg(RestFrame* org_fts, const RestFrame* src, RestCm* cm, const RestMb* x, std::int32_t plane,
+    RestUnitSearchInfo* rusi, RestFrame* dst, RestSearchCtxt* rsc) {
+    rsc->src = src;
+    rsc->dst = dst;
+    rsc->cm = cm;
+    rsc->x = x;
+    rsc->plane = plane;
+    rsc->rusi = rusi;
+
+    rsc->orgFrameToShow = org_fts;
+
+    const RestFrame* dgd = org_fts;
+    const std::int32_t is_uv = plane != 0;
+    rsc->planeWidth = src->cropWidth[is_uv];
+    rsc->planeHeight = src->cropHeight[is_uv];
+    rsc->srcBuffer = src->buf[plane];
+    rsc->srcStride = src->stride[is_uv];
+    rsc->dgdBuffer = dgd->buf[plane];
+    rsc->dgdStride = dgd->stride[is_uv];
+    assert(src->cropWidth[is_uv] == dgd->cropWidth[is_uv]);
+    assert(src->cropHeight[is_uv] == dgd->cropHeight[is_uv]);
+}
+
+// copy_unit_info (restoration_pick.c:1220-:1229). 1:1.
+void copyUnitInfo(restoration::RestorationType frame_rtype, const RestUnitSearchInfo* rusi,
+    restoration::RestorationUnitInfo* rui) {
+    if (frame_rtype >= 1) {
+        rui->restoration_type = rusi->bestRtype[frame_rtype - 1];
+    }
+    if (rui->restoration_type == restoration::RESTORE_WIENER) {
+        rui->wiener_info = rusi->wiener;
+    } else {
+        rui->sgrproj_info = rusi->sgrproj;
+    }
+}
+
+// rest_tiles_in_plane (restoration_pick.c:1231-:1234). 1:1; the
+// cm->child_pcs->rst_info[plane] read is the threaded RestCm::rstInfo.
+std::int32_t restTilesInPlane(const RestCm* cm, std::int32_t plane) {
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+    return rsi->unitsPerTile;
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP2: the unit walkers (restoration.c:1227-:1297).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile (restoration.c:1227-:1272). 1:1.
+void foreachRestUnitInTile(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv) {
+    const std::int32_t tile_w = tile_rect->right - tile_rect->left;
+    const std::int32_t tile_h = tile_rect->bottom - tile_rect->top;
+    const std::int32_t ext_size = unit_size * 3 / 2;
+
+    const std::int32_t tile_idx = tile_col + tile_row * tile_cols;
+    const std::int32_t unit_idx0 = tile_idx * units_per_tile;
+
+    std::int32_t y0 = 0, i = 0;
+    while (y0 < tile_h) {
+        const std::int32_t remaining_h = tile_h - y0;
+        const std::int32_t h = (remaining_h < ext_size) ? remaining_h : unit_size;
+
+        restoration::RestorationTileLimits limits;
+        limits.v_start = tile_rect->top + y0;
+        limits.v_end = tile_rect->top + y0 + h;
+        assert(limits.v_end <= tile_rect->bottom);
+        // Offset the tile upwards to align with the restoration processing stripe
+        const std::int32_t voffset = restoration::restorationUnitOffset >> ss_y;
+        limits.v_start = (limits.v_start - voffset) > tile_rect->top ? (limits.v_start - voffset)
+                                                                     : tile_rect->top;
+        if (limits.v_end < tile_rect->bottom) {
+            limits.v_end -= voffset;
+        }
+
+        std::int32_t x0 = 0, j = 0;
+        while (x0 < tile_w) {
+            const std::int32_t remaining_w = tile_w - x0;
+            const std::int32_t w = (remaining_w < ext_size) ? remaining_w : unit_size;
+
+            limits.h_start = tile_rect->left + x0;
+            limits.h_end = tile_rect->left + x0 + w;
+            assert(limits.h_end <= tile_rect->right);
+
+            const std::int32_t unit_idx = unit_idx0 + i * hunits_per_tile + j;
+            on_rest_unit(&limits, tile_rect, unit_idx, priv);
+
+            x0 += w;
+            ++j;
+        }
+
+        y0 += h;
+        ++i;
+    }
+}
+
+// svt_aom_foreach_rest_unit_in_frame (restoration.c:1274-:1297). 1:1.
+void foreachRestUnitInFrame(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+
+    restoration::FrameSize frm_size = cm->frmSize; // wholeFrameRect takes FrameSize*
+    const restoration::Av1PixelRect tile_rect = restoration::wholeFrameRect(
+        &frm_size, cm->subsamplingX, cm->subsamplingY, is_uv);
+
+    if (on_tile) {
+        on_tile(0, 0, priv);
+    }
+
+    foreachRestUnitInTile(&tile_rect,
+        0,
+        0,
+        1,
+        rsi->horzUnitsPerTile,
+        rsi->unitsPerTile,
+        rsi->restorationUnitSize,
+        ss_y,
+        on_rest_unit,
+        priv);
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP3: the segment unit walkers (restoration.c:1299-:1408).
+// ---------------------------------------------------------------------------
+
+// foreach_rest_unit_in_tile_seg (restoration.c:1299-:1374). 1:1; the
+// SEGMENT_* macros (av1_common.h:25-:30) unfold to their arithmetic.
+void foreachRestUnitInTileSeg(const restoration::Av1PixelRect* tile_rect, std::int32_t tile_row,
+    std::int32_t tile_col, std::int32_t tile_cols, std::int32_t hunits_per_tile, std::int32_t units_per_tile,
+    std::int32_t unit_size, std::int32_t ss_y, RestUnitVisitor on_rest_unit, void* priv,
+    std::int32_t vunits_per_tile, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index) {
+    const std::int32_t tile_w = tile_rect->right - tile_rect->left;
+    const std::int32_t tile_h = tile_rect->bottom - tile_rect->top;
+    const std::int32_t ext_size = unit_size * 3 / 2;
+
+    const std::int32_t tile_idx = tile_col + tile_row * tile_cols;
+    const std::int32_t unit_idx0 = tile_idx * units_per_tile;
+
+    std::uint32_t x_seg_idx;
+    std::uint32_t y_seg_idx;
+    std::uint32_t picture_width_in_units = static_cast<std::uint32_t>(hunits_per_tile);
+    std::uint32_t picture_height_in_units = static_cast<std::uint32_t>(vunits_per_tile);
+    // SEGMENT_CONVERT_IDX_TO_XY (av1_common.h:25-:28).
+    y_seg_idx = segment_index / rest_segments_column_count;
+    x_seg_idx = segment_index - y_seg_idx * rest_segments_column_count;
+    const std::uint32_t x_unit_start_idx =
+        x_seg_idx * picture_width_in_units / rest_segments_column_count;
+    const std::uint32_t x_unit_end_idx =
+        (x_seg_idx + 1) * picture_width_in_units / rest_segments_column_count;
+    const std::uint32_t y_unit_start_idx =
+        y_seg_idx * picture_height_in_units / rest_segments_row_count;
+    const std::uint32_t y_unit_end_idx =
+        (y_seg_idx + 1) * picture_height_in_units / rest_segments_row_count;
+
+    std::int32_t y0 = static_cast<std::int32_t>(y_unit_start_idx) * unit_size;
+    std::int32_t yend = (static_cast<std::int32_t>(y_unit_end_idx) ==
+                            static_cast<std::int32_t>(picture_height_in_units))
+        ? tile_h
+        : static_cast<std::int32_t>(y_unit_end_idx) * unit_size;
+    std::int32_t i = static_cast<std::int32_t>(y_unit_start_idx);
+
+    while (y0 < yend) {
+        std::int32_t remaining_h = tile_h - y0;
+        std::int32_t h = (remaining_h < ext_size) ? remaining_h : unit_size;
+
+        restoration::RestorationTileLimits limits;
+        limits.v_start = tile_rect->top + y0;
+        limits.v_end = tile_rect->top + y0 + h;
+        assert(limits.v_end <= tile_rect->bottom);
+        // Offset the tile upwards to align with the restoration processing stripe
+        const std::int32_t voffset = restoration::restorationUnitOffset >> ss_y;
+        limits.v_start = (limits.v_start - voffset) > tile_rect->top ? (limits.v_start - voffset)
+                                                                     : tile_rect->top;
+        if (limits.v_end < tile_rect->bottom) {
+            limits.v_end -= voffset;
+        }
+
+        std::int32_t x0 = static_cast<std::int32_t>(x_unit_start_idx) * unit_size;
+        // for the superblock below-right. If we're at the bottom or right of the tile,
+        // this restoration unit might not exist, in which case we'll clamp accordingly.
+        std::int32_t xend = (static_cast<std::int32_t>(x_unit_end_idx) ==
+                                static_cast<std::int32_t>(picture_width_in_units))
+            ? tile_w
+            : std::min(static_cast<std::int32_t>(x_unit_end_idx) * unit_size, tile_w);
+        std::int32_t j = static_cast<std::int32_t>(x_unit_start_idx);
+
+        while (x0 < xend) {
+            std::int32_t remaining_w = tile_w - x0;
+            std::int32_t w = (remaining_w < ext_size) ? remaining_w : unit_size;
+
+            limits.h_start = tile_rect->left + x0;
+            limits.h_end = tile_rect->left + x0 + w;
+            assert(limits.h_end <= tile_rect->right);
+
+            const std::int32_t unit_idx = unit_idx0 + i * hunits_per_tile + j;
+            on_rest_unit(&limits, tile_rect, unit_idx, priv);
+
+            x0 += w;
+            ++j;
+        }
+
+        y0 += h;
+        ++i;
+    }
+}
+
+// svt_aom_foreach_rest_unit_in_frame_seg (restoration.c:1379-:1408). 1:1.
+void foreachRestUnitInFrameSeg(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_rest_unit, void* priv, std::uint8_t rest_segments_column_count,
+    std::uint8_t rest_segments_row_count, std::uint32_t segment_index) {
+    const std::int32_t is_uv = plane > 0;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+
+    restoration::FrameSize frm_size = cm->frmSize; // wholeFrameRect takes FrameSize*
+    const restoration::Av1PixelRect tile_rect = restoration::wholeFrameRect(
+        &frm_size, cm->subsamplingX, cm->subsamplingY, is_uv);
+
+    if (on_tile) {
+        on_tile(0, 0, priv);
+    }
+
+    foreachRestUnitInTileSeg(&tile_rect,
+        0,
+        0,
+        1,
+        rsi->horzUnitsPerTile,
+        rsi->unitsPerTile,
+        rsi->restorationUnitSize,
+        ss_y,
+        on_rest_unit,
+        priv,
+        rsi->vertUnitsPerTile,
+        rest_segments_column_count,
+        rest_segments_row_count,
+        segment_index);
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP5: search_sgrproj_seg + search_sgrproj_finish.
+// ---------------------------------------------------------------------------
+
+// search_sgrproj_seg (restoration_pick.c:1237-:1273). 1:1.
+void searchSgrprojSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv) {
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    RestCm* cm = rsc->cm;
+    const std::int32_t highbd = cm->useHighbd;
+    const std::int32_t bit_depth = cm->bitDepth;
+
+    std::uint8_t* dgd_start = rsc->dgdBuffer + limits->v_start * rsc->dgdStride + limits->h_start;
+    const std::uint8_t* src_start = rsc->srcBuffer + limits->v_start * rsc->srcStride + limits->h_start;
+
+    const std::int32_t is_uv = rsc->plane > 0;
+    const std::int32_t ss_x = is_uv && cm->subsamplingX;
+    const std::int32_t ss_y = is_uv && cm->subsamplingY;
+    const std::int32_t procunit_width = restoration::restorationProcUnitSize >> ss_x;
+    const std::int32_t procunit_height = restoration::restorationProcUnitSize >> ss_y;
+
+    rusi->sgrproj = searchSelfguidedRestoration(dgd_start,
+        limits->h_end - limits->h_start,
+        limits->v_end - limits->v_start,
+        rsc->dgdStride,
+        src_start,
+        rsc->srcStride,
+        highbd,
+        bit_depth,
+        procunit_width,
+        procunit_height,
+        rsc->tmpbuf,
+        &cm->sgFilterCtrls,
+        rsc->plane);
+    restoration::RestorationUnitInfo rui;
+    rui.restoration_type = restoration::RESTORE_SGRPROJ;
+    rui.sgrproj_info = rusi->sgrproj;
+
+    rusi->sse[restoration::RESTORE_SGRPROJ] = tryRestorationUnitSeg(rsc, limits, tile, &rui);
+}
+
+// search_sgrproj_finish (restoration_pick.c:1276-:1303). 1:1.
+void searchSgrprojFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const RestMb* x = rsc->x;
+
+    rusi->sse[restoration::RESTORE_SGRPROJ] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_SGRPROJ];
+    rusi->sgrproj = rsc->rusiPic[rest_unit_idx].sgrproj;
+
+    const std::int64_t bits_none = x->sgrprojRestoreCost[0];
+    const std::int64_t bits_sgr = x->sgrprojRestoreCost[1] +
+        (static_cast<std::int64_t>(countSgrprojBits(&rusi->sgrproj, &rsc->sgrproj)) << av1ProbCostShift);
+
+    const double cost_none = rdCostDbl(x->rdmult, bits_none >> 4, rusi->sse[restoration::RESTORE_NONE]);
+    const double cost_sgr = rdCostDbl(x->rdmult, bits_sgr >> 4, rusi->sse[restoration::RESTORE_SGRPROJ]);
+
+    const restoration::RestorationType rtype =
+        (cost_sgr < cost_none) ? restoration::RESTORE_SGRPROJ : restoration::RESTORE_NONE;
+    rusi->bestRtype[restoration::RESTORE_SGRPROJ - 1] = rtype;
+
+    rsc->sse += rusi->sse[rtype];
+    rsc->bits += (cost_sgr < cost_none) ? bits_sgr : bits_none;
+    if (cost_sgr < cost_none) {
+        rsc->sgrproj = rusi->sgrproj;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// A8E RP6: search_wiener_seg + finer_tile_search_wiener_seg.
+// ---------------------------------------------------------------------------
+
+// finer_tile_search_wiener_seg (restoration_pick.c:1041-:1152). 1:1.
+std::int64_t finerTileSearchWienerSeg(const RestSearchCtxt* rsc,
+    const restoration::RestorationTileLimits* limits, const restoration::Av1PixelRect* tile,
+    restoration::RestorationUnitInfo* rui, std::int32_t wiener_win) {
+    const RestCm* cm = rsc->cm;
+    const std::int32_t plane_off = (wienerWin - wiener_win) >> 1;
+    std::int64_t err = tryRestorationUnitSeg(rsc, limits, tile, rui);
+    restoration::WienerInfo* plane_wiener = &rui->wiener_info;
+
+    if (cm->wnFilterCtrls.useRefinement) {
+        const std::int32_t start_step = 4;
+        const std::int32_t end_step = cm->wnFilterCtrls.maxOneRefinementStep ? 4 : 1;
+        std::int64_t err2;
+        const std::int32_t tap_min[] = {wienerFiltTap0Minv, wienerFiltTap1Minv, wienerFiltTap2Minv};
+        const std::int32_t tap_max[] = {wienerFiltTap0Maxv, wienerFiltTap1Maxv, wienerFiltTap2Maxv};
+        for (std::int32_t s = start_step; s >= end_step; s >>= 1) {
+            for (std::int32_t p = plane_off; p < wienerHalfwin; ++p) {
+                std::int32_t skip = 0;
+                do {
+                    if (plane_wiener->hfilter[p] - s >= tap_min[p]) {
+                        plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] - s);
+                        plane_wiener->hfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] - s);
+                        plane_wiener->hfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] + 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] + s);
+                            plane_wiener->hfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] + s);
+                            plane_wiener->hfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] - 2 * s);
+                        } else {
+                            err = err2;
+                            skip = 1;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+                if (skip) {
+                    break;
+                }
+                do {
+                    if (plane_wiener->hfilter[p] + s <= tap_max[p]) {
+                        plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] + s);
+                        plane_wiener->hfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] + s);
+                        plane_wiener->hfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] - 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->hfilter[p] = (std::int16_t)(plane_wiener->hfilter[p] - s);
+                            plane_wiener->hfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerWin - p - 1] - s);
+                            plane_wiener->hfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->hfilter[wienerHalfwin] + 2 * s);
+                        } else {
+                            err = err2;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+            }
+            for (std::int32_t p = plane_off; p < wienerHalfwin; ++p) {
+                std::int32_t skip = 0;
+                do {
+                    if (plane_wiener->vfilter[p] - s >= tap_min[p]) {
+                        plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] - s);
+                        plane_wiener->vfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] - s);
+                        plane_wiener->vfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] + 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] + s);
+                            plane_wiener->vfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] + s);
+                            plane_wiener->vfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] - 2 * s);
+                        } else {
+                            err = err2;
+                            skip = 1;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+                if (skip) {
+                    break;
+                }
+                do {
+                    if (plane_wiener->vfilter[p] + s <= tap_max[p]) {
+                        plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] + s);
+                        plane_wiener->vfilter[wienerWin - p - 1] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] + s);
+                        plane_wiener->vfilter[wienerHalfwin] =
+                            (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] - 2 * s);
+                        err2 = tryRestorationUnitSeg(rsc, limits, tile, rui);
+                        if (err2 > err) {
+                            plane_wiener->vfilter[p] = (std::int16_t)(plane_wiener->vfilter[p] - s);
+                            plane_wiener->vfilter[wienerWin - p - 1] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerWin - p - 1] - s);
+                            plane_wiener->vfilter[wienerHalfwin] =
+                                (std::int16_t)(plane_wiener->vfilter[wienerHalfwin] + 2 * s);
+                        } else {
+                            err = err2;
+                            // At the highest step size continue moving in the same direction
+                            if (s == start_step && !cm->wnFilterCtrls.maxOneRefinementStep) {
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                } while (1);
+            }
+        }
+    }
+    return err;
+}
+
+// search_wiener_seg (restoration_pick.c:1306-:1380). 1:1.
+void searchWienerSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+    const RestCm* cm = rsc->cm;
+    const WnFilterCtrls* wn_ctrls = &cm->wnFilterCtrls;
+    assert(wn_ctrls->filterTapLvl == 1 || wn_ctrls->filterTapLvl == 2);
+    const std::int32_t wn_luma = wn_ctrls->filterTapLvl == 1 ? wienerWin : wienerWinChroma;
+
+    const std::int32_t wiener_win = rsc->plane == 0 ? wn_luma : wienerWinChroma;
+
+    restoration::RestorationUnitInfo rui;
+    std::memset(&rui, 0, sizeof(rui));
+    rui.restoration_type = restoration::RESTORE_WIENER;
+    // Check whether you can use the filter coeffs from previous frames; if not, must generate new coeffs
+    if (wn_ctrls->usePrevFrameCoeffs && !cm->frameIsIntraOnly &&
+        cm->rstInfo[rsc->plane].unitInfo[rest_unit_idx].restoration_type == restoration::RESTORE_WIENER) {
+        // Copy filter info, stored from previous frame(s)
+        rui.wiener_info = cm->rstInfo[rsc->plane].unitInfo[rest_unit_idx].wiener_info;
+    } else {
+        alignas(32) std::int64_t M[wienerWin2];
+        alignas(32) std::int64_t H[wienerWin2 * wienerWin2];
+        std::int32_t vfilterd[wienerWin], hfilterd[wienerWin];
+
+        // The highbd dispatch (CONFIG_ENABLE_HIGH_BIT_DEPTH) is dead in the
+        // pinned build; the lowbd stats always run (named deviation, the
+        // getPixelProjError shape).
+        computeStats(wiener_win,
+            rsc->dgdBuffer,
+            rsc->srcBuffer,
+            limits->h_start,
+            limits->h_end,
+            limits->v_start,
+            limits->v_end,
+            rsc->dgdStride,
+            rsc->srcStride,
+            M,
+            H);
+
+        wienerDecomposeSepSym(wiener_win, M, H, vfilterd, hfilterd);
+        finalizeSymFilter(wiener_win, vfilterd, rui.wiener_info.vfilter);
+        finalizeSymFilter(wiener_win, hfilterd, rui.wiener_info.hfilter);
+
+        // Filter score computes the value of the function x'*A*x - x'*b for the
+        // learned filter and compares it against identity filer. If there is no
+        // reduction in the function, the filter is reverted back to identity
+        if (computeScore(wiener_win, M, H, rui.wiener_info.vfilter, rui.wiener_info.hfilter) > 0) {
+            rusi->sse[restoration::RESTORE_WIENER] = INT64_MAX;
+            return;
+        }
+    }
+    // Perform refinement search for filter coeffs and compute SSE
+    rusi->sse[restoration::RESTORE_WIENER] = finerTileSearchWienerSeg(rsc, limits, tile_rect, &rui, wiener_win);
+    rusi->wiener = rui.wiener_info;
+
+    if (wiener_win != wienerWin) {
+        assert(rui.wiener_info.vfilter[0] == 0 && rui.wiener_info.vfilter[wienerWin - 1] == 0);
+        assert(rui.wiener_info.hfilter[0] == 0 && rui.wiener_info.hfilter[wienerWin - 1] == 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A8E RP7: search_wiener_finish + search_switchable.
+// ---------------------------------------------------------------------------
+
+// search_wiener_finish (restoration_pick.c:1383-:1430). 1:1.
+void searchWienerFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile_rect;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+    const RestCm* cm = rsc->cm;
+    const WnFilterCtrls* wn_ctrls = &cm->wnFilterCtrls;
+    assert(wn_ctrls->filterTapLvl == 1 || wn_ctrls->filterTapLvl == 2);
+    const std::int32_t wiener_win = rsc->plane == 0 ? wienerWin : wienerWinChroma;
+    (void)wn_ctrls;
+    const RestMb* x = rsc->x;
+    const std::int64_t bits_none = x->wienerRestoreCost[0];
+
+    restoration::RestorationUnitInfo rui;
+    std::memset(&rui, 0, sizeof(rui));
+    rui.restoration_type = restoration::RESTORE_WIENER;
+
+    // Filter score computes the value of the function x'*A*x - x'*b for the
+    // learned filter and compares it against identity filer. If there is no
+    // reduction in the function, the filter is reverted back to identity
+
+    rusi->sse[restoration::RESTORE_WIENER] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_WIENER];
+    if (rusi->sse[restoration::RESTORE_WIENER] == INT64_MAX) {
+        rsc->bits += bits_none;
+        rsc->sse += rusi->sse[restoration::RESTORE_NONE];
+        rusi->bestRtype[restoration::RESTORE_NONE] = restoration::RESTORE_NONE;
+        rusi->sse[restoration::RESTORE_WIENER] = INT64_MAX;
+        return;
+    }
+
+    rusi->wiener = rsc->rusiPic[rest_unit_idx].wiener;
+
+    const std::int64_t bits_wiener = x->wienerRestoreCost[1] +
+        (static_cast<std::int64_t>(countWienerBits(wiener_win, &rusi->wiener, &rsc->wiener)) << av1ProbCostShift);
+
+    const double cost_none = rdCostDbl(x->rdmult, bits_none >> 4, rusi->sse[restoration::RESTORE_NONE]);
+    const double cost_wiener = rdCostDbl(x->rdmult, bits_wiener >> 4, rusi->sse[restoration::RESTORE_WIENER]);
+
+    const restoration::RestorationType rtype =
+        (cost_wiener < cost_none) ? restoration::RESTORE_WIENER : restoration::RESTORE_NONE;
+    rusi->bestRtype[restoration::RESTORE_NONE] = rtype;
+
+    rsc->sse += rusi->sse[rtype];
+    rsc->bits += (cost_wiener < cost_none) ? bits_wiener : bits_none;
+    if (cost_wiener < cost_none) {
+        rsc->wiener = rusi->wiener;
+    }
+}
+
+// search_switchable (restoration_pick.c:1154-:1218). 1:1.
+void searchSwitchable(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)limits;
+    (void)tile_rect;
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const RestMb* x = rsc->x;
+
+    const std::int32_t wiener_win = (rsc->plane == 0) ? wienerWin : wienerWinChroma;
+
+    double best_cost = 0;
+    std::int64_t best_bits = 0;
+    restoration::RestorationType best_rtype = restoration::RESTORE_NONE;
+
+    for (std::int32_t rest_type = 0; rest_type < restoration::RESTORE_SWITCHABLE_TYPES; ++rest_type) {
+        const restoration::RestorationType r = (restoration::RestorationType)rest_type;
+
+        // Check for the condition that wiener or sgrproj search could not
+        // find a solution or the solution was worse than RESTORE_NONE.
+        // In either case the best_rtype will be set as RESTORE_NONE. These
+        // should be skipped from the test below.
+        if (r > restoration::RESTORE_NONE) {
+            if (rusi->bestRtype[r - 1] == restoration::RESTORE_NONE) {
+                continue;
+            }
+        }
+        const std::int64_t sse = rusi->sse[r];
+        std::int64_t coeff_pcost = 0;
+        switch (r) {
+        case restoration::RESTORE_NONE: coeff_pcost = 0; break;
+        case restoration::RESTORE_WIENER:
+            coeff_pcost = countWienerBits(wiener_win, &rusi->wiener, &rsc->wiener);
+            break;
+        case restoration::RESTORE_SGRPROJ: coeff_pcost = countSgrprojBits(&rusi->sgrproj, &rsc->sgrproj); break;
+        default: assert(0); break;
+        }
+        const std::int64_t coeff_bits = coeff_pcost << av1ProbCostShift;
+        const std::int64_t bits = x->switchableRestoreCost[r] + coeff_bits;
+        const double cost = rdCostDbl(x->rdmult, bits >> 4, sse);
+        if (r == 0 || cost < best_cost) {
+            best_cost = cost;
+            best_bits = bits;
+            best_rtype = r;
+        }
+    }
+
+    rusi->bestRtype[restoration::RESTORE_SWITCHABLE - 1] = best_rtype;
+
+    rsc->sse += rusi->sse[best_rtype];
+    rsc->bits += best_bits;
+    if (best_rtype == restoration::RESTORE_WIENER) {
+        rsc->wiener = rusi->wiener;
+    }
+    if (best_rtype == restoration::RESTORE_SGRPROJ) {
+        rsc->sgrproj = rusi->sgrproj;
+    }
+}
+// ---------------------------------------------------------------------------
+// A8E RP8: search_rest_type_finish + rest_finish_search.
+// ---------------------------------------------------------------------------
+
+// search_rest_type_finish (restoration_pick.c:1458-:1467). 1:1; the
+// visitor table folds to the switch (the four finish visitors are the
+// landed functions).
+double searchRestTypeFinish(RestSearchCtxt* rsc, restoration::RestorationType rtype) {
+    resetRsc(rsc);
+
+    RestUnitVisitor fun = nullptr;
+    switch (rtype) {
+    case restoration::RESTORE_NONE: fun = &searchNorestoreFinish; break;
+    case restoration::RESTORE_WIENER: fun = &searchWienerFinish; break;
+    case restoration::RESTORE_SGRPROJ: fun = &searchSgrprojFinish; break;
+    case restoration::RESTORE_SWITCHABLE: fun = &searchSwitchable; break;
+    default: assert(0); break;
+    }
+
+    foreachRestUnitInFrame(rsc->cm, rsc->plane, &rscOnTile, fun, rsc);
+
+    return rdCostDbl(rsc->x->rdmult, rsc->bits >> 4, rsc->sse);
+}
+
+// rest_finish_search (restoration_pick.c:1561-:1646). 1:1; the
+// svt_aom_memalign/free wall parks - the rusi buffer threads as the
+// caller-owned rusi_buf.
+void restFinishSearch(RestFinishPcs* pcs, RestCm* cm, const RestMb* x, RestUnitSearchInfo* rusi_buf) {
+    const restoration::RestorationType force_restore_type_d = (cm->wnFilterCtrls.enabled)
+        ? ((cm->sgFilterCtrls.enabled) ? restoration::RESTORE_TYPES : restoration::RESTORE_WIENER)
+        : ((cm->sgFilterCtrls.enabled) ? restoration::RESTORE_SGRPROJ : restoration::RESTORE_NONE);
+    std::int32_t ntiles[2];
+    for (std::int32_t is_uv = 0; is_uv < 2; ++is_uv) {
+        ntiles[is_uv] = restTilesInPlane(cm, is_uv);
+    }
+
+    assert(ntiles[1] <= ntiles[0]);
+
+    // If the restoration unit dimensions are not multiples of
+    // rsi->restoration_unit_size then some elements of the rusi array may be
+    // left uninitialised when we reach copy_unit_info(...). This is not a
+    // problem, as these elements are ignored later, but in order to quiet
+    // Valgrind's warnings we initialise the array below.
+    const std::size_t rusiBytes = sizeof(RestUnitSearchInfo) * static_cast<std::size_t>(ntiles[0]);
+    std::memset(rusi_buf, 0, rusiBytes);
+
+    RestSearchCtxt rsc;
+    const std::int32_t plane_start = 0;
+    const std::int32_t plane_end =
+        ((cm->wnFilterCtrls.enabled && cm->wnFilterCtrls.useChroma) ||
+            (cm->sgFilterCtrls.enabled && cm->sgFilterCtrls.useChroma))
+        ? 2
+        : 0;
+
+    for (std::int32_t plane = plane_start; plane <= plane_end; ++plane) {
+        // init rsc context for this plane
+        rsc.cm = cm;
+        rsc.x = x;
+        rsc.plane = plane;
+        rsc.rusi = rusi_buf;
+        rsc.picNum = cm->pictureNumber;
+        rsc.rusiPic = pcs->rusiPicture[plane];
+
+        const std::int32_t plane_ntiles = ntiles[plane > 0];
+        const restoration::RestorationType num_rtypes =
+            (plane_ntiles > 1) ? restoration::RESTORE_TYPES : restoration::RESTORE_SWITCHABLE_TYPES;
+
+        double best_cost = 0;
+        restoration::RestorationType best_rtype = restoration::RESTORE_NONE;
+
+        for (std::int32_t rest_type = 0; rest_type < num_rtypes; ++rest_type) {
+            const restoration::RestorationType r = (restoration::RestorationType)rest_type;
+
+            if ((force_restore_type_d != restoration::RESTORE_TYPES) && (r != restoration::RESTORE_NONE) &&
+                (r != force_restore_type_d)) {
+                continue;
+            }
+
+            if (plane) {
+                // if current filter was not tested for chroma plane, do not check the cost
+                if ((r == restoration::RESTORE_WIENER && !cm->wnFilterCtrls.useChroma) ||
+                    (r == restoration::RESTORE_SGRPROJ && !cm->sgFilterCtrls.useChroma)) {
+                    continue;
+                }
+            }
+
+            const double cost = searchRestTypeFinish(&rsc, r);
+
+            if (r == 0 || cost < best_cost) {
+                best_cost = cost;
+                best_rtype = r;
+            }
+        }
+        cm->rstInfo[plane].frameRestorationType = best_rtype;
+        if (force_restore_type_d != restoration::RESTORE_TYPES) {
+            assert(best_rtype == force_restore_type_d || best_rtype == restoration::RESTORE_NONE);
+        }
+
+        if (best_rtype != restoration::RESTORE_NONE) {
+            for (std::int32_t u = 0; u < plane_ntiles; ++u) {
+                copyUnitInfo(best_rtype, &rusi_buf[u], &cm->rstInfo[plane].unitInfo[u]);
+            }
+        }
+    }
+
+    // if restoration performed for luma only, set chroma to RESTORE_NONE
+    if (plane_end == 0) {
+        pcs->rstInfo[1].frameRestorationType = restoration::RESTORE_NONE;
+        pcs->rstInfo[2].frameRestorationType = restoration::RESTORE_NONE;
+    }
+}
+// ---------------------------------------------------------------------------
+// A8E RP9: restoration_seg_search.
+// ---------------------------------------------------------------------------
+
+// restoration_seg_search (restoration_pick.c:1474-:1556). 1:1; the mutex
+// walls park - the single-threaded form runs (the A8D RestKernelWalls
+// precedent).
+void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
+    RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index) {
+    // RestSearchCtxt rsc; this context is specific for this segment
+    RestSearchCtxt rsc;
+
+    const std::int32_t plane_start = 0;
+    const std::int32_t plane_end =
+        ((cm->wnFilterCtrls.enabled && cm->wnFilterCtrls.useChroma) ||
+            (cm->sgFilterCtrls.enabled && cm->sgFilterCtrls.useChroma))
+        ? 2
+        : 0;
+
+    for (std::int32_t plane = plane_start; plane <= plane_end; ++plane) {
+        RestUnitSearchInfo* rusi = pcs->rusiPicture[plane];
+
+        initRscSeg(org_fts, src, cm, x, plane, rusi, trial_frame_rst, &rsc);
+
+        rsc.tmpbuf = rst_tmpbuf;
+        rsc.ssePart = pcs->ssePart;
+
+        const std::int32_t highbd = rsc.cm->useHighbd;
+        if (!pcs->restExtendFlag[plane]) {
+            // Add additional padding to align 16 pixel in width to address uninitialized memory warning in sanitizer.
+            // There is a width extension of 16 pixel alignment in wiener_filter_stripe for SIMD, it causes warning of
+            // access uninitialized memory reported in "C" code path when pictures are downscaled and are not aligned.
+            // For the unscaled pictures, there will be no additional padding added.
+            const std::int32_t align16_pad = (rsc.planeWidth % 16) ? 16 - (rsc.planeWidth % 16) : 0;
+            // The horizontal padding is increased by 1 to address an uninitialized memory access when
+            // using the "C" code path.  In svt_aom_horz_scalar_product, where the wiener filter is applied to the pixels,
+            // the right-edge pixels will need 3 padded pixels to perform a 7-tap filter. However, the filter is applied
+            // over 8 (SUBPEL_TAPS) pixels, with the final 8th weight being zero. Therefore, the extra right-most pixel
+            // will not affect the result, but will cause a sanitizer failure if not initialized.
+            restoration::extendFrame(rsc.dgdBuffer,
+                rsc.planeWidth,
+                rsc.planeHeight,
+                rsc.dgdStride,
+                restoration::restorationBorder + 1 + align16_pad,
+                restoration::restorationBorder,
+                highbd);
+            pcs->restExtendFlag[plane] = true;
+        }
+
+        foreachRestUnitInFrameSeg(rsc.cm,
+            rsc.plane,
+            &rscOnTile,
+            &searchNorestoreSeg,
+            &rsc,
+            pcs->restSegmentsColumnCount,
+            pcs->restSegmentsRowCount,
+            segment_index);
+
+        if (cm->wnFilterCtrls.enabled && (!plane || cm->wnFilterCtrls.useChroma)) {
+            foreachRestUnitInFrameSeg(rsc.cm,
+                rsc.plane,
+                &rscOnTile,
+                &searchWienerSeg,
+                &rsc,
+                pcs->restSegmentsColumnCount,
+                pcs->restSegmentsRowCount,
+                segment_index);
+        }
+
+        if (cm->sgFilterCtrls.enabled && (!plane || cm->sgFilterCtrls.useChroma)) {
+            foreachRestUnitInFrameSeg(rsc.cm,
+                rsc.plane,
+                &rscOnTile,
+                &searchSgrprojSeg,
+                &rsc,
+                pcs->restSegmentsColumnCount,
+                pcs->restSegmentsRowCount,
+                segment_index);
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// A8E RP4: sse_restoration_unit + try_restoration_unit_seg +
+// search_norestore_seg/finish.
+// ---------------------------------------------------------------------------
+
+// sse_restoration_unit (restoration_pick.c:48-:52). 1:1 with the
+// extractor-table dispatch folded to the threaded wall.
+std::int64_t sseRestorationUnit(const restoration::RestorationTileLimits* limits, const RestFrame* src,
+    const RestFrame* dst, std::int32_t plane, std::int32_t highbd, SsePartFn sse_part) {
+    (void)highbd; // the hbd table entries are CONFIG-gated dead in the pinned build
+    return sse_part(src, dst, plane, limits->h_start, limits->h_end - limits->h_start, limits->v_start,
+        limits->v_end - limits->v_start);
+}
+
+// try_restoration_unit_seg (restoration_pick.c:123-:159). 1:1.
+std::int64_t tryRestorationUnitSeg(const RestSearchCtxt* rsc, const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, const restoration::RestorationUnitInfo* rui) {
+    const RestCm* cm = rsc->cm;
+    const std::int32_t plane = rsc->plane;
+    const std::int32_t is_uv = plane > 0;
+    const restoration::RestorationInfo* rsi = &cm->rstInfo[plane];
+    restoration::RestorationLineBuffers rlbs;
+    const std::int32_t bit_depth = cm->bitDepth;
+    const std::int32_t highbd = cm->useHighbd;
+
+    const RestFrame* fts = rsc->orgFrameToShow;
+
+    const std::int32_t optimized_lr = 0;
+
+    // If boundaries are enabled for filtering, recon gets updated using setup/restore
+    // processing_stripe_bounadaries.  Many threads doing so will result in race condition.
+    // Only use boundaries during the filter search if a copy of recon is made for each
+    // thread (controlled with scs->seq_header.use_boundaries_in_rest_search).
+    restoration::loopRestorationFilterUnit(static_cast<std::uint8_t>(cm->useBoundariesInRestSearch),
+        limits,
+        rui,
+        &rsi->boundaries,
+        &rlbs,
+        tile_rect,
+        rsc->tileStripe0,
+        is_uv && cm->subsamplingX,
+        is_uv && cm->subsamplingY,
+        highbd,
+        bit_depth,
+        fts->buf[plane],
+        fts->stride[is_uv],
+        rsc->dst->buf[plane],
+        rsc->dst->stride[is_uv],
+        rsc->tmpbuf,
+        optimized_lr);
+    return sseRestorationUnit(limits, rsc->src, rsc->dst, plane, highbd, rsc->ssePart);
+}
+
+// search_norestore_seg (restoration_pick.c:1432-:1441). 1:1.
+void searchNorestoreSeg(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)tile_rect;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    const std::int32_t highbd = rsc->cm->useHighbd;
+    rusi->sse[restoration::RESTORE_NONE] =
+        sseRestorationUnit(limits, rsc->src, rsc->cm->frameToShow, rsc->plane, highbd, rsc->ssePart);
+}
+
+// search_norestore_finish (restoration_pick.c:1444-:1455). 1:1.
+void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    (void)tile_rect;
+    (void)limits;
+
+    RestSearchCtxt* rsc = (RestSearchCtxt*)priv;
+    RestUnitSearchInfo* rusi = &rsc->rusi[rest_unit_idx];
+
+    rusi->sse[restoration::RESTORE_NONE] = rsc->rusiPic[rest_unit_idx].sse[restoration::RESTORE_NONE];
+
+    rsc->sse += rusi->sse[restoration::RESTORE_NONE];
 }
 
 } // namespace restoration_pick
