@@ -1,5 +1,119 @@
 #include <doctest.h>
 #include <mathutil.h>
+#include <utility.h>
+
+// utility.h macros, definition-only batch (U2b). Independent oracles;
+// all definition-only in the reference (dead surface).
+TEST_CASE("bitdepthMidrangeValue is 2^(p-1)") {
+    CHECK(l14_utility::bitdepthMidrangeValue(8) == 128);
+    CHECK(l14_utility::bitdepthMidrangeValue(10) == 512);
+    CHECK(l14_utility::bitdepthMidrangeValue(12) == 2048);
+}
+
+TEST_CASE("ebDiffSqr is the squared difference") {
+    CHECK(l14_utility::ebDiffSqr(10, 4) == 36);
+    CHECK(l14_utility::ebDiffSqr(4, 10) == 36);
+    CHECK(l14_utility::ebDiffSqr(0, 0) == 0);
+}
+
+TEST_CASE("signOf is the three-way sign") {
+    CHECK(l14_utility::signOf(1, 2) == -1);
+    CHECK(l14_utility::signOf(2, 1) == 1);
+    CHECK(l14_utility::signOf(5, 5) == 0);
+}
+
+TEST_CASE("unsignedDec floors at zero") {
+    CHECK(l14_utility::unsignedDec(5) == 4);
+    CHECK(l14_utility::unsignedDec(1) == 0);
+    CHECK(l14_utility::unsignedDec(0) == 0);
+}
+
+TEST_CASE("circularAdd wraps both directions") {
+    CHECK(l14_utility::circularAdd(5, 8) == 5);
+    CHECK(l14_utility::circularAdd(8, 8) == 0);
+    CHECK(l14_utility::circularAdd(10, 8) == 2);
+    CHECK(l14_utility::circularAdd(-2, 8) == 6);
+    CHECK(l14_utility::circularAdd(0, 8) == 0);
+}
+
+TEST_CASE("circularAddUnsigned wraps above only") {
+    CHECK(l14_utility::circularAddUnsigned(10, 8) == 2);
+    CHECK(l14_utility::circularAddUnsigned(5, 8) == 5);
+}
+
+TEST_CASE("ceiling rounds the multiple up") {
+    CHECK(l14_utility::ceiling(10, 8) == 16);
+    CHECK(l14_utility::ceiling(8, 8) == 8);
+    CHECK(l14_utility::ceiling(0, 8) == 0);
+}
+
+TEST_CASE("pow2Check accepts exactly the powers of two") {
+    CHECK(l14_utility::pow2Check(1));
+    CHECK(l14_utility::pow2Check(64));
+    CHECK(l14_utility::pow2Check(0x10000));
+    CHECK(!l14_utility::pow2Check(6));
+    // x=0 is TRUE by the formula (0 == 0 & -0) -- the isPowerOfTwo quirk,
+    // pinned in mathutil.h for the definitions.h twin.
+    CHECK(l14_utility::pow2Check(0));
+    CHECK(!l14_utility::pow2Check(96));
+}
+
+TEST_CASE("roundUpMul8 pads to the 8-boundary") {
+    CHECK(l14_utility::roundUpMul8(0) == 0);
+    CHECK(l14_utility::roundUpMul8(1) == 8);
+    CHECK(l14_utility::roundUpMul8(8) == 8);
+    CHECK(l14_utility::roundUpMul8(9) == 16);
+    CHECK(l14_utility::roundUpMul8(15) == 16);
+}
+
+TEST_CASE("roundUpMult pads to an arbitrary power-of-two multiple") {
+    CHECK(l14_utility::roundUpMult(0, 16) == 0);
+    CHECK(l14_utility::roundUpMult(1, 16) == 16);
+    CHECK(l14_utility::roundUpMult(16, 16) == 16);
+    CHECK(l14_utility::roundUpMult(17, 16) == 32);
+    CHECK(l14_utility::roundUpMult(5, 4) == 8);
+}
+
+TEST_CASE("floorPow2/ceilPow2 fold to the adjacent power of two") {
+    CHECK(l14_utility::floorPow2(0) == 0);
+    CHECK(l14_utility::floorPow2(1) == 1);
+    CHECK(l14_utility::floorPow2(5) == 4);
+    CHECK(l14_utility::floorPow2(63) == 32);
+    CHECK(l14_utility::floorPow2(64) == 64);
+    CHECK(l14_utility::ceilPow2(1) == 1);
+    CHECK(l14_utility::ceilPow2(2) == 2);
+    CHECK(l14_utility::ceilPow2(5) == 8);
+    CHECK(l14_utility::ceilPow2(33) == 64);
+}
+
+TEST_CASE("log2f8 saturates the 0..6 cascade at 64") {
+    CHECK(l14_utility::log2f8(0) == 0);
+    CHECK(l14_utility::log2f8(1) == 0);
+    CHECK(l14_utility::log2f8(2) == 1);
+    CHECK(l14_utility::log2f8(3) == 1);
+    CHECK(l14_utility::log2f8(7) == 2);
+    CHECK(l14_utility::log2f8(33) == 5);
+    CHECK(l14_utility::log2f8(64) == 6);
+    CHECK(l14_utility::log2f8(1000) == 6);
+}
+
+TEST_CASE("the min/max value constants are the integer extremes") {
+    CHECK(l14_utility::kMaxUnsignedValue == 0xFFFFFFFFu);
+    CHECK(l14_utility::kMaxSignedValue == 0x7FFFFFFF);
+}
+
+TEST_CASE("kConstSqrt2 is the 34-digit literal") {
+    CHECK(l14_utility::kConstSqrt2 == doctest::Approx(1.4142135623730950488));
+}
+
+TEST_CASE("float2fp/fp2float are the fixed-point inverse pair") {
+    // FLOAT2FP(0.5, 16, int32_t) = (int32_t)(0.5 * 65536) = 32768.
+    CHECK(l14_utility::float2fp<std::int32_t>(0.5, 16) == 32768);
+    CHECK(l14_utility::float2fp<std::int32_t>(1.5, 16) == 98304);
+    CHECK(l14_utility::fp2float<std::int32_t>(32768, 16) == doctest::Approx(0.5));
+    CHECK(l14_utility::fp2float<std::int32_t>(98304, 16) == doctest::Approx(1.5));
+}
+
 
 // random.h - the LCG family. The fixture values are computed
 // independently (state = state * 1103515245 + 12345 mod 2^32, seed 1):
@@ -373,6 +487,83 @@ TEST_CASE("leastSquaresSolve returns 0 when the normal system is singular") {
     CHECK(l14_utility::leastSquaresSolve(mat, y, x, 2) == 0);
 }
 
+// definitions.h scalar helpers (D1a). Independent oracles.
+TEST_CASE("svtCtzll counts trailing zeros of a 64-bit value") {
+    CHECK(l14_utility::svtCtzll(1u) == 0);
+    CHECK(l14_utility::svtCtzll(2u) == 1);
+    CHECK(l14_utility::svtCtzll(0x100000000ull) == 32);
+    CHECK(l14_utility::svtCtzll(0x8000000000000000ull) == 63);
+    CHECK(l14_utility::svtCtzll(0xF0ull) == 4);
+}
+
+TEST_CASE("svtCtzll lowest set bit position over a shift ladder") {
+    for (int i = 0; i < 64; ++i) {
+        CHECK(l14_utility::svtCtzll(1ull << i) == i);
+    }
+}
+
+TEST_CASE("alignPowerOfTwo rounds up to a power of two") {
+    CHECK(l14_utility::alignPowerOfTwo(0, 3) == 0);
+    CHECK(l14_utility::alignPowerOfTwo(1, 3) == 8);
+    CHECK(l14_utility::alignPowerOfTwo(8, 3) == 8);
+    CHECK(l14_utility::alignPowerOfTwo(9, 3) == 16);
+    CHECK(l14_utility::alignPowerOfTwo(17, 3) == 24);
+}
+
+TEST_CASE("addOffsetOrNull returns the offset base or null") {
+    int storage = 0;
+    int* base = &storage;
+    CHECK(l14_utility::addOffsetOrNull(base, 4) == base + 4);
+    CHECK(l14_utility::addOffsetOrNull<int*>(nullptr, 4) == nullptr);
+}
+
+// definitions.h scalar helpers, second batch (D1b).
+TEST_CASE("aomLeftTopMarginPx folds the 288 border down by the interp extend") {
+    CHECK(l14_utility::aomLeftTopMarginPx(0) == 284);   // 288 - 4
+    CHECK(l14_utility::aomLeftTopMarginPx(1) == 140);   // 144 - 4
+    CHECK(l14_utility::aomLeftTopMarginPx(2) == 68);    // 72 - 4
+}
+
+TEST_CASE("aomLeftTopMarginScaled shifts into subpel resolution") {
+    CHECK(l14_utility::aomLeftTopMarginScaled(0) == 290816);  // 284 << 10
+    CHECK(l14_utility::aomLeftTopMarginScaled(1) == 143360);  // 140 << 10
+}
+
+TEST_CASE("isSframeFlexibleInsert admits only modes 3 and 4") {
+    CHECK(!l14_utility::isSframeFlexibleInsert(1));
+    CHECK(!l14_utility::isSframeFlexibleInsert(2));
+    CHECK(l14_utility::isSframeFlexibleInsert(3));
+    CHECK(l14_utility::isSframeFlexibleInsert(4));
+    CHECK(!l14_utility::isSframeFlexibleInsert(5));
+}
+
+TEST_CASE("aomBlendA64 is the alpha-64 weighted round of the two taps") {
+    // a=64 all tap0; a=0 all tap1; a=32 half/half folds the +32 rounding.
+    CHECK(l14_utility::aomBlendA64(64, 100, 200) == 100);  // (6400 + 32) >> 6 = 100
+    CHECK(l14_utility::aomBlendA64(0, 100, 200) == 200);   // (12800 + 32) >> 6 = 200
+    CHECK(l14_utility::aomBlendA64(32, 100, 101) == 101);  // (3200 + 3232 + 32) >> 6 = 101
+    // Remainder-63 fixture: sum 4127, (4127 + 32) >> 6 = 64 -- the +32
+    // half-round is the only thing pushing 63.98 up to 64.
+    CHECK(l14_utility::aomBlendA64(1, 95, 64) == 64);
+}
+
+TEST_CASE("aomBlendAvg is the two-tap average") {
+    CHECK(l14_utility::aomBlendAvg(10, 20) == 15);
+    CHECK(l14_utility::aomBlendAvg(10, 21) == 16);  // (31 + 1) >> 1, rounds half up
+}
+
+TEST_CASE("is2dTransform admits only the 2D tx types below IDTX(9)") {
+    for (int t = 0; t < 9; ++t) CHECK(l14_utility::is2dTransform(t));
+    for (int t = 9; t < 16; ++t) CHECK(!l14_utility::is2dTransform(t));
+}
+
+TEST_CASE("fwdRfOffset/bwdRfOffset are offsets from LAST/BWDREF") {
+    CHECK(l14_utility::fwdRfOffset(1) == 0);   // LAST_FRAME
+    CHECK(l14_utility::fwdRfOffset(4) == 3);   // GOLDEN_FRAME - LAST_FRAME
+    CHECK(l14_utility::bwdRfOffset(5) == 0);   // BWDREF_FRAME
+    CHECK(l14_utility::bwdRfOffset(7) == 2);   // ALTREF_FRAME - BWDREF_FRAME
+}
+
 // multiply_mat - mathutils.h:111-125. [[1,2,3],[4,5,6]] * [[7,8],[9,10],
 // [11,12]] = [[58,64],[139,154]], computed independently.
 TEST_CASE("multiplyMat computes a 2x3 by 3x2 product") {
@@ -400,4 +591,56 @@ TEST_CASE("multiplyMat strides discriminate inner dim from m2 cols") {
     CHECK(res[3] == doctest::Approx(4.0));
     CHECK(res[4] == doctest::Approx(5.0));
     CHECK(res[5] == doctest::Approx(6.0));
+}
+
+// definitions.h INLINE helpers not landed anywhere (D1c). Independent
+// oracles: the enum is mirrored (definitions.h:766-:774), the seq-level
+// set is enumerated over the full 0..255 range.
+TEST_CASE("isIntraClass admits only classes 0, 3 and 4") {
+    // CAND_CLASS_0..CAND_CLASS_TOTAL (definitions.h:766-:774).
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_0));
+    CHECK(!l14_utility::isIntraClass(l14_utility::CAND_CLASS_1));
+    CHECK(!l14_utility::isIntraClass(l14_utility::CAND_CLASS_2));
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_3));
+    CHECK(l14_utility::isIntraClass(l14_utility::CAND_CLASS_4));
+    CHECK(l14_utility::CAND_CLASS_TOTAL == 5);
+    CHECK(!l14_utility::isIntraClass(static_cast<l14_utility::CandClass>(l14_utility::CAND_CLASS_TOTAL)));
+}
+
+TEST_CASE("isValidSeqLevelIdx admits only the 15 defined levels") {
+    // The oracle set: 31, or (idx < 24 && idx not in {2,3,6,7,10,11,20,21,22,23}).
+    const std::uint8_t valid[] = {0, 1, 4, 5, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 31};
+    int validCount = 0;
+    for (int idx = 0; idx < 256; ++idx) {
+        bool expectValid = false;
+        for (int v : valid) {
+            if (v == idx) {
+                expectValid = true;
+            }
+        }
+        if (l14_utility::isValidSeqLevelIdx(static_cast<std::uint8_t>(idx))) {
+            CHECK(expectValid);
+            ++validCount;
+        } else {
+            CHECK(!expectValid);
+        }
+    }
+    CHECK(validCount == 15);
+}
+
+TEST_CASE("av1NumPlanes is 1 for mono_chrome and 3 for MAX_PLANES") {
+    l14_utility::ColorConfig color;
+    color.monoChrome = false;
+    CHECK(l14_utility::av1NumPlanes(&color) == 3);
+    CHECK(l14_utility::kMaxPlanes == 3);
+    color.monoChrome = true;
+    CHECK(l14_utility::av1NumPlanes(&color) == 1);
+}
+
+// encoder.h get_stats_buf_size (EN1). The reference's only caller is
+// encode_context.c:22 (num_lap_buffers, MAX_LAG_BUFFERS).
+TEST_CASE("getStatsBufSize returns num_lap_buffers + 1 when lookahead is on") {
+    CHECK(l14_utility::getStatsBufSize(0, 17) == 17);  // lookahead off
+    CHECK(l14_utility::getStatsBufSize(1, 17) == 2);   // lap + 1
+    CHECK(l14_utility::getStatsBufSize(5, 17) == 6);
 }

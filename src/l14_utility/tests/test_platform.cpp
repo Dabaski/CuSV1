@@ -78,3 +78,38 @@ TEST_CASE("svtAomFree accepts null") {
     CHECK(reinterpret_cast<std::uintptr_t>(p) % 16 == 0);
     l14_utility::svtAomFree(p);
 }
+
+// object.h base-object helpers (OB1). The destructor runs exactly once,
+// then the raw base is freed.
+namespace {
+int g_dctorRuns = 0;
+void countingDctor(void*) {
+    ++g_dctorRuns;
+}
+void nullDctor(void*) {
+    ++g_dctorRuns;
+    g_dctorRuns = -1000;  // must never run
+}
+}  // namespace
+
+TEST_CASE("ebDeleteUnchecked runs the destructor then frees") {
+    auto* obj = static_cast<l14_utility::EbBaseObject*>(l14_utility::svtAomMalloc(32));
+    REQUIRE(obj != nullptr);
+    obj->dctor = countingDctor;
+    g_dctorRuns = 0;
+    l14_utility::ebDeleteUnchecked(obj);
+    CHECK(g_dctorRuns == 1);
+}
+
+TEST_CASE("ebDeleteUnchecked with a null destructor only frees") {
+    auto* obj = static_cast<l14_utility::EbBaseObject*>(l14_utility::svtAomMalloc(32));
+    REQUIRE(obj != nullptr);
+    obj->dctor = nullptr;
+    g_dctorRuns = 0;
+    l14_utility::ebDeleteUnchecked(obj);
+    CHECK(g_dctorRuns == 0);
+    // The allocator is still healthy after the free.
+    void* p = l14_utility::svtAomMalloc(8);
+    CHECK(p != nullptr);
+    l14_utility::svtAomFree(p);
+}
