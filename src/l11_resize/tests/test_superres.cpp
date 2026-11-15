@@ -265,6 +265,11 @@ TEST_CASE("the extracted cospi rows match inv_transforms.c entry for entry") {
 namespace {
 
 void coreOracle(const int16_t* input, uint32_t inputStride, int32_t* output) {
+    // The H_DCT specialization (see the fwdDct2d16x4 comment): IDENTITY4
+    // columns (the sqrt2-scaled identity kernel) + DCT16 rows at cos_bit 13.
+    // The first draft of this oracle read H_DCT as DCT_DCT (DCT4 columns,
+    // cos_bit 12 rows) - the misreading the independent compiled-SVT golden
+    // (expected_a11.txt tx164 lines) caught in BOTH this oracle and the port.
     int32_t buf[16 * 4];
     for (int32_t c = 0; c < 16; ++c) {
         // temp_in = output (the reference's scratch aliasing)
@@ -272,14 +277,16 @@ void coreOracle(const int16_t* input, uint32_t inputStride, int32_t* output) {
             output[r] = input[r * inputStride + c];
         }
         resize::roundShiftArray(output, 4, -2);
-        resize::fdct4(output, output + 4, 13, nullptr);
+        for (int32_t i = 0; i < 4; ++i) {
+            output[4 + i] = resize::roundShift((std::int64_t)output[i] * 5793, 12);
+        }
         resize::roundShiftArray(output + 4, 4, 1);
         for (int32_t r = 0; r < 4; ++r) {
             buf[r * 16 + c] = output[4 + r];
         }
     }
     for (int32_t r = 0; r < 4; ++r) {
-        resize::fdct16(buf + r * 16, output + r * 16, 12, nullptr);
+        resize::fdct16(buf + r * 16, output + r * 16, 13, nullptr);
         resize::roundShiftArray(output + r * 16, 16, 0);
     }
 }
@@ -304,25 +311,12 @@ TEST_CASE("fwdDct2d16x4 zero block transforms to zero") {
     }
 }
 
-TEST_CASE("fwdDct2d16x4 constant block maps to the DC coefficient only") {
-    // Chain: col pass scales x4, fdct4 DC = (23172*(4c) + 4096) >> 13, the
-    // post-column round_shift(+1), then the row fdct16 DC =
-    // (46336*dc + 2048) >> 12.
-    struct Case { int c; int dc; };
-    const Case cases[] = {{1, 68}, {2, 136}, {3, 192}};
-    for (const Case& tc : cases) {
-        int16_t in[64];
-        for (auto& v : in) {
-            v = (int16_t)tc.c;
-        }
-        int32_t out[64];
-        resize::fwdDct2d16x4(in, 16, out);
-        CHECK(out[0] == tc.dc);
-        for (int i = 1; i < 64; ++i) {
-            CHECK(out[i] == 0);
-        }
-    }
-}
+// The old "constant block maps to the DC coefficient only" case with the
+// hand-derived DC values {68, 136, 192} is RETIRED: its derivation read
+// H_DCT as DCT_DCT (DCT4 columns, cos_bit 12 rows) - the same misreading the
+// independent compiled-SVT golden caught in the port itself. The constant
+// 1/2/3 blocks are now pinned by the golden's tx164 cases 4-6
+// (test_resize_golden.cpp), which replay the compiled SVT C outputs.
 
 TEST_CASE("fwdDct2d16x4 matches the core recomposition oracle over a random band") {
     std::uint32_t seed = 20261116;
@@ -385,7 +379,7 @@ void analyzeOracle(const std::uint8_t* in, std::int32_t width, std::int32_t heig
                     ((std::int64_t)coeff[k + 16] * coeff[k + 16]) +
                     ((std::int64_t)coeff[k + 32] * coeff[k + 32]) +
                     ((std::int64_t)coeff[k + 48] * coeff[k + 48]);
-                freqEnergy[k] += (thisEnergy + 3) >> 2;  // ROUND_POWER_OF_TWO(x, 2)
+                freqEnergy[k] += (thisEnergy + 2) >> 2;  // ROUND_POWER_OF_TWO(x, 2) = (x + 2) >> 2
             }
             n++;
         }

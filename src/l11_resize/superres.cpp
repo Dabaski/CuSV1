@@ -258,40 +258,53 @@ void fdct16(const std::int32_t* input, std::int32_t* output, std::int8_t cos_bit
     bf1[15] = bf0[15];
 }
 
-// 1:1 port of the TX_16X4 DCT_DCT specialization of av1_tranform_two_d_core_c
+// 1:1 port of the TX_16X4 + H_DCT specialization of av1_tranform_two_d_core_c
 // (transforms.c:2398-:2469) as configured by svt_aom_transform_config
-// (:2494-:2510) for (TX_16X4, DCT_DCT): ud_flip = lr_flip = 0 (set_flip_cfg,
+// (:2494-:2510) for (TX_16X4, H_DCT): ud_flip = lr_flip = 0 (set_flip_cfg,
 // inv_transforms.h:139-:181), shift = fwd_txfm_shift_ls[TX_16X4] = {2,-1,0}
 // (transforms.c:142-:160), cos_bit_col = fwd_cos_bit_col[2][0] = 13 and
-// cos_bit_row = fwd_cos_bit_row[2][0] = 12 (transforms.c:19-:22),
-// txfm_type_col/row = DCT4/DCT16 (av1_txfm_type_ls, the DCT_DCT column).
-// The forward kernels void the stage ranges, so they are not materialized.
-// rect_type = get_rect_tx_log_ratio(16, 4) = 2 (inv_transforms.h:293-:303):
-// abs(rect_type) == 1 is false, so the sqrt2 stage is dead. The reference
-// uses the output buffer as scratch (temp_in = output, temp_out = output +
-// txfm_size_row); the aliasing is preserved.
+// cos_bit_row = fwd_cos_bit_row[2][0] = 13 (transforms.c:19-:22; txw_idx =
+// tx_size_wide_log2[TX_16X4] - 2 = 2, txh_idx = tx_size_high_log2[TX_16X4] -
+// 2 = 0). H_DCT means DCT along the HORIZONTAL axis only: vtx_tab[H_DCT] =
+// IDTX_1D and htx_tab[H_DCT] = DCT_1D (inv_transforms.h:45-:80), so
+// txfm_type_col = av1_txfm_type_ls[0][IDTX_1D] = TXFM_TYPE_IDENTITY4 and
+// txfm_type_row = av1_txfm_type_ls[2][DCT_1D] = TXFM_TYPE_DCT16. The
+// identity4 kernel carries the sqrt2 scaling itself
+// (svt_av1_fidentity4_c: output[i] = round_shift(input[i] * new_sqrt2, 12),
+// transforms.c:2318-:2326); the two_d_core sqrt2 stage is dead here because
+// rect_type = get_rect_tx_log_ratio(16, 4) = 2 (abs != 1). The forward
+// kernels void the stage ranges, so they are not materialized. The
+// reference uses the output buffer as scratch (temp_in = output, temp_out =
+// output + txfm_size_row); the aliasing is preserved.
+// (The first draft of this port read H_DCT as DCT_DCT - DCT4 columns at
+// cos_bit 13 / DCT16 rows at cos_bit 12 - a misreading shared with the
+// port's self-authored oracle; caught and fixed by the independent
+// compiled-SVT golden, expected_a11.txt tx164 lines.)
 void fwdDct2d16x4(const std::int16_t* input, std::uint32_t input_stride, std::int32_t* output) {
     std::int32_t buf[16 * 4];
     const std::int32_t txfm_size_col = 16;
     const std::int32_t txfm_size_row = 4;
     // shift = {2,-1,0}: -shift[0] = -2, -shift[1] = +1, -shift[2] = 0.
 
-    // Columns
+    // Columns: TXFM_TYPE_IDENTITY4 (the sqrt2-scaled identity kernel)
     for (std::int32_t c = 0; c < txfm_size_col; ++c) {
         for (std::int32_t r = 0; r < txfm_size_row; ++r) {
             output[r] = input[r * input_stride + c];
         }
         roundShiftArray(output, txfm_size_row, -2);
-        fdct4(output, output + txfm_size_row, 13, nullptr);
+        for (std::int32_t i2 = 0; i2 < txfm_size_row; ++i2) {
+            output[txfm_size_row + i2] =
+                roundShift((std::int64_t)output[i2] * 5793, 12);  // svt_av1_fidentity4_c
+        }
         roundShiftArray(output + txfm_size_row, txfm_size_row, 1);
         for (std::int32_t r = 0; r < txfm_size_row; ++r) {
             buf[r * txfm_size_col + c] = output[txfm_size_row + r];
         }
     }
 
-    // Rows
+    // Rows: TXFM_TYPE_DCT16 at cos_bit_row 13
     for (std::int32_t r = 0; r < txfm_size_row; ++r) {
-        fdct16(buf + r * txfm_size_col, output + r * txfm_size_col, 12, nullptr);
+        fdct16(buf + r * txfm_size_col, output + r * txfm_size_col, 13, nullptr);
         roundShiftArray(output + r * txfm_size_col, txfm_size_col, 0);
     }
 }
@@ -325,7 +338,7 @@ void analyzeHorFreq(const std::uint8_t* in, std::int32_t width, std::int32_t hei
                     ((std::int64_t)coeff[k + 16] * coeff[k + 16]) +
                     ((std::int64_t)coeff[k + 32] * coeff[k + 32]) +
                     ((std::int64_t)coeff[k + 48] * coeff[k + 48]);
-                freq_energy[k] += (this_energy + 3) >> 2;  // ROUND_POWER_OF_TWO(x, 2)
+                freq_energy[k] += (this_energy + 2) >> 2;  // ROUND_POWER_OF_TWO(x, 2) = (x + 2) >> 2
             }
             n++;
         }
