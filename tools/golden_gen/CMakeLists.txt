@@ -27,3 +27,22 @@ target_include_directories(golden_frame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # replayed against the port by src/l15_rc/tests/test_rc_golden.cpp.
 add_executable(golden_rc main_rc.c)
 target_include_directories(golden_rc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# G2: the rate-estimation + mode-config independent oracle (md_rate_
+# estimation.c + enc_mode_config.c extracts). main_rdo.c is the only TU
+# (it #includes svt_rdo_gen.c). /GS- is REQUIRED, not cosmetic: the
+# extracted svt_aom_estimate_syntax_rate and
+# svt_aom_estimate_coefficients_rate bodies each perform the reference's
+# own documented one-int-past stack writes (sign_fac_bits[CFL_JOINT_SIGNS]
+# md_rate_estimation.c:205/:206 + br_rate[BR_CDF_SIZE] :554/:557 - each
+# cdf carries CDF_SIZE(n) = n+1 entries, so the writer emits n+1 costs).
+# The reference build tolerates both (never read back); under MSVC /GS the
+# cookie check can fire 0xC0000409 exactly as it did in the port
+# transcription (rate_est.cpp NAMED DEVIATION comment) - /GS- makes the
+# shim host tolerate them like the reference build does. The emitted
+# golden VALUES are unaffected (the overflow cell is never read).
+if(MSVC)
+  add_executable(golden_rdo main_rdo.c)
+  target_compile_options(golden_rdo PRIVATE /GS-)
+  target_include_directories(golden_rdo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
