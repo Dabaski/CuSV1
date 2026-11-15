@@ -145,6 +145,8 @@ bd 8).
 
 ## l5_motion - SAD
 
+ A3F (2026-11-14) added me_drivers.{h,cpp} (1,425 nb): the motion_estimation.c open-loop/HME/prehme/integer-search drivers (the open-loop search-point walkers, hme_level_0/1/2, hme_level0/1/2_b64, prehme_core/b64, integer_search_b64, set_final_search_centre_sb, init_zz_sad, hme_b64) + me_sad_calculation.c initialize_buffer_32bits.
+
 A3M (2026-11-13) added `motion_search.{h,cpp}` (1,361 nb): the av1me.c cost/range/site family, the mcomp.c cost/subpel family, the motion_estimation.c SAD aggregation quintet and the MeCtx/PcsCtx-carried driver helpers. The full search drivers and the rtcd vtable stay parked.
 
 `sad4x4`..`sad64x64` over strided uint8: 8x8 mirrors SVT's dedicated
@@ -181,6 +183,8 @@ quartet, `init_wm_samples` and `warped_motion_parameters` stay parked
 named. 91 cases / 783 assertions.
 
 ## l6_pipeline - composition + decision
+
+ A6R (2026-11-14) added coding_loop_driver.{h,cpp} (1,064 nb): the coding_loop.c drivers (av1_encode_loop, av1_encode_generate_recon, perform_intra/inter_coding_loop, update_b, encode_b) + the block_structures predicates/tile setters. The pred_structure.c and move_blk_data spans duplicate A6Q/A4D and are not charged.
 
  A6Q (2026-11-14) added pd_driver.{h,cpp} + pd_pred_struct.{h,cpp} (2,902 nb): the pd_process.c RPS/mini-gop/sframe/HME/overlay drivers and the pred_structure.c surface.
 
@@ -331,6 +335,8 @@ color4 last-43-V-bytes gap at RT21) per the conformance matrix
 
 ## l9_analysis - content analysis (AN-series)
 
+ A11F (2026-11-14) added the noise_model.c grain surface (pointwiseMultiplyC, getGrainParameters, the half-cos window tables + getHalfCosWindow, ditherAndQuantize/applyWindowFunctionToPlane, wienerDenoise2d), the resize.c superres decision and the firstpass stats machinery (1,290 nb; 664 nb is the half-cos window TABLE, labeled).
+
  A11E (2026-11-14) added temporal_driver.{h,cpp} (2,209 nb): the temporal_filtering.c driver surface (block-plane-wise, subpel searches, inter-prediction drivers, produce-pic carriers, pad/decimate, save buffers).
 
 Host-only primitives 1:1 with SVT's analysis C
@@ -391,6 +397,8 @@ yet. The families:
   the committed float bands, not faked.
 
 ## l10_filters - post-filter kernels (DF/CDEF/LR/GR)
+
+ A8E (2026-11-14) added the restoration stripe machinery (setup/restore_processing_stripe_boundary, get_stripe_boundary_info, the wiener/sgrproj stripes + highbd twins, the boundary-line savers, the per-plane stripe walk, corners_in_sb, the allocation pair) + the restoration_pick search drivers (rsc plumbing, sse_restoration_unit, try_restoration_unit_seg, the search_*_seg/finish family, restoration_seg_search, rest_finish_search); 1,331 nb.
 
 A8D (2026-11-14) added cdef_driver.{h,cpp} (1,583 nb): cdef_frame/pick_from_qp/propagate/finish, the cdef_process compute_dist/seg_search/copy_recon/superres path, the rest-kernel iter, the grain hbd twins and the restoration hbd extend/copy/selfguided branches.
 
@@ -500,7 +508,9 @@ misplaced it in inter_prediction.c - grep 0 hits there).
   `get_msb(x|1)`. The roi_map/PCS walls and the (declared-but-never-
   defined) `temporally_update_qps` stay parked.
 
-## l14_utility - block geometry + utilities (U1 + A13U)
+## l14_utility - block geometry + utilities (U1 + A13U + A13V)
+
+ A13V (2026-11-14) added the definitions.h/utility.h scalar and table helpers (svtCtzll, alignPowerOfTwo, addOffsetOrNull, the margin/sframe/blend/tx/rf constants, BlockList, getBlkGeomMds, MinigopIndex, MAX_CU_COUNT), av1_common.h SEGMENT_* geometry, object.h base-object helpers, svt_log predicates/level strings, kernel_dispatch table shapes/init/register, and encoder.h get_stats_buf_size (190 nb).
 
 The `utility.c` surface (347 nb) + the `common_utils.c` dependencies
 (31 nb): the block geometry builder `svt_aom_build_blk_geom`, the

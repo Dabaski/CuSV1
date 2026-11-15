@@ -9,8 +9,8 @@ implementations are ported from the pinned SVT-AV1 snapshot in
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
 JIT-compiled with NVRTC.
 
-**Portable-C coverage: 56.7%**, measured 2026-11-14 by
-`powershell -File tools\coverage.ps1` (89,430 of 157,718 non-blank reference
+**Portable-C coverage: 60.1%**, measured 2026-11-14 by
+`powershell -File tools\coverage.ps1` (94,730 of 157,718 non-blank reference
 lines). This is a source-coverage progress measure, not an overall completion
 or production-readiness claim. The denominator, exclusions, per-area
 judgements, and paired conformance measure are documented by the coverage
@@ -19,11 +19,12 @@ instrument and `AGENTS.md`.
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-11-14 (293.85 s; the 45.8% close recorded 274.92 s
-  and the l5-repair verification runs 278.30/278.37/278.31 s).
+  19/19 passing on 2026-11-14 (300.35 s; the 56.7% close recorded 293.85 s,
+  the 45.8% close 274.92 s and the l5-repair verification runs
+  278.30/278.37/278.31 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
   2026-11-14 (885,347 B; the RE7 tx-type regen, unchanged by the
-  conformance-free 56.7% campaign).
+  conformance-free 60.1% campaign).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in
