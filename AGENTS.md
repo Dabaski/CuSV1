@@ -351,7 +351,18 @@ Quote these numbers only with their date; they are re-measured, not permanent.
   The 2026-11-14 56.7% measurement was 89,430, +17,151 from 72,279 at
   the 45.8% close. All coverage-only: no conformance movement, the nine
   artifacts untouched.
-- **ctest: 19/19 passed, 0 failed, 300.35 s** (re-measured 2026-11-14 on
+- **The second and third numbers (2026-11-15, after the external-review
+  remediation): WIRED SHARE 37.0%** (35,041 of 94,730 covered lines are in
+  areas wired into the emission) and **INDEPENDENCE 12 of 107 test files**
+  (11.2%) have a golden/committed oracle (11 golden + 1 committed; 36
+  runtime-parse, 59 self-authored). Mutation evidence: 71 of 107 files
+  (66.4%) audited. The remediation added independent compiled-SVT goldens
+  for the RC arithmetic (19 functions, 1,365 cases) and rate estimation +
+  mode config (33 extracts, 5,111 cases), and a mutation audit of l15-l18
+  (53 mutations, 2 survivors fixed). See
+  `docs/remediation_2026-11-15.md`. The coverage number is not to be quoted
+  without these two.
+- **ctest: 19/19 passed, 0 failed, 301.26 s** (re-measured 2026-11-14 on
   the campaign-close tree; the 56.7% close recorded 293.85 s, a
   doc-currency re-run 277.88 s, the 45.8% close 274.92 s and the
   l5-repair verification run 278.30 s. The suite is 19 targets since A10P
@@ -1440,19 +1451,34 @@ newly added reference file lowers the percentage loudly rather than silently.
 arithmetically: a slice worth +1 point is worth about 1,600 lines of ported
 reference surface.
 
-**THE NUMBER IS TWO NUMBERS, and the second one is not optional.** A bare LOC
-percentage can be moved by transcribing a data table and cannot be moved by
-fixing an algorithm. The most extreme case is in this very tree: SVT's
-`q_matrices.h` is 13,424 lines of pure quant-matrix data in one file, and
-transcribing it would add 8.5 points while the encoder's behaviour is
+**THE NUMBER IS THREE NUMBERS, and the second and third are not optional.**
+A bare LOC percentage can be moved by transcribing a data table and cannot be
+moved by fixing an algorithm. The most extreme case is in this very tree:
+SVT's `q_matrices.h` is 13,424 lines of pure quant-matrix data in one file,
+and transcribing it would add 8.5 points while the encoder's behaviour is
 unchanged, because it sits dormant behind `using_qmatrix = 0`. (It is also
 poor value per line - our `.inc` files pack at 8.87 numbers/line against the
 reference's 15.97, so it costs roughly 2,835 of our lines per point, versus
-about 1,580 for algorithm code.) Therefore, alongside the percentage, report
-the **decoder-gated conformance count**: committed artifacts x decoders
-verified content-1:1, per `docs/decode_conformance.md`. **A slice counts as
-progress only if it moves both.** Neither number alone is honest - one is
-gameable by transcription, the other does not scale with coverage.
+about 1,580 for algorithm code.) Therefore, alongside the percentage, report:
+
+1. the **decoder-gated conformance count**: committed artifacts x decoders
+   verified content-1:1, per `docs/decode_conformance.md`;
+2. the **WIRED SHARE**: the share of covered lines in areas wired into the
+   emission (`coverage.ps1` prints it; the `WIRED` field in
+   `coverage_areas.txt` is the judgement);
+3. the **INDEPENDENCE** count: test files with a golden/committed oracle,
+   from `tools/test_map.txt` (`tools/independence.ps1` prints it).
+
+**A slice counts as progress only if it moves the conformance count or is
+explicitly labeled coverage-only.** The 2026-11-15 external review
+(`docs/external_review_2026-11-15.md`) found that the 23.7% -> 60.1% campaign
+was coverage-only and largely self-checked; the remediation
+(`docs/remediation_2026-11-15.md`) added independent compiled-SVT goldens for
+the RC and rate-estimation surfaces and a mutation audit, and the reporting
+rule above is now mandatory. The measured state at the remediation close:
+60.1% coverage, 37.0% wired share, 12 of 107 test files independent, 71 of
+107 mutation-audited. Do not quote the coverage number without the other
+two.
 
 **Coverage is not quality.** A5 at 55% and A1 at 33% are the two softest
 fractions in the table and are the first thing to attack in review. Neither is

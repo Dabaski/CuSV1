@@ -14,14 +14,20 @@ JIT-compiled with NVRTC.
 lines). This is a source-coverage progress measure, not an overall completion
 or production-readiness claim. The denominator, exclusions, per-area
 judgements, and paired conformance measure are documented by the coverage
-instrument and `AGENTS.md`.
+instrument and `AGENTS.md`. The number is reported with two second
+numbers: **WIRED SHARE 37.0%** (the share of covered lines in areas wired
+into the emission) and **INDEPENDENCE 12 of 107 test files** with a
+golden/committed oracle. The 2026-11-15 external review and the remediation
+are recorded in `docs/external_review_2026-11-15.md` and
+`docs/remediation_2026-11-15.md`.
 
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-11-15 (300.90 s from a fresh configure; the 60.1%
-  campaign close recorded 300.35 s, the 56.7% close 293.85 s, the 45.8%
-  close 274.92 s and the l5-repair verification runs 278.30/278.37/278.31 s).
+  19/19 passing on 2026-11-15 (301.26 s after the remediation; the 60.1%
+  campaign close recorded 300.35 s, a fresh configure 300.90 s, the 56.7%
+  close 293.85 s, the 45.8% close 274.92 s and the l5-repair verification
+  runs 278.30/278.37/278.31 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
   2026-11-15 (885,347 B; the RE7 tx-type regen, unchanged by the
   conformance-free 60.1% campaign).

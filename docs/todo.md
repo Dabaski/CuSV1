@@ -2814,7 +2814,26 @@ A0. SLICE-LEVEL STATE (the live register)
 |    pd_driver/pd_pred_struct vs A6R coding_loop_driver); both were kept
 |    and the combined target is green. (6) The new test files were
 |    scanned for CHECK(true)/tautologies: none found.
-|    for a future session (not merged, not charged).
+|  - [x] **THE 2026-11-15 EXTERNAL-REVIEW REMEDIATION**: the review
+|    (`docs/external_review_2026-11-15.md`) found the 23.7% -> 60.1%
+|    campaign was coverage-only and largely self-checked. The response
+|    (`docs/remediation_2026-11-15.md`) landed:
+|    (1) the five non-harness CHECK(true) sites replaced with real
+|    assertions; (2) the A9 rationale corrected to HOST-ONLY (no RC driver
+|    in the emission) and a WIRED field added to every area; (3)
+|    coverage.ps1 now prints WIRED SHARE and INDEPENDENCE with every run;
+|    (4) tools/test_map.txt + tools/independence.ps1 as the auditable
+|    manifest; (5) independent compiled-SVT goldens for the RC arithmetic
+|    (G1: 19 functions, 1,365 cases) and rate estimation + mode config
+|    (G2: 33 extracts, 5,111 cases); (6) a mutation audit of l15-l18
+|    (M1: 42 mutations, 2 survivors fixed; M2: 11 mutations, 11 killed).
+|    MEASURED AFTER: coverage 60.1% (94,730/157,718), WIRED SHARE 37.0%
+|    (35,041/94,730), INDEPENDENCE 12/107 test files (11 golden + 1
+|    committed), mutation 71/107 audited. ctest 19/19 (301.26 s), GATE
+|    427/427 diff 0. The coverage number is not to be quoted without the
+|    two second numbers. REMAINING (named): 36 test files still
+|    mutation-unknown; 59 self-authored; the independence number is a
+|    test-file share, not a line share; the host-only areas are not wired.
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
