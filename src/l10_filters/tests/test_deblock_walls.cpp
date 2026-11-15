@@ -456,6 +456,29 @@ TEST_CASE("meBasedDlfSkip mult arms separate through the zero-strength threshold
     CHECK(doUv);
 }
 
+// M5 mutation-audit fixture: the do_y zeroing gate is avg < th, not <=.
+// Averaged SAD exactly ON the threshold must NOT zero do_y (the reference
+// comparison is strict, deblocking_filter.c:1004-1006).
+TEST_CASE("meBasedDlfSkip avg exactly on the threshold does not zero do_y") {
+    DlfWalls w = makeWalls();
+    w.intraSlice = false;
+    w.zeroFilterStrengthLvl = 1;
+    w.inputResolution = 0;
+    w.prevDlfDistTh = 0; // gate open
+    // avg = 200 == 100 * mult 2: strict < leaves do_y on, do_uv zeroes
+    // (200 < 400). A <= gate would wrongly zero do_y too.
+    const std::uint32_t sad[4] = {200, 200, 200, 200};
+    w.rcMeDistortion = sad;
+    w.b64TotalCount = 4;
+    w.hierarchicalLevels = 0;
+    w.boosted = false;
+    w.leaf = false;
+    bool doY = true, doUv = true;
+    l10_filters::deblock::meBasedDlfSkip(w, 0, &doY, &doUv);
+    CHECK(doY);
+    CHECK(!doUv);
+}
+
 TEST_CASE("meBasedDlfSkip the prev_dlf_dist gate scales with mult (3 vs 4)") {
     // :978-1002: prev_dlf_dist averages the valid single-ref rows
     // (dlf_dist_dev >= 0 && tmp_layer_idx <= temporal_layer_index) and

@@ -345,6 +345,16 @@ TEST_CASE("cdefTapOffFrame: a tap above the frame with edge_top is off-frame") {
     CHECK(l10_filters::cdefTapOffFrame(-1, 0, 8, 8, 1, 0, 0, 0));
 }
 
+// M5 mutation-audit fixture: the bottom/right gates are >= (cdef.c:427-430),
+// so a tap sitting exactly ON the block-boundary row/col index is off-frame.
+// A `>` bound would let the c == cols / r == rows tap through.
+TEST_CASE("cdefTapOffFrame: a tap exactly on the bottom/right boundary index is off-frame") {
+    CHECK(l10_filters::cdefTapOffFrame(7, 8, 8, 8, 0, 1, 0, 1));
+    CHECK(l10_filters::cdefTapOffFrame(8, 7, 8, 8, 0, 1, 0, 1));
+    CHECK(l10_filters::cdefTapOffFrame(8, 8, 8, 8, 0, 1, 0, 1));
+    CHECK(!l10_filters::cdefTapOffFrame(0, 0, 8, 8, 0, 1, 0, 1));
+}
+
 TEST_CASE("cdefFilterBlock8bitBounded with all edges clear == interior kernel") {
     static std::uint8_t in[12 * 144];
     std::uint32_t seed = 0x2545F491;

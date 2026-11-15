@@ -430,6 +430,17 @@ TEST_CASE("l10 grain scaleLut: bit depth 10 interpolates") {
     CHECK_EQ(l10_filters::grain::scaleLut(lut, 43, 10), 32);
     CHECK_EQ(l10_filters::grain::scaleLut(lut, 1019, 10), 764);
     CHECK_EQ(l10_filters::grain::scaleLut(lut, 1023, 10), 765);
+    // M5 mutation-audit fixture: the rounding bias is HALF a fractional LSB,
+    // (1 << (bit_depth - 9)) at bd 10 = +2. With lut spacing 2 the residue
+    // d*frac = 2*1 = 2 lands exactly on the bias band: (2+2)>>2 = 1 vs a
+    // weaker +1 bias giving (2+1)>>2 = 0.
+    std::int32_t lut2[256];
+    for (int i = 0; i < 256; ++i) {
+        lut2[i] = i * 2;
+    }
+    CHECK_EQ(l10_filters::grain::scaleLut(lut2, 41, 10), 21);
+    // frac 3: d*frac = 6, (6+2)>>2 = 2 vs (6+1)>>2 = 1.
+    CHECK_EQ(l10_filters::grain::scaleLut(lut2, 43, 10), 22);
 }
 
 // init_arrays (grainSynthesis.c:182-:264): the prediction-position layout.

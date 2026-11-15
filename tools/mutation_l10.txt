@@ -1,0 +1,40 @@
+# Mutation audit l10 (M5, branch cov_m5_l10)
+# Format: test_file|port_file|mutation|killed|notes
+# Each mutation applied to the port source, built, run, reverted. Survivors
+# were fixed by strengthening the test with a discriminating fixture and the
+# mutation re-run to prove the kill. ASCII only.
+src/l10_filters/tests/test_cdef.cpp|src/l10_filters/cdef.cpp|cdefAdjustStrength var>>6 -> var>>5|killed|test_cdef.cpp:30 "scales by 4+i over 16 at var=64" expects 4, got 5
+src/l10_filters/tests/test_cdef.cpp|src/l10_filters/cdef.cpp|cdefFilterBlock priTaps mask (priStrength>>coeffShift)&1 -> &2|killed|test_cdef.cpp:200 "taps {3,3} via strength bit" expects 140; kCdefPriTaps[2] OOB crashes test_cdef_driver too
+src/l10_filters/tests/test_cdef.cpp|src/l10_filters/cdef.cpp|cdefFilterBlock round-half-away drops -(sum<0)|killed|test_cdef.cpp:249 "round half away from zero on a negative sum" expects 126, got 127
+src/l10_filters/tests/test_cdef.cpp|src/l10_filters/cdef.cpp|cdefTapOffFrame edgeRight gate c>=cols -> c>cols|survived->fixed|original fixtures never put a tap exactly ON c==cols (constrain saturates to 0 and max does not bind); new fixture test_cdef.cpp:345 pins r/c == rows/cols as off-frame; re-run killed
+src/l10_filters/tests/test_cdef_driver.cpp|src/l10_filters/cdef_driver.cpp|pickCdefFromQp yF1 clamp 0,15 -> 0,14|killed|test_cdef_driver.cpp:110 "clamps at the AV1 limits" expects predY 60
+src/l10_filters/tests/test_cdef_driver.cpp|src/l10_filters/cdef_driver.cpp|pickCdefFromQp pack yF1*kCdefSecStrengths -> *(kCdefSecStrengths+1)|killed|test_cdef_driver.cpp:45/61/78 all three qp packs fail
+src/l10_filters/tests/test_cdef_driver.cpp|src/l10_filters/cdef_driver.cpp|propagateCdefStrength case 14/13 bodies swapped|killed|test_cdef_driver.cpp:215/217 the 128X64/64X128 writes assert per-bsizeCase
+src/l10_filters/tests/test_cdef_driver.cpp|src/l10_filters/cdef_driver.cpp|computeCdefDist 16-bit branch drops +doffset|killed|test_cdef_driver.cpp:162/185 the doffset placement pins fail
+src/l10_filters/tests/test_deblock_driver.cpp|src/l10_filters/deblock_driver.cpp|scaledBufferOffset y*stride+x -> x*stride+y|killed|test_deblock_driver.cpp:42 expects 323 for (3,5,64)
+src/l10_filters/tests/test_deblock_driver.cpp|src/l10_filters/deblock_driver.cpp|loopFilterInit hev_thr tier lvl>>4 -> lvl>>3|killed|test_deblock_driver.cpp:23 lfthr[63] hev_thr expects 3
+src/l10_filters/tests/test_deblock_driver.cpp|src/l10_filters/deblock_driver.cpp|setupPredPlane odd-mi gate (miRow&0x01) -> (miRow&0x03)|survived->fixed|the existing odd-mi fixture uses mi_row 3 (odd under both masks); the masks differ only at mi_row == 2 mod 4; new fixture test_deblock_driver.cpp:73 runs mi_row/mi_col 2 and pins no step-back; re-run killed
+src/l10_filters/tests/test_deblock_hbd.cpp|src/l10_filters/deblock_hbd.cpp|signedCharClampHigh bd=10 arm 128*4-1 -> 128*4+1|killed|test_deblock_hbd.cpp:74 clamp(600,10) expects 511
+src/l10_filters/tests/test_deblock_hbd.cpp|src/l10_filters/deblock_hbd.cpp|highbdFilterMask2 limit shift bd-8 -> bd-7|killed|test_deblock_hbd.cpp:108 the bd=8 equivalence sweep over the LCG vectors fails
+src/l10_filters/tests/test_deblock_hbd.cpp|src/l10_filters/deblock_hbd.cpp|highbdHevMask return hev -> ~hev|killed|test_deblock_hbd.cpp:175/176 hev sign pins (bd 8 -1, bd 10 0) and the hevMask equivalence sweep
+src/l10_filters/tests/test_deblock_walls.cpp|src/l10_filters/deblock_driver.cpp|copyBuffer chroma halving dropped|killed|heap-corruption crash (0xC0000374): unhalved chroma copy overflows the chroma buffers; ctest fails
+src/l10_filters/tests/test_deblock_walls.cpp|src/l10_filters/deblock_driver.cpp|pictureSseCalculations distFn/inputPic 16/8-bit branches swapped|killed|test_deblock_walls.cpp:325 the 8-bit spy dispatch pins fail
+src/l10_filters/tests/test_deblock_walls.cpp|src/l10_filters/deblock_driver.cpp|meBasedDlfSkip do_y gate avg<th -> avg<=th|survived->fixed|no fixture sat exactly ON the threshold (avg 250 vs th 100*mult); new fixture test_deblock_walls.cpp:452 runs avg 200 == 100*mult2 and pins do_y stays on; re-run killed
+src/l10_filters/tests/test_grain.cpp|src/l10_filters/grain.cpp|getRandomNumber (randomRegister>>(16-bits)) -> (>>(15-bits))|killed|test_grain.cpp:225 hand-derived first draw 1126
+src/l10_filters/tests/test_grain.cpp|src/l10_filters/grain.cpp|initScalingFunction interpolation drops the +32768 rounding|killed|test_grain.cpp:306/308 hand anchors lut[1]==1, lut[63]==32 plus the 0-mismatch oracle
+src/l10_filters/tests/test_grain.cpp|src/l10_filters/grain.cpp|scaleLut rounding bias (1<<(bitDepth-9)) -> (1<<(bitDepth-10))|survived->fixed|the existing lut (spacing 3) never lands d*frac == 2 mod 4, the only residue where the two biases differ at bd 10; new spacing-2 fixtures test_grain.cpp:441/443 (d*frac = 2 and 6) pin 21/22; re-run killed
+src/l10_filters/tests/test_restoration_hbd.cpp|src/l10_filters/restoration.cpp|extendFrameHighbd top/bottom memcpy drops *sizeof(uint16)|killed|test_restoration_hbd.cpp:84/85 the 4x3 border hand replication fails (half the bytes copied)
+src/l10_filters/tests/test_restoration_hbd.cpp|src/l10_filters/restoration.cpp|copyTileHighbd memcpy width*sizeof(*dst16) -> width|killed|test_restoration_hbd.cpp:114 the 5x4 stride-quirk tile content fails
+src/l10_filters/tests/test_restoration_hbd.cpp|src/l10_filters/restoration.cpp|wienerFilterStripeHighbd round-up (x+15)&~15 -> (x+7)&~7|survived->fixed|the procunit-8 fixture clamps every slice to w=8 through the min(), hiding the round-up rule; new fixture test_restoration_hbd.cpp:419 runs procunit 16 / stripeWidth 20 so the last slice's remainder 4 rounds UP to 16 and pins col 31 filtered; re-run killed
+src/l10_filters/tests/test_restoration_savers.cpp|src/l10_filters/restoration.cpp|extendLines hbd left replicate buf16[-extend+k]=buf16[0] -> =buf16[width-1]|killed|test_restoration_savers.cpp:552 the hbd row-end replication pin fails
+src/l10_filters/tests/test_restoration_savers.cpp|src/l10_filters/restoration.cpp|saveTileRowBoundaryLines use_deblock_below y1<plane_height -> y1<=plane_height|killed|test_restoration_savers.cpp:126 the deblock walk luma fixture gains a spurious below-save at the frame bottom
+src/l10_filters/tests/test_restoration_savers.cpp|src/l10_filters/restoration.cpp|loopRestorationCornersInSb rnd_x = denom_x-1 -> denom_x|killed|test_restoration_savers.cpp:340/341/351/352 the rcol0/rcol1 round-up division pins fail
+
+# Pre-existing flake found during the audit (NOT caused by any mutation):
+# test_cdef_driver.cpp "cdefFrame chroma_filter_off skips the UV planes"
+# SIGSEGVs intermittently (~1 in 12 runs, observed 4 times across the
+# session incl. once at baseline before any mutation). The crash kills the
+# process and skips the tests after it; a re-run passes. Suspect: a small
+# heap-dependent OOB in the cdefFrame/cdefApplyFb buffer walk vs the
+# FrameFixture sizes (deterministic-looking arithmetic, intermittent crash).
+# Left for a dedicated fixture-repair slice.
