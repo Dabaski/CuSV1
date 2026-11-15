@@ -1,6 +1,6 @@
 # SVT-AV1 tests and this repo's tests - inventory and data-reuse guide
 
-Status: inventory measured 2026-11-14 against the pinned snapshot in
+Status: inventory measured 2026-11-15 against the pinned snapshot in
 `third_party/SVT-AV1/` (upstream `fd116158a00986d923db8a1fdddd0dbd5fd0e240`).
 No SVT fixture has been imported yet. This document is the preparation for
 that pass: it explains what SVT's tests are, what data they actually use,
@@ -408,11 +408,11 @@ download script over committing the media.
 
 ## 7. This repo's suite
 
-Measured on 2026-11-14:
+Measured on 2026-11-15:
 
 | Metric | Value |
 | --- | --- |
-| CTest targets | 18 (`l0_core` through `l17_inter`; `pipeline` is the `l6_pipeline` target name) |
+| CTest targets | 19 (`l0_core` through `l18_picmgmt`; `pipeline` is the `l6_pipeline` target name) |
 | Test sources | 83 tracked `.cpp` files under `src/*/tests/` |
 | Non-blank test lines | 67,033 |
 | `TEST_CASE` macros | 1,971 |
@@ -423,8 +423,10 @@ Framework: doctest (`third_party/doctest/doctest.h`). Each layer builds
 its own executable with its own `tests/test_harness.cpp` defining
 `DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN`; see
 `src/l3_transforms/CMakeLists.txt:1-9` for the pattern. CTest registration
-is the root `av1_cuda_test` helper (`CMakeLists.txt:12-20`), and the 18
-layer targets are added at `CMakeLists.txt:21-40`.
+is the root `av1_cuda_test` helper (`CMakeLists.txt:12-20`), and the 19
+layer targets are added at `CMakeLists.txt:21-41`. The layer set includes
+`l18_picmgmt` (`src/l18_picmgmt/CMakeLists.txt`), the picture-management
+and threading surface.
 
 Test data sources in this repo:
 
@@ -454,8 +456,8 @@ random loops.
 | Aspect | SVT-AV1 | This repo |
 | --- | --- | --- |
 | Framework | GoogleTest | doctest |
-| Targets | 3 binaries: unit, API, E2E | 18 per-layer binaries |
-| Registration | all three via `add_test` under `BUILD_TESTING` | 18 `add_test` calls via `av1_cuda_test` |
+| Targets | 3 binaries: unit, API, E2E | 19 per-layer binaries |
+| Registration | all three via `add_test` under `BUILD_TESTING` | 19 `add_test` calls via `av1_cuda_test` |
 | Unit cases | 313 unit macros (49 disabled) | 1,971 `TEST_CASE` |
 | Primary oracle | SIMD vs C, or C vs an independent reference | port vs independent oracle/golden/SVT C semantics |
 | GPU | none | CUDA kernels vs host, with `SKIP:` guards |

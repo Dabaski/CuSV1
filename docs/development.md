@@ -102,6 +102,8 @@ affiliated with or endorsed by SVT-AV1's authors or the Alliance for Open Media.
 - [Bitstream](bitstream.md) and [emission walks](emission.md)
 - [Color and chroma](color.md)
 - [Decoder conformance](decode_conformance.md)
+- [SVT test inventory](svt_tests.md) - SVT's test suites, data sources, and
+  the plan for reusing that data against the port
 - [Provenance](provenance.md)
 - [Roadmap and task register](todo.md)
 - [FFmpeg integration blueprint](ffmpeg_integration.md)

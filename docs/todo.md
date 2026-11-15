@@ -2991,7 +2991,8 @@ last and label it as table transcription, not encoder progress.
       A1Q) - none wired into the emission except RE5-RE7
 [x] Docs: README, AGENTS.md layer map + completion metric,
     provenance.md, decode_conformance.md, bitstream.md, color.md,
-    layers.md, emission.md, cs5c_deltas.md, this file
+    layers.md, emission.md, cs5c_deltas.md, svt_tests.md
+    (the SVT test inventory and data-reuse guide), this file
 [x] MEASURED 2026-11-14 (the 60.1% campaign close): full ctest 19/19
     (300.35 s), GATE 427/427 diff 0 (885,347 B), portable-C coverage
     60.1% (94,730/157,718), 9 committed .obu artifacts (all content-1:1
@@ -3223,12 +3224,18 @@ Conformance: each filter surface gets the real-decoder content gate
 - [ ] Bounds stress on every l6/l7/l8 input surface
 - [ ] OOM/device-loss injection; multi-run leak checks
 - [ ] Random-config fuzz encoder (settings x fixture matrix, decode-gated)
+6.4 SVT test-data reuse
+- [ ] Execute the import plan in `docs/svt_tests.md` section 9: dump
+      C-path input/expected pairs for the High-value integer families,
+      reuse the embedded film-grain arrays, and pin the six E2E vectors
+      by SHA-1. One family per slice, each with a manifest and a port
+      target; no SIMD-path or API-shell imports.
 
 ------------------------------------------------------------
 7. ROBUSTNESS, PACKAGING, OPS
 ------------------------------------------------------------
 - [ ] Error-handling sweep: CUDA error propagation, fail-loud surfaces
-- [ ] CI pipeline: build matrix + 9-target suite + GATE + ladder + bench
+- [ ] CI pipeline: build matrix + 19-target suite + GATE + ladder + bench
       regression thresholds on every commit
 - [ ] Versioning + CHANGELOG + release tagging
 - [ ] Install story (CMake install/package; CUDA runtime deps documented)

@@ -5,8 +5,8 @@ encoder building blocks to CUDA 12.2, targeting NVIDIA Pascal (`sm_61`). Host
 reference code follows the project's pinned SVT-AV1 snapshot, and CUDA kernels
 are compiled at runtime with NVRTC.
 
-> **Progress: 56.7% portable-C coverage** (89,430 of 157,718 non-blank
-> reference lines), measured 2026-11-14. This source-coverage metric is not a
+> **Progress: 60.1% portable-C coverage** (94,730 of 157,718 non-blank
+> reference lines), measured 2026-11-15. This source-coverage metric is not a
 > claim of overall completion or production readiness. The decoder-verified
 > artifacts and current scope are summarized in [project status](docs/project_status.md).
 
@@ -53,6 +53,8 @@ benchmarks, see [development and verification](docs/development.md).
 - [Bitstream](docs/bitstream.md), [emission walks](docs/emission.md), and
   [color/chroma](docs/color.md)
 - [Decoder conformance](docs/decode_conformance.md) - per-artifact results
+- [SVT test inventory](docs/svt_tests.md) - SVT's unit/API/E2E tests, their
+  data sources, and the fixture-import plan
 - [Provenance](docs/provenance.md) - reference sources for ported code
 - [Roadmap and task register](docs/todo.md)
 - [FFmpeg integration blueprint](docs/ffmpeg_integration.md)

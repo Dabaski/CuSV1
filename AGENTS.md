@@ -217,7 +217,7 @@ suite before moving on.
 ```
 cmake -S . -B build
 cmake --build build --config Release
-ctest --test-dir build -C Release              # 11 targets; expect 11/11
+ctest --test-dir build -C Release              # 19 targets; expect 19/19
 ctest --test-dir build -C Release -R l4_intra  # one layer
 ```
 

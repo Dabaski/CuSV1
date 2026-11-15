@@ -32,6 +32,8 @@ l16_rdo         rate-estimation + trellis + symbol costs + mode config
                                        (host; RE1-RE7, wired into l6)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1)
+l18_picmgmt     picture management + threading
+                                       (host; A10P/A10Q/A10R/A10S)
                           |
              tools/golden_gen (the gate)
              tools/bench (perf)
@@ -745,13 +747,13 @@ hand-traces:
 
 ## Test suite map
 
-Eighteen doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
+Nineteen doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
 l4_intra, l5_motion, l7_entropy, l6_pipeline, l8_bitstream,
 l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
-l14_utility, l15_rc, l16_rdo, l17_inter), each with
+l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt), each with
 a "test runner boots" guard plus real test files. GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
-`ctest --test-dir build` runs all eighteen.
+`ctest --test-dir build` runs all nineteen.
 
 ## Where the deep detail lives
 

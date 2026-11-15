@@ -13,25 +13,25 @@
 # The number itself is also printed by every plain run, together with the
 # inputs that produced it, so this file is a convenience and never the
 # only place the figure exists.
-generated  : 2026-11-14
+generated  : 2026-11-15
 reference  : third_party/SVT-AV1 pinned snapshot, CHANGELOG 4.2.0
-areas file : 84670 B, sha256:BCB89400C22DA90C
+areas file : 86665 B, sha256:DA2F79A58D6D383D
 surface    : 254 files, 157718 non-blank lines
-coverage   : 56.7%  (89,430 covered, 157,718 denominator)
+coverage   : 60.1%  (94,730 covered, 157,718 denominator)
 
 A1    Transform/TX                                    9   27008      45%    12151
 A2    Intra prediction                                4    3478      92%     3198
-A3    Inter prediction + motion estimation           44   17738      58%    10203
+A3    Inter prediction + motion estimation           44   17738      66%    11628
 A4    Mode decision + RDO + pc_tree                  18   31088      63%    19503
 A5    Entropy coding (CABAC/OD)                      11    8460      92%     7816
-A6    Coding loop + PCS + block structures           22   13928      46%     6385
+A6    Coding loop + PCS + block structures           22   13928      53%     7449
 A7    Bitstream + OBU + headers                       5    1436      69%      995
-A8    Post-filters (deblock/CDEF/restoration/grain)     27   10600      67%     7113
+A8    Post-filters (deblock/CDEF/restoration/grain)     27   10600      80%     8444
 A9    Rate control                                   17    5951      99%     5886
 A10   Picture management + threading                 30    9662      42%     4065
-A11   Content analysis + temporal filtering          16   12028      62%     7460
+A11   Content analysis + temporal filtering          16   12028      73%     8750
 A12   Palette + segmentation + misc                   8    1612      88%     1413
-A13   Utility + platform + core headers              24    5357      33%     1776
+A13   Utility + platform + core headers              24    5357      37%     1966
 A14   C_DEFAULT portable reference kernels           15    1466     100%     1466
 --    unassigned (drift detector)                     0       0       0%        0
 --    excluded: *_rtcd.* dispatch                     4    7906       0%        0
