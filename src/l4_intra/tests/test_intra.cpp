@@ -97,6 +97,18 @@ TEST_CASE("edge filter strength is 1 for 4x4 with delta 56") {
     CHECK(intra::edgeFilterStrength(4, 4, 56, 0) == 1);
 }
 
+TEST_CASE("edge filter strength pins the 24-band luma thresholds") {
+    // The blk_wh <= 24 luma band (edgeFilterStrength bs0+bs1 in (16, 24]):
+    // strength 1 at d >= 8, 2 at d >= 16, 3 at d >= 32. The only other direct
+    // fixture is (4,4,56,0), so this band was mutation-weak: the 16-threshold
+    // boundary needs an exactly-12 and an exactly-16 probe.
+    CHECK(intra::edgeFilterStrength(16, 8, 7, 0) == 0);
+    CHECK(intra::edgeFilterStrength(16, 8, 8, 0) == 1);
+    CHECK(intra::edgeFilterStrength(16, 8, 12, 0) == 1);
+    CHECK(intra::edgeFilterStrength(16, 8, 16, 0) == 2);
+    CHECK(intra::edgeFilterStrength(16, 8, 32, 0) == 3);
+}
+
 TEST_CASE("filt type is 1 when the above neighbor is smooth") {
     // golden: svt_aom_is_smooth (intra_prediction.c:128) + get_filt_type
     // (enc_intra_prediction.c:20): luma plane -> mode is SMOOTH_PRED/V/H
@@ -1367,6 +1379,14 @@ TEST_CASE("builder skips the edge filter/upsample when disabled") {
 
 TEST_CASE("intra edge upsample enabled for 4x4 with delta 23") {
     CHECK(intra::useIntraEdgeUpsample(4, 4, 23, 0) == 1);
+}
+
+TEST_CASE("intra edge upsample fires at the delta-39 boundary") {
+    // svt_aom_use_intra_edge_upsample returns 0 for delta >= 40; 39 is the
+    // last delta that reaches the blk_wh test. The (16,16,39,0) probe cannot
+    // see the bound (both branches return 0 there), only the small-block one
+    // can: a lower bound (e.g. >= 39) flips exactly this probe.
+    CHECK(intra::useIntraEdgeUpsample(4, 4, 39, 0) == 1);
 }
 
 TEST_CASE("intra edge upsample honors filt type at 8x8 geometry") {

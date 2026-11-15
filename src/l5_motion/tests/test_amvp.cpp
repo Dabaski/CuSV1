@@ -307,6 +307,14 @@ TEST_CASE("getMvProjection clamps to MV_LOW+1 / MV_UPP-1") {
     getMvProjection(&out2, ref2, -3, 3);
     CHECK(out2.x == -10);
     CHECK(out2.y == -10);
+    // The lower clamp needs its own probe: ref -8000, num 31, den 3 -> -82662
+    // -> clamps to MV_LOW + 1 = -16383. A clamp_min of plain MV_LOW (-16384)
+    // survives the upper-clamp fixtures above.
+    Mv ref3 = mvOf(-8000, -8000);
+    Mv out3{};
+    getMvProjection(&out3, ref3, 31, 3);
+    CHECK(out3.x == -16383);
+    CHECK(out3.y == -16383);
 }
 
 TEST_CASE("convertToTransPrec matches the reference shifts") {
@@ -1388,6 +1396,10 @@ TEST_CASE("isDvValid gates subpel, tile edges and the SB delay") {
     // A DV one SB down trips the INTRABC_DELAY_SB64 check (:1965-1976):
     // src_sb64 = 2*4 + 1 = 9 >= active_sb64 - 4 = 4 -> 0.
     CHECK(isDvValid(mvOf(0, 256), x, 32, 8, BLOCK_8X8, 4) == 0);
+    // The delay gate's own boundary: src_sb64 == active_sb64 - 4 exactly is
+    // STILL rejected (the gate is >=). src_bottom = (32*4+2)*8 - 520 = 520 px
+    // -> src_sb_row = 1, src_sb64 = 4 == 8 - 4. A > gate would accept it.
+    CHECK(isDvValid(mvOf(0, -520), x, 32, 8, BLOCK_8X8, 4) == 0);
 }
 
 TEST_CASE("isChromaReference follows the subsampled-grid rule") {

@@ -1076,6 +1076,22 @@ TEST_CASE("gpu inv 4x4 add matches host on the frame-scale range (all 4 types)")
     }
 }
 
+TEST_CASE("qscan4 spot check: the full 16-entry default scan order") {
+    // golden: golden_gen qscan4 (svt_aom_init_iscan formula at W=H=4,
+    // coefficients.c:345-363): odd diagonals r-increasing, even r-decreasing.
+    // The 4x4 scan had no direct spot check (scans 8/16/32/64 do) - the
+    // quantize gate vectors pin qcoeff by raster rc, so a permuted scan order
+    // survived them whenever the nonzero set's max scan position is stable.
+    std::int16_t scan[16];
+    transforms::defaultScan4x4(scan);
+    const std::int16_t ref[16] = {0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15};
+    bool scanOk = true;
+    for (int i = 0; i < 16; ++i) {
+        if (scan[i] != ref[i]) scanOk = false;
+    }
+    CHECK(scanOk);
+}
+
 TEST_CASE("quantizer tables match the Q0 gate at qindex 100") {
     // golden: golden_gen qtab_q100 (md_config_process.c:106-135, sharpness=0)
     transforms::QuantTables t;
