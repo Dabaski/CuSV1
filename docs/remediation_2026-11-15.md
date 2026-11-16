@@ -121,10 +121,14 @@ Quote the coverage number only with its two second numbers:
 ```
 PORTABLE-C COVERAGE: 60.1%  (94,730 / 157,718)
 WIRED SHARE: 37.0%  (35,041 / 94,730)
-INDEPENDENCE: 13 of 108 test files have a golden/committed oracle
-mutation: 108 of 108 test files audited
-line-share independence (estimated): 12.8% of covered lines
+INDEPENDENCE: 19 of 114 test files have a golden/committed oracle
+mutation: 114 of 114 test files audited
+line-share independence (estimated): 52.5% of covered lines
 ```
+
+The independence figure above is the post-gate state (A3/A6/A8/A11 goldens
+landed); the remediation close itself measured 13 of 108. See
+`docs/pre_70_gate_2026-11-15.md` for the per-area detail.
 
 A coverage-only slice is progress in ported surface, not in verified
 behavior. The paired conformance count remains the quality bar.

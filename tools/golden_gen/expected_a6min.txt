@@ -1,0 +1,498 @@
+a6min tile_log2 blk=1 target=1 k=0
+a6min tile_log2 blk=1 target=2 k=1
+a6min tile_log2 blk=1 target=3 k=2
+a6min tile_log2 blk=1 target=4 k=2
+a6min tile_log2 blk=1 target=8 k=3
+a6min tile_log2 blk=1 target=16 k=4
+a6min tile_log2 blk=1 target=32 k=5
+a6min tile_log2 blk=1 target=64 k=6
+a6min tile_log2 blk=1 target=128 k=7
+a6min tile_log2 blk=1 target=256 k=8
+a6min tile_log2 blk=1 target=512 k=9
+a6min tile_log2 blk=1 target=1024 k=10
+a6min tile_log2 blk=1 target=2048 k=11
+a6min tile_log2 blk=1 target=2304 k=12
+a6min tile_log2 blk=1 target=4096 k=12
+a6min tile_log2 blk=1 target=8192 k=13
+a6min tile_log2 blk=1 target=16384 k=14
+a6min tile_log2 blk=1 target=9437184 k=24
+a6min tile_log2 blk=2 target=1 k=0
+a6min tile_log2 blk=2 target=2 k=0
+a6min tile_log2 blk=2 target=3 k=1
+a6min tile_log2 blk=2 target=4 k=1
+a6min tile_log2 blk=2 target=8 k=2
+a6min tile_log2 blk=2 target=16 k=3
+a6min tile_log2 blk=2 target=32 k=4
+a6min tile_log2 blk=2 target=64 k=5
+a6min tile_log2 blk=2 target=128 k=6
+a6min tile_log2 blk=2 target=256 k=7
+a6min tile_log2 blk=2 target=512 k=8
+a6min tile_log2 blk=2 target=1024 k=9
+a6min tile_log2 blk=2 target=2048 k=10
+a6min tile_log2 blk=2 target=2304 k=11
+a6min tile_log2 blk=2 target=4096 k=11
+a6min tile_log2 blk=2 target=8192 k=12
+a6min tile_log2 blk=2 target=16384 k=13
+a6min tile_log2 blk=2 target=9437184 k=23
+a6min tile_log2 blk=4 target=1 k=0
+a6min tile_log2 blk=4 target=2 k=0
+a6min tile_log2 blk=4 target=3 k=0
+a6min tile_log2 blk=4 target=4 k=0
+a6min tile_log2 blk=4 target=8 k=1
+a6min tile_log2 blk=4 target=16 k=2
+a6min tile_log2 blk=4 target=32 k=3
+a6min tile_log2 blk=4 target=64 k=4
+a6min tile_log2 blk=4 target=128 k=5
+a6min tile_log2 blk=4 target=256 k=6
+a6min tile_log2 blk=4 target=512 k=7
+a6min tile_log2 blk=4 target=1024 k=8
+a6min tile_log2 blk=4 target=2048 k=9
+a6min tile_log2 blk=4 target=2304 k=10
+a6min tile_log2 blk=4 target=4096 k=10
+a6min tile_log2 blk=4 target=8192 k=11
+a6min tile_log2 blk=4 target=16384 k=12
+a6min tile_log2 blk=4 target=9437184 k=22
+a6min tile_log2 blk=8 target=1 k=0
+a6min tile_log2 blk=8 target=2 k=0
+a6min tile_log2 blk=8 target=3 k=0
+a6min tile_log2 blk=8 target=4 k=0
+a6min tile_log2 blk=8 target=8 k=0
+a6min tile_log2 blk=8 target=16 k=1
+a6min tile_log2 blk=8 target=32 k=2
+a6min tile_log2 blk=8 target=64 k=3
+a6min tile_log2 blk=8 target=128 k=4
+a6min tile_log2 blk=8 target=256 k=5
+a6min tile_log2 blk=8 target=512 k=6
+a6min tile_log2 blk=8 target=1024 k=7
+a6min tile_log2 blk=8 target=2048 k=8
+a6min tile_log2 blk=8 target=2304 k=9
+a6min tile_log2 blk=8 target=4096 k=9
+a6min tile_log2 blk=8 target=8192 k=10
+a6min tile_log2 blk=8 target=16384 k=11
+a6min tile_log2 blk=8 target=9437184 k=21
+a6min tile_log2 blk=16 target=1 k=0
+a6min tile_log2 blk=16 target=2 k=0
+a6min tile_log2 blk=16 target=3 k=0
+a6min tile_log2 blk=16 target=4 k=0
+a6min tile_log2 blk=16 target=8 k=0
+a6min tile_log2 blk=16 target=16 k=0
+a6min tile_log2 blk=16 target=32 k=1
+a6min tile_log2 blk=16 target=64 k=2
+a6min tile_log2 blk=16 target=128 k=3
+a6min tile_log2 blk=16 target=256 k=4
+a6min tile_log2 blk=16 target=512 k=5
+a6min tile_log2 blk=16 target=1024 k=6
+a6min tile_log2 blk=16 target=2048 k=7
+a6min tile_log2 blk=16 target=2304 k=8
+a6min tile_log2 blk=16 target=4096 k=8
+a6min tile_log2 blk=16 target=8192 k=9
+a6min tile_log2 blk=16 target=16384 k=10
+a6min tile_log2 blk=16 target=9437184 k=20
+a6min tile_log2 blk=32 target=1 k=0
+a6min tile_log2 blk=32 target=2 k=0
+a6min tile_log2 blk=32 target=3 k=0
+a6min tile_log2 blk=32 target=4 k=0
+a6min tile_log2 blk=32 target=8 k=0
+a6min tile_log2 blk=32 target=16 k=0
+a6min tile_log2 blk=32 target=32 k=0
+a6min tile_log2 blk=32 target=64 k=1
+a6min tile_log2 blk=32 target=128 k=2
+a6min tile_log2 blk=32 target=256 k=3
+a6min tile_log2 blk=32 target=512 k=4
+a6min tile_log2 blk=32 target=1024 k=5
+a6min tile_log2 blk=32 target=2048 k=6
+a6min tile_log2 blk=32 target=2304 k=7
+a6min tile_log2 blk=32 target=4096 k=7
+a6min tile_log2 blk=32 target=8192 k=8
+a6min tile_log2 blk=32 target=16384 k=9
+a6min tile_log2 blk=32 target=9437184 k=19
+a6min tile_log2 blk=64 target=1 k=0
+a6min tile_log2 blk=64 target=2 k=0
+a6min tile_log2 blk=64 target=3 k=0
+a6min tile_log2 blk=64 target=4 k=0
+a6min tile_log2 blk=64 target=8 k=0
+a6min tile_log2 blk=64 target=16 k=0
+a6min tile_log2 blk=64 target=32 k=0
+a6min tile_log2 blk=64 target=64 k=0
+a6min tile_log2 blk=64 target=128 k=1
+a6min tile_log2 blk=64 target=256 k=2
+a6min tile_log2 blk=64 target=512 k=3
+a6min tile_log2 blk=64 target=1024 k=4
+a6min tile_log2 blk=64 target=2048 k=5
+a6min tile_log2 blk=64 target=2304 k=6
+a6min tile_log2 blk=64 target=4096 k=6
+a6min tile_log2 blk=64 target=8192 k=7
+a6min tile_log2 blk=64 target=16384 k=8
+a6min tile_log2 blk=64 target=9437184 k=18
+a6min tile_log2 blk=128 target=1 k=0
+a6min tile_log2 blk=128 target=2 k=0
+a6min tile_log2 blk=128 target=3 k=0
+a6min tile_log2 blk=128 target=4 k=0
+a6min tile_log2 blk=128 target=8 k=0
+a6min tile_log2 blk=128 target=16 k=0
+a6min tile_log2 blk=128 target=32 k=0
+a6min tile_log2 blk=128 target=64 k=0
+a6min tile_log2 blk=128 target=128 k=0
+a6min tile_log2 blk=128 target=256 k=1
+a6min tile_log2 blk=128 target=512 k=2
+a6min tile_log2 blk=128 target=1024 k=3
+a6min tile_log2 blk=128 target=2048 k=4
+a6min tile_log2 blk=128 target=2304 k=5
+a6min tile_log2 blk=128 target=4096 k=5
+a6min tile_log2 blk=128 target=8192 k=6
+a6min tile_log2 blk=128 target=16384 k=7
+a6min tile_log2 blk=128 target=9437184 k=17
+a6min tile_log2 blk=256 target=1 k=0
+a6min tile_log2 blk=256 target=2 k=0
+a6min tile_log2 blk=256 target=3 k=0
+a6min tile_log2 blk=256 target=4 k=0
+a6min tile_log2 blk=256 target=8 k=0
+a6min tile_log2 blk=256 target=16 k=0
+a6min tile_log2 blk=256 target=32 k=0
+a6min tile_log2 blk=256 target=64 k=0
+a6min tile_log2 blk=256 target=128 k=0
+a6min tile_log2 blk=256 target=256 k=0
+a6min tile_log2 blk=256 target=512 k=1
+a6min tile_log2 blk=256 target=1024 k=2
+a6min tile_log2 blk=256 target=2048 k=3
+a6min tile_log2 blk=256 target=2304 k=4
+a6min tile_log2 blk=256 target=4096 k=4
+a6min tile_log2 blk=256 target=8192 k=5
+a6min tile_log2 blk=256 target=16384 k=6
+a6min tile_log2 blk=256 target=9437184 k=16
+a6min tile_log2 blk=512 target=1 k=0
+a6min tile_log2 blk=512 target=2 k=0
+a6min tile_log2 blk=512 target=3 k=0
+a6min tile_log2 blk=512 target=4 k=0
+a6min tile_log2 blk=512 target=8 k=0
+a6min tile_log2 blk=512 target=16 k=0
+a6min tile_log2 blk=512 target=32 k=0
+a6min tile_log2 blk=512 target=64 k=0
+a6min tile_log2 blk=512 target=128 k=0
+a6min tile_log2 blk=512 target=256 k=0
+a6min tile_log2 blk=512 target=512 k=0
+a6min tile_log2 blk=512 target=1024 k=1
+a6min tile_log2 blk=512 target=2048 k=2
+a6min tile_log2 blk=512 target=2304 k=3
+a6min tile_log2 blk=512 target=4096 k=3
+a6min tile_log2 blk=512 target=8192 k=4
+a6min tile_log2 blk=512 target=16384 k=5
+a6min tile_log2 blk=512 target=9437184 k=15
+a6min tile_log2 blk=1024 target=1 k=0
+a6min tile_log2 blk=1024 target=2 k=0
+a6min tile_log2 blk=1024 target=3 k=0
+a6min tile_log2 blk=1024 target=4 k=0
+a6min tile_log2 blk=1024 target=8 k=0
+a6min tile_log2 blk=1024 target=16 k=0
+a6min tile_log2 blk=1024 target=32 k=0
+a6min tile_log2 blk=1024 target=64 k=0
+a6min tile_log2 blk=1024 target=128 k=0
+a6min tile_log2 blk=1024 target=256 k=0
+a6min tile_log2 blk=1024 target=512 k=0
+a6min tile_log2 blk=1024 target=1024 k=0
+a6min tile_log2 blk=1024 target=2048 k=1
+a6min tile_log2 blk=1024 target=2304 k=2
+a6min tile_log2 blk=1024 target=4096 k=2
+a6min tile_log2 blk=1024 target=8192 k=3
+a6min tile_log2 blk=1024 target=16384 k=4
+a6min tile_log2 blk=1024 target=9437184 k=14
+a6min tile_log2 blk=2048 target=1 k=0
+a6min tile_log2 blk=2048 target=2 k=0
+a6min tile_log2 blk=2048 target=3 k=0
+a6min tile_log2 blk=2048 target=4 k=0
+a6min tile_log2 blk=2048 target=8 k=0
+a6min tile_log2 blk=2048 target=16 k=0
+a6min tile_log2 blk=2048 target=32 k=0
+a6min tile_log2 blk=2048 target=64 k=0
+a6min tile_log2 blk=2048 target=128 k=0
+a6min tile_log2 blk=2048 target=256 k=0
+a6min tile_log2 blk=2048 target=512 k=0
+a6min tile_log2 blk=2048 target=1024 k=0
+a6min tile_log2 blk=2048 target=2048 k=0
+a6min tile_log2 blk=2048 target=2304 k=1
+a6min tile_log2 blk=2048 target=4096 k=1
+a6min tile_log2 blk=2048 target=8192 k=2
+a6min tile_log2 blk=2048 target=16384 k=3
+a6min tile_log2 blk=2048 target=9437184 k=13
+a6min tile_log2 blk=4096 target=1 k=0
+a6min tile_log2 blk=4096 target=2 k=0
+a6min tile_log2 blk=4096 target=3 k=0
+a6min tile_log2 blk=4096 target=4 k=0
+a6min tile_log2 blk=4096 target=8 k=0
+a6min tile_log2 blk=4096 target=16 k=0
+a6min tile_log2 blk=4096 target=32 k=0
+a6min tile_log2 blk=4096 target=64 k=0
+a6min tile_log2 blk=4096 target=128 k=0
+a6min tile_log2 blk=4096 target=256 k=0
+a6min tile_log2 blk=4096 target=512 k=0
+a6min tile_log2 blk=4096 target=1024 k=0
+a6min tile_log2 blk=4096 target=2048 k=0
+a6min tile_log2 blk=4096 target=2304 k=0
+a6min tile_log2 blk=4096 target=4096 k=0
+a6min tile_log2 blk=4096 target=8192 k=1
+a6min tile_log2 blk=4096 target=16384 k=2
+a6min tile_log2 blk=4096 target=9437184 k=12
+a6min tile_set_row case=r1 mi_rows=48 row=0 start=0 end=32 tg=0 tr=0
+a6min tile_set_row case=r1 mi_rows=40 row=0 start=0 end=32 tg=0 tr=0
+a6min tile_set_row case=r1 mi_rows=36 row=0 start=0 end=32 tg=0 tr=0
+a6min tile_set_row case=r1 mi_rows=32 row=0 start=0 end=32 tg=0 tr=0
+a6min tile_set_row case=r1 mi_rows=30 row=0 start=0 end=30 tg=0 tr=0
+a6min tile_set_row case=r1 mi_rows=20 row=0 start=0 end=20 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=48 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=48 row=1 start=16 end=32 tg=0 tr=1
+a6min tile_set_row case=r2 mi_rows=40 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=40 row=1 start=16 end=32 tg=0 tr=1
+a6min tile_set_row case=r2 mi_rows=36 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=36 row=1 start=16 end=32 tg=0 tr=1
+a6min tile_set_row case=r2 mi_rows=32 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=32 row=1 start=16 end=32 tg=0 tr=1
+a6min tile_set_row case=r2 mi_rows=30 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=30 row=1 start=16 end=30 tg=0 tr=1
+a6min tile_set_row case=r2 mi_rows=20 row=0 start=0 end=16 tg=0 tr=0
+a6min tile_set_row case=r2 mi_rows=20 row=1 start=16 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=48 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=48 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=48 row=2 start=20 end=40 tg=0 tr=2
+a6min tile_set_row case=r3 mi_rows=40 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=40 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=40 row=2 start=20 end=40 tg=0 tr=2
+a6min tile_set_row case=r3 mi_rows=36 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=36 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=36 row=2 start=20 end=36 tg=0 tr=2
+a6min tile_set_row case=r3 mi_rows=32 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=32 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=32 row=2 start=20 end=32 tg=0 tr=2
+a6min tile_set_row case=r3 mi_rows=30 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=30 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=30 row=2 start=20 end=30 tg=0 tr=2
+a6min tile_set_row case=r3 mi_rows=20 row=0 start=0 end=8 tg=0 tr=0
+a6min tile_set_row case=r3 mi_rows=20 row=1 start=8 end=20 tg=0 tr=1
+a6min tile_set_row case=r3 mi_rows=20 row=2 start=20 end=20 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=48 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=48 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=48 row=2 start=12 end=24 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=48 row=3 start=24 end=48 tg=0 tr=3
+a6min tile_set_row case=r4 mi_rows=40 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=40 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=40 row=2 start=12 end=24 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=40 row=3 start=24 end=40 tg=0 tr=3
+a6min tile_set_row case=r4 mi_rows=36 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=36 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=36 row=2 start=12 end=24 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=36 row=3 start=24 end=36 tg=0 tr=3
+a6min tile_set_row case=r4 mi_rows=32 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=32 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=32 row=2 start=12 end=24 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=32 row=3 start=24 end=32 tg=0 tr=3
+a6min tile_set_row case=r4 mi_rows=30 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=30 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=30 row=2 start=12 end=24 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=30 row=3 start=24 end=30 tg=0 tr=3
+a6min tile_set_row case=r4 mi_rows=20 row=0 start=0 end=4 tg=0 tr=0
+a6min tile_set_row case=r4 mi_rows=20 row=1 start=4 end=12 tg=0 tr=1
+a6min tile_set_row case=r4 mi_rows=20 row=2 start=12 end=20 tg=0 tr=2
+a6min tile_set_row case=r4 mi_rows=20 row=3 start=24 end=20 tg=0 tr=3
+a6min tile_set_col case=c1 mi_cols=48 col=0 start=0 end=32 tc=0
+a6min tile_set_col case=c1 mi_cols=40 col=0 start=0 end=32 tc=0
+a6min tile_set_col case=c1 mi_cols=36 col=0 start=0 end=32 tc=0
+a6min tile_set_col case=c1 mi_cols=32 col=0 start=0 end=32 tc=0
+a6min tile_set_col case=c1 mi_cols=30 col=0 start=0 end=30 tc=0
+a6min tile_set_col case=c1 mi_cols=20 col=0 start=0 end=20 tc=0
+a6min tile_set_col case=c2 mi_cols=48 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=48 col=1 start=16 end=32 tc=1
+a6min tile_set_col case=c2 mi_cols=40 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=40 col=1 start=16 end=32 tc=1
+a6min tile_set_col case=c2 mi_cols=36 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=36 col=1 start=16 end=32 tc=1
+a6min tile_set_col case=c2 mi_cols=32 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=32 col=1 start=16 end=32 tc=1
+a6min tile_set_col case=c2 mi_cols=30 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=30 col=1 start=16 end=30 tc=1
+a6min tile_set_col case=c2 mi_cols=20 col=0 start=0 end=16 tc=0
+a6min tile_set_col case=c2 mi_cols=20 col=1 start=16 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=48 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=48 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=48 col=2 start=20 end=40 tc=2
+a6min tile_set_col case=c3 mi_cols=40 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=40 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=40 col=2 start=20 end=40 tc=2
+a6min tile_set_col case=c3 mi_cols=36 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=36 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=36 col=2 start=20 end=36 tc=2
+a6min tile_set_col case=c3 mi_cols=32 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=32 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=32 col=2 start=20 end=32 tc=2
+a6min tile_set_col case=c3 mi_cols=30 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=30 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=30 col=2 start=20 end=30 tc=2
+a6min tile_set_col case=c3 mi_cols=20 col=0 start=0 end=8 tc=0
+a6min tile_set_col case=c3 mi_cols=20 col=1 start=8 end=20 tc=1
+a6min tile_set_col case=c3 mi_cols=20 col=2 start=20 end=20 tc=2
+a6min tile_set_col case=c4 mi_cols=48 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=48 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=48 col=2 start=12 end=24 tc=2
+a6min tile_set_col case=c4 mi_cols=48 col=3 start=24 end=48 tc=3
+a6min tile_set_col case=c4 mi_cols=40 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=40 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=40 col=2 start=12 end=24 tc=2
+a6min tile_set_col case=c4 mi_cols=40 col=3 start=24 end=40 tc=3
+a6min tile_set_col case=c4 mi_cols=36 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=36 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=36 col=2 start=12 end=24 tc=2
+a6min tile_set_col case=c4 mi_cols=36 col=3 start=24 end=36 tc=3
+a6min tile_set_col case=c4 mi_cols=32 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=32 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=32 col=2 start=12 end=24 tc=2
+a6min tile_set_col case=c4 mi_cols=32 col=3 start=24 end=32 tc=3
+a6min tile_set_col case=c4 mi_cols=30 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=30 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=30 col=2 start=12 end=24 tc=2
+a6min tile_set_col case=c4 mi_cols=30 col=3 start=24 end=30 tc=3
+a6min tile_set_col case=c4 mi_cols=20 col=0 start=0 end=4 tc=0
+a6min tile_set_col case=c4 mi_cols=20 col=1 start=4 end=12 tc=1
+a6min tile_set_col case=c4 mi_cols=20 col=2 start=12 end=20 tc=2
+a6min tile_set_col case=c4 mi_cols=20 col=3 start=24 end=20 tc=3
+a6min predicate r0=0 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=0
+a6min predicate r0=0 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=0 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=0
+a6min predicate r0=0 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=0 r1=1 ibc=0 second=1 uni=1 ibcblk=0 inter=0
+a6min predicate r0=0 r1=1 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=0 r1=2 ibc=0 second=1 uni=1 ibcblk=0 inter=0
+a6min predicate r0=0 r1=2 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=0 r1=3 ibc=0 second=1 uni=1 ibcblk=0 inter=0
+a6min predicate r0=0 r1=3 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=0 r1=4 ibc=0 second=1 uni=1 ibcblk=0 inter=0
+a6min predicate r0=0 r1=4 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=0 r1=5 ibc=0 second=1 uni=0 ibcblk=0 inter=0
+a6min predicate r0=0 r1=5 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=0 r1=6 ibc=0 second=1 uni=0 ibcblk=0 inter=0
+a6min predicate r0=0 r1=6 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=0 r1=7 ibc=0 second=1 uni=0 ibcblk=0 inter=0
+a6min predicate r0=0 r1=7 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=1 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=1 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=1 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=1 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=1 r1=1 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=1 r1=1 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=1 r1=2 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=1 r1=2 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=1 r1=3 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=1 r1=3 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=1 r1=4 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=1 r1=4 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=1 r1=5 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=1 r1=5 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=1 r1=6 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=1 r1=6 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=1 r1=7 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=1 r1=7 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=2 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=2 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=2 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=2 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=2 r1=1 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=2 r1=1 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=2 r1=2 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=2 r1=2 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=2 r1=3 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=2 r1=3 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=2 r1=4 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=2 r1=4 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=2 r1=5 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=2 r1=5 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=2 r1=6 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=2 r1=6 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=2 r1=7 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=2 r1=7 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=3 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=3 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=3 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=3 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=3 r1=1 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=3 r1=1 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=3 r1=2 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=3 r1=2 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=3 r1=3 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=3 r1=3 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=3 r1=4 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=3 r1=4 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=3 r1=5 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=3 r1=5 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=3 r1=6 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=3 r1=6 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=3 r1=7 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=3 r1=7 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=4 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=4 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=4 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=4 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=4 r1=1 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=4 r1=1 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=4 r1=2 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=4 r1=2 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=4 r1=3 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=4 r1=3 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=4 r1=4 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=4 r1=4 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=4 r1=5 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=4 r1=5 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=4 r1=6 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=4 r1=6 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=4 r1=7 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=4 r1=7 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=1 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=1 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=2 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=2 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=3 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=3 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=4 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=5 r1=4 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=5 r1=5 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=5 r1=5 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=5 r1=6 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=5 r1=6 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=5 r1=7 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=5 r1=7 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=6 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=1 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=1 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=2 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=2 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=3 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=3 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=4 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=6 r1=4 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=6 r1=5 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=6 r1=5 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=6 r1=6 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=6 r1=6 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=6 r1=7 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=6 r1=7 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=7 r1=-1 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=-1 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=0 ibc=0 second=0 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=0 ibc=1 second=0 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=1 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=1 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=2 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=2 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=3 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=3 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=4 ibc=0 second=1 uni=0 ibcblk=0 inter=1
+a6min predicate r0=7 r1=4 ibc=1 second=1 uni=0 ibcblk=1 inter=1
+a6min predicate r0=7 r1=5 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=7 r1=5 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=7 r1=6 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=7 r1=6 ibc=1 second=1 uni=1 ibcblk=1 inter=1
+a6min predicate r0=7 r1=7 ibc=0 second=1 uni=1 ibcblk=0 inter=1
+a6min predicate r0=7 r1=7 ibc=1 second=1 uni=1 ibcblk=1 inter=1

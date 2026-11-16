@@ -112,6 +112,7 @@ src/l9_analysis/tests/test_variance.cpp|runtime-parse|yes|
 src/l15_rc/tests/test_rc_golden.cpp|golden|yes|G1: 1,365 cases from compiled SVT C (expected_rc.txt)|rc_process.c;rc_vbr_cbr.c;rc_rtc_cbr.c;rc_crf_cqp.c;rc_aq.c;pass2_strategy.c
 src/l16_rdo/tests/test_rdo_golden.cpp|golden|yes|G2: 5,111 cases from compiled SVT C (expected_rdo.txt)|md_rate_estimation.c;enc_mode_config.c
 src/l6_pipeline/tests/test_md_core_golden.cpp|golden|yes|G3: 288 cases from compiled SVT C (expected_mdcore.txt)|product_coding_loop.c;rd_cost.c;full_loop.c
+src/l6_pipeline/tests/test_coding_loop_golden.cpp|golden|yes|G-A6min: block_structures.c/.h from compiled SVT C (expected_a6min.txt)|block_structures.c;block_structures.h
 src/l5_motion/tests/test_motion_golden.cpp|golden|yes|G4: compiled-SVT goldens for av1me/mcomp/motion_estimation/compute_sad_c|av1me.c;mcomp.c;motion_estimation.c;compute_sad_c.c;rd_cost.c;mcomp.h
 src/l17_inter/tests/test_inter_golden.cpp|golden|yes|G4: compiled-SVT goldens for warped_motion/ransac/inter_prediction|warped_motion.c;ransac.c;inter_prediction.c;random.h;mathutils.h
 src/l10_filters/tests/test_filters_golden.cpp|golden|yes|G6b: compiled-SVT goldens for deblocking_common/cdef|deblocking_common.c;cdef.c

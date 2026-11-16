@@ -16,9 +16,9 @@ or production-readiness claim. The denominator, exclusions, per-area
 judgements, and paired conformance measure are documented by the coverage
 instrument and `AGENTS.md`. The number is reported with two second
 numbers: **WIRED SHARE 37.0%** (the share of covered lines in areas wired
-into the emission) and **INDEPENDENCE 18 of 113 test files** with a
-golden/committed oracle (mutation-audited 113/113; estimated line-share
-independence 52.4%). The 2026-11-15 external review and the remediation
+into the emission) and **INDEPENDENCE 19 of 114 test files** with a
+golden/committed oracle (mutation-audited 114/114; estimated line-share
+independence 52.5%). The 2026-11-15 external review and the remediation
 are recorded in `docs/external_review_2026-11-15.md` and
 `docs/remediation_2026-11-15.md`.
 
