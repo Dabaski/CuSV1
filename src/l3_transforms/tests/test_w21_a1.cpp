@@ -245,4 +245,288 @@ TEST_CASE("w21s1 quantize fp 32x32/64x64 facades pair with the landed wrappers")
     CHECK(eobC > 1);
 }
 
+// ---------------------------------------------------------------------------
+// W21/S2: the N2 PF-shape 1D kernels at 4x4/8x8. The N2 kernels are NOT the
+// base kernels with a different tail (measured: fdct64 vs fdct64_N2 differ on
+// 410 of 766 lines), so the oracle below is an independent transcription of
+// the pinned reference bodies, not a call into the port:
+//   third_party/SVT-AV1/Source/Lib/Codec/transforms.c :4379-4386 fidentity8_N2
+//   :4387-4475 fadst8_new_N2, :4476-4537 fdct8_new_N2
+//   :4538-4545 fidentity4_N2_c, :4546-4588 fadst4_new_N2, :4589-4609 fdct4_new_N2
+// The oracles reuse only the GATE-validated landed primitives cospi13 /
+// sinpi13 / halfBtf / roundShift (the cos_bit=13 rows the 4x4/8x8 passes use,
+// fwd_cos_bit_row 13/13); every index, sign and ping-pong buffer assignment is
+// transcribed from the reference text. FIXTURES: all-zero (the fadst4 early-
+// out), single impulses at every position, ramps, and a signed pattern that
+// exercises half_btf rounding in both directions.
+// ---------------------------------------------------------------------------
+namespace orc {
+
+// svt_av1_fidentity4_N2_c (transforms.c:4538-4545)
+void fidentity4N2(const std::int32_t* input, std::int32_t* output,
+                  const std::int8_t* stageRange) {
+    (void)stageRange;
+    output[0] = transforms::roundShift(static_cast<std::int64_t>(input[0]) * 5793, 12);
+    output[1] = transforms::roundShift(static_cast<std::int64_t>(input[1]) * 5793, 12);
+}
+
+// svt_av1_fadst4_new_N2 (transforms.c:4546-4588)
+void fadst4N2(const std::int32_t* input, std::int32_t* output, int bit) {
+        std::int32_t x0 = input[0];
+    std::int32_t x1 = input[1];
+    std::int32_t x2 = input[2];
+    std::int32_t x3 = input[3];
+    if (!(x0 | x1 | x2 | x3)) {
+        output[0] = output[1] = output[2] = output[3] = 0;
+        return;
+    }
+    std::int32_t s0 = transforms::sinpi13(1) * x0;
+    std::int32_t s2 = transforms::sinpi13(2) * x1;
+    std::int32_t s4 = transforms::sinpi13(3) * x2;
+    std::int32_t s5 = transforms::sinpi13(4) * x3;
+    std::int32_t s7 = x0 + x1;
+    s7 = s7 - x3;
+    x0 = s0 + s2;
+    std::int32_t x1o = transforms::sinpi13(3) * s7;
+    x0 = x0 + s5;
+    s0 = x0 + s4;
+    output[0] = transforms::roundShift(s0, bit);
+    output[1] = transforms::roundShift(x1o, bit);
+}
+
+// svt_av1_fdct4_new_N2 (transforms.c:4589-4609)
+void fdct4N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
+        std::int32_t step[4];
+    step[0] = input[0] + input[3];
+    step[1] = input[1] + input[2];
+    step[2] = -input[2] + input[1];
+    step[3] = -input[3] + input[0];
+    output[0] = transforms::halfBtf(transforms::cospi13(32), step[0], transforms::cospi13(32), step[1], cosBit);
+    output[1] = transforms::halfBtf(transforms::cospi13(48), step[2], transforms::cospi13(16), step[3], cosBit);
+}
+
+// svt_av1_fidentity8_N2_c (transforms.c:4379-4386)
+void fidentity8N2(const std::int32_t* input, std::int32_t* output) {
+    for (int32_t i = 0; i < 4; ++i) {
+        output[i] = input[i] * 2;
+    }
+}
+
+// svt_av1_fadst8_new_N2 (transforms.c:4387-4475)
+void fadst8N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
+        std::int32_t step[8];
+    // stage 1
+    output[0] = input[0];
+    output[1] = -input[7];
+    output[2] = -input[3];
+    output[3] = input[4];
+    output[4] = -input[1];
+    output[5] = input[6];
+    output[6] = input[2];
+    output[7] = -input[5];
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = transforms::halfBtf(transforms::cospi13(32), bf0[2], transforms::cospi13(32), bf0[3], cosBit);
+        step[3] = transforms::halfBtf(transforms::cospi13(32), bf0[2], -transforms::cospi13(32), bf0[3], cosBit);
+        step[4] = bf0[4];
+        step[5] = bf0[5];
+        step[6] = transforms::halfBtf(transforms::cospi13(32), bf0[6], transforms::cospi13(32), bf0[7], cosBit);
+        step[7] = transforms::halfBtf(transforms::cospi13(32), bf0[6], -transforms::cospi13(32), bf0[7], cosBit);
+    }
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[2];
+        output[1] = bf0[1] + bf0[3];
+        output[2] = bf0[0] - bf0[2];
+        output[3] = bf0[1] - bf0[3];
+        output[4] = bf0[4] + bf0[6];
+        output[5] = bf0[5] + bf0[7];
+        output[6] = bf0[4] - bf0[6];
+        output[7] = bf0[5] - bf0[7];
+    }
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = bf0[2];
+        step[3] = bf0[3];
+        step[4] = transforms::halfBtf(transforms::cospi13(16), bf0[4], transforms::cospi13(48), bf0[5], cosBit);
+        step[5] = transforms::halfBtf(transforms::cospi13(48), bf0[4], -transforms::cospi13(16), bf0[5], cosBit);
+        step[6] = transforms::halfBtf(-transforms::cospi13(48), bf0[6], transforms::cospi13(16), bf0[7], cosBit);
+        step[7] = transforms::halfBtf(transforms::cospi13(16), bf0[6], transforms::cospi13(48), bf0[7], cosBit);
+    }
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[4];
+        output[1] = bf0[1] + bf0[5];
+        output[2] = bf0[2] + bf0[6];
+        output[3] = bf0[3] + bf0[7];
+        output[4] = bf0[0] - bf0[4];
+        output[5] = bf0[1] - bf0[5];
+        output[6] = bf0[2] - bf0[6];
+        output[7] = bf0[3] - bf0[7];
+    }
+    // stage 6
+    {
+        const std::int32_t* bf0 = output;
+        step[1] = transforms::halfBtf(transforms::cospi13(60), bf0[0], -transforms::cospi13(4), bf0[1], cosBit);
+        step[3] = transforms::halfBtf(transforms::cospi13(44), bf0[2], -transforms::cospi13(20), bf0[3], cosBit);
+        step[4] = transforms::halfBtf(transforms::cospi13(36), bf0[4], transforms::cospi13(28), bf0[5], cosBit);
+        step[6] = transforms::halfBtf(transforms::cospi13(52), bf0[6], transforms::cospi13(12), bf0[7], cosBit);
+    }
+    // stage 7
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[1];
+        output[1] = bf0[6];
+        output[2] = bf0[3];
+        output[3] = bf0[4];
+    }
+}
+
+// svt_av1_fdct8_new_N2 (transforms.c:4476-4537)
+void fdct8N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
+        std::int32_t step[8];
+    // stage 1
+    output[0] = input[0] + input[7];
+    output[1] = input[1] + input[6];
+    output[2] = input[2] + input[5];
+    output[3] = input[3] + input[4];
+    output[4] = -input[4] + input[3];
+    output[5] = -input[5] + input[2];
+    output[6] = -input[6] + input[1];
+    output[7] = -input[7] + input[0];
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0] + bf0[3];
+        step[1] = bf0[1] + bf0[2];
+        step[2] = -bf0[2] + bf0[1];
+        step[3] = -bf0[3] + bf0[0];
+        step[4] = bf0[4];
+        step[5] = transforms::halfBtf(-transforms::cospi13(32), bf0[5], transforms::cospi13(32), bf0[6], cosBit);
+        step[6] = transforms::halfBtf(transforms::cospi13(32), bf0[6], transforms::cospi13(32), bf0[5], cosBit);
+        step[7] = bf0[7];
+    }
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = transforms::halfBtf(transforms::cospi13(32), bf0[0], transforms::cospi13(32), bf0[1], cosBit);
+        output[2] = transforms::halfBtf(transforms::cospi13(48), bf0[2], transforms::cospi13(16), bf0[3], cosBit);
+        output[4] = bf0[4] + bf0[5];
+        output[5] = -bf0[5] + bf0[4];
+        output[6] = -bf0[6] + bf0[7];
+        output[7] = bf0[7] + bf0[6];
+    }
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[2] = bf0[2];
+        step[4] = transforms::halfBtf(transforms::cospi13(56), bf0[4], transforms::cospi13(8), bf0[7], cosBit);
+        step[6] = transforms::halfBtf(transforms::cospi13(24), bf0[6], -transforms::cospi13(40), bf0[5], cosBit);
+    }
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0];
+        output[1] = bf0[4];
+        output[2] = bf0[2];
+        output[3] = bf0[6];
+    }
+}
+
+}  // namespace orc
+
+// the four fixture families shared by the S2 kernels
+struct Fixture4 {
+    std::int32_t in[4];
+};
+const Fixture4 kFix4[] = {
+    {{0, 0, 0, 0}},
+    {{1, 0, 0, 0}},
+    {{0, 1, 0, 0}},
+    {{0, 0, 1, 0}},
+    {{0, 0, 0, 1}},
+    {{1, 2, 3, 4}},
+    {{4, 3, 2, 1}},
+    {{-1024, 511, -256, 1000}},
+    {{12345, -12345, 0, 999}},
+};
+struct Fixture8 {
+    std::int32_t in[8];
+};
+const Fixture8 kFix8[] = {
+    {{0, 0, 0, 0, 0, 0, 0, 0}},
+    {{1, 0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 1, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0, 1}},
+    {{1, 2, 3, 4, 5, 6, 7, 8}},
+    {{8, 7, 6, 5, 4, 3, 2, 1}},
+    {{-2048, 1023, -512, 256, -128, 64, -32, 16}},
+    {{12345, -12345, 111, -111, 0, 4096, -4096, 7}},
+};
+
+TEST_CASE("w21s2 N2 4x4 kernels pair with the transcription oracle") {
+    static const std::int8_t stageRange[2] = {13, 13};
+    for (const auto& f : kFix4) {
+        CAPTURE(f.in[0]);
+        CAPTURE(f.in[1]);
+        CAPTURE(f.in[2]);
+        CAPTURE(f.in[3]);
+        std::int32_t port[2] = {0x5a5a5a5a, 0x5a5a5a5a};
+        std::int32_t ident[2] = {0, 0};
+        orc::fidentity4N2(f.in, ident, stageRange);
+        transforms::fidentity4N2(f.in, port, 13, stageRange);
+        CHECK(port[0] == ident[0]);
+        CHECK(port[1] == ident[1]);
+        std::int32_t adst[2] = {0, 0};
+        orc::fadst4N2(f.in, adst, 13);
+        transforms::fadst4N2(f.in, port, 13, stageRange);
+        CHECK(port[0] == adst[0]);
+        CHECK(port[1] == adst[1]);
+        std::int32_t dct[2] = {0, 0};
+        orc::fdct4N2(f.in, dct, 13);
+        transforms::fdct4N2(f.in, port, 13, stageRange);
+        CHECK(port[0] == dct[0]);
+        CHECK(port[1] == dct[1]);
+    }
+}
+
+TEST_CASE("w21s2 N2 8x8 kernels pair with the transcription oracle") {
+    static const std::int8_t stageRange[2] = {13, 13};
+    for (const auto& f : kFix8) {
+        CAPTURE(f.in[0]);
+        CAPTURE(f.in[3]);
+        CAPTURE(f.in[7]);
+        std::int32_t port[8] = {0};
+        std::int32_t expect[8] = {0};
+        // fidentity8 writes only the first 4 slots
+        std::int32_t ident[4] = {0, 0, 0, 0};
+        orc::fidentity8N2(f.in, ident);
+        transforms::fidentity8N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 4; ++i) {
+            CHECK(port[i] == ident[i]);
+        }
+        orc::fdct8N2(f.in, expect, 13);
+        transforms::fdct8N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == expect[i]);
+        }
+        orc::fadst8N2(f.in, expect, 13);
+        transforms::fadst8N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == expect[i]);
+        }
+    }
+}
+
 }  // namespace

@@ -37,6 +37,25 @@ void fadst8(const std::int32_t input[8], std::int32_t output[8]);
 // TX_8X32 ADST row pass per fwd_cos_bit_row[1][3])
 void fadst8B(const std::int32_t input[8], std::int32_t output[8], int cosBit);
 
+// W21/S2: the N2 PF-shape 1D kernels at 4x4/8x8 (transforms.c:4379-4609).
+// The N2 kernels are structurally distinct from the base kernels (measured:
+// fdct64 vs fdct64_N2 differ on 410 of 766 lines), ported 1:1 with the
+// reference's own (cos_bit, stage_range) parameters; stage_range is (void)'d
+// everywhere except the fidentity4 assert (kept 1:1). The N2 dispatch/core/
+// wrappers (S6/S7) route through these.
+void fidentity4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange);
+void fadst4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fdct4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange);
+void fidentity8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange);
+void fadst8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fdct8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange);
+
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
 

@@ -9283,5 +9283,247 @@ extern "C" __global__ void quant_dequant_64x64(const int* coeff, const short* qu
 )CUDA";
 }
 
+// ===================================================================
+// W21/S2: the N2 PF-shape 1D kernels at 4x4/8x8, ported 1:1 from
+// third_party/SVT-AV1/Source/Lib/Codec/transforms.c. The N2 family is the
+// partition-N2 (two 32-wide sub-transforms) factorization; its kernels are
+// structurally distinct from the base kernels (measured: fdct64 vs
+// fdct64_N2 differ on 410 of 766 lines), so each is a full transcription,
+// not a tail variant of a landed kernel. The reference re-fetches
+// cospi_arr/sinpi_arr per stage; the port fetches once per call (the values
+// are identical - the landed B kernels use the same shape).
+// ===================================================================
+
+// svt_av1_fidentity4_N2_c (transforms.c:4538-4545)
+void fidentity4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange) {
+    (void)cosBit;
+    (void)stageRange;
+    output[0] = roundShift(static_cast<std::int64_t>(input[0]) * 5793, 12);
+    output[1] = roundShift(static_cast<std::int64_t>(input[1]) * 5793, 12);
+    assert(stageRange[0] + 12 <= 32);
+}
+
+// svt_av1_fadst4_new_N2 (transforms.c:4546-4588)
+void fadst4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* sinpi = sinpiRow(cosBit);
+    std::int32_t x0 = input[0];
+    std::int32_t x1 = input[1];
+    std::int32_t x2 = input[2];
+    std::int32_t x3 = input[3];
+
+    if (!(x0 | x1 | x2 | x3)) {
+        output[0] = output[1] = output[2] = output[3] = 0;
+        return;
+    }
+
+    // stage 1
+    std::int32_t s0 = sinpi[1] * x0;
+    std::int32_t s2 = sinpi[2] * x1;
+    std::int32_t s4 = sinpi[3] * x2;
+    std::int32_t s5 = sinpi[4] * x3;
+    std::int32_t s7 = x0 + x1;
+
+    // stage 2
+    s7 = s7 - x3;
+
+    // stage 3
+    x0 = s0 + s2;
+    std::int32_t x1o = sinpi[3] * s7;
+
+    // stage 4
+    x0 = x0 + s5;
+
+    // stage 5
+    s0 = x0 + s4;
+
+    // 1-D transform scaling factor is sqrt(2).
+    output[0] = roundShift(s0, cosBit);
+    output[1] = roundShift(x1o, cosBit);
+}
+
+// svt_av1_fdct4_new_N2 (transforms.c:4589-4609)
+void fdct4N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+    std::int32_t step[4];
+
+    // stage 1;
+    step[0] = input[0] + input[3];
+    step[1] = input[1] + input[2];
+    step[2] = -input[2] + input[1];
+    step[3] = -input[3] + input[0];
+
+    // stage 2
+    output[0] = halfBtf(cospi[32], step[0], cospi[32], step[1], cosBit);
+    output[1] = halfBtf(cospi[48], step[2], cospi[16], step[3], cosBit);
+}
+
+// svt_av1_fidentity8_N2_c (transforms.c:4379-4386)
+void fidentity8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange) {
+    (void)cosBit;
+    (void)stageRange;
+    for (std::int32_t i = 0; i < 4; ++i) {
+        output[i] = input[i] * 2;
+    }
+}
+
+// svt_av1_fadst8_new_N2 (transforms.c:4387-4475)
+void fadst8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+    std::int32_t step[8];
+
+    // stage 0;
+
+    // stage 1;
+    assert(output != input);
+    output[0] = input[0];
+    output[1] = -input[7];
+    output[2] = -input[3];
+    output[3] = input[4];
+    output[4] = -input[1];
+    output[5] = input[6];
+    output[6] = input[2];
+    output[7] = -input[5];
+
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = halfBtf(cospi[32], bf0[2], cospi[32], bf0[3], cosBit);
+        step[3] = halfBtf(cospi[32], bf0[2], -cospi[32], bf0[3], cosBit);
+        step[4] = bf0[4];
+        step[5] = bf0[5];
+        step[6] = halfBtf(cospi[32], bf0[6], cospi[32], bf0[7], cosBit);
+        step[7] = halfBtf(cospi[32], bf0[6], -cospi[32], bf0[7], cosBit);
+    }
+
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[2];
+        output[1] = bf0[1] + bf0[3];
+        output[2] = bf0[0] - bf0[2];
+        output[3] = bf0[1] - bf0[3];
+        output[4] = bf0[4] + bf0[6];
+        output[5] = bf0[5] + bf0[7];
+        output[6] = bf0[4] - bf0[6];
+        output[7] = bf0[5] - bf0[7];
+    }
+
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = bf0[2];
+        step[3] = bf0[3];
+        step[4] = halfBtf(cospi[16], bf0[4], cospi[48], bf0[5], cosBit);
+        step[5] = halfBtf(cospi[48], bf0[4], -cospi[16], bf0[5], cosBit);
+        step[6] = halfBtf(-cospi[48], bf0[6], cospi[16], bf0[7], cosBit);
+        step[7] = halfBtf(cospi[16], bf0[6], cospi[48], bf0[7], cosBit);
+    }
+
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[4];
+        output[1] = bf0[1] + bf0[5];
+        output[2] = bf0[2] + bf0[6];
+        output[3] = bf0[3] + bf0[7];
+        output[4] = bf0[0] - bf0[4];
+        output[5] = bf0[1] - bf0[5];
+        output[6] = bf0[2] - bf0[6];
+        output[7] = bf0[3] - bf0[7];
+    }
+
+    // stage 6
+    {
+        const std::int32_t* bf0 = output;
+        step[1] = halfBtf(cospi[60], bf0[0], -cospi[4], bf0[1], cosBit);
+        step[3] = halfBtf(cospi[44], bf0[2], -cospi[20], bf0[3], cosBit);
+        step[4] = halfBtf(cospi[36], bf0[4], cospi[28], bf0[5], cosBit);
+        step[6] = halfBtf(cospi[52], bf0[6], cospi[12], bf0[7], cosBit);
+    }
+
+    // stage 7
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[1];
+        output[1] = bf0[6];
+        output[2] = bf0[3];
+        output[3] = bf0[4];
+    }
+}
+
+// svt_av1_fdct8_new_N2 (transforms.c:4476-4537)
+void fdct8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+    std::int32_t step[8];
+
+    // stage 0;
+
+    // stage 1;
+    output[0] = input[0] + input[7];
+    output[1] = input[1] + input[6];
+    output[2] = input[2] + input[5];
+    output[3] = input[3] + input[4];
+    output[4] = -input[4] + input[3];
+    output[5] = -input[5] + input[2];
+    output[6] = -input[6] + input[1];
+    output[7] = -input[7] + input[0];
+
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0] + bf0[3];
+        step[1] = bf0[1] + bf0[2];
+        step[2] = -bf0[2] + bf0[1];
+        step[3] = -bf0[3] + bf0[0];
+        step[4] = bf0[4];
+        step[5] = halfBtf(-cospi[32], bf0[5], cospi[32], bf0[6], cosBit);
+        step[6] = halfBtf(cospi[32], bf0[6], cospi[32], bf0[5], cosBit);
+        step[7] = bf0[7];
+    }
+
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = halfBtf(cospi[32], bf0[0], cospi[32], bf0[1], cosBit);
+        output[2] = halfBtf(cospi[48], bf0[2], cospi[16], bf0[3], cosBit);
+        output[4] = bf0[4] + bf0[5];
+        output[5] = -bf0[5] + bf0[4];
+        output[6] = -bf0[6] + bf0[7];
+        output[7] = bf0[7] + bf0[6];
+    }
+
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[2] = bf0[2];
+        step[4] = halfBtf(cospi[56], bf0[4], cospi[8], bf0[7], cosBit);
+        step[6] = halfBtf(cospi[24], bf0[6], -cospi[40], bf0[5], cosBit);
+    }
+
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0];
+        output[1] = bf0[4];
+        output[2] = bf0[2];
+        output[3] = bf0[6];
+    }
+}
+
 }  // namespace transforms
 
