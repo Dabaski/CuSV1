@@ -2878,6 +2878,35 @@ A0. SLICE-LEVEL STATE (the live register)
 |    covered (1 nb, inside the borderline resolution band). (4) Denominator
 |    unchanged: the 24-file glob is 5,357 nb; the four *_rtcd.* files
 |    (7,906 nb) stay excluded per coverage.ps1.
+|  - [x] **THE W23/A8 WAVE CLOSE (2026-12-08): A8 reaches 89%, coverage
+|    61.6% -> 62.2% (97,150 -> 98,091; +941).** The W23 wave closes the
+|    seven-file post-filter kernel surface at 9,385 of 10,600 nb
+|    (fraction 0.79660 -> 0.88538). All six W23 slices landed in master
+|    (234bdfa super_res, 99e66c1 corner pair, 510fdf9 cdef_process,
+|    f2465fb dlf_process, 8e8a3e7 restoration walker, 5c83cd5
+|    rest_process). +941 nb newly covered: super_res.c 266,
+|    corner_match.c 203, corner_detect.c 13, cdef_process.c 160,
+|    dlf_process.c 115, restoration.c 102, rest_process.c 82. Prior-wave
+|    spans threaded as callbacks are NOT re-charged. MEASURED AT CLOSE:
+|    coverage 62.2% (98,091/157,718), A8 89% (9,385/10,600). COVERAGE-
+|    ONLY: no bitstream or emission change; the nine artifacts untouched.
+|    JUDGE NOTES: (1) the rest_process.c ledger was verified - w23-a8
+|    reported 82 nb; the judge independent recount of the two function
+|    bodies (:55-:66 + :71-:135) gave 69, and the :68-:70 Rest Context
+|    Constructor section header (3 nb) is counted covered per the
+|    comments-on-covered-code boilerplate decision (69 + 3 + 10 = 82).
+|    (2) the other six files matched the independent recount exactly.
+|    (3) A8 is NOT 100 percent after W23. Named parks (structural,
+|    by-design per the restKernelIter precedent): the FIFO/threading
+|    walls in the cdef/dlf/rest/restoration kernels,
+|    svt_aom_compute_cross_byte_mask (SIMD-only), the caller-owned
+|    trailing dst free. The one genuine algorithmic gap left in CDEF is
+|    svt_sb_compute_cdef_list (enc_cdef.c:153-:184, mi_grid-coupled,
+|    parked per cdef.h:268). ~1,200 nb remain in the named parks + the
+|    prior-wave-open files (deblocking_filter.c, grainSynthesis.c,
+|    cdef.c, restoration_pick.c, enc_cdef.c). (4) Denominator unchanged:
+|    the 27-file glob is 10,600 nb; the four *_rtcd.* files (7,906 nb)
+|    stay excluded per coverage.ps1.
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
