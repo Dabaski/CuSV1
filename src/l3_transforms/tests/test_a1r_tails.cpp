@@ -279,8 +279,16 @@ TEST_CASE("A1R energyComputation: matches the oracle over strided adversarial ba
     // the oracle's own absolutes: SQR(INT32_MIN) = 2^62 exactly
     CHECK_EQ(oracle::energyComputation(sat, 8, 1, 1), 4611686018427387904ULL);
 
-    // strided 16x8 block: stride > width (the caller passes stride 64, width 32)
-    std::int32_t block[16 * 12];
+    // strided 16x8 block: stride > width. The buffer is sized for the
+    // enumerated stride domain: the stride-64 arm reads up to
+    // (8-1)*64 + 16 = 464 elements, so the array holds 64*8 = 512.
+    // (The pre-fix 16*12 = 192 sizing under-covered the stride-64 arm -
+    // an OOB read whose fault is stack-layout-dependent, the flake class
+    // repaired test-side per the l5 precedent. Both the port and the
+    // oracle read the same extent, so the comparison is unchanged in
+    // shape; the fix only makes the read in-bounds and the compared data
+    // initialized.)
+    std::int32_t block[64 * 8];
     std::uint32_t lcg = 0x77aa55eeu;
     for (auto& v : block) {
         const std::uint32_t r = oracle::lcgNext(&lcg);
