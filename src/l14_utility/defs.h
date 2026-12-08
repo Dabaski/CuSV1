@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <mathutil.h>  // MAX_PLANES (Plane enum, definitions.h:683, landed D1c)
 
 namespace l14_utility {
 
@@ -193,5 +194,70 @@ constexpr int kHigherThanClass1RegionSplitPerHeight = 4;
 constexpr int bitstreamBufferSize(int pixels) {
     return pixels * 3 / 2 * 2;
 }
+
+// definitions.h:389 - MAX_MODE_LF_DELTAS. Grep-verified not landed in l14 (it
+// lives in l10 deblock_driver.h:47, which l14 cannot link); carried here with
+// citation for the LoopFilter family below.
+constexpr int kMaxModeLfDeltas = 2;
+
+// ---------------------------------------------------------------------------
+// definitions.h data-carrier structs (W20/A13 S3). Plain-struct ports follow
+// the l14 CodedBlockStats/MiniGopStats precedent (utility.h:142-162).
+// ---------------------------------------------------------------------------
+
+// definitions.h:97-105 - the seven VQ sharpness control fields, in order.
+struct SharpnessCtrls {
+    uint8_t scene_transition;
+    uint8_t tf;
+    uint8_t unipred_bias;
+    uint8_t ifs;
+    uint8_t cdef;
+    uint8_t restoration;
+    uint8_t rdoq;
+};
+
+// definitions.h:107-109 - VqCtrls wraps a single SharpnessCtrls.
+struct VqCtrls {
+    SharpnessCtrls sharpness_ctrls;
+};
+
+// definitions.h:1655-1672 - the LoopFilter deblock carrier. REF_FRAMES = 8
+// (FrameType, definitions.h:1367), MAX_MODE_LF_DELTAS = 2 (above).
+struct LoopFilter {
+    int32_t filter_level[2];
+    int32_t filter_level_u;
+    int32_t filter_level_v;
+    int32_t sharpness_level;
+    uint8_t mode_ref_delta_enabled;
+    uint8_t mode_ref_delta_update;
+    int8_t ref_deltas[REF_FRAMES];
+    int8_t mode_deltas[kMaxModeLfDeltas];
+    int32_t combine_vert_horz_lf;
+};
+
+// definitions.h:1678-1682 - the SIMD-aligned LoopFilterThresh. The three
+// 16-byte arrays are DECLARE_ALIGNED(SIMD_WIDTH=16) in the reference.
+struct LoopFilterThresh {
+    alignas(kSimdWidth) uint8_t mblim[kSimdWidth];
+    alignas(kSimdWidth) uint8_t lim[kSimdWidth];
+    alignas(kSimdWidth) uint8_t hev_thr[kSimdWidth];
+};
+
+// definitions.h:1684-1687 - LoopFilterInfoN. Extents: lfthr[MAX_LOOP_FILTER+1
+// = 64], lvl[MAX_PLANES=3][MAX_SEGMENTS=8][2][REF_FRAMES=8][MAX_MODE_LF_DELTAS
+// = 2]. MAX_PLANES from the Plane enum (mathutil.h, definitions.h:683).
+struct LoopFilterInfoN {
+    LoopFilterThresh lfthr[kMaxLoopFilter + 1];
+    uint8_t lvl[MAX_PLANES][kMaxSegments][2][REF_FRAMES][kMaxModeLfDeltas];
+};
+
+// definitions.h:2155-2161 - the StatStruct statistics carrier.
+struct StatStruct {
+    uint64_t poc;
+    uint64_t total_num_bits;
+    uint8_t qindex;
+    uint8_t worst_qindex;
+    uint8_t temporal_layer_index;
+};
 
 }  // namespace l14_utility
