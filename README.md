@@ -1,5 +1,7 @@
 # CuSV1
 
+[![Dabaski/CuSV1 repository activity](https://gitstock.org/Dabaski/CuSV1/badge.webp)](https://gitstock.org/Dabaski/CuSV1)
+
 An experimental port of selected [SVT-AV1](https://gitlab.com/AOMediaCodec/SVT-AV1)
 encoder building blocks to CUDA 12.2, targeting NVIDIA Pascal (`sm_61`). Host
 reference code follows the project's pinned SVT-AV1 snapshot, and CUDA kernels
