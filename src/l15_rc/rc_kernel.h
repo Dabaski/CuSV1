@@ -8,6 +8,7 @@
 // precedent).
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace l15_rc {
@@ -74,6 +75,23 @@ struct RateControlContextCarrier {
     EbFifo* rateControlInputTasksFifo;
     EbFifo* rateControlOutputResultsFifo;
     EbFifo* pictureDecisionResultsOutputFifo;
+    // K2b observability (named deviation): the reference dctor's
+    // EB_FREE_ARRAY (svt_malloc.h:212 -> :205-210) lands on the standard
+    // heap and is invisible to a test from the reference-shaped 1-param
+    // dctor signature; the class-specific operator new/delete count every
+    // construction/destruction and forward to the global operators. The
+    // reference signatures are untouched; the counter is test plumbing.
+    static inline std::int32_t g_allocCalls = 0;
+    static inline std::int32_t g_freeCalls = 0;
+    static void* operator new(std::size_t s) {
+        void* p = ::operator new(s);
+        ++g_allocCalls;
+        return p;
+    }
+    static void operator delete(void* p) noexcept {
+        ++g_freeCalls;
+        ::operator delete(p);
+    }
 };
 
 // svt_muxing_queue_get_fifo (sys_resource_manager.c:329-332): the indexed
@@ -101,8 +119,8 @@ EbFifo* getConsumerFifo(const SystemResourceCarrier* resourcePtr, std::uint32_t 
 void rateControlContextCtor(ThreadContextCarrier* threadCtx, const EncHandleCarrier* encHandle, int mePortIndex);
 
 // rate_control_context_dctor (rc_process.c:162-166), reference-shaped
-// (EbPtr p = the thread carrier). This slice stores the pointer (the :173
-// contract); the free body lands in the next nano-cycle (K2b).
+// (EbPtr p = the thread carrier). K2a stored the pointer (the :173
+// contract); K2b landed the free body.
 void rateControlContextDctor(void* p);
 
 }  // namespace l15_rc

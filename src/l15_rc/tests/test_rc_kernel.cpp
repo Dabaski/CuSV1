@@ -21,8 +21,8 @@
 // EbFifo stays an incomplete type (the l14_utility kerneldispatch.h:27-29
 // forward-declaration precedent) and the test's fifo identities are stack
 // sentinels reinterpret_cast to EbFifo* (the test_kerneldispatch.cpp:78-79
-// precedent). The dctor symbol exists in this slice for the stored-pointer
-// contract (:173); its free body lands in the next nano-cycle (K2b).
+// precedent). The dctor symbol stores the pointer contract (:173); its
+// free body landed in K2b (the next case pins the dispatch free).
 #include "doctest.h"
 
 #include "rc_kernel.h"
@@ -114,8 +114,52 @@ TEST_CASE("rateControlContextCtor wires priv, dctor and the three resolved fifos
     CHECK(ctx->pictureDecisionResultsOutputFifo == fifoAt(9)); // :179-180
 
     // Free by hand (the l18 convention, test_picmgmt.cpp:401 "the port's
-    // dctors are the parked EbDtor walls; free by hand"): the dctor free
-    // body lands in K2b; this slice must not leak.
+    // dctors are the parked EbDtor walls; free by hand"): this case predates
+    // the K2b dctor free body; the manual delete must not leak.
     delete ctx;
     tc.priv = nullptr;
+}
+
+TEST_CASE("rateControlContextDctor frees the context exactly once through the stored dispatch") {
+    // Lean fixture: the ctor resolves three fifos (tasks.full[0],
+    // results.empty[0], decision.empty[0]); the unread queue slots stay
+    // null - the getters never deref them. The wiring itself is pinned by
+    // the K2a case; this case pins only the dispatch free.
+    std::uint8_t sentinels[3];
+    auto fifoAt = [&](int i) { return reinterpret_cast<EbFifo*>(&sentinels[i]); };
+    EbFifo* tasksFullArr[1] = {fifoAt(0)};
+    EbFifo* resultsEmptyArr[1] = {fifoAt(1)};
+    EbFifo* decisionEmptyArr[1] = {fifoAt(2)};
+    MuxingQueueCarrier tasksFull{tasksFullArr, 1};
+    MuxingQueueCarrier resultsEmpty{resultsEmptyArr, 1};
+    MuxingQueueCarrier decisionEmpty{decisionEmptyArr, 1};
+    SystemResourceCarrier tasksRes{nullptr, &tasksFull};      // consumer <- full
+    SystemResourceCarrier resultsRes{&resultsEmpty, nullptr}; // producer <- empty
+    SystemResourceCarrier decisionRes{&decisionEmpty, nullptr};
+    EncHandleCarrier handle{&tasksRes, &resultsRes, &decisionRes};
+
+    ThreadContextCarrier tc{};
+    RateControlContextCarrier::g_allocCalls = 0;
+    RateControlContextCarrier::g_freeCalls = 0;
+    rateControlContextCtor(&tc, &handle, 0);
+    CHECK(RateControlContextCarrier::g_allocCalls == 1);
+    auto* priv = tc.priv;
+    REQUIRE(priv != nullptr);
+
+    // Dispatch the stored dctor exactly as the reference runtime does:
+    // thread_ctx->dctor(thread_ctx) (rc_process.c:162-166).
+    tc.dctor(&tc);
+    CHECK(RateControlContextCarrier::g_freeCalls == 1);
+    // The reference does NOT null priv: EB_FREE_ARRAY (svt_malloc.h:212 ->
+    // :205-210) nulls the LOCAL obj (:165); thread_ctx->priv is left
+    // dangling. The port keeps the same observable shape.
+    CHECK(tc.priv == priv);
+
+    // Heap health after the free (the test_platform.cpp:123-126 pattern):
+    // the counters also prove a fresh new/delete pair round-trips.
+    auto* probe = new RateControlContextCarrier;
+    REQUIRE(probe != nullptr);
+    delete probe;
+    CHECK(RateControlContextCarrier::g_allocCalls == 2);
+    CHECK(RateControlContextCarrier::g_freeCalls == 2);
 }

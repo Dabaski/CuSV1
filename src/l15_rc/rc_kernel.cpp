@@ -7,8 +7,8 @@
 // W19/A9-K2 (rc_process.c:156-183): the RateControlContext ctor wiring -
 // the getter trio (sys_resource_manager.c:329-332, :563-569, charged to
 // A10 as the ctor's callee closure) + the ctor's priv/dctor/three-fifo
-// contract. The dctor symbol exists for the stored-pointer contract; its
-// free body lands in K2b as its test forces it.
+// contract. The dctor symbol stores the pointer contract (:173); its
+// free body landed in K2b as its test forced it.
 #include "rc_kernel.h"
 
 #include <cassert>
@@ -36,7 +36,11 @@ EbFifo* getConsumerFifo(const SystemResourceCarrier* resourcePtr, std::uint32_t 
 }
 
 void rateControlContextDctor(void* p) {
-    (void)p;  // K2b forces the free body (rc_process.c:164-165).
+    auto* threadCtx = static_cast<ThreadContextCarrier*>(p);                  // :163
+    auto* obj = static_cast<RateControlContextCarrier*>(threadCtx->priv);     // :164
+    // EB_FREE_ARRAY (svt_malloc.h:212): frees and nulls the LOCAL obj (:165);
+    // thread_ctx->priv is left dangling exactly as the reference leaves it.
+    delete obj;
 }
 
 void rateControlContextCtor(ThreadContextCarrier* threadCtx, const EncHandleCarrier* encHandle, int mePortIndex) {
