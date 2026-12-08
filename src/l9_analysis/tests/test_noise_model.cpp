@@ -437,6 +437,38 @@ TEST_CASE("extractArRow gathers diamond residuals and the averaged alt column") 
 }
 
 // ---------------------------------------------------------------------------
+// T7b: EXTRACT_AR_ROW(uint16_t, highbd) (noise_model.c:757) - the highbd
+// instantiation of the same macro. Mirrors the lowbd fixture above at 16-bit
+// sample values: data 1030..1045, den 1024, so every READ sample exceeds the
+// 8-bit range; a uint8 copy of the body would index different bytes (e.g.
+// data[10] as 0x04 = 4) and diverge from the expected 16.
+// ---------------------------------------------------------------------------
+TEST_CASE("extractArRowHighbd reads 16-bit samples past the 8-bit range") {
+    const std::array<std::int32_t, 2> coords[2] = {{0, -1}, {-1, 0}};
+    std::vector<std::uint16_t> data = {
+        1030, 1031, 1032, 1033,
+        1034, 1035, 1036, 1037,
+        1038, 1039, 1040, 1041,
+        1042, 1043, 1044, 1045};
+    std::vector<std::uint16_t> den(16, 1024);
+    double buffer[3] = {99.0, 99.0, 99.0};
+    const std::int32_t subLog2[2] = {1, 1};
+    std::vector<std::uint16_t> altData(64, 0);
+    altData[4 * 8 + 4] = 1010;
+    altData[4 * 8 + 5] = 1020;
+    altData[5 * 8 + 4] = 1030;
+    altData[5 * 8 + 5] = 1040;
+    std::vector<std::uint16_t> altDen(64, 0);
+
+    const double val = analysis::extractArRowHighbd(coords, 2, data.data(), den.data(), 4, subLog2,
+                                                     altData.data(), altDen.data(), 8, 2, 2, buffer);
+    CHECK(near(val, 16.0));       // data[2*4+2] = 1040 - 1024
+    CHECK(near(buffer[0], 12.0)); // coords {0,-1}: data[1*4+2] = 1036 - 1024
+    CHECK(near(buffer[1], 15.0)); // coords {-1,0}: data[2*4+1] = 1039 - 1024
+    CHECK(near(buffer[2], 1025.0)); // alt 2x2 mean: (1010+1020+1030+1040)/4
+}
+
+// ---------------------------------------------------------------------------
 // T8: svt_av1_add_block_observations_internal_c (noise_model.c:759-:803).
 // Hand-derived: buffer[i] = i + 1, val = 2, recp_sqr_norm = 0.5 ->
 // buffer_norm[i] = (i + 1) / 2, b[i] += (i + 1) / 2 * 2 = i + 1,
@@ -505,6 +537,41 @@ TEST_CASE("addBlockObservations walks the flat-block start-end window") {
                                          sub0, nullptr, nullptr, 8, flat2, 8, 2, 1) == 1);
     CHECK(model.latestState[0].numObservations == 98);
     CHECK(near(model.latestState[0].eqns.b[1], 392.0 / 65025.0));
+    analysis::noiseModelFree(&model);
+}
+
+// ---------------------------------------------------------------------------
+// T9b: the params.use_highbd ternary (noise_model.c:852-:876) - the highbd
+// branch reads the SAME uint8-typed buffers as uint16 samples (the reference
+// casts (const uint16_t* const) at :855-:860). Punned fixture: every sample
+// is 1030 (0x0406, LE bytes 0x06/0x04), denoised 1024 (0x0400, bytes
+// 0x00/0x04), so the highbd path sees val = 6 everywhere; bitDepth 10 ->
+// normalization 1023, recp_sqr_norm = 1/1023^2 = 1/1046529. Same window as
+// T9 fixture 1 (42 observations): b[i] = A[i][j] = 42 * 36/1046529 =
+// 1512/1046529. The unwired lowbd path reads byte-punned values instead -
+// even byte indices give 6 - 0 = 6, odd give 4 - 4 = 0 - and only the
+// even-x columns (21 of 42) can contribute, so b[0] = 756/1046529 at best
+// (or 0 for the other Diamond coord order) - killed either way.
+// ---------------------------------------------------------------------------
+TEST_CASE("addBlockObservations routes useHighbd=1 through the uint16 extract") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 10, 1};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    // 8x8 samples at 16 bits = 128 bytes, punned into a uint8 buffer.
+    std::vector<std::uint8_t> data(128), den(128);
+    for (int s = 0; s < 64; ++s) {
+        data[2 * s] = 0x06;     // 1030 low byte (LE)
+        data[2 * s + 1] = 0x04; // 1030 high byte
+        den[2 * s] = 0x00;      // 1024 low byte
+        den[2 * s + 1] = 0x04;  // 1024 high byte
+    }
+    const std::uint8_t flat1[1] = {1};
+    const std::int32_t sub0[2] = {0, 0};
+    CHECK(analysis::addBlockObservations(&model, 0, data.data(), den.data(), 8, 8, 8,
+                                         sub0, nullptr, nullptr, 8, flat1, 8, 1, 1) == 1);
+    CHECK(model.latestState[0].numObservations == 42);
+    CHECK(near(model.latestState[0].eqns.b[0], 1512.0 / 1046529.0));
+    CHECK(near(model.latestState[0].eqns.a[0 * 2 + 1], 1512.0 / 1046529.0));
     analysis::noiseModelFree(&model);
 }
 

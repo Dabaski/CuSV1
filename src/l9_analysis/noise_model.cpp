@@ -290,9 +290,10 @@ void setChromaCoefficientFallbackSoln(AomEquationSystem* eqns) {
 // ---------------------------------------------------------------------------
 // AN17: the flat-block finder + the noise model init/update
 // (noise_model.c:27-:102 helper span, :399-:634 finder, :636-:1157 model).
-// The highbd (uint16) instantiations of the GET_BLOCK_MEAN / GET_NOISE_VAR /
-// EXTRACT_AR_ROW macro families are PARKED (8-bit discipline, named); the
-// use_highbd dispatcher branches collapse with them.
+// The highbd (uint16) instantiations of the GET_BLOCK_MEAN / GET_NOISE_VAR
+// macro families are PARKED (8-bit discipline, named); the use_highbd
+// dispatcher branches collapse with them. The EXTRACT_AR_ROW highbd
+// instantiation (:757) landed as extractArRowHighbd (W22/A11 NM3).
 // ---------------------------------------------------------------------------
 
 // 1:1 port of update_piecewise_linear_residual (noise_model.c:327-351).
@@ -723,8 +724,8 @@ void noiseModelFree(AomNoiseModel* model) {
 }
 
 // 1:1 port of the EXTRACT_AR_ROW macro's lowbd instantiation
-// (noise_model.c:719-:756). The highbd instantiation (:757) is PARKED -
-// named deviation.
+// (noise_model.c:719-:756). The highbd instantiation (:757) landed as
+// extractArRowHighbd (W22/A11 NM3, resolving the named park).
 double extractArRow(const std::array<int32_t, 2>* coords,
                     int32_t numCoords,
                     const uint8_t* data, const uint8_t* denoised,
@@ -732,6 +733,41 @@ double extractArRow(const std::array<int32_t, 2>* coords,
                     const uint8_t* altData, const uint8_t* altDenoised,
                     int32_t altStride, int32_t x, int32_t y,
                     double* buffer) {
+    for (int32_t i = 0; i < numCoords; ++i) {
+        const int32_t x_i = x + coords[i][0], y_i = y + coords[i][1];
+        buffer[i] = (double)data[y_i * stride + x_i] - denoised[y_i * stride + x_i];
+    }
+    const double val = (double)data[y * stride + x] - denoised[y * stride + x];
+
+    if (altData && altDenoised) {
+        double avg_data = 0, avg_denoised = 0;
+        int32_t num_samples = 0;
+        for (int32_t dy_i = 0; dy_i < (1 << sub_log2[1]); dy_i++) {
+            const int32_t y_up = (y << sub_log2[1]) + dy_i;
+            for (int32_t dx_i = 0; dx_i < (1 << sub_log2[0]); dx_i++) {
+                const int32_t x_up = (x << sub_log2[0]) + dx_i;
+                avg_data += altData[y_up * altStride + x_up];
+                avg_denoised += altDenoised[y_up * altStride + x_up];
+                num_samples++;
+            }
+        }
+        assert(num_samples > 0);
+        buffer[numCoords] = (avg_data - avg_denoised) / num_samples;
+    }
+    return val;
+}
+
+// noise_model.c:757: EXTRACT_AR_ROW(uint16_t, highbd) - the standalone twin
+// of the lowbd instantiation above. The reference generates two separate
+// static functions from the macro; the (double) casts are exact for both
+// sample types, so the body is identical modulo the pointer types.
+double extractArRowHighbd(const std::array<int32_t, 2>* coords,
+                          int32_t numCoords,
+                          const uint16_t* data, const uint16_t* denoised,
+                          int32_t stride, const int32_t* sub_log2,
+                          const uint16_t* altData, const uint16_t* altDenoised,
+                          int32_t altStride, int32_t x, int32_t y,
+                          double* buffer) {
     for (int32_t i = 0; i < numCoords; ++i) {
         const int32_t x_i = x + coords[i][0], y_i = y + coords[i][1];
         buffer[i] = (double)data[y_i * stride + x_i] - denoised[y_i * stride + x_i];
@@ -806,8 +842,9 @@ void addBlockObservationsInternal(uint32_t n, const double val, const double rec
 
 // 1:1 port of add_block_observations (noise_model.c:805-:890). The
 // EB_MALLOC_ALIGNED buffers become vectors and their failure branches are
-// dead (named deviation); the use_highbd ternary is PARKED with the highbd
-// macro family - the lowbd path is taken unconditionally.
+// dead (named deviation); the use_highbd ternary (:852-:876) landed with
+// the highbd macro family (W22/A11 NM3) - the highbd branch reads the same
+// uint8-typed buffers as uint16 samples via the reference's own casts.
 int32_t addBlockObservations(AomNoiseModel* noise_model, int32_t c, const uint8_t* const data,
                              const uint8_t* const denoised, int32_t w, int32_t h, int32_t stride,
                              const int32_t* sub_log2, const uint8_t* const alt_data,
@@ -840,18 +877,31 @@ int32_t addBlockObservations(AomNoiseModel* noise_model, int32_t c, const uint8_
                                          : ((block_size >> sub_log2[0]) - lag));
             for (int32_t y = y_start; y < y_end; ++y) {
                 for (int32_t x = x_start; x < x_end; ++x) {
-                    const double val = extractArRow(noise_model->coords.data(),
-                                                    num_coords,
-                                                    data,
-                                                    denoised,
-                                                    stride,
-                                                    sub_log2,
-                                                    alt_data,
-                                                    alt_denoised,
-                                                    alt_stride,
-                                                    x + x_o,
-                                                    y + y_o,
-                                                    buffer.data());
+                    const double val = noise_model->params.useHighbd
+                        ? extractArRowHighbd(noise_model->coords.data(),
+                                             num_coords,
+                                             (const uint16_t* const)data,
+                                             (const uint16_t* const)denoised,
+                                             stride,
+                                             sub_log2,
+                                             (const uint16_t* const)alt_data,
+                                             (const uint16_t* const)alt_denoised,
+                                             alt_stride,
+                                             x + x_o,
+                                             y + y_o,
+                                             buffer.data())
+                        : extractArRow(noise_model->coords.data(),
+                                       num_coords,
+                                       data,
+                                       denoised,
+                                       stride,
+                                       sub_log2,
+                                       alt_data,
+                                       alt_denoised,
+                                       alt_stride,
+                                       x + x_o,
+                                       y + y_o,
+                                       buffer.data());
 
                     addBlockObservationsInternal(n, val, recp_sqr_norm, buffer.data(), buffer_norm.data(), b, A);
                 }

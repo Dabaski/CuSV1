@@ -860,8 +860,8 @@ void noiseModelFree(AomNoiseModel* model);
 // non-null - averages (alt_data - alt_denoised) over the (1 <<
 // sub_log2[0]) x (1 << sub_log2[1]) block at luma coordinates
 // ((x << sub_log2[0]), (y << sub_log2[1])) into buffer[num_coords]. The
-// highbd instantiation (:757) is PARKED with the other uint16 macro
-// families - named deviation.
+// highbd instantiation (:757) landed as extractArRowHighbd (W22/A11 NM3,
+// resolving the named park).
 double extractArRow(const std::array<std::int32_t, 2>* coords,
                     std::int32_t numCoords,
                     const std::uint8_t* data, const std::uint8_t* denoised,
@@ -869,6 +869,13 @@ double extractArRow(const std::array<std::int32_t, 2>* coords,
                     const std::uint8_t* altData, const std::uint8_t* altDenoised,
                     std::int32_t altStride, std::int32_t x, std::int32_t y,
                     double* buffer);
+double extractArRowHighbd(const std::array<std::int32_t, 2>* coords,
+                          std::int32_t numCoords,
+                          const std::uint16_t* data, const std::uint16_t* denoised,
+                          std::int32_t stride, const std::int32_t* subLog2,
+                          const std::uint16_t* altData, const std::uint16_t* altDenoised,
+                          std::int32_t altStride, std::int32_t x, std::int32_t y,
+                          double* buffer);
 
 // 1:1 port of svt_av1_add_block_observations_internal_c (noise_model.c:
 // 759-:803). One observation: buffer_norm[i] = buffer[i] * recp_sqr_norm,
@@ -893,8 +900,10 @@ void addBlockObservationsInternal(std::uint32_t n, const double val,
 // max(y_end - y_start, 0) * max(x_end - x_start, 0). The
 // EB_MALLOC_ALIGNED scratch buffers become vectors (named deviation; the
 // failure branches :823-:826/:830-:834 are dead). The
-// params.use_highbd ternary (:852-:876) is PARKED with the highbd macro
-// family - the port always takes the lowbd path. Returns 1.
+// params.use_highbd ternary (:852-:876) landed with the highbd macro family
+// (W22/A11 NM3): the highbd branch reads the same uint8-typed buffers as
+// uint16 samples via the reference's own (const uint16_t* const) casts.
+// Returns 1.
 int32_t addBlockObservations(AomNoiseModel* noiseModel, int32_t c,
                              const std::uint8_t* data, const std::uint8_t* denoised,
                              int32_t w, int32_t h, int32_t stride,
