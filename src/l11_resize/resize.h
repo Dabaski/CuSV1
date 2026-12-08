@@ -4,8 +4,12 @@
 // choose_interp_filter/interpolate_core/interpolate/resize_multistep/
 // fill_arr_to_col/fill_col_to_arr/resize_plane_c/resize_plane_horizontal
 // + the five 64x8 interp filter tables (mechanically extracted).
-// PARKED: highbd family :489-:781, save_YUV_to_file, pack/unpack_highbd,
-// the svt_aom_resize_frame driver, analyze_hor_freq.
+// LANDED (RS2): the highbd 1D family below (resize.c :489-:781). LANDED
+// (RS3a): the two static highbd pack/unpack twins (resize.c :791-:869).
+// PARKED: the svt_aom_resize_frame driver (resize.c :881-:1159, RS3b) +
+// save_YUV_to_file (dead under DEBUG_SCALING=0). The is_2bcompress
+// pack/unpack_highbd pair are l6-landed (pd_helpers); analyze_hor_freq is
+// l11-landed (superres.cpp).
 #pragma once
 
 #include <cstdint>
@@ -66,5 +70,57 @@ bool hbdResizePlaneC(const std::uint16_t* input, int height, int width, int inSt
 // svt_av1_highbd_resize_plane_horizontal resize.c:761; EbErrorType -> bool.
 bool hbdResizePlaneHorizontal(const std::uint16_t* input, int height, int width, int inStride, std::uint16_t* output,
                               int height2, int width2, int outStride, int bd);
+
+// ---------------------------------------------------------------------------
+// W22/A11 RS3a: the two static highbd pack/unpack twins of svt_aom_resize_frame
+// (resize.c:791-828 pack_highbd_pic_2d, :830-869 svt_aom_unpack_highbd_pic_2d,
+// under #if CONFIG_ENABLE_HIGH_BIT_DEPTH - live in this port). Their
+// pack2d_src / un_pack2d callees (pic_operators.c:173 / :162) are l6-landed
+// (pd::pack2dSrc / pd::unpack2d); l11 links only av1_core, so they thread as
+// callback seams (Ruling 3: landed somewhere -> seam, not duplication). The
+// seam signatures match the l6 forms so a future wiring binds them directly.
+// ---------------------------------------------------------------------------
+
+// The EbPictureBufferDesc window the twins consume (picture_buffer_desc.h):
+// plane pointers, strides, bit-inc planes, height, border. Caller-owned
+// pointers. No width field: the twins take width = y_stride (the resize.c
+// :793/:832 quirk), pinned field-exactly.
+struct ResizePicDesc {
+    std::uint8_t* yBuffer = nullptr;
+    std::uint8_t* uBuffer = nullptr;
+    std::uint8_t* vBuffer = nullptr;
+    std::uint8_t* yBufferBitInc = nullptr;
+    std::uint8_t* uBufferBitInc = nullptr;
+    std::uint8_t* vBufferBitInc = nullptr;
+    std::uint32_t yStride = 0;
+    std::uint32_t uStride = 0;
+    std::uint32_t vStride = 0;
+    std::uint32_t yStrideBitInc = 0;
+    std::uint32_t uStrideBitInc = 0;
+    std::uint32_t vStrideBitInc = 0;
+    std::uint32_t height = 0;
+    std::uint32_t border = 0;
+};
+
+// svt_aom_pack2d_src (pic_operators.c:173-182), l6-landed as pd::pack2dSrc.
+using Pack2dSrcSeam = void (*)(std::uint8_t* in8, std::uint32_t in8Stride, std::uint8_t* innBit,
+                               std::uint32_t innStride, std::uint16_t* out16, std::uint32_t outStride,
+                               std::uint32_t width, std::uint32_t height);
+
+// svt_aom_un_pack2d (pic_operators.c:162-171), l6-landed as pd::unpack2d
+// (in16 const there; the reference declares it non-const but never writes it).
+using UnPack2dSeam = void (*)(const std::uint16_t* in16, std::uint32_t inStride, std::uint8_t* out8,
+                              std::uint32_t out8Stride, std::uint8_t* outn, std::uint32_t outnStride,
+                              std::uint32_t width, std::uint32_t height);
+
+// pack_highbd_pic_2d resize.c:791-828. width = y_stride (:793), height =
+// pic.height + 2*border (:794); Y always packed, U/V only when buffer16bit
+// [1]/[2] are non-null (:804/:816); chroma dims (width+ss)>>ss.
+void packHighbdPic2d(const ResizePicDesc& pic, std::uint16_t* buffer16bit[3], std::uint32_t ssX, std::uint32_t ssY,
+                     Pack2dSrcSeam pack2dSrc);
+
+// svt_aom_unpack_highbd_pic_2d resize.c:830-869: the mirror through un_pack2d.
+void unpackHighbdPic2d(std::uint16_t* bufferHighbd[3], ResizePicDesc& pic, std::uint32_t ssX, std::uint32_t ssY,
+                       UnPack2dSeam unpack2d);
 
 } // namespace resize

@@ -639,3 +639,178 @@ TEST_CASE("down2Symeven 16 ramp fixture") {
         CHECK(out[i] == kExpSymEven16[i]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// W22/A11 RS3a: pack_highbd_pic_2d (resize.c:791-828) +
+// svt_aom_unpack_highbd_pic_2d (resize.c:830-869) - the two static highbd
+// pack/unpack twins of svt_aom_resize_frame. Their pack2d_src / un_pack2d
+// callees (pic_operators.c:173 / :162, l6-landed as pd::pack2dSrc /
+// pd::unpack2d) thread as callback seams per Ruling 3 (landed somewhere ->
+// seam, not duplication). Tolerance: integer pointer / dimension arithmetic
+// only - exact, no tolerance. Pinned field-exactly: the width = y_stride
+// quirk (:793/:832), height = pic.height + 2*border (:794/:833), the
+// border-offset source pointers, and the (width+ss)>>ss chroma dims.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PackCall {
+    std::uint8_t* in8 = nullptr;
+    std::uint32_t in8Stride = 0;
+    std::uint8_t* innBit = nullptr;
+    std::uint32_t innStride = 0;
+    std::uint16_t* out16 = nullptr;
+    std::uint32_t outStride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+// un_pack2d's in16 is const (matches l6 pd::unpack2d, the bridge target; the
+// reference svt_aom_un_pack2d declares it non-const but never writes it).
+struct UnpackCall {
+    const std::uint16_t* in16 = nullptr;
+    std::uint32_t inStride = 0;
+    std::uint8_t* out8 = nullptr;
+    std::uint32_t out8Stride = 0;
+    std::uint8_t* outn = nullptr;
+    std::uint32_t outnStride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+};
+
+PackCall gPackCalls[4];
+int gPackN = 0;
+UnpackCall gUnpackCalls[4];
+int gUnpackN = 0;
+
+void resetTwins() {
+    gPackN = 0;
+    gUnpackN = 0;
+}
+
+// Mirrors l6 pd::pack2dSrc (pic_operators.c:173-182): records, never packs.
+void recordPack2dSrc(std::uint8_t* in8, std::uint32_t in8Stride, std::uint8_t* innBit, std::uint32_t innStride,
+                     std::uint16_t* out16, std::uint32_t outStride, std::uint32_t width, std::uint32_t height) {
+    const int i = gPackN < 4 ? gPackN : 3;
+    gPackCalls[i] = PackCall{in8, in8Stride, innBit, innStride, out16, outStride, width, height};
+    ++gPackN;
+}
+
+void recordUnpack2d(const std::uint16_t* in16, std::uint32_t inStride, std::uint8_t* out8, std::uint32_t out8Stride,
+                    std::uint8_t* outn, std::uint32_t outnStride, std::uint32_t width, std::uint32_t height) {
+    const int i = gUnpackN < 4 ? gUnpackN : 3;
+    gUnpackCalls[i] = UnpackCall{in16, inStride, out8, out8Stride, outn, outnStride, width, height};
+    ++gUnpackN;
+}
+
+// 4:2:0 fixture: border 2, yStride 8, chroma stride 4, height 4, ss 1/1. Each
+// plane pointer is set to its array base PLUS the exact border offset the twin
+// subtracts, so a correct twin records the array base back (a wrong offset is
+// caught by the in8/innBit/out8 equality CHECKs below).
+struct TwinPic {
+    static const std::uint32_t kBorder = 2;
+    std::uint8_t yArr[128];
+    std::uint8_t yBitArr[64];
+    std::uint8_t uArr[64];
+    std::uint8_t uBitArr[32];
+    std::uint8_t vArr[64];
+    std::uint8_t vBitArr[32];
+    std::uint16_t dstY[64];
+    std::uint16_t dstU[32];
+    std::uint16_t dstV[32];
+    std::uint16_t srcY[64];
+    std::uint16_t srcU[32];
+    std::uint16_t srcV[32];
+    resize::ResizePicDesc pic{};
+
+    TwinPic() {
+        // Y: offset = border + yStride*border = 2 + 8*2 = 18.
+        pic.yBuffer = yArr + 18;
+        pic.yStride = 8;
+        // Y bit-inc: offset = border + yStrideBitInc*border = 2 + 2*2 = 6.
+        pic.yBufferBitInc = yBitArr + 6;
+        pic.yStrideBitInc = 2;
+        // U: offset = (border>>ss_x) + uStride*(border>>ss_y) = 1 + 4*1 = 5.
+        pic.uBuffer = uArr + 5;
+        pic.uStride = 4;
+        // U bit-inc: offset = (border>>ss_x) + uStrideBitInc*(border>>ss_y) = 1 + 1 = 2.
+        pic.uBufferBitInc = uBitArr + 2;
+        pic.uStrideBitInc = 1;
+        pic.vBuffer = vArr + 5;
+        pic.vStride = 4;
+        pic.vBufferBitInc = vBitArr + 2;
+        pic.vStrideBitInc = 1;
+        pic.height = 4;
+        pic.border = kBorder;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("RS3a packHighbdPic2d packs Y always and U/V only when the dst buffers are non-null") {
+    TwinPic t;
+    std::uint16_t* buf[3] = {t.dstY, t.dstU, t.dstV};
+    resetTwins();
+    resize::packHighbdPic2d(t.pic, buf, 1, 1, &recordPack2dSrc);
+    REQUIRE(gPackN == 3);
+    // width = y_stride quirk (:793); height = pic.height + 2*border = 4 + 4 (:794).
+    CHECK(gPackCalls[0].width == 8);
+    CHECK(gPackCalls[0].height == 8);
+    CHECK(gPackCalls[0].outStride == 8);
+    CHECK(gPackCalls[0].out16 == t.dstY);
+    CHECK(gPackCalls[0].in8 == t.yArr);  // border offset subtracted back to base
+    CHECK(gPackCalls[0].in8Stride == 8);
+    CHECK(gPackCalls[0].innBit == t.yBitArr);
+    CHECK(gPackCalls[0].innStride == 2);
+    // U/V chroma dims: (width+ss_x)>>ss_x = (8+1)>>1 = 4, (height+ss_y)>>ss_y = 4.
+    CHECK(gPackCalls[1].width == 4);
+    CHECK(gPackCalls[1].height == 4);
+    CHECK(gPackCalls[1].outStride == 4);
+    CHECK(gPackCalls[1].out16 == t.dstU);
+    CHECK(gPackCalls[1].in8 == t.uArr);
+    CHECK(gPackCalls[1].innBit == t.uBitArr);
+    CHECK(gPackCalls[2].width == 4);
+    CHECK(gPackCalls[2].height == 4);
+    CHECK(gPackCalls[2].out16 == t.dstV);
+    CHECK(gPackCalls[2].in8 == t.vArr);
+    CHECK(gPackCalls[2].innBit == t.vBitArr);
+
+    // Null U/V dsts -> only Y packed (:804/:816 guards).
+    resetTwins();
+    std::uint16_t* yOnly[3] = {t.dstY, nullptr, nullptr};
+    resize::packHighbdPic2d(t.pic, yOnly, 1, 1, &recordPack2dSrc);
+    CHECK(gPackN == 1);
+    CHECK(gPackCalls[0].out16 == t.dstY);
+}
+
+TEST_CASE("RS3a unpackHighbdPic2d unpacks Y always and U/V only when the src buffers are non-null") {
+    TwinPic t;
+    std::uint16_t* src[3] = {t.srcY, t.srcU, t.srcV};
+    resetTwins();
+    resize::unpackHighbdPic2d(src, t.pic, 1, 1, &recordUnpack2d);
+    REQUIRE(gUnpackN == 3);
+    // Y: in16 = srcY, out8 = yArr base, outn = yBitArr base, width 8 height 8.
+    CHECK(gUnpackCalls[0].in16 == t.srcY);
+    CHECK(gUnpackCalls[0].inStride == 8);
+    CHECK(gUnpackCalls[0].out8 == t.yArr);
+    CHECK(gUnpackCalls[0].out8Stride == 8);
+    CHECK(gUnpackCalls[0].outn == t.yBitArr);
+    CHECK(gUnpackCalls[0].outnStride == 2);
+    CHECK(gUnpackCalls[0].width == 8);
+    CHECK(gUnpackCalls[0].height == 8);
+    // U/V chroma dims 4x4.
+    CHECK(gUnpackCalls[1].in16 == t.srcU);
+    CHECK(gUnpackCalls[1].out8 == t.uArr);
+    CHECK(gUnpackCalls[1].width == 4);
+    CHECK(gUnpackCalls[1].height == 4);
+    CHECK(gUnpackCalls[2].in16 == t.srcV);
+    CHECK(gUnpackCalls[2].out8 == t.vArr);
+    CHECK(gUnpackCalls[2].width == 4);
+    CHECK(gUnpackCalls[2].height == 4);
+
+    // Null U/V srcs -> only Y unpacked (:844/:857 guards).
+    resetTwins();
+    std::uint16_t* yOnly[3] = {t.srcY, nullptr, nullptr};
+    resize::unpackHighbdPic2d(yOnly, t.pic, 1, 1, &recordUnpack2d);
+    CHECK(gUnpackN == 1);
+    CHECK(gUnpackCalls[0].in16 == t.srcY);
+}

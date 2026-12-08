@@ -812,4 +812,58 @@ void down2Symodd(const std::uint8_t* input, int length, std::uint8_t* output) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W22/A11 RS3a: the two static highbd pack/unpack twins of svt_aom_resize_frame
+// (resize.c:791-869, under #if CONFIG_ENABLE_HIGH_BIT_DEPTH - live here). The
+// pack2d_src / un_pack2d callees (pic_operators.c:173 / :162) are l6-landed
+// (pd::pack2dSrc / pd::unpack2d); l11 links only av1_core, so they thread as
+// callback seams (Ruling 3). width = y_stride (resize.c:793/:832) and height =
+// pic.height + 2*border (:794/:833) are the uint16-truncated reference locals,
+// pinned field-exactly.
+// ---------------------------------------------------------------------------
+
+void packHighbdPic2d(const ResizePicDesc& pic, std::uint16_t* buffer16bit[3], std::uint32_t ssX, std::uint32_t ssY,
+                     Pack2dSrcSeam pack2dSrc) {
+    const std::uint16_t width = static_cast<std::uint16_t>(pic.yStride);
+    const std::uint16_t height = static_cast<std::uint16_t>(pic.height + (2 * pic.border));
+
+    pack2dSrc(pic.yBuffer - (pic.border + (pic.yStride * pic.border)), pic.yStride,
+              pic.yBufferBitInc - (pic.border) - (pic.yStrideBitInc * pic.border), pic.yStrideBitInc, buffer16bit[0],
+              pic.yStride, width, height);
+
+    if (buffer16bit[1]) {
+        pack2dSrc(pic.uBuffer - ((pic.border >> ssX) + (pic.uStride * (pic.border >> ssY))), pic.uStride,
+                  pic.uBufferBitInc - ((pic.border >> ssX) + (pic.uStrideBitInc * (pic.border >> ssY))),
+                  pic.uStrideBitInc, buffer16bit[1], pic.uStride, (width + ssX) >> ssX, (height + ssY) >> ssY);
+    }
+    if (buffer16bit[2]) {
+        pack2dSrc(pic.vBuffer - ((pic.border >> ssX) + (pic.vStride * (pic.border >> ssY))), pic.vStride,
+                  pic.vBufferBitInc - ((pic.border >> ssX) + (pic.vStrideBitInc * (pic.border >> ssY))),
+                  pic.vStrideBitInc, buffer16bit[2], pic.vStride, (width + ssX) >> ssX, (height + ssY) >> ssY);
+    }
+}
+
+void unpackHighbdPic2d(std::uint16_t* bufferHighbd[3], ResizePicDesc& pic, std::uint32_t ssX, std::uint32_t ssY,
+                       UnPack2dSeam unpack2d) {
+    const std::uint16_t width = static_cast<std::uint16_t>(pic.yStride);
+    const std::uint16_t height = static_cast<std::uint16_t>(pic.height + (2 * pic.border));
+
+    unpack2d(bufferHighbd[0], pic.yStride, pic.yBuffer - (pic.border + (pic.yStride * pic.border)), pic.yStride,
+             pic.yBufferBitInc - (pic.border) - (pic.yStrideBitInc * pic.border), pic.yStrideBitInc, width, height);
+
+    if (bufferHighbd[1]) {
+        unpack2d(bufferHighbd[1], pic.uStride,
+                 pic.uBuffer - ((pic.border >> ssX) + (pic.uStride * (pic.border >> ssY))), pic.uStride,
+                 pic.uBufferBitInc - ((pic.border >> ssX) + (pic.uStrideBitInc * (pic.border >> ssY))),
+                 pic.uStrideBitInc, (width + ssX) >> ssX, (height + ssY) >> ssY);
+    }
+
+    if (bufferHighbd[2]) {
+        unpack2d(bufferHighbd[2], pic.vStride,
+                 pic.vBuffer - ((pic.border >> ssX) + (pic.vStride * (pic.border >> ssY))), pic.vStride,
+                 pic.vBufferBitInc - ((pic.border >> ssX) + (pic.vStrideBitInc * (pic.border >> ssY))),
+                 pic.vStrideBitInc, (width + ssX) >> ssX, (height + ssY) >> ssY);
+    }
+}
+
 } // namespace resize
