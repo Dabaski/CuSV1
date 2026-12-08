@@ -2853,6 +2853,31 @@ A0. SLICE-LEVEL STATE (the live register)
 |    (3) the 5th test_map field is the per-test golden-file register, the
 |    per-slice span register is still open; (4) line-share independence is
 |    now 52.5% (49,731/94,730), independence 19/114 test files.
+|  - [x] **THE W20/A13 WAVE CLOSE (2026-12-08): A13 reaches 82%, coverage
+|    60.1% -> 61.6% (94,730 -> 97,150; +2,420).** The W20 wave closes the
+|    A13 utility + platform + core-headers surface at 4,386 of 5,357 nb
+|    (fraction 0.36700 -> 0.81874). All eight W20 slices landed in master
+|    (S1 34f143a, S2 c859c56, S3 30f44af, S5 0ea8eba, S6 bf4675b, S7
+|    dc75363, S8 6c9e9ad, S9 f8bd47a). Covered now includes KD1's
+|    kernel_dispatch init/register/struct surface (kernel_dispatch.c :19-31,
+|    kernel_dispatch.h :34-64, ported in src/l14_utility/kerneldispatch),
+|    the platform.h svtAom* inlines + ebDeleteUnchecked +
+|    computeOverallElapsedTimeMs, and the prior A13U/A13V landings.
+|    MEASURED AT CLOSE: coverage 61.6% (97,150/157,718), WIRED SHARE 38.6%
+|    (37,461/97,150), A13 82% (4,386/5,357). COVERAGE-ONLY: no bitstream or
+|    emission change; the nine artifacts untouched.
+|    JUDGE NOTES: (1) the wave-close ledger initially classified
+|    kernel_dispatch.c/.h as whole-file parked (0 covered), which
+|    contradicted the KD1 port already in the tree; the lead caught it
+|    before writing, w20-a13 re-issued the corrected rows (kernel_dispatch.c
+|    28 covered / 34 parked, kernel_dispatch.h 59 covered / 46 parked), and
+|    the fraction moved 0.8025 -> 0.81874. (2) svt_nvtx.h verified as the
+|    one genuine whole-file park (zero NVTX refs in src/, nvToolsExt not
+|    vendored, config default OFF). (3) Borderline noted for honesty:
+|    svt_time.h:23 declares the parked svt_av1_get_time but stays counted
+|    covered (1 nb, inside the borderline resolution band). (4) Denominator
+|    unchanged: the 24-file glob is 5,357 nb; the four *_rtcd.* files
+|    (7,906 nb) stay excluded per coverage.ps1.
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
