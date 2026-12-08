@@ -1247,8 +1247,8 @@ int32_t getGrainParameters(AomNoiseModel* const noiseModel, AomFilmGrain* filmGr
 
 // A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
 // template over INT_TYPE; the lowbd instantiation is ditherAndQuantizeLowbd.
-// The highbd instantiation (noise_model.c:2002) is PARKED with the 8-bit
-// discipline (named).
+// The highbd instantiation (noise_model.c:2002) landed as
+// ditherAndQuantizeHighbd (W22/A11 NM2, resolving the named park).
 template <typename IntType>
 void ditherAndQuantize(float* result, int32_t result_stride, IntType* denoised, int32_t w, int32_t h,
                        int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
@@ -1280,6 +1280,18 @@ void ditherAndQuantize(float* result, int32_t result_stride, IntType* denoised, 
 void ditherAndQuantizeLowbd(float* result, int32_t resultStride, uint8_t* denoised, int32_t w,
                             int32_t h, int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
                             int32_t block_size, float block_normalization) {
+    ditherAndQuantize(result, resultStride, denoised, w, h, stride, chroma_sub_w, chroma_sub_h,
+                      block_size, block_normalization);
+}
+
+// noise_model.c:2002: DITHER_AND_QUANTIZE(uint16_t, highbd) - the same
+// template instantiation at the 16-bit sample type. The clamp cast
+// (IntType)min(max(result * block_normalization + 0.5f, 0),
+// block_normalization) is float-domain, so the template body is
+// instantiation-agnostic.
+void ditherAndQuantizeHighbd(float* result, int32_t resultStride, uint16_t* denoised, int32_t w,
+                             int32_t h, int32_t stride, int32_t chroma_sub_w, int32_t chroma_sub_h,
+                             int32_t block_size, float block_normalization) {
     ditherAndQuantize(result, resultStride, denoised, w, h, stride, chroma_sub_w, chroma_sub_h,
                       block_size, block_normalization);
 }

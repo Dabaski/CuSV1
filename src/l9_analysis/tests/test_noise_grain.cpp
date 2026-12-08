@@ -1,4 +1,4 @@
-﻿#include <doctest.h>
+#include <doctest.h>
 #include <analysis.h>
 
 #include <cmath>
@@ -366,6 +366,44 @@ TEST_CASE("ditherAndQuantize single-cell frame diffuses nothing") {
     std::vector<std::uint8_t> denoised(1, 0xAA);
     analysis::ditherAndQuantizeLowbd(result.data(), 4, denoised.data(), 1, 1, 1, 0, 0, 2, 255.0f);
     CHECK(denoised[0] == 128);  // 0.5*255 + 0.5 = 128.0 exactly -> 128
+}
+
+TEST_CASE("ditherAndQuantizeHighbd walks the Floyd-Steinberg diffusion at 10-bit range") {
+    // 1:1 target: DITHER_AND_QUANTIZE(uint16_t, highbd) (noise_model.c:2002).
+    // Same 2x2 fixture as the lowbd diffusion walk, but at the 10-bit
+    // normalization the reference's wiener branch passes (k_block_normalization
+    // = (1 << bit_depth) - 1 = 1023.0f, noise_model.c:2032); the denoised
+    // values 1021 and 1019 exceed the 8-bit range, so a uint8 buffer would
+    // wrap instead.
+    const int32_t stride = 8;
+    std::vector<float> result(8 * 8, 0.0f);
+    result[4 * 8 + 4] = 0.998f;
+    result[4 * 8 + 5] = 0.005f;
+    result[5 * 8 + 4] = 0.996f;
+    result[5 * 8 + 5] = 0.001f;
+    std::vector<std::uint16_t> denoised(4, 0xA5A5);
+    analysis::ditherAndQuantizeHighbd(result.data(), stride, denoised.data(), 2, 2, 2, 0, 0, 4, 1023.0f);
+    REQUIRE(denoised.size() == 4);
+    // Hand-trace (commentary, not the oracle): cell (4,4): 0.998*1023+0.5 =
+    // 1021.454 -> 1021, err = -0.00004497 diffuses 7/16 into (4,5);
+    // (4,5): 0.00498034*1023+0.5 = 5.595 -> 5, err = +0.00009275 diffuses
+    // 3/16 into (5,4) and 5/16 into (5,5); (5,4): 0.99601739*1023+0.5 =
+    // 1019.426 -> 1019, err = -0.00007254 diffuses 7/16 into (5,5);
+    // (5,5): 0.00099724*1023+0.5 = 1.520 -> 1.
+    CHECK(denoised[0] == 1021);
+    CHECK(denoised[1] == 5);
+    CHECK(denoised[2] == 1019);
+    CHECK(denoised[3] == 1);
+}
+
+TEST_CASE("ditherAndQuantizeHighbd single-cell frame keeps 512 past the 8-bit range") {
+    // 0.5*1023 + 0.5 = 512.0 exactly; the uint16 buffer holds it (a uint8
+    // buffer would wrap). Mirrors the lowbd single-cell test at 1023.0f.
+    std::vector<float> result(4 * 4, 0.0f);
+    result[2 * 4 + 2] = 0.5f;
+    std::vector<std::uint16_t> denoised(1, 0xA5A5);
+    analysis::ditherAndQuantizeHighbd(result.data(), 4, denoised.data(), 1, 1, 1, 0, 0, 2, 1023.0f);
+    CHECK(denoised[0] == 512);
 }
 
 TEST_CASE("applyWindowFunctionToPlane accumulates the windowed plane sum") {

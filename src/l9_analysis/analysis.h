@@ -1276,8 +1276,8 @@ int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t 
 
 // A11F N4: the DITHER_AND_QUANTIZE macro (noise_model.c:1966-:1999) as a
 // template over INT_TYPE; the lowbd uint8_t instantiation (:2001) is live,
-// the highbd instantiation (:2002) is PARKED with the 8-bit discipline
-// (named).
+// and the highbd instantiation (:2002) landed as ditherAndQuantizeHighbd
+// (W22/A11 NM2, resolving the named park).
 template <typename IntType>
 void ditherAndQuantize(float* result, int32_t resultStride, IntType* denoised, int32_t w,
                        int32_t h, int32_t stride, int32_t chromaSubW, int32_t chromaSubH,
@@ -1286,6 +1286,10 @@ void ditherAndQuantizeLowbd(float* result, int32_t resultStride, std::uint8_t* d
                             int32_t w, int32_t h, int32_t stride, int32_t chromaSubW,
                             int32_t chromaSubH, int32_t blockSize,
                             float blockNormalization);
+void ditherAndQuantizeHighbd(float* result, int32_t resultStride, std::uint16_t* denoised,
+                             int32_t w, int32_t h, int32_t stride, int32_t chromaSubW,
+                             int32_t chromaSubH, int32_t blockSize,
+                             float blockNormalization);
 
 // A11F N4: 1:1 port of svt_av1_apply_window_function_to_plane_c
 // (noise_model.c:2004-:2012).
