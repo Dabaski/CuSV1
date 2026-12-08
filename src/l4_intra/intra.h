@@ -83,6 +83,11 @@ enum class FilterIntraMode {
 void filterIntraPredictor(std::uint8_t* dst, int dstStride, const std::uint8_t* above,
                           const std::uint8_t* left, int mode, int bw, int bh);
 
+// svt_aom_highbd_filter_intra_predictor (intra_prediction.c:2549-2595), the hbd
+// twin of filterIntraPredictor: uint16 ..., clip_pixel_highbd(v, bd). (A2e.)
+void hbdFilterIntraPredictor(std::uint16_t* dst, int dstStride, const std::uint16_t* above,
+                             const std::uint16_t* left, int mode, int bw, int bh, int bd);
+
 void buildIntraPredictors(std::uint8_t* dst, int dstStride, int mode, int angleDelta, int txwpx, int txhpx,
                           std::uint8_t aboveLeft, const std::uint8_t* aboveRef, int nTopPx, int nTopRightPx,
                           const std::uint8_t* leftRef, int nLeftPx, int nBottomLeftPx,

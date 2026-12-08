@@ -933,6 +933,55 @@ void filterIntraPredictor(std::uint8_t* dst, int dstStride, const std::uint8_t* 
     }
 }
 
+// svt_aom_highbd_filter_intra_predictor (intra_prediction.c:2549-2595), the hbd
+// twin of filterIntraPredictor: the same 7-tap arithmetic over kFilterIntraTaps,
+// clip_pixel_highbd(v, bd). Named deviations: the reference takes TxSize and
+// derives bw/bh; this port takes bw/bh directly (the landed convention). The
+// reference's "silencing Jenkins" memset loop is replaced by the = {} zero-init
+// (a superset). The reference's two svt_memcpy calls are explicit loops.
+// FILTER_INTRA_SCALE_BITS is the literal 4. (A2e.)
+void hbdFilterIntraPredictor(std::uint16_t* dst, int dstStride, const std::uint16_t* above,
+                             const std::uint16_t* left, int mode, int bw, int bh, int bd) {
+    // mirror of the verbatim SVT assert (intra_prediction.c:2560)
+    assert(bw <= 32 && bh <= 32);
+    std::uint16_t buffer[33][33] = {};
+
+    for (int r = 0; r < bh; ++r) {
+        buffer[r + 1][0] = left[r];
+    }
+    for (int c = 0; c < bw + 1; ++c) {
+        buffer[0][c] = above[c - 1];
+    }
+
+    for (int r = 1; r < bh + 1; r += 2) {
+        for (int c = 1; c < bw + 1; c += 4) {
+            const std::uint16_t p0 = buffer[r - 1][c - 1];
+            const std::uint16_t p1 = buffer[r - 1][c];
+            const std::uint16_t p2 = buffer[r - 1][c + 1];
+            const std::uint16_t p3 = buffer[r - 1][c + 2];
+            const std::uint16_t p4 = buffer[r - 1][c + 3];
+            const std::uint16_t p5 = buffer[r][c - 1];
+            const std::uint16_t p6 = buffer[r + 1][c - 1];
+            for (int k = 0; k < 8; ++k) {
+                const int rOffset = k >> 2;
+                const int cOffset = k & 0x03;
+                int sum = kFilterIntraTaps[mode][k][0] * p0 + kFilterIntraTaps[mode][k][1] * p1 +
+                          kFilterIntraTaps[mode][k][2] * p2 + kFilterIntraTaps[mode][k][3] * p3 +
+                          kFilterIntraTaps[mode][k][4] * p4 + kFilterIntraTaps[mode][k][5] * p5 +
+                          kFilterIntraTaps[mode][k][6] * p6;
+                const int v = roundPowerOfTwoSigned(sum, 4);
+                buffer[r + rOffset][c + cOffset] = static_cast<std::uint16_t>(clipPixelHighbd(v, bd));
+            }
+        }
+    }
+
+    for (int r = 0; r < bh; ++r) {
+        for (int c = 0; c < bw; ++c) {
+            dst[r * dstStride + c] = buffer[r + 1][c + 1];
+        }
+    }
+}
+
 void drPredictor(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* above, const std::uint8_t* left,
                  int upsampleAbove, int upsampleLeft, int angle) {
     const int dx = getDx(angle);

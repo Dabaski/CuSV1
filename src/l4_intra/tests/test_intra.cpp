@@ -2947,3 +2947,70 @@ TEST_CASE("hbdFilterIntraEdge preserves 10-bit edge values the 8-bit twin wraps"
     CHECK(p[2] == 400);
     CHECK(p[3] == 275);
 }
+
+// A2e: the derivation-relationship fixture. hbdFilterIntraPredictor is the hbd
+// twin of the landed filterIntraPredictor (svt_aom_highbd_filter_intra_predictor,
+// intra_prediction.c:2549-2595, the hbd twin of svt_av1_filter_intra_predictor_c,
+// C_DEFAULT/filterintra_c.c:70). The 7-tap arithmetic and the kFilterIntraTaps
+// table are width-independent, so at bd 8 the hbd twin must equal the 8-bit twin
+// over the FULLY ENUMERATED mode (0-4) x (bw, bh) surface with bw, bh in
+// {4, 8, 16, 32} and identical 0/255-adversarial neighbor patterns that drive
+// both clipPixelHighbd directions (negative sums clamp to 0, large sums to 255).
+TEST_CASE("hbdFilterIntraPredictor at bd 8 equals filterIntraPredictor over the enumerated mode and size surface") {
+    bool allOk = true;
+    const int sizes[4] = {4, 8, 16, 32};
+    for (int mode = 0; mode < 5; ++mode) {
+        for (int si = 0; si < 4; ++si) {
+            for (int sj = 0; sj < 4; ++sj) {
+                const int bw = sizes[si];
+                const int bh = sizes[sj];
+                std::uint8_t ab8[33] = {};
+                std::uint8_t left8[33] = {};
+                std::uint16_t ab16[33] = {};
+                std::uint16_t left16[33] = {};
+                std::uint8_t dst8[1024] = {};
+                std::uint16_t dst16[1024] = {};
+                for (int i = 0; i <= bw; ++i) {
+                    ab8[i] = static_cast<std::uint8_t>((i & 1) ? 0 : 255);
+                }
+                ab8[0] = 255;  // the corner pixel at above[-1]
+                for (int i = 0; i < bh; ++i) {
+                    left8[i] = static_cast<std::uint8_t>((i & 1) ? 255 : 0);
+                }
+                for (int i = 0; i <= bw; ++i) {
+                    ab16[i] = ab8[i];
+                }
+                for (int i = 0; i < bh; ++i) {
+                    left16[i] = left8[i];
+                }
+                intra::filterIntraPredictor(dst8, bw, ab8 + 1, left8, mode, bw, bh);
+                intra::hbdFilterIntraPredictor(dst16, bw, ab16 + 1, left16, mode, bw, bh, 8);
+                for (int r = 0; r < bh; ++r) {
+                    for (int c = 0; c < bw; ++c) {
+                        allOk = allOk && (dst16[r * bw + c] == dst8[r * bw + c]);
+                    }
+                }
+            }
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2e: the 10-bit absolute fixture. clipPixelHighbd(v, bd) clamps to
+// [0, (1 << bd) - 1], so at bd 10 a value in (255, 1023] passes through
+// unclamped where the 8-bit twin's clipPixelHighbd(v, 8) would clamp it to 255.
+// Hand-computed with mode 0 (FILTER_DC_PRED), 4x4, corner 100,
+// above {500, 600, 700, 800}, left {900, 100, 100, 100}; p0..p6 are
+// buffer[0][0..4], buffer[1][0], buffer[2][0]:
+//   k=0: taps {-6,10,0,0,0,12,0} -> -600 + 5000 + 10800 = 15200
+//     -> (15200 + 8) >> 4 = 950 -> clip 950
+//   k=1: taps {-5,2,10,0,0,9,0} -> -500 + 1000 + 6000 + 8100 = 14600
+//     -> (14600 + 8) >> 4 = 913 -> clip 913
+TEST_CASE("hbdFilterIntraPredictor preserves 10-bit values the 8-bit twin clamps") {
+    std::uint16_t ab[5] = {100, 500, 600, 700, 800};
+    const std::uint16_t left[4] = {900, 100, 100, 100};
+    std::uint16_t dst[16] = {0};
+    intra::hbdFilterIntraPredictor(dst, 4, ab + 1, left, 0, 4, 4, 10);
+    CHECK(dst[0] == 950);
+    CHECK(dst[1] == 913);
+}
