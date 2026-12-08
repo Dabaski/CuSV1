@@ -216,3 +216,50 @@ TEST_CASE("initialRateControlContextCtor wires priv, dctor, the two resolved fif
     delete ctx;
     tc.priv = nullptr;
 }
+
+TEST_CASE("initialRateControlContextDctor frees the context and the LAD queue exactly once through the stored dispatch") {
+    // W19/A9-K3b: the dctor free body (initial_rc_process.c:60-68) through the
+    // stored dispatch. Lean fixture: the ctor resolves two fifos (me.full[0],
+    // irc.empty[0]); the unread queue slots stay null - the getters never
+    // deref them. The wiring itself is pinned by the K3a case; this case pins
+    // only the dispatch free + the alloc/free observability.
+    std::uint8_t sentinels[2];
+    auto fifoAt = [&](int i) { return reinterpret_cast<EbFifo*>(&sentinels[i]); };
+    EbFifo* meFullArr[1] = {fifoAt(0)};
+    EbFifo* ircEmptyArr[1] = {fifoAt(1)};
+    MuxingQueueCarrier meFull{meFullArr, 1};
+    MuxingQueueCarrier ircEmpty{ircEmptyArr, 1};
+    SystemResourceCarrier meRes{nullptr, &meFull};      // consumer <- full
+    SystemResourceCarrier ircRes{&ircEmpty, nullptr};   // producer <- empty
+    InitialRcEncHandleCarrier handle{&meRes, &ircRes};
+
+    ThreadContextCarrier tc{};
+    InitialRateControlContextCarrier::g_allocCalls = 0;
+    InitialRateControlContextCarrier::g_freeCalls = 0;
+    LadQueueCarrier::g_allocCalls = 0;
+    LadQueueCarrier::g_freeCalls = 0;
+    const std::uint32_t ppcsCount = 2;
+    initialRateControlContextCtor(&tc, &handle, ppcsCount);
+    CHECK(InitialRateControlContextCarrier::g_allocCalls == 1);  // :76 EB_CALLOC_ARRAY
+    CHECK(LadQueueCarrier::g_allocCalls == 1);                   // :85 EB_MALLOC_OBJECT
+    auto* priv = tc.priv;
+    REQUIRE(priv != nullptr);
+
+    // Dispatch the stored dctor exactly as the reference runtime does:
+    // thread_ctx->dctor(thread_ctx) (initial_rc_process.c:60).
+    tc.dctor(&tc);
+    CHECK(InitialRateControlContextCarrier::g_freeCalls == 1);  // :67 EB_FREE_ARRAY(obj)
+    CHECK(LadQueueCarrier::g_freeCalls == 1);                   // :66 EB_FREE(lad_queue)
+    // The reference does NOT null priv: EB_FREE_ARRAY (svt_malloc.h:212 ->
+    // :205-210) nulls the LOCAL obj; thread_ctx->priv is left dangling. The
+    // port keeps the same observable shape (the K2 :153-156 precedent).
+    CHECK(tc.priv == priv);
+
+    // Heap health after the free (the test_platform.cpp:123-126 pattern): the
+    // counters also prove a fresh new/delete pair round-trips.
+    auto* probe = new InitialRateControlContextCarrier;
+    REQUIRE(probe != nullptr);
+    delete probe;
+    CHECK(InitialRateControlContextCarrier::g_allocCalls == 2);
+    CHECK(InitialRateControlContextCarrier::g_freeCalls == 2);
+}

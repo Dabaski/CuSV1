@@ -16,6 +16,7 @@
 // PARKED (named): see the per-span parks in rc_arith.cpp.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 
@@ -1359,6 +1360,23 @@ struct LadPcsView : TplGroupPicView {
 struct LadQueueCarrier {
     LadPcsView** cirBuf;       // cir_buf (an array of nullable pcs pointers)
     std::uint32_t cirBufSize;  // cir_buf_size
+    // K3b observability (additive; the K2b rc_kernel.h:84-94 precedent): the
+    // initial-RC dctor's EB_FREE(lad_queue) (initial_rc_process.c:66) lands on
+    // the standard heap and is invisible from the reference-shaped 1-param
+    // dctor signature, so the class-specific operator new/delete count every
+    // construction/destruction and forward to the global operators. The A9E
+    // surfaces are unaffected (they never read the counters); test plumbing.
+    static inline std::int32_t g_allocCalls = 0;
+    static inline std::int32_t g_freeCalls = 0;
+    static void* operator new(std::size_t s) {
+        void* p = ::operator new(s);
+        ++g_allocCalls;
+        return p;
+    }
+    static void operator delete(void* p) noexcept {
+        ++g_freeCalls;
+        ::operator delete(p);
+    }
 };
 
 // ---- A9E: initial_rc_process.c (the LAD queue tails) ----

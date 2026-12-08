@@ -151,6 +151,23 @@ struct InitialRateControlContextCarrier {
     EbFifo* meResultsInFifo;
     EbFifo* ircResultsOutFifo;
     LadQueueCarrier* ladQueue;
+    // K3b observability (the K2b precedent above, :78-94): the reference
+    // dctor's EB_FREE_ARRAY / EB_FREE (initial_rc_process.c:66-67) land on
+    // the standard heap and are invisible to a test from the reference-shaped
+    // 1-param dctor signature; the class-specific operator new/delete count
+    // every construction/destruction and forward to the global operators. The
+    // reference signatures are untouched; the counter is test plumbing.
+    static inline std::int32_t g_allocCalls = 0;
+    static inline std::int32_t g_freeCalls = 0;
+    static void* operator new(std::size_t s) {
+        void* p = ::operator new(s);
+        ++g_allocCalls;
+        return p;
+    }
+    static void operator delete(void* p) noexcept {
+        ++g_freeCalls;
+        ::operator delete(p);
+    }
 };
 
 // svt_aom_initial_rate_control_context_ctor (initial_rc_process.c:73-96):
