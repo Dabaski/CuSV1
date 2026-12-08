@@ -24,6 +24,17 @@
 // only #ifndef NDEBUG, so the Release build compiles it out) + the
 // svt_threads mutex wall; svt_print_alloc_fail_impl (svt_malloc.c:16-:18)
 // - the SVT_FATAL logging wall (svt_log.c).
+// Carrier-system replacement evidence (S9, covered-by-named-deviation):
+// the AL1 inline surface below (svtAomMalloc/svtAomFree/svtAomMemalign/
+// svtAomMemset16) IS the portable allocation core the EB_* macros wrap.
+// In the Release build the EB_ADD_MEM_ENTRY/EB_REMOVE_MEM_ENTRY tracking
+// reduces to the no-op stubs (svt_malloc.h:117-:137), so over the landed
+// surface the EB_* family's only live content is the return-on-null
+// (EB_CHECK_MEM, svt_malloc.h:147-:151 - caller-return semantics, not
+// portable to a function) and the alloc-fail print (the SVT_FATAL wall).
+// EB_CALLOC's calloc + the EB_NEW caller-return (object.h:58-:80) stay
+// macro-shell. The DEBUG_MEMORY_USAGE hash-table tracking is config-dead
+// in Release and threads the svt_threads mutex wall (svt_malloc.c:26-:43).
 #pragma once
 
 #include <cstddef>
@@ -91,6 +102,13 @@ struct EbBaseObject {
 // destructor when present, then free the object through the landed
 // svt_aom_free. The EB_NEW/EB_DELETE/EB_DELETE_PTR_ARRAY macro shells
 // (object.h:58-:99) are PARKED named (macro-over-malloc + EB_CALLOC).
+// Carrier-system replacement evidence (S9, covered-by-named-deviation):
+// ebDeleteUnchecked below IS the EB_DELETE_UNCHECKED body and the port's
+// object lifecycle calls it directly (or uses C++ RAII), so the EB_NEW
+// calloc+caller-return shell and the EB_DELETE_PTR_ARRAY array-loop shell
+// over the landed allocation surface are not separately carried; the
+// EB_VA_ARGS zero-param-constructor trick (object.h:56) is a macro-only
+// device with no portable surface.
 void ebDeleteUnchecked(EbBaseObject* pobj);
 
 }  // namespace l14_utility
