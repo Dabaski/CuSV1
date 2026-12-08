@@ -93,6 +93,27 @@ constexpr int kRefFramesLog2 = 3;
 constexpr int kRefsPerFrame = 7;
 constexpr int kLastBwdFrame = 8;
 
+// definitions.h:1888-1894 - the full PredDirection enum. FINDING: l16
+// md_inject.h:72 carries only BI_PRED as the carrier constant BI_PRED_MD = 2;
+// the other four members are NOT landed (grep-verified 0 hits for
+// UNI_PRED_LIST_0). The BI_PRED value duplicates the l16 carrier with
+// citation (the AMVP1/SYM1 precedent).
+enum PredDirection {
+    UNI_PRED_LIST_0 = 0,
+    UNI_PRED_LIST_1 = 1,
+    BI_PRED = 2,
+    EB_PREDDIRECTION_TOTAL = 3,
+    INVALID_PRED_DIRECTION = 0xFF,
+};
+
+// definitions.h:2166-2171 - the intrabc motion-direction enum. Grep-verified
+// 0 hits for IntrabcMotionDirection / IBC_MOTION_ABOVE before this slice.
+enum IntrabcMotionDirection {
+    IBC_MOTION_ABOVE,
+    IBC_MOTION_LEFT,
+    IBC_MOTION_DIRECTIONS,
+};
+
 // definitions.h:317-326 - alt-ref ceiling, padding value, temporal-filter
 // extension limits, tx-block counts, lookahead cap.
 constexpr int kAltrefMaxNframes = 33;
