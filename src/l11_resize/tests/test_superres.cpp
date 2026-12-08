@@ -1052,3 +1052,114 @@ TEST_CASE("validateSizeScales adjusts scales through the helper seam in the RAND
         CHECK(rsz.superresDenom == 9);  // B3 decremented *resize_denom twice
     }
 }
+
+// ---------------------------------------------------------------------------
+// SR4b: calculate_next_resize_scale (resize.c:1877-1926). The reference's
+// function-static seed (56789, resize.c:1879) is threaded as a caller-owned
+// cell (the calcSuperresParams precedent, superres.cpp:523-535); the scs/pcs
+// walls are threaded as the ResizeScaleCarrier. The RANDOM draws are checked
+// against an independent transcription of random.h:23-31 (the lcgRand16
+// case's oracle pattern) and pin the cell advancement.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("calculateNextResizeScale returns the numerator for NONE and the unknown modes") {
+    // resize.c:1886-1888 (RESIZE_NONE -> SCALE_NUMERATOR) and :1922-1923
+    // (outer default: svt_aom_assert_err(0, "unknown resize mode") - the
+    // print wall is dropped and the assert is dead under NDEBUG, so the
+    // default falls through returning the initial new_denom). The seed cell
+    // is untouched off the RANDOM paths.
+    std::uint32_t seed = 56789;
+    resize::ResizeScaleCarrier in{};
+    in.resizeKfDenom = 12;
+    in.resizeDenom = 10;
+    in.pendingResizeDenom = 16;
+    in.scaleKfDenom = 14;
+    in.scaleDenom = 16;
+
+    in.resizeMode = 0 /* RESIZE_NONE */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
+
+    // The null-cell tolerance (the calcSuperresParams fallback): the NONE
+    // path never reads the seed, so the result is deterministic.
+    CHECK(resize::calculateNextResizeScale(in, nullptr) == 8);
+
+    // The outer default: an out-of-alphabet mode.
+    in.resizeMode = 5;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
+    CHECK(seed == 56789);
+}
+
+TEST_CASE("calculateNextResizeScale picks the kf or the inter denom for FIXED") {
+    // resize.c:1889-1895: KEY_FRAME -> cfg->resize_kf_denom, else
+    // cfg->resize_denom.
+    std::uint32_t seed = 56789;
+    resize::ResizeScaleCarrier in{};
+    in.resizeMode = 1 /* RESIZE_FIXED */;
+    in.resizeKfDenom = 12;
+    in.resizeDenom = 10;
+
+    in.frameType = 0 /* KEY_FRAME */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 12);
+
+    in.frameType = 1 /* INTER_FRAME */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 10);
+    CHECK(seed == 56789);  // untouched off the RANDOM paths
+}
+
+TEST_CASE("calculateNextResizeScale draws and advances the caller-owned seed for RANDOM") {
+    // resize.c:1896-1898 (RESIZE_RANDOM) and :1914-1916 (RESIZE_RANDOM_ACCESS
+    // + scale_mode RESIZE_RANDOM): new_denom = lcg_rand16(&seed) % 9 + 8.
+    // The expected draws use an independent transcription of random.h:23-31;
+    // the first draw from the reference's static seed hand-computes to
+    // state = 3954412010, draw = 27571, denom = 12.
+    auto trunc32 = [](std::uint64_t v) { return (std::uint32_t)v; };
+    std::uint32_t seed = 56789;
+    resize::ResizeScaleCarrier in{};
+
+    in.resizeMode = 2 /* RESIZE_RANDOM */;
+    const std::uint32_t state1 = trunc32(56789ULL * 1103515245ULL + 12345);
+    CHECK(resize::calculateNextResizeScale(in, &seed) ==
+          (std::uint8_t)((state1 / 65536) % 32768 % 9 + 8));
+    CHECK(seed == state1);  // the cell advanced exactly once
+
+    // The chained second draw off the advanced cell (RANDOM_ACCESS path).
+    in.resizeMode = 4 /* RESIZE_RANDOM_ACCESS */;
+    in.scaleMode = 2 /* RESIZE_RANDOM */;
+    const std::uint32_t state2 = trunc32((std::uint64_t)state1 * 1103515245ULL + 12345);
+    CHECK(resize::calculateNextResizeScale(in, &seed) ==
+          (std::uint8_t)((state2 / 65536) % 32768 % 9 + 8));
+    CHECK(seed == state2);
+}
+
+TEST_CASE("calculateNextResizeScale reads the pending denom and the resize_evt triple") {
+    // resize.c:1899-1901 (RESIZE_DYNAMIC -> resize_pending_params.resize_denom)
+    // and :1902-1921 (RESIZE_RANDOM_ACCESS: the inner switch on
+    // resize_evt.scale_mode - NONE :1904-1906, FIXED :1907-1913 (KF ->
+    // scale_kf_denom, else scale_denom, both uint32 narrowed to uint8),
+    // RANDOM :1914-1916, default :1917-1918 dead under NDEBUG -> falls
+    // through returning the initial numerator).
+    std::uint32_t seed = 56789;
+    resize::ResizeScaleCarrier in{};
+    in.pendingResizeDenom = 16;
+    in.scaleKfDenom = 14;
+
+    in.resizeMode = 3 /* RESIZE_DYNAMIC */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 16);
+
+    in.resizeMode = 4 /* RESIZE_RANDOM_ACCESS */;
+    in.scaleMode = 0 /* RESIZE_NONE */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
+
+    in.scaleMode = 1 /* RESIZE_FIXED */;
+    in.frameType = 0 /* KEY_FRAME */;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 14);  // KF -> scale_kf_denom
+
+    in.frameType = 1 /* INTER_FRAME */;
+    in.scaleDenom = 300;  // the uint32 -> uint8 narrowing truncates: 300 % 256 = 44
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 44);
+
+    // The inner default: the dead assert falls through to the numerator.
+    in.scaleMode = 5;
+    CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
+    CHECK(seed == 56789);
+}

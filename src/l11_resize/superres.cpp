@@ -709,4 +709,71 @@ std::int32_t validateSizeScales(ResizeMode resizeMode, SuperresMode superresMode
     return dimensionsAreOk(owidth, oheight, *rsz);
 }
 
+// 1:1 port of calculate_next_resize_scale (resize.c:1877-1926). The scs/pcs
+// walls are threaded as the ResizeScaleCarrier; the function-static seed
+// (56789, resize.c:1879) becomes a caller-owned cell with the
+// calcSuperresParams nullptr fallback (:532-535). The reference's uint32
+// resize_evt denoms narrow to uint8 via explicit casts (the reference
+// converts implicitly). Both svt_aom_assert_err defaults (:1918, :1923)
+// become plain asserts - the SVT_ERROR print wall is dropped (named
+// log-wall deviation, the l18 picmgmt.cpp:694-695 precedent) and the assert
+// is dead under NDEBUG, so the default falls through returning the initial
+// kScaleNumerator - the reference's own behavior (the getEnergyByQ2Thresh
+// precedent at :401-417).
+std::uint8_t calculateNextResizeScale(const ResizeScaleCarrier& in, std::uint32_t* seed) {
+    static std::uint32_t defaultSeed = 56789;
+    if (seed == nullptr) {
+        seed = &defaultSeed;
+    }
+
+    std::uint8_t newDenom = kScaleNumerator;
+    switch (in.resizeMode) {
+    case 0 /* RESIZE_NONE */:
+        newDenom = kScaleNumerator;
+        break;
+    case 1 /* RESIZE_FIXED */:
+        if (in.frameType == kKeyFrame) {
+            newDenom = in.resizeKfDenom;
+        } else {
+            newDenom = in.resizeDenom;
+        }
+        break;
+    case 2 /* RESIZE_RANDOM */:
+        newDenom = (std::uint8_t)(lcgRand16(seed) % 9 + 8);
+        break;
+    case 3 /* RESIZE_DYNAMIC */:
+        newDenom = in.pendingResizeDenom;
+        break;
+    case 4 /* RESIZE_RANDOM_ACCESS */: {
+        switch (in.scaleMode) {
+        case 0 /* RESIZE_NONE */:
+            newDenom = kScaleNumerator;
+            break;
+        case 1 /* RESIZE_FIXED */:
+            if (in.frameType == kKeyFrame) {
+                newDenom = (std::uint8_t)in.scaleKfDenom;
+            } else {
+                newDenom = (std::uint8_t)in.scaleDenom;
+            }
+            break;
+        case 2 /* RESIZE_RANDOM */:
+            newDenom = (std::uint8_t)(lcgRand16(seed) % 9 + 8);
+            break;
+        default:
+            // svt_aom_assert_err(0, "unknown resize random access mode")
+            // (:1918) - the print wall is dropped; dead under NDEBUG, the
+            // default falls through to the initial numerator.
+            assert(0);
+        }
+        break;
+    }
+    default:
+        // svt_aom_assert_err(0, "unknown resize mode") (:1923) - the print
+        // wall is dropped; dead under NDEBUG, the default falls through to
+        // the initial numerator.
+        assert(0);
+    }
+    return newDenom;
+}
+
 } // namespace resize

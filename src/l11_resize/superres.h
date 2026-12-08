@@ -205,4 +205,28 @@ std::int32_t validateSizeScales(ResizeMode resizeMode, SuperresMode superresMode
                                 SuperresParams* rsz, std::uint8_t* resizeDenom,
                                 ScaledSizeHelperFn calcScaledSize);
 
+// SR4b: calculate_next_resize_scale (resize.c:1877-1926) - the next resize
+// denominator for the frame. The scs/pcs walls are threaded as a flat carrier:
+// the static_config resize triple (EbSvtAv1Enc.h:732 resize_mode, :738
+// resize_denom, :744 resize_kf_denom), the resize_pending_params denom
+// (rc_process.h:103-106), the frm_hdr frame type (KEY_FRAME = 0,
+// definitions.h:1586) and the resize_evt triple (EbSvtAv1.h:262-266 -
+// scale_denom/scale_kf_denom are uint32 there and narrow to uint8 on
+// assignment). The reference's function-static seed (56789, resize.c:1879) is
+// threaded as an explicit caller-owned cell (named deviation, the
+// calcSuperresParams precedent); seed == nullptr falls back to a
+// function-local static holding the reference's value (superres.cpp:532-535).
+struct ResizeScaleCarrier {
+    std::uint8_t resizeMode = 0;         // static_config.resize_mode
+    std::uint8_t resizeKfDenom = 0;      // static_config.resize_kf_denom
+    std::uint8_t resizeDenom = 0;        // static_config.resize_denom
+    std::uint8_t pendingResizeDenom = 0; // resize_pending_params.resize_denom
+    std::int32_t frameType = 0;          // frm_hdr.frame_type
+    std::uint8_t scaleMode = 0;          // resize_evt.scale_mode
+    std::uint32_t scaleDenom = 0;        // resize_evt.scale_denom (uint32)
+    std::uint32_t scaleKfDenom = 0;      // resize_evt.scale_kf_denom (uint32)
+};
+
+std::uint8_t calculateNextResizeScale(const ResizeScaleCarrier& in, std::uint32_t* seed);
+
 } // namespace resize
