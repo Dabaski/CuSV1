@@ -3014,3 +3014,58 @@ TEST_CASE("hbdFilterIntraPredictor preserves 10-bit values the 8-bit twin clamps
     CHECK(dst[0] == 950);
     CHECK(dst[1] == 913);
 }
+
+// A2f: the derivation-relationship fixture. hbdDrPredictor is the hbd twin of the
+// landed drPredictor (svt_aom_highbd_dr_predictor, intra_prediction.c:2437-2457,
+// the hbd twin of the 8-bit drPredictor). The dispatch is width-independent, so
+// at bd 8 the hbd twin must equal the 8-bit twin over the FULLY ENUMERATED angle
+// surface 1-269 (the assert-admissible range) with 0/255-adversarial neighbor
+// patterns that drive both clipPixelHighbd directions inside the z-twins.
+TEST_CASE("hbdDrPredictor at bd 8 equals drPredictor over the enumerated angle surface") {
+    bool allOk = true;
+    std::uint8_t above8[40] = {};
+    std::uint8_t left8[40] = {};
+    std::uint16_t above16[40] = {};
+    std::uint16_t left16[40] = {};
+    for (int i = 0; i < 40; ++i) {
+        above8[i] = static_cast<std::uint8_t>((i & 1) ? 255 : 0);
+        left8[i] = static_cast<std::uint8_t>((i & 1) ? 0 : 255);
+        above16[i] = above8[i];
+        left16[i] = left8[i];
+    }
+    const std::uint8_t* a8 = above8 + 8;
+    const std::uint8_t* l8 = left8 + 8;
+    const std::uint16_t* a16 = above16 + 8;
+    const std::uint16_t* l16 = left16 + 8;
+    for (int angle = 1; angle < 270; ++angle) {
+        std::uint8_t dst8[64] = {};
+        std::uint16_t dst16[64] = {};
+        intra::drPredictor(dst8, 8, 8, 8, a8, l8, 1, 1, angle);
+        intra::hbdDrPredictor(dst16, 8, 8, 8, a16, l16, 1, 1, angle, 8);
+        for (int i = 0; i < 64; ++i) {
+            allOk = allOk && (dst16[i] == dst8[i]);
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2f: the 10-bit routing fixture. At bd 10 a z1 angle (30) must route to
+// hbdDrZ1 with the same dx/dy/upsample/bd the dispatcher derives, so the two
+// outputs are identical. Neighbor values sit in (255, 1023] so a dispatcher that
+// dropped bd to 8 would clip where hbdDrZ1(bd 10) does not - this is the fixture
+// that pins the bd pass-through the bd-8 derivation sweep cannot see.
+TEST_CASE("hbdDrPredictor routes a z1 angle to hbdDrZ1 at bd 10") {
+    std::uint16_t above[12] = {900, 950, 800, 850, 900, 950, 800, 850, 900, 950, 800, 850};
+    std::uint16_t left[12] = {800, 850, 900, 950, 800, 850, 900, 950, 800, 850, 900, 950};
+    const std::uint16_t* a = above + 4;
+    const std::uint16_t* l = left + 4;
+    std::uint16_t dstPred[16] = {};
+    std::uint16_t dstZ1[16] = {};
+    intra::hbdDrPredictor(dstPred, 4, 4, 4, a, l, 1, 1, 30, 10);
+    intra::hbdDrZ1(dstZ1, 4, 4, 4, a, l, 1, intra::getDx(30), intra::getDy(30), 10);
+    bool allOk = true;
+    for (int i = 0; i < 16; ++i) {
+        allOk = allOk && (dstPred[i] == dstZ1[i]);
+    }
+    CHECK(allOk);
+}

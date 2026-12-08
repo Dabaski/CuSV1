@@ -1008,6 +1008,35 @@ void drPredictor(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8
     }
 }
 
+// svt_aom_highbd_dr_predictor (intra_prediction.c:2437-2457), the hbd twin
+// of drPredictor: the same dispatch over the hbdDrZ trio, the same inline
+// V/H fills in uint16. (A2f.)
+void hbdDrPredictor(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
+                    const std::uint16_t* left, int upsampleAbove, int upsampleLeft, int angle, int bd) {
+    const int dx = getDx(angle);
+    const int dy = getDy(angle);
+
+    if (angle > 0 && angle < 90) {
+        hbdDrZ1(dst, stride, bw, bh, above, left, upsampleAbove, dx, dy, bd);
+    } else if (angle > 90 && angle < 180) {
+        hbdDrZ2(dst, stride, bw, bh, above, left, upsampleAbove, upsampleLeft, dx, dy, bd);
+    } else if (angle > 180 && angle < 270) {
+        hbdDrZ3(dst, stride, bw, bh, above, left, upsampleLeft, dx, dy, bd);
+    } else if (angle == 90) {
+        for (int r = 0; r < bh; ++r) {
+            for (int c = 0; c < bw; ++c) {
+                dst[r * stride + c] = above[c];
+            }
+        }
+    } else if (angle == 180) {
+        for (int r = 0; r < bh; ++r) {
+            for (int c = 0; c < bw; ++c) {
+                dst[r * stride + c] = left[r];
+            }
+        }
+    }
+}
+
 void upsampleIntraEdge(std::uint8_t* p, int sz) {
     std::uint8_t in[129 + 3];
     in[0] = p[-1];

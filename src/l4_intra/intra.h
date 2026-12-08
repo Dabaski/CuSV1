@@ -177,6 +177,16 @@ void smoothHPredict(std::uint8_t* dst, int stride, int bw, int bh, const std::ui
 void drPredictor(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* above, const std::uint8_t* left,
                  int upsampleAbove, int upsampleLeft, int angle);
 
+// svt_aom_highbd_dr_predictor (intra_prediction.c:2437-2457), the hbd twin
+// of drPredictor: uint16 ..., dispatches to hbdDrZ1/hbdDrZ2/hbdDrZ3 + the
+// inline V/H fills. Named deviations: the reference takes TxSize and derives
+// bw/bh, this port takes bw/bh directly (the landed convention); the reference
+// calls svt_aom_pred_high[V/H_PRED][tx_size] for the 90/180 fills, this port
+// inlines them (the landed 8-bit twin's shape); the reference's
+// assert(angle > 0 && angle < 270) is dropped, same as the 8-bit twin. (A2f.)
+void hbdDrPredictor(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
+                    const std::uint16_t* left, int upsampleAbove, int upsampleLeft, int angle, int bd);
+
 // svt_cfl_predict_lbd_c (C_DEFAULT/cfl_c.c:26-40): CFL prediction by
 // multiplying alpha (q3) to ac values (q3) and adding the dc chroma pred.
 // predBufQ3 advances by CFL_BUF_LINE (32) per row.
