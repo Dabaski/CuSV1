@@ -1306,4 +1306,48 @@ int32_t getGrainParameters(AomNoiseModel* noiseModel, AomFilmGrain* filmGrain);
 // float BEFORE the product - the (float) cast is load-bearing.
 void pointwiseMultiplyC(const float* a, float* b, float* c, const double* bD,
                         const double* cD, int32_t n);
+
+// ---------------------------------------------------------------------------
+// W22/A11 PA1+PA2: the pic_analysis_results.c ctor pair + the
+// svt_aom_down_sample_chroma chroma-format conversion sampler.
+// ---------------------------------------------------------------------------
+
+// PA1: PictureAnalysisResults carrier (pic_analysis_results.h:22-25): the
+// EbDctor member (object.h:46, void(*)(void*)) and the EbObjectWrapper*
+// pcs_wrapper (the object-system wall, threaded as void*).
+struct PictureAnalysisResults {
+    void (*dctor)(void*);
+    void* pcsWrapper;
+};
+
+// PA1: 1:1 port of picture_analysis_result_ctor
+// (pic_analysis_results.c:16-21): voids both parameters, returns
+// EB_ErrorNone (0) - a NO-OP ctor; the EB_NEW zeroing is the creator's.
+std::int32_t pictureAnalysisResultCtor(PictureAnalysisResults* objectPtr,
+                                       void* objectInitDataPtr);
+
+// PA1: 1:1 port of svt_aom_picture_analysis_result_creator
+// (pic_analysis_results.c:23-31): *objectDblPtr = NULL (:26), then EB_NEW
+// (object.h:70-80: EB_CALLOC one ZEROED object of sizeof, ctor(obj,
+// init_data); the ctor-error branch :76-79 is DEAD - the ctor never
+// fails), store back (:28), return EB_ErrorNone. The EB_CALLOC
+// (svt_malloc.h:251-254) becomes value-initialization and the EB_FREE
+// becomes the caller's delete (the resizePlaneC named deviation:
+// allocation cannot fail under throwing new).
+std::int32_t pictureAnalysisResultCreator(PictureAnalysisResults** objectDblPtr,
+                                          void* objectInitDataPtr);
+
+// PA2: 1:1 port of svt_aom_down_sample_chroma
+// (pic_analysis_process.c:77-124): the 422/444 -> 420 chroma conversion
+// sampler. The EbPictureBufferDesc wall is threaded as scalars (the AM1
+// carrier pattern): the color formats as ColorFormat (analysis.h:12), the
+// plane pointers/strides as arguments. The reference consumes ONLY the
+// output picture's width/height for the loop bounds (:101-102, :117-118)
+// and admits every (in, out) format pair (no guard).
+void downSampleChroma(ColorFormat inColorFormat, const std::uint8_t* uIn,
+                      std::uint32_t uInStride, const std::uint8_t* vIn,
+                      std::uint32_t vInStride, ColorFormat outColorFormat,
+                      std::uint8_t* uOut, std::uint32_t uOutStride,
+                      std::uint8_t* vOut, std::uint32_t vOutStride,
+                      std::uint32_t outWidth, std::uint32_t outHeight);
 }  // namespace analysis

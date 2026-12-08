@@ -11,7 +11,8 @@ add_executable(av1_l9_analysis_tests tests/test_harness.cpp tests/test_variance.
                tests/test_noise_util.cpp tests/test_temporal.cpp
                tests/test_packunpack.cpp tests/test_subpel.cpp
                tests/test_temporal_driver.cpp tests/test_noise_grain.cpp
-               tests/test_analysis_golden.cpp)
+               tests/test_analysis_golden.cpp tests/test_pic_analysis.cpp
+               tests/test_downsample_chroma.cpp)
 target_include_directories(av1_l9_analysis_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 # The RC1-style runtime diff-verify tests parse the pinned reference tree
 # itself; ctest's CWD is the build dir, so the root is a compile definition.

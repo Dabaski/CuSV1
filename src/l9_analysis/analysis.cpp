@@ -1943,4 +1943,68 @@ void endFirstPass(FirstPassStatsOut* out, FirstpassStatsBuffer* bufCtx, uint64_t
         outputStats(out, bufCtx, &total_stats, picture_number + 1);
     }
 }
+
+// ---------------------------------------------------------------------------
+// W22/A11 PA1+PA2: pic_analysis_results.c ctor pair + down_sample_chroma.
+// ---------------------------------------------------------------------------
+
+// PA1: picture_analysis_result_ctor (pic_analysis_results.c:16-21) - the
+// reference voids both parameters (:17-18) and returns EB_ErrorNone (:20);
+// the no-op IS the content (the zeroing happens in the creator's calloc).
+int32_t pictureAnalysisResultCtor(PictureAnalysisResults* objectPtr, void* objectInitDataPtr) {
+    (void)objectPtr;
+    (void)objectInitDataPtr;
+    return 0;  // EB_ErrorNone
+}
+
+// PA1: svt_aom_picture_analysis_result_creator (pic_analysis_results.c:
+// 23-31). *objectDblPtr = NULL at :26, then EB_NEW (object.h:70-80:
+// EB_CALLOC one zeroed object of sizeof(*obj), ctor(obj, init_data), the
+// ctor-error branch :76-79 DEAD - the ctor never fails), store back at
+// :28, return EB_ErrorNone. The EB_CALLOC (svt_malloc.h:251-254) becomes
+// value-initialization; the EB_FREE becomes the caller's delete (the
+// resizePlaneC named deviation).
+int32_t pictureAnalysisResultCreator(PictureAnalysisResults** objectDblPtr,
+                                     void* objectInitDataPtr) {
+    PictureAnalysisResults* obj = new PictureAnalysisResults{};
+    pictureAnalysisResultCtor(obj, objectInitDataPtr);
+    *objectDblPtr = obj;
+    return 0;  // EB_ErrorNone
+}
+
+// PA2: svt_aom_down_sample_chroma (pic_analysis_process.c:77-124). The
+// subsampling pair per picture (:79-80 input, :83-84 output): x = (fmt ==
+// EB_YUV444 ? 0 : 1), y = (fmt >= EB_YUV422 ? 0 : 1). The Cb block
+// (:94-107) and the Cr block (:109-123) are the same decimating read over
+// the u / v buffers with their own strides:
+//   out[ii + jj*outStride] = in[(ii << (1-inSubX)) + (jj << (1-inSubY)) *
+//   inStride],  jj over [0, outHeight >> outSubY), ii over [0, outWidth >>
+//   outSubX).
+void downSampleChroma(ColorFormat inColorFormat, const std::uint8_t* uIn,
+                      std::uint32_t uInStride, const std::uint8_t* vIn,
+                      std::uint32_t vInStride, ColorFormat outColorFormat,
+                      std::uint8_t* uOut, std::uint32_t uOutStride,
+                      std::uint8_t* vOut, std::uint32_t vOutStride,
+                      std::uint32_t outWidth, std::uint32_t outHeight) {
+    const std::uint16_t inSubX  = (inColorFormat == ColorFormat::Yuv444) ? 0 : 1;
+    const std::uint16_t inSubY  = (inColorFormat >= ColorFormat::Yuv422) ? 0 : 1;
+    const std::uint16_t outSubX = (outColorFormat == ColorFormat::Yuv444) ? 0 : 1;
+    const std::uint16_t outSubY = (outColorFormat >= ColorFormat::Yuv422) ? 0 : 1;
+
+    // Cb (:94-107)
+    for (std::uint32_t jj = 0; jj < (outHeight >> outSubY); ++jj) {
+        for (std::uint32_t ii = 0; ii < (outWidth >> outSubX); ++ii) {
+            uOut[ii + jj * uOutStride] =
+                uIn[(ii << (1 - inSubX)) + (jj << (1 - inSubY)) * uInStride];
+        }
+    }
+
+    // Cr (:109-123)
+    for (std::uint32_t jj = 0; jj < (outHeight >> outSubY); ++jj) {
+        for (std::uint32_t ii = 0; ii < (outWidth >> outSubX); ++ii) {
+            vOut[ii + jj * vOutStride] =
+                vIn[(ii << (1 - inSubX)) + (jj << (1 - inSubY)) * vInStride];
+        }
+    }
+}
 }  // namespace analysis
