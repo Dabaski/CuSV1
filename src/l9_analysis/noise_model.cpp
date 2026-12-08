@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <vector>
 
 namespace analysis {
@@ -1575,6 +1576,92 @@ void unpack2dPic(const std::uint8_t* const packed[3], const DenoisePicDesc& out)
     packunpack::unpackAnd2bCompress(reinterpret_cast<const std::uint16_t*>(packed[2]), out.vStride,
                                     out.vBuffer, out.vStride, out.vBufferBitInc, out.vStrideBitInc >> 2,
                                     chromaWidth, chromaHeight);  // :2271-2278
+}
+
+// 1:1 port of svt_aom_denoise_and_model_run (noise_model.c:2281-2366). The
+// EbPictureBufferDesc wall is the DenoisePicDesc carrier (NM1c). The realloc
+// callee threads (width, height) as NM1b does (:2288). The highbd pack call
+// (:2298 svt_aom_pack_2d_pic(sd, ctx->packed)) routes through the ctx->
+// pack2dPic seam - the reference calls unconditionally, so a null seam at the
+// highbd branch is a caller-contract violation (lead NM1d ruling condition v).
+// The ctx->denoised wall (uint8_t* [3]) becomes the denoisedPtrs (mutable, for
+// wiener which writes) + denoisedConst (read-only view) pair below; the
+// reference's (const uint8_t* const*) cast (:2326) is the denoisedConst view.
+// The three SVT_ERROR log branches (:2289, :2320, :2343) are DROPPED (named
+// deviation, the getGrainParameters precedent). free(ctx->flat_blocks) + NULL
+// (:2362-2363) becomes the vector clear (the dctor precedent).
+std::int32_t denoiseAndModelRun(AomDenoiseAndModel* ctx, const DenoisePicDesc& sd,
+                                AomFilmGrain* filmGrain, std::int32_t useHighbd) {
+    const std::int32_t blockSize = ctx->blockSize;              // :2283
+    std::uint8_t* rawData[3];                                   // :2284
+    std::int32_t chromaSubLog2[2] = {1, 1};                     // :2285
+    std::int32_t strides[3] = {sd.yStride, sd.uStride, sd.vStride};  // :2286
+
+    if (!denoiseAndModelReallocIfNecessary(ctx, sd.width, sd.height, useHighbd)) {  // :2288-2291
+        return 0;  // SVT_ERROR dropped (named deviation)
+    }
+
+    if (!useHighbd) {  // :2293 8-bit input
+        rawData[0] = sd.yBuffer;  // :2294
+        rawData[1] = sd.uBuffer;  // :2295
+        rawData[2] = sd.vBuffer;  // :2296
+    } else {  // :2297 10-bit input
+        std::uint16_t* packedPtrs[3] = {ctx->packed[0].data(), ctx->packed[1].data(),
+                                        ctx->packed[2].data()};
+        ctx->pack2dPic(sd, packedPtrs);  // :2298 seam; unconditional (null = contract violation)
+        rawData[0] = reinterpret_cast<std::uint8_t*>(packedPtrs[0]);  // :2300
+        rawData[1] = reinterpret_cast<std::uint8_t*>(packedPtrs[1]);  // :2301
+        rawData[2] = reinterpret_cast<std::uint8_t*>(packedPtrs[2]);  // :2302
+    }
+
+    const std::uint8_t* const data[3] = {rawData[0], rawData[1], rawData[2]};  // :2305
+
+    flatBlockFinderRun(&ctx->flatBlockFinder, data[0], sd.width, sd.height, strides[0],
+                       ctx->flatBlocks.data());  // :2307-2308
+
+    std::uint8_t* denoisedPtrs[3] = {ctx->denoised[0].data(), ctx->denoised[1].data(),
+                                     ctx->denoised[2].data()};
+    if (!wienerDenoise2d(data, denoisedPtrs, sd.width, sd.height, strides, chromaSubLog2,
+                         ctx->noisePsd, blockSize, ctx->bitDepth, useHighbd)) {  // :2310-2319
+        return 0;  // SVT_ERROR dropped (named deviation)
+    }
+    const std::uint8_t* const denoisedConst[3] = {denoisedPtrs[0], denoisedPtrs[1], denoisedPtrs[2]};
+
+    const AomNoiseStatus status = noiseModelUpdate(&ctx->noiseModel, data, denoisedConst, sd.width,
+                                                   sd.height, strides, chromaSubLog2,
+                                                   ctx->flatBlocks.data(), blockSize);  // :2324-2332
+
+    std::int32_t haveNoiseEstimate = 0;  // :2334
+    if (status == AomNoiseStatus::Ok || status == AomNoiseStatus::DifferentNoiseType) {  // :2335
+        noiseModelSaveLatest(&ctx->noiseModel);  // :2336
+        haveNoiseEstimate = 1;                   // :2337
+    }
+
+    filmGrain->apply_grain = 0;  // :2340
+    if (haveNoiseEstimate) {     // :2341
+        if (!getGrainParameters(&ctx->noiseModel, filmGrain)) {  // :2342-2345
+            return 0;  // SVT_ERROR dropped (named deviation)
+        }
+        filmGrain->apply_grain = 1;  // :2346
+
+        if (ctx->denoiseApply) {  // :2348
+            if (!useHighbd) {     // :2349
+                std::memcpy(rawData[0], ctx->denoised[0].data(),
+                            (strides[0] * sd.height) << useHighbd);  // :2350
+                std::memcpy(rawData[1], ctx->denoised[1].data(),
+                            (strides[1] * (sd.height >> chromaSubLog2[0])) << useHighbd);  // :2351-2352
+                std::memcpy(rawData[2], ctx->denoised[2].data(),
+                            (strides[2] * (sd.height >> chromaSubLog2[0])) << useHighbd);  // :2353-2354
+            } else {
+                unpack2dPic(denoisedConst, sd);  // :2355-2357 (reference: unpack_2d_pic(ctx->denoised, sd))
+            }
+        }
+    }
+    flatBlockFinderFree(&ctx->flatBlockFinder);  // :2360
+    noiseModelFree(&ctx->noiseModel);            // :2361
+    ctx->flatBlocks.clear();                     // :2362-2363 free + NULL (vector clear)
+
+    return 1;  // :2365
 }
 
 }  // namespace analysis

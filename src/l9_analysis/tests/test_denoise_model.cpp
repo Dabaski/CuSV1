@@ -60,6 +60,7 @@
 #include <analysis.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace {
 
@@ -327,4 +328,143 @@ TEST_CASE("NM1c unpack2dPic unpacks 3 packed planes, chroma dims >>1") {
             expect |= static_cast<std::uint8_t>((pV[r * CW + k] & 3) << (6 - 2 * k));
         CHECK(v2[r] == expect);
     }
+}
+
+// ---------------------------------------------------------------------------
+// W22/A11 NM1d: svt_aom_denoise_and_model_run
+// (third_party/SVT-AV1/Source/Lib/Codec/noise_model.c:2281-2366).
+//
+// The highbd branch (:2297-2303) calls svt_aom_pack_2d_pic(sd, ctx->packed)
+// at :2298. The landed twin is pipeline::pack2dPic (l6 pd_helpers.h:522) and
+// l9 cannot link l6, so the call routes through the pack2dPic seam FIELD on
+// the carrier (lead NM1d ruling, conditions i-vi). Condition (i), grep-
+// verified: the callee is void svt_aom_pack_2d_pic(EbPictureBufferDesc*
+// input_picture, uint16_t* packed[3]) (pic_operators.h:92, pic_operators.c
+// :481); the reference ctx->packed is uint16_t* packed[3] (noise_model.h:235);
+// the call site's sd is EbPictureBufferDesc* (noise_model.c:2281) - carried
+// here as DenoisePicDesc (NM1c). The seam stand-in below records every call
+// and pins the sd fields + the packed pointer identity (condition iii, the
+// A3M oracle pattern), so a wrong-callee mutant (wrong plane, wrong packed
+// source, seam skipped) dies.
+//
+// The reference calls the seam unconditionally; the port does the same - a
+// null seam at the highbd branch is a caller-contract violation (condition v,
+// named). Both NM1d TEST_CASEs install the stand-in POST-ctor (condition vi:
+// the NM1a ctor signature stays as signed off).
+//
+// use_highbd admits {0, 1} (rule 6): the highbd case routes through the seam,
+// the 8-bit case (:2293-2296) points raw_data straight at the picture buffers
+// and never calls it.
+//
+// TOLERANCE: none - pointer identity + exact integers only.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// NM1d seam stand-in: file-scope recording slots (the seam is a plain function
+// pointer - it cannot capture). recordPack2dPic copies the sd it is handed and
+// the packed pointers it is handed, so the test can pin that run() routed the
+// picture + the carrier packed planes through the seam.
+struct SeamRecord {
+    int calls = 0;
+    analysis::DenoisePicDesc sd{};
+    std::uint16_t* packed[3] = {nullptr, nullptr, nullptr};
+};
+SeamRecord gSeam;
+
+void recordPack2dPic(const analysis::DenoisePicDesc& in, std::uint16_t* packed[3]) {
+    ++gSeam.calls;
+    gSeam.sd = in;  // POD copy
+    gSeam.packed[0] = packed[0];
+    gSeam.packed[1] = packed[1];
+    gSeam.packed[2] = packed[2];
+}
+
+void resetSeam() { gSeam = SeamRecord{}; }
+
+}  // namespace
+
+TEST_CASE("NM1d run routes the highbd pack through the pack2dPic seam") {
+    resetSeam();
+    analysis::DenoiseAndModelInitData d = makeInit(64, 64, false, /*bitDepth=*/10);
+    analysis::AomDenoiseAndModel ctx{};
+    REQUIRE(analysis::denoiseAndModelCtor(&ctx, &d) == 0);
+    // highbd: the ctor allocated the packed planes (:2202-2206).
+    CHECK(ctx.packed[0].size() == (std::size_t)64 * 64);
+
+    // A 64x64 luma / 32x32 chroma (420) picture for the seam to pack.
+    std::vector<std::uint8_t> yBuf((std::size_t)64 * 64, 0x40);
+    std::vector<std::uint8_t> uBuf((std::size_t)32 * 32, 0x40);
+    std::vector<std::uint8_t> vBuf((std::size_t)32 * 32, 0x40);
+    analysis::DenoisePicDesc sd{};
+    sd.yBuffer = yBuf.data();
+    sd.uBuffer = uBuf.data();
+    sd.vBuffer = vBuf.data();
+    sd.yStride = 64;
+    sd.uStride = 32;
+    sd.vStride = 32;
+    sd.width = 64;
+    sd.height = 64;
+    // The bit-inc fields stay null: denoiseApply = 0 keeps run() off the
+    // unpack branch (:2348-2358).
+
+    analysis::AomFilmGrain filmGrain{};
+    ctx.pack2dPic = &recordPack2dPic;  // post-ctor (condition vi)
+
+    // The pipeline succeeds at blockSize 32 (noiseTxMalloc case 32,
+    // noise_util.cpp:89-92; getHalfCosWindow case 32, window_tables.cpp:666)
+    // and getGrainParameters gates only on lag > 3 (noise_model.cpp:1113-1115;
+    // realloc pins lag 3, :1544) - so run() returns 1 (:2365).
+    REQUIRE(analysis::denoiseAndModelRun(&ctx, sd, &filmGrain, 1) == 1);
+
+    // The seam fired exactly once with the picture + the carrier packed planes.
+    CHECK(gSeam.calls == 1);
+    CHECK(gSeam.sd.yBuffer == sd.yBuffer);
+    CHECK(gSeam.sd.uBuffer == sd.uBuffer);
+    CHECK(gSeam.sd.vBuffer == sd.vBuffer);
+    CHECK(gSeam.sd.yStride == 64);
+    CHECK(gSeam.sd.uStride == 32);
+    CHECK(gSeam.sd.vStride == 32);
+    CHECK(gSeam.sd.width == 64);
+    CHECK(gSeam.sd.height == 64);
+    CHECK(gSeam.packed[0] == ctx.packed[0].data());
+    CHECK(gSeam.packed[1] == ctx.packed[1].data());
+    CHECK(gSeam.packed[2] == ctx.packed[2].data());
+    // The :2360-2363 teardown ran: flat_blocks freed (vector clear here).
+    CHECK(ctx.flatBlocks.empty());
+
+    analysis::denoiseAndModelDctor(&ctx);
+}
+
+TEST_CASE("NM1d run 8-bit path bypasses the seam") {
+    // use_highbd = 0 (:2293-2296): raw_data points straight at the picture
+    // buffers; the seam (:2298) is NOT called - a mutant that packs
+    // unconditionally dies here.
+    resetSeam();
+    analysis::DenoiseAndModelInitData d = makeInit(64, 64, false, /*bitDepth=*/8);
+    analysis::AomDenoiseAndModel ctx{};
+    REQUIRE(analysis::denoiseAndModelCtor(&ctx, &d) == 0);
+    CHECK(ctx.packed[0].empty());  // 8-bit: the ctor does NOT allocate packed
+
+    std::vector<std::uint8_t> yBuf((std::size_t)64 * 64, 0x40);
+    std::vector<std::uint8_t> uBuf((std::size_t)32 * 32, 0x40);
+    std::vector<std::uint8_t> vBuf((std::size_t)32 * 32, 0x40);
+    analysis::DenoisePicDesc sd{};
+    sd.yBuffer = yBuf.data();
+    sd.uBuffer = uBuf.data();
+    sd.vBuffer = vBuf.data();
+    sd.yStride = 64;
+    sd.uStride = 32;
+    sd.vStride = 32;
+    sd.width = 64;
+    sd.height = 64;
+
+    analysis::AomFilmGrain filmGrain{};
+    ctx.pack2dPic = &recordPack2dPic;  // installed, must stay untouched
+
+    REQUIRE(analysis::denoiseAndModelRun(&ctx, sd, &filmGrain, 0) == 1);
+    CHECK(gSeam.calls == 0);
+    CHECK(ctx.flatBlocks.empty());
+
+    analysis::denoiseAndModelDctor(&ctx);
 }

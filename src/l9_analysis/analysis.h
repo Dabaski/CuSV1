@@ -1417,6 +1417,25 @@ struct DenoiseAndModelInitData {
     bool          adaptiveFilmGrain;   // :214
 };
 
+// NM1d: the pack2dPic seam (lead ruling, conditions i-vi). The reference run()
+// calls svt_aom_pack_2d_pic(sd, ctx->packed) unconditionally in the highbd
+// branch (noise_model.c:2298); the landed twin is pipeline::pack2dPic (l6
+// pd_helpers.h:522) and l9 CANNOT link l6, so the call routes through a
+// function-pointer FIELD on the carrier (the cdef_driver.h:58 field-on-context
+// pattern; the type mirrors the cdef_driver.h:148 Pack2dPicFn shape). Reference
+// call types, grep-verified: the callee is void svt_aom_pack_2d_pic(
+// EbPictureBufferDesc* input_picture, uint16_t* packed[3]) (pic_operators.h:92,
+// pic_operators.c:481); the reference ctx->packed is uint16_t* packed[3]
+// (noise_model.h:235); the call site's sd is EbPictureBufferDesc*
+// (noise_model.c:2281) - carried here as DenoisePicDesc (NM1c). Null default:
+// value-init (the EB_CALLOC-zeroing convention the NM1a ctor pins) leaves the
+// field null; the reference calls unconditionally, so a null seam at the highbd
+// branch is a caller-contract violation (condition v, named). Set post-ctor by
+// the caller (condition vi - the NM1a ctor signature stays as signed off).
+struct DenoisePicDesc;  // defined below (NM1c); a function-pointer parameter
+                        // only needs the declaration
+using Pack2dPicSeam = void (*)(const DenoisePicDesc& input, std::uint16_t* packed[3]);
+
 // NM1a: AomDenoiseAndModel carrier (noise_model.h:217-242). The reference's
 // raw buffer pointers (denoised[3], flat_blocks, packed[3]) become vectors
 // (the wienerDenoise2d precedent: EB_CALLOC zeroing == value-init, EB_FREE
@@ -1444,6 +1463,11 @@ struct AomDenoiseAndModel {
     AomFlatBlockFinder flatBlockFinder;      // :239
     AomNoiseModel noiseModel;                // :240
     std::uint8_t denoiseApply;               // :241
+    // NM1d seam (carrier deviation, named): the reference struct has NO such
+    // field - svt_aom_pack_2d_pic is a direct call (noise_model.c:2298). This
+    // field routes the call because l9 cannot link l6. Null default via
+    // value-init; the caller sets it post-ctor before a highbd run.
+    Pack2dPicSeam pack2dPic;
 };
 
 // NM1a: 1:1 port of svt_aom_denoise_and_model_ctor
@@ -1511,4 +1535,15 @@ struct DenoisePicDesc {
 // (itself the 1:1 port of svt_unpack_and_2bcompress_c). Chroma dims are >>1.
 // Defined in noise_model.cpp.
 void unpack2dPic(const std::uint8_t* const packed[3], const DenoisePicDesc& out);
+
+// NM1d: 1:1 port of svt_aom_denoise_and_model_run (noise_model.c:2281-2366).
+// The EbPictureBufferDesc wall is the DenoisePicDesc carrier (NM1c); the realloc
+// callee threads (width, height) as NM1b does; the highbd pack call (:2298)
+// routes through the ctx->pack2dPic seam (the reference calls unconditionally -
+// a null seam is a caller-contract violation, named). The three SVT_ERROR log
+// branches (:2289, :2320, :2343) are DROPPED (named deviation, the
+// getGrainParameters precedent); free(ctx->flat_blocks) + NULL (:2362-2363)
+// becomes the vector clear (the dctor precedent). Defined in noise_model.cpp.
+std::int32_t denoiseAndModelRun(AomDenoiseAndModel* ctx, const DenoisePicDesc& sd,
+                                AomFilmGrain* filmGrain, std::int32_t useHighbd);
 }  // namespace analysis
