@@ -1236,3 +1236,95 @@ TEST_CASE("RS3b-3b non-packed HBD packs and unpacks via the twin seams") {
     CHECK(gUnpackCalls[1].out8 == dstUArr);
     CHECK(gUnpackCalls[1].outn == dstUBitArr);
 }
+
+// ---------------------------------------------------------------------------
+// RS3b-4: the HBD 2bcompress routing of svt_aom_resize_frame (resize.c:904-905
+// pack + :1144-1145 unpack). At is_2bcompress=1 the alloc branch packs via
+// svt_aom_pack_highbd_pic (seams.packHighbdPic, l6-landed pd::packHighbdPic)
+// instead of the 2d twin, and unpacks via svt_aom_unpack_highbd_pic
+// (seams.unpackHighbdPic) instead of the 2d twin. This names the previously
+// unnamed is2bcompress param. The 2d-twin path (is_2bcompress=0) is pinned by
+// RS3b-3b; here the 2d twins must NOT fire.
+// ---------------------------------------------------------------------------
+namespace {
+
+int gPackHighbdPicN = 0;
+int gUnpackHighbdPicN = 0;
+std::uint16_t* gPackHighbdPicBuf0 = nullptr;
+std::uint32_t gPackHighbdPicSsX = 0;
+std::uint32_t gPackHighbdPicSsY = 0;
+void resetPackHighbdPic() {
+    gPackHighbdPicN = 0;
+    gUnpackHighbdPicN = 0;
+    gPackHighbdPicBuf0 = nullptr;
+    gPackHighbdPicSsX = 0;
+    gPackHighbdPicSsY = 0;
+}
+// Stand-in for the l6 packHighbdPic seam (2bcompress path); records, never packs.
+void recordPackHighbdPic(const resize::ResizeFrameDesc&, std::uint16_t* buffer16bit[3], std::uint32_t ssX,
+                         std::uint32_t ssY) {
+    ++gPackHighbdPicN;
+    gPackHighbdPicBuf0 = buffer16bit[0];
+    gPackHighbdPicSsX = ssX;
+    gPackHighbdPicSsY = ssY;
+}
+void recordUnpackHighbdPic(std::uint16_t*[], resize::ResizeFrameDesc&, std::uint32_t, std::uint32_t) {
+    ++gUnpackHighbdPicN;
+}
+
+} // namespace
+
+TEST_CASE("RS3b-4 2bcompress routes pack/unpack through the highbd-pic seams") {
+    std::uint8_t srcYArr[256], srcUArr[128], srcVArr[128];
+    std::uint8_t dstYArr[128], dstUArr[64], dstVArr[64];
+
+    resize::ResizeFrameDesc src{};
+    src.yBuffer = srcYArr;
+    src.uBuffer = srcUArr;
+    src.vBuffer = srcVArr;
+    src.yStride = 8;
+    src.uStride = 4;
+    src.vStride = 4;
+    src.width = 4;
+    src.height = 4;
+    src.border = 2;
+    src.lumaSize = 256;
+    src.chromaSize = 256;
+
+    resize::ResizeFrameDesc dst{};
+    dst.yBuffer = dstYArr;
+    dst.uBuffer = dstUArr;
+    dst.vBuffer = dstVArr;
+    dst.yStride = 4;
+    dst.uStride = 2;
+    dst.vStride = 2;
+    dst.width = 2;
+    dst.height = 2;
+    dst.border = 1;
+    dst.lumaSize = 256;
+    dst.chromaSize = 256;
+
+    resize::ResizeFrameSeams seams{};
+    seams.pack2dSrc = &recordPack2dSrc;          // 2d-twin path (must NOT fire)
+    seams.unpack2d = &recordUnpack2d;            // 2d-twin path (must NOT fire)
+    seams.packHighbdPic = &recordPackHighbdPic;  // 2bcompress path
+    seams.unpackHighbdPic = &recordUnpackHighbdPic;
+    seams.generatePadding16Bit = &recordGeneratePadding16;
+
+    resetTwins();
+    resetPadding16();
+    resetPackHighbdPic();
+    // (src, dst, bd=10, num_planes=3, ss_x=1, ss_y=1, is_packed=0, mask=7,
+    //  is_2bcompress=1, seams) - is_2bcompress=1 -> the :904-905/:1144-1145 seams.
+    const bool result = resize::resizeFrame(src, dst, 10, 3, 1, 1, 0, 7, 1, seams);
+    CHECK(result == true);
+
+    // 2bcompress: the highbd-pic seams fire once each; the 2d twins do NOT.
+    CHECK(gPackHighbdPicN == 1);
+    CHECK(gUnpackHighbdPicN == 1);
+    CHECK(gPackN == 0);
+    CHECK(gUnpackN == 0);
+    CHECK(gPackHighbdPicBuf0 != nullptr); // the alloc'd src highbd buffer
+    CHECK(gPackHighbdPicSsX == 1);
+    CHECK(gPackHighbdPicSsY == 1);
+}

@@ -923,9 +923,10 @@ ResizePicDesc toResizePicDesc(const ResizeFrameDesc& d) {
 // routing lands RS3b-4. The reference always returns EB_ErrorNone (resize.c:
 // 1157), mapped to bool true. The #if !CONFIG_ENABLE_RESIZE branch (resize.c:
 // 884-891) is named-dead. isPacked is named (the :897 setup consumes it);
-// is2bcompress stays unnamed until RS3b-4 (the /WX C4100 pattern).
+// is2bcompress is named (RS3b-4): the :904-905 pack + :1144-1145 unpack routing
+// consume it (2bcompress -> the highbd-pic seams, else the 2d twins).
 bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int num_planes, std::uint32_t ssX,
-                 std::uint32_t ssY, std::uint8_t isPacked, std::uint32_t bufferEnableMask, std::uint8_t,
+                 std::uint32_t ssY, std::uint8_t isPacked, std::uint32_t bufferEnableMask, std::uint8_t is2bcompress,
                  const ResizeFrameSeams& seams) {
     // HBD setup (resize.c:892-926). RS3b-3a: the cast path (else branch,
     // :919-926) for is_packed=1; the alloc + pack branch (:897-918) lands
@@ -945,10 +946,14 @@ bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int n
         dst_buffer_highbd[0] = new std::uint16_t[dst.lumaSize];
         dst_buffer_highbd[1] = new std::uint16_t[dst.chromaSize];
         dst_buffer_highbd[2] = new std::uint16_t[dst.chromaSize];
-        // Non-2bcompress pack via the RS3a twin (resize.c:907); the
-        // is_2bcompress routing (:904-905) lands RS3b-4.
-        ResizePicDesc srcPic = toResizePicDesc(src);
-        packHighbdPic2d(srcPic, src_buffer_highbd, ssX, ssY, seams.pack2dSrc);
+        // Pack (resize.c:904-908): 2bcompress -> svt_aom_pack_highbd_pic
+        // (seams.packHighbdPic); else the 2d twin packHighbdPic2d (:907).
+        if (is2bcompress) {
+            seams.packHighbdPic(src, src_buffer_highbd, ssX, ssY);
+        } else {
+            ResizePicDesc srcPic = toResizePicDesc(src);
+            packHighbdPic2d(srcPic, src_buffer_highbd, ssX, ssY, seams.pack2dSrc);
+        }
         // Start offsets (resize.c:909-918): Y = base + border*y_stride + border;
         // chroma = base + (border>>ss_y)*stride + (border>>ss_x).
         src_buffer_highbd_start[0] = src_buffer_highbd[0] + src.border * src.yStride + src.border;
@@ -1060,12 +1065,16 @@ bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int n
         }
     }
 
-    // HBD unpack + free (resize.c:1143-1155). RS3b-3b: non-2bcompress via the
-    // RS3a twin (unpack2d through seams.unpack2d); the is_2bcompress routing
-    // (:1144-1145) lands RS3b-4. EB_FREE -> delete[] (the named deviation).
+    // HBD unpack + free (resize.c:1143-1155). Unpack (resize.c:1143-1148):
+    // 2bcompress -> svt_aom_unpack_highbd_pic (seams.unpackHighbdPic); else the
+    // 2d twin unpackHighbdPic2d (:1147). EB_FREE -> delete[] (the named dev).
     if (bd > 8 && !isPacked) {
-        ResizePicDesc dstPic = toResizePicDesc(dst);
-        unpackHighbdPic2d(dst_buffer_highbd, dstPic, ssX, ssY, seams.unpack2d);
+        if (is2bcompress) {
+            seams.unpackHighbdPic(dst_buffer_highbd, dst, ssX, ssY);
+        } else {
+            ResizePicDesc dstPic = toResizePicDesc(dst);
+            unpackHighbdPic2d(dst_buffer_highbd, dstPic, ssX, ssY, seams.unpack2d);
+        }
         delete[] src_buffer_highbd[0];
         delete[] src_buffer_highbd[1];
         delete[] src_buffer_highbd[2];
