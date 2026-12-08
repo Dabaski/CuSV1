@@ -144,6 +144,12 @@ void hbdDrZ3(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const st
 void hbdDrZ1(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
              const std::uint16_t* left, int upsampleAbove, int dx, int dy, int bd);
 
+// svt_av1_highbd_dr_prediction_z2_c
+// (intra_prediction.c:2404-2435), the hbd twin of drZ2: uint16 dst/above/left,
+// clip_pixel_highbd(val, bd). (A2b.)
+void hbdDrZ2(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
+             const std::uint16_t* left, int upsampleAbove, int upsampleLeft, int dx, int dy, int bd);
+
 int getDx(int angle);
 
 int getDy(int angle);

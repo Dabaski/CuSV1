@@ -2839,3 +2839,67 @@ TEST_CASE("hbdDrZ1 preserves 10-bit above values the 8-bit twin clamps") {
     CHECK(dst[2] == 900);
     CHECK(dst[3] == 1023);
 }
+
+// A2b: svt_av1_highbd_dr_prediction_z2_c (intra_prediction.c:2404-2435), the
+// hbd twin of the landed drZ2: uint16 dst/above/left, clip_pixel_highbd(val,
+// bd). z2 is the only zone that reads BOTH above and left (the per-pixel
+// base1/base2 branch) and takes dx, dy and both upsample flags. Contract
+// dx > 0, dy > 0 (zone 2). The z2 admissible angles are the 27 where BOTH
+// getDx (intra.cpp:446, der[180-angle]) and getDy (intra.cpp:456,
+// der[angle-90]) are nonzero; the drIntraDerivative table (intra.cpp:413) is
+// symmetric around index 45 (k and 90-k both nonzero), so the pairs are
+// (der[90-k], der[k]) over the 27 nonzero entries, with upsampleAbove and
+// upsampleLeft each 0 and 1. At bd 8 the hbd result must equal the landed
+// 8-bit drZ2 on every pair (the derivation-relationship fixture, HB1/A2a).
+TEST_CASE("hbdDrZ2 at bd 8 equals drZ2 over the full enumerated z2 surface") {
+    const int dxs[27] = {3, 7, 11, 15, 19, 23, 27, 31, 35, 40, 45, 51, 57, 64,
+                         71, 80, 90, 102, 116, 132, 151, 178, 215, 273, 372, 547, 1023};
+    const int dys[27] = {1023, 547, 372, 273, 215, 178, 151, 132, 116, 102, 90,
+                         80, 71, 64, 57, 51, 45, 40, 35, 31, 27, 23, 19, 15, 11, 7, 3};
+    std::uint8_t a8[32], l8[32];
+    std::uint16_t a16[32], l16[32];
+    for (int i = 0; i < 32; ++i) {
+        a8[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xFF);
+        l8[i] = static_cast<std::uint8_t>((i * 53 + 7) & 0xFF);
+        a16[i] = a8[i];
+        l16[i] = l8[i];
+    }
+    // min_base reaches -2 at upsample 1, so two padding elements are the
+    // floor; offset 8 leaves margin for the largest positive base the surface
+    // admits (base 5 at dx 3 / upsample 1)
+    const std::uint8_t* above8 = a8 + 8;
+    const std::uint8_t* left8 = l8 + 8;
+    const std::uint16_t* above16 = a16 + 8;
+    const std::uint16_t* left16 = l16 + 8;
+    bool allOk = true;
+    for (int ua = 0; ua <= 1; ++ua) {
+        for (int ul = 0; ul <= 1; ++ul) {
+            for (int k = 0; k < 27; ++k) {
+                std::uint8_t dst8[16] = {0};
+                std::uint16_t dst16[16] = {0};
+                intra::drZ2(dst8, 4, 4, 4, above8, left8, ua, ul, dxs[k], dys[k]);
+                intra::hbdDrZ2(dst16, 4, 4, 4, above16, left16, ua, ul, dxs[k], dys[k], 8);
+                for (int i = 0; i < 16; ++i) {
+                    allOk = allOk && (dst16[i] == dst8[i]);
+                }
+            }
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2b: the 10-bit absolute fixture. dx = dy = 64, both upsample 0: x and y are
+// multiples of 64 on both branches, so shift is 0 and the interpolation returns
+// the boundary sample exactly. dst[0][3] is the above branch (base 2 ->
+// above[2]) and dst[3][0] is the left branch (base2 2 -> left[2]); the 10-bit
+// values pass through unclamped where the 8-bit twin would clamp them to 255.
+TEST_CASE("hbdDrZ2 preserves 10-bit above/left values the 8-bit twin clamps") {
+    std::uint16_t a16[32] = {0};
+    std::uint16_t l16[32] = {0};
+    a16[10] = 900;   // above[2] at offset 8
+    l16[10] = 1023;  // left[2] at offset 8
+    std::uint16_t dst[16] = {0};
+    intra::hbdDrZ2(dst, 4, 4, 4, a16 + 8, l16 + 8, 0, 0, 64, 64, 10);
+    CHECK(dst[0 * 4 + 3] == 900);
+    CHECK(dst[3 * 4 + 0] == 1023);
+}

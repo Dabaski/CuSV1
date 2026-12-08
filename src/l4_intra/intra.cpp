@@ -387,6 +387,43 @@ void hbdDrZ1(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const st
     }
 }
 
+// svt_av1_highbd_dr_prediction_z2_c
+// (intra_prediction.c:2404-2435, verbatim; A2b). uint16 dst/above/left; all
+// eleven parameters are consumed, so the reference's vestigial (void)bd cast
+// (:2407) and its asserts (dx > 0, dy > 0) are dropped - named deviation, same
+// as the 8-bit twin and hbdDrZ1/hbdDrZ3. The reference's per-pixel shape
+// (y = r + 1, x = (c << 6) - y * dx recomputed per column) is kept verbatim;
+// it is algebraically equal to the landed incremental drZ2: base
+// ((c<<6) - (r+1)*dx) >> (6-ua) == c*(1<<ua) + ((-(r+1)*dx) >> (6-ua)), and
+// the shift's c*64*(1<<ua) term vanishes mod 64.
+void hbdDrZ2(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
+             const std::uint16_t* left, int upsampleAbove, int upsampleLeft, int dx, int dy, int bd) {
+    const int minBaseX  = -(1 << upsampleAbove);
+    const int fracBitsX = 6 - upsampleAbove;
+    const int fracBitsY = 6 - upsampleLeft;
+    for (int r = 0; r < bh; ++r, dst += stride) {
+        for (int c = 0; c < bw; ++c) {
+            int y    = r + 1;
+            int x    = (c << 6) - y * dx;
+            int base = x >> fracBitsX;
+            int val;
+            if (base >= minBaseX) {
+                const int shift = ((x * (1 << upsampleAbove)) & 0x3F) >> 1;
+                val            = above[base] * (32 - shift) + above[base + 1] * shift;
+                val            = roundPowerOfTwo(val, 5);
+            } else {
+                x      = c + 1;
+                y      = (r << 6) - x * dy;
+                base   = y >> fracBitsY;
+                const int shift = ((y * (1 << upsampleLeft)) & 0x3F) >> 1;
+                val               = left[base] * (32 - shift) + left[base + 1] * shift;
+                val               = roundPowerOfTwo(val, 5);
+            }
+            dst[c] = static_cast<std::uint16_t>(clipPixelHighbd(val, bd));
+        }
+    }
+}
+
 namespace {
 
 const std::uint8_t smWeightArrays[128] = {
