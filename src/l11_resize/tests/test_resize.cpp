@@ -963,3 +963,276 @@ TEST_CASE("RS3b-2 8-bit path resizes the Y plane and pads Y/Cb/Cr") {
     CHECK(gPaddingN == 1);
     CHECK(gPaddingCalls[0].buffer == dstY);
 }
+
+// ---------------------------------------------------------------------------
+// RS3b-3a: the HBD packed/cast path of svt_aom_resize_frame (resize.c:919-926
+// cast + :966-1015 HBD plane loop + :1066-1086 HBD padding16). is_packed=1
+// takes the :919-926 else-branch cast (no alloc/pack), so the HBD plane loop
+// consumes the (uint16_t*)src->y_buffer views directly via the l11-landed
+// hbdResizePlaneC/Horizontal (same layer; selected by src.height == dst.height
+// at :967-969, with the bd arg at :982/:996/:1010). The padding threads the l9
+// generatePadding16Bit seam. THE CR u_stride QUIRK (resize.c:1080-1085): the
+// HBD Cr padding passes dst->u_stride (NOT v_stride); this fixture sets
+// dst.uStride=4 != dst.vStride=6 so the quirk is observable - the Cr padding
+// must record stride 4, and "fixing" it to v_stride would record 6 and fail.
+// Range conditions pinned: the plane bound plane <= AOMMIN(num_planes,
+// MAX_PLANES-1) (:964), the buffer_enable_mask Y/Cb/Cr gates, and the chroma
+// (h+ss)>>ss / (w+ss)>>ss dims. The alloc/pack path (:897-918) lands RS3b-3b.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PaddingCall16 {
+    const std::uint16_t* buffer = nullptr;
+    std::uint32_t stride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t borderHorz = 0;
+    std::uint32_t borderVert = 0;
+};
+PaddingCall16 gPadding16Calls[4];
+int gPadding16N = 0;
+void resetPadding16() {
+    gPadding16N = 0;
+}
+// Stand-in for the l9 analysis::generatePadding16Bit seam; records args, never pads.
+void recordGeneratePadding16(std::uint16_t* buffer, std::uint32_t stride, std::uint32_t width, std::uint32_t height,
+                             std::uint32_t borderHorz, std::uint32_t borderVert) {
+    gPadding16Calls[gPadding16N++] = PaddingCall16{buffer, stride, width, height, borderHorz, borderVert};
+}
+
+} // namespace
+
+TEST_CASE("RS3b-3a cast-path HBD resizes planes and pads16 (Cr u_stride quirk)") {
+    // 4:2:0 downscale at bd=10: src 8x8 luma -> dst 4x4. src.height != dst.height,
+    // so the HBD plane loop selects hbdResizePlaneC (resize.c:967-969).
+    std::uint16_t srcY[8 * 16];
+    std::uint16_t srcU[4 * 8];
+    std::uint16_t srcV[4 * 8];
+    std::uint16_t dstY[4 * 8];
+    std::uint16_t dstU[2 * 4];
+    std::uint16_t dstV[2 * 6];
+    std::uint16_t oracleY[4 * 8];
+    std::uint16_t oracleU[2 * 4];
+    std::uint16_t oracleV[2 * 6];
+    for (int i = 0; i < 8 * 16; ++i) {
+        srcY[i] = static_cast<std::uint16_t>((i * 7) % 900);
+    }
+    for (int i = 0; i < 4 * 8; ++i) {
+        srcU[i] = static_cast<std::uint16_t>((i * 5) % 800);
+        srcV[i] = static_cast<std::uint16_t>((i * 11) % 850);
+    }
+    for (int i = 0; i < 4 * 8; ++i) {
+        dstY[i] = 0xABCD;
+    }
+    for (int i = 0; i < 2 * 4; ++i) {
+        dstU[i] = 0xABCD;
+    }
+    for (int i = 0; i < 2 * 6; ++i) {
+        dstV[i] = 0xABCD;
+    }
+
+    resize::ResizeFrameDesc src{};
+    src.yBuffer = reinterpret_cast<std::uint8_t*>(srcY);
+    src.uBuffer = reinterpret_cast<std::uint8_t*>(srcU);
+    src.vBuffer = reinterpret_cast<std::uint8_t*>(srcV);
+    src.yStride = 16;
+    src.uStride = 8;
+    src.vStride = 8;
+    src.width = 8;
+    src.height = 8;
+    src.border = 2;
+
+    resize::ResizeFrameDesc dst{};
+    dst.yBuffer = reinterpret_cast<std::uint8_t*>(dstY);
+    dst.uBuffer = reinterpret_cast<std::uint8_t*>(dstU);
+    dst.vBuffer = reinterpret_cast<std::uint8_t*>(dstV);
+    dst.yStride = 8;
+    dst.uStride = 4; // != vStride: makes the Cr u_stride quirk observable.
+    dst.vStride = 6;
+    dst.width = 4;
+    dst.height = 4;
+    dst.border = 1;
+
+    resize::ResizeFrameSeams seams{};
+    seams.generatePadding16Bit = &recordGeneratePadding16;
+
+    // Oracle: direct hbdResizePlaneC calls with the driver's args (bd=10).
+    resize::hbdResizePlaneC(srcY, 8, 8, 16, oracleY, 4, 4, 8, 10);
+    resize::hbdResizePlaneC(srcU, 4, 4, 8, oracleU, 2, 2, 4, 10);
+    resize::hbdResizePlaneC(srcV, 4, 4, 8, oracleV, 2, 2, 6, 10);
+
+    resetPadding16();
+    // (src, dst, bd=10, num_planes=3, ss_x=1, ss_y=1, is_packed=1, mask=7,
+    //  is_2bcompress=0, seams) - is_packed=1 -> the :919-926 cast path.
+    const bool result = resize::resizeFrame(src, dst, 10, 3, 1, 1, 1, 7, 0, seams);
+    CHECK(result == true);
+
+    // Plane loop: dstY/dstU/dstV match the oracles.
+    bool yMatches = true;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            if (dstY[r * 8 + c] != oracleY[r * 8 + c]) {
+                yMatches = false;
+            }
+        }
+    }
+    CHECK(yMatches);
+    bool uMatches = true;
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 2; ++c) {
+            if (dstU[r * 4 + c] != oracleU[r * 4 + c]) {
+                uMatches = false;
+            }
+        }
+    }
+    CHECK(uMatches);
+    bool vMatches = true;
+    for (int r = 0; r < 2; ++r) {
+        for (int c = 0; c < 2; ++c) {
+            if (dstV[r * 6 + c] != oracleV[r * 6 + c]) {
+                vMatches = false;
+            }
+        }
+    }
+    CHECK(vMatches);
+
+    // Padding16 seam: full mask -> Y, Cb, Cr (:1067/:1071/:1079).
+    CHECK(gPadding16N == 3);
+    // Y: (dst.yStride, dst.width, dst.height, dst.border, dst.border).
+    CHECK(gPadding16Calls[0].buffer == dstY);
+    CHECK(gPadding16Calls[0].stride == 8);
+    CHECK(gPadding16Calls[0].width == 4);
+    CHECK(gPadding16Calls[0].height == 4);
+    CHECK(gPadding16Calls[0].borderHorz == 1);
+    CHECK(gPadding16Calls[0].borderVert == 1);
+    // Cb: chroma dims (4+1)>>1 = 2; u_stride = 4.
+    CHECK(gPadding16Calls[1].buffer == dstU);
+    CHECK(gPadding16Calls[1].stride == 4);
+    CHECK(gPadding16Calls[1].width == 2);
+    CHECK(gPadding16Calls[1].height == 2);
+    CHECK(gPadding16Calls[1].borderHorz == 1);
+    CHECK(gPadding16Calls[1].borderVert == 1);
+    // Cr: THE QUIRK - resize.c:1080-1085 passes dst->u_stride (4), NOT
+    // dst->v_stride (6). stride must be 4; a "fix" to v_stride records 6.
+    CHECK(gPadding16Calls[2].buffer == dstV);
+    CHECK(gPadding16Calls[2].stride == 4);
+    CHECK(gPadding16Calls[2].width == 2);
+    CHECK(gPadding16Calls[2].height == 2);
+    CHECK(gPadding16Calls[2].borderHorz == 1);
+    CHECK(gPadding16Calls[2].borderVert == 1);
+
+    // Gating: Y-only mask (1) -> only the Y plane padded (:1067 gate).
+    resetPadding16();
+    resize::resizeFrame(src, dst, 10, 3, 1, 1, 1, 1, 0, seams);
+    CHECK(gPadding16N == 1);
+    CHECK(gPadding16Calls[0].buffer == dstY);
+}
+
+// ---------------------------------------------------------------------------
+// RS3b-3b: the HBD NON-packed path of svt_aom_resize_frame (resize.c:897-918
+// alloc + pack + start offsets, :1143-1155 unpack + free). is_packed=0 at bd>8
+// takes the :897 alloc branch: EB_MALLOC_ARRAY (-> new[]/delete[] deviation)
+// for the six highbd buffers, the non-2bcompress pack via the RS3a twin
+// packHighbdPic2d forwarding seams.pack2dSrc (:907), the border start offsets
+// (:909-918); then after the plane loop + padding the non-2bcompress unpack via
+// unpackHighbdPic2d forwarding seams.unpack2d (:1147) + EB_FREE (-> delete[])
+// (:1149-1154). The driver builds the twin's ResizePicDesc carrier from the
+// ResizeFrameDesc - the 6 bit-inc fields land here (RED = compile error on the
+// missing fields). Plane pointers are set to array base PLUS the exact border
+// offset the twin subtracts, so a correct driver records the base back (a wrong
+// offset is caught by the in8/innBit/out8/outn equality CHECKs). The 2bcompress
+// routing (:904-905/:1144-1145) lands RS3b-4.
+// ---------------------------------------------------------------------------
+TEST_CASE("RS3b-3b non-packed HBD packs and unpacks via the twin seams") {
+    std::uint8_t srcYArr[256], srcYBitArr[128];
+    std::uint8_t srcUArr[128], srcUBitArr[64];
+    std::uint8_t srcVArr[128], srcVBitArr[64];
+    std::uint8_t dstYArr[128], dstYBitArr[64];
+    std::uint8_t dstUArr[64], dstUBitArr[32];
+    std::uint8_t dstVArr[64], dstVBitArr[32];
+
+    resize::ResizeFrameDesc src{};
+    // src: 4x4 luma, yStride 8, border 2 (TwinPic dims). Y pack offset
+    // = border + yStride*border = 2 + 8*2 = 18; Y bit-inc offset = 2 + 2*2 = 6.
+    src.yBuffer = srcYArr + 18;
+    src.yStride = 8;
+    src.yBufferBitInc = srcYBitArr + 6;
+    src.yStrideBitInc = 2;
+    // U/V: offset = (border>>1) + stride*(border>>1) = 1 + 4 = 5; bit-inc 1 + 1 = 2.
+    src.uBuffer = srcUArr + 5;
+    src.uStride = 4;
+    src.uBufferBitInc = srcUBitArr + 2;
+    src.uStrideBitInc = 1;
+    src.vBuffer = srcVArr + 5;
+    src.vStride = 4;
+    src.vBufferBitInc = srcVBitArr + 2;
+    src.vStrideBitInc = 1;
+    src.width = 4;
+    src.height = 4;
+    src.border = 2;
+    src.lumaSize = 256;
+    src.chromaSize = 256;
+
+    resize::ResizeFrameDesc dst{};
+    // dst: 2x2 luma, yStride 4, border 1. Y unpack offset = 1 + 4*1 = 5;
+    // Y bit-inc offset = 1 + 1*1 = 2. Chroma border>>1 = 0 -> offset 0.
+    dst.yBuffer = dstYArr + 5;
+    dst.yStride = 4;
+    dst.yBufferBitInc = dstYBitArr + 2;
+    dst.yStrideBitInc = 1;
+    dst.uBuffer = dstUArr;
+    dst.uStride = 2;
+    dst.uBufferBitInc = dstUBitArr;
+    dst.uStrideBitInc = 1;
+    dst.vBuffer = dstVArr;
+    dst.vStride = 2;
+    dst.vBufferBitInc = dstVBitArr;
+    dst.vStrideBitInc = 1;
+    dst.width = 2;
+    dst.height = 2;
+    dst.border = 1;
+    dst.lumaSize = 256;
+    dst.chromaSize = 256;
+
+    resize::ResizeFrameSeams seams{};
+    seams.pack2dSrc = &recordPack2dSrc;
+    seams.unpack2d = &recordUnpack2d;
+    seams.generatePadding16Bit = &recordGeneratePadding16;
+
+    resetTwins();
+    resetPadding16();
+    // (src, dst, bd=10, num_planes=3, ss_x=1, ss_y=1, is_packed=0, mask=7,
+    //  is_2bcompress=0, seams) - is_packed=0 -> the :897 alloc branch.
+    const bool result = resize::resizeFrame(src, dst, 10, 3, 1, 1, 0, 7, 0, seams);
+    CHECK(result == true);
+
+    // Pack: the twin forwards 3 pack2dSrc calls (Y always, U/V when the dst
+    // highbd buffers are non-null - they are, all alloc'd).
+    CHECK(gPackN == 3);
+    // Y: width = y_stride quirk (:793) = 8; height = height + 2*border (:794) = 8.
+    CHECK(gPackCalls[0].width == 8);
+    CHECK(gPackCalls[0].height == 8);
+    CHECK(gPackCalls[0].outStride == 8);
+    CHECK(gPackCalls[0].in8 == srcYArr);   // border offset subtracted back to base
+    CHECK(gPackCalls[0].in8Stride == 8);
+    CHECK(gPackCalls[0].innBit == srcYBitArr);
+    CHECK(gPackCalls[0].innStride == 2);
+    CHECK(gPackCalls[0].out16 != nullptr); // the alloc'd src highbd buffer
+    // Cb: chroma dims (width+ss)>>ss = (8+1)>>1 = 4.
+    CHECK(gPackCalls[1].width == 4);
+    CHECK(gPackCalls[1].height == 4);
+    CHECK(gPackCalls[1].in8 == srcUArr);
+    CHECK(gPackCalls[1].innBit == srcUBitArr);
+
+    // Unpack: the twin forwards 3 unpack2d calls (Y/Cb/Cr).
+    CHECK(gUnpackN == 3);
+    CHECK(gUnpackCalls[0].width == 4); // dst width = y_stride quirk = 4
+    CHECK(gUnpackCalls[0].height == 4); // dst height + 2*border = 2 + 2 = 4
+    CHECK(gUnpackCalls[0].out8 == dstYArr); // border offset subtracted back to base
+    CHECK(gUnpackCalls[0].out8Stride == 4);
+    CHECK(gUnpackCalls[0].outn == dstYBitArr);
+    CHECK(gUnpackCalls[0].outnStride == 1);
+    CHECK(gUnpackCalls[0].in16 != nullptr); // the alloc'd dst highbd buffer
+    CHECK(gUnpackCalls[1].out8 == dstUArr);
+    CHECK(gUnpackCalls[1].outn == dstUBitArr);
+}

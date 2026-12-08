@@ -878,29 +878,126 @@ constexpr std::uint32_t kBufferEnableCb = 1u << 1;
 constexpr std::uint32_t kBufferEnableCr = 1u << 2;
 constexpr int kMaxPlanes = 3;
 
+// Builds the RS3a twins' ResizePicDesc carrier from the driver's ResizeFrameDesc
+// (RS3b-3b). The reference passes the EbPictureBufferDesc* straight to
+// pack_highbd_pic_2d / svt_aom_unpack_highbd_pic_2d (resize.c:907/:1147); the
+// landed twins take ResizePicDesc, so the driver builds that carrier here.
+// Field-exact: copies every field the twins consume (the six bit-inc fields are
+// read unconditionally at resize.c:797-798/:808-810/:820-822 pack and
+// :839-840/:850-852/:863-865 unpack). ResizePicDesc has no width - the twins
+// take width = y_stride (the :793/:832 quirk).
+ResizePicDesc toResizePicDesc(const ResizeFrameDesc& d) {
+    ResizePicDesc pic;
+    pic.yBuffer = d.yBuffer;
+    pic.uBuffer = d.uBuffer;
+    pic.vBuffer = d.vBuffer;
+    pic.yBufferBitInc = d.yBufferBitInc;
+    pic.uBufferBitInc = d.uBufferBitInc;
+    pic.vBufferBitInc = d.vBufferBitInc;
+    pic.yStride = d.yStride;
+    pic.uStride = d.uStride;
+    pic.vStride = d.vStride;
+    pic.yStrideBitInc = d.yStrideBitInc;
+    pic.uStrideBitInc = d.uStrideBitInc;
+    pic.vStrideBitInc = d.vStrideBitInc;
+    pic.height = d.height;
+    pic.border = d.border;
+    return pic;
+}
+
 } // namespace
 
 // svt_aom_resize_frame (resize.c:881-1159). RS3b-2: the 8-bit non-packed path.
-// The plane loop's 8-bit branch (resize.c:1016-1061) calls the l11-landed
-// resizePlaneC/resizePlaneHorizontal directly (same layer - the reference's
-// RTCD pointers svt_av1_resize_plane/_horizontal, aom_dsp_rtcd.h:968, resolve
-// to these C kernels), and the padding (resize.c:1087-1109) threads the l9
-// analysis::generatePadding seam (the AN10 overrule). The HBD branches
-// (resize.c:966-1015 plane loop, :1066-1086 padding incl. the Cr u_stride
-// quirk at :1080-1085) and the pack/unpack setup (:897-926, :1143-1155) land
-// in RS3b-3: the 8-bit plane loop consumes src.yBuffer directly (:1023-1031),
-// so the :919-926 cast feeds only the HBD loop and is not reachable here. The
-// reference always returns EB_ErrorNone (resize.c:1157), mapped to bool true.
-// The #if !CONFIG_ENABLE_RESIZE branch (resize.c:884-891) is named-dead -
-// resize is always enabled in this build. isPacked/is2bcompress stay unnamed
-// until the HBD slices consume them (the /WX C4100 pattern).
+// RS3b-3a: the HBD packed/cast path - the :919-926 cast (is_packed=1) + the
+// :966-1015 HBD plane loop (the l11-landed hbdResizePlaneC/Horizontal called
+// directly, same layer - the reference's RTCD pointers
+// svt_av1_highbd_resize_plane/_horizontal resolve to these - with the bd arg at
+// :982/:996/:1010) + the :1066-1086 HBD padding16 via the l9
+// generatePadding16Bit seam, preserving the Cr u_stride quirk (:1080-1085)
+// field-exactly. The plane loop's 8-bit branch (resize.c:1016-1061) calls the
+// l11-landed resizePlaneC/resizePlaneHorizontal directly (the reference's RTCD
+// pointers svt_av1_resize_plane/_horizontal, aom_dsp_rtcd.h:968, resolve to
+// these), and the 8-bit padding (resize.c:1087-1109) threads the l9
+// analysis::generatePadding seam (the AN10 overrule). The alloc + pack branch
+// (:897-918) and the unpack + free (:1143-1155) land RS3b-3b; the 2bcompress
+// routing lands RS3b-4. The reference always returns EB_ErrorNone (resize.c:
+// 1157), mapped to bool true. The #if !CONFIG_ENABLE_RESIZE branch (resize.c:
+// 884-891) is named-dead. isPacked is named (the :897 setup consumes it);
+// is2bcompress stays unnamed until RS3b-4 (the /WX C4100 pattern).
 bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int num_planes, std::uint32_t ssX,
-                 std::uint32_t ssY, std::uint8_t, std::uint32_t bufferEnableMask, std::uint8_t,
+                 std::uint32_t ssY, std::uint8_t isPacked, std::uint32_t bufferEnableMask, std::uint8_t,
                  const ResizeFrameSeams& seams) {
+    // HBD setup (resize.c:892-926). RS3b-3a: the cast path (else branch,
+    // :919-926) for is_packed=1; the alloc + pack branch (:897-918) lands
+    // RS3b-3b. The cast views y/u/v_buffer as uint16 1:1 (the reference's
+    // (uint16_t*)src->y_buffer at :920-925); the start pointers feed the HBD
+    // plane loop + padding below.
+    std::uint16_t* src_buffer_highbd[kMaxPlanes] = {nullptr};
+    std::uint16_t* dst_buffer_highbd[kMaxPlanes] = {nullptr};
+    std::uint16_t* src_buffer_highbd_start[kMaxPlanes] = {nullptr};
+    std::uint16_t* dst_buffer_highbd_start[kMaxPlanes] = {nullptr};
+    if (bd > 8 && !isPacked) {
+        // RS3b-3b: alloc (resize.c:898-903). EB_MALLOC_ARRAY -> new[] (the named
+        // deviation; EB_CALLOC/EB_MALLOC_ARRAY zeroing is not relied on here).
+        src_buffer_highbd[0] = new std::uint16_t[src.lumaSize];
+        src_buffer_highbd[1] = new std::uint16_t[src.chromaSize];
+        src_buffer_highbd[2] = new std::uint16_t[src.chromaSize];
+        dst_buffer_highbd[0] = new std::uint16_t[dst.lumaSize];
+        dst_buffer_highbd[1] = new std::uint16_t[dst.chromaSize];
+        dst_buffer_highbd[2] = new std::uint16_t[dst.chromaSize];
+        // Non-2bcompress pack via the RS3a twin (resize.c:907); the
+        // is_2bcompress routing (:904-905) lands RS3b-4.
+        ResizePicDesc srcPic = toResizePicDesc(src);
+        packHighbdPic2d(srcPic, src_buffer_highbd, ssX, ssY, seams.pack2dSrc);
+        // Start offsets (resize.c:909-918): Y = base + border*y_stride + border;
+        // chroma = base + (border>>ss_y)*stride + (border>>ss_x).
+        src_buffer_highbd_start[0] = src_buffer_highbd[0] + src.border * src.yStride + src.border;
+        src_buffer_highbd_start[1] = src_buffer_highbd[1] + (src.border >> ssY) * src.uStride + (src.border >> ssX);
+        src_buffer_highbd_start[2] = src_buffer_highbd[2] + (src.border >> ssY) * src.vStride + (src.border >> ssX);
+        dst_buffer_highbd_start[0] = dst_buffer_highbd[0] + dst.border * dst.yStride + dst.border;
+        dst_buffer_highbd_start[1] = dst_buffer_highbd[1] + (dst.border >> ssY) * dst.uStride + (dst.border >> ssX);
+        dst_buffer_highbd_start[2] = dst_buffer_highbd[2] + (dst.border >> ssY) * dst.vStride + (dst.border >> ssX);
+    } else {
+        src_buffer_highbd_start[0] = reinterpret_cast<std::uint16_t*>(src.yBuffer);
+        src_buffer_highbd_start[1] = reinterpret_cast<std::uint16_t*>(src.uBuffer);
+        src_buffer_highbd_start[2] = reinterpret_cast<std::uint16_t*>(src.vBuffer);
+        dst_buffer_highbd_start[0] = reinterpret_cast<std::uint16_t*>(dst.yBuffer);
+        dst_buffer_highbd_start[1] = reinterpret_cast<std::uint16_t*>(dst.uBuffer);
+        dst_buffer_highbd_start[2] = reinterpret_cast<std::uint16_t*>(dst.vBuffer);
+    }
+
     // Plane loop (resize.c:964): plane <= AOMMIN(num_planes, MAX_PLANES - 1).
     for (int plane = 0; plane <= std::min(num_planes, kMaxPlanes - 1); ++plane) {
         if (bd > 8) {
-            // HBD plane loop (resize.c:966-1015) - lands RS3b-3.
+            // HBD plane loop (resize.c:966-1015): the l11-landed
+            // hbdResizePlaneC/Horizontal directly (same layer), selected by
+            // src.height == dst.height (:967-969), with the bd arg (:982/:996/
+            // :1010). Gates: buffer_enable_mask + both start pointers non-null.
+            auto hbdResizePlaneFunc = (src.height == dst.height) ? hbdResizePlaneHorizontal : hbdResizePlaneC;
+            switch (plane) {
+            case 0:
+                if ((bufferEnableMask & kBufferEnableY) && src_buffer_highbd_start[0] && dst_buffer_highbd_start[0]) {
+                    hbdResizePlaneFunc(src_buffer_highbd_start[0], src.height, src.width, src.yStride,
+                                       dst_buffer_highbd_start[0], dst.height, dst.width, dst.yStride, bd);
+                }
+                break;
+            case 1:
+                if ((bufferEnableMask & kBufferEnableCb) && src_buffer_highbd_start[1] && dst_buffer_highbd_start[1]) {
+                    hbdResizePlaneFunc(src_buffer_highbd_start[1], (src.height + ssY) >> ssY, (src.width + ssX) >> ssX,
+                                       src.uStride, dst_buffer_highbd_start[1], (dst.height + ssY) >> ssY,
+                                       (dst.width + ssX) >> ssX, dst.uStride, bd);
+                }
+                break;
+            case 2:
+                if ((bufferEnableMask & kBufferEnableCr) && src_buffer_highbd_start[2] && dst_buffer_highbd_start[2]) {
+                    hbdResizePlaneFunc(src_buffer_highbd_start[2], (src.height + ssY) >> ssY, (src.width + ssX) >> ssX,
+                                       src.vStride, dst_buffer_highbd_start[2], (dst.height + ssY) >> ssY,
+                                       (dst.width + ssX) >> ssX, dst.vStride, bd);
+                }
+                break;
+            default:
+                break;
+            }
         } else {
             // 8-bit branch (resize.c:1016-1061); the func selection is per the
             // reference inside the else (:1019-1020).
@@ -934,8 +1031,21 @@ bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int n
     // unpack", :1064). The 8-bit Cr case uses dst.vStride (:1103); the u_stride
     // quirk is HBD-only (resize.c:1080-1085, RS3b-3).
     if (bd > 8) {
-        // HBD padding (resize.c:1066-1086) via seams.generatePadding16Bit -
-        // lands RS3b-3, preserving the Cr u_stride quirk field-exactly.
+        // HBD padding (resize.c:1066-1086) via the l9 generatePadding16Bit seam.
+        if ((bufferEnableMask & kBufferEnableY) && dst_buffer_highbd_start[0]) {
+            seams.generatePadding16Bit(dst_buffer_highbd_start[0], dst.yStride, dst.width, dst.height, dst.border,
+                                       dst.border);
+        }
+        if ((bufferEnableMask & kBufferEnableCb) && dst_buffer_highbd_start[1]) {
+            seams.generatePadding16Bit(dst_buffer_highbd_start[1], dst.uStride, (dst.width + ssX) >> ssX,
+                                       (dst.height + ssY) >> ssY, (dst.border + ssX) >> ssX, (dst.border + ssY) >> ssY);
+        }
+        if ((bufferEnableMask & kBufferEnableCr) && dst_buffer_highbd_start[2]) {
+            // Cr u_stride quirk (resize.c:1080-1085): the reference passes
+            // dst->u_stride here (NOT v_stride), preserved field-exactly.
+            seams.generatePadding16Bit(dst_buffer_highbd_start[2], dst.uStride, (dst.width + ssX) >> ssX,
+                                       (dst.height + ssY) >> ssY, (dst.border + ssX) >> ssX, (dst.border + ssY) >> ssY);
+        }
     } else {
         if ((bufferEnableMask & kBufferEnableY) && dst.yBuffer) {
             seams.generatePadding(dst.yBuffer, dst.yStride, dst.width, dst.height, dst.border, dst.border);
@@ -950,7 +1060,19 @@ bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int n
         }
     }
 
-    // The HBD unpack + free (resize.c:1143-1155) lands RS3b-3.
+    // HBD unpack + free (resize.c:1143-1155). RS3b-3b: non-2bcompress via the
+    // RS3a twin (unpack2d through seams.unpack2d); the is_2bcompress routing
+    // (:1144-1145) lands RS3b-4. EB_FREE -> delete[] (the named deviation).
+    if (bd > 8 && !isPacked) {
+        ResizePicDesc dstPic = toResizePicDesc(dst);
+        unpackHighbdPic2d(dst_buffer_highbd, dstPic, ssX, ssY, seams.unpack2d);
+        delete[] src_buffer_highbd[0];
+        delete[] src_buffer_highbd[1];
+        delete[] src_buffer_highbd[2];
+        delete[] dst_buffer_highbd[0];
+        delete[] dst_buffer_highbd[1];
+        delete[] dst_buffer_highbd[2];
+    }
     return true;
 }
 

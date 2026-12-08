@@ -131,14 +131,25 @@ void unpackHighbdPic2d(std::uint16_t* bufferHighbd[3], ResizePicDesc& pic, std::
 // pointers, strides, coded dims, border and the luma/chroma buffer sizes the
 // HBD pack path allocates (:898-903). The HBD non-packed path views y/u/v_buffer
 // as uint16 - resize.c:920-925 casts (uint16_t*)src->y_buffer - so the carrier
-// stores uint8* and the driver casts 1:1.
+// stores uint8* and the driver casts 1:1. RS3b-3b: the six bit-inc fields
+// (y/u/v_buffer_bit_inc + y/u/v_stride_bit_inc, picmgmt.h) land here so the
+// driver can build the RS3a twins' ResizePicDesc carrier - the twins consume
+// them unconditionally (resize.c:797-798/:808-810/:820-822 pack, :839-840/
+// :850-852/:863-865 unpack). Additive with defaults: the 8-bit RS3b-2 path and
+// the packed/cast RS3b-3a path never read them, so behavior is preserved.
 struct ResizeFrameDesc {
     std::uint8_t* yBuffer = nullptr;
     std::uint8_t* uBuffer = nullptr;
     std::uint8_t* vBuffer = nullptr;
+    std::uint8_t* yBufferBitInc = nullptr;
+    std::uint8_t* uBufferBitInc = nullptr;
+    std::uint8_t* vBufferBitInc = nullptr;
     std::uint32_t yStride = 0;
     std::uint32_t uStride = 0;
     std::uint32_t vStride = 0;
+    std::uint32_t yStrideBitInc = 0;
+    std::uint32_t uStrideBitInc = 0;
+    std::uint32_t vStrideBitInc = 0;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t border = 0;
