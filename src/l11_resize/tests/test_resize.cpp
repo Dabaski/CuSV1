@@ -833,3 +833,133 @@ TEST_CASE("RS3b-1 resizeFrame skeleton returns EB_ErrorNone") {
     const bool result = resize::resizeFrame(src, dst, 8, 1, 0, 0, 0, 0, 0, seams);
     CHECK(result == true);
 }
+
+// ---------------------------------------------------------------------------
+// RS3b-2: the 8-bit non-packed path of svt_aom_resize_frame (resize.c
+// :1016-1061 plane loop + :1087-1109 padding). The plane loop calls the
+// l11-landed resizePlaneC/resizePlaneHorizontal directly (same layer; selected
+// by src.height == dst.height at :1019); the padding threads the l9
+// generatePadding seam (the AN10 overrule). Range conditions pinned: the plane
+// bound plane <= AOMMIN(num_planes, MAX_PLANES-1) (:964, MAX_PLANES=3), the
+// buffer_enable_mask Y/Cb/Cr gates, and the chroma (h+ss)>>ss / (w+ss)>>ss
+// dims. The 8-bit Cr padding uses dst->v_stride (:1101-1107); the u_stride
+// quirk is HBD-only (resize.c:1080-1085, RS3b-3).
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PaddingCall {
+    const std::uint8_t* buffer = nullptr;
+    std::uint32_t stride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t borderHorz = 0;
+    std::uint32_t borderVert = 0;
+};
+PaddingCall gPaddingCalls[4];
+int gPaddingN = 0;
+void resetPadding() {
+    gPaddingN = 0;
+}
+// Stand-in for the l9 analysis::generatePadding seam; records args, never pads.
+void recordGeneratePadding(std::uint8_t* buffer, std::uint32_t stride, std::uint32_t width, std::uint32_t height,
+                           std::uint32_t borderHorz, std::uint32_t borderVert) {
+    gPaddingCalls[gPaddingN++] = PaddingCall{buffer, stride, width, height, borderHorz, borderVert};
+}
+
+} // namespace
+
+TEST_CASE("RS3b-2 8-bit path resizes the Y plane and pads Y/Cb/Cr") {
+    // 4:2:0 downscale: src 8x8 luma -> dst 4x4. src.height != dst.height, so
+    // the plane loop selects resizePlaneC (resize.c:1019-1020).
+    std::uint8_t srcY[8 * 16];
+    std::uint8_t srcU[4 * 8];
+    std::uint8_t srcV[4 * 8];
+    std::uint8_t dstY[4 * 8];
+    std::uint8_t dstU[2 * 4];
+    std::uint8_t dstV[2 * 4];
+    std::uint8_t oracleY[4 * 8];
+    for (int i = 0; i < 8 * 16; ++i) {
+        srcY[i] = static_cast<std::uint8_t>(i & 0xFF);
+    }
+    for (int i = 0; i < 4 * 8; ++i) {
+        srcU[i] = static_cast<std::uint8_t>(i + 1);
+        srcV[i] = static_cast<std::uint8_t>(i + 2);
+        dstY[i] = 0xAA;
+    }
+    for (int i = 0; i < 2 * 4; ++i) {
+        dstU[i] = 0xAA;
+        dstV[i] = 0xAA;
+    }
+
+    resize::ResizeFrameDesc src{};
+    src.yBuffer = srcY;
+    src.uBuffer = srcU;
+    src.vBuffer = srcV;
+    src.yStride = 16;
+    src.uStride = 8;
+    src.vStride = 8;
+    src.width = 8;
+    src.height = 8;
+    src.border = 2;
+
+    resize::ResizeFrameDesc dst{};
+    dst.yBuffer = dstY;
+    dst.uBuffer = dstU;
+    dst.vBuffer = dstV;
+    dst.yStride = 8;
+    dst.uStride = 4;
+    dst.vStride = 4;
+    dst.width = 4;
+    dst.height = 4;
+    dst.border = 1;
+
+    resize::ResizeFrameSeams seams{};
+    seams.generatePadding = &recordGeneratePadding;
+
+    // Oracle: the driver's Y plane loop must equal a direct resizePlaneC call
+    // with the same args (resize.c:1024-1031 passes src dims/stride -> dst).
+    resize::resizePlaneC(srcY, 8, 8, 16, oracleY, 4, 4, 8);
+
+    resetPadding();
+    const bool result = resize::resizeFrame(src, dst, 8, 3, 1, 1, 0, 7, 0, seams);
+    CHECK(result == true);
+
+    // Plane loop Y: dstY matches the oracle (4 rows x 4 cols at stride 8).
+    bool yMatches = true;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            if (dstY[r * 8 + c] != oracleY[r * 8 + c]) {
+                yMatches = false;
+            }
+        }
+    }
+    CHECK(yMatches);
+
+    // Padding seam: full mask -> Y, Cb, Cr (:1090/:1093/:1101).
+    CHECK(gPaddingN == 3);
+    CHECK(gPaddingCalls[0].buffer == dstY);
+    CHECK(gPaddingCalls[0].stride == 8);
+    CHECK(gPaddingCalls[0].width == 4);
+    CHECK(gPaddingCalls[0].height == 4);
+    CHECK(gPaddingCalls[0].borderHorz == 1);
+    CHECK(gPaddingCalls[0].borderVert == 1);
+    // Cb chroma dims: (dst.width+ss)>>ss = (4+1)>>1 = 2; (dst.border+ss)>>ss = 1.
+    CHECK(gPaddingCalls[1].buffer == dstU);
+    CHECK(gPaddingCalls[1].stride == 4);
+    CHECK(gPaddingCalls[1].width == 2);
+    CHECK(gPaddingCalls[1].height == 2);
+    CHECK(gPaddingCalls[1].borderHorz == 1);
+    CHECK(gPaddingCalls[1].borderVert == 1);
+    // Cr: chroma dims + v_stride (8-bit Cr is correct here; the u_stride quirk
+    // is HBD-only at resize.c:1080-1085, RS3b-3).
+    CHECK(gPaddingCalls[2].buffer == dstV);
+    CHECK(gPaddingCalls[2].stride == 4);
+    CHECK(gPaddingCalls[2].width == 2);
+    CHECK(gPaddingCalls[2].height == 2);
+
+    // Gating: Y-only mask (1) -> only the Y plane padded (:1090 gate).
+    resetPadding();
+    resize::resizeFrame(src, dst, 8, 3, 1, 1, 0, 1, 0, seams);
+    CHECK(gPaddingN == 1);
+    CHECK(gPaddingCalls[0].buffer == dstY);
+}
