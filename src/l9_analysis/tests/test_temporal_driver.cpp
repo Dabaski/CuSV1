@@ -2304,3 +2304,65 @@ TEST_CASE("l9 temporal tf32x32InterPrediction hbd descriptor and geometry tags")
     CHECK(c.picRef.yBuffer == reinterpret_cast<std::uint8_t*>(refY.data() + 16 + 70 * 16));
     CHECK(c.prediction.yBuffer == reinterpret_cast<std::uint8_t*>(fx.predY16.data()));
 }
+
+TEST_CASE("createMeContextAndPictureControl writes the six me_ctx field pairs at two geometries") {
+    using namespace analysis::temporal;
+    // 1:1 target: create_me_context_and_picture_control
+    // (temporal_filtering.c:205-259). NOT an allocator - pure field-init.
+    // The carrier fields thread the reference's me_context.h types verbatim:
+    // void* alt_ref_reference_ptr (:434), EbMeType me_type (:436, ME_MCTF = 1
+    // at :38), uint8_t hme_search_method (:388, FULL_SAD_SEARCH = 1,
+    // definitions.h:1806), uint8_t* b64_src_ptr/quarter/sixteenth
+    // (:359/:362/:364), uint32_t strides (:360/:363/:365 - the reference
+    // widens the descriptor's uint16_t y_stride on assignment). The
+    // pa_ref_pic_wrapper reads (:211-212 frame's alt-ref, :216-220 centre's
+    // three source buffers) stay with the caller; the #ifdef ARCH_X86_64
+    // _mm_prefetch block (:230-244) is a stateless cache hint - omitted as a
+    // named deviation, so input_picture_ptr_central's height (its only
+    // reader, :233-234) is not threaded.
+    std::uint8_t sentinel = 0;
+
+    // Geometry 1: blkRow = 1, blkCol = 2 -> origin (y, x) = (64, 128)
+    // (TF_BW/TF_BH = 64, temporal_filtering.h:23-24). Strides: input-central
+    // 80, padded 64, quarter 32 (ssX = 1, ssY = 2), sixteenth 16 - all
+    // distinct so a swapped or dropped shift/stride moves every offset.
+    std::uint8_t padded1[5300] = {};
+    std::uint8_t quarter1[1100] = {};
+    std::uint8_t sixteenth1[300] = {};
+    TfMeSetupCarrier c1{};
+    createMeContextAndPictureControl(c1, &sentinel, padded1, 64, quarter1, 32, sixteenth1, 16, 80, 1, 2, 1, 2);
+    CHECK(c1.altRefReferencePtr == (void*)&sentinel);  // :211-212
+    CHECK(c1.meType == 1);                             // :213 ME_MCTF
+    CHECK(c1.hmeSearchMethod == 1);                    // :229 FULL_SAD_SEARCH
+    // :226 bufferIndex = 64 * 80 + 128 = 5248.
+    CHECK(c1.b64SrcPtr == padded1 + 5248);
+    CHECK(c1.b64SrcStride == 64);  // :246
+    // :249 bufferIndex = (64 >> 2) * 32 + (128 >> 1) = 512 + 64 = 576.
+    CHECK(c1.quarterB64Buffer == quarter1 + 576);
+    CHECK(c1.quarterB64BufferStride == 32);  // :252
+    // :255 bufferIndex = (64 >> 2) * 16 + (128 >> 2) = 256 + 32 = 288.
+    CHECK(c1.sixteenthB64Buffer == sixteenth1 + 288);
+    CHECK(c1.sixteenthB64BufferStride == 16);  // :258
+
+    // Geometry 2: the discriminating band - blkRow = 3, blkCol = 5 ->
+    // origin (192, 320); ssX = 2, ssY = 1 (swapped vs geometry 1, so a
+    // shift swap cannot hide); strides input-central 128, padded 256,
+    // quarter 64, sixteenth 32.
+    std::uint8_t padded2[25000] = {};
+    std::uint8_t quarter2[6300] = {};
+    std::uint8_t sixteenth2[1700] = {};
+    TfMeSetupCarrier c2{};
+    createMeContextAndPictureControl(c2, &sentinel, padded2, 256, quarter2, 64, sixteenth2, 32, 128, 3, 5, 2, 1);
+    CHECK(c2.altRefReferencePtr == (void*)&sentinel);
+    CHECK(c2.meType == 1);
+    CHECK(c2.hmeSearchMethod == 1);
+    // :226 bufferIndex = 192 * 128 + 320 = 24896.
+    CHECK(c2.b64SrcPtr == padded2 + 24896);
+    CHECK(c2.b64SrcStride == 256);
+    // :249 bufferIndex = (192 >> 1) * 64 + (320 >> 2) = 6144 + 80 = 6224.
+    CHECK(c2.quarterB64Buffer == quarter2 + 6224);
+    CHECK(c2.quarterB64BufferStride == 64);
+    // :255 bufferIndex = (192 >> 2) * 32 + (320 >> 2) = 1536 + 80 = 1616.
+    CHECK(c2.sixteenthB64Buffer == sixteenth2 + 1616);
+    CHECK(c2.sixteenthB64BufferStride == 32);
+}

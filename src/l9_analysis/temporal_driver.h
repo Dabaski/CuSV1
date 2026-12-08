@@ -544,5 +544,38 @@ void applyFilteringBlockPlaneWise(TfCtx& ctx, int blockRow, int blockCol,
                                   const std::uint32_t* stridePred, int blockWidth, int blockHeight,
                                   std::uint32_t ssX, std::uint32_t ssY, std::uint32_t encoderBitDepth);
 
+// temporal_filtering.c:205-259: 1:1 port of
+// create_me_context_and_picture_control. NOT an allocator - pure field-init
+// writing the six me_ctx field pairs the parked ME step (:2915/:3394) needs
+// (carry-on-demand: no live consumer yet). The MotionEstimationContext
+// wrapper wall stays with the caller (the carrier IS the me_ctx window);
+// the pa_ref_pic_wrapper reads (:211-212 the frame's alt-ref, :216-220 the
+// centre's three source buffers) are resolved by the caller and threaded as
+// scalars/opaque pointers (the l9 precedent above: the pa_ref_pic_wrapper
+// wall stays with the caller). The #ifdef ARCH_X86_64 _mm_prefetch block
+// (:230-244) is a stateless cache hint with no observable effect - omitted,
+// named deviation (input_picture_ptr_central's height, its only reader at
+// :233-234, is therefore not threaded).
+struct TfMeSetupCarrier {
+    void* altRefReferencePtr = nullptr;       // me_ctx->alt_ref_reference_ptr (void*, me_context.h:434)
+    std::uint8_t meType = 0;                  // me_ctx->me_type (EbMeType, me_context.h:436); ME_MCTF = 1 (:38)
+    std::uint8_t hmeSearchMethod = 0;         // me_ctx->hme_search_method (uint8_t, me_context.h:388);
+                                              // FULL_SAD_SEARCH = 1 (definitions.h:1806)
+    std::uint8_t* b64SrcPtr = nullptr;        // me_ctx->b64_src_ptr (uint8_t*, me_context.h:359)
+    std::uint32_t b64SrcStride = 0;           // me_ctx->b64_src_stride (uint32_t, me_context.h:360)
+    std::uint8_t* quarterB64Buffer = nullptr; // me_context.h:362
+    std::uint32_t quarterB64BufferStride = 0; // me_context.h:363
+    std::uint8_t* sixteenthB64Buffer = nullptr;  // me_context.h:364
+    std::uint32_t sixteenthB64BufferStride = 0;  // me_context.h:365
+};
+
+void createMeContextAndPictureControl(TfMeSetupCarrier& meCtx, void* altRefReferencePtr,
+                                      std::uint8_t* paddedYBuffer, std::uint16_t paddedYStride,
+                                      std::uint8_t* quarterYBuffer, std::uint16_t quarterYStride,
+                                      std::uint8_t* sixteenthYBuffer, std::uint16_t sixteenthYStride,
+                                      std::uint16_t inputPicCentralYStride,
+                                      std::int32_t blkRow, std::int32_t blkCol,
+                                      std::uint32_t ssX, std::uint32_t ssY);
+
 }  // namespace temporal
 }  // namespace analysis

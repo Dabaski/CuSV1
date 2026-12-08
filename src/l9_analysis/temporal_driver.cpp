@@ -1958,5 +1958,48 @@ const std::uint32_t tab8x8[64] = {0,  1,  4,  5,  16, 17, 20, 21, 2,  3,  6,  7,
                                   32, 33, 36, 37, 48, 49, 52, 53, 34, 35, 38, 39, 50, 51, 54, 55,
                                   40, 41, 44, 45, 56, 57, 60, 61, 42, 43, 46, 47, 58, 59, 62, 63};
 
+// temporal_filtering.c:205-259. See the header for the wall treatment: the
+// MotionEstimationContext wrapper and the pa_ref_pic_wrapper reads stay with
+// the caller; the #ifdef ARCH_X86_64 _mm_prefetch block (:230-244) is
+// omitted as a named deviation (stateless hint, no observable effect).
+void createMeContextAndPictureControl(TfMeSetupCarrier& meCtx, void* altRefReferencePtr,
+                                      std::uint8_t* paddedYBuffer, std::uint16_t paddedYStride,
+                                      std::uint8_t* quarterYBuffer, std::uint16_t quarterYStride,
+                                      std::uint8_t* sixteenthYBuffer, std::uint16_t sixteenthYStride,
+                                      std::uint16_t inputPicCentralYStride,
+                                      std::int32_t blkRow, std::int32_t blkCol,
+                                      std::uint32_t ssX, std::uint32_t ssY) {
+    // :211-213 the alt-ref pointer + me_type = ME_MCTF (me_context.h:38).
+    meCtx.altRefReferencePtr = altRefReferencePtr;
+    meCtx.meType = 1 /* ME_MCTF */;
+
+    // :222-223 the 64x64 TF block origin (TF_BW/TF_BH = 64,
+    // temporal_filtering.h:23-24).
+    const std::uint32_t b64OriginX = (std::uint32_t)(blkCol * 64 /*TF_BW*/);
+    const std::uint32_t b64OriginY = (std::uint32_t)(blkRow * 64 /*TF_BH*/);
+
+    // :226 the SB index into the padded input. The reference computes in
+    // uint32 (the uint16_t y_stride promotes to int, then converts to
+    // unsigned) and assigns to int buffer_index; the conversion is made
+    // explicit for /WX. :229 hme_search_method = FULL_SAD_SEARCH
+    // (definitions.h:1806).
+    std::int32_t bufferIndex = (std::int32_t)(b64OriginY * inputPicCentralYStride + b64OriginX);
+    meCtx.hmeSearchMethod = 1 /* FULL_SAD_SEARCH */;
+    // :245-246 the padded source buffer. The uint16_t -> uint32_t stride
+    // widening matches the reference's assignment into me_context.h:360.
+    meCtx.b64SrcPtr = paddedYBuffer + bufferIndex;
+    meCtx.b64SrcStride = paddedYStride;
+
+    // :249-252 the quarter buffer (y >> ss_y, x >> ss_x).
+    bufferIndex = (std::int32_t)((b64OriginY >> ssY) * quarterYStride + (b64OriginX >> ssX));
+    meCtx.quarterB64Buffer = quarterYBuffer + bufferIndex;
+    meCtx.quarterB64BufferStride = quarterYStride;
+
+    // :255-258 the sixteenth buffer (>> 2, as the reference).
+    bufferIndex = (std::int32_t)((b64OriginY >> 2) * sixteenthYStride + (b64OriginX >> 2));
+    meCtx.sixteenthB64Buffer = sixteenthYBuffer + bufferIndex;
+    meCtx.sixteenthB64BufferStride = sixteenthYStride;
+}
+
 }  // namespace temporal
 }  // namespace analysis
