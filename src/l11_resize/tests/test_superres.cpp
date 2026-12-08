@@ -2,6 +2,7 @@
 #include <resize.h>
 #include <superres.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -896,4 +897,158 @@ TEST_CASE("dimensionsAreOk checks width only and ignores oheight") {
     resize::SuperresParams p16{16, 16, 16};
     CHECK(resize::dimensionsAreOk(16, 0, p16) == 1);  // 128 >= 128
     CHECK(resize::dimensionsAreOk(32, 0, p16) == 0);  // 128 >= 256 fails
+}
+
+// ---------------------------------------------------------------------------
+// SR4a-3 (W22/A11): validate_size_scales (resize.c:1944-1997). The reference
+// calls calculate_scaled_size_helper (super_res.c:51-70) directly at
+// resize.c:1967-1968, :1974-1975 and :1988-1989; l11 cannot link l10_filters
+// (the av1_core-only design at CMakeLists.txt:3), so the port threads the
+// helper as a function parameter - a NAMED signature deviation. The stand-in
+// below is a 1:1 port of super_res.c:51-70 (cited to those exact lines) and is
+// a TEST MOCK, not a production restatement. The production caller
+// (svt_aom_init_resize_picture, resize.c:2052) binds
+// l10_filters::super_res::calculateScaledSizeHelper; until then the seam is
+// unwired (expected, coverage-only).
+// ---------------------------------------------------------------------------
+namespace {
+
+// 1:1 port of calculate_scaled_size_helper (super_res.c:51-70). TEST MOCK for
+// the validateSizeScales callback seam - not production code. denom 8 is the
+// no-op (== SCALE_NUMERATOR); denom in [1,7] or [9,16] scales with the min-16
+// clamp (original < 16 keeps the original via the min_dim floor); denom 17 is
+// the 3/4 branch; denom > 17 is a no-op.
+void scaledSizeHelperStandIn(std::uint16_t* dim, std::uint8_t denom) {
+    if (denom != resize::kScaleNumerator && denom <= resize::kScaleDenominatorMax) {
+        const std::int32_t minDim = std::min<std::int32_t>(16, *dim);
+        *dim = (std::uint16_t)((*dim * (std::int32_t)resize::kScaleNumerator + denom / 2) / denom);
+        *dim = (std::uint16_t)std::max<std::int32_t>(*dim, minDim);
+    } else if (denom == resize::kScaleThreeQuater) {
+        *dim = (std::uint16_t)((3 + (*dim * 3)) >> 2);
+    }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// SR4a-3: the early return (dimensions_are_ok already true) and the B4 no-alter
+// branch (neither mode is RANDOM -> return 0). Hand-traced against resize.c:
+// :1946-1948 (early return before *resize_denom is written) and :1992-1995
+// (B4). DIVIDE_AND_ROUND(x, y) = ((x + (y >> 1)) / y) at resize.c:29.
+// ---------------------------------------------------------------------------
+TEST_CASE("validateSizeScales early-returns and returns 0 when neither scale is RANDOM") {
+    // Early return: dimensionsAreOk(64,64,{64,64,8}) = 64*8=512 >= 64*8/2=256
+    // -> 1, so the function returns 1 before *resize_denom is written; the
+    // sentinel 99 must survive untouched (resize.c:1946-1948).
+    {
+        resize::SuperresParams rsz{64, 64, 8};
+        std::uint8_t resizeDenom = 99;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_NONE, resize::SUPERRES_NONE, 64, 64, &rsz, &resizeDenom,
+            scaledSizeHelperStandIn);
+        CHECK(r == 1);
+        CHECK(resizeDenom == 99);
+        CHECK(rsz.encodingWidth == 64);
+        CHECK(rsz.encodingHeight == 64);
+        CHECK(rsz.superresDenom == 8);
+    }
+    // B4: dimensionsAreOk(128,128,{64,64,16}) = 64*8=512 >= 128*16/2=1024 -> 0,
+    // so no early return. *resize_denom = max(DIVIDE_AND_ROUND(128*8, 64),
+    // DIVIDE_AND_ROUND(128*8, 64)) = max((1024+32)/64, (1024+32)/64) = 16.
+    // Neither mode is RANDOM -> the else branch returns 0 (resize.c:1992-1995)
+    // with rsz unaltered.
+    {
+        resize::SuperresParams rsz{64, 64, 16};
+        std::uint8_t resizeDenom = 0;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_NONE, resize::SUPERRES_NONE, 128, 128, &rsz, &resizeDenom,
+            scaledSizeHelperStandIn);
+        CHECK(r == 0);
+        CHECK(resizeDenom == 16);
+        CHECK(rsz.encodingWidth == 64);
+        CHECK(rsz.encodingHeight == 64);
+        CHECK(rsz.superresDenom == 16);
+    }
+    // B4 variant: the branch conditions test only "== RESIZE_RANDOM" and
+    // "== SUPERRES_RANDOM", so RESIZE_DYNAMIC(3) + SUPERRES_QTHRESH(3) are
+    // also non-RANDOM and take the same no-alter path - pins the dichotomy
+    // beyond NONE/FIXED (the range-enumeration rule).
+    {
+        resize::SuperresParams rsz{64, 64, 16};
+        std::uint8_t resizeDenom = 0;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_DYNAMIC, resize::SUPERRES_QTHRESH, 128, 128, &rsz,
+            &resizeDenom, scaledSizeHelperStandIn);
+        CHECK(r == 0);
+        CHECK(resizeDenom == 16);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SR4a-3: the three RANDOM branches (B1/B2/B3) of the 2x2 mode matrix
+// (resize.c:1954-1991). Each vector is hand-traced; the helper stand-in above
+// is exercised through B2 and B3 (denom 14-16 scaling).
+// ---------------------------------------------------------------------------
+TEST_CASE("validateSizeScales adjusts scales through the helper seam in the RANDOM branches") {
+    // B1 (resize != RANDOM, superres == RANDOM, resize.c:1954-1961): only
+    // superres_denom is altered. dimensionsAreOk(128,128,{64,64,16}) = 0;
+    // *resize_denom = 16; superres_denom = (2*8*8)/16 = 8; then
+    // dimensionsAreOk(128,128,{64,64,8}) = 64*8=512 >= 128*8/2=512 -> 1, so
+    // the inner decrement guard is skipped and the function returns 1.
+    {
+        resize::SuperresParams rsz{64, 64, 16};
+        std::uint8_t resizeDenom = 0;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_FIXED, resize::SUPERRES_RANDOM, 128, 128, &rsz,
+            &resizeDenom, scaledSizeHelperStandIn);
+        CHECK(r == 1);
+        CHECK(resizeDenom == 16);         // B1 does not touch *resize_denom
+        CHECK(rsz.superresDenom == 8);   // (2*8*8)/16
+        CHECK(rsz.encodingWidth == 64);  // B1 does not touch the encoding dims
+        CHECK(rsz.encodingHeight == 64);
+    }
+    // B2 (resize == RANDOM, superres != RANDOM, resize.c:1962-1977):
+    // *resize_denom is recomputed from superres_denom, the encoding dims are
+    // reset to owidth/owidth and scaled through the helper.
+    // dimensionsAreOk(512,512,{128,128,8}) = 128*8=1024 >= 512*8/2=2048 -> 0.
+    // Initial *resize_denom = max((4096+64)/128, (4096+64)/128) = 32; then
+    // *resize_denom = (2*8*8)/8 = 16; helper(512, 16) = (512*8+8)/16 = 256
+    // (min_dim = min(16,512) = 16 does not bind); then
+    // dimensionsAreOk(512,512,{256,256,8}) = 256*8=2048 >= 2048 -> 1, so the
+    // inner decrement guard is skipped.
+    {
+        resize::SuperresParams rsz{128, 128, 8};
+        std::uint8_t resizeDenom = 0;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_RANDOM, resize::SUPERRES_FIXED, 512, 512, &rsz,
+            &resizeDenom, scaledSizeHelperStandIn);
+        CHECK(r == 1);
+        CHECK(resizeDenom == 16);
+        CHECK(rsz.encodingWidth == 256);
+        CHECK(rsz.encodingHeight == 256);
+        CHECK(rsz.superresDenom == 8);  // B2 does not touch superres_denom
+    }
+    // B3 (both RANDOM, resize.c:1978-1991): the do/while decrements the larger
+    // denom and re-scales the encoding dims through the helper until
+    // dimensions_are_ok holds or both denoms floor at SCALE_NUMERATOR.
+    // dimensionsAreOk(64,64,{33,33,9}) = 33*8=264 >= 64*9/2=288 -> 0.
+    // Initial *resize_denom = max((512+16)/33, (512+16)/33) = 16.
+    // iter1: 16 > 9 -> *resize_denom = 15; enc reset to 64; helper(64,15) =
+    //        (512+7)/15 = 34; dimensionsAreOk(64,64,{34,34,9}) = 272 >= 288
+    //        -> 0 and (15 > 8 || 9 > 8) -> loop.
+    // iter2: 15 > 9 -> *resize_denom = 14; enc reset to 64; helper(64,14) =
+    //        (512+7)/14 = 37; dimensionsAreOk(64,64,{37,37,9}) = 296 >= 288
+    //        -> 1, exit.
+    {
+        resize::SuperresParams rsz{33, 33, 9};
+        std::uint8_t resizeDenom = 0;
+        const std::int32_t r = resize::validateSizeScales(
+            resize::RESIZE_RANDOM, resize::SUPERRES_RANDOM, 64, 64, &rsz,
+            &resizeDenom, scaledSizeHelperStandIn);
+        CHECK(r == 1);
+        CHECK(resizeDenom == 14);
+        CHECK(rsz.encodingWidth == 37);
+        CHECK(rsz.encodingHeight == 37);
+        CHECK(rsz.superresDenom == 9);  // B3 decremented *resize_denom twice
+    }
 }

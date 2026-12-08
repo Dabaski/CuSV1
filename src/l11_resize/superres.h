@@ -184,4 +184,25 @@ std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::i
 // dimensionIsOk(owidth, rsz.encodingWidth, rsz.superresDenom).
 std::int32_t dimensionsAreOk(std::int32_t owidth, std::int32_t oheight, const SuperresParams& rsz);
 
+// SR4a-3: the scaled-size helper seam. The reference calls
+// calculate_scaled_size_helper (super_res.c:51-70) directly at resize.c:1967-
+// 1968, :1974-1975 and :1988-1989; l11 cannot link l10_filters (the
+// av1_core-only design at CMakeLists.txt:3), so validate_size_scales threads
+// the helper as a function parameter - a NAMED signature deviation. The
+// production caller (svt_aom_init_resize_picture, resize.c:2052) binds
+// l10_filters::super_res::calculateScaledSizeHelper (landed on master 234bdfa);
+// until then the seam is unwired (expected, coverage-only).
+using ScaledSizeHelperFn = void (*)(std::uint16_t*, std::uint8_t);
+
+// SR4a-3: validate_size_scales (resize.c:1944-1997). Verifies (and if needed
+// coerces) the resize/superres scales so dimensions_are_ok holds. rsz is
+// mutable (the reference writes encoding_width/encoding_height/
+// superres_denom); resizeDenom is the out-scaled-size. dimensionsAreOk is a
+// same-layer l11 call (SR4a-2) and is invoked directly; only the cross-layer
+// calculate_scaled_size_helper crosses the seam.
+std::int32_t validateSizeScales(ResizeMode resizeMode, SuperresMode superresMode,
+                                std::int32_t owidth, std::int32_t oheight,
+                                SuperresParams* rsz, std::uint8_t* resizeDenom,
+                                ScaledSizeHelperFn calcScaledSize);
+
 } // namespace resize

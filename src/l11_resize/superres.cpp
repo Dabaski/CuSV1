@@ -4,6 +4,7 @@
 
 #include <superres.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cospi_tables.inc>
 
@@ -630,6 +631,82 @@ std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::i
 std::int32_t dimensionsAreOk(std::int32_t owidth, std::int32_t oheight, const SuperresParams& rsz) {
     (void)oheight;
     return dimensionIsOk(owidth, rsz.encodingWidth, rsz.superresDenom);
+}
+
+namespace {
+
+// DIVIDE_AND_ROUND (resize.c:29), verbatim: (((x) + ((y) >> 1)) / (y)).
+std::int32_t divideAndRound(std::int32_t x, std::int32_t y) {
+    return (x + (y >> 1)) / y;
+}
+
+}  // namespace
+
+// 1:1 port of validate_size_scales (resize.c:1944-1997). NAMED signature
+// deviation: the reference calls calculate_scaled_size_helper (super_res.c:51-
+// 70) directly at resize.c:1967-1968, :1974-1975 and :1988-1989; l11 cannot
+// link l10_filters (the av1_core-only design at CMakeLists.txt:3), so the
+// helper is threaded as the calcScaledSize function parameter (the seam). The
+// production caller (svt_aom_init_resize_picture, resize.c:2052) binds
+// l10_filters::super_res::calculateScaledSizeHelper. dimensionsAreOk is a
+// same-layer l11 call (SR4a-2) and is invoked directly.
+std::int32_t validateSizeScales(ResizeMode resizeMode, SuperresMode superresMode,
+                                std::int32_t owidth, std::int32_t oheight,
+                                SuperresParams* rsz, std::uint8_t* resizeDenom,
+                                ScaledSizeHelperFn calcScaledSize) {
+    if (dimensionsAreOk(owidth, oheight, *rsz)) {  // Nothing to do.
+        return 1;
+    }
+
+    // Calculate current resize scale.
+    *resizeDenom = (std::uint8_t)std::max(
+        divideAndRound(owidth * (std::int32_t)kScaleNumerator, (std::int32_t)rsz->encodingWidth),
+        divideAndRound(oheight * (std::int32_t)kScaleNumerator, (std::int32_t)rsz->encodingHeight));
+
+    if (resizeMode != RESIZE_RANDOM && superresMode == SUPERRES_RANDOM) {
+        // Alter superres scale as needed to enforce conformity.
+        rsz->superresDenom =
+            (std::uint8_t)((2 * (std::int32_t)kScaleNumerator * (std::int32_t)kScaleNumerator) / *resizeDenom);
+        if (!dimensionsAreOk(owidth, oheight, *rsz)) {
+            if (rsz->superresDenom > kScaleNumerator) {
+                --rsz->superresDenom;
+            }
+        }
+    } else if (resizeMode == RESIZE_RANDOM && superresMode != SUPERRES_RANDOM) {
+        // Alter resize scale as needed to enforce conformity.
+        *resizeDenom =
+            (std::uint8_t)((2 * (std::int32_t)kScaleNumerator * (std::int32_t)kScaleNumerator) / rsz->superresDenom);
+        rsz->encodingWidth = (std::uint16_t)owidth;
+        rsz->encodingHeight = (std::uint16_t)oheight;
+        calcScaledSize(&rsz->encodingWidth, *resizeDenom);
+        calcScaledSize(&rsz->encodingHeight, *resizeDenom);
+        if (!dimensionsAreOk(owidth, oheight, *rsz)) {
+            if (*resizeDenom > kScaleNumerator) {
+                --(*resizeDenom);
+                rsz->encodingWidth = (std::uint16_t)owidth;
+                rsz->encodingHeight = (std::uint16_t)oheight;
+                calcScaledSize(&rsz->encodingWidth, *resizeDenom);
+                calcScaledSize(&rsz->encodingHeight, *resizeDenom);
+            }
+        }
+    } else if (resizeMode == RESIZE_RANDOM && superresMode == SUPERRES_RANDOM) {
+        // Alter both resize and superres scales as needed to enforce conformity.
+        do {
+            if (*resizeDenom > rsz->superresDenom) {
+                --(*resizeDenom);
+            } else {
+                --rsz->superresDenom;
+            }
+            rsz->encodingWidth = (std::uint16_t)owidth;
+            rsz->encodingHeight = (std::uint16_t)oheight;
+            calcScaledSize(&rsz->encodingWidth, *resizeDenom);
+            calcScaledSize(&rsz->encodingHeight, *resizeDenom);
+        } while (!dimensionsAreOk(owidth, oheight, *rsz) &&
+                 (*resizeDenom > kScaleNumerator || rsz->superresDenom > kScaleNumerator));
+    } else {  // We are allowed to alter neither resize scale nor superres scale.
+        return 0;
+    }
+    return dimensionsAreOk(owidth, oheight, *rsz);
 }
 
 } // namespace resize
