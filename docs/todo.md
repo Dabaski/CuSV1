@@ -2931,6 +2931,41 @@ A0. SLICE-LEVEL STATE (the live register)
 |    (5) DEFERRED SCOPE RULINGS: the A2 build_intra_predictors_high hbd twin (~208 nb) + the A5 Tier-2
 |    emission-dead cluster (~450 nb) need scope rulings before porting. Denominator unchanged (157,718; the
 |    Phase-2 ruler change is post-W28).
+|  - [x] **W22/A11 wave close (2026-12-08): the 21-slice content-analysis wave charges +754 nb (A11 0.72747 -> 0.79016, covered 8,750 -> 9,504); total 98,147 -> 98,901 (62.7%)**.
+|    The W22/A11 wave ported the content-analysis + temporal-filtering surface across 21 slices, all landed on
+|    master 2026-12-08 after the branch point d79cbb1. None was in the 8,750 baseline (A11F campaign close
+|    2026-11-14): the A11 rationale ended at A11F and SR4b's own landing message recorded A11 = 8,750 at
+|    16:39, so the whole wave sat uncharged until this close. All 21 hashes ancestry-verified as ancestors of
+|    master HEAD before charging.
+|    (1) PHASE 1 (586 nb, 12 slices): PA1+PA2 the pic_analysis_results ctor pair + down_sample_chroma (43 nb),
+|    NM1a-d the AomDenoiseAndModel ctor/dctor + ResolutionRange ladder + realloc + unpack_2d_pic +
+|    denoise_and_model_run + pack2dPic seam (148 nb), PA3a apply_film_grain_table (11 nb), PA3b
+|    apply_denoise_2d + denoise_estimate_film_grain (34 nb), RS3a the highbd pack/unpack twins of
+|    svt_aom_resize_frame (74 nb, resolving AN21's named pack/unpack_highbd park), RS3b-1..4 the resizeFrame
+|    driver (276 nb).
+|    (2) PHASE 2 (168 nb, 9 slices): SR4a-1/2/3 the resize dimension predicates (8 nb; SR4a-3 = 0 by its
+|    recorded zero-coverage statement - its calculateScaledSizeHelper span charges A8/W23), SR4b
+|    calculate_next_resize_scale (48 nb), SR6a the two width-match predicates + the superres.h comment repair
+|    (27 nb), ME1 create_me_context_and_picture_control (47 nb, carry-on-demand shallow carrier), NM2 the
+|    ditherAndQuantizeHighbd instantiation (1 nb), NM3 extractArRowHighbd + the addBlockObservations highbd
+|    ternary (26 nb), NM4 the wiener highbd dither branch (11 nb incremental).
+|    (3) JUDGE NOTES - TWO BORDERLINE RECONCILIATIONS. ME1 was recorded at landing as +55 nb, but the span
+|    temporal_filtering.c:205-259 measures 55 total / 47 non-blank; the metric counts non-blank lines, so the
+|    recorded charge was total-line-based and the metric-consistent charge is 47. NM4's span noise_model.c:2109-
+|    2131 is 23 nb, split highbd arm :2109-2119 (11 nb) / lowbd arm :2120-2131 (12 nb); the lowbd call was
+|    already landed + charged at A11F (the wienerDenoise2d driver), so NM4's increment is the highbd arm only
+|    = 11 nb (no double-charge). Together they take W22 from the manifest's 774 to 754.
+|    (4) THE LEDGER CLOSES. Baseline 8,750/12,028 (gap 3,278 arithmetic). W22 landed 754 -> covered 9,504,
+|    remaining named-park gap 2,524. A11 0.72747 -> 0.79016; round(12028 * 0.79016) = 9,504 exactly.
+|    (5) THE REMAINING A11 SURFACE IS ALL NAMED-PARK: the resize SR4c/SR4d/SR5a/SR5b-d/SR6b wiring; the
+|    temporal ME step + init_temporal_filtering alloc + savedPic ctor walls + the DEBUG_SCALING dead block;
+|    the pic_analysis ctx ctor-dtor + PA4 kernel; the fft pair (HOLD, 278 nb); the GET_BLOCK_MEAN/GET_NOISE_VAR
+|    highbd instantiation remainders; small residuals. No GO issued for any.
+|    (6) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean (91,116 B, 0 non-ASCII bytes, no
+|    pipes), TOTAL 98,901 / 157,718 = 62.7%; WIRED SHARE 37.9% (37,461 / 98,901 - numerator unchanged, A11 is
+|    WIRED=0). Denominator unchanged (157,718; the four *_rtcd.* files stay excluded; the Phase-2 ruler change
+|    to 149,812 is post-W28). This is a docs/coverage-only commit; no src/ is touched, so the suite state is
+|    unchanged from the NM4 verification (ctest 19/19 @ 298.58 s, GATE diff 0).
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
