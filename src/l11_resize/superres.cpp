@@ -615,4 +615,12 @@ void calcSuperresParams(SuperresPcsCarrier* pcs, const SuperresCfgCarrier& cfg,
     }
 }
 
+// 1:1 port of dimension_is_ok (resize.c:1930-1932): the innermost pure
+// predicate of the validate_size_scales chain. The integer left-to-right
+// arithmetic is preserved exactly - (resized * SCALE_NUMERATOR) compared
+// against (orig * denom) / 2 with truncating division. SCALE_NUMERATOR = 8.
+std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::int32_t denom) {
+    return (resizedDim * kScaleNumerator >= origDim * denom / 2) ? 1 : 0;
+}
+
 } // namespace resize

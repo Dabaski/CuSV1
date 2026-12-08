@@ -171,4 +171,11 @@ std::uint8_t getSuperresDenomForQindex(const SuperresPcsCarrier* pcs, const Supe
 void calcSuperresParams(SuperresPcsCarrier* pcs, const SuperresCfgCarrier& cfg,
                         SuperresOutCarrier* sprParams, std::uint32_t* seed);
 
+// SR4a-1: dimension_is_ok (resize.c:1930-1932) - the innermost pure predicate
+// of the validate_size_scales chain. Returns
+// (resizedDim * SCALE_NUMERATOR >= origDim * denom / 2), integer
+// left-to-right (multiply, then truncating divide). SCALE_NUMERATOR = 8
+// (kScaleNumerator).
+std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::int32_t denom);
+
 } // namespace resize

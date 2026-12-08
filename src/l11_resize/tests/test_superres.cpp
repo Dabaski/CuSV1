@@ -848,3 +848,27 @@ TEST_CASE("calcSuperresParams AUTO_ALL fills the whole denom array for KF and AR
     resize::calcSuperresParams(&pcs, cfg, &out3, nullptr);
     CHECK(pcs.superresTotalRecodeLoop == 0);
 }
+
+// ---------------------------------------------------------------------------
+// SR4a-1 (W22/A11): dimension_is_ok (resize.c:1930-1932) - the innermost pure
+// predicate of the validate_size_scales chain. Returns
+// (resized_dim * SCALE_NUMERATOR >= orig_dim * denom / 2) with integer,
+// left-to-right arithmetic (multiply, then truncating divide). SCALE_NUMERATOR
+// = 8 (kScaleNumerator). The (17,1,1) case pins the truncating floor (17/2 ->
+// 8, where a real 8.5 or a ceiling would fail 8 >= thresh); the (17,3,3) case
+// pins the left-to-right precedence ((17*3)/2 = 25, where orig*(denom/2) = 17
+// would wrongly pass 24 >= 17).
+// ---------------------------------------------------------------------------
+TEST_CASE("dimensionIsOk enumerates the resized*8 >= orig*denom/2 boundary") {
+    // Equality boundary: resized*8 == orig*denom/2 -> true (>=).
+    CHECK(resize::dimensionIsOk(16, 8, 8) == 1);  // 64 >= 16*8/2 = 64
+    CHECK(resize::dimensionIsOk(2, 1, 8) == 1);   // 8 >= 2*8/2 = 8
+    // Above the boundary -> true.
+    CHECK(resize::dimensionIsOk(8, 8, 8) == 1);   // 64 >= 32
+    // Below the boundary -> false.
+    CHECK(resize::dimensionIsOk(32, 8, 8) == 0);  // 64 >= 128 fails
+    // Truncating floor: orig*denom odd floors (17/2 -> 8, not 8.5).
+    CHECK(resize::dimensionIsOk(17, 1, 1) == 1);  // 8 >= 8 (floor)
+    // Left-to-right precedence: (orig*denom)/2, not orig*(denom/2).
+    CHECK(resize::dimensionIsOk(17, 3, 3) == 0);  // 24 >= 25 fails
+}
