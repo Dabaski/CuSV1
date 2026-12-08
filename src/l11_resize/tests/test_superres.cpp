@@ -872,3 +872,28 @@ TEST_CASE("dimensionIsOk enumerates the resized*8 >= orig*denom/2 boundary") {
     // Left-to-right precedence: (orig*denom)/2, not orig*(denom/2).
     CHECK(resize::dimensionIsOk(17, 3, 3) == 0);  // 24 >= 25 fails
 }
+
+// ---------------------------------------------------------------------------
+// SR4a-2 (W22/A11): dimensions_are_ok (resize.c:1936-1940) - consumes
+// dimension_is_ok (SR4a-1). Width-only check ("Only need to check the width,
+// as scaling is horizontal only", resize.c:1937): oheight is ignored via the
+// reference's own (void)oheight, and the result is
+// dimension_is_ok(owidth, rsz->encoding_width, rsz->superres_denom).
+// ---------------------------------------------------------------------------
+TEST_CASE("dimensionsAreOk checks width only and ignores oheight") {
+    // encodingWidth=8, superresDenom=8: 8*8=64 >= owidth*8/2 = owidth*4.
+    resize::SuperresParams p8{8, 8, 8};
+    // Above the width threshold -> 1.
+    CHECK(resize::dimensionsAreOk(8, 0, p8) == 1);
+    // Equality boundary: owidth=16 -> 64 >= 64 -> 1.
+    CHECK(resize::dimensionsAreOk(16, 0, p8) == 1);
+    // Below: owidth=17 -> 64 >= 68 fails -> 0.
+    CHECK(resize::dimensionsAreOk(17, 0, p8) == 0);
+    // oheight is ignored: any oheight gives the same result.
+    CHECK(resize::dimensionsAreOk(8, 500, p8) == 1);
+    CHECK(resize::dimensionsAreOk(17, 500, p8) == 0);
+    // encodingWidth=16, superresDenom=16: 16*8=128 >= owidth*16/2 = owidth*8.
+    resize::SuperresParams p16{16, 16, 16};
+    CHECK(resize::dimensionsAreOk(16, 0, p16) == 1);  // 128 >= 128
+    CHECK(resize::dimensionsAreOk(32, 0, p16) == 0);  // 128 >= 256 fails
+}

@@ -623,4 +623,13 @@ std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::i
     return (resizedDim * kScaleNumerator >= origDim * denom / 2) ? 1 : 0;
 }
 
+// 1:1 port of dimensions_are_ok (resize.c:1936-1940): the width-only check
+// that consumes dimension_is_ok. The reference ignores oheight ("Only need to
+// check the width, as scaling is horizontal only") via its own (void)oheight;
+// the port keeps that faithful ignore.
+std::int32_t dimensionsAreOk(std::int32_t owidth, std::int32_t oheight, const SuperresParams& rsz) {
+    (void)oheight;
+    return dimensionIsOk(owidth, rsz.encodingWidth, rsz.superresDenom);
+}
+
 } // namespace resize

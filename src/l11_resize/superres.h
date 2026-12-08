@@ -178,4 +178,10 @@ void calcSuperresParams(SuperresPcsCarrier* pcs, const SuperresCfgCarrier& cfg,
 // (kScaleNumerator).
 std::int32_t dimensionIsOk(std::int32_t origDim, std::int32_t resizedDim, std::int32_t denom);
 
+// SR4a-2: dimensions_are_ok (resize.c:1936-1940) - the width-only check that
+// consumes dimension_is_ok. oheight is ignored ("Only need to check the
+// width, as scaling is horizontal only", resize.c:1937); returns
+// dimensionIsOk(owidth, rsz.encodingWidth, rsz.superresDenom).
+std::int32_t dimensionsAreOk(std::int32_t owidth, std::int32_t oheight, const SuperresParams& rsz);
+
 } // namespace resize
