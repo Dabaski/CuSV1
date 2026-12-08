@@ -164,7 +164,8 @@ std::uint8_t getSuperresDenomForQindex(const SuperresPcsCarrier* pcs, const Supe
 
 // calc_superres_params (resize.c:1329-:1417). The static seed (34567,
 // resize.c:1334) is threaded as an explicit caller-owned cell (named
-// deviation); seed == nullptr skips the SUPERRES_RANDOM band. The
+// deviation); seed == nullptr falls back to a function-local static holding
+// the reference's value (superres.cpp:532-535). The
 // recode-loop counts and the denom array are written into the pcs carrier
 // (the reference writes pcs->superres_total_recode_loop /
 // superres_recode_loop / superres_denom_array).
@@ -228,5 +229,42 @@ struct ResizeScaleCarrier {
 };
 
 std::uint8_t calculateNextResizeScale(const ResizeScaleCarrier& in, std::uint32_t* seed);
+
+// SR6a: the caller-owned downscaled-reference slot arrays. The reference
+// members are EbPictureBufferDesc*[NUM_SR_SCALES + 1][NUM_RESIZE_SCALES + 1]
+// (reference_object.h:24 rec, :78-80 source trio; definitions.h:1433-1434:
+// NUM_SR_SCALES 8, NUM_RESIZE_SCALES 9 - the resize index 9 is the 3/4
+// dynamic scale, getDenomIdx(17) = 9). Opaque void* slots: the port reads
+// slots and swaps pointers, never desc fields (the CALLER-PROVIDED
+// contract, the l9 temporal_driver.h:421-429 precedent).
+using ScaledRefSlots = void* (*)[10];
+
+// SR6a: svt_aom_use_scaled_rec_refs_if_needed (resize.c:1822-1834) - the
+// open-loop rec-ref width-match swap: when the ref and input widths differ
+// (:1824), swap *ref_pic to the caller array slot
+// [getDenomIdx(superresDenom)][getDenomIdx(resizeDenom)] (:1825-1830). The
+// pcs/ppcs walls thread as the two denom scalars; the desc widths thread as
+// uint16 scalars (the reference field is uint16_t, pic_buffer_desc.h:95).
+// hbd_md is UNUSED in the reference (:1827) - threaded + (void). The NULL
+// assert (:1829) ports as a plain assert; the trailing width assert (:1833)
+// is dead under NDEBUG and cannot read the swapped desc's width through the
+// opaque contract - omitted, named deviation.
+void useScaledRecRefsIfNeeded(std::uint16_t refPicWidth, std::uint16_t inputPicWidth,
+                              std::uint8_t superresDenom, std::uint8_t resizeDenom,
+                              void** refPic, ScaledRefSlots downscaledReferencePicture,
+                              std::uint8_t hbdMd);
+
+// SR6a: svt_aom_use_scaled_source_refs_if_needed (resize.c:1841-1856) - the
+// source (input) mirror: the same width-match gate (:1845), then the trio
+// swap (full / quarter / sixteenth, :1851-1853) from the three caller-owned
+// EbPaReferenceObject arrays. The NULL assert checks the padded slot only
+// (:1849) - faithful. No hbd_md parameter (the reference has none here).
+// The trailing width assert (:1855) is omitted, same named deviation.
+void useScaledSourceRefsIfNeeded(std::uint16_t refPicWidth, std::uint16_t inputPicWidth,
+                                 std::uint8_t superresDenom, std::uint8_t resizeDenom,
+                                 void** refPic, void** quarterRefPic, void** sixteenthRefPic,
+                                 ScaledRefSlots downscaledInputPaddedPicture,
+                                 ScaledRefSlots downscaledQuarterDownsampledPicture,
+                                 ScaledRefSlots downscaledSixteenthDownsampledPicture);
 
 } // namespace resize

@@ -1163,3 +1163,103 @@ TEST_CASE("calculateNextResizeScale reads the pending denom and the resize_evt t
     CHECK(resize::calculateNextResizeScale(in, &seed) == 8);
     CHECK(seed == 56789);
 }
+
+// ---------------------------------------------------------------------------
+// SR6a: svt_aom_use_scaled_rec_refs_if_needed (resize.c:1822-1834) +
+// svt_aom_use_scaled_source_refs_if_needed (resize.c:1841-1856) - the
+// width-match pointer swaps over the caller-owned slot arrays. The arrays
+// are EbPictureBufferDesc*[NUM_SR_SCALES + 1][NUM_RESIZE_SCALES + 1] =
+// [9][10] (reference_object.h:24 rec, :78-80 source trio;
+// definitions.h:1433-1434: NUM_SR_SCALES 8, NUM_RESIZE_SCALES 9 - the
+// resize index 9 is the 3/4 dynamic scale). getDenomIdx(d) = d - 8
+// (superres.cpp:24-27), so denom 8/16/17 -> idx 0/8/9. The widths thread
+// as uint16 scalars (the reference field is uint16_t, pic_buffer_desc.h:95).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("useScaledRecRefsIfNeeded swaps only on width mismatch") {
+    // resize.c:1824 the gate (*ref_pic)->width != input_pic->width;
+    // :1825-1826 the two getDenomIdx calls; :1827 hbd_md UNUSED; :1829 the
+    // NULL assert (dead under NDEBUG); :1830 the swap; :1833 the trailing
+    // width assert (dead under NDEBUG, not portable through the opaque
+    // contract - omitted, named deviation).
+    std::uint8_t current = 0, slotA = 0, slotB = 0, slotC = 0;
+    void* slots[9][10] = {};
+    slots[2][3] = &slotA;
+    slots[0][8] = &slotB;
+    slots[5][9] = &slotC;
+
+    // Equal widths: no swap, even with a sentinel at the computed slot.
+    void* refPic = &current;
+    resize::useScaledRecRefsIfNeeded(100, 100, 10, 11, &refPic, slots, 0);
+    CHECK(refPic == &current);
+
+    // Mismatch: superresDenom 10 -> srIdx 2, resizeDenom 11 -> rsIdx 3.
+    refPic = &current;
+    resize::useScaledRecRefsIfNeeded(100, 200, 10, 11, &refPic, slots, 0);
+    CHECK(refPic == &slotA);
+
+    // Boundary denoms: superresDenom 8 -> srIdx 0, resizeDenom 16 -> rsIdx 8.
+    refPic = &current;
+    resize::useScaledRecRefsIfNeeded(100, 200, 8, 16, &refPic, slots, 0);
+    CHECK(refPic == &slotB);
+
+    // The 3/4 dynamic resize denom 17 -> rsIdx 9 (definitions.h:1434).
+    refPic = &current;
+    resize::useScaledRecRefsIfNeeded(100, 200, 13, 17, &refPic, slots, 0);
+    CHECK(refPic == &slotC);
+
+    // hbd_md is threaded but UNUSED (:1827): a nonzero value changes nothing.
+    refPic = &current;
+    resize::useScaledRecRefsIfNeeded(100, 200, 10, 11, &refPic, slots, 1);
+    CHECK(refPic == &slotA);
+}
+
+TEST_CASE("useScaledSourceRefsIfNeeded swaps the trio only on width mismatch") {
+    // resize.c:1845 the gate, :1846-1847 the two getDenomIdx calls, :1849
+    // the NULL assert on the padded slot only (quarter/sixteenth are NOT
+    // asserted - faithful), :1851-1853 the three swaps, :1855 the trailing
+    // width assert (same named deviation). No hbd_md parameter (the
+    // reference has none here).
+    std::uint8_t current = 0, padded = 0, quarter = 0, sixteenth = 0;
+    std::uint8_t paddedB = 0, quarterB = 0, sixteenthB = 0;
+    void* paddedSlots[9][10] = {};
+    void* quarterSlots[9][10] = {};
+    void* sixteenthSlots[9][10] = {};
+    paddedSlots[2][3] = &padded;
+    quarterSlots[2][3] = &quarter;
+    sixteenthSlots[2][3] = &sixteenth;
+    paddedSlots[5][9] = &paddedB;
+    quarterSlots[5][9] = &quarterB;
+    sixteenthSlots[5][9] = &sixteenthB;
+
+    // Equal widths: no swap on any of the three pointers.
+    void* refPic = &current;
+    void* quarterRef = &current;
+    void* sixteenthRef = &current;
+    resize::useScaledSourceRefsIfNeeded(100, 100, 10, 11, &refPic, &quarterRef, &sixteenthRef,
+                                        paddedSlots, quarterSlots, sixteenthSlots);
+    CHECK(refPic == &current);
+    CHECK(quarterRef == &current);
+    CHECK(sixteenthRef == &current);
+
+    // Mismatch: the trio swaps from the three arrays at [2][3]; the arrays
+    // hold distinct sentinels, so each swap is individually pinned.
+    refPic = &current;
+    quarterRef = &current;
+    sixteenthRef = &current;
+    resize::useScaledSourceRefsIfNeeded(100, 200, 10, 11, &refPic, &quarterRef, &sixteenthRef,
+                                        paddedSlots, quarterSlots, sixteenthSlots);
+    CHECK(refPic == &padded);
+    CHECK(quarterRef == &quarter);
+    CHECK(sixteenthRef == &sixteenth);
+
+    // The 3/4 row: superresDenom 13 -> srIdx 5, resizeDenom 17 -> rsIdx 9.
+    refPic = &current;
+    quarterRef = &current;
+    sixteenthRef = &current;
+    resize::useScaledSourceRefsIfNeeded(100, 200, 13, 17, &refPic, &quarterRef, &sixteenthRef,
+                                        paddedSlots, quarterSlots, sixteenthSlots);
+    CHECK(refPic == &paddedB);
+    CHECK(quarterRef == &quarterB);
+    CHECK(sixteenthRef == &sixteenthB);
+}

@@ -776,4 +776,55 @@ std::uint8_t calculateNextResizeScale(const ResizeScaleCarrier& in, std::uint32_
     return newDenom;
 }
 
+// SR6a: svt_aom_use_scaled_rec_refs_if_needed (resize.c:1822-1834). The
+// pcs/ppcs walls thread as the two denom scalars (:1825-1826 reads
+// pcs->ppcs->superres_denom / resize_denom); the desc widths thread as
+// uint16 scalars (the reference fields are uint16_t, pic_buffer_desc.h:95;
+// :1824/:1833 read them); hbd_md is UNUSED in the reference (:1827) -
+// threaded + (void) per the l11 convention. The NULL assert (:1829) is a
+// plain assert (dead under NDEBUG, the getEnergyByQ2Thresh precedent); the
+// trailing width assert (:1833) is dead under NDEBUG and cannot read the
+// swapped desc's width through the opaque contract - omitted (named
+// deviation).
+void useScaledRecRefsIfNeeded(std::uint16_t refPicWidth, std::uint16_t inputPicWidth,
+                              std::uint8_t superresDenom, std::uint8_t resizeDenom,
+                              void** refPic, ScaledRefSlots downscaledReferencePicture,
+                              std::uint8_t hbdMd) {
+    (void)hbdMd;
+    if (refPicWidth != inputPicWidth) {
+        std::uint8_t srDenomIdx = getDenomIdx(superresDenom);
+        std::uint8_t rsDenomIdx = getDenomIdx(resizeDenom);
+        // resize.c:1829 - plain assert, dead under NDEBUG.
+        assert(downscaledReferencePicture[srDenomIdx][rsDenomIdx] != nullptr);
+        // resize.c:1830.
+        *refPic = downscaledReferencePicture[srDenomIdx][rsDenomIdx];
+    }
+    // resize.c:1833 trailing width assert: omitted (named deviation).
+}
+
+// SR6a: svt_aom_use_scaled_source_refs_if_needed (resize.c:1841-1856). The
+// trio swap (:1851-1853) from the three caller-owned EbPaReferenceObject
+// arrays (reference_object.h:78-80); the NULL assert checks the padded slot
+// only (:1849) - the reference does not assert the quarter/sixteenth slots
+// either (faithful). No hbd_md parameter (the reference has none here). The
+// trailing width assert (:1855) is omitted, same named deviation.
+void useScaledSourceRefsIfNeeded(std::uint16_t refPicWidth, std::uint16_t inputPicWidth,
+                                 std::uint8_t superresDenom, std::uint8_t resizeDenom,
+                                 void** refPic, void** quarterRefPic, void** sixteenthRefPic,
+                                 ScaledRefSlots downscaledInputPaddedPicture,
+                                 ScaledRefSlots downscaledQuarterDownsampledPicture,
+                                 ScaledRefSlots downscaledSixteenthDownsampledPicture) {
+    if (refPicWidth != inputPicWidth) {
+        std::uint8_t srDenomIdx = getDenomIdx(superresDenom);
+        std::uint8_t rsDenomIdx = getDenomIdx(resizeDenom);
+        // resize.c:1849 - plain assert, dead under NDEBUG, padded slot only.
+        assert(downscaledInputPaddedPicture[srDenomIdx][rsDenomIdx] != nullptr);
+        // resize.c:1851-1853.
+        *refPic = downscaledInputPaddedPicture[srDenomIdx][rsDenomIdx];
+        *quarterRefPic = downscaledQuarterDownsampledPicture[srDenomIdx][rsDenomIdx];
+        *sixteenthRefPic = downscaledSixteenthDownsampledPicture[srDenomIdx][rsDenomIdx];
+    }
+    // resize.c:1855 trailing width assert: omitted (named deviation).
+}
+
 } // namespace resize
