@@ -115,6 +115,12 @@ int useIntraEdgeUpsample(int bs0, int bs1, int delta, int type);
 
 void filterIntraEdge(std::uint8_t* p, int sz, int strength);
 
+// svt_av1_filter_intra_edge_high_c
+// (intra_prediction.c:2459-2480), the hbd twin of filterIntraEdge: uint16
+// p/edge, the same kernel rows and (s + 8) >> 4, no clip - each kernel row
+// sums to 16 so the output stays within the input range. (A2c.)
+void hbdFilterIntraEdge(std::uint16_t* p, int sz, int strength);
+
 void upsampleIntraEdge(std::uint8_t* p, int sz);
 
 // svt_av1_upsample_intra_edge_high_c

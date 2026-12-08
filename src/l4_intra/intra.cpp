@@ -143,6 +143,38 @@ void filterIntraEdge(std::uint8_t* p, int sz, int strength) {
     }
 }
 
+// svt_av1_filter_intra_edge_high_c
+// (intra_prediction.c:2459-2480), the hbd twin of filterIntraEdge: uint16
+// p/edge, the same kernel rows and (s + 8) >> 4, no clip - each kernel row
+// sums to 16 so the output stays within the input range. The reference's
+// svt_memcpy_c is the explicit copy loop below, the landed 8-bit twin's
+// convention - named deviation. (A2c.)
+void hbdFilterIntraEdge(std::uint16_t* p, int sz, int strength) {
+    if (!strength) {
+        return;
+    }
+
+    static const int kernel[3][5] = {{0, 4, 8, 4, 0}, {0, 5, 6, 5, 0}, {2, 4, 4, 4, 2}};
+
+    const int     filt = strength - 1;
+    std::uint16_t edge[129];
+
+    for (int i = 0; i < sz; i++) {
+        edge[i] = p[i];
+    }
+    for (int i = 1; i < sz; i++) {
+        int s = 0;
+        for (int j = 0; j < 5; j++) {
+            int k = i - 2 + j;
+            k     = (k < 0) ? 0 : k;
+            k     = (k > sz - 1) ? sz - 1 : k;
+            s += edge[k] * kernel[filt][j];
+        }
+        s      = (s + 8) >> 4;
+        p[i] = (std::uint16_t)s;
+    }
+}
+
 namespace {
 
 int clipPixelHighbd(int value, int bitDepth) {

@@ -2903,3 +2903,47 @@ TEST_CASE("hbdDrZ2 preserves 10-bit above/left values the 8-bit twin clamps") {
     CHECK(dst[0 * 4 + 3] == 900);
     CHECK(dst[3 * 4 + 0] == 1023);
 }
+
+// A2c: the derivation-relationship fixture. hbdFilterIntraEdge is the hbd twin
+// of the landed filterIntraEdge (svt_av1_filter_intra_edge_high_c,
+// intra_prediction.c:2459-2480, against svt_av1_filter_intra_edge_c :156-178).
+// Each kernel row sums to 16 and (s + 8) >> 4 maps the [0, V] input range back
+// into [0, V], so with no clip on either side the hbd twin must equal the 8-bit
+// twin at bd 8 over the FULLY ENUMERATED strength surface (0 = the early-out,
+// 1-3 select kernel rows 0-2) across every edge length.
+TEST_CASE("hbdFilterIntraEdge at bd 8 equals filterIntraEdge over the enumerated strength surface") {
+    bool allOk = true;
+    for (int strength = 0; strength <= 3; ++strength) {
+        for (int sz = 1; sz <= 16; ++sz) {
+            std::uint8_t p8[16] = {0};
+            std::uint16_t p16[16] = {0};
+            for (int i = 0; i < sz; ++i) {
+                p8[i] = static_cast<std::uint8_t>((i * 37 + strength * 11) & 0xFF);
+                p16[i] = p8[i];
+            }
+            intra::filterIntraEdge(p8, sz, strength);
+            intra::hbdFilterIntraEdge(p16, sz, strength);
+            for (int i = 0; i < sz; ++i) {
+                allOk = allOk && (p16[i] == p8[i]);
+            }
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2c: the 10-bit absolute fixture. Each kernel row sums to 16 and (s + 8) >> 4
+// maps [0, 1023] back into [0, 1023], so a 10-bit edge passes through the
+// filter unclamped where the 8-bit twin would wrap it mod 256. Hand-computed
+// with strength 1 (kernel {0, 4, 8, 4, 0}), sz 4, input {100, 900, 200, 300}:
+//   i=1: 4*100 + 8*900 + 4*200 = 8400 -> (8400 + 8) >> 4 = 525
+//   i=2: 4*900 + 8*200 + 4*300 = 6400 -> (6400 + 8) >> 4 = 400
+//   i=3: 4*200 + 8*300 + 4*300 = 4400 -> (4400 + 8) >> 4 = 275
+// p[0] is untouched because the loop starts at i = 1.
+TEST_CASE("hbdFilterIntraEdge preserves 10-bit edge values the 8-bit twin wraps") {
+    std::uint16_t p[4] = {100, 900, 200, 300};
+    intra::hbdFilterIntraEdge(p, 4, 1);
+    CHECK(p[0] == 100);
+    CHECK(p[1] == 525);
+    CHECK(p[2] == 400);
+    CHECK(p[3] == 275);
+}
