@@ -4164,34 +4164,53 @@ void clipPixelAdd(std::uint8_t* dst, std::int32_t trans) {
 
 }  // namespace
 
+// W21/S1: get_txw_idx / get_txh_idx (inv_transforms.h:183-189): the [5][...]
+// table index is the log2 width/height minus the 4x4 base
+// (common_utils.c:125-133). Carry-on-demand, coverage-only. The tables above
+// (anonymous-namespace kTxSize*Log2) are the reference's own tables.
+std::int32_t getTxwIdx(TxSize txSize) {
+    return kTxSizeWideLog2[static_cast<int>(txSize)] - kTxSizeWideLog2[0];
+}
+
+std::int32_t getTxhIdx(TxSize txSize) {
+    return kTxSizeHighLog2[static_cast<int>(txSize)] - kTxSizeHighLog2[0];
+}
+
+// W21/S1: svt_av1_inv_txfm2d_add_facade (inv_transforms.c:2581-2590) -
+// config + inv_txfm2d_add in one call, the reference's own factoring. The
+// port's 8-bit in-place convention; the caller allocates txfmBuf (the
+// reference's caller-allocated shape). The square facades below route
+// through it (W21/S1 refactor, behavior-preserving: their bodies were
+// exactly this shape since TX2).
+void invTxfmAddFacade(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride,
+                      std::int32_t* txfmBuf, TxType type, TxSize size) {
+    Txfm2dFlipCfg cfg;
+    invTransformConfig(type, size, cfg);
+    invTxfm2dAddCore(coeffs, dst, stride, cfg, txfmBuf);
+}
+
 // svt_av1_inv_txfm2d_add_4x4_c (inv_transforms.c:2591-2595): facade = config +
 // core, the reference's own shape (TX2: replaces the TX0-era inline fold; the
 // landed DCT/ADST outputs are unchanged - the suite and gate are the guard)
 void invTxfm2dAdd4x4(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type) {
-    Txfm2dFlipCfg cfg;
-    invTransformConfig(type, TxSize::TX_4X4, cfg);
     std::int32_t txfmBuf[4 * 4 + 2 * 4];
-    invTxfm2dAddCore(coeffs, dst, stride, cfg, txfmBuf);
+    invTxfmAddFacade(coeffs, dst, stride, txfmBuf, type, TxSize::TX_4X4);
 }
 
 // svt_av1_inv_txfm2d_add_8x8_c (inv_transforms.c:2597-2601): facade = config +
 // core, the reference's own shape (TX2: replaces the TX0-era inline fold; the
 // landed DCT/ADST outputs are unchanged - the suite and gate are the guard)
 void invTxfm2dAdd8x8(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type) {
-    Txfm2dFlipCfg cfg;
-    invTransformConfig(type, TxSize::TX_8X8, cfg);
     std::int32_t txfmBuf[8 * 8 + 2 * 8];
-    invTxfm2dAddCore(coeffs, dst, stride, cfg, txfmBuf);
+    invTxfmAddFacade(coeffs, dst, stride, txfmBuf, type, TxSize::TX_8X8);
 }
 
 // svt_av1_inv_txfm2d_add_16x16_c (inv_transforms.c:2603-2607): facade = config
 // + core, the reference's own shape (TX2: replaces the TX0-era inline fold;
 // the landed DCT/ADST outputs are unchanged - the suite and gate are the guard)
 void invTxfm2dAdd16x16(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type) {
-    Txfm2dFlipCfg cfg;
-    invTransformConfig(type, TxSize::TX_16X16, cfg);
     std::int32_t txfmBuf[16 * 16 + 2 * 16];
-    invTxfm2dAddCore(coeffs, dst, stride, cfg, txfmBuf);
+    invTxfmAddFacade(coeffs, dst, stride, txfmBuf, type, TxSize::TX_16X16);
 }
 
 // svt_av1_inv_txfm2d_add_32x32_c (inv_transforms.c:2609-2613): facade = config
@@ -4199,10 +4218,8 @@ void invTxfm2dAdd16x16(const std::int32_t* coeffs, std::uint8_t* dst, std::uint3
 // the landed DCT outputs are unchanged - the suite and gate are the guard;
 // the DCT_DCT/IDTX-only wrapper gate lives in invTxfmSupported)
 void invTxfm2dAdd32x32(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type) {
-    Txfm2dFlipCfg cfg;
-    invTransformConfig(type, TxSize::TX_32X32, cfg);
     std::int32_t txfmBuf[32 * 32 + 2 * 32];
-    invTxfm2dAddCore(coeffs, dst, stride, cfg, txfmBuf);
+    invTxfmAddFacade(coeffs, dst, stride, txfmBuf, type, TxSize::TX_32X32);
 }
 
 // svt_av1_inv_txfm2d_add_64x64_c is the COMPACTING facade in the reference
@@ -4848,6 +4865,46 @@ std::uint64_t handleTransform16x64(std::int32_t* output) {
     const std::uint64_t threeQuadEnergy =
         energyComputation(output + 16 * 32, 16, 16, 32);
     return threeQuadEnergy;
+}
+
+// W21/S1: svt_handle_transform{16x64,32x64,64x16,64x32,64x64}_N2_N4_c
+// (transforms.c:2672-2708). The N2/N4 PF-shape repack family: 16x64/32x64
+// are the reference's no-ops ((void)output + return 0, :2672-2681); 64x16
+// repacks rows 1..15 of the 64-wide buffer into the 32-wide prefix
+// (:2682-2690); 64x32/64x64 repack rows 1..31 (:2691-2708). All return 0 -
+// the N2/N4 drivers (:2800-:3173) take the energy from the caller's quad sum.
+std::uint64_t handleTransform16x64N2N4(std::int32_t* output) {
+    (void)output;
+    return 0;
+}
+
+std::uint64_t handleTransform32x64N2N4(std::int32_t* output) {
+    (void)output;
+    return 0;
+}
+
+std::uint64_t handleTransform64x16N2N4(std::int32_t* output) {
+    // Re-pack non-zero coeffs in the first 32x16 indices.
+    for (int32_t row = 1; row < 16; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return 0;
+}
+
+std::uint64_t handleTransform64x32N2N4(std::int32_t* output) {
+    // Re-pack non-zero coeffs in the first 32x32 indices.
+    for (int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return 0;
+}
+
+std::uint64_t handleTransform64x64N2N4(std::int32_t* output) {
+    // Re-pack non-zero coeffs in the first 32x32 indices.
+    for (int32_t row = 1; row < 32; ++row) {
+        std::memcpy(output + row * 32, output + row * 64, 32 * sizeof(*output));
+    }
+    return 0;
 }
 
 // TX1: av1_estimate_transform_default's switch (transforms.c:3185-3360) over
@@ -8891,6 +8948,26 @@ void quantizeB32x32(const std::int32_t* coeff, const QuantTables& tables, const 
 void quantizeFp64x64(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                      std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob) {
     quantizeFpN(coeff, tables, scan, 4096, 2, qcoeff, dqcoeff, eob);
+}
+
+// W21/S1: svt_av1_quantize_fp_32x32_c / svt_av1_quantize_fp_64x64_c
+// (full_loop.c:420-440 / :441-461) - the log_scale-parameterized fp facades
+// (1 / 2) over quantize_fp_helper_c. n_coeffs passes through (the reference's
+// own parameter); iscan is the helper's dead (void) parameter (full_loop.c
+// :231), carried 1:1 as a dead branch. The landed size wrappers above are
+// the n_coeffs=1024/4096 callers of the same helper at the same log_scale.
+void quantizeFp32x32Facade(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                           const std::int16_t* scan, const std::int16_t* iscan,
+                           std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob) {
+    (void)iscan;
+    quantizeFpN(coeff, tables, scan, nCoeffs, 1, qcoeff, dqcoeff, eob);
+}
+
+void quantizeFp64x64Facade(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                           const std::int16_t* scan, const std::int16_t* iscan,
+                           std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob) {
+    (void)iscan;
+    quantizeFpN(coeff, tables, scan, nCoeffs, 2, qcoeff, dqcoeff, eob);
 }
 
 void quantizeB64x64(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,

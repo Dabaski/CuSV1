@@ -339,6 +339,17 @@ std::uint64_t handleTransform32x64(std::int32_t* output);
 std::uint64_t handleTransform64x16(std::int32_t* output);
 std::uint64_t handleTransform16x64(std::int32_t* output);
 
+// W21/S1: svt_handle_transform{16x64,32x64,64x16,64x32,64x64}_N2_N4_c
+// (transforms.c:2672-2708). The N2/N4 PF-shape repack family: 16x64/32x64
+// are the reference's no-ops ((void)output + return 0); 64x16 repacks rows
+// 1..15 of the 64-wide buffer into the 32-wide prefix; 64x32/64x64 repack
+// rows 1..31. All return 0 (the energy lives in the caller's quad sum).
+std::uint64_t handleTransform16x64N2N4(std::int32_t* output);
+std::uint64_t handleTransform32x64N2N4(std::int32_t* output);
+std::uint64_t handleTransform64x16N2N4(std::int32_t* output);
+std::uint64_t handleTransform64x32N2N4(std::int32_t* output);
+std::uint64_t handleTransform64x64N2N4(std::int32_t* output);
+
 // TX1: av1_tranform_two_d_core_c (transforms.c:2398-2469); `buf` is the
 // caller-provided w*h intermediate (the facade's intermediate_transform_buffer)
 void fwdTxfm2dCore(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
@@ -421,6 +432,22 @@ void fwdTxfm2d64x64(const std::int16_t* input, std::int32_t* output, std::uint32
 // columns with clamps 16/16; add via clip_pixel_highbd(pred +
 // round_shift(out, 4), 8). DCT-only.
 void invTxfm2dAdd64x64(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride, TxType type);
+
+// W21/S1: svt_av1_inv_txfm2d_add_facade (inv_transforms.c:2581-2590) -
+// config + inv_txfm2d_add in one call, the reference's own factoring. The
+// port's 8-bit in-place convention (the reference's uint16 r/w twin is the
+// landed TXH1 hbd chain); the caller allocates txfmBuf (w*h + 2*max(w,h)),
+// the reference's caller-allocated shape. The 64x64 facade keeps its landed
+// uncompacted form (TX2 named deviation); it does NOT route through here.
+void invTxfmAddFacade(const std::int32_t* coeffs, std::uint8_t* dst, std::uint32_t stride,
+                      std::int32_t* txfmBuf, TxType type, TxSize size);
+
+// W21/S1: get_txw_idx / get_txh_idx (inv_transforms.h:183-189) - the
+// [5][...] table index is the log2 width/height minus the 4x4 base
+// (common_utils.c:125-133). Carry-on-demand, coverage-only: the landed cfg
+// machinery folds the subtraction inline (transform.cpp kTxSize*Log2 sites).
+std::int32_t getTxwIdx(TxSize txSize);
+std::int32_t getTxhIdx(TxSize txSize);
 
 // svt_av1_inv_txfm2d_add_4x4_c (inv_transforms.c:2591), 8-bit: coeffs -> inv
 // 2D -> add onto pred block in place with clip to [0,255]
@@ -529,6 +556,18 @@ void quantizeFp64x64(const std::int32_t* coeff, const QuantTables& tables, const
 
 void quantizeB64x64(const std::int32_t* coeff, const QuantTables& tables, const std::int16_t* scan,
                     std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
+
+// W21/S1: svt_av1_quantize_fp_{32x32,64x64}_c (full_loop.c:420-461) - the
+// log_scale-parameterized fp facades (1 for 32x32, 2 for 64x64) over the
+// landed size-parameterized quantizeFpN helper. n_coeffs passes through (the
+// reference's own parameter); iscan is the reference helper's dead (void)
+// parameter (full_loop.c:231), carried 1:1 as a dead branch.
+void quantizeFp32x32Facade(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                           const std::int16_t* scan, const std::int16_t* iscan,
+                           std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
+void quantizeFp64x64Facade(const std::int32_t* coeff, int nCoeffs, const QuantTables& tables,
+                           const std::int16_t* scan, const std::int16_t* iscan,
+                           std::int32_t* qcoeff, std::int32_t* dqcoeff, std::uint16_t* eob);
 
 // FS4: the TX_64X64 EMISSION-domain quantize (the FS2 scan contract):
 // n_coeffs = 1024 over the COMPACTED 32-wide quadrant (full_loop.c:1262
