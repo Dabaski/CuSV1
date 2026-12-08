@@ -1461,4 +1461,36 @@ void denoiseAndModelDctor(void* objectPtr);
 // Defined in noise_model.cpp.
 std::int32_t denoiseAndModelReallocIfNecessary(AomDenoiseAndModel* ctx, std::int32_t width,
                                                std::int32_t height, std::int32_t useHighbd);
+
+// NM1c: the EbPictureBufferDesc carrier (pic_buffer_desc.h:34-103) - the 14
+// fields unpack_2d_pic (noise_model.c:2247-2279) reads: the three plane
+// buffers, the three plane strides, the dims, the three compressed bit-inc
+// buffers and the three bit-inc strides. Follows the TfPicDesc carrier pattern
+// (temporal_driver.h:168-185) minus border; field types match the reference
+// (uint8_t* buffers :41-43/:53-55, uint16_t strides :64-66/:75-77, uint16_t
+// dims :95-96).
+struct DenoisePicDesc {
+    std::uint8_t* yBuffer;         // :41
+    std::uint8_t* uBuffer;         // :42
+    std::uint8_t* vBuffer;         // :43
+    std::uint16_t yStride;         // :64
+    std::uint16_t uStride;         // :65
+    std::uint16_t vStride;         // :66
+    std::uint16_t width;           // :95
+    std::uint16_t height;          // :96
+    std::uint8_t* yBufferBitInc;   // :53
+    std::uint8_t* uBufferBitInc;   // :54
+    std::uint8_t* vBufferBitInc;   // :55
+    std::uint16_t yStrideBitInc;   // :75
+    std::uint16_t uStrideBitInc;   // :76
+    std::uint16_t vStrideBitInc;   // :77
+};
+
+// NM1c: 1:1 port of unpack_2d_pic (noise_model.c:2247-2279): the three packed
+// 16-bit planes (reinterpret-cast from the u8 denoised storage, the
+// reference's (uint16_t*)(packed[i])) back down into the 8-bit picture + the
+// compressed 2-bit planes, through the landed packunpack::unpackAnd2bCompress
+// (itself the 1:1 port of svt_unpack_and_2bcompress_c). Chroma dims are >>1.
+// Defined in noise_model.cpp.
+void unpack2dPic(const std::uint8_t* const packed[3], const DenoisePicDesc& out);
 }  // namespace analysis

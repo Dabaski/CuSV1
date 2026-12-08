@@ -251,3 +251,80 @@ TEST_CASE("NM1b realloc sets numBlocks/flatBlocks/noisePsd and inits finder+mode
         analysis::denoiseAndModelDctor(&m);
     }
 }
+
+TEST_CASE("NM1c unpack2dPic unpacks 3 packed planes, chroma dims >>1") {
+    // noise_model.c:2247-2279. The packed[3] wall is the u8 denoised storage
+    // reinterpret-cast to uint16 (the reference's (uint16_t*)(packed[i])).
+    // Luma 8x4, chroma 4x2. Expected: out8b = packed >> 2 (the landed
+    // unpackAnd2bCompress 16->8 truncation, packunpack.cpp:97); out2b = the
+    // low-2-bit compression (4 px/byte, MSB first, (p0<<6)|(p1<<4)|(p2<<2)|p3).
+    // Chroma planes use chroma dims (luma >>1) - the guard rows prove a
+    // luma-dims mutant dies.
+    const std::uint32_t LW = 8, LH = 4, CW = 4, CH = 2;
+
+    std::vector<std::uint16_t> pY(LW * LH), pU(CW * CH), pV(CW * CH);
+    for (std::uint32_t i = 0; i < pY.size(); ++i) pY[i] = static_cast<std::uint16_t>(0x0100 + i * 7);
+    for (std::uint32_t i = 0; i < pU.size(); ++i) pU[i] = static_cast<std::uint16_t>(0x0200 + i * 5);
+    for (std::uint32_t i = 0; i < pV.size(); ++i) pV[i] = static_cast<std::uint16_t>(0x0300 + i * 3);
+
+    std::vector<std::uint8_t> y8(LW * (LH + 1), 0xA5), u8(CW * (CH + 2), 0xA5), v8(CW * (CH + 2), 0xA5);
+    std::vector<std::uint8_t> y2((LW / 4) * (LH + 1), 0x5A), u2((CW / 4) * (CH + 2), 0x5A),
+        v2((CW / 4) * (CH + 2), 0x5A);
+
+    analysis::DenoisePicDesc d{};
+    d.yBuffer = y8.data();
+    d.uBuffer = u8.data();
+    d.vBuffer = v8.data();
+    d.yStride = LW;
+    d.uStride = CW;
+    d.vStride = CW;
+    d.width = LW;
+    d.height = LH;
+    d.yBufferBitInc = y2.data();
+    d.uBufferBitInc = u2.data();
+    d.vBufferBitInc = v2.data();
+    // bit-inc stride >>2 must give bytes-per-row: luma 8/4=2, chroma 4/4=1.
+    d.yStrideBitInc = 2 << 2;
+    d.uStrideBitInc = 1 << 2;
+    d.vStrideBitInc = 1 << 2;
+
+    const std::uint8_t* packedPtrs[3] = {reinterpret_cast<const std::uint8_t*>(pY.data()),
+                                         reinterpret_cast<const std::uint8_t*>(pU.data()),
+                                         reinterpret_cast<const std::uint8_t*>(pV.data())};
+    analysis::unpack2dPic(packedPtrs, d);
+
+    // 8-bit planes = packed >> 2 (luma LWxLH, chroma CWxCH).
+    for (std::uint32_t r = 0; r < LH; ++r)
+        for (std::uint32_t c = 0; c < LW; ++c)
+            CHECK(y8[r * LW + c] == static_cast<std::uint8_t>(pY[r * LW + c] >> 2));
+    for (std::uint32_t r = 0; r < CH; ++r)
+        for (std::uint32_t c = 0; c < CW; ++c) {
+            CHECK(u8[r * CW + c] == static_cast<std::uint8_t>(pU[r * CW + c] >> 2));
+            CHECK(v8[r * CW + c] == static_cast<std::uint8_t>(pV[r * CW + c] >> 2));
+        }
+    // Guard rows past chroma height (2) untouched - a luma-height mutant dies.
+    for (std::uint32_t r = CH; r < CH + 2; ++r) {
+        CHECK(u8[r * CW] == 0xA5);
+        CHECK(v8[r * CW] == 0xA5);
+    }
+    // 2-bit compression: 4 px/byte, MSB first, low 2 bits of each pixel.
+    for (std::uint32_t r = 0; r < LH; ++r)
+        for (std::uint32_t b = 0; b < LW / 4; ++b) {
+            std::uint8_t expect = 0;
+            for (std::uint32_t k = 0; k < 4; ++k)
+                expect |= static_cast<std::uint8_t>((pY[r * LW + b * 4 + k] & 3) << (6 - 2 * k));
+            CHECK(y2[b + r * (LW / 4)] == expect);
+        }
+    for (std::uint32_t r = 0; r < CH; ++r) {
+        std::uint8_t expect = 0;
+        for (std::uint32_t k = 0; k < 4; ++k)
+            expect |= static_cast<std::uint8_t>((pU[r * CW + k] & 3) << (6 - 2 * k));
+        CHECK(u2[r] == expect);
+    }
+    for (std::uint32_t r = 0; r < CH; ++r) {
+        std::uint8_t expect = 0;
+        for (std::uint32_t k = 0; k < 4; ++k)
+            expect |= static_cast<std::uint8_t>((pV[r * CW + k] & 3) << (6 - 2 * k));
+        CHECK(v2[r] == expect);
+    }
+}

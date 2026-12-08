@@ -6,6 +6,7 @@
 // and out of the slice's scope).
 
 #include <analysis.h>
+#include <packunpack.h>
 
 #include <algorithm>
 #include <cassert>
@@ -1552,6 +1553,28 @@ std::int32_t denoiseAndModelReallocIfNecessary(AomDenoiseAndModel* ctx, std::int
     ctx->noisePsd[0] = yNoiseLevel;
     ctx->noisePsd[1] = ctx->noisePsd[2] = uvNoiseLevel;
     return 1;  // :2244
+}
+
+// 1:1 port of unpack_2d_pic (noise_model.c:2247-2279). The packed[3] wall is
+// the u8 denoised storage reinterpret-cast to uint16 (the reference's
+// (uint16_t*)(packed[i])); the three unpack_and_2bcompress calls route to the
+// landed packunpack::unpackAnd2bCompress (itself the 1:1 port of
+// svt_unpack_and_2bcompress_c, packunpack.h:37). Chroma dims are luma >>1.
+void unpack2dPic(const std::uint8_t* const packed[3], const DenoisePicDesc& out) {
+    const std::uint16_t lumaWidth = static_cast<std::uint16_t>(out.width);
+    const std::uint16_t chromaWidth = static_cast<std::uint16_t>(lumaWidth >> 1);
+    const std::uint16_t lumaHeight = static_cast<std::uint16_t>(out.height);
+    const std::uint16_t chromaHeight = static_cast<std::uint16_t>(lumaHeight >> 1);
+
+    packunpack::unpackAnd2bCompress(reinterpret_cast<const std::uint16_t*>(packed[0]), out.yStride,
+                                    out.yBuffer, out.yStride, out.yBufferBitInc, out.yStrideBitInc >> 2,
+                                    lumaWidth, lumaHeight);  // :2253-2260
+    packunpack::unpackAnd2bCompress(reinterpret_cast<const std::uint16_t*>(packed[1]), out.uStride,
+                                    out.uBuffer, out.uStride, out.uBufferBitInc, out.uStrideBitInc >> 2,
+                                    chromaWidth, chromaHeight);  // :2262-2269
+    packunpack::unpackAnd2bCompress(reinterpret_cast<const std::uint16_t*>(packed[2]), out.vStride,
+                                    out.vBuffer, out.vStride, out.vBufferBitInc, out.vStrideBitInc >> 2,
+                                    chromaWidth, chromaHeight);  // :2271-2278
 }
 
 }  // namespace analysis
