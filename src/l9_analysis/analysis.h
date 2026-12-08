@@ -1352,6 +1352,24 @@ void downSampleChroma(ColorFormat inColorFormat, const std::uint8_t* uIn,
                       std::uint32_t outWidth, std::uint32_t outHeight);
 
 // ---------------------------------------------------------------------------
+// W22/A11 PA3a: apply_film_grain_table - the clean core of PA3a (lead
+// ruling: dependency-free; denoise_estimate_film_grain moved to PA3b; the
+// PictureAnalysisContext ctor/dctor parked named - four unported walls).
+// ---------------------------------------------------------------------------
+
+// PA3a: 1:1 port of apply_film_grain_table
+// (pic_analysis_process.c:488-502): copy the static-config film-grain table
+// (srcGrain = scs->static_config.fgs_table) over the frame's grain params
+// (dstGrain = &pcs->frm_hdr.film_grain_params), preserving the frame's own
+// random_seed (read :491 before the copy, restored :498), forcing apply_grain
+// to 1 (:497) and setting seq_header.film_grain_params_present (:499, uint8_t,
+// av1_structs.h:265). The SequenceControlSet/PictureParentControlSet/
+// FrameHeader walls thread as the two AomFilmGrain pointers + the present
+// flag. EB_ErrorNone returns as std::int32_t (the wienerDenoise2d precedent).
+std::int32_t applyFilmGrainTable(AomFilmGrain* dstGrain, const AomFilmGrain* srcGrain,
+                                 std::uint8_t* filmGrainParamsPresent);
+
+// ---------------------------------------------------------------------------
 // W22/A11 NM1a: the AomDenoiseAndModel ctor/dctor pair (the film-grain
 // denoise driver object) + the ResolutionRange ladder its ctor consumes.
 // ---------------------------------------------------------------------------

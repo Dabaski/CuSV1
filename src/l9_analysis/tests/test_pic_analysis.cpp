@@ -65,3 +65,48 @@ TEST_CASE("PA1 pictureAnalysisResultCtor is the no-op the reference declares") {
     CHECK(reinterpret_cast<uintptr_t>(obj.dctor) == 0x2);
     CHECK(reinterpret_cast<uintptr_t>(obj.pcsWrapper) == 0x3);
 }
+
+TEST_CASE("PA3a applyFilmGrainTable copies the table, restores the seed, sets apply_grain + present") {
+    // pic_analysis_process.c:488-502. dstGrain = &pcs->frm_hdr.film_grain_params,
+    // srcGrain = scs->static_config.fgs_table, present = &scs->seq_header
+    // .film_grain_params_present (uint8_t, av1_structs.h:265). The seed is read
+    // BEFORE the memcpy (:491) and restored AFTER it (:498); apply_grain is
+    // forced to 1 (:497) after the copy overwrote it. The port threads the
+    // SequenceControlSet/PictureParentControlSet/FrameHeader walls as the two
+    // AomFilmGrain pointers + the present flag (struct-free convention).
+    analysis::AomFilmGrain dst{}, src{};
+    dst.apply_grain = 0;
+    dst.random_seed = 0x1234;   // the seed saved at :491
+    dst.scaling_shift = 99;     // pre-call; the memcpy must overwrite it
+    dst.cb_mult = 99;
+    src.apply_grain = 5;        // the memcpy would copy 5; :497 forces 1
+    src.random_seed = 0x5678;   // the memcpy would copy; :498 restores 0x1234
+    src.scaling_shift = 7;
+    src.cb_mult = 11;
+    src.cb_luma_mult = 13;
+    src.cb_offset = 17;
+    src.cr_mult = 19;
+    src.overlap_flag = 1;
+    src.bit_depth = 10;
+    src.grain_scale_shift = 3;
+    src.ignore_ref = 1;
+
+    std::uint8_t present = 0;
+    REQUIRE(analysis::applyFilmGrainTable(&dst, &src, &present) == 0);  // :501
+
+    CHECK(dst.apply_grain == 1);                    // :497 (not src's 5)
+    CHECK(dst.random_seed == 0x1234);               // :491+:498 (not src's 0x5678)
+    // :495 memcpy copied src's values into dst verbatim; each field is
+    // pinned against the exact value src held in the fixture, so the
+    // expected output is explicit per field.
+    CHECK(dst.scaling_shift == 7);
+    CHECK(dst.cb_mult == 11);
+    CHECK(dst.cb_luma_mult == 13);
+    CHECK(dst.cb_offset == 17);
+    CHECK(dst.cr_mult == 19);
+    CHECK(dst.overlap_flag == 1);
+    CHECK(dst.bit_depth == 10);
+    CHECK(dst.grain_scale_shift == 3);
+    CHECK(dst.ignore_ref == 1);
+    CHECK(present == 1);                            // :499
+}

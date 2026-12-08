@@ -2031,4 +2031,19 @@ std::int32_t deriveInputResolution(ResolutionRange* inputResolution, std::uint32
     }
     return 0;  // EB_ErrorNone
 }
+
+// 1:1 port of apply_film_grain_table (pic_analysis_process.c:488-502). See
+// the PA3a declaration in analysis.h for the wall threading. The seed is read
+// BEFORE the memcpy (:491) and restored AFTER it (:498); apply_grain is forced
+// to 1 (:497) after the copy; film_grain_params_present (uint8_t,
+// av1_structs.h:265) is set to 1 (:499). SVT_MEMCPY is std::memcpy.
+std::int32_t applyFilmGrainTable(AomFilmGrain* dstGrain, const AomFilmGrain* srcGrain,
+                                 std::uint8_t* filmGrainParamsPresent) {
+    const std::uint16_t randomSeed = dstGrain->random_seed;   // :491
+    std::memcpy(dstGrain, srcGrain, sizeof(AomFilmGrain));    // :495
+    dstGrain->apply_grain = 1;                                // :497
+    dstGrain->random_seed = randomSeed;                       // :498
+    *filmGrainParamsPresent = 1;                              // :499
+    return 0;                                                 // :501 EB_ErrorNone
+}
 }  // namespace analysis
