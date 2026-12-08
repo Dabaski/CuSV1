@@ -9,6 +9,7 @@
 // A10 as the ctor's callee closure) + the ctor's priv/dctor/three-fifo
 // contract. The dctor symbol stores the pointer contract (:173); its
 // free body landed in K2b as its test forced it.
+#include "rc_arith.h"  // LadQueueCarrier / LadPcsView (the K3 ctor dereferences them)
 #include "rc_kernel.h"
 
 #include <cassert>
@@ -53,6 +54,40 @@ void rateControlContextCtor(ThreadContextCarrier* threadCtx, const EncHandleCarr
         getProducerFifo(encHandle->rateControlResultsResource, 0);            // :177-178
     contextPtr->pictureDecisionResultsOutputFifo =
         getProducerFifo(encHandle->pictureDecisionResultsResource, mePortIndex);  // :179-180
+}
+
+void initialRateControlContextDctor(void* p) {
+    auto* threadCtx = static_cast<ThreadContextCarrier*>(p);                       // :61
+    auto* obj = static_cast<InitialRateControlContextCarrier*>(threadCtx->priv);   // :62
+    // EB_DELETE_PTR_ARRAY (svt_malloc.h): the reference deletes each cir_buf[i]
+    // (a LadQueueEntry*) + the array. The port's cirBuf elements are borrowed
+    // LadPcsView* (the A9E collapse, rc_arith.h:1356-1362), so only the array
+    // is deleted (named deviation).
+    delete[] obj->ladQueue->cirBuf;
+    obj->ladQueue->cirBufSize = 0;  // :65
+    delete obj->ladQueue;           // EB_FREE(lad_queue) :66
+    delete obj;                     // EB_FREE_ARRAY(obj) :67; priv left dangling (the K2 :41-43 shape)
+}
+
+void initialRateControlContextCtor(ThreadContextCarrier* threadCtx, const InitialRcEncHandleCarrier* encHandle,
+                                   std::uint32_t ppcsCount) {
+    auto* contextPtr = new InitialRateControlContextCarrier;  // EB_CALLOC_ARRAY deviation (A10P precedent, K2 :47)
+    threadCtx->priv = contextPtr;                             // :77
+    threadCtx->dctor = initialRateControlContextDctor;        // :78
+    contextPtr->meResultsInFifo =
+        getConsumerFifo(encHandle->motionEstimationResultsResource, 0);  // :80-81 consumer <- me.full[0]
+    contextPtr->ircResultsOutFifo =
+        getProducerFifo(encHandle->initialRateControlResultsResource, 0);  // :82-83 producer <- irc.empty[0]
+    contextPtr->ladQueue = new LadQueueCarrier;  // EB_MALLOC_OBJECT :85
+    contextPtr->ladQueue->cirBufSize = ppcsCount;  // :87
+    contextPtr->ladQueue->cirBuf = new LadPcsView*[ppcsCount];  // EB_ALLOC_PTR_ARRAY :88
+    for (std::uint32_t pictureIndex = 0; pictureIndex < ppcsCount; ++pictureIndex) {
+        // EB_NEW(lad_queue_entry_ctor) :90: the entry ctor sets pcs = NULL (:46);
+        // the A9E collapse threads entry->pcs as the LadPcsView* slot.
+        contextPtr->ladQueue->cirBuf[pictureIndex] = nullptr;
+    }
+    // head/tail = 0 (:92-93): not stored - the landed A9E LadQueueCarrier
+    // threads head externally (named deviation, rc_kernel.h K3 block).
 }
 
 }  // namespace l15_rc

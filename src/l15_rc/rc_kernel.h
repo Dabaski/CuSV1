@@ -123,4 +123,55 @@ void rateControlContextCtor(ThreadContextCarrier* threadCtx, const EncHandleCarr
 // contract); K2b landed the free body.
 void rateControlContextDctor(void* p);
 
+// --- W19/A9-K3: the initial-RC context ctor/dctor (initial_rc_process.c:44-96).
+
+// LadQueue forward declaration (rc_arith.h:1359-1362 defines it; the carrier
+// holds the pointer, the ctor dereferences it): the incomplete-type
+// forward-declaration precedent (the EbFifo wall above, :36-39).
+struct LadQueueCarrier;
+
+// EbEncHandle minimal carry for the initial-RC ctor (initial_rc_process.c:
+// 73-83): the two resource pointers THIS ctor resolves its fifos from. K2's
+// EncHandleCarrier (:66-70) carries the three rc_process.c resources; this is
+// the distinct initial_rc_process.c pair - one minimal carrier per consumer.
+struct InitialRcEncHandleCarrier {
+    SystemResourceCarrier* motionEstimationResultsResource;
+    SystemResourceCarrier* initialRateControlResultsResource;
+};
+
+// InitialRateControlContext (initial_rc_process.c:50-55), the file-local
+// context surfaced for test inspection (the carrier convention). The three
+// reference fields: motion_estimation_results_input_fifo_ptr,
+// initialrate_control_results_output_fifo_ptr, lad_queue. Named deviation:
+// the LadQueue's head/tail (:40-41) are NOT carried - the landed A9E
+// LadQueueCarrier (rc_arith.h:1359-1362) threads head externally as a
+// getLadQSize/processLadQueue parameter, so the ctor's head=0/tail=0 (:92-93)
+// fold into the external head init.
+struct InitialRateControlContextCarrier {
+    EbFifo* meResultsInFifo;
+    EbFifo* ircResultsOutFifo;
+    LadQueueCarrier* ladQueue;
+};
+
+// svt_aom_initial_rate_control_context_ctor (initial_rc_process.c:73-96):
+// allocate the context, store priv + dctor (:77-78), resolve the two fifos -
+// consumer <- me.fullQueue[0] (:80-81), producer <- irc.emptyQueue[0]
+// (:82-83) - then allocate the LAD queue: cir_buf_size = ppcs_count (:87), a
+// ppcs_count-entry pointer array (:88), each entry's pcs = NULL via
+// lad_queue_entry_ctor (:45-48, called at :90). Named deviations:
+// EB_CALLOC_ARRAY -> standard-heap new (the A10P precedent, the K2 :47 form);
+// the EbErrorType return + OOM path parked (void return, the K1 precedent);
+// EB_NEW of a LadQueueEntry collapses to cirBuf[i] = nullptr (the A9E
+// entry->pcs thread, rc_arith.h:1356-1362); head/tail not stored (above).
+void initialRateControlContextCtor(ThreadContextCarrier* threadCtx, const InitialRcEncHandleCarrier* encHandle,
+                                   std::uint32_t ppcsCount);
+
+// initial_rate_control_context_dctor (initial_rc_process.c:60-68),
+// reference-shaped (EbPtr p = the thread carrier). EB_DELETE_PTR_ARRAY frees
+// each cir_buf entry + the array; the port's cirBuf elements are borrowed
+// LadPcsView* (the A9E collapse), so only the array is deleted (named
+// deviation), then cir_buf_size = 0 (:65), the queue (:66) and the context
+// (:67) are freed, priv left dangling (the K2 :41-43 shape).
+void initialRateControlContextDctor(void* p);
+
 }  // namespace l15_rc

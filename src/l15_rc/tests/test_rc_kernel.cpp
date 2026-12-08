@@ -25,6 +25,7 @@
 // free body landed in K2b (the next case pins the dispatch free).
 #include "doctest.h"
 
+#include "rc_arith.h"
 #include "rc_kernel.h"
 
 #include <cstdint>
@@ -162,4 +163,56 @@ TEST_CASE("rateControlContextDctor frees the context exactly once through the st
     delete probe;
     CHECK(RateControlContextCarrier::g_allocCalls == 2);
     CHECK(RateControlContextCarrier::g_freeCalls == 2);
+}
+
+TEST_CASE("initialRateControlContextCtor wires priv, dctor, the two resolved fifos and the LAD queue") {
+    // W19/A9-K3a: the initial-RC context ctor (initial_rc_process.c:73-96).
+    // 8 distinct stack sentinels; every byte has its own address, so every
+    // fifo identity below is unique.
+    std::uint8_t sentinels[8];
+    auto fifoAt = [&](int i) { return reinterpret_cast<EbFifo*>(&sentinels[i]); };
+
+    // Queue layout (sentinel indices):
+    //   me.full   = {0, 1}  <- consumer reads index 0       -> 0  (:80-81)
+    //   me.empty  = {2, 3}  (not read; a consumer/producer swap mutant reads this)
+    //   irc.empty = {4, 5}  <- producer reads index 0       -> 4  (:82-83)
+    //   irc.full  = {6, 7}  (not read; a resource-swap mutant reads this)
+    QueueFixture meFull{fifoAt(0), fifoAt(1)};
+    QueueFixture meEmpty{fifoAt(2), fifoAt(3)};
+    QueueFixture ircEmpty{fifoAt(4), fifoAt(5)};
+    QueueFixture ircFull{fifoAt(6), fifoAt(7)};
+
+    // SystemResourceCarrier { emptyQueue, fullQueue }; the getter routing is
+    // consumer <- full, producer <- empty (sys_resource_manager.c:563-569).
+    SystemResourceCarrier meRes{&meEmpty.carrier, &meFull.carrier};
+    SystemResourceCarrier ircRes{&ircEmpty.carrier, &ircFull.carrier};
+
+    InitialRcEncHandleCarrier handle{&meRes, &ircRes};
+
+    ThreadContextCarrier tc{};
+    const std::uint32_t ppcsCount = 3;
+    initialRateControlContextCtor(&tc, &handle, ppcsCount);
+
+    CHECK(tc.priv != nullptr);                                  // :77
+    CHECK(tc.dctor == &initialRateControlContextDctor);         // :78
+    auto* ctx = static_cast<InitialRateControlContextCarrier*>(tc.priv);
+    CHECK(ctx->meResultsInFifo == fifoAt(0));                   // :80-81
+    CHECK(ctx->ircResultsOutFifo == fifoAt(4));                 // :82-83
+    REQUIRE(ctx->ladQueue != nullptr);                          // :85
+    CHECK(ctx->ladQueue->cirBufSize == ppcsCount);              // :87
+    for (std::uint32_t i = 0; i < ppcsCount; ++i) {
+        // :90 EB_NEW(lad_queue_entry_ctor): the entry ctor sets pcs = NULL
+        // (:46); the A9E collapse threads entry->pcs as the LadPcsView* slot.
+        CHECK(ctx->ladQueue->cirBuf[i] == nullptr);
+    }
+
+    // Free by hand (the l18 convention, test_picmgmt.cpp:401 "the port's
+    // dctors are the parked EbDtor walls; free by hand"): the cirBuf elements
+    // are borrowed LadPcsView* (the A9E collapse), so only the array, the
+    // queue and the context are deleted here. The K3b case pins the dispatch
+    // free through the stored dctor.
+    delete[] ctx->ladQueue->cirBuf;
+    delete ctx->ladQueue;
+    delete ctx;
+    tc.priv = nullptr;
 }
