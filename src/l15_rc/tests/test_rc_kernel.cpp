@@ -7,9 +7,28 @@
 // REF_FRAME_SCALING_EVENT=1, ROI_MAP_EVENT=2); EB_FREE each node itself
 // (:149-151); null the head (:153). The EB_FREE walls thread as a free
 // callback (the restoration.cpp:1152 allocator-callback precedent).
+//
+// W19/A9-K2: the RateControlContext ctor wiring (rc_process.c:156-183).
+// The ctor (svt_aom_rate_control_context_ctor, :168-183) allocates the
+// context, stores priv + dctor on the EbThreadContext (:172-173) and
+// resolves three fifos: the CONSUMER fifo of the tasks resource at index
+// 0 (:175-176), the PRODUCER fifo of the results resource at index 0
+// (:177-178) and the PRODUCER fifo of the picture-decision resource at
+// me_port_index (:179-180). The getters route producer -> empty_queue and
+// consumer -> full_queue (sys_resource_manager.c:563-569) and index the
+// process_fifo_ptr_array (:329-332). Carrier form: EbThreadContext /
+// EbEncHandle / EbSystemResource / EbMuxingQueue carry as minimal structs;
+// EbFifo stays an incomplete type (the l14_utility kerneldispatch.h:27-29
+// forward-declaration precedent) and the test's fifo identities are stack
+// sentinels reinterpret_cast to EbFifo* (the test_kerneldispatch.cpp:78-79
+// precedent). The dctor symbol exists in this slice for the stored-pointer
+// contract (:173); its free body lands in the next nano-cycle (K2b).
 #include "doctest.h"
 
 #include "rc_kernel.h"
+
+#include <cstdint>
+#include <vector>
 
 using namespace l15_rc;
 
@@ -28,4 +47,75 @@ TEST_CASE("freePrivateDataList nulls the head") {
     PrivDataNodeCarrier* head = &node;
     freePrivateDataList(head, countingFree);
     CHECK(head == nullptr);
+}
+
+namespace {
+// A muxing-queue fixture: the sentinel vector owns the EbFifo* storage the
+// carrier points at (the carrier holds the raw array + count, the
+// EbMuxingQueue minimal carry shape).
+struct QueueFixture {
+    std::vector<EbFifo*> arr;
+    MuxingQueueCarrier carrier;
+    explicit QueueFixture(std::initializer_list<EbFifo*> items) : arr(items) {
+        carrier.fifoPtrArray = arr.data();
+        carrier.totalCount = static_cast<std::uint32_t>(arr.size());
+    }
+};
+}  // namespace
+
+TEST_CASE("rateControlContextCtor wires priv, dctor and the three resolved fifos") {
+    // 13 distinct stack sentinels; every byte has its own address, so every
+    // fifo identity below is unique.
+    std::uint8_t sentinels[13];
+    auto fifoAt = [&](int i) { return reinterpret_cast<EbFifo*>(&sentinels[i]); };
+
+    // Queue layout (sentinel indices):
+    //   tasks.full     = {0, 1}     <- consumer reads index 0        -> 0
+    //   tasks.empty    = {2, 3}     (not read by the ctor; a producer/
+    //                                consumer swap mutant reads this)
+    //   results.empty  = {4, 5}     <- producer reads index 0        -> 4
+    //   results.full   = {6, 7}     (not read; a swap mutant reads this)
+    //   decision.empty = {8, 9, 10} <- producer reads me_port_index=1 -> 9
+    //   decision.full  = {11, 12}   (not read)
+    QueueFixture tasksFull{fifoAt(0), fifoAt(1)};
+    QueueFixture tasksEmpty{fifoAt(2), fifoAt(3)};
+    QueueFixture resultsEmpty{fifoAt(4), fifoAt(5)};
+    QueueFixture resultsFull{fifoAt(6), fifoAt(7)};
+    QueueFixture decisionEmpty{fifoAt(8), fifoAt(9), fifoAt(10)};
+    QueueFixture decisionFull{fifoAt(11), fifoAt(12)};
+
+    // SystemResourceCarrier { emptyQueue, fullQueue } (the getter routing:
+    // producer <- empty, consumer <- full, sys_resource_manager.c:563-569).
+    SystemResourceCarrier tasksRes;
+    tasksRes.emptyQueue = &tasksEmpty.carrier;
+    tasksRes.fullQueue = &tasksFull.carrier;
+    SystemResourceCarrier resultsRes;
+    resultsRes.emptyQueue = &resultsEmpty.carrier;
+    resultsRes.fullQueue = &resultsFull.carrier;
+    SystemResourceCarrier decisionRes;
+    decisionRes.emptyQueue = &decisionEmpty.carrier;
+    decisionRes.fullQueue = &decisionFull.carrier;
+
+    EncHandleCarrier handle;
+    handle.rateControlTasksResource = &tasksRes;
+    handle.rateControlResultsResource = &resultsRes;
+    handle.pictureDecisionResultsResource = &decisionRes;
+
+    ThreadContextCarrier tc{};
+    // me_port_index = 1: the index-threading discriminator - a mutant that
+    // ignores me_port_index resolves sentinel 8 instead of 9.
+    rateControlContextCtor(&tc, &handle, 1);
+
+    CHECK(tc.priv != nullptr);
+    CHECK(tc.dctor == &rateControlContextDctor);
+    auto* ctx = static_cast<RateControlContextCarrier*>(tc.priv);
+    CHECK(ctx->rateControlInputTasksFifo == fifoAt(0));        // rc_process.c:175-176
+    CHECK(ctx->rateControlOutputResultsFifo == fifoAt(4));     // :177-178
+    CHECK(ctx->pictureDecisionResultsOutputFifo == fifoAt(9)); // :179-180
+
+    // Free by hand (the l18 convention, test_picmgmt.cpp:401 "the port's
+    // dctors are the parked EbDtor walls; free by hand"): the dctor free
+    // body lands in K2b; this slice must not leak.
+    delete ctx;
+    tc.priv = nullptr;
 }

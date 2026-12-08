@@ -30,4 +30,79 @@ struct PrivDataNodeCarrier {
 // The head-reference parameter is the carrier form of p->p_app_private.
 void freePrivateDataList(PrivDataNodeCarrier*& head, void (*freeMem)(void*));
 
+// --- W19/A9-K2: the RateControlContext ctor wiring (rc_process.c:156-183).
+
+// EbFifo incomplete type (the sys_resource_manager.h:69-92 wall; the
+// l14_utility kerneldispatch.h:27-29 forward-declaration precedent): the
+// ctor stores and forwards the pointers, never dereferences them.
+struct EbFifo;
+
+// EbMuxingQueue minimal carry (the sys_resource_manager.c:329-332 fields):
+// process_fifo_ptr_array + process_total_count, what the indexed getter
+// touches.
+struct MuxingQueueCarrier {
+    EbFifo** fifoPtrArray;     // process_fifo_ptr_array
+    std::uint32_t totalCount;  // process_total_count
+};
+
+// EbSystemResource minimal carry (sys_resource_manager.c:563-569): the two
+// muxing-queue pointers the fifo getters deref. The getter routing:
+// producer <- empty_queue, consumer <- full_queue.
+struct SystemResourceCarrier {
+    MuxingQueueCarrier* emptyQueue;
+    MuxingQueueCarrier* fullQueue;
+};
+
+// EbThreadContext minimal carry (rc_process.c:162-173): priv + dctor, the
+// two fields the ctor/dctor pair touches.
+struct ThreadContextCarrier {
+    void* priv;
+    void (*dctor)(void*);
+};
+
+// EbEncHandle minimal carry (rc_process.c:175-180): the three resource
+// pointers the ctor resolves the fifos from.
+struct EncHandleCarrier {
+    SystemResourceCarrier* rateControlTasksResource;
+    SystemResourceCarrier* rateControlResultsResource;
+    SystemResourceCarrier* pictureDecisionResultsResource;
+};
+
+// RateControlContext (rc_process.c:156-160), the file-local context
+// surfaced for test inspection (the carrier convention).
+struct RateControlContextCarrier {
+    EbFifo* rateControlInputTasksFifo;
+    EbFifo* rateControlOutputResultsFifo;
+    EbFifo* pictureDecisionResultsOutputFifo;
+};
+
+// svt_muxing_queue_get_fifo (sys_resource_manager.c:329-332): the indexed
+// fifo lookup with the reference's assert. Charged to A10 (the
+// sys_resource_manager.c spans), not A9 - the l15 port is the ctor's callee
+// closure; the A10 wave must not double-charge (the RE3 merge discipline).
+EbFifo* muxingQueueGetFifo(MuxingQueueCarrier* queuePtr, std::uint32_t index);
+
+// svt_system_resource_get_producer_fifo (sys_resource_manager.c:563-565):
+// empty_queue at index.
+EbFifo* getProducerFifo(const SystemResourceCarrier* resourcePtr, std::uint32_t index);
+
+// svt_system_resource_get_consumer_fifo (sys_resource_manager.c:567-569):
+// full_queue at index.
+EbFifo* getConsumerFifo(const SystemResourceCarrier* resourcePtr, std::uint32_t index);
+
+// svt_aom_rate_control_context_ctor (rc_process.c:168-183): allocate the
+// context, store priv + dctor on the thread carrier (:172-173), resolve the
+// three fifos - consumer <- tasks.fullQueue[0] (:175-176), producer <-
+// results.emptyQueue[0] (:177-178), producer <-
+// decision.emptyQueue[mePortIndex] (:179-180). Named deviations:
+// EB_CALLOC_ARRAY -> standard-heap new (the A10P precedent,
+// l18_picmgmt srm.h:39-41); the EbErrorType return + OOM path parked (void
+// return, the K1 precedent).
+void rateControlContextCtor(ThreadContextCarrier* threadCtx, const EncHandleCarrier* encHandle, int mePortIndex);
+
+// rate_control_context_dctor (rc_process.c:162-166), reference-shaped
+// (EbPtr p = the thread carrier). This slice stores the pointer (the :173
+// contract); the free body lands in the next nano-cycle (K2b).
+void rateControlContextDctor(void* p);
+
 }  // namespace l15_rc
