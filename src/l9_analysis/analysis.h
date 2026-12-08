@@ -1274,9 +1274,10 @@ struct AomFilmGrain {
 // The malloc/free working set becomes vectors and the DECLARE_ALIGNED(32)
 // block buffer loses its alignment guarantee (the landed scalar fft path
 // reads floats pointwise - the NoiseTx comment pins the same reasoning).
-// The use_highbd dither branch (noise_model.c:2109-:2119) is PARKED with
-// the highbd dither_and_quantize instantiation - the lowbd path is taken
-// unconditionally (the flatBlockFinderExtractBlock precedent). The rtcd
+// The use_highbd dither branch (noise_model.c:2109-:2131) landed as the
+// highbd/lowbd if-else (W22/A11 NM4, slice D) - the highbd branch writes
+// uint16 denoised through the reference's own (uint16_t*)denoised[c] cast.
+// The rtcd
 // dispatch wrappers (svt_av1_pointwise_multiply / apply_window_function_
 // to_plane at :2091/:2103) resolve as direct calls to the _c twins.
 int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,

@@ -435,7 +435,7 @@ namespace {
 // plus the initialization routing :2017-:2060, malloc/free -> vectors).
 void wienerRecompose(const std::uint8_t* const data[3], std::uint8_t* denoised[3], int32_t w, int32_t h,
                      const int32_t* stride, const int32_t* chromaSub, const float* noisePsd,
-                     int32_t blockSize, int32_t bitDepth) {
+                     int32_t blockSize, int32_t bitDepth, int32_t useHighbd) {
     const int32_t numBlocksW = (w + blockSize - 1) / blockSize;
     const int32_t numBlocksH = (h + blockSize - 1) / blockSize;
     const int32_t resultStride = (numBlocksW + 2) * blockSize;
@@ -443,11 +443,11 @@ void wienerRecompose(const std::uint8_t* const data[3], std::uint8_t* denoised[3
     const float kBlockNormalization = (float)((1 << bitDepth) - 1);
 
     analysis::AomFlatBlockFinder finderFull;
-    analysis::flatBlockFinderInit(&finderFull, blockSize, bitDepth, 0);
+    analysis::flatBlockFinderInit(&finderFull, blockSize, bitDepth, useHighbd);
     analysis::AomFlatBlockFinder finderChroma;
     const bool haveChroma = chromaSub[0] != 0;
     if (haveChroma) {
-        analysis::flatBlockFinderInit(&finderChroma, blockSize >> chromaSub[0], bitDepth, 0);
+        analysis::flatBlockFinderInit(&finderChroma, blockSize >> chromaSub[0], bitDepth, useHighbd);
     }
     const float* windowFull = analysis::getHalfCosWindow(blockSize);
     const float* windowChroma = haveChroma ? analysis::getHalfCosWindow(blockSize >> chromaSub[0])
@@ -499,8 +499,13 @@ void wienerRecompose(const std::uint8_t* const data[3], std::uint8_t* denoised[3
                 }
             }
         }
-        analysis::ditherAndQuantizeLowbd(result.data(), resultStride, denoised[c], w, h, stride[c],
-                                         chromaSubW, chromaSubH, blockSize, kBlockNormalization);
+        if (useHighbd) {
+            analysis::ditherAndQuantizeHighbd(result.data(), resultStride, (std::uint16_t*)denoised[c], w, h,
+                                              stride[c], chromaSubW, chromaSubH, blockSize, kBlockNormalization);
+        } else {
+            analysis::ditherAndQuantizeLowbd(result.data(), resultStride, denoised[c], w, h, stride[c],
+                                             chromaSubW, chromaSubH, blockSize, kBlockNormalization);
+        }
     }
     analysis::noiseTxFree(txFull);
     if (haveChroma) {
@@ -529,7 +534,7 @@ TEST_CASE("wienerDenoise2d matches the recomposition oracle on a noisy 16x16 lum
 
     std::vector<std::uint8_t> expect(w * h, 0xAA);
     std::uint8_t* expectPtr[3] = {expect.data(), nullptr, nullptr};
-    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8);
+    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8, 0);
     bool allEqual = true;
     for (std::size_t i = 0; i < expect.size(); ++i) {
         if (dst[i] != expect[i]) {
@@ -557,6 +562,46 @@ TEST_CASE("wienerDenoise2d matches the recomposition oracle on a noisy 16x16 lum
     CHECK(errOut < errIn);
 }
 
+// ---------------------------------------------------------------------------
+// T5b (W22/A11 NM4, slice D): the use_highbd dither branch
+// (noise_model.c:2109-:2119) - the highbd instantiation writes denoised as
+// uint16 samples through the reference's own (uint16_t*)denoised[c] pun at
+// k_block_normalization = 1023 for bitDepth 10. The oracle mirrors it: the
+// finder init threads use_highbd (reference :2039/:2049) and the dither call
+// swaps instantiation. dst is 2*w*h bytes; if the branch regressed to the
+// lowbd path the port would write only w*h bytes with uint8-wrapped values
+// and leave the tail at 0xAA - killed.
+// ---------------------------------------------------------------------------
+TEST_CASE("wienerDenoise2d highbd branch writes 16-bit denoised past the 8-bit range") {
+    const int32_t w = 16, h = 16, blockSize = 8;
+    std::vector<std::uint8_t> src(w * h);
+    std::vector<std::uint8_t> dst(2 * w * h, 0xAA);
+    for (int32_t y = 0; y < h; ++y) {
+        for (int32_t x = 0; x < w; ++x) {
+            src[y * w + x] = (std::uint8_t)(128 + 20 * ((x * 7 + y * 11) % 5) - 40 + ((x * 13 + y * 3) % 7));
+        }
+    }
+    const std::uint8_t* data[3] = {src.data(), nullptr, nullptr};
+    std::uint8_t* denoised[3] = {dst.data(), nullptr, nullptr};
+    int32_t stride[3] = {w, 0, 0};
+    int32_t chromaSub[2] = {0, 0};
+    const float psdBase = analysis::noisePsdGetDefaultValue(blockSize, 2.5f);
+    float noisePsd[3] = {psdBase, psdBase, psdBase};
+    REQUIRE(analysis::wienerDenoise2d(data, denoised, w, h, stride, chromaSub, noisePsd, blockSize, 10, 1) == 1);
+
+    std::vector<std::uint8_t> expect(2 * w * h, 0xAA);
+    std::uint8_t* expectPtr[3] = {expect.data(), nullptr, nullptr};
+    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 10, 1);
+    bool allEqual = true;
+    for (std::size_t i = 0; i < expect.size(); ++i) {
+        if (dst[i] != expect[i]) {
+            allEqual = false;
+            break;
+        }
+    }
+    CHECK_MESSAGE(allEqual, "wiener highbd denoiser diverges from the recomposition");
+}
+
 TEST_CASE("wienerDenoise2d matches the recomposition oracle with 4:2:0 chroma") {
     const int32_t w = 16, h = 16, blockSize = 8;
     std::vector<std::uint8_t> y(w * h), u((w / 2) * (h / 2)), v((w / 2) * (h / 2));
@@ -582,7 +627,7 @@ TEST_CASE("wienerDenoise2d matches the recomposition oracle with 4:2:0 chroma") 
 
     std::vector<std::uint8_t> ey(w * h, 0xAA), eu(u.size(), 0xAA), ev(v.size(), 0xAA);
     std::uint8_t* expectPtr[3] = {ey.data(), eu.data(), ev.data()};
-    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8);
+    wienerRecompose(data, expectPtr, w, h, stride, chromaSub, noisePsd, blockSize, 8, 0);
     CHECK(std::equal(yd.begin(), yd.end(), ey.begin()));
     CHECK(std::equal(ud.begin(), ud.end(), eu.begin()));
     CHECK(std::equal(vd.begin(), vd.end(), ev.begin()));

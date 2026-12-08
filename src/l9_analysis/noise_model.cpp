@@ -1362,8 +1362,9 @@ void applyWindowFunctionToPlaneC(int32_t y_size, int32_t x_size, float* result_p
 // 1:1 port of svt_aom_wiener_denoise_2d (noise_model.c:2014-:2147). The
 // malloc/free working set becomes vectors and the DECLARE_ALIGNED(32) block
 // buffer loses its alignment guarantee (the landed scalar fft path reads
-// floats pointwise); the use_highbd dither branch is PARKED with the highbd
-// instantiation - the lowbd path is taken unconditionally; the two rtcd
+// floats pointwise); the use_highbd dither branch (noise_model.c:2109-:2131)
+// landed with NM4 (W22/A11 slice D) - the highbd branch writes uint16
+// denoised through the reference's own cast; the two rtcd
 // dispatch wrappers resolve as direct calls to the _c twins.
 int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t w, int32_t h,
                         int32_t* stride, int32_t* chroma_sub, float* noise_psd, int32_t block_size,
@@ -1461,18 +1462,32 @@ int32_t wienerDenoise2d(const uint8_t* const* data, uint8_t** denoised, int32_t 
                 }
             }
         }
-        // PARKED: the use_highbd dither_and_quantize instantiation
-        // (noise_model.c:2109-:2119) - the lowbd path is taken unconditionally.
-        ditherAndQuantizeLowbd(result.data(),
-                               result_stride,
-                               denoised[c],
-                               w,
-                               h,
-                               stride[c],
-                               chroma_sub_w,
-                               chroma_sub_h,
-                               block_size,
-                               k_block_normalization);
+        // noise_model.c:2109-:2131: the use_highbd dither branch - the
+        // highbd instantiation writes denoised as uint16 samples through the
+        // reference's own (uint16_t*)denoised[c] pun (W22/A11 NM4, slice D).
+        if (use_highbd) {
+            ditherAndQuantizeHighbd(result.data(),
+                                    result_stride,
+                                    (uint16_t*)denoised[c],
+                                    w,
+                                    h,
+                                    stride[c],
+                                    chroma_sub_w,
+                                    chroma_sub_h,
+                                    block_size,
+                                    k_block_normalization);
+        } else {
+            ditherAndQuantizeLowbd(result.data(),
+                                   result_stride,
+                                   denoised[c],
+                                   w,
+                                   h,
+                                   stride[c],
+                                   chroma_sub_w,
+                                   chroma_sub_h,
+                                   block_size,
+                                   k_block_normalization);
+        }
     }
 
     noiseTxFree(tx_full);
