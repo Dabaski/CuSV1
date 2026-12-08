@@ -1546,4 +1546,51 @@ void unpack2dPic(const std::uint8_t* const packed[3], const DenoisePicDesc& out)
 // becomes the vector clear (the dctor precedent). Defined in noise_model.cpp.
 std::int32_t denoiseAndModelRun(AomDenoiseAndModel* ctx, const DenoisePicDesc& sd,
                                 AomFilmGrain* filmGrain, std::int32_t useHighbd);
+
+// ---------------------------------------------------------------------------
+// W22/A11 PA3b: apply_denoise_2d + denoise_estimate_film_grain - the
+// film-grain denoise driver pair (lead PA3-split ruling: lands AFTER NM1d,
+// now unblocked by run()). Coverage-only (W22/A11); nothing wires into the
+// emission path. Declared HERE (after the NM1d seam + DenoisePicDesc it
+// consumes) so the type dependencies resolve in declaration order.
+// ---------------------------------------------------------------------------
+
+// PA3b: 1:1 port of apply_denoise_2d (pic_analysis_process.c:445-469): the
+// self-contained denoise lifecycle - build the DenoiseAndModelInitData from
+// the threaded scalars + the picture dims, value-init + ctor the carrier,
+// wire the pack2dPic seam POST-ctor (the NM1d condition vi extension:
+// applyDenoise2d IS run()'s caller here and l9 cannot link l6, so the
+// parameter is the only bridge), run, dctor, return 0. The
+// SequenceControlSet/PictureParentControlSet/EbPictureBufferDesc walls thread
+// as scalars + the DenoisePicDesc carrier (the PA2/NM1d pattern). picture ==
+// enhanced_pic is guaranteed: apply_denoise_2d's single caller (:480) passes
+// input_pic = pcs->enhanced_pic (:476, grep-verified). DUAL bit-depth,
+// threaded SEPARATELY (lead ruling, do NOT conflate): init.encoderBitDepth =
+// enhanced_pic->bit_depth (:449, the picBitDepth scalar); run's useHighbd =
+// static_config.encoder_bit_depth (:464, the encoderBitDepth scalar) - two
+// reference read sites, coincident in practice. useHighbd = (encoderBitDepth >
+// 8): SVT_EFFECTIVE_BIT_DEPTH is the identity under CONFIG_ENABLE_HIGH_BIT_DEPTH
+// (EbConfigMacros.h:292-293), EB_EIGHT_BIT = 8 (EbSvtAv1Formats.h:102). The
+// ctor-error branch of EB_NEW is DEAD (the ctor always returns 0) - the port
+// models the live path (the PA1 precedent); run()'s return is DISCARDED
+// (:461-464 is `if (run(...)) {}`, an empty body). Defined in analysis.cpp.
+std::int32_t applyDenoise2d(std::uint16_t noiseLevel, std::uint32_t picBitDepth,
+                            ColorFormat colorFormat, std::uint8_t denoiseApply,
+                            bool adaptiveFilmGrain, std::uint32_t encoderBitDepth,
+                            const DenoisePicDesc& pic, Pack2dPicSeam pack2dPic,
+                            AomFilmGrain* filmGrain);
+
+// PA3b: 1:1 port of denoise_estimate_film_grain
+// (pic_analysis_process.c:471-486): clear apply_grain (:477), gate on
+// film_grain_denoise_strength (:479), call applyDenoise2d, return
+// EB_ErrorNone (:485). The `if (apply_denoise_2d(...) < 0) return 1` branch
+// (:480-482) is DEAD - apply_denoise_2d returns 0 unconditionally (:468) -
+// kept 1:1 and named (lead ruling: named limitation, not silent cleanup).
+// Threads the same nine scalars as applyDenoise2d and forwards them. Defined
+// in analysis.cpp.
+std::int32_t denoiseEstimateFilmGrain(std::uint16_t noiseLevel, std::uint32_t picBitDepth,
+                                      ColorFormat colorFormat, std::uint8_t denoiseApply,
+                                      bool adaptiveFilmGrain, std::uint32_t encoderBitDepth,
+                                      const DenoisePicDesc& pic, Pack2dPicSeam pack2dPic,
+                                      AomFilmGrain* filmGrain);
 }  // namespace analysis

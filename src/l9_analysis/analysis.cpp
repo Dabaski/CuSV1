@@ -2046,4 +2046,50 @@ std::int32_t applyFilmGrainTable(AomFilmGrain* dstGrain, const AomFilmGrain* src
     *filmGrainParamsPresent = 1;                              // :499
     return 0;                                                 // :501 EB_ErrorNone
 }
+
+// PA3b: 1:1 port of apply_denoise_2d (pic_analysis_process.c:445-469). The
+// wall threading + the dual bit-depth are named in the analysis.h declaration.
+std::int32_t applyDenoise2d(std::uint16_t noiseLevel, std::uint32_t picBitDepth,
+                            ColorFormat colorFormat, std::uint8_t denoiseApply,
+                            bool adaptiveFilmGrain, std::uint32_t encoderBitDepth,
+                            const DenoisePicDesc& pic, Pack2dPicSeam pack2dPic,
+                            AomFilmGrain* filmGrain) {
+    DenoiseAndModelInitData fgInitData{};  // :448
+    fgInitData.encoderBitDepth = picBitDepth;  // :449 enhanced_pic->bit_depth
+    fgInitData.encoderColorFormat = static_cast<std::uint32_t>(colorFormat);  // :450
+    fgInitData.noiseLevel = noiseLevel;  // :451 film_grain_denoise_strength
+    fgInitData.width = pic.width;  // :452
+    fgInitData.height = pic.height;  // :453
+    fgInitData.yStride = pic.yStride;  // :454
+    fgInitData.uStride = pic.uStride;  // :455
+    fgInitData.vStride = pic.vStride;  // :456
+    fgInitData.denoiseApply = denoiseApply;  // :457 film_grain_denoise_apply
+    fgInitData.adaptiveFilmGrain = adaptiveFilmGrain;  // :458
+
+    AomDenoiseAndModel ctx{};  // :459 EB_NEW -> value-init (the EB_CALLOC zeroing)
+    denoiseAndModelCtor(&ctx, &fgInitData);  // :459 (the ctor-error branch is dead)
+    ctx.pack2dPic = pack2dPic;  // NM1d condition vi: post-ctor seam assignment
+    const std::int32_t useHighbd = (encoderBitDepth > 8) ? 1 : 0;  // :464
+    denoiseAndModelRun(&ctx, pic, filmGrain, useHighbd);  // :461-464 return DISCARDED
+    ctx.dctor(&ctx);  // :466 EB_DELETE (through the field the ctor set, :1459)
+    return 0;  // :468
+}
+
+// PA3b: 1:1 port of denoise_estimate_film_grain
+// (pic_analysis_process.c:471-486).
+std::int32_t denoiseEstimateFilmGrain(std::uint16_t noiseLevel, std::uint32_t picBitDepth,
+                                      ColorFormat colorFormat, std::uint8_t denoiseApply,
+                                      bool adaptiveFilmGrain, std::uint32_t encoderBitDepth,
+                                      const DenoisePicDesc& pic, Pack2dPicSeam pack2dPic,
+                                      AomFilmGrain* filmGrain) {
+    const std::int32_t returnError = 0;  // :472 EB_ErrorNone
+    filmGrain->apply_grain = 0;  // :477
+    if (noiseLevel) {  // :479 film_grain_denoise_strength gate
+        if (applyDenoise2d(noiseLevel, picBitDepth, colorFormat, denoiseApply, adaptiveFilmGrain,
+                           encoderBitDepth, pic, pack2dPic, filmGrain) < 0) {  // :480
+            return 1;  // :481 DEAD - applyDenoise2d always returns 0 (:468), named
+        }
+    }
+    return returnError;  // :485
+}
 }  // namespace analysis
