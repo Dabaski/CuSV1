@@ -1517,4 +1517,41 @@ void denoiseAndModelDctor(void* objectPtr) {
     flatBlockFinderFree(&obj->flatBlockFinder);  // :2158
 }
 
+// 1:1 port of denoise_and_model_realloc_if_necessary (noise_model.c:2213-2245).
+// The EbPictureBufferDesc wall is threaded as the two fields it consumes
+// (width, height). chroma_sub_log2 is the hardcoded {1,1} (:2215, todo: send
+// chroma subsampling); only [1] is consumed (:2240) -> uv block = block_size
+// >> 1 REGARDLESS of color format (field-exact quirk). flat_blocks: the
+// reference mallocs uninitialized; the port vector zero-inits (benign -
+// flatBlockFinderRun writes every block before any read). The init-failure
+// branches are kept field-exact (the port inits always return 1 under the
+// throwing vectors).
+std::int32_t denoiseAndModelReallocIfNecessary(AomDenoiseAndModel* ctx, std::int32_t width,
+                                               std::int32_t height, std::int32_t useHighbd) {
+    const std::int32_t chromaSubLog2[2] = {1, 1};  // :2215
+
+    ctx->flatBlocks.clear();  // :2217-2218 free + NULL
+    ctx->numBlocksW = (width + ctx->blockSize - 1) / ctx->blockSize;   // :2220
+    ctx->numBlocksH = (height + ctx->blockSize - 1) / ctx->blockSize;  // :2221
+    ctx->flatBlocks.resize(static_cast<std::size_t>(ctx->numBlocksW) * ctx->numBlocksH);  // :2222
+
+    flatBlockFinderFree(&ctx->flatBlockFinder);  // :2224
+    if (!flatBlockFinderInit(&ctx->flatBlockFinder, ctx->blockSize, ctx->bitDepth, useHighbd)) {  // :2225
+        return 0;  // :2227 (dead: the port init always returns 1)
+    }
+
+    const AomNoiseModelParams params = {AomNoiseShape::Square, 3, ctx->bitDepth, useHighbd};  // :2230
+    if (!noiseModelInit(&ctx->noiseModel, params)) {  // :2232
+        return 0;  // :2234 (dead: the port init always returns 1)
+    }
+
+    // :2239-2243 flat PSD
+    const float yNoiseLevel = noisePsdGetDefaultValue(ctx->blockSize, ctx->noiseLevel);
+    const float uvNoiseLevel =
+        noisePsdGetDefaultValue(ctx->blockSize >> chromaSubLog2[1], ctx->noiseLevel);
+    ctx->noisePsd[0] = yNoiseLevel;
+    ctx->noisePsd[1] = ctx->noisePsd[2] = uvNoiseLevel;
+    return 1;  // :2244
+}
+
 }  // namespace analysis

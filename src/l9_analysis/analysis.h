@@ -1448,4 +1448,17 @@ std::int32_t denoiseAndModelCtor(AomDenoiseAndModel* objectPtr,
 // EbPtr signature is preserved (void*) so the dctor field assigns directly.
 // Defined in noise_model.cpp.
 void denoiseAndModelDctor(void* objectPtr);
+
+// NM1b: 1:1 port of denoise_and_model_realloc_if_necessary
+// (noise_model.c:2213-2245): the per-run reallocation. The
+// EbPictureBufferDesc wall is threaded as the two fields it consumes
+// (width, height); use_highbd is the third arg. Sets num_blocks_w/h
+// (ceil-div :2220-2221), flat_blocks (:2222), re-inits the flat block
+// finder (:2224-2225) + noise model (:2230-2232, {SQUARE, 3, bit_depth,
+// use_highbd}), and the flat noise PSD (:2239-2243: y = default(block_size),
+// uv = default(block_size >> 1) - the hardcoded chroma_sub_log2 {1,1} :2215
+// quirk, uv block independent of color format). Returns 1 on success.
+// Defined in noise_model.cpp.
+std::int32_t denoiseAndModelReallocIfNecessary(AomDenoiseAndModel* ctx, std::int32_t width,
+                                               std::int32_t height, std::int32_t useHighbd);
 }  // namespace analysis

@@ -209,3 +209,45 @@ TEST_CASE("NM1a ctor passthrough fields, zeroed realloc fields, and dctor") {
     }
     CHECK(mh.flatBlocks.empty());
 }
+
+TEST_CASE("NM1b realloc sets numBlocks/flatBlocks/noisePsd and inits finder+model") {
+    // noise_model.c:2213-2245. The EbPictureBufferDesc wall is threaded as
+    // the two fields it consumes (width, height); use_highbd is the third
+    // arg (enumerated {0,1}). 100x100 with blockSize 32 exercises the
+    // ceil-div: (100 + 32 - 1) / 32 = 4.
+    analysis::DenoiseAndModelInitData d = makeInit(100, 100, false, 8, 1);
+    d.noiseLevel = 50;  // override: m.noiseLevel = 5.0 (non-zero so y != uv)
+    // default(32, 5) = 4 * default(16, 5) (noise_util.cpp:58 scales as
+    // blockSize^2), so the y != uv check pins the uv routing.
+    const float yPsd = analysis::noisePsdGetDefaultValue(32, 5.0f);
+    const float uvPsd = analysis::noisePsdGetDefaultValue(16, 5.0f);
+    REQUIRE(yPsd != uvPsd);
+
+    for (int useHighbd : {0, 1}) {
+        CAPTURE(useHighbd);
+        analysis::AomDenoiseAndModel m{};
+        REQUIRE(analysis::denoiseAndModelCtor(&m, &d) == 0);
+        REQUIRE(m.blockSize == 32);
+        REQUIRE(m.noiseLevel == 5.0f);
+        REQUIRE(analysis::denoiseAndModelReallocIfNecessary(&m, 100, 100, useHighbd) == 1);
+        CHECK(m.numBlocksW == 4);              // :2220
+        CHECK(m.numBlocksH == 4);              // :2221
+        CHECK(m.flatBlocks.size() == 16);      // :2222 num_blocks_w * num_blocks_h
+        // :2239-2243: y = default(blockSize), uv = default(blockSize >> 1).
+        // The hardcoded chroma_sub_log2 {1,1} (:2215) means the uv block is
+        // 32 >> 1 = 16 REGARDLESS of color format (field-exact quirk).
+        CHECK(m.noisePsd[0] == yPsd);
+        CHECK(m.noisePsd[1] == uvPsd);
+        CHECK(m.noisePsd[2] == uvPsd);
+        CHECK(m.noisePsd[0] != m.noisePsd[1]);  // y != uv pins the routing
+        // :2224-2225 finder init; :2230-2232 model init {SQUARE, 3, bd, hb}.
+        CHECK(m.flatBlockFinder.blockSize == 32);
+        CHECK(m.flatBlockFinder.useHighbd == useHighbd);
+        CHECK(m.flatBlockFinder.normalization == 255.0);  // (1 << 8) - 1
+        CHECK(m.noiseModel.params.shape == analysis::AomNoiseShape::Square);
+        CHECK(m.noiseModel.params.lag == 3);
+        CHECK(m.noiseModel.params.bitDepth == 8);
+        CHECK(m.noiseModel.params.useHighbd == useHighbd);
+        analysis::denoiseAndModelDctor(&m);
+    }
+}
