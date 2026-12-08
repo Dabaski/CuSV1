@@ -260,4 +260,106 @@ struct StatStruct {
     uint8_t temporal_layer_index;
 };
 
+// definitions.h:2066-2153 - the full 85-enumerator raster-scan index domain
+// (2Nx2N partitions: one 64x64, four 32x32, sixteen 16x16, sixty-four 8x8 =
+// 85 entries, 0..84). The port consumes the positions as literal indices
+// with citations (the 85-entry variance row at l9 analysis.h:1130
+// kSbVarRowEntries; the 64x64 read at l9 analysis.cpp:1777; the ME sad
+// fills at l5 me_drivers.cpp:856); the named domain lands here verbatim so
+// the surface is complete (W20/A13 S5). Reference consumers:
+// motion_estimation.c:2862-2875 and pic_analysis_process.c:611.
+enum RasterScanCuIndex {
+    // 2Nx2N [85 partitions]
+    RASTER_SCAN_CU_INDEX_64x64    = 0,
+    RASTER_SCAN_CU_INDEX_32x32_0  = 1,
+    RASTER_SCAN_CU_INDEX_32x32_1  = 2,
+    RASTER_SCAN_CU_INDEX_32x32_2  = 3,
+    RASTER_SCAN_CU_INDEX_32x32_3  = 4,
+    RASTER_SCAN_CU_INDEX_16x16_0  = 5,
+    RASTER_SCAN_CU_INDEX_16x16_1  = 6,
+    RASTER_SCAN_CU_INDEX_16x16_2  = 7,
+    RASTER_SCAN_CU_INDEX_16x16_3  = 8,
+    RASTER_SCAN_CU_INDEX_16x16_4  = 9,
+    RASTER_SCAN_CU_INDEX_16x16_5  = 10,
+    RASTER_SCAN_CU_INDEX_16x16_6  = 11,
+    RASTER_SCAN_CU_INDEX_16x16_7  = 12,
+    RASTER_SCAN_CU_INDEX_16x16_8  = 13,
+    RASTER_SCAN_CU_INDEX_16x16_9  = 14,
+    RASTER_SCAN_CU_INDEX_16x16_10 = 15,
+    RASTER_SCAN_CU_INDEX_16x16_11 = 16,
+    RASTER_SCAN_CU_INDEX_16x16_12 = 17,
+    RASTER_SCAN_CU_INDEX_16x16_13 = 18,
+    RASTER_SCAN_CU_INDEX_16x16_14 = 19,
+    RASTER_SCAN_CU_INDEX_16x16_15 = 20,
+    RASTER_SCAN_CU_INDEX_8x8_0    = 21,
+    RASTER_SCAN_CU_INDEX_8x8_1    = 22,
+    RASTER_SCAN_CU_INDEX_8x8_2    = 23,
+    RASTER_SCAN_CU_INDEX_8x8_3    = 24,
+    RASTER_SCAN_CU_INDEX_8x8_4    = 25,
+    RASTER_SCAN_CU_INDEX_8x8_5    = 26,
+    RASTER_SCAN_CU_INDEX_8x8_6    = 27,
+    RASTER_SCAN_CU_INDEX_8x8_7    = 28,
+    RASTER_SCAN_CU_INDEX_8x8_8    = 29,
+    RASTER_SCAN_CU_INDEX_8x8_9    = 30,
+    RASTER_SCAN_CU_INDEX_8x8_10   = 31,
+    RASTER_SCAN_CU_INDEX_8x8_11   = 32,
+    RASTER_SCAN_CU_INDEX_8x8_12   = 33,
+    RASTER_SCAN_CU_INDEX_8x8_13   = 34,
+    RASTER_SCAN_CU_INDEX_8x8_14   = 35,
+    RASTER_SCAN_CU_INDEX_8x8_15   = 36,
+    RASTER_SCAN_CU_INDEX_8x8_16   = 37,
+    RASTER_SCAN_CU_INDEX_8x8_17   = 38,
+    RASTER_SCAN_CU_INDEX_8x8_18   = 39,
+    RASTER_SCAN_CU_INDEX_8x8_19   = 40,
+    RASTER_SCAN_CU_INDEX_8x8_20   = 41,
+    RASTER_SCAN_CU_INDEX_8x8_21   = 42,
+    RASTER_SCAN_CU_INDEX_8x8_22   = 43,
+    RASTER_SCAN_CU_INDEX_8x8_23   = 44,
+    RASTER_SCAN_CU_INDEX_8x8_24   = 45,
+    RASTER_SCAN_CU_INDEX_8x8_25   = 46,
+    RASTER_SCAN_CU_INDEX_8x8_26   = 47,
+    RASTER_SCAN_CU_INDEX_8x8_27   = 48,
+    RASTER_SCAN_CU_INDEX_8x8_28   = 49,
+    RASTER_SCAN_CU_INDEX_8x8_29   = 50,
+    RASTER_SCAN_CU_INDEX_8x8_30   = 51,
+    RASTER_SCAN_CU_INDEX_8x8_31   = 52,
+    RASTER_SCAN_CU_INDEX_8x8_32   = 53,
+    RASTER_SCAN_CU_INDEX_8x8_33   = 54,
+    RASTER_SCAN_CU_INDEX_8x8_34   = 55,
+    RASTER_SCAN_CU_INDEX_8x8_35   = 56,
+    RASTER_SCAN_CU_INDEX_8x8_36   = 57,
+    RASTER_SCAN_CU_INDEX_8x8_37   = 58,
+    RASTER_SCAN_CU_INDEX_8x8_38   = 59,
+    RASTER_SCAN_CU_INDEX_8x8_39   = 60,
+    RASTER_SCAN_CU_INDEX_8x8_40   = 61,
+    RASTER_SCAN_CU_INDEX_8x8_41   = 62,
+    RASTER_SCAN_CU_INDEX_8x8_42   = 63,
+    RASTER_SCAN_CU_INDEX_8x8_43   = 64,
+    RASTER_SCAN_CU_INDEX_8x8_44   = 65,
+    RASTER_SCAN_CU_INDEX_8x8_45   = 66,
+    RASTER_SCAN_CU_INDEX_8x8_46   = 67,
+    RASTER_SCAN_CU_INDEX_8x8_47   = 68,
+    RASTER_SCAN_CU_INDEX_8x8_48   = 69,
+    RASTER_SCAN_CU_INDEX_8x8_49   = 70,
+    RASTER_SCAN_CU_INDEX_8x8_50   = 71,
+    RASTER_SCAN_CU_INDEX_8x8_51   = 72,
+    RASTER_SCAN_CU_INDEX_8x8_52   = 73,
+    RASTER_SCAN_CU_INDEX_8x8_53   = 74,
+    RASTER_SCAN_CU_INDEX_8x8_54   = 75,
+    RASTER_SCAN_CU_INDEX_8x8_55   = 76,
+    RASTER_SCAN_CU_INDEX_8x8_56   = 77,
+    RASTER_SCAN_CU_INDEX_8x8_57   = 78,
+    RASTER_SCAN_CU_INDEX_8x8_58   = 79,
+    RASTER_SCAN_CU_INDEX_8x8_59   = 80,
+    RASTER_SCAN_CU_INDEX_8x8_60   = 81,
+    RASTER_SCAN_CU_INDEX_8x8_61   = 82,
+    RASTER_SCAN_CU_INDEX_8x8_62   = 83,
+    RASTER_SCAN_CU_INDEX_8x8_63   = 84
+};
+
+// definitions.h:1354 - typedef uint8_t TXFM_CONTEXT (the txfm-partition
+// context element type; the port carries the context count as l18
+// cdfavg.h:65 TXFM_PARTITION_CONTEXTS and the arrays as plain uint8/int).
+using TxfmContext = uint8_t;
+
 }  // namespace l14_utility
