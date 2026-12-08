@@ -2902,11 +2902,35 @@ A0. SLICE-LEVEL STATE (the live register)
 |    svt_aom_compute_cross_byte_mask (SIMD-only), the caller-owned
 |    trailing dst free. The one genuine algorithmic gap left in CDEF is
 |    svt_sb_compute_cdef_list (enc_cdef.c:153-:184, mi_grid-coupled,
-|    parked per cdef.h:268). ~1,200 nb remain in the named parks + the
+|    parked per l10_filters/cdef.h:268). ~1,200 nb remain in the named parks + the
 |    prior-wave-open files (deblocking_filter.c, grainSynthesis.c,
 |    cdef.c, restoration_pick.c, enc_cdef.c). (4) Denominator unchanged:
 |    the 27-file glob is 10,600 nb; the four *_rtcd.* files (7,906 nb)
 |    stay excluded per coverage.ps1.
+|  - [x] **W19 tail wave close (2026-12-08): the A9 K-chain charges +56 nb of uncharged RC-context coverage (A9 0.98908 -> 0.99849); A2/A5/A7/A12 adjudicated walled/parked, fractions unchanged; total 98,091 -> 98,147 (62.2%)**.
+|    The W19 wave adjudicated the five planned tails (A9, A12, A2, A7, A5). The w19-triage ledger concluded
+|    the A2/A5/A7/A12 gaps are dominated by walls/named-parks/named-supersessions with ~0 cleanly-portable
+|    remainder; that holds and those four stay at their recorded fractions (A2 0.9195, A5 0.9239, A7 0.6929,
+|    A12 0.87655). The triage's A9 call was WRONG and the judge overruled it on direct git evidence.
+|    (1) THE K-CHAIN CHARGE. The W19/A9 K-series (K1 45145ba, K2 38fb05f, K2b bb80ece, K3a 1e43eef, K1b
+|    0f779c5) ported the rate-control context surface that had NO src/ landing at fe1a7ee - the commit that
+|    froze A9 at 0.98908. git grep for freePrivateDataList / rateControlContextCtor / RateControlContext /
+|    getProducerFifo / initialRc / rateControlContextDctor at fe1a7ee returns nothing; git merge-base
+|    --is-ancestor fe1a7ee 45145ba succeeds (K1 postdates the freeze); git log -S "0.98908" returns fe1a7ee
+|    alone, so no close ever re-charged A9. The Tier-1 commit (0f779c5) explicitly deferred its charge to
+|    this wave close. +56 nb charged: free_private_data_list (rc_process.c:143-154, 12 nb, K1+K1b),
+|    RateControlContext struct/dctor/ctor (rc_process.c:156-183, 24 nb, K2+K2b), initial-RC ctor
+|    (initial_rc_process.c:73-96, 20 nb, K3a). A9 5,886 -> 5,942 / 5,951 = 0.99849.
+|    (2) NOT CHARGED HERE: the fifo getter trio (sys_resource_manager.c, the K2 callee-closure) charges A10;
+|    the initial-RC dctor free body (initial_rc_process.c:60-68) is pending K3b.
+|    (3) THE DISCREPANCY. The triage called the free_private_data_list span "already counted" - a misinference:
+|    coverage.ps1 reads the recorded fraction and cannot see src/ live, and the fraction predates the K-chain;
+|    the judge's git measurement supersedes it.
+|    (4) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean (89,681 B), TOTAL 98,147 / 157,718 =
+|    62.2%, WIRED SHARE 38.2% (37,461 / 98,147).
+|    (5) DEFERRED SCOPE RULINGS: the A2 build_intra_predictors_high hbd twin (~208 nb) + the A5 Tier-2
+|    emission-dead cluster (~450 nb) need scope rulings before porting. Denominator unchanged (157,718; the
+|    Phase-2 ruler change is post-W28).
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
