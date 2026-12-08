@@ -224,6 +224,11 @@ const int8_t kFilterIntraTaps[5][8][8] = {
 
 }  // namespace
 
+// svt_av1_dr_prediction_z1_c (intra_prediction.c:351-383). Early-exit fill
+// corrected to the reference's running-pointer shape: fill bw at dst, then
+// dst += stride. The prior dst[i * stride + c] indexed off the already
+// advanced dst (rows 2r..r+bh-1, past the block). Caught by A2a's hbdDrZ1
+// derivation fixture (dx 273/372, upsampleAbove 0).
 void drZ1(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* above, const std::uint8_t* left,
           int upsampleAbove, int dx, int dy) {
     (void)left;
@@ -239,8 +244,9 @@ void drZ1(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* abo
         if (base >= maxBaseX) {
             for (int i = r; i < bh; ++i) {
                 for (int c = 0; c < bw; ++c) {
-                    dst[i * stride + c] = above[maxBaseX];
+                    dst[c] = above[maxBaseX];
                 }
+                dst += stride;
             }
             return;
         }
@@ -337,6 +343,45 @@ void hbdDrZ3(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const st
                     dst[r * stride + c] = left[maxBaseY];
                 }
                 break;
+            }
+        }
+    }
+}
+
+// svt_av1_highbd_dr_prediction_z1_c
+// (intra_prediction.c:2367-2401, verbatim; A2a). uint16 dst/above; the
+// reference's (void)left and (void)dy casts kept, its asserts (dy == 1,
+// dx > 0) and (void)bd dropped (bd is consumed by clipPixelHighbd) -
+// named deviation, same as the 8-bit twin and hbdDrZ3.
+void hbdDrZ1(std::uint16_t* dst, std::ptrdiff_t stride, int bw, int bh, const std::uint16_t* above,
+             const std::uint16_t* left, int upsampleAbove, int dx, int dy, int bd) {
+    (void)left;
+    (void)dy;
+
+    const int maxBaseX = ((bw + bh) - 1) << upsampleAbove;
+    const int fracBits = 6 - upsampleAbove;
+    const int baseInc  = 1 << upsampleAbove;
+    for (int r = 0, x = dx; r < bh; ++r, dst += stride, x += dx) {
+        int base       = x >> fracBits;
+        const int shift = ((x << upsampleAbove) & 0x3F) >> 1;
+
+        if (base >= maxBaseX) {
+            for (int i = r; i < bh; ++i) {
+                for (int c = 0; c < bw; ++c) {
+                    dst[c] = above[maxBaseX];
+                }
+                dst += stride;
+            }
+            return;
+        }
+
+        for (int c = 0; c < bw; ++c, base += baseInc) {
+            if (base < maxBaseX) {
+                int val = above[base] * (32 - shift) + above[base + 1] * shift;
+                val     = roundPowerOfTwo(val, 5);
+                dst[c]  = static_cast<std::uint16_t>(clipPixelHighbd(val, bd));
+            } else {
+                dst[c] = above[maxBaseX];
             }
         }
     }

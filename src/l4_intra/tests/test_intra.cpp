@@ -2794,3 +2794,48 @@ TEST_CASE("hbdDrZ3 preserves 10-bit left values the 8-bit twin clamps") {
     CHECK(dst[13] == 200);
     CHECK(dst[15] == 400);
 }
+
+// A2a: svt_av1_highbd_dr_prediction_z1_c (intra_prediction.c:2367-2401), the
+// hbd twin of the landed drZ1: uint16 dst/above, clip_pixel_highbd(val, bd).
+// Contract dy == 1, dx > 0 (zone 1). The zone-1 dx surface is the nonzero
+// entries of drIntraDerivative - getDx (intra.cpp:401) indexes the same table
+// HB1 enumerated for z3's dy - with upsampleAbove 0 and 1. At bd 8 the hbd
+// result must equal the landed 8-bit drZ1 on every pair (the derivation-
+// relationship fixture, the HB1 z3 pattern).
+TEST_CASE("hbdDrZ1 at bd 8 equals drZ1 over the full enumerated dx surface") {
+    const int dxs[27] = {1023, 547, 372, 273, 215, 178, 151, 132, 116, 102,
+                         90,  80,  71,  64,  57,  51,  45,  40,  35,  31,
+                         27,  23,  19,  15,  11,  7,   3};
+    std::uint8_t above8[15];
+    std::uint16_t above16[15];
+    for (int i = 0; i < 15; ++i) {
+        above8[i] = static_cast<std::uint8_t>((i * 37 + 11) & 0xFF);
+        above16[i] = above8[i];
+    }
+    bool allOk = true;
+    for (int up = 0; up <= 1; ++up) {
+        for (int k = 0; k < 27; ++k) {
+            std::uint8_t dst8[16] = {0};
+            std::uint16_t dst16[16] = {0};
+            intra::drZ1(dst8, 4, 4, 4, above8, nullptr, up, dxs[k], 1);
+            intra::hbdDrZ1(dst16, 4, 4, 4, above16, nullptr, up, dxs[k], 1, 8);
+            for (int i = 0; i < 16; ++i) {
+                allOk = allOk && (dst16[i] == dst8[i]);
+            }
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2a: the 10-bit absolute fixture. dx = 1, upsampleAbove = 0: row 0 has
+// x = 1, base = 0, shift = 0, so it is the pure copy above[0..3]; the 10-bit
+// values pass through unclamped where the 8-bit twin would clamp them to 255.
+TEST_CASE("hbdDrZ1 preserves 10-bit above values the 8-bit twin clamps") {
+    const std::uint16_t above[9] = {300, 500, 900, 1023, 200, 300, 400, 0, 0};
+    std::uint16_t dst[16] = {0};
+    intra::hbdDrZ1(dst, 4, 4, 4, above, nullptr, 0, 1, 1, 10);
+    CHECK(dst[0] == 300);
+    CHECK(dst[1] == 500);
+    CHECK(dst[2] == 900);
+    CHECK(dst[3] == 1023);
+}
