@@ -1350,4 +1350,102 @@ void downSampleChroma(ColorFormat inColorFormat, const std::uint8_t* uIn,
                       std::uint8_t* uOut, std::uint32_t uOutStride,
                       std::uint8_t* vOut, std::uint32_t vOutStride,
                       std::uint32_t outWidth, std::uint32_t outHeight);
+
+// ---------------------------------------------------------------------------
+// W22/A11 NM1a: the AomDenoiseAndModel ctor/dctor pair (the film-grain
+// denoise driver object) + the ResolutionRange ladder its ctor consumes.
+// ---------------------------------------------------------------------------
+
+// ResolutionRange (definitions.h:1808-1817, verbatim) + the band thresholds
+// (definitions.h:1819-1824). Duplicated from the l16 mode_config / l18
+// picmgmt canonical copies - l9 cannot link l16/l18 (the picmgmt.h:37-45
+// per-layer duplication convention; lead ruling 2b, charge reconciled at
+// merge if a canonical copy lands elsewhere).
+enum ResolutionRange {
+    INPUT_SIZE_240p_RANGE  = 0,
+    INPUT_SIZE_360p_RANGE  = 1,
+    INPUT_SIZE_480p_RANGE  = 2,
+    INPUT_SIZE_720p_RANGE  = 3,
+    INPUT_SIZE_1080p_RANGE = 4,
+    INPUT_SIZE_4K_RANGE    = 5,
+    INPUT_SIZE_8K_RANGE    = 6,
+    INPUT_SIZE_COUNT       = 7
+};
+constexpr std::uint32_t INPUT_SIZE_240p_TH  = 0x28500;  // 0.165 million
+constexpr std::uint32_t INPUT_SIZE_360p_TH  = 0x4CE00;  // 0.315 million
+constexpr std::uint32_t INPUT_SIZE_480p_TH  = 0xA1400;  // 0.661 million
+constexpr std::uint32_t INPUT_SIZE_720p_TH  = 0x16DA00;  // 1.5 million
+constexpr std::uint32_t INPUT_SIZE_1080p_TH = 0x535200;  // 5.46 million
+constexpr std::uint32_t INPUT_SIZE_4K_TH    = 0x140A000;  // 21 million
+
+// 1:1 port of svt_aom_derive_input_resolution
+// (sequence_control_set.c:120-139; DUPLICATED - see above). The 7-way
+// threshold ladder; returns EB_ErrorNone (0), never modified in the
+// reference. Defined in analysis.cpp.
+std::int32_t deriveInputResolution(ResolutionRange* inputResolution, std::uint32_t inputSize);
+
+// NM1a: DenoiseAndModelInitData carrier (noise_model.h:203-215): the ctor's
+// input. encoderColorFormat carries ColorFormat values (analysis.h:12).
+struct DenoiseAndModelInitData {
+    std::uint16_t noiseLevel;          // :204
+    std::uint32_t encoderBitDepth;     // :205
+    std::uint32_t encoderColorFormat;  // :206
+    std::uint16_t width;               // :208
+    std::uint16_t height;              // :209
+    std::uint16_t yStride;             // :210
+    std::uint16_t uStride;             // :211
+    std::uint16_t vStride;             // :212 (NOT consumed by the ctor)
+    std::uint8_t  denoiseApply;        // :213
+    bool          adaptiveFilmGrain;   // :214
+};
+
+// NM1a: AomDenoiseAndModel carrier (noise_model.h:217-242). The reference's
+// raw buffer pointers (denoised[3], flat_blocks, packed[3]) become vectors
+// (the wienerDenoise2d precedent: EB_CALLOC zeroing == value-init, EB_FREE
+// == vector clear). denoised_pic/packed_pic (:236-237) are DEAD - grep-
+// verified declaration-only, never set or read in noise_model.c (run takes
+// the picture descriptor directly) - named deviation: dropped (lead 2a).
+// numBlocksW/H, noisePsd, flatBlocks are set by realloc_if_necessary (NM1b),
+// NOT the ctor; they stay zero/empty after ctor (the EB_CALLOC-zeroing
+// observation the test pins).
+struct AomDenoiseAndModel {
+    void (*dctor)(void*);                    // :218 EbDctor
+    std::int32_t blockSize;                  // :219
+    std::int32_t bitDepth;                   // :220
+    float noiseLevel;                        // :221
+    std::int32_t width;                      // :224
+    std::int32_t height;                     // :225
+    std::int32_t yStride;                    // :226
+    std::int32_t uvStride;                   // :227
+    std::int32_t numBlocksW;                 // :228 (set by NM1b)
+    std::int32_t numBlocksH;                 // :229 (set by NM1b)
+    float noisePsd[3];                       // :232 (set by NM1b)
+    std::vector<std::uint8_t> denoised[3];   // :233
+    std::vector<std::uint8_t> flatBlocks;    // :234 (set by NM1b)
+    std::vector<std::uint16_t> packed[3];    // :235
+    AomFlatBlockFinder flatBlockFinder;      // :239
+    AomNoiseModel noiseModel;                // :240
+    std::uint8_t denoiseApply;               // :241
+};
+
+// NM1a: 1:1 port of svt_aom_denoise_and_model_ctor
+// (noise_model.c:2161-2211): use_highbd = effective bit depth > 8 (:2164;
+// SVT_EFFECTIVE_BIT_DEPTH is the identity with CONFIG_ENABLE_HIGH_BIT_DEPTH,
+// EbConfigMacros.h:292-293); chroma_sub_log2 (:2167-2169); the
+// denoise_block_size ladder over the resolution range (:2176-2183);
+// bit_depth + noise_level/10.0 (:2186-2187); width/height/y_stride/
+// uv_stride(=u_stride) (:2189-2192); denoised[0..2] (:2196-2200) + packed
+// [0..2] when highbd (:2202-2206). The EB_CHECK_MEM early-return branch
+// (svt_malloc.h:147-151) is UNREACHABLE under the throwing vectors - the
+// ctor always returns 0 (the resizePlaneC named deviation). Defined in
+// noise_model.cpp.
+std::int32_t denoiseAndModelCtor(AomDenoiseAndModel* objectPtr,
+                                 const DenoiseAndModelInitData* initDataPtr);
+
+// NM1a: 1:1 port of denoise_and_model_dctor (noise_model.c:2149-2159):
+// frees flat_blocks + denoised[3] + packed[3] (vector clears here), then
+// noise_model_free + flat_block_finder_free (both landed, null-safe). The
+// EbPtr signature is preserved (void*) so the dctor field assigns directly.
+// Defined in noise_model.cpp.
+void denoiseAndModelDctor(void* objectPtr);
 }  // namespace analysis

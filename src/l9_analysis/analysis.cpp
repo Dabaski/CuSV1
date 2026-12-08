@@ -2007,4 +2007,28 @@ void downSampleChroma(ColorFormat inColorFormat, const std::uint8_t* uIn,
         }
     }
 }
+
+// 1:1 port of svt_aom_derive_input_resolution
+// (sequence_control_set.c:120-139). DUPLICATED from the l16 mode_config /
+// l18 picmgmt canonical copies - l9 cannot link l16/l18 (the picmgmt.h:37-45
+// per-layer duplication convention; lead ruling 2b). The 7-way threshold
+// ladder verbatim; return_error is EB_ErrorNone and never modified.
+std::int32_t deriveInputResolution(ResolutionRange* inputResolution, std::uint32_t inputSize) {
+    if (inputSize < INPUT_SIZE_240p_TH) {
+        *inputResolution = INPUT_SIZE_240p_RANGE;
+    } else if (inputSize < INPUT_SIZE_360p_TH) {
+        *inputResolution = INPUT_SIZE_360p_RANGE;
+    } else if (inputSize < INPUT_SIZE_480p_TH) {
+        *inputResolution = INPUT_SIZE_480p_RANGE;
+    } else if (inputSize < INPUT_SIZE_720p_TH) {
+        *inputResolution = INPUT_SIZE_720p_RANGE;
+    } else if (inputSize < INPUT_SIZE_1080p_TH) {
+        *inputResolution = INPUT_SIZE_1080p_RANGE;
+    } else if (inputSize < INPUT_SIZE_4K_TH) {
+        *inputResolution = INPUT_SIZE_4K_RANGE;
+    } else {
+        *inputResolution = INPUT_SIZE_8K_RANGE;
+    }
+    return 0;  // EB_ErrorNone
+}
 }  // namespace analysis

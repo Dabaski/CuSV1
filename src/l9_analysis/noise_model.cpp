@@ -1434,4 +1434,87 @@ void noiseModelSaveLatest(AomNoiseModel* noise_model) {
     }
 }
 
+// 1:1 port of svt_aom_denoise_and_model_ctor (noise_model.c:2161-2211).
+// use_highbd = SVT_EFFECTIVE_BIT_DEPTH(encoder_bit_depth) > EB_EIGHT_BIT
+// (:2164) - the identity with CONFIG_ENABLE_HIGH_BIT_DEPTH (EbConfigMacros.h
+// :292-293), so (encoder_bit_depth > 8). chroma_sub_log2 (:2167-2169). The
+// denoise_block_size ladder (:2176-2183). bit_depth (:2187), noise_level/10.0
+// (:2186). width/height/y_stride/uv_stride=u_stride (:2189-2192). denoised
+// [0..2] (:2196-2200) + packed[0..2] when highbd (:2202-2206); the EB_CALLOC
+// zeroing is the vector value-init. The EB_CHECK_MEM early-return branch
+// (svt_malloc.h:147-151) is unreachable - always returns 0 (the resizePlaneC
+// named deviation).
+std::int32_t denoiseAndModelCtor(AomDenoiseAndModel* objectPtr,
+                                 const DenoiseAndModelInitData* initDataPtr) {
+    const std::uint32_t useHighbd = initDataPtr->encoderBitDepth > 8 ? 1 : 0;  // :2164
+
+    // :2167-2169 chroma_sub_log2 (EB_YUV444 = 3, EB_YUV422 = 2)
+    const std::uint32_t fmt = initDataPtr->encoderColorFormat;
+    std::int32_t chromaSubLog2[2] = {1, 1};
+    chromaSubLog2[0] = (fmt == static_cast<std::uint32_t>(ColorFormat::Yuv444)) ? 0 : 1;
+    chromaSubLog2[1] = (fmt >= static_cast<std::uint32_t>(ColorFormat::Yuv422)) ? 0 : 1;
+
+    objectPtr->dctor = denoiseAndModelDctor;  // :2171
+
+    // :2173-2174 input_resolution
+    const std::uint32_t inputSize = initDataPtr->width * initDataPtr->height;
+    ResolutionRange inputResolution;
+    deriveInputResolution(&inputResolution, inputSize);
+
+    // :2176-2183 denoise_block_size ladder
+    std::int32_t denoiseBlockSize = 32;
+    if (initDataPtr->adaptiveFilmGrain) {
+        if (inputResolution <= INPUT_SIZE_1080p_RANGE) {
+            denoiseBlockSize = 8;
+        } else if (inputResolution <= INPUT_SIZE_4K_RANGE) {
+            denoiseBlockSize = 16;
+        }
+    }
+
+    objectPtr->blockSize = denoiseBlockSize;  // :2185
+    objectPtr->noiseLevel =
+        static_cast<float>(initDataPtr->noiseLevel / 10.0);  // :2186
+    objectPtr->bitDepth = useHighbd ? 10 : 8;  // :2187
+
+    objectPtr->width    = initDataPtr->width;   // :2189
+    objectPtr->height   = initDataPtr->height;  // :2190
+    objectPtr->yStride  = initDataPtr->yStride;  // :2191
+    objectPtr->uvStride = initDataPtr->uStride;  // :2192
+
+    // :2196-2200 denoised (EB_CALLOC zeroing == vector value-init)
+    objectPtr->denoised[0].resize(
+        (static_cast<std::size_t>(objectPtr->yStride) * objectPtr->height) << useHighbd);
+    const std::size_t chromaPixels =
+        static_cast<std::size_t>(objectPtr->uvStride) *
+        (objectPtr->height >> chromaSubLog2[0]);
+    objectPtr->denoised[1].resize(chromaPixels << useHighbd);
+    objectPtr->denoised[2].resize(chromaPixels << useHighbd);
+
+    // :2202-2206 packed ONLY when use_highbd
+    if (useHighbd) {
+        objectPtr->packed[0].resize(
+            static_cast<std::size_t>(objectPtr->yStride) * objectPtr->height);
+        objectPtr->packed[1].resize(chromaPixels);
+        objectPtr->packed[2].resize(chromaPixels);
+    }
+
+    objectPtr->denoiseApply = initDataPtr->denoiseApply;  // :2208
+    return 0;  // EB_ErrorNone (:2210; the EB_CHECK_MEM branch is unreachable)
+}
+
+// 1:1 port of denoise_and_model_dctor (noise_model.c:2149-2159): frees
+// flat_blocks + denoised[3] + packed[3] (vector clears here), then the landed
+// null-safe noise_model_free + flat_block_finder_free. The EbPtr signature is
+// preserved (void*) so the dctor field assigns directly.
+void denoiseAndModelDctor(void* objectPtr) {
+    AomDenoiseAndModel* obj = static_cast<AomDenoiseAndModel*>(objectPtr);
+    obj->flatBlocks.clear();  // :2152 free(obj->flat_blocks)
+    for (std::int32_t i = 0; i < 3; ++i) {  // :2153-2156
+        obj->denoised[i].clear();
+        obj->packed[i].clear();
+    }
+    noiseModelFree(&obj->noiseModel);            // :2157
+    flatBlockFinderFree(&obj->flatBlockFinder);  // :2158
+}
+
 }  // namespace analysis
