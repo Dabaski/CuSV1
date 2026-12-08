@@ -1120,5 +1120,140 @@ void superresUpscaleFrame(const CdefScsWalls& scs, const CdefPic& reconPic, Cdef
     // free the memory (the EB_FREE_ALIGNED_ARRAY wall is threaded away:
     // the caller owns the temp)
 }
+
+// svt_aom_cdef_kernel_iter (cdef_process.c:671-:800). 1:1 in its
+// single-threaded form per the restKernelIter precedent: the FIFO/mutex
+// walls stay parked. The parked EB_GET_FULL_OBJECT shutdown detection
+// (:687) threads as inputFifoShutdown (named deviation) and short-circuits
+// before any segment work.
+EbErrorType cdefKernelIter(CdefKernelWalls& w) {
+    if (w.inputFifoShutdown) {
+        return EB_NoErrorFifoShutdown;
+    }
+    // cdef_process.c:698-:702: the segment search runs only when neither
+    // search-control gate is set AND both cdef_level gates are set.
+    if (!w.useReferenceCdefFs && !w.useQpStrength) {
+        if (w.seqCdefLevel && w.ppcCdefLevel) {
+            w.segSearch(*w.segCtx, w.segmentIndex);
+        }
+    }
+    // cdef_process.c:706: the completed-segment counter advances once per
+    // iteration
+    w.totSegSearchedCdef++;
+    // cdef_process.c:707-:729: the completion block
+    if (w.totSegSearchedCdef == w.cdefSegmentsTotalCount) {
+        w.cdefDistDev = -1;
+        if (w.seqCdefLevel && w.ppcCdefLevel) {
+            w.finishSearch(*w.finishCtx);
+            if (w.enableRestoration || w.isRef || w.reconEnabled || w.statReport) {
+                if (w.cdefYStrength0 != 0 || w.cdefUvStrength0 != 0 || w.nbCdefStrengths != 1) {
+                    w.cdefFrame(*w.frameCtx);
+                }
+            }
+        } else {
+            w.cdefBits = 0;
+            w.cdefYStrength0 = 0;
+            w.nbCdefStrengths = 1;
+            w.cdefUvStrength0 = 0;
+        }
+        if (w.nbCdefStrengths == 1 && w.cdefYStrength0 == 0 && w.cdefUvStrength0 == 0) {
+            w.cdefDistDev = 0;
+        }
+        // cdef_process.c:731-:738: restoration prep - is_lr =
+        // ppcs->enable_restoration && frm_hdr->allow_intrabc == 0
+        const bool isLr = w.enableRestoration && !w.allowIntrabc;
+        if (isLr) {
+            w.saveBoundaryLines(w.frameToShow, w.cm, 1);
+            if (w.is16bit) {
+                w.setUnscaledInput16bit(w.pcsCtx);
+            }
+        }
+        // cdef_process.c:740-:743: normative upscaling - super-resolution
+        if (!w.allowIntrabc && w.frameSuperresEnabled) {
+            w.superresUpscaleFrame(w.cm, w.pcsCtx, w.scsCtx);
+        }
+        // cdef_process.c:744-:771: the resize pass - downscale the input pic
+        // when the recon is resized. The :752 assert stays parked with the
+        // allocation walls (the callers own the buffers).
+        if (w.resizeMode != 0) {  // RESIZE_NONE, EbSvtAv1Enc.h:124
+            CdefPic* recon = nullptr;
+            w.getReconPic(w.pcsCtx, w.is16bit, &recon);
+            recon->width = static_cast<std::uint16_t>(w.renderWidth);
+            recon->height = static_cast<std::uint16_t>(w.renderHeight);
+            if (isLr) {
+                const CdefPic& inputPic = w.is16bit ? *w.inputFrame16bit : *w.enhancedUnscaledPic;
+                // spr_params = {recon->width, recon->height, 0} (:757); the
+                // third member is the literal 0
+                bool isResized = recon->width != inputPic.width || recon->height != inputPic.height;
+                if (isResized) {
+                    CdefPic* scaledInputPic = nullptr;
+                    w.downscaledSourceBufferDescCtor(&scaledInputPic, inputPic, recon->width, recon->height);
+                    w.resizeFrame(inputPic, *scaledInputPic, w.encoderBitDepth, w.numPlanes, w.subsamplingX,
+                                  w.subsamplingY, inputPic.packedFlag, kPicBufFullMask, 0);
+                    w.scaledInputPic = scaledInputPic;
+                }
+            }
+        }
+        // cdef_process.c:774-:781: rest-counter init - the scs values copy to
+        // the pcs fields, the total truncates through uint16, the searched
+        // counter resets and the boundary flag passes through to av1_cm
+        w.restSegmentsColumnCount = w.restSegmentColumnCount;
+        w.restSegmentsRowCount = w.restSegmentRowCount;
+        w.restSegmentsTotalCount =
+            static_cast<std::int32_t>(static_cast<std::uint16_t>(w.restSegmentColumnCount * w.restSegmentRowCount));
+        w.totSegSearchedRest = 0;
+        w.useBoundariesInRestSearchDst = w.useBoundariesInRestSearch;
+        w.restExtendFlag[0] = false;
+        w.restExtendFlag[1] = false;
+        w.restExtendFlag[2] = false;
+        // cdef_process.c:783-:792: the rest-segment post loop - the FIFO
+        // handoff stays parked (restKernelIter precedent); the 0..total-1
+        // walk with the segment index threads through the callback
+        for (std::uint32_t segmentIndex = 0; segmentIndex < static_cast<std::uint32_t>(w.restSegmentsTotalCount);
+             ++segmentIndex) {
+            w.restSegmentPost(w.pcsCtx, segmentIndex);
+        }
+    }
+    return EB_ErrorNone;
+}
+
+// cdef_process.c:802-:811: the kernel-thread wrapper - call iter until the
+// EB_NoErrorFifoShutdown sentinel. The EbThreadContext plumbing stays parked.
+void cdefKernelLoop(CdefKernelIterFn iterFn, CdefKernelWalls& walls) {
+    for (;;) {
+        if (iterFn(walls) == EB_NoErrorFifoShutdown) {
+            return;
+        }
+    }
+}
+
+// cdef_process.c:240-:262: the context ctor - the aligned-alloc walls fill
+// the scratch per the config guards. The calloc + priv/dctor wiring + the
+// FIFO getters stay parked (the threading/FIFO walls).
+EbErrorType cdefContextCtor(CdefContextWalls& w) {
+    // cdef_process.c:253: EB_MALLOC_ALIGNED_ARRAY(tmp_dst, 1 << (MAX_SB_SIZE_LOG2 * 2))
+    w.scratch->tmpDst = static_cast<std::uint16_t*>(w.alloc(kCdefTmpDstSize));
+    // cdef_process.c:254-:259: the config-guarded buffer pair
+    if (w.useInbuf) {
+        w.scratch->inbuf = static_cast<std::uint16_t*>(w.alloc(kCdefInbufSize));
+    }
+    if (w.useInbuf8) {
+        w.scratch->inbuf8 = static_cast<std::uint8_t*>(w.alloc(kCdefInbufSize));
+    }
+    return EB_ErrorNone;
+}
+
+// cdef_process.c:224-:235: the context dctor - frees the scratch + the
+// guarded pair. The EB_FREE_ARRAY(obj) (:234) stays parked with the
+// threading wall (the callers own the context).
+void cdefContextDtor(CdefContextWalls& w) {
+    w.freeAligned(w.scratch->tmpDst);
+    if (w.useInbuf) {
+        w.freeAligned(w.scratch->inbuf);
+    }
+    if (w.useInbuf8) {
+        w.freeAligned(w.scratch->inbuf8);
+    }
+}
 } // namespace cdef_driver
 } // namespace l10_filters

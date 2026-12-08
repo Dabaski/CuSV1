@@ -19,7 +19,8 @@
 //
 // The walls are threaded as named carriers one field per consumed
 // reference field (the RE8A DeblockContext pattern). PARKED (named):
-// the CdefContext/RestContext ctors/dctors and the FIFO/mutex machinery,
+// the RestContext ctor/dctor (the CdefContext ctor/dctor landed in S12
+// with the alloc walls threaded) and the FIFO/mutex machinery,
 // the allocation walls (the pcs->cdef_* / context buffers are threaded as
 // caller-provided storage), svt_sb_compute_cdef_list (the mi-grid walk,
 // threaded as a callback), svt_av1_upscale_normative_rows (the resize
@@ -217,6 +218,10 @@ struct CdefSegScratch {
 // CDEF_INBUF_SIZE (cdef.h:41): CDEF_BSTRIDE * ((1 << MAX_SB_SIZE_LOG2) +
 // 2 * CDEF_VBORDER) = 144 * 134.
 constexpr int kCdefInbufSize = kCdefBstride * ((1 << 7) + 2 * 3);
+
+// 1 << (MAX_SB_SIZE_LOG2 * 2) (cdef_process.c:253): MAX_SB_SIZE_LOG2 = 7
+// (definitions.h:338), so the tmp_dst scratch is 16384 uint16 elements.
+constexpr int kCdefTmpDstSize = 1 << (7 * 2);
 
 // The mse_seg carrier (pcs.h:205): two arrays of pointers to
 // TOTAL_STRENGTHS-wide rows, indexed [plane][fb][strength].
@@ -651,6 +656,199 @@ struct RestKernelWalls {
 // copy, the psnr/ssim/recon/demux dispatch and the per-tile rest-result
 // posts.
 void restKernelIter(RestKernelWalls& w);
+
+// ---------------------------------------------------------------------------
+// S12: cdef_process.c kernel surface - svt_aom_cdef_kernel_iter (:671-:800),
+// svt_aom_cdef_kernel (:802-:811) and the CdefContext ctor/dctor (:224-:262).
+// Coverage-only (W23/A8). The FIFO/mutex machinery stays parked per the
+// restKernelIter precedent; svt_sb_compute_cdef_list stays PARKED (named,
+// cdef.h:268) - it is already the ComputeCdefListFn seam inside cdef_seg_search.
+// ---------------------------------------------------------------------------
+
+// EbErrorType mirror (API/EbSvtAv1.h:122-:141; the l14_utility
+// kerneldispatch.h:22-:25 precedent): the values the kernel-dispatch contract
+// names. The per-kernel loop wrapper (svt_aom_cdef_kernel :802-:811) exits on
+// EB_NoErrorFifoShutdown; the generic dispatcher's glue is parked
+// (kerneldispatch.h:6-:13), so this is the cdef kernel's own sentinel.
+enum EbErrorType {
+    EB_ErrorNone = 0,
+    EB_NoErrorFifoShutdown = static_cast<int>(0x80002034),
+};
+
+// cdef_seg_search (cdef_process.c:292-:666) threaded with its landed
+// signature (the ComputeCdefListFn seam pattern, cdef_driver.h:228): the
+// kernel-iter tests count the dispatch without re-executing the heavy
+// search; in production it wires to the landed cdefSegSearch.
+using CdefSegSearchFn = void (*)(CdefSegCtx& ctx, std::uint32_t segmentIndex);
+
+// finish_cdef_search (cdef_process.c:600-:668) threaded with its landed
+// signature: the kernel-iter tests count the dispatch without re-executing
+// the search finalization.
+using CdefFinishSearchFn = void (*)(CdefFinishCtx& ctx);
+
+// svt_av1_cdef_frame (enc_cdef.c) threaded with its landed signature: the
+// kernel-iter tests count the dispatch without re-executing the frame filter.
+using CdefFrameFn = void (*)(CdefFrameCtx& ctx);
+
+// the completion-block restoration-prep + superres callees
+// (cdef_process.c:734, :736, :742), threaded with the opaque-pointer
+// signatures the RestKernelWalls convention uses (cdef_driver.h:542-:547).
+// The kernel ports the gate dispatch; production wiring connects these to
+// the restoration-stage boundary-lines save and the landed
+// setUnscaledInput16bit / superresUpscaleFrame.
+using SaveBoundaryLinesFn = void (*)(void* frameToShow, void* cm, int flags);
+using SetUnscaledInput16bitFn = void (*)(void* pcsCtx);
+using SuperresUpscaleFrameFn = void (*)(void* cm, void* pcsCtx, void* scsCtx);
+
+// the resize-pass callees (cdef_process.c:746, :758, :759), threaded with
+// carrier signatures. The :752 svt_aom_assert_err (scaled_input_pic == NULL)
+// stays parked with the allocation walls - the callers own the buffers.
+using GetReconPicFn = void (*)(void* pcsCtx, bool is16bit, CdefPic** reconOut);
+using DownscaledSourceBufferDescCtorFn = void (*)(CdefPic** scaledInputPicOut, const CdefPic& inputPic,
+                                                  std::int32_t width, std::int32_t height);
+using ResizeFrameFn = void (*)(const CdefPic& input, const CdefPic& scaled, std::int32_t encoderBitDepth,
+                               std::int32_t numPlanes, std::int32_t subsamplingX, std::int32_t subsamplingY,
+                               bool packedFlag, std::uint32_t bufferMask, std::int32_t is2bcompress);
+
+// the rest-segment post loop (cdef_process.c:783-:792): the FIFO handoff
+// (svt_get_empty_object / svt_post_full_object + the pcs_wrapper copy) stays
+// parked per the restKernelIter precedent - the loop's real structure is the
+// 0..total-1 walk with the segment index threaded, so the per-segment post is
+// the callback.
+using RestSegmentPostFn = void (*)(void* pcsCtx, std::uint32_t segmentIndex);
+
+// CdefKernelWalls: the threaded PictureControlSet + SequenceControlSet +
+// PictureParentControlSet + FrameHeader + Av1Common surface of
+// svt_aom_cdef_kernel_iter, one named field per consumed reference field (the
+// RestKernelWalls pattern). The FIFO/mutex walls (EB_GET_FULL_OBJECT /
+// svt_block_on_mutex / svt_get_empty_object / svt_post_full_object /
+// svt_release_object) stay parked - the kernel runs its single-threaded form;
+// the parked EB_GET_FULL_OBJECT shutdown detection threads as inputFifoShutdown
+// (named deviation).
+struct CdefKernelWalls {
+    // the parked EB_GET_FULL_OBJECT (cdef_process.c:687) shutdown seam
+    bool inputFifoShutdown;
+    // dlf_results->segment_index (cdef_process.c:700): the segment-search
+    // argument
+    std::uint32_t segmentIndex;
+    // the search gate: ppcs->cdef_search_ctrls.use_reference_cdef_fs /
+    // .use_qp_strength (:698) and scs->seq_header.cdef_level && ppcs->cdef_level
+    // (:699)
+    bool useReferenceCdefFs;
+    bool useQpStrength;
+    int seqCdefLevel;
+    int ppcCdefLevel;
+    // the segment-search seam
+    CdefSegCtx* segCtx;
+    CdefSegSearchFn segSearch;
+    // pcs->tot_seg_searched_cdef (cdef_process.c:706): the completed-segment
+    // counter the kernel increments once per iteration
+    std::int32_t totSegSearchedCdef;
+    // pcs->cdef_segments_total_count (cdef_process.c:707): the completion
+    // threshold the counter is compared against
+    std::int32_t cdefSegmentsTotalCount;
+    // pcs->cdef_dist_dev (cdef_process.c:708, :728): seeded to -1 on
+    // completion, cleared to 0 by the :726 gate when the params are default
+    std::int32_t cdefDistDev;
+    // the pcs cdef params the completion block reads/writes (:720-:727)
+    std::int32_t cdefBits;
+    std::int32_t cdefYStrength0;
+    std::int32_t cdefUvStrength0;
+    std::int32_t nbCdefStrengths;
+    // the svt_av1_cdef_frame stage gate (:710): ppcs->enable_restoration ||
+    // ppcs->is_ref || static_config.recon_enabled || stat_report
+    bool enableRestoration;
+    bool isRef;
+    bool reconEnabled;
+    bool statReport;
+    // the finish_cdef_search + svt_av1_cdef_frame seams
+    CdefFinishCtx* finishCtx;
+    CdefFinishSearchFn finishSearch;
+    CdefFrameCtx* frameCtx;
+    CdefFrameFn cdefFrame;
+    // the completion-block restoration-prep + superres gates (:732, :735,
+    // :741): frm_hdr->allow_intrabc, SVT_EFFECTIVE_IS_16BIT_PIPELINE,
+    // ppcs->frame_superres_enabled
+    bool allowIntrabc;
+    bool is16bit;
+    bool frameSuperresEnabled;
+    // the opaque cm / frame_to_show / pcs / scs pointers the threaded
+    // restoration-prep + superres callees receive
+    void* frameToShow;
+    void* cm;
+    void* pcsCtx;
+    void* scsCtx;
+    SaveBoundaryLinesFn saveBoundaryLines;
+    SetUnscaledInput16bitFn setUnscaledInput16bit;
+    SuperresUpscaleFrameFn superresUpscaleFrame;
+    // the resize pass (:744-:771): scs->static_config.resize_mode (RESIZE_NONE
+    // = 0, EbSvtAv1Enc.h:124), the ppcs render dims, the input-pic selection
+    // (is_16bit ? input_frame16bit : enhanced_unscaled_pic), the resize_frame
+    // parameters and the scaled-input output (rw, :768)
+    std::int32_t resizeMode;
+    std::int32_t renderWidth;
+    std::int32_t renderHeight;
+    CdefPic* inputFrame16bit;
+    CdefPic* enhancedUnscaledPic;
+    CdefPic* scaledInputPic;
+    std::int32_t encoderBitDepth;
+    std::int32_t numPlanes;
+    std::int32_t subsamplingX;
+    std::int32_t subsamplingY;
+    GetReconPicFn getReconPic;
+    DownscaledSourceBufferDescCtorFn downscaledSourceBufferDescCtor;
+    ResizeFrameFn resizeFrame;
+    // the rest-counter init (:774-:781): the scs reads + the pcs rw surface
+    std::int32_t restSegmentColumnCount;   // scs->rest_segment_column_count (read)
+    std::int32_t restSegmentRowCount;      // scs->rest_segment_row_count (read)
+    std::int32_t restSegmentsColumnCount;  // pcs->rest_segments_column_count (written)
+    std::int32_t restSegmentsRowCount;     // pcs->rest_segments_row_count (written)
+    std::int32_t restSegmentsTotalCount;   // pcs->rest_segments_total_count (written, (uint16)(col*row))
+    std::int32_t totSegSearchedRest;       // pcs->tot_seg_searched_rest (written, reset to 0)
+    bool useBoundariesInRestSearch;        // scs->use_boundaries_in_rest_search (read)
+    bool useBoundariesInRestSearchDst;     // pcs->ppcs->av1_cm->use_boundaries_in_rest_search (written)
+    bool restExtendFlag[3];                // pcs->rest_extend_flag (written, reset to false)
+    RestSegmentPostFn restSegmentPost;
+};
+
+// svt_aom_cdef_kernel_iter (cdef_process.c:671-:800): the cdef kernel body,
+// single-threaded form. The parked EB_GET_FULL_OBJECT shutdown detection
+// (:687) short-circuits on inputFifoShutdown before any segment work.
+EbErrorType cdefKernelIter(CdefKernelWalls& w);
+
+// cdef_process.c:802-:811: the kernel-thread wrapper. The EbThreadContext
+// plumbing stays parked (the threading wall); the loop body - call iter
+// until EB_NoErrorFifoShutdown - is the structure. The reference's void*
+// thread return has no port counterpart (named deviation).
+using CdefKernelIterFn = EbErrorType (*)(CdefKernelWalls& walls);
+void cdefKernelLoop(CdefKernelIterFn iterFn, CdefKernelWalls& walls);
+
+// cdef_process.c:224-:262: the CdefContext ctor/dctor. The calloc'd context
+// + the thread_ctx->priv/dctor wiring + the two FIFO getters
+// (svt_system_resource_get_consumer/producer_fifo) stay parked (the
+// threading/FIFO walls, restKernelIter precedent). The aligned-alloc walls
+// thread per the RestAllocFn precedent (restoration.h:457); the
+// CDEF_8BITS_PATH / CONFIG_ENABLE_HIGH_BIT_DEPTH guards (cdef_process.c:216,
+// :219, :228-:233, :254-:259) select the inbuf/inbuf8 pair - the reachable
+// states are inbuf-only, both, and inbuf8-only; the carrier threads both
+// guards as booleans.
+using CdefCtxFreeFn = void (*)(void* ptr);
+
+struct CdefContextWalls {
+    // the scratch buffers the ctor fills / the dctor frees (CdefSegScratch,
+    // the same trio the context owns: cdef_process.c:215-:221)
+    CdefSegScratch* scratch;
+    // the guard selection: useInbuf = !CDEF_8BITS_PATH ||
+    // CONFIG_ENABLE_HIGH_BIT_DEPTH, useInbuf8 = CDEF_8BITS_PATH
+    bool useInbuf;
+    bool useInbuf8;
+    // the aligned-alloc + free walls
+    restoration::RestAllocFn alloc;
+    CdefCtxFreeFn freeAligned;
+};
+
+EbErrorType cdefContextCtor(CdefContextWalls& w);
+void cdefContextDtor(CdefContextWalls& w);
 
 } // namespace cdef_driver
 } // namespace l10_filters
