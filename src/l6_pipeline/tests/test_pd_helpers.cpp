@@ -1,4 +1,4 @@
-﻿// A6P tests: the pd_process.c pure/carrier helpers (PD-series).
+// A6P tests: the pd_process.c pure/carrier helpers (PD-series).
 // Independent oracles: the relative-dist wrap is checked against a
 // test-side modular transcription, the skip-mode gate over the full
 // order-hint bands, the ref-mgmt slot state machine over exhaustive
@@ -2141,7 +2141,20 @@ TEST_CASE("l6 pd early_hme_b64 corner overflow matches the clamp oracle") {
     constexpr std::uint32_t kBorder = 8;
     constexpr std::uint32_t kW = 32, kH = 32;
     constexpr std::uint32_t kStride = kW + 2 * kBorder;
-    constexpr std::uint32_t kBufH = kH + 2 * kBorder;
+    // The corner-overflow geometry reads past the picture+border region:
+    // at org (24,24) the right-edge clamp does not fire (24-8+16 = 32 is
+    // not > 32), so sadLoopKernel scans the full 16x16 search area and
+    // its 16x16 block reads reach y_buffer-relative row/col 46, i.e.
+    // absolute byte (8*48+8) + (16 + 16*48) + (15*48 + 15 + 15*48 + 15)
+    // = 2646. The picture+border vector (48*48 = 2304, covering
+    // y_buffer-relative [-8..39]) under-covers that by 342 bytes - a heap
+    // OOB whose fault is layout-dependent (the l5 flake class; observed
+    // SIGSEGV once in a full run). kBufH carries the slack: 56*48 = 2688
+    // >= 2647. pic.border stays 8 (it feeds the clamp arithmetic under
+    // test); the extra rows are initialized like the rest and both the
+    // port and the oracle read the same extent, so the comparison is
+    // unchanged in shape.
+    constexpr std::uint32_t kBufH = 56;
     std::vector<std::uint8_t> ref(kStride * kBufH);
     for (std::uint32_t r = 0; r < kBufH; ++r) {
         for (std::uint32_t c = 0; c < kStride; ++c) {
