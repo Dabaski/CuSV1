@@ -78,3 +78,58 @@ TEST_CASE("SvtAv1LogCallback shape matches the API typedef") {
     l14_utility::SvtAv1LogCallback cb = sampleLogCb;
     CHECK(cb != nullptr);
 }
+
+// ---- W20/A13 S8: the svt_aom_log va_list forwarder carrier ----
+#include <cstdio>
+
+namespace {
+struct LogCapture {
+    l14_utility::SvtAv1LogLevel level;
+    std::string tag;
+    std::string text;
+    bool called;
+};
+void captureCb(void* context, l14_utility::SvtAv1LogLevel level, const char* tag, const char* fmt, va_list args) {
+    LogCapture* cap = static_cast<LogCapture*>(context);
+    cap->called = true;
+    cap->level = level;
+    cap->tag = tag ? tag : "";
+    char buf[128];
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    cap->text = buf;
+}
+}  // namespace
+
+TEST_CASE("logDispatch forwards level/tag/formatted args to the callback") {
+    // svt_log.c:151-160: the forwarder hands ctx/level/tag/fmt/args to the
+    // callback. Every printed level enumerated (range rule).
+    LogCapture cap{};
+    cap.level = l14_utility::SVT_AV1_LOG_FATAL;
+    const l14_utility::SvtAv1LogLevel levels[] = {
+        l14_utility::SVT_AV1_LOG_FATAL, l14_utility::SVT_AV1_LOG_ERROR, l14_utility::SVT_AV1_LOG_WARN,
+        l14_utility::SVT_AV1_LOG_INFO,  l14_utility::SVT_AV1_LOG_DEBUG};
+    for (l14_utility::SvtAv1LogLevel level : levels) {
+        cap.called = false;
+        cap.text.clear();
+        l14_utility::logDispatch(captureCb, &cap, level, "tagX", "val=%d", 42);
+        CHECK(cap.called);
+        CHECK(cap.level == level);
+        CHECK(cap.tag == "tagX");
+        CHECK(cap.text == "val=42");
+    }
+}
+
+TEST_CASE("logDispatch null-callback guard leaves the next dispatch intact") {
+    // The reference's null-logger guard (svt_log.c:153-155) returns without
+    // dispatching; the port's null-fn guard mirrors it. A missing guard
+    // crashes the binary (the null call); the post-state check proves the
+    // process survived and the next dispatch still forwards.
+    LogCapture cap{};
+    cap.called = true;
+    l14_utility::logDispatch(nullptr, &cap, l14_utility::SVT_AV1_LOG_INFO, "t", "ignored");
+    CHECK(cap.called);  // the guard did not touch the context
+    l14_utility::logDispatch(captureCb, &cap, l14_utility::SVT_AV1_LOG_WARN, "t2", "v=%d", 7);
+    CHECK(cap.called);
+    CHECK(cap.level == l14_utility::SVT_AV1_LOG_WARN);
+    CHECK(cap.text == "v=7");
+}

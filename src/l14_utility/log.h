@@ -1,11 +1,21 @@
-// l14_utility - the svt_log pure surface (A13, LG1): the level->string
-// predicate and the SvtAv1LogLevel mirror.
+// l14_utility - the svt_log pure surface (A13, LG1 + S8): the level->string
+// predicate, the SvtAv1LogLevel mirror and the svt_aom_log va_list
+// forwarder carrier.
 // Reference: third_party/SVT-AV1/Source/Lib/Codec/svt_log.c (.h).
-// PARKED named (the OS logging shell): default_logger, the Logger/
-// DefaultCtx globals, the once-routine init, logger_cleanup, the getenv
-// ("SVT_LOG") parse and the FILE* sink (svt_log.c:40-:141); the SVT_LOG/
-// SVT_DEBUG/... macro family (svt_log.h:24-:34) and the
-// CONFIG_LOG_QUIET CALL_MACRO block (:39-:46).
+// LANDED: log_level_str, the level gate, the tag prefix, the SVT_LOG parse
+// range [LG1]; logDispatch [S8, W20/A13].
+// PARKED named (the OS logging shell, svt_log.c:40-:149): default_logger,
+// the Logger/DefaultCtx globals, the once-routine init (DEFINE_ONCE/
+// svt_run_once, the svt_threads.h wall), logger_cleanup, the getenv
+// ("SVT_LOG"/"SVT_LOG_FILE") parse and the FILE* sink - carrier-system
+// replacement evidence: the port's diagnostics are the direct fprintf
+// (stderr) path (l14 utility.cpp:313/:463 assertErr, l2 gpurt.cpp:150) and
+// the SVT_* call sites are silent no-ops (l6 pd_driver.cpp:1023); the
+// SvtAv1LogCallback mirror (below) + logDispatch carry the portable call
+// path. The SVT_LOG/SVT_DEBUG/... macro family (svt_log.h:24-:34) and the
+// CONFIG_LOG_QUIET branch (:35-:102, CALL_MACRO_0..7 :39-:58 + the quiet
+// macros :77-:100) are the compiler-wall class (the S5 compiler/attribute
+// macro family precedent, definitions.h:25-41/:473-542).
 #pragma once
 
 #include <cstdarg>
@@ -43,6 +53,22 @@ inline const char* logLevelStr(SvtAv1LogLevel level) {
 // l14 mirror precedent: the API header is out of the portable surface).
 typedef void (*SvtAv1LogCallback)(void* context, SvtAv1LogLevel level, const char* tag, const char* fmt,
                                   va_list args);
+
+// svt_aom_log - svt_log.c:151-160: the va_list forwarder. The reference
+// resolves the logger through the once-init OS shell (get_logger); the port
+// threads the callback + context explicitly (named deviation). The variadic
+// shape + the va_start/va_end pairing are verbatim (:156-159); the null-fn
+// guard mirrors the reference's null-logger guard (:153-155).
+inline void logDispatch(SvtAv1LogCallback fn, void* context, SvtAv1LogLevel level, const char* tag, const char* fmt,
+                        ...) {
+    if (fn == nullptr) {
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    fn(context, level, tag, fmt, args);
+    va_end(args);
+}
 
 // The default_logger's level gate (svt_log.c:58-:60): print iff
 // level <= logger->level. The DefaultCtx's FILE* sink (default_logger's
