@@ -3069,3 +3069,56 @@ TEST_CASE("hbdDrPredictor routes a z1 angle to hbdDrZ1 at bd 10") {
     }
     CHECK(allOk);
 }
+
+// A2d: the derivation-relationship fixture. hbdFilterIntraEdgeCorner is the hbd
+// twin of the 8-bit filterIntraEdgeCorner (filter_intra_edge_corner_high,
+// intra_prediction.c:2482-2489, the hbd twin of filter_intra_edge_corner
+// :2356-2363). The blend is width-independent, so at 8-bit-range inputs the hbd
+// twin must equal the 8-bit twin over the FULLY ENUMERATED corner-input surface
+// (left[0], above[-1], above[0] each over an 8-value spread crossing both clip
+// boundaries). Both write above[-1] + left[-1].
+TEST_CASE("hbdFilterIntraEdgeCorner at bd 8 equals filterIntraEdgeCorner over the enumerated corner surface") {
+    bool allOk = true;
+    const int vals[8] = {0, 1, 64, 127, 128, 192, 254, 255};
+    for (int li = 0; li < 8; ++li) {
+        for (int mi = 0; mi < 8; ++mi) {
+            for (int ai = 0; ai < 8; ++ai) {
+                std::uint8_t aboveBuf8[16] = {};
+                std::uint8_t leftBuf8[16] = {};
+                aboveBuf8[1] = static_cast<std::uint8_t>(vals[mi]);  // above[-1] corner
+                aboveBuf8[2] = static_cast<std::uint8_t>(vals[ai]);  // above[0]
+                leftBuf8[2] = static_cast<std::uint8_t>(vals[li]);   // left[0]
+                std::uint8_t* a8 = aboveBuf8 + 2;
+                std::uint8_t* l8 = leftBuf8 + 2;
+                intra::filterIntraEdgeCorner(a8, l8);
+                std::uint16_t aboveBuf16[16] = {};
+                std::uint16_t leftBuf16[16] = {};
+                aboveBuf16[1] = static_cast<std::uint16_t>(vals[mi]);
+                aboveBuf16[2] = static_cast<std::uint16_t>(vals[ai]);
+                leftBuf16[2] = static_cast<std::uint16_t>(vals[li]);
+                std::uint16_t* a16 = aboveBuf16 + 2;
+                std::uint16_t* l16 = leftBuf16 + 2;
+                intra::hbdFilterIntraEdgeCorner(a16, l16);
+                allOk = allOk && (a8[-1] == a16[-1]) && (l8[-1] == l16[-1]);
+            }
+        }
+    }
+    CHECK(allOk);
+}
+
+// A2d: the 10-bit fixture. left[0] 500, above[-1] 600, above[0] 700 ->
+// s = 500*5 + 600*6 + 700*5 = 9600, (9600 + 8) >> 4 = 600, written to both
+// above[-1] and left[-1]. 600 > 255, so an implementation that wrapped to uint8
+// would store 88 instead - this pins the uint16 range the 8-bit twin cannot hold.
+TEST_CASE("hbdFilterIntraEdgeCorner preserves 10-bit corner blends") {
+    std::uint16_t aboveBuf[16] = {};
+    std::uint16_t leftBuf[16] = {};
+    aboveBuf[1] = 600;  // above[-1] corner
+    aboveBuf[2] = 700;  // above[0]
+    leftBuf[2] = 500;   // left[0]
+    std::uint16_t* a = aboveBuf + 2;
+    std::uint16_t* l = leftBuf + 2;
+    intra::hbdFilterIntraEdgeCorner(a, l);
+    CHECK(a[-1] == 600);
+    CHECK(l[-1] == 600);
+}

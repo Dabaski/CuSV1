@@ -88,6 +88,17 @@ void filterIntraPredictor(std::uint8_t* dst, int dstStride, const std::uint8_t* 
 void hbdFilterIntraPredictor(std::uint16_t* dst, int dstStride, const std::uint16_t* above,
                              const std::uint16_t* left, int mode, int bw, int bh, int bd);
 
+// filter_intra_edge_corner (intra_prediction.c:2356-2363): the corner blend,
+// kernel {5,6,5}, (s + 8) >> 4, written to above[-1] + left[-1]. Named
+// deviation: the 8-bit corner blend is also carried inline by the GPU kernels
+// (predict_block_16x16/32x32/64x64); this host form is the reference port for
+// coverage. (A2d.)
+void filterIntraEdgeCorner(std::uint8_t* p_above, std::uint8_t* p_left);
+
+// filter_intra_edge_corner_high (intra_prediction.c:2482-2489), the hbd twin of
+// filterIntraEdgeCorner: uint16 ..., the same kernel and (s + 8) >> 4. (A2d.)
+void hbdFilterIntraEdgeCorner(std::uint16_t* p_above, std::uint16_t* p_left);
+
 void buildIntraPredictors(std::uint8_t* dst, int dstStride, int mode, int angleDelta, int txwpx, int txhpx,
                           std::uint8_t aboveLeft, const std::uint8_t* aboveRef, int nTopPx, int nTopRightPx,
                           const std::uint8_t* leftRef, int nLeftPx, int nBottomLeftPx,

@@ -175,6 +175,26 @@ void hbdFilterIntraEdge(std::uint16_t* p, int sz, int strength) {
     }
 }
 
+// filter_intra_edge_corner (intra_prediction.c:2356-2363): the corner blend,
+// kernel {5,6,5}, (s + 8) >> 4, written to above[-1] + left[-1]. (A2d.)
+void filterIntraEdgeCorner(std::uint8_t* p_above, std::uint8_t* p_left) {
+    const int kernel[3] = {5, 6, 5};
+    int s = (p_left[0] * kernel[0]) + (p_above[-1] * kernel[1]) + (p_above[0] * kernel[2]);
+    s = (s + 8) >> 4;
+    p_above[-1] = static_cast<std::uint8_t>(s);
+    p_left[-1] = static_cast<std::uint8_t>(s);
+}
+
+// filter_intra_edge_corner_high (intra_prediction.c:2482-2489), the hbd twin of
+// filterIntraEdgeCorner: uint16 ..., the same kernel and (s + 8) >> 4. (A2d.)
+void hbdFilterIntraEdgeCorner(std::uint16_t* p_above, std::uint16_t* p_left) {
+    const int kernel[3] = {5, 6, 5};
+    int s = (p_left[0] * kernel[0]) + (p_above[-1] * kernel[1]) + (p_above[0] * kernel[2]);
+    s = (s + 8) >> 4;
+    p_above[-1] = static_cast<std::uint16_t>(s);
+    p_left[-1] = static_cast<std::uint16_t>(s);
+}
+
 namespace {
 
 int clipPixelHighbd(int value, int bitDepth) {
