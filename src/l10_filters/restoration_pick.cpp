@@ -1981,6 +1981,90 @@ void searchNorestoreFinish(const restoration::RestorationTileLimits* limits,
     rsc->sse += rusi->sse[restoration::RESTORE_NONE];
 }
 
+// ---------------------------------------------------------------------------
+// A8E Slice E: the restoration frame walker (restoration.c:1112-:1225).
+// ---------------------------------------------------------------------------
+
+// AOM_RESTORATION_FRAME_BORDER (reference restoration.h:29).
+constexpr std::int32_t kAomRestorationFrameBorder = 32;
+// RESTORATION_BORDER (reference restoration.h:64).
+constexpr std::int32_t kRestorationBorder = 3;
+// num_planes (restoration.c:1157, av1_num_planes(cm)).
+constexpr std::int32_t kNumPlanes = 3;
+
+// filter_frame_on_tile (restoration.c:1124-:1128).
+void filterFrameOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv) {
+    (void)tile_col;
+    FilterFrameCtxt* ctxt = (FilterFrameCtxt*)priv;
+    ctxt->tileStripe0 = (tile_row == 0) ? 0 : ctxt->cm->rstEndStripe[tile_row - 1];
+}
+
+// filter_frame_on_unit (restoration.c:1130-:1152).
+void filterFrameOnUnit(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv) {
+    FilterFrameCtxt* ctxt = (FilterFrameCtxt*)priv;
+    const restoration::RestorationInfo* rsi = ctxt->rsi;
+    ctxt->filterUnit(1, limits, &rsi->unitInfo[rest_unit_idx], &rsi->boundaries, ctxt->rlbs, tile_rect,
+        ctxt->tileStripe0, ctxt->ssX, ctxt->ssY, ctxt->highbd, ctxt->bitDepth, ctxt->data8, ctxt->dataStride,
+        ctxt->dst8, ctxt->dstStride, ctxt->tmpbuf, ctxt->optimizedLr);
+}
+
+// svt_av1_loop_restoration_filter_frame (restoration.c:1154-:1225).
+void loopRestorationFilterFrame(std::int32_t* rstTmpbuf, RestFrameWalkerWalls& w) {
+    // :1164-:1165 the frame dims
+    const std::int32_t frameWidth = w.cropWidths[0];
+    const std::int32_t frameHeight = w.cropHeights[0];
+    // :1166-:1178 the dst realloc - the alloc wall; the reference only logs on
+    // failure (no early return), so the port calls and ignores the result
+    // (named deviation: the SVT_LOG failure path has no port counterpart)
+    w.reallocFrameBuffer(w.rstFrame, frameWidth, frameHeight, w.cm->subsamplingX, w.cm->subsamplingY,
+        w.cm->useHighbd, kAomRestorationFrameBorder, w.byteAlignment);
+    // :1181-:1182 the bit-depth carries; :1180 the line buffers are stack-local
+    const std::int32_t bitDepth = w.cm->bitDepth;
+    const std::int32_t highbd = w.cm->useHighbd;
+    restoration::RestorationLineBuffers rlbs{};
+    // :1184-:1220 the per-plane loop (RANGE: plane 0..2, num_planes = 3)
+    for (std::int32_t plane = 0; plane < kNumPlanes; ++plane) {
+        restoration::RestorationInfo* rsi = &w.cm->rstInfo[plane];
+        const restoration::RestorationType rtype = rsi->frameRestorationType;
+        rsi->optimizedLr = w.optimizedLr; // :1187 (precedes the NONE continue)
+        if (rtype == restoration::RESTORE_NONE) {
+            continue; // :1189-:1191
+        }
+        const std::int32_t is_uv = plane > 0; // :1192
+        const std::int32_t planeWidth = w.cropWidths[is_uv];
+        const std::int32_t planeHeight = w.cropHeights[is_uv];
+        // :1196-:1202 the frame extension (the landed dispatcher)
+        restoration::extendFrame(static_cast<std::uint8_t*>(w.frameBuffers[plane]), planeWidth, planeHeight,
+            w.frameStrides[is_uv], kRestorationBorder, kRestorationBorder, highbd);
+        // :1204-:1216 the walk context
+        FilterFrameCtxt ctxt{};
+        ctxt.rsi = rsi;
+        ctxt.rlbs = &rlbs;
+        ctxt.cm = w.cm;
+        ctxt.ssX = is_uv && w.cm->subsamplingX; // :1208
+        ctxt.ssY = is_uv && w.cm->subsamplingY; // :1209
+        ctxt.highbd = highbd;
+        ctxt.bitDepth = bitDepth;
+        ctxt.data8 = static_cast<std::uint8_t*>(w.frameBuffers[plane]);
+        ctxt.dst8 = static_cast<std::uint8_t*>(w.rstFrameBuffers[plane]);
+        ctxt.dataStride = w.frameStrides[is_uv];
+        ctxt.dstStride = w.rstFrameStrides[is_uv];
+        ctxt.tmpbuf = rstTmpbuf;
+        ctxt.optimizedLr = w.optimizedLr;
+        ctxt.filterUnit = w.filterUnit;
+        // :1217 the frame walk (the landed whole-frame walker, threaded)
+        w.forEachRestUnit(w.cm, plane, +filterFrameOnTile, +filterFrameOnUnit, &ctxt);
+        // :1219 the copy back (rst_frame -> frame)
+        w.copyFun[plane](w.rstFrame, w.frame);
+    }
+    // :1221-:1224 the trailing dst free - the EB_FREE_ARRAY parks (the caller
+    // owns the buffer, the restKernelIter precedent); the size write stays
+    if (w.rstFrameBufferAllocSz) {
+        w.rstFrameBufferAllocSz = 0;
+    }
+}
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

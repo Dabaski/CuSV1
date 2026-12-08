@@ -664,6 +664,112 @@ struct RestSegPcs {
 void restorationSegSearch(std::int32_t* rst_tmpbuf, RestFrame* org_fts, const RestFrame* src,
     RestFrame* trial_frame_rst, RestSegPcs* pcs, RestCm* cm, const RestMb* x, std::uint32_t segment_index);
 
+// ---------------------------------------------------------------------------
+// A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
+// Av1Common-walled frame walker the restoration.h:420 park note named; it
+// drives the landed foreachRestUnitInFrame + extendFrame + the threaded
+// filterUnit/realloc/copy/forEach callbacks. RANGE: the plane loop is 0..2
+// (num_planes = 3, restoration.c:1157).
+// ---------------------------------------------------------------------------
+
+// FilterUnitFn: the landed loopRestorationFilterUnit (restoration.h:421-:426)
+// threaded as a callback (the slice-C CdefSegSearchFn precedent - the kernel
+// test counts the dispatch without re-executing the heavy stripe filter). The
+// 17 reference arguments minus the trailing defaulted highbd_convolve.
+using FilterUnitFn = void (*)(std::uint8_t needBounadaries,
+    const restoration::RestorationTileLimits* limits, const restoration::RestorationUnitInfo* rui,
+    const restoration::RestorationStripeBoundaries* rsb, restoration::RestorationLineBuffers* rlbs,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t tileStripe0, std::int32_t ssX, std::int32_t ssY,
+    std::int32_t highbd, std::int32_t bitDepth, std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8,
+    std::int32_t dstStride, std::int32_t* tmpbuf, std::int32_t optimizedLr);
+
+// ReallocFrameBufferFn (restoration.c:1166-:1178): the dst realloc alloc wall.
+// The reference only logs on failure (no early return); the port calls and
+// ignores the result (named deviation: the SVT_LOG failure path has no port
+// counterpart).
+using ReallocFrameBufferFn = std::int32_t (*)(void* dst, std::int32_t width, std::int32_t height,
+    std::int32_t subsamplingX, std::int32_t subsamplingY, std::int32_t useHighbitdepth, std::int32_t border,
+    std::int32_t byteAlignment);
+
+// CopyFun (restoration.c:1158): the yv12 copy trio - the landed l6 picops
+// copies (PO1) are a different library with a flattened per-plane signature,
+// threaded per plane. copy_funs[plane](dst, frame) copies rst_frame -> frame
+// (the restored pixels back into the source frame buffer).
+using CopyFun = void (*)(void* srcFrame, void* dstFrame);
+
+// ForEachRestUnitFn: the landed foreachRestUnitInFrame (restoration_pick.h:483)
+// threaded as a callback so the walker test counts the per-plane dispatch and
+// invokes the visitors without a full tile-grid fixture (the slice-C seam).
+using ForEachRestUnitFn = void (*)(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_unit, void* priv);
+
+// FilterFrameCtxt (restoration.c:1112-:1122): the per-plane walk context. The
+// reference's cm/child_pcs surface rides the RestCm carrier; the threaded
+// filterUnit callback + optimizedLr join the carry.
+struct FilterFrameCtxt {
+    const restoration::RestorationInfo* rsi;
+    restoration::RestorationLineBuffers* rlbs;
+    const RestCm* cm; // rstEndStripe (filter_frame_on_tile)
+    std::int32_t tileStripe0;
+    std::int32_t ssX;
+    std::int32_t ssY;
+    std::int32_t highbd;
+    std::int32_t bitDepth;
+    std::uint8_t* data8;
+    std::uint8_t* dst8;
+    std::int32_t dataStride;
+    std::int32_t dstStride;
+    std::int32_t* tmpbuf;
+    std::int32_t optimizedLr;
+    FilterUnitFn filterUnit;
+};
+
+// The frame-walker walls (restoration.c:1154-:1225). The cm surface the
+// walker consumes (child_pcs->rst_end_stripe / rst_info / subsampling / bit
+// depth) rides the RestCm carrier; the dst frame, the source frame config and
+// the parked callees carry flat.
+struct RestFrameWalkerWalls {
+    RestCm* cm; // child_pcs->rst_end_stripe / rst_info (rw: optimized_lr)
+    // the dst frame (cm->rst_frame, :1162): the Yv12BufferConfig the copy funs
+    // take, the plane buffers + strides and the trailing free surface
+    void* rstFrame;
+    void* rstFrameBuffers[3];
+    std::int32_t rstFrameStrides[2]; // [is_uv]
+    std::uint32_t rstFrameBufferAllocSz; // :1221 (rw)
+    void* rstFrameBufferAlloc;          // :1223 (the free parks)
+    // the source frame (Yv12BufferConfig, :1164-:1219)
+    void* frame; // the Yv12BufferConfig the copy funs take
+    void* frameBuffers[3];
+    std::int32_t frameStrides[2]; // [is_uv]
+    std::int32_t cropWidths[2];
+    std::int32_t cropHeights[2];
+    std::int32_t byteAlignment; // cm->byte_alignment (:1173)
+    // the scratch + the config (:1154-:1155, :1181-:1182)
+    std::int32_t* rstTmpbuf;
+    std::int32_t optimizedLr;
+    // the parked callees
+    ReallocFrameBufferFn reallocFrameBuffer;
+    CopyFun copyFun[3];
+    FilterUnitFn filterUnit;
+    ForEachRestUnitFn forEachRestUnit;
+};
+
+// filter_frame_on_tile (restoration.c:1124-:1128): tile_stripe0 from
+// rst_end_stripe[tile_row - 1] (tile_row 0 -> 0). File-local static in the
+// reference; exported (named deviation, the foreachRestUnitInTile precedent).
+void filterFrameOnTile(std::int32_t tile_row, std::int32_t tile_col, void* priv);
+
+// filter_frame_on_unit (restoration.c:1130-:1152): the per-unit dispatch to
+// the landed loopRestorationFilterUnit (threaded as FilterUnitFn). File-local
+// static in the reference; exported (named deviation).
+void filterFrameOnUnit(const restoration::RestorationTileLimits* limits,
+    const restoration::Av1PixelRect* tile_rect, std::int32_t rest_unit_idx, void* priv);
+
+// svt_av1_loop_restoration_filter_frame (restoration.c:1154-:1225): the frame
+// walker. The trailing dst free (:1221-:1224) parks (the caller owns the
+// buffer, the restKernelIter precedent); the bufferAllocSz write stays.
+void loopRestorationFilterFrame(std::int32_t* rstTmpbuf, RestFrameWalkerWalls& w);
+
 } // namespace restoration_pick
 
 } // namespace l10_filters

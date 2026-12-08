@@ -417,7 +417,9 @@ void sgrprojFilterStripeHighbd(const RestorationUnitInfo* rui, std::int32_t stri
 // takes the threaded convolve wall (the RS1 HighbdWienerConvolveFn), a
 // trailing defaulted parameter (named deviation, the threaded-wall
 // precedent; required non-null on the highbd wiener path, asserted).
-// The Av1Common-walled frame walkers (:1112+) are not ported.
+// The Av1Common-walled frame walker (:1112-:1225) landed in slice E in
+// restoration_pick.{h,cpp} (loopRestorationFilterFrame + the two visitors),
+// driving this unit through the threaded FilterUnitFn seam.
 void loopRestorationFilterUnit(std::uint8_t need_bounadaries, const RestorationTileLimits* limits,
     const RestorationUnitInfo* rui, const RestorationStripeBoundaries* rsb, RestorationLineBuffers* rlbs,
     const Av1PixelRect* tile_rect, std::int32_t tile_stripe0, std::int32_t ss_x, std::int32_t ss_y,

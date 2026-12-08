@@ -1977,3 +1977,378 @@ TEST_CASE("finalizeSymFilter rounds clamps mirrors and beats identity") {
         CHECK(computeScore(win, M.data(), H.data(), vf, hf) < 0);
         }
 }
+
+// ---------------------------------------------------------------------------
+// A8E Slice E: the restoration frame walker (restoration.c:1112-:1225). The
+// Av1Common-walled frame walker the restoration.h:420 park note named; it
+// drives the landed foreachRestUnitInFrame + extendFrame + the threaded
+// filterUnit/realloc/copy/forEach callbacks. RANGE: the plane loop is 0..2
+// (num_planes = 3). The trailing dst free (:1221-:1224) parks named.
+// ---------------------------------------------------------------------------
+namespace {
+
+using namespace l10_filters::restoration_pick;
+
+// counting stand-in for the landed loopRestorationFilterUnit threaded as
+// FilterUnitFn (the slice-C CdefSegSearchFn precedent - count the dispatch,
+// do not re-execute the heavy stripe filter).
+int g_filterUnitCalls = 0;
+std::uint8_t g_lastFuNeedBoundaries = 0;
+const l10_filters::restoration::RestorationUnitInfo* g_lastFuRui = nullptr;
+const l10_filters::restoration::RestorationStripeBoundaries* g_lastFuRsb = nullptr;
+std::int32_t g_lastFuTileStripe0 = -99;
+std::int32_t g_lastFuSsX = -99;
+std::int32_t g_lastFuSsY = -99;
+std::int32_t g_lastFuHighbd = -99;
+std::int32_t g_lastFuBitDepth = -99;
+std::uint8_t* g_lastFuData8 = nullptr;
+std::int32_t g_lastFuStride = -99;
+std::uint8_t* g_lastFuDst8 = nullptr;
+std::int32_t g_lastFuDstStride = -99;
+std::int32_t* g_lastFuTmpbuf = nullptr;
+std::int32_t g_lastFuOptimizedLr = -99;
+
+void testFilterUnit(std::uint8_t needBounadaries,
+    const l10_filters::restoration::RestorationTileLimits* limits,
+    const l10_filters::restoration::RestorationUnitInfo* rui,
+    const l10_filters::restoration::RestorationStripeBoundaries* rsb,
+    l10_filters::restoration::RestorationLineBuffers* rlbs,
+    const l10_filters::restoration::Av1PixelRect* tile_rect,
+    std::int32_t tileStripe0, std::int32_t ssX, std::int32_t ssY, std::int32_t highbd, std::int32_t bitDepth,
+    std::uint8_t* data8, std::int32_t stride, std::uint8_t* dst8, std::int32_t dstStride,
+    std::int32_t* tmpbuf, std::int32_t optimizedLr) {
+    (void)limits;
+    (void)rlbs;
+    (void)tile_rect;
+    g_filterUnitCalls++;
+    g_lastFuNeedBoundaries = needBounadaries;
+    g_lastFuRui = rui;
+    g_lastFuRsb = rsb;
+    g_lastFuTileStripe0 = tileStripe0;
+    g_lastFuSsX = ssX;
+    g_lastFuSsY = ssY;
+    g_lastFuHighbd = highbd;
+    g_lastFuBitDepth = bitDepth;
+    g_lastFuData8 = data8;
+    g_lastFuStride = stride;
+    g_lastFuDst8 = dst8;
+    g_lastFuDstStride = dstStride;
+    g_lastFuTmpbuf = tmpbuf;
+    g_lastFuOptimizedLr = optimizedLr;
+}
+
+// counting stand-in for the dst realloc alloc wall (restoration.c:1166-:1178).
+int g_reallocCalls = 0;
+void* g_lastReallocDst = nullptr;
+std::int32_t g_lastReallocWidth = -99;
+std::int32_t g_lastReallocHeight = -99;
+
+std::int32_t testReallocFrameBuffer(void* dst, std::int32_t width, std::int32_t height, std::int32_t subsamplingX,
+    std::int32_t subsamplingY, std::int32_t useHighbitdepth, std::int32_t border, std::int32_t byteAlignment) {
+    (void)subsamplingX;
+    (void)subsamplingY;
+    (void)useHighbitdepth;
+    (void)border;
+    (void)byteAlignment;
+    g_reallocCalls++;
+    g_lastReallocDst = dst;
+    g_lastReallocWidth = width;
+    g_lastReallocHeight = height;
+    return 0;
+}
+
+// counting stand-ins for the yv12 copy trio (restoration.c:1159-:1160, :1219).
+// Named (non-capturing) per plane - CopyFun is a plain function pointer.
+int g_copyCalls[3] = {0, 0, 0};
+void* g_lastCopySrc[3] = {nullptr, nullptr, nullptr};
+void* g_lastCopyDst[3] = {nullptr, nullptr, nullptr};
+
+void testCopy0(void* src, void* dst) {
+    g_copyCalls[0]++;
+    g_lastCopySrc[0] = src;
+    g_lastCopyDst[0] = dst;
+}
+void testCopy1(void* src, void* dst) {
+    g_copyCalls[1]++;
+    g_lastCopySrc[1] = src;
+    g_lastCopyDst[1] = dst;
+}
+void testCopy2(void* src, void* dst) {
+    g_copyCalls[2]++;
+    g_lastCopySrc[2] = src;
+    g_lastCopyDst[2] = dst;
+}
+
+// counting stand-in for the landed foreachRestUnitInFrame threaded as
+// ForEachRestUnitFn: records the plane and invokes both visitors with fixture
+// pointers so the walker test verifies the ctxt threading without a tile grid.
+int g_forEachCalls = 0;
+std::int32_t g_forEachPlanes[3] = {-99, -99, -99};
+std::int32_t g_lastForEachPlane = -99;
+const l10_filters::restoration::RestorationTileLimits g_fixtureLimits{};
+const l10_filters::restoration::Av1PixelRect g_fixtureRect{};
+
+void testForEachRestUnit(const RestCm* cm, std::int32_t plane, RestTileStartVisitor on_tile,
+    RestUnitVisitor on_unit, void* priv) {
+    (void)cm;
+    g_forEachCalls++;
+    if (plane >= 0 && plane < 3) {
+        g_forEachPlanes[plane]++;
+    }
+    g_lastForEachPlane = plane;
+    // invoke the visitors the way the landed walker would (tile 0,0; unit 0)
+    on_tile(0, 0, priv);
+    on_unit(&g_fixtureLimits, &g_fixtureRect, 0, priv);
+}
+
+// a padded source-frame buffer: extendFrameLowbd writes border_horz columns
+// before data and border_vert rows above data, so data points into the middle
+// of an over-allocated block (the reference frame buffer carries the border).
+struct PaddedBuf {
+    std::vector<std::uint8_t> alloc;
+    std::uint8_t* data = nullptr;
+    std::int32_t stride = 16;
+};
+
+PaddedBuf makePadded(std::int32_t width, std::int32_t height, std::int32_t border) {
+    PaddedBuf b;
+    const std::int32_t rows = border + height + border + 2;
+    const std::int32_t cols = border + width + border + 2;
+    b.stride = (cols + 15) / 16 * 16;
+    b.alloc.assign((size_t)b.stride * rows, 0x5A);
+    b.data = b.alloc.data() + (size_t)border * b.stride + border;
+    return b;
+}
+
+} // namespace
+
+TEST_CASE("filterFrameOnTile reads tile_stripe0 from rst_end_stripe") {
+    // restoration.c:1124-:1128: tile_row 0 -> 0, else rst_end_stripe[tile_row - 1]
+    namespace P = l10_filters::restoration_pick;
+    std::int32_t rstEnd[4] = {11, 22, 33, 44};
+    P::RestCm cm{};
+    cm.rstEndStripe = rstEnd;
+    P::FilterFrameCtxt ctxt{};
+    ctxt.cm = &cm;
+    ctxt.tileStripe0 = -99;
+    P::filterFrameOnTile(0, 0, &ctxt);
+    CHECK(ctxt.tileStripe0 == 0);
+    P::filterFrameOnTile(1, 0, &ctxt);
+    CHECK(ctxt.tileStripe0 == 11);
+    P::filterFrameOnTile(2, 0, &ctxt);
+    CHECK(ctxt.tileStripe0 == 22);
+    P::filterFrameOnTile(3, 0, &ctxt);
+    CHECK(ctxt.tileStripe0 == 33);
+}
+
+TEST_CASE("filterFrameOnUnit dispatches the landed filter_unit with the ctxt carry") {
+    // restoration.c:1130-:1152: need_bounadaries 1, &rsi->unit_info[idx],
+    // &rsi->boundaries, and the ctxt fields through to the filter unit.
+    namespace P = l10_filters::restoration_pick;
+    g_filterUnitCalls = 0;
+    l10_filters::restoration::RestorationInfo rsi{};
+    l10_filters::restoration::RestorationUnitInfo units[2]{};
+    rsi.unitInfo = units;
+    l10_filters::restoration::RestorationLineBuffers rlbs{};
+    std::int32_t tmpbuf[8] = {};
+    std::uint8_t dataBuf[64] = {};
+    std::uint8_t dstBuf[64] = {};
+    P::FilterFrameCtxt ctxt{};
+    ctxt.rsi = &rsi;
+    ctxt.rlbs = &rlbs;
+    ctxt.tileStripe0 = 7;
+    ctxt.ssX = 1;
+    ctxt.ssY = 0;
+    ctxt.highbd = 0;
+    ctxt.bitDepth = 8;
+    ctxt.data8 = dataBuf;
+    ctxt.dataStride = 16;
+    ctxt.dst8 = dstBuf;
+    ctxt.dstStride = 12;
+    ctxt.tmpbuf = tmpbuf;
+    ctxt.optimizedLr = 3;
+    ctxt.filterUnit = +testFilterUnit;
+    P::filterFrameOnUnit(&g_fixtureLimits, &g_fixtureRect, 1, &ctxt);
+    CHECK(g_filterUnitCalls == 1);
+    CHECK(g_lastFuNeedBoundaries == 1);
+    CHECK(g_lastFuRui == &rsi.unitInfo[1]);
+    CHECK(g_lastFuRsb == &rsi.boundaries);
+    CHECK(g_lastFuTileStripe0 == 7);
+    CHECK(g_lastFuSsX == 1);
+    CHECK(g_lastFuSsY == 0);
+    CHECK(g_lastFuHighbd == 0);
+    CHECK(g_lastFuBitDepth == 8);
+    CHECK(g_lastFuData8 == dataBuf);
+    CHECK(g_lastFuStride == 16);
+    CHECK(g_lastFuDst8 == dstBuf);
+    CHECK(g_lastFuDstStride == 12);
+    CHECK(g_lastFuTmpbuf == tmpbuf);
+    CHECK(g_lastFuOptimizedLr == 3);
+}
+
+TEST_CASE("loopRestorationFilterFrame: the plane loop, the realloc, the copy and the trailing size reset") {
+    namespace P = l10_filters::restoration_pick;
+    // (a) all three planes RESTORE_NONE: the realloc still runs (once), no
+    // walk, no copy; optimized_lr is written to every plane (:1187 precedes
+    // the NONE continue at :1189)
+    {
+        g_reallocCalls = 0;
+        g_forEachCalls = 0;
+        g_copyCalls[0] = g_copyCalls[1] = g_copyCalls[2] = 0;
+        P::RestCm cm{};
+        cm.rstEndStripe = nullptr;
+        cm.subsamplingX = 1;
+        cm.subsamplingY = 1;
+        cm.bitDepth = 8;
+        cm.useHighbd = 0;
+        for (int p = 0; p < 3; ++p) {
+            cm.rstInfo[p].frameRestorationType = l10_filters::restoration::RESTORE_NONE;
+            cm.rstInfo[p].optimizedLr = -99;
+        }
+        std::int32_t rstTmpbuf[8] = {};
+        int dummyRstFrame = 0;
+        int dummyFrame = 0;
+        P::RestFrameWalkerWalls w{};
+        w.cm = &cm;
+        w.rstFrame = &dummyRstFrame;
+        w.frame = &dummyFrame;
+        w.cropWidths[0] = 64;
+        w.cropHeights[0] = 64;
+        w.cropWidths[1] = 32;
+        w.cropHeights[1] = 32;
+        w.byteAlignment = 256;
+        w.rstTmpbuf = rstTmpbuf;
+        w.optimizedLr = 5;
+        w.rstFrameBufferAllocSz = 0;
+        w.reallocFrameBuffer = +testReallocFrameBuffer;
+        w.forEachRestUnit = +testForEachRestUnit;
+        for (int p = 0; p < 3; ++p) {
+            w.copyFun[p] = [](void* src, void* dst) { (void)src; (void)dst; };
+        }
+        P::loopRestorationFilterFrame(rstTmpbuf, w);
+        CHECK(g_reallocCalls == 1);
+        CHECK(g_lastReallocDst == &dummyRstFrame);
+        CHECK(g_lastReallocWidth == 64);
+        CHECK(g_lastReallocHeight == 64);
+        CHECK(g_forEachCalls == 0);
+        CHECK(g_copyCalls[0] == 0);
+        CHECK(g_copyCalls[1] == 0);
+        CHECK(g_copyCalls[2] == 0);
+        CHECK(cm.rstInfo[0].optimizedLr == 5);
+        CHECK(cm.rstInfo[1].optimizedLr == 5);
+        CHECK(cm.rstInfo[2].optimizedLr == 5);
+    }
+    // (b) plane 0 NONE, planes 1/2 WIENER: the walk + the copy run for the
+    // two chroma planes only; the source frames extend (padded buffers); the
+    // forEach stand-in invokes the visitors so the ctxt threading is verified
+    {
+        g_reallocCalls = 0;
+        g_forEachCalls = 0;
+        g_filterUnitCalls = 0;
+        g_copyCalls[0] = g_copyCalls[1] = g_copyCalls[2] = 0;
+        g_forEachPlanes[0] = g_forEachPlanes[1] = g_forEachPlanes[2] = 0;
+        P::RestCm cm{};
+        std::int32_t rstEnd[2] = {100, 200};
+        cm.rstEndStripe = rstEnd;
+        cm.subsamplingX = 1;
+        cm.subsamplingY = 1;
+        cm.bitDepth = 8;
+        cm.useHighbd = 0;
+        cm.rstInfo[0].frameRestorationType = l10_filters::restoration::RESTORE_NONE;
+        cm.rstInfo[1].frameRestorationType = l10_filters::restoration::RESTORE_WIENER;
+        cm.rstInfo[2].frameRestorationType = l10_filters::restoration::RESTORE_WIENER;
+        l10_filters::restoration::RestorationUnitInfo units1[1]{};
+        l10_filters::restoration::RestorationUnitInfo units2[1]{};
+        cm.rstInfo[1].unitInfo = units1;
+        cm.rstInfo[2].unitInfo = units2;
+        std::int32_t rstTmpbuf[8] = {};
+        int dummyRstFrame = 0;
+        int dummyFrame = 0;
+        PaddedBuf src1 = makePadded(8, 4, 3);
+        PaddedBuf src2 = makePadded(8, 4, 3);
+        std::uint8_t dst1[64] = {};
+        std::uint8_t dst2[64] = {};
+        P::RestFrameWalkerWalls w{};
+        w.cm = &cm;
+        w.rstFrame = &dummyRstFrame;
+        w.frame = &dummyFrame;
+        w.frameBuffers[0] = nullptr;
+        w.frameBuffers[1] = src1.data;
+        w.frameBuffers[2] = src2.data;
+        w.rstFrameBuffers[1] = dst1;
+        w.rstFrameBuffers[2] = dst2;
+        w.frameStrides[0] = 64;
+        w.frameStrides[1] = src1.stride;
+        w.frameStrides[2] = src2.stride;
+        w.rstFrameStrides[0] = 64;
+        w.rstFrameStrides[1] = 16;
+        w.rstFrameStrides[2] = 16;
+        w.cropWidths[0] = 64;
+        w.cropHeights[0] = 64;
+        w.cropWidths[1] = 8;
+        w.cropHeights[1] = 4;
+        w.byteAlignment = 256;
+        w.rstTmpbuf = rstTmpbuf;
+        w.optimizedLr = 5;
+        w.rstFrameBufferAllocSz = 0;
+        w.reallocFrameBuffer = +testReallocFrameBuffer;
+        w.forEachRestUnit = +testForEachRestUnit;
+        w.filterUnit = +testFilterUnit;
+        w.copyFun[0] = +testCopy0;
+        w.copyFun[1] = +testCopy1;
+        w.copyFun[2] = +testCopy2;
+        P::loopRestorationFilterFrame(rstTmpbuf, w);
+        CHECK(g_reallocCalls == 1);
+        CHECK(g_forEachCalls == 2); // planes 1 and 2 only
+        CHECK(g_forEachPlanes[0] == 0);
+        CHECK(g_forEachPlanes[1] == 1);
+        CHECK(g_forEachPlanes[2] == 1);
+        CHECK(g_copyCalls[0] == 0);
+        CHECK(g_copyCalls[1] == 1);
+        CHECK(g_copyCalls[2] == 1);
+        CHECK(g_lastCopySrc[1] == &dummyRstFrame);
+        CHECK(g_lastCopyDst[1] == &dummyFrame);
+        // the visitors ran: tile_stripe0 from rst_end_stripe[0] (tile_row 0 ->
+        // 0 actually) and the filter unit dispatched for both chroma planes
+        CHECK(g_filterUnitCalls == 2);
+        CHECK(g_lastFuTileStripe0 == 0); // tile_row 0 -> 0 (restoration.c:1127)
+        CHECK(g_lastFuSsX == 1);         // is_uv && subsamplingX (:1208)
+        CHECK(g_lastFuSsY == 1);
+        CHECK(g_lastFuBitDepth == 8);
+        CHECK(g_lastFuHighbd == 0);
+        CHECK(g_lastFuOptimizedLr == 5);
+        CHECK(g_lastFuTmpbuf == rstTmpbuf);
+        CHECK(cm.rstInfo[1].optimizedLr == 5);
+        CHECK(cm.rstInfo[2].optimizedLr == 5);
+    }
+    // (c) the trailing size reset (:1221-:1224): a nonzero buffer_alloc_sz is
+    // zeroed; the EB_FREE_ARRAY parks named (the caller owns the buffer)
+    {
+        P::RestCm cm{};
+        cm.rstEndStripe = nullptr;
+        cm.bitDepth = 8;
+        cm.useHighbd = 0;
+        for (int p = 0; p < 3; ++p) {
+            cm.rstInfo[p].frameRestorationType = l10_filters::restoration::RESTORE_NONE;
+        }
+        std::int32_t rstTmpbuf[8] = {};
+        int dummyRstFrame = 0;
+        int dummyFrame = 0;
+        int dummyAlloc = 0;
+        P::RestFrameWalkerWalls w{};
+        w.cm = &cm;
+        w.rstFrame = &dummyRstFrame;
+        w.frame = &dummyFrame;
+        w.cropWidths[0] = 64;
+        w.cropHeights[0] = 64;
+        w.rstFrameBufferAllocSz = 4096;
+        w.rstFrameBufferAlloc = &dummyAlloc;
+        w.reallocFrameBuffer = +testReallocFrameBuffer;
+        w.forEachRestUnit = +testForEachRestUnit;
+        for (int p = 0; p < 3; ++p) {
+            w.copyFun[p] = [](void* src, void* dst) { (void)src; (void)dst; };
+        }
+        P::loopRestorationFilterFrame(rstTmpbuf, w);
+        CHECK(w.rstFrameBufferAllocSz == 0);
+    }
+}
