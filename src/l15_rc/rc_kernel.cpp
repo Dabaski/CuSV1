@@ -1,8 +1,9 @@
 // l15_rc - the Eb context/kernel scaffolding tail (W19/A9).
-// free_private_data_list (rc_process.c:143-154): the MINIMUM first slice
-// nulls the head; the conditional payload free (node_type != PRIVATE_DATA
+// free_private_data_list (rc_process.c:143-154): the p_app_private node-list
+// teardown. The conditional payload free (node_type != PRIVATE_DATA
 // && node_type != ROI_MAP_EVENT, :146-148) and the per-node EB_FREE
-// (:149-151) land in the next nano-cycles as their tests force them.
+// (:149-151) landed in K1b as their tests forced them; the head is nulled
+// at :153.
 //
 // W19/A9-K2 (rc_process.c:156-183): the RateControlContext ctor wiring -
 // the getter trio (sys_resource_manager.c:329-332, :563-569, charged to
@@ -17,8 +18,20 @@
 namespace l15_rc {
 
 void freePrivateDataList(PrivDataNodeCarrier*& head, void (*freeMem)(void*)) {
-    (void)freeMem;
-    head = nullptr;
+    PrivDataNodeCarrier* p_node = head;
+    while (p_node) {
+        // Conditional payload free (rc_process.c:146-148): free the payload
+        // for every node whose node_type is NEITHER PRIVATE_DATA (0) NOR
+        // ROI_MAP_EVENT (2) (the PrivDataType enum, EbSvtAv1.h:238-253).
+        if (p_node->nodeType != 0 && p_node->nodeType != 2) {
+            freeMem(p_node->data);
+        }
+        // Per-node free (:149-151): advance, then free the node itself.
+        PrivDataNodeCarrier* p_tmp = p_node;
+        p_node = p_node->next;
+        freeMem(p_tmp);
+    }
+    head = nullptr;  // :153
 }
 
 // --- W19/A9-K2.

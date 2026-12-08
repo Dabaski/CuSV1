@@ -51,6 +51,47 @@ TEST_CASE("freePrivateDataList nulls the head") {
 }
 
 namespace {
+// The walk-body observability: the free callback records every pointer it
+// receives, in order. freeMem is a plain function pointer (the carrier form
+// of EB_FREE, the restoration.cpp:1152 allocator-callback precedent), so the
+// recorder is file-static.
+std::vector<void*> g_walkFreed;
+void recordingFree(void* p) {
+    g_walkFreed.push_back(p);
+}
+}  // namespace
+
+TEST_CASE("freePrivateDataList frees the conditional payloads and every node through the callback in reference order") {
+    // The three defined PrivDataType values (EbSvtAv1.h:238-253): the payload
+    // is freed for every node whose node_type is NEITHER PRIVATE_DATA (0) NOR
+    // ROI_MAP_EVENT (2) (rc_process.c:146-148). All three enum values are
+    // enumerated, not spot-checked (the range-condition audit rule).
+    g_walkFreed.clear();
+    std::uint8_t payload0, payload1, payload2;
+    void* pPrivate = &payload0;  // node_type 0 (PRIVATE_DATA): payload NOT freed
+    void* pRoi     = &payload1;  // node_type 2 (ROI_MAP_EVENT): payload NOT freed
+    void* pScaling = &payload2;  // node_type 1 (REF_FRAME_SCALING_EVENT): payload freed
+
+    PrivDataNodeCarrier n2{1, pScaling, 0, nullptr};  // chain tail
+    PrivDataNodeCarrier n1{2, pRoi, 0, &n2};
+    PrivDataNodeCarrier n0{0, pPrivate, 0, &n1};      // chain head
+    PrivDataNodeCarrier* head = &n0;
+
+    freePrivateDataList(head, recordingFree);
+
+    // Reference free order (rc_process.c:145-153): per node the conditional
+    // payload free (:147) precedes the node free (:151); the chain walks
+    // head -> tail. So: node0 (payload excluded), node1 (payload excluded),
+    // node2 payload, node2.
+    REQUIRE(g_walkFreed.size() == 4);
+    CHECK(g_walkFreed[0] == (void*)&n0);  // :151 EB_FREE(p_tmp), node 0
+    CHECK(g_walkFreed[1] == (void*)&n1);  // :151, node 1
+    CHECK(g_walkFreed[2] == pScaling);    // :147 EB_FREE(p_node->data), node 2 payload
+    CHECK(g_walkFreed[3] == (void*)&n2);  // :151, node 2
+    CHECK(head == nullptr);               // :153 p->p_app_private = NULL
+}
+
+namespace {
 // A muxing-queue fixture: the sentinel vector owns the EbFifo* storage the
 // carrier points at (the carrier holds the raw array + count, the
 // EbMuxingQueue minimal carry shape).
