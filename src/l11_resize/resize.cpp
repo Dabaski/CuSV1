@@ -866,4 +866,15 @@ void unpackHighbdPic2d(std::uint16_t* bufferHighbd[3], ResizePicDesc& pic, std::
     }
 }
 
+// svt_aom_resize_frame (resize.c:881-1159). RS3b-1 skeleton: the reference
+// always returns EB_ErrorNone (resize.c:1157), mapped to bool true (the
+// resizePlaneC EbErrorType->bool convention). Parameters are unnamed here so the
+// /WX build does not flag them until a slice consumes them; the 8-bit / HBD /
+// 2bcompress paths land in RS3b-2+. The #if !CONFIG_ENABLE_RESIZE branch
+// (resize.c:884-891) is named-dead - resize is always enabled in this build.
+bool resizeFrame(const ResizeFrameDesc&, ResizeFrameDesc&, int, int, std::uint32_t, std::uint32_t, std::uint8_t,
+                 std::uint32_t, std::uint8_t, const ResizeFrameSeams&) {
+    return true;
+}
+
 } // namespace resize

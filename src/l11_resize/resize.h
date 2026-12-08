@@ -123,4 +123,72 @@ void packHighbdPic2d(const ResizePicDesc& pic, std::uint16_t* buffer16bit[3], st
 void unpackHighbdPic2d(std::uint16_t* bufferHighbd[3], ResizePicDesc& pic, std::uint32_t ssX, std::uint32_t ssY,
                        UnPack2dSeam unpack2d);
 
+// ---------------------------------------------------------------------------
+// RS3b: the svt_aom_resize_frame driver (resize.c:881-1159).
+// ---------------------------------------------------------------------------
+
+// EbPictureBufferDesc window the driver consumes (resize.c:881-883): plane
+// pointers, strides, coded dims, border and the luma/chroma buffer sizes the
+// HBD pack path allocates (:898-903). The HBD non-packed path views y/u/v_buffer
+// as uint16 - resize.c:920-925 casts (uint16_t*)src->y_buffer - so the carrier
+// stores uint8* and the driver casts 1:1.
+struct ResizeFrameDesc {
+    std::uint8_t* yBuffer = nullptr;
+    std::uint8_t* uBuffer = nullptr;
+    std::uint8_t* vBuffer = nullptr;
+    std::uint32_t yStride = 0;
+    std::uint32_t uStride = 0;
+    std::uint32_t vStride = 0;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t border = 0;
+    std::uint32_t lumaSize = 0;
+    std::uint32_t chromaSize = 0;
+};
+
+// svt_aom_pack_highbd_pic (pic_operators.c:563-603), l6-landed as
+// pd::packHighbdPic (pd_helpers.h:539). resize.c:905 calls it on the 2bcompress
+// path; is_2bcompress is LIVE (resize.c:2113 passes 1), so this is a seam, not
+// a named-dead branch (Ruling 3).
+using PackHighbdPicSeam = void (*)(const ResizeFrameDesc& src, std::uint16_t* buffer16bit[3], std::uint32_t ssX,
+                                   std::uint32_t ssY);
+
+// svt_aom_unpack_highbd_pic (pic_operators.c:605-645), l6-landed as
+// pd::unpackHighbdPic (pd_helpers.h:544). resize.c:1145.
+using UnpackHighbdPicSeam = void (*)(std::uint16_t* bufferHighbd[3], ResizeFrameDesc& dst, std::uint32_t ssX,
+                                     std::uint32_t ssY);
+
+// svt_aom_generate_padding16_bit (pic_operators.c:348-388), l6-landed as
+// picops::generatePadding16Bit. resize.c:1068/:1072/:1080 (the HBD Cr case at
+// :1080-1085 passes dst->u_stride - the quirk preserved field-exactly).
+using GeneratePadding16BitSeam = void (*)(std::uint16_t* buffer, std::uint32_t stride, std::uint32_t width,
+                                          std::uint32_t height, std::uint32_t borderHorz, std::uint32_t borderVert);
+
+// svt_aom_generate_padding (pic_operators.c:266), l9-landed as
+// analysis::generatePadding. resize.c:1091/:1094/:1102 (8-bit). SEAM per the
+// standing overrule (the l9 bridge), not a duplicate.
+using GeneratePaddingSeam = void (*)(std::uint8_t* buffer, std::uint32_t stride, std::uint32_t width,
+                                     std::uint32_t height, std::uint32_t borderHorz, std::uint32_t borderVert);
+
+// The cross-layer callee bundle the driver threads (Ruling 3: landed somewhere
+// -> seam). pack2dSrc/unpack2d feed the RS3a twins; the resize_plane family is
+// l11-landed and called directly (same layer), so it is NOT a seam.
+struct ResizeFrameSeams {
+    Pack2dSrcSeam pack2dSrc = nullptr;
+    UnPack2dSeam unpack2d = nullptr;
+    PackHighbdPicSeam packHighbdPic = nullptr;
+    UnpackHighbdPicSeam unpackHighbdPic = nullptr;
+    GeneratePadding16BitSeam generatePadding16Bit = nullptr;
+    GeneratePaddingSeam generatePadding = nullptr;
+};
+
+// svt_aom_resize_frame (resize.c:881-1159): resizes src into dst via HBD pack
+// (:897-926) -> per-plane resize (:964-1062) -> padding (:1064-1109) -> HBD
+// unpack + free (:1143-1155). The reference always returns EB_ErrorNone
+// (:1157); the port uses bool (the resizePlaneC EbErrorType->bool convention).
+// RS3b-1 is the skeleton; the paths land RS3b-2+.
+bool resizeFrame(const ResizeFrameDesc& src, ResizeFrameDesc& dst, int bd, int num_planes, std::uint32_t ssX,
+                 std::uint32_t ssY, std::uint8_t isPacked, std::uint32_t bufferEnableMask, std::uint8_t is2bcompress,
+                 const ResizeFrameSeams& seams);
+
 } // namespace resize

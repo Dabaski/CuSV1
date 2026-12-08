@@ -814,3 +814,22 @@ TEST_CASE("RS3a unpackHighbdPic2d unpacks Y always and U/V only when the src buf
     CHECK(gUnpackN == 1);
     CHECK(gUnpackCalls[0].in16 == t.srcY);
 }
+
+// ---------------------------------------------------------------------------
+// RS3b-1: resizeFrame API slice (the svt_aom_resize_frame driver, resize.c
+// :881-1159). Establishes the EbPictureBufferDesc carrier (ResizeFrameDesc),
+// the cross-layer seam bundle (ResizeFrameSeams) and the resizeFrame entry
+// point. This slice is the skeleton: it returns EB_ErrorNone (-> bool true,
+// the resizePlaneC EbErrorType->bool convention). The 8-bit / HBD / 2bcompress
+// behavior lands in RS3b-2+.
+// ---------------------------------------------------------------------------
+TEST_CASE("RS3b-1 resizeFrame skeleton returns EB_ErrorNone") {
+    resize::ResizeFrameDesc src{};
+    resize::ResizeFrameDesc dst{};
+    resize::ResizeFrameSeams seams{};
+    // (src, dst, bd, num_planes, ss_x, ss_y, is_packed, buffer_enable_mask,
+    //  is_2bcompress, seams) - the reference order (resize.c:881-883) plus the
+    // seam bundle.
+    const bool result = resize::resizeFrame(src, dst, 8, 1, 0, 0, 0, 0, 0, seams);
+    CHECK(result == true);
+}
