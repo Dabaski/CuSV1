@@ -3197,3 +3197,42 @@ TEST_CASE("hbd dc predictor matches the four neighbour-availability cases") {
         }
     }
 }
+// A2 (W29 S3): the highbd PAETH predictor in build_intra_predictors_high via
+// highbd_paeth_predictor (intra_prediction.c:1248-1258): base = above+left-
+// topLeft; the sample with the smallest |s-base| wins, tie-breaking left,
+// then top, then topLeft (the reference order, paeth_predictor_single
+// intra_prediction.c:1226-1234). Case (a): topLeft=0 makes base = above+left
+// so the rule degenerates to max(above,left) per pixel (verified below).
+// Case (b): base == topLeft -> topLeft wins (pTopLeft = 0).
+TEST_CASE("hbd paeth predictor matches the gradient selection") {
+    intra::NeighborContext ctx;  // PAETH: need_above_left = 1
+    const int stride = 4;
+    // (a) topLeft = 0, above = {100,60,150,80}, left = {120,90,60,130};
+    //     per-pixel rule = max(above[c], left[r])
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t topLeft = 0;
+        const std::uint16_t above[4] = {100, 60, 150, 80};
+        const std::uint16_t left[4] = {120, 90, 60, 130};
+        const std::uint16_t exp[16] = {120, 120, 150, 120, 100, 90, 150, 90,
+                                       100, 60, 150, 80,  130, 130, 150, 130};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::PAETH_PRED, 0, 4, 4, topLeft, above, 4, 0, left, 4, 0,
+                                        ctx, -1, false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == exp[i]);
+        }
+    }
+    // (b) topLeft = 150, above = 100x4, left = 200x4 -> base = 150 == topLeft,
+    //     pTopLeft = 0 beats pLeft = pTop = 50, so every sample is 150
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t topLeft = 150;
+        const std::uint16_t above[4] = {100, 100, 100, 100};
+        const std::uint16_t left[4] = {200, 200, 200, 200};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::PAETH_PRED, 0, 4, 4, topLeft, above, 4, 0, left, 4, 0,
+                                        ctx, -1, false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == 150);
+        }
+    }
+}

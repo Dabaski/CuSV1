@@ -1067,10 +1067,10 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         aboveRow[-1] = corner;
         leftCol[-1] = corner;
     }
-    // (A2 S3/S4/S5/S6/S7: the filter-intra early-out (ref :378-381), the
+    // (A2 S4/S5/S6/S7: the filter-intra early-out (ref :378-381), the
     //  directional edge-filter/upsample/hbdDrPredictor path (:382-423) and the
-    //  PAETH/SMOOTH* svt_aom_pred_high fills (:428-430) land in the follow-on
-    //  slices.)
+    //  SMOOTH* svt_aom_pred_high fills (:428-430) land in the follow-on
+    //  slices; PAETH landed here as S3.)
     // Non-directional prediction (ref :425-430). DC inlined here per the lowbd
     // twin's shape; svt_aom_dc_pred_high[has_left][has_top]
     // (intra_prediction.c:1829-1832): [0][0] dc_128 = base (:1342), [1][0] left
@@ -1103,6 +1103,23 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         for (int r = 0; r < txhpx; r++) {
             for (int c = 0; c < txwpx; c++) {
                 dst[r * dstStride + c] = dcVal;
+            }
+        }
+    } else if (mode == PAETH_PRED) {
+        // PAETH (S3): paeth_predictor_single (intra_prediction.c:1226-1234) via
+        // highbd_paeth_predictor (:1248-1258). ytop_left = above[-1] (the
+        // ABOVELEFT corner the fill sets for PAETH's NEED_ABOVELEFT); bd unused
+        // ((void)bd in the reference). base = above+left-topLeft; the predictor
+        // nearest base wins, tie-break per the reference.
+        const std::uint16_t topLeft = aboveRow[-1];
+        for (int r = 0; r < txhpx; ++r) {
+            for (int c = 0; c < txwpx; ++c) {
+                const int gradBase = leftCol[r] + aboveRow[c] - topLeft;  // ref :1227
+                const int pLeft = std::abs(gradBase - leftCol[r]);
+                const int pTop = std::abs(gradBase - aboveRow[c]);
+                const int pTopLeft = std::abs(gradBase - topLeft);
+                dst[r * dstStride + c] =
+                    (pLeft <= pTop && pLeft <= pTopLeft) ? leftCol[r] : (pTop <= pTopLeft) ? aboveRow[c] : topLeft;
             }
         }
     }
