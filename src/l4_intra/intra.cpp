@@ -910,6 +910,66 @@ void buildIntraPredictors(std::uint8_t* dst, int dstStride, int mode, int angleD
     }
 }
 
+// svt_aom build_intra_predictors_high (enc_intra_prediction.c:227-431), the hbd
+// twin of buildIntraPredictors above. A2 W29 S1 lands the setup + the no-neighbour
+// early return (ref :236-301); the needAboveLeft flag + the neighbour fill
+// (ref :303-377), the filter-intra early-out (:378-381), the directional
+// edge-filter/upsample/dr path (:382-423) and the DC/V/H/PAETH/smooth prediction
+// (:425-430) land in the follow-on A2 slices. Struct-free: the reference's
+// (void)xd (:236) and its get_filt_type(xd, plane) directional read become the
+// NeighborContext (filtType, S6); base = 128 << (bd-8) (ref :261); the
+// reference's svt_aom_memset16 fill is the explicit uint16 loop below.
+void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int angleDelta, int txwpx, int txhpx,
+                              std::uint16_t aboveLeft, const std::uint16_t* aboveRef, int nTopPx, int nTopRightPx,
+                              const std::uint16_t* leftRef, int nLeftPx, int nBottomLeftPx,
+                              const NeighborContext& neighbors, int filterIntraMode, bool disableEdgeFilter, int bd) {
+    (void)aboveLeft;
+    (void)nTopRightPx;
+    (void)nBottomLeftPx;
+    (void)neighbors;
+    (void)disableEdgeFilter;
+    const int base = 128 << (bd - 8);  // ref :261
+    int needLeft = kExtendModes[mode] & kNeedLeft;
+    int needAbove = kExtendModes[mode] & kNeedAbove;
+    int pAngle = 0;
+    const int isDrMode = mode >= V_PRED && mode <= D67_PRED;
+    const int useFilterIntra = filterIntraMode >= 0 && filterIntraMode <= 4;
+    if (isDrMode) {
+        pAngle = kModeToAngle[mode] + angleDelta * 3;  // ANGLE_STEP=3, ref :271
+        if (pAngle <= 90) {
+            needAbove = 1;
+            needLeft = 0;
+        } else if (pAngle < 180) {
+            needAbove = 1;
+            needLeft = 1;
+        } else {
+            needAbove = 0;
+            needLeft = 1;
+        }
+    }
+    if (useFilterIntra) {
+        needLeft = needAbove = 1;
+    }
+    if ((!needAbove && nLeftPx == 0) || (!needLeft && nTopPx == 0)) {  // ref :289
+        int val;
+        if (needLeft) {
+            val = (nTopPx > 0) ? aboveRef[0] : base + 1;  // ref :292
+        } else {
+            val = (nLeftPx > 0) ? leftRef[0] : base - 1;  // ref :294
+        }
+        for (int i = 0; i < txhpx; ++i) {  // ref :296-299 (svt_aom_memset16)
+            for (int j = 0; j < txwpx; ++j) {
+                dst[j] = static_cast<std::uint16_t>(val);
+            }
+            dst += dstStride;
+        }
+        return;
+    }
+    // (A2 S2+: the neighbour fill (ref :303-377), the filter-intra early-out
+    //  (:378-381), the directional path (:382-423) and the DC/V/H/PAETH/smooth
+    //  prediction (:425-430).)
+}
+
 // svt_av1_filter_intra_predictor_c (C_DEFAULT/filterintra_c.c:70), bw x bh
 void filterIntraPredictor(std::uint8_t* dst, int dstStride, const std::uint8_t* above,
                           const std::uint8_t* left, int mode, int bw, int bh) {

@@ -105,6 +105,20 @@ void buildIntraPredictors(std::uint8_t* dst, int dstStride, int mode, int angleD
                           const NeighborContext& neighbors = NeighborContext(), int filterIntraMode = -1,
                           bool disableEdgeFilter = false);
 
+// svt_aom build_intra_predictors_high (enc_intra_prediction.c:227-431), the hbd
+// twin of buildIntraPredictors: uint16 dst/above/left, the bd-threaded base
+// (128 << (bd-8), ref :261), and the same neighbour-availability + early-return
+// logic. Struct-free adaptation: the reference's MacroBlockD* xd is (void)'d in
+// the reference (:236) and read only by get_filt_type in the directional
+// edge-filter path, which this port threads as the NeighborContext (filtType);
+// the reference's top/left_neigh_array are the aboveRef/leftRef raw pointers;
+// the reference's TxSize tx_size is the txwpx/txhpx pair (landed convention).
+// No default args: bd is a required trailing parameter. (A2 W29.)
+void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int angleDelta, int txwpx, int txhpx,
+                              std::uint16_t aboveLeft, const std::uint16_t* aboveRef, int nTopPx, int nTopRightPx,
+                              const std::uint16_t* leftRef, int nLeftPx, int nBottomLeftPx,
+                              const NeighborContext& neighbors, int filterIntraMode, bool disableEdgeFilter, int bd);
+
 std::string drZ1CuSource();
 
 std::string drZ2CuSource();

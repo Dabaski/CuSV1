@@ -3122,3 +3122,21 @@ TEST_CASE("hbdFilterIntraEdgeCorner preserves 10-bit corner blends") {
     CHECK(a[-1] == 600);
     CHECK(l[-1] == 600);
 }
+
+// A2 (W29 S1): build_intra_predictors_high (enc_intra_prediction.c:227-431), the
+// hbd twin of buildIntraPredictors. S1 = the no-neighbour early return
+// (ref :289-301). H_PRED (mode 2): kModeToAngle[2]=180 -> p_angle>=180 ->
+// need_above=0, need_left=1 (ref :276-278). n_top_px=0 and n_left_px=0 fire the
+// early return (ref :289): need_left=1 and n_top_px=0 -> val = base+1 (ref
+// :292). bd=10 -> base = 128 << (10-8) = 512 (ref :261), so every one of the
+// 4x4 dst samples = 513.
+TEST_CASE("hbd builder fills base+1 when H_PRED has no neighbours") {
+    std::uint16_t dst[16] = {0};
+    const std::uint16_t above[4] = {0, 0, 0, 0};
+    const std::uint16_t left[4] = {0, 0, 0, 0};
+    intra::NeighborContext ctx;
+    intra::buildIntraPredictorsHigh(dst, 4, intra::H_PRED, 0, 4, 4, 0, above, 0, 0, left, 0, 0, ctx, -1, false, 10);
+    for (int i = 0; i < 16; ++i) {
+        CHECK(dst[i] == 513);
+    }
+}
