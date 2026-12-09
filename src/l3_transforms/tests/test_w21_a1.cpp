@@ -3928,4 +3928,216 @@ TEST_CASE("w21s11 N4 64x64 kernels pair with the transcription oracle") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W21/S12: the N4 2D dispatch + core (transforms.c:7190-7303, 108 nb
+// measured). fwd1dN4 mirrors fwd_txfm_type_to_func_N4 (:7190-7224): the same
+// 15-type routing over the same TxfmFnCBN2 callback shape as fwd1dN2, ADST32
+// to the BASE twin via the landed fadst32B4 shim (the reference returns
+// av1_fadst32_new at :7209 - the same routing as the N2 dispatch), default
+// assert(0) + NULL kept 1:1. The orc side transcribes the core
+// (av1_tranform_two_d_core_N4_c, :7226-7302) full-stack: the N4 kernels write
+// n/4 outputs, so the post-column shift covers row/4, the row loop runs row/4
+// passes, and the trailing loop zeroes outside the top-left (col/4)x(row/4)
+// quadrant. The reference's abs(rect_type) == 1 sqrt2 arm is carried in the
+// landed rectType == 1 || rectType == -1 form (equivalent for the -1/0/1
+// log-ratio values - the S6 named form).
+// ---------------------------------------------------------------------------
+namespace orc {
+
+// av1_tranform_two_d_core_N4_c (transforms.c:7226-7302), full-stack. The
+// reference uses the output buffer as scratch; the transcription uses local
+// temps zero-initialized (the stale upper part of tempOut is scattered into
+// the unread buf region either way - named in the port). The round-shift-array
+// arithmetic is the same reference function as the N2 core's, so the S6 orc
+// transcription roundShiftArrayN2 is reused here (named).
+template <typename ColFn, typename RowFn>
+void fwdTxfm2dCoreN4(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
+                     const transforms::Txfm2dFlipCfg& cfg, std::int32_t* buf, int bitDepth,
+                     ColFn colFn, RowFn rowFn) {
+    const int txfmSizeCol = transforms::txSizeWide(cfg.txSize);
+    const int txfmSizeRow = transforms::txSizeHigh(cfg.txSize);
+    const std::int8_t* shift = cfg.shift;
+    const int rectType = transforms::rectTxLogRatio(txfmSizeCol, txfmSizeRow);
+
+    std::int8_t stageRangeCol[12];
+    std::int8_t stageRangeRow[12];
+    orc::genFwdStageRange(stageRangeCol, stageRangeRow, cfg, bitDepth);
+
+    const std::int8_t cosBitCol = cfg.cosBitCol;
+    const std::int8_t cosBitRow = cfg.cosBitRow;
+
+    std::int32_t tempIn[64];
+    std::int32_t tempOut[64] = {0};
+
+    // Columns
+    for (int c = 0; c < txfmSizeCol; ++c) {
+        if (cfg.udFlip == 0) {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                tempIn[r] = input[r * stride + c];
+            }
+        } else {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                // flip upside down
+                tempIn[r] = input[(txfmSizeRow - r - 1) * stride + c];
+            }
+        }
+        roundShiftArrayN2(tempIn, txfmSizeRow, -shift[0]);
+        colFn(tempIn, tempOut, cosBitCol, stageRangeCol);
+        roundShiftArrayN2(tempOut, txfmSizeRow / 4, -shift[1]);
+        if (cfg.lrFlip == 0) {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                buf[r * txfmSizeCol + c] = tempOut[r];
+            }
+        } else {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                // flip from left to right
+                buf[r * txfmSizeCol + (txfmSizeCol - c - 1)] = tempOut[r];
+            }
+        }
+    }
+
+    // Rows
+    for (int r = 0; r < txfmSizeRow / 4; ++r) {
+        rowFn(buf + r * txfmSizeCol, output + r * txfmSizeCol, cosBitRow, stageRangeRow);
+        roundShiftArrayN2(output + r * txfmSizeCol, txfmSizeCol / 4, -shift[2]);
+
+        if (rectType == 1 || rectType == -1) {
+            // Multiply everything by Sqrt2 if the transform is rectangular
+            // and the size difference is a factor of 2.
+            for (int c = 0; c < txfmSizeCol / 4; ++c) {
+                output[r * txfmSizeCol + c] = transforms::roundShift(
+                    static_cast<std::int64_t>(output[r * txfmSizeCol + c]) * 5793, 12);
+            }
+        }
+    }
+
+    for (int i = 0; i < (txfmSizeCol * txfmSizeRow); ++i) {
+        if (i % txfmSizeCol >= (txfmSizeCol >> 2) || i / txfmSizeCol >= (txfmSizeRow >> 2)) {
+            output[i] = 0;
+        }
+    }
+}
+
+// 4-arg wrappers presenting the 3-arg orc:: N4 kernel twins through the
+// reference's TxfmFunc shape (the S6 named pattern). fidentity32N4 and
+// fidentity64N4 are already 4-arg and pass through; the ADST32 arm reuses the
+// landed base twin (paired-metric, named in S6).
+void fdct4N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fdct4N4(i, o, cb); }
+void fadst4N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fadst4N4(i, o, cb); }
+void fdct8N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fdct8N4(i, o, cb); }
+void fadst8N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fadst8N4(i, o, cb); }
+void fdct16N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fdct16N4(i, o, cb); }
+void fadst16N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fadst16N4(i, o, cb); }
+void fdct32N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fdct32N4(i, o, cb); }
+void fdct64N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t*) { fdct64N4(i, o, cb); }
+void fidentity4N4x(const std::int32_t* i, std::int32_t* o, int, const std::int8_t* sr) { fidentity4N4(i, o, sr); }
+void fidentity8N4x(const std::int32_t* i, std::int32_t* o, int, const std::int8_t*) { fidentity8N4(i, o); }
+void fidentity16N4x(const std::int32_t* i, std::int32_t* o, int, const std::int8_t* sr) { fidentity16N4(i, o, sr); }
+void fidentity32N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t* sr) { fidentity32N4(i, o, cb, sr); }
+void fidentity64N4x(const std::int32_t* i, std::int32_t* o, int cb, const std::int8_t* sr) { fidentity64N4(i, o, cb, sr); }
+void noopN4(const std::int32_t*, std::int32_t*, int, const std::int8_t*) {}
+
+}  // namespace orc
+
+TEST_CASE("w21s12 N4 2D core pairs with the full-stack transcription oracle") {
+    struct CoreCase {
+        transforms::TxType type;
+        transforms::TxSize size;
+        int pattern;
+        bool flips;
+        bool identity;
+    };
+    const CoreCase cases[] = {
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_4X4, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_4X4, 1, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_4X4, 2, false, false},
+        {transforms::TxType::ADST_DCT, transforms::TxSize::TX_4X4, 0, false, false},
+        {transforms::TxType::DCT_ADST, transforms::TxSize::TX_4X4, 0, false, false},
+        {transforms::TxType::ADST_ADST, transforms::TxSize::TX_4X4, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_8X8, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_8X8, 1, true, false},
+        {transforms::TxType::DCT_ADST, transforms::TxSize::TX_8X8, 2, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_16X16, 0, false, false},
+        {transforms::TxType::ADST_ADST, transforms::TxSize::TX_16X16, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_32X32, 0, false, false},
+        {transforms::TxType::ADST_ADST, transforms::TxSize::TX_32X32, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_64X64, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_64X32, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_32X16, 0, false, false},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_4X4, 1, false, true},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_16X16, 0, false, true},
+        {transforms::TxType::DCT_DCT, transforms::TxSize::TX_64X16, 0, false, true},
+    };
+    using KFn = void (*)(const std::int32_t*, std::int32_t*, int, const std::int8_t*);
+    auto pick = [](transforms::TxfmTypeLs t) -> KFn {
+        switch (t) {
+        case transforms::TxfmTypeLs::DCT4: return orc::fdct4N4x;
+        case transforms::TxfmTypeLs::ADST4: return orc::fadst4N4x;
+        case transforms::TxfmTypeLs::DCT8: return orc::fdct8N4x;
+        case transforms::TxfmTypeLs::ADST8: return orc::fadst8N4x;
+        case transforms::TxfmTypeLs::DCT16: return orc::fdct16N4x;
+        case transforms::TxfmTypeLs::ADST16: return orc::fadst16N4x;
+        case transforms::TxfmTypeLs::DCT32: return orc::fdct32N4x;
+        case transforms::TxfmTypeLs::ADST32: return orc::fadst32BOrC;
+        case transforms::TxfmTypeLs::DCT64: return orc::fdct64N4x;
+        case transforms::TxfmTypeLs::IDENTITY4: return orc::fidentity4N4x;
+        case transforms::TxfmTypeLs::IDENTITY8: return orc::fidentity8N4x;
+        case transforms::TxfmTypeLs::IDENTITY16: return orc::fidentity16N4x;
+        case transforms::TxfmTypeLs::IDENTITY32: return orc::fidentity32N4x;
+        case transforms::TxfmTypeLs::IDENTITY64: return orc::fidentity64N4x;
+        default: return orc::noopN4;
+        }
+    };
+    auto idFor = [](int w) -> transforms::TxfmTypeLs {
+        if (w >= 64) return transforms::TxfmTypeLs::IDENTITY64;
+        if (w >= 32) return transforms::TxfmTypeLs::IDENTITY32;
+        if (w >= 16) return transforms::TxfmTypeLs::IDENTITY16;
+        if (w >= 8) return transforms::TxfmTypeLs::IDENTITY8;
+        return transforms::TxfmTypeLs::IDENTITY4;
+    };
+    for (const auto& cc : cases) {
+        CAPTURE(static_cast<int>(cc.type));
+        CAPTURE(static_cast<int>(cc.size));
+        CAPTURE(cc.pattern);
+        CAPTURE(cc.flips);
+        CAPTURE(cc.identity);
+        const int col = transforms::txSizeWide(cc.size);
+        const int row = transforms::txSizeHigh(cc.size);
+        std::vector<std::int16_t> in(col * row);
+        for (int i = 0; i < col * row; ++i) {
+            if (cc.pattern == 0) {
+                in[i] = static_cast<std::int16_t>(i - (col * row) / 2);
+            } else if (cc.pattern == 1) {
+                in[i] = static_cast<std::int16_t>((i % 2 ? -1 : 1) * (1 + (i * 37) % 251));
+            } else {
+                in[i] = static_cast<std::int16_t>(i == (col * row) / 3 ? 4096 : 0);
+            }
+        }
+        transforms::Txfm2dFlipCfg cfg;
+        transforms::fwdTransformConfig(cc.type, cc.size, cfg);
+        if (cc.flips) {
+            cfg.udFlip = 1;
+            cfg.lrFlip = 1;
+        }
+        if (cc.identity) {
+            // Pin the identity dispatch arms directly (the IDTX config path is
+            // S13's surface, not this one). The column pass consumes
+            // txfmSizeRow samples and the row pass txfmSizeCol samples, so the
+            // col/row 1D types key off the opposite dimension.
+            cfg.txfmTypeCol = idFor(row);
+            cfg.txfmTypeRow = idFor(col);
+        }
+        std::vector<std::int32_t> portOut(col * row, 0x5a5a5a5a);
+        std::vector<std::int32_t> orcOut(col * row, 0x5a5a5a5a);
+        std::vector<std::int32_t> buf(col * row, 0);
+        orc::fwdTxfm2dCoreN4(in.data(), col, orcOut.data(), cfg, buf.data(), 8,
+                             pick(cfg.txfmTypeCol), pick(cfg.txfmTypeRow));
+        transforms::fwdTxfm2dCoreN4(in.data(), col, portOut.data(), cfg, buf.data(), 8);
+        for (int i = 0; i < col * row; ++i) {
+            CAPTURE(i);
+            CHECK(portOut[i] == orcOut[i]);
+        }
+    }
+}
+
 }  // namespace

@@ -333,6 +333,14 @@ void genFwdStageRange(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
 void fwdTxfm2dCoreN2(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
                      const Txfm2dFlipCfg& cfg, std::int32_t* buf, int bitDepth);
 
+// W21/S12: av1_tranform_two_d_core_N4_c (transforms.c:7226-7302) - the N4
+// 2D core. The N4 1D kernels write n/4 outputs, so the post-column shift
+// covers row/4, the row loop runs row/4 passes, and the trailing loop zeroes
+// outside the top-left (col/4)x(row/4) quadrant. The boundary collapses and
+// the local-temp scratch deviation are the S6 named ones.
+void fwdTxfm2dCoreN4(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
+                     const Txfm2dFlipCfg& cfg, std::int32_t* buf, int bitDepth);
+
 // W21/S7: the 19 N2 wrappers (transforms.c:5708-5859). Each is the reference's
 // three-statement shape: local intermediate buffer + fwdTransformConfig +
 // fwdTxfm2dCoreN2. Named deviation: the reference's uint8_t bit_depth /
