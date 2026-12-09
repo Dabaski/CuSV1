@@ -9,29 +9,34 @@ implementations are ported from the pinned SVT-AV1 snapshot in
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
 JIT-compiled with NVRTC.
 
-**Portable-C coverage: 60.1%**, re-measured 2026-11-15 by
-`powershell -File tools\coverage.ps1` (94,730 of 157,718 non-blank reference
+**Portable-C coverage: 63.4%**, re-measured 2026-12-09 by
+`powershell -File tools\coverage.ps1` (99,922 of 157,718 non-blank reference
 lines). This is a source-coverage progress measure, not an overall completion
 or production-readiness claim. The denominator, exclusions, per-area
 judgements, and paired conformance measure are documented by the coverage
 instrument and `AGENTS.md`. The number is reported with two second
-numbers: **WIRED SHARE 37.0%** (the share of covered lines in areas wired
+numbers: **WIRED SHARE 37.8%** (37,744 covered lines sit in areas wired
 into the emission) and **INDEPENDENCE 19 of 114 test files** with a
 golden/committed oracle (mutation-audited 114/114; estimated line-share
-independence 52.5%). The 2026-11-15 external review and the remediation
-are recorded in `docs/external_review_2026-11-15.md` and
-`docs/remediation_2026-11-15.md`.
+independence 52.5% as of the 2026-11-15 remediation). An ongoing coverage
+campaign (waves W19-W28 toward the classified-surface ceiling; W19-W25
+closed 2026-12-08/09) is planned in
+[campaign decomposition](campaign_100_decomposition.md), registered in
+[todo](todo.md), and handed off in
+[campaign handoff](campaign_handoff_2026-12-09.md). The 2026-11-15
+external review and the remediation are recorded in
+[external review](external_review_2026-11-15.md) and
+[remediation](remediation_2026-11-15.md).
 
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-11-15 (301.26 s after the remediation; the 60.1%
-  campaign close recorded 300.35 s, a fresh configure 300.90 s, the 56.7%
-  close 293.85 s, the 45.8% close 274.92 s and the l5-repair verification
-  runs 278.30/278.37/278.31 s).
+  19/19 passing on 2026-12-09 (379.77 s at the post-W25 doc sync; the
+  W25/A4 wave close recorded 297.75 s, the W24/A3 close 299.37 s, and the
+  2026-11-15 remediation 301.26 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
-  2026-11-15 (885,347 B; the RE7 tx-type regen, unchanged by the
-  conformance-free 60.1% campaign).
+  2026-12-09 (885,347 B; the RE7 tx-type regen, unchanged by the
+  conformance-free coverage waves W19-W25).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in
@@ -46,16 +51,18 @@ full SVT-AV1 encoder behavior or conformance for every possible input.
 ## Implemented areas
 
 The current stack includes shared types and pixel planes, a CUDA driver/NVRTC
-runtime, transforms and quantization, intra prediction, motion primitives and
-adaptive-MV-prediction candidates, the pure motion-search and warped-motion/
-RANSAC surfaces, inter-prediction compound/dist-weighted/
+runtime, transforms and quantization, intra prediction, motion primitives,
+adaptive-MV-prediction candidates, the motion-search surface including the
+OBMC / full-pixel / intrabc-hash drivers and the mi-grid utilities, the
+warped-motion/RANSAC surfaces, inter-prediction compound/dist-weighted/
 scaled prediction, frame composition, entropy coding, structural bitstream
 assembly, content analysis, post-filter kernels, resize and convolution
 kernels, palette and segmentation utilities, general utilities, rate-control
 tables and arithmetic, the coding-loop helpers, the inter symbol and
 frame-header writer surfaces, the packetizer helpers, the picture-management
 layout/thread/resource-coordination primitives, the temporal-filtering
-drivers, and the mode-config and mode-decision surfaces of the RDO layer.
+drivers, and the mode-config, mode-decision and rd_cost tx-size surfaces of
+the RDO layer.
 
 The detailed layer-by-layer inventory and boundaries are in
 [the layer stack](layers.md). Emission order is in [emission walks](emission.md),

@@ -4115,3 +4115,66 @@ excluded; the Phase-2 ruler change to 149,812 is post-W28). This is a
 docs/coverage-only commit; no src/ is touched, so the suite state is
 unchanged from the S4 partial verification (ctest 19/19 @ 297.75 s, GATE
 885,347 B diff 0).
+
+------------------------------------------------------------
+Post-W25 doc sync + ERRATUM (2026-12-09): the W25 close's quoted TOTAL 99,327 (63.0%) was a stale-baseline slip - measured at 32dc83d the total is 99,922/157,718 (63.4%). Correction registered here (the W25 entry above is superseded on the TOTAL figure only, NOT rewritten); docs synced: campaign handoff STATUS UPDATE (newly tracked) + project_status headline. Docs-only: no src/, no coverage_areas.txt, no gate inputs.
+------------------------------------------------------------
+
+(1) THE ERRATUM (measured supersedes; never silent). The W25/A4 close
+entry above and commit 32dc83d's message record TOTAL 99,327/157,718 =
+63.0% and WIRED SHARE 37.8% (37,744 / 99,327). Both were hand-computed
+from the PRE-W24 baseline: 99,184 (the W21/A1-close total) + 143 (W25's
+landing) = 99,327. The W24/A3 close (fb57fdf, ff-integrated 02:52) had
+already moved the total to 99,779, so the correct chain is 99,779 + 143
+= 99,922. Two independent tells: (a) the W25 entry's own wired fraction
+does not compute - 37,744/99,327 = 38.0%, not the 37.8% it quotes, while
+37,744/99,922 = 37.8% agrees with the tool; (b) a fresh
+tools/coverage.ps1 run at 32dc83d prints TOTAL 99,922. The per-area rows
+were NEVER affected and are untouched - A3 12,223/17,738 = 0.68908 and
+A4 19,646/31,088 = 0.63196 both reproduce from the fresh run; only the
+summed TOTAL (and the wired denominator) were stale. Likely mechanism:
+the W25 worktree branched from fb990d7 BEFORE the W24 areas-row
+integration, so its close measured without the W24 A3 row - mechanism is
+inference, the arithmetic and both totals are measured.
+
+(2) FRESH INSTRUMENT STATE (measured 2026-12-09 at 32dc83d; incremental
+build exit 0 first): tools/coverage.ps1 exit 0 - TOTAL 99,922/157,718 =
+63.4%, areas file 92,991 B sha256:4F189A016873C664, WIRED SHARE 37.8%
+(37,744 / 99,922), INDEPENDENCE 19 of 114 test files, denominator
+unchanged (the Phase-2 ruler to 149,812 remains post-W28). GATE
+(golden_primitives rebuilt at HEAD; UTF-8-no-BOM WriteAllText procedure):
+out.txt 885,347 B / 427 lines, Compare-Object diff 0. ctest 19/19 @
+379.77 s (full-suite run at HEAD for this sync). LESSON for future
+closes: copy the TOTAL from the tool's stdout AT the close; never sum it
+from the previous entry's number - the previous entry can predate an
+unintegrated sibling wave. BASELINE FOR W26/W27/W28 CLOSES: 99,922, NOT
+99,327.
+
+(3) DOCS SYNCED BY THIS COMMIT (docs-only): docs/campaign_handoff_
+2026-12-09.md newly TRACKED with a prepended STATUS UPDATE section (W24
+closed fb57fdf - 15 slices, 595 nb; W25 closed 32dc83d - 6 slice commits
+c303cb4..45644cc, 143 nb + ~111 nb named parks; master unfrozen; the
+pause's in-flight dispositions resolved: W24 S5 landed, W25 S5 edits
+discarded; point-in-time w26-a6 +1 / w28-a1 +2 / w27-a10 +0 branch
+state; remaining plan). docs/project_status.md headline 60.1% -> 63.4%
+(re-measured 2026-12-09), WIRED SHARE 37.0% -> 37.8%, milestone dates
+refreshed, campaign pointers added.
+
+(4) OPEN ITEM surfaced by this sync, NOT acted on (owner review pending;
+any fix is a dedicated TDD slice under the range-enumeration rule).
+TXFM_PARTITION_CONTEXTS is recorded inconsistently across the tree,
+grep-verified 2026-12-09: src/l16_rdo/rate_est.h:218 hardcodes 15
+(comment "(4-1)*6-3"); src/l18_picmgmt/cdfavg.h:65 computes
+((TX_SIZES - 1) * 6 - 3) commented "= 21 with TX_SIZES 5";
+tools/golden_gen/rdo_shims.h:234 computes ((TX_SIZES - TX_8X8) * 6 - 3)
+commented "= 15"; the pinned reference is
+third_party/SVT-AV1/Source/Lib/Codec/definitions.h:1353
+((TX_SIZES - TX_8X8) * 6 - 3). The comments disagree on the evaluated
+value (15 vs 21), and the flagging note argues a faithful
+txfm_partition_context walk (landed W25 S2, 721819e, citing
+rd_cost.c:1568-1589) can return contexts 12-20 - which against a 15-row
+table would index OOB. Provenance of the flag: agent comms in the
+UNTRACKED Hello.txt (2026-12-09) - recollection-class per the evidence
+contract; the enum values behind each site are NOT yet adjudicated and
+the 12-20 range claim is NOT yet verified against the reference. Do not
+treat as resolved; do not re-flag as new - link here.
