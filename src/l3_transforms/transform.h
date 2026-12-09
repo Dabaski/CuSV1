@@ -55,6 +55,15 @@ void fadst8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
 void fdct8N2(const std::int32_t* input, std::int32_t* output, int cosBit,
              const std::int8_t* stageRange);
+// W21/S3: the N2 1D kernels at 16x16 (transforms.c:4059-4377); same shape
+// and parameters as the S2 family. The reference fadst16_new_N2 indexes
+// cospi_arr (not sinpi) - the N2 ADST factorization is its own.
+void fidentity16N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
+void fadst16N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+               const std::int8_t* stageRange);
+void fdct16N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);

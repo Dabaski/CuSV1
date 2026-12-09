@@ -529,4 +529,355 @@ TEST_CASE("w21s2 N2 8x8 kernels pair with the transcription oracle") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W21/S3: the N2 PF-shape 1D kernels at 16x16. Independent transcriptions of
+// the pinned reference bodies:
+//   third_party/SVT-AV1/Source/Lib/Codec/transforms.c :4059-4067 fidentity16_N2
+//   :4068-4249 fadst16_new_N2, :4250-4377 fdct16_new_N2
+// Note the reference fadst16_new_N2 indexes cospi_arr (not sinpi) - the N2
+// ADST factorization is its own; transcribed exactly as written.
+// ---------------------------------------------------------------------------
+namespace orc {
+
+// svt_av1_fidentity16_N2_c (transforms.c:4059-4067)
+void fidentity16N2(const std::int32_t* input, std::int32_t* output) {
+    for (std::int32_t i = 0; i < 8; ++i) {
+        output[i] = transforms::roundShift(
+            static_cast<std::int64_t>(input[i]) * 2 * 5793, 12);
+    }
+}
+
+// svt_av1_fadst16_new_N2 (transforms.c:4068-4249)
+void fadst16N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
+        std::int32_t step[16];
+    // stage 1
+    output[0] = input[0];
+    output[1] = -input[15];
+    output[2] = -input[7];
+    output[3] = input[8];
+    output[4] = -input[3];
+    output[5] = input[12];
+    output[6] = input[4];
+    output[7] = -input[11];
+    output[8] = -input[1];
+    output[9] = input[14];
+    output[10] = input[6];
+    output[11] = -input[9];
+    output[12] = input[2];
+    output[13] = -input[13];
+    output[14] = -input[5];
+    output[15] = input[10];
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = transforms::halfBtf(transforms::cospi13(32), bf0[2], transforms::cospi13(32), bf0[3], cosBit);
+        step[3] = transforms::halfBtf(transforms::cospi13(32), bf0[2], -transforms::cospi13(32), bf0[3], cosBit);
+        step[4] = bf0[4];
+        step[5] = bf0[5];
+        step[6] = transforms::halfBtf(transforms::cospi13(32), bf0[6], transforms::cospi13(32), bf0[7], cosBit);
+        step[7] = transforms::halfBtf(transforms::cospi13(32), bf0[6], -transforms::cospi13(32), bf0[7], cosBit);
+        step[8] = bf0[8];
+        step[9] = bf0[9];
+        step[10] = transforms::halfBtf(transforms::cospi13(32), bf0[10], transforms::cospi13(32), bf0[11], cosBit);
+        step[11] = transforms::halfBtf(transforms::cospi13(32), bf0[10], -transforms::cospi13(32), bf0[11], cosBit);
+        step[12] = bf0[12];
+        step[13] = bf0[13];
+        step[14] = transforms::halfBtf(transforms::cospi13(32), bf0[14], transforms::cospi13(32), bf0[15], cosBit);
+        step[15] = transforms::halfBtf(transforms::cospi13(32), bf0[14], -transforms::cospi13(32), bf0[15], cosBit);
+    }
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[2];
+        output[1] = bf0[1] + bf0[3];
+        output[2] = bf0[0] - bf0[2];
+        output[3] = bf0[1] - bf0[3];
+        output[4] = bf0[4] + bf0[6];
+        output[5] = bf0[5] + bf0[7];
+        output[6] = bf0[4] - bf0[6];
+        output[7] = bf0[5] - bf0[7];
+        output[8] = bf0[8] + bf0[10];
+        output[9] = bf0[9] + bf0[11];
+        output[10] = bf0[8] - bf0[10];
+        output[11] = bf0[9] - bf0[11];
+        output[12] = bf0[12] + bf0[14];
+        output[13] = bf0[13] + bf0[15];
+        output[14] = bf0[12] - bf0[14];
+        output[15] = bf0[13] - bf0[15];
+    }
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = bf0[2];
+        step[3] = bf0[3];
+        step[4] = transforms::halfBtf(transforms::cospi13(16), bf0[4], transforms::cospi13(48), bf0[5], cosBit);
+        step[5] = transforms::halfBtf(transforms::cospi13(48), bf0[4], -transforms::cospi13(16), bf0[5], cosBit);
+        step[6] = transforms::halfBtf(-transforms::cospi13(48), bf0[6], transforms::cospi13(16), bf0[7], cosBit);
+        step[7] = transforms::halfBtf(transforms::cospi13(16), bf0[6], transforms::cospi13(48), bf0[7], cosBit);
+        step[8] = bf0[8];
+        step[9] = bf0[9];
+        step[10] = bf0[10];
+        step[11] = bf0[11];
+        step[12] = transforms::halfBtf(transforms::cospi13(16), bf0[12], transforms::cospi13(48), bf0[13], cosBit);
+        step[13] = transforms::halfBtf(transforms::cospi13(48), bf0[12], -transforms::cospi13(16), bf0[13], cosBit);
+        step[14] = transforms::halfBtf(-transforms::cospi13(48), bf0[14], transforms::cospi13(16), bf0[15], cosBit);
+        step[15] = transforms::halfBtf(transforms::cospi13(16), bf0[14], transforms::cospi13(48), bf0[15], cosBit);
+    }
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[4];
+        output[1] = bf0[1] + bf0[5];
+        output[2] = bf0[2] + bf0[6];
+        output[3] = bf0[3] + bf0[7];
+        output[4] = bf0[0] - bf0[4];
+        output[5] = bf0[1] - bf0[5];
+        output[6] = bf0[2] - bf0[6];
+        output[7] = bf0[3] - bf0[7];
+        output[8] = bf0[8] + bf0[12];
+        output[9] = bf0[9] + bf0[13];
+        output[10] = bf0[10] + bf0[14];
+        output[11] = bf0[11] + bf0[15];
+        output[12] = bf0[8] - bf0[12];
+        output[13] = bf0[9] - bf0[13];
+        output[14] = bf0[10] - bf0[14];
+        output[15] = bf0[11] - bf0[15];
+    }
+    // stage 6
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[1] = bf0[1];
+        step[2] = bf0[2];
+        step[3] = bf0[3];
+        step[4] = bf0[4];
+        step[5] = bf0[5];
+        step[6] = bf0[6];
+        step[7] = bf0[7];
+        step[8] = transforms::halfBtf(transforms::cospi13(8), bf0[8], transforms::cospi13(56), bf0[9], cosBit);
+        step[9] = transforms::halfBtf(transforms::cospi13(56), bf0[8], -transforms::cospi13(8), bf0[9], cosBit);
+        step[10] = transforms::halfBtf(transforms::cospi13(40), bf0[10], transforms::cospi13(24), bf0[11], cosBit);
+        step[11] = transforms::halfBtf(transforms::cospi13(24), bf0[10], -transforms::cospi13(40), bf0[11], cosBit);
+        step[12] = transforms::halfBtf(-transforms::cospi13(56), bf0[12], transforms::cospi13(8), bf0[13], cosBit);
+        step[13] = transforms::halfBtf(transforms::cospi13(8), bf0[12], transforms::cospi13(56), bf0[13], cosBit);
+        step[14] = transforms::halfBtf(-transforms::cospi13(24), bf0[14], transforms::cospi13(40), bf0[15], cosBit);
+        step[15] = transforms::halfBtf(transforms::cospi13(40), bf0[14], transforms::cospi13(24), bf0[15], cosBit);
+    }
+    // stage 7
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[8];
+        output[1] = bf0[1] + bf0[9];
+        output[2] = bf0[2] + bf0[10];
+        output[3] = bf0[3] + bf0[11];
+        output[4] = bf0[4] + bf0[12];
+        output[5] = bf0[5] + bf0[13];
+        output[6] = bf0[6] + bf0[14];
+        output[7] = bf0[7] + bf0[15];
+        output[8] = bf0[0] - bf0[8];
+        output[9] = bf0[1] - bf0[9];
+        output[10] = bf0[2] - bf0[10];
+        output[11] = bf0[3] - bf0[11];
+        output[12] = bf0[4] - bf0[12];
+        output[13] = bf0[5] - bf0[13];
+        output[14] = bf0[6] - bf0[14];
+        output[15] = bf0[7] - bf0[15];
+    }
+    // stage 8
+    {
+        const std::int32_t* bf0 = output;
+        step[1] = transforms::halfBtf(transforms::cospi13(62), bf0[0], -transforms::cospi13(2), bf0[1], cosBit);
+        step[3] = transforms::halfBtf(transforms::cospi13(54), bf0[2], -transforms::cospi13(10), bf0[3], cosBit);
+        step[5] = transforms::halfBtf(transforms::cospi13(46), bf0[4], -transforms::cospi13(18), bf0[5], cosBit);
+        step[7] = transforms::halfBtf(transforms::cospi13(38), bf0[6], -transforms::cospi13(26), bf0[7], cosBit);
+        step[8] = transforms::halfBtf(transforms::cospi13(34), bf0[8], transforms::cospi13(30), bf0[9], cosBit);
+        step[10] = transforms::halfBtf(transforms::cospi13(42), bf0[10], transforms::cospi13(22), bf0[11], cosBit);
+        step[12] = transforms::halfBtf(transforms::cospi13(50), bf0[12], transforms::cospi13(14), bf0[13], cosBit);
+        step[14] = transforms::halfBtf(transforms::cospi13(58), bf0[14], transforms::cospi13(6), bf0[15], cosBit);
+    }
+    // stage 9
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[1];
+        output[1] = bf0[14];
+        output[2] = bf0[3];
+        output[3] = bf0[12];
+        output[4] = bf0[5];
+        output[5] = bf0[10];
+        output[6] = bf0[7];
+        output[7] = bf0[8];
+    }
+}
+
+// svt_av1_fdct16_new_N2 (transforms.c:4250-4377)
+void fdct16N2(const std::int32_t* input, std::int32_t* output, int cosBit) {
+        std::int32_t step[16];
+    // stage 1
+    output[0] = input[0] + input[15];
+    output[1] = input[1] + input[14];
+    output[2] = input[2] + input[13];
+    output[3] = input[3] + input[12];
+    output[4] = input[4] + input[11];
+    output[5] = input[5] + input[10];
+    output[6] = input[6] + input[9];
+    output[7] = input[7] + input[8];
+    output[8] = -input[8] + input[7];
+    output[9] = -input[9] + input[6];
+    output[10] = -input[10] + input[5];
+    output[11] = -input[11] + input[4];
+    output[12] = -input[12] + input[3];
+    output[13] = -input[13] + input[2];
+    output[14] = -input[14] + input[1];
+    output[15] = -input[15] + input[0];
+    // stage 2
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0] + bf0[7];
+        step[1] = bf0[1] + bf0[6];
+        step[2] = bf0[2] + bf0[5];
+        step[3] = bf0[3] + bf0[4];
+        step[4] = -bf0[4] + bf0[3];
+        step[5] = -bf0[5] + bf0[2];
+        step[6] = -bf0[6] + bf0[1];
+        step[7] = -bf0[7] + bf0[0];
+        step[8] = bf0[8];
+        step[9] = bf0[9];
+        step[10] = transforms::halfBtf(-transforms::cospi13(32), bf0[10], transforms::cospi13(32), bf0[13], cosBit);
+        step[11] = transforms::halfBtf(-transforms::cospi13(32), bf0[11], transforms::cospi13(32), bf0[12], cosBit);
+        step[12] = transforms::halfBtf(transforms::cospi13(32), bf0[12], transforms::cospi13(32), bf0[11], cosBit);
+        step[13] = transforms::halfBtf(transforms::cospi13(32), bf0[13], transforms::cospi13(32), bf0[10], cosBit);
+        step[14] = bf0[14];
+        step[15] = bf0[15];
+    }
+    // stage 3
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0] + bf0[3];
+        output[1] = bf0[1] + bf0[2];
+        output[2] = -bf0[2] + bf0[1];
+        output[3] = -bf0[3] + bf0[0];
+        output[4] = bf0[4];
+        output[5] = transforms::halfBtf(-transforms::cospi13(32), bf0[5], transforms::cospi13(32), bf0[6], cosBit);
+        output[6] = transforms::halfBtf(transforms::cospi13(32), bf0[6], transforms::cospi13(32), bf0[5], cosBit);
+        output[7] = bf0[7];
+        output[8] = bf0[8] + bf0[11];
+        output[9] = bf0[9] + bf0[10];
+        output[10] = -bf0[10] + bf0[9];
+        output[11] = -bf0[11] + bf0[8];
+        output[12] = -bf0[12] + bf0[15];
+        output[13] = -bf0[13] + bf0[14];
+        output[14] = bf0[14] + bf0[13];
+        output[15] = bf0[15] + bf0[12];
+    }
+    // stage 4
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = transforms::halfBtf(transforms::cospi13(32), bf0[0], transforms::cospi13(32), bf0[1], cosBit);
+        step[2] = transforms::halfBtf(transforms::cospi13(48), bf0[2], transforms::cospi13(16), bf0[3], cosBit);
+        step[4] = bf0[4] + bf0[5];
+        step[5] = -bf0[5] + bf0[4];
+        step[6] = -bf0[6] + bf0[7];
+        step[7] = bf0[7] + bf0[6];
+        step[8] = bf0[8];
+        step[9] = transforms::halfBtf(-transforms::cospi13(16), bf0[9], transforms::cospi13(48), bf0[14], cosBit);
+        step[10] = transforms::halfBtf(-transforms::cospi13(48), bf0[10], -transforms::cospi13(16), bf0[13], cosBit);
+        step[11] = bf0[11];
+        step[12] = bf0[12];
+        step[13] = transforms::halfBtf(transforms::cospi13(48), bf0[13], -transforms::cospi13(16), bf0[10], cosBit);
+        step[14] = transforms::halfBtf(transforms::cospi13(16), bf0[14], transforms::cospi13(48), bf0[9], cosBit);
+        step[15] = bf0[15];
+    }
+    // stage 5
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0];
+        output[2] = bf0[2];
+        output[4] = transforms::halfBtf(transforms::cospi13(56), bf0[4], transforms::cospi13(8), bf0[7], cosBit);
+        output[6] = transforms::halfBtf(transforms::cospi13(24), bf0[6], -transforms::cospi13(40), bf0[5], cosBit);
+        output[8] = bf0[8] + bf0[9];
+        output[9] = -bf0[9] + bf0[8];
+        output[10] = -bf0[10] + bf0[11];
+        output[11] = bf0[11] + bf0[10];
+        output[12] = bf0[12] + bf0[13];
+        output[13] = -bf0[13] + bf0[12];
+        output[14] = -bf0[14] + bf0[15];
+        output[15] = bf0[15] + bf0[14];
+    }
+    // stage 6
+    {
+        const std::int32_t* bf0 = output;
+        step[0] = bf0[0];
+        step[2] = bf0[2];
+        step[4] = bf0[4];
+        step[6] = bf0[6];
+        step[8] = transforms::halfBtf(transforms::cospi13(60), bf0[8], transforms::cospi13(4), bf0[15], cosBit);
+        step[10] = transforms::halfBtf(transforms::cospi13(44), bf0[10], transforms::cospi13(20), bf0[13], cosBit);
+        step[12] = transforms::halfBtf(transforms::cospi13(12), bf0[12], -transforms::cospi13(52), bf0[11], cosBit);
+        step[14] = transforms::halfBtf(transforms::cospi13(28), bf0[14], -transforms::cospi13(36), bf0[9], cosBit);
+    }
+    // stage 7
+    {
+        const std::int32_t* bf0 = step;
+        output[0] = bf0[0];
+        output[1] = bf0[8];
+        output[2] = bf0[4];
+        output[3] = bf0[12];
+        output[4] = bf0[2];
+        output[5] = bf0[10];
+        output[6] = bf0[6];
+        output[7] = bf0[14];
+    }
+}
+
+}  // namespace orc
+
+struct Fixture16 {
+    std::int32_t in[16];
+};
+const Fixture16 kFix16[] = {
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+    {{0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0}},
+    {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}},
+    {{16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}},
+    {{-4096, 2047, -1024, 512, -256, 128, -64, 32, -16, 8, -4, 2, -1, 1, 0, 12345}},
+    {{12345, -12345, 999, -999, 0, 4096, -4096, 7, -7, 100, -100, 55, -55, 3, -3, 1}},
+};
+
+TEST_CASE("w21s3 N2 16x16 kernels pair with the transcription oracle") {
+    static const std::int8_t stageRange[2] = {13, 13};
+    for (const auto& f : kFix16) {
+        CAPTURE(f.in[0]);
+        CAPTURE(f.in[7]);
+        CAPTURE(f.in[15]);
+        std::int32_t port[16] = {0};
+        std::int32_t expect[16] = {0};
+        // fidentity16 writes only the first 8 slots
+        std::int32_t ident[8] = {0};
+        orc::fidentity16N2(f.in, ident);
+        transforms::fidentity16N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == ident[i]);
+        }
+        orc::fdct16N2(f.in, expect, 13);
+        transforms::fdct16N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == expect[i]);
+        }
+        orc::fadst16N2(f.in, expect, 13);
+        transforms::fadst16N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 8; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == expect[i]);
+        }
+    }
+}
+
 }  // namespace
