@@ -5203,3 +5203,86 @@ pass's remaining scoped work, with this enumeration as its input.
 enumeration script; no src/, tools/, coverage_areas.txt, ratio, or GATE
 input touched; suite unchanged from d419801 verification (ctest 19/19 @
 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 reconciliation, manifest comparison (2026-12-09, round 17): the three
+post-Nov-14 charge manifests extracted and checked; A11D verified FAITHFUL
+against the port commits' own span citations; zzBased/planewiseMedium
+landed-status VINDICATED (the -S empties were a case artifact); the ~1,752
+nb composition gap is re-confirmed and its candidate pool narrowed.
+Read-only.
+------------------------------------------------------------
+
+(1) MANIFESTS EXTRACTED (the A11 Why-delta at each charge event):
+  afeb900 (45.8% close, Nov 14): "A11D +197 nb - apply_filtering_central
+    (8-bit + hbd), get_final_filtered_pixels, tf_use_64x64_pred,
+    convert_64x64_info_to_32x32_info, set_hme_search_params_mctf."
+  fe1a7ee (56.7% close, Nov 14): "A11E +2,209 nb - the temporal_filtering.c
+    driver surface (block-plane-wise, subpel searches, inter-prediction
+    drivers, produce-pic carriers, pad/decimate, save buffers). A10S +7."
+  b6bc180 (60.1% close, Nov 15): "A11F +1,290 nb - the noise_model.c grain
+    surface (pointwiseMultiplyC, getGrainParameters, half-cos window tables
+    + getHalfCosWindow, ditherAndQuantize/applyWindowFunctionToPlane,
+    wienerDenoise2d), the resize.c superres decision (...), the firstpass
+    stats machinery. CAVEAT: 664 nb ... half-cos window TABLE (transcription,
+    not algorithm) - labeled per the q_matrices rule."
+  ee2072b (W22 close, Dec 8): the full 21-slice manifest (Phase 1 586 +
+    Phase 2 168 = 754; PA1+PA2, NM1a-d, PA3a, PA3b, RS3a, RS3b-1..4, SR4a,
+    SR4b, SR6a, ME1, NM2-4).
+  Charge chronology re-measured: fe1a7ee +2,216 (0.4360->0.62022),
+  b6bc180 +1,290 (->0.72747 = 8,750), ee2072b +754 (->0.79016 = 9,504);
+  NO A11 charge event after Dec 8. temporal_driver.cpp: 15 commits Nov 14
+  (A11E-S1..S11b, all ancestors of fe1a7ee - the wave made its close) +
+  1 commit Dec 8 (the W22 ME1 carry, charged 47 in ee2072b's manifest).
+  temporal_filter.cpp: Nov 5 (TF1 scaffold), Nov 7 (wave-9 vmaf), Nov 9
+  (TF2 hbd twins), Nov 14 (A11D-T x3 + others).
+
+(2) A11D VERIFIED FAITHFUL - and a method lesson. The manifest's +197
+  looked short against the enumeration's spans (central_highbd_c measured
+  262, etc.), but the PORT COMMITS' OWN span citations reconcile it:
+  central_c :262-298 (~33 nb), central_highbd_c :300-334 (~30),
+  get_final_filtered_pixels :2426-2489 (~55), convert_64x64_info (~52),
+  set_hme_search_params (~21), tf_use_64x64_pred (~small) ~= 197. The
+  enumeration's inflated figures were FRAGMENT ARTIFACTS (multi-line
+  signatures splitting spans to distant definition starts). LESSON
+  REGISTERED: the enumerator's span-sums are an upper bound with artifact
+  inflation; the port commits' cited spans are the reliable granularity
+  for charge arithmetic. Any future composition math must use commit-cited
+  spans or re-measured function boundaries, never raw enumerator output.
+
+(3) zzBased/planewiseMedium VINDICATED. `git log -S "zzBased"` returned
+  EMPTY repo-wide except this round's own docs commit - which looked like
+  the symbols might not exist (the sweep's comment-inflation fear). They
+  do: applyZzBasedTemporalFilterPlanewiseMedium (+Partial/+Hbd variants)
+  at temporal_filter.cpp:228-292, called as real code from
+  temporal_driver.cpp:1874-1912. The -S empties were a CASE ARTIFACT: the
+  code spells ZzBased/PlanewiseMedium (capitalized mid-word); git -S is
+  case-sensitive, Select-String is case-insensitive. The round-16 landed
+  verdicts stand. LESSON REGISTERED: pickaxe and grep results must agree
+  on CASE before either is treated as evidence of absence.
+
+(4) THE GAP, RE-CONFIRMED AND NARROWED. Covered 9,504 + measured-unported
+  ~772 != 12,028: ~1,752 nb of LANDED surface sits in no manifest read so
+  far. Candidate pool (all production-verified landed): the temporal_
+  filtering.c filter BODIES beyond A11E's named "driver surface" -
+  apply_temporal_filter_planewise_medium_c/hbd/partial families,
+  zz_based family bodies, produce_temporally_filtered_pic + _ld main
+  bodies (A11E charged "produce-pic CARRIERS"), noise_log1p_fp16,
+  calculate_tf_shift_factor, sqrt_fast, calculate_squared_errors_sum
+  (the last two landed in TF1, Nov 5 - TF1's charge event is NOT among the
+  three closes diffed); plus noise_model.c's non-grain chains (ar_
+  equation_system_solve ~171, add_block_observations family,
+  add_noise_std_observations, noise_model_init/free/update) - the grain
+  surface was charged by A11F but these chains are not named in any
+  manifest read so far.
+
+(5) REMAINING SCOPED WORK (reconciliation pass, bounded): diff the EARLIER
+  closes' A11 manifests (bb7542e/c19d6c5/6a2bbfe/1e1014c and the AN-era
+  closes) against the full landed inventory from item-1's enumeration;
+  the unmanifested landed spans identified there become the charge list
+  for the A11 close act. Method fixed by (2): commit-cited spans, not
+  enumerator output. No ratio moves in any round until that act.
+
+(6) STATE: read-only audit + this docs entry; no src/, tools/,
+  coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+  d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
