@@ -5425,3 +5425,72 @@ absence claim (rounds 17/19), per-function granularity (round 16 lesson).
 (5) STATE: read-only audit + this docs entry; no src/, tools/,
   coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
   d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+A11 reconciliation, reverse-audit structural checks (2026-12-09, round
+20): headers measured at EXACTLY 700 nb; a third self-correction (the
+pic_analysis_results ctor is LANDED+CHARGED - round-13's verdict was
+stale); the duplicate downsample name resolved (declaration vs
+definition, AN11's 48 nb matches the definition span exactly); revised
+unported .c = ~847 nb; the residual is now a purely .c-internal ~977 nb
+with the per-function charge-span-vs-port-scope audit as the single
+deciding item. Read-only.
+------------------------------------------------------------
+
+(1) HEADERS = EXACTLY 700 nb (temporal_filtering.h 113, noise_model.h
+  324, noise_util.h 53, pic_analysis_process.h 26, pic_analysis_results.h
+  30, resize.h 62, firstpass.h 92) - 12,028 - 11,328 (.c files incl.
+  fft_common.h) closes exactly. Charge status: the AN16/AN17 convention
+  is explicit ("the noise_model.h struct/declaration surface ... carried
+  in analysis.h but NOT counted, matching the AN16 treatment"); AN14's
+  charge named noise_util.h:24-30 (the struct) only. So ~690+ nb of
+  header surface is uncharged BY CONVENTION - and because headers sit in
+  Lines and in uncharged simultaneously, they cancel in the residual:
+  the gap is purely .c-internal.
+
+(2) THIRD SELF-CORRECTION: pic_analysis_results.c's ctor pair is
+  LANDED + CHARGED - analysis::pictureAnalysisResultCreator with the
+  dedicated PA1 test (test_pic_analysis.cpp:96 "zero-allocates and returns
+  EB_ErrorNone"). Round-13's "EbPtr shell wall (24 nb)" verdict was stale:
+  W22's manifest named it from the start ("PA1+PA2 the pic_analysis_results
+  ctor pair + down_sample_chroma (43)"). Same failure class as the film-
+  grain pair (pass-2): classification from mechanism shape instead of port
+  content. Corrected unported .c figure: ~847 nb = pic_analysis_process
+  walls 156 + resize absent family+dead 390 + tf DEBUG dead 60 +
+  save_y_src_pic_buffers 39 + fft_common.h non-macro residue 103 +
+  init_temporal_filtering alloc remainder ~99 (S10 charged 52 of the
+  function's 151 nb; the remainder is unported AND uncharged).
+
+(3) DUPLICATE NAME RESOLVED: svt_aom_downsample_filtering_input_picture
+  appears at resize.c:139 as a FORWARD DECLARATION (ends ';', followed by
+  the :143/:145 declarations) and at pic_analysis_process.c:1498 as the
+  DEFINITION (body + the HME-flag logic, comment :1501 "Downsample input
+  picture for HME L0 and L1"). The definition's span :1498-1548 = 48 nb =
+  EXACTLY AN11's charge ("the HME downsampling driver", 48 nb; the
+  0.0793 -> 0.0833 transition = 48.1 nb). No duplicate-definition problem;
+  the charge matches the definition span exactly. The port
+  (analysis.cpp:1407, declared analysis.h:481, called from
+  temporal_driver.cpp:1321) maps to the definition.
+
+(4) THE ENDGAME, CHARACTERIZED. Revised identity: charged 9,504 +
+  unported .c ~847 + landed-but-uncharged .c X = .c chargeable surface
+  11,328 - headers cancel (uncharged both sides) => X ~= 977 nb. The
+  residual is therefore ~977 nb of .c surface that round-16's enumeration
+  counted as landed (or partial-landed) without a matching charge. Two
+  closures, decided by ONE remaining instrument - the per-function
+  charge-span-vs-port-scope audit (~150 functions; compare each manifest
+  charge span against the port's actual implemented scope, S10-style):
+  (i) if the audit finds ~977 nb of partial/missing port scope behind
+      round-16's "landed" verdicts, the ledger was COMPLETE and the gap
+      was the enumeration's over-count - nothing to charge; or
+  (ii) if it finds genuinely-landed spans no manifest named, those become
+      the A11 close-act charge list. The shallow-carrier marker scan
+      (pack2dPic seam NM1d at analysis.h:1435, src\l11_resize\resize.h:106
+      Pack2dSrcSeam,
+      initTemporalFiltering Prelude) confirms the partial-form family
+      exists; S10 proved the ledger charges partials correctly WHEN the
+      commit says so - the audit's job is finding the commits that did
+      NOT say so.
+
+(5) STATE: read-only audit + this docs entry; no src/, tools/,
+  coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+  d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
