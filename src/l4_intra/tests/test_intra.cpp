@@ -3236,3 +3236,37 @@ TEST_CASE("hbd paeth predictor matches the gradient selection") {
         }
     }
 }
+// A2 (W29 S4): the filter-intra early-out in build_intra_predictors_high
+// (enc_intra_prediction.c:378-381: use_filter_intra -> return after
+// svt_aom_highbd_filter_intra_predictor) dispatches to the landed
+// hbdFilterIntraPredictor (intra.cpp:1178, the port of
+// svt_aom_highbd_filter_intra_predictor). The builder's useFilterIntra forces
+// need_left/need_above/need_above_left, so the corner fill has set
+// aboveRow[-1]/leftCol[-1] before the early-out can fire; the helper reads
+// above[c-1] for c = 0..bw-1 (so above[-1] is the corner) and left[r], which
+// is exactly those buffers.
+// Oracle: the direct helper on the same (above, left, corner) inputs; no
+// filter taps are transcribed here. mode is PAETH_PRED on purpose: without
+// the early-out the builder falls through to PAETH, which on this fixture
+// (base = 100 + 900 - 150 = 850, left distance 50 wins) writes all-900,
+// while the 7-tap V filter blends the 100s/150/900s instead.
+TEST_CASE("hbd builder filter-intra early-out matches hbdFilterIntraPredictor") {
+    intra::NeighborContext ctx;  // useFilterIntra forces all three needs
+    const int stride = 4;
+    const std::uint16_t topLeft = 150;
+    const std::uint16_t above[4] = {100, 100, 100, 100};
+    const std::uint16_t left[4] = {900, 900, 900, 900};
+    std::uint16_t dst[16] = {0};
+    intra::buildIntraPredictorsHigh(dst, stride, intra::PAETH_PRED, 0, 4, 4, topLeft, above, 4, 0, left, 4, 0, ctx,
+                                    1, false, 10);
+    // Oracle: the helper wants above[-1]/left[-1] = corner, so pass it
+    // corner-prefixed arrays one past their start.
+    const std::uint16_t aboveCorner[5] = {topLeft, above[0], above[1], above[2], above[3]};
+    const std::uint16_t leftCorner[5] = {topLeft, left[0], left[1], left[2], left[3]};
+    std::uint16_t ref[16] = {0};
+    intra::hbdFilterIntraPredictor(ref, stride, aboveCorner + 1, leftCorner + 1, 1, 4, 4, 10);
+    for (int i = 0; i < 16; ++i) {
+        CHECK(dst[i] == ref[i]);
+    }
+}
+

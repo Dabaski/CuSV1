@@ -1067,10 +1067,14 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         aboveRow[-1] = corner;
         leftCol[-1] = corner;
     }
-    // (A2 S4/S5/S6/S7: the filter-intra early-out (ref :378-381), the
-    //  directional edge-filter/upsample/hbdDrPredictor path (:382-423) and the
-    //  SMOOTH* svt_aom_pred_high fills (:428-430) land in the follow-on
-    //  slices; PAETH landed here as S3.)
+    // Filter-intra early-out (ref :378-381), S4.
+    if (useFilterIntra) {
+        hbdFilterIntraPredictor(dst, dstStride, aboveRow, leftCol, filterIntraMode, txwpx, txhpx, bd);
+        return;
+    }
+    // (A2 S5/S6/S7: the directional edge-filter/upsample/hbdDrPredictor path
+    //  (:382-423) and the SMOOTH* svt_aom_pred_high fills (:428-430) land in the
+    //  follow-on slices; PAETH landed here as S3.)
     // Non-directional prediction (ref :425-430). DC inlined here per the lowbd
     // twin's shape; svt_aom_dc_pred_high[has_left][has_top]
     // (intra_prediction.c:1829-1832): [0][0] dc_128 = base (:1342), [1][0] left
