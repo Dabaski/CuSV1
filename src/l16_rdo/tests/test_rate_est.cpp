@@ -4854,3 +4854,34 @@ TEST_CASE("W25/S3 get_interinter_wedge_bits returns wbits+1 for positive wbits")
     CHECK(l16_rdo::getInterinterWedgeBits(wedgeParamsBits, 1) == 3);  // wbits=2 -> 3
 }
 
+// ---------------------------------------------------------------------------
+// W25/S4: rd_cost.c mi-grid helpers (rd_cost.c:1651-1669).
+// set_txfm_ctx fills an array with txs; set_txfm_ctxs uses tx_size_wide/high.
+// ---------------------------------------------------------------------------
+TEST_CASE("W25/S4 set_txfm_ctx fills array with txs") {
+    // rd_cost.c:1651-1656: for (i = 0; i < len; ++i) txfm_ctx[i] = txs.
+    std::uint8_t ctx[8] = {0};
+    l16_rdo::setTxfmCtx(ctx, 42, 4);
+    CHECK(ctx[0] == 42);
+    CHECK(ctx[1] == 42);
+    CHECK(ctx[2] == 42);
+    CHECK(ctx[3] == 42);
+    CHECK(ctx[4] == 0);  // not touched
+}
+
+TEST_CASE("W25/S4 set_txfm_ctxs uses tx_size_wide/high when skip=0") {
+    // rd_cost.c:1658-1669: bw = tx_size_wide[tx_size]; bh = tx_size_high[tx_size];
+    // if (skip) { bw = n8_w * MI_SIZE; bh = n8_h * MI_SIZE; }
+    // set_txfm_ctx(xd->above_txfm_context, bw, n8_w);
+    // set_txfm_ctx(xd->left_txfm_context, bh, n8_h);
+    //
+    // Test: TX_4X4 (tx_size = 0), tx_size_wide[0] = 4, tx_size_high[0] = 4.
+    // n8_w = 1, n8_h = 1, skip = 0.
+    // Expected: aboveTxfmContext[0] = 4, leftTxfmContext[0] = 4.
+    std::uint8_t aboveCtx[8] = {0};
+    std::uint8_t leftCtx[8] = {0};
+    l16_rdo::setTxfmCtxs(0, 1, 1, 0, aboveCtx, leftCtx);  // TX_4X4, n8_w=1, n8_h=1, skip=0
+    CHECK(aboveCtx[0] == 4);
+    CHECK(leftCtx[0] == 4);
+}
+

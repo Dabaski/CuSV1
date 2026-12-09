@@ -2836,4 +2836,31 @@ std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::in
     return (wbits > 0) ? wbits + 1 : 0;
 }
 
+// W25/S4: rd_cost.c mi-grid helpers (rd_cost.c:1651-1669, verbatim).
+// set_txfm_ctx/set_txfm_ctxs fill txfm context arrays; MacroBlockD fields threaded as flat params.
+void setTxfmCtx(std::uint8_t* txfmCtx, std::uint8_t txs, std::int32_t len) {
+    // rd_cost.c:1651-1656: for (i = 0; i < len; ++i) txfm_ctx[i] = txs;
+    for (std::int32_t i = 0; i < len; ++i) {
+        txfmCtx[i] = txs;
+    }
+}
+
+void setTxfmCtxs(std::int32_t txSize, std::int32_t n8W, std::int32_t n8H, std::int32_t skip,
+                 std::uint8_t* aboveTxfmContext, std::uint8_t* leftTxfmContext) {
+    // rd_cost.c:1658-1669: bw = tx_size_wide[tx_size]; bh = tx_size_high[tx_size];
+    // if (skip) { bw = n8_w * MI_SIZE; bh = n8_h * MI_SIZE; }
+    // set_txfm_ctx(xd->above_txfm_context, bw, n8_w);
+    // set_txfm_ctx(xd->left_txfm_context, bh, n8_h);
+    std::uint8_t bw = (std::uint8_t)txSizeWide[txSize];
+    std::uint8_t bh = (std::uint8_t)txSizeHigh[txSize];
+
+    if (skip) {
+        bw = (std::uint8_t)(n8W * 4);  // MI_SIZE = 4
+        bh = (std::uint8_t)(n8H * 4);
+    }
+
+    setTxfmCtx(aboveTxfmContext, bw, n8W);
+    setTxfmCtx(leftTxfmContext, bh, n8H);
+}
+
 }  // namespace l16_rdo

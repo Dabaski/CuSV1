@@ -1139,6 +1139,12 @@ std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8
 // Threads wedge_params_lookup as a flat parameter (inter_prediction.c:2064-2066 wall).
 std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::int32_t bsize);
 
+// W25/S4: rd_cost.c mi-grid helpers (rd_cost.c:1651-1669, 12 nb).
+// set_txfm_ctx/set_txfm_ctxs fill txfm context arrays; MacroBlockD fields threaded as flat params.
+void setTxfmCtx(std::uint8_t* txfmCtx, std::uint8_t txs, std::int32_t len);
+void setTxfmCtxs(std::int32_t txSize, std::int32_t n8W, std::int32_t n8H, std::int32_t skip,
+                 std::uint8_t* aboveTxfmContext, std::uint8_t* leftTxfmContext);
+
 // tx_size_wide/high (common_utils.c:116-122, verbatim).
 extern const std::int32_t txSizeWide[19];
 extern const std::int32_t txSizeHigh[19];
