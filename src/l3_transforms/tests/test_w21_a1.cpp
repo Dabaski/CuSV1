@@ -5160,4 +5160,133 @@ TEST_CASE("w21s16 hbd fwd N2 family pairs with the full-stack transcription orac
     }
 }
 
+// Slice S17 - svt_av1_compute_cul_level_c (full_loop.c:1356-1373, 18 nb):
+// the cul_level/eob helper the carrier-walled quantize_inv_quantize drivers
+// call. Carry-on-demand, coverage-only: no live l3 consumer (those drivers are
+// parked at the pcs/ctx wall, lead ruling W21). set_dc_sign is DUPLICATED from
+// l7 entropy.cpp:2502-2508 (l3 cannot link l7; the SYM1 wb-trio precedent).
+// COEFF_CONTEXT_BITS 6 / COEFF_CONTEXT_MASK 63 (cabac_context_model.h:127-128).
+namespace orc {
+
+// set_dc_sign (l7 entropy.cpp:2502; the aom dc-sign pack), transcribed 1:1.
+inline void orcSetDcSign(std::int32_t* cul_level, std::int32_t dc_val) {
+    if (dc_val < 0) {
+        *cul_level |= 1 << 6;
+    } else if (dc_val > 0) {
+        *cul_level += 2 << 6;
+    }
+}
+
+// svt_av1_compute_cul_level_c (full_loop.c:1356-1373), transcribed 1:1.
+inline std::uint8_t orcComputeCulLevel(const std::int16_t* scan,
+                                       const std::int32_t* quant_coeff,
+                                       std::uint16_t eob) {
+    std::int32_t cul_level = 0;
+    for (std::int32_t c = 0; c < eob; ++c) {
+        const std::int16_t pos = scan[c];
+        const std::int32_t v = quant_coeff[pos];
+        std::int32_t level = v < 0 ? -v : v;
+        cul_level += level;
+        if (cul_level >= 63) {
+            break;
+        }
+    }
+    cul_level = cul_level < 63 ? cul_level : 63;
+    orcSetDcSign(&cul_level, quant_coeff[0]);
+    return static_cast<std::uint8_t>(cul_level);
+}
+
+}  // namespace orc
+
+TEST_CASE("w21s17 compute_cul_level pairs with the transcription oracle") {
+    // eob is the reference's uint16_t* (read-only); the port mirrors it.
+    auto run = [](const std::vector<std::int16_t>& scan,
+                  const std::vector<std::int32_t>& qc, std::uint16_t eob) {
+        std::uint16_t e = eob;
+        std::uint8_t got = transforms::computeCulLevel(scan.data(), qc.data(), &e);
+        std::uint8_t want = orc::orcComputeCulLevel(scan.data(), qc.data(), eob);
+        CAPTURE(eob);
+        CHECK(got == want);
+        return got;
+    };
+
+    // eob = 0: the loop never runs; only quant_coeff[0]'s sign acts (the DC
+    // magnitude does NOT enter cul_level because the loop body never runs).
+    {
+        std::vector<std::int16_t> scan = {0};
+        CHECK(run(scan, {0}, 0) == 0);                 // dc 0: no sign bit
+        CHECK(run(scan, {9}, 0) == (2 << 6));          // dc +9: += 128
+        CHECK(run(scan, {-9}, 0) == (1 << 6));         // dc -9: |= 64
+    }
+
+    // eob = 1, single coefficient via the identity scan, dc sets the sign.
+    {
+        std::vector<std::int16_t> scan = {0};
+        CHECK(run(scan, {7}, 1) == 7 + (2 << 6));      // cul 7, dc +7
+        CHECK(run(scan, {-7}, 1) == (7 | (1 << 6)));   // cul 7, dc -7 -> 71
+    }
+
+    // the DC contributes its magnitude to cul_level AND sets the sign bit.
+    {
+        std::vector<std::int16_t> scan = {0, 1};
+        CHECK(run(scan, {5, 3}, 2) == 8 + (2 << 6));   // cul |5|+|3| = 8, dc +5
+    }
+
+    // exact cap 63: the sum reaches 63, the break fires, the clamp keeps 63.
+    {
+        std::vector<std::int16_t> scan = {0, 1};
+        CHECK(run(scan, {63}, 1) == 63 + (2 << 6));    // 191
+        CHECK(run(scan, {1, 62}, 2) == 63 + (2 << 6)); // 1 + 62 = 63
+    }
+
+    // over cap: the sum exceeds 63, the break fires, the clamp pulls to 63.
+    {
+        std::vector<std::int16_t> scan = {0, 1};
+        CHECK(run(scan, {100}, 1) == 63 + (2 << 6));   // dc +100 -> clamp 63
+        CHECK(run(scan, {62, 50}, 2) == 63 + (2 << 6)); // 112 -> break -> 63
+    }
+
+    // under cap 62: no break, the clamp is a no-op.
+    {
+        std::vector<std::int16_t> scan = {0};
+        CHECK(run(scan, {62}, 1) == 62 + (2 << 6));
+    }
+
+    // negative coefficients: ABS before the accumulate.
+    {
+        std::vector<std::int16_t> scan = {0, 1};
+        CHECK(run(scan, {-40, -30}, 2) == (63 | (1 << 6))); // 70 -> 63, dc -40
+    }
+
+    // non-identity scan: scan[c] indexes into quant_coeff; the DC is qc[0].
+    {
+        std::vector<std::int16_t> scan = {1, 0};
+        std::vector<std::int32_t> qc = {3, 4, 0, 0};
+        // cul = |qc[1]| + |qc[0]| = 4 + 3 = 7, dc = qc[0] = 3 -> += 128
+        CHECK(run(scan, qc, 2) == 7 + (2 << 6));
+    }
+
+    // deterministic sweep: breadth over magnitudes (straddling the 63 cap),
+    // eob, and scan order; the port pairs with the oracle on every trial.
+    {
+        std::uint32_t state = 0x1234567u;
+        auto nxt = [&state]() {
+            state = state * 1664525u + 1013904223u;
+            return state >> 16;
+        };
+        for (int trial = 0; trial < 400; ++trial) {
+            const int n = 1 + static_cast<int>(nxt() % 16);
+            std::vector<std::int16_t> scan(n);
+            std::vector<std::int32_t> qc(n, 0);
+            for (int i = 0; i < n; ++i) scan[i] = static_cast<std::int16_t>(nxt() % n);
+            for (int i = 0; i < n; ++i) {
+                std::int32_t mag = static_cast<std::int32_t>(nxt() % 80);
+                qc[i] = (nxt() & 1) ? mag : -mag;
+            }
+            std::uint16_t eob = static_cast<std::uint16_t>(nxt() % (n + 1));
+            run(scan, qc, eob);
+        }
+    }
+}
+
 }  // namespace

@@ -13004,5 +13004,36 @@ void fidentity64N4(const std::int32_t* input, std::int32_t* output, int cosBit,
     assert(stageRange[0] + 12 <= 32);
 }
 
+// set_dc_sign (l7 entropy.cpp:2502-2508) DUPLICATED here - l3 cannot link l7,
+// the SYM1 wb-trio precedent. Packs the dc sign into bits 6+ of cul_level
+// (COEFF_CONTEXT_BITS 6, cabac_context_model.h:127).
+static void setDcSign(std::int32_t* culLevel, std::int32_t dcVal) {
+    if (dcVal < 0) {
+        *culLevel |= 1 << 6;
+    } else if (dcVal > 0) {
+        *culLevel += 2 << 6;
+    }
+}
+
+// W21/S17: svt_av1_compute_cul_level_c (full_loop.c:1356-1373). Carry-on-demand,
+// coverage-only (the quantize_inv_quantize drivers are parked at the pcs/ctx
+// wall). COEFF_CONTEXT_BITS 6 / COEFF_CONTEXT_MASK 63 (cabac_context_model.h:127-128).
+std::uint8_t computeCulLevel(const std::int16_t* scan, const std::int32_t* quantCoeff,
+                             std::uint16_t* eob) {
+    std::int32_t culLevel = 0;
+    for (std::int32_t c = 0; c < *eob; ++c) {
+        const std::int32_t v = quantCoeff[scan[c]];
+        const std::int32_t level = v < 0 ? -v : v;
+        culLevel += level;
+        // early exit once the cul_level reaches the context mask
+        if (culLevel >= 63) {
+            break;
+        }
+    }
+    culLevel = culLevel < 63 ? culLevel : 63;
+    setDcSign(&culLevel, quantCoeff[0]);
+    return static_cast<std::uint8_t>(culLevel);
+}
+
 }  // namespace transforms
 

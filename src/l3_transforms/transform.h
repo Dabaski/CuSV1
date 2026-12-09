@@ -780,6 +780,15 @@ void quantizeFp64x64Token(const std::int32_t* coeff, const QuantTables& tables,
 // (coefficients.c:345-363) at W=H=64
 void defaultScan64x64(std::int16_t scan[4096]);
 
+// W21/S17: svt_av1_compute_cul_level_c (full_loop.c:1356-1373, 18 nb) - the
+// cul_level/eob helper the carrier-walled quantize_inv_quantize drivers call
+// (parked at the pcs/ctx wall, lead ruling W21). Carry-on-demand, coverage-only:
+// no live l3 consumer. set_dc_sign duplicated from l7 entropy.cpp:2502 (l3
+// cannot link l7; the SYM1 precedent). COEFF_CONTEXT_MASK 63
+// (cabac_context_model.h:127-128).
+std::uint8_t computeCulLevel(const std::int16_t* scan, const std::int32_t* quantCoeff,
+                             std::uint16_t* eob);
+
 std::string quantCuSource();
 
 }  // namespace transforms
