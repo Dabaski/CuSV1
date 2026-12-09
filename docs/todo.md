@@ -4208,3 +4208,63 @@ resolved. The A1 area reaches 25,823 / 27,008 = 95.6%.
 A1 25,823 / 27,008 = 0.95612, TOTAL 113,311 / 157,718 = 71.8%; WIRED
 SHARE 45.1% (51,133 / 113,311). Denominator unchanged (157,718). This is a
 docs/coverage-only commit; no src/ is touched.
+
+------------------------------------------------------------
+W26/A6 wave close (2026-12-09): audit-first wave lands 17 nb; A6 0.53482 -> 0.53604, covered 7,449 -> 7,466; total 113,311 -> 113,328 (71.8% -> 71.9%); WIRED SHARE 45.1% (51,150 / 113,328).
+------------------------------------------------------------
+The W26/A6 wave is an audit-first "mostly-walled" close: ONE landing
+(17 nb) cherry-picked onto master as 35a9be5 (src/l6_pipeline/
+coding_loop_helpers.{h,cpp} + test_coding_loop_helpers.cpp, test + impl
+in the same commit), then this docs-only wave close. Verified green on
+master before the close: build exit 0, ctest 19/19 @ 377.53 s, GATE
+885,347 B diff 0. Integration order note: W28 landed on master ahead of
+W26 (disjoint areas, additive ledger), so this register entry follows
+the W28 close entry; the total is order-independent.
+
+(1) THE LANDINGS (17 nb). svt_aom_tpl_init_mv_cost_params
+(src_ops_process.c:389-406) lands as cl::svtTplInitMvCostParams beside
+its svtInitMvCostParams twin - the TPL variant is distinct from the
+landed MD one (early_exit_th 0, MV_COST_NONE with NULL mvjcost/mvcost;
+ref_mv/full_ref_mv/error_per_bit/sad_per_bit run through the landed
+getFullmvFromMv / kRdEpbShift / getSadPerBit helpers). Orphan port
+NAMED: the only consumer in the reference is the parked TPL dispenser
+(the SRC1 :524-1200 wall), like SRC1's rate_estimator.
+
+(2) THE PARKS (~6,462 nb, named-walled). A6 13,928 - 7,466 = 6,462 nb
+residual, all walled or adjudicated-closed:
+  - coding_loop.c: the remaining function inventory is ported (name hits
+    in coding_loop_helpers / pd_helpers / coding_loop_driver) or
+    named-parked (svt_aom_update_mi_map_enc_dec = the AMVP1 mi-map
+    mutation wall); the A6C context-generation wall stays parked.
+  - pd_process.c: the 24 functions with no exact-name hit in
+    src/l6_pipeline take PictureParentControlSet / SequenceControlSet /
+    PictureDecisionContext / EncodeContext / EbPictureBufferDesc (the
+    struct-free forbidden carriers) or are functionally A11 (screen-
+    content detection, TF params, luma-dominance, AHD histogram - A11
+    adjudicated-closed; no further A11 slices without a new ruling).
+  - pcs.c (1,406 nb): PCS-walled.
+  - src_ops_process.c: the orphan data tables (tpl_blk_idx_tab :357-359,
+    the size/blk_start/blk_end/tx_size arrays :382-387) named-parked,
+    plus the SRC1 :524-1200 dispenser / :1810-1992 tpl_mc_flow /
+    :2243-2298 kernel-pair parks (1,449 nb).
+  - PO1 (172 nb pack2d/unpack2d dispatches + pic drivers) and the
+    A6P/A6Q/A6R driver walls stay as recorded.
+
+(3) LEAD INTEGRATION AUDIT (scope named, honest bound). The W26 owner's
+audit-first verdict (17 nb portable core) was re-verified at integration
+by the lead: coding_loop.c and pd_process.c (the two largest remainders)
+got a function-level pass - every unlanded function is walled by a
+forbidden carrier or functionally A11 - and pcs.c was wall-checked. This
+is NOT a full span-level re-audit of all 22 A6 files; the small files
+(coding_unit.c 133, pd_queue.c 20, pd_results.c 24, pd_reorder_queue.c
+16) and the heavily-mined pred_structure.c / pic_operators.c /
+block_structures.c are carried on the prior waves' recorded parks.
+
+(4) RE-MEASURED (2026-12-09, master at the pre-close HEAD):
+tools/coverage.ps1 exit 0, areas file parses clean (94,135 B
+sha256:EC272EABCD8B4EA1), A6 7,466 / 13,928 = 0.53604, TOTAL 113,328 /
+157,718 = 71.9% (baseline 113,311 after W28), WIRED SHARE 45.1%
+(51,150 / 113,328; A6 is WIRED=1 so the +17 moves the numerator
+51,133 -> 51,150). Denominator unchanged (157,718; the Phase-2 rtcd
+ruler to 149,812 is next). Docs/coverage-only commit; no src/ is touched
+beyond the S1 landing already verified.
