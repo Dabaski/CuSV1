@@ -1209,6 +1209,236 @@ TEST_CASE("fullPixelDiamond matches the transcription oracle over the n-step + r
     }
 }
 
+namespace {
+
+// av1me.c:566-619 intrabc_full_pixel_exhaustive, transcribed (the
+// orchestration oracle: the same landed exhaustiveMeshSearch/getMvpredVar the
+// port calls, with the reference's validation gate, the magnitude-driven
+// range/interval adaptation, the progressive-refinement loop with its two
+// break paths, and the &search_mv best/center aliasing kept verbatim).
+std::int32_t oracleIntrabcFullPixelExhaustive(motion::SearchCtx& x, const motion::MeshPattern* meshPatterns,
+                                              const motion::Mv* centerMv, int sadPerBit, const motion::Mv* refMv,
+                                              motion::Mv* dstMv, motion::SadFn sdf, motion::SadMultiDFn sdx4df,
+                                              motion::VarianceFn vf) {
+    motion::Mv searchMv = *centerMv;
+    motion::Mv refMvFp;
+    refMvFp.x = (std::int16_t)(refMv->x >> 3);
+    refMvFp.y = (std::int16_t)(refMv->y >> 3);
+
+    int range = meshPatterns[0].range;
+    int interval = meshPatterns[0].interval;
+    int bestCost = INT_MAX;
+
+    // Validate parameters (av1me.c:560-562 MIN_RANGE/MAX_RANGE/MIN_INTERVAL).
+    if (range < 7 || range > 256 || interval < 1 || interval > range) {
+        return INT_MAX;
+    }
+
+    const int baseIntervalDiv = range / interval;
+
+    // Adapt search range based on center MV magnitude.
+    int mvMag = std::max(std::abs((int)searchMv.x), std::abs((int)searchMv.y));
+    range = std::max(range, (5 * mvMag) / 4);
+    range = std::min(range, 256);
+    interval = std::max(interval, range / baseIntervalDiv);
+
+    // Initial coarse search (the reference aliases &search_mv as BOTH
+    // best_mv and center_mv - kept verbatim).
+    bestCost = (std::int32_t)motion::exhaustiveMeshSearch(x, &refMvFp, &searchMv, range, interval, sadPerBit, sdf,
+                                                          sdx4df, &searchMv);
+
+    // Progressive refinement (pcs.h:123 MAX_MESH_STEP = 4).
+    if (interval > 1 && range > 7) {
+        for (int i = 1; i < 4; i++) {
+            const motion::MeshPattern* pattern = &meshPatterns[i];
+
+            if (pattern->range == 0) {
+                break;
+            }
+
+            bestCost = (std::int32_t)motion::exhaustiveMeshSearch(x, &refMvFp, &searchMv, pattern->range,
+                                                                  pattern->interval, sadPerBit, sdf, sdx4df, &searchMv);
+
+            if (pattern->interval == 1) {
+                break;
+            }
+        }
+    }
+
+    // Final cost evaluation.
+    if (bestCost < INT_MAX) {
+        bestCost = motion::getMvpredVar(x, &searchMv, refMv, vf, 1);
+    }
+
+    *dstMv = searchMv;
+
+    return bestCost;
+}
+
+}  // namespace
+
+TEST_CASE("intrabcFullPixelExhaustive matches the transcription oracle over the mesh, adaptation and gate paths") {
+    // av1me.c:566-619: the validation gate rejects an out-of-band pattern[0]
+    // (returning INT_MAX BEFORE dst_mv is written); the magnitude adaptation
+    // widens the range and the interval; the progressive-refinement loop
+    // walks patterns[1..3] with the range==0 and interval==1 breaks; the
+    // final cost is the mv-pred variance of the landed search_mv. The oracle
+    // transcribes the same orchestration over the same landed
+    // exhaustiveMeshSearch; the pins anchor the zero-SAD convergence.
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+
+    // The search paths, both cost forms.
+    for (int light = 0; light <= 1; ++light) {
+        // Case A: the single-mesh path - pattern[0] {16, 4} with mv_mag 0 (no
+        // adaptation); the mesh sites are the multiples of 4 within +/-16,
+        // which include the unique zero-SAD window 8 pels left of the base,
+        // and patterns[1].range == 0 breaks the refinement loop.
+        {
+            SearchFixture fx(-8, 0);
+            const motion::MeshPattern patterns[4] = {{16, 4}, {0, 0}, {0, 0}, {0, 0}};
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv centerMv;
+            centerMv.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv dstPort, dstOracle;
+            dstPort.as_int = 0;
+            dstOracle.as_int = 0;
+            const std::int32_t got = motion::intrabcFullPixelExhaustive(
+                xPort, patterns, &centerMv, 113, &refMv, &dstPort, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleIntrabcFullPixelExhaustive(
+                xOracle, patterns, &centerMv, 113, &refMv, &dstOracle, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(dstPort.x == dstOracle.x);
+            CHECK(dstPort.y == dstOracle.y);
+            // The zero-SAD convergence pin.
+            CHECK(dstPort.x == -8);
+            CHECK(dstPort.y == 0);
+            // Self-consistency: the return is the mv-pred variance of the
+            // final search_mv.
+            CHECK(got == motion::getMvpredVar(xPort, &dstPort, &refMv, &var8x8Fn, 1));
+        }
+        // Case B: the progressive-refinement loop runs once - pattern[1]
+        // {8, 2} re-searches around the landed (-8, 0) at half the interval,
+        // then patterns[2].range == 0 breaks.
+        {
+            SearchFixture fx(-8, 0);
+            const motion::MeshPattern patterns[4] = {{16, 4}, {8, 2}, {0, 0}, {0, 0}};
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv centerMv;
+            centerMv.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv dstPort, dstOracle;
+            dstPort.as_int = 0;
+            dstOracle.as_int = 0;
+            const std::int32_t got = motion::intrabcFullPixelExhaustive(
+                xPort, patterns, &centerMv, 113, &refMv, &dstPort, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleIntrabcFullPixelExhaustive(
+                xOracle, patterns, &centerMv, 113, &refMv, &dstOracle, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(dstPort.x == dstOracle.x);
+            CHECK(dstPort.y == dstOracle.y);
+        }
+        // Case C: the interval==1 break - pattern[1] {4, 1} runs the dense
+        // (row step 1, colStep 4) mesh and then breaks on interval == 1.
+        {
+            SearchFixture fx(-8, 0);
+            const motion::MeshPattern patterns[4] = {{16, 4}, {4, 1}, {0, 0}, {0, 0}};
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv centerMv;
+            centerMv.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv dstPort, dstOracle;
+            dstPort.as_int = 0;
+            dstOracle.as_int = 0;
+            const std::int32_t got = motion::intrabcFullPixelExhaustive(
+                xPort, patterns, &centerMv, 113, &refMv, &dstPort, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleIntrabcFullPixelExhaustive(
+                xOracle, patterns, &centerMv, 113, &refMv, &dstOracle, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(dstPort.x == dstOracle.x);
+            CHECK(dstPort.y == dstOracle.y);
+        }
+        // Case D: the magnitude adaptation - center (-12, 0) lifts the range
+        // from 8 to 5*12/4 = 15 and the interval from 2 to 15/(8/2) = 3, so
+        // the mesh sites (multiples of 3 from -12) MISS the zero-SAD at
+        // (-8, 0); the port and the oracle must still agree on the best
+        // non-zero site.
+        {
+            SearchFixture fx(-8, 0);
+            const motion::MeshPattern patterns[4] = {{8, 2}, {0, 0}, {0, 0}, {0, 0}};
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv centerMv;
+            centerMv.x = -12;
+            centerMv.y = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv dstPort, dstOracle;
+            dstPort.as_int = 0;
+            dstOracle.as_int = 0;
+            const std::int32_t got = motion::intrabcFullPixelExhaustive(
+                xPort, patterns, &centerMv, 113, &refMv, &dstPort, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleIntrabcFullPixelExhaustive(
+                xOracle, patterns, &centerMv, 113, &refMv, &dstOracle, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(dstPort.x == dstOracle.x);
+            CHECK(dstPort.y == dstOracle.y);
+        }
+    }
+    // Case E: the validation gate, all four rejections enumerated - each
+    // returns INT_MAX BEFORE dst_mv is written (the sentinel survives) and
+    // the oracle agrees. Light-independent (the gate precedes any cost).
+    {
+        const motion::MeshPattern bad[4] = {{6, 1}, {300, 4}, {16, 0}, {8, 9}};
+        for (int i = 0; i < 4; ++i) {
+            SearchFixture fx(-8, 0);
+            const motion::MeshPattern patterns[4] = {{bad[i].range, bad[i].interval}, {0, 0}, {0, 0}, {0, 0}};
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, false, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, false, t, comp, &secondOracle);
+            Mv centerMv;
+            centerMv.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv dstPort, dstOracle;
+            dstPort.x = 7;
+            dstPort.y = -7;  // sentinel: the gate must not write dst_mv
+            dstOracle = dstPort;
+            const std::int32_t got = motion::intrabcFullPixelExhaustive(
+                xPort, patterns, &centerMv, 113, &refMv, &dstPort, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleIntrabcFullPixelExhaustive(
+                xOracle, patterns, &centerMv, 113, &refMv, &dstOracle, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == INT_MAX);
+            CHECK(got == want);
+            CHECK(dstPort.x == 7);
+            CHECK(dstPort.y == -7);
+            CHECK(dstOracle.x == 7);
+            CHECK(dstOracle.y == -7);
+        }
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {

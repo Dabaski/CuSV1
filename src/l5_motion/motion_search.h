@@ -439,6 +439,24 @@ std::int32_t fullPixelDiamond(SearchCtx& x, const SearchSiteConfig& cfg, Mv* mvp
                               int furtherSteps, int doRefine, Mv* bestMv, const Mv* refMv, SadFn sdf,
                               SadMultiDFn sdx4df, VarianceFn vf);
 
+// MAX_MESH_STEP (pcs.h:123) + MeshPattern (pcs.h:125-128, verbatim). The
+// l16_rdo twin cannot be linked from l5 (the SYM1 wb-trio precedent), so the
+// flat carrier is re-declared here; the caller supplies the kMaxMeshStep-entry
+// array (the reference's pcs->ppcs->intrabc_ctrls.mesh_patterns).
+constexpr int kMaxMeshStep = 4;
+struct MeshPattern {
+    int range;
+    int interval;
+};
+
+// av1me.c:566-619 intrabc_full_pixel_exhaustive (static in the reference; the
+// pcs wall threaded as its consumed mesh_patterns carrier, the fn_ptr wall as
+// its consumed sdf/sdx4df/vf members; dst_mv is the reference's own out-param
+// and is left unwritten when the validation gate rejects).
+std::int32_t intrabcFullPixelExhaustive(SearchCtx& x, const MeshPattern* meshPatterns, const Mv* centerMv,
+                                        int sadPerBit, const Mv* refMv, Mv* dstMv, SadFn sdf, SadMultiDFn sdx4df,
+                                        VarianceFn vf);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------

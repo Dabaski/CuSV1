@@ -380,6 +380,76 @@ std::int32_t fullPixelDiamond(SearchCtx& x, const SearchSiteConfig& cfg, Mv* mvp
     return bestsme;
 }
 
+// av1me.c:560-562 MIN_RANGE / MAX_RANGE / MIN_INTERVAL (grep-verified: used
+// only by intrabc_full_pixel_exhaustive in the pinned tree).
+constexpr int kMinMeshRange = 7;
+constexpr int kMaxMeshRange = 256;
+constexpr int kMinMeshInterval = 1;
+
+// av1me.c:566-619 intrabc_full_pixel_exhaustive, verbatim (the pcs ->
+// ppcs->intrabc_ctrls.mesh_patterns wall threaded as the flat MeshPattern[]
+// carrier; the fn_ptr wall as its consumed sdf/sdx4df/vf members; AOMMAX/
+// AOMMIN -> std max/min on ints per the landed convention; abs -> absInt per
+// the file convention. The reference's exhaustive_mesh_search calls alias
+// &search_mv as BOTH best_mv and center_mv (:591, :602-603) - kept verbatim;
+// the landed exhaustiveMeshSearch's local fcenterMv copy makes the aliasing
+// inert. The ported exhaustiveMeshSearch returns uint32_t where the reference
+// declares unsigned int, so the explicit casts stand in.)
+std::int32_t intrabcFullPixelExhaustive(SearchCtx& x, const MeshPattern* meshPatterns, const Mv* centerMv,
+                                        int sadPerBit, const Mv* refMv, Mv* dstMv, SadFn sdf, SadMultiDFn sdx4df,
+                                        VarianceFn vf) {
+    Mv searchMv = *centerMv;
+    Mv refMvFp = mvOf((std::int16_t)(refMv->x >> 3), (std::int16_t)(refMv->y >> 3));
+
+    int range = meshPatterns[0].range;
+    int interval = meshPatterns[0].interval;
+    int bestCost = INT_MAX;
+
+    // Validate parameters
+    if (range < kMinMeshRange || range > kMaxMeshRange || interval < kMinMeshInterval || interval > range) {
+        return INT_MAX;
+    }
+
+    const int baseIntervalDiv = range / interval;
+
+    // Adapt search range based on center MV magnitude
+    int mvMag = std::max(absInt((int)searchMv.x), absInt((int)searchMv.y));
+    range = std::max(range, (5 * mvMag) / 4);
+    range = std::min(range, kMaxMeshRange);
+    interval = std::max(interval, range / baseIntervalDiv);
+
+    // Initial coarse search
+    bestCost = (std::int32_t)exhaustiveMeshSearch(x, &refMvFp, &searchMv, range, interval, sadPerBit, sdf, sdx4df,
+                                                  &searchMv);
+
+    // Progressive refinement
+    if (interval > kMinMeshInterval && range > kMinMeshRange) {
+        for (int i = 1; i < kMaxMeshStep; i++) {
+            const MeshPattern* pattern = &meshPatterns[i];
+
+            if (pattern->range == 0) {
+                break;
+            }
+
+            bestCost = (std::int32_t)exhaustiveMeshSearch(x, &refMvFp, &searchMv, pattern->range, pattern->interval,
+                                                          sadPerBit, sdf, sdx4df, &searchMv);
+
+            if (pattern->interval == 1) {
+                break;
+            }
+        }
+    }
+
+    // Final cost evaluation
+    if (bestCost < INT_MAX) {
+        bestCost = getMvpredVar(x, &searchMv, refMv, vf, 1);
+    }
+
+    *dstMv = searchMv;
+
+    return bestCost;
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
