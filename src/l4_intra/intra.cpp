@@ -996,11 +996,12 @@ void buildIntraPredictors(std::uint8_t* dst, int dstStride, int mode, int angleD
 }
 
 // svt_aom build_intra_predictors_high (enc_intra_prediction.c:227-431), the hbd
-// twin of buildIntraPredictors above. A2 W29 S1 lands the setup + the no-neighbour
-// early return (ref :236-301); the needAboveLeft flag + the neighbour fill
-// (ref :303-377), the filter-intra early-out (:378-381), the directional
-// edge-filter/upsample/dr path (:382-423) and the DC/V/H/PAETH/smooth prediction
-// (:425-430) land in the follow-on A2 slices. Struct-free: the reference's
+// twin of buildIntraPredictors above. The whole region has landed: A2 W29 S1
+// setup + no-neighbour early return (ref :236-301), S2 the needAboveLeft flag +
+// neighbour fill (ref :303-377) + DC, S3 PAETH, S4 the filter-intra early-out
+// (:378-381), S5a/b/c the SMOOTH* fills, S6 the directional
+// edge-filter/upsample/dr path (:382-423) and the non-directional predictions
+// (:425-430). Struct-free: the reference's
 // (void)xd (:236) and its get_filt_type(xd, plane) directional read become the
 // NeighborContext (filtType, S6); base = 128 << (bd-8) (ref :261); the
 // reference's svt_aom_memset16 fill is the explicit uint16 loop below.
@@ -1008,8 +1009,6 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
                               std::uint16_t aboveLeft, const std::uint16_t* aboveRef, int nTopPx, int nTopRightPx,
                               const std::uint16_t* leftRef, int nLeftPx, int nBottomLeftPx,
                               const NeighborContext& neighbors, int filterIntraMode, bool disableEdgeFilter, int bd) {
-    (void)neighbors;
-    (void)disableEdgeFilter;
     // Neighbour buffers (the lowbd twin's convention, intra.cpp:649-652: declared
     // uninitialized - the fill below writes every sample the prediction paths
     // read; the reference's memset 0x80 (enc_intra_prediction.c:243-244) only
@@ -1157,9 +1156,56 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         hbdFilterIntraPredictor(dst, dstStride, aboveRow, leftCol, filterIntraMode, txwpx, txhpx, bd);
         return;
     }
-    // (A2: the SMOOTH* fills landed as S5a/S5b/S5c; PAETH landed as S3; the
-    //  directional edge-filter/upsample/hbdDrPredictor path (:382-423) lands
-    //  in the follow-on slice.)
+    // Directional edge-filter/upsample/dr-predictor path (ref :382-423), S6:
+    // the hbd twin of the lowbd dr block in buildIntraPredictors above (corner
+    // blend / two edge filters / two upsample decisions / dr dispatch). Named
+    // deviations carried from the lowbd twin: the reference's get_filt_type(xd,
+    // plane) is filtType(neighbors); svt_aom_highbd_dr_predictor takes TxSize
+    // and derives bw/bh, this port passes txwpx/txhpx directly (the landed
+    // hbdDrPredictor convention); the corner blend calls the landed
+    // hbdFilterIntraEdgeCorner instead of the lowbd block's inline form (same
+    // kernel, uint16).
+    if (isDrMode) {
+        int upsampleAbove = 0;
+        int upsampleLeft  = 0;
+        // Edge extents re-derived exactly as SVT's dr override produces them
+        // (ref :386-387); the extend-mode flag terms and the use_filter_intra
+        // zero are structurally unreachable here: this code only runs when
+        // isDrMode, and the host FI dispatch returned above (same reasoning as
+        // the lowbd twin's block).
+        const int needRight  = pAngle < 90;
+        const int needBottom = pAngle > 180;
+        if (!disableEdgeFilter) {
+            if (pAngle != 90 && pAngle != 180) {
+                const int abLe = needAboveLeft ? 1 : 0;
+                if (needAbove && needLeft && (txwpx + txhpx >= 24)) {
+                    hbdFilterIntraEdgeCorner(aboveRow, leftCol);
+                }
+                if (needAbove && nTopPx > 0) {
+                    const int strength = edgeFilterStrength(txwpx, txhpx, pAngle - 90, filtType(neighbors));
+                    const int nPx      = nTopPx + abLe + (needRight ? txhpx : 0);
+                    hbdFilterIntraEdge(aboveRow - abLe, nPx, strength);
+                }
+                if (needLeft && nLeftPx > 0) {
+                    const int strength = edgeFilterStrength(txhpx, txwpx, pAngle - 180, filtType(neighbors));
+                    const int nPx      = nLeftPx + abLe + (needBottom ? txwpx : 0);
+                    hbdFilterIntraEdge(leftCol - abLe, nPx, strength);
+                }
+            }
+            upsampleAbove = useIntraEdgeUpsample(txwpx, txhpx, pAngle - 90, filtType(neighbors));
+            if (needAbove && upsampleAbove) {
+                const int nPx = txwpx + (needRight ? txhpx : 0);
+                upsampleIntraEdgeHigh(aboveRow, nPx, bd);
+            }
+            upsampleLeft = useIntraEdgeUpsample(txhpx, txwpx, pAngle - 180, filtType(neighbors));
+            if (needLeft && upsampleLeft) {
+                const int nPx = txhpx + (needBottom ? txwpx : 0);
+                upsampleIntraEdgeHigh(leftCol, nPx, bd);
+            }
+        }
+        hbdDrPredictor(dst, dstStride, txwpx, txhpx, aboveRow, leftCol, upsampleAbove, upsampleLeft, pAngle, bd);
+        return;
+    }
     // Non-directional prediction (ref :425-430). DC inlined here per the lowbd
     // twin's shape; svt_aom_dc_pred_high[has_left][has_top]
     // (intra_prediction.c:1829-1832): [0][0] dc_128 = base (:1342), [1][0] left

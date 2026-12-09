@@ -3406,3 +3406,135 @@ TEST_CASE("hbd smooth h builder weights the horizontal trend") {
     }
 }
 
+// A2 (S6): the directional path of build_intra_predictors_high
+// (enc_intra_prediction.c:382-423), the hbd twin of the lowbd dr block
+// (intra.cpp:889-934). Axis angles take the no-filter/no-upsample route into
+// hbdDrPredictor's inline fills: V_PRED (kModeToAngle=90, angleDelta=0 ->
+// p_angle 90 -> the <=90 band: need_above=1, need_left=0, need_above_left=1)
+// fills every row from the above row; H_PRED (p_angle 180 -> the >=180 band:
+// need_above=0, need_left=1) fills every row with left[r]. Hand-traced:
+// (a) dst[r][c] = above[c]; (b) dst[r][c] = left[r].
+TEST_CASE("hbd dr builder fills V and H at the axis angles") {
+    intra::NeighborContext ctx;  // DC/DC defaults; unused by the axis paths
+    const std::uint16_t dummy[4] = {0, 0, 0, 0};
+    // (a) V_PRED 4x4, above only
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::V_PRED, 0, 4, 4, 0, above, 4, 0, dummy, 0, 0, ctx, -1, false,
+                                        10);
+        const std::uint16_t expected[16] = {100, 200, 300, 400, 100, 200, 300, 400,
+                                            100, 200, 300, 400, 100, 200, 300, 400};
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+    // (b) H_PRED 4x4, left only
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t left[4] = {50, 100, 150, 200};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::H_PRED, 0, 4, 4, 0, dummy, 0, 0, left, 4, 0, ctx, -1, false,
+                                        10);
+        const std::uint16_t expected[16] = {50, 50, 50, 50, 100, 100, 100, 100,
+                                            150, 150, 150, 150, 200, 200, 200, 200};
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+}
+
+// A2 (S6, continued): the off-axis dr decisions - edge filter, upsample and
+// the disable_edge_filter gate (enc_intra_prediction.c:385-421). Fixture:
+// 8x8 V_PRED with angleDelta=2 -> p_angle = 90 + 2*3 = 96 (ANGLE_STEP=3), the
+// 90<p_angle<180 band (need_above=need_left=need_above_left=1), filt_type = 0
+// (default DC/DC NeighborContext -> filtType). Per the reference: the corner
+// blend guard (txwpx+txhpx >= 24, ref :392) is FALSE at 16; the above filter
+// (ref :395-399) takes strength = svt_aom_intra_edge_filter_strength(8, 8,
+// 96-90=6, 0) = 0 (blk_wh 16 ladder needs d >= 40) -> no-op over n_px = 8+1+0
+// = 9; the left filter (ref :400-405) takes strength = (8, 8, 96-180=-84 ->
+// d=84, 0) = 1 -> fires over n_px = 9; upsample_above =
+// svt_aom_use_intra_edge_upsample(8, 8, 6, 0) = 1 (0 < d < 40, blk_wh 16 <=
+// 16) over n_px = 8; upsample_left sees d=84 >= 40 -> 0. Then
+// svt_aom_highbd_dr_predictor(..., upsample_above=1, upsample_left=0, 96, bd)
+// -> zone 2. The oracle below transcribes ref :382-423 over copies of the
+// filled neighbour buffers calling the SAME landed primitives (strength table
+// and Z-walk math are independently tested elsewhere; this oracle pins the
+// wiring: guards, argument order, n_px extents, flags, bd). Subcase (b) pins
+// the !disable_edge_filter gate: with the flag set the reference skips the
+// whole :385-421 block, so the expectation is hbdDrPredictor over the UNFILTERED
+// fill with flags 0/0 - which differs from subcase (a)'s filtered output.
+TEST_CASE("hbd dr builder filters upsamples and gates on disable") {
+    intra::NeighborContext ctx;
+    const std::uint16_t above[8] = {100, 200, 300, 400, 500, 600, 700, 800};
+    const std::uint16_t left[8]  = {800, 700, 600, 500, 400, 300, 200, 100};
+    const std::uint16_t corner   = 555;
+    const int           stride   = 8;
+    // (a) edge filtering + above upsample enabled
+    {
+        std::uint16_t dst[64] = {0};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::V_PRED, 2, 8, 8, corner, above, 8, 0, left, 8, 0, ctx, -1,
+                                        false, 10);
+        // Filled-buffer state after the S2 fill: both neighbours present ->
+        // corner = aboveLeft (ref :366-377 region; the port's fill).
+        std::uint16_t abuf[160] = {0};
+        std::uint16_t lbuf[160] = {0};
+        std::uint16_t* const arow = abuf + 16;
+        std::uint16_t* const lcol = lbuf + 16;
+        for (int j = 0; j < 8; ++j) {
+            arow[j] = above[j];
+            lcol[j] = left[j];
+        }
+        arow[-1] = corner;
+        lcol[-1] = corner;
+        // ref :382-423 transcription (filt_type = 0)
+        const int pAngle     = 96;
+        const int needRight  = pAngle < 90;   // 0
+        const int needBottom = pAngle > 180;  // 0
+        const int abLe       = 1;             // needAboveLeft
+        // ref :392: corner blend guarded by txwpx+txhpx >= 24 -> 16, skipped.
+        const int strengthA = intra::edgeFilterStrength(8, 8, pAngle - 90, 0);   // 0
+        intra::hbdFilterIntraEdge(arow - abLe, 8 + abLe + (needRight ? 8 : 0), strengthA);
+        const int strengthL = intra::edgeFilterStrength(8, 8, pAngle - 180, 0);  // 1
+        intra::hbdFilterIntraEdge(lcol - abLe, 8 + abLe + (needBottom ? 8 : 0), strengthL);
+        const int upA = intra::useIntraEdgeUpsample(8, 8, pAngle - 90, 0);    // 1
+        if (upA) {
+            intra::upsampleIntraEdgeHigh(arow, 8 + (needRight ? 8 : 0), 10);
+        }
+        const int upL = intra::useIntraEdgeUpsample(8, 8, pAngle - 180, 0);  // 0
+        if (upL) {
+            intra::upsampleIntraEdgeHigh(lcol, 8 + (needBottom ? 8 : 0), 10);
+        }
+        std::uint16_t ref[64] = {0};
+        intra::hbdDrPredictor(ref, stride, 8, 8, arow, lcol, upA, upL, pAngle, 10);
+        CHECK(upA == 1);
+        CHECK(upL == 0);
+        CHECK(strengthA == 0);
+        CHECK(strengthL == 1);
+        for (int i = 0; i < 64; ++i) {
+            CHECK(dst[i] == ref[i]);
+        }
+    }
+    // (b) disable_edge_filter=true: the whole ref :385-421 block is skipped,
+    // dr predictor sees the raw fill with flags 0/0.
+    {
+        std::uint16_t dst[64] = {0};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::V_PRED, 2, 8, 8, corner, above, 8, 0, left, 8, 0, ctx, -1,
+                                        true, 10);
+        std::uint16_t abuf[160] = {0};
+        std::uint16_t lbuf[160] = {0};
+        std::uint16_t* const arow = abuf + 16;
+        std::uint16_t* const lcol = lbuf + 16;
+        for (int j = 0; j < 8; ++j) {
+            arow[j] = above[j];
+            lcol[j] = left[j];
+        }
+        arow[-1] = corner;
+        lcol[-1] = corner;
+        std::uint16_t ref[64] = {0};
+        intra::hbdDrPredictor(ref, stride, 8, 8, arow, lcol, 0, 0, 96, 10);
+        for (int i = 0; i < 64; ++i) {
+            CHECK(dst[i] == ref[i]);
+        }
+    }
+}
+
