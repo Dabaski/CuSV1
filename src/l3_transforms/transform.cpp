@@ -4271,6 +4271,43 @@ TxfmFnCB fwd1d(TxfmTypeLs type) {
     }
 }
 
+// W21/S6: the N2 callback type + dispatch. fwd_txfm_type_to_func_N2
+// (transforms.c:5593-5627): same 15-type routing as fwd1d, but the N2 1D
+// kernels take the 4-arg TxfmFunc shape (stage_range). The reference routes
+// ADST32 to the BASE av1_fadst32_new (:1908, 4-arg there, (void)stage_range);
+// the landed base twin fadst32B is 3-arg, so the dispatch carries this shim
+// (named; S12's N4 dispatch routes the same way). The reference's default is
+// assert(0) + NULL; kept 1:1.
+using TxfmFnCBN2 = void (*)(const std::int32_t*, std::int32_t*, int, const std::int8_t*);
+
+void fadst32B4(const std::int32_t* input, std::int32_t* output, int cosBit,
+               const std::int8_t* stageRange) {
+    (void)stageRange;
+    fadst32B(input, output, cosBit);
+}
+
+TxfmFnCBN2 fwd1dN2(TxfmTypeLs type) {
+    switch (type) {
+    case TxfmTypeLs::DCT4: return fdct4N2;
+    case TxfmTypeLs::ADST4: return fadst4N2;
+    case TxfmTypeLs::DCT8: return fdct8N2;
+    case TxfmTypeLs::ADST8: return fadst8N2;
+    case TxfmTypeLs::DCT16: return fdct16N2;
+    case TxfmTypeLs::ADST16: return fadst16N2;
+    case TxfmTypeLs::DCT32: return fdct32N2;
+    case TxfmTypeLs::ADST32: return fadst32B4;
+    case TxfmTypeLs::DCT64: return fdct64N2;
+    case TxfmTypeLs::IDENTITY4: return fidentity4N2;
+    case TxfmTypeLs::IDENTITY8: return fidentity8N2;
+    case TxfmTypeLs::IDENTITY16: return fidentity16N2;
+    case TxfmTypeLs::IDENTITY32: return fidentity32N2;
+    case TxfmTypeLs::IDENTITY64: return fidentity64N2;
+    default:
+        assert(0);
+        return nullptr;
+    }
+}
+
 // svt_av1_round_shift_array_c (transforms.c:2449 / inv_transforms.c:2449)
 void roundShiftArrayTx1(std::int32_t* arr, int size, int bit) {
     if (bit == 0) {
@@ -4351,6 +4388,108 @@ void fwdTxfm2dCore(const std::int16_t* input, std::uint32_t stride, std::int32_t
                 output[r * txfmSizeCol + c] =
                     roundShift(static_cast<std::int64_t>(output[r * txfmSizeCol + c]) * 5793, 12);
             }
+        }
+    }
+}
+
+// W21/S6: svt_av1_gen_fwd_stage_range (transforms.c:148-160); duplicated per
+// Ruling 3 (not landed on the lbd side - the TX1 fwd core skipped it and the
+// hbd twin genFwdStageRangeHb is a different function). MAX_TXFM_STAGE_NUM =
+// 12 (inv_transforms.h:25); the reference's i < MAX loop bound is kept 1:1
+// (the cfg arrays are 12 wide, so the bound is unreachable-by-overflow, but
+// the reference comment says it muts the bounds warning - kept).
+void genFwdStageRange(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
+                      const Txfm2dFlipCfg& cfg, int bd) {
+    // Take the shift from the larger dimension in the rectangular case.
+    const std::int8_t* shift = cfg.shift;
+    for (int i = 0; i < cfg.stageNumCol && i < 12; ++i) {
+        stageRangeCol[i] =
+            static_cast<std::int8_t>(cfg.stageRangeCol[i] + shift[0] + bd + 1);
+    }
+    for (int i = 0; i < cfg.stageNumRow && i < 12; ++i) {
+        stageRangeRow[i] =
+            static_cast<std::int8_t>(cfg.stageRangeRow[i] + shift[0] + shift[1] + bd + 1);
+    }
+}
+
+// av1_tranform_two_d_core_N2_c (transforms.c:5629-5706) - the N2 (PF-shape)
+// 2D core. The N2 1D kernels write n/2 outputs each, so the post-column
+// shift covers txfm_size_row / 2, the row loop runs txfm_size_row / 2 passes,
+// and the trailing loop zeroes everything outside the top-left
+// (txfm_size_col / 2)x(txfm_size_row / 2) quadrant. The reference gathers
+// into the output buffer as scratch (temp_in/temp_out); the port keeps local
+// temps per the landed TX1 core convention, with the stale upper half of
+// tempOut zero-initialized so the full-row scatter reads defined values
+// (those values land in the unread buf region either way - named).
+void fwdTxfm2dCoreN2(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
+                     const Txfm2dFlipCfg& cfg, std::int32_t* buf, int bitDepth) {
+    const int txfmSizeCol = txSizeWide(cfg.txSize);
+    const int txfmSizeRow = txSizeHigh(cfg.txSize);
+    const std::int8_t* shift = cfg.shift;
+    const int rectType = rectTxLogRatio(txfmSizeCol, txfmSizeRow);
+
+    std::int8_t stageRangeCol[12];
+    std::int8_t stageRangeRow[12];
+    assert(cfg.stageNumCol <= 12);
+    assert(cfg.stageNumRow <= 12);
+    genFwdStageRange(stageRangeCol, stageRangeRow, cfg, bitDepth);
+
+    const std::int8_t cosBitCol = cfg.cosBitCol;
+    const std::int8_t cosBitRow = cfg.cosBitRow;
+    const TxfmFnCBN2 txfmCol = fwd1dN2(cfg.txfmTypeCol);
+    const TxfmFnCBN2 txfmRow = fwd1dN2(cfg.txfmTypeRow);
+    assert(txfmCol != nullptr);
+    assert(txfmRow != nullptr);
+
+    std::int32_t tempIn[64];
+    std::int32_t tempOut[64] = {0};
+
+    // Columns
+    for (int c = 0; c < txfmSizeCol; ++c) {
+        if (cfg.udFlip == 0) {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                tempIn[r] = input[r * stride + c];
+            }
+        } else {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                // flip upside down (transforms.c:5665-5670)
+                tempIn[r] = input[(txfmSizeRow - r - 1) * stride + c];
+            }
+        }
+        roundShiftArrayTx1(tempIn, txfmSizeRow, -shift[0]);
+        txfmCol(tempIn, tempOut, cosBitCol, stageRangeCol);
+        roundShiftArrayTx1(tempOut, txfmSizeRow / 2, -shift[1]);
+        if (cfg.lrFlip == 0) {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                buf[r * txfmSizeCol + c] = tempOut[r];
+            }
+        } else {
+            for (int r = 0; r < txfmSizeRow; ++r) {
+                // flip from left to right (transforms.c:5678-5683)
+                buf[r * txfmSizeCol + (txfmSizeCol - c - 1)] = tempOut[r];
+            }
+        }
+    }
+
+    // Rows
+    for (int r = 0; r < txfmSizeRow / 2; ++r) {
+        txfmRow(buf + r * txfmSizeCol, output + r * txfmSizeCol, cosBitRow, stageRangeRow);
+        roundShiftArrayTx1(output + r * txfmSizeCol, txfmSizeCol / 2, -shift[2]);
+
+        if (rectType == 1 || rectType == -1) {
+            // Multiply everything by Sqrt2 if the transform is rectangular and
+            // the size difference is a factor of 2 (transforms.c:5691-5698;
+            // new_sqrt2 = 5793, new_sqrt2_bits = 12, inv_transforms.h:253-255)
+            for (int c = 0; c < txfmSizeCol / 2; ++c) {
+                output[r * txfmSizeCol + c] =
+                    roundShift(static_cast<std::int64_t>(output[r * txfmSizeCol + c]) * 5793, 12);
+            }
+        }
+    }
+
+    for (int i = 0; i < (txfmSizeCol * txfmSizeRow); ++i) {
+        if (i % txfmSizeCol >= (txfmSizeCol >> 1) || i / txfmSizeCol >= (txfmSizeRow >> 1)) {
+            output[i] = 0;
         }
     }
 }

@@ -269,6 +269,24 @@ struct Txfm2dFlipCfg {
     int stageNumRow;
 };
 
+// W21/S6: svt_av1_gen_fwd_stage_range (transforms.c:148-160). NOT landed on
+// the lbd side (the TX1 fwd core skipped it; the hbd twin genFwdStageRangeHb
+// is a different function), so it is duplicated here per Ruling 3. Converts
+// the cfg's non-scale ranges + the fwd shift + bd into the final stage-range
+// arrays the N2 1D kernels take.
+void genFwdStageRange(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
+                      const Txfm2dFlipCfg& cfg, int bd);
+
+// W21/S6: av1_tranform_two_d_core_N2_c (transforms.c:5629-5706) - the N2
+// (PF-shape) 2D core. Named deviations: the reference's uint8_t bit_depth /
+// Txfm2dFlipCfg* boundary collapses to int bitDepth / const Txfm2dFlipCfg&
+// (the landed fwdTxfm2dCore convention); the reference's output-as-scratch
+// becomes local temps with the stale half zero-initialized (the landed TX1
+// core convention; the scratch is invisible - the stale values land in the
+// unread buf region either way).
+void fwdTxfm2dCoreN2(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,
+                     const Txfm2dFlipCfg& cfg, std::int32_t* buf, int bitDepth);
+
 // TX2: svt_av1_fidentity4_c (transforms.c:2318-2325): round_shift(in*5793,12)
 void fwdIdentity4(const std::int32_t input[4], std::int32_t output[4], int cosBit);
 
