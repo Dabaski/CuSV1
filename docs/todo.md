@@ -4178,3 +4178,33 @@ UNTRACKED Hello.txt (2026-12-09) - recollection-class per the evidence
 contract; the enum values behind each site are NOT yet adjudicated and
 the 12-20 range claim is NOT yet verified against the reference. Do not
 treat as resolved; do not re-flag as new - link here.
+
+------------------------------------------------------------
+W28/A1 wave close (2026-12-09): the q_matrices.h COVERAGE-TABLE data wave lands 13,389 nb; A1 0.46038 -> 0.95612, covered 12,434 -> 25,823; total 99,922 -> 113,311 (63.4% -> 71.8%); WIRED SHARE 37.8% -> 45.1%.
+------------------------------------------------------------
+The W28/A1 wave landed the q_matrices.h quantization-matrix surface across 2
+COVERAGE-TABLE commits (S1 wt_matrix_ref 6,622 nb + S2 iwt_matrix_ref
+6,767 nb = 13,389 nb), integrated onto master as 616adc7 + 81b8fbf
+(src/ tree identical to the worktree branch) and verified green:
+build exit 0, ctest 19/19 @ 302.18 s, GATE 885,347 B diff 0.
+
+(1) THE LANDINGS (13,389 nb). S1 wt_matrix_ref (q_matrices.h:24-:6644,
+6,622 nb) + S2 iwt_matrix_ref (6,767 nb), both via the committed mechanical
+extractor src/l3_transforms/gen_qm_tables.ps1 (ZERO hand-transcribed values;
+tests/test_qm_matrices.cpp re-parses the vendored reference). COVERAGE-TABLE
+label: pure data transcription; wt/iwt_matrix_ref sit behind
+CONFIG_ENABLE_QUANT_MATRIX (EbConfigMacros.h:162-164), no emission path
+consumes it live.
+
+(2) THE PARKS (35 nb). The q_matrices.h remainder (QM_TOTAL_SIZE define +
+trailing) stays named-parked.
+
+(3) JUDGE NOTES - A1 IS WIRED=1. The W28 landings move the WIRED SHARE
+numerator (+13,389: 37,744 -> 51,133) because A1 (transform) is wired into
+the emission. The W21 q_matrices.h ceiling (13,424 nb, 0% until W28) is now
+resolved. The A1 area reaches 25,823 / 27,008 = 95.6%.
+
+(4) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean,
+A1 25,823 / 27,008 = 0.95612, TOTAL 113,311 / 157,718 = 71.8%; WIRED
+SHARE 45.1% (51,133 / 113,311). Denominator unchanged (157,718). This is a
+docs/coverage-only commit; no src/ is touched.
