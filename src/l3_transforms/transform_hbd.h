@@ -153,9 +153,9 @@ void genFwdStageRangeHb(std::int8_t* stageRangeCol, std::int8_t* stageRangeRow,
 // TxCoeffShape (definitions.h:2045-2050)
 enum class TxCoeffShapeHb { DEFAULT_SHAPE = 0, N2_SHAPE = 1, N4_SHAPE = 2, ONLY_DC_SHAPE = 3 };
 
-// svt_av1_wht_fwd_txfm (transforms.c:4037-4057); the N2/N4 branches are
-// PARKED with the N2/N4 PF-shape family (their callees are not landed in any
-// shape) and assert
+// svt_av1_wht_fwd_txfm (transforms.c:4037-4057); the N4 branch resolved at
+// W21/S15 (routes into highbdFwdTxfmN4, :4048-4050); the N2 branch stays
+// PARKED with the N2 family (W21/S16) and asserts
 void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txSize,
                   TxCoeffShapeHb pfShape, int bitDepth, int isHbd);
 
@@ -168,6 +168,14 @@ void fwdFwht4x4(const std::int16_t* input, std::int32_t* output, std::uint32_t s
 // per-size statics (:3726-3834); TX_4X4 is the reference's no-op (the hack
 // comment); the behavior is bd-free
 void highbdFwdTxfmHb(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                     const TxfmParamHb& txfmParam);
+
+// W21/S15: svt_av1_highbd_fwd_txfm_n4 (transforms.c:3836-3901) + the N4
+// PF-shape per-size statics (:3505-3613, the "//PF_N4" marker at :3504);
+// TX_4X4 is the reference's no-op (the hack comment, :3883); bd is LIVE on
+// this chain (fwdTxfm2dCoreN4 threads it into genFwdStageRange, transform.cpp:
+// 4547), unlike the bd-free default shape above
+void highbdFwdTxfmN4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
                      const TxfmParamHb& txfmParam);
 
 // QH1: the A1 highbd quantizer surface. The pinned tree is

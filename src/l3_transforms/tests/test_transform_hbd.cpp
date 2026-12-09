@@ -1569,8 +1569,9 @@ TEST_CASE("highbdFwdTxfmHb TX_4X4 is the reference no-op (the hack comment)") {
 
 TEST_CASE("whtFwdTxfmHb DEFAULT_SHAPE routes into the default fwd path") {
     // svt_av1_wht_fwd_txfm (transforms.c:4037-4057): the DEFAULT_SHAPE branch
-    // calls highbd_fwd_txfm; the N2/N4 branches are PARKED (named in the
-    // header) and assert - untestable in a Release NDEBUG build
+    // calls highbd_fwd_txfm; the N4 branch resolved at W21/S15 (test_w21_a1
+    // pairs it against the transcription oracle); the N2 branch stays PARKED
+    // (named in the header) and asserts - untestable in a Release NDEBUG build
     std::int16_t srcDiff[64];
     for (int i = 0; i < 64; ++i) {
         srcDiff[i] = static_cast<std::int16_t>(((i * 53) % 199) - 99);

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <vector>
 #include <transform.h>
+#include <transform_hbd.h>
 
 namespace {
 
@@ -4612,6 +4613,277 @@ TEST_CASE("w21s14 est drivers pair with the full-stack transcription oracle") {
                         CHECK(portCoeff[i] == orcCoeff[i]);
                     }
                 }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// W21/S15: the N4 PF-shape highbd fwd family (transforms.c:3505-3613 the 18
+// per-size statics under the "//PF_N4" marker at :3504, and the
+// svt_av1_highbd_fwd_txfm_n4 dispatcher :3836-3901). The orc side transcribes
+// both 1:1 and reuses the landed fwdTxfm2d*_N4 wrappers (the S13 pinned
+// surface) + the landed default fwdTxfm2d4x16 for the 4x16 quirk (the
+// reference's 4x16 static calls the DEFAULT 4x16 wrapper, :3597 - carried
+// 1:1, named quirk). bd is LIVE on this chain (fwdTxfm2dCoreN4 threads it
+// into genFwdStageRange, transform.cpp:4547), so the matrix sweeps bd
+// 8/10/12. The reference's leading dispatcher
+// assert(av1_ext_tx_used[tx_set_type][tx_type]) is dropped with tx_set_type
+// (the TXH1 precedent, transform_hbd.h:43-44). The (size, type) matrix
+// gates on the landed fwdTxfmSupported surface; the five assert-DCT sizes
+// (64x64/32x64/64x32/16x64/64x16) take DCT_DCT only (the reference's own
+// per-size assert documents the reachable set). TX_4X4 stays the reference's
+// no-op (the hack comment, :3883). The whtFwdTxfmHb N4_SHAPE arm resolves
+// into this dispatcher (transforms.c:4048-4050).
+// ---------------------------------------------------------------------------
+namespace orc {
+
+void highbdFwdTxfm64x64N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == transforms::TxType::DCT_DCT);
+    transforms::fwdTxfm2d64x64N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 transforms::TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x64N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == transforms::TxType::DCT_DCT);
+    transforms::fwdTxfm2d32x64N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm64x32N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == transforms::TxType::DCT_DCT);
+    transforms::fwdTxfm2d64x32N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x64N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == transforms::TxType::DCT_DCT);
+    transforms::fwdTxfm2d16x64N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 transforms::TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm64x16N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == transforms::TxType::DCT_DCT);
+    transforms::fwdTxfm2d64x16N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 transforms::TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x32N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d32x32N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x16N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d16x16N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x8N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                        const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d8x8N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                               txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm4x8N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                        const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d4x8N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                               txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x4N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                        const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d8x4N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                               txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x16N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d8x16N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x8N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d16x8N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x32N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d16x32N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x16N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                          const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d32x16N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                 txfmParam->txType, txfmParam->bd);
+}
+
+// the 4x16 quirk: the reference static calls the DEFAULT 4x16 wrapper, not
+// the N4 twin (transforms.c:3597); the landed default wrapper is bd-free
+// (the TXH1 named drop), so this arm passes no bd
+void highbdFwdTxfm4x16N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d4x16(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                              txfmParam->txType);
+}
+
+void highbdFwdTxfm16x4N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d16x4N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x32N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d8x32N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x8N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                         const transforms::TxfmParamHb* txfmParam) {
+    transforms::fwdTxfm2d32x8N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride),
+                                txfmParam->txType, txfmParam->bd);
+}
+
+// svt_av1_highbd_fwd_txfm_n4 (transforms.c:3836-3901), 1:1 dispatch
+void highbdFwdTxfmN4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                     const transforms::TxfmParamHb& txfmParam) {
+    const transforms::TxSize txSize = txfmParam.txSize;
+    switch (txSize) {
+    case transforms::TxSize::TX_64X64: highbdFwdTxfm64x64N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_32X64: highbdFwdTxfm32x64N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_64X32: highbdFwdTxfm64x32N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_16X64: highbdFwdTxfm16x64N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_64X16: highbdFwdTxfm64x16N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_32X32: highbdFwdTxfm32x32N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_16X16: highbdFwdTxfm16x16N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_8X8: highbdFwdTxfm8x8N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_4X8: highbdFwdTxfm4x8N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_8X4: highbdFwdTxfm8x4N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_8X16: highbdFwdTxfm8x16N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_16X8: highbdFwdTxfm16x8N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_16X32: highbdFwdTxfm16x32N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_32X16: highbdFwdTxfm32x16N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_4X4:
+        // hack highbd_fwd_txfm_4x4_n4 (transforms.c:3883)
+        break;
+    case transforms::TxSize::TX_4X16: highbdFwdTxfm4x16N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_16X4: highbdFwdTxfm16x4N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_8X32: highbdFwdTxfm8x32N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    case transforms::TxSize::TX_32X8: highbdFwdTxfm32x8N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    default:
+        assert(0);
+        break;
+    }
+}
+
+}  // namespace orc
+
+TEST_CASE("w21s15 hbd fwd N4 family pairs with the full-stack transcription oracle") {
+    const transforms::TxSize sizes[] = {
+        transforms::TxSize::TX_4X4,   transforms::TxSize::TX_8X8,
+        transforms::TxSize::TX_16X16, transforms::TxSize::TX_32X32,
+        transforms::TxSize::TX_64X64, transforms::TxSize::TX_4X8,
+        transforms::TxSize::TX_8X4,   transforms::TxSize::TX_8X16,
+        transforms::TxSize::TX_16X8,  transforms::TxSize::TX_16X32,
+        transforms::TxSize::TX_32X16, transforms::TxSize::TX_32X64,
+        transforms::TxSize::TX_64X32, transforms::TxSize::TX_4X16,
+        transforms::TxSize::TX_16X4,  transforms::TxSize::TX_8X32,
+        transforms::TxSize::TX_32X8,  transforms::TxSize::TX_16X64,
+        transforms::TxSize::TX_64X16,
+    };
+    const int bds[] = { 8, 10, 12 };
+    for (const auto size : sizes) {
+        // the five assert-DCT sizes take DCT_DCT only (the reference's own
+        // per-size assert documents the reachable set)
+        const bool assertDct = size == transforms::TxSize::TX_64X64 ||
+                               size == transforms::TxSize::TX_32X64 ||
+                               size == transforms::TxSize::TX_64X32 ||
+                               size == transforms::TxSize::TX_16X64 ||
+                               size == transforms::TxSize::TX_64X16;
+        const transforms::TxType types[] = {
+            transforms::TxType::DCT_DCT, transforms::TxType::ADST_ADST, transforms::TxType::IDTX,
+        };
+        for (const auto type : types) {
+            if (assertDct && type != transforms::TxType::DCT_DCT) continue;
+            if (!assertDct && !transforms::fwdTxfmSupported(size, type)) continue;
+            for (const int bd : bds) {
+                for (int pattern = 0; pattern < 2; ++pattern) {
+                    CAPTURE(static_cast<int>(size));
+                    CAPTURE(static_cast<int>(type));
+                    CAPTURE(bd);
+                    CAPTURE(pattern);
+                    const int col = transforms::txSizeWide(size);
+                    const int row = transforms::txSizeHigh(size);
+                    std::vector<std::int16_t> in(col * row);
+                    for (int i = 0; i < col * row; ++i) {
+                        if (pattern == 0) {
+                            in[i] = static_cast<std::int16_t>(i - (col * row) / 2);
+                        } else {
+                            in[i] = static_cast<std::int16_t>((i % 2 ? -1 : 1) * (1 + (i * 37) % 251));
+                        }
+                    }
+                    transforms::TxfmParamHb param;
+                    param.txType = type;
+                    param.txSize = size;
+                    param.lossless = 0;
+                    param.bd = bd;
+                    param.isHbd = 1;
+                    param.eob = col * row;
+                    std::vector<std::int32_t> portCoeff(col * row, 0x5a5a5a5a);
+                    std::vector<std::int32_t> orcCoeff(col * row, 0x5a5a5a5a);
+                    transforms::highbdFwdTxfmN4(in.data(), portCoeff.data(), col, param);
+                    orc::highbdFwdTxfmN4(in.data(), orcCoeff.data(), col, param);
+                    for (int i = 0; i < col * row; ++i) {
+                        CAPTURE(i);
+                        CHECK(portCoeff[i] == orcCoeff[i]);
+                    }
+                    if (size == transforms::TxSize::TX_4X4) {
+                        // the hack no-op: coeff untouched on both sides
+                        for (int i = 0; i < col * row; ++i) {
+                            CHECK(portCoeff[i] == 0x5a5a5a5a);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // the whtFwdTxfmHb N4_SHAPE arm resolves into the N4 dispatcher
+    // (transforms.c:4048-4050): wht hard-codes txType=DCT_DCT, lossless=0
+    for (const auto size : sizes) {
+        for (const int bd : bds) {
+            CAPTURE(static_cast<int>(size));
+            CAPTURE(bd);
+            const int col = transforms::txSizeWide(size);
+            const int row = transforms::txSizeHigh(size);
+            std::vector<std::int16_t> in(col * row);
+            for (int i = 0; i < col * row; ++i) {
+                in[i] = static_cast<std::int16_t>(((i * 53) % 199) - 99);
+            }
+            std::vector<std::int32_t> whtCoeff(col * row, 0x5a5a5a5a);
+            std::vector<std::int32_t> directCoeff(col * row, 0x5a5a5a5a);
+            transforms::whtFwdTxfmHb(in.data(), col, whtCoeff.data(), size,
+                                     transforms::TxCoeffShapeHb::N4_SHAPE, bd, 1);
+            transforms::TxfmParamHb param;
+            param.txType = transforms::TxType::DCT_DCT;
+            param.txSize = size;
+            param.lossless = 0;
+            param.bd = bd;
+            param.isHbd = 1;
+            param.eob = col * row;
+            transforms::highbdFwdTxfmN4(in.data(), directCoeff.data(), col, param);
+            for (int i = 0; i < col * row; ++i) {
+                CAPTURE(i);
+                CHECK(whtCoeff[i] == directCoeff[i]);
             }
         }
     }
