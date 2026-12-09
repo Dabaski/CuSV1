@@ -5626,3 +5626,55 @@ per-function landed-side verification (resize.c first).
 (6) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
 d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+A11 reconciliation, per-function audit round 23 (2026-12-09): resize.c
+residual BOUNDED at ~293 nb - the round-22 ~591 hypothesis COLLAPSES
+because AN21's 8-bit resize kernel family charge (317 nb) was omitted
+from the estimate. A11F decision spans measured exactly (D = 239 nb).
+The 1,037 residual is more spread than hypothesized. Read-only.
+------------------------------------------------------------
+
+(1) A11F resize-decision spans measured EXACTLY from the slice commits:
+R1 getDenomIdx + codedToSuperresMi (resize.c:1444-1452, 8 nb; coded_to_
+superres_mi is a resize.h:71 static INLINE), R2c analyzeHorFreq (:1165-
+1210, 42 nb), R3 qindex/energy thresholds (:1212-1281, 69 nb), R4
+getSuperresDenomForQindex + calcSuperresParams (:1283-1417, 120 nb).
+D = 239 nb. (R2a/R2b are transforms.c duplications, NOT resize.c.)
+
+(2) The 8-bit resize kernel family IS charged - by AN21 (2026-11-04,
+PERRY-AN21): "the resize 1D kernel family of resize.c :147-:489 lands in
+src/l11_resize (namespace resize)" - get_down2_length :147-154, get_down2_
+steps :154-170, svt_av1_down2_symeven_c :170-221, down2_symodd :221-287,
+svt_av1_interpolate_core_c :287-360, interpolate :360-366, resize_multistep
+:366-404, fill_arr_to_col :404-413, fill_col_to_arr :413-422, svt_av1_
+resize_plane_c :422-464, svt_av1_resize_plane_horizontal :464-489. Measured
+nonblank :147-488 = 317 nb. The round-22 hypothesis omitted this charge.
+
+(3) resize.c RECONCILED (bounded): charged ~= AN21 8-bit family 317 + RS2
+hbd family 273 + A11F decisions 239 + W22 RS3a pack/unpack 74 + RS3b
+resizeFrame driver 276 + SR4a 8 + SR4b 48 + SR6a 27 = ~1,262 nb; landed
+~= 1,945 - 390 unported (absent family 382 + DEBUG 8) = 1,555 nb; residual
+~= 293 nb. CAVEAT: this assumes RS3b's resizeFrame driver (the ~:990-1160
+function whose :1019 line dispatches resize_plane_func) is DISTINCT from
+AN21's 8-bit kernel family (no double-count); the resizeFrame driver's
+reference span is not yet independently located, so the residual carries
+an attribution uncertainty of roughly +-70 nb.
+
+(4) The residual is MORE SPREAD than the round-22 hypothesis. resize.c
+holds ~293 (~28% of the 1,037), NOT "over half." Refined picture: noise_
+model.c ~9 (NM5 pending) and fft.c ~22 are near-reconciled; resize.c ~293;
+the balance ~713 nb sits in pic_analysis_process.c (the largest remaining
+candidate - a 1,805 nb file, AN1-AN13 + W22 PA/NM charged, 135 nb walls)
++ firstpass.c (210 nb, A11F F1 ~90 charged) + scattered manifest-sub-
+division pockets. Round 24's scope (if the audit continues) is pic_analysis_
+process.c's per-function charge map; otherwise the court summary.
+
+(5) METHOD NOTE: the round-22 estimate erred by omitting a known charge
+(AN21's 8-bit family) - a reminder that the residual's per-file attribution
+must sum EVERY manifest citation per file, not just the recent waves. The
+global identity (X = 1,037 = landed 10,520 - charged 9,504) is unaffected;
+only the per-file split moved.
+
+(6) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
