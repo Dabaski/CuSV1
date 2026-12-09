@@ -98,6 +98,16 @@ void fadst8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
 void fidentity8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
                   const std::int8_t* stageRange);
+// W21/S9: the N4 1D kernels at 16x16 (transforms.c:6054-6330). The pair
+// produces FOUR outputs (output-as-scratch through the pointer swaps;
+// fadst16_N4 indexes cospi, NOT sinpi). fidentity16_N4 is the sqrt2 form
+// round_shift(in*2*5793,12) over four slots with the reference's assert.
+void fdct16N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fadst16N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+               const std::int8_t* stageRange);
+void fidentity16N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
