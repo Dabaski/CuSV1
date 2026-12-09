@@ -14,6 +14,7 @@
 #include <cstdint>
 
 #include "amvp.h"
+#include "hash_motion.h"
 
 namespace motion {
 
@@ -523,6 +524,18 @@ std::int32_t obmcFullPixelSearch(SearchCtx& x, const std::int32_t* wsrc, const s
                                  const Mv* mvpFull, int sadpb, ObmcSadFn osdf, OvfFn ovf, const Mv* refMv,
                                  Mv* dstMv, int fpelSearchRange, std::uint8_t fpelSearchDiag,
                                  std::uint8_t approxInterRate, const std::uint8_t* refBuf, int refStride);
+
+// av1me.c:1056-1113 svt_av1_intrabc_hash_search (the intrabc hash-search
+// driver; the PictureControlSet wall threads as its consumed fields - the
+// hash_table carrier, the intrabc_ctrls.max_block_size_hash scalar and the
+// scs->seq_header.sb_size_log2 scalar; the IntraBcContext wall threads as
+// SearchCtx& (the src plane + mv_limits) plus the MacroBlockD& xd carrier,
+// the option (a) ruling; the AomVarianceFnPtr wall as its consumed vf
+// member). The count gate is count <= (intra ? 1 : 0); the square-size gate
+// is block_width != block_height || block_width > maxBlockSizeHash.
+void intrabcHashSearch(SearchCtx& x, amvp::BlockSize bsize, int xPos, int yPos, const Mv* refMv, int intra,
+                       VarianceFn vf, int* bestHashCost, Mv* bestHashMv, const HashTable* hashTable,
+                       int maxBlockSizeHash, const amvp::MacroBlockD& xd, int sbSizeLog2);
 
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface

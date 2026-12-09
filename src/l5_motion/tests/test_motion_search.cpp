@@ -4,6 +4,7 @@
 // are test-side transcriptions of the reference arithmetic, independent of the
 // port.
 #include <doctest.h>
+#include <hash_motion.h>
 #include <motion.h>
 #include <motion_search.h>
 
@@ -2340,6 +2341,317 @@ TEST_CASE("obmcFullPixelSearch matches the driver oracle over the clamp/walk/gat
         CHECK(g_ovCalls == 0);
         g_osHuge = false;
     }
+}
+
+// S10 (W24): svt_av1_intrabc_hash_search (av1me.c:1056-1113, 42 nb) - the
+// intrabc hash-search driver. The PictureControlSet wall threads as its
+// consumed fields (hash_table carrier, max_block_size_hash scalar, the
+// scs->seq_header.sb_size_log2 scalar); the IntraBcContext wall threads as
+// SearchCtx& (src plane + mv_limits) plus the MacroBlockD& xd carrier (the
+// option (a) ruling - the DV validity gate); the AomVarianceFnPtr wall
+// arrives as its consumed vf member (the VarianceFn dispatch type). The
+// reference's count gate is count <= (intra ? 1 : 0); the square-size gate
+// is block_width != block_height || block_width > max_block_size_hash.
+namespace {
+int g_vfCalls = 0;
+std::uint32_t vfTrampoline(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride,
+                           std::uint32_t* sse) {
+    ++g_vfCalls;
+    (void)a;
+    (void)aStride;
+    (void)bStride;
+    if (sse) *sse = 0;
+    // The deterministic variance: the ref address distance from the plane
+    // base, so the cost increases with the ref offset (a 16x16 plane, the
+    // S5-6 fixture shape).
+    return (std::uint32_t)(b - g_osBase);
+}
+}  // namespace
+
+// av1me.c:1056-1113 svt_av1_intrabc_hash_search, transcribed (the count
+// gate, the iterator walk, the hash_value2 filter, the optional DV gate via
+// the landed amvp::isDvValid, the is_mv_in gate, the strict < best update).
+void oracleIntrabcHashSearch(const motion::HashTable& table, const motion::Mv* refMv, int intra,
+                             const motion::MvLimits& lim, int xPos, int yPos, amvp::BlockSize bsize,
+                             int maxBlockSizeHash, const amvp::MacroBlockD& xd, int sbSizeLog2,
+                             const motion::SearchCtx& x, int* bestHashCost, motion::Mv* bestHashMv) {
+    const int blockWidth = amvp::kBlockSizeWide[bsize];
+    const int blockHeight = amvp::kBlockSizeHigh[bsize];
+    if (blockWidth != blockHeight || blockWidth > maxBlockSizeHash) {
+        return;
+    }
+    std::uint32_t hashValue1 = 0, hashValue2 = 0;
+    motion::getBlockHashValue(x.srcBuf, x.srcStride, blockWidth, &hashValue1, &hashValue2);
+    const int count = motion::hashTableCount(&table, hashValue1);
+    if (count <= (intra ? 1 : 0)) {
+        return;
+    }
+    const int miCol = xPos / motion::amvp::kMiSize;
+    const int miRow = yPos / motion::amvp::kMiSize;
+    const auto& bucket = table.buckets[hashValue1];
+    for (int i = 0; i < count; ++i) {
+        const motion::BlockHash& ref = bucket[static_cast<std::size_t>(i)];
+        if (hashValue2 != ref.hashValue2) {
+            continue;
+        }
+        if (intra) {
+            motion::Mv dv;
+            dv.x = (std::int16_t)(8 * (ref.x - xPos));
+            dv.y = (std::int16_t)(8 * (ref.y - yPos));
+            if (!amvp::isDvValid(dv, xd, miRow, miCol, (int)bsize, sbSizeLog2)) {
+                continue;
+            }
+        }
+        motion::Mv hashMv;
+        hashMv.x = (std::int16_t)(ref.x - xPos);
+        hashMv.y = (std::int16_t)(ref.y - yPos);
+        if (hashMv.x < lim.col_min || hashMv.x > lim.col_max || hashMv.y < lim.row_min || hashMv.y > lim.row_max) {
+            continue;
+        }
+        Mv mv8;
+        mv8.x = (std::int16_t)(hashMv.x * 8);
+        mv8.y = (std::int16_t)(hashMv.y * 8);
+        const int refCost = (int)vfTrampoline(x.srcBuf, x.srcStride, x.refBuf + hashMv.y * x.refStride + hashMv.x,
+                                              x.refStride, nullptr) +
+            (x.approxInterRate ? motion::mvErrCostLight(&mv8, refMv)
+                               : motion::mvErrCost(&mv8, refMv, x.nmvVecCost, x.mvCostStack, x.errorperbit));
+        if (refCost < *bestHashCost) {
+            *bestHashCost = refCost;
+            *bestHashMv = hashMv;
+        }
+    }
+}
+
+TEST_CASE("intrabcHashSearch matches the driver oracle over the gate matrix and pins the walk") {
+    // The src: a deterministic 8x8 block; the reference hashes it via
+    // svt_av1_get_block_hash_value (the landed getBlockHashValue). The
+    // fixture's hash lands in one bucket; candidates are inserted into it.
+    std::vector<std::uint8_t> src(8 * 8, 0);
+    std::vector<std::uint8_t> ref(16 * 16, 0);
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c) ref[r * 16 + c] = (std::uint8_t)(r * 16 + c);
+    for (int i = 0; i < 64; ++i) src[i] = (std::uint8_t)(i * 3 + 7);
+    g_osBase = ref.data();
+    g_vfCalls = 0;
+
+    std::uint32_t h1 = 0, h2 = 0;
+    motion::getBlockHashValue(src.data(), 8, 8, &h1, &h2);
+
+    motion::HashTable table;
+    motion::hashTableCreate(&table);
+    // The candidate set: A (h2 match, in limits), B (h2 match, out of
+    // limits), C (h2 mismatch), D (h2 match, in limits, +2 px -> higher
+    // ref offset -> higher var cost). The block sits at pixel (8,8);
+    // F1's tile (64x64 mi, mib 6) puts the block in SB row 0, where the
+    // delay gate rejects EVERY DV (src_sb64 >= active_sb64 - 4 with
+    // active 0), so the intra path of the matrix exercises the full-reject
+    // route while the non-intra path walks A and D.
+    const int xPos = 8, yPos = 8;
+    struct Cand { int x, y; std::uint32_t h2v; };
+    const Cand cands[] = {{xPos + 1, yPos + 1, h2},     // A: mv (1,1)
+                          {xPos + 40, yPos + 40, h2},    // B: mv (40,40) out
+                          {xPos + 2, yPos + 2, h2 ^ 1},  // C: h2 mismatch
+                          {xPos + 3, yPos + 3, h2}};     // D: mv (3,3)
+    for (const auto& c : cands) {
+        motion::BlockHash bh{(std::int16_t)c.x, (std::int16_t)c.y, c.h2v};
+        motion::hashTableAddToTable(&table, h1, bh, 8);
+    }
+    const motion::MvLimits lim = {-32, 32, -32, 32};
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+
+    amvp::MacroBlockD xd{};
+    xd.tile.mi_row_start = 0;
+    xd.tile.mi_row_end = 64;
+    xd.tile.mi_col_start = 0;
+    xd.tile.mi_col_end = 64;
+    xd.mi_stride = 64;
+    xd.mi_row = 2;
+    xd.mi_col = 2;
+    xd.n4_w = 2;
+    xd.n4_h = 2;
+    xd.n8_w = 1;
+    xd.n8_h = 1;
+    xd.up_available = 1;
+    xd.left_available = 1;
+    xd.is_sec_rect = 0;
+    xd.mb_to_top_edge = -64;
+    xd.mb_to_bottom_edge = 480;
+    xd.mb_to_left_edge = -64;
+    xd.mb_to_right_edge = 480;
+
+    for (int light = 0; light <= 1; ++light) {
+        for (int intra = 0; intra <= 1; ++intra) {
+            motion::SearchCtx x{};
+            x.srcBuf = src.data();
+            x.srcStride = 8;
+            x.refBuf = ref.data();
+            x.refStride = 16;
+            x.mvLimits = lim;
+            x.approxInterRate = (std::uint8_t)light;
+            x.nmvVecCost = t.joint;
+            x.mvCostStack = comp;
+            x.errorperbit = 6100;
+            Mv refMv;
+            refMv.as_int = 0;
+            int bestPort = INT_MAX, bestOracle = INT_MAX;
+            Mv bestMvPort{}, bestMvOracle{};
+            g_vfCalls = 0;
+            motion::intrabcHashSearch(x, amvp::BLOCK_8X8, xPos, yPos, &refMv, intra, &vfTrampoline, &bestPort,
+                                      &bestMvPort, &table, 8, xd, 6);
+            const int portCalls = g_vfCalls;
+            g_vfCalls = 0;
+            oracleIntrabcHashSearch(table, &refMv, intra, lim, xPos, yPos, amvp::BLOCK_8X8, 8, xd, 6, x, &bestOracle,
+                                    &bestMvOracle);
+            INFO("light=", light, " intra=", intra);
+            CHECK(bestPort == bestOracle);
+            CHECK(bestMvPort.x == bestMvOracle.x);
+            CHECK(bestMvPort.y == bestMvOracle.y);
+            // The vf call count: non-intra reaches the in-limits h2-matching
+            // A and D (2 calls); intra rejects every DV in F1 (0 calls).
+            CHECK(portCalls == (intra ? 0 : 2));
+        }
+    }
+
+    // The hand pin (light, non-intra): A (mv (1,1)) beats D (mv (3,3)) - the
+    // ref offset (1*16 + 1 = 17 vs 3*16 + 3 = 51) plus the light cost on
+    // mv8 (8,8) gives 17 + 1296 + 50*16 = 2113; D would be 51 + 1296 +
+    // 50*48 = 3747.
+    {
+        motion::SearchCtx x{};
+        x.srcBuf = src.data();
+        x.srcStride = 8;
+        x.refBuf = ref.data();
+        x.refStride = 16;
+        x.mvLimits = lim;
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        Mv refMv;
+        refMv.as_int = 0;
+        int best = INT_MAX;
+        Mv bestMv{};
+        g_vfCalls = 0;
+        motion::intrabcHashSearch(x, amvp::BLOCK_8X8, xPos, yPos, &refMv, 0, &vfTrampoline, &best, &bestMv, &table, 8,
+                                  xd, 6);
+        CHECK(best == 2113);
+        CHECK(bestMv.x == 1);
+        CHECK(bestMv.y == 1);
+        CHECK(g_vfCalls == 2);
+    }
+
+    // The intra admit pin (F2, the A17 geometry): block at mi (32,8) with
+    // mib 4 and a 64-mi tile - dv (0,-640) is valid and dv (0,-512) hits
+    // the delay boundary (rejected). A2's mv (0,-80) and B2's mv (0,-64)
+    // are both in limits; only A2 survives the DV gate. The ref plane is a
+    // 64-stride 16 KiB buffer with refBuf offset so every var read stays in
+    // bounds and the offset-distance variance is positive.
+    {
+        std::vector<std::uint8_t> bigRef(64 * 256, 0);
+        for (int r = 0; r < 256; ++r)
+            for (int c = 0; c < 64; ++c) bigRef[r * 64 + c] = (std::uint8_t)(r * 64 + c);
+        std::uint8_t* refBuf = bigRef.data() + 128 * 64;  // the pre[0] origin
+        g_osBase = bigRef.data();
+        g_vfCalls = 0;
+        motion::HashTable t2;
+        motion::hashTableCreate(&t2);
+        const int xPos2 = 8 * 4, yPos2 = 32 * 4;  // mi (8, 32) -> px (32, 128)
+        const Cand c2[] = {{xPos2, yPos2 - 80, h2},         // A2: dv (0,-640) valid
+                           {xPos2, yPos2 - 64, h2},         // B2: dv (0,-512) delay-boundary reject
+                           {xPos2 + 1, yPos2 - 80, h2 ^ 1}};  // C2: h2 mismatch
+        for (const auto& c : c2) {
+            motion::BlockHash bh{(std::int16_t)c.x, (std::int16_t)c.y, c.h2v};
+            motion::hashTableAddToTable(&t2, h1, bh, 8);
+        }
+        amvp::MacroBlockD xd2{};
+        xd2.tile.mi_row_start = 0;
+        xd2.tile.mi_row_end = 64;
+        xd2.tile.mi_col_start = 0;
+        xd2.tile.mi_col_end = 64;
+        xd2.mi_stride = 64;
+        xd2.mi_row = 32;
+        xd2.mi_col = 8;
+        xd2.n4_w = 2;
+        xd2.n4_h = 2;
+        xd2.up_available = 1;
+        xd2.left_available = 1;
+        xd2.is_sec_rect = 0;
+        const motion::MvLimits lim2 = {-128, 128, -128, 128};
+        motion::SearchCtx x2{};
+        x2.srcBuf = src.data();
+        x2.srcStride = 8;
+        x2.refBuf = refBuf;
+        x2.refStride = 64;
+        x2.mvLimits = lim2;
+        x2.approxInterRate = 1;
+        x2.nmvVecCost = t.joint;
+        x2.mvCostStack = comp;
+        x2.errorperbit = 61;
+        Mv refMv;
+        refMv.as_int = 0;
+        int best2 = INT_MAX;
+        Mv bestMv2{};
+        motion::intrabcHashSearch(x2, amvp::BLOCK_8X8, xPos2, yPos2, &refMv, 1, &vfTrampoline, &best2, &bestMv2, &t2,
+                                  8, xd2, 4);
+        CHECK(g_vfCalls == 1);
+        CHECK(bestMv2.x == 0);
+        CHECK(bestMv2.y == -80);
+        // A2's total: var = refBuf + (-80)*64 - g_osBase = 8192 - 5120 =
+        // 3072, plus the light cost on mv8 (0,-640): 1296 + 50*640 = 33296
+        // -> 36368.
+        CHECK(best2 == 36368);
+        // The count gate, intra side: with count == 1 the driver returns
+        // early (the reference's count <= (intra ? 1 : 0)). The single
+        // candidate sits at A2's DV-valid position, so with the gate removed
+        // the walk WOULD run and update best - the pin distinguishes the
+        // early return from a count < 1 mutant.
+        {
+            motion::HashTable small;
+            motion::hashTableCreate(&small);
+            motion::BlockHash only{(std::int16_t)xPos2, (std::int16_t)(yPos2 - 80), h2};
+            motion::hashTableAddToTable(&small, h1, only, 8);
+            int bestSmall = 777;
+            Mv bestMvSmall{};
+            g_vfCalls = 0;
+            motion::intrabcHashSearch(x2, amvp::BLOCK_8X8, xPos2, yPos2, &refMv, 1, &vfTrampoline, &bestSmall,
+                                      &bestMvSmall, &small, 8, xd2, 4);
+            CHECK(bestSmall == 777);
+            CHECK(g_vfCalls == 0);
+            motion::hashTableDestroy(&small);
+        }
+        motion::hashTableDestroy(&t2);
+    }
+
+    // The gate pins: non-square bsize returns early (best untouched), the
+    // max-block-size gate returns early, and the count gate (intra with
+    // count == 1 -> count <= 1) returns early.
+    {
+        motion::SearchCtx x{};
+        x.srcBuf = src.data();
+        x.srcStride = 8;
+        x.refBuf = ref.data();
+        x.refStride = 16;
+        x.mvLimits = lim;
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        Mv refMv;
+        refMv.as_int = 0;
+        int best = 777;
+        Mv bestMv{};
+        g_vfCalls = 0;
+        motion::intrabcHashSearch(x, amvp::BLOCK_8X16, xPos, yPos, &refMv, 0, &vfTrampoline, &best, &bestMv, &table, 8,
+                                  xd, 6);
+        CHECK(best == 777);
+        CHECK(g_vfCalls == 0);
+        motion::intrabcHashSearch(x, amvp::BLOCK_8X8, xPos, yPos, &refMv, 0, &vfTrampoline, &best, &bestMv, &table, 4,
+                                  xd, 6);
+        CHECK(best == 777);
+        CHECK(g_vfCalls == 0);
+    }
+    motion::hashTableDestroy(&table);
 }
 
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the

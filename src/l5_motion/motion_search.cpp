@@ -4,6 +4,7 @@
 
 #include <climits>
 
+#include "hash_motion.h"
 #include "motion.h"
 
 namespace motion {
@@ -615,6 +616,58 @@ std::int32_t obmcFullPixelSearch(SearchCtx& x, const std::int32_t* wsrc, const s
         thissme = getObmcMvpredVar(x, wsrc, mask, dstMv, refMv, ovf, 1, refBuf, refStride);
     }
     return thissme;
+}
+
+// av1me.c:1056-1113 svt_av1_intrabc_hash_search, verbatim (the walls
+// threaded: the PictureControlSet window as its consumed hash_table carrier +
+// the intrabc_ctrls.max_block_size_hash and scs->seq_header.sb_size_log2
+// scalars, the IntraBcContext window as SearchCtx& + the MacroBlockD& xd
+// carrier - the option (a) ruling; the AomVarianceFnPtr wall as its consumed
+// vf member; the hash helpers are the landed HM1/S9 twins).
+void intrabcHashSearch(SearchCtx& x, amvp::BlockSize bsize, int xPos, int yPos, const Mv* refMv, int intra,
+                       VarianceFn vf, int* bestHashCost, Mv* bestHashMv, const HashTable* hashTable,
+                       int maxBlockSizeHash, const amvp::MacroBlockD& xd, int sbSizeLog2) {
+    const int blockWidth = amvp::kBlockSizeWide[bsize];
+    const int blockHeight = amvp::kBlockSizeHigh[bsize];
+    if (blockWidth != blockHeight || blockWidth > maxBlockSizeHash) {
+        return;
+    }
+    const std::uint8_t* srcBuf = x.srcBuf;
+    const int srcStride = x.srcStride;
+    std::uint32_t hashValue1, hashValue2;
+    getBlockHashValue(srcBuf, srcStride, blockWidth, &hashValue1, &hashValue2);
+    const int count = hashTableCount(hashTable, hashValue1);
+    if (count <= (intra ? 1 : 0)) {
+        return;
+    }
+    Iterator iterator = hashGetFirstIterator(hashTable, hashValue1);
+    const int miCol = xPos / amvp::kMiSize;
+    const int miRow = yPos / amvp::kMiSize;
+    for (int i = 0; i < count; i++, iteratorIncrement(&iterator)) {
+        BlockHash refBlockHash = *(BlockHash*)(iteratorGet(&iterator));
+        if (hashValue2 != refBlockHash.hashValue2) {
+            continue;
+        }
+        if (intra) {
+            Mv dv;
+            dv.x = (std::int16_t)(8 * (refBlockHash.x - xPos));
+            dv.y = (std::int16_t)(8 * (refBlockHash.y - yPos));
+            if (!amvp::isDvValid(dv, xd, miRow, miCol, (int)bsize, sbSizeLog2)) {
+                continue;
+            }
+        }
+        Mv hashMv;
+        hashMv.x = (std::int16_t)(refBlockHash.x - xPos);
+        hashMv.y = (std::int16_t)(refBlockHash.y - yPos);
+        if (!isMvIn(&x.mvLimits, &hashMv)) {
+            continue;
+        }
+        const int refCost = getMvpredVar(x, &hashMv, refMv, vf, 1);
+        if (refCost < *bestHashCost) {
+            *bestHashCost = refCost;
+            *bestHashMv = hashMv;
+        }
+    }
 }
 
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
