@@ -9,6 +9,71 @@ This handoff captures the full campaign state at the pause and every remaining w
 item, so the next agent can resume without this conversation's context.
 
 ------------------------------------------------------------------------
+## STATUS UPDATE 2 - later on 2026-12-09 (supersedes UPDATE 1 and the pause
+## snapshot wherever they conflict; UPDATE 1 is kept as the mid-day record.
+## Measured independently at master f0fd303.)
+------------------------------------------------------------------------
+
+PHASE 1 OF THE CAMPAIGN IS COMPLETE AND THE PHASE-2 RULER HAS LANDED.
+
+- Integration order differed from wave numbering (disjoint areas, additive
+  ledger): W28/A1 cherry-picked FIRST (616adc7 wt_matrix_ref 6,622 nb +
+  81b8fbf iwt_matrix_ref 6,767 nb -> close c189b83: A1 0.46038 -> 0.95612,
+  covered 12,434 -> 25,823, total 113,311/157,718 = 71.8%), then W26/A6
+  (35a9be5 S1 TPL mv-cost params 17 nb -> close aea8eb0: A6 0.53482 ->
+  0.53604, total 113,328 = 71.9%), then W27/A10 zero-commit name-park
+  close (138ddbd: audit-first all-walled verdict, 0 nb, A10 unchanged at
+  0.42072). The UPDATE-1 lead warning about the todo.md EOF collision
+  RESOLVED CLEANLY: the Post-W25 ERRATUM entry survived intact in place
+  and the later entries follow it in order.
+- Phase-2 rtcd ruler landed (9127cbf, tools/coverage.ps1 ONLY, three
+  disclosed edits): the denominator now honors the tool's own declared
+  rtcd exclusion, 157,718 -> 149,812 (the 4 *_rtcd.* files = 7,906 nb);
+  coverage reads 71.9% -> 75.6% - a RULER change, not new coverage; the
+  covered total and every area fraction are unchanged; reconciliation
+  149,812 + 7,906 = 157,718 still holds. Report BOTH numbers from now on.
+  Standing rule unchanged: NEVER transcribe rtcd tables into src/.
+- Scope rulings recorded (d1981a3, user decision via lead): A2 = PORT
+  build_intra_predictors_high (~208 nb, enc_intra_prediction.c:227-431;
+  the highbd smooth family in scope; most highbd helpers already ported);
+  A5 = KEEP the Tier-2 emission-dead cluster (~450 nb) NAME-PARKED. The
+  section-7 "two open scope rulings" item is CLOSED.
+- K3b (section 7) closed as a STALE item: it landed W19-era as 79547e2
+  ("W19/A9-K3b: initial-RC context dctor dispatch free + observability",
+  K3a preceding at 1e43eef); src/l15_rc/rc_kernel.{h,cpp} present.
+  Verified from git history 2026-12-09; nothing to land. The section-7
+  "NOT yet committed" wording was outdated.
+- NEW WAVE IN PROGRESS: W29/A2. S1 landed (f0fd303:
+  buildIntraPredictorsHigh scaffold + no-neighbour early return, ref
+  enc_intra_prediction.c:236-301; the commit carries the full RED
+  (compile error C2039/C3861) / GREEN (1 case, 16 assertions) / mutation
+  P1 killed (CHECK(514 == 513)) evidence trail). Remaining: S2
+  neighbour-fill + DC, S3 V/H, S4 PAETH, S5 highbd smooth family, S6
+  directional path, S7 filter-intra, then the W29/A2 wave close (A2 row +
+  register). The author is PAUSED at a green checkpoint awaiting user
+  direction. A2 is not charged until the wave close (the areas row is
+  unchanged since the W27 close - correct per convention).
+- Fresh instruments, measured INDEPENDENTLY at f0fd303 for this update:
+  full build exit 0; ctest 19/19 @ 397.83 s; GATE rebuilt + re-run:
+  out.txt 885,347 B / 427 lines / diff 0; tools/coverage.ps1 exit 0:
+  TOTAL 113,328/149,812 = 75.6% (pre-ruler equivalent 113,328/157,718 =
+  71.9%), areas file 95,059 B sha256:3DC2299402BB85BF, WIRED SHARE 45.1%
+  (51,150/113,328), INDEPENDENCE 19/114. Chain audit: 99,922 (the
+  erratum-corrected post-W25 baseline) + 13,389 (W28) + 17 (W26) + 0
+  (W27) = 113,328 - every wave-close TOTAL reproduces from the corrected
+  baseline; the stale-baseline failure mode did NOT recur.
+- Baseline for the next wave close (W29/A2): covered 113,328, denominator
+  149,812; COPY the TOTAL from the tool's stdout at the close (erratum
+  lesson) and report both denominators (ruler rule). +1.0 point = 1,498
+  reference lines on the post-ruler scale.
+- Docs resynced with this update: README.md progress block and
+  docs/project_status.md headline (both now carry 75.6% + the
+  dual-denominator disclosure) and docs/todo.md register entry "Post-ruler
+  doc sync + Phase-1 close verification".
+- Everything else in UPDATE 1 and below remains historical; the
+  NAMED-PARK lists remain BINDING.
+
+------------------------------------------------------------------------
 ## STATUS UPDATE - later on 2026-12-09, POST-PAUSE (this section SUPERSEDES
 ## sections 1, 2, 4, 5, 10 and 11 below wherever they conflict; those sections
 ## are kept as the historical pause record, and their NAMED-PARK lists remain

@@ -9,18 +9,25 @@ implementations are ported from the pinned SVT-AV1 snapshot in
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
 JIT-compiled with NVRTC.
 
-**Portable-C coverage: 63.4%**, re-measured 2026-12-09 by
-`powershell -File tools\coverage.ps1` (99,922 of 157,718 non-blank reference
-lines). This is a source-coverage progress measure, not an overall completion
-or production-readiness claim. The denominator, exclusions, per-area
-judgements, and paired conformance measure are documented by the coverage
-instrument and `AGENTS.md`. The number is reported with two second
-numbers: **WIRED SHARE 37.8%** (37,744 covered lines sit in areas wired
-into the emission) and **INDEPENDENCE 19 of 114 test files** with a
-golden/committed oracle (mutation-audited 114/114; estimated line-share
-independence 52.5% as of the 2026-11-15 remediation). An ongoing coverage
-campaign (waves W19-W28 toward the classified-surface ceiling; W19-W25
-closed 2026-12-08/09) is planned in
+**Portable-C coverage: 75.6%**, re-measured 2026-12-09 by
+`powershell -File tools\coverage.ps1` (113,328 of 149,812 non-blank
+reference lines). Both-denominator disclosure per the Phase-2 ruler rule:
+against the original 157,718-line reference surface the same covered total
+reads 71.9%; the denominators differ by the four generated `*_rtcd.*`
+dispatch files (7,906 lines) the tool always declared excluded - the
+2026-12-09 ruler aligned its arithmetic with that declaration (a ruler
+change, not new coverage). This is a source-coverage progress measure, not
+an overall completion or production-readiness claim. The denominator,
+exclusions, per-area judgements, and paired conformance measure are
+documented by the coverage instrument and `AGENTS.md`. The number is
+reported with two second numbers: **WIRED SHARE 45.1%** (51,150 covered
+lines sit in areas wired into the emission) and **INDEPENDENCE 19 of 114
+test files** with a golden/committed oracle (mutation-audited 114/114;
+estimated line-share independence 52.5% as of the 2026-11-15 remediation).
+The coverage campaign (waves W19-W28 toward the classified-surface
+ceiling) completed Phase 1 on 2026-12-09; wave W29/A2 (the ruled
+buildIntraPredictorsHigh port, ~208 nb over 7 slices) is in progress with
+S1 landed. It is planned in
 [campaign decomposition](campaign_100_decomposition.md), registered in
 [todo](todo.md), and handed off in
 [campaign handoff](campaign_handoff_2026-12-09.md). The 2026-11-15
@@ -31,12 +38,13 @@ external review and the remediation are recorded in
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-12-09 (379.77 s at the post-W25 doc sync; the
-  W25/A4 wave close recorded 297.75 s, the W24/A3 close 299.37 s, and the
-  2026-11-15 remediation 301.26 s).
+  19/19 passing on 2026-12-09 (397.83 s at the post-Phase-1 sync, master
+  f0fd303 + docs; the W26/A6 close recorded 377.53 s, the W25/A4 close
+  297.75 s, and the 2026-11-15 remediation 301.26 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
-  2026-12-09 (885,347 B; the RE7 tx-type regen, unchanged by the
-  conformance-free coverage waves W19-W25).
+  2026-12-09 (885,347 B; the RE7 tx-type regen, re-verified after the
+  W26-W28 integrations; unchanged by the conformance-free coverage waves -
+  no artifact or gate-input churn across them).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in

@@ -4324,3 +4324,57 @@ Scope rulings recorded (2026-12-09, user decision via lead): the two open A2/A5 
   emission never reaches these symbols; porting them would be coverage-padding
   that conflicts with the independent-oracle emphasis. No code lands; the
   cluster stays a named park. A5 coverage unmoved.
+
+------------------------------------------------------------
+Post-ruler doc sync + Phase-1 close verification (2026-12-09): independent re-measurement at f0fd303 confirms TOTAL 113,328/149,812 = 75.6% (pre-ruler equivalent 113,328/157,718 = 71.9%), WIRED SHARE 45.1% (51,150), INDEPENDENCE 19/114, ctest 19/19 @ 397.83 s, GATE diff 0; README + project_status + handoff resynced; stale K3b handoff item corrected (landed W19-era as 79547e2). Docs-only: no src/, no tools/, no coverage_areas.txt rows, no gate inputs.
+------------------------------------------------------------
+
+(1) VERIFICATION PASS AT f0fd303 (all freshly measured this session,
+independent of the wave authors' runs): full incremental build exit 0;
+ctest 19/19 @ 397.83 s; GATE (golden_primitives rebuilt at HEAD, UTF-8-no-
+BOM procedure): out.txt 885,347 B / 427 lines, Compare-Object diff 0;
+tools/coverage.ps1 exit 0: TOTAL 113,328/149,812 = 75.6%, areas file
+95,059 B sha256:3DC2299402BB85BF (unchanged since the W27 close - A2 S1
+correctly uncharged until the W29 close), WIRED SHARE 45.1% (51,150/
+113,328), INDEPENDENCE 19 of 114, reconciliation 149,812 + 7,906 =
+157,718. No artifact/gate-input churn across the integrated window (git
+diff c4cc407..f0fd303: no .obu, no expected_primitives, no goldens/
+paths). Chain audit against the corrected baseline: 99,922 + 13,389 (W28,
+c189b83) + 17 (W26, aea8eb0) + 0 (W27, 138ddbd) = 113,328 - every
+wave-close TOTAL reproduces; the stale-baseline failure mode registered in
+the erratum above did NOT recur. Register-order check: the Post-W25
+ERRATUM entry survived the W28 cherry-pick integration intact at its
+position (the EOF-collision warning resolved cleanly).
+
+(2) STALE ITEM CORRECTED - K3b: handoff section 7 listed K3b
+(initial_rc_process.c dctor free body) as "NOT yet committed". Git history
+shows it landed W19-era: 79547e2 "W19/A9-K3b: initial-RC context dctor
+dispatch free + observability" (K3a preceding at 1e43eef);
+src/l15_rc/rc_kernel.{h,cpp} present. Verified from git log --all
+2026-12-09; nothing to land; the handoff is corrected in its STATUS
+UPDATE 2.
+
+(3) DOCS RESYNCED BY THIS COMMIT (docs-only): README.md progress block
+63.4% -> 75.6% with the dual-denominator disclosure (ruler rule: report
+BOTH numbers); docs/project_status.md headline + WIRED SHARE 45.1% +
+milestone bullets refreshed and the Phase-1-complete / W29-A2-in-progress
+sentences added; docs/campaign_handoff_2026-12-09.md gained STATUS UPDATE
+2 (Phase-1 closes in integration order - W28 landed ahead of W26, W27
+zero-commit; ruler 9127cbf tools/coverage.ps1-only; rulings d1981a3
+closing the section-7 ruling item; K3b correction; W29/A2 state S1 landed
++ S2-S7 pending + author paused at a green checkpoint; fresh-instrument
+block; next-close baseline).
+
+(4) BASELINE STATEMENT FOR FUTURE CLOSES: covered 113,328; denominator
+149,812 (post-ruler); report BOTH numbers per the ruler rule (the
+pre-ruler-surface equivalent of the current covered total reads 71.9%).
+Copy the TOTAL from the tool's stdout at the close; never sum from the
+previous entry (erratum lesson). +1.0 point = 1,498 reference lines on the
+post-ruler scale (was 1,577).
+
+(5) OPEN ITEMS UNCHANGED: the TXFM_PARTITION_CONTEXTS inconsistency
+(registered in the erratum entry above; rate_est.h:218 vs cdfavg.h:65 vs
+rdo_shims.h:234 vs definitions.h:1353) remains open, owner review pending,
+any fix a dedicated TDD slice; W29/A2 S2-S7 + the wave close pending; the
+A5 Tier-2 cluster stays name-parked per the ruling above; A11 remains
+adjudicated-closed.
