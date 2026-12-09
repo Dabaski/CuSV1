@@ -274,7 +274,7 @@ struct MbModeInfo {
     int partition;
 };
 
-// MacroBlockD (coding_unit.h:61-90 window): every field a ported span reads.
+// MacroBlockD (coding_unit.h:61-106 window): every field a ported span reads.
 struct MacroBlockD {
     TileInfo tile;
     MbModeInfo** mi;
@@ -292,6 +292,14 @@ struct MacroBlockD {
     std::int32_t mb_to_bottom_edge;
     std::int32_t mb_to_left_edge;
     std::int32_t mb_to_right_edge;
+    // S2 (W24): the init_xd window (coding_unit.h:89-90/:103-106) - the
+    // neighbor mbmi pointers + the chroma availability flags init_xd writes.
+    std::int8_t chroma_up_available;   // coding_unit.h:89
+    std::int8_t chroma_left_available;  // coding_unit.h:90
+    MbModeInfo* above_mbmi;            // coding_unit.h:103
+    MbModeInfo* left_mbmi;             // coding_unit.h:104
+    MbModeInfo* chroma_above_mbmi;     // coding_unit.h:105
+    MbModeInfo* chroma_left_mbmi;      // coding_unit.h:106
     std::uint8_t ref_mv_count[kModeCtxRefFrames];  // coding_unit.h:85
 };
 
@@ -348,6 +356,35 @@ struct MvRefSetup {
     OrderHintInfo orderHintInfo;
 };
 
+// S2 (W24): the init_xd walls, flattened (the AMVP1 carrier precedent).
+// XdInitCtx = the ModeDecisionContext window init_xd reads (adaptive_mv_pred
+// .c:1039-1045/:1095-1122: the tile, the block origin + geometry, the two
+// control flags and the partition shape - nothing else from ctx).
+struct XdInitCtx {
+    const TileInfo* tile;  // ctx->sb_ptr->tile_info
+    std::int32_t blk_org_x;  // ctx->blk_org_x (md_process.h:992, pixels)
+    std::int32_t blk_org_y;  // ctx->blk_org_y (pixels)
+    int bsize;               // ctx->blk_geom->bsize (BlockSize index)
+    std::int32_t bwidth;     // ctx->blk_geom->bwidth (pixels)
+    std::int32_t bheight;    // ctx->blk_geom->bheight (pixels)
+    std::uint8_t skip_intra;  // ctx->skip_intra
+    std::uint8_t inter_intra_comp_ctrls_enabled;  // ctx->inter_intra_comp_ctrls.enabled
+    int shape;  // ctx->shape (the kFromShapeToPart index)
+};
+
+// MiGrid = the PictureControlSet mi-grid window (pcs.h:304-311), the mi-grid
+// flat carrier. init_xd's only pcs reads are mi_stride + the two disallow
+// flags; the grid write (mi_grid_base[offset] = mip + mip_offset) goes through
+// the caller-owned pointers - the grid belongs to the PCS/MD framework, the
+// port writes through, it does not own (the named park at :37-40 resolved).
+struct MiGrid {
+    MbModeInfo** mi_grid_base;  // pcs.h:304
+    MbModeInfo* mip;            // pcs.h:305
+    std::int32_t mi_stride;     // pcs.h:307
+    std::uint8_t disallow_4x4_all_frames;  // pcs.h:310
+    std::uint8_t disallow_8x8_all_frames;  // pcs.h:311
+};
+
 // ---------------------------------------------------------------------------
 // Lookup tables (exported as data; the full 22-row domain is enumerable)
 // ---------------------------------------------------------------------------
@@ -362,6 +399,10 @@ extern const std::uint8_t kMiSizeHigh[BLOCK_SIZES_ALL];
 
 // inter_prediction.c:32-34.
 extern const int kDivMult[32];
+
+// common_utils.c:272-282 from_shape_to_part, the port's PartitionType enum
+// values in the reference's shape-index order (S2, W24).
+extern const PartitionType kFromShapeToPart[EXT_PARTITION_TYPES];
 
 // ---------------------------------------------------------------------------
 // MV primitives
@@ -569,6 +610,17 @@ int checkSbBorder(int miRow, int miCol, int rowOffset, int colOffset);
 
 // adaptive_mv_pred.c:1908-2000.
 int isDvValid(Mv dv, const MacroBlockD& xd, int miRow, int miCol, int bsize, int mibSizeLog2);
+
+// ---------------------------------------------------------------------------
+// S2 (W24): the xd initialization
+// ---------------------------------------------------------------------------
+
+// adaptive_mv_pred.c:1038-1123 svt_aom_init_xd, verbatim (the walls threaded:
+// ctx flattened to XdInitCtx, the mi-grid to the MiGrid carrier, xd as the
+// MacroBlockD carrier, cm as the Av1Common carrier). The mi-grid write goes
+// through the caller-owned mi_grid_base/mip pointers - the port writes through
+// the grid, it does not own it (the named park at :37-40 resolved).
+void initXd(const XdInitCtx& ctx, const MiGrid& grid, const Av1Common& cm, MacroBlockD* xd);
 
 }  // namespace amvp
 }  // namespace motion

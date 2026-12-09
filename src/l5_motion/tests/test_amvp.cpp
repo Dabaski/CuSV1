@@ -1415,3 +1415,319 @@ TEST_CASE("checkSbBorder rejects offsets outside the SB") {
     CHECK(checkSbBorder(1, 1, 2, 2) == 1);
     CHECK(checkSbBorder(0, 0, 0, 0) == 1);
 }
+
+// ---------------------------------------------------------------------------
+// S2 (W24): init_xd (adaptive_mv_pred.c:1038-1123) - the xd initialization.
+// RED = LNK2019 on initXd / kFromShapeToPart (the amvp.h declarations landed,
+// the amvp.cpp definitions have not). The Grid16 fixture's stride 16 keeps
+// every neighbor offset the reference computes (above/left/chroma_above/
+// chroma_left at xd.mi[-k], :1093-1120) in range for an interior block; a
+// stride-4 grid would read grid[-3] for a (1,1) block.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("kFromShapeToPart pins the reference shape-index to partition table") {
+    // common_utils.c:272-282, all EXT_PARTITION_TYPES (10) entries, the port's
+    // PartitionType enum values in the reference's shape-index order.
+    CHECK(kFromShapeToPart[0] == PARTITION_NONE);
+    CHECK(kFromShapeToPart[1] == PARTITION_HORZ);
+    CHECK(kFromShapeToPart[2] == PARTITION_VERT);
+    CHECK(kFromShapeToPart[3] == PARTITION_HORZ_4);
+    CHECK(kFromShapeToPart[4] == PARTITION_VERT_4);
+    CHECK(kFromShapeToPart[5] == PARTITION_HORZ_A);
+    CHECK(kFromShapeToPart[6] == PARTITION_HORZ_B);
+    CHECK(kFromShapeToPart[7] == PARTITION_VERT_A);
+    CHECK(kFromShapeToPart[8] == PARTITION_VERT_B);
+    CHECK(kFromShapeToPart[9] == PARTITION_SPLIT);
+}
+
+TEST_CASE("initXd initializes an interior 8x8 block end to end") {
+    // adaptive_mv_pred.c:1038-1123, the (3,3) 8x8 block of a 16x16-mi grid.
+    Grid16 g;
+    Av1Common cm = g.cm();  // mi_rows = mi_cols = 16, mi_stride = 16
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    XdInitCtx ctx{};
+    ctx.tile = &tile;
+    ctx.blk_org_x = 12;  // mi_col 3 (12 px >> 2)
+    ctx.blk_org_y = 12;  // mi_row 3
+    ctx.bsize = BLOCK_8X8;
+    ctx.bwidth = 8;
+    ctx.bheight = 8;
+    ctx.skip_intra = 0;
+    ctx.inter_intra_comp_ctrls_enabled = 0;
+    ctx.shape = 0;  // PART_N
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    MacroBlockD xd{};
+    // Pre-set the target cell's partition so the :1122 write is discriminating.
+    g.cells[51].partition = PARTITION_HORZ;
+
+    initXd(ctx, grid, cm, &xd);
+
+    // Geometry (:1049-1050, :1061-1062).
+    CHECK(xd.n4_w == 2);
+    CHECK(xd.n4_h == 2);
+    CHECK(xd.n8_w == 2);
+    CHECK(xd.n8_h == 2);
+    CHECK(xd.mi_row == 3);
+    CHECK(xd.mi_col == 3);
+    // Edges (:1054-1057), GET_MV_SUBPEL(x) = x * 8 (mv.h:58).
+    CHECK(xd.mb_to_top_edge == -96);      // -(3 * 4 * 8)
+    CHECK(xd.mb_to_bottom_edge == 352);   // ((16 - 2 - 3) * 4) * 8
+    CHECK(xd.mb_to_left_edge == -96);
+    CHECK(xd.mb_to_right_edge == 352);    // ((16 - 2 - 3) * 4) * 8
+    // Availability (:1058-1059).
+    CHECK(xd.up_available == 1);
+    CHECK(xd.left_available == 1);
+    // is_sec_rect (:1063-1077): n8_w == n8_h -> neither branch -> 0.
+    CHECK(xd.is_sec_rect == 0);
+    // Tile copy (:1079-1082).
+    CHECK(xd.tile.mi_col_start == 0);
+    CHECK(xd.tile.mi_col_end == 16);
+    CHECK(xd.tile.mi_row_start == 0);
+    CHECK(xd.tile.mi_row_end == 16);
+    // mi-grid write (:1084-1091): offset = 3 * 16 + 3 = 51, mip_offset = 51.
+    CHECK(xd.mi_stride == 16);
+    CHECK(xd.mi == &g.grid[51]);
+    CHECK(g.grid[51] == &g.cells[51]);
+    // Neighbor mbmi (:1093-1094).
+    CHECK(xd.above_mbmi == &g.cells[51 - 16]);
+    CHECK(xd.left_mbmi == &g.cells[51 - 1]);
+    // Chroma branch (:1095-1121): skip_intra = 0 -> !skip_intra taken.
+    // bh = 2 not < 2 -> chroma_up_available = up_available = 1; bw = 2 likewise.
+    CHECK(xd.chroma_up_available == 1);
+    CHECK(xd.chroma_left_available == 1);
+    // chroma_ref = ((3 & 1) || !(2 & 1)) && ((3 & 1) || !(2 & 1)) = 1.
+    // base_mbmi_offset = -(3 & 1) * 16 - (3 & 1) = -17 (:1108).
+    CHECK(xd.chroma_above_mbmi == &g.cells[51 - 17 - 16 + 1]);  // xd.mi[-32]
+    CHECK(xd.chroma_left_mbmi == &g.cells[51 - 17 + 16 - 1]);   // xd.mi[-2]
+    // Partition (:1122): kFromShapeToPart[0] = PARTITION_NONE overwrites HORZ.
+    CHECK(xd.mi[0]->partition == PARTITION_NONE);
+}
+
+TEST_CASE("initXd is_sec_rect enumerates the w<h / w>h / w==h branches over the 22 sizes") {
+    // adaptive_mv_pred.c:1063-1077 at the canonical interior position mi (4,4):
+    //   w < h: is_sec_rect = ((mi_col + n8_w) & (n8_h - 1)) == 0;
+    //   w > h: is_sec_rect = (mi_row & (n8_w - 1)) != 0;
+    //   w == h: 0.
+    // The expected column is hand-computed from the reference formulae at this
+    // position: BLOCK_16X32 is the only w<h size that fires ((4+4)&7 = 0), and
+    // of the w>h sizes the bw >= 8 ones fire (4 & (bw-1) = 4 != 0 at mi_row 4)
+    // while the bw <= 4 ones read 0 (4 & 1 = 4 & 3 = 0). The mix of 0s and 1s
+    // makes the column discriminating against both branch directions.
+    Grid16 g;
+    Av1Common cm = g.cm();
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+
+    struct Row {
+        int bsize;
+        int bw;
+        int bh;
+        int secRect;
+    };
+    // kMiSizeWide/High (common_utils.c:292-293) + the hand-computed is_sec_rect.
+    static const Row kRows[22] = {
+        {BLOCK_4X4, 1, 1, 0},      {BLOCK_4X8, 1, 2, 0},      {BLOCK_8X4, 2, 1, 0},
+        {BLOCK_8X8, 2, 2, 0},      {BLOCK_8X16, 2, 4, 0},     {BLOCK_16X8, 4, 2, 0},
+        {BLOCK_16X16, 4, 4, 0},    {BLOCK_16X32, 4, 8, 1},    {BLOCK_32X16, 8, 4, 1},
+        {BLOCK_32X32, 8, 8, 0},    {BLOCK_32X64, 8, 16, 0},   {BLOCK_64X32, 16, 8, 1},
+        {BLOCK_64X64, 16, 16, 0},  {BLOCK_64X128, 16, 32, 0}, {BLOCK_128X64, 32, 16, 1},
+        {BLOCK_128X128, 32, 32, 0}, {BLOCK_4X16, 1, 4, 0},    {BLOCK_16X4, 4, 1, 0},
+        {BLOCK_8X32, 2, 8, 0},     {BLOCK_32X8, 8, 2, 1},     {BLOCK_16X64, 4, 16, 0},
+        {BLOCK_64X16, 16, 4, 1},
+    };
+    for (const Row& r : kRows) {
+        XdInitCtx ctx{};
+        ctx.tile = &tile;
+        ctx.blk_org_x = 4 * 4;  // mi_col 4
+        ctx.blk_org_y = 4 * 4;  // mi_row 4
+        ctx.bsize = r.bsize;
+        ctx.bwidth = r.bw * 4;
+        ctx.bheight = r.bh * 4;
+        ctx.skip_intra = 0;
+        ctx.inter_intra_comp_ctrls_enabled = 0;
+        ctx.shape = 0;
+        MacroBlockD xd{};
+        initXd(ctx, grid, cm, &xd);
+        INFO("bsize ", r.bsize);
+        CHECK(xd.n8_w == r.bw);
+        CHECK(xd.n8_h == r.bh);
+        CHECK(xd.is_sec_rect == r.secRect);
+    }
+}
+
+TEST_CASE("initXd clears the neighbor pointers at the tile top-left edge") {
+    // adaptive_mv_pred.c:1058-1059/:1093-1120 at mi (0,0): up/left_available
+    // are 0, so above/left/chroma_above/chroma_left_mbmi stay NULL and the
+    // chroma availability flags follow (bh = 2 not < 2 -> up_available = 0).
+    Grid16 g;
+    Av1Common cm = g.cm();
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    XdInitCtx ctx{};
+    ctx.tile = &tile;
+    ctx.blk_org_x = 0;
+    ctx.blk_org_y = 0;
+    ctx.bsize = BLOCK_8X8;
+    ctx.bwidth = 8;
+    ctx.bheight = 8;
+    ctx.skip_intra = 0;
+    ctx.inter_intra_comp_ctrls_enabled = 0;
+    ctx.shape = 0;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    MacroBlockD xd{};
+
+    initXd(ctx, grid, cm, &xd);
+
+    CHECK(xd.up_available == 0);
+    CHECK(xd.left_available == 0);
+    CHECK(xd.above_mbmi == nullptr);
+    CHECK(xd.left_mbmi == nullptr);
+    CHECK(xd.chroma_up_available == 0);
+    CHECK(xd.chroma_left_available == 0);
+    CHECK(xd.chroma_above_mbmi == nullptr);
+    CHECK(xd.chroma_left_mbmi == nullptr);
+    // Edges at the origin (:1054-1057): top/left are 0, bottom/right reach the
+    // block's far edge ((16 - 2) * 4 * 8 = 448).
+    CHECK(xd.mb_to_top_edge == 0);
+    CHECK(xd.mb_to_left_edge == 0);
+    CHECK(xd.mb_to_bottom_edge == 448);
+    CHECK(xd.mb_to_right_edge == 448);
+}
+
+TEST_CASE("initXd skips the chroma branch when skip_intra is set without inter-intra comp") {
+    // adaptive_mv_pred.c:1095: the branch is !ctx->skip_intra ||
+    // ctx->inter_intra_comp_ctrls.enabled. skip_intra = 1, inter-intra = 0 ->
+    // the chroma fields are never written (the zero-initialized carrier keeps
+    // NULL), while the luma neighbors still initialize.
+    Grid16 g;
+    Av1Common cm = g.cm();
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    XdInitCtx ctx{};
+    ctx.tile = &tile;
+    ctx.blk_org_x = 12;
+    ctx.blk_org_y = 12;
+    ctx.bsize = BLOCK_8X8;
+    ctx.bwidth = 8;
+    ctx.bheight = 8;
+    ctx.skip_intra = 1;
+    ctx.inter_intra_comp_ctrls_enabled = 0;
+    ctx.shape = 0;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    MacroBlockD xd{};
+
+    initXd(ctx, grid, cm, &xd);
+
+    CHECK(xd.above_mbmi == &g.cells[35]);  // luma neighbors still initialize
+    CHECK(xd.left_mbmi == &g.cells[50]);
+    CHECK(xd.chroma_up_available == 0);
+    CHECK(xd.chroma_left_available == 0);
+    CHECK(xd.chroma_above_mbmi == nullptr);
+    CHECK(xd.chroma_left_mbmi == nullptr);
+}
+
+TEST_CASE("initXd runs the chroma branch when inter-intra comp is enabled despite skip_intra") {
+    // adaptive_mv_pred.c:1095: skip_intra = 1 BUT inter_intra_comp_ctrls.
+    // enabled = 1 -> the branch is still taken (the || rhs).
+    Grid16 g;
+    Av1Common cm = g.cm();
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    XdInitCtx ctx{};
+    ctx.tile = &tile;
+    ctx.blk_org_x = 12;
+    ctx.blk_org_y = 12;
+    ctx.bsize = BLOCK_8X8;
+    ctx.bwidth = 8;
+    ctx.bheight = 8;
+    ctx.skip_intra = 1;
+    ctx.inter_intra_comp_ctrls_enabled = 1;
+    ctx.shape = 0;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    MacroBlockD xd{};
+
+    initXd(ctx, grid, cm, &xd);
+
+    CHECK(xd.chroma_up_available == 1);
+    CHECK(xd.chroma_left_available == 1);
+    CHECK(xd.chroma_above_mbmi == &g.cells[51 - 17 - 16 + 1]);
+    CHECK(xd.chroma_left_mbmi == &g.cells[51 - 17 + 16 - 1]);
+}
+
+TEST_CASE("initXd shifts the mip offset when 4x4 is disallowed") {
+    // adaptive_mv_pred.c:1086-1090: mip_offset = (mi_row >> (d4+d8)) *
+    // (mi_stride >> (d4+d8)) + (mi_col >> (d4+d8)). With disallow_4x4 = 1 the
+    // shift is 1: at mi (3,3), stride 16, mip_offset = 1 * 8 + 1 = 9, while
+    // the grid offset stays 51.
+    Grid16 g;
+    Av1Common cm = g.cm();
+    TileInfo tile{};
+    tile.mi_row_start = 0;
+    tile.mi_row_end = 16;
+    tile.mi_col_start = 0;
+    tile.mi_col_end = 16;
+    XdInitCtx ctx{};
+    ctx.tile = &tile;
+    ctx.blk_org_x = 12;
+    ctx.blk_org_y = 12;
+    ctx.bsize = BLOCK_8X8;
+    ctx.bwidth = 8;
+    ctx.bheight = 8;
+    ctx.skip_intra = 0;
+    ctx.inter_intra_comp_ctrls_enabled = 0;
+    ctx.shape = 0;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+    grid.disallow_4x4_all_frames = 1;
+    grid.disallow_8x8_all_frames = 0;
+    MacroBlockD xd{};
+
+    initXd(ctx, grid, cm, &xd);
+
+    CHECK(xd.mi == &g.grid[51]);
+    CHECK(g.grid[51] == &g.cells[9]);  // mip_offset 9, not 51
+}

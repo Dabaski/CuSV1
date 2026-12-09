@@ -20,6 +20,15 @@ const int kDivMult[32] = {0,    16384, 8192, 5461, 4096, 3276, 2730, 2340, 2048,
                           1489, 1365,  1260, 1170, 1092, 1024, 963,  910,  862,  819,  780,
                           744,  712,   682,  655,  630,  606,  585,  564,  546,  528};
 
+// common_utils.c:272-282 from_shape_to_part (S2, W24): the port's PartitionType
+// enum values in the reference's shape-index order. The reference's enum has
+// PARTITION_SPLIT before the _A/_B/_4 members; the port's amvp.h enum carries
+// the same ten names, so the mapping (shape index -> partition kind) is 1:1.
+const PartitionType kFromShapeToPart[EXT_PARTITION_TYPES] = {
+    PARTITION_NONE, PARTITION_HORZ,  PARTITION_VERT, PARTITION_HORZ_4,
+    PARTITION_VERT_4, PARTITION_HORZ_A, PARTITION_HORZ_B, PARTITION_VERT_A,
+    PARTITION_VERT_B, PARTITION_SPLIT};
+
 // --- MV primitives ---------------------------------------------------------
 // common_utils.h clamp (the reference's helper; the port keeps it local to the
 // translation unit).
@@ -1704,6 +1713,100 @@ int isDvValid(Mv dv, const MacroBlockD& xd, int mi_row, int mi_col, int bsize, i
     }
 
     return 1;
+}
+
+// --- S2 (W24): the xd initialization ---------------------------------------
+// adaptive_mv_pred.c:1038-1123 svt_aom_init_xd, verbatim (the walls threaded:
+// ctx flattened to XdInitCtx, the mi-grid to the MiGrid carrier, xd as the
+// MacroBlockD carrier, cm as the Av1Common carrier). GET_MV_SUBPEL(x) = x * 8
+// (mv.h:58); MI_SIZE_LOG2 = 2 (kMiSizeLog2); MI_SIZE = 4 (kMiSize). The mi-grid
+// write goes through the caller-owned mi_grid_base/mip pointers (:1090) - the
+// port writes through the grid, it does not own it.
+void initXd(const XdInitCtx& ctx, const MiGrid& grid, const Av1Common& cm, MacroBlockD* xd) {
+    const TileInfo* tile = ctx.tile;
+
+    std::int32_t mi_row = ctx.blk_org_y >> kMiSizeLog2;
+    std::int32_t mi_col = ctx.blk_org_x >> kMiSizeLog2;
+    std::int32_t bw     = kMiSizeWide[ctx.bsize];
+    std::int32_t bh     = kMiSizeHigh[ctx.bsize];
+
+    xd->n4_w = ctx.bwidth >> kMiSizeLog2;
+    xd->n4_h = ctx.bheight >> kMiSizeLog2;
+
+    xd->mi_row            = mi_row;
+    xd->mi_col            = mi_col;
+    xd->mb_to_top_edge    = -((mi_row * kMiSize) * 8);
+    xd->mb_to_bottom_edge = ((cm.mi_rows - bh - mi_row) * kMiSize) * 8;
+    xd->mb_to_left_edge   = -((mi_col * kMiSize) * 8);
+    xd->mb_to_right_edge  = ((cm.mi_cols - bw - mi_col) * kMiSize) * 8;
+    xd->up_available      = (mi_row > tile->mi_row_start);
+    xd->left_available    = (mi_col > tile->mi_col_start);
+
+    xd->n8_h        = bh;
+    xd->n8_w        = bw;
+    xd->is_sec_rect = 0;
+    if (xd->n8_w < xd->n8_h) {
+        // Only mark is_sec_rect as 1 for the last block.
+        // For PARTITION_VERT_4, it would be (0, 0, 0, 1);
+        // For other partitions, it would be (0, 1).
+        if (!((mi_col + xd->n8_w) & (xd->n8_h - 1))) {
+            xd->is_sec_rect = 1;
+        }
+    }
+
+    if (xd->n8_w > xd->n8_h) {
+        if (mi_row & (xd->n8_w - 1)) {
+            xd->is_sec_rect = 1;
+        }
+    }
+
+    xd->tile.mi_col_start = tile->mi_col_start;
+    xd->tile.mi_col_end   = tile->mi_col_end;
+    xd->tile.mi_row_start = tile->mi_row_start;
+    xd->tile.mi_row_end   = tile->mi_row_end;
+
+    xd->mi_stride = grid.mi_stride;
+    const std::int32_t offset = mi_row * xd->mi_stride + mi_col;
+    // mip offset may be different from grid offset when 4x4 blocks are disallowed
+    const std::int32_t mip_offset = (mi_row >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) *
+            (xd->mi_stride >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) +
+        (mi_col >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames));
+    grid.mi_grid_base[offset] = grid.mip + mip_offset;
+    xd->mi                    = grid.mi_grid_base + offset;
+
+    xd->above_mbmi = (xd->up_available) ? xd->mi[-(xd->mi_stride)] : nullptr;
+    xd->left_mbmi  = (xd->left_available) ? xd->mi[-1] : nullptr;
+    if (!ctx.skip_intra || ctx.inter_intra_comp_ctrls_enabled) {
+        const std::uint8_t ss_x = 1, ss_y = 1;
+        // Named deviation: the reference assigns the int comparison / int32
+        // up_available straight into the int8_t chroma flags (coding_unit.h:89-
+        // 90); the port's warning-as-error build needs the explicit cast.
+        xd->chroma_up_available   = static_cast<std::int8_t>(
+            bh < 2 /*mi_size_wide[BLOCK_8X8]*/ ? (mi_row - 1) > xd->tile.mi_row_start : xd->up_available);
+        xd->chroma_left_available = static_cast<std::int8_t>(
+            bw < 2 /*mi_size_high[BLOCK_8X8]*/ ? (mi_col - 1) > xd->tile.mi_col_start : xd->left_available);
+
+        const int chroma_ref = ((mi_row & 0x01) || !(bh & 0x01)) && ((mi_col & 0x01) || !(bw & 0x01));
+
+        // To help calculate the "above" and "left" chroma blocks, note that the
+        // current block may cover multiple luma blocks (eg, if partitioned into
+        // 4x4 luma blocks).
+        // First, find the top-left-most luma block covered by this chroma block
+        std::int32_t base_mbmi_offset = -(mi_row & ss_y) * xd->mi_stride - (mi_col & ss_x);
+
+        // Then, we consider the luma region covered by the left or above 4x4 chroma
+        // prediction. We want to point to the chroma reference block in that
+        // region, which is the bottom-right-most mi unit.
+        // This leads to the following offsets:
+        xd->chroma_above_mbmi = (xd->chroma_up_available && chroma_ref)
+            ? xd->mi[base_mbmi_offset - xd->mi_stride + ss_x]
+            : nullptr;
+
+        xd->chroma_left_mbmi = (xd->chroma_left_available && chroma_ref)
+            ? xd->mi[base_mbmi_offset + ss_y * xd->mi_stride - 1]
+            : nullptr;
+    }
+    xd->mi[0]->partition = kFromShapeToPart[ctx.shape];
 }
 
 }  // namespace amvp
