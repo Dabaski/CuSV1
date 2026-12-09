@@ -3318,3 +3318,46 @@ TEST_CASE("hbd smooth builder fills the four-tap blend") {
     }
 }
 
+// A2 (S5b): the highbd SMOOTH_V_PRED fill. Reference: the non-directional
+// path (enc_intra_prediction.c:428-430) -> svt_aom_pred_high[SMOOTH_V_PRED]
+// -> highbd_smooth_v_predictor (intra_prediction.c:1288-1310): two-tap blend
+// of {above[c], belowPred = left[bh-1]} with weights {sm_w[r], 256 - sm_w[r]}
+// where sm_w = sm_weight_arrays + bh (the bs=8 block {255,197,146,105,73,50,
+// 37,32} at indices 8-15), log2_scale = 8 (:1294), result = divide_round(sum,
+// 8) = (sum + 128) >> 8 (:1307), uint16, no clip. The 4x8 subcase pins the
+// bs=8 height block at bh=8 (the 4x4 case only reaches indices 4-7).
+// Hand-verified samples: 4x4 (2,0): 85*100 + 171*200 = 42700 -> (42700+128)>>8
+// = 167; 4x8 (1,1): 197*200 + 59*420 = 64180 -> (64180+128)>>8 = 251.
+TEST_CASE("hbd smooth v builder weights the vertical trend") {
+    intra::NeighborContext ctx;
+    // (a) 4x4, both neighbours
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[4] = {50, 100, 150, 200};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_V_PRED, 0, 4, 4, 0, above, 4, 0, left, 4, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[16] = {100, 200, 300, 399, 142, 200, 258, 316,
+                                            167, 200, 233, 266, 175, 200, 225, 250};
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+    // (b) 4x8 non-square: belowPred = left[7] = 420, height weights from the
+    // bs=8 block.
+    {
+        std::uint16_t dst[32] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[8] = {50, 100, 150, 200, 250, 300, 350, 420};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_V_PRED, 0, 4, 8, 0, above, 4, 0, left, 8, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[32] = {101, 201, 300, 400, 174, 251, 328, 405,
+                                            238, 295, 352, 409, 289, 330, 371, 412,
+                                            329, 357, 386, 414, 358, 377, 397, 416,
+                                            374, 388, 403, 417, 380, 393, 405, 418};
+        for (int i = 0; i < 32; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+}
+

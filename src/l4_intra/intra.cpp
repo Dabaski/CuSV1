@@ -647,6 +647,32 @@ void hbdSmoothPredict(std::uint16_t* dst, int stride, int bw, int bh, const std:
     }
 }
 
+// highbd_smooth_v_predictor (intra_prediction.c:1288-1310), the hbd twin of
+// smoothVPredict above: uint16 pixels, the same smWeightArrays +bh offset,
+// scale = 1 << 8 = 256, log2_scale = 8, divide_round -> (sum + 128) >> 8
+// (:1307), cast to uint16 with no clip. Named deviations: the reference takes
+// bd and drops it ((void)bd at :1289), this port omits the unused parameter;
+// the assert-only sm_weights_sanity_checks (:1296) are dropped, same as the
+// landed 8-bit twin. (A2 S5b.)
+void hbdSmoothVPredict(std::uint16_t* dst, int stride, int bw, int bh, const std::uint16_t* above,
+                       const std::uint16_t* left) {
+    const std::uint16_t belowPred = left[bh - 1];
+    const std::uint8_t* const smWeights = smWeightArrays + bh;
+    const int  log2Scale = 8;
+    const int scale     = (1 << 8);
+    for (int r = 0; r < bh; ++r, dst += stride) {
+        for (int c = 0; c < bw; ++c) {
+            const std::uint16_t pixels[]  = {above[c], belowPred};
+            const std::uint8_t weights[] = {smWeights[r], (std::uint8_t)(scale - smWeights[r])};
+            int thisPred = 0;
+            for (int i = 0; i < 2; ++i) {
+                thisPred += weights[i] * pixels[i];
+            }
+            dst[c] = (std::uint16_t)roundPowerOfTwo(thisPred, log2Scale);
+        }
+    }
+}
+
 namespace {
 
 const int kNeedLeft       = 1 << 1;
@@ -1164,6 +1190,12 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         // via the non-directional fill (enc_intra_prediction.c:428-430); the hbd
         // twin of the lowbd dispatch above (:904-905).
         hbdSmoothPredict(dst, dstStride, txwpx, txhpx, aboveRow, leftCol);
+    } else if (mode == SMOOTH_V_PRED) {
+        // SMOOTH_V (A2 S5b): highbd_smooth_v_predictor
+        // (intra_prediction.c:1288-1310) via the non-directional fill
+        // (enc_intra_prediction.c:428-430); the hbd twin of the lowbd dispatch
+        // above (:906-907).
+        hbdSmoothVPredict(dst, dstStride, txwpx, txhpx, aboveRow, leftCol);
     }
 }
 
