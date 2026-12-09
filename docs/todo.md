@@ -4706,3 +4706,72 @@ the TOTAL from coverage.ps1 stdout, and syncs README/project_status/handoff.
 (4) STATE: this entry is docs-only; the S7 commit (b171b46) carries the src/
 + test changes with its own RED/GREEN/mutation evidence. No ratio, headline
 number, or GATE input moved by either commit.
+
+------------------------------------------------------------
+A11 register correction (2026-12-09): the W22 close's "fft pair (HOLD,
+278 nb)" park item is STALE - the FFT surface landed AND was charged
+2026-11-02..04 as AN12-AN14. K3b failure class: measured, not inferred.
+------------------------------------------------------------
+
+(1) FINDING + PROVENANCE. Found during the round-11 audit-first sweep
+(candidate areas re-checked against live src/ before launching a wave).
+The W22/A11 close entry's item (5) lists "the fft pair (HOLD, 278 nb)"
+among "THE REMAINING A11 SURFACE ... ALL NAMED-PARK ... No GO issued for
+any". The 278 is traceable EXACTLY to the W21-era static estimates:
+tools/gap_decomposition.txt:47 (A11 Codec/fft_common.h lines=806 gap=220)
++ :101 (A11 Codec/fft.c lines=212 gap=58) = 278. The W24 judge note
+already established that gap_decomposition's per-file numbers "are static
+estimates (established W21)" and "the writer's audit ... is the only valid
+per-file evidence"; the W22 list quoted the static gap without checking it
+against the AN-series charge history.
+
+(2) MEASURED EVIDENCE THE SURFACE IS LANDED AND CHARGED.
+  - AN12 (2026-11-02): analysis::fft1d2/4/8/16/32 + ifft1d2/4/8/16/32 =
+    the GEN_FFT_2..32 / GEN_IFFT_2..32 macro families, fft_common.h:113-414
+    (298 nb) + :416-823 (406 nb), "transcribed" per the landing entry at
+    todo.md:1141-1144 and the AGENTS.md layer-map history. CHARGE PROOF:
+    AGENTS.md records the printed percentage MOVING at AN12 ("14.2841%
+    (AN12) crossed 14.25") - a charged landing by definition.
+  - AN13: src/l9_analysis/fft2d.cpp header: "1:1 ports of the SVT-AV1 2D FFT
+    surface (fft.c): simple_transpose (:15-21), unpack_2d_output (:33-49),
+    svt_aom_fft_2d_gen (:51-64), svt_aom_ifft_2d_gen (:108-171) and the ten
+    per-size entry points (:88-106 fwd, :179-237 inv)" - composing the AN12
+    1D kernels, never re-implementing a butterfly.
+  - AN14: noise_util.c:20-121 + the OD_DIVU table ported; the NoiseTx fft/
+    ifft pointers wired to the landed analysis::fft2dN/ifft2dN (the AN14
+    comment at src/l9_analysis/analysis.h:976-995, grep-verified 2026-11-04);
+    the consumer wienerDenoise2d uses NoiseTx* tx_full/tx_chroma
+    (noise_model.cpp:1378-1379 region).
+  - TEST PINS (no-filler evidence): test_fft2d.cpp (dedicated), the
+    roundtrip property ifft2d(fft2d(f)) == n*n*f pinned at analysis.h:545,
+    test_noise_util.cpp, test_analysis_golden.cpp.
+  - BASELINE ARITHMETIC: the W22 close's own baseline story - "the A11
+    rationale ended at A11F" and 8,750 was the recorded value at the 2026-
+    11-14 close; AN12-AN14 landed 2026-11-02..04, inside the baseline. The
+    coverage map (todo.md:380-381) lists AN12/AN13/AN14 as charged roadmap
+    items.
+
+(3) IMPACT. The A11 fraction does NOT move on this correction: the surface
+is already counted in the baseline covered; re-charging it would double-
+count. What is corrected is the PARK LIST: the fft item is removed from
+"remaining named-park" (it was never remaining), and the W22 list's
+composition question is registered: whether the remaining true items
+(resize SR wiring; temporal ME step / init_temporal_filtering alloc /
+savedPic ctor walls / DEBUG_SCALING dead; pic_analysis ctx ctor-dtor + PA4
+kernel; GET_BLOCK_MEAN/GET_NOISE_VAR highbd instantiation remainders; small
+residuals) sum to the arithmetic 2,524 gap WITHOUT the stale 278 is a
+manifest-level reconciliation for the A11 pass - the close entry alone does
+not resolve it, and the gap_decomposition.txt rows for fft.c/fft_common.h
+remain stale static estimates (left as-is; tools/ untouched).
+
+(4) DISCIPLINE NOTE. Same failure class as K3b: "a claim about what a
+commit contains is a claim to be MEASURED, never inferred from which agent
+was working on what" - here inverted: a claim about what a WAVE left
+remaining, inferred from a static estimate instead of measured against the
+landing/charge history. The audit-first sweep that found it is the control
+that catches this class: re-check candidate surfaces against live src/ and
+the charge record before launching or closing.
+
+(5) STATE: docs-only; no src/, tools/, coverage_areas.txt, or GATE input
+touched; suite state unchanged from S7 verification (ctest 19/19 @
+383.99 s, GATE 885,347 B diff 0, l4 150/150 / 699).
