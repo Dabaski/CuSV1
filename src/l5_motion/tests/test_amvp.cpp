@@ -1904,3 +1904,160 @@ TEST_CASE("initWmSamples fills the cache for a single-ref warp candidate") {
         if (i != kLastFrame) CHECK(wm[i].num == 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// S4b (W24): warped_motion_parameters. RED = LNK2019 on warpedMotionParameters.
+// The deps selectSamples/findProjection live in l17_inter (not linkable from
+// l5), so per lead ruling 4(d) the tests use test-side oracles matching the
+// flat dispatch signatures. The oracles do NOT duplicate l17's projection math
+// (that stays in l17; the production adapter is the lead's integration
+// follow-up) - they only exercise the ported span's threading + band-gate
+// arithmetic.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Test-side oracles for the S4b dispatch params. Configured via statics, reset
+// per test. selectSamples returns g_selReturn (or len when 0); findProjection
+// writes the g_* quad into wm and returns g_projReturn.
+std::uint8_t g_selReturn = 0;
+bool g_projReturn = false;
+std::int16_t g_alpha = 0;
+std::int16_t g_beta = 0;
+std::int16_t g_gamma = 0;
+std::int16_t g_delta = 0;
+
+std::uint8_t oracleSelect(Mv, std::int32_t*, std::int32_t*, int len, BlockSize) {
+    return g_selReturn ? g_selReturn : static_cast<std::uint8_t>(len);
+}
+bool oracleProject(int, const std::int32_t*, const std::int32_t*, BlockSize, Mv, WarpedMotionParams* wm, int,
+                   int) {
+    wm->alpha = g_alpha;
+    wm->beta = g_beta;
+    wm->gamma = g_gamma;
+    wm->delta = g_delta;
+    return g_projReturn;
+}
+
+// A valid sample slot for the main path: `num` samples with distinct pts.
+WmSampleInfo makeSample(int num) {
+    WmSampleInfo s = {};
+    s.num = num;
+    for (int i = 0; i < num; ++i) {
+        s.pts[i] = 10 + i;
+        s.pts_inref[i] = 20 + i;
+    }
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("warpedMotionParameters early-returns on sub-8x8 geometry or zero samples") {
+    // adaptive_mv_pred.c:1789-1792 (*num_samples=0 + the bwidth/bheight<8 gate)
+    // and :1806-1808 (the nsamples==0 gate). Each returns apply_wm=false with
+    // *num_samples=0; no dispatch call is reachable.
+    const Mv mv = mvOf(2, 3);
+    MacroBlockD xd{};
+    WarpedMotionParams wm{};
+    WmSampleInfo slots[kRefFrames] = {};
+
+    // Gate 1: bwidth < 8.
+    slots[kLastFrame] = makeSample(2);
+    std::uint8_t numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 4, 8, kLastFrame, &wm, &numSamples, 3, 100, false,
+                                 oracleSelect, oracleProject) == false);
+    CHECK(numSamples == 0);
+
+    // Gate 2: bheight < 8.
+    slots[kLastFrame] = makeSample(2);
+    numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 4, kLastFrame, &wm, &numSamples, 3, 100, false,
+                                 oracleSelect, oracleProject) == false);
+    CHECK(numSamples == 0);
+
+    // Gate 3: nsamples == 0.
+    slots[kLastFrame] = makeSample(0);
+    numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, false,
+                                 oracleSelect, oracleProject) == false);
+    CHECK(numSamples == 0);
+}
+
+TEST_CASE("warpedMotionParameters threads select+project through the dispatch params") {
+    // adaptive_mv_pred.c:1809-1814. Sub A: nsamples==1 -> selectSamples NOT
+    // called, findProjection succeeds (g_projReturn=false) -> apply_wm=true,
+    // *num_samples=1. Sub B: nsamples=3 -> selectSamples called (g_selReturn=2)
+    // -> nsamples=2, findProjection succeeds -> apply_wm=true, *num_samples=2.
+    // Sub C: findProjection fails -> apply_wm=false (*num_samples still written
+    // at :1812, before the project call at :1814).
+    const Mv mv = mvOf(2, 3);
+    MacroBlockD xd{};
+    WarpedMotionParams wm{};
+    WmSampleInfo slots[kRefFrames] = {};
+
+    // Sub A: single sample, no select, project succeeds, shut_approx skips bands.
+    g_selReturn = 0;
+    g_projReturn = false;
+    slots[kLastFrame] = makeSample(1);
+    std::uint8_t numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, true,
+                                 oracleSelect, oracleProject) == true);
+    CHECK(numSamples == 1);
+
+    // Sub B: three samples, select compacts to two, project succeeds.
+    g_selReturn = 2;
+    g_projReturn = false;
+    slots[kLastFrame] = makeSample(3);
+    numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, true,
+                                 oracleSelect, oracleProject) == true);
+    CHECK(numSamples == 2);  // selectSamples returned 2
+
+    // Sub C: project fails -> apply_wm false.
+    g_selReturn = 0;
+    g_projReturn = true;
+    slots[kLastFrame] = makeSample(1);
+    numSamples = 0xFF;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, true,
+                                 oracleSelect, oracleProject) == false);
+    CHECK(numSamples == 1);
+}
+
+TEST_CASE("warpedMotionParameters applies the lower/upper band gates and shut_approx") {
+    // adaptive_mv_pred.c:1816-1825. The band logic runs only when apply_wm &&
+    // !shut_approx. Lower gate (:1817-1820): (|alpha|+|beta|)<lower &&
+    // (|gamma|+|delta|)<lower -> apply_wm=0. Upper gate (:1821-1824):
+    // (4|alpha|+7|beta|)>upper && (4|gamma|+4|delta|)>upper -> apply_wm=0.
+    // The third case (large params, no gate fires) is the discriminator: a
+    // zero-params or always-false implementation cannot pass it.
+    const Mv mv = mvOf(2, 3);
+    MacroBlockD xd{};
+    WmSampleInfo slots[kRefFrames] = {};
+    slots[kLastFrame] = makeSample(1);
+    g_projReturn = false;  // project succeeds -> apply_wm starts true
+    std::uint8_t numSamples = 0;
+
+    // Case 1 - lower gate fires: quad=1, lower=3 -> 2<3 && 2<3 -> 0. Upper must
+    // NOT fire: 4+7=11, 4+4=8, upper=100 -> false.
+    g_alpha = g_beta = g_gamma = g_delta = 1;
+    WarpedMotionParams wm{};
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, false,
+                                 oracleSelect, oracleProject) == false);
+
+    // Case 2 - upper gate fires: quad=10, upper=50 -> 110>50 && 80>50. Lower
+    // must NOT fire: 20<5 false.
+    g_alpha = g_beta = g_gamma = g_delta = 10;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 5, 50, false,
+                                 oracleSelect, oracleProject) == false);
+
+    // Case 3 - no gate fires (discriminator): quad=10, lower=3 (20<3 false),
+    // upper=1000 (110>1000 false) -> apply_wm stays true.
+    g_alpha = g_beta = g_gamma = g_delta = 10;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 1000, false,
+                                 oracleSelect, oracleProject) == true);
+
+    // Case 4 - shut_approx skips the bands: the quad=1/lower=3 params that fire
+    // the lower gate in case 1, but shut_approx=true -> apply_wm stays true.
+    g_alpha = g_beta = g_gamma = g_delta = 1;
+    CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, true,
+                                 oracleSelect, oracleProject) == true);
+}

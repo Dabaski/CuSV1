@@ -38,13 +38,7 @@
 //     segmentation (l7 entropy.cpp:1113/:1130) / palette mi-map mutation
 //     walls; l5 cannot link l7/l9 (grep-verified 2026-12-08).
 //   :1541-:1592 svt_aom_update_mi_map                 46 nb - same walls.
-//   :1776-:1827 svt_aom_warped_motion_parameters      47 nb - cross-layer wall:
-//     its deps svt_aom_select_samples + svt_find_projection ARE ported, but in
-//     l17_inter (warped_motion.cpp:446 selectSamples / :292 findProjection,
-//     grep-verified 2026-12-08 - the 2026-11-12 "NOT ported" was grep-limited
-//     to l5_motion and is corrected here); l5 cannot link l17, so they thread as
-//     caller-supplied dispatch params per the S1 pattern (S4 attempt).
-//   (= 122 nb parked.)
+//   (= 75 nb parked.)
 // RESOLVED in W24 (was AMVP1-parked, now landed):
 //   :1038-:1123 svt_aom_init_xd                       74 nb - S2 (W24), the
 //     MiGrid carrier: the port writes through the caller-owned grid, does not
@@ -54,7 +48,15 @@
 //   :1752-:1774 svt_aom_init_wm_samples               23 nb - S4a (W24), the
 //     WmSampleInfo carrier; every dep (av1FindSamples/av1SetRefFrame/
 //     isMotionVariationAllowedBsize/hasOverlappableCandidates) is in-layer.
-//   (= 140 nb landed; 1,523 + 140 = 1,663 nb ported; 1,663 + 122 = 1,785, the
+//   :1776-:1827 svt_aom_warped_motion_parameters      47 nb - S4b (W24), the
+//     dispatch-threaded seam: its deps svt_aom_select_samples + svt_find_projection
+//     are ported in l17_inter (warped_motion.cpp:446/:292) but l5 cannot link
+//     l17, so they thread as caller-supplied SelectSamplesFn/FindProjectionFn
+//     params (the S1/MeFnDispatch precedent). The production caller bridges the
+//     l5-typed dispatch to the l17_inter implementations via an adapter - named
+//     integration follow-up (lead-owned), NOT a W24 blocker; the l5 function is
+//     coverage-complete with the dispatch mechanism in place.
+//   (= 187 nb landed; 1,523 + 187 = 1,710 nb ported; 1,710 + 75 = 1,785, the
 //   AMVP1 accounted total; the file's true non-blank count is 1,807 - the 22 nb
 //   delta is the forward declarations :25-:28 + in-span non-blank outside the
 //   charged spans, reconciled with the lead 2026-12-08.)
@@ -319,12 +321,21 @@ struct Av1Common {
     std::int32_t mi_stride;
 };
 
-// WarpedMotionParams (definitions.h:1755-1760): wmtype + wmmat[6]; the
-// alpha/beta/gamma/delta/invalid tail is only read by the PARKED
-// warped_motion_parameters span.
+// WarpedMotionParams (definitions.h:1755-1760): wmtype + wmmat[6] + the int16
+// alpha/beta/gamma/delta quad the warped_motion_parameters band-gate logic reads
+// (:1817-1822; the l17 twin warped_motion.h:46-54 carries the same quad plus an
+// `invalid` byte that span alone consumes). AMVP1 carried only wmtype+wmmat (the
+// GM surface consumes those) while the span was parked; S4b appends the quad.
+// Append-only - the wmtype/wmmat offsets are unchanged, so the existing gm*
+// consumers are unaffected. `invalid` is NOT consumed here and stays out (the
+// carrier mirrors consumed fields only).
 struct WarpedMotionParams {
     TransformationType wmtype;
     std::int32_t wmmat[6];
+    std::int16_t alpha;
+    std::int16_t beta;
+    std::int16_t gamma;
+    std::int16_t delta;
 };
 
 // OrderHintInfo (av1_structs.h:79-96): the two fields get_relative_dist reads.
@@ -678,6 +689,34 @@ struct WmInitCtx {
 // landed in this layer - no cross-threading needed (the wm_sample_info wall
 // resolves; the park reason at :41-42 is repaired).
 void initWmSamples(const WmInitCtx& ctx, const Av1Common& cm, MacroBlockD& xd, WmSampleInfo* wm_sample_info);
+
+// ---------------------------------------------------------------------------
+// S4b (W24): warped_motion_parameters - the dispatch-threaded warped-motion seam
+// ---------------------------------------------------------------------------
+
+// The deps svt_aom_select_samples + svt_find_projection are ported in l17_inter
+// (warped_motion.cpp:446 selectSamples / :292 findProjection), but l5 cannot link
+// l17 (cross-layer wall), so they arrive as caller-supplied function pointers
+// (the S1/MeFnDispatch precedent). The dispatch types use the l5 carriers; the
+// l17 functions carry separate l17_inter types, so the production caller supplies
+// an adapter bridging them (the integration follow-up the lead owns - NOT a W24
+// blocker; the l5 function ports with l5-typed dispatch params and is
+// coverage-complete once landed).
+using SelectSamplesFn = std::uint8_t (*)(Mv, std::int32_t*, std::int32_t*, int, BlockSize);
+using FindProjectionFn = bool (*)(int, const std::int32_t*, const std::int32_t*, BlockSize, Mv,
+                                  WarpedMotionParams*, int, int);
+
+// adaptive_mv_pred.c:1776-1827 svt_aom_warped_motion_parameters, verbatim (the
+// walls threaded: ctx->wm_sample_info[ref_frame] -> the WmSampleInfo array +
+// refFrame index, ctx->blk_ptr->av1xd -> MacroBlockD, blk_geom -> flat
+// bsize/bwidth/bheight; select_samples/find_projection -> dispatch params). No
+// pcs/BlkStruct/ctx in any carrier. The reference's assert(ref_frame <
+// TOTAL_REFS_PER_FRAME) is a debug-only contract check; the port carries no live
+// asserts (the amvp.cpp convention), so it is a comment at the call site.
+bool warpedMotionParameters(const WmSampleInfo* wmSampleInfo, const MacroBlockD& xd, Mv mv, int bsize,
+                            int bwidth, int bheight, int refFrame, WarpedMotionParams* wmParams,
+                            std::uint8_t* numSamples, std::uint16_t lowerBandTh, std::uint16_t upperBandTh,
+                            bool shutApprox, SelectSamplesFn selectSamples, FindProjectionFn findProjection);
 
 }  // namespace amvp
 }  // namespace motion

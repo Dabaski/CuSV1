@@ -3,6 +3,7 @@
 #include "amvp.h"
 
 #include <cstdlib>
+#include <cstring>
 
 namespace motion {
 namespace amvp {
@@ -1888,6 +1889,58 @@ void initWmSamples(const WmInitCtx& ctx, const Av1Common& cm, MacroBlockD& xd, W
             wm_sample_info[i].num = 0;
         }
     }
+}
+
+// --- S4b (W24): warped_motion_parameters ------------------------------------
+// adaptive_mv_pred.c:1776-1827 svt_aom_warped_motion_parameters, verbatim (the
+// walls threaded: ctx->wm_sample_info[ref_frame] -> wmSampleInfo[refFrame],
+// ctx->blk_ptr->av1xd -> xd, blk_geom -> flat bsize/bwidth/bheight;
+// select_samples/find_projection -> dispatch params). The reference's
+// assert(ref_frame < TOTAL_REFS_PER_FRAME) is debug-only; the port carries no
+// live asserts (the amvp.cpp convention), so it is a comment below.
+bool warpedMotionParameters(const WmSampleInfo* wmSampleInfo, const MacroBlockD& xd, Mv mv, int bsize,
+                            int bwidth, int bheight, int refFrame, WarpedMotionParams* wmParams,
+                            std::uint8_t* numSamples, std::uint16_t lowerBandTh, std::uint16_t upperBandTh,
+                            bool shutApprox, SelectSamplesFn selectSamples, FindProjectionFn findProjection) {
+    const int mi_row = xd.mi_row;
+    const int mi_col = xd.mi_col;
+    bool apply_wm = false;
+    std::int32_t pts[kSamplesArraySize], pts_inref[kSamplesArraySize];
+
+    *numSamples = 0;
+    if (bwidth < 8 || bheight < 8) {
+        return apply_wm;
+    }
+
+    // assert(ref_frame < TOTAL_REFS_PER_FRAME)
+    // samples are precomputed in initWmSamples to avoid the av1_find_samples
+    // call for each search (the reference's comment at :1795-1802).
+    const WmSampleInfo& sample = wmSampleInfo[refFrame];
+    std::uint8_t nsamples = static_cast<std::uint8_t>(sample.num);
+    memcpy(pts, sample.pts, nsamples * sizeof(pts[0]) * 2);
+    memcpy(pts_inref, sample.pts_inref, nsamples * sizeof(pts_inref[0]) * 2);
+    if (nsamples == 0) {
+        return apply_wm;
+    }
+    if (nsamples > 1) {
+        nsamples = selectSamples(mv, pts, pts_inref, nsamples, static_cast<BlockSize>(bsize));
+    }
+    *numSamples = nsamples;
+
+    apply_wm = !findProjection(static_cast<int>(nsamples), pts, pts_inref, static_cast<BlockSize>(bsize), mv,
+                               wmParams, mi_row, mi_col);
+
+    if (apply_wm && !shutApprox) {
+        if ((abs(wmParams->alpha) + abs(wmParams->beta)) < lowerBandTh &&
+            (abs(wmParams->gamma) + abs(wmParams->delta)) < lowerBandTh) {
+            apply_wm = false;
+        }
+        if ((4 * abs(wmParams->alpha) + 7 * abs(wmParams->beta) > upperBandTh) &&
+            (4 * abs(wmParams->gamma) + 4 * abs(wmParams->delta) > upperBandTh)) {
+            apply_wm = false;
+        }
+    }
+    return apply_wm;
 }
 
 }  // namespace amvp
