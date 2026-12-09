@@ -33,23 +33,27 @@
 //   :1908-:2000 svt_aom_is_dv_valid                       85 nb
 //   :2002-:2038 ref-mv-from-stack + find-best             35 nb
 //   (= 1,523 nb ported)
-// PARKED (named, spans + nb + reason):
-//   :1038-:1123 svt_aom_init_xd                       74 nb - the mi-grid
-//     ownership wall: writes pcs->mi_grid_base / pcs->mip and reads
-//     ctx->shape / blk_geom; the grid belongs to the PCS/MD framework.
+// PARKED (named, spans + nb + reason) - the W24 remainder:
 //   :1459-:1490 svt_aom_update_mi_map_enc_dec         29 nb - BlkStruct /
-//     segmentation / palette mi-map mutation walls.
-//   :1492-:1520 svt_copy_mi_map_grid_c                29 nb - same grid wall.
-//   :1522-:1539 get_mbmi                              14 nb - same grid wall.
-//   :1541-:1592 svt_aom_update_mi_map                 46 nb - same grid wall.
+//     segmentation (l7 entropy.cpp:1113/:1130) / palette mi-map mutation
+//     walls; l5 cannot link l7/l9 (grep-verified 2026-12-08).
+//   :1541-:1592 svt_aom_update_mi_map                 46 nb - same walls.
 //   :1752-:1774 svt_aom_init_wm_samples               23 nb - ctx->
 //     wm_sample_info wall.
 //   :1776-:1827 svt_aom_warped_motion_parameters      47 nb - calls
 //     svt_aom_select_samples + svt_find_projection (warped_motion.c), which
 //     are NOT ported (grep-verified 2026-11-12: no warped-motion port in
 //     src/; only an l8 bitstream comment references enable_warped_motion).
-//   (= 262 nb parked; 1,523 + 262 = 1,785; the 22 nb remainder is blank
-//   lines inside spans and the two forward declarations :25-:28.)
+//   (= 145 nb parked.)
+// RESOLVED in W24 (was AMVP1-parked, now landed):
+//   :1038-:1123 svt_aom_init_xd                       74 nb - S2 (W24), the
+//     MiGrid carrier: the port writes through the caller-owned grid, does not
+//     own it.
+//   :1492-:1520 svt_copy_mi_map_grid_c                29 nb - S3 (W24), pure.
+//   :1522-:1539 get_mbmi                              14 nb - S3 (W24), MiGrid.
+//   (= 117 nb landed; 1,523 + 117 = 1,640 nb ported; 1,640 + 145 = 1,785, the
+//   AMVP1 accounted total; the 22 nb remainder is blank lines inside spans and
+//   the two forward declarations :25-:28.)
 //
 // The build config is the DEFAULT (non-RTC) tree: RTC_BUILD=0 =>
 // CONFIG_ENABLE_GLOBAL_MOTION / CONFIG_ENABLE_INTER_COMPOUND /
@@ -621,6 +625,21 @@ int isDvValid(Mv dv, const MacroBlockD& xd, int miRow, int miCol, int bsize, int
 // through the caller-owned mi_grid_base/mip pointers - the port writes through
 // the grid, it does not own it (the named park at :37-40 resolved).
 void initXd(const XdInitCtx& ctx, const MiGrid& grid, const Av1Common& cm, MacroBlockD* xd);
+
+// ---------------------------------------------------------------------------
+// S3 (W24): the mi-map utilities (the clean two of the quartet)
+// ---------------------------------------------------------------------------
+
+// adaptive_mv_pred.c:1492-1520 svt_copy_mi_map_grid_c, verbatim (pure: the
+// grid of MbModeInfo* pointers, target = mi_grid_ptr[0], copied in 1/2/4-wide
+// column runs per num_cols). The mi_grid_ptr array is caller-owned.
+void copyMiMapGrid(MbModeInfo** mi_grid_ptr, std::uint32_t mi_stride, std::uint8_t num_rows,
+                   std::uint8_t num_cols);
+
+// adaptive_mv_pred.c:1522-1539 get_mbmi, verbatim (the pcs window is the MiGrid
+// carrier; the mip-offset formula mirrors init_xd :1086-1090). Writes the grid
+// cell through the caller-owned mi_grid_base, returns the MbModeInfo*.
+MbModeInfo* getMbmi(const MiGrid& grid, std::uint32_t blk_org_x, std::uint32_t blk_org_y);
 
 }  // namespace amvp
 }  // namespace motion

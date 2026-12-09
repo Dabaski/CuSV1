@@ -1809,5 +1809,62 @@ void initXd(const XdInitCtx& ctx, const MiGrid& grid, const Av1Common& cm, Macro
     xd->mi[0]->partition = kFromShapeToPart[ctx.shape];
 }
 
+// --- S3 (W24): the mi-map utilities (the clean two of the quartet) ---------
+// adaptive_mv_pred.c:1492-1520 svt_copy_mi_map_grid_c, verbatim (pure: target
+// = mi_grid_ptr[0], copied in 1/2/4-wide column runs per num_cols). The
+// mi_grid_ptr array is caller-owned.
+void copyMiMapGrid(MbModeInfo** mi_grid_ptr, std::uint32_t mi_stride, std::uint8_t num_rows,
+                   std::uint8_t num_cols) {
+    MbModeInfo* target = mi_grid_ptr[0];
+    if (num_cols == 1) {
+        for (std::uint8_t mi_y = 0; mi_y < num_rows; mi_y++) {
+            const std::int32_t mi_idx = static_cast<std::int32_t>(mi_y * mi_stride);
+            // width is 1 block (corresponds to block width 4)
+            mi_grid_ptr[mi_idx] = target;
+        }
+    } else if (num_cols == 2) {
+        for (std::uint8_t mi_y = 0; mi_y < num_rows; mi_y++) {
+            const std::int32_t mi_idx = static_cast<std::int32_t>(mi_y * mi_stride);
+            // width is 2 blocks, so can copy 2 at once (corresponds to block width 8)
+            mi_grid_ptr[mi_idx]     = target;
+            mi_grid_ptr[mi_idx + 1] = target;
+        }
+    } else {
+        for (std::uint8_t mi_y = 0; mi_y < num_rows; mi_y++) {
+            for (std::uint8_t mi_x = 0; mi_x < num_cols; mi_x += 4) {
+                const std::int32_t mi_idx = static_cast<std::int32_t>(mi_x + mi_y * mi_stride);
+                // width is >=4 blocks, so can copy 4 at once; (corresponds to block width >=16).
+                // All blocks >= 16 have widths that are divisible by 16, so it is ok to copy 4 blocks at once
+                mi_grid_ptr[mi_idx]     = target;
+                mi_grid_ptr[mi_idx + 1] = target;
+                mi_grid_ptr[mi_idx + 2] = target;
+                mi_grid_ptr[mi_idx + 3] = target;
+            }
+        }
+    }
+}
+
+// adaptive_mv_pred.c:1522-1539 get_mbmi, verbatim (the pcs window is the MiGrid
+// carrier; the mip-offset formula mirrors init_xd :1086-1090). Writes the grid
+// cell through the caller-owned mi_grid_base, returns the MbModeInfo*.
+MbModeInfo* getMbmi(const MiGrid& grid, std::uint32_t blk_org_x, std::uint32_t blk_org_y) {
+    std::uint32_t mi_stride = static_cast<std::uint32_t>(grid.mi_stride);
+    std::int32_t mi_row    = blk_org_y >> kMiSizeLog2;
+    std::int32_t mi_col    = blk_org_x >> kMiSizeLog2;
+
+    const std::int32_t offset = static_cast<std::int32_t>(mi_row) * static_cast<std::int32_t>(mi_stride) + mi_col;
+
+    // Reset the mi_grid (needs to be done here in case it was changed for NSQ blocks during MD - svt_aom_init_xd())
+    // mip offset may be different from grid offset when 4x4 blocks are disallowed
+    const std::int32_t mip_offset = (mi_row >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) *
+            (static_cast<std::int32_t>(mi_stride) >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames)) +
+        (mi_col >> (grid.disallow_4x4_all_frames + grid.disallow_8x8_all_frames));
+    grid.mi_grid_base[offset] = grid.mip + mip_offset;
+
+    MbModeInfo* mbmi = *(grid.mi_grid_base + offset);
+
+    return mbmi;
+}
+
 }  // namespace amvp
 }  // namespace motion

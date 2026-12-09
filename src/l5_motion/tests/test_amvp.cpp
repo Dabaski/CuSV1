@@ -1731,3 +1731,102 @@ TEST_CASE("initXd shifts the mip offset when 4x4 is disallowed") {
     CHECK(xd.mi == &g.grid[51]);
     CHECK(g.grid[51] == &g.cells[9]);  // mip_offset 9, not 51
 }
+
+// ---------------------------------------------------------------------------
+// S3 (W24): the mi-map utilities - the clean two of the quartet. RED = LNK2019
+// on copyMiMapGrid / getMbmi (declarations landed, definitions not). The
+// walled two (update_mi_map_enc_dec :1459-1490, update_mi_map :1541-1592)
+// stay named-parked: they need the BlkStruct wall + ctx/pcs (forbidden
+// carrier classes) + the cross-layer segmentation (l7 entropy.cpp:1113/:1130)
+// and palette (l7/l9) calls, which l5 cannot link.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("copyMiMapGrid copies the target in 1/2/4-wide runs per the num_cols branch") {
+    // adaptive_mv_pred.c:1492-1520 svt_copy_mi_map_grid_c. The admitted
+    // num_cols domain: 1 (4px, :1494-1499), 2 (8px, :1500-1506), >=4 (16px,
+    // the 4-at-a-time else branch, :1507-1518, mi_x += 4). Stride 16. Each
+    // branch is pinned by its covered cells AND the first uncovered column.
+    MbModeInfo pool[64] = {};
+    MbModeInfo* grid[64] = {};
+    MbModeInfo* const target = &pool[5];
+
+    // num_cols == 1: one cell per row at col 0.
+    for (int i = 0; i < 64; ++i) grid[i] = nullptr;
+    grid[0] = target;
+    copyMiMapGrid(grid, 16, 4, 1);
+    for (int y = 0; y < 4; ++y) CHECK(grid[y * 16] == target);
+    CHECK(grid[1] == nullptr);    // col 1 uncovered
+    CHECK(grid[17] == nullptr);   // row 1 col 1 uncovered
+
+    // num_cols == 2: two cells per row at cols 0-1.
+    for (int i = 0; i < 64; ++i) grid[i] = nullptr;
+    grid[0] = target;
+    copyMiMapGrid(grid, 16, 3, 2);
+    for (int y = 0; y < 3; ++y) {
+        CHECK(grid[y * 16] == target);
+        CHECK(grid[y * 16 + 1] == target);
+        CHECK(grid[y * 16 + 2] == nullptr);  // col 2 uncovered
+    }
+
+    // else branch, num_cols == 4: one 4-wide run per row (mi_x = 0 only).
+    for (int i = 0; i < 64; ++i) grid[i] = nullptr;
+    grid[0] = target;
+    copyMiMapGrid(grid, 16, 2, 4);
+    for (int y = 0; y < 2; ++y) {
+        for (int k = 0; k < 4; ++k) CHECK(grid[y * 16 + k] == target);
+        CHECK(grid[y * 16 + 4] == nullptr);  // col 4 uncovered
+    }
+
+    // else branch, num_cols == 8: two 4-wide runs per row (mi_x = 0, 4).
+    for (int i = 0; i < 64; ++i) grid[i] = nullptr;
+    grid[0] = target;
+    copyMiMapGrid(grid, 16, 1, 8);
+    for (int k = 0; k < 8; ++k) CHECK(grid[k] == target);
+    CHECK(grid[8] == nullptr);  // col 8 uncovered
+}
+
+TEST_CASE("getMbmi resets the grid cell and returns the mip-offset MbModeInfo") {
+    // adaptive_mv_pred.c:1522-1539. The mip-offset formula (:1531-1533)
+    // mirrors init_xd :1086-1090; enumerated over the four disallow-flag
+    // combinations at mi (3,3) plus a second position, so the shift is pinned
+    // for shift 0/1/2 (the d4+d8 range).
+    Grid16 g;
+    MiGrid grid{};
+    grid.mi_grid_base = g.grid;
+    grid.mip = g.cells;
+    grid.mi_stride = 16;
+
+    // (d4, d8) = (0, 0): shift 0, mip_offset = offset = 3*16+3 = 51.
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    MbModeInfo* m = getMbmi(grid, 12, 12);  // mi (3,3)
+    CHECK(m == &g.cells[51]);
+    CHECK(g.grid[51] == &g.cells[51]);
+
+    // (1, 0): shift 1, mip_offset = (3>>1)*(16>>1) + (3>>1) = 8 + 1 = 9.
+    grid.disallow_4x4_all_frames = 1;
+    grid.disallow_8x8_all_frames = 0;
+    m = getMbmi(grid, 12, 12);
+    CHECK(m == &g.cells[9]);
+    CHECK(g.grid[51] == &g.cells[9]);
+
+    // (0, 1): shift 1, same mip_offset as (1, 0).
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 1;
+    m = getMbmi(grid, 12, 12);
+    CHECK(m == &g.cells[9]);
+
+    // (1, 1): shift 2, mip_offset = (3>>2)*(16>>2) + (3>>2) = 0 + 0 = 0.
+    grid.disallow_4x4_all_frames = 1;
+    grid.disallow_8x8_all_frames = 1;
+    m = getMbmi(grid, 12, 12);
+    CHECK(m == &g.cells[0]);
+    CHECK(g.grid[51] == &g.cells[0]);
+
+    // A second position, mi (5, 2) = blk_org (8, 20), (0, 0): offset = 82.
+    grid.disallow_4x4_all_frames = 0;
+    grid.disallow_8x8_all_frames = 0;
+    m = getMbmi(grid, 8, 20);
+    CHECK(m == &g.cells[82]);
+    CHECK(g.grid[82] == &g.cells[82]);
+}
