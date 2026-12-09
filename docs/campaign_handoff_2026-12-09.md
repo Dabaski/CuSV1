@@ -56,12 +56,34 @@ WHAT HAPPENED SINCE THE PAUSE SNAPSHOT:
 - Verification at this update (all measured 2026-12-09 at 32dc83d):
   build exit 0; ctest 19/19 @ 379.77 s; GATE rebuilt + re-run (UTF-8-no-
   BOM procedure): out.txt 885,347 B / 427 lines / diff 0.
-- Campaign state beyond master (POINT-IN-TIME, read off git at the
-  update; the owners are active agents - do not touch their worktrees):
-  w26-a6 tip ab8eec5, +1 over master (W26/A6 S1, TPL mv-cost params,
-  17 nb); w28-a1 tip d35a003, +2 over master (incl. W28/S2 q_matrices.h
-  iwt_matrix_ref per its subject, 6,767 nb A1); w27-a10 at fb990d7, +0.
-  None is integrated; their closes own their numbers.
+- Campaign state beyond master (POINT-IN-TIME, re-read off git minutes
+  before the docs-sync push; the owners are active agents - do not touch
+  their worktrees): w26-a6 tip ab8eec5, +1 over master (W26/A6 S1, TPL
+  mv-cost params, 17 nb); w27-a10 at fb990d7, +0; w28-a1 tip cee9cfb,
+  +2 over master (W28/S1 b8854b2 q_matrices.h wt_matrix_ref 6,622 nb +
+  W28/S2 cee9cfb iwt_matrix_ref 6,767 nb, both charged A1) - the branch
+  was RE-CUT during the day, superseding the d35a003 tip observed at the
+  first read. Landed total 13,389 nb runs far above the wave-0 7,385 nb
+  estimate for this area (measured supersedes the stale estimate; the
+  full q_matrices.h surface is ~13,424 lines, so the estimate had
+  under-counted the table spans - the lead's close reconciles). At
+  observation wt_w28_a1 ALSO carried uncommitted wave-close material
+  (docs/todo.md + the coverage_areas.txt A1 row), and its agent reported
+  A1 25,823 (96%), TOTAL 113,311 (71.8%), WIRED SHARE 45.1%. Those
+  figures cross-check arithmetically against the measured 99,922
+  baseline (25,823 - 12,434 = 13,389 = 6,622 + 6,767; 99,922 + 13,389
+  = 113,311; wired numerator 37,744 + 13,389 = 51,133 -> 45.1%) but are
+  NOT citable until integrated and re-measured on master - a report is
+  not a source (evidence contract, case 0). None of the three branches
+  is integrated; their closes own their numbers.
+- LEAD INTEGRATION WARNING (W28): its close appends the register entry
+  at the EOF of docs/todo.md - the post-W25 erratum entry (commit
+  764569a) now occupies that same EOF region on master, so expect an
+  append-append conflict there; BOTH entries must survive, erratum
+  first, and the W28 close must inherit 99,922 + its own integrated
+  delta as its baseline, quoted from its OWN post-integration
+  coverage.ps1 run (never summed from a pre-merge worktree - the exact
+  failure mode the erratum above registers).
 - Remaining plan (section 6 stands, updated): finish W26/A6, W27/A10,
   W28/q_matrices.h; then the Phase-2 ruler (denominator 157,718 ->
   149,812, ONE disclosed commit, report BOTH numbers, never transcribe
@@ -95,8 +117,12 @@ NEVER update the vendored reference `third_party/SVT-AV1/` (pinned fd116158a).
   the metric moves at every wave close.
 - Master: **fb990d7** (frozen so both wave branches stay linear for fast-forward).
 - ctest 19/19 (~295-320 s); GATE 885,347 B / 427 lines / diff 0.
-- cite_check.ps1: 706 citations | 697 resolved in-tree | 0 out-of-range |
+- cite_check.ps1 reported 706 citations | 697 resolved in-tree | 0 out-of-range |
   9 unresolved (known external: AV1 spec markdown + 3 dav1d internals).
+  [Reworded 2026-12-09: the original colon-after-script-name form was
+  extracted by the citation auditor as a file:line claim into a 225-line
+  script - audit false positive, surfaced when this doc became tracked;
+  the pause figure stands.]
 
 Per-area snapshot at the pause (authoritative source = `tools/coverage_areas.txt`;
 re-measure, do not trust this table as live):
