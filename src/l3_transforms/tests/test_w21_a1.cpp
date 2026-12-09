@@ -2252,4 +2252,86 @@ TEST_CASE("w21s6 N2 2D core pairs with the full-stack transcription oracle") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W21/S7: the 19 N2 wrappers (transforms.c:5708-5859, 133 nb measured) pair
+// against the S6 full-stack orc core. Every reference wrapper is the same
+// three-statement shape (local intermediate buffer + svt_aom_transform_config
+// + av1_tranform_two_d_core_N2_c), so the test pins the (wrapper -> TxSize)
+// mapping and the config+core passthrough for every size, over a ramp and a
+// signed pattern.
+// ---------------------------------------------------------------------------
+TEST_CASE("w21s7 N2 wrappers pair with the full-stack transcription oracle") {
+    using WrapperFn = void (*)(const std::int16_t*, std::int32_t*, std::uint32_t,
+                               transforms::TxType, int);
+    using KFn = void (*)(const std::int32_t*, std::int32_t*, int, const std::int8_t*);
+    auto pick = [](transforms::TxfmTypeLs t) -> KFn {
+        switch (t) {
+        case transforms::TxfmTypeLs::DCT4: return orc::fdct4N2x;
+        case transforms::TxfmTypeLs::ADST4: return orc::fadst4N2x;
+        case transforms::TxfmTypeLs::DCT8: return orc::fdct8N2x;
+        case transforms::TxfmTypeLs::ADST8: return orc::fadst8N2x;
+        case transforms::TxfmTypeLs::DCT16: return orc::fdct16N2x;
+        case transforms::TxfmTypeLs::ADST16: return orc::fadst16N2x;
+        case transforms::TxfmTypeLs::DCT32: return orc::fdct32N2x;
+        case transforms::TxfmTypeLs::ADST32: return orc::fadst32BOrC;
+        case transforms::TxfmTypeLs::DCT64: return orc::fdct64N2x;
+        default: return orc::noopN2;
+        }
+    };
+    struct WrapCase {
+        WrapperFn fn;
+        const char* name;
+        transforms::TxSize size;
+    };
+    const WrapCase cases[] = {
+        {transforms::fwdTxfm2d4x4N2, "4x4", transforms::TxSize::TX_4X4},
+        {transforms::fwdTxfm2d8x8N2, "8x8", transforms::TxSize::TX_8X8},
+        {transforms::fwdTxfm2d16x16N2, "16x16", transforms::TxSize::TX_16X16},
+        {transforms::fwdTxfm2d32x32N2, "32x32", transforms::TxSize::TX_32X32},
+        {transforms::fwdTxfm2d64x64N2, "64x64", transforms::TxSize::TX_64X64},
+        {transforms::fwdTxfm2d64x32N2, "64x32", transforms::TxSize::TX_64X32},
+        {transforms::fwdTxfm2d32x64N2, "32x64", transforms::TxSize::TX_32X64},
+        {transforms::fwdTxfm2d64x16N2, "64x16", transforms::TxSize::TX_64X16},
+        {transforms::fwdTxfm2d16x64N2, "16x64", transforms::TxSize::TX_16X64},
+        {transforms::fwdTxfm2d32x16N2, "32x16", transforms::TxSize::TX_32X16},
+        {transforms::fwdTxfm2d16x32N2, "16x32", transforms::TxSize::TX_16X32},
+        {transforms::fwdTxfm2d32x8N2, "32x8", transforms::TxSize::TX_32X8},
+        {transforms::fwdTxfm2d8x32N2, "8x32", transforms::TxSize::TX_8X32},
+        {transforms::fwdTxfm2d16x8N2, "16x8", transforms::TxSize::TX_16X8},
+        {transforms::fwdTxfm2d8x16N2, "8x16", transforms::TxSize::TX_8X16},
+        {transforms::fwdTxfm2d16x4N2, "16x4", transforms::TxSize::TX_16X4},
+        {transforms::fwdTxfm2d4x16N2, "4x16", transforms::TxSize::TX_4X16},
+        {transforms::fwdTxfm2d8x4N2, "8x4", transforms::TxSize::TX_8X4},
+        {transforms::fwdTxfm2d4x8N2, "4x8", transforms::TxSize::TX_4X8},
+    };
+    for (const auto& cc : cases) {
+        CAPTURE(cc.name);
+        for (int pattern = 0; pattern < 2; ++pattern) {
+            CAPTURE(pattern);
+            const int col = transforms::txSizeWide(cc.size);
+            const int row = transforms::txSizeHigh(cc.size);
+            std::vector<std::int16_t> in(col * row);
+            for (int i = 0; i < col * row; ++i) {
+                if (pattern == 0) {
+                    in[i] = static_cast<std::int16_t>(i - (col * row) / 2);
+                } else {
+                    in[i] = static_cast<std::int16_t>((i % 2 ? -1 : 1) * (1 + (i * 37) % 251));
+                }
+            }
+            transforms::Txfm2dFlipCfg cfg;
+            transforms::fwdTransformConfig(transforms::TxType::DCT_DCT, cc.size, cfg);
+            std::vector<std::int32_t> portOut(col * row, 0x5a5a5a5a);
+            std::vector<std::int32_t> orcOut(col * row, 0x5a5a5a5a);
+            std::vector<std::int32_t> bufOrc(col * row, 0);
+            cc.fn(in.data(), portOut.data(), static_cast<std::uint32_t>(col),
+                  transforms::TxType::DCT_DCT, 8);
+            orc::fwdTxfm2dCoreN2(in.data(), col, orcOut.data(), cfg, bufOrc.data(), 8,
+                                 pick(cfg.txfmTypeCol), pick(cfg.txfmTypeRow));
+            for (int i = 0; i < col * row; ++i) {
+                CHECK(portOut[i] == orcOut[i]);
+            }
+        }
+    }
+}
+
 }  // namespace

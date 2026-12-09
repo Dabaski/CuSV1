@@ -4494,6 +4494,145 @@ void fwdTxfm2dCoreN2(const std::int16_t* input, std::uint32_t stride, std::int32
     }
 }
 
+// W21/S7: the 19 N2 wrappers (transforms.c:5708-5859). The reference shape is
+// identical for all 19 (local buffer + svt_aom_transform_config +
+// av1_tranform_two_d_core_N2_c); the port routes through the landed
+// fwdTransformConfig + fwdTxfm2dCoreN2. Named deviation: the reference's
+// uint8_t bit_depth / non-const int16_t* boundary collapses to int bitDepth /
+// const input (the landed fwdTxfm2d convention).
+void fwdTxfm2d4x4N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_4X4, cfg);
+    std::int32_t buf[4 * 4];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d8x8N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_8X8, cfg);
+    std::int32_t buf[8 * 8];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d16x16N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_16X16, cfg);
+    std::int32_t buf[16 * 16];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d32x32N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_32X32, cfg);
+    std::int32_t buf[32 * 32];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d64x64N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_64X64, cfg);
+    std::int32_t buf[64 * 64];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d64x32N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_64X32, cfg);
+    std::int32_t buf[64 * 32];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d32x64N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_32X64, cfg);
+    std::int32_t buf[32 * 64];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d64x16N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_64X16, cfg);
+    std::int32_t buf[64 * 16];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d16x64N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_16X64, cfg);
+    std::int32_t buf[16 * 64];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d32x16N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_32X16, cfg);
+    std::int32_t buf[32 * 16];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d16x32N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_16X32, cfg);
+    std::int32_t buf[16 * 32];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d32x8N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_32X8, cfg);
+    std::int32_t buf[32 * 8];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d8x32N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_8X32, cfg);
+    std::int32_t buf[8 * 32];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d16x8N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_16X8, cfg);
+    std::int32_t buf[16 * 8];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d8x16N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_8X16, cfg);
+    std::int32_t buf[8 * 16];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d16x4N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_16X4, cfg);
+    std::int32_t buf[16 * 4];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d4x16N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_4X16, cfg);
+    std::int32_t buf[4 * 16];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d8x4N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_8X4, cfg);
+    std::int32_t buf[8 * 4];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
+void fwdTxfm2d4x8N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth) {
+    Txfm2dFlipCfg cfg;
+    fwdTransformConfig(type, TxSize::TX_4X8, cfg);
+    std::int32_t buf[4 * 8];
+    fwdTxfm2dCoreN2(input, stride, output, cfg, buf, bitDepth);
+}
+
 // svt_av1_fwd_txfm2d_4x8_c (transforms.c:2790-2797)
 void fwdTxfm2d4x8(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type) {
     Txfm2dFlipCfg cfg;
