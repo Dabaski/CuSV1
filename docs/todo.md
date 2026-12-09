@@ -5038,3 +5038,84 @@ closeable ledger.
 (7) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
 d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 audit pass 3 / FORWARD FIXES (2026-12-09): ledger archaeology settles
+the NM5 charge question (~9 nb, primary record) and the wave-9 attribution
+(charged to A11, measured); pass 2's film-grain wall verdict SELF-CORRECTED
+(landed W22 PA3a/PA3b); one sweep-method defect registered. Read-only.
+------------------------------------------------------------
+
+(1) LEDGER ARCHAEOLOGY - PRIMARY RECORDS FOUND (git log -S / git show
+against coverage_areas.txt, todo.md, and the landing commits):
+  NM5 CHARGE QUESTION (156fe8e item 2) RESOLVED. AN17 (7bbe6f8, 2026-11-04,
+  the slice that introduced getBlockMean/getNoiseVar) recorded in the areas
+  file, verbatim: "664 nb claimed of the 747 in-scope: the helper span
+  :27-:102 (69 nb: ... ) ... and the highbd instantiations (:54, :92) +
+  dispatcher branches (:58-:60, :97-:100) are PARKED (8-bit discipline)".
+  The ledger NEVER charged the highbd arms - the old code comments'
+  wholesale ":39-53 + :56-:62" citations were loose port-side prose, not
+  the charge record, so NO latent over-charge existed. NM5's new charge =
+  the two instantiation lines + the seven ledger-cited dispatcher branch
+  lines ~= 9 nb (round-12 measured ~11 nonblank; the charge adopts the
+  ledger-cited lines, +/-2 measurement variance noted).
+  WAVE-9 ATTRIBUTION RESOLVED. ee8d249 (AM1+AN20 landings) touched no
+  areas row (landing-precedes-charge, the S1/W22 pattern); the wave-9
+  close 1e1014c moved A11 0.3452 -> 0.4001 (measured diff). The vmaf/
+  preprocessing/firstpass families charged A11; the layer map's "- A4 RDO
+  input side" describes FUNCTIONAL siting, not the charge destination.
+  Pass-2 item (5)'s cross-area observation is WITHDRAWN; CS1 (cfl_c.c ->
+  A2) stands as the only confirmed cross-file precedent.
+
+(2) PASS-2 FILM-GRAIN VERDICT SELF-CORRECTED. Both members of the pair
+  LANDED inside W22, before this audit ran:
+  - apply_film_grain_table: PA3a (453acfb, IN HEAD ancestry) ->
+    analysis::applyFilmGrainTable (analysis.h:1370-1383), threading the
+    scs/pcs/FrameHeader walls as two AomFilmGrain* pointers + the present
+    flag (the lead ruling is quoted in the code comment).
+  - denoise_estimate_film_grain + apply_denoise_2d: PA3b (7e55b6c, IN HEAD
+    ancestry; 7c6630c the orphaned twin) -> analysis::denoiseEstimateFilmGrain
+    (analysis.cpp:2080, analysis.h:1606) + applyDenoise2d (analysis.h:1592),
+    dedicated tests at test_pic_analysis.cpp:178-234.
+  All three are inside W22's +754 charge (covered 9,504 includes them).
+  CORRECTED pic_analysis_process.c wall remainder: ctor/dtor 24 + thread
+  shells 111 + gathering_picture_statistics 21 = 156 nb (was mis-stated
+  188 with the film pair counted). The pass-2 entry's INTERNAL inconsistency
+  is acknowledged: its own LANDED inventory listed apply_denoise_2d via
+  test_pic_analysis.cpp:178 while its WALL list carried the same cluster -
+  the forward-fix discipline caught what the sweep missed.
+
+(3) SWEEP-METHOD DEFECT (registered for every future sweep). The pass-1/2
+  counterpart checks used `Select-String -List | Select-Object -First 1`
+  over the whole src tree: that returns the LEXICALLY FIRST matching file
+  (this layout sorts l10_* < l13_* < ... < l9_analysis), MASKING later
+  directories' hits - the filmGrain token showed only l10 while l9 held
+  the production symbols. A masked hit reads exactly like a real one; same
+  "looks like success" failure class AGENTS.md registers. Corrected
+  protocol: enumerate ALL distinct files per token (or scope per layer).
+  Effect on existing verdicts: ZERO-HIT absences cannot be masked by this
+  defect, so the savedPic-nonexistent, gathering-picture-stats, and
+  thread-shell findings STAND (each additionally carries signature/span
+  evidence independent of grep); the pad-family "naming variant" handling
+  stands; only positive-presence claims needed re-verification, and the
+  film-grain correction above is the result. Any future wave close quoting
+  an absence from a single-hit sweep must re-run it under the corrected
+  protocol first.
+
+(4) PA4 LABEL HYPOTHESIS (unresolved, harmless): given the PA-series naming
+  (PA1+PA2 = results ctor pair + down_sample_chroma; PA3a = film-grain
+  table; PA3b = denoise estimate), "PA4 kernel" plausibly denotes the
+  pic_analysis thread-shell family (svt_aom_picture_analysis_kernel/_iter,
+  measured 111 nb). Whether or not the hypothesis is right, the underlying
+  surface is fully mapped; no action beyond this note.
+
+(5) RECONCILIATION STATUS. Item 2 (NM5 charge) CLOSED by (1): ~9 nb,
+  ledger-cited lines, ready for the A11 pass-act. Item 1 (2,524
+  composition) still needs the exhaustive uncovered-span enumeration across
+  the remaining A11 files (temporal_filtering.c, firstpass.c, noise_model.c
+  residuals); pass-2/pass-3 corrected pic_analysis_process.c's numbers.
+  No unknown SURFACE stands between A11 and a closeable ledger.
+
+(6) STATE: docs-only; no src/, tools/, coverage_areas.txt, ratio, or GATE
+input touched; suite unchanged from d419801 verification (ctest 19/19 @
+385.26 s, GATE 885,347 B diff 0).
