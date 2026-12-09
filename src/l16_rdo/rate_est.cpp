@@ -2744,4 +2744,31 @@ void injectFilterIntraCandidates(InjectedCandidate* candArray, std::uint32_t* ca
     return;
 }
 
+// W25/S2: rd_cost.c FLAT-CARRIER tx-size helpers (rd_cost.c:1509-1529).
+// max_block_wide/high thread mb_to_right_edge/mb_to_bottom_edge as int scalars
+// (the MacroBlockD wall broken by flat threading per the W25 ruling).
+std::int32_t maxBlockWide(std::int32_t blockWide, std::int32_t mbToRightEdge, std::int32_t plane) {
+    // rd_cost.c:1509-1518: max_blocks_wide = block_size_wide[bsize];
+    // if (xd->mb_to_right_edge < 0) max_blocks_wide += mb_to_right_edge >> (3 + !!plane);
+    // return max_blocks_wide >> tx_size_wide_log2[0];
+    std::int32_t maxBlocksWide = blockWide;
+    if (mbToRightEdge < 0) {
+        maxBlocksWide += mbToRightEdge >> (3 + (plane != 0 ? 1 : 0));
+    }
+    // tx_size_wide_log2[0] = 2 (common_utils.c:125-127).
+    return maxBlocksWide >> 2;
+}
+
+std::int32_t maxBlockHigh(std::int32_t blockHigh, std::int32_t mbToBottomEdge, std::int32_t plane) {
+    // rd_cost.c:1520-1529: max_blocks_high = block_size_high[bsize];
+    // if (xd->mb_to_bottom_edge < 0) max_blocks_high += mb_to_bottom_edge >> (3 + !!plane);
+    // return max_blocks_high >> tx_size_high_log2[0];
+    std::int32_t maxBlocksHigh = blockHigh;
+    if (mbToBottomEdge < 0) {
+        maxBlocksHigh += mbToBottomEdge >> (3 + (plane != 0 ? 1 : 0));
+    }
+    // tx_size_high_log2[0] = 2 (common_utils.c:130-132).
+    return maxBlocksHigh >> 2;
+}
+
 }  // namespace l16_rdo

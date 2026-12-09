@@ -1121,4 +1121,10 @@ void injectZzBackupCandidate(InjectedCandidate* candArray, std::uint32_t* candid
                               std::uint32_t maxCanCount, std::int32_t bestPredMv, std::int32_t drlIndex,
                               bool corruptedMvCheck, std::int32_t numProjRef);
 
+// W25/S2: rd_cost.c FLAT-CARRIER tx-size helpers (rd_cost.c:1509-1529).
+// max_block_wide/high thread mb_to_right_edge/mb_to_bottom_edge as int scalars
+// (the MacroBlockD wall broken by flat threading per the W25 ruling).
+std::int32_t maxBlockWide(std::int32_t blockSizeWide, std::int32_t mbToRightEdge, std::int32_t plane);
+std::int32_t maxBlockHigh(std::int32_t blockSizeHigh, std::int32_t mbToBottomEdge, std::int32_t plane);
+
 }

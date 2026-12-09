@@ -4775,3 +4775,37 @@ TEST_CASE("l16_rdo lumaIntraTxType enumerates the (mode, shape) derivation") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W25/S2: rd_cost.c FLAT-CARRIER tx-size helpers (rd_cost.c:1509-1529).
+// max_block_wide/high thread mb_to_right_edge/mb_to_bottom_edge as int scalars
+// (the MacroBlockD wall broken by flat threading per the W25 ruling).
+// ---------------------------------------------------------------------------
+TEST_CASE("W25/S2 max_block_wide returns block_size_wide shifted by tx_size_wide_log2") {
+    // rd_cost.c:1509-1518: max_blocks_wide = block_size_wide[bsize];
+    // if (xd->mb_to_right_edge < 0) max_blocks_wide += mb_to_right_edge >> (3 + !!plane);
+    // return max_blocks_wide >> tx_size_wide_log2[0];
+    //
+    // Test: BLOCK_8X8 (block_size_wide = 2), mb_to_right_edge = 0, plane = 0.
+    // Expected: (2 >> 0) >> 2 = 2 >> 2 = 0. Wait, tx_size_wide_log2[0] = 2.
+    // Actually: max_blocks_wide = 2, then 2 >> 2 = 0.
+    // Let me use BLOCK_16X16 (block_size_wide = 4), mb_to_right_edge = 0.
+    // Expected: 4 >> 2 = 1.
+    CHECK(l16_rdo::maxBlockWide(4, 0, 0) == 1);  // BLOCK_16X16, mb_to_right_edge=0, plane=0
+    // With mb_to_right_edge < 0: BLOCK_16X16, mb_to_right_edge = -8, plane = 0.
+    // max_blocks_wide = 4 + (-8 >> 3) = 4 + (-1) = 3. Then 3 >> 2 = 0.
+    CHECK(l16_rdo::maxBlockWide(4, -8, 0) == 0);
+}
+
+TEST_CASE("W25/S2 max_block_high returns block_size_high shifted by tx_size_high_log2") {
+    // rd_cost.c:1520-1529: max_blocks_high = block_size_high[bsize];
+    // if (xd->mb_to_bottom_edge < 0) max_blocks_high += mb_to_bottom_edge >> (3 + !!plane);
+    // return max_blocks_high >> tx_size_high_log2[0];
+    //
+    // Test: BLOCK_16X16 (block_size_high = 4), mb_to_bottom_edge = 0, plane = 0.
+    // Expected: 4 >> 2 = 1.
+    CHECK(l16_rdo::maxBlockHigh(4, 0, 0) == 1);
+    // With mb_to_bottom_edge < 0: BLOCK_16X16, mb_to_bottom_edge = -8, plane = 0.
+    // max_blocks_high = 4 + (-8 >> 3) = 4 + (-1) = 3. Then 3 >> 2 = 0.
+    CHECK(l16_rdo::maxBlockHigh(4, -8, 0) == 0);
+}
+
