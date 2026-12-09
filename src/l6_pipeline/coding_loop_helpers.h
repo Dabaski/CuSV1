@@ -602,6 +602,14 @@ struct InitMvCostParamsCtx {
 void svtInitMvCostParams(const InitMvCostParamsCtx& ctx, SvtMvCostParam* mv_cost_params, const Mv2* ref_mv,
                          std::uint8_t base_q_idx, std::uint32_t rdmult, std::uint8_t hbd_md);
 
+// svt_tpl_init_mv_cost_params (src_ops_process.c:389-406): the TPL twin of
+// svt_init_mv_cost_params - early_exit_th 0, MV_COST_NONE and the NULL
+// mvjcost/mvcost pointers (:393, :402-:405) instead of the MD ctx-derived
+// values; full_ref_mv / error_per_bit / sad_per_bit run through the same
+// landed helpers (getFullmvFromMv / kRdEpbShift / getSadPerBit).
+void svtTplInitMvCostParams(SvtMvCostParam* mv_cost_params, const Mv2* ref_mv,
+                            std::uint8_t base_q_idx, std::uint32_t rdmult, std::uint8_t hbd_md);
+
 // svt_aom_get_sad_per_bit (mode_decision.c:2086-:2100) + its table
 // (the av1_lambda_mode_decision..sad_per_bit pair, lambda_rate_tables.h).
 std::int32_t getSadPerBit(int qidx, int is_hbd);

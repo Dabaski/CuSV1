@@ -1536,6 +1536,23 @@ void svtInitMvCostParams(const InitMvCostParamsCtx& ctx, SvtMvCostParam* mv_cost
     mv_cost_params->mvcost[1] = ctx.nmvcoststack1;
 }
 
+// svt_tpl_init_mv_cost_params (src_ops_process.c:389-406), verbatim over
+// the same SvtMvCostParam carrier; the TPL variant pins early_exit_th to 0
+// and uses MV_COST_NONE with null cost arrays.
+void svtTplInitMvCostParams(SvtMvCostParam* mv_cost_params, const Mv2* ref_mv,
+                            std::uint8_t base_q_idx, std::uint32_t rdmult, std::uint8_t hbd_md) {
+    mv_cost_params->ref_mv = ref_mv;
+    mv_cost_params->full_ref_mv = getFullmvFromMv(*ref_mv);
+    mv_cost_params->early_exit_th = 0;
+    const std::uint32_t epb = rdmult >> kRdEpbShift;
+    mv_cost_params->error_per_bit = epb > 1 ? static_cast<std::int32_t>(epb) : 1;  // AOMMAX(.., 1)
+    mv_cost_params->sad_per_bit = getSadPerBit(base_q_idx, hbd_md);
+    mv_cost_params->mv_cost_type = MV_COST_NONE;
+    mv_cost_params->mvjcost = nullptr;
+    mv_cost_params->mvcost[0] = nullptr;
+    mv_cost_params->mvcost[1] = nullptr;
+}
+
 // mode_decision.c:2086-:2103 get_sad_per_bit + init_me_luts_bd (:2090-:2099)
 // + svt_av1_convert_qindex_to_q (rc_process.c:185-:198). The runtime-init
 // lut becomes the formula call - the same (int)(0.0418 * q + 2.4107) value.

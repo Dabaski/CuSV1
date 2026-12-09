@@ -1089,6 +1089,33 @@ TEST_CASE("l6 cl svtInitMvCostParams folds the ctx fields") {
     CHECK(params.error_per_bit == 1);
 }
 
+// trip 33b: svt_tpl_init_mv_cost_params (src_ops_process.c:389-406) - the
+// TPL twin of svt_init_mv_cost_params (product_coding_loop.c:1842-:1853):
+// early_exit_th 0, MV_COST_NONE and the null mvjcost/mvcost arrays
+// (:393, :402-:405) instead of the MD ctx-derived values; the full_ref_mv,
+// error_per_bit and sad_per_bit fields run through the same landed
+// helpers (getFullmvFromMv / kRdEpbShift / getSadPerBit).
+TEST_CASE("l6 cl svtTplInitMvCostParams fills the TPL mv-cost params") {
+    cl::Mv2 ref_mv = {40, -80};
+    cl::SvtMvCostParam params;
+    std::memset(&params, 0, sizeof(params));
+    cl::svtTplInitMvCostParams(&params, &ref_mv, 100, 1024, 0);
+    CHECK(params.ref_mv == &ref_mv);
+    CHECK(params.early_exit_th == 0);
+    CHECK(params.error_per_bit == 16);  // 1024 >> RD_EPB_SHIFT(6)
+    CHECK(params.mv_cost_type == cl::MV_COST_NONE);
+    CHECK(params.mvjcost == nullptr);
+    CHECK(params.mvcost[0] == nullptr);
+    CHECK(params.mvcost[1] == nullptr);
+    CHECK(params.sad_per_bit == cl::getSadPerBit(100, 0));  // the same formula
+    CHECK(params.full_ref_mv.x == (40 + 3 + 1) >> 3);       // GET_MV_RAWPEL
+    CHECK(params.full_ref_mv.y == (-80 + 3 + 0) >> 3);
+    // rdmult >> 6 wraps at 1 (AOMMAX(rdmult >> RD_EPB_SHIFT, 1), :394).
+    cl::svtTplInitMvCostParams(&params, &ref_mv, 100, 64, 0);
+    CHECK(params.error_per_bit == 1);
+    CHECK(params.mv_cost_type == cl::MV_COST_NONE);
+}
+
 // trip 34: svt_pme_sad_loop_kernel (:1716-:1769): the col_num/search_step
 // walk pinned against a hand oracle on a small window.
 TEST_CASE("l6 cl svtPmeSadLoopKernel walks the sparse-x window with the cost oracle") {
