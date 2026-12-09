@@ -1644,4 +1644,62 @@ void constructMeCandidateArray(PcsCtx& pcs, MeCtx& meCtx, std::uint32_t numOfLis
         }
     }
 }
+// ---------------------------------------------------------------------------
+// S1 (W24): av1me.c:26-91 init_fn_ptr - the BLOCK_SIZES_ALL enumeration.
+// The reference fills the global rtcd vtable svt_aom_mefn_ptr from
+// aom_dsp_rtcd (BFP0 :41-62 sets sdf/vf/vf_hbd_10/svf/sdx4df per size,
+// OBFP :68-89 sets osdf/ovf/osvf for the same 22 sizes); the port resolves
+// the three in-layer slots to the motion.h instances (the five variance-
+// family slots are named gaps - see the MeFnDispatch comment in
+// motion_search.h). Enumeration order follows the reference BFP0 list.
+bool resolveMeFnDispatch(amvp::BlockSize bsize, MeFnDispatch* out) {
+    switch (bsize) {
+    case amvp::BLOCK_4X16:
+        out->sdf = sad4x16; out->sdx4df = sad4x16x4d; out->osdf = obmcSad4x16; return true;
+    case amvp::BLOCK_16X4:
+        out->sdf = sad16x4; out->sdx4df = sad16x4x4d; out->osdf = obmcSad16x4; return true;
+    case amvp::BLOCK_8X32:
+        out->sdf = sad8x32; out->sdx4df = sad8x32x4d; out->osdf = obmcSad8x32; return true;
+    case amvp::BLOCK_32X8:
+        out->sdf = sad32x8; out->sdx4df = sad32x8x4d; out->osdf = obmcSad32x8; return true;
+    case amvp::BLOCK_16X64:
+        out->sdf = sad16x64; out->sdx4df = sad16x64x4d; out->osdf = obmcSad16x64; return true;
+    case amvp::BLOCK_64X16:
+        out->sdf = sad64x16; out->sdx4df = sad64x16x4d; out->osdf = obmcSad64x16; return true;
+    case amvp::BLOCK_128X128:
+        out->sdf = sad128x128; out->sdx4df = sad128x128x4d; out->osdf = obmcSad128x128; return true;
+    case amvp::BLOCK_128X64:
+        out->sdf = sad128x64; out->sdx4df = sad128x64x4d; out->osdf = obmcSad128x64; return true;
+    case amvp::BLOCK_64X128:
+        out->sdf = sad64x128; out->sdx4df = sad64x128x4d; out->osdf = obmcSad64x128; return true;
+    case amvp::BLOCK_32X16:
+        out->sdf = sad32x16; out->sdx4df = sad32x16x4d; out->osdf = obmcSad32x16; return true;
+    case amvp::BLOCK_16X32:
+        out->sdf = sad16x32; out->sdx4df = sad16x32x4d; out->osdf = obmcSad16x32; return true;
+    case amvp::BLOCK_64X32:
+        out->sdf = sad64x32; out->sdx4df = sad64x32x4d; out->osdf = obmcSad64x32; return true;
+    case amvp::BLOCK_32X64:
+        out->sdf = sad32x64; out->sdx4df = sad32x64x4d; out->osdf = obmcSad32x64; return true;
+    case amvp::BLOCK_32X32:
+        out->sdf = sad32x32; out->sdx4df = sad32x32x4d; out->osdf = obmcSad32x32; return true;
+    case amvp::BLOCK_64X64:
+        out->sdf = sad64x64; out->sdx4df = sad64x64x4d; out->osdf = obmcSad64x64; return true;
+    case amvp::BLOCK_16X16:
+        out->sdf = sad16x16; out->sdx4df = sad16x16x4d; out->osdf = obmcSad16x16; return true;
+    case amvp::BLOCK_16X8:
+        out->sdf = sad16x8; out->sdx4df = sad16x8x4d; out->osdf = obmcSad16x8; return true;
+    case amvp::BLOCK_8X16:
+        out->sdf = sad8x16; out->sdx4df = sad8x16x4d; out->osdf = obmcSad8x16; return true;
+    case amvp::BLOCK_8X8:
+        out->sdf = sad8x8; out->sdx4df = sad8x8x4d; out->osdf = obmcSad8x8; return true;
+    case amvp::BLOCK_8X4:
+        out->sdf = sad8x4; out->sdx4df = sad8x4x4d; out->osdf = obmcSad8x4; return true;
+    case amvp::BLOCK_4X8:
+        out->sdf = sad4x8; out->sdx4df = sad4x8x4d; out->osdf = obmcSad4x8; return true;
+    case amvp::BLOCK_4X4:
+        out->sdf = sad4x4; out->sdx4df = sad4x4x4d; out->osdf = obmcSad4x4; return true;
+    default:
+        return false;
+    }
+}
 }  // namespace motion

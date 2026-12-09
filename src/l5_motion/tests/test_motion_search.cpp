@@ -13,6 +13,7 @@
 #include <algorithm>
 
 using motion::amvp::Mv;
+namespace amvp = motion::amvp;  // S1: the BlockSize enumeration lives in amvp
 
 namespace {
 
@@ -2877,4 +2878,64 @@ TEST_CASE("constructMeCandidateArray enumerates the MRP-ON candidate set") {
     CHECK(totalIdx[0] == 1);
     CHECK(cands[0].direction == 1);
     CHECK(cands[0].refIdxL0 == 2);
+}
+
+// ---------------------------------------------------------------------------
+// S1 (W24): init_fn_ptr (av1me.c:26-91), the BLOCK_SIZES_ALL enumeration.
+// The reference fills the global rtcd vtable svt_aom_mefn_ptr (av1me.h:24/:57-67,
+// 8 fn-ptr slots) from aom_dsp_rtcd; the port threads the vtable members as
+// explicit dispatch parameters (the A3M precedent, motion_search.h:73-82) and
+// resolves the three in-layer slots to the port's own instances. The 22
+// enumerated sizes are the BFP0 list (av1me.c:41-62) = the OBFP list
+// (av1me.c:68-89); the range rule demands every admitted value, so all 22 are
+// pinned by pointer identity. The five variance-family slots (vf/vf_hbd_10/
+// svf/ovf/osvf) are named gaps: all five ARE implemented in l9_analysis
+// (analysis's two-buffer variance family, packunpack's varianceHighbd, the
+// subpel subPixelVariance / OBMC_VAR / OBMC_SUBPIX_VAR instances), but
+// av1_motion links av1_core + av1_gpurt only, so l5 cannot wire them -
+// they arrive as caller-supplied dispatch parameters.
+TEST_CASE("resolveMeFnDispatch maps the 22 enumerated sizes to the in-layer instances") {
+    struct Row {
+        amvp::BlockSize bsize;
+        motion::SadFnU32 sdf;
+        motion::SadMultiDFnU32 sdx4df;
+        motion::ObmcSadFn osdf;
+    };
+    // Reference enumeration order (av1me.c:41-62).
+    const Row rows[] = {
+        { amvp::BLOCK_4X16,  motion::sad4x16,  motion::sad4x16x4d,  motion::obmcSad4x16 },
+        { amvp::BLOCK_16X4,  motion::sad16x4,  motion::sad16x4x4d,  motion::obmcSad16x4 },
+        { amvp::BLOCK_8X32,  motion::sad8x32,  motion::sad8x32x4d,  motion::obmcSad8x32 },
+        { amvp::BLOCK_32X8,  motion::sad32x8,  motion::sad32x8x4d,  motion::obmcSad32x8 },
+        { amvp::BLOCK_16X64, motion::sad16x64, motion::sad16x64x4d, motion::obmcSad16x64 },
+        { amvp::BLOCK_64X16, motion::sad64x16, motion::sad64x16x4d, motion::obmcSad64x16 },
+        { amvp::BLOCK_128X128, motion::sad128x128, motion::sad128x128x4d, motion::obmcSad128x128 },
+        { amvp::BLOCK_128X64, motion::sad128x64, motion::sad128x64x4d, motion::obmcSad128x64 },
+        { amvp::BLOCK_64X128, motion::sad64x128, motion::sad64x128x4d, motion::obmcSad64x128 },
+        { amvp::BLOCK_32X16, motion::sad32x16, motion::sad32x16x4d, motion::obmcSad32x16 },
+        { amvp::BLOCK_16X32, motion::sad16x32, motion::sad16x32x4d, motion::obmcSad16x32 },
+        { amvp::BLOCK_64X32, motion::sad64x32, motion::sad64x32x4d, motion::obmcSad64x32 },
+        { amvp::BLOCK_32X64, motion::sad32x64, motion::sad32x64x4d, motion::obmcSad32x64 },
+        { amvp::BLOCK_32X32, motion::sad32x32, motion::sad32x32x4d, motion::obmcSad32x32 },
+        { amvp::BLOCK_64X64, motion::sad64x64, motion::sad64x64x4d, motion::obmcSad64x64 },
+        { amvp::BLOCK_16X16, motion::sad16x16, motion::sad16x16x4d, motion::obmcSad16x16 },
+        { amvp::BLOCK_16X8,  motion::sad16x8,  motion::sad16x8x4d,  motion::obmcSad16x8 },
+        { amvp::BLOCK_8X16,  motion::sad8x16,  motion::sad8x16x4d,  motion::obmcSad8x16 },
+        { amvp::BLOCK_8X8,   motion::sad8x8,   motion::sad8x8x4d,   motion::obmcSad8x8 },
+        { amvp::BLOCK_8X4,   motion::sad8x4,   motion::sad8x4x4d,   motion::obmcSad8x4 },
+        { amvp::BLOCK_4X8,   motion::sad4x8,   motion::sad4x8x4d,   motion::obmcSad4x8 },
+        { amvp::BLOCK_4X4,   motion::sad4x4,   motion::sad4x4x4d,   motion::obmcSad4x4 },
+    };
+    for (const Row& r : rows) {
+        motion::MeFnDispatch d;
+        REQUIRE(motion::resolveMeFnDispatch(r.bsize, &d));
+        CHECK(d.sdf == r.sdf);
+        CHECK(d.sdx4df == r.sdx4df);
+        CHECK(d.osdf == r.osdf);
+    }
+    // The reference enumerates exactly these 22; the sentinel/invalid
+    // block-size values are not enumerated.
+    motion::MeFnDispatch d;
+    CHECK_FALSE(motion::resolveMeFnDispatch(amvp::BLOCK_SIZES_ALL, &d));
+    CHECK_FALSE(motion::resolveMeFnDispatch(amvp::BLOCK_INVALID, &d));
 }

@@ -81,6 +81,46 @@ using SubpixVarianceFn = std::uint32_t (*)(const std::uint8_t* a, int aStride, i
 using SadMultiDFn = void (*)(const std::uint8_t* a, int aStride, const std::uint8_t* const bArray[], int bStride,
                              std::uint32_t* sadArray);
 
+// S1 (W24): the init_fn_ptr dispatch carrier (av1me.c:26-91). The reference
+// fills the global rtcd vtable svt_aom_mefn_ptr[BLOCK_SIZES_ALL]
+// (av1me.h:24/:57-67, 8 fn-ptr slots) from aom_dsp_rtcd; the port threads
+// the vtable members as explicit dispatch parameters (the precedent above)
+// and resolves the three in-layer slots to the port's own instances:
+//   sdf    <- motion::sad##w##x##h       (motion.h; uint32_t strides)
+//   sdx4df <- motion::sad##w##x##h##x4d (motion.h; uint32_t strides)
+//   osdf   <- motion::obmcSad##w##x##h  (motion.h; int stride)
+// NAMED GAPS (five slots, left nullptr): all five ARE implemented in
+// l9_analysis - vf: analysis's two-buffer variance family (analysis.h:122+,
+// 20 of the 22 sizes in the two-buffer shape; 8x8/16x16 are the offs-folded
+// instances), vf_hbd_10: packunpack's varianceHighbd (HB1), svf: subpel's
+// subPixelVariance family, ovf/osvf: subpel's OBMC_VAR / OBMC_SUBPIX_VAR
+// instances (22 each) - but av1_motion links av1_core + av1_gpurt only, so
+// l5 cannot wire them; they arrive as caller-supplied dispatch parameters.
+// The sdf/sdx4df
+// member types carry the port's uint32_t strides - unlike the reference's
+// int-stride AomSadFn/AomSadMultiDFn (av1me.h:48/:54-55) - so the wiring is
+// pointer-exact against the landed motion.h instances (named deviation from
+// the reference typedef shapes).
+using ObmcSadFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc,
+                                    const std::int32_t* msk);
+using SadFnU32 = std::uint32_t (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* b,
+                                   std::uint32_t bStride);
+using SadMultiDFnU32 = void (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* const bArray[4],
+                                std::uint32_t bStride, std::uint32_t* sadArray);
+
+struct MeFnDispatch {
+    SadFnU32 sdf = nullptr;
+    SadMultiDFnU32 sdx4df = nullptr;
+    ObmcSadFn osdf = nullptr;
+};
+
+// av1me.c:26-91 init_fn_ptr: the BLOCK_SIZES_ALL enumeration. The reference
+// fills all 22 sizes' eight slots from rtcd (BFP0 :41-62 + OBFP :68-89, the
+// same 22-size set); the port resolves the three in-layer dispatch slots for
+// one size. Returns false for a size the reference does not enumerate
+// (BLOCK_SIZES_ALL / BLOCK_INVALID / out of range).
+bool resolveMeFnDispatch(amvp::BlockSize bsize, MeFnDispatch* out);
+
 // The consumed IntraBcContext surface (coding_unit.h:120-145): ONLY the
 // fields the ported search spans read. The reference's x travels as this
 // struct (the RE8A DeblockContext precedent).
