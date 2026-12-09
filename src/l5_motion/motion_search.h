@@ -430,6 +430,15 @@ std::uint32_t diamondSearchSad(SearchCtx& x, const SearchSiteConfig& cfg, Mv* re
 std::uint32_t refiningSearchSad(SearchCtx& x, Mv* refMv, int errorPerBit, int searchRange, SadFn sdf,
                                 SadMultiDFn sdx4df, const Mv* centerMv);
 
+// av1me.c:489-558 full_pixel_diamond (static in the reference; the pcs wall
+// threaded as its consumed ss_cfg, the IntraBcContext wall as SearchCtx&, the
+// fn_ptr wall as its consumed sdf/sdx4df/vf members, x->best_mv as the Mv*
+// bestMv out-param; the reference's unused cost_list - (void)cost_list at
+// :494 - is omitted, named deviation).
+std::int32_t fullPixelDiamond(SearchCtx& x, const SearchSiteConfig& cfg, Mv* mvpFull, int stepParam, int sadPerBit,
+                              int furtherSteps, int doRefine, Mv* bestMv, const Mv* refMv, SadFn sdf,
+                              SadMultiDFn sdx4df, VarianceFn vf);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------

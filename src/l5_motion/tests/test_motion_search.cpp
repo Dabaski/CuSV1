@@ -7,6 +7,7 @@
 #include <motion.h>
 #include <motion_search.h>
 
+#include <climits>
 #include <cstdlib>
 #include <vector>
 
@@ -1044,6 +1045,167 @@ TEST_CASE("diamondSearchSad matches the transcription oracle over both gating pa
         CHECK(got == 1296u);
         CHECK(secondPort.x == 0);
         CHECK(secondPort.y == 0);  // never moved
+    }
+}
+
+namespace {
+
+// The test-side variance double for the fullPixelDiamond tests: the real 8x8
+// SSE between the src block (a) and the ref block (b) - the shape the l9
+// variance family computes (the fixture's src is 8x8, stride 8). At the
+// fixture's unique zero-SAD window the SSE is 0.
+std::uint32_t var8x8Fn(const std::uint8_t* a, int aStride, const std::uint8_t* b, int bStride, std::uint32_t* sse) {
+    std::uint32_t v = 0;
+    for (int r = 0; r < 8; ++r) {
+        for (int c = 0; c < 8; ++c) {
+            const int d = (int)a[r * aStride + c] - (int)b[r * bStride + c];
+            v += (std::uint32_t)(d * d);
+        }
+    }
+    if (sse != nullptr) {
+        *sse = v;
+    }
+    return v;
+}
+
+// av1me.c:489-558 full_pixel_diamond, transcribed (the orchestration oracle:
+// the same landed diamond/refining/getMvpredVar the port calls, with the
+// reference's best_mv threading, the three INT_MAX gates, the n-step while
+// loop with the num00 stall skip and the do_refine gating, and the final
+// 1-away refining block).
+std::int32_t oracleFullPixelDiamond(motion::SearchCtx& x, const motion::SearchSiteConfig& cfg, motion::Mv* mvpFull,
+                                    int stepParam, int sadPerBit, int furtherSteps, int doRefine, motion::Mv* bestMv,
+                                    const motion::Mv* refMv, motion::SadFn sdf, motion::SadMultiDFn sdx4df,
+                                    motion::VarianceFn vf) {
+    motion::Mv tempMv;
+    int thissme = 0;
+    int n = 0;
+    int num00 = 0;
+    std::int32_t bestsme =
+        (std::int32_t)motion::diamondSearchSad(x, cfg, mvpFull, &tempMv, stepParam, sadPerBit, &n, sdf, sdx4df, refMv);
+    if (bestsme < INT_MAX) {
+        bestsme = motion::getMvpredVar(x, &tempMv, refMv, vf, 1);
+    }
+    *bestMv = tempMv;
+    if (n > furtherSteps) {
+        doRefine = 0;
+    }
+    while (n < furtherSteps) {
+        ++n;
+        if (num00) {
+            num00--;
+        } else {
+            thissme = (std::int32_t)motion::diamondSearchSad(
+                x, cfg, mvpFull, &tempMv, stepParam + n, sadPerBit, &num00, sdf, sdx4df, refMv);
+            if (thissme < INT_MAX) {
+                thissme = motion::getMvpredVar(x, &tempMv, refMv, vf, 1);
+            }
+            if (num00 > furtherSteps - n) {
+                doRefine = 0;
+            }
+            if (thissme < bestsme) {
+                bestsme = thissme;
+                *bestMv = tempMv;
+            }
+        }
+    }
+    if (doRefine) {
+        const int searchRange = 8;
+        motion::Mv bestMvLocal = *bestMv;
+        thissme = (std::int32_t)
+            motion::refiningSearchSad(x, &bestMvLocal, sadPerBit, searchRange, sdf, sdx4df, refMv);
+        if (thissme < INT_MAX) {
+            thissme = motion::getMvpredVar(x, &bestMvLocal, refMv, vf, 1);
+        }
+        if (thissme < bestsme) {
+            bestsme = thissme;
+            *bestMv = bestMvLocal;
+        }
+    }
+    return bestsme;
+}
+
+}  // namespace
+
+TEST_CASE("fullPixelDiamond matches the transcription oracle over the n-step + refine paths") {
+    // av1me.c:489-558: the first diamond search seeds bestsme (replaced by the
+    // mv-pred variance of temp_mv), *best_mv = temp_mv; the n-step while loop
+    // re-searches at step_param+n with the num00 stall skip; the do_refine
+    // block runs the 1-away refining search from the threaded best_mv. The
+    // oracle transcribes the same orchestration over the same landed
+    // searches; the pins anchor the zero-SAD convergence of the fixture.
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+    motion::SearchSiteConfig cfg;
+    motion::init3smotionCompensation(&cfg, SearchFixture::kStride);
+
+    for (int light = 0; light <= 1; ++light) {
+        // Case A: do_refine = 1, further_steps = 3 admits the n-step loop.
+        // The unique zero-SAD window sits 8 pels left of the in_what base, so
+        // the first diamond (search_param 7, the diamond-test ladder) converges
+        // on it, and neither the n-step re-searches (whose sites all miss the
+        // zero window) nor the 1-away refine (whose neighbours carry nonzero
+        // SAD) can beat the zero-SAD mv-pred variance.
+        {
+            SearchFixture fx(-8, 0);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            const std::int32_t got =
+                motion::fullPixelDiamond(xPort, cfg, &mvpPort, 7, 113, 3, 1, &bestPort, &refMv, &landedSad8x8,
+                                         &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want =
+                oracleFullPixelDiamond(xOracle, cfg, &mvpOracle, 7, 113, 3, 1, &bestOracle, &refMv, &landedSad8x8,
+                                       &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+            CHECK(mvpPort.x == mvpOracle.x);
+            CHECK(mvpPort.y == mvpOracle.y);
+            // The zero-SAD convergence pin.
+            CHECK(bestPort.x == -8);
+            CHECK(bestPort.y == 0);
+            // Self-consistency: the return is the mv-pred variance of the
+            // final best_mv over the same dispatch.
+            CHECK(got == motion::getMvpredVar(xPort, &bestPort, &refMv, &var8x8Fn, 1));
+        }
+        // Case B: do_refine = 0 -> the refine block is skipped; the n-step
+        // loop still runs.
+        {
+            SearchFixture fx(-8, 0);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            const std::int32_t got =
+                motion::fullPixelDiamond(xPort, cfg, &mvpPort, 7, 113, 3, 0, &bestPort, &refMv, &landedSad8x8,
+                                         &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want =
+                oracleFullPixelDiamond(xOracle, cfg, &mvpOracle, 7, 113, 3, 0, &bestOracle, &refMv, &landedSad8x8,
+                                       &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+        }
     }
 }
 

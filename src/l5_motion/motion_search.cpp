@@ -2,6 +2,8 @@
 // mcomp.c). Bodies land slice by slice under the nano-cycle.
 #include "motion_search.h"
 
+#include <climits>
+
 #include "motion.h"
 
 namespace motion {
@@ -313,6 +315,69 @@ std::uint32_t diamondSearchSad(SearchCtx& x, const SearchSiteConfig& cfg, Mv* re
         }
     }
     return bestsad;
+}
+
+// av1me.c:489-558 full_pixel_diamond, verbatim (the walls threaded: pcs ->
+// its consumed ss_cfg, IntraBcContext -> SearchCtx&, fn_ptr -> its consumed
+// sdf/sdx4df/vf members, x->best_mv -> the Mv* bestMv out-param; the
+// reference's unused cost_list ((void)cost_list, :494) omitted - named
+// deviation). The reference's bestsme/thissme are ints fed by the int-returning
+// reference declarations of the two searches; the ported searches return
+// uint32_t, so the explicit casts stand in (a real SAD plus the mvsad cost
+// never approaches INT_MAX - the < INT_MAX gates are the reference's own
+// defensive form, kept verbatim). The reference leaves thissme/n
+// uninitialized; both are zero-initialized here - every read is dominated by
+// a diamond &n/&num00 out-write.
+std::int32_t fullPixelDiamond(SearchCtx& x, const SearchSiteConfig& cfg, Mv* mvpFull, int stepParam, int sadPerBit,
+                              int furtherSteps, int doRefine, Mv* bestMv, const Mv* refMv, SadFn sdf,
+                              SadMultiDFn sdx4df, VarianceFn vf) {
+    Mv tempMv;
+    int thissme = 0, n = 0, num00 = 0;
+    std::int32_t bestsme =
+        (std::int32_t)diamondSearchSad(x, cfg, mvpFull, &tempMv, stepParam, sadPerBit, &n, sdf, sdx4df, refMv);
+    if (bestsme < INT_MAX) {
+        bestsme = getMvpredVar(x, &tempMv, refMv, vf, 1);
+    }
+    *bestMv = tempMv;
+    // If there won't be more n-step search, check to see if refining search is
+    // needed.
+    if (n > furtherSteps) {
+        doRefine = 0;
+    }
+    while (n < furtherSteps) {
+        ++n;
+        if (num00) {
+            num00--;
+        } else {
+            thissme = (std::int32_t)diamondSearchSad(
+                x, cfg, mvpFull, &tempMv, stepParam + n, sadPerBit, &num00, sdf, sdx4df, refMv);
+            if (thissme < INT_MAX) {
+                thissme = getMvpredVar(x, &tempMv, refMv, vf, 1);
+            }
+            // check to see if refining search is needed.
+            if (num00 > furtherSteps - n) {
+                doRefine = 0;
+            }
+            if (thissme < bestsme) {
+                bestsme = thissme;
+                *bestMv = tempMv;
+            }
+        }
+    }
+    // final 1-away diamond refining search
+    if (doRefine) {
+        const int searchRange = 8;
+        Mv bestMvLocal = *bestMv;
+        thissme = (std::int32_t)refiningSearchSad(x, &bestMvLocal, sadPerBit, searchRange, sdf, sdx4df, refMv);
+        if (thissme < INT_MAX) {
+            thissme = getMvpredVar(x, &bestMvLocal, refMv, vf, 1);
+        }
+        if (thissme < bestsme) {
+            bestsme = thissme;
+            *bestMv = bestMvLocal;
+        }
+    }
+    return bestsme;
 }
 
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
