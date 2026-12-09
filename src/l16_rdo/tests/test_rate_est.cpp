@@ -4276,6 +4276,73 @@ TEST_CASE("l16_rdo maxUvTxsize matches the reference chain over all bsizes at 4:
     CHECK(l16_rdo::maxUvTxsize((l16_rdo::BlockSize)255, 1, 1) == 255);
 }
 
+// block_signals_txsize (rd_cost.c:1496-1498), test-side oracle: the
+// reference returns bsize > BLOCK_4X4 (0 at BLOCK_4X4, 1 everywhere else).
+TEST_CASE("l16_rdo blockSignalsTxsize is false only at BLOCK_4X4 over all 22 bsizes") {
+    for (int b = 0; b < l16_rdo::BLOCK_SIZES_ALL; ++b)
+        CHECK(l16_rdo::blockSignalsTxsize((l16_rdo::BlockSize)b) == (b > 0 ? 1 : 0));
+}
+
+// get_sqr_tx_size (rd_cost.c:1548-1566), test-side oracle: the square-shape
+// fold of a pixel dimension (128/64 -> TX_64X64, 32 -> TX_32X32, 16 ->
+// TX_16X16, 8 -> TX_8X8, default -> TX_4X4). The TxShape order is the
+// landed TXS_ enum (TXS_4X4=0 .. TXS_64X64=4).
+static int oracleGetSqrTxSize(int txDim) {
+    switch (txDim) {
+    case 128:
+    case 64:
+        return 4;  // TXS_64X64
+    case 32:
+        return 3;  // TXS_32X32
+    case 16:
+        return 2;  // TXS_16X16
+    case 8:
+        return 1;  // TXS_8X8
+    default:
+        return 0;  // TXS_4X4
+    }
+}
+TEST_CASE("l16_rdo getSqrTxSize folds every pixel dimension over the full 1..512 domain") {
+    for (int d = 1; d <= 512; ++d) CHECK(l16_rdo::getSqrTxSize(d) == oracleGetSqrTxSize(d));
+}
+
+// get_vartx_max_txsize (rd_cost.c:1500-1507), test-side oracle: luma (plane 0)
+// returns blocksize_to_txsize[bsize]; chroma (plane != 0) returns the adjusted
+// size. Enumerated over all 22 bsizes x the three planes.
+static int oracleGetVartxMaxTxsize(int bsize, int plane) {
+    const int maxTx = oracleBlocksizeToTxsize[bsize];
+    return (plane == 0) ? maxTx : oracleAdjustedTxSize(maxTx);
+}
+TEST_CASE("l16_rdo getVartxMaxTxsize folds luma/chroma over all bsizes and planes") {
+    for (int b = 0; b < l16_rdo::BLOCK_SIZES_ALL; ++b)
+        for (int p = 0; p < 3; ++p)
+            CHECK(l16_rdo::getVartxMaxTxsize((l16_rdo::BlockSize)b, p) == oracleGetVartxMaxTxsize(b, p));
+}
+
+// eb_sub_tx_size_map (common_utils.c:73-93), test-side oracle: the one-step
+// sub-tx shrink per shape (TX_4X4 is the fixed point).
+static const int oracleEbSubTxSizeMap[19] = {0, 0, 1, 2, 3, 0, 0, 1, 1, 2, 2, 3, 3, 5, 6, 7, 8, 9, 10};
+TEST_CASE("l16_rdo ebSubTxSizeMap matches the reference table over all 19 shapes") {
+    for (int t = 0; t < 19; ++t) CHECK(l16_rdo::ebSubTxSizeMap[t] == oracleEbSubTxSizeMap[t]);
+}
+
+// tx_size_to_depth (rd_cost.c:1671-1680): the sub-tx depth of tx_size below
+// bsize's max tx size, walking eb_sub_tx_size_map. The reference asserts when
+// tx_size is unreachable within MAX_TX_DEPTH (=2), so only the reachable
+// chain (depth 0..2) is enumerated per bsize.
+TEST_CASE("l16_rdo txSizeToDepth matches the chain walk over every reachable (tx_size, bsize) pair") {
+    for (int b = 0; b < l16_rdo::BLOCK_SIZES_ALL; ++b) {
+        int ctx = oracleBlocksizeToTxsize[b];
+        CHECK(l16_rdo::txSizeToDepth(ctx, (l16_rdo::BlockSize)b) == 0);
+        for (int d = 1; d <= 2; ++d) {
+            int sub = oracleEbSubTxSizeMap[ctx];
+            if (sub == ctx) break;  // TX_4X4 fixed point; no deeper reachable
+            CHECK(l16_rdo::txSizeToDepth(sub, (l16_rdo::BlockSize)b) == d);
+            ctx = sub;
+        }
+    }
+}
+
 // av1_ext_tx_used (common_utils.c:197-204), test-side oracle.
 static const int oracleExtTxUsed[6][16] = {
     {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},

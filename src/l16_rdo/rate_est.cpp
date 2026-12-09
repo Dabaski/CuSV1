@@ -2373,6 +2373,63 @@ std::int32_t maxUvTxsize(BlockSize bsize, std::int32_t subsamplingX, std::int32_
     return adjustedTxSize(uvTx);
 }
 
+// W25/S1: block_signals_txsize (rd_cost.c:1496-1498, verbatim).
+std::int32_t blockSignalsTxsize(BlockSize bsize) {
+    return bsize > BLOCK_4X4;
+}
+
+// W25/S1: get_sqr_tx_size (rd_cost.c:1548-1566, verbatim switch).
+std::int32_t getSqrTxSize(std::int32_t txDim) {
+    switch (txDim) {
+    case 128:
+    case 64:
+        return TXS_64X64;
+    case 32:
+        return TXS_32X32;
+    case 16:
+        return TXS_16X16;
+    case 8:
+        return TXS_8X8;
+    default:
+        return TXS_4X4;
+    }
+}
+
+// W25/S1: get_vartx_max_txsize (rd_cost.c:1500-1507, verbatim). The lossless
+// xd->mi[0]->segment_id early-out is a COMMENT in the reference (:1501), so
+// the port matches the executed body (no lossless branch).
+std::int32_t getVartxMaxTxsize(BlockSize bsize, std::int32_t plane) {
+    const std::int32_t maxTxsize = blocksizeToTxsize[bsize];
+    if (plane == 0) {
+        return maxTxsize;  // luma
+    }
+    return adjustedTxSize(maxTxsize);  // chroma
+}
+
+// W25/S1: eb_sub_tx_size_map (common_utils.c:73-93, verbatim; the one-step
+// sub-tx shrink per shape, TX_4X4 the fixed point). Carried for the rd_cost.c
+// tx-size helpers (l16_rdo links av1_core + av1_transforms only, so the
+// l14_utility twin is not linkable - the SYM1 module-boundary carry).
+const std::int32_t ebSubTxSizeMap[TXS_ALL] = {
+    TXS_4X4,   TXS_4X4,   TXS_8X8,   TXS_16X16, TXS_32X32,
+    TXS_4X4,   TXS_4X4,   TXS_8X8,   TXS_8X8,   TXS_16X16,
+    TXS_16X16, TXS_32X32, TXS_32X32, TXS_4X8,   TXS_8X4,
+    TXS_8X16,  TXS_16X8,  TXS_16X32, TXS_32X16,
+};
+
+// W25/S1: tx_size_to_depth (rd_cost.c:1671-1680, verbatim). The reference's
+// assert(depth <= MAX_TX_DEPTH) is a debug guard (NDEBUG no-op in the release
+// build), so the port matches the executed walk; callers pass reachable sizes.
+std::int32_t txSizeToDepth(std::int32_t txSize, BlockSize bsize) {
+    std::int32_t ctxSize = blocksizeToTxsize[bsize];
+    std::int32_t depth = 0;
+    while (txSize != ctxSize) {
+        ++depth;
+        ctxSize = ebSubTxSizeMap[ctxSize];
+    }
+    return depth;
+}
+
 // RE4: av1_ext_tx_used (common_utils.c:197-204, verbatim).
 const std::int32_t av1ExtTxUsed[EXT_TX_SET_TYPES][TX_TYPES] = {
     {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},

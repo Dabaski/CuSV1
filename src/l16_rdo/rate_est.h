@@ -981,6 +981,23 @@ extern const std::int32_t blocksizeToTxsize[BLOCK_SIZES_ALL];
 std::int32_t adjustedTxSize(std::int32_t txSize);
 // av1_get_max_uv_txsize (common_utils.h:142-149).
 std::int32_t maxUvTxsize(BlockSize bsize, std::int32_t subsamplingX, std::int32_t subsamplingY);
+// W25/S1: block_signals_txsize (rd_cost.c:1496-1498): the tx-size-signalable
+// predicate (bsize > BLOCK_4X4). Consumed by cost_selected_tx_size (S4).
+std::int32_t blockSignalsTxsize(BlockSize bsize);
+// W25/S1: get_sqr_tx_size (rd_cost.c:1548-1566): the square-shape fold of a
+// pixel dimension. txDim is in pixels; the result is the TxShape order.
+std::int32_t getSqrTxSize(std::int32_t txDim);
+// W25/S1: get_vartx_max_txsize (rd_cost.c:1500-1507): the variable-tx max
+// size; luma (plane 0) is blocksize_to_txsize[bsize], chroma is adjusted.
+std::int32_t getVartxMaxTxsize(BlockSize bsize, std::int32_t plane);
+// W25/S1: eb_sub_tx_size_map (common_utils.c:73-93, verbatim; the one-step
+// sub-tx shrink, TX_4X4 the fixed point). Carried for the rd_cost.c tx-size
+// helpers (l16_rdo links av1_core + av1_transforms only, so the l14_utility
+// twin is not linkable - the SYM1 module-boundary carry).
+extern const std::int32_t ebSubTxSizeMap[TXS_ALL];
+// W25/S1: tx_size_to_depth (rd_cost.c:1671-1680): the sub-tx depth of txSize
+// below bsize's max tx size. txSize indexes the TxShape order.
+std::int32_t txSizeToDepth(std::int32_t txSize, BlockSize bsize);
 
 // RE4: av1_ext_tx_used (common_utils.c:197-204, verbatim).
 extern const std::int32_t av1ExtTxUsed[EXT_TX_SET_TYPES][TX_TYPES];
