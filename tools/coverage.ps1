@@ -139,8 +139,15 @@ $unassignedFiles = @($surface | Where-Object {
 })
 $unassignedLines = 0
 foreach ($f in $unassignedFiles) { $unassignedLines += Count-NonBlank $f.Full }
+# Phase-2 ruler (2026-12-09): align the denominator with the DECLARED rtcd
+# exclusion (header lines 13-14). The four *_rtcd.* dispatch files are reported
+# as the excluded row below and were still counted here; drop them so the
+# denominator is the non-rtcd surface. 157,718 -> 149,812. The covered total
+# and every area fraction are unchanged, so the percentage rises purely from the
+# smaller denominator - report BOTH numbers (this is a ruler change, NOT new
+# coverage; see the docs/todo.md register entry).
 $totalLines = 0
-foreach ($f in $surface) { $totalLines += Count-NonBlank $f.Full }
+foreach ($f in $surface) { if ($f.Rel -notmatch '_rtcd\.[ch]$') { $totalLines += Count-NonBlank $f.Full } }
 
 [void]$rows.Add([PSCustomObject]@{
     Id = '--'; Name = 'unassigned (drift detector)'; Files = $unassignedFiles.Count
@@ -177,7 +184,7 @@ if (Test-Path -LiteralPath $chg) {
 }
 'areas file   : {0} ({1} B, sha256:{2})' -f (Split-Path $areasFile -Leaf), $areasBytes, $areasHash
 'reference    : third_party/SVT-AV1 (pinned snapshot, CHANGELOG {0})' -f $pin
-'denominator  : Source/Lib/{Codec,C_DEFAULT} (*.c,*.h)'
+'denominator  : Source/Lib/{Codec,C_DEFAULT} (*.c,*.h) minus the 4 *_rtcd.* dispatch files'
 'metric       : NON-BLANK lines (blank lines excluded on both sides)'
 'exclusions   : all 11 ASM_* dirs, Globals/API/App, third_party/, and the'
 '               four *_rtcd.* dispatch files inside Codec (reported below)'
@@ -194,7 +201,7 @@ foreach ($r in $rows) {
         ('{0:P0}' -f $r.Covered), $r.Points
 }
 $bar.Substring(0, 78)
-'{0,-5} {1,-42} {2,6} {3,7} {4,8} {5,8}' -f '', 'TOTAL', $surface.Count, $totalLines, '', $coveredTotal
+'{0,-5} {1,-42} {2,6} {3,7} {4,8} {5,8}' -f '', 'TOTAL', ($surface.Count - $rtcd.Count), $totalLines, '', $coveredTotal
 $bar
 ''
 'PORTABLE-C COVERAGE: {0:N1}%  ({1:N0} / {2:N0} non-blank lines)' -f $pct, $coveredTotal, $totalLines
