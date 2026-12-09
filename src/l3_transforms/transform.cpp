@@ -11067,5 +11067,208 @@ void fidentity64N2(const std::int32_t* input, std::int32_t* output, int cosBit, 
     assert(stageRange[0] + 12 <= 32);
 }
 
+// W21/S8: the N4 1D kernels at 4x4/8x8 (transforms.c:5860-6053). The 8-wide
+// pair keeps the reference's mutable bf0/bf1 pointer-swap structure (the N2
+// block-scoped convention does not cover a genuine output<->step swap); the
+// 4-wide kernels write one output directly. cospiRow is fetched once per call
+// (the reference fetches once, at stage 2, in both 8-wide kernels).
+void fdct4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+    std::int32_t step[2];
+
+    // stage 1;
+    step[0] = input[0] + input[3];
+    step[1] = input[1] + input[2];
+
+    output[0] = halfBtf(cospi[32], step[0], cospi[32], step[1], cosBit);
+}
+
+void fadst4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange) {
+    (void)stageRange;
+    const int bit   = cosBit;
+    const std::int32_t* sinpi = sinpiRow(bit);
+    std::int32_t x0, x1, x2, x3;
+    std::int32_t s0, s2, s4, s5;
+
+    // stage 0
+    x0 = input[0];
+    x1 = input[1];
+    x2 = input[2];
+    x3 = input[3];
+
+    if (!(x0 | x1 | x2 | x3)) {
+        output[0] = output[1] = output[2] = output[3] = 0;
+        return;
+    }
+
+    // stage 1
+    s0 = sinpi[1] * x0;
+    s2 = sinpi[2] * x1;
+    s4 = sinpi[3] * x2;
+    s5 = sinpi[4] * x3;
+
+    // stage 3
+    x0 = s0 + s2;
+
+    // stage 4
+    x0 = x0 + s5;
+
+    // stage 5
+    s0 = x0 + s4;
+
+    // 1-D transform scaling factor is sqrt(2).
+    output[0] = roundShift(s0, bit);
+}
+
+void fidentity4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange) {
+    (void)cosBit;
+    (void)stageRange;
+    output[0] = roundShift((std::int64_t)input[0] * 5793, 12);
+    assert(stageRange[0] + 12 <= 32);
+}
+
+void fdct8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+
+    std::int32_t *bf0, *bf1;
+    std::int32_t step[8];
+
+    // stage 0;
+
+    // stage 1;
+    bf1    = output;
+    bf1[0] = input[0] + input[7];
+    bf1[1] = input[1] + input[6];
+    bf1[2] = input[2] + input[5];
+    bf1[3] = input[3] + input[4];
+    bf1[4] = -input[4] + input[3];
+    bf1[5] = -input[5] + input[2];
+    bf1[6] = -input[6] + input[1];
+    bf1[7] = -input[7] + input[0];
+
+    // stage 2
+    bf0    = output;
+    bf1    = step;
+    bf1[0] = bf0[0] + bf0[3];
+    bf1[1] = bf0[1] + bf0[2];
+    bf1[4] = bf0[4];
+    bf1[5] = halfBtf(-cospi[32], bf0[5], cospi[32], bf0[6], cosBit);
+    bf1[6] = halfBtf(cospi[32], bf0[6], cospi[32], bf0[5], cosBit);
+    bf1[7] = bf0[7];
+
+    // stage 3
+    bf0    = step;
+    bf1    = output;
+    bf1[0] = halfBtf(cospi[32], bf0[0], cospi[32], bf0[1], cosBit);
+    bf1[4] = bf0[4] + bf0[5];
+    bf1[7] = bf0[7] + bf0[6];
+
+    // stage 4
+    bf0    = output;
+    bf1    = step;
+    bf1[0] = bf0[0];
+    bf1[4] = halfBtf(cospi[56], bf0[4], cospi[8], bf0[7], cosBit);
+
+    // stage 5
+    bf0    = step;
+    bf1    = output;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[4];
+}
+
+void fadst8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange) {
+    (void)stageRange;
+    const std::int32_t* cospi = cospiRow(cosBit);
+
+    std::int32_t *bf0, *bf1;
+    std::int32_t step[8];
+
+    // stage 0;
+
+    // stage 1;
+    assert(output != input);
+    bf1    = output;
+    bf1[0] = input[0];
+    bf1[1] = -input[7];
+    bf1[2] = -input[3];
+    bf1[3] = input[4];
+    bf1[4] = -input[1];
+    bf1[5] = input[6];
+    bf1[6] = input[2];
+    bf1[7] = -input[5];
+
+    // stage 2
+    bf0    = output;
+    bf1    = step;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[1];
+    bf1[2] = halfBtf(cospi[32], bf0[2], cospi[32], bf0[3], cosBit);
+    bf1[3] = halfBtf(cospi[32], bf0[2], -cospi[32], bf0[3], cosBit);
+    bf1[4] = bf0[4];
+    bf1[5] = bf0[5];
+    bf1[6] = halfBtf(cospi[32], bf0[6], cospi[32], bf0[7], cosBit);
+    bf1[7] = halfBtf(cospi[32], bf0[6], -cospi[32], bf0[7], cosBit);
+
+    // stage 3
+    bf0    = step;
+    bf1    = output;
+    bf1[0] = bf0[0] + bf0[2];
+    bf1[1] = bf0[1] + bf0[3];
+    bf1[2] = bf0[0] - bf0[2];
+    bf1[3] = bf0[1] - bf0[3];
+    bf1[4] = bf0[4] + bf0[6];
+    bf1[5] = bf0[5] + bf0[7];
+    bf1[6] = bf0[4] - bf0[6];
+    bf1[7] = bf0[5] - bf0[7];
+
+    // stage 4
+    bf0    = output;
+    bf1    = step;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[1];
+    bf1[2] = bf0[2];
+    bf1[3] = bf0[3];
+    bf1[4] = halfBtf(cospi[16], bf0[4], cospi[48], bf0[5], cosBit);
+    bf1[5] = halfBtf(cospi[48], bf0[4], -cospi[16], bf0[5], cosBit);
+    bf1[6] = halfBtf(-cospi[48], bf0[6], cospi[16], bf0[7], cosBit);
+    bf1[7] = halfBtf(cospi[16], bf0[6], cospi[48], bf0[7], cosBit);
+
+    // stage 5
+    bf0    = step;
+    bf1    = output;
+    bf1[0] = bf0[0] + bf0[4];
+    bf1[1] = bf0[1] + bf0[5];
+    bf1[6] = bf0[2] - bf0[6];
+    bf1[7] = bf0[3] - bf0[7];
+
+    // stage 6
+    bf0    = output;
+    bf1    = step;
+    bf1[1] = halfBtf(cospi[60], bf0[0], -cospi[4], bf0[1], cosBit);
+    bf1[6] = halfBtf(cospi[52], bf0[6], cospi[12], bf0[7], cosBit);
+
+    // stage 7
+    bf0    = step;
+    bf1    = output;
+    bf1[0] = bf0[1];
+    bf1[1] = bf0[6];
+}
+
+void fidentity8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange) {
+    (void)cosBit;
+    (void)stageRange;
+    for (std::int32_t i = 0; i < 2; ++i) {
+        output[i] = input[i] * 2;
+    }
+}
+
 }  // namespace transforms
 

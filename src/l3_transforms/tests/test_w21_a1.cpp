@@ -2334,4 +2334,277 @@ TEST_CASE("w21s7 N2 wrappers pair with the full-stack transcription oracle") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W21/S8: the N4 4x4/8x8 kernels (transforms.c:5860-6053, 163 nb measured):
+// fdct4/fadst4/fidentity4 (4 in -> 1 out) + fdct8/fadst8/fidentity8 (8 in ->
+// 2 out, output-as-scratch through the pointer swaps). The orc transcribes
+// the span 1:1; the cospi side uses the S6 bit-parameterized kCospiN2 rows.
+// Named: the ADST4 sinpi side pins transforms::sinpi13 - the only sinpi row
+// the landed public API carries, and the only one the 4x4 ADST usage reaches
+// (4x4 cos_bit is 13/13); the test therefore calls fadst4N4 at 13 only.
+// ---------------------------------------------------------------------------
+namespace orc {
+void fdct4N4(const std::int32_t* input, std::int32_t* output, int cosBit) {
+    const std::int32_t* cospi = cospiRowN2(cosBit);
+    std::int32_t step[2];
+    // stage 1
+    step[0] = input[0] + input[3];
+    step[1] = input[1] + input[2];
+    output[0] = transforms::halfBtf(cospi[32], step[0], cospi[32], step[1], cosBit);
+}
+
+void fadst4N4(const std::int32_t* input, std::int32_t* output, int cosBit) {
+    std::int32_t x0 = input[0];
+    std::int32_t x1 = input[1];
+    std::int32_t x2 = input[2];
+    std::int32_t x3 = input[3];
+    if (!(x0 | x1 | x2 | x3)) {
+        output[0] = output[1] = output[2] = output[3] = 0;
+        return;
+    }
+    // stage 1 (sinpi13 pinned, see the named note above)
+    std::int32_t s0 = transforms::sinpi13(1) * x0;
+    std::int32_t s2 = transforms::sinpi13(2) * x1;
+    std::int32_t s4 = transforms::sinpi13(3) * x2;
+    std::int32_t s5 = transforms::sinpi13(4) * x3;
+    // stage 3
+    x0 = s0 + s2;
+    // stage 4
+    x0 = x0 + s5;
+    // stage 5
+    s0 = x0 + s4;
+    // 1-D transform scaling factor is sqrt(2).
+    output[0] = transforms::roundShift(s0, cosBit);
+}
+
+void fidentity4N4(const std::int32_t* input, std::int32_t* output, const std::int8_t* stageRange) {
+    (void)stageRange;
+    output[0] = transforms::roundShift(static_cast<std::int64_t>(input[0]) * 5793, 12);
+    assert(stageRange[0] + 12 <= 32);
+}
+
+void fdct8N4(const std::int32_t* input, std::int32_t* output, int cosBit) {
+    const std::int32_t* cospi = cospiRowN2(cosBit);
+    std::int32_t* bf0 = nullptr;
+    std::int32_t* bf1 = nullptr;
+    std::int32_t step[8];
+    // stage 1
+    bf1 = output;
+    bf1[0] = input[0] + input[7];
+    bf1[1] = input[1] + input[6];
+    bf1[2] = input[2] + input[5];
+    bf1[3] = input[3] + input[4];
+    bf1[4] = -input[4] + input[3];
+    bf1[5] = -input[5] + input[2];
+    bf1[6] = -input[6] + input[1];
+    bf1[7] = -input[7] + input[0];
+    // stage 2
+    bf0 = output;
+    bf1 = step;
+    bf1[0] = bf0[0] + bf0[3];
+    bf1[1] = bf0[1] + bf0[2];
+    bf1[4] = bf0[4];
+    bf1[5] = transforms::halfBtf(-cospi[32], bf0[5], cospi[32], bf0[6], cosBit);
+    bf1[6] = transforms::halfBtf(cospi[32], bf0[6], cospi[32], bf0[5], cosBit);
+    bf1[7] = bf0[7];
+    // stage 3
+    bf0 = step;
+    bf1 = output;
+    bf1[0] = transforms::halfBtf(cospi[32], bf0[0], cospi[32], bf0[1], cosBit);
+    bf1[4] = bf0[4] + bf0[5];
+    bf1[7] = bf0[7] + bf0[6];
+    // stage 4
+    bf0 = output;
+    bf1 = step;
+    bf1[0] = bf0[0];
+    bf1[4] = transforms::halfBtf(cospi[56], bf0[4], cospi[8], bf0[7], cosBit);
+    // stage 5
+    bf0 = step;
+    bf1 = output;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[4];
+}
+
+void fadst8N4(const std::int32_t* input, std::int32_t* output, int cosBit) {
+    const std::int32_t* cospi = cospiRowN2(cosBit);
+    std::int32_t* bf0 = nullptr;
+    std::int32_t* bf1 = nullptr;
+    std::int32_t step[8];
+    assert(output != input);
+    // stage 1
+    bf1 = output;
+    bf1[0] = input[0];
+    bf1[1] = -input[7];
+    bf1[2] = -input[3];
+    bf1[3] = input[4];
+    bf1[4] = -input[1];
+    bf1[5] = input[6];
+    bf1[6] = input[2];
+    bf1[7] = -input[5];
+    // stage 2
+    bf0 = output;
+    bf1 = step;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[1];
+    bf1[2] = transforms::halfBtf(cospi[32], bf0[2], cospi[32], bf0[3], cosBit);
+    bf1[3] = transforms::halfBtf(cospi[32], bf0[2], -cospi[32], bf0[3], cosBit);
+    bf1[4] = bf0[4];
+    bf1[5] = bf0[5];
+    bf1[6] = transforms::halfBtf(cospi[32], bf0[6], cospi[32], bf0[7], cosBit);
+    bf1[7] = transforms::halfBtf(cospi[32], bf0[6], -cospi[32], bf0[7], cosBit);
+    // stage 3
+    bf0 = step;
+    bf1 = output;
+    bf1[0] = bf0[0] + bf0[2];
+    bf1[1] = bf0[1] + bf0[3];
+    bf1[2] = bf0[0] - bf0[2];
+    bf1[3] = bf0[1] - bf0[3];
+    bf1[4] = bf0[4] + bf0[6];
+    bf1[5] = bf0[5] + bf0[7];
+    bf1[6] = bf0[4] - bf0[6];
+    bf1[7] = bf0[5] - bf0[7];
+    // stage 4
+    bf0 = output;
+    bf1 = step;
+    bf1[0] = bf0[0];
+    bf1[1] = bf0[1];
+    bf1[2] = bf0[2];
+    bf1[3] = bf0[3];
+    bf1[4] = transforms::halfBtf(cospi[16], bf0[4], cospi[48], bf0[5], cosBit);
+    bf1[5] = transforms::halfBtf(cospi[48], bf0[4], -cospi[16], bf0[5], cosBit);
+    bf1[6] = transforms::halfBtf(-cospi[48], bf0[6], cospi[16], bf0[7], cosBit);
+    bf1[7] = transforms::halfBtf(cospi[16], bf0[6], cospi[48], bf0[7], cosBit);
+    // stage 5
+    bf0 = step;
+    bf1 = output;
+    bf1[0] = bf0[0] + bf0[4];
+    bf1[1] = bf0[1] + bf0[5];
+    bf1[6] = bf0[2] - bf0[6];
+    bf1[7] = bf0[3] - bf0[7];
+    // stage 6
+    bf0 = output;
+    bf1 = step;
+    bf1[1] = transforms::halfBtf(cospi[60], bf0[0], -cospi[4], bf0[1], cosBit);
+    bf1[6] = transforms::halfBtf(cospi[52], bf0[6], cospi[12], bf0[7], cosBit);
+    // stage 7
+    bf0 = step;
+    bf1 = output;
+    bf1[0] = bf0[1];
+    bf1[1] = bf0[6];
+}
+
+void fidentity8N4(const std::int32_t* input, std::int32_t* output) {
+    for (int i = 0; i < 2; ++i) {
+        output[i] = input[i] * 2;
+    }
+}
+}  // namespace orc
+
+TEST_CASE("w21s8 N4 4x4/8x8 kernels pair with the transcription oracle") {
+    static const std::int8_t stageRange[12] = {2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int cosBit : {13, 12}) {
+        // fdct4N4 (the 4x4 usage bit is 13; 12 guards the parameterization)
+        for (const auto& f : kFix4) {
+            CAPTURE(cosBit);
+            CAPTURE(f.in[0]);
+            CAPTURE(f.in[1]);
+            CAPTURE(f.in[2]);
+            CAPTURE(f.in[3]);
+            std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                    0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                   0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            orc::fdct4N4(f.in, orc, cosBit);
+            transforms::fdct4N4(f.in, port, cosBit, stageRange);
+            CHECK(port[0] == orc[0]);
+        }
+        // fadst4N4 (sinpi side pinned at 13; the 12 run is skipped there)
+        if (cosBit == 13) {
+            for (const auto& f : kFix4) {
+                CAPTURE(cosBit);
+                CAPTURE(f.in[0]);
+                CAPTURE(f.in[1]);
+                CAPTURE(f.in[2]);
+                CAPTURE(f.in[3]);
+                std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                        0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+                std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                       0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+                orc::fadst4N4(f.in, orc, cosBit);
+                transforms::fadst4N4(f.in, port, cosBit, stageRange);
+                CHECK(port[0] == orc[0]);
+                // the all-zero early-out writes four zeros; pin them too
+                CHECK(port[1] == orc[1]);
+                CHECK(port[2] == orc[2]);
+                CHECK(port[3] == orc[3]);
+            }
+        }
+        // fdct8N4
+        for (const auto& f : kFix8) {
+            CAPTURE(cosBit);
+            CAPTURE(f.in[0]);
+            CAPTURE(f.in[1]);
+            CAPTURE(f.in[2]);
+            CAPTURE(f.in[3]);
+            CAPTURE(f.in[4]);
+            CAPTURE(f.in[5]);
+            CAPTURE(f.in[6]);
+            CAPTURE(f.in[7]);
+            std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                    0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                   0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            orc::fdct8N4(f.in, orc, cosBit);
+            transforms::fdct8N4(f.in, port, cosBit, stageRange);
+            CHECK(port[0] == orc[0]);
+            CHECK(port[1] == orc[1]);
+        }
+        // fadst8N4
+        for (const auto& f : kFix8) {
+            CAPTURE(cosBit);
+            CAPTURE(f.in[0]);
+            CAPTURE(f.in[1]);
+            CAPTURE(f.in[2]);
+            CAPTURE(f.in[3]);
+            CAPTURE(f.in[4]);
+            CAPTURE(f.in[5]);
+            CAPTURE(f.in[6]);
+            CAPTURE(f.in[7]);
+            std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                    0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                   0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+            orc::fadst8N4(f.in, orc, cosBit);
+            transforms::fadst8N4(f.in, port, cosBit, stageRange);
+            CHECK(port[0] == orc[0]);
+            CHECK(port[1] == orc[1]);
+        }
+    }
+    // fidentity4N4 (cos_bit ignored by the reference; the assert needs a
+    // stage range with [0] <= 20 - the fwd 4x4 shift {2,0,0})
+    for (const auto& f : kFix4) {
+        CAPTURE(f.in[0]);
+        std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+        std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                               0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+        orc::fidentity4N4(f.in, orc, stageRange);
+        transforms::fidentity4N4(f.in, port, 13, stageRange);
+        CHECK(port[0] == orc[0]);
+    }
+    // fidentity8N4 (cos_bit and stage_range both ignored)
+    for (const auto& f : kFix8) {
+        CAPTURE(f.in[0]);
+        CAPTURE(f.in[1]);
+        std::int32_t port[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                                0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+        std::int32_t orc[8] = {0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a,
+                               0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a, 0x5a5a5a5a};
+        orc::fidentity8N4(f.in, orc);
+        transforms::fidentity8N4(f.in, port, 13, stageRange);
+        CHECK(port[0] == orc[0]);
+        CHECK(port[1] == orc[1]);
+    }
+}
+
 }  // namespace

@@ -80,6 +80,25 @@ void fidentity64N2(const std::int32_t* input, std::int32_t* output, int cosBit,
 void fdct64N2(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
 
+// W21/S8: the N4 1D kernels at 4x4/8x8 (transforms.c:5860-6053). The 4-wide
+// pair produces ONE output, the 8-wide pair TWO (the reference runs them
+// output-as-scratch through the pointer swaps; the caller's output buffer
+// must hold the full width). fidentity4_N4 is the sqrt2 form with the
+// reference's stage-range assert; fidentity8_N4 is input*2 over the first
+// two slots.
+void fdct4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange);
+void fadst4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fidentity4N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange);
+void fdct8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+             const std::int8_t* stageRange);
+void fadst8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fidentity8N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                  const std::int8_t* stageRange);
+
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
 
