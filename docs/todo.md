@@ -4569,3 +4569,93 @@ wall-class parks. No unported ALGORITHMIC surface found in A2 so far.
 (6) STATE: read-only audit; no src/, tools/, coverage_areas.txt, or GATE
 input touched; suite state unchanged from S6 verification (ctest 19/19,
 GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A2 re-audit, measurement pass 2 (2026-12-09): all three open regions
+resolved, lumps refined, one pass-1 mislabel corrected, two previously
+unknown functions found. Read-only - ratio still untouched.
+------------------------------------------------------------
+
+(1) OPEN REGION RESOLUTIONS (exact spans, nonblank counts):
+  AVAILABILITY REGION :474-1037 fully mapped:
+    :474     CFL_SUB_AVG_FN(c) macro call              1 nb
+    :475-689 has_tr_* availability tables            210 nb  DATA
+    :692-704 get_has_tr_table (partition selector)    12 nb
+    :705-761 svt_aom_intra_has_top_right              52 nb
+    :763-951 has_bl_* availability tables            186 nb  DATA
+    :954-965 get_has_bl_table                         12 nb
+    :967-1037 svt_aom_intra_has_bottom_left           63 nb
+    PASS-1 CORRECTION: the "[215 nb CFL table region]" label was WRONG -
+    this is the has_tr availability-table family behind one CFL macro-call
+    line, not CFL data. The predicates' ports live cross-layer in l6
+    (pipeline::topRightPx/bottomLeftPx, pipeline.cpp:2770/:2781; zPos
+    comparison instead of table lookup - a function-identity deviation
+    whose equivalence CS7/RT21 decoder verification asserted). The intra.h/
+    intra.cpp grep hits were nTopRightPx/nBottomLeftPx PARAMETER names, not
+    ports. Charge location = ruling (5b).
+  MISSED FUNCTION AT :2492 IDENTIFIED: svt_aom_scale_chroma_bsize
+    (:2492-2545, 53 nb) - ALREADY PORTED cross-layer: l17_inter's
+    inter_prediction.cpp:1314 cites "intra_prediction.c:2492-:2544" and
+    scaleChromaBsize is used at enc_prediction.cpp:1632. The pass-1
+    enumerator missed it because a /*static INLINE*/ comment precedes the
+    return type. Cross-area charging question (5b) applies.
+  TAIL RESOLVED - TWO FUNCTIONS, both unported:
+    :2597-2652 svt_aom_filter_intra_edge              54 nb
+      cu_origin-driven variant of the builder's dr edge-filter/upsample
+      path (same corner guard txwpx+txhpx >= 24, same strength calls, same
+      upsample decisions; segment-boundary clamping of n_top_px/n_left_px).
+      Portable: scalar args + raw buffers, NO carriers. Port status: ABSENT
+      (grep finds the filterIntraEdge kernel and its tests, not this driver).
+      This is a GENUINE PORTABLE GAP - the first found in A2.
+    :2654-2674 svt_aom_intra_prediction_open_loop_mb  19 nb
+      EbErrorType MD open-loop driver dispatching svt_aom_dr_predictor /
+      svt_aom_dc_pred[...] / svt_aom_eb_pred[mode][tx_size] - every dispatch
+      TARGET has a ported equivalent (the builder families); the ENTRY shape
+      mirrors the MD context our D2 SAD policy architecture replaced.
+      Park candidate needing ratification (5c), or a thin parity port.
+  REGION :1746-1821 (69 nb) RESOLVED: the hbd macro-instantiation TAIL
+    (smooth/smooth_h/smooth_v sized rows continue past :1745) + static
+    dc_pred_c/highbd_dc_pred_c declarations (:1817-1820). The hbd macro
+    family therefore extends to ~:1816 (~200 nb total, not the 131 measured
+    to :1745).
+
+(2) REFINED TOTALS (disjoint regions reconcile with the 2,396 nb file):
+  PORTED lbd-era algorithmic: 531 nb (26 functions, spans-to-next-def).
+  PORTED cross-layer: 192 nb (scale_chroma_bsize 53 -> l17 cited;
+    availability predicates+selectors 139 -> l6).
+  PORTED uncharged post-base (hbd family): 322 nb under spans-to-next-def
+    (v/h 21, paeth_high 11, smooth x3 74, dc x4 57, z1 34, z2 32,
+    dr_pred_high 21, filt_edge_high 21, corner_high 7, filt_intra_high 44)
+    vs 305 under the slice-cited ranges - ruling (5d) concretized as a
+    17-nb swing on the SAME ported set.
+  UNPORTED portable: 54 nb (filter_intra_edge) - genuine gap.
+  UNPORTED park candidate: 19 nb (open_loop_mb).
+  DATA/PLUMBING (charge status unknown, ruling 5a): has_tr 210 + has_bl 186
+    + lbd macro family 196 + hbd macro family ~200 + init_internal 384 +
+    init_dc 13 + masks/weight tables ~100 + decls/misc ~10 = ~1,300 nb.
+
+(3) REVISED GOAL-RELEVANT FINDING (corrects pass-1 item (4)): A2's
+  algorithmic surface is fully ported EXCEPT the struct-free wall class
+  (enc_intra_prediction.c 430 nb, grep-verified) PLUS two newly identified
+  functions: filter_intra_edge (54 nb, genuinely portable, no port) and
+  open_loop_mb (19 nb, architecturally superseded, park candidate). So the
+  honest bound statement is: walls + 54 nb actionable gap + 19 nb park
+  candidate. Recommended next A2 work item AFTER the rulings land: port
+  filter_intra_edge as a TDD slice (it mirrors the S6-wired builder path
+  whose helpers are all landed - hbdFilterIntraEdgeCorner,
+  hbdFilterIntraEdge, useIntraEdgeUpsample, edgeFilterStrength - so the
+  wiring pattern and test-oracle style already exist), unless the court
+  rules it out of scope.
+
+(4) DECISION FRAMEWORK FOR THE RESET (unchanged questions, measured
+  magnitudes): once (5a) plumbing inclusion (+/- ~1,300), (5b) cross-layer
+  attribution (53 + 139), (5c) wall/park ratification (430 + 19), and (5d)
+  boundary convention (+/- 17 on the hbd family) are ruled, pass 3 computes
+  covered_now from these registered spans, sets the A2 fraction, charges
+  W29 + A2a-f (+ the filter_intra_edge port if landed first) in ONE act,
+  re-runs coverage.ps1, copies the TOTAL from stdout per the erratum rule,
+  and syncs README/project_status/handoff per the doc-sync convention.
+
+(5) STATE: read-only audit + this docs entry; no src/, tools/,
+  coverage_areas.txt, or GATE input touched; suite unchanged from S6
+  verification (ctest 19/19 @ 387.98 s, GATE 885,347 B diff 0).
