@@ -496,6 +496,18 @@ std::uint32_t setupObmcCenterError(const std::int32_t* mask, const Mv* bestmv, c
 int getObmcMvpredVar(const SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask, const Mv* bestMv,
                      const Mv* centerMv, OvfFn ovf, int useMvcost, const std::uint8_t* refBuf, int refStride);
 
+// av1me.c:635-671 obmc_refining_search_sad (static in the reference, under
+// #if CONFIG_ENABLE_OBMC; the AomVarianceFnPtr wall as its consumed osdf
+// member - the ObmcSadFn dispatch type, Ruling 4; the ref plane
+// x->xdplane[0].pre[is_second] resolves at the CALLER into the flat
+// (refBuf, refStride) params, the S5 ruling). The 8-neighbor diag walk with
+// the fcenter >>3 form, the is_mv_in gate, the cost-on-improvement rule and
+// the break on best_site == -1; ref_mv is the reference's own in/out param
+// (y then x, the reference's update order).
+std::uint32_t obmcRefiningSearchSad(SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask, Mv* refMv,
+                                    int errorPerBit, int searchRange, ObmcSadFn osdf, const Mv* centerMv,
+                                    std::uint8_t searchDiag, const std::uint8_t* refBuf, int refStride);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------

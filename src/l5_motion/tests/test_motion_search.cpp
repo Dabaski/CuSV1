@@ -1946,6 +1946,212 @@ TEST_CASE("getObmcMvpredVar pins the *8-scaled cost, the flat ref plane, the ovf
     }
 }
 
+// S5-6 (W24): obmc_refining_search_sad (av1me.c:635-671, 34 nb, under
+// #if CONFIG_ENABLE_OBMC). The 8-neighbor diag walk: start at ref_mv, per
+// step the axis sites {0,-1},{-1,0},{1,0},{0,1} or the full diag set per
+// search_diag, each gated by is_mv_in, the osdf dispatch (ObmcSadFn - the
+// l9 OBMC_SAD named gaps arrive caller-supplied), the mvsad cost added only
+// on improvement, best_site == -1 breaks, ref_mv moves by the winner. The
+// ref plane x->xdplane[0].pre[is_second] resolves at the CALLER into flat
+// (refBuf, refStride) params (the S5 ruling). The walk's "sad" is the
+// deterministic (pred - refBase) address distance, so the plane's minimum is
+// the origin and every step descends toward it.
+namespace {
+struct OsCall {
+    const std::uint8_t* buf = nullptr;
+    int stride = 0;
+    const std::int32_t* wsrc = nullptr;
+    const std::int32_t* mask = nullptr;
+};
+OsCall g_osCall{};
+int g_osCalls = 0;
+const std::uint8_t* g_osBase = nullptr;
+std::uint32_t osTrampoline(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc, const std::int32_t* msk) {
+    g_osCall = OsCall{pred, predStride, wsrc, msk};
+    ++g_osCalls;
+    return (std::uint32_t)(pred - g_osBase);
+}
+}  // namespace
+
+// av1me.c:152-160 mvsad_err_cost, transcribed (the light flag and the cost
+// tables threaded directly - the OracleCtx form is the landed twin's shape).
+int oracleObmcMvsad(const Mv& mv, const Mv& refMv, bool light, const CostTables& t, const int* const comp[2],
+                    int sadPerBit) {
+    if (light) {
+        const std::uint32_t dx = (std::uint32_t)(std::abs((int)mv.x - (int)refMv.x) * 8);
+        const std::uint32_t dy = (std::uint32_t)(std::abs((int)mv.y - (int)refMv.y) * 8);
+        return (int)(1296u + 50u * (dx + dy));
+    }
+    Mv diff;
+    diff.x = (std::int16_t)((mv.x - refMv.x) * 8);
+    diff.y = (std::int16_t)((mv.y - refMv.y) * 8);
+    return (int)oracleRoundPow2U((std::uint32_t)oracleMvCost(diff, t.joint, comp) * (std::uint32_t)sadPerBit, 9);
+}
+
+// av1me.c:635-671 obmc_refining_search_sad, transcribed (the same neighbor
+// order {0,-1},{-1,0},{1,0},{0,1},{1,-1},{1,1},{-1,1},{-1,-1}, the fcenter
+// >>3 form, the is_mv_in gating, the cost-on-improvement rule, the break on
+// best_site == -1, the y-then-x ref_mv update - the reference's own order).
+std::uint32_t oracleObmcRefining(Mv* refMv, int errorPerBit, int searchRange, const Mv& centerMv,
+                                 std::uint8_t searchDiag, const motion::MvLimits& lim, bool light, const CostTables& t,
+                                 const int* const comp[2]) {
+    static const int neighbors[8][2] = {{0, -1}, {-1, 0}, {1, 0}, {0, 1}, {1, -1}, {1, 1}, {-1, 1}, {-1, -1}};
+    Mv fcenter;
+    fcenter.x = (std::int16_t)(centerMv.x >> 3);
+    fcenter.y = (std::int16_t)(centerMv.y >> 3);
+    const std::uint32_t dist = (std::uint32_t)(refMv->y * 16 + refMv->x);
+    std::uint32_t bestSad = dist + (std::uint32_t)oracleObmcMvsad(*refMv, fcenter, light, t, comp, errorPerBit);
+    for (int i = 0; i < searchRange; i++) {
+        int bestSite = -1;
+        for (int j = 0; j < (searchDiag ? 8 : 4); j++) {
+            Mv mv;
+            mv.x = (std::int16_t)(refMv->x + neighbors[j][0]);
+            mv.y = (std::int16_t)(refMv->y + neighbors[j][1]);
+            if (mv.x >= lim.col_min && mv.x <= lim.col_max && mv.y >= lim.row_min && mv.y <= lim.row_max) {
+                const std::uint32_t sad = (std::uint32_t)(mv.y * 16 + mv.x);
+                if (sad < bestSad) {
+                    const std::uint32_t sadCost =
+                        sad + (std::uint32_t)oracleObmcMvsad(mv, fcenter, light, t, comp, errorPerBit);
+                    if (sadCost < bestSad) {
+                        bestSad = sadCost;
+                        bestSite = j;
+                    }
+                }
+            }
+        }
+        if (bestSite == -1) {
+            break;
+        } else {
+            refMv->y = (std::int16_t)(refMv->y + neighbors[bestSite][1]);
+            refMv->x = (std::int16_t)(refMv->x + neighbors[bestSite][0]);
+        }
+    }
+    return bestSad;
+}
+
+TEST_CASE("obmcRefiningSearchSad matches the transcription oracle over the diag/axis walks and pins the descent") {
+    // The plane: ref[r*16 + c] = r*16 + c (the address distance), so the
+    // "sad" of any site is its distance from the origin. The mvsad light
+    // cost (1296 + 50*8*(|dx|+|dy|) vs the fcenter (0,0)) is minimized at
+    // the origin too, so the walk descends to (0,0) and stalls there.
+    std::vector<std::uint8_t> ref(16 * 16, 0);
+    for (int r = 0; r < 16; ++r) {
+        for (int c = 0; c < 16; ++c) {
+            ref[r * 16 + c] = (std::uint8_t)(r * 16 + c);
+        }
+    }
+    std::vector<std::int32_t> wsrc(16, 1);
+    std::vector<std::int32_t> mask(16, 1);
+    g_osBase = ref.data();
+    const motion::MvLimits lim = {0, 15, 0, 15};
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+
+    // The sweep: starts on and off the descent axis, ranges 0..6, both diag
+    // modes, light and full cost branches, and several centers - the fcenter
+    // >>3 fold must stay observable (a >>4 mutant survives a (0,0)-only
+    // sweep because both shifts collapse to (0,0); the nonzero centers pin
+    // the shift).
+    const int centers[][2] = {{0, 0}, {8, 16}, {24, 40}};
+    for (int diag = 0; diag <= 1; ++diag) {
+        for (int light = 0; light <= 1; ++light) {
+            const int starts[][2] = {{4, 4}, {6, 2}, {2, 6}, {1, 0}, {0, 1}, {5, 5}};
+            for (const auto& st : starts) {
+                for (int range = 0; range <= 6; ++range) {
+                    Mv refPort, refOracle;
+                    refPort.x = (std::int16_t)st[0];
+                    refPort.y = (std::int16_t)st[1];
+                    refOracle = refPort;
+                    motion::SearchCtx x{};
+                    x.approxInterRate = (std::uint8_t)light;
+                    x.nmvVecCost = t.joint;
+                    x.mvCostStack = comp;
+                    x.errorperbit = 6100;
+                    x.mvLimits = lim;
+                    g_osCalls = 0;
+                    g_osCall = OsCall{};
+                    for (const auto& c : centers) {
+                        Mv centerMv;
+                        centerMv.x = (std::int16_t)c[0];
+                        centerMv.y = (std::int16_t)c[1];
+                        refPort.x = (std::int16_t)st[0];
+                        refPort.y = (std::int16_t)st[1];
+                        refOracle = refPort;
+                        const std::uint32_t got = motion::obmcRefiningSearchSad(
+                            x, wsrc.data(), mask.data(), &refPort, 6100, range, &osTrampoline, &centerMv,
+                            (std::uint8_t)diag, ref.data(), 16);
+                        const std::uint32_t want = oracleObmcRefining(&refOracle, 6100, range, centerMv,
+                                                                       (std::uint8_t)diag, lim, light != 0, t, comp);
+                        INFO("diag=", diag, " light=", light, " start=(", st[0], ",", st[1], ") range=", range,
+                             " center=(", c[0], ",", c[1], ")");
+                        CHECK(got == want);
+                        CHECK(refPort.x == refOracle.x);
+                        CHECK(refPort.y == refOracle.y);
+                    }
+                }
+            }
+        }
+    }
+
+    // The hand-pinned descent: diag walk from (4,4) with light cost. The
+    // address distance descends (4,4) -> (3,3) -> (2,2) -> (1,1) -> (0,0)
+    // (diag always wins over the axis-only step because (r-1,c-1) is closer
+    // to the origin and the tight order visits it last), then stalls: the
+    // neighbors of (0,0) all cost more. The final cost is the mvsad light
+    // cost at the origin, 1296.
+    {
+        g_osCalls = 0;
+        g_osCall = OsCall{};
+        Mv refPort;
+        refPort.x = 4;
+        refPort.y = 4;
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        x.mvLimits = lim;
+        Mv centerMv;
+        centerMv.as_int = 0;
+        const std::uint32_t got = motion::obmcRefiningSearchSad(x, wsrc.data(), mask.data(), &refPort, 61, 6,
+                                                                 &osTrampoline, &centerMv, 1, ref.data(), 16);
+        CHECK(got == 1296u);
+        CHECK(refPort.x == 0);
+        CHECK(refPort.y == 0);
+        // The flow recorder: the last osdf call is the final evaluated site
+        // (0,0)'s last in-limits neighbor (1,1) - ref.data() + 17 - and the
+        // stride / wsrc / mask travel through.
+        CHECK(g_osCall.buf == ref.data() + 17);
+        CHECK(g_osCall.stride == 16);
+        CHECK(g_osCall.wsrc == wsrc.data());
+        CHECK(g_osCall.mask == mask.data());
+    }
+    // The range-0 boundary: only the init osdf call, ref_mv untouched, the
+    // pinned init total: dist(4,4) = 68 + the light cost 1296 + 400*8 = 4496
+    // = 4564.
+    {
+        g_osCalls = 0;
+        g_osCall = OsCall{};
+        Mv refPort;
+        refPort.x = 4;
+        refPort.y = 4;
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        x.mvLimits = lim;
+        Mv centerMv;
+        centerMv.as_int = 0;
+        const std::uint32_t got = motion::obmcRefiningSearchSad(x, wsrc.data(), mask.data(), &refPort, 61, 0,
+                                                                 &osTrampoline, &centerMv, 1, ref.data(), 16);
+        CHECK(got == 4564u);
+        CHECK(refPort.x == 4);
+        CHECK(refPort.y == 4);
+        CHECK(g_osCalls == 1);
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {

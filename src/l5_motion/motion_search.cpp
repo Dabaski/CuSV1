@@ -552,6 +552,45 @@ int getObmcMvpredVar(const SearchCtx& x, const std::int32_t* wsrc, const std::in
     }
 }
 
+// av1me.c:635-671 obmc_refining_search_sad, verbatim (the walls threaded: the
+// ref plane x->xdplane[0].pre[is_second] resolves at the CALLER into the flat
+// (refBuf, refStride) params - the S5 ruling, do NOT extend SearchCtx; the
+// AomVarianceFnPtr wall as its consumed osdf member - the ObmcSadFn dispatch
+// type, Ruling 4; ref_mv is the reference's own in/out param, updated y then
+// x like the reference).
+std::uint32_t obmcRefiningSearchSad(SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask, Mv* refMv,
+                                    int errorPerBit, int searchRange, ObmcSadFn osdf, const Mv* centerMv,
+                                    std::uint8_t searchDiag, const std::uint8_t* refBuf, int refStride) {
+    const Mv neighbors[8] = {mvOf(0, -1),     mvOf(-1, 0),     mvOf(1, 0),    mvOf(0, 1),
+                             mvOf(1, -1),     mvOf(1, 1),      mvOf(-1, 1),   mvOf(-1, -1)};
+    const Mv fcenterMv = mvOf((std::int16_t)(centerMv->x >> 3), (std::int16_t)(centerMv->y >> 3));
+    std::uint32_t bestSad = osdf(bufFromMv(refBuf, refStride, refMv), refStride, wsrc, mask) +
+        (std::uint32_t)mvsadErrCost(x, refMv, &fcenterMv, errorPerBit);
+    for (int i = 0; i < searchRange; i++) {
+        int bestSite = -1;
+        for (int j = 0; j < (searchDiag ? 8 : 4); j++) {
+            const Mv mv = mvOf((std::int16_t)(refMv->x + neighbors[j].x), (std::int16_t)(refMv->y + neighbors[j].y));
+            if (isMvIn(&x.mvLimits, &mv)) {
+                std::uint32_t sad = osdf(bufFromMv(refBuf, refStride, &mv), refStride, wsrc, mask);
+                if (sad < bestSad) {
+                    sad += (std::uint32_t)mvsadErrCost(x, &mv, &fcenterMv, errorPerBit);
+                    if (sad < bestSad) {
+                        bestSad = sad;
+                        bestSite = j;
+                    }
+                }
+            }
+        }
+        if (bestSite == -1) {
+            break;
+        } else {
+            refMv->y = (std::int16_t)(refMv->y + neighbors[bestSite].y);
+            refMv->x = (std::int16_t)(refMv->x + neighbors[bestSite].x);
+        }
+    }
+    return bestSad;
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
