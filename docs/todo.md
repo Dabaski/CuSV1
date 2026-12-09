@@ -4307,3 +4307,20 @@ file parses clean (95,059 B sha256:3DC2299402BB85BF), A10 4,065 / 9,662
 W26), WIRED SHARE 45.1%. Docs/coverage-only commit; no src/ touched, so
 the suite state is unchanged from the W26 close verification (ctest
 19/19 @ 377.53 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+Scope rulings recorded (2026-12-09, user decision via lead): the two open A2/A5 scope rulings are RESOLVED.
+------------------------------------------------------------
+- A2 ruling: PORT build_intra_predictors_high (enc_intra_prediction.c:227-431,
+  ~208 nb, the highbd intra predictor dispatcher). The highbd intra path is
+  ruled IN SCOPE for the bit-exact 1:1 north star. Landing follows as TDD
+  slices. Integration-audit scope note: the highbd helper family is mostly
+  already ported (hbdDrPredictor intra.cpp:1034, upsampleIntraEdgeHigh :1088,
+  hbdFilterIntraEdge :152, hbdFilterIntraEdgeCorner :190,
+  hbdFilterIntraPredictor :963, shared edgeFilterStrength :40 /
+  useIntraEdgeUpsample :111); the highbd SMOOTH family is NOT ported and is in
+  scope with this ruling; DC/V/H/PAETH high inline per the lowbd precedent
+  (intra.cpp:851-903).
+- A5 ruling: KEEP the Tier-2 emission-dead cluster (~450 nb) NAME-PARKED. Our
+  emission never reaches these symbols; porting them would be coverage-padding
+  that conflicts with the independent-oracle emphasis. No code lands; the
+  cluster stays a named park. A5 coverage unmoved.
