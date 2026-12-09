@@ -4873,3 +4873,82 @@ same file:line treatment before any wave claims the area closed.
 input touched by THIS entry (the slice commit d419801 carries src/tests
 with its own evidence). Suite verified green at d419801: ctest 19/19 @
 385.26 s, GATE 885,347 B diff 0, l9 377/377.
+
+------------------------------------------------------------
+A11 W22 named-park audit, pass 1 (2026-12-09): resize + temporal +
+pic_analysis-results clusters VERIFIED (walls / config-dead / nonexistent);
+pic_analysis_process.c remainder mapping scoped OPEN for pass 2. Read-only.
+------------------------------------------------------------
+
+(1) METHOD: continue of the round-11/12 discipline - every W22 named-park
+claim checked against live files before any wave claims the area closed.
+Two of the four W22 items already got opposite verdicts (fft stale vs
+GET_BLOCK_MEAN accurate); this pass audits the rest.
+
+(2) CLUSTER resize.c (1,945 nb) - VERIFIED WALL-CLASS + CONFIG-DEAD:
+  - Port side: the l11_resize layer (resize.cpp 1,015 nb + superres.cpp
+    756 nb + tests 2,747 nb incl. test_resize_golden/test_superres) exports
+    the algorithmic kernels AND the decision chain with scalar/shallow-
+    carrier replacements: analyzeHorFreq (superres.h:85, scalar args),
+    getFrameUpdateType (:93, scalars not pcs), getEnergyByQ2Thresh (:98),
+    getSuperresDenomFromQindexEnergy (:109), getSuperresDenomForQindex (:162,
+    SuperresPcsCarrier), calcSuperresParams (:172), dimensionIsOk/dimensions
+    AreOk/validateSizeScales (:180-204), calculateNextResizeScale (:231,
+    ResizeScaleCarrier - W22's ME1-style shallow carrier), useScaledRecRefs
+    IfNeeded/useScaledSourceRefsIfNeeded (:252/:263, scalar widths),
+    chooseInterpFilter (resize.h:28), downsampleFilteringInputPicture
+    (landed in l9_analysis, analysis.cpp:1407 + dedicated tests).
+  - ABSENT family (measured nonblank, all deep carriers - PictureParent-
+    ControlSet/SequenceControlSet/EbPictureBufferDesc/EbReferenceObject):
+    scale_pcs_params :1453-1521 (56), allocate_downscaled_reference_pics
+    :1522-1557 (30), allocate_downscaled_source_reference_pics :1558-1604
+    (40), scale_source_references :1605-1685 (67), scale_input_references
+    :1686-1742 (47), svt_aom_scale_rec_references :1743-1821 (64),
+    reset_resized_picture :1858-1876 (18), init_resize_picture :2005+ (53),
+    save_YUV_to_file x2 :782-790 (7, debug file I/O) = 382 nb.
+  - DEBUG_SCALING dead VERIFIED: defined 0 at EbDebugMacros.h:64; the two
+    #if blocks are compile-time dead: temporal_filtering.c:85-150 (60 nb),
+    resize.c:781-789 (8 nb).
+  - The W22 labels SR4c/SR4d/SR5a/SR5b-d/SR6b resolve NOWHERE outside the
+    W22 entry itself - the underlying remainder is now mapped concretely
+    (above) regardless of the labels.
+
+(3) CLUSTER temporal filtering - VERIFIED:
+  - svt_av1_init_temporal_filtering (temporal_filtering.c:3937): deep
+    carrier by signature (PictureParentControlSet** pcs_list + centre_pcs +
+    MotionEstimationContext_t*; body derefs me_context_ptr->me_ctx->tf_ctrls
+    and centre_pcs->noise_levels_log1p_fp16). Wall.
+  - Temporal ME step: chains through svt_aom_motion_estimation_b64 (call
+    site temporal_filtering.c:2943), already A3-walled at the W24 close
+    ("perform_gm_detection + svt_aom_motion_estimation_b64 (pcs/MeContext)").
+    Wall by dependency. NOTE: create_me_context_and_picture_control
+    (temporal_filtering.c:205) LANDED as W22's ME1 (47 nb, shallow carrier)
+    - recorded here so no future audit re-parks it.
+  - "savedPic ctor walls": NO such identifier exists ANYWHERE under
+    third_party/SVT-AV1/Source/Lib (exhaustive grep, *.c/*.h) - the W22
+    label names a nonexistent item. Nothing to verify, nothing to park.
+
+(4) CLUSTER pic_analysis - PARTIAL, scoped open item for pass 2:
+  - pic_analysis_results.c is 24 nb TOTAL (picture_analysis_result_ctor :16
+    EbPtr/EbErrorType machinery + svt_aom_picture_analysis_result_creator
+    :23 EB_NEW shell; the .h carries the dctor field) - EbPtr allocation
+    shell, the SAME wall class as A13's parked object.h EB_NEW/EB_DELETE
+    (which carry replacement evidence). Verified wall, 24 nb.
+  - pic_analysis_process.c is 1,805 nb - the real open surface. The "PA4
+    kernel" label resolves nowhere outside W22/my quotes. Pass-2 method:
+    enumerate its top-level definitions, map each against the l9_analysis
+    export inventory (analysis.h + the AN-series register), classify
+    landed/wall/portable-gap per function, and only THEN any charge claim.
+    Until that lands, NO coverage statement about pic_analysis_process.c
+    is reproducible - same standard this audit holds everything else to.
+
+(5) META FINDING (forward record): THREE W22 park-label families are
+unresolvable against the tree (the SR* wiring labels, PA4, savedPic). The
+underlying surfaces got verdicts from MEASUREMENT here, not from the
+labels - which is the only reason the list is usable at all. Wave-close
+entries should name spans/functions, not internal slice letters whose
+manifests were never committed.
+
+(6) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite state unchanged
+from d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
