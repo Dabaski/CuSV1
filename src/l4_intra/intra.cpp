@@ -614,6 +614,39 @@ void smoothHPredict(std::uint8_t* dst, int stride, int bw, int bh, const std::ui
     }
 }
 
+// highbd_smooth_predictor (intra_prediction.c:1260-1286), the hbd twin of
+// smoothPredict above: uint16 pixels/above/left, the same smWeightArrays +bw/+bh
+// offsets, scale = 1 << 8 = 256, log2_scale = 1 + 8 = 9, divide_round ->
+// (sum + 256) >> 9 (:1283), cast to uint16 with no clip (the reference does
+// not clip either; the shifted weighted sum of sub-2^bd samples fits uint16).
+// Named deviations: the reference takes bd and drops it ((void)bd at :1262),
+// this port omits the unused parameter; the reference's sm_weights_sanity_checks
+// (:119-126, called at :1270) are assert-only overflow guards and are dropped,
+// same as the landed 8-bit twin. (A2 S5a.)
+void hbdSmoothPredict(std::uint16_t* dst, int stride, int bw, int bh, const std::uint16_t* above,
+                      const std::uint16_t* left) {
+    const std::uint16_t belowPred = left[bh - 1];
+    const std::uint16_t rightPred = above[bw - 1];
+    const std::uint8_t* const smWeightsW = smWeightArrays + bw;
+    const std::uint8_t* const smWeightsH = smWeightArrays + bh;
+    const int  log2Scale = 1 + 8;
+    const int scale     = (1 << 8);
+    for (int r = 0; r < bh; ++r, dst += stride) {
+        for (int c = 0; c < bw; ++c) {
+            const std::uint16_t pixels[] = {above[c], belowPred, left[r], rightPred};
+            const std::uint8_t weights[] = {smWeightsH[r],
+                                            (std::uint8_t)(scale - smWeightsH[r]),
+                                            smWeightsW[c],
+                                            (std::uint8_t)(scale - smWeightsW[c])};
+            int thisPred = 0;
+            for (int i = 0; i < 4; ++i) {
+                thisPred += weights[i] * pixels[i];
+            }
+            dst[c] = (std::uint16_t)roundPowerOfTwo(thisPred, log2Scale);
+        }
+    }
+}
+
 namespace {
 
 const int kNeedLeft       = 1 << 1;
@@ -1126,6 +1159,11 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
                     (pLeft <= pTop && pLeft <= pTopLeft) ? leftCol[r] : (pTop <= pTopLeft) ? aboveRow[c] : topLeft;
             }
         }
+    } else if (mode == SMOOTH_PRED) {
+        // SMOOTH (A2 S5a): highbd_smooth_predictor (intra_prediction.c:1260-1286)
+        // via the non-directional fill (enc_intra_prediction.c:428-430); the hbd
+        // twin of the lowbd dispatch above (:904-905).
+        hbdSmoothPredict(dst, dstStride, txwpx, txhpx, aboveRow, leftCol);
     }
 }
 

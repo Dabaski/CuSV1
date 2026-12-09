@@ -3270,3 +3270,51 @@ TEST_CASE("hbd builder filter-intra early-out matches hbdFilterIntraPredictor") 
     }
 }
 
+// A2 (S5a): the highbd SMOOTH_PRED fill. Reference: build_intra_predictors_high
+// non-directional path (enc_intra_prediction.c:428-430) ->
+// svt_aom_pred_high[SMOOTH_PRED][tx_size] -> highbd_smooth_predictor
+// (intra_prediction.c:1260-1286): four-tap blend of {above[c], left[bh-1],
+// left[r], above[bw-1]} with weights {sm_w_h[r], 256 - sm_w_h[r], sm_w_w[c],
+// 256 - sm_w_w[c]}, where sm_w_w = sm_weight_arrays + bw and sm_w_h =
+// sm_weight_arrays + bh (the bs=4 block {255,149,85,64} lives at indices 4-7,
+// the bs=8 block {255,197,146,105,73,50,37,32} at indices 8-15), log2_scale =
+// 1 + 8 = 9 (:1268), result = divide_round(sum, 9) = (sum + 256) >> 9 (:1283),
+// uint16, no clip. kExtendModes[SMOOTH_PRED] = need_left | need_above
+// (intra.cpp:635), so the S2 fill copies both neighbour arrays verbatim and no
+// corner sample is read. Constants transcribed from the reference formula; the
+// 4x8 subcase pins the +bw vs +bh weight-table offsets (both are +4 at 4x4, so
+// a width/height swap would be invisible there).
+TEST_CASE("hbd smooth builder fills the four-tap blend") {
+    intra::NeighborContext ctx;
+    // (a) 4x4, both neighbours: above={100,200,300,400}, left={50,100,150,200}
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[4] = {50, 100, 150, 200};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_PRED, 0, 4, 4, 0, above, 4, 0, left, 4, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[16] = {76,  198, 292, 356, 121, 213, 279, 321,
+                                            159, 227, 275, 302, 188, 242, 279, 300};
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+    // (b) 4x8 non-square: belowPred = left[7] = 420 != rightPred = above[3] =
+    // 400 (distinct preds keep a below/right swap detectable); width weights
+    // come from the bs=4 block, height weights from the bs=8 block.
+    {
+        std::uint16_t dst[32] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[8] = {50, 100, 150, 200, 250, 300, 350, 420};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_PRED, 0, 4, 8, 0, above, 4, 0, left, 8, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[32] = {76,  199, 292, 356, 137, 238, 314, 365,
+                                            194, 275, 334, 373, 245, 307, 352, 381,
+                                            290, 335, 368, 388, 329, 359, 382, 396,
+                                            362, 380, 393, 402, 400, 402, 406, 411};
+        for (int i = 0; i < 32; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+}
+

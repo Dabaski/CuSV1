@@ -199,6 +199,15 @@ void smoothVPredict(std::uint8_t* dst, int stride, int bw, int bh, const std::ui
 void smoothHPredict(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* above,
                     const std::uint8_t* left);
 
+// highbd_smooth_predictor (intra_prediction.c:1260-1286), the hbd twin of
+// smoothPredict: uint16 dst/above/left, the same sm_weight_arrays +bw/+bh
+// offsets, scale 256, log2_scale 9, (sum + 256) >> 9, no clip. Named
+// deviations: the reference takes bd and drops it ((void)bd at :1262), this
+// port omits the unused parameter; the assert-only sm_weights_sanity_checks
+// are dropped, same as the 8-bit twin. (A2 S5a.)
+void hbdSmoothPredict(std::uint16_t* dst, int stride, int bw, int bh, const std::uint16_t* above,
+                      const std::uint16_t* left);
+
 void drPredictor(std::uint8_t* dst, int stride, int bw, int bh, const std::uint8_t* above, const std::uint8_t* left,
                  int upsampleAbove, int upsampleLeft, int angle);
 
