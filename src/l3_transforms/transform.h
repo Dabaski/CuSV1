@@ -108,6 +108,14 @@ void fadst16N4(const std::int32_t* input, std::int32_t* output, int cosBit,
                const std::int8_t* stageRange);
 void fidentity16N4(const std::int32_t* input, std::int32_t* output, int cosBit,
                    const std::int8_t* stageRange);
+// W21/S10: the N4 1D kernels at 32x32 (transforms.c:6331-6587). The pair
+// produces EIGHT outputs (output-as-scratch through the pointer swaps; the
+// reference carries no assert(output != input) here). fidentity32_N4 is
+// input*4 over eight slots (NOT the sqrt2 form, no assert) - carried 1:1.
+void fdct32N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fidentity32N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
