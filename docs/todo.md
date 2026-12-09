@@ -4775,3 +4775,56 @@ the charge record before launching or closing.
 (5) STATE: docs-only; no src/, tools/, coverage_areas.txt, or GATE input
 touched; suite state unchanged from S7 verification (ctest 19/19 @
 383.99 s, GATE 885,347 B diff 0, l4 150/150 / 699).
+
+------------------------------------------------------------
+A11 reconciliation item 2 (2026-12-09): the W22 "GET_BLOCK_MEAN/
+GET_NOISE_VAR highbd instantiation remainders" item is VERIFIED ACCURATE
+(a genuine portable gap, not stale like the fft item) - full evidence chain
++ the remediation-slice shape registered.
+------------------------------------------------------------
+
+(1) VERDICT EVIDENCE (every claim tied to a file:line verified this
+session):
+  - Reference instantiates BOTH arms + dispatchers: GET_BLOCK_MEAN(uint8_t,
+    lowbd) + (uint16_t, highbd) at noise_model.c:53-54 with the use_highbd
+    dispatcher at :56-61; GET_NOISE_VAR likewise at :91-92 with the
+    dispatcher at :94+.
+  - Port landed the LOWBD arms only: analysis::getBlockMean/getNoiseVar
+    (test_noise_model.cpp T1 :33 self-describes "the GET_BLOCK_MEAN lowbd";
+    T2 :49 "the GET_NOISE_VAR macro's lowbd"; golden pins at
+    test_analysis_golden.cpp:999/:1011). No highbd variant exists in src/
+    and the port signatures carry NO use_highbd parameter.
+  - The consumer add_noise_std_observations IS ported (analysis.h:915 "1:1
+    port of add_noise_std_observations (noise_model.c:892-:956)"; T10 at
+    test_noise_model.cpp:579-642+) but its call sites OMIT the use_highbd
+    argument (noise_model.cpp:942-970 window: getBlockMean/getNoiseVar
+    called with 7/9 args vs the reference's 8/10), and the park is NAMED in
+    the code: "use_highbd arguments are PARKED with the highbd macro family
+    - named" (comment above the function).
+(2) DIVERGENCE SCOPE (measured): on highbd input the reference dispatches
+  the uint16 arms; the port would compute the uint8 mean/var over uint16
+  samples - wrong observation statistics, silently. Reachability: A11 is
+  WIRED=0 (the W22 close's own note) - the analysis surface feeds no
+  emission, so no committed artifact is affected; the impact is parity-only.
+  The addBlockObservations highbd path itself is CLEAN: the NM3 ternary
+  routes to extractArRowHighbd with explicit (const uint16_t* const) casts
+  (noise_model.cpp:880-897) - the divergence is confined to the noise-std
+  observation mean/var.
+(3) REMEDIATION SLICE (candidate, next round absent direction): port the
+  two highbd instantiations + the dispatcher parameter + the call-site
+  arguments; the uint16 walk pattern is established (extractArRowHighbd,
+  NM3); tests mirror T1/T2/T10 with uint16 fixtures + the golden pins.
+  Reference span to charge: the :54/:92 instantiation lines + dispatcher
+  highbd arms + the :917/:925 use_highbd arguments (~25-40 nb; exact
+  measurement at slice time). This also retires the named PARK comment.
+(4) DISCIPLINE NOTE: two probes flipped this round's hypotheses in turn -
+  "the FFT surface is orphaned" (flipped by noise_util.c's pointer stores)
+  and "a silent highbd divergence" (refined to a NAMED, registered park
+  with WIRED=0 reachability). The register discipline held: every claim
+  above is file:line-verified, and the two W22 list items got OPPOSITE
+  verdicts from the same sweep (fft = stale, charged; GET_BLOCK_MEAN/
+  NOISE_VAR = accurate, genuine gap) - which is exactly why audit-first
+  measurement per item beats trusting a list.
+(5) STATE: docs-only; no src/, tools/, ratio, or GATE input touched; suite
+  unchanged from S7 verification (ctest 19/19 @ 383.99 s, GATE 885,347 B
+  diff 0).
