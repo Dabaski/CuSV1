@@ -4831,3 +4831,14 @@ TEST_CASE("W25/S2 txfm_partition_update writes txw to above_ctx and txh to left_
     CHECK(leftCtx[0] == 4);
 }
 
+// ---------------------------------------------------------------------------
+// W25/S2 continued: txfm_partition_context (rd_cost.c:1568-1589).
+// Returns the context index for txfm_partition_cdf based on above/left ctx and tx_size.
+// ---------------------------------------------------------------------------
+TEST_CASE("W25/S2 txfm_partition_context returns 0 for TX_4X4") {
+    // rd_cost.c:1568-1589: if (tx_size == TX_4X4) return 0.
+    std::uint8_t aboveCtx = 0;
+    std::uint8_t leftCtx = 0;
+    CHECK(l16_rdo::txfmPartitionContext(&aboveCtx, &leftCtx, 0, 0) == 0);  // BLOCK_4X4, TX_4X4
+}
+

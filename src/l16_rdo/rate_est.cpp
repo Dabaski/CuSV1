@@ -2798,4 +2798,33 @@ void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int
     }
 }
 
+// W25/S2 continued: txfm_partition_context (rd_cost.c:1568-1589, verbatim).
+std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8_t* leftCtx, std::int32_t bsize, std::int32_t txSize) {
+    // rd_cost.c:1568-1589: txw = tx_size_wide[tx_size]; txh = tx_size_high[tx_size];
+    // above = *above_ctx < txw; left = *left_ctx < txh;
+    // category = TXFM_PARTITION_CONTEXTS;
+    // if (tx_size == TX_4X4) return 0;
+    // max_tx_size = get_sqr_tx_size(AOMMAX(block_size_wide[bsize], block_size_high[bsize]));
+    // if (max_tx_size >= TX_8X8) category = (txsize_sqr_up_map[tx_size] != max_tx_size && max_tx_size > TX_8X8) + (TX_SIZES - 1 - max_tx_size) * 2;
+    // return category * 3 + above + left;
+    std::uint8_t txw = (std::uint8_t)txSizeWide[txSize];
+    std::uint8_t txh = (std::uint8_t)txSizeHigh[txSize];
+    std::int32_t above = (*aboveCtx < txw) ? 1 : 0;
+    std::int32_t left = (*leftCtx < txh) ? 1 : 0;
+    std::int32_t category = TXFM_PARTITION_CONTEXTS;
+
+    // dummy return, not used by others.
+    if (txSize == 0) {  // TX_4X4
+        return 0;
+    }
+
+    std::int32_t maxDim = (blockSizeWide[bsize] > blockSizeHigh[bsize]) ? blockSizeWide[bsize] : blockSizeHigh[bsize];
+    std::int32_t maxTxSize = getSqrTxSize(maxDim);
+
+    if (maxTxSize >= 1) {  // TX_8X8
+        category = ((txsizeSqrUpMap[txSize] != maxTxSize && maxTxSize > 1) ? 1 : 0) + (19 - 1 - maxTxSize) * 2;
+    }
+    return category * 3 + above + left;
+}
+
 }  // namespace l16_rdo

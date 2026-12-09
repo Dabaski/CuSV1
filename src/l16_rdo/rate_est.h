@@ -1131,6 +1131,10 @@ std::int32_t maxBlockHigh(std::int32_t blockSizeHigh, std::int32_t mbToBottomEdg
 // Writes txw/txh to above_ctx/left_ctx arrays based on bsize/tx_size.
 void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int32_t txSize, std::int32_t txbSize);
 
+// W25/S2 continued: txfm_partition_context (rd_cost.c:1568-1589).
+// Returns the context index for txfm_partition_cdf based on above/left ctx and tx_size.
+std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8_t* leftCtx, std::int32_t bsize, std::int32_t txSize);
+
 // tx_size_wide/high (common_utils.c:116-122, verbatim).
 extern const std::int32_t txSizeWide[19];
 extern const std::int32_t txSizeHigh[19];
