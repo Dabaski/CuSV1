@@ -3007,6 +3007,35 @@ A0. SLICE-LEVEL STATE (the live register)
 |    Denominator unchanged (157,718; the four *_rtcd.* files stay excluded; the Phase-2 ruler change to
 |    149,812 is post-W28). This is a docs/coverage-only commit; no src/ is touched, so the suite state
 |    is unchanged from the S17 verification (ctest 19/19 @ 319.96 s, GATE 885,347 B diff 0).
+|  - [x] **W24/A3 wave close (2026-12-09): the 15-slice inter/ME wave lands 595 nb and closes the portable core of av1me.c + vector.c; A3 0.65554 -> 0.68908, covered 11,628 -> 12,223; total 99,184 -> 99,779 (62.9% -> 63.3%)**.
+|    The W24/A3 wave ported the inter prediction + motion estimation surface across 15 slices (S1-S10 + S8),
+|    all landed on branch w24-a3 (787bb56..94d4571). None was in the recorded 11,628 baseline: the A3
+|    rationale ended at HM1 (2026-11-05) and the fraction had not moved since. Suite green at the S8 commit
+|    and worktree re-verified: build exit 0, ctest 19/19 @ 299.37 s, GATE 885,347 B diff 0 clean.
+|    (1) THE LANDINGS (595 nb). S1 resolveMeFnDispatch (66), S2 MiGrid carrier (74), S3 mi-map utilities
+|    (43), S4a WmSampleInfo (23), S4b warped_motion (47), S5 OBMC family (79: setup_obmc_center_error 15 +
+|    get_obmc_mvpred_var 13 + obmc_refining_search_sad 34 + obmc_full_pixel_search 17), S6 full-pixel trio
+|    (138: full_pixel_diamond 61 + intrabc_full_pixel_exhaustive 41 + full_pixel_search 36), S9 hash iterator
+|    (15), S10 intrabcHashSearch (42), S8 vector utility (68) - sum 595, arithmetic-checked. S5 closed the
+|    OBMC family; S6 closed the full-pixel search trio; S10 closed the intrabc hash search; S8 closed the
+|    vector.c utility.
+|    (2) THE PARKS (named, not re-ported). mcomp subpel family (10+ fns, upsampled/xd wall); av1me
+|    upsampled_obmc_pref_error / upsampled_setup_obmc_center_error / find_best_obmc_sub_pixel_tree_up;
+|    motion_estimation perform_gm_detection + svt_aom_motion_estimation_b64 (pcs/MeContext); global_motion
+|    correspondence family (already parked HM1); me_context / me_process / me_results ctors (EbPtr/rtcd/
+|    thread); hash hbd 2x2 twin (HM1 park); neighbor_arrays static dctor; mi-map pair update_mi_map_enc_dec
+|    (29) + update_mi_map (46) = 75 nb walled.
+|    (3) JUDGE NOTES - THE LEDGER RECONCILES. A3 total 17,738; the named parks above are the carrier-walled
+|    remainder (pcs/ctx/MacroBlockD/upsampled_pred/rtcd/EbPtr/thread walls under the struct-free ruling).
+|    The recorded prior 11,628 + W24's 595 = 12,223; round(17738 * 0.68908) = 12,223 exactly. The tools/
+|    gap_decomposition.txt per-file numbers are static estimates (established W21); the lead's W24 remainder
+|    estimate was struck by the writer's audit, which is the only valid per-file evidence.
+|    (4) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean (92,008 B, 0 non-ASCII bytes,
+|    6 fields on the A3 row, no pipes in prose), TOTAL 99,779 / 157,718 = 63.3%; WIRED SHARE 38.1%
+|    (37,744 / 99,779 - A3 is WIRED=0, so the numerator does not move with the covered lines).
+|    Denominator unchanged (157,718; the four *_rtcd.* files stay excluded; the Phase-2 ruler change to
+|    149,812 is post-W28). This is a docs/coverage-only commit; no src/ is touched, so the suite state
+|    is unchanged from the S8 verification (ctest 19/19 @ 299.37 s, GATE 885,347 B diff 0).
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
