@@ -4809,3 +4809,25 @@ TEST_CASE("W25/S2 max_block_high returns block_size_high shifted by tx_size_high
     CHECK(l16_rdo::maxBlockHigh(4, -8, 0) == 0);
 }
 
+// ---------------------------------------------------------------------------
+// W25/S2 continued: txfm_partition_update (rd_cost.c:1531-1546).
+// Writes txw/txh to above_ctx/left_ctx arrays based on bsize/tx_size.
+// ---------------------------------------------------------------------------
+TEST_CASE("W25/S2 txfm_partition_update writes txw to above_ctx and txh to left_ctx") {
+    // rd_cost.c:1531-1546: bsize = txsize_to_bsize[txb_size];
+    // bh = mi_size_high[bsize]; bw = mi_size_wide[bsize];
+    // txw = tx_size_wide[tx_size]; txh = tx_size_high[tx_size];
+    // for (i = 0; i < bh; ++i) left_ctx[i] = txh;
+    // for (i = 0; i < bw; ++i) above_ctx[i] = txw;
+    //
+    // Test: TX_8X4 (tx_size = 6), tx_size_wide[6] = 8, tx_size_high[6] = 4.
+    // txsize_to_bsize[TX_8X4] = BLOCK_8X4, mi_size_wide[8X4] = 2, mi_size_high[8X4] = 1.
+    // Expected: above_ctx[0..1] = 8, left_ctx[0] = 4.
+    std::uint8_t aboveCtx[16] = {0};
+    std::uint8_t leftCtx[16] = {0};
+    l16_rdo::txfmPartitionUpdate(aboveCtx, leftCtx, 6, 6);  // TX_8X4, TX_8X4
+    CHECK(aboveCtx[0] == 8);
+    CHECK(aboveCtx[1] == 8);
+    CHECK(leftCtx[0] == 4);
+}
+

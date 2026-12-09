@@ -2771,4 +2771,31 @@ std::int32_t maxBlockHigh(std::int32_t blockHigh, std::int32_t mbToBottomEdge, s
     return maxBlocksHigh >> 2;
 }
 
+// W25/S2 continued: tx_size_wide/high (common_utils.c:116-122, verbatim).
+const std::int32_t txSizeWide[19] = {4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64};
+const std::int32_t txSizeHigh[19] = {4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16};
+
+// txsize_to_bsize (inv_transforms.h:319-337, verbatim; the BlockSize enum values).
+const std::int32_t txsizeToBsize[19] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+
+// W25/S2 continued: txfm_partition_update (rd_cost.c:1531-1546, verbatim).
+void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int32_t txSize, std::int32_t txbSize) {
+    // rd_cost.c:1531-1546: bsize = txsize_to_bsize[txb_size];
+    // bh = mi_size_high[bsize]; bw = mi_size_wide[bsize];
+    // txw = tx_size_wide[tx_size]; txh = tx_size_high[tx_size];
+    // for (i = 0; i < bh; ++i) left_ctx[i] = txh;
+    // for (i = 0; i < bw; ++i) above_ctx[i] = txw;
+    std::int32_t bsize = txsizeToBsize[txbSize];
+    std::int32_t bh = miSizeHigh[bsize];
+    std::int32_t bw = miSizeWide[bsize];
+    std::uint8_t txw = (std::uint8_t)txSizeWide[txSize];
+    std::uint8_t txh = (std::uint8_t)txSizeHigh[txSize];
+    for (std::int32_t i = 0; i < bh; ++i) {
+        leftCtx[i] = txh;
+    }
+    for (std::int32_t i = 0; i < bw; ++i) {
+        aboveCtx[i] = txw;
+    }
+}
+
 }  // namespace l16_rdo

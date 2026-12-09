@@ -1127,4 +1127,15 @@ void injectZzBackupCandidate(InjectedCandidate* candArray, std::uint32_t* candid
 std::int32_t maxBlockWide(std::int32_t blockSizeWide, std::int32_t mbToRightEdge, std::int32_t plane);
 std::int32_t maxBlockHigh(std::int32_t blockSizeHigh, std::int32_t mbToBottomEdge, std::int32_t plane);
 
+// W25/S2 continued: txfm_partition_update (rd_cost.c:1531-1546).
+// Writes txw/txh to above_ctx/left_ctx arrays based on bsize/tx_size.
+void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int32_t txSize, std::int32_t txbSize);
+
+// tx_size_wide/high (common_utils.c:116-122, verbatim).
+extern const std::int32_t txSizeWide[19];
+extern const std::int32_t txSizeHigh[19];
+
+// txsize_to_bsize (inv_transforms.h:319-337, verbatim).
+extern const std::int32_t txsizeToBsize[19];
+
 }
