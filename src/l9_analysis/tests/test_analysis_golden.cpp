@@ -996,7 +996,7 @@ TEST_CASE("golden gbmean/gnvar/earow match compiled SVT C") {
             lcg.fillU8(data, 64 * 80);
             lcg.fillU8(den, 64 * 80);
             requireChk(t, 7, byteSum(data, 64 * 80));
-            CHECK_MESSAGE(closeD(analysis::getBlockMean(data, w, h, stride, xO, yO, bs), tokD(t, 8)),
+            CHECK_MESSAGE(closeD(analysis::getBlockMean(data, w, h, stride, xO, yO, bs, 0), tokD(t, 8)),
                           "gbmean mismatch");
             ++checked[0];
         } else if (t[0] == "gnvar") {
@@ -1008,7 +1008,7 @@ TEST_CASE("golden gbmean/gnvar/earow match compiled SVT C") {
             lcg.fillU8(den, 64 * 80);
             requireChk(t, 8, byteSum(data, 64 * 80));
             requireChk(t, 9, byteSum(den, 64 * 80));
-            CHECK_MESSAGE(closeD(analysis::getNoiseVar(data, den, stride, w, h, xO, yO, bs, bs), tokD(t, 10)),
+            CHECK_MESSAGE(closeD(analysis::getNoiseVar(data, den, stride, w, h, xO, yO, bs, bs, 0), tokD(t, 10)),
                           "gnvar mismatch");
             ++checked[1];
         } else if (t[0] == "earow") {

@@ -33,7 +33,9 @@ bool near(double actual, double expected) {
 // T1: getBlockMean (noise_model.c:39-62, the GET_BLOCK_MEAN lowbd
 // instantiation). Hand-derived: 4x4 buffer of 0..15, 2x2 block at (1,1) ->
 // mean(5, 6, 9, 10) = 7.5; the clamp at the bottom-right corner (3,3) with
-// block_size 2 gives max_h = max_w = 1 -> mean = 15.
+// block_size 2 gives max_h = max_w = 1 -> mean = 15. NM5: the trailing 0 is
+// use_highbd (this pins the lowbd arm); the highbd arm has its own fixture
+// below.
 // ---------------------------------------------------------------------------
 TEST_CASE("getBlockMean averages the clamped block region") {
     std::vector<std::uint8_t> data = {
@@ -41,8 +43,8 @@ TEST_CASE("getBlockMean averages the clamped block region") {
         4,  5,  6,  7,
         8,  9, 10, 11,
         12, 13, 14, 15};
-    CHECK(near(analysis::getBlockMean(data.data(), 4, 4, 4, 1, 1, 2), 7.5));
-    CHECK(near(analysis::getBlockMean(data.data(), 4, 4, 4, 3, 3, 2), 15.0));
+    CHECK(near(analysis::getBlockMean(data.data(), 4, 4, 4, 1, 1, 2, 0), 7.5));
+    CHECK(near(analysis::getBlockMean(data.data(), 4, 4, 4, 3, 3, 2, 0), 15.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -56,13 +58,13 @@ TEST_CASE("getBlockMean averages the clamped block region") {
 TEST_CASE("getNoiseVar returns the residual variance over the clamped region") {
     std::vector<std::uint8_t> data(16, 130);
     std::vector<std::uint8_t> den(16, 128);
-    CHECK(near(analysis::getNoiseVar(data.data(), den.data(), 4, 4, 4, 0, 0, 2, 2), 0.0));
+    CHECK(near(analysis::getNoiseVar(data.data(), den.data(), 4, 4, 4, 0, 0, 2, 2, 0), 0.0));
     std::vector<std::uint8_t> data2 = {
         130, 130, 128, 128,
         126, 126, 128, 128,
         128, 128, 128, 128,
         128, 128, 128, 128};
-    CHECK(near(analysis::getNoiseVar(data2.data(), den.data(), 4, 4, 4, 0, 0, 2, 2), 4.0));
+    CHECK(near(analysis::getNoiseVar(data2.data(), den.data(), 4, 4, 4, 0, 0, 2, 2, 0), 4.0));
 }
 
 // ---------------------------------------------------------------------------
@@ -811,5 +813,72 @@ TEST_CASE("noiseModelSaveLatest copies the latest state into combined") {
         CHECK(model.combinedState[c].numObservations == 7 + c);
         CHECK(model.combinedState[c].arGain == 8.0 + c);
     }
+    analysis::noiseModelFree(&model);
+}
+
+// ---------------------------------------------------------------------------
+// NM5 (round 12): the highbd arms of GET_BLOCK_MEAN/GET_NOISE_VAR retire
+// their PARKS. Reference: the instantiations at noise_model.c:54 / :92 and
+// the dispatcher branches at :57-60 / :97-101 (the reference keeps the
+// public signatures uint8*-typed and casts internally - mirrored here); the
+// forwarding arguments ride the call sites at :917 / :925. Every fixture
+// below uses uint16-representable values ABOVE the uint8 range so a
+// mis-routed lowbd walk cannot pass: reading {0,256,512,768} as little-endian
+// bytes yields {0,0,0,1,0,2,0,3}.
+// T1b mean, highbd: 2x2 full block {0,256,512,768} -> sum 1536 -> mean
+//   1536/4 = 384.0. Clamped-origin highbd: 3x3 grid stride 3 = rows {10,20,
+//   30},{40,50,60},{70,300,900}, origin (1,1), bs 2 -> max = min(3-1,2) = 2
+//   both; samples at flat idx 4,5,7,8 = {50,60,300,900} -> 1310/4 = 327.5.
+//   Lowbd routing control on the same bytes: samples idx 0..3 = {0,0,0,1} ->
+//   0.25 (huge separation from 384.0 proves the walk width).
+// T2b var, highbd: data16 {1000,1004,1008,1012} minus denoised 1000 -> 
+//   residuals {0,4,8,12}; E[n^2] = (0+16+64+144)/4 = 56; mean 24/4 = 6;
+//   var = 56 - 36 = 20.0.
+// T10b forwarding: addNoiseStdObservations passes params.useHighbd to BOTH
+//   calls (ref :917/:925). Mirror of T10's luma case at bitDepth 10: +/-1
+//   checkerboard around 512 (64 cells, symmetric -> block_mean exactly 512,
+//   residual var exactly 1 level^2, mean 0); bin = 19*512/1023 = 9.50929 ->
+//   i0 = 9, a = 0.50929...; c=0: corr = 0 -> uncorr_std = sqrt(max(1/16,1))
+//   = 1 -> adjusted 1 -> total gains 1 once. If the forwarding regressed,
+//   the uint16 buffer would be walked as bytes (513 = {0x01,0x02}, 511 =
+//   {0xFF,0x01}) -> garbage mean -> different bin split -> failure.
+// ---------------------------------------------------------------------------
+TEST_CASE("getBlockMean highbd arm walks uint16 samples") {
+    const std::uint16_t simple[4] = {0, 256, 512, 768};
+    CHECK(near(analysis::getBlockMean(reinterpret_cast<const std::uint8_t*>(simple), 2, 2, 2, 0, 0, 2, 1), 384.0));
+    const std::uint16_t grid[9] = {10, 20, 30, 40, 50, 60, 70, 300, 900};
+    CHECK(near(analysis::getBlockMean(reinterpret_cast<const std::uint8_t*>(grid), 3, 3, 3, 1, 1, 2, 1), 327.5));
+    // Lowbd routing control: the same bytes through the lowbd arm give 0.25.
+    CHECK(near(analysis::getBlockMean(reinterpret_cast<const std::uint8_t*>(simple), 2, 2, 2, 0, 0, 2, 0), 0.25));
+}
+
+TEST_CASE("getNoiseVar highbd arm walks uint16 residuals") {
+    const std::uint16_t d[4] = {1000, 1004, 1008, 1012};
+    const std::uint16_t z[4] = {1000, 1000, 1000, 1000};
+    CHECK(near(analysis::getNoiseVar(reinterpret_cast<const std::uint8_t*>(d),
+                                     reinterpret_cast<const std::uint8_t*>(z), 2, 2, 2, 0, 0, 2, 2, 1),
+               20.0));
+}
+
+TEST_CASE("addNoiseStdObservations forwards useHighbd to both arms") {
+    analysis::AomNoiseModel model;
+    analysis::AomNoiseModelParams params{analysis::AomNoiseShape::Diamond, 1, 10, 1};
+    REQUIRE(analysis::noiseModelInit(&model, params) == 1);
+    const std::int32_t sub0[2] = {0, 0};
+    std::vector<std::uint16_t> data16(64), den16(64, 512);
+    for (std::int32_t i = 0; i < 64; ++i) {
+        const std::int32_t x = i % 8, y = i / 8;
+        data16[i] = static_cast<std::uint16_t>(512 + ((x + y) % 2 == 0 ? 1 : -1));
+    }
+    const std::uint8_t flat[1] = {1};
+    analysis::addNoiseStdObservations(&model, 0, model.latestState[0].eqns.x.data(),
+                                      reinterpret_cast<const std::uint8_t*>(data16.data()),
+                                      reinterpret_cast<const std::uint8_t*>(den16.data()), 8, 8, 8, sub0,
+                                      nullptr, 8, flat, 8, 1, 1);
+    CHECK(near(model.latestState[0].strengthSolver.total, 1.0));
+    CHECK(model.latestState[0].strengthSolver.numEquations == 1);
+    const double a = 19.0 * 512.0 / 1023.0 - 9.0;
+    CHECK(near(model.latestState[0].strengthSolver.eqns.b[9], (1.0 - a) * 1.0));
+    CHECK(near(model.latestState[0].strengthSolver.eqns.b[10], a * 1.0));
     analysis::noiseModelFree(&model);
 }

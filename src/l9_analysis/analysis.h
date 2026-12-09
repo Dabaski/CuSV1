@@ -724,28 +724,29 @@ void setChromaCoefficientFallbackSoln(AomEquationSystem* eqns);
 // Composes the AN16 landed solver primitives.
 // ---------------------------------------------------------------------------
 
-// 1:1 port of get_block_mean (noise_model.c:39-62, the GET_BLOCK_MEAN macro's
-// lowbd instantiation): the mean of the block_size x block_size region at
-// (x_o, y_o), clamped to the picture bounds (max_h = min(h - y_o,
-// block_size), max_w = min(w - x_o, block_size)); the divisor is the CLAMPED
-// area max_w * max_h. The highbd instantiation (:54) is PARKED (8-bit
-// discipline) and the use_highbd dispatcher branch (:58-:60) collapses with
-// it - named deviation.
+// 1:1 port of get_block_mean (noise_model.c:39-62, the GET_BLOCK_MEAN macro
+// instantiations at :53-54 + the use_highbd dispatcher at :56-61): the mean
+// of the block_size x block_size region at (x_o, y_o), clamped to the picture
+// bounds (max_h = min(h - y_o, block_size), max_w = min(w - x_o, block_size));
+// the divisor is the CLAMPED area max_w * max_h. useHighbd routes to the
+// uint16 walk through the reference's own internal cast (:58-:59); the public
+// signature stays uint8*-typed like the reference. NM5 retired the former
+// 8-bit-discipline PARK.
 double getBlockMean(const std::uint8_t* data, std::int32_t w, std::int32_t h,
                     std::int32_t stride, std::int32_t xO, std::int32_t yO,
-                    std::int32_t blockSize);
+                    std::int32_t blockSize, std::int32_t useHighbd);
 
-// 1:1 port of get_noise_var (noise_model.c:66-102, the GET_NOISE_VAR macro's
-// lowbd instantiation): the population variance of the per-pixel residual
-// (data - denoised) over the block_size_x x block_size_y region at (x_o,
-// y_o), clamped to the picture bounds; var = E[n^2] - E[n]^2 with the
-// CLAMPED area as divisor. The highbd instantiation (:92) is PARKED (8-bit
-// discipline) and the use_highbd dispatcher branch (:97-:101) collapses
-// with it - named deviation.
+// 1:1 port of get_noise_var (noise_model.c:66-102, the GET_NOISE_VAR macro
+// instantiations at :91-92 + the use_highbd dispatcher at :94-102): the
+// population variance of the per-pixel residual (data - denoised) over the
+// block_size_x x block_size_y region at (x_o, y_o), clamped to the picture
+// bounds; var = E[n^2] - E[n]^2 with the CLAMPED area as divisor. useHighbd
+// routes to the uint16 walk through the reference's internal casts (:97-101).
+// NM5 retired the former 8-bit-discipline PARK.
 double getNoiseVar(const std::uint8_t* data, const std::uint8_t* denoised,
                    std::int32_t stride, std::int32_t w, std::int32_t h,
                    std::int32_t xO, std::int32_t yO,
-                   std::int32_t blockSizeX, std::int32_t blockSizeY);
+                   std::int32_t blockSizeX, std::int32_t blockSizeY, std::int32_t useHighbd);
 
 // kLowPolyNumParams (noise_util.h:19): the low-order planar model
 // <[y x 1], [a1 a2 a3]> = b used by the flat-block finder.

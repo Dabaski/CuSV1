@@ -371,10 +371,12 @@ int32_t noiseStrengthSolverFitPiecewise(const AomNoiseStrengthSolver* solver,
     return 1;
 }
 
-// 1:1 port of get_block_mean_lowbd (noise_model.c:39-53 + :56-:62, the
-// GET_BLOCK_MEAN macro's lowbd instantiation, dispatcher branch folded).
-double getBlockMean(const uint8_t* data, int32_t w, int32_t h, int32_t stride,
-                    int32_t x_o, int32_t y_o, int32_t block_size) {
+// Static twins mirroring the GET_BLOCK_MEAN macro instantiations (ref :53-54:
+// GET_BLOCK_MEAN(uint8_t, lowbd) + GET_BLOCK_MEAN(uint16_t, highbd)); each
+// walk is the macro body (:39-52) at its width. File-local like the
+// reference's static instantiations. (NM5.)
+static double getBlockMeanLowbd(const uint8_t* data, int32_t w, int32_t h, int32_t stride,
+                                int32_t x_o, int32_t y_o, int32_t block_size) {
     const int32_t max_h = std::min(h - y_o, block_size);
     const int32_t max_w = std::min(w - x_o, block_size);
     double block_mean = 0;
@@ -386,11 +388,38 @@ double getBlockMean(const uint8_t* data, int32_t w, int32_t h, int32_t stride,
     return block_mean / (max_w * max_h);
 }
 
-// 1:1 port of get_noise_var_lowbd (noise_model.c:66-92 + :94-:102, the
-// GET_NOISE_VAR macro's lowbd instantiation, dispatcher branch folded).
-double getNoiseVar(const uint8_t* data, const uint8_t* denoised, int32_t stride,
-                   int32_t w, int32_t h, int32_t x_o, int32_t y_o,
-                   int32_t block_size_x, int32_t block_size_y) {
+static double getBlockMeanHighbd(const uint16_t* data, int32_t w, int32_t h, int32_t stride,
+                                 int32_t x_o, int32_t y_o, int32_t block_size) {
+    const int32_t max_h = std::min(h - y_o, block_size);
+    const int32_t max_w = std::min(w - x_o, block_size);
+    double block_mean = 0;
+    for (int32_t y = 0; y < max_h; ++y) {
+        for (int32_t x = 0; x < max_w; ++x) {
+            block_mean += data[(y_o + y) * stride + x_o + x];
+        }
+    }
+    return block_mean / (max_w * max_h);
+}
+
+// 1:1 port of get_block_mean (noise_model.c:39-62): the dispatcher keeps the
+// public signature uint8*-typed and casts internally for the highbd arm
+// (:57-60 - the same cast pattern as addBlockObservations' ternary). The
+// divisor is the CLAMPED area max_w * max_h. NM5 retired the former
+// 8-bit-discipline PARK: the highbd instantiation + dispatch arm now land.
+double getBlockMean(const uint8_t* data, int32_t w, int32_t h, int32_t stride,
+                    int32_t x_o, int32_t y_o, int32_t block_size, int32_t useHighbd) {
+    if (useHighbd) {
+        return getBlockMeanHighbd((const uint16_t*)data, w, h, stride, x_o, y_o, block_size);
+    }
+    return getBlockMeanLowbd(data, w, h, stride, x_o, y_o, block_size);
+}
+
+// Static twins mirroring the GET_NOISE_VAR macro instantiations (ref :91-92;
+// each walk is the macro body :66-89 at its width). File-local like the
+// reference's static instantiations. (NM5.)
+static double getNoiseVarLowbd(const uint8_t* data, const uint8_t* denoised, int32_t stride,
+                               int32_t w, int32_t h, int32_t x_o, int32_t y_o,
+                               int32_t block_size_x, int32_t block_size_y) {
     const int32_t max_h = std::min(h - y_o, block_size_y);
     const int32_t max_w = std::min(w - x_o, block_size_x);
     double noise_var = 0;
@@ -404,6 +433,41 @@ double getNoiseVar(const uint8_t* data, const uint8_t* denoised, int32_t stride,
     }
     noise_mean /= (max_w * max_h);
     return noise_var / (max_w * max_h) - noise_mean * noise_mean;
+}
+
+static double getNoiseVarHighbd(const uint16_t* data, const uint16_t* denoised, int32_t stride,
+                                int32_t w, int32_t h, int32_t x_o, int32_t y_o,
+                                int32_t block_size_x, int32_t block_size_y) {
+    const int32_t max_h = std::min(h - y_o, block_size_y);
+    const int32_t max_w = std::min(w - x_o, block_size_x);
+    double noise_var = 0;
+    double noise_mean = 0;
+    for (int32_t y = 0; y < max_h; ++y) {
+        for (int32_t x = 0; x < max_w; ++x) {
+            double noise = (double)data[(y_o + y) * stride + x_o + x] - denoised[(y_o + y) * stride + x_o + x];
+            noise_mean += noise;
+            noise_var += noise * noise;
+        }
+    }
+    noise_mean /= (max_w * max_h);
+    return noise_var / (max_w * max_h) - noise_mean * noise_mean;
+}
+
+// 1:1 port of get_noise_var (noise_model.c:66-102): the dispatcher casts BOTH
+// pointers for the highbd arm (:97-101). POSITIONAL NOTE: the reference's
+// dispatcher names its parameters (w, h, stride) at :94-96 while its callers
+// pass (stride, w, h) at :925 and the macro bodies name them (stride, w, h)
+// at :69-71 - the forwarding is positional-identity, so the net semantics are
+// the callers' order; this port keeps the macro-body order end-to-end (the
+// landed shape). NM5 retired the former 8-bit-discipline PARK.
+double getNoiseVar(const uint8_t* data, const uint8_t* denoised, int32_t stride,
+                   int32_t w, int32_t h, int32_t x_o, int32_t y_o,
+                   int32_t block_size_x, int32_t block_size_y, int32_t useHighbd) {
+    if (useHighbd) {
+        return getNoiseVarHighbd((const uint16_t*)data, (const uint16_t*)denoised, stride, w, h,
+                                 x_o, y_o, block_size_x, block_size_y);
+    }
+    return getNoiseVarLowbd(data, denoised, stride, w, h, x_o, y_o, block_size_x, block_size_y);
 }
 
 // 1:1 port of svt_aom_flat_block_finder_init (noise_model.c:399-454). The
@@ -917,8 +981,9 @@ int32_t addBlockObservations(AomNoiseModel* noise_model, int32_t c, const uint8_
 }
 
 // 1:1 port of add_noise_std_observations (noise_model.c:892-:956). The
-// use_highbd arguments are PARKED with the highbd macro family - named
-// deviation.
+// use_highbd arguments forward to the landed highbd arms (ref :917/:925 pass
+// noise_model->params.use_highbd to get_block_mean/get_noise_var); NM5
+// retired the former 8-bit-discipline PARK.
 void addNoiseStdObservations(AomNoiseModel* noise_model, int32_t c, const double* coeffs,
                              const uint8_t* const data, const uint8_t* const denoised, int32_t w, int32_t h,
                              int32_t stride, const int32_t* sub_log2, const uint8_t* const alt_data,
@@ -950,7 +1015,8 @@ void addNoiseStdObservations(AomNoiseModel* noise_model, int32_t c, const double
                                                        alt_data ? alt_stride : stride,
                                                        x_o << sub_log2[0],
                                                        y_o << sub_log2[1],
-                                                       block_size);
+                                                       block_size,
+                                                       noise_model->params.useHighbd);
                 const double noise_var = getNoiseVar(data,
                                                      denoised,
                                                      stride,
@@ -959,7 +1025,8 @@ void addNoiseStdObservations(AomNoiseModel* noise_model, int32_t c, const double
                                                      x_o,
                                                      y_o,
                                                      block_size >> sub_log2[0],
-                                                     block_size >> sub_log2[1]);
+                                                     block_size >> sub_log2[1],
+                                                     noise_model->params.useHighbd);
                 // We want to remove the part of the noise that came from being
                 // correlated with luma. Note that the noise solver for luma must
                 // have already been run.
