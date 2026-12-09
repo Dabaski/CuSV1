@@ -5494,3 +5494,78 @@ deciding item. Read-only.
 (5) STATE: read-only audit + this docs entry; no src/, tools/,
   coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
   d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+A11 reconciliation, per-function audit round 21 (2026-12-09): two
+further self-corrections (save_y + gathering both ported - token FORM
+mismatches); FORM-aware re-verification holds the resize/ctor-dtor/
+thread-shell walls; A11E slice inventory corrected (S1-S14b); revised
+unported .c ~787 nb, residual X ~1,037 nb. Read-only.
+------------------------------------------------------------
+
+(1) TWO FURTHER SELF-CORRECTIONS, both token FORM mismatches (third
+instance of the round-17/19 lesson):
+  - save_y_src_pic_buffers LANDED: temporal_driver.cpp:1382
+    saveYSrcPicBuffers (declared temporal_driver.h:434, "the luma-only
+    twin"), landed by A11E-S14 (9a2a7ba, Nov 14, span :3776-3906 together
+    with save_src) BEFORE the fe1a7ee charge close; the A11E manifest
+    lists "save buffers". Round-16/20's token "saveYPicBuffers" missed
+    the port's "saveYSrcPicBuffers" (dropped "Src"). Remove 39 nb from
+    unported; it is charged within A11E's +2,209.
+  - gathering_picture_statistics LANDED: analysis.cpp:1784
+    gatheringPictureStatistics (declared analysis.h:1149, scalar-threaded
+    signature). Round-16's token "gatheringPictureStats" missed
+    "gatheringPictureStatistics" ("Stats" vs "Statistics"). Process-walls
+    bucket 156 -> 135. Charged status unresolved (the AN-era manifests
+    cover the pic_analysis family; if uncharged it is a closure-(ii)
+    candidate).
+
+(2) FORM-AWARE ROOT-TOKEN RE-VERIFICATION (the discipline the two errors
+demand) - the remaining token-absent walls HOLD:
+  - resize absent family: scalePcs/scaleSource/scaleInput/scaleRec/
+    resetResized/allocateDownscaled/initResize all absent in src; the
+    "downscaledRef" hit (superres.cpp:791-800) is the use_scaled_rec_
+    refs body (ScaledRefSlots param), NOT allocate_downscaled_*.
+  - process ctx ctor/dtor: "ContextCtor" hits only l10/l15 (CDEF/RC
+    contexts, a different concept); no l9 hit; the struct PictureAnalysis
+    Context is landed (analysis.h:1372) but its EbPtr/EbThreadContext
+    ctor/dtor (pic_analysis_process.c:50/:63) are not ported.
+  - process thread shells: AnalysisKernel/paKernel/KernelThread/
+    pictureAnalysisKernel all absent in l9; the "kernelIter" hit is l10
+    cdef and "KernelDispatch" is l14_utility (A13 glue) - different
+    concepts; the reference kernel_iter/kernel (:1929/:2050) are not
+    ported.
+  - tf DEBUG dead (60) + init alloc remainder (99): solid by independent
+    evidence (config-dead DEBUG_SCALING=0; S10 "Charged: = 52 nb" of the
+    function's 151 nb).
+  - fft_common.h non-macro residue (103): attribution still open (not
+    token-sweep based).
+
+(3) A11E SLICE INVENTORY CORRECTED: the wave ran S1-S14b (not just the
+S1-S11b the round-17 history showed): S12 produce_pic_ld (:3170-3545),
+S13 pad_and_decimate (:3735-3774), S14 save_src/save_y copies
+(:3776-3906), S14b the RC diff-verify compile definition. All landed
+Nov 14, pre-close, charged within A11E's +2,209.
+
+(4) REVISED NUMBERS. Unported .c = ~787 nb (process walls 135 + resize
+390 + tf DEBUG 60 + fft_common 103 + init alloc 99). Residual X =
+11,328 - 9,504 - 787 = ~1,037 nb landed-but-uncharged .c surface - the
+close-act charge list (closure ii) once the per-function audit identifies
+it, or closure (i) over-count once it splits the partials. tf's
+span-verified charges (TF1 534 + TF2 234 + A11D 197 + A11E 2,209 + W22
+ME1 47 = 3,221) + unported 159 = 3,380; the file is 3,755 nb, so ~375 nb
+rests on the wave-9 vmaf/preprocess share (estimated, not span-split) -
+tf's exact reconciliation needs that split, but the two corrections and
+the re-verification stand independent of it. The audit's next scope:
+noise_model.c (2,210) / resize.c (1,945) / pic_analysis_process.c (1,805)
+/ firstpass.c (210) / fft.c + fft_common.h (1,018).
+
+(5) METHOD LESSON (registered, third instance): token absence proves
+nothing. The unported bucket was built on full-camelCase token absence;
+two FORM-mismatch errors were found inside it (save_y, gathering). Every
+remaining unported item must be FORM-aware positively verified (root
+tokens + context check) before the close-act trusts it - the resize /
+ctor-dtor / thread-shell walls now carry that verification.
+
+(6) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
