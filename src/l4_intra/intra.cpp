@@ -923,14 +923,20 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
                               std::uint16_t aboveLeft, const std::uint16_t* aboveRef, int nTopPx, int nTopRightPx,
                               const std::uint16_t* leftRef, int nLeftPx, int nBottomLeftPx,
                               const NeighborContext& neighbors, int filterIntraMode, bool disableEdgeFilter, int bd) {
-    (void)aboveLeft;
-    (void)nTopRightPx;
-    (void)nBottomLeftPx;
     (void)neighbors;
     (void)disableEdgeFilter;
+    // Neighbour buffers (the lowbd twin's convention, intra.cpp:649-652: declared
+    // uninitialized - the fill below writes every sample the prediction paths
+    // read; the reference's memset 0x80 (enc_intra_prediction.c:243-244) only
+    // seeds padding the port never reads).
+    std::uint16_t leftData[2 * 64 + 32];
+    std::uint16_t aboveData[2 * 64 + 32];
+    std::uint16_t* const aboveRow = aboveData + 16;
+    std::uint16_t* const leftCol = leftData + 16;
     const int base = 128 << (bd - 8);  // ref :261
     int needLeft = kExtendModes[mode] & kNeedLeft;
     int needAbove = kExtendModes[mode] & kNeedAbove;
+    int needAboveLeft = kExtendModes[mode] & kNeedAboveLeft;
     int pAngle = 0;
     const int isDrMode = mode >= V_PRED && mode <= D67_PRED;
     const int useFilterIntra = filterIntraMode >= 0 && filterIntraMode <= 4;
@@ -939,16 +945,19 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         if (pAngle <= 90) {
             needAbove = 1;
             needLeft = 0;
+            needAboveLeft = 1;
         } else if (pAngle < 180) {
             needAbove = 1;
             needLeft = 1;
+            needAboveLeft = 1;
         } else {
             needAbove = 0;
             needLeft = 1;
+            needAboveLeft = 1;
         }
     }
     if (useFilterIntra) {
-        needLeft = needAbove = 1;
+        needLeft = needAbove = needAboveLeft = 1;
     }
     if ((!needAbove && nLeftPx == 0) || (!needLeft && nTopPx == 0)) {  // ref :289
         int val;
@@ -965,9 +974,138 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         }
         return;
     }
-    // (A2 S2+: the neighbour fill (ref :303-377), the filter-intra early-out
-    //  (:378-381), the directional path (:382-423) and the DC/V/H/PAETH/smooth
-    //  prediction (:425-430).)
+    // NEED_LEFT (ref :303-334). ref_stride = 1 (ref :253), so left_ref[i].
+    if (needLeft) {
+        int needBottom = (kExtendModes[mode] & kNeedBottomLeft) ? 1 : 0;
+        if (useFilterIntra) {
+            needBottom = 0;
+        }
+        if (isDrMode) {
+            needBottom = pAngle > 180 ? 1 : 0;
+        }
+        const int numLeftPixelsNeeded = txhpx + (needBottom ? txwpx : 0);
+        int i = 0;
+        if (nLeftPx > 0) {
+            for (; i < nLeftPx; i++) {
+                leftCol[i] = leftRef[i];
+            }
+            if (needBottom && nBottomLeftPx > 0) {
+                for (; i < txhpx + nBottomLeftPx; i++) {
+                    leftCol[i] = leftRef[i];
+                }
+            }
+            if (i < numLeftPixelsNeeded) {  // svt_aom_memset16(&left_col[i], left_col[i-1], ..)
+                const std::uint16_t fill = leftCol[i - 1];
+                for (; i < numLeftPixelsNeeded; i++) {
+                    leftCol[i] = fill;
+                }
+            }
+        } else if (nTopPx > 0) {
+            const std::uint16_t fill = aboveRef[0];
+            for (; i < numLeftPixelsNeeded; i++) {
+                leftCol[i] = fill;
+            }
+        } else {
+            const std::uint16_t fill = static_cast<std::uint16_t>(base + 1);
+            for (; i < numLeftPixelsNeeded; i++) {
+                leftCol[i] = fill;
+            }
+        }
+    }
+    // NEED_ABOVE (ref :336-364)
+    if (needAbove) {
+        int needRight = (kExtendModes[mode] & kNeedAboveRight) ? 1 : 0;
+        if (useFilterIntra) {
+            needRight = 0;
+        }
+        if (isDrMode) {
+            needRight = pAngle < 90 ? 1 : 0;
+        }
+        const int numTopPixelsNeeded = txwpx + (needRight ? txhpx : 0);
+        if (nTopPx > 0) {
+            for (int j = 0; j < nTopPx; j++) {
+                aboveRow[j] = aboveRef[j];
+            }
+            int i = nTopPx;
+            if (needRight && nTopRightPx > 0) {
+                for (int j = 0; j < nTopRightPx; j++) {
+                    aboveRow[txwpx + j] = aboveRef[txwpx + j];
+                }
+                i += nTopRightPx;
+            }
+            if (i < numTopPixelsNeeded) {  // svt_aom_memset16(&above_row[i], above_row[i-1], ..)
+                const std::uint16_t fill = aboveRow[i - 1];
+                for (; i < numTopPixelsNeeded; i++) {
+                    aboveRow[i] = fill;
+                }
+            }
+        } else if (nLeftPx > 0) {
+            const std::uint16_t fill = leftRef[0];
+            for (int j = 0; j < numTopPixelsNeeded; j++) {
+                aboveRow[j] = fill;
+            }
+        } else {
+            const std::uint16_t fill = static_cast<std::uint16_t>(base - 1);
+            for (int j = 0; j < numTopPixelsNeeded; j++) {
+                aboveRow[j] = fill;
+            }
+        }
+    }
+    // NEED_ABOVE_LEFT corner (ref :366-377). The reference reads above_ref[-1];
+    // the port takes that value as the aboveLeft parameter (struct-free).
+    if (needAboveLeft) {
+        std::uint16_t corner;
+        if (nTopPx > 0 && nLeftPx > 0) {
+            corner = aboveLeft;
+        } else if (nTopPx > 0) {
+            corner = aboveRef[0];
+        } else if (nLeftPx > 0) {
+            corner = leftRef[0];
+        } else {
+            corner = static_cast<std::uint16_t>(base);
+        }
+        aboveRow[-1] = corner;
+        leftCol[-1] = corner;
+    }
+    // (A2 S3/S4/S5/S6/S7: the filter-intra early-out (ref :378-381), the
+    //  directional edge-filter/upsample/hbdDrPredictor path (:382-423) and the
+    //  PAETH/SMOOTH* svt_aom_pred_high fills (:428-430) land in the follow-on
+    //  slices.)
+    // Non-directional prediction (ref :425-430). DC inlined here per the lowbd
+    // twin's shape; svt_aom_dc_pred_high[has_left][has_top]
+    // (intra_prediction.c:1829-1832): [0][0] dc_128 = base (:1342), [1][0] left
+    // avg (:1356), [0][1] top avg (:1373), [1][1] both avg (:1393).
+    if (mode == DC_PRED) {
+        int sum = 0;
+        if (nLeftPx > 0 && nTopPx > 0) {
+            const int count = txwpx + txhpx;
+            for (int j = 0; j < txwpx; j++) {
+                sum += aboveRow[j];
+            }
+            for (int j = 0; j < txhpx; j++) {
+                sum += leftCol[j];
+            }
+            sum = (sum + (count >> 1)) / count;
+        } else if (nLeftPx > 0) {
+            for (int j = 0; j < txhpx; j++) {
+                sum += leftCol[j];
+            }
+            sum = (sum + (txhpx >> 1)) / txhpx;
+        } else if (nTopPx > 0) {
+            for (int j = 0; j < txwpx; j++) {
+                sum += aboveRow[j];
+            }
+            sum = (sum + (txwpx >> 1)) / txwpx;
+        } else {
+            sum = base + 1;  // MUT1: ref :1342 (highbd_dc_128 = 128 << (bd-8))
+        }
+        const std::uint16_t dcVal = static_cast<std::uint16_t>(sum);
+        for (int r = 0; r < txhpx; r++) {
+            for (int c = 0; c < txwpx; c++) {
+                dst[r * dstStride + c] = dcVal;
+            }
+        }
+    }
 }
 
 // svt_av1_filter_intra_predictor_c (C_DEFAULT/filterintra_c.c:70), bw x bh

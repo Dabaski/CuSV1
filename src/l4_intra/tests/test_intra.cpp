@@ -3140,3 +3140,60 @@ TEST_CASE("hbd builder fills base+1 when H_PRED has no neighbours") {
         CHECK(dst[i] == 513);
     }
 }
+
+// A2 (W29 S2): the highbd DC predictor across the neighbour-availability matrix.
+// Reference: build_intra_predictors_high DC path (enc_intra_prediction.c:426-427)
+// -> svt_aom_dc_pred_high[has_left][has_top] (intra_prediction.c:1829-1832):
+//   [0][0] dc_128 = 128<<(bd-8) (base, :1342); [1][0] left = avg(left),
+//   (sum+(bh>>1))/bh (:1356); [0][1] top = avg(above), (sum+(bw>>1))/bw (:1373);
+//   [1][1] both = avg(above+left), (sum+((bw+bh)>>1))/(bw+bh) (:1393). The
+//   neighbour fill (ref :303-377) copies aboveRef/leftRef into the above_row /
+//   left_col buffers the DC reads. bd=10 -> base = 128<<2 = 512.
+TEST_CASE("hbd dc predictor matches the four neighbour-availability cases") {
+    intra::NeighborContext ctx;  // DC: non-directional, need_above_left = 0
+    const int stride = 4;
+    // (a) no neighbours -> base 512
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {0, 0, 0, 0};
+        const std::uint16_t left[4] = {0, 0, 0, 0};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::DC_PRED, 0, 4, 4, 0, above, 0, 0, left, 0, 0, ctx, -1,
+                                        false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == 512);
+        }
+    }
+    // (b) top only -> avg(above) = (1000 + 2)/4 = 250
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[4] = {7, 7, 7, 7};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::DC_PRED, 0, 4, 4, 0, above, 4, 0, left, 0, 0, ctx, -1,
+                                        false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == 250);
+        }
+    }
+    // (c) left only -> avg(left) = (100 + 2)/4 = 25
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {9, 9, 9, 9};
+        const std::uint16_t left[4] = {10, 20, 30, 40};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::DC_PRED, 0, 4, 4, 0, above, 0, 0, left, 4, 0, ctx, -1,
+                                        false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == 25);
+        }
+    }
+    // (d) both -> avg(above+left) = (1100 + 4)/8 = 138
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[4] = {10, 20, 30, 40};
+        intra::buildIntraPredictorsHigh(dst, stride, intra::DC_PRED, 0, 4, 4, 0, above, 4, 0, left, 4, 0, ctx, -1,
+                                        false, 10);
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == 138);
+        }
+    }
+}
