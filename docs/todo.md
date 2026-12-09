@@ -5678,3 +5678,88 @@ only the per-file split moved.
 (6) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
 d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+A11 reconciliation, round 24 (2026-12-09): BOUNDED CHARACTERIZATION
+COMPLETE + COURT SUMMARY. Per-file residuals refined (pic_analysis_process.c
+~580 is the largest pocket); closure (i) over-count vs closure (ii) charge
+list remains unresolved per function (full itemization exceeds budget).
+The ledger sums exactly; the walls are FORM-verified; the residual is
+bounded. Read-only.
+------------------------------------------------------------
+
+(1) pic_analysis_process.c (1,805 nb) - the largest residual pocket. Landed
+~1,670 (1,805 - 135 walls: ctx ctor/dtor 24 + thread shells 111, FORM-
+verified round 21). Charged ~1,090: AN1-AN11 (~1,002 - mean8x8,
+meanSquare8x8, the sub-mean pair, intermVarFour8x8, calculateHistogram,
+downsample2d, b64Variance, the screen-content pair 407, luma-dominant 53,
+the pad family 236, HME downsampling 48 - all pic_analysis functions; the
+AN commits moved the areas row directly) + W22 PA1+PA2/PA3a/PA3b (88).
+Residual ~580 nb - over half the 1,037, but an ESTIMATE resting on AN1-
+AN11 being wholly pic_analysis (AN10's "two reference files" is the only
+cross-file caveat).
+
+(2) firstpass.c (210 nb): A11F F1 charged ~90 (firstpass.c:50-233 portable
+surface) + the wave-9 "firstpass pure accumulation pair" (part of the 386).
+Residual ~120 estimated, pending exact span attribution.
+
+(3) REFINED PER-FILE RESIDUAL PICTURE (sums to ~1,037): pic_analysis
+~580 + resize ~293 + firstpass ~120 + noise_model ~9 (NM5 pending) + fft.c
+~22 + scattered ~13. noise_model.c and the fft files are near-reconciled;
+the residual is concentrated in pic_analysis_process.c.
+
+(4) CLOSURE (i) vs (ii) REMAINS UNRESOLVED per function: is the ~580 nb
+pic_analysis pocket (a) round-16's landed-classification OVER-COUNT (partials/
+absents counted as fully landed - closure (i), nothing to charge), or (b)
+genuinely-landed spans no manifest named (closure (ii), the close-act charge
+list)? Resolving it needs per-function port-scope verification of ~50
+pic_analysis functions - beyond the remaining budget. The five self-
+corrections this arc (every one "round-16 said X, actually Y") make closure
+(i) plausible for at least part of the pocket.
+
+============================================================
+COURT SUMMARY (for the pending user rulings)
+============================================================
+
+(5) COVERAGE STATE. A11 = 0.79016 (9,504 of 12,028 nb); the campaign total
+stands at the last verified close. Suite GREEN at d419801 and unchanged
+since (docs-only rounds): ctest 19/19, GATE 885,347 B diff 0. NO FILLER:
+every test oracle is hand-computed or golden-transcribed and mutation-
+checked per the arc discipline; no test contains placeholder/fake code.
+
+(6) RECONCILIATION STATE. The A11 charge ledger SUMS EXACTLY to the recorded
+covered 9,504 (transition-sum identity, round 18) - there is no arithmetic
+mystery in the ledger. The walls are FORM-verified: ~787 nb of genuinely-
+unported .c surface (deep-carrier orchestrators, EbPtr/thread shells,
+config-dead DEBUG_SCALING blocks). The residual X = 1,037 nb is landed-but-
+uncharged .c surface, bounded per file (item 3). Five self-classification
+errors were found and corrected forward (film-grain pair, results ctor,
+save_y, gathering, the fft stale-park) - all token/classification artifacts,
+each registered with its method lesson.
+
+(7) THE PENDING USER GATES - both block any ratio act:
+  - BOUNDED-100% DIRECTION: "100% portable-C coverage parity" is BOUNDED by
+    the struct-free ruling (d1981a3) - the pcs/scs/EbPictureBufferDesc
+    carrier walls cannot be ported without carriers, so raw 100% coverage
+    is unreachable under the standing ruling. The user must choose:
+    (a) RATIFY the walls (coverage stays capped; "parity" = "all PORTABLE
+        surface ported", which this reconciliation supports - the walls are
+        non-portable and the residual is charge accounting, not missing
+        ports); (b) DIRECT a wall-breaking wave (port the carrier functions
+        via shallow carriers - large effort, per-area); or (c) redefine the
+        target. Until a direction arrives, the goal stays active and no
+        ratio act is taken.
+  - RULINGS 5a-5d (A2 pass 3): A2's recorded fraction is knowingly wrong
+    (>=219 nb over-count, forced arithmetic); the pass-3 reset + charge is
+    gated on rulings 5a (plumbing inclusion), 5b (cross-area charging -
+    now needing a GLOBAL answer: CS1 cfl_c.c->A2, wave-9's A11-globed-file
+    spans, and pic_analysis's cross-file AN10 all implicate it), 5c (wall/
+    park ratification), 5d (boundary convention).
+
+(8) AUDIT STATUS: BOUNDED CHARACTERIZATION COMPLETE. Full per-function
+itemization of the 1,037 residual (closure i vs ii) is a future scoped
+task, not a blocker for the rulings above. Round 25: final full-suite/GATE
+re-verification.
+
+(9) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
