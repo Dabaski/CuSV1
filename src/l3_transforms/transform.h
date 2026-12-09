@@ -64,6 +64,13 @@ void fadst16N2(const std::int32_t* input, std::int32_t* output, int cosBit,
                const std::int8_t* stageRange);
 void fdct16N2(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
+// W21/S4: the N2 1D kernels at 32x32 (transforms.c:4610-4903); same shape and
+// parameters. fidentity32_N2 is input*4 (NOT the sqrt2 form of the 4/16-wide
+// identities), carried 1:1.
+void fidentity32N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
+void fdct32N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
