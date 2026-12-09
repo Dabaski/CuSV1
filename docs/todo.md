@@ -5356,3 +5356,72 @@ AN14 +345 (noise_util), bb7542e +427, c19d6c5 +18, b4fca64 +534 (TF1),
 (5) STATE: read-only audit + this docs entry; no src/, tools/,
   coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
   d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 reconciliation, landing-slice identification (2026-12-09, round 19):
+the round-18 "unmanifested pool" is a NAMING ARTIFACT - AN17's manifest
+names every chain symbol explicitly; the S10 case study shows the ledger's
+partial-charge discipline is sound (hypothesis (a) falsified in its first
+tested case); the residual gap is RE-SCOPED to the round-16 landed-
+classification, discriminated by a port-side reverse audit (final scoped
+item). Read-only.
+------------------------------------------------------------
+
+(1) AN17 RESOLUTION (primary record). git log -S on each round-18 pool
+symbol (arEquationSystemSolve, addBlockObservations, addNoiseStdObservations,
+noiseModelSaveLatest, noiseModelUpdate, noiseModelInit - exact camelCase,
+the round-17 case lesson applied): ALL landed in 7bbe6f8 (AN17), and AN17
+TOUCHED coverage_areas.txt - the landing WAS the charge event (tree delta
+0.1798->0.2351 = +665 nb, matching its Why's own "664 nb claimed of the
+747 in-scope"; the round-18 "+1,122" was branch-linearization noise, noted
+correctively here). AN17's manifest, verbatim: "the model :636-:1157
+(460 nb) as analysis::noiseModelInit/Free, extractArRow (the EXTRACT_AR_ROW
+lowbd instantiation; highbd :757 parked), addBlockObservationsInternal...,
+addBlockObservations..., addNoiseStdObservations..., arEquationSystemSolve...,
+noiseModelUpdate... and noiseModelSaveLatest (:1147-:1157)". Every pool
+symbol is NAMED AND CHARGED. Round 18's pool was a naming artifact: the
+manifest names symbols camelCase-in-span-form; the token search used
+snake_case. LESSON (third axis, joining round 17's case lesson): token
+absence proves NOTHING in this corpus - manifests name in prose+span form;
+only positive identification (landing commit -> its areas-delta -> manifest
+text) evidences a charge.
+
+(2) PARK/UNPARK CHAIN CONSISTENCY: AN17 also parked the addBlockObservations
+use_highbd ternary (:852-:876, 25 nb) - W22 NM3 landed + charged it (26 nb
+per the W22 manifest), and round-12's NM5 landed the OTHER parked highbd
+arms (the getBlockMean/getNoiseVar instantiations, ~9 nb per AN17's
+carve-out). The chain is consistent across waves.
+
+(3) S10 CASE STUDY - HYPOTHESIS (a) FALSIFIED IN ITS FIRST TESTED CASE.
+Reference init_temporal_filtering spans :3937-4104 = 151 nb (to EOF); the
+port landed initTemporalFilteringPrelude (temporal_driver.cpp:514-559, 46
+physical lines, shallow TfCtx/TfPcs carriers); A11E-S10's commit message
+charges EXACTLY what it implemented: "Charged: temporal_filtering.c spans
+:3941-3967 (25 nb) + :4006-4014 (8 nb) + :3992-4003 (12 nb) + :4034-4040
+(7 nb) = 52 nb" - the ~99 nb alloc/ME-integration remainder stays
+uncharged (consistent with W22's "init_temporal_filtering alloc" park).
+Partial-coverage spans ARE charged partially; the ledger discipline holds.
+
+(4) THE RESIDUAL, RE-SCOPED. Every identified candidate pool has now
+dissolved under primary records: round-17 tf bodies (TF1/TF2/A11E
+manifests), round-18 noise_model chains (AN17 manifest), the partial-
+coverage worry (S10 case). The charge side is self-consistent: per-event
+manifests + the transition-sum identity = 9,504 exactly. Therefore the
+residual ~1,650-1,750 nb (9,504 charged vs ~11,256 "landed" per the
+round-16 enumeration) most plausibly means the ROUND-16 LANDED
+CLASSIFICATION over-counts: ~1.7k nb of reference surface counted as
+landed on sweep evidence may lack port counterparts (the sweeps verified
+production symbol presence for FAMILY tokens, not per-function full
+spans, and never audited port-scope vs reference-span per function).
+The discriminating work - the final bounded reconciliation item - is the
+PORT-SIDE REVERSE AUDIT: enumerate the port functions in the l9/l11 layers
+that map to A11 files, map each to its reference span(s), sum reference
+nb with a true port counterpart -> landed_true_v2; compare to 11,256;
+the difference localizes the over-count (or falsifies it, restoring the
+gap to the charge side). Method constraints from this arc: commit-cited
+spans over enumerator output (round 17), case+form agreement before any
+absence claim (rounds 17/19), per-function granularity (round 16 lesson).
+
+(5) STATE: read-only audit + this docs entry; no src/, tools/,
+  coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+  d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
