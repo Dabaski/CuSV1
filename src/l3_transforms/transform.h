@@ -116,6 +116,15 @@ void fdct32N4(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
 void fidentity32N4(const std::int32_t* input, std::int32_t* output, int cosBit,
                    const std::int8_t* stageRange);
+// W21/S11: the N4 1D kernels at 64x64 (transforms.c:6588-7189). The pair
+// produces SIXTEEN outputs (output-as-scratch through the pointer swaps).
+// fidentity64_N4 is the sqrt2 form round_shift(in*4*5793,12) over sixteen
+// slots with the reference's assert; the reference declares it static there,
+// public here like the rest of the family (the S5 named deviation).
+void fdct64N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
+void fidentity64N4(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);
