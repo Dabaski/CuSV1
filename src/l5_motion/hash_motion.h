@@ -90,6 +90,24 @@ void hashTableAddToTable(HashTable* t, std::uint32_t hashValue, const BlockHash&
 int hashTableCount(const HashTable* t, std::uint32_t hashValue);
 void hashTableClearAll(HashTable* t);
 void hashTableDestroy(HashTable* t);
+
+// vector.h:49-52 Iterator, verbatim (the pointer + element_size carry).
+struct Iterator {
+    void* pointer;
+    std::size_t element_size;
+};
+
+// hash_motion.c:148-151 svt_av1_hash_get_first_iterator, de-walled (named
+// deviation: the reference's svt_aom_vector_begin resolves over the landed
+// std::vector<BlockHash> bucket, so begin folds to {bucket.data(),
+// sizeof(BlockHash)}; the assert(count > 0) is the caller's contract). The
+// full vector.c/h standalone utility stays the S8 slice.
+Iterator hashGetFirstIterator(const HashTable* t, std::uint32_t hashValue);
+
+// vector.c:110-112 svt_aom_iterator_get / :114-117 svt_aom_iterator_increment,
+// verbatim.
+void* iteratorGet(Iterator* iterator);
+void iteratorIncrement(Iterator* iterator);
 bool hashWalkAddToHashMap(int picWidth, int picHeight, int blockSize,
                           const std::uint32_t* picHash,
                           const std::function<bool(int, int, std::uint32_t, std::uint32_t)>& visit);

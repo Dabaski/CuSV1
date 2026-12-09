@@ -500,6 +500,46 @@ TEST_CASE("frame hash roundtrip: walk inserts every block into its bucket") {
     motion::hashTableDestroy(&t);
 }
 
+// S9 (W24): svt_av1_hash_get_first_iterator (hash_motion.c:148-151) + the
+// iterator ops it consumes - svt_aom_iterator_get (vector.c:110-112) and
+// svt_aom_iterator_increment (vector.c:114-117), with the Iterator carrier
+// (vector.h:49-52, verbatim). Named deviation: the reference's
+// svt_aom_vector_begin resolves over the landed std::vector<BlockHash>
+// bucket (the HM10 named deviation), so begin folds to {bucket.data(),
+// sizeof(BlockHash)} and the empty/null guards of vector.c:92-108 are dead
+// in this surface (the caller asserts count > 0); the full vector.c/h
+// standalone utility stays S8.
+TEST_CASE("hash iterator walks the bucket in insertion order via get/increment") {
+    motion::HashTable t;
+    motion::hashTableCreate(&t);
+    for (int i = 0; i < 5; ++i) {
+        motion::BlockHash bh{static_cast<std::int16_t>(10 + i), static_cast<std::int16_t>(20 + i),
+                             static_cast<std::uint32_t>(0x1000 + i)};
+        motion::hashTableAddToTable(&t, 0x7777, bh, 16);
+    }
+    CHECK(motion::hashTableCount(&t, 0x7777) == 5);
+
+    // The begin: the first bucket element's address and the element size.
+    motion::Iterator it = motion::hashGetFirstIterator(&t, 0x7777);
+    CHECK(it.element_size == sizeof(motion::BlockHash));
+    CHECK(it.pointer == static_cast<void*>(t.buckets[0x7777].data()));
+
+    // The walk: get returns the current element; increment advances by the
+    // element size; the five inserted entries arrive in insertion order.
+    for (int i = 0; i < 5; ++i) {
+        const motion::BlockHash* bh = static_cast<const motion::BlockHash*>(motion::iteratorGet(&it));
+        REQUIRE(bh != nullptr);
+        CHECK(bh->x == static_cast<std::int16_t>(10 + i));
+        CHECK(bh->y == static_cast<std::int16_t>(20 + i));
+        CHECK(bh->hashValue2 == static_cast<std::uint32_t>(0x1000 + i));
+        motion::iteratorIncrement(&it);
+    }
+    // The exact arithmetic pin: five increments of sizeof(BlockHash) land on
+    // the bucket end.
+    CHECK(it.pointer == static_cast<void*>(t.buckets[0x7777].data() + 5));
+    motion::hashTableDestroy(&t);
+}
+
 // SW1: the sadMxN macro instances (C_DEFAULT/compute_sad_c.c:103-106 +
 // the instance lines :118-193). sadMxN(m, n) = the nxm helper called with
 // (height=n, width=m), m = width, n = height. Hand-checked absolute:

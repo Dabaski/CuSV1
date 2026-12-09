@@ -253,4 +253,24 @@ void hashTableDestroy(HashTable* t) {
     t->buckets.clear();
 }
 
+// hash_motion.c:148-151 svt_av1_hash_get_first_iterator, de-walled (the
+// svt_aom_vector_begin fold: the landed std::vector<BlockHash> bucket's
+// data pointer + the element size; the reference's assert(count > 0) is the
+// caller's contract). The full vector.c/h standalone utility stays S8.
+Iterator hashGetFirstIterator(const HashTable* t, std::uint32_t hashValue) {
+    const auto& bucket = t->buckets[hashValue];
+    return Iterator{bucket.empty() ? nullptr : static_cast<void*>(const_cast<BlockHash*>(bucket.data())),
+                    sizeof(BlockHash)};
+}
+
+// vector.c:110-112 svt_aom_iterator_get, verbatim.
+void* iteratorGet(Iterator* iterator) {
+    return iterator->pointer;
+}
+
+// vector.c:114-117 svt_aom_iterator_increment, verbatim.
+void iteratorIncrement(Iterator* iterator) {
+    iterator->pointer = (unsigned char*)iterator->pointer + iterator->element_size;
+}
+
 }  // namespace motion
