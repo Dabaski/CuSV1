@@ -26,5 +26,9 @@ inline constexpr std::int32_t kNumQmLevels = 16;    // 1 << QM_LEVEL_BITS defini
 // (common_utils.h:100-113, svt_av1_qm_init md_config_process.c:229-231).
 extern const QmVal wtMatrixRef[kNumQmLevels][2][kQmTotalSize];
 
+// iwt_matrix_ref (q_matrices.h:6657-13423): same shape as wt_matrix_ref;
+// the dequant weights consumed by the iwt arm of the quantizer cores.
+extern const QmVal iwtMatrixRef[kNumQmLevels][2][kQmTotalSize];
+
 }  // namespace qm
 }  // namespace transforms

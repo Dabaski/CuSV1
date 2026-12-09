@@ -143,3 +143,25 @@ TEST_CASE("qm wt_matrix_ref matches q_matrices.h entry-for-entry") {
     }
     CHECK(mismatches == 0);
 }
+
+TEST_CASE("qm iwt_matrix_ref matches q_matrices.h entry-for-entry") {
+    const std::string text =
+        qmtest::refText("/third_party/SVT-AV1/Source/Lib/Codec/q_matrices.h");
+    const char* decl = "static const QmVal iwt_matrix_ref[NUM_QM_LEVELS][2][QM_TOTAL_SIZE] = {";
+    const std::vector<int> ref = qmtest::tableNumbers(
+        text, decl, transforms::qm::kNumQmLevels * 2 * transforms::qm::kQmTotalSize);
+    int mismatches = 0;
+    for (int q = 0; q < transforms::qm::kNumQmLevels; ++q) {
+        for (int c = 0; c < 2; ++c) {
+            for (int i = 0; i < transforms::qm::kQmTotalSize; ++i) {
+                const std::int32_t got = transforms::qm::iwtMatrixRef[q][c][i];
+                if (got != ref[q * 2 * transforms::qm::kQmTotalSize + c *
+                                    transforms::qm::kQmTotalSize + i]) {
+                    ++mismatches;
+                }
+            }
+        }
+    }
+    CHECK(mismatches == 0);
+}
+
