@@ -1097,7 +1097,7 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
             }
             sum = (sum + (txwpx >> 1)) / txwpx;
         } else {
-            sum = base + 1;  // MUT1: ref :1342 (highbd_dc_128 = 128 << (bd-8))
+            sum = base;  // highbd_dc_128 = 128 << (bd-8), ref :1342
         }
         const std::uint16_t dcVal = static_cast<std::uint16_t>(sum);
         for (int r = 0; r < txhpx; r++) {
