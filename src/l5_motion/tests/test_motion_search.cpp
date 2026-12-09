@@ -2152,6 +2152,196 @@ TEST_CASE("obmcRefiningSearchSad matches the transcription oracle over the diag/
     }
 }
 
+// S5-7 (W24): svt_av1_obmc_full_pixel_search (av1me.c:673-690, 17 nb, under
+// #if CONFIG_ENABLE_OBMC) - the OBMC full-pel driver. The ModeDecisionContext
+// wall threads as its consumed fields (wsrc_buf/mask_buf arrive as params,
+// obmc_ctrls.fpel_search_range / fpel_search_diag / approx_inter_rate as flat
+// scalars); the AomVarianceFnPtr wall as its consumed osdf+ovf members; the
+// ref plane x->xdplane[0].pre[is_second] resolves at the CALLER into the flat
+// (refBuf, refStride) pair (the S5 ruling). The reference's DOUBLE clamp_mv
+// is kept verbatim (the second clamp is a no-op after the first - named
+// quirk). The driver writes x.approx_inter_rate from the ctx scalar BEFORE
+// the refining walk (the walk's cost reads it), then gates the variance fold
+// on thissme < INT_MAX.
+namespace {
+bool g_osHuge = false;
+std::uint32_t g_osHugeValue = 0x7FFFFFFFu;
+}
+// The huge-mode trampoline: when g_osHuge, return the configured huge value
+// so the driver's gate can be pinned on the exact INT_MAX total.
+std::uint32_t osTrampolineHuge(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc,
+                               const std::int32_t* msk) {
+    g_osCall = OsCall{pred, predStride, wsrc, msk};
+    ++g_osCalls;
+    if (g_osHuge) {
+        return g_osHugeValue;
+    }
+    return (std::uint32_t)(pred - g_osBase);
+}
+
+// av1me.c:126-132 svt_aom_mv_err_cost_light, transcribed (the UN-scaled form:
+// the *8 belongs to the caller's scaled mv, not to the cost fn).
+int oracleMvErrLight(const Mv& mv, const Mv& ref) {
+    const std::uint32_t dx = (std::uint32_t)std::abs((int)mv.x - (int)ref.x);
+    const std::uint32_t dy = (std::uint32_t)std::abs((int)mv.y - (int)ref.y);
+    return (int)(1296u + 50u * (dx + dy));
+}
+
+// av1me.c:142-150 svt_aom_mv_err_cost, transcribed (the UN-scaled diff with
+// the >>14 round; the fold's mv is already the *8 scaled form).
+int oracleMvErrCost(const Mv& mv, const Mv& ref, const CostTables& t, const int* const comp[2], int errorPerBit) {
+    Mv diff;
+    diff.x = (std::int16_t)(mv.x - ref.x);
+    diff.y = (std::int16_t)(mv.y - ref.y);
+    return (int)oracleRoundPow2U((std::uint32_t)oracleMvCost(diff, t.joint, comp) * (std::uint32_t)errorPerBit, 14);
+}
+
+// av1me.c:673-690 svt_av1_obmc_full_pixel_search, transcribed (the double
+// clamp, the approx_inter_rate write, the refining call on dst_mv, the
+// thissme < INT_MAX gate to the variance fold with use_mvcost = 1 and the
+// reference's scaled-mv cost over the SAME trampoline constants).
+std::int32_t oracleObmcDriver(Mv* dstMv, const Mv& mvpFull, int sadpb, int fpelSearchRange, std::uint8_t searchDiag,
+                              std::uint8_t approxLight, const motion::MvLimits& lim, const CostTables& t,
+                              const int* const comp[2], const Mv& refMv) {
+    *dstMv = mvpFull;
+    dstMv->x = (std::int16_t)std::min(std::max((int)dstMv->x, lim.col_min), lim.col_max);
+    dstMv->y = (std::int16_t)std::min(std::max((int)dstMv->y, lim.row_min), lim.row_max);
+    dstMv->x = (std::int16_t)std::min(std::max((int)dstMv->x, lim.col_min), lim.col_max);
+    dstMv->y = (std::int16_t)std::min(std::max((int)dstMv->y, lim.row_min), lim.row_max);
+    Mv walk = *dstMv;
+    std::uint32_t thissme = oracleObmcRefining(&walk, sadpb, fpelSearchRange, refMv, searchDiag, lim,
+                                               approxLight != 0, t, comp);
+    if (thissme < (std::uint32_t)INT_MAX) {
+        Mv mv8;
+        mv8.x = (std::int16_t)(walk.x * 8);
+        mv8.y = (std::int16_t)(walk.y * 8);
+        const int foldCost = approxLight ? oracleMvErrLight(mv8, refMv) : oracleMvErrCost(mv8, refMv, t, comp, sadpb);
+        thissme = 12345u + (std::uint32_t)foldCost;
+    }
+    *dstMv = walk;
+    return (std::int32_t)thissme;
+}
+
+TEST_CASE("obmcFullPixelSearch matches the driver oracle over the clamp/walk/gate matrix") {
+    std::vector<std::uint8_t> ref(16 * 16, 0);
+    for (int r = 0; r < 16; ++r) {
+        for (int c = 0; c < 16; ++c) {
+            ref[r * 16 + c] = (std::uint8_t)(r * 16 + c);
+        }
+    }
+    std::vector<std::int32_t> wsrc(16, 1);
+    std::vector<std::int32_t> mask(16, 1);
+    g_osBase = ref.data();
+    g_osHuge = false;
+    const motion::MvLimits lim = {0, 15, 0, 15};
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+
+    // The matrix: mvp_full in/out of limits, ranges 0..4, diag 0/1, light
+    // 0/1, a nonzero ref_mv (the variance fold's center) and the zero one.
+    for (int diag = 0; diag <= 1; ++diag) {
+        for (int light = 0; light <= 1; ++light) {
+            const int mvps[][2] = {{4, 4}, {6, 2}, {1, 1}, {20, -20}, {-3, 18}};
+            const int refs[][2] = {{0, 0}, {8, 16}};
+            for (const auto& mp : mvps) {
+                for (const auto& rv : refs) {
+                    for (int range = 0; range <= 4; ++range) {
+                        Mv mvpFull, refMv;
+                        mvpFull.x = (std::int16_t)mp[0];
+                        mvpFull.y = (std::int16_t)mp[1];
+                        refMv.x = (std::int16_t)rv[0];
+                        refMv.y = (std::int16_t)rv[1];
+                        Mv dstPort{};
+                        Mv dstOracle{};
+                        motion::SearchCtx x{};
+                        x.approxInterRate = (std::uint8_t)light;
+                        x.nmvVecCost = t.joint;
+                        x.mvCostStack = comp;
+                        x.errorperbit = 6100;
+                        x.mvLimits = lim;
+                        g_osCalls = 0;
+                        g_osCall = OsCall{};
+                        const std::int32_t got = motion::obmcFullPixelSearch(
+                            x, wsrc.data(), mask.data(), &mvpFull, 6100, &osTrampoline, &ovTrampoline, &refMv, &dstPort,
+                            range, (std::uint8_t)diag, (std::uint8_t)light, ref.data(), 16);
+                        const std::int32_t want = oracleObmcDriver(&dstOracle, mvpFull, 6100, range,
+                                                                   (std::uint8_t)diag, (std::uint8_t)light, lim, t,
+                                                                   comp, refMv);
+                        INFO("diag=", diag, " light=", light, " mvp=(", mp[0], ",", mp[1], ") ref=(", rv[0], ",",
+                             rv[1], ") range=", range);
+                        CHECK(got == want);
+                        CHECK(dstPort.x == dstOracle.x);
+                        CHECK(dstPort.y == dstOracle.y);
+                    }
+                }
+            }
+        }
+    }
+
+    // The hand-pinned happy path: mvp (4,4), light, diag, range 6 - the walk
+    // descends to (0,0) (the S5-6 pin), then the variance fold runs with
+    // use_mvcost = 1: ovf 12345 + light cost on mv8=(0,0) vs ref (0,0) =
+    // 1296, so the driver returns 13641. The gate's other side: with the
+    // huge-mode osdf the refining init alone exceeds INT_MAX and the var is
+    // never called (g_ovCalls stays 0).
+    {
+        Mv mvpFull;
+        mvpFull.x = 4;
+        mvpFull.y = 4;
+        Mv refMv;
+        refMv.as_int = 0;
+        Mv dstPort{};
+        Mv dstHuge{};
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        x.mvLimits = lim;
+        x.approxInterRate = 0;  // overwritten by the driver's write
+        const std::int32_t got = motion::obmcFullPixelSearch(x, wsrc.data(), mask.data(), &mvpFull, 61, &osTrampoline,
+                                                             &ovTrampoline, &refMv, &dstPort, 6, 1, 1, ref.data(), 16);
+        CHECK(got == 13641);
+        CHECK(dstPort.x == 0);
+        CHECK(dstPort.y == 0);
+        CHECK(x.approxInterRate == 1);  // the driver wrote the ctx scalar
+        // The in-limits start: range 0 - the walk is the init alone at the
+        // clamped (4,4); the fold cost uses mv8 = (32,32) vs ref (0,0):
+        // 1296 + 50*(32+32) = 4496, so the driver returns 12345 + 4496 =
+        // 16841.
+        Mv dstZero{};
+        Mv mvp4;
+        mvp4.x = 4;
+        mvp4.y = 4;
+        g_ovCalls = 0;
+        const std::int32_t got0 = motion::obmcFullPixelSearch(x, wsrc.data(), mask.data(), &mvp4, 61, &osTrampoline,
+                                                              &ovTrampoline, &refMv, &dstZero, 0, 1, 1, ref.data(), 16);
+        CHECK(got0 == 16841);
+        CHECK(dstZero.x == 4);
+        CHECK(dstZero.y == 4);
+        CHECK(g_ovCalls == 1);
+        // The gate skip: huge-mode osdf tuned so the refining init total is
+        // EXACTLY INT_MAX - start (0,0) with center (0,0) and light cost:
+        // the init total = huge + mvsad(0,0) = huge + 1296. Set huge =
+        // INT_MAX - 1296, so the total is INT_MAX and the driver's
+        // thissme < INT_MAX gate skips the variance fold (g_ovCalls stays 0).
+        g_osHuge = true;
+        g_osHugeValue = (std::uint32_t)INT_MAX - 1296u;
+        g_osCalls = 0;
+        g_ovCalls = 0;
+        Mv zeroMvp;
+        zeroMvp.x = 0;
+        zeroMvp.y = 0;
+        Mv dstHugeMv{};
+        const std::int32_t gotH = motion::obmcFullPixelSearch(x, wsrc.data(), mask.data(), &zeroMvp, 61,
+                                                              &osTrampolineHuge, &ovTrampoline, &refMv, &dstHugeMv, 6,
+                                                              1, 1, ref.data(), 16);
+        CHECK(gotH == INT_MAX);
+        CHECK(g_ovCalls == 0);
+        g_osHuge = false;
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {

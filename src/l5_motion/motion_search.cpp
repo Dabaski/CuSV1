@@ -591,6 +591,32 @@ std::uint32_t obmcRefiningSearchSad(SearchCtx& x, const std::int32_t* wsrc, cons
     return bestSad;
 }
 
+// av1me.c:673-690 svt_av1_obmc_full_pixel_search, verbatim (the walls
+// threaded: the ModeDecisionContext wall as its consumed wsrc_buf/mask_buf
+// params + the obmc_ctrls scalars, the AomVarianceFnPtr wall as its consumed
+// osdf+ovf members, the ref plane x->xdplane[0].pre[is_second] resolves at
+// the CALLER into the flat (refBuf, refStride) pair - the S5 ruling; the
+// reference's DOUBLE clamp_mv is kept verbatim - the second clamp is a no-op
+// after the first, named quirk).
+std::int32_t obmcFullPixelSearch(SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask,
+                                 const Mv* mvpFull, int sadpb, ObmcSadFn osdf, OvfFn ovf, const Mv* refMv,
+                                 Mv* dstMv, int fpelSearchRange, std::uint8_t fpelSearchDiag,
+                                 std::uint8_t approxInterRate, const std::uint8_t* refBuf, int refStride) {
+    // obmc_full_pixel_diamond does not provide BDR gain on 360p
+    const int searchRange = fpelSearchRange;
+    *dstMv = *mvpFull;
+    x.approxInterRate = approxInterRate;
+    amvp::clampMv(dstMv, x.mvLimits.col_min, x.mvLimits.col_max, x.mvLimits.row_min, x.mvLimits.row_max);
+    amvp::clampMv(dstMv, x.mvLimits.col_min, x.mvLimits.col_max, x.mvLimits.row_min, x.mvLimits.row_max);
+    std::int32_t thissme =
+        (std::int32_t)obmcRefiningSearchSad(x, wsrc, mask, dstMv, sadpb, searchRange, osdf, refMv, fpelSearchDiag,
+                                            refBuf, refStride);
+    if (thissme < INT_MAX) {
+        thissme = getObmcMvpredVar(x, wsrc, mask, dstMv, refMv, ovf, 1, refBuf, refStride);
+    }
+    return thissme;
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;

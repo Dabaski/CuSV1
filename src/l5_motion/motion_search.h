@@ -508,6 +508,22 @@ std::uint32_t obmcRefiningSearchSad(SearchCtx& x, const std::int32_t* wsrc, cons
                                     int errorPerBit, int searchRange, ObmcSadFn osdf, const Mv* centerMv,
                                     std::uint8_t searchDiag, const std::uint8_t* refBuf, int refStride);
 
+// av1me.c:673-690 svt_av1_obmc_full_pixel_search (under #if CONFIG_ENABLE_OBMC
+// in the reference; the ModeDecisionContext wall threads as its consumed
+// fields - wsrc_buf/mask_buf arrive as params, obmc_ctrls.fpel_search_range /
+// fpel_search_diag / approx_inter_rate as flat scalars; the AomVarianceFnPtr
+// wall as its consumed osdf+ovf members; the ref plane
+// x->xdplane[0].pre[is_second] resolves at the CALLER into the flat
+// (refBuf, refStride) pair, the S5 ruling). The reference's DOUBLE clamp_mv
+// is kept verbatim (the second clamp is a no-op after the first - named
+// quirk). The driver writes x.approx_inter_rate from the scalar BEFORE the
+// refining walk (the walk's cost reads it), then gates the variance fold on
+// thissme < INT_MAX.
+std::int32_t obmcFullPixelSearch(SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask,
+                                 const Mv* mvpFull, int sadpb, ObmcSadFn osdf, OvfFn ovf, const Mv* refMv,
+                                 Mv* dstMv, int fpelSearchRange, std::uint8_t fpelSearchDiag,
+                                 std::uint8_t approxInterRate, const std::uint8_t* refBuf, int refStride);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------
