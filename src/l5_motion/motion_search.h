@@ -485,6 +485,17 @@ std::uint32_t setupObmcCenterError(const std::int32_t* mask, const Mv* bestmv, c
                                    int yStride, int offset, int* mvjcost, const int* const mvcost[2],
                                    std::uint32_t* sse1, std::uint8_t useLowPrecisionCostEstimation, int* distortion);
 
+// av1me.c:621-633 get_obmc_mvpred_var (static in the reference, under
+// #if CONFIG_ENABLE_OBMC - 1 in the default non-minimal config; the
+// AomVarianceFnPtr wall as its consumed ovf member, the OvfFn dispatch type -
+// Ruling 4; the ref plane x->xdplane[0].pre[is_second] resolves at the CALLER
+// into the flat (refBuf, refStride) params, the S5 ruling: do NOT extend
+// SearchCtx). The mv fed to the cost fns is the *8 scaled form
+// {{best_mv->x * 8, best_mv->y * 8}}; approx_inter_rate selects the light or
+// the full cost; use_mvcost gates the cost add.
+int getObmcMvpredVar(const SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask, const Mv* bestMv,
+                     const Mv* centerMv, OvfFn ovf, int useMvcost, const std::uint8_t* refBuf, int refStride);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------

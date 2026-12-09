@@ -1845,6 +1845,107 @@ TEST_CASE("setupObmcCenterError pins the ovf flow, the pre-cost distortion and b
     }
 }
 
+// S5-5 (W24): get_obmc_mvpred_var (av1me.c:621-633, 13 nb, under
+// #if CONFIG_ENABLE_OBMC - 1 in the default non-minimal config). The
+// AomVarianceFnPtr wall threads as its consumed ovf member (the same OvfFn
+// dispatch type as S5-4); the ref plane x->xdplane[0].pre[is_second]
+// resolves at the CALLER into the flat (refBuf, refStride) params (the S5
+// ruling: do NOT extend SearchCtx); the mv fed to the cost fns is the *8
+// scaled form {{best_mv->x * 8, best_mv->y * 8}}; approx_inter_rate selects
+// the light or the full cost; use_mvcost gates the cost add entirely.
+TEST_CASE("getObmcMvpredVar pins the *8-scaled cost, the flat ref plane, the ovf flow and both cost branches") {
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+    std::vector<std::uint8_t> ref(512, 0);
+    std::vector<std::int32_t> wsrc(16, 1);
+    std::vector<std::int32_t> mask(16, 1);
+    Mv bestMv;
+    bestMv.x = 4;
+    bestMv.y = 2;
+    Mv centerMv;
+    centerMv.x = 0;
+    centerMv.y = 0;
+    Mv mv8;
+    mv8.x = (std::int16_t)(bestMv.x * 8);
+    mv8.y = (std::int16_t)(bestMv.y * 8);
+
+    // Case A: the light branch, use_mvcost = 1. The ovf trampoline returns
+    // 12345 and records the flow; the *8 cost on (32, 16) vs (0, 0) is
+    // 1296 + 50 * 48 = 3696, so ret = 12345 + 3696 = 16041 - a missing *8
+    // mutant would give 1296 + 50 * 6 = 1596 (13941).
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        const int expected = 12345 + motion::mvErrCostLight(&mv8, &centerMv);
+        const int ret = motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 1,
+                                                 ref.data(), 160);
+        CHECK(ret == expected);
+        CHECK(ret == 16041);
+        CHECK(g_ovCalls == 1);
+        CHECK(g_ovCall.buf == ref.data() + 2 * 160 + 4);
+        CHECK(g_ovCall.stride == 160);
+        CHECK(g_ovCall.wsrc == wsrc.data());
+        CHECK(g_ovCall.mask == mask.data());
+        CHECK(g_ovCall.sse != nullptr);
+    }
+    // Case B: the full branch, use_mvcost = 1, epb 6100 (the >>14 rounding
+    // must not swallow a wrong-table mutant - the S5-4 precedent).
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        motion::SearchCtx x{};
+        x.approxInterRate = 0;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 6100;
+        const int expected = 12345 + motion::mvErrCost(&mv8, &centerMv, t.joint, comp, 6100);
+        const int ret = motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 1,
+                                                 ref.data(), 160);
+        CHECK(ret == expected);
+        CHECK(g_ovCalls == 1);
+        CHECK(g_ovCall.buf == ref.data() + 2 * 160 + 4);
+    }
+    // Case C: use_mvcost = 0 - the cost add is gated off entirely; ret is the
+    // trampoline's 12345 alone, on BOTH branches.
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        CHECK(motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 0, ref.data(),
+                                       160) == 12345);
+        x.approxInterRate = 0;
+        CHECK(motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 0, ref.data(),
+                                       160) == 12345);
+    }
+    // Case D: the zero-mv boundary - the ovf buffer resolves to the (0, 0)
+    // site (refBuf itself) and the *8 cost is the 1296 base: ret = 13641.
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        Mv zero;
+        zero.x = 0;
+        zero.y = 0;
+        motion::SearchCtx x{};
+        x.approxInterRate = 1;
+        x.nmvVecCost = t.joint;
+        x.mvCostStack = comp;
+        x.errorperbit = 61;
+        const int ret = motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &zero, &centerMv, &ovTrampoline, 1,
+                                                 ref.data(), 160);
+        CHECK(ret == 13641);
+        CHECK(g_ovCall.buf == ref.data());
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {

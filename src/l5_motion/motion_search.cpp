@@ -531,6 +531,27 @@ std::uint32_t setupObmcCenterError(const std::int32_t* mask, const Mv* bestmv, c
     return besterr;
 }
 
+// av1me.c:621-633 get_obmc_mvpred_var, verbatim (the walls threaded: the ref
+// plane x->xdplane[0].pre[is_second] resolves at the CALLER into the flat
+// (refBuf, refStride) params - the S5 ruling, do NOT extend SearchCtx; the
+// AomVarianceFnPtr wall as its consumed ovf member - the OvfFn dispatch type,
+// Ruling 4; the *8 scaled mv form; approx_inter_rate selects the light or the
+// full cost; use_mvcost gates the cost add).
+int getObmcMvpredVar(const SearchCtx& x, const std::int32_t* wsrc, const std::int32_t* mask, const Mv* bestMv,
+                     const Mv* centerMv, OvfFn ovf, int useMvcost, const std::uint8_t* refBuf, int refStride) {
+    Mv mv;
+    mv.x = (std::int16_t)(bestMv->x * 8);
+    mv.y = (std::int16_t)(bestMv->y * 8);
+    std::uint32_t unused;
+    if (x.approxInterRate) {
+        return (int)ovf(bufFromMv(refBuf, refStride, bestMv), refStride, wsrc, mask, &unused) +
+            (useMvcost ? mvErrCostLight(&mv, centerMv) : 0);
+    } else {
+        return (int)ovf(bufFromMv(refBuf, refStride, bestMv), refStride, wsrc, mask, &unused) +
+            (useMvcost ? mvErrCost(&mv, centerMv, x.nmvVecCost, x.mvCostStack, x.errorperbit) : 0);
+    }
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
