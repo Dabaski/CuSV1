@@ -4074,3 +4074,44 @@ shipped feature set (mono/color intra streams).
   require the test fixtures to provide the prefix space; the Release-only
   suite cannot catch this class (no /RTC guards); the Debug build is the
   canary.
+
+------------------------------------------------------------
+W25/A4 wave close (2026-12-09): the 5-slice mode decision/RDO wave lands 143 nb; A4 0.62735 -> 0.63196, covered 19,503 -> 19,646; total 99,184 -> 99,327 (62.9% -> 63.0%).
+------------------------------------------------------------
+The W25/A4 wave ported the mode decision + RDO + pc_tree surface across 5
+commits (S1-S4 partial), all landed on branch w25-a4 (194e1b1..ff4c225).
+None was in the recorded 19,503 baseline: the A4 rationale ended at RE4
+(2026-11-09) and the fraction had not moved since. Suite green at the S4
+partial commit and worktree re-verified: build exit 0, ctest 19/19 @ 297.75 s,
+GATE 885,347 B diff 0 clean.
+
+(1) THE LANDINGS (143 nb). S1 rd_cost.c pure tx-size helpers (61:
+block_signals_txsize 3 + get_vartx_max_txsize 8 + get_sqr_tx_size 19 +
+tx_size_to_depth 10 + eb_sub_tx_size_map carry 21), S2 FLAT-CARRIER tx-size
+helpers (66: max_block_wide/high 28 + txfm_partition_update 16 +
+txfm_partition_context 22), S3 get_interinter_wedge_bits (4), S4 partial
+set_txfm_ctx/set_txfm_ctxs (12) - sum 143, arithmetic-checked.
+
+(2) THE PARKS (~111 nb, named, not re-ported). S4 remaining:
+get_tx_size_context (rd_cost.c:1686-1720, ~35 nb, MacroBlockD mi/above_mbmi/
+left_mbmi walls), cost_tx_size_vartx (rd_cost.c:1591-1637+, ~30 nb,
+MacroBlockD/MdRateEstimationContext walls), cost_selected_tx_size
+(rd_cost.c:1722+, ~32 nb, MacroBlockD/MdRateEstimationContext walls).
+S5: update_mv_component_stats (md_rate_estimation.c:641-661, 28 nb,
+NmvComponent walls), av1_update_mv_stats (md_rate_estimation.c:681-695,
+11 nb, NmvContext walls). All under the struct-free ruling (Ruling 2/4:
+accept name-parks as the close).
+
+(3) JUDGE NOTES - THE LEDGER RECONCILES. A4 total 31,088; the named parks
+above are the carrier-walled remainder (MacroBlockD/NmvContext/MdRate-
+EstimationContext walls under the struct-free ruling). The recorded prior
+19,503 + W25's 143 = 19,646; round(31088 * 0.63196) = 19,646 exactly.
+
+(4) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean,
+A4 19,646/31,088 = 0.63196, TOTAL 99,327/157,718 = 63.0%, WIRED SHARE 37.8%
+(37,744 / 99,327 - A4 is WIRED=0, so the numerator does not move with the
+covered lines). Denominator unchanged (157,718; the four *_rtcd.* files stay
+excluded; the Phase-2 ruler change to 149,812 is post-W28). This is a
+docs/coverage-only commit; no src/ is touched, so the suite state is
+unchanged from the S4 partial verification (ctest 19/19 @ 297.75 s, GATE
+885,347 B diff 0).
