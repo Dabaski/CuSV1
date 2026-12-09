@@ -4268,3 +4268,42 @@ sha256:EC272EABCD8B4EA1), A6 7,466 / 13,928 = 0.53604, TOTAL 113,328 /
 51,133 -> 51,150). Denominator unchanged (157,718; the Phase-2 rtcd
 ruler to 149,812 is next). Docs/coverage-only commit; no src/ is touched
 beyond the S1 landing already verified.
+------------------------------------------------------------
+W27/A10 wave close (2026-12-09): audit-first zero-commit name-park wave; A10 0.42072 unchanged (0 nb landed), total stays 113,328/157,718 (71.9%); WIRED SHARE 45.1%.
+------------------------------------------------------------
+The W27/A10 wave is an honest all-walled name-park close: ZERO code
+commits (the w27-a10 branch stayed at fb990d7), this docs-only wave
+close. A10 is picture management + threading, WIRED=0 (the single-TU
+keyframe encoder uses no picture management), so the wave moves neither
+the coverage total nor the WIRED numerator.
+
+(1) THE AUDIT VERDICT (owner audit-first, lead-corroborated). The 5,598 nb
+A10 residual is threading/picture-management driver surface, all walled
+by the struct-free forbidden carriers (PictureControlSet /
+PictureParentControlSet / EncDecContext / ModeDecisionContext / EbPtr /
+EbPictureBufferDesc). Lead integration verification: a function-signature
+pass over the two largest remainders (enc_dec_process.c 2,924 nb - the
+main encode/decode driver; pic_manager_process.c 823 nb) shows every
+unlanded function takes a forbidden carrier; the pure-math helpers
+(SSIM / MD-scan / similarity / SSE / heap families) are already landed
+by A10Q (name-verified in src/l18_picmgmt: ssim 45 hits, MdScan 21,
+similarity 8, sse_10bit 3, heap_sift 4). resource_coordination_process.c
+(1,247) + sys_resource_manager.c (810) are thread-pool/resource-
+coordination drivers. No cleanly-portable A10 span remains. Scope: not a
+full span-level re-audit of all 30 A10 files; the small files and the
+heavily-mined pic_buffer_desc.c / reference_object.c / svt_threads.c /
+sequence_control_set.c / encode_context.c are carried on the A10P/R/S/Q
+recorded parks.
+
+(2) THE PARKS (5,598 nb, named-walled). All residual is recorded in the
+A10 coverage_areas.txt row: the enc_dec_process.c main driver, the
+resource_coordination_process.c / sys_resource_manager.c thread-pool
+drivers, the pic_manager_process.c picture-manager drivers, and the
+pcs/queue/thread carriers between them.
+
+(3) RE-MEASURED (2026-12-09, master): tools/coverage.ps1 exit 0, areas
+file parses clean (95,059 B sha256:3DC2299402BB85BF), A10 4,065 / 9,662
+= 0.42072 (unchanged), TOTAL 113,328 / 157,718 = 71.9% (unchanged from
+W26), WIRED SHARE 45.1%. Docs/coverage-only commit; no src/ touched, so
+the suite state is unchanged from the W26 close verification (ctest
+19/19 @ 377.53 s, GATE 885,347 B diff 0).
