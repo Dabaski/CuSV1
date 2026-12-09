@@ -5119,3 +5119,87 @@ against coverage_areas.txt, todo.md, and the landing commits):
 (6) STATE: docs-only; no src/, tools/, coverage_areas.txt, ratio, or GATE
 input touched; suite unchanged from d419801 verification (ctest 19/19 @
 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 reconciliation, item-1 enumeration (2026-12-09, round 16): the
+exhaustive uncovered-span sweep of ALL nine A11 files is COMPLETE.
+Measured true-unported surface ~= 772 nb; the ledger's 2,524 remainder
+carries a FORCED ~1,752 nb composition gap with a concrete hypothesis.
+W22's remaining-park list is largely stale. Read-only; temp script
+enum4_tmp.ps1 deleted.
+------------------------------------------------------------
+
+(1) METHOD: the corrected sweep protocol (pass-3 item 3): per-token
+ALL-distinct-files enumeration, production-vs-test distinction, signature
+verification for every absence, span measurement for every wall claim.
+Files swept to production counterparts: temporal_filtering.c (3,755 nb),
+noise_model.c (2,210), noise_util.c (361), firstpass.c (210), fft.c (212),
+fft_common.h (806), plus pass-2/3's pic_analysis and resize results.
+
+(2) MEASURED TRUE-UNPORTED SURFACE (~772 nb + one partial):
+  pic_analysis_process.c walls        156 nb (ctor/dtor 24 + thread shells
+                                             111 + gathering 21; pass-2/3)
+  pic_analysis_results.c               24 nb (EbPtr shell; pass-1)
+  resize.c absent family + DEBUG       390 nb (382 orchestration + 8 dead;
+                                             pass-1)
+  temporal_filtering.c DEBUG dead       60 nb (:85-150, verified)
+  temporal_filtering.c save_y_src_pic_  39 nb (:3860; its sibling
+    buffers                              save_src_pic_buffers LANDED at
+                                         temporal_driver.cpp:1345 with the
+                                         TfPicDesc carrier - the "savedPic"
+                                         label's origin)
+  fft_common.h non-macro residue       103 nb (outside :113-823 macro
+    (attribution open)                  ranges; AN12 charged the macro
+                                        families; the residue's charge
+                                        status unresolved)
+  init_temporal_filtering ALLOC part   partial (the port LANDED the core as
+    (partial span)                      initTemporalFilteringPrelude at
+                                        temporal_driver.cpp:514 with TfCtx/
+                                        TfPcs shallow carriers; W22's "alloc"
+                                        label is accurate as to the walled
+                                        part, overstated as to the whole)
+
+(3) EVERYTHING ELSE ENUMERATED IS LANDED (production counterparts
+verified, tests/goldens pinning): the entire tf sub-pel + inter-prediction
+ME family (64x64/32x32/16x16/8x8SubPel, 64x64/32x32InterPrediction in
+temporal_driver.cpp), produceTemporallyFiltered + the _ld variant (the port
+name temporallyFilteredPicLd - an earlier ABSENT reading was a NAMING
+ARTIFACT, not an absence), applyFilteringCentral lbd+hbd, zzBased family,
+planewiseMedium family, filteringBlockPlaneWise, checkPosition,
+getFinalFilteredPixels, convert64x64Info, padAndDecimate, saveSrcPicBuffers,
+superresRecodeEnabled, deriveTf32x32, noiseLog1p, scaledDiff, decay,
+sqrtFast, squaredErrorsSum, calculateTfShiftFactor; ALL of noise_model.c's
+driver surface (pointwiseMultiply, arEquationSystemSolve, denoiseAndModel
+ctor/dtor/realloc/run, noiseModelUpdate, saveLatest, wienerDenoise,
+getHalfCosWindow, applyWindowFunction, ditherAndQuantize, unpack2dPic);
+noise_util.c fully charged by AN14; firstpass.c fully landed (twopassZeroStats/
+accumulateStats -> l15_rc rc_arith.cpp; endFirstPass/updateFirstpassStats/
+firstPassFrameEnd -> l9 analysis.cpp); fft.c via AN13.
+
+(4) W22 REMAINING-PARK LIST, CORRECTED: of its named clusters - "temporal
+ME step" LANDED; "init_temporal_filtering alloc" partially accurate (core
+landed, alloc walled); "savedPic ctor walls" mislabelled (save_src LANDED;
+save_y 39 nb genuinely absent; these are buffer save/restore helpers, not
+ctors); "DEBUG_SCALING dead" verified; firstpass residuals landed; the
+pic_analysis/resize/fft items stand per passes 1-3. The list was written
+from the wave's manifest, not from src/ - the stale-list pattern again
+(item 1's fft was the first instance; this is the largest).
+
+(5) THE COMPOSITION GAP, FORCED. Covered 9,504 + measured uncovered ~772
+= 10,276 != 12,028: a ~1,752 nb gap between the charge record and the
+port state. Two readings: (a) landed-but-UNCHARGED spans - supported by
+the chronology: A11's charge events are fe1a7ee (Nov 14, +2,216), b6bc180
+(Nov 15, +1,508 -> 8,750), ee2072b (Dec 8, +754 -> 9,504), NOTHING since;
+temporal_driver.cpp was created Nov 14 (f92bedf "l9 A11E-S1: the TF subpel
+block tables...") - A11E-era landings interleaving the Nov 14 close are
+exactly the "whole wave sat uncharged until this close" pattern the W22
+entry itself documents. (b) over-charge in the 9,504 - the A2/A11-fft
+class. Distinguishing (a) from (b) requires the per-wave manifest
+comparison (which spans fe1a7ee/b6bc180/ee2072b actually charged vs what
+A11E-S1..Sn + the TF waves landed) - registered as the reconciliation
+pass's remaining scoped work, with this enumeration as its input.
+
+(6) STATE: read-only audit + this docs entry + deletion of the temp
+enumeration script; no src/, tools/, coverage_areas.txt, ratio, or GATE
+input touched; suite unchanged from d419801 verification (ctest 19/19 @
+385.26 s, GATE 885,347 B diff 0).
