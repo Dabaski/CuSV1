@@ -2966,6 +2966,47 @@ A0. SLICE-LEVEL STATE (the live register)
 |    WIRED=0). Denominator unchanged (157,718; the four *_rtcd.* files stay excluded; the Phase-2 ruler change
 |    to 149,812 is post-W28). This is a docs/coverage-only commit; no src/ is touched, so the suite state is
 |    unchanged from the NM4 verification (ctest 19/19 @ 298.58 s, GATE diff 0).
+|  - [x] **W21/A1 wave close (2026-12-08): the 17-slice transform wave lands 3,895 nb and closes transforms.c; the ledger reconciles against the q_matrices.h ceiling (A1 0.44990 -> 0.46038, covered 12,151 -> 12,434); total 98,901 -> 99,184 (62.7% -> 62.9%)**.
+|    The W21/A1 wave ported the transforms.c remainder across 17 slices (S1-S17), all landed on master
+|    (b57d545..30b790c, every hash ancestry-verified as an ancestor of HEAD before charging). None was in
+|    the recorded 12,151 baseline: the A1 rationale ended at A1R (2026-11-14) and the fraction had not
+|    moved since - W19/W20/W22/W23 charged A9/A13/A11/A8. Suite green at the S17 commit and master
+|    re-verified post-integration: build exit 0, ctest 19/19 @ 319.96 s, GATE 885,347 B diff 0 clean.
+|    (1) THE LANDINGS (3,895 nb). S1 84, S2 197, S3 296, S4 282, S5 666 (atomic oversized), S6 121,
+|    S7 133, S8 163, S9 254, S10 244, S11 587 (atomic oversized), S12 108, S13 133, S14 292, S15 159,
+|    S16 158, S17 18 - sum 3,895, arithmetic-checked. S2-S13 + S16 closed transforms.c (the N2/N4 1D+2D
+|    family, the est drivers, the hbd fwd chains, the wht park resolved); S17 landed compute_cul_level
+|    (full_loop.c:1356-1373) and named-parked the five carrier-wall drivers.
+|    (2) THE PARKS (1,150 nb, all full_loop.c, all named in the S17 commit message). The chroma driver
+|    svt_aom_full_loop_chroma_light_pd1 :1825-2543 (675, prior park) + five carrier-wall drivers:
+|    svt_av1_quantize_fp_facade :462-534 (71), svt_aom_quantize_inv_quantize_light :1253-1355 (92),
+|    svt_aom_quantize_inv_quantize :1519-1754 (221), svt_aom_inv_transform_recon_wrapper :1755-1824 (68),
+|    svt_aom_do_md_recon :2544-2567 (23). No pcs/ctx/MacroblockPlane/TranLow carriers were built (the
+|    standing W21 scope ruling); all five grep-confirmed absent from l3.
+|    (3) JUDGE NOTES - THE LEDGER RECONCILES AGAINST THE q_matrices.h CEILING. q_matrices.h (13,424 nb,
+|    half the area) stays 0% until W28, so A1's hard ceiling is 13,584/27,008 = 50.3%, and net of the
+|    1,150 named parks the other-8 ceiling is 12,434/27,008 = 46.0%. The recorded prior 12,151 + W21's
+|    3,895 = 16,046 exceeds that ceiling, so the prior fraction could not have been counting the
+|    non-q_matrices surface at the implied 89.45% - the W21 spans were new (the N2/N4 family TX1 had
+|    NAMED-PARKED, not landed). The tools/gap_decomposition.txt per-file numbers are static
+|    lines-x-0.5501 estimates (uniform across every file, established this session); the lead's 2,920 nb
+|    "W21 remainder" brief derived from them was struck by the writer's audit, which is the only valid
+|    per-file evidence: inv_transforms.c, coefficients.c/.h, inv_transforms.h, transforms.h and
+|    full_loop.h were already fully landed (mostly by TX1/TX2/TXH1/A1Q/A1R), transforms.c closed by
+|    S1-S16, q_matrices.h untouched. The audit-reconciled covered = 27,008 - 13,424 - 1,150 = 12,434;
+|    A1 0.44990 -> 0.46038; round(27008 * 0.46038) = 12,434 exactly. The prior figure is corrected
+|    here, not stacked on. LESSON: never derive per-file gaps from gap_decomposition.txt.
+|    (4) S17 FRESH-CHARGE RULED. compute_cul_level (full_loop.c:1356-1373) is a distinct landing in an
+|    A1 file; the l7 cul_level pack (entropy.h:818) + setDcSign (entropy.cpp:2502) are separate A5
+|    landings - no overlap, no double-charge. Its 18 nb sits inside the 3,895.
+|    (5) THE REMAINING A1 SURFACE. q_matrices.h (13,424, W28) + the 1,150 named parks. No GO issued for
+|    any park. A1 reaches ~96% (25,858/27,008) when W28 lands q_matrices.h, less any W28-side parks.
+|    (6) RE-MEASURED: tools/coverage.ps1 exit 0, areas file parses clean (92,008 B, 0 non-ASCII bytes,
+|    6 fields on the A1 row, no pipes in prose), TOTAL 99,184 / 157,718 = 62.9%; WIRED SHARE 38.1%
+|    (37,744 / 99,184 - A1 is WIRED=1, so the numerator moves with the covered lines, +283).
+|    Denominator unchanged (157,718; the four *_rtcd.* files stay excluded; the Phase-2 ruler change to
+|    149,812 is post-W28). This is a docs/coverage-only commit; no src/ is touched, so the suite state
+|    is unchanged from the S17 verification (ctest 19/19 @ 319.96 s, GATE 885,347 B diff 0).
 
 ------------------------------------------------------------
 0.5 COVERAGE MAP (which roadmap items move the north-star metric)
