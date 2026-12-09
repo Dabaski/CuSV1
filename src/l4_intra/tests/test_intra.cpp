@@ -3538,3 +3538,181 @@ TEST_CASE("hbd dr builder filters upsamples and gates on disable") {
     }
 }
 
+// A2 (S7): svt_aom_filter_intra_edge (intra_prediction.c:2597-2652), the
+// cu_origin-driven edge-filter driver (lbd). The oracle below transcribes the
+// reference over copies of identically seeded buffers, calling the SAME landed
+// primitives (filterIntraEdgeCorner, filterIntraEdge, edgeFilterStrength,
+// useIntraEdgeUpsample - all declared in intra.h); the extend_modes flags are
+// hardcoded from the reference table (intra_prediction.c:477-491, cross-checked
+// entry-for-entry against the port kExtendModes on 2026-12-09). Reference
+// quirks pinned here: filt_type is hardcoded 0 (:2611, smooth detection
+// commented out); the upsample branches are structurally dead at TX_16X16
+// dimensions (blk_wh 32 > the 16 limit of useIntraEdgeUpsample type 0) - the
+// CHECKs below pin that deadness so the oracle may omit the calls; the AOMMIN
+// clamps never bind below 16 for valid origins (effective selector = the
+// cu_origin edge test), so frame 64x64 with interior/edge origins suffices;
+// the corner blend is guarded by the NEEDS, not the pixel counts, so it fires
+// even when both filters are skipped at a zero origin. Fixtures: (a) D45
+// p_angle=45 interior (need_right extends the top filter to n_px 33); (b)
+// D135 p_angle=135 interior (corner + both filters, strength 3 both sides);
+// (c) V_PRED p_angle=90 interior (axis angle -> complete no-op); (d) PAETH
+// p_angle=45 interior (non-directional: flags from extend_modes[12] =
+// LEFT|ABOVE|ABOVELEFT, band override does NOT apply); (e) D135 cu=(16,0)
+// top edge (n_top_px=0 skips the top filter; the corner STILL fires; the left
+// filter runs).
+TEST_CASE("filter intra edge driver matches the cu_origin reference transcription") {
+    // Deadness pin: at the driver's fixed 16+16 dimensions, type 0 never
+    // upsamples (ref :2641/:2646 -> useIntraEdgeUpsample blk_wh limit 16).
+    CHECK(intra::useIntraEdgeUpsample(16, 16, 45 - 90, 0) == 0);
+    CHECK(intra::useIntraEdgeUpsample(16, 16, 135 - 180, 0) == 0);
+
+    // Oracle: verbatim transcription of ref :2597-2651 (see header comment).
+    auto oracle = [](int mode, int maxFrameWidth, int maxFrameHeight, int pAngle, int cuOriginX, int cuOriginY,
+                     std::uint8_t* aboveRow, std::uint8_t* leftCol) {
+        const int mbStride = (maxFrameWidth + 15) / 16;   // ref :2599
+        const int mbHeight = (maxFrameHeight + 15) / 16;  // ref :2600
+        const int txwpx    = 16;                          // tx_size_wide[TX_16X16], ref :2601
+        const int txhpx    = 16;                          // ref :2602
+        const int needRight  = pAngle < 90;               // ref :2603
+        const int needBottom = pAngle > 180;              // ref :2604
+        int needLeft       = 0;
+        int needAbove      = 0;
+        int needAboveLeft  = 0;
+        switch (mode) {  // extend_modes[mode], ref :477-491
+            case 0:
+                needAbove = 1;
+                needLeft  = 1;
+                break;  // DC
+            case 1:
+                needAbove = 1;
+                break;  // V
+            case 2:
+                needLeft = 1;
+                break;  // H
+            case 3:
+                needAbove = 1;
+                break;  // D45 (+ABOVERIGHT, unused here)
+            case 4:
+            case 5:
+            case 6:
+                needLeft = 1;
+                needAbove = 1;
+                needAboveLeft = 1;
+                break;  // D135/D113/D157
+            case 7:
+                needLeft = 1;
+                break;  // D203 (+BOTTOMLEFT, unused here)
+            case 8:
+                needAbove = 1;
+                break;  // D67 (+ABOVERIGHT, unused here)
+            case 9:
+            case 10:
+            case 11:
+                needLeft = 1;
+                needAbove = 1;
+                break;  // SMOOTH*
+            case 12:
+                needLeft      = 1;
+                needAbove     = 1;
+                needAboveLeft = 1;
+                break;  // PAETH
+        }
+        if (mode >= 1 && mode <= 8) {  // av1_is_directional_mode, ref :2615-2623
+            if (pAngle <= 90) {
+                needAbove = 1;
+                needLeft = 0;
+                needAboveLeft = 1;
+            } else if (pAngle < 180) {
+                needAbove = 1;
+                needLeft = 1;
+                needAboveLeft = 1;
+            } else {
+                needAbove = 0;
+                needLeft = 1;
+                needAboveLeft = 1;
+            }
+        }
+        const int clampTop  = mbStride * 16 - cuOriginX + txwpx;  // ref :2612
+        const int clampLeft = mbHeight * 16 - cuOriginY + txhpx;  // ref :2613
+        const int nTopPx    = cuOriginY > 0 ? (clampTop < txwpx ? clampTop : txwpx) : 0;
+        const int nLeftPx   = cuOriginX > 0 ? (clampLeft < txhpx ? clampLeft : txhpx) : 0;
+        if (pAngle != 90 && pAngle != 180) {  // ref :2625
+            const int abLe = needAboveLeft ? 1 : 0;
+            if (needAbove && needLeft && (txwpx + txhpx >= 24)) {
+                intra::filterIntraEdgeCorner(aboveRow, leftCol);  // ref :2628
+            }
+            if (needAbove && nTopPx > 0) {  // ref :2630-2634
+                const int strength = intra::edgeFilterStrength(txwpx, txhpx, pAngle - 90, 0);
+                intra::filterIntraEdge(aboveRow - abLe, nTopPx + abLe + (needRight ? txhpx : 0), strength);
+            }
+            if (needLeft && nLeftPx > 0) {  // ref :2635-2639
+                const int strength = intra::edgeFilterStrength(txhpx, txwpx, pAngle - 180, 0);
+                intra::filterIntraEdge(leftCol - abLe, nLeftPx + abLe + (needBottom ? txwpx : 0), strength);
+            }
+        }
+        // ref :2641-2650 upsample branches: structurally dead at these
+        // dimensions (pinned by the CHECKs above); omitted here, called
+        // faithfully by the port.
+    };
+
+    auto seedBuf = [](std::uint8_t* buf, int mul, int salt) {
+        for (int i = 0; i < 64; ++i) {
+            buf[i] = static_cast<std::uint8_t>((i * mul + salt) & 0xFF);
+        }
+    };
+
+    struct Fixture {
+        int mode;
+        int pAngle;
+        int cuX;
+        int cuY;
+    };
+    // Fixtures (a)-(e) pin the corner guard, the n_top edge skip, the
+    // need_right extension, the axis-90 no-op, and the non-directional path.
+    // (f) D203 p_angle=203: the >180 band (need_above=0, need_left=1), the
+    // need_bottom extension (left n_px 33), and the corner SKIP asymmetry
+    // (corner needs both). (g) H_PRED p_angle=180: the second axis skip.
+    // (h)/(i) p_angle=91/94 at blk_wh 32: the strength ladder MIDDLE bands -
+    // d=1 -> strength 1 and d=4 -> strength 2 on the above side while the left
+    // side saturates at 3 (d=89/86). Without these, every fixture delta
+    // saturates at strength 3 and a side-swap or filt_type mutation would be
+    // invisible (mutation-hole audit, 2026-12-09).
+    const Fixture fixtures[9] = {{3, 45, 16, 16},  {4, 135, 16, 16}, {1, 90, 16, 16},
+                                 {12, 45, 16, 16}, {4, 135, 16, 0},  {7, 203, 16, 16},
+                                 {2, 180, 16, 16}, {1, 91, 16, 16},  {1, 94, 16, 16}};
+
+    // Separate above/left buffers per side (the reference caller's layout):
+    // each gets 20 bytes of headroom so the top filter's need_right extension
+    // (writes above[-1 .. above+31]) and the left filter (left[-1 .. left+31
+    // with need_bottom) never cross-talk; full-buffer comparison catches stray
+    // writes.
+    for (int f = 0; f < 9; ++f) {
+        std::uint8_t abufA[64] = {0};
+        std::uint8_t lbufA[64] = {0};
+        std::uint8_t abufB[64] = {0};
+        std::uint8_t lbufB[64] = {0};
+        seedBuf(abufA, 37, 11);
+        seedBuf(lbufA, 53, 29);
+        seedBuf(abufB, 37, 11);
+        seedBuf(lbufB, 53, 29);
+        std::uint8_t* const arowA = abufA + 20;
+        std::uint8_t* const lcolA = lbufA + 20;
+        std::uint8_t* const arowB = abufB + 20;
+        std::uint8_t* const lcolB = lbufB + 20;
+        arowA[-1] = 200;
+        lcolA[-1] = 150;
+        arowB[-1] = 200;
+        lcolB[-1] = 150;
+        intra::filterIntraEdgeCuOrigin(fixtures[f].mode, 64, 64, fixtures[f].pAngle, fixtures[f].cuX, fixtures[f].cuY,
+                                       arowA, lcolA);
+        oracle(fixtures[f].mode, 64, 64, fixtures[f].pAngle, fixtures[f].cuX, fixtures[f].cuY, arowB, lcolB);
+        bool ok = true;
+        for (int i = 0; i < 64; ++i) {
+            if (abufA[i] != abufB[i] || lbufA[i] != lbufB[i]) {
+                ok = false;
+            }
+        }
+        CHECK(ok);
+    }
+}
+

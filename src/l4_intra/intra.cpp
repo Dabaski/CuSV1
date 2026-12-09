@@ -1277,6 +1277,77 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
     }
 }
 
+// svt_aom_filter_intra_edge (intra_prediction.c:2597-2652): the lbd driver
+// that filters the neighbour edges at a cu origin WITHOUT running prediction.
+// Corner blend guarded by the needs (txwpx+txhpx = 32 >= 24 always holds at
+// the fixed TX_16X16 dimensions), two edge filters with filt_type hardcoded 0
+// (ref :2611; the reference's smooth detection is commented out at :2608-2611),
+// and the upsample decisions that are structurally dead at these dimensions
+// (blk_wh 32 exceeds the type-0 limit 16) - kept for the 1:1 shape. The
+// reference's AOMMIN clamps never bind below txwpx/txhpx for valid origins
+// (:2612-2613); the effective selector is the cu_origin edge test. p_angle is
+// a parameter, not derived from mode. The extend_modes flags are the port's
+// kExtendModes (transcription verified entry-for-entry against the reference
+// table, intra_prediction.c:477-491). (A2 S7.)
+void filterIntraEdgeCuOrigin(int mode, int maxFrameWidth, int maxFrameHeight, int pAngle, int cuOriginX, int cuOriginY,
+                             std::uint8_t* aboveRow, std::uint8_t* leftCol) {
+    const int mbStride = (maxFrameWidth + 15) / 16;  // ref :2599
+    const int mbHeight = (maxFrameHeight + 15) / 16;  // ref :2600
+    const int txwpx    = 16;                          // tx_size_wide[TX_16X16], ref :2601
+    const int txhpx    = 16;                          // tx_size_high[TX_16X16], ref :2602
+    const int needRight  = pAngle < 90;               // ref :2603
+    const int needBottom = pAngle > 180;              // ref :2604
+    int       needLeft       = kExtendModes[mode] & kNeedLeft;
+    int       needAbove      = kExtendModes[mode] & kNeedAbove;
+    int       needAboveLeft  = kExtendModes[mode] & kNeedAboveLeft;
+    const int filtType = 0;  // hardcoded, ref :2611
+    const int clampTop  = mbStride * 16 - cuOriginX + txwpx;  // ref :2612
+    const int clampLeft = mbHeight * 16 - cuOriginY + txhpx;  // ref :2613
+    const int nTopPx    = cuOriginY > 0 ? (clampTop < txwpx ? clampTop : txwpx) : 0;
+    const int nLeftPx   = cuOriginX > 0 ? (clampLeft < txhpx ? clampLeft : txhpx) : 0;
+    if (mode >= V_PRED && mode <= D67_PRED) {  // av1_is_directional_mode, ref :2615
+        if (pAngle <= 90) {
+            needAbove = 1;
+            needLeft = 0;
+            needAboveLeft = 1;
+        } else if (pAngle < 180) {
+            needAbove = 1;
+            needLeft = 1;
+            needAboveLeft = 1;
+        } else {
+            needAbove = 0;
+            needLeft = 1;
+            needAboveLeft = 1;
+        }
+    }
+    if (pAngle != 90 && pAngle != 180) {
+        const int abLe = needAboveLeft ? 1 : 0;
+        if (needAbove && needLeft && (txwpx + txhpx >= 24)) {
+            filterIntraEdgeCorner(aboveRow, leftCol);  // ref :2628
+        }
+        if (needAbove && nTopPx > 0) {
+            const int strength = edgeFilterStrength(txwpx, txhpx, pAngle - 90, filtType);
+            const int nPx      = nTopPx + abLe + (needRight ? txhpx : 0);
+            filterIntraEdge(aboveRow - abLe, nPx, strength);
+        }
+        if (needLeft && nLeftPx > 0) {
+            const int strength = edgeFilterStrength(txhpx, txwpx, pAngle - 180, filtType);
+            const int nPx      = nLeftPx + abLe + (needBottom ? txwpx : 0);
+            filterIntraEdge(leftCol - abLe, nPx, strength);
+        }
+    }
+    const int upsampleAbove = useIntraEdgeUpsample(txwpx, txhpx, pAngle - 90, filtType);
+    if (needAbove && upsampleAbove) {
+        const int nPx = txwpx + (needRight ? txhpx : 0);
+        upsampleIntraEdge(aboveRow, nPx);
+    }
+    const int upsampleLeft = useIntraEdgeUpsample(txhpx, txwpx, pAngle - 180, filtType);
+    if (needLeft && upsampleLeft) {
+        const int nPx = txhpx + (needBottom ? txwpx : 0);  // ref :2648 uses txwpx inside
+        upsampleIntraEdge(leftCol, nPx);
+    }
+}
+
 // svt_av1_filter_intra_predictor_c (C_DEFAULT/filterintra_c.c:70), bw x bh
 void filterIntraPredictor(std::uint8_t* dst, int dstStride, const std::uint8_t* above,
                           const std::uint8_t* left, int mode, int bw, int bh) {

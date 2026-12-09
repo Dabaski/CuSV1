@@ -145,6 +145,18 @@ int useIntraEdgeUpsample(int bs0, int bs1, int delta, int type);
 
 void filterIntraEdge(std::uint8_t* p, int sz, int strength);
 
+// svt_aom_filter_intra_edge (intra_prediction.c:2597-2652): the cu_origin-
+// driven edge-filter driver for external callers. Named notes: filt_type is
+// hardcoded 0 in the reference (:2611, smooth detection commented out); the
+// upsample branches are structurally dead at TX_16X16 dimensions (blk_wh 32 >
+// the type-0 limit 16) but are kept for the 1:1 shape; p_angle is a PARAMETER
+// (not derived from mode); the AOMMIN clamps never bind below txwpx/txhpx for
+// valid origins - the effective selector is the cu_origin edge test. The name
+// disambiguates from the kernel filterIntraEdge (svt_av1_filter_intra_edge_c).
+// (A2 S7.)
+void filterIntraEdgeCuOrigin(int mode, int maxFrameWidth, int maxFrameHeight, int pAngle, int cuOriginX, int cuOriginY,
+                             std::uint8_t* aboveRow, std::uint8_t* leftCol);
+
 // svt_av1_filter_intra_edge_high_c
 // (intra_prediction.c:2459-2480), the hbd twin of filterIntraEdge: uint16
 // p/edge, the same kernel rows and (s + 8) >> 4, no clip - each kernel row
