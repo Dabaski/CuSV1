@@ -4828,3 +4828,48 @@ session):
 (5) STATE: docs-only; no src/, tools/, ratio, or GATE input touched; suite
   unchanged from S7 verification (ctest 19/19 @ 383.99 s, GATE 885,347 B
   diff 0).
+
+------------------------------------------------------------
+A11 NM5 LANDED (2026-12-09, d419801): reconciliation item 2 CLOSED -
+the GET_BLOCK_MEAN/GET_NOISE_VAR highbd arms ported, both PARK comments
+retired. Charge analysis measured below; one ambiguity folds into the
+A11 reconciliation pass.
+------------------------------------------------------------
+
+(1) LANDING (evidence in the commit message): static twins mirroring the
+macro instantiations (noise_model.c:53-54, :91-92) + internal-cast dispatchers
+(:57-60, :97-101); public signatures stay uint8*-typed like the reference;
+addNoiseStdObservations forwards params.useHighbd to both calls (ref
+:917/:925). Compile-error RED (C2660 x8 sites), GREEN l9 377/377 / 292,332
+assertions, forwarding-drop mutation KILLED by the T10b bin-split pins,
+revert re-green; ctest 19/19 @ 385.26 s; GATE 885,347 B diff 0. The
+reference's dispatcher naming quirk (params named (w,h,stride) vs callers'
+positional (stride,w,h) vs macros' names) is documented in-code; positional
+semantics preserved.
+
+(2) CHARGE ANALYSIS (measured nonblank): NEW increments = :54 (1) + :92 (1)
+instantiation lines + the dispatcher highbd arms (~9: var arm :97-101 = 5
+measured, mean arm :57-60 = 4 by symmetry within the 6-nb :55-61 window)
+~= 11 nb. The forwarding arguments ride ALREADY-CHARGED caller lines inside
+the add_noise_std_observations span (:892-:956, cited by the port comment
+and T10) - no new nb there. AMBIGUITY for the reconciliation pass: the OLD
+comments cited ":39-53 + :56-:62" and ":66-92 + :94-:102" - WHOLESALE spans
+including the dispatcher highbd arms - for ports that deliberately did NOT
+implement them. If the November-era ledger charged those wholesale spans,
+NM5 is a fidelity completion charging 0 new nb (and the old state carried a
+latent over-charge, same class as item 1's fft finding); if it charged only
+the lowbd portions, NM5 charges ~11 nb. Unresolvable from the visible
+register; joins item 1's 2,524-composition question in the A11 pass.
+
+(3) RECONCILIATION-PASS OPEN LIST (A11), updated: item 1 (fft stale-park
+composition + the 2,524 sum check); item 2 (this charge question, above);
+the remaining W22 named-park items (resize SR wiring, temporal ME step /
+init_temporal_filtering alloc / savedPic ctor walls / DEBUG_SCALING dead,
+pic_analysis ctx ctor-dtor + PA4 kernel) remain UNVERIFIED by audit - the
+round-11 sweep gave two W22 items opposite verdicts, so each deserves the
+same file:line treatment before any wave claims the area closed.
+
+(4) STATE: docs-only; no src/, tools/, coverage_areas.txt, ratio, or GATE
+input touched by THIS entry (the slice commit d419801 carries src/tests
+with its own evidence). Suite verified green at d419801: ctest 19/19 @
+385.26 s, GATE 885,347 B diff 0, l9 377/377.
