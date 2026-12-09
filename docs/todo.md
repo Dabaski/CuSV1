@@ -4378,3 +4378,91 @@ rdo_shims.h:234 vs definitions.h:1353) remains open, owner review pending,
 any fix a dedicated TDD slice; W29/A2 S2-S7 + the wave close pending; the
 A5 Tier-2 cluster stays name-parked per the ruling above; A11 remains
 adjudicated-closed.
+
+------------------------------------------------------------
+W29/A2 wave-close attempt (2026-12-09): BLOCKED ON THE CHARGE - a measured
+ledger inconsistency; the slices are landed and green, the ratio is untouched.
+------------------------------------------------------------
+
+(1) LANDED RECORD. The A2 ruling (d1981a3) scoped build_intra_predictors_high
+(enc_intra_prediction.c:227-431, ~208 nb estimated at ruling time). W29
+landed as eight commits, test+impl in the same commit, full suite green and
+GATE diff 0 at every commit:
+  S1 scaffold + no-neighbour early return (ref :236-301)   f0fd303
+  S2 neighbour fill + DC (ref :303-377 + :425-430)         1e856bb, fix fe79423
+  S3 PAETH (inp :1226-1234 single, via :1248-1258)         1b32126
+  S4 filter-intra early-out (ref :378-381)                 b8662d1
+  S5a SMOOTH   (inp :1260-1286)                            80378c8
+  S5b SMOOTH_V (inp :1288-1310)                            c68be9b
+  S5c SMOOTH_H (inp :1312-1334)                            48a71a3
+  S6 directional dr path (ref :382-423)                    fad8f59
+(inp = intra_prediction.c, enc = enc_intra_prediction.c; every function->span
+mapping re-anchored to the actual definition lines this session.) The
+reference region enc_intra_prediction.c:227-431 is now fully ported. At S6:
+ctest 19/19 @ 387.98 s, GATE 885,347 B diff 0, l4 target 149/149 cases /
+688 assertions. The A2a-f helper family (2026-12-08: c3ecc75, 80b15ca,
+af69697, d3086cd, c1f7a7c, 5426d40) pre-dates the ruling; the ruling's
+integration-audit note recorded it as "mostly already ported".
+
+(2) THE BLOCKER - measured, and forced. coverage.ps1 at HEAD: areas file
+95,059 B sha256:3DC2299402BB85BF; A2 row = 4 files / 3,478 nb / Covered
+0.9195 -> Points 3,198, recorded remainder 280. The A2 row carries the same
+4-file glob in all three of its recorded states (b4fca64 0.90, 0b48a3f
+0.9074, b6bc180 0.9195; the b6bc180 row is byte-identical to the current
+row), and the reference tree is pinned, so the denominator is stable. Git-
+verified first appearances (full `git log -S` history per function, not just
+the oldest commit) put ALL of the highbd family after the base:
+  inp :1202-1220 highbd_v/h_predictor         18 nb  (A2f, inline fills)
+  inp :1248-1258 highbd_paeth_predictor       10 nb  (S3)
+  inp :1260-1334 highbd_smooth x3             71 nb  (S5a/b/c)
+  inp :1336-1399 highbd_dc x4                 54 nb  (S2, inlined)
+  inp :2367-2401 svt_av1_highbd_dr_pred_z1    32 nb  (A2a)
+  inp :2404-2435 svt_av1_highbd_dr_pred_z2    31 nb  (A2b)
+  inp :2437-2457 svt_aom_highbd_dr_predictor  20 nb  (A2f)
+  inp :2459-2480 filter_intra_edge_high       20 nb  (A2c)
+  inp :2482-2489 filter_intra_edge_corner_h    7 nb  (A2d)
+  inp :2549-2595 highbd_filter_intra_pred     42 nb  (A2e)
+  enc :227-431 build_intra_predictors_high   194 nb  (S1-S6)
+  family + builder total                      499 nb
+The base locked at b6bc180 (2026-11-15) predates every one of those ports;
+the only pre-base highbd intra landing is HB1 (a12ab21, 2026-11-07) and its
+source spans are C_DEFAULT files (A14-owned, 100%). At the base, at most
+3,478 - 499 = 2,979 A2-file lines could have been ported, yet the recorded
+covered is 3,198 - an excess of >= 219 nb. Two readings, both measured-
+forced: either >= 219 nb of the base charge counted work outside A2's own
+4 files (cross-file charging demonstrably happened: the CS1 entry booked
++25 to A2 for cfl_c.c:26-45, a file A2 does not glob), or the base
+over-counted A2-file coverage. Either way the recorded fraction is not
+reproducible from src/ - the W19 tail close's DISCREPANCY item ("coverage.ps1
+reads the recorded fraction and cannot see src/ live; the judge's git
+measurement supersedes it") in mirror image. Charging the measured +499
+would print Points 3,697 > Lines 3,478 (area above 100%): refused.
+
+(3) STRUCTURAL PLUMBING (measured, NOT charged by this entry): the highbd
+table/macro layer - inp :1040-1041 table defs (2 nb), :1602-1745
+intra_pred_highbd_sized family (131 nb), :1822-1835 init dc (12 nb),
+:1836-1900 init predictors (51 nb; window measured, function boundary not
+fully confirmed) - totals ~196 nb. The port replaces this layer with
+size-generic dispatch chains (the landed convention; see the hbdDrPredictor
+deviation note in intra.h). Its charge status follows whatever the base did
+for the lowbd-era equivalent and is part of what a re-audit must settle.
+
+(4) OPTIONS, and why this entry charges nothing:
+  (a) court-ordered A2 re-audit: recount from src/ live at the base, reset
+      Covered to the truthful value (<= 0.8565 before any W29 charge, since
+      3,198 - 219 = 2,979 is the ceiling), settle the plumbing and the
+      cross-file-charge question, THEN charge W29 + A2a-f. Headline impact:
+      TOTAL drops by >= 219 before recovering. RECOMMENDED - it is the only
+      option that makes the ratio reproducible.
+  (b) capped charge at the 280 remainder: REJECTED - no principled span
+      subset fits 280 (W29 alone is 329; 194+71+10 = 275 omits S2's DC by
+      size alone), and selecting one by arithmetic fit is numerology, not
+      measurement ("Commit messages carry measured values only").
+  (c) charge all 499 and let the area exceed 100%: REJECTED - broken metric.
+The W29 slices stay LANDED-BUT-UNCHARGED, mirroring "A2 S1 correctly
+uncharged until the W29 close" from the post-ruler sync - now pending the
+ruling above. This entry moves no ratio, no headline number, no GATE input.
+
+(5) VERIFICATION STATE AT THIS ENTRY: ctest 19/19 @ 387.98 s and GATE
+885,347 B / diff 0, both measured at S6 (fad8f59); no src/ or tools/ touched
+since; docs-only (this file).
