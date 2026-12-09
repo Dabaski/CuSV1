@@ -367,6 +367,29 @@ void fwdTxfm2d4x16N2(const std::int16_t* input, std::int32_t* output, std::uint3
 void fwdTxfm2d8x4N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
 void fwdTxfm2d4x8N2(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
 
+// W21/S13: the 19 N4 wrappers (transforms.c:7304-7454). Same three-statement
+// shape as the N2 wrappers, routing through fwdTransformConfig +
+// fwdTxfm2dCoreN4; the boundary collapses are the S7 named deviations.
+void fwdTxfm2d4x4N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d8x8N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d16x16N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d32x32N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d64x64N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d64x32N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d32x64N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d64x16N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d16x64N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d32x16N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d16x32N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d32x8N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d8x32N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d16x8N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d8x16N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d16x4N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d4x16N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d8x4N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+void fwdTxfm2d4x8N4(const std::int16_t* input, std::int32_t* output, std::uint32_t stride, TxType type, int bitDepth);
+
 // TX2: svt_av1_fidentity4_c (transforms.c:2318-2325): round_shift(in*5793,12)
 void fwdIdentity4(const std::int32_t input[4], std::int32_t output[4], int cosBit);
 
