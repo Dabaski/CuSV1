@@ -103,6 +103,13 @@ using SadMultiDFn = void (*)(const std::uint8_t* a, int aStride, const std::uint
 // the reference typedef shapes).
 using ObmcSadFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc,
                                     const std::int32_t* msk);
+// S5 (W24): the OBMC variance member (av1me.h:44-45 AomObmcVarianceFn -
+// ObmcSadFn's shape plus the sse out). The ovf instances are l9_analysis's
+// OBMC_VAR family (the NAMED GAPS above); l5 cannot link them, so the member
+// arrives caller-supplied (Ruling 4) and the l9 variance math is not
+// duplicated here.
+using OvfFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc,
+                                const std::int32_t* msk, std::uint32_t* sse);
 using SadFnU32 = std::uint32_t (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* b,
                                    std::uint32_t bStride);
 using SadMultiDFnU32 = void (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* const bArray[4],
@@ -467,6 +474,16 @@ std::int32_t fullPixelSearch(SearchCtx& x, const SearchSiteConfig& cfg, amvp::Bl
                              int stepParam, int errorPerBit, int* costList, const Mv* refMv, Mv* bestMv,
                              const MeshPattern* meshPatterns, std::uint64_t exhaustiveMeshThresh,
                              std::int32_t meshSearchMvDiffThreshold, SadFn sdf, SadMultiDFn sdx4df, VarianceFn vf);
+
+// av1me.c:723-737 setup_obmc_center_error (static in the reference; the
+// AomVarianceFnPtr wall as its consumed ovf member - the OvfFn dispatch type,
+// Ruling 4; the l9_analysis OBMC_VAR instances arrive caller-supplied and are
+// not duplicated). The mvcost convention: each row addressed at [kMvLow] by
+// the caller (the mvCost twin's comment above).
+std::uint32_t setupObmcCenterError(const std::int32_t* mask, const Mv* bestmv, const Mv* refMv, int errorPerBit,
+                                   OvfFn ovf, const std::int32_t* const wsrc, const std::uint8_t* const y,
+                                   int yStride, int offset, int* mvjcost, const int* const mvcost[2],
+                                   std::uint32_t* sse1, std::uint8_t useLowPrecisionCostEstimation, int* distortion);
 
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface

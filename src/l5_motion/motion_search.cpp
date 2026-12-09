@@ -513,6 +513,24 @@ std::int32_t fullPixelSearch(SearchCtx& x, const SearchSiteConfig& cfg, amvp::Bl
     return 0;
 }
 
+// av1me.c:723-737 setup_obmc_center_error, verbatim (the AomVarianceFnPtr
+// wall as its consumed ovf member - the OvfFn dispatch type, Ruling 4; the
+// l9_analysis OBMC_VAR instances are not duplicated here).
+std::uint32_t setupObmcCenterError(const std::int32_t* mask, const Mv* bestmv, const Mv* refMv, int errorPerBit,
+                                   OvfFn ovf, const std::int32_t* const wsrc, const std::uint8_t* const y, int yStride,
+                                   int offset, int* mvjcost, const int* const mvcost[2], std::uint32_t* sse1,
+                                   std::uint8_t useLowPrecisionCostEstimation, int* distortion) {
+    std::uint32_t besterr;
+    besterr = ovf(y + offset, yStride, wsrc, mask, sse1);
+    *distortion = (std::int32_t)besterr;
+    if (useLowPrecisionCostEstimation) {
+        besterr += (std::uint32_t)mvErrCostLight(bestmv, refMv);
+    } else {
+        besterr += (std::uint32_t)mvErrCost(bestmv, refMv, mvjcost, mvcost, errorPerBit);
+    }
+    return besterr;
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;

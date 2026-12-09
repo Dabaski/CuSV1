@@ -1747,6 +1747,104 @@ TEST_CASE("fullPixelSearch matches the transcription oracle over the diamond/mes
     }
 }
 
+// S5-4 (W24): setup_obmc_center_error (av1me.c:723-737, 15 nb). The
+// AomVarianceFnPtr wall threads as its consumed ovf member - the OvfFn
+// dispatch type (Ruling 4); the ovf instances are l9_analysis's OBMC_VAR
+// family (the NAMED GAPS at motion_search.h:92-98), so the test trampoline
+// records the call flow and returns a deterministic value.
+namespace {
+struct OvCall {
+    const std::uint8_t* buf = nullptr;
+    int stride = 0;
+    const std::int32_t* wsrc = nullptr;
+    const std::int32_t* mask = nullptr;
+    std::uint32_t* sse = nullptr;
+};
+OvCall g_ovCall{};
+int g_ovCalls = 0;
+std::uint32_t ovTrampoline(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc, const std::int32_t* msk,
+                           std::uint32_t* sse) {
+    g_ovCall = OvCall{pred, predStride, wsrc, msk, sse};
+    ++g_ovCalls;
+    if (sse) {
+        *sse = 777;
+    }
+    return 12345;
+}
+}  // namespace
+
+TEST_CASE("setupObmcCenterError pins the ovf flow, the pre-cost distortion and both cost branches") {
+    // av1me.c:723-737: besterr = ovf(y + offset, y_stride, wsrc, mask, sse1);
+    // *distortion = besterr PRE-cost; then the light or the full mv cost is
+    // ADDED per use_low_precision_cost_estimation. The distortion pin catches
+    // a cost-before-write mutant; the return pins catch branch-flip and
+    // cost-skipped mutants; the recorder pins the y+offset / stride / sse1
+    // flow.
+    CostTables t;
+    const int* const mvcost[2] = {t.row0(), t.row1()};
+    std::vector<std::uint8_t> y(256, 0);
+    std::vector<std::int32_t> wsrc(16, 1);
+    std::vector<std::int32_t> mask(16, 1);
+    Mv bestmv;
+    bestmv.as_int = 0;
+    bestmv.x = -8;
+    bestmv.y = 0;
+    Mv refMv;
+    refMv.as_int = 0;
+
+    // Case A: the light branch, nonzero diff, offset 7. The expected return
+    // is the trampoline's 12345 plus the landed light cost (1296 + 50 * 8 =
+    // 1696 from the landed body, so 14041 - confirmed at GREEN).
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        std::uint32_t sse1 = 0;
+        int distortion = 0;
+        const std::uint32_t expected = 12345u + (std::uint32_t)motion::mvErrCostLight(&bestmv, &refMv);
+        const std::uint32_t ret = motion::setupObmcCenterError(mask.data(), &bestmv, &refMv, 61, &ovTrampoline,
+                                                               wsrc.data(), y.data(), 160, 7, t.joint, mvcost, &sse1, 1,
+                                                               &distortion);
+        CHECK(ret == expected);
+        CHECK(ret == 14041u);
+        CHECK(distortion == 12345);
+        CHECK(g_ovCalls == 1);
+        CHECK(g_ovCall.buf == y.data() + 7);
+        CHECK(g_ovCall.stride == 160);
+        CHECK(g_ovCall.wsrc == wsrc.data());
+        CHECK(g_ovCall.mask == mask.data());
+        CHECK(g_ovCall.sse == &sse1);
+        CHECK(sse1 == 777);
+    }
+    // Case B: the full branch, offset 3 - the expected return adds the landed
+    // full cost (roundPow2 of mvCost * error_per_bit over the CostTables).
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        std::uint32_t sse1 = 0;
+        int distortion = 0;
+        // epb 6100 (not the fixture's 61): the >>14 rounding would otherwise
+        // swallow a wrong-table mutant's cost diff, leaving the mvjcost
+        // pass-through unprobeable.
+        const std::uint32_t expected = 12345u + (std::uint32_t)motion::mvErrCost(&bestmv, &refMv, t.joint, mvcost, 6100);
+        const std::uint32_t ret = motion::setupObmcCenterError(mask.data(), &bestmv, &refMv, 6100, &ovTrampoline,
+                                                               wsrc.data(), y.data(), 160, 3, t.joint, mvcost, &sse1, 0,
+                                                               &distortion);
+        CHECK(ret == expected);
+        CHECK(distortion == 12345);
+        CHECK(g_ovCalls == 1);
+    }
+    // Case C: the offset-0 boundary - the ovf receives y itself.
+    {
+        g_ovCall = OvCall{};
+        g_ovCalls = 0;
+        std::uint32_t sse1 = 0;
+        int distortion = 0;
+        motion::setupObmcCenterError(mask.data(), &bestmv, &refMv, 61, &ovTrampoline, wsrc.data(), y.data(), 160, 0,
+                                     t.joint, mvcost, &sse1, 1, &distortion);
+        CHECK(g_ovCall.buf == y.data());
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {
