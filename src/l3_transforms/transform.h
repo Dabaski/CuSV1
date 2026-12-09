@@ -71,6 +71,14 @@ void fidentity32N2(const std::int32_t* input, std::int32_t* output, int cosBit,
                    const std::int8_t* stageRange);
 void fdct32N2(const std::int32_t* input, std::int32_t* output, int cosBit,
               const std::int8_t* stageRange);
+// W21/S5: the N2 1D kernels at 64x64 (transforms.c:4912-5592); same shape and
+// parameters. fidentity64_N2 is the sqrt2 form input*4*5793 >> 12 over the
+// first 32 slots (the reference declares it static there; public here like
+// the rest of the family).
+void fidentity64N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+                   const std::int8_t* stageRange);
+void fdct64N2(const std::int32_t* input, std::int32_t* output, int cosBit,
+              const std::int8_t* stageRange);
 
 // svt_av1_fdct16_new (transforms.c:268), cos_bit = 13
 void fdct16(const std::int32_t input[16], std::int32_t output[16]);

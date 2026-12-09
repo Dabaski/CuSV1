@@ -21,6 +21,7 @@
 // log_scale, skipped repack row) diverges from the landed twin and fails.
 
 #include <doctest.h>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -1203,6 +1204,751 @@ TEST_CASE("w21s4 N2 32x32 kernels pair with the transcription oracle") {
         orc::fdct32N2(f.in, expect, 13);
         transforms::fdct32N2(f.in, port, 13, stageRange);
         for (int i = 0; i < 16; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == expect[i]);
+        }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// W21/S5: the N2 PF-shape 1D kernels at 64x64. Test-side transcription
+// oracle, mechanically extracted from the pinned vendored reference
+// third_party/SVT-AV1/Source/Lib/Codec/transforms.c:4912-5592 under the
+// test-side rename map (cospi_arr -> cospi13 calls, half_btf/round_shift ->
+// transforms:: twins). The port body is extracted under the port-side rename
+// map; the two are independent artifacts, each 1:1 with the reference text.
+// The kernels are cos_bit-parameterized; the fixtures run at bit 13 (the
+// 64x64 column pass value; the row pass rides the landed cospiRow).
+// ---------------------------------------------------------------------------
+namespace orc {
+
+void fdct64N2(const std::int32_t* input, std::int32_t* output, int cosBit, const std::int8_t* stageRange) {
+    (void)stageRange;
+    std::int32_t *bf0, *bf1;
+    std::int32_t  step[64];
+
+    // stage 0;
+
+    // stage 1;
+    bf1     = output;
+    bf1[0]  = input[0] + input[63];
+    bf1[1]  = input[1] + input[62];
+    bf1[2]  = input[2] + input[61];
+    bf1[3]  = input[3] + input[60];
+    bf1[4]  = input[4] + input[59];
+    bf1[5]  = input[5] + input[58];
+    bf1[6]  = input[6] + input[57];
+    bf1[7]  = input[7] + input[56];
+    bf1[8]  = input[8] + input[55];
+    bf1[9]  = input[9] + input[54];
+    bf1[10] = input[10] + input[53];
+    bf1[11] = input[11] + input[52];
+    bf1[12] = input[12] + input[51];
+    bf1[13] = input[13] + input[50];
+    bf1[14] = input[14] + input[49];
+    bf1[15] = input[15] + input[48];
+    bf1[16] = input[16] + input[47];
+    bf1[17] = input[17] + input[46];
+    bf1[18] = input[18] + input[45];
+    bf1[19] = input[19] + input[44];
+    bf1[20] = input[20] + input[43];
+    bf1[21] = input[21] + input[42];
+    bf1[22] = input[22] + input[41];
+    bf1[23] = input[23] + input[40];
+    bf1[24] = input[24] + input[39];
+    bf1[25] = input[25] + input[38];
+    bf1[26] = input[26] + input[37];
+    bf1[27] = input[27] + input[36];
+    bf1[28] = input[28] + input[35];
+    bf1[29] = input[29] + input[34];
+    bf1[30] = input[30] + input[33];
+    bf1[31] = input[31] + input[32];
+    bf1[32] = -input[32] + input[31];
+    bf1[33] = -input[33] + input[30];
+    bf1[34] = -input[34] + input[29];
+    bf1[35] = -input[35] + input[28];
+    bf1[36] = -input[36] + input[27];
+    bf1[37] = -input[37] + input[26];
+    bf1[38] = -input[38] + input[25];
+    bf1[39] = -input[39] + input[24];
+    bf1[40] = -input[40] + input[23];
+    bf1[41] = -input[41] + input[22];
+    bf1[42] = -input[42] + input[21];
+    bf1[43] = -input[43] + input[20];
+    bf1[44] = -input[44] + input[19];
+    bf1[45] = -input[45] + input[18];
+    bf1[46] = -input[46] + input[17];
+    bf1[47] = -input[47] + input[16];
+    bf1[48] = -input[48] + input[15];
+    bf1[49] = -input[49] + input[14];
+    bf1[50] = -input[50] + input[13];
+    bf1[51] = -input[51] + input[12];
+    bf1[52] = -input[52] + input[11];
+    bf1[53] = -input[53] + input[10];
+    bf1[54] = -input[54] + input[9];
+    bf1[55] = -input[55] + input[8];
+    bf1[56] = -input[56] + input[7];
+    bf1[57] = -input[57] + input[6];
+    bf1[58] = -input[58] + input[5];
+    bf1[59] = -input[59] + input[4];
+    bf1[60] = -input[60] + input[3];
+    bf1[61] = -input[61] + input[2];
+    bf1[62] = -input[62] + input[1];
+    bf1[63] = -input[63] + input[0];
+
+    // stage 2
+    bf0     = output;
+    bf1     = step;
+    bf1[0]  = bf0[0] + bf0[31];
+    bf1[1]  = bf0[1] + bf0[30];
+    bf1[2]  = bf0[2] + bf0[29];
+    bf1[3]  = bf0[3] + bf0[28];
+    bf1[4]  = bf0[4] + bf0[27];
+    bf1[5]  = bf0[5] + bf0[26];
+    bf1[6]  = bf0[6] + bf0[25];
+    bf1[7]  = bf0[7] + bf0[24];
+    bf1[8]  = bf0[8] + bf0[23];
+    bf1[9]  = bf0[9] + bf0[22];
+    bf1[10] = bf0[10] + bf0[21];
+    bf1[11] = bf0[11] + bf0[20];
+    bf1[12] = bf0[12] + bf0[19];
+    bf1[13] = bf0[13] + bf0[18];
+    bf1[14] = bf0[14] + bf0[17];
+    bf1[15] = bf0[15] + bf0[16];
+    bf1[16] = -bf0[16] + bf0[15];
+    bf1[17] = -bf0[17] + bf0[14];
+    bf1[18] = -bf0[18] + bf0[13];
+    bf1[19] = -bf0[19] + bf0[12];
+    bf1[20] = -bf0[20] + bf0[11];
+    bf1[21] = -bf0[21] + bf0[10];
+    bf1[22] = -bf0[22] + bf0[9];
+    bf1[23] = -bf0[23] + bf0[8];
+    bf1[24] = -bf0[24] + bf0[7];
+    bf1[25] = -bf0[25] + bf0[6];
+    bf1[26] = -bf0[26] + bf0[5];
+    bf1[27] = -bf0[27] + bf0[4];
+    bf1[28] = -bf0[28] + bf0[3];
+    bf1[29] = -bf0[29] + bf0[2];
+    bf1[30] = -bf0[30] + bf0[1];
+    bf1[31] = -bf0[31] + bf0[0];
+    bf1[32] = bf0[32];
+    bf1[33] = bf0[33];
+    bf1[34] = bf0[34];
+    bf1[35] = bf0[35];
+    bf1[36] = bf0[36];
+    bf1[37] = bf0[37];
+    bf1[38] = bf0[38];
+    bf1[39] = bf0[39];
+    bf1[40] = transforms::halfBtf(-transforms::cospi13(32), bf0[40], transforms::cospi13(32), bf0[55], cosBit);
+    bf1[41] = transforms::halfBtf(-transforms::cospi13(32), bf0[41], transforms::cospi13(32), bf0[54], cosBit);
+    bf1[42] = transforms::halfBtf(-transforms::cospi13(32), bf0[42], transforms::cospi13(32), bf0[53], cosBit);
+    bf1[43] = transforms::halfBtf(-transforms::cospi13(32), bf0[43], transforms::cospi13(32), bf0[52], cosBit);
+    bf1[44] = transforms::halfBtf(-transforms::cospi13(32), bf0[44], transforms::cospi13(32), bf0[51], cosBit);
+    bf1[45] = transforms::halfBtf(-transforms::cospi13(32), bf0[45], transforms::cospi13(32), bf0[50], cosBit);
+    bf1[46] = transforms::halfBtf(-transforms::cospi13(32), bf0[46], transforms::cospi13(32), bf0[49], cosBit);
+    bf1[47] = transforms::halfBtf(-transforms::cospi13(32), bf0[47], transforms::cospi13(32), bf0[48], cosBit);
+    bf1[48] = transforms::halfBtf(transforms::cospi13(32), bf0[48], transforms::cospi13(32), bf0[47], cosBit);
+    bf1[49] = transforms::halfBtf(transforms::cospi13(32), bf0[49], transforms::cospi13(32), bf0[46], cosBit);
+    bf1[50] = transforms::halfBtf(transforms::cospi13(32), bf0[50], transforms::cospi13(32), bf0[45], cosBit);
+    bf1[51] = transforms::halfBtf(transforms::cospi13(32), bf0[51], transforms::cospi13(32), bf0[44], cosBit);
+    bf1[52] = transforms::halfBtf(transforms::cospi13(32), bf0[52], transforms::cospi13(32), bf0[43], cosBit);
+    bf1[53] = transforms::halfBtf(transforms::cospi13(32), bf0[53], transforms::cospi13(32), bf0[42], cosBit);
+    bf1[54] = transforms::halfBtf(transforms::cospi13(32), bf0[54], transforms::cospi13(32), bf0[41], cosBit);
+    bf1[55] = transforms::halfBtf(transforms::cospi13(32), bf0[55], transforms::cospi13(32), bf0[40], cosBit);
+    bf1[56] = bf0[56];
+    bf1[57] = bf0[57];
+    bf1[58] = bf0[58];
+    bf1[59] = bf0[59];
+    bf1[60] = bf0[60];
+    bf1[61] = bf0[61];
+    bf1[62] = bf0[62];
+    bf1[63] = bf0[63];
+
+    // stage 3
+    bf0     = step;
+    bf1     = output;
+    bf1[0]  = bf0[0] + bf0[15];
+    bf1[1]  = bf0[1] + bf0[14];
+    bf1[2]  = bf0[2] + bf0[13];
+    bf1[3]  = bf0[3] + bf0[12];
+    bf1[4]  = bf0[4] + bf0[11];
+    bf1[5]  = bf0[5] + bf0[10];
+    bf1[6]  = bf0[6] + bf0[9];
+    bf1[7]  = bf0[7] + bf0[8];
+    bf1[8]  = -bf0[8] + bf0[7];
+    bf1[9]  = -bf0[9] + bf0[6];
+    bf1[10] = -bf0[10] + bf0[5];
+    bf1[11] = -bf0[11] + bf0[4];
+    bf1[12] = -bf0[12] + bf0[3];
+    bf1[13] = -bf0[13] + bf0[2];
+    bf1[14] = -bf0[14] + bf0[1];
+    bf1[15] = -bf0[15] + bf0[0];
+    bf1[16] = bf0[16];
+    bf1[17] = bf0[17];
+    bf1[18] = bf0[18];
+    bf1[19] = bf0[19];
+    bf1[20] = transforms::halfBtf(-transforms::cospi13(32), bf0[20], transforms::cospi13(32), bf0[27], cosBit);
+    bf1[21] = transforms::halfBtf(-transforms::cospi13(32), bf0[21], transforms::cospi13(32), bf0[26], cosBit);
+    bf1[22] = transforms::halfBtf(-transforms::cospi13(32), bf0[22], transforms::cospi13(32), bf0[25], cosBit);
+    bf1[23] = transforms::halfBtf(-transforms::cospi13(32), bf0[23], transforms::cospi13(32), bf0[24], cosBit);
+    bf1[24] = transforms::halfBtf(transforms::cospi13(32), bf0[24], transforms::cospi13(32), bf0[23], cosBit);
+    bf1[25] = transforms::halfBtf(transforms::cospi13(32), bf0[25], transforms::cospi13(32), bf0[22], cosBit);
+    bf1[26] = transforms::halfBtf(transforms::cospi13(32), bf0[26], transforms::cospi13(32), bf0[21], cosBit);
+    bf1[27] = transforms::halfBtf(transforms::cospi13(32), bf0[27], transforms::cospi13(32), bf0[20], cosBit);
+    bf1[28] = bf0[28];
+    bf1[29] = bf0[29];
+    bf1[30] = bf0[30];
+    bf1[31] = bf0[31];
+    bf1[32] = bf0[32] + bf0[47];
+    bf1[33] = bf0[33] + bf0[46];
+    bf1[34] = bf0[34] + bf0[45];
+    bf1[35] = bf0[35] + bf0[44];
+    bf1[36] = bf0[36] + bf0[43];
+    bf1[37] = bf0[37] + bf0[42];
+    bf1[38] = bf0[38] + bf0[41];
+    bf1[39] = bf0[39] + bf0[40];
+    bf1[40] = -bf0[40] + bf0[39];
+    bf1[41] = -bf0[41] + bf0[38];
+    bf1[42] = -bf0[42] + bf0[37];
+    bf1[43] = -bf0[43] + bf0[36];
+    bf1[44] = -bf0[44] + bf0[35];
+    bf1[45] = -bf0[45] + bf0[34];
+    bf1[46] = -bf0[46] + bf0[33];
+    bf1[47] = -bf0[47] + bf0[32];
+    bf1[48] = -bf0[48] + bf0[63];
+    bf1[49] = -bf0[49] + bf0[62];
+    bf1[50] = -bf0[50] + bf0[61];
+    bf1[51] = -bf0[51] + bf0[60];
+    bf1[52] = -bf0[52] + bf0[59];
+    bf1[53] = -bf0[53] + bf0[58];
+    bf1[54] = -bf0[54] + bf0[57];
+    bf1[55] = -bf0[55] + bf0[56];
+    bf1[56] = bf0[56] + bf0[55];
+    bf1[57] = bf0[57] + bf0[54];
+    bf1[58] = bf0[58] + bf0[53];
+    bf1[59] = bf0[59] + bf0[52];
+    bf1[60] = bf0[60] + bf0[51];
+    bf1[61] = bf0[61] + bf0[50];
+    bf1[62] = bf0[62] + bf0[49];
+    bf1[63] = bf0[63] + bf0[48];
+
+    // stage 4
+    bf0     = output;
+    bf1     = step;
+    bf1[0]  = bf0[0] + bf0[7];
+    bf1[1]  = bf0[1] + bf0[6];
+    bf1[2]  = bf0[2] + bf0[5];
+    bf1[3]  = bf0[3] + bf0[4];
+    bf1[4]  = -bf0[4] + bf0[3];
+    bf1[5]  = -bf0[5] + bf0[2];
+    bf1[6]  = -bf0[6] + bf0[1];
+    bf1[7]  = -bf0[7] + bf0[0];
+    bf1[8]  = bf0[8];
+    bf1[9]  = bf0[9];
+    bf1[10] = transforms::halfBtf(-transforms::cospi13(32), bf0[10], transforms::cospi13(32), bf0[13], cosBit);
+    bf1[11] = transforms::halfBtf(-transforms::cospi13(32), bf0[11], transforms::cospi13(32), bf0[12], cosBit);
+    bf1[12] = transforms::halfBtf(transforms::cospi13(32), bf0[12], transforms::cospi13(32), bf0[11], cosBit);
+    bf1[13] = transforms::halfBtf(transforms::cospi13(32), bf0[13], transforms::cospi13(32), bf0[10], cosBit);
+    bf1[14] = bf0[14];
+    bf1[15] = bf0[15];
+    bf1[16] = bf0[16] + bf0[23];
+    bf1[17] = bf0[17] + bf0[22];
+    bf1[18] = bf0[18] + bf0[21];
+    bf1[19] = bf0[19] + bf0[20];
+    bf1[20] = -bf0[20] + bf0[19];
+    bf1[21] = -bf0[21] + bf0[18];
+    bf1[22] = -bf0[22] + bf0[17];
+    bf1[23] = -bf0[23] + bf0[16];
+    bf1[24] = -bf0[24] + bf0[31];
+    bf1[25] = -bf0[25] + bf0[30];
+    bf1[26] = -bf0[26] + bf0[29];
+    bf1[27] = -bf0[27] + bf0[28];
+    bf1[28] = bf0[28] + bf0[27];
+    bf1[29] = bf0[29] + bf0[26];
+    bf1[30] = bf0[30] + bf0[25];
+    bf1[31] = bf0[31] + bf0[24];
+    bf1[32] = bf0[32];
+    bf1[33] = bf0[33];
+    bf1[34] = bf0[34];
+    bf1[35] = bf0[35];
+    bf1[36] = transforms::halfBtf(-transforms::cospi13(16), bf0[36], transforms::cospi13(48), bf0[59], cosBit);
+    bf1[37] = transforms::halfBtf(-transforms::cospi13(16), bf0[37], transforms::cospi13(48), bf0[58], cosBit);
+    bf1[38] = transforms::halfBtf(-transforms::cospi13(16), bf0[38], transforms::cospi13(48), bf0[57], cosBit);
+    bf1[39] = transforms::halfBtf(-transforms::cospi13(16), bf0[39], transforms::cospi13(48), bf0[56], cosBit);
+    bf1[40] = transforms::halfBtf(-transforms::cospi13(48), bf0[40], -transforms::cospi13(16), bf0[55], cosBit);
+    bf1[41] = transforms::halfBtf(-transforms::cospi13(48), bf0[41], -transforms::cospi13(16), bf0[54], cosBit);
+    bf1[42] = transforms::halfBtf(-transforms::cospi13(48), bf0[42], -transforms::cospi13(16), bf0[53], cosBit);
+    bf1[43] = transforms::halfBtf(-transforms::cospi13(48), bf0[43], -transforms::cospi13(16), bf0[52], cosBit);
+    bf1[44] = bf0[44];
+    bf1[45] = bf0[45];
+    bf1[46] = bf0[46];
+    bf1[47] = bf0[47];
+    bf1[48] = bf0[48];
+    bf1[49] = bf0[49];
+    bf1[50] = bf0[50];
+    bf1[51] = bf0[51];
+    bf1[52] = transforms::halfBtf(transforms::cospi13(48), bf0[52], -transforms::cospi13(16), bf0[43], cosBit);
+    bf1[53] = transforms::halfBtf(transforms::cospi13(48), bf0[53], -transforms::cospi13(16), bf0[42], cosBit);
+    bf1[54] = transforms::halfBtf(transforms::cospi13(48), bf0[54], -transforms::cospi13(16), bf0[41], cosBit);
+    bf1[55] = transforms::halfBtf(transforms::cospi13(48), bf0[55], -transforms::cospi13(16), bf0[40], cosBit);
+    bf1[56] = transforms::halfBtf(transforms::cospi13(16), bf0[56], transforms::cospi13(48), bf0[39], cosBit);
+    bf1[57] = transforms::halfBtf(transforms::cospi13(16), bf0[57], transforms::cospi13(48), bf0[38], cosBit);
+    bf1[58] = transforms::halfBtf(transforms::cospi13(16), bf0[58], transforms::cospi13(48), bf0[37], cosBit);
+    bf1[59] = transforms::halfBtf(transforms::cospi13(16), bf0[59], transforms::cospi13(48), bf0[36], cosBit);
+    bf1[60] = bf0[60];
+    bf1[61] = bf0[61];
+    bf1[62] = bf0[62];
+    bf1[63] = bf0[63];
+
+    // stage 5
+    bf0     = step;
+    bf1     = output;
+    bf1[0]  = bf0[0] + bf0[3];
+    bf1[1]  = bf0[1] + bf0[2];
+    bf1[2]  = -bf0[2] + bf0[1];
+    bf1[3]  = -bf0[3] + bf0[0];
+    bf1[4]  = bf0[4];
+    bf1[5]  = transforms::halfBtf(-transforms::cospi13(32), bf0[5], transforms::cospi13(32), bf0[6], cosBit);
+    bf1[6]  = transforms::halfBtf(transforms::cospi13(32), bf0[6], transforms::cospi13(32), bf0[5], cosBit);
+    bf1[7]  = bf0[7];
+    bf1[8]  = bf0[8] + bf0[11];
+    bf1[9]  = bf0[9] + bf0[10];
+    bf1[10] = -bf0[10] + bf0[9];
+    bf1[11] = -bf0[11] + bf0[8];
+    bf1[12] = -bf0[12] + bf0[15];
+    bf1[13] = -bf0[13] + bf0[14];
+    bf1[14] = bf0[14] + bf0[13];
+    bf1[15] = bf0[15] + bf0[12];
+    bf1[16] = bf0[16];
+    bf1[17] = bf0[17];
+    bf1[18] = transforms::halfBtf(-transforms::cospi13(16), bf0[18], transforms::cospi13(48), bf0[29], cosBit);
+    bf1[19] = transforms::halfBtf(-transforms::cospi13(16), bf0[19], transforms::cospi13(48), bf0[28], cosBit);
+    bf1[20] = transforms::halfBtf(-transforms::cospi13(48), bf0[20], -transforms::cospi13(16), bf0[27], cosBit);
+    bf1[21] = transforms::halfBtf(-transforms::cospi13(48), bf0[21], -transforms::cospi13(16), bf0[26], cosBit);
+    bf1[22] = bf0[22];
+    bf1[23] = bf0[23];
+    bf1[24] = bf0[24];
+    bf1[25] = bf0[25];
+    bf1[26] = transforms::halfBtf(transforms::cospi13(48), bf0[26], -transforms::cospi13(16), bf0[21], cosBit);
+    bf1[27] = transforms::halfBtf(transforms::cospi13(48), bf0[27], -transforms::cospi13(16), bf0[20], cosBit);
+    bf1[28] = transforms::halfBtf(transforms::cospi13(16), bf0[28], transforms::cospi13(48), bf0[19], cosBit);
+    bf1[29] = transforms::halfBtf(transforms::cospi13(16), bf0[29], transforms::cospi13(48), bf0[18], cosBit);
+    bf1[30] = bf0[30];
+    bf1[31] = bf0[31];
+    bf1[32] = bf0[32] + bf0[39];
+    bf1[33] = bf0[33] + bf0[38];
+    bf1[34] = bf0[34] + bf0[37];
+    bf1[35] = bf0[35] + bf0[36];
+    bf1[36] = -bf0[36] + bf0[35];
+    bf1[37] = -bf0[37] + bf0[34];
+    bf1[38] = -bf0[38] + bf0[33];
+    bf1[39] = -bf0[39] + bf0[32];
+    bf1[40] = -bf0[40] + bf0[47];
+    bf1[41] = -bf0[41] + bf0[46];
+    bf1[42] = -bf0[42] + bf0[45];
+    bf1[43] = -bf0[43] + bf0[44];
+    bf1[44] = bf0[44] + bf0[43];
+    bf1[45] = bf0[45] + bf0[42];
+    bf1[46] = bf0[46] + bf0[41];
+    bf1[47] = bf0[47] + bf0[40];
+    bf1[48] = bf0[48] + bf0[55];
+    bf1[49] = bf0[49] + bf0[54];
+    bf1[50] = bf0[50] + bf0[53];
+    bf1[51] = bf0[51] + bf0[52];
+    bf1[52] = -bf0[52] + bf0[51];
+    bf1[53] = -bf0[53] + bf0[50];
+    bf1[54] = -bf0[54] + bf0[49];
+    bf1[55] = -bf0[55] + bf0[48];
+    bf1[56] = -bf0[56] + bf0[63];
+    bf1[57] = -bf0[57] + bf0[62];
+    bf1[58] = -bf0[58] + bf0[61];
+    bf1[59] = -bf0[59] + bf0[60];
+    bf1[60] = bf0[60] + bf0[59];
+    bf1[61] = bf0[61] + bf0[58];
+    bf1[62] = bf0[62] + bf0[57];
+    bf1[63] = bf0[63] + bf0[56];
+
+    // stage 6
+    bf0     = output;
+    bf1     = step;
+    bf1[0]  = transforms::halfBtf(transforms::cospi13(32), bf0[0], transforms::cospi13(32), bf0[1], cosBit);
+    bf1[2]  = transforms::halfBtf(transforms::cospi13(48), bf0[2], transforms::cospi13(16), bf0[3], cosBit);
+    bf1[4]  = bf0[4] + bf0[5];
+    bf1[5]  = -bf0[5] + bf0[4];
+    bf1[6]  = -bf0[6] + bf0[7];
+    bf1[7]  = bf0[7] + bf0[6];
+    bf1[8]  = bf0[8];
+    bf1[9]  = transforms::halfBtf(-transforms::cospi13(16), bf0[9], transforms::cospi13(48), bf0[14], cosBit);
+    bf1[10] = transforms::halfBtf(-transforms::cospi13(48), bf0[10], -transforms::cospi13(16), bf0[13], cosBit);
+    bf1[11] = bf0[11];
+    bf1[12] = bf0[12];
+    bf1[13] = transforms::halfBtf(transforms::cospi13(48), bf0[13], -transforms::cospi13(16), bf0[10], cosBit);
+    bf1[14] = transforms::halfBtf(transforms::cospi13(16), bf0[14], transforms::cospi13(48), bf0[9], cosBit);
+    bf1[15] = bf0[15];
+    bf1[16] = bf0[16] + bf0[19];
+    bf1[17] = bf0[17] + bf0[18];
+    bf1[18] = -bf0[18] + bf0[17];
+    bf1[19] = -bf0[19] + bf0[16];
+    bf1[20] = -bf0[20] + bf0[23];
+    bf1[21] = -bf0[21] + bf0[22];
+    bf1[22] = bf0[22] + bf0[21];
+    bf1[23] = bf0[23] + bf0[20];
+    bf1[24] = bf0[24] + bf0[27];
+    bf1[25] = bf0[25] + bf0[26];
+    bf1[26] = -bf0[26] + bf0[25];
+    bf1[27] = -bf0[27] + bf0[24];
+    bf1[28] = -bf0[28] + bf0[31];
+    bf1[29] = -bf0[29] + bf0[30];
+    bf1[30] = bf0[30] + bf0[29];
+    bf1[31] = bf0[31] + bf0[28];
+    bf1[32] = bf0[32];
+    bf1[33] = bf0[33];
+    bf1[34] = transforms::halfBtf(-transforms::cospi13(8), bf0[34], transforms::cospi13(56), bf0[61], cosBit);
+    bf1[35] = transforms::halfBtf(-transforms::cospi13(8), bf0[35], transforms::cospi13(56), bf0[60], cosBit);
+    bf1[36] = transforms::halfBtf(-transforms::cospi13(56), bf0[36], -transforms::cospi13(8), bf0[59], cosBit);
+    bf1[37] = transforms::halfBtf(-transforms::cospi13(56), bf0[37], -transforms::cospi13(8), bf0[58], cosBit);
+    bf1[38] = bf0[38];
+    bf1[39] = bf0[39];
+    bf1[40] = bf0[40];
+    bf1[41] = bf0[41];
+    bf1[42] = transforms::halfBtf(-transforms::cospi13(40), bf0[42], transforms::cospi13(24), bf0[53], cosBit);
+    bf1[43] = transforms::halfBtf(-transforms::cospi13(40), bf0[43], transforms::cospi13(24), bf0[52], cosBit);
+    bf1[44] = transforms::halfBtf(-transforms::cospi13(24), bf0[44], -transforms::cospi13(40), bf0[51], cosBit);
+    bf1[45] = transforms::halfBtf(-transforms::cospi13(24), bf0[45], -transforms::cospi13(40), bf0[50], cosBit);
+    bf1[46] = bf0[46];
+    bf1[47] = bf0[47];
+    bf1[48] = bf0[48];
+    bf1[49] = bf0[49];
+    bf1[50] = transforms::halfBtf(transforms::cospi13(24), bf0[50], -transforms::cospi13(40), bf0[45], cosBit);
+    bf1[51] = transforms::halfBtf(transforms::cospi13(24), bf0[51], -transforms::cospi13(40), bf0[44], cosBit);
+    bf1[52] = transforms::halfBtf(transforms::cospi13(40), bf0[52], transforms::cospi13(24), bf0[43], cosBit);
+    bf1[53] = transforms::halfBtf(transforms::cospi13(40), bf0[53], transforms::cospi13(24), bf0[42], cosBit);
+    bf1[54] = bf0[54];
+    bf1[55] = bf0[55];
+    bf1[56] = bf0[56];
+    bf1[57] = bf0[57];
+    bf1[58] = transforms::halfBtf(transforms::cospi13(56), bf0[58], -transforms::cospi13(8), bf0[37], cosBit);
+    bf1[59] = transforms::halfBtf(transforms::cospi13(56), bf0[59], -transforms::cospi13(8), bf0[36], cosBit);
+    bf1[60] = transforms::halfBtf(transforms::cospi13(8), bf0[60], transforms::cospi13(56), bf0[35], cosBit);
+    bf1[61] = transforms::halfBtf(transforms::cospi13(8), bf0[61], transforms::cospi13(56), bf0[34], cosBit);
+    bf1[62] = bf0[62];
+    bf1[63] = bf0[63];
+
+    // stage 7
+    bf0     = step;
+    bf1     = output;
+    bf1[0]  = bf0[0];
+    bf1[2]  = bf0[2];
+    bf1[4]  = transforms::halfBtf(transforms::cospi13(56), bf0[4], transforms::cospi13(8), bf0[7], cosBit);
+    bf1[6]  = transforms::halfBtf(transforms::cospi13(24), bf0[6], -transforms::cospi13(40), bf0[5], cosBit);
+    bf1[8]  = bf0[8] + bf0[9];
+    bf1[9]  = -bf0[9] + bf0[8];
+    bf1[10] = -bf0[10] + bf0[11];
+    bf1[11] = bf0[11] + bf0[10];
+    bf1[12] = bf0[12] + bf0[13];
+    bf1[13] = -bf0[13] + bf0[12];
+    bf1[14] = -bf0[14] + bf0[15];
+    bf1[15] = bf0[15] + bf0[14];
+    bf1[16] = bf0[16];
+    bf1[17] = transforms::halfBtf(-transforms::cospi13(8), bf0[17], transforms::cospi13(56), bf0[30], cosBit);
+    bf1[18] = transforms::halfBtf(-transforms::cospi13(56), bf0[18], -transforms::cospi13(8), bf0[29], cosBit);
+    bf1[19] = bf0[19];
+    bf1[20] = bf0[20];
+    bf1[21] = transforms::halfBtf(-transforms::cospi13(40), bf0[21], transforms::cospi13(24), bf0[26], cosBit);
+    bf1[22] = transforms::halfBtf(-transforms::cospi13(24), bf0[22], -transforms::cospi13(40), bf0[25], cosBit);
+    bf1[23] = bf0[23];
+    bf1[24] = bf0[24];
+    bf1[25] = transforms::halfBtf(transforms::cospi13(24), bf0[25], -transforms::cospi13(40), bf0[22], cosBit);
+    bf1[26] = transforms::halfBtf(transforms::cospi13(40), bf0[26], transforms::cospi13(24), bf0[21], cosBit);
+    bf1[27] = bf0[27];
+    bf1[28] = bf0[28];
+    bf1[29] = transforms::halfBtf(transforms::cospi13(56), bf0[29], -transforms::cospi13(8), bf0[18], cosBit);
+    bf1[30] = transforms::halfBtf(transforms::cospi13(8), bf0[30], transforms::cospi13(56), bf0[17], cosBit);
+    bf1[31] = bf0[31];
+    bf1[32] = bf0[32] + bf0[35];
+    bf1[33] = bf0[33] + bf0[34];
+    bf1[34] = -bf0[34] + bf0[33];
+    bf1[35] = -bf0[35] + bf0[32];
+    bf1[36] = -bf0[36] + bf0[39];
+    bf1[37] = -bf0[37] + bf0[38];
+    bf1[38] = bf0[38] + bf0[37];
+    bf1[39] = bf0[39] + bf0[36];
+    bf1[40] = bf0[40] + bf0[43];
+    bf1[41] = bf0[41] + bf0[42];
+    bf1[42] = -bf0[42] + bf0[41];
+    bf1[43] = -bf0[43] + bf0[40];
+    bf1[44] = -bf0[44] + bf0[47];
+    bf1[45] = -bf0[45] + bf0[46];
+    bf1[46] = bf0[46] + bf0[45];
+    bf1[47] = bf0[47] + bf0[44];
+    bf1[48] = bf0[48] + bf0[51];
+    bf1[49] = bf0[49] + bf0[50];
+    bf1[50] = -bf0[50] + bf0[49];
+    bf1[51] = -bf0[51] + bf0[48];
+    bf1[52] = -bf0[52] + bf0[55];
+    bf1[53] = -bf0[53] + bf0[54];
+    bf1[54] = bf0[54] + bf0[53];
+    bf1[55] = bf0[55] + bf0[52];
+    bf1[56] = bf0[56] + bf0[59];
+    bf1[57] = bf0[57] + bf0[58];
+    bf1[58] = -bf0[58] + bf0[57];
+    bf1[59] = -bf0[59] + bf0[56];
+    bf1[60] = -bf0[60] + bf0[63];
+    bf1[61] = -bf0[61] + bf0[62];
+    bf1[62] = bf0[62] + bf0[61];
+    bf1[63] = bf0[63] + bf0[60];
+
+    // stage 8
+    bf0     = output;
+    bf1     = step;
+    bf1[0]  = bf0[0];
+    bf1[2]  = bf0[2];
+    bf1[4]  = bf0[4];
+    bf1[6]  = bf0[6];
+    bf1[8]  = transforms::halfBtf(transforms::cospi13(60), bf0[8], transforms::cospi13(4), bf0[15], cosBit);
+    bf1[10] = transforms::halfBtf(transforms::cospi13(44), bf0[10], transforms::cospi13(20), bf0[13], cosBit);
+    bf1[12] = transforms::halfBtf(transforms::cospi13(12), bf0[12], -transforms::cospi13(52), bf0[11], cosBit);
+    bf1[14] = transforms::halfBtf(transforms::cospi13(28), bf0[14], -transforms::cospi13(36), bf0[9], cosBit);
+    bf1[16] = bf0[16] + bf0[17];
+    bf1[17] = -bf0[17] + bf0[16];
+    bf1[18] = -bf0[18] + bf0[19];
+    bf1[19] = bf0[19] + bf0[18];
+    bf1[20] = bf0[20] + bf0[21];
+    bf1[21] = -bf0[21] + bf0[20];
+    bf1[22] = -bf0[22] + bf0[23];
+    bf1[23] = bf0[23] + bf0[22];
+    bf1[24] = bf0[24] + bf0[25];
+    bf1[25] = -bf0[25] + bf0[24];
+    bf1[26] = -bf0[26] + bf0[27];
+    bf1[27] = bf0[27] + bf0[26];
+    bf1[28] = bf0[28] + bf0[29];
+    bf1[29] = -bf0[29] + bf0[28];
+    bf1[30] = -bf0[30] + bf0[31];
+    bf1[31] = bf0[31] + bf0[30];
+    bf1[32] = bf0[32];
+    bf1[33] = transforms::halfBtf(-transforms::cospi13(4), bf0[33], transforms::cospi13(60), bf0[62], cosBit);
+    bf1[34] = transforms::halfBtf(-transforms::cospi13(60), bf0[34], -transforms::cospi13(4), bf0[61], cosBit);
+    bf1[35] = bf0[35];
+    bf1[36] = bf0[36];
+    bf1[37] = transforms::halfBtf(-transforms::cospi13(36), bf0[37], transforms::cospi13(28), bf0[58], cosBit);
+    bf1[38] = transforms::halfBtf(-transforms::cospi13(28), bf0[38], -transforms::cospi13(36), bf0[57], cosBit);
+    bf1[39] = bf0[39];
+    bf1[40] = bf0[40];
+    bf1[41] = transforms::halfBtf(-transforms::cospi13(20), bf0[41], transforms::cospi13(44), bf0[54], cosBit);
+    bf1[42] = transforms::halfBtf(-transforms::cospi13(44), bf0[42], -transforms::cospi13(20), bf0[53], cosBit);
+    bf1[43] = bf0[43];
+    bf1[44] = bf0[44];
+    bf1[45] = transforms::halfBtf(-transforms::cospi13(52), bf0[45], transforms::cospi13(12), bf0[50], cosBit);
+    bf1[46] = transforms::halfBtf(-transforms::cospi13(12), bf0[46], -transforms::cospi13(52), bf0[49], cosBit);
+    bf1[47] = bf0[47];
+    bf1[48] = bf0[48];
+    bf1[49] = transforms::halfBtf(transforms::cospi13(12), bf0[49], -transforms::cospi13(52), bf0[46], cosBit);
+    bf1[50] = transforms::halfBtf(transforms::cospi13(52), bf0[50], transforms::cospi13(12), bf0[45], cosBit);
+    bf1[51] = bf0[51];
+    bf1[52] = bf0[52];
+    bf1[53] = transforms::halfBtf(transforms::cospi13(44), bf0[53], -transforms::cospi13(20), bf0[42], cosBit);
+    bf1[54] = transforms::halfBtf(transforms::cospi13(20), bf0[54], transforms::cospi13(44), bf0[41], cosBit);
+    bf1[55] = bf0[55];
+    bf1[56] = bf0[56];
+    bf1[57] = transforms::halfBtf(transforms::cospi13(28), bf0[57], -transforms::cospi13(36), bf0[38], cosBit);
+    bf1[58] = transforms::halfBtf(transforms::cospi13(36), bf0[58], transforms::cospi13(28), bf0[37], cosBit);
+    bf1[59] = bf0[59];
+    bf1[60] = bf0[60];
+    bf1[61] = transforms::halfBtf(transforms::cospi13(60), bf0[61], -transforms::cospi13(4), bf0[34], cosBit);
+    bf1[62] = transforms::halfBtf(transforms::cospi13(4), bf0[62], transforms::cospi13(60), bf0[33], cosBit);
+    bf1[63] = bf0[63];
+
+    // stage 9
+    bf0     = step;
+    bf1     = output;
+    bf1[0]  = bf0[0];
+    bf1[2]  = bf0[2];
+    bf1[4]  = bf0[4];
+    bf1[6]  = bf0[6];
+    bf1[8]  = bf0[8];
+    bf1[10] = bf0[10];
+    bf1[12] = bf0[12];
+    bf1[14] = bf0[14];
+    bf1[16] = transforms::halfBtf(transforms::cospi13(62), bf0[16], transforms::cospi13(2), bf0[31], cosBit);
+    bf1[18] = transforms::halfBtf(transforms::cospi13(46), bf0[18], transforms::cospi13(18), bf0[29], cosBit);
+    bf1[20] = transforms::halfBtf(transforms::cospi13(54), bf0[20], transforms::cospi13(10), bf0[27], cosBit);
+    bf1[22] = transforms::halfBtf(transforms::cospi13(38), bf0[22], transforms::cospi13(26), bf0[25], cosBit);
+    bf1[24] = transforms::halfBtf(transforms::cospi13(6), bf0[24], -transforms::cospi13(58), bf0[23], cosBit);
+    bf1[26] = transforms::halfBtf(transforms::cospi13(22), bf0[26], -transforms::cospi13(42), bf0[21], cosBit);
+    bf1[28] = transforms::halfBtf(transforms::cospi13(14), bf0[28], -transforms::cospi13(50), bf0[19], cosBit);
+    bf1[30] = transforms::halfBtf(transforms::cospi13(30), bf0[30], -transforms::cospi13(34), bf0[17], cosBit);
+    bf1[32] = bf0[32] + bf0[33];
+    bf1[33] = -bf0[33] + bf0[32];
+    bf1[34] = -bf0[34] + bf0[35];
+    bf1[35] = bf0[35] + bf0[34];
+    bf1[36] = bf0[36] + bf0[37];
+    bf1[37] = -bf0[37] + bf0[36];
+    bf1[38] = -bf0[38] + bf0[39];
+    bf1[39] = bf0[39] + bf0[38];
+    bf1[40] = bf0[40] + bf0[41];
+    bf1[41] = -bf0[41] + bf0[40];
+    bf1[42] = -bf0[42] + bf0[43];
+    bf1[43] = bf0[43] + bf0[42];
+    bf1[44] = bf0[44] + bf0[45];
+    bf1[45] = -bf0[45] + bf0[44];
+    bf1[46] = -bf0[46] + bf0[47];
+    bf1[47] = bf0[47] + bf0[46];
+    bf1[48] = bf0[48] + bf0[49];
+    bf1[49] = -bf0[49] + bf0[48];
+    bf1[50] = -bf0[50] + bf0[51];
+    bf1[51] = bf0[51] + bf0[50];
+    bf1[52] = bf0[52] + bf0[53];
+    bf1[53] = -bf0[53] + bf0[52];
+    bf1[54] = -bf0[54] + bf0[55];
+    bf1[55] = bf0[55] + bf0[54];
+    bf1[56] = bf0[56] + bf0[57];
+    bf1[57] = -bf0[57] + bf0[56];
+    bf1[58] = -bf0[58] + bf0[59];
+    bf1[59] = bf0[59] + bf0[58];
+    bf1[60] = bf0[60] + bf0[61];
+    bf1[61] = -bf0[61] + bf0[60];
+    bf1[62] = -bf0[62] + bf0[63];
+    bf1[63] = bf0[63] + bf0[62];
+
+    // stage 10
+    bf0     = output;
+    bf1     = step;
+    bf1[0]  = bf0[0];
+    bf1[2]  = bf0[2];
+    bf1[4]  = bf0[4];
+    bf1[6]  = bf0[6];
+    bf1[8]  = bf0[8];
+    bf1[10] = bf0[10];
+    bf1[12] = bf0[12];
+    bf1[14] = bf0[14];
+    bf1[16] = bf0[16];
+    bf1[18] = bf0[18];
+    bf1[20] = bf0[20];
+    bf1[22] = bf0[22];
+    bf1[24] = bf0[24];
+    bf1[26] = bf0[26];
+    bf1[28] = bf0[28];
+    bf1[30] = bf0[30];
+    bf1[32] = transforms::halfBtf(transforms::cospi13(63), bf0[32], transforms::cospi13(1), bf0[63], cosBit);
+    bf1[34] = transforms::halfBtf(transforms::cospi13(47), bf0[34], transforms::cospi13(17), bf0[61], cosBit);
+    bf1[36] = transforms::halfBtf(transforms::cospi13(55), bf0[36], transforms::cospi13(9), bf0[59], cosBit);
+    bf1[38] = transforms::halfBtf(transforms::cospi13(39), bf0[38], transforms::cospi13(25), bf0[57], cosBit);
+    bf1[40] = transforms::halfBtf(transforms::cospi13(59), bf0[40], transforms::cospi13(5), bf0[55], cosBit);
+    bf1[42] = transforms::halfBtf(transforms::cospi13(43), bf0[42], transforms::cospi13(21), bf0[53], cosBit);
+    bf1[44] = transforms::halfBtf(transforms::cospi13(51), bf0[44], transforms::cospi13(13), bf0[51], cosBit);
+    bf1[46] = transforms::halfBtf(transforms::cospi13(35), bf0[46], transforms::cospi13(29), bf0[49], cosBit);
+    bf1[48] = transforms::halfBtf(transforms::cospi13(3), bf0[48], -transforms::cospi13(61), bf0[47], cosBit);
+    bf1[50] = transforms::halfBtf(transforms::cospi13(19), bf0[50], -transforms::cospi13(45), bf0[45], cosBit);
+    bf1[52] = transforms::halfBtf(transforms::cospi13(11), bf0[52], -transforms::cospi13(53), bf0[43], cosBit);
+    bf1[54] = transforms::halfBtf(transforms::cospi13(27), bf0[54], -transforms::cospi13(37), bf0[41], cosBit);
+    bf1[56] = transforms::halfBtf(transforms::cospi13(7), bf0[56], -transforms::cospi13(57), bf0[39], cosBit);
+    bf1[58] = transforms::halfBtf(transforms::cospi13(23), bf0[58], -transforms::cospi13(41), bf0[37], cosBit);
+    bf1[60] = transforms::halfBtf(transforms::cospi13(15), bf0[60], -transforms::cospi13(49), bf0[35], cosBit);
+    bf1[62] = transforms::halfBtf(transforms::cospi13(31), bf0[62], -transforms::cospi13(33), bf0[33], cosBit);
+
+    // stage 11
+    bf0     = step;
+    bf1     = output;
+    bf1[0]  = bf0[0];
+    bf1[1]  = bf0[32];
+    bf1[2]  = bf0[16];
+    bf1[3]  = bf0[48];
+    bf1[4]  = bf0[8];
+    bf1[5]  = bf0[40];
+    bf1[6]  = bf0[24];
+    bf1[7]  = bf0[56];
+    bf1[8]  = bf0[4];
+    bf1[9]  = bf0[36];
+    bf1[10] = bf0[20];
+    bf1[11] = bf0[52];
+    bf1[12] = bf0[12];
+    bf1[13] = bf0[44];
+    bf1[14] = bf0[28];
+    bf1[15] = bf0[60];
+    bf1[16] = bf0[2];
+    bf1[17] = bf0[34];
+    bf1[18] = bf0[18];
+    bf1[19] = bf0[50];
+    bf1[20] = bf0[10];
+    bf1[21] = bf0[42];
+    bf1[22] = bf0[26];
+    bf1[23] = bf0[58];
+    bf1[24] = bf0[6];
+    bf1[25] = bf0[38];
+    bf1[26] = bf0[22];
+    bf1[27] = bf0[54];
+    bf1[28] = bf0[14];
+    bf1[29] = bf0[46];
+    bf1[30] = bf0[30];
+    bf1[31] = bf0[62];
+}
+
+void fidentity64N2(const std::int32_t* input, std::int32_t* output, int cosBit, const std::int8_t* stageRange) {
+    (void)stageRange;
+    (void)cosBit;
+    for (std::int32_t i = 0; i < 32; ++i) {
+        output[i] = transforms::roundShift((std::int64_t)input[i] * 4 * 5793, 12);
+    }
+    assert(stageRange[0] + 12 <= 32);
+}
+
+
+}  // namespace orc
+
+struct Fixture64 {
+    std::int32_t in[64];
+};
+const Fixture64 kFix64[] = {
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}},
+    {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+      17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+      33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64}},
+    {{64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49,
+      48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33,
+      32, 31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17,
+      16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1}},
+    {{-16384, 8191, -4096, 2048, -1024, 512, -256, 128, -64, 32, -16, 8, -4, 2, -1, 12345,
+      -12345, 999, -999, 500, -500, 250, -250, 125, -125, 63, -63, 31, -31, 15, -15, 7,
+      7, -7, 15, -15, 31, -31, 63, -63, 125, -125, 250, -250, 500, -500, 999, -999,
+      12345, -1, 2, -4, 8, -16, 32, -64, 128, -256, 512, -1024, 2048, -4096, 8191, -16384}},
+};
+
+TEST_CASE("w21s5 N2 64x64 kernels pair with the transcription oracle") {
+    static const std::int8_t stageRange[2] = {13, 10};
+    for (const auto& f : kFix64) {
+        CAPTURE(f.in[0]);
+        CAPTURE(f.in[32]);
+        CAPTURE(f.in[63]);
+        std::int32_t port[64] = {0};
+        std::int32_t expect[64] = {0};
+        // fidentity64 writes only the first 32 slots
+        std::int32_t ident[32] = {0};
+        orc::fidentity64N2(f.in, ident, 13, stageRange);
+        transforms::fidentity64N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 32; ++i) {
+            CAPTURE(i);
+            CHECK(port[i] == ident[i]);
+        }
+        orc::fdct64N2(f.in, expect, 13, stageRange);
+        transforms::fdct64N2(f.in, port, 13, stageRange);
+        for (int i = 0; i < 32; ++i) {
             CAPTURE(i);
             CHECK(port[i] == expect[i]);
         }
