@@ -1439,6 +1439,314 @@ TEST_CASE("intrabcFullPixelExhaustive matches the transcription oracle over the 
     }
 }
 
+namespace {
+
+// common_utils.c:211-212 mi_size_wide_log2 / mi_size_high_log2, transcribed
+// independently of the port (the oracle's own copy; the l17/l6/l18 twins
+// cannot be linked from l5, the SYM1 wb-trio precedent).
+constexpr std::uint8_t kOracleMiWideLog2[22] = {0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5, 0, 2, 1, 3, 2, 4};
+constexpr std::uint8_t kOracleMiHighLog2[22] = {0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5, 2, 0, 3, 1, 4, 2};
+
+// av1me.c:1115-1159 svt_av1_full_pixel_search, transcribed (the orchestration
+// oracle: the same landed fullPixelDiamond/intrabcFullPixelExhaustive the port
+// calls, with the cost_list init, the bsize-scaled exhaustive_mesh_thresh gate,
+// the mv-diff gate and the var_ex < var best_mv update kept verbatim).
+std::int32_t oracleFullPixelSearch(motion::SearchCtx& x, const motion::SearchSiteConfig& cfg,
+                                   motion::amvp::BlockSize bsize, Mv* mvpFull, int stepParam, int errorPerBit,
+                                   int* costList, const Mv* refMv, Mv* bestMv, const motion::MeshPattern* meshPatterns,
+                                   std::uint64_t exhaustiveMeshThresh, std::int32_t meshSearchMvDiffThreshold,
+                                   motion::SadFn sdf, motion::SadMultiDFn sdx4df, motion::VarianceFn vf) {
+    int var = 0;
+
+    if (costList) {
+        for (int i = 0; i < 5; i++) {
+            costList[i] = INT_MAX;
+        }
+    }
+
+    var = motion::fullPixelDiamond(x, cfg, mvpFull, stepParam, errorPerBit, motion::kMaxMvSearchSteps - 1 - stepParam,
+                                   1, bestMv, refMv, sdf, sdx4df, vf);
+
+    bool runMeshSearch = false;
+
+    int scaledThresh = (std::int32_t)exhaustiveMeshThresh;
+    scaledThresh >>= 10 - (kOracleMiWideLog2[bsize] + kOracleMiHighLog2[bsize]);
+
+    if (var > scaledThresh) {
+        runMeshSearch = true;
+    }
+    const std::int32_t fullPelMvDiff =
+        std::max(std::abs((int)mvpFull->x - (int)bestMv->x), std::abs((int)mvpFull->y - (int)bestMv->y));
+    if (fullPelMvDiff <= meshSearchMvDiffThreshold) {
+        runMeshSearch = false;
+    }
+    if (runMeshSearch) {
+        int varEx;
+        Mv mvEx;
+
+        varEx =
+            motion::intrabcFullPixelExhaustive(x, meshPatterns, bestMv, errorPerBit, refMv, &mvEx, sdf, sdx4df, vf);
+
+        if (varEx < var) {
+            *bestMv = mvEx;
+        }
+    }
+
+    return 0;
+}
+
+// The flat-ref control: SearchFixture's src and window, but every non-window
+// ref pixel zeroed. The SAD of any window-free 8x8 window is then exactly
+// sum(src), so a search starting at (0, 0) stalls there deterministically
+// (every neighbour adds cost to an equal SAD) - the reference-plane control
+// the svt_av1_full_pixel_search gates need.
+void flattenRef(SearchFixture& fx, int winRow, int winCol) {
+    for (int r = 0; r < SearchFixture::kStride; ++r) {
+        for (int c = 0; c < SearchFixture::kStride; ++c) {
+            if (r < winRow || r >= winRow + 8 || c < winCol || c >= winCol + 8) {
+                fx.ref[r * SearchFixture::kStride + c] = 0;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("fullPixelSearch matches the transcription oracle over the diamond/mesh gates") {
+    // av1me.c:1115-1159: the cost_list init (5x INT_MAX when non-null), the
+    // primary diamond at kMaxMvSearchSteps - 1 - step_param further steps, the
+    // bsize-scaled exhaustive_mesh_thresh gate (:1134-1141), the mv-diff gate
+    // (:1142-1145) and the var_ex < var best_mv update (:1153-1155). The
+    // flat-ref cases pin the deterministic diamond stall and the mesh's rescue
+    // of a window the 8-ring refine cannot reach; the noise case pins the
+    // no-update path (var_ex == var).
+    CostTables t;
+    const int* const comp[2] = {t.row0(), t.row1()};
+    motion::SearchSiteConfig cfg;
+    motion::init3smotionCompensation(&cfg, SearchFixture::kStride);
+    const motion::MeshPattern meshPatterns[motion::kMaxMeshStep] = {{16, 4}, {0, 0}, {0, 0}, {0, 0}};
+
+    for (int light = 0; light <= 1; ++light) {
+        // Case A: the var gate skips the mesh - 128x128 scales T = 10M by
+        // 10 - (5 + 5) = 0, so it stays above the flat-plane variance
+        // sum(src^2); threshold -1 keeps the diff gate (diff 0) from masking
+        // it. The diamond stalls at (0, 0) on the zero plane (every neighbour's
+        // SAD equals the start's, cost only adds) and best_mv stays there.
+        {
+            SearchFixture fx(-12, 0);
+            flattenRef(fx, 40, 28);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            int costPort[5], costOracle[5];
+            for (int i = 0; i < 5; ++i) {
+                costPort[i] = 0;
+                costOracle[i] = 0;
+            }
+            const std::int32_t got = motion::fullPixelSearch(
+                xPort, cfg, motion::amvp::BLOCK_128X128, &mvpPort, 10, 113, costPort, &refMv, &bestPort, meshPatterns,
+                10000000, -1, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleFullPixelSearch(xOracle, cfg, motion::amvp::BLOCK_128X128, &mvpOracle, 10,
+                                                            113, costOracle, &refMv, &bestOracle, meshPatterns, 10000000,
+                                                            -1, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(got == 0);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+            CHECK(mvpPort.x == mvpOracle.x);
+            CHECK(mvpPort.y == mvpOracle.y);
+            // The stall pin: the mesh never runs, best_mv stays (0, 0).
+            CHECK(bestPort.x == 0);
+            CHECK(bestPort.y == 0);
+            // The cost_list init pin: 5x INT_MAX, oracle-identical.
+            for (int i = 0; i < 5; ++i) {
+                CHECK(costPort[i] == INT_MAX);
+                CHECK(costPort[i] == costOracle[i]);
+            }
+            // The null cost_list variant: the init is skipped, the result is
+            // unchanged.
+            Mv secondNull;
+            secondNull.as_int = 0;
+            Mv bestNull;
+            bestNull.as_int = 0;
+            motion::SearchCtx xNull = fx.ctx(40, 40, light != 0, t, comp, &secondNull);
+            const std::int32_t gotNull = motion::fullPixelSearch(
+                xNull, cfg, motion::amvp::BLOCK_128X128, &mvpPort, 10, 113, nullptr, &refMv, &bestNull, meshPatterns,
+                10000000, -1, &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(gotNull == 0);
+            CHECK(bestNull.x == 0);
+            CHECK(bestNull.y == 0);
+        }
+        // Case B: the mesh runs and lands on the same zero-SAD window the
+        // diamond converged on - noise fixture, param 7 (the diamond-test
+        // ladder pin), T = 0 passes the var gate for the positive variance,
+        // threshold 4 keeps diff 8 in the run side. var_ex == var, so no
+        // update: best_mv stays (-8, 0).
+        {
+            SearchFixture fx(-8, 0);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            int costPort[5], costOracle[5];
+            for (int i = 0; i < 5; ++i) {
+                costPort[i] = 0;
+                costOracle[i] = 0;
+            }
+            const std::int32_t got = motion::fullPixelSearch(xPort, cfg, motion::amvp::BLOCK_8X8, &mvpPort, 7, 113,
+                                                             costPort, &refMv, &bestPort, meshPatterns, 0, 4,
+                                                             &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleFullPixelSearch(xOracle, cfg, motion::amvp::BLOCK_8X8, &mvpOracle, 7, 113,
+                                                            costOracle, &refMv, &bestOracle, meshPatterns, 0, 4,
+                                                            &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(got == 0);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+            // The no-update pin: the mesh lands on the diamond's window, so
+            // best_mv is unchanged at (-8, 0).
+            CHECK(bestPort.x == -8);
+            CHECK(bestPort.y == 0);
+            for (int i = 0; i < 5; ++i) {
+                CHECK(costPort[i] == INT_MAX);
+                CHECK(costPort[i] == costOracle[i]);
+            }
+        }
+        // Case C: the mesh rescue - flat plane, window at (-12, 0): the
+        // diamond stalls at (0, 0) and the 8-ring refine cannot reach it, but
+        // the {16, 4} mesh grid covers (-12, 0) (SAD 0): var_ex = its mv-pred
+        // variance (SSE 0) < var = sum(src^2) + cost -> best_mv = (-12, 0).
+        // T = 1000 scaled by 8 (8x8: 10 - (1 + 1) = 8 -> 3) passes the var
+        // gate; threshold -1 keeps diff 0 in the run side.
+        {
+            SearchFixture fx(-12, 0);
+            flattenRef(fx, 40, 28);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            const std::int32_t got = motion::fullPixelSearch(xPort, cfg, motion::amvp::BLOCK_8X8, &mvpPort, 10, 113,
+                                                             nullptr, &refMv, &bestPort, meshPatterns, 1000, -1,
+                                                             &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleFullPixelSearch(xOracle, cfg, motion::amvp::BLOCK_8X8, &mvpOracle, 10, 113,
+                                                            nullptr, &refMv, &bestOracle, meshPatterns, 1000, -1,
+                                                            &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(got == 0);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+            // The rescue pin: the update fired, best_mv = the mesh's window.
+            CHECK(bestPort.x == -12);
+            CHECK(bestPort.y == 0);
+        }
+        // Case D: the diff gate at its boundary - threshold 0 with diff 0
+        // zeroes the run the var gate had set (:1143-1145's true side at
+        // equality): best_mv stays (0, 0) even though the mesh would rescue
+        // (-12, 0). Enumerates full_pel_mv_diff <= threshold's equality case.
+        {
+            SearchFixture fx(-12, 0);
+            flattenRef(fx, 40, 28);
+            Mv secondPort, secondOracle;
+            secondPort.as_int = 0;
+            secondOracle.as_int = 0;
+            motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+            motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+            Mv mvpPort, mvpOracle;
+            mvpPort.as_int = 0;
+            mvpOracle.as_int = 0;
+            Mv refMv;
+            refMv.as_int = 0;
+            Mv bestPort, bestOracle;
+            bestPort.as_int = 0;
+            bestOracle.as_int = 0;
+            const std::int32_t got = motion::fullPixelSearch(xPort, cfg, motion::amvp::BLOCK_8X8, &mvpPort, 10, 113,
+                                                             nullptr, &refMv, &bestPort, meshPatterns, 1000, 0,
+                                                             &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            const std::int32_t want = oracleFullPixelSearch(xOracle, cfg, motion::amvp::BLOCK_8X8, &mvpOracle, 10, 113,
+                                                            nullptr, &refMv, &bestOracle, meshPatterns, 1000, 0,
+                                                            &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+            CHECK(got == want);
+            CHECK(got == 0);
+            CHECK(bestPort.x == bestOracle.x);
+            CHECK(bestPort.y == bestOracle.y);
+            // The boundary pin: the mesh is skipped, best_mv stays (0, 0).
+            CHECK(bestPort.x == 0);
+            CHECK(bestPort.y == 0);
+        }
+        // Case E: the bsize scaling, enumerated over all 22 admitted block
+        // sizes on one T = 10M - the shift 10 - (wide_log2 + high_log2) spans
+        // 0..10, and T >> shift crosses var = sum(src^2) (553,120 + the
+        // zero-mv cost) between shift 5 (312,500 < var) and shift 4 (625,000 >
+        // var): every bsize with wide + high <= 5 runs the mesh and rescues
+        // (-12, 0), every bsize with wide + high >= 6 skips and best_mv stays
+        // (0, 0). The enumeration covers the port's whole admitted index range
+        // (the range-enumeration rule); the oracle's independent LUT copy makes
+        // both LUT terms jointly observable (dropping either flips the skip
+        // class).
+        {
+            for (int b = 0; b < motion::amvp::BLOCK_SIZES_ALL; ++b) {
+                const motion::amvp::BlockSize bsize = static_cast<motion::amvp::BlockSize>(b);
+                SearchFixture fx(-12, 0);
+                flattenRef(fx, 40, 28);
+                Mv secondPort, secondOracle;
+                secondPort.as_int = 0;
+                secondOracle.as_int = 0;
+                motion::SearchCtx xPort = fx.ctx(40, 40, light != 0, t, comp, &secondPort);
+                motion::SearchCtx xOracle = fx.ctx(40, 40, light != 0, t, comp, &secondOracle);
+                Mv mvpPort, mvpOracle;
+                mvpPort.as_int = 0;
+                mvpOracle.as_int = 0;
+                Mv refMv;
+                refMv.as_int = 0;
+                Mv bestPort, bestOracle;
+                bestPort.as_int = 0;
+                bestOracle.as_int = 0;
+                const std::int32_t got = motion::fullPixelSearch(xPort, cfg, bsize, &mvpPort, 10, 113, nullptr,
+                                                                 &refMv, &bestPort, meshPatterns, 10000000, -1,
+                                                                 &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+                const std::int32_t want = oracleFullPixelSearch(xOracle, cfg, bsize, &mvpOracle, 10, 113, nullptr,
+                                                                &refMv, &bestOracle, meshPatterns, 10000000, -1,
+                                                                &landedSad8x8, &landedSad8x8x4, &var8x8Fn);
+                CHECK(got == want);
+                CHECK(bestPort.x == bestOracle.x);
+                CHECK(bestPort.y == bestOracle.y);
+                // The scaling pin: run iff wide_log2 + high_log2 <= 5.
+                const bool expectRun = (kOracleMiWideLog2[b] + kOracleMiHighLog2[b] <= 5);
+                CHECK(bestPort.x == (expectRun ? -12 : 0));
+                CHECK(bestPort.y == 0);
+            }
+        }
+    }
+}
+
 // The scalar 8x4 SAD oracle (motion_estimation.c:43-69's body shape - the
 // same EB_ABS_DIFF loop the landed nxm helper generalizes).
 std::uint32_t oracleSad8x4(const std::uint8_t* s, std::uint32_t ss, const std::uint8_t* r, std::uint32_t rs) {

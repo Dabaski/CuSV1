@@ -457,6 +457,17 @@ std::int32_t intrabcFullPixelExhaustive(SearchCtx& x, const MeshPattern* meshPat
                                         int sadPerBit, const Mv* refMv, Mv* dstMv, SadFn sdf, SadMultiDFn sdx4df,
                                         VarianceFn vf);
 
+// av1me.c:1115-1159 svt_av1_full_pixel_search (the pcs wall threaded as its
+// consumed ss_cfg + the intrabc_ctrls scalars/carrier, the IntraBcContext wall
+// as SearchCtx&, x->best_mv as the Mv* bestMv, the fn_ptr wall as its consumed
+// sdf/sdx4df/vf members; the mi_size log2 LUTs of common_utils.c:211-212 are
+// file-local carries in the cpp - the l17/l6/l18 twins cannot be linked from
+// l5, the SYM1 wb-trio precedent).
+std::int32_t fullPixelSearch(SearchCtx& x, const SearchSiteConfig& cfg, amvp::BlockSize bsize, Mv* mvpFull,
+                             int stepParam, int errorPerBit, int* costList, const Mv* refMv, Mv* bestMv,
+                             const MeshPattern* meshPatterns, std::uint64_t exhaustiveMeshThresh,
+                             std::int32_t meshSearchMvDiffThreshold, SadFn sdf, SadMultiDFn sdx4df, VarianceFn vf);
+
 // ---------------------------------------------------------------------------
 // The mcomp.c cost surface
 // ---------------------------------------------------------------------------

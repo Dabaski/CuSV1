@@ -450,6 +450,69 @@ std::int32_t intrabcFullPixelExhaustive(SearchCtx& x, const MeshPattern* meshPat
     return bestCost;
 }
 
+// common_utils.c:211-212 mi_size_wide_log2 / mi_size_high_log2, verbatim
+// (file-local carries: the l17/l6/l18 twins cannot be linked from l5, the
+// SYM1 wb-trio precedent; indexed by amvp::BlockSize, whose order matches the
+// reference definitions.h:882-909).
+static constexpr std::uint8_t kMiSizeWideLog2[amvp::BLOCK_SIZES_ALL] = {0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 5, 5,
+                                                                       0, 2, 1, 3, 2, 4};
+static constexpr std::uint8_t kMiSizeHighLog2[amvp::BLOCK_SIZES_ALL] = {0, 1, 0, 1, 2, 1, 2, 3, 2, 3, 4, 3, 4, 5, 4, 5,
+                                                                       2, 0, 3, 1, 4, 2};
+
+// av1me.c:1115-1159 svt_av1_full_pixel_search, verbatim (the walls threaded:
+// pcs -> its consumed ss_cfg + the intrabc_ctrls scalars/carrier, the
+// IntraBcContext wall as SearchCtx&, x->best_mv as the Mv* bestMv, the
+// fn_ptr wall as its consumed sdf/sdx4df/vf members; the reference's local
+// exhaustive_mesh_thresh shadows its uint64 field, the port's local is named
+// exhaustiveMeshThreshScaled).
+std::int32_t fullPixelSearch(SearchCtx& x, const SearchSiteConfig& cfg, amvp::BlockSize bsize, Mv* mvpFull, int stepParam,
+                             int errorPerBit, int* costList, const Mv* refMv, Mv* bestMv,
+                             const MeshPattern* meshPatterns, std::uint64_t exhaustiveMeshThresh,
+                             std::int32_t meshSearchMvDiffThreshold, SadFn sdf, SadMultiDFn sdx4df, VarianceFn vf) {
+    int var = 0;
+
+    // Initialize cost list if requested
+    if (costList) {
+        for (int i = 0; i < 5; i++) {
+            costList[i] = INT_MAX;
+        }
+    }
+
+    // Primary diamond search
+    var = fullPixelDiamond(x, cfg, mvpFull, stepParam, errorPerBit, kMaxMvSearchSteps - 1 - stepParam, 1, bestMv,
+                           refMv, sdf, sdx4df, vf);
+
+    // Decide whether to run exhaustive refinement
+    bool runMeshSearch = false;
+
+    int exhaustiveMeshThreshScaled = (std::int32_t)exhaustiveMeshThresh;
+
+    // Scale threshold by block size
+    exhaustiveMeshThreshScaled >>= 10 - (kMiSizeWideLog2[bsize] + kMiSizeHighLog2[bsize]);
+
+    if (var > exhaustiveMeshThreshScaled) {
+        runMeshSearch = true;
+    }
+    const std::int32_t fullPelMvDiff =
+        std::max(absInt((int)mvpFull->x - (int)bestMv->x), absInt((int)mvpFull->y - (int)bestMv->y));
+    if (fullPelMvDiff <= meshSearchMvDiffThreshold) {
+        runMeshSearch = false;
+    }
+    // Exhaustive (Mesh) Search
+    if (runMeshSearch) {
+        int varEx;
+        Mv mvEx;
+
+        varEx = intrabcFullPixelExhaustive(x, meshPatterns, bestMv, errorPerBit, refMv, &mvEx, sdf, sdx4df, vf);
+
+        if (varEx < var) {
+            *bestMv = mvEx;
+        }
+    }
+
+    return 0;
+}
+
 // definitions.h:464 ROUND_POWER_OF_TWO_64.
 static std::int64_t roundPow2_64(std::int64_t value, int n) {
     return (value + (((std::int64_t)1 << n) >> 1)) >> n;
