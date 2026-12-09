@@ -1866,5 +1866,29 @@ MbModeInfo* getMbmi(const MiGrid& grid, std::uint32_t blk_org_x, std::uint32_t b
     return mbmi;
 }
 
+// --- S4 (W24): init_wm_samples ---------------------------------------------
+// adaptive_mv_pred.c:1752-1774 svt_aom_init_wm_samples, verbatim (the pcs/ctx
+// window threaded to WmInitCtx, av1_cm/av1xd to the landed carriers,
+// wm_sample_info to the caller-owned array). Every dep is in-layer.
+void initWmSamples(const WmInitCtx& ctx, const Av1Common& cm, MacroBlockD& xd, WmSampleInfo* wm_sample_info) {
+    if (ctx.allow_warped_motion && isMotionVariationAllowedBsize(ctx.bsize) &&
+        hasOverlappableCandidates(ctx.overlappable_neighbors)) {
+        for (std::uint32_t ref_it = 0; ref_it < ctx.tot_ref_frame_types; ++ref_it) {
+            const std::int8_t ref_pair = ctx.ref_frame_type_arr[ref_it];
+            int rf[2];
+            av1SetRefFrame(rf, ref_pair);
+            // single ref/list
+            if (rf[1] == kNoneFrame) {
+                wm_sample_info[rf[0]].num =
+                    av1FindSamples(cm, ctx.sb_size, xd, rf[0], wm_sample_info[rf[0]].pts, wm_sample_info[rf[0]].pts_inref);
+            }
+        }
+    } else {
+        for (int i = 0; i < kRefFrames; i++) {
+            wm_sample_info[i].num = 0;
+        }
+    }
+}
+
 }  // namespace amvp
 }  // namespace motion

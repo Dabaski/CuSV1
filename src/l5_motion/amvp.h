@@ -38,22 +38,26 @@
 //     segmentation (l7 entropy.cpp:1113/:1130) / palette mi-map mutation
 //     walls; l5 cannot link l7/l9 (grep-verified 2026-12-08).
 //   :1541-:1592 svt_aom_update_mi_map                 46 nb - same walls.
-//   :1752-:1774 svt_aom_init_wm_samples               23 nb - ctx->
-//     wm_sample_info wall.
-//   :1776-:1827 svt_aom_warped_motion_parameters      47 nb - calls
-//     svt_aom_select_samples + svt_find_projection (warped_motion.c), which
-//     are NOT ported (grep-verified 2026-11-12: no warped-motion port in
-//     src/; only an l8 bitstream comment references enable_warped_motion).
-//   (= 145 nb parked.)
+//   :1776-:1827 svt_aom_warped_motion_parameters      47 nb - cross-layer wall:
+//     its deps svt_aom_select_samples + svt_find_projection ARE ported, but in
+//     l17_inter (warped_motion.cpp:446 selectSamples / :292 findProjection,
+//     grep-verified 2026-12-08 - the 2026-11-12 "NOT ported" was grep-limited
+//     to l5_motion and is corrected here); l5 cannot link l17, so they thread as
+//     caller-supplied dispatch params per the S1 pattern (S4 attempt).
+//   (= 122 nb parked.)
 // RESOLVED in W24 (was AMVP1-parked, now landed):
 //   :1038-:1123 svt_aom_init_xd                       74 nb - S2 (W24), the
 //     MiGrid carrier: the port writes through the caller-owned grid, does not
 //     own it.
 //   :1492-:1520 svt_copy_mi_map_grid_c                29 nb - S3 (W24), pure.
 //   :1522-:1539 get_mbmi                              14 nb - S3 (W24), MiGrid.
-//   (= 117 nb landed; 1,523 + 117 = 1,640 nb ported; 1,640 + 145 = 1,785, the
-//   AMVP1 accounted total; the 22 nb remainder is blank lines inside spans and
-//   the two forward declarations :25-:28.)
+//   :1752-:1774 svt_aom_init_wm_samples               23 nb - S4a (W24), the
+//     WmSampleInfo carrier; every dep (av1FindSamples/av1SetRefFrame/
+//     isMotionVariationAllowedBsize/hasOverlappableCandidates) is in-layer.
+//   (= 140 nb landed; 1,523 + 140 = 1,663 nb ported; 1,663 + 122 = 1,785, the
+//   AMVP1 accounted total; the file's true non-blank count is 1,807 - the 22 nb
+//   delta is the forward declarations :25-:28 + in-span non-blank outside the
+//   charged spans, reconciled with the lead 2026-12-08.)
 //
 // The build config is the DEFAULT (non-RTC) tree: RTC_BUILD=0 =>
 // CONFIG_ENABLE_GLOBAL_MOTION / CONFIG_ENABLE_INTER_COMPOUND /
@@ -640,6 +644,40 @@ void copyMiMapGrid(MbModeInfo** mi_grid_ptr, std::uint32_t mi_stride, std::uint8
 // carrier; the mip-offset formula mirrors init_xd :1086-1090). Writes the grid
 // cell through the caller-owned mi_grid_base, returns the MbModeInfo*.
 MbModeInfo* getMbmi(const MiGrid& grid, std::uint32_t blk_org_x, std::uint32_t blk_org_y);
+
+// ---------------------------------------------------------------------------
+// S4 (W24): the warped-motion sample cache (init_wm_samples)
+// ---------------------------------------------------------------------------
+
+// The per-reference-frame sample cache ctx->wm_sample_info[i] (the AMVP1 park
+// "wm_sample_info wall"). SAMPLES_ARRAY_SIZE = 16 (definitions.h:447-449:
+// LEAST_SQUARES_SAMPLES_MAX_BITS 3 -> MAX 8 -> *2), already landed as
+// kSamplesArraySize (:105).
+struct WmSampleInfo {
+    std::int32_t num;
+    std::int32_t pts[kSamplesArraySize];
+    std::int32_t pts_inref[kSamplesArraySize];
+};
+
+// The pcs/ctx window init_wm_samples reads, flattened (the AMVP1 carrier
+// precedent). av1_cm and av1xd arrive as the landed carriers (passed separately);
+// the rest are flat scalars/pointers. No pcs/BlkStruct/ctx in the carrier.
+struct WmInitCtx {
+    std::uint8_t allow_warped_motion;      // pcs->ppcs->frm_hdr.allow_warped_motion
+    int bsize;                             // ctx->blk_geom->bsize
+    std::uint32_t overlappable_neighbors;  // ctx->blk_ptr->overlappable_neighbors
+    std::uint32_t tot_ref_frame_types;     // ctx->tot_ref_frame_types
+    const std::int8_t* ref_frame_type_arr; // ctx->ref_frame_type_arr (MvReferenceFrame)
+    int sb_size;                           // pcs->scs->seq_header.sb_size
+};
+
+// adaptive_mv_pred.c:1752-1774 svt_aom_init_wm_samples, verbatim (the walls
+// threaded: the pcs/ctx window to WmInitCtx, av1_cm/av1xd to the landed
+// carriers, wm_sample_info to the caller-owned array). Every dep (av1FindSamples
+// /av1SetRefFrame/isMotionVariationAllowedBsize/hasOverlappableCandidates) is
+// landed in this layer - no cross-threading needed (the wm_sample_info wall
+// resolves; the park reason at :41-42 is repaired).
+void initWmSamples(const WmInitCtx& ctx, const Av1Common& cm, MacroBlockD& xd, WmSampleInfo* wm_sample_info);
 
 }  // namespace amvp
 }  // namespace motion

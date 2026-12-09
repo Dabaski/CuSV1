@@ -1830,3 +1830,77 @@ TEST_CASE("getMbmi resets the grid cell and returns the mip-offset MbModeInfo") 
     CHECK(m == &g.cells[82]);
     CHECK(g.grid[82] == &g.cells[82]);
 }
+
+// ---------------------------------------------------------------------------
+// S4 (W24): init_wm_samples. RED = LNK2019 on initWmSamples (declaration
+// landed, definition not). The deps (av1FindSamples / av1SetRefFrame /
+// isMotionVariationAllowedBsize / hasOverlappableCandidates) are all landed in
+// this layer, so the loop-path test uses the real Grid4 fixture (the same one
+// the av1FindSamples test at :1262 uses).
+// ---------------------------------------------------------------------------
+
+TEST_CASE("initWmSamples zeroes the sample cache when any warp-gate predicate is false") {
+    // adaptive_mv_pred.c:1753-1754 (the 3-predicate gate: allow_warped_motion
+    // && is_motion_variation_allowed_bsize(bsize) && has_overlappable_candidates)
+    // + :1769-1773 (the else zeroing over REF_FRAMES). Enumerated over each
+    // gate-false trigger: allow_warped_motion=0, bsize < 8x8 (motion-variation
+    // disallowed), overlappable=0 (no candidates). Each must zero
+    // wm[0..kRefFrames).num; the -1 sentinel proves the write lands.
+    for (int trigger = 0; trigger < 3; ++trigger) {
+        WmSampleInfo wm[kRefFrames];
+        for (int i = 0; i < kRefFrames; ++i) wm[i].num = -1;
+        WmInitCtx ctx{};
+        ctx.allow_warped_motion = (trigger == 0) ? 0 : 1;
+        ctx.bsize = (trigger == 1) ? BLOCK_4X4 : BLOCK_8X8;
+        ctx.overlappable_neighbors = (trigger == 2) ? 0u : 0xFFFFFFFFu;
+        ctx.tot_ref_frame_types = 1;
+        ctx.ref_frame_type_arr = nullptr;  // unused on the else path
+        ctx.sb_size = 0;
+        Av1Common cm{};
+        MacroBlockD xd{};
+        initWmSamples(ctx, cm, xd, wm);
+        for (int i = 0; i < kRefFrames; ++i) {
+            INFO("trigger ", trigger, " slot ", i);
+            CHECK(wm[i].num == 0);
+        }
+    }
+}
+
+TEST_CASE("initWmSamples fills the cache for a single-ref warp candidate") {
+    // adaptive_mv_pred.c:1755-1768 (the loop path). The Grid4 fixture from the
+    // av1FindSamples test (:1262-1286): an above 16x16 at mi (0,1) + a left
+    // 16x16 at mi (1,0), both referencing kLastFrame (single ref), over the 8x8
+    // current block at mi (1,1) -> av1FindSamples returns 2 with pts {24,-72}
+    // (above) and {-72,24} (left). ref_frame_type_arr = {1}: kLastFrame (1) <
+    // kTotalRefsPerFrame (8) so av1SetRefFrame gives rf = {1, kNoneFrame}, the
+    // single-ref path (:1760). Gate all-true: allow_warped_motion=1, bsize
+    // BLOCK_8X8 (isMotionVariationAllowedBsize true), overlappable != 0.
+    Grid4 g;
+    g.cells[1].bsize = BLOCK_16X16;
+    g.inter(0, 1, kLastFrame, kNoneFrame, 2, 3);
+    g.cells[4].bsize = BLOCK_16X16;
+    g.inter(1, 0, kLastFrame, kNoneFrame, 2, 3);
+    Av1Common cm = g.cm();
+    MacroBlockD xd = g.xd11();
+
+    WmSampleInfo wm[kRefFrames] = {};
+    const std::int8_t refs[1] = {static_cast<std::int8_t>(kLastFrame)};
+    WmInitCtx ctx{};
+    ctx.allow_warped_motion = 1;
+    ctx.bsize = BLOCK_8X8;
+    ctx.overlappable_neighbors = 0xFFFFFFFFu;
+    ctx.tot_ref_frame_types = 1;
+    ctx.ref_frame_type_arr = refs;
+    ctx.sb_size = BLOCK_64X64;
+
+    initWmSamples(ctx, cm, xd, wm);
+
+    CHECK(wm[kLastFrame].num == 2);       // av1FindSamples found 2 samples
+    CHECK(wm[kLastFrame].pts[0] == 24);   // the above sample (matches :1279)
+    CHECK(wm[kLastFrame].pts[1] == -72);
+    CHECK(wm[kLastFrame].pts_inref[0] == 26);  // 24 + mv.x (matches :1281)
+    // Every other slot untouched (num stays 0 - the loop only writes rf[0]).
+    for (int i = 0; i < kRefFrames; ++i) {
+        if (i != kLastFrame) CHECK(wm[i].num == 0);
+    }
+}
