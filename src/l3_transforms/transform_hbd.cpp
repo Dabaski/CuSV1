@@ -337,6 +337,93 @@ void highbdFwdTxfm32x8N4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStr
     fwdTxfm2d32x8N4(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
 }
 
+// W21/S16: the N2 PF-shape per-size highbd fwd statics
+// (transforms.c:3616-3725, the "//PF_N2" marker at :3615). Same shape as the
+// N4 statics above: bd is LIVE on this chain (fwdTxfm2dCoreN2 threads it
+// into genFwdStageRange, transform.cpp:4464) and is carried; the 4x16 static
+// calls the DEFAULT 4x16 wrapper, not the N2 twin (reference :3708 - carried
+// 1:1, named quirk); the DCT_DCT-literal arms (64x64/16x64/64x16) and the
+// tx_type arms (32x64/64x32, both under the DCT_DCT assert) mirror the
+// reference 1:1.
+void highbdFwdTxfm64x64N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == TxType::DCT_DCT);
+    fwdTxfm2d64x64N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x64N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == TxType::DCT_DCT);
+    fwdTxfm2d32x64N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm64x32N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == TxType::DCT_DCT);
+    fwdTxfm2d64x32N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x64N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == TxType::DCT_DCT);
+    fwdTxfm2d16x64N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm64x16N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    assert(txfmParam->txType == TxType::DCT_DCT);
+    fwdTxfm2d64x16N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), TxType::DCT_DCT, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x32N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d32x32N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x16N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d16x16N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x8N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d8x8N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm4x8N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d4x8N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x4N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d8x4N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x16N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d8x16N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x8N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d16x8N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm16x32N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d16x32N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x16N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d32x16N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm4x16N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    // the 4x16 quirk: the reference calls the DEFAULT 4x16 wrapper, not the
+    // N2 twin (transforms.c:3708); the landed default wrapper is bd-free
+    fwdTxfm2d4x16(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType);
+}
+
+void highbdFwdTxfm16x4N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d16x4N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm8x32N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d8x32N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
+void highbdFwdTxfm32x8N2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride, const TxfmParamHb* txfmParam) {
+    fwdTxfm2d32x8N2(srcDiff, coeff, static_cast<std::uint32_t>(diffStride), txfmParam->txType, txfmParam->bd);
+}
+
 // the per-size highbd inv statics (inv_transforms.c:2901-3137) are inlined
 // into the dispatcher's switch below: each case is the facade call with the
 // r/w pointers threaded (the reference's CONVERT_TO_SHORTPTR is dropped)
@@ -1008,10 +1095,10 @@ void whtFwdTxfmHb(std::int16_t* srcDiff, int bw, std::int32_t* coeff, TxSize txS
         highbdFwdTxfmN4(srcDiff, coeff, bw, txfmParam);
         break;
     case TxCoeffShapeHb::N2_SHAPE:
-        // PARKED with the N2 family (W21/S16): the highbd statics
-        // transforms.c:3616-3724 and the dispatcher :3903-3968 route into
-        // svt_av1_fwd_txfm2d_*_N2, not landed in any shape yet
-        assert(0);
+        // W21/S16: the park resolves - the reference's N2_SHAPE branch
+        // (transforms.c:4051-4053) routes into svt_av1_highbd_fwd_txfm_n2;
+        // the wht park is fully resolved with this arm
+        highbdFwdTxfmN2(srcDiff, coeff, bw, txfmParam);
         break;
     default:
         highbdFwdTxfmHb(srcDiff, coeff, bw, txfmParam);
@@ -1083,6 +1170,43 @@ void highbdFwdTxfmN4(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
     case TxSize::TX_16X4: highbdFwdTxfm16x4N4(srcDiff, coeff, diffStride, &txfmParam); break;
     case TxSize::TX_8X32: highbdFwdTxfm8x32N4(srcDiff, coeff, diffStride, &txfmParam); break;
     case TxSize::TX_32X8: highbdFwdTxfm32x8N4(srcDiff, coeff, diffStride, &txfmParam); break;
+    default:
+        assert(0);
+        break;
+    }
+}
+
+// W21/S16: svt_av1_highbd_fwd_txfm_n2 (transforms.c:3903-3968). The
+// reference's leading assert(av1_ext_tx_used[txfm_param->tx_set_type]
+// [txfm_param->tx_type]) is dropped with tx_set_type (the TXH1 precedent,
+// transform_hbd.h:43-44). TX_4X4 stays the reference's no-op (the hack
+// comment, :3950).
+void highbdFwdTxfmN2(std::int16_t* srcDiff, std::int32_t* coeff, int diffStride,
+                     const TxfmParamHb& txfmParam) {
+    const TxSize txSize = txfmParam.txSize;
+    switch (txSize) {
+    case TxSize::TX_64X64: highbdFwdTxfm64x64N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_32X64: highbdFwdTxfm32x64N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_64X32: highbdFwdTxfm64x32N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_16X64: highbdFwdTxfm16x64N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_64X16: highbdFwdTxfm64x16N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_32X32: highbdFwdTxfm32x32N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_16X16: highbdFwdTxfm16x16N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_8X8: highbdFwdTxfm8x8N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_4X8: highbdFwdTxfm4x8N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_8X4: highbdFwdTxfm8x4N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_8X16: highbdFwdTxfm8x16N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_16X8: highbdFwdTxfm16x8N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_16X32: highbdFwdTxfm16x32N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_32X16: highbdFwdTxfm32x16N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_4X4:
+        // hack highbd_fwd_txfm_4x4_n2 (transforms.c:3950): the reference
+        // no-ops the 4x4 case in this dispatcher
+        break;
+    case TxSize::TX_4X16: highbdFwdTxfm4x16N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_16X4: highbdFwdTxfm16x4N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_8X32: highbdFwdTxfm8x32N2(srcDiff, coeff, diffStride, &txfmParam); break;
+    case TxSize::TX_32X8: highbdFwdTxfm32x8N2(srcDiff, coeff, diffStride, &txfmParam); break;
     default:
         assert(0);
         break;
