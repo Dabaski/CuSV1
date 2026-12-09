@@ -4659,3 +4659,50 @@ unknown functions found. Read-only - ratio still untouched.
 (5) STATE: read-only audit + this docs entry; no src/, tools/,
   coverage_areas.txt, or GATE input touched; suite unchanged from S6
   verification (ctest 19/19 @ 387.98 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A2 S7 LANDED (2026-12-09, b171b46): svt_aom_filter_intra_edge ported +
+one pass-2 label correction + the pass-3 package updated. Suite green at
+commit: ctest 19/19 @ 383.99 s, GATE 885,347 B diff 0, l4 150/150 / 699.
+------------------------------------------------------------
+
+(1) S7 = the pass-2 "genuine portable gap": filterIntraEdgeCuOrigin
+(inp :2597-2652, 54 nb) ported with a compile-error RED (C2039/C3861 at
+test_intra.cpp:3694, the S1 precedent), a 9-fixture transcription-oracle
+GREEN (11 assertions: 2 deadness CHECKs + 9 full-buffer comparisons), a
+side-swap mutation probe KILLED by exactly the two mid-band-ladder fixtures
+((h) p_angle=91 strength 1, (i) p_angle=94 strength 2 - added after a
+mutation-HOLE AUDIT found the first draft saturated every delta at strength
+3, hiding side-swap/filt_type mutations; the lesson is registered here
+because it generalizes: fixed-dimension drivers need ladder-BAND fixtures,
+not just extreme-angle ones), revert re-green, full gates above. The
+kExtendModes <-> reference extend_modes equivalence was cross-checked
+entry-for-entry during the slice (inp :477-491 vs intra_prediction.h:55-58
+bit values).
+
+(2) PASS-2 LABEL CORRECTION (register honesty): the pass-2 item ":475-689
+has_tr_* availability tables (210 nb DATA)" is imprecise - the region is
+:477-491 extend_modes[INTRA_MODES] (the DR-path flags table, algorithmic
+DATA the builders depend on), :493-501 comment header, then the has_tr_*
+tables start at :502 and run to :689 (~186 nb). No charge/ratio impact
+(the whole span stays under ruling 5a), recorded because the pass-3
+covered_now computation will segment these regions and must not double-count
+or misattribute them.
+
+(3) PASS-3 PACKAGE, UPDATED. The unported-portable list is now EMPTY except
+open_loop_mb (19 nb, park candidate under ruling 5c). The uncharged PORTED
+package for the reset act: W29 builder spans (enc :227-431 = 194 nb by the
+slice-cited boundary / :227-435 = 197 nb spans-to-next-definition, ruling
+5d picks), hbd family (322 spans-to-next-def / 305 slice-cited, ruling 5d),
+A2a-f helper spans (z1 34, z2 32, dr_pred_high 21, filt_edge_high 21,
+corner_high 7, filt_intra_high 44 - already inside the hbd family figure),
+S7 driver 54, scale_chroma_bsize 53 (cross-layer, ruled 5b), availability
+predicates+selectors 139 (cross-layer, ruled 5b), plus whatever plumbing
+inclusion ruling 5a chooses (~1,300 + the extend_modes/has_tr DATA segments
+per (2)). Once 5a-5d are ruled, pass 3 computes covered_now from the
+registered spans, sets the A2 fraction, charges everything in ONE act, copies
+the TOTAL from coverage.ps1 stdout, and syncs README/project_status/handoff.
+
+(4) STATE: this entry is docs-only; the S7 commit (b171b46) carries the src/
++ test changes with its own RED/GREEN/mutation evidence. No ratio, headline
+number, or GATE input moved by either commit.
