@@ -4952,3 +4952,89 @@ manifests were never committed.
 (6) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite state unchanged
 from d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 W22 named-park audit, pass 2 (2026-12-09): pic_analysis_process.c
+(1,805 nb) fully mapped - majority LANDED, remainder 188 nb measured and
+wall-classified; "PA4" superseded. A11 now has NO unverified surface.
+Read-only.
+------------------------------------------------------------
+
+(1) METHOD: the pass-1 registered plan - enumerate the file's definitions
+(47 definition starts incl. multi-line-signature artifacts; ~1,762 nb in
+spans), sweep src/ for counterparts token-by-token, verify signatures for
+every absence claim. Test pins count as landing evidence only where they
+link production symbols (all hits below do).
+
+(2) LANDED INVENTORY (family-level; spans spread across the file):
+  down_sample_chroma (l6 pd_helpers, test_pd_helpers.cpp:5136),
+  downsample_2d_c / calculate_histogram / compute_interm_var_four8x8_c /
+  compute_b64_variance (golden-pinned, test_analysis_golden.cpp:209/:225/
+  :242/:280; b64Variance is analysis.h's declared "capstone"),
+  apply_denoise_2d + wienerDenoise2d (test_pic_analysis.cpp:178,
+  test_noise_grain.cpp:518; lowbd arm charged A11F per W22 NM4 note),
+  picture_pre_processing_operations (l6, test_pd_helpers.cpp:5205),
+  sub_sample_luma_generate_pixel_intensity_histogram_bins (PRODUCTION:
+  analysis.cpp:1685 + analysis.h:1118),
+  compute_picture_spatial_statistics (test_variance.cpp:1587),
+  pad_2b_compressed_input_picture + pad-to-min-blk-size family +
+  pad_input_pictures (test_pad.cpp:333/:544/:747/:788 - the AN10 pad
+  family; note the reference names differ from the port's minBlkSize/
+  sbDimensions tokens),
+  count_colors(_highbd)/count_colors_with_threshold/is_valid_palette_nb_
+  colors/find_dominant_value/dilate_block/is_screen_content(+AaAware)/
+  is_input_luma_dominant (AN-series Why entries + golden pins
+  test_analysis_golden.cpp:338/:348/:359/:463),
+  downsample_filtering_input_picture (l9 analysis.cpp:1407, pass-1 noted),
+  the WHOLE vmaf family: get_spatial_amount/get_qp_amount/
+  get_coherence_factor/compute_combined_amount/get_noise_gate/
+  get_delta_clip/box_blur_frame/unsharp_apply_frame/preprocess_frame
+  (test_variance.cpp:1340/:1353/:1364/:1386/:1433 + test_temporal.cpp:
+  1084/:1103; wave-9 AM1/AN20 landings), svt_estimate_noise_fp16
+  (test_temporal_driver.cpp:428). The PictureAnalysisContext STRUCT is
+  landed (analysis.h:1372) even though its ctor/dtor are parked - do not
+  conflate the two in future audits.
+
+(3) WALL REMAINDER, MEASURED (188 nb total):
+  picture_analysis_context ctor+dctor :50-76 (24 nb) - EbPtr/EbThreadContext
+    machinery, the named park; same class as A13's object.h EB_NEW/EB_DELETE
+    (which carry replacement evidence - here the landed struct IS the
+    replacement for consumers).
+  svt_aom_picture_analysis_kernel_iter :1929-2049 (101 nb) +
+  svt_aom_picture_analysis_kernel :2050-2059 (10 nb) - thread-dispatch
+    shells (void* context entries); A13 kernel_dispatch/EbFifo class;
+    the src sweep has no analysisKernel counterpart.
+  denoise_estimate_film_grain :471-487 + apply_film_grain_table :488-512
+    (32 nb) - signature-verified deep carriers: dereference pcs->frm_hdr
+    and MUTATE frm_hdr->film_grain_params (encoder frame-header state).
+  svt_aom_gathering_picture_statistics :624-647 (21 nb) - scs + pcs + two
+    EbPictureBufferDesc* params, mutates pcs->avg_luma; deep carrier.
+
+(4) "PA4 KERNEL": unresolved as a label (resolves nowhere outside W22's
+text), now SUPERSEDED - the direct mapping leaves no unexplained portable
+remainder in the file: everything is either landed above or inside the
+measured 188 nb wall set. No further label archaeology needed.
+
+(5) CROSS-AREA CHARGE OBSERVATION (joins ruling 5b's global question):
+the layer map records wave 9's "AM1+AN20 +386 vmaf activity-masking family
++ preprocessing statistics + the firstpass pure pair - A4 RDO input side".
+Those functions live in pic_analysis_process.c - an A11-GLOBED file - yet
+the charge text describes an A4-side destination. Whether the +386 moved
+A4's or A11's fraction cannot be told from the visible register. The
+reconciliation pass must settle span attribution for these families
+alongside item 1's 2,524-composition and the NM5 wholesale-span question;
+ruling 5b (file-owner vs port-layer charging, CS1 precedent) needs the
+same global answer.
+
+(6) A11 AUDIT STATUS: COMPLETE for surfaces. Every W22 named-park item
+now carries a file:line verdict: fft stale/charged (round 11), GET_BLOCK_
+MEAN/NOISE_VAR accurate -> LANDED via NM5 (round 12), resize walls+dead
+verified (pass 1), temporal walls + savedPic nonexistent (pass 1),
+pic_analysis mapped (this pass). What remains is LEDGER work, all bounded:
+the reconciliation pass (composition sums, NM5 charge question, span
+attribution incl. (5)) - no unknown surface stands between A11 and a
+closeable ledger.
+
+(7) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
