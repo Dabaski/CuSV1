@@ -5435,6 +5435,348 @@ std::uint64_t handleTransform64x64N2N4(std::int32_t* output) {
     return 0;
 }
 
+// W21/S14: av1_estimate_transform_N2 (transforms.c:2800-2955). The reference
+// guards the driver with #if CONFIG_ENABLE_TX_PF_N2 (EbConfigMacros.h:241-243,
+// default 1; the MINIMAL_BUILD block :106-108 sets 0) - the port lands the
+// driver unguarded, matching the default build. The rtcd collapse makes the
+// DCT_DCT arm (svt_av1_fwd_txfm2d_*_N2, :2813 et al.) and its _c arm (:2815 et
+// al.) call the same landed wrapper; both arms kept 1:1. The 32x32 first arm
+// (:2924, svt_aom_transform_two_d_32x32_N2_c) and its else arm (:2929) likewise
+// collapse to fwdTxfm2d32x32N2.
+EbErrorType estimateTransformN2(const std::int16_t* residual, std::uint32_t residualStride,
+                                std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                int componentType) {
+    EbErrorType returnError = EB_ErrorNone;
+
+    (void)coeffStride;
+    (void)componentType;
+
+    switch (size) {
+    case TxSize::TX_64X32:
+        if (type == TxType::DCT_DCT) {
+            fwdTxfm2d64x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d64x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform64x32N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X64:
+        if (type == TxType::DCT_DCT) {
+            fwdTxfm2d32x64N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d32x64N2(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform32x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_64X16:
+        if (type == TxType::DCT_DCT) {
+            fwdTxfm2d64x16N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d64x16N2(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform64x16N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_16X64:
+        if (type == TxType::DCT_DCT) {
+            fwdTxfm2d16x64N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d16x64N2(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform16x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X16:
+        // TTK (reference :2856)
+        if ((type == TxType::DCT_DCT) || (type == TxType::IDTX)) {
+            fwdTxfm2d32x16N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d32x16N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X32:
+        if ((type == TxType::DCT_DCT) || (type == TxType::IDTX)) {
+            fwdTxfm2d16x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d16x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X8:
+        fwdTxfm2d16x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X16:
+        fwdTxfm2d8x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_32X8:
+        if ((type == TxType::DCT_DCT) || (type == TxType::IDTX)) {
+            fwdTxfm2d32x8N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d32x8N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_8X32:
+        if ((type == TxType::DCT_DCT) || (type == TxType::IDTX)) {
+            fwdTxfm2d8x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d8x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X4:
+        fwdTxfm2d16x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X16:
+        fwdTxfm2d4x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X4:
+        fwdTxfm2d8x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X8:
+        fwdTxfm2d4x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_64X64:
+        fwdTxfm2d64x64N2(residual, coeff, residualStride, type, bitDepth);
+
+        *threeQuadEnergy = handleTransform64x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X32:
+        if (type == TxType::V_DCT || type == TxType::H_DCT || type == TxType::V_ADST ||
+            type == TxType::H_ADST || type == TxType::V_FLIPADST || type == TxType::H_FLIPADST) {
+            // Tahani: I believe those cases are never hit (reference :2923)
+            fwdTxfm2d32x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            fwdTxfm2d32x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        break;
+
+    case TxSize::TX_16X16:
+        fwdTxfm2d16x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X8:
+        fwdTxfm2d8x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X4:
+        fwdTxfm2d4x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    default:
+        assert(0);
+        break;
+    }
+
+    return returnError;
+}
+
+// W21/S14: av1_estimate_transform_N4 (transforms.c:2958-3147). The
+// CONFIG_ENABLE_NON_DCT_LARGE_TX arms (EbConfigMacros.h:245-247, default 1)
+// are carried live; the reference's asserts are kept 1:1 (they drop under
+// NDEBUG as in the reference build). The rtcd collapse makes every arm call
+// the same landed N4 wrapper.
+EbErrorType estimateTransformN4(const std::int16_t* residual, std::uint32_t residualStride,
+                                std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                int componentType) {
+    EbErrorType returnError = EB_ErrorNone;
+
+    (void)coeffStride;
+    (void)componentType;
+
+    switch (size) {
+    case TxSize::TX_64X32:
+        if (type != TxType::DCT_DCT) {
+            fwdTxfm2d64x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT);  // :2976 non-DCT at large/rect tx forbidden by ext-tx set
+            fwdTxfm2d64x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform64x32N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X64:
+        if (type != TxType::DCT_DCT) {
+            fwdTxfm2d32x64N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT);  // :2991
+            fwdTxfm2d32x64N4(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform32x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_64X16:
+        if (type != TxType::DCT_DCT) {
+            fwdTxfm2d64x16N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT);  // :3006
+            fwdTxfm2d64x16N4(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform64x16N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_16X64:
+        if (type != TxType::DCT_DCT) {
+            fwdTxfm2d16x64N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT);  // :3021
+            fwdTxfm2d16x64N4(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        *threeQuadEnergy = handleTransform16x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X16:
+        // TTK (reference :3030)
+        if (type != TxType::DCT_DCT && type != TxType::IDTX) {
+            fwdTxfm2d32x16N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT || type == TxType::IDTX);  // :3037
+            fwdTxfm2d32x16N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X32:
+        if (type != TxType::DCT_DCT && type != TxType::IDTX) {
+            fwdTxfm2d16x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT || type == TxType::IDTX);  // :3049
+            fwdTxfm2d16x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X8:
+        fwdTxfm2d16x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X16:
+        fwdTxfm2d8x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_32X8:
+        if (type != TxType::DCT_DCT && type != TxType::IDTX) {
+            fwdTxfm2d32x8N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT || type == TxType::IDTX);  // :3069
+            fwdTxfm2d32x8N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_8X32:
+        if (type != TxType::DCT_DCT && type != TxType::IDTX) {
+            fwdTxfm2d8x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT || type == TxType::IDTX);  // :3081
+            fwdTxfm2d8x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+
+    case TxSize::TX_16X4:
+        fwdTxfm2d16x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X16:
+        fwdTxfm2d4x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X4:
+        fwdTxfm2d8x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X8:
+        fwdTxfm2d4x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_64X64:
+        fwdTxfm2d64x64N4(residual, coeff, residualStride, type, bitDepth);
+
+        *threeQuadEnergy = handleTransform64x64N2N4(coeff);
+
+        break;
+
+    case TxSize::TX_32X32:
+        if (type == TxType::V_DCT || type == TxType::H_DCT || type == TxType::V_ADST ||
+            type == TxType::H_ADST || type == TxType::V_FLIPADST || type == TxType::H_FLIPADST) {
+            // Non-DCT at 32x32 is forbidden by the ext-tx set (never hit); C
+            // fallback only (reference :3114)
+            fwdTxfm2d32x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == TxType::DCT_DCT || type == TxType::IDTX);  // :3120
+            fwdTxfm2d32x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+
+        break;
+
+    case TxSize::TX_16X16:
+        fwdTxfm2d16x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_8X8:
+        fwdTxfm2d8x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    case TxSize::TX_4X4:
+        fwdTxfm2d4x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+
+    default:
+        assert(0);
+        break;
+    }
+
+    return returnError;
+}
+
+// W21/S14: av1_estimate_transform_ONLY_DC (transforms.c:3149-3172): the N4
+// call then the zero loop. The reference's condition is `<` on BOTH axes - it
+// zeroes the first-quarter column strip and the first-quarter row strip (the
+// loop bound from 1 skips coeff[0]); carried 1:1, the pinned bytes govern
+// whatever the upstream intent was.
+EbErrorType estimateTransformOnlyDc(const std::int16_t* residual, std::uint32_t residualStride,
+                                    std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                    std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                    int componentType) {
+    EbErrorType returnError = estimateTransformN4(residual, residualStride, coeff, coeffStride, size,
+                                                  threeQuadEnergy, bitDepth, type, componentType);
+
+    for (int i = 1; i < (txSizeWide(size) * txSizeHigh(size)); i++) {
+        if (i % txSizeWide(size) < (txSizeWide(size) >> 2) ||
+            i / txSizeWide(size) < (txSizeHigh(size) >> 2)) {
+            coeff[i] = 0;
+        }
+    }
+    return returnError;
+}
+
 // TX1: av1_estimate_transform_default's switch (transforms.c:3185-3360) over
 // the named drivers; the svt_handle_transform* energy/repack helpers are
 // LANDED (A1R slice 2, standalone - the dispatch's *three_quad_energy

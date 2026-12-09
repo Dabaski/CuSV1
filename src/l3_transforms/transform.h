@@ -514,6 +514,38 @@ std::uint64_t handleTransform64x16N2N4(std::int32_t* output);
 std::uint64_t handleTransform64x32N2N4(std::int32_t* output);
 std::uint64_t handleTransform64x64N2N4(std::int32_t* output);
 
+// W21/S14: the est drivers (transforms.c:2800-3173, 292 nb measured):
+// av1_estimate_transform_N2 (:2800-2955, reference-guarded with
+// #if CONFIG_ENABLE_TX_PF_N2 - EbConfigMacros.h:241-243 default 1, the
+// MINIMAL_BUILD block :106-108 sets 0; the port lands it unguarded, matching
+// the default build), av1_estimate_transform_N4 (:2958-3147, the
+// CONFIG_ENABLE_NON_DCT_LARGE_TX arms - :245-247 default 1 - carried as live
+// code) and av1_estimate_transform_ONLY_DC (:3149-3172). The reference's rtcd
+// non-_c calls route to the landed _c wrappers (the landed rtcd convention);
+// the reference's static linkage becomes public (the S5 named deviation, for
+// testability); uint32_t bit_depth / PlaneType component_type collapse to
+// int bitDepth / int componentType (the reference voids component_type;
+// PlaneType is definitions.h:685, an l7 enum l3 does not carry).
+// EbErrorType mirror (API/EbSvtAv1.h:122-141; the l10_filters
+// cdef_driver.h:668-676 precedent): the est drivers always return
+// EB_ErrorNone.
+enum EbErrorType {
+    EB_ErrorNone = 0,
+};
+
+EbErrorType estimateTransformN2(const std::int16_t* residual, std::uint32_t residualStride,
+                                std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                int componentType);
+EbErrorType estimateTransformN4(const std::int16_t* residual, std::uint32_t residualStride,
+                                std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                int componentType);
+EbErrorType estimateTransformOnlyDc(const std::int16_t* residual, std::uint32_t residualStride,
+                                    std::int32_t* coeff, std::uint32_t coeffStride, TxSize size,
+                                    std::uint64_t* threeQuadEnergy, int bitDepth, TxType type,
+                                    int componentType);
+
 // TX1: av1_tranform_two_d_core_c (transforms.c:2398-2469); `buf` is the
 // caller-provided w*h intermediate (the facade's intermediate_transform_buffer)
 void fwdTxfm2dCore(const std::int16_t* input, std::uint32_t stride, std::int32_t* output,

@@ -4229,4 +4229,392 @@ TEST_CASE("w21s13 N4 wrappers pair with the full-stack transcription oracle") {
     }
 }
 
+// ---------------------------------------------------------------------------
+// W21/S14: the est drivers (transforms.c:2800-3173, 292 nb measured):
+// av1_estimate_transform_N2 (:2800-2955, reference-guarded with
+// #if CONFIG_ENABLE_TX_PF_N2 - EbConfigMacros.h:241-243 default 1, the
+// MINIMAL_BUILD block :106-108 sets 0), av1_estimate_transform_N4
+// (:2958-3147, the CONFIG_ENABLE_NON_DCT_LARGE_TX arms - :245-247 default 1 -
+// carried as live code) and av1_estimate_transform_ONLY_DC (:3149-3172). The
+// orc side transcribes all three 1:1 and reuses the landed fwdTxfm2d*N2/N4
+// wrappers + handleTransform*N2N4 (the S6-S13 pinned surface); the port side
+// lands the same dispatch. The test pins the switch structure (wrapper per
+// size, DCT_DCT/non-DCT and IDTX arms), the energy wiring (written exactly at
+// 64x32/32x64/64x16/16x64/64x64, sentinel-preserving elsewhere) and the
+// ONLY_DC zero loop. The (size, type) matrix gates on the landed
+// fwdTxfmSupported surface (the reference's ext-tx asserts document the same
+// reachable set).
+// ---------------------------------------------------------------------------
+namespace orc {
+
+// av1_estimate_transform_N2 (transforms.c:2800-2955), 1:1 dispatch. The
+// rtcd collapse makes the DCT_DCT arm and its _c arm call the same landed
+// wrapper; both arms kept.
+transforms::EbErrorType estimateTransformN2(const std::int16_t* residual, std::uint32_t residualStride,
+                                            std::int32_t* coeff, std::uint32_t coeffStride,
+                                            transforms::TxSize size, std::uint64_t* threeQuadEnergy,
+                                            int bitDepth, transforms::TxType type, int componentType) {
+    transforms::EbErrorType returnError = transforms::EB_ErrorNone;
+
+    (void)coeffStride;
+    (void)componentType;
+
+    switch (size) {
+    case transforms::TxSize::TX_64X32:
+        if (type == transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d64x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d64x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform64x32N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X64:
+        if (type == transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d32x64N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d32x64N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform32x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_64X16:
+        if (type == transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d64x16N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d64x16N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform64x16N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_16X64:
+        if (type == transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d16x64N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d16x64N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform16x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X16:
+        if ((type == transforms::TxType::DCT_DCT) || (type == transforms::TxType::IDTX)) {
+            transforms::fwdTxfm2d32x16N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d32x16N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X32:
+        if ((type == transforms::TxType::DCT_DCT) || (type == transforms::TxType::IDTX)) {
+            transforms::fwdTxfm2d16x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d16x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X8:
+        transforms::fwdTxfm2d16x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X16:
+        transforms::fwdTxfm2d8x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_32X8:
+        if ((type == transforms::TxType::DCT_DCT) || (type == transforms::TxType::IDTX)) {
+            transforms::fwdTxfm2d32x8N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d32x8N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_8X32:
+        if ((type == transforms::TxType::DCT_DCT) || (type == transforms::TxType::IDTX)) {
+            transforms::fwdTxfm2d8x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d8x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X4:
+        transforms::fwdTxfm2d16x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X16:
+        transforms::fwdTxfm2d4x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X4:
+        transforms::fwdTxfm2d8x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X8:
+        transforms::fwdTxfm2d4x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_64X64:
+        transforms::fwdTxfm2d64x64N2(residual, coeff, residualStride, type, bitDepth);
+        *threeQuadEnergy = transforms::handleTransform64x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X32:
+        if (type == transforms::TxType::V_DCT || type == transforms::TxType::H_DCT ||
+            type == transforms::TxType::V_ADST || type == transforms::TxType::H_ADST ||
+            type == transforms::TxType::V_FLIPADST || type == transforms::TxType::H_FLIPADST) {
+            // Tahani: I believe those cases are never hit (reference :2923)
+            transforms::fwdTxfm2d32x32N2(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            transforms::fwdTxfm2d32x32N2(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X16:
+        transforms::fwdTxfm2d16x16N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X8:
+        transforms::fwdTxfm2d8x8N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X4:
+        transforms::fwdTxfm2d4x4N2(residual, coeff, residualStride, type, bitDepth);
+        break;
+    default:
+        assert(0);
+        break;
+    }
+
+    return returnError;
+}
+
+// av1_estimate_transform_N4 (transforms.c:2958-3147), 1:1 dispatch. The
+// CONFIG_ENABLE_NON_DCT_LARGE_TX arms are carried live (default 1); the
+// reference's asserts are kept (they drop under NDEBUG as in the reference).
+transforms::EbErrorType estimateTransformN4(const std::int16_t* residual, std::uint32_t residualStride,
+                                            std::int32_t* coeff, std::uint32_t coeffStride,
+                                            transforms::TxSize size, std::uint64_t* threeQuadEnergy,
+                                            int bitDepth, transforms::TxType type, int componentType) {
+    transforms::EbErrorType returnError = transforms::EB_ErrorNone;
+
+    (void)coeffStride;
+    (void)componentType;
+
+    switch (size) {
+    case transforms::TxSize::TX_64X32:
+        if (type != transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d64x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT);  // :2976
+            transforms::fwdTxfm2d64x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform64x32N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X64:
+        if (type != transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d32x64N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT);  // :2991
+            transforms::fwdTxfm2d32x64N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform32x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_64X16:
+        if (type != transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d64x16N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT);  // :3006
+            transforms::fwdTxfm2d64x16N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform64x16N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_16X64:
+        if (type != transforms::TxType::DCT_DCT) {
+            transforms::fwdTxfm2d16x64N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT);  // :3021
+            transforms::fwdTxfm2d16x64N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        *threeQuadEnergy = transforms::handleTransform16x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X16:
+        if (type != transforms::TxType::DCT_DCT && type != transforms::TxType::IDTX) {
+            transforms::fwdTxfm2d32x16N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT || type == transforms::TxType::IDTX);  // :3037
+            transforms::fwdTxfm2d32x16N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X32:
+        if (type != transforms::TxType::DCT_DCT && type != transforms::TxType::IDTX) {
+            transforms::fwdTxfm2d16x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT || type == transforms::TxType::IDTX);  // :3049
+            transforms::fwdTxfm2d16x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X8:
+        transforms::fwdTxfm2d16x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X16:
+        transforms::fwdTxfm2d8x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_32X8:
+        if (type != transforms::TxType::DCT_DCT && type != transforms::TxType::IDTX) {
+            transforms::fwdTxfm2d32x8N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT || type == transforms::TxType::IDTX);  // :3069
+            transforms::fwdTxfm2d32x8N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_8X32:
+        if (type != transforms::TxType::DCT_DCT && type != transforms::TxType::IDTX) {
+            transforms::fwdTxfm2d8x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT || type == transforms::TxType::IDTX);  // :3081
+            transforms::fwdTxfm2d8x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X4:
+        transforms::fwdTxfm2d16x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X16:
+        transforms::fwdTxfm2d4x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X4:
+        transforms::fwdTxfm2d8x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X8:
+        transforms::fwdTxfm2d4x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_64X64:
+        transforms::fwdTxfm2d64x64N4(residual, coeff, residualStride, type, bitDepth);
+        *threeQuadEnergy = transforms::handleTransform64x64N2N4(coeff);
+        break;
+    case transforms::TxSize::TX_32X32:
+        if (type == transforms::TxType::V_DCT || type == transforms::TxType::H_DCT ||
+            type == transforms::TxType::V_ADST || type == transforms::TxType::H_ADST ||
+            type == transforms::TxType::V_FLIPADST || type == transforms::TxType::H_FLIPADST) {
+            // Non-DCT at 32x32 is forbidden by the ext-tx set (never hit); C
+            // fallback only (reference :3114)
+            transforms::fwdTxfm2d32x32N4(residual, coeff, residualStride, type, bitDepth);
+        } else {
+            assert(type == transforms::TxType::DCT_DCT || type == transforms::TxType::IDTX);  // :3120
+            transforms::fwdTxfm2d32x32N4(residual, coeff, residualStride, type, bitDepth);
+        }
+        break;
+    case transforms::TxSize::TX_16X16:
+        transforms::fwdTxfm2d16x16N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_8X8:
+        transforms::fwdTxfm2d8x8N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    case transforms::TxSize::TX_4X4:
+        transforms::fwdTxfm2d4x4N4(residual, coeff, residualStride, type, bitDepth);
+        break;
+    default:
+        assert(0);
+        break;
+    }
+
+    return returnError;
+}
+
+// av1_estimate_transform_ONLY_DC (transforms.c:3149-3172), 1:1: the N4 call
+// then the zero loop. The reference's condition is `<` on BOTH axes - it
+// zeroes the first-quarter column strip and the first-quarter row strip
+// (keeping the bottom-right region plus coeff[0], which the loop bound skips).
+// Carried 1:1; the pinned bytes govern whatever the upstream intent was.
+transforms::EbErrorType estimateTransformOnlyDc(const std::int16_t* residual, std::uint32_t residualStride,
+                                                std::int32_t* coeff, std::uint32_t coeffStride,
+                                                transforms::TxSize size, std::uint64_t* threeQuadEnergy,
+                                                int bitDepth, transforms::TxType type, int componentType) {
+    transforms::EbErrorType returnError = orc::estimateTransformN4(residual, residualStride, coeff,
+                                                                   coeffStride, size, threeQuadEnergy,
+                                                                   bitDepth, type, componentType);
+
+    for (int i = 1; i < (transforms::txSizeWide(size) * transforms::txSizeHigh(size)); i++) {
+        if (i % transforms::txSizeWide(size) < (transforms::txSizeWide(size) >> 2) ||
+            i / transforms::txSizeWide(size) < (transforms::txSizeHigh(size) >> 2)) {
+            coeff[i] = 0;
+        }
+    }
+    return returnError;
+}
+
+}  // namespace orc
+
+TEST_CASE("w21s14 est drivers pair with the full-stack transcription oracle") {
+    const transforms::TxSize sizes[] = {
+        transforms::TxSize::TX_4X4,   transforms::TxSize::TX_8X8,
+        transforms::TxSize::TX_16X16, transforms::TxSize::TX_32X32,
+        transforms::TxSize::TX_64X64, transforms::TxSize::TX_4X8,
+        transforms::TxSize::TX_8X4,   transforms::TxSize::TX_8X16,
+        transforms::TxSize::TX_16X8,  transforms::TxSize::TX_16X32,
+        transforms::TxSize::TX_32X16, transforms::TxSize::TX_32X64,
+        transforms::TxSize::TX_64X32, transforms::TxSize::TX_4X16,
+        transforms::TxSize::TX_16X4,  transforms::TxSize::TX_8X32,
+        transforms::TxSize::TX_32X8,  transforms::TxSize::TX_16X64,
+        transforms::TxSize::TX_64X16,
+    };
+    const transforms::TxType types[] = {
+        transforms::TxType::DCT_DCT, transforms::TxType::ADST_ADST,
+        transforms::TxType::IDTX,    transforms::TxType::V_DCT,
+    };
+    for (const auto size : sizes) {
+        for (const auto type : types) {
+            // Gate on the landed support surface: the drivers run exactly
+            // where the TX1/TX2 config admits (the reference's ext-tx asserts
+            // document the same reachable set).
+            if (!transforms::fwdTxfmSupported(size, type)) continue;
+            for (int pattern = 0; pattern < 2; ++pattern) {
+                CAPTURE(static_cast<int>(size));
+                CAPTURE(static_cast<int>(type));
+                CAPTURE(pattern);
+                const int col = transforms::txSizeWide(size);
+                const int row = transforms::txSizeHigh(size);
+                std::vector<std::int16_t> in(col * row);
+                for (int i = 0; i < col * row; ++i) {
+                    if (pattern == 0) {
+                        in[i] = static_cast<std::int16_t>(i - (col * row) / 2);
+                    } else {
+                        in[i] = static_cast<std::int16_t>((i % 2 ? -1 : 1) * (1 + (i * 37) % 251));
+                    }
+                }
+                const std::uint32_t stride = static_cast<std::uint32_t>(col);
+
+                // N2
+                {
+                    std::vector<std::int32_t> portCoeff(col * row, 0x5a5a5a5a);
+                    std::vector<std::int32_t> orcCoeff(col * row, 0x5a5a5a5a);
+                    std::uint64_t portEnergy = 0xDEADBEEFDEADBEEF, orcEnergy = 0xDEADBEEFDEADBEEF;
+                    const auto portRet = transforms::estimateTransformN2(
+                        in.data(), stride, portCoeff.data(), col, size, &portEnergy, 8, type, 0);
+                    const auto orcRet = orc::estimateTransformN2(
+                        in.data(), stride, orcCoeff.data(), col, size, &orcEnergy, 8, type, 0);
+                    CHECK(portRet == orcRet);
+                    CHECK(portEnergy == orcEnergy);
+                    for (int i = 0; i < col * row; ++i) {
+                        CAPTURE(i);
+                        CHECK(portCoeff[i] == orcCoeff[i]);
+                    }
+                }
+                // N4
+                {
+                    std::vector<std::int32_t> portCoeff(col * row, 0x5a5a5a5a);
+                    std::vector<std::int32_t> orcCoeff(col * row, 0x5a5a5a5a);
+                    std::uint64_t portEnergy = 0xDEADBEEFDEADBEEF, orcEnergy = 0xDEADBEEFDEADBEEF;
+                    const auto portRet = transforms::estimateTransformN4(
+                        in.data(), stride, portCoeff.data(), col, size, &portEnergy, 8, type, 0);
+                    const auto orcRet = orc::estimateTransformN4(
+                        in.data(), stride, orcCoeff.data(), col, size, &orcEnergy, 8, type, 0);
+                    CHECK(portRet == orcRet);
+                    CHECK(portEnergy == orcEnergy);
+                    for (int i = 0; i < col * row; ++i) {
+                        CAPTURE(i);
+                        CHECK(portCoeff[i] == orcCoeff[i]);
+                    }
+                }
+                // ONLY_DC
+                {
+                    std::vector<std::int32_t> portCoeff(col * row, 0x5a5a5a5a);
+                    std::vector<std::int32_t> orcCoeff(col * row, 0x5a5a5a5a);
+                    std::uint64_t portEnergy = 0xDEADBEEFDEADBEEF, orcEnergy = 0xDEADBEEFDEADBEEF;
+                    const auto portRet = transforms::estimateTransformOnlyDc(
+                        in.data(), stride, portCoeff.data(), col, size, &portEnergy, 8, type, 0);
+                    const auto orcRet = orc::estimateTransformOnlyDc(
+                        in.data(), stride, orcCoeff.data(), col, size, &orcEnergy, 8, type, 0);
+                    CHECK(portRet == orcRet);
+                    CHECK(portEnergy == orcEnergy);
+                    for (int i = 0; i < col * row; ++i) {
+                        CAPTURE(i);
+                        CHECK(portCoeff[i] == orcCoeff[i]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
