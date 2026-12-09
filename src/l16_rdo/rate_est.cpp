@@ -2827,4 +2827,13 @@ std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8
     return category * 3 + above + left;
 }
 
+// W25/S3: md_rate_estimation.c get_interinter_wedge_bits (md_rate_estimation.c:24-27, verbatim).
+// Threads wedge_params_lookup as a flat parameter (inter_prediction.c:2064-2066 wall).
+std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::int32_t bsize) {
+    // md_rate_estimation.c:24-27: wbits = svt_aom_get_wedge_params_bits(bsize);
+    // return (wbits > 0) ? wbits + 1 : 0;
+    std::int32_t wbits = wedgeParamsBits[bsize];
+    return (wbits > 0) ? wbits + 1 : 0;
+}
+
 }  // namespace l16_rdo

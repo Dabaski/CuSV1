@@ -1135,6 +1135,10 @@ void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int
 // Returns the context index for txfm_partition_cdf based on above/left ctx and tx_size.
 std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8_t* leftCtx, std::int32_t bsize, std::int32_t txSize);
 
+// W25/S3: md_rate_estimation.c get_interinter_wedge_bits (md_rate_estimation.c:24-27, 4 nb).
+// Threads wedge_params_lookup as a flat parameter (inter_prediction.c:2064-2066 wall).
+std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::int32_t bsize);
+
 // tx_size_wide/high (common_utils.c:116-122, verbatim).
 extern const std::int32_t txSizeWide[19];
 extern const std::int32_t txSizeHigh[19];

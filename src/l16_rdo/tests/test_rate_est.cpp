@@ -4842,3 +4842,15 @@ TEST_CASE("W25/S2 txfm_partition_context returns 0 for TX_4X4") {
     CHECK(l16_rdo::txfmPartitionContext(&aboveCtx, &leftCtx, 0, 0) == 0);  // BLOCK_4X4, TX_4X4
 }
 
+// ---------------------------------------------------------------------------
+// W25/S3: md_rate_estimation.c get_interinter_wedge_bits (md_rate_estimation.c:24-27).
+// Returns (wbits > 0) ? wbits + 1 : 0 where wbits = wedge_params_bits[bsize].
+// ---------------------------------------------------------------------------
+TEST_CASE("W25/S3 get_interinter_wedge_bits returns wbits+1 for positive wbits") {
+    // md_rate_estimation.c:24-27: wbits = svt_aom_get_wedge_params_bits(bsize);
+    // return (wbits > 0) ? wbits + 1 : 0.
+    std::int32_t wedgeParamsBits[16] = {0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(l16_rdo::getInterinterWedgeBits(wedgeParamsBits, 0) == 0);  // wbits=0 -> 0
+    CHECK(l16_rdo::getInterinterWedgeBits(wedgeParamsBits, 1) == 3);  // wbits=2 -> 3
+}
+
