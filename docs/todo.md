@@ -4466,3 +4466,106 @@ ruling above. This entry moves no ratio, no headline number, no GATE input.
 (5) VERIFICATION STATE AT THIS ENTRY: ctest 19/19 @ 387.98 s and GATE
 885,347 B / diff 0, both measured at S6 (fad8f59); no src/ or tools/ touched
 since; docs-only (this file).
+
+------------------------------------------------------------
+A2 re-audit, measurement pass 1 (2026-12-09): direct recount of the four
+A2 files against live src/. Read-only - no ratio, no charge, no headline
+number moved. Continues the W29/A2 blocked-close entry above (option (a)).
+------------------------------------------------------------
+
+(1) WHY DIRECT RECOUNT. The blocked-close entry showed the recorded fraction
+is not reproducible from src/, so incrementally correcting it is impossible;
+the only reproducible ratio is covered_now/3,478 measured span-by-span from
+the live port. This entry records pass 1: the complete inventory and first
+classification pass. Ratio reset + W29 charge remain pending the rulings in
+(5) below.
+
+(2) enc_intra_prediction.c - COMPLETE, exact (file 836 nb; function spans
+sum 819, remainder = includes/defines):
+  PORTED (389 nb):
+    :20-39   get_filt_type                     16 nb  filtType (E3 goldens)
+    :40-226  build_intra_predictors           176 nb  lowbd builder, gold-
+                                                    verified via committed artifacts
+    :227-435 build_intra_predictors_high      197 nb  W29 S1-S6, LANDED-BUT-
+                                                    UNCHARGED (blocked close)
+  STRUCT-FREE WALL CLASS (430 nb, grep-verified absent from src/: no hits
+  for update_neighbor_samples/open_loop_mb/svt_av1_intra_prediction/
+  precompute_intra anywhere):
+    :436-568 svt_av1_predict_intra_block     123 nb  MacroBlockD/EbPictureBufferDesc
+                                                    wrapper; its gather/dispatch content
+                                                    lives distributed in the l6 pipeline
+                                                    (struct-free calling convention)
+    :569-657 svt_av1_intra_prediction         81 nb  ModeDecisionContext carrier
+    :658-718 interintra luma prediction       56 nb  ctx/pcs carriers
+    :719-731 precompute_inter_intra           11 nb  pcs carrier
+    :732-818 update_neighbor_samples_open_loop_mb   80 nb  NeighborArrayUnit MD path
+    :819-901 ..._open_loop_mb_recon           79 nb  same family
+  These six are candidate NAMED PARKS (the W21-A1-ceiling pattern): the
+  struct-free ruling forbids their carriers; they are not portable-C gaps
+  awaiting work unless the ruling is overturned (handoff section 12).
+
+(3) intra_prediction.c - IN PROGRESS (file 2,396 nb; 46 function definitions
+enumerated, listed spans sum 1,711 nb with four lumps needing refinement):
+  HIGHBMD ALGORITHMIC FAMILY (305 nb by this session's span measurements;
+  ALL ported + tested, all UNCHARGED pending the blocked-close ruling):
+    v/h :1202-1221 (A2f inline fills), paeth :1248-1259 (S3), smooth x3
+    :1260-1335 (S5a/b/c), dc x4 :1336-1399 (S2 inlined), z1 :2367-2403
+    (A2a), z2 :2404-2436 (A2b), dr_pred :2437-2458 (A2f), filt_edge_high
+    :2459-2481 (A2c), corner_high :2482-2489 (A2d), filt_intra_high
+    :2549-2596 (A2e). (Boundary convention note: spans-to-next-definition
+    differ by 0-3 nb from the slice-cited ranges; the re-audit must fix one
+    convention - see (5d).)
+  LBD ALGORITHMIC FAMILY (base-era, ported per the Why ledger + layer map +
+  committed-artifact verification): is_smooth :128 (15), use_intra_edge_
+  upsample :144 (11), filter_intra_edge_c :156 (21), edge_filter_strength
+  :180-293 (110), get_dy/get_dx :294/:309 (27), dr z3/z1/z2 :321/:351/:386
+  (93), cfl subsampling lbd/hbd :421/:437 (30), subtract_average :451 (23,
+  A6P-charged), dc_128/left/top/dc :1043-1104 (55), v/h :1105/:1115 (18),
+  smooth x3 :1125-1201 (74), abs_diff :1222 (4), paeth_single :1226 (9),
+  paeth :1236 (11), dr_predictor :2335 (20), corner :2356 (10). All match
+  the Why's covered list; spot-status consistent with gold-verified emission.
+  PLUMBING (structural, replaced by size-generic dispatch chains - the
+  landed convention): CFL table region :474-694 (~215, numeric data), lbd
+  sized-macro family :1402-1600, highbd macro family :1602-1745 (131),
+  init_dc :1822-1835 (13), init_predictors_internal :1836-2334 (pure
+  table-assignment fill, ~400+), table defs :1040-1041 (2), mask/weight
+  tables :25-118 (~100). Whether base charged any of this is UNKNOWN and is
+  ruling question (5a).
+  OPEN REGIONS (enumeration gaps, honest names):
+    :705-1039 availability-predicate + lookup-table region: has_top_right
+    :705 and has_bottom_left :967 defined; table data rows confirmed at
+    :801-966 (has_bl_* entries); possible further definitions missed by the
+    enumerator; NOTE the port places the availability rules in l6
+    (pipeline::topRightPx/bottomLeftPx) - cross-area charging question (5b).
+    :2490-2548 after the CONFIG_ENABLE_HIGH_BIT_DEPTH #endif (:2490) a
+    switch-driven function exists that the definition enumerator MISSED
+    (return type outside the pattern) - identity TBD.
+    :2597-2674 svt_aom_filter_intra_edge (73 nb window): mode-driven edge-
+    filter driver with its own need-flag setup; port status UNVERIFIED (grep
+    found the filterIntraEdge kernel, not this wrapper) - TBD.
+
+(4) GOAL-RELEVANT PRELIMINARY FINDING. A2's algorithmic surface is fully
+ported except the struct-free wall class (enc: 430 nb, grep-verified absent;
+inp: open regions above). That is consistent with handoff section 12: under
+the struct-free ruling the 100% goal is bounded, and A2's bound is the
+wall-class parks. No unported ALGORITHMIC surface found in A2 so far.
+
+(5) RULING QUESTIONS blocking the ratio reset (each changes covered_now):
+  (a) Plumbing/structural spans (~700+ nb): counted as covered via the
+      dispatch-chain equivalence, or excluded? (Base behavior unknown.)
+  (b) Cross-area placement: reference lines owned by A2 whose ports live in
+      other layers (availability predicates -> l6 pipeline; CS1 precedent
+      booked cfl_c.c work to A2). Charge to the file owner or to the port's
+      layer?
+  (c) Wall-class confirmations: ratify the six enc functions (430 nb) as
+      named parks, or order a wall-breaking wave (handoff section 12 says
+      flag to user).
+  (d) Span-boundary convention: spans-to-next-definition vs slice-cited
+      ranges differ by 0-3 nb per function; fix one for reproducibility.
+  Next pass (pass 2) resolves the three open regions, computes covered_now
+  under the ruled conventions, and presents the reset + W29 charge as one
+  measured act.
+
+(6) STATE: read-only audit; no src/, tools/, coverage_areas.txt, or GATE
+input touched; suite state unchanged from S6 verification (ctest 19/19,
+GATE 885,347 B diff 0).
