@@ -673,6 +673,32 @@ void hbdSmoothVPredict(std::uint16_t* dst, int stride, int bw, int bh, const std
     }
 }
 
+// highbd_smooth_h_predictor (intra_prediction.c:1312-1334), the hbd twin of
+// smoothHPredict above: uint16 pixels, the same smWeightArrays +bw offset,
+// scale = 1 << 8 = 256, log2_scale = 8, divide_round -> (sum + 128) >> 8
+// (:1331), cast to uint16 with no clip. Named deviations: the reference takes
+// bd and drops it ((void)bd at :1313), this port omits the unused parameter;
+// the assert-only sm_weights_sanity_checks (:1320) are dropped, same as the
+// landed 8-bit twin. (A2 S5c.)
+void hbdSmoothHPredict(std::uint16_t* dst, int stride, int bw, int bh, const std::uint16_t* above,
+                       const std::uint16_t* left) {
+    const std::uint16_t rightPred = above[bw - 1];
+    const std::uint8_t* const smWeights = smWeightArrays + bw;
+    const int  log2Scale = 8;
+    const int scale     = (1 << 8);
+    for (int r = 0; r < bh; ++r, dst += stride) {
+        for (int c = 0; c < bw; ++c) {
+            const std::uint16_t pixels[]  = {left[r], rightPred};
+            const std::uint8_t weights[] = {smWeights[c], (std::uint8_t)(scale - smWeights[c])};
+            int thisPred = 0;
+            for (int i = 0; i < 2; ++i) {
+                thisPred += weights[i] * pixels[i];
+            }
+            dst[c] = (std::uint16_t)roundPowerOfTwo(thisPred, log2Scale);
+        }
+    }
+}
+
 namespace {
 
 const int kNeedLeft       = 1 << 1;
@@ -1131,9 +1157,9 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         hbdFilterIntraPredictor(dst, dstStride, aboveRow, leftCol, filterIntraMode, txwpx, txhpx, bd);
         return;
     }
-    // (A2 S5/S6/S7: the directional edge-filter/upsample/hbdDrPredictor path
-    //  (:382-423) and the SMOOTH* svt_aom_pred_high fills (:428-430) land in the
-    //  follow-on slices; PAETH landed here as S3.)
+    // (A2: the SMOOTH* fills landed as S5a/S5b/S5c; PAETH landed as S3; the
+    //  directional edge-filter/upsample/hbdDrPredictor path (:382-423) lands
+    //  in the follow-on slice.)
     // Non-directional prediction (ref :425-430). DC inlined here per the lowbd
     // twin's shape; svt_aom_dc_pred_high[has_left][has_top]
     // (intra_prediction.c:1829-1832): [0][0] dc_128 = base (:1342), [1][0] left
@@ -1196,6 +1222,12 @@ void buildIntraPredictorsHigh(std::uint16_t* dst, int dstStride, int mode, int a
         // (enc_intra_prediction.c:428-430); the hbd twin of the lowbd dispatch
         // above (:906-907).
         hbdSmoothVPredict(dst, dstStride, txwpx, txhpx, aboveRow, leftCol);
+    } else if (mode == SMOOTH_H_PRED) {
+        // SMOOTH_H (A2 S5c): highbd_smooth_h_predictor
+        // (intra_prediction.c:1312-1334) via the non-directional fill
+        // (enc_intra_prediction.c:428-430); the hbd twin of the lowbd dispatch
+        // above (:908-909).
+        hbdSmoothHPredict(dst, dstStride, txwpx, txhpx, aboveRow, leftCol);
     }
 }
 

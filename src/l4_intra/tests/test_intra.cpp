@@ -3361,3 +3361,48 @@ TEST_CASE("hbd smooth v builder weights the vertical trend") {
     }
 }
 
+// A2 (S5c): the highbd SMOOTH_H_PRED fill. Reference: the non-directional
+// path (enc_intra_prediction.c:428-430) -> svt_aom_pred_high[SMOOTH_H_PRED]
+// -> highbd_smooth_h_predictor (intra_prediction.c:1312-1334): two-tap blend
+// of {left[r], rightPred = above[bw-1]} with weights {sm_w[c], 256 - sm_w[c]}
+// where sm_w = sm_weight_arrays + bw (the bs=4 block {255,149,85,64} at
+// indices 4-7), log2_scale = 8 (:1318), result = divide_round(sum, 8) =
+// (sum + 128) >> 8 (:1331), uint16, no clip. The 4x8 subcase rows 0-3
+// necessarily equal the 4x4 case (same bs=4 width block, same first four
+// left values); rows 4-7 pin the bh=8 row loop against left[4..7] = {250,
+// 300, 350, 420}. Hand-verified samples: 4x4 (0,0): 255*50 + 1*400 = 13150
+// -> (13150+128)>>8 = 51; 4x8 (7,3): 64*420 + 192*400 = 103680 ->
+// (103680+128)>>8 = 405.
+TEST_CASE("hbd smooth h builder weights the horizontal trend") {
+    intra::NeighborContext ctx;
+    // (a) 4x4, both neighbours
+    {
+        std::uint16_t dst[16] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[4] = {50, 100, 150, 200};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_H_PRED, 0, 4, 4, 0, above, 4, 0, left, 4, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[16] = {51, 196, 284, 313, 101, 225, 300, 325,
+                                            151, 254, 317, 338, 201, 284, 334, 350};
+        for (int i = 0; i < 16; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+    // (b) 4x8 non-square: rightPred = above[3] = 400, width weights from the
+    // bs=4 block, rows 4-7 new left values.
+    {
+        std::uint16_t dst[32] = {0};
+        const std::uint16_t above[4] = {100, 200, 300, 400};
+        const std::uint16_t left[8] = {50, 100, 150, 200, 250, 300, 350, 420};
+        intra::buildIntraPredictorsHigh(dst, 4, intra::SMOOTH_H_PRED, 0, 4, 8, 0, above, 4, 0, left, 8, 0, ctx, -1,
+                                        false, 10);
+        const std::uint16_t expected[32] = {51, 196, 284, 313, 101, 225, 300, 325,
+                                            151, 254, 317, 338, 201, 284, 334, 350,
+                                            251, 313, 350, 363, 300, 342, 367, 375,
+                                            350, 371, 383, 388, 420, 412, 407, 405};
+        for (int i = 0; i < 32; ++i) {
+            CHECK(dst[i] == expected[i]);
+        }
+    }
+}
+
