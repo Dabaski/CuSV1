@@ -5569,3 +5569,60 @@ ctor-dtor / thread-shell walls now carry that verification.
 (6) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
 d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+------------------------------------------------------------
+A11 reconciliation, per-function audit round 22 (2026-12-09): noise_model.c
+confirmed comprehensively charged (residual there = NM5's ~9 nb only); the
+fft files reconcile approximately; AN17's 83 nb in-scope-unclaimed
+decomposes into the NM3-charged ternary + parked branches. resize.c is
+flagged as the largest residual candidate (~591 nb by estimate, pending
+span-verification). Read-only.
+------------------------------------------------------------
+
+(1) noise_model.c (2,210 nb) CONFIRMED comprehensively charged. The
+cumulative Why names every family: AN16 "the WHOLE noise_model.c:104-397
+block measured at 267 nb" (the solver); AN17 helpers :27-:102 (69 nb,
+getBlockMean/getNoiseVar lowbd) + finder :399-:634 (218) + model :636-
+:1157 (460, incl. extractArRow / addBlockObservations / addNoiseStdObs-
+ervations / arEquationSystemSolve / noiseModelUpdate / saveLatest), "664 nb
+claimed of the 747 in-scope"; A11F grain surface (pointwiseMultiplyC,
+getGrainParameters, the half-cos window tables 664 nb + getHalfCosWindow,
+ditherAndQuantize/applyWindowFunctionToPlane, wienerDenoise2d lowbd); W22
+NM1a-d denoise_and_model family (148) + NM2 ditherAndQuantizeHighbd (1) +
+NM3 extractArRowHighbd + ternary (26) + NM4 wiener highbd dither (11).
+Round-16 confirmed all as production symbols. Residual in noise_model.c =
+NM5's getBlockMean/getNoiseVar highbd arms (~9 nb, round-12, uncharged
+pending the close act).
+
+(2) AN17's 83 nb in-scope-unclaimed DECOMPOSES: the use_highbd ternary
+(:852-:876, 25 nb) - later LANDED + charged by W22 NM3 (26 nb) - plus the
+parked malloc-failure branches (:410-:416, :539-:545, :667-:671, :823-:834)
+and NOISE_MODEL_LOG_SCORE debug blocks (:547-:549, :605-:617), which remain
+parked/unported and belong in the unported bucket, NOT the residual. So
+AN17 contributes no landed-but-uncharged surface to X.
+
+(3) fft files RECONCILE approximately: fft_common.h macro surface charged
+704 nb (AN12) + the 103 nb non-macro residue unported = 807 ~= the file's
+806 nb; fft.c charged 190 nb (AN13) of 212 nb (~22 nb unaccounted, within
+enumerator artifact tolerance).
+
+(4) resize.c FLAGGED as the largest residual candidate (hypothesis for
+round 23, not a finding). By estimate: resize.c charged ~= RS2 273 + A11F
+superres decisions (~250: the named getDenomIdx/codedToSuperresMi/analyze
+HorFreq/qindex-energy thresholds/getSuperresDenomForQindex/calcSuperres
+Params/getFrameUpdateType) + W22 RS3a 74 + RS3b 276 + SR4a 8 + SR4b 48 +
+SR6a 27 ~= 956; landed ~= 1,945 - 398 (absent family 390 + DEBUG 8) =
+1,547; residual ~= 591 nb. The estimate rests on the A11F decisions
+span-split (not yet span-verified) - round 23 must measure the decision
+functions' spans to confirm or collapse this. If it holds, resize.c
+carries over half the 1,037 residual.
+
+(5) METHOD NOTE: the manifests' in-scope/claimed/parked subdivisions are
+the residual's source - a span can be in-scope (measured), partially
+claimed, and partially parked; the parked portion is unported, the claimed
+portion charged, but any landed-but-unclaimed sliver lands in X. The audit
+has reached bounded characterization; full itemization of the 1,037 needs
+per-function landed-side verification (resize.c first).
+
+(6) STATE: read-only audit + this docs entry; no src/, tools/,
+coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
