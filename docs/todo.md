@@ -5286,3 +5286,73 @@ Read-only.
 (6) STATE: read-only audit + this docs entry; no src/, tools/,
   coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
   d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+A11 reconciliation, earlier-closes manifest diff (2026-12-09, round 18):
+the chronological charge history is EXTRACTED AND IT CLOSES EXACTLY; the
+TF1/TF2/wave-9 manifests dissolve most of round-17's candidate pool; the
+unmanifested remainder narrows to the noise_model.c observation/solve
+chains + an honest ~1,250-1,400 nb residual with three registered
+hypotheses. Read-only.
+------------------------------------------------------------
+
+(1) CHRONOLOGY EXTRACTED (oldest-first transition scan of every areas-file
+commit; branch-noise transitions included): the signed deltas SUM EXACTLY
+to the recorded covered 9,504 (+ branch artifacts -190-457-345+345 net
+-647 reconcile the raw sum 10,151). The recorded fraction IS the true sum
+of charge events - no arithmetic mystery in the ledger itself. Key events:
+AN1-AN11 (Nov 1-2, per-slice, 1,002 nb), AN12 +704 (fft1d), AN13 +190
+(fft2d), AN16 (noise solver), AN17 (finder + init/update, +1,122 tree
+delta vs "664 claimed" in its Why - branch-state noise, not re-litigated),
+AN14 +345 (noise_util), bb7542e +427, c19d6c5 +18, b4fca64 +534 (TF1),
+1e1014c +660 (wave-9), 28ab794 +235 (TF2), afeb900 +197 (A11D), fe1a7ee
++2,216 (A11E+A10S), b6bc180 +1,290 (A11F), ee2072b +754 (W22).
+
+(2) ROUND-17 CANDIDATE POOL, DIS SOLVED BY THE MANIFESTS:
+  TF1 (b4fca64, +534, "judge re-measured, exact") names span-by-span:
+  noise_log1p_fp16 :568-586 (18), calculate_decay_factor :589-607 (18),
+  calculate_tf_shift_factor :610-619 (10), expf_tab_fp16 :624-634 (11,
+  transcription caveat STATED), sqrt_array_fp16+sqrt_fast :637-664 (27),
+  expf_tab :666-677 (12, caveat), calculate_squared_errors_sum :697-707
+  (11), the zz planewise pair :738-814 (68), the non-zz planewise pair
+  :930-1087 (142), log1p_tab_fp16 table :339-565 (227, mechanically
+  extracted). Every "tf kernels + planewise bodies" candidate is charged.
+  TF2 (28ab794, +235/~234): the hbd twins :710-720/:832-912/:1105-1267,
+  "resolving the TF1 8-bit-discipline park".
+  The TF1-era PARKED list (subpel searches :1431-2102+, apply_filtering_
+  block_plane_wise :1289-1424, apply_filtering_central) was resolved by
+  A11E (subpel/plane_wise/inter_pred/produce-carriers/pad/save buffers)
+  and A11D (central family, +197 verified faithful in round 17).
+  Wave-9 (+660) decomposes: RS2 hbd resize family 273 nb (judge re-
+  measured) + AM1/AN20 vmaf/preprocessing/firstpass ~386 = 659 ~= 660.
+  A11E-S11a (:2665-2815 tf-strength) + S11b (:2816-3166 produce carrier
+  block loop) cover the produce_pic bodies.
+
+(3) THE NARROWED UNMANIFESTED POOL: noise_model.c's observation/solve
+  chains - ar_equation_system_solve (~171 nb), add_block_observations
+  family, add_noise_std_observations, save_latest (11) - literal tokens
+  absent from the cumulative Why (CAVEAT: prose naming may differ, e.g.
+  AN17's subject says "noise model init/update" in words, not snake_case;
+  the token search is necessary-not-sufficient for absence). Their landing
+  slices + charge status: next round's scoped work (git log -S on the port
+  symbols -> landing commit -> areas-delta check).
+
+(4) THE HONEST RESIDUAL. Forced gap 1,752 nb (round-16 arithmetic:
+  9,504 + ~772 != 12,028). Identified unmanifested pool ~350-500. Residual
+  ~1,250-1,400 UNEXPLAINED, with three registered hypotheses (no guessing):
+  (a) PARTIAL-coverage spans counted as fully landed in the round-16
+      enumeration - e.g. initTemporalFilteringPrelude is a shallow prelude
+      of the full init_temporal_filtering (A11E-S10 cited ":3937-4104
+      spans"); if charges/parts diverge from port scope, true-unported
+      exceeds 772 and the gap shrinks correspondingly;
+  (b) shallow-carrier ports (TfCtx/TfPcs/SuperresPcsCarrier forms) may
+      not merit full reference-span charges in places the enumeration
+      counted them as landed;
+  (c) manifests name more than literal tokens show (prose naming).
+  Distinguishing them requires the (3) landing-slice work + a partial-
+  coverage audit of the shallow-carrier family. Registered as the
+  reconciliation pass's remaining scoped items.
+
+(5) STATE: read-only audit + this docs entry; no src/, tools/,
+  coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
+  d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
