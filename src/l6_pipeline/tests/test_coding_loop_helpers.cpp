@@ -24,6 +24,21 @@ namespace amvp = motion::amvp;
 // ---------------------------------------------------------------------------
 namespace {
 
+// Test-side transcription of common_utils.h:100-113 (av1_get_adjusted_tx_size),
+// independent of the port. HIT4 [C] fix: the code under test (av1GetMaxUvTxsize,
+// coding_loop_helpers.cpp:547) calls the ported av1GetAdjustedTxSize, so the
+// expected side must not re-call it - transcribe the reference mapping instead.
+entropy::TxSize oracleAdjustedTxSize(entropy::TxSize tx) {
+    switch (tx) {
+    case entropy::TX_64X64:
+    case entropy::TX_64X32:
+    case entropy::TX_32X64: return entropy::TX_32X32;
+    case entropy::TX_64X16: return entropy::TX_32X16;
+    case entropy::TX_16X64: return entropy::TX_16X32;
+    default: return tx;
+    }
+}
+
 struct NaBuffers {
     std::vector<std::uint8_t> left;
     std::vector<std::uint8_t> top;
@@ -425,7 +440,7 @@ TEST_CASE("l6 cl av1GetMaxUvTxsize folds the uv plane size to the tx size") {
                     break;
                 }
             }
-            want = cl::av1GetAdjustedTxSize(t);
+            want = oracleAdjustedTxSize(t);
         }
         CHECK(cl::av1GetMaxUvTxsize(bsize, 1, 1) == want);
     }
