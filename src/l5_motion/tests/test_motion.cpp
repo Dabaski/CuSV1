@@ -384,6 +384,15 @@ TEST_CASE("getBlockHashValue 8x8 folds through two CRC levels") {
     CHECK(h2 == c2);
 }
 
+// HIT3 [C] fix: test-side transcription of hash_motion.c:78-82
+// get_identity_hash_value - the four bytes packed as-is into 32 bits.
+// Independent of the ported getIdentityHashValue that the code under test
+// (generateBlock2x2HashValue, hash_motion.cpp:168) calls.
+static std::uint32_t oracleGetIdentityHashValue(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d) {
+    return (static_cast<std::uint32_t>(a) << 24) + (static_cast<std::uint32_t>(b) << 16)
+         + (static_cast<std::uint32_t>(c) << 8) + static_cast<std::uint32_t>(d);
+}
+
 // HM7: svt_av1_generate_block_2x2_hash_value (hash_motion.c:153-216)
 // de-walled to plain params (named deviation: buf/stride/width/height in
 // place of Yv12BufferConfig). pos advances x_end times per row then
@@ -396,7 +405,7 @@ TEST_CASE("generateBlock2x2HashValue identity layout at 8x8") {
     for (int y = 0; y < 7; ++y) {
         for (int x = 0; x < 7; ++x) {
             const std::uint8_t* blk = pic + y * 8 + x;
-            const std::uint32_t want = motion::getIdentityHashValue(
+            const std::uint32_t want = oracleGetIdentityHashValue(
                 blk[0], blk[1], blk[8], blk[9]);
             CHECK(hash[y * 8 + x] == want);
         }
