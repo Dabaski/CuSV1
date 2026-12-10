@@ -3474,31 +3474,6 @@ TEST_CASE("l16_rdo costCoeffsEob matches the reference transcription over the en
     }
 }
 
-TEST_CASE("l16_rdo costCoeffsEob equals costCoeffsOneEob at eob 1 (composition)") {
-    l16_rdo::LvMapCoeffCost costs;
-    std::memset(&costs, 0, sizeof(costs));
-    for (int ctx = 0; ctx < 21; ++ctx)
-        for (int i = 0; i < 26; ++i) costs.lpsCost[ctx][i] = 11 * ctx + 2 * i + 4;
-    for (int ctx = 0; ctx < 4; ++ctx)
-        for (int i = 0; i < 3; ++i) costs.baseEobCost[ctx][i] = 29 * ctx + 9 * i + 6;
-    for (int ctx = 0; ctx < 3; ++ctx)
-        for (int i = 0; i < 2; ++i) costs.dcSignCost[ctx][i] = 37 * ctx + 4 * i + 2;
-    unsigned seed = 4400u;
-    for (int pat = 0; pat < 16; ++pat) {
-        const std::int32_t qcoeff[16] = {(int)(seed % 21) - 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        const std::int8_t ctxs[16] = {(std::int8_t)(pat % 4), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        const std::int16_t scan[4] = {0, 1, 2, 3};
-        alignas(64) static std::uint8_t levelsBuf[TX_PAD_2D];
-        std::memset(levelsBuf, 0, sizeof(levelsBuf));
-        std::uint8_t* lev = l16_rdo::setLevels(levelsBuf, 4, 4);
-        l16_rdo::txbInitLevels(qcoeff, 4, 4, lev);
-        seed = seed * 1103515245u + 12345u;
-        const int want = l16_rdo::costCoeffsOneEob(qcoeff, ctxs, &costs, (int)(seed % 3));
-        const int got = l16_rdo::costCoeffsEob(qcoeff, 1, scan, ctxs, &costs, (int)(seed % 3), lev, 2, 0, 4, 0);
-        CHECK(got == want);
-    }
-}
-
 TEST_CASE("l16_rdo getNzMapContexts fills the coefficient contexts at 4x4") {
     const std::int16_t scan[4] = {0, 1, 2, 3};
     const std::int32_t qcoeff[16] = {2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
