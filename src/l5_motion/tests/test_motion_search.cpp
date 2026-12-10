@@ -74,6 +74,13 @@ struct CostTables {
 
 }  // namespace
 
+// Forward declarations: the OBMC error-cost oracles are defined below (next to
+// oracleObmcDriver). Declaring them here lets the setupObmcCenterError /
+// getObmcMvpredVar cases compute independent expected values instead of
+// calling the port under test - the filler-audit [C] circular-oracle fix.
+int oracleMvErrLight(const Mv& mv, const Mv& ref);
+int oracleMvErrCost(const Mv& mv, const Mv& ref, const CostTables& t, const int* const comp[2], int errorPerBit);
+
 TEST_CASE("getMvJoint matches the reference joint split over the MV range") {
     // rd_cost.c:47-54: y == 0 splits ZERO / HNZVZ on x; y != 0 splits
     // HZVNZ / HNZVNZ on x. Exhaustive over a representative band including
@@ -1801,7 +1808,7 @@ TEST_CASE("setupObmcCenterError pins the ovf flow, the pre-cost distortion and b
         g_ovCalls = 0;
         std::uint32_t sse1 = 0;
         int distortion = 0;
-        const std::uint32_t expected = 12345u + (std::uint32_t)motion::mvErrCostLight(&bestmv, &refMv);
+        const std::uint32_t expected = 12345u + (std::uint32_t)oracleMvErrLight(bestmv, refMv);
         const std::uint32_t ret = motion::setupObmcCenterError(mask.data(), &bestmv, &refMv, 61, &ovTrampoline,
                                                                wsrc.data(), y.data(), 160, 7, t.joint, mvcost, &sse1, 1,
                                                                &distortion);
@@ -1826,7 +1833,7 @@ TEST_CASE("setupObmcCenterError pins the ovf flow, the pre-cost distortion and b
         // epb 6100 (not the fixture's 61): the >>14 rounding would otherwise
         // swallow a wrong-table mutant's cost diff, leaving the mvjcost
         // pass-through unprobeable.
-        const std::uint32_t expected = 12345u + (std::uint32_t)motion::mvErrCost(&bestmv, &refMv, t.joint, mvcost, 6100);
+        const std::uint32_t expected = 12345u + (std::uint32_t)oracleMvErrCost(bestmv, refMv, t, mvcost, 6100);
         const std::uint32_t ret = motion::setupObmcCenterError(mask.data(), &bestmv, &refMv, 6100, &ovTrampoline,
                                                                wsrc.data(), y.data(), 160, 3, t.joint, mvcost, &sse1, 0,
                                                                &distortion);
@@ -1882,7 +1889,7 @@ TEST_CASE("getObmcMvpredVar pins the *8-scaled cost, the flat ref plane, the ovf
         x.nmvVecCost = t.joint;
         x.mvCostStack = comp;
         x.errorperbit = 61;
-        const int expected = 12345 + motion::mvErrCostLight(&mv8, &centerMv);
+        const int expected = 12345 + oracleMvErrLight(mv8, centerMv);
         const int ret = motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 1,
                                                  ref.data(), 160);
         CHECK(ret == expected);
@@ -1904,7 +1911,7 @@ TEST_CASE("getObmcMvpredVar pins the *8-scaled cost, the flat ref plane, the ovf
         x.nmvVecCost = t.joint;
         x.mvCostStack = comp;
         x.errorperbit = 6100;
-        const int expected = 12345 + motion::mvErrCost(&mv8, &centerMv, t.joint, comp, 6100);
+        const int expected = 12345 + oracleMvErrCost(mv8, centerMv, t, comp, 6100);
         const int ret = motion::getObmcMvpredVar(x, wsrc.data(), mask.data(), &bestMv, &centerMv, &ovTrampoline, 1,
                                                  ref.data(), 160);
         CHECK(ret == expected);
