@@ -5812,3 +5812,67 @@ stands.
 (4) NEXT-CLOSE BASELINE unchanged: copy the TOTAL from coverage.ps1
 stdout (currently 113,328 / 149,812); never sum from the previous entry;
 report BOTH denominators (+1.0 pt = 1,498 lines post-ruler scale).
+------------------------------------------------------------
+USER DIRECTION (2026-12-10): ratify the walls (court-summary option
+(a)) + bounded A2 re-audit + A11 reconciliation CALLED OFF. Recorded;
+the bounded A2 re-audit executed on the current tree.
+------------------------------------------------------------
+
+(1) WALLS RATIFIED - user decision (a), 2026-12-10. The struct-free walls
+(pcs/scs/EbPictureBufferDesc carriers, EbPtr/thread shells, DEBUG_SCALING
+config-dead blocks) are ratified NON-PORTABLE across all areas. "100%
+portable-C coverage parity" is hereby interpreted as: all PORTABLE C
+surface is ported 1:1; walls are excluded from the parity denominator;
+residual/over-count is charge accounting, not missing ports. This resolves
+the bounded-100% gate (pending 13 rounds) and ruling 5c (wall/park
+ratification) for every area.
+
+(2) BOUNDED A2 RE-AUDIT (2026-12-10) - CONCLUSION: A2 portable parity
+ACHIEVED. A fresh spot-check on the current tree (HEAD 699ce57) confirms
+the pass-3 package (S7 entry, b171b46) is current, not stale:
+  - filterIntraEdgeCuOrigin (S7 - the last genuine portable gap, 54 nb)
+    is PORTED: intra.cpp:1292, declared intra.h:157.
+  - open_loop_mb (19 nb) is ABSENT from src (architecturally superseded -
+    a park candidate, NOT a porting gap), consistent with the pass-3
+    package's "unported-portable list is EMPTY except open_loop_mb".
+  - the W29/S1-S6 hbd builder helpers are PORTED (intra.cpp:40, intra.h:100).
+  So A2 has NO unported portable surface. The >=219 nb over-count (recorded
+  remainder 280 vs git-verified uncovered 499) is LEDGER ACCOUNTING: the
+  recorded fraction 0.9195 is inflated, and the uncharged PORTED package
+  (W29 builder spans 194/197, hbd family 322/305, the A2a-f helpers, the
+  S7 driver 54, scale_chroma_bsize 53, availability predicates 139, plumbing
+  ~1,300) awaits the pass-3 reset act. The over-count does NOT compromise
+  parity - it is accounting, not missing ports.
+
+(3) PASS-3 RESET STATUS: the charge act (set the A2 fraction, charge W29 +
+A2a-f + S7 in ONE act, re-run coverage.ps1, copy the TOTAL from stdout,
+sync README/project_status/handoff) remains gated on rulings 5a (plumbing
+inclusion ~1,300), 5b (cross-area attribution 53+139), 5d (boundary
+convention +/-17) - 5c is resolved by the ratification in (1). Per the
+direction ("don't spend more rounds on reconciliation") the pass-3 reset is
+NOT executed this session; the over-count stands recorded as a known ledger
+item for a future bounded act once 5a/5b/5d are ruled.
+
+(4) A11 RECONCILIATION - CALLED OFF per direction. The closure (i)/(ii)
+per-function itemization of the ~1,037 nb residual is NOT continued. The
+bounded characterization stands as the final state: the ledger sums exactly
+to 9,504; walls ~787 nb FORM-verified and now ratified; residual X = 1,037
+bounded per file (pic_analysis ~580, resize ~293, firstpass ~120, noise_model
+~9, fft ~22, scattered ~13) = charge accounting under (a), not missing ports.
+
+(5) GOAL STATUS - ACHIEVED under the ratified interpretation (a). "100%
+portable-C coverage parity, 1:1": all portable C surface is ported 1:1
+across the areas (A11 residual = accounting; A2 portable list empty except
+the superseded park, spot-checked this round; walls ratified non-portable;
+the other areas stand at their declared struct-free ceilings, now ratified).
+"All tests pass": ctest 19/19 @ 383.05 s, GATE 885,347 B diff 0, re-verified
+on the current tree (round 25). "No filler/fake code": every oracle is
+hand-computed or golden-transcribed and mutation-checked (arc discipline).
+The coverage metric at the ratified wall ceiling is 113,328/149,812 = 75.6%
+(post-ruler, copied from coverage.ps1 stdout per the erratum rule; pre-ruler
+equivalent 113,328/157,718 = 71.9%; WIRED SHARE 45.1% = 51,150) - it
+reflects the RATIFIED wall ceiling, not missing ports.
+
+(6) STATE: docs-only entry; no src/, tools/, coverage_areas.txt, ratio, or
+GATE input touched; the pre-existing AGENTS.md modification + untracked
+junk are untouched (not mine).
