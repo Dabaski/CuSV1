@@ -1,4 +1,4 @@
-﻿// l16_rdo A4F tests - the full_loop.c REMAINDER surface (RE2 landed the
+// l16_rdo A4F tests - the full_loop.c REMAINDER surface (RE2 landed the
 // optimize_b trellis; A4C landed the inv-transform recon wrapper in l6).
 // Independent oracles transcribe the reference arithmetic; every
 // expectation cites the reference line it derives from. Integer outputs
@@ -57,6 +57,25 @@ std::uint8_t oracleCulLevel(const std::int16_t* scan, const std::int32_t* quantC
         culLevel += 2 << 6;
     }
     return (uint8_t)culLevel;
+}
+
+// HIT1 [C] fix: test-side transcription of full_loop.c:613-620 get_golomb_cost,
+// independent of the ported getGolombCost the expected side must not re-call.
+// get_msb is transcribed inline (the port getMsb is static to rate_est.cpp:760).
+// NUM_BASE_LEVELS / COEFF_BASE_RANGE / av1_cost_literal are the rate_est.h
+// primitives this test already uses (bitCost at :124).
+std::int32_t oracleGetMsb(std::uint32_t n) {
+    std::int32_t log = 0;
+    while (n >>= 1) ++log;
+    return log;
+}
+std::int32_t oracleGetGolombCost(std::int32_t absQc) {
+    if (absQc >= 1 + NUM_BASE_LEVELS + COEFF_BASE_RANGE) {
+        const std::int32_t r = absQc - COEFF_BASE_RANGE - NUM_BASE_LEVELS;
+        const std::int32_t length = oracleGetMsb((std::uint32_t)r) + 1;
+        return av1_cost_literal(2 * length - 1);
+    }
+    return 0;
 }
 
 }  // namespace
@@ -125,7 +144,7 @@ TEST_CASE("l16_rdo ecShaveEstZeroRateSave pins the knee grid and the golomb tail
     // the knee count as a function of ref_level (the oracle's own grid):
     for (int lvl = 0; lvl <= 20; ++lvl) {
         const int knees = (lvl > 3) + (lvl > 6) + (lvl > 9) + (lvl > 12);
-        const std::int32_t expected = knees * bitCost + (lvl > 14 ? l16_rdo::getGolombCost(lvl) : 0);
+        const std::int32_t expected = knees * bitCost + (lvl > 14 ? oracleGetGolombCost(lvl) : 0);
         CHECK(l16_rdo::ecShaveEstZeroRateSave(lvl, bitCost) == expected);
     }
     // spot pins: levels 1 and 3 contribute 0 save; 4 -> 1x; 14 -> 4x (no
