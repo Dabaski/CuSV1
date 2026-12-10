@@ -22,6 +22,25 @@ namespace {
 constexpr int kSliceI = 1;  // I_SLICE
 constexpr int kSliceB = 0;  // B_SLICE
 
+// Test-side transcription of rc_process.c:641-664 svt_av1_calculate_boost_bits
+// (manual-audit [C] fix): independent of the ported calculateBoostBits that
+// crfAssignMaxRate calls internally - the expected side must not re-call it.
+static int oracleCalculateBoostBits(int frameCount, int boost, std::int64_t totalGroupBits) {
+    if (!boost || (totalGroupBits <= 0)) {
+        return 0;
+    }
+    if (frameCount <= 0) {
+        return (int)std::min(totalGroupBits, (std::int64_t)INT_MAX);
+    }
+    int allocationChunks = (frameCount * 100) + boost;
+    if (boost > 1023) {
+        const int divisor = boost >> 10;
+        boost /= divisor;
+        allocationChunks /= divisor;
+    }
+    return std::max((int)(((std::int64_t)boost * totalGroupBits) / allocationChunks), 0);
+}
+
 }  // namespace
 
 TEST_CASE("crf_assign_max_rate sizes the I-frame from the window bits") {
@@ -51,7 +70,7 @@ TEST_CASE("crf_assign_max_rate sizes the I-frame from the window bits") {
     // kf_interval = min(8, 52) = 8; max_frame_size = calculate_boost_bits
     // (8, 400, 2133); the kf_low_thr (400 + (5000-400)/3 = 1933) gate
     // fails -> no 14/10. target = 8/10 of the max.
-    const int maxFrame = (int)std::min<std::int64_t>(rc::calculateBoostBits(8, 400, 2133), (1LL << 31) - 1);
+    const int maxFrame = (int)std::min<std::int64_t>(oracleCalculateBoostBits(8, 400, 2133), (1LL << 31) - 1);
     CHECK(pcs.maxFrameSize == maxFrame);
     CHECK(pcs.thisFrameTarget == maxFrame * 8 / 10);
     // The adjustment: available ratio 100 <= 70? NO (100 > 70) -> 0.
@@ -67,7 +86,7 @@ TEST_CASE("crf_assign_max_rate sizes the I-frame from the window bits") {
         rc::CodedFramesQueueCarrier q2{};
         q2.frameTotalBitActual = slots.data();
         rc::crfAssignMaxRate(rcCtl2, pcs2, q2, 8000, 30.0, 0, 51, 30, 63, 1, 100.0);
-        const std::int64_t bumped = (std::int64_t)rc::calculateBoostBits(8, 3000, 2133) * 14 / 10;
+        const std::int64_t bumped = (std::int64_t)oracleCalculateBoostBits(8, 3000, 2133) * 14 / 10;
         const int expect = (int)std::max<std::int64_t>(std::min<std::int64_t>(bumped, (std::int64_t)(0xFFFFFFFFull >> 1)), 1);
         CHECK(pcs2.maxFrameSize == expect);
     }
