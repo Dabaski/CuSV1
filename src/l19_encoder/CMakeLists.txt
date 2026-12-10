@@ -1,0 +1,14 @@
+# l19_encoder - the wiring seam above every layer (Option 1/B, ratified 2026-12-10).
+# The minimal encoder top level that composes l6_pipeline's coding-loop walls with the
+# l17_inter / l3 / l12 backends. Downward-only: it uses l6 + l17, never the reverse -
+# the single place that binds them (l6 and l17 stay disjoint, as the layering intends).
+# Hosts the three wall-backends + the assemble-and-emit path (the M1 spine).
+add_library(av1_encoder STATIC inter_prediction_adapter.cpp)
+target_include_directories(av1_encoder PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(av1_encoder PUBLIC av1_pipeline av1_inter av1_convolve)
+
+add_executable(av1_l19_encoder_tests tests/test_harness.cpp tests/test_inter_predict_adapter.cpp)
+target_include_directories(av1_l19_encoder_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
+target_compile_definitions(av1_l19_encoder_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
+target_link_libraries(av1_l19_encoder_tests PRIVATE av1_encoder)
+av1_cuda_test(l19_encoder av1_l19_encoder_tests)
