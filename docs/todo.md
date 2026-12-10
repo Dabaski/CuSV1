@@ -5763,3 +5763,52 @@ re-verification.
 (9) STATE: read-only audit + this docs entry; no src/, tools/,
 coverage_areas.txt, ratio, or GATE input touched; suite unchanged from
 d419801 verification (ctest 19/19 @ 385.26 s, GATE 885,347 B diff 0).
+
+------------------------------------------------------------
+Post-W29-landing doc sync + independent HEAD verification (2026-12-09): at 699ce57 the totals are UNCHANGED - coverage.ps1 prints TOTAL 113,328/149,812 = 75.6%, WIRED SHARE 45.1% (51,150), INDEPENDENCE 19/114; the areas file is byte-identical since the W27 close (95,059 B sha256:3DC2299402BB85BF) because W29 is LANDED-BUT-UNCHARGED (blocked on the d92c2ee ruling) and the NM5 increment was not folded into any row. Fresh instruments at HEAD: build exit 0; GATE rebuilt + re-run diff 0 (885,347 B / 427 lines); the full-suite re-run was ABORTED BY OPERATOR, so the suite state is cited from the records (d419801, the last code commit: ctest 19/19 @ 385.26 s; S7 b171b46: 19/19 @ 383.99 s, l4 150/150 / 699; every commit after d419801 is docs-only per its own STATE lines). Docs-only: no src/, no tools/, no coverage_areas.txt rows, no gate inputs.
+------------------------------------------------------------
+
+(1) STATE ORIENTATION (git/record-verified 2026-12-09):
+  - W29/A2: ALL SEVEN SLICES LANDED (S1 f0fd303, S2 1e856bb + the
+    concurrent-edit mutant fix fe79423, S3 1b32126, S4 b8662d1, S5a-c
+    80378c8/c68be9b/48a71a3, S6 fad8f59 - the reference region
+    enc_intra_prediction.c:227-431 fully ported; S7 b171b46
+    svt_aom_filter_intra_edge, registered in 883af42 as the last
+    unported portable function in A2). The WAVE CLOSE is BLOCKED on the
+    measured ledger inconsistency registered in d92c2ee (recorded A2
+    covered 3,198 not reproducible from src/: max truthful base 2,979
+    after the 499 nb first-landed post-base; excess >= 219 forced);
+    option (a) court-ordered A2 re-audit is the author's RECOMMENDATION;
+    (b) capped-280 and (c) charge-499 were rejected on the record. ~196
+    nb of plumbing measured but NOT charged.
+  - A11: NM5 landed (d419801, retiring the registered 8-bit-discipline
+    park; register 156fe8e / aef0708); the reconciliation ran through
+    ROUND 24 (court summary 699ce57): the ledger sums exactly to 9,504,
+    walls ~787 nb FORM-verified, residual X ~1,037 bounded per file
+    (largest pocket pic_analysis_process.c ~580 est.), five
+    self-corrections registered, no filler. No areas-row movement.
+  - Totals therefore UNCHANGED since the W27 close: covered 113,328 /
+    denominator 149,812 = 75.6% (pre-ruler equivalent 113,328/157,718 =
+    71.9%). ZERO areas-file commits exist since the W27 close state
+    (git log a64d728..HEAD -- tools/coverage_areas.txt is empty; the sha
+    is identical across two independent syncs).
+(2) THREE PENDING USER GATES (blocking any ratio action - surfaced here
+so they are not lost in the round-24 prose):
+  (i) the W29/A2 charge ruling (re-audit per d92c2ee option (a) vs the
+      rejected alternatives);
+  (ii) rulings 5a-5d for the A2 pass-3 ratio reset (883af42: "still gate
+      the reset; nothing charged here"; round-24 note: 5b now needs a
+      GLOBAL cross-area answer);
+  (iii) the A11 bounded-100% direction: ratify the walls / wall-breaking
+      wave / redefine (round-24 court summary).
+  Until these land, NO wave should move an areas fraction.
+(3) INCIDENT NOTE (history preserved, fixed forward): S2's original
+commit (1e856bb) captured a base+1 mutant under concurrent intra.cpp
+edits; the follow-up fix (fe79423) restored base 512 at bd=10 and its
+message names why the S2 ctest passed anyway. Second incident of the
+concurrent-shared-file class after the HM1 worktree race - the lesson
+(mutate-verify carefully when another writer touched the file recently)
+stands.
+(4) NEXT-CLOSE BASELINE unchanged: copy the TOTAL from coverage.ps1
+stdout (currently 113,328 / 149,812); never sum from the previous entry;
+report BOTH denominators (+1.0 pt = 1,498 lines post-ruler scale).

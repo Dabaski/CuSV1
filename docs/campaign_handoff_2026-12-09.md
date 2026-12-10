@@ -9,6 +9,48 @@ This handoff captures the full campaign state at the pause and every remaining w
 item, so the next agent can resume without this conversation's context.
 
 ------------------------------------------------------------------------
+## STATUS UPDATE 3 - later on 2026-12-09 (supersedes UPDATE 2 where they
+## conflict; UPDATE 2 is kept as the mid-day record. Measured
+## independently at master 699ce57.)
+------------------------------------------------------------------------
+
+- W29/A2: ALL SEVEN SLICES LANDED (S1-S6 complete the reference region
+  enc_intra_prediction.c:227-431; S7 b171b46 lands
+  svt_aom_filter_intra_edge - per its register 883af42, the last
+  unported portable A2 function). The WAVE CLOSE IS BLOCKED on the
+  measured ledger inconsistency (d92c2ee): the recorded A2 covered 3,198
+  is not reproducible from src/ (max truthful base 2,979 after the 499
+  nb first-landed post-base; excess >= 219 forced); option (a)
+  court-ordered A2 re-audit is RECOMMENDED, (b) capped-280 and (c)
+  charge-499 rejected on the record. W29 = LANDED-BUT-UNCHARGED pending
+  the ruling. S2 needed a forward fix (fe79423: the original commit
+  captured a base+1 mutant under concurrent intra.cpp edits).
+- A11: NM5 landed (d419801) and the reconciliation ran through round 24
+  (court summary 699ce57): the ledger sums exactly to 9,504, walls ~787
+  nb FORM-verified, residual X ~1,037 bounded per file (largest pocket
+  pic_analysis_process.c ~580 est.), five self-corrections registered,
+  no filler. No areas-row movement.
+- Coverage UNCHANGED since UPDATE 2: fresh coverage.ps1 at 699ce57
+  prints TOTAL 113,328/149,812 = 75.6% (pre-ruler equivalent 71.9%),
+  WIRED 45.1% (51,150), INDEPENDENCE 19/114; the areas file is
+  byte-identical (95,059 B sha256:3DC2299402BB85BF...) - ZERO
+  areas-file commits since the W27 close. Fresh instruments: build exit
+  0; GATE rebuilt + re-run diff 0 (885,347 B / 427 lines). The
+  full-suite re-run was aborted by the operator; the suite state is
+  cited from the records (last code commit d419801: ctest 19/19 @
+  385.26 s; S7 record 19/19 @ 383.99 s; every commit after d419801 is
+  docs-only per its own STATE lines).
+- THREE PENDING USER GATES block any ratio action: (i) the W29/A2
+  charge ruling; (ii) rulings 5a-5d for the A2 pass-3 reset (5b needs a
+  global cross-area answer); (iii) the A11 bounded-100% direction
+  (ratify walls / wall-breaking wave / redefine). Details: d92c2ee,
+  883af42, 699ce57 + the docs/todo.md register entries. Until they land,
+  NO wave moves an areas fraction.
+- Next-close baseline unchanged: covered 113,328, denominator 149,812;
+  COPY the TOTAL from the tool's stdout at the close; report BOTH
+  denominators (+1.0 pt = 1,498 lines post-ruler).
+
+------------------------------------------------------------------------
 ## STATUS UPDATE 2 - later on 2026-12-09 (supersedes UPDATE 1 and the pause
 ## snapshot wherever they conflict; UPDATE 1 is kept as the mid-day record.
 ## Measured independently at master f0fd303.)
