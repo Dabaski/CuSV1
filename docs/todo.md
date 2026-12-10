@@ -5876,3 +5876,49 @@ reflects the RATIFIED wall ceiling, not missing ports.
 (6) STATE: docs-only entry; no src/, tools/, coverage_areas.txt, ratio, or
 GATE input touched; the pre-existing AGENTS.md modification + untracked
 junk are untouched (not mine).
+
+------------------------------------------------------------
+Independent verification of the USER DIRECTION entry (b2a3602) + doc sync (2026-12-10): every factual claim re-checked against tree/git BEFORE syncing - all CONFIRMED except one citation nuance and one flagged estimate discrepancy (both named below). Handoff gained STATUS UPDATE 4; project_status campaign sentence + milestones refreshed. Docs-only: no src/, no tools/, no coverage_areas.txt rows, no gate inputs. This commit also publishes b2a3602 (previously local-only).
+------------------------------------------------------------
+
+(1) VERIFICATION (independent re-runs/re-reads, 2026-12-10):
+  - git shape: b2a3602 docs-only (todo.md +65/-1), linear on 6d5ad46;
+    origin/master was still 6d5ad46 at verification - the ratification sat
+    UNPUSHED until this sync. Reflog shows the disclosed precision
+    correction as a local amend (9322002 -> b2a3602) on the UNPUBLISHED
+    commit: no shared-history rewrite; the "~72% hand-typed -> 75.6%/
+    71.9% copied-from-stdout" fix is the erratum rule working as designed.
+  - grep: filterIntraEdgeCuOrigin PRESENT at intra.cpp:1292 + declared
+    intra.h:157 + exercised from test_intra.cpp:3706+ (the entry's
+    citations exact). open_loop_mb: ZERO hits across src/ - negative
+    existence grep-verified per the citation rule.
+  - Citation nuance (not an error): the entry's "hbd builder helpers
+    (intra.cpp:40, intra.h:100)" anchors are FAMILY MEMBERS - intra.cpp:40
+    is the edgeFilterStrength definition, intra.h:100 the
+    hbdFilterIntraEdgeCorner declaration; buildIntraPredictorsHigh itself
+    is at intra.cpp:1008 / intra.h:117 (grep-verified). Both anchor sets
+    real; recorded so readers know which is which.
+  - tools/coverage_areas.txt last touched by 138ddbd (W27 close) - the
+    pass-3 reset genuinely NOT executed, consistent with entry (3).
+  - Numbers agree with this session's independent runs at 699ce57 (build
+    exit 0; GATE rebuilt diff 0 at 885,347 B / 427; coverage.ps1 TOTAL
+    113,328/149,812 = 75.6%, WIRED 45.1% = 51,150, INDEPENDENCE 19/114)
+    and the recorded lineage (d419801 19/19 @ 385.26 s; b171b46 19/19 @
+    383.99 s). cite_check with the direction entry included: 830
+    citations, 821 resolved, 0 out-of-range, 9 unresolved (known
+    external-decoder class).
+(2) FLAGGED, NOT RESOLVED (per the no-more-rounds direction): the plumbing
+estimate exists twice with different values - ~196 nb in d92c2ee (table
+defs 2 + macro family 131 + init dc 12 + init predictors 51-window) vs
+~1,300 nb in b2a3602's pass-3 package. Plausible mechanism: scope growth
+(S2-S7 landings added impl-side tables/macros after d92c2ee measured),
+but the record does not state it. Ruling 5a should settle the estimate
+INSIDE the bounded pass-3 act (one itemization there), not via a separate
+round.
+(3) DOCS SYNCED: handoff STATUS UPDATE 4 (gates dispositioned; parity
+definition; the scoped-audit caveat travels with the parity claim; next
+act = the single bounded pass-3 reset once 5a/5b/5d ruled);
+project_status campaign sentence + milestone records refreshed. README
+untouched (numbers identical, same date). Baseline for any future act
+unchanged: copy the TOTAL from coverage.ps1 stdout; report BOTH
+denominators.

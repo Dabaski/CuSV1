@@ -9,6 +9,58 @@ This handoff captures the full campaign state at the pause and every remaining w
 item, so the next agent can resume without this conversation's context.
 
 ------------------------------------------------------------------------
+## STATUS UPDATE 4 - 2026-12-10 (supersedes UPDATE 3 where they conflict;
+## UPDATE 3 is kept as the record. The ratified direction is registered in
+## docs/todo.md under "USER DIRECTION (2026-12-10)", commit b2a3602, and
+## was independently verified before this sync.)
+------------------------------------------------------------------------
+
+- THE THREE UPDATE-3 GATES ARE DISPOSITIONED. Gate (iii) the bounded-100%
+  direction: RESOLVED - user decision (a) RATIFY THE WALLS: the struct-free
+  walls (pcs/scs/EbPictureBufferDesc carriers, EbPtr/thread shells,
+  config-dead DEBUG_SCALING blocks) are NON-PORTABLE across all areas, and
+  "100% portable-C coverage parity" is DEFINED as: all portable C surface
+  ported 1:1; walls excluded from the parity denominator; residual/
+  over-count treated as charge accounting, not missing ports. The A11
+  reconciliation is CALLED OFF at its bounded characterization (ledger
+  sums exactly to 9,504; walls ~787 nb FORM-verified; residual X ~1,037
+  bounded per file = accounting).
+- Gates (i)/(ii) PARTIALLY resolved: ruling 5c (wall/park ratification) is
+  covered by (a). The bounded A2 re-audit CONCLUDED: A2 portable parity
+  ACHIEVED - spot-checked and independently re-verified 2026-12-10
+  (filterIntraEdgeCuOrigin ported, intra.cpp:1292 / intra.h:157;
+  open_loop_mb ABSENT from src/ = architecturally superseded park, not a
+  porting gap; the builder family present). The >= 219 nb A2 over-count is
+  LEDGER ACCOUNTING (recorded 0.9195 inflated; the uncharged PORTED
+  package awaits pass 3) - parity not compromised. The PASS-3 RATIO RESET
+  (set the A2 fraction from primary records, truthful base <= 2,979 ->
+  <= 0.8565 pre-charge, and charge the W29 + A2a-f + S7 + plumbing
+  package in ONE bounded act) remains DEFERRED, gated on: 5a plumbing
+  inclusion - NOTE the two register entries carry DIFFERENT estimates
+  (~196 nb @ d92c2ee vs ~1,300 nb @ b2a3602; resolve INSIDE the act, no
+  separate round); 5b cross-area attribution (53+139; standing
+  recommendation: allow cross-file charging but REQUIRE registration in
+  the area rationale + register); 5d boundary convention (+/-17; adopt
+  the existing convention: nb = non-blank lines of the cited span,
+  comments-on-covered-code stay covered).
+- GOAL STATUS under the ratified interpretation: ACHIEVED (tests pass +
+  no filler + parity-under-(a)). THE CAVEAT TRAVELS: the W26/W27
+  integration audits were SCOPED passes (function/signature-level over the
+  largest remainders; small files carried on prior recorded parks) - the
+  parity claim inherits those scopes; no full span-level re-audit of every
+  area was performed, by design.
+- Coverage/baseline UNCHANGED (areas file frozen since the W27 close until
+  the pass-3 act): 113,328/149,812 = 75.6% post-ruler (pre-ruler
+  equivalent 113,328/157,718 = 71.9%), WIRED SHARE 45.1% (51,150),
+  INDEPENDENCE 19/114. Instruments verified at the direction entry: build
+  exit 0; GATE diff 0 (885,347 B / 427 lines); ctest 19/19 @ 383.05 s
+  (round-25 record); cite audit 830 citations / 0 out-of-range.
+- NEXT ACT (single, bounded; needs 5a/5b/5d ruled first): the A2 pass-3
+  reset above. Nothing else is queued - this IS the campaign's Phase-1
+  remainder. Convention reminder: the close copies the TOTAL from
+  coverage.ps1 stdout and reports BOTH denominators.
+
+------------------------------------------------------------------------
 ## STATUS UPDATE 3 - later on 2026-12-09 (supersedes UPDATE 2 where they
 ## conflict; UPDATE 2 is kept as the mid-day record. Measured
 ## independently at master 699ce57.)

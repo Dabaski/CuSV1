@@ -25,10 +25,12 @@ lines sit in areas wired into the emission) and **INDEPENDENCE 19 of 114
 test files** with a golden/committed oracle (mutation-audited 114/114;
 estimated line-share independence 52.5% as of the 2026-11-15 remediation).
 The coverage campaign (waves W19-W28 toward the classified-surface
-ceiling) completed Phase 1 on 2026-12-09; wave W29/A2 has since landed
-all seven slices (its reference region is fully ported), but its ledger
-charge is blocked pending an audit ruling, and the A11 reconciliation
-completed with pending scope decisions awaiting the user. It is planned
+ceiling) completed Phase 1 on 2026-12-09; wave W29/A2 landed all seven
+slices (its reference region fully ported). On 2026-12-10 the user ratified
+the struct-free walls as non-portable and the bounded A2 re-audit confirmed
+A2 portable parity - under that ratified definition the campaign's parity
+goal stands achieved, with one bounded ledger-reset act (the A2 pass-3
+charge) deferred pending three bookkeeping rulings. It is planned
 in
 [campaign decomposition](campaign_100_decomposition.md), registered in
 [todo](todo.md), and handed off in
@@ -40,12 +42,12 @@ external review and the remediation are recorded in
 ## Verified milestones
 
 - The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-12-09 (385.26 s recorded at the last code commit,
-  the A11 NM5 landing d419801; 397.83 s at the post-Phase-1 sync on
-  f0fd303; the W26/A6 close recorded 377.53 s).
+  19/19 passing on 2026-12-10 (383.05 s, re-verified at the current tree
+  per the user-direction record; the last code commit d419801 recorded
+  385.26 s and the post-Phase-1 sync on f0fd303 recorded 397.83 s).
 - The golden primitive gate last measured 427/427 lines with a zero diff on
-  2026-12-09 (885,347 B; the RE7 tx-type regen, re-verified at 699ce57 +
-  docs; unchanged by the conformance-free coverage waves - no artifact or
+  2026-12-10 (885,347 B; the RE7 tx-type regen, re-verified at the current
+  tree; unchanged by the conformance-free coverage waves - no artifact or
   gate-input churn across them).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
