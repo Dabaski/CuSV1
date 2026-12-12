@@ -310,6 +310,17 @@ A0. SLICE-LEVEL STATE (the live register)
   emission case runs the compacted 1024-position token domain; the
   legacy/GPU callers keep the 4096-wide facade; unification = a
   1024-position GPU quant kernel + bench protocol.
+- [~] NAMED FOLLOW-UP (M1-a2b): the full SVT-faithful quantizer-table port -
+  svt_av1_build_quantizer (md_config_process.c:101-152) across every
+  plane/qindex/txsize to build a faithful l16 QuantTableBases (the carrier
+  the coding-loop quantizeInvQuantize consumes) is a PREREQUISITE of the
+  RD-parity phase, NOT the M1 spine. The M1 spine's quantize wall backend
+  (src/l19_encoder/quantize_adapter) goes directly through the l3 ported
+  quantizer (buildQuantTables + quantizeFpNxN, the same FP primitive the
+  intra emission path calls, pipeline.cpp:648), qindex-driven, single-qindex,
+  usingQmatrix=false, rdoq/shave off, me=nullptr (no l16 carrier). Per-qindex
+  QuantTableBases + full rdoq/shave/QM land at RD parity. Trigger: the
+  RD-parity phase (explicit user gate) begins.
 - [~] PENDING: Luna's full audit of the FS/TD state at series close.
 - [~] STATE REFRESH (2026-11-04, second pass, after CDEF2 + AN14 merged
   to master at 8795371):
