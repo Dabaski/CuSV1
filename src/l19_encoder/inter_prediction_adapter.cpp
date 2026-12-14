@@ -20,9 +20,9 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          std::uint8_t* recon_y, std::uint32_t recon_y_stride,
                          std::uint8_t* recon_u, std::uint32_t recon_u_stride,
                          std::uint8_t* recon_v, std::uint32_t recon_v_stride) {
-    // a1 consumes luma only; the neighbour NAs + chroma planes are untouched here.
+    // luma NF N pointers are unused by the forced-MV single-ref path; chroma strides
+    // are consumed by the a3 chroma dispatch below.
     (void)ep_luma_recon_na; (void)ep_cb_recon_na; (void)ep_cr_recon_na;
-    (void)recon_u; (void)recon_u_stride; (void)recon_v; (void)recon_v_stride;
 
     const std::uint32_t kLumaMask = (1u << 0);  // kPictureBufferDescLumaMask
     if ((a.component_mask & kLumaMask) == 0 || recon_y == nullptr || a.ref_pic_l0 == nullptr) {
@@ -78,7 +78,80 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
         false,                                   // isWm
         nullptr,                                 // wmParams
         nullptr);                                // pack2d
-    // chroma (recon_u/recon_v) + compound/warp/masked arms land past a1.
+
+    // a3: dispatch the chroma pair when the component mask asks for it and the
+    // chroma planes are present. Both Cb (plane=1) and Cr (plane=2) read the SAME
+    // ref_pic_l0, with the SAME forced MV/convolve/filter params and blk dims from
+    // ed.bwidth_uv/ed.bheight_uv, placed at the luma origin (the a3 documented
+    // limitation: no ROUND_UV subsampling -- the full carrier-context plumbing
+    // lands past a3). ssY/ssX=1 mark the subsampled chroma path.
+    if ((a.component_mask & (1u << 1)) != 0) {  // kPictureBufferDescChromaMask
+        const std::uint8_t blkWuv = static_cast<std::uint8_t>(ed.bwidth_uv);
+        const std::uint8_t blkHuv = static_cast<std::uint8_t>(ed.bheight_uv);
+
+        if (recon_u != nullptr) {
+            inter::encMakeInterPredictor(
+                64,                                      // superBlockSize [a3 constant]
+                a.ref_pic_l0,                            // srcPtr (same ref as luma; full plumbing deferred)
+                nullptr,                                 // srcPtr2b (single ref, no compound)
+                recon_u,                                 // dstPtr
+                static_cast<std::int16_t>(a.blk_org_y),  // preY (luma origin; no ROUND_UV -- a3 limitation)
+                static_cast<std::int16_t>(a.blk_org_x),  // preX
+                mv,
+                &sf,
+                &cp,
+                interpFilters,
+                nullptr,                                 // interinterComp
+                nullptr,                                 // segMask
+                64, 64,                                  // frameWidth, frameHeight [a3 constants]
+                blkWuv, blkHuv,                           // blkWidth, blkHeight (from ed)
+                (int)a.bsize,                            // bsize
+                0, 0, 0, 0,                              // mb-to-edge distances [a1: MV=0 -> subpel pos = origin]
+                (std::int32_t)a.ref_l0_stride,           // srcStride
+                (std::int32_t)recon_u_stride,           // dstStride
+                1,                                       // plane (Cb)
+                1, 1,                                    // ssY, ssX
+                a.encoder_bit_depth,                     // bitDepth
+                static_cast<std::uint8_t>(a.blk->block_mi.use_intrabc ? 1 : 0),
+                0,                                       // isMaskedCompound
+                a.is_16bit,                              // is16bit
+                false,                                   // isWm
+                nullptr,                                 // wmParams
+                nullptr);                                // pack2d
+        }
+
+        if (recon_v != nullptr) {
+            inter::encMakeInterPredictor(
+                64,
+                a.ref_pic_l0,
+                nullptr,
+                recon_v,
+                static_cast<std::int16_t>(a.blk_org_y),
+                static_cast<std::int16_t>(a.blk_org_x),
+                mv,
+                &sf,
+                &cp,
+                interpFilters,
+                nullptr,
+                nullptr,
+                64, 64,
+                blkWuv, blkHuv,
+                (int)a.bsize,
+                0, 0, 0, 0,
+                (std::int32_t)a.ref_l0_stride,
+                (std::int32_t)recon_v_stride,           // dstStride
+                2,                                       // plane (Cr)
+                1, 1,                                    // ssY, ssX
+                a.encoder_bit_depth,
+                static_cast<std::uint8_t>(a.blk->block_mi.use_intrabc ? 1 : 0),
+                0,
+                a.is_16bit,
+                false,
+                nullptr,
+                nullptr);                                // pack2d
+        }
+    }
+    // compound/warp/masked arms + full chroma origin/stride plumbing land past a3.
 }
 
 }  // namespace l19_encoder

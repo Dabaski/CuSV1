@@ -13,12 +13,15 @@
 namespace l19_encoder {
 
 // The signature mirrors cl::InterPredictionFn exactly (pointer-assignable; the test
-// asserts that assignment). a1 scope: forced-MV single-reference LUMA prediction into
-// recon_y. Frame geometry the InterPredictionFn contract does not expose
+// asserts that assignment). a3 scope: forced-MV single-reference LUMA prediction into
+// recon_y, PLUS the chroma pair (recon_u/recon_v) when the component mask asks for it.
+// Frame geometry the InterPredictionFn contract does not expose
 // (superBlockSize, frameWidth/Height, mb-edge distances, subsampling, plane) is held
-// at constants valid for the MV=0 interior-copy identity a1 proves; full carrier-context
-// plumbing lands in a3 when perform_inter_coding_loop drives the wall. Named limitation,
-// not silent.
+// at constants valid for the MV=0 interior-copy identity a3 proves. The chroma
+// planes are dispatched at the SAME luma origin (no ROUND_UV subsampling) with the
+// SAME ref_pic_l0 and the same forced MV / convolve / filter params; the full
+// carrier-context plumbing (subsampled origin, per-plane ref selection) lands past a3.
+// Named limitation, not silent.
 void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          const pipeline::cl::InterPredictionArgs& a,
                          pipeline::cl::NeighborArrayUnit* ep_luma_recon_na,

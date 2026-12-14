@@ -7,7 +7,7 @@ add_library(av1_encoder STATIC inter_prediction_adapter.cpp transform_adapter.cp
 target_include_directories(av1_encoder PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(av1_encoder PUBLIC av1_pipeline av1_inter av1_convolve av1_transforms)
 
-add_executable(av1_l19_encoder_tests tests/test_harness.cpp tests/test_inter_predict_adapter.cpp tests/test_transform_adapter.cpp tests/test_quantize_adapter.cpp)
+add_executable(av1_l19_encoder_tests tests/test_harness.cpp tests/test_inter_predict_adapter.cpp tests/test_inter_predict_adapter_a3.cpp tests/test_transform_adapter.cpp tests/test_quantize_adapter.cpp)
 target_include_directories(av1_l19_encoder_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_l19_encoder_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_l19_encoder_tests PRIVATE av1_encoder)
