@@ -29,15 +29,20 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Nine committed grayscale and 4:2:0 color
-keyframe artifacts have decoder conformance results recorded in the
-[conformance matrix](docs/decode_conformance.md).
+filtering and utility modules. Ten committed artifacts - nine grayscale and
+4:2:0 color keyframes, plus a two-frame forced-decision inter stream
+(`structural_inter_64.obu`, 198 B) - have decoder conformance results
+recorded in the [conformance matrix](docs/decode_conformance.md).
 
 There is **no end-to-end encoder path yet**: the "M1" work stood up an encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
-integration slice (a3b) and the inter frame header + 2-frame TU assembly
-(a4a, l8), but no inter tile has been emitted through it and there is no
-CLI/ABI/stream output. The
+integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,
+l8), and the forced 64x64 inter emission walk + l19 two-frame driver +
+ffmpeg-verified artifact (a4b: `encodeFrameInterQ`,
+`encodeForcedInterFrame`, `structural_inter_64.obu`, `-Inter 64` gate 6/6
+planes). It is still a forced single-decision cell with no searched motion
+estimation, no multi-block contexts, no CLI/ABI/stream output and no general
+encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,
 production-ready encoder, with FFmpeg integration after production readiness;
 the phase plan and truthful baseline are in the

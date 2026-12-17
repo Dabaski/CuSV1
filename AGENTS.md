@@ -234,8 +234,9 @@ cmake --build build --config Release --target golden_primitives
 $o = & "build\tools\golden_gen\Release\golden_primitives.exe" 2>$null
 [IO.File]::WriteAllText("out.txt", (($o | Out-String) -replace "`r",""),
                         (New-Object Text.UTF8Encoding $false))
-# out.txt must now be 886,881 B (the 2026-12-17 a4a gate size; it was 885,347 B
-# before the three a4a lines) and byte-identical to expected_primitives.txt
+# out.txt must now be 903,164 B (the 2026-12-17 a4b gate size; it was 886,881 B
+# before the a4b inter-walk lines and 885,347 B before a4a) and byte-identical
+# to expected_primitives.txt
 Compare-Object (Get-Content tools\golden_gen\expected_primitives.txt) `
                   (Get-Content out.txt)     # must print nothing
 ```
@@ -364,21 +365,27 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 387.69 s** (measured 2026-12-17 at 0759629;
+- **ctest: 20/20 passed, 0 failed, 398.47 s** (measured 2026-12-17 at 1a8579e;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
-  fb556f1; l4_intra
+  fb556f1, 387.69 s at 0759629; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
-- **GATE: 430/430 lines, diff 0**, expected_primitives.txt 886,881 B,
-  re-measured 2026-12-17 after M1-a4a fb556f1 appended three gate lines
-  (+1,534 B / +3 lines: sps_obu_v3_multi 53 B + frame_obu_v3_inter 494 B +
-  tu_inter64 987 B; prior 885,347 B / 427 lines was diff 0 at ca3f3db;
-  ecs4_gate.inc unchanged). The M1 seam itself and the coverage reset did not
-  move the gate; only a4a's new generator walks did.
-- **Committed artifacts: 9 .obu files, content-1:1** on every plane (5
-  grayscale geometries + 4 color 4:2:0); all single-frame q100 keyframes,
-  one tile; no lossless or multi-frame artifact yet.
+- **GATE: 435/435 lines, diff 0**, expected_primitives.txt 903,164 B,
+  re-measured 2026-12-17 after M1-a4b 1a8579e added the real forced-inter
+  walk (+16,283 B / +5 lines: five new gate lines inter64_tile 18 B,
+  inter64_eobs, inter64_recon_y/u/v and two rewritten placeholder lines
+  frame_obu_v3_inter 157 -> 31 B, tu_inter64 324 -> 198 B; the a4a file was
+  886,881 B / 430 lines, 885,347 B / 427 lines before that; ecs4_gate.inc
+  unchanged). The M1 seam and the coverage reset did not move the gate; only
+  generator walks (a4a, a4b) did.
+- **Committed artifacts: 10 .obu files, content-1:1** on every plane/frame
+  (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
+  plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
+  stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
+  luma + TX_32X32 chroma; ffmpeg 8.1.2 decodes 12,288 B, 6/6 planes 0
+  differing vs ecs432_recon_* and inter64_recon_*; `-Inter 64` gate). All
+  one tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
@@ -396,18 +403,24 @@ ceiling, not a working encoder.
   cul DC-sign fix, 22f6096 a3c1 geometry + fractional luma mv (163,0) anchor,
   2f71fdc a3c4 4:2:0 chroma ROUND_UV, 0759629 a3c5 TX_32X32; l19 16/16 cases /
   39,796 assertions; ctest 20/20 @ 387.69 s) completed the l19/l6 seam; a3c6
-  TX_64X64 emission-domain and a3c7 residual-MV are deferred. The a4a inter OBU still carries the CS4
-  keyframe tile for the assembly gate; the inter emission walk is a4b. The coding-loop
-  drivers are called only from l6 tests with recording stubs; l6/l8 emit
-  keyframe tile payloads/structural TUs only; l7 inter symbols and non-key
-  header branches are ported but only called from l7 tests. No C ABI, CLI,
-  y4m or IVF exists. Next slices: a4b inter emission walk + 2-frame decode gate; a4c 2x2 32x32
-  neighbor contexts + inter tx-type; a5 close.
+  TX_64X64 emission-domain and a3c7 residual-MV are deferred. M1-a4b
+  (98773b6 generator forced-inter walk, 8306e01 l6 encodeFrameInterQ,
+  1a8579e l19 encodeForcedInterFrame + structural_inter_64.obu + decode
+  gate; l6 359/537,656, l8 36/36, l19 17/17; ctest 20/20 @ 398.47 s; GATE
+  903,164 B / 435 lines) emitted the first decoder-verified multi-frame
+  inter stream (6/6 planes content-1:1 under ffmpeg 8.1.2); it is still the
+  forced single 64x64 cell. The coding-loop drivers are called only from
+  l6 tests with recording stubs plus the forced l19 two-frame driver
+  (called only from its test); no C ABI, CLI, y4m or IVF exists. Next
+  slices: a4c 2x2 32x32 neighbor contexts + inter tx-type
+  (docs/m1_a4c_design_2026-12-17.md, a4c1..a4c6); a5 close; then P2/M2
+  searched ME (docs/p2_m2_searched_me_design_2026-12-17.md, budget ~3,700
+  nb); P3 full RD.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and nine artifacts at that phase.
+  will re-baseline the goldens and the ten artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 

@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 386.81 s | target #20 = l19_encoder; measured at fb556f1 |
-| GATE | 886,881 B, 430 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +1,534 B / +3 lines from M1-a4a |
-| Decoder conformance | 9 `.obu` keyframe fixtures, content-1:1 | 5 grayscale geometries + 4 color 4:2:0, all q100, single frame, one tile |
+| ctest | 20/20 passed, 398.47 s | target #20 = l19_encoder; measured at 1a8579e |
+| GATE | 903,164 B, 435 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +16,283 B / +5 lines from M1-a4b after a4a's +1,534 B / +3 lines |
+| Decoder conformance | 10 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, two-frame forced inter; 6/6 planes); all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -138,7 +138,13 @@ contract + fractional-MV luma oracle, clamp anchor mv (163,0); 2f71fdc a3c4
 16/16 cases / 39,796 assertions; l6 358/358; ctest 20/20 @ 387.69 s; GATE
 unchanged; a3c6 TX_64X64 emission-domain and a3c7 residual-MV NOT started);
 M1-a4b (inter emission walk encodeFrameInterQ single 64x64, l19 2-frame
-driver, committed structural_inter_64.obu, ffmpeg -Inter 64 decode gate);
+driver, committed structural_inter_64.obu, ffmpeg -Inter 64 decode gate):
+LANDED (98773b6 generator forced-inter walk, real inter64_tile 18 B replacing
+the a4a placeholder; 8306e01 l6 encodeFrameInterQ; 1a8579e l19
+encodeForcedInterFrame + structural_inter_64.obu 198 B + `-Inter 64` gate:
+ffmpeg 8.1.2 decodes 12,288 B, F0 3/3 planes vs ecs432_recon_*, F1 3/3 planes
+vs inter64_recon_*, 0 differing; GATE 903,164 B / 435 lines; ctest 20/20 @
+398.47 s; l6 359/537,656, l8 36/36, l19 17/17);
 M1-a4c (2x2 32x32 neighbor contexts + inter tx-type); M1-a5 (close).
 Exit: keyframe + forced inter frame decode in ffmpeg/libdav1d; content 1:1
 vs encoder recon per plane; fixture committed; suite/GATE green.
@@ -267,14 +273,20 @@ build integration, pixel formats, validation harness, perf.
    DC-sign fix. a3c6 TX_64X64 emission-domain and a3c7 residual-MV are named
    later (a4b's l6 emission chain does not need a3c6; a3c6 is needed only if
    the 64x64 luma block runs through performInterCodingLoop).
-3. M1-a4b (NEXT): per `docs/m1_a4_design_2026-12-17.md` - inter emission walk
-   (l7 symbols + contexts; encodeFrameInterQ single 64x64), l19 2-frame
-   driver, committed structural_inter_64.obu, decode gate `-Inter 64` vs
-   inter64_recon_y/u/v (a4a's header + multi SPS + TU assembly already
-   landed in fb556f1). Then a4c (2x2 32x32 neighbor contexts + inter tx-type).
-4. M1-a5: close M1 (artifact + conformance row + register).
-5. M2: searched ME/inter modes; then M3 RD decision parity (re-baseline).
-6. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
+3. M1-a4b: LANDED (98773b6, 8306e01, 1a8579e) - first decoder-verified
+   two-frame inter stream: forced 64x64 leaf (encodeFrameInterQ), l19
+   encodeForcedInterFrame, structural_inter_64.obu (198 B), ffmpeg `-Inter 64`
+   gate 6/6 planes, GATE 903,164 B / 435 lines, ctest 20/20 @ 398.47 s.
+4. M1-a4c (NEXT): per `docs/m1_a4c_design_2026-12-17.md` - 2x2 of 32x32
+   leaves, neighbor contexts (newmv/zeromv/refmv 0/0/0, 3/0/3, 3/0/3, 5/0/5;
+   single_ref 1/1/1 then 2/2/2), inter tx-type via `inter_ext_tx_cdf` +
+   trailing is_inter plumbing, generator `svtd_inter2x2_drive` + `svtd_a4c_drive`,
+   artifact `structural_inter_64_g32.obu`, ffmpeg `-Inter2 64` gate; slices
+   a4c1..a4c6. Then M1-a5 close.
+5. M1-a5: close M1 (artifact + conformance row + register).
+6. M2: searched ME/inter modes (docs/p2_m2_searched_me_design_2026-12-17.md,
+   P2-1..P2-16, budget ~3,700 nb); then M3 RD decision parity (re-baseline).
+7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
    forward once a2-frame stream exists; it is the bridge to the FFmpeg gate.
 
 ## 6. Risks and open items
@@ -282,11 +294,14 @@ build integration, pixel formats, validation harness, perf.
 - The gap is now itemized (`docs/gap_itemization_2026-12-17.md`, pass-4
   reset `docs/coverage_reset2_2026-12-17.md`): 14,399 identified unported
   (2,164 wall + 12,235 portable parity-required), 5,337 accounting residual,
-  18,658 other itemized. A wall-excluded parity number still needs a walls
-  ledger and one global header convention; "parity achieved" cannot be
-  claimed before that and before the 12,235 portable gap closes. The 8,595
-  A4 full-RD search loop and 2,003 A3 searched-ME surface are the P2/P3
-  budgets that the earlier plan underestimated.
+  18,658 other itemized. The P2 scope audit errata raised the portable floor
+  to ~13,364 nb (A3 ~2,108, A4 >= 9,619, A5 1,637) - the itemization is a
+  floor, not a ceiling, and unlisted items partially overlap the A3/A4
+  residuals. A wall-excluded parity number still needs a walls ledger and
+  one global header convention; "parity achieved" cannot be claimed before
+  that and before the portable gap closes. The A4 full-RD search loop
+  (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
+  the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
   and nine artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.

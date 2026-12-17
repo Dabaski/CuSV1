@@ -46,21 +46,28 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 0759629 (387.69 s; earlier runs that day
-  399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1; l4_intra 273-282 s, pipeline
+  **20/20 passing on 2026-12-17** at 1a8579e (398.47 s; earlier runs that day
+  399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
+  0759629; l4_intra 273-284 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
-- The golden primitive gate last measured **430/430 lines with a zero diff on
-  2026-12-17** (886,881 B; M1-a4a fb556f1 appended three gate lines: +1,534 B
-  / +3 lines = sps_obu_v3_multi 53 B + frame_obu_v3_inter 494 B + tu_inter64
-  987 B; the prior 885,347 B / 427-line file was re-verified diff 0 at
-  ca3f3db before the append).
-- Nine committed structural AV1 artifacts cover five grayscale geometries and
-  four 4:2:0 color geometries. Their decoder acceptance and reconstruction
-  comparisons are recorded per artifact and plane in
-  [decoder conformance](decode_conformance.md). All nine are single-frame
-  q100 keyframes, one tile; lossless and multi-frame artifacts do not exist.
+- The golden primitive gate last measured **435/435 lines with a zero diff on
+  2026-12-17** (903,164 B; M1-a4b 1a8579e added the real forced-inter walk:
+  +16,283 B / +5 lines = five new gate lines (inter64_tile 18 B, inter64_eobs,
+  inter64_recon_y/u/v) and two rewritten placeholder lines (frame_obu_v3_inter
+  157 -> 31 B, tu_inter64 324 -> 198 B); the a4a placeholder file was 886,881 B
+  / 430 lines, and 885,347 B / 427 lines before that).
+- Ten committed structural AV1 artifacts: nine single-frame q100 keyframes
+  (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
+  forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
+  q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
+  chroma; ffmpeg 8.1.2 decodes 12,288 B and all 6 planes are content-1:1
+  against `ecs432_recon_y/u/v` and `inter64_recon_y/u/v`; new
+  `tools/verify_decode4.ps1 -Inter 64`). Their decoder acceptance and
+  reconstruction comparisons are recorded per artifact and plane in
+  [decoder conformance](decode_conformance.md). Lossless artifacts do not
+  exist; all are one tile.
 - The host and GPU frame paths are verified against each other at the five
   square geometries for the configurations recorded in the layer and
   conformance docs.
@@ -109,11 +116,33 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   531,450 assertions; ctest 20/20 @ 387.69 s; GATE 886,881 B / 430 lines /
   diff 0. a3c6 TX_64X64 emission-domain and a3c7 residual-MV are deferred
   (a4b's l6 emission chain does not need a3c6).
+- **M1-a4b (three commits, 2026-12-17):** the first decoder-verified
+  multi-frame inter stream. `98773b6` a4b-A: the golden_gen forced-inter
+  drive (independent decoder-order walk, 5 inter default-CDF extracts, real
+  inter64_tile replacing the a4a placeholder; GATE +5 lines and 2 rewritten
+  lines); `8306e01` a4b-B: `pipeline::encodeFrameInterQ` (the forced 64x64
+  inter emission walk: partition NONE, skip 0, is_inter 1, single-ref LAST
+  0/0/0 ctx 1, NEARESTMV newmv 1/zeromv 1/refmv 0, luma TX_64X64 compacted,
+  U then V TX_32X32, prediction via `cl::InterPredictionFn`, recon, no
+  inter tx-type since TX_64X64 is DCTONLY; l6 359 cases / 537,656
+  assertions; `inter_emission.cpp` is the only l6 TU including
+  inter_symbols.h because l16_rdo macros collide with l7's InterpFilter
+  enum); `1a8579e` a4b-C: l19 `encodeForcedInterFrame` (frame 0 =
+  encodeFrameChromaQ c32, frame 1 = encodeFrameInterQ with the real a1
+  adapter, `assembleTwoFrameTUv3`), committed
+  `src/l8_bitstream/tests/goldens/structural_inter_64.obu` (198 B),
+  three-way identity in l8/l19 tests, and `tools/verify_decode4.ps1 -Inter
+  64` (ffmpeg 8.1.2, 12,288 B, all 6 planes 0 differing). GATE 903,164 B /
+  435 lines / diff 0; ctest 20/20 @ 398.47 s; l8 36/36 / 5,914; l19 17/17 /
+  40,197. Generator, port and ffmpeg agree on the 198-byte TU and all six
+  planes. Deferrals: a4c multi-block contexts + inter tx-type, searched ME
+  (P2), l18 picmgmt, CLI/ABI.
 - The M1 forced-decision inter frame is the first artifact of the production
   program: driver integration + origin contract (a3b LANDED), fractional-MV
   oracle / chroma-contract / tx coverage (a3c LANDED), header + multi SPS + 2-frame
-  TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b),
-  2x2 32x32 neighbor contexts + inter tx-type (a4c), close (a5). See
+  TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b
+  LANDED), 2x2 32x32 neighbor contexts + inter tx-type (a4c),
+  close (a5). See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

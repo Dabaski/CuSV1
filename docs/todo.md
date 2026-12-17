@@ -6063,28 +6063,61 @@ Slices as actually landed:
     note: one a3c1 ctest showed stale-exe failures after a mutation restore
     kept an older mtime (MSBuild skipped a recompile); fixed by touching the
     source, verified 12/12, full rerun 20/20 - no source was wrong.
+  M1-a4b LANDED (3 commits, 2026-12-17): the first decoder-verified multi-frame
+    inter stream. 98773b6 a4b-A: golden_gen forced-inter drive (5 inter
+    default-CDF extracts, independent decoder-order walk, real
+    inter64_tile = 18 B `24 33 ee 65 6a 7a f3 f0 bb 17 e2 23 f2 92 f2 68 a9 c0`
+    replaces the a4a placeholder; inter64_eobs 467 1 1; frame_obu_v3_inter
+    157 -> 31 B; tu_inter64 324 -> 198 B; GATE 886,881 -> 903,164 B / 430 ->
+    435 lines: +5 lines and 2 rewritten; ecs4_gate.inc unchanged). 8306e01
+    a4b-B: pipeline::encodeFrameInterQ (forced 64x64 inter emission walk:
+    partition NONE, skip=0 ctx0, is_inter=1 ctx0, single-ref LAST
+    single_ref ctx1 symbols 0,0,0, NEARESTMV newmv 1/zeromv 1/refmv 0,
+    luma TX_64X64 compacted chain, U then V TX_32X32, prediction via
+    cl::InterPredictionFn, inv + recon; NO inter tx-type symbol because
+    TX_64X64 is DCTONLY; inter_emission.cpp is the only l6 TU including
+    inter_symbols.h - l16_rdo macros collide with l7's InterpFilter enum).
+    1a8579e a4b-C: l19 encodeForcedInterFrame (frame 0 encodeFrameChromaQ
+    c32 + frame 1 encodeFrameInterQ with the real interPredictAdapter +
+    assembleTwoFrameTUv3), committed goldens/structural_inter_64.obu
+    (198 B), three-way identity in l8/l19 tests, tools/verify_decode4.ps1
+    -Inter 64 (ffmpeg 8.1.2 -> 12,288 B = 2 x 6,144; F0.Y/U/V 0 differing vs
+    ecs432_recon_y/u/v; F1.Y/U/V 0 differing vs inter64_recon_y/u/v; 6/6
+    planes content 1:1). Measured: frame-1 luma recon differs from frame-0
+    in 1,572/4,096 positions; frame-1 chroma recon equals frame-0 chroma
+    (0/1,024 U, 0/1,024 V) even though inter64_eobs = 467 1 1 - the chroma
+    residual is keyframe quantization error whose DC quantizes to +/-1
+    (dequant 46) and TX_32X32 inverse rounds to 0 pixel change; ffmpeg
+    reproduces the same zero delta. l6 359 cases / 537,656 assertions; l8
+    36/36 / 5,914; l19 17/17 / 40,197; full ctest 20/20 @ 398.47 s; GATE
+    903,164 B / 435 lines / diff 0. Deferrals: a4c multi-block contexts +
+    inter tx-type, searched ME (P2), a3c6/a3c7, l18 picmgmt, 16x16/8x8/q0,
+    CLI/ABI.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
 (the driver test binds them) - zero production callers; l19 has no top-level
-entry that builds carriers, sets bypass_encdec=0, or assembles a frame.
+entry that builds carriers, sets bypass_encdec=0, or assembles a frame -
+EXCEPT the a4b forced path: encodeForcedInterFrame builds the forced
+two-frame artifact through encodeFrameChromaQ + encodeFrameInterQ (with the
+real interPredictAdapter) + assembleTwoFrameTUv3; it is called only from
+its test (zero production callers; no general encode loop, CLI, y4m or IVF).
 performInterCodingLoop / performIntraCodingLoop / encodeB / encodeLoop are
 called only from src/l6_pipeline/tests/test_coding_loop_driver.cpp with
 recording stubs; encodeB early-returns when bypass_encdec (documented as
 structurally 1 in production). Of the nine coding-loop wall callables only
 EstimateTransform, QuantizeInvQuantize and InterPrediction are bound by l19;
 PredictIntraBlock, TuneLambda, SsimRdmult, CflPred, TxSizeBits and
-UpdateStats are unbound. l6 emit loops write keyframe tile payloads only
-(pipeline.h:230-231); l8 assembles keyframe structural TUs only
-(still_picture=1, hardcoded KEY_FRAME/base_q_idx 0|100, one tile, square
-power-of-two dims); l7 inter symbols and non-key header branches exist but
-    are only called by l7 tests; the a4a route now exercises the l7 non-key
-    header branches through l8's writeInterFrameHeaderV3, but no inter tile has
-    been emitted (the a4a inter OBU carries the CS4 keyframe tile for the
-    assembly gate). a3c enlarged the l19 adapters (luma edges/frame dims,
-    4:2:0 chroma, TX_8X8/4X4/32X32, cul fix) and factored
-    cl::buildInterPredictionArgs; zero production callers remain. No C ABI,
-    CLI, y4m or IVF exists; no frame has been emitted through l19.
+UpdateStats are unbound. l6 emit loops write keyframe tile payloads plus
+the single forced 64x64 inter leaf (encodeFrameInterQ); l8 assembles
+keyframe structural TUs plus the 2-frame TD + SPS_multi + key OBU + TD +
+inter OBU stream (assembleTwoFrameTUv3); l7 inter symbols, non-key header
+branches and the inter tile walk are exercised by the a4b path. a3c
+enlarged the l19 adapters (luma edges/frame dims, 4:2:0 chroma,
+TX_8X8/4X4/32X32, cul fix) and factored cl::buildInterPredictionArgs.
+Still absent: searched ME/inter modes (P2), multi-block contexts and inter
+tx-type (a4c), full RD (P3), keyframe generalization/multi-tile/multi-frame
+GOP (P4), filters (P5), C ABI/CLI/y4m/IVF.
 REVISED SLICE ORDER (the plan as described had a3 = drive
 perform_inter_coding_loop with real geometry + non-identity oracle; the
 landed a3 is narrower): M1-a3b driver integration + predictor origin
@@ -6093,9 +6126,11 @@ contract (LANDED d30b405); M1-a4a header + multi SPS + 2-frame TU assembly
 chroma ref-plane/subsampling contract, TX_8X8/4X4/32X32+ quantize coverage
 (LANDED d35d913, 4797b5a, 22f6096, 2f71fdc, 0759629); M1-a4b inter emission
 walk (encodeFrameInterQ single 64x64) + l19 2-frame driver + decode gate
-(NEXT); M1-a4c 2x2 32x32 neighbor contexts + inter tx-type; M1-a5 close
-(committed .obu artifact + conformance row). Design notes:
-docs/m1_a4_design_2026-12-17.md, docs/m1_a3c_design_2026-12-17.md.
+(LANDED 98773b6, 8306e01, 1a8579e); M1-a4c 2x2 32x32 neighbor contexts +
+inter tx-type (NEXT; design docs/m1_a4c_design_2026-12-17.md, slices
+a4c1..a4c6); M1-a5 close. Design notes: docs/m1_a4_design_2026-12-17.md,
+docs/m1_a3c_design_2026-12-17.md, docs/m1_a4c_design_2026-12-17.md, P2:
+docs/p2_m2_searched_me_design_2026-12-17.md.
 
 (4) COVERAGE REPORTING CORRECTED - A2 PASS-3 RESET + WALL-INCLUSIVE CAVEAT.
 The 75.6% headline was not wrong arithmetic, but it was mis-framed and A2
@@ -6187,12 +6222,20 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   gap 38,394. M1-a3c fully landed (d35d913, 4797b5a, 22f6096, 2f71fdc,
   0759629): l19 16/16 cases / 39,796 assertions; full ctest 20/20 @ 387.69 s
   at 0759629; GATE 886,881 B / 430 lines / diff 0.
-  NEXT ACT: M1-a4b (inter emission walk encodeFrameInterQ single 64x64 +
-  l19 2-frame driver + structural_inter_64.obu artifact + ffmpeg -Inter 64
-  decode gate; needs the A5 non-key intra mode encode_intra_luma_mode_nonkey_av1
-  if frame 1 carries an intra block; a3c4/a3c5 are in place; a4b's l6 chain
-  does not need a3c6 TX_64X64), then a4c; then searched ME -> RD
-  decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
+  After M1-a4b (98773b6, 8306e01, 1a8579e): l6 359 cases / 537,656
+  assertions, l8 36/36 / 5,914, l19 17/17 / 40,197; full ctest 20/20 @
+  398.47 s at 1a8579e; GATE 903,164 B / 435 lines / diff 0 (Lead
+  re-verified: gen 903,164 B, diff 0; decode gate exit 0, 6/6 planes 0
+  differing); ten committed .obu artifacts (nine keyframes + 2-frame
+  structural_inter_64.obu 198 B); coverage unchanged at 74.4% / 111,418 /
+  WIRED 44.2% (reference-line math independent of the new src/test lines).
+  NEXT ACT: M1-a4c per docs/m1_a4c_design_2026-12-17.md (2x2 32x32 inter
+  walk; neighbor contexts 0/51/51/85 and single_ref 1/2/2/2; inter tx-type
+  via inter_ext_tx_cdf; l7 trailing is_inter plumbing; generator
+  svtd_inter2x2_drive + svtd_a4c_drive; artifact structural_inter_64_g32.obu;
+  ffmpeg -Inter2 64 gate; slices a4c1..a4c6). Then M1-a5 close; then P2/M2
+  per docs/p2_m2_searched_me_design_2026-12-17.md (P2-1..P2-16, budget
+  ~3,700 nb); P3 full-RD; P4/P5 stream/filters; CLI/C ABI for the
   production and FFmpeg gates.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the

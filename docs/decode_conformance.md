@@ -44,6 +44,20 @@ Mode-decision/composition remain project-defined policy.
     The V-only row and the partial-leaf analysis that predated the fix are
     retained below as the record of the defect the RT21 slice closed. Full
     record and the per-plane matrix below.
+- **Inter 2-frame stream (M1-a4b, 2026-12-17): content 1:1, 6/6 planes.**
+    `structural_inter_64.obu` (198 B: TD + SPS_multi + keyframe OBU +
+    TD + forced inter OBU; 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/
+    skip=0, TX_64X64 luma + TX_32X32 chroma) decodes under ffmpeg 8.1.2
+    (libdav1d) to 12,288 B = 2 x 6,144: frame 0 Y/U/V match
+    `ecs432_recon_y/u/v` (0/4096, 0/1024, 0/1024) and frame 1 Y/U/V match
+    `inter64_recon_y/u/v` (0/4096, 0/1024, 0/1024). Gates:
+    `tools/verify_decode4.ps1 -Inter 64`; the inter tile is 18 B
+    (`inter64_tile`), `inter64_eobs` = 467 1 1, and the generator's
+    independent walk, the l6/l19 port and ffmpeg agree on the 198-byte TU
+    and all six planes. The three-way identity is pinned in
+    `test_bitstream.cpp` and `test_forced_inter_driver.cpp`. This is the
+    first multi-frame and first inter artifact; it establishes the forced
+    decision cell only (no searched ME, no multi-block contexts yet).
 - Our writer <-> aom-entdec roundtrip is EXACT on every TD probe rung
 (adaptation on): the arithmetic, the CDF evolution and the defaults
 are internally consistent with aom's own decoder primitives.
@@ -460,8 +474,9 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is NINE .obu files,
-all content-1:1 on every plane.
+the top of this file), so the committed artifact set is TEN .obu files
+(nine keyframes + `structural_inter_64.obu`, the two-frame forced-inter
+stream), all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
 `U 165/1024, V 205/1024` to exact on all three planes at CS7. c4 went from
