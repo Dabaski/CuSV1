@@ -29,7 +29,7 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Sixteen committed `.obu` artifacts - nine
+filtering and utility modules. Eighteen committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
@@ -50,7 +50,13 @@ recon `inter_search64_masked_recon.raw`), and the decoded OBMC motion-mode
 stream (`structural_inter_search64_obmc.obu`, 272 B: frame 1 split-36/18
 searched with OBMC selected for BL/BR, v6 header
 is_motion_mode_switchable=1, its committed recon
-`inter_search64_obmc_recon.raw`) -
+`inter_search64_obmc_recon.raw`), the decoded WARPED stream
+(`structural_inter_search64_warped.obu`, 301 B: WARPED leaves TR/BL, OBMC
+BR, 89-bit/12-byte v6 header allow_warped_motion=1, its committed recon
+`inter_search64_warped_recon.raw`), and the decoded GLOBALMV stream
+(`structural_inter_search64_gm.obu`, 1,630 B: hash keyframe + shifted
+frame, GM LAST TRANSLATION header, TL GLOBALMV, its committed recon
+`inter_search64_gm_recon.raw`, 12,288 B) -
 have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 
@@ -75,10 +81,12 @@ group-1 masked-compound artifact C2 (`structural_inter_search64_masked.obu`,
 `-InterSearchM 64` gate 9/9 planes, libaom cross-decode), the decoded OBMC
 motion-mode artifact D (`structural_inter_search64_obmc.obu`,
 `-InterSearchO 64` gate 6/6 planes, libaom cross-decode), and the
-compiled-SVT DIFFWTD mask_type oracle. The
+WARPED artifact D2 (`-InterSearchW 64` gate 6/6 planes) and GLOBALMV
+artifact E (`-InterSearchG 64` gate 6/6 planes, libaom cross-decode), and
+the compiled-SVT DIFFWTD mask_type oracle. The
 forced-decision M1 spine is closed and P2/M2 searched-ME parity is in
-progress (P2-1..P2-13a landed of P2-1..P2-16; warped, GM, inter-intra/IFS
-pending); it is still a fixed single
+progress (P2-1..P2-14a landed of P2-1..P2-16; ROTZOOM/AFFINE GLOBALMV,
+inter-intra/IFS pending); it is still a fixed single
 decision cell with no full-RD policy, no CLI/ABI/stream output and no
 general encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,

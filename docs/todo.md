@@ -7188,6 +7188,129 @@ Slices as actually landed:
     and a warped artifact/decode gate are NOT wired; with enableWarped=1
     the decision still chooses SIMPLE/OBMC only (stated in the commit
     message and inter_decision.h).
+  P2-13b + P2-14a LANDED (2026-12-17; artifact D2 warped + artifact E GM;
+  18 .obu + 7 raws; next P2-14b + P2-15):
+    2fe6b64 P2-13b: warped motion (WARPED_CAUSAL injection/refinement,
+    3-way motion_mode emission, warp prediction, artifact D2). l6 2x2 driver
+    runs wm_level 1 controls (wmEnabled, wmUseForMvp, 16 refinement
+    iterations, refine_diag 1, refine_level 0, allowWarpedMotion), computes
+    svt_aom_init_wm_samples over the decided-neighbour mi grid, binds real
+    P2-8 wmMotionRefinement + wmParamsBridge through makeInjNsDrivers,
+    predicts each injected candidate with its motion mode and recovered
+    AFFINE model, carries chosen wm model + num_proj_ref on ClBlk. Emitter
+    writes the 3-symbol motion_mode_cdf (SIMPLE=0, OBMC=1, WARPED=2) with
+    the V6 allow_warped_motion bit; l19 prediction adapter WARPED arm
+    (warpPlane via interPrediction with carried wmmat; getShearParams
+    re-derives alpha/beta/gamma/delta). Artifact D2:
+    structural_inter_search64_warped.obu 301 B (sha256
+    118EB42BC4BA9C8DF6C8A9514BA8C53B979D77241979296175E081BD5F6263AF) +
+    inter_search64_warped_recon.raw 6,144 B (sha256
+    11229C2FFFF8D984596465CD2F1714C083CB3E9C1B4FA8152EB7FD46F9BF4A81).
+    F0 = CS4 S=32 keyframe; F1 source = CS4 rotated 6 degrees about (32,32)
+    (chroma (16,16)) bilinearly resampled. Decisions: TL NEWMV (-14,10)
+    SIMPLE; TR NEWMV (-14,-12) WARPED npr 1; BL NEARESTMV (-14,10) WARPED
+    npr 2 (beats SIMPLE twin at same MV on fast cost); BR NEWMV (-15,-21)
+    OBMC drl 1 npr 3. Header v6 89-bit / 12-byte (is_motion_mode_switchable
+    1, allow_warped_motion 1, SPS enable_warped_motion 1, hp 1).
+    -InterSearchW 64: ffmpeg 8.0.1 exit 0, 12,288 B = 2 frames; F0 vs
+    ecs432_recon_* 3/3 planes 0 differing; F1 vs committed recon 3/3 planes
+    0 differing; libaom-av1 cross-decode 12,288 B, F1 0/6,144 differing.
+    RED (warpedOn=false, captured before restoring): l6 CHECK(t.numCands ==
+    r.numCands) 4 == 6 (leaf 1); CHECK(ac.numProjRef == ec.npr) 0 == 1;
+    CHECK(ac.motionMode == ec.mm) 1 == 2; CHECK(ac.fastCost == r.costs[c])
+    384369209 == 384368482; 2 failed cases / 98 failed assertions (367
+    total); l19 REQUIRE(tuSize > 0) 0 > 0. G2: 4 dtrace4 rows appended,
+    expected_rdo 661,202 -> 662,336 B, 6,565 -> 6,569 lines, prefix through
+    661,202 byte-identical, sha256
+    E0EA4640A0ABBFAD9343CEF7F44EA48FB705E07415A1504DCE36EA8EE89A5820;
+    compiled-SVT and port costs match all 26 candidates (leaf 1 384368482/
+    387565538/384476633/15148776/2956310/14439208; leaf 2 2619234/1161186/
+    2727385/2785921/3049663/2797856; leaf 3 591152207/509568208/285096647/
+    134945086/131010606/82696052). Mutations: M1 motion_mode WARPED->OBMC
+    (plan.motionMode 2->1): TU differs 70 bytes (first 231), F1 1,298/6,144
+    differ (first Y offset 35); M2 wm params (fillClBlk wm[0].wmmat[0] +=
+    4096): TU differs 72 bytes, mutated recon 512/6,144 (first 32), decoded
+    F1 448/6,144 (first 32); M3 allow_warped_motion=0 (SPS bit kept):
+    libdav1d "Invalid data found when processing input", frame 1 dropped
+    (6,144 B only). Counts at 2fe6b64: l8 41/41; l6 P2-13 filter 4/4 / 764
+    assertions; l19 P2-13 filter 2/2 / 12,954 assertions; full ctest 20/20
+    @ 373.93 s; GATE 920,805 B / 442 lines diff 0; p2search 60,034/665 diff
+    0; 16 old .obu unchanged (+ D2). Deviations: warped cell single-ref
+    LAST, 8-bit 4:2:0, EIGHTAP_REGULAR, non-compound; fast-cost warp
+    prediction through interPuPredictionAv1 (luma); TR (1 sample) and BL/BR
+    (2/3 samples) carry reference np=1 find_affine_int regularization; wm
+    projection parameters are the decided ones carried on ClBlk (decoder
+    re-derives the same model from decoded neighbour MVs: verified 1:1);
+    64x64 single-leaf cell has no neighbours -> WARPED not injected there.
+    b19692f P2-14a: global motion estimation + GLOBALMV emission (artifact
+    E), 20 files, +1,559/-20. l5 global_motion.cpp + test_motion.cpp; l6
+    global_me.{h,cpp} (new), inter_decision, CMakeLists,
+    tests/test_p2_14a_gm.cpp; l8 bitstream; l19 forced_inter_driver +
+    tests/test_p2_14a_gm_artifact.cpp; main_rdo.c, expected_rdo.txt,
+    verify_decode4.ps1; 2 goldens. Landed: gm_level 4 controls
+    (performGmDetection rc_me_allow_gm -> bypass, integer average_me_sad
+    level gates 1/5/10, MV_8x8 correspondence_from_mvs over P2-5 ME results
+    (me_mv_array full-pel), RANSAC TRANSLATION..ROTZOOM via l17,
+    convertToParams, refineIntegerizedParam + warpError, getShearParams,
+    isEnoughErroradvantage); set_global_motion_field (TRANSLATION
+    convert_to_trans_prec*8192 + spec wmmat[0]/[1] swap); GLOBALMV candidate
+    injection via gmMd[1]/gmWmtype[1]/icPcs.gm_wmtype[1] (gmSkipIdentity 1
+    = reference skip_identity 1); header write_global_motion via
+    InterFrameHeaderParams.gmWmtype[8]/gmWmmat[8][6] -> HdrPcs.global_motion;
+    header length unchanged (zero defaults keep old headers byte-identical).
+    Artifact E: structural_inter_search64_gm.obu 1,630 B (sha256
+    840E1244A047D93AAFC3DEF7CF63F24D48DF2CF35788C8205AF0ED5DC83551AC) +
+    inter_search64_gm_recon.raw 12,288 B (new 2-frame raw shape = F0 hash
+    keyframe + F1 inter Y/U/V sha256
+    0062BD880E4CC2F835E8A01E9B937C9D498576F00815D9E20ABF54DEB50D1304;
+    the hash keyframe is not an ecs4 gate fixture). Oracle: estimate wmmat
+    (-262144,-131072) (-4,-2 px) -> field/header (-131072,-262144,65536,0,
+    0,65536); GLOBALMV MV (-32,-16) packed -983072; 64 correspondences;
+    refSad 153960; TL GLOBALMV chosen (393728703 vs NEWMV 394030021, equal
+    luma 3073904); TR/BL/BR NEARESTMV (-32,-16) chosen (inherit TL global
+    MV; e.g. leaf1 646405439 vs 646527936), so 2x2 yields one GLOBALMV leaf
+    (NEARESTMV at same MV dominates GLOBALMV on zeromv symbol). Decode:
+    -InterSearchG 64 -> ffmpeg 8.0.1 exit 0, 12,288 B, 6/6 planes 0
+    differing; libaom-av1 exit 0, 12,288 B, 0/12,288 diff. GM-header byte
+    mutations (dav1d, temp copies): byte 938^0x40 -> F1 3,536/6,144 diff
+    (first 6,272; libaom same), 938^0x20 -> 5,792, 939^0x10 -> 5,984,
+    939^0x40 -> 4,156, 937^0x10 (wmtype translation bit) -> frame 1 dropped
+    (6,144 B; libaom "zero_bit out of range"), 937^0x04 -> 6,096; F0 always
+    0. RED: l5 convertToParams negative floor test, 4/6 assertions failed:
+    model[0] -261120 == -262144, model[1] -31744 == -32768, model[3]/[4]
+    -64 == -66 (global_motion.c:37-48 floor(x+0.5) vs C++ trunc); GREEN l5
+    221/221 / 102,080. Mutations: M1 setGmControlsLevel4 enabled=0 -> l6 2
+    cases / 49 failed asserts of 272 (gmApplied 0==1, gmWmmat 0==-131072),
+    l19 REQUIRE(tuSize > 0) 0 > 0; M2 swap removed in
+    setGlobalMotionField -> l6 2 cases / 37 failed asserts of 312 (gmWmmat
+    -262144==-131072, GLOBALMV mv -2031632==-983072, luma
+    32854320==3073904), l19 0 > 0. expected_rdo 662,336 -> 663,011 B /
+    6,569 -> 6,573 lines (+4 dtrace5 rows; 662,336-byte prefix
+    byte-identical; sha256
+    7A71446C4FD2BB3F11C7480E7EB5D927A9D236F85C93F53E5C2960E22F5F1C16);
+    compiled-SVT vs port costs match all 11 candidates exact. Tests final
+    build: l5 221/221 / 102,080; l8 41/41 / 7,123; l6 380/380 / 554,090;
+    l19 25/25 / 81,509; ctest 20/20 @ 374.82 s. 18 .obu + 7 raws; GATE
+    920,805 B / 442 lines diff 0; p2search 60,034/665 diff 0. Deviations:
+    MV_8x8 gm_level 4 path only (CORNERS/fast9 and other MV_* levels not
+    wired; fast9 unported); single 64x64 cell, single-ref LAST, 8-bit
+    4:2:0, non-compound, motion-mode flags off; GLOBALMV at TL only;
+    nontranslation GLOBALMV prediction goes through the new shear gate in
+    predictInjected but not exercised by artifact E (ROTZOOM/AFFINE GLOBALMV
+    decode left for P2-14b); 12,288 B raw superset of 6,144 B convention;
+    hash keyframe tile large (TU 1,630 B); GM estimator placed in l6 (not
+    l5) because it consumes l17 ransac/warpError/gmGetParamsCost.
+    MEASURED at b19692f (Lead re-verified): main GATE 920,805 B / 442 lines
+    / diff 0; golden_rdo 663,011 B / 6,573 lines / diff 0 + 661,202 and
+    662,336 prefixes byte-identical (sha256 7a71446c...f1c16);
+    golden_p2search 60,034 B / 665 rows / diff 0; 18 committed .obu (16 old
+    byte-identical + 301 B artifact D2 + 1,630 B artifact E) + 7 recon raws
+    (hashes match); all nine decode gates (-Inter 64, -Inter2 64,
+    -InterSearch 64, -InterSearch2 64, -InterSearchC 64, -InterSearchM 64,
+    -InterSearchO 64, -InterSearchW 64, -InterSearchG 64) exit 0 (6/6 or
+    9/9 planes) under ffmpeg 8.0.1-full_build; ctest -R "pipeline|
+    l19_encoder|l8_bitstream|l7_entropy|l17_inter|l16_rdo|l18_picmgmt|
+    l5_motion" 8/8 @ 94.40 s.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -7435,13 +7558,22 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   73,290; ctest 20/20 @ 373.26 s; GATE 920,805 B / 442 lines; 16 .obu + 5
   recon raws. Warped NOT landed (l8 primitives pinned; injection/emission/
   prediction/artifact pending).
-  NEXT ACT: P2-13b (warped motion: real warped candidate injection via
-  wmEnabled/wmUseForMvp, initWmSamples/wmParamsBridge/wmMotionRefinement,
-  3-way motion_mode_cdf emission, warped prediction, warped artifact +
-  decode gate 1:1) and P2-14 (artifact E: GM + GLOBALMV - global motion
-  estimation/correspondence, GM params header write, GLOBALMV injection
-  via gmGetMotionVectorEnc/injectGlobalCandidates, artifact + decode 1:1);
-  then P2-15 artifact F (inter-intra + IFS; may carry the wedge-mask
+  After P2-13b (2fe6b64) + P2-14a (b19692f): artifact D2
+  structural_inter_search64_warped.obu 301 B (decoded WARPED motion mode,
+  -InterSearchW 64, 2 frames 6/6 planes, libaom F1 0/6,144; 4 dtrace4 rows /
+  26 candidates, expected_rdo 661,202 -> 662,336 B / 6,565 -> 6,569 lines)
+  and artifact E structural_inter_search64_gm.obu 1,630 B (decoded GLOBALMV
+  TL, GM LAST TRANSLATION header, -InterSearchG 64, 2 frames 6/6 planes,
+  libaom 0/12,288; 4 dtrace5 rows / 11 candidates, expected_rdo 662,336 ->
+  663,011 B / 6,573 lines; 12,288 B hash-keyframe raw shape); 18 .obu + 7
+  raws; l5 221/221 / 102,080, l8 41/41, l6 380/380 / 554,090, l19 25/25 /
+  81,509; ctest 20/20 @ 374.82 s; GATE 920,805 B / 442 lines; nine inter
+  decode gates green. Deviations: GLOBALMV at TL only, translation GM
+  model only in artifact E (ROTZOOM/AFFINE shear gate unexercised),
+  MV_8x8 gm_level 4 only.
+  NEXT ACT: P2-14b (ROTZOOM/AFFINE GLOBALMV prediction + decode; possibly
+  GLOBAL_GLOBALMV/compound and more leaf-wise GM injection/fast9/CORNERS)
+  and P2-15 artifact F (inter-intra + IFS; may carry the wedge-mask
   extraction/G2 row), P2-16 close (P2 reference-port floor ~4,100 nb, band
   4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 

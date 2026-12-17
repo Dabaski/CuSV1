@@ -153,6 +153,17 @@
 > l8 41/41 / 7,123, l19 23/23 / 73,290; ctest 20/20 @ 373.26 s; GATE
 > unchanged; 16 .obu + 5 raws). Warped (P2-13b) not landed (header/SPS
 > primitives pinned only). Not a coverage ledger move.**
+> **UPDATE 12 (same day): P2-13b 2fe6b64 landed warped motion (artifact D2
+> `structural_inter_search64_warped.obu` 301 B, -InterSearchW 64 6/6
+> planes + libaom; 4 dtrace4 rows / 26 candidates, expected_rdo 661,202 ->
+> 662,336 B / 6,565 -> 6,569 lines) and P2-14a b19692f landed GM + GLOBALMV
+> (artifact E `structural_inter_search64_gm.obu` 1,630 B + 12,288 B hash-
+> keyframe raw, -InterSearchG 64 6/6 planes + libaom 0/12,288; 4 dtrace5
+> rows / 11 candidates, expected_rdo 662,336 -> 663,011 B / 6,573 lines).
+> 18 .obu + 7 raws; ctest 20/20 @ 374.82 s at b19692f; l6 380/380 / 554,090,
+> l19 25/25 / 81,509. Deviations: GLOBALMV at TL only, translation GM only
+> in artifact E (ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8
+> gm_level 4 only. Not a coverage ledger move.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

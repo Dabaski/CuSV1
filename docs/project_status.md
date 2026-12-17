@@ -46,13 +46,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 3c74270 (373.26 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at b19692f (374.82 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
-  at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933;
+  at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
+  373.93 s at 2fe6b64;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -63,7 +64,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Sixteen committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Eighteen committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -111,6 +112,18 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   F0 3/3 planes vs `ecs432_recon_y/u/v`, F1 3/3 vs
   `inter_search64_obmc_recon.raw`; libaom cross-decode 12,288 B F1 0/6,144;
   new `tools/verify_decode4.ps1 -InterSearchO 64`).
+  Also the decoded WARPED stream (`structural_inter_search64_warped.obu`,
+  301 B: F1 = CS4 rotated 6 deg about (32,32); TL SIMPLE, TR WARPED npr 1,
+  BL WARPED npr 2, BR OBMC drl 1 npr 3; v6 89-bit/12-byte header
+  allow_warped_motion=1; ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs
+  `ecs432_recon_y/u/v` and `inter_search64_warped_recon.raw`; libaom F1
+  0/6,144; new `tools/verify_decode4.ps1 -InterSearchW 64`), and the decoded
+  GLOBALMV stream (`structural_inter_search64_gm.obu`, 1,630 B: hash
+  keyframe + F1 shifted right 4/down 2 luma px, GM LAST TRANSLATION wmmat
+  (-131072,-262144,65536,0,0,65536), TL GLOBALMV MV (-32,-16), TR/BL/BR
+  NEARESTMV; ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs 12,288 B
+  `inter_search64_gm_recon.raw`; libaom 0/12,288; new
+  `tools/verify_decode4.ps1 -InterSearchG 64`).
   ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
   in earlier entries; all four decode gates re-ran green under 8.0.1). Their
   decoder acceptance and
@@ -321,6 +334,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   translation, 16-px reference edge extension, bsf3FrameObuV6). Warped
   (P2-13b) not landed: header/SPS primitives pinned; injection, 3-way
   motion_mode emission, warped prediction, warped artifact pending.
+  P2-13b 2fe6b64 landed warped motion (artifact D2 301 B + 4 dtrace4 rows;
+  expected_rdo 661,202 -> 662,336 B / 6,565 -> 6,569 lines, prefix
+  identical); P2-14a b19692f landed GM + GLOBALMV (artifact E 1,630 B +
+  12,288 B raw + 4 dtrace5 rows; expected_rdo 662,336 -> 663,011 B / 6,573
+  lines, prefix identical; l5 221/221 / 102,080; l6 380/380 / 554,090; l19
+  25/25 / 81,509; ctest 20/20 @ 374.82 s; 9 inter decode gates + libaom
+  cross-decode; GM-header byte mutations; 18 committed .obu + 7 raws).
+  Deviations: GLOBALMV at TL only, translation GM only in artifact E
+  (ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8 gm_level 4 only.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

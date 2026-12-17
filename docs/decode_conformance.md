@@ -156,6 +156,40 @@ Mode-decision/composition remain project-defined policy.
     libaom-av1 cross-decode 12,288 B, F1 0/6,144 differing. Gate:
     `tools/verify_decode4.ps1 -InterSearchO 64`. The six older inter gates
     and the nine keyframe artifacts are unchanged.
+- **Inter searched WARPED stream, artifact D2 (P2-13b, 2026-12-17): content
+    1:1, 6/6 planes.**
+    `structural_inter_search64_warped.obu` (301 B: 2 frames; F0 = CS4 S=32
+    keyframe; F1 source = CS4 rotated 6 degrees about (32,32) (chroma
+    (16,16)) bilinearly resampled; decisions TL NEWMV (-14,10) SIMPLE, TR
+    NEWMV (-14,-12) WARPED npr 1, BL NEARESTMV (-14,10) WARPED npr 2, BR
+    NEWMV (-15,-21) OBMC drl 1 npr 3; v6 89-bit/12-byte inter header
+    `is_motion_mode_switchable=1`, `allow_warped_motion=1`, SPS
+    `enable_warped_motion=1`, hp=1). Decodes under ffmpeg to 12,288 B = 2
+    frames: F0 vs `ecs432_recon_y/u/v`, F1 vs the committed
+    `inter_search64_warped_recon.raw` (6,144 B), 3/3 planes 0 differing
+    each; libaom-av1 cross-decode 12,288 B, F1 0/6,144 differing. Gate:
+    `tools/verify_decode4.ps1 -InterSearchW 64`. Mutations: motion_mode
+    WARPED->OBMC -> F1 1,298/6,144 differ; wmmat[0] += 4096 -> decoded F1
+    448/6,144 differ; allow_warped_motion=0 -> libdav1d error, frame 1
+    dropped. The seven older inter gates and the nine keyframe artifacts
+    are unchanged.
+- **Inter searched GLOBALMV stream, artifact E (P2-14a, 2026-12-17): content
+    1:1, 6/6 planes.**
+    `structural_inter_search64_gm.obu` (1,630 B: 2 frames; F0 = hash-block
+    keyframe; F1 = source shifted right 4 / down 2 luma px (2/1 chroma);
+    header flags 0 + GM LAST TRANSLATION wmmat (-131072,-262144,65536,0,0,
+    65536) from estimate (-4,-2 px); GLOBALMV MV (-32,-16) packed -983072,
+    64 correspondences, refSad 153960; TL GLOBALMV chosen, TR/BL/BR
+    NEARESTMV (-32,-16) inheriting TL's global MV). Decodes under ffmpeg to
+    12,288 B = 2 frames: 6/6 planes 0 differing vs the committed
+    `inter_search64_gm_recon.raw` (12,288 B = F0 hash keyframe + F1 inter
+    Y/U/V); libaom-av1 cross-decode 12,288 B, 0/12,288 differing. Gate:
+    `tools/verify_decode4.ps1 -InterSearchG 64`. GM-header byte mutations
+    (F0 always 0): byte 938^0x40 -> F1 3,536/6,144 differ, 938^0x20 ->
+    5,792, 939^0x10 -> 5,984, 939^0x40 -> 4,156, 937^0x10 (wmtype
+    translation bit) -> frame 1 dropped (libaom "zero_bit out of range"),
+    937^0x04 -> 6,096. The eight older inter gates and the nine keyframe
+    artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -585,7 +619,7 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is SIXTEEN .obu files
+the top of this file), so the committed artifact set is EIGHTEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
@@ -593,10 +627,13 @@ the P2-11b searched 2x2 grid 2-frame stream, + `structural_inter_search64_compou
 the P2-12b 3-frame multi-reference + compound stream, +
 `structural_inter_search64_masked.obu`, the P2-12d 3-frame masked-compound
 stream, + `structural_inter_search64_obmc.obu`, the P2-13a 2-frame OBMC
-motion-mode stream; plus their committed recons `inter_search64_recon.raw`,
+motion-mode stream, + `structural_inter_search64_warped.obu`, the P2-13b
+2-frame WARPED stream, + `structural_inter_search64_gm.obu`, the P2-14a
+2-frame GLOBALMV stream; plus their committed recons `inter_search64_recon.raw`,
 `inter_search64_g32_recon.raw`, `inter_search64_compound_recon.raw`,
-`inter_search64_masked_recon.raw` and `inter_search64_obmc_recon.raw`,
-6,144 B each),
+`inter_search64_masked_recon.raw`, `inter_search64_obmc_recon.raw` and
+`inter_search64_warped_recon.raw` (6,144 B each) and
+`inter_search64_gm_recon.raw` (12,288 B hash-keyframe + inter)),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from

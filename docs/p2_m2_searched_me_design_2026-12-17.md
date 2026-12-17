@@ -430,6 +430,34 @@ prediction, and a warped artifact/decode gate NOT wired. P2 remaining:
 P2-13b, P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra +
 IFS), P2-16 close.
 
+**P2-13b + P2-14a LANDED (2026-12-17):** 2fe6b64 warped motion
+(WARPED_CAUSAL injection/refinement, 3-way motion_mode_cdf emission, warp
+prediction, artifact D2 structural_inter_search64_warped.obu 301 B sha256
+118EB42B...6263AF + recon 6,144 B sha256 11229C2F...BF4A81; F1 = CS4
+rotated 6 deg about (32,32); TL SIMPLE, TR WARPED npr 1, BL WARPED npr 2,
+BR OBMC drl 1 npr 3; v6 89-bit/12-byte; -InterSearchW 64 12,288 B 6/6
+planes + libaom F1 0/6,144; 4 dtrace4 rows / 26 candidates, expected_rdo
+661,202 -> 662,336 B / 6,565 -> 6,569 lines sha256 E0EA4640...A5820;
+M1 WARPED->OBMC F1 1,298/6,144; M2 wmmat+4096 F1 448/6,144; M3
+allow_warped_motion=0 libdav1d error frame 1 dropped; ctest 20/20 @
+373.93 s). b19692f GM + GLOBALMV (artifact E structural_inter_search64_gm.obu
+1,630 B sha256 840E1244...551AC + inter_search64_gm_recon.raw 12,288 B
+hash keyframe + inter Y/U/V sha256 0062BD88...0D1304; GM LAST TRANSLATION
+wmmat (-131072,-262144,65536,0,0,65536), GLOBALMV MV (-32,-16) packed
+-983072, 64 correspondences, refSad 153960; TL GLOBALMV chosen
+393728703 vs NEWMV 394030021, equal luma 3073904; TR/BL/BR NEARESTMV;
+-InterSearchG 64 12,288 B 6/6 planes + libaom 0/12,288; l5 convertToParams
+floor RED 4/6 failed; l5 221/221 / 102,080; M1 setGmControlsLevel4
+enabled=0 l6 2 cases / 49 failed of 272 + l19 0>0; M2 swap removed l6 2
+cases / 37 failed of 312 + l19 0>0; GM-header byte mutations; 4 dtrace5
+rows / 11 candidates, expected_rdo 662,336 -> 663,011 B / 6,573 lines
+sha256 7A71446C...F1C16; l6 380/380 / 554,090, l19 25/25 / 81,509, l8
+41/41; ctest 20/20 @ 374.82 s; GATE/p2search unchanged; 18 .obu + 7 raws).
+Deviations: GLOBALMV at TL only, translation GM only in artifact E
+(ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8 gm_level 4 only
+(CORNERS/fast9 not wired). P2 remaining: P2-14b, P2-15 artifact F
+(inter-intra + IFS), P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four
