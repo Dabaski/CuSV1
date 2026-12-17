@@ -49,7 +49,11 @@ uncovered lines, refined by the pass-4 A5/A7 reset
 surface** (2,164 non-portable wall + **12,235 portable, parity-required**; the
 campaign had booked most of the 12,235 as "named parks"), 5,337 are
 header/non-body accounting residual, and 18,658 are other itemized wall/park
-story. The 12,235 portable gap is the real remaining port work:
+story. The 12,235 portable gap is the real remaining port work; the P2 scope
+audit errata (gap doc "ERRATA 2") measured the itemization to be a FLOOR:
+effective unported A3 ~2,108, A4 >= 9,619, A5 1,637 -> a portable
+parity-required floor of ~13,364 nb, and P2's own reference-port budget is
+~3,700 nb (band 3,500-4,000) per `docs/p2_m2_searched_me_design_2026-12-17.md`.
 
 1. **A4 full-RD decision / RDO / pc_tree - 8,595 nb.** product_coding_loop.c
    4,736 (tx_type_search, perform_dct_dct_tx, tx-partitioning, CFL, uv-mode
@@ -146,11 +150,27 @@ surface: full-pel and subpel ME, reference selection, inter modes
 (NEARESTMV/NEARMV/ZEROMV/NEWMV/GLOBALMV and the rest as settings require),
 OBMC, warped motion, compound and masked prediction, the matching inter
 symbol surface and contexts, and reference frame selection. This includes
-porting the 2,003 nb of A3 searched-ME/inter/GM surface that is not in src
-(gap itemization 2026-12-17): mcomp subpel tree + pruned + check_better, av1me
-OBMC subpel, the ME drivers (perform_gm_detection, svt_aom_motion_estimation_b64),
-global_me, GM correspondence, the enc_inter_prediction RD/dispatcher and the
-hbd warps/hash/blend.
+ porting the A3 searched-ME/inter/GM surface that is not in src (gap
+ itemization + P2 scope audit errata: effective unported A3 ~2,108 nb =
+ 1,866 P2 + 242 hbd P4; mcomp subpel tree + pruned + check_better 571, av1me
+ OBMC subpel 232, ME drivers 159, global_me 351, GM correspondence 145,
+ enc_inter_prediction RD/dispatcher 286, hbd warps/hash/blend 259, unlisted
+ calc_target_weighted_pred 56 and the inter-intra precompute 66) and the P2
+ share of A4 (~1,750-1,850 nb: mode_decision 707, rd_cost 515,
+ md_encode_block 349, estimate_ref_frames_num_bits 31, init_frame_rate_tables
+ 33, inter rate fill 90) plus small A5 inter fragments (~90). Budget per
+ `docs/p2_m2_searched_me_design_2026-12-17.md`: P2 reference port ~3,700 nb
+ (band 3,500-4,000) + 3,500-5,500 lines wiring/tests; four serialized
+ generator events; 16 ordered slices P2-1..P2-16 and artifact cells A-F
+ (A single searched 64x64; B 2x2 + neighbor contexts + inter tx-type;
+ C multi-ref/compound; D OBMC+warped; E GM; F inter-intra+IFS).
+ **Lead decision (2026-12-17):** P2 searched parity is ranked by the
+ reference's own MDS0 fast-cost primitives (`svt_aom_inter_fast_cost`), not
+ full RD; full-RD ranking lands in P3. IFS (~220 nb) is the last slice and
+ is deferrable to P3 if the schedule tightens. Cells that change l7/l8
+ headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
+ after a4c, serialized like the generator. P2 does not re-baseline GATE or
+ the nine artifacts; it adds new cells; P3 re-baselines.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -165,8 +185,16 @@ palette/screen-content as settings require). The rate tables/emission/config
 side of l16_rdo is ported; **the full-RD search loop is not** - the gap
 itemization measured 8,595 nb of unported A4 portable code (product_coding_loop
 4,736, mode_decision 1,022, rd_cost 766, enc_mode_config 1,130,
-md_config_process 492, md_rate_estimation 449). P3 therefore budgets the port
-plus the wiring, not wiring alone.
+md_config_process 492, md_rate_estimation 449), and the P2 scope audit
+raised that floor by +934 unlisted bodies (`full_loop_core` family 859,
+`calc_scr_to_recon_dist` 50, `coding_loop_context_generation` 19,
+`init_fast_loop` 6) and +90 nb inter rate fill parked inside the "ported"
+`estimate_syntax_rate`, to A4 unported >= 9,619; P2 takes ~1,750-1,850 nb of
+that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
+(bypass_encdec=0 M0-M2 cells), not P2. P3 therefore budgets the port plus
+the wiring, not wiring alone, and should build the vendored SVT encoder
+out-of-tree for side-by-side decision checks. P2's itemization errata are
+recorded at the top of `docs/gap_itemization_2026-12-17.md`.
 This changes emission behavior and re-baselines the goldens and the nine
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact

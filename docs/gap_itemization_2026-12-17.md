@@ -13,6 +13,29 @@
 > (TOTAL 111,418/149,812 = 74.4%). This document's A5/A7 sections and totals
 > table retain the pre-reset numbers (1,800/655, 18,241, 3,967) as the audit
 > trail; use the reset doc and the errata numbers for the final ledger.
+>
+> **ERRATA 2 (P2 scope audit, `docs/p2_m2_searched_me_design_2026-12-17.md`
+> sec 0; 2026-12-17): the itemized portable surface is a FLOOR, not a
+> ceiling.** Measured refinements not yet rolled into the 12,235 headline:
+> (1) 17 nb of the A3 list is already landed under a renamed port symbol
+> (`svt_aom_highbd_blend_a64_hmask_16bit_c` -> `highbdBlendA64Hmask16bit`,
+> `src/l17_inter/enc_prediction.cpp:744-773`), so effective listed A3 is
+> 1,986; (2) +122 nb unlisted A3 P2 dependencies (`calc_target_weighted_pred`
+> 56, `intra_luma_prediction_for_interintra` 55 + precompute 11), unported A3
+> ~2,108 (1,866 P2 + 242 hbd P4); (3) +934 nb unlisted A4 bodies
+> (`full_loop_core` 183 + `_pd0` 523 + `_light_pd1` 153 + `calc_scr_to_recon_dist`
+> 50 + `coding_loop_context_generation` 19 + `init_fast_loop` 6), A4
+> unported >= 9,529; (4) +90 nb inter rate fill parked inside the "ported"
+> `estimate_syntax_rate` (md_rate_estimation.c:270-363; `rdo_shims.h:64-78`
+> forces the inter CONFIG forks to 0 and calls it with `is_i_slice=true`,
+> but the reference passes `is_i_slice = (slice_type == I_SLICE)`), so A4
+> unported >= 9,619 and those 90 lines are currently credited as covered
+> (an A4 over-credit, not yet reset); (5) the 449 nb `update_stats` family is
+> mostly P3/P4 (bypass_encdec=0 M0-M2 cells), not P2. NET: the portable
+> parity-required floor is ~13,364 nb (A3 2,108 + A4 9,619 + A5 1,637) vs
+> 12,235. The unlisted items partially overlap the A3 3,067 / A4 2,071
+> accounting residuals; exact conservation is re-struck with the wall ledger
+> (follow-up). P2 reference-port budget: ~3,700 nb (band 3,500-4,000).
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
