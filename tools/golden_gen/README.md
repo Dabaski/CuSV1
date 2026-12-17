@@ -74,11 +74,13 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,497 lines / 652,194 B ASCII+LF after the P2-10b update
-  (2026-12-17; P2-10a added 6 `dtrace` rows at 6,497 / 652,196 B and P2-10b
-  re-measured case 0 to 652,194 B; history: 6,491 / 651,517 at P2-9a,
-  6,473 / 650,057 at P2-8a, 6,455 / 648,468 at P2-7b, 5,311 / 579,777 at
-  P2-6, 5,684 / 605,734 at P2-7a, prefixes byte-identical);
+  (`golden_rdo`), 6,501 lines / 652,752 B ASCII+LF after the P2-11a update
+  (2026-12-17; P2-11a added 4 `dtrace2` rows at 6,501 / 652,752 B, unchanged
+  by P2-11b; P2-10a added 6 `dtrace` rows at 6,497 / 652,196 B and P2-10b
+  re-measured case 0 to 652,194 B; history: 6,497 / 652,194 at P2-10b,
+  6,491 / 651,517 at P2-9a, 6,473 / 650,057 at P2-8a, 6,455 / 648,468 at
+  P2-7b, 5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a, prefixes
+  byte-identical);
   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
   `src/l17_inter/tests/test_p2_8_helpers.cpp` and
   `src/l17_inter/tests/test_p2_9_model_rd.cpp`
@@ -423,8 +425,15 @@ that file - currently **442/442 lines identical**, covering (re-measured
     `structural_inter_64_g32.obu` (`e4e503d`) close the three-way
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
+  - FFMPEG VERSION CORRECTION (measured 2026-12-17 at `36d760e`): the
+    ffmpeg on PATH on this machine is 8.0.1-full_build-www.gyan.dev
+    (libdav1d default), not 8.1.2 as the a4 paragraphs above name; the
+    "ffmpeg 8.1.2" there is the ffmpeg on PATH at the time those cells
+    were recorded. All four decode gates (`-Inter 64`, `-Inter2 64`,
+    `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6 planes
+    under 8.0.1.
 
-## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-10b, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-11b, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -761,6 +770,131 @@ that file - currently **442/442 lines identical**, covering (re-measured
     `dtrace` case 0, the stream by the `tools/verify_decode4.ps1
     -InterSearch 64` six-plane gate and the l19 driver identity test. See
     `docs/provenance.md` for the P2-10b port row.
+- G2 `golden_rdo` P2-11a update (`efc5168`; P2-11b `36d760e` touched no
+  `tools/golden_gen` file and left the golden unchanged). Section 15 is
+  appended after Section 14, so the pre-P2-11 golden prefix and the
+  pre-P2-11 `svt_rdo_gen.c` prefix stayed byte-identical:
+  - P2-11a (`efc5168`): `extract_rdo.ps1` and `rdo_shims.h` are unchanged
+    (no new source-file map entry, no new `Emit-Block` call);
+    `svt_rdo_gen.c` is unchanged at 4,085 lines / 192,790 B. `main_rdo.c`
+    grows 1,876 -> 1,990 lines and 98,684 -> 104,386 B (+114 lines /
+    +5,702 B) and adds Section 15 `emit_inter_grid_decision` (called last
+    in `main()`; anchors at `efc5168`: `dt2_emit` :1869,
+    `emit_inter_grid_decision` :1923, call :1988): 4 rows tag `dtrace2`,
+    appended after the 6 `dtrace` rows. Row layout: tag + leaf + lambda +
+    nc + the ME triple (meMv, meFpMv, meSad; the 64x64 b64-0 ME runs once
+    over the frame, all 85 PUs, and each 32x32 leaf subpel-refines its own
+    PU slot) + modeCtx + refMvCount + w0..w3 (AMVP stack weights) + nrc0..
+    nrc7 (neighbor ref counts) + the per-candidate tuple (mode, rf0, rf1,
+    mv0, pred0, drl, lumaDist) * nc + chosen + costs * nc. Costs/chosen are
+    the compiled-SVT `svt_aom_inter_fast_cost` over the echoed context
+    (the same default-inter-table `dt_init_default_tables` oracle as P2-10
+    `dtrace`). Case rows (q100, lambda 33,847; artifact-B cell: frame 0 =
+    CS4 S=32 keyframe recon, frame 1 source = CS4 shifted down 4 luma / 2
+    chroma rows; the row's ME triple is meMv/meFpMv/meSad):
+    - leaf 0 TL: modeCtx 0, refMvCount 0, weights 0/0/0/0, nrc 0; ME
+      -2,359,296 / -2,097,152 / 838; 2 cands; chosen NEWMV mv (0,-36),
+      predmv (0,0), drl 0 (ME fp (0,-32) -> subpel); costs 15154838 /
+      2516230.
+    - leaf 1 TR (left = TL): modeCtx 50, refMvCount 1, weight 688,
+      nrc[LAST]=1; ME -2,359,296 / -2,097,152 / 954; 1 cand (the refined
+      ME MV equals the neighbour MV, so NEWMV dedupes); chosen NEARESTMV
+      mv (0,-36); cost 3067144.
+    - leaf 2 BL (above = TL): modeCtx 50, refMvCount 1, weight 692,
+      nrc[LAST]=1; ME -2,031,634 / -2,031,640 / 11,750; 2 cands; chosen
+      NEWMV mv (-18,-32), predmv (0,-36), drl 0; costs 38616328 / 24031802.
+    - leaf 3 BR (above = TR, left = BL): modeCtx 84, refMvCount 2,
+      weights 692/688, nrc[LAST]=2; ME -2,031,642 / -2,031,648 / 30,341;
+      2 cands; chosen NEWMV mv (-26,-32), predmv (-18,-32), drl 1; costs
+      105597429 / 62173838.
+  - `expected_rdo.txt` guard: 652,194 -> 652,752 B (+558 B), 6,497 ->
+    6,501 lines (+4 `dtrace2` rows at lines 6,498-6,501). The first
+    652,194 bytes compare equal from the git blobs, so every pre-P2-11
+    line is byte-identical; sha256 6a040acf...a4be68 -> c15caa70...1b4c45
+    (the live file sha256 matches
+    c15caa70f252665da4a5bab6835bfacee8e20c1ca3492a10a5daa3f8441b4c45).
+    P2-11b regenerated `golden_rdo` diff 0.
+  - Replay: `src/l6_pipeline/tests/test_p2_11_grid_decision.cpp` (new in
+    P2-11a: 2 cases / 538 assertions; P2-11b adds a third case for
+    searched-vs-forced emission equivalence, 27 assertions; l6
+    P2-10/P2-11/inter2x2 filtered 8/8 cases / 13,347 assertions at
+    P2-11b). P2-11a RED (mutation capture: fast-cost callback
+    `drl_index` forced to 0; BR is the only leaf whose chosen NEWMV writes
+    a DRL symbol): `test_p2_11_grid_decision.cpp:252` at `efc5168`
+    `CHECK(ac.fastCost == r.costs[c])` values CHECK(62193737 == 62173838)
+    at leaf 3 cand 1; `:257` chosenCost 62193737 == 62173838; 2 cases | 1
+    passed | 1 failed; assertions 538 | 536 passed | 2 failed. (The P2-11a
+    commit message cites `:253`; measured at `efc5168` the check is at
+    :252 and moves to :253 at `36d760e` after P2-11b inserts the emission
+    case above it - see `docs/provenance.md` count corrections.)
+  - Named deviations for the `dtrace2` cells: 8-bit cells only
+    (`CONFIG_ENABLE_HIGH_BIT_DEPTH` folded 0; hbd rows are P4); the
+    searched cell covers single-ref LAST 4:2:0 only; the TR NEARESTMV MV
+    is the neighbour-derived stack[0] (no MV syntax); BL/BR subsampled
+    chroma MV rounding goes through the existing wall; the chooser is
+    argmin over MDS0 fast costs only (full RD is P3); the P2-10
+    reference-border contract is unchanged (8-px caller-side edge
+    extension, `extendBorders8`).
+  - P2-11b (`36d760e`): no generator edits. Artifact B
+    `structural_inter_search64_g32.obu` (236 B, sha256
+    EFB41736FC863AB715C6CEF831066ECBB1AB33F4085AD24CEEEE43896D4F4046)
+    and `inter_search64_g32_recon.raw` (6,144 B, sha256
+    E5505760B49CF85A99947D28BD78D61BA05BBC10D20A601BD9DF0AAF8BF508FC)
+    are committed l8/l19 goldens, not GATE lines: the four searched leaf
+    decisions are pinned by `dtrace2` rows 0-3, the stream by the
+    `tools/verify_decode4.ps1 -InterSearch2 64` six-plane gate and the l19
+    driver identity test (`test_forced_inter_driver.cpp`, artifact-B
+    three-way case). It is the first searched multi-leaf stream: frame 0 =
+    the ecs432 c32 keyframe walk, frame 1 = the four searched 32x32
+    leaves in a 2x2 grid (root PARTITION_SPLIT; neighbour-derived
+    AMVP/DRL/mode_ctx/ref contexts; luma TX_32X32 inter tx-type + U/V
+    TX_16X16), emitted through `writeSearchedInterGridLeaf` and
+    `assembleTwoFrameTUv4` (v4 headers, allow-high-precision bit 1).
+  - FFMPEG VERSION CORRECTION (measured 2026-12-17 at `36d760e`): the
+    ffmpeg on PATH here is 8.0.1-full_build-www.gyan.dev (libdav1d
+    default), NOT the 8.1.2 named in the a4/P2-10 paragraphs above
+    ("ffmpeg 8.1.2" is the ffmpeg on PATH at the time those cells were
+    recorded). Under 8.0.1, `-InterSearch2 64` decoded artifact B: exit 0,
+    yuv420p, 2 frames, 12,288 B = 2 x 6,144 B; F0 Y/U/V vs gate
+    `ecs432_recon_y/u/v`; F1 Y/U/V vs the committed grid recon raw; 6/6
+    planes 0 differing, "INTER-SEARCH2 CONTENT 1:1". libaom-av1
+    cross-decode: 12,288 B, F1 vs committed recon raw 0/6,144 bytes
+    differ. The other three gates (`-Inter 64`, `-Inter2 64`,
+    `-InterSearch 64`) re-ran 6/6 planes content-1:1 under the same PATH
+    ffmpeg (all four re-run live for this docs pass).
+- P2 summary counts at `36d760e` (P2-10c `9e16193` + P2-11a `efc5168` +
+  P2-11b `36d760e`; HEAD `b3d52a9` is docs-only: it updates `AGENTS.md` /
+  `README.md` / `docs/decode_conformance.md` / `docs/gap_itemization_2026-
+  12-17.md` / `docs/p2_m2_searched_me_design_2026-12-17.md` /
+  `docs/production_program_2026-12-17.md` / `docs/project_status.md` /
+  `docs/todo.md` and touches no code, generator or these three docs):
+  main GATE 442/442 lines / 920,805 B (diff 0, unchanged); golden_p2search
+  665 rows / 60,034 B (diff 0, unchanged); expected_rdo 6,501 lines /
+  652,752 B (diff 0; 4 `dtrace2` rows appended by P2-11a at 6,498-6,501;
+  first 652,194 bytes byte-identical; live sha256 c15caa70...1b4c45);
+  l6_pipeline 8/8 filtered cases / 13,347 assertions at P2-11b (P2-11a
+  2/2 / 538; P2-10+P2-11 6/6 / 825); l19_encoder 20/20 cases / 53,791
+  assertions (+1 case for artifact B; 19/19 / 47,123 at P2-10b);
+  l8_bitstream 37/37 cases / 6,566 assertions (no l8 source/test change;
+  two goldens added); l17_inter 198/198 / 165,666 (no l17 change); l16_rdo
+  361/361 / 7,066,251 (no l16 change); ctest 20/20 @ 377.26 s at `9e16193`
+  (P2-10c), 373.52 s at `efc5168` (P2-11a) and 374.82 s at `36d760e`
+  (P2-11b; commit-message times; this docs pass re-ran the four decode
+  gates live and verified the artifact hashes and `expected_rdo.txt`
+  prefix/sha256, not the full suite). 13 committed `.obu` artifacts (the
+  12 earlier ones byte-identical + artifact B 236 B) plus 2 recon raws
+  (`inter_search64_recon.raw`, `inter_search64_g32_recon.raw`); decode
+  gates `-Inter 64`, `-Inter2 64`, `-InterSearch 64` and `-InterSearch2 64`
+  are all six planes content-1:1 under ffmpeg 8.0.1 on PATH. P2-10c fixed
+  the l6 lambda chain bit-depth convention (8/10/12) and the reference
+  `SvtAv1FrameUpdateType` ordinals; P2-11a landed the per-leaf searched 2x2
+  driver + neighbour contexts + `dtrace2` rows; P2-11b landed the searched
+  2x2 emission + artifact B + `-InterSearch2` gate. Still no C ABI/CLI/y4m/
+  IVF and no full RD. Next: P2-12 artifact C (multi-reference + compound:
+  3-frame stream, ref_frame_idx/refresh_frame_flags/reference_mode, the l7
+  compound writers/CDFs, multi-ref injection + reference pruning, compound
+  average + masked wedge/diffwtd; enable_jnt_comp off first, compound_idx
+  == 1 asserted, order hints off), P2-13..P2-15 artifacts D-F, P2-16 close.
 - P2 summary counts at `b84c009` (P2-10a `abda317` + P2-10b `b84c009`;
   HEAD `bececd1` is the P2-10 code-state docs commit for `AGENTS.md` /
   `README.md` / `docs/decode_conformance.md` / `docs/todo.md` /
