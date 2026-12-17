@@ -72,4 +72,20 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
                                        const pixels::Plane& srcY, const pixels::Plane& srcU,
                                        const pixels::Plane& srcV);
 
+// P2-11b: artifact B - the searched 2x2-of-32x32 two-frame stream. Same
+// two-frame composition as encodeSearchedInterFrame (frame 0 = CS4 S=32
+// keyframe, frame 1 source = CS4 shifted down 4 luma / 2 chroma rows, frame 0
+// recon border-extended), with frame 1 = pipeline::encodeFrameInterQ lumaB 32
+// over the four decided 32x32 leaves from pipeline::decideInterGrid2x2 (the
+// dtrace2 rows): frame 1's neighbour-derived AMVP/DRL/mode_ctx/single-ref
+// contexts, luma TX_32X32 with the inter tx-type symbol, U/V TX_16X16; TU =
+// bitstream::assembleTwoFrameTUv4 (allow_high_precision_mv = 1). Returns 0 on
+// geometry / decision-oracle / assembly failure. The output is the committed
+// structural_inter_search64_g32.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearch2 64). Artifact A and the forced g32
+// stream are untouched.
+std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                              const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                              const pixels::Plane& srcV);
+
 }  // namespace l19_encoder

@@ -2537,13 +2537,16 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
                        cl::InterPredictionFn interPredictionFn, int lumaB,
-                       const cl::ClBlk* searchedDecision) {
+                       const cl::ClBlk* searchedDecision, const cl::ClBlk* searchedGrid,
+                       std::uint8_t searchedAllowHighPrecisionMv) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
     assert(lumaB == 64 || lumaB == 32);
     // P2-10b: the searched-decision form is the single 64x64 leaf only.
+    // P2-11b: the searched grid form is the 2x2 32x32 cell only.
     assert(searchedDecision == nullptr || lumaB == 64);
+    assert(searchedGrid == nullptr || lumaB == 32);
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2791,6 +2794,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             blk.block_mi.skip_mode = 0;
             blk.block_mi.use_intrabc = 0;
             blk.block_mi.tx_depth = 0;
+            // P2-11b: the searched grid form replaces the forced defaults with
+            // the decided leaf (mode, MV, predmv, DRL, mode ctx).
+            if (searchedGrid != nullptr) blk = searchedGrid[zi];
             blk.qindex = static_cast<std::uint8_t>(qindex);
             cl::InterCodingLoopCarrier carrier{};
             carrier.pcs = &pcs;
@@ -2876,7 +2882,20 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             // three chains; is_inter=1 reaches the luma tx-type call so
             // TX_32X32 emits symbol 1 on inter_ext_tx_cdf[3][TX_32X32].
             if (w && fc) {
-                writeForcedInterGridLeaf(w, fc, zi);
+                if (searchedGrid != nullptr) {
+                    // P2-11b: the decided mode/MV/DRL block.
+                    InterSearchedLeafPlan plan{};
+                    plan.mode = (int)blk.block_mi.mode;
+                    plan.mvx = static_cast<std::int16_t>(blk.block_mi.mv[0][0]);
+                    plan.mvy = static_cast<std::int16_t>(blk.block_mi.mv[0][1]);
+                    plan.predMvx = blk.predmv[0].x;
+                    plan.predMvy = blk.predmv[0].y;
+                    plan.drlIndex = blk.drl_index;
+                    plan.allowHighPrecisionMv = searchedAllowHighPrecisionMv;
+                    writeSearchedInterGridLeaf(w, fc, zi, plan);
+                } else {
+                    writeForcedInterGridLeaf(w, fc, zi);
+                }
                 entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, entropy::TX_32X32,
                                           entropy::BLOCK_32X32, leob, miRow, miCol, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_LUMA,

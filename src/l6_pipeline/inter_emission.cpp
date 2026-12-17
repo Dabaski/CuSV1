@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "inter_grid_ctx.h"
+
 namespace pipeline {
 
 // ---------------------------------------------------------------------------
@@ -121,6 +123,34 @@ void fillLeafCarriers(InterGridState& s, int leafIndex) {
 
     entropy::InterMbMi& mb = s.mbmi[leafIndex];
     mb.mode = entropy::NEARESTMV;
+    mb.ref_frame[0] = LAST_FRAME;
+    mb.ref_frame[1] = NONE_FRAME;
+    mb.interp_filters = 0;  // EIGHTTAP_REGULAR pack
+    mb.motion_mode = entropy::SIMPLE_TRANSLATION;
+    mb.num_proj_ref = 0;
+    mb.compound_idx = 0;
+    mb.comp_group_idx = 0;
+    mb.skip_mode = 0;
+    mb.skip = 0;
+}
+
+// P2-11b: the searched leaf's decided mode / MV replaces the forced defaults
+// on both carrier copies after the extent fill; the single reference stays
+// LAST with EIGHTTAP_REGULAR and SIMPLE_TRANSLATION (the P2 cell controls).
+void fillSearchedLeafCarriers(InterGridState& s, int leafIndex, const InterSearchedLeafPlan& plan) {
+    fillLeafCarriers(s, leafIndex);
+    motion::amvp::MbModeInfo& m = s.cells[leafIndex];
+    m.block_mi.mode = plan.mode;
+    m.block_mi.mv[0].x = plan.mvx;
+    m.block_mi.mv[0].y = plan.mvy;
+    m.block_mi.mv[1].x = 0;
+    m.block_mi.mv[1].y = 0;
+    m.block_mi.ref_frame[0] = motion::amvp::kLastFrame;
+    m.block_mi.ref_frame[1] = motion::amvp::kNoneFrame;
+    m.block_mi.use_intrabc = 0;
+
+    entropy::InterMbMi& mb = s.mbmi[leafIndex];
+    mb.mode = static_cast<entropy::PredictionMode>(plan.mode);
     mb.ref_frame[0] = LAST_FRAME;
     mb.ref_frame[1] = NONE_FRAME;
     mb.interp_filters = 0;  // EIGHTTAP_REGULAR pack
@@ -394,6 +424,98 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
         refMv.y = static_cast<std::int16_t>(predMvy);
         entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
                           (int)allowHighPrecisionMv);
+    }
+}
+
+// P2-11b: the searched 2x2 grid leaf (see inter_emission.h). Root SPLIT on
+// leaf 0, then per leaf the same partition/skip/is_inter/single-ref/mode walk
+// as the forced a4c grid with the decided plan, followed by the reference's
+// searched suffix: write_drl_idx through the AMVP-stack-derived contexts and
+// svt_av1_encode_mv for NEWMV (entropy_coding.c:5195-5240).
+void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
+                                const InterSearchedLeafPlan& plan) {
+    if (!w || !fc || leafIndex < 0 || leafIndex >= kGridLeaves) return;
+    if (leafIndex == 0) {
+        resetGridState(g, 32);
+        // root partition at the 64x64 node: fresh above/left bytes -> ctx 12.
+        entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, g.pAbove[0], g.pLeft[0],
+                                entropy::PARTITION_SPLIT);
+    }
+    const int by = leafIndex / 2, bx = leafIndex % 2;
+    const int px = bx * 32, py = by * 32;
+    const int miRow = py / 4, miCol = px / 4;
+
+    // The decided leaf on both carrier copies (l5 owner grid + l7 InterMbMi);
+    // the extent fill is what the neighbour scans and context getters mirror.
+    fillSearchedLeafCarriers(g, leafIndex, plan);
+    entropy::InterMbD xdL7 = makeL7Xd(g, leafIndex);
+
+
+    // leaf PARTITION_NONE at BLOCK_32X32 with the running above/left bytes;
+    // skip = 0 at ctx 0; update the partition context after the leaf.
+    const int leafCtx = entropy::partitionPlaneContext(g.pAbove[miCol], g.pLeft[miRow & 15],
+                                                       entropy::BLOCK_32X32);
+    g.planLeafCtx[leafIndex] = leafCtx;
+    entropy::writePartition(w, fc, entropy::BLOCK_32X32, 1, 1, g.pAbove[miCol],
+                            g.pLeft[miRow & 15], entropy::PARTITION_NONE);
+    entropy::writeSkip(w, fc, 0, 0);
+    entropy::updatePartitionContext(g.pAbove, g.pLeft, miRow, miCol, entropy::BLOCK_32X32);
+
+    // The AMVP table over the decoded-neighbour owner grid: the reference
+    // encoder reads inter_mode_ctx and the drl_ctx arrays from this table
+    // (mode_decision.c:3779-3798) and the decoder derives the same table from
+    // its decoded neighbours.
+    gridctx::GridAmvpInput gi{};
+    gi.grid = g.grid;
+    gi.miRows = 16;
+    gi.miCols = 16;
+    gi.miStride = 16;
+    gi.miRow = miRow;
+    gi.miCol = miCol;
+    gi.leafMi = 8;
+    gi.bsize = (int)motion::amvp::BLOCK_32X32;
+    gi.blkOrgX = px;
+    gi.blkOrgY = py;
+    gi.sbSize = (int)motion::amvp::BLOCK_64X64;
+    gi.allowHighPrecisionMv = plan.allowHighPrecisionMv;
+    gridctx::GridAmvpOutput mvp{};
+    gridctx::gridAmvp(gi, &mvp);
+    const int modeCtx = mvp.modeCtx[motion::amvp::kLastFrame];
+
+    // Single-ref contexts from the l7 ref-count getters over the same state.
+    const int p1 = entropy::getPredContextSingleRefP1(&xdL7);
+    const int p3 = entropy::getPredContextSingleRefP3(&xdL7);
+    const int p4 = entropy::getPredContextSingleRefP4(&xdL7);
+    g.planModeCtx[leafIndex] = modeCtx;
+    g.planP1[leafIndex] = p1;
+    g.planP3[leafIndex] = p3;
+    g.planP4[leafIndex] = p4;
+
+    entropy::writeIsInter(w, &g.ifc, &xdL7, 1);
+    entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[leafIndex], entropy::BLOCK_32X32,
+                            entropy::SINGLE_REFERENCE);
+    entropy::writeInterMode(w, &g.ifc, static_cast<entropy::PredictionMode>(plan.mode),
+                            static_cast<std::int16_t>(modeCtx));
+
+    const bool newMv = (plan.mode == (int)entropy::NEWMV || plan.mode == (int)entropy::NEW_NEWMV);
+    const bool nearMv = (plan.mode == (int)entropy::NEARMV || plan.mode == (int)entropy::NEAR_NEARMV ||
+                         plan.mode == (int)entropy::NEAREST_NEWMV || plan.mode == (int)entropy::NEW_NEARESTMV ||
+                         plan.mode == (int)entropy::NEAR_NEWMV || plan.mode == (int)entropy::NEW_NEARMV);
+    std::int8_t drlCtx[2], drlNear[2];
+    gridctx::drlContexts(mvp, motion::amvp::kLastFrame, plan.mode, drlCtx, drlNear);
+    if (newMv || nearMv) {
+        entropy::writeDrlIdx(w, &g.ifc, static_cast<entropy::PredictionMode>(plan.mode), drlCtx,
+                             drlNear, plan.drlIndex);
+    }
+    if (newMv) {
+        entropy::Mv mv{};
+        mv.x = plan.mvx;
+        mv.y = plan.mvy;
+        entropy::Mv refMv{};
+        refMv.x = plan.predMvx;
+        refMv.y = plan.predMvy;
+        entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
+                          (int)plan.allowHighPrecisionMv);
     }
 }
 

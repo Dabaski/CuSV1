@@ -327,7 +327,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
                        cl::InterPredictionFn interPredictionFn, int lumaB = 64,
-                       const cl::ClBlk* searchedDecision = nullptr);
+                       const cl::ClBlk* searchedDecision = nullptr,
+                       const cl::ClBlk* searchedGrid = nullptr,
+                       std::uint8_t searchedAllowHighPrecisionMv = 0);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
@@ -337,6 +339,13 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // the P2 empty MVP stack), NEWMV mv = mv - predmv with allow_high_precision_mv
 // 1 for the v4 header), and the residual/recon chains are unchanged. The
 // forced path (searchedDecision == nullptr) is byte-for-byte unchanged.
+//
+// P2-11b: the searched 2x2 grid form (lumaB == 32): searchedGrid is an array
+// of four ClBlk (decode Z-order TL, TR, BL, BR). Per leaf the wall runs at the
+// decided MV and writeSearchedInterGridLeaf emits the decided mode/MV/DRL; the
+// residual chains (luma TX_32X32 + U/V TX_16X16) are unchanged.
+// searchedAllowHighPrecisionMv threads the v4 header's high-precision bit to
+// encodeMv. Null searchedGrid = the forced a4c walk, byte-for-byte unchanged.
 
 // Sum of squared sample differences over the full frame (integer, exact).
 std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b);

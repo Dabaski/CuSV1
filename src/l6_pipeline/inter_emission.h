@@ -77,6 +77,25 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
 // writeForcedInterLeafSymbols (a4b; bytes unchanged).
 void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex);
 
+// P2-11b: the searched 2x2 grid leaf plan (decided by inter_decision's
+// decideInterGrid2x2). Emits the same leaf walk as writeForcedInterGridLeaf
+// (root SPLIT at 64x64 on leaf 0; per leaf PARTITION_NONE at 32x32, skip=0,
+// is_inter=1, single ref LAST, inter mode) with the DECIDED mode / MV / DRL
+// replacing the forced defaults, and adds the reference's searched suffix:
+// writeDrlIdx through the AMVP-stack-derived contexts (av1_drl_ctx) and
+// encodeMv(mv - predmv, allow_high_precision_mv) for NEWMV. The mode ctx and
+// the single-ref contexts come from the neighbour-derived rules over the
+// decoded-neighbour carriers (the same rules the decoder mirrors).
+struct InterSearchedLeafPlan {
+    int mode;                    // PredictionMode
+    std::int16_t mvx, mvy;       // decided MV (1/8 pel)
+    std::int16_t predMvx, predMvy;  // chosen candidate's pred_mv
+    std::uint8_t drlIndex;
+    std::uint8_t allowHighPrecisionMv;
+};
+void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
+                                const InterSearchedLeafPlan& plan);
+
 // M1-a4c read-back helper (a4 R14: test_fs3_emission.cpp includes pipeline.h,
 // so it cannot include inter_symbols.h; this helper lives here). Re-decodes a
 // 2x2 forced-inter tile through l7 readers on fresh InterFc/EcFrameContext,

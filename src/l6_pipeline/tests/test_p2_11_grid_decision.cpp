@@ -2,6 +2,7 @@
 // leaves (artifact B).
 #include <doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -324,5 +325,153 @@ TEST_CASE("P2-11 grid trace replay reproduces the compiled-SVT costs from the ec
         }
         CHECK_MESSAGE(tr.chosenIndex == r.chosen, "leaf " << r.leaf << " chosen got " << tr.chosenIndex
                                                                 << " want " << r.chosen);
+    }
+}
+
+// P2-11b emission equivalence (lumaB == 32 searched walk vs the forced a4c
+// walk): a searched grid plan holding the forced leaf values (LAST /
+// NEARESTMV / MV=(0,0) / predmv 0 / drl 0) must emit the SAME tile bytes,
+// coeffs, eobs and recon as the forced walk - i.e. the searched mode-block
+// path derives the same partition / mode_ctx 0,51,51,85 / single-ref 1,2,2,2
+// contexts as the gate-pinned forced walk. A plan with a NEWMV leaf (mv 8,
+// drl 0) and the artifact-B NEWMV/drl-1 plan add symbols: the tile differs
+// while the stub-predicted residual chains stay identical.
+namespace {
+
+// MV-independent prediction stub: copy the reference planes at the leaf
+// origin (EIGHTAP_REGULAR / SIMPLE_TRANSLATION at MV=0; the searched plans
+// below only need their symbol blocks to differ).
+void copyPredStub32(const pipeline::cl::ClEdCtx& ed, const pipeline::cl::InterPredictionArgs& a,
+                    pipeline::NeighborArrayUnit*, pipeline::NeighborArrayUnit*,
+                    pipeline::NeighborArrayUnit*, std::uint8_t* ry, std::uint32_t rys,
+                    std::uint8_t* ru, std::uint32_t rus, std::uint8_t* rv, std::uint32_t rvs) {
+    (void)ed;
+    const int px = (int)a.blk_org_x, py = (int)a.blk_org_y;
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c)
+            ry[(std::size_t)(py + r) * rys + px + c] =
+                a.ref_pic_l0[(std::size_t)(py + r) * a.ref_l0_stride + px + c];
+    const int ux = px >> 1, uy = py >> 1;
+    for (int r = 0; r < 16; ++r)
+        for (int c = 0; c < 16; ++c) {
+            ru[(std::size_t)(uy + r) * rus + ux + c] =
+                a.ref_pic_u[(std::size_t)(uy + r) * a.ref_u_stride + ux + c];
+            rv[(std::size_t)(uy + r) * rvs + ux + c] =
+                a.ref_pic_v[(std::size_t)(uy + r) * a.ref_v_stride + ux + c];
+        }
+}
+
+struct Emit2x2Out {
+    std::vector<unsigned char> tile;
+    std::uint32_t size{0};
+    std::int32_t cY[4096]{};
+    std::int32_t cU[1024]{};
+    std::int32_t cV[1024]{};
+    std::uint16_t eY[4]{};
+    std::uint16_t eU[4]{};
+    std::uint16_t eV[4]{};
+};
+
+pipeline::cl::ClBlk forcedLeafBlk() {
+    pipeline::cl::ClBlk b{};
+    b.block_mi.mode = l16_rdo::NEARESTMV;
+    b.block_mi.ref_frame[0] = 1;
+    b.block_mi.ref_frame[1] = -1;
+    b.block_mi.mv[0][0] = 0;
+    b.block_mi.mv[0][1] = 0;
+    b.block_mi.interp_filters = 0;
+    b.block_mi.motion_mode = 0;
+    b.predmv[0].x = 0;
+    b.predmv[0].y = 0;
+    b.drl_index = 0;
+    b.qindex = (std::uint8_t)kCellQindex;
+    return b;
+}
+
+}  // namespace
+
+TEST_CASE("P2-11 searched 2x2 emission: forced-equivalent plan == forced tile; NEWMV/DRL plan differs") {
+    const ArtifactFixture fx;  // frame 0 = c32 keyframe recon, frame 1 = shifted source
+    REQUIRE(fx.ok);
+
+    Emit2x2Out forced, equiv, newMv, artifactPlan;
+    auto runOne = [&](Emit2x2Out& out, const pipeline::cl::ClBlk* grid) {
+        out.tile.assign(32768, 0);
+        entropy::AomWriter w{};
+        w.ec.buf = out.tile.data();
+        entropy::EcFrameContext fc;
+        entropy::DcSignLevelCoeffNa naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        pixels::Plane rY{64, 64, 8}, rU{32, 32, 8}, rV{32, 32, 8};
+        pipeline::encodeFrameInterQ(fx.s1Y, fx.s1U, fx.s1V, fx.f0Y, fx.f0U, fx.f0V, rY, rU, rV,
+                                    out.cY, out.cU, out.cV, out.eY, out.eU, out.eV, kCellQindex, &w,
+                                    &fc, &naY, &naU, &naV, &copyPredStub32, 32, nullptr, grid, 1);
+        out.size = w.pos;
+    };
+    runOne(forced, nullptr);
+    REQUIRE(forced.size > 0);
+
+    pipeline::cl::ClBlk equivGrid[4];
+    for (int i = 0; i < 4; ++i) equivGrid[i] = forcedLeafBlk();
+    runOne(equiv, equivGrid);
+    REQUIRE(equiv.size == forced.size);
+    CHECK(std::memcmp(equiv.tile.data(), forced.tile.data(), forced.size) == 0);
+    CHECK(std::memcmp(equiv.cY, forced.cY, sizeof(forced.cY)) == 0);
+    CHECK(std::memcmp(equiv.cU, forced.cU, sizeof(forced.cU)) == 0);
+    CHECK(std::memcmp(equiv.cV, forced.cV, sizeof(forced.cV)) == 0);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(equiv.eY[i] == forced.eY[i]);
+        CHECK(equiv.eU[i] == forced.eU[i]);
+        CHECK(equiv.eV[i] == forced.eV[i]);
+    }
+
+    // Leaf 0 NEWMV (mv 8,0; pred 0; drl 0): the symbol block grows (newmv=0 +
+    // the MV joint/class symbols), the stub prediction keeps the residual
+    // chains identical.
+    pipeline::cl::ClBlk newGrid[4];
+    for (int i = 0; i < 4; ++i) newGrid[i] = forcedLeafBlk();
+    newGrid[0].block_mi.mode = l16_rdo::NEWMV;
+    newGrid[0].block_mi.mv[0][0] = 8;
+    runOne(newMv, newGrid);
+    REQUIRE(newMv.size > 0);
+    {
+        const std::size_t n = std::min(newMv.size, forced.size);
+        CHECK(std::memcmp(newMv.tile.data(), forced.tile.data(), n) != 0);
+        std::size_t first = 0;
+        while (first < n && newMv.tile[first] == forced.tile[first]) ++first;
+        CHECK(first < 8);
+        CHECK(std::memcmp(newMv.cY, forced.cY, sizeof(forced.cY)) == 0);
+        CHECK(std::memcmp(newMv.cU, forced.cU, sizeof(forced.cU)) == 0);
+        CHECK(std::memcmp(newMv.cV, forced.cV, sizeof(forced.cV)) == 0);
+    }
+
+    // The artifact-B plan (dtrace2 rows): TL NEWMV (0,-36); TR NEARESTMV
+    // (0,-36); BL NEWMV (-18,-32) pred (0,-36); BR NEWMV (-26,-32) pred
+    // (-18,-32) drl 1. Different symbol block (DRL symbol at BR) -> differs.
+    {
+        pipeline::cl::ClBlk plan[4];
+        for (int i = 0; i < 4; ++i) plan[i] = forcedLeafBlk();
+        plan[0].block_mi.mode = l16_rdo::NEWMV;
+        plan[0].block_mi.mv[0][0] = 0;
+        plan[0].block_mi.mv[0][1] = -36;
+        plan[1].block_mi.mv[0][0] = 0;
+        plan[1].block_mi.mv[0][1] = -36;
+        plan[2].block_mi.mode = l16_rdo::NEWMV;
+        plan[2].block_mi.mv[0][0] = -18;
+        plan[2].block_mi.mv[0][1] = -32;
+        plan[2].predmv[0].x = 0;
+        plan[2].predmv[0].y = -36;
+        plan[3].block_mi.mode = l16_rdo::NEWMV;
+        plan[3].block_mi.mv[0][0] = -26;
+        plan[3].block_mi.mv[0][1] = -32;
+        plan[3].predmv[0].x = -18;
+        plan[3].predmv[0].y = -32;
+        plan[3].drl_index = 1;
+        runOne(artifactPlan, plan);
+        REQUIRE(artifactPlan.size > 0);
+        const std::size_t n = std::min(artifactPlan.size, forced.size);
+        CHECK(std::memcmp(artifactPlan.tile.data(), forced.tile.data(), n) != 0);
     }
 }

@@ -267,4 +267,121 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
     return tuSize;
 }
 
+// P2-11b: artifact B - the searched 2x2-of-32x32 two-frame stream. See the
+// header for the composition and fixture. Frame 0 is the same ecs432 keyframe
+// as artifact A; frame 1's four leaf decisions are the dtrace2 rows (chosen
+// modes/MVs below); the searched 2x2 emission + luma TX_32X32 inter tx-type
+// produce the inter tile; the v4 header carries allow_high_precision_mv = 1.
+std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                              const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                              const pixels::Plane& srcV) {
+    if (dst == nullptr || dst_bytes == 0) return 0;
+    if (srcY.width() != 64 || srcY.height() != 64 || srcU.width() != 32 || srcU.height() != 32 ||
+        srcV.width() != 32 || srcV.height() != 32) {
+        return 0;
+    }
+
+    std::vector<std::int32_t> c0Y(4096, 0), c0U(1024, 0), c0V(1024, 0);
+    std::uint8_t m0Y[1] = {0}, m0U[1] = {0}, m0V[1] = {0};
+    std::uint16_t e0Y[1] = {0}, e0U[1] = {0}, e0V[1] = {0};
+    // Per-leaf outputs: 4 luma 32x32 TUs (1024 coeff each), 4 U/V 16x16
+    // (256 each). The walk's output arrays are indexed per raster leaf.
+    std::vector<std::int32_t> c1Y(4096, 0), c1U(1024, 0), c1V(1024, 0);
+    std::uint16_t e1Y[4] = {0, 0, 0, 0}, e1U[4] = {0, 0, 0, 0}, e1V[4] = {0, 0, 0, 0};
+
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+
+    std::vector<unsigned char> keyTile(32768, 0);
+    std::vector<unsigned char> interTile(32768, 0);
+
+    // Frame 0: the CS4 S=32 keyframe walk (lumaB 64, qindex 100) - identical
+    // to artifact A's frame 0.
+    entropy::AomWriter w0{};
+    w0.ec.buf = keyTile.data();
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa na0Y, na0U, na0V;
+    std::memset(&na0Y, 0xFF, sizeof(na0Y));
+    std::memset(&na0U, 0xFF, sizeof(na0U));
+    std::memset(&na0V, 0xFF, sizeof(na0V));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y.data(), c0U.data(), c0V.data(), m0Y,
+                                 m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &na0Y, &na0U, &na0V);
+    if (w0.pos == 0 || w0.pos > keyTile.size()) return 0;
+
+    extendBorders8(f0Y);
+    extendBorders8(f0U);
+    extendBorders8(f0V);
+
+    // Frame 1 source: CS4 shifted DOWN 4 luma rows / 2 chroma rows (the same
+    // fixture as artifact A / the dtrace2 rows).
+    pixels::Plane s1Y(64, 64, 8), s1U(32, 32, 8), s1V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            s1Y.at(x, y) = srcY.at(x, y >= 4 ? y - 4 : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            s1U.at(x, y) = srcU.at(x, y >= 2 ? y - 2 : 0);
+            s1V.at(x, y) = srcV.at(x, y >= 2 ? y - 2 : 0);
+        }
+
+    // The P2-11 per-leaf searched decision over frame 0's recon.
+    pipeline::InterDecisionInput in{};
+    in.srcY = &s1Y.at(0, 0);
+    in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.refY = &f0Y.at(0, 0);
+    in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in.refU = &f0U.at(0, 0);
+    in.refStrideU = static_cast<std::uint32_t>(f0U.stride());
+    in.refV = &f0V.at(0, 0);
+    in.refStrideV = static_cast<std::uint32_t>(f0V.stride());
+    in.qindex = 100;
+    in.fullLambda = 33847u;  // reference q100 full_lambda_md[0] (dtrace lambda)
+    in.allowHighPrecisionMv = 1;
+    in.distToCostTh = 0xFFFF;
+    pipeline::InterGridDecision gd{};
+    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+
+    // The dtrace2 decision oracle (rows 0..3): leaf modes/MVs/predmv/DRL.
+    static const int kAimMode[4] = {16 /* NEWMV */, 13 /* NEARESTMV */, 16, 16};
+    static const std::int16_t kAimMvx[4] = {0, 0, -18, -26};
+    static const std::int16_t kAimMvy[4] = {-36, -36, -32, -32};
+    static const std::int16_t kAimPredx[4] = {0, 0, 0, -18};
+    static const std::int16_t kAimPredy[4] = {0, 0, -36, -32};
+    static const int kAimDrl[4] = {0, 0, 0, 1};
+    pipeline::cl::ClBlk grid[4];
+    for (int li = 0; li < 4; ++li) {
+        const pipeline::cl::ClBlk& b = gd.leaves[li].blk;
+        if ((int)b.block_mi.mode != kAimMode[li]) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][0] != (int)kAimMvx[li]) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][1] != (int)kAimMvy[li]) return 0;
+        if ((int)b.predmv[0].x != (int)kAimPredx[li] || (int)b.predmv[0].y != (int)kAimPredy[li]) return 0;
+        if ((int)b.drl_index != kAimDrl[li]) return 0;
+        if (b.block_mi.ref_frame[0] != 1 || b.block_mi.ref_frame[1] != -1) return 0;
+        grid[li] = b;
+    }
+
+    // Frame 1: the searched 2x2 inter walk over the four decided leaves (luma
+    // TX_32X32 inter tx-type + U/V TX_16X16; v4 header allow_high_precision).
+    entropy::AomWriter w1{};
+    w1.ec.buf = interTile.data();
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa na1Y, na1U, na1V;
+    std::memset(&na1Y, 0xFF, sizeof(na1Y));
+    std::memset(&na1U, 0xFF, sizeof(na1U));
+    std::memset(&na1V, 0xFF, sizeof(na1V));
+    pipeline::encodeFrameInterQ(s1Y, s1U, s1V, f0Y, f0U, f0V, rY, rU, rV, c1Y.data(), c1U.data(), c1V.data(),
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &na1Y, &na1U, &na1V, &interPredictAdapter, 32,
+                                nullptr, grid, 1);
+    if (w1.pos == 0 || w1.pos > interTile.size()) return 0;
+
+    // TD + SPS(multi) + key OBU (v3 42-bit header) + TD + searched g32 OBU (v4
+    // 88-bit header, allow_high_precision_mv = 1).
+    std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
+    const std::uint32_t tuSize =
+        bitstream::assembleTwoFrameTUv4(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, 64);
+    if (tuSize == 0 || tuSize > dst_bytes) return 0;
+    std::memcpy(dst, tu.data(), tuSize);
+    return tuSize;
+}
+
 }  // namespace l19_encoder
