@@ -234,7 +234,8 @@ cmake --build build --config Release --target golden_primitives
 $o = & "build\tools\golden_gen\Release\golden_primitives.exe" 2>$null
 [IO.File]::WriteAllText("out.txt", (($o | Out-String) -replace "`r",""),
                         (New-Object Text.UTF8Encoding $false))
-# out.txt must now be 885,347 B and byte-identical to expected_primitives.txt
+# out.txt must now be 886,881 B (the 2026-12-17 a4a gate size; it was 885,347 B
+# before the three a4a lines) and byte-identical to expected_primitives.txt
 Compare-Object (Get-Content tools\golden_gen\expected_primitives.txt) `
                   (Get-Content out.txt)     # must print nothing
 ```
@@ -359,13 +360,17 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.9%** (50,735 / 112,913); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 399.2 s** (measured 2026-12-17 on HEAD
-  b702e2e; l4_intra 282.2 s, pipeline 73.3 s, l5_motion 22.7 s, l3_transforms
-  15.1 s, rest <= 1.2 s). 20 targets since the M1 seam added l19_encoder
-  (#20); docs quoting 19/19 are pre-M1 and stale.
-- **GATE: 427/427 lines, diff 0**, expected_primitives.txt 885,347 B (SHA256
-  E5209EA4...), re-measured 2026-12-17; unchanged by the M1 seam and the
-  coverage reset (neither touches golden_gen or the artifact set).
+- **ctest: 20/20 passed, 0 failed, 386.81 s** (measured 2026-12-17 at fb556f1;
+  earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405; l4_intra
+  273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
+  <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
+  quoting 19/19 are pre-M1 and stale.
+- **GATE: 430/430 lines, diff 0**, expected_primitives.txt 886,881 B,
+  re-measured 2026-12-17 after M1-a4a fb556f1 appended three gate lines
+  (+1,534 B / +3 lines: sps_obu_v3_multi 53 B + frame_obu_v3_inter 494 B +
+  tu_inter64 987 B; prior 885,347 B / 427 lines was diff 0 at ca3f3db;
+  ecs4_gate.inc unchanged). The M1 seam itself and the coverage reset did not
+  move the gate; only a4a's new generator walks did.
 - **Committed artifacts: 9 .obu files, content-1:1** on every plane (5
   grayscale geometries + 4 color 4:2:0); all single-frame q100 keyframes,
   one tile; no lossless or multi-frame artifact yet.
@@ -376,13 +381,19 @@ ceiling, not a working encoder.
   MV=0, d30b405 a3b driver integration + predictor origin contract
   (performInterCodingLoop with the three real adapters; luma 16x16 at
   (16,16), MV=0, zero residual, recon == ref copy at the block; l19 5/5,
-  8901 assertions; ctest 20/20 @ 380.36 s; GATE diff 0) - referenced only
-  from src/l19_encoder and its tests. The coding-loop
+  8901 assertions) - referenced only from src/l19_encoder and its tests.
+  M1-a4a fb556f1 (l8 bitstream + golden_gen) added the 88-bit forced inter
+  header (`30 e0 20 00 00 03 64 00 00 00 80`), the multi-frame SPS
+  (still_picture=0, 11 B), writeInterFrameHeaderV3 and assembleTwoFrameTUv3;
+  the previously unexercised l7 inter header branches matched the independent
+  walk byte-for-byte (l8 35/35 cases / 5717 assertions; ctest 20/20 @ 386.81 s;
+  GATE 886,881 B / 430 lines). The a4a inter OBU still carries the CS4
+  keyframe tile for the assembly gate; the inter emission walk is a4b. The coding-loop
   drivers are called only from l6 tests with recording stubs; l6/l8 emit
   keyframe tile payloads/structural TUs only; l7 inter symbols and non-key
   header branches are ported but only called from l7 tests. No C ABI, CLI,
-  y4m or IVF exists. Next slices: a3c fractional-MV / chroma contract / tx coverage; a4 emission +
-  non-key header + TU assembly + 2-frame decode; a5 close.
+  y4m or IVF exists. Next slices: a3c fractional-MV / chroma contract / tx coverage; a4b inter
+  emission walk + 2-frame decode gate; a4c 2x2 32x32 neighbor contexts + inter tx-type; a5 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

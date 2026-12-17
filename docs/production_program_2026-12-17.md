@@ -81,7 +81,12 @@ assembly produce a decoder-accepted `.obu` whose decoded content is 1:1
 against our own recon.
 Slices: M1-a1/a2a/a2b/a3 LANDED; M1-a3b LANDED d30b405 (driver integration +
 predictor origin contract, luma MV=0, block at a non-zero origin through
-performInterCodingLoop + the three real adapters); M1-a3c (fractional-MV
+performInterCodingLoop + the three real adapters); M1-a4a LANDED fb556f1
+(88-bit inter header, multi-frame SPS with still_picture=0, and
+assembleTwoFrameTUv3, against an independent generator gate; l7's previously
+unexercised inter header branches matched byte-for-byte with no defect;
+GATE 885,347 -> 886,881 B / 427 -> 430 lines, +1,534 B = the 3 new lines
+only); M1-a3c (fractional-MV
 non-identity oracle; chroma ref-plane/subsampling contract; TX_8X8+ quantize
 coverage; mb-edge/frame-dim/superblock plumbing); M1-a4 (inter emission walk,
 non-key header, TU assembly, 2-frame decode gate); M1-a5 (committed artifact +
@@ -171,10 +176,11 @@ build integration, pixel formats, validation harness, perf.
    an independent eight-tap transcription; chroma ref U/V planes + ROUND_UV
    origin + subsampling in `InterPredictionArgs`/carrier; TX_8X8 (+ needed
    sizes) in the quantize adapter; mb-edge/frame-dim/superblock geometry.
-3. M1-a4: per `docs/m1_a4_design_2026-12-17.md` - inter emission walk (l7
-   symbols + contexts), non-key frame header (l7 header writer / l8
-   parameterization), TU/OBU assembly, keyframe+inter 2-frame artifact, decode
-   gate vs recon.
+3. M1-a4b: per `docs/m1_a4_design_2026-12-17.md` - inter emission walk (l7
+   symbols + contexts; encodeFrameInterQ single 64x64), l19 2-frame driver,
+   keyframe+inter 2-frame artifact, decode gate vs recon (a4a's header +
+   multi SPS + TU assembly already landed in fb556f1). Then a4c (2x2 32x32
+   neighbor contexts + inter tx-type).
 4. M1-a5: close M1 (artifact + conformance row + register).
 5. M2: searched ME/inter modes; then M3 RD decision parity (re-baseline).
 6. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled

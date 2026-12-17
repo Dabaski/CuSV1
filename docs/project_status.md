@@ -46,9 +46,11 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   l5_motion 22.7 s, l3_transforms 15.1 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
-- The golden primitive gate last measured **427/427 lines with a zero diff on
-  2026-12-17** (885,347 B, SHA256 E5209EA4...; unchanged by the M1 seam work
-  and the coverage reset - neither is a gate input).
+- The golden primitive gate last measured **430/430 lines with a zero diff on
+  2026-12-17** (886,881 B; M1-a4a fb556f1 appended three gate lines: +1,534 B
+  / +3 lines = sps_obu_v3_multi 53 B + frame_obu_v3_inter 494 B + tu_inter64
+  987 B; the prior 885,347 B / 427-line file was re-verified diff 0 at
+  ca3f3db before the append).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in
@@ -74,10 +76,23 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   assertions; full ctest 20/20 @ 380.36 s; GATE diff 0. Deferrals named:
   zero-residual only, chroma origin, 16-bit, 64x64/SB-64 constants, MV=0
   single reference.
+- **M1-a4a (fb556f1, 2026-12-17):** inter frame header + multi-frame SPS +
+  2-frame TU assembly against an independent generator gate. The 88-bit
+  (11-byte) forced inter header is `30 e0 20 00 00 03 64 00 00 00 80`;
+  `sps_obu_v3_multi` = 11 B with `still_picture=0`; `frame_obu_v3_inter` =
+  157 B; `tu_inter64` = 324 B. l8 gained `writeSequenceHeaderObuV3(dst,
+  maxDim, stillPicture=1)`, `writeInterFrameHeaderV3` and
+  `assembleTwoFrameTUv3`; keyframe v3 bytes are unchanged. The previously
+  unexercised l7 inter header branches matched the independent walk
+  byte-for-byte (no l7 defect). New test 820 assertions; l8 35/35 cases /
+  5717 assertions; ctest 20/20 @ 386.81 s; GATE 886,881 B / 430 lines /
+  diff 0. The a4a inter OBU carries the CS4 keyframe tile for the assembly
+  gate; the inter emission walk and 2-frame decode gate are a4b.
 - The M1 forced-decision inter frame is the first artifact of the production
   program: driver integration + origin contract (a3b LANDED), fractional-MV
-  oracle / chroma-contract / tx coverage (a3c), inter emission + non-key
-  header + TU assembly + 2-frame decode gate (a4), close (a5). See
+  oracle / chroma-contract / tx coverage (a3c), header + multi SPS + 2-frame
+  TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b),
+  2x2 32x32 neighbor contexts + inter tx-type (a4c), close (a5). See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

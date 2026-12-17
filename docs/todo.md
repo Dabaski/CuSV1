@@ -6015,6 +6015,24 @@ Slices as actually landed:
     full ctest 20/20 @ 380.36 s; GATE diff 0 (885,347 B). Deferrals named:
     zero-residual only (non-identity transform/quantize oracle later),
     chroma origin, 16-bit, 64x64/SB-64 constants, MV=0 single ref.
+  M1-a4a LANDED fb556f1: inter frame header + multi-frame SPS + 2-frame TU
+    assembly (l8 + golden gate). Independent generator walk
+    svtd_bsf3_frame_header_inter transcribes the 88-bit (11-byte) inter
+    header from the decoder read order; measured header 30 e0 20 00 00 03 64
+    00 00 00 80; sps_obu_v3_multi 11 B (still_picture=0; key SPS differs only
+    at payload byte 0 bit 3, 0x10 -> 0x00); frame_obu_v3_inter 157 B; tu_inter64
+    324 B. l8 gains writeSequenceHeaderObuV3(dst,maxDim,stillPicture=1),
+    writeInterFrameHeaderV3 (l7 HdrSeqHeader/HdrAv1Common/HdrPcs carriers via
+    entropy::writeFrameHeaderObu) and assembleTwoFrameTUv3; keyframe v3 bytes
+    unchanged. The previously unexercised l7 inter header branches produced
+    the independent walk byte-for-byte on first execution - NO l7 defect, no
+    l7 edit. Mutations killed: allow_comp_inter_inter=0 -> 816/820 (R2 trap);
+    SPS still_picture=1 in the assembler -> 819/820. New test 820 assertions;
+    l8 35/35 cases / 5717 assertions; full ctest 20/20 @ 386.81 s; GATE
+    885,347 -> 886,881 B / 427 -> 430 lines (delta EXACTLY the 3 appended
+    lines: 53 + 494 + 987 = 1,534 B; ecs4_gate.inc unchanged). Decoding the
+    two-frame stream and the inter tile emission are a4b (the a4a gate inter
+    tile is the CS4 c32 keyframe tile for both OBUs).
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6030,17 +6048,23 @@ UpdateStats are unbound. l6 emit loops write keyframe tile payloads only
 (pipeline.h:230-231); l8 assembles keyframe structural TUs only
 (still_picture=1, hardcoded KEY_FRAME/base_q_idx 0|100, one tile, square
 power-of-two dims); l7 inter symbols and non-key header branches exist but
-are only called by l7 tests. No C ABI, CLI, y4m or IVF exists; no frame has
-been emitted through l19.
+are only called by l7 tests; the a4a route now exercises the l7 non-key
+header branches through l8's writeInterFrameHeaderV3, but no inter tile has
+been emitted (the a4a inter OBU carries the CS4 keyframe tile for the
+assembly gate). No C ABI, CLI, y4m or IVF exists; no frame has been emitted
+through l19.
 REVISED SLICE ORDER (the plan as described had a3 = drive
 perform_inter_coding_loop with real geometry + non-identity oracle; the
 landed a3 is narrower): M1-a3b driver integration + predictor origin
-contract (LANDED d30b405); M1-a3c fractional-MV
+contract (LANDED d30b405); M1-a4a header + multi SPS + 2-frame TU assembly
+(LANDED fb556f1); M1-a3c fractional-MV
 non-identity prediction oracle, chroma ref-plane/subsampling contract
 (InterPredictionArgs needs U/V ref planes, dims, mb-edges, superblock size),
-TX_8X8+ quantize coverage; M1-a4 inter emission walk + non-key header + TU
-assembly + 2-frame decode gate; M1-a5 close (committed .obu artifact +
-conformance row). Design note: docs/m1_a4_design_2026-12-17.md.
+TX_8X8+ quantize coverage; M1-a4b inter emission walk (encodeFrameInterQ
+single 64x64) + l19 2-frame driver + decode gate; M1-a4c 2x2 32x32 neighbor
+contexts + inter tx-type; M1-a5 close (committed .obu artifact + conformance
+row). Design notes: docs/m1_a4_design_2026-12-17.md,
+docs/m1_a3c_design_2026-12-17.md.
 
 (4) COVERAGE REPORTING CORRECTED - A2 PASS-3 RESET + WALL-INCLUSIVE CAVEAT.
 The 75.6% headline was not wrong arithmetic, but it was mis-framed and A2
@@ -6102,8 +6126,12 @@ diff 0, coverage 75.4% / 112,913. After M1-a3b (d30b405): build OK, ctest
 (885,347 B / 427 lines); coverage unchanged (areas/source math independent
 of the new test code). 9 .obu artifacts content-1:1 (recorded; fixtures
 unchanged). master ahead 11 of origin at entry; the docs/coverage
-rebaseline + a3b commits land with this entry.
+rebaseline + a3b commits land with this entry. After M1-a4a (fb556f1):
+ctest 20/20 @ 386.81 s (l8 35/35 cases / 5717 assertions; new a4a test 820
+assertions), GATE 886,881 B / 430 lines / diff 0 (delta +1,534 B / +3 lines,
+the three new gate lines only); coverage unchanged at 75.4% / 112,913
+(reference-line math independent of src/l8).
   NEXT ACT: M1-a3c (fractional-MV oracle, chroma contract, tx coverage)
-then a4; then searched ME -> RD
+then a4b (inter emission + 2-frame decode gate); then a4c; then searched ME -> RD
 decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
 production and FFmpeg gates.
