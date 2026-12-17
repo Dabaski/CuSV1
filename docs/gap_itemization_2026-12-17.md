@@ -62,6 +62,16 @@
 > lines (+373/+771 rows; both prefixes byte-identical).** The remaining
 > P2-8/P2-9 scope (refinement drivers, dispatcher + model_rd + IFS) has
 > not been re-audited against the reference and may raise the floor again.
+> **UPDATE 2 (same day): P2-8 landed as P2-8a 05d4f99 (l17
+> calcTargetWeightedPred, pickInterintraWedge, modelRdForSbWithCurvfit; G2
+> mrc_curv 18 rows) and P2-8b 35a6133 (l16 interIntraSearch,
+> wmMotionRefinement, obmcMotionRefinement, singleMotionSearch + real
+> InjNsDrivers); expected_rdo 648,468 -> 650,057 B / 6,455 -> 6,473 lines
+> (+18 rows, prefix byte-identical).** P2-9's l17 psy/full-dist chain
+> (getEffectiveAcBias, getSvtPsyFullDist, svt_psy_distortion, hadamard/satd,
+> full-distortion kernels, getSwitchableRate/isInterpNeededMd carriers) is
+> NOT yet counted in the 12,235 headline; the P2 reference-port floor of
+> ~4,100 nb remains a working estimate, not a re-struck total.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

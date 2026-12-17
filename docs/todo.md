@@ -6349,6 +6349,141 @@ Slices as actually landed:
     reference's own layout UB (both sides zero-init, fixture pins the end
     state); (6) InterCtxXd.refMvCount gained in 7a's header but populated
     only by the 7b cost path (7a tests leave it zero).
+  P2-8a + P2-8b LANDED (2026-12-17; 9 of 16 P2 slices done; P2-9 NOT started,
+  dependency map below):
+    05d4f99 P2-8a: l17 refinement helpers (11 files, +1,233/-8).
+    Ports: calcTargetWeightedPred (enc_inter_prediction.c:1755-1819, over
+    the landed foreachOverlappableNbAbove/Left + Above/Left visitors;
+    TargetWeightedPredCtx/ObmcXd), pickInterintraWedge (mode_decision.c
+    :314-341, fixed sign 0 -> landed pickWedgeFixedSign, 8-bit subtract
+    twins, wedge idx cost row), modelRdForSbWithCurvfit (enc:629-679; per-
+    plane getPlaneBlockSize, sse8/sseHighbd, modelRdWithCurvfit; hbdMd
+    selects 10-bit arm); rdCost moved inter_prediction.cpp ->
+    inter_prediction.h (no behavior change). is_valid_mv_diff /
+    check_mv_validity / mv_check_bounds were ALREADY landed (rate_est.cpp
+    :2670, md_slices.cpp:453, md_slices2.cpp:13) - grep-verified, not
+    re-ported. G2 Section 12 mrc_curv: 18 rows (4x4..64x64 + 6 NSQ,
+    luma/chroma ranges, quantizers 1..512, one zero-SSE row). RED: compile
+    C2039 CurvfitSbCtx + C2065; first behavioral run "mrc_curv case 16:
+    first mismatch at [3] got -1 want 0" (16/18 rows) - test fixture arrays
+    were -1 vs generator zero-init, fixed test-side. GREEN: l17_inter
+    180/180 cases / 164,619 assertions (mrc_curv 18 rows/38 asserts;
+    calcTargetWeightedPred 4 grid fixtures/6; pick wedge 7 fixtures/7).
+    Mutations: lambda*2 killed (case 5 rate 0 want 24706; lambda+1 survived
+    RD tie-insensitivity, recorded); calcTargetWeightedPred srcScale
+    64*63 killed; wedge sign 0->1 killed (7/7, idx 13 want 6);
+    pickWedgeFixedSign strict-< -> <= killed (tie fixtures 6/7 idx 15
+    want 0). ctest 20/20 @ 374.40 s at 05d4f99. expected_rdo 648,468 ->
+    650,057 B / 6,455 -> 6,473 lines (+1,589 B / +18 rows; 648,468-byte
+    prefix byte-identical TRUE; golden_rdo twice identical).
+    35a6133 P2-8b: l16 inter refinement drivers (7 files, +2,358/-17);
+    new src/l16_rdo/inter_search.{h,cpp} + tests/test_inter_search.cpp;
+    md_inject.{h,cpp}, md_slices2.h, CMakeLists. Ports: interIntraSearch
+    (mode_decision.c:343-511: 4-mode loop combineInterintra +
+    modelRdForSbWithCurvfit/rdCost (use_rd_model=1) or sse8 (=0), rmode
+    inter_intra_mode_fac_bits[bsize_group], strict-< argmin, wedge gate
+    (mode1 always, mode2 rdB<rd, shape sq/nsq), zeroes interpFilters/
+    isInterintraUsed before prediction callback); wmMotionRefinement
+    (:1911-2049: 9/5-point walk, iter0 (0,0), prev_mv + mv_record dedup,
+    !local_warp_valid continue, vf + light/full mv-err-cost (error_per_bit=
+    fullLambda>>6), strict-<, break-on-unchanged, chooseBestAv1MvPred,
+    corrupted-MV gate); singleMotionSearch (:2107-2218: R2 OBMC_CAUSAL arm
+    only; refine_level switch (0/1/3, 2/4, none), mv_limits from xd edges +
+    mi_size_wide/high, save/restore around setMvSearchRange,
+    obmcFullPixelSearch + findBestObmcSubPixelTreeUp (forcedStop 0,
+    itersPerStep 2, USE_8_TAPS=2), rate_mv mvBitCost weight 108/light);
+    obmcMotionRefinement (:2221-2325: strict > size gate,
+    calcTargetWeightedPred when !ready (10-bit unpack callback, 8-bit
+    direct), setup_pred_block luma origin (miRow*4,miCol*4),
+    singleMotionSearch, chooseBest, corrupted gate). InjNsWalls -> real
+    InjNsDrivers callbacks at :916/:952/:956/:991 (null callback falls back
+    to legacy stub flags so old injection fixtures stay green);
+    makeInjNsDrivers binds real drivers; :956 wall -> wmParamsBridge
+    (l5 warpedMotionParameters + l17 selectSamples/findProjection
+    adapters). InterInjectedCandidate += interpFilters, interintraWedgeIndex.
+    Link graph: av1_rdo now PUBLIC links av1_core av1_transforms av1_motion
+    av1_inter (av1_motion links core+gpurt, av1_inter core+convolve; no
+    cycle). RED: compile "inter_search.cpp(328): C2039 'xd' is not a member
+    of l16_rdo::SingleMotionSearchCtx" + C2664 mvErrCost l16::Mv* vs const
+    motion::Mv*; first run II SIGSEGV (fixture missed encoder-start
+    initIiMasks/initWedgeMasks; then wedge salt SIGSEGV in
+    getContiguousSoftMask), obmc SIGSEGV (16x16 ref pic too small for the
+    MV-limits window -> padded 128x128/32 margin), wm CHECK(want.mv == 0)
+    got -327677 (fixture zero line 5x+3y=0, walk lands (3,-5); 14 warp
+    probes), INJ CHECK(cands[1].interintraMode == 2) got 0 (expectation
+    replaced by II oracle); all test-side, driver arithmetic unchanged.
+    GREEN: l16_rdo 361/361 cases / 7,066,251 assertions (was 354 /
+    7,066,098; +7 cases/+153 asserts: II 3/65, wm+bridge 2/37, obmc+single
+    1/26, InjNs 1/25); 8/8 mutations killed (II wedge mode1-always arm,
+    rmode fold dropped, wm dedup drop, !local_warp_valid continue drop,
+    obmc gate > -> >=, refine_level 2/4 arm, :956 wmParams unbound, :911
+    II unbound); ctest 20/20 @ 374.30 s at 35a6133 (l4 264.71, l5 22.21,
+    pipeline 69.48, l16 1.00, l17 0.27). expected_rdo unchanged
+    650,057 B / 6,473 lines at P2-8b.
+    MEASURED at 35a6133 (Lead re-verified): main GATE 920,805 B / 442 lines
+    / diff 0; golden_rdo 650,057 B / 6,473 lines / diff 0 + 648,468-byte
+    prefix byte-identical; golden_p2search 60,034 B / 665 rows / diff 0;
+    ctest -R "l17_inter|l16_rdo|pipeline" 3/3 @ 71.63 s. Artifacts (11) and
+    coverage (74.4%) unchanged. Deviations: 8-bit cells only (hbd arms P4;
+    CONFIG_ENABLE_HIGH_BIT_DEPTH folded 0 in rdo_shims.h; 10-bit OBMC
+    neighbor unpack is an injectable unpack2d; hbd psy not ported);
+    reference svt_aom_inter_prediction inside II/wm/obmc is an injectable
+    predict callback (full InterPredictionCarrier wiring is P2-13) and
+    ref-pic/scaled-ref/setup_pred_block resolution is caller-side (unscaled
+    P2 cell); sadPerBit scalar; wm/obmc rates fullLambdaMd8 only;
+    inter_intra_search requires inter::initIiMasks()+initWedgeMasks()
+    (encoder-start tables; documented in inter_search.h); InjNsWalls keeps
+    legacy scalar fields so pre-P2-8 fixtures work with null drivers.
+    P2-9 NOT STARTED - exact dependency map: already landed and reusable -
+    inter::modelRdFromVarLapndz / modelRdFromSse (inter_prediction.cpp
+    :2540/:2563 + goldens test_inter.cpp:823-864), interPrediction +
+    interPuPredictionAv1Pd0/LightPd1/Obmc (enc_prediction.hpp:389-411,
+    590-613), getRefPicBuffer/getReconPic, convolve::makeInterpFilters,
+    pickInterintraWedge, modelRdForSbWithCurvfit, rdCost. Needed in l17
+    (cannot link l16: cycle): duplicate getEffectiveAcBias (l16
+    rate_est.cpp:2122; ref ac_bias.c:197), getSvtPsyFullDist (ac_bias.c
+    :150-195), 8-bit svt_psy_distortion (ac_bias.c), hadamard4x4/8x8 + satd
+    (C_DEFAULT/picture_operators_c.c), svt_spatial_full_distortion_kernel_c
+    (picture_operators_c.c:53) + hbd svt_full_distortion_kernel16_bits_c
+    (Codec/pic_operators.c); getSwitchableRate (rd_cost.c:849-866; l16
+    inter_cost.cpp:108 over InterBlockMi/InterCostPcs/InterCostCtx - l17
+    needs BlockMiCarrier/InterPdCtxCarrier version) and isInterpNeededMd
+    (rd_cost.h:71-83; l16 inter_cost.cpp:62). modelRdForSb (enc:1983-2045):
+    psy-off/on 8-bit rows need effective_ac_bias = getEffectiveAcBias(scs->
+    static_config.ac_bias, slice_type==I_SLICE, temporal_layer_index),
+    spatial full dist (offset blk_org_x/y >> ss, input_pic stride[plane]),
+    psy addition when effective_ac_bias, dequants->y_dequant_qtx[base_q_idx]
+    [1], modelRdFromSse(bsize/bsize_uv, quantizer, bit_depth,
+    ROUND_POWER_OF_TWO(sse, 2*(bd-8))); shims to add in rdo_shims.h:
+    input_frame16bit/static_config.ac_bias/slice_type/temporal_layer_index/
+    Dequants on enc_ctx (mrc already has Dequants + FrameHeader/
+    QuantizationParams), block geom bwidth_uv/bheight_uv/bsize_uv.
+    interpolationFilterSearch (enc:2064-2205): 9 filter sets (dual filter
+    skips mismatched pairs), is_fp gate (mv[0]%8==0, compounds too,
+    is_not_scaled), getSwitchableRate, interPrediction call
+    (use_precomputed_obmc=1, use_precomputed_ii = !need_hbd_comp_mds3,
+    PICTURE_BUFFER_DESC_LUMA_MASK), modelRdForSb(PLANE_Y,PLANE_Y) on pred or
+    scratch_prediction_ptr when valid_luma_pred && interp==org &&
+    md_stage>MD_STAGE_0 && 8-bit, RDCOST, ifs_smooth_bias
+    (vq_ctrls.sharpness_ctrls.ifs && ppcs->is_noise_level, picture_qp
+    index), strict-< best, valid_luma_pred=false if !is_fp && org != best,
+    skip_mode_allowed=false if nonzero filters, fast_luma_rate +=
+    switchable_rate. interPuPredictionAv1 (enc:3816-3880): getRefPicBuffer
+    (ref_frame[0/1]), use_intrabc -> getReconPic + ref1=null, IFS gate
+    (mds_do_ifs && frm_hdr.interpolation_filter==SWITCHABLE && !use_intrabc
+    && isInterpNeededMd), component mask/chroma skip (md_stage>=MD_STAGE_1
+    && valid_luma_pred; DIFFWTD keeps luma), interPrediction call with
+    blk_org_x/y, pred buffer, origins 0,0. G2: extract model_rd_for_sb +
+    psy/full-dist chain into svt_rdo_gen.c (add ac_bias.c + C_DEFAULT
+    picture_operators_c.c to extract_rdo.ps1; shims as above) and append
+    8-bit psy-off/on rows to expected_rdo.txt (must keep 650,057-byte
+    prefix byte-identical; record new bytes/lines + prefix identity +
+    golden_rdo twice). No expected_p2search append expected. Tests:
+    model_rd_for_sb golden rows; dispatcher mask/gate transcription; IFS
+    fixture (fullpel -> rate-only filter; fractional -> prediction-dependent
+    choice); enumerate dual-filter/scale/stage configs; dispatcher
+    six-stage routing without parked svt_aom_upsampled_pred (already not
+    routed by landed interPrediction - verify and name).
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6515,17 +6650,24 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   assertions; 13/13 mutations killed; ctest 20/20 @ 373.21 s at 5b0cf6a;
   main GATE 920,805 B / 442 lines / diff 0; expected_p2search 60,034 B;
   coverage unchanged.
-  NEXT ACT: P2-8 refinement drivers (calc_target_weighted_pred l17,
-  is_valid_mv_diff/check_mv_validity/mv_check_bounds, pick_interintra_wedge,
-  inter_intra_search, model_rd_for_sb_with_curvfit golden, wm_motion_refinement,
-  obmc_motion_refinement, single_motion_search wiring
-  findBestObmcSubPixelTreeUp; replace InjNsWalls flags); P2-9 dispatcher +
-  model_rd_for_sb + IFS (svt_aom_inter_pu_prediction_av1,
-  interpolation_filter_search, get_switchable_rate); P2-10 decision driver
-  + artifact A (strict-< first-min argmin + MAX_MODE_COST sentinel now
-  owned here); P2-11..P2-15 artifacts B-F; P2-16 close (P2 reference-port
-  floor ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters;
-  CLI/C ABI.
+  After P2-8a/P2-8b (05d4f99, 35a6133): l17 calcTargetWeightedPred +
+  pickInterintraWedge + modelRdForSbWithCurvfit (G2 mrc_curv 18 rows);
+  l16 interIntraSearch + wmMotionRefinement + obmcMotionRefinement +
+  singleMotionSearch (OBMC arm wired via findBestObmcSubPixelTreeUp) +
+  real InjNsDrivers; is_valid_mv_diff/check_mv_validity/mv_check_bounds
+  were already landed (not re-ported); expected_rdo 648,468 -> 650,057 B /
+  6,455 -> 6,473 lines (+18 rows; prefix identical); l17 180/180 / 164,619
+  assertions; l16_rdo 361/361 / 7,066,251; 8/8 mutations killed; ctest
+  20/20 @ 374.30 s at 35a6133; main GATE 920,805 B / 442 lines / diff 0;
+  expected_p2search 60,034 B; coverage unchanged.
+  NEXT ACT: P2-9 dispatcher + model_rd + IFS per the dependency map above
+  (l17 psy/full-dist chain + getSwitchableRate/isInterpNeededMd carriers;
+  modelRdForSb G2 rows 8-bit psy off/on; interpolationFilterSearch;
+  interPuPredictionAv1; IFS fixture; six-stage routing); then P2-10
+  decision driver + artifact A (strict-< first-min argmin +
+  MAX_MODE_COST sentinel now owned here); P2-11..P2-15 artifacts B-F;
+  P2-16 close (P2 reference-port floor ~4,100 nb, band 4,000-4,400);
+  P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

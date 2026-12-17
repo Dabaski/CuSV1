@@ -238,6 +238,19 @@ l16_rdo 354/354 cases / 7,066,098 assertions). expected_rdo.txt 579,777 ->
 prefixes byte-identical). P2 remaining: P2-8 refinement drivers, P2-9
 dispatcher + model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close.
 
+**P2-8 LANDED (2026-12-17):** P2-8a 05d4f99 (l17 calcTargetWeightedPred +
+pickInterintraWedge + modelRdForSbWithCurvfit; G2 mrc_curv 18 rows;
+expected_rdo 648,468 -> 650,057 B / 6,455 -> 6,473 lines, +18 rows, prefix
+identical; l17 180/180 / 164,619) and P2-8b 35a6133 (l16 interIntraSearch +
+wmMotionRefinement + obmcMotionRefinement + singleMotionSearch with the
+OBMC arm wired via findBestObmcSubPixelTreeUp + real InjNsDrivers;
+l16_rdo 361/361 / 7,066,251; 8/8 mutations killed). is_valid_mv_diff /
+check_mv_validity / mv_check_bounds were already landed (grep-verified,
+not re-ported). 8-bit cells only; reference prediction inside II/wm/obmc
+is an injectable callback; inter_intra_search requires
+initIiMasks()+initWedgeMasks(). P2-9 NOT started: dependency map in
+docs/todo.md.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

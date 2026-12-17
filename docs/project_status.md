@@ -46,10 +46,10 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 5b0cf6a (373.21 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 35a6133 (374.30 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
-  388.65 s at 87ab7cf;
+  388.65 s at 87ab7cf, 373.21 s at 5b0cf6a;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -204,7 +204,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   `expected_rdo.txt` 579,777 -> 605,734 -> 648,468 B / 5,311 -> 5,684 ->
   6,455 lines (+373/+771 rows), prefixes byte-identical; l16_rdo 354/354
   cases / 7,066,098 assertions; 13/13 mutations killed; ctest 20/20 @
-  373.21 s at 5b0cf6a; main GATE untouched 920,805 B / 442 lines. See
+  373.21 s at 5b0cf6a; main GATE untouched 920,805 B / 442 lines. P2-8a
+  05d4f99 (l17 calcTargetWeightedPred, pickInterintraWedge,
+  modelRdForSbWithCurvfit; G2 mrc_curv 18 rows) and P2-8b 35a6133 (l16
+  interIntraSearch, wmMotionRefinement, obmcMotionRefinement,
+  singleMotionSearch with the OBMC arm, real InjNsDrivers) LANDED:
+  expected_rdo 648,468 -> 650,057 B / 6,455 -> 6,473 lines (+18 rows,
+  prefix identical); l17 180/180 / 164,619 assertions; l16_rdo 361/361 /
+  7,066,251; 8/8 mutations killed; ctest 20/20 @ 374.30 s. P2-9 not
+  started. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

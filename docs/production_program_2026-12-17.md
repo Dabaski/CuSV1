@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 373.21 s | target #20 = l19_encoder; measured at 5b0cf6a |
+| ctest | 20/20 passed, 374.30 s | target #20 = l19_encoder; measured at 35a6133 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 11 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -236,6 +236,23 @@ symbol surface and contexts, and reference frame selection. This includes
  sentinel move to P2-10; fixed lambda/dist cost-row inputs (real RC is P3);
  3 P2-6 layout-UB cells pinned on both sides; extreme-MV clamp landing is
  reference layout UB.
+ P2-8a + P2-8b LANDED (05d4f99, 35a6133, 2026-12-17): l17
+ calcTargetWeightedPred, pickInterintraWedge, modelRdForSbWithCurvfit (G2
+ mrc_curv 18 rows; expected_rdo 648,468 -> 650,057 B / 6,455 -> 6,473 lines,
+ +18 rows, prefix identical); l16 interIntraSearch, wmMotionRefinement,
+ obmcMotionRefinement, singleMotionSearch (OBMC arm wired via the landed
+ findBestObmcSubPixelTreeUp) and the real InjNsDrivers set (InjNsWalls
+ legacy fields kept); is_valid_mv_diff/check_mv_validity/mv_check_bounds
+ were already landed and grep-verified, not re-ported; l17 180/180 cases /
+ 164,619 assertions; l16_rdo 361/361 / 7,066,251; 8/8 mutations killed;
+ ctest 20/20 @ 374.30 s; main GATE untouched 920,805 B / 442 lines;
+ expected_p2search 60,034 B / 665 rows unchanged. Deviations: 8-bit cells
+ only (hbd arms P4); reference prediction inside II/wm/obmc is an injectable
+ callback (full InterPredictionCarrier wiring is P2-13); inter_intra_search
+ requires initIiMasks()+initWedgeMasks(). P2-9 NOT started: dependency map
+ in docs/todo.md (l17 psy/full-dist chain + getSwitchableRate/
+ isInterpNeededMd carriers; modelRdForSb G2 rows; interpolationFilterSearch;
+ interPuPredictionAv1; IFS fixture).
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -349,11 +366,12 @@ build integration, pixel formats, validation harness, perf.
    md_core binding (bbf1b00), P2-4 OBMC subpel (bd6bc12), P2-5 ME entry +
    GM detection (57d1dd9), P2-6 rdo fork flip + inter rate tables (87ab7cf),
    P2-7a inter pred-context family (44f9823), P2-7b inter fast-cost family +
-   pcs predicates (5b0cf6a) LANDED.
-   NEXT: P2-8 refinement drivers, P2-9 dispatcher + model_rd + IFS, P2-10
-   decision driver + artifact A, P2-11..P2-15 artifact cells B-F, P2-16
-   close; P2 reference-port floor ~4,100 nb (band 4,000-4,400). Then
-   M3/P3 RD decision parity (re-baseline).
+   pcs predicates (5b0cf6a), P2-8a refinement helpers (05d4f99), P2-8b
+   refinement drivers + real InjNsDrivers (35a6133) LANDED.
+   NEXT: P2-9 dispatcher + model_rd + IFS, P2-10 decision driver + artifact
+   A, P2-11..P2-15 artifact cells B-F, P2-16 close; P2 reference-port
+   floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD decision parity
+   (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
    forward once a2-frame stream exists; it is the bridge to the FFmpeg gate.
 
