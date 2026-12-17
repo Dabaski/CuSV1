@@ -10,9 +10,9 @@
 //
 // Deviations (named for the commit, per Mr. K): single-qindex (buildQuantTables for
 // a.qindex; no per-qindex QuantTableBases base), usingQmatrix=false (matches emission),
-// rdoq/shave off, me=nullptr (no l16 carrier), TX_4X4 / TX_8X8 / TX_16X16 dispatch only
-// (a3c2; TX_32X32 is a3c5, TX_64X64 is a3c6). Full SVT-faithful quantization + per-qindex
-// tables at RD parity.
+// rdoq/shave off, me=nullptr (no l16 carrier), TX_4X4 / TX_8X8 / TX_16X16 / TX_32X32
+// dispatch only (a3c2/a3c5; TX_64X64 is a3c6). Full SVT-faithful quantization +
+// per-qindex tables at RD parity.
 #pragma once
 
 #include <cstdint>

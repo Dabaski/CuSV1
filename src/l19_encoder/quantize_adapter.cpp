@@ -16,10 +16,10 @@
 // (buildQuantTables for a.qindex; no per-qindex QuantTableBases base), usingQmatrix=false
 // (qm/iqm NULL branch, matches emission), rdoq/shave off + me=nullptr (no l16 carrier),
 // default up-right diagonal scan (defaultScanNxN; correct for DCT_DCT - a txtype-specific
-// scan is an a3/a4 concern), TX_4X4 / TX_8X8 / TX_16X16 dispatch (a3c2; TX_32X32 and
-// TX_64X64 are follow-ups driven by their tests), cul_level via l3 computeCulLevel
-// (a3c3, the reference DC-sign bits). Full SVT-faithful quantization + per-qindex
-// tables at RD parity.
+// scan is an a3/a4 concern), TX_4X4 / TX_8X8 / TX_16X16 dispatch (a3c2) and
+// TX_32X32 (a3c5; TX_64X64 is a3c6, driven by its test), cul_level via l3
+// computeCulLevel (a3c3, the reference DC-sign bits). Full SVT-faithful
+// quantization + per-qindex tables at RD parity.
 #include "transform.h"            // l3: buildQuantTables, defaultScanNxN, quantizeFpNxN, computeCulLevel, QuantTables
 #include "quantize_adapter.h"     // l6 contract types (coding_loop_driver.h) + this declaration
 #include <cstdint>
@@ -56,10 +56,14 @@ std::uint8_t quantizeInvQuantizeAdapter(const pipeline::cl::ClPcs& pcs, const pi
             transforms::defaultScan16x16(scan);
             transforms::quantizeFp16x16(a.coeff, tables, scan, a.quant_coeff, a.recon_coeff, a.eob);
             break;
+        case entropy::TX_32X32:
+            transforms::defaultScan32x32(scan);
+            transforms::quantizeFp32x32(a.coeff, tables, scan, a.quant_coeff, a.recon_coeff, a.eob);
+            break;
         default:
-            // Named limitation: a3c2 verifies TX_4X4 / TX_8X8 / TX_16X16. TX_32X32
-            // (a3c5), TX_64X64 (a3c6, the emission-domain decision) and non-square TX
-            // are follow-ups driven by their tests.
+            // Named limitation: a3c2/a3c5 verify TX_4X4 / TX_8X8 / TX_16X16 / TX_32X32.
+            // TX_64X64 (a3c6, the emission-domain decision) and non-square TX are
+            // follow-ups driven by their tests.
             break;
     }
 

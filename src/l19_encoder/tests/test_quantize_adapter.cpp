@@ -212,3 +212,29 @@ TEST_CASE("quantizeInvQuantizeAdapter cul_level carries the DC sign bits") {
         CHECK_EQ((int)r.cul, 2);
     }
 }
+
+// a3c5: TX_32X32 dispatch. quantizeFp32x32 runs quantizeFpN at n_coeffs=1024,
+// log_scale 1 (av1_get_tx_scale_tab[TX_32X32] = 1): rounding = (2 + 1) >> 1 = 1,
+// threshold = abs << 2, tmp32 = ((abs + 1) * 16384) >> 15, dq = (tmp32 * 4) >> 1.
+// scan32x32 [0,1,32,64,33,2,...].
+TEST_CASE("quantizeInvQuantizeAdapter zero-coeff identity at TX_32X32") {
+    // eob sentinel 0: HEAD's default branch leaves quant/recon at 0x5A5A5A5A
+    const QuantRun r = runQuant(entropy::TX_32X32, 1024, 100, {});
+    CHECK_EQ((int)r.eob, 0);
+    CHECK_EQ((int)r.cul, 0);
+    for (int i = 0; i < 1024; ++i) {
+        CHECK_EQ(r.q[static_cast<std::size_t>(i)], 0);
+        CHECK_EQ(r.dq[static_cast<std::size_t>(i)], 0);
+    }
+}
+
+TEST_CASE("quantizeInvQuantizeAdapter TX_32X32 hand-derived vector at qindex 0") {
+    // [0]=3 (DC) -> (4*16384)>>15 = 2, dq = 4; [1]=-6 -> (7*16384)>>15 = 3 -> -3,
+    // dq = -6; [2]=1 -> (2*16384)>>15 = 1, dq = 2; [32]=-3 -> 2 -> -2, dq = -4.
+    // eob = last non-zero scan index (scan[5] = 2) + 1 = 6;
+    // cul = 2+3+2+1 = 8 over i < 6, DC>0 -> 8 + 128 = 136.
+    const QuantRun r = runQuant(entropy::TX_32X32, 1024, 0, {{0, 3}, {1, -6}, {2, 1}, {32, -3}});
+    checkSparse(r, 1024, {{0, 2}, {1, -3}, {2, 1}, {32, -2}}, {{0, 4}, {1, -6}, {2, 2}, {32, -4}});
+    CHECK_EQ((int)r.eob, 6);
+    CHECK_EQ((int)r.cul, 136);
+}
