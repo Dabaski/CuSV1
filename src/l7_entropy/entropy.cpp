@@ -687,6 +687,12 @@ static const AomCdfProb intra_ext_tx_cdfs_default[EXT_TX_SETS_INTRA][EXT_TX_SIZE
 #include "intra_ext_tx_cdfs_default.inc"
 };
 
+// default_inter_ext_tx_cdf (cabac_context_model.c:316-333, verbatim). A4C1:
+// indexed [eset][square_tx_size], no intra_dir dimension; CDF_SIZE(TX_TYPES).
+static const AomCdfProb inter_ext_tx_cdfs_default[EXT_TX_SETS_INTER][EXT_TX_SIZES][CDF_SIZE(16)] = {
+#include "inter_ext_tx_cdfs_default.inc"
+};
+
 // SYM1: palette + seg default CDF tables (cabac_context_model.c:477-:509,
 // :511-:586, :652-:664; mechanical extracts, no hand-transcribed values).
 static const AomCdfProb palette_y_size_cdfs_default[PALATTE_BSIZE_CTXS][CDF_SIZE(PALETTE_SIZES)] = {
@@ -852,6 +858,9 @@ void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx) {
     memcpy(fc->eob_flag_cdf512, eob_multi512_cdfs_default[idx], sizeof(fc->eob_flag_cdf512));
     memcpy(fc->eob_flag_cdf1024, eob_multi1024_cdfs_default[idx], sizeof(fc->eob_flag_cdf1024));
     memcpy(fc->intra_ext_tx_cdf, intra_ext_tx_cdfs_default, sizeof(fc->intra_ext_tx_cdf));
+    // A4C1: the inter tx-type rows (COPY_CDF cabac_context_model.c:779;
+    // reset :2054-2056; not qindex-bucketed).
+    memcpy(fc->inter_ext_tx_cdf, inter_ext_tx_cdfs_default, sizeof(fc->inter_ext_tx_cdf));
     memcpy(fc->uv_mode_cdf, uv_mode_cdf_default, sizeof(fc->uv_mode_cdf));
     // SYM1: the palette + seg families (COPY_CDF, cabac_context_model.c
     // :736-:746, :765-:766, :784 - none of them is qindex-bucketed).
@@ -890,6 +899,7 @@ int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b) {
            memcmp(a->eob_flag_cdf512, b->eob_flag_cdf512, sizeof(a->eob_flag_cdf512)) == 0 &&
            memcmp(a->eob_flag_cdf1024, b->eob_flag_cdf1024, sizeof(a->eob_flag_cdf1024)) == 0 &&
            memcmp(a->intra_ext_tx_cdf, b->intra_ext_tx_cdf, sizeof(a->intra_ext_tx_cdf)) == 0 &&
+           memcmp(a->inter_ext_tx_cdf, b->inter_ext_tx_cdf, sizeof(a->inter_ext_tx_cdf)) == 0 &&
            memcmp(a->uv_mode_cdf, b->uv_mode_cdf, sizeof(a->uv_mode_cdf)) == 0 &&
            memcmp(a->palette_y_size_cdf, b->palette_y_size_cdf, sizeof(a->palette_y_size_cdf)) == 0 &&
            memcmp(a->palette_uv_size_cdf, b->palette_uv_size_cdf, sizeof(a->palette_uv_size_cdf)) == 0 &&

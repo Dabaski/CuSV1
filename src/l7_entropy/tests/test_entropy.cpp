@@ -1973,3 +1973,42 @@ TEST_CASE("txb tx-type symbol threads the derived type and the q0 gate (RE7)") {
     CHECK(got0 == entropy::DCT_DCT);
     for (int i = 0; i < 16; ++i) CHECK(rc0[i] == qc[i]);
 }
+
+// A4C1 (docs/m1_a4c_design_2026-12-17.md sec 2.2 B1-B3, sec 5 a4c1):
+// default_inter_ext_tx_cdf (cabac_context_model.c:316-333 = entropymode.c:
+// 368-403) lands in EcFrameContext + initDefaultEcFrameContext, and
+// ecFrameCdfsEqual covers it. Row 3 is the reduced_tx_set=1 inter set
+// (EXT_TX_SET_DCT_IDTX, eset 3): 2-symbol rows AOM_CDF2(a0) = {32768-a0, 0}.
+TEST_CASE("inter_ext_tx_cdf defaults + equality (a4c)") {
+    CHECK(EXT_TX_SETS_INTER == 4);
+    entropy::EcFrameContext fc{};
+    entropy::initDefaultEcFrameContext(&fc, 100);
+    // Row 3 = inter DCT_IDTX rows, square TX_4X4..TX_32X32 (a0 = 16384/4167/
+    // 1998/748). AOM_CDF2(a0) writes {AOM_ICDF(a0), 0}.
+    CHECK(fc.inter_ext_tx_cdf[3][entropy::TX_4X4][0] == AOM_ICDF(16384));
+    CHECK(fc.inter_ext_tx_cdf[3][entropy::TX_8X8][0] == AOM_ICDF(4167));
+    CHECK(fc.inter_ext_tx_cdf[3][entropy::TX_16X16][0] == AOM_ICDF(1998));
+    CHECK(fc.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == AOM_ICDF(748));
+    for (int s = 0; s < EXT_TX_SIZES; ++s) CHECK(fc.inter_ext_tx_cdf[3][s][1] == 0);
+    // Row 0 (DCTONLY) is all zero (no symbols; CDF_SIZE(TX_TYPES) = 17 cells).
+    for (int s = 0; s < EXT_TX_SIZES; ++s)
+        for (int i = 0; i < CDF_SIZE(entropy::TX_TYPES); ++i)
+            CHECK(fc.inter_ext_tx_cdf[0][s][i] == 0);
+    // Row 1 (ALL16) and row 2 (DTT9_IDTX_1DDCT) spot values.
+    CHECK(fc.inter_ext_tx_cdf[1][entropy::TX_4X4][0] == AOM_ICDF(4458));
+    CHECK(fc.inter_ext_tx_cdf[1][entropy::TX_32X32][0] == AOM_ICDF(2048));
+    CHECK(fc.inter_ext_tx_cdf[2][entropy::TX_4X4][0] == AOM_ICDF(2731));
+    CHECK(fc.inter_ext_tx_cdf[2][entropy::TX_16X16][0] == AOM_ICDF(770));
+    // ecFrameCdfsEqual covers the new table: one mutated cell reads unequal.
+    entropy::EcFrameContext a{};
+    entropy::EcFrameContext b{};
+    entropy::initDefaultEcFrameContext(&a, 100);
+    entropy::initDefaultEcFrameContext(&b, 100);
+    CHECK(entropy::ecFrameCdfsEqual(&a, &b) == 1);
+    b.inter_ext_tx_cdf[3][entropy::TX_32X32][0] ^= 1;
+    CHECK(entropy::ecFrameCdfsEqual(&a, &b) == 0);
+    entropy::initDefaultEcFrameContext(&b, 100);
+    CHECK(entropy::ecFrameCdfsEqual(&a, &b) == 1);
+    b.inter_ext_tx_cdf[1][entropy::TX_4X4][0] ^= 1;
+    CHECK(entropy::ecFrameCdfsEqual(&a, &b) == 0);
+}

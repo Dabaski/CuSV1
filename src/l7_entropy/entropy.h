@@ -471,6 +471,7 @@ void readPaletteColorsY(AomReader* r, int bit_depth, const std::uint16_t* color_
 #define TX_PAD_END 16
 #define TX_PAD_2D ((64 + TX_PAD_HOR) * (64 + TX_PAD_VER) + TX_PAD_END)
 #define EXT_TX_SETS_INTRA 3   // definitions.h:1104
+#define EXT_TX_SETS_INTER 4   // definitions.h:1103
 #define EXT_TX_SIZES 4        // definitions.h:1102
 
 // TxType (definitions.h:1017-1037, verbatim order)
@@ -573,6 +574,10 @@ struct EcFrameContext {
     AomCdfProb eob_flag_cdf512[PLANE_TYPES][2][CDF_SIZE(10)];
     AomCdfProb eob_flag_cdf1024[PLANE_TYPES][2][CDF_SIZE(11)];
     AomCdfProb intra_ext_tx_cdf[EXT_TX_SETS_INTRA][EXT_TX_SIZES][INTRA_MODES][CDF_SIZE(TX_TYPES)];
+    // A4C1: the inter tx-type CDFs (cabac_context_model.h:300-312; default
+    // table cabac_context_model.c:316-333). Indexed [eset][square_tx_size],
+    // no intra_dir dimension.
+    AomCdfProb inter_ext_tx_cdf[EXT_TX_SETS_INTER][EXT_TX_SIZES][CDF_SIZE(TX_TYPES)];
     // CS1b: the uv_mode CDF (cabac_context_model.c:105 verbatim extract).
     // Disallowed rows: 13-symbol (counter at cdf[13]); allowed rows:
     // 14-symbol (counter at cdf[14]).
