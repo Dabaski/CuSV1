@@ -16,13 +16,16 @@
 // inter_symbols.h first and suppresses the C4005 macro-redefinition warnings
 // around the rate_est.h include (same values, verified by the compile).
 //
-// Scope (P2-10 single-ref cell): the inter CDF families + intra_inter +
-// switchable_interp + the NMV context come from the l7 defaults. Families the
-// l7 split does not carry (y_mode / cfl_* / tx_size / txfm_partition /
-// restore / intrabc, and compound_type / wedge_idx / interintra* which the
-// l7 InterFc extract omits) are filled with uniform rows; they do not enter
-// any single-ref non-II fast cost (named deviation; the same families are
-// uniform in the port's pipeline.cpp rdlite bridge).
+// Scope (P2-10 single-ref cell + P2-12a compound): the inter CDF families +
+// intra_inter + switchable_interp + the NMV context come from the l7 defaults.
+// P2-12a also copies the real compound_type_cdf / wedge_idx_cdf defaults now
+// carried by l7 (inter_compound_type_cdfs_default.inc /
+// inter_wedge_idx_cdfs_default.inc) so get_compound_mode_rate matches the
+// compiled-SVT G2 cmp rows. Families the l7 split still does not carry
+// (y_mode / cfl_* / tx_size / txfm_partition / restore / intrabc and
+// interintra*) are filled with uniform rows; they do not enter any
+// single-ref or compound-avg/masked fast cost (named deviation; the same
+// families are uniform in the port's pipeline.cpp rdlite bridge).
 #pragma once
 
 #include <cstdint>

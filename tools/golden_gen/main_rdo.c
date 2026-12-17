@@ -1970,6 +1970,312 @@ static void emit_inter_grid_decision(void) {
     }
 }
 
+// ===========================================================================
+// Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
+// ---------------------------------------------------------------------------
+// Artifact C (the 3-frame stream) sets the SPS enable_masked_compound = 1,
+// enable_jnt_comp = 0 and order hints off. The inter2 frame references slot 1
+// through LAST (list0 ref0) and slot 0 through BWDREF (list1 ref0), so its
+// ref_frame_type list is {LAST, BWDREF, LAST+BWDREF} and every block is
+// single-ref LAST/BWDREF or the bidirectional compound LAST+BWDREF (comp type
+// 8). The BIDIR pair keeps the compound ref-rate path on the correctly-shaped
+// comp_ref / comp_bwdref / comp_ref_type tables; the unidirectional pair
+// {LAST, LAST2} is not exercised here because the P2-6/P2-7b shim shape
+// (rate_est.h / rdo_shims.h UNIDIR_COMP_REFS = 2, reference 4) aliases the
+// uni_comp_ref table columns; see the P2-12a report note.
+//
+// Row families:
+//   refs  estimate_ref_frame_type_bits (LAST, BWDREF, LAST+BWDREF) and
+//         estimate_ref_frames_num_bits over the 3-entry list, with the
+//         neighbor-state x neighbor-ref-count fixtures.
+//   cmp   svt_aom_inter_fast_cost + get_compound_mode_rate over the artifact-C
+//         candidate matrix (single LAST/BWDREF, compound LAST+BWDREF across the
+//         inter modes x compound group/type/wedge/mask), with the echoed
+//         contexts (mode_ctx, ref-MV counts/weights, neighbor ref counts,
+//         neighbor compound states).
+//
+// The neighbor states are echoed explicitly so the port test builds the same
+// above/left mbmi without an index table:
+//   aAvail aSecond aGroup aIdx aRf0  lAvail lSecond lGroup lIdx lRf0
+// ===========================================================================
+static MbModeInfo g_p212Above;
+static MbModeInfo g_p212Left;
+static MbModeInfo g_p212Cur;
+static MbModeInfo* g_p212MiPtr[3];
+// The echoed neighbor states: {avail, second, group, idx, rf0}. State 0 =
+// no neighbour; 1 = single ALTREF (the group-ctx 3 branch); 2 = compound
+// group 0 idx 0; 3 = compound group 1 idx 1.
+static const int kP212States[4][5] = {
+    {0, 0, 0, 0, 0},
+    {1, 0, 0, 0, ALTREF_FRAME},
+    {1, 1, 0, 0, LAST_FRAME},
+    {1, 1, 1, 1, LAST_FRAME},
+};
+
+static void p212_build_xd(int aAvail, int aSecond, int aGroup, int aIdx, int aRf0,
+                          int lAvail, int lSecond, int lGroup, int lIdx, int lRf0,
+                          const int nrc[8]) {
+    int i;
+    memset(&g_icXd, 0, sizeof(g_icXd));
+    memset(&g_p212Cur, 0, sizeof(g_p212Cur));
+    memset(&g_p212Above, 0, sizeof(g_p212Above));
+    memset(&g_p212Left, 0, sizeof(g_p212Left));
+    g_p212Cur.bsize = BLOCK_32X32;
+    if (aAvail) {
+        g_p212Above.bsize = BLOCK_32X32;
+        g_p212Above.block_mi.ref_frame[0] = (MvReferenceFrame)aRf0;
+        g_p212Above.block_mi.ref_frame[1] = aSecond ? LAST_FRAME : NONE_FRAME;
+        g_p212Above.block_mi.comp_group_idx = (uint8_t)aGroup;
+        g_p212Above.block_mi.compound_idx = (uint8_t)aIdx;
+    }
+    if (lAvail) {
+        g_p212Left.bsize = BLOCK_32X32;
+        g_p212Left.block_mi.ref_frame[0] = (MvReferenceFrame)lRf0;
+        g_p212Left.block_mi.ref_frame[1] = lSecond ? LAST_FRAME : NONE_FRAME;
+        g_p212Left.block_mi.comp_group_idx = (uint8_t)lGroup;
+        g_p212Left.block_mi.compound_idx = (uint8_t)lIdx;
+    }
+    g_p212MiPtr[0] = &g_p212Above;
+    g_p212MiPtr[1] = &g_p212Left;
+    g_p212MiPtr[2] = &g_p212Cur;
+    g_icXd.mi = &g_p212MiPtr[2];
+    g_icXd.mi_stride = 2;
+    g_icXd.up_available = (int8_t)(aAvail != 0);
+    g_icXd.left_available = (int8_t)(lAvail != 0);
+    g_icXd.above_mbmi = aAvail ? &g_p212Above : NULL;
+    g_icXd.left_mbmi = lAvail ? &g_p212Left : NULL;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+}
+
+// The artifact-C frame-1/inter2 header constants: SELECT, masked on, jnt off,
+// order hints off, EIGHTTAP_REGULAR, allow_high_precision_mv.
+static void p212_init_tables(int enableMasked, int enableJnt) {
+    int i;
+    dt_init_default_tables();
+    memset(&g_ppcs.frm_hdr, 0, sizeof(g_ppcs.frm_hdr));
+    memset(&g_scs.seq_header, 0, sizeof(g_scs.seq_header));
+    g_ppcs.frm_hdr.reference_mode = REFERENCE_MODE_SELECT;
+    g_ppcs.frm_hdr.interpolation_filter = EIGHTTAP_REGULAR;
+    g_ppcs.frm_hdr.is_motion_mode_switchable = 0;
+    g_ppcs.frm_hdr.force_integer_mv = 0;
+    g_ppcs.frm_hdr.allow_warped_motion = 0;
+    g_ppcs.frm_hdr.allow_screen_content_tools = 0;
+    g_ppcs.frm_hdr.skip_mode_params.skip_mode_flag = 0;
+    g_ppcs.frm_hdr.allow_high_precision_mv = 1;
+    g_ppcs.frm_hdr.allow_intrabc = 0;
+    g_ppcs.cur_order_hint = 0;
+    for (i = 0; i < 7; ++i) g_ppcs.ref_order_hint[i] = 0;
+    for (i = 0; i < 8; ++i) g_ppcs.global_motion[i].wmtype = IDENTITY;
+    g_scs.seq_header.enable_interintra_compound = 0;
+    g_scs.seq_header.enable_masked_compound = (uint8_t)enableMasked;
+    g_scs.seq_header.enable_dual_filter = 0;
+    g_scs.seq_header.order_hint_info.enable_order_hint = 0;
+    g_scs.seq_header.order_hint_info.enable_jnt_comp = (uint8_t)enableJnt;
+    g_scs.seq_header.order_hint_info.enable_ref_frame_mvs = 0;
+    g_scs.seq_header.order_hint_info.order_hint_bits = 0;
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+}
+
+static void p212_setup_ctx(ModeDecisionContext* ctx, BlkStruct* blk, BlockGeom* geom, int bsize,
+                           int above, int left, const int nrc[8], int enableMasked, int enableJnt) {
+    int i;
+    // The artifact-C compound pair is BIDIR LAST+BWDREF (list0 ref0 = the
+    // refreshed inter1 frame, list1 ref0 = the key frame): comp type 8.
+    MvReferenceFrame pair[2] = {LAST_FRAME, BWDREF_FRAME};
+    const int compType = (int)av1_ref_frame_type(pair);
+    p212_init_tables(enableMasked, enableJnt);
+    p212_build_xd(kP212States[above][0], kP212States[above][1], kP212States[above][2],
+                  kP212States[above][3], kP212States[above][4], kP212States[left][0],
+                  kP212States[left][1], kP212States[left][2], kP212States[left][3],
+                  kP212States[left][4], nrc);
+    memset(ctx, 0, sizeof(*ctx));
+    memset(blk, 0, sizeof(*blk));
+    memset(geom, 0, sizeof(*geom));
+    blk->av1xd = &g_icXd;
+    blk->overlappable_neighbors = 0;
+    geom->bsize = (BlockSize)bsize;
+    geom->bwidth = block_size_wide[bsize];
+    geom->bheight = block_size_high[bsize];
+    ctx->md_rate_est_ctx = &g_me;
+    ctx->blk_ptr = blk;
+    ctx->blk_geom = geom;
+    ctx->skip_mode_ctx = 0;
+    ctx->is_inter_ctx = 0;
+    ctx->approx_inter_rate = 0;
+    ctx->ifs_ctrls.level = 0;
+    ctx->tot_ref_frame_types = 3;
+    ctx->ref_frame_type_arr[0] = LAST_FRAME;
+    ctx->ref_frame_type_arr[1] = BWDREF_FRAME;
+    ctx->ref_frame_type_arr[2] = (MvReferenceFrame)compType;
+    for (i = 0; i < 9; ++i) ctx->inter_mode_ctx[i] = 0;
+}
+
+static void refs_emit(int caseIdx, int above, int left, const int nrc[8]) {
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    MvReferenceFrame pair[2] = {LAST_FRAME, BWDREF_FRAME};
+    const int compType = (int)av1_ref_frame_type(pair);
+    uint64_t bLast, bBwd, bComp;
+    int i;
+    p212_setup_ctx(&ctx, &blk, &geom, BLOCK_32X32, above, left, nrc, 1, 0);
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    bLast = estimate_ref_frame_type_bits(&ctx, &blk, (uint8_t)LAST_FRAME, 0);
+    bBwd = estimate_ref_frame_type_bits(&ctx, &blk, (uint8_t)BWDREF_FRAME, 0);
+    bComp = estimate_ref_frame_type_bits(&ctx, &blk, (uint8_t)compType, 1);
+    printf("refs %d %d %d %d %d %d %d %d %d %d %d", caseIdx, above, left, kP212States[above][0],
+           kP212States[above][1], kP212States[above][2], kP212States[above][3],
+           kP212States[above][4], kP212States[left][0], kP212States[left][1],
+           kP212States[left][2]);
+    printf(" %d %d %d", kP212States[left][3], kP212States[left][4], compType);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    printf(" %llu %llu %llu %llu %llu %llu\n", (unsigned long long)bLast,
+           (unsigned long long)bBwd, (unsigned long long)bComp,
+           (unsigned long long)ctx.estimate_ref_frames_num_bits[LAST_FRAME],
+           (unsigned long long)ctx.estimate_ref_frames_num_bits[BWDREF_FRAME],
+           (unsigned long long)ctx.estimate_ref_frames_num_bits[compType]);
+}
+
+struct P212Cand {
+    int mode, rf0, rf1;
+    int mv0, mv1, pred0, pred1, drl;
+    int cgi, ci, ctype, wedgeIdx, wedgeSign, maskType;
+    uint64_t lumaDist;
+};
+
+static void cmp_emit(int caseIdx, uint64_t lambda, int above, int left, const int nrc[8],
+                     int enableMasked, int enableJnt, int bsize,
+                     const int modeCtx[3], const int refMvCnt[3], const int weights[3][4],
+                     const struct P212Cand* cands, int nc) {
+    int i, k;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    MvReferenceFrame pair[2] = {LAST_FRAME, BWDREF_FRAME};
+    const int compType = (int)av1_ref_frame_type(pair);
+    const int rts[3] = {LAST_FRAME, BWDREF_FRAME, compType};
+    uint64_t costs[16];
+    uint32_t lumaRates[16], chromaRates[16], compRates[16];
+    p212_setup_ctx(&ctx, &blk, &geom, bsize, above, left, nrc, enableMasked, enableJnt);
+    ctx.tot_ref_frame_types = 3;
+    ctx.ref_frame_type_arr[0] = (MvReferenceFrame)rts[0];
+    ctx.ref_frame_type_arr[1] = (MvReferenceFrame)rts[1];
+    ctx.ref_frame_type_arr[2] = (MvReferenceFrame)rts[2];
+    for (i = 0; i < 3; ++i) {
+        ctx.inter_mode_ctx[rts[i]] = (int16_t)modeCtx[i];
+        g_icXd.ref_mv_count[rts[i]] = (uint8_t)refMvCnt[i];
+        for (k = 0; k < 4; ++k) ctx.ref_mv_stack[rts[i]][k].weight = weights[i][k];
+    }
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.block_mi.mv[1].x = (int16_t)(cands[i].mv1 & 0xFFFF);
+        cand.block_mi.mv[1].y = (int16_t)((cands[i].mv1 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.pred_mv[1].x = (int16_t)(cands[i].pred1 & 0xFFFF);
+        cand.pred_mv[1].y = (int16_t)((cands[i].pred1 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;  // EIGHTTAP_REGULAR pack
+        cand.block_mi.comp_group_idx = (uint8_t)cands[i].cgi;
+        cand.block_mi.compound_idx = (uint8_t)cands[i].ci;
+        cand.block_mi.interinter_comp.type = (CompoundType)cands[i].ctype;
+        cand.block_mi.interinter_comp.wedge_index = (uint8_t)cands[i].wedgeIdx;
+        cand.block_mi.interinter_comp.wedge_sign = (uint8_t)cands[i].wedgeSign;
+        cand.block_mi.interinter_comp.mask_type = (DIFFWTD_MASK_TYPE)cands[i].maskType;
+        cand.block_mi.motion_mode = SIMPLE_TRANSLATION;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cand.skip_mode_allowed = false;
+        cb.cand = &cand;
+        compRates[i] = get_compound_mode_rate(&g_pcs, &ctx, &cand, (BlockSize)bsize);
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        lumaRates[i] = (uint32_t)cb.fast_luma_rate;
+        chromaRates[i] = (uint32_t)cb.fast_chroma_rate;
+    }
+    printf("cmp %d %llu %d %d %d %d %d %d %d %d %d %d %d %d", caseIdx, (unsigned long long)lambda,
+           above, left, kP212States[above][0], kP212States[above][1], kP212States[above][2],
+           kP212States[above][3], kP212States[above][4], kP212States[left][0],
+           kP212States[left][1], kP212States[left][2], kP212States[left][3],
+           kP212States[left][4]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    printf(" %d %d %d", enableMasked, enableJnt, bsize);
+    for (i = 0; i < 3; ++i) printf(" %d %d", modeCtx[i], refMvCnt[i]);
+    for (i = 0; i < 3; ++i)
+        for (k = 0; k < 4; ++k) printf(" %d", weights[i][k]);
+    printf(" %d", nc);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0,
+               cands[i].rf1, cands[i].mv0, cands[i].mv1, cands[i].pred0, cands[i].pred1,
+               cands[i].drl, cands[i].cgi, cands[i].ci, cands[i].ctype, cands[i].wedgeIdx,
+               cands[i].maskType, cands[i].wedgeSign, (unsigned long long)cands[i].lumaDist);
+    for (i = 0; i < nc; ++i)
+        printf(" %llu %u %u %u", (unsigned long long)costs[i], lumaRates[i], chromaRates[i],
+               compRates[i]);
+    printf("\n");
+}
+
+static void emit_inter_refs_compound(void) {
+    // Neighbor state table (see the section comment): avail, second, group,
+    // idx, rf0 for the above and left neighbours.
+    static const int nrcFixtures[3][8] = {
+        {0, 0, 0, 0, 0, 0, 0, 0},
+        {0, 1, 0, 0, 0, 0, 0, 0},
+        {0, 2, 0, 0, 0, 0, 0, 0},
+    };
+    int c = 0, s, n;
+    p212_init_tables(1, 0);
+    for (s = 0; s < 4; ++s)
+        for (n = 0; n < 3; ++n) refs_emit(c++, s, (s + 1) & 3, nrcFixtures[n]);
+
+    // The artifact-C inter2 candidate matrix (state x candidates): states 0
+    // (TL leaf, no neighbours) and 3 (above+left compound), with the context
+    // fixtures below. lumaDist fixtures are the only non-compiled input.
+    static const int weights0[3][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}};
+    static const int refMvCnt0[3] = {0, 0, 0};
+    static const int modeCtx0[3] = {0, 0, 0};
+    static const int weights3[3][4] = {{692, 688, 300, 0}, {688, 0, 0, 0}, {692, 688, 300, 0}};
+    static const int refMvCnt3[3] = {2, 1, 3};
+    static const int modeCtx3[3] = {51, 60, 84};
+    static const struct P212Cand cands[15] = {
+        // compound LAST+BWDREF (bidir), the inter modes x compound type.
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 100000ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00080008 /*(8,8)*/, 0xFFF8FFF8 /*(-8,-8)*/, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 90000ULL},
+        {NEW_NEWMV, LAST_FRAME, BWDREF_FRAME, 0xFFF0FFF0 /*(-16,-16)*/, 0x000F000F /*(15,15)*/, 0, 0, 1, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 80000ULL},
+        {NEAREST_NEWMV, LAST_FRAME, BWDREF_FRAME, 0, 0x0004FFF4 /*(-12,4)*/, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 70000ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x0004FFF4 /*(-12,4)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 65000ULL},
+        {NEAR_NEWMV, LAST_FRAME, BWDREF_FRAME, 0x00040004 /*(4,4)*/, 0xFFFA0006 /*(6,-6)*/, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 60000ULL},
+        {NEW_NEARMV, LAST_FRAME, BWDREF_FRAME, 0xFFFA0006 /*(6,-6)*/, 0x00040004 /*(4,4)*/, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 55000ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_WEDGE, 7, 0, 0, 500000ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 1, 0, 450000ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_WEDGE, 15, 1, 0, 400000ULL},
+        {NEAR_NEARMV, LAST_FRAME, BWDREF_FRAME, 0x00020002 /*(2,2)*/, 0xFFFEFFFE /*(-2,-2)*/, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 95000ULL},
+        // single-ref LAST and BWDREF.
+        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 120000ULL},
+        {NEWMV, LAST_FRAME, NONE_FRAME, 0xFFF6000A /*(10,-10)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 110000ULL},
+        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 130000ULL},
+        {NEWMV, BWDREF_FRAME, NONE_FRAME, 0x0006FFF2 /*(-14,6)*/, 0, 0, 0, 1, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 100000ULL},
+    };
+    cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 1, 0, BLOCK_32X32, modeCtx0, refMvCnt0, weights0,
+             cands, 15);
+    cmp_emit(c++, 33847ULL, 3, 3, nrcFixtures[1], 1, 0, BLOCK_32X32, modeCtx3, refMvCnt3, weights3,
+             cands, 15);
+    // masked compound disabled: comp_group_idx is not written; group-0 only.
+    cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 0, 0, BLOCK_32X32, modeCtx0, refMvCnt0, weights0,
+             cands, 15);
+    // 8x8 compound (min(w,h) >= 8 boundary of the reference-mode bits).
+    cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 1, 0, BLOCK_8X8, modeCtx0, refMvCnt0, weights0,
+             cands, 15);
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -1986,5 +2292,6 @@ int main(void) {
     emit_model_rd_sb();                 // P2-9: appended at the end
     emit_inter_decision();              // P2-10: appended at the end
     emit_inter_grid_decision();         // P2-11: appended at the end
+    emit_inter_refs_compound();         // P2-12a: appended at the end
     return 0;
 }

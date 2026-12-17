@@ -55,7 +55,19 @@ constexpr std::uint32_t kFrameUvH = 32;
 constexpr std::int32_t kCellQindex = 100;
 constexpr int kMaxCands = (int)kInterDecisionMaxCands;
 constexpr int kMaxBufSlots = kMaxCands + 2;
-constexpr int kMaxRefTypeIdx = 8;
+// MODE_CTX_REF_FRAMES_MV = 29 (TOTAL_REFS_PER_FRAME 8 + TOTAL_COMP_REFS 21):
+// compound ref types index the mode_ctx / ref-MV tables across the full
+// 8..28 type space (artifact C uses LAST+BWDREF = 8), so the context arrays
+// cover the full ref-type space.
+constexpr int kMaxRefTypeIdx = 29;
+// The artifact-C inter2 ref list: single LAST (slot 1 = inter1), single
+// BWDREF (slot 0 = key) and the bidirectional compound LAST+BWDREF
+// (av1_ref_frame_type = TOTAL_REFS_PER_FRAME 8 + (LAST-LAST) 0 +
+// (BWDREF-BWDREF)*FWD_REFS 0 = 8). BIDIR keeps the compound ref-rate path on
+// the correctly-shaped comp_ref/comp_bwdref tables; the unidirectional
+// compound pairs are not exercised here (see the P2-12a report note on the
+// pre-existing UNIDIR_COMP_REFS=2 shim shape).
+constexpr int kCompLastBwdref = 8;
 
 // The per-leaf geometry (block origin / size + l16 bsize enum + ME offsets).
 struct LeafGeom {
@@ -315,7 +327,11 @@ struct DecisionState {
     std::uint8_t wmSampleInfoNum[64]{};
     l16_rdo::MeSbResults meView{};
     std::uint32_t mdStage0Count[l16_rdo::kCandClassTotalInj]{};
-    l16_rdo::MvReferenceFrame refTypeArr[8]{};
+    l16_rdo::MvReferenceFrame refTypeArr[kMaxRefTypeIdx]{};
+    std::uint32_t totRefFrameTypes{1};
+    // 0 = the legacy single-list {LAST}; 1 = the artifact-C list
+    // {LAST, BWDREF, LAST+BWDREF} with reference_mode SELECT.
+    int refListMode{0};
 
     // --- md stage-0 (FlCtx + candidate buffers) ---
     mdc::FlCtx fl{};
@@ -560,9 +576,8 @@ void fillInterCostCtx(DecisionState& s) {
     c.ifs_level = 0;
     c.is_inter_ctx = 0;
     c.overlappable_neighbors = 0;
-    c.tot_ref_frame_types = 1;
-    c.ref_frame_type_arr[0] = (l16_rdo::MvReferenceFrame)1;  // LAST_FRAME
-    for (int i = 1; i < 8; ++i) c.ref_frame_type_arr[i] = (l16_rdo::MvReferenceFrame)0;
+    c.tot_ref_frame_types = (std::uint8_t)s.totRefFrameTypes;
+    for (int i = 0; i < kMaxRefTypeIdx; ++i) c.ref_frame_type_arr[i] = s.refTypeArr[i];
     std::memcpy(c.estimate_ref_frames_num_bits, s.estimateRefBits, sizeof(c.estimate_ref_frames_num_bits));
     for (int i = 0; i < kMaxRefTypeIdx; ++i) {
         for (int j = 0; j < 8; ++j) {
@@ -598,6 +613,10 @@ void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t f
     std::memset(s.refMvCount, 0, sizeof(s.refMvCount));
     std::memset(s.refMvStack, 0, sizeof(s.refMvStack));
     std::memset(s.estimateRefBits, 0, sizeof(s.estimateRefBits));
+    std::memset(s.refTypeArr, 0, sizeof(s.refTypeArr));
+    s.refTypeArr[0] = (l16_rdo::MvReferenceFrame)1;  // LAST_FRAME
+    s.totRefFrameTypes = 1;
+    s.refListMode = 0;
 
     fillInterCostCtx(s);
     l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
@@ -1009,8 +1028,14 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         reinterpret_cast<const std::uint32_t*>(&s.fl.postSubpelMeMvCost[1][0]),
     };
 
+    for (int i = 0; i < kMaxRefTypeIdx; ++i) s.refTypeArr[i] = (l16_rdo::MvReferenceFrame)0;
     s.refTypeArr[0] = (l16_rdo::MvReferenceFrame)1;  // LAST_FRAME
-    for (int i = 1; i < 8; ++i) s.refTypeArr[i] = (l16_rdo::MvReferenceFrame)0;
+    s.totRefFrameTypes = 1;
+    if (s.refListMode == 1) {
+        s.refTypeArr[1] = (l16_rdo::MvReferenceFrame)5;  // BWDREF_FRAME
+        s.refTypeArr[2] = (l16_rdo::MvReferenceFrame)kCompLastBwdref;  // LAST+BWDREF
+        s.totRefFrameTypes = 3;
+    }
 
     s.cmpStore = l16_rdo::CmpStore{};
     s.compCtrls = l16_rdo::InjCompCtrls{};
@@ -1088,7 +1113,7 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     d = l16_rdo::InjInterDriver{};
     d.maxCanCount = kMaxCands;
     d.refFrameTypeArr = s.refTypeArr;
-    d.totRefFrameTypes = 1;
+    d.totRefFrameTypes = s.totRefFrameTypes;
     d.refMvStack = s.refMvStack;
     d.refMvCount = s.refMvCount;
     d.sbMeMv = sbMvRow;
@@ -1100,7 +1125,8 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     d.validPmeMv = nullptr;
     d.bestPmeMv = nullptr;
     d.postSubpelMeMvCost = postRow;
-    d.referenceMode = l16_rdo::SINGLE_REFERENCE;
+    d.referenceMode = (s.refListMode == 1) ? l16_rdo::REFERENCE_MODE_SELECT
+                                           : l16_rdo::SINGLE_REFERENCE;
     d.isIntraBordered = false;
     d.useNeighbouringEnabled = false;
     d.nearCountCtrlEnabled = false;
@@ -1652,6 +1678,153 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
         out->numLeaves = (std::uint32_t)(li + 1);
     }
     return 0;
+}
+
+// ---------------------------------------------------------------------------
+// P2-12a: the multi-reference + compound G2 replay (expected_rdo Section 15).
+// ---------------------------------------------------------------------------
+namespace {
+
+void p212FillNeighbor(l16_rdo::InterBlockMi* mi, const InterP212Neighbor& n, bool secondRef) {
+    *mi = l16_rdo::InterBlockMi{};
+    mi->mode = l16_rdo::NEAREST_NEARESTMV;
+    mi->refFrame[0] = (l16_rdo::MvReferenceFrame)n.rf0;
+    mi->refFrame[1] = (l16_rdo::MvReferenceFrame)(secondRef ? 1 : 0);  // 0 = no second ref
+    mi->compGroupIdx = (std::uint8_t)n.group;
+    mi->compoundIdx = (std::uint8_t)n.idx;
+}
+
+}  // namespace
+
+void runInterRefsTrace(const InterRefsTraceInput& in, InterRefsTraceOutput* out) {
+    if (out == nullptr) return;
+    *out = InterRefsTraceOutput{};
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    s.leaf = makeLeaf32(0);
+    prepareDecisionState(s, kCellQindex, 33847, 1);
+    s.refListMode = 1;
+    s.frmHdr.reference_mode = l16_rdo::REFERENCE_MODE_SELECT;
+    s.seqHdr.enableMaskedCompound = 1;
+    s.seqHdr.orderHintInfo.enableJntComp = 0;
+
+    l16_rdo::InterBlockMi aboveMi{}, leftMi{};
+    p212FillNeighbor(&aboveMi, in.above, in.above.second != 0);
+    p212FillNeighbor(&leftMi, in.left, in.left.second != 0);
+    s.icXd.above_mbmi = in.above.avail ? &aboveMi : nullptr;
+    s.icXd.left_mbmi = in.left.avail ? &leftMi : nullptr;
+    s.icXd.upAvailable = (std::int32_t)(in.above.avail != 0);
+    s.icXd.leftAvailable = (std::int32_t)(in.left.avail != 0);
+    std::memcpy(s.icXd.neighborsRefCounts, in.neighborsRefCounts,
+                sizeof(s.icXd.neighborsRefCounts));
+
+    const l16_rdo::MvReferenceFrame rts[3] = {(l16_rdo::MvReferenceFrame)1,
+                                              (l16_rdo::MvReferenceFrame)5,
+                                              (l16_rdo::MvReferenceFrame)kCompLastBwdref};
+    s.totRefFrameTypes = 3;
+    for (int i = 0; i < 3; ++i) s.refTypeArr[i] = rts[i];
+    fillInterCostCtx(s);
+    l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+    std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+
+    out->compRefType = kCompLastBwdref;
+    out->frameTypeBits[0] = l16_rdo::estimateRefFrameTypeBits(&s.icCtx, (std::uint8_t)rts[0], false);
+    out->frameTypeBits[1] = l16_rdo::estimateRefFrameTypeBits(&s.icCtx, (std::uint8_t)rts[1], false);
+    out->frameTypeBits[2] = l16_rdo::estimateRefFrameTypeBits(&s.icCtx, (std::uint8_t)rts[2], true);
+    out->framesNumBits[0] = s.icCtx.estimate_ref_frames_num_bits[rts[0]];
+    out->framesNumBits[1] = s.icCtx.estimate_ref_frames_num_bits[rts[1]];
+    out->framesNumBits[2] = s.icCtx.estimate_ref_frames_num_bits[rts[2]];
+}
+
+void runInterCompoundTrace(const InterCompoundTraceInput& in, InterCompoundTraceOutput* out) {
+    if (out == nullptr) return;
+    *out = InterCompoundTraceOutput{};
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    // Geometry for the two bsize fixtures of the rows (32x32 and 8x8 leaves).
+    s.leaf = makeLeaf32(0);
+    if (in.bsize == (std::int32_t)l16_rdo::BLOCK_8X8) {
+        s.leaf.bw = 8;
+        s.leaf.bh = 8;
+        s.leaf.buv = 4;
+        s.leaf.buvH = 4;
+        s.leaf.bsize = entropy::BLOCK_8X8;
+        s.leaf.bsizeL16 = (int)l16_rdo::BLOCK_8X8;
+        s.leaf.bsizeUvL16 = (int)l16_rdo::BLOCK_4X4;
+        s.leaf.leafMi = 2;
+    }
+    prepareDecisionState(s, kCellQindex, in.fullLambda, 1);
+    s.refListMode = 1;
+    s.frmHdr.reference_mode = l16_rdo::REFERENCE_MODE_SELECT;
+    s.seqHdr.enableMaskedCompound = (std::uint8_t)(in.enableMaskedCompound != 0);
+    s.seqHdr.orderHintInfo.enableJntComp = (std::uint8_t)(in.enableJntComp != 0);
+
+    l16_rdo::InterBlockMi aboveMi{}, leftMi{};
+    p212FillNeighbor(&aboveMi, in.above, in.above.second != 0);
+    p212FillNeighbor(&leftMi, in.left, in.left.second != 0);
+    s.icXd.above_mbmi = in.above.avail ? &aboveMi : nullptr;
+    s.icXd.left_mbmi = in.left.avail ? &leftMi : nullptr;
+    s.icXd.upAvailable = (std::int32_t)(in.above.avail != 0);
+    s.icXd.leftAvailable = (std::int32_t)(in.left.avail != 0);
+    std::memcpy(s.icXd.neighborsRefCounts, in.neighborsRefCounts,
+                sizeof(s.icXd.neighborsRefCounts));
+
+    const l16_rdo::MvReferenceFrame rts[3] = {(l16_rdo::MvReferenceFrame)1,
+                                              (l16_rdo::MvReferenceFrame)5,
+                                              (l16_rdo::MvReferenceFrame)kCompLastBwdref};
+    s.totRefFrameTypes = 3;
+    for (int i = 0; i < 3; ++i) {
+        s.refTypeArr[i] = rts[i];
+        s.interModeCtx[rts[i]] = in.modeCtx[i];
+        s.refMvCount[rts[i]] = in.refMvCount[i];
+        s.icXd.refMvCount[rts[i]] = in.refMvCount[i];
+        for (int k = 0; k < 4; ++k) s.refMvStack[rts[i]][k].weight = in.refMvWeight[i][k];
+    }
+    fillInterCostCtx(s);
+    l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+    std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+    fillInterCostCtx(s);
+
+    const std::uint32_t n =
+        in.numCands < kInterCompoundMaxCands ? in.numCands : kInterCompoundMaxCands;
+    out->numCands = n;
+    for (std::uint32_t ci = 0; ci < n; ++ci) {
+        const InterCompoundCandInput& src = in.cands[ci];
+        InterCostCand cand{};
+        cand.block_mi.mode = (l16_rdo::PredictionMode)src.mode;
+        cand.block_mi.mv[0].as_int = (std::uint32_t)src.mv[0];
+        cand.block_mi.mv[1].as_int = (std::uint32_t)src.mv[1];
+        cand.block_mi.refFrame[0] = (l16_rdo::MvReferenceFrame)src.refFrame[0];
+        cand.block_mi.refFrame[1] = (l16_rdo::MvReferenceFrame)src.refFrame[1];
+        cand.block_mi.interpFilters = 0;  // EIGHTTAP_REGULAR pack
+        cand.block_mi.interinter_comp.type = src.compoundType;
+        cand.block_mi.interinter_comp.wedge_index = src.wedgeIdx;
+        cand.block_mi.interinter_comp.mask_type = src.maskType;
+        cand.block_mi.motion_mode = l16_rdo::SIMPLE_TRANSLATION;
+        cand.block_mi.numProjRef = 0;
+        cand.block_mi.interintraMode = 0;
+        cand.block_mi.interintraWedgeIndex = 0;
+        cand.block_mi.isInterintraUsed = 0;
+        cand.block_mi.useWedgeInterintra = 0;
+        cand.block_mi.compGroupIdx = (std::uint8_t)src.compGroupIdx;
+        cand.block_mi.compoundIdx = (std::uint8_t)src.compoundIdx;
+        cand.block_mi.skip = 0;
+        cand.block_mi.skipMode = 0;
+        cand.block_mi.useIntrabc = 0;
+        cand.pred_mv[0].as_int = (std::uint32_t)src.predMv[0];
+        cand.pred_mv[1].as_int = (std::uint32_t)src.predMv[1];
+        cand.skip_mode_allowed = false;
+        cand.drl_index = src.drlIndex;
+        InterCostCandBuf buf{};
+        buf.cand = &cand;
+        InterCompoundCandOutput& oc = out->cands[ci];
+        oc.compoundRate =
+            l16_rdo::getCompoundModeRate(&s.icPcs, &s.icCtx, &cand, (l16_rdo::BlockSize)in.bsize);
+        oc.fastCost =
+            l16_rdo::svtAomInterFastCost(&s.icCtx, &s.icPcs, &buf, in.fullLambda, src.lumaFastDist);
+        oc.fastLumaRate = buf.fast_luma_rate;
+        oc.fastChromaRate = buf.fast_chroma_rate;
+    }
 }
 
 }  // namespace pipeline

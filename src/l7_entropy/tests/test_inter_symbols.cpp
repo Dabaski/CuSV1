@@ -1649,3 +1649,281 @@ TEST_CASE("getCompGroupIdxContextEnc exhaustive vs oracle + clamp") {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P2-12a: the compound-mode writers + CDF defaults. Reference spans:
+//   entropy_coding.c:5277-5338 (the has_second_ref compound block of
+//   write_modes_b); CDF defaults cabac_context_model.c:393-422 (mechanical
+//   extracts, inter_compound_type_cdfs_default.inc /
+//   inter_wedge_idx_cdfs_default.inc).
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr int OH_CMP_AVG = 0;
+constexpr int OH_CMP_WEDGE = 2;
+constexpr int OH_CMP_DIFFWTD = 3;
+constexpr int OH_MASKED_COMPOUND_TYPES = 2;
+
+// get_wedge_params_bits (inter_prediction.c:2064-2066; wedge_params_lookup
+// bits column, inter_prediction.c:2001-2024): wedge is signalable at
+// 8x8..32x32 and the 8x32/32x8 rects only.
+const int kOracleWedgeBits[22] = {0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 0,
+                                  0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0};
+
+// Independent oracle transcription of the has_second_ref compound block
+// (entropy_coding.c:5277-5338). family: 0 comp_group_idx, 1 compound_index,
+// 2 compound_type, 3 wedge_idx, 4 wedge_sign bit, 5 diffwtd mask literal.
+struct CmpStep {
+    int family;
+    int ctx;  // row: comp-group/list ctx for 0/1, bsize for 2/3
+    int symbol;
+};
+
+int oracleCompoundMode(const entropy::InterMbD* xd, const entropy::InterMbMi* mbmi,
+                       entropy::BlockSize bsize, int enableMasked, int enableJnt,
+                       int cur, int bck, int fwd, int enableHint, int hintBits,
+                       CmpStep* steps) {
+    int n = 0;
+    if (mbmi->ref_frame[1] <= OH_INTRA) return 0;
+    const int compAllowed =
+        (entropy::blockSizeWide[bsize] >= 8 && entropy::blockSizeHigh[bsize] >= 8);
+    const int masked = compAllowed && enableMasked;
+    if (masked) {
+        int above_ctx = 0, left_ctx = 0;
+        if (xd->above_mi) {
+            if (xd->above_mi->ref_frame[1] > OH_INTRA) above_ctx = xd->above_mi->comp_group_idx;
+            else if (xd->above_mi->ref_frame[0] == OH_ALTREF) above_ctx = 3;
+        }
+        if (xd->left_mi) {
+            if (xd->left_mi->ref_frame[1] > OH_INTRA) left_ctx = xd->left_mi->comp_group_idx;
+            else if (xd->left_mi->ref_frame[0] == OH_ALTREF) left_ctx = 3;
+        }
+        const int ctx = above_ctx + left_ctx > 5 ? 5 : above_ctx + left_ctx;
+        steps[n++] = {0, ctx, mbmi->comp_group_idx};
+    }
+    if (mbmi->comp_group_idx == 0) {
+        if (enableJnt) {
+            const int f = enableHint ? oracleRelDist(enableHint, hintBits, fwd, cur) : 0;
+            const int b = enableHint ? oracleRelDist(enableHint, hintBits, cur, bck) : 0;
+            const int fa = f < 0 ? -f : f;
+            const int ba = b < 0 ? -b : b;
+            int above_ctx = 0, left_ctx = 0;
+            if (xd->above_mi) {
+                if (xd->above_mi->ref_frame[1] > OH_INTRA) above_ctx = xd->above_mi->compound_idx;
+                else if (xd->above_mi->ref_frame[0] == OH_ALTREF) above_ctx = 1;
+            }
+            if (xd->left_mi) {
+                if (xd->left_mi->ref_frame[1] > OH_INTRA) left_ctx = xd->left_mi->compound_idx;
+                else if (xd->left_mi->ref_frame[0] == OH_ALTREF) left_ctx = 1;
+            }
+            steps[n++] = {1, above_ctx + left_ctx + 3 * (fa == ba ? 1 : 0),
+                          mbmi->compound_idx};
+        }
+        return n;
+    }
+    const int wedgeUsed = compAllowed && kOracleWedgeBits[bsize] > 0;
+    if (wedgeUsed) {
+        steps[n++] = {2, (int)bsize, mbmi->interinter_type - OH_CMP_WEDGE};
+    }
+    if (mbmi->interinter_type == OH_CMP_WEDGE) {
+        steps[n++] = {3, (int)bsize, mbmi->wedge_index};
+        steps[n++] = {4, 0, mbmi->wedge_sign};
+    } else {
+        steps[n++] = {5, 0, mbmi->mask_type};
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("P2-12a: compound_type_cdf / wedge_idx_cdf default rows (cabac_context_model.c:393-422)") {
+    entropy::InterFc fc;
+    std::memset(&fc, 0, sizeof(fc));
+    entropy::initDefaultInterFrameContext(&fc);
+    // default_compound_type_cdf: 8x8 row 3 = 23431, 16x16 row 6 = 9770,
+    // 32x32 row 9 = 6172, 8x32 row 18 = 11820, 32x8 row 19 = 7701.
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_8X8][0], AOM_ICDF(23431));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_16X16][0], AOM_ICDF(9770));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_32X32][0], AOM_ICDF(6172));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_8X32][0], AOM_ICDF(11820));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_32X8][0], AOM_ICDF(7701));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_4X4][0], AOM_ICDF(16384));
+    CHECK_EQ(fc.compound_type_cdf[entropy::BLOCK_16X16][1], 0);
+    // default_wedge_idx_cdf: 16x16 row 6 starts 1684.., 32x32 row 9 starts
+    // 1727.., 8x32 row 18 starts 154.., 32x8 row 19 starts 1135..
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_8X8][0], AOM_ICDF(2438));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_16X16][0], AOM_ICDF(1684));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_32X32][0], AOM_ICDF(1727));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_32X32][14], AOM_ICDF(31012));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_8X32][0], AOM_ICDF(154));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_32X8][0], AOM_ICDF(1135));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_4X4][0], AOM_ICDF(2048));
+    CHECK_EQ(fc.wedge_idx_cdf[entropy::BLOCK_32X32][15], 0);
+}
+
+TEST_CASE("P2-12a: writeCompoundMode symbol walk vs oracle (group/type/wedge/sign/mask/index)") {
+    struct Case {
+        entropy::BlockSize bsize;
+        int enableMasked;
+        int enableJnt;
+        int group;
+        int compoundIdx;
+        int type;
+        int wedgeIdx;
+        int wedgeSign;
+        int maskType;
+        int aboveGroup;  // -1 none, else above neighbor state
+        int leftGroup;
+        int aboveIdx;
+        int leftIdx;
+        int cur, bck, fwd, enableHint, hintBits;
+    };
+    static const Case cases[] = {
+        // 32x32, masked on, jnt off: group 0 average (comp_group 0 only).
+        {entropy::BLOCK_32X32, 1, 0, 0, 1, OH_CMP_AVG, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0},
+        // 32x32, masked on, jnt off: group 1 wedge + wedge_idx + sign.
+        {entropy::BLOCK_32X32, 1, 0, 1, 1, OH_CMP_WEDGE, 7, 1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0},
+        // 32x32, masked on, jnt off: group 1 diffwtd + mask literal.
+        {entropy::BLOCK_32X32, 1, 0, 1, 1, OH_CMP_DIFFWTD, 0, 0, 1, 0, -1, 1, 0, 0, 0, 0, 0, 0},
+        // 8x8, masked on, jnt on: group 0 average with compound_index
+        // (order hints off -> ctx from compound_idx and fwd==bck offset).
+        {entropy::BLOCK_8X8, 1, 1, 0, 0, OH_CMP_AVG, 0, 0, 0, 2, 1, 0, 0, 10, 8, 12, 0, 0},
+        {entropy::BLOCK_8X8, 1, 1, 0, 1, OH_CMP_AVG, 0, 0, 0, -1, 1, 0, 0, 10, 8, 12, 1, 5},
+        // 16x16, masked on, jnt on: group 1 wedge.
+        {entropy::BLOCK_16X16, 1, 1, 1, 1, OH_CMP_WEDGE, 15, 0, 0, -1, -1, 0, 0, 4, 6, 8, 1, 5},
+        // masked off, jnt off: only the compound group-0 average path (no
+        // symbol at all; the assert-only arms).
+        {entropy::BLOCK_16X16, 0, 0, 0, 1, OH_CMP_AVG, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+        // masked off, jnt on: compound_index only (comp_group_idx not written).
+        {entropy::BLOCK_16X16, 0, 1, 0, 0, OH_CMP_AVG, 0, 0, 0, 1, 0, 0, 1, 20, 20, 24, 1, 7},
+        // 4x4: comp refs disallowed -> masked false even with enableMasked,
+        // no comp_group/type symbols; jnt off avg path is symbol-free.
+        {entropy::BLOCK_4X4, 1, 0, 0, 1, OH_CMP_AVG, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    };
+    for (const Case& c : cases) {
+        entropy::InterMbMi above{}, left{}, cur{};
+        cur.ref_frame[0] = OH_LAST;
+        cur.ref_frame[1] = OH_LAST2;
+        cur.comp_group_idx = c.group;
+        cur.compound_idx = c.compoundIdx;
+        cur.interinter_type = c.type;
+        cur.wedge_index = c.wedgeIdx;
+        cur.wedge_sign = c.wedgeSign;
+        cur.mask_type = c.maskType;
+        entropy::InterMbD xd{};
+        if (c.aboveGroup >= 0) {
+            above.ref_frame[0] = OH_LAST;
+            above.ref_frame[1] = OH_LAST2;
+            above.comp_group_idx = c.aboveGroup;
+            above.compound_idx = c.aboveIdx;
+            xd.above_mi = &above;
+            xd.up_available = 1;
+        }
+        if (c.leftGroup >= 0) {
+            left.ref_frame[0] = OH_LAST;
+            left.ref_frame[1] = OH_LAST2;
+            left.comp_group_idx = c.leftGroup;
+            left.compound_idx = c.leftIdx;
+            xd.left_mi = &left;
+            xd.left_available = 1;
+        }
+        entropy::InterFc fcW;
+        entropy::initDefaultInterFrameContext(&fcW);
+        entropy::InterFc fcR = fcW;
+        entropy::AomWriter w{};
+        unsigned char buf[128] = {0};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::writeCompoundMode(&w, &fcW, &xd, &cur, c.bsize, c.enableMasked, c.enableJnt,
+                                   c.cur, c.bck, c.fwd, c.enableHint, c.hintBits);
+        entropy::odEcStopEncode(&w);
+
+        CmpStep steps[8];
+        const int n = oracleCompoundMode(&xd, &cur, c.bsize, c.enableMasked, c.enableJnt, c.cur,
+                                         c.bck, c.fwd, c.enableHint, c.hintBits, steps);
+        entropy::AomReader r;
+        REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+        r.allow_update_cdf = 1;
+        for (int k = 0; k < n; ++k) {
+            const CmpStep& s = steps[k];
+            entropy::AomCdfProb* rowR = nullptr;
+            entropy::AomCdfProb* rowW = nullptr;
+            int nsym = 2;
+            switch (s.family) {
+                case 0:
+                    rowR = fcR.comp_group_idx_cdf[s.ctx];
+                    rowW = fcW.comp_group_idx_cdf[s.ctx];
+                    break;
+                case 1:
+                    rowR = fcR.compound_index_cdf[s.ctx];
+                    rowW = fcW.compound_index_cdf[s.ctx];
+                    break;
+                case 2:
+                    rowR = fcR.compound_type_cdf[s.ctx];
+                    rowW = fcW.compound_type_cdf[s.ctx];
+                    nsym = OH_MASKED_COMPOUND_TYPES;
+                    break;
+                case 3:
+                    rowR = fcR.wedge_idx_cdf[s.ctx];
+                    rowW = fcW.wedge_idx_cdf[s.ctx];
+                    nsym = 16;
+                    break;
+                default:
+                    break;
+            }
+            if (s.family <= 3) {
+                CHECK_EQ(entropy::odEcReadSymbol(&r, rowR, nsym), s.symbol);
+                REQUIRE(std::memcmp(rowW, rowR, sizeof(fcR.comp_group_idx_cdf[0])) == 0);
+            } else {
+                CHECK_EQ(entropy::odEcReadBit(&r), s.symbol & 1);
+            }
+        }
+    }
+}
+
+TEST_CASE("P2-12a: compound writers no-op without a second reference; wedge sign/mask bit widths") {
+    entropy::InterFc fc;
+    entropy::initDefaultInterFrameContext(&fc);
+    entropy::InterMbMi mbmi{};
+    mbmi.ref_frame[0] = OH_LAST;
+    mbmi.ref_frame[1] = OH_NONE;
+    entropy::InterMbD xd{};
+    entropy::AomWriter w{};
+    unsigned char buf[64] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+    entropy::writeCompoundMode(&w, &fc, &xd, &mbmi, entropy::BLOCK_32X32, 1, 0, 0, 0, 0, 0, 0);
+    entropy::odEcStopEncode(&w);
+    // A no-symbol writer baseline: the stream must be the flush tail only.
+    entropy::AomWriter wBase{};
+    unsigned char bufBase[64] = {0};
+    wBase.ec.buf = bufBase;
+    entropy::odEcEncReset(&wBase.ec);
+    wBase.allow_update_cdf = 1;
+    wBase.pos = 0;
+    entropy::odEcStopEncode(&wBase);
+    CHECK_EQ(w.pos, wBase.pos);
+    CHECK(std::memcmp(buf, bufBase, w.pos) == 0);
+
+    // wedge_sign is one literal bit (aom_write_bit); mask_type is
+    // MAX_DIFFWTD_MASK_BITS = 1 literal bit (aom_write_literal). A roundtrip
+    // of 8 alternating bits pins the single-bit granularity.
+    entropy::AomWriter wb{};
+    unsigned char bbuf[64] = {0};
+    wb.ec.buf = bbuf;
+    entropy::odEcEncReset(&wb.ec);
+    wb.allow_update_cdf = 1;
+    wb.pos = 0;
+    for (int i = 0; i < 8; ++i) {
+        if ((i & 1) == 0) entropy::writeWedgeSign(&wb, (i >> 1) & 1);
+        else entropy::writeDiffwtdMaskType(&wb, (i >> 1) & 1);
+    }
+    entropy::odEcStopEncode(&wb);
+    entropy::AomReader rb;
+    REQUIRE(entropy::odEcReaderInit(&rb, bbuf, wb.pos) == 0);
+    for (int i = 0; i < 8; ++i) CHECK_EQ(entropy::odEcReadBit(&rb), (i >> 1) & 1);
+}

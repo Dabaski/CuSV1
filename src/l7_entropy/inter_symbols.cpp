@@ -9,6 +9,7 @@
 
 #include "inter_symbols.h"
 
+#include <cassert>
 #include <cstdlib>
 #include <cstring>
 
@@ -27,6 +28,11 @@
 #define AOM_CDF9(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF8(__VA_ARGS__))
 #define AOM_CDF10(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF9(__VA_ARGS__))
 #define AOM_CDF11(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF10(__VA_ARGS__))
+#define AOM_CDF12(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF11(__VA_ARGS__))
+#define AOM_CDF13(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF12(__VA_ARGS__))
+#define AOM_CDF14(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF13(__VA_ARGS__))
+#define AOM_CDF15(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF14(__VA_ARGS__))
+#define AOM_CDF16(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF15(__VA_ARGS__))
 
 namespace entropy {
 
@@ -80,6 +86,13 @@ static const AomCdfProb compound_index_cdf_default[COMP_INDEX_CONTEXTS][CDF_SIZE
 static const AomCdfProb comp_group_idx_cdf_default[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)] = {
 #include "inter_comp_group_idx_cdfs_default.inc"
 };
+static const AomCdfProb
+    compound_type_cdf_default[BLOCK_SIZES_ALL][CDF_SIZE(MASKED_COMPOUND_TYPES)] = {
+#include "inter_compound_type_cdfs_default.inc"
+};
+static const AomCdfProb wedge_idx_cdf_default[BLOCK_SIZES_ALL][CDF_SIZE(16)] = {
+#include "inter_wedge_idx_cdfs_default.inc"
+};
 static const AomCdfProb skip_mode_cdfs_default[SKIP_MODE_CONTEXTS][CDF_SIZE(2)] = {
 #include "inter_skip_mode_cdfs_default.inc"
 };
@@ -120,6 +133,9 @@ void initDefaultInterFrameContext(InterFc* fc) {
                 sizeof(compound_index_cdf_default));
     std::memcpy(fc->comp_group_idx_cdf, comp_group_idx_cdf_default,
                 sizeof(comp_group_idx_cdf_default));
+    std::memcpy(fc->compound_type_cdf, compound_type_cdf_default,
+                sizeof(compound_type_cdf_default));
+    std::memcpy(fc->wedge_idx_cdf, wedge_idx_cdf_default, sizeof(wedge_idx_cdf_default));
     std::memcpy(fc->skip_mode_cdfs, skip_mode_cdfs_default, sizeof(skip_mode_cdfs_default));
     std::memcpy(fc->intra_inter_cdf, intra_inter_cdf_default, sizeof(intra_inter_cdf_default));
     std::memcpy(fc->switchable_interp_cdf, switchable_interp_cdf_default,
@@ -1030,6 +1046,106 @@ void writeRefFrames(AomWriter* w, InterFc* fc, const InterMbD* xd, const InterMb
                     odEcWriteSymbol(w, bit4, getPredCdfSingleRefP5(fc, xd), 2);
                 }
             }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P2-12a: the compound-mode writers (entropy_coding.c:5277-5338).
+// ---------------------------------------------------------------------------
+namespace {
+
+// get_wedge_params_bits (inter_prediction.c:2064-2066; wedge_params_lookup
+// bits column :2001-2024): wedge is signalable at 8x8..32x32 and the
+// 8x32/32x8 rects only.
+const std::int8_t kL7WedgeBits[BLOCK_SIZES_ALL] = {0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 0,
+                                                   0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0};
+
+// is_interinter_compound_used (inter_prediction.h:259-273) for the
+// COMPOUND_WEDGE / COMPOUND_DIFFWTD types the writers gate on.
+inline int isWedgeCompoundUsed(BlockSize bsize) {
+    return isCompRefAllowed(bsize) && kL7WedgeBits[bsize] > 0;
+}
+inline int isDiffwtdCompoundUsed(BlockSize bsize) { return isCompRefAllowed(bsize); }
+inline int isAnyMaskedCompoundUsed(BlockSize bsize) {
+    return isWedgeCompoundUsed(bsize) || isDiffwtdCompoundUsed(bsize);
+}
+
+}  // namespace
+
+// svt_aom_get_comp_group_idx_context_enc :80-:99 -> comp_group_idx_cdf[ctx].
+void writeCompGroupIdx(AomWriter* w, InterFc* fc, const InterMbD* xd, int compGroupIdx) {
+    const int ctx = getCompGroupIdxContextEnc(xd);
+    odEcWriteSymbol(w, compGroupIdx ? 1 : 0, fc->comp_group_idx_cdf[ctx], 2);
+}
+
+// svt_aom_get_comp_index_context_enc :52-:78 -> compound_index_cdf[ctx].
+void writeCompoundIndex(AomWriter* w, InterFc* fc, const InterMbD* xd, int compoundIdx,
+                        int curFrameIndex, int bckFrameIndex, int fwdFrameIndex,
+                        int enableOrderHint, int orderHintBits) {
+    const int ctx = getCompIndexContextEnc(xd, curFrameIndex, bckFrameIndex, fwdFrameIndex,
+                                           enableOrderHint, orderHintBits);
+    odEcWriteSymbol(w, compoundIdx ? 1 : 0, fc->compound_index_cdf[ctx], 2);
+}
+
+// compound_type_cdf[bsize]: symbol compound_type - COMPOUND_WEDGE over
+// MASKED_COMPOUND_TYPES (entropy_coding.c:5320-5323).
+void writeCompoundType(AomWriter* w, InterFc* fc, BlockSize bsize, int compoundType) {
+    odEcWriteSymbol(w, compoundType - COMPOUND_WEDGE, fc->compound_type_cdf[bsize],
+                    MASKED_COMPOUND_TYPES);
+}
+
+// wedge_idx_cdf[bsize]: 16 symbols (entropy_coding.c:5328-5330).
+void writeWedgeIdx(AomWriter* w, InterFc* fc, BlockSize bsize, int wedgeIdx) {
+    odEcWriteSymbol(w, wedgeIdx, fc->wedge_idx_cdf[bsize], 16);
+}
+
+// aom_write_bit (entropy_coding.c:5331).
+void writeWedgeSign(AomWriter* w, int wedgeSign) {
+    odEcWriteLiteralBit(w, wedgeSign & 1, 0);
+}
+
+// aom_write_literal(mask_type, MAX_DIFFWTD_MASK_BITS) (entropy_coding.c:5334).
+void writeDiffwtdMaskType(AomWriter* w, int maskType) {
+    odEcWriteLiteralBits(w, (unsigned)maskType & 1, MAX_DIFFWTD_MASK_BITS);
+}
+
+// The has_second_ref compound block of write_modes_b (entropy_coding.c:
+// 5277-5338). No-op for single-reference blocks (the reference guard).
+void writeCompoundMode(AomWriter* w, InterFc* fc, const InterMbD* xd, const InterMbMi* mbmi,
+                       BlockSize bsize, int enableMaskedCompound, int enableJntComp,
+                       int curFrameIndex, int bckFrameIndex, int fwdFrameIndex,
+                       int enableOrderHint, int orderHintBits) {
+    if (!hasSecondRef(mbmi)) return;
+    const int maskedCompoundUsed = isAnyMaskedCompoundUsed(bsize) && enableMaskedCompound;
+    if (maskedCompoundUsed) {
+        writeCompGroupIdx(w, fc, xd, mbmi->comp_group_idx);
+    } else {
+        assert(mbmi->comp_group_idx == 0);
+    }
+    if (mbmi->comp_group_idx == 0) {
+        // The reference: assert(IMPLIES(compound_idx, type == COMPOUND_AVERAGE)).
+        assert(!mbmi->compound_idx || mbmi->interinter_type == COMPOUND_AVERAGE);
+        if (enableJntComp) {
+            writeCompoundIndex(w, fc, xd, mbmi->compound_idx, curFrameIndex, bckFrameIndex,
+                               fwdFrameIndex, enableOrderHint, orderHintBits);
+        } else {
+            assert(mbmi->compound_idx == 1);
+        }
+    } else {
+        assert(maskedCompoundUsed);
+        assert(mbmi->interinter_type == COMPOUND_WEDGE ||
+               mbmi->interinter_type == COMPOUND_DIFFWTD);
+        if (isWedgeCompoundUsed(bsize)) {
+            writeCompoundType(w, fc, bsize, mbmi->interinter_type);
+        }
+        if (mbmi->interinter_type == COMPOUND_WEDGE) {
+            assert(isWedgeCompoundUsed(bsize));
+            writeWedgeIdx(w, fc, bsize, mbmi->wedge_index);
+            writeWedgeSign(w, mbmi->wedge_sign);
+        } else {
+            assert(mbmi->interinter_type == COMPOUND_DIFFWTD);
+            writeDiffwtdMaskType(w, mbmi->mask_type);
         }
     }
 }

@@ -175,4 +175,75 @@ struct InterGridTraceContext {
 void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& ctx,
                        InterDecisionTrace* out);
 
+// ---------------------------------------------------------------------------
+// P2-12a: the multi-reference + compound G2 replay (expected_rdo Section 15).
+// The artifact-C inter2 cell: ref list {LAST, BWDREF, LAST+BWDREF}, reference
+// mode SELECT, masked compound on, jnt comp off, order hints off.
+// ---------------------------------------------------------------------------
+// One echoed neighbour state (above or left mbmi) of the row.
+struct InterP212Neighbor {
+    int avail;   // up_available / left_available
+    int second;  // has_second_ref
+    int group;   // comp_group_idx
+    int idx;     // compound_idx
+    int rf0;     // ref_frame[0]
+};
+
+// Row `refs`: estimate_ref_frame_type_bits for the three ref types and
+// estimate_ref_frames_num_bits over the 3-entry list, from the echoed
+// neighbour state + neighbour ref counts.
+struct InterRefsTraceInput {
+    InterP212Neighbor above;
+    InterP212Neighbor left;
+    std::uint8_t neighborsRefCounts[8];
+};
+struct InterRefsTraceOutput {
+    std::uint64_t frameTypeBits[3];  // LAST, BWDREF, LAST+BWDREF
+    std::uint64_t framesNumBits[3];  // estimate_ref_frames_num_bits slots
+    std::int32_t compRefType;        // av1_ref_frame_type({LAST,BWDREF}) = 8
+};
+void runInterRefsTrace(const InterRefsTraceInput& in, InterRefsTraceOutput* out);
+
+// Row `cmp`: the artifact-C candidate fast-cost/compound-rate matrix.
+constexpr std::uint32_t kInterCompoundMaxCands = 16;
+struct InterCompoundCandInput {
+    std::int32_t mode;
+    std::int32_t refFrame[2];
+    std::int32_t mv[2];       // packed Mv as_int
+    std::int32_t predMv[2];   // packed pred_mv as_int
+    std::uint8_t drlIndex;
+    std::int32_t compGroupIdx;
+    std::int32_t compoundIdx;
+    std::int32_t compoundType;
+    std::int32_t wedgeIdx;
+    std::int32_t wedgeSign;
+    std::int32_t maskType;
+    std::uint64_t lumaFastDist;
+};
+struct InterCompoundTraceInput {
+    std::uint32_t fullLambda;
+    InterP212Neighbor above;
+    InterP212Neighbor left;
+    std::uint8_t neighborsRefCounts[8];
+    std::int32_t enableMaskedCompound;
+    std::int32_t enableJntComp;
+    std::int32_t bsize;  // l16_rdo::BlockSize (BLOCK_32X32 = 9, BLOCK_8X8 = 3)
+    std::int16_t modeCtx[3];        // LAST, BWDREF, LAST+BWDREF
+    std::uint8_t refMvCount[3];
+    std::int32_t refMvWeight[3][4];
+    std::uint32_t numCands;
+    InterCompoundCandInput cands[kInterCompoundMaxCands];
+};
+struct InterCompoundCandOutput {
+    std::uint64_t fastCost;
+    std::uint64_t fastLumaRate;
+    std::uint64_t fastChromaRate;
+    std::uint32_t compoundRate;
+};
+struct InterCompoundTraceOutput {
+    std::uint32_t numCands;
+    InterCompoundCandOutput cands[kInterCompoundMaxCands];
+};
+void runInterCompoundTrace(const InterCompoundTraceInput& in, InterCompoundTraceOutput* out);
+
 }  // namespace pipeline

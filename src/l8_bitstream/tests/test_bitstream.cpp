@@ -1128,3 +1128,208 @@ TEST_CASE("inter 2x2 grid: two-frame TU + artifact three-way identity") {
     for (std::uint32_t i = 0; i < sizeof(inter2x2_tile); ++i)
         CHECK((unsigned)wantTile[i] == (unsigned)inter2x2_tile[i]);
 }
+
+// ---------------------------------------------------------------------------
+// P2-12a: the artifact-C stream headers - the multi-frame SPS with
+// enable_masked_compound = 1, the multi-reference/compound inter header v5
+// (refresh_frame_flags, ref_frame_idx[7], reference_mode / use_hybrid_pred,
+// allow_high_precision_mv), and the 3-frame TU assembler.
+// ---------------------------------------------------------------------------
+namespace {
+
+// MSB-first bit read at 0-based bit index (the AomWriteBitBuffer order).
+int bitAt(const unsigned char* buf, int bit) {
+    return (buf[bit >> 3] >> (7 - (bit & 7))) & 1;
+}
+
+int bitsAt(const unsigned char* buf, int bit, int n) {
+    int v = 0;
+    for (int i = 0; i < n; ++i) v = (v << 1) | bitAt(buf, bit + i);
+    return v;
+}
+
+// The reference inter frame header prefix for the pinned config
+// (write_uncompressed_header_obu :3294-3610): show_existing(1),
+// frame_type(2), show_frame(1), error_resilient(1), disable_cdf_update(1),
+// allow_screen_content_tools(1), frame_size_override_flag(1),
+// primary_ref_frame(3), then refresh_frame_flags(8) at bit 11 and
+// ref_frame_idx[LAST..ALTREF](7 x 3) at bit 19.
+constexpr int kRefreshMaskBit = 11;
+constexpr int kRefDpbBit = 19;
+
+bitstream::InterFrameHeaderParams artifactCInter1Params() {
+    bitstream::InterFrameHeaderParams p{};
+    p.refreshFrameMask = 0x02;  // store inter1 in slot 1
+    for (int i = 0; i < 7; ++i) p.refDpbIndex[i] = 0;  // all refs -> slot 0 (key)
+    p.referenceMode = 2;        // REFERENCE_MODE_SELECT
+    p.allowHighPrecisionMv = 1;
+    return p;
+}
+
+bitstream::InterFrameHeaderParams artifactCInter2Params() {
+    bitstream::InterFrameHeaderParams p{};
+    p.refreshFrameMask = 0x04;  // store inter2 in slot 2
+    p.refDpbIndex[0] = 1;       // LAST -> slot 1 (inter1)
+    p.refDpbIndex[1] = 0;       // LAST2 -> slot 0 (key)
+    for (int i = 2; i < 7; ++i) p.refDpbIndex[i] = 0;
+    p.referenceMode = 2;        // REFERENCE_MODE_SELECT
+    p.allowHighPrecisionMv = 1;
+    return p;
+}
+
+}  // namespace
+
+TEST_CASE("P2-12a: inter header v5 == v4 for the v4 params; field bits parse at the spec offsets") {
+    // v5 with the v4 params (refresh mask 0x01, all refs slot 0, single
+    // reference, allow_high_precision_mv) is byte-identical to the pinned
+    // v4 header: the v5 fields are additive over the same 88-bit walk.
+    unsigned char v4[16] = {0}, v5[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV4(v4) == 11);
+    bitstream::InterFrameHeaderParams p{};
+    p.refreshFrameMask = 0x01;
+    p.referenceMode = 0;  // SINGLE_REFERENCE
+    p.allowHighPrecisionMv = 1;
+    memset(v5, 0xAA, sizeof(v5));
+    REQUIRE(bitstream::writeInterFrameHeaderV5(v5, p) == 11);
+    for (int i = 0; i < 11; ++i) CHECK(v5[i] == v4[i]);
+    // the v4 pin: the v3 forced pin (30 e0 20 00 00 03 ..) with the
+    // allow_high_precision_mv bit (bit 41 = 0x40 of byte 5) set.
+    static const unsigned char pin[11] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x43,
+                                          0x64, 0x00, 0x00, 0x00, 0x80};
+    for (int i = 0; i < 11; ++i) CHECK(v5[i] == pin[i]);
+    // P2-12a: the v4 header's allow_high_precision_mv bit flips exactly bit
+    // 41 against the v3 pin.
+    unsigned char v3[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV3(v3) == 11);
+    CHECK(bitAt(v3, 41) == 0);
+    CHECK(bitAt(v5, 41) == 1);
+
+    // artifact C inter1 params: mask 0x02 at bit 11, refs 0 at bit 19.
+    const bitstream::InterFrameHeaderParams h1 = artifactCInter1Params();
+    unsigned char b1[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV5(b1, h1) == 11);
+    CHECK(bitsAt(b1, kRefreshMaskBit, 8) == 0x02);
+    for (int r = 0; r < 7; ++r) CHECK(bitsAt(b1, kRefDpbBit + r * 3, 3) == 0);
+
+    // artifact C inter2 params: mask 0x04, LAST=1, LAST2=0, rest 0.
+    const bitstream::InterFrameHeaderParams h2 = artifactCInter2Params();
+    unsigned char b2[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV5(b2, h2) == 11);
+    CHECK(bitsAt(b2, kRefreshMaskBit, 8) == 0x04);
+    CHECK(bitsAt(b2, kRefDpbBit + 0, 3) == 1);
+    CHECK(bitsAt(b2, kRefDpbBit + 3, 3) == 0);
+    for (int r = 2; r < 7; ++r) CHECK(bitsAt(b2, kRefDpbBit + r * 3, 3) == 0);
+
+    // reference_mode: only the use_hybrid_pred bit (:3610-3614) is written;
+    // SELECT sets it, SINGLE and COMPOUND_REFERENCE both clear it.
+    bitstream::InterFrameHeaderParams hSel = h2, hCmp = h2, hSng = h2;
+    hSel.referenceMode = 2;  // REFERENCE_MODE_SELECT
+    hCmp.referenceMode = 1;  // COMPOUND_REFERENCE
+    hSng.referenceMode = 0;  // SINGLE_REFERENCE
+    unsigned char bSel[16] = {0}, bCmp[16] = {0}, bSng[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV5(bSel, hSel) == 11);
+    REQUIRE(bitstream::writeInterFrameHeaderV5(bCmp, hCmp) == 11);
+    REQUIRE(bitstream::writeInterFrameHeaderV5(bSng, hSng) == 11);
+    for (int i = 0; i < 11; ++i) CHECK(bCmp[i] == bSng[i]);
+    int diffBits = 0, refModeBit = -1;
+    for (int i = 0; i < 88; ++i) {
+        if (bitAt(bSel, i) != bitAt(bSng, i)) {
+            ++diffBits;
+            refModeBit = i;
+        }
+    }
+    CHECK(diffBits == 1);
+    CHECK(refModeBit > kRefDpbBit + 7 * 3);
+}
+
+TEST_CASE("P2-12a: SPS with enable_masked_compound = 1 is the multi SPS plus one bit") {
+    unsigned char base[32] = {0}, masked[32] = {0};
+    const std::uint32_t nBase = bitstream::writeSequenceHeaderObuV3(base, 64, 0, 0);
+    const std::uint32_t nMasked = bitstream::writeSequenceHeaderObuV3(masked, 64, 0, 1);
+    REQUIRE(nBase == 9);
+    REQUIRE(nMasked == 9);
+    // the committed multi SPS payload (sps_obu_v3_multi gate line).
+    static const unsigned char multiPayload[9] = {0x00, 0x00, 0x00, 0x02, 0xaf,
+                                                  0xff, 0x98, 0x30, 0x21};
+    for (int i = 0; i < 9; ++i) CHECK(base[i] == multiPayload[i]);
+    // enable_masked_compound is payload bit 54 (byte 6, mask 0x02).
+    CHECK(bitAt(base, 54) == 0);
+    CHECK(bitAt(masked, 54) == 1);
+    for (int b = 0; b < 72; ++b) {
+        if (b != 54) CHECK(bitAt(base, b) == bitAt(masked, b));
+    }
+    CHECK(masked[6] == 0x9a);
+}
+
+TEST_CASE("P2-12a: 3-frame TU v5 assembly: TD + SPS(masked) + key + TD + inter1 + TD + inter2") {
+    // deterministic distinct tile payloads (not real walks; the assembler is
+    // a pure packer).
+    unsigned char keyTile[40], i1Tile[53], i2Tile[71];
+    for (int i = 0; i < 40; ++i) keyTile[i] = (unsigned char)(0x10 + i);
+    for (int i = 0; i < 53; ++i) i1Tile[i] = (unsigned char)(0x80 + i);
+    for (int i = 0; i < 71; ++i) i2Tile[i] = (unsigned char)(0xC0 + i);
+
+    unsigned char tu[512];
+    memset(tu, 0xEE, sizeof(tu));
+    bitstream::InterFrameHeaderParams h1 = artifactCInter1Params();
+    bitstream::InterFrameHeaderParams h2 = artifactCInter2Params();
+    const std::uint32_t tuSize = bitstream::assembleThreeFrameTUv5(
+        tu, keyTile, 40, i1Tile, 53, h1, i2Tile, 71, h2, 64);
+    REQUIRE(tuSize > 0);
+
+    // expected segment sizes: TD(2) + SPS(11) + key OBU + TD(2) + i1 OBU +
+    // TD(2) + i2 OBU; the OBU frame header is 1 + uleb + 11 + tile.
+    const std::uint32_t keyObu = 1 + (std::uint32_t)bitstream::ulebSizeInBytes(6 + 40) + 6 + 40;
+    const std::uint32_t i1Obu = 1 + (std::uint32_t)bitstream::ulebSizeInBytes(11 + 53) + 11 + 53;
+    const std::uint32_t i2Obu = 1 + (std::uint32_t)bitstream::ulebSizeInBytes(11 + 71) + 11 + 71;
+    CHECK(tuSize == 2 + 11 + keyObu + 2 + i1Obu + 2 + i2Obu);
+
+    std::uint32_t off = 0;
+    CHECK(tu[off] == 0x12);
+    CHECK(tu[off + 1] == 0x00);
+    off += 2;
+    // SPS with masked compound: payload 9 bytes, byte 6 = 0x9a.
+    CHECK(tu[off] == 0x0a);
+    CHECK(tu[off + 1] == 0x09);
+    CHECK(tu[off + 2 + 6] == 0x9a);
+    off += 11;
+    // key OBU: 0x32, uleb, 42-bit keyframe header, tile.
+    CHECK(tu[off] == 0x32);
+    {
+        const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(6 + 40);
+        static const unsigned char kfh[6] = {0x10, 0xd9, 0x00, 0x00, 0x00, 0x40};
+        for (int i = 0; i < 6; ++i) CHECK(tu[off + 1 + uleb + i] == kfh[i]);
+        for (int i = 0; i < 40; ++i) CHECK(tu[off + 1 + uleb + 6 + i] == keyTile[i]);
+        off += keyObu;
+    }
+    // inter1 OBU: TD + 0x32 + uleb + v5 header + tile.
+    CHECK(tu[off] == 0x12);
+    CHECK(tu[off + 1] == 0x00);
+    off += 2;
+    {
+        unsigned char wantHdr[16] = {0};
+        REQUIRE(bitstream::writeInterFrameHeaderV5(wantHdr, h1) == 11);
+        CHECK(tu[off] == 0x32);
+        const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(11 + 53);
+        for (int i = 0; i < 11; ++i) CHECK(tu[off + 1 + uleb + i] == wantHdr[i]);
+        CHECK(bitsAt(tu + off + 1 + uleb, kRefreshMaskBit, 8) == 0x02);
+        for (int i = 0; i < 53; ++i) CHECK(tu[off + 1 + uleb + 11 + i] == i1Tile[i]);
+        off += i1Obu;
+    }
+    // inter2 OBU: TD + 0x32 + uleb + v5 header + tile.
+    CHECK(tu[off] == 0x12);
+    CHECK(tu[off + 1] == 0x00);
+    off += 2;
+    {
+        unsigned char wantHdr[16] = {0};
+        REQUIRE(bitstream::writeInterFrameHeaderV5(wantHdr, h2) == 11);
+        CHECK(tu[off] == 0x32);
+        const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(11 + 71);
+        for (int i = 0; i < 11; ++i) CHECK(tu[off + 1 + uleb + i] == wantHdr[i]);
+        CHECK(bitsAt(tu + off + 1 + uleb, kRefreshMaskBit, 8) == 0x04);
+        CHECK(bitsAt(tu + off + 1 + uleb, kRefDpbBit, 3) == 1);
+        for (int i = 0; i < 71; ++i) CHECK(tu[off + 1 + uleb + 11 + i] == i2Tile[i]);
+        off += i2Obu;
+    }
+    CHECK(off == tuSize);
+}

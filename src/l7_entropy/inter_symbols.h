@@ -63,6 +63,13 @@ enum InterpFilter {
 #define SKIP_MODE_CONTEXTS 3                   // definitions.h:1315
 #define COMP_INDEX_CONTEXTS 6                  // definitions.h:1316
 #define COMP_GROUP_IDX_CONTEXTS 6              // definitions.h:1317
+// definitions.h:1238-1245 (COMPOUND_TYPE) + :1273 (MAX_DIFFWTD_MASK_BITS).
+constexpr int COMPOUND_AVERAGE = 0;
+constexpr int COMPOUND_DISTWTD = 1;
+constexpr int COMPOUND_WEDGE = 2;
+constexpr int COMPOUND_DIFFWTD = 3;
+constexpr int MASKED_COMPOUND_TYPES = 2;
+constexpr int MAX_DIFFWTD_MASK_BITS = 1;
 #define NEWMV_MODE_CONTEXTS 6                  // definitions.h:1319
 #define GLOBALMV_MODE_CONTEXTS 2               // definitions.h:1320
 #define REFMV_MODE_CONTEXTS 6                  // definitions.h:1321
@@ -216,6 +223,12 @@ struct InterMbMi {
     int comp_group_idx;              // block_mi.comp_group_idx
     int skip_mode;                   // block_mi.skip_mode
     int skip;                        // block_mi.skip
+    // P2-12a: block_mi.interinter_comp (definitions.h:1277-1293) - the
+    // compound group-1 type + wedge/diffwtd payload the writers emit.
+    int interinter_type;             // interinter_comp.type (CompoundType)
+    int wedge_index;                 // interinter_comp.wedge_index
+    int wedge_sign;                  // interinter_comp.wedge_sign
+    int mask_type;                   // interinter_comp.mask_type
 };
 
 // InterFc - the FRAME_CONTEXT inter surface (cabac_context_model.h:278-:326
@@ -239,6 +252,8 @@ struct InterFc {
     AomCdfProb comp_bwdref_cdf[REF_CONTEXTS][BWD_REFS - 1][CDF_SIZE(2)];
     AomCdfProb compound_index_cdf[COMP_INDEX_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb comp_group_idx_cdf[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb compound_type_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MASKED_COMPOUND_TYPES)];
+    AomCdfProb wedge_idx_cdf[BLOCK_SIZES_ALL][CDF_SIZE(16)];
     AomCdfProb skip_mode_cdfs[SKIP_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb switchable_interp_cdf[SWITCHABLE_FILTER_CONTEXTS][CDF_SIZE(SWITCHABLE_FILTERS)];
@@ -425,6 +440,32 @@ void collectNeighborsRefCounts(InterMbD* xd);
 // frm_hdr->reference_mode; the mbmi's bsize is carried.
 void writeRefFrames(AomWriter* w, InterFc* fc, const InterMbD* xd, const InterMbMi* mbmi,
                     BlockSize bsize, int reference_mode);
+
+// == P2-12a: the compound-mode writers (entropy_coding.c:5277-5338) ==
+// The has_second_ref compound block between write_motion_mode and
+// write_mb_interp_filter (write_modes_b):
+//   [comp_group_idx (2) at getCompGroupIdxContextEnc(xd)] when
+//       is_any_masked_compound_used(bsize) && enable_masked_compound
+//   group 0: [compound_idx (2) at getCompIndexContextEnc(...)] when
+//       enable_jnt_comp; else the reference asserts compound_idx == 1
+//   group 1: [compound_type - COMPOUND_WEDGE (2) at compound_type_cdf[bsize]]
+//       when is_interinter_compound_used(COMPOUND_WEDGE, bsize), then
+//       [wedge_idx (16) at wedge_idx_cdf[bsize] + wedge_sign bit] or
+//       [mask_type literal, MAX_DIFFWTD_MASK_BITS = 1 bit].
+// The single-symbol helpers are exposed for the emission code and the
+// readback tests; writeCompoundMode is the reference-ordered aggregate.
+void writeCompGroupIdx(AomWriter* w, InterFc* fc, const InterMbD* xd, int compGroupIdx);
+void writeCompoundIndex(AomWriter* w, InterFc* fc, const InterMbD* xd, int compoundIdx,
+                        int curFrameIndex, int bckFrameIndex, int fwdFrameIndex,
+                        int enableOrderHint, int orderHintBits);
+void writeCompoundType(AomWriter* w, InterFc* fc, BlockSize bsize, int compoundType);
+void writeWedgeIdx(AomWriter* w, InterFc* fc, BlockSize bsize, int wedgeIdx);
+void writeWedgeSign(AomWriter* w, int wedgeSign);
+void writeDiffwtdMaskType(AomWriter* w, int maskType);
+void writeCompoundMode(AomWriter* w, InterFc* fc, const InterMbD* xd, const InterMbMi* mbmi,
+                       BlockSize bsize, int enableMaskedCompound, int enableJntComp,
+                       int curFrameIndex, int bckFrameIndex, int fwdFrameIndex,
+                       int enableOrderHint, int orderHintBits);
 
 // initDefaultInterFrameContext - the inter surface's COPY_CDF extract of
 // svt_aom_init_mode_probs (cabac_context_model.c:734-:788): fills the

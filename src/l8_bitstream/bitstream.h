@@ -170,7 +170,11 @@ std::uint32_t assembleStructuralKeyframeTUv2(std::uint8_t* dst, const std::uint8
 // still_picture (:3708): 1 (default) = the single-frame keyframe v3 SPS
 // pinned by CS3/CS5 (bytes unchanged); 0 = the M1-a4a multi-frame SPS
 // (sps_obu_v3_multi, one bit apart at payload byte 0 bit 3).
-std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture = 1);
+// P2-12a: enableMaskedCompound (default 0) sets the SPS
+// enable_masked_compound bit (:2802) for the artifact-C multi-reference /
+// compound stream; the default keeps the committed v3 SPS bytes unchanged.
+std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture = 1,
+                                       int enableMaskedCompound = 0);
 
 // CS3: the 42-bit frame header v3 - the 40-bit v2 walk + the U/V delta_q
 // writes (:2385-2386) unconditional per the vendored encode_quantization
@@ -225,5 +229,41 @@ std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst);
 std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_tile_data,
                                    std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
                                    std::uint32_t inter_tile_size, int maxDim);
+
+// ---------------------------------------------------------------------------
+// P2-12a: artifact C's multi-reference / compound headers (3-frame stream).
+// ---------------------------------------------------------------------------
+// The 88-bit inter frame header v5: the v4 walk with the per-frame fields
+// threaded from the caller (entropy_coding.c :3548-:3614):
+//   refreshFrameMask    -> refresh_frame_flags (:3550-:3552)
+//   refDpbIndex[0..6]   -> ref_frame_idx[LAST..ALTREF] (:3605-:3608)
+//   referenceMode       -> frm_hdr.reference_mode; the use_hybrid_pred bit
+//                          (:3610-:3614) is 1 iff REFERENCE_MODE_SELECT
+//   allowHighPrecisionMv-> allow_high_precision_mv (:3600)
+// The v4 params (mask 0x01, all refs slot 0, SINGLE_REFERENCE, hp 1) are
+// byte-identical to writeInterFrameHeaderV4; the v3 filter config, primary
+// ref NONE, refresh_frame_context DISABLED, EIGHTTAP_REGULAR and the SPS
+// bits of the frame header are unchanged.
+struct InterFrameHeaderParams {
+    std::uint8_t refreshFrameMask;  // refresh_frame_flags
+    std::uint8_t refDpbIndex[7];    // [0]=LAST .. [6]=ALTREF
+    int referenceMode;              // 0 SINGLE_REFERENCE, 2 REFERENCE_MODE_SELECT
+    std::uint8_t allowHighPrecisionMv;
+};
+std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p);
+
+// The 3-frame temporal unit (artifact C): TD + SPS(multi,
+// enable_masked_compound = 1) + OBU_FRAME(key, v3 42-bit header) + TD +
+// OBU_FRAME(inter1, v5 header h1) + TD + OBU_FRAME(inter2, v5 header h2).
+// maxDim parameterizes the SPS max frame dims. Returns the total TU length
+// in bytes.
+std::uint32_t assembleThreeFrameTUv5(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                     std::uint32_t key_tile_size,
+                                     const std::uint8_t* inter1_tile_data,
+                                     std::uint32_t inter1_tile_size,
+                                     const InterFrameHeaderParams& inter1_hdr,
+                                     const std::uint8_t* inter2_tile_data,
+                                     std::uint32_t inter2_tile_size,
+                                     const InterFrameHeaderParams& inter2_hdr, int maxDim);
 
 }  // namespace bitstream

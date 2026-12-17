@@ -77,6 +77,13 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     copyFamily(syn.comp_ref_cdf, ifc.comp_ref_cdf);
     copyFamily(syn.comp_bwdref_cdf, ifc.comp_bwdref_cdf);
     copyFamily(syn.inter_compound_mode_cdf, ifc.inter_compound_mode_cdf);
+    // P2-12a: the compound-mode rate path reads compound_type_cdf /
+    // wedge_idx_cdf (get_compound_mode_rate); l7 now carries the real
+    // defaults (inter_compound_type_cdfs_default.inc /
+    // inter_wedge_idx_cdfs_default.inc), so the uniform-row placeholder for
+    // these two families is replaced by the default extract.
+    copyFamily(syn.compound_type_cdf, ifc.compound_type_cdf);
+    copyFamily(syn.wedge_idx_cdf, ifc.wedge_idx_cdf);
     copyFamily(syn.motion_mode_cdf, ifc.motion_mode_cdf);
     copyFamily(syn.obmc_cdf, ifc.obmc_cdf);
     copyFamily(syn.compound_index_cdf, ifc.compound_index_cdf);
@@ -91,8 +98,9 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     l16_rdo::NmvContext ndvc;
     std::memcpy(&ndvc, &ifc.nmvc, sizeof(ndvc));
 
-    // --- families the l7 split does not carry: uniform rows (unused by the
-    // single-ref non-II fast cost; named deviation, see header).
+    // --- families the l7 split does not carry: uniform rows (P2-15's
+    // inter-intra / II families; unused by the single-ref and compound-avg /
+    // masked fast cost paths; named deviation, see header).
     for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
         fillUniformRow(syn.y_mode_cdf[i], 13 /* INTRA_MODES */);
     }
@@ -113,8 +121,6 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     fillUniformRow(syn.sgrproj_restore_cdf, 2);
     fillUniformRow(syn.intrabc_cdf, 2);
     for (int i = 0; i < 22 /* BLOCK_SIZES_ALL */; ++i) {
-        fillUniformRow(syn.compound_type_cdf[i], 2 /* MASKED_COMPOUND_TYPES */);
-        fillUniformRow(syn.wedge_idx_cdf[i], 16);
         fillUniformRow(syn.wedge_interintra_cdf[i], 2);
     }
     for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
