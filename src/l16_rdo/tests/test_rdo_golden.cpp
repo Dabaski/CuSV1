@@ -26,6 +26,9 @@
 #include <vector>
 #include "rate_est.h"
 #include "mode_config.h"
+#include "inter_ctx.h"
+
+using namespace l16_rdo;
 
 namespace {
 
@@ -1245,4 +1248,189 @@ TEST_CASE("golden crd: set_cand_reduction_ctrls writes the compiled SVT C field 
         CHECK((int)out.reduceUnipredCandidates == (int)std::strtol(t[28].c_str(), nullptr, 10));
     }
     CHECK_FALSE(g.has("crd"));
+}
+
+// ===========================================================================
+// Section 10 (P2-7a): the inter-reference pred-context family
+// (entropy_coding.c :52-99, :1522-1573, :1701-2100)
+// ===========================================================================
+// Identical fixture to tools/golden_gen/main_rdo.c Section 10: the 18
+// neighbor states (the block_mi field set the context family reads) and the
+// 12 order-hint drives for the compound-index context. The expected values
+// come from the compiled-SVT extract; a transcription error in the state
+// table changes the port's inputs and fails the compare loudly.
+namespace {
+struct IcNeighborT {
+    int present;
+    int mode;
+    int rf0, rf1;
+    std::uint32_t filters;
+    int compGroupIdx;
+    int compoundIdx;
+};
+#define ICF_T(y, x) ((std::uint32_t)(y) | ((std::uint32_t)(x) << 16))
+const IcNeighborT kIcStatesT[18] = {
+    {0, 0, 0, -1, 0, 0, 0},
+    {1, DC_PRED, INTRA_FRAME, -1, ICF_T(0, 0), 0, 0},
+    {1, NEARESTMV, 1, -1, ICF_T(0, 2), 0, 0},
+    {1, NEARMV, 2, -1, ICF_T(1, 2), 0, 0},
+    {1, GLOBALMV, 3, -1, ICF_T(2, 0), 0, 0},
+    {1, NEWMV, 4, -1, ICF_T(3, 3), 0, 0},
+    {1, NEARESTMV, 5, -1, ICF_T(0, 1), 0, 0},
+    {1, NEARMV, 6, -1, ICF_T(2, 2), 0, 0},
+    {1, NEWMV, 7, -1, ICF_T(0, 2), 0, 0},
+    {1, NEAREST_NEARESTMV, 1, 2, ICF_T(1, 0), 0, 0},
+    {1, NEAR_NEARMV, 2, 3, ICF_T(1, 0), 0, 1},
+    {1, NEAREST_NEWMV, 3, 4, ICF_T(2, 1), 1, 0},
+    {1, NEW_NEARESTMV, 1, 5, ICF_T(2, 1), 1, 1},
+    {1, NEAR_NEWMV, 2, 6, ICF_T(1, 1), 0, 0},
+    {1, NEW_NEARMV, 4, 7, ICF_T(3, 0), 1, 1},
+    {1, GLOBAL_GLOBALMV, 5, 7, ICF_T(2, 1), 0, 1},
+    {1, NEW_NEWMV, 6, 7, ICF_T(1, 2), 1, 0},
+    {1, NEAREST_NEARESTMV, 3, 7, ICF_T(3, 2), 0, 1},
+};
+struct IcFx {
+    l16_rdo::InterBlockMi above;
+    l16_rdo::InterBlockMi left;
+    l16_rdo::InterBlockMi cur;
+    const l16_rdo::InterBlockMi* ptrs[3];
+    l16_rdo::InterCtxXd xd;
+};
+void icSetMi(l16_rdo::InterBlockMi* mi, const IcNeighborT* s) {
+    using namespace l16_rdo;
+    std::memset(mi, 0, sizeof(*mi));
+    mi->mode = (PredictionMode)s->mode;
+    mi->refFrame[0] = (MvReferenceFrame)s->rf0;
+    mi->refFrame[1] = (MvReferenceFrame)s->rf1;
+    mi->interpFilters = s->filters;
+    mi->compGroupIdx = (std::uint8_t)s->compGroupIdx;
+    mi->compoundIdx = (std::uint8_t)s->compoundIdx;
+}
+void icBuild(IcFx& f, int aboveIdx, int leftIdx) {
+    using namespace l16_rdo;
+    std::memset(&f, 0, sizeof(f));
+    if (aboveIdx >= 0) icSetMi(&f.above, &kIcStatesT[aboveIdx]);
+    if (leftIdx >= 0) icSetMi(&f.left, &kIcStatesT[leftIdx]);
+    f.ptrs[0] = &f.above;
+    f.ptrs[1] = &f.left;
+    f.ptrs[2] = &f.cur;
+    f.xd.mi = &f.ptrs[2];
+    f.xd.miStride = 2;
+    f.xd.upAvailable = aboveIdx >= 0 ? 1 : 0;
+    f.xd.leftAvailable = leftIdx >= 0 ? 1 : 0;
+    f.xd.above_mbmi = aboveIdx >= 0 ? &f.above : nullptr;
+    f.xd.left_mbmi = leftIdx >= 0 ? &f.left : nullptr;
+}
+}  // namespace
+
+TEST_CASE("golden ic_ctx: inter pred-context family matches compiled SVT C over the neighbor-state matrix") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    int c;
+    for (c = 0; c < 361; ++c) {
+        int above = -1, left = -1;
+        if (c >= 1 && c <= 18) above = c - 1;
+        else if (c >= 19 && c <= 36) left = c - 19;
+        else if (c >= 37) {
+            const int k = c - 37;
+            above = k / 18;
+            left = k % 18;
+        }
+        IcFx f;
+        icBuild(f, above, left);
+        collectNeighborsRefCounts(&f.xd);
+        auto t = g.next("ic_ctx");
+        REQUIRE(t.size() == 31);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == c);
+        const std::int64_t want[29] = {
+            getCompGroupIdxContextEnc(&f.xd),
+            getReferenceModeContext(&f.xd),
+            getCompReferenceTypeContext(&f.xd),
+            getPredContextUniCompRefP(&f.xd),
+            getPredContextUniCompRefP1(&f.xd),
+            getPredContextUniCompRefP2(&f.xd),
+            getPredContextCompRefP(&f.xd),
+            getPredContextCompRefP1(&f.xd),
+            getPredContextCompRefP2(&f.xd),
+            getPredContextCompBwdrefP(&f.xd),
+            getPredContextCompBwdrefP1(&f.xd),
+            getPredContextSingleRefP1(&f.xd),
+            getPredContextSingleRefP2(&f.xd),
+            getPredContextSingleRefP3(&f.xd),
+            getPredContextSingleRefP4(&f.xd),
+            getPredContextSingleRefP5(&f.xd),
+            getPredContextSingleRefP6(&f.xd),
+            getPredContextSwitchableInterp(1, 0, &f.xd, 0),
+            getPredContextSwitchableInterp(1, 0, &f.xd, 1),
+            getPredContextSwitchableInterp(1, 5, &f.xd, 0),
+            getPredContextSwitchableInterp(7, 0, &f.xd, 1),
+            (std::int64_t)f.xd.neighborsRefCounts[0],
+            (std::int64_t)f.xd.neighborsRefCounts[1],
+            (std::int64_t)f.xd.neighborsRefCounts[2],
+            (std::int64_t)f.xd.neighborsRefCounts[3],
+            (std::int64_t)f.xd.neighborsRefCounts[4],
+            (std::int64_t)f.xd.neighborsRefCounts[5],
+            (std::int64_t)f.xd.neighborsRefCounts[6],
+            (std::int64_t)f.xd.neighborsRefCounts[7],
+        };
+        for (int k = 0; k < 29; ++k) {
+            const std::int64_t wantTok = std::strtoll(t[k + 2].c_str(), nullptr, 10);
+            if (want[k] != wantTok) {
+                std::ostringstream os;
+                os << "ic_ctx case " << c << ": field[" << k << "] got " << want[k] << " want " << wantTok;
+                CHECK_MESSAGE(false, os.str());
+                break;
+            }
+        }
+        CHECK(true);
+    }
+    CHECK_FALSE(g.has("ic_ctx"));
+    // The 12 compound-index rows.
+    static const int hints[12][5] = {
+        {0, 3, 10, 8, 12}, {0, 5, 10, 8, 12}, {1, 3, 10, 8, 12}, {1, 7, 10, 8, 12},
+        {1, 3, 10, 10, 10}, {1, 5, 10, 9, 10}, {1, 5, 10, 11, 10}, {1, 7, 127, 100, 20},
+        {1, 7, 127, 20, 100}, {1, 7, 5, 124, 126}, {1, 4, 0, 7, 8}, {1, 4, 9, 0, 1},
+    };
+    for (int h = 0; h < 12; ++h) {
+        auto t = g.next("ic_cidx");
+        REQUIRE(t.size() == 19);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == h);
+        for (int k = 0; k < 5; ++k) {
+            CHECK((int)std::strtol(t[k + 2].c_str(), nullptr, 10) == hints[h][k]);
+        }
+        IcFx f;
+        icBuild(f, (h * 5 + 1) % 18, (h * 7 + 3) % 18);
+        collectNeighborsRefCounts(&f.xd);
+        InterOrderHintInfo oh;
+        std::memset(&oh, 0, sizeof(oh));
+        oh.enableOrderHint = (std::uint8_t)hints[h][0];
+        oh.orderHintBits = (std::uint8_t)hints[h][1];
+        oh.enableJntComp = 1;
+        const std::int64_t got[12] = {
+            getCompIndexContextEnc(&f.xd, hints[h][2], hints[h][3], hints[h][4], &oh),
+            getCompGroupIdxContextEnc(&f.xd),
+            getCompReferenceTypeContext(&f.xd),
+            getReferenceModeContext(&f.xd),
+            (std::int64_t)f.xd.neighborsRefCounts[0],
+            (std::int64_t)f.xd.neighborsRefCounts[1],
+            (std::int64_t)f.xd.neighborsRefCounts[2],
+            (std::int64_t)f.xd.neighborsRefCounts[3],
+            (std::int64_t)f.xd.neighborsRefCounts[4],
+            (std::int64_t)f.xd.neighborsRefCounts[5],
+            (std::int64_t)f.xd.neighborsRefCounts[6],
+            (std::int64_t)f.xd.neighborsRefCounts[7],
+        };
+        for (int k = 0; k < 12; ++k) {
+            const std::int64_t wantTok = std::strtoll(t[k + 7].c_str(), nullptr, 10);
+            if (got[k] != wantTok) {
+                std::ostringstream os;
+                os << "ic_cidx case " << h << ": field[" << k << "] got " << got[k] << " want " << wantTok;
+                CHECK_MESSAGE(false, os.str());
+                break;
+            }
+        }
+        CHECK(true);
+    }
+    CHECK_FALSE(g.has("ic_cidx"));
 }

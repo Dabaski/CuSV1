@@ -1729,4 +1729,1439 @@ uint8_t svt_aom_set_nic_controls(ModeDecisionContext* ctx, uint8_t nic_level) {
     return nic_scaling_level;
 }
 
+// ==== SVT-AV1 common_utils.c :292 - mi_size_wide (verbatim extract; do not edit) ====
+const uint8_t mi_size_wide[BLOCK_SIZES_ALL] = {1, 1, 2, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 1, 4, 2, 8, 4, 16};
+
+// ==== SVT-AV1 common_utils.c :293 - mi_size_high (verbatim extract; do not edit) ====
+const uint8_t mi_size_high[BLOCK_SIZES_ALL] = {1, 2, 1, 2, 4, 2, 4, 8, 4, 8, 16, 8, 16, 32, 16, 32, 4, 1, 8, 2, 16, 4};
+
+// ==== SVT-AV1 definitions.h :1603 - is_inter_compound_mode (verbatim extract; do not edit) ====
+static INLINE int32_t is_inter_compound_mode(PredictionMode mode) {
+    if (!CONFIG_ENABLE_INTER_COMPOUND) {
+        return 0; // single-ref: no compound modes -> const-folds, cascades DCE
+    }
+    return mode >= NEAREST_NEARESTMV && mode <= NEW_NEWMV;
+}
+
+// ==== SVT-AV1 definitions.h :1610 - is_inter_singleref_mode (verbatim extract; do not edit) ====
+static INLINE int is_inter_singleref_mode(PredictionMode mode) {
+    return mode >= SINGLE_INTER_MODE_START && mode < SINGLE_INTER_MODE_END;
+}
+
+// ==== SVT-AV1 block_structures.h :106 - has_second_ref (verbatim extract; do not edit) ====
+static AOM_INLINE int has_second_ref(const BlockModeInfo* block_mi) {
+    if (!CONFIG_ENABLE_INTER_COMPOUND) {
+        return 0; // compound off -> const-folds, cascades DCE
+    }
+    return block_mi->ref_frame[1] > INTRA_FRAME;
+}
+
+// ==== SVT-AV1 block_structures.h :113 - has_uni_comp_refs (verbatim extract; do not edit) ====
+static AOM_INLINE int has_uni_comp_refs(const BlockModeInfo* block_mi) {
+    return has_second_ref(block_mi) &&
+        (!((block_mi->ref_frame[0] >= BWDREF_FRAME) ^ (block_mi->ref_frame[1] >= BWDREF_FRAME)));
+}
+
+// ==== SVT-AV1 block_structures.h :118 - is_intrabc_block (verbatim extract; do not edit) ====
+static AOM_INLINE int is_intrabc_block(const BlockModeInfo* block_mi) {
+    // IBC is off in camera RTC (CONFIG_ENABLE_INTRA_BC=0) -> const-folds to 0, cascading DCE of the
+    // intrabc hash search and intrabc convolve/entropy paths.
+    return CONFIG_ENABLE_INTRA_BC && block_mi->use_intrabc;
+}
+
+// ==== SVT-AV1 block_structures.h :124 - is_inter_block (verbatim extract; do not edit) ====
+static AOM_INLINE int is_inter_block(const BlockModeInfo* block_mi) {
+    return is_intrabc_block(block_mi) || block_mi->ref_frame[0] > INTRA_FRAME;
+}
+
+// ==== SVT-AV1 inter_prediction.h :250 - IS_BACKWARD_REF_FRAME (verbatim line-range extract; do not edit) ====
+#define CHECK_BACKWARD_REFS(ref_frame) (((ref_frame) >= BWDREF_FRAME) && ((ref_frame) <= ALTREF_FRAME))
+#define IS_BACKWARD_REF_FRAME(ref_frame) CHECK_BACKWARD_REFS(ref_frame)
+
+// ==== SVT-AV1 inter_prediction.h :255 - is_comp_ref_allowed (verbatim extract; do not edit) ====
+static INLINE int32_t is_comp_ref_allowed(BlockSize bsize) {
+    return AOMMIN(block_size_wide[bsize], block_size_high[bsize]) >= 8;
+}
+
+// ==== SVT-AV1 inter_prediction.h :259 - is_interinter_compound_used (verbatim extract; do not edit) ====
+static INLINE int is_interinter_compound_used(CompoundType type, BlockSize bsize) {
+    const int comp_allowed = is_comp_ref_allowed(bsize);
+    switch (type) {
+    case COMPOUND_AVERAGE:
+    case COMPOUND_DISTWTD:
+    case COMPOUND_DIFFWTD:
+        return comp_allowed;
+    case COMPOUND_WEDGE:
+        return comp_allowed && svt_aom_get_wedge_params_bits(bsize) > 0;
+    default:
+        assert(0);
+        return 0;
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.h :274 - is_any_masked_compound_used (verbatim extract; do not edit) ====
+static INLINE int is_any_masked_compound_used(BlockSize bsize) {
+    CompoundType comp_type;
+    int          i;
+    if (!is_comp_ref_allowed(bsize)) {
+        return 0;
+    }
+    for (i = 0; i < COMPOUND_TYPES; i++) {
+        comp_type = (CompoundType)i;
+        if (svt_aom_is_masked_compound_type(comp_type) && is_interinter_compound_used(comp_type, bsize)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// ==== SVT-AV1 inter_prediction.h :378 - is_motion_variation_allowed_bsize (verbatim extract; do not edit) ====
+static INLINE bool is_motion_variation_allowed_bsize(const BlockSize bsize) {
+    return (block_size_wide[bsize] >= 8 && block_size_high[bsize] >= 8);
+}
+
+// ==== SVT-AV1 inter_prediction.h :382 - is_global_mv_block (verbatim extract; do not edit) ====
+static INLINE int is_global_mv_block(const PredictionMode mode, const BlockSize bsize, TransformationType type) {
+    if (!CONFIG_ENABLE_GLOBAL_MOTION) {
+        return 0; // global motion off in RTC -> const-folds, cascades DCE
+    }
+    return (mode == GLOBALMV || mode == GLOBAL_GLOBALMV) && type > TRANSLATION &&
+        is_motion_variation_allowed_bsize(bsize);
+}
+
+// ==== SVT-AV1 inter_prediction.h :390 - have_nearmv_in_inter_mode (verbatim extract; do not edit) ====
+static INLINE uint32_t have_nearmv_in_inter_mode(PredictionMode mode) {
+    return (mode == NEARMV || mode == NEAR_NEARMV || mode == NEAR_NEWMV || mode == NEW_NEARMV);
+}
+
+// ==== SVT-AV1 inter_prediction.h :394 - n_elements (verbatim line-range extract; do not edit) ====
+#define n_elements(x) (int32_t)(sizeof(x) / sizeof(x[0]))
+
+// ==== SVT-AV1 inter_prediction.h :396 - comp_ref0 (verbatim extract; do not edit) ====
+static INLINE MvReferenceFrame comp_ref0(int32_t ref_idx) {
+    static const MvReferenceFrame lut[] = {
+        LAST_FRAME, // LAST_LAST2_FRAMES,
+        LAST_FRAME, // LAST_LAST3_FRAMES,
+        LAST_FRAME, // LAST_GOLDEN_FRAMES,
+        BWDREF_FRAME, // BWDREF_ALTREF_FRAMES,
+        LAST2_FRAME, // LAST2_LAST3_FRAMES
+        LAST2_FRAME, // LAST2_GOLDEN_FRAMES,
+        LAST3_FRAME, // LAST3_GOLDEN_FRAMES,
+        BWDREF_FRAME, // BWDREF_ALTREF2_FRAMES,
+        ALTREF2_FRAME, // ALTREF2_ALTREF_FRAMES,
+    };
+    assert(n_elements(lut) == TOTAL_UNIDIR_COMP_REFS);
+    return lut[ref_idx];
+}
+
+// ==== SVT-AV1 inter_prediction.h :412 - comp_ref1 (verbatim extract; do not edit) ====
+static INLINE MvReferenceFrame comp_ref1(int32_t ref_idx) {
+    static const MvReferenceFrame lut[] = {
+        LAST2_FRAME, // LAST_LAST2_FRAMES,
+        LAST3_FRAME, // LAST_LAST3_FRAMES,
+        GOLDEN_FRAME, // LAST_GOLDEN_FRAMES,
+        ALTREF_FRAME, // BWDREF_ALTREF_FRAMES,
+        LAST3_FRAME, // LAST2_LAST3_FRAMES
+        GOLDEN_FRAME, // LAST2_GOLDEN_FRAMES,
+        GOLDEN_FRAME, // LAST3_GOLDEN_FRAMES,
+        ALTREF2_FRAME, // BWDREF_ALTREF2_FRAMES,
+        ALTREF_FRAME, // ALTREF2_ALTREF_FRAMES,
+    };
+    assert(n_elements(lut) == TOTAL_UNIDIR_COMP_REFS);
+    return lut[ref_idx];
+}
+
+// ==== SVT-AV1 inter_prediction.h :428 - get_uni_comp_ref_idx (verbatim extract; do not edit) ====
+static INLINE int8_t get_uni_comp_ref_idx(const MvReferenceFrame* const rf) {
+    // Single ref pred
+    if (rf[1] <= INTRA_FRAME) {
+        return -1;
+    }
+
+    // Bi-directional comp ref pred
+    if ((rf[0] < BWDREF_FRAME) && (rf[1] >= BWDREF_FRAME)) {
+        return -1;
+    }
+
+    for (int8_t ref_idx = 0; ref_idx < TOTAL_UNIDIR_COMP_REFS; ++ref_idx) {
+        if (rf[0] == comp_ref0(ref_idx) && rf[1] == comp_ref1(ref_idx)) {
+            return ref_idx;
+        }
+    }
+    return -1;
+}
+
+// ==== SVT-AV1 inter_prediction.h :447 - av1_ref_frame_type (verbatim extract; do not edit) ====
+static INLINE int8_t av1_ref_frame_type(const MvReferenceFrame* const rf) {
+    if (rf[1] > INTRA_FRAME) {
+        const int8_t uni_comp_ref_idx = get_uni_comp_ref_idx(rf);
+        if (uni_comp_ref_idx >= 0) {
+            assert((TOTAL_REFS_PER_FRAME + FWD_REFS * BWD_REFS + uni_comp_ref_idx) < MODE_CTX_REF_FRAMES);
+            return TOTAL_REFS_PER_FRAME + FWD_REFS * BWD_REFS + uni_comp_ref_idx;
+        } else {
+            return TOTAL_REFS_PER_FRAME + FWD_RF_OFFSET(rf[0]) + BWD_RF_OFFSET(rf[1]) * FWD_REFS;
+        }
+    }
+
+    return rf[0];
+}
+
+// ==== SVT-AV1 inter_prediction.h :461 - ref_frame_map (verbatim line-range extract; do not edit) ====
+static const MvReferenceFrame ref_frame_map[TOTAL_COMP_REFS][2] = {
+    {LAST_FRAME, BWDREF_FRAME},
+    {LAST2_FRAME, BWDREF_FRAME},
+    {LAST3_FRAME, BWDREF_FRAME},
+    {GOLDEN_FRAME, BWDREF_FRAME},
+    {LAST_FRAME, ALTREF2_FRAME},
+    {LAST2_FRAME, ALTREF2_FRAME},
+    {LAST3_FRAME, ALTREF2_FRAME},
+    {GOLDEN_FRAME, ALTREF2_FRAME},
+    {LAST_FRAME, ALTREF_FRAME},
+    {LAST2_FRAME, ALTREF_FRAME},
+    {LAST3_FRAME, ALTREF_FRAME},
+    {GOLDEN_FRAME, ALTREF_FRAME},
+    {LAST_FRAME, LAST2_FRAME},
+    {LAST_FRAME, LAST3_FRAME},
+    {LAST_FRAME, GOLDEN_FRAME},
+    {BWDREF_FRAME, ALTREF_FRAME},
+    // NOTE: Following reference frame pairs are not supported to be explicitly
+    //       signalled, but they are possibly chosen by the use of skip_mode,
+    //       which may use the most recent one-sided reference frame pair.
+    {LAST2_FRAME, LAST3_FRAME},
+    {LAST2_FRAME, GOLDEN_FRAME},
+    {LAST3_FRAME, GOLDEN_FRAME},
+    {BWDREF_FRAME, ALTREF2_FRAME},
+    {ALTREF2_FRAME, ALTREF_FRAME}};
+
+// ==== SVT-AV1 inter_prediction.h :487 - av1_set_ref_frame (verbatim extract; do not edit) ====
+static INLINE void av1_set_ref_frame(MvReferenceFrame* rf, int8_t ref_frame_type) {
+    if (ref_frame_type >= TOTAL_REFS_PER_FRAME) {
+        rf[0] = ref_frame_map[ref_frame_type - TOTAL_REFS_PER_FRAME][0];
+        rf[1] = ref_frame_map[ref_frame_type - TOTAL_REFS_PER_FRAME][1];
+    } else {
+        rf[0] = ref_frame_type;
+        rf[1] = NONE_FRAME;
+        // assert(ref_frame_type > NONE_FRAME); AMIR
+    }
+}
+
+// ==== SVT-AV1 filter.h :60 - av1_extract_interp_filter (verbatim extract; do not edit) ====
+static INLINE InterpFilter av1_extract_interp_filter(InterpFilters filters, int32_t x_filter) {
+    return (InterpFilter)((filters >> (x_filter ? 16 : 0)) & 0xffff);
+}
+
+// ==== SVT-AV1 inter_prediction.c :37 - svt_aom_is_masked_compound_type (verbatim extract; do not edit) ====
+int svt_aom_is_masked_compound_type(COMPOUND_TYPE type) {
+    return (type == COMPOUND_WEDGE || type == COMPOUND_DIFFWTD);
+}
+
+// ==== SVT-AV1 inter_prediction.c :276 - svt_aom_get_relative_dist_enc (verbatim extract; do not edit) ====
+int svt_aom_get_relative_dist_enc(SeqHeader* seq_header, int ref_hint, int order_hint) {
+    int diff, m;
+    if (!seq_header->order_hint_info.enable_order_hint) {
+        return 0;
+    }
+    diff = ref_hint - order_hint;
+    m    = 1 << (seq_header->order_hint_info.order_hint_bits - 1);
+    diff = (diff & (m - 1)) - (diff & m);
+    return diff;
+}
+
+// ==== SVT-AV1 inter_prediction.c :2026 - svt_aom_is_interintra_wedge_used (verbatim extract; do not edit) ====
+int svt_aom_is_interintra_wedge_used(BlockSize bsize) {
+    return wedge_params_lookup[bsize].bits > 0;
+}
+
+// ==== SVT-AV1 entropy_coding.c :52 - svt_aom_get_comp_index_context_enc (verbatim extract; do not edit) ====
+int svt_aom_get_comp_index_context_enc(PictureParentControlSet* pcs, int cur_frame_index, int bck_frame_index,
+                                       int fwd_frame_index, const MacroBlockD* xd) {
+    const int fwd = abs(svt_aom_get_relative_dist_enc(&pcs->scs->seq_header, fwd_frame_index, cur_frame_index));
+    const int bck = abs(svt_aom_get_relative_dist_enc(&pcs->scs->seq_header, cur_frame_index, bck_frame_index));
+
+    const MbModeInfo* const above_mi  = xd->above_mbmi;
+    const MbModeInfo* const left_mi   = xd->left_mbmi;
+    const int               offset    = fwd == bck;
+    int                     above_ctx = 0, left_ctx = 0;
+
+    if (above_mi) {
+        if (has_second_ref(&above_mi->block_mi)) {
+            above_ctx = above_mi->block_mi.compound_idx;
+        } else if (above_mi->block_mi.ref_frame[0] == ALTREF_FRAME) {
+            above_ctx = 1;
+        }
+    }
+
+    if (left_mi) {
+        if (has_second_ref(&left_mi->block_mi)) {
+            left_ctx = left_mi->block_mi.compound_idx;
+        } else if (left_mi->block_mi.ref_frame[0] == ALTREF_FRAME) {
+            left_ctx = 1;
+        }
+    }
+    return above_ctx + left_ctx + 3 * offset;
+}
+
+// ==== SVT-AV1 entropy_coding.c :80 - svt_aom_get_comp_group_idx_context_enc (verbatim extract; do not edit) ====
+int svt_aom_get_comp_group_idx_context_enc(const MacroBlockD* xd) {
+    const MbModeInfo* const above_mi  = xd->above_mbmi;
+    const MbModeInfo* const left_mi   = xd->left_mbmi;
+    int                     above_ctx = 0, left_ctx = 0;
+    if (above_mi) {
+        if (has_second_ref(&above_mi->block_mi)) {
+            above_ctx = above_mi->block_mi.comp_group_idx;
+        } else if (above_mi->block_mi.ref_frame[0] == ALTREF_FRAME) {
+            above_ctx = 3;
+        }
+    }
+    if (left_mi) {
+        if (has_second_ref(&left_mi->block_mi)) {
+            left_ctx = left_mi->block_mi.comp_group_idx;
+        } else if (left_mi->block_mi.ref_frame[0] == ALTREF_FRAME) {
+            left_ctx = 3;
+        }
+    }
+    return AOMMIN(5, above_ctx + left_ctx);
+}
+
+// ==== SVT-AV1 entropy_coding.c :1522 - svt_aom_get_ref_filter_type (verbatim extract; do not edit) ====
+static InterpFilter svt_aom_get_ref_filter_type(const BlockModeInfo* ref_mbmi, int dir, MvReferenceFrame ref_frame) {
+    return ((ref_mbmi->ref_frame[0] == ref_frame || ref_mbmi->ref_frame[1] == ref_frame)
+                ? av1_extract_interp_filter(ref_mbmi->interp_filters, dir & 0x01)
+                : SWITCHABLE_FILTERS);
+}
+
+// ==== SVT-AV1 entropy_coding.c :1530 - svt_aom_get_pred_context_switchable_interp (verbatim extract; do not edit) ====
+int svt_aom_get_pred_context_switchable_interp(MvReferenceFrame rf0, MvReferenceFrame rf1, const MacroBlockD* xd,
+                                               int dir) {
+    /* When calling the function from MD, the current MBMI may not be updated yet, so pass
+       the ref frames instead of getting them from the current mbmi (as you could below):
+
+            const MbModeInfo* const mbmi = &xd->mi[0]->mbmi;
+            const int ctx_offset = (mbmi->block_mi.ref_frame[1] > INTRA_FRAME) * INTER_FILTER_COMP_OFFSET;
+            assert(dir == 0 || dir == 1);
+            const MvReferenceFrame ref_frame = mbmi->block_mi.ref_frame[0];
+    */
+
+    const int32_t ctx_offset = (rf1 > INTRA_FRAME) * INTER_FILTER_COMP_OFFSET;
+    assert(dir == 0 || dir == 1);
+    MvReferenceFrame ref_frame = rf0;
+
+    // Note:
+    // The mode info data structure has a one element border above and to the
+    // left of the entries corresponding to real macroblocks.
+    // The prediction flags in these dummy entries are initialized to 0.
+    int filter_type_ctx = ctx_offset + (dir & 0x01) * INTER_FILTER_DIR_OFFSET;
+    int left_type       = SWITCHABLE_FILTERS;
+    int above_type      = SWITCHABLE_FILTERS;
+
+    if (xd->left_available) {
+        left_type = svt_aom_get_ref_filter_type(&xd->mi[-1]->block_mi, dir, ref_frame);
+    }
+
+    if (xd->up_available) {
+        above_type = svt_aom_get_ref_filter_type(&xd->mi[-xd->mi_stride]->block_mi, dir, ref_frame);
+    }
+
+    if (left_type == above_type) {
+        filter_type_ctx += left_type;
+    } else if (left_type == SWITCHABLE_FILTERS) {
+        assert(above_type != SWITCHABLE_FILTERS);
+        filter_type_ctx += above_type;
+    } else if (above_type == SWITCHABLE_FILTERS) {
+        assert(left_type != SWITCHABLE_FILTERS);
+        filter_type_ctx += left_type;
+    } else {
+        filter_type_ctx += SWITCHABLE_FILTERS;
+    }
+    return filter_type_ctx;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1701 - svt_aom_get_comp_reference_type_context_new (verbatim extract; do not edit) ====
+int svt_aom_get_comp_reference_type_context_new(const MacroBlockD* xd) {
+    int                     pred_context;
+    const MbModeInfo* const above_mbmi     = xd->above_mbmi;
+    const MbModeInfo* const left_mbmi      = xd->left_mbmi;
+    const int               above_in_image = xd->up_available;
+    const int               left_in_image  = xd->left_available;
+
+    if (above_in_image && left_in_image) { // both edges available
+        const int above_intra = !is_inter_block(&above_mbmi->block_mi);
+        const int left_intra  = !is_inter_block(&left_mbmi->block_mi);
+
+        if (above_intra && left_intra) { // intra/intra
+            pred_context = 2;
+        } else if (above_intra || left_intra) { // intra/inter
+            const MbModeInfo* inter_mbmi = above_intra ? left_mbmi : above_mbmi;
+
+            if (!has_second_ref(&inter_mbmi->block_mi)) { // single pred
+                pred_context = 2;
+            } else { // comp pred
+                pred_context = 1 + 2 * has_uni_comp_refs(&inter_mbmi->block_mi);
+            }
+        } else { // inter/inter
+            const int              a_sg = !has_second_ref(&above_mbmi->block_mi);
+            const int              l_sg = !has_second_ref(&left_mbmi->block_mi);
+            const MvReferenceFrame frfa = above_mbmi->block_mi.ref_frame[0];
+            const MvReferenceFrame frfl = left_mbmi->block_mi.ref_frame[0];
+
+            if (a_sg && l_sg) { // single/single
+                pred_context = 1 + 2 * (!(IS_BACKWARD_REF_FRAME(frfa) ^ IS_BACKWARD_REF_FRAME(frfl)));
+            } else if (l_sg || a_sg) { // single/comp
+                const int uni_rfc = a_sg ? has_uni_comp_refs(&left_mbmi->block_mi)
+                                         : has_uni_comp_refs(&above_mbmi->block_mi);
+
+                if (!uni_rfc) { // comp bidir
+                    pred_context = 1;
+                } else { // comp unidir
+                    pred_context = 3 + (!(IS_BACKWARD_REF_FRAME(frfa) ^ IS_BACKWARD_REF_FRAME(frfl)));
+                }
+            } else { // comp/comp
+                const int a_uni_rfc = has_uni_comp_refs(&above_mbmi->block_mi);
+                const int l_uni_rfc = has_uni_comp_refs(&left_mbmi->block_mi);
+
+                if (!a_uni_rfc && !l_uni_rfc) { // bidir/bidir
+                    pred_context = 0;
+                } else if (!a_uni_rfc || !l_uni_rfc) { // unidir/bidir
+                    pred_context = 2;
+                } else { // unidir/unidir
+                    pred_context = 3 + (!((frfa == BWDREF_FRAME) ^ (frfl == BWDREF_FRAME)));
+                }
+            }
+        }
+    } else if (above_in_image || left_in_image) { // one edge available
+        const MbModeInfo* edge_mbmi = above_in_image ? above_mbmi : left_mbmi;
+
+        if (!is_inter_block(&edge_mbmi->block_mi)) { // intra
+            pred_context = 2;
+        } else { // inter
+            if (!has_second_ref(&edge_mbmi->block_mi)) { // single pred
+                pred_context = 2;
+            } else { // comp pred
+                pred_context = 4 * has_uni_comp_refs(&edge_mbmi->block_mi);
+            }
+        }
+    } else { // no edges available
+        pred_context = 2;
+    }
+
+    assert(pred_context >= 0 && pred_context < COMP_REF_TYPE_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1780 - svt_av1_get_pred_context_uni_comp_ref_p (verbatim extract; do not edit) ====
+int svt_av1_get_pred_context_uni_comp_ref_p(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of forward references (L, L2, L3, or G)
+    const int frf_count = ref_counts[LAST_FRAME] + ref_counts[LAST2_FRAME] + ref_counts[LAST3_FRAME] +
+        ref_counts[GOLDEN_FRAME];
+    // Count of backward references (b or A)
+    const int brf_count = ref_counts[BWDREF_FRAME] + ref_counts[ALTREF2_FRAME] + ref_counts[ALTREF_FRAME];
+
+    const int pred_context = (frf_count == brf_count) ? 1 : ((frf_count < brf_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1803 - svt_av1_get_pred_context_uni_comp_ref_p1 (verbatim extract; do not edit) ====
+int svt_av1_get_pred_context_uni_comp_ref_p1(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of LAST2
+    const int last2_count = ref_counts[LAST2_FRAME];
+    // Count of LAST3 or GOLDEN
+    const int last3_or_gld_count = ref_counts[LAST3_FRAME] + ref_counts[GOLDEN_FRAME];
+
+    const int pred_context = (last2_count == last3_or_gld_count) ? 1 : ((last2_count < last3_or_gld_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1825 - svt_av1_get_pred_context_uni_comp_ref_p2 (verbatim extract; do not edit) ====
+int svt_av1_get_pred_context_uni_comp_ref_p2(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of LAST3
+    const int last3_count = ref_counts[LAST3_FRAME];
+    // Count of GOLDEN
+    const int gld_count = ref_counts[GOLDEN_FRAME];
+
+    const int pred_context = (last3_count == gld_count) ? 1 : ((last3_count < gld_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < UNI_COMP_REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1839 - svt_aom_get_reference_mode_context_new (verbatim extract; do not edit) ====
+int svt_aom_get_reference_mode_context_new(const MacroBlockD* xd) {
+    int                     ctx;
+    const MbModeInfo* const above_mbmi = xd->above_mbmi;
+    const MbModeInfo* const left_mbmi  = xd->left_mbmi;
+    const int               has_above  = xd->up_available;
+    const int               has_left   = xd->left_available;
+
+    // Note:
+    // The mode info data structure has a one element border above and to the
+    // left of the entries corresponding to real macroblocks.
+    // The prediction flags in these dummy entries are initialized to 0.
+    if (has_above && has_left) { // both edges available
+        if (!has_second_ref(&above_mbmi->block_mi) && !has_second_ref(&left_mbmi->block_mi)) {
+            // neither edge uses comp pred (0/1)
+            ctx = IS_BACKWARD_REF_FRAME(above_mbmi->block_mi.ref_frame[0]) ^
+                IS_BACKWARD_REF_FRAME(left_mbmi->block_mi.ref_frame[0]);
+        } else if (!has_second_ref(&above_mbmi->block_mi)) {
+            // one of two edges uses comp pred (2/3)
+            ctx = 2 +
+                (IS_BACKWARD_REF_FRAME(above_mbmi->block_mi.ref_frame[0]) || !is_inter_block(&above_mbmi->block_mi));
+        } else if (!has_second_ref(&left_mbmi->block_mi)) {
+            // one of two edges uses comp pred (2/3)
+            ctx = 2 +
+                (IS_BACKWARD_REF_FRAME(left_mbmi->block_mi.ref_frame[0]) || !is_inter_block(&left_mbmi->block_mi));
+        } else { // both edges use comp pred (4)
+            ctx = 4;
+        }
+    } else if (has_above || has_left) { // one edge available
+        const MbModeInfo* edge_mbmi = has_above ? above_mbmi : left_mbmi;
+
+        if (!has_second_ref(&edge_mbmi->block_mi)) {
+            // edge does not use comp pred (0/1)
+            ctx = IS_BACKWARD_REF_FRAME(edge_mbmi->block_mi.ref_frame[0]);
+        } else {
+            // edge uses comp pred (3)
+            ctx = 3;
+        }
+    } else { // no edges available (1)
+        ctx = 1;
+    }
+    assert(ctx >= 0 && ctx < COMP_INTER_CONTEXTS);
+    return ctx;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1883 - svt_aom_collect_neighbors_ref_counts_new (verbatim extract; do not edit) ====
+void svt_aom_collect_neighbors_ref_counts_new(MacroBlockD* const xd) {
+    av1_zero(xd->neighbors_ref_counts);
+
+    uint8_t* const ref_counts = xd->neighbors_ref_counts;
+
+    const MbModeInfo* const above_mbmi     = xd->above_mbmi;
+    const MbModeInfo* const left_mbmi      = xd->left_mbmi;
+    const int               above_in_image = xd->up_available;
+    const int               left_in_image  = xd->left_available;
+
+    // Above neighbor
+    if (above_in_image && is_inter_block(&above_mbmi->block_mi)) {
+        ref_counts[above_mbmi->block_mi.ref_frame[0]]++;
+        if (has_second_ref(&above_mbmi->block_mi)) {
+            ref_counts[above_mbmi->block_mi.ref_frame[1]]++;
+        }
+    }
+
+    // Left neighbor
+    if (left_in_image && is_inter_block(&left_mbmi->block_mi)) {
+        ref_counts[left_mbmi->block_mi.ref_frame[0]]++;
+        if (has_second_ref(&left_mbmi->block_mi)) {
+            ref_counts[left_mbmi->block_mi.ref_frame[1]]++;
+        }
+    }
+}
+
+// ==== SVT-AV1 entropy_coding.c :1918 - get_pred_context_ll2_or_l3gld (verbatim extract; do not edit) ====
+static int32_t get_pred_context_ll2_or_l3gld(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of LAST + LAST2
+    const int32_t last_last2_count = ref_counts[LAST_FRAME] + ref_counts[LAST2_FRAME];
+    // Count of LAST3 + GOLDEN
+    const int32_t last3_gld_count = ref_counts[LAST3_FRAME] + ref_counts[GOLDEN_FRAME];
+
+    const int32_t pred_context = (last_last2_count == last3_gld_count) ? 1
+                                                                       : ((last_last2_count < last3_gld_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1934 - get_pred_context_last_or_last2 (verbatim extract; do not edit) ====
+static int32_t get_pred_context_last_or_last2(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of LAST
+    const int32_t last_count = ref_counts[LAST_FRAME];
+    // Count of LAST2
+    const int32_t last2_count = ref_counts[LAST2_FRAME];
+
+    const int32_t pred_context = (last_count == last2_count) ? 1 : ((last_count < last2_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1949 - get_pred_context_last3_or_gld (verbatim extract; do not edit) ====
+static int32_t get_pred_context_last3_or_gld(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of LAST3
+    const int32_t last3_count = ref_counts[LAST3_FRAME];
+    // Count of GOLDEN
+    const int32_t gld_count = ref_counts[GOLDEN_FRAME];
+
+    const int32_t pred_context = (last3_count == gld_count) ? 1 : ((last3_count < gld_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1965 - get_pred_context_brfarf2_or_arf (verbatim extract; do not edit) ====
+static int32_t get_pred_context_brfarf2_or_arf(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Counts of BWDREF, ALTREF2, or ALTREF frames (b, A2, or A)
+    const int32_t brfarf2_count = ref_counts[BWDREF_FRAME] + ref_counts[ALTREF2_FRAME];
+    const int32_t arf_count     = ref_counts[ALTREF_FRAME];
+
+    const int32_t pred_context = (brfarf2_count == arf_count) ? 1 : ((brfarf2_count < arf_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1979 - get_pred_context_brf_or_arf2 (verbatim extract; do not edit) ====
+static int32_t get_pred_context_brf_or_arf2(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of BWDREF frames (b)
+    const int32_t brf_count = ref_counts[BWDREF_FRAME];
+    // Count of ALTREF2 frames (A2)
+    const int32_t arf2_count = ref_counts[ALTREF2_FRAME];
+
+    const int32_t pred_context = (brf_count == arf2_count) ? 1 : ((brf_count < arf2_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1998 - svt_av1_get_pred_context_comp_ref_p (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_comp_ref_p(const MacroBlockD* xd) {
+    return get_pred_context_ll2_or_l3gld(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2005 - svt_av1_get_pred_context_comp_ref_p1 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_comp_ref_p1(const MacroBlockD* xd) {
+    return get_pred_context_last_or_last2(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2012 - svt_av1_get_pred_context_comp_ref_p2 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_comp_ref_p2(const MacroBlockD* xd) {
+    return get_pred_context_last3_or_gld(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2018 - svt_av1_get_pred_context_comp_bwdref_p (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_comp_bwdref_p(const MacroBlockD* xd) {
+    return get_pred_context_brfarf2_or_arf(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2024 - svt_av1_get_pred_context_comp_bwdref_p1 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_comp_bwdref_p1(const MacroBlockD* xd) {
+    return get_pred_context_brf_or_arf2(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2032 - svt_av1_get_pred_context_single_ref_p1 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p1(const MacroBlockD* xd) {
+    const uint8_t* const ref_counts = &xd->neighbors_ref_counts[0];
+
+    // Count of forward reference frames
+    const int32_t fwd_count = ref_counts[LAST_FRAME] + ref_counts[LAST2_FRAME] + ref_counts[LAST3_FRAME] +
+        ref_counts[GOLDEN_FRAME];
+    // Count of backward reference frames
+    const int32_t bwd_count = ref_counts[BWDREF_FRAME] + ref_counts[ALTREF2_FRAME] + ref_counts[ALTREF_FRAME];
+
+    const int32_t pred_context = (fwd_count == bwd_count) ? 1 : ((fwd_count < bwd_count) ? 0 : 2);
+
+    assert(pred_context >= 0 && pred_context < REF_CONTEXTS);
+    return pred_context;
+}
+
+// ==== SVT-AV1 entropy_coding.c :2074 - svt_av1_get_pred_context_single_ref_p2 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p2(const MacroBlockD* xd) {
+    return get_pred_context_brfarf2_or_arf(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2080 - svt_av1_get_pred_context_single_ref_p3 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p3(const MacroBlockD* xd) {
+    return get_pred_context_ll2_or_l3gld(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2086 - svt_av1_get_pred_context_single_ref_p4 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p4(const MacroBlockD* xd) {
+    return get_pred_context_last_or_last2(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2092 - svt_av1_get_pred_context_single_ref_p5 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p5(const MacroBlockD* xd) {
+    return get_pred_context_last3_or_gld(xd);
+}
+
+// ==== SVT-AV1 entropy_coding.c :2098 - svt_av1_get_pred_context_single_ref_p6 (verbatim extract; do not edit) ====
+int32_t svt_av1_get_pred_context_single_ref_p6(const MacroBlockD* xd) {
+    return get_pred_context_brf_or_arf2(xd);
+}
+
+// ==== SVT-AV1 common_utils.c :36 - eb_size_group_lookup (verbatim extract; do not edit) ====
+const uint8_t eb_size_group_lookup[BLOCK_SIZES_ALL] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3,
+                                                       3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2};
+
+// ==== SVT-AV1 entropy_coding.c :1575 - svt_aom_is_nontrans_global_motion (verbatim extract; do not edit) ====
+int svt_aom_is_nontrans_global_motion(const BlockModeInfo* block_mi, const BlockSize bsize,
+                                      PictureParentControlSet* pcs) {
+    if (!CONFIG_ENABLE_GLOBAL_MOTION) {
+        return 0; // global motion off -> all wmtype TRANSLATION
+    }
+    // First check if all modes are GLOBALMV
+    if (block_mi->mode != GLOBALMV && block_mi->mode != GLOBAL_GLOBALMV) {
+        return 0;
+    }
+
+    if (MIN(mi_size_wide[bsize], mi_size_high[bsize]) < 2) {
+        return 0;
+    }
+    const uint8_t is_compound = is_inter_compound_mode(block_mi->mode);
+    // Now check if all global motion is non translational
+    for (int ref = 0; ref < 1 + is_compound; ++ref) {
+        if (pcs->global_motion[block_mi->ref_frame[ref]].wmtype == TRANSLATION) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1159 - svt_aom_motion_mode_allowed (verbatim extract; do not edit) ====
+MotionMode svt_aom_motion_mode_allowed(const PictureControlSet* pcs, uint16_t num_proj_ref,
+                                       uint32_t overlappable_neighbors, const BlockSize bsize, MvReferenceFrame rf0,
+                                       MvReferenceFrame rf1, PredictionMode mode) {
+    if (!CONFIG_ENABLE_OBMC && !CONFIG_ENABLE_WARP) {
+        return SIMPLE_TRANSLATION; // OBMC/warp off -> const-folds, cascades DCE
+    }
+    FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
+    if (!frm_hdr->is_motion_mode_switchable) {
+        return SIMPLE_TRANSLATION;
+    }
+
+    if (frm_hdr->force_integer_mv == 0) {
+        const TransformationType gm_type = pcs->ppcs->global_motion[rf0].wmtype;
+        if (is_global_mv_block(mode, bsize, gm_type)) {
+            return SIMPLE_TRANSLATION;
+        }
+    }
+    if (is_motion_variation_allowed_bsize(bsize) && is_inter_singleref_mode(mode) && rf1 != INTRA_FRAME &&
+        !(rf1 > INTRA_FRAME)) // is_motion_variation_allowed_compound
+    {
+        if (overlappable_neighbors == 0) {
+            return SIMPLE_TRANSLATION;
+        }
+
+        if (frm_hdr->allow_warped_motion &&
+            /* TODO(JS): when scale is added, put: !av1_is_scaled(&(xd->block_refs[0]->sf)) && */
+            num_proj_ref >= 1) {
+            if (frm_hdr->force_integer_mv) {
+                return OBMC_CAUSAL;
+            }
+            return WARPED_CAUSAL;
+        }
+        return OBMC_CAUSAL;
+    } else {
+        return SIMPLE_TRANSLATION;
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.c :2576 - svt_aom_mode_context_analyzer (verbatim extract; do not edit) ====
+int16_t svt_aom_mode_context_analyzer(int16_t mode_context, const MvReferenceFrame* const rf) {
+    static unsigned svt_aom_compound_mode_ctx_map[3][COMP_NEWMV_CTXS] = {
+        {0, 1, 1, 1, 1},
+        {1, 2, 3, 4, 4},
+        {4, 4, 5, 6, 7},
+    };
+
+    if (rf[1] <= INTRA_FRAME) {
+        return mode_context;
+    }
+
+    const unsigned newmv_ctx = mode_context & NEWMV_CTX_MASK;
+    const unsigned refmv_ctx = (mode_context >> REFMV_OFFSET) & REFMV_CTX_MASK;
+    assert((refmv_ctx >> 1) < 3);
+    const unsigned comp_ctx = svt_aom_compound_mode_ctx_map[refmv_ctx >> 1][AOMMIN(newmv_ctx, COMP_NEWMV_CTXS - 1)];
+    return comp_ctx;
+}
+
+// ==== SVT-AV1 mode_decision.c :274 - svt_aom_have_newmv_in_inter_mode (verbatim extract; do not edit) ====
+int32_t svt_aom_have_newmv_in_inter_mode(PredictionMode mode) {
+    return (mode == NEWMV || mode == NEW_NEWMV || mode == NEAREST_NEWMV || mode == NEW_NEARESTMV ||
+            mode == NEAR_NEWMV || mode == NEW_NEARMV);
+}
+
+// ==== SVT-AV1 mode_decision.c :102 - svt_is_interintra_allowed (verbatim extract; do not edit) ====
+int svt_is_interintra_allowed(uint8_t enable_inter_intra, BlockSize bsize, PredictionMode mode,
+                              const MvReferenceFrame ref_frame[2]) {
+    return enable_inter_intra && svt_aom_is_interintra_allowed_bsize((const BlockSize)bsize) &&
+        svt_aom_is_interintra_allowed_mode(mode) && svt_aom_is_interintra_allowed_ref(ref_frame);
+}
+
+// ==== SVT-AV1 rd_cost.h :85 - av1_drl_ctx (verbatim extract; do not edit) ====
+static INLINE uint8_t av1_drl_ctx(const CandidateMv* ref_mv_stack, int32_t ref_idx) {
+    return ref_mv_stack[ref_idx].weight >= REF_CAT_LEVEL   ? ref_mv_stack[ref_idx + 1].weight >= REF_CAT_LEVEL ? 0 : 1
+        : ref_mv_stack[ref_idx + 1].weight < REF_CAT_LEVEL ? 2
+                                                           : 0;
+}
+
+// ==== SVT-AV1 rd_cost.h :71 - av1_is_interp_needed_md (verbatim extract; do not edit) ====
+static INLINE int32_t av1_is_interp_needed_md(BlockModeInfo* block_mi, PictureControlSet* pcs, BlockSize bsize) {
+    /*Disable check on skip_mode_allowed (i.e. skip_mode).  If IFS is selected, skip_mode will be
+     * disabled.*/
+    if (block_mi->motion_mode == WARPED_CAUSAL) {
+        return 0;
+    }
+
+    if (svt_aom_is_nontrans_global_motion(block_mi, bsize, pcs->ppcs)) {
+        return 0;
+    }
+
+    return 1;
+}
+
+// ==== SVT-AV1 rd_cost.c :47 - svt_av1_get_mv_joint (verbatim extract; do not edit) ====
+MvJointType svt_av1_get_mv_joint(const Mv* mv) {
+    if (mv->y == 0) {
+        return mv->x == 0 ? MV_JOINT_ZERO : MV_JOINT_HNZVZ;
+    } else {
+        return mv->x == 0 ? MV_JOINT_HZVNZ : MV_JOINT_HNZVNZ;
+    }
+}
+
+// ==== SVT-AV1 rd_cost.c :55 - mv_cost (verbatim extract; do not edit) ====
+static int32_t mv_cost(const Mv* mv, const int32_t* joint_cost, const int32_t* const comp_cost[2]) {
+    int32_t jn_c = svt_av1_get_mv_joint(mv);
+    int32_t res  = joint_cost[jn_c] + comp_cost[0][CLIP3(MV_LOW, MV_UPP, mv->y)] +
+        comp_cost[1][CLIP3(MV_LOW, MV_UPP, mv->x)];
+    return res;
+}
+
+// ==== SVT-AV1 rd_cost.c :62 - svt_av1_mv_bit_cost_light (verbatim extract; do not edit) ====
+int32_t svt_av1_mv_bit_cost_light(const Mv* mv, const Mv* ref) {
+    const uint32_t factor     = 50;
+    const uint32_t absmvdiffx = ABS(mv->x - ref->x);
+    const uint32_t absmvdiffy = ABS(mv->y - ref->y);
+    const uint32_t mv_rate    = 1296 + (factor * (absmvdiffx + absmvdiffy));
+    return mv_rate;
+}
+
+// ==== SVT-AV1 rd_cost.c :70 - svt_av1_mv_bit_cost (verbatim extract; do not edit) ====
+int32_t svt_av1_mv_bit_cost(const Mv* mv, const Mv* ref, const int32_t* mvjcost, const int32_t* const mvcost[2],
+                            int32_t weight) {
+    // Restrict the size of the MV diff to be within the max AV1 range.  If the MV diff
+    // is outside this range, the diff will index beyond the cost array, causing a seg fault.
+    // Both the MVs and the MV diffs should be within the allowable range for accessing the MV cost
+    // infrastructure.
+    const int16_t x         = MIN(MAX(mv->x - ref->x, MV_LOW), MV_UPP);
+    const int16_t y         = MIN(MAX(mv->y - ref->y, MV_LOW), MV_UPP);
+    Mv            temp_diff = {{x, y}};
+
+    return ROUND_POWER_OF_TWO(mv_cost(&temp_diff, mvjcost, mvcost) * weight, 7);
+}
+
+// ==== SVT-AV1 rd_cost.c :643 - estimate_ref_frame_type_bits (verbatim extract; do not edit) ====
+uint64_t estimate_ref_frame_type_bits(ModeDecisionContext* ctx, BlkStruct* blk_ptr, uint8_t ref_frame_type,
+                                      bool is_compound) {
+    uint64_t ref_rate_bits = 0;
+
+    MbModeInfo* const mbmi = blk_ptr->av1xd->mi[0];
+    MvReferenceFrame  ref_type[2];
+    av1_set_ref_frame(ref_type, ref_frame_type);
+    mbmi->block_mi.ref_frame[0] = ref_type[0];
+    mbmi->block_mi.ref_frame[1] = ref_type[1];
+    //const int is_compound = svt_aom_has_second_ref(mbmi);
+    {
+        if (is_compound) {
+            const CompReferenceType comp_ref_type = has_uni_comp_refs(&mbmi->block_mi) ? UNIDIR_COMP_REFERENCE
+                                                                                       : BIDIR_COMP_REFERENCE;
+
+            ref_rate_bits += ctx->md_rate_est_ctx->comp_ref_type_fac_bits[svt_aom_get_comp_reference_type_context_new(
+                blk_ptr->av1xd)][comp_ref_type];
+            /*aom_write_symbol(w, comp_ref_type,
+               svt_aom_get_comp_reference_type_cdf(blk_ptr->av1xd), 2);*/
+
+            if (comp_ref_type == UNIDIR_COMP_REFERENCE) {
+                // SVT_LOG("ERROR[AN]: UNIDIR_COMP_REFERENCE not supported\n");
+                const int bit = mbmi->block_mi.ref_frame[0] == BWDREF_FRAME;
+
+                ref_rate_bits += ctx->md_rate_est_ctx->uni_comp_ref_fac_bits[svt_av1_get_pred_context_uni_comp_ref_p(
+                    blk_ptr->av1xd)][0][bit];
+                // blk_ptr->av1xd->tile_ctx->uni_comp_ref_cdf[pred_context][0];
+                // WRITE_REF_BIT(bit, uni_comp_ref_p);
+
+                if (!bit) {
+                    assert(mbmi->block_mi.ref_frame[0] == LAST_FRAME);
+                    const int bit1 = mbmi->block_mi.ref_frame[1] == LAST3_FRAME ||
+                        mbmi->block_mi.ref_frame[1] == GOLDEN_FRAME;
+                    ref_rate_bits +=
+                        ctx->md_rate_est_ctx
+                            ->uni_comp_ref_fac_bits[svt_av1_get_pred_context_uni_comp_ref_p1(blk_ptr->av1xd)][1][bit1];
+                    // ref_rate_d = blk_ptr->av1xd->tile_ctx->uni_comp_ref_cdf[pred_context][1];
+                    // WRITE_REF_BIT(bit1, uni_comp_ref_p1);
+                    if (bit1) {
+                        const int bit2 = mbmi->block_mi.ref_frame[1] == GOLDEN_FRAME;
+                        ref_rate_bits +=
+                            ctx->md_rate_est_ctx->uni_comp_ref_fac_bits[svt_av1_get_pred_context_uni_comp_ref_p2(
+                                blk_ptr->av1xd)][2][bit2];
+
+                        // ref_rate_e = blk_ptr->av1xd->tile_ctx->uni_comp_ref_cdf[pred_context][2];
+                        //WRITE_REF_BIT(bit2, uni_comp_ref_p2);
+                    }
+                }
+                return ref_rate_bits;
+            }
+
+            assert(comp_ref_type == BIDIR_COMP_REFERENCE);
+
+            const int bit = (mbmi->block_mi.ref_frame[0] == GOLDEN_FRAME || mbmi->block_mi.ref_frame[0] == LAST3_FRAME);
+            const int pred_ctx = svt_av1_get_pred_context_comp_ref_p(blk_ptr->av1xd);
+            ref_rate_bits += ctx->md_rate_est_ctx->comp_ref_fac_bits[pred_ctx][0][bit];
+            // ref_rate_f = blk_ptr->av1xd->tile_ctx->comp_ref_cdf[pred_ctx][0];
+            // WRITE_REF_BIT(bit, comp_ref_p);
+
+            if (!bit) {
+                const int bit1 = mbmi->block_mi.ref_frame[0] == LAST2_FRAME;
+                ref_rate_bits += ctx->md_rate_est_ctx
+                                     ->comp_ref_fac_bits[svt_av1_get_pred_context_comp_ref_p1(blk_ptr->av1xd)][1][bit1];
+                // ref_rate_g = blk_ptr->av1xd->tile_ctx->comp_ref_cdf[pred_context][1];
+                // WRITE_REF_BIT(bit1, comp_ref_p1);
+            } else {
+                const int bit2 = mbmi->block_mi.ref_frame[0] == GOLDEN_FRAME;
+                ref_rate_bits += ctx->md_rate_est_ctx
+                                     ->comp_ref_fac_bits[svt_av1_get_pred_context_comp_ref_p2(blk_ptr->av1xd)][2][bit2];
+                // ref_rate_h = blk_ptr->av1xd->tile_ctx->comp_ref_cdf[pred_context][2];
+                // WRITE_REF_BIT(bit2, comp_ref_p2);
+            }
+
+            const int bit_bwd    = mbmi->block_mi.ref_frame[1] == ALTREF_FRAME;
+            const int pred_ctx_2 = svt_av1_get_pred_context_comp_bwdref_p(blk_ptr->av1xd);
+            ref_rate_bits += ctx->md_rate_est_ctx->comp_bwd_ref_fac_bits[pred_ctx_2][0][bit_bwd];
+            // ref_rate_i = blk_ptr->av1xd->tile_ctx->comp_bwdref_cdf[pred_ctx_2][0];
+            // WRITE_REF_BIT(bit_bwd, comp_bwdref_p);
+
+            if (!bit_bwd) {
+                ref_rate_bits += ctx->md_rate_est_ctx->comp_bwd_ref_fac_bits[svt_av1_get_pred_context_comp_bwdref_p1(
+                    blk_ptr->av1xd)][1][ref_type[1] == ALTREF2_FRAME];
+                // ref_rate_j = blk_ptr->av1xd->tile_ctx->comp_bwdref_cdf[pred_context][1];
+                // WRITE_REF_BIT(mbmi->block_mi.ref_frame[1] == ALTREF2_FRAME, comp_bwdref_p1);
+            }
+        } else {
+            const int bit0 = (mbmi->block_mi.ref_frame[0] <= ALTREF_FRAME &&
+                              mbmi->block_mi.ref_frame[0] >= BWDREF_FRAME);
+            ref_rate_bits += ctx->md_rate_est_ctx
+                                 ->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p1(blk_ptr->av1xd)][0][bit0];
+            // ref_rate_k =
+            // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p1(blk_ptr->av1xd)][0];
+            // WRITE_REF_BIT(bit0, single_ref_p1);
+
+            if (bit0) {
+                const int bit1 = mbmi->block_mi.ref_frame[0] == ALTREF_FRAME;
+                ref_rate_bits += ctx->md_rate_est_ctx->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p2(
+                    blk_ptr->av1xd)][1][bit1];
+                // ref_rate_l =
+                // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p2(blk_ptr->av1xd)][1];
+                // WRITE_REF_BIT(bit1, single_ref_p2);
+                if (!bit1) {
+                    ref_rate_bits += ctx->md_rate_est_ctx->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p6(
+                        blk_ptr->av1xd)][5][ref_frame_type == ALTREF2_FRAME];
+                    // ref_rate_m =
+                    // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p6(blk_ptr->av1xd)][5];
+                    // WRITE_REF_BIT(mbmi->block_mi.ref_frame[0] == ALTREF2_FRAME, single_ref_p6);
+                }
+            } else {
+                const int bit2 = (mbmi->block_mi.ref_frame[0] == LAST3_FRAME ||
+                                  mbmi->block_mi.ref_frame[0] == GOLDEN_FRAME);
+                ref_rate_bits += ctx->md_rate_est_ctx->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p3(
+                    blk_ptr->av1xd)][2][bit2];
+                // ref_rate_n =
+                // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p3(blk_ptr->av1xd)][2];
+                // WRITE_REF_BIT(bit2, single_ref_p3);
+                if (!bit2) {
+                    const int bit3 = mbmi->block_mi.ref_frame[0] != LAST_FRAME;
+                    ref_rate_bits += ctx->md_rate_est_ctx->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p4(
+                        blk_ptr->av1xd)][3][bit3];
+                    // ref_rate_o =
+                    // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p4(blk_ptr->av1xd)][3];
+                    // WRITE_REF_BIT(bit3, single_ref_p4);
+                } else {
+                    const int bit4 = mbmi->block_mi.ref_frame[0] != LAST3_FRAME;
+                    ref_rate_bits += ctx->md_rate_est_ctx->single_ref_fac_bits[svt_av1_get_pred_context_single_ref_p5(
+                        blk_ptr->av1xd)][4][bit4];
+                    // ref_rate_p =
+                    // blk_ptr->av1xd->tile_ctx->single_ref_cdf[svt_av1_get_pred_context_single_ref_p5(blk_ptr->av1xd)][4];
+                    // WRITE_REF_BIT(bit4, single_ref_p5);
+                }
+            }
+        }
+    }
+    return ref_rate_bits;
+}
+
+// ==== SVT-AV1 rd_cost.c :783 - get_compound_mode_rate (verbatim extract; do not edit) ====
+static INLINE uint32_t get_compound_mode_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                              ModeDecisionCandidate* cand, BlockSize bsize) {
+    BlkStruct*          blk_ptr   = ctx->blk_ptr;
+    SequenceControlSet* scs       = pcs->ppcs->scs;
+    uint32_t            comp_rate = 0;
+    MbModeInfo* const   mbmi      = blk_ptr->av1xd->mi[0];
+    MvReferenceFrame    rf[2]     = {cand->block_mi.ref_frame[0], cand->block_mi.ref_frame[1]};
+    mbmi->block_mi.ref_frame[0]   = rf[0];
+    mbmi->block_mi.ref_frame[1]   = rf[1];
+
+    //NOTE  :  Make sure, any cuPtr data is already set before   usage
+
+    if (has_second_ref(&mbmi->block_mi)) {
+        const int masked_compound_used = is_any_masked_compound_used(bsize) && scs->seq_header.enable_masked_compound;
+
+        if (masked_compound_used) {
+            const int ctx_comp_group_idx = svt_aom_get_comp_group_idx_context_enc(blk_ptr->av1xd);
+            comp_rate =
+                ctx->md_rate_est_ctx->comp_group_idx_fac_bits[ctx_comp_group_idx][cand->block_mi.comp_group_idx];
+        } else {
+            assert(cand->block_mi.comp_group_idx == 0);
+        }
+
+        if (cand->block_mi.comp_group_idx == 0) {
+            if (cand->block_mi.compound_idx) {
+                assert(cand->block_mi.interinter_comp.type == COMPOUND_AVERAGE);
+            }
+
+            if (scs->seq_header.order_hint_info.enable_jnt_comp) {
+                const int comp_index_ctx = svt_aom_get_comp_index_context_enc(pcs->ppcs,
+                                                                              pcs->ppcs->cur_order_hint,
+                                                                              pcs->ppcs->ref_order_hint[rf[0] - 1],
+                                                                              pcs->ppcs->ref_order_hint[rf[1] - 1],
+                                                                              blk_ptr->av1xd);
+                comp_rate += ctx->md_rate_est_ctx->comp_idx_fac_bits[comp_index_ctx][cand->block_mi.compound_idx];
+            } else {
+                assert(cand->block_mi.compound_idx == 1);
+            }
+        } else {
+            assert(pcs->ppcs->frm_hdr.reference_mode != SINGLE_REFERENCE &&
+                   is_inter_compound_mode(cand->block_mi.mode));
+            assert(masked_compound_used);
+            // compound_diffwtd, wedge
+            assert(cand->block_mi.interinter_comp.type == COMPOUND_WEDGE ||
+                   cand->block_mi.interinter_comp.type == COMPOUND_DIFFWTD);
+
+            if (is_interinter_compound_used(COMPOUND_WEDGE, bsize)) {
+                comp_rate += ctx->md_rate_est_ctx
+                                 ->compound_type_fac_bits[bsize][cand->block_mi.interinter_comp.type - COMPOUND_WEDGE];
+            }
+
+            if (cand->block_mi.interinter_comp.type == COMPOUND_WEDGE) {
+                assert(is_interinter_compound_used(COMPOUND_WEDGE, bsize));
+                comp_rate +=
+                    ctx->md_rate_est_ctx->wedge_idx_fac_bits[bsize][cand->block_mi.interinter_comp.wedge_index];
+                comp_rate += av1_cost_literal(1);
+            } else {
+                assert(cand->block_mi.interinter_comp.type == COMPOUND_DIFFWTD);
+                comp_rate += av1_cost_literal(1);
+            }
+        }
+    }
+
+    return comp_rate;
+}
+
+// ==== SVT-AV1 rd_cost.c :849 - svt_aom_get_switchable_rate (verbatim extract; do not edit) ====
+int32_t svt_aom_get_switchable_rate(BlockModeInfo* block_mi, const FrameHeader* const frm_hdr, ModeDecisionContext* ctx,
+                                    const bool enable_dual_filter) {
+    if (frm_hdr->interpolation_filter != SWITCHABLE) {
+        return 0;
+    }
+
+    int32_t   inter_filter_cost = 0;
+    const int max_dir           = enable_dual_filter ? 2 : 1;
+    for (int dir = 0; dir < max_dir; ++dir) {
+        const int32_t pred_ctx = svt_aom_get_pred_context_switchable_interp(
+            block_mi->ref_frame[0], block_mi->ref_frame[1], ctx->blk_ptr->av1xd, dir);
+        const InterpFilter filter = av1_extract_interp_filter(block_mi->interp_filters, dir);
+        assert(pred_ctx < SWITCHABLE_FILTER_CONTEXTS);
+        assert(filter < SWITCHABLE_FILTERS);
+        inter_filter_cost += ctx->md_rate_est_ctx->switchable_interp_fac_bitss[pred_ctx][filter];
+    }
+    return inter_filter_cost;
+}
+
+// ==== SVT-AV1 rd_cost.c :870 - av1_inter_fast_cost_light (verbatim extract; do not edit) ====
+static uint64_t av1_inter_fast_cost_light(ModeDecisionContext* ctx, BlkStruct* blk_ptr,
+                                          ModeDecisionCandidateBuffer* cand_bf, uint64_t luma_distortion,
+                                          uint64_t lambda, PictureControlSet* pcs, CandidateMv* ref_mv_stack) {
+    ModeDecisionCandidate* cand = cand_bf->cand;
+    // NM - fast inter cost estimation
+    MdRateEstimationContext* r = ctx->md_rate_est_ctx;
+    //_mm_prefetch(p, _MM_HINT_T2);
+    // Luma rate
+    uint32_t             luma_rate           = 0;
+    uint64_t             mv_rate             = 0;
+    const PredictionMode inter_mode          = (PredictionMode)cand->block_mi.mode;
+    const uint8_t        have_nearmv         = have_nearmv_in_inter_mode(inter_mode);
+    uint64_t             inter_mode_bits_num = 0;
+    const uint8_t        skip_mode_ctx       = ctx->skip_mode_ctx;
+    MvReferenceFrame     rf[2]               = {cand->block_mi.ref_frame[0], cand->block_mi.ref_frame[1]};
+    const int8_t         ref_frame_type      = av1_ref_frame_type(rf);
+    const uint8_t        is_compound         = is_inter_compound_mode(cand->block_mi.mode);
+    const uint32_t       mode_context        = svt_aom_mode_context_analyzer(ctx->inter_mode_ctx[ref_frame_type], rf);
+    uint64_t             reference_picture_bits_num = 0;
+    if (ctx->approx_inter_rate < 2) {
+        reference_picture_bits_num = ctx->estimate_ref_frames_num_bits[ref_frame_type];
+    }
+    if (is_compound) {
+        assert(INTER_COMPOUND_OFFSET(inter_mode) < INTER_COMPOUND_MODES);
+        inter_mode_bits_num += r->inter_compound_mode_fac_bits[mode_context][INTER_COMPOUND_OFFSET(inter_mode)];
+    } else {
+        int16_t newmv_ctx = mode_context & NEWMV_CTX_MASK;
+        //aom_write_symbol(ec_writer, mode != NEWMV, frame_context->newmv_cdf[newmv_ctx], 2);
+        inter_mode_bits_num += r->new_mv_mode_fac_bits[newmv_ctx][inter_mode != NEWMV];
+        if (inter_mode != NEWMV) {
+            const int16_t zero_mv_ctx = (mode_context >> GLOBALMV_OFFSET) & GLOBALMV_CTX_MASK;
+            //aom_write_symbol(ec_writer, mode != GLOBALMV, frame_context->zeromv_cdf[zero_mv_ctx], 2);
+            inter_mode_bits_num += r->zero_mv_mode_fac_bits[zero_mv_ctx][inter_mode != GLOBALMV];
+            if (inter_mode != GLOBALMV) {
+                int16_t ref_mv_ctx = (mode_context >> REFMV_OFFSET) & REFMV_CTX_MASK;
+                /*aom_write_symbol(ec_writer, mode != NEARESTMV, frame_context->refmv_cdf[refmv_ctx], 2);*/
+                inter_mode_bits_num += r->ref_mv_mode_fac_bits[ref_mv_ctx][inter_mode != NEARESTMV];
+            }
+        }
+    }
+    if (inter_mode == NEWMV || inter_mode == NEW_NEWMV || have_nearmv) {
+        //drLIdex cost estimation
+        const int32_t new_mv = inter_mode == NEWMV || inter_mode == NEW_NEWMV;
+        if (new_mv) {
+            int32_t idx;
+            for (idx = 0; idx < 2; ++idx) {
+                if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                    uint8_t drl_1_ctx = av1_drl_ctx(ref_mv_stack, idx);
+                    inter_mode_bits_num += r->drl_mode_fac_bits[drl_1_ctx][cand->drl_index != idx];
+                    if (cand->drl_index == idx) {
+                        break;
+                    }
+                }
+            }
+        }
+        if (have_nearmv) {
+            int32_t idx;
+            for (idx = 1; idx < 3; ++idx) {
+                if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                    uint8_t drl_ctx = av1_drl_ctx(ref_mv_stack, idx);
+                    inter_mode_bits_num += r->drl_mode_fac_bits[drl_ctx][cand->drl_index != (idx - 1)];
+                    if (cand->drl_index == (idx - 1)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (svt_aom_have_newmv_in_inter_mode(inter_mode)) {
+        const uint16_t factor = pcs->ppcs->frm_hdr.allow_screen_content_tools ? 20 : 50;
+        if (is_compound) {
+            mv_rate = 0;
+            if (inter_mode == NEW_NEWMV) {
+                for (RefList ref_list_idx = 0; ref_list_idx < 2; ++ref_list_idx) {
+                    Mv             mv         = cand->block_mi.mv[ref_list_idx];
+                    Mv             ref_mv     = cand->pred_mv[ref_list_idx];
+                    const uint16_t absmvdiffx = ABS(mv.x - ref_mv.x);
+                    const uint16_t absmvdiffy = ABS(mv.y - ref_mv.y);
+                    mv_rate += 1296 + (factor * (absmvdiffx + absmvdiffy));
+                }
+            } else if (inter_mode == NEAREST_NEWMV || inter_mode == NEAR_NEWMV) {
+                // New MV is second ref
+                Mv             mv         = cand->block_mi.mv[1];
+                Mv             ref_mv     = cand->pred_mv[1];
+                const uint16_t absmvdiffx = ABS(mv.x - ref_mv.x);
+                const uint16_t absmvdiffy = ABS(mv.y - ref_mv.y);
+                mv_rate += 1296 + (factor * (absmvdiffx + absmvdiffy));
+            } else {
+                assert(inter_mode == NEW_NEARESTMV || inter_mode == NEW_NEARMV);
+                // New MV is first ref
+                Mv             mv         = cand->block_mi.mv[0];
+                Mv             ref_mv     = cand->pred_mv[0];
+                const uint16_t absmvdiffx = ABS(mv.x - ref_mv.x);
+                const uint16_t absmvdiffy = ABS(mv.y - ref_mv.y);
+                mv_rate += 1296 + (factor * (absmvdiffx + absmvdiffy));
+            }
+        } else {
+            assert(!is_compound); // single ref inter prediction
+            // unipred MV stored in idx0
+            Mv             mv         = cand->block_mi.mv[0];
+            Mv             ref_mv     = cand->pred_mv[0];
+            const uint16_t absmvdiffx = ABS(mv.x - ref_mv.x);
+            const uint16_t absmvdiffy = ABS(mv.y - ref_mv.y);
+            mv_rate += 1296 + (factor * (absmvdiffx + absmvdiffy));
+        }
+    }
+    // Get the interpolation filter rate if IFS is performed at MDS0.  Otherwise, the filter is unknown, so the rate will be updated after IFS is performed.
+    uint32_t ifs_rate = 0;
+    if (ctx->ifs_ctrls.level == IFS_MDS0 &&
+        av1_is_interp_needed_md(&cand_bf->cand->block_mi, pcs, ctx->blk_geom->bsize) &&
+        pcs->ppcs->frm_hdr.interpolation_filter == SWITCHABLE) {
+        ifs_rate = svt_aom_get_switchable_rate(
+            &cand_bf->cand->block_mi, &pcs->ppcs->frm_hdr, ctx, pcs->scs->seq_header.enable_dual_filter);
+    }
+    uint32_t is_inter_rate = r->intra_inter_fac_bits[ctx->is_inter_ctx][1];
+
+    uint32_t skip_mode_rate = pcs->ppcs->frm_hdr.skip_mode_params.skip_mode_flag &&
+            is_comp_ref_allowed(ctx->blk_geom->bsize)
+        ? r->skip_mode_fac_bits[skip_mode_ctx][0]
+        : 0;
+    luma_rate = (uint32_t)(reference_picture_bits_num + skip_mode_rate + inter_mode_bits_num + mv_rate + is_inter_rate +
+                           ifs_rate);
+    // Keep the Fast Luma and Chroma rate for future use
+    cand_bf->fast_luma_rate   = luma_rate;
+    cand_bf->fast_chroma_rate = 0;
+    // Assign fast cost
+    if (cand->skip_mode_allowed) {
+        skip_mode_rate = r->skip_mode_fac_bits[skip_mode_ctx][1];
+        if (skip_mode_rate < luma_rate) {
+            return (RDCOST(lambda, skip_mode_rate, luma_distortion));
+        }
+    }
+    return (RDCOST(lambda, luma_rate, luma_distortion));
+}
+
+// ==== SVT-AV1 rd_cost.c :1005 - svt_aom_inter_fast_cost (verbatim extract; do not edit) ====
+uint64_t svt_aom_inter_fast_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
+                                 uint64_t lambda, uint64_t luma_distortion) {
+    const BlockGeom*       blk_geom       = ctx->blk_geom;
+    BlkStruct*             blk_ptr        = ctx->blk_ptr;
+    ModeDecisionCandidate* cand           = cand_bf->cand;
+    MvReferenceFrame       rf[2]          = {cand->block_mi.ref_frame[0], cand->block_mi.ref_frame[1]};
+    const int8_t           ref_frame_type = av1_ref_frame_type(cand->block_mi.ref_frame);
+    CandidateMv*           ref_mv_stack   = &(ctx->ref_mv_stack[ref_frame_type][0]);
+
+    if (ctx->approx_inter_rate) {
+        return av1_inter_fast_cost_light(ctx, blk_ptr, cand_bf, luma_distortion, lambda, pcs, ref_mv_stack);
+    }
+    FrameHeader* frm_hdr = &pcs->ppcs->frm_hdr;
+
+    // Luma rate
+    uint32_t       luma_rate  = 0;
+    uint64_t       mv_rate    = 0;
+    PredictionMode inter_mode = (PredictionMode)cand->block_mi.mode;
+
+    uint64_t inter_mode_bits_num = 0;
+
+    const uint8_t skip_mode_ctx              = ctx->skip_mode_ctx;
+    const uint8_t is_compound                = is_inter_compound_mode(cand->block_mi.mode);
+    uint32_t      mode_context               = svt_aom_mode_context_analyzer(ctx->inter_mode_ctx[ref_frame_type], rf);
+    uint64_t      reference_picture_bits_num = 0;
+
+    //Reference Type and Mode Bit estimation
+    reference_picture_bits_num = ctx->estimate_ref_frames_num_bits[ref_frame_type];
+    if (is_compound) {
+        assert(INTER_COMPOUND_OFFSET(inter_mode) < INTER_COMPOUND_MODES);
+        inter_mode_bits_num +=
+            ctx->md_rate_est_ctx->inter_compound_mode_fac_bits[mode_context][INTER_COMPOUND_OFFSET(inter_mode)];
+    } else {
+        // uint32_t newmv_ctx = mode_context & NEWMV_CTX_MASK;
+        // inter_mode_bits_num = cand_bf->cand->md_rate_est_ctx->new_mv_mode_fac_bits[mode_ctx][0];
+
+        int16_t newmv_ctx = mode_context & NEWMV_CTX_MASK;
+        // aom_write_symbol(ec_writer, mode != NEWMV, frame_context->newmv_cdf[newmv_ctx], 2);
+        inter_mode_bits_num += ctx->md_rate_est_ctx->new_mv_mode_fac_bits[newmv_ctx][inter_mode != NEWMV];
+        if (inter_mode != NEWMV) {
+            const int16_t zero_mv_ctx = (mode_context >> GLOBALMV_OFFSET) & GLOBALMV_CTX_MASK;
+            // aom_write_symbol(ec_writer, mode != GLOBALMV, frame_context->zeromv_cdf[zero_mv_ctx],
+            // 2);
+            inter_mode_bits_num += ctx->md_rate_est_ctx->zero_mv_mode_fac_bits[zero_mv_ctx][inter_mode != GLOBALMV];
+            if (inter_mode != GLOBALMV) {
+                int16_t ref_mv_ctx = (mode_context >> REFMV_OFFSET) & REFMV_CTX_MASK;
+                /*aom_write_symbol(ec_writer, mode != NEARESTMV,
+                 * frame_context->refmv_cdf[refmv_ctx], 2);*/
+                inter_mode_bits_num += ctx->md_rate_est_ctx->ref_mv_mode_fac_bits[ref_mv_ctx][inter_mode != NEARESTMV];
+            }
+        }
+    }
+    if (inter_mode == NEWMV || inter_mode == NEW_NEWMV || have_nearmv_in_inter_mode(inter_mode)) {
+        //drLIdex cost estimation
+        const int32_t new_mv = inter_mode == NEWMV || inter_mode == NEW_NEWMV;
+        if (new_mv) {
+            int32_t idx;
+            for (idx = 0; idx < 2; ++idx) {
+                if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                    uint8_t drl_1_ctx = av1_drl_ctx(ref_mv_stack, idx);
+                    inter_mode_bits_num += ctx->md_rate_est_ctx->drl_mode_fac_bits[drl_1_ctx][cand->drl_index != idx];
+                    if (cand->drl_index == idx) {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (have_nearmv_in_inter_mode(inter_mode)) {
+            int32_t idx;
+            for (idx = 1; idx < 3; ++idx) {
+                if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                    uint8_t drl_ctx = av1_drl_ctx(ref_mv_stack, idx);
+                    inter_mode_bits_num +=
+                        ctx->md_rate_est_ctx->drl_mode_fac_bits[drl_ctx][cand->drl_index != (idx - 1)];
+
+                    if (cand->drl_index == (idx - 1)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (svt_aom_have_newmv_in_inter_mode(inter_mode)) {
+        if (is_compound) {
+            mv_rate = 0;
+
+            if (inter_mode == NEW_NEWMV) {
+                for (RefList ref_list_idx = 0; ref_list_idx < 2; ++ref_list_idx) {
+                    Mv mv     = cand->block_mi.mv[ref_list_idx];
+                    Mv ref_mv = cand->pred_mv[ref_list_idx];
+                    mv_rate += svt_av1_mv_bit_cost(&mv,
+                                                   &ref_mv,
+                                                   ctx->md_rate_est_ctx->nmv_vec_cost,
+                                                   ctx->md_rate_est_ctx->nmvcoststack,
+                                                   MV_COST_WEIGHT);
+                }
+            } else if (inter_mode == NEAREST_NEWMV || inter_mode == NEAR_NEWMV) {
+                Mv mv     = cand->block_mi.mv[1];
+                Mv ref_mv = cand->pred_mv[1];
+                mv_rate += svt_av1_mv_bit_cost(&mv,
+                                               &ref_mv,
+                                               ctx->md_rate_est_ctx->nmv_vec_cost,
+                                               ctx->md_rate_est_ctx->nmvcoststack,
+                                               MV_COST_WEIGHT);
+            } else {
+                assert(inter_mode == NEW_NEARESTMV || inter_mode == NEW_NEARMV);
+                Mv mv     = cand->block_mi.mv[0];
+                Mv ref_mv = cand->pred_mv[0];
+                mv_rate += svt_av1_mv_bit_cost(&mv,
+                                               &ref_mv,
+                                               ctx->md_rate_est_ctx->nmv_vec_cost,
+                                               ctx->md_rate_est_ctx->nmvcoststack,
+                                               MV_COST_WEIGHT);
+            }
+        } else {
+            assert(!is_compound); // single ref inter prediction
+            // unipred MVs stored in idx0
+            Mv mv     = cand->block_mi.mv[0];
+            Mv ref_mv = cand->pred_mv[0];
+            mv_rate   = svt_av1_mv_bit_cost(
+                &mv, &ref_mv, ctx->md_rate_est_ctx->nmv_vec_cost, ctx->md_rate_est_ctx->nmvcoststack, MV_COST_WEIGHT);
+        }
+    }
+    // inter intra mode rate
+    if (pcs->ppcs->scs->seq_header.enable_interintra_compound &&
+        /* Check if inter-intra is allowed for current block size / mode (even if the feature is off
+        * for the current block, we still need to signal inter-intra off.
+        */
+        svt_is_interintra_allowed(true, blk_geom->bsize, cand->block_mi.mode, rf)) {
+        const int interintra  = cand->block_mi.is_interintra_used;
+        const int bsize_group = eb_size_group_lookup[blk_geom->bsize];
+
+        inter_mode_bits_num +=
+            ctx->md_rate_est_ctx->inter_intra_fac_bits[bsize_group][cand->block_mi.is_interintra_used];
+
+        if (interintra) {
+            inter_mode_bits_num +=
+                ctx->md_rate_est_ctx->inter_intra_mode_fac_bits[bsize_group][cand->block_mi.interintra_mode];
+
+            if (svt_aom_is_interintra_wedge_used(blk_geom->bsize)) {
+                inter_mode_bits_num +=
+                    ctx->md_rate_est_ctx
+                        ->wedge_inter_intra_fac_bits[blk_geom->bsize][cand->block_mi.use_wedge_interintra];
+
+                if (cand->block_mi.use_wedge_interintra) {
+                    inter_mode_bits_num +=
+                        ctx->md_rate_est_ctx
+                            ->wedge_idx_fac_bits[blk_geom->bsize][cand->block_mi.interintra_wedge_index];
+                }
+            }
+        }
+    }
+    if (is_inter_singleref_mode(inter_mode) && frm_hdr->is_motion_mode_switchable && rf[1] != INTRA_FRAME) {
+        assert(!cand->block_mi.is_interintra_used);
+        const MotionMode motion_mode_rd           = cand->block_mi.motion_mode;
+        const BlockSize  bsize                    = blk_geom->bsize;
+        const MotionMode last_motion_mode_allowed = svt_aom_motion_mode_allowed(
+            pcs, cand->block_mi.num_proj_ref, blk_ptr->overlappable_neighbors, bsize, rf[0], rf[1], inter_mode);
+        switch (last_motion_mode_allowed) {
+        case SIMPLE_TRANSLATION:
+            break;
+        case OBMC_CAUSAL:
+            inter_mode_bits_num += ctx->md_rate_est_ctx->motion_mode_fac_bits1[bsize][motion_mode_rd == OBMC_CAUSAL];
+            break;
+        default:
+            inter_mode_bits_num += ctx->md_rate_est_ctx->motion_mode_fac_bits[bsize][motion_mode_rd];
+        }
+    }
+    // this func return 0 if masked=0 and distance=0
+    inter_mode_bits_num += get_compound_mode_rate(pcs, ctx, cand, blk_geom->bsize);
+    // Get the interpolation filter rate if IFS is performed at MDS0.  Otherwise, the filter is unknown, so the rate will be updated after IFS is performed.
+    uint32_t ifs_rate = 0;
+    if (ctx->ifs_ctrls.level == IFS_MDS0 &&
+        av1_is_interp_needed_md(&cand_bf->cand->block_mi, pcs, ctx->blk_geom->bsize) &&
+        frm_hdr->interpolation_filter == SWITCHABLE) {
+        ifs_rate = svt_aom_get_switchable_rate(
+            &cand_bf->cand->block_mi, frm_hdr, ctx, pcs->scs->seq_header.enable_dual_filter);
+    }
+    uint32_t is_inter_rate  = ctx->md_rate_est_ctx->intra_inter_fac_bits[ctx->is_inter_ctx][1];
+    uint32_t skip_mode_rate = pcs->ppcs->frm_hdr.skip_mode_params.skip_mode_flag && is_comp_ref_allowed(blk_geom->bsize)
+        ? ctx->md_rate_est_ctx->skip_mode_fac_bits[skip_mode_ctx][0]
+        : 0;
+    luma_rate = (uint32_t)(reference_picture_bits_num + skip_mode_rate + inter_mode_bits_num + mv_rate + is_inter_rate +
+                           ifs_rate);
+    // Keep the Fast Luma and Chroma rate for future use
+    cand_bf->fast_luma_rate   = luma_rate;
+    cand_bf->fast_chroma_rate = 0;
+    // Assign fast cost
+    if (cand->skip_mode_allowed) {
+        skip_mode_rate = ctx->md_rate_est_ctx->skip_mode_fac_bits[skip_mode_ctx][1];
+        if (skip_mode_rate < luma_rate) {
+            return (RDCOST(lambda, skip_mode_rate, luma_distortion));
+        }
+    }
+    return (RDCOST(lambda, luma_rate, luma_distortion));
+}
+
+// ==== SVT-AV1 product_coding_loop.c :7947 - estimate_ref_frames_num_bits (verbatim extract; do not edit) ====
+static void estimate_ref_frames_num_bits(ModeDecisionContext* ctx, PictureControlSet* pcs) {
+    uint64_t     comp_inter_fac_bits_uni = 0;
+    uint64_t     comp_inter_fac_bits_bi  = 0;
+    FrameHeader* frm_hdr                 = &pcs->ppcs->frm_hdr;
+    // does the feature use compound prediction or not
+    // (if not specified at the frame/segment level)
+    if (frm_hdr->reference_mode == REFERENCE_MODE_SELECT) {
+        if (MIN(ctx->blk_geom->bwidth, ctx->blk_geom->bheight) >= 8) {
+            int32_t reference_mode_context;
+            // aom_write_symbol(w, is_compound, svt_aom_get_reference_mode_cdf(blk_ptr->av1xd), 2);
+            reference_mode_context  = svt_aom_get_reference_mode_context_new(ctx->blk_ptr->av1xd);
+            comp_inter_fac_bits_uni = ctx->md_rate_est_ctx->comp_inter_fac_bits[reference_mode_context][0];
+            comp_inter_fac_bits_bi  = ctx->md_rate_est_ctx->comp_inter_fac_bits[reference_mode_context][1];
+        }
+    }
+    for (uint32_t ref_it = 0; ref_it < ctx->tot_ref_frame_types; ++ref_it) {
+        MvReferenceFrame ref_pair = ctx->ref_frame_type_arr[ref_it];
+        MvReferenceFrame rf[2];
+        av1_set_ref_frame(rf, ref_pair);
+
+        //single ref/list
+        if (rf[1] == NONE_FRAME) {
+            MvReferenceFrame ref_frame_type                   = rf[0];
+            ctx->estimate_ref_frames_num_bits[ref_frame_type] = estimate_ref_frame_type_bits(
+                                                                    ctx, ctx->blk_ptr, ref_frame_type, 0) +
+                comp_inter_fac_bits_uni;
+        } else {
+            ctx->estimate_ref_frames_num_bits[ref_pair] = estimate_ref_frame_type_bits(ctx, ctx->blk_ptr, ref_pair, 1) +
+                comp_inter_fac_bits_bi;
+        }
+    }
+}
+
 

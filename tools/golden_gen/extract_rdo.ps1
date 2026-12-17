@@ -27,6 +27,14 @@ $files = @{
     "common_utils.c"       = (Get-Content (Join-Path $src "Codec\common_utils.c") -Raw)
     "cabac_context_model.h" = (Get-Content (Join-Path $src "Codec\cabac_context_model.h") -Raw)
     "cabac_context_model.c" = (Get-Content (Join-Path $src "Codec\cabac_context_model.c") -Raw)
+    "entropy_coding.c"     = (Get-Content (Join-Path $src "Codec\entropy_coding.c") -Raw)
+    "inter_prediction.c"   = (Get-Content (Join-Path $src "Codec\inter_prediction.c") -Raw)
+    "inter_prediction.h"   = (Get-Content (Join-Path $src "Codec\inter_prediction.h") -Raw)
+    "block_structures.h"   = (Get-Content (Join-Path $src "Codec\block_structures.h") -Raw)
+    "filter.h"             = (Get-Content (Join-Path $src "Codec\filter.h") -Raw)
+    "rd_cost.c"            = (Get-Content (Join-Path $src "Codec\rd_cost.c") -Raw)
+    "rd_cost.h"            = (Get-Content (Join-Path $src "Codec\rd_cost.h") -Raw)
+    "product_coding_loop.c" = (Get-Content (Join-Path $src "Codec\product_coding_loop.c") -Raw)
 }
 # normalize line endings to LF so multi-line patterns match regardless of
 # how this script was saved
@@ -188,6 +196,86 @@ Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nic_level_default" "svt_aom_
 Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nic_level_rtc" "svt_aom_get_nic_level_rtc"
 Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nic_level_allintra" "svt_aom_get_nic_level_allintra"
 Emit-Block "enc_mode_config.c" "uint8_t svt_aom_set_nic_controls" "svt_aom_set_nic_controls"
+
+# ---- P2-7a: the inter-reference pred-context family (entropy_coding.c) ----
+# The shared predicate helpers first (headers + inter_prediction.c), then the
+# classes' context getters, the reference-mode / comp-reference family and the
+# switchable-interp context. Emitted AFTER every P2-6 block so the pre-P2-7
+# svt_rdo_gen.c prefix is byte-identical.
+Emit-Block "common_utils.c" "const uint8_t mi_size_wide[BLOCK_SIZES_ALL]" "mi_size_wide"
+Emit-Block "common_utils.c" "const uint8_t mi_size_high[BLOCK_SIZES_ALL]" "mi_size_high"
+Emit-Block "definitions.h" "static INLINE int32_t is_inter_compound_mode(PredictionMode mode)" "is_inter_compound_mode"
+Emit-Block "definitions.h" "static INLINE int is_inter_singleref_mode(PredictionMode mode)" "is_inter_singleref_mode"
+Emit-Block "block_structures.h" "static AOM_INLINE int has_second_ref" "has_second_ref"
+Emit-Block "block_structures.h" "static AOM_INLINE int has_uni_comp_refs" "has_uni_comp_refs"
+Emit-Block "block_structures.h" "static AOM_INLINE int is_intrabc_block" "is_intrabc_block"
+Emit-Block "block_structures.h" "static AOM_INLINE int is_inter_block" "is_inter_block"
+Emit-Lines "inter_prediction.h" "#define CHECK_BACKWARD_REFS" "#define IS_BACKWARD_REF_FRAME(ref_frame) CHECK_BACKWARD_REFS(ref_frame)" "IS_BACKWARD_REF_FRAME"
+Emit-Block "inter_prediction.h" "static INLINE int32_t is_comp_ref_allowed" "is_comp_ref_allowed"
+Emit-Block "inter_prediction.h" "static INLINE int is_interinter_compound_used" "is_interinter_compound_used"
+Emit-Block "inter_prediction.h" "static INLINE int is_any_masked_compound_used" "is_any_masked_compound_used"
+Emit-Block "inter_prediction.h" "static INLINE bool is_motion_variation_allowed_bsize" "is_motion_variation_allowed_bsize"
+Emit-Block "inter_prediction.h" "static INLINE int is_global_mv_block" "is_global_mv_block"
+Emit-Block "inter_prediction.h" "static INLINE uint32_t have_nearmv_in_inter_mode" "have_nearmv_in_inter_mode"
+Emit-Lines "inter_prediction.h" "#define n_elements(x)" "#define n_elements(x)" "n_elements"
+Emit-Block "inter_prediction.h" "static INLINE MvReferenceFrame comp_ref0" "comp_ref0"
+Emit-Block "inter_prediction.h" "static INLINE MvReferenceFrame comp_ref1" "comp_ref1"
+Emit-Block "inter_prediction.h" "static INLINE int8_t get_uni_comp_ref_idx" "get_uni_comp_ref_idx"
+Emit-Block "inter_prediction.h" "static INLINE int8_t av1_ref_frame_type" "av1_ref_frame_type"
+Emit-Lines "inter_prediction.h" "static const MvReferenceFrame ref_frame_map[TOTAL_COMP_REFS][2]" "{ALTREF2_FRAME, ALTREF_FRAME}};" "ref_frame_map"
+Emit-Block "inter_prediction.h" "static INLINE void av1_set_ref_frame" "av1_set_ref_frame"
+Emit-Block "filter.h" "static INLINE InterpFilter av1_extract_interp_filter" "av1_extract_interp_filter"
+Emit-Block "inter_prediction.c" "int svt_aom_is_masked_compound_type(COMPOUND_TYPE type)" "svt_aom_is_masked_compound_type"
+Emit-Block "inter_prediction.c" "int svt_aom_get_relative_dist_enc" "svt_aom_get_relative_dist_enc"
+Emit-Block "inter_prediction.c" "int svt_aom_is_interintra_wedge_used" "svt_aom_is_interintra_wedge_used"
+Emit-Block "entropy_coding.c" "int svt_aom_get_comp_index_context_enc" "svt_aom_get_comp_index_context_enc"
+Emit-Block "entropy_coding.c" "int svt_aom_get_comp_group_idx_context_enc" "svt_aom_get_comp_group_idx_context_enc"
+Emit-Block "entropy_coding.c" "static InterpFilter svt_aom_get_ref_filter_type" "svt_aom_get_ref_filter_type"
+Emit-Block "entropy_coding.c" "int svt_aom_get_pred_context_switchable_interp" "svt_aom_get_pred_context_switchable_interp"
+Emit-Block "entropy_coding.c" "int svt_aom_get_comp_reference_type_context_new(const MacroBlockD* xd) {" "svt_aom_get_comp_reference_type_context_new"
+Emit-Block "entropy_coding.c" "int svt_av1_get_pred_context_uni_comp_ref_p(const MacroBlockD* xd) {" "svt_av1_get_pred_context_uni_comp_ref_p"
+Emit-Block "entropy_coding.c" "int svt_av1_get_pred_context_uni_comp_ref_p1(const MacroBlockD* xd) {" "svt_av1_get_pred_context_uni_comp_ref_p1"
+Emit-Block "entropy_coding.c" "int svt_av1_get_pred_context_uni_comp_ref_p2(const MacroBlockD* xd) {" "svt_av1_get_pred_context_uni_comp_ref_p2"
+Emit-Block "entropy_coding.c" "int svt_aom_get_reference_mode_context_new(const MacroBlockD* xd) {" "svt_aom_get_reference_mode_context_new"
+Emit-Block "entropy_coding.c" "void svt_aom_collect_neighbors_ref_counts_new" "svt_aom_collect_neighbors_ref_counts_new"
+Emit-Block "entropy_coding.c" "static int32_t get_pred_context_ll2_or_l3gld" "get_pred_context_ll2_or_l3gld"
+Emit-Block "entropy_coding.c" "static int32_t get_pred_context_last_or_last2" "get_pred_context_last_or_last2"
+Emit-Block "entropy_coding.c" "static int32_t get_pred_context_last3_or_gld" "get_pred_context_last3_or_gld"
+Emit-Block "entropy_coding.c" "static int32_t get_pred_context_brfarf2_or_arf" "get_pred_context_brfarf2_or_arf"
+Emit-Block "entropy_coding.c" "static int32_t get_pred_context_brf_or_arf2" "get_pred_context_brf_or_arf2"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_comp_ref_p(const MacroBlockD* xd) {" "svt_av1_get_pred_context_comp_ref_p"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_comp_ref_p1(const MacroBlockD* xd) {" "svt_av1_get_pred_context_comp_ref_p1"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_comp_ref_p2(const MacroBlockD* xd) {" "svt_av1_get_pred_context_comp_ref_p2"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_comp_bwdref_p(const MacroBlockD* xd) {" "svt_av1_get_pred_context_comp_bwdref_p"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_comp_bwdref_p1(const MacroBlockD* xd) {" "svt_av1_get_pred_context_comp_bwdref_p1"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p1(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p1"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p2(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p2"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p3(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p3"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p4(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p4"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p5(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p5"
+Emit-Block "entropy_coding.c" "int32_t svt_av1_get_pred_context_single_ref_p6(const MacroBlockD* xd) {" "svt_av1_get_pred_context_single_ref_p6"
+
+# ---- P2-7b: the inter fast-cost family (rd_cost.c + supporting helpers) ----
+# Appended after every P2-6 / P2-7a block so the pre-P2-7b svt_rdo_gen.c
+# prefix is byte-identical.
+Emit-Block "common_utils.c" "const uint8_t eb_size_group_lookup[BLOCK_SIZES_ALL]" "eb_size_group_lookup"
+Emit-Block "entropy_coding.c" "int svt_aom_is_nontrans_global_motion(const BlockModeInfo* block_mi" "svt_aom_is_nontrans_global_motion"
+Emit-Block "entropy_coding.c" "MotionMode svt_aom_motion_mode_allowed(const PictureControlSet* pcs" "svt_aom_motion_mode_allowed"
+Emit-Block "inter_prediction.c" "int16_t svt_aom_mode_context_analyzer" "svt_aom_mode_context_analyzer"
+Emit-Block "mode_decision.c" "int32_t svt_aom_have_newmv_in_inter_mode(PredictionMode mode)" "svt_aom_have_newmv_in_inter_mode"
+Emit-Block "mode_decision.c" "int svt_is_interintra_allowed(uint8_t enable_inter_intra" "svt_is_interintra_allowed"
+Emit-Block "rd_cost.h" "static INLINE uint8_t av1_drl_ctx" "av1_drl_ctx"
+Emit-Block "rd_cost.h" "static INLINE int32_t av1_is_interp_needed_md" "av1_is_interp_needed_md"
+Emit-Block "rd_cost.c" "MvJointType svt_av1_get_mv_joint(const Mv* mv)" "svt_av1_get_mv_joint"
+Emit-Block "rd_cost.c" "static int32_t mv_cost(const Mv* mv" "mv_cost"
+Emit-Block "rd_cost.c" "int32_t svt_av1_mv_bit_cost_light(const Mv* mv, const Mv* ref)" "svt_av1_mv_bit_cost_light"
+Emit-Block "rd_cost.c" "int32_t svt_av1_mv_bit_cost(const Mv* mv, const Mv* ref" "svt_av1_mv_bit_cost"
+Emit-Block "rd_cost.c" "uint64_t estimate_ref_frame_type_bits(ModeDecisionContext* ctx" "estimate_ref_frame_type_bits"
+Emit-Block "rd_cost.c" "static INLINE uint32_t get_compound_mode_rate" "get_compound_mode_rate"
+Emit-Block "rd_cost.c" "int32_t svt_aom_get_switchable_rate(BlockModeInfo* block_mi" "svt_aom_get_switchable_rate"
+Emit-Block "rd_cost.c" "static uint64_t av1_inter_fast_cost_light" "av1_inter_fast_cost_light"
+Emit-Block "rd_cost.c" "uint64_t svt_aom_inter_fast_cost(PictureControlSet* pcs" "svt_aom_inter_fast_cost"
+Emit-Block "product_coding_loop.c" "static void estimate_ref_frames_num_bits(ModeDecisionContext* ctx, PictureControlSet* pcs)" "estimate_ref_frames_num_bits"
 
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII

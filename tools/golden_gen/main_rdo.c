@@ -703,6 +703,157 @@ static void emit_estimate_syntax_rate_inter(void) {
     }
 }
 
+// =====================================================================
+// Section 10 (P2-7a): the inter-reference pred-context family
+// (entropy_coding.c :52-99, :1522-1573, :1701-2100)
+// =====================================================================
+// A neighbor-state fixture list: the above/left block_mi field set the
+// context family reads (mode, ref_frame[0/1], interp_filters, comp group /
+// index flags). 18 states cover intra, all seven single refs with a spread
+// of filter pairs (incl. BILINEAR=3, the sentinel value the switchable-interp
+// context compares against SWITCHABLE_FILTERS), the nine unidirectional
+// compound pairs and bidirectional compounds.
+struct IcNeighbor {
+    int present;
+    int mode;
+    int rf0, rf1;
+    uint32_t filters;
+    int comp_group_idx;
+    int compound_idx;
+};
+#define ICF(y, x) ((uint32_t)(y) | ((uint32_t)(x) << 16))
+static const struct IcNeighbor kIcStates[18] = {
+    {0, 0, 0, -1, 0, 0, 0},                                  // 0 absent
+    {1, DC_PRED, INTRA_FRAME, NONE_FRAME, ICF(0, 0), 0, 0},       // 1 intra
+    {1, NEARESTMV, LAST_FRAME, NONE_FRAME, ICF(0, 2), 0, 0},      // 2 single LAST (y=0,x=2)
+    {1, NEARMV, LAST2_FRAME, NONE_FRAME, ICF(1, 2), 0, 0},        // 3 single LAST2
+    {1, GLOBALMV, LAST3_FRAME, NONE_FRAME, ICF(2, 0), 0, 0},      // 4 single LAST3
+    {1, NEWMV, GOLDEN_FRAME, NONE_FRAME, ICF(3, 3), 0, 0},        // 5 single GOLDEN
+    {1, NEARESTMV, BWDREF_FRAME, NONE_FRAME, ICF(0, 1), 0, 0},    // 6 single BWDREF
+    {1, NEARMV, ALTREF2_FRAME, NONE_FRAME, ICF(2, 2), 0, 0},      // 7 single ALTREF2
+    {1, NEWMV, ALTREF_FRAME, NONE_FRAME, ICF(0, 2), 0, 0},        // 8 single ALTREF
+    {1, NEAREST_NEARESTMV, LAST_FRAME, LAST2_FRAME, ICF(1, 0), 0, 0},   // 9 uni LAST,LAST2 (y=1)
+    {1, NEAR_NEARMV, LAST2_FRAME, LAST3_FRAME, ICF(1, 0), 0, 1},        // 10 uni LAST2,LAST3
+    {1, NEAREST_NEWMV, LAST3_FRAME, GOLDEN_FRAME, ICF(2, 1), 1, 0},     // 11 uni LAST3,GOLDEN
+    {1, NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, ICF(2, 1), 1, 1},      // 12 bi LAST,BWDREF (y=2)
+    {1, NEAR_NEWMV, LAST2_FRAME, ALTREF2_FRAME, ICF(1, 1), 0, 0},       // 13 bi LAST2,ALTREF2
+    {1, NEW_NEARMV, GOLDEN_FRAME, ALTREF_FRAME, ICF(3, 0), 1, 1},       // 14 bi GOLDEN,ALTREF
+    {1, GLOBAL_GLOBALMV, BWDREF_FRAME, ALTREF_FRAME, ICF(2, 1), 0, 1},  // 15 uni BWDREF,ALTREF
+    {1, NEW_NEWMV, ALTREF2_FRAME, ALTREF_FRAME, ICF(1, 2), 1, 0},       // 16 uni ALTREF2,ALTREF
+    {1, NEAREST_NEARESTMV, LAST3_FRAME, ALTREF_FRAME, ICF(3, 2), 0, 1}, // 17 bi LAST3,ALTREF (y=3)
+};
+
+static MbModeInfo g_icAbove;
+static MbModeInfo g_icLeft;
+static MbModeInfo g_icCur;
+static MbModeInfo* g_icMiPtr[3];
+static MacroBlockD g_icXd;
+
+static void ic_set_state(MbModeInfo* mi, const struct IcNeighbor* s) {
+    memset(mi, 0, sizeof(*mi));
+    mi->bsize = BLOCK_16X16;
+    mi->block_mi.mode = (PredictionMode)s->mode;
+    mi->block_mi.ref_frame[0] = s->rf0;
+    mi->block_mi.ref_frame[1] = s->rf1;
+    mi->block_mi.interp_filters = s->filters;
+    mi->block_mi.comp_group_idx = s->comp_group_idx;
+    mi->block_mi.compound_idx = s->compound_idx;
+}
+
+// Build the xd fixture: mi[-mi_stride] = above, mi[-1] = left, mi[0] = cur.
+// A NULL state index means the edge is absent (pointer NULL + flag 0).
+static void ic_build_xd(int above_idx, int left_idx) {
+    memset(&g_icXd, 0, sizeof(g_icXd));
+    memset(&g_icCur, 0, sizeof(g_icCur));
+    memset(&g_icAbove, 0, sizeof(g_icAbove));
+    memset(&g_icLeft, 0, sizeof(g_icLeft));
+    g_icCur.bsize = BLOCK_16X16;
+    if (above_idx >= 0) ic_set_state(&g_icAbove, &kIcStates[above_idx]);
+    if (left_idx >= 0) ic_set_state(&g_icLeft, &kIcStates[left_idx]);
+    g_icMiPtr[0] = &g_icAbove;
+    g_icMiPtr[1] = &g_icLeft;
+    g_icMiPtr[2] = &g_icCur;
+    g_icXd.mi = &g_icMiPtr[2];
+    g_icXd.mi_stride = 2;
+    g_icXd.up_available = (int8_t)(above_idx >= 0);
+    g_icXd.left_available = (int8_t)(left_idx >= 0);
+    g_icXd.above_mbmi = (above_idx >= 0) ? &g_icAbove : NULL;
+    g_icXd.left_mbmi = (left_idx >= 0) ? &g_icLeft : NULL;
+}
+
+static void ic_emit_one(int c, int above_idx, int left_idx) {
+    int i;
+    ic_build_xd(above_idx, left_idx);
+    svt_aom_collect_neighbors_ref_counts_new(&g_icXd);
+    printf("ic_ctx %d %d %d %d %d %d %d %d %d %d %d %d %d",
+           c, svt_aom_get_comp_group_idx_context_enc(&g_icXd),
+           svt_aom_get_reference_mode_context_new(&g_icXd),
+           svt_aom_get_comp_reference_type_context_new(&g_icXd),
+           svt_av1_get_pred_context_uni_comp_ref_p(&g_icXd),
+           svt_av1_get_pred_context_uni_comp_ref_p1(&g_icXd),
+           svt_av1_get_pred_context_uni_comp_ref_p2(&g_icXd),
+           svt_av1_get_pred_context_comp_ref_p(&g_icXd),
+           svt_av1_get_pred_context_comp_ref_p1(&g_icXd),
+           svt_av1_get_pred_context_comp_ref_p2(&g_icXd),
+           svt_av1_get_pred_context_comp_bwdref_p(&g_icXd),
+           svt_av1_get_pred_context_comp_bwdref_p1(&g_icXd),
+           svt_av1_get_pred_context_single_ref_p1(&g_icXd));
+    printf(" %d %d %d %d %d %d %d %d %d",
+           svt_av1_get_pred_context_single_ref_p2(&g_icXd),
+           svt_av1_get_pred_context_single_ref_p3(&g_icXd),
+           svt_av1_get_pred_context_single_ref_p4(&g_icXd),
+           svt_av1_get_pred_context_single_ref_p5(&g_icXd),
+           svt_av1_get_pred_context_single_ref_p6(&g_icXd),
+           svt_aom_get_pred_context_switchable_interp(LAST_FRAME, INTRA_FRAME, &g_icXd, 0),
+           svt_aom_get_pred_context_switchable_interp(LAST_FRAME, INTRA_FRAME, &g_icXd, 1),
+           svt_aom_get_pred_context_switchable_interp(LAST_FRAME, BWDREF_FRAME, &g_icXd, 0),
+           svt_aom_get_pred_context_switchable_interp(ALTREF_FRAME, INTRA_FRAME, &g_icXd, 1));
+    for (i = 0; i < TOTAL_REFS_PER_FRAME; ++i)
+        printf(" %d", (int)g_icXd.neighbors_ref_counts[i]);
+    printf("\n");
+}
+
+static void emit_inter_ctx(void) {
+    static const struct { int eoh, bits, cur, bck, fwd; } hints[12] = {
+        {0, 3, 10, 8, 12}, {0, 5, 10, 8, 12}, {1, 3, 10, 8, 12}, {1, 7, 10, 8, 12},
+        {1, 3, 10, 10, 10}, {1, 5, 10, 9, 10}, {1, 5, 10, 11, 10}, {1, 7, 127, 100, 20},
+        {1, 7, 127, 20, 100}, {1, 7, 5, 124, 126}, {1, 4, 0, 7, 8}, {1, 4, 9, 0, 1},
+    };
+    int c = 0, a, l, h;
+    // no edges; above-only; left-only; both (18 x 18 = the full state cross)
+    ic_emit_one(c++, -1, -1);
+    for (a = 0; a < 18; ++a) ic_emit_one(c++, a, -1);
+    for (l = 0; l < 18; ++l) ic_emit_one(c++, -1, l);
+    for (a = 0; a < 18; ++a)
+        for (l = 0; l < 18; ++l) ic_emit_one(c++, a, l);
+    // the compound-index context: order-hint fixtures x neighbor-state pairs.
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    for (h = 0; h < 12; ++h) {
+        int a2 = (h * 5 + 1) % 18;
+        int l2 = (h * 7 + 3) % 18;
+        int i;
+        g_scs.seq_header.order_hint_info.enable_order_hint = (uint8_t)hints[h].eoh;
+        g_scs.seq_header.order_hint_info.order_hint_bits = (uint8_t)hints[h].bits;
+        g_scs.seq_header.order_hint_info.enable_jnt_comp = 1;
+        g_ppcs.cur_order_hint = (uint32_t)hints[h].cur;
+        for (i = 0; i < INTER_REFS_PER_FRAME; ++i) g_ppcs.ref_order_hint[i] = (uint32_t)(i * 3);
+        ic_build_xd(a2, l2);
+        svt_aom_collect_neighbors_ref_counts_new(&g_icXd);
+        printf("ic_cidx %d %d %d %d %d %d %d %d %d %d",
+               h, hints[h].eoh, hints[h].bits, hints[h].cur, hints[h].bck, hints[h].fwd,
+               svt_aom_get_comp_index_context_enc(&g_ppcs, hints[h].cur, hints[h].bck, hints[h].fwd,
+                                                  &g_icXd),
+               svt_aom_get_comp_group_idx_context_enc(&g_icXd),
+               svt_aom_get_comp_reference_type_context_new(&g_icXd),
+               svt_aom_get_reference_mode_context_new(&g_icXd));
+        for (i = 0; i < TOTAL_REFS_PER_FRAME; ++i)
+            printf(" %d", (int)g_icXd.neighbors_ref_counts[i]);
+        printf("\n");
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -713,5 +864,6 @@ int main(void) {
     emit_set_nic_controls();
     emit_set_cand_reduction();
     emit_estimate_syntax_rate_inter();  // P2-6: appended at the end (intra-row guard)
+    emit_inter_ctx();                   // P2-7a: appended at the end
     return 0;
 }

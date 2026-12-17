@@ -12,16 +12,31 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <string.h>
+#include <stdlib.h>
 
 // SVT macros (EbConfigMacros / definitions.h), same treatment as shims.h.
 #define INLINE inline
 #define AOM_FORCE_INLINE inline
+#define AOM_INLINE inline          // block_structures.h / inter_prediction.h inline style
 #define NOINLINE
 #define ATTRIBUTE_PACKED
 #define UNUSED(x) ((void)(x))
 #ifdef _MSC_VER
 #include <intrin.h>  // _BitScanReverse for the extracted get_msb MSVC branch (definitions.h:605)
 #endif
+#define av1_zero(dest) memset(&(dest), 0, sizeof(dest))    // definitions.h:1634
+#define COMPOUND_TYPE CompoundType                         // definitions.h:1263
+#define ABS(x) (((x) < 0) ? -(x) : (x))                    // aom_dsp/aom_dsp_common.h ABS
+#define MV_COST_WEIGHT 108                                 // rd_cost.c:26
+#define RDDIV_BITS 7                                       // rd_cost.h:34
+#define ROUND_POWER_OF_TWO(value, n) (((value) + (((1 << (n)) >> 1))) >> (n))  // definitions.h:457
+#define RDCOST(RM, R, D)                                                         \
+    (ROUND_POWER_OF_TWO(((int64_t)(R)) * ((int64_t)(RM)), AV1_PROB_COST_SHIFT) + \
+     ((int64_t)(D) * ((int64_t)1 << RDDIV_BITS)))  // rd_cost.h:36-38
+#define CLIP3(min_val, max_val, a) (((a) < (min_val)) ? (min_val) : (((a) > (max_val)) ? (max_val) : (a)))  // utility.h:101
+#define MV_IN_USE_BITS 14                          // cabac_context_model.h:197
+#define MV_UPP (1 << MV_IN_USE_BITS)               // cabac_context_model.h:198
+#define MV_LOW (-(1 << MV_IN_USE_BITS))            // cabac_context_model.h:199
 #define AOMMIN(x, y) (((x) < (y)) ? (x) : (y))            // definitions.h:1001
 #define AOMMAX(x, y) (((x) > (y)) ? (x) : (y))            // definitions.h:1002
 #ifndef MAX
@@ -77,6 +92,8 @@ typedef uint16_t AomCdfProb;
 #define CONFIG_ENABLE_INTER_COMPOUND 1 // EbConfigMacros.h:187 (non-RTC default)
 #define CONFIG_ENABLE_OBMC 1           // EbConfigMacros.h:167 (non-RTC default)
 #define CONFIG_ENABLE_WARP 1           // EbConfigMacros.h:226 (non-RTC default)
+#define CONFIG_ENABLE_GLOBAL_MOTION 1  // EbConfigMacros.h:183 (non-RTC default)
+#define CONFIG_ENABLE_INTRA_BC 1       // EbConfigMacros.h:214 (non-RTC default)
 
 // The threaded CONFIG_ENABLE_INTER_INTRA shim (svt_rdo_gen.c substitution;
 // defined in main_rdo.c).
@@ -330,22 +347,223 @@ typedef enum {
 #define MAX_QP_VALUE 63                      // definitions.h:1646
 
 // ---------------------------------------------------------------------
+// P2-7: the inter-reference pred-context / fast-cost carrier shims.
+// Every enum order, macro value, field name and helper body below is the
+// reference's (cited per line in the extraction script). The structs are
+// the MINIMAL field sets the extracted entropy_coding.c / rd_cost.c /
+// product_coding_loop.c bodies touch.
+// ---------------------------------------------------------------------
+
+// Reference-frame set plumbing (definitions.h:1376-1419).
+#define REFS_PER_FRAME 7              // definitions.h:1389
+#define TOTAL_REFS_PER_FRAME 8        // definitions.h:1377 (INTRA_FRAME..ALTREF_FRAME)
+#define INTER_REFS_PER_FRAME 7        // definitions.h:1390
+#define REF_FRAMES 8                  // definitions.h:1384
+#define FWD_RF_OFFSET(ref) ((ref) - LAST_FRAME)    // definitions.h:1393
+#define BWD_RF_OFFSET(ref) ((ref) - BWDREF_FRAME)  // definitions.h:1394
+#define TOTAL_UNIDIR_COMP_REFS 9      // definitions.h:1367
+#define TOTAL_COMP_REFS 21            // definitions.h:1382 = FWD_REFS * BWD_REFS + 9
+#define MODE_CTX_REF_FRAMES 29        // definitions.h:1419 = TOTAL_REFS_PER_FRAME + TOTAL_COMP_REFS
+#define COMP_NEWMV_CTXS 5             // definitions.h:1331
+#define MAX_REF_MV_STACK_SIZE 8       // definitions.h:1343
+#define REF_CAT_LEVEL 640             // definitions.h:1344
+// RefList (definitions.h:1879-1885).
+typedef enum { REF_LIST_0 = 0, REF_LIST_1 = 1, TOTAL_NUM_OF_REF_LISTS = 2, INVALID_LIST = 0xFF } RefList;
+
+// MotionMode (definitions.h:1229-1234; MOTION_MODES = 3 is the macro above).
+typedef enum { SIMPLE_TRANSLATION = 0, OBMC_CAUSAL, WARPED_CAUSAL } MotionMode;
+// InterIntraMode (definitions.h:1236; INTERINTRA_MODES = 4 is the macro above).
+typedef enum { II_DC_PRED = 0, II_V_PRED, II_H_PRED, II_SMOOTH_PRED } InterIntraMode;
+// CompoundType (definitions.h:1238-1245; MASKED_COMPOUND_TYPES = 2 is above).
+typedef enum { COMPOUND_AVERAGE, COMPOUND_DISTWTD, COMPOUND_WEDGE, COMPOUND_DIFFWTD, COMPOUND_TYPES } CompoundType;
+// TransformationType (definitions.h:1740-1747).
+typedef enum { IDENTITY = 0, TRANSLATION, ROTZOOM, AFFINE } TransformationType;
+// InterpFilter (definitions.h:818-827; SWITCHABLE_FILTERS = 3 above).
+typedef enum { EIGHTTAP_REGULAR = 0, EIGHTTAP_SMOOTH, MULTITAP_SHARP, BILINEAR, INTERP_FILTERS_ALL } InterpFilter;
+#define SWITCHABLE (SWITCHABLE_FILTERS + 1)  // definitions.h:826
+#define INTER_FILTER_COMP_OFFSET (SWITCHABLE_FILTERS + 1)  // filter.h:77
+#define INTER_FILTER_DIR_OFFSET ((SWITCHABLE_FILTERS + 1) * 2)  // filter.h:78
+typedef uint32_t InterpFilters;  // filter.h:58
+
+// DIFFWTD_MASK_TYPE (definitions.h:1270-1274) + InterInterCompoundData
+// (definitions.h:1277-1293), verbatim layout.
+typedef enum { DIFFWTD_38 = 0, DIFFWTD_38_INV, DIFFWTD_MASK_TYPES } DIFFWTD_MASK_TYPE;
+typedef struct {
+    CompoundType       type;
+    uint8_t            wedge_index;
+    uint8_t            wedge_sign;
+    DIFFWTD_MASK_TYPE  mask_type;
+} InterInterCompoundData;
+
+// ReferenceMode (definitions.h:1472-1477).
+typedef enum { SINGLE_REFERENCE = 0, COMPOUND_REFERENCE = 1, REFERENCE_MODE_SELECT = 2, REFERENCE_MODES = 3 } ReferenceMode;
+// CompReferenceType (definitions.h:1105-1109).
+typedef enum { UNIDIR_COMP_REFERENCE = 0, BIDIR_COMP_REFERENCE = 1, COMP_REFERENCE_TYPES = 2 } CompReferenceType;
+
+// MvJointType (cabac_context_model.h:155-160).
+typedef enum MvJointType { MV_JOINT_ZERO = 0, MV_JOINT_HNZVZ, MV_JOINT_HZVNZ, MV_JOINT_HNZVNZ } MvJointType;
+
+// Mode-context bit packing (definitions.h:1324-1326; the CONTEXTS counts
+// are the RDO-table dimensions defined further below).
+#define GLOBALMV_OFFSET 3
+#define REFMV_OFFSET 4
+#define NEWMV_CTX_MASK ((1 << GLOBALMV_OFFSET) - 1)
+#define GLOBALMV_CTX_MASK ((1 << (REFMV_OFFSET - GLOBALMV_OFFSET)) - 1)
+#define REFMV_CTX_MASK ((1 << (8 - REFMV_OFFSET)) - 1)
+#define INTER_COMPOUND_OFFSET(mode) ((uint8_t)((mode) - NEAREST_NEARESTMV))  // cabac_context_model.h:232
+
+// IfsLevel (definitions.h:856-863) + InterpolationSearchCtrls (md_process.h:660-665).
+typedef enum IfsLevel { IFS_OFF = 0, IFS_MDS0, IFS_MDS1, IFS_MDS2, IFS_MDS3 } IfsLevel;
+typedef struct InterpolationSearchCtrls {
+    IfsLevel level;
+} InterpolationSearchCtrls;
+
+// SkipModeInfo (av1_structs.h:402-416): the skip_mode_flag the fast cost reads.
+typedef struct SkipModeInfo {
+    int skip_mode_allowed;
+    int skip_mode_flag;
+    int ref_frame_idx_0;
+    int ref_frame_idx_1;
+} SkipModeInfo;
+
+// OrderHintInfo (av1_structs.h:79-96) + SeqHeader tail fields the context
+// family reads (av1_structs.h:215/:220/:231/:234).
+typedef struct OrderHintInfo {
+    uint8_t enable_order_hint;
+    uint8_t enable_jnt_comp;
+    uint8_t enable_ref_frame_mvs;
+    uint8_t order_hint_bits;
+} OrderHintInfo;
+typedef struct SeqHeader {
+    OrderHintInfo order_hint_info;
+    uint8_t       enable_interintra_compound;
+    uint8_t       enable_masked_compound;
+    uint8_t       enable_dual_filter;
+} SeqHeader;
+
+// WarpedMotionParams (definitions.h:1755-1760), verbatim layout.
+typedef struct WarpedMotionParams {
+    TransformationType wmtype;
+    int32_t            wmmat[6];
+    int16_t            alpha, beta, gamma, delta;
+    int8_t             invalid;
+} WarpedMotionParams;
+
+// Mv (mv.h:42-49, verbatim layout: the anonymous union arm the extracted
+// svt_av1_mv_bit_cost initializer `Mv temp_diff = {{x, y}}` needs).
+#pragma warning(push)
+#pragma warning(disable : 4201)
+typedef union Mv {
+    struct {
+        int16_t x;
+        int16_t y;
+    };
+    uint32_t as_int;
+} Mv;
+#pragma warning(pop)
+
+// CandidateMv (mv.h:51-55, verbatim layout).
+typedef struct CandidateMv {
+    Mv      this_mv;
+    Mv      comp_mv;
+    int32_t weight;
+} CandidateMv;
+
+// BlockModeInfo (block_structures.h:36-95) + MbModeInfo (:97-104), the
+// consumed fields (verbatim names/types).
+typedef struct BlockModeInfo {
+    PredictionMode      mode;
+    Mv                  mv[2];
+    MvReferenceFrame    ref_frame[2];
+    uint32_t            interp_filters;
+    InterInterCompoundData interinter_comp;
+    MotionMode          motion_mode;
+    uint8_t             num_proj_ref;
+    InterIntraMode      interintra_mode;
+    int8_t              interintra_wedge_index;
+    uint8_t             is_interintra_used : 1;
+    uint8_t             use_wedge_interintra : 1;
+    uint8_t             comp_group_idx : 1;
+    uint8_t             compound_idx : 1;
+    uint8_t             skip : 1;
+    uint8_t             skip_mode : 1;
+    uint8_t             use_intrabc : 1;
+} BlockModeInfo;
+typedef struct MbModeInfo {
+    BlockModeInfo block_mi;
+    BlockSize     bsize;
+} MbModeInfo;
+
+// MacroBlockD (coding_unit.h:81-111), the consumed fields (verbatim
+// names/types; mi is MbModeInfo** exactly as the reference).
+typedef struct MacroBlockD {
+    uint8_t     ref_mv_count[MODE_CTX_REF_FRAMES];
+    int8_t      up_available;
+    int8_t      left_available;
+    int32_t     mi_stride;
+    MbModeInfo** mi;
+    uint8_t     neighbors_ref_counts[TOTAL_REFS_PER_FRAME];
+    MbModeInfo* above_mbmi;
+    MbModeInfo* left_mbmi;
+} MacroBlockD;
+
+// BlockGeom (utility.h:45-62), the consumed fields.
+typedef struct BlockGeom {
+    uint8_t   bwidth;
+    uint8_t   bheight;
+    BlockSize bsize;
+} BlockGeom;
+
+// BlkStruct (coding_unit.h:159-212), the consumed fields.
+typedef struct BlkStruct {
+    MacroBlockD* av1xd;
+    uint32_t     overlappable_neighbors;
+} BlkStruct;
+
+// ModeDecisionCandidate (mode_decision.h:45-60) + ModeDecisionCandidateBuffer
+// (:63-90), the consumed fields.
+typedef struct ModeDecisionCandidate {
+    BlockModeInfo block_mi;
+    Mv            pred_mv[2];
+    bool          skip_mode_allowed;
+    uint8_t       drl_index;
+} ModeDecisionCandidate;
+typedef struct ModeDecisionCandidateBuffer {
+    ModeDecisionCandidate* cand;
+    uint64_t               fast_luma_rate;
+    uint64_t               fast_chroma_rate;
+    uint64_t               luma_fast_dist;
+} ModeDecisionCandidateBuffer;
+
+// ---------------------------------------------------------------------
 // Struct shims (the walls threaded per the port's carrier pattern).
 // Field names/types are VERBATIM from the cited headers so the extracted
 // bodies compile unmodified.
 // ---------------------------------------------------------------------
 
 // FrameHeader wall (av1_structs.h): exactly the fields
-// svt_aom_estimate_mv_rate reads (md_rate_estimation.c:465/:475).
+// svt_aom_estimate_mv_rate reads (md_rate_estimation.c:465/:475) plus the
+// P2-7 inter fields the reference fast-cost / context bodies read
+// (av1_structs.h:489/:581/:584/:588 + the reference_mode / interpolation /
+// motion-mode gates).
 typedef struct FrameHeader {
     uint8_t allow_high_precision_mv;
     uint8_t allow_intrabc;
+    uint8_t allow_screen_content_tools;
+    uint8_t force_integer_mv;
+    InterpFilter interpolation_filter;
+    uint8_t is_motion_mode_switchable;
+    uint8_t allow_warped_motion;
+    ReferenceMode reference_mode;
+    SkipModeInfo skip_mode_params;
 } FrameHeader;
 
 // PictureParentControlSet wall (pcs.h): the fields the RDO surface reads
 // (frm_hdr for estimate_mv_rate; update_type/hierarchical_levels for
 // frame_is_leaf + use_flat_ipp; the ref-list tail gate
-// enc_mode_config.c:4390-4391).
+// enc_mode_config.c:4390-4391) plus the P2-7 inter fields (scs, global
+// motion wmtype, the order hints of get_comp_index_context_enc).
+struct SequenceControlSet;
 typedef struct PictureParentControlSet {
     FrameHeader frm_hdr;
     SvtAv1FrameUpdateType update_type;
@@ -353,15 +571,20 @@ typedef struct PictureParentControlSet {
     uint8_t ref_list0_count_try;
     uint8_t ref_list1_count_try;
     uint8_t use_best_me_unipred_cand_only;
+    struct SequenceControlSet* scs;              // pcs.h:792-scope owner
+    WarpedMotionParams         global_motion[TOTAL_REFS_PER_FRAME];  // pcs.h:963
+    uint32_t                   cur_order_hint;   // pcs.h:792
+    uint32_t                   ref_order_hint[INTER_REFS_PER_FRAME];  // pcs.h:793
 } PictureParentControlSet;
 
 // SvtAv1EncConfig / SequenceControlSet wall (scs.h): the
-// static_config.rtc read (enc_mode_config.c:4171).
+// static_config.rtc read (enc_mode_config.c:4171) + the P2-7 seq_header.
 typedef struct SvtAv1EncConfig {
     uint8_t rtc;
 } SvtAv1EncConfig;
 typedef struct SequenceControlSet {
     SvtAv1EncConfig static_config;
+    SeqHeader       seq_header;
 } SequenceControlSet;
 
 // PictureControlSet wall (pcs.h): approx_inter_rate (estimate_mv_rate
@@ -436,11 +659,26 @@ typedef struct NicCtrls {               // md_process.h:516-521
 
 // ModeDecisionContext wall (md_process.h): exactly the fields the two
 // extracted setters touch (lpd1_ctrls.pd1_level :4169,
-// cand_reduction_ctrls :4168, nic_ctrls :4589).
+// cand_reduction_ctrls :4168, nic_ctrls :4589) plus the P2-7 inter-cost
+// reads (md_process.h:1012-1013, :1061-1063, :1198, :1206, :1251).
+struct MdRateEstimationContext;
 typedef struct ModeDecisionContext {
     Lpd1Ctrls lpd1_ctrls;
     CandReductionCtrls cand_reduction_ctrls;
     NicCtrls nic_ctrls;
+    // P2-7 inter surface.
+    struct MdRateEstimationContext* md_rate_est_ctx;  // :1050-scope rate tables
+    BlkStruct*         blk_ptr;                       // :1215
+    BlockGeom*         blk_geom;                      // :1205
+    uint8_t            is_inter_ctx;                  // :1012
+    uint8_t            skip_mode_ctx;                 // :1013
+    CandidateMv        ref_mv_stack[MODE_CTX_REF_FRAMES][MAX_REF_MV_STACK_SIZE];  // :1061
+    int16_t            inter_mode_ctx[MODE_CTX_REF_FRAMES];  // :1063
+    uint64_t           estimate_ref_frames_num_bits[MODE_CTX_REF_FRAMES];  // :1198
+    InterpolationSearchCtrls ifs_ctrls;               // :1206
+    uint8_t            approx_inter_rate;             // :1251
+    uint8_t            tot_ref_frame_types;           // :1203
+    MvReferenceFrame   ref_frame_type_arr[MODE_CTX_REF_FRAMES];  // :1204
 } ModeDecisionContext;
 
 // LvMapEobCost / LvMapCoeffCost (md_rate_estimation.h:33-44, verbatim).
@@ -600,12 +838,34 @@ typedef struct FRAME_CONTEXT {
 // 4 for the nine wedge-allowed sizes BLOCK_8X8..BLOCK_32X32 plus BLOCK_8X32 /
 // BLOCK_32X8, 0 otherwise). The extracted get_interinter_wedge_bits
 // (md_rate_estimation.c:24-27) consumes only this column; the codebook/masks
-// web is not part of the RDO rate-table oracle.
+// web is not part of the RDO rate-table oracle. P2-7a: the same bits column
+// backs the extracted svt_aom_is_interintra_wedge_used (inter_prediction.c
+// :2026-2028); the table shape keeps the reference's `.bits` member access
+// (the masks/codebook pointers are not consumed by the RDO surface).
+typedef struct WedgeParamsBitsShim {
+    int32_t bits;
+} WedgeParamsBitsShim;
+static const WedgeParamsBitsShim wedge_params_lookup[BLOCK_SIZES_ALL] = {
+    {0}, {0}, {0}, {4}, {4}, {4}, {4}, {4}, {4}, {4}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {4}, {4}, {0}, {0},
+};
 static INLINE int svt_aom_get_wedge_params_bits(BlockSize bsize) {
-    static const int32_t bits[BLOCK_SIZES_ALL] = {
-        0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0,
-    };
-    return bits[bsize];
+    return wedge_params_lookup[bsize].bits;
 }
+
+// P2-7: prototypes for the extracted bodies that call each other across
+// translation units (all definitions are emitted verbatim into svt_rdo_gen.c
+// by extract_rdo.ps1; the prototypes live here so emission order cannot
+// break the C single-TU build).
+int svt_aom_is_masked_compound_type(COMPOUND_TYPE type);
+int svt_aom_get_relative_dist_enc(SeqHeader* seq_header, int ref_hint, int order_hint);
+int svt_aom_is_interintra_wedge_used(BlockSize bsize);
+int svt_is_interintra_allowed(uint8_t enable_inter_intra, BlockSize bsize, PredictionMode mode,
+                              const MvReferenceFrame ref_frame[2]);
+int32_t svt_av1_mv_bit_cost(const Mv* mv, const Mv* ref, const int32_t* mvjcost, const int32_t* const mvcost[2],
+                            int32_t weight);
+MotionMode svt_aom_motion_mode_allowed(const PictureControlSet* pcs, uint16_t num_proj_ref,
+                                       uint32_t overlappable_neighbors, const BlockSize bsize, MvReferenceFrame rf0,
+                                       MvReferenceFrame rf1, PredictionMode mode);
 
 #endif  // SVTD_RDO_SHIMS_H
