@@ -1,7 +1,8 @@
 # tools/golden_gen/emit_ecs4_fixtures.ps1
 # Regenerates the committed CS4/CS5 test fixtures from the committed gate:
 #   src/l6_pipeline/tests/ecs4_gate.inc   (the CS4 walk fixtures + CS2 cross-check)
-#   src/l8_bitstream/tests/ecs5_gate.inc  (the color TU tiles + gate TUs)
+#   src/l8_bitstream/tests/ecs5_gate.inc  (the color TU tiles + gate TUs, and
+#                                          the M1-a4a two-frame stream fixtures)
 # Every value comes from the named expected_primitives.txt line; no hand-typed
 # values. The bytes lines (ecs4S_bytes, tu_colorS) carry the byte count as
 # their second token - skipped for the arrays, checked against the value
@@ -115,6 +116,12 @@ foreach ($pair in @(@("ecs44_tile", "ecs44_bytes"), @("tu_color4", "tu_color4"),
                     @("ecs416_tile", "ecs416_bytes"), @("tu_color16", "tu_color16"),
                     @("ecs432_tile", "ecs432_bytes"), @("tu_color32", "tu_color32"))) {
     Emit-HexBlock $sb5 $pair[0] (Gate-Bytes $pair[1]) ""
+}
+# M1-a4a: the two-frame stream gate lines - the multi-frame SPS (still_picture
+# = 0), the inter OBU (88-bit header + the c32 walk tile) and the full
+# two-frame TU = TD + SPS_multi + key OBU + TD + inter OBU.
+foreach ($name in @("sps_obu_v3_multi", "frame_obu_v3_inter", "tu_inter64")) {
+    Emit-HexBlock $sb5 $name (Gate-Bytes $name) ""
 }
 # the last block keeps the file's two-newline convention trimmed: the committed
 # file ends right after the final "};"

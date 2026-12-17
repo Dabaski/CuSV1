@@ -6163,11 +6163,12 @@ static void svtd_bsf3_color_config_v3(AomWriteBitBuffer* wb) {
 }
 
 // write_sequence_header_obu (:3699-3763) v3: the pinned walk with the
-// spec-faithful color config (max_dim 64 = the CS2 fixture's parent 64x64
-// 4:2:0 frame; the UV plane is the 32x32 CH3 template).
-static uint32_t svtd_bsf3_sps_payload_v3(AomWriteBitBuffer* wb, int max_dim) {
+// spec-faithful color config (max_dim = the fixture's parent frame; the UV
+// plane is the 32x32 CH3 template). still_picture = 1 for the single-frame
+// keyframe TUs (CS3/CS5); 0 for the M1-a4a multi-frame SPS (:3708).
+static uint32_t svtd_bsf3_sps_payload_v3(AomWriteBitBuffer* wb, int max_dim, int still_picture) {
     svt_aom_wb_write_literal(wb, 0, 3);  // profile = MAIN_PROFILE (:3705)
-    svt_aom_wb_write_bit(wb, 1);         // still_picture (:3708)
+    svt_aom_wb_write_bit(wb, still_picture);  // still_picture (:3708)
     svt_aom_wb_write_bit(wb, 0);         // reduced_still_picture_header (:3712; D2)
     if (1) {  // !reduced (:3716)
         svt_aom_wb_write_bit(wb, 0);          // timing_info_present (:3717)
@@ -6183,16 +6184,26 @@ static uint32_t svtd_bsf3_sps_payload_v3(AomWriteBitBuffer* wb, int max_dim) {
     return svt_aom_wb_bytes_written(wb);
 }
 
-static uint32_t svtd_bsf3_encode_sps_v3(uint8_t* dst) {
+static uint32_t svtd_bsf3_encode_sps_v3_with_still(uint8_t* dst, int still_picture) {
     const uint32_t obu_header_size  = write_obu_header(OBU_SEQUENCE_HEADER, 0, dst);
     AomWriteBitBuffer wb            = {dst + obu_header_size, 0};
-    const uint32_t obu_payload_size = svtd_bsf3_sps_payload_v3(&wb, 64);
+    const uint32_t obu_payload_size = svtd_bsf3_sps_payload_v3(&wb, 64, still_picture);
     const size_t length_field_size  = svt_aom_uleb_size_in_bytes(obu_payload_size);
     size_t coded_size;
     svt_aom_uleb_encode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
     AomWriteBitBuffer wb2 = {dst + obu_header_size + length_field_size, 0};
-    svtd_bsf3_sps_payload_v3(&wb2, 64);  // phase 2 rewrite
+    svtd_bsf3_sps_payload_v3(&wb2, 64, still_picture);  // phase 2 rewrite
     return obu_header_size + (uint32_t)length_field_size + obu_payload_size;
+}
+
+static uint32_t svtd_bsf3_encode_sps_v3(uint8_t* dst) {
+    return svtd_bsf3_encode_sps_v3_with_still(dst, 1);
+}
+
+// M1-a4a: the multi-frame SPS (still_picture = 0) - one bit apart from the
+// keyframe v3 SPS; the single-frame CS3/CS5 TUs stay byte-identical.
+static uint32_t svtd_bsf3_encode_sps_v3_multi(uint8_t* dst) {
+    return svtd_bsf3_encode_sps_v3_with_still(dst, 0);
 }
 
 // write_uncompressed_header_obu (:3294-3637) v3: the v2 walk + the U/V
@@ -7317,5 +7328,185 @@ static int svtd_cs5_drive(void) {
         for (uint32_t k = 0; k < tu_size; ++k) printf(" %02x", tu_buf[k]);
         printf("\n");
     }
+    return 0;
+}
+
+// ---- M1-a4a: inter frame header + multi-frame SPS + 2-frame TU assembly ----
+// The independent transcription of the 2-frame stream (docs/m1_a4_design_
+// 2026-12-17.md section 2): TD + SPS(multi) + OBU_FRAME(key) + TD +
+// OBU_FRAME(inter), 64x64 4:2:0 q100, one tile, two shown frames.
+//
+// The forced-inter frame config (section 0): ref LAST only, single reference,
+// reference_mode = SINGLE_REFERENCE, skip_mode_allowed 0, enable_order_hint
+// 0, is_motion_mode_switchable 0, interpolation_filter = EIGHTTAP_REGULAR,
+// error_resilient_mode 0, primary_ref_frame = PRIMARY_REF_NONE (7),
+// refresh_frame_context = DISABLED, refresh_frame_flags = 0x01,
+// ref_frame_idx[0..6] = 0, tx_mode = TX_MODE_LARGEST, reduced_tx_set 1,
+// allow_high_precision_mv 0, segmentation/delta_q/loop filter/CDEF/
+// restoration off, 8-bit 4:2:0, max_frame 64x64, sb 64, one tile.
+//
+// The walk below is written bit-by-bit from the DECODER read order (aom
+// decodeframe.c:4569-5230, the authority for the emission order); the SVT
+// writer (entropy_coding.c:3294-3637) writes the same fields in the same
+// order with the same values. No SVT extract is involved, so this is a
+// second implementation independent of the l7 port. Bit count: 88 = 11
+// bytes exactly, no byte_alignment padding.
+static void svtd_bsf3_frame_header_inter(AomWriteBitBuffer* wb) {
+    // decodeframe.c:4599 show_existing_frame = 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :4673 frame_type = INTER_FRAME (1), 2 bits
+    svt_aom_wb_write_literal(wb, 1, 2);
+    // :4686 show_frame = 1 -> no showable_frame bit (:4700-4707)
+    svt_aom_wb_write_bit(wb, 1);
+    // :4709-4713 error_resilient_mode (skipped only for KEY_FRAME && show_frame)
+    svt_aom_wb_write_bit(wb, 0);
+    // :4722 disable_cdf_update
+    svt_aom_wb_write_bit(wb, 0);
+    // :4723-4728 force_screen_content_tools == 2 -> bit written = 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :4730-4738 allow_screen_content_tools == 0 -> force_integer_mv = 0, no bit
+    // :4745 frame_id_numbers_present_flag == 0 -> no current_frame_id bits
+    // :4787 frame_size_override_flag: 64x64 == max 64x64 -> 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :4789-4790 order_hint_bits_minus_1 + 1 == 0 bits (enable_order_hint == 0)
+    // :4795-4797 primary_ref_frame = PRIMARY_REF_NONE (7), 3 bits
+    svt_aom_wb_write_literal(wb, 7, 3);
+    // :4850-4851 refresh_frame_flags (INTER branch), 8 bits = 0x01
+    svt_aom_wb_write_literal(wb, 0x01, 8);
+    // :4855-4858 error_resilient 0 -> no ref order hint map
+    // :4948-4951 frame_refs_short_signaling: enable_order_hint 0 -> no bit
+    // :4978-4995 ref_frame_idx[0..6] (LAST..ALTREF), 3 bits each = 0
+    for (int ref_frame = 0; ref_frame < 7; ++ref_frame) {
+        svt_aom_wb_write_literal(wb, 0, 3);
+    }
+    // :5019-5024 error_resilient 0 and frame_size_override 0 -> setup_frame_size:
+    //   frame_size_override 0 -> max dims 64x64, no literals
+    //   setup_superres (:1936): enable_superres 0 -> no bit
+    //   setup_render_size (:1924): render_and_frame_size_different 0 -> 1 bit
+    svt_aom_wb_write_bit(wb, 0);
+    // :5026-5030 force_integer_mv 0 -> allow_high_precision_mv = 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :5031 read_frame_interp_filter (:1909-1912): not SWITCHABLE bit 0, then
+    //   LOG_SWITCHABLE_FILTERS = 2 bits = EIGHTTAP_REGULAR (0)
+    svt_aom_wb_write_bit(wb, 0);
+    svt_aom_wb_write_literal(wb, 0, 2);
+    // :5032 switchable_motion_mode = is_motion_mode_switchable = 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :5045-5048 frame_might_allow_ref_frame_mvs: enable_order_hint 0 -> no bit
+    // :5072-5077 might_bwd_adapt = !reduced && !disable_cdf_update = 1 ->
+    //   refresh_frame_context bit 1 = DISABLED
+    svt_aom_wb_write_bit(wb, 1);
+    // :5114 read_tile_info -> :2156 uniform_tile_spacing_flag = 1; one 64x64 SB:
+    //   min/max log2 tile cols = rows = 0 -> no terminator bits; tile count 1
+    //   (:2237) -> no context_update_tile_id / tile_size_bytes bits
+    svt_aom_wb_write_bit(wb, 1);
+    // :5121 setup_quantization (:1818-1854): base_q_idx 100 (8 bits);
+    //   read_delta_q (:1814-1815): y_dc = 0 (1 bit); separate_uv_delta_q 0 ->
+    //   no diff bit; u_dc = 0 (1 bit); u_ac = 0 (1 bit); v copied;
+    //   using_qmatrix = 0 (1 bit)
+    svt_aom_wb_write_literal(wb, 100, 8);
+    svt_aom_wb_write_bit(wb, 0);
+    svt_aom_wb_write_bit(wb, 0);
+    svt_aom_wb_write_bit(wb, 0);
+    svt_aom_wb_write_bit(wb, 0);
+    // :5142 setup_segmentation (:1481): segmentation_enabled = 0 (1 bit)
+    svt_aom_wb_write_bit(wb, 0);
+    // :5144-5160 delta_q: base_q_idx > 0 -> delta_q_present bit 0
+    svt_aom_wb_write_bit(wb, 0);
+    // :5172-5176 coded_lossless 0 (base_q 100, zero deltas) -> loop filter live
+    // :5189 setup_loopfilter (:1766-1780): level[0] 6 bits 0, level[1] 6 bits 0,
+    //   levels 0 -> no U/V levels, sharpness 3 bits 0, mode_ref_delta_enabled
+    //   1 bit 0
+    svt_aom_wb_write_literal(wb, 0, 6);
+    svt_aom_wb_write_literal(wb, 0, 6);
+    svt_aom_wb_write_literal(wb, 0, 3);
+    svt_aom_wb_write_bit(wb, 0);
+    // :5191-5196 cdef / restoration: seq cdef_level 0 / enable_restoration 0
+    //   -> no bits
+    // :5198 read_tx_mode (:139-143) coded_lossless 0 -> bit 0 = TX_MODE_LARGEST
+    svt_aom_wb_write_bit(wb, 0);
+    // :5199 read_frame_reference_mode (:145-151) non-intra -> bit 0 =
+    //   SINGLE_REFERENCE (allow_comp_inter_inter = 1 keeps this bit)
+    svt_aom_wb_write_bit(wb, 0);
+    // :5201-5203 skip_mode_allowed 0 (order hint off / single ref) -> no bit
+    // :5205-5208 frame_might_allow_warped_motion: enable_warped_motion 0 -> no bit
+    // :5210 reduced_tx_set_used = 1
+    svt_aom_wb_write_bit(wb, 1);
+    // :5217 read_global_motion (:4455-4461): 7 refs (LAST..ALTREF); each
+    //   write_global_motion_params (:4387) with IDENTITY writes the single
+    //   "type != IDENTITY" bit 0 (SVT twin entropy_coding.c:2999)
+    for (int ref_frame = 0; ref_frame < 7; ++ref_frame) {
+        svt_aom_wb_write_bit(wb, 0);
+    }
+    // :5219-5221 read_film_grain: film_grain_params_present 0 -> no bits
+}
+
+static uint32_t svtd_bsf3_frame_header_obu_inter(uint8_t* dst) {
+    AomWriteBitBuffer wb = {dst, 0};
+    svtd_bsf3_frame_header_inter(&wb);
+    return svt_aom_wb_bytes_written(&wb);
+}
+
+// svt_aom_write_frame_header_av1 twin (entropy_coding.c:3843-3920) over the
+// 88-bit inter header; 11 header bytes are byte-aligned (no pad bits).
+static uint32_t svtd_bsf3_frame_obu_v3_inter(uint8_t* dst, const uint8_t* tile_data, uint32_t tile_size) {
+    const uint32_t obu_header_size = write_obu_header(OBU_FRAME, 0, dst);
+    const uint32_t frame_hdr_size  = svtd_bsf3_frame_header_obu_inter(dst + obu_header_size);
+    const uint32_t tg_hdr_size     = 0;  // single tile: 0 bytes (:3770-3772)
+    const uint32_t obu_payload_size = frame_hdr_size + tg_hdr_size + tile_size;
+    const size_t length_field_size  = svt_aom_uleb_size_in_bytes(obu_payload_size);
+    size_t coded_size;
+    svt_aom_uleb_encode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
+    const uint32_t write_offset = obu_header_size + (uint32_t)length_field_size;
+    svtd_bsf3_frame_header_obu_inter(dst + write_offset);  // phase 2 rewrite
+    memcpy(dst + write_offset + frame_hdr_size + tg_hdr_size, tile_data, tile_size);
+    return write_offset + obu_payload_size;
+}
+
+// Gate drive. Line order: sps_obu_v3_multi, frame_obu_v3_inter, tu_inter64.
+// The tile for the a4a gate is the CS4 S=32 (c32) walk tile: the single 64x64
+// leaf keyframe walk (luma TX_64X64, chroma TX_32X32) - the same tile is the
+// key OBU's tile and, as the design's a4a scope note allows, stands in for
+// the inter tile too (the inter emission walk + decode gate are a4b).
+// tu_inter64 = TD + SPS_multi + OBU_FRAME(key, v3 header) + TD +
+//              OBU_FRAME(inter, 88-bit header).
+static int svtd_a4a_drive(void) {
+    static uint8_t sps_multi[64];
+    static uint8_t key_obu[512];
+    static uint8_t inter_obu[512];
+    static uint8_t tu_buf[2048];
+    memset(sps_multi, 0, sizeof(sps_multi));
+    memset(key_obu, 0, sizeof(key_obu));
+    memset(inter_obu, 0, sizeof(inter_obu));
+    memset(tu_buf, 0, sizeof(tu_buf));
+
+    const uint32_t sps_size = svtd_bsf3_encode_sps_v3_multi(sps_multi);
+    printf("sps_obu_v3_multi %u", sps_size);
+    for (uint32_t i = 0; i < sps_size; ++i) printf(" %02x", sps_multi[i]);
+    printf("\n");
+
+    const uint8_t* tile_data = svtd_cs4_tile[3];
+    const uint32_t tile_size = svtd_cs4_tile_pos[3];
+
+    const uint32_t inter_size = svtd_bsf3_frame_obu_v3_inter(inter_obu, tile_data, tile_size);
+    printf("frame_obu_v3_inter %u", inter_size);
+    for (uint32_t i = 0; i < inter_size; ++i) printf(" %02x", inter_obu[i]);
+    printf("\n");
+
+    const uint32_t key_size = svtd_bsf3_frame_obu_v3(key_obu, tile_data, tile_size);
+    uint32_t offset = 0;
+    svt_aom_encode_td_av1(tu_buf + offset);
+    offset += 2;
+    memcpy(tu_buf + offset, sps_multi, sps_size);
+    offset += sps_size;
+    memcpy(tu_buf + offset, key_obu, key_size);
+    offset += key_size;
+    svt_aom_encode_td_av1(tu_buf + offset);
+    offset += 2;
+    memcpy(tu_buf + offset, inter_obu, inter_size);
+    offset += inter_size;
+    printf("tu_inter64 %u", offset);
+    for (uint32_t i = 0; i < offset; ++i) printf(" %02x", tu_buf[i]);
+    printf("\n");
     return 0;
 }

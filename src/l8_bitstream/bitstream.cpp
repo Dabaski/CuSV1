@@ -5,6 +5,8 @@
 
 #include "bitstream.h"
 
+#include "header_symbols.h"
+
 #include <cassert>
 #include <climits>
 
@@ -389,11 +391,13 @@ static void bsf3ColorConfigV3(AomWriteBitBuffer* wb) {
 
 // write_sequence_header_obu (:3699-3763) v3: the pinned walk with the
 // spec-faithful color config (maxDim 64 = the CS2 fixture's parent 64x64
-// 4:2:0 frame; the UV plane is the 32x32 CH3 template).
-std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim) {
+// 4:2:0 frame; the UV plane is the 32x32 CH3 template). stillPicture
+// parameterizes the still_picture bit (:3708): 1 = the single-frame keyframe
+// v3 SPS (CS3/CS5, bytes unchanged); 0 = the M1-a4a multi-frame SPS.
+std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture) {
     AomWriteBitBuffer wb = {dst, 0};
     wbWriteLiteral(&wb, 0, 3);  // profile = MAIN_PROFILE (:3705)
-    wbWriteBit(&wb, 1);         // still_picture (:3708)
+    wbWriteBit(&wb, stillPicture ? 1 : 0);  // still_picture (:3708)
     wbWriteBit(&wb, 0);         // reduced_still_picture_header (:3712; D2)
     wbWriteBit(&wb, 0);         // timing_info_present (:3717)
     wbWriteBit(&wb, 0);         // initial_display_delay_present (:3726)
@@ -443,37 +447,184 @@ std::uint32_t writeFrameHeaderV3(std::uint8_t* dst) {
     return wbBytesWritten(&wb);
 }
 
+// M1-a4a: the 88-bit (11-byte) inter frame header v3
+// (docs/m1_a4_design_2026-12-17.md section 2). l8 fills the forced-inter
+// carriers (section 2.2) and calls the l7 port of
+// write_uncompressed_header_obu (header_symbols.cpp:1058-1335) - one header
+// source keeps the generator gate and the decoder in step. The bit count
+// is exactly 88 (the generator's independent walk and the decoder agree);
+// the walk is byte-aligned so the header is 11 bytes with no pad bits.
+std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst) {
+    entropy::HdrSeqHeader sh{};
+    entropy::HdrAv1Common cm{};
+    entropy::HdrPcs pcs{};
+    // Sequence header carriers (the same SPS config as the multi-frame SPS):
+    // profile 0 MAIN, 8-bit, 4:2:0, full range, CP/TC/MC unspecified,
+    // chroma_sample_position 0, separate_uv_delta_q 0 (all four chroma
+    // offsets 0), max 64x64, sb 64, filter-intra 1, intra-edge 1, no
+    // interintra/masked/warped/dual-filter, no order hint, force screen
+    // content tools / integer mv = 2 (choose bits written), no superres /
+    // cdef / restoration / film grain, level 2.0, op_idc 0, no frame ids,
+    // no initial display delay.
+    sh.profile = entropy::HD_MAIN_PROFILE;
+    sh.encoder_bit_depth = entropy::HD_EB_EIGHT_BIT;
+    sh.color_primaries = 2;           // EB_CICP_CP_UNSPECIFIED
+    sh.transfer_characteristics = 2;  // EB_CICP_TC_UNSPECIFIED
+    sh.matrix_coefficients = 2;       // EB_CICP_MC_UNSPECIFIED
+    sh.color_range = 1;               // full range (ratified fixture value)
+    sh.chroma_sample_position = 0;    // EB_CSP_UNKNOWN 0 (SVT default)
+    sh.chroma_u_dc_qindex_offset = 0;
+    sh.chroma_u_ac_qindex_offset = 0;
+    sh.chroma_v_dc_qindex_offset = 0;
+    sh.chroma_v_ac_qindex_offset = 0;
+    sh.subsampling_x = 1;
+    sh.subsampling_y = 1;
+    sh.still_picture = 0;                  // multi-frame SPS
+    sh.reduced_still_picture_header = 0;
+    sh.max_frame_width = 64;
+    sh.max_frame_height = 64;
+    sh.frame_id_numbers_present_flag = 0;
+    sh.sb_size_is_128 = 0;                 // sb 64
+    sh.sb_size_log2 = 4;
+    sh.filter_intra_level = 1;
+    sh.enable_intra_edge_filter = 1;
+    sh.enable_interintra_compound = 0;
+    sh.enable_masked_compound = 0;
+    sh.enable_warped_motion = 0;
+    sh.enable_dual_filter = 0;
+    sh.enable_order_hint = 0;
+    sh.enable_jnt_comp = 0;
+    sh.enable_ref_frame_mvs = 0;
+    sh.order_hint_bits = 0;
+    sh.seq_force_screen_content_tools = 2;
+    sh.seq_force_integer_mv = 2;
+    sh.enable_superres = 0;
+    sh.cdef_level = 0;
+    sh.enable_restoration = 0;
+    sh.film_grain_params_present = 0;
+    sh.decoder_model_info_present_flag = 0;
+    sh.initial_display_delay_present_flag = 0;
+    sh.op_idc = 0;
+    sh.level_major = 2;
+    sh.level_minor = 0;
+    // Frame size carrier: 64x64 == max dims -> frame_size_override_flag 0;
+    // superres denominator 8 (SCALE_NUMERATOR) with superres disabled.
+    cm.frm_size.frame_width = 64;
+    cm.frm_size.frame_height = 64;
+    cm.frm_size.render_width = 64;
+    cm.frm_size.render_height = 64;
+    cm.frm_size.superres_denominator = 8;
+    cm.frm_size.superres_upscaled_width = 64;
+    cm.frm_size.superres_upscaled_height = 64;
+    cm.mi_cols = 16;
+    cm.mi_rows = 16;
+    // PCS carriers: the forced inter frame config (section 0/2.2).
+    pcs.scs = &sh;
+    pcs.av1_cm = &cm;
+    pcs.log2_sb_size = 4;        // sb 64
+    pcs.log2_tile_cols = 0;      // one tile
+    pcs.log2_tile_rows = 0;
+    pcs.frame_resize_enabled = 0;
+    pcs.large_scale_tile = 0;
+    pcs.refresh_frame_mask = 0x01;
+    for (int i = 0; i < 7; ++i) pcs.ref_dpb_index[i] = 0;  // LAST..ALTREF -> slot 0
+    // Trap (design R2): the reference_mode bit is written for a non-intra
+    // frame only when allow_comp_inter_inter is 1 (:3610-3614; decoder
+    // decodeframe.c:145-151 reads it unconditionally for non-intra). The
+    // keyframe carriers use 0; this inter frame MUST use 1.
+    pcs.allow_comp_inter_inter = 1;
+    pcs.refresh_frame_context = 0;  // REFRESH_FRAME_CONTEXT_DISABLED -> bit 1 (:3553)
+    pcs.frame_context_idx = 0;
+    pcs.monochrome = 0;
+    pcs.nb_cdef_strengths = 1;
+    pcs.frm_hdr.frame_type = entropy::HD_INTER_FRAME;
+    pcs.frm_hdr.show_frame = 1;
+    pcs.frm_hdr.error_resilient_mode = 0;
+    pcs.frm_hdr.disable_cdf_update = 0;
+    pcs.frm_hdr.allow_screen_content_tools = 0;
+    pcs.frm_hdr.force_integer_mv = 0;
+    pcs.frm_hdr.primary_ref_frame = HD_PRIMARY_REF_NONE;  // 7 (macro -> 7)
+    pcs.frm_hdr.allow_high_precision_mv = 0;
+    pcs.frm_hdr.interpolation_filter = (int)entropy::EIGHTTAP_REGULAR;
+    pcs.frm_hdr.is_motion_mode_switchable = 0;
+    pcs.frm_hdr.use_ref_frame_mvs = 0;
+    pcs.frm_hdr.frame_refs_short_signaling = 0;
+    pcs.frm_hdr.reference_mode = (int)entropy::SINGLE_REFERENCE;
+    pcs.frm_hdr.skip_mode_params.skip_mode_allowed = 0;
+    pcs.frm_hdr.skip_mode_params.skip_mode_flag = 0;
+    pcs.frm_hdr.allow_warped_motion = 0;
+    pcs.frm_hdr.reduced_tx_set = 1;
+    pcs.frm_hdr.tx_mode = entropy::HD_TX_MODE_LARGEST;
+    pcs.frm_hdr.coded_lossless = 0;
+    pcs.frm_hdr.all_lossless = 0;
+    pcs.frm_hdr.allow_intrabc = 0;
+    pcs.frm_hdr.quantization_params.base_q_idx = 100;
+    pcs.frm_hdr.quantization_params.using_qmatrix = 0;
+    pcs.frm_hdr.delta_q_params.delta_q_present = 0;
+    pcs.frm_hdr.loop_filter_params.filter_level[0] = 0;
+    pcs.frm_hdr.loop_filter_params.filter_level[1] = 0;
+    pcs.frm_hdr.loop_filter_params.sharpness_level = 0;
+    pcs.frm_hdr.loop_filter_params.mode_ref_delta_enabled = 0;
+    // The remaining carriers stay zero from value-initialisation:
+    // segmentation_params (disabled), delta_q_dc/ac (0), qm (0),
+    // global_motion[0..7] (wmtype 0 = IDENTITY), fg/fg_ref_* (film grain
+    // off), epb etc.
+    // Tile machinery: setTileInfo sets uniform_tile_spacing_flag = 1 and
+    // derives tiles_info.tile_cols = tile_rows = 1 (getTileLimits inside
+    // writeTileInfo does not set the flag). The single uniform bit is the
+    // only tile-info bit for this 1-tile 64x64 frame.
+    entropy::setTileInfo(&pcs);
+    return entropy::writeFrameHeaderObu(&sh, &pcs, dst, 0, 0);
+}
+
 // svt_aom_encode_sps_av1 structure with the v3 payload (phase 1 measure,
 // phase 2 rewrite)
-static std::uint32_t bsf3EncodeSpsV3(std::uint8_t* dst, int maxDim) {
+static std::uint32_t bsf3EncodeSpsV3(std::uint8_t* dst, int maxDim, int stillPicture) {
     const std::uint32_t obu_header_size = writeObuHeader(OBU_SEQUENCE_HEADER, 0, dst);
-    const std::uint32_t obu_payload_size = writeSequenceHeaderObuV3(dst + obu_header_size, maxDim);
+    const std::uint32_t obu_payload_size =
+        writeSequenceHeaderObuV3(dst + obu_header_size, maxDim, stillPicture);
     const std::size_t length_field_size = ulebSizeInBytes(obu_payload_size);
     std::size_t coded_size = 0;
     ulebEncode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
     writeSequenceHeaderObuV3(dst + obu_header_size + length_field_size,
-                             maxDim);  // phase 2 rewrite
+                             maxDim, stillPicture);  // phase 2 rewrite
     return obu_header_size + static_cast<std::uint32_t>(length_field_size) + obu_payload_size;
 }
 
-// CS3 v3 packer: the v2 structure with the 42-bit header. The caller zeroes
-// dst: the 6 byte_alignment pad bits (bits 42..47) are the spec's zero bits
-// (named, as in the v1 packer).
-static std::uint32_t bsf3FrameObuV3(std::uint8_t* dst, const std::uint8_t* tile_data,
-                                    std::uint32_t tile_size) {
+// svt_aom_write_frame_header_av1 twin (entropy_coding.c:3843-3920) over a
+// frame-header writer: the v3 keyframe 42-bit header or the a4a 88-bit
+// inter header. The OBU structure is the same (OBU_FRAME header + uleb
+// payload size + tile-group header 0 bytes at tile_cnt == 1 + tile data,
+// :3902-3915). The OBU prefix (header + uleb + frame header) is zeroed
+// here so a header's byte_alignment pad bits (the 42-bit keyframe header's
+// bits 42..47) are the spec's zero bits regardless of caller state.
+typedef std::uint32_t (*FrameHeaderWriter)(std::uint8_t*);
+static std::uint32_t bsf3FrameObuV3With(std::uint8_t* dst, const std::uint8_t* tile_data,
+                                        std::uint32_t tile_size, FrameHeaderWriter write_header) {
+    std::uint8_t scrub[16] = {0};
+    const std::uint32_t hdr_size = write_header(scrub);
+    const std::uint32_t prefix =
+        1 + static_cast<std::uint32_t>(ulebSizeInBytes(hdr_size + tile_size)) + hdr_size;
+    for (std::uint32_t i = 0; i < prefix; ++i) dst[i] = 0;
     const std::uint32_t obu_header_size = writeObuHeader(OBU_FRAME, 0, dst);
-    const std::uint32_t frame_hdr_size = writeFrameHeaderV3(dst + obu_header_size);
+    const std::uint32_t frame_hdr_size = write_header(dst + obu_header_size);
     const std::uint32_t tg_hdr_size = 0;  // single tile: 0 bytes (:3770-3772)
     const std::uint32_t obu_payload_size = frame_hdr_size + tg_hdr_size + tile_size;
     const std::size_t length_field_size = ulebSizeInBytes(obu_payload_size);
     std::size_t coded_size = 0;
     ulebEncode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
     const std::uint32_t write_offset = obu_header_size + static_cast<std::uint32_t>(length_field_size);
-    writeFrameHeaderV3(dst + write_offset);  // phase 2 rewrite (:3896)
+    write_header(dst + write_offset);  // phase 2 rewrite (:3896)
     for (std::uint32_t i = 0; i < tile_size; ++i) {
         dst[write_offset + frame_hdr_size + tg_hdr_size + i] = tile_data[i];
     }
     return write_offset + obu_payload_size;
+}
+
+// CS3 v3 packer: the v2 structure with the 42-bit header.
+static std::uint32_t bsf3FrameObuV3(std::uint8_t* dst, const std::uint8_t* tile_data,
+                                    std::uint32_t tile_size) {
+    return bsf3FrameObuV3With(dst, tile_data, tile_size, &writeFrameHeaderV3);
 }
 
 std::uint32_t assembleStructuralKeyframeTUv3(std::uint8_t* dst, const std::uint8_t* tile_data,
@@ -485,8 +636,27 @@ std::uint32_t assembleStructuralKeyframeTUv3(std::uint8_t* dst, const std::uint8
     std::uint32_t offset = 0;
     encodeTdAv1(dst + offset);
     offset += 2;  // TD_SIZE (packetization_process.c:300)
-    offset += bsf3EncodeSpsV3(dst + offset, maxDim);
+    offset += bsf3EncodeSpsV3(dst + offset, maxDim, 1);
     offset += bsf3FrameObuV3(dst + offset, tile_data, tile_size);
+    return offset;
+}
+
+std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size, int maxDim) {
+    // TD + SPS(still_picture=0) + OBU_FRAME(key, unchanged 42-bit v3 header)
+    // + TD + OBU_FRAME(inter, 88-bit header). The SPS and OBU writers write
+    // every byte of their spans; the frame-OBU packer zeroes its own prefix
+    // (the keyframe pad bits), so no caller-side zeroing is required.
+    std::uint32_t offset = 0;
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE (packetization_process.c:300)
+    offset += bsf3EncodeSpsV3(dst + offset, maxDim, 0);  // multi-frame SPS
+    offset += bsf3FrameObuV3With(dst + offset, key_tile_data, key_tile_size, &writeFrameHeaderV3);
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE
+    offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
+                                 &writeInterFrameHeaderV3);
     return offset;
 }
 

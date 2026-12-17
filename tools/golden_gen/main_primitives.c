@@ -2408,5 +2408,16 @@ printf("f16q_modes:");
         const int rc5 = svtd_cs5_drive();
         if (rc5) { fprintf(stderr, "CS5 drive FAILED rc=%d\n", rc5); return 1; }
     }
+
+    // ---- M1-a4a: inter frame header + multi-frame SPS + 2-frame TU assembly -
+    // The independent 2-frame stream walk (docs/m1_a4_design_2026-12-17.md
+    // section 2): TD + SPS(still_picture=0) + OBU_FRAME(key, v3 header) + TD
+    // + OBU_FRAME(inter, 88-bit header). Tile = the CS4 S=32 (c32) walk tile
+    // for both frames (a4a scope note: decoding is a4b). Gate lines:
+    // sps_obu_v3_multi / frame_obu_v3_inter / tu_inter64.
+    {
+        const int rc6 = svtd_a4a_drive();
+        if (rc6) { fprintf(stderr, "A4A drive FAILED rc=%d\n", rc6); return 1; }
+    }
     return 0;
 }

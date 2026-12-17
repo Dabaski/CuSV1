@@ -735,6 +735,85 @@ TEST_CASE("CS5: the color TU artifacts - three-way identity per size") {
     }
 }
 
+TEST_CASE("inter frame header v3 + two-frame TU assembly match gate") {
+    // M1-a4a: the 2-frame stream (docs/m1_a4_design_2026-12-17.md section 2):
+    // TD + SPS(still_picture=0) + OBU_FRAME(key, v3 header) + TD +
+    // OBU_FRAME(inter, 88-bit header), 64x64 4:2:0 q100, one tile. Forced
+    // inter config: LAST only, single reference, MV=0, EIGHTTAP_REGULAR,
+    // primary_ref NONE, refresh_frame_context DISABLED, refresh mask 0x01,
+    // ref_frame_idx[0..6] = 0, tx_mode LARGEST, reduced_tx_set 1.
+    // Gate lines (regenerated): sps_obu_v3_multi 11 B, frame_obu_v3_inter
+    // 157 B, tu_inter64 324 B. The a4a gate tile is the CS4 S=32 (c32) walk
+    // tile for both frames (the inter emission walk + decode are a4b).
+    const std::uint32_t tileLen = (std::uint32_t)sizeof(ecs432_tile);
+    // frame_obu_v3_inter = OBU header (1) + uleb (1..5) + 88-bit header (11)
+    // + tile; derive the header offset from the gate's own size (no
+    // hand-typed 0x32/0x9a assumptions in the byte comparison).
+    const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(11 + tileLen);
+    REQUIRE(sizeof(frame_obu_v3_inter) == 1 + uleb + 11 + tileLen);
+    CHECK(frame_obu_v3_inter[0] == 0x32);  // OBU_FRAME
+    const unsigned char* wantHdr = frame_obu_v3_inter + 1 + uleb;
+    const unsigned char* wantTile = wantHdr + 11;
+
+    // 1. the inter header: 88 bits byte-aligned -> exactly 11 bytes. The
+    // buffer is pre-filled with 0xAA so the pin proves every bit of all 11
+    // bytes is written by the walk (no uninitialised byte-alignment pad).
+    unsigned char hdrBuf[32];
+    memset(hdrBuf, 0xAA, sizeof(hdrBuf));
+    const std::uint32_t hdrSize = bitstream::writeInterFrameHeaderV3(hdrBuf);
+    REQUIRE(hdrSize == 11);
+    for (std::uint32_t i = 0; i < 11; ++i) CHECK((unsigned)hdrBuf[i] == (unsigned)wantHdr[i]);
+
+    // 2. the multi-frame SPS: still_picture = 0, one bit apart from the
+    // keyframe v3 SPS payload (0x10 -> 0x00 at payload byte 0 bit 3).
+    unsigned char spsPayload[32];
+    memset(spsPayload, 0, sizeof(spsPayload));
+    const std::uint32_t spsSize = bitstream::writeSequenceHeaderObuV3(spsPayload, 64, 0);
+    REQUIRE(spsSize == 9);
+    CHECK(sps_obu_v3_multi[0] == 0x0a);  // OBU_SEQUENCE_HEADER
+    CHECK(sps_obu_v3_multi[1] == 0x09);  // uleb payload size 9
+    for (std::uint32_t i = 0; i < 9; ++i)
+        CHECK((unsigned)spsPayload[i] == (unsigned)sps_obu_v3_multi[2 + i]);
+    // the keyframe SPS payload is unchanged: default still_picture = 1
+    unsigned char keySpsPayload[32];
+    memset(keySpsPayload, 0, sizeof(keySpsPayload));
+    const std::uint32_t keySpsSize = bitstream::writeSequenceHeaderObuV3(keySpsPayload, 64);
+    REQUIRE(keySpsSize == 9);
+    CHECK(keySpsPayload[0] == 0x10);
+    for (std::uint32_t i = 1; i < 9; ++i) CHECK(keySpsPayload[i] == spsPayload[i]);
+
+    // 3. the two-frame TU = TD + SPS_multi + key OBU + TD + inter OBU.
+    unsigned char tuBuf[2048];
+    memset(tuBuf, 0, sizeof(tuBuf));
+    const std::uint32_t tuSize =
+        bitstream::assembleTwoFrameTUv3(tuBuf, ecs432_tile, tileLen, ecs432_tile, tileLen, 64);
+    REQUIRE(tuSize == sizeof(tu_inter64));
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tuBuf[i] == (unsigned)tu_inter64[i]);
+
+    // the inter OBU segment inside the TU equals the frame_obu_v3_inter gate
+    // line byte-for-byte: TD(2) + SPS_multi(11) + key OBU + TD(2) + inter OBU.
+    // The key OBU length is read off the committed tu_color32 gate TU
+    // (TD + SPS_v3(11) + key OBU; same key OBU size).
+    const std::uint32_t keyObuLen =
+        (std::uint32_t)sizeof(tu_color32) - 2 - (std::uint32_t)sizeof(sps_obu_v3_multi);
+    const std::uint32_t interOff = 2 + (std::uint32_t)sizeof(sps_obu_v3_multi) + keyObuLen + 2;
+    REQUIRE(interOff + sizeof(frame_obu_v3_inter) == sizeof(tu_inter64));
+    for (std::uint32_t i = 0; i < sizeof(frame_obu_v3_inter); ++i)
+        CHECK((unsigned)tu_inter64[interOff + i] == (unsigned)frame_obu_v3_inter[i]);
+    // the inter OBU's tile segment is the c32 walk tile
+    for (std::uint32_t i = 0; i < tileLen; ++i)
+        CHECK((unsigned)wantTile[i] == (unsigned)ecs432_tile[i]);
+
+    // 4. the keyframe OBU inside the two-frame TU is the UNCHANGED v3
+    // keyframe OBU: byte-identical to the key OBU of the single-frame
+    // tu_color32 (both at offset 2 + 11 after TD + SPS), and the 42-bit
+    // keyframe header stays the pinned 10 d9 00 00 00 40.
+    for (std::uint32_t i = 0; i < keyObuLen; ++i)
+        CHECK((unsigned)tu_inter64[13 + i] == (unsigned)tu_color32[13 + i]);
+    static const unsigned char wantKeyFh[6] = {0x10, 0xd9, 0x00, 0x00, 0x00, 0x40};
+    for (int i = 0; i < 6; ++i) CHECK((unsigned)tu_color32[13 + 1 + 2 + i] == wantKeyFh[i]);
+}
+
 // CS5 port-composition leg (the port==mirror check): the tile composed by the
 // PORT's chroma walk (pipeline::encodeFrameChromaQ on the CS4 fixture, q100)
 // assembled through TUv3 == the gate tu_colorS == the committed file. The walk

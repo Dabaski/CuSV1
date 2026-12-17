@@ -166,8 +166,11 @@ std::uint32_t assembleStructuralKeyframeTUv2(std::uint8_t* dst, const std::uint8
 // SVT default, enc_settings.c:1028 / EbSvtAv1Formats.h:114),
 // separate_uv_delta_q 0; color section 4 -> 7 bits (+3). maxDim
 // parameterizes the max frame dims as in the pinned walk (64 = the CS2
-// fixture's parent 64x64 4:2:0 frame).
-std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim);
+// fixture's parent 64x64 4:2:0 frame). stillPicture parameterizes
+// still_picture (:3708): 1 (default) = the single-frame keyframe v3 SPS
+// pinned by CS3/CS5 (bytes unchanged); 0 = the M1-a4a multi-frame SPS
+// (sps_obu_v3_multi, one bit apart at payload byte 0 bit 3).
+std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture = 1);
 
 // CS3: the 42-bit frame header v3 - the 40-bit v2 walk + the U/V delta_q
 // writes (:2385-2386) unconditional per the vendored encode_quantization
@@ -184,5 +187,34 @@ std::uint32_t writeFrameHeaderV3(std::uint8_t* dst);
 // stream). Returns the total TU length in bytes.
 std::uint32_t assembleStructuralKeyframeTUv3(std::uint8_t* dst, const std::uint8_t* tile_data,
                                              std::uint32_t tile_size, int maxDim);
+
+// ---------------------------------------------------------------------------
+// M1-a4a: the 2-frame stream (docs/m1_a4_design_2026-12-17.md section 2).
+// 64x64 4:2:0 q100, one tile, two shown frames: TD + SPS(still_picture=0) +
+// OBU_FRAME(key) + TD + OBU_FRAME(inter). The forced inter frame config is
+// reference LAST only (single reference), MV = (0,0), EIGHTTAP_REGULAR,
+// primary_ref_frame PRIMARY_REF_NONE (7), refresh_frame_context DISABLED,
+// refresh_frame_flags 0x01, ref_frame_idx[0..6] = 0, tx_mode
+// TX_MODE_LARGEST, reduced_tx_set 1, allow_high_precision_mv 0,
+// segmentation/delta_q/loop filter/CDEF/restoration off.
+// ---------------------------------------------------------------------------
+
+// The 88-bit (11-byte, byte-aligned) inter frame header v3: fills the l7
+// HdrSeqHeader/HdrAv1Common/HdrPcs carriers for the forced config and calls
+// entropy::writeFrameHeaderObu (header_symbols.cpp:1058 write order, one
+// header source shared with the decoder). Returns the header length in
+// bytes (11; 88 bits exactly, no trailing bits).
+std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst);
+
+// The two-frame temporal unit: TD + SPS(multi, still_picture 0) +
+// OBU_FRAME(key, the unchanged 42-bit v3 keyframe header) + TD +
+// OBU_FRAME(inter, the 88-bit inter header). maxDim parameterizes the SPS
+// max frame dims as in the single-frame v3 assembler. The OBU packer body
+// is the single-frame v3 one (svt_aom_write_frame_header_av1 structure);
+// the key frame's 6 byte_alignment pad bits are zeroed internally. Returns
+// the total TU length in bytes.
+std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size, int maxDim);
 
 }  // namespace bitstream
