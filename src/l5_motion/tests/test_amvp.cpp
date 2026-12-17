@@ -2061,3 +2061,132 @@ TEST_CASE("warpedMotionParameters applies the lower/upper band gates and shut_ap
     CHECK(warpedMotionParameters(slots, xd, mv, BLOCK_8X8, 8, 8, kLastFrame, &wm, &numSamples, 3, 100, true,
                                  oracleSelect, oracleProject) == true);
 }
+
+// ===========================================================================
+// M1-a4c: the 2x2-of-32x32 grid characterization for the inter walk.
+// ===========================================================================
+// The inter walk's neighbor contexts need all 8x8 mi cells of each 32x32 leaf
+// to point at that leaf's MbModeInfo (aom set_mi_offsets fills the extent,
+// decodeframe.c:351-357; the light scan reads the top-right cell
+// xd->mi[-mi_stride + n8_w], adaptive_mv_pred.c:1213-1219). Leaves TL (0,0),
+// TR (0,8), BL (8,0), BR (8,8) on the 16x16-mi / 64x64-px grid; sbSize is the
+// BlockSize ENUM BLOCK_64X64 (12) - the pixel 64 is an out-of-bounds table
+// read (a4c R9); n8_w = n8_h = 8; the super-block mask makes has_top_right
+// true for BL (mask_row 8, mask_col 0) and false for BR (mask 8,8), and the
+// top-left cell (7,7) belongs to TL. Expected mode_ctx TL/TR/BL/BR =
+// 0/51/51/85 (design sec 1.2). Discriminating control: a sparse grid that
+// fills only each leaf's origin cell gives 0/0/0/0 - proving the extent fill
+// is what produces the neighbor matches, not the origin cells alone.
+namespace {
+
+struct Grid2x2 {
+    MbModeInfo cells[4] = {};
+    MbModeInfo intraDefault = {};
+    MbModeInfo* grid[256] = {};
+
+    Grid2x2() {
+        intraDefault.block_mi.mode = NEARESTMV;
+        intraDefault.block_mi.ref_frame[0] = kIntraFrame;
+        intraDefault.block_mi.ref_frame[1] = kNoneFrame;
+        intraDefault.block_mi.use_intrabc = 0;
+        intraDefault.bsize = BLOCK_32X32;
+        intraDefault.partition = PARTITION_NONE;
+        for (int i = 0; i < 256; ++i) grid[i] = &intraDefault;
+    }
+
+    // Fill the leaf's whole 8x8 mi extent with its owner (extent fill).
+    void fillLeaf(int by, int bx) {
+        MbModeInfo& m = cells[by * 2 + bx];
+        m.block_mi.mode = NEARESTMV;
+        m.block_mi.ref_frame[0] = kLastFrame;
+        m.block_mi.ref_frame[1] = kNoneFrame;
+        m.block_mi.mv[0] = mvOf(0, 0);
+        m.block_mi.mv[1] = mvOf(0, 0);
+        m.block_mi.use_intrabc = 0;
+        m.bsize = BLOCK_32X32;
+        m.partition = PARTITION_NONE;
+        const int r0 = by * 8, c0 = bx * 8;
+        for (int r = 0; r < 8; ++r)
+            for (int c = 0; c < 8; ++c) grid[(r0 + r) * 16 + (c0 + c)] = &m;
+    }
+
+    // Sparse control: only the leaf's origin cell is its owner.
+    void fillSparse(int by, int bx) {
+        MbModeInfo& m = cells[by * 2 + bx];
+        m.block_mi.mode = NEARESTMV;
+        m.block_mi.ref_frame[0] = kLastFrame;
+        m.block_mi.ref_frame[1] = kNoneFrame;
+        m.block_mi.mv[0] = mvOf(0, 0);
+        m.block_mi.mv[1] = mvOf(0, 0);
+        m.block_mi.use_intrabc = 0;
+        m.bsize = BLOCK_32X32;
+        m.partition = PARTITION_NONE;
+        grid[(by * 8) * 16 + bx * 8] = &m;
+    }
+
+    Av1Common cm() const {
+        Av1Common c{};
+        c.mi_rows = 16;
+        c.mi_cols = 16;
+        c.mi_stride = 16;
+        for (int i = 0; i < kRefFrames; ++i) c.ref_frame_sign_bias[i] = 0;
+        return c;
+    }
+
+    // The xd carrier for the 32x32 leaf at (by,bx): mi origin (by*8,bx*8),
+    // n4 = n8 = 8, tile = whole 16x16-mi frame, true mb edges (set_mi_row_col
+    // av1_common_int.h:1361-1364), mi pointing at the leaf origin.
+    MacroBlockD xd(int by, int bx) {
+        MacroBlockD x{};
+        const int miRow = by * 8, miCol = bx * 8;
+        const int px = bx * 32, py = by * 32;
+        x.tile.mi_row_start = 0;
+        x.tile.mi_row_end = 16;
+        x.tile.mi_col_start = 0;
+        x.tile.mi_col_end = 16;
+        x.mi_stride = 16;
+        x.mi_row = miRow;
+        x.mi_col = miCol;
+        x.n4_w = 8;
+        x.n4_h = 8;
+        x.n8_w = 8;
+        x.n8_h = 8;
+        x.up_available = miRow > 0;
+        x.left_available = miCol > 0;
+        x.is_sec_rect = 0;
+        x.mb_to_left_edge = -px * 8;
+        x.mb_to_top_edge = -py * 8;
+        x.mb_to_right_edge = (64 - px - 32) * 8;
+        x.mb_to_bottom_edge = (64 - py - 32) * 8;
+        x.mi = &grid[miRow * 16 + miCol];
+        return x;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("computeInterModeCtxLight 2x2 32x32 extent-filled grid gives 0/51/51/85") {
+    // Z-order fill: TL, TR, BL, BR; query each leaf after its predecessors are
+    // filled (only earlier leaves are decoded).
+    Grid2x2 g;
+    const int order[4][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}};
+    const int want[4] = {0, 51, 51, 85};
+    for (int i = 0; i < 4; ++i) {
+        const int by = order[i][0], bx = order[i][1];
+        MacroBlockD x = g.xd(by, bx);
+        CHECK(computeInterModeCtxLight(x, g.cm(), by * 8, bx * 8, kLastFrame, BLOCK_64X64) ==
+              want[i]);
+        g.fillLeaf(by, bx);
+    }
+    // Control: origin-only sparse fill gives no neighbor matches at all
+    // (0/0/0/0) - the extent fill is what the matches come from.
+    Grid2x2 s;
+    const int wantSparse[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+        const int by = order[i][0], bx = order[i][1];
+        MacroBlockD x = s.xd(by, bx);
+        CHECK(computeInterModeCtxLight(x, s.cm(), by * 8, bx * 8, kLastFrame, BLOCK_64X64) ==
+              wantSparse[i]);
+        s.fillSparse(by, bx);
+    }
+}

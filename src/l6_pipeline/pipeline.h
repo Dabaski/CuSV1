@@ -281,25 +281,42 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                         entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV);
 
-// M1-a4b: the forced-decision inter emission walk (single 64x64 4:2:0 leaf;
-// docs/m1_a4_design_2026-12-17.md sections 0, 1.1, 1.2, 5-a4b). Forced
+// M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
+// default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md
+// sections 0, 1.1, 1.2, 5-a4b. lumaB = 32 (M1-a4c,
+// docs/m1_a4c_design_2026-12-17.md): the 2x2 grid of 32x32 leaves (root
+// PARTITION_SPLIT + four PARTITION_NONE, extent-filled neighbor grid, derived
+// mode_ctx 0/51/51/85 and single-ref ctx 1/2/2/2, luma TX_32X32 with the inter
+// tx-type symbol on inter_ext_tx_cdf[3][TX_32X32] = AOM_CDF2(748), U/V
+// TX_16X16 DCT_DCT). Forced
 // decision: reference LAST, mode NEARESTMV, MV = (0,0), skip = 0,
-// EIGHTTAP_REGULAR; luma TX_64X64 (the compacted emission domain: top-left
-// 32x32 -> quantizeFp64x64Token -> expand for inv64), chroma TX_32X32; U
-// before V. refY/refU/refV are the reference frame's planes (frame 0's recon);
-// reconY/reconU/reconV receive frame 1's recon. The prediction comes through
+// EIGHTTAP_REGULAR.
+// lumaB == 64: luma TX_64X64 (the compacted emission domain: top-left 32x32
+// -> quantizeFp64x64Token -> expand for inv64), chroma TX_32X32; outputs
+// coeffsY[0..1023] compact qcoeff then zeros to 4096, coeffsU/V[0..1023],
+// eobsY/U/V[0].
+// lumaB == 32: the four leaves are visited in decode-partition Z-order (TL,
+// TR, BL, BR); per leaf luma TX_32X32 + U then V TX_16X16; outputs are per
+// RASTER leaf bidx = by*2+bx: coeffsY[bidx*1024 + i], coeffsU/V[bidx*256 + i],
+// eobsY/U/V[bidx].
+// U before V in both. refY/refU/refV are the reference frame's planes (frame
+// 0's recon); reconY/reconU/reconV receive frame 1's recon. The prediction
+// comes through
 // the caller's cl::InterPredictionFn: l6 cannot link l19, so l19's
 // encodeForcedInterFrame passes the real a1 adapter and the l6 test a forced
-// ref-copy callable. The walk emits the decoder-order symbol block:
-//   [partition NONE at the 64x64 root][skip=0 ctx 0][is_inter=1 ctx 0]
-//   [single ref LAST: p1/p3/p4 = 0,0,0 at ctx 1][inter mode NEARESTMV at
-//   mode_ctx 0: newmv=1, zeromv=1, refmv=0][luma chain][U chain][V chain]
-// No tx-size / tx-type / drl / mv / motion-mode / interp / compound /
-// cdef / delta-q symbols for this forced config. The mode block is emitted
-// through the landed l7 inter writers (inter_emission.h). coeffsY (1024
-// compact qcoeff then zeros), coeffsU/V (1024) and the per-plane eobs are
-// outputs; all are written (non-null required). Emits nothing when w/fc are
-// null (recon still produced). Does not refactor encodeFrameChromaQ.
+// ref-copy callable. Per leaf the walk emits the decoder-order symbol block:
+//   [partition NONE at the 64x64 root (single leaf only) or root SPLIT then
+//    leaf NONE at 32x32][skip=0 ctx 0][is_inter=1 ctx 0][single ref LAST:
+//    p1/p3/p4 = 0,0,0 at ctx 1 / 2][inter mode NEARESTMV at mode_ctx 0 / 51 /
+//    51 / 85: newmv=1, zeromv=1, refmv=0][luma chain][U chain][V chain]
+// The luma tx-type symbol is emitted only for luma TUs whose inter set has
+// >1 type (TX_32X32 here: DCT_IDTX, eset 3; the 64x64 path's TX_64X64 is
+// DCTONLY and emits none); chroma never signals one (derived DCT_DCT). No
+// tx-size / drl / mv / motion-mode / interp / compound / cdef / delta-q
+// symbols for this forced config. The mode block is emitted through the
+// landed l7 inter writers (inter_emission.h). All outputs are written
+// (non-null required). Emits nothing when w/fc are null (recon still
+// produced). Does not refactor encodeFrameChromaQ.
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
                        const pixels::Plane& refU, const pixels::Plane& refV,
@@ -309,7 +326,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        std::int32_t qindex, entropy::AomWriter* w,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
-                       cl::InterPredictionFn interPredictionFn);
+                       cl::InterPredictionFn interPredictionFn, int lumaB = 64);
 
 // Sum of squared sample differences over the full frame (integer, exact).
 std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b);

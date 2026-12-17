@@ -27,6 +27,7 @@ typedef enum TxSetTypeShim {
     EXT_TX_SET_ALL16 = 5,
     EXT_TX_SET_TYPES = 6,
     EXT_TX_SETS_INTRA = 3,   // definitions.h:1104
+    EXT_TX_SETS_INTER = 4,   // definitions.h:1103 (M1-a4c)
     EXT_TX_SIZES = 4,        // definitions.h:1102
 } TxSetType;
 #define ABS(a) (((a) < 0) ? (-(a)) : (a)) // utility.h ABS macro (TS1: coeff levels)

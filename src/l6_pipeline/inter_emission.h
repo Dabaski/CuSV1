@@ -32,4 +32,47 @@ namespace pipeline {
 // and neighbor grids.
 void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc);
 
+// M1-a4c: the 2x2-of-32x32 forced-inter grid walk (docs/m1_a4c_design_2026-
+// 12-17.md sec 1.3). A single-threaded per-frame state, reset on leaf 0 and
+// advanced leaf-by-leaf in decode_partition Z-order (TL, TR, BL, BR). It owns
+// the RUNNING state a4b's local-InterFc single-leaf helper could not carry:
+//   - the running InterFc (default CDFs at leaf 0, adapted across the four
+//     leaves; the single-ref and inter-mode CDFs live there),
+//   - the running partition above/left context bytes (root PARTITION_SPLIT
+//     at the 64x64 node on leaf 0; per-leaf PARTITION_NONE at BLOCK_32X32
+//     with the leaf context derived from those bytes; update after each
+//     leaf),
+//   - the neighbor carriers: the l5 MbModeInfo extent-filled owner-pointer
+//     grid (16x16 mi) + Av1Common + per-leaf MacroBlockD for
+//     motion::amvp::computeInterModeCtxLight, and the l7 InterMbMi/InterMbD
+//     carriers for collectNeighborsRefCounts / writeIsInter / writeRefFrames
+//     / writeInterMode. Both carrier copies are filled from one forced
+//     LeafPlan (same values: LAST, NEARESTMV, MV=(0,0), EIGHTTAP_REGULAR,
+//     skip=0, skip_mode=0, SIMPLE_TRANSLATION).
+// Emits, for Z-order leaf leafIndex (0..3, (by,bx) = (leafIndex/2, leafIndex%2)):
+//   [root PARTITION_SPLIT at 64x64 (leaf 0 only), ctx 12]
+//   [leaf PARTITION_NONE at BLOCK_32X32, ctx 8][skip=0, ctx 0]
+//   [is_inter=1, ctx 0][single ref LAST: p1/p3/p4 bits 0,0,0 at the
+//    neighbor-derived contexts (1 at TL; 2 at TR/BL/BR)][inter mode
+//    NEARESTMV at the derived mode_ctx (0/51/51/85): newmv=1, zeromv=1,
+//    refmv=0].
+// The caller (pipeline.cpp encodeFrameInterQ, lumaB = 32) emits this call
+// immediately before each leaf's luma/U/V coefficient chains (the bitstream
+// interleaves mode and residual per leaf). The 64x64 single-leaf path stays on
+// writeForcedInterLeafSymbols (a4b; bytes unchanged).
+void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex);
+
+// M1-a4c read-back helper (a4 R14: test_fs3_emission.cpp includes pipeline.h,
+// so it cannot include inter_symbols.h; this helper lives here). Re-decodes a
+// 2x2 forced-inter tile through l7 readers on fresh InterFc/EcFrameContext,
+// deriving every inter context from the decoded neighbor state (the same
+// getters the writer used), re-reading the four coefficient chains with the
+// reader-derived NA contexts, and comparing against the writer state: the
+// caller's EcFrameContext (ecFrameCdfsEqual over partition/skip/coefficient/
+// inter_ext_tx CDFs), the writer's InterFc (memcmp), and the writer's leaf
+// plans (partition ctx, single-ref ctx 1/2/2/2, mode ctx 0/51/51/85, refs
+// LAST). Returns 0 on full match; nonzero with a stderr diagnostic otherwise.
+int verifyForcedInter2x2Tile(const unsigned char* tile, std::uint32_t len,
+                             const entropy::EcFrameContext* fcWriter);
+
 }  // namespace pipeline

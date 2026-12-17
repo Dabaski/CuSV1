@@ -9515,3 +9515,26 @@ static const AomCdfProb default_single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CD
     {{AOM_CDF2(16973)}, {AOM_CDF2(16751)}, {AOM_CDF2(19647)}, {AOM_CDF2(24773)}, {AOM_CDF2(11014)}, {AOM_CDF2(15087)}},
     {{AOM_CDF2(29744)}, {AOM_CDF2(30279)}, {AOM_CDF2(31194)}, {AOM_CDF2(31895)}, {AOM_CDF2(26875)}, {AOM_CDF2(30304)}}
 };
+
+// ==== SVT-AV1 cabac_context_model.c :316 - default_inter_ext_tx_cdf (verbatim extract; do not edit) ====
+// M1-a4c (A4C): the inter tx-type default table (a4c1/a4c4); the inter
+// reduced_tx_set=1 set is row 3 = EXT_TX_SET_DCT_IDTX: 2-symbol rows
+// AOM_CDF2(16384/4167/1998/748) at square TX_4X4/8X8/16X16/32X32.
+static const AomCdfProb default_inter_ext_tx_cdf[EXT_TX_SETS_INTER][EXT_TX_SIZES][CDF_SIZE(TX_TYPES)] = {
+    {{0},
+     {0},
+     {0},
+     {0}},
+    {{AOM_CDF16( 4458,  5560,  7695,  9709, 13330, 14789, 17537, 20266, 21504, 22848, 23934, 25474, 27727, 28915, 30631)},
+     {AOM_CDF16( 1645,  2573,  4778,  5711,  7807,  8622, 10522, 15357, 17674, 20408, 22517, 25010, 27116, 28856, 30749)},
+     {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+     {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)}},
+    {{AOM_CDF12( 2731,  5461,  8192, 10923, 13653, 16384, 19115, 21845, 24576, 27307, 30037)},
+     {AOM_CDF12( 2731,  5461,  8192, 10923, 13653, 16384, 19115, 21845, 24576, 27307, 30037)},
+     {AOM_CDF12(  770,  2421,  5225, 12907, 15819, 18927, 21561, 24089, 26595, 28526, 30529)},
+     {AOM_CDF12( 2731,  5461,  8192, 10923, 13653, 16384, 19115, 21845, 24576, 27307, 30037)}},
+    {{AOM_CDF2(16384)},
+     {AOM_CDF2(4167)},
+     {AOM_CDF2(1998)},
+     {AOM_CDF2(748)}}
+};

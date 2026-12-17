@@ -650,6 +650,15 @@ Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_refmv_cdf
 Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_intra_inter_cdf" "default_intra_inter_cdf"
 Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_single_ref_cdf" "default_single_ref_cdf"
 
+# ---- M1-a4c: inter tx-type default table (the 2x2 32x32 inter walk) ----
+# default_inter_ext_tx_cdf (cabac_context_model.c:316-333) and the
+# EXT_TX_SETS_INTER count (definitions.h:1103). NOTE (G2, as for the a4b
+# tables above): the committed svt_gen.c carries the hand-appended extract and
+# is the source of truth; the block below is the provenance record, not a
+# regeneration path.
+Emit-Macro "definitions.h" "#define EXT_TX_SETS_INTER" "EXT_TX_SETS_INTER"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_inter_ext_tx_cdf" "default_inter_ext_tx_cdf"
+
 # ---- build_intra_predictors with the documented get_filt_type shim ----
 $r = Extract-Block $files["enc_intra_prediction.c"] "static void build_intra_predictors(const MacroBlockD* xd" "build_intra_predictors"
 $shimmed = $r.body.Replace("const int32_t filt_type   = get_filt_type(xd, plane);", "const int32_t filt_type   = svtd_filt_type; /* SHIM: get_filt_type(xd, plane) replaced by generator shim (enc_intra_prediction.c:186); svtd_filt_type set per call */")

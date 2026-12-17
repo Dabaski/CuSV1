@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include <pipeline.h>
+#include <inter_emission.h>
 #include <entropy.h>
 #include <coding_loop_driver.h>
 
@@ -204,6 +205,14 @@ struct InterCapture {
     cl::InterPredictionArgs a;
     cl::ClEdCtx ed;
     cl::ClBlk blk;
+    // M1-a4c: per-call leaf origin + mb edges (the 2x2 walk calls the wall four
+    // times, one per 32x32 leaf, in Z-order).
+    int orgX[8];
+    int orgY[8];
+    int mbLeft[8];
+    int mbRight[8];
+    int mbTop[8];
+    int mbBottom[8];
 };
 InterCapture g_interCap;
 
@@ -213,6 +222,15 @@ void interRefCopyCallable(const cl::ClEdCtx& ed, const cl::InterPredictionArgs& 
                           std::uint32_t recon_y_stride, std::uint8_t* recon_u,
                           std::uint32_t recon_u_stride, std::uint8_t* recon_v,
                           std::uint32_t recon_v_stride) {
+    const int ci = g_interCap.calls;
+    if (ci < 8) {
+        g_interCap.orgX[ci] = (int)a.blk_org_x;
+        g_interCap.orgY[ci] = (int)a.blk_org_y;
+        g_interCap.mbLeft[ci] = (int)a.mb_to_left_edge;
+        g_interCap.mbRight[ci] = (int)a.mb_to_right_edge;
+        g_interCap.mbTop[ci] = (int)a.mb_to_top_edge;
+        g_interCap.mbBottom[ci] = (int)a.mb_to_bottom_edge;
+    }
     ++g_interCap.calls;
     g_interCap.a = a;
     g_interCap.ed = ed;
@@ -354,4 +372,172 @@ TEST_CASE("inter64: the forced inter emission walk matches the inter64 gate tile
     // non-zero-origin ROUND_UV origins (a4c 2x2 32x32) are the a3c4/a4c gate.
     CHECK((((g_interCap.a.blk_org_x >> 3) << 3) >> 1) == 0);
     CHECK((((g_interCap.a.blk_org_y >> 3) << 3) >> 1) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// M1-a4c: the 2x2-of-32x32 forced inter emission walk. Frame 0 is the CS4 S=16
+// (c16) keyframe walk (lumaB = 32; recon = ecs416_recon_y/u/v); frame 1 is
+// pipeline::encodeFrameInterQ with lumaB = 32: root PARTITION_SPLIT + four
+// 32x32 NONE leaves in Z-order, extent-filled neighbor grid (mode_ctx
+// 0/51/51/85; single-ref ctx 1/2/2/2), luma TX_32X32 with the inter tx-type
+// symbol on inter_ext_tx_cdf[3][TX_32X32], U/V TX_16X16 DCT_DCT at the
+// ROUND_UV origins (16,0)/(0,16)/(16,16). The gate is the generator's
+// independent walk: inter2x2_tile/eobs/recon_y/u/v. The l6 read-back helper
+// (verifyForcedInter2x2Tile, in inter_emission.cpp because this TU cannot
+// include inter_symbols.h) re-decodes the tile through l7 readers and checks
+// the writer's EcFrameContext/InterFc CDF state.
+// ---------------------------------------------------------------------------
+TEST_CASE("inter2x2: the forced 2x2 32x32 inter emission walk matches the gate") {
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    // Frame 0: the CS4 S=16 (c16 / lumaB=32) keyframe walk; its recon is
+    // frame 1's reference. Assert the ecs416 gate FIRST.
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    static std::int32_t c0Y[4096], c0U[1024], c0V[1024];
+    static std::uint8_t m0Y[64], m0U[64], m0V[64];
+    static std::uint16_t e0Y[64], e0U[64], e0V[64];
+    memset(c0Y, 0, sizeof(c0Y)); memset(c0U, 0, sizeof(c0U)); memset(c0V, 0, sizeof(c0V));
+    memset(m0Y, 0, sizeof(m0Y)); memset(m0U, 0, sizeof(m0U)); memset(m0V, 0, sizeof(m0V));
+    memset(e0Y, 0, sizeof(e0Y)); memset(e0U, 0, sizeof(e0U)); memset(e0V, 0, sizeof(e0V));
+    entropy::AomWriter w0{};
+    static unsigned char tile0[32768];
+    memset(tile0, 0, sizeof(tile0));
+    w0.ec.buf = tile0;
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa naY0, naU0, naV0;
+    memset(&naY0, 0xFF, sizeof(naY0)); memset(&naU0, 0xFF, sizeof(naU0)); memset(&naV0, 0xFF, sizeof(naV0));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y, c0U, c0V,
+                                 m0Y, m0U, m0V, e0Y, e0U, e0V, 100, 32, &w0, &fc0, &naY0,
+                                 &naU0, &naV0);
+    {
+        const Fs2Line wantT = loadGate("ecs416_bytes ", 16);
+        REQUIRE(wantT.n == 1 + (int)w0.pos);
+        for (int i = 0; i < (int)w0.pos; ++i) CHECK((int)tile0[i] == (int)wantT.v[1 + i]);
+        const Fs2Line wantY = loadGate("ecs416_recon_y");
+        const Fs2Line wantU = loadGate("ecs416_recon_u");
+        const Fs2Line wantV = loadGate("ecs416_recon_v");
+        REQUIRE(wantY.n == 4096);
+        REQUIRE(wantU.n == 1024);
+        REQUIRE(wantV.n == 1024);
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                CHECK((int)f0Y.at(x, y) == (int)wantY.v[y * 64 + x]);
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 32; ++x) {
+                CHECK((int)f0U.at(x, y) == (int)wantU.v[y * 32 + x]);
+                CHECK((int)f0V.at(x, y) == (int)wantV.v[y * 32 + x]);
+            }
+    }
+
+    // Frame 1: forced inter 2x2 32x32; reference = frame-0 recon.
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    static std::int32_t c1Y[4096], c1U[1024], c1V[1024];
+    static std::uint16_t e1Y[4], e1U[4], e1V[4];
+    memset(c1Y, 0, sizeof(c1Y)); memset(c1U, 0, sizeof(c1U)); memset(c1V, 0, sizeof(c1V));
+    memset(e1Y, 0, sizeof(e1Y)); memset(e1U, 0, sizeof(e1U)); memset(e1V, 0, sizeof(e1V));
+    entropy::AomWriter w1{};
+    static unsigned char tile1[32768];
+    memset(tile1, 0, sizeof(tile1));
+    w1.ec.buf = tile1;
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa naY1, naU1, naV1;
+    memset(&naY1, 0xFF, sizeof(naY1)); memset(&naU1, 0xFF, sizeof(naU1)); memset(&naV1, 0xFF, sizeof(naV1));
+    g_interCap = InterCapture();
+    pipeline::encodeFrameInterQ(srcY, srcU, srcV, f0Y, f0U, f0V, rY, rU, rV, c1Y, c1U, c1V,
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &naY1, &naU1, &naV1,
+                                &interRefCopyCallable, 32);
+
+    // the tile bytes vs inter2x2_tile
+    const Fs2Line wantTile = loadGate("inter2x2_tile ", 16);
+    REQUIRE(wantTile.n == 1 + (int)w1.pos);
+    for (int i = 0; i < (int)w1.pos; ++i) CHECK((int)tile1[i] == (int)wantTile.v[1 + i]);
+
+    // the per-leaf eobs vs inter2x2_eobs (12 values: luma,U,V per raster leaf)
+    const Fs2Line wantE = loadGate("inter2x2_eobs");
+    REQUIRE(wantE.n == 12);
+    for (int b = 0; b < 4; ++b) {
+        CHECK((int)e1Y[b] == (int)wantE.v[3 * b + 0]);
+        CHECK((int)e1U[b] == (int)wantE.v[3 * b + 1]);
+        CHECK((int)e1V[b] == (int)wantE.v[3 * b + 2]);
+    }
+
+    // the recon planes vs inter2x2_recon_y/u/v
+    const Fs2Line wantY = loadGate("inter2x2_recon_y");
+    const Fs2Line wantU = loadGate("inter2x2_recon_u");
+    const Fs2Line wantV = loadGate("inter2x2_recon_v");
+    REQUIRE(wantY.n == 4096);
+    REQUIRE(wantU.n == 1024);
+    REQUIRE(wantV.n == 1024);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            CHECK((int)rY.at(x, y) == (int)wantY.v[y * 64 + x]);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            CHECK((int)rU.at(x, y) == (int)wantU.v[y * 32 + x]);
+            CHECK((int)rV.at(x, y) == (int)wantV.v[y * 32 + x]);
+        }
+
+    // the forced-prediction contract handed to the callable per leaf: four
+    // calls in Z-order TL (0,0), TR (32,0), BL (0,32), BR (32,32); 32x32 luma,
+    // 16x16 UV at the ROUND_UV origin, true mb edges (a3c1/a3c4 contract).
+    REQUIRE(g_interCap.calls == 4);
+    static const int wantOrgX[4] = {0, 32, 0, 32};
+    static const int wantOrgY[4] = {0, 0, 32, 32};
+    static const int wantLeft[4] = {0, -256, 0, -256};
+    static const int wantRight[4] = {256, 0, 256, 0};
+    static const int wantTop[4] = {0, 0, -256, -256};
+    static const int wantBottom[4] = {256, 256, 0, 0};
+    for (int i = 0; i < 4; ++i) {
+        CHECK(g_interCap.orgX[i] == wantOrgX[i]);
+        CHECK(g_interCap.orgY[i] == wantOrgY[i]);
+        CHECK(g_interCap.mbLeft[i] == wantLeft[i]);
+        CHECK(g_interCap.mbRight[i] == wantRight[i]);
+        CHECK(g_interCap.mbTop[i] == wantTop[i]);
+        CHECK(g_interCap.mbBottom[i] == wantBottom[i]);
+    }
+    CHECK(g_interCap.blk.block_mi.mode == l16_rdo::NEARESTMV);
+    CHECK(g_interCap.blk.block_mi.ref_frame[0] == 1);   // LAST_FRAME
+    CHECK(g_interCap.blk.block_mi.ref_frame[1] == -1);  // NONE_FRAME
+    CHECK(g_interCap.blk.block_mi.mv[0][0] == 0);
+    CHECK(g_interCap.blk.block_mi.mv[0][1] == 0);
+    CHECK(g_interCap.blk.block_mi.skip == 0);
+    CHECK(g_interCap.blk.block_mi.skip_mode == 0);
+    CHECK(g_interCap.blk.block_mi.use_intrabc == 0);
+    CHECK(g_interCap.blk.block_mi.interp_filters == 0);
+    CHECK(g_interCap.ed.bsize == entropy::BLOCK_32X32);
+    CHECK(g_interCap.ed.bwidth == 32);
+    CHECK(g_interCap.ed.bheight == 32);
+    CHECK(g_interCap.ed.bwidth_uv == 16);
+    CHECK(g_interCap.ed.bheight_uv == 16);
+    CHECK(g_interCap.ed.blk_org_x == 32);   // last call = BR
+    CHECK(g_interCap.ed.blk_org_y == 32);
+    CHECK(g_interCap.a.component_mask == cl::kPictureBufferDescFullMask);
+    CHECK(g_interCap.a.subsampling_x == 1);
+    CHECK(g_interCap.a.subsampling_y == 1);
+    CHECK(g_interCap.a.frame_width == 64);
+    CHECK(g_interCap.a.frame_height == 64);
+    CHECK(g_interCap.a.super_block_size == 64);
+    CHECK(g_interCap.a.mb_to_left_edge == -256);
+    CHECK(g_interCap.a.mb_to_right_edge == 0);
+    CHECK(g_interCap.a.mb_to_top_edge == -256);
+    CHECK(g_interCap.a.mb_to_bottom_edge == 0);
+    CHECK(g_interCap.a.ref_pic_l0 == &f0Y.at(0, 0));
+    CHECK(g_interCap.a.ref_pic_u == &f0U.at(0, 0));
+    CHECK(g_interCap.a.ref_pic_v == &f0V.at(0, 0));
+
+    // the l6 read-back leg: re-decode the emitted tile through l7 readers on
+    // fresh InterFc/EcFrameContext; contexts derived from the decoded neighbor
+    // state, asserted equal to the design table, and the writer's CDF state
+    // (partition/skip/coefficient/inter_ext_tx in fc, inter mode/ref in ifc)
+    // must match the reader's.
+    CHECK(pipeline::verifyForcedInter2x2Tile(tile1, static_cast<std::uint32_t>(w1.pos), &fc1) == 0);
 }

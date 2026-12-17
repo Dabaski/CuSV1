@@ -2433,5 +2433,27 @@ printf("f16q_modes:");
         const int rc7 = svtd_a4a_drive();
         if (rc7) { fprintf(stderr, "A4A drive FAILED rc=%d\n", rc7); return 1; }
     }
+
+    // ---- M1-a4c: the 2x2-of-32x32 forced-inter walk (neighbor contexts +
+    // the luma inter tx-type symbol) -----------------------------------------
+    // The independent frame-1 walk (docs/m1_a4c_design_2026-12-17.md sec 0-3):
+    // reference = the CS4 S=16 (c16) frame-0 recon (ecs416); forced
+    // LAST/NEARESTMV/MV=(0,0)/EIGHTTAP_REGULAR/skip=0; root SPLIT + four
+    // 32x32 NONE leaves in Z-order; luma TX_32X32 with the inter tx-type
+    // (eset 3, AOM_CDF2(748), symbol 1) + U/V TX_16X16. Gate lines:
+    // inter2x2_tile, inter2x2_eobs (12 values), inter2x2_recon_y/u/v. Must
+    // run AFTER the CS4 drive (the c16 recon is its reference).
+    {
+        const int rc8 = svtd_inter2x2_drive();
+        if (rc8) { fprintf(stderr, "A4C inter2x2 drive FAILED rc=%d\n", rc8); return 1; }
+    }
+
+    // ---- M1-a4c: the 2-frame g32 TU assembly ---------------------------------
+    // TD + SPS(still_picture=0) + OBU_FRAME(key, ecs416) + TD + OBU_FRAME(inter,
+    // 2x2 32x32 walk tile). Gate lines: frame_obu_v3_inter_g32, tu_inter64_g32.
+    {
+        const int rc9 = svtd_a4c_drive();
+        if (rc9) { fprintf(stderr, "A4C drive FAILED rc=%d\n", rc9); return 1; }
+    }
     return 0;
 }

@@ -2942,6 +2942,11 @@ typedef struct Ts1FrameContext {
     AomCdfProb eob_flag_cdf512[PLANE_TYPES][2][CDF_SIZE(10)];
     AomCdfProb eob_flag_cdf1024[PLANE_TYPES][2][CDF_SIZE(11)];
     AomCdfProb intra_ext_tx_cdf[EXT_TX_SETS_INTRA][EXT_TX_SIZES][INTRA_MODES][CDF_SIZE(16)];
+    // M1-a4c: the inter tx-type CDFs (cabac_context_model.h inter_ext_tx_cdf;
+    // default table cabac_context_model.c:316-333). Kept inside
+    // Ts1FrameContext so the a4b-style memcmp(&fc,&fc_r,sizeof(Ts1FrameContext))
+    // covers it (a4c4 R4).
+    AomCdfProb inter_ext_tx_cdf[EXT_TX_SETS_INTER][EXT_TX_SIZES][CDF_SIZE(16)];
     AomCdfProb kf_y_cdf[KF_MODE_CONTEXTS][KF_MODE_CONTEXTS][CDF_SIZE(INTRA_MODES)];
     AomCdfProb angle_delta_cdf[DIRECTIONAL_MODES][CDF_SIZE(2 * MAX_ANGLE_DELTA + 1)];
     // RE5: the FI cdf (cabac_context_model.c:618-623) - the ADAPTING
@@ -2977,6 +2982,7 @@ static void ts1_init(Ts1FrameContext* fc, int base_qindex) {
     memcpy(fc->eob_flag_cdf512, av1_default_eob_multi512_cdfs[idx], sizeof(fc->eob_flag_cdf512));
     memcpy(fc->eob_flag_cdf1024, av1_default_eob_multi1024_cdfs[idx], sizeof(fc->eob_flag_cdf1024));
     memcpy(fc->intra_ext_tx_cdf, default_intra_ext_tx_cdf, sizeof(fc->intra_ext_tx_cdf));
+    memcpy(fc->inter_ext_tx_cdf, default_inter_ext_tx_cdf, sizeof(fc->inter_ext_tx_cdf));
 memcpy(fc->kf_y_cdf, svt_aom_default_kf_y_mode_cdf, sizeof(fc->kf_y_cdf));
 memcpy(fc->angle_delta_cdf, default_angle_delta_cdf, sizeof(fc->angle_delta_cdf));
 memcpy(fc->filter_intra_cdfs, default_filter_intra_cdfs, sizeof(fc->filter_intra_cdfs));
@@ -3028,10 +3034,16 @@ static void svtd_tr(const char* tag, int val, const OdEcEnc* enc) {
     }
 }
 
-static void svtd_write_coeffs_txb(AomWriter* w, Ts1FrameContext* fc, const TranLow* coeff,
-                                  const int16_t* scan, TxSize tx_size, int eob, int txb_skip_ctx,
-                                  int dc_sign_ctx, PredictionMode intra_dir, int component_type,
-                                  int tx_type, int base_q_idx) {
+// M1-a4c: the is_inter tail parameterizes the tx-type symbol (a4c1/a4c2
+// parity): inter luma TUs <= TX_32X32 under reduced_tx_set=1 use
+// inter_ext_tx_cdf[3][square_tx_size] = {AOM_CDF2(16384/4167/1998/748)} and
+// symbol av1_ext_tx_ind[EXT_TX_SET_DCT_IDTX][tx_type] (DCT_DCT = 1); TX_64X64
+// folds to DCTONLY. is_inter=0 is the unchanged intra path.
+static void svtd_write_coeffs_txb_ex(AomWriter* w, Ts1FrameContext* fc, const TranLow* coeff,
+                                     const int16_t* scan, TxSize tx_size, int eob,
+                                     int txb_skip_ctx, int dc_sign_ctx, PredictionMode intra_dir,
+                                     int component_type, int tx_type, int base_q_idx,
+                                     int is_inter) {
     const TxSize txs_ctx        = get_txsize_entropy_ctx(tx_size);
     const int    eob_multi_size = txsize_log2_minus4[tx_size];
     const int    eob_multi_ctx  = 0;  // TX_CLASS_2D
@@ -3061,13 +3073,26 @@ static void svtd_write_coeffs_txb(AomWriter* w, Ts1FrameContext* fc, const TranL
     // 15-35), so the token chain below is unchanged.
     // The intra_dir is the caller's luma mode (av1_write_tx_type :339-342
     // folds filter-intra via fimode_to_intradir; our walks never pick FI).
-    if (component_type == COMPONENT_LUMA && svtd_get_ext_tx_types(tx_size) > 1 && base_q_idx > 0) {
-        const TxSize sq = txsize_sqr_map[tx_size];
-        svtd_script_row("tx", av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type],
-                        fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
-        aom_write_symbol(w, av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type],
-                         fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
-        svtd_tr("tx", av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type], &w->ec);
+    if (component_type == COMPONENT_LUMA && base_q_idx > 0) {
+        if (is_inter) {
+            // a4c: inter set under reduced_tx_set=1: DCT_IDTX for sqr_up <=
+            // TX_32X32 (2 symbols, eset 3); TX_64X64 -> DCTONLY (no symbol).
+            if (txsize_sqr_up_map[tx_size] <= TX_32X32) {
+                const TxSize sq = txsize_sqr_map[tx_size];
+                svtd_script_row("tx", av1_ext_tx_ind[EXT_TX_SET_DCT_IDTX][tx_type],
+                                fc->inter_ext_tx_cdf[3][sq], 2);
+                aom_write_symbol(w, av1_ext_tx_ind[EXT_TX_SET_DCT_IDTX][tx_type],
+                                 fc->inter_ext_tx_cdf[3][sq], 2);
+                svtd_tr("tx", av1_ext_tx_ind[EXT_TX_SET_DCT_IDTX][tx_type], &w->ec);
+            }
+        } else if (svtd_get_ext_tx_types(tx_size) > 1) {
+            const TxSize sq = txsize_sqr_map[tx_size];
+            svtd_script_row("tx", av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type],
+                            fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
+            aom_write_symbol(w, av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type],
+                             fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
+            svtd_tr("tx", av1_ext_tx_ind[EXT_TX_SET_DTT4_IDTX][tx_type], &w->ec);
+        }
     }
 
     int eob_extra;
@@ -3202,6 +3227,16 @@ static void svtd_write_coeffs_txb(AomWriter* w, Ts1FrameContext* fc, const TranL
         }
     }
 }
+
+// M1-a4c: the 12-arg intra wrapper (is_inter = 0) - existing call sites stay
+// source-identical and byte-identical (a4c R2).
+static void svtd_write_coeffs_txb(AomWriter* w, Ts1FrameContext* fc, const TranLow* coeff,
+                                  const int16_t* scan, TxSize tx_size, int eob, int txb_skip_ctx,
+                                  int dc_sign_ctx, PredictionMode intra_dir, int component_type,
+                                  int tx_type, int base_q_idx) {
+    svtd_write_coeffs_txb_ex(w, fc, coeff, scan, tx_size, eob, txb_skip_ctx, dc_sign_ctx,
+                             intra_dir, component_type, tx_type, base_q_idx, 0);
+}
 // read twin: mirrors aom read_coeffs_txb (decodetxb.c) symbol-for-symbol.
 // Returns the decoded coefficient count; coeff[] receives levels in raster
 // order (signed). RE7: base_q_idx gates the tx-type read (aom decodemv.c
@@ -3209,10 +3244,13 @@ static void svtd_write_coeffs_txb(AomWriter* w, Ts1FrameContext* fc, const TranL
 // av1_ext_tx_inv[DTT4_IDTX] = {9, 0, 3, 1, 2} (the l7 readTxType twin's
 // row; sym 0->IDTX, 1->DCT_DCT, 2->ADST_ADST, 3->ADST_DCT, 4->DCT_ADST),
 // DCT_DCT when the gate folds.
-static int svtd_read_coeffs_txb(aom_reader* r, Ts1FrameContext* fc, TranLow* coeff,
-                                const int16_t* scan, TxSize tx_size, int txb_skip_ctx,
-                                int dc_sign_ctx, PredictionMode intra_dir, int component_type,
-                                int base_q_idx, int* tx_type_out) {
+// M1-a4c: the is_inter tail mirrors svtd_write_coeffs_txb_ex (inter invert
+// table av1_ext_tx_inv[EXT_TX_SET_DCT_IDTX] = {9, 0}: sym 0 -> IDTX, sym 1 ->
+// DCT_DCT).
+static int svtd_read_coeffs_txb_ex(aom_reader* r, Ts1FrameContext* fc, TranLow* coeff,
+                                   const int16_t* scan, TxSize tx_size, int txb_skip_ctx,
+                                   int dc_sign_ctx, PredictionMode intra_dir, int component_type,
+                                   int base_q_idx, int* tx_type_out, int is_inter) {
     const TxSize txs_ctx        = get_txsize_entropy_ctx(tx_size);
     const int    eob_multi_size = txsize_log2_minus4[tx_size];
     const int    eob_multi_ctx  = 0;
@@ -3228,12 +3266,22 @@ static int svtd_read_coeffs_txb(aom_reader* r, Ts1FrameContext* fc, TranLow* coe
     // <= 1 types -> DCT_DCT implicit, no symbol; q0 -> DCT_DCT implicit,
     // aom decodemv.c:638-640). CS1: LUMA-ONLY - chroma reads no tx-type
     // symbol (the writer's :374-376 gate mirror).
-    if (component_type == COMPONENT_LUMA && svtd_get_ext_tx_types(tx_size) > 1 && base_q_idx > 0) {
-        static const int tx_inv[5] = {9, 0, 3, 1, 2};
-        const TxSize sq = txsize_sqr_map[tx_size];
-        const int sym = aom_read_symbol_(r, fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
-        if (svtd_script) fprintf(stderr, "R %stx %d\n", svtd_trace_tag, sym);
-        if (tx_type_out) *tx_type_out = tx_inv[sym];
+    if (component_type == COMPONENT_LUMA) {
+        if (is_inter) {
+            if (txsize_sqr_up_map[tx_size] <= TX_32X32 && base_q_idx > 0) {
+                static const int inter_inv[2] = {9, 0};  // av1_ext_tx_inv[DCT_IDTX]
+                const TxSize sq = txsize_sqr_map[tx_size];
+                const int sym = aom_read_symbol_(r, fc->inter_ext_tx_cdf[3][sq], 2);
+                if (svtd_script) fprintf(stderr, "R %stx %d\n", svtd_trace_tag, sym);
+                if (tx_type_out) *tx_type_out = inter_inv[sym];
+            }
+        } else if (svtd_get_ext_tx_types(tx_size) > 1 && base_q_idx > 0) {
+            static const int tx_inv[5] = {9, 0, 3, 1, 2};
+            const TxSize sq = txsize_sqr_map[tx_size];
+            const int sym = aom_read_symbol_(r, fc->intra_ext_tx_cdf[2][sq][intra_dir], 5);
+            if (svtd_script) fprintf(stderr, "R %stx %d\n", svtd_trace_tag, sym);
+            if (tx_type_out) *tx_type_out = tx_inv[sym];
+        }
     }
 
     int eob_pt;
@@ -3364,6 +3412,15 @@ static int svtd_read_coeffs_txb(aom_reader* r, Ts1FrameContext* fc, TranLow* coe
         coeff[pos] = sign ? -lv : lv;
     }
     return eob;
+}
+
+// M1-a4c: the 11-arg intra wrapper (is_inter = 0).
+static int svtd_read_coeffs_txb(aom_reader* r, Ts1FrameContext* fc, TranLow* coeff,
+                                const int16_t* scan, TxSize tx_size, int txb_skip_ctx,
+                                int dc_sign_ctx, PredictionMode intra_dir, int component_type,
+                                int base_q_idx, int* tx_type_out) {
+    return svtd_read_coeffs_txb_ex(r, fc, coeff, scan, tx_size, txb_skip_ctx, dc_sign_ctx,
+                                   intra_dir, component_type, base_q_idx, tx_type_out, 0);
 }
 // ---- FS2: per-size Q emission drives ---------------------------------------
 // One single-TU SxS frame per geometry (4/8/32/64; 16x16 is the committed
@@ -5720,10 +5777,18 @@ static uint32_t svtd_cs4_tile_pos[4];
 // drive predicts from (captured beside the c32 tile; populated by the CS4
 // drive which main_primitives.c runs first).
 static uint8_t svtd_cs4_recon_y[4096], svtd_cs4_recon_u[1024], svtd_cs4_recon_v[1024];
+// M1-a4c: the CS4 S=16 (c16) frame-0 recon - the reference the 2x2 32x32
+// forced-inter drive predicts from (the ecs416 keyframe recon; captured beside
+// the c16 tile).
+static uint8_t svtd_cs4_recon16_y[4096], svtd_cs4_recon16_u[1024], svtd_cs4_recon16_v[1024];
 // M1-a4b: the captured forced-inter walk tile (the real inter64_tile; the a4a
 // 2-frame TU drive consumes it in place of the a4a placeholder).
 static uint8_t svtd_inter64_tile[32768];
 static uint32_t svtd_inter64_tile_pos;
+// M1-a4c: the captured 2x2-32x32 forced-inter walk tile (the a4c frame-1 tile;
+// the a4c 2-frame TU drive consumes it).
+static uint8_t svtd_inter2x2_tile[32768];
+static uint32_t svtd_inter2x2_tile_pos;
 // The CH3 32x32 UV plane template generalized (svtd_frame_chroma_auto_16x16_q
 // is the S==16 shape). U plane = the CH3 template source (the CS2 fixture).
 // 64x64 luma ramp: rows 0-15 = 2*(i+j+2), rows 16-31 = 0); V plane = 255 - U
@@ -7071,7 +7136,13 @@ static int svtd_cs4_uv_q_drive(int S) {
     // assembly (svtd_cs5_drive); the statics are file-scope.
     if (S == 4) { memcpy(svtd_cs4_tile[0], buf, w.pos); svtd_cs4_tile_pos[0] = w.pos; }
     else if (S == 8) { memcpy(svtd_cs4_tile[1], buf, w.pos); svtd_cs4_tile_pos[1] = w.pos; }
-    else if (S == 16) { memcpy(svtd_cs4_tile[2], buf, w.pos); svtd_cs4_tile_pos[2] = w.pos; }
+    else if (S == 16) {
+        memcpy(svtd_cs4_tile[2], buf, w.pos); svtd_cs4_tile_pos[2] = w.pos;
+        // M1-a4c: capture the c16 (lumaB=32) frame-0 recon
+        memcpy(svtd_cs4_recon16_y, recon_y, sizeof(svtd_cs4_recon16_y));
+        memcpy(svtd_cs4_recon16_u, recon_u, sizeof(svtd_cs4_recon16_u));
+        memcpy(svtd_cs4_recon16_v, recon_v, sizeof(svtd_cs4_recon16_v));
+    }
     else {
         memcpy(svtd_cs4_tile[3], buf, w.pos); svtd_cs4_tile_pos[3] = w.pos;
         // M1-a4b: capture the c32 frame-0 recon (the inter drive's reference)
@@ -7592,6 +7663,536 @@ static int svtd_inter_drive(void) {
     printf("\n");
     printf("inter64_recon_v");
     for (int i = 0; i < 1024; ++i) printf(" %u", recon_v[i]);
+    printf("\n");
+    return 0;
+}
+
+// ---- M1-a4c: the 2x2-of-32x32 forced-inter emission walk --------------------
+// Independent second implementation of the a4c frame 1 (docs/m1_a4c_design_
+// 2026-12-17.md sec 0-3): the CS4 S=16 (c16) fixture and captured frame-0
+// recon (svtd_cs4_recon16_y/u/v, the ecs416 keyframe) are the reference;
+// frame 1 is a 2x2 grid of 32x32 leaves at luma origins (0,0),(32,0),(0,32),
+// (32,32) in decode_partition Z-order TL,TR,BL,BR. Root partition = SPLIT at
+// the 64x64 node (ctx 12; 10 symbols); each leaf partition = NONE at
+// BLOCK_32X32 with context 8 for all four leaves (design sec 1.2: the
+// extent-filled partition updates make the bit at the leaf's own bsl 0).
+// Per leaf: [skip 0 ctx 0][is_inter 1 ctx 0][single ref LAST: p1/p3/p4 bits
+// 0,0,0 at ctx 1 (TL) or 2 (TR/BL/BR)][inter mode NEARESTMV at mode_ctx
+// 0/51/51/85: newmv=1, zeromv=1, refmv=0]. Residual = source - frame-0 recon
+// (MV=0 EIGHTTAP_REGULAR identity copy); luma TX_32X32 DCT_DCT with the
+// inter tx-type symbol (eset 3, square 3, AOM_CDF2(748), symbol 1); U then V
+// TX_16X16 DCT_DCT, no tx-type symbol. Per-plane NA arrays supply the
+// coefficient contexts (luma txb_skip_ctx 0, dc_sign_ctx from NA; chroma
+// txb_skip_ctx = ((left != 0) + (top != 0)) + 7, dc_sign_ctx from NA).
+// Gate lines: inter2x2_tile, inter2x2_eobs (luma,U,V per raster leaf, 12
+// values), inter2x2_recon_y/u/v. Run AFTER the CS4 S=16 drive (its captured
+// c16 recon is the reference) and BEFORE svtd_a4c_drive (which packs the tile
+// into frame_obu_v3_inter_g32 / tu_inter64_g32).
+static void svtd_a4c_ref_ctx(const int leafRef[2][2], int by, int bx, int* p1, int* p3, int* p4) {
+    // Ref counts over above/left LAST leaves (single-ref LAST only in this
+    // walk). P1: fwd_count == bwd_count ? 1 : (fwd < bwd ? 0 : 2); all-LAST:
+    // fwd = cnt, bwd = 0 -> ctx 1 at cnt 0, 2 at cnt >= 1. P3:
+    // (LAST+LAST2)==(LAST3+GOLDEN) ? 1 : ...; P4: (LAST==LAST2) ? 1 : ... -
+    // the same zero/positive split.
+    const int cnt = (by > 0 && leafRef[by - 1][bx] == LAST_FRAME) +
+                    (bx > 0 && leafRef[by][bx - 1] == LAST_FRAME);
+    *p1 = (cnt == 0) ? 1 : 2;
+    *p3 = (cnt == 0) ? 1 : 2;
+    *p4 = (cnt == 0) ? 1 : 2;
+}
+
+static int svtd_a4c_mode_ctx(const int leafRef[2][2], int by, int bx) {
+    // Hand-rolled re-derivation of the light mode context for the 2x2 all-
+    // LAST walk (design sec 1.2; adaptive_mv_pred.c:1128-1327 rules): one
+    // candidate each for row -1 / col -1 (32x32 leaves are 8 mi wide/tall);
+    // the top-right cell (by-1, bx+1) exists only at by>0 && bx+1<2 and has
+    // has_top_right == 1 there (mask_row 8, mask_col 0 -> !((8&8)&&(0&8)));
+    // for BR the mask (8,8) closes it. The top-left cell (1,1) only adds to
+    // row_match AFTER nearest_match is computed. Every neighbor is
+    // NEARESTMV (newmv_count 0).
+    int row_match = (by > 0 && leafRef[by - 1][bx] == LAST_FRAME) ? 1 : 0;
+    int col_match = (bx > 0 && leafRef[by][bx - 1] == LAST_FRAME) ? 1 : 0;
+    if (by > 0 && bx + 1 < 2 && leafRef[by - 1][bx + 1] == LAST_FRAME) ++row_match;
+    const int nearest = (row_match > 0) + (col_match > 0);
+    const int ref_match = (row_match > 0) + (col_match > 0);
+    const int newmv = 0;
+    int ctx = 0;
+    if (nearest == 0) {
+        if (ref_match >= 1) ctx |= 1;
+        if (ref_match == 1) ctx |= (1 << 4);
+        else if (ref_match >= 2) ctx |= (2 << 4);
+    } else if (nearest == 1) {
+        ctx |= (newmv > 0) ? 2 : 3;
+        if (ref_match == 1) ctx |= (3 << 4);
+        else if (ref_match >= 2) ctx |= (4 << 4);
+    } else {
+        ctx |= (newmv >= 1) ? 4 : 5;
+        ctx |= (5 << 4);
+    }
+    return ctx;
+}
+
+// The design sec 1.2 expected table, asserted leaf-by-leaf in the drive: an
+// independent expectation, never the derivation's input.
+static int svtd_a4c_expect(int by, int bx, int modeCtx, int p1, int p3, int p4) {
+    static const int mctxT[2][2] = {{0, 51}, {51, 85}};
+    static const int rctxT[2][2] = {{1, 2}, {2, 2}};
+    if (modeCtx != mctxT[by][bx] || p1 != rctxT[by][bx] || p3 != rctxT[by][bx] ||
+        p4 != rctxT[by][bx]) {
+        fprintf(stderr, "a4c ctx mismatch leaf(%d,%d): derived mode_ctx=%d p1/p3/p4=%d/%d/%d want %d/%d\n",
+                by, bx, modeCtx, p1, p3, p4, mctxT[by][bx], rctxT[by][bx]);
+        return 1;
+    }
+    return 0;
+}
+
+static int svtd_inter2x2_drive(void) {
+    static uint8_t y_src[4096], u_src[1024], v_src[1024];
+    for (int i = 0; i < 64; ++i)
+        for (int j = 0; j < 64; ++j) y_src[i * 64 + j] = (uint8_t)((i < 32) ? (i + j + 1) : 0);
+    for (int i = 0; i < 32; ++i)
+        for (int j = 0; j < 32; ++j) {
+            const uint8_t u = (uint8_t)((i < 16) ? 2 * (i + j + 2) : 0);
+            u_src[i * 32 + j] = u;
+            v_src[i * 32 + j] = (uint8_t)(255 - u);
+        }
+    static uint8_t recon_y[4096], recon_u[1024], recon_v[1024];
+    memset(recon_y, 0, sizeof(recon_y));
+    memset(recon_u, 0, sizeof(recon_u));
+    memset(recon_v, 0, sizeof(recon_v));
+    int16_t lscan[1024], uscan[1024];
+    svtd_default_scan_32x32(lscan);
+    svtd_default_scan_16x16(uscan);
+    SvtdQuantTables t;
+    svtd_build_quantizer_luma(100, &t);
+    Ts1FrameContext fc, fc_r;
+    ts1_init(&fc, 100);
+    ts1_init(&fc_r, 100);
+    static AomCdfProb part_cdf[PARTITION_CONTEXTS][CDF_SIZE(EXT_PARTITION_TYPES)];
+    static AomCdfProb skip_cdf[SKIP_CONTEXTS][CDF_SIZE(2)];
+    static AomCdfProb part_cdf_r[PARTITION_CONTEXTS][CDF_SIZE(EXT_PARTITION_TYPES)];
+    static AomCdfProb skip_cdf_r[SKIP_CONTEXTS][CDF_SIZE(2)];
+    memcpy(part_cdf, default_partition_cdf, sizeof(part_cdf));
+    memcpy(skip_cdf, default_skip_cdfs, sizeof(skip_cdf));
+    memcpy(part_cdf_r, default_partition_cdf, sizeof(part_cdf_r));
+    memcpy(skip_cdf_r, default_skip_cdfs, sizeof(skip_cdf_r));
+    static SvtdInterCdf ifc, ifc_r;
+    svtd_inter_cdf_init(&ifc);
+    svtd_inter_cdf_init(&ifc_r);
+    static uint8_t buf[32768];
+    memset(buf, 0, sizeof(buf));
+    AomWriter w;
+    w.ec.buf = buf;
+    svt_od_ec_enc_reset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+    static uint8_t pAboveRun[64], pLeftRun[16];
+    memset(pAboveRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pAboveRun));
+    memset(pLeftRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
+    static const int8_t signs[3] = {0, -1, 1};
+    static int leobs[4], ueobs[4], veobs[4];
+    static TranLow lcoeffs[4][1024], ucoeffs[4][256], vcoeffs[4][256];
+    static uint8_t na_l_above[16], na_l_left[16];
+    static uint8_t na_u_above[8], na_u_left[8], na_v_above[8], na_v_left[8];
+    static uint8_t na_l_above_r[16], na_l_left_r[16];
+    static uint8_t na_u_above_r[8], na_u_left_r[8], na_v_above_r[8], na_v_left_r[8];
+    memset(na_l_above, (int)INVALID_NEIGHBOR_DATA, 16);
+    memset(na_l_left, (int)INVALID_NEIGHBOR_DATA, 16);
+    memset(na_u_above, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_u_left, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_v_above, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_v_left, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_l_above_r, (int)INVALID_NEIGHBOR_DATA, 16);
+    memset(na_l_left_r, (int)INVALID_NEIGHBOR_DATA, 16);
+    memset(na_u_above_r, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_u_left_r, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_v_above_r, (int)INVALID_NEIGHBOR_DATA, 8);
+    memset(na_v_left_r, (int)INVALID_NEIGHBOR_DATA, 8);
+    static int zord[4];
+    int zn = 0;
+    svtd_zorder(2, 0, 0, 2, zord, &zn);
+    int zpos[4];
+    for (int i = 0; i < zn; ++i) zpos[zord[i]] = i;
+    (void)zpos;
+    int leafRef[2][2] = {{0, 0}, {0, 0}};
+
+    // ---- root partition: SPLIT at the 64x64 node (ctx 12, 10 symbols) ----
+    {
+        const int rootCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, 0, 0, BLOCK_64X64);
+        if (rootCtx != 12) { fprintf(stderr, "a4c root ctx %d\n", rootCtx); return 5; }
+        aom_write_symbol(&w, PARTITION_SPLIT, part_cdf[rootCtx],
+                         svt_aom_partition_cdf_length(BLOCK_64X64));
+    }
+    for (int zi = 0; zi < zn; ++zi) {
+        const int bidx = zord[zi];
+        const int by = bidx / 2, bx = bidx % 2;
+        const int px = bx * 32, py = by * 32;
+        const int mi_row = py / 4, mi_col = px / 4;
+        const int uv_x = ((px >> 3) << 3) >> 1, uv_y = ((py >> 3) << 3) >> 1;
+        const int uvmi_col = uv_x / 4, uvmi_row = uv_y / 4;
+        // leaf partition NONE at BLOCK_32X32: ctx 8 for every leaf (design sec 1.2)
+        const int leafCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, mi_row, mi_col, BLOCK_32X32);
+        if (leafCtx != 8) { fprintf(stderr, "a4c leaf ctx %d at (%d,%d)\n", leafCtx, by, bx); return 5; }
+        aom_write_symbol(&w, PARTITION_NONE, part_cdf[leafCtx],
+                         svt_aom_partition_cdf_length(BLOCK_32X32));
+        // skip = 0, ctx 0
+        aom_write_symbol(&w, 0, skip_cdf[0], 2);
+        ecpart_update_ctx(pAboveRun, pLeftRun, mi_row, mi_col, BLOCK_32X32);
+        // leaf contexts: hand-rolled derivation, asserted equal to the table
+        int p1, p3, p4;
+        svtd_a4c_ref_ctx(leafRef, by, bx, &p1, &p3, &p4);
+        const int mctx = svtd_a4c_mode_ctx(leafRef, by, bx);
+        if (svtd_a4c_expect(by, bx, mctx, p1, p3, p4)) return 1;
+        // is_inter = 1, ctx 0 (no above/left -> 0; TR/BL/BR edges are inter -> 0)
+        aom_write_symbol(&w, 1, ifc.intra_inter_cdf[0], 2);
+        // single ref LAST: bit0 (BWD family)=0, bit2 (LAST3/GOLDEN)=0, bit3 (not LAST)=0
+        aom_write_symbol(&w, 0, ifc.single_ref_cdf[p1][0], 2);
+        aom_write_symbol(&w, 0, ifc.single_ref_cdf[p3][2], 2);
+        aom_write_symbol(&w, 0, ifc.single_ref_cdf[p4][3], 2);
+        // inter mode NEARESTMV: newmv=1, zeromv=1, refmv=0 on the derived rows
+        aom_write_symbol(&w, 1, ifc.newmv_cdf[mctx & 7], 2);
+        aom_write_symbol(&w, 1, ifc.zeromv_cdf[(mctx >> 3) & 1], 2);
+        aom_write_symbol(&w, 0, ifc.refmv_cdf[(mctx >> 4) & 15], 2);
+        leafRef[by][bx] = LAST_FRAME;
+
+        // ---- luma TX_32X32: residual = source - frame-0 c16 recon ----
+        static int16_t lres[1024];
+        static int32_t lcb[1024];
+        static TranLow lqc[1024], ldq[1024];
+        for (int i = 0; i < 32; ++i)
+            for (int j = 0; j < 32; ++j)
+                lres[i * 32 + j] =
+                    (int16_t)(y_src[(py + i) * 64 + px + j] - svtd_cs4_recon16_y[(py + i) * 64 + px + j]);
+        memset(lcb, 0, sizeof(lcb));
+        memset(lqc, 0, sizeof(lqc));
+        memset(ldq, 0, sizeof(ldq));
+        uint16_t leob = 0;
+        svtd_fwd2d32x32(lres, 32, lcb, svt_av1_fdct32_new);
+        svtd_quantize_fp_32x32(lcb, &t, lscan, lqc, ldq, &leob);
+        leobs[bidx] = leob;
+        memcpy(lcoeffs[bidx], lqc, sizeof(TranLow) * 1024);
+        {
+            int16_t dc_sign = 0;
+            int32_t top = 0, leftacc = 0;
+            for (int k = 0; k < 8; ++k) {
+                const uint8_t v = na_l_above[mi_col + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    top |= v;
+                }
+            }
+            for (int k = 0; k < 8; ++k) {
+                const uint8_t v = na_l_left[mi_row + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    leftacc |= v;
+                }
+            }
+            const int dc_sign_ctx = dc_sign > 0 ? 2 : dc_sign < 0 ? 1 : 0;
+            // luma whole-block TU -> txb_skip_ctx 0; inter tx-type symbol emitted
+            svtd_write_coeffs_txb_ex(&w, &fc, lqc, lscan, TX_32X32, leob, 0, dc_sign_ctx,
+                                     DC_PRED, COMPONENT_LUMA, DCT_DCT, 100, 1);
+            int32_t cul = 0;
+            for (int q = 0; q < leob; ++q) cul += abs((int)lqc[lscan[q]]);
+            cul = AOMMIN(cul, COEFF_CONTEXT_MASK);
+            if (leob > 0) {
+                if (lqc[0] < 0) cul |= 1 << COEFF_CONTEXT_BITS;
+                else if (lqc[0] > 0) cul += 2 << COEFF_CONTEXT_BITS;
+            }
+            for (int k = 0; k < 8; ++k) na_l_above[mi_col + k] = (uint8_t)cul;
+            for (int k = 0; k < 8; ++k) na_l_left[mi_row + k] = (uint8_t)cul;
+            (void)top;
+            (void)leftacc;
+        }
+        // luma recon: inv32 onto the reference copy at the leaf origin
+        {
+            static uint8_t lpred[1024];
+            for (int i = 0; i < 32; ++i)
+                memcpy(lpred + i * 32, svtd_cs4_recon16_y + (py + i) * 64 + px, 32);
+            svtd_inv2dadd32x32(ldq, lpred, 32, svt_av1_idct32_new);
+            for (int i = 0; i < 32; ++i)
+                memcpy(recon_y + (py + i) * 64 + px, lpred + i * 32, 32);
+        }
+        // ---- U chain then V chain, TX_16X16 DCT_DCT (U BEFORE V) ----
+        for (int comp = 0; comp < 2; ++comp) {
+            const uint8_t* csrc = comp ? v_src : u_src;
+            const uint8_t* cpred = comp ? svtd_cs4_recon16_v : svtd_cs4_recon16_u;
+            uint8_t* crecon = comp ? recon_v : recon_u;
+            uint8_t* naA = comp ? na_v_above : na_u_above;
+            uint8_t* naL = comp ? na_v_left : na_u_left;
+            TranLow* ccoeffs = comp ? vcoeffs[bidx] : ucoeffs[bidx];
+            int16_t cres[256];
+            int32_t ccb[256];
+            TranLow cqc[256], cdq[256];
+            for (int i = 0; i < 16; ++i)
+                for (int j = 0; j < 16; ++j)
+                    cres[i * 16 + j] =
+                        (int16_t)(csrc[(uv_y + i) * 32 + uv_x + j] - cpred[(uv_y + i) * 32 + uv_x + j]);
+            memset(ccb, 0, sizeof(ccb));
+            memset(cqc, 0, sizeof(cqc));
+            memset(cdq, 0, sizeof(cdq));
+            uint16_t ceobv = 0;
+            svtd_fwd2d16x16_t(cres, 16, ccb, svt_av1_fdct16_new, svt_av1_fdct16_new);
+            svtd_quantize_fp_16x16(ccb, &t, uscan, cqc, cdq, &ceobv);
+            if (comp) veobs[bidx] = ceobv; else ueobs[bidx] = ceobv;
+            memcpy(ccoeffs, cqc, sizeof(TranLow) * 256);
+            int16_t dc_sign = 0;
+            int32_t top = 0, leftacc = 0;
+            for (int k = 0; k < 4; ++k) {
+                const uint8_t v = naA[uvmi_col + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    top |= v;
+                }
+            }
+            for (int k = 0; k < 4; ++k) {
+                const uint8_t v = naL[uvmi_row + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    leftacc |= v;
+                }
+            }
+            const int dc_sign_ctx = dc_sign > 0 ? 2 : dc_sign < 0 ? 1 : 0;
+            const int txb_skip_ctx = ((leftacc != 0) + (top != 0)) + 7;
+            // chroma: no tx-type symbol (is_inter=1 vs 0 byte-identical)
+            svtd_write_coeffs_txb_ex(&w, &fc, cqc, uscan, TX_16X16, ceobv, txb_skip_ctx,
+                                     dc_sign_ctx, DC_PRED, COMPONENT_CHROMA, DCT_DCT, 100, 1);
+            int32_t cul = 0;
+            for (int q = 0; q < ceobv; ++q) cul += abs((int)cqc[uscan[q]]);
+            cul = AOMMIN(cul, COEFF_CONTEXT_MASK);
+            if (ceobv > 0) {
+                if (cqc[0] < 0) cul |= 1 << COEFF_CONTEXT_BITS;
+                else if (cqc[0] > 0) cul += 2 << COEFF_CONTEXT_BITS;
+            }
+            for (int k = 0; k < 4; ++k) naA[uvmi_col + k] = (uint8_t)cul;
+            for (int k = 0; k < 4; ++k) naL[uvmi_row + k] = (uint8_t)cul;
+            uint8_t cpredbuf[256];
+            for (int i = 0; i < 16; ++i)
+                memcpy(cpredbuf + i * 16, cpred + (uv_y + i) * 32 + uv_x, 16);
+            svtd_inv2dadd16x16_t(cdq, cpredbuf, 16, svt_av1_idct16_new, svt_av1_idct16_new);
+            for (int i = 0; i < 16; ++i)
+                memcpy(crecon + (uv_y + i) * 32 + uv_x, cpredbuf + i * 16, 16);
+        }
+    }
+    aom_stop_encode(&w);
+    memcpy(svtd_inter2x2_tile, buf, w.pos);
+    svtd_inter2x2_tile_pos = w.pos;
+
+    // ---- the read twin: full decoder-order mirror + CDF-equality self-check ----
+    aom_reader r;
+    if (aom_reader_init(&r, buf, w.pos)) return 2;
+    r.allow_update_cdf = 1;
+    memset(pAboveRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pAboveRun));
+    memset(pLeftRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
+    {
+        const int rootCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, 0, 0, BLOCK_64X64);
+        if (rootCtx != 12) { fprintf(stderr, "a4c rt root ctx %d\n", rootCtx); return 5; }
+        const int rpart = aom_read_symbol_(&r, part_cdf_r[rootCtx],
+                                           svt_aom_partition_cdf_length(BLOCK_64X64));
+        if (rpart != PARTITION_SPLIT) { fprintf(stderr, "a4c rt root part %d\n", rpart); return 3; }
+    }
+    int leafRefR[2][2] = {{0, 0}, {0, 0}};
+    for (int zi = 0; zi < zn; ++zi) {
+        const int bidx = zord[zi];
+        const int by = bidx / 2, bx = bidx % 2;
+        const int px = bx * 32, py = by * 32;
+        const int mi_row = py / 4, mi_col = px / 4;
+        const int uv_x = ((px >> 3) << 3) >> 1, uv_y = ((py >> 3) << 3) >> 1;
+        const int uvmi_col = uv_x / 4, uvmi_row = uv_y / 4;
+        const int leafCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, mi_row, mi_col, BLOCK_32X32);
+        if (leafCtx != 8) { fprintf(stderr, "a4c rt leaf ctx %d\n", leafCtx); return 5; }
+        const int rpart = aom_read_symbol_(&r, part_cdf_r[leafCtx],
+                                           svt_aom_partition_cdf_length(BLOCK_32X32));
+        if (rpart != PARTITION_NONE) { fprintf(stderr, "a4c rt leaf part %d\n", rpart); return 3; }
+        const int rskip = aom_read_symbol_(&r, skip_cdf_r[0], 2);
+        if (rskip != 0) { fprintf(stderr, "a4c rt skip %d\n", rskip); return 3; }
+        ecpart_update_ctx(pAboveRun, pLeftRun, mi_row, mi_col, BLOCK_32X32);
+        // contexts from the DECODED neighbor state (leafRefR), asserted
+        // equal to the design table
+        int p1, p3, p4;
+        svtd_a4c_ref_ctx(leafRefR, by, bx, &p1, &p3, &p4);
+        const int mctx = svtd_a4c_mode_ctx(leafRefR, by, bx);
+        if (svtd_a4c_expect(by, bx, mctx, p1, p3, p4)) return 1;
+        {
+            const int ris = aom_read_symbol_(&r, ifc_r.intra_inter_cdf[0], 2);
+            if (ris != 1) { fprintf(stderr, "a4c rt is_inter %d\n", ris); return 3; }
+        }
+        // single ref LAST: p1 bit 0, p3 bit 0, p4 bit 0 -> infer LAST
+        {
+            const int b0 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[p1][0], 2);
+            if (b0 != 0) { fprintf(stderr, "a4c rt p1 %d\n", b0); return 3; }
+            const int b2 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[p3][2], 2);
+            if (b2 != 0) { fprintf(stderr, "a4c rt p3 %d\n", b2); return 3; }
+            const int b3 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[p4][3], 2);
+            if (b3 != 0) { fprintf(stderr, "a4c rt p4 %d\n", b3); return 3; }
+            leafRefR[by][bx] = LAST_FRAME;
+        }
+        // inter mode: read newmv/zeromv/refmv = 1/1/0 -> NEARESTMV
+        {
+            const int rnew = aom_read_symbol_(&r, ifc_r.newmv_cdf[mctx & 7], 2);
+            if (rnew != 1) { fprintf(stderr, "a4c rt newmv %d\n", rnew); return 3; }
+            const int rzero = aom_read_symbol_(&r, ifc_r.zeromv_cdf[(mctx >> 3) & 1], 2);
+            if (rzero != 1) { fprintf(stderr, "a4c rt zeromv %d\n", rzero); return 3; }
+            const int rref = aom_read_symbol_(&r, ifc_r.refmv_cdf[(mctx >> 4) & 15], 2);
+            if (rref != 0) { fprintf(stderr, "a4c rt refmv %d\n", rref); return 3; }
+        }
+        // ---- luma chain from the decoded NA state ----
+        {
+            int16_t dc_sign = 0;
+            int32_t top = 0, leftacc = 0;
+            for (int k = 0; k < 8; ++k) {
+                const uint8_t v = na_l_above_r[mi_col + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    top |= v;
+                }
+            }
+            for (int k = 0; k < 8; ++k) {
+                const uint8_t v = na_l_left_r[mi_row + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    leftacc |= v;
+                }
+            }
+            const int dc_sign_ctx = dc_sign > 0 ? 2 : dc_sign < 0 ? 1 : 0;
+            TranLow rc[1024];
+            memset(rc, 0, sizeof(rc));
+            int lrt_tx = 0;
+            const int reob = svtd_read_coeffs_txb_ex(&r, &fc_r, rc, lscan, TX_32X32, 0, dc_sign_ctx,
+                                                     DC_PRED, COMPONENT_LUMA, 100, &lrt_tx, 1);
+            if (lrt_tx != DCT_DCT) { fprintf(stderr, "a4c rt ltx %d\n", lrt_tx); return 3; }
+            if (reob != leobs[bidx]) { fprintf(stderr, "a4c rt leob %d at %d\n", reob, bidx); return 3; }
+            for (int i = 0; i < 1024; ++i) {
+                if (rc[i] != lcoeffs[bidx][i]) { fprintf(stderr, "a4c rt lcoeff %d at %d\n", i, bidx); return 3; }
+            }
+            int32_t cul = 0;
+            for (int q = 0; q < reob; ++q) cul += abs((int)rc[lscan[q]]);
+            cul = AOMMIN(cul, COEFF_CONTEXT_MASK);
+            if (reob > 0) {
+                if (rc[0] < 0) cul |= 1 << COEFF_CONTEXT_BITS;
+                else if (rc[0] > 0) cul += 2 << COEFF_CONTEXT_BITS;
+            }
+            for (int k = 0; k < 8; ++k) na_l_above_r[mi_col + k] = (uint8_t)cul;
+            for (int k = 0; k < 8; ++k) na_l_left_r[mi_row + k] = (uint8_t)cul;
+            (void)top;
+            (void)leftacc;
+        }
+        // ---- U chain then V chain from the decoded NA state ----
+        for (int comp = 0; comp < 2; ++comp) {
+            uint8_t* aA = comp ? na_v_above_r : na_u_above_r;
+            uint8_t* aL = comp ? na_v_left_r : na_u_left_r;
+            const TranLow* wantc = comp ? vcoeffs[bidx] : ucoeffs[bidx];
+            const int wanteob = comp ? veobs[bidx] : ueobs[bidx];
+            int16_t dc_sign = 0;
+            int32_t top = 0, leftacc = 0;
+            for (int k = 0; k < 4; ++k) {
+                const uint8_t v = aA[uvmi_col + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    top |= v;
+                }
+            }
+            for (int k = 0; k < 4; ++k) {
+                const uint8_t v = aL[uvmi_row + k];
+                if (v != (uint8_t)INVALID_NEIGHBOR_DATA) {
+                    dc_sign += signs[v >> COEFF_CONTEXT_BITS];
+                    leftacc |= v;
+                }
+            }
+            const int dc_sign_ctx = dc_sign > 0 ? 2 : dc_sign < 0 ? 1 : 0;
+            const int txb_skip_ctx = ((leftacc != 0) + (top != 0)) + 7;
+            TranLow rc[256];
+            memset(rc, 0, sizeof(rc));
+            const int reob = svtd_read_coeffs_txb_ex(&r, &fc_r, rc, uscan, TX_16X16, txb_skip_ctx,
+                                                     dc_sign_ctx, DC_PRED, COMPONENT_CHROMA, 100,
+                                                     NULL, 1);
+            if (reob != wanteob) { fprintf(stderr, "a4c rt ceob %d at %d\n", reob, bidx); return 3; }
+            for (int i = 0; i < 256; ++i) {
+                if (rc[i] != wantc[i]) { fprintf(stderr, "a4c rt ccoeff %d at %d\n", i, bidx); return 3; }
+            }
+            int32_t cul = 0;
+            for (int q = 0; q < reob; ++q) cul += abs((int)rc[uscan[q]]);
+            cul = AOMMIN(cul, COEFF_CONTEXT_MASK);
+            if (reob > 0) {
+                if (rc[0] < 0) cul |= 1 << COEFF_CONTEXT_BITS;
+                else if (rc[0] > 0) cul += 2 << COEFF_CONTEXT_BITS;
+            }
+            for (int k = 0; k < 4; ++k) aA[uvmi_col + k] = (uint8_t)cul;
+            for (int k = 0; k < 4; ++k) aL[uvmi_row + k] = (uint8_t)cul;
+        }
+    }
+    if (memcmp(&fc, &fc_r, sizeof(Ts1FrameContext))) { fprintf(stderr, "a4c cdf mismatch (ec)\n"); return 4; }
+    if (memcmp(&ifc, &ifc_r, sizeof(SvtdInterCdf))) { fprintf(stderr, "a4c cdf mismatch (ifc)\n"); return 4; }
+    if (memcmp(part_cdf, part_cdf_r, sizeof(part_cdf))) { fprintf(stderr, "a4c cdf mismatch (part)\n"); return 4; }
+    if (memcmp(skip_cdf, skip_cdf_r, sizeof(skip_cdf))) { fprintf(stderr, "a4c cdf mismatch (skip)\n"); return 4; }
+
+    // ---- gate lines ----
+    printf("inter2x2_tile %u", w.pos);
+    for (uint32_t i = 0; i < w.pos; ++i) printf(" %02x", buf[i]);
+    printf("\n");
+    printf("inter2x2_eobs");
+    for (int b = 0; b < 4; ++b) printf(" %d %d %d", leobs[b], ueobs[b], veobs[b]);
+    printf("\n");
+    printf("inter2x2_recon_y");
+    for (int i = 0; i < 4096; ++i) printf(" %u", recon_y[i]);
+    printf("\n");
+    printf("inter2x2_recon_u");
+    for (int i = 0; i < 1024; ++i) printf(" %u", recon_u[i]);
+    printf("\n");
+    printf("inter2x2_recon_v");
+    for (int i = 0; i < 1024; ++i) printf(" %u", recon_v[i]);
+    printf("\n");
+    return 0;
+}
+
+// M1-a4c: the 2-frame TU assembly over the ecs416 keyframe tile (CS4 S=16) and
+// the 2x2 32x32 inter tile. Same assembly as svtd_a4a_drive (TD + SPS_multi +
+// key OBU(v3) + TD + inter OBU(88-bit header)); Gate lines:
+// frame_obu_v3_inter_g32 (0x32 + uleb(11+tile) + 11-byte header + tile) and
+// tu_inter64_g32.
+// (svtd_bsf3_frame_obu_v3_inter is defined in the a4a header section below;
+// the a4c drive is emitted before it so the gate lines append in the design's
+// order: inter2x2_* then frame_obu_v3_inter_g32 / tu_inter64_g32.)
+static uint32_t svtd_bsf3_frame_obu_v3_inter(uint8_t* dst, const uint8_t* tile_data,
+                                             uint32_t tile_size);
+static int svtd_a4c_drive(void) {
+    static uint8_t sps_multi[64];
+    static uint8_t key_obu[512];
+    static uint8_t inter_obu[512];
+    static uint8_t tu_buf[2048];
+    memset(sps_multi, 0, sizeof(sps_multi));
+    memset(key_obu, 0, sizeof(key_obu));
+    memset(inter_obu, 0, sizeof(inter_obu));
+    memset(tu_buf, 0, sizeof(tu_buf));
+    if (svtd_cs4_tile_pos[2] == 0 || svtd_inter2x2_tile_pos == 0) {
+        fprintf(stderr, "A4C drive: missing CS4 c16 or inter2x2 tile (run order)\n");
+        return 1;
+    }
+    const uint32_t sps_size = svtd_bsf3_encode_sps_v3_multi(sps_multi);
+    const uint8_t* key_tile = svtd_cs4_tile[2];
+    const uint32_t key_tile_size = svtd_cs4_tile_pos[2];
+    const uint8_t* inter_tile = svtd_inter2x2_tile;
+    const uint32_t inter_tile_size = svtd_inter2x2_tile_pos;
+
+    const uint32_t inter_size = svtd_bsf3_frame_obu_v3_inter(inter_obu, inter_tile, inter_tile_size);
+    printf("frame_obu_v3_inter_g32 %u", inter_size);
+    for (uint32_t i = 0; i < inter_size; ++i) printf(" %02x", inter_obu[i]);
+    printf("\n");
+
+    const uint32_t key_size = svtd_bsf3_frame_obu_v3(key_obu, key_tile, key_tile_size);
+    uint32_t offset = 0;
+    svt_aom_encode_td_av1(tu_buf + offset);
+    offset += 2;
+    memcpy(tu_buf + offset, sps_multi, sps_size);
+    offset += sps_size;
+    memcpy(tu_buf + offset, key_obu, key_size);
+    offset += key_size;
+    svt_aom_encode_td_av1(tu_buf + offset);
+    offset += 2;
+    memcpy(tu_buf + offset, inter_obu, inter_size);
+    offset += inter_size;
+    printf("tu_inter64_g32 %u", offset);
+    for (uint32_t i = 0; i < offset; ++i) printf(" %02x", tu_buf[i]);
     printf("\n");
     return 0;
 }

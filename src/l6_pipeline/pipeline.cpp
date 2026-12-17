@@ -2533,9 +2533,11 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        std::int32_t qindex, entropy::AomWriter* w,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
-                       cl::InterPredictionFn interPredictionFn) {
-    // a4b scope: one 64x64 leaf at the frame origin, 4:2:0 8-bit. Out-of-scope
-    // callers (a4c's 2x2 of 32x32 and the 4:4:4 carrier) are a4c's slice.
+                       cl::InterPredictionFn interPredictionFn, int lumaB) {
+    // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
+    // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
+    // remains out of scope.
+    assert(lumaB == 64 || lumaB == 32);
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2547,8 +2549,6 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     assert(reconV.width() == 32 && reconV.height() == 32);
     assert(interPredictionFn != nullptr);
 
-    const int lumaB = 64;
-    const int uvB = 32;
     if (w && fc) {
         // frame 1 starts from the default CDFs: primary_ref_frame = NONE,
         // refresh_frame_context = DISABLED (design section 2.2; decoder
@@ -2561,9 +2561,11 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     transforms::QuantTables qt;
     transforms::buildQuantTables(qindex, qt);
     std::int16_t lscan[1024], uscan[1024];
-    transforms::defaultScan32x32(lscan);  // TX_64X64 token scan = the 32x32 grid
-    transforms::defaultScan32x32(uscan);
+    transforms::defaultScan32x32(lscan);  // TX_64X64 token scan / TX_32X32 scan = 32x32 grid
+    if (lumaB == 64) transforms::defaultScan32x32(uscan);
+    else transforms::defaultScan16x16(uscan);
 
+    if (lumaB == 64) {
     // ---- the forced inter prediction through the wall callable ----
     // The wall args are built by cl::buildInterPredictionArgs (a3c1 contract):
     // true frame dims 64x64, sb 64, U/V refs at their own strides, 4:2:0, mb
@@ -2716,8 +2718,169 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                                       static_cast<std::uint32_t>(crecon.stride()),
                                       transforms::TxType::DCT_DCT);
     }
-    (void)lumaB;
-    (void)uvB;
+    } else {
+        // ---- M1-a4c: 2x2 of 32x32 inter leaves ---------------------------
+        // docs/m1_a4c_design_2026-12-17.md sec 0-3. Decode-partition Z-order
+        // TL, TR, BL, BR; root PARTITION_SPLIT at the 64x64 node + four
+        // PARTITION_NONE at BLOCK_32X32 (ctx 8); extent-filled neighbor grid
+        // -> mode_ctx 0/51/51/85 and single-ref ctx 1/2/2/2 (inter_emission
+        // owns the running InterFc + partition state + carrier grids). Per
+        // leaf the prediction is written through the wall callable at the
+        // leaf origin (true mb edges for the 32x32 leaf at (px,py), UV 16x16
+        // at the ROUND_UV origin), then luma TX_32X32 (inter tx-type symbol
+        // is_inter=1; eset 3, AOM_CDF2(748)) and U then V TX_16X16 DCT_DCT.
+        // Outputs are per raster leaf bidx: coeffsY[bidx*1024 + i],
+        // coeffsU/V[bidx*256 + i], eobsY/U/V[bidx].
+        for (int zi = 0; zi < 4; ++zi) {
+            const int by = zi / 2, bx = zi % 2;  // Z-order of a 2x2 leaf grid
+            const int bidx = by * 2 + bx;        // raster leaf index for outputs
+            const int px = bx * 32, py = by * 32;
+            const int miRow = py / 4, miCol = px / 4;
+            const int uvX = ((px >> 3) << 3) >> 1;  // ROUND_UV >> 1 (4:2:0)
+            const int uvY = ((py >> 3) << 3) >> 1;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+
+            // 1. the forced inter prediction for this leaf through the wall
+            // callable: true frame dims 64x64, sb 64, 4:2:0, per-leaf mb edges
+            // (left -px*8, right (64-px-32)*8, top -py*8, bottom (64-py-32)*8),
+            // block origin (px,py), 32x32 luma + 16x16 UV.
+            cl::ClPcs pcs{};
+            pcs.aligned_width = 64;
+            pcs.aligned_height = 64;
+            pcs.sb_size = 64;
+            cl::ClEdCtx ed{};
+            ed.bsize = entropy::BLOCK_32X32;
+            ed.bwidth = 32;
+            ed.bheight = 32;
+            ed.bwidth_uv = 16;
+            ed.bheight_uv = 16;
+            ed.sq_size = 32;
+            ed.blk_org_x = static_cast<std::uint16_t>(px);
+            ed.blk_org_y = static_cast<std::uint16_t>(py);
+            cl::ClBlk blk{};
+            blk.block_mi.mode = l16_rdo::NEARESTMV;
+            blk.block_mi.ref_frame[0] = 1;   // LAST_FRAME
+            blk.block_mi.ref_frame[1] = -1;  // NONE_FRAME
+            blk.block_mi.mv[0][0] = 0;
+            blk.block_mi.mv[0][1] = 0;
+            blk.block_mi.interp_filters = 0;  // EIGHTTAP_REGULAR pack
+            blk.block_mi.motion_mode = 0;     // SIMPLE_TRANSLATION
+            blk.block_mi.skip = 0;
+            blk.block_mi.skip_mode = 0;
+            blk.block_mi.use_intrabc = 0;
+            blk.block_mi.tx_depth = 0;
+            blk.qindex = static_cast<std::uint8_t>(qindex);
+            cl::InterCodingLoopCarrier carrier{};
+            carrier.pcs = &pcs;
+            carrier.ed = &ed;
+            carrier.blk = &blk;
+            carrier.bsize = entropy::BLOCK_32X32;
+            carrier.blk_org_x = static_cast<std::uint16_t>(px);
+            carrier.blk_org_y = static_cast<std::uint16_t>(py);
+            carrier.bwidth = 32;
+            carrier.bheight = 32;
+            carrier.bwidth_uv = 16;
+            carrier.bheight_uv = 16;
+            carrier.shape = 0;
+            carrier.txb_itr = 0;
+            carrier.coded_area_sb = 64;  // not consumed by the prediction wall
+            carrier.coded_area_sb_uv = 16;
+            carrier.is_16bit = 0;
+            carrier.bit_depth = 0;
+            carrier.encoder_bit_depth = 8;
+            carrier.has_uv = 1;
+            carrier.sb_size = 64;
+            carrier.ref_pic_l0 = &refY.at(0, 0);
+            carrier.ref_l0_stride = static_cast<std::uint32_t>(refY.stride());
+            carrier.ref_pic_l1 = nullptr;
+            carrier.ref_l1_stride = 0;
+            carrier.ref_pic_u = &refU.at(0, 0);
+            carrier.ref_u_stride = static_cast<std::uint32_t>(refU.stride());
+            carrier.ref_pic_v = &refV.at(0, 0);
+            carrier.ref_v_stride = static_cast<std::uint32_t>(refV.stride());
+            carrier.recon_y = &reconY.at(0, 0);
+            carrier.recon_y_stride = static_cast<std::uint32_t>(reconY.stride());
+            carrier.recon_u = &reconU.at(0, 0);
+            carrier.recon_u_stride = static_cast<std::uint32_t>(reconU.stride());
+            carrier.recon_v = &reconV.at(0, 0);
+            carrier.recon_v_stride = static_cast<std::uint32_t>(reconV.stride());
+            carrier.interPredictionFn = interPredictionFn;
+            cl::InterPredictionArgs ia{};
+            cl::buildInterPredictionArgs(carrier, ia);
+            // recon_* is the frame base; the adapter writes luma at blk_org
+            // and chroma at the ROUND_UV origin (a3c4 contract).
+            interPredictionFn(ed, ia, nullptr, nullptr, nullptr, &reconY.at(0, 0),
+                              static_cast<std::uint32_t>(reconY.stride()), &reconU.at(0, 0),
+                              static_cast<std::uint32_t>(reconU.stride()), &reconV.at(0, 0),
+                              static_cast<std::uint32_t>(reconV.stride()));
+
+            // 2. luma TX_32X32 chain: residual = src - prediction (the recon
+            // plane's current content at this leaf).
+            std::int16_t lres[1024];
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    lres[y * 32 + x] = static_cast<std::int16_t>(
+                        srcY.at(px + x, py + y) - reconY.at(px + x, py + y));
+            std::int32_t lcb[1024] = {0};
+            transforms::fwdTxfm2d32x32(lres, lcb, 32, transforms::TxType::DCT_DCT);
+            std::int32_t lqc[1024] = {0}, ldq[1024] = {0};
+            std::uint16_t leob = 0;
+            transforms::quantizeFp32x32(lcb, qt, lscan, lqc, ldq, &leob);
+            for (int i = 0; i < 1024; ++i) coeffsY[bidx * 1024 + i] = lqc[i];
+            eobsY[bidx] = leob;
+
+            // 3. U then V TX_16X16 chains (DCT_DCT derived; U BEFORE V)
+            std::int32_t cQc[2][256] = {{0}};
+            std::int32_t cDq[2][256] = {{0}};
+            std::uint16_t cEob[2] = {0, 0};
+            for (int comp = 0; comp < 2; ++comp) {
+                const pixels::Plane& csrc = comp ? srcV : srcU;
+                pixels::Plane& crecon = comp ? reconV : reconU;
+                std::int16_t cRes[256];
+                for (int y = 0; y < 16; ++y)
+                    for (int x = 0; x < 16; ++x)
+                        cRes[y * 16 + x] = static_cast<std::int16_t>(
+                            csrc.at(uvX + x, uvY + y) - crecon.at(uvX + x, uvY + y));
+                std::int32_t cCb[256] = {0};
+                transforms::fwdTxfm2d16x16(cRes, cCb, 16, transforms::TxType::DCT_DCT);
+                transforms::quantizeFp16x16(cCb, qt, uscan, cQc[comp], cDq[comp], &cEob[comp]);
+                std::int32_t* ccoeffs = comp ? coeffsV : coeffsU;
+                for (int i = 0; i < 256; ++i) ccoeffs[bidx * 256 + i] = cQc[comp][i];
+                (comp ? eobsV : eobsU)[bidx] = cEob[comp];
+            }
+
+            // 4. the decoder-order symbols: mode block (running InterFc +
+            // partition state + neighbor grids in inter_emission), then the
+            // three chains; is_inter=1 reaches the luma tx-type call so
+            // TX_32X32 emits symbol 1 on inter_ext_tx_cdf[3][TX_32X32].
+            if (w && fc) {
+                writeForcedInterGridLeaf(w, fc, zi);
+                entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, entropy::TX_32X32,
+                                          entropy::BLOCK_32X32, leob, miRow, miCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                          entropy::DCT_DCT, qindex, 1);
+                entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_16X16,
+                                          entropy::BLOCK_16X16, cEob[0], uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex, 1);
+                entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_16X16,
+                                          entropy::BLOCK_16X16, cEob[1], uvmiRow, uvmiCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex, 1);
+            }
+
+            // 5. inverse transforms onto the prediction at the leaf origin.
+            transforms::invTxfm2dAdd32x32(ldq, &reconY.at(px, py),
+                                          static_cast<std::uint32_t>(reconY.stride()),
+                                          transforms::TxType::DCT_DCT);
+            for (int comp = 0; comp < 2; ++comp) {
+                pixels::Plane& crecon = comp ? reconV : reconU;
+                transforms::invTxfm2dAdd16x16(cDq[comp], &crecon.at(uvX, uvY),
+                                              static_cast<std::uint32_t>(crecon.stride()),
+                                              transforms::TxType::DCT_DCT);
+            }
+        }
+    }
     if (w) entropy::odEcStopEncode(w);
 }
 
