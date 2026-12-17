@@ -1,6 +1,8 @@
-// l19_encoder - inter-prediction wall backend (M1-a). GREEN.
+// l19_encoder - inter-prediction wall backend (M1-a; luma origin contract landed in
+// M1 driver-integration slice 1). GREEN.
 // The thin bridge satisfying cl::InterPredictionFn: forced-MV single-reference LUMA
-// prediction into recon_y, via l17_inter::encMakeInterPredictor (the plain arm).
+// prediction into recon_y at the block origin of the frame-base recon buffer, via
+// l17_inter::encMakeInterPredictor (the plain arm).
 //
 // Include order is load-bearing: l17 FIRST (enc_prediction.h pulls inter_prediction.h
 // -> convolve.h) so convolve.h parses BEFORE the l6 coding-loop headers. The l6<->l12
@@ -8,6 +10,7 @@
 // seam: this uses the l6 contract + the l17 impl; neither l6 nor l17 includes this.
 #include "enc_prediction.h"            // l17: encMakeInterPredictor, getConvParamsNoRound, ScaleFactors, kRefNoScale, Mv, ConvolveParams
 #include "inter_prediction_adapter.h"  // l6 contract types (coding_loop_driver.h) + this adapter's declaration
+#include <cstddef>
 #include <cstdint>
 
 namespace l19_encoder {
@@ -50,11 +53,20 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     const std::uint8_t blkW = static_cast<std::uint8_t>(ed.bwidth);
     const std::uint8_t blkH = static_cast<std::uint8_t>(ed.bheight);
 
+    // Luma destination placement (M1 driver-integration slice 1): recon_y is the FRAME
+    // ORIGIN, the same pointer cl::performInterCodingLoop passes to the wall
+    // (coding_loop_driver.cpp:1218-1219), and its transform/recon loops read the
+    // prediction back at org_x + org_y * stride (:567-569, :1322-1327, :1369-1370).
+    // The destination is therefore the block origin inside the frame; preX/preY below
+    // stay the REFERENCE origin (blk_org_x/blk_org_y). 8-bit convention: dstPtr is a
+    // uint8_t* byte offset; the is_16bit (uint16 element) placement is a named deferral.
+    std::uint8_t* const dst_y = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+
     inter::encMakeInterPredictor(
         64,                                      // superBlockSize      [a1 constant]
         a.ref_pic_l0,                            // srcPtr
         nullptr,                                 // srcPtr2b (single ref, no compound)
-        recon_y,                                 // dstPtr
+        dst_y,                                   // dstPtr (frame base + block origin)
         static_cast<std::int16_t>(a.blk_org_y),  // preY
         static_cast<std::int16_t>(a.blk_org_x),  // preX
         mv,                                      // mv

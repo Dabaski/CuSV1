@@ -11,6 +11,11 @@
 // whose default 0 IS the EIGHTTAP_REGULAR/EIGHTTAP_REGULAR pack), so the fixture stays
 // free of l12. Geometry: a 64x64 ref plane with the 16x16 block inset at (16,16) keeps
 // the sub-pel filter support reads in bounds at MV=0.
+//
+// Frame-base contract (M1 driver-integration slice 1): recon_y is the FRAME ORIGIN, the
+// same pointer cl::performInterCodingLoop passes (coding_loop_driver.cpp:1218-1219); the
+// adapter writes the prediction at the block origin (16,16), and nothing at the frame
+// origin or outside the block touches the buffer.
 #include <doctest.h>
 
 #include <cstdint>
@@ -31,7 +36,8 @@ TEST_CASE("interPredictAdapter yields ref-copy recon at forced MV=0 (luma)") {
     std::vector<std::uint8_t> ref((size_t)refStride * FH, 0);
     for (int r = 0; r < FH; ++r)
         for (int c = 0; c < FW; ++c) ref[(size_t)r * refStride + c] = (std::uint8_t)(r * 7 + c * 3 + 1);
-    std::vector<std::uint8_t> recon((size_t)recStride * h, 0xAB);  // sentinel seed
+    // frame-base recon (64x64, stride 64), sentinel seed: the block lands at (ox, oy)
+    std::vector<std::uint8_t> recon((size_t)recStride * FH, 0xAB);
 
     // the forced decision lives in block_mi (MV=0, single ref); the adapter reads it there
     cl::ClEdCtx ed{};
@@ -61,9 +67,19 @@ TEST_CASE("interPredictAdapter yields ref-copy recon at forced MV=0 (luma)") {
     wall(ed, ia, nullptr, nullptr, nullptr,
          recon.data(), static_cast<std::uint32_t>(recStride), nullptr, 0, nullptr, 0);
 
-    // MV=0 fullpel => prediction is the straight ref copy of the block's interior region
+    // MV=0 fullpel => the prediction is the straight ref copy of the block's region,
+    // written at the block origin in the frame-base recon buffer.
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w; ++c)
-            CHECK_EQ((int)recon[(size_t)r * recStride + c],
+            CHECK_EQ((int)recon[(size_t)(r + oy) * recStride + (c + ox)],
                      (int)ref[(size_t)(r + oy) * refStride + (c + ox)]);
+
+    // The frame origin and cells outside the block keep the 0xAB sentinel.
+    for (int r = 0; r < FH; ++r) {
+        for (int c = 0; c < FW; ++c) {
+            const bool in_block = r >= oy && r < oy + h && c >= ox && c < ox + w;
+            if (!in_block) CHECK_EQ((int)recon[(size_t)r * recStride + c], 0xAB);
+        }
+    }
+    CHECK_EQ((int)recon[0], 0xAB);
 }

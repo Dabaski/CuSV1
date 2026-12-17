@@ -17,10 +17,19 @@ namespace l19_encoder {
 // recon_y, PLUS the chroma pair (recon_u/recon_v) when the component mask asks for it.
 // Frame geometry the InterPredictionFn contract does not expose
 // (superBlockSize, frameWidth/Height, mb-edge distances, subsampling, plane) is held
-// at constants valid for the MV=0 interior-copy identity a3 proves. The chroma
-// planes are dispatched at the SAME luma origin (no ROUND_UV subsampling) with the
-// SAME ref_pic_l0 and the same forced MV / convolve / filter params; the full
-// carrier-context plumbing (subsampled origin, per-plane ref selection) lands past a3.
+// at constants valid for the MV=0 interior-copy identity a3 proves.
+//
+// ORIGIN CONTRACT (M1 driver-integration slice 1): recon_y is the FRAME ORIGIN (the
+// pointer cl::performInterCodingLoop passes at coding_loop_driver.cpp:1218-1219) and
+// the luma prediction is written at the block origin inside it:
+// recon_y + blk_org_x + blk_org_y * recon_y_stride. The reference origin stays
+// preX/preY = blk_org_x/blk_org_y. 8-bit convention (the byte offset above); the
+// is_16bit (uint16 element) destination is a named deferral.
+//
+// The chroma planes are STILL dispatched at the SAME luma origin (no ROUND_UV
+// subsampling) with the SAME ref_pic_l0 and the same forced MV / convolve / filter
+// params; the chroma-origin placement and the full carrier-context plumbing
+// (subsampled origin, per-plane ref selection) are named deferrals past this slice.
 // Named limitation, not silent.
 void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          const pipeline::cl::InterPredictionArgs& a,

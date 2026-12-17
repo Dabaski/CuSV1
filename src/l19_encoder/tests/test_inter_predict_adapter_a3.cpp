@@ -17,6 +17,13 @@
 // 8x8 (4:2:0), same distinguishing pattern as a1. The sentinel 0xFE is never
 // produced by the ref pattern in the checked region (161..231), so every checked
 // cell distinguishes a real ref-copy from the sentinel seed.
+//
+// Frame-base luma (M1 driver-integration slice 1): the luma recon plane is a
+// 64x64 frame (stride 64) because the adapter now writes luma at the block
+// origin (16,16), matching the driver's frame-base recon contract. The chroma
+// recon planes and their origin/stride are unchanged - the chroma-origin
+// deferral (ROUND_UV/subsampled origin) is NOT addressed in this slice, and the
+// chroma assertions below are the pre-existing ones.
 #include <doctest.h>
 
 #include <cstdint>
@@ -36,10 +43,11 @@ TEST_CASE("interPredictAdapter dispatches chroma ref-copy at forced MV=0 (plane=
     const int FW = 64, FH = 64, refStride = 64;
     const int w = 16, h = 16, ox = 16, oy = 16;
     const int cw = 8, ch = 8, recStride = 32;
+    const int lumaStride = 64;  // frame-base luma plane: 64x64 frame, stride 64
     std::vector<std::uint8_t> ref((size_t)refStride * FH, 0);
     for (int r = 0; r < FH; ++r)
         for (int c = 0; c < FW; ++c) ref[(size_t)r * refStride + c] = (std::uint8_t)(r * 7 + c * 3 + 1);
-    std::vector<std::uint8_t> reconY((size_t)recStride * h, 0xFE);  // sentinel seed
+    std::vector<std::uint8_t> reconY((size_t)lumaStride * FH, 0xFE);  // sentinel seed
     std::vector<std::uint8_t> reconU((size_t)recStride * ch, 0xFE);
     std::vector<std::uint8_t> reconV((size_t)recStride * ch, 0xFE);
 
@@ -71,7 +79,7 @@ TEST_CASE("interPredictAdapter dispatches chroma ref-copy at forced MV=0 (plane=
 
     // drive through the contract (function pointer, exactly as the coding loop calls it)
     wall(ed, ia, nullptr, nullptr, nullptr,
-         reconY.data(), static_cast<std::uint32_t>(recStride),
+         reconY.data(), static_cast<std::uint32_t>(lumaStride),
          reconU.data(), static_cast<std::uint32_t>(recStride),
          reconV.data(), static_cast<std::uint32_t>(recStride));
 
