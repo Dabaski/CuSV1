@@ -6280,13 +6280,19 @@ Slices as actually landed:
     inter_prediction.h/:c, block_structures.h, definitions.h
     (:1603-1612); l7 twins (entropy::getCompIndexContextEnc etc.) cannot
     link into l16 so duplicated over l16 carriers InterBlockMi/InterCtxXd/
-    InterSeqHeader (l7-l13 precedent). G2: rdo_shims gained reference-named
+    InterSeqHeader (l7-l13 precedent); haveNearmvInInterMode + InterCtxXd::
+    refMvCount landed here (7b only adds the 25-mode oracle test and is the
+    only writer of refMvCount - the 7b commit message mis-attributes them).
+    G2: rdo_shims gained reference-named
     carrier shims (BlockModeInfo/MbModeInfo/MacroBlockD/ModeDecision
     Candidate/Buffer/Context, SeqHeader/OrderHintInfo/FrameHeader, Mv union,
     RefList, RDCOST/MV_COST_WEIGHT) + extract_rdo.ps1 appended verbatim
     extracts to svt_rdo_gen.c (pre-P2-7 prefix byte-identical); main_rdo.c
     emits ic_ctx (361 neighbor-state cases x 29 values) + ic_cidx (12 hint
-    drives); test_inter_ctx 7 cases. RED: compile C1083 inter_ctx.cpp absent;
+    drives); measured 9 new cases = 1 golden ic_ctx TEST_CASE (replays BOTH
+    ic_ctx and ic_cidx rows) + 8 test_inter_ctx cases (the 7a message says
+    "7"; 3 more test_inter_ctx cases arrive in 7b). RED: compile C1083
+    inter_ctx.cpp absent;
     behavioral against pre-7a expected_rdo (5,311 lines): REQUIRE(t.size()==31)
     got 0; then C2065 x5 NEWMV_CTX_MASK/REFMV_OFFSET/REFMV_CTX_MASK.
     GREEN: l16_rdo 347/347 cases / 6,935,948 assertions. expected_rdo
@@ -6300,8 +6306,8 @@ Slices as actually landed:
     (:47-81), estimate_ref_frames_num_bits (product_coding_loop.c:7947-7978),
     is_nontrans_global_motion + motion_mode_allowed (entropy_coding.c
     :1575-1596/:1159-1195), av1_is_interp_needed_md/av1_drl_ctx
-    (rd_cost.h:71-89), have_nearmv (inter_prediction.h:390-392),
-    mode_context_analyzer (inter_prediction.c:2576-2592); landed twins
+    (rd_cost.h:71-89), mode_context_analyzer (inter_prediction.c:2576-2592);
+    landed twins
     reused (isInterintraAllowed, haveNewmvInInterMode, av1RefFrameType,
     av1SetRefFrame, av1DrlCtx, mvBitCost, isCompRefAllowed, estimateSyntaxRate/
     MvRate, ebSizeGroupLookup). G2: icf_cost 99 rows (33 profiles x

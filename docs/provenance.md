@@ -280,7 +280,7 @@ record:
 | rc_process.c + pass2_strategy.c + initial_rc_process.c | A9D: the remaining rate-control arithmetic in src/l15_rc/rc_arith.{h,cpp} - the rc_process reset/update-counts/init-frame-stats/rc_handle_superres/generate_sb_qindex/packetization feedback, the pass2_strategy GF allocation/interval/lap/kf/set-rc-param/postencode families and the initial_rc_process tpl-group/store_extended_group/process_lad_queue surface | exact (hand) | 1,691 nb; the queue/PCS/SCS drivers and the TPL-lambda wall parked named |
 | pass2_strategy.c + rc_process.c + initial_rc_process.c (the drivers) | A9E: the rate-control driver remainder in rc_arith - the pass2 tails, LAD queue, rc_process percentage trio, TPL r0-boost/pick-q tables, VBR correction, interval-param, CBR active-best, q pickers, CRF/CQP family, qindex driver and rate-allocation composition | exact (hand) | 1,493 nb reported (1,000 charged to A9 + 72 to A4; the rest re-measured over the A9 capacity) |
 
-## l16_rdo (src/l16_rdo) - the RE-series (A4 machinery) + EMC1/EMC2/MD1/A4M/A4C
+## l16_rdo (src/l16_rdo) - the RE-series (A4 machinery) + EMC1/EMC2/MD1/A4M/A4C + P2-6/P2-7
 
 The A4 golden-regeneration campaign: RE1-RE4 are the machinery rungs
 (CONFORMANCE-FREE), RE5-RE7 are the wiring rungs (the gated golden
@@ -306,6 +306,8 @@ family-level record:
 | candidate injection + md_config derivations | A4E: the candidate-injection family + md_config derivations in src/l16_rdo | exact (hand) | 1,450 nb charged to A4 (+74 to A3); coverage-only |
 | full_loop.c (the remainder) | A4F: the full_loop.c remainder in src/l16_rdo | exact (hand) | 765 nb; the pass2 remainder was reverted to A9E to avoid a double-count; coverage-only |
 | md_rate_estimation.c:24-27, :270-363, :76-364 + md_config_process.c:297-331 (P2-6 `87ab7cf`, 2026-12-17) | P2-6 inter rate fill: `rate_est.{h,cpp}` gains the inter dimensions, the 20 inter fac-bit families on `MdRateEstimationContext` and the 20 inter CDF families on `FcSyntaxCdfs`; `estimateSyntaxRate` takes `bool is_i_slice` and the `!is_i_slice` block (:270-363) is ported verbatim (comp_inter/single_ref/comp_ref_type/uni_comp_ref/comp_ref/comp_bwdref/inter_compound_mode/compound_type/wedge_idx/interintra/interintra_mode/wedge_interintra/motion_mode/obmc/compound_index/comp_group_idx/newmv/zeromv/refmv/drl; wedge_idx gated by `getInterinterWedgeBits`); `initFrameRateTables` (`md_config_process.c:297-331`, derivation tail :318-330) lands in `md_inject.{h,cpp}` over `FrameRateTableIn` + `NmvRateCtx`; `estimateMvRate` / `estimateCoefficientsRate` reused | exact (hand) | G2 `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 lines (+200 sr_inter rows; first 371,537 bytes byte-identical); l16_rdo 338/338 cases / 6,922,191 assertions; golden sr_inter 4 cases / 200 assertions + exempt-cell pin + initFrameRateTables 27 assertions; 3 mutations killed. Named deviations: frame-context selection arm (:303-314) stays with the l6/l7 frame-context owner (FRAME_CONTEXT split across l7 `EcFrameContext` + `InterFc`; default probs are l7 twins), the landed function is the derivation tail over caller-selected cdf carries (33 nb); `NmvRateCtx` split (nmv/dv family lives in `md_inject.h`, not `MdRateEstimationContext`); `onePastGuard` (1 int) before `initialized` keeps the reference's motion_mode1 row-21 / inter_intra_mode row-3 one-past landings in bounds; `motion_mode`/`motion_mode1` declared at the end of the inter block; `estimateIntraInterRate` kept as its own entry for intra-frame callers; 4 exempt layout-UB cells pinned divergent (`sr_inter_swi[0]`, `sr_inter_mm[0]`, `sr_inter_fi[0]`, `sr_inter_ib[0]`); P2-7 (inter fast costs) did NOT land |
+| entropy_coding.c:52-99, :1522-1573, :1701-2100 + supporting predicates (inter_prediction.h:250-287, :378-392; inter_prediction.c:37-39, :2026-2028, :2576-2592; block_structures.h:106-126; definitions.h:1603-1612; filter.h:60-62) (P2-7a `44f9823`, 2026-12-17) | P2-7a inter-reference pred-context family: `inter_ctx.{h,cpp}` (222+492 lines) - the entropy_coding.c context getters (`getCompIndexContextEnc`, `getCompGroupIdxContextEnc`, `getRefFilterType`, `getPredContextSwitchableInterp`, `getCompReferenceTypeContext`, `getPredContextUniCompRefP`/`P1`/`P2`, `getReferenceModeContext`, `collectNeighborsRefCounts`, the comp-ref/bwdref/single-ref P1..P6 family) + the predicates (`isBackwardRefFrame`, `hasSecondRef`, `hasUniCompRefs`, `isInterBlock`, `av1ExtractInterpFilter`, `isMaskedCompoundType`, `isInterinterCompoundUsed`, `isAnyMaskedCompoundUsed`, `isInterintraWedgeUsed`, `modeContextAnalyzer`, `haveNearmvInInterMode`, `getRelativeDistEnc`) over `InterBlockMi`/`InterCtxXd`/`InterSeqHeader` carriers | exact (hand) | G2 `expected_rdo.txt` 579,777 -> 605,734 B / 5,311 -> 5,684 lines (+373 rows: `ic_ctx` 361 x 29 values + `ic_cidx` 12 x 12 values; first 579,777 bytes byte-identical); l16_rdo 347/347 cases / 6,935,948 assertions (9 new cases = 1 golden `ic_ctx` case replaying BOTH row families + 8 `test_inter_ctx` cases); l7 twins (`entropy::getCompIndexContextEnc` etc.) cannot link into l16 so duplicated over l16 carriers (l7-l13 precedent); the l17 predicate twins (`isMaskedCompoundType`, `getRelativeDistEnc`, `isInterintraWedgeUsed`, `modeContextAnalyzer`) are duplicated likewise; `InterCtxXd.refMvCount` field added, populated only by the P2-7b cost path; `haveNearmvInInterMode` declared/defined here, oracle-tested by P2-7b |
+| rd_cost.c:47-81, :643-1202 + product_coding_loop.c:7947-7978 + entropy_coding.c:1575-1596, :1159-1195 + inter_prediction.c:2576-2592 + rd_cost.h:71-89 (P2-7b `5b0cf6a`, 2026-12-17) | P2-7b inter fast-cost family: `inter_cost.{h,cpp}` (147+583 lines) - `estimateRefFrameTypeBits`, `getCompoundModeRate`, `getSwitchableRate`, `av1InterFastCostLight`, `svtAomInterFastCost`, `estimateRefFramesNumBits`, the mv cost pair (`mvBitCostLight` + the internal `mvBitCostMv` over the landed `rate_est` `mvBitCost`; `mv_cost` / `svt_av1_mv_bit_cost` arithmetic verbatim in the G2 extract) and the pcs-wall predicates `isNontransGlobalMotion`, `isInterpNeededMd`, `motionModeAllowed` over `InterCostCtx`/`InterCostPcs`/`InterCostCand`/`InterCostCandBuf` carriers; P2-7b exercises the P2-7a `haveNearmvInInterMode` predicate (25-mode oracle; no `inter_ctx` source change in `5b0cf6a`); landed twins reused (`isInterintraAllowed`, `haveNewmvInInterMode`, `av1RefFrameType`, `av1SetRefFrame`, `av1DrlCtx`, `mvBitCost`, `isCompRefAllowed`, `estimateSyntaxRate`/`estimateMvRate`, `ebSizeGroupLookup`) | exact (hand) | G2 `expected_rdo.txt` 605,734 -> 648,468 B / 5,684 -> 6,455 lines (+771 rows: `icf_cost` 99 = 33 profiles x approx 0/1/2 with full + light arms + refbits, `icf_reftype` 112 = 28 ref types x 4 neighbor pairs, `icf_swrate` 240, `icf_comprate` 320; first 605,734 bytes byte-identical); l16_rdo 354/354 cases / 7,066,098 assertions (4 golden cases + 3 independent transcription-oracle cases); 13/13 mutations killed on `inter_cost.cpp`; named deviations: skip-mode strict-< tie equivalence (chooser strict-< argmin + `MAX_MODE_COST` sentinel are P2-10), fixed lambda/dist inputs (real RC is P3), P2-6 layout-UB cells pinned on both sides (777 / 888 / 900000), extreme-MV clamp landing is reference layout UB (zero-init both sides) |
 
 ## l17_inter (src/l17_inter) - MC1 + A3W
 
@@ -322,6 +324,7 @@ Span records in `tests/spans.txt`; the family-level record:
 | warped_motion.c + ransac.c | A3W: the warped-motion + RANSAC surface in src/l17_inter/warped_motion.{h,cpp} + ransac.{h,cpp} - the div lut, the projection/affine/shear family, the warp, the shear params, `selectSamples`; ransac.c scoring/fitting/`ransacInternal` | exact (hand) | 1,019 nb; 48 TEST_CASEs; 10 mutations killed; the hbd warp twins and the dead limited-precision branch parked named |
 | inter_prediction.c + enc_inter_prediction.c (the remainder) | A3E: the inter-prediction remainder in src/l17_inter/inter_prediction.{h,cpp} - the highbd/jnt convolve families + intrabc, the pd0/light-pd1/highbd inter predictors, the wedge mask/soft mask, `scaleChromaBsize`, `clampMvToUmvBorderSb`, the curvfit RD model, the pick-wedge family and the OBMC walkers | exact (hand) | 1,380 nb; coverage-only |
 | enc_inter_prediction.c + the global-motion cost/warp helpers | A3G: the enc_inter_prediction driver surface in src/l17_inter/inter_prediction.{h,cpp} - the masked-compound/OBMC/pd0/light-pd1/inter-intra/dispatcher drivers + the global-motion cost/warp helpers | exact (hand) | 2,790 nb charged to A3 (+314 blend_a64_mask.c to A12); 7 commits; coverage-only |
+| inter_prediction.c:37-39, :276-285, :2026-2028, :2576-2592 + inter_prediction.h:250-287, :390-392 (P2-7a/P2-7b `44f9823`/`5b0cf6a`, 2026-12-17) | P2-7 predicate twins: the l16_rdo context/fast-cost port duplicates `isMaskedCompoundType`, `getRelativeDistEnc`, `isInterintraWedgeUsed`, `modeContextAnalyzer` (l17 has them at inter_prediction.cpp:49/:66/:415/:1251 over the int32 rf carrier) and adds `haveNearmvInInterMode`; no l17_inter source changed | exact (hand) | l16 cannot link l17, so the predicate arithmetic is duplicated over l16 `InterBlockMi`/`InterCtxXd` carriers (l7-l13 precedent); oracle is the G2 `ic_ctx`/`icf_*` rows (l16 tests), not l17 tests; l17 tests unchanged |
 
 ## l18_picmgmt (src/l18_picmgmt) - A10P + A10Q/A10R/A10S
 
@@ -381,12 +384,16 @@ desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
 context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
 M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
 
-## P2 searched-ME provenance (P2-1..P2-6, 2026-12-17)
+## P2 searched-ME provenance (P2-1..P2-7b, 2026-12-17)
 
 P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
 and the first inter-rate fill (code at `87ab7cf`; `5c50c65` is the docs
 commit and touches no code). The P2-1..P2-4 oracle is `golden_p2search`
-(G4c/G4d), separate from the main GATE; P2-6 extended `golden_rdo` (G2).
+(G4c/G4d), separate from the main GATE; P2-6 extended `golden_rdo` (G2);
+P2-7a/P2-7b (`44f9823`/`5b0cf6a`, code at `5b0cf6a`) landed the
+inter-reference pred-context family and the inter fast-cost family + pcs
+predicates (library-only; no l6 caller yet). `e5760ca` is the P2-7 docs
+commit and touches no code.
 One row per slice, oracle -> port -> rows -> counts:
 
 | Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
@@ -397,8 +404,10 @@ One row per slice, oracle -> port -> rows -> counts:
 | P2-4 `bd6bc12` | unchanged: `expected_p2search.txt` 665 rows / 60,034 B (two runs byte-identical, verified at P2-3) | `subpel_tree.{h,cpp}` av1me.c OBMC surface: `obmcSearchStepTable`, `upsampledObmcPrefError`, `upsampledSetupObmcCenterError`, `findBestObmcSubPixelTreeUp` + `ObmcSubpelTreeParams` (`setupObmcCenterError` reused from A3M; `block_size_wide/high` local tables) | 190 g4d rows replayed on first build: g4d_step 12, g4d_obmcpref 36, g4d_obmcsetup 48, g4d_obmc 94 | l5 217/217 cases / 100,800 assertions; pipeline 362/362 / 551,583; ctest 20/20 @ 398.00 s; main GATE diff 0; S/L/C killed; `single_motion_search` OBMC arm not wired (P2-8) |
 | P2-5 `57d1dd9` | no new golden rows (GM surface is a transcription oracle; `golden_p2search` unchanged 665 / 60,034 B) | `src/l5_motion/me_drivers.{h,cpp}`: `motionEstimationB64` + `performGmDetection`; `PcsCtx` += `rcMeAllowGm`/`gmEnabled`; `MeCtx` += `tfMeExitTh`/`tfUsePred64x64OnlyTh`; `motion_search.{h,cpp}` exports `mvxt`/`mvyt` + `coefficients.c:291-310` conversion tables | transcription oracle: 66 GM assertions over the 480p 64-PU (8x8 -> 16x16 -> 32x32) and >480p 16-PU (16x16 -> 32x32) walks + 1,128 ME-entry assertions | l5 220/220 cases / 102,074 assertions; ctest 20/20 @ 390.39 s; main GATE diff 0; 13 mutations killed; equivalences named |
 | P2-6 `87ab7cf` | G2 `golden_rdo`: four inter CONFIG forks in `rdo_shims.h` (`CONFIG_ENABLE_OBMC`/`_INTER_COMPOUND`/`_INTER_INTRA`/`_WARP`) 0 -> 1; `extract_rdo.ps1` adds `get_interinter_wedge_bits` (+6 `svt_rdo_gen.c` lines); 20 inter CDF families in the shim FRAME_CONTEXT (appended LCG draws at the END of `fill_fc_lcg`); `emit_estimate_syntax_rate_inter` in `main_rdo.c` (4 is_i_slice=false cases; init + 29 shared + 20 inter spans = 50 rows/case); `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 (+200 = 4 x 50; prefix byte-identical) | `src/l16_rdo/rate_est.{h,cpp}` (inter dimensions, 20 inter fac-bit families on `MdRateEstimationContext`, 20 inter CDF families on `FcSyntaxCdfs`, `estimateSyntaxRate(is_i_slice)`, `!is_i_slice` block md_rate_estimation.c:270-363, `getInterinterWedgeBits`); `md_inject.{h,cpp}` `initFrameRateTables` + `FrameRateTableIn` + `NmvRateCtx`; `pipeline.cpp` `initRdliteFrameCtx` call site (5 lines) | golden sr_inter 4 cases / 200 assertions; exempt-cell pin; `initFrameRateTables` 27 assertions; 4 exempt cells pinned divergent (`sr_inter_swi[0]`, `sr_inter_mm[0]`, `sr_inter_fi[0]`, `sr_inter_ib[0]`) | l16_rdo 338/338 cases / 6,922,191 assertions; l5 220/220 / 102,074; pipeline 362/362 / 551,583; ctest 20/20 @ 388.65 s; main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B; 3 mutations killed; P2-7 not landed |
+| P2-7a `44f9823` | G2 `golden_rdo`: 8 new source-file map entries in `extract_rdo.ps1` + 52 verbatim blocks (26 `entropy_coding.c` context getters + 26 supporting predicate/plumbing blocks) appended to `svt_rdo_gen.c` (+1,435 lines; pre-P2-7 prefix byte-identical); `rdo_shims.h` P2-7 reference-named carrier shims (BlockModeInfo/MbModeInfo/MacroBlockD, BlockGeom/BlkStruct, ModeDecisionContext, ModeDecisionCandidate/Buffer, SeqHeader/OrderHintInfo/FrameHeader, Mv union/CandidateMv, RefList, RDCOST/MV_COST_WEIGHT, IfsLevel); `main_rdo.c` Section 10 `emit_inter_ctx`: `ic_ctx` 361 rows (18-state above/left cross x 29 context/count values) + `ic_cidx` 12 rows (12 context/count values); `expected_rdo.txt` 579,777 -> 605,734 B / 5,311 -> 5,684 (+373; prefix byte-identical). NOTE: the commit also carries the P2-7b EXTRACTION scaffolding in rdo_shims.h / extract_rdo.ps1 / svt_rdo_gen.c (18 rd_cost.c/product_coding_loop.c/etc. blocks; NO P2-7b rows, NO P2-7b port, no Section 11 in main_rdo.c). | `src/l16_rdo/inter_ctx.{h,cpp}` (222+492 lines): the pred-context family over `InterBlockMi`/`InterCtxXd`/`InterSeqHeader` carriers + the predicates; l7 twins cannot link into l16 (l7-l13 duplication precedent); `InterCtxXd::refMvCount` field added, populated only by P2-7b | golden `ic_ctx` 1 case covering BOTH `ic_ctx` (361 x 29 values) and `ic_cidx` (12 x 12 values); 8 `test_inter_ctx` cases (masked-compound/wedge bsize x type domain, ref-frame predicates, interp extract, relative dist, mode_context_analyzer, comp_index, switchable interp, single-edge/no-edge defaults) | l16_rdo 347/347 cases / 6,935,948 assertions (9 new cases = 1 golden `ic_ctx` + 8 `test_inter_ctx`); RED: pre-port C1083 `inter_ctx.cpp` absent; behavioral `REQUIRE(t.size() == 31)` got 0; first port build C2065 x5 (NEWMV_CTX_MASK/REFMV_OFFSET/REFMV_CTX_MASK); ctest 20/20 @ 372.03 s clean re-run (message quotes 372.86 s in-flight); main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B |
+| P2-7b `5b0cf6a` | G2 `golden_rdo` (extract/shim scaffolding from P2-7a; no new extract edits): `main_rdo.c` Section 11 `emit_inter_cost` emits `icf_cost` 99 (33 profiles x approx 0/1/2; full + light + refbits), `icf_reftype` 112 (28 ref types x 4 neighbor pairs), `icf_swrate` 240, `icf_comprate` 320 (5 ref pairs x 8 variants x jnt x hint x state pair); tables `fill_fc_lcg("RDO6")` -> `estimate_syntax_rate(is_i_slice=false)` -> `estimate_mv_rate`; P2-6 layout-UB cells pinned on BOTH sides (777 / 888 / 900000); `expected_rdo.txt` 605,734 -> 648,468 B / 5,684 -> 6,455 (+771; 605,734 prefix byte-identical and hence 579,777 too) | `src/l16_rdo/inter_cost.{h,cpp}` (147+583 lines; `av1_rdo` CMakeLists adds `inter_cost.cpp`): the six cost functions + pcs predicates over `InterCostCtx`/`InterCostPcs`/`InterCostCand`/`InterCostCandBuf`; no `inter_ctx` source change in `5b0cf6a` (`haveNearmvInInterMode` and `InterCtxXd::refMvCount` landed in P2-7a's header; P2-7b adds the 25-mode oracle test and is the only writer of `refMvCount`); landed twins reused (`isInterintraAllowed`, `haveNewmvInInterMode`, `av1RefFrameType`, `av1SetRefFrame`, `av1DrlCtx`, `mvBitCost`, `isCompRefAllowed`, `estimateSyntaxRate`/`estimateMvRate`, `ebSizeGroupLookup`) | golden `icf_cost`/`icf_reftype`/`icf_swrate`/`icf_comprate` 4 cases + 3 independent transcription oracles (`haveNearmvInInterMode` over 25 modes; `is_nontrans_global_motion` + `is_interp_needed_md` over 4 bsize x 25 modes x 7x9 refs x 3 gm x 3 motion modes; `motion_mode_allowed` over 5 bsize x 5 modes x 4 rf1 x switchable x force_integer x allow_warped x 3 numProjRef x overlappable x 3 gm types) | l16_rdo 354/354 cases / 7,066,098 assertions (7 new cases: 4 golden + 3 oracle); RED: C1083 `inter_cost.cpp` absent; behavioral 4/4 icf cases missing (0==99/112/240/320); first fixture red `icf_cost` case 6 out[0] 638280305569 want 5278625 = fixture-only (port `NmvRateCtx` not zero-init; reference mv_cost clamp indexes one past the row onto adjacent `nmv_costs_hp[0][0]`; fixed by zeroing mv in the fixture; profile 3 exercises the boundary); 13/13 mutations killed (MV_COST_WEIGHT 108->109, NEWMV drl bound, refMvCount gate, switchable table +1, inter_compound_mode offset, dual-filter max_dir, comp group idx index, approx<2 gate, MIN/MAX swap, skip_mode_allowed short-circuit, inter-intra CONFIG gate, motion-mode table index, single-ref p4 bit3); ctest 20/20 @ 373.21 s; main GATE diff 0; golden_p2search unchanged |
 
-Named deviations and findings (P2-1..P2-6):
+Named deviations and findings (P2-1..P2-7b):
 
 - subpel_tree carriers: the reference's `MacroBlockD xd` / `AV1Common cm`
   are dropped from the mcomp helpers and both trees; their only consumer
@@ -470,8 +479,52 @@ Named deviations and findings (P2-1..P2-6):
   surface needs the pred-context family (entropy_coding.c:1701+ and
   entropy_coding.h:144-190), `ModeDecisionCandidate`/pcs/xd carriers and a
   generator extraction; scoped in `5c50c65` (~950+ nb, ERRATA 3).
+- P2-7a/P2-7b module boundary: l16_rdo cannot link l7 (`av1_entropy`) or
+  l17 (`av1_inter`), so the pred-context family (the l7 twins
+  `entropy::getCompIndexContextEnc` etc.) and the inter_prediction.{h,c}
+  predicate twins (`isMaskedCompoundType`, `getRelativeDistEnc`,
+  `isInterintraWedgeUsed`, `modeContextAnalyzer`, `haveNearmvInInterMode`)
+  are duplicated over the l16 carriers `InterBlockMi`/`InterCtxXd`/
+  `InterSeqHeader`/`InterCostCtx`; the arithmetic is verbatim and the
+  compiled-SVT G2 rows are the oracle (l7-l13 duplication precedent).
+- P2-7a commit carries the P2-7b extraction scaffolding in `rdo_shims.h` /
+  `extract_rdo.ps1` / `svt_rdo_gen.c` (no P2-7b rows, no P2-7b port) so the
+  shared generator files stayed append-only; the 52 P2-7a blocks are the
+  pred-context family + supporting predicates, the 18 P2-7b blocks are the
+  rd_cost.c / product_coding_loop.c / predicate extracts plus
+  `eb_size_group_lookup`, `have_newmv_in_inter_mode`, `is_interintra_allowed`
+  (the landed l16 twins are reused in the port, not duplicated).
+- P2-7 skip-mode strict-< tie boundary: `skip_mode_rate < luma_rate` is
+  observationally identical to `<=` on the tie (both return RDCOST over the
+  same rate/distortion); the chooser's strict-< first-min argmin and the
+  `MAX_MODE_COST` sentinel (product_coding_loop.c:1262/:1271) are NOT in the
+  P2-7b cost surface and remain P2-10 decision-driver targets.
+- P2-7b cost rows use fixed q100-style lambda/luma-distortion inputs per row
+  (`lambda = 100000 + (ci*977)%50000`, `dist = 20000 + (ci*131)%70000`);
+  the P2 cell's real lambda from RC is P3.
+- P2-7 fixture pins: the two P2-6 layout-UB cells the fast cost reads
+  (`switchable_interp_fac_bitss[0][0] = 777`, `motion_mode_fac_bits[0][0] =
+  888`) and `skip_mode_fac_bits[2][1] = 900000` are pinned on BOTH sides so
+  the `skip_mode_rate >= luma_rate` arm is exercised. Extreme-MV clamp
+  landing: the reference's `mv_cost` CLIP3(MV_LOW = -16384, MV_UPP = 16384)
+  indexes one past the [-MV_MAX = -16383 .. MV_MAX] row at extreme diffs
+  (adjacent `nmv_costs_hp[0][0]`); that is reference layout UB, both sides
+  zero-init, and `icf_cost` profile 3 exercises the boundary with the end
+  state pinned (the fixture-only RED was a non-zero-init port `NmvRateCtx`;
+  fixed by zeroing mv in the test fixture).
+- P2-7 `InterCtxXd.refMvCount` was gained in P2-7a's header but is populated
+  only by the P2-7b cost path (P2-7a tests leave it zero).
+- P2-7 `haveNearmvInInterMode` was declared + defined in P2-7a's
+  `inter_ctx.{h,cpp}` (with the `inter_prediction.h:390-392` extract);
+  P2-7a has no test for it; the 25-mode oracle test landed in P2-7b.
+  `5b0cf6a`'s message attributes `haveNearmvInInterMode` + `refMvCount` to
+  `inter_ctx.{h,cpp}` as P2-7b work, but 5b0cf6a touches no `inter_ctx`
+  file (measured from the diff) - see the count-corrections list.
+- P2-7 ctest times: the P2-7a commit message quotes 372.86 s (an in-flight
+  run); the clean commit-state re-run measured 20/20 @ 372.03 s. P2-7b
+  measured 20/20 @ 373.21 s at `5b0cf6a` (l16_rdo 1.00 s).
 
-Commit-message count corrections (measured values; from `bd6bc12`):
+Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2-7 from this docs pass):
 
 - P2-1's message says l5 203/203 cases / 67,043 assertions: measured P2-1
   GREEN = 203 cases / 69,054 assertions (67,041 in the 202 pre-existing
@@ -485,6 +538,21 @@ Commit-message count corrections (measured values; from `bd6bc12`):
   + 8,916 (P2-4 OBMC tests) = 100,800 (P2-4); + 1,274 (P2-5) = 102,074
   (P2-5/P2-6); 202 pre-existing cases = 100,800 - 33,759 = 67,041. Two
   consecutive runs gave identical 100,800.
+- P2-7a's message says "9 new cases = golden ic_ctx + ic_cidx + 7
+  test_inter_ctx cases". Measured: 347 - 338 = 9 new cases = ONE golden
+  `ic_ctx` test case (it replays BOTH `ic_ctx` and `ic_cidx` row families)
+  + EIGHT `test_inter_ctx` cases (`git show 44f9823:src/l16_rdo/tests/
+  test_inter_ctx.cpp` has 8 `TEST_CASE`s; the current file has 11, the
+  other 3 are P2-7b's). `e5760ca`'s docs/todo.md repeats "test_inter_ctx 7
+  cases" - the three P2-7 docs record the measured 8 + 1 split.
+- P2-7a's message gives ctest 372.86 s (in-flight); the clean commit-state
+  re-run measured 20/20 @ 372.03 s. P2-7b measured 20/20 @ 373.21 s at
+  `5b0cf6a` (l16_rdo 1.00 s).
+- `5b0cf6a`'s message says "Ported into ... inter_ctx.{h,cpp}
+  (haveNearmvInInterMode + InterCtxXd::refMvCount)"; measured: 5b0cf6a
+  touches NO `inter_ctx` file; both landed in `44f9823` (P2-7a) and P2-7b
+  adds only the oracle test + the cost-path writes of `refMvCount`
+  (`e5760ca`'s message lists `have_nearmv` under P2-7b as well).
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 

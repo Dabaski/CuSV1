@@ -74,9 +74,11 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 5,311 lines / 579,777 B ASCII+LF after the P2-6 update
-  (2026-12-17); replayed by `src/l16_rdo/tests/test_rdo_golden.cpp` plus the
-  mode-config and md-inject tests. See the P2 golden surfaces section below.
+  (`golden_rdo`), 6,455 lines / 648,468 B ASCII+LF after the P2-7b update
+  (2026-12-17; history: 5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a,
+  prefixes byte-identical); replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`
+  plus the mode-config and md-inject tests. See the P2 golden surfaces section
+  below.
 
 ## Regeneration
 
@@ -168,6 +170,8 @@ build\golden_gen\Release\golden_frame.exe        # D-policy frame golden
 | svt_av1_get_mv_joint + MvJointType | Codec/rd_cost.c, Codec/cabac_context_model.h | G4c/G4d: mv joint classifier |
 | eb_num_pels_log2_lookup (common_utils.c:39), block_size_wide/high (:286-289), mi_size_wide/high (:292-293), svt_aom_eb_av1_var_offs (pic_analysis_process.c:936) | Codec/common_utils.c, Codec/pic_analysis_process.c | G4c/G4d `p2search_shims.h` reference LUTs (the four tables the compiled trees index) |
 | get_interinter_wedge_bits (md_rate_estimation.c:24-27) + svt_aom_get_wedge_params_bits (inter_prediction.c:2001-2024 bits column) | Codec/md_rate_estimation.c, Codec/inter_prediction.c | P2-6 (G2, `extract_rdo.ps1`): wedge_idx fill gate; `svt_rdo_gen.c` +6 lines |
+| P2-7a inter pred-context family: `svt_aom_get_comp_index_context_enc`, `svt_aom_get_comp_group_idx_context_enc`, `svt_aom_get_ref_filter_type`, `svt_aom_get_pred_context_switchable_interp`, `svt_aom_get_comp_reference_type_context_new`, `svt_av1_get_pred_context_uni_comp_ref_p/_p1/_p2`, `svt_aom_get_reference_mode_context_new`, `svt_aom_collect_neighbors_ref_counts_new`, the comp-ref/bwdref/single-ref P1..P6 family, plus `has_second_ref`/`has_uni_comp_refs`/`is_inter_block`, `is_interinter_compound_used`, `is_any_masked_compound_used`, `have_nearmv_in_inter_mode`, `av1_extract_interp_filter`, `svt_aom_is_masked_compound_type`, `svt_aom_get_relative_dist_enc`, `svt_aom_is_interintra_wedge_used`, `svt_aom_mode_context_analyzer` | Codec/entropy_coding.c, Codec/inter_prediction.{c,h}, Codec/block_structures.h, Codec/definitions.h, Codec/filter.h, Codec/common_utils.c | P2-7a (G2, `extract_rdo.ps1`): 8 new source-file map entries + 52 verbatim blocks (26 `entropy_coding.c` context getters + 26 supporting predicate/plumbing blocks) appended to `svt_rdo_gen.c` (+1,435 lines; pre-P2-7 prefix byte-identical); `rdo_shims.h` P2-7 reference-named carrier shims; `main_rdo.c` Section 10 `ic_ctx` (361 rows x 29 context/count values) + `ic_cidx` (12 compound-index hint drives); feeds `src/l16_rdo/inter_ctx.{h,cpp}` |
+| P2-7b inter fast-cost family: `estimate_ref_frame_type_bits`, `get_compound_mode_rate`, `svt_aom_get_switchable_rate`, `av1_inter_fast_cost_light`, `svt_aom_inter_fast_cost`, `mv_cost`/`svt_av1_mv_bit_cost_light`/`svt_av1_mv_bit_cost`, `estimate_ref_frames_num_bits`, `svt_aom_is_nontrans_global_motion`, `svt_aom_motion_mode_allowed`, `av1_is_interp_needed_md`, `av1_drl_ctx` (+ `eb_size_group_lookup`, `svt_aom_have_newmv_in_inter_mode`, `svt_is_interintra_allowed`) | Codec/rd_cost.{c,h}, Codec/product_coding_loop.c, Codec/entropy_coding.c, Codec/inter_prediction.c, Codec/common_utils.c, Codec/mode_decision.c | P2-7b (G2, `extract_rdo.ps1` 18 blocks + `main_rdo.c` Section 11): `icf_cost` 99 rows (33 profiles x approx 0/1/2, full + light arms + refbits), `icf_reftype` 112, `icf_swrate` 240, `icf_comprate` 320; feeds `src/l16_rdo/inter_cost.{h,cpp}` |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -412,7 +416,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
 
-## P2 subpel-search and inter-rate goldens (P2-1..P2-6, 2026-12-17)
+## P2 subpel-search, inter-rate and inter fast-cost goldens (P2-1..P2-7b, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -472,12 +476,85 @@ that file - currently **442/442 lines identical**, covering (re-measured
     struct fields; see `src/l16_rdo/rate_est.h` `onePastGuard` and
     `test_rdo_golden.cpp` "golden sr_inter exempt cells"). Every other
     cell is strict, including sr_inter_ii_m[0][0] and sr_inter_cm[0][0].
+- G2 `golden_rdo` P2-7a/P2-7b update (`44f9823`, `5b0cf6a`). The serialized
+  G2 events append after Section 9 so the pre-P2-7 golden prefix stayed
+  byte-identical:
+  - P2-7a (`44f9823`): `rdo_shims.h` gains the reference-named P2-7 carrier
+    shims (`BlockModeInfo`/`MbModeInfo`/`MacroBlockD`, `ModeDecisionContext`,
+    `ModeDecisionCandidate`/`Buffer`, `BlockGeom`/`BlkStruct`,
+    `SeqHeader`/`OrderHintInfo`/`FrameHeader`, the `Mv` union/CandidateMv,
+    `RefList`, `RDCOST`/`MV_COST_WEIGHT`, `IfsLevel`, the P2-7 enums and
+    macros); `extract_rdo.ps1` adds 8 source-file map entries and 52 verbatim
+    blocks (26 `entropy_coding.c` context getters + 26 supporting
+    predicate/plumbing blocks from `inter_prediction.{c,h}`,
+    `block_structures.h`, `definitions.h`, `filter.h`, `common_utils.c`)
+    appended to `svt_rdo_gen.c` (+1,435 lines). `main_rdo.c` Section 10
+    `emit_inter_ctx` emits `ic_ctx` (361 rows = 1 no-edge + 18 above-only +
+    18 left-only + 18 x 18 both-edges over the 18-state neighbor table, x 29
+    context/count values) and `ic_cidx` (12 compound-index hint drives x 12
+    context/count values). The extract includes `have_nearmv_in_inter_mode`
+    (defined in P2-7a's `inter_ctx`; its 25-mode oracle test lands in
+    P2-7b). NOTE: the P2-7a commit ALSO carries the P2-7b
+    extraction scaffolding in `rdo_shims.h` / `extract_rdo.ps1` /
+    `svt_rdo_gen.c` (18 `rd_cost.c`/`product_coding_loop.c`/etc. blocks; NO
+    P2-7b rows and NO P2-7b port) so the shared
+    generator files stayed append-only.
+  - P2-7b (`5b0cf6a`): no new shim/extract edits (the scaffolding landed in
+    P2-7a) and no `inter_ctx.{h,cpp}` change (only the `inter_cost` pair,
+    the l16 CMakeLists, the tests, `main_rdo.c` Section 11 and the golden).
+    `main_rdo.c`
+    Section 11 `emit_inter_cost` emits four row
+    families: `icf_cost` 99 rows (33 profiles x approx 0/1/2; full + light
+    arms with all 50 scalar inputs echoed, the full cost/luma/chroma and
+    light cost/luma, plus the two `estimate_ref_frames_num_bits` entries),
+    `icf_reftype` 112 rows (7 single + 21 compound ref types x 4
+    neighbor-state pairs), `icf_swrate` 240 rows (2 frame filters x dual 0/1
+    x 3 ref pairs x 5 filter pairs x 4 neighbor-state pairs), `icf_comprate`
+    320 rows (5 ref pairs x 8 compound variants x jnt 0/1 x 2 order hints x
+    2 neighbor-state pairs). Tables = `fill_fc_lcg("RDO6")` ->
+    `estimate_syntax_rate(is_i_slice=false)` -> `estimate_mv_rate(approx=0,
+    hp=0, intrabc=0)`. The two P2-6 layout-UB cells the fast cost reads
+    (`switchable_interp_fac_bitss[0][0]=777`, `motion_mode_fac_bits[0][0]=888`)
+    and `skip_mode_fac_bits[2][1]=900000` are pinned on BOTH sides so the
+    `skip_mode_rate >= luma_rate` arm is exercised. Lambdas/distortions are
+    fixed per-row inputs (`lambda = 100000 + (ci*977)%50000`,
+    `dist = 20000 + (ci*131)%70000`; real RC lambda is P3).
+  - `expected_rdo.txt` guard: 579,777 -> 605,734 -> 648,468 B, 5,311 ->
+    5,684 -> 6,455 lines (+25,957 B / +373 = 361 `ic_ctx` + 12 `ic_cidx`;
+    +42,734 B / +771 = 99 `icf_cost` + 112 `icf_reftype` + 240 `icf_swrate`
+    + 320 `icf_comprate`). Byte-prefix compares: the 579,777-byte prefix and
+    the 605,734-byte prefix both compare equal, so all prior golden lines are
+    byte-identical; the pre-P2-7b golden was re-verified deterministic twice
+    (two runs byte-identical at 605,734 B) and the lead re-verified HEAD
+    `golden_rdo` 648,468 B / 6,455 lines / diff 0.
+  - Named deviations: (1) the skip-mode `strict-<` boundary
+    (`skip_mode_rate < luma_rate`) is observationally identical to `<=` on
+    the tie (both return RDCOST over the same rate/distortion); the chooser's
+    strict-< first-min argmin and the `MAX_MODE_COST` sentinel
+    (product_coding_loop.c:1262/:1271) are NOT in the P2-7b cost surface and
+    remain P2-10 targets; (2) the extreme-MV clamp landing is the
+    reference's own layout UB (the `mv_cost` CLIP3 +/-16384 indexes one past
+    the [-16383..16383] row onto adjacent `nmv_costs_hp[0][0]`; both sides
+    zero-init, profile 3 exercises the boundary and pins the end state);
+    (3) `InterCtxXd.refMvCount` was gained in P2-7a's header but is populated
+    only by the P2-7b cost path (P2-7a tests leave it zero).
 - P2 summary counts at 87ab7cf (HEAD 5c50c65 is docs-only; code unchanged):
   main GATE 442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows /
   60,034 B (diff 0); expected_rdo 5,311 lines / 579,777 B; l5_motion
   220/220 cases / 102,074 assertions; l6 pipeline 362/362 / 551,583;
   l16_rdo 338/338 / 6,922,191; ctest 20/20 @ 388.65 s. P2-7 (inter fast
   costs) did NOT land this round (named in 87ab7cf; scoped in 5c50c65).
+- P2 summary counts at `5b0cf6a` (HEAD `e5760ca` is docs-only; code and
+  generator unchanged): main GATE 442/442 lines / 920,805 B (diff 0);
+  golden_p2search 665 rows / 60,034 B (diff 0); expected_rdo 6,455 lines /
+  648,468 B (diff 0); l16_rdo 354/354 cases / 7,066,098 assertions
+  (347/347 / 6,935,948 at P2-7a; 338/338 / 6,922,191 at P2-6); l5_motion
+  220/220 / 102,074; l6 pipeline 362/362 / 551,583 (no l6 code changed by
+  P2-7); ctest 20/20 @ 373.21 s at `5b0cf6a` (372.03 s clean commit-state
+  re-run at `44f9823`; the P2-7a commit message quotes 372.86 s, an
+  in-flight run). 13/13 mutations killed on `inter_cost.cpp`. P2-7 covered
+  the pred-context family + the fast-cost family + pcs predicates; P2-8
+  refinement drivers and P2-9 dispatcher + model_rd + IFS are next.
 
 ## EC3 scope statement
 

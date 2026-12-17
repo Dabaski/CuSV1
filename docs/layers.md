@@ -29,7 +29,8 @@ l13_palette     palette + k-means + segmentation (host; PAL1/SEG1)
 l14_utility     block geometry + utilities (host; U1)
 l15_rc          rate-control tables + arithmetic (host; RC1/RC2)
 l16_rdo         rate-estimation + trellis + symbol costs + mode config
-                                       (host; RE1-RE7 + P2-6 inter rate fill,
+                                       (host; RE1-RE7 + P2-6 inter rate fill
+                                       + P2-7 pred-context/fast-cost; P2-6
                                        wired into l6)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1)
@@ -226,6 +227,13 @@ named. 91 cases / 783 assertions.
  fills the intra/inter flag family through `estimateIntraInterRate`. The
  `pipeline` target stays at 362/362 cases / 551,583 assertions at P2-3
  through P2-6 (unchanged by P2-4/P2-5/P2-6).
+
+ P2-7a/P2-7b (2026-12-17, `44f9823`/`5b0cf6a`) added NO l6 code: the
+ inter pred-context and fast-cost ports are library-only until the P2-9
+ dispatcher + model_rd + IFS and the P2-10 decision driver consume them
+ (the l6 `pipeline` target measured 362/362 cases / 551,583 assertions at
+ `5b0cf6a`, unchanged); the P2-6 `initRdliteFrameCtx` call site
+ (`is_i_slice = true`) is unchanged.
 
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
@@ -650,6 +658,42 @@ stay parked named.
 
 ## l16_rdo - rate estimation + trellis + symbol costs (RE-series)
 
+ P2-7a/P2-7b (2026-12-17, `44f9823`/`5b0cf6a`): the inter pred-context
+ family and the inter fast-cost family landed in two new TUs, both
+ compiled-SVT-golden-verified and both library-only (no l6 caller yet).
+ `inter_ctx.{h,cpp}` (222+492 lines): the `entropy_coding.c` context getters
+ (`getCompIndexContextEnc`, `getCompGroupIdxContextEnc`, `getRefFilterType`,
+ `getPredContextSwitchableInterp`, `getCompReferenceTypeContext`,
+ `getPredContextUniCompRefP`/`P1`/`P2`, `getReferenceModeContext`,
+ `collectNeighborsRefCounts`, the comp-ref/bwdref/single-ref P1..P6 family)
+ plus the shared predicates (`isMaskedCompoundType`,
+ `isInterinterCompoundUsed`, `isAnyMaskedCompoundUsed`,
+ `isInterintraWedgeUsed`, `modeContextAnalyzer`, `haveNearmvInInterMode`,
+ `getRelativeDistEnc`, `av1ExtractInterpFilter`, the ref-frame predicates)
+ over the `InterBlockMi`/`InterCtxXd`/`InterSeqHeader` carriers; the l7
+ twins (`entropy::getCompIndexContextEnc` etc.) cannot link into l16 so they
+ are duplicated verbatim (l7-l13 precedent). `inter_cost.{h,cpp}` (147+583
+ lines): `estimateRefFrameTypeBits`, `getCompoundModeRate`,
+ `getSwitchableRate`, `av1InterFastCostLight`, `svtAomInterFastCost`,
+ `estimateRefFramesNumBits`, the mv cost pair and the pcs-wall predicates
+ (`isNontransGlobalMotion`, `isInterpNeededMd`, `motionModeAllowed`) over
+ `InterCostCtx`/`InterCostPcs`/`InterCostCand`; the landed twins
+ (`isInterintraAllowed`, `haveNewmvInInterMode`, `av1RefFrameType`,
+ `av1SetRefFrame`, `av1DrlCtx`, `mvBitCost`, `isCompRefAllowed`,
+ `estimateSyntaxRate`/`estimateMvRate`, `ebSizeGroupLookup`) are reused.
+ `haveNearmvInInterMode` and the `InterCtxXd::refMvCount` field landed in
+ P2-7a's header; P2-7b adds the 25-mode oracle test and is the only writer
+ of `refMvCount` (no `inter_ctx` source change in `5b0cf6a`).
+ Oracle G2 `expected_rdo.txt`: 579,777 -> 605,734 -> 648,468 B / 5,311 ->
+ 5,684 -> 6,455 lines (+373 = 361 `ic_ctx` + 12 `ic_cidx`; +771 = 99
+ `icf_cost` + 112 `icf_reftype` + 240 `icf_swrate` + 320 `icf_comprate`;
+ both prefixes byte-identical). l16_rdo 347/347 cases / 6,935,948
+ assertions at P2-7a, 354/354 / 7,066,098 at P2-7b; 13/13 mutations killed
+ on `inter_cost.cpp`; ctest 20/20 @ 372.03 s (clean) at `44f9823` and
+ 373.21 s at `5b0cf6a`. P2-8 refinement drivers and P2-9 dispatcher +
+ model_rd + IFS are next (the strict-< first-min argmin + `MAX_MODE_COST`
+ sentinel stay P2-10).
+
  P2-6 (2026-12-17, `87ab7cf`): the inter rate fill landed. `rate_est.h`
  gains the inter dimensions, the 20 inter fac-bit families on
  `MdRateEstimationContext` and the 20 inter CDF families on `FcSyntaxCdfs`;
@@ -788,6 +832,16 @@ mode-config conveyor and the pure-arithmetic mode-decision helpers).
 
 ## l17_inter - inter prediction (MC1 + A3W + A3E + A3G)
 
+ P2-7a/P2-7b (2026-12-17, `44f9823`/`5b0cf6a`): the inter_prediction.{h,c}
+ predicate twins the l16 context/fast-cost port needs (`isMaskedCompoundType`,
+ `getRelativeDistEnc`, `isInterintraWedgeUsed`, `modeContextAnalyzer`; l17
+ has them in `inter_prediction.cpp` over the int32 rf carrier) are
+ duplicated in l16_rdo over l16 carriers because l16 cannot link l17
+ (l7-l13 precedent); `have_nearmv_in_inter_mode` exists in l16_rdo and as
+ an inline helper in l7 `inter_symbols.cpp`, not in l17. No l17_inter
+ source changed in P2-7; the oracle is the G2 `ic_ctx`/`icf_*` rows
+ replayed by l16 tests.
+
  A3G (2026-11-14) added the enc_inter_prediction.c masked-compound/OBMC/pd0/light-pd1/inter-intra/dispatcher drivers + the global-motion cost/warp helpers (2,790 nb A3) and blend_a64_mask.c (314 nb A12).
 
 MC1 (2026-11-12) landed the inter-prediction compound/dist-weighted/scale
@@ -891,21 +945,24 @@ hand-traces:
    tail.
 4. `golden_primitives.exe` dumps the primitive vectors; its output is
    diffed against `committed expected_primitives.txt` (442 lines,
-   920,805 B, re-measured 2026-12-17 at 791343c and unchanged at 87ab7cf;
+   920,805 B, re-measured 2026-12-17 at 791343c and unchanged at 87ab7cf
+   and 5b0cf6a;
    427 lines / 885,347 B before the M1 inter drives - 0 diff is a commit
    precondition).
    Round-trips and inequalities exit nonzero inside the generator itself.
 5. `golden_frame.exe` captures the D-policy frame golden.
 6. `golden_p2search.exe` (G4c/G4d, P2-1 `4b15189`) dumps the subpel-search
    goldens; its output is diffed against `expected_p2search.txt` (665 rows,
-   60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at HEAD; separate from
-   the main GATE). Replayed by l5 `test_p2search_golden.cpp` and l6
+   60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at 5b0cf6a; separate
+   from the main GATE). Replayed by l5 `test_p2search_golden.cpp` and l6
    `test_md_subpel_tree.cpp`.
 7. `golden_rdo.exe` (G2) dumps the rate-estimation/mode-config goldens;
-   `expected_rdo.txt` is 5,311 lines / 579,777 B after P2-6 `87ab7cf`
-   (371,537 B / 5,111 lines before; the prefix is byte-identical), replayed
-   by `src/l16_rdo/tests/test_rdo_golden.cpp`, `test_mode_config.cpp` and
-   `test_md_inject.cpp`.
+   `expected_rdo.txt` is 6,455 lines / 648,468 B after P2-7b `5b0cf6a`
+   (5,684 / 605,734 after P2-7a `44f9823`; 5,311 / 579,777 after P2-6
+   `87ab7cf`; 371,537 B / 5,111 lines before; every prefix byte-identical),
+   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`, `test_mode_config.cpp`
+   and `test_md_inject.cpp`; P2-7 added the `ic_ctx`/`ic_cidx` and
+   `icf_cost`/`icf_reftype`/`icf_swrate`/`icf_comprate` row families.
 
 ## Test suite map
 
@@ -914,8 +971,9 @@ l4_intra, l5_motion, l7_entropy, l6_pipeline, l8_bitstream,
 l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
-target #20, l19_encoder; ctest 20/20 passed in 388.65 s at 87ab7cf
-(2026-12-17, P2-6; 406.67 s at bbf1b00 P2-3, 398.00 s at bd6bc12 P2-4,
+target #20, l19_encoder; ctest 20/20 passed in 373.21 s at 5b0cf6a
+(2026-12-17, P2-7b; 372.03 s clean re-run at 44f9823 P2-7a; 388.65 s at
+87ab7cf P2-6; 406.67 s at bbf1b00 P2-3, 398.00 s at bd6bc12 P2-4,
 390.39 s at 57d1dd9 P2-5, 382.59 s at 4b15189 P2-1; 397.36 s at 791343c
 M1-a4c; docs quoting 19/19 are pre-M1). GPU-required tests skip with
 a `SKIP:`-prefixed message when no CUDA device is present.
