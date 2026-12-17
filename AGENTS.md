@@ -752,11 +752,23 @@ ceiling, not a working encoder.
   938^0x20 -> 5,792, 939^0x10 -> 5,984, 939^0x40 -> 4,156, 937^0x10 ->
   frame 1 dropped, 937^0x04 -> 6,096; G2 4 dtrace5 rows, expected_rdo
   662,336 -> 663,011 B / 6,573 lines sha256 7A71446C...F1C16; compiled-SVT
-  vs port costs match all 11 candidates; l6 380/380 / 554,090, l19 25/25 /
+  vs port costs match all 9 measured candidates (dtrace5 row nc 3/2/2/2; the
+  commit message's "11" was a miscount - its own cost list covers 3+2+2+2);
+  dtrace4 likewise carries nc 2/6/6/6 = 20 measured candidates (the P2-13b
+  message's "26" was a miscount - its cost list covers 2+6+6+6); l6 380/380
+  / 554,090, l19 25/25 /
   81,509, l8 41/41; ctest 20/20 @ 374.82 s; GATE/p2search unchanged; 18
   .obu + 7 raws. Deviations: GLOBALMV at TL only, translation GM only in
   artifact E (ROTZOOM/AFFINE shear gate unexercised), MV_8x8 gm_level 4
-  only (CORNERS/fast9 not wired). NEXT: P2-14b (ROTZOOM/AFFINE GLOBALMV
+  only (CORNERS/fast9 not wired). Named limitation: inter_emission.cpp:547
+  hardcodes writeMotionMode's gm_type_rf0 = IDENTITY while the decision
+  fast cost reads real fl.gm_type_rf0 (inter_decision.cpp:1816); D2 has GM
+  identity and E has motion-mode flags off, so no current artifact is
+  affected, but combined warped + non-identity GM is unexercised. Also
+  main_rdo.c:2238-2240 comment says artifact-E GLOBALMV/NEARESTMV MVs are
+  (-32,-32) while rows and the l19 oracle are (-32,-16) packed -983072
+  (rows win); fast9 source is third_party/SVT-AV1/third_party/fastfeat/
+  fast_9.c in this tree. NEXT: P2-14b (ROTZOOM/AFFINE GLOBALMV
   prediction + decode; GLOBAL_GLOBALMV/compound), P2-15 artifact F
   (inter-intra + IFS; may carry wedge-mask extraction/G2 row), P2-16
   close.

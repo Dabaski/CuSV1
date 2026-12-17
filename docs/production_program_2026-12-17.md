@@ -595,7 +595,8 @@ and eighteen artifacts; the user delegated the RD replacement on 2026-12-17, so
  structural_inter_search64_warped.obu 301 B (F1 = CS4 rotated 6 deg about
  (32,32); TL SIMPLE, TR WARPED npr 1, BL WARPED npr 2, BR OBMC drl 1 npr
  3; v6 89-bit/12-byte) + recon 6,144 B; -InterSearchW 64 12,288 B 6/6
- planes + libaom F1 0/6,144; 4 dtrace4 rows / 26 candidates, expected_rdo
+ planes + libaom F1 0/6,144; 4 dtrace4 rows / 20 measured candidates (nc 2/6/6/6;
+ the commit message's "26" was a miscount), expected_rdo
  661,202 -> 662,336 B / 6,565 -> 6,569 lines (sha256 E0EA4640...A5820);
  mutations M1 WARPED->OBMC (F1 1,298/6,144), M2 wmmat+4096 (F1 448/6,144),
  M3 allow_warped_motion=0 (libdav1d invalid data, F1 dropped); ctest 20/20
@@ -621,7 +622,8 @@ and eighteen artifacts; the user delegated the RD replacement on 2026-12-17, so
  M2 swap removed (l6 2 cases / 37 failed of 312, l19 0>0); GM-header byte
  mutations 938^0x40 -> F1 3,536/6,144, 938^0x20 -> 5,792, 939^0x10 ->
  5,984, 939^0x40 -> 4,156, 937^0x10 -> frame 1 dropped, 937^0x04 -> 6,096;
- 4 dtrace5 rows / 11 candidates, expected_rdo 662,336 -> 663,011 B / 6,573
+ 4 dtrace5 rows / 9 measured candidates (nc 3/2/2/2; the commit message's
+ "11" was a miscount), expected_rdo 662,336 -> 663,011 B / 6,573
  lines (sha256 7A71446C...F1C16); l6 380/380 / 554,090, l19 25/25 / 81,509,
  l8 41/41; ctest 20/20 @ 374.82 s; GATE/p2search unchanged; 18 .obu + 7
  raws. Deviations: GLOBALMV at TL only; translation GM only in artifact E

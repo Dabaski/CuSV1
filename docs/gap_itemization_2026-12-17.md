@@ -155,11 +155,13 @@
 > primitives pinned only). Not a coverage ledger move.**
 > **UPDATE 12 (same day): P2-13b 2fe6b64 landed warped motion (artifact D2
 > `structural_inter_search64_warped.obu` 301 B, -InterSearchW 64 6/6
-> planes + libaom; 4 dtrace4 rows / 26 candidates, expected_rdo 661,202 ->
+> planes + libaom; 4 dtrace4 rows / 20 measured candidates (nc 2/6/6/6; the
+> commit message's "26" was a miscount), expected_rdo 661,202 ->
 > 662,336 B / 6,565 -> 6,569 lines) and P2-14a b19692f landed GM + GLOBALMV
 > (artifact E `structural_inter_search64_gm.obu` 1,630 B + 12,288 B hash-
 > keyframe raw, -InterSearchG 64 6/6 planes + libaom 0/12,288; 4 dtrace5
-> rows / 11 candidates, expected_rdo 662,336 -> 663,011 B / 6,573 lines).
+> rows / 9 measured candidates (nc 3/2/2/2; the commit message's "11" was a
+> miscount), expected_rdo 662,336 -> 663,011 B / 6,573 lines).
 > 18 .obu + 7 raws; ctest 20/20 @ 374.82 s at b19692f; l6 380/380 / 554,090,
 > l19 25/25 / 81,509. Deviations: GLOBALMV at TL only, translation GM only
 > in artifact E (ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8

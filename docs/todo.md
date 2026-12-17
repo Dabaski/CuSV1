@@ -7223,7 +7223,9 @@ Slices as actually landed:
     expected_rdo 661,202 -> 662,336 B, 6,565 -> 6,569 lines, prefix through
     661,202 byte-identical, sha256
     E0EA4640A0ABBFAD9343CEF7F44EA48FB705E07415A1504DCE36EA8EE89A5820;
-    compiled-SVT and port costs match all 26 candidates (leaf 1 384368482/
+    compiled-SVT and port costs match all 20 measured candidates (dtrace4
+    row nc 2/6/6/6; the commit message's "26" was a miscount - its own cost
+    list covers 2+6+6+6 = 20; leaf 1 384368482/
     387565538/384476633/15148776/2956310/14439208; leaf 2 2619234/1161186/
     2727385/2785921/3049663/2797856; leaf 3 591152207/509568208/285096647/
     134945086/131010606/82696052). Mutations: M1 motion_mode WARPED->OBMC
@@ -7288,7 +7290,9 @@ Slices as actually landed:
     6,569 -> 6,573 lines (+4 dtrace5 rows; 662,336-byte prefix
     byte-identical; sha256
     7A71446C4FD2BB3F11C7480E7EB5D927A9D236F85C93F53E5C2960E22F5F1C16);
-    compiled-SVT vs port costs match all 11 candidates exact. Tests final
+    compiled-SVT vs port costs match all 9 measured candidates exact
+    (dtrace5 row nc 3/2/2/2; the commit message's "11" was a miscount - its
+    own cost list covers 3+2+2+2 = 9). Tests final
     build: l5 221/221 / 102,080; l8 41/41 / 7,123; l6 380/380 / 554,090;
     l19 25/25 / 81,509; ctest 20/20 @ 374.82 s. 18 .obu + 7 raws; GATE
     920,805 B / 442 lines diff 0; p2search 60,034/665 diff 0. Deviations:
@@ -7299,7 +7303,17 @@ Slices as actually landed:
     predictInjected but not exercised by artifact E (ROTZOOM/AFFINE GLOBALMV
     decode left for P2-14b); 12,288 B raw superset of 6,144 B convention;
     hash keyframe tile large (TU 1,630 B); GM estimator placed in l6 (not
-    l5) because it consumes l17 ransac/warpError/gmGetParamsCost.
+    l5) because it consumes l17 ransac/warpError/gmGetParamsCost. Named
+    limitation: inter_emission.cpp:547 hardcodes writeMotionMode's
+    gm_type_rf0 = IDENTITY while the decision fast cost reads real
+    fl.gm_type_rf0 (inter_decision.cpp:1816); D2 has GM identity and E has
+    motion-mode flags off, so no current artifact is affected, but combined
+    warped + non-identity GM is unexercised. Also main_rdo.c:2238-2240
+    comment says artifact-E GLOBALMV/NEARESTMV MVs are (-32,-32) while rows
+    and the l19 oracle are (-32,-16) packed -983072 (rows win); fast9 source
+    is third_party/SVT-AV1/third_party/fastfeat/fast_9.c in this tree;
+    artifact-E GM-header mutation offsets in the 12,288 B raw are
+    6,272/6,148/6,144 (= 6,144 + F1-relative 128/4/0).
     MEASURED at b19692f (Lead re-verified): main GATE 920,805 B / 442 lines
     / diff 0; golden_rdo 663,011 B / 6,573 lines / diff 0 + 661,202 and
     662,336 prefixes byte-identical (sha256 7a71446c...f1c16);
@@ -7561,10 +7575,12 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   After P2-13b (2fe6b64) + P2-14a (b19692f): artifact D2
   structural_inter_search64_warped.obu 301 B (decoded WARPED motion mode,
   -InterSearchW 64, 2 frames 6/6 planes, libaom F1 0/6,144; 4 dtrace4 rows /
-  26 candidates, expected_rdo 661,202 -> 662,336 B / 6,565 -> 6,569 lines)
+  20 measured candidates (nc 2/6/6/6), expected_rdo 661,202 -> 662,336 B /
+  6,565 -> 6,569 lines)
   and artifact E structural_inter_search64_gm.obu 1,630 B (decoded GLOBALMV
   TL, GM LAST TRANSLATION header, -InterSearchG 64, 2 frames 6/6 planes,
-  libaom 0/12,288; 4 dtrace5 rows / 11 candidates, expected_rdo 662,336 ->
+  libaom 0/12,288; 4 dtrace5 rows / 9 measured candidates (nc 3/2/2/2),
+  expected_rdo 662,336 ->
   663,011 B / 6,573 lines; 12,288 B hash-keyframe raw shape); 18 .obu + 7
   raws; l5 221/221 / 102,080, l8 41/41, l6 380/380 / 554,090, l19 25/25 /
   81,509; ctest 20/20 @ 374.82 s; GATE 920,805 B / 442 lines; nine inter

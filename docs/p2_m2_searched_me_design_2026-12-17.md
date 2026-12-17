@@ -436,7 +436,8 @@ prediction, artifact D2 structural_inter_search64_warped.obu 301 B sha256
 118EB42B...6263AF + recon 6,144 B sha256 11229C2F...BF4A81; F1 = CS4
 rotated 6 deg about (32,32); TL SIMPLE, TR WARPED npr 1, BL WARPED npr 2,
 BR OBMC drl 1 npr 3; v6 89-bit/12-byte; -InterSearchW 64 12,288 B 6/6
-planes + libaom F1 0/6,144; 4 dtrace4 rows / 26 candidates, expected_rdo
+planes + libaom F1 0/6,144; 4 dtrace4 rows / 20 measured candidates (nc 2/6/6/6;
+the commit message's "26" was a miscount), expected_rdo
 661,202 -> 662,336 B / 6,565 -> 6,569 lines sha256 E0EA4640...A5820;
 M1 WARPED->OBMC F1 1,298/6,144; M2 wmmat+4096 F1 448/6,144; M3
 allow_warped_motion=0 libdav1d error frame 1 dropped; ctest 20/20 @
@@ -450,7 +451,8 @@ wmmat (-131072,-262144,65536,0,0,65536), GLOBALMV MV (-32,-16) packed
 floor RED 4/6 failed; l5 221/221 / 102,080; M1 setGmControlsLevel4
 enabled=0 l6 2 cases / 49 failed of 272 + l19 0>0; M2 swap removed l6 2
 cases / 37 failed of 312 + l19 0>0; GM-header byte mutations; 4 dtrace5
-rows / 11 candidates, expected_rdo 662,336 -> 663,011 B / 6,573 lines
+rows / 9 measured candidates (nc 3/2/2/2; the commit message's "11" was a
+miscount), expected_rdo 662,336 -> 663,011 B / 6,573 lines
 sha256 7A71446C...F1C16; l6 380/380 / 554,090, l19 25/25 / 81,509, l8
 41/41; ctest 20/20 @ 374.82 s; GATE/p2search unchanged; 18 .obu + 7 raws).
 Deviations: GLOBALMV at TL only, translation GM only in artifact E
