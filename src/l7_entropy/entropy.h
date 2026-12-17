@@ -742,20 +742,25 @@ int readGolomb(AomReader* r);
 // entropy_coding.c:362-363); base_q_idx threads the av1_write_tx_type gate
 // (entropy_coding.c:321-322). The symbol value =
 // av1_ext_tx_ind[tx_set_type][tx_type] through the landed writeTxType.
+// A4C3: trailing int is_inter = 0 threads to the tx-type call inside the
+// COMPONENT_LUMA branch only; default 0 reproduces HEAD.
 void writeTxbCoeffs(AomWriter* w, EcFrameContext* fc, const std::int32_t* coeff,
                     const std::int16_t* scan, TxSize tx_size, int eob, int txb_skip_ctx,
                     int dc_sign_ctx, int reduced_tx_set, PredictionMode intra_dir,
-                    ComponentType component_type, TxType tx_type, int base_q_idx);
+                    ComponentType component_type, TxType tx_type, int base_q_idx,
+                    int is_inter = 0);
 // read twin (aom decodetxb.c read_coeffs_txb, symbol-for-symbol). Fills
 // coeff (raster, signed); returns eob. Same component_type threading.
 // RE7: base_q_idx + tx_type_out mirror the writer's gate - the reader
 // consumes the symbol exactly when the writer emitted it and outs the read
 // type (DCT_DCT when the gate folds: q0 or the DCTONLY set; aom decodemv.c
 // av1_read_tx_type:626-640).
+// A4C3: trailing int is_inter = 0 mirrors the writer's thread (LUMA only).
 int readTxbCoeffs(AomReader* r, EcFrameContext* fc, std::int32_t* coeff,
                   const std::int16_t* scan, TxSize tx_size, int txb_skip_ctx, int dc_sign_ctx,
                   int reduced_tx_set, PredictionMode intra_dir,
-                  ComponentType component_type, int base_q_idx, TxType* tx_type_out);
+                  ComponentType component_type, int base_q_idx, TxType* tx_type_out,
+                  int is_inter = 0);
 
 // ---------------------------------------------------------------------------
 // TS3: tx-type surface (entropy_coding.c:317-353, intra path only).
@@ -781,10 +786,15 @@ extern const int32_t av1ExtTxInd[EXT_TX_SET_TYPES][16];
 // Symbol value = av1_ext_tx_ind[tx_set_type][tx_type]; cdf =
 // intra_ext_tx_cdf[eset][square_tx_size][intra_dir]; nsymbs =
 // av1_num_ext_tx_set[tx_set_type].
+// A4C2: trailing int is_inter = 0; is_inter=1 takes the inter branch
+// (inter_ext_tx_cdf[eset][square_tx_size], no intra_dir dim; gate =
+// get_ext_tx_types(tx_size, 1, reduced_tx_set) > 1 && base_q_idx > 0).
 void writeTxType(AomWriter* w, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
                  PredictionMode intra_dir, TxType tx_type, TxSize tx_size, int is_inter = 0);
 // Read twin (aom decodetxb.c: av1_read_tx_type - reads from intra_ext_tx_cdf
 // at [eset][square][intra_dir] and inverts via av1_ext_tx_inv)
+// A4C2: same trailing int is_inter = 0; inter selects the inter row
+// (av1_ext_tx_inv[tx_set_type] row 1 DCT_IDTX: sym 0 IDTX, sym 1 DCT_DCT).
 TxType readTxType(AomReader* r, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
                   PredictionMode intra_dir, TxSize tx_size, int is_inter = 0);
 
@@ -832,21 +842,26 @@ extern const std::int32_t ebTxSizeHighUnit[TX_SIZES_ALL];
 // blk_ptr->tx_type[txb_index]); base_q_idx threads the frame header's
 // quantization_params.base_q_idx into the av1_write_tx_type gate
 // (entropy_coding.c:321-322: get_ext_tx_types > 1 AND base_q_idx > 0).
+// A4C3: trailing int is_inter = 0 threads through to writeTxbCoeffs (LUMA
+// tx-type only; chroma byte-identical for 0/1); default 0 reproduces HEAD.
 void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                       const std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
-                      ComponentType component_type, TxType tx_type, int base_q_idx);
+                      ComponentType component_type, TxType tx_type, int base_q_idx,
+                      int is_inter = 0);
+// A4C3: both read twins gain the same trailing int is_inter = 0.
 int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
-                    ComponentType component_type, int base_q_idx, TxType* tx_type_out);
+                    ComponentType component_type, int base_q_idx, TxType* tx_type_out,
+                    int is_inter = 0);
 int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
-                    ComponentType component_type);
+                    ComponentType component_type, int is_inter = 0);
 
 // encode_intra_luma_mode_kf_av1 (entropy_coding.c:1026-1040): mode symbol
 // from kf_y_cdf[above_ctx][left_ctx], then the angle-delta symbol when

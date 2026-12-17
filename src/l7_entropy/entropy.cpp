@@ -2526,7 +2526,8 @@ void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                       const std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
-                      ComponentType component_type, TxType tx_type, int base_q_idx) {
+                      ComponentType component_type, TxType tx_type, int base_q_idx,
+                      int is_inter) {
     const int tx_w_unit = static_cast<int>(ebTxSizeWideUnit[tx_size]);
     const int tx_h_unit = static_cast<int>(ebTxSizeHighUnit[tx_size]);
     int txb_skip_ctx = 0, dc_sign_ctx = 0;
@@ -2535,7 +2536,7 @@ void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
               &txb_skip_ctx, &dc_sign_ctx);
 
     writeTxbCoeffs(w, fc, coeff, scan, tx_size, eob, txb_skip_ctx, dc_sign_ctx, reduced_tx_set,
-                   intra_dir, component_type, tx_type, base_q_idx);
+                   intra_dir, component_type, tx_type, base_q_idx, is_inter);
 
     // cul_level: sum of abs levels (entropy_coding.c:487/:510 accumulation,
     // clamped at :541), then set_dc_sign (:542). NA update: write the packed
@@ -2555,7 +2556,8 @@ int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
-                    ComponentType component_type, int base_q_idx, TxType* tx_type_out) {
+                    ComponentType component_type, int base_q_idx, TxType* tx_type_out,
+                    int is_inter) {
     const int tx_w_unit = static_cast<int>(ebTxSizeWideUnit[tx_size]);
     const int tx_h_unit = static_cast<int>(ebTxSizeHighUnit[tx_size]);
     int txb_skip_ctx = 0, dc_sign_ctx = 0;
@@ -2565,7 +2567,7 @@ int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
 
     const int eob = readTxbCoeffs(r, fc, coeff, scan, tx_size, txb_skip_ctx, dc_sign_ctx,
                                   reduced_tx_set, intra_dir, component_type, base_q_idx,
-                                  tx_type_out);
+                                  tx_type_out, is_inter);
     // NA update: same as the writer (aom read side: av1_set_entropy_contexts)
     int32_t cul_level = 0;
     for (int c = 0; c < eob; ++c) cul_level += std::abs(coeff[scan[c]]);
@@ -2582,7 +2584,8 @@ int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
 void writeTxbCoeffs(AomWriter* w, EcFrameContext* fc, const std::int32_t* coeff,
                     const std::int16_t* scan, TxSize tx_size, int eob, int txb_skip_ctx,
                     int dc_sign_ctx, int reduced_tx_set, PredictionMode intra_dir,
-                    ComponentType component_type, TxType tx_type, int base_q_idx) {
+                    ComponentType component_type, TxType tx_type, int base_q_idx,
+                    int is_inter) {
     const TxSize txs_ctx        = getTxsizeEntropyCtx(tx_size);
     const int    eob_multi_size = txsizeLog2Minus4[tx_size];
     const int    eob_multi_ctx  = 0;  // TX_CLASS_2D (tx_type_to_class[DCT_DCT])
@@ -2601,7 +2604,7 @@ void writeTxbCoeffs(AomWriter* w, EcFrameContext* fc, const std::int32_t* coeff,
     // (`if (component_type == COMPONENT_LUMA) av1_write_tx_type(...)`) -
     // chroma TUs emit no symbol.
     if (component_type == COMPONENT_LUMA) {
-        writeTxType(w, fc, base_q_idx, reduced_tx_set, intra_dir, tx_type, tx_size);
+        writeTxType(w, fc, base_q_idx, reduced_tx_set, intra_dir, tx_type, tx_size, is_inter);
     }
 
     int eob_extra;
@@ -2694,7 +2697,8 @@ void writeTxbCoeffs(AomWriter* w, EcFrameContext* fc, const std::int32_t* coeff,
 int readTxbCoeffs(AomReader* r, EcFrameContext* fc, std::int32_t* coeff,
                   const std::int16_t* scan, TxSize tx_size, int txb_skip_ctx, int dc_sign_ctx,
                   int reduced_tx_set, PredictionMode intra_dir,
-                  ComponentType component_type, int base_q_idx, TxType* tx_type_out) {
+                  ComponentType component_type, int base_q_idx, TxType* tx_type_out,
+                  int is_inter) {
     const TxSize txs_ctx        = getTxsizeEntropyCtx(tx_size);
     const int    eob_multi_size = txsizeLog2Minus4[tx_size];
     const int    eob_multi_ctx  = 0;
@@ -2711,7 +2715,8 @@ int readTxbCoeffs(AomReader* r, EcFrameContext* fc, std::int32_t* coeff,
     // av1_ext_tx_inv). CS1b: LUMA-ONLY - chroma reads no symbol and the
     // out stays DCT_DCT (the chroma type is derived upstream, never coded).
     if (component_type == COMPONENT_LUMA) {
-        const TxType ttx = readTxType(r, fc, base_q_idx, reduced_tx_set, intra_dir, tx_size);
+        const TxType ttx =
+            readTxType(r, fc, base_q_idx, reduced_tx_set, intra_dir, tx_size, is_inter);
         if (tx_type_out) *tx_type_out = ttx;
     }
 

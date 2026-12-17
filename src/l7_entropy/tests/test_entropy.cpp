@@ -2205,3 +2205,240 @@ TEST_CASE("writeTxType/readTxType inter branch: symbol 1 on inter_ext_tx_cdf[3][
     CHECK(entropy::ecFrameCdfsEqual(&fcA, &fcAR) == 1);
     CHECK(fcA.inter_ext_tx_cdf[3][entropy::TX_4X4][0] == AOM_ICDF(16384));
 }
+
+// A4C3 (docs/m1_a4c_design_2026-12-17.md sec 2.2 B5-B6, sec 5 a4c3):
+// is_inter threads writeTxbCoeffs/readTxbCoeffs and writeBlockCoeffs/
+// readBlockCoeffs (trailing int is_inter = 0) to the tx-type call inside the
+// COMPONENT_LUMA branch only. One-coefficient TX_32X32 luma TU (DC = 2,
+// eob = 1): intra is DCTONLY (no tx-type symbol); inter writes symbol 1 on
+// inter_ext_tx_cdf[3][TX_32X32] = {AOM_CDF2(748)} right after txb_skip.
+// Raw-symbol oracle: [skip 0 on txb_skip_cdf[3][0], 2][tx-type 1 on
+// {AOM_CDF2(748)}, 2][eob_pt 0 on eob_flag_cdf1024[LUMA][0], 11][base_eob 1
+// on coeff_base_eob_cdf[3][LUMA][0], 3][dc_sign 0 on dc_sign_cdf[LUMA][0], 2].
+// Chroma TX_16X16 is byte-identical for is_inter=1 and 0 (luma-only).
+TEST_CASE("TX_32X32 inter chain carries the inter tx-type; chroma never does") {
+    std::int16_t scan32[1024];
+    transforms::defaultScan32x32(scan32);
+    std::int32_t qc[1024] = {0};
+    qc[scan32[0]] = 2;  // DC = 2, eob = 1 (no base-range extension)
+    const int eob = 1;
+
+    // (a) intra TX_32X32: no tx-type symbol; raw oracle without the tx call.
+    entropy::EcFrameContext fcI{};
+    entropy::initDefaultEcFrameContext(&fcI, 100);
+    entropy::AomWriter wi{};
+    unsigned char bufi[16] = {0};
+    wi.ec.buf = bufi;
+    entropy::odEcEncReset(&wi.ec);
+    wi.allow_update_cdf = 1;
+    wi.pos = 0;
+    entropy::writeTxbCoeffs(&wi, &fcI, qc, scan32, entropy::TX_32X32, eob, 0, 0, 1,
+                            entropy::DC_PRED, entropy::COMPONENT_LUMA, entropy::DCT_DCT, 100);
+    entropy::odEcStopEncode(&wi);
+    entropy::EcFrameContext fcOI{};
+    entropy::initDefaultEcFrameContext(&fcOI, 100);
+    entropy::AomWriter oi{};
+    unsigned char obufi[16] = {0};
+    oi.ec.buf = obufi;
+    entropy::odEcEncReset(&oi.ec);
+    oi.allow_update_cdf = 1;
+    oi.pos = 0;
+    entropy::odEcWriteSymbol(&oi, 0, fcOI.txb_skip_cdf[entropy::TX_32X32][0], 2);
+    entropy::odEcWriteSymbol(&oi, 0, fcOI.eob_flag_cdf1024[entropy::COMPONENT_LUMA][0], 11);
+    entropy::odEcWriteSymbol(&oi, 1, fcOI.coeff_base_eob_cdf[entropy::TX_32X32][entropy::COMPONENT_LUMA][0], 3);
+    entropy::odEcWriteSymbol(&oi, 0, fcOI.dc_sign_cdf[entropy::COMPONENT_LUMA][0], 2);
+    entropy::odEcStopEncode(&oi);
+    REQUIRE(wi.pos == oi.pos);
+    for (std::uint32_t i = 0; i < wi.pos; ++i) CHECK((unsigned)bufi[i] == (unsigned)obufi[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcI, &fcOI) == 1);
+
+    // (b) inter TX_32X32: symbol 1 after txb_skip; raw oracle WITH the tx call.
+    entropy::EcFrameContext fcW{};
+    entropy::initDefaultEcFrameContext(&fcW, 100);
+    entropy::AomWriter ww{};
+    unsigned char bufw[16] = {0};
+    ww.ec.buf = bufw;
+    entropy::odEcEncReset(&ww.ec);
+    ww.allow_update_cdf = 1;
+    ww.pos = 0;
+    entropy::writeTxbCoeffs(&ww, &fcW, qc, scan32, entropy::TX_32X32, eob, 0, 0, 1,
+                            entropy::DC_PRED, entropy::COMPONENT_LUMA, entropy::DCT_DCT, 100, 1);
+    entropy::odEcStopEncode(&ww);
+    entropy::EcFrameContext fcO{};
+    entropy::initDefaultEcFrameContext(&fcO, 100);
+    entropy::AomWriter ow{};
+    unsigned char obuf[16] = {0};
+    ow.ec.buf = obuf;
+    entropy::odEcEncReset(&ow.ec);
+    ow.allow_update_cdf = 1;
+    ow.pos = 0;
+    entropy::odEcWriteSymbol(&ow, 0, fcO.txb_skip_cdf[entropy::TX_32X32][0], 2);
+    entropy::odEcWriteSymbol(&ow, 1, fcO.inter_ext_tx_cdf[3][entropy::TX_32X32], 2);
+    entropy::odEcWriteSymbol(&ow, 0, fcO.eob_flag_cdf1024[entropy::COMPONENT_LUMA][0], 11);
+    entropy::odEcWriteSymbol(&ow, 1, fcO.coeff_base_eob_cdf[entropy::TX_32X32][entropy::COMPONENT_LUMA][0], 3);
+    entropy::odEcWriteSymbol(&ow, 0, fcO.dc_sign_cdf[entropy::COMPONENT_LUMA][0], 2);
+    entropy::odEcStopEncode(&ow);
+    REQUIRE(ww.pos == ow.pos);
+    for (std::uint32_t i = 0; i < ww.pos; ++i) CHECK((unsigned)bufw[i] == (unsigned)obuf[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcW, &fcO) == 1);
+    CHECK(fcW.inter_ext_tx_cdf[3][entropy::TX_32X32][0] != AOM_ICDF(748));  // adapted
+    // the intra and inter streams differ (the tx-type symbol is in the inter one)
+    bool streamDiffers = (wi.pos != ww.pos);
+    if (!streamDiffers) streamDiffers = memcmp(bufi, bufw, wi.pos) != 0;
+    CHECK(streamDiffers);
+
+    // read-back: is_inter=1 recovers coeff/eob/DCT_DCT and the adapted CDFs.
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, bufw, ww.pos) == 0);
+    r.allow_update_cdf = 1;
+    std::int32_t rc[1024] = {0};
+    entropy::TxType gotType = entropy::INVALID_TX_TYPE;
+    const int reob = entropy::readTxbCoeffs(&r, &fcR, rc, scan32, entropy::TX_32X32, 0, 0, 1,
+                                            entropy::DC_PRED, entropy::COMPONENT_LUMA, 100,
+                                            &gotType, 1);
+    CHECK(reob == eob);
+    CHECK(gotType == entropy::DCT_DCT);
+    for (int i = 0; i < 1024; ++i) CHECK(rc[i] == qc[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcW, &fcR) == 1);
+
+    // reading the inter stream with is_inter=0 desyncs: the inter tx-type row
+    // is never adapted and eob/coeffs no longer round-trip.
+    entropy::EcFrameContext fcD{};
+    entropy::initDefaultEcFrameContext(&fcD, 100);
+    entropy::AomReader rd;
+    REQUIRE(entropy::odEcReaderInit(&rd, bufw, ww.pos) == 0);
+    rd.allow_update_cdf = 1;
+    std::int32_t rcd[1024] = {0};
+    entropy::TxType gotD = entropy::INVALID_TX_TYPE;
+    const int reobD = entropy::readTxbCoeffs(&rd, &fcD, rcd, scan32, entropy::TX_32X32, 0, 0, 1,
+                                             entropy::DC_PRED, entropy::COMPONENT_LUMA, 100,
+                                             &gotD, 0);
+    bool desyncSeen = (reobD != eob) || (entropy::ecFrameCdfsEqual(&fcW, &fcD) == 0);
+    if (!desyncSeen) {
+        for (int i = 0; i < 1024; ++i)
+            if (rcd[i] != qc[i]) desyncSeen = true;
+    }
+    CHECK(desyncSeen);
+    CHECK(entropy::ecFrameCdfsEqual(&fcW, &fcD) == 0);
+    CHECK(fcD.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == AOM_ICDF(748));
+
+    // (c) chroma TX_16X16: is_inter=1 and is_inter=0 are byte-identical (the
+    // tx-type symbol is LUMA-only); both match a raw oracle with no tx call.
+    std::int16_t scan16[256];
+    transforms::defaultScan16x16(scan16);
+    std::int32_t qc16[256] = {0};
+    qc16[scan16[0]] = 2;
+    entropy::EcFrameContext fcC0{};
+    entropy::EcFrameContext fcC1{};
+    entropy::initDefaultEcFrameContext(&fcC0, 100);
+    entropy::initDefaultEcFrameContext(&fcC1, 100);
+    entropy::AomWriter wc0{};
+    entropy::AomWriter wc1{};
+    unsigned char bufc0[16] = {0};
+    unsigned char bufc1[16] = {0};
+    wc0.ec.buf = bufc0;
+    wc1.ec.buf = bufc1;
+    entropy::odEcEncReset(&wc0.ec);
+    entropy::odEcEncReset(&wc1.ec);
+    wc0.allow_update_cdf = 1;
+    wc1.allow_update_cdf = 1;
+    wc0.pos = 0;
+    wc1.pos = 0;
+    entropy::writeTxbCoeffs(&wc0, &fcC0, qc16, scan16, entropy::TX_16X16, eob, 7, 0, 1,
+                            entropy::DC_PRED, entropy::COMPONENT_CHROMA, entropy::DCT_DCT, 100, 0);
+    entropy::writeTxbCoeffs(&wc1, &fcC1, qc16, scan16, entropy::TX_16X16, eob, 7, 0, 1,
+                            entropy::DC_PRED, entropy::COMPONENT_CHROMA, entropy::DCT_DCT, 100, 1);
+    entropy::odEcStopEncode(&wc0);
+    entropy::odEcStopEncode(&wc1);
+    REQUIRE(wc0.pos == wc1.pos);
+    for (std::uint32_t i = 0; i < wc0.pos; ++i) CHECK((unsigned)bufc0[i] == (unsigned)bufc1[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcC0, &fcC1) == 1);
+    entropy::EcFrameContext fcOC{};
+    entropy::initDefaultEcFrameContext(&fcOC, 100);
+    entropy::AomWriter oc{};
+    unsigned char obufc[16] = {0};
+    oc.ec.buf = obufc;
+    entropy::odEcEncReset(&oc.ec);
+    oc.allow_update_cdf = 1;
+    oc.pos = 0;
+    entropy::odEcWriteSymbol(&oc, 0, fcOC.txb_skip_cdf[entropy::TX_16X16][7], 2);
+    entropy::odEcWriteSymbol(&oc, 0, fcOC.eob_flag_cdf256[entropy::COMPONENT_CHROMA][0], 9);
+    entropy::odEcWriteSymbol(&oc, 1, fcOC.coeff_base_eob_cdf[entropy::TX_16X16][entropy::COMPONENT_CHROMA][0], 3);
+    entropy::odEcWriteSymbol(&oc, 0, fcOC.dc_sign_cdf[entropy::COMPONENT_CHROMA][0], 2);
+    entropy::odEcStopEncode(&oc);
+    REQUIRE(wc1.pos == oc.pos);
+    for (std::uint32_t i = 0; i < wc1.pos; ++i) CHECK((unsigned)bufc1[i] == (unsigned)obufc[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcC1, &fcOC) == 1);
+    // chroma read with is_inter=1: same coeffs/eob, DCT_DCT, CDF-equal.
+    entropy::EcFrameContext fcCR{};
+    entropy::initDefaultEcFrameContext(&fcCR, 100);
+    entropy::AomReader rcr;
+    REQUIRE(entropy::odEcReaderInit(&rcr, bufc1, wc1.pos) == 0);
+    rcr.allow_update_cdf = 1;
+    std::int32_t rcc[256] = {0};
+    entropy::TxType gotC = entropy::INVALID_TX_TYPE;
+    const int reobC = entropy::readTxbCoeffs(&rcr, &fcCR, rcc, scan16, entropy::TX_16X16, 7, 0, 1,
+                                             entropy::DC_PRED, entropy::COMPONENT_CHROMA, 100,
+                                             &gotC, 1);
+    CHECK(reobC == eob);
+    CHECK(gotC == entropy::DCT_DCT);
+    for (int i = 0; i < 256; ++i) CHECK(rcc[i] == qc16[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcC1, &fcCR) == 1);
+
+    // (d) block wrappers: writeBlockCoeffs(is_inter=1) on TX_32X32 luma emits
+    // the tx-type (stream == the raw inter oracle above, NA all-invalid ->
+    // ctx 0/0); readBlockCoeffs(is_inter=1) round-trips; is_inter=0 differs.
+    entropy::DcSignLevelCoeffNa naW;
+    memset(&naW, 0xFF, sizeof(naW));
+    entropy::EcFrameContext fcBW{};
+    entropy::initDefaultEcFrameContext(&fcBW, 100);
+    entropy::AomWriter bw{};
+    unsigned char bufb[16] = {0};
+    bw.ec.buf = bufb;
+    entropy::odEcEncReset(&bw.ec);
+    bw.allow_update_cdf = 1;
+    bw.pos = 0;
+    entropy::writeBlockCoeffs(&bw, &fcBW, &naW, qc, scan32, entropy::TX_32X32,
+                              entropy::BLOCK_32X32, eob, 0, 0, 1, entropy::DC_PRED,
+                              entropy::COMPONENT_LUMA, entropy::DCT_DCT, 100, 1);
+    entropy::odEcStopEncode(&bw);
+    REQUIRE(bw.pos == ow.pos);
+    for (std::uint32_t i = 0; i < bw.pos; ++i) CHECK((unsigned)bufb[i] == (unsigned)obuf[i]);
+
+    entropy::DcSignLevelCoeffNa naB0;
+    memset(&naB0, 0xFF, sizeof(naB0));
+    entropy::EcFrameContext fcB0{};
+    entropy::initDefaultEcFrameContext(&fcB0, 100);
+    entropy::AomWriter b0{};
+    unsigned char bufb0[16] = {0};
+    b0.ec.buf = bufb0;
+    entropy::odEcEncReset(&b0.ec);
+    b0.allow_update_cdf = 1;
+    b0.pos = 0;
+    entropy::writeBlockCoeffs(&b0, &fcB0, &naB0, qc, scan32, entropy::TX_32X32,
+                              entropy::BLOCK_32X32, eob, 0, 0, 1, entropy::DC_PRED,
+                              entropy::COMPONENT_LUMA, entropy::DCT_DCT, 100, 0);
+    entropy::odEcStopEncode(&b0);
+    bool blockStreamDiffers = (b0.pos != bw.pos);
+    if (!blockStreamDiffers) blockStreamDiffers = memcmp(bufb0, bufb, bw.pos) != 0;
+    CHECK(blockStreamDiffers);
+
+    entropy::DcSignLevelCoeffNa naR;
+    memset(&naR, 0xFF, sizeof(naR));
+    entropy::EcFrameContext fcBR{};
+    entropy::initDefaultEcFrameContext(&fcBR, 100);
+    entropy::AomReader br;
+    REQUIRE(entropy::odEcReaderInit(&br, bufb, bw.pos) == 0);
+    br.allow_update_cdf = 1;
+    std::int32_t rcb[1024] = {0};
+    entropy::TxType gotB = entropy::INVALID_TX_TYPE;
+    const int reobB = entropy::readBlockCoeffs(&br, &fcBR, &naR, rcb, scan32, entropy::TX_32X32,
+                                               entropy::BLOCK_32X32, 0, 0, 1, entropy::DC_PRED,
+                                               entropy::COMPONENT_LUMA, 100, &gotB, 1);
+    CHECK(reobB == eob);
+    CHECK(gotB == entropy::DCT_DCT);
+    for (int i = 0; i < 1024; ++i) CHECK(rcb[i] == qc[i]);
+    CHECK(entropy::ecFrameCdfsEqual(&fcBW, &fcBR) == 1);
+}
