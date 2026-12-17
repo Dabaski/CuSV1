@@ -7,29 +7,36 @@ encoder building blocks to CUDA 12.2, targeting NVIDIA Pascal (`sm_61`). Host
 reference code follows the project's pinned SVT-AV1 snapshot, and CUDA kernels
 are compiled at runtime with NVRTC.
 
-> **Progress: 75.6% portable-C coverage** (113,328 of 149,812 non-blank
-> reference lines; 71.9% of the original 157,718-line surface - the two
-> denominators differ by the four generated `*_rtcd.*` dispatch files the
-> Phase-2 ruler excludes per the tool's standing declaration), measured
-> 2026-12-09. This source-coverage metric is not a claim of overall
-> completion or production readiness. The decoder-verified artifacts and
-> current scope are summarized in [project status](docs/project_status.md).
+> **Reference-line coverage: 75.4%** (112,913 of 149,812 non-blank reference
+> lines; 71.6% of the original 157,718-line surface - the two denominators
+> differ by the four generated `*_rtcd.*` dispatch files the Phase-2 ruler
+> excludes per the tool's standing declaration), measured 2026-12-17 after
+> the A2 pass-3 reset. This is wall-inclusive line coverage at the ratified
+> non-portable-wall ceiling and is **not** a completion measure: the encoder
+> has no end-to-end encode path yet and is not production-ready. See
+> [project status](docs/project_status.md) and the
+> [production program](docs/production_program_2026-12-17.md).
 
 ## Current state
 
 The project includes transforms and quantization (including the highbd twin,
-highbd quantizer and lossless WHT), intra prediction, inter-prediction
-compound/scaled prediction and warped motion with RANSAC, frame composition
-with RD-lite mode decision (distortion + rate cost, the angle delta enumerated
-per block), entropy coding with the inter symbol and frame-header/tile writer
-surfaces, structural AV1 bitstream output with the packetizer helpers,
-picture-management layout/threading and encode-decoder surfaces, rate-control
-tables and drivers, temporal filtering, the palette/segmentation remainder,
-and a growing set of analysis, filtering, and utility modules. Nine committed
-grayscale and 4:2:0 color artifacts have decoder conformance results recorded
-in the [conformance matrix](docs/decode_conformance.md).
+highbd quantizer and lossless WHT), intra prediction, inter-prediction and
+motion-estimation primitives, frame composition with a project-defined RD-lite
+mode decision, entropy coding with inter-symbol and frame-header/tile writer
+surfaces, structural AV1 bitstream output with packetizer helpers,
+picture-management layout/threading surfaces, rate-control tables and drivers,
+temporal filtering, the palette/segmentation remainder, and analysis,
+filtering and utility modules. Nine committed grayscale and 4:2:0 color
+keyframe artifacts have decoder conformance results recorded in the
+[conformance matrix](docs/decode_conformance.md).
 
-CuSV1 is still an experimental project, not a production-ready encoder. The
+There is **no end-to-end encoder path yet**: the 2026-12-10..14 "M1" work
+stood up an encoder seam (`src/l19_encoder`) with three wall-backend adapters
+and unit tests, not yet wired through the coding-loop driver or emission. The
+2026-12-17 direction resets the goal to a full-parity, bit-exact,
+production-ready encoder, with FFmpeg integration after production readiness;
+the phase plan and truthful baseline are in the
+[production program](docs/production_program_2026-12-17.md). The
 [project status](docs/project_status.md) summarizes verified milestones and
 important boundaries. See [the layer stack](docs/layers.md) for implementation
 details.

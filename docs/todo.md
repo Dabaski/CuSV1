@@ -10,6 +10,17 @@ Purpose: the complete work inventory between the current verified state and
 PRODUCTION-READY - defined as the step before the "ffmpeg blueprint" phase
 (integrating the encoder behind a real consumption pipeline) can start.
 
+**CURRENT DIRECTION (2026-12-17):** the active goal is a full-parity,
+bit-exact, production-ready encoder (every mode, tool and setting); FFmpeg
+integration follows once production-ready. The 2026-12-10 "GOAL ACHIEVED
+under interpretation (a)" is WITHDRAWN as a completion claim - it described
+the coverage campaign at its ratified wall ceiling, not a working encoder.
+Reference-line coverage is 75.4% (112,913/149,812, wall-inclusive; A2
+pass-3 reset executed 2026-12-17); it is NOT a completion metric. The M1
+forced-decision-inter plan and the reset program are recorded in the
+USER DIRECTION (2026-12-17) entry at the end of this file and in
+docs/production_program_2026-12-17.md. Read those before planning.
+
 North stars (AGENTS.md):
 1. Bit-exact 1:1 with the PINNED vendored SVT-AV1 reference
    (third_party/SVT-AV1, upstream commit
@@ -5933,3 +5944,166 @@ project_status campaign sentence + milestone records refreshed. README
 untouched (numbers identical, same date). Baseline for any future act
 unchanged: copy the TOTAL from coverage.ps1 stdout; report BOTH
 denominators.
+
+------------------------------------------------------------
+USER DIRECTION (2026-12-17): full-parity bit-exact production-ready
+encoder is the active goal; FFmpeg after production-ready; A2 pass-3
+coverage reset + reporting corrected; M1 plan recorded; todo refreshed.
+------------------------------------------------------------
+
+(1) GOAL RESET - THE 2026-12-10 "GOAL ACHIEVED" IS WITHDRAWN AS A COMPLETION
+CLAIM. The user's goal (2026-12-10, restated 2026-12-17): a full-parity,
+bit-exact working encoder - every mode, tool and setting - that is
+production-ready; FFmpeg integration is the priority once production-ready,
+not before. The 2026-12-10 entry declared "GOAL STATUS - ACHIEVED under
+interpretation (a)" for the portable-C coverage campaign at its ratified
+wall ceiling. That statement described the coverage campaign only; it is NOT
+a statement that the encoder is complete or production-ready, and it is
+withdrawn as a completion claim. Measured truth at this entry: 9
+decoder-verified keyframe fixtures, ctest 20/20, GATE diff 0, and
+112,913/149,812 = 75.4% wall-inclusive reference-line coverage, while there
+is no end-to-end encoder path and none of the six Definition-of-Done
+checkpoints (section 8) is met. Quote 75.4% ONLY as reference-line coverage,
+never as completion progress.
+
+(2) RD DECISION - DELEGATED BY THE 2026-12-17 DIRECTION. "Full parity,
+bit-exact, every mode, tool and setting" requires SVT's actual full-RD
+decision loop in the emission path, replacing the project's current
+RD-lite/SAD policy (luma RD-lite per pipeline.h:150-177; chroma SAD only;
+fixed candidate set; CFL excluded; fixed uniform partition grid; RC chain
+parked). The user directed "do what you need to do" to reach full parity on
+2026-12-17; the campaign therefore adopts SVT's full-RD decision path as the
+RD-parity target. This is a product re-scope with known consequences:
+emission behavior changes, and the nine committed .obu artifacts and the
+goldens that depend on the decision path are re-baselined at the RD-parity
+phase (not before). No D2/RD wiring happens in this entry; the order is
+forced-decision inter frame (M1) -> searched ME -> RD decision parity, one
+artifact at a time, each decoder-gated (docs/production_program_2026-12-17.md).
+
+(3) M1 PLAN AND STATE - FIRST DURABLE RECORD. M1 = the forced-decision inter
+frame: decisions are forced (supplied, not searched); prove the non-key
+frame writer emits a decoder-accepted stream whose decoded content is 1:1
+against our own recon. The plan discussed in the 2026-12-10..13 sessions
+("five gated slices ... from reconstructed pixels to a decoder-accepted
+.obu") was never written into the repo; this is its first durable record.
+Slices as actually landed:
+  M1-a1 LANDED 0be4bd0: l19_encoder seam (src/l19_encoder, target #20) +
+    interPredictAdapter (forced-MV single-ref prediction via
+    encMakeInterPredictor). Proves the adapter is contract-assignable; the
+    test was MV=0 ref-copy luma at the frame origin (the origin placement
+    was wrong vs the driver and is corrected by M1-a3b).
+  M1-a2a LANDED 213a890: estimateTransformAdapter -> estimateTransformN2;
+    tested only zero-residual TX_64X64.
+  M1-a2b LANDED 92c20d6: quantizeInvQuantizeAdapter -> l3 buildQuantTables
+    + quantizeFp16x16; TX_16X16 only (other tx sizes are a follow-up),
+    single qindex, usingQmatrix=false, rdoq/shave off, me=nullptr, default
+    scan. Full svt_av1_build_quantizer/QuantTableBases = RD-parity
+    prerequisite (NAMED FOLLOW-UP (M1-a2b), section A0).
+  M1-a3 LANDED b702e2e: chroma ref-copy dispatch at forced MV=0 (same ref
+    plane, luma origin, no ROUND_UV, ss=1/1, plane 1/2).
+  M1-a3b LANDED d30b405: driver integration + predictor origin contract.
+    New tests/test_inter_coding_loop.cpp drives performInterCodingLoop with
+    the three real adapters (luma 16x16 block at (16,16) in a 64x64 frame,
+    MV=0, input == ref copy so residual 0): recon block == ref copy at the
+    block coordinates, frame origin/outside stay sentinel. RED: 1019
+    assertions failed (the buggy adapter wrote the prediction at the recon
+    origin, so the driver read 0xAB at the block and ran a nonzero residual;
+    first CHECK_EQ( 165, 161 ), origin CHECK_EQ( 161, 171 )). GREEN:
+    dst_y = recon_y + blk_org_x + blk_org_y*recon_y_stride; a1 updated to
+    the frame-base contract; a3 luma recon buffer enlarged to a 64x64 frame
+    (chroma asserts/placement untouched); l19 5/5 cases, 8901 assertions;
+    full ctest 20/20 @ 380.36 s; GATE diff 0 (885,347 B). Deferrals named:
+    zero-residual only (non-identity transform/quantize oracle later),
+    chroma origin, 16-bit, 64x64/SB-64 constants, MV=0 single ref.
+WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
+adapters before a3b were inside src/l19_encoder and its tests; after a3b
+the adapters are still referenced only inside src/l19_encoder and its tests
+(the driver test binds them) - zero production callers; l19 has no top-level
+entry that builds carriers, sets bypass_encdec=0, or assembles a frame.
+performInterCodingLoop / performIntraCodingLoop / encodeB / encodeLoop are
+called only from src/l6_pipeline/tests/test_coding_loop_driver.cpp with
+recording stubs; encodeB early-returns when bypass_encdec (documented as
+structurally 1 in production). Of the nine coding-loop wall callables only
+EstimateTransform, QuantizeInvQuantize and InterPrediction are bound by l19;
+PredictIntraBlock, TuneLambda, SsimRdmult, CflPred, TxSizeBits and
+UpdateStats are unbound. l6 emit loops write keyframe tile payloads only
+(pipeline.h:230-231); l8 assembles keyframe structural TUs only
+(still_picture=1, hardcoded KEY_FRAME/base_q_idx 0|100, one tile, square
+power-of-two dims); l7 inter symbols and non-key header branches exist but
+are only called by l7 tests. No C ABI, CLI, y4m or IVF exists; no frame has
+been emitted through l19.
+REVISED SLICE ORDER (the plan as described had a3 = drive
+perform_inter_coding_loop with real geometry + non-identity oracle; the
+landed a3 is narrower): M1-a3b driver integration + predictor origin
+contract (LANDED d30b405); M1-a3c fractional-MV
+non-identity prediction oracle, chroma ref-plane/subsampling contract
+(InterPredictionArgs needs U/V ref planes, dims, mb-edges, superblock size),
+TX_8X8+ quantize coverage; M1-a4 inter emission walk + non-key header + TU
+assembly + 2-frame decode gate; M1-a5 close (committed .obu artifact +
+conformance row). Design note: docs/m1_a4_design_2026-12-17.md.
+
+(4) COVERAGE REPORTING CORRECTED - A2 PASS-3 RESET + WALL-INCLUSIVE CAVEAT.
+The 75.6% headline was not wrong arithmetic, but it was mis-framed and A2
+was inflated. A2 pass-3 reset (adopted rulings 5a/5b/5d; full span
+arithmetic in docs/coverage_rebaseline_2026-12-17.md):
+  rulings: 5d slice-cited ranges; 5b cross-layer allowed + registered
+  (scale_chroma_bsize 53 -> l17; availability 138 -> l6); 5a plumbing/data
+  INCLUDED by the dispatch-chain equivalence (the file's own functional-
+  coverage definition, coverage_areas.txt:29-32); 5c resolved by the wall
+  ratification.
+  A2 = 2,783 / 3,478 = 0.80017 (was 0.9195 / 3,198). Covered = ported
+  algorithmic 1,375 (enc 386 + lbd-era 26 bodies 439 + hbd 305 + S7 54 +
+  cross-layer 191) + plumbing/data 1,408. Residual 695 = walls 430 +
+  open_loop_mb park 19 + headers 246 (unclassified, 0 covered). Alternative
+  exclude-5a: 1,375/3,478 = 0.39534. PASS-2 CORRECTION: the 531 lbd-era
+  figure was an overlapping start-to-next-def sum (439 disjoint bodies + 70
+  interleaved non-body + 22 double-counted boundaries); the 26 bodies are
+  439 disjoint nb.
+  MEASURED AFTER (coverage.ps1 stdout, 2026-12-17): TOTAL 112,913 / 149,812
+  = 75.4% (was 75.6%; -415 = A2 only); pre-ruler 112,913 / 157,718 = 71.6%;
+  WIRED SHARE 44.9% (50,735 / 112,913); INDEPENDENCE 19/114; gap 36,899;
+  areas file 97,849 B sha256:44E1E5CD9010CCD9.
+  WHOLE-GAP CLASSIFICATION: 18,658 (50.6%) has an itemized wall/park story
+  (A1 1,185; A2 695; A6 6,462; A8 1,215; A9 9; A10 5,597; A11 2,524;
+  A13 971); 18,241 (49.4%) is ASSERTED not itemized (A3 5,515; A4 11,442;
+  A5 644; A7 441; A12 199). 75.4% is WALL-INCLUSIVE reference-line coverage
+  at the ratified ceiling; coverage.ps1 has no wall-excluded denominator or
+  walls field, so "all portable C ported 1:1 / parity achieved" is NOT
+  independently reproducible. Do not present 75.4% as completion. If a
+  parity figure is wanted: add a walls ledger + a second (wall-excluded)
+  metric line with explicit unclassified gap; itemize the 18,241; tighten
+  the A10/A8/A11/A9/A14/A13 prose per the report's section 9. Stale prose
+  found and recorded (not all fixed here): A10 components sum 5,804 vs gap
+  5,597; A11 lists the stale "fft pair HOLD (278)"; A1 says q_matrices 0%
+  while it is at 95.6%; A9 prints 100% at gap 9; A14 prints 100% though its
+  IP1 paragraph says SAD wrappers remain parked.
+
+(5) TODO LIST / DOC REFRESH (this entry's edits):
+  - docs/todo.md: this entry + the top direction banner; A0 entries for M1
+    and coverage updated.
+  - README.md + docs/project_status.md: 20/20 tests (was 19/19) at 399.2 s
+    measured 2026-12-17; coverage 75.4% re-measured; coverage-is-not-
+    completion caveat; M1 status; full-parity goal reset.
+  - AGENTS.md: completion-metric headline + per-area table brought to the
+    2026-12-17 measured state (was 2026-11-14 / 60.1%); last-measured-state
+    block refreshed; historical campaign text kept as history.
+  - Stale claims corrected/qualified where load-bearing: luma decision is
+    RD-lite + chroma SAD (pipeline.h:150-177), not "D2 SAD" only; angle-delta
+    and tx-type are landed in the emission (RE6/RE7), not fixed at 0/DCT_DCT;
+    !KEY header branches are PORTED in header_symbols.cpp, the gap is l8
+    wiring; FS5d OPEN; default scan + TX_16X16-only are M1-a2b scope limits.
+  - New: docs/production_program_2026-12-17.md (full-parity program phases,
+    slice queue, gates) and docs/m1_a4_design_2026-12-17.md (a4 design).
+
+(6) VERIFICATION STATE AT ENTRY (measured 2026-12-17): at b702e2e (entry
+start) build exit 0, ctest 20/20 @ 399.2 s, GATE 885,347 B / 427 lines /
+diff 0, coverage 75.4% / 112,913. After M1-a3b (d30b405): build OK, ctest
+20/20 @ 380.36 s (l19_encoder 5/5 cases, 8901 assertions), GATE diff 0
+(885,347 B / 427 lines); coverage unchanged (areas/source math independent
+of the new test code). 9 .obu artifacts content-1:1 (recorded; fixtures
+unchanged). master ahead 11 of origin at entry; the docs/coverage
+rebaseline + a3b commits land with this entry.
+  NEXT ACT: M1-a3c (fractional-MV oracle, chroma contract, tx coverage)
+then a4; then searched ME -> RD
+decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
+production and FFmpeg gates.

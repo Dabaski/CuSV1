@@ -338,7 +338,58 @@ Three other instruments, none of which gate a commit:
   identical, which is why a self-test is the only thing that distinguishes
   them.
 
-### Last measured state (2026-11-14, the 60.1% campaign close)
+### Last measured state (2026-12-17, the full-parity program start)
+
+Quote these numbers only with their date; they are re-measured, not permanent.
+The active goal is a full-parity, bit-exact, production-ready encoder
+(docs/todo.md USER DIRECTION (2026-12-17); docs/production_program_2026-12-17.md).
+The 2026-12-10 "goal ACHIEVED under interpretation (a)" is withdrawn as a
+completion claim: it described the coverage campaign at its ratified wall
+ceiling, not a working encoder.
+
+- **Reference-line coverage: 75.4% = 112,913 / 149,812** (pre-ruler
+  112,913 / 157,718 = 71.6%), re-measured 2026-12-17 after the A2 pass-3
+  reset (A2 0.9195 -> 0.80017; covered 3,198 -> 2,783; total -415; areas
+  file 97,849 B sha256:44E1E5CD9010CCD9). **WALL-INCLUSIVE reference-line
+  coverage at the ratified non-portable-wall ceiling; NOT a completion
+  measure.** Gap 36,899: 18,658 (50.6%) itemized wall/park story, 18,241
+  (49.4%) asserted not itemized; no wall-excluded denominator exists in
+  coverage.ps1, so "all portable C ported 1:1" is not independently
+  reproducible. See docs/coverage_rebaseline_2026-12-17.md.
+- **WIRED SHARE 44.9%** (50,735 / 112,913); **INDEPENDENCE 19 of 114** test
+  files with a golden/committed oracle (mutation-audited 114/114; 52.5%
+  estimated line-share independence as of the 2026-11-15 remediation).
+- **ctest: 20/20 passed, 0 failed, 399.2 s** (measured 2026-12-17 on HEAD
+  b702e2e; l4_intra 282.2 s, pipeline 73.3 s, l5_motion 22.7 s, l3_transforms
+  15.1 s, rest <= 1.2 s). 20 targets since the M1 seam added l19_encoder
+  (#20); docs quoting 19/19 are pre-M1 and stale.
+- **GATE: 427/427 lines, diff 0**, expected_primitives.txt 885,347 B (SHA256
+  E5209EA4...), re-measured 2026-12-17; unchanged by the M1 seam and the
+  coverage reset (neither touches golden_gen or the artifact set).
+- **Committed artifacts: 9 .obu files, content-1:1** on every plane (5
+  grayscale geometries + 4 color 4:2:0); all single-frame q100 keyframes,
+  one tile; no lossless or multi-frame artifact yet.
+- **Encoder state:** no end-to-end encode path. The M1 seam
+  (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
+  interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
+  quantizeInvQuantizeAdapter (TX_16X16 only), b702e2e a3 chroma ref-copy at
+  MV=0, d30b405 a3b driver integration + predictor origin contract
+  (performInterCodingLoop with the three real adapters; luma 16x16 at
+  (16,16), MV=0, zero residual, recon == ref copy at the block; l19 5/5,
+  8901 assertions; ctest 20/20 @ 380.36 s; GATE diff 0) - referenced only
+  from src/l19_encoder and its tests. The coding-loop
+  drivers are called only from l6 tests with recording stubs; l6/l8 emit
+  keyframe tile payloads/structural TUs only; l7 inter symbols and non-key
+  header branches are ported but only called from l7 tests. No C ABI, CLI,
+  y4m or IVF exists. Next slices: a3c fractional-MV / chroma contract / tx coverage; a4 emission +
+  non-key header + TU assembly + 2-frame decode; a5 close.
+- **Direction:** full-parity, bit-exact, production-ready encoder first;
+  FFmpeg integration follows production readiness (six-checkpoint DoD in
+  docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
+  of the project RD-lite/SAD policy) is adopted as the RD-parity target and
+  will re-baseline the goldens and nine artifacts at that phase.
+
+### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 
 Quote these numbers only with their date; they are re-measured, not permanent.
 
@@ -1258,12 +1309,33 @@ are partly right and I re-measured rather than restated them:
 
 ## Completion metric (the portable-C coverage number)
 
-North star #1 above is "bit-exact 1:1 with the pinned reference". That is a
+Noth star #1 above is "bit-exact 1:1 with the pinned reference". That is a
 QUALITY bar, not a PROGRESS bar - it says whether what we ported is correct,
-and says nothing about how much is ported. This section defines the progress
-bar, and it is the number to quote when asked "how far along is the port?".
+and says nothing about how much is ported. This section defines the
+portable-C reference-line coverage metric.
 
-**THE NUMBER, as measured 2026-11-14 (the 60.1% campaign close): 60.1%**
+**With the 2026-12-17 direction this is NOT the encoder progress bar.** It
+measures ported reference lines, not working functionality: the port is at
+75.4% reference-line coverage and still has no end-to-end encode path. Do not
+quote it as completion. The program progress bar is the phase/slice gates in
+`docs/production_program_2026-12-17.md` plus the decoder-verified conformance
+matrix.
+
+**THE NUMBER, as measured 2026-12-17 (after the A2 pass-3 reset): 75.4% =
+112,913 / 149,812** non-blank reference lines (pre-ruler equivalent
+112,913 / 157,718 = 71.6%). WIRED SHARE 44.9% (50,735 / 112,913);
+INDEPENDENCE 19 of 114. The A2 reset changed A2 0.9195 -> 0.80017 (3,198 ->
+2,783 covered) and the TOTAL 113,328 -> 112,913 (-415, A2 only); see
+`docs/coverage_rebaseline_2026-12-17.md`. **This is WALL-INCLUSIVE
+reference-line coverage at the ratified non-portable-wall ceiling, NOT a
+completion measure.** The gap is 36,899 uncovered lines: 18,658 (50.6%) have
+an itemized wall/park story and 18,241 (49.4%) are asserted but not itemized
+(A3 5,515; A4 11,442; A5 644; A7 441; A12 199). `coverage.ps1` has no
+wall-excluded denominator or walls field, so "all portable C ported 1:1 /
+parity achieved" is not independently reproducible. Do not report the
+percentage without WIRED SHARE, INDEPENDENCE, and this caveat.
+
+**History: the 2026-11-14 campaign close measured 60.1%**
 (94,730 of 157,718 non-blank lines - the covered count moved +5,300 from
 89,430 at the 2026-11-14 56.7% close. The campaign: A3F +1,425 in A3
 (the motion_estimation.c open-loop/HME/prehme/integer-search drivers),
@@ -1420,13 +1492,14 @@ files) = 254 files, 157,718 non-blank lines. Deliberately EXCLUDED:
   glue, not portable algorithm).
 - `third_party/` in its entirety.
 
-**Denominator note (audit, 2026-11-12):** the four rtcd files REMAIN in
-the 157,718 denominator at 0 covered points - "excluded" in the list above
-means excluded from the numerator's portable-algorithm surface, not from
-the denominator. The printed percentage is therefore conservative: the
-same covered total over the 149,812 non-rtcd area lines would read 31.9%.
-The canonical figure is always covered/157,718 (which is also why +1.0
-point = 1,577, not 1,498).
+**Denominator ruler (updated 2026-12-17; history kept):** the
+2026-11-12 audit noted that the four rtcd files remained in the 157,718
+denominator at 0 covered points (the 60.1% era). The Phase-2 ruler
+(`9127cbf`, 2026-12-09) changed the tool's denominator to 149,812 by
+excluding the four rtcd files (7,906 nb); the printed percentage is
+covered/149,812 and the pre-ruler equivalent is covered/157,718. ALWAYS
+report both: 75.4% post-ruler and 71.6% pre-ruler at this entry. +1.0 point
+= 1,498 post-ruler reference lines (1,577 pre-ruler).
 
 **Metric: NON-BLANK lines.** `Measure-Object -Line` and
 `[IO.File]::ReadAllLines | Where Trim` both report non-blank; the trap is that
@@ -1445,28 +1518,38 @@ claimed by two areas is reported as a classification bug and a reference file
 claimed by none is reported as UNASSIGNED - counted in the denominator, so a
 newly added reference file lowers the percentage loudly rather than silently.
 
-| id | area | files | non-blank | cov% | covered |
-|---|---|---|---|---|---|
-| A1 | Transform/TX | 9 | 27,008 | 45% | 12,151 |
-| A2 | Intra prediction | 4 | 3,478 | 92% | 3,198 |
-| A3 | Inter prediction + motion estimation | 44 | 17,738 | 66% | 11,628 |
-| A4 | Mode decision + RDO + pc_tree | 18 | 31,088 | 63% | 19,503 |
-| A5 | Entropy coding (CABAC/OD) | 11 | 8,460 | 92% | 7,816 |
-| A6 | Coding loop + PCS + block structures | 22 | 13,928 | 53% | 7,449 |
-| A7 | Bitstream + OBU + headers | 5 | 1,436 | 69% | 995 |
-| A8 | Post-filters (deblock/CDEF/restoration/grain) | 27 | 10,600 | 80% | 8,444 |
-| A9 | Rate control | 17 | 5,951 | 99% | 5,886 |
-| A10 | Picture management + threading | 30 | 9,662 | 42% | 4,065 |
-| A11 | Content analysis + temporal filtering | 16 | 12,028 | 73% | 8,750 |
-| A12 | Palette + segmentation + misc | 8 | 1,612 | 88% | 1,413 |
-| A13 | Utility + platform + core headers | 24 | 5,357 | 37% | 1,966 |
-| A14 | C_DEFAULT portable reference kernels | 15 | 1,466 | 100% | 1,466 |
-| - | excluded: `*_rtcd.*` dispatch | 4 | 7,906 | - | 0 |
-| | **TOTAL** | **254** | **157,718** | | **94,730** |
+Measured 2026-12-17 (post-A2 pass-3 reset; areas file 97,849 B sha256
+44E1E5CD9010CCD9; copy from coverage.ps1 stdout, never hand-sum):
 
-**+1.0 point = 1,577 non-blank reference lines.** So progress is legible
-arithmetically: a slice worth +1 point is worth about 1,600 lines of ported
-reference surface.
+| id | area | files | non-blank | cov% | covered | gap |
+|---|---|---|---|---|---|---|
+| A1 | Transform/TX | 9 | 27,008 | 96% | 25,823 | 1,185 |
+| A2 | Intra prediction | 4 | 3,478 | 80% | 2,783 | 695 |
+| A3 | Inter prediction + motion estimation | 44 | 17,738 | 69% | 12,223 | 5,515 |
+| A4 | Mode decision + RDO + pc_tree | 18 | 31,088 | 63% | 19,646 | 11,442 |
+| A5 | Entropy coding (CABAC/OD) | 11 | 8,460 | 92% | 7,816 | 644 |
+| A6 | Coding loop + PCS + block structures | 22 | 13,928 | 54% | 7,466 | 6,462 |
+| A7 | Bitstream + OBU + headers | 5 | 1,436 | 69% | 995 | 441 |
+| A8 | Post-filters (deblock/CDEF/restoration/grain) | 27 | 10,600 | 89% | 9,385 | 1,215 |
+| A9 | Rate control | 17 | 5,951 | 100% | 5,942 | 9 |
+| A10 | Picture management + threading | 30 | 9,662 | 42% | 4,065 | 5,597 |
+| A11 | Content analysis + temporal filtering | 16 | 12,028 | 79% | 9,504 | 2,524 |
+| A12 | Palette + segmentation + misc | 8 | 1,612 | 88% | 1,413 | 199 |
+| A13 | Utility + platform + core headers | 24 | 5,357 | 82% | 4,386 | 971 |
+| A14 | C_DEFAULT portable reference kernels | 15 | 1,466 | 100% | 1,466 | 0 |
+| - | excluded: `*_rtcd.*` dispatch | 4 | 7,906 | - | 0 | - |
+| | **TOTAL** | **254** | **149,812** | | **112,913** | **36,899** |
+
+Notes on the printed rows: A9 prints 100% at 5,942/5,951 (99.849%, gap 9);
+A14 is genuinely 1,466/1,466; the other cov% values are the tool's printed
+rounding. The gap column is measured (lines - round(lines*fraction)); it is
+shown so the wall-inclusive ceiling is legible. Gap classification (2026-12-17):
+itemized 18,658 (A1, A2, A6, A8, A9, A10, A11, A13); asserted not itemized
+18,241 (A3, A4, A5, A7, A12). See `docs/coverage_rebaseline_2026-12-17.md`.
+
+**+1.0 point = 1,498 non-blank reference lines** (post-ruler; 1,577
+pre-ruler). So coverage movement is legible arithmetically - but it is not
+the encoder progress bar.
 
 **THE NUMBER IS THREE NUMBERS, and the second and third are not optional.**
 A bare LOC percentage can be moved by transcribing a data table and cannot be
@@ -1497,10 +1580,13 @@ rule above is now mandatory. The measured state at the remediation close:
 114 mutation-audited, 52.5% estimated line-share independence. Do not quote the coverage number without the other
 two.
 
-**Coverage is not quality.** A5 at 55% and A1 at 33% are the two softest
-fractions in the table and are the first thing to attack in review. Neither is
-a claim that the ported half is bit-exact - that is north star #1 and it is
-settled per-slice by the GATE and by the real decoders, not by this table.
+**Coverage is not quality, and it is not completion.** The table is a
+reference-line ledger, not a working-encoder measure; the coverage
+campaign's "goal achieved under interpretation (a)" (2026-12-10) is
+withdrawn as a completion claim by the 2026-12-17 direction. A high fraction
+is not a claim that the area is wired, bit-exact, or exercised by the
+emission; the decoder-verified conformance matrix and the phase/slice gates
+in `docs/production_program_2026-12-17.md` are the progress measures.
 
 **CITATION RULE EXTENSION.** The fractions above are judgement and must be
 grep-verified against the tree before being quoted, exactly as existence and
@@ -1508,3 +1594,49 @@ negative-existence claims already are. Re-run `tools/coverage.ps1` after any
 edit to `tools/coverage_areas.txt`; the table above and the number in this
 paragraph must agree with that run or this section is stale.
 
+
+## Persistent memory checkpoints (external memory CLI)
+
+The active context window is finite and compaction summaries lose precision.
+A persistent memory database lives outside the harness at
+`D:\qwen4\memory` and is used through the shell tool. dsh's own compaction
+stays the in-session safety net; this store is for what must survive
+sessions, compactions and restarts. Invoke it as:
+
+```
+D:\qwen4\memory\memory.cmd <command> [args]
+```
+
+**RECALL at session start.** In a new session, or immediately after a
+compaction notice, run
+`D:\qwen4\memory\memory.cmd recall --project av1-cuda --budget 8000`
+before planning. Pinned memories and the latest checkpoint come first. Do
+not re-derive facts the store already holds; `search "<keywords>"
+--project av1-cuda` retrieves them on demand.
+
+**SAVE at every gate close, not per message.** When a slice goes GREEN and
+is committed, when the goal state changes, when an experiment FAILS, or
+when a bug and its fix are understood, record one distilled memory:
+
+```
+D:\qwen4\memory\memory.cmd save --category project --project av1-cuda --title "<stable title>" --body "<facts>" --source "<commit hash | test name | file:line | session id>" --tags <tags> --importance <1-5>
+```
+
+- Re-saving an updated title replaces the old version (the old row is kept
+  for provenance and hidden from search; `get` reports the chain). Do not
+  re-save an unchanged fact.
+- Record failures with the same discipline as successes: what was tried,
+  what broke, what ruled it out. A failed approach that is not recorded
+  will be retried.
+- **Provenance is mandatory.** `--source` must point at something
+  checkable. A hypothesis, estimate or unverified reading gets
+  `--confidence 0.5`; never silently promote it to an established fact.
+- Save distilled knowledge, not transcripts. Numbers, decisions, file/symbol
+  relationships, gotchas. The session log keeps the raw history.
+
+**BACKUP after imports or large saves:**
+`D:\qwen4\memory\memory.cmd backup` (keeps the 20 most recent snapshots).
+
+Token budgets in `search`/`recall` are enforced with the real served-model
+tokenizer (calibrated; `count --stdin` is exact). A `~` before a token count
+means tokenizer-calibrated estimate, not a measured request size.

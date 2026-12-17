@@ -9,56 +9,81 @@ implementations are ported from the pinned SVT-AV1 snapshot in
 `fd116158a00986d923db8a1fdddd0dbd5fd0e240`, 2026-08-15); CUDA kernels are
 JIT-compiled with NVRTC.
 
-**Portable-C coverage: 75.6%**, re-measured 2026-12-09 by
-`powershell -File tools\coverage.ps1` (113,328 of 149,812 non-blank
-reference lines). Both-denominator disclosure per the Phase-2 ruler rule:
-against the original 157,718-line reference surface the same covered total
-reads 71.9%; the denominators differ by the four generated `*_rtcd.*`
-dispatch files (7,906 lines) the tool always declared excluded - the
-2026-12-09 ruler aligned its arithmetic with that declaration (a ruler
-change, not new coverage). This is a source-coverage progress measure, not
-an overall completion or production-readiness claim. The denominator,
-exclusions, per-area judgements, and paired conformance measure are
-documented by the coverage instrument and `AGENTS.md`. The number is
-reported with two second numbers: **WIRED SHARE 45.1%** (51,150 covered
-lines sit in areas wired into the emission) and **INDEPENDENCE 19 of 114
-test files** with a golden/committed oracle (mutation-audited 114/114;
-estimated line-share independence 52.5% as of the 2026-11-15 remediation).
-The coverage campaign (waves W19-W28 toward the classified-surface
-ceiling) completed Phase 1 on 2026-12-09; wave W29/A2 landed all seven
-slices (its reference region fully ported). On 2026-12-10 the user ratified
-the struct-free walls as non-portable and the bounded A2 re-audit confirmed
-A2 portable parity - under that ratified definition the campaign's parity
-goal stands achieved, with one bounded ledger-reset act (the A2 pass-3
-charge) deferred pending three bookkeeping rulings. It is planned
-in
-[campaign decomposition](campaign_100_decomposition.md), registered in
-[todo](todo.md), and handed off in
-[campaign handoff](campaign_handoff_2026-12-09.md). The 2026-11-15
-external review and the remediation are recorded in
+**Active goal (direction of 2026-12-17):** a full-parity, bit-exact,
+production-ready encoder (every mode, tool and setting); FFmpeg integration
+after production readiness. The plan and truthful baseline are in the
+[production program](production_program_2026-12-17.md). The earlier 2026-12-10
+"goal achieved under interpretation (a)" statement described the coverage
+campaign at its ratified wall ceiling; it is withdrawn as a completion claim.
+
+**Reference-line coverage: 75.4%**, re-measured 2026-12-17 by
+`powershell -NoProfile -ExecutionPolicy Bypass -File tools\coverage.ps1`
+(112,913 of 149,812 non-blank reference lines; pre-ruler equivalent
+112,913/157,718 = 71.6%). This followed the A2 pass-3 reset (A2 0.9195 ->
+0.80017; covered 3,198 -> 2,783; total -415);
+see [coverage rebaseline](coverage_rebaseline_2026-12-17.md). The number is
+WALL-INCLUSIVE reference-line coverage at the ratified non-portable-wall
+ceiling: 36,899 lines remain uncovered, 18,658 (50.6%) with an itemized
+wall/park story and 18,241 (49.4%) asserted but not itemized. It is **not** a
+completion or production-readiness measure, and the "all portable C ported
+1:1" parity claim is not independently reproducible (no wall-excluded
+denominator exists in the tool). It is reported with **WIRED SHARE 44.9%**
+(50,735 / 112,913 covered lines in areas wired into the emission) and
+**INDEPENDENCE 19 of 114 test files** with a golden/committed oracle
+(mutation-audited 114/114; estimated line-share independence 52.5% as of the
+2026-11-15 remediation).
+
+The 2026-11-15 external review and the remediation are recorded in
 [external review](external_review_2026-11-15.md) and
-[remediation](remediation_2026-11-15.md).
+[remediation](remediation_2026-11-15.md); the historical coverage campaign is
+recorded in [campaign decomposition](campaign_100_decomposition.md),
+[todo](todo.md), and [campaign handoff](campaign_handoff_2026-12-09.md).
 
 ## Verified milestones
 
-- The project has 19 CTest targets. The full Release suite last measured
-  19/19 passing on 2026-12-10 (383.05 s, re-verified at the current tree
-  per the user-direction record; the last code commit d419801 recorded
-  385.26 s and the post-Phase-1 sync on f0fd303 recorded 397.83 s).
-- The golden primitive gate last measured 427/427 lines with a zero diff on
-  2026-12-10 (885,347 B; the RE7 tx-type regen, re-verified at the current
-  tree; unchanged by the conformance-free coverage waves - no artifact or
-  gate-input churn across them).
+- The project has 20 CTest targets. The full Release suite last measured
+  **20/20 passing on 2026-12-17** (399.2 s; l4_intra 282.2 s, pipeline 73.3 s,
+  l5_motion 22.7 s, l3_transforms 15.1 s; the rest <= 1.2 s). The 20th target,
+  `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
+  19/19 are pre-M1 and stale.
+- The golden primitive gate last measured **427/427 lines with a zero diff on
+  2026-12-17** (885,347 B, SHA256 E5209EA4...; unchanged by the M1 seam work
+  and the coverage reset - neither is a gate input).
 - Nine committed structural AV1 artifacts cover five grayscale geometries and
   four 4:2:0 color geometries. Their decoder acceptance and reconstruction
   comparisons are recorded per artifact and plane in
-  [decoder conformance](decode_conformance.md).
+  [decoder conformance](decode_conformance.md). All nine are single-frame
+  q100 keyframes, one tile; lossless and multi-frame artifacts do not exist.
 - The host and GPU frame paths are verified against each other at the five
   square geometries for the configurations recorded in the layer and
   conformance docs.
+- **M1 encoder seam (2026-12-10..14, four commits):** `src/l19_encoder`
+  (target #20) holds `interPredictAdapter` (0be4bd0, forced-MV single-ref
+  prediction via `encMakeInterPredictor`), `estimateTransformAdapter`
+  (213a890, zero-residual TX_64X64 tested), `quantizeInvQuantizeAdapter`
+  (92c20d6, l3 quantizer, TX_16X16 only, single qindex, no QM/rdoq/shave) and
+  the a3 chroma ref-copy dispatch at MV=0 (b702e2e, same ref plane, luma
+  origin, no ROUND_UV). These adapters are referenced only from
+  `src/l19_encoder` and its tests: no production encode path calls them yet.
+- **M1-a3b (d30b405, 2026-12-17):** the predictor origin contract is fixed
+  and a driver-level test now drives `performInterCodingLoop` through the
+  three real adapters: a luma 16x16 block at (16,16) in a 64x64 frame at
+  MV=0 lands at its block coordinates (ref-copy) while the frame origin and
+  outside cells stay sentinel; RED was 1019 failing assertions (the adapter
+  wrote the prediction at the recon origin); l19_encoder 5/5 cases / 8901
+  assertions; full ctest 20/20 @ 380.36 s; GATE diff 0. Deferrals named:
+  zero-residual only, chroma origin, 16-bit, 64x64/SB-64 constants, MV=0
+  single reference.
+- The M1 forced-decision inter frame is the first artifact of the production
+  program: driver integration + origin contract (a3b LANDED), fractional-MV
+  oracle / chroma-contract / tx coverage (a3c), inter emission + non-key
+  header + TU assembly + 2-frame decode gate (a4), close (a5). See
+  [todo](todo.md) USER DIRECTION (2026-12-17) and
+  [M1 a4 design](m1_a4_design_2026-12-17.md).
 
-These fixtures establish the behavior they exercise. They do not establish
-full SVT-AV1 encoder behavior or conformance for every possible input.
+These fixtures and milestones establish the behavior they exercise. They do
+not establish full SVT-AV1 encoder behavior, production readiness, or
+conformance for every possible input.
 
 ## Implemented areas
 
@@ -67,14 +92,16 @@ runtime, transforms and quantization, intra prediction, motion primitives,
 adaptive-MV-prediction candidates, the motion-search surface including the
 OBMC / full-pixel / intrabc-hash drivers and the mi-grid utilities, the
 warped-motion/RANSAC surfaces, inter-prediction compound/dist-weighted/
-scaled prediction, frame composition, entropy coding, structural bitstream
-assembly, content analysis, post-filter kernels, resize and convolution
-kernels, palette and segmentation utilities, general utilities, rate-control
-tables and arithmetic, the coding-loop helpers, the inter symbol and
-frame-header writer surfaces, the packetizer helpers, the picture-management
+scaled prediction, frame composition (project RD-lite mode decision; chroma
+SAD), entropy coding, structural bitstream assembly (keyframe structural TUs
+only), content analysis, post-filter kernels, resize and convolution kernels,
+palette and segmentation utilities, general utilities, rate-control tables
+and arithmetic, the coding-loop helpers, the inter symbol and frame-header
+writer surfaces, the packetizer helpers, the picture-management
 layout/thread/resource-coordination primitives, the temporal-filtering
-drivers, and the mode-config, mode-decision and rd_cost tx-size surfaces of
-the RDO layer.
+drivers, the mode-config, mode-decision and rd_cost tx-size surfaces of the
+RDO layer, and the `l19_encoder` wiring seam (three wall-backend adapters;
+not yet wired to an encode path).
 
 The detailed layer-by-layer inventory and boundaries are in
 [the layer stack](layers.md). Emission order is in [emission walks](emission.md),
@@ -83,16 +110,29 @@ in [color and chroma](color.md).
 
 ## Important scope boundaries
 
-- CuSV1 is not a production-ready encoder. Full inter prediction and motion
-  compensation, broader partition decisions, rate control integration,
-  multi-frame sequencing, and a stable public encoder API remain incomplete.
-- Many analysis, filtering, and utility ports are host-only and are not yet
-  connected to frame encoding. In-loop filter enable bits remain disabled.
-- The frame mode-decision policy is project-defined; the port does not claim
-  end-to-end equivalence with SVT-AV1's encoder decisions.
+- CuSV1 is not a production-ready encoder. There is **no end-to-end encoder
+  path**: no top-level driver takes frames and emits a stream; l6 emit loops
+  write keyframe tile payloads only; l8 assembles keyframe structural TUs
+  only (fixed `still_picture=1`, square power-of-two dims <= 64, hardcoded
+  base_q_idx 0/100, one tile); l7 inter symbols and non-key header branches
+  exist but are only called from tests. No CLI, y4m reader, IVF writer or C
+  ABI exists.
+- Inter/motion compensation is not wired end-to-end, the partition tree is a
+  fixed uniform grid, rate control is not integrated into decisions, in-loop
+  filters are landed host-side but not applied (enable bits off), and
+  multi-frame/reference management is absent.
+- The mode-decision policy is project-defined (luma RD-lite; chroma SAD;
+  CFL excluded), not SVT's full RD. The 2026-12-17 direction adopts SVT's
+  full-RD decision loop as the RD-parity target and accepts the golden/
+  artifact re-baseline at that phase; it is not wired yet.
+- Full-parity (every mode, tool and setting, bit-exact) is not achieved.
+  Per-area coverage ceilings and the not-yet-itemized gap are recorded in
+  [coverage rebaseline](coverage_rebaseline_2026-12-17.md).
 - The current GPU frame path makes decisions and gathers edges on the host and
-  performs per-block GPU work synchronously. See [development and tools](development.md)
-  for benchmark details.
-
-The [FFmpeg integration blueprint](ffmpeg_integration.md) describes a future
-integration target and assumes the encoder core is completed separately.
+  performs per-block GPU work synchronously; `l2_gpurt` still creates its own
+  `CUcontext` and synchronizes per launch, so FFmpeg context adoption does
+  not exist. See [development and tools](development.md) for benchmark
+  details.
+- The [FFmpeg integration blueprint](ffmpeg_integration.md) is a target for
+  after production readiness: the six-checkpoint Definition of Done in
+  [todo](todo.md) section 8 is not met (none of the six is satisfied).

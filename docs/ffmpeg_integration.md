@@ -1,5 +1,10 @@
 # Blueprint: Import CuSV1 as a native FFmpeg encoder
 
+> **Start gate:** this blueprint does not begin until the six-checkpoint
+> Definition-of-Done in `docs/todo.md` section 8 is satisfied. Inter, loop
+> filters and screen content MAY trail it as long as the stream surface stays
+> spec-valid for the shipped feature set (mono/color intra streams).
+
 ## Context & assumptions
 
 - **End goal:** a new AV1 encoder in FFmpeg (`-c:v av1_gpu`) that runs the CuSV1
@@ -13,23 +18,31 @@
   and is the bulk of the remaining work.
 - **Perf:** correctness-first. Throughput is tracked in a separate benchmark
   pass (AGENTS.md rule), never gating the RED/GREEN loop.
-- **Repo reality (re-measured 2026-09-27 at 4b624b9; this paragraph
+- **Repo reality (re-measured 2026-12-10 at the W29-close tree; this paragraph
   previously said "no bitstream, no quantizer, no chroma, no entropy
-  coder", which was all four false and is the CS6 currency fix):** the
-  port DOES have a quantizer (`transforms::quantizeFpN`/`quantizeBN` at all
+  coder", which was all four false and is the CS6 currency fix, refreshed
+  again here):** the port DOES have a quantizer (`transforms::quantizeFpN`/`quantizeBN` at all
   five sizes), DOES have chroma (a 4:2:0 chroma-emitting SB-tree walk,
   `encodeFrameChromaQ`, plus the uv_mode / uv angle-delta entropy
   surfaces), DOES have an entropy coder (the od_ec writer and reader, the
-  full intra token chain with neighbour-derived contexts), and DOES emit
+  full intra token chain with neighbour-derived contexts), DOES emit
   a bitstream (nine committed `.obu` artifacts; ALL NINE decode
   content-1:1 on every plane - the five grayscale plus the four
   color artifacts, the color chase closed at CS7 `5ce0224` and
   RT21 `927e697`; see `docs/decode_conformance.md` for
-  the authoritative matrix).
-  What is still missing is inter/motion compensation, the partition
-  tree beyond a fixed uniform grid, rate control, the in-loop filters,
-  and multi-frame sequencing. This document's C-ABI sketch remains a
-  target contract for a future library boundary, not a description of
+  the authoritative matrix), and DOES have landed host-side kernels for the
+  in-loop filters (DF/CDEF/restoration families in `src/l10_filters`) plus
+  rate-control tables/arithmetic, inter-symbol and frame-header writer
+  surfaces and packetizer helpers. Portable-C coverage stands at 75.6%
+  (113,328 of 149,812 non-blank reference lines, post-ruler; measured
+  2026-12-09 by `tools/coverage.ps1`, re-verified against the current tree
+  per `docs/project_status.md`) - but that metric counts PORTED LINES:
+  WIRED SHARE is 45.1% (covered lines wired into the emission) and many
+  filtered/analysis ports are not yet connected to an encode loop.
+  What is still missing is inter/motion compensation wired end-to-end, the partition
+  tree beyond a fixed uniform grid, rate control integrated into decisions,
+  wiring of the in-loop filters into an encode loop, and multi-frame
+  sequencing. This document's C-ABI sketch remains a target contract for a future library boundary, not a description of
   today's code: the current surface is per-frame functions over
   `pixels::Plane`, not a create/send/receive encoder handle.
 
@@ -94,6 +107,25 @@ av1_gpu_enc library (C ABI)  -- owns CUcontext + stream -->
 
 **Acceptance:** `configure --enable-cuda` builds on this machine.
 
+## Phase 0.5 - In-repo CLI shim before any FFmpeg work
+
+Prove the C ABI contract end-to-end INSIDE this repo first, without touching
+FFmpeg's build system:
+
+- Add a small CLI target (y4m in -> `.obu` out) over the create/send/receive
+  handle defined above; this is the first real consumer of the library ABI
+  boundary and doubles as the Definition-of-Done "CLI app produces valid
+  .ivf/.obu from y4m" checkpoint.
+- Validation reuses the existing decode tooling pattern (`tools/verify_decode4.ps1`
+  style): pipe the emitted OBU through `ffmpeg -c:v libdav1d -f null -` and
+  assert exit 0; cross-check with `libaom-av1`.
+- Follow the nano-cycle discipline: the failing test is "the CLI reads y4m and
+  emits a parseable OBU"; GREEN is the minimum writer; full suite stays green
+  at every commit.
+
+**Acceptance:** `cli_shim input.y4m output.obu && ffmpeg -i output.obu -f null -`
+exits 0 on this machine; GPU-less machines `SKIP:`.
+
 ## Phase 1 - CUDA device/hwcontext reconciliation (biggest integration risk)
 
 Today `gpurt` creates its **own** `CUcontext` (`cuCtxCreate` in a static lambda,
@@ -104,7 +136,10 @@ Two live contexts on the same device will clash.
 
 - Add a mode to `Av1GpuEnc` to **adopt** an existing `CUcontext` (FFmpeg's)
   instead of creating one, and route launches through FFmpeg's stream
-  (`AVCUDAContext->stream`).
+  (`AVCUDAContext->stream`). The right shape is an l2_gpurt design change
+  first: make `GpuContext` accept an externally-owned CUcontext/stream up
+  front (default stays self-owned), so the adoption path exists before any
+  FFmpeg code does and benchmarking can use it too.
 - Remove the per-launch `cuCtxSynchronize` for the async encode path (keep it
   only for correctness tests), and rely on `avcodec`'s `AVFrame` refcount + an
   explicit `cuStreamSynchronize`/`av_hwframe` sync at packet boundaries.
@@ -215,20 +250,19 @@ error-free; a `SKIP:` note on GPU-less machines.
   1080p clip): record fps, and capture `ptxas -v` register/spill for any new
   kernel.
 - Known hot spots to optimize later (not in the initial wiring): per-block
-  host<->device round trips in `encodeFrameAuto4x4` (the test does a download per
-  block, `src/l6_pipeline/tests/test_pipeline.cpp:507`), per-launch
-  `cuCtxSynchronize`, and JIT compile at startup.
+  host<->device round trips in the frame paths - the GPU tests download the
+  recon buffer inside every block iteration (`src/l6_pipeline/tests/test_pipeline.cpp:892`),
+  the same pattern production will inherit - per-launch
+  `cuCtxSynchronize`, and JIT compile at startup. Measured baseline: see
+  AGENTS.md "Benchmark harness" (host 4x4L 0.374 ms median vs gpu 227.0 ms;
+  composite loop is host-decides + synchronous launches, so those numbers
+  include per-launch/per-copy sync overhead). Any perf slice must quote
+  before/after lines from `tools/bench`.
 
 ## Risks & open questions
 
 1. **Encoder-core completion is still the critical path.** The
-   quantizer, the chroma walk, the entropy coder and the OBU writer
-   exist (nine committed `.obu` artifacts, all content-1:1); what
-   remains of the core is inter/motion compensation, the partition
-   tree beyond a fixed uniform grid, rate control, the in-loop filter
-   wiring (the DF/CDEF kernel families landed in `src/l10_filters`
-   but are not applied in an encode loop), and multi-frame
-   sequencing. "A month around the clock" realistically buys the
+   quantizer, the chroma walk, the entropy coder and the OBU writer exist (nine committed `.obu` artifacts, all content-1:1), and the in-loop filter kernel families have landed host-side (`src/l10_filters`, DF/CDEF/restoration) - but they are not applied in an encode loop, and enable bits remain disabled. What remains of the core is inter/motion compensation wired end-to-end, the partition tree beyond a fixed uniform grid, rate control integrated into decisions, multi-frame sequencing, plus the CLI app and packaging checkpoints of the Definition-of-Done gate. "A month around the clock" realistically buys the
    core, not the FFmpeg layer - the wiring here is the *last* ~2
    weeks.
 2. **Context ownership.** `gpurt` creates its own `CUcontext`; it must adopt
