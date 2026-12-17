@@ -27,6 +27,8 @@
 #include "rate_est.h"
 #include "mode_config.h"
 #include "inter_ctx.h"
+#include "inter_cost.h"
+#include "md_inject.h"
 
 using namespace l16_rdo;
 
@@ -1433,4 +1435,339 @@ TEST_CASE("golden ic_ctx: inter pred-context family matches compiled SVT C over 
         CHECK(true);
     }
     CHECK_FALSE(g.has("ic_cidx"));
+}
+
+// ===========================================================================
+// Section 11 (P2-7b): the inter fast-cost family
+// (rd_cost.c :643-:1202 + product_coding_loop.c :7947-:7978)
+// ===========================================================================
+// Inputs are echoed on every row; the test rebuilds the fixture from them.
+// Tables: fillFixtures("RDO6") -> estimateSyntaxRate(is_i_slice=false) ->
+// estimateMvRate(approx=0, hp=0, intrabc=0); the P2-6 layout-UB cells the
+// fast cost reads and the skip-mode row-2 second-symbol cost are pinned to
+// the same fixture constants as tools/golden_gen/main_rdo.c.
+namespace {
+const int kIcfWeightsT[3][8] = {
+    {700, 300, 300, 700, 100, 100, 700, 0},
+    {300, 300, 300, 300, 300, 300, 300, 0},
+    {700, 700, 700, 700, 700, 700, 700, 0},
+};
+const int kIcfOrderHintsT[7] = {4, 6, 8, 10, 12, 14, 16};
+
+void icfBuildTables(l16_rdo::MdRateEstimationContext& me, l16_rdo::NmvRateCtx& mv) {
+    Fixtures f;
+    fillFixtures(f, 0x52444F36ULL);  // "RDO6"
+    std::memset(&me, 0, sizeof(me));
+    std::memset(&mv, 0, sizeof(mv));
+    l16_rdo::estimateSyntaxRate(&me, false, 0, 0, 0, 0, &f.syn);
+    l16_rdo::estimateMvRate(&mv, false, false, false, &f.nmvc, &f.ndvc);
+    me.switchableInterpFacBits[0][0] = 777;
+    me.motionModeFacBits[0][0] = 888;
+    me.skipModeFacBits[2][1] = 900000;
+}
+
+struct IcfFx {
+    IcFx nb;
+    l16_rdo::InterCostFrmHdr frm;
+    l16_rdo::InterSeqHeader seq;
+    l16_rdo::InterCostPcs pcs;
+    l16_rdo::InterCostCtx ctx;
+    l16_rdo::InterCostCand cand;
+    l16_rdo::InterCostCandBuf cb;
+    int refType;
+};
+
+// Build the ctx/cand fixture from the echoed inputs (in[0..49] layout of
+// main_rdo.c icf_run).
+void icfBuild(IcfFx& x, const std::int64_t* in, const l16_rdo::MdRateEstimationContext& me,
+              const l16_rdo::NmvRateCtx& mv) {
+    using namespace l16_rdo;
+    std::memset(&x, 0, sizeof(x));
+    const int bsize = (int)in[1];
+    icBuild(x.nb, (int)in[2], (int)in[3]);
+    const std::int32_t rfInt[2] = {(std::int32_t)in[22], (std::int32_t)in[23]};
+    const MvReferenceFrame rf[2] = {(MvReferenceFrame)in[22], (MvReferenceFrame)in[23]};
+    x.refType = (int)av1RefFrameType(rfInt);
+    x.nb.xd.refMvCount[x.refType] = (std::uint8_t)in[28];
+    for (int i = 0; i < 8; ++i) {
+        x.ctx.ref_mv_stack[x.refType][i].weight = kIcfWeightsT[(int)in[25]][i];
+    }
+
+    x.ctx.md_rate_est_ctx = &me;
+    x.ctx.nmvVecCost = mv.nmvVecCost;
+    x.ctx.nmvCostStack = mv.nmvCostStack;
+    x.ctx.mbmi = &x.nb.cur;
+    x.ctx.xd = &x.nb.xd;
+    x.ctx.bsize = (BlockSize)bsize;
+    x.ctx.blkWidth = blockSizeWide[bsize];
+    x.ctx.blkHeight = blockSizeHigh[bsize];
+    x.ctx.skip_mode_ctx = (std::uint8_t)in[4];
+    x.ctx.is_inter_ctx = (std::int32_t)in[5];
+    x.ctx.ifs_level = (std::int32_t)in[6];
+    x.ctx.approx_inter_rate = (std::uint8_t)in[0];
+    x.ctx.overlappable_neighbors = (std::uint32_t)in[19];
+    x.ctx.inter_mode_ctx[x.refType] = (std::int16_t)(in[26] | (in[27] << 4));
+    x.ctx.tot_ref_frame_types = 2;
+    x.ctx.ref_frame_type_arr[0] = (MvReferenceFrame)x.refType;
+    if (in[23] == -1) {
+        const std::int32_t pair[2] = {1, 5};
+        x.ctx.ref_frame_type_arr[1] = av1RefFrameType(pair);
+    } else {
+        x.ctx.ref_frame_type_arr[1] = (MvReferenceFrame)in[22];
+    }
+
+    x.frm.reference_mode = (ReferenceMode)in[7];
+    x.frm.interpolation_filter = (std::int32_t)in[8];
+    x.frm.is_motion_mode_switchable = (std::uint8_t)in[15];
+    x.frm.force_integer_mv = (std::uint8_t)in[16];
+    x.frm.allow_warped_motion = (std::uint8_t)in[17];
+    x.frm.allow_screen_content_tools = (std::uint8_t)in[10];
+    x.frm.skip_mode_flag = (std::uint8_t)in[11];
+    x.seq.orderHintInfo.enableOrderHint = 1;
+    x.seq.orderHintInfo.enableJntComp = (std::uint8_t)in[13];
+    x.seq.orderHintInfo.enableRefFrameMvs = 0;
+    x.seq.orderHintInfo.orderHintBits = 5;
+    x.seq.enableInterintraCompound = (std::uint8_t)in[14];
+    x.seq.enableMaskedCompound = (std::uint8_t)in[12];
+    x.seq.enableDualFilter = (std::uint8_t)in[9];
+    x.pcs.frm_hdr = &x.frm;
+    x.pcs.seq_header = &x.seq;
+    for (int i = 0; i < 8; ++i) x.pcs.gm_wmtype[i] = 1;  // TRANSLATION
+    x.pcs.gm_wmtype[(int)in[22]] = (std::int32_t)in[18];
+    x.pcs.cur_order_hint = (std::uint32_t)in[24];
+    for (int i = 0; i < 7; ++i) x.pcs.ref_order_hint[i] = (std::uint32_t)kIcfOrderHintsT[i];
+
+    x.cand.block_mi.mode = (PredictionMode)in[21];
+    x.cand.block_mi.refFrame[0] = rf[0];
+    x.cand.block_mi.refFrame[1] = rf[1];
+    x.cand.block_mi.mv[0].x = (std::int16_t)in[30];
+    x.cand.block_mi.mv[0].y = (std::int16_t)in[31];
+    x.cand.block_mi.mv[1].x = (std::int16_t)in[34];
+    x.cand.block_mi.mv[1].y = (std::int16_t)in[35];
+    x.cand.pred_mv[0].x = (std::int16_t)in[32];
+    x.cand.pred_mv[0].y = (std::int16_t)in[33];
+    x.cand.pred_mv[1].x = (std::int16_t)in[36];
+    x.cand.pred_mv[1].y = (std::int16_t)in[37];
+    x.cand.block_mi.interpFilters = (std::uint32_t)in[38] | ((std::uint32_t)in[39] << 16);
+    x.cand.block_mi.compGroupIdx = (std::uint8_t)in[40];
+    x.cand.block_mi.compoundIdx = (std::uint8_t)in[41];
+    x.cand.block_mi.interinter_comp.type = (std::int32_t)in[42];
+    x.cand.block_mi.interinter_comp.wedge_index = (std::int32_t)in[43];
+    x.cand.block_mi.motion_mode = (MotionMode)in[44];
+    x.cand.block_mi.numProjRef = (std::uint8_t)in[20];
+    x.cand.block_mi.isInterintraUsed = (std::uint8_t)in[45];
+    x.cand.block_mi.interintraMode = (std::int32_t)in[46];
+    x.cand.block_mi.useWedgeInterintra = (std::uint8_t)in[47];
+    x.cand.block_mi.interintraWedgeIndex = (std::int8_t)in[48];
+    x.cand.block_mi.skipMode = 0;
+    x.cand.block_mi.useIntrabc = 0;
+    x.cand.drl_index = (std::uint8_t)in[29];
+    x.cand.skip_mode_allowed = in[49] != 0;
+    x.cb.cand = &x.cand;
+}
+
+std::int64_t tokI(const std::vector<std::string>& t, std::size_t i) {
+    return std::strtoll(t[i].c_str(), nullptr, 10);
+}
+std::uint64_t tokU(const std::vector<std::string>& t, std::size_t i) {
+    return std::strtoull(t[i].c_str(), nullptr, 10);
+}
+}  // namespace
+
+TEST_CASE("golden icf_cost: inter fast cost (full + light arms) matches compiled SVT C") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    MdRateEstimationContext me;
+    NmvRateCtx mv;
+    icfBuildTables(me, mv);
+    int n = 0;
+    for (;;) {
+        auto t = g.next("icf_cost");
+        if (t.empty()) break;
+        REQUIRE(t.size() == 59);
+        const int ci = (int)tokI(t, 1);
+        CHECK(ci == n);
+        std::int64_t in[50];
+        for (int i = 0; i < 50; ++i) in[i] = tokI(t, (std::size_t)i + 2);
+        IcfFx x;
+        icfBuild(x, in, me, mv);
+        const std::uint64_t lambda = 100000 + (std::uint64_t)(ci * 977) % 50000;
+        const std::uint64_t lumaDist = 20000 + (std::uint64_t)(ci * 131) % 70000;
+        estimateRefFramesNumBits(&x.ctx, &x.pcs);
+        const std::uint64_t refBits0 = x.ctx.estimate_ref_frames_num_bits[x.refType];
+        const std::uint64_t refBits1 = x.ctx.estimate_ref_frames_num_bits[x.ctx.ref_frame_type_arr[1]];
+        const std::uint64_t fullCost = svtAomInterFastCost(&x.ctx, &x.pcs, &x.cb, lambda, lumaDist);
+        const std::uint64_t fullLuma = x.cb.fast_luma_rate;
+        const std::uint64_t fullChroma = x.cb.fast_chroma_rate;
+        InterCostCandBuf lb;
+        std::memset(&lb, 0, sizeof(lb));
+        lb.cand = &x.cand;
+        const std::uint64_t lightCost = av1InterFastCostLight(&x.ctx, &x.pcs, &lb, lambda, lumaDist);
+        const std::uint64_t got[7] = {fullCost, fullLuma, fullChroma, lightCost, lb.fast_luma_rate, refBits0,
+                                      refBits1};
+        for (int k = 0; k < 7; ++k) {
+            const std::uint64_t want = tokU(t, (std::size_t)(52 + k));
+            if (got[k] != want) {
+                std::ostringstream os;
+                os << "icf_cost case " << ci << " (approx " << in[0] << ", mode " << in[21] << "): out[" << k
+                   << "] got " << got[k] << " want " << want;
+                CHECK_MESSAGE(false, os.str());
+                break;
+            }
+        }
+        CHECK(true);
+        ++n;
+    }
+    CHECK(n == 99);
+    CHECK_FALSE(g.has("icf_cost"));
+}
+
+TEST_CASE("golden icf_reftype: estimate_ref_frame_type_bits over all single/compound ref types") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    MdRateEstimationContext me;
+    NmvRateCtx mv;
+    icfBuildTables(me, mv);
+    int n = 0;
+    for (;;) {
+        auto t = g.next("icf_reftype");
+        if (t.empty()) break;
+        REQUIRE(t.size() == 7);
+        CHECK((int)tokI(t, 1) == n);
+        const int above = (int)tokI(t, 2), left = (int)tokI(t, 3);
+        const int rt = (int)tokI(t, 4);
+        const bool isComp = tokI(t, 5) != 0;
+        IcFx nb;
+        icBuild(nb, above, left);
+        InterCostCtx ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        ctx.md_rate_est_ctx = &me;
+        ctx.mbmi = &nb.cur;
+        ctx.xd = &nb.xd;
+        const std::uint64_t got = estimateRefFrameTypeBits(&ctx, (std::uint8_t)rt, isComp);
+        if (got != tokU(t, 6)) {
+            std::ostringstream os;
+            os << "icf_reftype case " << n << " rt " << rt << " comp " << isComp << ": got " << got << " want "
+               << tokU(t, 6);
+            CHECK_MESSAGE(false, os.str());
+        }
+        CHECK(true);
+        ++n;
+    }
+    CHECK(n == 112);
+    CHECK_FALSE(g.has("icf_reftype"));
+}
+
+TEST_CASE("golden icf_swrate: svt_aom_get_switchable_rate matches compiled SVT C") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    MdRateEstimationContext me;
+    NmvRateCtx mv;
+    icfBuildTables(me, mv);
+    int n = 0;
+    for (;;) {
+        auto t = g.next("icf_swrate");
+        if (t.empty()) break;
+        REQUIRE(t.size() == 11);
+        CHECK((int)tokI(t, 1) == n);
+        const int interpFilter = (int)tokI(t, 2);
+        const bool dual = tokI(t, 3) != 0;
+        IcFx nb;
+        icBuild(nb, (int)tokI(t, 8), (int)tokI(t, 9));
+        InterCostFrmHdr frm;
+        InterSeqHeader seq;
+        std::memset(&frm, 0, sizeof(frm));
+        std::memset(&seq, 0, sizeof(seq));
+        frm.interpolation_filter = interpFilter;
+        seq.enableDualFilter = dual ? 1 : 0;
+        InterCostPcs pcs;
+        std::memset(&pcs, 0, sizeof(pcs));
+        pcs.frm_hdr = &frm;
+        pcs.seq_header = &seq;
+        InterCostCtx ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        ctx.md_rate_est_ctx = &me;
+        ctx.xd = &nb.xd;
+        InterBlockMi bmi;
+        std::memset(&bmi, 0, sizeof(bmi));
+        bmi.refFrame[0] = (MvReferenceFrame)tokI(t, 4);
+        bmi.refFrame[1] = (MvReferenceFrame)tokI(t, 5);
+        bmi.interpFilters = (std::uint32_t)tokI(t, 6) | ((std::uint32_t)tokI(t, 7) << 16);
+        const std::int32_t got = getSwitchableRate(&bmi, &pcs, &ctx, dual);
+        if (got != (std::int32_t)tokI(t, 10)) {
+            std::ostringstream os;
+            os << "icf_swrate case " << n << ": got " << got << " want " << tokI(t, 10);
+            CHECK_MESSAGE(false, os.str());
+        }
+        CHECK(true);
+        ++n;
+    }
+    CHECK(n == 240);
+    CHECK_FALSE(g.has("icf_swrate"));
+}
+
+TEST_CASE("golden icf_comprate: get_compound_mode_rate matches compiled SVT C") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    MdRateEstimationContext me;
+    NmvRateCtx mv;
+    icfBuildTables(me, mv);
+    int n = 0;
+    for (;;) {
+        auto t = g.next("icf_comprate");
+        if (t.empty()) break;
+        REQUIRE(t.size() == 16);
+        CHECK((int)tokI(t, 1) == n);
+        const int bsize = (int)tokI(t, 2);
+        IcFx nb;
+        icBuild(nb, (int)tokI(t, 6), (int)tokI(t, 7));
+        InterCostFrmHdr frm;
+        InterSeqHeader seq;
+        std::memset(&frm, 0, sizeof(frm));
+        std::memset(&seq, 0, sizeof(seq));
+        frm.reference_mode = REFERENCE_MODE_SELECT;
+        seq.enableMaskedCompound = (std::uint8_t)tokI(t, 3);
+        seq.enableInterintraCompound = 1;
+        seq.enableDualFilter = 1;
+        seq.orderHintInfo.enableOrderHint = 1;
+        seq.orderHintInfo.enableJntComp = (std::uint8_t)tokI(t, 4);
+        seq.orderHintInfo.orderHintBits = 5;
+        InterCostPcs pcs;
+        std::memset(&pcs, 0, sizeof(pcs));
+        pcs.frm_hdr = &frm;
+        pcs.seq_header = &seq;
+        pcs.cur_order_hint = tokI(t, 5) == 0 ? 8u : 7u;
+        for (int i = 0; i < 7; ++i) pcs.ref_order_hint[i] = (std::uint32_t)kIcfOrderHintsT[i];
+        InterCostCtx ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        ctx.md_rate_est_ctx = &me;
+        ctx.mbmi = &nb.cur;
+        ctx.xd = &nb.xd;
+        ctx.bsize = (BlockSize)bsize;
+        ctx.blkWidth = blockSizeWide[bsize];
+        ctx.blkHeight = blockSizeHigh[bsize];
+        InterCostCand cand;
+        std::memset(&cand, 0, sizeof(cand));
+        cand.block_mi.mode = (PredictionMode)tokI(t, 8);
+        cand.block_mi.refFrame[0] = (MvReferenceFrame)tokI(t, 9);
+        cand.block_mi.refFrame[1] = (MvReferenceFrame)tokI(t, 10);
+        cand.block_mi.compGroupIdx = (std::uint8_t)tokI(t, 11);
+        cand.block_mi.compoundIdx = (std::uint8_t)tokI(t, 12);
+        cand.block_mi.interinter_comp.type = (std::int32_t)tokI(t, 13);
+        cand.block_mi.interinter_comp.wedge_index = (std::int32_t)tokI(t, 14);
+        const std::uint32_t got = getCompoundModeRate(&pcs, &ctx, &cand, (BlockSize)bsize);
+        if (got != (std::uint32_t)tokI(t, 15)) {
+            std::ostringstream os;
+            os << "icf_comprate case " << n << ": got " << got << " want " << tokI(t, 15);
+            CHECK_MESSAGE(false, os.str());
+        }
+        CHECK(true);
+        ++n;
+    }
+    CHECK(n == 320);
+    CHECK_FALSE(g.has("icf_comprate"));
 }

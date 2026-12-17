@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "inter_ctx.h"
+#include "inter_cost.h"
 
 using namespace l16_rdo;
 
@@ -302,4 +303,120 @@ TEST_CASE("inter_ctx: single-edge availability and the no-edge defaults") {
     CHECK(xd.neighborsRefCounts[ALTREF_FRAME_MV] == 1);
     CHECK(getPredContextCompBwdrefP(&xd) == 0);  // brfarf2 0 < arf 1
     CHECK(getPredContextSingleRefP2(&xd) == 0);
+}
+
+// ---------------------------------------------------------------------------
+// P2-7b: have_nearmv_in_inter_mode + the pcs-wall predicates (independent
+// test-side oracles over the admitted config domain).
+// ---------------------------------------------------------------------------
+TEST_CASE("inter_ctx: haveNearmvInInterMode enumerates the four NEAR modes") {
+    for (int m = 0; m < MB_MODE_COUNT; ++m) {
+        const bool want = m == NEARMV || m == NEAR_NEARMV || m == NEAR_NEWMV || m == NEW_NEARMV;
+        CHECK(haveNearmvInInterMode((PredictionMode)m) == want);
+    }
+}
+
+TEST_CASE("inter_cost predicates: is_nontrans_global_motion / is_interp_needed_md oracle") {
+    // Oracle from entropy_coding.c:1575-1612 / rd_cost.h:71-83.
+    const BlockSize bsizes[4] = {BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_4X16};
+    const int gmTypes[3] = {1, 2, 3};  // TRANSLATION, ROTZOOM, AFFINE
+    for (int bi = 0; bi < 4; ++bi) {
+        const BlockSize b = bsizes[bi];
+        const bool varAllowed = blockSizeWide[b] >= 8 && blockSizeHigh[b] >= 8;
+        for (int mode = 0; mode < MB_MODE_COUNT; ++mode) {
+            for (int rf0 = 1; rf0 < 8; ++rf0) {
+                for (int rf1 = -1; rf1 < 8; ++rf1) {
+                    for (int g = 0; g < 3; ++g) {
+                        for (int motionMode = 0; motionMode < 3; ++motionMode) {
+                            InterBlockMi mi;
+                            std::memset(&mi, 0, sizeof(mi));
+                            mi.mode = (PredictionMode)mode;
+                            mi.refFrame[0] = (MvReferenceFrame)rf0;
+                            mi.refFrame[1] = (MvReferenceFrame)rf1;
+                            mi.motion_mode = (MotionMode)motionMode;
+                            int gm[8];
+                            for (int i = 0; i < 8; ++i) gm[i] = 1;
+                            gm[rf0] = gmTypes[g];
+                            const bool isGlob = mode == GLOBALMV || mode == GLOBAL_GLOBALMV;
+                            const bool comp = isInterCompoundMode((PredictionMode)mode) != 0;
+                            bool wantNontrans = isGlob && varAllowed;
+                            if (wantNontrans) {
+                                for (int r = 0; r < 1 + (comp ? 1 : 0); ++r) {
+                                    if (gm[mi.refFrame[r]] == 1) wantNontrans = false;
+                                }
+                            }
+                            CHECK(isNontransGlobalMotion(&mi, b, gm) == wantNontrans);
+                            const bool wantNeeded = motionMode != 2 && !wantNontrans;
+                            CHECK(isInterpNeededMd(&mi, b, gm) == wantNeeded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("inter_cost predicates: motion_mode_allowed over the full config domain") {
+    // Oracle from entropy_coding.c:1159-1195 with CONFIG_ENABLE_OBMC/WARP = 1.
+    const BlockSize bsizes[5] = {BLOCK_4X4, BLOCK_8X8, BLOCK_16X16, BLOCK_8X32, BLOCK_32X8};
+    const PredictionMode modes[5] = {NEWMV, NEARMV, GLOBALMV, NEW_NEWMV, NEAR_NEARMV};
+    const int rf1s[4] = {-1, 0, 1, 5};
+    for (int bi = 0; bi < 5; ++bi) {
+        const BlockSize b = bsizes[bi];
+        const bool varAllowed = blockSizeWide[b] >= 8 && blockSizeHigh[b] >= 8;
+        for (int mi = 0; mi < 5; ++mi) {
+            const PredictionMode mode = modes[mi];
+            for (int ri = 0; ri < 4; ++ri) {
+                const int rf1 = rf1s[ri];
+                for (int sw = 0; sw < 2; ++sw) {
+                    for (int fi = 0; fi < 2; ++fi) {
+                        for (int aw = 0; aw < 2; ++aw) {
+                            for (int npr = 0; npr < 3; ++npr) {
+                                for (int ov = 0; ov < 2; ++ov) {
+                                    for (int gmType = 1; gmType < 4; ++gmType) {
+                                        InterCostFrmHdr frm;
+                                        std::memset(&frm, 0, sizeof(frm));
+                                        frm.is_motion_mode_switchable = (std::uint8_t)sw;
+                                        frm.force_integer_mv = (std::uint8_t)fi;
+                                        frm.allow_warped_motion = (std::uint8_t)aw;
+                                        InterCostPcs pcs;
+                                        std::memset(&pcs, 0, sizeof(pcs));
+                                        pcs.frm_hdr = &frm;
+                                        for (int i = 0; i < 8; ++i) pcs.gm_wmtype[i] = 1;
+                                        pcs.gm_wmtype[1] = gmType;
+                                        // Oracle.
+                                        MotionMode want = SIMPLE_TRANSLATION;
+                                        if (sw) {
+                                            bool globBlock = false;
+                                            if (fi == 0) {
+                                                const bool isGlob = (mode == GLOBALMV || mode == GLOBAL_GLOBALMV) &&
+                                                    gmType > 1 && varAllowed;
+                                                globBlock = isGlob;
+                                            }
+                                            if (!globBlock) {
+                                                const bool single = mode >= NEARESTMV && mode < NEAREST_NEARESTMV;
+                                                if (varAllowed && single && rf1 != 0 && !(rf1 > 0)) {
+                                                    if (ov == 0) {
+                                                        want = SIMPLE_TRANSLATION;
+                                                    } else if (aw && npr >= 1) {
+                                                        want = fi ? OBMC_CAUSAL : WARPED_CAUSAL;
+                                                    } else {
+                                                        want = OBMC_CAUSAL;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        const MotionMode got = motionModeAllowed(&pcs, (std::uint16_t)npr,
+                                                                                 (std::uint32_t)ov, b, 1,
+                                                                                 rf1, mode);
+                                        CHECK(got == want);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

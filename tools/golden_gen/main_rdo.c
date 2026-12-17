@@ -854,6 +854,590 @@ static void emit_inter_ctx(void) {
     }
 }
 
+// =====================================================================
+// Section 11 (P2-7b): the inter fast-cost family (rd_cost.c :643-:1202 +
+// product_coding_loop.c :7947-:7978)
+// =====================================================================
+// Tables: fill_fc_lcg("RDO6") -> estimate_syntax_rate(is_i_slice=false) ->
+// estimate_mv_rate(approx=0, hp=0, intrabc=0). The rate tables are fixture
+// INPUTS (the same construction the port test reproduces); the cells the
+// reference's own layout-UB landings make divergent (P2-6 exempt cells) are
+// pinned to fixture constants on both sides, and the skip-mode row-2
+// second-symbol cost is pinned high so the skip_mode_rate >= luma_rate arm
+// is exercised.
+//
+// Row families:
+//   icf_cost     full + light arms over the profile matrix x approx 0/1/2
+//                (all inputs echoed; outputs: full cost/luma/chroma, light
+//                cost/luma, the two estimate_ref_frames_num_bits entries)
+//   icf_reftype  estimate_ref_frame_type_bits over all 7 single refs and all
+//                21 compound ref types x 4 neighbor-state pairs
+//   icf_swrate   svt_aom_get_switchable_rate over interp filter x dual x
+//                rf pair x filter y/x x neighbor states
+//   icf_comprate get_compound_mode_rate over compound family x group/index
+//                x masked/jnt flags x order hints x neighbor states
+struct IcfCase {
+    int approx;
+    int bsize;
+    int above, left;        // kIcStates indices
+    int skipModeCtx, isInterCtx, ifsLevel;
+    int referenceMode, interpFilter, enableDual, allowScreen, skipModeFlag;
+    int enableMasked, enableJnt, enableII;
+    int motionSwitchable, forceInteger, allowWarped, gmTypeRf0, overlappable, numProjRef;
+    int mode, rf0, rf1;
+    int curHint, stackPattern, modeCtxNewmv, modeCtxRefmv, refMvCount, drlIndex;
+    int mv0x, mv0y, pred0x, pred0y, mv1x, mv1y, pred1x, pred1y;
+    int interpY, interpX;
+    int compGroupIdx, compoundIdx, compType, wedgeIdx;
+    int motionMode, isIIUsed, iiMode, useWedgeII, iiWedge, skipModeAllowed;
+};
+
+static void icf_init_tables(void) {
+    fill_fc_lcg(0x52444F36ULL);  // "RDO6"
+    memset(&g_me, 0, sizeof(g_me));
+    g_me.nmvcoststack[0] = NULL;
+    g_me.nmvcoststack[1] = NULL;
+    svt_aom_estimate_syntax_rate(&g_me, false, 0, 0, 0, 0, &g_fc);
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    g_pcs.approx_inter_rate = 0;
+    g_ppcs.frm_hdr.allow_high_precision_mv = 0;
+    g_ppcs.frm_hdr.allow_intrabc = 0;
+    svt_aom_estimate_mv_rate(&g_pcs, &g_me, &g_fc);
+    // Fixture overrides for the P2-6 layout-UB cells the fast cost reads.
+    g_me.switchable_interp_fac_bitss[0][0] = 777;
+    g_me.motion_mode_fac_bits[0][0] = 888;
+    g_me.skip_mode_fac_bits[2][1] = 900000;
+}
+
+static struct IcfCase icf_base(void) {
+    struct IcfCase c;
+    memset(&c, 0, sizeof(c));
+    c.bsize = BLOCK_16X16;
+    c.above = 2;
+    c.left = 9;
+    c.skipModeCtx = 0;
+    c.isInterCtx = 1;
+    c.ifsLevel = 0;
+    c.referenceMode = REFERENCE_MODE_SELECT;
+    c.interpFilter = SWITCHABLE;
+    c.enableDual = 1;
+    c.allowScreen = 0;
+    c.skipModeFlag = 0;
+    c.enableMasked = 1;
+    c.enableJnt = 1;
+    c.enableII = 1;
+    c.motionSwitchable = 0;
+    c.forceInteger = 0;
+    c.allowWarped = 0;
+    c.gmTypeRf0 = TRANSLATION;
+    c.overlappable = 0;
+    c.numProjRef = 0;
+    c.mode = NEWMV;
+    c.rf0 = LAST_FRAME;
+    c.rf1 = NONE_FRAME;
+    c.curHint = 8;
+    c.stackPattern = 0;
+    c.modeCtxNewmv = 2;
+    c.modeCtxRefmv = 2;
+    c.refMvCount = 5;
+    c.drlIndex = 0;
+    c.mv0x = 0;
+    c.mv0y = 0;
+    c.pred0x = 0;
+    c.pred0y = 0;
+    c.mv1x = 0;
+    c.mv1y = 0;
+    c.pred1x = 0;
+    c.pred1y = 0;
+    c.interpY = 0;
+    c.interpX = 0;
+    c.compType = COMPOUND_AVERAGE;
+    c.wedgeIdx = 0;
+    c.motionMode = SIMPLE_TRANSLATION;
+    return c;
+}
+
+// The three ref-MV stack weight patterns (av1_drl_ctx: weight >= 640).
+static const int32_t kIcfWeights[3][8] = {
+    {700, 300, 300, 700, 100, 100, 700, 0},
+    {300, 300, 300, 300, 300, 300, 300, 0},
+    {700, 700, 700, 700, 700, 700, 700, 0},
+};
+static const int32_t kIcfOrderHints[7] = {4, 6, 8, 10, 12, 14, 16};
+
+static void icf_setup_ctx(struct IcfCase* c, ModeDecisionContext* ctx, BlkStruct* blk, BlockGeom* geom,
+                          ModeDecisionCandidate* cand, int* refTypeOut) {
+    int i;
+    MvReferenceFrame rfm[2];
+    memset(ctx, 0, sizeof(*ctx));
+    memset(blk, 0, sizeof(*blk));
+    memset(geom, 0, sizeof(*geom));
+    memset(cand, 0, sizeof(*cand));
+
+    // xd fixture: above/left neighbor states + the current block.
+    ic_build_xd(c->above, c->left);
+    rfm[0] = (MvReferenceFrame)c->rf0;
+    rfm[1] = (MvReferenceFrame)c->rf1;
+    *refTypeOut = (int)av1_ref_frame_type(rfm);
+    g_icXd.ref_mv_count[*refTypeOut] = (uint8_t)c->refMvCount;
+
+    blk->av1xd = &g_icXd;
+    blk->overlappable_neighbors = (uint32_t)c->overlappable;
+    geom->bsize = (BlockSize)c->bsize;
+    geom->bwidth = block_size_wide[c->bsize];
+    geom->bheight = block_size_high[c->bsize];
+
+    ctx->md_rate_est_ctx = &g_me;
+    ctx->blk_ptr = blk;
+    ctx->blk_geom = geom;
+    ctx->skip_mode_ctx = (uint8_t)c->skipModeCtx;
+    ctx->is_inter_ctx = (uint8_t)c->isInterCtx;
+    ctx->approx_inter_rate = 0;
+    ctx->ifs_ctrls.level = (IfsLevel)c->ifsLevel;
+    ctx->inter_mode_ctx[*refTypeOut] = (int16_t)(c->modeCtxNewmv | (c->modeCtxRefmv << 4));
+    ctx->tot_ref_frame_types = 2;
+    ctx->ref_frame_type_arr[0] = (MvReferenceFrame)*refTypeOut;
+    // second entry: the opposite kind (single <-> compound) so both arms of
+    // estimate_ref_frames_num_bits run in every row.
+    if (c->rf1 == NONE_FRAME) {
+        MvReferenceFrame pair[2];
+        pair[0] = LAST_FRAME;
+        pair[1] = BWDREF_FRAME;
+        ctx->ref_frame_type_arr[1] = av1_ref_frame_type(pair);
+    } else {
+        ctx->ref_frame_type_arr[1] = (MvReferenceFrame)c->rf0;
+    }
+    for (i = 0; i < 8; ++i) {
+        ctx->ref_mv_stack[*refTypeOut][i].weight = kIcfWeights[c->stackPattern][i];
+        ctx->ref_mv_stack[*refTypeOut][i].this_mv.x = 0;
+        ctx->ref_mv_stack[*refTypeOut][i].this_mv.y = 0;
+        ctx->ref_mv_stack[*refTypeOut][i].comp_mv.x = 0;
+        ctx->ref_mv_stack[*refTypeOut][i].comp_mv.y = 0;
+    }
+
+    cand->block_mi.mode = (PredictionMode)c->mode;
+    cand->block_mi.ref_frame[0] = (MvReferenceFrame)c->rf0;
+    cand->block_mi.ref_frame[1] = (MvReferenceFrame)c->rf1;
+    cand->block_mi.mv[0].x = (int16_t)c->mv0x;
+    cand->block_mi.mv[0].y = (int16_t)c->mv0y;
+    cand->block_mi.mv[1].x = (int16_t)c->mv1x;
+    cand->block_mi.mv[1].y = (int16_t)c->mv1y;
+    cand->block_mi.interp_filters = (uint32_t)c->interpY | ((uint32_t)c->interpX << 16);
+    cand->block_mi.comp_group_idx = (uint8_t)c->compGroupIdx;
+    cand->block_mi.compound_idx = (uint8_t)c->compoundIdx;
+    cand->block_mi.interinter_comp.type = (CompoundType)c->compType;
+    cand->block_mi.interinter_comp.wedge_index = (uint8_t)c->wedgeIdx;
+    cand->block_mi.motion_mode = (MotionMode)c->motionMode;
+    cand->block_mi.num_proj_ref = (uint8_t)c->numProjRef;
+    cand->block_mi.is_interintra_used = (uint8_t)c->isIIUsed;
+    cand->block_mi.interintra_mode = (InterIntraMode)c->iiMode;
+    cand->block_mi.use_wedge_interintra = (uint8_t)c->useWedgeII;
+    cand->block_mi.interintra_wedge_index = (int8_t)c->iiWedge;
+    cand->block_mi.skip_mode = 0;
+    cand->block_mi.use_intrabc = 0;
+    cand->pred_mv[0].x = (int16_t)c->pred0x;
+    cand->pred_mv[0].y = (int16_t)c->pred0y;
+    cand->pred_mv[1].x = (int16_t)c->pred1x;
+    cand->pred_mv[1].y = (int16_t)c->pred1y;
+    cand->drl_index = (uint8_t)c->drlIndex;
+    cand->skip_mode_allowed = c->skipModeAllowed != 0;
+
+    // pcs fixture.
+    memset(&g_ppcs.frm_hdr, 0, sizeof(g_ppcs.frm_hdr));
+    g_ppcs.frm_hdr.reference_mode = (ReferenceMode)c->referenceMode;
+    g_ppcs.frm_hdr.interpolation_filter = (InterpFilter)c->interpFilter;
+    g_ppcs.frm_hdr.is_motion_mode_switchable = (uint8_t)c->motionSwitchable;
+    g_ppcs.frm_hdr.force_integer_mv = (uint8_t)c->forceInteger;
+    g_ppcs.frm_hdr.allow_warped_motion = (uint8_t)c->allowWarped;
+    g_ppcs.frm_hdr.allow_screen_content_tools = (uint8_t)c->allowScreen;
+    g_ppcs.frm_hdr.skip_mode_params.skip_mode_flag = c->skipModeFlag;
+    g_ppcs.frm_hdr.allow_high_precision_mv = 0;
+    g_ppcs.frm_hdr.allow_intrabc = 0;
+    memset(&g_scs.seq_header, 0, sizeof(g_scs.seq_header));
+    g_scs.seq_header.enable_interintra_compound = (uint8_t)c->enableII;
+    g_scs.seq_header.enable_masked_compound = (uint8_t)c->enableMasked;
+    g_scs.seq_header.enable_dual_filter = (uint8_t)c->enableDual;
+    g_scs.seq_header.order_hint_info.enable_order_hint = 1;
+    g_scs.seq_header.order_hint_info.enable_jnt_comp = (uint8_t)c->enableJnt;
+    g_scs.seq_header.order_hint_info.enable_ref_frame_mvs = 0;
+    g_scs.seq_header.order_hint_info.order_hint_bits = 5;
+    g_ppcs.cur_order_hint = (uint32_t)c->curHint;
+    for (i = 0; i < 7; ++i) g_ppcs.ref_order_hint[i] = (uint32_t)kIcfOrderHints[i];
+    for (i = 0; i < 8; ++i) g_ppcs.global_motion[i].wmtype = TRANSLATION;
+    g_ppcs.global_motion[c->rf0].wmtype = (TransformationType)c->gmTypeRf0;
+}
+
+static void icf_run(struct IcfCase c, int* caseIdx) {
+    int refType = 0;
+    int refType2 = 0;
+    int approx;
+    for (approx = 0; approx < 3; ++approx) {
+        ModeDecisionContext ctx;
+        BlkStruct blk;
+        BlockGeom geom;
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        int ci = (*caseIdx)++;
+        uint64_t lambda, lumaDist, fullCost, lightCost;
+        c.approx = approx;
+        icf_setup_ctx(&c, &ctx, &blk, &geom, &cand, &refType);
+        ctx.approx_inter_rate = (uint8_t)approx;
+        memset(&cb, 0, sizeof(cb));
+        cb.cand = &cand;
+        lambda = 100000 + (uint64_t)(ci * 977) % 50000;
+        lumaDist = 20000 + (uint64_t)(ci * 131) % 70000;
+        estimate_ref_frames_num_bits(&ctx, &g_pcs);
+        refType2 = ctx.ref_frame_type_arr[1];
+        fullCost = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, lumaDist);
+        {
+            uint64_t fullLuma = cb.fast_luma_rate;
+            uint64_t fullChroma = cb.fast_chroma_rate;
+            ModeDecisionCandidateBuffer cbLight;
+            int in[50];
+            memset(&cbLight, 0, sizeof(cbLight));
+            cbLight.cand = &cand;
+            lightCost = av1_inter_fast_cost_light(&ctx, &blk, &cbLight, lumaDist, lambda, &g_pcs,
+                                                  &ctx.ref_mv_stack[refType][0]);
+            in[0] = c.approx; in[1] = c.bsize; in[2] = c.above; in[3] = c.left; in[4] = c.skipModeCtx;
+            in[5] = c.isInterCtx; in[6] = c.ifsLevel; in[7] = c.referenceMode; in[8] = c.interpFilter;
+            in[9] = c.enableDual; in[10] = c.allowScreen; in[11] = c.skipModeFlag; in[12] = c.enableMasked;
+            in[13] = c.enableJnt; in[14] = c.enableII; in[15] = c.motionSwitchable;
+            in[16] = c.forceInteger; in[17] = c.allowWarped; in[18] = c.gmTypeRf0;
+            in[19] = c.overlappable; in[20] = c.numProjRef; in[21] = c.mode; in[22] = c.rf0;
+            in[23] = c.rf1; in[24] = c.curHint; in[25] = c.stackPattern; in[26] = c.modeCtxNewmv;
+            in[27] = c.modeCtxRefmv; in[28] = c.refMvCount; in[29] = c.drlIndex;
+            in[30] = c.mv0x; in[31] = c.mv0y; in[32] = c.pred0x; in[33] = c.pred0y;
+            in[34] = c.mv1x; in[35] = c.mv1y; in[36] = c.pred1x; in[37] = c.pred1y;
+            in[38] = c.interpY; in[39] = c.interpX; in[40] = c.compGroupIdx; in[41] = c.compoundIdx;
+            in[42] = c.compType; in[43] = c.wedgeIdx; in[44] = c.motionMode; in[45] = c.isIIUsed;
+            in[46] = c.iiMode; in[47] = c.useWedgeII; in[48] = c.iiWedge; in[49] = c.skipModeAllowed;
+            printf("icf_cost %d", ci);
+            {
+                int ii;
+                for (ii = 0; ii < 50; ++ii) printf(" %d", in[ii]);
+            }
+            printf(" %llu %llu %llu %llu %llu %llu %llu\n",
+                   (unsigned long long)fullCost, (unsigned long long)fullLuma,
+                   (unsigned long long)fullChroma, (unsigned long long)lightCost,
+                   (unsigned long long)cbLight.fast_luma_rate,
+                   (unsigned long long)ctx.estimate_ref_frames_num_bits[refType],
+                   (unsigned long long)ctx.estimate_ref_frames_num_bits[refType2]);
+        }
+    }
+}
+
+static void emit_icf_cost_rows(void) {
+    int caseIdx = 0;
+    struct IcfCase c;
+
+    // 1: NEWMV single LAST, fullpel, drl 1 of stack A (refMvCount 4).
+    c = icf_base(); c.mode = NEWMV; c.drlIndex = 1; c.refMvCount = 4;
+    icf_run(c, &caseIdx);
+    // 2: NEWMV single LAST, subpel diff (+/-), drl 2, stack B.
+    c = icf_base(); c.mode = NEWMV; c.mv0x = 3; c.mv0y = -5; c.pred0x = -1; c.pred0y = 2;
+    c.drlIndex = 2; c.stackPattern = 1; c.refMvCount = 3;
+    icf_run(c, &caseIdx);
+    // 3: NEWMV single GOLDEN, large clamped MV diff, allow_screen=1, drl 3.
+    c = icf_base(); c.mode = NEWMV; c.rf0 = GOLDEN_FRAME; c.mv0x = 20000; c.mv0y = -20000;
+    c.pred0x = -20000; c.pred0y = 19990; c.allowScreen = 1; c.drlIndex = 3; c.refMvCount = 5;
+    c.stackPattern = 2;
+    icf_run(c, &caseIdx);
+    // 4: NEARMV single BWDREF (nearmv DRL loop), drl 1, stack A.
+    c = icf_base(); c.mode = NEARMV; c.rf0 = BWDREF_FRAME; c.drlIndex = 1; c.refMvCount = 4;
+    c.above = 6; c.left = 15;
+    icf_run(c, &caseIdx);
+    // 5: NEARMV single ALTREF (nearmv DRL loop), drl 0, refMvCount 2.
+    c = icf_base(); c.mode = NEARMV; c.rf0 = ALTREF_FRAME; c.refMvCount = 2; c.drlIndex = 0;
+    c.above = 8; c.left = 17;
+    icf_run(c, &caseIdx);
+    // 6: ZEROMV single ALTREF2.
+    c = icf_base(); c.mode = NEARESTMV; c.rf0 = ALTREF2_FRAME; c.above = 7; c.left = 8;
+    c.modeCtxNewmv = 0; c.modeCtxRefmv = 0;
+    icf_run(c, &caseIdx);
+    // 7: GLOBALMV single LAST3.
+    c = icf_base(); c.mode = GLOBALMV; c.rf0 = LAST3_FRAME; c.modeCtxNewmv = 0; c.modeCtxRefmv = 1;
+    icf_run(c, &caseIdx);
+    // 8: NEARESTMV single LAST2 (newmv!=0, zeromv!=0, refmv branch).
+    c = icf_base(); c.mode = NEARESTMV; c.rf0 = LAST2_FRAME; c.modeCtxNewmv = 3; c.modeCtxRefmv = 4;
+    icf_run(c, &caseIdx);
+    // 9: NEWMV single LAST + screen content (light factor 20), skip mode ctx.
+    c = icf_base(); c.mode = NEWMV; c.allowScreen = 1; c.mv0x = 7; c.mv0y = 3;
+    c.pred0x = 1; c.pred0y = 1; c.skipModeCtx = 1;
+    icf_run(c, &caseIdx);
+    // 10: NEAREST_NEARESTMV compound LAST+LAST2 (uni), AVERAGE, ci=1.
+    c = icf_base(); c.mode = NEAREST_NEARESTMV; c.rf0 = LAST_FRAME; c.rf1 = LAST2_FRAME;
+    c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1; c.skipModeCtx = 2; c.skipModeAllowed = 1;
+    c.skipModeFlag = 1;
+    icf_run(c, &caseIdx);
+    // 11: NEAR_NEARMV compound LAST+BWDREF (bi), DISTWTD ci=0, curHint 7
+    // (unequal order-hint distances).
+    c = icf_base(); c.mode = NEAR_NEARMV; c.rf0 = LAST_FRAME; c.rf1 = BWDREF_FRAME;
+    c.compType = COMPOUND_DISTWTD; c.curHint = 7; c.above = 12; c.left = 9;
+    icf_run(c, &caseIdx);
+    // 12: NEAREST_NEWMV compound LAST+ALTREF, AVERAGE ci=1, mv1/pred1 diff.
+    c = icf_base(); c.mode = NEAREST_NEWMV; c.rf0 = LAST_FRAME; c.rf1 = ALTREF_FRAME;
+    c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1; c.mv1x = -9; c.mv1y = 13;
+    c.pred1x = 2; c.pred1y = -3; c.curHint = 7;
+    icf_run(c, &caseIdx);
+    // 13: NEW_NEARESTMV compound LAST+ALTREF2, WEDGE idx 7, mv0/pred0 diff.
+    c = icf_base(); c.mode = NEW_NEARESTMV; c.rf0 = LAST_FRAME; c.rf1 = ALTREF2_FRAME;
+    c.compType = COMPOUND_WEDGE; c.compGroupIdx = 1; c.compoundIdx = 1; c.wedgeIdx = 7;
+    c.mv0x = 11; c.mv0y = -7; c.pred0x = 3; c.pred0y = -2;
+    icf_run(c, &caseIdx);
+    // 14: NEAR_NEWMV compound LAST+GOLDEN, DIFFWTD, mv1/pred1 diff.
+    c = icf_base(); c.mode = NEAR_NEWMV; c.rf0 = LAST_FRAME; c.rf1 = GOLDEN_FRAME;
+    c.compType = COMPOUND_DIFFWTD; c.compGroupIdx = 1; c.compoundIdx = 1; c.wedgeIdx = 3;
+    c.mv1x = 4; c.mv1y = 4; c.pred1x = 1; c.pred1y = 1; c.curHint = 7;
+    icf_run(c, &caseIdx);
+    // 15: NEW_NEARMV compound LAST+GOLDEN, WEDGE idx 15, comp ci=0 cgi=0.
+    c = icf_base(); c.mode = NEW_NEARMV; c.rf0 = LAST_FRAME; c.rf1 = GOLDEN_FRAME;
+    c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1; c.mv0x = -5; c.mv0y = 6;
+    c.pred0x = 2; c.pred0y = 1;
+    icf_run(c, &caseIdx);
+    // 16: NEW_NEWMV compound LAST+BWDREF, WEDGE idx 15, both MV diffs.
+    c = icf_base(); c.mode = NEW_NEWMV; c.rf0 = LAST_FRAME; c.rf1 = BWDREF_FRAME;
+    c.compType = COMPOUND_WEDGE; c.compGroupIdx = 1; c.compoundIdx = 1; c.wedgeIdx = 15;
+    c.mv0x = 8; c.mv0y = -8; c.pred0x = 0; c.pred0y = 0; c.mv1x = -3; c.mv1y = 5;
+    c.pred1x = 1; c.pred1y = 1; c.above = 12; c.left = 13;
+    icf_run(c, &caseIdx);
+    // 17: GLOBAL_GLOBALMV compound GOLDEN+ALTREF, ROTZOOM gm on rf0,
+    // forceInteger 0: motion_mode_allowed early-out through is_global_mv_block.
+    c = icf_base(); c.mode = GLOBAL_GLOBALMV; c.rf0 = GOLDEN_FRAME; c.rf1 = ALTREF_FRAME;
+    c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1; c.gmTypeRf0 = ROTZOOM;
+    c.motionSwitchable = 1; c.allowWarped = 1; c.overlappable = 3; c.numProjRef = 2;
+    c.motionMode = SIMPLE_TRANSLATION;
+    icf_run(c, &caseIdx);
+    // 18: NEARMV single LAST + inter-intra: II enabled, used, wedge idx 5.
+    c = icf_base(); c.mode = NEARMV; c.isIIUsed = 1; c.iiMode = II_SMOOTH_PRED;
+    c.useWedgeII = 1; c.iiWedge = 5; c.above = 9; c.left = 12;
+    icf_run(c, &caseIdx);
+    // 19: NEARMV single LAST + inter-intra used without wedge (non-wedge bsize).
+    c = icf_base(); c.mode = NEWMV; c.rf0 = LAST_FRAME; c.bsize = BLOCK_4X4;
+    c.isIIUsed = 1; c.iiMode = II_V_PRED; c.useWedgeII = 0; c.iiWedge = 0;
+    icf_run(c, &caseIdx);
+    // 20: NEARMV single LAST + OBMC_CAUSAL (switchable, overlappable, no warp).
+    c = icf_base(); c.mode = NEARMV; c.motionSwitchable = 1; c.overlappable = 2;
+    c.allowWarped = 0; c.numProjRef = 0; c.motionMode = OBMC_CAUSAL;
+    icf_run(c, &caseIdx);
+    // 21: NEWMV single LAST + WARPED_CAUSAL (allowWarped, numProjRef 2):
+    // default motion_mode arm + is_interp_needed_md false (WARPED_CAUSAL).
+    c = icf_base(); c.mode = NEWMV; c.motionSwitchable = 1; c.allowWarped = 1;
+    c.overlappable = 1; c.numProjRef = 2; c.motionMode = WARPED_CAUSAL;
+    icf_run(c, &caseIdx);
+    // 22: NEWMV single LAST + forceInteger + allowWarped + numProjRef 1:
+    // motion_mode_allowed returns OBMC_CAUSAL (force_integer_mv arm).
+    c = icf_base(); c.mode = NEWMV; c.motionSwitchable = 1; c.allowWarped = 1;
+    c.forceInteger = 1; c.overlappable = 1; c.numProjRef = 1; c.motionMode = OBMC_CAUSAL;
+    icf_run(c, &caseIdx);
+    // 23: NEARMV single LAST + IFS at MDS0 + switchable interpolation +
+    // dual filter, non-warped: ifs_rate from get_switchable_rate.
+    c = icf_base(); c.mode = NEARMV; c.ifsLevel = IFS_MDS0; c.enableDual = 1;
+    c.interpY = 1; c.interpX = 2; c.above = 2; c.left = 6;
+    icf_run(c, &caseIdx);
+    // 24: NEWMV single LAST + IFS at MDS0 + switchable + dual 0, EIGHTAP
+    // neighbor filters; rf topology (1,0) so only y is read.
+    c = icf_base(); c.mode = NEWMV; c.ifsLevel = IFS_MDS0; c.enableDual = 0;
+    c.interpY = 2; c.interpX = 0; c.above = 15; c.left = 17;
+    icf_run(c, &caseIdx);
+    // 25: NEWMV single LAST + IFS MDS0 but EIGHTAP_REGULAR frame filter
+    // (no switchable rate even with IFS on).
+    c = icf_base(); c.mode = NEWMV; c.ifsLevel = IFS_MDS0; c.interpFilter = EIGHTTAP_REGULAR;
+    c.interpY = 1; c.interpX = 1;
+    icf_run(c, &caseIdx);
+    // 26: NEARMV single LAST + IFS MDS0 + WARPED_CAUSAL: is_interp_needed_md 0
+    // -> no switchable rate.
+    c = icf_base(); c.mode = NEARMV; c.ifsLevel = IFS_MDS0; c.motionSwitchable = 1;
+    c.allowWarped = 1; c.overlappable = 1; c.numProjRef = 2; c.motionMode = WARPED_CAUSAL;
+    icf_run(c, &caseIdx);
+    // 27: mask compound disabled (enable_masked_compound=0) with compound
+    // candidate: comp group idx rate 0, comp idx path still runs.
+    c = icf_base(); c.mode = NEAREST_NEARESTMV; c.rf0 = LAST_FRAME; c.rf1 = LAST2_FRAME;
+    c.enableMasked = 0; c.compoundIdx = 1; c.curHint = 7;
+    icf_run(c, &caseIdx);
+    // 28: jnt comp disabled (enable_jnt_comp=0) with compound candidate:
+    // comp idx rate skipped (assert compound_idx==1 dropped).
+    c = icf_base(); c.mode = NEAREST_NEARESTMV; c.rf0 = LAST_FRAME; c.rf1 = LAST2_FRAME;
+    c.enableJnt = 0; c.compoundIdx = 1;
+    icf_run(c, &caseIdx);
+    // 29: compound BWDREF+ALTREF (uni) + II off; skip mode allowed with
+    // skipModeCtx 2 (pinned high skip cost -> full luma_rate return arm).
+    c = icf_base(); c.mode = NEAREST_NEARESTMV; c.rf0 = BWDREF_FRAME; c.rf1 = ALTREF_FRAME;
+    c.compoundIdx = 1; c.enableII = 0; c.skipModeCtx = 2; c.skipModeAllowed = 1;
+    c.skipModeFlag = 1; c.above = 15; c.left = 16;
+    icf_run(c, &caseIdx);
+    // 30: single ALTREF + skip mode allowed, skipModeCtx 0 (skip cost <
+    // luma rate -> skip-mode cost return).
+    c = icf_base(); c.mode = NEARMV; c.rf0 = ALTREF_FRAME; c.skipModeCtx = 0;
+    c.skipModeAllowed = 1; c.skipModeFlag = 1;
+    icf_run(c, &caseIdx);
+    // 31: compound DIFFWTD on a small non-comp-allowed bsize (4x4): wedge
+    // bits 0; skip_mode_rate gated off by is_comp_ref_allowed.
+    c = icf_base(); c.mode = NEAREST_NEARESTMV; c.rf0 = LAST_FRAME; c.rf1 = BWDREF_FRAME;
+    c.bsize = BLOCK_4X4; c.compType = COMPOUND_DIFFWTD; c.compGroupIdx = 0;
+    c.compoundIdx = 1; c.skipModeAllowed = 1; c.skipModeFlag = 1;
+    icf_run(c, &caseIdx);
+    // 32: compound 8x8 (min(w,h) >= 8 boundary of the reference-mode bits
+    // gate) LAST+BWDREF, reference_mode select.
+    c = icf_base(); c.mode = NEW_NEWMV; c.rf0 = LAST_FRAME; c.rf1 = BWDREF_FRAME;
+    c.bsize = BLOCK_8X8; c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1;
+    c.above = 9; c.left = 12;
+    icf_run(c, &caseIdx);
+    // 33: compound 4x16 (min(w,h) = 4 < 8, max = 16): reference-mode bits
+    // gate off; MIN/MAX swap would turn it on.
+    c = icf_base(); c.mode = NEAR_NEARMV; c.rf0 = LAST_FRAME; c.rf1 = LAST2_FRAME;
+    c.bsize = BLOCK_4X16; c.compType = COMPOUND_AVERAGE; c.compoundIdx = 1;
+    icf_run(c, &caseIdx);
+}
+
+static void emit_icf_reftype_rows(void) {
+    static const int pairs[4][2] = {{2, 3}, {8, 6}, {12, 15}, {17, 14}};
+    int p, rt, ci = 0;
+    for (p = 0; p < 4; ++p) {
+        for (rt = 1; rt <= 28; ++rt) {
+            ModeDecisionContext ctx;
+            BlkStruct blk;
+            BlockGeom geom;
+            int isComp = rt >= TOTAL_REFS_PER_FRAME;
+            uint64_t bits;
+            memset(&ctx, 0, sizeof(ctx));
+            memset(&blk, 0, sizeof(blk));
+            memset(&geom, 0, sizeof(geom));
+            ic_build_xd(pairs[p][0], pairs[p][1]);
+            blk.av1xd = &g_icXd;
+            ctx.blk_ptr = &blk;
+            ctx.blk_geom = &geom;
+            ctx.md_rate_est_ctx = &g_me;
+            bits = estimate_ref_frame_type_bits(&ctx, &blk, (uint8_t)rt, isComp);
+            printf("icf_reftype %d %d %d %d %d %llu\n", ci++, pairs[p][0], pairs[p][1], rt, isComp,
+                   (unsigned long long)bits);
+        }
+    }
+}
+
+static void emit_icf_swrate_rows(void) {
+    static const int statePairs[4][2] = {{2, 9}, {12, 17}, {6, 15}, {8, 14}};
+    static const int rfPairs[3][2] = {{1, 0}, {1, 5}, {7, 0}};
+    static const int filters[5][2] = {{0, 0}, {0, 1}, {1, 0}, {1, 1}, {2, 2}};
+    static const int interpFilters[2] = {SWITCHABLE, EIGHTTAP_REGULAR};
+    int ci = 0, f, d, r, s, x;
+    for (f = 0; f < 2; ++f) {
+        for (d = 0; d < 2; ++d) {
+            for (r = 0; r < 3; ++r) {
+                for (s = 0; s < 4; ++s) {
+                    for (x = 0; x < 5; ++x) {
+                        ModeDecisionContext ctx;
+                        BlkStruct blk;
+                        BlockGeom geom;
+                        BlockModeInfo bmi;
+                        int32_t rate;
+                        memset(&ctx, 0, sizeof(ctx));
+                        memset(&blk, 0, sizeof(blk));
+                        memset(&geom, 0, sizeof(geom));
+                        memset(&bmi, 0, sizeof(bmi));
+                        ic_build_xd(statePairs[s][0], statePairs[s][1]);
+                        blk.av1xd = &g_icXd;
+                        ctx.blk_ptr = &blk;
+                        ctx.blk_geom = &geom;
+                        ctx.md_rate_est_ctx = &g_me;
+                        g_ppcs.frm_hdr.interpolation_filter = (InterpFilter)interpFilters[f];
+                        g_scs.seq_header.enable_dual_filter = (uint8_t)d;
+                        bmi.ref_frame[0] = (MvReferenceFrame)rfPairs[r][0];
+                        bmi.ref_frame[1] = (MvReferenceFrame)rfPairs[r][1];
+                        bmi.interp_filters = (uint32_t)filters[x][0] | ((uint32_t)filters[x][1] << 16);
+                        rate = svt_aom_get_switchable_rate(&bmi, &g_ppcs.frm_hdr, &ctx, d != 0);
+                        printf("icf_swrate %d %d %d %d %d %d %d %d %d %d\n", ci++, interpFilters[f], d,
+                               rfPairs[r][0], rfPairs[r][1], filters[x][0], filters[x][1],
+                               statePairs[s][0], statePairs[s][1], rate);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void emit_icf_comprate_rows(void) {
+    static const int rfPairs[5][2] = {{1, 2}, {1, 5}, {5, 7}, {4, 7}, {1, 7}};
+    static const int statePairs[2][2] = {{2, 9}, {12, 17}};
+    struct IcfVariant { int cgi, ci, type, wedge; int bsize; int masked; };
+    static const struct IcfVariant variants[8] = {
+        {0, 0, COMPOUND_AVERAGE, 0, BLOCK_16X16, 1},
+        {0, 1, COMPOUND_AVERAGE, 0, BLOCK_16X16, 1},
+        {1, 1, COMPOUND_WEDGE, 0, BLOCK_16X16, 1},
+        {1, 1, COMPOUND_WEDGE, 7, BLOCK_16X16, 1},
+        {1, 1, COMPOUND_WEDGE, 15, BLOCK_16X16, 1},
+        {1, 1, COMPOUND_DIFFWTD, 0, BLOCK_16X16, 1},
+        {0, 1, COMPOUND_AVERAGE, 0, BLOCK_4X4, 0},
+        {1, 1, COMPOUND_WEDGE, 3, BLOCK_8X8, 1},
+    };
+    int ci = 0, rp, v, jnt, hint, sp;
+    for (rp = 0; rp < 5; ++rp) {
+        for (v = 0; v < 8; ++v) {
+            for (jnt = 0; jnt < 2; ++jnt) {
+                for (hint = 0; hint < 2; ++hint) {
+                    for (sp = 0; sp < 2; ++sp) {
+                        ModeDecisionContext ctx;
+                        BlkStruct blk;
+                        BlockGeom geom;
+                        ModeDecisionCandidate cand;
+                        uint32_t rate;
+                        memset(&ctx, 0, sizeof(ctx));
+                        memset(&blk, 0, sizeof(blk));
+                        memset(&geom, 0, sizeof(geom));
+                        memset(&cand, 0, sizeof(cand));
+                        ic_build_xd(statePairs[sp][0], statePairs[sp][1]);
+                        blk.av1xd = &g_icXd;
+                        ctx.blk_ptr = &blk;
+                        ctx.blk_geom = &geom;
+                        ctx.md_rate_est_ctx = &g_me;
+                        geom.bsize = (BlockSize)variants[v].bsize;
+                        geom.bwidth = block_size_wide[variants[v].bsize];
+                        geom.bheight = block_size_high[variants[v].bsize];
+                        memset(&g_ppcs.frm_hdr, 0, sizeof(g_ppcs.frm_hdr));
+                        g_ppcs.frm_hdr.reference_mode = REFERENCE_MODE_SELECT;
+                        memset(&g_scs.seq_header, 0, sizeof(g_scs.seq_header));
+                        g_scs.seq_header.enable_masked_compound = (uint8_t)variants[v].masked;
+                        g_scs.seq_header.enable_interintra_compound = 1;
+                        g_scs.seq_header.enable_dual_filter = 1;
+                        g_scs.seq_header.order_hint_info.enable_order_hint = 1;
+                        g_scs.seq_header.order_hint_info.enable_jnt_comp = (uint8_t)jnt;
+                        g_scs.seq_header.order_hint_info.order_hint_bits = 5;
+                        g_ppcs.cur_order_hint = hint == 0 ? 8u : 7u;
+                        {
+                            int i;
+                            for (i = 0; i < 7; ++i) g_ppcs.ref_order_hint[i] = (uint32_t)kIcfOrderHints[i];
+                        }
+                        cand.block_mi.mode = (rfPairs[rp][1] >= 5 && rfPairs[rp][0] < 5)
+                            ? NEAREST_NEARESTMV
+                            : (rfPairs[rp][0] >= 5 ? NEW_NEWMV : NEAREST_NEARESTMV);
+                        cand.block_mi.ref_frame[0] = (MvReferenceFrame)rfPairs[rp][0];
+                        cand.block_mi.ref_frame[1] = (MvReferenceFrame)rfPairs[rp][1];
+                        cand.block_mi.comp_group_idx = (uint8_t)variants[v].cgi;
+                        cand.block_mi.compound_idx = (uint8_t)variants[v].ci;
+                        cand.block_mi.interinter_comp.type = (CompoundType)variants[v].type;
+                        cand.block_mi.interinter_comp.wedge_index = (uint8_t)variants[v].wedge;
+                        rate = get_compound_mode_rate(&g_pcs, &ctx, &cand, (BlockSize)variants[v].bsize);
+                        printf("icf_comprate %d %d %d %d %d %d %d %d %d %d %d %d %d %d %u\n", ci++,
+                               variants[v].bsize, variants[v].masked, jnt, hint, statePairs[sp][0],
+                               statePairs[sp][1], (int)cand.block_mi.mode, rfPairs[rp][0], rfPairs[rp][1],
+                               variants[v].cgi, variants[v].ci, variants[v].type, variants[v].wedge,
+                               (unsigned)rate);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void emit_inter_cost(void) {
+    icf_init_tables();
+    emit_icf_cost_rows();
+    emit_icf_reftype_rows();
+    emit_icf_swrate_rows();
+    emit_icf_comprate_rows();
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -865,5 +1449,6 @@ int main(void) {
     emit_set_cand_reduction();
     emit_estimate_syntax_rate_inter();  // P2-6: appended at the end (intra-row guard)
     emit_inter_ctx();                   // P2-7a: appended at the end
+    emit_inter_cost();                  // P2-7b: appended at the end
     return 0;
 }

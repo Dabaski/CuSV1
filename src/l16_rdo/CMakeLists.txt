@@ -1,4 +1,4 @@
-add_library(av1_rdo STATIC rate_est.cpp mode_config.cpp md_slices.cpp md_slices2.cpp md_inject.cpp full_loop.cpp inter_ctx.cpp)
+add_library(av1_rdo STATIC rate_est.cpp mode_config.cpp md_slices.cpp md_slices2.cpp md_inject.cpp full_loop.cpp inter_ctx.cpp inter_cost.cpp)
 target_include_directories(av1_rdo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(av1_rdo PUBLIC av1_core av1_transforms)
 
