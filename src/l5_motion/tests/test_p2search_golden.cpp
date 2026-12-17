@@ -41,6 +41,7 @@ namespace {
 using motion::Mv;
 using motion::MvCostParam;
 using motion::MvCostType;
+using motion::ObmcSubpelTreeParams;
 using motion::SubpelMvLimits;
 using motion::SubpelTreeCtx;
 using motion::SubpelTreeParams;
@@ -686,4 +687,123 @@ TEST_CASE("golden g4c_treep/g4c_tree: both subpel trees match compiled SVT C") {
     }
     CHECK(checkedP == 113);
     CHECK(checkedT == 106);
+}
+
+// ===========================================================================
+// P2-4: the av1me.c OBMC subpel surface (search_step_table, the upsampled
+// OBMC pref-error pair, and svt_av1_find_best_obmc_sub_pixel_tree_up).
+// ===========================================================================
+
+TEST_CASE("golden g4d_step: search_step_table matches the compiled SVT table") {
+    int checked = 0;
+    const Mv* table = motion::obmcSearchStepTable();
+    for (const auto& t : loadGoldenLines()) {
+        if (t[0] != "g4d_step") continue;
+        REQUIRE(t.size() == 4);
+        const int i = tokInt(t, 1);
+        REQUIRE(i >= 0);
+        REQUIRE(i < 12);
+        CHECK_MESSAGE((int)table[i].x == tokInt(t, 2), "step x mismatch #" << i);
+        CHECK_MESSAGE((int)table[i].y == tokInt(t, 3), "step y mismatch #" << i);
+        ++checked;
+    }
+    CHECK(checked == 12);
+}
+
+TEST_CASE("golden g4d_obmcpref: upsampled_obmc_pref_error matches compiled SVT C") {
+    int checked = 0;
+    Fixture& fx = fixture();
+    for (const auto& t : loadGoldenLines()) {
+        if (t[0] != "g4d_obmcpref") continue;
+        REQUIRE(t.size() == 10);
+        const int sc = tokInt(t, 1), w = tokInt(t, 2), h = tokInt(t, 3), sst = tokInt(t, 4);
+        const int r = tokInt(t, 5), c = tokInt(t, 6), yoff = tokInt(t, 7);
+        SubpelVarParams vp;
+        fillVar(vp, sc, w, h, sst, 0);
+        const Mv mv = mkMv(c, r);
+        const std::uint8_t* yb = fx.refBase(sc) + yoff;
+        const std::uint8_t* yp = yb + (r >> 3) * kRefStride + (c >> 3);
+        std::uint32_t sse = 0;
+        const int got = (int)motion::upsampledObmcPrefError(&mv, fx.mask.data(), vp, fx.wsrc.data(), yp, kRefStride,
+                                                            c & 7, r & 7, w, h, &sse, sst);
+        CHECK_MESSAGE(got == tokInt(t, 8), "obmcpref ret mismatch #" << checked << " got " << got);
+        CHECK_MESSAGE(sse == tokU(t, 9), "obmcpref sse mismatch #" << checked);
+        ++checked;
+    }
+    CHECK(checked == 36);
+}
+
+TEST_CASE("golden g4d_obmcsetup: upsampled_setup_obmc_center_error matches compiled SVT C") {
+    int checked = 0;
+    Fixture& fx = fixture();
+    for (const auto& t : loadGoldenLines()) {
+        if (t[0] != "g4d_obmcsetup") continue;
+        REQUIRE(t.size() == 17);
+        const int sc = tokInt(t, 1), w = tokInt(t, 2), h = tokInt(t, 3), sst = tokInt(t, 4);
+        const int bx = tokInt(t, 5), by = tokInt(t, 6);
+        const int mvx = tokInt(t, 7), mvy = tokInt(t, 8);
+        const int rx = tokInt(t, 9), ry = tokInt(t, 10);
+        const int epb = tokInt(t, 11);
+        // Column 12 (ctype) is a fixture label only: the reference pair takes
+        // mvjcost/mvcost/error_per_bit and no cost-type switch.
+        const int lp = tokInt(t, 13);
+        SubpelVarParams vp;
+        fillVar(vp, sc, w, h, sst, 0);
+        const Mv best = mkMv(mvx, mvy);
+        const Mv ref = mkMv(rx, ry);
+        const int offset = by * kRefStride + bx;
+        std::uint32_t sse = 0;
+        int dist = 0;
+        const std::uint32_t got = motion::upsampledSetupObmcCenterError(
+            &best, &ref, epb, fx.mask.data(), vp, fx.wsrc.data(), fx.refBase(sc), kRefStride, w, h, offset,
+            fx.mvjcost, fx.mvcostStack, &sse, &dist, (std::uint8_t)lp, sst);
+        CHECK_MESSAGE(got == tokU(t, 14), "obmcsetup ret mismatch #" << checked << " got " << got);
+        CHECK_MESSAGE(dist == tokInt(t, 15), "obmcsetup dist mismatch #" << checked);
+        CHECK_MESSAGE(sse == tokU(t, 16), "obmcsetup sse mismatch #" << checked);
+        ++checked;
+    }
+    CHECK(checked == 48);
+}
+
+TEST_CASE("golden g4d_obmc: find_best_obmc_sub_pixel_tree_up matches compiled SVT C") {
+    int checked = 0;
+    Fixture& fx = fixture();
+    for (const auto& t : loadGoldenLines()) {
+        if (t[0] != "g4d_obmc") continue;
+        REQUIRE(t.size() == 23);
+        const int sc = tokInt(t, 1), bsize = tokInt(t, 2);
+        const int isSecond = tokInt(t, 3), allowHp = tokInt(t, 4), forcedStop = tokInt(t, 5);
+        const int iters = tokInt(t, 6), epb = tokInt(t, 7), lp = tokInt(t, 8), accurate = tokInt(t, 9);
+        const int rx = tokInt(t, 10), ry = tokInt(t, 11);
+        const int bx0 = tokInt(t, 12), by0 = tokInt(t, 13);
+        const int w = kBlockWide[bsize], h = kBlockHigh[bsize];
+
+        ObmcSubpelTreeParams x{};
+        x.wsrcBuf = fx.wsrc.data();
+        x.maskBuf = fx.mask.data();
+        x.mvLimits.col_min = tokInt(t, 14);
+        x.mvLimits.col_max = tokInt(t, 15);
+        x.mvLimits.row_min = tokInt(t, 16);
+        x.mvLimits.row_max = tokInt(t, 17);
+        x.refBuf = fx.refBase(sc);
+        x.refStride = kRefStride;
+        x.bsize = bsize;
+        x.approxInterRate = (std::uint8_t)lp;
+        SubpelVarParams vp;
+        fillVar(vp, sc, w, h, accurate, 0);
+        Mv refMv = mkMv(rx, ry);
+        Mv best = mkMv(bx0, by0);
+        int dist = 0;
+        std::uint32_t sse = 0;
+        const int got = motion::findBestObmcSubPixelTreeUp(x, &best, &refMv, allowHp, epb, vp, forcedStop, iters,
+                                                           fx.mvjcost, fx.mvcostStack, &dist, &sse, isSecond,
+                                                           accurate);
+        CHECK_MESSAGE(got == tokInt(t, 20), "obmc ret mismatch #" << checked << " got " << got);
+        CHECK_MESSAGE((int)best.x == tokInt(t, 18), "obmc bestx mismatch #" << checked << " got " << (int)best.x);
+        CHECK_MESSAGE((int)best.y == tokInt(t, 19), "obmc besty mismatch #" << checked << " got " << (int)best.y);
+        CHECK_MESSAGE(dist == tokInt(t, 21), "obmc dist mismatch #" << checked << " got " << dist);
+        CHECK_MESSAGE(sse == tokU(t, 22), "obmc sse mismatch #" << checked);
+        ++checked;
+    }
+    CHECK(checked == 94);
 }

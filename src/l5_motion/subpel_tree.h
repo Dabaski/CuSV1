@@ -130,4 +130,53 @@ int findBestSubPixelTreePruned(SubpelTreeCtx* ictx, const SubpelTreeParams* msPa
 int findBestSubPixelTree(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, Mv startMv, Mv* bestMv,
                          int* distortion, std::uint32_t* sse1, amvp::BlockSize bsize);
 
+// ---------------------------------------------------------------------------
+// P2-4: the av1me.c OBMC subpel surface (av1me.c:708-1054).
+// ---------------------------------------------------------------------------
+
+// av1me.c:708-721 search_step_table (12 entries: the four hstep=4 cardinals,
+// the four hstep=2 cardinals, the four hstep=1 cardinals).
+const Mv* obmcSearchStepTable();
+
+// The consumed ModeDecisionContext / IntraBcContext window of the OBMC tree:
+// ctx->wsrc_buf / ctx->mask_buf / ctx->blk_geom->bsize /
+// ctx->approx_inter_rate and x->mv_limits / x->xdplane[0].pre[is_second].
+struct ObmcSubpelTreeParams {
+    const std::int32_t* wsrcBuf;        // ctx->wsrc_buf
+    const std::int32_t* maskBuf;        // ctx->mask_buf
+    MvLimits            mvLimits;       // x->mv_limits (fullpel limits)
+    const std::uint8_t* refBuf;         // x->xdplane[0].pre[is_second].buf
+    int                 refStride;      // x->xdplane[0].pre[is_second].stride
+    int                 bsize;          // ctx->blk_geom->bsize (BlockSize index)
+    std::uint8_t        approxInterRate;// ctx->approx_inter_rate
+};
+
+// av1me.c:811-848 upsampled_obmc_pref_error: runs the injected upsampled
+// predictor for mv and scores the prediction with vfp->ovf (pred w x h vs
+// wsrc/mask). subpelSearch is the reference's use_accurate_subpel_search
+// value (1 or 2), passed through to the predictor as subpel_search.
+std::uint32_t upsampledObmcPrefError(const Mv* mv, const std::int32_t* mask, const SubpelVarParams& varParams,
+                                     const std::int32_t* wsrc, const std::uint8_t* y, int yStride, int subpelXQ3,
+                                     int subpelYQ3, int w, int h, std::uint32_t* sse, int subpelSearch);
+
+// av1me.c:850-866 upsampled_setup_obmc_center_error: the accurate center
+// cost (upsampled OBMC pref error + light or full mv cost); *distortion
+// receives the ovf error and *sse1 its sse.
+std::uint32_t upsampledSetupObmcCenterError(const Mv* bestMv, const Mv* refMv, int errorPerBit,
+                                            const std::int32_t* mask, const SubpelVarParams& varParams,
+                                            const std::int32_t* wsrc, const std::uint8_t* y, int yStride, int w,
+                                            int h, int offset, int* mvjcost, const int* const mvcost[2],
+                                            std::uint32_t* sse1, int* distortion,
+                                            std::uint8_t useLowPrecisionCostEstimation, int subpelSearch);
+
+// av1me.c:878-1054 svt_av1_find_best_obmc_sub_pixel_tree_up: the OBMC subpel
+// tree (center error + per-round cardinal/diagonal checks + the
+// SECOND_LEVEL_CHECKS_BEST follow-up; accurate path via the upsampled OBMC
+// pref error, fast path via osvf). bestMv is the reference's in/out Mv:
+// fullpel in, 1/8-pel out. Returns the best error (int, as the reference).
+int findBestObmcSubPixelTreeUp(const ObmcSubpelTreeParams& x, Mv* bestMv, const Mv* refMv, int allowHp,
+                               int errorPerBit, const SubpelVarParams& varParams, int forcedStop, int itersPerStep,
+                               int* mvjcost, const int* const mvcost[2], int* distortion, std::uint32_t* sse1,
+                               int isSecond, int useAccurateSubpelSearch);
+
 }  // namespace motion

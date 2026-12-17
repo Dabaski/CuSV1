@@ -63,6 +63,35 @@ inline std::uint32_t roundPow2U(std::uint32_t value, int n) {
     return (value + ((((std::uint32_t)1 << n) >> 1))) >> n;
 }
 
+// common_utils.c:286-291 (verbatim): block_size_wide / block_size_high.
+constexpr int kBlockWide[22] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                                64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+constexpr int kBlockHigh[22] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                                32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
+
+// av1me.c:708-721 (verbatim): search_step_table.
+const Mv kSearchStepTable[12] = {
+    {{-4, 0}},
+    {{4, 0}},
+    {{0, -4}},
+    {{0, 4}},
+    {{-2, 0}},
+    {{2, 0}},
+    {{0, -2}},
+    {{0, 2}},
+    {{-1, 0}},
+    {{1, 0}},
+    {{0, -1}},
+    {{0, 1}}};
+
+// av1me.c:869-876 (verbatim): the OBMC subpel helpers.
+inline int sp(int x) { return x & 7; }
+
+inline const std::uint8_t* pre(const std::uint8_t* buf, int stride, int r, int c) {
+    const int offset = (r >> 3) * stride + (c >> 3);
+    return buf + offset;
+}
+
 }  // namespace
 
 // mcomp.c:112-152 svt_upsampled_pref_error, verbatim (the upsampled predictor
@@ -469,6 +498,247 @@ int findBestSubPixelTree(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, 
 
         hstep >>= 1;
     }
+
+    return (int)besterr;
+}
+
+// ===========================================================================
+// P2-4: the av1me.c OBMC subpel surface.
+// ===========================================================================
+
+const Mv* obmcSearchStepTable() { return kSearchStepTable; }
+
+// av1me.c:811-848 upsampled_obmc_pref_error, verbatim (the hbd arm is
+// CONFIG_AV1_HIGHBITDEPTH == 0 in the pinned tree - 8-bit cell; the
+// reference's svt_aom_upsampled_pred call is the injected callable).
+std::uint32_t upsampledObmcPrefError(const Mv* mv, const std::int32_t* mask, const SubpelVarParams& varParams,
+                                     const std::int32_t* wsrc, const std::uint8_t* y, int yStride, int subpelXQ3,
+                                     int subpelYQ3, int w, int h, std::uint32_t* sse, int subpelSearch) {
+    std::uint32_t besterr;
+    (void)mv;
+
+    std::uint8_t pred[kMaxSbSquare];
+    varParams.upsampledPredFn(y, yStride, pred, w, h, subpelXQ3, subpelYQ3, subpelSearch);
+    besterr = varParams.ovf(pred, w, wsrc, mask, sse);
+    return besterr;
+}
+
+// av1me.c:850-866 upsampled_setup_obmc_center_error, verbatim.
+std::uint32_t upsampledSetupObmcCenterError(const Mv* bestMv, const Mv* refMv, int errorPerBit,
+                                            const std::int32_t* mask, const SubpelVarParams& varParams,
+                                            const std::int32_t* wsrc, const std::uint8_t* y, int yStride, int w,
+                                            int h, int offset, int* mvjcost, const int* const mvcost[2],
+                                            std::uint32_t* sse1, int* distortion,
+                                            std::uint8_t useLowPrecisionCostEstimation, int subpelSearch) {
+    std::uint32_t besterr = upsampledObmcPrefError(bestMv, mask, varParams, wsrc, y + offset, yStride, 0, 0, w, h,
+                                                   sse1, subpelSearch);
+    *distortion = (int)besterr;
+    if (useLowPrecisionCostEstimation) {
+        besterr += (std::uint32_t)mvErrCostLight(bestMv, refMv);
+    } else {
+        besterr += (std::uint32_t)mvErrCost(bestMv, refMv, mvjcost, mvcost, errorPerBit);
+    }
+    return besterr;
+}
+
+// av1me.c:878-1054 svt_av1_find_best_obmc_sub_pixel_tree_up, verbatim. The
+// xd/cm/mi_row/mi_col routing context drops (the injected predictor ignores
+// it); the reference's CHECK_BETTER0/CHECK_BETTER1 + SECOND_LEVEL_CHECKS_BEST
+// macro family becomes the two checkBetter lambdas + runSecondLevel.
+int findBestObmcSubPixelTreeUp(const ObmcSubpelTreeParams& x, Mv* bestMv, const Mv* refMv, int allowHp,
+                               int errorPerBit, const SubpelVarParams& varParams, int forcedStop, int itersPerStep,
+                               int* mvjcost, const int* const mvcost[2], int* distortion, std::uint32_t* sse1,
+                               int isSecond, int useAccurateSubpelSearch) {
+    const int32_t* const wsrc = x.wsrcBuf;
+    const int32_t* const mask = x.maskBuf;
+    const int32_t* const z = wsrc;
+    const int32_t* const srcAddress = z;
+    (void)srcAddress;
+    // The reference selects x->xdplane[0].pre[is_second] here; the port
+    // resolves the active reference plane at the caller into x.refBuf (the
+    // S5 ruling, as in getObmcMvpredVar).
+    (void)isSecond;
+    std::uint32_t besterr = (std::uint32_t)INT_MAX;
+    std::uint32_t sse;
+    std::uint32_t thismse;
+    int           br = bestMv->y * 8;
+    int           bc = bestMv->x * 8;
+    int           hstep = 4;
+    int           round = 3 - forcedStop;
+    int           tr;
+    int           tc;
+    const Mv*     searchStep = kSearchStepTable;
+    int           bestIdx = -1;
+    std::uint32_t costArray[5];
+    const int     w = kBlockWide[x.bsize];
+    const int     h = kBlockHigh[x.bsize];
+    const std::uint8_t lp = x.approxInterRate;
+    int           minc, maxc, minr, maxr;
+
+    setSubpelMvSearchRange(&x.mvLimits, &minc, &maxc, &minr, &maxr, refMv);
+
+    const std::uint8_t* y = x.refBuf;
+    const int           yStride = x.refStride;
+    const int           offset = bestMv->y * yStride + bestMv->x;
+
+    if (!allowHp && round == 3) {
+        round = 2;
+    }
+
+    bestMv->y = (std::int16_t)(bestMv->y * 8);
+    bestMv->x = (std::int16_t)(bestMv->x * 8);
+    // use_accurate_subpel_search can be 0 or 1 or 2
+    besterr = useAccurateSubpelSearch
+        ? upsampledSetupObmcCenterError(bestMv, refMv, errorPerBit, mask, varParams, z, y, yStride, w, h, offset,
+                                        mvjcost, mvcost, sse1, distortion, lp, useAccurateSubpelSearch)
+        : setupObmcCenterError(mask, bestMv, refMv, errorPerBit, varParams.ovf, z, y, yStride, offset, mvjcost, mvcost,
+                               sse1, lp, distortion);
+
+    // The reference CHECK_BETTER0(v, r, c, lp) (the osvf path).
+    auto checkBetter0 = [&](std::uint32_t& v, int r, int c) {
+        if (c >= minc && c <= maxc && r >= minr && r <= maxr) {
+            thismse = varParams.osvf(pre(y, yStride, r, c), yStride, sp(c), sp(r), z, mask, &sse);
+            const Mv thisMv = mvOf(c, r);
+            if (lp) {
+                v = (std::uint32_t)mvErrCostLight(&thisMv, refMv);
+            } else {
+                v = (std::uint32_t)mvErrCost(&thisMv, refMv, mvjcost, mvcost, errorPerBit);
+            }
+            if ((v + thismse) < besterr) {
+                besterr = v + thismse;
+                br = r;
+                bc = c;
+                *distortion = (int)thismse;
+                *sse1 = sse;
+            }
+        } else {
+            v = (std::uint32_t)INT_MAX;
+        }
+    };
+    // The reference CHECK_BETTER1(v, r, c, lp) (the upsampled OBMC path).
+    auto checkBetter1 = [&](std::uint32_t& v, int r, int c) {
+        if (c >= minc && c <= maxc && r >= minr && r <= maxr) {
+            const Mv thisMv = mvOf(c, r);
+            thismse = upsampledObmcPrefError(&thisMv, mask, varParams, z, pre(y, yStride, r, c), yStride, sp(c),
+                                             sp(r), w, h, &sse, useAccurateSubpelSearch);
+            if (lp) {
+                v = (std::uint32_t)mvErrCostLight(&thisMv, refMv);
+            } else {
+                v = (std::uint32_t)mvErrCost(&thisMv, refMv, mvjcost, mvcost, errorPerBit);
+            }
+            if ((v + thismse) < besterr) {
+                besterr = v + thismse;
+                br = r;
+                bc = c;
+                *distortion = (int)thismse;
+                *sse1 = sse;
+            }
+        } else {
+            v = (std::uint32_t)INT_MAX;
+        }
+    };
+
+    for (int iter = 0; iter < round; ++iter) {
+        // Check vertical and horizontal sub-pixel positions.
+        int idx = 0;
+        for (; idx < 4; ++idx) {
+            tr = br + searchStep[idx].y;
+            tc = bc + searchStep[idx].x;
+            if (tc >= minc && tc <= maxc && tr >= minr && tr <= maxr) {
+                const Mv thisMv = mvOf(tc, tr);
+                thismse = useAccurateSubpelSearch
+                    ? upsampledObmcPrefError(&thisMv, mask, varParams, z, pre(y, yStride, tr, tc), yStride, sp(tc),
+                                             sp(tr), w, h, &sse, useAccurateSubpelSearch)
+                    : varParams.osvf(pre(y, yStride, tr, tc), yStride, sp(tc), sp(tr), z, mask, &sse);
+                if (lp) {
+                    costArray[idx] = thismse + (std::uint32_t)mvErrCostLight(&thisMv, refMv);
+                } else {
+                    costArray[idx] = thismse + (std::uint32_t)mvErrCost(&thisMv, refMv, mvjcost, mvcost, errorPerBit);
+                }
+                if (costArray[idx] < besterr) {
+                    bestIdx = idx;
+                    besterr = costArray[idx];
+                    *distortion = (int)thismse;
+                    *sse1 = sse;
+                }
+            } else {
+                costArray[idx] = (std::uint32_t)INT_MAX;
+            }
+        }
+
+        // Check diagonal sub-pixel position
+        int kc = (costArray[0] <= costArray[1] ? -hstep : hstep);
+        int kr = (costArray[2] <= costArray[3] ? -hstep : hstep);
+
+        tc = bc + kc;
+        tr = br + kr;
+        if (tc >= minc && tc <= maxc && tr >= minr && tr <= maxr) {
+            const Mv thisMv = mvOf(tc, tr);
+            thismse = useAccurateSubpelSearch
+                ? upsampledObmcPrefError(&thisMv, mask, varParams, z, pre(y, yStride, tr, tc), yStride, sp(tc),
+                                         sp(tr), w, h, &sse, useAccurateSubpelSearch)
+                : varParams.osvf(pre(y, yStride, tr, tc), yStride, sp(tc), sp(tr), z, mask, &sse);
+            if (lp) {
+                costArray[4] = thismse + (std::uint32_t)mvErrCostLight(&thisMv, refMv);
+            } else {
+                costArray[4] = thismse + (std::uint32_t)mvErrCost(&thisMv, refMv, mvjcost, mvcost, errorPerBit);
+            }
+
+            if (costArray[4] < besterr) {
+                bestIdx = 4;
+                besterr = costArray[4];
+                *distortion = (int)thismse;
+                *sse1 = sse;
+            }
+        } else {
+            costArray[idx] = (std::uint32_t)INT_MAX;
+        }
+
+        if (bestIdx < 4 && bestIdx >= 0) {
+            br += searchStep[bestIdx].y;
+            bc += searchStep[bestIdx].x;
+        } else if (bestIdx == 4) {
+            br = tr;
+            bc = tc;
+        }
+
+        if (itersPerStep > 1 && bestIdx != -1) {
+            // SECOND_LEVEL_CHECKS_BEST(1) / (0): the reference macro family,
+            // expanded for the accurate and fast check callables.
+            auto secondLevel = [&](bool accurate) {
+                std::uint32_t second;
+                const int     br0 = br;
+                const int     bc0 = bc;
+                assert(tr == br || tc == bc);
+                if (tr == br && tc != bc) {
+                    kc = bc - tc;
+                } else if (tr != br && tc == bc) {
+                    kr = br - tr;
+                }
+                if (accurate) {
+                    checkBetter1(second, br0 + kr, bc0);
+                    checkBetter1(second, br0, bc0 + kc);
+                    if (br0 != br || bc0 != bc) checkBetter1(second, br0 + kr, bc0 + kc);
+                } else {
+                    checkBetter0(second, br0 + kr, bc0);
+                    checkBetter0(second, br0, bc0 + kc);
+                    if (br0 != br || bc0 != bc) checkBetter0(second, br0 + kr, bc0 + kc);
+                }
+            };
+            if (useAccurateSubpelSearch) {
+                secondLevel(true);
+            } else {
+                secondLevel(false);
+            }
+        }
+
+        searchStep += 4;
+        hstep >>= 1;
+        bestIdx = -1;
+    }
+
+    bestMv->y = (std::int16_t)br;
+    bestMv->x = (std::int16_t)bc;
 
     return (int)besterr;
 }
