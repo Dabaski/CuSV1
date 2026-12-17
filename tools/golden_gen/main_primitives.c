@@ -2409,15 +2409,29 @@ printf("f16q_modes:");
         if (rc5) { fprintf(stderr, "CS5 drive FAILED rc=%d\n", rc5); return 1; }
     }
 
+    // ---- M1-a4b: the forced-inter emission walk (single 64x64 leaf) ---------
+    // The independent frame-1 walk (docs/m1_a4_design_2026-12-17.md sections
+    // 0, 1.1, 1.2, 5-a4b): reference = the CS4 S=32 (c32) frame-0 recon;
+    // forced LAST/NEARESTMV/MV=(0,0)/EIGHTTAP_REGULAR/skip=0; luma TX_64X64
+    // (compacted emission domain) + U/V TX_32X32. Gate lines: inter64_tile,
+    // inter64_eobs, inter64_recon_y/u/v. Must run AFTER the CS4 drive (the
+    // c32 recon is its reference) and BEFORE the a4a drive (which packs the
+    // real inter tile into frame_obu_v3_inter / tu_inter64).
+    {
+        const int rc6 = svtd_inter_drive();
+        if (rc6) { fprintf(stderr, "A4B inter drive FAILED rc=%d\n", rc6); return 1; }
+    }
+
     // ---- M1-a4a: inter frame header + multi-frame SPS + 2-frame TU assembly -
     // The independent 2-frame stream walk (docs/m1_a4_design_2026-12-17.md
     // section 2): TD + SPS(still_picture=0) + OBU_FRAME(key, v3 header) + TD
-    // + OBU_FRAME(inter, 88-bit header). Tile = the CS4 S=32 (c32) walk tile
-    // for both frames (a4a scope note: decoding is a4b). Gate lines:
-    // sps_obu_v3_multi / frame_obu_v3_inter / tu_inter64.
+    // + OBU_FRAME(inter, 88-bit header). Frame 0's tile = the CS4 S=32 (c32)
+    // walk tile; frame 1's tile = the a4b inter64_tile (the real forced-inter
+    // walk; the a4a placeholder that reused c32 for both frames is retired).
+    // Gate lines: sps_obu_v3_multi / frame_obu_v3_inter / tu_inter64.
     {
-        const int rc6 = svtd_a4a_drive();
-        if (rc6) { fprintf(stderr, "A4A drive FAILED rc=%d\n", rc6); return 1; }
+        const int rc7 = svtd_a4a_drive();
+        if (rc7) { fprintf(stderr, "A4A drive FAILED rc=%d\n", rc7); return 1; }
     }
     return 0;
 }

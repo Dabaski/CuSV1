@@ -117,10 +117,13 @@ foreach ($pair in @(@("ecs44_tile", "ecs44_bytes"), @("tu_color4", "tu_color4"),
                     @("ecs432_tile", "ecs432_bytes"), @("tu_color32", "tu_color32"))) {
     Emit-HexBlock $sb5 $pair[0] (Gate-Bytes $pair[1]) ""
 }
-# M1-a4a: the two-frame stream gate lines - the multi-frame SPS (still_picture
-# = 0), the inter OBU (88-bit header + the c32 walk tile) and the full
-# two-frame TU = TD + SPS_multi + key OBU + TD + inter OBU.
-foreach ($name in @("sps_obu_v3_multi", "frame_obu_v3_inter", "tu_inter64")) {
+# M1-a4a + a4b: the two-frame stream gate lines - the multi-frame SPS
+# (still_picture = 0), the inter OBU (88-bit header + the REAL inter64 walk
+# tile), the inter64 walk tile itself (the l8 test's assembleTwoFrameTUv3
+# input), and the full two-frame TU = TD + SPS_multi + key OBU + TD + inter
+# OBU. (l6 loads inter64_tile/eobs/recon from expected_primitives.txt directly,
+# the FS3 dynamic-loader pattern; the tile array here feeds the l8 TU assembly.)
+foreach ($name in @("sps_obu_v3_multi", "frame_obu_v3_inter", "inter64_tile", "tu_inter64")) {
     Emit-HexBlock $sb5 $name (Gate-Bytes $name) ""
 }
 # the last block keeps the file's two-newline convention trimmed: the committed

@@ -617,6 +617,39 @@ Emit-Verbatim "entropy_coding.c" "static void add_trailing_bits" "add_trailing_b
 Emit-Verbatim "entropy_coding.c" "static int32_t write_uleb_obu_size" "write_uleb_obu_size"
 Emit-Verbatim "entropy_coding.c" "EbErrorType svt_aom_encode_td_av1" "svt_aom_encode_td_av1"
 
+# ---- M1-a4b: inter default CDF tables (the forced-inter walk) ----
+# The five default tables the forced single-reference inter walk consumes
+# (beside the already-extracted default_partition_cdf / default_skip_cdfs):
+# default_intra_inter_cdf (cabac_context_model.c:441-443), default_single_ref_cdf
+# (:459-463), default_newmv_cdf (:348-350), default_zeromv_cdf (:352-354),
+# default_refmv_cdf (:356-358). The dimensions need the frame-type enum
+# (definitions.h:1357-1386: LAST_FRAME..ALTREF_FRAME, FWD_REFS, BWD_REFS,
+# SINGLE_REFS) and the mode-context macros (definitions.h:1319-1329:
+# NEWMV_MODE_CONTEXTS / GLOBALMV_MODE_CONTEXTS / REFMV_MODE_CONTEXTS /
+# GLOBALMV_OFFSET / REFMV_OFFSET / the three ctx masks) plus the two frame
+# context counts (definitions.h:1346, :1348: INTRA_INTER_CONTEXTS,
+# REF_CONTEXTS). NOTE (G2, as for the later rungs): the committed svt_gen.c
+# carries later hand-appended extracts and is the source of truth; the
+# blocks below are the provenance record for the a4b tables appended at its
+# end (verbatim), not a regeneration path.
+Emit-Verbatim "definitions.h" "enum {
+    NONE_FRAME = -1," "MvReferenceFrame frame-type enum"
+Emit-Macro "definitions.h" "#define NEWMV_MODE_CONTEXTS" "NEWMV_MODE_CONTEXTS"
+Emit-Macro "definitions.h" "#define GLOBALMV_MODE_CONTEXTS" "GLOBALMV_MODE_CONTEXTS"
+Emit-Macro "definitions.h" "#define REFMV_MODE_CONTEXTS" "REFMV_MODE_CONTEXTS"
+Emit-Macro "definitions.h" "#define GLOBALMV_OFFSET" "GLOBALMV_OFFSET"
+Emit-Macro "definitions.h" "#define REFMV_OFFSET" "REFMV_OFFSET"
+Emit-Macro "definitions.h" "#define NEWMV_CTX_MASK" "NEWMV_CTX_MASK"
+Emit-Macro "definitions.h" "#define GLOBALMV_CTX_MASK" "GLOBALMV_CTX_MASK"
+Emit-Macro "definitions.h" "#define REFMV_CTX_MASK" "REFMV_CTX_MASK"
+Emit-Macro "definitions.h" "#define INTRA_INTER_CONTEXTS" "INTRA_INTER_CONTEXTS"
+Emit-Macro "definitions.h" "#define REF_CONTEXTS" "REF_CONTEXTS"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_newmv_cdf" "default_newmv_cdf"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_zeromv_cdf" "default_zeromv_cdf"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_refmv_cdf" "default_refmv_cdf"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_intra_inter_cdf" "default_intra_inter_cdf"
+Emit-Verbatim "cabac_context_model.c" "static const AomCdfProb default_single_ref_cdf" "default_single_ref_cdf"
+
 # ---- build_intra_predictors with the documented get_filt_type shim ----
 $r = Extract-Block $files["enc_intra_prediction.c"] "static void build_intra_predictors(const MacroBlockD* xd" "build_intra_predictors"
 $shimmed = $r.body.Replace("const int32_t filt_type   = get_filt_type(xd, plane);", "const int32_t filt_type   = svtd_filt_type; /* SHIM: get_filt_type(xd, plane) replaced by generator shim (enc_intra_prediction.c:186); svtd_filt_type set per call */")

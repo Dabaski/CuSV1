@@ -9419,3 +9419,99 @@ static void svtd_variance_c(const uint8_t* a, int a_stride, const uint8_t* b, in
         b += b_stride;
     }
 }
+
+// ============================================================================
+// M1-a4b: inter default CDF extracts (cabac_context_model.c:348-358, :441-443,
+// :459-463 + definitions.h:1319-1329, :1346, :1348, :1357-1386). Verbatim
+// blocks appended at the tail (extract.ps1 records the same provenance);
+// the committed svt_gen.c is the source of truth (the G2 note).
+// ============================================================================
+
+// ==== SVT-AV1 definitions.h :1357 - MvReferenceFrame frame-type enum (verbatim extract; do not edit) ====
+enum {
+    NONE_FRAME = -1,
+    INTRA_FRAME,
+    LAST_FRAME,
+    LAST2_FRAME,
+    LAST3_FRAME,
+    GOLDEN_FRAME,
+    BWDREF_FRAME,
+    ALTREF2_FRAME,
+    ALTREF_FRAME,
+    REF_FRAMES,
+
+    // Extra/scratch reference frame. It may be:
+    // - used to update the ALTREF2_FRAME ref (see lshift_bwd_ref_frames()), or
+    // - updated from ALTREF2_FRAME ref (see rshift_bwd_ref_frames()).
+    EXTREF_FRAME = REF_FRAMES,
+
+    // Number of inter (non-intra) reference types.
+    INTER_REFS_PER_FRAME = ALTREF_FRAME - LAST_FRAME + 1,
+
+    TOTAL_REFS_PER_FRAME = ALTREF_FRAME - INTRA_FRAME + 1,
+
+    // Number of forward (aka past) reference types.
+    FWD_REFS = GOLDEN_FRAME - LAST_FRAME + 1,
+
+    // Number of backward (aka future) reference types.
+    BWD_REFS = ALTREF_FRAME - BWDREF_FRAME + 1,
+
+    SINGLE_REFS = FWD_REFS + BWD_REFS,
+};
+
+// ==== SVT-AV1 definitions.h :1319 - NEWMV_MODE_CONTEXTS (verbatim extract; do not edit) ====
+#define NEWMV_MODE_CONTEXTS 6
+
+// ==== SVT-AV1 definitions.h :1320 - GLOBALMV_MODE_CONTEXTS (verbatim extract; do not edit) ====
+#define GLOBALMV_MODE_CONTEXTS 2
+
+// ==== SVT-AV1 definitions.h :1321 - REFMV_MODE_CONTEXTS (verbatim extract; do not edit) ====
+#define REFMV_MODE_CONTEXTS 6
+
+// ==== SVT-AV1 definitions.h :1324 - GLOBALMV_OFFSET (verbatim extract; do not edit) ====
+#define GLOBALMV_OFFSET 3
+
+// ==== SVT-AV1 definitions.h :1325 - REFMV_OFFSET (verbatim extract; do not edit) ====
+#define REFMV_OFFSET 4
+
+// ==== SVT-AV1 definitions.h :1327 - NEWMV_CTX_MASK (verbatim extract; do not edit) ====
+#define NEWMV_CTX_MASK ((1 << GLOBALMV_OFFSET) - 1)
+
+// ==== SVT-AV1 definitions.h :1328 - GLOBALMV_CTX_MASK (verbatim extract; do not edit) ====
+#define GLOBALMV_CTX_MASK ((1 << (REFMV_OFFSET - GLOBALMV_OFFSET)) - 1)
+
+// ==== SVT-AV1 definitions.h :1329 - REFMV_CTX_MASK (verbatim extract; do not edit) ====
+#define REFMV_CTX_MASK ((1 << (8 - REFMV_OFFSET)) - 1)
+
+// ==== SVT-AV1 definitions.h :1346 - INTRA_INTER_CONTEXTS (verbatim extract; do not edit) ====
+#define INTRA_INTER_CONTEXTS 4
+
+// ==== SVT-AV1 definitions.h :1348 - REF_CONTEXTS (verbatim extract; do not edit) ====
+#define REF_CONTEXTS 3
+
+// ==== SVT-AV1 cabac_context_model.c :348 - default_newmv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_newmv_cdf[NEWMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(24035)}, {AOM_CDF2(16630)}, {AOM_CDF2(15339)}, {AOM_CDF2(8386)}, {AOM_CDF2(12222)}, {AOM_CDF2(4676)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :352 - default_zeromv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_zeromv_cdf[GLOBALMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(2175)}, {AOM_CDF2(1054)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :356 - default_refmv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(23974)}, {AOM_CDF2(24188)}, {AOM_CDF2(17848)}, {AOM_CDF2(28622)}, {AOM_CDF2(24312)}, {AOM_CDF2(19923)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :441 - default_intra_inter_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(806)}, {AOM_CDF2(16662)}, {AOM_CDF2(20186)}, {AOM_CDF2(26538)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :459 - default_single_ref_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CDF_SIZE(2)] = {
+    {{AOM_CDF2( 4897)}, {AOM_CDF2( 1555)}, {AOM_CDF2( 4236)}, {AOM_CDF2( 8650)}, {AOM_CDF2(  904)}, {AOM_CDF2( 1444)}},
+    {{AOM_CDF2(16973)}, {AOM_CDF2(16751)}, {AOM_CDF2(19647)}, {AOM_CDF2(24773)}, {AOM_CDF2(11014)}, {AOM_CDF2(15087)}},
+    {{AOM_CDF2(29744)}, {AOM_CDF2(30279)}, {AOM_CDF2(31194)}, {AOM_CDF2(31895)}, {AOM_CDF2(26875)}, {AOM_CDF2(30304)}}
+};

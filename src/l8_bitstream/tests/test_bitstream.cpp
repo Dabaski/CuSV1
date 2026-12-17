@@ -736,24 +736,30 @@ TEST_CASE("CS5: the color TU artifacts - three-way identity per size") {
 }
 
 TEST_CASE("inter frame header v3 + two-frame TU assembly match gate") {
-    // M1-a4a: the 2-frame stream (docs/m1_a4_design_2026-12-17.md section 2):
-    // TD + SPS(still_picture=0) + OBU_FRAME(key, v3 header) + TD +
-    // OBU_FRAME(inter, 88-bit header), 64x64 4:2:0 q100, one tile. Forced
-    // inter config: LAST only, single reference, MV=0, EIGHTTAP_REGULAR,
-    // primary_ref NONE, refresh_frame_context DISABLED, refresh mask 0x01,
-    // ref_frame_idx[0..6] = 0, tx_mode LARGEST, reduced_tx_set 1.
-    // Gate lines (regenerated): sps_obu_v3_multi 11 B, frame_obu_v3_inter
-    // 157 B, tu_inter64 324 B. The a4a gate tile is the CS4 S=32 (c32) walk
-    // tile for both frames (the inter emission walk + decode are a4b).
-    const std::uint32_t tileLen = (std::uint32_t)sizeof(ecs432_tile);
+    // M1-a4a + a4b: the 2-frame stream (docs/m1_a4_design_2026-12-17.md
+    // sections 2 and 5-a4b): TD + SPS(still_picture=0) + OBU_FRAME(key, v3
+    // header) + TD + OBU_FRAME(inter, 88-bit header), 64x64 4:2:0 q100, one
+    // tile. Forced inter config: LAST only, single reference, MV=0,
+    // EIGHTTAP_REGULAR, primary_ref NONE, refresh_frame_context DISABLED,
+    // refresh mask 0x01, ref_frame_idx[0..6] = 0, tx_mode LARGEST,
+    // reduced_tx_set 1. Frame 0's tile is the CS4 S=32 (c32) keyframe walk
+    // tile (ecs432_tile); frame 1's tile is the REAL forced-inter walk tile
+    // (inter64_tile, the a4b generator drive), NOT the a4a placeholder.
+    const std::uint32_t keyTileLen = (std::uint32_t)sizeof(ecs432_tile);
+    const std::uint32_t interTileLen = (std::uint32_t)sizeof(inter64_tile);
+
+    // the pinned 88-bit inter header (11 bytes, byte-aligned, no pad); the
+    // range check below proves the walk writes all 88 bits.
+    static const unsigned char wantHdrPin[11] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x03,
+                                                 0x64, 0x00, 0x00, 0x00, 0x80};
     // frame_obu_v3_inter = OBU header (1) + uleb (1..5) + 88-bit header (11)
-    // + tile; derive the header offset from the gate's own size (no
-    // hand-typed 0x32/0x9a assumptions in the byte comparison).
-    const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(11 + tileLen);
-    REQUIRE(sizeof(frame_obu_v3_inter) == 1 + uleb + 11 + tileLen);
+    // + inter tile; derive the header offset from the gate's own size.
+    const std::uint32_t uleb = (std::uint32_t)bitstream::ulebSizeInBytes(11 + interTileLen);
+    REQUIRE(sizeof(frame_obu_v3_inter) == 1 + uleb + 11 + interTileLen);
     CHECK(frame_obu_v3_inter[0] == 0x32);  // OBU_FRAME
     const unsigned char* wantHdr = frame_obu_v3_inter + 1 + uleb;
     const unsigned char* wantTile = wantHdr + 11;
+    for (int i = 0; i < 11; ++i) CHECK((unsigned)wantHdr[i] == (unsigned)wantHdrPin[i]);
 
     // 1. the inter header: 88 bits byte-aligned -> exactly 11 bytes. The
     // buffer is pre-filled with 0xAA so the pin proves every bit of all 11
@@ -762,10 +768,12 @@ TEST_CASE("inter frame header v3 + two-frame TU assembly match gate") {
     memset(hdrBuf, 0xAA, sizeof(hdrBuf));
     const std::uint32_t hdrSize = bitstream::writeInterFrameHeaderV3(hdrBuf);
     REQUIRE(hdrSize == 11);
-    for (std::uint32_t i = 0; i < 11; ++i) CHECK((unsigned)hdrBuf[i] == (unsigned)wantHdr[i]);
+    for (std::uint32_t i = 0; i < 11; ++i) CHECK((unsigned)hdrBuf[i] == (unsigned)wantHdrPin[i]);
 
-    // 2. the multi-frame SPS: still_picture = 0, one bit apart from the
-    // keyframe v3 SPS payload (0x10 -> 0x00 at payload byte 0 bit 3).
+    // 2. the multi-frame SPS: 11 bytes total, still_picture = 0, one bit
+    // apart from the keyframe v3 SPS payload (0x10 -> 0x00 at payload byte
+    // 0 bit 3).
+    REQUIRE(sizeof(sps_obu_v3_multi) == 11);
     unsigned char spsPayload[32];
     memset(spsPayload, 0, sizeof(spsPayload));
     const std::uint32_t spsSize = bitstream::writeSequenceHeaderObuV3(spsPayload, 64, 0);
@@ -786,7 +794,7 @@ TEST_CASE("inter frame header v3 + two-frame TU assembly match gate") {
     unsigned char tuBuf[2048];
     memset(tuBuf, 0, sizeof(tuBuf));
     const std::uint32_t tuSize =
-        bitstream::assembleTwoFrameTUv3(tuBuf, ecs432_tile, tileLen, ecs432_tile, tileLen, 64);
+        bitstream::assembleTwoFrameTUv3(tuBuf, ecs432_tile, keyTileLen, inter64_tile, interTileLen, 64);
     REQUIRE(tuSize == sizeof(tu_inter64));
     for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tuBuf[i] == (unsigned)tu_inter64[i]);
 
@@ -800,9 +808,9 @@ TEST_CASE("inter frame header v3 + two-frame TU assembly match gate") {
     REQUIRE(interOff + sizeof(frame_obu_v3_inter) == sizeof(tu_inter64));
     for (std::uint32_t i = 0; i < sizeof(frame_obu_v3_inter); ++i)
         CHECK((unsigned)tu_inter64[interOff + i] == (unsigned)frame_obu_v3_inter[i]);
-    // the inter OBU's tile segment is the c32 walk tile
-    for (std::uint32_t i = 0; i < tileLen; ++i)
-        CHECK((unsigned)wantTile[i] == (unsigned)ecs432_tile[i]);
+    // the inter OBU's tile segment is the REAL inter64 walk tile
+    for (std::uint32_t i = 0; i < interTileLen; ++i)
+        CHECK((unsigned)wantTile[i] == (unsigned)inter64_tile[i]);
 
     // 4. the keyframe OBU inside the two-frame TU is the UNCHANGED v3
     // keyframe OBU: byte-identical to the key OBU of the single-frame

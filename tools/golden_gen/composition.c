@@ -5716,6 +5716,14 @@ static uint32_t svtd_cs2_tile16_pos;
 // CS5: the captured CS4 walk tiles per size (the color TU payloads).
 static uint8_t svtd_cs4_tile[4][32768];
 static uint32_t svtd_cs4_tile_pos[4];
+// M1-a4b: the CS4 S=32 (c32) frame-0 recon - the reference the forced-inter
+// drive predicts from (captured beside the c32 tile; populated by the CS4
+// drive which main_primitives.c runs first).
+static uint8_t svtd_cs4_recon_y[4096], svtd_cs4_recon_u[1024], svtd_cs4_recon_v[1024];
+// M1-a4b: the captured forced-inter walk tile (the real inter64_tile; the a4a
+// 2-frame TU drive consumes it in place of the a4a placeholder).
+static uint8_t svtd_inter64_tile[32768];
+static uint32_t svtd_inter64_tile_pos;
 // The CH3 32x32 UV plane template generalized (svtd_frame_chroma_auto_16x16_q
 // is the S==16 shape). U plane = the CH3 template source (the CS2 fixture).
 // 64x64 luma ramp: rows 0-15 = 2*(i+j+2), rows 16-31 = 0); V plane = 255 - U
@@ -7064,7 +7072,13 @@ static int svtd_cs4_uv_q_drive(int S) {
     if (S == 4) { memcpy(svtd_cs4_tile[0], buf, w.pos); svtd_cs4_tile_pos[0] = w.pos; }
     else if (S == 8) { memcpy(svtd_cs4_tile[1], buf, w.pos); svtd_cs4_tile_pos[1] = w.pos; }
     else if (S == 16) { memcpy(svtd_cs4_tile[2], buf, w.pos); svtd_cs4_tile_pos[2] = w.pos; }
-    else { memcpy(svtd_cs4_tile[3], buf, w.pos); svtd_cs4_tile_pos[3] = w.pos; }
+    else {
+        memcpy(svtd_cs4_tile[3], buf, w.pos); svtd_cs4_tile_pos[3] = w.pos;
+        // M1-a4b: capture the c32 frame-0 recon (the inter drive's reference)
+        memcpy(svtd_cs4_recon_y, recon_y, sizeof(svtd_cs4_recon_y));
+        memcpy(svtd_cs4_recon_u, recon_u, sizeof(svtd_cs4_recon_u));
+        memcpy(svtd_cs4_recon_v, recon_v, sizeof(svtd_cs4_recon_v));
+    }
 
     // read twin: the full decoder walk (fresh reader + fresh CDFs). The kf
     // ctx derives from the DECODED luma modes (= the decided modes, raster);
@@ -7331,6 +7345,257 @@ static int svtd_cs5_drive(void) {
     return 0;
 }
 
+// ---- M1-a4b: the forced-inter emission walk (single 64x64 leaf) ------------
+// The independent second implementation of frame 1 (docs/m1_a4_design_
+// 2026-12-17.md sections 0, 1.1, 1.2, 5-a4b): the CS4 S=32 fixture and the
+// captured frame-0 recon (svtd_cs4_recon_y/u/v) are the reference; the forced
+// MV=(0,0) EIGHTTAP_REGULAR prediction is the reference copy (the phase-0
+// regular taps are {0,0,0,128,0,0,0,0}, the identity); residual = source -
+// reference; the luma TX_64X64 chain runs the compacted emission domain
+// (top-left 32x32 -> quantizeFp64x64Token -> expand for inv64), the U then V
+// TX_32X32 chains follow. The symbol walk is hand-rolled in DECODER read
+// order from the out-of-tree aom decoder (the emission-order authority; the
+// SVT writer writes the same fields in the same order):
+//   [partition NONE at the 64x64 root]       read_partition, decodeframe.c:1343
+//   [skip = 0, ctx 0]                        read_skip_txfm, decodemv.c:446
+//   [is_inter = 1, ctx 0]                    read_is_inter_block, :1223
+//   [single ref LAST: p1/p3/p4 = 0,0,0]      read_ref_frames, :1006
+//     (ctx 1 for all three: zero neighbor ref counts take the equality branch
+//      of get_pred_context_single_ref_p1/p3/p4, entropy_coding.c:2032-2089)
+//   [inter mode NEARESTMV: newmv=1, zeromv=1, refmv=0, mode_ctx 0]
+//                                            read_inter_mode, :177
+//     (aom read_inter_mode reads a 0 as NEWMV/GLOBALMV/NEARESTMV; the encoder
+//      writes mode != NEWMV etc., entropy_coding.c:1386-1404)
+//   [luma TX_64X64 chain][U TX_32X32 chain][V TX_32X32 chain]
+// No per-block cdef/delta-q/segment bits (the frame config disables them); no
+// tx-size bit (TX_MODE_LARGEST); no inter tx-type bit (luma TX_64X64 is the
+// DCTONLY set; chroma never signals one); no drl/mv/motion-mode/interp/
+// compound bits (NEARESTMV, non-switchable EIGHTTAP_REGULAR, single ref).
+// The read twin below is the full decoder-order mirror; it must round-trip
+// symbol-for-symbol and end CDF-equal (loud gate). Gate lines: inter64_tile,
+// inter64_eobs (luma, U, V), inter64_recon_y/u/v.
+typedef struct SvtdInterCdf {
+    AomCdfProb intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb newmv_cdf[NEWMV_MODE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb zeromv_cdf[GLOBALMV_MODE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)];
+} SvtdInterCdf;
+
+static void svtd_inter_cdf_init(SvtdInterCdf* fc) {
+    memcpy(fc->intra_inter_cdf, default_intra_inter_cdf, sizeof(fc->intra_inter_cdf));
+    memcpy(fc->single_ref_cdf, default_single_ref_cdf, sizeof(fc->single_ref_cdf));
+    memcpy(fc->newmv_cdf, default_newmv_cdf, sizeof(fc->newmv_cdf));
+    memcpy(fc->zeromv_cdf, default_zeromv_cdf, sizeof(fc->zeromv_cdf));
+    memcpy(fc->refmv_cdf, default_refmv_cdf, sizeof(fc->refmv_cdf));
+}
+
+static int svtd_inter_drive(void) {
+    static uint8_t y_src[4096], u_src[1024], v_src[1024];
+    for (int i = 0; i < 64; ++i)
+        for (int j = 0; j < 64; ++j) y_src[i * 64 + j] = (uint8_t)((i < 32) ? (i + j + 1) : 0);
+    for (int i = 0; i < 32; ++i)
+        for (int j = 0; j < 32; ++j) {
+            const uint8_t u = (uint8_t)((i < 16) ? 2 * (i + j + 2) : 0);
+            u_src[i * 32 + j] = u;
+            v_src[i * 32 + j] = (uint8_t)(255 - u);
+        }
+    static uint8_t recon_y[4096], recon_u[1024], recon_v[1024];
+    static int16_t lres[4096];
+    // prediction = the frame-0 recon copy (MV=0 EIGHTTAP_REGULAR identity);
+    // residual = source - reference
+    for (int i = 0; i < 4096; ++i) lres[i] = (int16_t)(y_src[i] - svtd_cs4_recon_y[i]);
+    // the luma TX_64X64 compacted emission domain: token scan = the 32x32 grid
+    int16_t lscan[1024], uscan[1024];
+    svtd_default_scan_64x64_token(lscan);
+    svtd_default_scan_32x32(uscan);
+    SvtdQuantTables t;
+    svtd_build_quantizer_luma(100, &t);
+    Ts1FrameContext fc, fc_r;
+    ts1_init(&fc, 100);
+    ts1_init(&fc_r, 100);
+    static AomCdfProb part_cdf[PARTITION_CONTEXTS][CDF_SIZE(EXT_PARTITION_TYPES)];
+    static AomCdfProb skip_cdf[SKIP_CONTEXTS][CDF_SIZE(2)];
+    static AomCdfProb part_cdf_r[PARTITION_CONTEXTS][CDF_SIZE(EXT_PARTITION_TYPES)];
+    static AomCdfProb skip_cdf_r[SKIP_CONTEXTS][CDF_SIZE(2)];
+    memcpy(part_cdf, default_partition_cdf, sizeof(part_cdf));
+    memcpy(skip_cdf, default_skip_cdfs, sizeof(skip_cdf));
+    memcpy(part_cdf_r, default_partition_cdf, sizeof(part_cdf_r));
+    memcpy(skip_cdf_r, default_skip_cdfs, sizeof(skip_cdf_r));
+    static SvtdInterCdf ifc, ifc_r;
+    svtd_inter_cdf_init(&ifc);
+    svtd_inter_cdf_init(&ifc_r);
+    static uint8_t buf[32768];
+    memset(buf, 0, sizeof(buf));
+    AomWriter w;
+    w.ec.buf = buf;
+    svt_od_ec_enc_reset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+    static uint8_t pAboveRun[64], pLeftRun[16];
+    memset(pAboveRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pAboveRun));
+    memset(pLeftRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
+    // ---- the frame-1 symbol walk (decoder read order) ----
+    // 1. partition NONE at the 64x64 root (the SB root; fresh partition ctx)
+    {
+        const int rootCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, 0, 0, BLOCK_64X64);
+        aom_write_symbol(&w, PARTITION_NONE, part_cdf[rootCtx],
+                         svt_aom_partition_cdf_length(BLOCK_64X64));
+    }
+    // 2. skip = 0, ctx 0 (no neighbors -> above_skip + left_skip = 0)
+    aom_write_symbol(&w, 0, skip_cdf[0], 2);
+    ecpart_update_ctx(pAboveRun, pLeftRun, 0, 0, BLOCK_64X64);
+    // 3. is_inter = 1, ctx 0 (no above/left -> getIntraInterContext returns 0)
+    aom_write_symbol(&w, 1, ifc.intra_inter_cdf[0], 2);
+    // 4. single ref LAST: p1, p3, p4 each at ctx 1 (equality branch, zero
+    // counts); bits 0, 0, 0 = "not p1", "not LAST3/GOLDEN", "LAST"
+    aom_write_symbol(&w, 0, ifc.single_ref_cdf[1][0], 2);
+    aom_write_symbol(&w, 0, ifc.single_ref_cdf[1][2], 2);
+    aom_write_symbol(&w, 0, ifc.single_ref_cdf[1][3], 2);
+    // 5. inter mode NEARESTMV at mode_ctx 0: write_inter_mode writes
+    // (mode != NEWMV)=1, (mode != GLOBALMV)=1, (mode != NEARESTMV)=0
+    aom_write_symbol(&w, 1, ifc.newmv_cdf[0], 2);
+    aom_write_symbol(&w, 1, ifc.zeromv_cdf[0], 2);
+    aom_write_symbol(&w, 0, ifc.refmv_cdf[0], 2);
+    // 6. LUMA TX_64X64 chain: fwd64 -> compact top-left 32x32 -> token
+    // quantize -> token walk (luma skip ctx 0, dc sign ctx 0; the inter
+    // tx-type gate is off at TX_64X64: the DCTONLY set -> no symbol)
+    static int32_t lcb[4096];
+    static TranLow lqc[4096], ldq[4096];
+    memset(lcb, 0, sizeof(lcb));
+    svtd_fwd2d64x64(lres, 64, lcb, svt_av1_fdct64_new);
+    for (int r = 1; r < 32; ++r)
+        memcpy(lcb + r * 32, lcb + r * 64, 32 * sizeof(*lcb));
+    memset(lqc, 0, sizeof(lqc));
+    memset(ldq, 0, sizeof(ldq));
+    uint16_t leob = 0;
+    svtd_quantize_fp_64x64_token(lcb, &t, lscan, lqc, ldq, &leob);
+    svtd_write_coeffs_txb(&w, &fc, lqc, lscan, TX_64X64, leob, 0, 0, DC_PRED,
+                          COMPONENT_LUMA, DCT_DCT, 100);
+    // luma recon: expand the compacted dq back into the 64-wide zeroed array
+    // and inv64 onto the reference-copy prediction
+    static int32_t ldq64[4096];
+    memset(ldq64, 0, sizeof(ldq64));
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) ldq64[r * 64 + c] = ldq[r * 32 + c];
+    static uint8_t lpred[4096];
+    memcpy(lpred, svtd_cs4_recon_y, sizeof(lpred));
+    svtd_inv2dadd64x64(ldq64, lpred, 64, svt_av1_idct64_new);
+    memcpy(recon_y, lpred, sizeof(recon_y));
+    // 7. U chain then V chain (U BEFORE V), TX_32X32 each: the chroma skip
+    // ctx is 7 (whole-block chroma, zero neighbor NAs -> ctx_base 0 + 7), no
+    // tx-type symbol (chroma never signals one)
+    uint16_t ceobs[2] = {0, 0};
+    static TranLow cqc_w[2][1024];
+    for (int comp = 0; comp < 2; ++comp) {
+        const uint8_t* csrc = comp ? v_src : u_src;
+        const uint8_t* cpred = comp ? svtd_cs4_recon_v : svtd_cs4_recon_u;
+        uint8_t* crecon = comp ? recon_v : recon_u;
+        static int16_t cres[1024];
+        for (int i = 0; i < 1024; ++i) cres[i] = (int16_t)(csrc[i] - cpred[i]);
+        static int32_t ccb[1024];
+        static TranLow cqc[1024], cdq[1024];
+        memset(ccb, 0, sizeof(ccb));
+        memset(cqc, 0, sizeof(cqc));
+        memset(cdq, 0, sizeof(cdq));
+        uint16_t ceob = 0;
+        svtd_fwd2d32x32(cres, 32, ccb, svt_av1_fdct32_new);
+        svtd_quantize_fp_32x32(ccb, &t, uscan, cqc, cdq, &ceob);
+        ceobs[comp] = ceob;
+        memcpy(cqc_w[comp], cqc, sizeof(cqc));
+        svtd_write_coeffs_txb(&w, &fc, cqc, uscan, TX_32X32, ceob, 7, 0, DC_PRED,
+                              COMPONENT_CHROMA, DCT_DCT, 100);
+        static uint8_t cpredbuf[1024];
+        memcpy(cpredbuf, cpred, sizeof(cpredbuf));
+        svtd_inv2dadd32x32(cdq, cpredbuf, 32, svt_av1_idct32_new);
+        memcpy(crecon, cpredbuf, sizeof(cpredbuf));
+    }
+    aom_stop_encode(&w);
+    memcpy(svtd_inter64_tile, buf, w.pos);
+    svtd_inter64_tile_pos = w.pos;
+
+    // ---- the read twin: the decoder-order mirror + CDF-equality self-check ----
+    aom_reader r;
+    if (aom_reader_init(&r, buf, w.pos)) return 2;
+    r.allow_update_cdf = 1;
+    memset(pAboveRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pAboveRun));
+    memset(pLeftRun, (int)INVALID_NEIGHBOR_DATA, sizeof(pLeftRun));
+    {
+        const int rootCtx = ecpart_derive_ctx(pAboveRun, pLeftRun, 0, 0, BLOCK_64X64);
+        const int rpart = aom_read_symbol_(&r, part_cdf_r[rootCtx],
+                                           svt_aom_partition_cdf_length(BLOCK_64X64));
+        if (rpart != PARTITION_NONE) { fprintf(stderr, "inter rt partition %d\n", rpart); return 3; }
+    }
+    {
+        const int rskip = aom_read_symbol_(&r, skip_cdf_r[0], 2);
+        if (rskip != 0) { fprintf(stderr, "inter rt skip %d\n", rskip); return 3; }
+    }
+    {
+        const int ris = aom_read_symbol_(&r, ifc_r.intra_inter_cdf[0], 2);
+        if (ris != 1) { fprintf(stderr, "inter rt is_inter %d\n", ris); return 3; }
+    }
+    // single ref LAST: p1 bit 0, then p3 bit 0, then p4 bit 0
+    {
+        const int rp1 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[1][0], 2);
+        if (rp1 != 0) { fprintf(stderr, "inter rt p1 %d\n", rp1); return 3; }
+        const int rp3 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[1][2], 2);
+        if (rp3 != 0) { fprintf(stderr, "inter rt p3 %d\n", rp3); return 3; }
+        const int rp4 = aom_read_symbol_(&r, ifc_r.single_ref_cdf[1][3], 2);
+        if (rp4 != 0) { fprintf(stderr, "inter rt p4 %d\n", rp4); return 3; }
+    }
+    // inter mode: read_inter_mode reads 0 as NEWMV / GLOBALMV / NEARESTMV
+    {
+        const int rnew = aom_read_symbol_(&r, ifc_r.newmv_cdf[0], 2);
+        if (rnew != 1) { fprintf(stderr, "inter rt newmv %d\n", rnew); return 3; }
+        const int rzero = aom_read_symbol_(&r, ifc_r.zeromv_cdf[0], 2);
+        if (rzero != 1) { fprintf(stderr, "inter rt zeromv %d\n", rzero); return 3; }
+        const int rref = aom_read_symbol_(&r, ifc_r.refmv_cdf[0], 2);
+        if (rref != 0) { fprintf(stderr, "inter rt refmv %d\n", rref); return 3; }
+    }
+    // luma chain
+    {
+        TranLow rc[4096];
+        memset(rc, 0, sizeof(rc));
+        int rt_tx = 0;
+        const int reob = svtd_read_coeffs_txb(&r, &fc_r, rc, lscan, TX_64X64, 0, 0, DC_PRED,
+                                              COMPONENT_LUMA, 100, &rt_tx);
+        if (reob != (int)leob) { fprintf(stderr, "inter rt leob %d\n", reob); return 3; }
+        if (rt_tx != DCT_DCT) { fprintf(stderr, "inter rt ltx %d\n", rt_tx); return 3; }
+        for (int i = 0; i < 4096; ++i)
+            if (rc[i] != lqc[i]) { fprintf(stderr, "inter rt lcoeff %d\n", i); return 3; }
+    }
+    // U chain then V chain
+    for (int comp = 0; comp < 2; ++comp) {
+        TranLow rcc[1024];
+        memset(rcc, 0, sizeof(rcc));
+        const int reob = svtd_read_coeffs_txb(&r, &fc_r, rcc, uscan, TX_32X32, 7, 0, DC_PRED,
+                                              COMPONENT_CHROMA, 100, NULL);
+        if (reob != (int)ceobs[comp]) { fprintf(stderr, "inter rt ceob %d\n", reob); return 3; }
+        for (int i = 0; i < 1024; ++i)
+            if (rcc[i] != cqc_w[comp][i]) { fprintf(stderr, "inter rt ccoeff %d\n", i); return 3; }
+    }
+    if (memcmp(&fc, &fc_r, sizeof(Ts1FrameContext))) { fprintf(stderr, "inter cdf mismatch (ec)\n"); return 4; }
+    if (memcmp(&ifc, &ifc_r, sizeof(SvtdInterCdf))) { fprintf(stderr, "inter cdf mismatch (ifc)\n"); return 4; }
+    if (memcmp(part_cdf, part_cdf_r, sizeof(part_cdf))) { fprintf(stderr, "inter cdf mismatch (part)\n"); return 4; }
+    if (memcmp(skip_cdf, skip_cdf_r, sizeof(skip_cdf))) { fprintf(stderr, "inter cdf mismatch (skip)\n"); return 4; }
+
+    // ---- gate lines ----
+    printf("inter64_tile %u", w.pos);
+    for (uint32_t i = 0; i < w.pos; ++i) printf(" %02x", buf[i]);
+    printf("\n");
+    printf("inter64_eobs %d %d %d\n", (int)leob, (int)ceobs[0], (int)ceobs[1]);
+    printf("inter64_recon_y");
+    for (int i = 0; i < 4096; ++i) printf(" %u", recon_y[i]);
+    printf("\n");
+    printf("inter64_recon_u");
+    for (int i = 0; i < 1024; ++i) printf(" %u", recon_u[i]);
+    printf("\n");
+    printf("inter64_recon_v");
+    for (int i = 0; i < 1024; ++i) printf(" %u", recon_v[i]);
+    printf("\n");
+    return 0;
+}
+
 // ---- M1-a4a: inter frame header + multi-frame SPS + 2-frame TU assembly ----
 // The independent transcription of the 2-frame stream (docs/m1_a4_design_
 // 2026-12-17.md section 2): TD + SPS(multi) + OBU_FRAME(key) + TD +
@@ -7463,11 +7728,13 @@ static uint32_t svtd_bsf3_frame_obu_v3_inter(uint8_t* dst, const uint8_t* tile_d
     return write_offset + obu_payload_size;
 }
 
-// Gate drive. Line order: sps_obu_v3_multi, frame_obu_v3_inter, tu_inter64.
-// The tile for the a4a gate is the CS4 S=32 (c32) walk tile: the single 64x64
-// leaf keyframe walk (luma TX_64X64, chroma TX_32X32) - the same tile is the
-// key OBU's tile and, as the design's a4a scope note allows, stands in for
-// the inter tile too (the inter emission walk + decode gate are a4b).
+// Gate drive. Line order: sps_obu_v3_multi, frame_obu_v3_inter, tu_inter64
+// (the inter64_* lines of the a4b inter drive are emitted by svtd_inter_drive,
+// which main_primitives.c runs immediately before this drive). Frame 0's tile
+// is the CS4 S=32 (c32) walk tile (the single 64x64 leaf keyframe walk: luma
+// TX_64X64, chroma TX_32X32); frame 1's tile is the REAL forced-inter walk
+// tile captured by svtd_inter_drive (inter64_tile) - the a4a placeholder that
+// reused the c32 tile for both OBUs is retired.
 // tu_inter64 = TD + SPS_multi + OBU_FRAME(key, v3 header) + TD +
 //              OBU_FRAME(inter, 88-bit header).
 static int svtd_a4a_drive(void) {
@@ -7480,20 +7747,27 @@ static int svtd_a4a_drive(void) {
     memset(inter_obu, 0, sizeof(inter_obu));
     memset(tu_buf, 0, sizeof(tu_buf));
 
+    if (svtd_cs4_tile_pos[3] == 0 || svtd_inter64_tile_pos == 0) {
+        fprintf(stderr, "A4A drive: missing CS4 c32 or inter64 tile (run order)\n");
+        return 1;
+    }
+
     const uint32_t sps_size = svtd_bsf3_encode_sps_v3_multi(sps_multi);
     printf("sps_obu_v3_multi %u", sps_size);
     for (uint32_t i = 0; i < sps_size; ++i) printf(" %02x", sps_multi[i]);
     printf("\n");
 
-    const uint8_t* tile_data = svtd_cs4_tile[3];
-    const uint32_t tile_size = svtd_cs4_tile_pos[3];
+    const uint8_t* key_tile = svtd_cs4_tile[3];
+    const uint32_t key_tile_size = svtd_cs4_tile_pos[3];
+    const uint8_t* inter_tile = svtd_inter64_tile;
+    const uint32_t inter_tile_size = svtd_inter64_tile_pos;
 
-    const uint32_t inter_size = svtd_bsf3_frame_obu_v3_inter(inter_obu, tile_data, tile_size);
+    const uint32_t inter_size = svtd_bsf3_frame_obu_v3_inter(inter_obu, inter_tile, inter_tile_size);
     printf("frame_obu_v3_inter %u", inter_size);
     for (uint32_t i = 0; i < inter_size; ++i) printf(" %02x", inter_obu[i]);
     printf("\n");
 
-    const uint32_t key_size = svtd_bsf3_frame_obu_v3(key_obu, tile_data, tile_size);
+    const uint32_t key_size = svtd_bsf3_frame_obu_v3(key_obu, key_tile, key_tile_size);
     uint32_t offset = 0;
     svt_aom_encode_td_av1(tu_buf + offset);
     offset += 2;
