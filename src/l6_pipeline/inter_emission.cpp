@@ -12,63 +12,6 @@
 
 namespace pipeline {
 
-void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc) {
-    // 1. partition NONE at the 64x64 root. The SB root's partition context is
-    // derived from fresh (INVALID) above/left bytes: single 64x64 frame, root
-    // is the whole SB, has_rows = has_cols = 1 (aom decodeframe.c:1309-1310,
-    // 1343-1345). writePartition computes the context internally.
-    entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, INVALID_NEIGHBOR_DATA,
-                            INVALID_NEIGHBOR_DATA, entropy::PARTITION_NONE);
-    // 2. skip = 0 at ctx 0: no above/left neighbors -> above_skip + left_skip
-    // = 0 (entropy_coding.c:983-989).
-    entropy::writeSkip(w, fc, 0, 0);
-
-    // 3. the forced single-reference inter block: LAST, NEARESTMV, MV = (0,0),
-    // EIGHTTAP_REGULAR, skip_mode = 0, SIMPLE_TRANSLATION. The forced decision
-    // fills the block-mode carrier the same way the walk's prediction args do.
-    entropy::InterMbMi mbmi{};
-    mbmi.mode = entropy::NEARESTMV;
-    mbmi.ref_frame[0] = LAST_FRAME;
-    mbmi.ref_frame[1] = NONE_FRAME;
-    mbmi.interp_filters = 0;  // EIGHTTAP_REGULAR packed y|(x<<16)
-    mbmi.motion_mode = entropy::SIMPLE_TRANSLATION;
-    mbmi.num_proj_ref = 0;
-    mbmi.compound_idx = 0;
-    mbmi.comp_group_idx = 0;
-    mbmi.skip_mode = 0;
-    mbmi.skip = 0;
-
-    // The single-block neighbor state: no above, no left, zero ref counts.
-    entropy::InterMbD xd{};
-    xd.above_mi = nullptr;
-    xd.left_mi = nullptr;
-    xd.up_available = 0;
-    xd.left_available = 0;
-    xd.mi_stride = 16;  // 64x64 frame = 16x16 mi
-    entropy::collectNeighborsRefCounts(&xd);
-
-    // Frame 1 starts from the default inter CDFs: primary_ref_frame =
-    // PRIMARY_REF_NONE and refresh_frame_context = DISABLED (design section 2.2
-    // decoder invariants: aom decodeframe.c:5138, :5326).
-    entropy::InterFc ifc;
-    entropy::initDefaultInterFrameContext(&ifc);
-
-    // 4. is_inter = 1 at ctx 0 (no above/left -> getIntraInterContext = 0).
-    entropy::writeIsInter(w, &ifc, &xd, 1);
-    // 5. reference frames: single LAST. reference_mode = SINGLE_REFERENCE emits
-    // no block-level reference-mode symbol (writeRefFrames :2104-2187 only
-    // writes it for REFERENCE_MODE_SELECT); the single-ref tree then writes
-    // p1 = 0 (not BWDREF..ALTREF), p3 = 0 (not LAST3/GOLDEN), p4 = 0 (LAST).
-    // Each context getter takes its equality branch on the zero neighbor
-    // counts -> ctx 1 for all three (entropy_coding.c:2032-2089).
-    entropy::writeRefFrames(w, &ifc, &xd, &mbmi, entropy::BLOCK_64X64,
-                            entropy::SINGLE_REFERENCE);
-    // 6. inter mode NEARESTMV at mode_ctx 0: write_inter_mode writes
-    // (mode != NEWMV)=1, (mode != GLOBALMV)=1, (mode != NEARESTMV)=0 through
-    // newmv_cdf[0], zeromv_cdf[0], refmv_cdf[0] (entropy_coding.c:1386-1404).
-    entropy::writeInterMode(w, &ifc, mbmi.mode, 0);
-}
-
 // ---------------------------------------------------------------------------
 // M1-a4c: the 2x2-of-32x32 forced-inter grid walk.
 // ---------------------------------------------------------------------------
@@ -79,9 +22,14 @@ constexpr int kGridLeaves = 4;
 // The per-frame grid state (design sec 1.3: single-threaded state reset on leaf
 // 0). The two carrier copies (l5 MbModeInfo grid, l7 InterMbMi/InterMbD) are
 // filled from one forced LeafPlan; the InterFc and the partition above/left
-// bytes run across the four leaves.
+// bytes run across the leaves. a4c6: the state serves both forced walks - the
+// 1x1 grid of 64x64 leaves (a4b, lumaB 64) and the 2x2 grid of 32x32 leaves
+// (a4c, lumaB 32) - through one leaf walk and one context helper.
 struct InterGridState {
     int active;
+    int lumaB;    // 64 (1x1 single leaf) or 32 (2x2 grid)
+    int gridSide; // 64 / lumaB = 1 or 2 leaves per side
+    int leafMi;   // lumaB / 4 = 16 or 8 mi units per leaf side
     entropy::InterFc ifc;
     std::uint8_t pAbove[64];
     std::uint8_t pLeft[16];
@@ -105,8 +53,11 @@ struct InterGridState {
 
 InterGridState g;
 
-void resetGridState(InterGridState& s) {
+void resetGridState(InterGridState& s, int lumaB) {
     s.active = 1;
+    s.lumaB = lumaB;
+    s.gridSide = 64 / lumaB;
+    s.leafMi = lumaB / 4;
     entropy::initDefaultInterFrameContext(&s.ifc);
     memset(s.pAbove, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.pAbove));
     memset(s.pLeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.pLeft));
@@ -118,7 +69,7 @@ void resetGridState(InterGridState& s) {
     s.intraCell.block_mi.ref_frame[0] = motion::amvp::kIntraFrame;
     s.intraCell.block_mi.ref_frame[1] = motion::amvp::kNoneFrame;
     s.intraCell.block_mi.use_intrabc = 0;
-    s.intraCell.bsize = motion::amvp::BLOCK_32X32;
+    s.intraCell.bsize = (lumaB == 64) ? motion::amvp::BLOCK_64X64 : motion::amvp::BLOCK_32X32;
     s.intraCell.partition = motion::amvp::PARTITION_NONE;
     for (int i = 0; i < 256; ++i) s.grid[i] = &s.intraCell;
     s.cm = motion::amvp::Av1Common{};
@@ -146,10 +97,13 @@ void resetGridState(InterGridState& s) {
 // One forced LeafPlan -> both carrier copies and the extent-filled l5 grid.
 // Forced decision (a4 sec 0): LAST only, NEARESTMV, MV=(0,0),
 // EIGHTTAP_REGULAR pack, skip=0, skip_mode=0, SIMPLE_TRANSLATION,
-// use_intrabc=0. The 32x32 leaf at (by,bx) fills its whole 8x8 mi extent in
-// the owner-pointer grid (aom set_mi_offsets; decodeframe.c:351-357).
+// use_intrabc=0. The leaf at (by,bx) fills its whole leafMi x leafMi mi extent
+// in the owner-pointer grid (aom set_mi_offsets; decodeframe.c:351-357).
 void fillLeafCarriers(InterGridState& s, int leafIndex) {
-    const int by = leafIndex / 2, bx = leafIndex % 2;
+    const int by = leafIndex / s.gridSide, bx = leafIndex % s.gridSide;
+    const int blockMi = s.leafMi;
+    const motion::amvp::BlockSize bsize =
+        (s.lumaB == 64) ? motion::amvp::BLOCK_64X64 : motion::amvp::BLOCK_32X32;
     motion::amvp::MbModeInfo& m = s.cells[leafIndex];
     m.block_mi.mode = motion::amvp::NEARESTMV;
     m.block_mi.mv[0].x = 0;
@@ -159,11 +113,11 @@ void fillLeafCarriers(InterGridState& s, int leafIndex) {
     m.block_mi.ref_frame[0] = motion::amvp::kLastFrame;
     m.block_mi.ref_frame[1] = motion::amvp::kNoneFrame;
     m.block_mi.use_intrabc = 0;
-    m.bsize = motion::amvp::BLOCK_32X32;
+    m.bsize = bsize;
     m.partition = motion::amvp::PARTITION_NONE;
-    for (int r = 0; r < 8; ++r)
-        for (int c = 0; c < 8; ++c)
-            s.grid[(by * 8 + r) * 16 + (bx * 8 + c)] = &m;
+    for (int r = 0; r < blockMi; ++r)
+        for (int c = 0; c < blockMi; ++c)
+            s.grid[(by * blockMi + r) * 16 + (bx * blockMi + c)] = &m;
 
     entropy::InterMbMi& mb = s.mbmi[leafIndex];
     mb.mode = entropy::NEARESTMV;
@@ -181,10 +135,10 @@ void fillLeafCarriers(InterGridState& s, int leafIndex) {
 // l7 neighbor carrier for the leaf: above = (by-1,bx), left = (by,bx-1);
 // NULL outside the frame. mi_stride 16 (64x64 frame = 16x16 mi).
 entropy::InterMbD makeL7Xd(InterGridState& s, int leafIndex) {
-    const int by = leafIndex / 2, bx = leafIndex % 2;
+    const int by = leafIndex / s.gridSide, bx = leafIndex % s.gridSide;
     entropy::InterMbD xd{};
-    xd.above_mi = (by > 0) ? &s.mbmi[(by - 1) * 2 + bx] : nullptr;
-    xd.left_mi = (bx > 0) ? &s.mbmi[by * 2 + bx - 1] : nullptr;
+    xd.above_mi = (by > 0) ? &s.mbmi[(by - 1) * s.gridSide + bx] : nullptr;
+    xd.left_mi = (bx > 0) ? &s.mbmi[by * s.gridSide + bx - 1] : nullptr;
     xd.up_available = (by > 0) ? 1 : 0;
     xd.left_available = (bx > 0) ? 1 : 0;
     xd.mi_stride = 16;
@@ -193,13 +147,14 @@ entropy::InterMbD makeL7Xd(InterGridState& s, int leafIndex) {
 }
 
 // l5 MacroBlockD for the leaf: tile = whole 16x16-mi frame, mi at the leaf
-// origin, n4 = n8 = 8, true mb edges in 1/8-pel (set_mi_row_col
-// av1_common_int.h:1361-1364: left -px*8, right (64-px-32)*8, top -py*8,
-// bottom (64-py-32)*8).
+// origin, n4 = n8 = leafMi (16 at a 64x64 leaf, 8 at a 32x32 leaf), true mb
+// edges in 1/8-pel (set_mi_row_col av1_common_int.h:1361-1364: left -px*8,
+// right (64-px-lumaB)*8, top -py*8, bottom (64-py-lumaB)*8).
 motion::amvp::MacroBlockD makeL5Xd(InterGridState& s, int leafIndex) {
-    const int by = leafIndex / 2, bx = leafIndex % 2;
-    const int miRow = by * 8, miCol = bx * 8;
-    const int px = bx * 32, py = by * 32;
+    const int by = leafIndex / s.gridSide, bx = leafIndex % s.gridSide;
+    const int miRow = by * s.leafMi, miCol = bx * s.leafMi;
+    const int px = bx * s.lumaB, py = by * s.lumaB;
+    const int n = s.leafMi;
     motion::amvp::MacroBlockD x{};
     x.tile.mi_row_start = 0;
     x.tile.mi_row_end = 16;
@@ -208,17 +163,17 @@ motion::amvp::MacroBlockD makeL5Xd(InterGridState& s, int leafIndex) {
     x.mi_stride = 16;
     x.mi_row = miRow;
     x.mi_col = miCol;
-    x.n4_w = 8;
-    x.n4_h = 8;
-    x.n8_w = 8;
-    x.n8_h = 8;
+    x.n4_w = n;
+    x.n4_h = n;
+    x.n8_w = n;
+    x.n8_h = n;
     x.up_available = (miRow > 0) ? 1 : 0;
     x.left_available = (miCol > 0) ? 1 : 0;
     x.is_sec_rect = 0;
     x.mb_to_left_edge = -px * 8;
     x.mb_to_top_edge = -py * 8;
-    x.mb_to_right_edge = (64 - px - 32) * 8;
-    x.mb_to_bottom_edge = (64 - py - 32) * 8;
+    x.mb_to_right_edge = (64 - px - s.lumaB) * 8;
+    x.mb_to_bottom_edge = (64 - py - s.lumaB) * 8;
     x.mi = &s.grid[miRow * 16 + miCol];
     return x;
 }
@@ -300,36 +255,52 @@ void updateNa(std::uint8_t* above, std::uint8_t* left, int unit, int col, int ro
     for (int k = 0; k < unit; ++k) left[row + k] = static_cast<std::uint8_t>(cul);
 }
 
-}  // namespace
-
-void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex) {
-    if (!w || !fc || leafIndex < 0 || leafIndex >= kGridLeaves) return;
+// The ONE forced-inter leaf walk, shared by the 1x1 (lumaB 64, a4b) and 2x2
+// (lumaB 32, a4c) grids. Emits, for the Z-order leaf leafIndex:
+//   [root partition at 64x64 on leaf 0: NONE (single leaf) or SPLIT (grid)]
+//   [leaf PARTITION_NONE at BLOCK_32X32 (grid only)][skip=0][partition
+//    update (grid only)][is_inter=1][single ref LAST p1/p3/p4 bits 0,0,0 at
+//    the neighbor-derived contexts][inter mode NEARESTMV at the derived
+//    mode_ctx].
+void writeForcedInterLeafSymbolsFor(entropy::AomWriter* w, entropy::EcFrameContext* fc,
+                                    int leafIndex, int lumaB) {
+    if (!w || !fc) return;
+    const int grid = 64 / lumaB;
+    if (leafIndex < 0 || leafIndex >= grid * grid) return;
     if (leafIndex == 0) {
-        resetGridState(g);
-        // Root PARTITION_SPLIT at the 64x64 node: fresh above/left bytes ->
-        // ctx 12 (design sec 1.2), 10 symbols.
+        resetGridState(g, lumaB);
+        // root partition at the 64x64 node: fresh above/left bytes -> ctx 12;
+        // single 64x64 leaf = NONE at the root (a4b), 2x2 grid = SPLIT then
+        // four leaf NONEs (a4c, design sec 1.2).
+        const entropy::PartitionType rootPart =
+            (lumaB == 64) ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
         entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, g.pAbove[0], g.pLeft[0],
-                                entropy::PARTITION_SPLIT);
+                                rootPart);
     }
-    const int by = leafIndex / 2, bx = leafIndex % 2;
-    const int px = bx * 32, py = by * 32;
+    const int by = leafIndex / grid, bx = leafIndex % grid;
+    const int px = bx * lumaB, py = by * lumaB;
     const int miRow = py / 4, miCol = px / 4;
+    const entropy::BlockSize leafBs =
+        (lumaB == 64) ? entropy::BLOCK_64X64 : entropy::BLOCK_32X32;
 
     // both carrier copies from one forced LeafPlan; extent-filled l5 grid
     fillLeafCarriers(g, leafIndex);
     entropy::InterMbD xdL7 = makeL7Xd(g, leafIndex);
 
-    // Leaf PARTITION_NONE at BLOCK_32X32: context from the running above/left
-    // bytes (the root SPLIT then the four leaf extents give ctx 8 for every
+    // the leaf PARTITION_NONE at BLOCK_32X32: context from the running
+    // above/left bytes (root SPLIT + the four leaf extents -> ctx 8 for every
     // leaf; design sec 1.2). Update after the leaf.
-    const int leafCtx = entropy::partitionPlaneContext(g.pAbove[miCol], g.pLeft[miRow & 15],
-                                                       entropy::BLOCK_32X32);
-    g.planLeafCtx[leafIndex] = leafCtx;
-    entropy::writePartition(w, fc, entropy::BLOCK_32X32, 1, 1, g.pAbove[miCol],
-                            g.pLeft[miRow & 15], entropy::PARTITION_NONE);
+    if (lumaB == 32) {
+        const int leafCtx = entropy::partitionPlaneContext(g.pAbove[miCol], g.pLeft[miRow & 15],
+                                                           entropy::BLOCK_32X32);
+        g.planLeafCtx[leafIndex] = leafCtx;
+        entropy::writePartition(w, fc, entropy::BLOCK_32X32, 1, 1, g.pAbove[miCol],
+                                g.pLeft[miRow & 15], entropy::PARTITION_NONE);
+    }
     // skip = 0 at ctx 0 (no neighbor carries skip=1; TL has no neighbors).
     entropy::writeSkip(w, fc, 0, 0);
-    entropy::updatePartitionContext(g.pAbove, g.pLeft, miRow, miCol, entropy::BLOCK_32X32);
+    if (lumaB == 32)
+        entropy::updatePartitionContext(g.pAbove, g.pLeft, miRow, miCol, entropy::BLOCK_32X32);
 
     // Leaf contexts: mode ctx from the l5 extent-grid rule; single-ref
     // contexts from the l7 ref-count getters over the same neighbor state.
@@ -348,11 +319,23 @@ void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc
     // single ref LAST: writeRefFrames' single-ref tree emits p1 bit 0 (LAST is
     // not BWDREF..ALTREF), p3 bit 0 (not LAST3/GOLDEN), p4 bit 0 (LAST) on
     // single_ref_cdf[p1][0], [p3][2], [p4][3].
-    entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[leafIndex], entropy::BLOCK_32X32,
+    entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[leafIndex], leafBs,
                             entropy::SINGLE_REFERENCE);
     // inter mode NEARESTMV at the derived mode_ctx: newmv=1, zeromv=1, refmv=0.
     entropy::writeInterMode(w, &g.ifc, g.mbmi[leafIndex].mode,
                             static_cast<std::int16_t>(modeCtx));
+}
+
+}  // namespace
+
+void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc) {
+    // a4b: the single 64x64 leaf (1x1 grid, root PARTITION_NONE)
+    writeForcedInterLeafSymbolsFor(w, fc, 0, 64);
+}
+
+void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex) {
+    // a4c: the 2x2 grid of 32x32 leaves (root SPLIT + four leaf NONEs)
+    writeForcedInterLeafSymbolsFor(w, fc, leafIndex, 32);
 }
 
 int verifyForcedInter2x2Tile(const unsigned char* tile, std::uint32_t len,
@@ -365,7 +348,7 @@ int verifyForcedInter2x2Tile(const unsigned char* tile, std::uint32_t len,
     entropy::EcFrameContext fcR;
     entropy::initDefaultEcFrameContext(&fcR, 100);
     InterGridState st;
-    resetGridState(st);
+    resetGridState(st, 32);
     entropy::AomReader r;
     if (entropy::odEcReaderInit(&r, tile, len) != 0) return 1;
     r.allow_update_cdf = 1;

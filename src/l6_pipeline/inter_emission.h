@@ -28,8 +28,9 @@ namespace pipeline {
 // default InterFc is built here: the frame is primary_ref NONE with
 // refresh_frame_context DISABLED, so frame 1 starts from the default CDFs.
 // The per-TU coefficient chains follow the mode block (luma, U, V); this
-// function emits only the mode block. a4c generalizes it to running InterFc
-// and neighbor grids.
+// function emits only the mode block. a4c6: this a4b entry is now a wrapper
+// over the ONE forced-inter leaf walk shared with writeForcedInterGridLeaf
+// (lumaB 64, 1x1 grid: root PARTITION_NONE; byte-identical to the a4b walk).
 void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc);
 
 // M1-a4c: the 2x2-of-32x32 forced-inter grid walk (docs/m1_a4c_design_2026-
