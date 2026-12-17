@@ -365,11 +365,12 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 374.82 s** (measured 2026-12-17 at 36d760e;
+- **ctest: 20/20 passed, 0 failed, 373.08 s** (measured 2026-12-17 at 6257c43;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
-  at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193;
+  at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
+  374.82 s at 36d760e;
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
@@ -381,7 +382,7 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
-- **Committed artifacts: 13 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 14 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -404,7 +405,17 @@ ceiling, not a working encoder.
   TX_32X32 luma inter tx-type + TX_16X16 chroma; ffmpeg decodes 12,288 B, F0
   vs ecs432_recon_*, F1 vs committed inter_search64_g32_recon.raw (6,144 B),
   6/6 planes 0 differing; libaom-av1 cross-decode 0/6,144; `-InterSearch2
-  64` gate). All one tile; no lossless artifact yet.
+  64` gate; plus `structural_inter_search64_compound.obu`, 218 B, the
+  P2-12b 3-frame multi-reference + compound stream: frame 0 = CS4 c32
+  keyframe (slot 0); frame 1 = CS4 shifted down 4 rows, searched single-ref
+  LAST NEWMV mv (4,-32), refresh 0x02 (slot 1); frame 2 = 50/50 average of
+  f0/r1 recons, chosen compound NEAREST_NEARESTMV AVERAGE LAST+BWDREF,
+  refresh 0x04; v5 inter header, enable_masked_compound=1; ffmpeg
+  (8.0.1-full_build) decodes 18,432 B = 3 frames, 9/9 planes 0 differing
+  (F0 vs ecs432_recon_*, F1 vs inter_search64_recon.raw, F2 vs
+  inter_search64_compound_recon.raw 6,144 B); libaom-av1 cross-decode 0
+  differing; `-InterSearchC 64` gate). All one tile; no lossless artifact
+  yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
@@ -568,17 +579,49 @@ ceiling, not a working encoder.
   8-px edge extension; searched cells single-ref LAST 4:2:0 only; NEARESTMV
   MV neighbour-derived (no MV syntax); TX_32X32 luma inter tx-type +
   TX_16X16 chroma unchanged. NEXT: P2-12 artifact C (multi-reference +
-  compound: 3-frame stream, ref_frame_idx/refresh_frame_flags/
-  reference_mode, l7 writers/CDFs comp_group_idx/compound_type/wedge_idx/
-  compound_index/mask bits/sign, multi-ref injection + reference pruning,
-  compound average + masked wedge/diffwtd; enable_jnt_comp off first,
-  compound_idx == 1 asserted, order hints off), P2-13..P2-15 artifacts D-F,
-  P2-16 close.
+  compound). P2-12a a288161 (l7 compound CDFs + writers writeCompGroupIdx/
+  writeCompoundIndex/writeCompoundType/writeWedgeIdx/writeWedgeSign/
+  writeDiffwtdMaskType/writeCompoundMode; l8 writeSequenceHeaderObuV3
+  enableMaskedCompound + writeInterFrameHeaderV5 + bsf3FrameObuV5 +
+  assembleThreeFrameTUv5; l6 kMaxRefTypeIdx 29, refListMode 1 = {LAST,
+  BWDREF, LAST+BWDREF}, runInterRefsTrace/runInterCompoundTrace, real
+  compound/wedge CDF copies; G2 12 refs + 4 cmp rows; l7 101/97,587, l8
+  40/6,924; mutations 4/4; expected_rdo 6,501 -> 6,517 lines; ctest 20/20 @
+  373.15 s) and P2-12b 6257c43 (multi-ref/compound decision + emission;
+  artifact C structural_inter_search64_compound.obu 218 B sha256 5EA64EAC...
+  67F1EF + inter_search64_compound_recon.raw 6,144 B sha256 F1B7E76B...
+  77771F; -InterSearchC 64 gate 9/9 planes + libaom cross-decode; l19 21
+  cases / 60,310 assertions; expected_rdo 657,717 -> 658,222 B / 6,518
+  lines; ctest 20/20 @ 373.08 s; GATE/expected_p2search unchanged; l17
+  pickInterinterSeg tempMask 2*32*32 -> 2*64*64 fix for 64x64 DIFFWTD masks;
+  heap-allocated EcFrameContext/InterFc/FcSyntaxCdfs in
+  buildDefaultInterRateTables) LANDED. cmp 16 hybrid row (candidates +
+  lumaFastDist from port driver; compiled-SVT costs reproduce the 7
+  candidates exactly; DIFFWTD cands 3/5 compoundRate=1745, avg cand 2
+  compoundRate=153). Deviations: artifact C decoded block is
+  COMPOUND_AVERAGE (group 0); DIFFWTD candidates searched/fast-costed but
+  do not win on the average-of-recons fixture; group-1 emission pinned by
+  l7 writers + G2 rows + trace only (wedge not signalable above 32x32; a
+  decoded masked block needs a 32x32-leaf or 8x8-cell artifact, P2-12d);
+  pick_interinter_mask has no compiled-SVT G2 row yet (P2-12c);
+  performMdReferencePruning not wired/exercised; svt_aom_calc_pred_masked_
+  compound not a separate port (prepareMaskedCompound does the equivalent);
+  both inter frames single 64x64 leaf. FLAGGED pre-existing defect, NOT
+  fixed (fix as P2-12c, lead sign-off given): UNIDIR_COMP_REFS is 2 in
+  src/l16_rdo/rate_est.h:226 and tools/golden_gen/rdo_shims.h:334 but the
+  reference enum (definitions.h:1396-1410) has BWDREF_ALTREF_FRAMES = 3 so
+  UNIDIR_COMP_REFS = 4; uni_comp_ref_cdf/uniCompRefFacBits dimensions are
+  [][1] vs reference [][3]; ~567 expected_rdo rows re-baseline; current
+  P2-12 cells use only LAST+BWDREF (comp type 8 = BIDIR) so no artifact is
+  affected. NEXT: P2-12c (UNIDIR_COMP_REFS 2 -> 4 + pick_interinter_mask G2
+  row + re-baseline), P2-12d (decoded masked-compound artifact C2),
+  P2-13 artifact D (OBMC + warped motion), P2-14 artifact E (GM + GLOBALMV),
+  P2-15 artifact F (inter-intra + IFS), P2-16 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and the twelve artifacts at that phase.
+  will re-baseline the goldens and the fourteen artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 

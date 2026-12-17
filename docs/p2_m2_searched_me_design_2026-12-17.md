@@ -327,6 +327,29 @@ FFMPEG VERSION CORRECTION: ffmpeg on PATH measured 8.0.1-full_build
 (earlier docs named 8.1.2); all four decode gates re-ran green under 8.0.1.
 P2 remaining: P2-12..P2-15 artifacts C-F, P2-16 close.
 
+**P2-12 LANDED (2026-12-17):** P2-12a a288161 (l7 compound CDFs + writers
+writeCompGroupIdx/writeCompoundIndex/writeCompoundType/writeWedgeIdx/
+writeWedgeSign/writeDiffwtdMaskType/writeCompoundMode; l8 masked SPS +
+writeInterFrameHeaderV5 + bsf3FrameObuV5 + assembleThreeFrameTUv5; l6
+kMaxRefTypeIdx 29, refListMode 1 = {LAST, BWDREF, LAST+BWDREF}, runInterRefs/
+InterCompound traces; G2 12 refs + 4 cmp rows; expected_rdo 6,501 -> 6,517
+lines; ctest 20/20 @ 373.15 s) and P2-12b 6257c43 (multi-ref/compound
+decision/emission; artifact C structural_inter_search64_compound.obu 218 B
++ inter_search64_compound_recon.raw 6,144 B + -InterSearchC 64 gate 9/9
+planes + libaom cross-decode; l19 21/21 / 60,310; expected_rdo 657,717 ->
+658,222 B / 6,518 lines, prefix identical; ctest 20/20 @ 373.08 s; GATE
+920,805 B / 442 lines; 14 .obu; l17 pickInterinterSeg tempMask 2*32*32 ->
+2*64*64 fix for 64x64 DIFFWTD masks; heap aggregates in
+buildDefaultInterRateTables). Deviations: decoded frame-2 block is
+COMPOUND_AVERAGE (group 0); DIFFWTD candidates searched/fast-costed but do
+not win on the average-of-recons fixture; group-1 emission pinned by l7
+writers + G2 rows + trace only; pick_interinter_mask has no compiled-SVT G2
+row; cmp 16 hybrid row; performMdReferencePruning not wired/exercised.
+Flagged pre-existing UNIDIR_COMP_REFS 2 -> 4 defect (rate_est.h:226,
+rdo_shims.h:334; reference definitions.h:1396-1410; ~567 expected_rdo rows
+re-baseline; fix P2-12c). P2 remaining: P2-12c, P2-12d (decoded
+masked-compound artifact C2), P2-13..P2-15 artifacts D-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

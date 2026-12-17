@@ -111,6 +111,19 @@
 > ~4,100 nb floor estimate; not re-struck. ffmpeg on PATH measured
 > 8.0.1-full_build (earlier docs named 8.1.2); correction recorded in
 > docs/todo.md and docs/decode_conformance.md.
+> **UPDATE 8 (same day): P2-12 landed - P2-12a a288161 (compound-mode
+> writers/CDF defaults + v5 inter header + 3-frame TU + masked SPS + G2 12
+> refs / 4 cmp rows) and P2-12b 6257c43 (multi-reference + compound
+> decision/emission + artifact C `structural_inter_search64_compound.obu`
+> 218 B + `-InterSearchC 64` decode gate 9/9 planes + libaom cross-decode;
+> expected_rdo 652,752 -> 657,717 -> 658,222 B / 6,518 lines, prefix
+> byte-identical; l17 64x64 diffwtd tempMask overflow fix).** The P2-12
+> scope was inside the ~4,100 nb floor estimate; not re-struck. Two named
+> follow-ups: decoded masked-compound block (group-1 emission currently
+> pinned by writers/G2/trace only), and the flagged pre-existing
+> UNIDIR_COMP_REFS 2 -> 4 defect (rate_est.h:226, rdo_shims.h:334; ~567
+> expected_rdo rows re-baseline; fix P2-12c, lead sign-off given). Neither
+> is a coverage ledger move.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

@@ -106,6 +106,24 @@ Mode-decision/composition remain project-defined policy.
     `tools/verify_decode4.ps1 -InterSearch2 64`. The `-Inter 64`, `-Inter2 64`
     and `-InterSearch 64` cells and the nine keyframe artifacts are
     unchanged.
+- **Inter searched 3-frame multi-reference + compound stream, artifact C
+    (P2-12b, 2026-12-17): content 1:1, 9/9 planes.**
+    `structural_inter_search64_compound.obu` (218 B: TD + SPS_multi
+    (enable_masked_compound=1, jnt comp off, order hints off) + frame-0 v5
+    keyframe OBU + TD + v5 inter OBU (frame 1) + TD + v5 inter OBU (frame 2);
+    64x64 4:2:0 q100; frame 0 = CS4 c32 keyframe walk (slot 0); frame 1 = CS4
+    shifted down 4 rows, searched single-ref LAST (artifact-A cell: NEWMV mv
+    (4,-32) pred (0,0) drl 0), reference_mode=SELECT, refresh 0x02 (slot 1);
+    frame 2 = source 50/50 average of f0/r1 recons, multi-ref decision over
+    {LAST=r1 slot1, BWDREF=f0 slot0, LAST+BWDREF}, chosen candidate 2 =
+    NEAREST_NEARESTMV compound AVERAGE, LAST+BWDREF, MV (0,0)/(0,0), dist 0,
+    cost 274676; header ref_dpb LAST=1 / BWDREF=0, refresh 0x04). Decodes
+    under ffmpeg to 18,432 B = 3 frames: F0 matches `ecs432_recon_y/u/v`, F1
+    matches `inter_search64_recon.raw`, F2 matches the committed
+    `inter_search64_compound_recon.raw` (6,144 B); 9/9 planes 0 differing;
+    libaom-av1 cross-decode 18,432 B with 0 differing bytes. Gate:
+    `tools/verify_decode4.ps1 -InterSearchC 64`. The four older inter gates
+    and the nine keyframe artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -114,7 +132,9 @@ Mode-decision/composition remain project-defined policy.
     `36d760e` under 8.0.1 and all exit 0 with six planes content-1:1; the
     content comparison is against committed generator recon bytes and is
     decoder-version independent for these streams. Artifact B additionally
-    cross-decoded with `-c:v libaom-av1` (12,288 B, F1 0/6,144 diff). Older
+    cross-decoded with `-c:v libaom-av1` (12,288 B, F1 0/6,144 diff); the
+    P2-12b `-InterSearchC 64` gate also ran under 8.0.1 (18,432 B, 9/9
+    planes). Older
     "ffmpeg 8.1.2" lines below are historical measurements and should be read
     as "the ffmpeg on PATH at that time".
 - Our writer <-> aom-entdec roundtrip is EXACT on every TD probe rung
@@ -533,12 +553,14 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is THIRTEEN .obu files
+the top of this file), so the committed artifact set is FOURTEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
-the P2-11b searched 2x2 grid 2-frame stream; plus their committed recons
-`inter_search64_recon.raw` and `inter_search64_g32_recon.raw`, 6,144 B each),
+the P2-11b searched 2x2 grid 2-frame stream, + `structural_inter_search64_compound.obu`,
+the P2-12b 3-frame multi-reference + compound stream; plus their committed recons
+`inter_search64_recon.raw`, `inter_search64_g32_recon.raw` and
+`inter_search64_compound_recon.raw`, 6,144 B each),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
