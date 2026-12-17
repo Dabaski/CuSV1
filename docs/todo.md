@@ -6362,11 +6362,16 @@ Slices as actually landed:
     inter_prediction.h (no behavior change). is_valid_mv_diff /
     check_mv_validity / mv_check_bounds were ALREADY landed (rate_est.cpp
     :2670, md_slices.cpp:453, md_slices2.cpp:13) - grep-verified, not
-    re-ported. G2 Section 12 mrc_curv: 18 rows (4x4..64x64 + 6 NSQ,
-    luma/chroma ranges, quantizers 1..512, one zero-SSE row). RED: compile
-    C2039 CurvfitSbCtx + C2065; first behavioral run "mrc_curv case 16:
-    first mismatch at [3] got -1 want 0" (16/18 rows) - test fixture arrays
-    were -1 vs generator zero-init, fixed test-side. GREEN: l17_inter
+    re-ported. G2 Section 12 mrc_curv: 18 rows (docs audit correction: 5
+    square + 7 NSQ = 12 shape rows - 4x8, 8x16, 16x8, 4x16, 16x4, 8x32,
+    32x8 - plus 4 plane-range rows + q1 + zero-SSE = 18; the commit
+    message's "6 NSQ" is a miscount); luma/chroma ranges, quantizers 1..512,
+    one zero-SSE row. RED: compile C2039 CurvfitSbCtx + C2065; first
+    behavioral run "mrc_curv case 16: first mismatch at [3] got -1 want 0"
+    (all 18 rows replayed; the "(16/18 rows)" parenthetical in the commit
+    message is not a measured split) - test fixture arrays were -1 vs
+    generator zero-init (the reference writes only planes in
+    [planeFrom, planeTo]), fixed test-side. GREEN: l17_inter
     180/180 cases / 164,619 assertions (mrc_curv 18 rows/38 asserts;
     calcTargetWeightedPred 4 grid fixtures/6; pick wedge 7 fixtures/7).
     Mutations: lambda*2 killed (case 5 rate 0 want 24706; lambda+1 survived
@@ -6416,8 +6421,10 @@ Slices as actually landed:
     7,066,098; +7 cases/+153 asserts: II 3/65, wm+bridge 2/37, obmc+single
     1/26, InjNs 1/25); 8/8 mutations killed (II wedge mode1-always arm,
     rmode fold dropped, wm dedup drop, !local_warp_valid continue drop,
-    obmc gate > -> >=, refine_level 2/4 arm, :956 wmParams unbound, :911
-    II unbound); ctest 20/20 @ 374.30 s at 35a6133 (l4 264.71, l5 22.21,
+    obmc gate > -> >=, refine_level 2/4 arm, :956 wmParams unbound, :916
+    II unbound - the commit message says ":911", a typo; mode_decision.c:916
+    is the wall, :911 is inside svt_is_interintra_allowed's args); ctest
+    20/20 @ 374.30 s at 35a6133 (l4 264.71, l5 22.21,
     pipeline 69.48, l16 1.00, l17 0.27). expected_rdo unchanged
     650,057 B / 6,473 lines at P2-8b.
     MEASURED at 35a6133 (Lead re-verified): main GATE 920,805 B / 442 lines

@@ -74,9 +74,10 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,455 lines / 648,468 B ASCII+LF after the P2-7b update
-  (2026-12-17; history: 5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a,
-  prefixes byte-identical); replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`
+  (`golden_rdo`), 6,473 lines / 650,057 B ASCII+LF after the P2-8a update
+  (2026-12-17; P2-8b added no golden rows; history: 6,455 / 648,468 at P2-7b,
+  5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a, prefixes byte-identical);
+  replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`
   plus the mode-config and md-inject tests. See the P2 golden surfaces section
   below.
 
@@ -172,6 +173,7 @@ build\golden_gen\Release\golden_frame.exe        # D-policy frame golden
 | get_interinter_wedge_bits (md_rate_estimation.c:24-27) + svt_aom_get_wedge_params_bits (inter_prediction.c:2001-2024 bits column) | Codec/md_rate_estimation.c, Codec/inter_prediction.c | P2-6 (G2, `extract_rdo.ps1`): wedge_idx fill gate; `svt_rdo_gen.c` +6 lines |
 | P2-7a inter pred-context family: `svt_aom_get_comp_index_context_enc`, `svt_aom_get_comp_group_idx_context_enc`, `svt_aom_get_ref_filter_type`, `svt_aom_get_pred_context_switchable_interp`, `svt_aom_get_comp_reference_type_context_new`, `svt_av1_get_pred_context_uni_comp_ref_p/_p1/_p2`, `svt_aom_get_reference_mode_context_new`, `svt_aom_collect_neighbors_ref_counts_new`, the comp-ref/bwdref/single-ref P1..P6 family, plus `has_second_ref`/`has_uni_comp_refs`/`is_inter_block`, `is_interinter_compound_used`, `is_any_masked_compound_used`, `have_nearmv_in_inter_mode`, `av1_extract_interp_filter`, `svt_aom_is_masked_compound_type`, `svt_aom_get_relative_dist_enc`, `svt_aom_is_interintra_wedge_used`, `svt_aom_mode_context_analyzer` | Codec/entropy_coding.c, Codec/inter_prediction.{c,h}, Codec/block_structures.h, Codec/definitions.h, Codec/filter.h, Codec/common_utils.c | P2-7a (G2, `extract_rdo.ps1`): 8 new source-file map entries + 52 verbatim blocks (26 `entropy_coding.c` context getters + 26 supporting predicate/plumbing blocks) appended to `svt_rdo_gen.c` (+1,435 lines; pre-P2-7 prefix byte-identical); `rdo_shims.h` P2-7 reference-named carrier shims; `main_rdo.c` Section 10 `ic_ctx` (361 rows x 29 context/count values) + `ic_cidx` (12 compound-index hint drives); feeds `src/l16_rdo/inter_ctx.{h,cpp}` |
 | P2-7b inter fast-cost family: `estimate_ref_frame_type_bits`, `get_compound_mode_rate`, `svt_aom_get_switchable_rate`, `av1_inter_fast_cost_light`, `svt_aom_inter_fast_cost`, `mv_cost`/`svt_av1_mv_bit_cost_light`/`svt_av1_mv_bit_cost`, `estimate_ref_frames_num_bits`, `svt_aom_is_nontrans_global_motion`, `svt_aom_motion_mode_allowed`, `av1_is_interp_needed_md`, `av1_drl_ctx` (+ `eb_size_group_lookup`, `svt_aom_have_newmv_in_inter_mode`, `svt_is_interintra_allowed`) | Codec/rd_cost.{c,h}, Codec/product_coding_loop.c, Codec/entropy_coding.c, Codec/inter_prediction.c, Codec/common_utils.c, Codec/mode_decision.c | P2-7b (G2, `extract_rdo.ps1` 18 blocks + `main_rdo.c` Section 11): `icf_cost` 99 rows (33 profiles x approx 0/1/2, full + light arms + refbits), `icf_reftype` 112, `icf_swrate` 240, `icf_comprate` 320; feeds `src/l16_rdo/inter_cost.{h,cpp}` |
+| P2-8a curvfit RD model: `svt_aom_ss_size_lookup`, `get_plane_block_size`, `bsize_curvfit_model_cat_lookup`, `sse_norm_curvfit_model_cat_lookup`, `interp_rgrid_curv`, `interp_dgrid_curv`, `av1_model_rd_curvfit`, `model_rd_with_curvfit`, `svt_aom_sse_c`, `model_rd_for_sb_with_curvfit` | Codec/common_utils.{c,h}, Codec/enc_inter_prediction.c | P2-8a (G2, `extract_rdo.ps1` 10 blocks -> `svt_rdo_gen.c` +251 lines, 145,360 -> 158,668 B, pre-P2-8 prefix byte-identical; `rdo_shims.h` folds `CONFIG_ENABLE_HIGH_BIT_DEPTH` to 0 and maps `svt_aom_sse` -> `svt_aom_sse_c`, adds QuantizationParams/Dequants/EncodeContext + `hbd_md`/`full_lambda_md`; `main_rdo.c` Section 12 `emit_model_rd_curvfit` -> 18 `mrc_curv` rows); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -416,7 +418,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
 
-## P2 subpel-search, inter-rate and inter fast-cost goldens (P2-1..P2-7b, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost and curvfit goldens (P2-1..P2-8a, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -538,6 +540,63 @@ that file - currently **442/442 lines identical**, covering (re-measured
     zero-init, profile 3 exercises the boundary and pins the end state);
     (3) `InterCtxXd.refMvCount` was gained in P2-7a's header but is populated
     only by the P2-7b cost path (P2-7a tests leave it zero).
+- G2 `golden_rdo` P2-8a update (`05d4f99`; P2-8b `35a6133` touched no
+  `tools/golden_gen` file and left the golden unchanged). Section 12 is
+  appended after Section 11, so the pre-P2-8 golden prefix and the
+  pre-P2-8 `svt_rdo_gen.c` prefix stayed byte-identical:
+  - `extract_rdo.ps1` appends 10 verbatim blocks (112 -> 122 `Emit-Block`
+    calls) after the P2-7 blocks: `common_utils.c`
+    `svt_aom_ss_size_lookup`; `common_utils.h` `get_plane_block_size`;
+    `enc_inter_prediction.c` `bsize_curvfit_model_cat_lookup`,
+    `sse_norm_curvfit_model_cat_lookup`, `interp_rgrid_curv`,
+    `interp_dgrid_curv`, `av1_model_rd_curvfit`, `model_rd_with_curvfit`,
+    `svt_aom_sse_c`, `model_rd_for_sb_with_curvfit`. `svt_rdo_gen.c` grows
+    3,167 -> 3,418 lines (+251) and 145,360 -> 158,668 B (+13,308 B).
+  - `rdo_shims.h` (42,502 -> 45,236 B) folds `CONFIG_ENABLE_HIGH_BIT_DEPTH`
+    to 0 with the `SVT_EFFECTIVE_BIT_DEPTH` / `_IS_16BIT_PIPELINE` /
+    `_HBD_MD` macros (the reference's own `#else` arm; the hbd rows are P4),
+    maps the rtcd `svt_aom_sse` to the extracted C body `svt_aom_sse_c`,
+    adds `QuantizationParams` + `FrameHeader.quantization_params`,
+    `Dequants`/`EncodeContext` on the SCS, and `ModeDecisionContext.hbd_md`
+    + `full_lambda_md[2]`.
+  - `main_rdo.c` (78,233 -> 82,337 B) adds Section 12
+    `emit_model_rd_curvfit` (called last in `main()`): 18 rows tag
+    `mrc_curv`, 23 tokens each (tag + case + 10 echoed inputs bsize/bw/bh/
+    planeFrom/planeTo/srcStride/predStride/quantizer/fullLambda/hbdMd + 11
+    outputs rateSum, distSum, three plane rates, three plane SSEs, three
+    plane dists). Shape rows: 5 square (4x4, 8x8, 16x16, 32x32, 64x64) + 7
+    NSQ (4x8, 8x16, 16x8, 4x16, 16x4, 8x32, 32x8); 4 plane-range rows
+    (`0..2`, `1..2`, `0..1`, `0..2`); a quantizer-1 row (case 16); a
+    zero-SSE row (case 17, pred == src). Quantizers span 1..512.
+  - Fixture: src/pred are closed-form and identical in `main_rdo.c` and
+    `src/l17_inter/tests/test_p2_8_helpers.cpp`; `y_dequant_qtx[0][1] =
+    quantizer`, `base_q_idx = 0`; the plane arrays are zero-init on BOTH
+    sides because the reference writes only planes in `[planeFrom,
+    planeTo]`.
+  - `expected_rdo.txt` guard: 648,468 -> 650,057 B (+1,589 B), 6,455 ->
+    6,473 lines (+18 `mrc_curv` rows); the 648,468-byte prefix compares
+    equal (hence the 371,537 B and 579,777 B and 605,734 B prefixes too);
+    a live `golden_rdo` run at HEAD is byte-identical to the committed
+    file.
+  - Ports pinned by these rows: `modelRdForSbWithCurvfit` (the golden
+    replay in `test_p2_8_helpers.cpp`; 18 rows / 38 assertions) plus the
+    l17 helpers `calcTargetWeightedPred` and `pickInterintraWedge`
+    (transcription / mutation-proven). Mutations: `modelRdForSbWithCurvfit`
+    lambda `*2` -> `mrc_curv` case 5 rate 0 want 24,706 (killed); lambda
+    `+1` survived (RD cost tie-insensitive, recorded, not a discriminating
+    survivor); `calcTargetWeightedPred` srcScale 64*63 killed (3 fixture
+    failures); `pickInterintraWedge` sign 0 -> 1 killed (7/7 fixture
+    failures); `pickWedgeFixedSign` strict-< -> <= killed (tie fixtures).
+  - Named deviations: the G2 cells are 8-bit only (`CONFIG_ENABLE_HIGH_BIT_DEPTH`
+    folded to 0 in `rdo_shims.h`; hbd rows are P4); the quantizer
+    (`dequants->y_dequant_qtx[base_q_idx][1]`) is a caller-side fixture
+    (`y_dequant_qtx[0][1] = quantizer`, `base_q_idx = 0`); the plane out
+    arrays are written only for planes in `[planeFrom, planeTo]`. P2-8b's
+    predictor/wall deviations are recorded in `docs/provenance.md`; the
+    generator side adds no rows for P2-8b.
+  - P2-8b (`35a6133`) added no rows and no generator edits; its l16
+    `interIntraSearch` consumes the same `mrc_curv` rows through the l17
+    helper.
 - P2 summary counts at 87ab7cf (HEAD 5c50c65 is docs-only; code unchanged):
   main GATE 442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows /
   60,034 B (diff 0); expected_rdo 5,311 lines / 579,777 B; l5_motion
@@ -555,6 +614,22 @@ that file - currently **442/442 lines identical**, covering (re-measured
   in-flight run). 13/13 mutations killed on `inter_cost.cpp`. P2-7 covered
   the pred-context family + the fast-cost family + pcs predicates; P2-8
   refinement drivers and P2-9 dispatcher + model_rd + IFS are next.
+- P2 summary counts at `35a6133` (P2-8a `05d4f99` + P2-8b `35a6133`;
+  HEAD `3688981` is docs-only and touches no code or generator): main GATE
+  442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows / 60,034 B
+  (diff 0); expected_rdo 6,473 lines / 650,057 B (diff 0; 18 `mrc_curv`
+  rows appended by P2-8a, unchanged by P2-8b); l17_inter 180/180 cases /
+  164,619 assertions (was 177; 3 new cases); l16_rdo 361/361 cases /
+  7,066,251 assertions (was 354/354 / 7,066,098; +7 cases / +153
+  assertions); ctest 20/20 @ 374.30 s at `35a6133` and 374.40 s at
+  `05d4f99` (commit-message times; this docs pass re-ran `golden_rdo` +
+  the l17/l16 targets live, not the full suite). 4/4 discriminating P2-8a
+  mutations killed (lambda `+1` tie-insensitivity recorded); 8/8 P2-8b
+  driver mutations killed. P2-8 covered the l17 refinement helpers + the
+  l16 refinement drivers + real `InjNsDrivers`; P2-9 dispatcher + model_rd
+  + IFS is next (dependency map in `docs/todo.md`). The P2-8a message's
+  "6 NSQ shapes" is a miscount: the 18 rows hold 7 NSQ shapes (see
+  `docs/provenance.md` count corrections).
 
 ## EC3 scope statement
 
