@@ -544,6 +544,7 @@ struct MdSubpelParams {
     int round_dev_th;                         // :99
     std::uint8_t skip_diag_refinement;        // :100-ish
     std::int32_t bias_fp;                     // var_params.bias_fp
+    int          bsize;                       // ctx->blk_geom->bsize (P2-3: the tree's block-size LUT index)
 };
 
 // product_coding_loop.c:2462-:2578 md_subpel_search. The walls thread:

@@ -34,11 +34,13 @@ static uint8_t svtd_pixel(int index, uint32_t salt) {
 }
 
 #define SRC_STRIDE 128
+#define SRC_BIG_STRIDE 256
 #define REF_STRIDE 1024
 #define REF_CX 512
 #define REF_CY 512
 
 static uint8_t svtd_src[SRC_STRIDE * 128];
+static uint8_t svtd_src_big[SRC_BIG_STRIDE * 256];
 static uint8_t svtd_ref[REF_STRIDE * 1024];
 static uint8_t svtd_ref_match[REF_STRIDE * 1024];
 
@@ -137,6 +139,7 @@ void svt_aom_upsampled_pred(MacroBlockD* xd, const struct AV1Common* const cm, i
 static void svtd_init(void) {
     int i;
     for (i = 0; i < SRC_STRIDE * 128; ++i) svtd_src[i] = svtd_pixel(i, 0x1234567u);
+    for (i = 0; i < SRC_BIG_STRIDE * 256; ++i) svtd_src_big[i] = svtd_pixel(i, 0x1234567u);
     for (i = 0; i < REF_STRIDE * 1024; ++i) svtd_ref[i] = svtd_pixel(i, 0x89ABCDEu);
     memcpy(svtd_ref_match, svtd_ref, sizeof(svtd_ref));
     // The matched fixture: the ref plane at the origin equals the 64x64 src
@@ -178,6 +181,16 @@ static const uint8_t* svtd_ref_base(int scenario) {
 
 static const uint8_t* svtd_src_base(void) { return svtd_src + 16 * SRC_STRIDE + 16; }
 
+// Blocks wider or taller than 112 pixels (the three 64x128/128x64/128x128
+// superblock sizes) use the 256-wide src plane; the 128-wide plane's block
+// origin at (16,16) only fits 112 pixels. The ref plane is big enough for
+// every size at the (512,512) origin.
+static int svtd_src_is_big(int w, int h) { return w > 112 || h > 112; }
+static const uint8_t* svtd_src_base_for(int w, int h) {
+    return svtd_src_is_big(w, h) ? svtd_src_big + 16 * SRC_BIG_STRIDE + 16 : svtd_src_base();
+}
+static int svtd_src_stride_for(int w, int h) { return svtd_src_is_big(w, h) ? SRC_BIG_STRIDE : SRC_STRIDE; }
+
 static void svtd_fill_var(SUBPEL_SEARCH_VAR_PARAMS* vp, int scenario, int w, int h, int sst, int bias) {
     static svt_buf_2d refb;
     static svt_buf_2d srcb;
@@ -190,10 +203,10 @@ static void svtd_fill_var(SUBPEL_SEARCH_VAR_PARAMS* vp, int scenario, int w, int
     refb.width = REF_STRIDE;
     refb.height = 1024;
     refb.stride = REF_STRIDE;
-    srcb.buf = (uint8_t*)svtd_src_base();
-    srcb.width = SRC_STRIDE;
-    srcb.height = 128;
-    srcb.stride = SRC_STRIDE;
+    srcb.buf = (uint8_t*)svtd_src_base_for(w, h);
+    srcb.width = svtd_src_stride_for(w, h);
+    srcb.height = svtd_src_stride_for(w, h);
+    srcb.stride = svtd_src_stride_for(w, h);
     vp->ms_buffers.ref = &refb;
     vp->ms_buffers.src = &srcb;
     vp->w = w;
@@ -682,10 +695,10 @@ static void emit_mdc(int scenario, int bsize, int blk_org_x, int blk_org_y, int 
         refb.width = REF_STRIDE;
         refb.height = 1024;
         refb.stride = REF_STRIDE;
-        srcb.buf = (uint8_t*)(svtd_src_base() + blk_org_y * SRC_STRIDE + blk_org_x);
-        srcb.width = SRC_STRIDE;
-        srcb.height = 128;
-        srcb.stride = SRC_STRIDE;
+        srcb.buf = (uint8_t*)(svtd_src_base_for(w, h) + blk_org_y * svtd_src_stride_for(w, h) + blk_org_x);
+        srcb.width = svtd_src_stride_for(w, h);
+        srcb.height = svtd_src_stride_for(w, h);
+        srcb.stride = svtd_src_stride_for(w, h);
         msp.var_params.ms_buffers.ref = &refb;
         msp.var_params.ms_buffers.src = &srcb;
     }
@@ -1105,6 +1118,22 @@ int main(void) {
         for (i = 1; i < 6; ++i) {
             emit_tree("g4c_tree", 0, 0, 6, 8, 0, 1, QUARTER_PEL, 2, 0, 0, 100000, 0, 100, 8, -8, 64,
                       ctypes[i], 1020, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        }
+        // skip_diag_refinement sweep on a diagonal-winning fixture (random
+        // planes, start fullpel (1,0), EIGHTH_PEL, 3 rounds): skip_diag 0..4
+        // produce distinct search trees, so the skip_diag thresholds and the
+        // org_error update are golden-pinned for both trees.
+        {
+            static const int sdbs[5] = {0, 3, 6, 12, 18};
+            int sd, bi;
+            for (sd = 0; sd <= 4; ++sd) {
+                for (bi = 0; bi < 5; ++bi) {
+                    emit_tree("g4c_treep", 1, 0, sdbs[bi], 8, 0, 1, EIGHTH_PEL, 3, 0, 0, 100000, sd, 100, 8, -8, 64,
+                              MV_COST_ENTROPY, 1020, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                    emit_tree("g4c_tree", 0, 0, sdbs[bi], 8, 0, 1, EIGHTH_PEL, 3, 0, 0, 100000, sd, 100, 8, -8, 64,
+                              MV_COST_ENTROPY, 1020, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+                }
+            }
         }
     }
 

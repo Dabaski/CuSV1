@@ -84,4 +84,50 @@ void twoLevelChecksFast(const Mv thisMv, Mv* bestMv, int hstep, const SubpelMvLi
                         const SubpelVarParams& varParams, const MvCostParam* mvCostParams, std::uint32_t* besterr,
                         std::uint32_t orgerr, std::uint32_t* sse1, int* distortion, int iters, int isScaled);
 
+// ---------------------------------------------------------------------------
+// P2-3: the two mcomp.c subpel trees (mcomp.c:599-770).
+// ---------------------------------------------------------------------------
+
+// The consumed ModeDecisionContext window (md_process.h:1129-1171) for the
+// ictx side effects: the fp_me_dist write when search_stage == SPEL_ME, and
+// the non-pruned tree's mvp-skip arm (pd_pass == PD_PASS_1 && mvp_th).
+struct SubpelTreeCtx {
+    std::uint32_t fpMeDist[2][4];      // ctx->fp_me_dist
+    std::uint16_t bestFpMvpIdx[2][4];  // ctx->best_fp_mvp_idx
+    std::uint32_t bestFpMvpDist[2][4]; // ctx->best_fp_mvp_dist
+    Mv            mvpArray[2][4][4];   // ctx->mvp_array
+    std::uint8_t  pdPass;              // ctx->pd_pass (0 PD_PASS_0, 1 PD_PASS_1)
+    std::uint8_t  mvpTh;               // ctx->md_subpel_me_ctrls.mvp_th
+    int           hpMvTh;              // ctx->md_subpel_me_ctrls.hp_mv_th
+};
+
+// The reference's SUBPEL_MOTION_SEARCH_PARAMS window (mcomp.h:87-105).
+struct SubpelTreeParams {
+    int            allowHp;
+    int            forcedStop;         // SUBPEL_FORCE_STOP
+    int            itersPerStep;
+    int            predVarianceTh;
+    int            absThMult;
+    int            roundDevTh;
+    int            skipDiagRefinement;
+    int            searchStage;        // 0 SPEL_ME, 1 SPEL_PME
+    int            listIdx;
+    int            refIdx;
+    SubpelMvLimits mvLimits;
+    MvCostParam    mvCostParams;
+    SubpelVarParams varParams;
+};
+
+// mcomp.c:599-681 svt_av1_find_best_sub_pixel_tree_pruned: the pruned tree
+// (fast two-level checks; skip_diag_refinement / round_dev_th early exits).
+// ictx may be null; when non-null and searchStage == SPEL_ME it records
+// fpMeDist[listIdx][refIdx]. Returns the best error (int, as the reference).
+int findBestSubPixelTreePruned(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, Mv startMv, Mv* bestMv,
+                               int* distortion, std::uint32_t* sse1, amvp::BlockSize bsize);
+
+// mcomp.c:683-770 svt_av1_find_best_sub_pixel_tree: the unpruned tree
+// (accurate first/second-level checks; the mvp-skip arm on ictx).
+int findBestSubPixelTree(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, Mv startMv, Mv* bestMv,
+                         int* distortion, std::uint32_t* sse1, amvp::BlockSize bsize);
+
 }  // namespace motion

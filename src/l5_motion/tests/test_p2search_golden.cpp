@@ -42,6 +42,8 @@ using motion::Mv;
 using motion::MvCostParam;
 using motion::MvCostType;
 using motion::SubpelMvLimits;
+using motion::SubpelTreeCtx;
+using motion::SubpelTreeParams;
 using motion::SubpelVarParams;
 using motion::UpsampledPredFn;
 
@@ -73,6 +75,7 @@ unsigned tokU(const std::vector<std::string>& t, int i) { return (unsigned)std::
 // ===========================================================================
 
 constexpr int kSrcStride = 128;
+constexpr int kSrcBigStride = 256;
 constexpr int kRefStride = 1024;
 constexpr int kSrcH = 128;
 constexpr int kRefH = 1024;
@@ -164,6 +167,7 @@ void shimUpsampledPred(const std::uint8_t* ref, int refStride, std::uint8_t* pre
 
 struct Fixture {
     std::vector<std::uint8_t> src;
+    std::vector<std::uint8_t> srcBig;
     std::vector<std::uint8_t> ref;
     std::vector<std::uint8_t> refMatch;
     std::vector<std::int32_t> wsrc;
@@ -175,9 +179,11 @@ struct Fixture {
 
     Fixture() {
         src.resize((std::size_t)kSrcStride * kSrcH);
+        srcBig.resize((std::size_t)kSrcBigStride * 256);
         ref.resize((std::size_t)kRefStride * kRefH);
         refMatch.resize((std::size_t)kRefStride * kRefH);
         for (int i = 0; i < kSrcStride * kSrcH; ++i) src[(std::size_t)i] = svtdPixel(i, 0x1234567u);
+        for (int i = 0; i < kSrcBigStride * 256; ++i) srcBig[(std::size_t)i] = svtdPixel(i, 0x1234567u);
         for (int i = 0; i < kRefStride * kRefH; ++i) ref[(std::size_t)i] = svtdPixel(i, 0x89ABCDEu);
         refMatch = ref;
         for (int r = 0; r < 64; ++r)
@@ -209,6 +215,13 @@ struct Fixture {
         return (scenario ? refMatch : ref).data() + kRefCy * kRefStride + kRefCx;
     }
     const std::uint8_t* srcBase() const { return src.data() + 16 * kSrcStride + 16; }
+    // Blocks wider or taller than 112 pixels use the 256-wide src plane (the
+    // 128-wide plane's origin at (16,16) only fits 112).
+    static bool srcIsBig(int w, int h) { return w > 112 || h > 112; }
+    const std::uint8_t* srcBaseFor(int w, int h) const {
+        return srcIsBig(w, h) ? srcBig.data() + 16 * kSrcBigStride + 16 : srcBase();
+    }
+    static int srcStrideFor(int w, int h) { return srcIsBig(w, h) ? kSrcBigStride : kSrcStride; }
 };
 
 Fixture& fixture() {
@@ -233,8 +246,8 @@ void fillVar(SubpelVarParams& vp, int scenario, int w, int h, int sst, int bias)
     vp.ovf = &shimOvf;
     vp.osvf = &shimOsvf;
     vp.subpelSearchType = sst;
-    vp.srcBuf = fx.srcBase();
-    vp.srcStride = kSrcStride;
+    vp.srcBuf = fx.srcBaseFor(w, h);
+    vp.srcStride = Fixture::srcStrideFor(w, h);
     vp.refBuf = fx.refBase(scenario);
     vp.refStride = kRefStride;
     vp.w = w;
@@ -263,6 +276,12 @@ SubpelMvLimits mkLim(int cmin, int cmax, int rmin, int rmax) {
     l.row_max = rmax;
     return l;
 }
+
+// common_utils.c:286-291 (verbatim): block_size_wide / block_size_high.
+constexpr int kBlockWide[22] = {4,  4,  8,  8,   8,   16, 16, 16, 32, 32, 32,
+                                64, 64, 64, 128, 128, 4,  16, 8,  32, 16, 64};
+constexpr int kBlockHigh[22] = {4,  8,  4,   8,  16,  8,  16, 32, 16, 32, 64,
+                                32, 64, 128, 64, 128, 16, 4,  32, 8,  64, 16};
 
 }  // namespace
 
@@ -303,8 +322,8 @@ TEST_CASE("golden g4c/g4d: expected_p2search.txt is present, LF-only and complet
     CHECK(cnt_flcf == 18);
     CHECK(cnt_slcf == 20);
     CHECK(cnt_tlcf == 11);
-    CHECK(cnt_treep == 88);
-    CHECK(cnt_tree == 81);
+    CHECK(cnt_treep == 113);
+    CHECK(cnt_tree == 106);
     CHECK(cnt_mdc == 16);
     CHECK(cnt_obmcpref == 36);
     CHECK(cnt_obmcsetup == 48);
@@ -592,4 +611,79 @@ TEST_CASE("golden g4c_tlcf: two_level_checks_fast matches compiled SVT C") {
         ++checked;
     }
     CHECK(checked == 11);
+}
+
+// ===========================================================================
+// P2-3: the two mcomp subpel trees.
+// ===========================================================================
+
+TEST_CASE("golden g4c_treep/g4c_tree: both subpel trees match compiled SVT C") {
+    int checkedP = 0, checkedT = 0;
+    for (const auto& t : loadGoldenLines()) {
+        const bool pruned = t[0] == "g4c_treep";
+        if (!pruned && t[0] != "g4c_tree") continue;
+        REQUIRE(t.size() == 37);
+        const int sc = tokInt(t, 1), bsize = tokInt(t, 2);
+        const int startx = tokInt(t, 3), starty = tokInt(t, 4);
+        const int w = kBlockWide[bsize], h = kBlockHigh[bsize];
+        const int allowHp = tokInt(t, 5), forcedStop = tokInt(t, 6), iters = tokInt(t, 7);
+        const int predVar = tokInt(t, 8), absMult = tokInt(t, 9), roundDev = tokInt(t, 10);
+        const int skipDiag = tokInt(t, 11), bias = tokInt(t, 12);
+        const int rx = tokInt(t, 13), ry = tokInt(t, 14);
+        const int epb = tokInt(t, 15), ct = tokInt(t, 16), earlyth = tokInt(t, 17);
+        const SubpelMvLimits lim = mkLim(tokInt(t, 18), tokInt(t, 19), tokInt(t, 20), tokInt(t, 21));
+        const int lridx = tokInt(t, 22), ictxMode = tokInt(t, 23);
+        const int mvpTh = tokInt(t, 24), hpMvTh = tokInt(t, 25), bfpDist = tokInt(t, 26);
+        const int mvpIdx = tokInt(t, 27), mvpx = tokInt(t, 28), mvpy = tokInt(t, 29);
+        const std::uint32_t fpmeInit = tokU(t, 30);
+        const int lr = lridx >> 2, rr = lridx & 3;
+
+        SubpelTreeParams tp{};
+        tp.allowHp = allowHp;
+        tp.forcedStop = forcedStop;
+        tp.itersPerStep = iters;
+        tp.predVarianceTh = predVar;
+        tp.absThMult = absMult;
+        tp.roundDevTh = roundDev;
+        tp.skipDiagRefinement = skipDiag;
+        tp.searchStage = ictxMode == 3 ? 1 : 0;
+        tp.listIdx = lr;
+        tp.refIdx = rr;
+        tp.mvLimits = lim;
+        fillVar(tp.varParams, sc, w, h, 2, bias);
+        const Mv ref = mkMv(rx, ry);
+        fillMvCost(tp.mvCostParams, ref, epb, ct, earlyth);
+
+        SubpelTreeCtx ctx{};
+        ctx.pdPass = ictxMode == 2 ? 1 : 0;
+        ctx.mvpTh = (std::uint8_t)mvpTh;
+        ctx.hpMvTh = hpMvTh;
+        ctx.bestFpMvpIdx[lr][rr] = (std::uint16_t)mvpIdx;
+        ctx.bestFpMvpDist[lr][rr] = (std::uint32_t)bfpDist;
+        ctx.fpMeDist[lr][rr] = fpmeInit;
+        ctx.mvpArray[lr][rr][mvpIdx] = mkMv(mvpx, mvpy);
+
+        const Mv start = mkMv(startx, starty);
+        Mv best = start;
+        int dist = 0;
+        std::uint32_t sse1 = 0;
+        const int ret = pruned
+            ? motion::findBestSubPixelTreePruned(ictxMode ? &ctx : nullptr, &tp, start, &best, &dist, &sse1,
+                                                 (motion::amvp::BlockSize)bsize)
+            : motion::findBestSubPixelTree(ictxMode ? &ctx : nullptr, &tp, start, &best, &dist, &sse1,
+                                           (motion::amvp::BlockSize)bsize);
+        const char* fam = pruned ? "treep" : "tree";
+        const int idx = pruned ? checkedP : checkedT;
+        CHECK_MESSAGE(ret == tokInt(t, 31), fam << " ret mismatch #" << idx << " got " << ret);
+        CHECK_MESSAGE((int)best.x == tokInt(t, 32), fam << " bestx mismatch #" << idx << " got " << (int)best.x);
+        CHECK_MESSAGE((int)best.y == tokInt(t, 33), fam << " besty mismatch #" << idx);
+        CHECK_MESSAGE(dist == tokInt(t, 34), fam << " dist mismatch #" << idx << " got " << dist);
+        CHECK_MESSAGE(sse1 == tokU(t, 35), fam << " sse1 mismatch #" << idx);
+        const std::uint32_t fpmeAfter = ictxMode ? ctx.fpMeDist[lr][rr] : 0u;
+        CHECK_MESSAGE(fpmeAfter == tokU(t, 36), fam << " fpme mismatch #" << idx);
+        if (pruned) ++checkedP;
+        else ++checkedT;
+    }
+    CHECK(checkedP == 113);
+    CHECK(checkedT == 106);
 }

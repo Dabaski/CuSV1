@@ -3190,6 +3190,7 @@ int mdSubpelSearch(FlCtx* ctx, const PicBuf& input_pic, const PicBuf& ref_pic, S
     ms_params->round_dev_th = md_subpel_ctrls.round_dev_th;
     ms_params->skip_diag_refinement = md_subpel_ctrls.skip_diag_refinement;
     ms_params->bias_fp = md_subpel_ctrls.bias_fp;
+    ms_params->bsize = static_cast<int>(ctx->geom.bsize);
     const int besterr = subpel_search_fn(*ctx, *ms_params, subpel_start_mv, &best_mv);
     me_mv->x = best_mv.x;
     me_mv->y = best_mv.y;

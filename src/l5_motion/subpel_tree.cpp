@@ -36,6 +36,33 @@ inline Mv mvOf(int x, int y) {
 // mv.h:22 CHECK_MV_EQUAL (macro in the reference).
 inline bool checkMvEqual(const Mv& a, const Mv& b) { return (a.y == b.y) && (a.x == b.x); }
 
+// common_utils.c:39 (verbatim): eb_num_pels_log2_lookup.
+constexpr std::uint8_t kEbNumPelsLog2[22] = {4,  5,  5,  6,  7,  7, 8, 9, 9, 10, 11,
+                                             11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10};
+
+// pic_analysis_process.c:936-947 (verbatim): svt_aom_eb_av1_var_offs (the
+// constant-128 reference-activity vector the pred_variance_th check scores
+// the fullpel prediction against).
+constexpr std::uint8_t kVarOffs[128] = {
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128,
+    128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128};
+
+// definitions.h:835-848: EIGHTH_PEL 0, QUARTER_PEL 1, HALF_PEL 2, FULL_PEL 3.
+constexpr int kFullPel = 3;
+constexpr int kQuarterPel = 1;
+
+// utility.h:103 ABS (int form; the tree's hp_mv_th comparison operands).
+inline int absInt(int x) { return x >= 0 ? x : -x; }
+
+// definitions.h:457 ROUND_POWER_OF_TWO on the unsigned error values.
+inline std::uint32_t roundPow2U(std::uint32_t value, int n) {
+    return (value + ((((std::uint32_t)1 << n) >> 1))) >> n;
+}
+
 }  // namespace
 
 // mcomp.c:112-152 svt_upsampled_pref_error, verbatim (the upsampled predictor
@@ -292,6 +319,158 @@ void twoLevelChecksFast(const Mv thisMv, Mv* bestMv, int hstep, const SubpelMvLi
                                  distortion, isScaled);
         }
     }
+}
+
+// mcomp.c:599-681 svt_av1_find_best_sub_pixel_tree_pruned, verbatim.
+int findBestSubPixelTreePruned(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, Mv startMv, Mv* bestMv,
+                               int* distortion, std::uint32_t* sse1, amvp::BlockSize bsize) {
+    const int            allowHp = msParams->allowHp;
+    const int            forcedStop = msParams->forcedStop;
+    const int            itersPerStep = msParams->itersPerStep;
+    const SubpelMvLimits* mvLimits = &msParams->mvLimits;
+    const MvCostParam*   mvCostParams = &msParams->mvCostParams;
+    const SubpelVarParams* varParams = &msParams->varParams;
+    int                  hstep = 4;  // INIT_SUBPEL_STEP_SIZE (mcomp.c:86)
+    std::uint32_t        besterr;
+    std::uint32_t        orgError;
+    *bestMv = startMv;
+
+    const int isScaled = 0;
+    besterr = upsampledSetupCenterError(bestMv, *varParams, mvCostParams, (std::uint32_t*)distortion);
+
+    if (ictx != nullptr && msParams->searchStage == 0 /* SPEL_ME */) {
+        ictx->fpMeDist[msParams->listIdx][msParams->refIdx] = besterr;
+    }
+
+    const std::uint32_t thNormalizer =
+        (std::uint32_t)varParams->w * (std::uint32_t)varParams->h * (std::uint32_t)msParams->absThMult;
+    if (besterr < thNormalizer) {
+        return (int)besterr;
+    }
+    // How many steps to take. A round of 0 means fullpel search only, 1 means
+    // half-pel, and so on.
+    const int round = (kFullPel - forcedStop) < (3 - (allowHp ? 0 : 1)) ? (kFullPel - forcedStop)
+                                                                        : (3 - (allowHp ? 0 : 1));
+
+    // If forced_stop is FULL_PEL, return.
+    if (!round) {
+        return (int)besterr;
+    }
+    // Exit subpel search if the variance of the full-pel predicted samples is low (i.e. where likely interpolation will not modify the integer samples)
+    if (msParams->predVarianceTh) {
+        const std::uint8_t* ref = subpelBufFromMv(varParams->refBuf, varParams->refStride, *bestMv);
+        std::uint32_t       sse;
+        const std::uint32_t var = varParams->vf(ref, varParams->refStride, kVarOffs, 0, &sse);
+        const int           blockVar = (int)roundPow2U(var, kEbNumPelsLog2[(int)bsize]);
+
+        if (blockVar < msParams->predVarianceTh) {
+            return (int)besterr;
+        }
+    }
+    if (msParams->skipDiagRefinement >= 4) {
+        orgError = 0;
+    } else {
+        const std::uint32_t demo = msParams->skipDiagRefinement >= 2
+            ? ((varParams->w >= 64 || varParams->h >= 64) ? 2u : 1u)
+            : 1u;
+        orgError = msParams->skipDiagRefinement ? besterr / demo : (std::uint32_t)INT_MAX;
+    }
+    for (int iter = 0; iter < round; ++iter) {
+        const std::uint32_t prevBesterr = besterr;
+        twoLevelChecksFast(startMv, bestMv, hstep, mvLimits, *varParams, mvCostParams, &besterr, orgError, sse1,
+                           distortion, itersPerStep, isScaled);
+        hstep >>= 1;
+        startMv = *bestMv;
+        if (msParams->skipDiagRefinement && iter < kQuarterPel) {
+            orgError = orgError < besterr ? orgError : besterr;
+        }
+        const std::int64_t cur = (std::int64_t)(besterr > 1u ? besterr : 1u);
+        const std::int64_t prev = (std::int64_t)(prevBesterr > 1u ? prevBesterr : 1u);
+        const std::int32_t deviation = (std::int32_t)(((cur - prev) * 100) / prev);
+        if (deviation >= msParams->roundDevTh) {
+            return (int)besterr;
+        }
+    }
+    return (int)besterr;
+}
+
+// mcomp.c:683-770 svt_av1_find_best_sub_pixel_tree, verbatim.
+int findBestSubPixelTree(SubpelTreeCtx* ictx, const SubpelTreeParams* msParams, Mv startMv, Mv* bestMv,
+                         int* distortion, std::uint32_t* sse1, amvp::BlockSize bsize) {
+    SubpelTreeCtx*        ctx = ictx;
+    const int             allowHp = msParams->allowHp;
+    const int             forcedStop = msParams->forcedStop;
+    const int             itersPerStep = msParams->itersPerStep;
+    const MvCostParam*    mvCostParams = &msParams->mvCostParams;
+    const SubpelVarParams* varParams = &msParams->varParams;
+    const SubpelMvLimits* mvLimits = &msParams->mvLimits;
+
+    // How many steps to take. A round of 0 means fullpel search only, 1 means
+    // half-pel, and so on.
+    int round = (kFullPel - forcedStop) < (3 - (allowHp ? 0 : 1)) ? (kFullPel - forcedStop)
+                                                                  : (3 - (allowHp ? 0 : 1));
+    int hstep = 4;  // INIT_SUBPEL_STEP_SIZE (mcomp.c:86)
+
+    std::uint32_t besterr;
+
+    *bestMv = startMv;
+    const int isScaled = 0;
+    besterr = upsampledSetupCenterError(bestMv, *varParams, mvCostParams, (std::uint32_t*)distortion);
+    if (ctx != nullptr && msParams->searchStage == 0 /* SPEL_ME */) {
+        ctx->fpMeDist[msParams->listIdx][msParams->refIdx] = besterr;
+        if (ctx->pdPass == 1 /* PD_PASS_1 */ && ctx->mvpTh) {
+            const std::uint32_t bestMvperr = ctx->bestFpMvpDist[msParams->listIdx][msParams->refIdx];
+            const int           bestMvpIdx = ctx->bestFpMvpIdx[msParams->listIdx][msParams->refIdx];
+            const int           mvpErr = (int)bestMvperr + 1;
+            const int           meErr = (int)besterr + 1;
+            const std::int32_t  deviation = ((meErr - mvpErr) * 100) / meErr;
+            if (deviation >= ctx->mvpTh) {
+                round = 1;
+            } else if (absInt(bestMv->x - ctx->mvpArray[msParams->listIdx][msParams->refIdx][bestMvpIdx].x) >
+                           ctx->hpMvTh ||
+                       absInt(bestMv->y - ctx->mvpArray[msParams->listIdx][msParams->refIdx][bestMvpIdx].y) >
+                           ctx->hpMvTh) {
+                round = round < 2 ? round : 2;
+            }
+        }
+    }
+    const std::uint32_t thNormalizer =
+        (std::uint32_t)varParams->w * (std::uint32_t)varParams->h * (std::uint32_t)msParams->absThMult;
+    if (besterr < thNormalizer) {
+        return (int)besterr;
+    }
+
+    // If forced_stop is FULL_PEL, return.
+    if (!round) {
+        return (int)besterr;
+    }
+    // Exit subpel search if the variance of the full-pel predicted samples is low (i.e. where likely interpolation will not modify the integer samples)
+    if (msParams->predVarianceTh) {
+        const std::uint8_t* ref = subpelBufFromMv(varParams->refBuf, varParams->refStride, *bestMv);
+        std::uint32_t       sse;
+        const std::uint32_t var = varParams->vf(ref, varParams->refStride, kVarOffs, 0, &sse);
+        const int           blockVar = (int)roundPow2U(var, kEbNumPelsLog2[(int)bsize]);
+
+        if (blockVar < msParams->predVarianceTh) {
+            return (int)besterr;
+        }
+    }
+    for (int iter = 0; iter < round; ++iter) {
+        Mv iterCenterMv = *bestMv;
+        Mv diagStep;
+        diagStep = firstLevelCheck(iterCenterMv, bestMv, hstep, mvLimits, *varParams, mvCostParams, &besterr, sse1,
+                                   distortion);
+
+        // Check diagonal sub-pixel position
+        if (!checkMvEqual(iterCenterMv, *bestMv) && itersPerStep > 1) {
+            secondLevelCheckV2(iterCenterMv, diagStep, bestMv, mvLimits, *varParams, mvCostParams, &besterr, sse1,
+                               distortion, isScaled);
+        }
+
+        hstep >>= 1;
+    }
+
+    return (int)besterr;
 }
 
 }  // namespace motion
