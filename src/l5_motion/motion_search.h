@@ -111,6 +111,21 @@ using ObmcSadFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, co
 // duplicated here.
 using OvfFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, const std::int32_t* wsrc,
                                 const std::int32_t* msk, std::uint32_t* sse);
+// P2-2: the OBMC subpixel variance member (av1me.h:46-48
+// AomObmcSubpixvarianceFn) - the osvf twin of OvfFn; instances arrive
+// caller-supplied (l9_analysis, same dispatch rule as ovf).
+using ObmcSubpixVarianceFn = std::uint32_t (*)(const std::uint8_t* pred, int predStride, int xOffset, int yOffset,
+                                               const std::int32_t* wsrc, const std::int32_t* msk,
+                                               std::uint32_t* sse);
+// P2-2: the injected upsampled predictor. The reference calls the rtcd
+// callable svt_aom_upsampled_pred(xd, cm, mi_row, mi_col, mv, pred, w, h,
+// subpel_x_q3, subpel_y_q3, ref, ref_stride, subpel_search_type); the
+// predictor-routing context (xd/cm/mi_row/mi_col/mv) is unused by the subpel
+// tree arithmetic and drops with the l12 park - l12 owns the real predictor
+// and supplies this callable at the driver. The golden generator injects a
+// deterministic shim with the same formula as the replay test.
+using UpsampledPredFn = void (*)(const std::uint8_t* ref, int refStride, std::uint8_t* pred, int w, int h,
+                                 int subpelXQ3, int subpelYQ3, int subpelSearchType);
 using SadFnU32 = std::uint32_t (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* b,
                                    std::uint32_t bStride);
 using SadMultiDFnU32 = void (*)(const std::uint8_t* a, std::uint32_t aStride, const std::uint8_t* const bArray[4],
@@ -552,14 +567,15 @@ enum MvCostType {
 };
 
 // svt_mv_cost_param (mcomp.h:38-49): the fields svt_mv_err_cost_ consumes.
-// full_ref_mv / early_exit_th / sad_per_bit exist in the reference struct but
-// are read only by the PARKED check_better spans - not carried.
+// early_exit_th is read by check_better_fast's MV_COST_OPT early-exit (P2-2);
+// full_ref_mv / sad_per_bit remain uncarried (no ported span reads them).
 struct MvCostParam {
     const Mv* refMv;       // mv_cost_params->ref_mv
     MvCostType mvCostType;
     const int* mvjcost;
     const int* mvcost[2];  // rows addressed at [MV_LOW] by the caller
     int errorPerBit;
+    int earlyExitTh = 0;   // mv_cost_params->early_exit_th (check_better_fast)
 };
 
 // mcomp.c:42-72 svt_mv_err_cost (static INLINE in the reference; exported -
@@ -589,15 +605,34 @@ int subpelPart(int x);
 // buf/stride pair - the struct-free deviation).
 const std::uint8_t* subpelBufFromMv(const std::uint8_t* buf, int stride, const Mv& mv);
 
+// SubpelMvLimits (mv.h:33-38, verbatim): the subpel mv bound pair the
+// check_better family and the two trees test against.
+struct SubpelMvLimits {
+    int col_min;
+    int col_max;
+    int row_min;
+    int row_max;
+};
+
 // The consumed SUBPEL_SEARCH_VAR_PARAMS + MSBuffers surface
-// (mcomp.h:66-85): the svf member and the src/ref buffer pairs. The
-// upsampled-pref-error path (is_scaled) is PARKED with its driver.
+// (mcomp.h:66-85): the vf/svf/ovf/osvf members, the src/ref buffer pairs and
+// the block dims / bias / subpel search type the P2-2 helpers read. is_scaled
+// is NOT a reference var_params field: it stays an explicit helper parameter
+// (mcomp.c:181/:294/:369/:427/:564), as in the reference.
 struct SubpelVarParams {
-    SubpixVarianceFn svf;
-    const std::uint8_t* srcBuf;
-    int srcStride;
-    const std::uint8_t* refBuf;
-    int refStride;
+    SubpixVarianceFn svf = nullptr;
+    const std::uint8_t* srcBuf = nullptr;
+    int srcStride = 0;
+    const std::uint8_t* refBuf = nullptr;
+    int refStride = 0;
+    VarianceFn vf = nullptr;                          // vfp->vf
+    OvfFn ovf = nullptr;                              // vfp->ovf
+    ObmcSubpixVarianceFn osvf = nullptr;              // vfp->osvf
+    int subpelSearchType = 0;                         // subpel_search_type
+    int w = 0;                                        // var_params->w
+    int h = 0;                                        // var_params->h
+    std::int32_t biasFp = 0;                          // var_params->bias_fp
+    UpsampledPredFn upsampledPredFn = nullptr;        // injected predictor
 };
 
 // mcomp.c:156-174 svt_estimated_pref_error (static INLINE in the reference;
