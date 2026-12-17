@@ -122,6 +122,13 @@ struct BlockModeInfo {
     unsigned skip : 1;
     unsigned skip_mode : 1;
     unsigned use_intrabc : 1;
+    // P2-12b: the compound block's interinter_comp fields (block_structures.h
+    // InterInterCompoundData: type/wedge_index/wedge_sign/mask_type). Additive;
+    // single-ref cells keep the zero defaults.
+    std::uint8_t interinter_type;
+    std::uint8_t wedge_index;
+    std::uint8_t wedge_sign;
+    std::uint8_t mask_type;
 };
 
 // block_structures.h:97-104 MbModeInfo.
@@ -847,6 +854,11 @@ struct InterPredictionArgs {
     const std::uint8_t* ref_pic_v;
     std::uint32_t ref_u_stride;
     std::uint32_t ref_v_stride;
+    // P2-12b: compound second-reference chroma planes.
+    const std::uint8_t* ref_pic_u1;
+    std::uint32_t ref_u1_stride;
+    const std::uint8_t* ref_pic_v1;
+    std::uint32_t ref_v1_stride;
     // luma ref/frame dims, forwarded as l17 frameWidth/Height; fill from
     // pcs->aligned_width/height.
     std::uint16_t frame_width;
@@ -944,6 +956,12 @@ struct InterCodingLoopCarrier {
     std::uint32_t ref_u_stride;
     const std::uint8_t* ref_pic_v;
     std::uint32_t ref_v_stride;
+    // P2-12b: the compound second-reference chroma planes (list1 ref, same
+    // BWDREF/ALTREF2/ALTREF slot mapping as the luma ref_pic_l1).
+    const std::uint8_t* ref_pic_u1;
+    std::uint32_t ref_u1_stride;
+    const std::uint8_t* ref_pic_v1;
+    std::uint32_t ref_v1_stride;
     std::uint8_t encoder_bit_depth;
     InterPredictionFn interPredictionFn;
     EstimateTransformFn estimateTransformFn;

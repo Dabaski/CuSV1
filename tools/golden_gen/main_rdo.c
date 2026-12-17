@@ -2274,6 +2274,26 @@ static void emit_inter_refs_compound(void) {
     // 8x8 compound (min(w,h) >= 8 boundary of the reference-mode bits).
     cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 1, 0, BLOCK_8X8, modeCtx0, refMvCnt0, weights0,
              cands, 15);
+
+    // P2-12b artifact-C frame-2 cell (64x64, multi-ref + compound): the seven
+    // candidates measured on the port driver's trace for the average fixture
+    // (hybrid row as dtrace case 0: candidate list + lumaFastDist from the
+    // driver; costs/rates are compiled-SVT). Chosen index 2 =
+    // NEAREST_NEARESTMV compound AVERAGE on LAST+BWDREF at MV (0,0)/(0,0).
+    // At BLOCK_64X64 the masked compound is DIFFWTD only (wedge stops at
+    // 32x32); the DIFFWTD candidates (cases 3/5) were picked by the l17
+    // pickInterinterMask in the driver and are fast-costed here.
+    static const struct P212Cand candsC[7] = {
+        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3711680ULL},
+        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3720592ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 0ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 348496ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 318656ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 530288ULL},
+        {NEWMV, LAST_FRAME, NONE_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3024288ULL},
+    };
+    cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 1, 0, BLOCK_64X64, modeCtx0, refMvCnt0, weights0,
+             candsC, 7);
 }
 
 int main(void) {

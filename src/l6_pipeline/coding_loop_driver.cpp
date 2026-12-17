@@ -1225,6 +1225,10 @@ void buildInterPredictionArgs(const InterCodingLoopCarrier& c, InterPredictionAr
         ia.ref_u_stride = c.ref_u_stride;
         ia.ref_pic_v = c.ref_pic_v;
         ia.ref_v_stride = c.ref_v_stride;
+        ia.ref_pic_u1 = c.ref_pic_u1;
+        ia.ref_u1_stride = c.ref_u1_stride;
+        ia.ref_pic_v1 = c.ref_pic_v1;
+        ia.ref_v1_stride = c.ref_v1_stride;
     }
     ia.frame_width = static_cast<std::uint16_t>(c.pcs->aligned_width);
     ia.frame_height = static_cast<std::uint16_t>(c.pcs->aligned_height);
@@ -1553,7 +1557,6 @@ bool encodeB(EncodeBCarrier& c, int mi_row, int mi_col, EcBlk** output) {
 
 }  // namespace cl
 }  // namespace pipeline
-
 
 
 

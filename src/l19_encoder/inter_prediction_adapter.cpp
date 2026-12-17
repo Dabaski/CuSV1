@@ -56,6 +56,109 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     const std::uint8_t blkW = static_cast<std::uint8_t>(ed.bwidth);
     const std::uint8_t blkH = static_cast<std::uint8_t>(ed.bheight);
 
+    // P2-12b: compound arm (average / diffwtd / wedge) through the landed l17
+    // interPrediction (enc_prediction.cpp:1827), which loops the two
+    // references per plane and lets encMakeInterPredictor build the masked
+    // compound mask. 8-bit 4:2:0 only (the P2 cell); the single-ref arms below
+    // stay byte-for-byte unchanged.
+    if (a.blk != nullptr && a.ref_pic_l1 != nullptr && a.blk->block_mi.ref_frame[1] > 0) {
+        assert(a.is_16bit == 0);
+        static std::uint16_t tmpConv[128 * 128 + 64 * 64];
+        static std::uint8_t segMask[128 * 128];
+        inter::InterPredictionCarrier c{};
+        c.pcs = nullptr;
+        c.superBlockSize = (int)a.super_block_size;
+        c.sfIdentity = sf;
+        c.enableOrderHint = false;
+        c.orderHintBits = 0;
+        c.isNotScaled = 1;
+        inter::PictureBufferDesc enh{};
+        enh.width = a.frame_width;
+        enh.height = a.frame_height;
+        enh.bitDepth = 8;
+        enh.yStride = (std::int32_t)recon_y_stride;
+        enh.uStride = (std::int32_t)recon_u_stride;
+        enh.vStride = (std::int32_t)recon_v_stride;
+        c.enhancedPic = &enh;
+        c.curOrderHint = 0;
+        c.tmpConvBuf = tmpConv;
+        c.segMaskBuf = segMask;
+        c.hasUv = 1;
+        c.shape = a.shape;
+        c.blkOrgX = (std::int32_t)a.blk_org_x;
+        c.blkOrgY = (std::int32_t)a.blk_org_y;
+        c.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
+        c.bitDepth = 8;
+        c.encoderBitDepth = a.encoder_bit_depth;
+
+        inter::PictureBufferDesc ref0{};
+        ref0.width = a.frame_width;
+        ref0.height = a.frame_height;
+        ref0.bitDepth = 8;
+        ref0.yStride = (std::int32_t)a.ref_l0_stride;
+        ref0.uStride = (std::int32_t)a.ref_u_stride;
+        ref0.vStride = (std::int32_t)a.ref_v_stride;
+        ref0.yBuffer = const_cast<std::uint8_t*>(a.ref_pic_l0);
+        ref0.uBuffer = const_cast<std::uint8_t*>(a.ref_pic_u);
+        ref0.vBuffer = const_cast<std::uint8_t*>(a.ref_pic_v);
+        inter::PictureBufferDesc ref1{};
+        ref1.width = a.frame_width;
+        ref1.height = a.frame_height;
+        ref1.bitDepth = 8;
+        ref1.yStride = (std::int32_t)a.ref_l1_stride;
+        ref1.uStride = (std::int32_t)a.ref_u1_stride;
+        ref1.vStride = (std::int32_t)a.ref_v1_stride;
+        ref1.yBuffer = const_cast<std::uint8_t*>(a.ref_pic_l1);
+        ref1.uBuffer = const_cast<std::uint8_t*>(a.ref_pic_u1);
+        ref1.vBuffer = const_cast<std::uint8_t*>(a.ref_pic_v1);
+
+        const std::int16_t cx =
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> 1);
+        const std::int16_t cy =
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> 1);
+        inter::PictureBufferDesc pred{};
+        pred.width = a.frame_width;
+        pred.height = a.frame_height;
+        pred.bitDepth = 8;
+        pred.yStride = (std::int32_t)recon_y_stride;
+        pred.uStride = (std::int32_t)recon_u_stride;
+        pred.vStride = (std::int32_t)recon_v_stride;
+        pred.yBuffer = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+        pred.uBuffer = recon_u + cx + static_cast<std::size_t>(cy) * recon_u_stride;
+        pred.vBuffer = recon_v + cx + static_cast<std::size_t>(cy) * recon_v_stride;
+
+        inter::BlockMiCarrier bm{};
+        bm.mv[0].x = static_cast<std::int16_t>(a.blk->block_mi.mv[0][0]);
+        bm.mv[0].y = static_cast<std::int16_t>(a.blk->block_mi.mv[0][1]);
+        bm.mv[1].x = static_cast<std::int16_t>(a.blk->block_mi.mv[1][0]);
+        bm.mv[1].y = static_cast<std::int16_t>(a.blk->block_mi.mv[1][1]);
+        bm.interpFilters = a.blk->block_mi.interp_filters;
+        bm.refFrame[0] = static_cast<std::uint8_t>(a.blk->block_mi.ref_frame[0]);
+        bm.refFrame[1] = static_cast<std::uint8_t>(a.blk->block_mi.ref_frame[1]);
+        bm.useIntrabc = 0;
+        bm.mode = (int)a.blk->block_mi.mode;
+        bm.motionMode = 0;  // SIMPLE_TRANSLATION
+        bm.compoundIdx = a.blk->block_mi.compound_idx;
+        bm.interinterComp.type = (inter::CompoundType)a.blk->block_mi.interinter_type;
+        bm.interinterComp.wedgeIndex = a.blk->block_mi.wedge_index;
+        bm.interinterComp.wedgeSign = a.blk->block_mi.wedge_sign;
+        bm.interinterComp.maskType = (inter::DiffwtdMaskType)a.blk->block_mi.mask_type;
+
+        inter::ObmcXd xd{};
+        xd.bsize = (int)a.bsize;
+        xd.mbToLeftEdge = -(std::int32_t)a.blk_org_x * 8;
+        xd.mbToRightEdge = ((std::int32_t)a.frame_width - (std::int32_t)a.blk_org_x - (std::int32_t)ed.bwidth) * 8;
+        xd.mbToTopEdge = -(std::int32_t)a.blk_org_y * 8;
+        xd.mbToBottomEdge = ((std::int32_t)a.frame_height - (std::int32_t)a.blk_org_y - (std::int32_t)ed.bheight) * 8;
+        l17_inter::WarpedMotionParams wm0 = l17_inter::defaultWarpParams;
+        l17_inter::WarpedMotionParams wm1 = l17_inter::defaultWarpParams;
+        inter::interPrediction(c, bm, &wm0, &wm1, xd, (int)a.bsize, (int)a.shape, true, true, nullptr,
+                               nullptr, nullptr, &ref0, &ref1, (std::uint16_t)a.blk_org_x,
+                               (std::uint16_t)a.blk_org_y, &pred, 0, 0, a.component_mask, 8, 0, nullptr,
+                               nullptr);
+        return;
+    }
+
     // Luma destination placement (M1 driver-integration slice 1): recon_y is the FRAME
     // ORIGIN, the same pointer cl::performInterCodingLoop passes to the wall
     // (coding_loop_driver.cpp:1218-1219), and its transform/recon loops read the

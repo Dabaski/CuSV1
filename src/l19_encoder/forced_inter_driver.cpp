@@ -1,12 +1,14 @@
 // l19_encoder - the M1-a4b forced-inter 2-frame driver (see the header).
 #include "forced_inter_driver.h"
 
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include <bitstream.h>
 #include <pipeline.h>
 #include <inter_decision.h>
+#include <inter_emission.h>
 
 #include "inter_prediction_adapter.h"
 
@@ -380,6 +382,204 @@ std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t d
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv4(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, 64);
     if (tuSize == 0 || tuSize > dst_bytes) return 0;
+    std::memcpy(dst, tu.data(), tuSize);
+    return tuSize;
+}
+
+// P2-12b: the searched multi-reference / compound 64x64 leaf plan from the
+// decided ClBlk carrier (refs, both MVs/pred-MVs, DRL, compound fields).
+static pipeline::InterSearchedMultiRefPlan fillMultiRefPlan(const pipeline::cl::ClBlk& blk) {
+    pipeline::InterSearchedMultiRefPlan p{};
+    p.mode = (int)blk.block_mi.mode;
+    p.refFrame[0] = blk.block_mi.ref_frame[0];
+    p.refFrame[1] = blk.block_mi.ref_frame[1];
+    for (int r = 0; r < 2; ++r) {
+        p.mv[r][0] = (std::int16_t)blk.block_mi.mv[r][0];
+        p.mv[r][1] = (std::int16_t)blk.block_mi.mv[r][1];
+        p.predMv[r][0] = (std::int16_t)blk.predmv[r].x;
+        p.predMv[r][1] = (std::int16_t)blk.predmv[r].y;
+    }
+    p.drlIndex = blk.drl_index;
+    p.compGroupIdx = blk.block_mi.comp_group_idx;
+    p.compoundIdx = blk.block_mi.compound_idx;
+    p.interinterType = blk.block_mi.interinter_type;
+    p.wedgeIndex = blk.block_mi.wedge_index;
+    p.wedgeSign = blk.block_mi.wedge_sign;
+    p.maskType = blk.block_mi.mask_type;
+    p.allowHighPrecisionMv = 1;
+    p.enableMaskedCompound = 1;
+    p.referenceMode = 2;  // REFERENCE_MODE_SELECT (l7 entropy constant)
+    return p;
+}
+
+std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                               const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                               const pixels::Plane& srcV, pixels::Plane* recon2Y,
+                                               pixels::Plane* recon2U, pixels::Plane* recon2V) {
+    if (dst == nullptr || dst_bytes == 0) return 0;
+    if (srcY.width() != 64 || srcY.height() != 64 || srcU.width() != 32 || srcU.height() != 32 ||
+        srcV.width() != 32 || srcV.height() != 32) {
+        return 0;
+    }
+
+    std::vector<std::int32_t> c0Y(4096, 0), c0U(1024, 0), c0V(1024, 0);
+    std::uint8_t m0Y[1] = {0}, m0U[1] = {0}, m0V[1] = {0};
+    std::uint16_t e0Y[1] = {0}, e0U[1] = {0}, e0V[1] = {0};
+    std::vector<std::int32_t> c1Y(4096, 0), c1U(1024, 0), c1V(1024, 0);
+    std::uint16_t e1Y[1] = {0}, e1U[1] = {0}, e1V[1] = {0};
+    std::vector<std::int32_t> c2Y(4096, 0), c2U(1024, 0), c2V(1024, 0);
+    std::uint16_t e2Y[1] = {0}, e2U[1] = {0}, e2V[1] = {0};
+
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    pixels::Plane r1Y(64, 64, 8), r1U(32, 32, 8), r1V(32, 32, 8);
+    pixels::Plane r2Y(64, 64, 8), r2U(32, 32, 8), r2V(32, 32, 8);
+
+    std::vector<unsigned char> keyTile(32768, 0);
+    std::vector<unsigned char> i1Tile(32768, 0);
+    std::vector<unsigned char> i2Tile(32768, 0);
+
+    // ---- frame 0: CS4 S=32 keyframe (lumaB 64), refreshed into slot 0 ----
+    entropy::AomWriter w0{};
+    w0.ec.buf = keyTile.data();
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa na0Y, na0U, na0V;
+    std::memset(&na0Y, 0xFF, sizeof(na0Y));
+    std::memset(&na0U, 0xFF, sizeof(na0U));
+    std::memset(&na0V, 0xFF, sizeof(na0V));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y.data(), c0U.data(), c0V.data(),
+                                 m0Y, m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &na0Y, &na0U, &na0V);
+    if (w0.pos == 0 || w0.pos > keyTile.size()) return 0;
+    extendBorders8(f0Y);
+    extendBorders8(f0U);
+    extendBorders8(f0V);
+
+    // ---- frame 1: source shifted down 4 rows, single-ref LAST decision ----
+    pixels::Plane s1Y(64, 64, 8), s1U(32, 32, 8), s1V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) s1Y.at(x, y) = srcY.at(x, y >= 4 ? y - 4 : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            s1U.at(x, y) = srcU.at(x, y >= 2 ? y - 2 : 0);
+            s1V.at(x, y) = srcV.at(x, y >= 2 ? y - 2 : 0);
+        }
+    pipeline::InterDecisionInput in1{};
+    in1.srcY = &s1Y.at(0, 0);
+    in1.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in1.refY = &f0Y.at(0, 0);
+    in1.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in1.refU = &f0U.at(0, 0);
+    in1.refStrideU = static_cast<std::uint32_t>(f0U.stride());
+    in1.refV = &f0V.at(0, 0);
+    in1.refStrideV = static_cast<std::uint32_t>(f0V.stride());
+    in1.qindex = 100;
+    in1.fullLambda = 33847u;
+    in1.allowHighPrecisionMv = 1;
+    in1.distToCostTh = 0xFFFF;
+    pipeline::cl::ClBlk blk1{};
+    pipeline::InterDecisionTrace tr1{};
+    const std::uint32_t chosen1 = pipeline::decideInterBlock64(in1, &blk1, &tr1);
+    // The artifact-A cell oracle: chosen candidate 1 = NEWMV, mv (4,-32),
+    // predmv (0,0), drl 0, single ref LAST.
+    if (chosen1 != 1) return 0;
+    if ((int)blk1.block_mi.mode != 16 || blk1.block_mi.mv[0][0] != 4 ||
+        blk1.block_mi.mv[0][1] != -32 || blk1.block_mi.ref_frame[0] != 1 ||
+        blk1.block_mi.ref_frame[1] != -1)
+        return 0;
+
+    entropy::AomWriter w1{};
+    w1.ec.buf = i1Tile.data();
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa na1Y, na1U, na1V;
+    std::memset(&na1Y, 0xFF, sizeof(na1Y));
+    std::memset(&na1U, 0xFF, sizeof(na1U));
+    std::memset(&na1V, 0xFF, sizeof(na1V));
+    const pipeline::InterSearchedMultiRefPlan plan1 = fillMultiRefPlan(blk1);
+    pipeline::encodeFrameInterQ(s1Y, s1U, s1V, f0Y, f0U, f0V, r1Y, r1U, r1V, c1Y.data(), c1U.data(),
+                                c1V.data(), e1Y, e1U, e1V, 100, &w1, &fc1, &na1Y, &na1U, &na1V,
+                                &interPredictAdapter, 64, nullptr, nullptr, 1, nullptr, nullptr,
+                                nullptr, &plan1);
+    if (w1.pos == 0 || w1.pos > i1Tile.size()) return 0;
+    extendBorders8(r1Y);
+    extendBorders8(r1U);
+    extendBorders8(r1V);
+
+    // ---- frame 2: multi-ref + compound decision over r1 (LAST) and f0 (BWDREF) ----
+    // Source = 50/50 average of the two recons: the average-compound candidate
+    // (NEAREST_NEARESTMV, LAST(0,0)+BWDREF(0,0)) predicts it exactly, so the
+    // artifact's chosen block is the group-0 compound-average path (the
+    // masked DIFFWTD candidates are injected, searched and fast-costed in the
+    // same decision trace but do not win on this fixture).
+    pixels::Plane s2Y(64, 64, 8), s2U(32, 32, 8), s2V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            s2Y.at(x, y) = (std::uint8_t)((f0Y.at(x, y) + r1Y.at(x, y) + 1) >> 1);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            s2U.at(x, y) = (std::uint8_t)((f0U.at(x, y) + r1U.at(x, y) + 1) >> 1);
+            s2V.at(x, y) = (std::uint8_t)((f0V.at(x, y) + r1V.at(x, y) + 1) >> 1);
+        }
+    pipeline::InterDecisionInput in2{};
+    in2.srcY = &s2Y.at(0, 0);
+    in2.srcStrideY = static_cast<std::uint32_t>(s2Y.stride());
+    in2.refY = &r1Y.at(0, 0);
+    in2.refStrideY = static_cast<std::uint32_t>(r1Y.stride());
+    in2.refU = &r1U.at(0, 0);
+    in2.refStrideU = static_cast<std::uint32_t>(r1U.stride());
+    in2.refV = &r1V.at(0, 0);
+    in2.refStrideV = static_cast<std::uint32_t>(r1V.stride());
+    in2.ref1Y = &f0Y.at(0, 0);
+    in2.ref1StrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in2.ref1U = &f0U.at(0, 0);
+    in2.ref1StrideU = static_cast<std::uint32_t>(f0U.stride());
+    in2.ref1V = &f0V.at(0, 0);
+    in2.ref1StrideV = static_cast<std::uint32_t>(f0V.stride());
+    in2.multiRef = 1;
+    in2.enableMaskedCompound = 1;
+    in2.qindex = 100;
+    in2.fullLambda = 33847u;
+    in2.allowHighPrecisionMv = 1;
+    in2.distToCostTh = 0xFFFF;
+    pipeline::cl::ClBlk blk2{};
+    pipeline::InterDecisionTrace tr2{};
+    const std::uint32_t chosen2 = pipeline::decideInterCompoundBlock64(in2, &blk2, &tr2);
+    if (chosen2 >= pipeline::kInterDecisionMaxCands) return 0;
+    const pipeline::InterSearchedMultiRefPlan plan2 = fillMultiRefPlan(blk2);
+
+    entropy::AomWriter w2{};
+    w2.ec.buf = i2Tile.data();
+    entropy::EcFrameContext fc2;
+    entropy::DcSignLevelCoeffNa na2Y, na2U, na2V;
+    std::memset(&na2Y, 0xFF, sizeof(na2Y));
+    std::memset(&na2U, 0xFF, sizeof(na2U));
+    std::memset(&na2V, 0xFF, sizeof(na2V));
+    pipeline::encodeFrameInterQ(s2Y, s2U, s2V, r1Y, r1U, r1V, r2Y, r2U, r2V, c2Y.data(), c2U.data(),
+                                c2V.data(), e2Y, e2U, e2V, 100, &w2, &fc2, &na2Y, &na2U, &na2V,
+                                &interPredictAdapter, 64, nullptr, nullptr, 1, &f0Y, &f0U, &f0V,
+                                &plan2);
+    if (w2.pos == 0 || w2.pos > i2Tile.size()) return 0;
+
+    // TD + SPS(multi, masked=1) + key OBU + TD + inter1 v5 + TD + inter2 v5.
+    bitstream::InterFrameHeaderParams h1{};
+    h1.refreshFrameMask = 0x02;  // refresh slot 1 (frame 1 recon)
+    for (int i = 0; i < 7; ++i) h1.refDpbIndex[i] = 0;  // all refs -> slot 0 (key)
+    h1.referenceMode = 2;  // REFERENCE_MODE_SELECT
+    h1.allowHighPrecisionMv = 1;
+    bitstream::InterFrameHeaderParams h2{};
+    h2.refreshFrameMask = 0x04;  // refresh slot 2
+    for (int i = 0; i < 7; ++i) h2.refDpbIndex[i] = 0;
+    h2.refDpbIndex[0] = 1;  // LAST -> slot 1 (frame 1 recon)
+    h2.refDpbIndex[4] = 0;  // BWDREF -> slot 0 (key)
+    h2.referenceMode = 2;
+    h2.allowHighPrecisionMv = 1;
+
+    std::vector<std::uint8_t> tu(3 * (2 + 64) + 32768 * 3 + 64, 0);
+    const std::uint32_t tuSize =
+        bitstream::assembleThreeFrameTUv5(tu.data(), keyTile.data(), w0.pos, i1Tile.data(), w1.pos,
+                                          h1, i2Tile.data(), w2.pos, h2, 64);
+    if (tuSize == 0 || tuSize > dst_bytes) return 0;
+    if (recon2Y != nullptr) *recon2Y = r2Y;
+    if (recon2U != nullptr) *recon2U = r2U;
+    if (recon2V != nullptr) *recon2V = r2V;
     std::memcpy(dst, tu.data(), tuSize);
     return tuSize;
 }

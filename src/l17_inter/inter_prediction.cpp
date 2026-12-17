@@ -1090,7 +1090,12 @@ void pickInterinterSeg(WedgePickCtx& ctx, InterInterCompoundData* comp, int bsiz
     // try each mask type and its inverse
     for (curMaskType = Diffwtd38; curMaskType <= Diffwtd38Inv;
          curMaskType = (DiffwtdMaskType)(curMaskType + 1)) {
-        alignas(16) std::uint8_t tempMask[2 * 32 * 32];
+        // P2-12b fix: the reference's DECLARE_ALIGNED(16, uint8_t,
+        // temp_mask[2 * MAX_SB_SQUARE]) sizes the mask for a full superblock;
+        // the port's earlier 2*32*32 bound overflowed the stack for the
+        // 64x64 COMPOUND_DIFFWTD cell (is_interinter_compound_used admits
+        // DIFFWTD at 64x64; only WEDGE stops at 32x32).
+        alignas(16) std::uint8_t tempMask[2 * 64 * 64];
         // build mask and inverse
         if (hbd) {
             buildCompoundDiffwtdMaskHighbd(tempMask, curMaskType, (const std::uint16_t*)p0, bw,

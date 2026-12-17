@@ -96,6 +96,41 @@ struct InterSearchedLeafPlan {
 void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
                                 const InterSearchedLeafPlan& plan);
 
+// P2-12b: the searched MULTI-REFERENCE single 64x64 leaf plan (artifact C
+// frame 2: ref list {LAST, BWDREF, LAST+BWDREF}, reference_mode SELECT, masked
+// compound on, jnt comp off). The plan carries either a single-ref candidate
+// (LAST or BWDREF, refFrame[1] = NONE_FRAME) or a compound candidate (LAST +
+// BWDREF, comp_group_idx/compound_idx/interinter_comp fields). Emits the same
+// root PARTITION_NONE / skip=0 / is_inter=1 walk as writeSearchedInterLeafSymbols,
+// with: writeRefFrames at reference_mode SELECT (the is_compound bit then the
+// single or compound ref bits at the empty-neighbour contexts);
+// writeInterCompoundMode for compound modes (writeInterMode otherwise);
+// writeDrlIdx with the empty-AMVP-stack contexts {-1,-1}; the reference's
+// mv suffix (NEW_NEWMV writes both refs, NEAREST_NEWMV/NEAR_NEWMV mv[1],
+// NEW_NEARESTMV/NEW_NEARMV mv[0], NEWMV mv[0]); and, for a compound block, the
+// writeCompoundMode block (comp_group_idx / compound_idx / compound_type /
+// wedge_idx+sign or diffwtd mask bit) between the motion-mode and the
+// interpolated-filter symbol positions (the cell has no motion-mode or
+// interp-filter symbols: non-switchable, EIGHTTAP_REGULAR).
+struct InterSearchedMultiRefPlan {
+    int mode;                     // PredictionMode (single or compound)
+    std::int32_t refFrame[2];     // ref_frame[0/1] (NONE_FRAME = -1 for single)
+    std::int16_t mv[2][2];        // mv[ref][x/y] (1/8 pel)
+    std::int16_t predMv[2][2];    // pred_mv[ref][x/y]
+    std::uint8_t drlIndex;
+    std::uint8_t compGroupIdx;
+    std::uint8_t compoundIdx;
+    std::uint8_t interinterType;
+    std::uint8_t wedgeIndex;
+    std::uint8_t wedgeSign;
+    std::uint8_t maskType;
+    std::uint8_t allowHighPrecisionMv;
+    std::uint8_t enableMaskedCompound;
+    std::uint8_t referenceMode;   // REFERENCE_MODE_SELECT
+};
+void writeSearchedInterMultiRefLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc,
+                                           const InterSearchedMultiRefPlan& plan);
+
 // M1-a4c read-back helper (a4 R14: test_fs3_emission.cpp includes pipeline.h,
 // so it cannot include inter_symbols.h; this helper lives here). Re-decodes a
 // 2x2 forced-inter tile through l7 readers on fresh InterFc/EcFrameContext,

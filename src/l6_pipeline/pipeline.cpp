@@ -2538,7 +2538,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
                        cl::InterPredictionFn interPredictionFn, int lumaB,
                        const cl::ClBlk* searchedDecision, const cl::ClBlk* searchedGrid,
-                       std::uint8_t searchedAllowHighPrecisionMv) {
+                       std::uint8_t searchedAllowHighPrecisionMv,
+                       const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
+                       const pixels::Plane* ref1V,
+                       const InterSearchedMultiRefPlan* searchedMultiRef) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -2547,6 +2550,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // P2-11b: the searched grid form is the 2x2 32x32 cell only.
     assert(searchedDecision == nullptr || lumaB == 64);
     assert(searchedGrid == nullptr || lumaB == 32);
+    assert(searchedMultiRef == nullptr || lumaB == 64);
+    assert(searchedMultiRef == nullptr || searchedDecision == nullptr);
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2614,6 +2619,37 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         blk = *searchedDecision;
         blk.qindex = static_cast<std::uint8_t>(qindex);
     }
+    // P2-12b: the multi-reference searched plan replaces the forced / single-ref
+    // leaf plan on the carrier (refs, both MVs, predmvs, DRL, compound fields).
+    if (searchedMultiRef != nullptr) {
+        const InterSearchedMultiRefPlan& p = *searchedMultiRef;
+        blk = cl::ClBlk{};
+        blk.block_mi.mode = (l16_rdo::PredictionMode)p.mode;
+        blk.block_mi.ref_frame[0] = p.refFrame[0];
+        blk.block_mi.ref_frame[1] = p.refFrame[1] > 0 ? p.refFrame[1] : -1;
+        blk.block_mi.mv[0][0] = p.mv[0][0];
+        blk.block_mi.mv[0][1] = p.mv[0][1];
+        blk.block_mi.mv[1][0] = p.mv[1][0];
+        blk.block_mi.mv[1][1] = p.mv[1][1];
+        blk.predmv[0].x = p.predMv[0][0];
+        blk.predmv[0].y = p.predMv[0][1];
+        blk.predmv[1].x = p.predMv[1][0];
+        blk.predmv[1].y = p.predMv[1][1];
+        blk.drl_index = p.drlIndex;
+        blk.block_mi.comp_group_idx = p.compGroupIdx;
+        blk.block_mi.compound_idx = p.compoundIdx;
+        blk.block_mi.interinter_type = p.interinterType;
+        blk.block_mi.wedge_index = p.wedgeIndex;
+        blk.block_mi.wedge_sign = p.wedgeSign;
+        blk.block_mi.mask_type = p.maskType;
+        blk.block_mi.interp_filters = 0;
+        blk.block_mi.motion_mode = 0;
+        blk.block_mi.skip = 0;
+        blk.block_mi.skip_mode = 0;
+        blk.block_mi.use_intrabc = 0;
+        blk.block_mi.tx_depth = 0;
+        blk.qindex = static_cast<std::uint8_t>(qindex);
+    }
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
     carrier.ed = &ed;
@@ -2638,6 +2674,22 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     carrier.ref_l0_stride = static_cast<std::uint32_t>(refY.stride());
     carrier.ref_pic_l1 = nullptr;
     carrier.ref_l1_stride = 0;
+    carrier.ref_pic_u1 = nullptr;
+    carrier.ref_u1_stride = 0;
+    carrier.ref_pic_v1 = nullptr;
+    carrier.ref_v1_stride = 0;
+    if (ref1Y != nullptr) {
+        carrier.ref_pic_l1 = &ref1Y->at(0, 0);
+        carrier.ref_l1_stride = static_cast<std::uint32_t>(ref1Y->stride());
+    }
+    if (ref1U != nullptr) {
+        carrier.ref_pic_u1 = &ref1U->at(0, 0);
+        carrier.ref_u1_stride = static_cast<std::uint32_t>(ref1U->stride());
+    }
+    if (ref1V != nullptr) {
+        carrier.ref_pic_v1 = &ref1V->at(0, 0);
+        carrier.ref_v1_stride = static_cast<std::uint32_t>(ref1V->stride());
+    }
     carrier.ref_pic_u = &refU.at(0, 0);
     carrier.ref_u_stride = static_cast<std::uint32_t>(refU.stride());
     carrier.ref_pic_v = &refV.at(0, 0);
@@ -2708,7 +2760,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         // (DCTONLY set) and none for chroma.
         // P2-10b: a searched decision emits the same block with its mode / DRL
         // / MV symbol (allow_high_precision_mv 1: the v4 header) instead.
-        if (searchedDecision != nullptr) {
+        if (searchedMultiRef != nullptr) {
+            writeSearchedInterMultiRefLeafSymbols(w, fc, *searchedMultiRef);
+        } else if (searchedDecision != nullptr) {
             writeSearchedInterLeafSymbols(
                 w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
                 (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index,

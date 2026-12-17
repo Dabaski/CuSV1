@@ -40,6 +40,9 @@
 
 namespace pipeline {
 
+// P2-12b: the multi-reference + compound cell injects 7 candidates (the
+// single-ref LAST/BWDREF ones, the compound pair's average/diffwtd variants
+// and the ME NEWMV ones); the single-ref cells use <= 5. 24 is unchanged.
 constexpr std::uint32_t kInterDecisionMaxCands = 24;
 constexpr std::uint32_t kInterDecisionMaxTraceCands = 8;
 
@@ -64,6 +67,18 @@ struct InterDecisionInput {
     std::uint32_t refStrideU;
     const std::uint8_t* refV;
     std::uint32_t refStrideV;
+    // P2-12b: multi-reference cell (artifact C frame 2). ref1* are the list1
+    // ref0 (BWDREF) 64x64/32x32 planes with the same border-extended contract.
+    // multiRef 0 keeps the P2-10/P2-11 single-ref cells byte-identical; 1 is
+    // the ref list {LAST, BWDREF, LAST+BWDREF} with reference_mode SELECT.
+    const std::uint8_t* ref1Y;
+    std::uint32_t ref1StrideY;
+    const std::uint8_t* ref1U;
+    std::uint32_t ref1StrideU;
+    const std::uint8_t* ref1V;
+    std::uint32_t ref1StrideV;
+    std::uint8_t multiRef;
+    std::uint8_t enableMaskedCompound;  // SPS enable_masked_compound
     std::int32_t qindex;            // 100
     std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
     std::uint8_t allowHighPrecisionMv;  // 1
@@ -85,6 +100,14 @@ struct InterDecisionCand {
     std::uint64_t fastCost;       // svt_aom_inter_fast_cost
     std::uint64_t fastLumaRate;
     std::uint64_t fastChromaRate;
+    // P2-12b: the candidate's compound fields (the decision trace's hybrid
+    // row carries them into the G2 replay).
+    std::int32_t compoundType;
+    std::int32_t compGroupIdx;
+    std::int32_t compoundIdx;
+    std::int32_t wedgeIndex;
+    std::int32_t wedgeSign;
+    std::int32_t maskType;
 };
 
 struct InterDecisionTrace {
@@ -129,6 +152,13 @@ void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out);
 // (the ClBlk carrier) and, when non-null, *trace. Returns the chosen index
 // (or kInterDecisionMaxCands on failure: null planes, wrong geometry).
 std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace);
+
+// P2-12b: the multi-reference + compound form of the single 64x64 leaf
+// decision (artifact C frame 2). Forces multiRef = 1 on a copy of the input
+// (ref list {LAST, BWDREF, LAST+BWDREF}, reference_mode SELECT, masked
+// compound per enableMaskedCompound, jnt comp off) and runs the same driver.
+std::uint32_t decideInterCompoundBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
+                                         InterDecisionTrace* trace);
 
 // ---------------------------------------------------------------------------
 // P2-11a: the per-leaf searched driver over the 2x2 grid of 32x32 leaves

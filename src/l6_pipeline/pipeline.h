@@ -317,6 +317,7 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // landed l7 inter writers (inter_emission.h). All outputs are written
 // (non-null required). Emits nothing when w/fc are null (recon still
 // produced). Does not refactor encodeFrameChromaQ.
+struct InterSearchedMultiRefPlan;
 void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane& srcV, const pixels::Plane& refY,
                        const pixels::Plane& refU, const pixels::Plane& refV,
@@ -329,7 +330,11 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        cl::InterPredictionFn interPredictionFn, int lumaB = 64,
                        const cl::ClBlk* searchedDecision = nullptr,
                        const cl::ClBlk* searchedGrid = nullptr,
-                       std::uint8_t searchedAllowHighPrecisionMv = 0);
+                       std::uint8_t searchedAllowHighPrecisionMv = 0,
+                       const pixels::Plane* ref1Y = nullptr,
+                       const pixels::Plane* ref1U = nullptr,
+                       const pixels::Plane* ref1V = nullptr,
+                       const InterSearchedMultiRefPlan* searchedMultiRef = nullptr);
 
 // P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
 // only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come

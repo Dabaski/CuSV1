@@ -17,6 +17,7 @@
 #include <motion_search.h>
 #include <subpel.h>
 #include <subpel_tree.h>
+#include <transform.h>
 
 #include "inter_decision.h"
 
@@ -250,8 +251,11 @@ struct DecisionState {
     inter::PictureParentControlSetGetPicCarrier ppcs{};
     inter::EbReferenceObjectCarrier ref0Obj{};
     inter::EbObjectWrapperCarrier ref0Wrap{&ref0Obj};
+    inter::EbReferenceObjectCarrier ref1Obj{};
+    inter::EbObjectWrapperCarrier ref1Wrap{&ref1Obj};
     inter::EncDecContextCarrier encDec{};
     inter::PictureBufferDesc ref0Desc{};
+    inter::PictureBufferDesc ref1Desc{};
     inter::PictureBufferDesc inputDesc{};
     inter::PictureBufferDesc predDesc{};
     inter::ObmcXd obmcXd{};
@@ -268,6 +272,7 @@ struct DecisionState {
     static constexpr int kMeBorder = 16;
     static constexpr int kMeRows = 64 + 2 * kMeBorder;
     std::uint8_t refPad[kMeStride * kMeRows]{};
+    std::uint8_t refPad1[kMeStride * kMeRows]{};
     std::uint8_t src64[64 * 64]{};
     motion::MeDsRef dsRef[2][4]{};
     motion::MeCandidate meCand[85 * 4]{};
@@ -332,6 +337,7 @@ struct DecisionState {
     // 0 = the legacy single-list {LAST}; 1 = the artifact-C list
     // {LAST, BWDREF, LAST+BWDREF} with reference_mode SELECT.
     int refListMode{0};
+    std::uint8_t enableMaskedCompound{0};
 
     // --- md stage-0 (FlCtx + candidate buffers) ---
     mdc::FlCtx fl{};
@@ -440,6 +446,24 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.ref0Obj.referencePicture = &s.ref0Desc;
     s.pcs.ppcs = &s.ppcs;
     s.pcs.refPicPtrArray[0][0] = &s.ref0Wrap;
+    // P2-12b: the list1 ref0 (BWDREF) reference for the compound cell.
+    s.ref1Obj = inter::EbReferenceObjectCarrier{};
+    s.ref1Wrap = inter::EbObjectWrapperCarrier{&s.ref1Obj};
+    s.ref1Desc = inter::PictureBufferDesc{};
+    s.ref1Desc.width = (int)kFrameW;
+    s.ref1Desc.height = (int)kFrameH;
+    s.ref1Desc.bitDepth = 8;
+    s.ref1Desc.yStride = (int)in.ref1StrideY;
+    s.ref1Desc.uStride = (int)in.ref1StrideU;
+    s.ref1Desc.vStride = (int)in.ref1StrideV;
+    s.ref1Desc.yBuffer = const_cast<std::uint8_t*>(in.ref1Y);
+    s.ref1Desc.uBuffer = const_cast<std::uint8_t*>(in.ref1U);
+    s.ref1Desc.vBuffer = const_cast<std::uint8_t*>(in.ref1V);
+    s.ref1Obj.referencePicture = &s.ref1Desc;
+    if (in.ref1Y != nullptr) {
+        s.pcs.refPicPtrArray[1][0] = &s.ref1Wrap;
+        s.pcs.refPicPtrArray[1][3] = &s.ref1Wrap;
+    }
     s.ppcs.enhancedPic = &s.inputDesc;
     s.ppcs.isNotScaled = 1;
     s.ppcs.renderWidth = kFrameW;
@@ -653,7 +677,13 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     ic.blockMi.useIntrabc = c.use_intrabc;
     ic.blockMi.mode = (int)c.mode;
     ic.blockMi.motionMode = (int)c.motion_mode;
-    ic.blockMi.interinterComp.type = inter::CompoundAverage;
+    // P2-12b: the compound fields projected from the MdCand (single-ref
+    // candidates keep the zero defaults: AVERAGE, no mask).
+    ic.blockMi.interinterComp.type = (inter::CompoundType)c.interinter_type;
+    ic.blockMi.interinterComp.wedgeIndex = c.wedge_index;
+    ic.blockMi.interinterComp.wedgeSign = c.wedge_sign;
+    ic.blockMi.interinterComp.maskType = (inter::DiffwtdMaskType)c.mask_type;
+    ic.blockMi.compoundIdx = c.compound_idx;
     ic.pred = &s->predDesc;
     ic.validLumaPred = 0;
     ic.skipModeAllowed = 0;
@@ -683,15 +713,17 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
     costCand.block_mi.refFrame[1] =
         (l16_rdo::MvReferenceFrame)(c.ref_frame[1] < 0 ? 0 : c.ref_frame[1]);
     costCand.block_mi.interpFilters = c.interp_filters;
-    costCand.block_mi.interinter_comp.type = l16_rdo::COMPOUND_AVERAGE_L16;
+    costCand.block_mi.interinter_comp.type = (std::int32_t)c.interinter_type;
+    costCand.block_mi.interinter_comp.wedge_index = (std::int32_t)c.wedge_index;
+    costCand.block_mi.interinter_comp.mask_type = (std::int32_t)c.mask_type;
     costCand.block_mi.motion_mode = (l16_rdo::MotionMode)c.motion_mode;
     costCand.block_mi.numProjRef = 0;
     costCand.block_mi.interintraMode = 0;
     costCand.block_mi.interintraWedgeIndex = 0;
     costCand.block_mi.isInterintraUsed = c.is_interintra_used;
     costCand.block_mi.useWedgeInterintra = 0;
-    costCand.block_mi.compGroupIdx = 0;
-    costCand.block_mi.compoundIdx = 0;
+    costCand.block_mi.compGroupIdx = c.comp_group_idx;
+    costCand.block_mi.compoundIdx = c.compound_idx;
     costCand.block_mi.skip = 0;
     costCand.block_mi.skipMode = 0;
     costCand.block_mi.useIntrabc = c.use_intrabc;
@@ -839,11 +871,22 @@ void runMeB64(DecisionState& s, const InterDecisionInput& in) {
     for (std::uint32_t r = 0; r < 64; ++r) {
         std::memcpy(s.src64 + r * 64, in.srcY + (std::size_t)r * in.srcStrideY, 64);
     }
+    // P2-12b: the second ME reference (list1 ref0 = BWDREF plane).
+    if (in.ref1Y != nullptr) {
+        std::memset(s.refPad1, 0, sizeof(s.refPad1));
+        for (int r = 0; r < DecisionState::kMeRows; ++r) {
+            for (std::uint32_t c = 0; c < st; ++c) {
+                const int ry = std::max(0, std::min(63, r - border));
+                const int rx = std::max(0, std::min(63, (int)c - border));
+                s.refPad1[(std::size_t)r * st + c] = in.ref1Y[(std::size_t)ry * in.ref1StrideY + rx];
+            }
+        }
+    }
 
     s.me = motion::MeCtx{};
-    s.me.numOfListToSearch = 1;
+    s.me.numOfListToSearch = (in.ref1Y != nullptr) ? 2 : 1;
     s.me.numOfRefPicToSearch[0] = 1;
-    s.me.numOfRefPicToSearch[1] = 0;
+    s.me.numOfRefPicToSearch[1] = (in.ref1Y != nullptr) ? 1 : 0;
     s.me.temporalLayerIndex = 1;
     s.me.meSearchMethod = motion::kFullSadSearch;
     s.me.hmeSearchMethod = motion::kFullSadSearch;
@@ -864,6 +907,8 @@ void runMeB64(DecisionState& s, const InterDecisionInput& in) {
     p.width = 64;
     p.height = 64;
     p.border = border;
+    motion::RefPic p1 = p;
+    p1.yBuffer = s.refPad1 + border * st + border;
     for (int l = 0; l < 2; ++l) {
         for (int r = 0; r < 4; ++r) {
             s.dsRef[l][r] = motion::MeDsRef{};
@@ -871,6 +916,11 @@ void runMeB64(DecisionState& s, const InterDecisionInput& in) {
                 s.dsRef[l][r].picture = p;
                 s.dsRef[l][r].quarterPicture = p;
                 s.dsRef[l][r].sixteenthPicture = p;
+            }
+            if (l == 1 && r == 0 && in.ref1Y != nullptr) {
+                s.dsRef[l][r].picture = p1;
+                s.dsRef[l][r].quarterPicture = p1;
+                s.dsRef[l][r].sixteenthPicture = p1;
             }
             s.me.meDsRefArray[l][r] = s.dsRef[l][r];
             s.me.reduceMeSrDivisor[l][r] = 1;
@@ -1039,9 +1089,13 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
 
     s.cmpStore = l16_rdo::CmpStore{};
     s.compCtrls = l16_rdo::InjCompCtrls{};
-    s.compCtrls.totCompTypes = 0;
+    // P2-12b: masked compound enabled on the compound cell (jnt comp off,
+    // reference_mode SELECT): the injectors append the DIFFWTD/WEDGE group-1
+    // candidates through injCompModes; noSymDist skips DISTWTD (jnt-only).
+    const bool maskedComp = (s.refListMode == 1) && (s.enableMaskedCompound != 0);
+    s.compCtrls.totCompTypes = maskedComp ? (std::int32_t)l16_rdo::MD_COMP_TYPES : 0;
     s.compCtrls.maxMvLength = 0;
-    s.compCtrls.noSymDist = 0;
+    s.compCtrls.noSymDist = maskedComp ? 1 : 0;
     s.compCtrls.skipOnRefInfo = false;
     s.compCtrls.maskedCompoundError = false;
     s.bipCtrls = l16_rdo::Bipred3x3Ctrls{};
@@ -1206,6 +1260,13 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         fc.palette_size[1] = 0;
         fc.palette_colors = nullptr;
         fc.transform_type_uv = 0;
+        // P2-12b: the compound fields (AVERAGE / DIFFWTD / WEDGE + payload).
+        fc.interinter_type = (std::uint8_t)inj.compoundType;
+        fc.wedge_index = (std::uint8_t)inj.wedgeIndex;
+        fc.wedge_sign = (std::uint8_t)inj.wedgeSign;
+        fc.mask_type = (std::uint8_t)inj.maskType;
+        fc.comp_group_idx = (std::uint8_t)inj.compGroupIdx;
+        fc.compound_idx = (std::uint8_t)inj.compoundIdx;
     }
 
     for (int slot = 0; slot < kMaxBufSlots; ++slot) {
@@ -1363,6 +1424,12 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
         c.fastCost = s.candCost[ci];
         c.fastLumaRate = s.candLumaRate[ci];
         c.fastChromaRate = s.candChromaRate[ci];
+        c.compoundType = inj.compoundType;
+        c.compGroupIdx = inj.compGroupIdx;
+        c.compoundIdx = inj.compoundIdx;
+        c.wedgeIndex = inj.wedgeIndex;
+        c.wedgeSign = inj.wedgeSign;
+        c.maskType = inj.maskType;
     }
     std::uint64_t costs[kMaxCands];
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];
@@ -1397,15 +1464,20 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
     blk->block_mi.tx_depth = 0;
     blk->block_mi.is_interintra_used = (unsigned)inj.isInterintraUsed;
     blk->block_mi.use_wedge_interintra = 0;
-    blk->block_mi.comp_group_idx = 0;
-    blk->block_mi.compound_idx = 0;
+    blk->block_mi.comp_group_idx = (unsigned)(inj.compGroupIdx != 0);
+    blk->block_mi.compound_idx = (unsigned)(inj.compoundIdx != 0);
+    blk->block_mi.interinter_type = (std::uint8_t)inj.compoundType;
+    blk->block_mi.wedge_index = (std::uint8_t)inj.wedgeIndex;
+    blk->block_mi.wedge_sign = (std::uint8_t)inj.wedgeSign;
+    blk->block_mi.mask_type = (std::uint8_t)inj.maskType;
     blk->block_mi.skip = 0;
     blk->block_mi.skip_mode = 0;
     blk->block_mi.use_intrabc = (unsigned)inj.useIntrabc;
     blk->predmv[0].as_int = (std::uint32_t)inj.predMv[0];
     blk->predmv[1].as_int = (std::uint32_t)inj.predMv[1];
     blk->drl_index = inj.drlIndex;
-    blk->inter_mode_ctx = (std::int16_t)s.interModeCtx[1];
+    blk->inter_mode_ctx = (std::int16_t)((s.refListMode == 1) ? s.interModeCtx[kCompLastBwdref]
+                                                              : s.interModeCtx[1]);
     blk->overlappable_neighbors = 0;
     blk->qindex = (std::uint8_t)s.fl.qp_index;
 }
@@ -1560,12 +1632,110 @@ void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out) {
     out->meSad = 0;
 }
 
+// P2-12b: the masked-compound search for the group-1 candidates
+// (svt_aom_calc_pred_masked_compound + svt_aom_search_compound_diff_wedge,
+// enc_inter_prediction.c:3546-3730): for each injected comp_group_idx==1
+// candidate predict p0 (ref0 at mv[0]) and p1 (ref1 at mv[1]), build
+// residual1 = src - p1 and diff10 = p1 - p0, run the landed l17
+// pickInterinterMask (pickInterinterWedge / pickInterinterSeg through
+// modelRdWithCurvfit) and write the picked wedge index/sign or diffwtd mask
+// type back onto the candidate. The fast cost / prediction callables then
+// see the masked compound field. Named deviation: l17 has no compiled-SVT
+// golden row for pick_interinter_mask yet (P2-8a only pinned
+// model_rd_with_curvfit); see the P2-12b report.
+void prepareMaskedCompound(DecisionState& s, const InterDecisionInput& in) {
+    static thread_local std::uint8_t p0Buf[64 * 64];
+    static thread_local std::uint8_t p1Buf[64 * 64];
+    static thread_local std::int16_t res1[64 * 64];
+    static thread_local std::int16_t diff10[64 * 64];
+    transforms::QuantTables qt;
+    transforms::buildQuantTables(in.qindex, qt);
+    const int bw = s.leaf.bw;
+    const int bh = s.leaf.bh;
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        InterInjectedCandidate& inj = s.injCand[ci];
+        if (inj.compGroupIdx != 1) continue;
+        for (int ref = 0; ref < 2; ++ref) {
+            inter::PictureBufferDesc pd{};
+            pd.width = (int)s.leaf.bw;
+            pd.height = (int)s.leaf.bh;
+            pd.bitDepth = 8;
+            pd.yStride = 64;
+            pd.uStride = 32;
+            pd.vStride = 32;
+            pd.yBuffer = ref == 0 ? p0Buf : p1Buf;
+            pd.uBuffer = s.predUvScratch[0];
+            pd.vBuffer = s.predUvScratch[1];
+            s.predC.scratchPredictionPtr = &pd;
+            inter::InterpCand ic{};
+            ic.blockMi.mv[0].x = (std::int16_t)(inj.mv[ref] & 0xFFFF);
+            ic.blockMi.mv[0].y = (std::int16_t)((inj.mv[ref] >> 16) & 0xFFFF);
+            ic.blockMi.mv[1].x = 0;
+            ic.blockMi.mv[1].y = 0;
+            ic.blockMi.interpFilters = 0;
+            ic.blockMi.refFrame[0] = (std::uint8_t)inj.refFrame[ref];
+            ic.blockMi.refFrame[1] = 0;
+            ic.blockMi.useIntrabc = 0;
+            ic.blockMi.mode = 16;  // NEWMV
+            ic.blockMi.motionMode = 0;
+            ic.blockMi.interinterComp.type = inter::CompoundAverage;
+            ic.pred = &pd;
+            ic.validLumaPred = 0;
+            ic.skipModeAllowed = 0;
+            ic.fastLumaRate = 0;
+            ic.wmParams0 = l17_inter::WarpedMotionParams{};
+            ic.wmParams0.wmtype = l17_inter::Identity;
+            ic.wmParams1 = ic.wmParams0;
+            inter::interPuPredictionAv1(0, s.predC, s.predCtx, ic);
+        }
+        const std::uint8_t* const srcBase = in.srcY + s.leaf.px + (std::size_t)s.leaf.py * in.srcStrideY;
+        const int srcStride = (int)in.srcStrideY;
+        inter::subtractBlockLocal(bh, bw, res1, bw, srcBase, srcStride, p1Buf, bw);
+        inter::subtractBlockLocal(bh, bw, diff10, bw, p1Buf, bw, p0Buf, bw);
+        inter::InterInterCompoundData comp{};
+        comp.type = (inter::CompoundType)inj.compoundType;
+        comp.wedgeIndex = (std::uint8_t)inj.wedgeIndex;
+        comp.wedgeSign = (std::uint8_t)inj.wedgeSign;
+        comp.maskType = (inter::DiffwtdMaskType)inj.maskType;
+        inter::WedgePickCtx wctx{};
+        wctx.hbdMd = 0;
+        wctx.fullLambdaMd[0] = in.fullLambda;
+        wctx.fullLambdaMd[1] = 0;
+        wctx.useRate = 1;
+        wctx.useRdModel = 0;
+        wctx.quantizer = qt.dequant[1];
+        wctx.blkOrgX = (std::int32_t)s.leaf.px;
+        wctx.blkOrgY = (std::int32_t)s.leaf.py;
+        inter::pickInterinterMask(wctx, &comp, (int)s.leaf.bsizeL16, p0Buf, p1Buf, res1, diff10,
+                                  srcBase, srcStride);
+        inj.compoundType = (std::int32_t)comp.type;
+        inj.wedgeIndex = (std::int32_t)comp.wedgeIndex;
+        inj.wedgeSign = (std::int32_t)comp.wedgeSign;
+        inj.maskType = (std::int32_t)comp.maskType;
+    }
+}
+
 std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace) {
     if (in.srcY == nullptr || in.refY == nullptr) return kInterDecisionMaxCands;
+    if (in.multiRef && (in.ref1Y == nullptr || in.ref1U == nullptr || in.ref1V == nullptr))
+        return kInterDecisionMaxCands;
     std::unique_ptr<DecisionState> sp(new DecisionState());
     DecisionState& s = *sp;
     s.leaf = makeLeaf64();
     prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
+    // P2-12b: the multi-reference / compound cell configuration.
+    if (in.multiRef) {
+        s.refListMode = 1;
+        s.enableMaskedCompound = in.enableMaskedCompound;
+        s.frmHdr.reference_mode = l16_rdo::REFERENCE_MODE_SELECT;
+        s.seqHdr.enableMaskedCompound = in.enableMaskedCompound ? 1 : 0;
+        s.seqHdr.orderHintInfo.enableJntComp = 0;
+        s.totRefFrameTypes = 3;
+        s.refTypeArr[0] = (l16_rdo::MvReferenceFrame)1;   // LAST
+        s.refTypeArr[1] = (l16_rdo::MvReferenceFrame)5;   // BWDREF
+        s.refTypeArr[2] = (l16_rdo::MvReferenceFrame)kCompLastBwdref;  // LAST+BWDREF
+        for (int i = 3; i < kMaxRefTypeIdx; ++i) s.refTypeArr[i] = (l16_rdo::MvReferenceFrame)0;
+    }
     wirePrediction(s, in);
     resetGrid(s);
 
@@ -1577,6 +1747,7 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     runMeB64(s, in);
     refineLeafMe(s, in);
     runInjection(s, in);
+    if (s.refListMode == 1 && s.enableMaskedCompound != 0) prepareMaskedCompound(s, in);
 
     s.capture = true;
     std::uint64_t costs[kMaxCands];
@@ -1589,6 +1760,13 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     const std::uint32_t chosen = localTrace.chosenIndex;
     if (blk != nullptr) fillClBlk(s, chosen, blk);
     return chosen;
+}
+
+std::uint32_t decideInterCompoundBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
+                                         InterDecisionTrace* trace) {
+    InterDecisionInput copy = in;
+    copy.multiRef = 1;
+    return decideInterBlock64(copy, blk, trace);
 }
 
 void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& ctx,
@@ -1743,7 +1921,9 @@ void runInterCompoundTrace(const InterCompoundTraceInput& in, InterCompoundTrace
     DecisionState& s = *sp;
     // Geometry for the two bsize fixtures of the rows (32x32 and 8x8 leaves).
     s.leaf = makeLeaf32(0);
-    if (in.bsize == (std::int32_t)l16_rdo::BLOCK_8X8) {
+    if (in.bsize == (std::int32_t)l16_rdo::BLOCK_64X64) {
+        s.leaf = makeLeaf64();
+    } else if (in.bsize == (std::int32_t)l16_rdo::BLOCK_8X8) {
         s.leaf.bw = 8;
         s.leaf.bh = 8;
         s.leaf.buv = 4;

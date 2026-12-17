@@ -88,4 +88,32 @@ std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t d
                                               const pixels::Plane& srcY, const pixels::Plane& srcU,
                                               const pixels::Plane& srcV);
 
+// P2-12b: artifact C - the multi-reference + compound three-frame stream
+// (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
+// frame-0 source (64x64 / 32x32):
+//   frame 0 = keyframe (CS4 S=32, lumaB 64, qindex 100), refreshed into slot 0;
+//   frame 1 source = CS4 shifted DOWN 4 luma rows / 2 chroma rows; the
+//             single-ref LAST searched decision over frame 0's recon (the
+//             artifact-A cell: NEWMV, mv (4,-32), predmv (0,0), drl 0); header
+//             v5: refresh 0x02 (slot 1), ref_dpb all 0, reference_mode SELECT,
+//             allow_high_precision_mv 1; recon r1 refreshed into slot 1;
+//   frame 2 source = the 50/50 average of frame 0's recon and frame 1's recon;
+//             the multi-ref + compound decision (pipeline::
+//             decideInterCompoundBlock64) over ref list {LAST=r1 (slot 1),
+//             BWDREF=f0 (slot 0), LAST+BWDREF} with reference_mode SELECT,
+//             masked compound on (diffwtd at BLOCK_64X64; wedge is not
+//             signalable above 32x32), jnt comp off; header v5: refresh 0x04
+//             (slot 2), ref_dpb LAST=1 / BWDREF=0, SELECT, hp 1;
+//   TU      = bitstream::assembleThreeFrameTUv5 (TD + SPS(multi, masked=1) +
+//             key OBU + TD + inter1 OBU + TD + inter2 OBU).
+// Returns 0 on geometry / decision-oracle / assembly failure. The output is
+// the committed structural_inter_search64_compound.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchC 64).
+std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                               const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                               const pixels::Plane& srcV,
+                                               pixels::Plane* recon2Y = nullptr,
+                                               pixels::Plane* recon2U = nullptr,
+                                               pixels::Plane* recon2V = nullptr);
+
 }  // namespace l19_encoder

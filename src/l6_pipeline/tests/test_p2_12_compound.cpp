@@ -86,7 +86,7 @@ TEST_CASE("P2-12a golden refs: 3-ref list estimate bits match compiled SVT C") {
 
 TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match compiled SVT C") {
     const auto rows = loadSection15("cmp ");
-    REQUIRE(rows.size() == 4);
+    REQUIRE(rows.size() == 5);
     int ci = 0;
     for (const auto& t : rows) {
         CHECK_EQ((int)tokI(t, 1), 12 + ci);
@@ -106,7 +106,7 @@ TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match comp
         for (int i = 0; i < 3; ++i)
             for (int k = 0; k < 4; ++k) in.refMvWeight[i][k] = (std::int32_t)tokI(t, 32 + i * 4 + k);
         const std::uint32_t nc = (std::uint32_t)tokI(t, 44);
-        REQUIRE(nc == 15);
+        REQUIRE(nc == (ci == 4 ? 7u : 15u));
         REQUIRE(t.size() == 45 + nc * 15 + nc * 4);
         in.numCands = nc;
         std::size_t p = 45;
@@ -137,6 +137,18 @@ TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match comp
             CHECK_EQ(out.cands[i].fastLumaRate, tokU(t, q + 1));
             CHECK_EQ(out.cands[i].fastChromaRate, tokU(t, q + 2));
             CHECK_EQ(out.cands[i].compoundRate, (std::uint32_t)tokU(t, q + 3));
+        }
+        // Row case 16 is the P2-12b artifact-C frame-2 cell: the strict-<
+        // first-min argmin over the fast costs selects candidate 2 (the
+        // NEAREST_NEARESTMV compound AVERAGE candidate, cost 274676), which
+        // the l19 artifact test pins together with the driver's trace.
+        if (ci == 4) {
+            std::uint32_t best = 0;
+            for (std::uint32_t i = 1; i < nc; ++i)
+                if (out.cands[i].fastCost < out.cands[best].fastCost) best = i;
+            CHECK(best == 2u);
+            CHECK_EQ(out.cands[2].fastCost, 274676ULL);
+            CHECK_EQ(out.cands[2].compoundRate, 153u);
         }
         ++ci;
     }

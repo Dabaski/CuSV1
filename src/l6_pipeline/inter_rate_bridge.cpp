@@ -1,6 +1,7 @@
 // l6_pipeline P2-10 - the frame-start inter rate-table bridge (see header).
 #include <cstdint>
 #include <cstring>
+#include <memory>
 
 #include <entropy.h>
 #include <inter_symbols.h>
@@ -41,91 +42,96 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     if (out == nullptr) return;
     *out = InterRateTables{};
 
-    entropy::EcFrameContext ec;
-    entropy::initDefaultEcFrameContext(&ec, qindex);
-    entropy::InterFc ifc;
-    entropy::initDefaultInterFrameContext(&ifc);
+    // P2-12b: these three CDF aggregate locals total ~32 KB; they live on the
+    // heap so the decision-driver call chain keeps a healthy stack margin
+    // (the P2-11 artifact-B grid path runs the decision behind a ~24 KB
+    // InterGridDecision local in l19; the on-stack form tripped the 1 MB
+    // stack with the grown InterDecisionTrace).
+    auto ec = std::make_unique<entropy::EcFrameContext>();
+    entropy::initDefaultEcFrameContext(ec.get(), qindex);
+    auto ifc = std::make_unique<entropy::InterFc>();
+    entropy::initDefaultInterFrameContext(ifc.get());
 
-    l16_rdo::FcSyntaxCdfs syn;
-    std::memset(&syn, 0, sizeof(syn));
+    auto syn = std::make_unique<l16_rdo::FcSyntaxCdfs>();
+    std::memset(syn.get(), 0, sizeof(*syn));
 
     // --- families carried by the l7 keyframe/coefficient owner (EcFrameContext)
-    copyFamily(syn.partition_cdf, ec.partition_cdf);
-    copyFamily(syn.skip_cdfs, ec.skip_cdfs);
-    copyFamily(syn.kf_y_cdf, ec.kf_y_cdf);
-    copyFamily(syn.uv_mode_cdf, ec.uv_mode_cdf);
-    copyFamily(syn.intra_ext_tx_cdf, ec.intra_ext_tx_cdf);
-    copyFamily(syn.inter_ext_tx_cdf, ec.inter_ext_tx_cdf);
-    copyFamily(syn.angle_delta_cdf, ec.angle_delta_cdf);
-    copyFamily(syn.filter_intra_cdfs, ec.filter_intra_cdfs);
-    copyFamily(syn.filter_intra_mode_cdf, ec.filter_intra_mode_cdf);
-    copyFamily(syn.palette_y_size_cdf, ec.palette_y_size_cdf);
-    copyFamily(syn.palette_uv_size_cdf, ec.palette_uv_size_cdf);
-    copyFamily(syn.palette_y_color_index_cdf, ec.palette_y_color_index_cdf);
-    copyFamily(syn.palette_uv_color_index_cdf, ec.palette_uv_color_index_cdf);
-    copyFamily(syn.palette_y_mode_cdf, ec.palette_y_mode_cdf);
-    copyFamily(syn.palette_uv_mode_cdf, ec.palette_uv_mode_cdf);
+    copyFamily(syn->partition_cdf, ec->partition_cdf);
+    copyFamily(syn->skip_cdfs, ec->skip_cdfs);
+    copyFamily(syn->kf_y_cdf, ec->kf_y_cdf);
+    copyFamily(syn->uv_mode_cdf, ec->uv_mode_cdf);
+    copyFamily(syn->intra_ext_tx_cdf, ec->intra_ext_tx_cdf);
+    copyFamily(syn->inter_ext_tx_cdf, ec->inter_ext_tx_cdf);
+    copyFamily(syn->angle_delta_cdf, ec->angle_delta_cdf);
+    copyFamily(syn->filter_intra_cdfs, ec->filter_intra_cdfs);
+    copyFamily(syn->filter_intra_mode_cdf, ec->filter_intra_mode_cdf);
+    copyFamily(syn->palette_y_size_cdf, ec->palette_y_size_cdf);
+    copyFamily(syn->palette_uv_size_cdf, ec->palette_uv_size_cdf);
+    copyFamily(syn->palette_y_color_index_cdf, ec->palette_y_color_index_cdf);
+    copyFamily(syn->palette_uv_color_index_cdf, ec->palette_uv_color_index_cdf);
+    copyFamily(syn->palette_y_mode_cdf, ec->palette_y_mode_cdf);
+    copyFamily(syn->palette_uv_mode_cdf, ec->palette_uv_mode_cdf);
 
     // --- families carried by the l7 inter owner (InterFc)
-    copyFamily(syn.skip_mode_cdfs, ifc.skip_mode_cdfs);
-    copyFamily(syn.intra_inter_cdf, ifc.intra_inter_cdf);
-    copyFamily(syn.switchable_interp_cdf, ifc.switchable_interp_cdf);
-    copyFamily(syn.comp_inter_cdf, ifc.comp_inter_cdf);
-    copyFamily(syn.single_ref_cdf, ifc.single_ref_cdf);
-    copyFamily(syn.comp_ref_type_cdf, ifc.comp_ref_type_cdf);
-    copyFamily(syn.uni_comp_ref_cdf, ifc.uni_comp_ref_cdf);
-    copyFamily(syn.comp_ref_cdf, ifc.comp_ref_cdf);
-    copyFamily(syn.comp_bwdref_cdf, ifc.comp_bwdref_cdf);
-    copyFamily(syn.inter_compound_mode_cdf, ifc.inter_compound_mode_cdf);
+    copyFamily(syn->skip_mode_cdfs, ifc->skip_mode_cdfs);
+    copyFamily(syn->intra_inter_cdf, ifc->intra_inter_cdf);
+    copyFamily(syn->switchable_interp_cdf, ifc->switchable_interp_cdf);
+    copyFamily(syn->comp_inter_cdf, ifc->comp_inter_cdf);
+    copyFamily(syn->single_ref_cdf, ifc->single_ref_cdf);
+    copyFamily(syn->comp_ref_type_cdf, ifc->comp_ref_type_cdf);
+    copyFamily(syn->uni_comp_ref_cdf, ifc->uni_comp_ref_cdf);
+    copyFamily(syn->comp_ref_cdf, ifc->comp_ref_cdf);
+    copyFamily(syn->comp_bwdref_cdf, ifc->comp_bwdref_cdf);
+    copyFamily(syn->inter_compound_mode_cdf, ifc->inter_compound_mode_cdf);
     // P2-12a: the compound-mode rate path reads compound_type_cdf /
     // wedge_idx_cdf (get_compound_mode_rate); l7 now carries the real
     // defaults (inter_compound_type_cdfs_default.inc /
     // inter_wedge_idx_cdfs_default.inc), so the uniform-row placeholder for
     // these two families is replaced by the default extract.
-    copyFamily(syn.compound_type_cdf, ifc.compound_type_cdf);
-    copyFamily(syn.wedge_idx_cdf, ifc.wedge_idx_cdf);
-    copyFamily(syn.motion_mode_cdf, ifc.motion_mode_cdf);
-    copyFamily(syn.obmc_cdf, ifc.obmc_cdf);
-    copyFamily(syn.compound_index_cdf, ifc.compound_index_cdf);
-    copyFamily(syn.comp_group_idx_cdf, ifc.comp_group_idx_cdf);
-    copyFamily(syn.newmv_cdf, ifc.newmv_cdf);
-    copyFamily(syn.zeromv_cdf, ifc.zeromv_cdf);
-    copyFamily(syn.refmv_cdf, ifc.refmv_cdf);
-    copyFamily(syn.drl_cdf, ifc.drl_cdf);
+    copyFamily(syn->compound_type_cdf, ifc->compound_type_cdf);
+    copyFamily(syn->wedge_idx_cdf, ifc->wedge_idx_cdf);
+    copyFamily(syn->motion_mode_cdf, ifc->motion_mode_cdf);
+    copyFamily(syn->obmc_cdf, ifc->obmc_cdf);
+    copyFamily(syn->compound_index_cdf, ifc->compound_index_cdf);
+    copyFamily(syn->comp_group_idx_cdf, ifc->comp_group_idx_cdf);
+    copyFamily(syn->newmv_cdf, ifc->newmv_cdf);
+    copyFamily(syn->zeromv_cdf, ifc->zeromv_cdf);
+    copyFamily(syn->refmv_cdf, ifc->refmv_cdf);
+    copyFamily(syn->drl_cdf, ifc->drl_cdf);
 
     l16_rdo::NmvContext nmvc;
-    std::memcpy(&nmvc, &ifc.nmvc, sizeof(nmvc));
+    std::memcpy(&nmvc, &ifc->nmvc, sizeof(nmvc));
     l16_rdo::NmvContext ndvc;
-    std::memcpy(&ndvc, &ifc.nmvc, sizeof(ndvc));
+    std::memcpy(&ndvc, &ifc->nmvc, sizeof(ndvc));
 
     // --- families the l7 split does not carry: uniform rows (P2-15's
     // inter-intra / II families; unused by the single-ref and compound-avg /
     // masked fast cost paths; named deviation, see header).
     for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
-        fillUniformRow(syn.y_mode_cdf[i], 13 /* INTRA_MODES */);
+        fillUniformRow(syn->y_mode_cdf[i], 13 /* INTRA_MODES */);
     }
-    fillUniformRow(syn.cfl_sign_cdf, 8 /* CFL_JOINT_SIGNS */);
+    fillUniformRow(syn->cfl_sign_cdf, 8 /* CFL_JOINT_SIGNS */);
     for (int i = 0; i < 6 /* CFL_ALPHA_CONTEXTS */; ++i) {
-        fillUniformRow(syn.cfl_alpha_cdf[i], 16 /* CFL_ALPHABET_SIZE */);
+        fillUniformRow(syn->cfl_alpha_cdf[i], 16 /* CFL_ALPHABET_SIZE */);
     }
     for (int i = 0; i < 3 /* MAX_TX_CATS */; ++i) {
         for (int j = 0; j < 2 /* TX_SIZE_CONTEXTS */; ++j) {
-            fillUniformRow(syn.tx_size_cdf[i][j], 3 /* MAX_TX_DEPTH + 1 */);
+            fillUniformRow(syn->tx_size_cdf[i][j], 3 /* MAX_TX_DEPTH + 1 */);
         }
     }
     for (int i = 0; i < 15 /* TXFM_PARTITION_CONTEXTS */; ++i) {
-        fillUniformRow(syn.txfm_partition_cdf[i], 2);
+        fillUniformRow(syn->txfm_partition_cdf[i], 2);
     }
-    fillUniformRow(syn.switchable_restore_cdf, 3 /* RESTORE_SWITCHABLE_TYPES */);
-    fillUniformRow(syn.wiener_restore_cdf, 2);
-    fillUniformRow(syn.sgrproj_restore_cdf, 2);
-    fillUniformRow(syn.intrabc_cdf, 2);
+    fillUniformRow(syn->switchable_restore_cdf, 3 /* RESTORE_SWITCHABLE_TYPES */);
+    fillUniformRow(syn->wiener_restore_cdf, 2);
+    fillUniformRow(syn->sgrproj_restore_cdf, 2);
+    fillUniformRow(syn->intrabc_cdf, 2);
     for (int i = 0; i < 22 /* BLOCK_SIZES_ALL */; ++i) {
-        fillUniformRow(syn.wedge_interintra_cdf[i], 2);
+        fillUniformRow(syn->wedge_interintra_cdf[i], 2);
     }
     for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
-        fillUniformRow(syn.interintra_cdf[i], 2);
-        fillUniformRow(syn.interintra_mode_cdf[i], 4 /* INTERINTRA_MODES */);
+        fillUniformRow(syn->interintra_cdf[i], 2);
+        fillUniformRow(syn->interintra_mode_cdf[i], 4 /* INTERINTRA_MODES */);
     }
 
     l16_rdo::FcTokenCdfs token;
@@ -140,7 +146,7 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     in.approxInterRate = false;
     in.allowHighPrecisionMv = allowHighPrecisionMv != 0;
     in.estimateCoefficients = false;
-    l16_rdo::initFrameRateTables(in, &out->me, &syn, &token, &out->mvRate, &nmvc, &ndvc);
+    l16_rdo::initFrameRateTables(in, &out->me, syn.get(), &token, &out->mvRate, &nmvc, &ndvc);
 }
 
 }  // namespace pipeline

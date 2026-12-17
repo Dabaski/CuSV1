@@ -524,6 +524,109 @@ void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc
     writeForcedInterLeafSymbolsFor(w, fc, leafIndex, 32);
 }
 
+// P2-12b: the searched multi-reference 64x64 leaf (artifact C frame 2; see
+// inter_emission.h). The chosen block is either single-ref (LAST or BWDREF)
+// or compound LAST+BWDREF; the reference-mode SELECT bit is always written at
+// the no-neighbour context, the compound block adds the l7 writeCompoundMode
+// aggregate, and the mode/MV suffix follows entropy_coding.c:5195-5240.
+void writeSearchedInterMultiRefLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc,
+                                           const InterSearchedMultiRefPlan& plan) {
+    if (!w || !fc) return;
+    resetGridState(g, 64);
+    entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, g.pAbove[0], g.pLeft[0],
+                            entropy::PARTITION_NONE);
+    fillLeafCarriers(g, 0);
+
+    const bool hasSecond = plan.refFrame[1] > 0;
+    const bool isCompoundMode =
+        plan.mode >= (int)entropy::NEAREST_NEARESTMV && plan.mode <= (int)entropy::NEW_NEWMV;
+
+    // Both carrier copies carry the decided refs / MVs / compound fields.
+    motion::amvp::MbModeInfo& m = g.cells[0];
+    m.block_mi.mode = plan.mode;
+    m.block_mi.mv[0].x = plan.mv[0][0];
+    m.block_mi.mv[0].y = plan.mv[0][1];
+    m.block_mi.mv[1].x = plan.mv[1][0];
+    m.block_mi.mv[1].y = plan.mv[1][1];
+    m.block_mi.ref_frame[0] = plan.refFrame[0];
+    m.block_mi.ref_frame[1] = plan.refFrame[1] > 0 ? plan.refFrame[1] : motion::amvp::kNoneFrame;
+    m.block_mi.use_intrabc = 0;
+    entropy::InterMbMi& mb = g.mbmi[0];
+    mb.mode = static_cast<entropy::PredictionMode>(plan.mode);
+    mb.ref_frame[0] = plan.refFrame[0];
+    mb.ref_frame[1] = plan.refFrame[1] > 0 ? plan.refFrame[1] : NONE_FRAME;
+    mb.interp_filters = 0;
+    mb.motion_mode = entropy::SIMPLE_TRANSLATION;
+    mb.num_proj_ref = 0;
+    mb.comp_group_idx = plan.compGroupIdx;
+    mb.compound_idx = plan.compoundIdx;
+    mb.interinter_type = plan.interinterType;
+    mb.wedge_index = plan.wedgeIndex;
+    mb.wedge_sign = plan.wedgeSign;
+    mb.mask_type = plan.maskType;
+    mb.skip_mode = 0;
+    mb.skip = 0;
+
+    entropy::InterMbD xdL7 = makeL7Xd(g, 0);
+    const int modeCtx = derivedModeCtx(g, 0);
+
+    entropy::writeSkip(w, fc, 0, 0);
+    entropy::writeIsInter(w, &g.ifc, &xdL7, 1);
+    entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[0], entropy::BLOCK_64X64,
+                            (int)plan.referenceMode);
+    if (isCompoundMode) {
+        entropy::writeInterCompoundMode(w, &g.ifc,
+                                        static_cast<entropy::PredictionMode>(plan.mode),
+                                        static_cast<std::int16_t>(modeCtx));
+    } else {
+        entropy::writeInterMode(w, &g.ifc, static_cast<entropy::PredictionMode>(plan.mode),
+                                static_cast<std::int16_t>(modeCtx));
+    }
+
+    const bool newMv = plan.mode == (int)entropy::NEWMV || plan.mode == (int)entropy::NEW_NEWMV;
+    const bool nearMv = plan.mode == (int)entropy::NEARMV ||
+                        plan.mode == (int)entropy::NEAR_NEARMV ||
+                        plan.mode == (int)entropy::NEAREST_NEWMV ||
+                        plan.mode == (int)entropy::NEW_NEARESTMV ||
+                        plan.mode == (int)entropy::NEAR_NEWMV ||
+                        plan.mode == (int)entropy::NEW_NEARMV;
+    if (newMv || nearMv) {
+        // The cell's AMVP stack is empty (no neighbours): both drl_ctx slots
+        // are -1 and writeDrlIdx emits nothing; the decoder derives drl 0.
+        const std::int8_t drlCtx[2] = {-1, -1};
+        const std::int8_t drlNear[2] = {-1, -1};
+        entropy::writeDrlIdx(w, &g.ifc, static_cast<entropy::PredictionMode>(plan.mode), drlCtx,
+                             drlNear, plan.drlIndex);
+    }
+
+    auto writeOne = [&](int ref) {
+        entropy::Mv mv{};
+        mv.x = plan.mv[ref][0];
+        mv.y = plan.mv[ref][1];
+        entropy::Mv refMv{};
+        refMv.x = plan.predMv[ref][0];
+        refMv.y = plan.predMv[ref][1];
+        entropy::encodeMv(0 /* force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
+                          (int)plan.allowHighPrecisionMv);
+    };
+    if (plan.mode == (int)entropy::NEW_NEWMV) {
+        writeOne(0);
+        writeOne(1);
+    } else if (plan.mode == (int)entropy::NEAREST_NEWMV || plan.mode == (int)entropy::NEAR_NEWMV) {
+        writeOne(1);
+    } else if (plan.mode == (int)entropy::NEW_NEARESTMV || plan.mode == (int)entropy::NEW_NEARMV) {
+        writeOne(0);
+    } else if (plan.mode == (int)entropy::NEWMV) {
+        writeOne(0);
+    }
+
+    if (hasSecond) {
+        entropy::writeCompoundMode(w, &g.ifc, &xdL7, &g.mbmi[0], entropy::BLOCK_64X64,
+                                   (int)plan.enableMaskedCompound, 0 /* enable_jnt_comp */,
+                                   0, 0, 0, 0 /* order hints off */, 0);
+    }
+}
+
 int verifyForcedInter2x2Tile(const unsigned char* tile, std::uint32_t len,
                              const entropy::EcFrameContext* fcWriter) {
     if (!tile || len == 0 || !fcWriter) return 1;

@@ -129,6 +129,15 @@ struct MdCand {
                                     // 0/non-0 tests are the only reads here)
     std::uint16_t* palette_colors;  // cand->palette_info->pmi.palette_colors (uint16[3*PALETTE_MAX_SIZE])
                                     // (the A4D md_stage_3 scale walk; null = no palette_info)
+    // P2-12b: the candidate's InterInterCompoundData fields (the mdStage0
+    // predTable / fastCostTable callables project them onto the compound
+    // prediction and compound-rate surfaces).
+    std::uint8_t interinter_type;
+    std::uint8_t wedge_index;
+    std::uint8_t wedge_sign;
+    std::uint8_t mask_type;
+    std::uint8_t comp_group_idx;
+    std::uint8_t compound_idx;
 };
 
 // The ModeDecisionCandidateBuffer window. fast_cost/full_cost are the

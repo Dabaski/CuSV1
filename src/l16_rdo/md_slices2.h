@@ -533,6 +533,10 @@ struct InterInjectedCandidate {
     // reads/writes interp_filters.
     std::int32_t interpFilters;     // block_mi.interp_filters
     std::int32_t interintraWedgeIndex;  // block_mi.interintra_wedge_index
+    // P2-12b: the compound wedge payload the P2-12b driver writes after the
+    // masked-compound pick (the reference's search_compound_diff_wedge wall).
+    std::int32_t wedgeIndex;        // block_mi.interinter_comp.wedge_index
+    std::int32_t wedgeSign;         // block_mi.interinter_comp.wedge_sign
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls
