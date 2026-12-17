@@ -223,7 +223,12 @@ struct FcTokenCdfs {
 #define SINGLE_REFS 7               // definitions.h:1385 (FWD_REFS + BWD_REFS)
 #define FWD_REFS 4                  // definitions.h:1376 (GOLDEN - LAST + 1)
 #define BWD_REFS 3                  // definitions.h:1378 (ALTREF - BWDREF + 1)
-#define UNIDIR_COMP_REFS 2          // definitions.h:1409 (BWDREF_ALTREF_FRAMES + 1)
+// P2-12c: reference definitions.h:1396-1410: LAST_LAST2 0, LAST_LAST3 1,
+// LAST_GOLDEN 2, BWDREF_ALTREF 3 -> UNIDIR_COMP_REFS = BWDREF_ALTREF_FRAMES
+// + 1 = 4 (the port carried 2 until P2-12c, so the tables below had one
+// column instead of the reference's three and inter_cost.cpp's [1]/[2]
+// reads aliased into compRefFacBits).
+#define UNIDIR_COMP_REFS 4          // definitions.h:1409 (BWDREF_ALTREF_FRAMES + 1)
 #define REF_CONTEXTS 3              // definitions.h:1348
 #define COMP_INTER_CONTEXTS 5       // definitions.h:1347
 #define COMP_REF_TYPE_CONTEXTS 5    // definitions.h:1350

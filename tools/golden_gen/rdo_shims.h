@@ -331,7 +331,11 @@ typedef enum { PLANE_TYPE_Y, PLANE_TYPE_UV, PLANE_TYPES } PlaneType;
 #define COMP_INTER_CONTEXTS 5                // definitions.h:1347
 #define COMP_REF_TYPE_CONTEXTS 5             // definitions.h:1350
 #define UNI_COMP_REF_CONTEXTS 3              // definitions.h:1351
-#define UNIDIR_COMP_REFS 2                   // definitions.h:1409 (BWDREF_ALTREF_FRAMES + 1)
+// P2-12c: reference definitions.h:1409: UNIDIR_COMP_REFS =
+// BWDREF_ALTREF_FRAMES + 1 = 4 (the oracle inherited the port's wrong 2,
+// which made the extracted default_uni_comp_ref_cdf 3-column initializer not
+// compile and aliased the [1]/[2] rate reads into comp_ref_fac_bits).
+#define UNIDIR_COMP_REFS 4                   // definitions.h:1409 (BWDREF_ALTREF_FRAMES + 1)
 #define COMP_INDEX_CONTEXTS 6                // definitions.h:1316
 #define COMP_GROUP_IDX_CONTEXTS 6            // definitions.h:1317
 #define INTER_MODE_CONTEXTS 8                // definitions.h:1332

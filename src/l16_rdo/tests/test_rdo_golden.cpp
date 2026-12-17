@@ -1771,3 +1771,104 @@ TEST_CASE("golden icf_comprate: get_compound_mode_rate matches compiled SVT C") 
     CHECK(n == 320);
     CHECK_FALSE(g.has("icf_comprate"));
 }
+
+// ===========================================================================
+// Section 16 (P2-12c): uni-directional comp-ref constants + default tables.
+// ===========================================================================
+// Reference: definitions.h:1396-1410 (UniDirCompRef: LAST_LAST2 0, LAST_LAST3
+// 1, LAST_GOLDEN 2, BWDREF_ALTREF 3 -> UNIDIR_COMP_REFS = BWDREF_ALTREF_FRAMES
+// + 1 = 4), cabac_context_model.c:453-457 (default_uni_comp_ref_cdf is
+// [UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][CDF_SIZE(2)] = [3][3][3]).
+// The port's rate_est.h:226 carried UNIDIR_COMP_REFS = 2, so the l16 table
+// columns were [3][1][2] and inter_cost.cpp's [1]/[2] reads aliased into
+// compRefFacBits. This pins the reference value and the default CDF / rate
+// rows (compiled-SVT extract default_uni_comp_ref_cdf + the reference's
+// svt_aom_get_syntax_rate_from_cdf) plus the four explicit uni-directional
+// pair rows through estimate_ref_frame_type_bits.
+TEST_CASE("P2-12c: UNIDIR_COMP_REFS is the reference value 4 and the uni-dir tables have 3 columns") {
+    using namespace l16_rdo;
+    REQUIRE(UNIDIR_COMP_REFS == 4);
+    REQUIRE(UNI_COMP_REF_CONTEXTS == 3);
+    MdRateEstimationContext me;
+    CHECK(sizeof(me.uniCompRefFacBits) == sizeof(std::int32_t) * 3 * 3 * 2);
+    FcSyntaxCdfs syn;
+    CHECK(sizeof(syn.uni_comp_ref_cdf) == sizeof(AomCdfProb) * 3 * 3 * 3);
+}
+
+TEST_CASE("P2-12c golden uni defaults: default uni-dir CDF/rate and uni-dir pair rows match compiled SVT C") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    Fixtures f;
+    fillFixtures(f, 0x52444F36ULL);
+    // Default CDF rows are INPUT data from the compiled-SVT extract
+    // (cabac_context_model.c:453-457). The l6 bridge test compares the l7
+    // default table against the same rows; here they feed estimateSyntaxRate.
+    for (int i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
+        auto t = g.next("uni_dflt_cdf");
+        REQUIRE(t.size() == 11);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == i);
+        for (int j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
+            for (int k = 0; k < CDF_SIZE(2); ++k)
+                f.syn.uni_comp_ref_cdf[i][j][k] =
+                    (AomCdfProb)std::strtoul(t[(std::size_t)(2 + j * 3 + k)].c_str(), nullptr, 10);
+    }
+    for (int i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) {
+        auto t = g.next("uni_crt_dflt");
+        REQUIRE(t.size() == 5);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == i);
+        for (int k = 0; k < CDF_SIZE(2); ++k)
+            f.syn.comp_ref_type_cdf[i][k] =
+                (AomCdfProb)std::strtoul(t[(std::size_t)(2 + k)].c_str(), nullptr, 10);
+    }
+    MdRateEstimationContext me;
+    std::memset(&me, kPoison, sizeof(me));
+    estimateSyntaxRate(&me, false, 0, 0, 0, 0, &f.syn);
+    for (int i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
+        auto t = g.next("uni_dflt_rate");
+        REQUIRE(t.size() == 8);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == i);
+        for (int j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
+            for (int k = 0; k < 2; ++k)
+                CHECK((std::int64_t)me.uniCompRefFacBits[i][j][k] ==
+                      std::strtoll(t[(std::size_t)(2 + j * 2 + k)].c_str(), nullptr, 10));
+    }
+    for (int i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) {
+        auto t = g.next("uni_crt_rate");
+        REQUIRE(t.size() == 4);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == i);
+        for (int k = 0; k < 2; ++k)
+            CHECK((std::int64_t)me.compRefTypeFacBits[i][k] ==
+                  std::strtoll(t[(std::size_t)(2 + k)].c_str(), nullptr, 10));
+    }
+    // The four explicitly signalled uni-directional pairs (ref types 20..23
+    // = TOTAL_REFS_PER_FRAME 8 + FWD_REFS*BWD_REFS 12 + uni_idx 0..3:
+    // LAST_LAST2, LAST_LAST3, LAST_GOLDEN, BWDREF_ALTREF) over the four
+    // neighbor-state pairs, with the default tables above. (Ref types 8..19
+    // are the twelve bidirectional pairs; the four uni pairs live at 20..23
+    // and the remaining five at 24..28.)
+    int n = 0;
+    for (;;) {
+        auto t = g.next("uni_refbits");
+        if (t.empty()) break;
+        REQUIRE(t.size() == 6);
+        CHECK((int)std::strtol(t[1].c_str(), nullptr, 10) == n);
+        const int above = (int)std::strtol(t[2].c_str(), nullptr, 10);
+        const int left = (int)std::strtol(t[3].c_str(), nullptr, 10);
+        const int rt = (int)std::strtol(t[4].c_str(), nullptr, 10);
+        CHECK(rt >= 20);
+        CHECK(rt <= 23);
+        IcFx nb;
+        icBuild(nb, above, left);
+        InterCostCtx ctx;
+        std::memset(&ctx, 0, sizeof(ctx));
+        ctx.md_rate_est_ctx = &me;
+        ctx.mbmi = &nb.cur;
+        ctx.xd = &nb.xd;
+        const std::uint64_t got = estimateRefFrameTypeBits(&ctx, (std::uint8_t)rt, true);
+        CHECK_EQ(got, (std::uint64_t)std::strtoull(t[5].c_str(), nullptr, 10));
+        ++n;
+    }
+    CHECK(n == 16);
+    CHECK_FALSE(g.has("uni_refbits"));
+}

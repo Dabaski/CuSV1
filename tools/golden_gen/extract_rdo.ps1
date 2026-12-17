@@ -356,6 +356,13 @@ Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_group_i
 Emit-Block "cabac_context_model.c" "static const NmvContext default_nmv_context" "default_nmv_context"
 Emit-Block "cabac_context_model.c" "static const AomCdfProb default_switchable_interp_cdf" "default_switchable_interp_cdf"
 
+# ---- P2-12c: the default uni-directional comp-ref CDF table ---------------
+# Appended after every pre-P2-12c block so the pre-P2-12c svt_rdo_gen.c prefix
+# is byte-identical. The verbatim initializer has UNIDIR_COMP_REFS - 1 = 3
+# columns (cabac_context_model.c:453-457; definitions.h:1409), which is what
+# forces rdo_shims.h UNIDIR_COMP_REFS to the reference value 4.
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_uni_comp_ref_cdf" "default_uni_comp_ref_cdf"
+
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII
 Write-Host "svt_rdo_gen.c written:" $out.Length "chars"

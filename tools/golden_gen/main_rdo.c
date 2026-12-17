@@ -1979,10 +1979,10 @@ static void emit_inter_grid_decision(void) {
 // ref_frame_type list is {LAST, BWDREF, LAST+BWDREF} and every block is
 // single-ref LAST/BWDREF or the bidirectional compound LAST+BWDREF (comp type
 // 8). The BIDIR pair keeps the compound ref-rate path on the correctly-shaped
-// comp_ref / comp_bwdref / comp_ref_type tables; the unidirectional pair
-// {LAST, LAST2} is not exercised here because the P2-6/P2-7b shim shape
-// (rate_est.h / rdo_shims.h UNIDIR_COMP_REFS = 2, reference 4) aliases the
-// uni_comp_ref table columns; see the P2-12a report note.
+// comp_ref / comp_bwdref / comp_ref_type tables. (P2-12c fixed the shim's
+// UNIDIR_COMP_REFS 2 -> 4, so the uni-directional pairs are now real
+// three-column tables and are covered by Section 16 below plus the
+// regenerated icf_reftype rows for ref types 8..11.)
 //
 // Row families:
 //   refs  estimate_ref_frame_type_bits (LAST, BWDREF, LAST+BWDREF) and
@@ -2296,6 +2296,87 @@ static void emit_inter_refs_compound(void) {
              candsC, 7);
 }
 
+// ===========================================================================
+// Section 16 (P2-12c): uni-directional comp-ref defaults.
+// ---------------------------------------------------------------------------
+// Reference: definitions.h:1396-1410 (UNIDIR_COMP_REFS = BWDREF_ALTREF_FRAMES
+// + 1 = 4) and cabac_context_model.c:453-457 (default_uni_comp_ref_cdf
+// [3][3][3], the verbatim extract at the end of svt_rdo_gen.c). Rows:
+//   uni_dflt_cdf  <ctx> <9 values>   default CDF rows (3 columns x 3 slots)
+//   uni_crt_dflt  <i> <3 values>     default comp_ref_type CDF rows
+//   uni_dflt_rate <ctx> <6 values>   svt_aom_get_syntax_rate_from_cdf on the
+//                                    default uni CDF rows (3 columns x 2)
+//   uni_crt_rate  <i> <2 values>     same on the default comp_ref_type rows
+//   uni_refbits   <case> <above> <left> <rt> <bits>
+//                                    estimate_ref_frame_type_bits for the
+//                                    four explicit uni-dir pairs (ref types
+//                                    20..23 = TOTAL_REFS_PER_FRAME 8 +
+//                                    FWD_REFS*BWD_REFS 12 + uni_idx 0..3:
+//                                    LAST_LAST2, LAST_LAST3, LAST_GOLDEN,
+//                                    BWDREF_ALTREF) under the default-rate
+//                                    tables at the four neighbor-state pairs
+//                                    of Section 11.
+// ===========================================================================
+static MdRateEstimationContext g_me_uni_dflt;
+
+static void emit_uni_comp_ref_defaults(void) {
+    static const int pairs[4][2] = {{2, 3}, {8, 6}, {12, 15}, {17, 14}};
+    int i, j, p, rt, ci;
+    memset(&g_me_uni_dflt, 0, sizeof(g_me_uni_dflt));
+    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i)
+        svt_aom_get_syntax_rate_from_cdf(
+            g_me_uni_dflt.comp_ref_type_fac_bits[i], default_comp_ref_type_cdf[i], NULL);
+    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
+        for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
+            svt_aom_get_syntax_rate_from_cdf(
+                g_me_uni_dflt.uni_comp_ref_fac_bits[i][j], default_uni_comp_ref_cdf[i][j], NULL);
+    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
+        printf("uni_dflt_cdf %d", i);
+        for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j) {
+            int k;
+            for (k = 0; k < CDF_SIZE(2); ++k) printf(" %d", (int)default_uni_comp_ref_cdf[i][j][k]);
+        }
+        printf("\n");
+    }
+    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) {
+        int k;
+        printf("uni_crt_dflt %d", i);
+        for (k = 0; k < CDF_SIZE(2); ++k) printf(" %d", (int)default_comp_ref_type_cdf[i][k]);
+        printf("\n");
+    }
+    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
+        printf("uni_dflt_rate %d", i);
+        for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j)
+            printf(" %d %d",
+                   g_me_uni_dflt.uni_comp_ref_fac_bits[i][j][0],
+                   g_me_uni_dflt.uni_comp_ref_fac_bits[i][j][1]);
+        printf("\n");
+    }
+    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i)
+        printf("uni_crt_rate %d %d %d\n", i, g_me_uni_dflt.comp_ref_type_fac_bits[i][0],
+               g_me_uni_dflt.comp_ref_type_fac_bits[i][1]);
+    ci = 0;
+    for (p = 0; p < 4; ++p) {
+        for (rt = 20; rt <= 23; ++rt) {
+            ModeDecisionContext ctx;
+            BlkStruct blk;
+            BlockGeom geom;
+            uint64_t bits;
+            memset(&ctx, 0, sizeof(ctx));
+            memset(&blk, 0, sizeof(blk));
+            memset(&geom, 0, sizeof(geom));
+            ic_build_xd(pairs[p][0], pairs[p][1]);
+            blk.av1xd = &g_icXd;
+            ctx.blk_ptr = &blk;
+            ctx.blk_geom = &geom;
+            ctx.md_rate_est_ctx = &g_me_uni_dflt;
+            bits = estimate_ref_frame_type_bits(&ctx, &blk, (uint8_t)rt, true);
+            printf("uni_refbits %d %d %d %d %llu\n", ci++, pairs[p][0], pairs[p][1], rt,
+                   (unsigned long long)bits);
+        }
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -2313,5 +2394,6 @@ int main(void) {
     emit_inter_decision();              // P2-10: appended at the end
     emit_inter_grid_decision();         // P2-11: appended at the end
     emit_inter_refs_compound();         // P2-12a: appended at the end
+    emit_uni_comp_ref_defaults();       // P2-12c: appended at the end
     return 0;
 }

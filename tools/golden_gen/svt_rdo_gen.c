@@ -4082,4 +4082,11 @@ static const AomCdfProb default_switchable_interp_cdf[SWITCHABLE_FILTER_CONTEXTS
     {AOM_CDF3(14969, 21398)}
 };
 
+// ==== SVT-AV1 cabac_context_model.c :453 - default_uni_comp_ref_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][CDF_SIZE(2)] = {
+    {{AOM_CDF2( 5284)}, {AOM_CDF2( 3865)}, {AOM_CDF2( 3128)}},
+    {{AOM_CDF2(23152)}, {AOM_CDF2(14173)}, {AOM_CDF2(15270)}},
+    {{AOM_CDF2(31774)}, {AOM_CDF2(25120)}, {AOM_CDF2(26710)}}
+};
+
 
