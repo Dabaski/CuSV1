@@ -782,11 +782,11 @@ extern const int32_t av1ExtTxInd[EXT_TX_SET_TYPES][16];
 // intra_ext_tx_cdf[eset][square_tx_size][intra_dir]; nsymbs =
 // av1_num_ext_tx_set[tx_set_type].
 void writeTxType(AomWriter* w, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
-                 PredictionMode intra_dir, TxType tx_type, TxSize tx_size);
+                 PredictionMode intra_dir, TxType tx_type, TxSize tx_size, int is_inter = 0);
 // Read twin (aom decodetxb.c: av1_read_tx_type - reads from intra_ext_tx_cdf
 // at [eset][square][intra_dir] and inverts via av1_ext_tx_inv)
 TxType readTxType(AomReader* r, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
-                  PredictionMode intra_dir, TxSize tx_size);
+                  PredictionMode intra_dir, TxSize tx_size, int is_inter = 0);
 
 // ---------------------------------------------------------------------------
 // TS2: per-block coefficient loop. The dc-sign-level NA model: two flat

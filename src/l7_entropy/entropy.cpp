@@ -2341,27 +2341,32 @@ int getExtTxSet(TxSize tx_size, int is_inter, int use_reduced_set) {
 
 // av1_write_tx_type (entropy_coding.c:317-353, intra path only)
 void writeTxType(AomWriter* w, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
-                 PredictionMode intra_dir, TxType tx_type, TxSize tx_size) {
-    const int is_inter = 0;  // intra path only
+                 PredictionMode intra_dir, TxType tx_type, TxSize tx_size, int is_inter) {
     if (getExtTxTypes(tx_size, is_inter, reduced_tx_set) > 1 && base_q_idx > 0) {
         const TxSize square_tx_size = txsizeSqrMap[tx_size];
         const TxSetType tx_set_type = getExtTxSetType(tx_size, is_inter, reduced_tx_set);
         const int32_t eset = getExtTxSet(tx_size, is_inter, reduced_tx_set);
-        odEcWriteSymbol(w, av1ExtTxInd[tx_set_type][tx_type],
-                        fc->intra_ext_tx_cdf[eset][square_tx_size][intra_dir],
-                        av1NumExtTxSet[tx_set_type]);
+        // A4C2: inter selects inter_ext_tx_cdf[eset][square_tx_size] (no
+        // intra_dir dim, cabac_context_model.h:300-312); intra keeps the
+        // [eset][square][intra_dir] row.
+        AomCdfProb* cdf = is_inter
+                              ? fc->inter_ext_tx_cdf[eset][square_tx_size]
+                              : fc->intra_ext_tx_cdf[eset][square_tx_size][intra_dir];
+        odEcWriteSymbol(w, av1ExtTxInd[tx_set_type][tx_type], cdf, av1NumExtTxSet[tx_set_type]);
     }
 }
 
 // aom decodetxb.c av1_read_tx_type (intra path, symbol-for-symbol twin)
 TxType readTxType(AomReader* r, EcFrameContext* fc, int base_q_idx, int reduced_tx_set,
-                  PredictionMode intra_dir, TxSize tx_size) {
-    const int is_inter = 0;
+                  PredictionMode intra_dir, TxSize tx_size, int is_inter) {
     if (getExtTxTypes(tx_size, is_inter, reduced_tx_set) <= 1 || base_q_idx == 0) return DCT_DCT;
     const TxSetType tx_set_type = getExtTxSetType(tx_size, is_inter, reduced_tx_set);
     const int32_t eset = getExtTxSet(tx_size, is_inter, reduced_tx_set);
     const int32_t num = av1NumExtTxSet[tx_set_type];
-    const int32_t sym = odEcReadSymbol(r, fc->intra_ext_tx_cdf[eset][txsizeSqrMap[tx_size]][intra_dir], num);
+    AomCdfProb* cdf = is_inter
+                          ? fc->inter_ext_tx_cdf[eset][txsizeSqrMap[tx_size]]
+                          : fc->intra_ext_tx_cdf[eset][txsizeSqrMap[tx_size]][intra_dir];
+    const int32_t sym = odEcReadSymbol(r, cdf, num);
     // av1_ext_tx_inv[tx_set_type][sym] - the inverse mapping for DTT4_IDTX (eset 2)
     // For the reduced intra set (DTT4_IDTX): {9,0,3,1,2,0,...} - index 0->9(IDTX? no,
     // av1_ext_tx_inv[2][0]=9? hmm - looking at the table: {9, 0, 3, 1, 2, ...}

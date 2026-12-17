@@ -2012,3 +2012,196 @@ TEST_CASE("inter_ext_tx_cdf defaults + equality (a4c)") {
     b.inter_ext_tx_cdf[1][entropy::TX_4X4][0] ^= 1;
     CHECK(entropy::ecFrameCdfsEqual(&a, &b) == 0);
 }
+
+// A4C2 (docs/m1_a4c_design_2026-12-17.md sec 2.2 B4, sec 5 a4c2):
+// writeTxType/readTxType gain a trailing int is_inter = 0. An inter luma TU
+// <= TX_32X32 under reduced_tx_set=1 is EXT_TX_SET_DCT_IDTX (eset 3, 2
+// symbols, av1_ext_tx_ind[1][DCT_DCT] = 1); TX_64X64 folds to DCTONLY (no
+// symbol); base_q_idx 0 folds; the intra path (default is_inter=0) is
+// byte-identical. Oracle: raw odEcWriteSymbol on a local row {AOM_CDF2(748)}
+// (AOM_CDF2(a0) = {AOM_ICDF(a0), 0}), compared byte-for-byte and by adapted
+// CDF state.
+TEST_CASE("writeTxType/readTxType inter branch: symbol 1 on inter_ext_tx_cdf[3][3], gates") {
+    // (a) inter TX_32X32 DCT_DCT: symbol 1 on inter_ext_tx_cdf[3][3] = {AOM_CDF2(748)}.
+    entropy::EcFrameContext fcW{};
+    entropy::initDefaultEcFrameContext(&fcW, 100);
+    entropy::AomWriter w{};
+    unsigned char buf[8] = {0};
+    w.ec.buf = buf;
+    entropy::odEcEncReset(&w.ec);
+    w.allow_update_cdf = 1;
+    w.pos = 0;
+    entropy::writeTxType(&w, &fcW, 100, 1, entropy::DC_PRED, entropy::DCT_DCT,
+                         entropy::TX_32X32, 1);
+    entropy::odEcStopEncode(&w);
+
+    entropy::AomWriter ow{};
+    unsigned char obuf[8] = {0};
+    ow.ec.buf = obuf;
+    entropy::odEcEncReset(&ow.ec);
+    ow.allow_update_cdf = 1;
+    ow.pos = 0;
+    entropy::AomCdfProb row[2] = {AOM_ICDF(748), 0};
+    entropy::odEcWriteSymbol(&ow, 1, row, 2);
+    entropy::odEcStopEncode(&ow);
+    REQUIRE(w.pos == ow.pos);
+    for (std::uint32_t i = 0; i < w.pos; ++i) CHECK((unsigned)buf[i] == (unsigned)obuf[i]);
+    // the inter row adapted exactly like the oracle row; the sibling rows
+    // were not touched (a wrong-index mutation would move them).
+    CHECK(fcW.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == row[0]);
+    CHECK(fcW.inter_ext_tx_cdf[3][entropy::TX_32X32][1] == row[1]);
+    CHECK(fcW.inter_ext_tx_cdf[3][entropy::TX_16X16][0] == AOM_ICDF(1998));
+    CHECK(fcW.inter_ext_tx_cdf[3][entropy::TX_16X16][1] == 0);
+    // read-back: symbol 1 inverts via av1_ext_tx_inv[1] to DCT_DCT; CDF-equal.
+    entropy::EcFrameContext fcR{};
+    entropy::initDefaultEcFrameContext(&fcR, 100);
+    entropy::AomReader r;
+    REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+    r.allow_update_cdf = 1;
+    CHECK(entropy::readTxType(&r, &fcR, 100, 1, entropy::DC_PRED, entropy::TX_32X32, 1) ==
+          entropy::DCT_DCT);
+    CHECK(entropy::ecFrameCdfsEqual(&fcW, &fcR) == 1);
+
+    // (b) symbol 0 = IDTX (av1_ext_tx_ind[1][IDTX] = 0) round-trips to IDTX.
+    entropy::EcFrameContext fcI{};
+    entropy::initDefaultEcFrameContext(&fcI, 100);
+    entropy::AomWriter wi{};
+    unsigned char bufi[8] = {0};
+    wi.ec.buf = bufi;
+    entropy::odEcEncReset(&wi.ec);
+    wi.allow_update_cdf = 1;
+    wi.pos = 0;
+    entropy::writeTxType(&wi, &fcI, 100, 1, entropy::DC_PRED, entropy::IDTX,
+                         entropy::TX_32X32, 1);
+    entropy::odEcStopEncode(&wi);
+    entropy::AomWriter owi{};
+    unsigned char obufi[8] = {0};
+    owi.ec.buf = obufi;
+    entropy::odEcEncReset(&owi.ec);
+    owi.allow_update_cdf = 1;
+    owi.pos = 0;
+    entropy::AomCdfProb rowi[2] = {AOM_ICDF(748), 0};
+    entropy::odEcWriteSymbol(&owi, 0, rowi, 2);
+    entropy::odEcStopEncode(&owi);
+    REQUIRE(wi.pos == owi.pos);
+    for (std::uint32_t i = 0; i < wi.pos; ++i) CHECK((unsigned)bufi[i] == (unsigned)obufi[i]);
+    CHECK(fcI.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == rowi[0]);
+    entropy::EcFrameContext fcIR{};
+    entropy::initDefaultEcFrameContext(&fcIR, 100);
+    entropy::AomReader ri;
+    REQUIRE(entropy::odEcReaderInit(&ri, bufi, wi.pos) == 0);
+    ri.allow_update_cdf = 1;
+    CHECK(entropy::readTxType(&ri, &fcIR, 100, 1, entropy::DC_PRED, entropy::TX_32X32, 1) ==
+          entropy::IDTX);
+    CHECK(entropy::ecFrameCdfsEqual(&fcI, &fcIR) == 1);
+
+    // (c) the square-size row selection: TX_16X16/8X8/4X4 inter rows
+    // {AOM_CDF2(1998/4167/16384)} each match a raw symbol-1 oracle.
+    static const entropy::TxSize ts[3] = {entropy::TX_16X16, entropy::TX_8X8,
+                                          entropy::TX_4X4};
+    static const entropy::AomCdfProb rowT[3][2] = {
+        {AOM_ICDF(1998), 0}, {AOM_ICDF(4167), 0}, {AOM_ICDF(16384), 0}};
+    for (int t = 0; t < 3; ++t) {
+        entropy::EcFrameContext fcT{};
+        entropy::initDefaultEcFrameContext(&fcT, 100);
+        entropy::AomWriter wt{};
+        unsigned char buft[8] = {0};
+        wt.ec.buf = buft;
+        entropy::odEcEncReset(&wt.ec);
+        wt.allow_update_cdf = 1;
+        wt.pos = 0;
+        entropy::writeTxType(&wt, &fcT, 100, 1, entropy::DC_PRED, entropy::DCT_DCT, ts[t], 1);
+        entropy::odEcStopEncode(&wt);
+        entropy::AomWriter owt{};
+        unsigned char obuft[8] = {0};
+        owt.ec.buf = obuft;
+        entropy::odEcEncReset(&owt.ec);
+        owt.allow_update_cdf = 1;
+        owt.pos = 0;
+        entropy::AomCdfProb rowt[2] = {rowT[t][0], rowT[t][1]};
+        entropy::odEcWriteSymbol(&owt, 1, rowt, 2);
+        entropy::odEcStopEncode(&owt);
+        REQUIRE(wt.pos == owt.pos);
+        for (std::uint32_t i = 0; i < wt.pos; ++i)
+            CHECK((unsigned)buft[i] == (unsigned)obuft[i]);
+        CHECK(fcT.inter_ext_tx_cdf[3][ts[t]][0] == rowt[0]);
+    }
+
+    // (d) the gates: TX_64X64 (DCTONLY, 1 type) and base_q_idx 0 write NO
+    // symbol - the byte stream equals the empty-writer stop bytes.
+    entropy::AomWriter e0{};
+    unsigned char ebuf0[8] = {0};
+    e0.ec.buf = ebuf0;
+    entropy::odEcEncReset(&e0.ec);
+    e0.allow_update_cdf = 1;
+    e0.pos = 0;
+    entropy::odEcStopEncode(&e0);
+    entropy::EcFrameContext fc64{};
+    entropy::initDefaultEcFrameContext(&fc64, 100);
+    entropy::AomWriter w64{};
+    unsigned char buf64[8] = {0};
+    w64.ec.buf = buf64;
+    entropy::odEcEncReset(&w64.ec);
+    w64.allow_update_cdf = 1;
+    w64.pos = 0;
+    entropy::writeTxType(&w64, &fc64, 100, 1, entropy::DC_PRED, entropy::DCT_DCT,
+                         entropy::TX_64X64, 1);
+    entropy::odEcStopEncode(&w64);
+    REQUIRE(w64.pos == e0.pos);
+    for (std::uint32_t i = 0; i < w64.pos; ++i) CHECK((unsigned)buf64[i] == (unsigned)ebuf0[i]);
+    CHECK(fc64.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == AOM_ICDF(748));
+    entropy::EcFrameContext fcq{};
+    entropy::initDefaultEcFrameContext(&fcq, 100);
+    entropy::AomWriter wq{};
+    unsigned char bufq[8] = {0};
+    wq.ec.buf = bufq;
+    entropy::odEcEncReset(&wq.ec);
+    wq.allow_update_cdf = 1;
+    wq.pos = 0;
+    entropy::writeTxType(&wq, &fcq, 0, 1, entropy::DC_PRED, entropy::DCT_DCT,
+                         entropy::TX_32X32, 1);
+    entropy::odEcStopEncode(&wq);
+    REQUIRE(wq.pos == e0.pos);
+    for (std::uint32_t i = 0; i < wq.pos; ++i) CHECK((unsigned)bufq[i] == (unsigned)ebuf0[i]);
+    CHECK(fcq.inter_ext_tx_cdf[3][entropy::TX_32X32][0] == AOM_ICDF(748));
+    // read side folds identically: TX_64X64 and q0 read no symbol and out DCT_DCT.
+    entropy::EcFrameContext fcR64{};
+    entropy::initDefaultEcFrameContext(&fcR64, 100);
+    entropy::AomReader r64;
+    REQUIRE(entropy::odEcReaderInit(&r64, ebuf0, e0.pos) == 0);
+    r64.allow_update_cdf = 1;
+    CHECK(entropy::readTxType(&r64, &fcR64, 100, 1, entropy::DC_PRED, entropy::TX_64X64, 1) ==
+          entropy::DCT_DCT);
+    entropy::EcFrameContext fcRq{};
+    entropy::initDefaultEcFrameContext(&fcRq, 100);
+    entropy::AomReader rq;
+    REQUIRE(entropy::odEcReaderInit(&rq, ebuf0, e0.pos) == 0);
+    rq.allow_update_cdf = 1;
+    CHECK(entropy::readTxType(&rq, &fcRq, 0, 1, entropy::DC_PRED, entropy::TX_32X32, 1) ==
+          entropy::DCT_DCT);
+
+    // (e) intra path unchanged: default is_inter=0 on TX_4X4 ADST_DCT writes
+    // av1_ext_tx_ind[DTT4_IDTX][ADST_DCT] = 3 on intra_ext_tx_cdf[2][TX_4X4]
+    // [DC_PRED] (nsymbs 5), and readTxType reads ADST_DCT back; the inter
+    // table stays default.
+    entropy::EcFrameContext fcA{};
+    entropy::initDefaultEcFrameContext(&fcA, 100);
+    entropy::AomWriter wa{};
+    unsigned char bufa[8] = {0};
+    wa.ec.buf = bufa;
+    entropy::odEcEncReset(&wa.ec);
+    wa.allow_update_cdf = 1;
+    wa.pos = 0;
+    entropy::writeTxType(&wa, &fcA, 100, 1, entropy::DC_PRED, entropy::ADST_DCT,
+                         entropy::TX_4X4);
+    entropy::odEcStopEncode(&wa);
+    entropy::EcFrameContext fcAR{};
+    entropy::initDefaultEcFrameContext(&fcAR, 100);
+    entropy::AomReader ra;
+    REQUIRE(entropy::odEcReaderInit(&ra, bufa, wa.pos) == 0);
+    ra.allow_update_cdf = 1;
+    CHECK(entropy::readTxType(&ra, &fcAR, 100, 1, entropy::DC_PRED, entropy::TX_4X4) ==
+          entropy::ADST_DCT);
+    CHECK(entropy::ecFrameCdfsEqual(&fcA, &fcAR) == 1);
+    CHECK(fcA.inter_ext_tx_cdf[3][entropy::TX_4X4][0] == AOM_ICDF(16384));
+}
