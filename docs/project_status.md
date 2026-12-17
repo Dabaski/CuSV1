@@ -16,19 +16,23 @@ after production readiness. The plan and truthful baseline are in the
 "goal achieved under interpretation (a)" statement described the coverage
 campaign at its ratified wall ceiling; it is withdrawn as a completion claim.
 
-**Reference-line coverage: 75.4%**, re-measured 2026-12-17 by
+**Reference-line coverage: 74.4%**, re-measured 2026-12-17 by
 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\coverage.ps1`
-(112,913 of 149,812 non-blank reference lines; pre-ruler equivalent
-112,913/157,718 = 71.6%). This followed the A2 pass-3 reset (A2 0.9195 ->
-0.80017; covered 3,198 -> 2,783; total -415);
-see [coverage rebaseline](coverage_rebaseline_2026-12-17.md). The number is
-WALL-INCLUSIVE reference-line coverage at the ratified non-portable-wall
-ceiling: 36,899 lines remain uncovered, 18,658 (50.6%) with an itemized
-wall/park story and 18,241 (49.4%) asserted but not itemized. It is **not** a
-completion or production-readiness measure, and the "all portable C ported
-1:1" parity claim is not independently reproducible (no wall-excluded
-denominator exists in the tool). It is reported with **WIRED SHARE 44.9%**
-(50,735 / 112,913 covered lines in areas wired into the emission) and
+(111,418 of 149,812 non-blank reference lines; pre-ruler equivalent
+111,418/157,718 = 70.6%). This followed the A2 pass-3 reset (A2 0.9195 ->
+0.80017; covered 3,198 -> 2,783; total -415) and the A5/A7 pass-4 reset
+(A5 0.9239 -> 0.77411, 7,816 -> 6,549; A7 0.6929 -> 0.53412, 995 -> 767;
+total -1,495; over-credit that the live tree does not support);
+see [coverage rebaseline](coverage_rebaseline_2026-12-17.md) and
+[coverage reset 2](coverage_reset2_2026-12-17.md). The number is WALL-INCLUSIVE
+reference-line coverage: 38,394 lines remain uncovered = 14,399 identified
+unported (2,164 non-portable wall + **12,235 portable, parity-required**) +
+5,337 accounting/header residual + 18,658 other itemized wall/park story
+([gap itemization](gap_itemization_2026-12-17.md)). It is **not** a completion
+or production-readiness measure, and the "all portable C ported 1:1" parity
+claim is not independently reproducible (no wall-excluded denominator exists
+in the tool). It is reported with **WIRED SHARE 44.2%**
+(49,240 / 111,418 covered lines in areas wired into the emission) and
 **INDEPENDENCE 19 of 114 test files** with a golden/committed oracle
 (mutation-audited 114/114; estimated line-share independence 52.5% as of the
 2026-11-15 remediation).
@@ -42,8 +46,9 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** (399.2 s; l4_intra 282.2 s, pipeline 73.3 s,
-  l5_motion 22.7 s, l3_transforms 15.1 s; the rest <= 1.2 s). The 20th target,
+  **20/20 passing on 2026-12-17** at fb556f1 (386.81 s; earlier runs that day
+  399.2 s at b702e2e, 380.36 s at d30b405; l4_intra 273-282 s, pipeline
+  ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
 - The golden primitive gate last measured **430/430 lines with a zero diff on
@@ -141,8 +146,11 @@ in [color and chroma](color.md).
   full-RD decision loop as the RD-parity target and accepts the golden/
   artifact re-baseline at that phase; it is not wired yet.
 - Full-parity (every mode, tool and setting, bit-exact) is not achieved.
-  Per-area coverage ceilings and the not-yet-itemized gap are recorded in
-  [coverage rebaseline](coverage_rebaseline_2026-12-17.md).
+  Per-area coverage ceilings, the itemized gap (12,235 portable parity-required
+  lines still unported) and the pass-4 reset are recorded in
+  [coverage rebaseline](coverage_rebaseline_2026-12-17.md),
+  [gap itemization](gap_itemization_2026-12-17.md) and
+  [coverage reset 2](coverage_reset2_2026-12-17.md).
 - The current GPU frame path makes decisions and gathers edges on the host and
   performs per-block GPU work synchronously; `l2_gpurt` still creates its own
   `CUcontext` and synchronizes per launch, so FFmpeg context adoption does

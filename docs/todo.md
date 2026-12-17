@@ -6083,24 +6083,42 @@ arithmetic in docs/coverage_rebaseline_2026-12-17.md):
   figure was an overlapping start-to-next-def sum (439 disjoint bodies + 70
   interleaved non-body + 22 double-counted boundaries); the 26 bodies are
   439 disjoint nb.
-  MEASURED AFTER (coverage.ps1 stdout, 2026-12-17): TOTAL 112,913 / 149,812
-  = 75.4% (was 75.6%; -415 = A2 only); pre-ruler 112,913 / 157,718 = 71.6%;
-  WIRED SHARE 44.9% (50,735 / 112,913); INDEPENDENCE 19/114; gap 36,899;
-  areas file 97,849 B sha256:44E1E5CD9010CCD9.
-  WHOLE-GAP CLASSIFICATION: 18,658 (50.6%) has an itemized wall/park story
-  (A1 1,185; A2 695; A6 6,462; A8 1,215; A9 9; A10 5,597; A11 2,524;
-  A13 971); 18,241 (49.4%) is ASSERTED not itemized (A3 5,515; A4 11,442;
-  A5 644; A7 441; A12 199). 75.4% is WALL-INCLUSIVE reference-line coverage
-  at the ratified ceiling; coverage.ps1 has no wall-excluded denominator or
-  walls field, so "all portable C ported 1:1 / parity achieved" is NOT
-  independently reproducible. Do not present 75.4% as completion. If a
-  parity figure is wanted: add a walls ledger + a second (wall-excluded)
-  metric line with explicit unclassified gap; itemize the 18,241; tighten
-  the A10/A8/A11/A9/A14/A13 prose per the report's section 9. Stale prose
-  found and recorded (not all fixed here): A10 components sum 5,804 vs gap
-  5,597; A11 lists the stale "fft pair HOLD (278)"; A1 says q_matrices 0%
-  while it is at 95.6%; A9 prints 100% at gap 9; A14 prints 100% though its
-  IP1 paragraph says SAD wrappers remain parked.
+  MEASURED AFTER PASS 3 (coverage.ps1 stdout, 2026-12-17): TOTAL 112,913 /
+  149,812 = 75.4% (was 75.6%; -415 = A2 only); pre-ruler 71.6%; WIRED 44.9%;
+  gap 36,899; areas file 97,849 B sha256:44E1E5CD9010CCD9.
+  PASS-4 RESET (A5 + A7 over-credit, docs/coverage_reset2_2026-12-17.md;
+  executed and re-measured 2026-12-17): the gap itemization showed two rows
+  credited more than the live tree contains. A5: recorded 0.9239 / 7,816;
+  measured ported bodies 3,436 + non-body 2,177 + headers 936 = 6,549 max;
+  unported 1,911 (wall 274 + genuine portable 1,637); legacy 0.55 base 4,653
+  removed; NEW 0.77411 (6,549), gap 1,911 (over-credit removed 1,267). A7:
+  recorded 0.6929 / 995; measured ported bodies 152 + non-body 71 + headers
+  544 = 767 max; unported 669 (all wall/config-dead; adds kernel body 13 +
+  reorder-queue 11); legacy 0.40 base 574 removed; NEW 0.53412 (767), gap
+  669 (over-credit removed 228). MEASURED AFTER PASS 4: TOTAL 111,418 /
+  149,812 = 74.4% (pre-ruler 111,418/157,718 = 70.6%); WIRED SHARE 44.2%
+  (49,240 / 111,418); INDEPENDENCE 19/114; +1 pt = 1,498; gap 38,394; areas
+  file 102,553 B sha256:1AAE9CAFC551A5C9. The header=0 alternative (stated,
+  not adopted) is 73.4% / gap 39,874.
+  WHOLE-GAP CLASSIFICATION AFTER PASS 4 + ITEMIZATION (docs/
+  gap_itemization_2026-12-17.md; A5/A7 arithmetic per reset2): 38,394 =
+  14,399 identified unported surface (2,164 non-portable wall = 2,074 bodies
+  + 90 A3 driver non-body; 12,235 PORTABLE, PARITY-REQUIRED = A3 2,003 +
+  A4 8,595 + A5 1,637) + 5,337 header/non-body accounting residual (A3
+  3,067 + A4 2,071 + A12 199) + 18,658 other itemized wall/park story (A1
+  1,185; A2 695; A6 6,462; A8 1,215; A9 9; A10 5,597; A11 2,524; A13 971).
+  74.4% is WALL-INCLUSIVE reference-line coverage; coverage.ps1 still has no
+  wall-excluded denominator or walls field, so "all portable C ported 1:1 /
+  parity achieved" is NOT independently reproducible. Do not present 74.4%
+  as completion. The 12,235 portable gap is the real remaining port work
+  (see (7)). If a parity figure is wanted: add a walls ledger (seeded from
+  the 2,164 measured wall nb) + a second (wall-excluded) metric line with
+  explicit unclassified gap; adopt one global header convention; re-audit
+  the A3 355 / A4 863 legacy bases. Stale prose verified/fixed in the
+  reset2/gap docs: A10 components sum 5,804 = 4-file TOTAL (use gap 5,597);
+  A11 fft HOLD 278 landed (AN12-AN14); A9 99.849% prints 100%, gap 9 = A9E
+  judge-cap residue; A14 IP1 park sentence stale (SAD wrappers landed 119
+  nb); A8 svt_sb_compute_cdef_list = enc_cdef.c:153-184 = 30 nb.
 
 (5) TODO LIST / DOC REFRESH (this entry's edits):
   - docs/todo.md: this entry + the top direction banner; A0 entries for M1
@@ -6117,7 +6135,10 @@ arithmetic in docs/coverage_rebaseline_2026-12-17.md):
     !KEY header branches are PORTED in header_symbols.cpp, the gap is l8
     wiring; FS5d OPEN; default scan + TX_16X16-only are M1-a2b scope limits.
   - New: docs/production_program_2026-12-17.md (full-parity program phases,
-    slice queue, gates) and docs/m1_a4_design_2026-12-17.md (a4 design).
+    slice queue, gates), docs/m1_a4_design_2026-12-17.md (a4 design),
+    docs/m1_a3c_design_2026-12-17.md (a3c slices), docs/
+    gap_itemization_2026-12-17.md (18,241 itemized), docs/
+    coverage_reset2_2026-12-17.md (A5/A7 reset).
 
 (6) VERIFICATION STATE AT ENTRY (measured 2026-12-17): at b702e2e (entry
 start) build exit 0, ctest 20/20 @ 399.2 s, GATE 885,347 B / 427 lines /
@@ -6131,7 +6152,52 @@ ctest 20/20 @ 386.81 s (l8 35/35 cases / 5717 assertions; new a4a test 820
 assertions), GATE 886,881 B / 430 lines / diff 0 (delta +1,534 B / +3 lines,
 the three new gate lines only); coverage unchanged at 75.4% / 112,913
 (reference-line math independent of src/l8).
-  NEXT ACT: M1-a3c (fractional-MV oracle, chroma contract, tx coverage)
-then a4b (inter emission + 2-frame decode gate); then a4c; then searched ME -> RD
-decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
-production and FFmpeg gates.
+  After pass-4 coverage reset: TOTAL 111,418 / 149,812 = 74.4%; WIRED 44.2%;
+  gap 38,394. a3c2 landed d35d913, a3c3 landed 4797b5a (in flight: a3c1/a3c4/
+  a3c5).
+  NEXT ACT: M1-a3c remaining slices (a3c1 geometry + fractional luma, a3c4
+  chroma 4:2:0, a3c5 TX_32X32; a3c6/a3c7 named later), then a4b (inter
+  emission + 2-frame decode gate; needs a3c4 + a3c5 and the A5 non-key intra
+  mode encode_intra_luma_mode_nonkey_av1), then a4c; then searched ME -> RD
+  decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
+  production and FFmpeg gates.
+
+(7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
+18,241 "asserted" uncovered lines were itemized against the pinned reference
+and live src/ (function-body scan + camel/name match + direct greps + manual
+false-positive repair). RESULT: 14,274 identified unported surface (pre-reset
+arithmetic) = 2,132 non-portable walls + 12,142 PORTABLE, PARITY-REQUIRED
+(after pass-4 A5 refinement: 2,164 wall + 12,235 portable = 14,399) + 3,967
+accounting/header residual (after reset: 5,337). The portable gap is the real
+remaining parity work, most of it booked by the campaign as named parks:
+  A4 full-RD decision / RDO / pc_tree - 8,595: product_coding_loop.c 4,736
+    (tx_type_search 476, perform_dct_dct_tx 308, tx-partitioning, CFL 572,
+    uv-mode search 423, pc_tree/partition 534, md_encode_block 585);
+    mode_decision.c 1,022 (product_full_mode_decision, intra_bc_search,
+    single_motion_search, inter_intra_search, wm/obmc refinement); rd_cost.c
+    766; enc_mode_config.c 1,130 (three sig_deriv dispatches); md_config_
+    process.c 492; md_rate_estimation.c 449.
+  A3 searched-ME / inter / GM - 2,003: mcomp subpel 571, av1me OBMC subpel
+    232, ME drivers 159 (perform_gm_detection, svt_aom_motion_estimation_b64),
+    global_me 351, GM correspondence 145, enc_inter_prediction RD/dispatcher
+    286, hbd warps/hash/blend 259.
+  A5 emission-driver / multi-frame / level - 1,637: write_modes_b subtree
+    1,397 (Tier-2 cluster; incl. encode_intra_luma_mode_nonkey_av1 11 needed
+    by a4b, av1_code_tx_size 30, code_tx_size 29, write_inter_segment_id 34),
+    CDF reset counters 108, level derivation 132.
+  A7 669 unported bodies = all wall/config-dead; A12 algorithm surface
+    complete (gap 199 = headers/non-body). Corrections to the campaign
+    record: (a) P3's "l16_rdo library already ported" holds only for
+    rate/emission/config - the full-RD search loop, pc_tree/partition and
+    tx/CFL/uv searches are NOT in src (grep-verified absent), so P3 budgets
+    8,595 nb; (b) A4 W25 "~7,600 walled + 254 portable" is ~1,800 low
+    (omits RE1 update_stats 208 + update_part_stats 51 + md_process
+    ctor/dctor 554); measured 9,371 unported bodies (8,595 + 776); (c) A3
+    stale park prose: init_xd 74, mi-map quartet 118, init_wm_samples 23,
+    warped_motion_parameters 47 landed in W24 (4b8fb65, cbf5112, 9233410,
+    187c4ee); only the mi-map pair update_mi_map_enc_dec/update_mi_map 75
+    remains; (d) A12P charge 575/612 vs adjudicated 549 (26-63 unresolved);
+    (e) A5 Tier-2 cluster is 1,397 nb, not ~450; the rest is needed by
+    P4/P5. Estimate caveats: unported-body lists bounded (+/- few nb); four
+    legacy bases (A3 355, A4 863, A5 4,653, A7 574) lacked ledgers (A5/A7
+    reset now); one global header convention still open.

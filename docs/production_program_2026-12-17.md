@@ -28,18 +28,54 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
   CUDA context adoption, validation, perf) starts only after production
   readiness. FFmpeg is the priority after that gate, not a substitute for it.
 
-## 2. Truthful baseline at program start (measured 2026-12-17, HEAD b702e2e)
+## 2. Truthful baseline at program start (measured 2026-12-17; coverage after pass-4 reset)
 
 | Measure | Value | Meaning |
 |---|---|---|
-| Reference-line coverage | 75.4% = 112,913 / 149,812 (pre-ruler 71.6%) | wall-inclusive reference-line coverage at the ratified wall ceiling; NOT a completion measure |
-| WIRED SHARE | 44.9% (50,735 / 112,913) | covered lines in areas wired into the emission |
+| Reference-line coverage | 74.4% = 111,418 / 149,812 (pre-ruler 70.6%) | wall-inclusive reference-line coverage; NOT a completion measure (pass-4 A5/A7 reset; was 75.4%) |
+| WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
-| Gap classification | 36,899 uncovered: 18,658 (50.6%) itemized wall/park story; 18,241 (49.4%) asserted not itemized | see `docs/coverage_rebaseline_2026-12-17.md` |
-| ctest | 20/20 passed, 399.2 s | target #20 = l19_encoder |
-| GATE | 885,347 B, 427 lines, diff 0 | `tools/golden_gen/expected_primitives.txt` |
+| Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
+| ctest | 20/20 passed, 386.81 s | target #20 = l19_encoder; measured at fb556f1 |
+| GATE | 886,881 B, 430 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +1,534 B / +3 lines from M1-a4a |
 | Decoder conformance | 9 `.obu` keyframe fixtures, content-1:1 | 5 grayscale geometries + 4 color 4:2:0, all q100, single frame, one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
+
+### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
+
+`docs/gap_itemization_2026-12-17.md` itemized the formerly "asserted" 18,241
+uncovered lines, refined by the pass-4 A5/A7 reset
+(`docs/coverage_reset2_2026-12-17.md`): **14,399 are identified unported
+surface** (2,164 non-portable wall + **12,235 portable, parity-required**; the
+campaign had booked most of the 12,235 as "named parks"), 5,337 are
+header/non-body accounting residual, and 18,658 are other itemized wall/park
+story. The 12,235 portable gap is the real remaining port work:
+
+1. **A4 full-RD decision / RDO / pc_tree - 8,595 nb.** product_coding_loop.c
+   4,736 (tx_type_search, perform_dct_dct_tx, tx-partitioning, CFL, uv-mode
+   search, pc_tree/partition 534, md_encode_block); mode_decision.c 1,022
+   (product_full_mode_decision, intra_bc_search, single_motion_search,
+   inter_intra_search, wm/obmc refinement); rd_cost.c 766; enc_mode_config.c
+   1,130 (the three sig_deriv dispatches); md_config_process.c 492;
+   md_rate_estimation.c 449 (update_stats/update_part_stats etc.).
+   **Correction to the P3 assumption:** "the l16_rdo library is already
+   ported" holds only for the rate tables / emission / config side - the
+   full-RD search loop, pc_tree and tx/CFL searches are NOT in src (all
+   grep-verified absent). P3 must budget the 8,595 nb, not just wiring.
+2. **A3 searched-ME / inter / GM - 2,003 nb.** mcomp subpel 571, av1me OBMC
+   subpel 232, ME drivers 159, global_me drivers 351, GM correspondence 145,
+   enc_inter_prediction RD/dispatcher 286, hbd warps/hash/blend 259. P2 needs
+   these directly; none is in src.
+3. **A5 emission-driver / multi-frame / level - 1,637 nb.** the write_modes_b
+   subtree 1,397 (block emission driver, token-chain drivers,
+   ec_update_neighbors, restoration/CDEF symbols, vartx/selected-tx-size,
+   intrabc DV, delta-q index, non-key luma mode; incl. av1_code_tx_size 30,
+   code_tx_size 29, write_inter_segment_id 34, encode_intra_luma_mode_nonkey_av1
+   11), CDF reset counters 108, level derivation 132. Needed by a4b (non-key intra blocks),
+   P4 (multi-frame, intrabc, palette, multi-tile) and P5 (filter symbols);
+   currently name-parked.
+4. A7 (669 nb unported bodies, all wall/config-dead) and A12 (complete algorithm surface) have no
+   in-area portable gap.
 
 What is actually built: the algorithm library (11 layers, ~144k production
 lines) with per-layer tests and goldens; a single-frame intra keyframe
@@ -65,6 +101,11 @@ TU assembly from phase 4. FFmpeg is phase 7.
 
 - A2 pass-3 reset: A2 0.9195 -> 0.80017 (2,783/3,478); TOTAL 113,328 ->
   112,913 = 75.4%; WIRED 44.9%; areas file 97,849 B sha 44E1E5CD9010CCD9.
+- Pass-4 A5/A7 reset (same day, after the gap itemization): A5 0.9239 ->
+  0.77411 (7,816 -> 6,549), A7 0.6929 -> 0.53412 (995 -> 767); TOTAL
+  111,418 = 74.4%; WIRED 44.2%; gap 38,394; areas file 102,553 B sha
+  1AAE9CAFC551A5C9. `docs/gap_itemization_2026-12-17.md` (14,399 identified
+  unported: 2,164 wall + 12,235 portable) and `docs/coverage_reset2_2026-12-17.md`.
 - `docs/coverage_rebaseline_2026-12-17.md`: span arithmetic, rulings, gap
   classification, stale-prose list.
 - `docs/todo.md` USER DIRECTION (2026-12-17) entry + top banner + A0 updates;
@@ -100,7 +141,12 @@ Turn the forced decision into a searched one over the reference's inter tool
 surface: full-pel and subpel ME, reference selection, inter modes
 (NEARESTMV/NEARMV/ZEROMV/NEWMV/GLOBALMV and the rest as settings require),
 OBMC, warped motion, compound and masked prediction, the matching inter
-symbol surface and contexts, and reference frame selection.
+symbol surface and contexts, and reference frame selection. This includes
+porting the 2,003 nb of A3 searched-ME/inter/GM surface that is not in src
+(gap itemization 2026-12-17): mcomp subpel tree + pruned + check_better, av1me
+OBMC subpel, the ME drivers (perform_gm_detection, svt_aom_motion_estimation_b64),
+global_me, GM correspondence, the enc_inter_prediction RD/dispatcher and the
+hbd warps/hash/blend.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -108,10 +154,15 @@ primitives.
 ### P3 - M3: RD decision parity (the product re-scope, delegated 2026-12-17)
 
 Replace the project's RD-lite/SAD decision policy with SVT's full-RD decision
-loop (the l16_rdo library, already ported) and integrate rate control
-(l15_rc: lambda, qindex/rate targeting, pass structure) into the decisions;
-land the search surfaces the reference uses (partition search, angle-delta,
-tx-type, adaptive scan, CFL, palette/screen-content as settings require).
+loop and integrate rate control (l15_rc: lambda, qindex/rate targeting, pass
+structure) into the decisions; land the search surfaces the reference uses
+(partition search, angle-delta, tx-type, TX search/tx-tree, adaptive scan, CFL,
+palette/screen-content as settings require). The rate tables/emission/config
+side of l16_rdo is ported; **the full-RD search loop is not** - the gap
+itemization measured 8,595 nb of unported A4 portable code (product_coding_loop
+4,736, mode_decision 1,022, rd_cost 766, enc_mode_config 1,130,
+md_config_process 492, md_rate_estimation 449). P3 therefore budgets the port
+plus the wiring, not wiring alone.
 This changes emission behavior and re-baselines the goldens and the nine
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
@@ -126,6 +177,10 @@ superres, film grain, 10/12-bit), multi-SB/rectangular/NSQ walks, reference
 frame management and refresh flags, multi-frame all-intra then GOP structure
 (GF/ARF/BWD/overlay), IVF/OBU stream, CLI y4m -> .obu/.ivf, C ABI
 (`av1_gpu_enc_create/send_frame/receive_packet/destroy`), settings matrix.
+The A5 emission-driver gap (1,544 nb: write_modes_b subtree, CDF reset
+counters, level derivation) is ported here where it is not already needed by
+a4b/a4c (non-key intra mode, intrabc, palette, restoration/CDEF symbols,
+vartx, delta-q).
 Exit: settings-matrix encode/decode verification in ffmpeg/libdav1d/aomdec
 with per-plane content comparison; multi-frame streams; CLI works.
 
@@ -133,8 +188,10 @@ with per-plane content comparison; multi-frame streams; CLI works.
 
 Deblocking, CDEF, loop restoration and film grain applied in the encode loop
 with filter search and header enable bits (currently syntax is written as
-zeros, enable bits off, filters not applied). Every filter surface gets a
-real-decoder content gate (header + pixels).
+zeros, enable bits off, filters not applied). This uses the A5 filter-symbol
+drivers (restoration writers 133, write_cdef 27) and the A4 cd_filters /
+mode-config search surfaces. Every filter surface gets a real-decoder content
+gate (header + pixels).
 Exit: decoder-verified filtered recon for each filter cell.
 
 ### P6 - Production readiness (the six-checkpoint DoD)
@@ -172,7 +229,13 @@ build integration, pixel formats, validation harness, perf.
    luma 16x16 at (16,16), MV=0, zero residual; RED 1019 assertions; GREEN =
    offset the adapter dst; a1 test updated to the frame-base contract; l19
    5/5 / 8901 assertions; ctest 20/20 @ 380.36 s; GATE diff 0).
-2. M1-a3c (next): fractional-MV non-identity prediction through the driver against
+2. M1-a3c (IN FLIGHT at this entry, per docs/m1_a3c_design_2026-12-17.md):
+   a3c2 (TX_8X8+TX_4X4 quantize dispatch), a3c3 (cul_level DC-sign fix; the
+   a2b inline cul omitted the DC-sign bits: 131 vs 3 for TX_16X16
+   coeff[0]=3,[1]=-6), a3c1 (geometry contract + fractional-MV luma anchor
+   mv (163,0); the interior fractional cases already pass at HEAD), a3c4
+   (4:2:0 chroma U/V refs + ROUND_UV), a3c5 (TX_32X32). a3c6 TX_64X64 and
+   a3c7 residual-MV are named later. Fractional-MV non-identity prediction through the driver against
    an independent eight-tap transcription; chroma ref U/V planes + ROUND_UV
    origin + subsampling in `InterPredictionArgs`/carrier; TX_8X8 (+ needed
    sizes) in the quantize adapter; mb-edge/frame-dim/superblock geometry.
@@ -188,16 +251,23 @@ build integration, pixel formats, validation harness, perf.
 
 ## 6. Risks and open items
 
-- The 18,241-line asserted gap (A3/A4/A5/A7/A12) is not itemized; a wall-excluded
-  parity number cannot be claimed until it is. This is bookkeeping, not a
-  blocker for P1-P3, but it must be closed before any "parity achieved" claim.
+- The gap is now itemized (`docs/gap_itemization_2026-12-17.md`, pass-4
+  reset `docs/coverage_reset2_2026-12-17.md`): 14,399 identified unported
+  (2,164 wall + 12,235 portable parity-required), 5,337 accounting residual,
+  18,658 other itemized. A wall-excluded parity number still needs a walls
+  ledger and one global header convention; "parity achieved" cannot be
+  claimed before that and before the 12,235 portable gap closes. The 8,595
+  A4 full-RD search loop and 2,003 A3 searched-ME surface are the P2/P3
+  budgets that the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
   and nine artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build
   on a2b's TX_16X16-only or the a3 chroma origin as if final.
-- The coverage tool has no wall-excluded denominator; add a walls ledger and a
-  second metric line when the 18,241 gap is itemized.
+- The coverage tool has no wall-excluded denominator; add a walls ledger
+  (seeded from the 2,164 measured wall nb) and a second metric line; re-audit
+  the A3 355 / A4 863 legacy bases; one global header convention is open
+  (header=0 would move the headline to 73.4%).
 - Historical session-only decisions: the M1 plan and the RD decision are now
   recorded here and in `docs/todo.md`; future gates must land in the repo first.

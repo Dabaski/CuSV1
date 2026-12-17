@@ -1,5 +1,14 @@
 # Coverage rebaseline: A2 pass-3 reset and gap classification (2026-12-17)
 
+> **SUPERSEDED HEADLINE (same day, pass-4 reset):** the A5/A7 over-credit
+> correction in `docs/coverage_reset2_2026-12-17.md` (A5 0.9239 -> 0.77411,
+> covered 7,816 -> 6,549; A7 0.6929 -> 0.53412, covered 995 -> 767) moved the
+> TOTAL from 112,913/149,812 = 75.4% to **111,418/149,812 = 74.4%**
+> (pre-ruler 70.6%), WIRED 44.2% (49,240/111,418), gap 36,899 -> 38,394.
+> This document's A2 span arithmetic and its 75.4% snapshot remain the
+> pass-3 record; use the reset2 doc for the current headline. The gap
+> itemization is in `docs/gap_itemization_2026-12-17.md`.
+
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned writes: `tools/coverage_areas.txt` (A2 row only, line 41) and this report.
 Not touched: `docs/todo.md`, `docs/project_status.md`, `README.md`, `src/` (another

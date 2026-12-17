@@ -348,16 +348,20 @@ The 2026-12-10 "goal ACHIEVED under interpretation (a)" is withdrawn as a
 completion claim: it described the coverage campaign at its ratified wall
 ceiling, not a working encoder.
 
-- **Reference-line coverage: 75.4% = 112,913 / 149,812** (pre-ruler
-  112,913 / 157,718 = 71.6%), re-measured 2026-12-17 after the A2 pass-3
-  reset (A2 0.9195 -> 0.80017; covered 3,198 -> 2,783; total -415; areas
-  file 97,849 B sha256:44E1E5CD9010CCD9). **WALL-INCLUSIVE reference-line
-  coverage at the ratified non-portable-wall ceiling; NOT a completion
-  measure.** Gap 36,899: 18,658 (50.6%) itemized wall/park story, 18,241
-  (49.4%) asserted not itemized; no wall-excluded denominator exists in
-  coverage.ps1, so "all portable C ported 1:1" is not independently
-  reproducible. See docs/coverage_rebaseline_2026-12-17.md.
-- **WIRED SHARE 44.9%** (50,735 / 112,913); **INDEPENDENCE 19 of 114** test
+- **Reference-line coverage: 74.4% = 111,418 / 149,812** (pre-ruler
+  111,418 / 157,718 = 70.6%), re-measured 2026-12-17 after the A2 pass-3
+  reset (A2 0.9195 -> 0.80017; total -415) and the A5/A7 pass-4 reset
+  (A5 0.9239 -> 0.77411, 7,816 -> 6,549; A7 0.6929 -> 0.53412, 995 -> 767;
+  total -1,495; areas file 102,553 B sha256:1AAE9CAFC551A5C9). **WALL-INCLUSIVE
+  reference-line coverage; NOT a completion measure.** Gap 38,394 = 14,399
+  identified unported (2,164 wall + **12,235 portable, parity-required**:
+  A4 full-RD 8,595, A3 searched-ME 2,003, A5 emission drivers 1,637) + 5,337
+  header/non-body residual + 18,658 other itemized wall/park story; no
+  wall-excluded denominator exists in coverage.ps1, so "all portable C ported
+  1:1" is not independently reproducible. See
+  docs/coverage_rebaseline_2026-12-17.md, docs/coverage_reset2_2026-12-17.md,
+  docs/gap_itemization_2026-12-17.md.
+- **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
 - **ctest: 20/20 passed, 0 failed, 386.81 s** (measured 2026-12-17 at fb556f1;
@@ -1327,23 +1331,28 @@ portable-C reference-line coverage metric.
 
 **With the 2026-12-17 direction this is NOT the encoder progress bar.** It
 measures ported reference lines, not working functionality: the port is at
-75.4% reference-line coverage and still has no end-to-end encode path. Do not
+74.4% reference-line coverage and still has no end-to-end encode path. Do not
 quote it as completion. The program progress bar is the phase/slice gates in
 `docs/production_program_2026-12-17.md` plus the decoder-verified conformance
 matrix.
 
-**THE NUMBER, as measured 2026-12-17 (after the A2 pass-3 reset): 75.4% =
-112,913 / 149,812** non-blank reference lines (pre-ruler equivalent
-112,913 / 157,718 = 71.6%). WIRED SHARE 44.9% (50,735 / 112,913);
-INDEPENDENCE 19 of 114. The A2 reset changed A2 0.9195 -> 0.80017 (3,198 ->
-2,783 covered) and the TOTAL 113,328 -> 112,913 (-415, A2 only); see
-`docs/coverage_rebaseline_2026-12-17.md`. **This is WALL-INCLUSIVE
-reference-line coverage at the ratified non-portable-wall ceiling, NOT a
-completion measure.** The gap is 36,899 uncovered lines: 18,658 (50.6%) have
-an itemized wall/park story and 18,241 (49.4%) are asserted but not itemized
-(A3 5,515; A4 11,442; A5 644; A7 441; A12 199). `coverage.ps1` has no
-wall-excluded denominator or walls field, so "all portable C ported 1:1 /
-parity achieved" is not independently reproducible. Do not report the
+**THE NUMBER, as measured 2026-12-17 (after the A2 pass-3 reset AND the
+A5/A7 pass-4 reset): 74.4% = 111,418 / 149,812** non-blank reference lines
+(pre-ruler equivalent 111,418 / 157,718 = 70.6%). WIRED SHARE 44.2%
+(49,240 / 111,418); INDEPENDENCE 19 of 114. The A2 pass-3 reset changed A2
+0.9195 -> 0.80017 (3,198 -> 2,783 covered; TOTAL 113,328 -> 112,913, -415);
+the pass-4 reset removed A5/A7 over-credit the live tree does not support
+(A5 0.9239 -> 0.77411, 7,816 -> 6,549; A7 0.6929 -> 0.53412, 995 -> 767;
+TOTAL 112,913 -> 111,418, -1,495); see `docs/coverage_rebaseline_2026-12-17.md`
+and `docs/coverage_reset2_2026-12-17.md`. **This is WALL-INCLUSIVE
+reference-line coverage, NOT a completion measure.** The gap is 38,394
+uncovered lines = 14,399 identified unported (2,164 non-portable wall +
+**12,235 portable, parity-required**: A4 full-RD 8,595, A3 searched-ME/inter/GM
+2,003, A5 emission drivers/multi-frame/level 1,637) + 5,337 header/non-body
+accounting residual + 18,658 other itemized wall/park story (A1, A2, A6, A8,
+A9, A10, A11, A13); see `docs/gap_itemization_2026-12-17.md`. `coverage.ps1`
+has no wall-excluded denominator or walls field, so "all portable C ported
+1:1 / parity achieved" is not independently reproducible. Do not report the
 percentage without WIRED SHARE, INDEPENDENCE, and this caveat.
 
 **History: the 2026-11-14 campaign close measured 60.1%**
@@ -1509,7 +1518,7 @@ denominator at 0 covered points (the 60.1% era). The Phase-2 ruler
 (`9127cbf`, 2026-12-09) changed the tool's denominator to 149,812 by
 excluding the four rtcd files (7,906 nb); the printed percentage is
 covered/149,812 and the pre-ruler equivalent is covered/157,718. ALWAYS
-report both: 75.4% post-ruler and 71.6% pre-ruler at this entry. +1.0 point
+  report both: 74.4% post-ruler and 70.6% pre-ruler at this entry. +1.0 point
 = 1,498 post-ruler reference lines (1,577 pre-ruler).
 
 **Metric: NON-BLANK lines.** `Measure-Object -Line` and
@@ -1529,8 +1538,9 @@ claimed by two areas is reported as a classification bug and a reference file
 claimed by none is reported as UNASSIGNED - counted in the denominator, so a
 newly added reference file lowers the percentage loudly rather than silently.
 
-Measured 2026-12-17 (post-A2 pass-3 reset; areas file 97,849 B sha256
-44E1E5CD9010CCD9; copy from coverage.ps1 stdout, never hand-sum):
+Measured 2026-12-17 (post-A2 pass-3 reset AND post-A5/A7 pass-4 reset; areas
+file 102,553 B sha256 1AAE9CAFC551A5C9; copy from coverage.ps1 stdout, never
+hand-sum):
 
 | id | area | files | non-blank | cov% | covered | gap |
 |---|---|---|---|---|---|---|
@@ -1538,9 +1548,9 @@ Measured 2026-12-17 (post-A2 pass-3 reset; areas file 97,849 B sha256
 | A2 | Intra prediction | 4 | 3,478 | 80% | 2,783 | 695 |
 | A3 | Inter prediction + motion estimation | 44 | 17,738 | 69% | 12,223 | 5,515 |
 | A4 | Mode decision + RDO + pc_tree | 18 | 31,088 | 63% | 19,646 | 11,442 |
-| A5 | Entropy coding (CABAC/OD) | 11 | 8,460 | 92% | 7,816 | 644 |
+| A5 | Entropy coding (CABAC/OD) | 11 | 8,460 | 77% | 6,549 | 1,911 |
 | A6 | Coding loop + PCS + block structures | 22 | 13,928 | 54% | 7,466 | 6,462 |
-| A7 | Bitstream + OBU + headers | 5 | 1,436 | 69% | 995 | 441 |
+| A7 | Bitstream + OBU + headers | 5 | 1,436 | 53% | 767 | 669 |
 | A8 | Post-filters (deblock/CDEF/restoration/grain) | 27 | 10,600 | 89% | 9,385 | 1,215 |
 | A9 | Rate control | 17 | 5,951 | 100% | 5,942 | 9 |
 | A10 | Picture management + threading | 30 | 9,662 | 42% | 4,065 | 5,597 |
@@ -1549,14 +1559,17 @@ Measured 2026-12-17 (post-A2 pass-3 reset; areas file 97,849 B sha256
 | A13 | Utility + platform + core headers | 24 | 5,357 | 82% | 4,386 | 971 |
 | A14 | C_DEFAULT portable reference kernels | 15 | 1,466 | 100% | 1,466 | 0 |
 | - | excluded: `*_rtcd.*` dispatch | 4 | 7,906 | - | 0 | - |
-| | **TOTAL** | **254** | **149,812** | | **112,913** | **36,899** |
+| | **TOTAL** | **254** | **149,812** | | **111,418** | **38,394** |
 
 Notes on the printed rows: A9 prints 100% at 5,942/5,951 (99.849%, gap 9);
 A14 is genuinely 1,466/1,466; the other cov% values are the tool's printed
 rounding. The gap column is measured (lines - round(lines*fraction)); it is
-shown so the wall-inclusive ceiling is legible. Gap classification (2026-12-17):
-itemized 18,658 (A1, A2, A6, A8, A9, A10, A11, A13); asserted not itemized
-18,241 (A3, A4, A5, A7, A12). See `docs/coverage_rebaseline_2026-12-17.md`.
+shown so the wall-inclusive ceiling is legible. Gap classification
+(2026-12-17, after the gap itemization + pass-4 reset): 14,399 identified
+unported (2,164 wall + 12,235 portable parity-required: A3 2,003, A4 8,595,
+A5 1,637) + 5,337 header/non-body residual (A3 3,067, A4 2,071, A12 199) +
+18,658 other itemized wall/park (A1, A2, A6, A8, A9, A10, A11, A13) = 38,394.
+See `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md`.
 
 **+1.0 point = 1,498 non-blank reference lines** (post-ruler; 1,577
 pre-ruler). So coverage movement is legible arithmetically - but it is not

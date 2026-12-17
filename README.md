@@ -7,15 +7,18 @@ encoder building blocks to CUDA 12.2, targeting NVIDIA Pascal (`sm_61`). Host
 reference code follows the project's pinned SVT-AV1 snapshot, and CUDA kernels
 are compiled at runtime with NVRTC.
 
-> **Reference-line coverage: 75.4%** (112,913 of 149,812 non-blank reference
-> lines; 71.6% of the original 157,718-line surface - the two denominators
+> **Reference-line coverage: 74.4%** (111,418 of 149,812 non-blank reference
+> lines; 70.6% of the original 157,718-line surface - the two denominators
 > differ by the four generated `*_rtcd.*` dispatch files the Phase-2 ruler
 > excludes per the tool's standing declaration), measured 2026-12-17 after
-> the A2 pass-3 reset. This is wall-inclusive line coverage at the ratified
-> non-portable-wall ceiling and is **not** a completion measure: the encoder
-> has no end-to-end encode path yet and is not production-ready. See
+> the A2 pass-3 and A5/A7 pass-4 resets. This is wall-inclusive line coverage
+> and is **not** a completion measure: 12,235 uncovered lines are portable
+> parity-required code still unported (A4 full-RD 8,595, A3 searched-ME 2,003,
+> A5 emission drivers 1,637), the encoder has no end-to-end encode path yet
+> and is not production-ready. See
 > [project status](docs/project_status.md) and the
-> [production program](docs/production_program_2026-12-17.md).
+> [production program](docs/production_program_2026-12-17.md); gap itemization
+> in [gap itemization](docs/gap_itemization_2026-12-17.md).
 
 ## Current state
 
@@ -30,9 +33,11 @@ filtering and utility modules. Nine committed grayscale and 4:2:0 color
 keyframe artifacts have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 
-There is **no end-to-end encoder path yet**: the 2026-12-10..14 "M1" work
-stood up an encoder seam (`src/l19_encoder`) with three wall-backend adapters
-and unit tests, not yet wired through the coding-loop driver or emission. The
+There is **no end-to-end encoder path yet**: the "M1" work stood up an encoder
+seam (`src/l19_encoder`) with three wall-backend adapters, a driver
+integration slice (a3b) and the inter frame header + 2-frame TU assembly
+(a4a, l8), but no inter tile has been emitted through it and there is no
+CLI/ABI/stream output. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,
 production-ready encoder, with FFmpeg integration after production readiness;
 the phase plan and truthful baseline are in the

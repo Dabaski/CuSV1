@@ -1,0 +1,399 @@
+# Gap itemization: the 18,241 asserted uncovered lines (2026-12-17)
+
+> **ERRATA / superseded arithmetic (same day, pass-4 reset):** this audit's
+> A5 and A7 counts were refined by the A5/A7 coverage reset
+> (`docs/coverage_reset2_2026-12-17.md`, adopted): A5 unported = **1,911**
+> (wall 274 + genuine 1,637; three further unported emitters av1_code_tx_size
+> 30, code_tx_size 29, write_inter_segment_id 34; plus rest_context_dctor 5
+> and three EB_* shell bodies 13), covered 6,549, gap 1,911; A7 unported =
+> **669** (kernel body 13 + reorder-queue 11 added), covered 767, gap 669.
+> The whole-gap breakdown after the reset is: 14,399 identified unported
+> (2,164 wall + 12,235 portable: A3 2,003 + A4 8,595 + A5 1,637) + 5,337
+> header/non-body residual + 18,658 other itemized wall/park = **38,394**
+> (TOTAL 111,418/149,812 = 74.4%). This document's A5/A7 sections and totals
+> table retain the pre-reset numbers (1,800/655, 18,241, 3,967) as the audit
+> trail; use the reset doc and the errata numbers for the final ledger.
+
+Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
+Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
+every other doc, `src/`, `tools/golden_gen`; no commit; no build/ctest/GATE run.
+Sources: pinned reference `third_party/SVT-AV1` (post-4.2.0 snapshot), the five
+`tools/coverage_areas.txt` rows, `docs/coverage_rebaseline_2026-12-17.md`,
+`docs/todo.md` register + A0 entries, `docs/campaign_handoff_2026-12-09.md`,
+git commit messages for the charge ledgers, and live `src/` greps read on
+2026-12-17 (another agent was editing `src/l7_entropy`, `src/l8_bitstream`,
+`tools/golden_gen` for M1-a4 during this pass; nothing here depends on their
+new lines).
+
+## 1. Method, and the one structural fact a reader must hold
+
+`tools/coverage.ps1` computes per-area `covered = round(lines * fraction)`.
+The fraction is a one-number judgement in `coverage_areas.txt`; the tool never
+counts covered per file or per function. The "gap" of an area is therefore
+**arithmetic** (`lines - round(lines*fraction)`), not a measured uncovered set.
+Itemizing it means: enumerate the reference functions/spans the port does NOT
+have (verified against live `src/`), sum their non-blank lines, and reconcile
+that sum to the arithmetic gap. Where a sum cannot be forced to fit, it is
+reported as an explicit residual and NOT assigned to a class to make it close.
+
+All counts are non-blank lines (`Trim().Length -gt 0`), inclusive spans, same
+rule as `coverage.ps1`. Function spans were found by a line-based scanner
+(top-level signature through the closing `}` in column 0), cross-checked
+against the reference; `nb` in every table is a measured span count. Body vs
+non-body vs header budgets per area were measured from the same files.
+
+Classes used:
+- (a) WALL / carrier-shell: forbidden carrier (pcs/scs/EbPtr/EbPictureBufferDesc/
+  thread/rtcd) or config-dead code (`DETAILED_FRAME_OUTPUT=0`,
+  `LAD_MG_PRINT=0`).
+- (b) NAMED PARK / policy-excluded: parked by a recorded ruling.
+- (c) GENUINE PORTABLE GAP: unported portable algorithm the port still needs for
+  full parity (docs/production_program_2026-12-17.md: every mode/tool/setting;
+  phases P2-P5).
+- residual: header/declaration lines and uncredited non-body lines; not a wall
+  claim and not a park claim.
+
+**Policy vs portability, stated once.** The W24/W25 closes recorded A3 and A4's
+unported algorithms as "carrier-walled under the struct-free ruling". That is a
+campaign scope/policy ruling, not evidence that the reference C is
+non-portable: every function listed in section 4 is ordinary C arithmetic over
+arrays/fields (the port already broke identical carriers for AMVP1, MD1, EMC1,
+A3G and others). Under the task's full-parity definition those functions are
+(c), not (a). We therefore label them (c) and note in each area that the
+campaign booked them as (b).
+
+### 1.1 How each `covered` number was built (the covered ledger, not the gap)
+
+| area | covered | legacy base (no span ledger) | measured charges restated in rows/commits |
+|---|---:|---|---|
+| A3 | 12,223 | 0.02 -> 355 at row creation (c4f95cb) | 11,865: CS1 74 + HM1 473; IP1 105 + AMVP1 1,523 + MC1 524; A3M 1,361 + A3W 1,019; A3E 1,380 + A6C realloc 470; A3G 2,790 + A4E/A4D/A10Q 126; A3F 1,425; W24 595. Sum 355+11,865 = 12,220 (3 nb rounding drift) |
+| A4 | 19,646 | 0.03 -> 933 at row creation; wave-13 close gives A4 2,419 after RE1-RE4 (485+33+576+462 = 1,556), so pre-RE1 base was 863 | restated 18,748 + RE2 A4 carry 33 = 18,781; 18,781 + 863 = 19,644 (2 nb band) |
+| A5 | 7,816 | 0.55 -> 4,653 at row creation (c4f95cb); never re-audited | 3,163 = SYM1 436 + wave-11 28 + wave-12 50 + A5E 818 + A5H 1,831; 4,653+3,163 = 7,816 exact |
+| A7 | 995 | 0.40 -> 574 at row creation (c4f95cb); no ledger | A7P 421, of which only 152 nb is in A7's own files; 269 nb is cross-charged (A5 234, definitions.h 18, Globals/metadata_handle 17) |
+| A12 | 1,413 | none | PAL1 389 + SEG1 116 + SYM1 45 + A12P 549 + A3G 314 = 1,413 exact (SYM1 45 is from entropy_coding.c, an A5 file; PAL1's 407 minus count_colors 18, charged to A11) |
+
+The four legacy bases (355 + 863 + 4,653 + 574 = 6,445 nb, 35% of the 18,241
+asserted gap's sibling covered 33,000+) were judgements at metric creation and
+are the main reason the asserted areas do not reconcile to live `src/`.
+
+## 2. Per-area itemization
+
+### 2.1 A3 - Inter prediction + motion estimation: gap 5,515
+
+Denominator 17,738 = 20 `.c` files 15,283 (function bodies 12,738, non-body
+2,545) + 24 `.h` files 2,455.
+
+(c) GENUINE PORTABLE GAP - 2,003 nb (parity-required per P2 searched ME/inter,
+P3 RD, P4 10/12-bit; all currently parked as "wall" by W24/Ruling 2-4):
+
+| reference function(s) | file:lines | nb | why parity still needs it |
+|---|---|---:|---|
+| `interpolation_filter_search`, `model_rd_for_sb`, `model_rd_for_sb_with_curvfit` | enc_inter_prediction.c:2064-2205, :1983-2045, :629-679 | 122+58+44 | P3 RD inter/interp-filter search cost; W24 out-of-partition 4 fns |
+| `svt_aom_inter_pu_prediction_av1` (dispatcher) | enc_inter_prediction.c:3816-3880 | 62 | production inter dispatcher; only pd0/light_pd1/obmc twins landed in l17 |
+| `perform_gm_detection`; `svt_aom_motion_estimation_b64` | motion_estimation.c:2636-2735; :2888-2963 | 92+67 | P2 ME driver entry + GM detection; W24/A3F named park |
+| `svt_av1_find_best_obmc_sub_pixel_tree_up`; `upsampled_obmc_pref_error`; `upsampled_setup_obmc_center_error`; `search_step_table` | av1me.c:878-1054, :811-848, :850-866; table | 164+35+17+16 | P2 subpel ME/OBMC; W24 named park |
+| mcomp subpel family: `second_level_check_fast` 130, `svt_av1_find_best_sub_pixel_tree` 79, `svt_av1_find_best_sub_pixel_tree_pruned` 78, `svt_second_level_check_v2` 58, `first_level_check_fast` 50, `svt_check_better_fast` 40, `two_level_checks_fast` 37, `svt_upsampled_pref_error` 37, `svt_check_better` 28, `svt_first_level_check` 25, `svt_upsampled_setup_center_error` 9 | mcomp.c:422-554, :683-770, :599-681, :289-348, :364-418, :176-215, :559-595, :112-152, :219-244, :256-284, :351-359 | 571 | P2 subpel search tree; the pruned variant is only a park comment in md_core.h and check_better only a park note in motion_search.h |
+| `svt_aom_gm_pre_processor`, `svt_aom_global_motion_estimation`, `compute_global_motion` | global_me.c:41-135, :137-303, :320-450 | 86+149+116 = 351 | P2/P3 global-motion estimation drivers; W24 out-of-partition "3 drivers parked" |
+| GM correspondence: `correspondence_from_corners` 22, `correspondence_from_mvs` 92, `gm_compute_correspondence` 21, `convert_model_to_params` 5, `determine_gm_params` 5 | global_motion.c:213-237, :239-337, :341-361, :63-67, :364-368 | 145 | P2 GM model from corners/MVs; HM1 parked :213-337 = 114, but :338-368 (26) was not in that park count |
+| `svt_av1_highbd_warp_affine_c` 100, `highbd_warp_plane` 37 + uncharged remainder 82 | warped_motion.c:719-827, :829-866 | 219 (137 measured + 82 bounded) | 10/12-bit warp (P4); W24 out-of-partition "highbd twin parked"; A3W charged 1,019 of warped+ransac 1,238 |
+| hash hbd picture path (`get_pixels_in_1d_short_array_by_block_2x2` and hbd walk arms) | hash_motion.c:45-54, :84-94 | 23 | P4 10-bit screen-content/intrabc hash; HM1's named park (the port carries `getXorHashValueHbd` but not the hbd plane walk) |
+| `svt_aom_highbd_blend_a64_hmask_16bit_c` | inter_prediction.c:2511-2531 | 17 | P4 10-bit inter-intra blend remainder |
+
+(a) WALL / carrier-shell - 445 nb (355 body nb + 90 non-body of the three
+whole-file driver spans below):
+- `me_process.c` 292 (fn bodies 228: `svt_aom_motion_estimation_kernel_iter` 199,
+  ctor 13, kernel 10, dctor 6; +64 non-body) - thread/fifo driver shell.
+- `me_context.c` 29 (`me_context_ctor` 11, dctor 4, 14 non-body);
+  `me_results.c` 24 (2 ctors 12, 12 non-body) - EbPtr/EbThreadContext shells.
+- `adaptive_mv_pred.c` `svt_aom_update_mi_map_enc_dec` 29 +
+  `svt_aom_update_mi_map` 46 = 75 - mi-grid mutation (MacroBlockD/pcs; the
+  262 nb AMVP1 park list splits into 187 landed in W24 S2-S4 (74+43+23+47)
+  plus this 75 nb pair; see section 6).
+- `inter_prediction.c` asm setters `svt_aom_asm_set_convolve_hbd_asm_table` 10 +
+  `..._asm_table` 15 = 25 - rtcd glue, not portable C.
+
+Residual - 3,067 nb: header/declaration lines and uncredited non-body lines.
+Budget: header 2,455 + non-body 2,545 = 5,000; the covered ledger credits about
+1,843 of those (e.g. A6C realloc 470 = neighbor_arrays.h/.c ~400 + mcomp.h 62 +
+mv.h 8; IP1 inter_prediction.h :80-145; AMVP1 adaptive_mv_pred.h), leaving
+3,067. This is NOT a wall or park claim.
+
+Reconciliation (bounded): 12,738 bodies = 10,380 credited as ported + 2,358
+identified unported bodies (2,003 (c) + 355 (a)); add the 90 non-body lines
+inside the three unported driver files -> 2,448 identified unported surface.
+12,223 covered - 10,380 = 1,843 non-body/header credit out of the 5,000
+header+non-body budget (2,455 headers + 2,545 non-body, of which 90 are already
+inside the 2,448). Gap 5,515 = 2,448 + 3,067 residual. Exact arithmetic closes
+under the stated assumptions; completeness of the unported-body list is the
+estimate (function-name match + direct greps + manual false-positive repair).
+
+### 2.2 A4 - Mode decision + RDO + pc_tree: gap 11,442
+
+Denominator 31,088 = 9 `.c` files 29,099 (function bodies 27,931, non-body
+1,168) + 9 `.h` files 1,989.
+
+Unported surface: 9,371 nb of function bodies. The register and W25 call these
+"carrier-walled"; under the parity definition they are (c). W25's own audit
+said "~95% structurally carrier-walled, truly portable core ~254 nb" and named
+~7,600 nb of parks; that estimate is too low by ~1,800 nb (it omits the RE1
+parks `update_stats` 208 + `update_part_stats` 51 = 259 and undercounts several
+files), and "the l16_rdo library, already ported" (production_program P3) is
+true only for the rate/emission/config side - the full-RD search loop is not
+ported.
+
+| file | unported bodies | composition (measured spans) |
+|---|---:|---|
+| product_coding_loop.c | 4,736 | TX search/tx-tree 2,062 (tx_type_search 476, perform_dct_dct_tx 308, ..._light_pd1 136, perform_tx_partitioning 133, perform_tx_pd0 182, non_normative_txs 113, init_tx_cand_bf 102, tx_reset/update/init neighbor arrays 85+30+21, lpd1_* 65+83+78+25, etc.); md_encode_block family 585 (md_encode_block 349, _light_pd1 138, _pd0 98); CFL 572 (av1_cost_calc_cfl 154, md_cfl_rd_pick_alpha 121, check_best_indepedant_cfl 105, cfl_prediction 157, compute_cfl_ac_components 35); uv-mode search 423 (search_best_mds3_uv_mode 177, search_best_independent_uv_mode 246); pc_tree/partition 534 (test_depth 128, pick_partition_lpd1 91, test_split_partition 79, test_split_partition_pd0 78, pick_partition_pd0 46, init_sb_data 44, pick_partition 42, ...); chroma complexity 289; other 271 (pad_hbd_pictures 67, av1_intra_luma_prediction 61, compute_lpd0_cost_* 112, estimate_ref_frames_num_bits 31) |
+| enc_mode_config.c | 1,130 | `svt_aom_sig_deriv_mode_decision_config_default` 538 (:8981-9557); `_rtc` 390 (:9578-9991); `_allintra` 202 (:9993-10230) - all three absent from src (the `_rtc` name appears only in a comment in mode_config.cpp) |
+| mode_decision.c | 1,022 | product_full_mode_decision 203, _light_pd1 109, intra_bc_search 132, single_motion_search 102, cand_bf ctor/dctor 41+20+8+5, inter_intra_search 160, wm_motion_refinement 129, obmc_motion_refinement 89 (both only struct fields in md_inject.h:160-163), pick_interintra_wedge 24 |
+| rd_cost.c | 766 | inter_fast_cost 184, inter_fast_cost_light 133, estimate_ref_frame_type_bits 124, svt_aom_full_cost 107, get_compound_mode_rate 57, cost_tx_size_vartx 47, get_tx_size_bits 31, get_tx_size_context 31, txb_estimate_coeff_bits_pd0 23, get_switchable_rate 17, full_cost_pd0 12 |
+| md_config_process.c | 714 | kernel_iter 193 + kernel 10 + ctx ctor/dctor 19 = 222 (a); cdef filters 137, motion-field 202 (setup_motion_field 67, set_global_motion_field 61, motion_field_projection 56, get_block_position 18), init_frame_rate_tables 33, generate_ibc_data 31, mdc_init_qp_update 11, qm_init 78 (W25 note says build_quantizer landed l3; qm_init itself is absent) |
+| md_rate_estimation.c | 449 | update_stats 208, update_part_stats 51, sum_intra_stats 63, update_mv_component_stats 33, av1_update_mv_stats 12, update_palette_cdf 24, update_inter_mode_stats 18, update_filter_type_cdf 10, get_me_qindex 25, get_y_mode_cdf 5 |
+| md_process.c | 554 | `svt_aom_mode_decision_context_ctor` 442 + `mode_decision_context_dctor` 112 - (a) struct/EBPtr shell |
+
+Class split: (a) 776 = md_process ctor/dctor 554 + md_config kernel/ctx 222.
+(c) 8,595 = 9,371 - 776. The campaign booked all 8,595 as (b) named-park under
+Ruling 2/4 / RD-lite; under the task definition they are (c).
+
+Residual - 2,071: headers 1,989 (9 `.h`, counted 0 covered) + uncredited
+non-body 82 (non-body 1,168 - 1,086 credited). Reconciliation: ported bodies
+= 27,931 - 9,371 = 18,560; covered 19,646 = 18,560 + 1,086 non-body/header
+credit; gap 11,442 = 9,371 unported bodies + 1,989 headers + 82 uncredited
+non-body. Closes.
+
+Parity gap list (ordered): (1) mode_decision decision loop, intra_bc, inter-intra,
+wm/obmc refinement, cand_bf; (2) product_coding_loop pc_tree/partition/depth
+tests, tx_type/tx-partition search and md_encode_block; (3) CFL cost/alpha and
+independent uv-mode search; (4) rd_cost inter/compound/full costs and tx-size
+contexts; (5) the three mode-config derivations; (6) RE1 stats updaters.
+
+### 2.3 A5 - Entropy coding: gap 644
+
+Denominator 8,460 = 5 `.c` files 7,524 (function bodies 5,347; non-body 2,177,
+of which cabac_context_model.c CDF/data tables ~1,782) + 6 `.h` files 936.
+Covered 7,816 = legacy 0.55 base 4,653 + charges 3,163 (section 1.1).
+
+Measured unported function bodies: **1,800 nb** (the stated gap is 644, 1,156
+less). The claimed 0.9239 cannot be reproduced: even crediting every header and
+every non-body line, the live budget after the unported bodies is
+3,547 ported bodies + 3,113 non-body+headers = 6,660 < 7,816. The overstatement
+is 1,138-1,156 nb unless the Tier-2 emission-driver cluster below is given an
+"equivalent composition" credit (the port's l6 FS/CS walks compose the intra
+keyframe surface that `write_modes_b` covers; that credit was never recorded and
+does not cover intrabc/palette/restoration/vartx/cdef/delta_q/non-key).
+
+(c) GENUINE PORTABLE GAP - 1,544 nb (parity-required: M1-a4b non-key modes,
+P4 multi-frame/intrabc/palette, P5 filters; booked by lead ruling d1981a3 as
+Tier-2 name-park):
+
+| reference function(s) | file:lines | nb |
+|---|---|---:|
+| `write_modes_b` | entropy_coding.c:4932-5418 | 449 |
+| `av1_encode_coeff_1d`; `av1_encode_tx_coef_y`; `av1_encode_tx_coef_uv` | :722-914; :546-609; :611-717 | 179+57+98 = 334 |
+| `svt_aom_write_modes_sb`; `set_mi_row_col`; `ec_update_neighbors` | :5423-5551; :4677-4721; :4156-4216 | 125+39+58 = 222 |
+| `loop_restoration_write_sb_coeffs`; `write_wiener_filter`; `write_sgrproj_filter`; `svt_av1_reset_loop_restoration` | :4097-4154; :4021-4062; :4064-4095; :4014-4019 | 55+42+30+6 = 133 |
+| `write_tx_size_vartx`; `get_tx_size_context`; `write_selected_tx_size` | :4509-4553; :4590-4624; :4626-4643 | 37+31+15 = 83 |
+| `write_cdef`; `av1_write_delta_q_index` | :3981-4012; :3962-3979 | 27+16 = 43 |
+| `svt_av1_encode_dv`; `write_intrabc_info`; `encode_intra_luma_mode_nonkey_av1` | :4377-4395; :4401-4412; :1046-1058 | 17+12+11 = 40 |
+| `set_bitstream_level_tier`; `does_level_match` (level derivation; parked by a comment in header_symbols.cpp) | :111-234; :101-109 | 123+9 = 132 |
+| `svt_av1_reset_cdf_symbol_counters`; `reset_nmv_counter`; `reset_cdf_symbol_counter` (multi-frame CDF reset; cabac_context_model.c) | :1970-2059; :1956-1968; :1940-1944 | 90+13+5 = 108 |
+
+Sum of table: 449+334+222+133+83+43+40+132+108 = 1,544. Excluded as replaced by
+the port's qindex buckets: `default_coef_probs` 18. Do not count
+`encode_intra_luma_mode_kf_av1`, `encode_partition_av1`, `write_cfl_alphas`,
+`encode_intra_chroma_mode_av1`: their symbols landed as `writeKfLumaMode`,
+`writePartition`, `writeUvMode`, `writeFilterIntra`, `writeSkip` in
+entropy.cpp (grep-verified).
+
+(a) WALL / shell - 256 nb: `ec_process.c` 5 functions 195 (`kernel_iter` 118,
+`reset_entropy_coding_picture` 42, context ctor 18, kernel 10, neighbor reset
+7) + 56 non-body; `ec_results.c` 12 (2 ctors) + 12; entropy_coding
+ctor/dctor/reset/slice-finish/tile-ctor 11+9+8+5+7 = 40; bitstream_unit dctor 4
++ `svt_od_ec_enc_clear` 5 = 9.
+
+Residual: headers 936 + non-body 2,177 (mostly CDF/data tables) - not
+individually classed; most are credited by the base.
+
+### 2.4 A7 - Bitstream + OBU + headers: gap 441
+
+Denominator 1,436 = 2 `.c` files 892 (bodies 807, non-body 85) + 3 `.h` files
+544 (packetization_process.h 28, packetization_reorder_queue.h 57,
+av1_structs.h 459). Covered 995 = legacy 0.40 base 574 + A7P 421 (only 152 nb
+of A7P is in A7 files).
+
+Ported bodies (exact): packetization_process.c 152 = S1 58
+(get_reorder_queue_pos 3, entry 4, pts_descend 7, push 10, pop 11, sort 6,
+release_frames 14 - whole-function spans incl. parked shells) + S4 94
+(count_frames_in_next_tu 23, copy_data_from_bitstream 12, encode_tu 45,
+encode_show_existing 8, clear/set_eos_flag 6).
+
+(a) WALL / config-dead - 655 unported bodies: `svt_aom_packetization_kernel_iter`
+450 (fifos/mutexes/wrapper lifetimes/EncodeContext), `svt_aom_packetization_context_ctor`
+17 + dctor 5, `release_references_eos` 42 (SCS refs), `collect_frames_info` 25
+(svt_av1_get_time + wrapper deref), `malloc_p_buffer` 4,
+`print_detailed_frame_info` 102 (config-dead: `DETAILED_FRAME_OUTPUT 0` at
+Source/API/EbDebugMacros.h:44; guards packetization_process.c:41/:158/:277/:866),
+packetization_reorder_queue.c dctor+ctor bodies 10 (EB_NEW/EB_DELETE).
+
+Reconciliation does NOT close: headers 544 + non-body 85 + unported bodies 655
+= 1,284; recorded covered 995 exceeds the maximum live credit (152 ported
+bodies + 544 headers + 85 non-body = 781) by 214. Gap 441 = 655 unported bodies
+- 214 over-credit. The 574 legacy base is unsupported by any span ledger. Under
+a strict header=0 convention A7's gap would be 1,212, not 441.
+
+(c): none in A7's five files. A7 owns no syntax writer; the row itself says the
+writer surface lives in entropy_coding.c (A5). See section 6 for the stale "Not
+covered" list.
+
+### 2.5 A12 - Palette + segmentation + misc: gap 199
+
+Denominator 1,612 = 1,484 in `.c`/`.inc`/template (function bodies 1,267,
+non-body 217) + 128 in 3 `.h` (segmentation.h 25, segmentation_params.h 65,
+compute_mean.h 38). Covered 1,413 = charges only (no legacy base).
+
+Every algorithm body is ported (grep-verified against src/l13_palette and
+src/l17_inter/blend.cpp, 2026-12-17):
+palette.c 675 (24 fns incl. search_palette_luma, cache_based_centroid_refinement,
+fast palette contexts, palette_rd_y, cost_and_tokenize, tokenize_color_map);
+k_means_template.h 77 (5 bodies x 2 dims); segmentation.c 230 (7 fns incl.
+roi_map, segmentation_params, qp derivation); blend_a64_mask.c 282 (6 kernels);
+segmentation_params.c tables 3 => 1,267.
+
+Classes: (a) 0, (b) 0, (c) 0. Gap 199 = headers 128 + uncredited non-body 71
+(non-body 217 - 146 credited). Cross-charge distortion: SYM1's 45 nb is charged
+from entropy_coding.c (A5 file), PAL1's 18 count_colors nb from
+pic_analysis_process.c (A11), and A12P's commit-summed spans measure 575 nb
+(in-file 521 + cross-file 54) against the adjudicated 549; so A12P's charge is
+not independently reconciled (26-63 nb band). Remaining A12 work for parity is
+wiring (segmentation_enabled / palette_size stay literal 0 in the emission),
+not missing algorithm: that is P4 work, not an unported span.
+
+## 3. Totals and reconciliation
+
+| area | measured gap | (a) wall surface | (c) genuine portable gap | unclassified residual | closes? |
+|---|---:|---:|---:|---:|---|
+| A3 | 5,515 | 445 | 2,003 | 3,067 | arithmetic closes: 2,448 + 3,067 (bounded) |
+| A4 | 11,442 | 776 | 8,595 | 2,071 | closes: 9,371 + 1,989 + 82 |
+| A5 | 644 | 256 | 1,544 | -1,156 over-credit; 3,113 hdr/non-body credited | NO: unported bodies 1,800 > gap 644 by 1,156 |
+| A7 | 441 | 655 | 0 | -214 over-credit; 629 hdr/non-body | NO: unported bodies 655 > gap 441 by 214 |
+| A12 | 199 | 0 | 0 | 199 | closes: 128 headers + 71 non-body |
+| **total** | **18,241** | **2,132** | **12,142** | **3,967** | 18,241 = 14,274 identified unported bodies + 3,967 residual |
+
+Notes: (1) (a)+(c) = 14,274 = 14,184 measured unported function bodies across
+the five areas + the 90 non-body lines of the three A3 driver files; 3,967
+residual = A3 3,067 + A4 2,071 + A12 199 - A5 1,156 - A7 214.
+(2) (b) is 0 under the parity definition. The campaign booked the 12,142 (c)
+items as (b) named-parks/policy (A4 8,595, A3 2,003, A5 1,544); both readings
+are true and the doc reports (c) so no portable algorithm is called a wall.
+(3) The largest single distortion is A5: its 4,653 legacy base was never
+re-audited and the 0.9239 fraction credits ~1,138-1,156 nb that the live tree
+does not contain; A7's 574 base is likewise unsupported (214 over-credit).
+
+## 4. Genuine portable gaps still open, ordered by importance for parity
+
+1. **A4 full-RD decision/RDO/pc_tree surface - 8,595 nb.** Unported portable C
+   needed by production phase P3: product_coding_loop.c 4,736 (tx_type_search
+   476, perform_dct_dct_tx 308, pc_tree/partition 534, CFL 572, uv-mode search
+   423, md_encode_block 585, ...); mode_decision.c 1,022; rd_cost.c 766;
+   enc_mode_config.c 1,130; md_config_process.c 492; md_rate_estimation.c 449.
+   The production program's "the l16_rdo library, already ported" holds for the
+   rate tables/emission/config slices only; the search loop, pc_tree and tx/CFL
+   searches are absent (grep: tx_type_search, md_encode_block,
+   svt_aom_product_full_mode_decision, inter_intra_search,
+   sig_deriv_mode_decision_config_default/_rtc/_allintra, svt_aom_inter_fast_cost,
+   search_best_independent_uv_mode all NO MATCH in src/).
+2. **A3 searched-ME / inter / GM surface - 2,003 nb.** mcomp subpel 571, av1me
+   OBMC subpel 232, ME drivers 159 (perform_gm_detection,
+   svt_aom_motion_estimation_b64), global_me 3 drivers 351, GM correspondence
+   145, enc_inter_prediction RD/dispatcher 286, hbd warps/hash/blend 259. P2
+   needs these directly; none is in src (all greps NO MATCH; see 2.1).
+3. **A5 emission-driver / multi-frame / level surfaces - 1,544 nb.** The
+   write_modes_b subtree (1,304 nb: block emission driver, token-chain drivers,
+   ec_update_neighbors, restoration/CDEF symbols, vartx/selected-tx-size,
+   intrabc DV, delta-q index, non-key luma mode), CDF reset counters 108, level
+   derivation 132. Needed by M1-a4b (non-key intra blocks), P4 (multi-frame,
+   intrabc, palette, multi-tile) and P5 (filter symbols). Currently name-parked
+   by ruling d1981a3; write_intrabc_info / encode_dv / non-key luma mode are
+   cleanly portable and small.
+4. **A7 and A12: none in-area.** A7's residual files are thread/queue drivers
+   and declarations; A12's algorithm surface is complete.
+
+## 5. Not independently verifiable / estimate list
+
+- Every "gap" in this doc is arithmetic from a scalar area fraction; no tool has
+  ever measured covered per line. Covered ledgers are charge sums, most
+  span-measured, on top of four legacy bases with no ledger (A3 355, A4 863,
+  A5 4,653, A7 574).
+- Unported-body lists are bounded estimates: function-name/camel matching over
+  the pinned reference plus direct greps and manual false-positive repair
+  (corrected examples: `update_redundant` landed in md_core.cpp;
+  `svt_aom_partition_rate_cost` landed md_core.cpp; `set_bitstream_level_tier`
+  is only a park comment; `svt_aom_update_stats` only a park note; `cfl_prediction`
+  in pd_helpers is a different function). Functions under 5 nb and non-function
+  data lines were not individually audited; a missed unported helper would move
+  a few nb between (c) and the residual.
+- A4 unported-body total 9,371 vs W25's ~7,600 + 254 estimate; W25's file
+  figures are lower than measured for product_coding_loop.c (4,287 vs 4,736),
+  rd_cost.c (718 vs 766), enc_mode_config.c (1,012 vs 1,130), md_rate_estimation.c
+  (188 vs 449, omitting update_stats/update_part_stats 259). W25 also did not
+  scan md_process.c ctor/dctor 554.
+- A5 overstatement: 1,156 nb if all identified bodies are unported, 1,138
+  if default_coef_probs 18 is credited as replaced by buckets. If write_modes_b
+  and its subtree are credited as "equivalent composition", the overstatement
+  falls to about 300 nb; that credit is not the campaign's convention and leaves
+  intrabc/restoration/cdef/delta_q/vartx/non-key modes uncredited.
+- A12P charge: commit-summed 612 nb (in-file measured 521 + cross-file 54 = 575)
+  vs adjudicated 549; 26-63 nb difference unresolved.
+- A3 CS1 +74 nb is charged to A3 from A14's files (compute_sad_c.c, sad_av1.c);
+  A7P 269/421 is charged from A5/A13/Globals files; A12 SYM1 45 is charged from
+  A5's entropy_coding.c. Cross-area charges make each area's fraction a ledger
+  of files it does not own.
+- No build/ctest/GATE was run for this audit; `src/l7_entropy` and
+  `src/l8_bitstream` were being edited concurrently for M1-a4 (the M1-a4a gate
+  size changed to 886,881 B during this pass); reference line numbers are pinned
+  and stable, and every src claim here is a symbol-presence/absence check, not
+  a src line citation.
+
+## 6. Stale prose verification (the rebaseline's list, verified and corrected)
+
+| item | recorded | verified reading (2026-12-17) |
+|---|---|---|
+| A10 | components 2,924+1,247+823+810 = 5,804; residual stated 5,598; measured gap 5,597 | File counts reproduce exactly (enc_dec_process.c 2,924; resource_coordination_process.c 1,247; pic_manager_process.c 823; sys_resource_manager.c 810). The 5,804 is the four files' TOTAL, not the residual: A10Q/A10R/A10S landed lines inside those files (A10Q: enc_dec_process/segments/tasks/results + MD-scan/PD-detector/SSIM; A10R: resource/sys/pic-manager), so the residual cannot equal 5,804. Use the measured gap 5,597; the stated 5,598 is +1 off. Do not quote 5,804 as a residual. |
+| A8 | "~1,200 nb remain"; `svt_sb_compute_cdef_list` mixed with structural parks | Gap is 1,215. The one algorithmic gap is `svt_sb_compute_cdef_list` = enc_cdef.c:153-184 = 30 nb non-blank (32 physical lines; the A8 row's CDEF3 citation ":153-:199" is wrong - 199 is inside cdef_apply_fb; W23's ":153-:184" is right). The remaining ~1,185 nb is unnamed structural parks/prior-wave-open files, not counted. |
+| A11 | bounded walls ~787 + residual X 1,037 = 1,824; "remaining ~700"; "fft pair HOLD (278)" in park list | Gap 2,524. The bounded ledger 1,824 leaves ~700 with named-park names only, no span counts. The fft pair HOLD 278 is STALE: landed and charged AN12-AN14 (docs/todo.md:4733-4734 "A11 register correction"), already inside covered 9,504; it must be removed from the park list and is NOT part of the gap. Correct statement: gap 2,524 = 1,824 bounded + ~700 unverified, with the fft item struck. |
+| A9 | fraction 0.99849; row says K3b (initial-RC dctor) pending; named parks (TPL-lambda, mutex, debug prints, pick-q shell) | Prints 100% at P0 because 5,942/5,951 = 99.849%; gap 9 is real. Quote 99.85% or the 9-line gap. K3b is STALE: landed 79547e2, initial-rate-control context lives in src/l15_rc/rc_kernel.cpp. The 9 nb is the A9E judge-cap residue (A9E reported 1,493; charged 1,000 A9 + 72 A4, rest re-measured over remaining capacity), not a 9-nb span ledger; treat as unverified/estimate. |
+| A14 | prints 100% (1,466/1,466), gap 0; IP1 paragraph says per-size SAD wrappers "remain the named A14 park"; opening paragraph says pack_unpack_c / encode_txb_ref_c / filterintra_c "not ported" | 100% and gap 0 hold. The IP1 sentence is stale in status AND count: SW1 landed the nxm helper 18 nb + 44 sadMxN/sadMxNx4D instances 73 nb + 22 OBMCSADMxN instances 28 nb = 119 nb (compute_sad_c.c and sad_av1.c are fully ported). The opening "not ported" list is also stale: PU1 landed pack_unpack_c whole (183 nb); the overlap audit recorded encode_txb_ref_c (40) landed at l7 entropy.cpp, filterintra_c (93) + intra upsample (20) at l4, compute_mean.h all landed. The later wave paragraphs supersede the opening. |
+| A7 (added) | "Not covered: multi-tile (tile_info loop, tile-group OBU), metadata OBU, show_existing_frame, frame_size_override, film-grain params writer, global-motion params, bitstream level, redundant frame header, subsampling/bit-depth variants" | Most are LANDED in l7/l8, mostly by A5H 2026-11-14 and A7P: write_tile_info_max_tile/write_tile_info (header_symbols.cpp), writeTileGroupHeader (packet_helpers.cpp), writeObuMetadata/writeMetadataAv1 (packet_helpers.cpp), encode_show_existing (packet_helpers.cpp), write_frame_size_with_refs/write_frame_size, write_film_grain_params, write_global_motion_params/write_global_motion, write_bitstream_level, write_color_config/write_bitdepth (header_symbols.cpp). Redundant frame header is vacuous: OBU_REDUNDANT_FRAME_HEADER is an enum only, never emitted by the pinned encoder (no use in Codec/*.c). The genuinely unported header items are in A5 (set_bitstream_level_tier 123, write_cdef 27, av1_write_delta_q_index 16, non-key luma mode 11), not in A7's files. |
+| A3 (added) | AMVP1 "parks named: init_xd (74), the mi-map mutation quartet (118), init_wm_samples (23), warped_motion_parameters (47)" | STALE: W24 landed them - 4b8fb65 init_xd 74, cbf5112 copy_mi_map_grid + get_mbmi 43, 9233410 init_wm_samples 23, 187c4ee warped_motion_parameters 47 (in amvp.cpp/.h) = 187 nb. The only unported part of that list is the mi-map pair update_mi_map_enc_dec 29 + update_mi_map 46 = 75 nb. W24's audit states adaptive_mv_pred.c as 1,710 ported / 75 parked / 22 remainder. |
+| A5 (added) | "Not covered: every inter symbol; palette/segmentation symbols; the non-reduced tx sets; angle-delta != 0; delta_lf"; "Tier-2 emission-dead cluster (~450 nb)" | The first two classes landed (A5E 818 inter symbols; SYM1 436 palette/seg symbols), so the row's "Not covered" clause is stale. The measured Tier-2 cluster is 1,304 nb (2.3), not ~450 (ruling d1981a3) or ~800 (handoff section 7). Non-reduced tx sets / angle-delta / delta_lf are not individually span-counted. |
+
+## 7. Recommended next steps for a wall-excluded parity metric
+
+1. Do not derive walls from the 18,241. Only the (a) spans here are evidenced
+   walls (2,132 nb = 2,042 body nb + 90 driver non-body). Put them in an explicit
+   `tools/nonportable_lines.txt` (`area|file:span|nb|reason`), keep the
+   wall-inclusive headline, and print a second line
+   `WALL-EXCLUDED: covered / (total - itemized_walls)` plus
+   `UNCLASSIFIED GAP` so the residual stays visible.
+2. Fix the two unsupported bases before trusting any wall-excluded ratio:
+   A5's 4,653 (0.55) and A7's 574 (0.40), and re-audit A3's 355 and A4's 863.
+   Rebuild `covered` from span charges (the (c)+(a)+(credited non-body) ledger
+   in this doc), not from a scalar carried forward from 2026-09-27.
+3. Re-open the A5 scope ruling: the Tier-2 cluster is 1,304 nb and contains
+   `encode_intra_luma_mode_nonkey_av1` (11 nb), needed by M1-a4b's non-key
+   frame with intra blocks; the rest is needed by P4/P5. Name-parking it leaves
+   a real parity gap and makes 0.9239 unreproducible.
+4. Treat A4's "the l16_rdo library, already ported" in the production program
+   as referring to the rate/emission/config slices only; the P3 plan must budget
+   the 8,595 nb of unported full-RD search loop (or formally re-scope parity).
+5. Adopt one header/boilerplate convention globally (A2 counts headers 0
+   covered; other areas implicitly credit them), and state it in
+   `coverage_areas.txt`; without it A3's 3,067 and A4's 2,071 residuals are
+   convention-dependent.
+6. Stop quoting "18,241 asserted" as if it were a remaining-work figure. The
+   honest three-line summary is: 14,184 nb of identified unported function
+   bodies + 90 driver non-body lines (2,132 wall surface, 12,142 portable and
+   parity-required under the parity definition, most of it booked as campaign
+   parks), 3,967 nb of
+   header/non-body/over-credit accounting residual, and two areas (A5, A7)
+   whose recorded fractions exceed what the live tree supports.
