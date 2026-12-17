@@ -49,9 +49,18 @@ constexpr std::uint32_t kInterDecisionMaxTraceCands = 8;
 struct InterDecisionInput {
     const std::uint8_t* srcY;       // 64x64 luma source (frame 1)
     std::uint32_t srcStrideY;
-    const std::uint8_t* refY;       // 64x64 luma reference (frame 0 recon)
+    // 64x64 luma / 32x32 chroma reference planes (frame 0 recon). P2-10b
+    // contract: the planes must be BORDER-EXTENDED (edge-replicated into
+    // their padding by at least the subpel/MV reach; the artifact-A cell
+    // reads 4 luma rows / 2 chroma rows above the frame and its pixels::Plane
+    // padding is 8). Without the extension the l17 predictor reads zero
+    // padding where the decoder clamps to the frame edge (found in the P2-10b
+    // decode gate: 395 Y bytes diverged before the fixture extended the
+    // reference borders; the dtrace case-0 luma distortions are measured over
+    // the extended planes).
+    const std::uint8_t* refY;
     std::uint32_t refStrideY;
-    const std::uint8_t* refU;       // 32x32 chroma reference planes
+    const std::uint8_t* refU;
     std::uint32_t refStrideU;
     const std::uint8_t* refV;
     std::uint32_t refStrideV;

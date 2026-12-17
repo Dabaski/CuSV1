@@ -33,6 +33,20 @@ namespace pipeline {
 // (lumaB 64, 1x1 grid: root PARTITION_NONE; byte-identical to the a4b walk).
 void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc);
 
+// P2-10b: the searched single 64x64 inter leaf (artifact A). Same single-leaf
+// walk as the forced a4b block (root PARTITION_NONE, skip=0, is_inter=1,
+// single ref LAST through the neighbor-derived contexts; mode ctx 0 and
+// single-ref contexts 1/1/1 at the top-left with no neighbours), with the
+// DECIDED mode / MV / DRL carried in. Symbol order per entropy_coding.c:
+// 5195-5240: write_inter_mode -> write_drl_idx (called for NEWMV and the
+// near modes; with the P2 cell's empty AMVP stack drl_ctx = {-1,-1}, so no
+// symbol is written) -> svt_av1_encode_mv for NEWMV (mv - predmv, with
+// allow_high_precision_mv = 1 for the v4 header's fractional MV).
+void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
+                                   std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
+                                   std::int32_t predMvy, std::uint8_t drlIndex,
+                                   std::uint8_t allowHighPrecisionMv);
+
 // M1-a4c: the 2x2-of-32x32 forced-inter grid walk (docs/m1_a4c_design_2026-
 // 12-17.md sec 1.3). A single-threaded per-frame state, reset on leaf 0 and
 // advanced leaf-by-leaf in decode_partition Z-order (TL, TR, BL, BR). It owns

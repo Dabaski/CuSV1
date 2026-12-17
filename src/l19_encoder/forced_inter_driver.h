@@ -48,4 +48,28 @@ std::uint32_t encodeForcedInter2x2Frame(std::uint8_t* dst, std::uint32_t dst_byt
                                         const pixels::Plane& srcY, const pixels::Plane& srcU,
                                         const pixels::Plane& srcV);
 
+// P2-10b: artifact A - the searched-decision two-frame stream (P2-10 driver +
+// searched emission). srcY/srcU/srcV are the CS4 frame-0 source (64x64 /
+// 32x32, as in encodeForcedInterFrame):
+//   frame 0 = pipeline::encodeFrameChromaQ (CS4 S=32, lumaB 64, qindex 100);
+//   frame 1 source = the P2-10 searched-cell fixture: the CS4 frame shifted
+//             DOWN by 4 luma rows / 2 chroma rows (edge-clamped at row 0);
+//             the decision is pipeline::decideInterBlock64 (ME b64 0 +
+//             subpel refine + MVP table + injectors + mdStage0 with the real
+//             l17 prediction + l16 fast cost) over frame 0's recon: dtrace
+//             case 0 pins the decision (chosen NEWMV, mv (4,-32), predmv
+//             (0,0), drl 0, single ref LAST);
+//   frame 1 = pipeline::encodeFrameInterQ with that searched decision
+//             (searched symbol block + MV prediction + residual chains);
+//   TU      = bitstream::assembleTwoFrameTUv4(key c32 tile, searched inter
+//             tile; the v4 header writes allow_high_precision_mv = 1 for the
+//             fractional MV).
+// Returns 0 on geometry / decision-oracle / assembly failure. The output is
+// the committed structural_inter_search64.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearch 64). The forced v3 artifacts are
+// untouched.
+std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                       const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                       const pixels::Plane& srcV);
+
 }  // namespace l19_encoder

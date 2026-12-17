@@ -77,6 +77,26 @@ void fillCs4(pixels::Plane& y, pixels::Plane& u, pixels::Plane& v) {
         }
 }
 
+// Edge-replicate a reconstructed reference plane into its 8-px padding (the
+// decoder's frame-edge extension): the artifact-A cell's NEWMV reaches 4 luma
+// rows / 2 chroma rows above the frame and the l17 predictor reads those rows
+// from the reference padding (the P2 decision contract: refY/refU/refV are
+// border-extended planes).
+void extendBorders8(pixels::Plane& p) {
+    const int w = p.width(), h = p.height();
+    for (int y = 0; y < h; ++y)
+        for (int k = 1; k <= 8; ++k) {
+            p.at(-k, y) = p.at(0, y);
+            p.at(w - 1 + k, y) = p.at(w - 1, y);
+        }
+    for (int x = -8; x < w + 8; ++x) {
+        const int cx = x < 0 ? 0 : (x >= w ? w - 1 : x);
+        for (int k = 1; k <= 8; ++k) {
+            p.at(x, -k) = p.at(cx, 0);
+            p.at(x, h - 1 + k) = p.at(cx, h - 1);
+        }
+    }
+}
 // Frame-0 CS4 keyframe walk -> recon (the artifact's reference frame).
 struct ArtifactFixture {
     pixels::Plane f0Y{64, 64, 8}, f0U{32, 32, 8}, f0V{32, 32, 8};  // recon
@@ -102,6 +122,13 @@ struct ArtifactFixture {
                                      eV, kCellQindex, 64, &w, &fc, &naY, &naU, &naV);
         ok = w.pos > 0;
         if (!ok) return;
+
+        // The reference planes are border-extended (rows -4..-1 are read by
+        // the searched NEWMV); the ME fixture replicates the visible block
+        // into its own 16-px pad, so only the l17 prediction reads these.
+        extendBorders8(f0Y);
+        extendBorders8(f0U);
+        extendBorders8(f0V);
 
         // Frame-1 source: CS4 shifted DOWN by 4 luma rows / 2 chroma rows,
         // edge clamped at row 0. The vertical shift crosses the CS4 ramp/zero

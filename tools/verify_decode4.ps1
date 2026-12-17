@@ -36,11 +36,17 @@
 #   (the inter mode: the committed two-frame stream, six planes)
 #         pwsh tools/verify_decode4.ps1 [-Inter2 64]
 #   (the 2x2 grid inter mode: the committed g32 two-frame stream, six planes)
+#         pwsh tools/verify_decode4.ps1 [-InterSearch 64]
+#   (the searched-decision inter mode: artifact A - the committed
+#    structural_inter_search64.obu two-frame stream; frame 0 vs the gate's
+#    ecs432 keyframe recon, frame 1 vs the committed inter_search64_recon.raw
+#    (the P2-10b driver's searched-leaf recon, pinned by the l19 test))
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
     [int]$Inter = -1,
-    [int]$Inter2 = -1
+    [int]$Inter2 = -1,
+    [int]$InterSearch = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -51,6 +57,87 @@ New-Item -ItemType Directory $temp -Force | Out-Null
 
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { Write-Output "FAIL: ffmpeg not on PATH"; exit 2 }
+
+if ($InterSearch -ge 0) {
+    if ($InterSearch -ne 64) {
+        Write-Output ("FAIL: unknown inter-search geometry " + $InterSearch + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64.raw"
+    Write-Output ("inter-search i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Frame 0 = [0,6144) vs the gate's c32 keyframe
+    # recon (ecs432_recon_*); frame 1 = [6144,12288) vs the committed searched
+    # recon inter_search64_recon.raw (Y 4096 + U 1024 + V 1024), the P2-10b
+    # driver's frame-1 recon pinned by the l19 test.
+    $f0 = @(
+        @{ name = "F0.Y"; tag = "ecs432_recon_y"; off = 0;    pixels = 4096 },
+        @{ name = "F0.U"; tag = "ecs432_recon_u"; off = 4096; pixels = 1024 },
+        @{ name = "F0.V"; tag = "ecs432_recon_v"; off = 5120; pixels = 1024 })
+    $f1 = @(
+        @{ name = "F1.Y"; roff = 0;    off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; roff = 4096; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; roff = 5120; off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 6144) {
+        Write-Output ("FAIL: committed searched recon has " + $recon.Length + " bytes (want 6144)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $f0) {
+        $rec = (Get-Content $gatePath | Select-String ("^" + $p.tag + " ")).Line -split " " |
+            Select-Object -Skip 1
+        if ($rec.Count -ne $p.pixels) {
+            Write-Output ("FAIL: gate " + $p.tag + " has " + $rec.Count + " values (want " +
+                          $p.pixels + ")"); $fail = 1; break
+        }
+        $want = [byte[]][int[]]$rec
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $want[$i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs gate " + $p.tag)
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    foreach ($p in $f1) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.roff + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed searched recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
 
 if ($Inter2 -ge 0) {
     if ($Inter2 -ne 64) {

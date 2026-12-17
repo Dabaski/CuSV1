@@ -333,6 +333,70 @@ void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext*
     writeForcedInterLeafSymbolsFor(w, fc, 0, 64);
 }
 
+// P2-10b: the searched single 64x64 inter leaf (see inter_emission.h).
+void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
+                                   std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
+                                   std::int32_t predMvy, std::uint8_t drlIndex,
+                                   std::uint8_t allowHighPrecisionMv) {
+    if (!w || !fc) return;
+    resetGridState(g, 64);
+    // root partition at the 64x64 node: fresh above/left bytes -> ctx 12.
+    entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, g.pAbove[0], g.pLeft[0],
+                            entropy::PARTITION_NONE);
+    fillLeafCarriers(g, 0);
+    // The decided leaf plan replaces the forced defaults on both carriers
+    // (the l5 owner grid cell and the l7 InterMbMi).
+    g.cells[0].block_mi.mode = mode;
+    g.cells[0].block_mi.mv[0].x = static_cast<std::int16_t>(mvx);
+    g.cells[0].block_mi.mv[0].y = static_cast<std::int16_t>(mvy);
+    g.mbmi[0].mode = static_cast<entropy::PredictionMode>(mode);
+    entropy::InterMbD xdL7 = makeL7Xd(g, 0);
+
+    // skip = 0 at ctx 0.
+    entropy::writeSkip(w, fc, 0, 0);
+
+    // Leaf contexts: mode ctx from the l5 extent-grid rule (0 at the top-left
+    // leaf with no neighbours); single-ref contexts 1/1/1 from the empty ref
+    // counts.
+    const int modeCtx = derivedModeCtx(g, 0);
+    g.planModeCtx[0] = modeCtx;
+    g.planP1[0] = entropy::getPredContextSingleRefP1(&xdL7);
+    g.planP3[0] = entropy::getPredContextSingleRefP3(&xdL7);
+    g.planP4[0] = entropy::getPredContextSingleRefP4(&xdL7);
+
+    entropy::writeIsInter(w, &g.ifc, &xdL7, 1);
+    entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[0], entropy::BLOCK_64X64,
+                            entropy::SINGLE_REFERENCE);
+    entropy::writeInterMode(w, &g.ifc, static_cast<entropy::PredictionMode>(mode),
+                            static_cast<std::int16_t>(modeCtx));
+
+    const bool newMv =
+        (mode == (int)entropy::NEWMV || mode == (int)entropy::NEW_NEWMV);
+    const bool nearMv =
+        (mode == (int)entropy::NEARMV || mode == (int)entropy::NEAR_NEARMV ||
+         mode == (int)entropy::NEAREST_NEWMV || mode == (int)entropy::NEW_NEARESTMV ||
+         mode == (int)entropy::NEAR_NEWMV || mode == (int)entropy::NEW_NEARMV);
+    if (newMv || nearMv) {
+        // The P2 cell's AMVP stack is empty (ref_mv_count[LAST] = 0): both
+        // drl_ctx slots are -1 (mode_decision.c:3779-3798) and writeDrlIdx
+        // emits nothing; the call keeps the reference order.
+        const std::int8_t drlCtx[2] = {-1, -1};
+        const std::int8_t drlNear[2] = {-1, -1};
+        entropy::writeDrlIdx(w, &g.ifc, static_cast<entropy::PredictionMode>(mode), drlCtx, drlNear,
+                             drlIndex);
+    }
+    if (newMv) {
+        entropy::Mv mv{};
+        mv.x = static_cast<std::int16_t>(mvx);
+        mv.y = static_cast<std::int16_t>(mvy);
+        entropy::Mv refMv{};
+        refMv.x = static_cast<std::int16_t>(predMvx);
+        refMv.y = static_cast<std::int16_t>(predMvy);
+        entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
+                          (int)allowHighPrecisionMv);
+    }
+}
+
 void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex) {
     // a4c: the 2x2 grid of 32x32 leaves (root SPLIT + four leaf NONEs)
     writeForcedInterLeafSymbolsFor(w, fc, leafIndex, 32);

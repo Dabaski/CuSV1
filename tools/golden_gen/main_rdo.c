@@ -1806,7 +1806,7 @@ static void emit_inter_decision(void) {
     {
         static const struct DtCand c0[2] = {
             {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 15593824ULL},               // NEARESTMV (mv 0,0)
-            {16, LAST_FRAME, NONE_FRAME, -2097148, 0, 0, 7171872ULL},         // NEWMV (mv 4,-32)
+            {16, LAST_FRAME, NONE_FRAME, -2097148, 0, 0, 687200ULL},          // NEWMV (mv 4,-32)
         };
         dt_emit(0, 33847ULL, 2, c0, -2097148, -2097152, 42629u);
     }

@@ -2536,11 +2536,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        std::int32_t qindex, entropy::AomWriter* w,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
-                       cl::InterPredictionFn interPredictionFn, int lumaB) {
+                       cl::InterPredictionFn interPredictionFn, int lumaB,
+                       const cl::ClBlk* searchedDecision) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
     assert(lumaB == 64 || lumaB == 32);
+    // P2-10b: the searched-decision form is the single 64x64 leaf only.
+    assert(searchedDecision == nullptr || lumaB == 64);
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2601,6 +2604,13 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     blk.block_mi.use_intrabc = 0;
     blk.block_mi.tx_depth = 0;
     blk.qindex = static_cast<std::uint8_t>(qindex);
+    // P2-10b: the searched decision replaces the forced leaf plan (mode, MV,
+    // predmv, DRL, inter_mode_ctx); the prediction wall below reads the MV
+    // back from blk.block_mi.mv[0], so the same carrier threads it.
+    if (searchedDecision != nullptr) {
+        blk = *searchedDecision;
+        blk.qindex = static_cast<std::uint8_t>(qindex);
+    }
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
     carrier.ed = &ed;
@@ -2693,7 +2703,16 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         // [partition NONE][skip=0][is_inter=1][single ref LAST][NEARESTMV]
         // through the landed l7 inter writers; no tx-type symbol at TX_64X64
         // (DCTONLY set) and none for chroma.
-        writeForcedInterLeafSymbols(w, fc);
+        // P2-10b: a searched decision emits the same block with its mode / DRL
+        // / MV symbol (allow_high_precision_mv 1: the v4 header) instead.
+        if (searchedDecision != nullptr) {
+            writeSearchedInterLeafSymbols(
+                w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
+                (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index,
+                1 /* allow_high_precision_mv (v4 header) */);
+        } else {
+            writeForcedInterLeafSymbols(w, fc);
+        }
         entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
                                   entropy::BLOCK_64X64, eobTok, 0, 0, 1,
                                   entropy::DC_PRED, entropy::COMPONENT_LUMA,

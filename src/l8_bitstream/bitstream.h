@@ -217,4 +217,13 @@ std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_ti
                                    std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
                                    std::uint32_t inter_tile_size, int maxDim);
 
+// P2-10b: the searched-inter v4 header (88 bits, allow_high_precision_mv = 1 -
+// the fractional NEWMV cell of artifact A) and its two-frame temporal unit.
+// Identical to v3 / assembleTwoFrameTUv3 except that one header bit. The v3
+// forced-inter artifacts (structural_inter_64.obu, ..._g32.obu) are unchanged.
+std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst);
+std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size, int maxDim);
+
 }  // namespace bitstream

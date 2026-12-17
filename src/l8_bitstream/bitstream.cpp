@@ -454,7 +454,13 @@ std::uint32_t writeFrameHeaderV3(std::uint8_t* dst) {
 // source keeps the generator gate and the decoder in step. The bit count
 // is exactly 88 (the generator's independent walk and the decoder agree);
 // the walk is byte-aligned so the header is 11 bytes with no pad bits.
-std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst) {
+// M1-a4a / P2-10b: the shared 88-bit inter frame header walk. The only
+// parameter is allow_high_precision_mv: 0 = the forced inter v3 header
+// (NEARESTMV, MV 0), 1 = the P2-10b searched-inter v4 header (a fractional
+// NEWMV needs the high-precision bit written 1; the bit is always written
+// because force_integer_mv = 0, so both headers are exactly 88 bits / 11
+// bytes and differ in that one bit only).
+static std::uint32_t writeInterFrameHeaderCommon(std::uint8_t* dst, int allowHighPrecisionMv) {
     entropy::HdrSeqHeader sh{};
     entropy::HdrAv1Common cm{};
     entropy::HdrPcs pcs{};
@@ -544,7 +550,7 @@ std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst) {
     pcs.frm_hdr.allow_screen_content_tools = 0;
     pcs.frm_hdr.force_integer_mv = 0;
     pcs.frm_hdr.primary_ref_frame = HD_PRIMARY_REF_NONE;  // 7 (macro -> 7)
-    pcs.frm_hdr.allow_high_precision_mv = 0;
+    pcs.frm_hdr.allow_high_precision_mv = (std::uint8_t)(allowHighPrecisionMv != 0);
     pcs.frm_hdr.interpolation_filter = (int)entropy::EIGHTTAP_REGULAR;
     pcs.frm_hdr.is_motion_mode_switchable = 0;
     pcs.frm_hdr.use_ref_frame_mvs = 0;
@@ -575,6 +581,14 @@ std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst) {
     // only tile-info bit for this 1-tile 64x64 frame.
     entropy::setTileInfo(&pcs);
     return entropy::writeFrameHeaderObu(&sh, &pcs, dst, 0, 0);
+}
+
+std::uint32_t writeInterFrameHeaderV3(std::uint8_t* dst) {
+    return writeInterFrameHeaderCommon(dst, 0);
+}
+
+std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst) {
+    return writeInterFrameHeaderCommon(dst, 1);
 }
 
 // svt_aom_encode_sps_av1 structure with the v3 payload (phase 1 measure,
@@ -657,6 +671,24 @@ std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_ti
     offset += 2;  // TD_SIZE
     offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
                                  &writeInterFrameHeaderV3);
+    return offset;
+}
+
+std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size, int maxDim) {
+    // P2-10b: the same two-frame temporal unit as assembleTwoFrameTUv3, with
+    // the inter frame header v4 (allow_high_precision_mv = 1) for the searched
+    // fractional-MV cell. Keyframe header, SPS and OBU structure unchanged.
+    std::uint32_t offset = 0;
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE
+    offset += bsf3EncodeSpsV3(dst + offset, maxDim, 0);
+    offset += bsf3FrameObuV3With(dst + offset, key_tile_data, key_tile_size, &writeFrameHeaderV3);
+    encodeTdAv1(dst + offset);
+    offset += 2;
+    offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
+                                 &writeInterFrameHeaderV4);
     return offset;
 }
 

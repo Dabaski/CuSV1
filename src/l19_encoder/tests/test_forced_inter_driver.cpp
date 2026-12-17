@@ -11,11 +11,21 @@
 #include <doctest.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <vector>
 
+// Include order: pipeline.h pulls intra.h before its rdlite.h -> rate_est.h
+// macros, so it parses first; inter_decision.h follows.
+#include <pipeline.h>
+#include <bitstream.h>
+#include <inter_decision.h>
 #include <pixels.h>
 #include <forced_inter_driver.h>
+#include "inter_prediction_adapter.h"
 
 namespace {
 
@@ -138,4 +148,240 @@ TEST_CASE("l19 encodeForcedInter2x2Frame: real-adapter g32 2-frame TU == committ
     fclose(fp);
     REQUIRE(rd == tuSize);
     for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)fileBytes[i]);
+}
+
+// Read the dtrace case-0 row tokens from the Section 14 golden rows.
+static std::vector<std::string> loadDtraceCase0Tokens() {
+    const std::string path = std::string(REPO_ROOT) + "/tools/golden_gen/expected_rdo.txt";
+    std::ifstream f(path, std::ios::binary);
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.rfind("dtrace 0 ", 0) == 0) {
+            std::istringstream ss(line);
+            std::vector<std::string> tok;
+            std::string t;
+            while (ss >> t) tok.push_back(t);
+            return tok;
+        }
+    }
+    return {};
+}
+
+static bool readFileBytes(const std::string& relPath, std::vector<unsigned char>* out) {
+    const std::string path = std::string(REPO_ROOT) + "/" + relPath;
+    FILE* fp = nullptr;
+    fopen_s(&fp, path.c_str(), "rb");
+    if (fp == nullptr) return false;
+    fseek(fp, 0, SEEK_END);
+    const long n = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(fp);
+        return false;
+    }
+    out->assign((size_t)n, 0);
+    const size_t rd = fread(out->data(), 1, (size_t)n, fp);
+    fclose(fp);
+    return rd == (size_t)n;
+}
+
+// Edge-replicate a reconstructed reference plane into its 8-px padding (the
+// decoder's frame-edge extension). The artifact-A cell's NEWMV reaches 4 luma
+// rows / 2 chroma rows above the frame; the l17 predictor reads those rows
+// from the reference padding.
+static void extendBorders8(pixels::Plane& p) {
+    const int w = p.width(), h = p.height();
+    for (int y = 0; y < h; ++y)
+        for (int k = 1; k <= 8; ++k) {
+            p.at(-k, y) = p.at(0, y);
+            p.at(w - 1 + k, y) = p.at(w - 1, y);
+        }
+    for (int x = -8; x < w + 8; ++x) {
+        const int cx = x < 0 ? 0 : (x >= w ? w - 1 : x);
+        for (int k = 1; k <= 8; ++k) {
+            p.at(x, -k) = p.at(cx, 0);
+            p.at(x, h - 1 + k) = p.at(cx, h - 1);
+        }
+    }
+}
+
+// P2-10b: artifact A - the searched-decision two-frame stream.
+//
+// Three-way identity:
+//   (1) l19_encoder::encodeSearchedInterFrame TU == committed
+//       src/l8_bitstream/tests/goldens/structural_inter_search64.obu;
+//   (2) the decision driver's trace over the same cell == the dtrace case-0
+//       golden row (expected_rdo.txt Section 14): NEWMV chosen, meFpMv
+//       (0,-32) -> subpel meMv (4,-32), predmv (0,0), drl 0;
+//   (3) the direct searched walk's frame-1 recon == committed
+//       src/l8_bitstream/tests/goldens/inter_search64_recon.raw (6,144 B),
+//       which tools/verify_decode4.ps1 -InterSearch 64 compares the decoded
+//       frame-1 planes against (frame 0 there vs the ecs432 gate lines).
+// The fixture mirrors the l6 test_p2_10_decision ArtifactFixture: frame-1
+// source = CS4 shifted DOWN by 4 luma rows / 2 chroma rows (edge-clamped at
+// row 0), frame-0 recon border-extended into its 8-px padding before the
+// decision and the inter walk.
+TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; decision == dtrace row; recon == raw") {
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+    // Frame-1 source: the searched-cell fixture.
+    pixels::Plane s1Y(64, 64, 8), s1U(32, 32, 8), s1V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) s1Y.at(x, y) = srcY.at(x, y >= 4 ? y - 4 : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            s1U.at(x, y) = srcU.at(x, y >= 2 ? y - 2 : 0);
+            s1V.at(x, y) = srcV.at(x, y >= 2 ? y - 2 : 0);
+        }
+
+    // 1. the driver's temporal unit vs the committed artifact.
+    unsigned char tu[8192];
+    memset(tu, 0, sizeof(tu));
+    const std::uint32_t tuSize =
+        l19_encoder::encodeSearchedInterFrame(tu, (std::uint32_t)sizeof(tu), srcY, srcU, srcV);
+    REQUIRE(tuSize > 0);
+    std::vector<unsigned char> artifact;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_inter_search64.obu", &artifact));
+    REQUIRE(tuSize == (std::uint32_t)artifact.size());
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)artifact[i]);
+
+    // 2. the direct walk: frame-0 keyframe recon (borders extended), decision
+    //    trace (dtrace case 0), searched inter walk, frame-1 recon.
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    std::vector<std::int32_t> c0Y(4096, 0), c0U(1024, 0), c0V(1024, 0);
+    std::uint8_t m0Y[1] = {0}, m0U[1] = {0}, m0V[1] = {0};
+    std::uint16_t e0Y[1] = {0}, e0U[1] = {0}, e0V[1] = {0};
+    std::vector<unsigned char> keyTile(32768, 0);
+    entropy::AomWriter w0{};
+    w0.ec.buf = keyTile.data();
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa na0Y, na0U, na0V;
+    std::memset(&na0Y, 0xFF, sizeof(na0Y));
+    std::memset(&na0U, 0xFF, sizeof(na0U));
+    std::memset(&na0V, 0xFF, sizeof(na0V));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y.data(), c0U.data(), c0V.data(),
+                                 m0Y, m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &na0Y, &na0U,
+                                 &na0V);
+    REQUIRE(w0.pos > 0);
+    extendBorders8(f0Y);
+    extendBorders8(f0U);
+    extendBorders8(f0V);
+
+    pipeline::InterDecisionInput in{};
+    in.srcY = &s1Y.at(0, 0);
+    in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.refY = &f0Y.at(0, 0);
+    in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in.refU = &f0U.at(0, 0);
+    in.refStrideU = static_cast<std::uint32_t>(f0U.stride());
+    in.refV = &f0V.at(0, 0);
+    in.refStrideV = static_cast<std::uint32_t>(f0V.stride());
+    in.qindex = 100;
+    in.fullLambda = 33847u;  // reference q100 full_lambda_md[0] (dtrace lambda)
+    in.allowHighPrecisionMv = 1;
+    in.distToCostTh = 0xFFFF;
+    pipeline::cl::ClBlk blk{};
+    pipeline::InterDecisionTrace tr{};
+    const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr);
+
+    // dtrace case-0 token layout: [0]=dtrace [1]=case [2]=lambda [3]=numCands
+    // [4]=meMv [5]=meFpMv [6]=meSad; candidate 0 at [7..13], candidate 1 at
+    // [14..20]; [21]=chosen; [22..23]=costs.
+    const std::vector<std::string> dt = loadDtraceCase0Tokens();
+    REQUIRE(dt.size() == 24);
+    auto tok = [&](size_t i) -> long long {
+        const long long v = std::strtoll(dt[i].c_str(), nullptr, 10);
+        return v;
+    };
+    {
+        const long long vNumCands = tok(3);
+        const long long vMeMv = tok(4);
+        const long long vMeFpMv = tok(5);
+        const long long vMeSad = tok(6);
+        const long long vChosen = tok(21);
+        const long long vChosenCost = tok(22 + (size_t)chosen);
+        CHECK(tr.numCands == (std::uint32_t)vNumCands);
+        CHECK(tr.meMv == (std::int32_t)vMeMv);
+        CHECK(tr.meFpMv == (std::int32_t)vMeFpMv);
+        CHECK(tr.meSad == (std::uint32_t)vMeSad);
+        CHECK(chosen == (std::uint32_t)vChosen);
+        CHECK(tr.chosenIndex == (std::uint32_t)vChosen);
+        CHECK(tr.chosenCost == (std::uint64_t)vChosenCost);
+    }
+    for (std::uint32_t c = 0; c < tr.numCands; ++c) {
+        const size_t base = 7 + 7 * (size_t)c;
+        const long long vMode = tok(base + 0);
+        const long long vRf0 = tok(base + 1);
+        const long long vRf1 = tok(base + 2);
+        const long long vMv0 = tok(base + 3);
+        const long long vPred0 = tok(base + 4);
+        const long long vDrl = tok(base + 5);
+        const long long vDist = tok(base + 6);
+        const long long vCost = tok(22 + (size_t)c);
+        const auto& tc = tr.cands[c];
+        CHECK((int)tc.mode == (int)vMode);
+        CHECK(tc.refFrame[0] == (std::int32_t)vRf0);
+        CHECK(tc.refFrame[1] == (std::int32_t)vRf1);
+        CHECK(tc.mv[0] == (std::int32_t)vMv0);
+        CHECK(tc.predMv[0] == (std::int32_t)vPred0);
+        CHECK((int)tc.drlIndex == (int)vDrl);
+        CHECK(tc.lumaFastDist == (std::uint64_t)vDist);
+        CHECK(tc.fastCost == (std::uint64_t)vCost);
+    }
+    // the decided leaf: NEWMV, mv (4,-32) (subpel refined), predmv (0,0).
+    CHECK(chosen == 1);
+    CHECK((int)blk.block_mi.mode == 16);
+    CHECK(blk.block_mi.mv[0][0] == 4);
+    CHECK(blk.block_mi.mv[0][1] == -32);
+    CHECK(blk.block_mi.ref_frame[0] == 1);
+    CHECK(blk.block_mi.ref_frame[1] == -1);
+    CHECK(blk.predmv[0].x == 0);
+    CHECK(blk.predmv[0].y == 0);
+    CHECK(blk.drl_index == 0);
+
+    // 3. the direct searched inter walk -> frame-1 recon vs committed raw.
+    std::vector<std::int32_t> c1Y(4096, 0), c1U(1024, 0), c1V(1024, 0);
+    std::uint16_t e1Y[1] = {0}, e1U[1] = {0}, e1V[1] = {0};
+    std::vector<unsigned char> interTile(32768, 0);
+    entropy::AomWriter w1{};
+    w1.ec.buf = interTile.data();
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa na1Y, na1U, na1V;
+    std::memset(&na1Y, 0xFF, sizeof(na1Y));
+    std::memset(&na1U, 0xFF, sizeof(na1U));
+    std::memset(&na1V, 0xFF, sizeof(na1V));
+    pipeline::encodeFrameInterQ(s1Y, s1U, s1V, f0Y, f0U, f0V, rY, rU, rV, c1Y.data(), c1U.data(),
+                                c1V.data(), e1Y, e1U, e1V, 100, &w1, &fc1, &na1Y, &na1U, &na1V,
+                                &l19_encoder::interPredictAdapter, 64, &blk);
+    REQUIRE(w1.pos > 0);
+    // Re-assembling key + inter tile via assembleTwoFrameTUv4 must equal the
+    // driver's TU byte-for-byte.
+    std::vector<unsigned char> tu2(2 + 64 + 32768 + 2 + 64 + 32768, 0);
+    const std::uint32_t tuSize2 =
+        bitstream::assembleTwoFrameTUv4(tu2.data(), keyTile.data(), w0.pos, interTile.data(),
+                                        w1.pos, 64);
+    REQUIRE(tuSize2 == tuSize);
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu2[i] == (unsigned)tu[i]);
+
+    std::vector<unsigned char> raw(6144, 0);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) raw[(size_t)y * 64 + x] = rY.at(x, y);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            raw[4096 + (size_t)y * 32 + x] = rU.at(x, y);
+            raw[5120 + (size_t)y * 32 + x] = rV.at(x, y);
+        }
+    std::vector<unsigned char> want;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_recon.raw", &want));
+    REQUIRE(want.size() == raw.size());
+    for (size_t i = 0; i < raw.size(); ++i) CHECK((unsigned)raw[i] == (unsigned)want[i]);
 }

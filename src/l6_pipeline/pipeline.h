@@ -326,7 +326,17 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        std::int32_t qindex, entropy::AomWriter* w,
                        entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                        entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
-                       cl::InterPredictionFn interPredictionFn, int lumaB = 64);
+                       cl::InterPredictionFn interPredictionFn, int lumaB = 64,
+                       const cl::ClBlk* searchedDecision = nullptr);
+
+// P2-10b: the searched-decision form of encodeFrameInterQ (single 64x64 leaf
+// only). When searchedDecision != nullptr the block mode/MV/predmv/DRL come
+// from that carrier (the P2-10 decision driver's output), the real prediction
+// wall runs at that MV (READ from blk.block_mi.mv[0]), the searched symbol
+// block is emitted (writeSearchedInterLeafSymbols: inter mode, drl (empty on
+// the P2 empty MVP stack), NEWMV mv = mv - predmv with allow_high_precision_mv
+// 1 for the v4 header), and the residual/recon chains are unchanged. The
+// forced path (searchedDecision == nullptr) is byte-for-byte unchanged.
 
 // Sum of squared sample differences over the full frame (integer, exact).
 std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b);
