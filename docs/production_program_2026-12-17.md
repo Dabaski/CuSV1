@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 373.60 s | target #20 = l19_encoder; measured at c19fbc4 |
+| ctest | 20/20 passed, 376.90 s | target #20 = l19_encoder; measured at 092d933 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 15 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -389,6 +389,19 @@ pinned by l17 fixed-sign transcription + l7 writer tests / G2 cmp rows
 12-15); C2 exercises comp_group_idx + diffwtd mask literal at 64x64 only.
 FLAGGED pre-existing defect, NOT fixed: src/l18_picmgmt/cdfavg.h:62
 UNIDIR_COMP_REFS = 9 (and [3][8][3] vs reference [3][3][3]); fix as P2-12e.
+ P2-12e LANDED (092d933, 2026-12-17): l18 cdfavg.h UNIDIR_COMP_REFS 9 -> 4
+ (9 is TOTAL_UNIDIR_COMP_REFS), dims [3][3][3] (144 -> 54 B, 72 -> 27
+ elements), other cdfavg constants enumerated and matching, AVERAGE_CDF
+ verbatim, no consumer outside l18; RED test_encdec new TEST_CASE 9==4 /
+ 9==4 / 144==54 (l18 150/151) then touchedCount 8084==8129 (-45 = 3*5*3)
+ fixture to 8084/10,406; GREEN l18 151/151 / 1,411,203; ctest 20/20 @
+ 376.90 s; GATE/expected_rdo/p2search/15 .obu unchanged; l18-only.
+ AUDIT FINDING (docs-p2h): at c19fbc4 l17 source has 199 TEST_CASEs (198 +
+ new test_p2_12c_mask_golden.cpp, 1 case / 152 assertions) but the built
+ av1_l17_inter_tests.vcxproj OMITTED the new file - reported l17 198/198 /
+ 165,666 is a stale-exe count; derived true 199 / 165,818 pending
+ reconfigure+rebuild+re-run (assigned to the P2-13 agent); l6 cmp row 17
+ adds ~139 assertions -> 553,119 derived.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -512,9 +525,10 @@ build integration, pixel formats, validation harness, perf.
    P2-12a compound writers/CDFs + v5 headers (a288161), P2-12b multi-ref +
    compound decision/emission + artifact C + -InterSearchC (6257c43),
    P2-12c UNIDIR_COMP_REFS fix (440d4ce), P2-12d decoded masked-compound
-   artifact C2 (fe87e45), P2-12c mask row DIFFWTD oracle (c19fbc4) LANDED.
-   NEXT: P2-12e l18 cdfavg UNIDIR fix, P2-13..P2-15 artifact cells D-F,
-   P2-16 close; P2
+   artifact C2 (fe87e45), P2-12c mask row DIFFWTD oracle (c19fbc4), P2-12e
+   l18 cdfavg UNIDIR fix (092d933) LANDED.
+   NEXT: P2-13..P2-15 artifact cells D-F (reconfigure+rebuild first to
+   verify the l17 mask golden case actually compiles/runs), P2-16 close; P2
    reference-port floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD
    decision parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled

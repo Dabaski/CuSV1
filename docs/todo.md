@@ -7066,6 +7066,42 @@ Slices as actually landed:
     `uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1]
     [CDF_SIZE(2)]` = [3][8][3] vs reference [3][3][3]; l7 inter_symbols.h:122
     is already 4. Lead-verified live. Fix + tests in P2-12e.
+    092d933 P2-12e (RESOLVED): src/l18_picmgmt/cdfavg.h:62 UNIDIR_COMP_REFS
+    9 -> 4 (9 is TOTAL_UNIDIR_COMP_REFS from definitions.h:1406, a different
+    enumerator); uni_comp_ref_cdf dims [3][8][3] -> [3][3][3] (144 -> 54 B,
+    72 -> 27 elements); every other cdfavg.h constant checked against the
+    reference (TX_SIZES 5, INTER_COMPOUND_MODES 8, SINGLE_REFS 7,
+    COMP_REF_TYPE_CONTEXTS 5, UNI_COMP_REF_CONTEXTS 3, FWD_REFS 4, BWD_REFS
+    3, TXFM_PARTITION_CONTEXTS 21); cdfavg.cpp AVERAGE_CDF(uni_comp_ref_cdf,
+    ..., 2) is reference enc_dec_process.c:2620 verbatim; no consumer
+    outside l18 includes cdfavg.h (l16/l7/rdo_shims already use 4). RED
+    test_encdec.cpp new TEST_CASE: CHECK(UNIDIR_COMP_REFS == 4) 9 == 4;
+    CHECK(== BWD_REFS + 1) 9 == 4; sizeof == 3*3*3*sizeof(AomCdfProb)
+    144 == 54; l18 150/151, 3 failed; after the header fix avgCdfSymbols
+    touchedCount RED 8084 == 8129 (-45 = 3*5*3, the shrunk uni rows) and
+    the fixture was updated to 8084 touched / 10,406 elements (was
+    8,129/10,451). GREEN l18 151/151 / 1,411,203; full ctest 20/20 @
+    376.90 s at 092d933; GATE 920,805 B / 442 lines diff 0; expected_rdo
+    660,376 B / 6,561 lines unchanged; expected_p2search 60,034 B / 665
+    rows; 15 .obu unchanged; l18-only, no golden/artifact change.
+    AUDIT FINDING (docs-p2h, recorded in README/provenance/layers count
+    corrections; verification assigned to the P2-13 agent): at c19fbc4 the
+    l17 source has 199 TEST_CASEs (198 + test_p2_12c_mask_golden.cpp with
+    its 1 case / 152 assertions) but build/src/l17_inter/
+    av1_l17_inter_tests.vcxproj OMITTED the new file, so the reported l17
+    198/198 / 165,666 is a stale-exe count; derived true count 199 / 165,818
+    until reconfigure+rebuild+re-run confirms it. Same for l6: the 374/374 /
+    552,980 reported at fe87e45/c19fbc4 is the 440d4ce count; cmp row 17
+    adds ~139 assertions -> 553,119 derived. Other count corrections: P2-12c
+    rate-bridge RED is at :70 not :69; "first change line 5124" is 0-based
+    (1-based 5,125, last 6,455); svt_rdo_gen.c strict common byte prefix
+    192,789/192,790 (all old lines unchanged; old trailing blank becomes a
+    separator); rdo_shims.h:441 comment cites definitions.h:1367 for
+    TOTAL_UNIDIR_COMP_REFS (reference :1406); l19 test comment says cmp 17
+    is "Section 15" (row 17 is emitted by Section 17 via shared cmp_emit;
+    Section 15 is the row-family emitter); cmp 17 committed row has 7
+    candidates (cand 0 234,996,087; cand 1 803,963,872; cand 4 84,378,546;
+    cand 6 196,496,743) - full table in README/provenance.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -7300,12 +7336,16 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   66,829, ctest 20/20 @ 373.60 s at c19fbc4; GATE 920,805 B / 442 lines /
   diff 0; 15 .obu + 4 recon raws. Flagged: l18 cdfavg.h UNIDIR_COMP_REFS=9
   defect; wedge-arm G2 row blocked (wedge-mask family not extracted).
-  NEXT ACT: P2-12e (l18 cdfavg.h UNIDIR_COMP_REFS 9 -> 4 + dimension/tests;
-  small fix first, no golden change) and P2-13 artifact D (OBMC + warped
-  motion: header is_motion_mode_switchable=1, allow_warped_motion=1; wire
-  P2-4/P2-8 refinements into injNonSimpleModes with real InjNsWalls, OBMC/
-  warped prediction + precomputeObmcData; emit writeMotionMode; recover
-  wm_params; trans_face_off=0; RED refinement transcription + decision row
+  After P2-12e (092d933): l18 cdfavg UNIDIR 9 -> 4 + [3][3][3] dims; l18
+  151/151 / 1,411,203; ctest 20/20 @ 376.90 s; GATE/expected_rdo/p2search/
+  15 .obu unchanged. Audit finding: l17 new mask case missing from the built
+  exe at c19fbc4 (stale 198/198; derived 199 / 165,818); l6 derived 553,119;
+  reconfigure+rebuild+re-run assigned to the P2-13 agent.
+  NEXT ACT: P2-13 artifact D (OBMC + warped motion: header
+  is_motion_mode_switchable=1, allow_warped_motion=1; wire P2-4/P2-8
+  refinements into injNonSimpleModes with real InjNsWalls, OBMC/warped
+  prediction + precomputeObmcData; emit writeMotionMode; recover wm_params;
+  trans_face_off=0; RED refinement transcription + decision row
   + decode 1:1; motion_mode symbol matches decoder context); then P2-14
   artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS; may carry
   the wedge-mask extraction/G2 row), P2-16 close (P2 reference-port floor

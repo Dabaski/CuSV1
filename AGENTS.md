@@ -365,13 +365,13 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 373.60 s** (measured 2026-12-17 at c19fbc4;
+- **ctest: 20/20 passed, 0 failed, 376.90 s** (measured 2026-12-17 at 092d933;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
   at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
-  at fe87e45;
+  at fe87e45, 373.60 s at c19fbc4;
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
@@ -652,8 +652,26 @@ ceiling, not a working encoder.
   transcription + l7 writer tests / G2 cmp rows 12-15. FLAGGED pre-existing
   defect, NOT fixed (fix as P2-12e): src/l18_picmgmt/cdfavg.h:62
   `constexpr int UNIDIR_COMP_REFS = 9;` and :165 uni_comp_ref_cdf [3][8][3]
-  vs reference [3][3][3]; l7 inter_symbols.h:122 already 4. NEXT: P2-12e
-  (l18 cdfavg UNIDIR fix), P2-13 artifact D (OBMC + warped motion: header
+  vs reference [3][3][3]; l7 inter_symbols.h:122 already 4. P2-12e 092d933
+  RESOLVED it: UNIDIR_COMP_REFS 9 -> 4 (9 is TOTAL_UNIDIR_COMP_REFS), dims
+  [3][3][3] (144 -> 54 B, 72 -> 27 elements), other cdfavg constants
+  enumerated and matching, AVERAGE_CDF verbatim, no consumer outside l18;
+  RED test_encdec new TEST_CASE 9==4 / 9==4 / 144==54 (l18 150/151) then
+  touchedCount 8084==8129 (-45 = 3*5*3) fixture updated to 8084/10,406;
+  GREEN l18 151/151 / 1,411,203; ctest 20/20 @ 376.90 s; GATE/expected_rdo/
+  p2search/15 .obu unchanged. AUDIT FINDING (docs-p2h): at c19fbc4 the l17
+  source has 199 TEST_CASEs (198 + new test_p2_12c_mask_golden.cpp, 1 case /
+  152 assertions) but build/src/l17_inter/av1_l17_inter_tests.vcxproj
+  OMITTED the new file - reported l17 198/198 / 165,666 is a stale-exe
+  count, derived true 199 / 165,818 pending reconfigure+rebuild+re-run;
+  l6 cmp row 17 adds ~139 assertions -> 553,119 derived (reported 552,980
+  is the 440d4ce count). Other corrections: P2-12c rate-bridge RED at :70
+  not :69; "first change line 5124" is 0-based (1-based 5,125, last 6,455);
+  svt_rdo_gen.c common byte prefix 192,789/192,790; rdo_shims.h:441
+  comment cites definitions.h:1367 (reference :1406); l19 comment "Section
+  15" vs row emitted by Section 17 via shared cmp_emit; cmp 17 has 7
+  candidates (cand 0 234,996,087; cand 1 803,963,872; cand 4 84,378,546;
+  cand 6 196,496,743). NEXT: P2-13 artifact D (OBMC + warped motion: header
   is_motion_mode_switchable=1, allow_warped_motion=1; wire P2-4/P2-8
   refinements into injNonSimpleModes with real InjNsWalls; OBMC/warped
   prediction + precomputeObmcData; writeMotionMode; recover wm_params;

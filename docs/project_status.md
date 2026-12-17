@@ -46,13 +46,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at c19fbc4 (373.60 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 092d933 (376.90 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
-  at fe87e45;
+  at fe87e45, 373.60 s at c19fbc4;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -295,6 +295,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   lines; expected_p2search 60,034 B; 15 committed .obu. Flagged pre-existing
   l18 cdfavg.h UNIDIR_COMP_REFS = 9 defect (fix P2-12e); mask G2 row is
   DIFFWTD-arm only (wedge arm blocked: wedge-mask family not extracted).
+  P2-12e 092d933 fixed the l18 cdfavg.h defect: UNIDIR_COMP_REFS 9 -> 4,
+  uni_comp_ref_cdf [3][3][3] (144 -> 54 B); RED test_encdec 9==4 / 9==4 /
+  144==54 + touchedCount 8084==8129; l18 151/151 / 1,411,203; ctest 20/20 @
+  376.90 s; GATE/expected_rdo/p2search/15 .obu unchanged. Audit finding:
+  the l17 mask golden case (test_p2_12c_mask_golden.cpp) was omitted from
+  the built av1_l17_inter_tests.vcxproj at c19fbc4, so the reported l17
+  198/198 / 165,666 is a stale-exe count; derived true 199 / 165,818;
+  reconfigure+rebuild+re-run assigned to the P2-13 agent (l6 cmp row 17
+  adds ~139 assertions -> 553,119 derived).
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

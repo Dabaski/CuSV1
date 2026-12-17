@@ -380,6 +380,21 @@ G2 cmp rows 12-15); C2 exercises comp_group_idx + diffwtd mask literal at
 src/l18_picmgmt/cdfavg.h:62 UNIDIR_COMP_REFS = 9 ([3][8][3] vs [3][3][3]);
 fix P2-12e. P2 remaining: P2-12e, P2-13..P2-15 artifacts D-F, P2-16 close.
 
+**P2-12e LANDED (2026-12-17, 092d933):** src/l18_picmgmt/cdfavg.h:62
+UNIDIR_COMP_REFS 9 -> 4 (9 is TOTAL_UNIDIR_COMP_REFS, a different
+enumerator); uni_comp_ref_cdf dims [3][8][3] -> [3][3][3] (144 -> 54 B, 72
+-> 27 elements); other cdfavg.h constants enumerated and matching;
+AVERAGE_CDF(uni_comp_ref_cdf, ..., 2) verbatim; no consumer outside l18.
+RED test_encdec new TEST_CASE: UNIDIR_COMP_REFS == 4 (9==4), == BWD_REFS +
+1 (9==4), sizeof == 3*3*3*sizeof(AomCdfProb) (144==54), l18 150/151 3
+failed; after the header fix touchedCount 8084==8129 (-45 = 3*5*3) and
+fixture to 8084 touched / 10,406 elements. GREEN l18 151/151 / 1,411,203;
+ctest 20/20 @ 376.90 s; GATE/expected_rdo/p2search/15 .obu unchanged;
+l18-only. Audit finding: l17 new mask golden case missing from built exe
+at c19fbc4 (stale 198/198; derived 199 / 165,818); l6 derived 553,119;
+reconfigure+rebuild+re-run assigned to P2-13 agent. P2 remaining: P2-13..
+P2-15 artifacts D-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

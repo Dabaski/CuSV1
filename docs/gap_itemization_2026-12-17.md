@@ -137,6 +137,15 @@
 > + helpers + shims + init); l18 `cdfavg.h` UNIDIR_COMP_REFS = 9 defect
 > (fix P2-12e); neither is a coverage ledger move; the ~4,100 nb P2 floor
 > estimate is not re-struck.
+> **UPDATE 10 (same day): P2-12e 092d933 fixed the l18 cdfavg.h
+> UNIDIR_COMP_REFS 9 -> 4 defect (dims [3][3][3], 144 -> 54 B; RED
+> test_encdec 9==4 / 9==4 / 144==54 + touchedCount 8084==8129; l18 151/151
+> / 1,411,203; ctest 20/20 @ 376.90 s; GATE/expected_rdo/p2search/15 .obu
+> unchanged; l18-only).** Audit finding recorded in the docs: at c19fbc4
+> the l17 mask golden case was omitted from the built test exe (stale
+> 198/198 count; derived 199 / 165,818) and l6 cmp row 17 adds ~139
+> assertions (derived 553,119); reconfigure+rebuild+re-run assigned to the
+> P2-13 agent. Not a coverage ledger move.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
