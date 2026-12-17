@@ -15,7 +15,7 @@ l1_pixels  strided pixel buffers
 l2_gpurt   NVRTC JIT + CUDA driver-API runtime
 l3_transforms   transforms + quantizer     (host + GPU twins)
 l4_intra        intra prediction          (host + GPU twins)
-l5_motion       SAD                       (host; GPU at 4x4/8x8)
+l5_motion       SAD + searched ME         (host; GPU at 4x4/8x8)
 l6_pipeline     composition + decision    (host + GPU frame paths)
 l7_entropy      entropy coder + symbols   (host, gate-exact)
 l8_bitstream    raw-bit writer + OBU      (host, gate-exact)
@@ -29,7 +29,8 @@ l13_palette     palette + k-means + segmentation (host; PAL1/SEG1)
 l14_utility     block geometry + utilities (host; U1)
 l15_rc          rate-control tables + arithmetic (host; RC1/RC2)
 l16_rdo         rate-estimation + trellis + symbol costs + mode config
-                                       (host; RE1-RE7, wired into l6)
+                                       (host; RE1-RE7 + P2-6 inter rate fill,
+                                       wired into l6)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1)
 l18_picmgmt     picture management + threading
@@ -149,6 +150,30 @@ bd 8).
 
 ## l5_motion - SAD
 
+ P2-2/P2-3/P2-4 (2026-12-17) added `subpel_tree.{h,cpp}`: the nine
+ mcomp.c subpel helpers (P2-2 `4d36ac7`: `upsampledPrefError`,
+ `checkBetterFast`, `checkBetter`, `firstLevelCheck`, `secondLevelCheckV2`,
+ `upsampledSetupCenterError`, `firstLevelCheckFast`, `secondLevelCheckFast`,
+ `twoLevelChecksFast`), both mcomp subpel trees (P2-3 `bbf1b00`:
+ `findBestSubPixelTreePruned`, `findBestSubPixelTree` over
+ `SubpelTreeCtx`/`SubpelTreeParams`), and the av1me.c OBMC subpel surface
+ (P2-4 `bd6bc12`: `obmcSearchStepTable`, `upsampledObmcPrefError`,
+ `upsampledSetupObmcCenterError`, `findBestObmcSubPixelTreeUp`, with
+ `setupObmcCenterError` reused from A3M). The oracle is the G4c/G4d
+ `golden_p2search` target (665 rows / 60,034 B; l5
+ `test_p2search_golden.cpp` replays 240 helper + 219 tree + 190 OBMC rows;
+ l6 `test_md_subpel_tree.cpp` binds the real pruned tree). `SubpelVarParams`
+ gains `vf`/`svf`/`ovf`/`osvf`, `subpelSearchType`, `w`/`h`, `biasFp` and
+ the injected `upsampledPredFn`; `xd`/`cm` are dropped (the upsampled
+ predictor is the injected callable, `is_scaled` an explicit parameter),
+ and the OBMC carrier pre-resolves the reference plane into `refBuf`.
+ P2-5 `57d1dd9` added `motionEstimationB64` (motion_estimation.c:2888-2963)
+ and `performGmDetection` (:2636-2735) to `me_drivers.{h,cpp}`, with
+ `PcsCtx` gaining `rcMeAllowGm`/`gmEnabled` and `MeCtx` gaining
+ `tfMeExitTh`/`tfUsePred64x64OnlyTh`; the GM surface is oracle-checked by
+ an independent transcription (no golden rows; 13 mutations killed).
+ l5_motion: 220/220 cases / 102,074 assertions at P2-5.
+
  A3F (2026-11-14) added me_drivers.{h,cpp} (1,425 nb): the motion_estimation.c open-loop/HME/prehme/integer-search drivers (the open-loop search-point walkers, hme_level_0/1/2, hme_level0/1/2_b64, prehme_core/b64, integer_search_b64, set_final_search_centre_sb, init_zz_sad, hme_b64) + me_sad_calculation.c initialize_buffer_32bits.
 
 A3M (2026-11-13) added `motion_search.{h,cpp}` (1,361 nb): the av1me.c cost/range/site family, the mcomp.c cost/subpel family, the motion_estimation.c SAD aggregation quintet and the MeCtx/PcsCtx-carried driver helpers. The full search drivers and the rtcd vtable stay parked.
@@ -187,6 +212,20 @@ quartet, `init_wm_samples` and `warped_motion_parameters` stay parked
 named. 91 cases / 783 assertions.
 
 ## l6_pipeline - composition + decision
+
+ P2-3/P2-6 (2026-12-17): `mdSubpelSearch` and `readRefineMeMvs` now run
+ through the real l5 subpel tree - `MdSubpelParams` gains `int bsize`
+ (`ctx->blk_geom->bsize`) and
+ `src/l6_pipeline/tests/test_md_subpel_tree.cpp` binds
+ `findBestSubPixelTreePruned` as `MdSubpelSearchFn` (the binding is
+ test-side; P2-8 owns the driver). The 16 `g4c_mdc` golden rows match
+ through `mdSubpelSearch`, and the 4 `readRefineMeMvs` rows are the
+ allow_hp == 0, unclipped-fullpel-MV subset of those same rows. P2-6
+ (`87ab7cf`) changed 5 lines in `pipeline.cpp`: `initRdliteFrameCtx` now
+ passes `is_i_slice = true` to `l16_rdo::estimateSyntaxRate` and still
+ fills the intra/inter flag family through `estimateIntraInterRate`. The
+ `pipeline` target stays at 362/362 cases / 551,583 assertions at P2-3
+ through P2-6 (unchanged by P2-4/P2-5/P2-6).
 
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
@@ -611,6 +650,23 @@ stay parked named.
 
 ## l16_rdo - rate estimation + trellis + symbol costs (RE-series)
 
+ P2-6 (2026-12-17, `87ab7cf`): the inter rate fill landed. `rate_est.h`
+ gains the inter dimensions, the 20 inter fac-bit families on
+ `MdRateEstimationContext` and the 20 inter CDF families on `FcSyntaxCdfs`;
+ `estimateSyntaxRate` takes `bool is_i_slice` and the `!is_i_slice` block
+ (md_rate_estimation.c:270-363) is ported verbatim (comp_inter/single_ref/
+ comp_ref_type/uni_comp_ref/comp_ref/comp_bwdref, inter compound/motion/
+ inter-intra/wedge, comp_idx/comp_group_idx, newmv/zeromv/refmv/drl;
+ `wedge_idx` gated by `getInterinterWedgeBits`); `initFrameRateTables`
+ (md_config_process.c:297-331 derivation tail :318-330) lands in
+ `md_inject.{h,cpp}` over `FrameRateTableIn` + `NmvRateCtx`. The oracle is
+ G2 `expected_rdo.txt`, 371,537 -> 579,777 B / 5,111 -> 5,311 lines (+200
+ = 4 is_i_slice=false cases x 50 rows; all 5,111 pre-P2-6 lines
+ byte-identical); 4 exempt layout-UB cells are pinned divergent
+ (`sr_inter_swi[0]`, `sr_inter_mm[0]`, `sr_inter_fi[0]`,
+ `sr_inter_ib[0]`); l16_rdo 338/338 cases / 6,922,191 assertions. P2-7
+ (inter fast costs) did not land this round.
+
  A4D (2026-11-14) added the product_coding_loop.c stage/pruning/move/recon remainder + rd_cost partition cost (1,423 nb A4 + 37 A3). A4E (2026-11-14) added the candidate-injection family + md_config derivations (1,450 nb A4 + 74 A3). A4F (2026-11-14) added the full_loop.c remainder (765 nb).
 
 A4M (2026-11-14) added md_slices2 (1,087 nb): the mode_decision.c remainder. A4C (2026-11-14) added md_core (2,125 nb): the product_coding_loop.c fast-loop/stage/search/recon-chain remainder and the md_process.c tail.
@@ -835,10 +891,21 @@ hand-traces:
    tail.
 4. `golden_primitives.exe` dumps the primitive vectors; its output is
    diffed against `committed expected_primitives.txt` (442 lines,
-   920,805 B, re-measured 2026-12-17 at 791343c; 427 lines / 885,347 B
-   before the M1 inter drives - 0 diff is a commit precondition).
+   920,805 B, re-measured 2026-12-17 at 791343c and unchanged at 87ab7cf;
+   427 lines / 885,347 B before the M1 inter drives - 0 diff is a commit
+   precondition).
    Round-trips and inequalities exit nonzero inside the generator itself.
 5. `golden_frame.exe` captures the D-policy frame golden.
+6. `golden_p2search.exe` (G4c/G4d, P2-1 `4b15189`) dumps the subpel-search
+   goldens; its output is diffed against `expected_p2search.txt` (665 rows,
+   60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at HEAD; separate from
+   the main GATE). Replayed by l5 `test_p2search_golden.cpp` and l6
+   `test_md_subpel_tree.cpp`.
+7. `golden_rdo.exe` (G2) dumps the rate-estimation/mode-config goldens;
+   `expected_rdo.txt` is 5,311 lines / 579,777 B after P2-6 `87ab7cf`
+   (371,537 B / 5,111 lines before; the prefix is byte-identical), replayed
+   by `src/l16_rdo/tests/test_rdo_golden.cpp`, `test_mode_config.cpp` and
+   `test_md_inject.cpp`.
 
 ## Test suite map
 
@@ -847,8 +914,10 @@ l4_intra, l5_motion, l7_entropy, l6_pipeline, l8_bitstream,
 l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
-target #20, l19_encoder; ctest 20/20 passed in 397.36 s at 791343c
-(2026-12-17; docs quoting 19/19 are pre-M1). GPU-required tests skip with
+target #20, l19_encoder; ctest 20/20 passed in 388.65 s at 87ab7cf
+(2026-12-17, P2-6; 406.67 s at bbf1b00 P2-3, 398.00 s at bd6bc12 P2-4,
+390.39 s at 57d1dd9 P2-5, 382.59 s at 4b15189 P2-1; 397.36 s at 791343c
+M1-a4c; docs quoting 19/19 are pre-M1). GPU-required tests skip with
 a `SKIP:`-prefixed message when no CUDA device is present.
 `ctest --test-dir build` runs all twenty.
 

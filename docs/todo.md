@@ -6173,12 +6173,21 @@ Slices as actually landed:
     but measured GREEN = 203 cases / 69,054; P2-2 message says 203/11 new
     but measured = 212 cases / 88,352; chain 67,041 (pre-existing) + 19,298
     (9 replay cases) + 3,532 (tree tests) + 8,916 (OBMC) = 100,800 (also in
-    P2-4's commit message). Deviations: xd/cm (and OBMC mi_row/mi_col/
-    is_second) dropped - ref plane pre-resolved into refBuf; mdc golden
-    param derivation is an independent transcription in main_p2search.c
-    (shared-misread risk named, mitigated by 219 direct tree rows);
-    readRefineMeMvs golden on 4 rows (allow_hp==0 unclipped, border 32);
-    the unpruned-tree mvp_th/PME arms pinned via g4c_tree ictx rows only.
+    P2-4's commit message). Additional count corrections from the docs audit:
+    P2-2's "180 helper rows" is a miscount - the nine families sum to 240
+    (42 g4c_uppred + 60 g4c_upsetup + 32 g4c_cbf + 24 g4c_cb + 17 g4c_flc +
+    16 g4c_slc2 + 18 g4c_flcf + 20 g4c_slcf + 11 g4c_tlcf), so expected_p2search
+    = 240 helpers + 219 tree rows + 16 g4c_mdc + 190 g4d = 665; "16 mdc +
+    4 rrm" = 16 g4c_mdc rows with readRefineMeMvs replaying 4 of them (the
+    test asserts checked == 4); extract_p2search.ps1 has 38 verbatim blocks
+    (18 mcomp.c fns + 2 mcomp.h + 11 av1me.c fns/tables + 5 av1me.c macros
+    + 1 rd_cost.c + 1 MvJointType enum), not "16+13". Deviations: xd/cm
+    (and OBMC mi_row/mi_col/is_second) dropped - ref plane pre-resolved
+    into refBuf; mdc golden param derivation is an independent transcription
+    in main_p2search.c (shared-misread risk named, mitigated by 219 direct
+    tree rows); readRefineMeMvs golden on 4 rows (allow_hp==0 unclipped,
+    border 32); the unpruned-tree mvp_th/PME arms pinned via g4c_tree ictx
+    rows only.
     DEVIATION NOTE: P2-3 changed the shared p2search generator in place
     (expected_p2search 615 -> 665 rows); the main expected_primitives GATE
     is separate and untouched.

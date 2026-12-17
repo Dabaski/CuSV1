@@ -56,6 +56,27 @@ above each). No golden is hand-typed.
   block's mode is decided by the D2 policy (all 13 PredictionModes scored by
   SAD, lowest wins, tie = lowest index) against RECONSTRUCTED neighbors.
   Outputs mode map + recon + coeffs.
+- `extract_p2search.ps1` / `p2search_shims.h` / `main_p2search.c` /
+  `svt_p2search_gen.c` / `expected_p2search.txt` - the G4c/G4d subpel-search
+  oracle (P2-1..P2-4, 2026-12-17). `extract_p2search.ps1` copies VERBATIM
+  into `svt_p2search_gen.c` (38 blocks, no textual substitution): 18
+  functions from `mcomp.c` + the `mcomp.h` pair `svt_mv_cost` /
+  `svt_av1_is_subpelmv_in_range`, 11 functions/tables from `av1me.c` + its
+  five `DIST` / `CHECK_BETTER*` / `SECOND_LEVEL_CHECKS_BEST` macros,
+  `rd_cost.c`'s `svt_av1_get_mv_joint` and the `MvJointType` enum.
+  `p2search_shims.h` holds minimal verbatim-field carriers plus the four
+  reference LUTs (`eb_num_pels_log2_lookup`, `block_size_wide/high`,
+  `mi_size_wide/high`, `svt_aom_eb_av1_var_offs`), each citing its SVT
+  header. `main_p2search.c` is the only TU and emits 16 row families (665
+  rows / 60,034 B ASCII+LF); replayed by
+  `src/l5_motion/tests/test_p2search_golden.cpp` and, through the real l6
+  binding, `src/l6_pipeline/tests/test_md_subpel_tree.cpp`. Separate from
+  the main GATE.
+- `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
+  `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
+  (`golden_rdo`), 5,311 lines / 579,777 B ASCII+LF after the P2-6 update
+  (2026-12-17); replayed by `src/l16_rdo/tests/test_rdo_golden.cpp` plus the
+  mode-config and md-inject tests. See the P2 golden surfaces section below.
 
 ## Regeneration
 
@@ -142,6 +163,11 @@ build\golden_gen\Release\golden_frame.exe        # D-policy frame golden
 | default_newmv_cdf (cabac_context_model.c:348-350), default_zeromv_cdf (:352-354), default_refmv_cdf (:356-358), default_intra_inter_cdf (:441-443), default_single_ref_cdf (:459-463) | Codec/cabac_context_model.c | a4b (2026-12-17) forced-inter walk: the five inter default CDF tables, verbatim in the svt_gen.c tail (G2) |
 | MvReferenceFrame enum + mode-context macros (NEWMV/GLOBALMV/REFMV_MODE_CONTEXTS, offsets, masks, INTRA_INTER_CONTEXTS, REF_CONTEXTS) | Codec/definitions.h:1319-1329, :1346, :1348, :1357-1386 | a4b: inter CDF table dimensions; svt_gen.c tail |
 | default_inter_ext_tx_cdf, EXT_TX_SETS_INTER (=4) | Codec/cabac_context_model.c:316-333, Codec/definitions.h:1103 | a4c: luma inter tx-type CDFs (eset 3, DCT_IDTX; svt_gen.c tail) + the l7 `.inc` extract |
+| svt_upsampled_pref_error (mcomp.c:112-152), svt_check_better_fast (:176-215), svt_check_better (:219-246), svt_first_level_check (:256-284), svt_second_level_check_v2 (:289-348), svt_upsampled_setup_center_error (:351-359), first_level_check_fast (:364-418), second_level_check_fast (:422-554), two_level_checks_fast (:559-595), svt_av1_find_best_sub_pixel_tree_pruned (:599-681), svt_av1_find_best_sub_pixel_tree (:683-770), plus the cost carries (svt_mv_err_cost, svt_mv_err_cost_, svt_get_subpel_part, svt_get_buf_from_mv, svt_estimated_pref_error, get_best_diag_step, svt_aom_fp_mv_err_cost) and svt_mv_cost / svt_av1_is_subpelmv_in_range | Codec/mcomp.c, Codec/mcomp.h | G4c (P2-1/P2-2/P2-3): subpel helpers + both subpel trees; `extract_p2search.ps1` -> `svt_p2search_gen.c` |
+| svt_aom_mv_err_cost_light, svt_aom_mv_err_cost, svt_av1_set_mv_search_range, set_subpel_mv_search_range, search_step_table (av1me.c:708-721), setup_obmc_center_error, upsampled_obmc_pref_error (:811-848), upsampled_setup_obmc_center_error (:850-866), sp (:869-871), pre (:873-876), svt_av1_find_best_obmc_sub_pixel_tree_up (:878-1054), DIST / CHECK_BETTER / CHECK_BETTER0 / CHECK_BETTER1 / SECOND_LEVEL_CHECKS_BEST | Codec/av1me.c | G4d (P2-1/P2-4): the OBMC subpel tree surface; `extract_p2search.ps1` -> `svt_p2search_gen.c` |
+| svt_av1_get_mv_joint + MvJointType | Codec/rd_cost.c, Codec/cabac_context_model.h | G4c/G4d: mv joint classifier |
+| eb_num_pels_log2_lookup (common_utils.c:39), block_size_wide/high (:286-289), mi_size_wide/high (:292-293), svt_aom_eb_av1_var_offs (pic_analysis_process.c:936) | Codec/common_utils.c, Codec/pic_analysis_process.c | G4c/G4d `p2search_shims.h` reference LUTs (the four tables the compiled trees index) |
+| get_interinter_wedge_bits (md_rate_estimation.c:24-27) + svt_aom_get_wedge_params_bits (inter_prediction.c:2001-2024 bits column) | Codec/md_rate_estimation.c, Codec/inter_prediction.c | P2-6 (G2, `extract_rdo.ps1`): wedge_idx fill gate; `svt_rdo_gen.c` +6 lines |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -385,6 +411,73 @@ that file - currently **442/442 lines identical**, covering (re-measured
     `structural_inter_64_g32.obu` (`e4e503d`) close the three-way
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
+
+## P2 subpel-search and inter-rate goldens (P2-1..P2-6, 2026-12-17)
+
+- G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
+  `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
+  `expected_p2search.txt`; target added by P2-1 `4b15189`; separate from
+  the main GATE). The oracle is the COMPILED SVT bodies, replayed by l5
+  `test_p2search_golden.cpp` and l6 `test_md_subpel_tree.cpp` (P2-3
+  `bbf1b00`).
+  - Shims: `p2search_shims.h` carries the minimal verbatim-field
+    `MacroBlockD` / `Av1Common` / `ModeDecisionContext` / `IntraBcContext`
+    windows and the four reference LUTs above. The deterministic variance
+    shims `svtd_vf` / `svtd_svf` / `svtd_ovf` / `svtd_osvf` and the
+    injected `svt_aom_upsampled_pred` bridge live in `main_p2search.c` and
+    are mirrored by both replay tests: the golden pins tree arithmetic,
+    not the l12 upsampled predictor. Every row carries all scalar inputs.
+  - Row families (16, 665 rows / 60,034 B ASCII+LF at P2-3; unchanged at
+    P2-4): g4c_uppred 42, g4c_upsetup 60, g4c_cbf 32, g4c_cb 24, g4c_flc
+    17, g4c_slc2 16, g4c_flcf 18, g4c_slcf 20, g4c_tlcf 11 (240 helper
+    rows total), g4c_treep 113, g4c_tree 106 (219 tree rows; all 22 block
+    sizes + config sweeps: allow_hp, forced_stop 0..3, iters 0..3,
+    pred_variance_th, abs_th_mult, round_dev_th 0..100000, skip_diag 0..4,
+    bias_fp, cost types ENTROPY/L1/OPT/NONE, ictx fp_me_dist / mvp-skip /
+    PME arms, matched-ref scenario), g4c_mdc 16 (the `md_subpel_search`
+    derivation + pruned tree), g4d_step 12, g4d_obmcpref 36, g4d_obmcsetup
+    48, g4d_obmc 94 (all 22 sizes + allow_hp / forced_stop 0..3 / iters
+    1..3 / is_second / approx_inter_rate lp 0-1 /
+    use_accurate_subpel_search 0-2 / tight-limits / set_subpel clamp).
+  - Determinism and growth: two consecutive generator runs were
+    byte-identical (raw stdout 60,699 B at P2-3, CR-stripped to LF for
+    `expected_p2search.txt`); P2-1's first emit was 615 rows / 53,775 B,
+    and P2-3 appended +50 tree rows (treep 88 -> 113, tree 81 -> 106) to
+    665 rows / 60,034 B. P2-3 also fixed the 128-wide src-fixture OOB with
+    a 256-wide `svtd_src_big` plane and added the skip_diag 0..4 sweep.
+    P2-2 replayed all 240 helper rows and P2-4 all 190 g4d rows on first
+    build.
+- G2 `golden_rdo` P2-6 update (`87ab7cf`). The serialized G2 generator
+  event: the four inter CONFIG forks in `rdo_shims.h` (`CONFIG_ENABLE_OBMC`,
+  `_INTER_COMPOUND`, `_INTER_INTRA`, `_WARP`) flip 0 -> 1 to the pinned
+  non-RTC defaults (EbConfigMacros.h:167/:187/:191/:226);
+  `extract_rdo.ps1` adds `get_interinter_wedge_bits`
+  (md_rate_estimation.c:24-27) -> +6 lines in `svt_rdo_gen.c`; the shim
+  FRAME_CONTEXT gains the 20 inter CDF families (appended LCG draws at the
+  END of `fill_fc_lcg`, so pre-P2-6 fixtures are unchanged) and a
+  `svt_aom_get_wedge_params_bits` bits-column shim (inter_prediction.c:
+  2001-2024; 4 for the nine wedge sizes, else 0); `main_rdo.c` adds
+  `emit_estimate_syntax_rate_inter` (4 is_i_slice=false cases at the end
+  of main(), sr_inter_* tags: init + 29 shared spans + 20 inter spans = 50
+  rows per case).
+  - `expected_rdo.txt` guard (measured old vs new): 371,537 -> 579,777 B
+    (+208,240 B), 5,111 -> 5,311 lines (+200 = 4 cases x 50 rows); the
+    first 371,537 bytes compare equal, so all 5,111 pre-P2-6 lines are
+    byte-identical and the old 4 golden rows replay unchanged; two runs
+    byte-identical to the committed file.
+  - Four exempt cells in the is_i_slice=false rows are reference
+    layout-UB landings vs the port's struct order, pinned divergent by a
+    dedicated test: sr_inter_swi[0], sr_inter_mm[0], sr_inter_fi[0],
+    sr_inter_ib[0] (the reference's row terminators land on different
+    struct fields; see `src/l16_rdo/rate_est.h` `onePastGuard` and
+    `test_rdo_golden.cpp` "golden sr_inter exempt cells"). Every other
+    cell is strict, including sr_inter_ii_m[0][0] and sr_inter_cm[0][0].
+- P2 summary counts at 87ab7cf (HEAD 5c50c65 is docs-only; code unchanged):
+  main GATE 442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows /
+  60,034 B (diff 0); expected_rdo 5,311 lines / 579,777 B; l5_motion
+  220/220 cases / 102,074 assertions; l6 pipeline 362/362 / 551,583;
+  l16_rdo 338/338 / 6,922,191; ctest 20/20 @ 388.65 s. P2-7 (inter fast
+  costs) did NOT land this round (named in 87ab7cf; scoped in 5c50c65).
 
 ## EC3 scope statement
 

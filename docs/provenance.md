@@ -118,6 +118,8 @@ port (tests in test_transform.cpp).
 | C_DEFAULT/compute_sad_c.c:103-193 + C_DEFAULT/sad_av1.c:36-64 (+ the :21-:40 helper) | SW1: the SAD wrapper instances - `nxmSadKernelHelper` (the svt_nxm_sad_kernel_helper_c verbatim port) + the sadMxN macro + all 22 instances, the sadMxNx4D macro + all 22 instances, and the OBMCSADMxN macro + all 22 instances | exact (hand) | compute_sad_c.c and sad_av1.c land 100% of their portable surface, grep-verified 0 of 66 missing; the landed sad4x4..64x64 ARE the sadMxN instances at those five sizes; the PAIRED-METRIC CAVEAT STATED (instances are transcription of the reference's own dispatch surface; the algorithm cores were already landed) |
 | adaptive_mv_pred.c | AMVP1: the adaptive-MV-prediction candidate machinery in src/l5_motion/amvp.{h,cpp} (namespace motion::amvp) - `getBlockMv`/`clampMvRef`, the scan row/col/blk family, `hasTopRight`, `getRelativeDist`, `addTplRefMv`/`sortMvpTable`/`scanRowColLight`/`setupRefMvList`, `gmGetMotionVectorEnc`, `computeInterModeCtxLight`/`generateAv1MvpTable`/`getAv1MvPredDrl`, `recordSamples`/`av1FindSamples`, the overlappable counters, `isDvValid`, `refMvFromStack`/`findBest` | exact (hand) | 1,523 nb across 23 measured spans; 91 cases / 783 assertions; the struct walls threaded as TileInfo/BlockModeInfo/MbModeInfo/MacroBlockD/Av1Common/WarpedMotionParams/OrderHintInfo/TplMvRef/MvRefSetup carriers (the RE8A precedent); RED = LNK2019 x42 at the first full-API link; parks named: init_xd (74, the mi-grid wall), the mi-map mutation quartet (118), init_wm_samples (23), warped_motion_parameters (47) |
 | av1me.c + mcomp.c + motion_estimation.c (the pure search/cost/SAD surface) | A3M: the pure motion-search surface in src/l5_motion/motion_search.{h,cpp} (namespace motion; Mv/MvLimits/SearchSite/SearchInfo/SearchResults/SearchArea/MeCandidate carriers, SearchCtx/MeCtx/PcsCtx windows) - the cost/range/site family (`setMvSearchRange`, the mv_err_cost family, `init3smotionCompensation`, `isMvIn`, `getMvpredVar`, `exhaustiveMeshSearch`, `diamondSearchSad`, `setSubpelMvSearchRange`), the mcomp cost/subpel family, the motion_estimation SAD aggregation quintet and the carrier driver helpers | exact (hand) | 1,361 nb across 44 spans; 41 TEST_CASEs; the NEW_DIAMOND_SEARCH block (av1me.c:397-:416, 20 nb) is DEAD in the pinned tree (no define) and excluded; M5 is an EQUIVALENCE finding (a boundary-equal probe leaves every candidate in-range); parks named: init_fn_ptr (66, the rtcd vtable wall), search_step_table (16), full_pixel_diamond (58), the OBMC subpel tree driver (126), the open-loop/prehme/HME/integer-search drivers and the intrabc hash search; the mcomp.h svt_mv_cost + rd_cost.c get_mv_joint twins duplicated from l16 (l5 cannot link l16) |
+| mcomp.c:112-770 + av1me.c:708-1054 (the subpel helper/tree/OBMC surface) | P2-2 `4d36ac7` + P2-3 `bbf1b00` + P2-4 `bd6bc12`: `subpel_tree.{h,cpp}` - the nine mcomp.c helpers (`upsampledPrefError`, `checkBetterFast`, `checkBetter`, `firstLevelCheck`, `secondLevelCheckV2`, `upsampledSetupCenterError`, `firstLevelCheckFast`, `secondLevelCheckFast`, `twoLevelChecksFast`), both trees (`findBestSubPixelTreePruned`, `findBestSubPixelTree`) over `SubpelTreeCtx`/`SubpelTreeParams`, and the av1me.c OBMC surface (`obmcSearchStepTable`, `upsampledObmcPrefError`, `upsampledSetupObmcCenterError`, `findBestObmcSubPixelTreeUp` + `ObmcSubpelTreeParams`; `setupObmcCenterError` reused from A3M) | exact (hand) | G4c/G4d oracle `golden_p2search` (665 rows / 60,034 B; P2-1 `4b15189`): l5 `test_p2search_golden.cpp` replays 240 helper rows + 219 tree rows + 190 g4d rows, l6 `test_md_subpel_tree.cpp` binds the real pruned tree. Named deviations: `xd`/`cm` dropped (upsampled predictor injected as `SubpelVarParams::upsampledPredFn`; `is_scaled` an explicit parameter; variance/upsampled callables caller-supplied per the A3M Ruling 4 precedent); OBMC drops `xd`/`cm`/`mi_row`/`mi_col`/`is_second` (`refBuf` pre-resolved by the caller - the S5 ruling), 8-bit only, and `single_motion_search`'s OBMC arm is not wired (P2-8); l5 `220/220` cases / `102,074` assertions at P2-5 |
+| motion_estimation.c:2888-2963, :2636-2735 (+ me_context.h:471-472, definitions.h:2036-2037, coefficients.c:291-310) | P2-5 `57d1dd9`: `motionEstimationB64` + `performGmDetection` in `me_drivers.{h,cpp}`; `PcsCtx` gains `rcMeAllowGm`/`gmEnabled`, `MeCtx` gains `tfMeExitTh`/`tfUsePred64x64OnlyTh`; `motion_search.{h,cpp}` exports `mvxt`/`mvyt` + the two conversion tables (`meIdx85To16x16Conversion`, `meIdx16x16ToParent32x32Conversion`) | exact (hand) | transcription oracle (the design's acceptable fallback), not golden rows: 66 GM assertions over the 480p 64-PU / >480p 16-PU walk + 1,128 ME-entry assertions; 13 mutations killed; named equivalences: single-ref and general candidate paths output-identical for `numOfRef` [1,0], and GM thresholds 4 -> 5 / 32 -> 33 (compared quantities are multiples of 4); no new `golden_p2search` or GATE rows |
 
 ## l6_pipeline (src/l6_pipeline/pipeline.cpp)
 
@@ -139,6 +141,8 @@ port (tests in test_transform.cpp).
 | pd_process.c + pic_operators.c + coding_loop.c (the A6P remainder) | A6P: `pd_helpers.{h,cpp}` - the pd_process ref-management/skip-mode/sframe pure helpers (skip-mode gating, GM resolutions, pic-skipped, the ref-management slot state machine, sframe QP/positions, ref-list counts, past-picture search, delayed intra, ref-pics modulation), the pic_operators pack2d dispatches + five pic drivers, and the coding_loop.c CFL trio/composition/recon-copy helpers | exact (hand) | 1,062 nb charged to A6 (+42 to A2); 48 TEST_CASEs; the allocation/driver walls parked named |
 | pd_process.c + pred_structure.c (the drivers) | A6Q: `pd_driver.{h,cpp}` + `pd_pred_struct.{h,cpp}` - the pd_process RPS/mini-gop/sframe/HME/overlay drivers and the pred_structure surface | exact (hand) | 2,902 nb; 13 commits; the struct-walled remainder parked named |
 | coding_loop.c / entropy_coding.c inter surface (M1-a4b/a4c, 2026-12-17) | `encodeFrameInterQ` in `pipeline.h`/`pipeline.cpp` (`lumaB` 64 = the single 64x64 leaf, `lumaB` 32 = the 2x2 grid) + the inter emission seam in `inter_emission.{h,cpp}`: `writeForcedInterLeafSymbols`, `writeForcedInterGridLeaf`, `verifyForcedInter2x2Tile`; a4c6 `791343c` collapsed both forced walks onto the shared `writeForcedInterLeafSymbolsFor` / `InterGridState` / `fillLeafCarriers` / `derivedModeCtx` | adapted | forced-decision walk: LAST, NEARESTMV, MV=(0,0), EIGHTTAP_REGULAR, skip=0, TX_MODE_LARGEST. The mode block goes through the LANDED l7 inter writers (`writePartition`/`writeSkip`/`writeIsInter`/`writeRefFrames`/`writeInterMode`) - no second inter symbol implementation. `inter_emission.cpp` is the ONLY l6 TU including l7 `inter_symbols.h`: l16 `rate_est.h` SWITCHABLE_FILTERS macros collide with l7's InterpFilter enum. a4b: luma TX_64X64 runs the compacted 1024-position emission domain, U/V TX_32X32. a4c: root PARTITION_SPLIT ctx 12, leaf PARTITION_NONE ctx 8, single-ref P1/P3/P4 ctx 1 at TL then 2 at TR/BL/BR, mode_ctx 0/51/51/85 from l5 `computeInterModeCtxLight` over the extent-filled mi grid, luma TX_32X32 with the inter tx-type symbol (emitted at TL/TR where eob>0, legally skipped at BL/BR where eob=0), U/V TX_16X16 DCT_DCT (chroma never signals a tx-type); the read-back helper re-decodes the tile through l7 readers on fresh CDF state and memcmps `EcFrameContext` (covering `inter_ext_tx_cdf`) and `InterFc`. Tests: l6 360/360 (550,151 assertions at 791343c); l5 202/202 (2x2 `computeInterModeCtxLight` characterization in `test_amvp.cpp`) |
+| mcomp.c subpel trees (P2-3 `bbf1b00`, 2026-12-17) | `MdSubpelParams` gains `int bsize` (ctx->blk_geom->bsize, set in `mdSubpelSearch`), and `src/l6_pipeline/tests/test_md_subpel_tree.cpp` binds l5 `motion::findBestSubPixelTreePruned` as `MdSubpelSearchFn` (`mdSubpelTreeBinding`); `mdSubpelSearch` + `readRefineMeMvs` run through the REAL tree (no test-local tree twin; `md_core.{h,cpp}`) | adapted | the binding is test-side (P2-8 owns the driver); 16 `g4c_mdc` rows match through `mdSubpelSearch` (the tree is compiled SVT; the `md_subpel_search` derivation is transcribed in `main_p2search.c`); 4 `readRefineMeMvs` rows are the `g4c_mdc` subset with allow_hp == 0 and an unclipped fullpel ME mv (ref border 32); pipeline target 362/362 cases / 551,583 assertions at P2-3 and unchanged through P2-6 |
+| pipeline.cpp (`initRdliteFrameCtx`, P2-6 `87ab7cf`, 2026-12-17) | `l16_rdo::estimateSyntaxRate(&ctx->me, true, ...)` (is_i_slice = true, the intra-frame path) then `estimateIntraInterRate` fills the intra/inter flag family (the reference's `!is_i_slice` block does the same fill for inter frames) | exact (hand) | 5-line call-site change; the old 4 golden rows replay byte-identical; pipeline 362/362 / 551,583 unchanged; the l16 inter rate fill and `initFrameRateTables` land in l16_rdo (row above) |
 
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
@@ -301,6 +305,7 @@ family-level record:
 | product_coding_loop.c (the stage/pruning/move/recon remainder) + rd_cost.c partition cost | A4D: the product_coding_loop stage/pruning/move/recon remainder and the rd_cost partition cost, in src/l16_rdo | exact (hand) | 1,423 nb charged to A4 (+37 to A3); coverage-only |
 | candidate injection + md_config derivations | A4E: the candidate-injection family + md_config derivations in src/l16_rdo | exact (hand) | 1,450 nb charged to A4 (+74 to A3); coverage-only |
 | full_loop.c (the remainder) | A4F: the full_loop.c remainder in src/l16_rdo | exact (hand) | 765 nb; the pass2 remainder was reverted to A9E to avoid a double-count; coverage-only |
+| md_rate_estimation.c:24-27, :270-363, :76-364 + md_config_process.c:297-331 (P2-6 `87ab7cf`, 2026-12-17) | P2-6 inter rate fill: `rate_est.{h,cpp}` gains the inter dimensions, the 20 inter fac-bit families on `MdRateEstimationContext` and the 20 inter CDF families on `FcSyntaxCdfs`; `estimateSyntaxRate` takes `bool is_i_slice` and the `!is_i_slice` block (:270-363) is ported verbatim (comp_inter/single_ref/comp_ref_type/uni_comp_ref/comp_ref/comp_bwdref/inter_compound_mode/compound_type/wedge_idx/interintra/interintra_mode/wedge_interintra/motion_mode/obmc/compound_index/comp_group_idx/newmv/zeromv/refmv/drl; wedge_idx gated by `getInterinterWedgeBits`); `initFrameRateTables` (`md_config_process.c:297-331`, derivation tail :318-330) lands in `md_inject.{h,cpp}` over `FrameRateTableIn` + `NmvRateCtx`; `estimateMvRate` / `estimateCoefficientsRate` reused | exact (hand) | G2 `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 lines (+200 sr_inter rows; first 371,537 bytes byte-identical); l16_rdo 338/338 cases / 6,922,191 assertions; golden sr_inter 4 cases / 200 assertions + exempt-cell pin + initFrameRateTables 27 assertions; 3 mutations killed. Named deviations: frame-context selection arm (:303-314) stays with the l6/l7 frame-context owner (FRAME_CONTEXT split across l7 `EcFrameContext` + `InterFc`; default probs are l7 twins), the landed function is the derivation tail over caller-selected cdf carries (33 nb); `NmvRateCtx` split (nmv/dv family lives in `md_inject.h`, not `MdRateEstimationContext`); `onePastGuard` (1 int) before `initialized` keeps the reference's motion_mode1 row-21 / inter_intra_mode row-3 one-past landings in bounds; `motion_mode`/`motion_mode1` declared at the end of the inter block; `estimateIntraInterRate` kept as its own entry for intra-frame callers; 4 exempt layout-UB cells pinned divergent (`sr_inter_swi[0]`, `sr_inter_mm[0]`, `sr_inter_fi[0]`, `sr_inter_ib[0]`); P2-7 (inter fast costs) did NOT land |
 
 ## l17_inter (src/l17_inter) - MC1 + A3W
 
@@ -375,6 +380,111 @@ luma eob 0). M3c (chroma `txb_skip_ctx` hardcoded 7) DID fail (read-twin
 desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
 context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
 M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
+
+## P2 searched-ME provenance (P2-1..P2-6, 2026-12-17)
+
+P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
+and the first inter-rate fill (code at `87ab7cf`; `5c50c65` is the docs
+commit and touches no code). The P2-1..P2-4 oracle is `golden_p2search`
+(G4c/G4d), separate from the main GATE; P2-6 extended `golden_rdo` (G2).
+One row per slice, oracle -> port -> rows -> counts:
+
+| Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
+| --- | --- | --- | --- | --- |
+| P2-1 `4b15189` | new G4c/G4d `golden_p2search` target: `extract_p2search.ps1` (38 verbatim blocks: mcomp.c 18 + mcomp.h 2 + av1me.c 11 + 5 macros + `svt_av1_get_mv_joint` + `MvJointType` enum), `p2search_shims.h` (verbatim-field carriers + four reference LUTs + `svt_aom_upsampled_pred` bridge), `main_p2search.c` (`svtd_vf`/`svtd_svf`/`svtd_ovf`/`svtd_osvf` deterministic variance shims), `svt_p2search_gen.c`, `expected_p2search.txt`; 16 row families, 615 rows / 53,775 B ASCII+LF (raw stdout 54,390 B) | l5 `src/l5_motion/tests/test_p2search_golden.cpp` skeleton (golden load + LF/row guard; the ports are P2-2/P2-3/P2-4) | golden_p2search initial: 240 helper rows + 169 tree rows (treep 88 / tree 81) + 16 g4c_mdc + 190 g4d | l5 203/203 cases, 69,054 assertions measured GREEN (commit message's 67,043 is the RED-run count; corrected in `bd6bc12`); ctest 20/20 @ 382.59 s; main GATE 442 / 920,805 B diff 0 |
+| P2-2 `4d36ac7` | unchanged (the helper rows were already emitted by P2-1) | `src/l5_motion/subpel_tree.{h,cpp}`: the nine mcomp.c helpers; `motion_search.h` `SubpelVarParams` += `vf`/`svf`/`ovf`/`osvf`, `subpelSearchType`, `w`/`h`, `biasFp`, injected `upsampledPredFn`; `SubpelMvLimits`, `UpsampledPredFn`/`ObmcSubpixVarianceFn`, `MvCostParam::earlyExitTh` | 240 helper rows replayed exactly (g4c_uppred 42, g4c_upsetup 60, g4c_cbf 32, g4c_cb 24, g4c_flc 17, g4c_slc2 16, g4c_flcf 18, g4c_slcf 20, g4c_tlcf 11) | l5 212/212 cases, 88,352 assertions measured (commit message's 192/203 cases and 11 new cases corrected by `bd6bc12` to 9 new replay cases); helper replay 19,298 assertions; M1-M3 killed; ctest 20/20 @ 397.01 s; main GATE diff 0 |
+| P2-3 `bbf1b00` | P2-1 files: 256-wide `svtd_src_big` fixture fix (BLOCK_64X128/128X64/128X128) + skip_diag 0..4 sweep; rows 615 -> 665 (treep 88 -> 113, tree 81 -> 106); raw stdout 60,699 B; `expected_p2search.txt` 60,034 B / 665 rows; 16 `g4c_mdc` rows | both trees in `subpel_tree.{h,cpp}` (`SubpelTreeCtx`/`SubpelTreeParams`); l6 `MdSubpelParams.bsize`, `mdSubpelSearch`/`readRefineMeMvs` through `MdSubpelSearchFn`; `src/l6_pipeline/tests/test_md_subpel_tree.cpp` (`mdSubpelTreeBinding`) | all 219 tree rows + all 16 `g4c_mdc` rows through `mdSubpelSearch` + 4 `readRefineMeMvs` rows (the allow_hp == 0, unclipped fullpel-MV subset of the 16; no separate golden rows) | l5 213/213 cases / 91,884 assertions; pipeline 362/362 / 551,583; ctest 20/20 @ 406.67 s; main GATE diff 0; S1 (skip_diag) and F (forced_stop) killed; S2 survivor named |
+| P2-4 `bd6bc12` | unchanged: `expected_p2search.txt` 665 rows / 60,034 B (two runs byte-identical, verified at P2-3) | `subpel_tree.{h,cpp}` av1me.c OBMC surface: `obmcSearchStepTable`, `upsampledObmcPrefError`, `upsampledSetupObmcCenterError`, `findBestObmcSubPixelTreeUp` + `ObmcSubpelTreeParams` (`setupObmcCenterError` reused from A3M; `block_size_wide/high` local tables) | 190 g4d rows replayed on first build: g4d_step 12, g4d_obmcpref 36, g4d_obmcsetup 48, g4d_obmc 94 | l5 217/217 cases / 100,800 assertions; pipeline 362/362 / 551,583; ctest 20/20 @ 398.00 s; main GATE diff 0; S/L/C killed; `single_motion_search` OBMC arm not wired (P2-8) |
+| P2-5 `57d1dd9` | no new golden rows (GM surface is a transcription oracle; `golden_p2search` unchanged 665 / 60,034 B) | `src/l5_motion/me_drivers.{h,cpp}`: `motionEstimationB64` + `performGmDetection`; `PcsCtx` += `rcMeAllowGm`/`gmEnabled`; `MeCtx` += `tfMeExitTh`/`tfUsePred64x64OnlyTh`; `motion_search.{h,cpp}` exports `mvxt`/`mvyt` + `coefficients.c:291-310` conversion tables | transcription oracle: 66 GM assertions over the 480p 64-PU (8x8 -> 16x16 -> 32x32) and >480p 16-PU (16x16 -> 32x32) walks + 1,128 ME-entry assertions | l5 220/220 cases / 102,074 assertions; ctest 20/20 @ 390.39 s; main GATE diff 0; 13 mutations killed; equivalences named |
+| P2-6 `87ab7cf` | G2 `golden_rdo`: four inter CONFIG forks in `rdo_shims.h` (`CONFIG_ENABLE_OBMC`/`_INTER_COMPOUND`/`_INTER_INTRA`/`_WARP`) 0 -> 1; `extract_rdo.ps1` adds `get_interinter_wedge_bits` (+6 `svt_rdo_gen.c` lines); 20 inter CDF families in the shim FRAME_CONTEXT (appended LCG draws at the END of `fill_fc_lcg`); `emit_estimate_syntax_rate_inter` in `main_rdo.c` (4 is_i_slice=false cases; init + 29 shared + 20 inter spans = 50 rows/case); `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 (+200 = 4 x 50; prefix byte-identical) | `src/l16_rdo/rate_est.{h,cpp}` (inter dimensions, 20 inter fac-bit families on `MdRateEstimationContext`, 20 inter CDF families on `FcSyntaxCdfs`, `estimateSyntaxRate(is_i_slice)`, `!is_i_slice` block md_rate_estimation.c:270-363, `getInterinterWedgeBits`); `md_inject.{h,cpp}` `initFrameRateTables` + `FrameRateTableIn` + `NmvRateCtx`; `pipeline.cpp` `initRdliteFrameCtx` call site (5 lines) | golden sr_inter 4 cases / 200 assertions; exempt-cell pin; `initFrameRateTables` 27 assertions; 4 exempt cells pinned divergent (`sr_inter_swi[0]`, `sr_inter_mm[0]`, `sr_inter_fi[0]`, `sr_inter_ib[0]`) | l16_rdo 338/338 cases / 6,922,191 assertions; l5 220/220 / 102,074; pipeline 362/362 / 551,583; ctest 20/20 @ 388.65 s; main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B; 3 mutations killed; P2-7 not landed |
+
+Named deviations and findings (P2-1..P2-6):
+
+- subpel_tree carriers: the reference's `MacroBlockD xd` / `AV1Common cm`
+  are dropped from the mcomp helpers and both trees; their only consumer
+  was the upsampled predictor, which arrives as the injected
+  `SubpelVarParams::upsampledPredFn` (l12 owns the real predictor), and
+  `is_scaled` stays an explicit helper parameter as in mcomp.c. The
+  variance/upsampled callables are caller-supplied dispatch (the A3M
+  Ruling 4 precedent).
+- OBMC tree: `xd`/`cm`/`mi_row`/`mi_col`/`is_second` are dropped (the
+  reference plane for the active is_second slot is pre-resolved by the
+  caller into `refBuf` - the S5 ruling); 8-bit only
+  (`CONFIG_AV1_HIGHBITDEPTH` is not defined in the pinned tree, so the
+  reference's `#else` arm is its compiled path); `single_motion_search`'s
+  OBMC arm is NOT wired here (`single_motion_search` is P2-8 and absent
+  from src; grep-verified), the l5 callable `findBestObmcSubPixelTreeUp`
+  is exported and tested for that arm.
+- `md_subpel_search` derivation: its parameter derivation is transcribed
+  in `main_p2search.c` (the tree itself is compiled SVT); the l6 binding is
+  test-side (`test_md_subpel_tree.cpp`; P2-8 owns the driver); the
+  `readRefineMeMvs` golden uses only the 4 `g4c_mdc` rows with allow_hp ==
+  0 and an unclipped fullpel ME mv (ref border 32).
+- S2 survivor (P2-3): dropping the `skipDiagRefinement &&` guard on the
+  post-round org_error MIN update survived on the current fixtures; the
+  threshold and org_error init are pinned by S1, the MIN guard alone is
+  not independently discriminated.
+- P2-5 GM surface: no golden rows appended - the GM surface is a
+  transcription oracle (the design's acceptable fallback); named
+  equivalences: the single-ref and general candidate paths are
+  output-identical for `numOfRef` [1,0], and GM thresholds 4 -> 5 and
+  32 -> 33 are equivalent because the compared quantities are multiples
+  of 4.
+- P2-6 4 exempt cells: `sr_inter_swi[0]` (ref: drl row-2 terminator; port:
+  own cost), `sr_inter_mm[0]` (ref: switchable_interp row-11 terminator;
+  port: inter_intra_mode row-3 terminator), `sr_inter_fi[0]` (ref:
+  intra_inter row-3 terminator; port: own/uv terminator), `sr_inter_ib[0]`
+  (ref: inter_intra_mode row-3 terminator; port: own/sgrproj terminator),
+  each a reference layout-UB landing vs the port's struct order, exempted
+  and pinned divergent by a dedicated test; everything else strict
+  (`sr_inter_ii_m[0][0]` and `sr_inter_cm[0][0]` match strictly).
+- P2-6 `initFrameRateTables` split (33 nb): the reference's frame-context
+  selection arm (md_config_process.c:303-314: primary-ref copy, else
+  `svt_av1_default_coef_probs` + `svt_aom_init_mode_probs`) is NOT ported
+  here; it stays with the l6/l7 frame-context owner because the port's
+  FRAME_CONTEXT is split across l7 `EcFrameContext` + `InterFc` (and the
+  compound/wedge/inter-intra default CDF tables are P2-12/P2-15 extracts),
+  and the default-probs pair are l7 landed twins. The landed function is
+  the derivation tail (:318-330) over caller-selected cdf carries, with
+  the `NmvRateCtx` split (the nmv/dv family lives in `md_inject.h`, not in
+  `MdRateEstimationContext`).
+- P2-6 struct layout: `MdRateEstimationContext` gains `onePastGuard` (1
+  int) before `initialized` - the reference's motion_mode1 row-21
+  terminator lands on `nmv_vec_cost[0]` and inter_intra_mode row-3 on
+  `intrabc[0]`; the port's nmv fields are elsewhere and its intrabc sits
+  earlier, so the guard keeps the port-side one-past writes in bounds and
+  `initialized == 1`. `motion_mode`/`motion_mode1` are declared at the end
+  of the inter block (the reference declares them early and fills them
+  late) so the other cross-family landings match.
+- P2-6 `estimateIntraInterRate` is kept as its own entry for the
+  intra-frame callers (pipeline's `initRdliteFrameCtx` calls
+  `estimateSyntaxRate(is_i_slice = true)` then `estimateIntraInterRate`;
+  the reference has no separate entry and its I-slice path leaves
+  intra_inter unwritten). `estimateSyntaxRate`'s is_i_slice=true branch is
+  unchanged (the old 4 golden rows replay byte-identical).
+- P2-6 shim FRAME_CONTEXT: inter CDF families added; no default CDF tables
+  in the generator - the sr_inter rows drive all inter cdfs from the
+  deterministic LCG fixture like the intra rows. The wedge-bits shim is
+  the `wedge_params_lookup` bits column only (no codebook/masks web).
+- P2-7 (inter fast costs) did NOT land this round (`87ab7cf` item 8): the
+  surface needs the pred-context family (entropy_coding.c:1701+ and
+  entropy_coding.h:144-190), `ModeDecisionCandidate`/pcs/xd carriers and a
+  generator extraction; scoped in `5c50c65` (~950+ nb, ERRATA 3).
+
+Commit-message count corrections (measured values; from `bd6bc12`):
+
+- P2-1's message says l5 203/203 cases / 67,043 assertions: measured P2-1
+  GREEN = 203 cases / 69,054 assertions (67,041 in the 202 pre-existing
+  cases + 2,013 in the new skeleton; 67,042 was the RED-run total).
+- P2-2's message says "192 test cases passed (203 total incl. skeleton + 11
+  new replay cases)": measured P2-2 state = 212 cases / 88,352 assertions
+  (9 new replay cases; helper replay 19,298 assertions). The P2-2
+  message's "180 P2-2 golden rows" is also a miscount: the nine helper
+  family counts it lists sum to 240 rows (42+60+32+24+17+16+18+20+11).
+- Chain check: 88,352 (P2-2) + 3,532 (P2-3 tree test) = 91,884 (P2-3);
+  + 8,916 (P2-4 OBMC tests) = 100,800 (P2-4); + 1,274 (P2-5) = 102,074
+  (P2-5/P2-6); 202 pre-existing cases = 100,800 - 33,759 = 67,041. Two
+  consecutive runs gave identical 100,800.
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
