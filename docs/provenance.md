@@ -155,6 +155,8 @@ port (tests in test_transform.cpp).
 
 | enc_inter_prediction.c:540-584 `pick_interinter_seg` + inter_prediction.c:71-169, :2468-2477 + definitions.h:716-718 + model_rd_with_curvfit (:316-361, P2-8) (P2-12c2 `c19fbc4`, 2026-12-17) | `svt_rdo_gen.c` +168 lines appended (pre-P2-12c2 lines unchanged; common byte prefix 193,199 of 193,200 B): `negative_to_zero` `:4092`, `diffwtd_mask` `:4097`, `diffwtd_mask_highbd` `:4109`, `svt_av1_build_compound_diffwtd_mask_highbd_c` `:4170`, `..._mask_c` `:4186`, `svt_av1_wedge_sse_from_residuals_c` `:4201`, `pick_interinter_seg` `:4213` at `c19fbc4`; `extract_rdo.ps1` +17 lines (7 `Emit-Block` calls); `rdo_shims.h` +27 lines (top-of-file `MAX_SB_SIZE` 128, `MAX_SB_SQUARE`, `AOM_BLEND_A64_ROUND_BITS` 6, `AOM_BLEND_A64_MAX_ALPHA` 64, `DIFF_FACTOR_LOG2` 4, `DIFF_FACTOR` 16, `WEDGE_WEIGHT_BITS` 6, `MAX_MASK_VALUE` 64, RTCD pointer -> C-body maps; `InterCompCtrls.use_rate` at `:827`); `main_rdo.c` +108 lines: Section 18 banner `:2413`, `piSegFixture` `:2447`, `emit_inter_mask_pick` `:2484` (call `:2538`) at `c19fbc4`; new `src/l17_inter/tests/test_p2_12c_mask_golden.cpp` (157 lines, 1 case) replaying `pi_seg` through `inter::pickInterinterMask` with COMPOUND_DIFFWTD; +CMake | exact (hand) + compiled-SVT oracle | `pi_seg` 10 rows (14 tokens: tag, case, bsize, bw, bh, useRate, quantizer, fullLambda, inv, sumP0, sumP1, sumRes1, sumDiff10, maskType) appended at `expected_rdo` 6,552-6,561 after `cmp` 17; rows 0,3,5,7,9 -> mask_type 0 (DIFFWTD_38), rows 1,2,4,6,8 -> 1 (DIFFWTD_38_INV); both arms win on their intended fixture under SSE-only (useRate 0) and RD (`model_rd_with_curvfit`, useRate 1); README carries the full 10-row table. RED: `test_p2_12c_mask_golden.cpp:156` `REQUIRE(rows == 10)` values `0 == 10`. `expected_rdo` 659,841 -> 660,376 B / 6,551 -> 6,561 lines (+535 B; 10 appended, 0 changed/removed; 659,841-byte prefix identical), sha256 `08E16982009544A980E8368408452C33331DF1B9DBF011578A220D34AA4DF8DD`; `golden_rdo` re-run byte-identical (re-run live at this docs pass). l17 source count 199 cases at `c19fbc4` (198 + 1); the message's `198/198 / 165,666` is the stale-exe count and omits the new case (new case = 152 assertions -> 199 / 165,818 derived; see the count corrections). WEDGE arm NOT extracted (named blocker: precomputed wedge-mask family inter_prediction.c:1525-2223 ~700 lines + init + shim surgery); wedge selection pinned by the l17 fixed-sign transcription test + l7 writer tests / G2 `cmp` 12-15. `cmp` 17's trace keeps the driver-produced mask_type 0; the selection is now compiled-SVT-oracled at 64x64/32x32/8x8/16x16/32x8, and decoded C2 proves the decoder read mask_type 0 + comp_group_idx 1 |
 
+| coding_loop.c / mode_decision.c inter motion-mode surface (P2-13a `3c74270`, 2026-12-17) | `inter_decision.{h,cpp}`: `InterDecisionInput.enableObmc`/`enableWarped` (`inter_decision.h:82-90`), `applyMotionModeHeader` (:734-736), obmc_mode 1 controls (:1296-1313; trans_face_off 0 named), real P2-8 `makeInjNsDrivers` over `ObmcRefineCtx` (:1406-1463), `precomputeObmcData` luma (:1485), OBMC `interPuPredictionAv1` (:851), `countOverlappableNeighbors` (:968-969), trace `motionMode`/`numProjRef` (:1703-1704); `inter_emission.{h,cpp}` `derivedOverlappableNeighbors` (:225) + `writeMotionMode` post-MV (:539-548; BLOCK_32X32); `pipeline.{h,cpp}` `encodeFrameInterQ` `motionModeLevel` (`pipeline.h:338`; `pipeline.cpp:2544`, assert :2556, adapter grid :2897-2904, plan fields :2962-2965); `coding_loop_driver.h` motion-grid args; new `tests/test_p2_13_motion_mode.cpp` (2 cases: dtrace3 replay :204, OBMC toggle :295) | exact (hand) + compiled-SVT oracle | `dtrace3` replay over the four appended rows (2/2/4/4 candidates; compiled-SVT == port costs on all 12; strict-< chosen index); `interFastCostCb` single-ref `refFrame[1]` -1 preserved (reference motion-mode rate gate `rf[1] != INTRA_FRAME`, `entropy_coding.c:1160`/`:1177`; previously mapped to 0 -> SIMPLE and OBMC identical) = wiring defect 2, fixed here; `obmc_mode 1` trans_face_off 0 named (the mdStage0 heuristic does not run); RED/mutation evidence in the P2-13a paragraph; l6 376/376 / 553,351 (+2 cases / +232; live re-run at this docs pass with CUDA bin on PATH); ctest 20/20 @ 373.26 s; GATE unchanged 442 / 920,805 B; expected_rdo 660,376 -> 661,202 B / 6,561 -> 6,565 lines |
+
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
 | SVT symbol (file:line) | Port artifact(s) | Status | Notes |
@@ -217,6 +219,10 @@ port (tests in test_transform.cpp).
 
 | - | artifact C2 `structural_inter_search64_masked.obu` (219 B, sha256 `7B137ACD...F39332`) + `inter_search64_masked_recon.raw` (6,144 B, sha256 `1F0D56A4...1D846D`) (P2-12d `fe87e45`, 2026-12-17) | policy | decoded masked-compound 3-frame v5 stream: F0/F1 identical to artifact C; F2 decided on the DIFFWTD_38 masked blend of r1 (LAST) / f0 (BWDREF); chosen block 64x64 single leaf, NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0), comp_group_idx 1, COMPOUND_DIFFWTD (type 3), mask_type 0 (DIFFWTD_38), lumaDist 0; group-1 symbols `comp_group_idx` + diffwtd mask literal (no compound_type/wedge at 64x64: `is_interinter_compound_used(COMPOUND_WEDGE, BLOCK_64X64)` false); ffmpeg 8.0.1 `-InterSearchM 64` 18,432 B / 3 frames / 9/9 planes 1:1; libaom-av1 0 differing (sha256 `94BE9F8E...080100`); mask-symbol mutations at tile bytes 216..218 diverge or refuse F2 (see README) |
 
+| a4a's `write_uncompressed_header_obu` inter branch + `write_frame_header_av1` + SPS (`:2804`) (P2-13a `3c74270`, 2026-12-17) | `bitstream.{h,cpp}`: `InterFrameHeaderParams` gains `isMotionModeSwitchable`/`allowWarpedMotion`/`enableWarpedMotion` (`bitstream.h:248`; fields `:260-262`); `writeSequenceHeaderObuV3` takes `enableWarpedMotion` (SPS `enable_warped_motion` `:2804`, `bitstream.cpp:176`; payload bit 55, SPS payload byte 6 0x98 -> 0x99); `writeInterFrameHeaderParams` fills the flags (`:562`/`:568`); `writeInterFrameHeaderV5` (`:605`) and `writeInterFrameHeaderV6` (`:612`) both pass them (V5 == V6 for the current params); `bsf3FrameObuV6` (`:694`); `assembleTwoFrameTUv6` (`:785`) routes V6 at `:801` (was V5; bytes unchanged); `test_bitstream.cpp:1270` pins byte 5 = 0x47 (bit 45), the allow=1 89-bit / 12-byte header, and SPS byte 6 = 0x99 (bit 55) | adapted | v6 = the v5 field set + `is_motion_mode_switchable` (bit 45 = byte 5 mask 0x04) and `allow_warped_motion` (inserted after `reference_mode` when SPS `enable_warped_motion` is set: 88 -> 89 bits, 11 -> 12 bytes); artifact D inter header bytes `30 e0 20 00 00 47 64 00 00 00 80` (vs `... 43 ...` in artifacts A/B; artifact D's inter OBU payload starts at file offset 169, header byte 5 at offset 174); SPS unchanged for artifact D (payload byte 6 0x98 = file offset 10); warped allow=1 path pinned by the l8 test only; `verify_decode4.ps1` grew `-InterSearchO 64` (694 -> 785 lines) |
+
+| - | artifact D `structural_inter_search64_obmc.obu` (272 B, sha256 `16CAA0FA3DA856C3B2350A0DFBE6E6CF8C6CF3E054198CA06AC8C2B6CFE838F4`) + `inter_search64_obmc_recon.raw` (6,144 B, sha256 `82354F1DCE19DAF4F5D50B96BF7CCF84F3F4C3D1839645A1F65365A8EEBA9B36`) (P2-13a `3c74270`, 2026-12-17) | policy | decoded OBMC motion-mode 2-frame v6 stream: F0 = CS4 S=32 keyframe walk (lumaB 64, q100; same F0 as artifacts A/B); F1 source = two-zone vertical shift (luma rows 0..35 down 4 / 36..63 down 8; chroma 0..17 down 2 / 18..31 down 4) searched with enableObmc=1; TL NEWMV (0,-36) SIMPLE; TR NEARESTMV (0,-36) SIMPLE; BL NEWMV (64,-64) OBMC_CAUSAL drl 0; BR NEWMV (72,-64) OBMC_CAUSAL drl 1; overlappable 0/1/1/2; header `30 e0 20 00 00 47 64 00 00 00 80`; the tile emits write_motion_mode for TR 0 / BL 1 / BR 1; ffmpeg 8.0.1 `-InterSearchO 64` 12,288 B / 2 frames / 6/6 planes 1:1; libaom-av1 12,288 B, F1 0/6,144; 16 `.obu` + 5 recon raws; full row tables in README/layers |
+
 FFMPEG VERSION CORRECTION (measured 2026-12-17 at `36d760e`): the ffmpeg
 on PATH on this machine is 8.0.1-full_build-www.gyan.dev (libdav1d
 default); the "ffmpeg 8.1.2" in the a4a/a4b/a4c/P2-10b rows above is the
@@ -224,7 +230,9 @@ ffmpeg on PATH at the time those cells were recorded. Under 8.0.1 all
 four inter decode gates (`-Inter 64`, `-Inter2 64`, `-InterSearch 64`,
 `-InterSearch2 64`) re-ran exit 0 / 6/6 planes content-1:1; artifact B
 also cross-decodes with libaom-av1 (12,288 B, F1 0/6,144 vs the committed
-raw).
+raw). P2-13a (`3c74270`) re-ran the new `-InterSearchO 64` under the same
+8.0.1 build: exit 0, 12,288 B = 2 frames, 6/6 planes content-1:1; libaom-av1
+cross-decode 12,288 B, F1 0/6,144.
 
 ## l9_analysis (src/l9_analysis) - the AN-series
 
@@ -340,6 +348,8 @@ family-level record:
 
 | md_slices2.h compound carrier fields (P2-12b `6257c43`, 2026-12-17) | `InterInjectedCandidate` += `wedgeIndex`/`wedgeSign` (+ the compound fields carried on l6 `MdCand` / `BlockModeInfo`); no l16 function change | exact (hand) | 4 inserted lines; l16_rdo stays 361/361 cases / 7,066,251 assertions; P2-12a's `refs`/`cmp` rows consume the landed `estimateRefFrameTypeBits`/`estimateRefFramesNumBits`/`getCompoundModeRate`/`svtAomInterFastCost` (no new `extract_rdo` block, `expected_rdo.txt` 658,222 B / 6,518 lines) |
 
+| `inter_search.cpp:407-413` OBMC subpel-tree tap count (P2-13a `3c74270`, 2026-12-17) | `src/l16_rdo/inter_search.cpp:411`: `singleMotionSearch`'s OBMC arm passes `3` (`USE_8_TAPS`, `definitions.h:838`) for `use_accurate_subpel_search` (was 2 = `USE_4_TAPS`; the comment already said USE_8_TAPS); the l6 `upsampledPredAdapter` supplies the l5 `UpsampledPredFn`; no other l16 change | exact (hand) | defect 1 of P2-13a: with 2 the upsample path called a null `upsampledPredFn` (SIGSEGV) and then the wrong filter path; fixed during artifact-D wiring; no l16 test change; l16_rdo 363/363 / 7,066,398 assertions (live re-run at this docs pass); `expected_rdo` 660,376 -> 661,202 B / 6,561 -> 6,565 lines (the 4 `dtrace3` rows are compiled-SVT costs, replayed by l6); ctest 20/20 @ 373.26 s; GATE unchanged 442 / 920,805 B |
+
 ## l17_inter (src/l17_inter) - MC1 + A3W + P2-8a + P2-9a/P2-9b
 
 The inter-prediction compound/dist-weighted/scaled surface, the
@@ -364,6 +374,8 @@ Span records in `tests/spans.txt`; the family-level record:
 | enc_inter_prediction.c:540-584 `pick_interinter_seg` (P2-12b `6257c43`, 2026-12-17) | `pickInterinterSeg` 64x64 DIFFWTD fix: `tempMask[2*32*32]` -> `tempMask[2*64*64]` (`inter_prediction.cpp:1098` at `6257c43`; reference `temp_mask[2 * MAX_SB_SQUARE]`); no other l17 source change | exact (hand) | `is_interinter_compound_used` admits DIFFWTD at 64x64 (only WEDGE stops at 32x32), so the 4,096 B 64x64 mask overflowed the 2,048 B stack buffer; RED l19 artifact-C calibration exit -1073740791 / 0xC0000409 (trace reached `inject candTotal=7` then crashed in `prepareMaskedCompound`); with the fix DIFFWTD candidates 3/5 pick mask type 0; l17_inter stays 198/198 cases / 165,666 assertions (no l17 test-count change); no G2 row pins l17 directly for P2-12 (the DIFFWTD mask pick is port-produced, pending the P2-12c `pick_interinter_mask` row) |
 
 | enc_inter_prediction.c:540-584 `pick_interinter_seg`, inter_prediction.c:71-169 mask builders, :2468-2477 `wedge_sse_from_residuals_c`, definitions.h:716-718 `negative_to_zero` (P2-12c2 `c19fbc4`, 2026-12-17) | no l17 source change: `inter::pickInterinterMask` (`inter_prediction.cpp`, DIFFWTD arm -> `pickInterinterSeg`) is the tested port body; new `src/l17_inter/tests/test_p2_12c_mask_golden.cpp` (157 lines, 1 `TEST_CASE`) reconstructs the closed-form `pi_seg` fixture (identical to `main_rdo.c` `piSegFixture`) and replays all 10 rows through the dispatcher, checking the 4 echoed checksums + mask_type per row | exact (hand) + compiled-SVT oracle | RED `test_p2_12c_mask_golden.cpp:156` `REQUIRE(rows == 10)` values `0 == 10`; the new case contributes 152 assertions (15 per row x 10 + 2 `REQUIRE`s) when all pass; WEDGE arm (`pick_interinter_wedge`/`pick_wedge`) still has no compiled-SVT row (named blocker: precomputed wedge-mask family inter_prediction.c:1525-2223); l17 source count 198 -> 199 cases at `c19fbc4`; the message's l17 `198/198 / 165,666` is the stale-exe count and omits the new case (199 / 165,818 derived; see count corrections) |
+
+| none (no l17_inter source change) (P2-13a `3c74270`, 2026-12-17) | P2-13a consumed the landed l17 OBMC prediction/precompute surface through the l6 decision and the l19 adapter (`interPrediction` OBMC arm, `precomputeObmcData`, `ObmcNbMi`/`ObmcXd` carriers); no l17 source or test change | none | l17_inter 199/199 cases / 165,818 assertions (live re-run at this docs pass; audit follow-up closed - see item 17; P2-12c2's 199 / 165,818 derived count is now measured); next: P2-13b warped |
 
 ## l18_picmgmt (src/l18_picmgmt) - A10P + A10Q/A10R/A10S
 
@@ -399,6 +411,8 @@ additions are the forced-inter two-frame drivers:
 
 | P2-12d decoded masked-compound artifact C2 (P2-12d `fe87e45`, 2026-12-17) | `forced_inter_driver.{h,cpp}`: shared `encodeSearchedInter3Frame` (`forced_inter_driver.cpp:423`) + `encodeSearchedInterMaskedFrame` (`:641`; header `:139`) - frames 0/1 as artifact C; frame 2 source = DIFFWTD_38 masked blend of r1 (LAST) and f0 (BWDREF) via `l17 buildCompoundDiffwtdMask` + `blendA64Mask`; the masked multi-ref/compound decision picks candidate 3 (NEAREST_NEARESTMV LAST+BWDREF, MV (0,0)/(0,0), comp_group_idx 1, COMPOUND_DIFFWTD (type 3), mask_type 0, lumaDist 0, cost 379,919); TU = `assembleThreeFrameTUv5` (same headers/SPS as artifact C); tests `test_p2_12_compound_artifact.cpp` C2 case (1 case / 6,519 assertions: TU == committed `.obu`, frame-2 trace == `cmp` 17, recon == committed raw) | exact (hand) + decoded artifact | artifact C2 219 B sha256 `7B137ACD...F39332` + `inter_search64_masked_recon.raw` 6,144 B sha256 `1F0D56A4...1D846D`; `verify_decode4.ps1 -InterSearchM 64` 18,432 B / 3 frames / 9/9 planes 1:1; libaom-av1 0 differing; artifact C unchanged (its l19 case still 1 case / 6,519 assertions); l19 22/22 / 66,829 (+6,519; live filtered `P2-12*` run at this docs pass: 2 cases / 13,038 assertions) |
 
+| P2-13a decoded OBMC motion-mode artifact D (P2-13a `3c74270`, 2026-12-17) | `forced_inter_driver.{h,cpp}`: `encodeSearchedInterObmcFrame` (`forced_inter_driver.cpp:417`) - frame 0 = `encodeFrameChromaQ` (CS4 S=32, lumaB 64, q100); frame 0 recon `extendBorders16` (`:49`; 16-px edge replication - the 8-px artifacts-A/B pad is insufficient for BR MV x=72); frame 1 source = two-zone vertical shift (`:454-473`); `decideInterGrid2x2` with `enableObmc = 1` (`:489`), oracle TL NEWMV (0,-36) SIMPLE / TR NEARESTMV (0,-36) SIMPLE / BL NEWMV (64,-64) OBMC drl 0 / BR NEWMV (72,-64) OBMC drl 1 (`:495-510`); `encodeFrameInterQ` lumaB 32, motionModeLevel 1 (`:522-524`); TU = `assembleTwoFrameTUv6` (`:539`; v6 88-bit header, is_motion_mode_switchable 1, hp 1, SPS warped 0); `inter_prediction_adapter.cpp`: OBMC arm (`:59-218`; decided-leaf grid -> `inter::ObmcNbMi`, `interPrediction` with `motionMode = 1`, `l17Mask` translation `:207-214`, defect 3); new `tests/test_p2_13_obmc_artifact.cpp` (1 case, `:62`: TU == committed `.obu`; 4 leaf decisions + trace + OBMC-vs-SIMPLE costs; recon == committed raw); `tools/verify_decode4.ps1 -InterSearchO 64` (694 -> 785 lines) | exact (hand) + decoded artifact | artifact D `structural_inter_search64_obmc.obu` 272 B sha256 `16CAA0FA...E838F4` + `inter_search64_obmc_recon.raw` 6,144 B sha256 `82354F1D...BA9B36`; `-InterSearchO 64` 12,288 B / 2 frames / 6/6 planes 1:1 (ffmpeg 8.0.1 on PATH), libaom-av1 12,288 B F1 0/6,144; RED/mutation evidence (M1 envelope, M2 emitted motion_mode, M3 switchable bit) in the P2-13a paragraph above; l19 23/23 cases / 73,290 assertions (+1 case / +6,461; live re-run at this docs pass); ctest 20/20 @ 373.26 s; GATE/expected_p2search unchanged; expected_rdo 661,202 B / 6,565 lines |
+
 ## M1 inter stream provenance (a4a/a4b/a4c, 2026-12-17)
 
 The M1 forced-inter spine (a4a header + two-frame TU `fb556f1`; a4b first
@@ -431,7 +445,7 @@ desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
 context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
 M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
 
-## P2 searched-ME provenance (P2-1..P2-12e, 2026-12-17)
+## P2 searched-ME provenance (P2-1..P2-13a, 2026-12-17)
 
 P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
 and the first inter-rate fill (code at `87ab7cf`; `5c50c65` is the docs
@@ -586,6 +600,132 @@ following `556f43b`) fixed it: `cdfavg.h:62` `UNIDIR_COMP_REFS` 9 -> 4 and
 Next: P2-13 artifact D (OBMC + warped motion), P2-14 artifact E
 (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS), P2-16 close.
 
+P2-13a (`3c74270`, code at `3c74270`) landed the OBMC half of P2-13 and
+artifact D. l8 (`bitstream.{h,cpp}`): `InterFrameHeaderParams` gained
+`isMotionModeSwitchable` / `allowWarpedMotion` / `enableWarpedMotion`
+(`bitstream.h:248`/`:260-262` at `3c74270`), `writeSequenceHeaderObuV3`
+gained the `enableWarpedMotion` parameter (SPS `enable_warped_motion`,
+`bitstream.cpp:176`, payload bit 55, byte 6 0x98 -> 0x99),
+`writeInterFrameHeaderParams` fills the two frame-header flags
+(`:562`/`:568`), `writeInterFrameHeaderV5` and `writeInterFrameHeaderV6`
+(`:605`/`:612`) both pass them, `bsf3FrameObuV6` (`:694`) and
+`assembleTwoFrameTUv6` (`:785`) route V6 (`:801`; it had called
+`bsf3FrameObuV5`; V5 and V6 emit identical bytes for the current params so
+artifact D bytes are unchanged). l6 (`inter_decision.{h,cpp}`,
+`inter_emission.{h,cpp}`, `pipeline.{h,cpp}`, `coding_loop_driver.h`):
+`InterDecisionInput` gained `enableObmc` / `enableWarped`
+(`inter_decision.h:82-90`); `applyMotionModeHeader` (`:734-736`) sets
+`is_motion_mode_switchable` for either and `allow_warped_motion` for
+`enableWarped`; the reference `obmc_mode 1` control set (enabled,
+max_blk_size 128, refine_level 0, trans_face_off 0, fpel range 16 / diag 1)
+is set when `enableObmc || enableWarped` (`inter_decision.cpp:1301-1313`;
+`trans_face_off 0` is named: the `mdStage0` heuristic does not run, OBMC is
+chosen only as an injected `OBMC_CAUSAL` candidate); the real P2-8
+`makeInjNsDrivers` set over `ObmcRefineCtx` (`:1406-1463`), the
+pre-injection `precomputeObmcData` luma precompute (`:1485`), OBMC
+prediction through `interPuPredictionAv1` (`:851`), the
+overlappable-neighbour count (`:968-969`, `countOverlappableNeighbors`)
+and the trace `motionMode` / `numProjRef` fields (`:1703-1704`) are wired;
+`inter_emission` gained `derivedOverlappableNeighbors`
+(`inter_emission.cpp:225`) and calls `entropy::writeMotionMode` at the
+post-MV position (`:539-548`; `BLOCK_32X32` for the artifact-D leaves);
+`pipeline::encodeFrameInterQ` grew the `motionModeLevel` parameter
+(`pipeline.h:338`, `pipeline.cpp:2544`, assert `:2556`), threads the
+decided leaf grid to the adapter (`:2897-2904`) and the motion-mode plan
+fields (`:2962-2965`). Tests:
+`src/l6_pipeline/tests/test_p2_13_motion_mode.cpp` (dtrace3 replay :204 +
+OBMC-toggle discriminator :295) and
+`src/l19_encoder/tests/test_p2_13_obmc_artifact.cpp` (artifact D three-way
+identity + trace + recon, :62); l8 `test_bitstream.cpp:1270` pins the v6
+header/SPS bits. `tools/golden_gen/main_rdo.c` 134,015 -> 140,355 B /
+2,540 -> 2,669 lines (+129) appends the `dtrace3` emitter at :1973-2099
+(no Section 19 banner; placed after the P2-11 grid rows and before the
+Section 15 banner; called LAST in `main()` at :2667). Artifact D:
+`structural_inter_search64_obmc.obu` 272 B sha256
+16CAA0FA3DA856C3B2350A0DFBE6E6CF8C6CF3E054198CA06AC8C2B6CFE838F4 +
+`inter_search64_obmc_recon.raw` 6,144 B sha256
+82354F1DCE19DAF4F5D50B96BF7CCF84F3F4C3D1839645A1F65365A8EEBA9B36.
+`tools/verify_decode4.ps1` grew `-InterSearchO 64` (694 -> 785 lines,
++92/-1). Artifact D row below; `dtrace3` table below.
+
+WIRING DEFECTS FIXED IN P2-13a (five; all in `3c74270`):
+(1) `src/l16_rdo/inter_search.cpp:411` passed 2 for the OBMC subpel tree's
+`use_accurate_subpel_search` with comment "USE_8_TAPS", but the reference
+enum is `USE_8_TAPS = 3` (`definitions.h:838`; 2 is `USE_4_TAPS`), so the
+upsampled path called a null `upsampledPredFn` (SIGSEGV) and then the
+wrong-filter path; fixed to 3 and `convolve::upsampledPred` supplied as
+the l5 `UpsampledPredFn` callable in l6 (:407-413).
+(2) l6 `interFastCostCb` mapped a single-ref candidate's `ref_frame[1]`
+NONE_FRAME (-1) to 0 (INTRA_FRAME); the reference gates the motion-mode
+rate on `rf[1] != INTRA_FRAME` (`entropy_coding.c:1160`
+`is_motion_variation_allowed_compound`, `:1177`), so SIMPLE and OBMC
+candidates had identical fast cost; -1 is now preserved
+(`inter_decision.cpp:869-874`) and no existing `expected_rdo` row moved.
+(3) l6's component mask (luma 1 | chroma 2 = 3) was passed into l17's OBMC
+precompute/ready gates, which compare against `kPicBufDescFullMask` 7 /
+`kPicBufDescChromaMask` 6; chroma neighbour precompute was skipped and
+chroma blended uninitialized zeros. The l19 adapter translates the luma
+and chroma bits (`inter_prediction_adapter.cpp:207-214`).
+(4) the 8-px reference padding used by artifacts A/B is insufficient for
+this cell: BR MV x = 72 reaches 9 px and the 8-tap filter 13 px; with 8-px
+padding the driver read out of bounds and produced different (72 -> 62) BR
+decisions and luma diffs at x=62..63. Artifact D and the l6 fixture
+edge-replicate 16 px (`forced_inter_driver.cpp:49` `extendBorders16`; the
+decoder carries the full UMV border).
+(5) `assembleTwoFrameTUv6` called `bsf3FrameObuV5`; it now calls
+`bsf3FrameObuV6` (`bitstream.cpp:801`). V5 and V6 write identical bytes
+for the current params; artifact D bytes are unchanged.
+
+RED / MUTATIONS: the l8 P2-13a case was written first and failed to
+compile (C2039 `isMotionModeSwitchable` / `allowWarpedMotion` /
+`enableWarpedMotion` / `writeInterFrameHeaderV6`; C2660
+`writeSequenceHeaderObuV3` 5 arguments); after the writer compiled, the
+first byte assertions failed (wrong initial expected byte 0x63 vs measured
+0x47; corrected to the measured EIGHTTAP_REGULAR bits) and now pin byte 5
+= 0x47 (bit 45), the allow=1 WARPED header 89 bits / 12 bytes, and SPS
+byte 6 = 0x99 (bit 55). The l6 dtrace3 replay and l19 artifact tests came
+after the implementation and are proven discriminating by mutation probes
+(all reverted): M1 `nsCtrls.obmcEnabled = 0` -> l6 replay fails 12+ CHECKs
+(`t.numCands`, `ac.mode`/`mv0`/`predMv`/`motionMode`/`lumaFastDist`/
+`fastCost`, `t.chosenIndex`) and l19 `REQUIRE(tuSize > 0)` 0 > 0; M2
+emitted `motion_mode` forced 0 -> l19 TU mismatch
+(`CHECK((unsigned)tu[i] == (unsigned)artifact[i])`); M3
+`is_motion_mode_switchable` cleared -> l8 `CHECK(bitAt(v6,45) == 1)`
+0 == 1, `CHECK(v6[i] == 0x47)` 67 == 71 (3 failed) and l19 TU mismatch.
+
+GREEN at `3c74270`: l8 41/41 / 7,123; l6 376/376 / 553,351; l16 363/363 /
+7,066,398; l17 199/199 / 165,818; l18 151/151 / 1,411,203; l19 23/23 /
+73,290; full ctest 20/20 @ 373.26 s (commit-message time). GATE 920,805 B /
+442 lines, diff 0, sha256
+8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B.
+`expected_rdo` 660,376 -> 661,202 B / 6,561 -> 6,565 lines (+4 `dtrace3`
+rows at 6,562-6,565; first 660,376 bytes byte-identical; sha256
+297C3CF9CE306E2C83708B8C0F7BBD53C9CA3BBABAE542C672FCEBB4CFBA01D4);
+`expected_p2search` unchanged 665 / 60,034 B.
+
+AUDIT FOLLOW-UP CLOSED AT `3c74270`: the P2-12c2 count discrepancy (item 17
+below) is closed by the reconfigured build - l17 reports 199/199 / 165,818
+(the new `golden pi_seg` case included) and l6 reports 376/376 / 553,351
+(P2-13a adds 2 cases / +232 assertions to the derived 553,119). Both were
+re-run live at this docs pass (l17 199/199 / 165,818; l6 376/376 / 553,351
+with the CUDA v12.2 `bin` on PATH); no separate fix commit was needed and
+l17 source is untouched by P2-13a.
+
+Deviations: OBMC only - single-reference LAST, 8-bit 4:2:0,
+EIGHTAP_REGULAR, non-compound; the OBMC fast-cost prediction is the luma
+precompute path (`mdsDoChroma 0`) while emission uses the full mask; the
+reference-border contract for this cell is 16 px (8 px would read OOB).
+WARPED (P2-13b) NOT landed: the l8 header/SPS primitives are in and pinned
+(SPS `enable_warped_motion` bit 55; 89-bit / 12-byte allow=1 header), and
+`InterDecisionInput.enableWarped` only sets the frame-header
+`allow_warped_motion` flag (`inter_decision.cpp:736`); the warped candidate
+injection (`wmEnabled` 0, `wmUseForMvp` 0, `allowWarpedMotion` false,
+`initWmSamples` / `wmParamsBridge` / `wmMotionRefinement` not called),
+3-way `motion_mode_cdf` emission, warped prediction and a warped
+artifact/decode gate are NOT wired; with `enableWarped = 1` the decision
+still chooses SIMPLE/OBMC only. Next: P2-13b warped, P2-14 artifact E
+(GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS), P2-16 close.
+
 One row per slice, oracle -> port -> rows -> counts:
 
 | Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
@@ -611,6 +751,8 @@ One row per slice, oracle -> port -> rows -> counts:
 | P2-12a `a288161` | G2 `golden_rdo`: no new source-file map entry and no new `Emit-Block` call (`extract_rdo.ps1` 361 lines / 28,684 B, `rdo_shims.h` 986 lines / 48,506 B, `svt_rdo_gen.c` 4,085 lines / 192,790 B unchanged); `main_rdo.c` 104,386 -> 121,135 B / 1,990 -> 2,297 lines (+16,749 B / +307 lines; `git diff --numstat` +307) adds the Section 15 banner (anchors at `a288161`: banner :1974, `refs_emit` :2115, `cmp_emit` :2148, `emit_inter_refs_compound` :2226, call :2295; at `6257c43` the call is :2315; NOTE: the P2-11a row above calls `emit_inter_grid_decision` Section 15, but measured at `0f7e725` the file has no Section 15 banner there - the P2-11a function is appended after Section 14 and the P2-12a banner is the first Section 15): 12 `refs` rows (cases 0-11 = 4 above/left neighbour-state pairs x 3 nrc fixtures; `estimate_ref_frame_type_bits` for LAST, BWDREF and the BIDIR compound type 8 + `estimate_ref_frames_num_bits` over the 3-entry list; 29 tokens each) + 4 `cmp` rows (cases 12-15, 15 candidates each, 330 tokens each: `svt_aom_inter_fast_cost` + `get_compound_mode_rate`; case 12 state 0 no neighbour, case 13 state 3 compound neighbours, case 14 masked compound off, case 15 BLOCK_8X8); `expected_rdo.txt` 652,752 -> 657,717 B / 6,501 -> 6,517 lines (+4,965 B / +16 rows; first 652,752 bytes byte-identical; sha256 c15caa70... -> BBC1BEA9D2A7239DDCEEB5073546D58CA9AB87B5281C85082354D5BA64D61816); `golden_rdo` rebuilt diff 0 | `src/l7_entropy/inter_symbols.{h,cpp}`: `compound_type_cdf`/`wedge_idx_cdf` on `InterFc` + the mechanical default extracts `inter_compound_type_cdfs_default.inc`/`inter_wedge_idx_cdfs_default.inc`; `InterMbMi` += `interinter_type`/`wedge_index`/`wedge_sign`/`mask_type`; `writeCompGroupIdx`, `writeCompoundIndex`, `writeCompoundType` (symbol = type - COMPOUND_WEDGE = 2), `writeWedgeIdx` (16), `writeWedgeSign` (literal bit), `writeDiffwtdMaskType` (1 literal bit), `writeCompoundMode` (entropy_coding.c:5277-5338 mirror; is_any_masked_compound_used gating; jnt-off compound_idx==1 assertion; group-0 cmp_idx vs group-1 compound_type/wedge_idx/sign/mask). `src/l8_bitstream/bitstream.{h,cpp}`: `writeSequenceHeaderObuV3` takes `enableMaskedCompound` (SPS bit :2802); `InterFrameHeaderParams` (refresh mask, ref_dpb_index[7], reference_mode, allow_high_precision_mv); `writeInterFrameHeaderV5` (V3/V4 delegate through shared `writeInterFrameHeaderParams`); `bsf3FrameObuV3WithParams` / `bsf3FrameObuV5`; `assembleThreeFrameTUv5`. `src/l6_pipeline`: `inter_rate_bridge` copies the real compound_type/wedge_idx defaults; `inter_decision` `kMaxRefTypeIdx` 8 -> 29, `refListMode` 1 = {LAST, BWDREF, LAST+BWDREF}, `runInterRefsTrace` (3-ref list bits) + `runInterCompoundTrace` (fast cost + compound mode rate); `tests/test_p2_12_compound.cpp` | `refs` 12 rows + `cmp` 4 rows; `cmp` 12-15 = 15-candidate matrix across state 0 / state 3 / masked-off / BLOCK_8X8; l7 3 new `test_inter_symbols` cases; l8 3 new `test_bitstream` cases | l7_entropy 101/101 cases / 97,587 assertions (+3); l8_bitstream 40/40 / 6,924 (+3); l16_rdo 361/361 / 7,066,251; l6 P2-12a 2/2 / 372 assertions; 4/4 mutations killed (M1 compound ref bits as single -> 12 failed; M2 zeroed neighbour ref counts -> 78 failed; M3 masked compound forced off -> 99 failed; M4 wedge_idx_cdf uniform in bridge -> 24 failed); ctest 20/20 @ 373.15 s at `a288161`; main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B; no `.obu` changed |
 | P2-12b `6257c43` | G2 `golden_rdo`: no extract/shim edits; `main_rdo.c` 121,135 -> 122,713 B / 2,297 -> 2,317 lines (+1,578 B / +20 lines; `git diff --numstat` +20) adds the artifact-C frame-2 cell after the P2-12a `cmp` rows: `candsC[7]` (7 candidates: 2 single-ref, 4 compound-average/DIFFWTD, 1 single-ref NEWMV) + `cmp` case 16 (BLOCK_64X64, 7 candidates, 178 tokens; line 6,518); `expected_rdo.txt` 657,717 -> 658,222 B / 6,518 lines (+505 B / +1 row; 657,717-byte prefix byte-identical; sha256 BBC1BEA9... -> 5675722A4420BD882F8DC4CE9D106FB91FDFC645D736D53281CEE868263A23BC); `golden_rdo` at `6257c43` re-verified diff 0 by the lead (`db51c9e` message) | `src/l6_pipeline`: `md_core.h` `MdCand` compound fields; `md_slices2.h` `InterInjectedCandidate` += `wedgeIndex`/`wedgeSign`; `coding_loop_driver` `BlockModeInfo` compound fields + `InterPredictionArgs`/carrier chroma-L1 planes; `inter_decision.{h,cpp}` ref1 planes + `multiRef`/`enableMaskedCompound` input (pcs.refPicPtrArray[1][0] BWDREF), second ME list, ref list {LAST, BWDREF, LAST+BWDREF} with reference_mode SELECT, masked compound (compCtrls totCompTypes = MD_COMP_TYPES / noSymDist = 1 -> injCompModes adds DIFFWTD group-1 candidates), `prepareMaskedCompound` (p0/p1 prediction through the real dispatcher, residual1/diff10, l17 `pickInterinterMask` with quantizer `y_dequant_qtx[100][1]` and fullLambda 33,847, useRate=1, picked wedge/mask written back), compound fields through runStage0/trace/fillClBlk, `decideInterCompoundBlock64`; `inter_emission.{h,cpp}` `InterSearchedMultiRefPlan` + `writeSearchedInterMultiRefLeafSymbols` (SELECT-mode ref bits, compound mode, drl + mv suffix for single/compound modes, final `writeCompoundMode` masked on / jnt off); `pipeline.{h,cpp}` `encodeFrameInterQ` `ref1Y/U/V` + `searchedMultiRef`; `src/l19_encoder/inter_prediction_adapter.cpp` compound arm (8-bit 4:2:0 `interPrediction` with ref0/ref1 descs and blockMi compound fields), `forced_inter_driver.{h,cpp}` `encodeSearchedInterCompoundFrame` (`forced_inter_driver.cpp:415`, `fillMultiRefPlan` :391; anchors at `6257c43`); `src/l17_inter/inter_prediction.cpp:1098` at `6257c43` `tempMask[2*64*64]` (was `[2*32*32]`; reference `2 * MAX_SB_SQUARE`); `inter_rate_bridge.cpp:45-55` at `6257c43` heap-allocates EcFrameContext (17,440 B) + InterFc (2,274 B) + FcSyntaxCdfs (12,350 B); `tools/verify_decode4.ps1` `-InterSearchC 64` (+114/-1 lines) | `cmp` 16 (hybrid artifact-C frame-2 cell; 7 candidates: compiled-SVT costs reproduce the port driver's 7 candidates exactly: 475265399 / 476441568 / 274676 / 44987407 / 41516009 / 68710148 / 387593630; DIFFWTD cands 3/5 compoundRate 1745; average cands 2/4 compoundRate 153); artifact C `structural_inter_search64_compound.obu` 218 B + `inter_search64_compound_recon.raw` 6,144 B (l8/l19 goldens, not GATE lines); `-InterSearchC 64` decode gate | 5/5 mutations killed (M1 plan referenceMode 0 -> 23 failed; M2 masked pick dropped (maskType 55) -> 6 failed; M3 h2 ref_dpb LAST -> slot 0 -> 1 failed byte; M4 adapter drops ref1 -> REQUIRE TU size, 1 failed; M5 compound mode symbol replaced by inter-mode symbol -> 2 failed) + decode-failing mutations (compound mode symbol as NEAREST_NEWMV -> libdav1d "Decoding error: Invalid data found when processing input", only 12,288 B; mode_ctx 0->1 -> same decode error); l6 P2-12a filtered 2/2 / 408; l19 21/21 / 60,310 (+1 case / +6,519 assertions); l7 101/97,587, l8 40/6,924, l17 198/198/165,666, l16 361/361/7,066,251; ctest 20/20 @ 373.08 s at `6257c43`; main GATE 442 / 920,805 B diff 0; expected_p2search 665 / 60,034 B unchanged; 14 `.obu` + 3 recon raws |
 
+| P2-13a `3c74270` | G2 `golden_rdo`: no extract/shim/`svt_rdo_gen.c` edit; `main_rdo.c` 134,015 -> 140,355 B / 2,540 -> 2,669 lines (+129) appends `Dt3Cand` :1986, `dt3_emit` :1991 and `emit_inter_grid_obmc_decision` :2050 at :1973-2099 (measured: no Section 19 banner; placed after the P2-11 grid rows and before the Section 15 banner, whose separator is :2101 and comment :2102; called LAST at :2667); 4 `dtrace3` rows at `expected_rdo` 6,562-6,565: 10-token row header `dtrace3 leaf lambda nc meMv meFpMv meSad modeCtx refMvCount ov` + w0..w3 + nrc0..nrc7 + 9-token candidates `mode rf0 rf1 mv0 pred0 drl mm npr lumaDist` x nc + `chosen` + costs x nc (43 tokens nc=2, 63 nc=4); descriptors/lumaDist/ME/contexts measured on the port driver, costs + strict-< chosen index compiled-SVT `svt_aom_inter_fast_cost` with `is_motion_mode_switchable = 1` (allow_warped 0); 12/12 candidates match; `expected_rdo` 660,376 -> 661,202 B / 6,561 -> 6,565 lines (+4 rows, 660,376-byte prefix byte-identical, sha256 `297C3CF9...BA01D4`; `golden_rdo` re-run live byte-identical at this docs pass); `expected_p2search` 60,034 B / 665 unchanged | `src/l6_pipeline/inter_decision.{h,cpp}`: `InterDecisionInput.enableObmc`/`enableWarped` (`inter_decision.h:82-90`), `applyMotionModeHeader` (:734-736), obmc_mode 1 controls (:1296-1313; trans_face_off 0 named), real P2-8 `makeInjNsDrivers` over `ObmcRefineCtx` (:1406-1463), `precomputeObmcData` luma (:1485), OBMC `interPuPredictionAv1` (:851), overlappable counts (:968-969), trace `motionMode`/`numProjRef` (:1703-1704); `inter_emission.{h,cpp}`: `derivedOverlappableNeighbors` (:225) + `writeMotionMode` post-MV (:539-548; BLOCK_32X32); `pipeline.{h,cpp}` `motionModeLevel` (`pipeline.h:338`, `pipeline.cpp:2544/:2897/:2962`); `coding_loop_driver.h` motion-grid args; `src/l19_encoder/forced_inter_driver.{h,cpp}` `encodeSearchedInterObmcFrame` (:417) + `extendBorders16` (:49); `inter_prediction_adapter.cpp` OBMC arm (:59-218; l6 mask to l17 6/7 translation :207-214); `bitstream.{h,cpp}` v6 header/SPS + `assembleTwoFrameTUv6` (:785, V6 route :801), `test_bitstream.cpp` P2-13a case (:1270); `src/l16_rdo/inter_search.cpp:407-413` USE_8_TAPS 2 -> 3; `test_p2_13_motion_mode.cpp` + `test_p2_13_obmc_artifact.cpp`; `verify_decode4.ps1 -InterSearchO 64` | exact (hand) + compiled-SVT/decoded-artifact oracle | 4 `dtrace3` rows: TL nc 2 chosen NEWMV (0,-36) 2,516,230 vs NEAREST 15,154,838; TR nc 2 chosen NEARESTMV SIMPLE 3,078,713 vs OBMC 3,142,903; BL nc 4 chosen OBMC NEWMV (64,-64) 25,855,081 (lumaDist 196,352; plain NEWMV (-18,-44) 295,148,964); BR nc 4 chosen OBMC NEWMV (72,-64) drl 1 85,308,029 (lumaDist 663,568; plain NEWMV (-26,-44) 810,519,483); artifact D `structural_inter_search64_obmc.obu` 272 B sha256 `16CAA0FA...E838F4` + `inter_search64_obmc_recon.raw` 6,144 B sha256 `82354F1D...BA9B36`; l8 41/41 / 7,123 (+1 case / +199), l6 376/376 / 553,351 (+2 cases / +232), l19 23/23 / 73,290 (+1 case / +6,461), l16 363/363 / 7,066,398, l17 199/199 / 165,818, l18 151/151 / 1,411,203 (all live re-run at this docs pass); ctest 20/20 @ 373.26 s; GATE 442 / 920,805 B diff 0; 16 `.obu` + 5 raws |
+
 `dtrace2` rows (P2-11a; q100, lambda 33,847; artifact-B cell; lines
 6,498-6,501; the row's ME triple is meMv/meFpMv/meSad):
 
@@ -620,6 +762,37 @@ One row per slice, oracle -> port -> rows -> counts:
 | 1 TR | left = TL | 50 | 1 | 688 | 1 | 1 | NEARESTMV mv (0,-36) | 3067144 |
 | 2 BL | above = TL | 50 | 1 | 692 | 1 | 2 | NEWMV mv (-18,-32) pred (0,-36) drl 0 | 38616328 / 24031802 |
 | 3 BR | above = TR, left = BL | 84 | 2 | 692/688 | 2 | 2 | NEWMV mv (-26,-32) pred (-18,-32) drl 1 | 105597429 / 62173838 |
+
+`dtrace3` rows (P2-13a; q100, lambda 33,847; artifact-D cell; lines
+6,562-6,565; the row's ME triple is meMv/meFpMv/meSad; all four leaves
+`rf0` LAST and `rf1` -1; `mm` 0 SIMPLE / 1 OBMC_CAUSAL; `npr` 0 on every
+candidate; ME triples are (0,-36)/(0,-32)/838, (0,-36)/(0,-32)/954,
+(-18,-44)/(-24,-32)/138,012 and (-26,-44)/(-32,-32)/379,024):
+
+| leaf | neighbours | modeCtx | refMvCount | weights | nrc[LAST] | ov | nc | chosen | fastCost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 TL | none | 0 | 0 | 0/0/0/0 | 0 | 0 | 2 | NEWMV mv (0,-36) pred (0,0) drl 0 SIMPLE | 2,516,230 |
+| 1 TR | left = TL | 50 | 1 | 688 | 1 | 1 | 2 | NEARESTMV mv (0,-36) SIMPLE | 3,078,713 |
+| 2 BL | above = TL | 50 | 1 | 692 | 1 | 1 | 4 | NEWMV mv (64,-64) pred (0,-36) drl 0 OBMC | 25,855,081 |
+| 3 BR | above = TR, left = BL | 84 | 2 | 692/688 | 2 | 2 | 4 | NEWMV mv (72,-64) pred (64,-64) drl 1 OBMC | 85,308,029 |
+
+Candidate matrix (mode 13 = NEARESTMV, 16 = NEWMV; mv/pred are (x,y)
+decoded from the row's packed 16.16 form; `lumaDist -> fastCost`):
+
+| leaf | cand | mode | MV | pred | drl | mm | npr | lumaDist | fastCost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 TL | 0 | NEARESTMV | (0,0) | (0,0) | 0 | 0 SIMPLE | 0 | 117,184 | 15,154,838 |
+| 0 TL | 1 | NEWMV | (0,-36) | (0,0) | 0 | 0 SIMPLE | 0 | 16,112 | 2,516,230 |
+| 1 TR | 0 | NEARESTMV | (0,-36) | (0,0) | 0 | 0 SIMPLE | 0 | 23,568 | 3,078,713 |
+| 1 TR | 1 | NEARESTMV | (0,-36) | (0,0) | 0 | 1 OBMC | 0 | 23,568 | 3,142,903 |
+| 2 BL | 0 | NEARESTMV | (0,-36) | (0,0) | 0 | 0 SIMPLE | 0 | 3,137,616 | 401,676,857 |
+| 2 BL | 1 | NEARESTMV | (0,-36) | (0,0) | 0 | 1 OBMC | 0 | 3,137,616 | 401,741,047 |
+| 2 BL | 2 | NEWMV | (-18,-44) | (0,-36) | 0 | 0 SIMPLE | 0 | 2,301,984 | 295,148,964 |
+| 2 BL | 3 | NEWMV | (64,-64) | (0,-36) | 0 | 1 OBMC | 0 | 196,352 | 25,855,081 |
+| 3 BR | 0 | NEARESTMV | (0,-36) | (0,0) | 0 | 0 SIMPLE | 0 | 8,741,424 | 1,118,973,734 |
+| 3 BR | 1 | NEARESTMV | (0,-36) | (0,0) | 0 | 1 OBMC | 0 | 7,853,760 | 1,005,416,932 |
+| 3 BR | 2 | NEWMV | (-26,-44) | (0,-36) | 0 | 0 SIMPLE | 0 | 6,327,840 | 810,519,483 |
+| 3 BR | 3 | NEWMV | (72,-64) | (64,-64) | 1 | 1 OBMC | 0 | 663,568 | 85,308,029 |
 
 `refs` rows (P2-12a; lines 6,502-6,513; q100; `compType` 8 = the BIDIR
 compound LAST+BWDREF; neighbour state 0 = none, 1 = single ALTREF, 2 =
@@ -682,7 +855,7 @@ signalable); average candidates 2/4 carry 153. The l19 artifact test pins
 chosen index 2 / cost 274,676 from the driver trace, and the l6 replay pins
 the argmin over the 7 candidates.
 
-Named deviations and findings (P2-1..P2-12e):
+Named deviations and findings (P2-1..P2-13a):
 
 - subpel_tree carriers: the reference's `MacroBlockD xd` / `AV1Common cm`
   are dropped from the mcomp helpers and both trees; their only consumer
@@ -1565,6 +1738,36 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   landed after `556f43b` while the P2-12c/12d docs pass was in progress; the
   docs record both states (defect at `556f43b`; fix at `092d933`).
 
+- P2-13a (`3c74270`) live measurements at this docs pass: artifact D and
+  OBMC recon sizes/hashes (`272 B` / `16CAA0FA...E838F4`, `6,144 B` /
+  `82354F1D...BA9B36`), the 16 `.obu` + 5 recon raws inventory,
+  `expected_rdo.txt` 661,202 B / 6,565 lines / sha256 `297C3CF9...BA01D4`
+  with the 660,376-byte prefix byte-identical and the 4 `dtrace3` rows at
+  6,562-6,565 (43/43/63/63 tokens; candidate tuples and costs decoded as in
+  the table above), `main_rdo.c` 140,355 B / 2,669 lines, the inter OBU of
+  artifact D (payload starts at file offset 169; header byte 5 at offset 174
+  is 0x47 vs artifact B's 0x43; SPS bytes unchanged), the new
+  `test_p2_13_motion_mode.cpp` (2 cases) and `test_p2_13_obmc_artifact.cpp`
+  (1 case), and `verify_decode4.ps1` 785 lines. Live re-runs at this docs
+  pass: `golden_rdo` 661,202 B / same sha256 / diff 0; `golden_primitives`
+  920,805 B / sha256 `8F022E82...AB7C2B` / diff 0; `golden_p2search` 60,034
+  B / sha256 `1873FD26...025959` / diff 0; l17 199/199 / 165,818, l6 376/376
+  / 553,351 (with the CUDA v12.2 `bin` on PATH), l16 363/363 / 7,066,398,
+  l18 151/151 / 1,411,203, l19 23/23 / 73,290, l8 41/41 / 7,123;
+  `verify_decode4.ps1 -InterSearchO 64` exit 0 / 6/6 planes; libaom-av1
+  cross-decode 12,288 B, F1 0/6,144 (raw sha256 `4E29458E...FF48459`). Full
+  ctest and the other 15 decode gates were not re-run at this docs pass (the
+  commit message's ctest 20/20 @ 373.26 s is the recorded time; the other 15
+  gates were verified under ffmpeg 8.0.1 at their landing commits).
+- P2-13a naming/anchors (measured): "Section 19" is not a banner in
+  `main_rdo.c`; the `dtrace3` emitter block sits at :1973-2099 between the
+  P2-11 grid rows and the Section 15 banner, and the call is last in
+  `main()` at :2667. Artifact D's `is_motion_mode_switchable` bit is "bit
+  45" in the l8 test's MSB-first `bitAt` convention (byte 5 mask 0x04);
+  the WARPED SPS bit is "bit 55" (byte 6 mask 0x01). `provenance.md` /
+  `README.md` / `layers.md` use those names, with the byte offsets given
+  where measured.
+
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
 - l2_gpurt (NVRTC JIT + driver API): **policy** (our infrastructure; no SVT
@@ -1710,11 +1913,30 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
     `touchedCount` 8084 == 8129; GREEN l18 151/151 cases / 1,411,203
     assertions; full ctest 20/20 @ 376.90 s; GATE/`expected_rdo`/
     `expected_p2search`/15 `.obu` unchanged).
-17. P2-12c2 count discrepancy (measured, OPEN follow-up): l17 source has
-    199 `TEST_CASE`s at `c19fbc4` (198 + `test_p2_12c_mask_golden.cpp`'s
-    one case; the new case holds 152 assertions), but the `c19fbc4` message
-    reports `198/198 / 165,666` and the live
-    `build/src/l17_inter/Release/av1_l17_inter_tests.exe` reproduces that
-    only because it was linked without the new file (its generated vcxproj
-    omits it; the `.obj` exists at 16:25:49). Derived expected GREEN:
-    199 / 165,818. Reconfigure + rebuild + l17/ctest re-run is a follow-up.
+17. P2-12c2 count discrepancy (measured, OPEN at `c19fbc4`; CLOSED at
+    `3c74270`): l17 source has 199 `TEST_CASE`s at `c19fbc4` (198 +
+    `test_p2_12c_mask_golden.cpp`'s one case; the new case holds 152
+    assertions), but the `c19fbc4` message reports `198/198 / 165,666` and
+    the live `build/src/l17_inter/Release/av1_l17_inter_tests.exe` at that
+    time reproduces that only because it was linked without the new file
+    (its generated vcxproj omits it; the `.obj` exists at 16:25:49). Derived
+    expected GREEN: 199 / 165,818. CLOSED at `3c74270` (P2-13a, after
+    reconfigure): l17 reports 199/199 / 165,818 and l6 reports 376/376 /
+    553,351, both re-run live at this docs pass; no separate fix commit was
+    needed.
+18. P2-13a OBMC-only scope and the P2-13b warped gap (OPEN follow-up): the
+    decoded artifact D exercises OBMC only - single-reference LAST, 8-bit
+    4:2:0, EIGHTAP_REGULAR, non-compound; the OBMC fast-cost prediction is
+    the luma precompute path (`mdsDoChroma 0`) while emission uses the full
+    mask; the reference border for this cell is 16 px (8 px insufficient:
+    BR MV x = 72 reaches 9 px, 8-tap reaches 13 px). WARPED is NOT landed:
+    l8 header/SPS primitives are in and pinned (SPS enable_warped_motion
+    bit 55; 89-bit / 12-byte allow=1 header), and
+    `InterDecisionInput.enableWarped` only sets the frame-header
+    `allow_warped_motion` flag; `wmEnabled`/`wmUseForMvp`/`allowWarpedMotion`
+    stay off, `initWmSamples`/`wmParamsBridge`/`wmMotionRefinement` are not
+    called, the 3-way `motion_mode_cdf` emission, warped prediction and a
+    warped artifact/decode gate are unwired; with `enableWarped = 1` the
+    decision still chooses SIMPLE/OBMC only. Next: P2-13b warped, P2-14
+    artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS), P2-16
+    close.
