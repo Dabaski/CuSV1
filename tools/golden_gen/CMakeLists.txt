@@ -97,3 +97,11 @@ target_include_directories(golden_a6min PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # src/l11_resize/tests/test_resize_golden.cpp.
 add_executable(golden_a11 main_a11.c)
 target_include_directories(golden_a11 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+# G4c/G4d: the A3 subpel-search independent oracle (main_p2search.c includes
+# svt_p2search_gen.c, the verbatim mcomp.c/av1me.c extracts from
+# extract_p2search.ps1). stdout = expected_p2search.txt, replayed against the
+# port by src/l5_motion/tests/test_p2search_golden.cpp and (through the real
+# tree) src/l6_pipeline/tests/test_md_subpel_tree.cpp.
+add_executable(golden_p2search main_p2search.c)
+target_include_directories(golden_p2search PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
