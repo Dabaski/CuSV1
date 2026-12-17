@@ -685,7 +685,7 @@ TEST_CASE("l16_rdo estimateSyntaxRate matches the reference's loop oracle over t
     l16_rdo::MdRateEstimationContext me, ome;
     memset(&me, 0xA5, sizeof(me));
     memset(&ome, 0xA5, sizeof(ome));
-    l16_rdo::estimateSyntaxRate(&me, 0, 0, 0, 1, &fc);
+    l16_rdo::estimateSyntaxRate(&me, true, 0, 0, 0, 1, &fc);
     oracleEstimateSyntaxRate(&ome, 0, 0, 0, 1, &fc);
     CHECK(me.initialized == true);
     for (int i = 0; i < 20; ++i) {

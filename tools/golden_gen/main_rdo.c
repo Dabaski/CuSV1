@@ -161,11 +161,11 @@ static void fill_fc_lcg(uint64_t seed) {
             lcg_cdf(g_fc.palette_y_color_index_cdf[i][j], 8, 1);
             lcg_cdf(g_fc.palette_uv_color_index_cdf[i][j], 8, 1);
         }
-    // NOTE: the !is_i_slice block's compile-only cdf families
-    // (single_ref/newmv/zeromv/refmv/drl/comp_inter) stay UNFILLED - they
-    // are never read with is_i_slice = true, and keeping them out of the
-    // fixture stream keeps the C and C++ fixture generators minimal. The
-    // token families follow.
+    // NOTE: the !is_i_slice block's inter cdf families (single_ref/newmv/
+    // zeromv/refmv/drl/comp_inter + the compound/wedge/motion families) are
+    // filled at the END of this function, AFTER the token and nmvc/ndvc
+    // draws, so the pre-P2-6 fixture stream (and every pre-P2-6 golden row)
+    // is unchanged. The token families follow here.
     // token families
     for (i = 0; i < PLANE_TYPES; ++i)
         for (j = 0; j < 2; ++j) {
@@ -216,6 +216,34 @@ static void fill_fc_lcg(uint64_t seed) {
             lcg_cdf(nd->bits_cdf[j], 2, 1);
         }
     }
+    // P2-6: the !is_i_slice inter cdf families (appended draws; the same
+    // fill order is transcribed in test_rdo_golden.cpp fillFixtures).
+    for (i = 0; i < COMP_INTER_CONTEXTS; ++i) lcg_cdf(g_fc.comp_inter_cdf[i], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < SINGLE_REFS - 1; ++j) lcg_cdf(g_fc.single_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) lcg_cdf(g_fc.comp_ref_type_cdf[i], 2, 1);
+    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
+        for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j) lcg_cdf(g_fc.uni_comp_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < FWD_REFS - 1; ++j) lcg_cdf(g_fc.comp_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < BWD_REFS - 1; ++j) lcg_cdf(g_fc.comp_bwdref_cdf[i][j], 2, 1);
+    for (i = 0; i < INTER_MODE_CONTEXTS; ++i) lcg_cdf(g_fc.inter_compound_mode_cdf[i], 8, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcg_cdf(g_fc.compound_type_cdf[i], 2, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcg_cdf(g_fc.wedge_idx_cdf[i], 16, 1);
+    for (i = 0; i < BlockSize_GROUPS; ++i) {
+        lcg_cdf(g_fc.interintra_cdf[i], 2, 1);
+        lcg_cdf(g_fc.interintra_mode_cdf[i], 4, 1);
+    }
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcg_cdf(g_fc.wedge_interintra_cdf[i], 2, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcg_cdf(g_fc.motion_mode_cdf[i], 3, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcg_cdf(g_fc.obmc_cdf[i], 2, 1);
+    for (i = 0; i < COMP_INDEX_CONTEXTS; ++i) lcg_cdf(g_fc.compound_index_cdf[i], 2, 1);
+    for (i = 0; i < COMP_GROUP_IDX_CONTEXTS; ++i) lcg_cdf(g_fc.comp_group_idx_cdf[i], 2, 1);
+    for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) lcg_cdf(g_fc.newmv_cdf[i], 2, 1);
+    for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) lcg_cdf(g_fc.zeromv_cdf[i], 2, 1);
+    for (i = 0; i < REFMV_MODE_CONTEXTS; ++i) lcg_cdf(g_fc.refmv_cdf[i], 2, 1);
+    for (i = 0; i < DRL_MODE_CONTEXTS; ++i) lcg_cdf(g_fc.drl_cdf[i], 2, 1);
     (void)s;
 }
 
@@ -577,6 +605,104 @@ static void emit_set_cand_reduction(void) {
     }
 }
 
+// =====================================================================
+// Section 9 (P2-6): svt_aom_estimate_syntax_rate with is_i_slice = false
+// =====================================================================
+// The !is_i_slice block (md_rate_estimation.c:270-363) fills the inter rate
+// families and re-exercises the intra/inter flag family. Same 4 flag drives
+// as Section 2 (g_me poisoned 0xAA first); one shared fc fixture
+// (fill_fc_lcg 0x52444F32, now including the appended inter cdf draws).
+// Emitted at the END of the golden file so every pre-P2-6 row is unchanged;
+// tags are sr_inter_* so the Section-2 replay's forward-only cursor is not
+// affected. Dedicated sr_inter_* spans for the new families; the shared
+// spans are re-emitted under sr_inter_* (the reference's layout-UB landings
+// in the is_i_slice = false end state are exempted/pinned in the replay).
+static void emit_estimate_syntax_rate_inter(void) {
+    static const struct { uint8_t fi, sc, rs, ib; } cases[4] = {
+        {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 1},
+    };
+    int c;
+    fill_fc_lcg(0x52444F32ULL);  // "RDO2" - the same fixture as Section 2
+    for (c = 0; c < 4; ++c) {
+        memset(&g_me, RDO_POISON_BYTE, sizeof(g_me));
+        g_me.nmvcoststack[0] = NULL;
+        g_me.nmvcoststack[1] = NULL;
+        svt_aom_estimate_syntax_rate(&g_me, false /* is_i_slice */, cases[c].fi, cases[c].sc, cases[c].rs,
+                                     cases[c].ib, &g_fc);
+        printf("sr_inter_init %d %u\n", c, (unsigned)g_me.initialized);
+        print_ints("sr_inter_p", c, &g_me.partition_fac_bits[0][0], PARTITION_CONTEXTS * EXT_PARTITION_TYPES);
+        print_ints("sr_inter_pva", c, &g_me.partition_vert_alike_fac_bits[0][0], PARTITION_CONTEXTS * 2);
+        print_ints("sr_inter_pha", c, &g_me.partition_horz_alike_fac_bits[0][0], PARTITION_CONTEXTS * 2);
+        print_ints("sr_inter_pva128", c, &g_me.partition_vert_alike_128x128_fac_bits[0][0],
+                   PARTITION_CONTEXTS * 2);
+        print_ints("sr_inter_pha128", c, &g_me.partition_horz_alike_128x128_fac_bits[0][0],
+                   PARTITION_CONTEXTS * 2);
+        print_ints("sr_inter_skm", c, &g_me.skip_mode_fac_bits[0][0], SKIP_CONTEXTS * 2);
+        print_ints("sr_inter_sk", c, &g_me.skip_fac_bits[0][0], SKIP_CONTEXTS * 2);
+        print_ints("sr_inter_ym", c, &g_me.y_mode_fac_bits[0][0][0],
+                   KF_MODE_CONTEXTS * KF_MODE_CONTEXTS * INTRA_MODES);
+        print_ints("sr_inter_mbm", c, &g_me.mb_mode_fac_bits[0][0], BlockSize_GROUPS * INTRA_MODES);
+        print_ints("sr_inter_uvm", c, &g_me.intra_uv_mode_fac_bits[0][0][0],
+                   CFL_ALLOWED_TYPES * INTRA_MODES * UV_INTRA_MODES);
+        print_ints("sr_inter_fim", c, g_me.filter_intra_mode_fac_bits, FILTER_INTRA_MODES);
+        print_ints("sr_inter_fi", c, &g_me.filter_intra_fac_bits[0][0], BLOCK_SIZES_ALL * 2);
+        print_ints("sr_inter_swi", c, &g_me.switchable_interp_fac_bitss[0][0],
+                   SWITCHABLE_FILTER_CONTEXTS * SWITCHABLE_FILTERS);
+        print_ints("sr_inter_palsizey", c, &g_me.palette_ysize_fac_bits[0][0],
+                   PALATTE_BSIZE_CTXS * PALETTE_SIZES);
+        print_ints("sr_inter_palsizeuv", c, &g_me.palette_uv_size_fac_bits[0][0],
+                   PALATTE_BSIZE_CTXS * PALETTE_SIZES);
+        print_ints("sr_inter_palymode", c, &g_me.palette_ymode_fac_bits[0][0][0],
+                   PALATTE_BSIZE_CTXS * PALETTE_Y_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_paluvmode", c, &g_me.palette_uv_mode_fac_bits[0][0],
+                   PALETTE_UV_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_palcoly", c, &g_me.palette_ycolor_fac_bitss[0][0][0],
+                   PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
+        print_ints("sr_inter_palcoluv", c, &g_me.palette_uv_color_fac_bits[0][0][0],
+                   PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
+        print_ints("sr_inter_cfl", c, &g_me.cfl_alpha_fac_bits[0][0][0],
+                   CFL_JOINT_SIGNS * CFL_PRED_PLANES * CFL_ALPHABET_SIZE);
+        print_ints("sr_inter_txs", c, &g_me.tx_size_fac_bits[0][0][0],
+                   MAX_TX_CATS * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
+        print_ints("sr_inter_txfmp", c, &g_me.txfm_partition_fac_bits[0][0], TXFM_PARTITION_CONTEXTS * 2);
+        print_ints("sr_inter_itx", c, &g_me.intra_tx_type_fac_bits[0][0][0][0],
+                   EXT_TX_SETS_INTRA * EXT_TX_SIZES * INTRA_MODES * TX_TYPES);
+        print_ints("sr_inter_etx", c, &g_me.inter_tx_type_fac_bits[0][0][0],
+                   EXT_TX_SETS_INTER * EXT_TX_SIZES * TX_TYPES);
+        print_ints("sr_inter_ang", c, &g_me.angle_delta_fac_bits[0][0],
+                   DIRECTIONAL_MODES * (2 * MAX_ANGLE_DELTA + 1));
+        print_ints("sr_inter_rs", c, g_me.switchable_restore_fac_bits, RESTORE_SWITCHABLE_TYPES);
+        print_ints("sr_inter_wn", c, g_me.wiener_restore_fac_bits, 2);
+        print_ints("sr_inter_sg", c, g_me.sgrproj_restore_fac_bits, 2);
+        print_ints("sr_inter_ib", c, g_me.intrabc_fac_bits, 2);
+        // The P2-6 inter families (md_rate_estimation.c:270-363).
+        print_ints("sr_inter_mvn", c, &g_me.new_mv_mode_fac_bits[0][0], NEWMV_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_zvm", c, &g_me.zero_mv_mode_fac_bits[0][0], GLOBALMV_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_rmv", c, &g_me.ref_mv_mode_fac_bits[0][0], REFMV_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_drl", c, &g_me.drl_mode_fac_bits[0][0], DRL_MODE_CONTEXTS * 2);
+        print_ints("sr_inter_mm", c, &g_me.motion_mode_fac_bits[0][0], BLOCK_SIZES_ALL * MOTION_MODES);
+        print_ints("sr_inter_mm1", c, &g_me.motion_mode_fac_bits1[0][0], BLOCK_SIZES_ALL * 2);
+        print_ints("sr_inter_icm", c, &g_me.inter_compound_mode_fac_bits[0][0],
+                   INTER_MODE_CONTEXTS * INTER_COMPOUND_MODES);
+        print_ints("sr_inter_ct", c, &g_me.compound_type_fac_bits[0][0], BLOCK_SIZES_ALL * MASKED_COMPOUND_TYPES);
+        print_ints("sr_inter_sr", c, &g_me.single_ref_fac_bits[0][0][0], REF_CONTEXTS * (SINGLE_REFS - 1) * 2);
+        print_ints("sr_inter_crt", c, &g_me.comp_ref_type_fac_bits[0][0], COMP_REF_TYPE_CONTEXTS * 2);
+        print_ints("sr_inter_ucr", c, &g_me.uni_comp_ref_fac_bits[0][0][0],
+                   UNI_COMP_REF_CONTEXTS * (UNIDIR_COMP_REFS - 1) * 2);
+        print_ints("sr_inter_cr", c, &g_me.comp_ref_fac_bits[0][0][0], REF_CONTEXTS * (FWD_REFS - 1) * 2);
+        print_ints("sr_inter_cbr", c, &g_me.comp_bwd_ref_fac_bits[0][0][0],
+                   REF_CONTEXTS * (BWD_REFS - 1) * 2);
+        print_ints("sr_inter_ci", c, &g_me.comp_idx_fac_bits[0][0], COMP_INDEX_CONTEXTS * 2);
+        print_ints("sr_inter_cgi", c, &g_me.comp_group_idx_fac_bits[0][0], COMP_GROUP_IDX_CONTEXTS * 2);
+        print_ints("sr_inter_cm", c, &g_me.comp_inter_fac_bits[0][0], COMP_INTER_CONTEXTS * 2);
+        print_ints("sr_inter_w", c, &g_me.wedge_idx_fac_bits[0][0], BLOCK_SIZES_ALL * 16);
+        print_ints("sr_inter_ii", c, &g_me.inter_intra_fac_bits[0][0], BlockSize_GROUPS * 2);
+        print_ints("sr_inter_ii_m", c, &g_me.inter_intra_mode_fac_bits[0][0],
+                   BlockSize_GROUPS * INTERINTRA_MODES);
+        print_ints("sr_inter_wii", c, &g_me.wedge_inter_intra_fac_bits[0][0], BLOCK_SIZES_ALL * 2);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -586,5 +712,6 @@ int main(void) {
     emit_mode_config_getters();
     emit_set_nic_controls();
     emit_set_cand_reduction();
+    emit_estimate_syntax_rate_inter();  // P2-6: appended at the end (intra-row guard)
     return 0;
 }

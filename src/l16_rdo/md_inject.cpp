@@ -1770,6 +1770,21 @@ void estimateMvRate(NmvRateCtx* ctx, bool approxInterRate, bool allowHighPrecisi
     }
 }
 
+// P2-6: md_config_process.c:297-331 init_frame_rate_tables, the derivation
+// tail (see md_inject.h for the named selection split and the NmvRateCtx
+// carry). :318-324 syntax rate, :326 MV rate, :328-330 the rdoq/rate_est-gated
+// coefficient rate.
+void initFrameRateTables(const FrameRateTableIn& in, MdRateEstimationContext* me, const FcSyntaxCdfs* fc,
+                         const FcTokenCdfs* token, NmvRateCtx* mvRate, const NmvContext* nmvc,
+                         const NmvContext* ndvc) {
+    estimateSyntaxRate(me, in.isISlice, in.filterIntraLevel, in.allowScreenContentTools, in.enableRestoration,
+                       in.allowIntrabc, fc);
+    estimateMvRate(mvRate, in.approxInterRate, in.allowHighPrecisionMv, in.allowIntrabc, nmvc, ndvc);
+    if (in.estimateCoefficients) {
+        estimateCoefficientsRate(me, token);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A4E-1: inj_comp_modes (mode_decision.c:1056-1119, verbatim over the
 // carriers).

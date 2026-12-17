@@ -152,6 +152,10 @@ foreach ($e in $iiLabels) {
 }
 
 # ---- md_rate_estimation.c: the rate-estimation surface ----
+# P2-6: get_interinter_wedge_bits is the wedge_idx fill gate of the
+# !is_i_slice block (md_rate_estimation.c:24-27); its
+# svt_aom_get_wedge_params_bits callee is the rdo_shims.h bits-column shim.
+Emit-Block "md_rate_estimation.c" "static INLINE int32_t get_interinter_wedge_bits(BlockSize bsize)" "get_interinter_wedge_bits"
 Emit-Block "md_rate_estimation.c" "static INLINE int32_t av1_cost_symbol(AomCdfProb p15)" "av1_cost_symbol"
 Emit-Block "md_rate_estimation.c" "void svt_aom_get_syntax_rate_from_cdf" "svt_aom_get_syntax_rate_from_cdf"
 Emit-Block "md_rate_estimation.c" "void svt_aom_estimate_syntax_rate" "svt_aom_estimate_syntax_rate"

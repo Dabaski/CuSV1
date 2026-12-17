@@ -247,6 +247,35 @@ void fillFixtures(Fixtures& f, std::uint64_t seed) {
             lcgCdf(nd->bits_cdf[j], 2, 1);
         }
     }
+    // P2-6: the !is_i_slice inter cdf families, appended AFTER the token and
+    // nmvc/ndvc draws (identical order to main_rdo.c fill_fc_lcg; the
+    // pre-P2-6 fixture stream is unchanged).
+    for (i = 0; i < COMP_INTER_CONTEXTS; ++i) lcgCdf(f.syn.comp_inter_cdf[i], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < SINGLE_REFS - 1; ++j) lcgCdf(f.syn.single_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) lcgCdf(f.syn.comp_ref_type_cdf[i], 2, 1);
+    for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
+        for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j) lcgCdf(f.syn.uni_comp_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < FWD_REFS - 1; ++j) lcgCdf(f.syn.comp_ref_cdf[i][j], 2, 1);
+    for (i = 0; i < REF_CONTEXTS; ++i)
+        for (j = 0; j < BWD_REFS - 1; ++j) lcgCdf(f.syn.comp_bwdref_cdf[i][j], 2, 1);
+    for (i = 0; i < INTER_MODE_CONTEXTS; ++i) lcgCdf(f.syn.inter_compound_mode_cdf[i], 8, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcgCdf(f.syn.compound_type_cdf[i], 2, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcgCdf(f.syn.wedge_idx_cdf[i], 16, 1);
+    for (i = 0; i < BlockSize_GROUPS; ++i) {
+        lcgCdf(f.syn.interintra_cdf[i], 2, 1);
+        lcgCdf(f.syn.interintra_mode_cdf[i], 4, 1);
+    }
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcgCdf(f.syn.wedge_interintra_cdf[i], 2, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcgCdf(f.syn.motion_mode_cdf[i], 3, 1);
+    for (i = 0; i < BLOCK_SIZES_ALL; ++i) lcgCdf(f.syn.obmc_cdf[i], 2, 1);
+    for (i = 0; i < COMP_INDEX_CONTEXTS; ++i) lcgCdf(f.syn.compound_index_cdf[i], 2, 1);
+    for (i = 0; i < COMP_GROUP_IDX_CONTEXTS; ++i) lcgCdf(f.syn.comp_group_idx_cdf[i], 2, 1);
+    for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) lcgCdf(f.syn.newmv_cdf[i], 2, 1);
+    for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) lcgCdf(f.syn.zeromv_cdf[i], 2, 1);
+    for (i = 0; i < REFMV_MODE_CONTEXTS; ++i) lcgCdf(f.syn.refmv_cdf[i], 2, 1);
+    for (i = 0; i < DRL_MODE_CONTEXTS; ++i) lcgCdf(f.syn.drl_cdf[i], 2, 1);
 }
 
 // The crafted partition row (sr_cdf case 9): gathered probs all zero.
@@ -368,7 +397,7 @@ TEST_CASE("golden sr_ctx: estimate_syntax_rate families match compiled SVT C") {
     for (int c = 0; c < 4; ++c) {
         MdRateEstimationContext me;
         std::memset(&me, kPoison, sizeof(me));
-        estimateSyntaxRate(&me, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
+        estimateSyntaxRate(&me, true, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
         auto t = g.next("sr_ctx_init");
         REQUIRE(t.size() == 3);
         CHECK((std::uint8_t)me.initialized == (std::uint8_t)std::strtoul(t[2].c_str(), nullptr, 10));
@@ -489,7 +518,7 @@ TEST_CASE("golden sr_ctx exempt cells: the reference layout-UB landings are pinn
         };
         MdRateEstimationContext me;
         std::memset(&me, kPoison, sizeof(me));
-        estimateSyntaxRate(&me, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
+        estimateSyntaxRate(&me, true, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
         // read in emission order, then pin the divergent cells
         auto sk = g.next("sr_ctx_sk");
         auto ym = g.next("sr_ctx_ym");
@@ -519,6 +548,214 @@ TEST_CASE("golden sr_ctx exempt cells: the reference layout-UB landings are pinn
         if (cases[c].rs == 0) CHECK((std::int64_t)me.switchableRestoreFacBits[0] != gRs);
         if (cases[c].fi == 0) CHECK((std::int64_t)me.filterIntraFacBits[0][0] != gFi);
         if (cases[c].fi != 0) CHECK((std::int64_t)me.yModeFacBits[0][0][0] != gYm);
+    }
+}
+
+// ===========================================================================
+// P2-6: svt_aom_estimate_syntax_rate with is_i_slice = false (the inter block,
+// md_rate_estimation.c:270-363). Appended at the end of expected_rdo.txt
+// (tags sr_inter_*); the pre-P2-6 rows are untouched.
+//
+// The reference's is_i_slice = false end state adds layout-UB landings from
+// the inter fills (the same one-past-terminator class as Section 2):
+//   sr_inter_swi[0]    <- drl row-2 terminator (ref; switchable_interp is
+//                         declared right after drl); the port holds its own
+//                         switchable_interp cost (interp sits in the S8 block)
+//   sr_inter_mm[0]     <- switchable_interp row-11 terminator (ref;
+//                         motion_mode is declared right after interp); the
+//                         port holds the inter_intra_mode row-3 terminator
+//                         (motion_mode is declared at the end of the port's
+//                         block; see rate_est.h)
+//   sr_inter_fi[0]     <- intra_inter row-3 terminator (ref; intra_inter is
+//                         declared right before filter_intra); the port holds
+//                         its own cost (fi=1) or the uv_mode terminator (fi=0)
+//   sr_inter_ib[0]     <- inter_intra_mode row-3 terminator (ref;
+//                         inter_intra_mode is declared right before intrabc);
+//                         the port holds its own cost (ib=1) or the sgrproj
+//                         terminator (ib=0)
+// Those four cells are exempted here and pinned divergent in the next test;
+// every other cell is strict (including sr_inter_ii_m[0][0], where BOTH sides
+// carry the wedge_inter_intra row-21 terminator because the reference
+// declares wedge_inter_intra right before inter_intra_mode, and
+// sr_inter_cm[0][0], where both carry the comp_group_idx row-5 terminator).
+TEST_CASE("golden sr_inter: estimate_syntax_rate is_i_slice=false families match compiled SVT C") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    Fixtures f;
+    fillFixtures(f, 0x52444F32ULL);
+    static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
+        {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 1},
+    };
+    static const std::vector<std::size_t> etxExempt = [] {
+        std::vector<std::size_t> v;
+        for (std::size_t i = 64; i < 96; ++i) v.push_back(i);
+        v.push_back(96);
+        return v;
+    }();
+    static const std::vector<std::size_t> zero = {0};
+    for (int c = 0; c < 4; ++c) {
+        MdRateEstimationContext me;
+        std::memset(&me, kPoison, sizeof(me));
+        estimateSyntaxRate(&me, false, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
+        auto t = g.next("sr_inter_init");
+        REQUIRE(t.size() == 3);
+        CHECK((std::uint8_t)me.initialized == (std::uint8_t)std::strtoul(t[2].c_str(), nullptr, 10));
+
+        auto p = g.next("sr_inter_p");
+        auto pva = g.next("sr_inter_pva");
+        auto pha = g.next("sr_inter_pha");
+        auto pva128 = g.next("sr_inter_pva128");
+        auto pha128 = g.next("sr_inter_pha128");
+        auto skm = g.next("sr_inter_skm");
+        auto sk = g.next("sr_inter_sk");
+        auto ym = g.next("sr_inter_ym");
+        auto mbm = g.next("sr_inter_mbm");
+        auto uvm = g.next("sr_inter_uvm");
+        auto fim = g.next("sr_inter_fim");
+        auto fi = g.next("sr_inter_fi");
+        auto swi = g.next("sr_inter_swi");
+        auto psy = g.next("sr_inter_palsizey");
+        auto psu = g.next("sr_inter_palsizeuv");
+        auto pym = g.next("sr_inter_palymode");
+        auto pum = g.next("sr_inter_paluvmode");
+        auto pcy = g.next("sr_inter_palcoly");
+        auto pcu = g.next("sr_inter_palcoluv");
+        auto cfl = g.next("sr_inter_cfl");
+        auto txs = g.next("sr_inter_txs");
+        auto txfmp = g.next("sr_inter_txfmp");
+        auto itx = g.next("sr_inter_itx");
+        auto etx = g.next("sr_inter_etx");
+        auto ang = g.next("sr_inter_ang");
+        auto rs = g.next("sr_inter_rs");
+        auto wn = g.next("sr_inter_wn");
+        auto sg = g.next("sr_inter_sg");
+        auto ib = g.next("sr_inter_ib");
+        auto mvn = g.next("sr_inter_mvn");
+        auto zvm = g.next("sr_inter_zvm");
+        auto rmv = g.next("sr_inter_rmv");
+        auto drl = g.next("sr_inter_drl");
+        auto mm = g.next("sr_inter_mm");
+        auto mm1 = g.next("sr_inter_mm1");
+        auto icm = g.next("sr_inter_icm");
+        auto ct = g.next("sr_inter_ct");
+        auto sr = g.next("sr_inter_sr");
+        auto crt = g.next("sr_inter_crt");
+        auto ucr = g.next("sr_inter_ucr");
+        auto cr = g.next("sr_inter_cr");
+        auto cbr = g.next("sr_inter_cbr");
+        auto ci = g.next("sr_inter_ci");
+        auto cgi = g.next("sr_inter_cgi");
+        auto cm = g.next("sr_inter_cm");
+        auto w = g.next("sr_inter_w");
+        auto ii = g.next("sr_inter_ii");
+        auto iiM = g.next("sr_inter_ii_m");
+        auto wii = g.next("sr_inter_wii");
+
+        checkSpan(p, &me.partitionFacBits[0][0], PARTITION_CONTEXTS * EXT_PARTITION_TYPES);
+        checkSpan(pva, &me.partitionVertAlikeFacBits[0][0], PARTITION_CONTEXTS * 2);
+        checkSpan(pha, &me.partitionHorzAlikeFacBits[0][0], PARTITION_CONTEXTS * 2);
+        checkSpan(pva128, &me.partitionVertAlike128FacBits[0][0], PARTITION_CONTEXTS * 2);
+        checkSpan(pha128, &me.partitionHorzAlike128FacBits[0][0], PARTITION_CONTEXTS * 2);
+        checkSpan(skm, &me.skipModeFacBits[0][0], SKIP_CONTEXTS * 2);
+        checkSpan(sk, &me.skipFacBits[0][0], SKIP_CONTEXTS * 2, zero);
+        checkSpan(mbm, &me.mbModeFacBits[0][0], BlockSize_GROUPS * INTRA_MODES);
+        checkSpan(uvm, &me.intraUvModeFacBits[0][0][0], CFL_ALLOWED_TYPES * INTRA_MODES * UV_INTRA_MODES);
+        checkSpan(fim, me.filterIntraModeFacBits, FILTER_INTRA_MODES);
+        checkSpan(fi, &me.filterIntraFacBits[0][0], BLOCK_SIZES_ALL * 2, zero);
+        checkSpan(swi, &me.switchableInterpFacBits[0][0],
+                  SWITCHABLE_FILTER_CONTEXTS * SWITCHABLE_FILTERS, zero);
+        checkSpan(psy, &me.paletteYsizeFacBits[0][0], PALATTE_BSIZE_CTXS * PALETTE_SIZES, zero);
+        checkSpan(psu, &me.paletteUvSizeFacBits[0][0], PALATTE_BSIZE_CTXS * PALETTE_SIZES);
+        checkSpan(pym, &me.paletteYmodeFacBits[0][0][0],
+                  PALATTE_BSIZE_CTXS * PALETTE_Y_MODE_CONTEXTS * 2);
+        checkSpan(pum, &me.paletteUvModeFacBits[0][0], PALETTE_UV_MODE_CONTEXTS * 2);
+        checkSpan(pcy, &me.paletteYcolorFacBits[0][0][0],
+                  PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
+        checkSpan(pcu, &me.paletteUvColorFacBits[0][0][0],
+                  PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
+        checkSpan(cfl, &me.cflAlphaFacBits[0][0][0],
+                  CFL_JOINT_SIGNS * CFL_PRED_PLANES * CFL_ALPHABET_SIZE, zero);
+        checkSpan(txs, &me.txSizeFacBits[0][0][0],
+                  MAX_TX_CATS * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
+        checkSpan(txfmp, &me.txfmPartitionFacBits[0][0], TXFM_PARTITION_CONTEXTS * 2);
+        checkSpan(itx, &me.intraTxTypeFacBits[0][0][0][0],
+                  EXT_TX_SETS_INTRA * EXT_TX_SIZES * INTRA_MODES * TX_TYPES, zero);
+        checkSpan(etx, &me.interTxTypeFacBits[0][0][0],
+                  EXT_TX_SETS_INTER * EXT_TX_SIZES * TX_TYPES, etxExempt);
+        checkSpan(ang, &me.angleDeltaFacBits[0][0], DIRECTIONAL_MODES * (2 * MAX_ANGLE_DELTA + 1));
+        if (cases[c].rs == 0) {
+            checkSpan(rs, me.switchableRestoreFacBits, RESTORE_SWITCHABLE_TYPES, zero);
+        } else {
+            checkSpan(rs, me.switchableRestoreFacBits, RESTORE_SWITCHABLE_TYPES);
+        }
+        checkSpan(wn, me.wienerRestoreFacBits, 2);
+        checkSpan(sg, me.sgrprojRestoreFacBits, 2);
+        checkSpan(ib, me.intrabcFacBits, 2, zero);
+        if (cases[c].fi != 0) {
+            checkSpan(ym, &me.yModeFacBits[0][0][0],
+                      KF_MODE_CONTEXTS * KF_MODE_CONTEXTS * INTRA_MODES, zero);
+        }
+        // The P2-6 inter families.
+        checkSpan(mvn, &me.newMvModeFacBits[0][0], NEWMV_MODE_CONTEXTS * 2);
+        checkSpan(zvm, &me.zeroMvModeFacBits[0][0], GLOBALMV_MODE_CONTEXTS * 2);
+        checkSpan(rmv, &me.refMvModeFacBits[0][0], REFMV_MODE_CONTEXTS * 2);
+        checkSpan(drl, &me.drlModeFacBits[0][0], DRL_MODE_CONTEXTS * 2);
+        checkSpan(mm, &me.motionModeFacBits[0][0], BLOCK_SIZES_ALL * MOTION_MODES, zero);
+        checkSpan(mm1, &me.motionModeFacBits1[0][0], BLOCK_SIZES_ALL * 2);
+        checkSpan(icm, &me.interCompoundModeFacBits[0][0], INTER_MODE_CONTEXTS * INTER_COMPOUND_MODES);
+        checkSpan(ct, &me.compoundTypeFacBits[0][0], BLOCK_SIZES_ALL * 2);
+        checkSpan(sr, &me.singleRefFacBits[0][0][0], REF_CONTEXTS * (SINGLE_REFS - 1) * 2);
+        checkSpan(crt, &me.compRefTypeFacBits[0][0], COMP_REF_TYPE_CONTEXTS * 2);
+        checkSpan(ucr, &me.uniCompRefFacBits[0][0][0], UNI_COMP_REF_CONTEXTS * (UNIDIR_COMP_REFS - 1) * 2);
+        checkSpan(cr, &me.compRefFacBits[0][0][0], REF_CONTEXTS * (FWD_REFS - 1) * 2);
+        checkSpan(cbr, &me.compBwdRefFacBits[0][0][0], REF_CONTEXTS * (BWD_REFS - 1) * 2);
+        checkSpan(ci, &me.compIdxFacBits[0][0], COMP_INDEX_CONTEXTS * 2);
+        checkSpan(cgi, &me.compGroupIdxFacBits[0][0], COMP_GROUP_IDX_CONTEXTS * 2);
+        checkSpan(cm, &me.compInterFacBits[0][0], COMP_INTER_CONTEXTS * 2);
+        checkSpan(w, &me.wedgeIdxFacBits[0][0], BLOCK_SIZES_ALL * 16);
+        checkSpan(ii, &me.interIntraFacBits[0][0], BlockSize_GROUPS * 2);
+        checkSpan(iiM, &me.interIntraModeFacBits[0][0], BlockSize_GROUPS * INTERINTRA_MODES);
+        checkSpan(wii, &me.wedgeInterIntraFacBits[0][0], BLOCK_SIZES_ALL * 2);
+    }
+    CHECK_FALSE(g.has("sr_inter_p"));
+}
+
+// The 4 divergent cells of the is_i_slice=false rows, pinned explicitly: on
+// each, the compiled-SVT end state (its own layout-UB landing) and the port's
+// end state must differ. If the port's struct order is ever changed to
+// replicate a landing (or the golden is regenerated from a differently laid
+// out build), this fails and forces the exemption list to be re-derived.
+TEST_CASE("golden sr_inter exempt cells: the reference layout-UB landings are pinned as divergent") {
+    Golden g;
+    REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
+    using namespace l16_rdo;
+    Fixtures f;
+    fillFixtures(f, 0x52444F32ULL);
+    for (int c = 0; c < 4; ++c) {
+        static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
+            {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 1},
+        };
+        MdRateEstimationContext me;
+        std::memset(&me, kPoison, sizeof(me));
+        estimateSyntaxRate(&me, false, cases[c].fi, cases[c].sc, cases[c].rs, cases[c].ib, &f.syn);
+        // Read the affected lines in emission order, then pin the divergences.
+        auto fi = g.next("sr_inter_fi");
+        auto swi = g.next("sr_inter_swi");
+        auto ib = g.next("sr_inter_ib");
+        auto mm = g.next("sr_inter_mm");
+        REQUIRE(fi.size() >= 3);
+        REQUIRE(swi.size() >= 3);
+        REQUIRE(ib.size() >= 3);
+        REQUIRE(mm.size() >= 3);
+        const std::int64_t gFi = std::strtoll(fi[2].c_str(), nullptr, 10);
+        const std::int64_t gSwi = std::strtoll(swi[2].c_str(), nullptr, 10);
+        const std::int64_t gIb = std::strtoll(ib[2].c_str(), nullptr, 10);
+        const std::int64_t gMm = std::strtoll(mm[2].c_str(), nullptr, 10);
+        CHECK((std::int64_t)me.filterIntraFacBits[0][0] != gFi);
+        CHECK((std::int64_t)me.switchableInterpFacBits[0][0] != gSwi);
+        CHECK((std::int64_t)me.intrabcFacBits[0] != gIb);
+        CHECK((std::int64_t)me.motionModeFacBits[0][0] != gMm);
     }
 }
 

@@ -179,6 +179,12 @@ static INLINE int svt_aom_is_interintra_allowed_ref(const MvReferenceFrame rf[2]
     return (rf[0] > INTRA_FRAME) && (rf[1] <= INTRA_FRAME);
 }
 
+// ==== SVT-AV1 md_rate_estimation.c :24 - get_interinter_wedge_bits (verbatim extract; do not edit) ====
+static INLINE int32_t get_interinter_wedge_bits(BlockSize bsize) {
+    const int32_t wbits = svt_aom_get_wedge_params_bits(bsize);
+    return (wbits > 0) ? wbits + 1 : 0;
+}
+
 // ==== SVT-AV1 md_rate_estimation.c :35 - av1_cost_symbol (verbatim extract; do not edit) ====
 static INLINE int32_t av1_cost_symbol(AomCdfProb p15) {
     // p15 can be out of range [1, CDF_PROB_TOP - 1]. Clamping it, so that the

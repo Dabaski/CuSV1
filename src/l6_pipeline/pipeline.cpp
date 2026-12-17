@@ -429,7 +429,10 @@ void initRdliteFrameCtx(RdliteFrameCtx* ctx, std::int32_t qindex) {
     for (int i = 0; i < INTRA_INTER_CONTEXTS; ++i) {
         fillUniformCdfRow(syn.intra_inter_cdf[i], 2);
     }
-    l16_rdo::estimateSyntaxRate(&ctx->me, 0, 0, 0, 0, &syn);
+    // P2-6: is_i_slice = true - the intra-frame path; the intra/inter flag
+    // family is filled by estimateIntraInterRate below (the reference's
+    // !is_i_slice block does the same fill for inter frames).
+    l16_rdo::estimateSyntaxRate(&ctx->me, true, 0, 0, 0, 0, &syn);
     l16_rdo::estimateIntraInterRate(&ctx->me, &syn);
     ctx->lambda = rdliteLambda(qindex);
     ctx->qindex = qindex;

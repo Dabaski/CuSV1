@@ -53,29 +53,30 @@ typedef uint16_t AomCdfProb;
 // ---------------------------------------------------------------------
 // The single-coder CONFIG values. The generator builds with neither
 // RTC_BUILD nor MINIMAL_BUILD (see extract_rdo.ps1 header note), so the
-// non-RTC defaults apply (EbConfigMacros.h:166-211): the FI/palette/
+// non-RTC defaults apply (EbConfigMacros.h:166-230): the FI/palette/
 // restoration forks below are LIVE at 1 and the runtime guard parameters
-// pass through unchanged. The inter forks are compiled at 0 (documented
-// deviation): the golden only ever calls estimate_syntax_rate with
-// is_i_slice = true (the port hardcodes the same; the SVT call sites
-// pass true - md_config_process.c:318, enc_dec_process.c:2797/:2890), so
-// the !is_i_slice block is unreachable at runtime under every CONFIG and
-// the 0 choice only prunes dead code from the compiled form (it also
-// avoids the wedge_params_lookup dependency web, whose whole
-// wedge_masks/codebook tree would be needed only to compile that dead
-// block). The svt_aom_is_interintra_allowed_* helpers thread the
+// pass through unchanged. P2-6: the four inter forks are now ALSO at 1
+// (their pinned non-RTC values, EbConfigMacros.h:166-230) - the inter
+// arm of svt_aom_estimate_syntax_rate (md_rate_estimation.c:270-363) is
+// live for every non-I slice (md_config_process.c:318-319 passes
+// is_i_slice = (slice_type == I_SLICE)); the generator drives
+// is_i_slice = false in its appended sr_inter rows. The wedge gate
+// get_interinter_wedge_bits (:24-27) pulls svt_aom_get_wedge_params_bits,
+// which the shim below backs with the wedge_params_lookup bits column
+// (inter_prediction.c:2001-2024) - the codebook/masks web is not needed.
+// The svt_aom_is_interintra_allowed_* helpers keep threading the
 // build-time CONFIG_ENABLE_INTER_INTRA through the
-// svtd_inter_intra_enabled shim global instead (the get_filt_type
-// substitution precedent, flagged inline in svt_rdo_gen.c); the golden
-// drives it at the pinned-build value 1.
+// svtd_inter_intra_enabled shim global (the get_filt_type substitution
+// precedent, flagged inline in svt_rdo_gen.c); the golden drives it at
+// the pinned-build value 1.
 // ---------------------------------------------------------------------
 #define CONFIG_ENABLE_FILTER_INTRA 1   // EbConfigMacros.h:203 (non-RTC default)
 #define CONFIG_ENABLE_PALETTE 1        // EbConfigMacros.h:211 (non-RTC default)
 #define CONFIG_ENABLE_RESTORATION 1    // EbConfigMacros.h:179 (non-RTC default)
-#define CONFIG_ENABLE_INTER_INTRA 0    // dead fork; see block comment above
-#define CONFIG_ENABLE_INTER_COMPOUND 0 // dead fork; see block comment above
-#define CONFIG_ENABLE_OBMC 0           // dead fork; see block comment above
-#define CONFIG_ENABLE_WARP 0           // dead fork; see block comment above
+#define CONFIG_ENABLE_INTER_INTRA 1    // EbConfigMacros.h:191 (non-RTC default)
+#define CONFIG_ENABLE_INTER_COMPOUND 1 // EbConfigMacros.h:187 (non-RTC default)
+#define CONFIG_ENABLE_OBMC 1           // EbConfigMacros.h:167 (non-RTC default)
+#define CONFIG_ENABLE_WARP 1           // EbConfigMacros.h:226 (non-RTC default)
 
 // The threaded CONFIG_ENABLE_INTER_INTRA shim (svt_rdo_gen.c substitution;
 // defined in main_rdo.c).
@@ -553,14 +554,28 @@ typedef struct FRAME_CONTEXT {
     AomCdfProb palette_uv_color_index_cdf[PALETTE_SIZES][PALETTE_COLOR_INDEX_CONTEXTS][CDF_SIZE(PALETTE_COLORS)];
     AomCdfProb palette_y_mode_cdf[PALATTE_BSIZE_CTXS][PALETTE_Y_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb palette_uv_mode_cdf[PALETTE_UV_MODE_CONTEXTS][CDF_SIZE(2)];
-    // The !is_i_slice block's compile-only cdf families (unreachable at
-    // runtime with is_i_slice = true; dims per cabac_context_model.h).
+    // P2-6: the !is_i_slice block's inter cdf families (cabac_context_model.h
+    // :298-321; live at runtime with is_i_slice = false). Dims verbatim.
     AomCdfProb single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CDF_SIZE(2)];
     AomCdfProb newmv_cdf[NEWMV_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb zeromv_cdf[GLOBALMV_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb drl_cdf[DRL_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb comp_inter_cdf[COMP_INTER_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb comp_ref_type_cdf[COMP_REF_TYPE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb comp_ref_cdf[REF_CONTEXTS][FWD_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb comp_bwdref_cdf[REF_CONTEXTS][BWD_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb inter_compound_mode_cdf[INTER_MODE_CONTEXTS][CDF_SIZE(INTER_COMPOUND_MODES)];
+    AomCdfProb compound_type_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MASKED_COMPOUND_TYPES)];
+    AomCdfProb wedge_idx_cdf[BLOCK_SIZES_ALL][CDF_SIZE(16)];
+    AomCdfProb interintra_cdf[BlockSize_GROUPS][CDF_SIZE(2)];
+    AomCdfProb interintra_mode_cdf[BlockSize_GROUPS][CDF_SIZE(INTERINTRA_MODES)];
+    AomCdfProb wedge_interintra_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];
+    AomCdfProb motion_mode_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MOTION_MODES)];
+    AomCdfProb obmc_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];
+    AomCdfProb compound_index_cdf[COMP_INDEX_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb comp_group_idx_cdf[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)];
     // svt_aom_estimate_coefficients_rate reads (md_rate_estimation.c:497-558).
     AomCdfProb eob_flag_cdf16[PLANE_TYPES][2][CDF_SIZE(5)];
     AomCdfProb eob_flag_cdf32[PLANE_TYPES][2][CDF_SIZE(6)];
@@ -579,5 +594,18 @@ typedef struct FRAME_CONTEXT {
     NmvContext nmvc;
     NmvContext ndvc;
 } FRAME_CONTEXT;
+
+// P2-6: svt_aom_get_wedge_params_bits (inter_prediction.c:2064-2066) backed
+// by the wedge_params_lookup[bsize].bits column (inter_prediction.c:2001-2024:
+// 4 for the nine wedge-allowed sizes BLOCK_8X8..BLOCK_32X32 plus BLOCK_8X32 /
+// BLOCK_32X8, 0 otherwise). The extracted get_interinter_wedge_bits
+// (md_rate_estimation.c:24-27) consumes only this column; the codebook/masks
+// web is not part of the RDO rate-table oracle.
+static INLINE int svt_aom_get_wedge_params_bits(BlockSize bsize) {
+    static const int32_t bits[BLOCK_SIZES_ALL] = {
+        0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 0, 0,
+    };
+    return bits[bsize];
+}
 
 #endif  // SVTD_RDO_SHIMS_H

@@ -1044,11 +1044,22 @@ std::int32_t isInterIntraAllowedRef(const std::int32_t rf[2]) {
 
 // ---------------------------------------------------------------------------
 // svt_aom_estimate_syntax_rate (md_rate_estimation.c:76-:364): the intra +
-// intrabc surface. The inter block :270-:363 is PARKED (our emission is
-// intra-only); the pinned build's CONFIG_ENABLE_FILTER_INTRA / _PALETTE /
-// _RESTORATION are 0 and force the first three guards to 0 at :82-:90 -
-// the port threads them as runtime parameters with identical guards.
+// intrabc + (P2-6) inter surface. The pinned non-RTC build has
+// CONFIG_ENABLE_FILTER_INTRA / _PALETTE / _RESTORATION at 1
+// (EbConfigMacros.h:203/:211/:179), so the first three guards are runtime
+// parameters (the reference checks the same values at :167/:180/:260 under
+// #if !CONFIG_...); CONFIG_ENABLE_INTER_INTRA / _INTER_COMPOUND / _OBMC /
+// _WARP are 1 at the pinned build too (:191/:187/:167/:226), so the
+// !is_i_slice block :270-363 is ported in full (no #if guards: the pinned
+// values are a compile-time constant of the reference build).
 // ---------------------------------------------------------------------------
+// The intra_inter fill (md_rate_estimation.c:310-:312); shared by the
+// !is_i_slice block and the standalone estimateIntraInterRate entry.
+static void fillIntraInterRate(MdRateEstimationContext* me, const FcSyntaxCdfs* fc) {
+    for (int i = 0; i < INTRA_INTER_CONTEXTS; ++i) {
+        getSyntaxRateFromCdf(me->intraInterFacBits[i], fc->intra_inter_cdf[i], nullptr);
+    }
+}
 // cdf_element_prob (cabac_context_model.h:373-:376).
 static AomCdfProb cdfElementProb(const AomCdfProb* cdf, std::size_t element) {
     return (element > 0 ? cdf[element - 1] : CDF_PROB_TOP) - cdf[element];
@@ -1084,7 +1095,7 @@ static void partitionGatherVertAlike(AomCdfProb* out, const AomCdfProb* in, Bloc
     out[2] = 0;
 }
 
-void estimateSyntaxRate(MdRateEstimationContext* me, std::uint8_t pic_filter_intra_level,
+void estimateSyntaxRate(MdRateEstimationContext* me, bool is_i_slice, std::uint8_t pic_filter_intra_level,
                         std::uint8_t allow_screen_content_tools, std::uint8_t enable_restoration,
                         std::uint8_t allow_intrabc, const FcSyntaxCdfs* fc) {
     int i, j;
@@ -1229,14 +1240,89 @@ void estimateSyntaxRate(MdRateEstimationContext* me, std::uint8_t pic_filter_int
     if (allow_intrabc) {
         getSyntaxRateFromCdf(me->intrabcFacBits, fc->intrabc_cdf, nullptr);
     }
+
+    if (!is_i_slice) {  // md_rate_estimation.c:270 (the pinned CONFIG inter forks are 1)
+        // CONFIG_ENABLE_INTER_COMPOUND (:271-:308, :283-:308): comp_inter,
+        // single_ref, comp_ref_type, uni_comp_ref, comp_ref, comp_bwdref.
+        for (i = 0; i < COMP_INTER_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->compInterFacBits[i], fc->comp_inter_cdf[i], nullptr);
+        }
+        for (i = 0; i < REF_CONTEXTS; ++i) {
+            for (j = 0; j < SINGLE_REFS - 1; ++j) {
+                getSyntaxRateFromCdf(me->singleRefFacBits[i][j], fc->single_ref_cdf[i][j], nullptr);
+            }
+        }
+        for (i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->compRefTypeFacBits[i], fc->comp_ref_type_cdf[i], nullptr);
+        }
+        for (i = 0; i < UNI_COMP_REF_CONTEXTS; ++i) {
+            for (j = 0; j < UNIDIR_COMP_REFS - 1; ++j) {
+                getSyntaxRateFromCdf(me->uniCompRefFacBits[i][j], fc->uni_comp_ref_cdf[i][j], nullptr);
+            }
+        }
+        for (i = 0; i < REF_CONTEXTS; ++i) {
+            for (j = 0; j < FWD_REFS - 1; ++j) {
+                getSyntaxRateFromCdf(me->compRefFacBits[i][j], fc->comp_ref_cdf[i][j], nullptr);
+            }
+        }
+        for (i = 0; i < REF_CONTEXTS; ++i) {
+            for (j = 0; j < BWD_REFS - 1; ++j) {
+                getSyntaxRateFromCdf(me->compBwdRefFacBits[i][j], fc->comp_bwdref_cdf[i][j], nullptr);
+            }
+        }
+        fillIntraInterRate(me, fc);
+        for (i = 0; i < NEWMV_MODE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->newMvModeFacBits[i], fc->newmv_cdf[i], nullptr);
+        }
+        for (i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->zeroMvModeFacBits[i], fc->zeromv_cdf[i], nullptr);
+        }
+        for (i = 0; i < REFMV_MODE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->refMvModeFacBits[i], fc->refmv_cdf[i], nullptr);
+        }
+        for (i = 0; i < DRL_MODE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->drlModeFacBits[i], fc->drl_cdf[i], nullptr);
+        }
+        // CONFIG_ENABLE_INTER_COMPOUND || _INTER_INTRA || _OBMC || _WARP
+        // (:325-:362): compound/motion-mode/inter-intra families.
+        for (i = 0; i < INTER_MODE_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->interCompoundModeFacBits[i], fc->inter_compound_mode_cdf[i], nullptr);
+        }
+        for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
+            getSyntaxRateFromCdf(me->compoundTypeFacBits[i], fc->compound_type_cdf[i], nullptr);
+        }
+        for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
+            if (getInterinterWedgeBits(wedgeParamsBits, i)) {  // md_rate_estimation.c:336
+                getSyntaxRateFromCdf(me->wedgeIdxFacBits[i], fc->wedge_idx_cdf[i], nullptr);
+            }
+        }
+        for (i = 0; i < BlockSize_GROUPS; ++i) {
+            getSyntaxRateFromCdf(me->interIntraFacBits[i], fc->interintra_cdf[i], nullptr);
+            getSyntaxRateFromCdf(me->interIntraModeFacBits[i], fc->interintra_mode_cdf[i], nullptr);
+        }
+        for (i = 0; i < BLOCK_SIZES_ALL; ++i) {
+            getSyntaxRateFromCdf(me->wedgeInterIntraFacBits[i], fc->wedge_interintra_cdf[i], nullptr);
+        }
+        for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
+            getSyntaxRateFromCdf(me->motionModeFacBits[i], fc->motion_mode_cdf[i], nullptr);
+        }
+        for (i = BLOCK_8X8; i < BLOCK_SIZES_ALL; i++) {
+            getSyntaxRateFromCdf(me->motionModeFacBits1[i], fc->obmc_cdf[i], nullptr);
+        }
+        for (i = 0; i < COMP_INDEX_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->compIdxFacBits[i], fc->compound_index_cdf[i], nullptr);
+        }
+        for (i = 0; i < COMP_GROUP_IDX_CONTEXTS; ++i) {
+            getSyntaxRateFromCdf(me->compGroupIdxFacBits[i], fc->comp_group_idx_cdf[i], nullptr);
+        }
+    }
 }
 
-// The intra_inter fill (md_rate_estimation.c:310-:312, verbatim), extracted
-// from the parked !is_i_slice block.
+// The intra_inter fill (md_rate_estimation.c:310-:312, verbatim), kept for
+// the intra-frame callers (the is_i_slice = true path; the !is_i_slice block
+// above fills the same family).
 void estimateIntraInterRate(MdRateEstimationContext* me, const FcSyntaxCdfs* fc) {
-    for (int i = 0; i < INTRA_INTER_CONTEXTS; ++i) {
-        getSyntaxRateFromCdf(me->intraInterFacBits[i], fc->intra_inter_cdf[i], nullptr);
-    }
+    fillIntraInterRate(me, fc);
 }
 
 // eb_size_group_lookup (common_utils.c:36-37, verbatim).
@@ -2829,10 +2915,10 @@ std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8
 
 // W25/S3: md_rate_estimation.c get_interinter_wedge_bits (md_rate_estimation.c:24-27, verbatim).
 // Threads wedge_params_lookup as a flat parameter (inter_prediction.c:2064-2066 wall).
-std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::int32_t bsize) {
+std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeBits, std::int32_t bsize) {
     // md_rate_estimation.c:24-27: wbits = svt_aom_get_wedge_params_bits(bsize);
     // return (wbits > 0) ? wbits + 1 : 0;
-    std::int32_t wbits = wedgeParamsBits[bsize];
+    std::int32_t wbits = wedgeBits[bsize];
     return (wbits > 0) ? wbits + 1 : 0;
 }
 

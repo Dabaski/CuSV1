@@ -4454,3 +4454,235 @@ TEST_CASE("l16_rdo estimateMvRate fills the MV cost tables") {
     estimateMvRate(&ctx, false, false, false, &nmvc, &ndvc);
     CHECK(ctx.dvJointCost[0] == (std::int32_t)0xAAAAAAAA);
 }
+
+// ===========================================================================
+// P2-6: initFrameRateTables (md_config_process.c:297-331)
+// ===========================================================================
+namespace {
+
+using namespace l16_rdo;
+
+// Valid uniform icdf fixture: nsymbs symbols, terminator 0.
+void fillUniformCdf(l16_rdo::AomCdfProb* cdf, int nsymbs) {
+    for (int i = 0; i < nsymbs; ++i) {
+        cdf[i] = (l16_rdo::AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / (nsymbs + 1));
+    }
+    cdf[nsymbs] = AOM_ICDF(CDF_PROB_TOP);
+}
+
+// Fill every cdf family of the syntax/token carries (uniform rows) so the
+// estimators read valid cdfs throughout.
+void fillAllSyntaxCdfs(l16_rdo::FcSyntaxCdfs& s) {
+    for (int i = 0; i < PARTITION_CONTEXTS; ++i) fillUniformCdf(s.partition_cdf[i], 10);
+    for (int i = 0; i < SKIP_CONTEXTS; ++i) {
+        fillUniformCdf(s.skip_mode_cdfs[i], 2);
+        fillUniformCdf(s.skip_cdfs[i], 2);
+    }
+    for (int i = 0; i < KF_MODE_CONTEXTS; ++i)
+        for (int j = 0; j < KF_MODE_CONTEXTS; ++j) fillUniformCdf(s.kf_y_cdf[i][j], 13);
+    for (int i = 0; i < BlockSize_GROUPS; ++i) fillUniformCdf(s.y_mode_cdf[i], 13);
+    for (int i = 0; i < INTRA_INTER_CONTEXTS; ++i) fillUniformCdf(s.intra_inter_cdf[i], 2);
+    for (int i = 0; i < CFL_ALLOWED_TYPES; ++i)
+        for (int j = 0; j < INTRA_MODES; ++j) fillUniformCdf(s.uv_mode_cdf[i][j], 14);
+    for (int i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) fillUniformCdf(s.switchable_interp_cdf[i], 3);
+    fillUniformCdf(s.cfl_sign_cdf, CFL_JOINT_SIGNS);
+    for (int i = 0; i < CFL_ALPHA_CONTEXTS; ++i) fillUniformCdf(s.cfl_alpha_cdf[i], 16);
+    for (int i = 0; i < MAX_TX_CATS; ++i)
+        for (int j = 0; j < TX_SIZE_CONTEXTS; ++j) fillUniformCdf(s.tx_size_cdf[i][j], 3);
+    for (int i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) fillUniformCdf(s.txfm_partition_cdf[i], 2);
+    for (int i = 0; i < EXT_TX_SETS_INTRA; ++i)
+        for (int j = 0; j < EXT_TX_SIZES; ++j)
+            for (int k = 0; k < INTRA_MODES; ++k) fillUniformCdf(s.intra_ext_tx_cdf[i][j][k], 16);
+    for (int i = 0; i < EXT_TX_SETS_INTER; ++i)
+        for (int j = 0; j < EXT_TX_SIZES; ++j) fillUniformCdf(s.inter_ext_tx_cdf[i][j], 16);
+    for (int i = 0; i < DIRECTIONAL_MODES; ++i) fillUniformCdf(s.angle_delta_cdf[i], 7);
+    fillUniformCdf(s.switchable_restore_cdf, 3);
+    fillUniformCdf(s.wiener_restore_cdf, 2);
+    fillUniformCdf(s.sgrproj_restore_cdf, 2);
+    fillUniformCdf(s.intrabc_cdf, 2);
+    fillUniformCdf(s.filter_intra_mode_cdf, 5);
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.filter_intra_cdfs[i], 2);
+    for (int i = 0; i < PALATTE_BSIZE_CTXS; ++i) {
+        fillUniformCdf(s.palette_y_size_cdf[i], 7);
+        fillUniformCdf(s.palette_uv_size_cdf[i], 7);
+        for (int j = 0; j < PALETTE_Y_MODE_CONTEXTS; ++j) fillUniformCdf(s.palette_y_mode_cdf[i][j], 2);
+    }
+    for (int i = 0; i < PALETTE_UV_MODE_CONTEXTS; ++i) fillUniformCdf(s.palette_uv_mode_cdf[i], 2);
+    for (int i = 0; i < PALETTE_SIZES; ++i)
+        for (int j = 0; j < PALETTE_COLOR_INDEX_CONTEXTS; ++j) {
+            fillUniformCdf(s.palette_y_color_index_cdf[i][j], 8);
+            fillUniformCdf(s.palette_uv_color_index_cdf[i][j], 8);
+        }
+    for (int i = 0; i < COMP_INTER_CONTEXTS; ++i) fillUniformCdf(s.comp_inter_cdf[i], 2);
+    for (int i = 0; i < REF_CONTEXTS; ++i)
+        for (int j = 0; j < SINGLE_REFS - 1; ++j) fillUniformCdf(s.single_ref_cdf[i][j], 2);
+    for (int i = 0; i < COMP_REF_TYPE_CONTEXTS; ++i) fillUniformCdf(s.comp_ref_type_cdf[i], 2);
+    for (int i = 0; i < UNI_COMP_REF_CONTEXTS; ++i)
+        for (int j = 0; j < UNIDIR_COMP_REFS - 1; ++j) fillUniformCdf(s.uni_comp_ref_cdf[i][j], 2);
+    for (int i = 0; i < REF_CONTEXTS; ++i)
+        for (int j = 0; j < FWD_REFS - 1; ++j) fillUniformCdf(s.comp_ref_cdf[i][j], 2);
+    for (int i = 0; i < REF_CONTEXTS; ++i)
+        for (int j = 0; j < BWD_REFS - 1; ++j) fillUniformCdf(s.comp_bwdref_cdf[i][j], 2);
+    for (int i = 0; i < INTER_MODE_CONTEXTS; ++i) fillUniformCdf(s.inter_compound_mode_cdf[i], 8);
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.compound_type_cdf[i], 2);
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.wedge_idx_cdf[i], 16);
+    for (int i = 0; i < BlockSize_GROUPS; ++i) {
+        fillUniformCdf(s.interintra_cdf[i], 2);
+        fillUniformCdf(s.interintra_mode_cdf[i], 4);
+    }
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.wedge_interintra_cdf[i], 2);
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.motion_mode_cdf[i], 3);
+    for (int i = 0; i < BLOCK_SIZES_ALL; ++i) fillUniformCdf(s.obmc_cdf[i], 2);
+    for (int i = 0; i < COMP_INDEX_CONTEXTS; ++i) fillUniformCdf(s.compound_index_cdf[i], 2);
+    for (int i = 0; i < COMP_GROUP_IDX_CONTEXTS; ++i) fillUniformCdf(s.comp_group_idx_cdf[i], 2);
+    for (int i = 0; i < NEWMV_MODE_CONTEXTS; ++i) fillUniformCdf(s.newmv_cdf[i], 2);
+    for (int i = 0; i < GLOBALMV_MODE_CONTEXTS; ++i) fillUniformCdf(s.zeromv_cdf[i], 2);
+    for (int i = 0; i < REFMV_MODE_CONTEXTS; ++i) fillUniformCdf(s.refmv_cdf[i], 2);
+    for (int i = 0; i < DRL_MODE_CONTEXTS; ++i) fillUniformCdf(s.drl_cdf[i], 2);
+}
+
+void fillAllTokenCdfs(l16_rdo::FcTokenCdfs& t) {
+    for (int i = 0; i < PLANE_TYPES; ++i)
+        for (int j = 0; j < 2; ++j) {
+            fillUniformCdf(t.eobFlagCdf16[i][j], 5);
+            fillUniformCdf(t.eobFlagCdf32[i][j], 6);
+            fillUniformCdf(t.eobFlagCdf64[i][j], 7);
+            fillUniformCdf(t.eobFlagCdf128[i][j], 8);
+            fillUniformCdf(t.eobFlagCdf256[i][j], 9);
+            fillUniformCdf(t.eobFlagCdf512[i][j], 10);
+            fillUniformCdf(t.eobFlagCdf1024[i][j], 11);
+        }
+    for (int i = 0; i < TX_SIZES; ++i) {
+        for (int j = 0; j < TXB_SKIP_CONTEXTS; ++j) fillUniformCdf(t.txbSkipCdf[i][j], 2);
+        for (int j = 0; j < PLANE_TYPES; ++j) {
+            for (int k = 0; k < SIG_COEF_CONTEXTS_EOB; ++k) fillUniformCdf(t.coeffBaseEobCdf[i][j][k], 3);
+            for (int k = 0; k < SIG_COEF_CONTEXTS; ++k) fillUniformCdf(t.coeffBaseCdf[i][j][k], 4);
+            for (int k = 0; k < EOB_COEF_CONTEXTS; ++k) fillUniformCdf(t.eobExtraCdf[i][j][k], 2);
+        }
+        for (int j = 0; j < PLANE_TYPES; ++j)
+            for (int k = 0; k < LEVEL_CONTEXTS; ++k)
+                fillUniformCdf(t.coeffBrCdf[i < TX_32X32 ? i : TX_32X32][j][k], 4);
+    }
+    for (int i = 0; i < PLANE_TYPES; ++i)
+        for (int j = 0; j < DC_SIGN_CONTEXTS; ++j) fillUniformCdf(t.dcSignCdf[i][j], 2);
+}
+
+void fillAllNmvCtx(l16_rdo::NmvContext& c) {
+    fillUniformCdf(c.joints_cdf, 4);
+    for (int i = 0; i < 2; ++i) {
+        l16_rdo::NmvComponent& comp = c.comps[i];
+        fillUniformCdf(comp.classes_cdf, 11);
+        for (int j = 0; j < CLASS0_SIZE; ++j) fillUniformCdf(comp.class0_fp_cdf[j], 4);
+        fillUniformCdf(comp.fp_cdf, 4);
+        fillUniformCdf(comp.sign_cdf, 2);
+        fillUniformCdf(comp.class0_hp_cdf, 2);
+        fillUniformCdf(comp.hp_cdf, 2);
+        fillUniformCdf(comp.class0_cdf, 2);
+        for (int j = 0; j < MV_OFFSET_BITS; ++j) fillUniformCdf(comp.bits_cdf[j], 2);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("l16_rdo initFrameRateTables derives the syntax/MV/coefficient tables with the slice and gate flags") {
+    l16_rdo::FcSyntaxCdfs syn;
+    fillAllSyntaxCdfs(syn);
+    l16_rdo::FcTokenCdfs tok;
+    fillAllTokenCdfs(tok);
+    l16_rdo::NmvContext nmvc, ndvc;
+    fillAllNmvCtx(nmvc);
+    fillAllNmvCtx(ndvc);
+    // Uniform 2-symbol cdf: cuts 10922 / 21845 -> symbol-0 cost = costSymbol(10922),
+    // terminator = costSymbol(10923). Uniform 16-symbol: first cut 32768/17 = 1927.
+    const std::int32_t cost2 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)10922);
+    const std::int32_t cost16 = l16_rdo::costSymbol((l16_rdo::AomCdfProb)1927);
+    const std::int32_t poison = (std::int32_t)0xAAAAAAAA;
+
+    // (1) inter frame, all flags 0, coefficients enabled: the syntax inter
+    // block and the token tables fill; the MV tables fill the non-approx arm;
+    // the intrabc dv tables stay poison (allow_intrabc = 0).
+    {
+        l16_rdo::MdRateEstimationContext me;
+        std::memset(&me, 0xAA, sizeof(me));
+        l16_rdo::NmvRateCtx mv;
+        std::memset(&mv, 0xAA, sizeof(mv));
+        l16_rdo::FrameRateTableIn in{};
+        in.isISlice = false;
+        in.estimateCoefficients = true;
+        l16_rdo::initFrameRateTables(in, &me, &syn, &tok, &mv, &nmvc, &ndvc);
+        CHECK(me.initialized == true);
+        // :318-324 estimate_syntax_rate with is_i_slice = false: the inter
+        // families and the intra_inter flag family fill.
+        CHECK(me.compInterFacBits[0][0] == cost2);
+        CHECK(me.intraInterFacBits[0][0] == cost2);
+        CHECK(me.newMvModeFacBits[0][0] == cost2);
+        // The wedge_idx fill is gated by get_interinter_wedge_bits: BLOCK_8X8
+        // (index 3) fills, BLOCK_4X4 (index 0) is not written (index 1 stays
+        // the poison; index 0 holds the comp_inter row-4 terminator).
+        CHECK(me.wedgeIdxFacBits[3][0] == cost16);
+        CHECK(me.wedgeIdxFacBits[1][0] == poison);
+        // :328-330 the coefficient tables fill only under the rdoq/rate_est gate.
+        CHECK(me.coeffFacBits[0][0].txbSkipCost[0][0] == cost2);
+        CHECK(me.eobFracBits[0][0].eobCost[0][0] != poison);
+        // :326 estimate_mv_rate, approx_inter_rate = 0: the cost tables fill
+        // and the stack points at the non-hp pair; dv stays poison.
+        CHECK(mv.nmvVecCost[0] != 0);
+        CHECK(mv.nmvVecCost[0] != poison);
+        CHECK(mv.nmvCostStack[0] == &mv.nmvCosts[0][MV_MAX]);
+        CHECK(mv.nmvCostStack[1] == &mv.nmvCosts[1][MV_MAX]);
+        CHECK(mv.dvJointCost[0] == poison);
+    }
+
+    // (2) I frame, coefficients gated off, approx_inter_rate = 1: the inter
+    // block is skipped (inter/intra_inter families and the coefficient tables
+    // keep the poison); the MV zero-fill arm runs and returns before the
+    // intrabc dv branch even with allow_intrabc = 1.
+    {
+        l16_rdo::MdRateEstimationContext me;
+        std::memset(&me, 0xAA, sizeof(me));
+        l16_rdo::NmvRateCtx mv;
+        std::memset(&mv, 0xAA, sizeof(mv));
+        l16_rdo::FrameRateTableIn in{};
+        in.isISlice = true;
+        in.estimateCoefficients = false;
+        in.approxInterRate = true;
+        in.allowIntrabc = 1;
+        in.allowHighPrecisionMv = true;
+        l16_rdo::initFrameRateTables(in, &me, &syn, &tok, &mv, &nmvc, &ndvc);
+        CHECK(me.initialized == true);
+        CHECK(me.compInterFacBits[0][0] == poison);
+        // is_i_slice = true skips the inter block: intra_inter is not filled.
+        // The intra section's intrabc row terminator lands on
+        // intraInterFacBits[0][0] (intrabc declared right before intra_inter on
+        // both sides; the reference's is_i_slice = true path leaves it as the
+        // intrabc terminator too - allow_intrabc = 1 here).
+        CHECK(me.intraInterFacBits[0][0] == l16_rdo::costSymbol((l16_rdo::AomCdfProb)10923));
+        CHECK(me.wedgeIdxFacBits[3][0] == poison);
+        CHECK(me.coeffFacBits[0][0].txbSkipCost[0][0] == poison);
+        CHECK(mv.nmvVecCost[0] == 0);
+        CHECK(mv.nmvCosts[0][MV_MAX] == 0);
+        CHECK(mv.nmvCostStack[0] == &mv.nmvCosts[0][MV_MAX]);
+        CHECK(mv.dvJointCost[0] == poison);
+    }
+
+    // (3) high-precision MV + allow_intrabc: the stack selects the hp pair and
+    // the dv tables fill from ndvc.
+    {
+        l16_rdo::MdRateEstimationContext me;
+        std::memset(&me, 0xAA, sizeof(me));
+        l16_rdo::NmvRateCtx mv;
+        std::memset(&mv, 0xAA, sizeof(mv));
+        l16_rdo::FrameRateTableIn in{};
+        in.isISlice = true;
+        in.estimateCoefficients = false;
+        in.approxInterRate = false;
+        in.allowHighPrecisionMv = true;
+        in.allowIntrabc = 1;
+        l16_rdo::initFrameRateTables(in, &me, &syn, &tok, &mv, &nmvc, &ndvc);
+        CHECK(mv.nmvCostStack[0] == &mv.nmvCostsHp[0][MV_MAX]);
+        CHECK(mv.nmvCostStack[1] == &mv.nmvCostsHp[1][MV_MAX]);
+        CHECK(mv.dvJointCost[0] != poison);
+        CHECK(me.coeffFacBits[0][0].txbSkipCost[0][0] == poison);
+        CHECK(me.compInterFacBits[0][0] == poison);
+    }
+}

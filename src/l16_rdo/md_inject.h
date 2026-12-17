@@ -646,4 +646,33 @@ struct NmvRateCtx {
 void estimateMvRate(NmvRateCtx* ctx, bool approxInterRate, bool allowHighPrecisionMv, bool allowIntrabc,
                     const NmvContext* nmvc, const NmvContext* ndvc);
 
+// P2-6: md_config_process.c:297-331 init_frame_rate_tables - the frame-start
+// rate-table derivation. The reference body (a) selects pcs->md_frame_context
+// (copy the primary-ref object's frame_context, else svt_av1_default_coef_probs
+// + svt_aom_init_mode_probs) and (b) derives the three rate tables:
+// svt_aom_estimate_syntax_rate(..., pcs->slice_type == I_SLICE, ...),
+// svt_aom_estimate_mv_rate(pcs, md_rate_est_ctx, &pcs->md_frame_context), and
+// under (pcs->rdoq_level || pcs->rate_est_level)
+// svt_aom_estimate_coefficients_rate. In the port the FRAME_CONTEXT is split
+// across the l7 frame-context owners (EcFrameContext + InterFc; the default
+// init is l7's initDefaultEcFrameContext / initDefaultInterFrameContext) and
+// the l16 cdf carries, so the selection arm (a) belongs to the l6 frame-
+// context owner and the caller passes the selected cdf carries in; the
+// derivation tail (b) is ported verbatim here over the landed estimators. The
+// reference's md_rate_est_ctx nmv/dv family is the landed NmvRateCtx carrier,
+// so the MV-rate output goes to mvRate (the CDF inputs are its nmvc/ndvc).
+struct FrameRateTableIn {
+    bool isISlice;                        // pcs->slice_type == I_SLICE
+    std::uint8_t filterIntraLevel;        // ppcs->scs->seq_header.filter_intra_level
+    std::uint8_t allowScreenContentTools; // ppcs->frm_hdr.allow_screen_content_tools
+    std::uint8_t enableRestoration;       // ppcs->enable_restoration
+    std::uint8_t allowIntrabc;            // ppcs->frm_hdr.allow_intrabc
+    bool approxInterRate;                 // pcs->approx_inter_rate
+    bool allowHighPrecisionMv;            // ppcs->frm_hdr.allow_high_precision_mv
+    bool estimateCoefficients;            // pcs->rdoq_level || pcs->rate_est_level
+};
+void initFrameRateTables(const FrameRateTableIn& in, MdRateEstimationContext* me, const FcSyntaxCdfs* fc,
+                         const FcTokenCdfs* token, NmvRateCtx* mvRate, const NmvContext* nmvc,
+                         const NmvContext* ndvc);
+
 }  // namespace l16_rdo

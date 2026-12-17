@@ -218,6 +218,30 @@ struct FcTokenCdfs {
 #define TXFM_PARTITION_CONTEXTS 15  // definitions.h:1353 = (4-1)*6-3
 #define RESTORE_SWITCHABLE_TYPES 3  // restoration enums (RESTORE_NONE..)
 #define INTRA_INTER_CONTEXTS 4      // definitions.h:1346
+// P2-6: the !is_i_slice inter-block dimensions (definitions.h; the values
+// mirror rdo_shims.h and the pinned reference).
+#define SINGLE_REFS 7               // definitions.h:1385 (FWD_REFS + BWD_REFS)
+#define FWD_REFS 4                  // definitions.h:1376 (GOLDEN - LAST + 1)
+#define BWD_REFS 3                  // definitions.h:1378 (ALTREF - BWDREF + 1)
+#define UNIDIR_COMP_REFS 2          // definitions.h:1409 (BWDREF_ALTREF_FRAMES + 1)
+#define REF_CONTEXTS 3              // definitions.h:1348
+#define COMP_INTER_CONTEXTS 5       // definitions.h:1347
+#define COMP_REF_TYPE_CONTEXTS 5    // definitions.h:1350
+#define UNI_COMP_REF_CONTEXTS 3     // definitions.h:1351
+#define COMP_INDEX_CONTEXTS 6       // definitions.h:1316
+#define COMP_GROUP_IDX_CONTEXTS 6   // definitions.h:1317
+#define INTER_MODE_CONTEXTS 8       // definitions.h:1332
+#define INTER_COMPOUND_MODES 8      // definitions.h:1311 (1 + NEW_NEWMV - NEAREST_NEARESTMV)
+#define INTERINTRA_MODES 4          // definitions.h:1236
+#define MOTION_MODES 3              // definitions.h:1233
+#define NEWMV_MODE_CONTEXTS 6       // definitions.h:1319
+#define GLOBALMV_MODE_CONTEXTS 2    // definitions.h:1320
+#define REFMV_MODE_CONTEXTS 6       // definitions.h:1321
+#define DRL_MODE_CONTEXTS 3         // definitions.h:1322
+// NOTE: MASKED_COMPOUND_TYPES (= 2, definitions.h:1244) is NOT defined as a
+// macro here: md_slices2.h declares it as an enumerator of CompoundType and
+// this header is included by md_slices2.h first. The compound_type row uses
+// the literal 2 with this comment.
 #define INTRA_FRAME 0               // definitions.h:1359 MvReferenceFrame
 // The single-inter mode block (definitions.h:1198-1199): isInterIntraAllowedMode's range.
 #define SINGLE_INTER_MODE_START NEARESTMV
@@ -352,10 +376,13 @@ extern const TxSetType av1ExtTxSetIdxToType[2][4];
 // av1_ext_tx_inv (cabac_context_model.c:43-50, verbatim transcription).
 extern const std::int32_t av1ExtTxInv[EXT_TX_SET_TYPES][TX_TYPES];
 
-// MdRateEstimationContext (md_rate_estimation.h:49-125) - the MINIMAL
-// carry: only the fields the landed spans write (S7: the token tables;
-// S8: the syntax-rate tables below). The inter-only families (md_rate_
-// estimation.c:270-:363) are named-PARKED - our emission is INTRA-ONLY.
+// MdRateEstimationContext (md_rate_estimation.h:49-125) - the carry of the
+// families the landed spans write (S7: the token tables; S8: the syntax-rate
+// tables below; P2-6: the !is_i_slice inter families, appended after the
+// syntax block in the reference's declaration order so the block's one-past
+// terminator landings match the compiled-SVT golden). The reference's nmv/dv
+// cost family is the landed NmvRateCtx carrier (md_inject.h), not duplicated
+// here.
 struct MdRateEstimationContext {
     // S7: token tables (the reference's :486-:584 fields).
     LvMapCoeffCost coeffFacBits[TX_SIZES][PLANE_TYPES];
@@ -392,11 +419,52 @@ struct MdRateEstimationContext {
     std::int32_t sgrprojRestoreFacBits[2];
     std::int32_t intrabcFacBits[2];
     // RE3 extension (md_rate_estimation.c:310-:312): the intra/inter flag
-    // family. The reference fills it inside the !is_i_slice block that RE1
-    // parked; the ported svt_aom_intra_fast_cost (rd_cost.c:624-:626)
-    // consumes it, so the family and its fill (estimateIntraInterRate)
-    // are extracted here.
+    // family. The reference fills it inside the !is_i_slice block; P2-6
+    // fills it there in estimateSyntaxRate (the separate estimateIntraInterRate
+    // entry is kept for the intra-frame callers).
     std::int32_t intraInterFacBits[INTRA_INTER_CONTEXTS][2];
+    // P2-6: the !is_i_slice inter families (md_rate_estimation.c:270-363),
+    // declared in the reference's declaration order (md_rate_estimation.h
+    // :59-:90). The compiled-SVT golden's one-past terminator landings inside
+    // the inter block therefore match; the four cells where the compiled-SVT
+    // layout-UB landing differs from the port's own are exempted + pinned in
+    // test_rdo_golden.cpp.
+    std::int32_t newMvModeFacBits[NEWMV_MODE_CONTEXTS][2];
+    std::int32_t zeroMvModeFacBits[GLOBALMV_MODE_CONTEXTS][2];
+    std::int32_t refMvModeFacBits[REFMV_MODE_CONTEXTS][2];
+    std::int32_t drlModeFacBits[DRL_MODE_CONTEXTS][2];
+    std::int32_t interCompoundModeFacBits[INTER_MODE_CONTEXTS][INTER_COMPOUND_MODES];
+    std::int32_t compoundTypeFacBits[BLOCK_SIZES_ALL][2];  // MASKED_COMPOUND_TYPES
+    std::int32_t singleRefFacBits[REF_CONTEXTS][SINGLE_REFS - 1][2];
+    std::int32_t compRefTypeFacBits[COMP_REF_TYPE_CONTEXTS][2];
+    std::int32_t uniCompRefFacBits[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][2];
+    std::int32_t compRefFacBits[REF_CONTEXTS][FWD_REFS - 1][2];
+    std::int32_t compBwdRefFacBits[REF_CONTEXTS][BWD_REFS - 1][2];
+    std::int32_t compIdxFacBits[COMP_INDEX_CONTEXTS][2];
+    std::int32_t compGroupIdxFacBits[COMP_GROUP_IDX_CONTEXTS][2];
+    std::int32_t compInterFacBits[COMP_INTER_CONTEXTS][2];
+    std::int32_t wedgeIdxFacBits[BLOCK_SIZES_ALL][16];
+    std::int32_t interIntraFacBits[BlockSize_GROUPS][2];
+    std::int32_t wedgeInterIntraFacBits[BLOCK_SIZES_ALL][2];
+    std::int32_t interIntraModeFacBits[BlockSize_GROUPS][INTERINTRA_MODES];
+    // P2-6 ORDERING NOTE: the declaration order above is the reference's
+    // (md_rate_estimation.h:59-90) with motion_mode/motion_mode1 moved to the
+    // end. The fill order stays the reference's (rate_est.cpp): in the
+    // reference, motion_mode/motion_mode1 are DECLARED early (:64-65) but
+    // FILLED late (:349-354), so their terminators land on nmv_vec_cost[0]
+    // only; declaring them at the end of the port's block keeps every other
+    // cross-family landing identical to the compiled-SVT end state and lets
+    // the motion_mode1 row-21 terminator fall into onePastGuard.
+    std::int32_t motionModeFacBits[BLOCK_SIZES_ALL][MOTION_MODES];
+    std::int32_t motionModeFacBits1[BLOCK_SIZES_ALL][2];
+    // NAMED DEVIATION: the reference's motion_mode1 row-21 terminator lands
+    // on nmv_vec_cost[0] (md_rate_estimation.h:65/:67); the port has no nmv
+    // fields in this struct (the NmvRateCtx carrier in md_inject.h) and its
+    // inter_intra_mode row-3 terminator would otherwise land on `initialized`
+    // (md_rate_estimation.h:90/:93). This one-int guard absorbs the port-side
+    // landing so the writes stay inside the struct and `initialized` keeps the
+    // value estimateSyntaxRate sets.
+    std::int32_t onePastGuard;
     bool         initialized;
 };
 
@@ -450,6 +518,29 @@ struct FcSyntaxCdfs {
     AomCdfProb switchable_restore_cdf[CDF_SIZE(RESTORE_SWITCHABLE_TYPES)];
     AomCdfProb wiener_restore_cdf[CDF_SIZE(2)];
     AomCdfProb sgrproj_restore_cdf[CDF_SIZE(2)];
+    // P2-6: the !is_i_slice block's inter cdf families (cabac_context_model.h
+    // :298-:321, verbatim shapes). Read by estimateSyntaxRate when
+    // is_i_slice = false.
+    AomCdfProb comp_inter_cdf[COMP_INTER_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb comp_ref_type_cdf[COMP_REF_TYPE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb comp_ref_cdf[REF_CONTEXTS][FWD_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb comp_bwdref_cdf[REF_CONTEXTS][BWD_REFS - 1][CDF_SIZE(2)];
+    AomCdfProb inter_compound_mode_cdf[INTER_MODE_CONTEXTS][CDF_SIZE(INTER_COMPOUND_MODES)];
+    AomCdfProb compound_type_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];  // MASKED_COMPOUND_TYPES
+    AomCdfProb wedge_idx_cdf[BLOCK_SIZES_ALL][CDF_SIZE(16)];
+    AomCdfProb interintra_cdf[BlockSize_GROUPS][CDF_SIZE(2)];
+    AomCdfProb interintra_mode_cdf[BlockSize_GROUPS][CDF_SIZE(INTERINTRA_MODES)];
+    AomCdfProb wedge_interintra_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];
+    AomCdfProb motion_mode_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MOTION_MODES)];
+    AomCdfProb obmc_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];
+    AomCdfProb compound_index_cdf[COMP_INDEX_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb comp_group_idx_cdf[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb newmv_cdf[NEWMV_MODE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb zeromv_cdf[GLOBALMV_MODE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb drl_cdf[DRL_MODE_CONTEXTS][CDF_SIZE(2)];
 };
 
 // svt_aom_estimate_coefficients_rate (md_rate_estimation.c:486-584): fills
@@ -457,19 +548,30 @@ struct FcSyntaxCdfs {
 // PLANE_TYPES) = 2; the br-cdf index clamps tx_size to TX_32X32.
 void estimateCoefficientsRate(MdRateEstimationContext* me, const FcTokenCdfs* fc);
 
+// P2-6: the wedge_idx fill gate helpers. getInterinterWedgeBits is the
+// landed md_rate_estimation.c:24-27 port (rate_est.cpp W25/S3, threaded by
+// the wedge_params_lookup bits column); wedgeParamsBits is the landed
+// l16_rdo table (md_slices2.h/.cpp, the bits column of inter_prediction.c
+// :2001-2024).
+extern const std::int32_t wedgeParamsBits[BLOCK_SIZES_ALL];
+std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeBits, std::int32_t bsize);
+
 // svt_aom_estimate_syntax_rate (md_rate_estimation.c:76-:364): the per-symbol
-// cost init. The is_i_slice=true path is the port's scope (the reference
-// hardcodes it); the inter block :270-:363 is PARKED (our emission is
-// intra-only). The gating flags mirror the reference's parameter surface;
-// the pinned CONFIG DCEs the first three (see FcSyntaxCdfs above).
-void estimateSyntaxRate(MdRateEstimationContext* me, std::uint8_t pic_filter_intra_level,
+// cost init. P2-6: the is_i_slice parameter is now threaded (the reference's
+// bool is_i_slice, md_config_process.c:318-319 passes slice_type == I_SLICE):
+// true = the intra/intrabc/restoration surface only (the pre-P2-6 path),
+// false = also the !is_i_slice inter block (md_rate_estimation.c:270-363) over
+// the FcSyntaxCdfs inter families. The gating flags mirror the reference's
+// parameter surface.
+void estimateSyntaxRate(MdRateEstimationContext* me, bool is_i_slice, std::uint8_t pic_filter_intra_level,
                         std::uint8_t allow_screen_content_tools, std::uint8_t enable_restoration,
                         std::uint8_t allow_intrabc, const FcSyntaxCdfs* fc);
 
-// The intra_inter fill (md_rate_estimation.c:310-:312), extracted from the
-// parked inter block: the ported intra fast cost (rd_cost.c:624-:626)
-// consumes intra_inter_fac_bits when slice_type != I_SLICE. The FcSyntaxCdfs
-// carry gained intra_inter_cdf for it.
+// The intra_inter fill (md_rate_estimation.c:310-:312), kept as its own entry
+// for the intra-frame callers that run the is_i_slice = true path (the
+// ported intra fast cost, rd_cost.c:624-:626, consumes intra_inter_fac_bits
+// when slice_type != I_SLICE); estimateSyntaxRate(is_i_slice = false) fills
+// the same family inside the inter block.
 void estimateIntraInterRate(MdRateEstimationContext* me, const FcSyntaxCdfs* fc);
 
 // ---------------------------------------------------------------------------
@@ -1137,7 +1239,7 @@ std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8
 
 // W25/S3: md_rate_estimation.c get_interinter_wedge_bits (md_rate_estimation.c:24-27, 4 nb).
 // Threads wedge_params_lookup as a flat parameter (inter_prediction.c:2064-2066 wall).
-std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeParamsBits, std::int32_t bsize);
+std::int32_t getInterinterWedgeBits(const std::int32_t* wedgeBits, std::int32_t bsize);
 
 // W25/S4: rd_cost.c mi-grid helpers (rd_cost.c:1651-1669, 12 nb).
 // set_txfm_ctx/set_txfm_ctxs fill txfm context arrays; MacroBlockD fields threaded as flat params.
