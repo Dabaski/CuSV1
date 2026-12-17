@@ -319,6 +319,43 @@ Emit-Block "enc_inter_prediction.c" "void svt_av1_model_rd_from_var_lapndz" "svt
 Emit-Block "enc_inter_prediction.c" "void model_rd_from_sse" "model_rd_from_sse"
 Emit-Block "enc_inter_prediction.c" "static void model_rd_for_sb(PictureControlSet* pcs" "model_rd_for_sb"
 
+# ---- P2-10: the SVT default inter FRAME_CONTEXT tables (cabac_context_model.c) ----
+# Appended after every P2-9 block so the pre-P2-10 svt_rdo_gen.c prefix is
+# byte-identical. These are the COPY_CDF sources of svt_aom_init_mode_probs
+# (cabac_context_model.c:734-788) for the inter CDF families + the NMV context
+# - the frame context of a primary_ref NONE inter frame. main_rdo.c Section 14
+# fills g_fc.nmvc/ndvc and the inter family fields from them; the port's
+# bridge (src/l6_pipeline/inter_rate_bridge.cpp) fills the same tables from
+# l7 initDefaultInterFrameContext. The TX_SIZES/PARTITION-dependent tables
+# (tx_size/txfm_partition/partition/palette/...) are NOT extracted: the RDO
+# shim TX_SIZES domain is the reduced P2-6 one (4, not the reference 5), so
+# those declarations do not fit; they are not read by the inter fast cost.
+# Verbatim extracts; do not edit.
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_newmv_cdf" "default_newmv_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_zeromv_cdf" "default_zeromv_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_refmv_cdf" "default_refmv_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_drl_cdf" "default_drl_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_inter_compound_mode_cdf" "default_inter_compound_mode_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_interintra_cdf" "default_interintra_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_interintra_mode_cdf" "default_interintra_mode_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_wedge_interintra_cdf" "default_wedge_interintra_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_compound_type_cdf" "default_compound_type_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_wedge_idx_cdf" "default_wedge_idx_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_motion_mode_cdf" "default_motion_mode_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_obmc_cdf" "default_obmc_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_intra_inter_cdf" "default_intra_inter_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_inter_cdf" "default_comp_inter_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_ref_type_cdf" "default_comp_ref_type_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_single_ref_cdf" "default_single_ref_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_ref_cdf" "default_comp_ref_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_bwdref_cdf" "default_comp_bwdref_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_skip_cdfs" "default_skip_cdfs"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_skip_mode_cdfs" "default_skip_mode_cdfs"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_compound_idx_cdfs" "default_compound_idx_cdfs"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_comp_group_idx_cdfs" "default_comp_group_idx_cdfs"
+Emit-Block "cabac_context_model.c" "static const NmvContext default_nmv_context" "default_nmv_context"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_switchable_interp_cdf" "default_switchable_interp_cdf"
+
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII
 Write-Host "svt_rdo_gen.c written:" $out.Length "chars"

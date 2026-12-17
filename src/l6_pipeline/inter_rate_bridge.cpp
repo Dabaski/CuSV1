@@ -1,0 +1,140 @@
+// l6_pipeline P2-10 - the frame-start inter rate-table bridge (see header).
+#include <cstdint>
+#include <cstring>
+
+#include <entropy.h>
+#include <inter_symbols.h>
+
+// rate_est.h redefines macro names the l7 headers expose as enumerators /
+// macros with the same values (SWITCHABLE_FILTERS, SINGLE_REFS, ...). The
+// collision is benign under the l7-first include order; silence C4005 so the
+// /W4 /WX build of the bridge TU stays clean.
+#pragma warning(push)
+#pragma warning(disable : 4005)
+#include "inter_rate_bridge.h"
+#include "md_inject.h"
+#include "rate_est.h"
+#pragma warning(pop)
+
+namespace pipeline {
+namespace {
+
+using l16_rdo::AomCdfProb;
+
+// Uniform row (nsymbs coded symbols + terminator), the test_md_inject
+// fillUniformCdf fixture formula.
+void fillUniformRow(AomCdfProb* cdf, int nsymbs) {
+    for (int i = 0; i < nsymbs; ++i) {
+        cdf[i] = (AomCdfProb)(CDF_PROB_TOP - (CDF_PROB_TOP * (i + 1)) / (nsymbs + 1));
+    }
+    cdf[nsymbs] = (AomCdfProb)AOM_ICDF(CDF_PROB_TOP);
+}
+
+template <typename Dst, typename Src>
+void copyFamily(Dst& dst, const Src& src) {
+    std::memcpy(&dst, &src, sizeof(dst));
+}
+
+}  // namespace
+
+void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std::uint8_t allowHighPrecisionMv) {
+    if (out == nullptr) return;
+    *out = InterRateTables{};
+
+    entropy::EcFrameContext ec;
+    entropy::initDefaultEcFrameContext(&ec, qindex);
+    entropy::InterFc ifc;
+    entropy::initDefaultInterFrameContext(&ifc);
+
+    l16_rdo::FcSyntaxCdfs syn;
+    std::memset(&syn, 0, sizeof(syn));
+
+    // --- families carried by the l7 keyframe/coefficient owner (EcFrameContext)
+    copyFamily(syn.partition_cdf, ec.partition_cdf);
+    copyFamily(syn.skip_cdfs, ec.skip_cdfs);
+    copyFamily(syn.kf_y_cdf, ec.kf_y_cdf);
+    copyFamily(syn.uv_mode_cdf, ec.uv_mode_cdf);
+    copyFamily(syn.intra_ext_tx_cdf, ec.intra_ext_tx_cdf);
+    copyFamily(syn.inter_ext_tx_cdf, ec.inter_ext_tx_cdf);
+    copyFamily(syn.angle_delta_cdf, ec.angle_delta_cdf);
+    copyFamily(syn.filter_intra_cdfs, ec.filter_intra_cdfs);
+    copyFamily(syn.filter_intra_mode_cdf, ec.filter_intra_mode_cdf);
+    copyFamily(syn.palette_y_size_cdf, ec.palette_y_size_cdf);
+    copyFamily(syn.palette_uv_size_cdf, ec.palette_uv_size_cdf);
+    copyFamily(syn.palette_y_color_index_cdf, ec.palette_y_color_index_cdf);
+    copyFamily(syn.palette_uv_color_index_cdf, ec.palette_uv_color_index_cdf);
+    copyFamily(syn.palette_y_mode_cdf, ec.palette_y_mode_cdf);
+    copyFamily(syn.palette_uv_mode_cdf, ec.palette_uv_mode_cdf);
+
+    // --- families carried by the l7 inter owner (InterFc)
+    copyFamily(syn.skip_mode_cdfs, ifc.skip_mode_cdfs);
+    copyFamily(syn.intra_inter_cdf, ifc.intra_inter_cdf);
+    copyFamily(syn.switchable_interp_cdf, ifc.switchable_interp_cdf);
+    copyFamily(syn.comp_inter_cdf, ifc.comp_inter_cdf);
+    copyFamily(syn.single_ref_cdf, ifc.single_ref_cdf);
+    copyFamily(syn.comp_ref_type_cdf, ifc.comp_ref_type_cdf);
+    copyFamily(syn.uni_comp_ref_cdf, ifc.uni_comp_ref_cdf);
+    copyFamily(syn.comp_ref_cdf, ifc.comp_ref_cdf);
+    copyFamily(syn.comp_bwdref_cdf, ifc.comp_bwdref_cdf);
+    copyFamily(syn.inter_compound_mode_cdf, ifc.inter_compound_mode_cdf);
+    copyFamily(syn.motion_mode_cdf, ifc.motion_mode_cdf);
+    copyFamily(syn.obmc_cdf, ifc.obmc_cdf);
+    copyFamily(syn.compound_index_cdf, ifc.compound_index_cdf);
+    copyFamily(syn.comp_group_idx_cdf, ifc.comp_group_idx_cdf);
+    copyFamily(syn.newmv_cdf, ifc.newmv_cdf);
+    copyFamily(syn.zeromv_cdf, ifc.zeromv_cdf);
+    copyFamily(syn.refmv_cdf, ifc.refmv_cdf);
+    copyFamily(syn.drl_cdf, ifc.drl_cdf);
+
+    l16_rdo::NmvContext nmvc;
+    std::memcpy(&nmvc, &ifc.nmvc, sizeof(nmvc));
+    l16_rdo::NmvContext ndvc;
+    std::memcpy(&ndvc, &ifc.nmvc, sizeof(ndvc));
+
+    // --- families the l7 split does not carry: uniform rows (unused by the
+    // single-ref non-II fast cost; named deviation, see header).
+    for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
+        fillUniformRow(syn.y_mode_cdf[i], 13 /* INTRA_MODES */);
+    }
+    fillUniformRow(syn.cfl_sign_cdf, 8 /* CFL_JOINT_SIGNS */);
+    for (int i = 0; i < 6 /* CFL_ALPHA_CONTEXTS */; ++i) {
+        fillUniformRow(syn.cfl_alpha_cdf[i], 16 /* CFL_ALPHABET_SIZE */);
+    }
+    for (int i = 0; i < 3 /* MAX_TX_CATS */; ++i) {
+        for (int j = 0; j < 2 /* TX_SIZE_CONTEXTS */; ++j) {
+            fillUniformRow(syn.tx_size_cdf[i][j], 3 /* MAX_TX_DEPTH + 1 */);
+        }
+    }
+    for (int i = 0; i < 15 /* TXFM_PARTITION_CONTEXTS */; ++i) {
+        fillUniformRow(syn.txfm_partition_cdf[i], 2);
+    }
+    fillUniformRow(syn.switchable_restore_cdf, 3 /* RESTORE_SWITCHABLE_TYPES */);
+    fillUniformRow(syn.wiener_restore_cdf, 2);
+    fillUniformRow(syn.sgrproj_restore_cdf, 2);
+    fillUniformRow(syn.intrabc_cdf, 2);
+    for (int i = 0; i < 22 /* BLOCK_SIZES_ALL */; ++i) {
+        fillUniformRow(syn.compound_type_cdf[i], 2 /* MASKED_COMPOUND_TYPES */);
+        fillUniformRow(syn.wedge_idx_cdf[i], 16);
+        fillUniformRow(syn.wedge_interintra_cdf[i], 2);
+    }
+    for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
+        fillUniformRow(syn.interintra_cdf[i], 2);
+        fillUniformRow(syn.interintra_mode_cdf[i], 4 /* INTERINTRA_MODES */);
+    }
+
+    l16_rdo::FcTokenCdfs token;
+    std::memset(&token, 0, sizeof(token));
+
+    l16_rdo::FrameRateTableIn in{};
+    in.isISlice = false;
+    in.filterIntraLevel = 0;
+    in.allowScreenContentTools = 0;
+    in.enableRestoration = 0;
+    in.allowIntrabc = 0;
+    in.approxInterRate = false;
+    in.allowHighPrecisionMv = allowHighPrecisionMv != 0;
+    in.estimateCoefficients = false;
+    l16_rdo::initFrameRateTables(in, &out->me, &syn, &token, &out->mvRate, &nmvc, &ndvc);
+}
+
+}  // namespace pipeline

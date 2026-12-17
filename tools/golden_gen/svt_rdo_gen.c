@@ -3859,4 +3859,227 @@ static void model_rd_for_sb(PictureControlSet* pcs, EbPictureBufferDesc* predict
     *out_dist_sum = dist_sum;
 }
 
+// ==== SVT-AV1 cabac_context_model.c :348 - default_newmv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_newmv_cdf[NEWMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(24035)}, {AOM_CDF2(16630)}, {AOM_CDF2(15339)}, {AOM_CDF2(8386)}, {AOM_CDF2(12222)}, {AOM_CDF2(4676)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :352 - default_zeromv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_zeromv_cdf[GLOBALMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(2175)}, {AOM_CDF2(1054)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :356 - default_refmv_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_refmv_cdf[REFMV_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(23974)}, {AOM_CDF2(24188)}, {AOM_CDF2(17848)}, {AOM_CDF2(28622)}, {AOM_CDF2(24312)}, {AOM_CDF2(19923)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :360 - default_drl_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_drl_cdf[DRL_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(13104)}, {AOM_CDF2(24560)}, {AOM_CDF2(18945)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :364 - default_inter_compound_mode_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_inter_compound_mode_cdf[INTER_MODE_CONTEXTS][CDF_SIZE(INTER_COMPOUND_MODES)] = {
+    {AOM_CDF8( 7760, 13823, 15808, 17641, 19156, 20666, 26891)},
+    {AOM_CDF8(10730, 19452, 21145, 22749, 24039, 25131, 28724)},
+    {AOM_CDF8(10664, 20221, 21588, 22906, 24295, 25387, 28436)},
+    {AOM_CDF8(13298, 16984, 20471, 24182, 25067, 25736, 26422)},
+    {AOM_CDF8(18904, 23325, 25242, 27432, 27898, 28258, 30758)},
+    {AOM_CDF8(10725, 17454, 20124, 22820, 24195, 25168, 26046)},
+    {AOM_CDF8(17125, 24273, 25814, 27492, 28214, 28704, 30592)},
+    {AOM_CDF8(13046, 23214, 24505, 25942, 27435, 28442, 29330)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :375 - default_interintra_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_interintra_cdf[BlockSize_GROUPS][CDF_SIZE(2)] = {
+    {AOM_CDF2(16384)}, {AOM_CDF2(26887)}, {AOM_CDF2(27597)}, {AOM_CDF2(30237)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :379 - default_interintra_mode_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_interintra_mode_cdf[BlockSize_GROUPS][CDF_SIZE(INTERINTRA_MODES)] = {
+    {AOM_CDF4( 8192, 16384, 24576)},
+    {AOM_CDF4( 1875, 11082, 27332)},
+    {AOM_CDF4( 2473,  9996, 26388)},
+    {AOM_CDF4( 4238, 11537, 25926)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :386 - default_wedge_interintra_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_wedge_interintra_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)] = {
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(20036)}, {AOM_CDF2(24957)}, {AOM_CDF2(26704)},
+    {AOM_CDF2(27530)}, {AOM_CDF2(29564)}, {AOM_CDF2(29444)}, {AOM_CDF2(26872)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)},
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)},
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :393 - default_compound_type_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_compound_type_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MASKED_COMPOUND_TYPES)] = {
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(23431)}, {AOM_CDF2(13171)}, {AOM_CDF2(11470)},
+    {AOM_CDF2(9770)},  {AOM_CDF2(9100)},  {AOM_CDF2(8233)},  {AOM_CDF2(6172)},  {AOM_CDF2(16384)}, {AOM_CDF2(16384)},
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)},
+    {AOM_CDF2(11820)}, {AOM_CDF2(7701)},  {AOM_CDF2(16384)}, {AOM_CDF2(16384)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :400 - default_wedge_idx_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_wedge_idx_cdf[BLOCK_SIZES_ALL][CDF_SIZE(16)] = {
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2438,  4440,  6599,  8663, 11005, 12874, 15751, 18094, 20359, 22362, 24127, 25702, 27752, 29450, 31171)},
+    {AOM_CDF16(  806,  3266,  6005,  6738,  7218,  7367,  7771, 14588, 16323, 17367, 18452, 19422, 22839, 26127, 29629)},
+    {AOM_CDF16( 2779,  3738,  4683,  7213,  7775,  8017,  8655, 14357, 17939, 21332, 24520, 27470, 29456, 30529, 31656)},
+    {AOM_CDF16( 1684,  3625,  5675,  7108,  9302, 11274, 14429, 17144, 19163, 20961, 22884, 24471, 26719, 28714, 30877)},
+    {AOM_CDF16( 1142,  3491,  6277,  7314,  8089,  8355,  9023, 13624, 15369, 16730, 18114, 19313, 22521, 26012, 29550)},
+    {AOM_CDF16( 2742,  4195,  5727,  8035,  8980,  9336, 10146, 14124, 17270, 20533, 23434, 25972, 27944, 29570, 31416)},
+    {AOM_CDF16( 1727,  3948,  6101,  7796,  9841, 12344, 15766, 18944, 20638, 22038, 23963, 25311, 26988, 28766, 31012)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16(  154,   987,  1925,  2051,  2088,  2111,  2151, 23033, 23703, 24284, 24985, 25684, 27259, 28883, 30911)},
+    {AOM_CDF16( 1135,  1322,  1493,  2635,  2696,  2737,  2770, 21016, 22935, 25057, 27251, 29173, 30089, 30960, 31933)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)},
+    {AOM_CDF16( 2048,  4096,  6144,  8192, 10240, 12288, 14336, 16384, 18432, 20480, 22528, 24576, 26624, 28672, 30720)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :425 - default_motion_mode_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_motion_mode_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MOTION_MODES)] = {
+    {AOM_CDF3(10923, 21845)}, {AOM_CDF3(10923, 21845)}, {AOM_CDF3(10923, 21845)}, {AOM_CDF3( 7651, 24760)},
+    {AOM_CDF3( 4738, 24765)},  {AOM_CDF3( 5391, 25528)},  {AOM_CDF3(19419, 26810)}, {AOM_CDF3( 5123, 23606)},
+    {AOM_CDF3(11606, 24308)}, {AOM_CDF3(26260, 29116)}, {AOM_CDF3(20360, 28062)}, {AOM_CDF3(21679, 26830)},
+    {AOM_CDF3(29516, 30701)}, {AOM_CDF3(28898, 30397)}, {AOM_CDF3(30878, 31335)}, {AOM_CDF3(32507, 32558)},
+    {AOM_CDF3(10923, 21845)}, {AOM_CDF3(10923, 21845)}, {AOM_CDF3(28799, 31390)}, {AOM_CDF3(26431, 30774)},
+    {AOM_CDF3(28973, 31594)}, {AOM_CDF3(29742, 31203)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :434 - default_obmc_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_obmc_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)] = {
+    {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)}, {AOM_CDF2(10437)}, {AOM_CDF2(9371)},  {AOM_CDF2(9301)},
+    {AOM_CDF2(17432)}, {AOM_CDF2(14423)}, {AOM_CDF2(15142)}, {AOM_CDF2(25817)}, {AOM_CDF2(22823)}, {AOM_CDF2(22083)},
+    {AOM_CDF2(30128)}, {AOM_CDF2(31014)}, {AOM_CDF2(31560)}, {AOM_CDF2(32638)}, {AOM_CDF2(16384)}, {AOM_CDF2(16384)},
+    {AOM_CDF2(23664)}, {AOM_CDF2(20901)}, {AOM_CDF2(24008)}, {AOM_CDF2(26879)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :441 - default_intra_inter_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(806)}, {AOM_CDF2(16662)}, {AOM_CDF2(20186)}, {AOM_CDF2(26538)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :445 - default_comp_inter_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_comp_inter_cdf[COMP_INTER_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(26828)}, {AOM_CDF2(24035)}, {AOM_CDF2(12031)}, {AOM_CDF2(10640)}, {AOM_CDF2(2901)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :449 - default_comp_ref_type_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_comp_ref_type_cdf[COMP_REF_TYPE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(1198)}, {AOM_CDF2(2070)}, {AOM_CDF2(9166)}, {AOM_CDF2(7499)}, {AOM_CDF2(22475)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :459 - default_single_ref_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_single_ref_cdf[REF_CONTEXTS][SINGLE_REFS - 1][CDF_SIZE(2)] = {
+    {{AOM_CDF2( 4897)}, {AOM_CDF2( 1555)}, {AOM_CDF2( 4236)}, {AOM_CDF2( 8650)}, {AOM_CDF2(  904)}, {AOM_CDF2( 1444)}},
+    {{AOM_CDF2(16973)}, {AOM_CDF2(16751)}, {AOM_CDF2(19647)}, {AOM_CDF2(24773)}, {AOM_CDF2(11014)}, {AOM_CDF2(15087)}},
+    {{AOM_CDF2(29744)}, {AOM_CDF2(30279)}, {AOM_CDF2(31194)}, {AOM_CDF2(31895)}, {AOM_CDF2(26875)}, {AOM_CDF2(30304)}}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :465 - default_comp_ref_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_comp_ref_cdf[REF_CONTEXTS][FWD_REFS - 1][CDF_SIZE(2)] = {
+    {{AOM_CDF2( 4946)}, {AOM_CDF2( 9468)}, {AOM_CDF2( 1503)}},
+    {{AOM_CDF2(19891)}, {AOM_CDF2(22441)}, {AOM_CDF2(15160)}},
+    {{AOM_CDF2(30731)}, {AOM_CDF2(31059)}, {AOM_CDF2(27544)}}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :471 - default_comp_bwdref_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_comp_bwdref_cdf[REF_CONTEXTS][BWD_REFS - 1][CDF_SIZE(2)] = {
+    {{AOM_CDF2( 2235)}, {AOM_CDF2( 1423)}},
+    {{AOM_CDF2(17182)}, {AOM_CDF2(15175)}},
+    {{AOM_CDF2(30606)}, {AOM_CDF2(30489)}}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :594 - default_skip_cdfs (verbatim extract; do not edit) ====
+static const AomCdfProb default_skip_cdfs[SKIP_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(31671)}, {AOM_CDF2(16515)}, {AOM_CDF2(4576)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :598 - default_skip_mode_cdfs (verbatim extract; do not edit) ====
+static const AomCdfProb default_skip_mode_cdfs[SKIP_MODE_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(32621)}, {AOM_CDF2(20708)}, {AOM_CDF2(8127)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :602 - default_compound_idx_cdfs (verbatim extract; do not edit) ====
+static const AomCdfProb default_compound_idx_cdfs[COMP_INDEX_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(18244)}, {AOM_CDF2(12865)}, {AOM_CDF2(7053)}, {AOM_CDF2(13259)}, {AOM_CDF2(9334)}, {AOM_CDF2(4644)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :606 - default_comp_group_idx_cdfs (verbatim extract; do not edit) ====
+static const AomCdfProb default_comp_group_idx_cdfs[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)] = {
+    {AOM_CDF2(26607)}, {AOM_CDF2(22891)}, {AOM_CDF2(18840)}, {AOM_CDF2(24594)}, {AOM_CDF2(19934)}, {AOM_CDF2(22674)}
+};
+
+// ==== SVT-AV1 cabac_context_model.c :673 - default_nmv_context (verbatim extract; do not edit) ====
+static const NmvContext default_nmv_context = {
+    {AOM_CDF4( 4096, 11264, 19328)}, // joints_cdf
+    {// Vertical component
+     {{AOM_CDF11(28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767)}, // class_cdf // fp
+      {{AOM_CDF4(16384, 24576, 26624)}, {AOM_CDF4(12288, 21248, 24128)}}, // class0_fp_cdf
+      {AOM_CDF4( 8192, 17408, 21248)}, // fp_cdf
+      {AOM_CDF2(128 * 128)}, // sign_cdf
+      {AOM_CDF2(160 * 128)}, // class0_hp_cdf
+      {AOM_CDF2(128 * 128)}, // hp_cdf
+      {AOM_CDF2(216 * 128)}, // class0_cdf
+      {{AOM_CDF2(128 * 136)},
+       {AOM_CDF2(128 * 140)},
+       {AOM_CDF2(128 * 148)},
+       {AOM_CDF2(128 * 160)},
+       {AOM_CDF2(128 * 176)},
+       {AOM_CDF2(128 * 192)},
+       {AOM_CDF2(128 * 224)},
+       {AOM_CDF2(128 * 234)},
+       {AOM_CDF2(128 * 234)},
+       {AOM_CDF2(128 * 240)}}}, // bits_cdf
+      // Horizontal component
+     {{AOM_CDF11(28672, 30976, 31858, 32320, 32551, 32656, 32740, 32757, 32762, 32767)}, // class_cdf // fp
+      {{AOM_CDF4(16384, 24576, 26624)}, {AOM_CDF4(12288, 21248, 24128)}}, // class0_fp_cdf
+      {AOM_CDF4( 8192, 17408, 21248)}, // fp_cdf
+      {AOM_CDF2(128 * 128)}, // sign_cdf
+      {AOM_CDF2(160 * 128)}, // class0_hp_cdf
+      {AOM_CDF2(128 * 128)}, // hp_cdf
+      {AOM_CDF2(216 * 128)}, // class0_cdf
+      {{AOM_CDF2(128 * 136)},
+       {AOM_CDF2(128 * 140)},
+       {AOM_CDF2(128 * 148)},
+       {AOM_CDF2(128 * 160)},
+       {AOM_CDF2(128 * 176)},
+       {AOM_CDF2(128 * 192)},
+       {AOM_CDF2(128 * 224)},
+       {AOM_CDF2(128 * 234)},
+       {AOM_CDF2(128 * 234)},
+       {AOM_CDF2(128 * 240)}}}, // bits_cdf
+     }
+};
+
+// ==== SVT-AV1 cabac_context_model.c :714 - default_switchable_interp_cdf (verbatim extract; do not edit) ====
+static const AomCdfProb default_switchable_interp_cdf[SWITCHABLE_FILTER_CONTEXTS][CDF_SIZE(SWITCHABLE_FILTERS)] = {
+    {AOM_CDF3(31935, 32720)},
+    {AOM_CDF3( 5568, 32719)},
+    {AOM_CDF3(  422,  2938)},
+    {AOM_CDF3(28244, 32608)},
+    {AOM_CDF3(31206, 31953)},
+    {AOM_CDF3( 4862, 32121)},
+    {AOM_CDF3(  770,  1152)},
+    {AOM_CDF3(20889, 25637)},
+    {AOM_CDF3(31910, 32724)},
+    {AOM_CDF3( 4120, 32712)},
+    {AOM_CDF3(  305,  2247)},
+    {AOM_CDF3(27403, 32636)},
+    {AOM_CDF3(31022, 32009)},
+    {AOM_CDF3( 2963, 32093)},
+    {AOM_CDF3(  601,   943)},
+    {AOM_CDF3(14969, 21398)}
+};
+
 

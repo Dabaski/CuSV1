@@ -59,6 +59,23 @@
 #define CDF_PROB_TOP (1 << CDF_PROB_BITS)
 #define AOM_ICDF(x) (CDF_PROB_TOP - (x))
 #define CDF_SIZE(x) ((x) + 1)
+// cabac_context_model.h:50-65 (the default-table initializers; A5E/P2-10).
+#define AOM_EXPAND_LIST(x) x
+#define AOM_CDF2(a0)  AOM_ICDF(a0), 0
+#define AOM_CDF3(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF2(__VA_ARGS__))
+#define AOM_CDF4(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF3(__VA_ARGS__))
+#define AOM_CDF5(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF4(__VA_ARGS__))
+#define AOM_CDF6(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF5(__VA_ARGS__))
+#define AOM_CDF7(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF6(__VA_ARGS__))
+#define AOM_CDF8(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF7(__VA_ARGS__))
+#define AOM_CDF9(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF8(__VA_ARGS__))
+#define AOM_CDF10(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF9(__VA_ARGS__))
+#define AOM_CDF11(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF10(__VA_ARGS__))
+#define AOM_CDF12(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF11(__VA_ARGS__))
+#define AOM_CDF13(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF12(__VA_ARGS__))
+#define AOM_CDF14(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF13(__VA_ARGS__))
+#define AOM_CDF15(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF14(__VA_ARGS__))
+#define AOM_CDF16(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF15(__VA_ARGS__))
 typedef uint16_t AomCdfProb;
 // EC_MIN_PROB + OD_BITRES come from bitstream_unit.h:87-88/:85 via the
 // entropy headers; av1_cost_symbol needs only EC_MIN_PROB = 4.
@@ -301,6 +318,7 @@ typedef enum { PLANE_TYPE_Y, PLANE_TYPE_UV, PLANE_TYPES } PlaneType;
 #define DIRECTIONAL_MODES 8                  // definitions.h:1305
 #define MAX_ANGLE_DELTA 3                    // definitions.h:1306
 #define SKIP_CONTEXTS 3                      // definitions.h:1313
+#define SKIP_MODE_CONTEXTS 3                 // definitions.h:1314
 #define INTRA_INTER_CONTEXTS 4               // definitions.h:1346
 // The !is_i_slice block's compile-only families (never executed; the
 // struct fields + dims below exist only so the extracted body compiles

@@ -1,0 +1,124 @@
+// l6_pipeline P2-10 - the searched single-ref inter decision driver.
+//
+// P2/M2 slice P2-10a: the md_encode_block inter spine for the P2 artifact-A
+// cell (docs/p2_m2_searched_me_design_2026-12-17.md sec 2, sec 5 P2-10):
+//   1. motion::motionEstimationB64 for b64 0 (P2-5 entry; HME off, GM off -
+//      the P2 cell's ME fixture, the P2-5 MeEntryFixture search window 8x8),
+//      then readRefineMeMvs with the real l5 pruned subpel tree (P2-3/P2-4),
+//      which books ctx->sb_me_mv (the NEWMV MV, subpel-refined).
+//   2. motion::amvp::generateAv1MvpTable: the MVP table for the single 64x64
+//      leaf at (0,0) with no neighbours (stack zeroed, ref_mv_count 0,
+//      inter_mode_ctx 0).
+//   3. svt_aom_inject_inter_candidates (l16_rdo::injectInterCandidates) in the
+//      reference order: inject_mvp_candidates_ii, inject_new_nearest_new_comb
+//      (allow_bipred = false: single reference), inject_new_candidates,
+//      inject_global_candidates; II/OBMC/WM disabled by the cell controls;
+//      3x3 / PME off.
+//   4. classifyStage0Candidates + mdStage0 / fastLoopCore with the landed
+//      projection: predTable[1] = the l17 interPuPredictionAv1 dispatcher,
+//      fastCostTable[1] = svt_aom_inter_fast_cost over the default-CDF rate
+//      tables (inter_rate_bridge), mds0_use_hadamard_blk = 0 (VF variance),
+//      IFS off (frame filter EIGHTAP_REGULAR, non-switchable).
+//   5. the P2 chooser over the fast costs: first-min strict-< argmin (the
+//      product_full_mode_decision strict-< rule; P2 deviation: the choice is
+//      over the MDS0 fast cost, not the MDS3 full cost - P3 owns full RD).
+//   6. write the selected block into the coding-loop ClBlk carrier
+//      (block_mi, predmv, drl fields, inter_mode_ctx, overlappable 0) and
+//      return/record the decision trace.
+//
+// The decision trace (dtrace G2 rows, expected_rdo.txt Section 14): per
+// candidate in injection order, the candidate descriptor, the luma fast
+// distortion (the VF variance << 4) and the fast cost; then the chosen index
+// under the strict-< first-min rule. runInterDecisionTrace replays an explicit
+// candidate+distortion fixture through the same fast-cost + chooser code; the
+// full driver must reproduce the artifact cell's row exactly.
+#pragma once
+
+#include <cstdint>
+
+#include "coding_loop_driver.h"  // cl::ClBlk
+
+namespace pipeline {
+
+constexpr std::uint32_t kInterDecisionMaxCands = 24;
+constexpr std::uint32_t kInterDecisionMaxTraceCands = 8;
+
+// The P2 artifact-A cell: 64x64 4:2:0 8-bit frame, qindex 100, single
+// reference (LAST = frame 0's recon), EIGHTAP_REGULAR, reduced_tx_set 1,
+// allow_high_precision_mv 1 (qindex 100 < HIGH_PRECISION_MV_QTHRESH_0 128).
+struct InterDecisionInput {
+    const std::uint8_t* srcY;       // 64x64 luma source (frame 1)
+    std::uint32_t srcStrideY;
+    const std::uint8_t* refY;       // 64x64 luma reference (frame 0 recon)
+    std::uint32_t refStrideY;
+    const std::uint8_t* refU;       // 32x32 chroma reference planes
+    std::uint32_t refStrideU;
+    const std::uint8_t* refV;
+    std::uint32_t refStrideV;
+    std::int32_t qindex;            // 100
+    std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
+    std::uint8_t allowHighPrecisionMv;  // 1
+    // MDS0 pruning gate: 0xFFFF disables the distortion-vs-best check (the P2
+    // cell default); a small value exercises the kMaxModeCost sentinel arm of
+    // fastLoopCore (md_core.cpp:2078 = product_coding_loop.c:1271).
+    std::uint16_t distToCostTh;
+};
+
+// One candidate of the decision trace (injection order).
+struct InterDecisionCand {
+    std::int32_t mode;        // PredictionMode (NEARESTMV 13 ..)
+    std::int32_t refFrame[2];
+    std::int32_t mv[2];       // packed Mv as_int (mv[0], mv[1] = 0 unused)
+    std::int32_t predMv[2];   // packed cand->pred_mv
+    std::uint8_t drlIndex;
+    std::uint8_t candClass;
+    std::uint64_t lumaFastDist;   // VF variance << 4 (fastLoopCore)
+    std::uint64_t fastCost;       // svt_aom_inter_fast_cost
+    std::uint64_t fastLumaRate;
+    std::uint64_t fastChromaRate;
+};
+
+struct InterDecisionTrace {
+    std::uint32_t numCands;
+    InterDecisionCand cands[kInterDecisionMaxCands];
+    std::uint32_t chosenIndex;
+    std::uint64_t chosenCost;
+    std::int32_t meMv;        // b64 0 ME MV after subpel refinement (1/8 pel)
+    std::int32_t meFpMv;      // b64 0 ME MV before subpel refinement (1/8 pel)
+    std::uint32_t meSad;     // post-subpel ME cost (md_me_dist)
+};
+
+// P2 chooser: first-min strict-< argmin over the candidate fast costs in
+// injection order (the product_full_mode_decision rule; a tie keeps the
+// earlier candidate; the initial lowest is UINT64_MAX with index 0, so an
+// all-sentinel list keeps candidate 0).
+std::uint32_t chooseBestInterCandidate(const std::uint64_t* fastCosts, std::uint32_t count);
+
+// The explicit trace fixture: candidate descriptors + luma fast distortions +
+// lambda; the fast cost runs through the same default-CDF rate tables and
+// the same InterCostCtx surface the full driver uses.
+struct InterTraceCandInput {
+    std::int32_t mode;
+    std::int32_t refFrame[2];
+    std::int32_t mv[2];
+    std::int32_t predMv[2];
+    std::uint8_t drlIndex;
+    std::uint64_t lumaFastDist;
+};
+
+struct InterTraceInput {
+    std::uint32_t fullLambda;
+    std::uint32_t numCands;
+    InterTraceCandInput cands[kInterDecisionMaxTraceCands];
+};
+
+// Fast-cost + chooser replay over a trace fixture (no ME / injection /
+// prediction). Fills the trace fields (candClass 0, rates, costs, chosen).
+void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out);
+
+// The full decision driver for the single 64x64 searched leaf. Fills *blk
+// (the ClBlk carrier) and, when non-null, *trace. Returns the chosen index
+// (or kInterDecisionMaxCands on failure: null planes, wrong geometry).
+std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace);
+
+}  // namespace pipeline

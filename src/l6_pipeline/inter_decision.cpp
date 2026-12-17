@@ -1,0 +1,1368 @@
+// l6_pipeline P2-10 - the searched single-ref inter decision driver (see
+// inter_decision.h).
+// Include order: the l17 predictor headers (which pull convolve.h's
+// InterpFilter enum) MUST parse before the l16 headers, whose rate_est.h
+// SWITCHABLE_FILTERS macro (= 3, definitions.h:824) rewrites convolve.h's
+// enum member of the same name; inter_decision.h pulls coding_loop_driver.h
+// -> md_core -> l16 headers, so it follows them. Same convention as
+// inter_rate_bridge.cpp.
+#include <algorithm>
+#include <cstring>
+#include <memory>
+
+#include <amvp.h>
+#include <enc_prediction.h>
+#include <entropy.h>
+#include <me_drivers.h>
+#include <motion_search.h>
+#include <subpel.h>
+#include <subpel_tree.h>
+
+#include "inter_decision.h"
+
+#include <inter_cost.h>
+#include <inter_ctx.h>
+#include <md_core.h>
+#include <md_inject.h>
+#include <md_slices.h>
+#include <md_slices2.h>
+#include <rate_est.h>
+
+#include "inter_rate_bridge.h"
+
+namespace pipeline {
+namespace {
+
+namespace mdc = pipeline::mdc;
+namespace amvp = motion::amvp;
+using l16_rdo::CandidateMv;
+using l16_rdo::InterCostCand;
+using l16_rdo::InterCostCandBuf;
+using l16_rdo::InterCostCtx;
+using l16_rdo::InterCostPcs;
+using l16_rdo::InterInjectedCandidate;
+
+// The P2 artifact-A cell constants (docs/p2_m2_searched_me_design_2026-12-17.md
+// sec 2 / artifact cells).
+constexpr entropy::BlockSize kCellBsize = entropy::BLOCK_64X64;
+constexpr std::uint32_t kCellW = 64;
+constexpr std::uint32_t kCellH = 64;
+constexpr std::uint32_t kCellUvW = 32;
+constexpr std::uint32_t kCellUvH = 32;
+constexpr std::int32_t kCellQindex = 100;
+constexpr int kCellBsizeL16 = 12;   // l16_rdo::BLOCK_64X64
+constexpr int kCellBsizeUvL16 = 9;  // l16_rdo::BLOCK_32X32
+constexpr int kMaxCands = (int)kInterDecisionMaxCands;
+constexpr int kMaxBufSlots = kMaxCands + 2;
+constexpr int kMaxRefTypeIdx = 8;
+
+// The P2 subpel-refinement control fixture: the reference md_subpel_me_controls
+// level-4 shape (enc_mode_config.c:3654-3675: USE_4_TAPS / EIGHTH_PEL /
+// SUBPEL_TREE_PRUNED / 2 iters / round_dev_th MAX_SIGNED_VALUE / min_blk_sz 4).
+// Named deviation: the mode-config derivation of these ctrls is not ported;
+// the P2 cell threads the canonical level-4 values.
+mdc::MdSubPelCtrls makeSubpelCtrls() {
+    mdc::MdSubPelCtrls c{};
+    c.enabled = 1;
+    c.subpel_search_type = mdc::kUse4Taps;
+    c.max_precision = mdc::kEighthPel;
+    c.subpel_search_method = mdc::kSubpelTreePruned;
+    c.subpel_iters_per_step = 2;
+    c.pred_variance_th = 0;
+    c.abs_th_mult = 0;
+    c.round_dev_th = 0x7FFFFFFF;  // MAX_SIGNED_VALUE
+    c.skip_diag_refinement = 0;
+    c.min_blk_sz = 4;
+    c.mvp_th = 18;
+    c.hp_mv_th = 32;
+    c.bias_fp = 0;
+    return c;
+}
+
+// ---------------------------------------------------------------------------
+// The subpel-tree binding: MdSubpelParams -> l5 SubpelTreeParams over the
+// real pruned tree and the real production variance functions.
+// ---------------------------------------------------------------------------
+motion::SubpixVarianceFn realSvfn(int bsize) {
+    switch (bsize) {
+        case entropy::BLOCK_4X4: return analysis::subpel::subPixelVariance4x4;
+        case entropy::BLOCK_4X8: return analysis::subpel::subPixelVariance4x8;
+        case entropy::BLOCK_8X4: return analysis::subpel::subPixelVariance8x4;
+        case entropy::BLOCK_8X8: return analysis::subpel::subPixelVariance8x8;
+        case entropy::BLOCK_8X16: return analysis::subpel::subPixelVariance8x16;
+        case entropy::BLOCK_16X8: return analysis::subpel::subPixelVariance16x8;
+        case entropy::BLOCK_16X16: return analysis::subpel::subPixelVariance16x16;
+        case entropy::BLOCK_16X32: return analysis::subpel::subPixelVariance16x32;
+        case entropy::BLOCK_32X16: return analysis::subpel::subPixelVariance32x16;
+        case entropy::BLOCK_32X32: return analysis::subpel::subPixelVariance32x32;
+        case entropy::BLOCK_32X64: return analysis::subpel::subPixelVariance32x64;
+        case entropy::BLOCK_64X32: return analysis::subpel::subPixelVariance64x32;
+        case entropy::BLOCK_64X64: return analysis::subpel::subPixelVariance64x64;
+        case entropy::BLOCK_64X128: return analysis::subpel::subPixelVariance64x128;
+        case entropy::BLOCK_128X64: return analysis::subpel::subPixelVariance128x64;
+        case entropy::BLOCK_128X128: return analysis::subpel::subPixelVariance128x128;
+        case entropy::BLOCK_4X16: return analysis::subpel::subPixelVariance4x16;
+        case entropy::BLOCK_16X4: return analysis::subpel::subPixelVariance16x4;
+        case entropy::BLOCK_8X32: return analysis::subpel::subPixelVariance8x32;
+        case entropy::BLOCK_32X8: return analysis::subpel::subPixelVariance32x8;
+        case entropy::BLOCK_16X64: return analysis::subpel::subPixelVariance16x64;
+        case entropy::BLOCK_64X16: return analysis::subpel::subPixelVariance64x16;
+        default: return nullptr;
+    }
+}
+
+int subpelTreeBinding(mdc::FlCtx& ctx, const mdc::MdSubpelParams& p, pipeline::Mv2 start, pipeline::Mv2* best) {
+    (void)ctx;
+    motion::SubpelTreeParams tp{};
+    tp.allowHp = p.allow_hp;
+    tp.forcedStop = p.forced_stop;
+    tp.itersPerStep = p.iters_per_step;
+    tp.predVarianceTh = p.pred_variance_th;
+    tp.absThMult = p.abs_th_mult;
+    tp.roundDevTh = p.round_dev_th;
+    tp.skipDiagRefinement = p.skip_diag_refinement;
+    tp.searchStage = p.search_stage;
+    tp.listIdx = p.list_idx;
+    tp.refIdx = p.ref_idx;
+    tp.mvLimits.col_min = p.col_min;
+    tp.mvLimits.col_max = p.col_max;
+    tp.mvLimits.row_min = p.row_min;
+    tp.mvLimits.row_max = p.row_max;
+    tp.mvCostParams.refMv = p.mv_cost_params.ref_mv;
+    tp.mvCostParams.mvCostType = (motion::MvCostType)p.mv_cost_params.mv_cost_type;
+    tp.mvCostParams.mvjcost = p.mv_cost_params.mvjcost;
+    tp.mvCostParams.mvcost[0] = p.mv_cost_params.mvcost[0];
+    tp.mvCostParams.mvcost[1] = p.mv_cost_params.mvcost[1];
+    tp.mvCostParams.errorPerBit = p.mv_cost_params.error_per_bit;
+    tp.mvCostParams.earlyExitTh = (int)p.mv_cost_params.early_exit_th;
+    tp.varParams.vf = mdc::mefnVf((entropy::BlockSize)p.bsize);
+    tp.varParams.svf = realSvfn(p.bsize);
+    tp.varParams.srcBuf = p.src_buf.buf;
+    tp.varParams.srcStride = p.src_buf.stride;
+    tp.varParams.refBuf = p.ref_buf.buf;
+    tp.varParams.refStride = p.ref_buf.stride;
+    tp.varParams.subpelSearchType = p.subpel_search_type;
+    tp.varParams.w = p.var_w;
+    tp.varParams.h = p.var_h;
+    tp.varParams.biasFp = p.bias_fp;
+    tp.varParams.upsampledPredFn = nullptr;  // unscaled: the pruned tree uses svf/vf only
+
+    motion::Mv startMv = start;
+    motion::Mv bestMv = start;
+    int dist = 0;
+    std::uint32_t sse = 0;
+    const int ret = motion::findBestSubPixelTreePruned(nullptr, &tp, startMv, &bestMv, &dist, &sse,
+                                                       (motion::amvp::BlockSize)p.bsize);
+    best->x = bestMv.x;
+    best->y = bestMv.y;
+    return ret;
+}
+
+// ---------------------------------------------------------------------------
+// The decision state (carriers + scratch).
+// ---------------------------------------------------------------------------
+struct DecisionState {
+    // --- frame rate tables (default l7 frame context, primary_ref NONE) ---
+    InterRateTables rate;
+    l16_rdo::InterCostFrmHdr frmHdr{};
+    l16_rdo::InterSeqHeader seqHdr{};
+    InterCostPcs icPcs{};
+    std::int32_t gmWmtype[8]{};
+
+    // --- the fast-cost context surface for the 64x64 leaf ---
+    InterCostCtx icCtx{};
+    l16_rdo::InterCtxXd icXd{};
+    l16_rdo::InterBlockMi icMbmi{};
+    std::int16_t interModeCtx[kMaxRefTypeIdx]{};
+    CandidateMv refMvStack[kMaxRefTypeIdx][8]{};
+    std::uint8_t refMvCount[kMaxRefTypeIdx]{};
+    std::uint64_t estimateRefBits[kMaxRefTypeIdx]{};
+
+    // --- trace capture (indexed by fastCand index) ---
+    bool capture{false};
+    std::uint64_t candLumaDist[kMaxCands]{};
+    std::uint64_t candCost[kMaxCands]{};
+    std::uint64_t candLumaRate[kMaxCands]{};
+    std::uint64_t candChromaRate[kMaxCands]{};
+
+    // --- prediction wall carriers (l17 dispatcher) ---
+    inter::PictureControlSetGetPicCarrier pcs{};
+    inter::PictureParentControlSetGetPicCarrier ppcs{};
+    inter::EbReferenceObjectCarrier ref0Obj{};
+    inter::EbObjectWrapperCarrier ref0Wrap{&ref0Obj};
+    inter::EncDecContextCarrier encDec{};
+    inter::PictureBufferDesc ref0Desc{};
+    inter::PictureBufferDesc inputDesc{};
+    inter::PictureBufferDesc predDesc{};
+    inter::ObmcXd obmcXd{};
+    inter::ObmcNbMi obmcGrid[256]{};
+    inter::InterPredictionCarrier predC{};
+    inter::InterPdCtxCarrier predCtx{};
+    std::uint16_t tmpConvBuf[128 * 128 + 64 * 64]{};
+    std::uint8_t segMaskBuf[128 * 128]{};
+    std::uint8_t predUvScratch[2][32 * 32]{};
+    std::int16_t deqScratch[2][4][8]{};
+
+    // --- ME fixture (the P2-5 MeEntryFixture shape) ---
+    static constexpr std::uint32_t kMeStride = 128;
+    static constexpr int kMeBorder = 16;
+    static constexpr int kMeRows = 64 + 2 * kMeBorder;
+    std::uint8_t refPad[kMeStride * kMeRows]{};
+    std::uint8_t src64[64 * 64]{};
+    motion::MeDsRef dsRef[2][4]{};
+    motion::MeCandidate meCand[85 * 4]{};
+    motion::Mv meMvPool[85 * 8]{};
+    std::uint8_t totalIdx[85]{};
+    std::uint8_t allowGm[4]{};
+    std::uint32_t me8x8Var[4]{};
+    std::uint32_t rcMeDist[4]{};
+    std::uint32_t me64Dist[4]{};
+    std::uint32_t me32Dist[4]{};
+    std::uint32_t me16Dist[4]{};
+    std::uint32_t me8Dist[4]{};
+    motion::B64Geom b64Geom[4]{};
+    motion::MeSbResults meSb{};
+    motion::MeCtx me{};
+    motion::PcsCtx mePcs{};
+    motion::MeEntryCtx meFrame{};
+    mdc::MdMeSbResults mdMe{};
+
+    // --- AMVP (l5) + the l16 views the injectors read ---
+    amvp::Av1Common cm{};
+    amvp::MacroBlockD ampXd{};
+    amvp::MbModeInfo miCell{};
+    amvp::MbModeInfo* miGrid[16 * 16]{};
+    amvp::WarpedMotionParams gmParams[8]{};
+    amvp::CandidateMv amvpStack[amvp::kModeCtxRefFrames][8]{};
+    std::uint8_t amvpRefCount[amvp::kModeCtxRefFrames]{};
+    std::int16_t amvpModeCtx[amvp::kModeCtxRefFrames]{};
+
+    // --- the injector carriers ---
+    InterInjectedCandidate injCand[kMaxCands]{};
+    std::uint32_t candTotal{};
+    l16_rdo::CmpStore cmpStore{};
+    l16_rdo::InjCompCtrls compCtrls{};
+    l16_rdo::Bipred3x3Ctrls bipCtrls{};
+    l16_rdo::InjNsCtrls nsCtrls{};
+    l16_rdo::InjNsWalls nsWalls{};
+    l16_rdo::RefPruningCtrls pruning{};
+    l16_rdo::RefResults filtering[11][2][4]{};
+    l16_rdo::InjectedMvCarrier injected{};
+    l16_rdo::ChooseBestMvCtx chooseBest{};
+    l16_rdo::InjInterDriver drv{};
+    l16_rdo::ObmcCtrlsCarrier obmcCtrls{};
+    l16_rdo::WmParamsMd gmMd[8]{};
+    std::uint8_t wmSampleInfoNum[64]{};
+    l16_rdo::MeSbResults meView{};
+    std::uint32_t mdStage0Count[l16_rdo::kCandClassTotalInj]{};
+    l16_rdo::MvReferenceFrame refTypeArr[8]{};
+
+    // --- md stage-0 (FlCtx + candidate buffers) ---
+    mdc::FlCtx fl{};
+    mdc::MdCand fastCand[kMaxCands]{};
+    mdc::MdCandBf bf[kMaxBufSlots]{};
+    std::uint64_t fastCostArr[kMaxBufSlots]{};
+    std::uint64_t fullCostArr[kMaxBufSlots]{};
+    mdc::MdCandBf* bfPtrs[kMaxBufSlots]{};
+    std::uint8_t predStore[kMaxBufSlots][64 * 64]{};
+    std::int16_t residScratch[64 * 64]{};
+    std::int32_t coeffScratch[64 * 64]{};
+    std::uint32_t candSlotOf[kMaxCands]{};
+
+    // --- ME MV bookkeeping for the trace ---
+    std::int32_t meMv{};
+    std::int32_t meFpMv{};
+    std::uint32_t meSad{};
+};
+
+// The prediction wall's ref / input descriptors for the cell.
+void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
+    s.pcs = inter::PictureControlSetGetPicCarrier{};
+    s.ppcs = inter::PictureParentControlSetGetPicCarrier{};
+    s.ref0Obj = inter::EbReferenceObjectCarrier{};
+    s.ref0Wrap = inter::EbObjectWrapperCarrier{&s.ref0Obj};
+    s.encDec = inter::EncDecContextCarrier{};
+    s.ref0Desc = inter::PictureBufferDesc{};
+    s.ref0Desc.width = (int)kCellW;
+    s.ref0Desc.height = (int)kCellH;
+    s.ref0Desc.bitDepth = 8;
+    s.ref0Desc.yStride = (int)in.refStrideY;
+    s.ref0Desc.uStride = (int)in.refStrideU;
+    s.ref0Desc.vStride = (int)in.refStrideV;
+    s.ref0Desc.yBuffer = const_cast<std::uint8_t*>(in.refY);
+    s.ref0Desc.uBuffer = const_cast<std::uint8_t*>(in.refU);
+    s.ref0Desc.vBuffer = const_cast<std::uint8_t*>(in.refV);
+
+    s.inputDesc = inter::PictureBufferDesc{};
+    s.inputDesc.width = (int)kCellW;
+    s.inputDesc.height = (int)kCellH;
+    s.inputDesc.bitDepth = 8;
+    s.inputDesc.yStride = (int)in.srcStrideY;
+    s.inputDesc.uStride = 32;
+    s.inputDesc.vStride = 32;
+    s.inputDesc.yBuffer = const_cast<std::uint8_t*>(in.srcY);
+    s.inputDesc.uBuffer = s.predUvScratch[0];
+    s.inputDesc.vBuffer = s.predUvScratch[1];
+
+    s.ref0Obj.referencePicture = &s.ref0Desc;
+    s.pcs.ppcs = &s.ppcs;
+    s.pcs.refPicPtrArray[0][0] = &s.ref0Wrap;
+    s.ppcs.enhancedPic = &s.inputDesc;
+    s.ppcs.isNotScaled = 1;
+    s.ppcs.renderWidth = kCellW;
+    s.ppcs.renderHeight = kCellH;
+    s.ppcs.isRef = 0;
+    s.ppcs.encDecPtr = &s.encDec;
+    s.encDec.reconPic = &s.inputDesc;
+    s.encDec.reconPic16bit = nullptr;
+
+    s.obmcXd = inter::ObmcXd{};
+    for (int i = 0; i < 256; ++i) s.obmcGrid[i] = inter::ObmcNbMi{};
+    s.obmcXd.mi = &s.obmcGrid[0];
+    s.obmcXd.miStride = 16;
+    s.obmcXd.n4W = 16;
+    s.obmcXd.n4H = 16;
+    s.obmcXd.upAvailable = 0;
+    s.obmcXd.leftAvailable = 0;
+    s.obmcXd.bsize = (int)kCellBsize;
+    s.obmcXd.mbToLeftEdge = 0;
+    s.obmcXd.mbToRightEdge = 0;
+    s.obmcXd.mbToTopEdge = 0;
+    s.obmcXd.mbToBottomEdge = 0;
+
+    s.predC = inter::InterPredictionCarrier{};
+    s.predC.pcs = &s.pcs;
+    s.predC.superBlockSize = 64;
+    s.predC.sfIdentity = inter::ScaleFactors{};
+    s.predC.sfIdentity.xScaleFp = inter::kRefNoScale;
+    s.predC.sfIdentity.yScaleFp = inter::kRefNoScale;
+    s.predC.enableOrderHint = false;
+    s.predC.orderHintBits = 7;
+    s.predC.isNotScaled = 1;
+    s.predC.enhancedPic = &s.inputDesc;
+    s.predC.miCols = 16;
+    s.predC.miRows = 16;
+    s.predC.ssX = 1;
+    s.predC.ssY = 1;
+    s.predC.tmpConvBuf = s.tmpConvBuf;
+    s.predC.segMaskBuf = s.segMaskBuf;
+    s.predC.hasUv = 1;
+    s.predC.intrapredBuf = nullptr;
+    s.predC.blkGeomBwidth = kCellW;
+    s.predC.blkGeomBheight = kCellH;
+    s.predC.acBias = 0.0;
+    s.predC.isISlice = 0;
+    s.predC.temporalLayerIndex = 0;
+    s.predC.yDequantQtx = nullptr;
+    s.predC.baseQIdx = (std::uint8_t)kCellQindex;
+    s.predC.bitDepth = 8;
+    s.predC.encoderBitDepth = 8;
+    s.predC.fullLambdaMd[0] = in.fullLambda;
+    s.predC.fullLambdaMd[1] = 0;
+    s.predC.mdStage = 0;
+    s.predC.mdsDoIfs = 0;
+    s.predC.mdsDoChroma = 0;
+    s.predC.needHbdCompMds3 = 0;
+    s.predC.shape = 0;
+    s.predC.blkOrgX = 0;
+    s.predC.blkOrgY = 0;
+    s.predC.scratchPredictionPtr = &s.predDesc;
+    s.predC.reconNeighY = nullptr;
+    s.predC.reconNeighCb = nullptr;
+    s.predC.reconNeighCr = nullptr;
+    std::memset(s.predC.gmWmtype, 0, sizeof(s.predC.gmWmtype));
+    s.predC.enableDualFilter = 0;
+    s.predC.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
+    s.predC.isNoiseLevel = 0;
+    s.predC.pictureQp = 0;
+    s.predC.vqIfs = 0;
+    s.predC.predictIntra = nullptr;
+    s.predC.pack2d = nullptr;
+
+    s.predCtx = inter::InterPdCtxCarrier{};
+    s.predCtx.bwidth = kCellW;
+    s.predCtx.bheight = kCellH;
+    s.predCtx.bwidthUv = kCellUvW;
+    s.predCtx.bheightUv = kCellUvH;
+    s.predCtx.bsize = (int)kCellBsize;
+    s.predCtx.bsizeUv = (int)entropy::BLOCK_32X32;
+    s.predCtx.blkOrgX = 0;
+    s.predCtx.blkOrgY = 0;
+    s.predCtx.tmpConvBuf = s.tmpConvBuf;
+    s.predCtx.xd = &s.obmcXd;
+    s.predCtx.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
+    s.predCtx.switchableInterpFacBits = nullptr;
+    s.predCtx.shape = 0;
+}
+
+// Fill the fast-cost pcs window (frame-1 header constants).
+void wireRateContext(DecisionState& s) {
+    s.frmHdr = l16_rdo::InterCostFrmHdr{};
+    s.frmHdr.reference_mode = l16_rdo::SINGLE_REFERENCE;
+    s.frmHdr.interpolation_filter = (std::int32_t)l16_rdo::EIGHTTAP_REGULAR_L16;
+    s.frmHdr.is_motion_mode_switchable = 0;
+    s.frmHdr.force_integer_mv = 0;
+    s.frmHdr.allow_warped_motion = 0;
+    s.frmHdr.allow_screen_content_tools = 0;
+    s.frmHdr.skip_mode_flag = 0;
+
+    s.seqHdr = l16_rdo::InterSeqHeader{};
+    s.seqHdr.orderHintInfo.enableOrderHint = 0;
+    s.seqHdr.orderHintInfo.enableJntComp = 0;
+    s.seqHdr.orderHintInfo.enableRefFrameMvs = 0;
+    s.seqHdr.orderHintInfo.orderHintBits = 0;
+    s.seqHdr.enableInterintraCompound = 0;
+    s.seqHdr.enableMaskedCompound = 0;
+    s.seqHdr.enableDualFilter = 0;
+
+    std::memset(s.gmWmtype, 0, sizeof(s.gmWmtype));
+    s.icPcs = InterCostPcs{};
+    s.icPcs.frm_hdr = &s.frmHdr;
+    s.icPcs.seq_header = &s.seqHdr;
+    std::memcpy(s.icPcs.gm_wmtype, s.gmWmtype, sizeof(s.icPcs.gm_wmtype));
+    s.icPcs.cur_order_hint = 0;
+    std::memset(s.icPcs.ref_order_hint, 0, sizeof(s.icPcs.ref_order_hint));
+}
+
+// Build the fast-cost context for the cell's no-neighbour, single-ref-array
+// surface.
+void fillInterCostCtx(DecisionState& s) {
+    InterCostCtx& c = s.icCtx;
+    c = InterCostCtx{};
+    c.md_rate_est_ctx = &s.rate.me;
+    c.nmvVecCost = s.rate.mvRate.nmvVecCost;
+    c.nmvCostStack = s.rate.mvRate.nmvCostStack;
+    c.mbmi = &s.icMbmi;
+    c.xd = &s.icXd;
+    c.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
+    c.blkWidth = kCellW;
+    c.blkHeight = kCellH;
+    c.skip_mode_ctx = 0;
+    std::memcpy(c.inter_mode_ctx, s.interModeCtx, sizeof(c.inter_mode_ctx));
+    c.approx_inter_rate = 0;
+    c.ifs_level = 0;
+    c.is_inter_ctx = 0;
+    c.overlappable_neighbors = 0;
+    c.tot_ref_frame_types = 1;
+    c.ref_frame_type_arr[0] = (l16_rdo::MvReferenceFrame)1;  // LAST_FRAME
+    for (int i = 1; i < 8; ++i) c.ref_frame_type_arr[i] = (l16_rdo::MvReferenceFrame)0;
+    std::memcpy(c.estimate_ref_frames_num_bits, s.estimateRefBits, sizeof(c.estimate_ref_frames_num_bits));
+    for (int i = 0; i < kMaxRefTypeIdx; ++i) {
+        for (int j = 0; j < 8; ++j) {
+            c.ref_mv_stack[i][j].this_mv = s.refMvStack[i][j].this_mv;
+            c.ref_mv_stack[i][j].comp_mv = s.refMvStack[i][j].comp_mv;
+            c.ref_mv_stack[i][j].weight = s.refMvStack[i][j].weight;
+        }
+    }
+}
+
+// The decision state prologue: rate tables + the fast-cost window + the
+// ref-frames-number-bits derivation.
+void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t fullLambda,
+                          std::uint8_t allowHighPrecisionMv) {
+    (void)fullLambda;
+    buildDefaultInterRateTables(&s.rate, qindex, allowHighPrecisionMv);
+    wireRateContext(s);
+
+    s.icMbmi = l16_rdo::InterBlockMi{};
+    s.icMbmi.mode = (l16_rdo::PredictionMode)13;  // NEARESTMV
+    s.icMbmi.refFrame[0] = (l16_rdo::MvReferenceFrame)1;
+    s.icMbmi.refFrame[1] = (l16_rdo::MvReferenceFrame)0;
+    s.icXd = l16_rdo::InterCtxXd{};
+    s.icXd.mi = nullptr;
+    s.icXd.miStride = 16;
+    s.icXd.above_mbmi = nullptr;
+    s.icXd.left_mbmi = nullptr;
+    s.icXd.upAvailable = 0;
+    s.icXd.leftAvailable = 0;
+    std::memset(s.icXd.neighborsRefCounts, 0, sizeof(s.icXd.neighborsRefCounts));
+    std::memset(s.icXd.refMvCount, 0, sizeof(s.icXd.refMvCount));
+    std::memset(s.interModeCtx, 0, sizeof(s.interModeCtx));
+    std::memset(s.refMvCount, 0, sizeof(s.refMvCount));
+    std::memset(s.refMvStack, 0, sizeof(s.refMvStack));
+    std::memset(s.estimateRefBits, 0, sizeof(s.estimateRefBits));
+
+    fillInterCostCtx(s);
+    l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+    std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+}
+
+// ---------------------------------------------------------------------------
+// The prediction callable (fastLoopCore predTable[1]).
+// ---------------------------------------------------------------------------
+void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
+    DecisionState* s = static_cast<DecisionState*>(f.driverCtx);
+    const mdc::MdCand& c = *cand_bf.cand;
+
+    s->predDesc = inter::PictureBufferDesc{};
+    s->predDesc.width = (int)kCellW;
+    s->predDesc.height = (int)kCellH;
+    s->predDesc.bitDepth = 8;
+    s->predDesc.yStride = (int)cand_bf.pred.stride;
+    s->predDesc.uStride = 32;
+    s->predDesc.vStride = 32;
+    s->predDesc.yBuffer = cand_bf.pred.buf;
+    s->predDesc.uBuffer = s->predUvScratch[0];
+    s->predDesc.vBuffer = s->predUvScratch[1];
+    s->predC.scratchPredictionPtr = &s->predDesc;
+
+    inter::InterpCand ic{};
+    ic.blockMi.mv[0].x = (std::int16_t)(c.mv_as_int[0] & 0xFFFF);
+    ic.blockMi.mv[0].y = (std::int16_t)((c.mv_as_int[0] >> 16) & 0xFFFF);
+    ic.blockMi.mv[1].x = (std::int16_t)(c.mv_as_int[1] & 0xFFFF);
+    ic.blockMi.mv[1].y = (std::int16_t)((c.mv_as_int[1] >> 16) & 0xFFFF);
+    ic.blockMi.interpFilters = c.interp_filters;
+    ic.blockMi.refFrame[0] = (std::uint8_t)c.ref_frame[0];
+    ic.blockMi.refFrame[1] = (std::uint8_t)(c.ref_frame[1] < 0 ? 0 : c.ref_frame[1]);
+    ic.blockMi.useIntrabc = c.use_intrabc;
+    ic.blockMi.mode = (int)c.mode;
+    ic.blockMi.motionMode = (int)c.motion_mode;
+    ic.blockMi.interinterComp.type = inter::CompoundAverage;
+    ic.pred = &s->predDesc;
+    ic.validLumaPred = 0;
+    ic.skipModeAllowed = 0;
+    ic.fastLumaRate = 0;
+    ic.wmParams0 = l17_inter::WarpedMotionParams{};
+    ic.wmParams0.wmtype = l17_inter::Identity;
+    ic.wmParams1 = l17_inter::WarpedMotionParams{};
+    ic.wmParams1.wmtype = l17_inter::Identity;
+
+    inter::interPuPredictionAv1(0, s->predC, s->predCtx, ic);
+}
+
+// ---------------------------------------------------------------------------
+// The fast-cost callable (fastLoopCore fastCostTable[1]).
+// ---------------------------------------------------------------------------
+std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64_t full_lambda,
+                              std::uint64_t luma_fast_dist) {
+    DecisionState* s = static_cast<DecisionState*>(f.driverCtx);
+    const mdc::MdCand& c = *cand_bf.cand;
+
+    InterCostCand costCand{};
+    costCand.block_mi.mode = (l16_rdo::PredictionMode)c.mode;
+    costCand.block_mi.mv[0].as_int = (std::uint32_t)c.mv_as_int[0];
+    costCand.block_mi.mv[1].as_int = (std::uint32_t)c.mv_as_int[1];
+    costCand.block_mi.refFrame[0] = (l16_rdo::MvReferenceFrame)c.ref_frame[0];
+    costCand.block_mi.refFrame[1] =
+        (l16_rdo::MvReferenceFrame)(c.ref_frame[1] < 0 ? 0 : c.ref_frame[1]);
+    costCand.block_mi.interpFilters = c.interp_filters;
+    costCand.block_mi.interinter_comp.type = l16_rdo::COMPOUND_AVERAGE_L16;
+    costCand.block_mi.motion_mode = (l16_rdo::MotionMode)c.motion_mode;
+    costCand.block_mi.numProjRef = 0;
+    costCand.block_mi.interintraMode = 0;
+    costCand.block_mi.interintraWedgeIndex = 0;
+    costCand.block_mi.isInterintraUsed = c.is_interintra_used;
+    costCand.block_mi.useWedgeInterintra = 0;
+    costCand.block_mi.compGroupIdx = 0;
+    costCand.block_mi.compoundIdx = 0;
+    costCand.block_mi.skip = 0;
+    costCand.block_mi.skipMode = 0;
+    costCand.block_mi.useIntrabc = c.use_intrabc;
+    costCand.pred_mv[0].as_int = (std::uint32_t)c.pred_mv_as_int[0];
+    costCand.pred_mv[1].as_int = (std::uint32_t)c.pred_mv_as_int[1];
+    costCand.skip_mode_allowed = false;
+    costCand.drl_index = 0;
+
+    fillInterCostCtx(*s);
+
+    InterCostCandBuf buf{};
+    buf.cand = &costCand;
+    buf.fast_luma_rate = 0;
+    buf.fast_chroma_rate = 0;
+    const std::uint64_t cost =
+        l16_rdo::svtAomInterFastCost(&s->icCtx, &s->icPcs, &buf, full_lambda, luma_fast_dist);
+    cand_bf.fast_luma_rate = buf.fast_luma_rate;
+    cand_bf.fast_chroma_rate = buf.fast_chroma_rate;
+
+    if (s->capture) {
+        const int ci = (int)(cand_bf.cand - s->fastCand);
+        if (ci >= 0 && ci < kMaxCands) {
+            s->candLumaDist[ci] = luma_fast_dist;
+            s->candCost[ci] = cost;
+            s->candLumaRate[ci] = buf.fast_luma_rate;
+            s->candChromaRate[ci] = buf.fast_chroma_rate;
+        }
+    }
+    return cost;
+}
+
+// ---------------------------------------------------------------------------
+// The AMVP step: generateAv1MvpTable for the no-neighbour single-ref leaf.
+// ---------------------------------------------------------------------------
+void buildAmvp(DecisionState& s, const InterDecisionInput& in, const mdc::FlCtx& mc) {
+    (void)mc;
+    s.cm = amvp::Av1Common{};
+    s.cm.mi_rows = 16;
+    s.cm.mi_cols = 16;
+    s.cm.mi_stride = 16;
+    for (int i = 0; i < amvp::kRefFrames; ++i) s.cm.ref_frame_sign_bias[i] = 0;
+
+    s.miCell = amvp::MbModeInfo{};
+    for (int i = 0; i < 16 * 16; ++i) s.miGrid[i] = &s.miCell;
+
+    s.ampXd = amvp::MacroBlockD{};
+    s.ampXd.tile.mi_row_start = 0;
+    s.ampXd.tile.mi_row_end = 16;
+    s.ampXd.tile.mi_col_start = 0;
+    s.ampXd.tile.mi_col_end = 16;
+    s.ampXd.mi = &s.miGrid[0];
+    s.ampXd.mi_stride = 16;
+    s.ampXd.mi_row = 0;
+    s.ampXd.mi_col = 0;
+    s.ampXd.n4_w = 16;
+    s.ampXd.n4_h = 16;
+    s.ampXd.n8_w = 8;
+    s.ampXd.n8_h = 8;
+    s.ampXd.up_available = 0;
+    s.ampXd.left_available = 0;
+    s.ampXd.is_sec_rect = 0;
+    s.ampXd.mb_to_top_edge = 0;
+    s.ampXd.mb_to_bottom_edge = 0;
+    s.ampXd.mb_to_left_edge = 0;
+    s.ampXd.mb_to_right_edge = 0;
+    s.ampXd.chroma_up_available = 0;
+    s.ampXd.chroma_left_available = 0;
+    s.ampXd.above_mbmi = nullptr;
+    s.ampXd.left_mbmi = nullptr;
+    s.ampXd.chroma_above_mbmi = nullptr;
+    s.ampXd.chroma_left_mbmi = nullptr;
+    std::memset(s.ampXd.ref_mv_count, 0, sizeof(s.ampXd.ref_mv_count));
+
+    for (int i = 0; i < 8; ++i) {
+        s.gmParams[i] = amvp::WarpedMotionParams{};
+        s.gmParams[i].wmtype = amvp::IDENTITY;
+        for (int k = 0; k < 6; ++k) s.gmParams[i].wmmat[k] = 0;
+    }
+
+    amvp::MvRefSetup setup{};
+    setup.sbSize = (int)amvp::BLOCK_64X64;
+    setup.useRefFrameMvs = 0;
+    setup.allowHighPrecisionMv = in.allowHighPrecisionMv;
+    setup.sb64SqNo4xnGeom = 0;
+    setup.tplMvs = nullptr;
+    setup.curOrderHint = 0;
+    for (int l = 0; l < 2; ++l)
+        for (int i = 0; i < 4; ++i) setup.refOrderHints[l][i] = 0;
+    setup.orderHintInfo.enable_order_hint = 0;
+    setup.orderHintInfo.enable_jnt_comp = 0;
+    setup.orderHintInfo.enable_ref_frame_mvs = 0;
+    setup.orderHintInfo.order_hint_bits = 0;
+
+    const int refFrames[1] = {1};  // LAST_FRAME
+    amvp::generateAv1MvpTable(s.ampXd, s.cm, setup, s.gmParams, in.allowHighPrecisionMv, 0,
+                              (int)amvp::BLOCK_64X64, 0, 0, refFrames, 1, 0, false, s.amvpStack,
+                              s.amvpModeCtx, s.amvpRefCount);
+
+    // The l16 view the injectors / choose-best read (same layouts).
+    static_assert(sizeof(amvp::Mv) == sizeof(l16_rdo::Mv), "Mv layout");
+    static_assert(sizeof(amvp::CandidateMv) == sizeof(l16_rdo::CandidateMv), "CandidateMv layout");
+    for (int i = 0; i < kMaxRefTypeIdx; ++i) {
+        s.refMvCount[i] = s.amvpRefCount[i];
+        s.interModeCtx[i] = s.amvpModeCtx[i];
+        for (int j = 0; j < 8; ++j) {
+            std::memcpy(&s.refMvStack[i][j], &s.amvpStack[i][j], sizeof(s.refMvStack[i][j]));
+        }
+    }
+}
+
+// The choose-best-av1-mv-pred callback readRefineMeMvs uses.
+void chooseBestCb(mdc::FlCtx& f, std::int32_t refPair, pipeline::Mv2 meMv, pipeline::Mv2* bestPredMv) {
+    DecisionState* s = static_cast<DecisionState*>(f.driverCtx);
+    l16_rdo::Mv mv0;
+    mv0.as_int = meMv.as_int;
+    l16_rdo::Mv zero;
+    zero.as_int = 0;
+    l16_rdo::Mv best[2];
+    best[0].as_int = 0;
+    best[1].as_int = 0;
+    std::uint8_t drl = 0;
+    l16_rdo::chooseBestAv1MvPred(s->refMvStack, s->refMvCount, false, 0, s->rate.mvRate.nmvVecCost,
+                                 s->rate.mvRate.nmvCostStack, s->rate.me.drlModeFacBits,
+                                 (l16_rdo::MvReferenceFrame)refPair, l16_rdo::NEWMV_PM, mv0, zero, &drl,
+                                 best);
+    bestPredMv[0].as_int = best[0].as_int;
+    bestPredMv[1].as_int = best[1].as_int;
+    f.ref_mv = bestPredMv[0];
+}
+
+// ---------------------------------------------------------------------------
+// The ME step: the P2-5 motionEstimationB64 entry for b64 0 + readRefineMeMvs
+// with the real pruned subpel tree.
+// ---------------------------------------------------------------------------
+void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
+    const int border = DecisionState::kMeBorder;
+    const std::uint32_t st = DecisionState::kMeStride;
+    std::memset(s.refPad, 0, sizeof(s.refPad));
+    for (int r = 0; r < DecisionState::kMeRows; ++r) {
+        for (std::uint32_t c = 0; c < st; ++c) {
+            const int ry = std::max(0, std::min(63, r - border));
+            const int rx = std::max(0, std::min(63, (int)c - border));
+            s.refPad[(std::size_t)r * st + c] = in.refY[(std::size_t)ry * in.refStrideY + rx];
+        }
+    }
+    std::memset(s.src64, 0, sizeof(s.src64));
+    for (std::uint32_t r = 0; r < 64; ++r) {
+        std::memcpy(s.src64 + r * 64, in.srcY + (std::size_t)r * in.srcStrideY, 64);
+    }
+
+    s.me = motion::MeCtx{};
+    s.me.numOfListToSearch = 1;
+    s.me.numOfRefPicToSearch[0] = 1;
+    s.me.numOfRefPicToSearch[1] = 0;
+    s.me.temporalLayerIndex = 1;
+    s.me.meSearchMethod = motion::kFullSadSearch;
+    s.me.hmeSearchMethod = motion::kFullSadSearch;
+    s.me.b64SrcPtr = s.src64;
+    s.me.b64SrcStride = 64;
+    s.me.b64Width = 64;
+    s.me.b64Height = 64;
+    s.me.meStaticB64Th = 0;  // force the real search
+    s.me.meSa.saMin.width = 8;
+    s.me.meSa.saMin.height = 8;
+    s.me.meSa.saMax.width = 8;
+    s.me.meSa.saMax.height = 8;
+
+    std::memset(s.dsRef, 0, sizeof(s.dsRef));
+    motion::RefPic p{};
+    p.yBuffer = s.refPad + border * st + border;
+    p.yStride = st;
+    p.width = 64;
+    p.height = 64;
+    p.border = border;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) {
+            s.dsRef[l][r] = motion::MeDsRef{};
+            if (l == 0 && r == 0) {
+                s.dsRef[l][r].picture = p;
+                s.dsRef[l][r].quarterPicture = p;
+                s.dsRef[l][r].sixteenthPicture = p;
+            }
+            s.me.meDsRefArray[l][r] = s.dsRef[l][r];
+            s.me.reduceMeSrDivisor[l][r] = 1;
+        }
+    }
+    s.me.dsRef00 = s.dsRef[0][0].picture;
+
+    std::memset(&s.meSb, 0, sizeof(s.meSb));
+    s.meSb.totalMeCandidateIndex = s.totalIdx;
+    s.meSb.meCandidateArray = s.meCand;
+    s.meSb.meMvArray = s.meMvPool;
+    std::memset(s.totalIdx, 0xEE, sizeof(s.totalIdx));
+    std::memset(s.meCand, 0xEE, sizeof(s.meCand));
+    std::memset(s.meMvPool, 0xEE, sizeof(s.meMvPool));
+    std::memset(s.allowGm, 0xEE, sizeof(s.allowGm));
+    for (int i = 0; i < 4; ++i) {
+        s.me8x8Var[i] = 0xAAu;
+        s.rcMeDist[i] = 0xAAu;
+        s.me64Dist[i] = 0xAAu;
+        s.me32Dist[i] = 0xAAu;
+        s.me16Dist[i] = 0xAAu;
+        s.me8Dist[i] = 0xAAu;
+        s.b64Geom[i] = motion::B64Geom{0, 0, 64, 64, 1};
+    }
+    s.mePcs = motion::PcsCtx{};
+    s.mePcs.enableMe8x8 = 1;
+    s.mePcs.enableMe16x16 = 1;
+    s.mePcs.maxNumberOfPusPerSb = 85;
+    s.mePcs.maxCand = 4;
+    s.mePcs.maxRefs = 8;
+    s.mePcs.maxL0 = 4;
+    s.mePcs.sbResults = &s.meSb;
+    s.mePcs.onlyLBwd = false;
+    s.mePcs.b64Geom = s.b64Geom;
+    s.mePcs.me8x8CostVariance = s.me8x8Var;
+    s.mePcs.rcMeDistortion = s.rcMeDist;
+    s.mePcs.me64x64Distortion = s.me64Dist;
+    s.mePcs.me32x32Distortion = s.me32Dist;
+    s.mePcs.me16x16Distortion = s.me16Dist;
+    s.mePcs.me8x8Distortion = s.me8Dist;
+    s.mePcs.inputResolution480pOrBelow = true;
+    s.mePcs.rcMeAllowGm = s.allowGm;
+    s.mePcs.gmEnabled = 0;
+
+    s.meFrame = motion::MeEntryCtx{};
+    s.meFrame.pictureNumber = 900;
+    s.meFrame.inputWidth = 64;
+    s.meFrame.inputHeight = 64;
+    s.meFrame.alignedWidth = 64;
+    s.meFrame.alignedHeight = 64;
+    s.meFrame.ahdError = 0;
+    s.meFrame.enhancedPicW = 64;
+    s.meFrame.enhancedPicH = 64;
+    s.meFrame.inputResolution = 2;
+    s.meFrame.frameBoosted = false;
+    s.meFrame.frameLeaf = false;
+    s.meFrame.hierarchicalLevels = 0;
+    s.meFrame.similarBrightnessRefs = false;
+
+    motion::motionEstimationB64(s.mePcs, 0, 0, 0, s.me, s.meFrame);
+
+    // The l6 view of the same pools (identical layouts; pinned by the P2-5
+    // fixtures).
+    s.mdMe.total_me_candidate_index = s.meSb.totalMeCandidateIndex;
+    s.mdMe.me_mv_array = s.meSb.meMvArray;
+    s.mdMe.me_candidate_array = reinterpret_cast<l16_rdo::MeCandidate*>(s.meSb.meCandidateArray);
+
+    mdc::MdSubPelCtrls ctrls = makeSubpelCtrls();
+    mdc::PicBuf inputPic{};
+    inputPic.buf = const_cast<std::uint8_t*>(in.srcY);
+    inputPic.stride = in.srcStrideY;
+    inputPic.width = 64;
+    inputPic.height = 64;
+    mdc::PicBuf refPic{};
+    refPic.buf = s.refPad + border * st + border;
+    refPic.stride = st;
+    refPic.width = 64;
+    refPic.height = 64;
+    refPic.max_width = 64;
+    refPic.max_height = 64;
+    refPic.border = border;
+    mdc::PicBuf* refArr[2][4] = {};
+    refArr[0][0] = &refPic;
+
+    mdc::FlCtx& mc = s.fl;
+    mc = mdc::FlCtx{};
+    mc.geom.bsize = kCellBsize;
+    mc.geom.bwidth = kCellW;
+    mc.geom.bheight = kCellH;
+    mc.geom.bwidth_uv = kCellUvW;
+    mc.geom.bheight_uv = kCellUvH;
+    mc.geom.sq_size = 64;
+    mc.blk_org_x = 0;
+    mc.blk_org_y = 0;
+    mc.sb_origin_x = 0;
+    mc.sb_origin_y = 0;
+    mc.nmv_vec_cost = s.rate.mvRate.nmvVecCost;
+    mc.nmvcoststack0 = s.rate.mvRate.nmvCostStack[0];
+    mc.nmvcoststack1 = s.rate.mvRate.nmvCostStack[1];
+    mc.full_lambda_md[0] = in.fullLambda;
+    mc.full_lambda_md[1] = 0;
+    mc.fast_lambda_md[0] = in.fullLambda;
+    mc.fast_lambda_md[1] = 0;
+    mc.full_sb_lambda_md[0] = in.fullLambda;
+    mc.full_sb_lambda_md[1] = 0;
+    mc.qp_index = (std::uint8_t)in.qindex;
+    mc.me_q_index = (std::uint8_t)in.qindex;
+    mc.md_subpel_skip_diag_refinement = ctrls.skip_diag_refinement;
+    mc.meSbAddr = 0;
+    mc.meBlockOffset = 0;
+    mc.meCandOffset = 0;
+    mc.totRefFrameTypes = 1;
+    mc.refFrameTypeArr[0] = 1;  // LAST_FRAME
+    mc.shape = 0;
+    mc.mdSubpelEnabled = ctrls.enabled;
+    mc.mdSubpelMinBlkSz = ctrls.min_blk_sz;
+    mc.mdSubpelSearchMethod = (std::uint8_t)ctrls.subpel_search_method;
+    for (int l = 0; l < 2; ++l) {
+        for (int r = 0; r < 4; ++r) mc.refPicArr[l][r] = refArr[l][r];
+    }
+    mc.driverCtx = &s;
+
+    mdc::readRefineMeMvs(&mc, inputPic, &s.mdMe, 4 /* max_l0 */, 8 /* max_refs */, 4 /* max_cand */,
+                         (std::uint8_t)in.qindex, chooseBestCb, subpelTreeBinding, ctrls, mdc::MdNsqCtrls{},
+                         mdc::MdSqCtrls{}, 0, 0, 16, 16, false, false);
+
+    s.meMv = mc.sbMeMv[0][0].as_int;
+    s.meFpMv = mc.fpMeMv[0][0].as_int;
+    s.meSad = mc.md_me_dist;
+}
+
+// ---------------------------------------------------------------------------
+// The injector step: svt_aom_inject_inter_candidates (l16_rdo master).
+// ---------------------------------------------------------------------------
+void runInjection(DecisionState& s, const InterDecisionInput& in) {
+    // The l16 views of the ME pools and MV bookkeeping.
+    static_assert(sizeof(pipeline::Mv2) == sizeof(l16_rdo::Mv), "Mv2/l16 Mv layout");
+    s.meView.totalMeCandidateIndex = s.meSb.totalMeCandidateIndex;
+    s.meView.meCandidateArray = reinterpret_cast<l16_rdo::MeCandidate*>(s.meSb.meCandidateArray);
+
+    const l16_rdo::Mv* sbMvRow[2] = {
+        reinterpret_cast<const l16_rdo::Mv*>(&s.fl.sbMeMv[0][0]),
+        reinterpret_cast<const l16_rdo::Mv*>(&s.fl.sbMeMv[1][0]),
+    };
+    const std::uint32_t* postRow[2] = {
+        reinterpret_cast<const std::uint32_t*>(&s.fl.postSubpelMeMvCost[0][0]),
+        reinterpret_cast<const std::uint32_t*>(&s.fl.postSubpelMeMvCost[1][0]),
+    };
+
+    s.refTypeArr[0] = (l16_rdo::MvReferenceFrame)1;  // LAST_FRAME
+    for (int i = 1; i < 8; ++i) s.refTypeArr[i] = (l16_rdo::MvReferenceFrame)0;
+
+    s.cmpStore = l16_rdo::CmpStore{};
+    s.compCtrls = l16_rdo::InjCompCtrls{};
+    s.compCtrls.totCompTypes = 0;
+    s.compCtrls.maxMvLength = 0;
+    s.compCtrls.noSymDist = 0;
+    s.compCtrls.skipOnRefInfo = false;
+    s.compCtrls.maskedCompoundError = false;
+    s.bipCtrls = l16_rdo::Bipred3x3Ctrls{};
+    s.bipCtrls.enabled = 0;
+    s.bipCtrls.searchDiag = 0;
+    s.bipCtrls.useBestList = 0;
+    s.bipCtrls.useL0L1Dev = 0xFF;
+
+    s.nsCtrls = l16_rdo::InjNsCtrls{};
+    s.nsCtrls.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
+    s.nsCtrls.shape = (l16_rdo::Part)0;
+    s.nsCtrls.iiEnabled = 0;
+    s.nsCtrls.interIntraCfg = 0;
+    s.nsCtrls.wedgeModeSq = 0;
+    s.nsCtrls.wedgeModeNsq = 0;
+    s.nsCtrls.wmUseForMvp = 0;
+    s.nsCtrls.wmRefineLevel = 0;
+    s.nsCtrls.wmRefineIters = 0;
+    s.nsCtrls.obmcEnabled = 0;
+    s.nsCtrls.obmcMaxBlkSize = 0;
+    s.nsCtrls.obmcTransFaceOff = 0;
+    s.nsCtrls.obmcRefineLevel = 0;
+    s.nsCtrls.isMotionModeSwitchable = false;
+    s.nsCtrls.forceIntegerMv = 0;
+    s.nsCtrls.gmTypeRf0 = l16_rdo::IDENTITY_TT;
+    s.nsCtrls.overlappableNeighbors = 0;
+    s.nsCtrls.allowWarpedMotion = false;
+    s.nsCtrls.wmEnabled = 0;
+    s.nsWalls = l16_rdo::InjNsWalls{};
+
+    s.pruning = l16_rdo::RefPruningCtrls{};
+    s.pruning.enabled = 0;
+    for (int i = 0; i < TOT_INTER_GROUP; ++i) {
+        s.pruning.maxDevToBest[i] = 0;
+        s.pruning.closestRefs[i] = 0;
+    }
+    std::memset(s.filtering, 0, sizeof(s.filtering));
+    for (int g = 0; g < TOT_INTER_GROUP; ++g)
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) s.filtering[g][l][r].doRef = 1;
+
+    s.injected = l16_rdo::InjectedMvCarrier{};
+    s.injected.injectedMvCount = 0;
+    s.injected.corruptedMvCheck = 0;
+    s.injected.redundCtrl.scoreTh = 0;
+    s.injected.redundCtrl.magTh = 0;
+
+    s.chooseBest = l16_rdo::ChooseBestMvCtx{};
+    s.chooseBest.shutFastRate = false;
+    s.chooseBest.approxInterRate = 0;
+    s.chooseBest.nmvVecCost = s.rate.mvRate.nmvVecCost;
+    s.chooseBest.nmvCostStack = s.rate.mvRate.nmvCostStack;
+    s.chooseBest.drlModeFacBits = s.rate.me.drlModeFacBits;
+
+    s.obmcCtrls = l16_rdo::ObmcCtrlsCarrier{};
+    s.obmcCtrls.enabled = 0;
+    s.obmcCtrls.maxBlkSize = 0;
+    s.obmcCtrls.transFaceOff = 0;
+    s.obmcCtrls.refineLevel = 0;
+
+    for (int i = 0; i < 8; ++i) {
+        s.gmMd[i] = l16_rdo::WmParamsMd{};
+        s.gmMd[i].wmtype = l16_rdo::IDENTITY_TT;
+        for (int k = 0; k < 6; ++k) s.gmMd[i].wmmat[k] = 0;
+    }
+    std::memset(s.wmSampleInfoNum, 0, sizeof(s.wmSampleInfoNum));
+
+    l16_rdo::InjInterDriver& d = s.drv;
+    d = l16_rdo::InjInterDriver{};
+    d.maxCanCount = kMaxCands;
+    d.refFrameTypeArr = s.refTypeArr;
+    d.totRefFrameTypes = 1;
+    d.refMvStack = s.refMvStack;
+    d.refMvCount = s.refMvCount;
+    d.sbMeMv = sbMvRow;
+    d.meResults = &s.meView;
+    d.meBlockOffset = 0;
+    d.meCandOffset = 0;
+    d.chooseBest = &s.chooseBest;
+    d.wmSampleInfoNum = s.wmSampleInfoNum;
+    d.validPmeMv = nullptr;
+    d.bestPmeMv = nullptr;
+    d.postSubpelMeMvCost = postRow;
+    d.referenceMode = l16_rdo::SINGLE_REFERENCE;
+    d.isIntraBordered = false;
+    d.useNeighbouringEnabled = false;
+    d.nearCountCtrlEnabled = false;
+    d.nearCount = 0;
+    d.nearNearCount = 0;
+    d.skipModeFlag = 0;
+    d.skipRefIdx0 = -1;
+    d.skipRefIdx1 = -1;
+    d.losslessSegment = false;
+    d.lpd1MvpBestMeList = 0;
+    d.reduceUnipredCandidates = 0;
+    d.newNearestNearCombInjection = true;
+    d.doNearestNearest = true;
+    d.doNearNear = true;
+    d.doNearestNearNew = true;
+    d.doMe = true;
+    d.doGlobal = true;
+    d.do3x3Bi = false;
+    d.doPme = false;
+    d.unipred3x3Injection = 0;
+    d.bipred3x3 = &s.bipCtrls;
+    d.globalMotion = s.gmMd;
+    d.gmSkipIdentity = true;
+    d.allowHighPrecisionMv = in.allowHighPrecisionMv;
+    d.miRow = 0;
+    d.miCol = 0;
+    d.cmpStore = &s.cmpStore;
+    d.compCtrls = &s.compCtrls;
+    d.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
+    d.nsCtrls = &s.nsCtrls;
+    d.nsWalls = &s.nsWalls;
+    d.pruning = &s.pruning;
+    d.filtering = s.filtering;
+    d.injected = &s.injected;
+    d.wallCalls = nullptr;
+
+    s.candTotal = 0;
+    bool precomputeObmcCalled = false;
+    bool initWmSamplesCalled = false;
+    l16_rdo::injectInterCandidates(s.injCand, &s.candTotal, d, true /* newNearestInjection */,
+                                   true /* newNearestNearCombInjection */, true /* injectNewMe */,
+                                   true /* globalMvInjection */, false /* injectNewPme */,
+                                   false /* updatedEnablePme */, precomputeObmcCalled, initWmSamplesCalled,
+                                   s.obmcCtrls, false /* isMotionModeSwitchable */, 0 /* forceIntegerMv */,
+                                   l16_rdo::IDENTITY_TT /* gmTypeRf0 */, s.nsCtrls);
+}
+
+// ---------------------------------------------------------------------------
+// The md stage-0 step: classify, then mdStage0 per class, then the chooser.
+// ---------------------------------------------------------------------------
+std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uint64_t* fastCostByCand) {
+    l16_rdo::classifyStage0Candidates(s.injCand, s.candTotal, s.mdStage0Count, false);
+
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        const InterInjectedCandidate& inj = s.injCand[ci];
+        mdc::MdCand& fc = s.fastCand[ci];
+        fc = mdc::MdCand{};
+        fc.mode = (l16_rdo::PredictionMode)inj.mode;
+        fc.use_intrabc = (std::uint8_t)inj.useIntrabc;
+        fc.cand_class = (std::uint8_t)inj.candClass;
+        fc.motion_mode = (std::uint8_t)inj.motionMode;
+        fc.is_interintra_used = (std::uint8_t)inj.isInterintraUsed;
+        fc.num_proj_ref = (std::uint8_t)inj.numProjRef;
+        fc.ref_frame[0] = inj.refFrame[0];
+        fc.ref_frame[1] = inj.refFrame[1];
+        fc.interp_filters = inj.interpFilters;
+        fc.mv_as_int[0] = (std::uint32_t)inj.mv[0];
+        fc.mv_as_int[1] = (std::uint32_t)inj.mv[1];
+        fc.pred_mv_as_int[0] = (std::uint32_t)inj.predMv[0];
+        fc.pred_mv_as_int[1] = (std::uint32_t)inj.predMv[1];
+        fc.tx_depth = 0;
+        fc.angle_delta_y = 0;
+        fc.angle_delta_uv = 0;
+        fc.uv_mode = 0;
+        fc.filter_intra_mode = 5;
+        fc.palette_size[0] = 0;
+        fc.palette_size[1] = 0;
+        fc.palette_colors = nullptr;
+        fc.transform_type_uv = 0;
+    }
+
+    for (int slot = 0; slot < kMaxBufSlots; ++slot) {
+        s.bf[slot] = mdc::MdCandBf{};
+        s.bf[slot].pred.buf = s.predStore[slot];
+        s.bf[slot].pred.stride = 64;
+        s.bf[slot].pred.width = 64;
+        s.bf[slot].pred.height = 64;
+        s.bf[slot].residual.buf = reinterpret_cast<std::uint8_t*>(s.residScratch);
+        s.bf[slot].residual.stride = 64;
+        s.bf[slot].residual.width = 64;
+        s.bf[slot].residual.height = 64;
+        s.bf[slot].fast_cost = &s.fastCostArr[slot];
+        s.bf[slot].full_cost = &s.fullCostArr[slot];
+        s.fastCostArr[slot] = 0;
+        s.fullCostArr[slot] = 0;
+        s.bfPtrs[slot] = &s.bf[slot];
+    }
+    for (int i = 0; i < kMaxCands; ++i) s.candSlotOf[i] = 0;
+
+    mdc::FlCtx& fl = s.fl;
+    fl = mdc::FlCtx{};
+    fl.geom.bsize = kCellBsize;
+    fl.geom.bwidth = kCellW;
+    fl.geom.bheight = kCellH;
+    fl.geom.bwidth_uv = kCellUvW;
+    fl.geom.bheight_uv = kCellUvH;
+    fl.geom.sq_size = 64;
+    fl.blk_org_x = 0;
+    fl.blk_org_y = 0;
+    fl.sb_origin_x = 0;
+    fl.sb_origin_y = 0;
+    fl.hbd_md = 0;
+    fl.encoder_bit_depth_gt_8 = 0;
+    fl.shut_fast_rate = 0;
+    fl.pd_pass = 1;
+    fl.has_uv = 1;
+    fl.bypass_encdec = 0;
+    fl.mds_subres_step = 1;
+    fl.uv_intra_comp_only = 0;
+    fl.enable_psad = 0;
+    fl.mds_do_chroma = 0;
+    fl.mds_do_ifs = 0;
+    fl.target_class = 0;
+    fl.ifs_level = 0;
+    fl.full_lambda_md[0] = in.fullLambda;
+    fl.full_lambda_md[1] = 0;
+    fl.fast_lambda_md[0] = in.fullLambda;
+    fl.fast_lambda_md[1] = 0;
+    fl.full_sb_lambda_md[0] = in.fullLambda;
+    fl.full_sb_lambda_md[1] = 0;
+    fl.qp_index = (std::uint8_t)in.qindex;
+    fl.me_q_index = (std::uint8_t)in.qindex;
+    fl.mds0_best_cost = (std::uint64_t)~0;
+    fl.mds0_best_idx = 0;
+    fl.mds0_best_class = 0;
+    fl.mds0_best_class0_cost = (std::uint64_t)~0;
+    for (int i = 0; i < l16_rdo::kCandClassTotalInj; ++i) {
+        fl.mds0_best_cost_per_class[i] = (std::uint64_t)~0;
+        fl.per_class_dist_to_cost_th[i] = 0xFFFF;
+    }
+    fl.md_me_dist = s.meSad;
+    fl.md_pme_dist = (std::uint32_t)~0;
+    fl.pruning_method_th = 0;
+    fl.dist_to_cost_th = in.distToCostTh;
+    fl.mds0_use_hadamard_blk = 0;
+    fl.cand_elim_enabled = 0;
+    fl.dc_only_th = 0;
+    fl.skip_dc_th = 0;
+    fl.reduce_filter_intra = 0;
+    fl.intra_mode_end = 0;
+    fl.prune_using_best_mode = 0;
+    fl.skip_angular_delta1_th = -1;
+    fl.skip_angular_delta2_th = -1;
+    fl.skip_angular_delta3_th = -1;
+    fl.obmc_enabled = 0;
+    fl.obmc_trans_face_off = 0;
+    fl.obmc_max_blk_size = 0;
+    fl.cand_bf_ptr_array = s.bfPtrs;
+    fl.fast_cost_array = s.fastCostArr;
+    fl.txCoeffBuf = s.coeffScratch;
+    fl.predTable[0] = nullptr;
+    fl.predTable[1] = interPredictCb;
+    fl.fastCostTable[0] = nullptr;
+    fl.fastCostTable[1] = interFastCostCb;
+    fl.is_motion_mode_switchable = 0;
+    fl.force_integer_mv = 0;
+    fl.allow_warped_motion = 0;
+    fl.gm_type_rf0 = 0;
+    fl.overlappable_neighbors = 0;
+    fl.performMds1 = 0;
+    fl.bypassMdStage1 = 1;
+    fl.bypassMdStage2 = 1;
+    fl.reducedTxSet = 1;
+    fl.driverCtx = &s;
+
+    mdc::PicBuf inputPic{};
+    inputPic.buf = const_cast<std::uint8_t*>(in.srcY);
+    inputPic.stride = in.srcStrideY;
+    inputPic.width = 64;
+    inputPic.height = 64;
+
+    // Every stage-0 candidate is processed: md_stage_1_count = md_stage_0_count
+    // (the P2 projection chooses over all candidates; buffer_count = count + 1
+    // keeps one slot per candidate). Class order 1 (MVP) then 2 (NEWMV).
+    std::uint32_t bufferStart = 0;
+    const std::uint32_t classOrder[2] = {1, 2};
+    std::uint32_t perClassSlot[5] = {0};
+    for (int pass = 0; pass < 2; ++pass) {
+        const std::uint32_t cls = classOrder[pass];
+        const std::uint32_t count = s.mdStage0Count[cls];
+        if (count == 0) continue;
+        const std::uint32_t maxBuffers = count + 1;
+        s.fl.target_class = (std::uint8_t)cls;
+        s.fl.md_stage_1_count[cls] = count;
+        mdc::mdStage0(&s.fl, s.bfPtrs, s.fastCand, s.candTotal, inputPic, 0, bufferStart, maxBuffers,
+                      0 /* unipred_bias */, (std::uint8_t)in.qindex,
+                      (std::uint32_t)l16_rdo::EIGHTTAP_REGULAR_L16);
+        // Map candidates of this class to their buffer slots in injection order.
+        std::uint32_t k = 0;
+        for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+            if (s.fastCand[ci].cand_class != cls) continue;
+            s.candSlotOf[ci] = bufferStart + k;
+            ++k;
+        }
+        bufferStart += maxBuffers;
+    }
+    (void)perClassSlot;
+
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        fastCostByCand[ci] = s.fastCostArr[s.candSlotOf[ci]];
+    }
+    return s.candTotal;
+}
+
+// Build the trace row from the state (capture arrays + candidates).
+void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
+    trace->numCands = s.candTotal;
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        const InterInjectedCandidate& inj = s.injCand[ci];
+        InterDecisionCand& c = trace->cands[ci];
+        c = InterDecisionCand{};
+        c.mode = inj.mode;
+        c.refFrame[0] = inj.refFrame[0];
+        c.refFrame[1] = inj.refFrame[1];
+        c.mv[0] = inj.mv[0];
+        c.mv[1] = inj.mv[1];
+        c.predMv[0] = inj.predMv[0];
+        c.predMv[1] = inj.predMv[1];
+        c.drlIndex = inj.drlIndex;
+        c.candClass = (std::uint8_t)inj.candClass;
+        c.lumaFastDist = s.candLumaDist[ci];
+        c.fastCost = s.candCost[ci];
+        c.fastLumaRate = s.candLumaRate[ci];
+        c.fastChromaRate = s.candChromaRate[ci];
+    }
+    std::uint64_t costs[kMaxCands];
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];
+    trace->chosenIndex = chooseBestInterCandidate(costs, s.candTotal);
+    trace->chosenCost = s.candTotal ? costs[trace->chosenIndex] : 0;
+    trace->meMv = s.meMv;
+    trace->meFpMv = s.meFpMv;
+    trace->meSad = s.meSad;
+}
+
+// Fill the ClBlk carrier from the chosen candidate.
+void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
+    *blk = cl::ClBlk{};
+    if (chosen >= s.candTotal) return;
+    const InterInjectedCandidate& inj = s.injCand[chosen];
+    blk->block_mi.mode = (l16_rdo::PredictionMode)inj.mode;
+    blk->block_mi.uv_mode = (entropy::UvPredictionMode)0;
+    blk->block_mi.mv[0][0] = (std::int32_t)(std::int16_t)(inj.mv[0] & 0xFFFF);
+    blk->block_mi.mv[0][1] = (std::int32_t)(std::int16_t)((inj.mv[0] >> 16) & 0xFFFF);
+    blk->block_mi.mv[1][0] = (std::int32_t)(std::int16_t)(inj.mv[1] & 0xFFFF);
+    blk->block_mi.mv[1][1] = (std::int32_t)(std::int16_t)((inj.mv[1] >> 16) & 0xFFFF);
+    blk->block_mi.ref_frame[0] = inj.refFrame[0];
+    blk->block_mi.ref_frame[1] = inj.refFrame[1];
+    blk->block_mi.interp_filters = inj.interpFilters;
+    blk->block_mi.motion_mode = (std::uint8_t)inj.motionMode;
+    blk->block_mi.interintra_mode = (std::uint8_t)inj.interintraMode;
+    blk->block_mi.angle_delta[0] = 0;
+    blk->block_mi.angle_delta[1] = 0;
+    blk->block_mi.filter_intra_mode = 5;
+    blk->block_mi.cfl_alpha_signs = 0;
+    blk->block_mi.cfl_alpha_idx = 0;
+    blk->block_mi.tx_depth = 0;
+    blk->block_mi.is_interintra_used = (unsigned)inj.isInterintraUsed;
+    blk->block_mi.use_wedge_interintra = 0;
+    blk->block_mi.comp_group_idx = 0;
+    blk->block_mi.compound_idx = 0;
+    blk->block_mi.skip = 0;
+    blk->block_mi.skip_mode = 0;
+    blk->block_mi.use_intrabc = (unsigned)inj.useIntrabc;
+    blk->predmv[0].as_int = (std::uint32_t)inj.predMv[0];
+    blk->predmv[1].as_int = (std::uint32_t)inj.predMv[1];
+    blk->drl_index = inj.drlIndex;
+    blk->inter_mode_ctx = (std::int16_t)s.interModeCtx[1];
+    blk->overlappable_neighbors = 0;
+    blk->qindex = (std::uint8_t)s.fl.qp_index;
+}
+
+}  // namespace
+
+std::uint32_t chooseBestInterCandidate(const std::uint64_t* fastCosts, std::uint32_t count) {
+    if (count == 0 || fastCosts == nullptr) return 0;
+    std::uint32_t bestIdx = 0;
+    std::uint64_t bestCost = (std::uint64_t)~0;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (fastCosts[i] < bestCost) {
+            bestCost = fastCosts[i];
+            bestIdx = i;
+        }
+    }
+    return bestIdx;
+}
+
+void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out) {
+    if (out == nullptr) return;
+    *out = InterDecisionTrace{};
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    prepareDecisionState(s, kCellQindex, in.fullLambda, 1);
+
+    const std::uint32_t n = in.numCands < kInterDecisionMaxTraceCands ? in.numCands : kInterDecisionMaxTraceCands;
+    out->numCands = n;
+    std::uint64_t costs[kInterDecisionMaxTraceCands];
+    for (std::uint32_t ci = 0; ci < n; ++ci) {
+        const InterTraceCandInput& src = in.cands[ci];
+        InterDecisionCand& c = out->cands[ci];
+        c = InterDecisionCand{};
+        c.mode = src.mode;
+        c.refFrame[0] = src.refFrame[0];
+        c.refFrame[1] = src.refFrame[1];
+        c.mv[0] = src.mv[0];
+        c.mv[1] = src.mv[1];
+        c.predMv[0] = src.predMv[0];
+        c.predMv[1] = src.predMv[1];
+        c.drlIndex = src.drlIndex;
+        c.candClass = 0;
+        c.lumaFastDist = src.lumaFastDist;
+
+        InterCostCand cand{};
+        cand.block_mi.mode = (l16_rdo::PredictionMode)src.mode;
+        cand.block_mi.mv[0].as_int = (std::uint32_t)src.mv[0];
+        cand.block_mi.mv[1].as_int = (std::uint32_t)src.mv[1];
+        cand.block_mi.refFrame[0] = (l16_rdo::MvReferenceFrame)src.refFrame[0];
+        cand.block_mi.refFrame[1] = (l16_rdo::MvReferenceFrame)src.refFrame[1];
+        cand.block_mi.interpFilters = 0;  // EIGHTAP_REGULAR pack
+        cand.block_mi.interinter_comp.type = l16_rdo::COMPOUND_AVERAGE_L16;
+        cand.block_mi.motion_mode = l16_rdo::SIMPLE_TRANSLATION;
+        cand.block_mi.numProjRef = 0;
+        cand.block_mi.interintraMode = 0;
+        cand.block_mi.interintraWedgeIndex = 0;
+        cand.block_mi.isInterintraUsed = 0;
+        cand.block_mi.useWedgeInterintra = 0;
+        cand.block_mi.compGroupIdx = 0;
+        cand.block_mi.compoundIdx = 0;
+        cand.block_mi.skip = 0;
+        cand.block_mi.skipMode = 0;
+        cand.block_mi.useIntrabc = 0;
+        cand.pred_mv[0].as_int = (std::uint32_t)src.predMv[0];
+        cand.pred_mv[1].as_int = (std::uint32_t)src.predMv[1];
+        cand.skip_mode_allowed = false;
+        cand.drl_index = src.drlIndex;
+
+        fillInterCostCtx(s);
+        InterCostCandBuf buf{};
+        buf.cand = &cand;
+        buf.fast_luma_rate = 0;
+        buf.fast_chroma_rate = 0;
+        const std::uint64_t cost =
+            l16_rdo::svtAomInterFastCost(&s.icCtx, &s.icPcs, &buf, in.fullLambda, src.lumaFastDist);
+        c.fastCost = cost;
+        c.fastLumaRate = buf.fast_luma_rate;
+        c.fastChromaRate = buf.fast_chroma_rate;
+        costs[ci] = cost;
+    }
+    out->chosenIndex = chooseBestInterCandidate(costs, n);
+    out->chosenCost = n ? costs[out->chosenIndex] : 0;
+    out->meMv = 0;
+    out->meFpMv = 0;
+    out->meSad = 0;
+}
+
+std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace) {
+    if (in.srcY == nullptr || in.refY == nullptr) return kInterDecisionMaxCands;
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
+    wirePrediction(s, in);
+
+    buildAmvp(s, in, s.fl);
+    runMotionSearch(s, in);
+    runInjection(s, in);
+
+    s.capture = true;
+    std::uint64_t costs[kMaxCands];
+    for (int i = 0; i < kMaxCands; ++i) costs[i] = 0;
+    runStage0(s, in, costs);
+
+    InterDecisionTrace localTrace{};
+    buildTrace(s, &localTrace);
+    if (trace != nullptr) *trace = localTrace;
+    const std::uint32_t chosen = localTrace.chosenIndex;
+    if (blk != nullptr) fillClBlk(s, chosen, blk);
+    return chosen;
+}
+
+}  // namespace pipeline

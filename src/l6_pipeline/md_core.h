@@ -381,6 +381,9 @@ struct FlCtx {
     std::uint8_t sb64SbSizeIs64;          // scs->super_block_size == 64
     std::uint8_t sb64_sq_no4xn_geom;      // ctx->sb64_sq_no4xn_geom (written)
     std::uint8_t redundant_blk;           // ctx->redundant_blk
+    // P2-10: opaque driver state for the predTable / fastCostTable callables
+    // (the l6 inter decision driver binds its predicate/cost carriers here).
+    void* driverCtx;
 };
 
 // av1me.h:50-51 AomVarianceFn: (a, a_stride, b, b_stride, sse) with a =

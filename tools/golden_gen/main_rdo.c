@@ -1634,6 +1634,229 @@ static void emit_model_rd_sb(void) {
     }
 }
 
+// ===========================================================================
+// Section 14: P2-10 dtrace - the inter decision row.
+//
+// Compiled-SVT oracle: svt_aom_inter_fast_cost (rd_cost.c:1005-1202) over the
+// default (primary_ref NONE) inter rate tables derived from the default
+// FRAME_CONTEXT CDF families (cabac_context_model.c: default_newmv_cdf ...
+// default_switchable_interp_cdf + default_nmv_context; svt_rdo_gen.c P2-10
+// extract). A row echoes the fixture inputs (lambda, candidate descriptor and
+// luma fast distortion per candidate; the ME triple is echoed for case 0) and
+// prints the fast cost per candidate and the chosen index under the
+// product_full_mode_decision strict-< first-min rule. The port's decision
+// driver / runInterDecisionTrace must reproduce the rows
+// (src/l6_pipeline/tests/test_p2_10_decision.cpp).
+//
+// The layout-UB fixture cells g_me.switchable_interp_fac_bitss[0][0],
+// motion_mode_fac_bits[0][0], skip_mode_fac_bits[2][1] are pinned with the
+// same sentinels as icf_init_tables; the dtrace cell (64x64,
+// EIGHTAP_REGULAR, SIMPLE_TRANSLATION, skip_mode_flag 0) never reads them.
+// ===========================================================================
+static void dt_init_default_tables(void) {
+    int i;
+    // Valid CDFs everywhere first (the unused families keep the lcg fill),
+    // then the real SVT defaults for the inter families the fast cost reads.
+    fill_fc_lcg(0x50443231ULL);  // "PD21"
+    memcpy(g_fc.newmv_cdf, default_newmv_cdf, sizeof(default_newmv_cdf));
+    memcpy(g_fc.zeromv_cdf, default_zeromv_cdf, sizeof(default_zeromv_cdf));
+    memcpy(g_fc.refmv_cdf, default_refmv_cdf, sizeof(default_refmv_cdf));
+    memcpy(g_fc.drl_cdf, default_drl_cdf, sizeof(default_drl_cdf));
+    memcpy(g_fc.inter_compound_mode_cdf, default_inter_compound_mode_cdf, sizeof(default_inter_compound_mode_cdf));
+    memcpy(g_fc.interintra_cdf, default_interintra_cdf, sizeof(default_interintra_cdf));
+    memcpy(g_fc.interintra_mode_cdf, default_interintra_mode_cdf, sizeof(default_interintra_mode_cdf));
+    memcpy(g_fc.wedge_interintra_cdf, default_wedge_interintra_cdf, sizeof(default_wedge_interintra_cdf));
+    memcpy(g_fc.compound_type_cdf, default_compound_type_cdf, sizeof(default_compound_type_cdf));
+    memcpy(g_fc.wedge_idx_cdf, default_wedge_idx_cdf, sizeof(default_wedge_idx_cdf));
+    memcpy(g_fc.motion_mode_cdf, default_motion_mode_cdf, sizeof(default_motion_mode_cdf));
+    memcpy(g_fc.obmc_cdf, default_obmc_cdf, sizeof(default_obmc_cdf));
+    memcpy(g_fc.intra_inter_cdf, default_intra_inter_cdf, sizeof(default_intra_inter_cdf));
+    memcpy(g_fc.comp_inter_cdf, default_comp_inter_cdf, sizeof(default_comp_inter_cdf));
+    memcpy(g_fc.comp_ref_type_cdf, default_comp_ref_type_cdf, sizeof(default_comp_ref_type_cdf));
+    memcpy(g_fc.single_ref_cdf, default_single_ref_cdf, sizeof(default_single_ref_cdf));
+    memcpy(g_fc.comp_ref_cdf, default_comp_ref_cdf, sizeof(default_comp_ref_cdf));
+    memcpy(g_fc.comp_bwdref_cdf, default_comp_bwdref_cdf, sizeof(default_comp_bwdref_cdf));
+    memcpy(g_fc.skip_cdfs, default_skip_cdfs, sizeof(default_skip_cdfs));
+    memcpy(g_fc.skip_mode_cdfs, default_skip_mode_cdfs, sizeof(default_skip_mode_cdfs));
+    memcpy(g_fc.compound_index_cdf, default_compound_idx_cdfs, sizeof(default_compound_idx_cdfs));
+    memcpy(g_fc.comp_group_idx_cdf, default_comp_group_idx_cdfs, sizeof(default_comp_group_idx_cdfs));
+    memcpy(g_fc.switchable_interp_cdf, default_switchable_interp_cdf, sizeof(default_switchable_interp_cdf));
+    g_fc.nmvc = default_nmv_context;
+    g_fc.ndvc = default_nmv_context;
+
+    memset(&g_me, 0, sizeof(g_me));
+    g_me.nmvcoststack[0] = NULL;
+    g_me.nmvcoststack[1] = NULL;
+    svt_aom_estimate_syntax_rate(&g_me, false, 0, 0, 0, 0, &g_fc);
+
+    // The frame-1 cell header: single reference, EIGHTAP_REGULAR, non-
+    // switchable motion mode, no skip mode, allow_high_precision_mv = 1
+    // (qindex 100 < HIGH_PRECISION_MV_QTHRESH_0 128).
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    g_pcs.approx_inter_rate = 0;
+    memset(&g_ppcs.frm_hdr, 0, sizeof(g_ppcs.frm_hdr));
+    memset(&g_scs.seq_header, 0, sizeof(g_scs.seq_header));
+    g_ppcs.frm_hdr.reference_mode = SINGLE_REFERENCE;
+    g_ppcs.frm_hdr.interpolation_filter = EIGHTTAP_REGULAR;
+    g_ppcs.frm_hdr.is_motion_mode_switchable = 0;
+    g_ppcs.frm_hdr.force_integer_mv = 0;
+    g_ppcs.frm_hdr.allow_warped_motion = 0;
+    g_ppcs.frm_hdr.allow_screen_content_tools = 0;
+    g_ppcs.frm_hdr.skip_mode_params.skip_mode_flag = 0;
+    g_ppcs.frm_hdr.allow_high_precision_mv = 1;
+    g_ppcs.frm_hdr.allow_intrabc = 0;
+    g_ppcs.cur_order_hint = 0;
+    for (i = 0; i < 7; ++i) g_ppcs.ref_order_hint[i] = 0;
+    for (i = 0; i < 8; ++i) g_ppcs.global_motion[i].wmtype = IDENTITY;
+
+    svt_aom_estimate_mv_rate(&g_pcs, &g_me, &g_fc);
+    g_me.switchable_interp_fac_bitss[0][0] = 777;
+    g_me.motion_mode_fac_bits[0][0] = 888;
+    g_me.skip_mode_fac_bits[2][1] = 900000;
+}
+
+static int dt_pack_mv(int x, int y) {
+    return (int)(((uint32_t)(uint16_t)y << 16) | (uint32_t)(uint16_t)x);
+}
+
+struct DtCand {
+    int mode, rf0, rf1, mv0, pred0, drl;
+    uint64_t lumaDist;
+};
+
+static void dt_setup_cell(ModeDecisionContext* ctx, BlkStruct* blk, BlockGeom* geom) {
+    static MbModeInfo g_dtCur;
+    static MbModeInfo* g_dtMiPtr[1];
+    memset(ctx, 0, sizeof(*ctx));
+    memset(blk, 0, sizeof(*blk));
+    memset(geom, 0, sizeof(*geom));
+    memset(&g_icXd, 0, sizeof(g_icXd));  // no neighbours (up/left unavailable, counts 0)
+    memset(&g_dtCur, 0, sizeof(g_dtCur));
+    g_dtMiPtr[0] = &g_dtCur;
+    g_icXd.mi = &g_dtMiPtr[0];
+    g_icXd.mi_stride = 1;
+    blk->av1xd = &g_icXd;
+    blk->overlappable_neighbors = 0;
+    geom->bsize = BLOCK_64X64;
+    geom->bwidth = 64;
+    geom->bheight = 64;
+    ctx->md_rate_est_ctx = &g_me;
+    ctx->blk_ptr = blk;
+    ctx->blk_geom = geom;
+    ctx->skip_mode_ctx = 0;
+    ctx->is_inter_ctx = 0;
+    ctx->approx_inter_rate = 0;
+    ctx->ifs_ctrls.level = 0;
+    ctx->tot_ref_frame_types = 1;
+    ctx->ref_frame_type_arr[0] = LAST_FRAME;
+}
+
+static void dt_emit(int caseIdx, uint64_t lambda, int nc, const struct DtCand* cands, int meMv, int meFpMv,
+                    uint32_t meSad) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = SIMPLE_TRANSLATION;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace %d %llu %d %d %d %u", caseIdx, (unsigned long long)lambda, nc, meMv, meFpMv, meSad);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1, cands[i].mv0, cands[i].pred0,
+               cands[i].drl, (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_decision(void) {
+    dt_init_default_tables();
+
+    // Case 0: the artifact-A cell (measured on the port's real ME + l17
+    // prediction + l16 fast cost; the ME triple and the luma distortions are
+    // fixture inputs echoed in the row, the costs and chosen index are the
+    // compiled-SVT oracle).
+    {
+        static const struct DtCand c0[2] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 15593824ULL},               // NEARESTMV (mv 0,0)
+            {16, LAST_FRAME, NONE_FRAME, -2097148, 0, 0, 7171872ULL},         // NEWMV (mv 4,-32)
+        };
+        dt_emit(0, 33847ULL, 2, c0, -2097148, -2097152, 42629u);
+    }
+    // Case 1: exact tie (three identical NEARESTMV candidates) -> chosen 0.
+    {
+        static const struct DtCand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 1000000ULL},
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 1000000ULL},
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 1000000ULL},
+        };
+        dt_emit(1, 33847ULL, 3, c, 0, 0, 0);
+    }
+    // Case 2: GLOBALMV vs NEWMV vs NEARESTMV.
+    {
+        static const struct DtCand c[3] = {
+            {15, LAST_FRAME, NONE_FRAME, 0, 0, 0, 1500000ULL},                // GLOBALMV
+            {16, LAST_FRAME, NONE_FRAME, -4297064448, 0, 0, 500000ULL},  // NEWMV
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 900000ULL},                 // NEARESTMV
+        };
+        dt_emit(2, 33847ULL, 3, c, 0, 0, 0);
+    }
+    // Case 3: single candidate (chosen 0 regardless).
+    {
+        static const struct DtCand c[1] = {
+            {16, LAST_FRAME, NONE_FRAME, -4295491576, -4295229436, 0, 250000ULL},
+        };
+        dt_emit(3, 33847ULL, 1, c, 0, 0, 0);
+    }
+    // Case 4: two tied NEARESTMV candidates + one lower-distortion NEWMV.
+    {
+        static const struct DtCand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 800000ULL},
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 800000ULL},
+            {16, LAST_FRAME, NONE_FRAME, -4296540160, 0, 0, 600000ULL},
+        };
+        dt_emit(4, 33847ULL, 3, c, 0, 0, 0);
+    }
+    // Case 5: three NEWMV candidates with different MVs / pred MVs / DRL
+    // indices and close distortions (no ref-MV stack: the DRL cost is not
+    // read; the MV cost + distortion decide).
+    {
+        static const struct DtCand c[3] = {
+            {16, LAST_FRAME, NONE_FRAME, -4294967280, -4294967288, 0, 400000ULL},
+            {16, LAST_FRAME, NONE_FRAME, -4294442976, -4294705136, 1, 390000ULL},
+            {16, LAST_FRAME, NONE_FRAME, -4294967296, -4294967296, 2, 380000ULL},
+        };
+        dt_emit(5, 33847ULL, 3, c, 0, 0, 0);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -1648,5 +1871,6 @@ int main(void) {
     emit_inter_cost();                  // P2-7b: appended at the end
     emit_model_rd_curvfit();            // P2-8: appended at the end
     emit_model_rd_sb();                 // P2-9: appended at the end
+    emit_inter_decision();              // P2-10: appended at the end
     return 0;
 }
