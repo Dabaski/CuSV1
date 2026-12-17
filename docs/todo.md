@@ -6617,6 +6617,114 @@ Slices as actually landed:
     l17 0.31); GATE 920,805 B / 442 lines diff 0; expected_rdo 651,517 B /
     6,491 lines and expected_p2search 60,034 B / 665 rows untouched; 11
     artifacts untouched.
+  P2-10a + P2-10b LANDED (2026-12-17; 12 of 16 P2 slices done; artifact A =
+  first searched-decision inter stream; next P2-10c lambda fix + P2-11):
+    abda317 P2-10a: searched inter decision driver + dtrace golden (12
+    files, +2,674/-2). New src/l6_pipeline/inter_rate_bridge.{h,cpp},
+    src/l6_pipeline/inter_decision.{h,cpp}, tests/test_p2_10_decision.cpp;
+    md_core.h FlCtx::driverCtx; CMakeLists; tools/golden_gen/{main_rdo.c,
+    extract_rdo.ps1, rdo_shims.h, svt_rdo_gen.c, expected_rdo.txt}. Ports the
+    md_encode_block inter spine (P3 arms walled) + product_full_mode_decision
+    over the fast cost (P2 deviation named): ME (motionEstimationB64 for
+    b64 0) + injectNewCandidates/injectNewNearestNewCombCandidates/
+    injectMvpCandidatesIi/injectGlobalCandidates (II/OBMC/WM off) +
+    mdStage0 + fastLoopCore with the real dispatcher + inter fast cost;
+    strict-< argmin + MAX_MODE_COST sentinel. G2 dtrace rows (6 cases):
+    case 0 = artifact-cell trace with ME triple/candidate descriptors/
+    luma fast distortions as fixture inputs measured on the port's driver
+    over the cell, fast costs + chosen index computed by the compiled-SVT
+    oracle svt_aom_inter_fast_cost over the default inter CDF tables; cases
+    1-5 = pure-SVT rows over explicit descriptors (a fully SVT-derived
+    artifact-cell walk - SVT ME + inject + prediction - is a named
+    follow-up). RED: max-mode-cost sentinel arms CHECK(h.fastCostCalls == 0)
+    got 1; CHECK(*h.bf.fast_cost == kMaxModeCost) got 42 vs 110035267545600;
+    driver vs dtrace rows REQUIRE(rows.size() >= 6) got 0. Fixture
+    corrections: constant source gives variance 0 (MAD pattern); the
+    dist_to_cost_th arm needs pruning_method_th != 0 with
+    min(md_me_dist, md_pme_dist)/area <= th. Mutations killed: M1 chooser
+    < -> <=, M2 dist_to_cost_th gate, M3 per-class pruning gate, M4 subpel
+    enabled 1 -> 0. expected_rdo 651,517 -> 652,196 B (+6 dtrace rows;
+    prefix byte-identical).
+    b84c009 P2-10b: searched inter emission + artifact A + v4 header +
+    decode gate (18 files, +850/-21). inter_emission.{h,cpp}
+    writeSearchedInterLeafSymbols; pipeline.{h,cpp} encodeFrameInterQ
+    optional searchedDecision; inter_decision.h reference-border contract;
+    tests/test_p2_10_decision.cpp border-extended fixture + new
+    tests/test_p2_10b_search_emission.cpp; src/l8_bitstream/bitstream.
+    {h,cpp} writeInterFrameHeaderV4 + assembleTwoFrameTUv4 (allow-high-
+    precision bit); src/l19_encoder/forced_inter_driver.{h,cpp}
+    encodeSearchedInterFrame + test_forced_inter_driver.cpp; new
+    src/l8_bitstream/tests/goldens/structural_inter_search64.obu (201 B,
+    sha256 e734ebfb...c09b94) + inter_search64_recon.raw (6,144 B, sha256
+    b3291e2a...706a28); verify_decode4.ps1 -InterSearch 64;
+    tools/golden_gen/{main_rdo.c, expected_rdo.txt}. Artifact A: 2-frame
+    64x64 4:2:0 q100; frame 0 = ecs432 c32 keyframe walk (v4 header); frame
+    1 = searched decision for the single top-left 64x64 leaf (empty AMVP
+    stack -> injected NEARESTMV MV 0 + NEWMV subpel-refined MV (4,-32);
+    chosen NEWMV; emission writes refs/mode/drl + encodeMv). RED: l6
+    emission CHECK(searchedNew.size != forced.size) 97 != 97; l19 SIGSEGV
+    stack overflow; first 395-B artifact decode gate F1.Y 395/4096, F1.U
+    130/1024, F1.V 170/1024 differ; after border-extension fixture before
+    generator row update CHECK(ac.lumaFastDist == ec.lumaDist) 687200 ==
+    7171872, CHECK(ac.fastCost == r.costs[c]) 88464611 == 918502627. Root
+    causes: (1) reference planes were not edge-extended into padding, so
+    the l17 predictor read zero padding where the decoder clamps to the
+    frame edge (rows 0-3); fixed with extendBorders8 in the l6 fixture,
+    l19 driver and l19 test; dtrace case 0 re-measured (NEWMV lumaFastDist
+    7,171,872 -> 687,200; cost 918,502,627 -> 884,646,111; NEARESTMV
+    unchanged 15,593,824 / 1,996,164,758; chosen still NEWMV); (2) l19
+    driver/test big scratch moved to heap vectors; (3) v4 header
+    allow-high-precision bit. dtrace case 0 row now: "dtrace 0 33847 2
+    -2097148 -2097152 42629 13 1 -1 0 0 0 15593824 16 1 -1 -2097148 0 0
+    687200 1 1996164758 88464611". Mutations: M5 searched symbol branch ->
+    forced writer (memcmp != 0 and firstDiff < 8 fail), M6 v4 header
+    allow_hp 1 -> 0 (artifact header bit differs).
+    MEASURED at b84c009 (Lead re-verified): decode gate -InterSearch 64
+    exit 0: ffmpeg 8.1.2 (yuv420p, 2 frames, 12,288 B); F0.Y/U/V 1:1 vs
+    ecs432_recon_*; F1.Y/U/V 1:1 vs inter_search64_recon.raw; "INTER-SEARCH
+    CONTENT 1:1"; -Inter 64 and -Inter2 64 still exit 0 6/6 planes; 12
+    committed .obu (11 old byte-identical + searched 201 B) + recon raw
+    6,144 B; l6_pipeline 366/366 cases / 551,870 assertions (+1 case, +15);
+    l19 19/19 / 47,123 (+1); l8 37/37 / 6,566 (unchanged); ctest 20/20 @
+    373.15 s (l4 265.77, l5 22.34, pipeline 70.95, l16 1.02, l17 0.31);
+    main GATE 920,805 B / 442 lines / diff 0; expected_rdo 651,517 ->
+    652,196 (P2-10a) -> 652,194 B / 6,497 lines (P2-10b refined case-0
+    row; 651,517-byte prefix byte-identical; golden_rdo twice identical
+    sha256 6a040acf...a4be68; dtrace rows lines 6492-6497);
+    expected_p2search 60,034 B / 665 rows unchanged; Lead re-ran
+    ctest -R "pipeline|l19_encoder|l8_bitstream" 3/3 @ 69.54 s.
+    Deviations: (1) hybrid dtrace case-0 row (above); (2) reference-border
+    contract - InterDecisionInput.refY/U/V and encodeFrameInterQ ref planes
+    must be border-extended into padding by at least the MV/subpel reach
+    (8-px Plane padding suffices for this cell: MV reaches 4 luma / 2
+    chroma rows; larger-MV cells need a larger UMV-border layer); (3)
+    stack - decideInterBlock64's chain (ME + AMVP + inject + mdStage0 +
+    l17 prediction) is close to the 1 MB default under a caller holding
+    ~50 KB of locals (observed l19 SIGSEGV); l19 scratch on heap now;
+    reducing the chain's stack footprint is a follow-up; (4) artifact A
+    mode coverage - single top-left leaf with empty AMVP stack exercises
+    NEARESTMV + NEWMV only; NEARMV/ZEROMV/GLOBALMV/non-empty-stack DRL
+    need the multi-block fixture (artifacts B+); (5) P2-10a's dtrace
+    case-0 row was refined in P2-10b once the border-extension contract
+    was discovered in the decode gate; both commits state it.
+    PRE-EXISTING LAMBDA DEFECT flagged, NOT fixed in P2-10 (fix as P2-10c
+    before P2-14/P2-16): pipeline::computeRdMult/av1LambdaAssignMd pass
+    bit_depth 0/1 (coding_loop_helpers.cpp:1766/:1768) while
+    l15_rc::dcQuantQtx expects kEbEightBit = 8 (rc_arith.h:338; reference
+    EB_EIGHT_BIT = 8 at EbSvtAv1Formats.h:102); computeRdMultBasedOnQindex
+    (coding_loop_helpers.cpp:1639) calls dcQuantQtx(qindex, 0, bit_depth)
+    -> -1 for 0/1, so q = -1, rdmult = int(defXxx(-1) * 1): inter 3.2 /
+    kf 3.3 / arf 3.25 -> 3 (its own switch(bit_depth) cases 0/1/2 carry the
+    same 8-offset mismatch); therefore computeRdMultBasedOnQindex returns
+    the floor 3 for every qindex. Existing
+    test_coding_loop_helpers.cpp:1201-1211 pins the buggy behaviour
+    (dcQuantQtx(0,0,0), computeRdMultBasedOnQindex(0, ...)); fixing it
+    requires updating those lambda assertions (and consumer expectations).
+    P2-10 threads the reference-derived fixture lambda 33847 (q =
+    dc_qlookup_QTX[100] = 93; rdmult = 28,883; INTNL_ARF factor 150 ->
+    (28883 * 150) >> 7) instead of baking 3 into the golden; once fixed,
+    the port's own computeRdMult must reproduce 28,883 and the fixture
+    lambda.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6807,13 +6915,24 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   exported + pinned); l17_inter 198/198 / 165,666 assertions; ctest 20/20 @
   377.10 s at 4e82b00; GATE 920,805 B / 442 lines / diff 0; expected_rdo
   651,517 B / 6,491 lines; expected_p2search 60,034 B untouched.
-  NEXT ACT: P2-10 decision driver + artifact A (single 64x64 searched
-  leaf; md_encode_block inter spine, product_full_mode_decision, ME +
-  injections + mdStage0 + fastLoopCore + real dispatcher/fast cost,
-  strict-< first-min argmin + MAX_MODE_COST sentinel owned here; emission
-  + artifact A 2-frame searched single-ref stream + ffmpeg 6/6 planes);
-  P2-11..P2-15 artifacts B-F; P2-16 close (P2 reference-port floor ~4,100
-  nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  After P2-10a/P2-10b (abda317, b84c009): searched decision driver + dtrace
+  golden (G2 6 rows) + searched emission + artifact A
+  structural_inter_search64.obu (201 B, ffmpeg 8.1.2 6/6 planes, -InterSearch
+  64) + v4 header + recon raw 6,144 B; 12 committed .obu; expected_rdo
+  651,517 -> 652,196 -> 652,194 B / 6,497 lines (651,517 prefix
+  byte-identical); l6 366/366 / 551,870; l19 19/19 / 47,123; ctest 20/20 @
+  373.15 s at b84c009; main GATE 920,805 B / 442 lines / diff 0;
+  expected_p2search 60,034 B. Flagged pre-existing lambda defect
+  (computeRdMult/av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8;
+  floor 3; existing test pins buggy behaviour) - fix as P2-10c.
+  NEXT ACT: P2-10c lambda bit-depth fix (update test_coding_loop_helpers
+  pins + confirm computeRdMult reproduces the reference 28,883 / fixture
+  lambda 33,847 for q100) and P2-11 artifact B (2x2 32x32 searched +
+  neighbor contexts + inter tx-type; mbmi grid, setupRefMvList/
+  generateAv1MvpTable/computeInterModeCtxLight, four-leaf decision-trace
+  golden, decode 1:1); P2-12..P2-15 artifacts C-F; P2-16 close (P2
+  reference-port floor ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5
+  stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

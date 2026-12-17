@@ -46,11 +46,11 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 4e82b00 (377.10 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at b84c009 (373.15 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
-  7f1d768;
+  7f1d768, 377.10 s at 4e82b00;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -61,7 +61,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Eleven committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Twelve committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -72,7 +72,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame 1 = 2x2 of 32x32 leaves with neighbor contexts and the luma inter
   tx-type; ffmpeg 8.1.2 -> 12,288 B, F0 vs `ecs416_recon_y/u/v`, F1 vs
   `inter2x2_recon_y/u/v`, 6/6 planes 0 differing; new
-  `tools/verify_decode4.ps1 -Inter2 64`). Their decoder acceptance and
+  `tools/verify_decode4.ps1 -Inter2 64`), and the first searched-decision
+  two-frame stream (`structural_inter_search64.obu`, 201 B: frame 0 =
+  ecs432 c32 keyframe walk, frame 1 = searched decision for the single
+  top-left 64x64 leaf - ME + AMVP/injections + mdStage0 + fastLoopCore +
+  strict-< argmin, chosen NEWMV with subpel MV (4,-32); v4 headers; ffmpeg
+  8.1.2 -> 12,288 B, F0 vs `ecs432_recon_y/u/v`, F1 vs committed
+  `inter_search64_recon.raw` (6,144 B), 6/6 planes 0 differing; new
+  `tools/verify_decode4.ps1 -InterSearch 64`). Their decoder acceptance and
   reconstruction comparisons are recorded per artifact and plane in
   [decoder conformance](decode_conformance.md). Lossless artifacts do not
   exist; all are one tile.
@@ -223,7 +230,16 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   should be 23 (GLOBAL_GLOBALMV); P2-9c 4e82b00 fixed it (24 -> 23;
   isGlobalMvBlock exported and pinned by tests/test_p2_9c_global_mv.cpp;
   +1 case; l17_inter 198/198 / 165,666 assertions; ctest 20/20 @ 377.10 s;
-  GATE unchanged). See
+  GATE unchanged). P2-10a abda317 (searched inter decision driver + dtrace
+  golden, 6 G2 rows; l6 366/366) and P2-10b b84c009 (searched emission +
+  artifact A `structural_inter_search64.obu` 201 B + v4 header +
+  `-InterSearch 64` 6/6 planes; recon raw 6,144 B) LANDED: expected_rdo
+  651,517 -> 652,196 -> 652,194 B / 6,497 lines (prefix identical); l19
+  19/19 / 47,123; ctest 20/20 @ 373.15 s at b84c009; GATE unchanged; 12
+  committed .obu. Flagged pre-existing lambda defect (computeRdMult/
+  av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8; floor 3;
+  existing test pins buggy behaviour) - fix as P2-10c before
+  P2-14/P2-16. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

@@ -272,6 +272,28 @@ assertions at 24; no existing test depended on 24; l17_inter 198/198 /
 P2-10 decision driver + artifact A, P2-11..P2-15 artifacts B-F, P2-16
 close.
 
+**P2-10 LANDED (2026-12-17):** P2-10a abda317 (searched inter decision
+driver: md_encode_block inter spine + product_full_mode_decision over the
+fast cost; ME + injections + mdStage0 + fastLoopCore + real dispatcher +
+inter fast cost; strict-< argmin + MAX_MODE_COST sentinel; G2 dtrace 6
+rows, case 0 hybrid artifact-cell row with fixture inputs measured on the
+port driver and compiled-SVT fast costs/chosen index, cases 1-5 pure-SVT
+rows; l6 366/366) and P2-10b b84c009 (searched emission +
+writeInterFrameHeaderV4 + assembleTwoFrameTUv4 + l19 encodeSearchedInterFrame
++ artifact A structural_inter_search64.obu 201 B + inter_search64_recon.raw
+6,144 B + -InterSearch 64 gate 6/6 planes). expected_rdo 651,517 ->
+652,196 -> 652,194 B / 6,497 lines (prefix identical); ctest 20/20 @
+373.15 s at b84c009; GATE and expected_p2search untouched; 12 committed
+.obu. Named deviations: reference-border contract (ref planes edge-extended
+into padding by at least the MV/subpel reach; 8-px padding suffices for
+this cell); decideInterBlock64 stack close to the 1 MB default; artifact A
+exercises NEARESTMV + NEWMV only (empty AMVP stack). Flagged pre-existing
+lambda defect (fix as P2-10c before P2-14/P2-16): computeRdMult/
+av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8 -> q=-1, rdmult
+floor 3; existing test pins buggy behaviour; P2-10 threads the
+reference-derived fixture lambda 33,847 (rdmult 28,883). P2 remaining:
+P2-10c, P2-11..P2-15 artifacts B-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

@@ -85,6 +85,17 @@
 > (`kPredGlobalGlobalMv` 24 -> 23; `isGlobalMvBlock` exported and pinned by
 > `tests/test_p2_9c_global_mv.cpp`; l17_inter 198/198 cases / 165,666
 > assertions; ctest 20/20 @ 377.10 s; GATE and oracles untouched).**
+> **UPDATE 5 (same day): P2-10 landed - P2-10a abda317 (searched inter
+> decision driver + dtrace golden, 6 G2 rows) and P2-10b b84c009 (searched
+> emission + v4 header + artifact A `structural_inter_search64.obu` 201 B +
+> `-InterSearch 64` decode gate 6/6 planes; expected_rdo 651,517 -> 652,196
+> -> 652,194 B / 6,497 lines, prefix byte-identical).** The P2-10 scope was
+> inside the ~4,100 nb floor estimate; the estimate is not re-struck. A
+> pre-existing lambda defect was flagged and is UNFIXED (computeRdMult/
+> av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8 -> q=-1, floor
+> 3; existing test pins buggy behaviour) - fix as P2-10c; it is a
+> correctness defect, not a missing-lines item, so the coverage ledger is
+> unchanged.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

@@ -75,6 +75,20 @@ Mode-decision/composition remain project-defined policy.
     Gate: `tools/verify_decode4.ps1 -Inter2 64`; generator hand-rolled walk,
     l6 walk and l8/l19 assembled TU are byte-identical; the a4b `-Inter 64`
     cell and all nine keyframe artifacts are unchanged.
+- **Inter searched stream, artifact A (P2-10b, 2026-12-17): content 1:1,
+    6/6 planes.** `structural_inter_search64.obu` (201 B: TD + SPS_multi (11 B)
+    + frame-0 OBU (v4 keyframe header) + TD + searched-inter OBU (v4 header,
+    allow-high-precision bit set); 64x64 4:2:0 q100; frame 0 = the ecs432 c32
+    keyframe walk, frame 1 = the searched decision for the single top-left
+    64x64 leaf: ME + AMVP/injections + mdStage0 + fastLoopCore + strict-<
+    argmin over the compiled fast-cost primitives, injecting NEARESTMV (MV 0)
+    and NEWMV with subpel-refined MV (4,-32) - the chosen mode is NEWMV; the
+    emission writes refs, inter mode, drl and `encodeMv`). Decodes under
+    ffmpeg 8.1.2 to 12,288 B (2 x 6,144): frame 0 Y/U/V match
+    `ecs432_recon_y/u/v`, frame 1 Y/U/V match the committed
+    `inter_search64_recon.raw` (6,144 B; 4096/1024/1024 bytes 0 differing).
+    Gate: `tools/verify_decode4.ps1 -InterSearch 64`. The `-Inter 64` and
+    `-Inter2 64` cells and the nine keyframe artifacts are unchanged.
 - Our writer <-> aom-entdec roundtrip is EXACT on every TD probe rung
 (adaptation on): the arithmetic, the CDF evolution and the defaults
 are internally consistent with aom's own decoder primitives.
@@ -491,9 +505,11 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is ELEVEN .obu files
+the top of this file), so the committed artifact set is TWELVE .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
-the two forced-inter 2-frame streams), all content-1:1 on every plane/frame.
+the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
+the P2-10b searched-decision 2-frame stream; plus its committed recon
+`inter_search64_recon.raw`, 6,144 B), all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
 `U 165/1024, V 205/1024` to exact on all three planes at CS7. c4 went from

@@ -365,11 +365,11 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 377.10 s** (measured 2026-12-17 at 4e82b00;
+- **ctest: 20/20 passed, 0 failed, 373.15 s** (measured 2026-12-17 at b84c009;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
-  at 7f1d768; l4_intra
+  at 7f1d768, 377.10 s at 4e82b00; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -380,7 +380,7 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
-- **Committed artifacts: 11 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 12 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -388,7 +388,14 @@ ceiling, not a working encoder.
   differing vs ecs432_recon_* and inter64_recon_*; `-Inter 64` gate; plus
   `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
   contexts and the luma inter tx-type; F0 vs ecs416_recon_*, F1 vs
-  inter2x2_recon_*, 6/6 planes 0 differing; `-Inter2 64` gate). All one
+  inter2x2_recon_*, 6/6 planes 0 differing; `-Inter2 64` gate; plus
+  `structural_inter_search64.obu`, 201 B, the P2-10b searched-decision
+  two-frame stream: frame 0 = ecs432 c32 keyframe walk, frame 1 = searched
+  decision for the single top-left 64x64 leaf (ME + AMVP/injections +
+  mdStage0 + fastLoopCore + strict-< argmin; chosen NEWMV with subpel MV
+  (4,-32)); v4 headers with allow-high-precision bit; ffmpeg 8.1.2 decodes
+  12,288 B, F0 vs ecs432_recon_*, F1 vs committed inter_search64_recon.raw
+  (6,144 B), 6/6 planes 0 differing; `-InterSearch 64` gate). All one
   tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
@@ -486,12 +493,41 @@ ceiling, not a working encoder.
   64x64 searched leaf; strict-< first-min argmin + MAX_MODE_COST sentinel
   now owned here), P2-11..P2-15 artifacts B-F, P2-16 close (P2
   reference-port floor ~4,100 nb, band 4,000-4,400); then P3 full RD; a4d
-  deferred.
+  deferred. P2-10a abda317 (searched inter decision driver: md_encode_block
+  inter spine + product_full_mode_decision over the fast cost; ME +
+  injectNewCandidates/injectNewNearestNewCombCandidates/injectMvpCandidatesIi/
+  injectGlobalCandidates + mdStage0 + fastLoopCore + real dispatcher + inter
+  fast cost; strict-< argmin + MAX_MODE_COST sentinel; G2 dtrace 6 rows,
+  case 0 hybrid artifact-cell row with fixture inputs measured on the port
+  driver and compiled-SVT fast costs/chosen index, cases 1-5 pure-SVT rows;
+  l6 366/366) and P2-10b b84c009 (writeSearchedInterLeafSymbols; optional
+  searchedDecision in encodeFrameInterQ; writeInterFrameHeaderV4 +
+  assembleTwoFrameTUv4 allow-high-precision bit; encodeSearchedInterFrame;
+  artifact A structural_inter_search64.obu 201 B + inter_search64_recon.raw
+  6,144 B + -InterSearch 64 gate 6/6 planes; l19 19/19 / 47,123; expected_rdo
+  651,517 -> 652,196 -> 652,194 B / 6,497 lines, prefix identical; ctest
+  20/20 @ 373.15 s; GATE unchanged 920,805 B / 442 lines; expected_p2search
+  60,034 B). Named deviations: reference-border contract (ref planes must be
+  edge-extended into padding by at least the MV/subpel reach; 8-px Plane
+  padding suffices for this cell; larger-MV cells need a larger UMV-border
+  layer); decideInterBlock64 chain stack close to the 1 MB default (l19
+  scratch on heap; footprint reduction follow-up); artifact A exercises
+  NEARESTMV + NEWMV only (empty AMVP stack). FLAGGED pre-existing lambda
+  defect (fix as P2-10c before P2-14/P2-16): pipeline::computeRdMult/
+  av1LambdaAssignMd pass bit_depth 0/1 (coding_loop_helpers.cpp:1766/:1768)
+  while l15_rc::dcQuantQtx expects kEbEightBit=8 (rc_arith.h:338; reference
+  EB_EIGHT_BIT=8 at EbSvtAv1Formats.h:102) -> q=-1 -> rdmult floor 3 for
+  every qindex; test_coding_loop_helpers.cpp:1201-1211 pins the buggy
+  behaviour; P2-10 threads the reference-derived fixture lambda 33,847
+  (q=dc_qlookup_QTX[100]=93; rdmult=28,883; factor 150 -> (28883*150)>>7).
+  NEXT: P2-10c lambda fix, then P2-11 artifact B (2x2 32x32 searched +
+  neighbor contexts + inter tx-type), P2-12..P2-15 artifacts C-F, P2-16
+  close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and the eleven artifacts at that phase.
+  will re-baseline the goldens and the twelve artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 
