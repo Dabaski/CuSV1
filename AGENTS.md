@@ -365,9 +365,10 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 398.00 s** (measured 2026-12-17 at bd6bc12;
+- **ctest: 20/20 passed, 0 failed, 388.65 s** (measured 2026-12-17 at 87ab7cf;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
-  fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e; l4_intra
+  fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
+  l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -429,11 +430,23 @@ ceiling, not a working encoder.
   trees + l6 mdSubpelSearch/readRefineMeMvs through the real pruned tree;
   bd6bc12 OBMC subpel tree + search_step_table; l5 217/217 cases / 100,800
   assertions, pipeline 362/362 / 551,583; ctest 20/20 @ 398.00 s; main GATE
-  untouched 920,805 B / 442 lines). NEXT: P2-5 ME entry + GM detection,
-  P2-6 rdo fork flip + inter rate tables (serialized expected_rdo.txt),
-  P2-7 inter fast costs, P2-8 refinement drivers, P2-9 dispatcher +
-  model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close (budget ~3,700
-  nb); then P3 full RD; a4d deferred.
+  untouched 920,805 B / 442 lines). P2-5 57d1dd9 (motionEstimationB64 +
+  performGmDetection; 13 mutations killed; no new G4d rows) and P2-6 87ab7cf
+  (rdo fork flip + inter rate fill; expected_rdo.txt 371,537 -> 579,777 B /
+  5,111 -> 5,311 lines, +200 is_i_slice=false rows, all 5,111 pre-existing
+  lines byte-identical; 4 exempt layout-terminator cells pinned divergent;
+  initFrameRateTables derivation tail in md_inject; l5 220/220 / 102,074,
+  l16_rdo 338/338 / 6,922,191; ctest 20/20 @ 388.65 s; main GATE untouched;
+  expected_p2search 60,034 B / 665 rows unchanged). NEXT: P2-7 inter fast
+  costs - ERRATA 3: ~950+ nb, not ~515 (7a pred-context family
+  entropy_coding.c:1701-1770/:1780-2100/:52-78/:80-99/:1530-1573 ~412 nb +
+  ModeDecision carriers; 7b estimate_ref_frame_type_bits/
+  estimate_ref_frames_num_bits/get_compound_mode_rate/svt_aom_get_switchable_rate/
+  av1_inter_fast_cost_light/svt_aom_inter_fast_cost + G2 rd_cost.c +
+  entropy_coding.c extraction with xd/pcs/ctx shims, append-only expected_rdo
+  with intra prefix guard); then P2-8 refinement drivers, P2-9 dispatcher +
+  model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close (P2 reference-port
+  floor ~4,100 nb, band 4,000-4,400); then P3 full RD; a4d deferred.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

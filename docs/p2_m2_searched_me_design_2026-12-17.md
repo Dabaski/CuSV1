@@ -204,7 +204,7 @@ the planning number).
 | P2-4 OBMC subpel | 232 | G4d golden | 150-250 | H | shared |
 | P2-5 ME entries | 159 | transcription + GM-detect golden | 200-350 | M | optional |
 | P2-6 rate tables + fork flip | 90+33 | G2 golden (is_i_slice=false) | 250-400 | H | YES (rdo) |
-| P2-7 inter fast costs | ~515 | G2 golden rows | 250-400 | H | YES (rdo) |
+| P2-7 inter fast costs | ~515 (ERRATA: ~950+ incl. pred-context family; see 5, P2-7 note) | G2 golden rows | 250-400 | H | YES (rdo) |
 | P2-8 refinement drivers | 707+~160 unlisted | transcription + G4 pure helpers | 350-600 | H | partial |
 | P2-9 dispatcher+model_rd+IFS | 62+58+122 | G4b/G4c + transcription | 200-350 | M | YES (new) |
 | P2-10 decision driver + A | 349+31 (+~50 wiring) | decision-trace + decode | 400-700 | H | YES |
@@ -214,6 +214,20 @@ the planning number).
 | P2-14 GM + GLOBALMV | 351+145 | correspondence golden + decode | 400-650 | H | YES |
 | P2-15 inter-intra + IFS | 0 new (P2-8/9) + ~40 A5 | golden + decision row + decode | 300-500 | H | shared |
 | P2-16 close | 0 | suite/GATE/decode matrix | 100-200 docs | L | no |
+
+**ERRATA (2026-12-17, from P2-5/P2-6 landing):** P2-5 LANDED 57d1dd9
+(motionEstimationB64 + performGmDetection; transcription + 13 mutations, no
+new G4d rows); P2-6 LANDED 87ab7cf (rdo fork flip + inter rate fill; G2
+expected_rdo 371,537 -> 579,777 B / 5,111 -> 5,311 lines, all 5,111
+pre-existing lines byte-identical; 4 exempt cells named). P2-7's ~515 nb
+is a floor: the reference's inter-reference pred-context family
+(entropy_coding.c:1701-1770 62 nb, :1780-2100 ~268 nb, comp_index :52-78
+24 nb, comp_group_idx :80-99 20 nb, switchable_interp :1530-1573 38 nb =
+~412 nb) plus ModeDecisionCandidate/Buffer/ModeDecisionContext carriers
+and a G2 rd_cost.c + entropy_coding.c extraction are required, so P2-7 is
+~950+ nb reference. P2 reference-port floor ~4,100 nb (band 4,000-4,400).
+P2-7 splits: 7a pred-context family + carriers (transcription/golden),
+7b cost functions + G2 rows.
 
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total

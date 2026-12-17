@@ -46,9 +46,10 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at bd6bc12 (398.00 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 87ab7cf (388.65 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
-  0759629, 398.47 s at 1a8579e, 397.36 s at 791343c; l4_intra 273-287 s, pipeline
+  0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12;
+  l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
@@ -189,7 +190,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   trees + l6 `mdSubpelSearch`/`readRefineMeMvs` bound through the real
   pruned tree; bd6bc12 OBMC subpel tree + `search_step_table`; l5 217/217
   cases / 100,800 assertions; pipeline 362/362 / 551,583; ctest 20/20 @
-  398.00 s; main GATE untouched 920,805 B / 442 lines). See
+  398.00 s; main GATE untouched 920,805 B / 442 lines). P2-5 57d1dd9
+  (`motionEstimationB64`, `performGmDetection`; 13 mutations killed;
+  transcription oracle) and P2-6 87ab7cf (rdo fork flip + inter rate fill:
+  `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 lines, +200
+  is_i_slice=false rows, all 5,111 pre-existing lines byte-identical; 4
+  exempt layout-terminator cells pinned divergent). P2-7 scoped at ~950+ nb
+  (ERRATA 3: pred-context family + carriers), not started. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

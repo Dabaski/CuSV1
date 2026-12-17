@@ -6182,6 +6182,85 @@ Slices as actually landed:
     DEVIATION NOTE: P2-3 changed the shared p2search generator in place
     (expected_p2search 615 -> 665 rows); the main expected_primitives GATE
     is separate and untouched.
+  P2-5 + P2-6 LANDED (2026-12-17; P2-7 scoped, NOT started):
+    57d1dd9 P2-5: `svt_aom_motion_estimation_b64` (motion_estimation.c:2888-
+    2963) + `perform_gm_detection` (:2636-2735) ported into
+    `motion::me_drivers` (`motionEstimationB64`, `performGmDetection`);
+    PcsCtx += rcMeAllowGm/gmEnabled; MeCtx += tfMeExitTh/tfUsePred64x64OnlyTh;
+    motion_search exports mvxt/mvyt + the two coefficients.c:291-310
+    conversion tables; MeEntryCtx carries the frame scalars. RED = compile
+    C2039 rcMeAllowGm/gmEnabled + C3861 performGmDetection; GREEN: GM test 66
+    assertions (480p 64-PU and >480p 16-PU walks, thresholds 4/32 vs 8/36
+    strict, 32-vs-33 tot_cnt/2, both conversions with negative controls,
+    per-(list,ref) bucketing, directions 0/1/2/3, write index) + entry test
+    1,128 assertions (64x64 gradient fixture, +2/+1 shifted refs -> unique
+    full-pel MV pack(y=-1,x=-2), SAD 0; static bypass candidate branches,
+    partial extent 60x52->64x56, b64_index 2, GM active write, gmEnabled=0
+    clear, mrp-off vs general split, prune matrix, MCTF early-exit, me_type
+    != ME_MCTF skip). Second nano-cycle honesty note: entry test passed on
+    first build after the GM compile-RED drove both ports, so 13 mutations
+    of me_drivers.cpp/motion_search.cpp were applied and ALL killed; named
+    equivalences: single-ref vs general candidate path identical for
+    numOfRef [1,0]; GM activeTh 4->5 and 32->33 equivalent. No new G4d rows
+    (transcription oracle; expected_p2search unchanged 60,034 B / 665 rows).
+    87ab7cf P2-6: inter rate tables + rdo fork flip (serialized G2 event).
+    Generator: rdo_shims.h inter CONFIG forks :64-79 0 -> pinned non-RTC 1
+    (OBMC/INTER_COMPOUND/INTER_INTRA/WARP); get_interinter_wedge_bits
+    (md_rate_estimation.c:24-27) extracted; wedge bits from
+    wedge_params_lookup; 20 inter CDF families in shim FRAME_CONTEXT filled
+    at the END of fill_fc_lcg (appended LCG draws -> pre-P2-6 fixtures
+    unchanged); emit_estimate_syntax_rate_inter() at end of main(): 4
+    is_i_slice=false cases tagged sr_inter_* (old Section-2 cursor
+    untouched). Port: rate_est.* inter dimensions + 20 fac-bit families on
+    MdRateEstimationContext + 20 inter CDF families on FcSyntaxCdfs;
+    estimateSyntaxRate(me, is_i_slice, ...) + the !is_i_slice block
+    (md_rate_estimation.c:270-363) verbatim; initFrameRateTables
+    (md_config_process.c:297-331) in md_inject.{h,cpp}; onePastGuard int
+    before initialized (ref motion_mode1 row-21 / inter_intra_mode row-3
+    terminators land on port nmv_vec_cost[0]/intrabc[0]); motion_mode/
+    motion_mode1 declared at block end. RED: sr_inter tests ran against the
+    pre-P2-6 expected_rdo.txt -> REQUIRE(t.size()==3) got 0, exempt cells
+    size>=3 got 0 (2 failed / 4 assertions, 336 skipped). GREEN: l16_rdo
+    338/338 cases / 6,922,191 assertions (3 new: sr_inter 4 cases/200
+    assertions, exempt pin, initFrameRateTables 27); golden sr* 5/5 / 752;
+    simulated mutants killed (wedge gate always-true, comp_group_idx loop
+    -1, is_i_slice gate dropped). GUARD: expected_rdo.txt 371,537 ->
+    579,777 B / 5,111 -> 5,311 lines (+208,240 B / +200 rows = 4 cases x 50
+    rows); byte-prefix compare old vs new = TRUE (all 5,111 pre-P2-6 lines
+    byte-identical); Compare-Object = exactly the 200 appended lines; Lead
+    re-verified prefix identical + golden_rdo twice byte-identical + diff 0.
+    Named deviations: (1) initFrameRateTables' fc-selection arm
+    (md_config_process.c:303-314) stays with the l6/l7 frame-context owner
+    (port FRAME_CONTEXT is split across l7 EcFrameContext + InterFc; the
+    compound/wedge/inter-intra default tables are P2-12/P2-15 extracts);
+    (2) shim inter cdfs are LCG-driven; (3) wedge bits shim = bits column
+    only; (4) onePastGuard layout difference; (5) 4 exempt cells in
+    is_i_slice=false rows (sr_inter_swi[0], sr_inter_mm[0], sr_inter_fi[0],
+    sr_inter_ib[0]) - ref layout-terminator UB landings vs port order,
+    exempted AND pinned divergent; all else strict; (6) estimateIntraInterRate
+    kept as its own entry; is_i_slice=true branch unchanged; (7) extract_rdo
+    regenerates svt_rdo_gen.c.
+    MEASURED at 87ab7cf: ctest 20/20 @ 388.65 s (run twice at the combined
+    tree: 390.39 s and 388.65 s; l4_intra 274.64, l5_motion 22.95 [220/220
+    cases / 102,074 assertions], pipeline 72.58, l16_rdo 0.82); Lead
+    re-verified at HEAD: main GATE 920,805 B / 442 lines / diff 0;
+    expected_p2search 60,034 B / diff 0; expected_rdo 579,777 B / diff 0 +
+    intra prefix identical; ctest -R "l5_motion|l16_rdo|pipeline" 3/3 @
+    94.86 s. Artifacts unchanged (11); coverage unchanged at 74.4% / 111,418
+    / WIRED 44.2%. P2-7 NOT started (scoping evidence): listed ~520 nb
+    (estimate_ref_frame_type_bits rd_cost.c:643-779, get_compound_mode_rate
+    :783-847, svt_aom_get_switchable_rate :849-866, av1_inter_fast_cost_light
+    :870-1004, svt_aom_inter_fast_cost :1005-1202,
+    estimate_ref_frames_num_bits :7947-7978) is a floor: needs the
+    inter-reference pred-context family NOT in l16 (comp_reference_type
+    entropy_coding.c:1701-1770 62 nb, comp/uni/single/bwdref contexts
+    :1780-2100 ~268 nb, comp_index :52-78 24 nb, comp_group_idx :80-99 20 nb,
+    switchable_interp :1530-1573 38 nb = ~412 nb) reading MacroBlockD/xd +
+    ModeDecisionCandidate/Buffer/ModeDecisionContext carriers + a G2
+    rd_cost.c + entropy_coding.c extraction with xd/pcs/ctx shims: P2-7
+    ~950+ nb reference. ERRATA 3 recorded in gap_itemization + P2 design:
+    P2 reference-port floor ~4,100 nb (band 4,000-4,400). Suggested split:
+    7a pred-context family + carriers; 7b cost functions + G2 rows.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6334,17 +6413,26 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   trees bound into l6 md_core + OBMC subpel tree; l5 217/217 / 100,800
   assertions; pipeline 362/362 / 551,583; full ctest 20/20 @ 398.00 s at
   bd6bc12; main GATE 920,805 B / 442 lines / diff 0; coverage unchanged.
-  NEXT ACT: P2-5..P2-9 per docs/p2_m2_searched_me_design_2026-12-17.md:
-  P2-5 ME entry + GM active-block detection (motionEstimationB64,
-  performGmDetection; PcsCtx + rcMeAllowGm/gmEnabled); P2-6 inter rate
-  tables + rdo fork flip (serialized golden_gen/rdo + expected_rdo.txt;
-  intra rows must stay byte-identical); P2-7 inter fast costs (G2 rows);
-  P2-8 refinement drivers (calc_target_weighted_pred, is_valid_mv_diff/
+  After P2-5/P2-6 (57d1dd9, 87ab7cf): motionEstimationB64 + performGmDetection
+  landed (13 mutations killed); rdo fork flip + inter rate fill landed
+  (expected_rdo 371,537 -> 579,777 B / 5,111 -> 5,311 lines, all 5,111
+  pre-existing intra lines byte-identical); l16_rdo 338/338 / 6,922,191
+  assertions; l5 220/220 / 102,074; pipeline 362/362; ctest 20/20 @ 388.65 s
+  at 87ab7cf; main GATE 920,805 B / 442 lines / diff 0; expected_p2search
+  60,034 B / diff 0; coverage unchanged.
+  NEXT ACT: P2-7 per docs/p2_m2_searched_me_design_2026-12-17.md (ERRATA 3:
+  ~950+ nb, not ~515): 7a inter-reference pred-context family (entropy_coding.c
+  :1701-1770, :1780-2100, :52-78, :80-99, :1530-1573 ~412 nb) + ModeDecision
+  carriers; 7b estimate_ref_frame_type_bits/estimate_ref_frames_num_bits/
+  get_compound_mode_rate/svt_aom_get_switchable_rate/av1_inter_fast_cost_light/
+  svt_aom_inter_fast_cost + G2 rows (rd_cost.c + entropy_coding.c extraction
+  with xd/pcs/ctx shims; append-only expected_rdo, intra prefix guard);
+  then P2-8 refinement drivers (calc_target_weighted_pred, is_valid_mv_diff/
   check_mv_validity/mv_check_bounds, pick_interintra_wedge,
   inter_intra_search, model_rd_for_sb_with_curvfit, wm/obmc refinement,
   single_motion_search with the OBMC arm); P2-9 dispatcher + model_rd_for_sb
-  + IFS; then P2-10..P2-15 artifacts A-F and P2-16 close (budget ~3,700 nb,
-  band 3,500-4,000); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  + IFS; P2-10..P2-15 artifacts A-F; P2-16 close (P2 reference-port floor
+  ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

@@ -36,6 +36,24 @@
 > 12,235. The unlisted items partially overlap the A3 3,067 / A4 2,071
 > accounting residuals; exact conservation is re-struck with the wall ledger
 > (follow-up). P2 reference-port budget: ~3,700 nb (band 3,500-4,000).
+>
+> **ERRATA 3 (P2-7 scope audit, 2026-12-17, from P2-5/P2-6 landing):** the
+> slice-table P2-7 row (~515 nb inter fast costs) is also a floor. The
+> reference's inter-reference pred-context family is required by those cost
+> functions and is NOT yet landed in l16: `svt_aom_get_comp_reference_type_context_new`
+> (entropy_coding.c:1701-1770, 62 nb), the comp/uni/single/bwdref pred
+> contexts (:1780-2100, ~268 nb), comp_index (:52-78, 24 nb), comp_group_idx
+> (:80-99, 20 nb) and switchable_interp pred ctx (:1530-1573, 38 nb) =
+> ~412 nb of helpers reading MacroBlockD/xd (above/left mi, reference
+> counts, order hints), plus ModeDecisionCandidate/Buffer/ModeDecisionContext
+> carriers and a G2 extraction of rd_cost.c + entropy_coding.c with
+> xd/pcs/ctx shims. P2-7 is therefore ~950+ nb reference + carriers, NOT
+> ~515; P2 reference-port floor becomes ~4,100 nb (band 4,000-4,400) before
+> P2-8/P2-9 are re-scoped. Also measured at P2-6: the G2 `expected_rdo.txt`
+> grew 371,537 -> 579,777 B / 5,111 -> 5,311 lines (+200 rows = 4
+> is_i_slice=false cases x 50 rows), all 5,111 pre-existing lines
+> byte-identical; 4 exempt cells in the inter rows are layout-terminator
+> UB landings pinned divergent by a dedicated test (named deviation).
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
