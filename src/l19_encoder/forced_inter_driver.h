@@ -30,4 +30,22 @@ std::uint32_t encodeForcedInterFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
                                      const pixels::Plane& srcY, const pixels::Plane& srcU,
                                      const pixels::Plane& srcV);
 
+// M1-a4c: the 2x2-of-32x32 sibling driver (docs/m1_a4c_design_2026-12-17.md
+// sec 5 a4c5). Same real-adapter, two-frame structure as encodeForcedInterFrame
+// but the grid is 2x2 of 32x32 leaves and frame 0 is the CS4 S=16 (ecs416)
+// keyframe:
+//   frame 0 = pipeline::encodeFrameChromaQ (lumaB 32, qindex 100; ecs416);
+//   frame 1 = pipeline::encodeFrameInterQ (lumaB 32: root PARTITION_SPLIT +
+//             four 32x32 NONE leaves, neighbor contexts, luma TX_32X32 with
+//             the inter tx-type symbol, U/V TX_16X16) with
+//             l19_encoder::interPredictAdapter as the cl::InterPredictionFn
+//             and frame 0's recon as the reference;
+//   TU      = bitstream::assembleTwoFrameTUv3(key ecs416 tile, inter2x2 tile, 64).
+// The output is the committed structural_inter_64_g32.obu stream (decode gate:
+// tools/verify_decode4.ps1 -Inter2 64). encodeForcedInterFrame and its artifact
+// are untouched.
+std::uint32_t encodeForcedInter2x2Frame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                        const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                        const pixels::Plane& srcV);
+
 }  // namespace l19_encoder

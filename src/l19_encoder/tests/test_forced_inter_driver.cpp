@@ -91,3 +91,51 @@ TEST_CASE("l19 encodeForcedInterFrame: real-adapter 2-frame TU == committed arti
     REQUIRE(rd == tuSize);
     for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)fileBytes[i]);
 }
+
+// M1-a4c: the l19 driver `encodeForcedInter2x2Frame` - the real-adapter 2x2
+// 32x32 two-frame stream. Frame 0 = the CS4 S=16 (ecs416) keyframe walk
+// (lumaB 32); frame 1 = pipeline::encodeFrameInterQ with lumaB 32 (root
+// PARTITION_SPLIT + four 32x32 NONE leaves, neighbor contexts, luma TX_32X32
+// with the inter tx-type symbol, U/V TX_16X16) through the REAL a1 adapter;
+// packed by bitstream::assembleTwoFrameTUv3. Three-way identity: assembled TU
+// == committed structural_inter_64_g32.obu == generator gate line
+// tu_inter64_g32. Decode gate: tools/verify_decode4.ps1 -Inter2 64.
+TEST_CASE("l19 encodeForcedInter2x2Frame: real-adapter g32 2-frame TU == committed artifact == gate") {
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    unsigned char tu[4096];
+    memset(tu, 0, sizeof(tu));
+    const std::uint32_t tuSize =
+        l19_encoder::encodeForcedInter2x2Frame(tu, (std::uint32_t)sizeof(tu), srcY, srcU, srcV);
+    REQUIRE(tuSize > 0);
+
+    // 1. the generator gate line tu_inter64_g32
+    unsigned char gateBytes[4096];
+    memset(gateBytes, 0, sizeof(gateBytes));
+    const size_t gateN = loadGateBytes("tu_inter64_g32", gateBytes, sizeof(gateBytes));
+    REQUIRE(gateN > 0);
+    REQUIRE(tuSize == (std::uint32_t)gateN);
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)gateBytes[i]);
+
+    // 2. the committed artifact src/l8_bitstream/tests/goldens/structural_inter_64_g32.obu
+    // (bytes extracted mechanically from the generator tu_inter64_g32 gate line)
+    const std::string path =
+        std::string(REPO_ROOT) + "/src/l8_bitstream/tests/goldens/structural_inter_64_g32.obu";
+    FILE* fp = nullptr;
+    fopen_s(&fp, path.c_str(), "rb");
+    REQUIRE(fp != nullptr);
+    unsigned char fileBytes[4096] = {0};
+    const size_t rd = fread(fileBytes, 1, sizeof(fileBytes), fp);
+    fclose(fp);
+    REQUIRE(rd == tuSize);
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)fileBytes[i]);
+}
