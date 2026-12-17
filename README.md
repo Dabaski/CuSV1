@@ -29,14 +29,17 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Twelve committed `.obu` artifacts - nine
+filtering and utility modules. Thirteen committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
-contexts and the luma inter tx-type symbol) and the first searched-decision
+contexts and the luma inter tx-type symbol), the first searched-decision
 two-frame stream (`structural_inter_search64.obu`, 201 B: ME + AMVP/injections
 + `mdStage0` + `fastLoopCore` + strict-`<` argmin, v4 headers; frame 1 NEWMV
-with subpel MV (4,-32), its committed recon `inter_search64_recon.raw`) -
+with subpel MV (4,-32), its committed recon `inter_search64_recon.raw`),
+and the first searched 2x2 grid stream (`structural_inter_search64_g32.obu`,
+236 B: four searched 32x32 leaves with neighbour-derived AMVP/DRL/mode/ref
+contexts, its committed recon `inter_search64_g32_recon.raw`) -
 have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 
@@ -47,12 +50,15 @@ l8), the forced 64x64 inter emission walk + l19 two-frame driver +
 ffmpeg-verified artifact (a4b: `-Inter 64` gate 6/6 planes), the 2x2
 32x32 inter walk with neighbor contexts + luma inter tx-type + l19 driver +
 artifact (a4c: `structural_inter_64_g32.obu`, `-Inter2 64` gate 6/6 planes),
-and the P2-10 searched decision driver (ME + AMVP + injections + `mdStage0` +
+the P2-10 searched decision driver (ME + AMVP + injections + `mdStage0` +
 `fastLoopCore` + real dispatcher + inter fast cost) with its searched
 emission + v4 header + l19 driver + artifact A
-(`structural_inter_search64.obu`, `-InterSearch 64` gate 6/6 planes). The
+(`structural_inter_search64.obu`, `-InterSearch 64` gate 6/6 planes), and the
+P2-11 per-leaf grid driver (neighbour-derived AMVP/DRL/mode/ref contexts) +
+searched 2x2 emission + artifact B (`structural_inter_search64_g32.obu`,
+`-InterSearch2 64` gate 6/6 planes, libaom cross-decode). The
 forced-decision M1 spine is closed and P2/M2 searched-ME parity is in
-progress (P2-1..P2-10 landed of P2-1..P2-16); it is still a fixed single
+progress (P2-1..P2-11 landed of P2-1..P2-16); it is still a fixed single
 decision cell with no full-RD policy, no CLI/ABI/stream output and no
 general encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,

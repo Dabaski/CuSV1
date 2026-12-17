@@ -365,11 +365,12 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 377.26 s** (measured 2026-12-17 at 9e16193;
+- **ctest: 20/20 passed, 0 failed, 374.82 s** (measured 2026-12-17 at 36d760e;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
-  at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009; l4_intra
+  at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193;
+  l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -380,7 +381,7 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
-- **Committed artifacts: 12 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 13 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -395,8 +396,15 @@ ceiling, not a working encoder.
   mdStage0 + fastLoopCore + strict-< argmin; chosen NEWMV with subpel MV
   (4,-32)); v4 headers with allow-high-precision bit; ffmpeg 8.1.2 decodes
   12,288 B, F0 vs ecs432_recon_*, F1 vs committed inter_search64_recon.raw
-  (6,144 B), 6/6 planes 0 differing; `-InterSearch 64` gate). All one
-  tile; no lossless artifact yet.
+  (6,144 B), 6/6 planes 0 differing; `-InterSearch 64` gate; plus
+  `structural_inter_search64_g32.obu`, 236 B, the P2-11b searched 2x2 grid
+  stream: frame 0 = ecs432 c32 keyframe walk, frame 1 = four searched 32x32
+  leaves with neighbour-derived AMVP/DRL/mode/ref contexts (TL NEWMV mv
+  (0,-36); TR NEARESTMV; BL NEWMV mv (-18,-32); BR NEWMV mv (-26,-32) drl 1),
+  TX_32X32 luma inter tx-type + TX_16X16 chroma; ffmpeg decodes 12,288 B, F0
+  vs ecs432_recon_*, F1 vs committed inter_search64_g32_recon.raw (6,144 B),
+  6/6 planes 0 differing; libaom-av1 cross-decode 0/6,144; `-InterSearch2
+  64` gate). All one tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
@@ -532,8 +540,40 @@ ceiling, not a working encoder.
   35c 512/1,792 cross-check bad; GREEN filtered lambda/ordinal tests 10/10 /
   333 assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/
   artifact A unchanged (computeRdMult reproduces 28,883 / lambda 33,847).
-  NEXT: P2-11 artifact B (2x2 32x32 searched + neighbor contexts + inter
-  tx-type), P2-12..P2-15 artifacts C-F, P2-16 close.
+  P2-11a efc5168 (per-leaf searched 2x2 driver + neighbour contexts: mbmi
+  grid; AMVP stack/DRL + mode_ctx/ref contexts from neighbours
+  (setupRefMvList/generateAv1MvpTable/computeInterModeCtxLight); drl_index
+  read from s->injCand[candIdx].drlIndex; latent P2-10 n8 fix 8 -> 16; G2
+  dtrace2 4 rows: TL NEWMV mv(0,-36) drl0; TR NEARESTMV cost 3067144; BL
+  NEWMV mv(-18,-32) drl0; BR NEWMV mv(-26,-32) drl1 cost 62173838; RED
+  CHECK(ac.fastCost == r.costs[c]) 62193737 == 62173838, 538 | 536 passed |
+  2 failed; GREEN 2/2 cases / 538; ctest 20/20 @ 373.52 s; expected_rdo
+  652,194 -> 652,752 B / 6,501 lines (+4 rows, prefix identical)) and
+  P2-11b 36d760e (searched 2x2 emission; writeDrlIdx; artifact B
+  structural_inter_search64_g32.obu 236 B sha256 EFB41736...4F4046 +
+  inter_search64_g32_recon.raw 6,144 B sha256 E5505760...F508FC +
+  -InterSearch2 64 gate 6/6 planes + libaom cross-decode; l19 20/20 / 53,791
+  three-way test; l6 filtered 8/8 / 13,347; l8 37/37 / 6,566; ctest 20/20 @
+  374.82 s; GATE/expected_p2search unchanged) LANDED. FINDING: emitted
+  single-ref contexts come from writeRefFrames -> getPredCdfSingleRefP* ->
+  xd->neighbors_ref_counts (local p1/p3/p4 in both leaf walks are readback
+  bookkeeping only; M2 survived); M2c zeroing xdL7.neighbors_ref_counts
+  gives 237 vs 236 B and F1 3,071/6,144 differ; M1/M3/M4 killed by TU
+  mismatch + libdav1d error + F1 6,144/6,144. FFMPEG VERSION CORRECTION
+  (measured 2026-12-17): ffmpeg on PATH is 8.0.1-full_build-www.gyan.dev
+  (libdav1d default), NOT the 8.1.2 named earlier in this file; all four
+  decode gates (-Inter 64, -Inter2 64, -InterSearch 64, -InterSearch2 64)
+  re-ran exit 0 / 6/6 planes under 8.0.1; content checks are vs committed
+  generator recon bytes. Deviations: reference planes still need caller-side
+  8-px edge extension; searched cells single-ref LAST 4:2:0 only; NEARESTMV
+  MV neighbour-derived (no MV syntax); TX_32X32 luma inter tx-type +
+  TX_16X16 chroma unchanged. NEXT: P2-12 artifact C (multi-reference +
+  compound: 3-frame stream, ref_frame_idx/refresh_frame_flags/
+  reference_mode, l7 writers/CDFs comp_group_idx/compound_type/wedge_idx/
+  compound_index/mask bits/sign, multi-ref injection + reference pruning,
+  compound average + masked wedge/diffwtd; enable_jnt_comp off first,
+  compound_idx == 1 asserted, order hints off), P2-13..P2-15 artifacts D-F,
+  P2-16 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

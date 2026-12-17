@@ -307,6 +307,26 @@ assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu
 unchanged; computeRdMult reproduces 28,883 / lambda 33,847. P2 remaining:
 P2-11..P2-15 artifacts B-F, P2-16 close.
 
+**P2-11 LANDED (2026-12-17):** P2-11a efc5168 (per-leaf searched 2x2 driver +
+neighbour contexts: mbmi grid; AMVP stack/DRL + mode_ctx/ref contexts from
+neighbours; drl_index from s->injCand.drlIndex; latent P2-10 n8 8 -> 16 fix;
+G2 dtrace2 4 rows: TL NEWMV mv(0,-36) drl0, TR NEARESTMV, BL NEWMV
+mv(-18,-32) drl0, BR NEWMV mv(-26,-32) drl1 cost 62173838; RED
+CHECK(ac.fastCost == r.costs[c]) 62193737 == 62173838, 538 | 536 passed | 2
+failed; l6 filtered 2/2 / 538; ctest 20/20 @ 373.52 s) and P2-11b 36d760e
+(searched 2x2 emission; artifact B structural_inter_search64_g32.obu 236 B
++ inter_search64_g32_recon.raw 6,144 B + -InterSearch2 64 gate 6/6 planes
++ libaom cross-decode; l19 20/20 / 53,791 three-way test; l6 filtered 8/8 /
+13,347; l8 37/37 / 6,566; ctest 20/20 @ 374.82 s). expected_rdo 652,194 ->
+652,752 B / 6,501 lines (+4 rows, prefix identical); GATE/expected_p2search
+unchanged; 13 committed .obu. FINDING: emitted single-ref contexts come
+from writeRefFrames -> getPredCdfSingleRefP* -> xd->neighbors_ref_counts
+(local p1/p3/p4 are readback bookkeeping only; M2 survived); M2c zeroing
+neighbors_ref_counts gives 237 vs 236 B and F1 3,071/6,144 differ.
+FFMPEG VERSION CORRECTION: ffmpeg on PATH measured 8.0.1-full_build
+(earlier docs named 8.1.2); all four decode gates re-ran green under 8.0.1.
+P2 remaining: P2-12..P2-15 artifacts C-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

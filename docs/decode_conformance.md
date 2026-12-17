@@ -14,7 +14,8 @@ full decode (libdav1d silent, exit 0; ffprobe av1/32x32/gray/pc).
 content 1:1: all 1024 decoded pixels equal the generator's recon
 (byte-diffs 0/1024; the fingerprint: the first pixels `05 08 0c 11`
 - the ecfrm_recon row-0 values 5 8 12 17). Measured by
-`tools/verify_decode4.ps1` (ffmpeg 8.1.2 / libdav1d 1.5.3-62, exit 0).
+`tools/verify_decode4.ps1` (ffmpeg on PATH / libdav1d, exit 0; see the
+ffmpeg-version correction note in the inter-artifact section below).
 - Per-geometry content 1:1 CLOSED (FS-series): all five committed
 artifacts decode with ffmpeg exit 0 AND the decoded picture equals the
 generator's recon line per geometry:
@@ -89,6 +90,33 @@ Mode-decision/composition remain project-defined policy.
     `inter_search64_recon.raw` (6,144 B; 4096/1024/1024 bytes 0 differing).
     Gate: `tools/verify_decode4.ps1 -InterSearch 64`. The `-Inter 64` and
     `-Inter2 64` cells and the nine keyframe artifacts are unchanged.
+- **Inter searched 2x2 grid stream, artifact B (P2-11b, 2026-12-17):
+    content 1:1, 6/6 planes.** `structural_inter_search64_g32.obu` (236 B:
+    TD + SPS_multi + frame-0 v4 keyframe OBU + TD + searched 2x2 OBU; 64x64
+    4:2:0 q100; frame 0 = ecs432 c32 keyframe walk; frame 1 = four searched
+    32x32 leaves in a 2x2 grid with root PARTITION_SPLIT and neighbor-derived
+    AMVP/DRL/mode_ctx/ref contexts: TL NEWMV mv (0,-36) pred (0,0) drl 0;
+    TR NEARESTMV mv (0,-36) (neighbour-derived, no MV syntax); BL NEWMV mv
+    (-18,-32) pred (0,-36) drl 0; BR NEWMV mv (-26,-32) pred (-18,-32) drl 1
+    (drlCtx {0,-1}); TX_32X32 luma inter tx-type + TX_16X16 chroma).
+    Decodes under ffmpeg to 12,288 B (2 x 6,144): frame 0 Y/U/V match
+    `ecs432_recon_y/u/v`; frame 1 Y/U/V match the committed
+    `inter_search64_g32_recon.raw` (6,144 B; 4096/1024/1024 bytes 0
+    differing); libaom-av1 cross-decode gives the same 0/6,144 diff. Gate:
+    `tools/verify_decode4.ps1 -InterSearch2 64`. The `-Inter 64`, `-Inter2 64`
+    and `-InterSearch 64` cells and the nine keyframe artifacts are
+    unchanged.
+- **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
+    ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
+    (libdav1d default decoder), not the 8.1.2 that earlier entries in this
+    file (and AGENTS.md / the todo) named. All four decode gates (`-Inter 64`,
+    `-Inter2 64`, `-InterSearch 64`, `-InterSearch2 64`) were re-run at
+    `36d760e` under 8.0.1 and all exit 0 with six planes content-1:1; the
+    content comparison is against committed generator recon bytes and is
+    decoder-version independent for these streams. Artifact B additionally
+    cross-decoded with `-c:v libaom-av1` (12,288 B, F1 0/6,144 diff). Older
+    "ffmpeg 8.1.2" lines below are historical measurements and should be read
+    as "the ffmpeg on PATH at that time".
 - Our writer <-> aom-entdec roundtrip is EXACT on every TD probe rung
 (adaptation on): the arithmetic, the CDF evolution and the defaults
 are internally consistent with aom's own decoder primitives.
@@ -505,11 +533,13 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is TWELVE .obu files
+the top of this file), so the committed artifact set is THIRTEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
-the P2-10b searched-decision 2-frame stream; plus its committed recon
-`inter_search64_recon.raw`, 6,144 B), all content-1:1 on every plane/frame.
+the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
+the P2-11b searched 2x2 grid 2-frame stream; plus their committed recons
+`inter_search64_recon.raw` and `inter_search64_g32_recon.raw`, 6,144 B each),
+all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
 `U 165/1024, V 205/1024` to exact on all three planes at CS7. c4 went from

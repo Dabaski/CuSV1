@@ -6749,6 +6749,98 @@ Slices as actually landed:
     sha256 6a040acf...a4be68 diff 0, artifact A sha256 e734ebfb...c09b94,
     ctest -R "pipeline|l17_inter|l16_rdo|l8_bitstream|l19_encoder" 5/5 @
     71.23 s.
+  P2-11a + P2-11b LANDED (2026-12-17; 13 of 16 P2 slices done; artifact B =
+  searched 2x2 grid with neighbour contexts; next P2-12 artifact C):
+    efc5168 P2-11a: per-leaf searched 2x2 driver + neighbour contexts +
+    dtrace2 rows. New src/l6_pipeline/inter_grid_ctx.{h,cpp};
+    inter_decision.{h,cpp}; CMakeLists; new tests/test_p2_11_grid_decision.cpp;
+    golden main_rdo.c + expected_rdo.txt. Per-leaf driver with an mbmi grid:
+    each leaf's AMVP stack/DRL and mode_ctx/ref contexts come from
+    reconstructed neighbours (setupRefMvList/generateAv1MvpTable/
+    computeInterModeCtxLight); NEARESTMV is neighbour-derived (no MV
+    syntax). Fixed in the same slice: the fast-cost callback read
+    costCand.drl_index=0 because the MdCand projection has no drl_index (now
+    reads s->injCand[candIdx].drlIndex); latent P2-10 bug: 64x64 leaf
+    ampXd.n8_w/n8_h were 8, reference set_mi_row_col uses n8 =
+    mi_size_wide[bsize] = 16 (no behaviour change on the no-neighbour TL
+    leaf; P2-10 dtrace 254/254, artifact A unchanged). dtrace2 rows
+    (append-only after dtrace 0..5; q100 lambda 33847): TL leaf0 modeCtx 0 /
+    refMvCount 0 / nrc 0, 2 cands, chosen NEWMV mv(0,-36) pred(0,0) drl0
+    costs 15154838 / 2516230; TR leaf1 left=TL modeCtx 50 / count 1 / weight
+    688 / nrc[LAST]=1, 1 cand (refined ME MV == TL MV so NEWMV deduped),
+    chosen NEARESTMV mv(0,-36), cost 3067144; BL leaf2 above=TL modeCtx 50 /
+    count 1 / weight 692 / nrc[LAST]=1, chosen NEWMV mv(-18,-32) pred(0,-36)
+    drl0 costs 38616328 / 24031802; BR leaf3 above=TR left=BL modeCtx 84 /
+    count 2 / weights 692/688 / nrc[LAST]=2, chosen NEWMV mv(-26,-32)
+    pred(-18,-32) drl1 costs 105597429 / 62173838, drlCtx {0,-1}, drlCtxNear
+    {-1,-1}. RED (mutation capture - the fast-cost callback hardcoded
+    drl_index=0): test_p2_11_grid_decision.cpp:253 CHECK(ac.fastCost ==
+    r.costs[c]) values CHECK(62193737 == 62173838); :257 chosenCost same; 2
+    cases | 1 passed | 1 failed; assertions 538 | 536 passed | 2 failed.
+    GREEN: P2-11a filtered 2/2 cases / 538 assertions; P2-10+P2-11 6/6
+    cases / 825; full ctest 20/20 @ 373.52 s at efc5168; GATE 920,805 B /
+    442 lines diff 0; expected_rdo 652,194 -> 652,752 B / 6,497 -> 6,501
+    lines (+4 rows, prefix byte-identical); expected_p2search 60,034 B / 665
+    rows unchanged; 12 .obu + artifact A unchanged.
+    36d760e P2-11b: searched 2x2 emission + artifact B + -InterSearch2 gate.
+    Files: inter_emission.{h,cpp}; pipeline.{h,cpp};
+    tests/test_p2_11_grid_decision.cpp; src/l19_encoder/forced_inter_driver.
+    {h,cpp}; tests/test_forced_inter_driver.cpp; tools/verify_decode4.ps1;
+    goldens structural_inter_search64_g32.obu (236 B, sha256 EFB41736FC863AB
+    715C6CEF831066ECBB1AB33F4085AD24CEEEE43896D4F4046) +
+    inter_search64_g32_recon.raw (6,144 B, sha256 E5505760B49CF85A99947D28B
+    D78D61BA05BBC10D20A601BD9DF0AAF8BF508FC). Artifact B: 2-frame 64x64
+    4:2:0 q100; frame 0 = ecs432 c32 keyframe walk; frame 1 = four searched
+    32x32 leaves in a 2x2 grid (root PARTITION_SPLIT), neighbour-derived
+    AMVP/DRL/mode_ctx/ref contexts; emission writes refs/inter mode/drl
+    (writeDrlIdx)/encodeMv for NEWMV/tx-type. GREEN: l6 P2-10/P2-11/inter2x2
+    filtered 8/8 cases / 13,347 assertions (new searched-vs-forced emission
+    equivalence case, 27 assertions: forced-equivalent plan emits identical
+    tile/coeffs/eobs to the forced a4c walk; NEWMV and artifact-B DRL-1 plan
+    differ); l19 20/20 cases / 53,791 assertions (artifact-B three-way test:
+    driver TU == committed .obu, 4 leaf decisions == dtrace2 chosen fields,
+    direct walk recon == committed raw); l8 37/37 / 6,566; full ctest 20/20 @
+    374.82 s at 36d760e; GATE 920,805 B / 442 lines diff 0; golden_rdo diff
+    0; expected_rdo 652,752 B / 6,501 lines; expected_p2search 60,034 B / 665
+    rows unchanged. Decode: -InterSearch2 64 exit 0 (ffmpeg exit 0, yuv420p 2
+    frames 12,288 B; F0 vs ecs432_recon_*; F1 vs committed recon raw; 6/6
+    planes 0 differing; "INTER-SEARCH2 CONTENT 1:1"); libaom-av1 cross-decode
+    decodes 12,288 B, F1 0/6,144 diff; -InterSearch 64 (artifact A) 6/6 and
+    -Inter2 64 (forced g32) 6/6 still green. Mutations (all reverted before
+    commit; test + real decoder kill): M1 mode_ctx hardcoded 0 -> TU mismatch
+    (tu[i]: 229!=187, 208!=48, 166!=225, 78!=207), libdav1d "Decoding error:
+    Invalid data found when processing input", only F0 decoded, F1
+    6144/6144 differ; M2 forcing local p1/p3/p4 to 1 SURVIVED and clearing
+    xdL7.above_mi/left_mi SURVIVED (FINDING: emitted single-ref contexts
+    come from writeRefFrames -> getPredCdfSingleRefP* ->
+    xd->neighbors_ref_counts; local p1/p3/p4 in both leaf walks are readback
+    bookkeeping only, not the emission source); M2c zeroing
+    xdL7.neighbors_ref_counts -> artifact 237 vs 236 B, ffmpeg decodes but F1
+    3,071/6,144 differ first at 50; M3 drlCtx all -1 (no DRL symbol) -> TU
+    mismatch (139!=166, 53!=67, 196!=86), libdav1d error, F1 6144/6144
+    differ; M4 encodeMv allowHp 0 while v4 header still 1 -> TU mismatch
+    (55!=63, 12!=87), libdav1d error, F1 6144/6144 differ.
+    MEASURED at 36d760e (Lead re-verified): main GATE 920,805 B / 442 lines /
+    diff 0; golden_rdo 652,752 B / 6,501 lines / diff 0 + 652,194-byte
+    prefix byte-identical; golden_p2search 60,034 B / 665 rows / diff 0; 13
+    committed .obu (12 old byte-identical + 236 B artifact B) + 2 recon raw
+    (hashes match); all four decode gates (-Inter 64, -Inter2 64,
+    -InterSearch 64, -InterSearch2 64) exit 0, 6/6 planes, under ffmpeg
+    8.0.1-full_build-www.gyan.dev; ctest -R "pipeline|l19_encoder|
+    l8_bitstream|l17_inter|l16_rdo" 5/5 @ 71.36 s.
+    FFMPEG VERSION CORRECTION (measured 2026-12-17): the ffmpeg on PATH on
+    this machine is 8.0.1-full_build-www.gyan.dev (libdav1d default), NOT the
+    8.1.2 named earlier in this file/AGENTS; all four gates re-ran green
+    under 8.0.1 (content comparison is vs committed generator recon bytes,
+    decoder-version independent); artifact B also cross-decoded with
+    libaom-av1 (12,288 B, F1 0/6,144 diff). Earlier "ffmpeg 8.1.2" lines are
+    historical and mean "the ffmpeg on PATH at that time".
+    Deviations: reference planes still require caller-side 8-px edge
+    extension (P2-10 named deviation, unchanged); searched cell single-ref
+    LAST 4:2:0 only; NEARESTMV MV neighbour-derived (no MV syntax);
+    TX_32X32 luma inter tx-type + TX_16X16 chroma unchanged; -InterSearch2
+    script block run via `pwsh -NoProfile -File tools/verify_decode4.ps1
+    -InterSearch2 64`.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6953,10 +7045,24 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   SvtAv1FrameUpdateType ordinals; computeRdMult reproduces 28,883 / fixture
   lambda 33,847; filtered lambda/ordinal tests 10/10 / 333 assertions;
   ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/artifact A unchanged.
-  NEXT ACT: P2-11 artifact B (2x2 32x32 searched + neighbor contexts +
-  inter tx-type; mbmi grid, setupRefMvList/generateAv1MvpTable/
-  computeInterModeCtxLight, four-leaf decision-trace golden, searched
-  emission, decode 1:1); P2-12..P2-15 artifacts C-F; P2-16 close (P2
+  After P2-11a/P2-11b (efc5168, 36d760e): per-leaf searched 2x2 driver +
+  neighbour contexts + dtrace2 rows + searched 2x2 emission + artifact B
+  structural_inter_search64_g32.obu (236 B, -InterSearch2 64 6/6 planes,
+  libaom cross-decode) + 13 committed .obu; expected_rdo 652,194 -> 652,752
+  B / 6,501 lines (+4 rows, prefix byte-identical); l6 13,347 assertions
+  filtered / l19 20/20 / 53,791; ctest 20/20 @ 374.82 s at 36d760e; GATE
+  920,805 B / 442 lines / diff 0; expected_p2search 60,034 B. ffmpeg on PATH
+  measured 8.0.1-full_build (not 8.1.2; correction recorded). Single-ref
+  context emission source = xd->neighbors_ref_counts (writeRefFrames ->
+  getPredCdfSingleRefP*; local p1/p3/p4 are readback bookkeeping).
+  NEXT ACT: P2-12 artifact C (multi-reference + compound): 3-frame stream
+  (key + inter1 + inter2; inter2 references slots 0 and 1; ref_frame_idx/
+  refresh_frame_flags/reference_mode); port l7 writers/CDFs for
+  comp_group_idx, compound_type, wedge_idx, compound_index, mask bits/sign;
+  multi-ref injection + performMdReferencePruning; compound average + masked
+  wedge/diffwtd where allowed (keep enable_jnt_comp off first, compound_idx
+  == 1 asserted, order hints off); RED: G2 refs/compound rows + decision row
+  + decode 1:1; P2-13..P2-15 artifacts D-F; P2-16 close (P2
   reference-port floor ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5
   stream/filters; CLI/C ABI.
 

@@ -102,6 +102,15 @@
 > INTNL_ARF 6; RED trip 35b 8/8 failed at -1/3; GREEN 10/10 cases / 333
 > assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu
 > untouched).** Not a coverage move; estimate unchanged.
+> **UPDATE 7 (same day): P2-11 landed - P2-11a efc5168 (per-leaf searched
+> 2x2 driver + neighbour-derived AMVP/DRL/mode/ref contexts; G2 dtrace2 4
+> rows) and P2-11b 36d760e (searched 2x2 emission + artifact B
+> `structural_inter_search64_g32.obu` 236 B + `-InterSearch2 64` decode gate
+> 6/6 planes + libaom cross-decode; expected_rdo 652,194 -> 652,752 B /
+> 6,501 lines, prefix byte-identical).** The P2-11 scope was inside the
+> ~4,100 nb floor estimate; not re-struck. ffmpeg on PATH measured
+> 8.0.1-full_build (earlier docs named 8.1.2); correction recorded in
+> docs/todo.md and docs/decode_conformance.md.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 377.26 s | target #20 = l19_encoder; measured at 9e16193 |
+| ctest | 20/20 passed, 374.82 s | target #20 = l19_encoder; measured at 36d760e |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
-| Decoder conformance | 12 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers); 6/6 planes each; all one tile |
+| Decoder conformance | 13 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL, libaom cross-decode); 6/6 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -196,7 +196,7 @@ symbol surface and contexts, and reference frame selection. This includes
  is deferrable to P3 if the schedule tightens. Cells that change l7/l8
  headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
  after a4c, serialized like the generator. P2 does not re-baseline GATE or
-the twelve artifacts; it adds new cells; P3 re-baselines.
+the thirteen artifacts; it adds new cells; P3 re-baselines.
  P2-1..P2-4 LANDED (4b15189, 4d36ac7, bbf1b00, bd6bc12, 2026-12-17): new
  `golden_p2search` generator (G4c/G4d; 665 rows / 60,034 B; verbatim SVT
  mcomp/av1me search bodies + injected shims), mcomp subpel helpers
@@ -317,6 +317,30 @@ expected_p2search 60,034 B / 665 rows untouched; 11 artifacts untouched.
  Lead re-verified at 9e16193: GATE diff 0, golden_rdo diff 0, artifact A
  sha256 e734ebfb...c09b94, ctest -R "pipeline|l17_inter|l16_rdo|
  l8_bitstream|l19_encoder" 5/5 @ 71.23 s.
+P2-11a + P2-11b LANDED (efc5168, 36d760e, 2026-12-17): per-leaf searched
+2x2 driver + neighbour contexts (mbmi grid; AMVP stack/DRL + mode_ctx/ref
+contexts from neighbours; drl_index read from s->injCand.drlIndex; latent
+P2-10 n8 8 -> 16 fix; G2 dtrace2 4 rows: TL NEWMV mv(0,-36) drl0, TR
+NEARESTMV cost 3067144, BL NEWMV mv(-18,-32) drl0, BR NEWMV mv(-26,-32)
+drl1 cost 62173838; RED CHECK(ac.fastCost == r.costs[c]) 62193737 ==
+62173838, 538 | 536 passed | 2 failed) + searched 2x2 emission (writeDrlIdx;
+encodeMv; tx-type) + artifact B structural_inter_search64_g32.obu (236 B)
++ committed recon raw (6,144 B) + -InterSearch2 64 gate (6/6 planes,
+libaom-av1 cross-decode 0/6,144) + three-way l19 test. expected_rdo
+652,194 -> 652,752 B / 6,501 lines (+4 rows, prefix identical);
+l6 filtered 8/8 / 13,347; l19 20/20 / 53,791; l8 37/37 / 6,566; ctest
+20/20 @ 374.82 s at 36d760e; GATE/expected_p2search unchanged; 13
+committed .obu. FINDING: emitted single-ref contexts come from
+writeRefFrames -> getPredCdfSingleRefP* -> xd->neighbors_ref_counts
+(local p1/p3/p4 are readback bookkeeping only); M2c zeroing
+neighbors_ref_counts gives 237 vs 236 B and F1 3,071/6,144 differ;
+M1/M3/M4 killed by TU mismatch + libdav1d error + F1 6,144/6,144.
+FFMPEG VERSION CORRECTION: ffmpeg on PATH is 8.0.1-full_build-www.gyan.dev
+(libdav1d default), not the 8.1.2 named earlier; all four decode gates
+re-ran green under 8.0.1. Deviations: reference planes still need
+caller-side 8-px edge extension; searched cells single-ref LAST 4:2:0
+only; NEARESTMV neighbour-derived (no MV syntax); TX_32X32 luma inter
+tx-type + TX_16X16 chroma unchanged.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -341,7 +365,7 @@ that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
 the wiring, not wiring alone, and should build the vendored SVT encoder
 out-of-tree for side-by-side decision checks. P2's itemization errata are
 recorded at the top of `docs/gap_itemization_2026-12-17.md`.
-This changes emission behavior and re-baselines the goldens and the twelve
+This changes emission behavior and re-baselines the goldens and the thirteen
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
 where the reference's decisions define the output); decoder-verified streams;
@@ -435,8 +459,10 @@ build integration, pixel formats, validation harness, perf.
    (826738b), P2-9b IFS + dispatcher (7f1d768), P2-9c kPredGlobalGlobalMv
    fix (4e82b00), P2-10a decision driver + dtrace (abda317), P2-10b searched
    emission + artifact A + v4 header (b84c009), P2-10c lambda chain +
-   update-type ordinals (9e16193) LANDED.
-   NEXT: P2-11..P2-15 artifact cells B-F,
+   update-type ordinals (9e16193), P2-11a grid driver + dtrace2 (efc5168),
+   P2-11b searched 2x2 emission + artifact B + -InterSearch2 (36d760e)
+   LANDED.
+   NEXT: P2-12..P2-15 artifact cells C-F,
    P2-16 close; P2
    reference-port floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD
    decision parity (re-baseline).
@@ -457,7 +483,7 @@ build integration, pixel formats, validation harness, perf.
   (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
   the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
-and twelve artifacts; the user delegated the RD replacement on 2026-12-17, so
+and thirteen artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build

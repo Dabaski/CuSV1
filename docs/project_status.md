@@ -46,11 +46,11 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 9e16193 (377.26 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 36d760e (374.82 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
-  7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009;
+  7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -61,7 +61,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Twelve committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Thirteen committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -79,7 +79,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   strict-< argmin, chosen NEWMV with subpel MV (4,-32); v4 headers; ffmpeg
   8.1.2 -> 12,288 B, F0 vs `ecs432_recon_y/u/v`, F1 vs committed
   `inter_search64_recon.raw` (6,144 B), 6/6 planes 0 differing; new
-  `tools/verify_decode4.ps1 -InterSearch 64`). Their decoder acceptance and
+  `tools/verify_decode4.ps1 -InterSearch 64`), and the first searched 2x2
+  grid stream (`structural_inter_search64_g32.obu`, 236 B: four searched
+  32x32 leaves with neighbour-derived AMVP/DRL/mode/ref contexts; ffmpeg ->
+  12,288 B, F0 vs `ecs432_recon_y/u/v`, F1 vs committed
+  `inter_search64_g32_recon.raw` (6,144 B), 6/6 planes 0 differing; libaom
+  cross-decode 0/6,144; new `tools/verify_decode4.ps1 -InterSearch2 64`).
+  ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
+  in earlier entries; all four decode gates re-ran green under 8.0.1). Their
+  decoder acceptance and
   reconstruction comparisons are recorded per artifact and plane in
   [decoder conformance](decode_conformance.md). Lossless artifacts do not
   exist; all are one tile.
@@ -243,7 +251,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   SvtAv1FrameUpdateType ordinals (KF 0, LF 1, GF 2, ARF 3, OVERLAY 4,
   INTNL_OVERLAY 5, INTNL_ARF 6); computeRdMult reproduces 28,883 / fixture
   lambda 33,847; filtered lambda/ordinal tests 10/10 / 333 assertions; ctest
-  20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu unchanged. See
+  20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu unchanged. P2-11a
+  efc5168 (per-leaf searched 2x2 driver + neighbour contexts; G2 dtrace2 4
+  rows) and P2-11b 36d760e (searched 2x2 emission + artifact B
+  structural_inter_search64_g32.obu 236 B + -InterSearch2 64 gate +
+  libaom cross-decode) LANDED: expected_rdo 652,194 -> 652,752 B / 6,501
+  lines (prefix identical); l19 20/20 / 53,791; l6 filtered 8/8 / 13,347;
+  ctest 20/20 @ 374.82 s at 36d760e; 13 committed .obu. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 
