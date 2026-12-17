@@ -1,4 +1,4 @@
-﻿// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
+// A6R tests: the coding-loop drivers (coding_loop.c walk helpers),
 // the block-structure predicates (block_structures.h/.c) and the
 // prediction-structure arithmetic (pred_structure.c). Independent oracles
 // throughout: the tile setters against a hand transcription of the
@@ -1836,6 +1836,19 @@ namespace {
 struct S8Rec {
     const void* ref_l0 = nullptr;
     const void* ref_l1 = nullptr;
+    const void* ref_u = nullptr;
+    const void* ref_v = nullptr;
+    std::uint32_t ref_u_stride = 0;
+    std::uint32_t ref_v_stride = 0;
+    std::uint16_t frame_w = 0;
+    std::uint16_t frame_h = 0;
+    std::uint32_t sb_size = 0;
+    std::int32_t mb_left = 0;
+    std::int32_t mb_right = 0;
+    std::int32_t mb_top = 0;
+    std::int32_t mb_bottom = 0;
+    std::uint8_t ss_x = 0xFF;
+    std::uint8_t ss_y = 0xFF;
     std::uint32_t comp_mask = 0;
     int inter_calls = 0;
 };
@@ -1846,6 +1859,19 @@ void recInter(const cl::ClEdCtx&, const cl::InterPredictionArgs& a, cl::Neighbor
               std::uint32_t) {
     g_s8.ref_l0 = a.ref_pic_l0;
     g_s8.ref_l1 = a.ref_pic_l1;
+    g_s8.ref_u = a.ref_pic_u;
+    g_s8.ref_v = a.ref_pic_v;
+    g_s8.ref_u_stride = a.ref_u_stride;
+    g_s8.ref_v_stride = a.ref_v_stride;
+    g_s8.frame_w = a.frame_width;
+    g_s8.frame_h = a.frame_height;
+    g_s8.sb_size = a.super_block_size;
+    g_s8.mb_left = a.mb_to_left_edge;
+    g_s8.mb_right = a.mb_to_right_edge;
+    g_s8.mb_top = a.mb_to_top_edge;
+    g_s8.mb_bottom = a.mb_to_bottom_edge;
+    g_s8.ss_x = a.subsampling_x;
+    g_s8.ss_y = a.subsampling_y;
     g_s8.comp_mask = a.component_mask;
     ++g_s8.inter_calls;
 }
@@ -1911,6 +1937,13 @@ TEST_CASE("l6 cl performInterCodingLoop: the txb walk, the skip arm and the sing
     c.ref_l0_stride = 64;
     c.ref_pic_l1 = nullptr;
     c.ref_l1_stride = 0;
+    // a3c1: the 4:2:0 reference planes the wall must receive (distinct addresses)
+    const std::uint8_t* const u_ref = f.input.data() + 1024;
+    const std::uint8_t* const v_ref = f.input.data() + 2048;
+    c.ref_pic_u = u_ref;
+    c.ref_u_stride = 32;
+    c.ref_pic_v = v_ref;
+    c.ref_v_stride = 32;
     c.encoder_bit_depth = 8;
     c.interPredictionFn = &recInter;
     c.estimateTransformFn = &recEstimate7;
@@ -1928,6 +1961,24 @@ TEST_CASE("l6 cl performInterCodingLoop: the txb walk, the skip arm and the sing
     CHECK(g_s8.inter_calls == 1);
     CHECK(g_s8.ref_l0 == f.input.data());
     CHECK(g_s8.comp_mask == cl::kPictureBufferDescFullMask);
+    // a3c1 geometry contract forwarded to the inter wall. Block (32,16) 16x16 in
+    // a 64x64 frame: mb edges = (-32*8, (64-32-16)*8, -16*8, (64-16-16)*8) =
+    // (-256, 128, -128, 256) (entropy_coding.c:4677-4681); frame dims from
+    // pcs.aligned_width/height; sb from c.sb_size; 4:2:0 ss = (1,1); U/V refs
+    // and strides from the carrier.
+    CHECK(g_s8.ref_u == u_ref);
+    CHECK(g_s8.ref_v == v_ref);
+    CHECK_EQ((int)g_s8.ref_u_stride, 32);
+    CHECK_EQ((int)g_s8.ref_v_stride, 32);
+    CHECK_EQ((int)g_s8.frame_w, 64);
+    CHECK_EQ((int)g_s8.frame_h, 64);
+    CHECK_EQ((int)g_s8.sb_size, 64);
+    CHECK_EQ((int)g_s8.mb_left, -256);
+    CHECK_EQ((int)g_s8.mb_right, 128);
+    CHECK_EQ((int)g_s8.mb_top, -128);
+    CHECK_EQ((int)g_s8.mb_bottom, 256);
+    CHECK_EQ((int)g_s8.ss_x, 1);
+    CHECK_EQ((int)g_s8.ss_y, 1);
     // the walk: one txb - the chain ran for luma + uv
     CHECK(g_s7.est_calls == 3);
     CHECK(g_s7.q_calls == 3);
@@ -2378,4 +2429,3 @@ TEST_CASE("l6 cl encodeB: the intra/inter dispatch, the palette scaling and the 
         CHECK(sb.final_blk_cnt == 1);
     }
 }
-

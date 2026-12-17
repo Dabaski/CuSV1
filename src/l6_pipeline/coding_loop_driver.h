@@ -840,6 +840,29 @@ struct InterPredictionArgs {
     std::uint32_t component_mask;
     std::uint8_t encoder_bit_depth;
     std::uint8_t is_16bit;
+    // a3c1 geometry/chroma contract (additive; aggregate init stays valid).
+    // The 4:2:0 reference planes at the ref frame origin: carrier ref_pic_u/v;
+    // intrabc = recon_u/v (coding_loop.c:1159-1164). Chroma strides.
+    const std::uint8_t* ref_pic_u;
+    const std::uint8_t* ref_pic_v;
+    std::uint32_t ref_u_stride;
+    std::uint32_t ref_v_stride;
+    // luma ref/frame dims, forwarded as l17 frameWidth/Height; fill from
+    // pcs->aligned_width/height.
+    std::uint16_t frame_width;
+    std::uint16_t frame_height;
+    // l17 superBlockSize; fill from carrier sb_size (pcs->scs->sb_size).
+    std::uint32_t super_block_size;
+    // mb-to-edge distances in 1/8-pel units, set_mi_row_col
+    // (entropy_coding.c:4677-4681): left -org_x*8, right (w-org_x-bw)*8, top
+    // -org_y*8, bottom (h-org_y-bh)*8.
+    std::int32_t mb_to_left_edge;
+    std::int32_t mb_to_right_edge;
+    std::int32_t mb_to_top_edge;
+    std::int32_t mb_to_bottom_edge;
+    // 1,1 for M1 4:2:0; fill always sets 1,1 (no carrier/pcs source yet).
+    std::uint8_t subsampling_x;
+    std::uint8_t subsampling_y;
 };
 using InterPredictionFn = void (*)(const ClEdCtx& ed, const InterPredictionArgs& a, NeighborArrayUnit* ep_luma_recon_na,
                                    NeighborArrayUnit* ep_cb_recon_na, NeighborArrayUnit* ep_cr_recon_na,
@@ -916,11 +939,23 @@ struct InterCodingLoopCarrier {
     std::uint32_t ref_l0_stride;
     const std::uint8_t* ref_pic_l1;
     std::uint32_t ref_l1_stride;
+    // a3c1: the 4:2:0 L0 Cb/Cr reference planes at the ref frame origin
+    const std::uint8_t* ref_pic_u;
+    std::uint32_t ref_u_stride;
+    const std::uint8_t* ref_pic_v;
+    std::uint32_t ref_v_stride;
     std::uint8_t encoder_bit_depth;
     InterPredictionFn interPredictionFn;
     EstimateTransformFn estimateTransformFn;
     QuantizeInvQuantizeFn quantizeInvQuantizeFn;
 };
+
+// a3c1: build the InterPredictionArgs wall args from the inter carrier - the
+// single source of the geometry/chroma contract (frame dims from
+// pcs->aligned_width/height, sb from c.sb_size, 1/8-pel mb edges from
+// set_mi_row_col entropy_coding.c:4677-4681, ss 1,1, U/V refs; intrabc picks
+// the recon picture). Shared by performInterCodingLoop and a4b's l6 walk.
+void buildInterPredictionArgs(const InterCodingLoopCarrier& c, InterPredictionArgs& ia);
 
 // perform_inter_coding_loop (coding_loop.c:1129-:1342).
 void performInterCodingLoop(InterCodingLoopCarrier& c);

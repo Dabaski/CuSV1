@@ -15,9 +15,14 @@ namespace l19_encoder {
 // The signature mirrors cl::InterPredictionFn exactly (pointer-assignable; the test
 // asserts that assignment). a3 scope: forced-MV single-reference LUMA prediction into
 // recon_y, PLUS the chroma pair (recon_u/recon_v) when the component mask asks for it.
-// Frame geometry the InterPredictionFn contract does not expose
-// (superBlockSize, frameWidth/Height, mb-edge distances, subsampling, plane) is held
-// at constants valid for the MV=0 interior-copy identity a3 proves.
+//
+// GEOMETRY CONTRACT (a3c1): the luma arm forwards the carrier-derived
+// superBlockSize, frameWidth/Height and mb-to-edge distances from the
+// InterPredictionArgs (filled by cl::buildInterPredictionArgs in
+// coding_loop_driver.cpp, from the carrier's sb_size, pcs->aligned_width/height
+// and the set_mi_row_col formula entropy_coding.c:4677-4681). Zero-initialized
+// args (a1/a3 direct calls) still pass sb 0 / frame 0 / edges 0, which the
+// unscaled l17 arm reduces to the pre-a3c constants.
 //
 // ORIGIN CONTRACT (M1 driver-integration slice 1): recon_y is the FRAME ORIGIN (the
 // pointer cl::performInterCodingLoop passes at coding_loop_driver.cpp:1218-1219) and
@@ -29,8 +34,8 @@ namespace l19_encoder {
 // The chroma planes are STILL dispatched at the SAME luma origin (no ROUND_UV
 // subsampling) with the SAME ref_pic_l0 and the same forced MV / convolve / filter
 // params; the chroma-origin placement and the full carrier-context plumbing
-// (subsampled origin, per-plane ref selection) are named deferrals past this slice.
-// Named limitation, not silent.
+// (subsampled origin, per-plane ref selection) are named deferrals past this slice
+// (they land in a3c4). Named limitation, not silent.
 void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          const pipeline::cl::InterPredictionArgs& a,
                          pipeline::cl::NeighborArrayUnit* ep_luma_recon_na,

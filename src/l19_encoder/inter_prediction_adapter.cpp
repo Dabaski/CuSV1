@@ -63,7 +63,7 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     std::uint8_t* const dst_y = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
 
     inter::encMakeInterPredictor(
-        64,                                      // superBlockSize      [a1 constant]
+        a.super_block_size,                      // superBlockSize (carrier sb_size, a3c1)
         a.ref_pic_l0,                            // srcPtr
         nullptr,                                 // srcPtr2b (single ref, no compound)
         dst_y,                                   // dstPtr (frame base + block origin)
@@ -75,10 +75,11 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
         interpFilters,                           // interpFilters
         nullptr,                                 // interinterComp
         nullptr,                                 // segMask
-        64, 64,                                  // frameWidth, frameHeight [a1 constants]
+        a.frame_width, a.frame_height,           // frameWidth, frameHeight (luma dims, a3c1)
         blkW, blkH,                              // blkWidth, blkHeight (from ed)
         (int)a.bsize,                            // bsize
-        0, 0, 0, 0,                              // mb-to-edge distances [a1: MV=0 -> subpel pos = origin]
+        a.mb_to_left_edge, a.mb_to_right_edge,   // mb-to-edge distances (1/8-pel, carrier, a3c1)
+        a.mb_to_top_edge, a.mb_to_bottom_edge,   //   - the clamp box uses the true block edges
         (std::int32_t)a.ref_l0_stride,           // srcStride
         (std::int32_t)recon_y_stride,            // dstStride
         0,                                       // plane (luma)

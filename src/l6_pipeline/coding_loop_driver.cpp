@@ -1189,13 +1189,16 @@ void performIntraCodingLoop(IntraCodingLoopCarrier& c) {
 // perform_inter_coding_loop (coding_loop.c:1129-:1342)
 // ---------------------------------------------------------------------------
 
-void performInterCodingLoop(InterCodingLoopCarrier& c) {
-    ClBlk* blk_ptr = c.blk;
-    const int is_inter = isInterBlock(&blk_ptr->block_mi);
-    assert(is_inter);
-
-    // Inter Prediction
-    InterPredictionArgs ia{};
+// a3c1: the single source of the inter-prediction wall geometry/chroma contract
+// (mode 1.2 of docs/m1_a3c_design_2026-12-17.md). mb edges in 1/8-pel units from
+// set_mi_row_col (entropy_coding.c:4677-4681): left = -org_x*8, right =
+// (frame_w - org_x - bwidth)*8, top = -org_y*8, bottom = (frame_h - org_y -
+// bheight)*8. Frame dims from pcs->aligned_width/height; sb from carrier
+// sb_size; ss fixed 1,1 until the 4:4:4 carrier gains a source. Intrabc uses
+// the recon picture as the reference (coding_loop.c:1159-1164), including
+// its U/V planes.
+void buildInterPredictionArgs(const InterCodingLoopCarrier& c, InterPredictionArgs& ia) {
+    const ClBlk* blk_ptr = c.blk;
     ia.blk = blk_ptr;
     ia.bsize = c.bsize;
     ia.shape = c.shape;
@@ -1209,12 +1212,41 @@ void performInterCodingLoop(InterCodingLoopCarrier& c) {
         ia.ref_l0_stride = c.recon_y_stride;
         ia.ref_pic_l1 = nullptr;
         ia.ref_l1_stride = 0;
+        ia.ref_pic_u = c.recon_u;
+        ia.ref_u_stride = c.recon_u_stride;
+        ia.ref_pic_v = c.recon_v;
+        ia.ref_v_stride = c.recon_v_stride;
     } else {
         ia.ref_pic_l0 = c.ref_pic_l0;
         ia.ref_l0_stride = c.ref_l0_stride;
         ia.ref_pic_l1 = c.ref_pic_l1;
         ia.ref_l1_stride = c.ref_l1_stride;
+        ia.ref_pic_u = c.ref_pic_u;
+        ia.ref_u_stride = c.ref_u_stride;
+        ia.ref_pic_v = c.ref_pic_v;
+        ia.ref_v_stride = c.ref_v_stride;
     }
+    ia.frame_width = static_cast<std::uint16_t>(c.pcs->aligned_width);
+    ia.frame_height = static_cast<std::uint16_t>(c.pcs->aligned_height);
+    ia.super_block_size = c.sb_size;
+    ia.mb_to_left_edge = -(std::int32_t)c.blk_org_x * 8;
+    ia.mb_to_right_edge =
+        ((std::int32_t)c.pcs->aligned_width - (std::int32_t)c.blk_org_x - (std::int32_t)c.bwidth) * 8;
+    ia.mb_to_top_edge = -(std::int32_t)c.blk_org_y * 8;
+    ia.mb_to_bottom_edge =
+        ((std::int32_t)c.pcs->aligned_height - (std::int32_t)c.blk_org_y - (std::int32_t)c.bheight) * 8;
+    ia.subsampling_x = 1;
+    ia.subsampling_y = 1;
+}
+
+void performInterCodingLoop(InterCodingLoopCarrier& c) {
+    ClBlk* blk_ptr = c.blk;
+    const int is_inter = isInterBlock(&blk_ptr->block_mi);
+    assert(is_inter);
+
+    // Inter Prediction
+    InterPredictionArgs ia{};
+    buildInterPredictionArgs(c, ia);
     c.interPredictionFn(*c.ed, ia, c.ep_luma_recon_na, c.ep_cb_recon_na, c.ep_cr_recon_na, c.recon_y,
                         c.recon_y_stride, c.recon_u, c.recon_u_stride, c.recon_v, c.recon_v_stride);
 
