@@ -467,7 +467,9 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
                                                  const std::uint8_t refDpb[7], int referenceMode,
                                                  int isMotionModeSwitchable = 0,
                                                  int allowWarpedMotion = 0,
-                                                 int enableWarpedMotion = 0) {
+                                                 int enableWarpedMotion = 0,
+                                                 const std::int32_t* gmWmtype = nullptr,
+                                                 const std::int32_t (*gmWmmat)[6] = nullptr) {
     entropy::HdrSeqHeader sh{};
     entropy::HdrAv1Common cm{};
     entropy::HdrPcs pcs{};
@@ -578,10 +580,20 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
     pcs.frm_hdr.loop_filter_params.filter_level[1] = 0;
     pcs.frm_hdr.loop_filter_params.sharpness_level = 0;
     pcs.frm_hdr.loop_filter_params.mode_ref_delta_enabled = 0;
+    // P2-14a: the frame-level global motion (write_global_motion,
+    // entropy_coding.c:3064-:3097). gmWmtype/gmWmmat carry the
+    // pcs->global_motion[LAST..ALTREF] model after set_global_motion_field;
+    // null leaves every reference IDENTITY (the pre-P2-14 headers).
+    if (gmWmtype != nullptr && gmWmmat != nullptr) {
+        for (int frame = 1 /* LAST_FRAME */; frame <= 7 /* ALTREF_FRAME */; ++frame) {
+            pcs.global_motion[frame].wmtype = (entropy::TransformationType)gmWmtype[frame];
+            for (int k = 0; k < 6; ++k) pcs.global_motion[frame].wmmat[k] = gmWmmat[frame][k];
+        }
+    }
     // The remaining carriers stay zero from value-initialisation:
     // segmentation_params (disabled), delta_q_dc/ac (0), qm (0),
-    // global_motion[0..7] (wmtype 0 = IDENTITY), fg/fg_ref_* (film grain
-    // off), epb etc.
+    // global_motion[0..7] (identity unless filled above), fg/fg_ref_*
+    // (film grain off), epb etc.
     // Tile machinery: setTileInfo sets uniform_tile_spacing_flag = 1 and
     // derives tiles_info.tile_cols = tile_rows = 1 (getTileLimits inside
     // writeTileInfo does not set the flag). The single uniform bit is the
@@ -606,14 +618,14 @@ std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderP
     return writeInterFrameHeaderParams(dst, p.allowHighPrecisionMv != 0, p.refreshFrameMask,
                                        p.refDpbIndex, p.referenceMode,
                                        p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
-                                       p.enableWarpedMotion != 0);
+                                       p.enableWarpedMotion != 0, p.gmWmtype, p.gmWmmat);
 }
 
 std::uint32_t writeInterFrameHeaderV6(std::uint8_t* dst, const InterFrameHeaderParams& p) {
     return writeInterFrameHeaderParams(dst, p.allowHighPrecisionMv != 0, p.refreshFrameMask,
                                        p.refDpbIndex, p.referenceMode,
                                        p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
-                                       p.enableWarpedMotion != 0);
+                                       p.enableWarpedMotion != 0, p.gmWmtype, p.gmWmmat);
 }
 
 // svt_aom_encode_sps_av1 structure with the v3 payload (phase 1 measure,

@@ -18,13 +18,15 @@ T clamp(T v, T lo, T hi) {
 // global_motion.c:36-49 convert_to_params. Params -> the 6-entry integer
 // model with the per-term clamps and decode factors.
 void convertToParams(const double* params, std::int32_t* model) {
-    model[0] = static_cast<std::int32_t>(params[0] * (1 << kGmTransPrecBits) + 0.5);
-    model[1] = static_cast<std::int32_t>(params[1] * (1 << kGmTransPrecBits) + 0.5);
+    // global_motion.c:37-48 uses floor(x + 0.5): negative values round toward
+    // minus infinity at the half (C++ truncation would round toward zero).
+    model[0] = static_cast<std::int32_t>(std::floor(params[0] * (1 << kGmTransPrecBits) + 0.5));
+    model[1] = static_cast<std::int32_t>(std::floor(params[1] * (1 << kGmTransPrecBits) + 0.5));
     model[0] = clamp(model[0], kGmTransMin, kGmTransMax) * kGmTransDecodeFactor;
     model[1] = clamp(model[1], kGmTransMin, kGmTransMax) * kGmTransDecodeFactor;
     for (int i = 2; i < 6; ++i) {
         const std::int32_t diagValue = ((i == 2 || i == 5) ? (1 << kGmAlphaPrecBits) : 0);
-        model[i] = static_cast<std::int32_t>(params[i] * (1 << kGmAlphaPrecBits) + 0.5);
+        model[i] = static_cast<std::int32_t>(std::floor(params[i] * (1 << kGmAlphaPrecBits) + 0.5));
         model[i] = clamp(model[i] - diagValue, kGmAlphaMin, kGmAlphaMax);
         model[i] = (model[i] + diagValue) * kGmAlphaDecodeFactor;
     }

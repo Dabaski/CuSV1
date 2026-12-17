@@ -700,6 +700,167 @@ std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t ds
     return tuSize;
 }
 
+// P2-14a: artifact E - deterministic 8x8-block texture + the global-motion
+// two-frame driver. See the header for composition and oracle.
+static void fillHashBlocks(pixels::Plane& y, pixels::Plane& u, pixels::Plane& v) {
+    for (int by = 0; by < 8; ++by)
+        for (int bx = 0; bx < 8; ++bx)
+            for (int yy = 0; yy < 8; ++yy)
+                for (int xx = 0; xx < 8; ++xx) {
+                    const int h = (bx * 37 + by * 91 + bx * by * 13 + 29 + 17) & 0x7FF;
+                    y.at(bx * 8 + xx, by * 8 + yy) = (std::uint8_t)(40 + (h * 53) % 190);
+                }
+    for (int by = 0; by < 4; ++by)
+        for (int bx = 0; bx < 4; ++bx)
+            for (int yy = 0; yy < 8; ++yy)
+                for (int xx = 0; xx < 8; ++xx) {
+                    const int h = (bx * 41 + by * 83 + bx * by * 7 + 31 + 23) & 0x7FF;
+                    const std::uint8_t val = (std::uint8_t)(30 + (h * 47) % 200);
+                    u.at(bx * 8 + xx, by * 8 + yy) = val;
+                    v.at(bx * 8 + xx, by * 8 + yy) = (std::uint8_t)(255 - val);
+                }
+}
+
+std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_bytes, pixels::Plane* recon0Y,
+                                         pixels::Plane* recon0U, pixels::Plane* recon0V, pixels::Plane* recon1Y,
+                                         pixels::Plane* recon1U, pixels::Plane* recon1V,
+                                         pipeline::InterGridDecision* gridOut) {
+    if (dst == nullptr || dst_bytes == 0) return 0;
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    fillHashBlocks(srcY, srcU, srcV);
+    pixels::Plane f0Y(64, 64, 16), f0U(32, 32, 16), f0V(32, 32, 16);
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    std::vector<std::int32_t> c0Y(4096, 0), c0U(1024, 0), c0V(1024, 0);
+    std::uint8_t m0Y[1] = {0}, m0U[1] = {0}, m0V[1] = {0};
+    std::uint16_t e0Y[1] = {0}, e0U[1] = {0}, e0V[1] = {0};
+    std::vector<std::int32_t> c1Y(4096, 0), c1U(1024, 0), c1V(1024, 0);
+    std::uint16_t e1Y[4] = {0, 0, 0, 0}, e1U[4] = {0, 0, 0, 0}, e1V[4] = {0, 0, 0, 0};
+    std::vector<unsigned char> keyTile(32768, 0);
+    std::vector<unsigned char> interTile(32768, 0);
+
+    // Frame 0: the CS4-style keyframe walk (lumaB 64, qindex 100) over the
+    // hash-block source.
+    entropy::AomWriter w0{};
+    w0.ec.buf = keyTile.data();
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa na0Y, na0U, na0V;
+    std::memset(&na0Y, 0xFF, sizeof(na0Y));
+    std::memset(&na0U, 0xFF, sizeof(na0U));
+    std::memset(&na0V, 0xFF, sizeof(na0V));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y.data(), c0U.data(), c0V.data(), m0Y,
+                                 m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &na0Y, &na0U, &na0V);
+    if (w0.pos == 0 || w0.pos > keyTile.size()) return 0;
+    extendBorders16(f0Y);
+    extendBorders16(f0U);
+    extendBorders16(f0V);
+
+    // Frame 1 source: the hash-block source shifted right 4 / down 2 luma
+    // pixels (2 / 1 chroma pixels), edge-clamped (the reference
+    // input_padded_pic edge contract the decoder's UMV border mirrors).
+    pixels::Plane s1Y(64, 64, 8), s1U(32, 32, 8), s1V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const int rx = x >= 4 ? x - 4 : 0;
+            const int ry = y >= 2 ? y - 2 : 0;
+            s1Y.at(x, y) = srcY.at(rx, ry);
+        }
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const int rx = x >= 2 ? x - 2 : 0;
+            const int ry = y >= 1 ? y - 1 : 0;
+            s1U.at(x, y) = srcU.at(rx, ry);
+            s1V.at(x, y) = srcV.at(rx, ry);
+        }
+
+    // The P2-14a searched decision over frame 0's recon with GM on; the
+    // estimation compares the current source against frame 0's SOURCE.
+    pipeline::InterDecisionInput in{};
+    in.srcY = &s1Y.at(0, 0);
+    in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.refY = &f0Y.at(0, 0);
+    in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in.refU = &f0U.at(0, 0);
+    in.refStrideU = static_cast<std::uint32_t>(f0U.stride());
+    in.refV = &f0V.at(0, 0);
+    in.refStrideV = static_cast<std::uint32_t>(f0V.stride());
+    in.qindex = 100;
+    in.fullLambda = 33847u;
+    in.allowHighPrecisionMv = 1;
+    in.distToCostTh = 0xFFFF;
+    in.enableGm = 1;
+    in.gmRefY = &srcY.at(0, 0);
+    in.gmRefStrideY = static_cast<std::uint32_t>(srcY.stride());
+    pipeline::InterGridDecision gd{};
+    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+
+    // Decision oracle: GM estimate TRANSLATION (-4,-2) px -> field/header
+    // wmmat (-131072,-262144) (the swapped spec order); GLOBALMV MV (-32,-16);
+    // TL GLOBALMV chosen; TR/BL/BR NEARESTMV (-32,-16) chosen.
+    if ((int)gd.gmApplied != 1 || gd.gmWmtype != 1 /* TRANSLATION */) return 0;
+    static const std::int32_t kAimGmEst[6] = {-262144, -131072, 65536, 0, 0, 65536};
+    static const std::int32_t kAimGm[6] = {-131072, -262144, 65536, 0, 0, 65536};
+    for (int k = 0; k < 6; ++k)
+        if (gd.gmEstWmmat[k] != kAimGmEst[k]) return 0;
+    for (int k = 0; k < 6; ++k)
+        if (gd.gmWmmat[k] != kAimGm[k]) return 0;
+    static const int kAimMode[4] = {15 /* GLOBALMV */, 13 /* NEARESTMV */, 13, 13};
+    static const std::int16_t kAimMvx[4] = {-32, -32, -32, -32};
+    static const std::int16_t kAimMvy[4] = {-16, -16, -16, -16};
+    static const int kAimChosen[4] = {2, 0, 0, 0};
+    pipeline::cl::ClBlk grid[4];
+    for (int li = 0; li < 4; ++li) {
+        const pipeline::cl::ClBlk& b = gd.leaves[li].blk;
+        if ((int)b.block_mi.mode != kAimMode[li]) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][0] != (int)kAimMvx[li]) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][1] != (int)kAimMvy[li]) return 0;
+        if ((int)b.block_mi.motion_mode != 0) return 0;
+        if ((int)gd.leaves[li].trace.chosenIndex != kAimChosen[li]) return 0;
+        if (b.block_mi.ref_frame[0] != 1 || b.block_mi.ref_frame[1] != -1) return 0;
+        grid[li] = b;
+    }
+
+    // Frame 1: the searched 2x2 inter walk (no motion-mode switch: flags 0);
+    // GLOBALMV predicts by plain translation at the global MV, carried in
+    // block_mi.mv[0] as the GLOBALMV candidate's injected MV.
+    entropy::AomWriter w1{};
+    w1.ec.buf = interTile.data();
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa na1Y, na1U, na1V;
+    std::memset(&na1Y, 0xFF, sizeof(na1Y));
+    std::memset(&na1U, 0xFF, sizeof(na1U));
+    std::memset(&na1V, 0xFF, sizeof(na1V));
+    pipeline::encodeFrameInterQ(s1Y, s1U, s1V, f0Y, f0U, f0V, rY, rU, rV, c1Y.data(), c1U.data(), c1V.data(),
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &na1Y, &na1U, &na1V, &interPredictAdapter, 32,
+                                nullptr, grid, 1, nullptr, nullptr, nullptr, nullptr, 0 /* motionModeLevel=0 */);
+    if (w1.pos == 0 || w1.pos > interTile.size()) return 0;
+
+    // TU: TD + SPS(multi, no warped) + key OBU + TD + inter OBU (v6 walk with
+    // flags 0 and the write_global_motion LAST params).
+    bitstream::InterFrameHeaderParams hp{};
+    hp.refreshFrameMask = 0x01;
+    for (int i = 0; i < 7; ++i) hp.refDpbIndex[i] = 0;
+    hp.referenceMode = 0;  // SINGLE_REFERENCE
+    hp.allowHighPrecisionMv = 1;
+    hp.isMotionModeSwitchable = 0;
+    hp.allowWarpedMotion = 0;
+    hp.enableWarpedMotion = 0;
+    hp.gmWmtype[1] = gd.gmWmtype;  // LAST_FRAME
+    for (int k = 0; k < 6; ++k) hp.gmWmmat[1][k] = gd.gmWmmat[k];
+    std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
+    const std::uint32_t tuSize =
+        bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);
+    if (tuSize == 0 || tuSize > dst_bytes) return 0;
+    if (recon0Y != nullptr) *recon0Y = f0Y;
+    if (recon0U != nullptr) *recon0U = f0U;
+    if (recon0V != nullptr) *recon0V = f0V;
+    if (recon1Y != nullptr) *recon1Y = rY;
+    if (recon1U != nullptr) *recon1U = rU;
+    if (recon1V != nullptr) *recon1V = rV;
+    if (gridOut != nullptr) *gridOut = gd;
+    std::memcpy(dst, tu.data(), tuSize);
+    return tuSize;
+}
+
 // P2-12b: the searched multi-reference / compound 64x64 leaf plan from the
 // decided ClBlk carrier (refs, both MVs/pred-MVs, DRL, compound fields).
 static pipeline::InterSearchedMultiRefPlan fillMultiRefPlan(const pipeline::cl::ClBlk& blk) {

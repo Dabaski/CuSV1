@@ -2228,6 +2228,123 @@ static void emit_inter_grid_warped_decision(void) {
     }
 }
 
+// P2-14a: the GM + GLOBALMV 2x2 searched-grid decision rows (artifact E).
+// Same hybrid oracle shape as dtrace3/4: per leaf the candidate descriptors
+// (now including the GLOBALMV candidate at the global MV), luma distortions,
+// ME triple, neighbour contexts and overlappable count are the port driver's
+// measured hash-block translation fixture inputs; the fast costs and chosen
+// index are the COMPILED-SVT svt_aom_inter_fast_cost over the row's echoed
+// context (motion-mode switchable off, allow_warped 0). The four leaves:
+// TL GLOBALMV (-32,-32) chosen (no neighbours -> NEARESTMV mv 0 loses, NEWMV
+// at the same MV loses the MV rate); TR/BL/BR NEARESTMV (-32,-32) chosen
+// (the global MV inherited through the AMVP stack beats GLOBALMV on the
+// zeromv symbol rate). dtrace5 row layout is identical to dtrace3.
+static void dt5_emit(int leafIdx, uint64_t lambda, int nc, const struct Dt3Cand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, int ov,
+                     const int weights[4], const int nrc[8]) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    blk.overlappable_neighbors = (uint32_t)ov;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = (MotionMode)cands[i].mm;
+        cand.block_mi.num_proj_ref = (uint8_t)cands[i].npr;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace5 %d %llu %d %d %d %u %d %d %d", leafIdx, (unsigned long long)lambda, nc, meMv,
+           meFpMv, meSad, modeCtx, refMvCount, ov);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1,
+               cands[i].mv0, cands[i].pred0, cands[i].drl, cands[i].mm, cands[i].npr,
+               (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_gm_decision(void) {
+    dt_init_default_tables();
+    // Hash-block source shifted right 4 / down 2 px: the ME (8x8 search
+    // window +-4) recovers full-pel (-4,-2); GM RANSAC fit params (-4,-2) ->
+    // set_global_motion_field swap yields wmmat (-131072,-262144,...) and the
+    // GLOBALMV MV (-32,-16) packed as -983072.
+    // Leaf 0 (TL): no neighbours (mv 0 for NEARESTMV); GLOBALMV (-32,-16)
+    // wins over NEWMV at the same MV via the saved MV rate.
+    {
+        static const struct Dt3Cand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 47220224ULL},
+            {16, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 3073904ULL},
+            {15, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 3073904ULL},
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt5_emit(0, 33847ULL, 3, c, -983072, -983072, 192398u, 0, 0, 0, w, nrc);
+    }
+    // Leaf 1 (TR): NEARESTMV (-32,-16) inherited from TL beats GLOBALMV.
+    {
+        static const struct Dt3Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 5049776ULL},
+            {15, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 5049776ULL},
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt5_emit(1, 33847ULL, 2, c, -983072, -983072, 315661u, 51, 1, 1, w, nrc);
+    }
+    // Leaf 2 (BL): NEARESTMV (-32,-16) beats GLOBALMV.
+    {
+        static const struct Dt3Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 3755632ULL},
+            {15, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 3755632ULL},
+        };
+        static const int w[4] = {692, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt5_emit(2, 33847ULL, 2, c, -983072, -983072, 234777u, 51, 1, 1, w, nrc);
+    }
+    // Leaf 3 (BR): NEARESTMV (-32,-16) beats GLOBALMV.
+    {
+        static const struct Dt3Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 2647056ULL},
+            {15, LAST_FRAME, NONE_FRAME, -983072, 0, 0, 0, 0, 2647056ULL},
+        };
+        static const int w[4] = {740, 0, 0, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt5_emit(3, 33847ULL, 2, c, -983072, -983072, 165491u, 85, 1, 2, w, nrc);
+    }
+}
 // ===========================================================================
 // Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
 // ---------------------------------------------------------------------------
@@ -2796,5 +2913,6 @@ int main(void) {
     emit_inter_mask_pick();             // P2-12c2: appended at the end
     emit_inter_grid_obmc_decision();    // P2-13a: appended at the end
     emit_inter_grid_warped_decision();  // P2-13b: appended after the OBMC rows
+    emit_inter_grid_gm_decision();      // P2-14a: appended after the warped rows
     return 0;
 }

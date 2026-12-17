@@ -260,6 +260,13 @@ struct InterFrameHeaderParams {
     std::uint8_t isMotionModeSwitchable;
     std::uint8_t allowWarpedMotion;
     std::uint8_t enableWarpedMotion;  // SPS enable_warped_motion (:2804)
+    // P2-14a: the frame-level global motion written by write_global_motion
+    // (entropy_coding.c:3064-:3097): per reference frame LAST..ALTREF the
+    // estimated wmtype (0 = IDENTITY) and wmmat[6] (the pcs->global_motion
+    // model after set_global_motion_field). All-zero defaults keep the
+    // P2-10..P2-13 headers byte-identical (identity gets one 0 bit per ref).
+    std::int32_t gmWmtype[8];
+    std::int32_t gmWmmat[8][6];
 };
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p);
 

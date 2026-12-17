@@ -82,12 +82,25 @@ struct InterDecisionInput {
     // P2-13: motion-mode controls. enableObmc selects the reference obmc_mode
     // 1 control set (enabled=1, max_blk_size 128, refine_level 0,
     // trans_face_off 0, fpel_search_range 16, fpel_search_diag 1) and makes
-    // the inter header is_motion_mode_switchable = 1; enableWarped sets the
-    // frame-header allow_warped_motion flag only (the P2-13b warped
-    // candidate injection / wm refinement / wm emission wiring is not landed
-    // in this slice - a warped decision cell still chooses SIMPLE/OBMC).
+    // the inter header is_motion_mode_switchable = 1; enableWarped adds the
+    // wm_level 1 controls (enabled, use_wm_for_mvp, 16 refinement iterations,
+    // refine_diag 1, refine_level 0), init_wm_samples over the decided
+    // neighbour grid, the P2-8 wm refinement + warped_motion_parameters
+    // bridge, and the WARPED candidate injection / 3-way motion_mode
+    // emission / warp prediction.
     std::uint8_t enableObmc;
     std::uint8_t enableWarped;
+    // P2-14a: frame-level global motion (artifact E cell). enableGm = 1 runs
+    // the reference gm_level 4 estimation over the landed P2-5 ME results
+    // (performGmDetection + MV_8x8 correspondence + RANSAC/refinement); the
+    // estimated model is converted by set_global_motion_field and drives the
+    // GLOBALMV candidate injection + header write. gmRefY/gmRefStrideY are
+    // the REFERENCE source frame the estimation compares against (the
+    // reference input_padded_pic twin; distinct from refY = frame 0 recon
+    // used for prediction).
+    std::uint8_t enableGm;
+    const std::uint8_t* gmRefY;
+    std::uint32_t gmRefStrideY;
     std::int32_t qindex;            // 100
     std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
     std::uint8_t allowHighPrecisionMv;  // 1
@@ -201,6 +214,15 @@ struct InterGridLeafDecision {
 struct InterGridDecision {
     std::uint32_t numLeaves;
     InterGridLeafDecision leaves[kInterGridLeaves];
+    // P2-14a: the frame-level GM outcome (estimated model + the
+    // set_global_motion_field model that the header and prediction use).
+    std::uint8_t gmApplied;
+    std::int32_t gmWmtype;
+    std::int32_t gmWmmat[6];
+    std::int32_t gmEstWmtype;
+    std::int32_t gmEstWmmat[6];
+    std::int32_t gmCorrespondences;
+    std::int64_t gmRefSad;
 };
 
 // Returns 0 on success, nonzero on bad input.

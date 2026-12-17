@@ -156,6 +156,45 @@ std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t ds
                                              pixels::Plane* recon1V = nullptr,
                                              pipeline::InterGridDecision* gridOut = nullptr);
 
+// P2-14a: artifact E (global motion + GLOBALMV) - the searched 2x2
+// global-motion two-frame stream. Same composition as the other searched
+// artifacts (frame 0 = keyframe), except:
+//   - frame 0 source is a deterministic 8x8-block pseudo-random texture (8x8
+//     blocks with hash-distinct values) so the translation is unambiguous to
+//     both the ME and the GM RANSAC (the CS4 gradient is translation-
+//     degenerate);
+//   - frame 1 source is frame 0 source shifted right 4 / down 2 luma pixels
+//     (2 / 1 chroma pixels) with edge clamp, inside the P2-5 ME search window
+//     (the asymmetric shift makes the set_global_motion_field wmmat[0]/[1]
+//     swap observable: estimate (-262144,-131072) -> header wmmat
+//     (-131072,-262144) -> GLOBALMV MV (-32,-16));
+//   - the decision runs with enableGm = 1: P2-5 performGmDetection
+//     (gmEnabled), gm_level 4 controls (MV_8x8 correspondence over the ME
+//     results, TRANSLATION..ROTZOOM search, 5 refinement steps, chess_rfn 1,
+//     rfn_early_exit 1, skip_identity 1), set_global_motion_field conversion,
+//     and GLOBALMV candidate injection through inject_global_candidates;
+//   - the header writes write_global_motion (gm type TRANSLATION + wmmat
+//     from the recovered model, 88-bit v6 walk + the GM params);
+//   - GLOBALMV predicts by plain translation at the derived global MV.
+// Decisions (oracle): TL GLOBALMV mv (-32,-16) (beats NEWMV at the same MV on
+// the MV-rate saving); TR/BL/BR NEARESTMV mv (-32,-16) (the global MV,
+// inherited from TL through the AMVP stack); GM estimate TRANSLATION
+// (-262144,-131072) -> field/header wmmat (-131072,-262144,65536,0,0,65536).
+// The optional recon0*/recon1* outputs carry frame 0 (hash keyframe, pad 16)
+// and frame 1 (inter, pad 8) recons for the committed
+// inter_search64_gm_recon.raw (12,288 B = F0 Y/U/V + F1 Y/U/V). Returns 0 on
+// geometry / decision-oracle / assembly failure. Output: committed
+// structural_inter_search64_gm.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchG 64).
+std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                         pixels::Plane* recon0Y = nullptr,
+                                         pixels::Plane* recon0U = nullptr,
+                                         pixels::Plane* recon0V = nullptr,
+                                         pixels::Plane* recon1Y = nullptr,
+                                         pixels::Plane* recon1U = nullptr,
+                                         pixels::Plane* recon1V = nullptr,
+                                         pipeline::InterGridDecision* gridOut = nullptr);
+
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
 // frame-0 source (64x64 / 32x32):

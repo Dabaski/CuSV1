@@ -821,6 +821,24 @@ TEST_CASE("convertToParams translation scaling and clamping") {
     CHECK(modelBig[2] == 65536);
 }
 
+// P2-14a: convert_to_params uses floor(x + 0.5) for the translation and
+// affine terms (global_motion.c:37-48), so negative values round toward
+// minus infinity at the half; C++ truncation would round toward zero.
+// -4.0 px -> floor(-4*64+0.5) = floor(-255.5) = -256 -> -256*1024.
+// -0.5 px -> floor(-32+0.5) = floor(-31.5) = -32 -> -32*1024.
+// affine -0.001 -> floor(-32.768+0.5) = floor(-32.268) = -33 -> -33*2.
+TEST_CASE("P2-14a convertToParams negative translation and affine floor at the half") {
+    const double params[6] = {-4.0, -0.5, 1.0, -0.001, -0.001, 1.0};
+    std::int32_t model[6];
+    motion::convertToParams(params, model);
+    CHECK(model[0] == -256 * 1024);
+    CHECK(model[1] == -32 * 1024);
+    CHECK(model[2] == 65536);
+    CHECK(model[3] == -33 * 2);
+    CHECK(model[4] == -33 * 2);
+    CHECK(model[5] == 65536);
+}
+
 // GM3: get_wmtype (global_motion.c:51-61) with WARPEDMODEL_PREC_BITS=16.
 // Identity: [5]=[2]=1<<16, [4]=[3]=0, [0]=[1]=0. Translation: same but
 // [0] or [1] nonzero. Rotzoom: [2]==[5] and [4]==-[3]. Else affine.

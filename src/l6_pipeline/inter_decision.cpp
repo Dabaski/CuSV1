@@ -33,6 +33,7 @@
 
 #include "inter_grid_ctx.h"
 #include "inter_rate_bridge.h"
+#include "global_me.h"
 
 namespace pipeline {
 namespace {
@@ -387,6 +388,10 @@ struct DecisionState {
     motion::amvp::WmSampleInfo wmSamples[8]{};
     l16_rdo::WmRefineCtx wmRefineCtx{};
     std::uint8_t wmScratch[64 * 64]{};
+    // P2-14a: the frame-level GM outcome (applied marker + the
+    // set_global_motion_field model: wmtype + wmmat[6] + the shear quad).
+    std::uint8_t gmApplied{0};
+    motion::amvp::WarpedMotionParams gmGlobal{};
 
     // --- ME fixture (the P2-5 MeEntryFixture shape) ---
     static constexpr std::uint32_t kMeStride = 128;
@@ -871,7 +876,12 @@ void predictInjected(DecisionState& s, const InterInjectedCandidate& inj, std::u
     ic.validLumaPred = 0;
     ic.skipModeAllowed = 0;
     ic.fastLumaRate = 0;
-    ic.wmParams0 = toL17Wm(inj.wmParamsL0, inj.motionMode == 2 /* WARPED_CAUSAL */);
+    // WARPED_CAUSAL and nontranslational GLOBALMV (is_global_mv_block) both run
+    // the l17 warp predictor and need the shear quad; plain translation (and
+    // SIMPLE) does not.
+    ic.wmParams0 = toL17Wm(inj.wmParamsL0,
+                           inj.motionMode == 2 ||
+                               inj.wmParamsL0.wmtype > l16_rdo::TRANSLATION_TT);
     ic.wmParams1 = toL17Wm(inj.wmParamsL1, false);
 
     inter::interPuPredictionAv1(0, s.predC, s.predCtx, ic);
@@ -1216,7 +1226,10 @@ void runMeB64(DecisionState& s, const InterDecisionInput& in) {
     s.mePcs.me8x8Distortion = s.me8Dist;
     s.mePcs.inputResolution480pOrBelow = true;
     s.mePcs.rcMeAllowGm = s.allowGm;
-    s.mePcs.gmEnabled = 0;
+    // P2-14a: gmEnabled runs performGmDetection (l5 me_drivers:1550-1560) over
+    // the ME MV histogram; the resulting rc_me_allow_gm and the ME distortion
+    // feed the frame-level GM estimation.
+    s.mePcs.gmEnabled = in.enableGm ? 1 : 0;
 
     s.meFrame = motion::MeEntryCtx{};
     s.meFrame.pictureNumber = 900;
@@ -1447,6 +1460,15 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         s.gmMd[i] = l16_rdo::WmParamsMd{};
         s.gmMd[i].wmtype = l16_rdo::IDENTITY_TT;
         for (int k = 0; k < 6; ++k) s.gmMd[i].wmmat[k] = 0;
+    }
+    // P2-14a: the frame's recovered global motion for LAST (frame slot 1) is
+    // the ppcs->global_motion the injectors and the fast-cost gm_wmtype read.
+    if (s.gmApplied) {
+        s.gmMd[1].wmtype = (l16_rdo::TransformationType)s.gmGlobal.wmtype;
+        for (int k = 0; k < 6; ++k) s.gmMd[1].wmmat[k] = s.gmGlobal.wmmat[k];
+        s.gmWmtype[1] = (std::int32_t)s.gmGlobal.wmtype;
+        s.icPcs.gm_wmtype[1] = (std::int32_t)s.gmGlobal.wmtype;
+        s.nsCtrls.gmTypeRf0 = (l16_rdo::TransformationType)s.gmGlobal.wmtype;
     }
     std::memset(s.wmSampleInfoNum, 0, sizeof(s.wmSampleInfoNum));
 
@@ -1791,7 +1813,7 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
     fl.is_motion_mode_switchable = s.frmHdr.is_motion_mode_switchable;
     fl.force_integer_mv = 0;
     fl.allow_warped_motion = s.frmHdr.allow_warped_motion;
-    fl.gm_type_rf0 = 0;
+    fl.gm_type_rf0 = s.gmApplied ? (std::uint8_t)s.gmGlobal.wmtype : (std::uint8_t)0;
     fl.overlappable_neighbors = s.overlappableNeighbors;
     fl.performMds1 = 0;
     fl.bypassMdStage1 = 1;
@@ -2275,6 +2297,45 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
     // The b64 0 ME runs once on the 64x64 frame; each 32x32 leaf reads its own
     // PU slot of the candidate array for the subpel refinement.
     runMeB64(s, in);
+
+    // P2-14a: the frame-level global motion estimation (svt_aom_global_motion_
+    // estimation, gm_level 4 controls: MV_8x8 correspondence over the ME
+    // results). Runs once before the leaf decisions, as in the reference;
+    // out->gm* carries the header/prediction model back to the driver.
+    if (in.enableGm && in.gmRefY != nullptr) {
+        GmControls gmc{};
+        setGmControlsLevel4(&gmc, (int)in.allowHighPrecisionMv);
+        GmMeView mev{};
+        mev.totalMeCandidateIndex = s.meSb.totalMeCandidateIndex;
+        mev.meCandidateArray = s.meSb.meCandidateArray;
+        mev.meMvArray = s.meSb.meMvArray;
+        mev.rcMeAllowGm = s.allowGm;
+        mev.maxCand = (std::uint32_t)s.mePcs.maxCand;
+        mev.maxRefs = (std::uint32_t)s.mePcs.maxRefs;
+        mev.maxL0 = (std::uint32_t)s.mePcs.maxL0;
+        mev.b64Size = 64;
+        mev.alignedWidth = 64;
+        mev.alignedHeight = 64;
+        mev.b64TotalCount = 1;
+        GmResult gr{};
+        estimateGlobalMotion(in.srcY, (int)in.srcStrideY, in.gmRefY, (int)in.gmRefStrideY, 64, 64,
+                             (std::int64_t)s.rcMeDist[0], 1, mev, gmc, &gr);
+        s.gmApplied = (std::uint8_t)gr.applied;
+        s.gmGlobal = gr.field;
+        out->gmApplied = (std::uint8_t)gr.applied;
+        out->gmWmtype = (std::int32_t)gr.field.wmtype;
+        out->gmEstWmtype = (std::int32_t)gr.estimate.wmtype;
+        for (int k = 0; k < 6; ++k) {
+            out->gmWmmat[k] = gr.field.wmmat[k];
+            out->gmEstWmmat[k] = gr.estimate.wmmat[k];
+        }
+        out->gmCorrespondences = gr.numCorrespondences;
+        out->gmRefSad = gr.refSad;
+        if (s.gmApplied) {
+            s.gmWmtype[1] = (std::int32_t)s.gmGlobal.wmtype;
+            s.icPcs.gm_wmtype[1] = (std::int32_t)s.gmGlobal.wmtype;
+        }
+    }
 
     for (int li = 0; li < (int)kInterGridLeaves; ++li) {
         s.leaf = makeLeaf32(li);
