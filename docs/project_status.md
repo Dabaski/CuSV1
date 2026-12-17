@@ -46,9 +46,9 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 791343c (397.36 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at bd6bc12 (398.00 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
-  0759629, 398.47 s at 1a8579e; l4_intra 273-287 s, pipeline
+  0759629, 398.47 s at 1a8579e, 397.36 s at 791343c; l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
@@ -182,7 +182,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   oracle / chroma-contract / tx coverage (a3c LANDED), header + multi SPS + 2-frame
   TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b
   LANDED), 2x2 32x32 neighbor contexts + inter tx-type (a4c LANDED), close
-  (a5 done in docs). See
+  (a5 done in docs). P2/M2 searched ME started: P2-1..P2-4 LANDED
+  (4b15189 G4c/G4d `golden_p2search` generator: 665 rows / 60,034 B of
+  verbatim SVT mcomp/av1me search bodies + injected shims; 4d36ac7 mcomp
+  subpel helpers in `src/l5_motion/subpel_tree.*`; bbf1b00 both subpel
+  trees + l6 `mdSubpelSearch`/`readRefineMeMvs` bound through the real
+  pruned tree; bd6bc12 OBMC subpel tree + `search_step_table`; l5 217/217
+  cases / 100,800 assertions; pipeline 362/362 / 551,583; ctest 20/20 @
+  398.00 s; main GATE untouched 920,805 B / 442 lines). See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

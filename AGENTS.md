@@ -365,7 +365,7 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 397.36 s** (measured 2026-12-17 at 791343c;
+- **ctest: 20/20 passed, 0 failed, 398.00 s** (measured 2026-12-17 at bd6bc12;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
@@ -423,9 +423,17 @@ ceiling, not a working encoder.
   Still forced decisions: no searched ME, no full RD. The coding-loop
   drivers are called only from l6 tests with recording stubs plus the
   forced l19 two-frame drivers (called only from tests); no C ABI, CLI, y4m
-  or IVF exists. Next: P2/M2 searched ME
-  (docs/p2_m2_searched_me_design_2026-12-17.md; start P2-1 golden_p2search
-  generator; budget ~3,700 nb); then P3 full RD; a4d deferred.
+  or IVF exists. P2/M2 searched ME started: P2-1..P2-4 LANDED (4b15189 G4c/G4d
+  `golden_p2search` generator, 665 rows / 60,034 B, separate from the main
+  GATE; 4d36ac7 mcomp subpel helpers in subpel_tree.*; bbf1b00 both subpel
+  trees + l6 mdSubpelSearch/readRefineMeMvs through the real pruned tree;
+  bd6bc12 OBMC subpel tree + search_step_table; l5 217/217 cases / 100,800
+  assertions, pipeline 362/362 / 551,583; ctest 20/20 @ 398.00 s; main GATE
+  untouched 920,805 B / 442 lines). NEXT: P2-5 ME entry + GM detection,
+  P2-6 rdo fork flip + inter rate tables (serialized expected_rdo.txt),
+  P2-7 inter fast costs, P2-8 refinement drivers, P2-9 dispatcher +
+  model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close (budget ~3,700
+  nb); then P3 full RD; a4d deferred.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

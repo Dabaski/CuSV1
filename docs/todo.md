@@ -6131,6 +6131,57 @@ Slices as actually landed:
     M1: a4d (16x16/8x8 leaves, more luma tx types, q0 lossless), a3c6 TX_64X64
     emission-domain, a3c7 residual-MV, searched ME (P2), l18 picmgmt,
     CLI/ABI.
+  P2/M2 searched-ME STARTED (P2-1..P2-4 LANDED, 2026-12-17; next P2-5):
+    4b15189 P2-1 G4c/G4d golden_p2search generator: new target in
+    tools/golden_gen (extract_p2search.ps1 provenance, p2search_shims.h,
+    main_p2search.c, svt_p2search_gen.c, expected_p2search.txt, CMakeLists
+    line) - verbatim mine of mcomp.c 16 fns/macros + av1me.c 13 fns/macros
+    + svt_av1_get_mv_joint/svt_mv_cost/svt_av1_is_subpelmv_in_range from
+    pinned SVT; 16 row families; deterministic vf/svf/ovf/osvf shims +
+    injected svt_aom_upsampled_pred bridge; 615 rows / 53,775 B at P2-1
+    (two runs byte-identical). 4d36ac7 P2-2 mcomp helpers in
+    src/l5_motion/subpel_tree.{h,cpp}: 9 verbatim fns (svt_upsampled_pref_error,
+    svt_check_better_fast, svt_check_better, svt_first_level_check,
+    svt_second_level_check_v2, svt_upsampled_setup_center_error,
+    first_level_check_fast, second_level_check_fast, two_level_checks_fast);
+    SubpelVarParams gains vf/svf/ovf/osvf/subpelSearchType/w/h/biasFp/
+    injected upsampledPredFn; 180 helper rows exact first build; mutations
+    bias_fp/is_scaled killed. bbf1b00 P2-3 mcomp subpel trees
+    (svt_av1_find_best_sub_pixel_tree_pruned, svt_av1_find_best_sub_pixel_tree)
+    + l6 mdSubpelSearch/readRefineMeMvs bound to the real pruned tree via
+    MdSubpelTreeBinding in new src/l6_pipeline/tests/test_md_subpel_tree.cpp;
+    MdSubpelParams gains bsize (= ctx->geom.bsize); generator fixture fix
+    (256-wide svtd_src_big for BLOCK_64X128/128X64/128X128 - first replay
+    failed exactly 16 assertions at treep/tree #13/#15; 6 large-block rows
+    changed; P2-2 rows byte-identical) + skip_diag 0..4 sweep; golden 665
+    rows / 60,034 B; 16 mdc + 4 rrm rows exact; mutations skip_diag>=4 and
+    forcedStop killed; named residual S2 (dropping `skipDiagRefinement &&`
+    on the post-round org_error MIN update survived - threshold and
+    org_error init are pinned by S1; the MIN guard alone is not). bd6bc12
+    P2-4 av1me OBMC subpel tree: search_step_table, upsampled_obmc_pref_error,
+    upsampled_setup_obmc_center_error, sp/pre, svt_av1_find_best_obmc_sub_pixel_tree_up
+    (8-bit arm); 190 g4d rows exact first build (22 sizes + config sweeps);
+    mutations step table / lp / center routing killed; findBestObmcSubPixelTreeUp
+    exported for P2-8's single_motion_search OBMC arm (not wired yet -
+    single_motion_search is absent from src).
+    MEASURED at bd6bc12: l5 217/217 cases / 100,800 assertions; pipeline
+    362/362 / 551,583; full ctest 20/20 @ 398.00 s; main GATE untouched
+    920,805 B / 442 lines / diff 0 (Lead re-verified: gen 920,805 B diff 0;
+    golden_p2search 60,034 B diff 0; ctest l5_motion+pipeline 2/2 @ 95.19 s);
+    11 artifacts unchanged; coverage unchanged at 74.4% / 111,418 / WIRED
+    44.2%. Corrections recorded: P2-1 commit message says 67,043 assertions
+    but measured GREEN = 203 cases / 69,054; P2-2 message says 203/11 new
+    but measured = 212 cases / 88,352; chain 67,041 (pre-existing) + 19,298
+    (9 replay cases) + 3,532 (tree tests) + 8,916 (OBMC) = 100,800 (also in
+    P2-4's commit message). Deviations: xd/cm (and OBMC mi_row/mi_col/
+    is_second) dropped - ref plane pre-resolved into refBuf; mdc golden
+    param derivation is an independent transcription in main_p2search.c
+    (shared-misread risk named, mitigated by 219 direct tree rows);
+    readRefineMeMvs golden on 4 rows (allow_hp==0 unclipped, border 32);
+    the unpruned-tree mvp_th/PME arms pinned via g4c_tree ictx rows only.
+    DEVIATION NOTE: P2-3 changed the shared p2search generator in place
+    (expected_p2search 615 -> 665 rows); the main expected_primitives GATE
+    is separate and untouched.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6278,11 +6329,22 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   920,805 B, diff 0; -Inter2 64 exit 0, 6/6 planes; -Inter 64 exit 0, 6/6
   planes); eleven committed .obu artifacts; coverage unchanged at 74.4% /
   111,418 / WIRED 44.2%. M1-a5 close recorded (P1 exit met).
-  NEXT ACT: P2/M2 searched ME per docs/p2_m2_searched_me_design_2026-12-17.md
-  starting with P2-1 (new golden_p2search generator: G4c/G4d mcomp subpel
-  trees + OBMC subpel rows), then P2-2..P2-16 (budget ~3,700 nb, band
-  3,500-4,000); P3 full-RD; P4/P5 stream/filters; CLI/C ABI for the
-  production and FFmpeg gates.
+  After P2-1..P2-4 (4b15189, 4d36ac7, bbf1b00, bd6bc12): golden_p2search
+  generator (665 rows / 60,034 B) + mcomp subpel helpers + both subpel
+  trees bound into l6 md_core + OBMC subpel tree; l5 217/217 / 100,800
+  assertions; pipeline 362/362 / 551,583; full ctest 20/20 @ 398.00 s at
+  bd6bc12; main GATE 920,805 B / 442 lines / diff 0; coverage unchanged.
+  NEXT ACT: P2-5..P2-9 per docs/p2_m2_searched_me_design_2026-12-17.md:
+  P2-5 ME entry + GM active-block detection (motionEstimationB64,
+  performGmDetection; PcsCtx + rcMeAllowGm/gmEnabled); P2-6 inter rate
+  tables + rdo fork flip (serialized golden_gen/rdo + expected_rdo.txt;
+  intra rows must stay byte-identical); P2-7 inter fast costs (G2 rows);
+  P2-8 refinement drivers (calc_target_weighted_pred, is_valid_mv_diff/
+  check_mv_validity/mv_check_bounds, pick_interintra_wedge,
+  inter_intra_search, model_rd_for_sb_with_curvfit, wm/obmc refinement,
+  single_motion_search with the OBMC arm); P2-9 dispatcher + model_rd_for_sb
+  + IFS; then P2-10..P2-15 artifacts A-F and P2-16 close (budget ~3,700 nb,
+  band 3,500-4,000); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

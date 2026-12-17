@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 397.36 s | target #20 = l19_encoder; measured at 791343c |
+| ctest | 20/20 passed, 398.00 s | target #20 = l19_encoder; measured at bd6bc12 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 11 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -81,17 +81,24 @@ parity-required floor of ~13,364 nb, and P2's own reference-port budget is
 4. A7 (669 nb unported bodies, all wall/config-dead) and A12 (complete algorithm surface) have no
    in-area portable gap.
 
-What is actually built: the algorithm library (11 layers, ~144k production
-lines) with per-layer tests and goldens; a single-frame intra keyframe
-emission path (fixed square <= 64, uniform grid, project RD-lite decision
-policy) that produces the nine decoder-verified fixtures; and the first four
-M1 slices of the encoder seam (`src/l19_encoder`) which are not yet wired into
-any encode path.
+At program start (2026-12-17 morning): the algorithm library (11 layers,
+~144k production lines) with per-layer tests and goldens; a single-frame
+intra keyframe emission path (fixed square <= 64, uniform grid, project
+RD-lite policy) producing the nine keyframe fixtures; and the first four M1
+slices of the encoder seam, not yet wired into any encode path.
 
-What is NOT built: a running encoder (no driver takes a frame and emits a
-stream), full-RD mode decision, rate-control integration, inter/GOP
-end-to-end, in-loop filter application, multi-frame/reference management,
-partition search, the production CLI/ABI and packaging.
+**Now (2026-12-17, after M1 close and P2-1..P2-4):** 11 decoder-verified
+fixtures (nine keyframes + two forced-inter 2-frame streams: single 64x64
+leaf and 2x2 32x32 leaves with neighbor contexts + inter tx-type), the M1
+forced-decision spine closed (l19 `encodeForcedInterFrame`,
+`encodeForcedInter2x2Frame`; l6 `encodeFrameInterQ`; l8 inter header +
+2-frame TU assembly; l7 inter symbols + `inter_ext_tx_cdf`), and the first
+four P2 searched-ME library slices (G4c/G4d `golden_p2search` oracle, mcomp
+subpel helpers, both subpel trees bound into md_core, OBMC subpel tree).
+Still NOT built: a running encode loop/CLI/ABI, full-RD mode decision,
+rate-control integration, searched decisions wired into the emission
+(P2-10..P2-15), in-loop filter application, multi-frame/GOP, partition
+search, packaging.
 
 ## 3. Phase plan
 
@@ -189,7 +196,18 @@ symbol surface and contexts, and reference frame selection. This includes
  is deferrable to P3 if the schedule tightens. Cells that change l7/l8
  headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
  after a4c, serialized like the generator. P2 does not re-baseline GATE or
- the nine artifacts; it adds new cells; P3 re-baselines.
+ the eleven artifacts; it adds new cells; P3 re-baselines.
+ P2-1..P2-4 LANDED (4b15189, 4d36ac7, bbf1b00, bd6bc12, 2026-12-17): new
+ `golden_p2search` generator (G4c/G4d; 665 rows / 60,034 B; verbatim SVT
+ mcomp/av1me search bodies + injected shims), mcomp subpel helpers
+ (src/l5_motion/subpel_tree.*), both subpel trees + the l6 mdSubpelSearch/
+ readRefineMeMvs binding through the real pruned tree, and the OBMC subpel
+ tree + search_step_table; l5 217/217 cases / 100,800 assertions; pipeline
+ 362/362 / 551,583; ctest 20/20 @ 398.00 s; main GATE 920,805 B / 442 lines
+ / diff 0; no artifact or expected_primitives re-baseline. Named residual:
+ one S2 mutation (post-round org_error MIN guard) survives on current
+ fixtures; mdc golden parameter derivation is a transcription (mitigated by
+ 219 direct tree rows).
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -214,7 +232,7 @@ that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
 the wiring, not wiring alone, and should build the vendored SVT encoder
 out-of-tree for side-by-side decision checks. P2's itemization errata are
 recorded at the top of `docs/gap_itemization_2026-12-17.md`.
-This changes emission behavior and re-baselines the goldens and the nine
+This changes emission behavior and re-baselines the goldens and the eleven
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
 where the reference's decisions define the output); decoder-verified streams;
@@ -297,14 +315,15 @@ build integration, pixel formats, validation harness, perf.
    structural_inter_64_g32.obu 167 B, `-Inter2 64` gate 6/6 planes; GATE
    920,805 B / 442 lines; ctest 20/20 @ 397.36 s.
 5. M1-a5: CLOSED (docs/register) - M1 exit criteria met. Next: P2/M2.
-6. M2/P2 (NEXT): searched ME/inter modes per
+6. M2/P2 (IN FLIGHT): searched ME/inter modes per
    docs/p2_m2_searched_me_design_2026-12-17.md - P2-1 golden_p2search
-   generator (G4c/G4d), P2-2 mcomp helpers, P2-3 mcomp trees + md_core
-   binding, P2-4 OBMC subpel, P2-5 ME entry + GM detection, P2-6 rate tables
-   + is_i_slice flip, P2-7 inter fast costs, P2-8 refinement drivers, P2-9
-   dispatcher + model_rd + IFS, P2-10..P2-15 artifact cells A-F, P2-16
-   close; budget ~3,700 nb (band 3,500-4,000). Then M3/P3 RD decision
-   parity (re-baseline).
+   generator (4b15189), P2-2 mcomp helpers (4d36ac7), P2-3 mcomp trees +
+   md_core binding (bbf1b00), P2-4 OBMC subpel (bd6bc12) LANDED.
+   NEXT: P2-5 ME entry + GM detection, P2-6 rate tables + is_i_slice flip
+   (serialized rdo generator + expected_rdo.txt), P2-7 inter fast costs,
+   P2-8 refinement drivers, P2-9 dispatcher + model_rd + IFS, P2-10..P2-15
+   artifact cells A-F, P2-16 close; budget ~3,700 nb (band 3,500-4,000).
+   Then M3/P3 RD decision parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
    forward once a2-frame stream exists; it is the bridge to the FFmpeg gate.
 
@@ -322,7 +341,7 @@ build integration, pixel formats, validation harness, perf.
   (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
   the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
-  and nine artifacts; the user delegated the RD replacement on 2026-12-17, so
+ and eleven artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build
