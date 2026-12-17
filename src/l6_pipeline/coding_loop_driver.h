@@ -875,6 +875,17 @@ struct InterPredictionArgs {
     // 1,1 for M1 4:2:0; fill always sets 1,1 (no carrier/pcs source yet).
     std::uint8_t subsampling_x;
     std::uint8_t subsampling_y;
+    // P2-13: the motion-mode emission wall. motion_leaves is the decided
+    // leaf grid (Z-order) of the searched 2x2 cell; the adapter fills the
+    // OBMC neighbour grid from it and runs the l17 OBMC dispatcher when
+    // blk->block_mi.motion_mode == OBMC_CAUSAL. Zero for all non-motion-mode
+    // calls (the P2-10/P2-11/P2-12 paths are unchanged).
+    const ClBlk* motion_leaves;
+    std::int32_t motion_leaf_index;
+    std::int32_t motion_leaf_grid_side;
+    std::int32_t motion_leaf_mi;
+    std::int32_t motion_is_switchable;
+    std::int32_t motion_allow_warped;
 };
 using InterPredictionFn = void (*)(const ClEdCtx& ed, const InterPredictionArgs& a, NeighborArrayUnit* ep_luma_recon_na,
                                    NeighborArrayUnit* ep_cb_recon_na, NeighborArrayUnit* ep_cr_recon_na,

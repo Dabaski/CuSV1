@@ -92,6 +92,16 @@ struct InterSearchedLeafPlan {
     std::int16_t predMvx, predMvy;  // chosen candidate's pred_mv
     std::uint8_t drlIndex;
     std::uint8_t allowHighPrecisionMv;
+    // P2-13: the motion-mode suffix. isMotionModeSwitchable emits
+    // write_motion_mode (entropy_coding.c:1201-1217) after the MV symbols;
+    // the decoder derives overlappable_neighbors and num_proj_ref from its
+    // decoded neighbour state, so the writer derives overlappable_neighbors
+    // from the same owner grid (derivedOverlappableNeighbors) and uses the
+    // decided numProjRef. All zero for the P2-10/P2-11 cells (no symbol).
+    std::uint8_t motionMode;           // 0 SIMPLE, 1 OBMC_CAUSAL, 2 WARPED_CAUSAL
+    std::uint8_t numProjRef;
+    std::uint8_t isMotionModeSwitchable;
+    std::uint8_t allowWarpedMotion;
 };
 void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
                                 const InterSearchedLeafPlan& plan);

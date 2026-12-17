@@ -154,8 +154,8 @@ void fillSearchedLeafCarriers(InterGridState& s, int leafIndex, const InterSearc
     mb.ref_frame[0] = LAST_FRAME;
     mb.ref_frame[1] = NONE_FRAME;
     mb.interp_filters = 0;  // EIGHTTAP_REGULAR pack
-    mb.motion_mode = entropy::SIMPLE_TRANSLATION;
-    mb.num_proj_ref = 0;
+    mb.motion_mode = (entropy::MotionMode)plan.motionMode;
+    mb.num_proj_ref = plan.numProjRef;
     mb.compound_idx = 0;
     mb.comp_group_idx = 0;
     mb.skip_mode = 0;
@@ -216,6 +216,18 @@ int derivedModeCtx(InterGridState& s, int leafIndex) {
     return motion::amvp::computeInterModeCtxLight(xd, s.cm, xd.mi_row, xd.mi_col,
                                                   motion::amvp::kLastFrame,
                                                   motion::amvp::BLOCK_64X64);
+}
+
+// P2-13: the overlappable-neighbour count the decoder derives from its
+// decoded neighbour mi grid (svt_av1_count_overlappable_neighbors,
+// adaptive_mv_pred.c:1893-1906) over the same extent-filled owner grid the
+// AMVP table uses. Feeds write_motion_mode's motion_mode_allowed gate.
+int derivedOverlappableNeighbors(InterGridState& s, int leafIndex) {
+    const int by = leafIndex / s.gridSide, bx = leafIndex % s.gridSide;
+    const int miRow = by * s.leafMi, miCol = bx * s.leafMi;
+    motion::amvp::MacroBlockD xd = makeL5Xd(s, leafIndex);
+    const int bsize = (s.lumaB == 64) ? (int)motion::amvp::BLOCK_64X64 : (int)motion::amvp::BLOCK_32X32;
+    return (int)motion::amvp::countOverlappableNeighbors(s.cm, xd, bsize, miRow, miCol);
 }
 
 // Reader-side coefficient contexts from the packed NA (entropy_coding.c:
@@ -516,6 +528,23 @@ void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* 
         refMv.y = plan.predMvy;
         entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
                           (int)plan.allowHighPrecisionMv);
+    }
+    // P2-13: write_motion_mode (entropy_coding.c:1201-1217), after the MV
+    // suffix and before the compound group / interp filter positions. The
+    // decoder derives overlappable_neighbors from its decoded neighbours, so
+    // the writer derives the same count from the owner grid; the frame
+    // header flags (is_motion_mode_switchable / allow_warped_motion) are the
+    // ones the V6 header emitted. No symbol when the header is non-switchable
+    // or the allowed mode is SIMPLE_TRANSLATION (motionModeAllowed gate).
+    if (plan.isMotionModeSwitchable) {
+        const std::uint32_t overlappable = (std::uint32_t)derivedOverlappableNeighbors(g, leafIndex);
+        entropy::writeMotionMode(w, &g.ifc, entropy::BLOCK_32X32,
+                                 static_cast<entropy::PredictionMode>(plan.mode),
+                                 (std::uint8_t)plan.numProjRef, overlappable,
+                                 (std::int32_t)LAST_FRAME, (std::int32_t)NONE_FRAME,
+                                 (entropy::MotionMode)plan.motionMode,
+                                 (int)plan.isMotionModeSwitchable, 0 /* force_integer_mv */,
+                                 (int)plan.allowWarpedMotion, 0 /* gm_type_rf0 = IDENTITY */);
     }
 }
 

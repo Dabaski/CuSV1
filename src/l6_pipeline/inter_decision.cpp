@@ -14,6 +14,7 @@
 #include <enc_prediction.h>
 #include <entropy.h>
 #include <me_drivers.h>
+#include <motion.h>
 #include <motion_search.h>
 #include <subpel.h>
 #include <subpel_tree.h>
@@ -23,6 +24,7 @@
 
 #include <inter_cost.h>
 #include <inter_ctx.h>
+#include <inter_search.h>
 #include <md_core.h>
 #include <md_inject.h>
 #include <md_slices.h>
@@ -219,6 +221,106 @@ int subpelTreeBinding(mdc::FlCtx& ctx, const mdc::MdSubpelParams& p, pipeline::M
     return ret;
 }
 
+// P2-13: the production OBMC variance dispatch (reference mefn_ptr[bsize].
+// osdf / .ovf / .osvf, md_process/coding_loop); the landed instances are
+// motion::obmcSad* (l5 motion.h), analysis::subpel::obmcVariance* (l9) and
+// analysis::subpel::obmcSubPixelVariance* (l9). All 22 sizes the reference
+// instance list covers are mapped (range enumerated, not spot-checked).
+motion::ObmcSadFn realOsdf(entropy::BlockSize bsize) {
+    switch (bsize) {
+        case entropy::BLOCK_4X4: return &motion::obmcSad4x4;
+        case entropy::BLOCK_4X8: return &motion::obmcSad4x8;
+        case entropy::BLOCK_8X4: return &motion::obmcSad8x4;
+        case entropy::BLOCK_8X8: return &motion::obmcSad8x8;
+        case entropy::BLOCK_8X16: return &motion::obmcSad8x16;
+        case entropy::BLOCK_16X8: return &motion::obmcSad16x8;
+        case entropy::BLOCK_16X16: return &motion::obmcSad16x16;
+        case entropy::BLOCK_16X32: return &motion::obmcSad16x32;
+        case entropy::BLOCK_32X16: return &motion::obmcSad32x16;
+        case entropy::BLOCK_32X32: return &motion::obmcSad32x32;
+        case entropy::BLOCK_32X64: return &motion::obmcSad32x64;
+        case entropy::BLOCK_64X32: return &motion::obmcSad64x32;
+        case entropy::BLOCK_64X64: return &motion::obmcSad64x64;
+        case entropy::BLOCK_64X128: return &motion::obmcSad64x128;
+        case entropy::BLOCK_128X64: return &motion::obmcSad128x64;
+        case entropy::BLOCK_128X128: return &motion::obmcSad128x128;
+        case entropy::BLOCK_4X16: return &motion::obmcSad4x16;
+        case entropy::BLOCK_16X4: return &motion::obmcSad16x4;
+        case entropy::BLOCK_8X32: return &motion::obmcSad8x32;
+        case entropy::BLOCK_32X8: return &motion::obmcSad32x8;
+        case entropy::BLOCK_16X64: return &motion::obmcSad16x64;
+        case entropy::BLOCK_64X16: return &motion::obmcSad64x16;
+        default: return nullptr;
+    }
+}
+
+motion::OvfFn realOvf(entropy::BlockSize bsize) {
+    switch (bsize) {
+        case entropy::BLOCK_4X4: return &analysis::subpel::obmcVariance4x4;
+        case entropy::BLOCK_4X8: return &analysis::subpel::obmcVariance4x8;
+        case entropy::BLOCK_8X4: return &analysis::subpel::obmcVariance8x4;
+        case entropy::BLOCK_8X8: return &analysis::subpel::obmcVariance8x8;
+        case entropy::BLOCK_8X16: return &analysis::subpel::obmcVariance8x16;
+        case entropy::BLOCK_16X8: return &analysis::subpel::obmcVariance16x8;
+        case entropy::BLOCK_16X16: return &analysis::subpel::obmcVariance16x16;
+        case entropy::BLOCK_16X32: return &analysis::subpel::obmcVariance16x32;
+        case entropy::BLOCK_32X16: return &analysis::subpel::obmcVariance32x16;
+        case entropy::BLOCK_32X32: return &analysis::subpel::obmcVariance32x32;
+        case entropy::BLOCK_32X64: return &analysis::subpel::obmcVariance32x64;
+        case entropy::BLOCK_64X32: return &analysis::subpel::obmcVariance64x32;
+        case entropy::BLOCK_64X64: return &analysis::subpel::obmcVariance64x64;
+        case entropy::BLOCK_64X128: return &analysis::subpel::obmcVariance64x128;
+        case entropy::BLOCK_128X64: return &analysis::subpel::obmcVariance128x64;
+        case entropy::BLOCK_128X128: return &analysis::subpel::obmcVariance128x128;
+        case entropy::BLOCK_4X16: return &analysis::subpel::obmcVariance4x16;
+        case entropy::BLOCK_16X4: return &analysis::subpel::obmcVariance16x4;
+        case entropy::BLOCK_8X32: return &analysis::subpel::obmcVariance8x32;
+        case entropy::BLOCK_32X8: return &analysis::subpel::obmcVariance32x8;
+        case entropy::BLOCK_16X64: return &analysis::subpel::obmcVariance16x64;
+        case entropy::BLOCK_64X16: return &analysis::subpel::obmcVariance64x16;
+        default: return nullptr;
+    }
+}
+
+motion::ObmcSubpixVarianceFn realOsvf(entropy::BlockSize bsize) {
+    switch (bsize) {
+        case entropy::BLOCK_4X4: return &analysis::subpel::obmcSubPixelVariance4x4;
+        case entropy::BLOCK_4X8: return &analysis::subpel::obmcSubPixelVariance4x8;
+        case entropy::BLOCK_8X4: return &analysis::subpel::obmcSubPixelVariance8x4;
+        case entropy::BLOCK_8X8: return &analysis::subpel::obmcSubPixelVariance8x8;
+        case entropy::BLOCK_8X16: return &analysis::subpel::obmcSubPixelVariance8x16;
+        case entropy::BLOCK_16X8: return &analysis::subpel::obmcSubPixelVariance16x8;
+        case entropy::BLOCK_16X16: return &analysis::subpel::obmcSubPixelVariance16x16;
+        case entropy::BLOCK_16X32: return &analysis::subpel::obmcSubPixelVariance16x32;
+        case entropy::BLOCK_32X16: return &analysis::subpel::obmcSubPixelVariance32x16;
+        case entropy::BLOCK_32X32: return &analysis::subpel::obmcSubPixelVariance32x32;
+        case entropy::BLOCK_32X64: return &analysis::subpel::obmcSubPixelVariance32x64;
+        case entropy::BLOCK_64X32: return &analysis::subpel::obmcSubPixelVariance64x32;
+        case entropy::BLOCK_64X64: return &analysis::subpel::obmcSubPixelVariance64x64;
+        case entropy::BLOCK_64X128: return &analysis::subpel::obmcSubPixelVariance64x128;
+        case entropy::BLOCK_128X64: return &analysis::subpel::obmcSubPixelVariance128x64;
+        case entropy::BLOCK_128X128: return &analysis::subpel::obmcSubPixelVariance128x128;
+        case entropy::BLOCK_4X16: return &analysis::subpel::obmcSubPixelVariance4x16;
+        case entropy::BLOCK_16X4: return &analysis::subpel::obmcSubPixelVariance16x4;
+        case entropy::BLOCK_8X32: return &analysis::subpel::obmcSubPixelVariance8x32;
+        case entropy::BLOCK_32X8: return &analysis::subpel::obmcSubPixelVariance32x8;
+        case entropy::BLOCK_16X64: return &analysis::subpel::obmcSubPixelVariance16x64;
+        case entropy::BLOCK_64X16: return &analysis::subpel::obmcSubPixelVariance64x16;
+        default: return nullptr;
+    }
+}
+
+// P2-13: the l5 UpsampledPredFn callable over the real l12
+// svt_aom_upsampled_pred_c (convolve::upsampledPred; the reference's OBMC
+// subpel tree uses the upsampled path at USE_8_TAPS, single_motion_search's
+// fixed use_accurate_subpel_search = 2). xd/cm/mi_row/mi_col/mv are voided by
+// the reference body itself.
+void upsampledPredAdapter(const std::uint8_t* ref, int refStride, std::uint8_t* pred, int w, int h,
+                          int subpelXQ3, int subpelYQ3, int subpelSearchType) {
+    convolve::upsampledPred(nullptr, nullptr, 0, 0, nullptr, pred, w, h, subpelXQ3, subpelYQ3, ref, refStride,
+                            subpelSearchType);
+}
+
 // ---------------------------------------------------------------------------
 // The decision state (carriers + scratch).
 // ---------------------------------------------------------------------------
@@ -266,6 +368,18 @@ struct DecisionState {
     std::uint8_t segMaskBuf[128 * 128]{};
     std::uint8_t predUvScratch[2][32 * 32]{};
     std::int16_t deqScratch[2][4][8]{};
+    // P2-13: OBMC / warped scratch (the l17 precompute + refinement buffers;
+    // sizes: obmc_buff 3 * 64 * 64 bytes, mask/wsrc 64 * 64 int32, conv tmp
+    // 128 * 128 + 64 * 64 uint16).
+    std::uint8_t obmcBuff0[3 * 64 * 64]{};
+    std::uint8_t obmcBuff1[3 * 64 * 64]{};
+    std::uint16_t obmcConvBuf[128 * 128 + 64 * 64]{};
+    std::int32_t maskBuf[64 * 64]{};
+    std::int32_t wsrcBuf[64 * 64]{};
+    std::uint8_t obmcWeightedPredReady{0};
+    std::uint32_t overlappableNeighbors{0};
+    l16_rdo::InjNsDriverCtxt nsDriverCtxt{};
+    l16_rdo::ObmcRefineCtx obmcRefineCtx{};
 
     // --- ME fixture (the P2-5 MeEntryFixture shape) ---
     static constexpr std::uint32_t kMeStride = 128;
@@ -378,6 +492,17 @@ void resetGrid(DecisionState& s) {
     s.l16Intra.refFrame[0] = l16_rdo::INTRA_FRAME_MV;
     s.l16Intra.refFrame[1] = l16_rdo::INTRA_FRAME_MV;
     for (int i = 0; i < 16 * 16; ++i) s.l16Grid[i] = &s.l16Intra;
+    // P2-13: the OBMC neighbour grid starts all-intra (non-overlappable:
+    // is_neighbor_overlappable reads ref_frame[0] > INTRA_FRAME) with a valid
+    // 4x4 bsize so the walker's mi_step never sees a zero row.
+    for (int i = 0; i < 256; ++i) {
+        s.obmcGrid[i] = inter::ObmcNbMi{};
+        s.obmcGrid[i].refFrame0 = 0;
+        s.obmcGrid[i].refFrame1 = 0;
+        s.obmcGrid[i].bsize = (std::uint8_t)entropy::BLOCK_4X4;
+    }
+    s.obmcWeightedPredReady = 0;
+    s.overlappableNeighbors = 0;
 }
 
 // Record a decided 32x32 leaf into both carrier grids (extent-filled over its
@@ -411,6 +536,21 @@ void putGridLeaf(DecisionState& s, int leafIndex, const InterInjectedCandidate& 
     l.useIntrabc = 0;
     for (int r = 0; r < 8; ++r)
         for (int cc = 0; cc < 8; ++cc) s.l16Grid[(miRow + r) * 16 + (miCol + cc)] = &l;
+
+    // P2-13: mirror the decided leaf into the OBMC neighbour grid (the l17
+    // walker reads ObmcNbMi: ref frames, bsize, mv[0], interp_filters).
+    for (int r = 0; r < 8; ++r) {
+        for (int cc = 0; cc < 8; ++cc) {
+            inter::ObmcNbMi& o = s.obmcGrid[(miRow + r) * 16 + (miCol + cc)];
+            o.refFrame0 = inj.refFrame[0];
+            o.refFrame1 = inj.refFrame[1];
+            o.bsize = (std::uint8_t)amvp::BLOCK_32X32;
+            o.mv0.x = (std::int16_t)(inj.mv[0] & 0xFFFF);
+            o.mv0.y = (std::int16_t)((inj.mv[0] >> 16) & 0xFFFF);
+            o.interpFilters = (std::uint32_t)inj.interpFilters;
+        }
+    }
+    s.obmcWeightedPredReady = 0;
 }
 
 // The prediction wall's ref / input descriptors for the cell / leaf.
@@ -474,7 +614,6 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.encDec.reconPic16bit = nullptr;
 
     s.obmcXd = inter::ObmcXd{};
-    for (int i = 0; i < 256; ++i) s.obmcGrid[i] = inter::ObmcNbMi{};
     s.obmcXd.mi = &s.obmcGrid[g.miRow * 16 + g.miCol];
     s.obmcXd.miStride = 16;
     s.obmcXd.n4W = g.leafMi;
@@ -535,6 +674,15 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.vqIfs = 0;
     s.predC.predictIntra = nullptr;
     s.predC.pack2d = nullptr;
+    // P2-13: the OBMC prediction / precompute buffers on the dispatcher
+    // carrier (inter_precompute_obmc_data reads obmc_buff_0/1 + obmc_conv_buf;
+    // the ready flags start clear so the precompute runs for each leaf).
+    s.predC.obmcBuff0 = s.obmcBuff0;
+    s.predC.obmcBuff1 = s.obmcBuff1;
+    s.predC.obmcConvBuf = s.obmcConvBuf;
+    s.predC.obmcIsLumaNeigh10bit = 0;
+    s.predC.obmcNeighborLumaPredReady = 0;
+    s.predC.obmcNeighborChromaPredReady = 0;
 
     s.predCtx = inter::InterPdCtxCarrier{};
     s.predCtx.bwidth = g.bw;
@@ -581,6 +729,13 @@ void wireRateContext(DecisionState& s) {
     std::memset(s.icPcs.ref_order_hint, 0, sizeof(s.icPcs.ref_order_hint));
 }
 
+// P2-13: the motion-mode frame-header flags on the fast-cost window. The
+// header writer (l8 V6) emits the same bits in the emitted stream.
+void applyMotionModeHeader(DecisionState& s, const InterDecisionInput& in) {
+    if (in.enableObmc != 0 || in.enableWarped != 0) s.frmHdr.is_motion_mode_switchable = 1;
+    if (in.enableWarped != 0) s.frmHdr.allow_warped_motion = 1;
+}
+
 // Build the fast-cost context for the cell's no-neighbour, single-ref-array
 // surface.
 void fillInterCostCtx(DecisionState& s) {
@@ -599,7 +754,7 @@ void fillInterCostCtx(DecisionState& s) {
     c.approx_inter_rate = 0;
     c.ifs_level = 0;
     c.is_inter_ctx = 0;
-    c.overlappable_neighbors = 0;
+    c.overlappable_neighbors = s.overlappableNeighbors;
     c.tot_ref_frame_types = (std::uint8_t)s.totRefFrameTypes;
     for (int i = 0; i < kMaxRefTypeIdx; ++i) c.ref_frame_type_arr[i] = s.refTypeArr[i];
     std::memcpy(c.estimate_ref_frames_num_bits, s.estimateRefBits, sizeof(c.estimate_ref_frames_num_bits));
@@ -710,14 +865,19 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
     costCand.block_mi.mv[0].as_int = (std::uint32_t)c.mv_as_int[0];
     costCand.block_mi.mv[1].as_int = (std::uint32_t)c.mv_as_int[1];
     costCand.block_mi.refFrame[0] = (l16_rdo::MvReferenceFrame)c.ref_frame[0];
-    costCand.block_mi.refFrame[1] =
-        (l16_rdo::MvReferenceFrame)(c.ref_frame[1] < 0 ? 0 : c.ref_frame[1]);
+    // P2-13: keep NONE_FRAME (-1) as the reference candidate carries it. The
+    // motion-mode rate gate reads rf[1] != INTRA_FRAME (entropy_coding.c:1160
+    // is_motion_variation_allowed_compound) and the reference single-ref
+    // candidates carry NONE_FRAME, not INTRA_FRAME; mapping -1 -> 0 here
+    // silently zeroed the OBMC/warped rate (found in the P2-13a OBMC trace:
+    // simple and OBMC candidates had identical fast cost).
+    costCand.block_mi.refFrame[1] = (l16_rdo::MvReferenceFrame)c.ref_frame[1];
     costCand.block_mi.interpFilters = c.interp_filters;
     costCand.block_mi.interinter_comp.type = (std::int32_t)c.interinter_type;
     costCand.block_mi.interinter_comp.wedge_index = (std::int32_t)c.wedge_index;
     costCand.block_mi.interinter_comp.mask_type = (std::int32_t)c.mask_type;
     costCand.block_mi.motion_mode = (l16_rdo::MotionMode)c.motion_mode;
-    costCand.block_mi.numProjRef = 0;
+    costCand.block_mi.numProjRef = (std::uint8_t)c.num_proj_ref;
     costCand.block_mi.interintraMode = 0;
     costCand.block_mi.interintraWedgeIndex = 0;
     costCand.block_mi.isInterintraUsed = c.is_interintra_used;
@@ -800,6 +960,13 @@ void buildAmvp(DecisionState& s, const InterDecisionInput& in) {
     s.ampXd.left_available = (g.miCol > 0) ? 1 : 0;
     s.ampXd.above_mbmi = (g.miRow > 0) ? s.miGrid[(g.miRow - 1) * 16 + g.miCol] : nullptr;
     s.ampXd.left_mbmi = (g.miCol > 0) ? s.miGrid[g.miRow * 16 + g.miCol - 1] : nullptr;
+
+    // P2-13: svt_av1_count_overlappable_neighbors (adaptive_mv_pred.c:1893-
+    // 1906) over the decoded-neighbour owner grid - the same count the
+    // decoder derives. Drives obmcMotionModeAllowed / warpedMotionModeAllowed
+    // and the fast-cost motion-mode rate.
+    s.overlappableNeighbors =
+        amvp::countOverlappableNeighbors(s.cm, s.ampXd, (int)g.bsize, g.miRow, g.miCol);
 
     // The l16 view the injectors / choose-best / fast cost read (same layouts).
     static_assert(sizeof(amvp::Mv) == sizeof(l16_rdo::Mv), "Mv layout");
@@ -1126,6 +1293,25 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     s.nsCtrls.wmEnabled = 0;
     s.nsWalls = l16_rdo::InjNsWalls{};
 
+    // P2-13a: the reference obmc_mode 1 controls (enc_mode_config.c:2949-2958:
+    // enabled, max_blk_size 128, refine_level 0, trans_face_off 0,
+    // fpel_search_range 16, fpel_search_diag 1). trans_face_off 0 is NAMED:
+    // mdStage0's obmc_trans_face_off heuristic does not run; OBMC is chosen
+    // only as an injected candidate (OBMC_CAUSAL at inj_non_simple_modes).
+    const bool obmcOn = (in.enableObmc != 0) || (in.enableWarped != 0);
+    if (obmcOn) {
+        s.nsCtrls.obmcEnabled = 1;
+        s.nsCtrls.obmcMaxBlkSize = 128;
+        s.nsCtrls.obmcTransFaceOff = 0;
+        s.nsCtrls.obmcRefineLevel = 0;
+        s.nsCtrls.isMotionModeSwitchable = true;
+        s.nsCtrls.overlappableNeighbors = s.overlappableNeighbors;
+        s.obmcCtrls.enabled = 1;
+        s.obmcCtrls.maxBlkSize = 128;
+        s.obmcCtrls.transFaceOff = 0;
+        s.obmcCtrls.refineLevel = 0;
+    }
+
     s.pruning = l16_rdo::RefPruningCtrls{};
     s.pruning.enabled = 0;
     for (int i = 0; i < TOT_INTER_GROUP; ++i) {
@@ -1217,6 +1403,89 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     d.injected = &s.injected;
     d.wallCalls = nullptr;
 
+    // P2-13a: the real InjNs refinement driver set (P2-8 makeInjNsDrivers)
+    // over the OBMC refinement context, and the pre-injection OBMC luma
+    // precompute (mode_decision.c:2918-2923; the reference runs it when
+    // obmc enabled + refine_level 0 + OBMC_CAUSAL allowed). The precomputed
+    // neighbour predictions in obmcBuff0/1 feed the refinement driver and the
+    // main OBMC prediction (av1InterPredictionObmc use_precomputed path).
+    if (obmcOn && s.overlappableNeighbors != 0) {
+        l16_rdo::ObmcRefineCtx& oc = s.obmcRefineCtx;
+        oc = l16_rdo::ObmcRefineCtx{};
+        oc.bsize = s.leaf.bsizeL16;
+        oc.bwidth = (int)s.leaf.bw;
+        oc.bheight = (int)s.leaf.bh;
+        oc.maxBlkSizeToRefine = 128;
+        oc.blkOrgX = (int)s.leaf.px;
+        oc.blkOrgY = (int)s.leaf.py;
+        oc.enhancedPicYBuf = in.srcY;
+        oc.enhancedPicYStride = (int)in.srcStrideY;
+        oc.maskBuf = s.maskBuf;
+        oc.wsrcBuf = s.wsrcBuf;
+        oc.obmcBuff0 = s.obmcBuff0;
+        oc.obmcBuff1 = s.obmcBuff1;
+        oc.obmcIsLumaNeigh10bit = 0;
+        oc.obmcWeightedPredReady = &s.obmcWeightedPredReady;
+        oc.unpack2d = nullptr;
+        oc.miRows = 16;
+        oc.miCols = 16;
+        oc.xd = &s.obmcXd;
+        oc.refYBuf = in.refY;
+        oc.refYStride = (int)in.refStrideY;
+        oc.srcBuf = nullptr;
+        oc.srcStride = 0;
+        oc.nmvVecCost = s.rate.mvRate.nmvVecCost;
+        oc.nmvCostStack = s.rate.mvRate.nmvCostStack;
+        oc.fullLambdaMd8 = in.fullLambda;
+        oc.approxInterRate = 0;
+        oc.sadPerBit = getSadPerBit(in.qindex, 0);
+        oc.allowHighPrecisionMv = in.allowHighPrecisionMv;
+        oc.osdf = realOsdf(s.leaf.bsize);
+        oc.ovf = realOvf(s.leaf.bsize);
+        oc.varParams = motion::SubpelVarParams{};
+        oc.varParams.refBuf = in.refY;
+        oc.varParams.refStride = (int)in.refStrideY;
+        oc.varParams.ovf = oc.ovf;
+        oc.varParams.osvf = realOsvf(s.leaf.bsize);
+        oc.varParams.subpelSearchType = mdc::kUse8Taps;  // USE_8_TAPS
+        oc.varParams.upsampledPredFn = &upsampledPredAdapter;
+        oc.varParams.w = (int)s.leaf.bw;
+        oc.varParams.h = (int)s.leaf.bh;
+        oc.fpelSearchRange = 16;
+        oc.fpelSearchDiag = 1;
+        oc.corruptedMvCheck = 0;  // 64x64 frame < 1 << (MV_IN_USE_BITS - 3)
+        oc.refMvStack = s.refMvStack;
+        oc.refMvCount = s.refMvCount;
+        oc.shutFastRate = false;
+        oc.drlModeFacBits = s.rate.me.drlModeFacBits;
+        s.nsDriverCtxt = l16_rdo::InjNsDriverCtxt{};
+        s.nsDriverCtxt.obmc = &oc;
+        s.nsWalls.drivers = l16_rdo::makeInjNsDrivers(&s.nsDriverCtxt);
+
+        inter::PrecomputeObmcCtx p{};
+        p.obmcBuff0 = s.obmcBuff0;
+        p.obmcBuff1 = s.obmcBuff1;
+        p.bwidth = s.leaf.bw;
+        p.bheight = s.leaf.bh;
+        p.bsize = (int)s.leaf.bsize;
+        p.hbdMd = 0;
+        p.blkOrgX = (int)s.leaf.px;
+        p.blkOrgY = (int)s.leaf.py;
+        p.obmcIsLumaNeigh10bit = 0;
+        p.obmcNeighborLumaPredReady = 0;
+        p.obmcNeighborChromaPredReady = 0;
+        p.pcs = &s.pcs;
+        p.superBlockSize = 64;
+        p.xd = &s.obmcXd;
+        p.obmcConvBuf = s.obmcConvBuf;
+        p.miCols = 16;
+        p.miRows = 16;
+        p.ssX = 1;
+        p.ssY = 1;
+        inter::precomputeObmcData(p, inter::kPicBufDescLumaMask);
+        s.obmcWeightedPredReady = 0;
+    }
+
     s.candTotal = 0;
     bool precomputeObmcCalled = false;
     bool initWmSamplesCalled = false;
@@ -1224,7 +1493,7 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
                                    true /* newNearestNearCombInjection */, true /* injectNewMe */,
                                    true /* globalMvInjection */, false /* injectNewPme */,
                                    false /* updatedEnablePme */, precomputeObmcCalled, initWmSamplesCalled,
-                                   s.obmcCtrls, false /* isMotionModeSwitchable */, 0 /* forceIntegerMv */,
+                                   s.obmcCtrls, obmcOn /* isMotionModeSwitchable */, 0 /* forceIntegerMv */,
                                    l16_rdo::IDENTITY_TT /* gmTypeRf0 */, s.nsCtrls);
 }
 
@@ -1242,6 +1511,7 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         fc.use_intrabc = (std::uint8_t)inj.useIntrabc;
         fc.cand_class = (std::uint8_t)inj.candClass;
         fc.motion_mode = (std::uint8_t)inj.motionMode;
+        fc.num_proj_ref = (std::uint8_t)inj.numProjRef;
         fc.is_interintra_used = (std::uint8_t)inj.isInterintraUsed;
         fc.num_proj_ref = (std::uint8_t)inj.numProjRef;
         fc.ref_frame[0] = inj.refFrame[0];
@@ -1352,11 +1622,11 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
     fl.predTable[1] = interPredictCb;
     fl.fastCostTable[0] = nullptr;
     fl.fastCostTable[1] = interFastCostCb;
-    fl.is_motion_mode_switchable = 0;
+    fl.is_motion_mode_switchable = s.frmHdr.is_motion_mode_switchable;
     fl.force_integer_mv = 0;
-    fl.allow_warped_motion = 0;
+    fl.allow_warped_motion = s.frmHdr.allow_warped_motion;
     fl.gm_type_rf0 = 0;
-    fl.overlappable_neighbors = 0;
+    fl.overlappable_neighbors = s.overlappableNeighbors;
     fl.performMds1 = 0;
     fl.bypassMdStage1 = 1;
     fl.bypassMdStage2 = 1;
@@ -1430,6 +1700,8 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
         c.wedgeIndex = inj.wedgeIndex;
         c.wedgeSign = inj.wedgeSign;
         c.maskType = inj.maskType;
+        c.motionMode = inj.motionMode;
+        c.numProjRef = inj.numProjRef;
     }
     std::uint64_t costs[kMaxCands];
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];
@@ -1478,7 +1750,7 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
     blk->drl_index = inj.drlIndex;
     blk->inter_mode_ctx = (std::int16_t)((s.refListMode == 1) ? s.interModeCtx[kCompLastBwdref]
                                                               : s.interModeCtx[1]);
-    blk->overlappable_neighbors = 0;
+    blk->overlappable_neighbors = s.overlappableNeighbors;
     blk->qindex = (std::uint8_t)s.fl.qp_index;
 }
 
@@ -1723,6 +1995,7 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     DecisionState& s = *sp;
     s.leaf = makeLeaf64();
     prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
+    applyMotionModeHeader(s, in);
     // P2-12b: the multi-reference / compound cell configuration.
     if (in.multiRef) {
         s.refListMode = 1;
@@ -1815,6 +2088,7 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
     DecisionState& s = *sp;
     s.leaf = makeLeaf64();
     prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
+    applyMotionModeHeader(s, in);
     wirePrediction(s, in);
     resetGrid(s);
 

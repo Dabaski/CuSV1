@@ -79,6 +79,15 @@ struct InterDecisionInput {
     std::uint32_t ref1StrideV;
     std::uint8_t multiRef;
     std::uint8_t enableMaskedCompound;  // SPS enable_masked_compound
+    // P2-13: motion-mode controls. enableObmc selects the reference obmc_mode
+    // 1 control set (enabled=1, max_blk_size 128, refine_level 0,
+    // trans_face_off 0, fpel_search_range 16, fpel_search_diag 1) and makes
+    // the inter header is_motion_mode_switchable = 1; enableWarped sets the
+    // frame-header allow_warped_motion flag only (the P2-13b warped
+    // candidate injection / wm refinement / wm emission wiring is not landed
+    // in this slice - a warped decision cell still chooses SIMPLE/OBMC).
+    std::uint8_t enableObmc;
+    std::uint8_t enableWarped;
     std::int32_t qindex;            // 100
     std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
     std::uint8_t allowHighPrecisionMv;  // 1
@@ -108,6 +117,10 @@ struct InterDecisionCand {
     std::int32_t wedgeIndex;
     std::int32_t wedgeSign;
     std::int32_t maskType;
+    // P2-13: the candidate's motion mode (MotionMode: 0 simple, 1 OBMC, 2
+    // warped) and num_proj_ref (warped sample count).
+    std::int32_t motionMode;
+    std::int32_t numProjRef;
 };
 
 struct InterDecisionTrace {

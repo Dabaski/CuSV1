@@ -174,7 +174,8 @@ std::uint32_t assembleStructuralKeyframeTUv2(std::uint8_t* dst, const std::uint8
 // enable_masked_compound bit (:2802) for the artifact-C multi-reference /
 // compound stream; the default keeps the committed v3 SPS bytes unchanged.
 std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture = 1,
-                                       int enableMaskedCompound = 0);
+                                       int enableMaskedCompound = 0,
+                                       int enableWarpedMotion = 0);
 
 // CS3: the 42-bit frame header v3 - the 40-bit v2 walk + the U/V delta_q
 // writes (:2385-2386) unconditional per the vendored encode_quantization
@@ -249,8 +250,25 @@ struct InterFrameHeaderParams {
     std::uint8_t refDpbIndex[7];    // [0]=LAST .. [6]=ALTREF
     int referenceMode;              // 0 SINGLE_REFERENCE, 2 REFERENCE_MODE_SELECT
     std::uint8_t allowHighPrecisionMv;
+    // P2-13a/b: the motion-mode frame-header flags. isMotionModeSwitchable
+    // writes the already-present 88-bit header bit (entropy_coding.c:3539);
+    // allowWarpedMotion is written only when the SPS enable_warped_motion is
+    // set (frame_might_allow_warped_motion, entropy_coding.h:77-:79, so the
+    // header grows by one bit to 89 bits -> 12 bytes when enableWarpedMotion
+    // is 1). All three default to 0: the P2-10/P2-12 v4/v5 headers are
+    // byte-identical.
+    std::uint8_t isMotionModeSwitchable;
+    std::uint8_t allowWarpedMotion;
+    std::uint8_t enableWarpedMotion;  // SPS enable_warped_motion (:2804)
 };
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p);
+
+// P2-13a: the motion-mode inter header. Same writer as v5 over the extended
+// InterFrameHeaderParams: isMotionModeSwitchable=1 sets the frame-header bit
+// (artifact D OBMC, 88 bits / 11 bytes; SPS enable_warped_motion stays 0);
+// enableWarpedMotion=1 also sets SPS enable_warped_motion and writes the
+// allow_warped_motion bit (artifact D warped, 89 bits / 12 bytes).
+std::uint32_t writeInterFrameHeaderV6(std::uint8_t* dst, const InterFrameHeaderParams& p);
 
 // The 3-frame temporal unit (artifact C): TD + SPS(multi,
 // enable_masked_compound = 1) + OBU_FRAME(key, v3 42-bit header) + TD +
@@ -265,5 +283,17 @@ std::uint32_t assembleThreeFrameTUv5(std::uint8_t* dst, const std::uint8_t* key_
                                      const std::uint8_t* inter2_tile_data,
                                      std::uint32_t inter2_tile_size,
                                      const InterFrameHeaderParams& inter2_hdr, int maxDim);
+
+// P2-13a: the 2-frame motion-mode TU: TD + SPS(multi, enable_warped_motion =
+// p.enableWarpedMotion) + OBU_FRAME(key, v3 42-bit header) + TD +
+// OBU_FRAME(inter, v6 header p). With p.enableWarpedMotion = 0 and
+// p.isMotionModeSwitchable = 1 this is the OBMC artifact-D stream (SPS
+// unchanged, one flipped header bit); with enableWarpedMotion = 1 the SPS
+// warped bit and the 89-bit allow_warped_motion header are emitted.
+std::uint32_t assembleTwoFrameTUv6(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size,
+                                   const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size,
+                                   const InterFrameHeaderParams& inter_hdr, int maxDim);
 
 }  // namespace bitstream

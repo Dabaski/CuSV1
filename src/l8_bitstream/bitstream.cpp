@@ -156,7 +156,8 @@ void wbAddTrailingBits(AomWriteBitBuffer* wb) {
 }
 
 // write_sequence_header (entropy_coding.c:2754-2839), ratified values
-static void bsf3SequenceHeader(AomWriteBitBuffer* wb, int maxDim, int enableMaskedCompound) {
+static void bsf3SequenceHeader(AomWriteBitBuffer* wb, int maxDim, int enableMaskedCompound,
+                               int enableWarpedMotion) {
     // FS5b: maxDim parameterizes the max dims (a power of two):
     // frame_width_bits = msb(maxDim) (the generator's svtd_bsf3_sequence_header
     // formula, :2757-2764). 32 -> 5 (the committed walk); 4/8/16/64 -> 2/3/4/6.
@@ -172,7 +173,7 @@ static void bsf3SequenceHeader(AomWriteBitBuffer* wb, int maxDim, int enableMask
     wbWriteBit(wb, 1);              // enable_intra_edge_filter (:2798; enc_mode_config.c:2877)
     wbWriteBit(wb, 0);              // enable_interintra_compound (:2801)
     wbWriteBit(wb, enableMaskedCompound ? 1 : 0);  // enable_masked_compound (:2802; P2-12a)
-    wbWriteBit(wb, 0);              // enable_warped_motion (:2804)
+    wbWriteBit(wb, enableWarpedMotion ? 1 : 0);    // enable_warped_motion (:2804; P2-13)
     wbWriteBit(wb, 0);              // enable_dual_filter (:2805; sequence_control_set.c:91)
     wbWriteBit(wb, 0);              // enable_order_hint = 0 (D3; SVT default 1, sequence_control_set.c:104; :2807)
     wbWriteBit(wb, 1);              // seq_force_screen_content_tools == 2 -> choose bit 1 (:2814-2815)
@@ -208,7 +209,7 @@ std::uint32_t writeSequenceHeaderObu(std::uint8_t* dst, int maxDim) {
     wbWriteLiteral(&wb, 0, 5);  // seq_level_idx = 0 (level 2.0, :121-129 + entropy_coding.h:81-84; :3733)
     // tier skipped (level major 2 <= 3, :3734-3736); decoder model / initial
     // display delay skipped (:3737-3750)
-    bsf3SequenceHeader(&wb, maxDim, 0);
+    bsf3SequenceHeader(&wb, maxDim, 0, 0);
     bsf3ColorConfig(&wb);
     wbWriteBit(&wb, 0);  // film_grain_params_present (:3757; enc_handle.c:4449)
     wbAddTrailingBits(&wb);  // (:3759)
@@ -395,7 +396,7 @@ static void bsf3ColorConfigV3(AomWriteBitBuffer* wb) {
 // parameterizes the still_picture bit (:3708): 1 = the single-frame keyframe
 // v3 SPS (CS3/CS5, bytes unchanged); 0 = the M1-a4a multi-frame SPS.
 std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture,
-                                       int enableMaskedCompound) {
+                                       int enableMaskedCompound, int enableWarpedMotion) {
     AomWriteBitBuffer wb = {dst, 0};
     wbWriteLiteral(&wb, 0, 3);  // profile = MAIN_PROFILE (:3705)
     wbWriteBit(&wb, stillPicture ? 1 : 0);  // still_picture (:3708)
@@ -405,7 +406,7 @@ std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillP
     wbWriteLiteral(&wb, 0, 5);  // operating_points_cnt_minus_1 (:3728-3729)
     wbWriteLiteral(&wb, 0, 12);  // operating_point[0].op_idc (:3732)
     wbWriteLiteral(&wb, 0, 5);  // seq_level_idx = 0 (:3733)
-    bsf3SequenceHeader(&wb, maxDim, enableMaskedCompound);
+    bsf3SequenceHeader(&wb, maxDim, enableMaskedCompound, enableWarpedMotion);
     bsf3ColorConfigV3(&wb);
     wbWriteBit(&wb, 0);      // film_grain_params_present (:3757)
     wbAddTrailingBits(&wb);  // (:3759)
@@ -463,7 +464,10 @@ std::uint32_t writeFrameHeaderV3(std::uint8_t* dst) {
 // bytes and differ in that one bit only).
 static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHighPrecisionMv,
                                                  std::uint8_t refreshMask,
-                                                 const std::uint8_t refDpb[7], int referenceMode) {
+                                                 const std::uint8_t refDpb[7], int referenceMode,
+                                                 int isMotionModeSwitchable = 0,
+                                                 int allowWarpedMotion = 0,
+                                                 int enableWarpedMotion = 0) {
     entropy::HdrSeqHeader sh{};
     entropy::HdrAv1Common cm{};
     entropy::HdrPcs pcs{};
@@ -499,7 +503,7 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
     sh.enable_intra_edge_filter = 1;
     sh.enable_interintra_compound = 0;
     sh.enable_masked_compound = 0;
-    sh.enable_warped_motion = 0;
+    sh.enable_warped_motion = enableWarpedMotion ? 1 : 0;
     sh.enable_dual_filter = 0;
     sh.enable_order_hint = 0;
     sh.enable_jnt_comp = 0;
@@ -555,13 +559,13 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
     pcs.frm_hdr.primary_ref_frame = HD_PRIMARY_REF_NONE;  // 7 (macro -> 7)
     pcs.frm_hdr.allow_high_precision_mv = (std::uint8_t)(allowHighPrecisionMv != 0);
     pcs.frm_hdr.interpolation_filter = (int)entropy::EIGHTTAP_REGULAR;
-    pcs.frm_hdr.is_motion_mode_switchable = 0;
+    pcs.frm_hdr.is_motion_mode_switchable = isMotionModeSwitchable ? 1 : 0;
     pcs.frm_hdr.use_ref_frame_mvs = 0;
     pcs.frm_hdr.frame_refs_short_signaling = 0;
     pcs.frm_hdr.reference_mode = referenceMode;
     pcs.frm_hdr.skip_mode_params.skip_mode_allowed = 0;
     pcs.frm_hdr.skip_mode_params.skip_mode_flag = 0;
-    pcs.frm_hdr.allow_warped_motion = 0;
+    pcs.frm_hdr.allow_warped_motion = allowWarpedMotion ? 1 : 0;
     pcs.frm_hdr.reduced_tx_set = 1;
     pcs.frm_hdr.tx_mode = entropy::HD_TX_MODE_LARGEST;
     pcs.frm_hdr.coded_lossless = 0;
@@ -600,22 +604,32 @@ std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst) {
 
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p) {
     return writeInterFrameHeaderParams(dst, p.allowHighPrecisionMv != 0, p.refreshFrameMask,
-                                       p.refDpbIndex, p.referenceMode);
+                                       p.refDpbIndex, p.referenceMode,
+                                       p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
+                                       p.enableWarpedMotion != 0);
+}
+
+std::uint32_t writeInterFrameHeaderV6(std::uint8_t* dst, const InterFrameHeaderParams& p) {
+    return writeInterFrameHeaderParams(dst, p.allowHighPrecisionMv != 0, p.refreshFrameMask,
+                                       p.refDpbIndex, p.referenceMode,
+                                       p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
+                                       p.enableWarpedMotion != 0);
 }
 
 // svt_aom_encode_sps_av1 structure with the v3 payload (phase 1 measure,
 // phase 2 rewrite)
 static std::uint32_t bsf3EncodeSpsV3(std::uint8_t* dst, int maxDim, int stillPicture,
-                                     int enableMaskedCompound) {
+                                     int enableMaskedCompound, int enableWarpedMotion = 0) {
     const std::uint32_t obu_header_size = writeObuHeader(OBU_SEQUENCE_HEADER, 0, dst);
     const std::uint32_t obu_payload_size =
         writeSequenceHeaderObuV3(dst + obu_header_size, maxDim, stillPicture,
-                                 enableMaskedCompound);
+                                 enableMaskedCompound, enableWarpedMotion);
     const std::size_t length_field_size = ulebSizeInBytes(obu_payload_size);
     std::size_t coded_size = 0;
     ulebEncode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
     writeSequenceHeaderObuV3(dst + obu_header_size + length_field_size,
-                             maxDim, stillPicture, enableMaskedCompound);  // phase 2 rewrite
+                             maxDim, stillPicture, enableMaskedCompound,
+                             enableWarpedMotion);  // phase 2 rewrite
     return obu_header_size + static_cast<std::uint32_t>(length_field_size) + obu_payload_size;
 }
 
@@ -627,20 +641,23 @@ static std::uint32_t bsf3EncodeSpsV3(std::uint8_t* dst, int maxDim, int stillPic
 // here so a header's byte_alignment pad bits (the 42-bit keyframe header's
 // bits 42..47) are the spec's zero bits regardless of caller state.
 typedef std::uint32_t (*FrameHeaderWriter)(std::uint8_t*);
+typedef std::uint32_t (*InterHeaderWriter)(std::uint8_t*, const InterFrameHeaderParams&);
 // The packer body. write_header != nullptr selects that 88-bit/42-bit header
-// writer; params != nullptr selects writeInterFrameHeaderV5 (P2-12a).
+// writer; params != nullptr selects write_inter_header (P2-12a V5 for
+// artifacts C/C2, P2-13a V6 for artifact D).
 static std::uint32_t bsf3FrameObuV3WithParams(std::uint8_t* dst, const std::uint8_t* tile_data,
                                               std::uint32_t tile_size,
                                               FrameHeaderWriter write_header,
+                                              InterHeaderWriter write_inter_header,
                                               const InterFrameHeaderParams* params) {
     std::uint8_t scrub[16] = {0};
-    const std::uint32_t hdr_size = params ? writeInterFrameHeaderV5(scrub, *params)
+    const std::uint32_t hdr_size = params ? write_inter_header(scrub, *params)
                                           : write_header(scrub);
     const std::uint32_t prefix =
         1 + static_cast<std::uint32_t>(ulebSizeInBytes(hdr_size + tile_size)) + hdr_size;
     for (std::uint32_t i = 0; i < prefix; ++i) dst[i] = 0;
     const std::uint32_t obu_header_size = writeObuHeader(OBU_FRAME, 0, dst);
-    const std::uint32_t frame_hdr_size = params ? writeInterFrameHeaderV5(dst + obu_header_size, *params)
+    const std::uint32_t frame_hdr_size = params ? write_inter_header(dst + obu_header_size, *params)
                                                 : write_header(dst + obu_header_size);
     const std::uint32_t tg_hdr_size = 0;  // single tile: 0 bytes (:3770-3772)
     const std::uint32_t obu_payload_size = frame_hdr_size + tg_hdr_size + tile_size;
@@ -649,7 +666,7 @@ static std::uint32_t bsf3FrameObuV3WithParams(std::uint8_t* dst, const std::uint
     ulebEncode(obu_payload_size, sizeof(obu_payload_size), dst + obu_header_size, &coded_size);
     const std::uint32_t write_offset = obu_header_size + static_cast<std::uint32_t>(length_field_size);
     if (params)
-        writeInterFrameHeaderV5(dst + write_offset, *params);  // phase 2 rewrite (:3896)
+        write_inter_header(dst + write_offset, *params);  // phase 2 rewrite (:3896)
     else
         write_header(dst + write_offset);  // phase 2 rewrite (:3896)
     for (std::uint32_t i = 0; i < tile_size; ++i) {
@@ -660,7 +677,7 @@ static std::uint32_t bsf3FrameObuV3WithParams(std::uint8_t* dst, const std::uint
 
 static std::uint32_t bsf3FrameObuV3With(std::uint8_t* dst, const std::uint8_t* tile_data,
                                         std::uint32_t tile_size, FrameHeaderWriter write_header) {
-    return bsf3FrameObuV3WithParams(dst, tile_data, tile_size, write_header, nullptr);
+    return bsf3FrameObuV3WithParams(dst, tile_data, tile_size, write_header, nullptr, nullptr);
 }
 
 // P2-12a: the same OBU packer over the v5 inter header params (non-null
@@ -668,7 +685,17 @@ static std::uint32_t bsf3FrameObuV3With(std::uint8_t* dst, const std::uint8_t* t
 static std::uint32_t bsf3FrameObuV5(std::uint8_t* dst, const std::uint8_t* tile_data,
                                     std::uint32_t tile_size,
                                     const InterFrameHeaderParams& params) {
-    return bsf3FrameObuV3WithParams(dst, tile_data, tile_size, nullptr, &params);
+    return bsf3FrameObuV3WithParams(dst, tile_data, tile_size, nullptr, &writeInterFrameHeaderV5,
+                                    &params);
+}
+
+// P2-13a: the same OBU packer over the v6 inter header writer (the
+// is_motion_mode_switchable / allow_warped_motion header; artifact D).
+static std::uint32_t bsf3FrameObuV6(std::uint8_t* dst, const std::uint8_t* tile_data,
+                                    std::uint32_t tile_size,
+                                    const InterFrameHeaderParams& params) {
+    return bsf3FrameObuV3WithParams(dst, tile_data, tile_size, nullptr, &writeInterFrameHeaderV6,
+                                    &params);
 }
 
 // CS3 v3 packer: the v2 structure with the 42-bit header.
@@ -752,6 +779,26 @@ std::uint32_t assembleThreeFrameTUv5(std::uint8_t* dst, const std::uint8_t* key_
     encodeTdAv1(dst + offset);
     offset += 2;  // TD_SIZE
     offset += bsf3FrameObuV5(dst + offset, inter2_tile_data, inter2_tile_size, inter2_hdr);
+    return offset;
+}
+
+std::uint32_t assembleTwoFrameTUv6(std::uint8_t* dst, const std::uint8_t* key_tile_data,
+                                   std::uint32_t key_tile_size,
+                                   const std::uint8_t* inter_tile_data,
+                                   std::uint32_t inter_tile_size,
+                                   const InterFrameHeaderParams& inter_hdr, int maxDim) {
+    // P2-13a: TD + SPS(multi, enable_warped_motion = p.enableWarpedMotion) +
+    // key OBU (unchanged 42-bit v3 header) + TD + inter OBU (v6 header:
+    // is_motion_mode_switchable / allow_warped_motion per the params).
+    std::uint32_t offset = 0;
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE (packetization_process.c:300)
+    offset += bsf3EncodeSpsV3(dst + offset, maxDim, 0, 0,
+                              inter_hdr.enableWarpedMotion != 0);
+    offset += bsf3FrameObuV3With(dst + offset, key_tile_data, key_tile_size, &writeFrameHeaderV3);
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE
+    offset += bsf3FrameObuV6(dst + offset, inter_tile_data, inter_tile_size, inter_hdr);
     return offset;
 }
 

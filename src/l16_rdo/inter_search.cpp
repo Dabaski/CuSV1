@@ -407,7 +407,10 @@ void singleMotionSearch(const SingleMotionSearchCtx& c, InterInjectedCandidate* 
         motion::findBestObmcSubPixelTreeUp(x, &bestL5, &l5Ref, c.allowHighPrecisionMv, errorperbit, c.varParams,
                                            0 /* forcedStop */, 2 /* itersPerStep */,
                                            const_cast<std::int32_t*>(c.nmvVecCost), c.mvCostStack, &dis, &sse1,
-                                           0 /* isSecond */, 2 /* USE_8_TAPS */);
+                                           0 /* isSecond */,
+                                           3 /* USE_8_TAPS (definitions.h:838); the
+                                           reference passes the enum, not 2 (2 is
+                                           USE_4_TAPS) - P2-13 correction */);
         best = fromL5Mv(bestL5);
     } else {
         best.x = (std::int16_t)(best.x * 8);

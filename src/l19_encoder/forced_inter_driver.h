@@ -19,6 +19,7 @@
 
 namespace pipeline {
 struct InterDecisionTrace;
+struct InterGridDecision;
 }
 
 namespace l19_encoder {
@@ -91,6 +92,38 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
 std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t dst_bytes,
                                               const pixels::Plane& srcY, const pixels::Plane& srcU,
                                               const pixels::Plane& srcV);
+
+// P2-13a: artifact D (OBMC) - the searched 2x2 motion-mode two-frame stream.
+// Same composition as encodeSearchedInterGrid2x2Frame (frame 0 = CS4 S=32
+// keyframe; frame 1 = searched 2x2 grid over frame 0's border-extended recon),
+// except:
+//   - frame 1 source is CS4 shifted by a two-zone vertical profile: rows
+//     0..35 down 4 rows, rows 36..63 down 8 rows (chroma rows 0..17 / 18..31
+//     down 2 / 4); the BL/BR leaves straddle the zone boundary so their top
+//     overlap matches the TL leaf's (0,-4.5)-px MV while the rest follows a
+//     diagonal (8,-8)-px match, which makes the OBMC candidate win;
+//   - the decision runs with enableObmc = 1: obmc_mode 1 controls (enabled,
+//     max_blk_size 128, refine_level 0, trans_face_off 0, fpel_search_range
+//     16, fpel_search_diag 1), the real P2-8 InjNs driver set (obmc motion
+//     refinement), the l17 precomputeObmcData pre-injection + OBMC prediction,
+//     and the frame header is_motion_mode_switchable = 1;
+//   - the emitted tile carries the write_motion_mode symbol per leaf (the
+//     decoder's obmc_cdf bit for the leaves with overlappable neighbours) and
+//     the TU uses bitstream::assembleTwoFrameTUv6 (SPS enable_warped_motion 0,
+//     v6 header is_motion_mode_switchable 1, allow_high_precision_mv 1).
+// Decisions (oracle): TL NEWMV mv (0,-36); TR NEARESTMV mv (0,-36) with
+// motion_mode SIMPLE (obmc bit 0); BL NEWMV mv (64,-64) OBMC_CAUSAL (bit 1);
+// BR NEWMV mv (72,-64) OBMC_CAUSAL drl 1 (bit 1). Returns 0 on geometry /
+// decision-oracle / assembly failure. The output is the committed
+// structural_inter_search64_obmc.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchO 64).
+std::uint32_t encodeSearchedInterObmcFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                           const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                           const pixels::Plane& srcV,
+                                           pixels::Plane* recon1Y = nullptr,
+                                           pixels::Plane* recon1U = nullptr,
+                                           pixels::Plane* recon1V = nullptr,
+                                           pipeline::InterGridDecision* gridOut = nullptr);
 
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4

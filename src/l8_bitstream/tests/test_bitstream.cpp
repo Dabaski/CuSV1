@@ -1261,6 +1261,85 @@ TEST_CASE("P2-12a: SPS with enable_masked_compound = 1 is the multi SPS plus one
     CHECK(masked[6] == 0x9a);
 }
 
+// P2-13a: the motion-mode inter header. is_motion_mode_switchable sits at bit
+// 45 (after allow_high_precision_mv 41, the EIGHTTAP_REGULAR filter bits 42-44;
+// entropy_coding.c:3539) and is the only bit v6 flips against v4 when
+// enable_warped_motion stays 0 (SPS unchanged, 88 bits / 11 bytes).
+// enable_warped_motion is SPS payload bit 55 (entropy_coding.c:2804) and only
+// adds the allow_warped_motion frame bit when set (entropy_coding.h:77-:79).
+TEST_CASE("P2-13a: inter v6 sets is_motion_mode_switchable at bit 45; SPS warped bit 55") {
+    unsigned char v4[16] = {0}, v6[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV4(v4) == 11);
+    bitstream::InterFrameHeaderParams p{};
+    p.refreshFrameMask = 0x01;
+    p.referenceMode = 0;  // SINGLE_REFERENCE
+    p.allowHighPrecisionMv = 1;
+    p.isMotionModeSwitchable = 1;
+    p.allowWarpedMotion = 0;
+    p.enableWarpedMotion = 0;
+    memset(v6, 0xAA, sizeof(v6));
+    REQUIRE(bitstream::writeInterFrameHeaderV6(v6, p) == 11);
+    CHECK(bitAt(v4, 45) == 0);
+    CHECK(bitAt(v6, 45) == 1);
+    int diffBits = 0;
+    for (int i = 0; i < 88; ++i) {
+        if (bitAt(v4, i) != bitAt(v6, i)) ++diffBits;
+    }
+    CHECK(diffBits == 1);
+    for (int i = 0; i < 11; ++i) {
+        if (i == 5) CHECK(v6[i] == 0x47);  // v4 byte 5 is 0x43; bit 45 = 0x04
+        else CHECK(v6[i] == v4[i]);
+    }
+    // The v5 writer honors the same params (all-zero flags: v5 == v4).
+    bitstream::InterFrameHeaderParams pv{};
+    pv.refreshFrameMask = 0x01;
+    pv.referenceMode = 0;
+    pv.allowHighPrecisionMv = 1;
+    unsigned char v5[16] = {0};
+    REQUIRE(bitstream::writeInterFrameHeaderV5(v5, pv) == 11);
+    for (int i = 0; i < 11; ++i) CHECK(v5[i] == v4[i]);
+
+    // SPS enable_warped_motion = payload bit 55 (byte 6, mask 0x01), 9 bytes.
+    unsigned char sps0[32] = {0}, spsW[32] = {0};
+    REQUIRE(bitstream::writeSequenceHeaderObuV3(sps0, 64, 0, 0, 0) == 9);
+    REQUIRE(bitstream::writeSequenceHeaderObuV3(spsW, 64, 0, 0, 1) == 9);
+    CHECK(bitAt(sps0, 55) == 0);
+    CHECK(bitAt(spsW, 55) == 1);
+    for (int b = 0; b < 72; ++b) {
+        if (b != 55) CHECK(bitAt(sps0, b) == bitAt(spsW, b));
+    }
+    CHECK(sps0[6] == 0x98);
+    CHECK(spsW[6] == 0x99);
+
+    // Warped: SPS warped bit on + allow_warped_motion bit written (after the
+    // reference_mode bit, entropy_coding.c:3620) -> 89 bits / 12 bytes.
+    bitstream::InterFrameHeaderParams pw = p;
+    pw.allowWarpedMotion = 1;
+    pw.enableWarpedMotion = 1;
+    unsigned char vw[16] = {0};
+    const std::uint32_t nW = bitstream::writeInterFrameHeaderV6(vw, pw);
+    CHECK(nW == 12);
+    // allow_warped_motion is one inserted bit (entropy_coding.c:3620, after
+    // the reference_mode bit): allow=1 vs allow=0 differs in exactly that bit,
+    // and the allow=0 stream is v6 with a zero inserted at the same position.
+    bitstream::InterFrameHeaderParams pz = pw;
+    pz.allowWarpedMotion = 0;
+    unsigned char vz[16] = {0};
+    CHECK(bitstream::writeInterFrameHeaderV6(vz, pz) == 12);
+    int allowBit = -1;
+    for (int b = 0; b < 89; ++b) {
+        if (bitAt(vw, b) != bitAt(vz, b)) {
+            CHECK(allowBit == -1);
+            allowBit = b;
+        }
+    }
+    REQUIRE(allowBit > 45);
+    CHECK(bitAt(vw, allowBit) == 1);
+    CHECK(bitAt(vz, allowBit) == 0);
+    for (int b = 0; b < allowBit; ++b) CHECK(bitAt(vw, b) == bitAt(v6, b));
+    for (int b = allowBit; b < 88; ++b) CHECK(bitAt(vw, b + 1) == bitAt(v6, b));
+}
+
 TEST_CASE("P2-12a: 3-frame TU v5 assembly: TD + SPS(masked) + key + TD + inter1 + TD + inter2") {
     // deterministic distinct tile payloads (not real walks; the assembler is
     // a pure packer).

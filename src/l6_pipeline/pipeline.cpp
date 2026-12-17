@@ -2541,7 +2541,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        std::uint8_t searchedAllowHighPrecisionMv,
                        const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
                        const pixels::Plane* ref1V,
-                       const InterSearchedMultiRefPlan* searchedMultiRef) {
+                       const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -2552,6 +2552,8 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     assert(searchedGrid == nullptr || lumaB == 32);
     assert(searchedMultiRef == nullptr || lumaB == 64);
     assert(searchedMultiRef == nullptr || searchedDecision == nullptr);
+    // P2-13: the motion-mode emission wall is the searched 2x2 grid cell only.
+    assert(motionModeLevel == 0 || (lumaB == 32 && searchedGrid != nullptr));
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2889,6 +2891,17 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             carrier.interPredictionFn = interPredictionFn;
             cl::InterPredictionArgs ia{};
             cl::buildInterPredictionArgs(carrier, ia);
+            // P2-13: the motion-mode emission wall (OBMC): the decided leaves
+            // (searchedGrid) + the current Z-order index let the adapter fill
+            // the neighbour grid exactly as the decoder's decoded leaves do.
+            if (motionModeLevel != 0) {
+                ia.motion_leaves = searchedGrid;
+                ia.motion_leaf_index = zi;
+                ia.motion_leaf_grid_side = 2;
+                ia.motion_leaf_mi = 8;
+                ia.motion_is_switchable = 1;
+                ia.motion_allow_warped = (motionModeLevel == 2) ? 1 : 0;
+            }
             // recon_* is the frame base; the adapter writes luma at blk_org
             // and chroma at the ROUND_UV origin (a3c4 contract).
             interPredictionFn(ed, ia, nullptr, nullptr, nullptr, &reconY.at(0, 0),
@@ -2946,6 +2959,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                     plan.predMvy = blk.predmv[0].y;
                     plan.drlIndex = blk.drl_index;
                     plan.allowHighPrecisionMv = searchedAllowHighPrecisionMv;
+                    plan.motionMode = (std::uint8_t)blk.block_mi.motion_mode;
+                    plan.numProjRef = 0;
+                    plan.isMotionModeSwitchable = (motionModeLevel != 0) ? 1 : 0;
+                    plan.allowWarpedMotion = (motionModeLevel == 2) ? 1 : 0;
                     writeSearchedInterGridLeaf(w, fc, zi, plan);
                 } else {
                     writeForcedInterGridLeaf(w, fc, zi);
