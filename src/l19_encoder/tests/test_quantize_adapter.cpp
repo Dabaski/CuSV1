@@ -153,11 +153,12 @@ TEST_CASE("quantizeInvQuantizeAdapter TX_4X4 hand-derived vectors at qindex 0") 
         CHECK_EQ((int)r.cul, 3);
     }
     // nonzero DC [0]=3, [1]=-6, [4]=-3 -> q 0:1, 1:-2, 4:-1; dq 0:4, 1:-8, 4:-4;
-    // eob=3. The DC-sign bits of cul (expected 132) are pinned in a3c3.
+    // eob=3. cul: sum |q| = 1+2+1 = 4, then the DC>0 sign adds 2<<6 = 128 -> 132.
     {
         const QuantRun r = runQuant(entropy::TX_4X4, 16, 0, {{0, 3}, {1, -6}, {4, -3}});
         checkSparse(r, 16, {{0, 1}, {1, -2}, {4, -1}}, {{0, 4}, {1, -8}, {4, -4}});
         CHECK_EQ((int)r.eob, 3);
+        CHECK_EQ((int)r.cul, 132);
     }
 }
 
@@ -171,10 +172,43 @@ TEST_CASE("quantizeInvQuantizeAdapter TX_8X8 hand-derived vectors at qindex 0") 
         CHECK_EQ((int)r.cul, 3);
     }
     // nonzero DC [0]=3, [1]=-6, [8]=-3 -> q 0:1, 1:-2, 8:-1; dq 0:4, 1:-8, 8:-4;
-    // eob=3. The DC-sign bits of cul (expected 132) are pinned in a3c3.
+    // eob=3. cul: sum |q| = 1+2+1 = 4, then the DC>0 sign adds 2<<6 = 128 -> 132.
     {
         const QuantRun r = runQuant(entropy::TX_8X8, 64, 0, {{0, 3}, {1, -6}, {8, -3}});
         checkSparse(r, 64, {{0, 1}, {1, -2}, {8, -1}}, {{0, 4}, {1, -8}, {8, -4}});
         CHECK_EQ((int)r.eob, 3);
+        CHECK_EQ((int)r.cul, 132);
+    }
+}
+
+// a3c3: cul_level DC-sign semantics. The reference returns
+// svt_av1_compute_cul_level_c (full_loop.c:1356-1373): sum |qcoeff[scan[i]]|
+// for i<eob (early out at 63, clamp to 63), THEN set_dc_sign
+// (entropy_coding.h:86-92): DC<0 -> |64; DC>0 -> +=128. The a2b inline cul
+// returned only the 0..63 sum, so any non-zero DC was wrong (zero DC hid it).
+TEST_CASE("quantizeInvQuantizeAdapter cul_level carries the DC sign bits") {
+    // TX_16X16 [0]=3, [1]=-6: q 0:1, 1:-2; eob=2; cul = |1|+|-2| = 3, DC>0
+    // -> 3 + 128 = 131 (HEAD inline cul returns 3).
+    {
+        const QuantRun r = runQuant(entropy::TX_16X16, 256, 0, {{0, 3}, {1, -6}});
+        checkSparse(r, 256, {{0, 1}, {1, -2}}, {{0, 4}, {1, -8}});
+        CHECK_EQ((int)r.eob, 2);
+        CHECK_EQ((int)r.cul, 131);
+    }
+    // TX_16X16 [0]=-3, [1]=2: q 0:-1, 1:1; eob=2; cul = 1+1 = 2, DC<0
+    // -> 2 | 64 = 66 (HEAD inline cul returns 2).
+    {
+        const QuantRun r = runQuant(entropy::TX_16X16, 256, 0, {{0, -3}, {1, 2}});
+        checkSparse(r, 256, {{0, -1}, {1, 1}}, {{0, -4}, {1, 4}});
+        CHECK_EQ((int)r.eob, 2);
+        CHECK_EQ((int)r.cul, 66);
+    }
+    // zero DC: [1]=-6 -> q 1:-2; eob=2 (scan[1]=1); cul = |0|+|2| = 2, no DC
+    // sign bits. (Characterization: HEAD's inline cul already agrees here.)
+    {
+        const QuantRun r = runQuant(entropy::TX_16X16, 256, 0, {{1, -6}});
+        checkSparse(r, 256, {{1, -2}}, {{1, -8}});
+        CHECK_EQ((int)r.eob, 2);
+        CHECK_EQ((int)r.cul, 2);
     }
 }

@@ -17,13 +17,12 @@
 // (qm/iqm NULL branch, matches emission), rdoq/shave off + me=nullptr (no l16 carrier),
 // default up-right diagonal scan (defaultScanNxN; correct for DCT_DCT - a txtype-specific
 // scan is an a3/a4 concern), TX_4X4 / TX_8X8 / TX_16X16 dispatch (a3c2; TX_32X32 and
-// TX_64X64 are follow-ups driven by their tests), inline cul_level (a2b shape; the
-// reference DC-sign bits land in a3c3). Full SVT-faithful quantization + per-qindex
+// TX_64X64 are follow-ups driven by their tests), cul_level via l3 computeCulLevel
+// (a3c3, the reference DC-sign bits). Full SVT-faithful quantization + per-qindex
 // tables at RD parity.
-#include "transform.h"            // l3: buildQuantTables, defaultScanNxN, quantizeFpNxN, QuantTables
+#include "transform.h"            // l3: buildQuantTables, defaultScanNxN, quantizeFpNxN, computeCulLevel, QuantTables
 #include "quantize_adapter.h"     // l6 contract types (coding_loop_driver.h) + this declaration
 #include <cstdint>
-#include <cstdlib>                // std::abs
 
 namespace l19_encoder {
 
@@ -64,22 +63,13 @@ std::uint8_t quantizeInvQuantizeAdapter(const pipeline::cl::ClPcs& pcs, const pi
             break;
     }
 
-    // cul_level (matches l16's computeCulLevel, full_loop.cpp:34): sum |quant_coeff[scan[i]]|
-    // for i<eob, capped at 63. eob is read back through a.eob (what quantizeFp16x16 wrote).
-    // For zero coeffs (eob=0), cul=0. Inline to keep the seam l3-only; non-zero cul faithfulness
-    // is verified against golden in a3/a4.
-    std::uint8_t cul = 0;
-    std::uint16_t eob = a.eob ? *a.eob : 0;
-    if (eob > 0) {
-        int sum = 0;
-        for (std::uint16_t i = 0; i < eob; ++i) {
-            int v = std::abs(static_cast<int>(a.quant_coeff[scan[i]]));
-            sum += v;
-            if (sum > 63) { sum = 63; break; }
-        }
-        cul = static_cast<std::uint8_t>(sum);
-    }
-    return cul;
+    // cul_level through the ported l3 helper svt_av1_compute_cul_level_c
+    // (transform.cpp:13021-13036, full_loop.c:1356-1373): sum |quant_coeff[scan[i]]|
+    // for i<eob (early out at 63, clamp to 63), THEN set_dc_sign (entropy_coding.h:86-92:
+    // DC<0 -> |64, DC>0 -> +=128). The a2b inline sum returned only the 0..63 part, so any
+    // non-zero DC was wrong. computeCulLevel takes a non-const eob pointer (it only reads
+    // *eob), which is what the quantizer wrote through.
+    return transforms::computeCulLevel(scan, a.quant_coeff, a.eob);
 }
 
 }  // namespace l19_encoder
