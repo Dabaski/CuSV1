@@ -354,6 +354,13 @@ struct InterPdCtxCarrier {
     std::uint16_t* tmpConvBuf; // ctx->tmp_conv_buf
     const ObmcXd* xd;          // blk_ptr->av1xd (the clamp edges; may be null
                                // when the caller guarantees an unscaled sf)
+    // P2-9: getSwitchableRate's read surface (rd_cost.c:851, :858-:863).
+    // interpolationFilter carries pcs->ppcs->frm_hdr.interpolation_filter
+    // (SWITCHABLE == 4); switchableInterpFacBits carries
+    // ctx->md_rate_est_ctx->switchable_interp_fac_bits.
+    std::int32_t interpolationFilter;                  // frm_hdr->interpolation_filter
+    const std::int32_t (*switchableInterpFacBits)[3];  // [SWITCHABLE_FILTER_CONTEXTS][3]
+    int bsizeUv;                                       // blk_geom->bsize_uv (P2-9b)
 };
 
 // The BlockModeInfo read surface the drivers consume (block_structures.h).
@@ -660,6 +667,86 @@ struct TargetWeightedPredCtx {
 void calcTargetWeightedPred(const TargetWeightedPredCtx& c, ObmcXd* xd, int miRow, int miCol,
                             const std::uint8_t* above, int aboveStride, const std::uint8_t* left,
                             int leftStride);
+
+// ---------- P2-9: model_rd_for_sb, the psy/full-dist chain, switchable rate ----------
+
+// get_effective_ac_bias, ac_bias.c:197-211.
+double getEffectiveAcBias(double acBias, bool isIslice, std::uint8_t temporalLayerIndex);
+
+// svt_aom_satd_c, common_dsp_rtcd.c:48-55 (the ac_bias.c callee).
+std::int32_t satd(const std::int32_t* coeff, std::int32_t length);
+
+// svt_aom_hadamard_4x4_c / _8x8_c, C_DEFAULT/picture_operators_c.c:85-115 /
+// :150-174 (the ac_bias.c callees).
+void hadamard4x4(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int32_t* coeff);
+void hadamard8x8(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int32_t* coeff);
+
+// svt_psy_distortion, ac_bias.c:22-99 (the 8-bit AC-bias energy gap).
+std::uint64_t psyDistortion(const std::uint8_t* input, std::uint32_t inputStride, const std::uint8_t* recon,
+                            std::uint32_t reconStride, std::uint32_t width, std::uint32_t height);
+
+// get_svt_psy_full_dist, ac_bias.c:147-162. NAMED DEVIATION: the hbd branch
+// returns 0 under the pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0 (the l16
+// rate_est.cpp RE4 precedent; hbd psy is P4).
+std::uint64_t getSvtPsyFullDist(const void* s, std::uint32_t so, std::uint32_t sp, const void* r,
+                                std::uint32_t ro, std::uint32_t rp, std::uint32_t w, std::uint32_t h,
+                                std::uint8_t isHbd, double acBias);
+
+// svt_spatial_full_distortion_kernel_c, C_DEFAULT/picture_operators_c.c:53-71.
+std::uint64_t spatialFullDistortionKernel(const std::uint8_t* input, std::uint32_t inputOffset,
+                                          std::uint32_t inputStride, const std::uint8_t* recon,
+                                          std::int32_t reconOffset, std::uint32_t reconStride,
+                                          std::uint32_t areaWidth, std::uint32_t areaHeight);
+
+// svt_full_distortion_kernel16_bits_c, Codec/pic_operators.c:100-123.
+std::uint64_t fullDistortionKernel16Bits(const std::uint8_t* input, std::uint32_t inputOffset,
+                                         std::uint32_t inputStride, const std::uint8_t* pred,
+                                         std::int32_t predOffset, std::uint32_t predStride,
+                                         std::uint32_t areaWidth, std::uint32_t areaHeight);
+
+// model_rd_for_sb, enc_inter_prediction.c:1983-2045. The 8-bit cells:
+// inputBuf[p] is pcs->ppcs->enhanced_pic->buffer[p] (or the 16-bit frame's
+// planes when bitDepth > 8, cast to uint8_t*); predBuf[p] is
+// prediction_ptr->buffer[p] (stride prediction_ptr->stride[p]); the dequant
+// table is dequants->y_dequant_qtx (8-bit: enc_ctx->deq_8bit; the table row
+// base_q_idx is read with [1], the reference's y_dequant_qtx[base_q_idx][1]).
+// NAMED DEVIATION: the dequant table pointer is caller-side (the P2-8a
+// CurvfitSbCtx precedent), so the 8-bit arm is pinned without an EncodeContext.
+struct ModelRdSbCtx {
+    const std::uint8_t* inputBuf[3];
+    std::uint32_t inputStride[3];
+    const std::uint8_t* predBuf[3];
+    std::uint32_t predStride[3];
+    std::int32_t blkOrgX;
+    std::int32_t blkOrgY;
+    std::uint32_t bwidth;
+    std::uint32_t bheight;
+    std::uint32_t bwidthUv;
+    std::uint32_t bheightUv;
+    int bsize;   // blk_geom->bsize
+    int bsizeUv; // blk_geom->bsize_uv
+    std::uint32_t ssX;
+    std::uint32_t ssY;
+    double acBias;                 // scs->static_config.ac_bias
+    std::uint8_t isISlice;         // pcs->slice_type == I_SLICE
+    std::uint8_t temporalLayerIndex;
+    const std::int16_t (*yDequantQtx)[8]; // dequants->y_dequant_qtx
+    std::uint8_t baseQIdx;         // frm_hdr.quantization_params.base_q_idx
+    std::uint8_t bitDepth;         // 8 (hbd arms are P4)
+};
+void modelRdForSb(const ModelRdSbCtx& c, int planeFrom, int planeTo, std::int32_t* outRateSum,
+                  std::int64_t* outDistSum);
+
+// svt_aom_is_nontrans_global_motion (entropy_coding.c:1575-1596) and
+// av1_is_interp_needed_md (rd_cost.h:71-83), over the l17 BlockMiCarrier.
+bool isNontransGlobalMotion(const BlockMiCarrier* blockMi, int bsize, const std::int32_t* gmWmtype);
+bool isInterpNeededMd(const BlockMiCarrier* blockMi, int bsize, const std::int32_t* gmWmtype);
+
+// svt_aom_get_switchable_rate (rd_cost.c:849-866): the l17 BlockMiCarrier /
+// InterPdCtxCarrier form. ctx.interpolationFilter carries
+// frm_hdr->interpolation_filter; ctx.switchableInterpFacBits carries
+// md_rate_est_ctx->switchable_interp_fac_bits; ctx.xd carries blk_ptr->av1xd.
+std::int32_t getSwitchableRate(const BlockMiCarrier& blockMi, const InterPdCtxCarrier& ctx, bool enableDualFilter);
 
 // pick_interintra_wedge, mode_decision.c:314-341. The reference's
 // pcs/ctx walls thread through the landed WedgePickCtx plus the wedge cost

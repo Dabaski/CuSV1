@@ -113,6 +113,16 @@ typedef uint16_t AomCdfProb;
 // golden's 8-bit cells use the C reference only.
 #define svt_aom_sse svt_aom_sse_c
 
+// P2-9: the C reference bodies behind the psi/full-dist rtcd pointers
+// (C_DEFAULT/picture_operators_c.c, common_dsp_rtcd.c, Codec/pic_operators.c).
+#define svt_aom_satd svt_aom_satd_c
+#define svt_aom_hadamard_4x4 svt_aom_hadamard_4x4_c
+#define svt_aom_hadamard_8x8 svt_aom_hadamard_8x8_c
+#define svt_spatial_full_distortion_kernel svt_spatial_full_distortion_kernel_c
+#define svt_full_distortion_kernel16_bits svt_full_distortion_kernel16_bits_c
+#define MAX_PLANES 3
+typedef int32_t TranLow;
+
 // The threaded CONFIG_ENABLE_INTER_INTRA shim (svt_rdo_gen.c substitution;
 // defined in main_rdo.c).
 extern int svtd_inter_intra_enabled;
@@ -537,7 +547,10 @@ typedef struct MacroBlockD {
 typedef struct BlockGeom {
     uint8_t   bwidth;
     uint8_t   bheight;
+    uint8_t   bwidth_uv;   // P2-9: model_rd_for_sb chroma reads
+    uint8_t   bheight_uv;
     BlockSize bsize;
+    BlockSize bsize_uv;
 } BlockGeom;
 
 // BlkStruct (coding_unit.h:159-212), the consumed fields.
@@ -591,6 +604,29 @@ typedef struct FrameHeader {
     QuantizationParams quantization_params;  // P2-8
 } FrameHeader;
 
+// SliceType (definitions.h:1874-1878, verbatim order/value).
+typedef enum SliceType {
+    B_SLICE = 0,
+    I_SLICE = 1,
+    INVALID_SLICE = 0xFF,
+} SliceType;
+
+// EbPictureBufferDesc (pic_buffer_desc.h:34-...): the P2-9 model_rd_for_sb
+// read surface (plane buffers + strides). The reference's union aliases are
+// flattened to the array fields the bodies use.
+typedef struct EbPictureBufferDesc {
+    uint8_t* buffer[MAX_PLANES];
+    uint16_t stride[MAX_PLANES];
+    uint16_t width;
+    uint16_t height;
+    EbBitDepth bit_depth;
+} EbPictureBufferDesc;
+
+// EbSpatialFullDistType (common_dsp_rtcd.h:160-163).
+typedef uint64_t (*EbSpatialFullDistType)(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+                                          uint8_t* recon, int32_t recon_offset, uint32_t recon_stride,
+                                          uint32_t area_width, uint32_t area_height);
+
 // PictureParentControlSet wall (pcs.h): the fields the RDO surface reads
 // (frm_hdr for estimate_mv_rate; update_type/hierarchical_levels for
 // frame_is_leaf + use_flat_ipp; the ref-list tail gate
@@ -608,6 +644,7 @@ typedef struct PictureParentControlSet {
     WarpedMotionParams         global_motion[TOTAL_REFS_PER_FRAME];  // pcs.h:963
     uint32_t                   cur_order_hint;   // pcs.h:792
     uint32_t                   ref_order_hint[INTER_REFS_PER_FRAME];  // pcs.h:793
+    EbPictureBufferDesc*       enhanced_pic;     // pcs.h-scope (model_rd_for_sb)
 } PictureParentControlSet;
 
 // SvtAv1EncConfig / SequenceControlSet wall (scs.h): the
@@ -646,6 +683,10 @@ typedef struct PictureControlSet {
     SequenceControlSet* scs;
     uint8_t coeff_lvl;
     uint8_t ref_skip_percentage;
+    // P2-9 model_rd_for_sb read surface (pcs.h:166, :232, :183).
+    EbPictureBufferDesc* input_frame16bit;
+    SliceType            slice_type;
+    uint8_t              temporal_layer_index;
 } PictureControlSet;
 
 // The ctrl-struct walls (md_process.h, verbatim layouts).
@@ -732,6 +773,9 @@ typedef struct ModeDecisionContext {
     // P2-8: the curvfit RD model's lambda read (md_process.h:1066).
     uint8_t            hbd_md;                        // :1057
     uint32_t           full_lambda_md[2];             // :1066 (EB_8_BIT_MD / EB_10_BIT_MD)
+    // P2-9: model_rd_for_sb's block origin read (md_process.h:1170-1171).
+    int32_t            blk_org_x;
+    int32_t            blk_org_y;
 } ModeDecisionContext;
 
 // LvMapEobCost / LvMapCoeffCost (md_rate_estimation.h:33-44, verbatim).

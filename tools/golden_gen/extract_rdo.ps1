@@ -37,6 +37,10 @@ $files = @{
     "product_coding_loop.c" = (Get-Content (Join-Path $src "Codec\product_coding_loop.c") -Raw)
     "enc_inter_prediction.c" = (Get-Content (Join-Path $src "Codec\enc_inter_prediction.c") -Raw)
     "common_utils.h"       = (Get-Content (Join-Path $src "Codec\common_utils.h") -Raw)
+    "ac_bias.c"            = (Get-Content (Join-Path $src "Codec\ac_bias.c") -Raw)
+    "picture_operators_c.c" = (Get-Content (Join-Path $src "C_DEFAULT\picture_operators_c.c") -Raw)
+    "pic_operators.c"      = (Get-Content (Join-Path $src "Codec\pic_operators.c") -Raw)
+    "common_dsp_rtcd.c"    = (Get-Content (Join-Path $src "Codec\common_dsp_rtcd.c") -Raw)
 }
 # normalize line endings to LF so multi-line patterns match regardless of
 # how this script was saved
@@ -294,6 +298,26 @@ Emit-Block "enc_inter_prediction.c" "static void av1_model_rd_curvfit" "av1_mode
 Emit-Block "enc_inter_prediction.c" "static void model_rd_with_curvfit(PictureControlSet* pcs" "model_rd_with_curvfit"
 Emit-Block "enc_inter_prediction.c" "int64_t svt_aom_sse_c(const uint8_t* a" "svt_aom_sse_c"
 Emit-Block "enc_inter_prediction.c" "void model_rd_for_sb_with_curvfit(PictureControlSet* pcs" "model_rd_for_sb_with_curvfit"
+
+# ---- P2-9: model_rd_for_sb + the psy/full-dist chain ----
+# Appended after every P2-8 block so the pre-P2-9 svt_rdo_gen.c prefix is
+# byte-identical. The 8-bit cells only: CONFIG_ENABLE_HIGH_BIT_DEPTH is
+# folded to 0 in rdo_shims.h (named deviation; the hbd rows are P4).
+Emit-Block "ac_bias.c" "double get_effective_ac_bias" "get_effective_ac_bias"
+Emit-Block "common_dsp_rtcd.c" "int svt_aom_satd_c" "svt_aom_satd_c"
+Emit-Block "picture_operators_c.c" "static void hadamard_col4" "hadamard_col4"
+Emit-Block "picture_operators_c.c" "void svt_aom_hadamard_4x4_c" "svt_aom_hadamard_4x4_c"
+Emit-Block "picture_operators_c.c" "static void hadamard_col8" "hadamard_col8"
+Emit-Block "picture_operators_c.c" "void svt_aom_hadamard_8x8_c" "svt_aom_hadamard_8x8_c"
+Emit-Block "ac_bias.c" "uint64_t svt_psy_distortion" "svt_psy_distortion"
+Emit-Block "ac_bias.c" "uint64_t get_svt_psy_full_dist" "get_svt_psy_full_dist"
+Emit-Block "picture_operators_c.c" "uint64_t svt_spatial_full_distortion_kernel_c" "svt_spatial_full_distortion_kernel_c"
+Emit-Block "pic_operators.c" "uint64_t svt_full_distortion_kernel16_bits_c" "svt_full_distortion_kernel16_bits_c"
+Emit-Block "common_utils.c" "const uint8_t eb_num_pels_log2_lookup" "eb_num_pels_log2_lookup"
+Emit-Block "enc_inter_prediction.c" "static void model_rd_norm" "model_rd_norm"
+Emit-Block "enc_inter_prediction.c" "void svt_av1_model_rd_from_var_lapndz" "svt_av1_model_rd_from_var_lapndz"
+Emit-Block "enc_inter_prediction.c" "void model_rd_from_sse" "model_rd_from_sse"
+Emit-Block "enc_inter_prediction.c" "static void model_rd_for_sb(PictureControlSet* pcs" "model_rd_for_sb"
 
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII

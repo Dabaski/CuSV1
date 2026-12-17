@@ -1519,6 +1519,121 @@ static void emit_model_rd_curvfit(void) {
     }
 }
 
+// =====================================================================
+// Section 13 (P2-9): model_rd_for_sb
+// (enc_inter_prediction.c:1983-2045 over model_rd_from_sse :1960-1981,
+// svt_av1_model_rd_from_var_lapndz :1939-1958, model_rd_norm :1883-1937,
+// get_svt_psy_full_dist / svt_psy_distortion (ac_bias.c), get_effective_ac_bias
+// (ac_bias.c:197-211), the hadamard/satd full-dist kernels from
+// C_DEFAULT/picture_operators_c.c, common_dsp_rtcd.c and Codec/pic_operators.c).
+// 8-bit cells only (hbd rows are P4). The source/prediction buffers are
+// closed-form deterministic and identical in src/l17_inter/tests/
+// test_p2_9_model_rd.cpp; every echoed row scalar is the only input.
+// =====================================================================
+struct MrdCase {
+    int bsize, bsize_uv, bw, bh, bw_uv, bh_uv;
+    int org_x, org_y, plane_from, plane_to;
+    int ac_bias_milli, is_i_slice, temporal_layer, base_q_idx, quantizer, zero;
+};
+static const struct MrdCase kMrdCases[18] = {
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0,    0, 0, 0, 0,  40, 0},
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0, 2000, 0, 0, 0,  40, 0},
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0, 2000, 1, 0, 0,  40, 0},
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0, 2000, 0, 1, 0,  40, 0},
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0, 2000, 0, 2, 0,  40, 0},
+    { 3, 0,  8,  8,  4,  4,  0,  0,  0,  0, 2000, 0, 3, 0,  40, 0},
+    { 6, 3, 16, 16,  8,  8,  8,  4,  0,  2, 2000, 0, 0, 0,  80, 0},
+    { 6, 3, 16, 16,  8,  8,  8,  4,  0,  2,    0, 0, 0, 0,  80, 0},
+    { 6, 3, 16, 16,  8,  8,  4,  8,  0,  0, 2000, 0, 0, 0,  80, 0},
+    { 6, 3, 16, 16,  8,  8,  4,  4,  1,  2, 2000, 0, 0, 0,  80, 0},
+    { 9, 6, 32, 32, 16, 16,  8,  4,  0,  2, 2000, 1, 0, 0, 120, 0},
+    { 4, 1,  8, 16,  4,  8,  4,  8,  0,  2, 1500, 0, 1, 0, 100, 0},
+    { 5, 2, 16,  8,  8,  4,  8,  8,  0,  2, 1000, 0, 2, 0, 160, 0},
+    {12, 9, 64, 64, 32, 32,  0,  0,  0,  2, 2000, 0, 0, 0, 200, 0},
+    { 0, 0,  4,  4,  4,  4,  8,  4,  0,  2, 2000, 0, 0, 0,   8, 0},
+    { 6, 3, 16, 16,  8,  8,  8,  4,  0,  2, 2000, 0, 0, 0,  80, 1},
+    { 6, 3, 16, 16,  8,  8,  8,  4,  0,  2, 2000, 1, 0, 1, 512, 0},
+    { 9, 6, 32, 32, 16, 16,  8,  4,  0,  2, 2000, 0, 0, 0,   1, 0},
+};
+
+static void mrd_fill(int c, int plane, int stride, int zero, uint8_t* src, uint8_t* pred) {
+    int r, col;
+    for (r = 0; r < 96; ++r) {
+        for (col = 0; col < stride; ++col) {
+            uint8_t s = (uint8_t)((r * 37 + col * 11 + plane * 53 + c * 7 + 3) & 255);
+            uint8_t p = zero ? s : (uint8_t)((s + ((r * 5 + col * 13 + plane * 29 + c * 17) % 23) - 11) & 255);
+            src[r * stride + col] = s;
+            pred[r * stride + col] = p;
+        }
+    }
+}
+
+static void emit_model_rd_sb(void) {
+    static EncodeContext enc;
+    static const int kStride[3] = {96, 80, 72};
+    ModeDecisionContext ctx;
+    BlockGeom geom;
+    EbPictureBufferDesc inputPic;
+    EbPictureBufferDesc predPic;
+    uint8_t srcBuf[3][96 * 96];
+    uint8_t predBuf[3][96 * 96];
+    int c, p;
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&enc, 0, sizeof(enc));
+    memset(&geom, 0, sizeof(geom));
+    memset(&inputPic, 0, sizeof(inputPic));
+    memset(&predPic, 0, sizeof(predPic));
+    g_ppcs.scs = &g_scs;
+    g_ppcs.enhanced_pic = &inputPic;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    g_pcs.input_frame16bit = NULL;
+    g_scs.enc_ctx = &enc;
+    g_scs.subsampling_x = 1;
+    g_scs.subsampling_y = 1;
+    g_scs.static_config.encoder_bit_depth = 8;
+    ctx.hbd_md = 0;
+    ctx.blk_geom = &geom;
+    inputPic.stride[0] = (uint16_t)kStride[0];
+    inputPic.stride[1] = (uint16_t)kStride[1];
+    inputPic.stride[2] = (uint16_t)kStride[2];
+    predPic.stride[0] = (uint16_t)kStride[0];
+    predPic.stride[1] = (uint16_t)kStride[1];
+    predPic.stride[2] = (uint16_t)kStride[2];
+    for (p = 0; p < 3; ++p) {
+        inputPic.buffer[p] = srcBuf[p];
+        predPic.buffer[p] = predBuf[p];
+    }
+    for (c = 0; c < 18; ++c) {
+        const struct MrdCase* k = &kMrdCases[c];
+        int rate_sum = 0;
+        int64_t dist_sum = 0;
+        for (p = 0; p < 3; ++p) {
+            mrd_fill(c, p, kStride[p], k->zero, srcBuf[p], predBuf[p]);
+        }
+        g_ppcs.frm_hdr.quantization_params.base_q_idx = (uint8_t)k->base_q_idx;
+        g_pcs.slice_type = k->is_i_slice ? I_SLICE : B_SLICE;
+        g_pcs.temporal_layer_index = (uint8_t)k->temporal_layer;
+        g_scs.static_config.ac_bias = (double)k->ac_bias_milli / 1000.0;
+        enc.deq_8bit.y_dequant_qtx[k->base_q_idx][1] = (int16_t)k->quantizer;
+        enc.deq_bd.y_dequant_qtx[k->base_q_idx][1] = (int16_t)k->quantizer;
+        geom.bsize = (BlockSize)k->bsize;
+        geom.bsize_uv = (BlockSize)k->bsize_uv;
+        geom.bwidth = (uint8_t)k->bw;
+        geom.bheight = (uint8_t)k->bh;
+        geom.bwidth_uv = (uint8_t)k->bw_uv;
+        geom.bheight_uv = (uint8_t)k->bh_uv;
+        ctx.blk_org_x = k->org_x;
+        ctx.blk_org_y = k->org_y;
+        model_rd_for_sb(&g_pcs, &predPic, &ctx, k->plane_from, k->plane_to, &rate_sum, &dist_sum, 8);
+        printf("mrd_sb %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %lld\n", c,
+               k->bsize, k->bsize_uv, k->bw, k->bh, k->bw_uv, k->bh_uv, k->org_x, k->org_y, k->plane_from,
+               k->plane_to, 1, 1, k->ac_bias_milli, k->is_i_slice, k->temporal_layer, k->base_q_idx, k->quantizer,
+               kStride[0], kStride[1], kStride[2], kStride[0], kStride[1], kStride[2], k->zero, rate_sum,
+               (long long)dist_sum);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -1532,5 +1647,6 @@ int main(void) {
     emit_inter_ctx();                   // P2-7a: appended at the end
     emit_inter_cost();                  // P2-7b: appended at the end
     emit_model_rd_curvfit();            // P2-8: appended at the end
+    emit_model_rd_sb();                 // P2-9: appended at the end
     return 0;
 }

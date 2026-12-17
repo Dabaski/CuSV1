@@ -1599,6 +1599,7 @@ std::uint8_t interChroma4xnPred(const InterPredictionCarrier& c, Chroma4xnXd& xd
     // only need to update top left mbmi for partition b/c all other MI blocks will reference the top left
     ObmcNbMi* mbmi = xd.mi;
     mbmi->refFrame0 = blockMi.refFrame[0];
+    mbmi->refFrame1 = blockMi.refFrame[1];
     mbmi->interpFilters = blockMi.interpFilters;
     mbmi->mv0 = blockMi.mv[0];
 
@@ -2183,6 +2184,368 @@ void modelRdForSbWithCurvfit(const CurvfitSbCtx& c, int* outRateSum, std::int64_
 
     *outRateSum = (int)rateSum;
     *outDistSum = distSum;
+}
+
+// ---------- P2-9: model_rd_for_sb, the psy/full-dist chain, switchable rate ----------
+
+// get_effective_ac_bias, ac_bias.c:197-211 (the l16 rate_est.cpp:2122 twin;
+// duplicated here because l17 cannot link l16).
+double getEffectiveAcBias(double acBias, bool isIslice, std::uint8_t temporalLayerIndex) {
+    if (isIslice) {
+        return acBias * 0.3;
+    }
+    switch (temporalLayerIndex) {
+    case 0: return acBias * 0.6;
+    case 1: return acBias * 0.8;
+    case 2: return acBias * 0.9;
+    default: return acBias;
+    }
+}
+
+// svt_aom_satd_c, common_dsp_rtcd.c:48-55 (the ac_bias.c callee).
+std::int32_t satd(const std::int32_t* coeff, std::int32_t length) {
+    std::int32_t sum = 0;
+    for (std::int32_t i = 0; i < length; ++i) sum += std::abs(coeff[i]);
+    return sum;
+}
+
+namespace {
+
+// hadamard_col4, C_DEFAULT/picture_operators_c.c:73-83.
+void hadamardCol4L17(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int16_t* coeff) {
+    const std::int16_t b0 = (std::int16_t)((srcDiff[0 * srcStride] + srcDiff[1 * srcStride]) >> 1);
+    const std::int16_t b1 = (std::int16_t)((srcDiff[0 * srcStride] - srcDiff[1 * srcStride]) >> 1);
+    const std::int16_t b2 = (std::int16_t)((srcDiff[2 * srcStride] + srcDiff[3 * srcStride]) >> 1);
+    const std::int16_t b3 = (std::int16_t)((srcDiff[2 * srcStride] - srcDiff[3 * srcStride]) >> 1);
+    coeff[0] = (std::int16_t)(b0 + b2);
+    coeff[1] = (std::int16_t)(b1 + b3);
+    coeff[2] = (std::int16_t)(b0 - b2);
+    coeff[3] = (std::int16_t)(b1 - b3);
+}
+
+// hadamard_col8, C_DEFAULT/picture_operators_c.c:119-146.
+void hadamardCol8L17(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int16_t* coeff) {
+    const std::int16_t b0 = (std::int16_t)(srcDiff[0 * srcStride] + srcDiff[1 * srcStride]);
+    const std::int16_t b1 = (std::int16_t)(srcDiff[0 * srcStride] - srcDiff[1 * srcStride]);
+    const std::int16_t b2 = (std::int16_t)(srcDiff[2 * srcStride] + srcDiff[3 * srcStride]);
+    const std::int16_t b3 = (std::int16_t)(srcDiff[2 * srcStride] - srcDiff[3 * srcStride]);
+    const std::int16_t b4 = (std::int16_t)(srcDiff[4 * srcStride] + srcDiff[5 * srcStride]);
+    const std::int16_t b5 = (std::int16_t)(srcDiff[4 * srcStride] - srcDiff[5 * srcStride]);
+    const std::int16_t b6 = (std::int16_t)(srcDiff[6 * srcStride] + srcDiff[7 * srcStride]);
+    const std::int16_t b7 = (std::int16_t)(srcDiff[6 * srcStride] - srcDiff[7 * srcStride]);
+
+    const std::int16_t c0 = (std::int16_t)(b0 + b2);
+    const std::int16_t c1 = (std::int16_t)(b1 + b3);
+    const std::int16_t c2 = (std::int16_t)(b0 - b2);
+    const std::int16_t c3 = (std::int16_t)(b1 - b3);
+    const std::int16_t c4 = (std::int16_t)(b4 + b6);
+    const std::int16_t c5 = (std::int16_t)(b5 + b7);
+    const std::int16_t c6 = (std::int16_t)(b4 - b6);
+    const std::int16_t c7 = (std::int16_t)(b5 - b7);
+
+    coeff[0] = (std::int16_t)(c0 + c4);
+    coeff[7] = (std::int16_t)(c1 + c5);
+    coeff[3] = (std::int16_t)(c2 + c6);
+    coeff[4] = (std::int16_t)(c3 + c7);
+    coeff[2] = (std::int16_t)(c0 - c4);
+    coeff[6] = (std::int16_t)(c1 - c5);
+    coeff[1] = (std::int16_t)(c2 - c6);
+    coeff[5] = (std::int16_t)(c3 - c7);
+}
+
+}  // namespace
+
+// svt_aom_hadamard_4x4_c, C_DEFAULT/picture_operators_c.c:85-115.
+void hadamard4x4(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int32_t* coeff) {
+    std::int16_t buffer[16];
+    std::int16_t buffer2[16];
+    std::int16_t* tmpBuf = &buffer[0];
+    for (int idx = 0; idx < 4; ++idx) {
+        hadamardCol4L17(srcDiff, srcStride, tmpBuf);
+        tmpBuf += 4;
+        ++srcDiff;
+    }
+    tmpBuf = &buffer[0];
+    for (int idx = 0; idx < 4; ++idx) {
+        hadamardCol4L17(tmpBuf, 4, buffer2 + 4 * idx);
+        ++tmpBuf;
+    }
+    // Extra transpose to match SSE2 behavior (i.e. svt_aom_hadamard_4x4_sse2).
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            coeff[i * 4 + j] = (std::int32_t)buffer2[j * 4 + i];
+        }
+    }
+}
+
+// svt_aom_hadamard_8x8_c, C_DEFAULT/picture_operators_c.c:150-174.
+void hadamard8x8(const std::int16_t* srcDiff, std::ptrdiff_t srcStride, std::int32_t* coeff) {
+    std::int16_t buffer[64];
+    std::int16_t buffer2[64];
+    std::int16_t* tmpBuf = &buffer[0];
+    for (int idx = 0; idx < 8; ++idx) {
+        hadamardCol8L17(srcDiff, srcStride, tmpBuf);
+        tmpBuf += 8;
+        ++srcDiff;
+    }
+    tmpBuf = &buffer[0];
+    for (int idx = 0; idx < 8; ++idx) {
+        hadamardCol8L17(tmpBuf, 8, buffer2 + 8 * idx);
+        ++tmpBuf;
+    }
+    for (int idx = 0; idx < 64; ++idx) {
+        coeff[idx] = (std::int32_t)buffer2[idx];
+    }
+}
+
+// svt_psy_distortion, ac_bias.c:22-99.
+std::uint64_t psyDistortion(const std::uint8_t* input, std::uint32_t inputStride, const std::uint8_t* recon,
+                            std::uint32_t reconStride, std::uint32_t width, std::uint32_t height) {
+    std::uint64_t energyGap = 0;
+    if (width >= 8 && height >= 8) { /* >8x8 */
+        for (std::uint32_t j = 0; j < height; j += 8) {
+            for (std::uint32_t i = 0; i < width; i += 8) {
+                std::int32_t coeffs[64];
+                std::int16_t blockAs16bit[64];
+                const std::uint8_t* blockInput = input + j * inputStride + i;
+                const std::uint8_t* reconInput = recon + j * reconStride + i;
+                for (int h = 0; h < 8; h++) {
+                    for (int w = 0; w < 8; w++) {
+                        blockAs16bit[h * 8 + w] = blockInput[w];
+                    }
+                    blockInput += inputStride;
+                }
+                hadamard8x8(blockAs16bit, 8, coeffs);
+                const std::int32_t inputEnergy = ((satd(coeffs, 64) + 2) >> 2) - ((coeffs[0] + 2) >> 2);
+                for (int h = 0; h < 8; h++) {
+                    for (int w = 0; w < 8; w++) {
+                        blockAs16bit[h * 8 + w] = reconInput[w];
+                    }
+                    reconInput += reconStride;
+                }
+                hadamard8x8(blockAs16bit, 8, coeffs);
+                const std::int32_t reconEnergy = ((satd(coeffs, 64) + 2) >> 2) - ((coeffs[0] + 2) >> 2);
+                energyGap += (std::uint64_t)std::abs(inputEnergy - reconEnergy);
+            }
+        }
+    } else {
+        for (std::uint32_t j = 0; j < height; j += 4) { /* 4x4, 4x8, 4x16, 8x4, and 16x4 */
+            for (std::uint32_t i = 0; i < width; i += 4) {
+                std::int32_t coeffs[16];
+                std::int16_t blockAs16bit[16];
+                const std::uint8_t* blockInput = input + j * inputStride + i;
+                const std::uint8_t* reconInput = recon + j * reconStride + i;
+                for (int h = 0; h < 4; h++) {
+                    for (int w = 0; w < 4; w++) {
+                        blockAs16bit[h * 4 + w] = blockInput[w];
+                    }
+                    blockInput += inputStride;
+                }
+                hadamard4x4(blockAs16bit, 4, coeffs);
+                const std::int32_t inputEnergy = (satd(coeffs, 16) << 1) - coeffs[0];
+                for (int h = 0; h < 4; h++) {
+                    for (int w = 0; w < 4; w++) {
+                        blockAs16bit[h * 4 + w] = reconInput[w];
+                    }
+                    reconInput += reconStride;
+                }
+                hadamard4x4(blockAs16bit, 4, coeffs);
+                const std::int32_t reconEnergy = (satd(coeffs, 16) << 1) - coeffs[0];
+                energyGap += (std::uint64_t)std::abs(inputEnergy - reconEnergy);
+            }
+        }
+    }
+    return energyGap;
+}
+
+// get_svt_psy_full_dist, ac_bias.c:147-162. The hbd branch is the pinned
+// build's #else (CONFIG_ENABLE_HIGH_BIT_DEPTH=0): return 0 (named deviation;
+// the svt_psy_distortion_hbd twin is a P4 cell).
+std::uint64_t getSvtPsyFullDist(const void* s, std::uint32_t so, std::uint32_t sp, const void* r,
+                                std::uint32_t ro, std::uint32_t rp, std::uint32_t w, std::uint32_t h,
+                                std::uint8_t isHbd, double acBias) {
+    if (isHbd) {
+        return 0;
+    }
+    return (std::uint64_t)std::llrint(psyDistortion((const std::uint8_t*)s + so, sp, (const std::uint8_t*)r + ro,
+                                                    rp, w, h) *
+                                      acBias);
+}
+
+// svt_spatial_full_distortion_kernel_c, C_DEFAULT/picture_operators_c.c:53-71.
+std::uint64_t spatialFullDistortionKernel(const std::uint8_t* input, std::uint32_t inputOffset,
+                                          std::uint32_t inputStride, const std::uint8_t* recon,
+                                          std::int32_t reconOffset, std::uint32_t reconStride,
+                                          std::uint32_t areaWidth, std::uint32_t areaHeight) {
+    std::uint64_t spatialDistortion = 0;
+    input += inputOffset;
+    recon += reconOffset;
+    for (std::uint32_t rowIndex = 0; rowIndex < areaHeight; ++rowIndex) {
+        for (std::uint32_t columnIndex = 0; columnIndex < areaWidth; ++columnIndex) {
+            const std::int64_t diff = (std::int64_t)input[columnIndex] - (std::int64_t)recon[columnIndex];
+            spatialDistortion += (std::uint64_t)(diff * diff);
+        }
+        input += inputStride;
+        recon += reconStride;
+    }
+    return spatialDistortion;
+}
+
+// svt_full_distortion_kernel16_bits_c, Codec/pic_operators.c:100-123.
+std::uint64_t fullDistortionKernel16Bits(const std::uint8_t* input, std::uint32_t inputOffset,
+                                         std::uint32_t inputStride, const std::uint8_t* pred,
+                                         std::int32_t predOffset, std::uint32_t predStride,
+                                         std::uint32_t areaWidth, std::uint32_t areaHeight) {
+    std::uint64_t sseDistortion = 0;
+    const std::uint16_t* input16bit = (const std::uint16_t*)input + inputOffset;
+    const std::uint16_t* pred16bit = (const std::uint16_t*)pred + predOffset;
+    for (std::uint32_t rowIndex = 0; rowIndex < areaHeight; ++rowIndex) {
+        for (std::uint32_t columnIndex = 0; columnIndex < areaWidth; ++columnIndex) {
+            const std::int64_t diff = (std::int64_t)input16bit[columnIndex] - (std::int64_t)pred16bit[columnIndex];
+            sseDistortion += (std::uint64_t)(diff * diff);
+        }
+        input16bit += inputStride;
+        pred16bit += predStride;
+    }
+    return sseDistortion;
+}
+
+// model_rd_for_sb, enc_inter_prediction.c:1983-2045.
+void modelRdForSb(const ModelRdSbCtx& c, int planeFrom, int planeTo, std::int32_t* outRateSum,
+                  std::int64_t* outDistSum) {
+    std::uint64_t rateSum = 0;
+    std::uint64_t distSum = 0;
+
+    const double effectiveAcBias = getEffectiveAcBias(c.acBias, c.isISlice != 0, c.temporalLayerIndex);
+    const std::uint8_t hbd = (c.bitDepth > 8) ? 1 : 0;
+
+    for (int plane = planeFrom; plane <= planeTo; ++plane) {
+        const std::uint32_t inputOffset =
+            (std::uint32_t)(plane ? (c.blkOrgY >> c.ssY) * (std::int32_t)c.inputStride[plane] + (c.blkOrgX >> c.ssX)
+                                  : c.blkOrgY * (std::int32_t)c.inputStride[plane] + c.blkOrgX);
+        const std::uint32_t width = plane ? c.bwidthUv : c.bwidth;
+        const std::uint32_t height = plane ? c.bheightUv : c.bheight;
+        std::uint64_t sse = hbd
+            ? fullDistortionKernel16Bits(c.inputBuf[plane], inputOffset, c.inputStride[plane], c.predBuf[plane], 0,
+                                         c.predStride[plane], width, height)
+            : spatialFullDistortionKernel(c.inputBuf[plane], inputOffset, c.inputStride[plane], c.predBuf[plane], 0,
+                                          c.predStride[plane], width, height);
+        if (effectiveAcBias) {
+            sse += getSvtPsyFullDist(c.inputBuf[plane], inputOffset, c.inputStride[plane], c.predBuf[plane], 0,
+                                     c.predStride[plane], width, height, hbd,
+                                     plane ? c.acBias : effectiveAcBias);
+        }
+
+        std::uint32_t rate;
+        std::uint64_t dist;
+        const std::int16_t quantizer = c.yDequantQtx[c.baseQIdx][1];
+        const int shift = 2 * ((int)c.bitDepth - 8);
+        const std::uint64_t roundedSse =
+            (sse + (((std::uint64_t)1 << shift) >> 1)) >> shift;
+        modelRdFromSse(ebNumPelsLog2Lookup[plane == 0 ? c.bsize : c.bsizeUv], quantizer, c.bitDepth, roundedSse, &rate,
+                       &dist, 0);
+        rateSum += rate;
+        distSum += dist;
+    }
+
+    *outRateSum = (std::int32_t)rateSum;
+    *outDistSum = (std::int64_t)distSum;
+}
+
+// svt_aom_is_nontrans_global_motion, entropy_coding.c:1575-1596. The
+// CONFIG_ENABLE_GLOBAL_MOTION guard is live = 1 in the pinned build.
+bool isNontransGlobalMotion(const BlockMiCarrier* blockMi, int bsize, const std::int32_t* gmWmtype) {
+    // First check if all modes are GLOBALMV. GLOBALMV = 15, GLOBAL_GLOBALMV = 23
+    // (definitions.h:1183/:1192); the compound range is NEAREST_NEARESTMV (17)
+    // .. NEW_NEWMV (24).
+    if (blockMi->mode != kPredGlobalMv && blockMi->mode != 23) {
+        return false;
+    }
+    if (kBlockSizeWide[bsize] < 8 || kBlockSizeHigh[bsize] < 8) {
+        return false;
+    }
+    const bool isCompound = blockMi->mode >= 17 && blockMi->mode <= 24;
+    for (int ref = 0; ref < 1 + (isCompound ? 1 : 0); ++ref) {
+        if ((int)gmWmtype[blockMi->refFrame[ref]] == kTransformationTranslation) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// av1_is_interp_needed_md, rd_cost.h:71-83.
+bool isInterpNeededMd(const BlockMiCarrier* blockMi, int bsize, const std::int32_t* gmWmtype) {
+    /*Disable check on skip_mode_allowed (i.e. skip_mode).  If IFS is selected, skip_mode will be
+     *disabled.*/
+    if (blockMi->motionMode == kWarpedCausal) {
+        return false;
+    }
+    if (isNontransGlobalMotion(blockMi, bsize, gmWmtype)) {
+        return false;
+    }
+    return true;
+}
+
+namespace {
+
+// av1_extract_interp_filter (filter.h:60-62) + svt_aom_get_ref_filter_type
+// (entropy_coding.c:1522-1527) over the ObmcNbMi neighbor carrier.
+inline std::int32_t extractFilterL17(std::uint32_t filters, int xFilter) {
+    return (std::int32_t)((filters >> (xFilter ? 16 : 0)) & 0xffff);
+}
+
+inline std::int32_t refFilterType(const ObmcNbMi& refMbmi, int dir, std::int32_t refFrame) {
+    return ((refMbmi.refFrame0 == refFrame || refMbmi.refFrame1 == refFrame)
+                ? extractFilterL17(refMbmi.interpFilters, dir & 0x01)
+                : (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS);
+}
+
+// svt_aom_get_pred_context_switchable_interp, entropy_coding.c:1530-1573.
+std::int32_t predContextSwitchableInterp(std::int32_t rf0, std::int32_t rf1, const ObmcXd* xd, int dir) {
+    const std::int32_t ctxOffset =
+        (rf1 > 0 /*INTRA_FRAME*/) ? (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS + 1 : 0;
+    const std::int32_t refFrame = rf0;
+    std::int32_t filterTypeCtx =
+        ctxOffset + (dir & 0x01) * (((std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS + 1) * 2);
+    std::int32_t leftType = (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS;
+    std::int32_t aboveType = (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS;
+    if (xd->leftAvailable) {
+        leftType = refFilterType(xd->mi[-1], dir, refFrame);
+    }
+    if (xd->upAvailable) {
+        aboveType = refFilterType(xd->mi[-xd->miStride], dir, refFrame);
+    }
+    if (leftType == aboveType) {
+        filterTypeCtx += leftType;
+    } else if (leftType == (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS) {
+        filterTypeCtx += aboveType;
+    } else if (aboveType == (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS) {
+        filterTypeCtx += leftType;
+    } else {
+        filterTypeCtx += (std::int32_t)convolve::InterpFilter::SWITCHABLE_FILTERS;
+    }
+    return filterTypeCtx;
+}
+
+}  // namespace
+
+// svt_aom_get_switchable_rate, rd_cost.c:849-866 (the l17 carrier form; the
+// l16 inter_cost.cpp:110 twin is over InterBlockMi/InterCostPcs/InterCostCtx).
+std::int32_t getSwitchableRate(const BlockMiCarrier& blockMi, const InterPdCtxCarrier& ctx, bool enableDualFilter) {
+    if (ctx.interpolationFilter != (std::int32_t)convolve::InterpFilter::SWITCHABLE) {
+        return 0;
+    }
+    assert(ctx.xd != nullptr);
+    assert(ctx.switchableInterpFacBits != nullptr);
+    std::int32_t interFilterCost = 0;
+    const int maxDir = enableDualFilter ? 2 : 1;
+    for (int dir = 0; dir < maxDir; ++dir) {
+        const std::int32_t predCtx =
+            predContextSwitchableInterp(blockMi.refFrame[0], blockMi.refFrame[1], ctx.xd, dir);
+        const std::int32_t filter = extractFilterL17(blockMi.interpFilters, dir);
+        interFilterCost += ctx.switchableInterpFacBits[predCtx][filter];
+    }
+    return interFilterCost;
 }
 
 } // namespace inter

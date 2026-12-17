@@ -600,6 +600,10 @@ extern const std::uint8_t miSizeHigh[22];
 // (additive fields; the A3E aggregate-init call sites stay valid).
 struct ObmcNbMi {
     std::int32_t refFrame0;
+    // P2-9: block_mi.ref_frame[1] (the IFS neighbor filter-context read
+    // get_ref_filter_type checks ref_frame[0] || ref_frame[1]). Default 0
+    // (INTRA_FRAME) keeps every pre-P2-9 grid single-ref.
+    std::int32_t refFrame1;
     std::uint8_t bsize;
     Mv mv0;                  // block_mi.mv[0]
     std::uint32_t interpFilters; // block_mi.interp_filters

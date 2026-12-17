@@ -3415,4 +3415,448 @@ void model_rd_for_sb_with_curvfit(PictureControlSet* pcs, ModeDecisionContext* c
     *out_dist_sum = dist_sum;
 }
 
+// ==== SVT-AV1 ac_bias.c :197 - get_effective_ac_bias (verbatim extract; do not edit) ====
+double get_effective_ac_bias(const double ac_bias, const bool is_islice, const uint8_t temporal_layer_index) {
+    if (is_islice) {
+        return ac_bias * 0.3;
+    }
+    switch (temporal_layer_index) {
+    case 0:
+        return ac_bias * 0.6;
+    case 1:
+        return ac_bias * 0.8;
+    case 2:
+        return ac_bias * 0.9;
+    default:
+        return ac_bias;
+    }
+}
+
+// ==== SVT-AV1 common_dsp_rtcd.c :48 - svt_aom_satd_c (verbatim extract; do not edit) ====
+int svt_aom_satd_c(const TranLow *coeff, int length) {
+    int i;
+    int satd = 0;
+    for (i = 0; i < length; ++i) satd += abs(coeff[i]);
+
+    // satd: 26 bits, dynamic range [-32640 * 1024, 32640 * 1024]
+    return satd;
+}
+
+// ==== SVT-AV1 picture_operators_c.c :73 - hadamard_col4 (verbatim extract; do not edit) ====
+static void hadamard_col4(const int16_t* src_diff, ptrdiff_t src_stride, int16_t* coeff) {
+    int16_t b0 = (src_diff[0 * src_stride] + src_diff[1 * src_stride]) >> 1;
+    int16_t b1 = (src_diff[0 * src_stride] - src_diff[1 * src_stride]) >> 1;
+    int16_t b2 = (src_diff[2 * src_stride] + src_diff[3 * src_stride]) >> 1;
+    int16_t b3 = (src_diff[2 * src_stride] - src_diff[3 * src_stride]) >> 1;
+
+    coeff[0] = b0 + b2;
+    coeff[1] = b1 + b3;
+    coeff[2] = b0 - b2;
+    coeff[3] = b1 - b3;
+}
+
+// ==== SVT-AV1 picture_operators_c.c :85 - svt_aom_hadamard_4x4_c (verbatim extract; do not edit) ====
+void svt_aom_hadamard_4x4_c(const int16_t* src_diff, ptrdiff_t src_stride, int32_t* coeff) {
+    int      idx;
+    int16_t  buffer[16];
+    int16_t  buffer2[16];
+    int16_t* tmp_buf = &buffer[0];
+    for (idx = 0; idx < 4; ++idx) {
+        // src_diff: 9 bit (8b), 13 bit (HBD)
+        // dynamic range [-255, 255] (8b), [-4095, 4095] (HBD)
+        hadamard_col4(src_diff, src_stride, tmp_buf);
+        tmp_buf += 4;
+        ++src_diff;
+    }
+
+    tmp_buf = &buffer[0];
+    for (idx = 0; idx < 4; ++idx) {
+        // tmp_buf: 10 bit (8b), 14 bit (HBD)
+        // dynamic range [-510, 510] (8b), [-8190, 8190] (HBD)
+        // buffer2: 11 bit (8b), 15 bit (HBD)
+        // dynamic range [-1020, 1020] (8b), [-16380, 16380] (HBD)
+        hadamard_col4(tmp_buf, 4, buffer2 + 4 * idx);
+
+        ++tmp_buf;
+    }
+
+    // Extra transpose to match SSE2 behavior(i.e., svt_aom_hadamard_4x4_sse2).
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            coeff[i * 4 + j] = (int32_t)buffer2[j * 4 + i];
+        }
+    }
+}
+
+// ==== SVT-AV1 picture_operators_c.c :119 - hadamard_col8 (verbatim extract; do not edit) ====
+static void hadamard_col8(const int16_t* src_diff, ptrdiff_t src_stride, int16_t* coeff) {
+    int16_t b0 = src_diff[0 * src_stride] + src_diff[1 * src_stride];
+    int16_t b1 = src_diff[0 * src_stride] - src_diff[1 * src_stride];
+    int16_t b2 = src_diff[2 * src_stride] + src_diff[3 * src_stride];
+    int16_t b3 = src_diff[2 * src_stride] - src_diff[3 * src_stride];
+    int16_t b4 = src_diff[4 * src_stride] + src_diff[5 * src_stride];
+    int16_t b5 = src_diff[4 * src_stride] - src_diff[5 * src_stride];
+    int16_t b6 = src_diff[6 * src_stride] + src_diff[7 * src_stride];
+    int16_t b7 = src_diff[6 * src_stride] - src_diff[7 * src_stride];
+
+    int16_t c0 = b0 + b2;
+    int16_t c1 = b1 + b3;
+    int16_t c2 = b0 - b2;
+    int16_t c3 = b1 - b3;
+    int16_t c4 = b4 + b6;
+    int16_t c5 = b5 + b7;
+    int16_t c6 = b4 - b6;
+    int16_t c7 = b5 - b7;
+
+    coeff[0] = c0 + c4;
+    coeff[7] = c1 + c5;
+    coeff[3] = c2 + c6;
+    coeff[4] = c3 + c7;
+    coeff[2] = c0 - c4;
+    coeff[6] = c1 - c5;
+    coeff[1] = c2 - c6;
+    coeff[5] = c3 - c7;
+}
+
+// ==== SVT-AV1 picture_operators_c.c :150 - svt_aom_hadamard_8x8_c (verbatim extract; do not edit) ====
+void svt_aom_hadamard_8x8_c(const int16_t* src_diff, ptrdiff_t src_stride, int32_t* coeff) {
+    int      idx;
+    int16_t  buffer[64];
+    int16_t  buffer2[64];
+    int16_t* tmp_buf = &buffer[0];
+    for (idx = 0; idx < 8; ++idx) {
+        hadamard_col8(src_diff, src_stride, tmp_buf); // src_diff: 9 bit
+        // dynamic range [-255, 255]
+        tmp_buf += 8;
+        ++src_diff;
+    }
+
+    tmp_buf = &buffer[0];
+    for (idx = 0; idx < 8; ++idx) {
+        hadamard_col8(tmp_buf, 8, buffer2 + 8 * idx); // tmp_buf: 12 bit
+        // dynamic range [-2040, 2040]
+        // buffer2: 15 bit
+        // dynamic range [-16320, 16320]
+        ++tmp_buf;
+    }
+
+    for (idx = 0; idx < 64; ++idx) {
+        coeff[idx] = (int32_t)buffer2[idx];
+    }
+}
+
+// ==== SVT-AV1 ac_bias.c :22 - svt_psy_distortion (verbatim extract; do not edit) ====
+uint64_t svt_psy_distortion(const uint8_t* input, const uint32_t input_stride, const uint8_t* recon,
+                            const uint32_t recon_stride, const uint32_t width, const uint32_t height) {
+    uint64_t energy_gap = 0;
+
+    if (width >= 8 && height >= 8) { /* >8x8 */
+        for (uint32_t j = 0; j < height; j += 8) {
+            for (uint32_t i = 0; i < width; i += 8) {
+                int32_t        coeffs[64];
+                int16_t        block_as_16bit[64];
+                const uint8_t* block_input = input + j * input_stride + i;
+                const uint8_t* recon_input = recon + j * recon_stride + i;
+
+                for (int h = 0; h < 8; h++) {
+                    for (int w = 0; w < 8; w++) {
+                        block_as_16bit[h * 8 + w] = block_input[w];
+                    }
+
+                    block_input += input_stride;
+                }
+
+                svt_aom_hadamard_8x8(block_as_16bit, 8, coeffs);
+
+                int32_t input_energy = ((svt_aom_satd(coeffs, 64) + 2) >> 2) - ((coeffs[0] + 2) >> 2);
+
+                for (int h = 0; h < 8; h++) {
+                    for (int w = 0; w < 8; w++) {
+                        block_as_16bit[h * 8 + w] = recon_input[w];
+                    }
+
+                    recon_input += recon_stride;
+                }
+
+                svt_aom_hadamard_8x8(block_as_16bit, 8, coeffs);
+
+                int32_t recon_energy = ((svt_aom_satd(coeffs, 64) + 2) >> 2) - ((coeffs[0] + 2) >> 2);
+
+                energy_gap += abs(input_energy - recon_energy);
+            }
+        }
+    } else {
+        for (uint32_t j = 0; j < height; j += 4) { /* 4x4, 4x8, 4x16, 8x4, and 16x4 */
+            for (uint32_t i = 0; i < width; i += 4) {
+                int32_t        coeffs[16];
+                int16_t        block_as_16bit[16];
+                const uint8_t* block_input = input + j * input_stride + i;
+                const uint8_t* recon_input = recon + j * recon_stride + i;
+
+                for (int h = 0; h < 4; h++) {
+                    for (int w = 0; w < 4; w++) {
+                        block_as_16bit[h * 4 + w] = block_input[w];
+                    }
+
+                    block_input += input_stride;
+                }
+
+                svt_aom_hadamard_4x4(block_as_16bit, 4, coeffs);
+
+                int32_t input_energy = (svt_aom_satd(coeffs, 16) << 1) - coeffs[0];
+
+                for (int h = 0; h < 4; h++) {
+                    for (int w = 0; w < 4; w++) {
+                        block_as_16bit[h * 4 + w] = recon_input[w];
+                    }
+
+                    recon_input += recon_stride;
+                }
+
+                svt_aom_hadamard_4x4(block_as_16bit, 4, coeffs);
+
+                int32_t recon_energy = (svt_aom_satd(coeffs, 16) << 1) - coeffs[0];
+
+                energy_gap += abs(input_energy - recon_energy);
+            }
+        }
+    }
+
+    return energy_gap;
+}
+
+// ==== SVT-AV1 ac_bias.c :150 - get_svt_psy_full_dist (verbatim extract; do not edit) ====
+uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const uint32_t sp, const void* r, const uint32_t ro,
+                               const uint32_t rp, const uint32_t w, const uint32_t h, const uint8_t is_hbd,
+                               const double ac_bias) {
+    if (is_hbd)
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+        return llrint(svt_psy_distortion_hbd((const uint16_t*)s + so, sp, (uint16_t*)r + ro, rp, w, h) * ac_bias);
+#else
+        return 0;
+#endif
+    else {
+        return llrint(svt_psy_distortion((const uint8_t*)s + so, sp, (const uint8_t*)r + ro, rp, w, h) * ac_bias);
+    }
+}
+
+// ==== SVT-AV1 picture_operators_c.c :53 - svt_spatial_full_distortion_kernel_c (verbatim extract; do not edit) ====
+uint64_t svt_spatial_full_distortion_kernel_c(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+                                              uint8_t* recon, int32_t recon_offset, uint32_t recon_stride,
+                                              uint32_t area_width, uint32_t area_height) {
+    uint64_t spatial_distortion = 0;
+    input += input_offset;
+    recon += recon_offset;
+
+    for (uint32_t row_index = 0; row_index < area_height; ++row_index) {
+        uint32_t column_index = 0;
+        while (column_index < area_width) {
+            spatial_distortion += (int64_t)SQR((int64_t)(input[column_index]) - (recon[column_index]));
+            ++column_index;
+        }
+
+        input += input_stride;
+        recon += recon_stride;
+    }
+    return spatial_distortion;
+}
+
+// ==== SVT-AV1 pic_operators.c :100 - svt_full_distortion_kernel16_bits_c (verbatim extract; do not edit) ====
+uint64_t svt_full_distortion_kernel16_bits_c(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+                                             uint8_t* pred, int32_t pred_offset, uint32_t pred_stride,
+                                             uint32_t area_width, uint32_t area_height) {
+    uint32_t row_index      = 0;
+    uint64_t sse_distortion = 0;
+
+    uint16_t* input_16bit = (uint16_t*)input;
+    uint16_t* pred_16bit  = (uint16_t*)pred;
+    input_16bit += input_offset;
+    pred_16bit += pred_offset;
+
+    while (row_index < area_height) {
+        uint32_t column_index = 0;
+        while (column_index < area_width) {
+            sse_distortion += (int64_t)SQR((int64_t)(input_16bit[column_index]) - (pred_16bit[column_index]));
+            ++column_index;
+        }
+        input_16bit += input_stride;
+        pred_16bit += pred_stride;
+        ++row_index;
+    }
+
+    return sse_distortion;
+}
+
+// ==== SVT-AV1 common_utils.c :39 - eb_num_pels_log2_lookup (verbatim extract; do not edit) ====
+const uint8_t eb_num_pels_log2_lookup[BLOCK_SIZES_ALL] = {4,  5,  5,  6,  7,  7, 8, 9, 9, 10, 11,
+                                                          11, 12, 13, 13, 14, 6, 6, 8, 8, 10, 10};
+
+// ==== SVT-AV1 enc_inter_prediction.c :1883 - model_rd_norm (verbatim extract; do not edit) ====
+static void model_rd_norm(int32_t xsq_q10, int32_t* r_q10, int32_t* d_q10) {
+    // NOTE: The tables below must be of the same size.
+
+    // The functions described below are sampled at the four most significant
+    // bits of x^2 + 8 / 256.
+
+    // Normalized rate:
+    // This table models the rate for a Laplacian source with given variance
+    // when quantized with a uniform quantizer with given stepsize. The
+    // closed form expression is:
+    // Rn(x) = H(sqrt(r)) + sqrt(r)*[1 + H(r)/(1 - r)],
+    // where r = exp(-sqrt(2) * x) and x = qpstep / sqrt(variance),
+    // and H(x) is the binary entropy function.
+    static const int32_t rate_tab_q10[] = {
+        65536, 6086, 5574, 5275, 5063, 4899, 4764, 4651, 4553, 4389, 4255, 4142, 4044, 3958, 3881, 3811, 3748, 3635,
+        3538,  3453, 3376, 3307, 3244, 3186, 3133, 3037, 2952, 2877, 2809, 2747, 2690, 2638, 2589, 2501, 2423, 2353,
+        2290,  2232, 2179, 2130, 2084, 2001, 1928, 1862, 1802, 1748, 1698, 1651, 1608, 1530, 1460, 1398, 1342, 1290,
+        1243,  1199, 1159, 1086, 1021, 963,  911,  864,  821,  781,  745,  680,  623,  574,  530,  490,  455,  424,
+        395,   345,  304,  269,  239,  213,  190,  171,  154,  126,  104,  87,   73,   61,   52,   44,   38,   28,
+        21,    16,   12,   10,   8,    6,    5,    3,    2,    1,    1,    1,    0,    0,
+    };
+    // Normalized distortion:
+    // This table models the normalized distortion for a Laplacian source
+    // with given variance when quantized with a uniform quantizer
+    // with given stepsize. The closed form expression is:
+    // Dn(x) = 1 - 1/sqrt(2) * x / sinh(x/sqrt(2))
+    // where x = qpstep / sqrt(variance).
+    // Note the actual distortion is Dn * variance.
+    static const int32_t dist_tab_q10[] = {
+        0,    0,    1,    1,    1,    2,    2,    2,    3,    3,    4,    5,    5,    6,    7,   7,   8,   9,
+        11,   12,   13,   15,   16,   17,   18,   21,   24,   26,   29,   31,   34,   36,   39,  44,  49,  54,
+        59,   64,   69,   73,   78,   88,   97,   106,  115,  124,  133,  142,  151,  167,  184, 200, 215, 231,
+        245,  260,  274,  301,  327,  351,  375,  397,  418,  439,  458,  495,  528,  559,  587, 613, 637, 659,
+        680,  717,  749,  777,  801,  823,  842,  859,  874,  899,  919,  936,  949,  960,  969, 977, 983, 994,
+        1001, 1006, 1010, 1013, 1015, 1017, 1018, 1020, 1022, 1022, 1023, 1023, 1023, 1024,
+    };
+    static const int32_t xsq_iq_q10[] = {
+        0,     4,     8,      12,     16,     20,     24,     28,     32,     40,     48,     56,     64,
+        72,    80,    88,     96,     112,    128,    144,    160,    176,    192,    208,    224,    256,
+        288,   320,   352,    384,    416,    448,    480,    544,    608,    672,    736,    800,    864,
+        928,   992,   1120,   1248,   1376,   1504,   1632,   1760,   1888,   2016,   2272,   2528,   2784,
+        3040,  3296,  3552,   3808,   4064,   4576,   5088,   5600,   6112,   6624,   7136,   7648,   8160,
+        9184,  10208, 11232,  12256,  13280,  14304,  15328,  16352,  18400,  20448,  22496,  24544,  26592,
+        28640, 30688, 32736,  36832,  40928,  45024,  49120,  53216,  57312,  61408,  65504,  73696,  81888,
+        90080, 98272, 106464, 114656, 122848, 131040, 147424, 163808, 180192, 196576, 212960, 229344, 245728,
+    };
+    const int32_t tmp     = (xsq_q10 >> 2) + 8;
+    const int32_t k       = get_msb(tmp) - 3;
+    const int32_t xq      = (k << 3) + ((tmp >> k) & 0x7);
+    const int32_t one_q10 = 1 << 10;
+    const int32_t a_q10   = ((xsq_q10 - xsq_iq_q10[xq]) << 10) >> (2 + k);
+    const int32_t b_q10   = one_q10 - a_q10;
+    *r_q10                = (rate_tab_q10[xq] * b_q10 + rate_tab_q10[xq + 1] * a_q10) >> 10;
+    *d_q10                = (dist_tab_q10[xq] * b_q10 + dist_tab_q10[xq + 1] * a_q10) >> 10;
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :1939 - svt_av1_model_rd_from_var_lapndz (verbatim extract; do not edit) ====
+void svt_av1_model_rd_from_var_lapndz(int64_t var, uint32_t n_log2, uint32_t qstep, int32_t* rate, int64_t* dist) {
+    // This function models the rate and distortion for a Laplacian
+    // source with given variance when quantized with a uniform quantizer
+    // with given stepsize. The closed form expressions are in:
+    // Hang and Chen, "Source Model for transform video coder and its
+    // application - Part I: Fundamental Theory", IEEE Trans. Circ.
+    // Sys. for Video Tech., April 1997.
+    if (var == 0) {
+        *rate = 0;
+        *dist = 0;
+    } else {
+        int32_t               d_q10, r_q10;
+        static const uint32_t MAX_XSQ_Q10 = 245727;
+        const uint64_t        xsq_q10_64  = (((uint64_t)qstep * qstep << (n_log2 + 10)) + (var >> 1)) / var;
+        const int32_t         xsq_q10     = (int32_t)MIN(xsq_q10_64, MAX_XSQ_Q10);
+        model_rd_norm(xsq_q10, &r_q10, &d_q10);
+        *rate = ROUND_POWER_OF_TWO(r_q10 << n_log2, 10 - AV1_PROB_COST_SHIFT);
+        *dist = (var * (int64_t)d_q10 + 512) >> 10;
+    }
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :1960 - model_rd_from_sse (verbatim extract; do not edit) ====
+void model_rd_from_sse(BlockSize bsize, int16_t quantizer, uint8_t bit_depth, uint64_t sse, uint32_t* rate,
+                       uint64_t* dist, uint8_t simple_model_rd_from_var) {
+    int32_t dequant_shift = bit_depth - 5;
+
+    // Fast approximate the modelling function.
+    if (simple_model_rd_from_var) {
+        int64_t square_error = sse;
+        quantizer            = quantizer >> dequant_shift;
+
+        if (quantizer < 120) {
+            *rate = (int32_t)((square_error * (280 - quantizer)) >> (16 - AV1_PROB_COST_SHIFT));
+        } else {
+            *rate = 0;
+        }
+        *dist = (uint64_t)(square_error * quantizer) >> 8;
+    } else {
+        svt_av1_model_rd_from_var_lapndz(
+            sse, eb_num_pels_log2_lookup[bsize], quantizer >> dequant_shift, (int32_t*)rate, (int64_t*)dist);
+    }
+
+    *dist <<= 4;
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :1983 - model_rd_for_sb (verbatim extract; do not edit) ====
+static void model_rd_for_sb(PictureControlSet* pcs, EbPictureBufferDesc* prediction_ptr, ModeDecisionContext* ctx,
+                            int32_t plane_from, int32_t plane_to, int32_t* out_rate_sum, int64_t* out_dist_sum,
+                            uint8_t bit_depth) {
+    // Note our transform coeffs are 8 times an orthogonal transform.
+    // Hence quantizer step is also 8 times. To get effective quantizer
+    // we need to divide by 8 before sending to modeling function.
+    uint64_t            rate_sum = 0;
+    uint64_t            dist_sum = 0;
+    SequenceControlSet* scs      = pcs->ppcs->scs;
+    int                 ss_x     = scs->subsampling_x;
+    int                 ss_y     = scs->subsampling_y;
+
+    const double effective_ac_bias = get_effective_ac_bias(
+        pcs->scs->static_config.ac_bias, pcs->slice_type == I_SLICE, pcs->temporal_layer_index);
+
+    const uint8_t         hbd                        = (bit_depth > 8) ? 1 : 0;
+    EbPictureBufferDesc*  input_pic                  = hbd ? pcs->input_frame16bit : pcs->ppcs->enhanced_pic;
+    EbSpatialFullDistType spatial_full_dist_type_fun = hbd ? svt_full_distortion_kernel16_bits
+                                                           : svt_spatial_full_distortion_kernel;
+    for (int32_t plane = plane_from; plane <= plane_to; ++plane) {
+        int      input_offset = plane ? (ctx->blk_org_y >> ss_y) * input_pic->stride[plane] + (ctx->blk_org_x >> ss_x)
+                                      : (ctx->blk_org_y) * input_pic->stride[plane] + (ctx->blk_org_x);
+        uint64_t sse          = spatial_full_dist_type_fun(input_pic->buffer[plane],
+                                                  input_offset,
+                                                  input_pic->stride[plane],
+                                                  prediction_ptr->buffer[plane],
+                                                  0,
+                                                  prediction_ptr->stride[plane],
+                                                  plane ? ctx->blk_geom->bwidth_uv : ctx->blk_geom->bwidth,
+                                                  plane ? ctx->blk_geom->bheight_uv : ctx->blk_geom->bheight);
+        if (effective_ac_bias) {
+            sse += get_svt_psy_full_dist(input_pic->buffer[plane],
+                                         input_offset,
+                                         input_pic->stride[plane],
+                                         prediction_ptr->buffer[plane],
+                                         0,
+                                         prediction_ptr->stride[plane],
+                                         plane ? ctx->blk_geom->bwidth_uv : ctx->blk_geom->bwidth,
+                                         plane ? ctx->blk_geom->bheight_uv : ctx->blk_geom->bheight,
+                                         hbd,
+                                         plane ? scs->static_config.ac_bias : effective_ac_bias);
+        }
+
+        uint32_t        rate;
+        uint64_t        dist;
+        const uint8_t   current_q_index = pcs->ppcs->frm_hdr.quantization_params.base_q_idx;
+        Dequants* const dequants  = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? &scs->enc_ctx->deq_bd : &scs->enc_ctx->deq_8bit;
+        int16_t         quantizer = dequants->y_dequant_qtx[current_q_index][1];
+        model_rd_from_sse(plane == 0 ? ctx->blk_geom->bsize : ctx->blk_geom->bsize_uv,
+                          quantizer,
+                          bit_depth,
+                          ROUND_POWER_OF_TWO(sse, 2 * (bit_depth - 8)),
+                          &rate,
+                          &dist,
+                          0);
+
+        rate_sum += rate;
+        dist_sum += dist;
+    }
+
+    *out_rate_sum = (int32_t)rate_sum;
+    *out_dist_sum = dist_sum;
+}
+
 
