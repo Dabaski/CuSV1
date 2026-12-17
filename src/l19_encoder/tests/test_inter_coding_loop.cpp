@@ -190,6 +190,7 @@ struct EightTapRow {
 };
 // AV1 EIGHTTAP_REGULAR sub-pel table rows, phases used by the a3c1/a3c4 fixtures.
 const EightTapRow kRegularTaps[] = {
+    {0, {0, 0, 0, 128, 0, 0, 0, 0}},
     {2, {0, 2, -10, 122, 18, -4, 0, 0}},
     {3, {0, 2, -12, 116, 28, -8, 2, 0}},
     {6, {0, 2, -16, 94, 58, -12, 2, 0}},
@@ -474,4 +475,323 @@ TEST_CASE("l19 inter coding loop: luma interior fractional MV (3,-2) characteriz
     checkLumaBlockAndSentinel(f, expect);
     CHECK_EQ((int)f.blk.y_has_coeff, 0);
     CHECK_EQ((int)f.blk.eob.y[0], 0);
+}
+
+// ---------------------------------------------------------------------------
+// a3c4: 4:2:0 chroma contract. 64x64 luma frame; U/V reference planes 32x32
+// stride 32 with distinct patterns (refU = r*13 + c*5 + 11, refV = r*3 + c*17 +
+// 29, both & 0xFF); 16x16 luma block at (16,16) -> 8x8 chroma at the ROUND_UV
+// origin (8,8); input planes carry the oracle predictions (zero residual);
+// recon planes seeded 0xAB. The same independent oracle as a3c1 applies to the
+// U/V planes at subsampling 1,1 (chroma mvQ4 = mv q3 x1, pos = pre + (mvQ4>>4)).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr int kUvStride = 32;
+constexpr int kUvW = 32;
+constexpr int kUvH = 32;
+
+std::vector<std::uint8_t> makeChromaRef(int plane) {
+    std::vector<std::uint8_t> ref(static_cast<std::size_t>(kUvStride) * kUvH, 0);
+    for (int r = 0; r < kUvH; ++r)
+        for (int c = 0; c < kUvW; ++c) {
+            const int v = plane == 1 ? (r * 13 + c * 5 + 11) : (r * 3 + c * 17 + 29);
+            ref[static_cast<std::size_t>(r) * kUvStride + c] = static_cast<std::uint8_t>(v & 0xFF);
+        }
+    return ref;
+}
+
+// The luma+chroma 64x64 driver fixture (the S7Fixture NA shape):
+// 16x16 luma block at (16,16), UV 8x8 at the ROUND_UV origin (8,8) in 32x32
+// U/V planes (stride 32), forced single-ref NEARESTMV, has_uv=1.
+struct ChromaLoopFixture {
+    static constexpr int bx = 16, by = 16, bw = 16, bh = 16;
+    static constexpr int uvx = 8, uvy = 8, uvw = 8, uvh = 8;
+
+    std::vector<std::uint8_t> ref, ref_u, ref_v;
+    std::vector<std::uint8_t> input, input_u, input_v;
+    std::vector<std::uint8_t> recon, recon_u, recon_v;
+    std::vector<std::uint8_t> luma_recon_buf = std::vector<std::uint8_t>(4096, 0);
+    std::vector<std::uint8_t> cb_recon_buf = std::vector<std::uint8_t>(2048, 0);
+    std::vector<std::uint8_t> cr_recon_buf = std::vector<std::uint8_t>(2048, 0);
+    std::vector<std::uint8_t> luma_dcs_buf = std::vector<std::uint8_t>(1024, 0x10);
+    std::vector<std::uint8_t> cb_dcs_buf = std::vector<std::uint8_t>(512, 0x80);
+    std::vector<std::uint8_t> cr_dcs_buf = std::vector<std::uint8_t>(512, 0x80);
+    std::vector<std::int32_t> coeff_sb_y = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> coeff_sb_u = std::vector<std::int32_t>(1024, 0);
+    std::vector<std::int32_t> coeff_sb_v = std::vector<std::int32_t>(1024, 0);
+    std::vector<std::int16_t> residual_y = std::vector<std::int16_t>(64 * 64, 0);
+    std::vector<std::int16_t> residual_u = std::vector<std::int16_t>(kUvStride * kUvH, 0);
+    std::vector<std::int16_t> residual_v = std::vector<std::int16_t>(kUvStride * kUvH, 0);
+    std::vector<std::int32_t> transform_y = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> transform_u = std::vector<std::int32_t>(1024, 0);
+    std::vector<std::int32_t> transform_v = std::vector<std::int32_t>(1024, 0);
+    std::vector<std::int32_t> inverse_quant_y = std::vector<std::int32_t>(64 * 64, 0);
+    std::vector<std::int32_t> inverse_quant_u = std::vector<std::int32_t>(1024, 0);
+    std::vector<std::int32_t> inverse_quant_v = std::vector<std::int32_t>(1024, 0);
+    cl::NeighborArrayUnit luma_recon{}, cb_recon{}, cr_recon{}, luma_dcs{}, cb_dcs{}, cr_dcs{};
+    cl::ClPcs pcs{};
+    cl::ClEdCtx ed{};
+    cl::ClBlk blk{};
+    cl::InterCodingLoopCarrier c{};
+
+    ChromaLoopFixture(int mvx, int mvy, const std::vector<std::uint8_t>& pred_y,
+                      const std::vector<std::uint8_t>& pred_u, const std::vector<std::uint8_t>& pred_v) {
+        ref = makeLumaRef();
+        ref_u = makeChromaRef(1);
+        ref_v = makeChromaRef(2);
+        input = ref;
+        for (int r = 0; r < bh; ++r)
+            for (int col = 0; col < bw; ++col)
+                input[static_cast<std::size_t>(by + r) * kLumaStride + (bx + col)] =
+                    pred_y[static_cast<std::size_t>(r) * bw + col];
+        input_u = ref_u;
+        input_v = ref_v;
+        for (int r = 0; r < uvh; ++r)
+            for (int col = 0; col < uvw; ++col) {
+                input_u[static_cast<std::size_t>(uvy + r) * kUvStride + (uvx + col)] =
+                    pred_u[static_cast<std::size_t>(r) * uvw + col];
+                input_v[static_cast<std::size_t>(uvy + r) * kUvStride + (uvx + col)] =
+                    pred_v[static_cast<std::size_t>(r) * uvw + col];
+            }
+        recon.assign(static_cast<std::size_t>(kLumaStride) * kFrameH, 0xAB);
+        recon_u.assign(static_cast<std::size_t>(kUvStride) * kUvH, 0xAB);
+        recon_v.assign(static_cast<std::size_t>(kUvStride) * kUvH, 0xAB);
+
+        luma_recon.top_array = luma_recon_buf.data();
+        luma_recon.left_array = luma_recon_buf.data() + 1024;
+        luma_recon.top_left_array = luma_recon_buf.data() + 2048;
+        luma_recon.granularity_log2 = 1;
+        luma_recon.unit_size = 1;
+        luma_recon.left_array_size = 64;
+        cb_recon.top_array = cb_recon_buf.data();
+        cb_recon.left_array = cb_recon_buf.data() + 512;
+        cb_recon.top_left_array = cb_recon_buf.data() + 1024;
+        cb_recon.granularity_log2 = 1;
+        cb_recon.unit_size = 1;
+        cb_recon.left_array_size = 32;
+        cr_recon.top_array = cr_recon_buf.data();
+        cr_recon.left_array = cr_recon_buf.data() + 512;
+        cr_recon.top_left_array = cr_recon_buf.data() + 1024;
+        cr_recon.granularity_log2 = 1;
+        cr_recon.unit_size = 1;
+        cr_recon.left_array_size = 32;
+        luma_dcs.top_array = luma_dcs_buf.data();
+        luma_dcs.left_array = luma_dcs_buf.data() + 256;
+        luma_dcs.granularity_log2 = 2;
+        cb_dcs.top_array = cb_dcs_buf.data();
+        cb_dcs.left_array = cb_dcs_buf.data() + 128;
+        cb_dcs.granularity_log2 = 2;
+        cr_dcs.top_array = cr_dcs_buf.data();
+        cr_dcs.left_array = cr_dcs_buf.data() + 128;
+        cr_dcs.granularity_log2 = 2;
+
+        pcs.aligned_width = kFrameW;
+        pcs.aligned_height = kFrameH;
+        pcs.sb_size = 64;
+        ed.bit_depth = 0;
+        ed.bwidth = bw;
+        ed.bheight = bh;
+        ed.bwidth_uv = uvw;
+        ed.bheight_uv = uvh;
+
+        blk.block_mi.mode = l16_rdo::NEARESTMV;
+        blk.block_mi.ref_frame[0] = 1;
+        blk.block_mi.tx_depth = 0;
+        blk.block_mi.mv[0][0] = mvx;
+        blk.block_mi.mv[0][1] = mvy;
+        blk.qindex = 60;
+
+        c.pcs = &pcs;
+        c.ed = &ed;
+        c.blk = &blk;
+        c.bsize = entropy::BLOCK_16X16;
+        c.blk_org_x = bx;
+        c.blk_org_y = by;
+        c.bwidth = bw;
+        c.bheight = bh;
+        c.bwidth_uv = uvw;
+        c.bheight_uv = uvh;
+        c.is_16bit = 0;
+        c.bit_depth = 0;
+        c.has_uv = 1;
+        c.shape = 0;
+        c.txb_itr = 0;
+        c.coded_area_sb = 64;
+        c.coded_area_sb_uv = 16;
+        c.ep_luma_recon_na = &luma_recon;
+        c.ep_cb_recon_na = &cb_recon;
+        c.ep_cr_recon_na = &cr_recon;
+        c.ep_luma_dc_sign_na = &luma_dcs;
+        c.ep_cb_dc_sign_na = &cb_dcs;
+        c.ep_cr_dc_sign_na = &cr_dcs;
+        c.coeff_sb_y = coeff_sb_y.data();
+        c.coeff_sb_u = coeff_sb_u.data();
+        c.coeff_sb_v = coeff_sb_v.data();
+        c.recon_y = recon.data();
+        c.recon_y_stride = kLumaStride;
+        c.recon_u = recon_u.data();
+        c.recon_u_stride = kUvStride;
+        c.recon_v = recon_v.data();
+        c.recon_v_stride = kUvStride;
+        c.input_y = input.data();
+        c.input_y_stride = kLumaStride;
+        c.input_u = input_u.data();
+        c.input_u_stride = kUvStride;
+        c.input_v = input_v.data();
+        c.input_v_stride = kUvStride;
+        c.residual_y = residual_y.data();
+        c.residual_y_stride = kLumaStride;
+        c.residual_u = residual_u.data();
+        c.residual_u_stride = kUvStride;
+        c.residual_v = residual_v.data();
+        c.residual_v_stride = kUvStride;
+        c.transform_y = transform_y.data();
+        c.transform_u = transform_u.data();
+        c.transform_v = transform_v.data();
+        c.inverse_quant_y = inverse_quant_y.data();
+        c.inverse_quant_u = inverse_quant_u.data();
+        c.inverse_quant_v = inverse_quant_v.data();
+        c.sb_origin_x = 0;
+        c.sb_origin_y = 0;
+        c.full_lambda_md[0] = 500;
+        c.full_lambda_md[1] = 600;
+        c.sb_size = 64;
+        c.ref_pic_l0 = ref.data();
+        c.ref_l0_stride = kLumaStride;
+        c.ref_pic_l1 = nullptr;
+        c.ref_l1_stride = 0;
+        c.ref_pic_u = ref_u.data();
+        c.ref_u_stride = kUvStride;
+        c.ref_pic_v = ref_v.data();
+        c.ref_v_stride = kUvStride;
+        c.encoder_bit_depth = 8;
+        c.interPredictionFn = &l19_encoder::interPredictAdapter;
+        c.estimateTransformFn = &l19_encoder::estimateTransformAdapter;
+        c.quantizeInvQuantizeFn = &l19_encoder::quantizeInvQuantizeAdapter;
+    }
+};
+
+void checkChromaBlockAndSentinel(const ChromaLoopFixture& f, const std::vector<std::uint8_t>& exp_y,
+                                 const std::vector<std::uint8_t>& exp_u, const std::vector<std::uint8_t>& exp_v) {
+    for (int r = 0; r < ChromaLoopFixture::bh; ++r)
+        for (int col = 0; col < ChromaLoopFixture::bw; ++col)
+            CHECK_EQ((int)f.recon[static_cast<std::size_t>(ChromaLoopFixture::by + r) * kLumaStride +
+                                  (ChromaLoopFixture::bx + col)],
+                     (int)exp_y[static_cast<std::size_t>(r) * ChromaLoopFixture::bw + col]);
+    for (int r = 0; r < kFrameH; ++r)
+        for (int col = 0; col < kFrameW; ++col) {
+            const bool in_block = r >= ChromaLoopFixture::by && r < ChromaLoopFixture::by + ChromaLoopFixture::bh &&
+                col >= ChromaLoopFixture::bx && col < ChromaLoopFixture::bx + ChromaLoopFixture::bw;
+            if (!in_block) CHECK_EQ((int)f.recon[static_cast<std::size_t>(r) * kLumaStride + col], 0xAB);
+        }
+    for (int r = 0; r < ChromaLoopFixture::uvh; ++r)
+        for (int col = 0; col < ChromaLoopFixture::uvw; ++col) {
+            const int idx = (ChromaLoopFixture::uvy + r) * kUvStride + (ChromaLoopFixture::uvx + col);
+            CHECK_EQ((int)f.recon_u[static_cast<std::size_t>(idx)],
+                     (int)exp_u[static_cast<std::size_t>(r) * ChromaLoopFixture::uvw + col]);
+            CHECK_EQ((int)f.recon_v[static_cast<std::size_t>(idx)],
+                     (int)exp_v[static_cast<std::size_t>(r) * ChromaLoopFixture::uvw + col]);
+        }
+    for (int r = 0; r < kUvH; ++r)
+        for (int col = 0; col < kUvW; ++col) {
+            const bool in_block = r >= ChromaLoopFixture::uvy && r < ChromaLoopFixture::uvy + ChromaLoopFixture::uvh &&
+                col >= ChromaLoopFixture::uvx && col < ChromaLoopFixture::uvx + ChromaLoopFixture::uvw;
+            if (!in_block) {
+                CHECK_EQ((int)f.recon_u[static_cast<std::size_t>(r) * kUvStride + col], 0xAB);
+                CHECK_EQ((int)f.recon_v[static_cast<std::size_t>(r) * kUvStride + col], 0xAB);
+            }
+        }
+}
+
+void checkChromaZeroResidualSignals(const ChromaLoopFixture& f) {
+    CHECK_EQ((int)f.blk.y_has_coeff, 0);
+    CHECK_EQ((int)f.blk.u_has_coeff, 0);
+    CHECK_EQ((int)f.blk.v_has_coeff, 0);
+    CHECK_EQ((int)f.blk.eob.y[0], 0);
+    CHECK_EQ((int)f.blk.eob.u[0], 0);
+    CHECK_EQ((int)f.blk.eob.v[0], 0);
+    CHECK_EQ((int)f.blk.block_has_coeff, 0);
+}
+
+}  // namespace
+
+// a3c4 main anchor: 4:2:0 fractional MV at a non-zero origin. 64x64 frame,
+// U/V 32x32 refs (stride 32), 16x16 at (16,16), mv (3,-2) q3:
+// - luma: mvQ4 = (6,-4) -> pos (16,15), phase (6,12) (the a3c1 2D anchor);
+// - chroma: ROUND_UV origin (8,8), mvQ4 = (3,-2) (x1) -> pos (8,7), phase (3,14).
+// Before a3c4 the adapter predicts chroma from the luma ref at the luma origin
+// (16) and writes it at recon_u/v offset 0: recon_u/v at (8,8) stay sentinel,
+// ORs at (0,0) get overwritten, and the residual at (8,8) is non-zero ->
+// u/v_has_coeff.
+TEST_CASE("l19 inter coding loop: chroma 4:2:0 fractional MV at a non-zero origin") {
+    pipeline::buildTxOrg();
+    const std::vector<std::uint8_t> ref = makeLumaRef();
+    const std::vector<std::uint8_t> ref_u = makeChromaRef(1);
+    const std::vector<std::uint8_t> ref_v = makeChromaRef(2);
+    const std::vector<std::uint8_t> exp_y = oracleConvolve2d(ref, kLumaStride, 16, 15, 16, 16, 6, 12);
+    const std::vector<std::uint8_t> exp_u = oracleConvolve2d(ref_u, kUvStride, 8, 7, 8, 8, 3, 14);
+    const std::vector<std::uint8_t> exp_v = oracleConvolve2d(ref_v, kUvStride, 8, 7, 8, 8, 3, 14);
+
+    // Design 2.3 anchors (independent Python transcription, re-pinned here).
+    const int u_row0[8] = {154, 159, 164, 169, 174, 179, 184, 189};
+    const int u_row1[8] = {167, 172, 177, 182, 187, 192, 197, 202};
+    const int v_row0[8] = {192, 206, 236, 205, 9, 22, 39, 55};
+    const int v_row1[8] = {195, 208, 242, 200, 0, 29, 41, 58};
+    int u_sum = 0, v_sum = 0;
+    for (int col = 0; col < 8; ++col) {
+        CHECK_EQ((int)exp_u[col], u_row0[col]);
+        CHECK_EQ((int)exp_u[8 + col], u_row1[col]);
+        CHECK_EQ((int)exp_v[col], v_row0[col]);
+        CHECK_EQ((int)exp_v[8 + col], v_row1[col]);
+    }
+    for (int i = 0; i < 64; ++i) {
+        u_sum += exp_u[i];
+        v_sum += exp_v[i];
+    }
+    CHECK_EQ(u_sum, 11639);
+    CHECK_EQ(v_sum, 7762);
+
+    ChromaLoopFixture f(3, -2, exp_y, exp_u, exp_v);
+    cl::performInterCodingLoop(f.c);
+
+    checkChromaBlockAndSentinel(f, exp_y, exp_u, exp_v);
+    checkChromaZeroResidualSignals(f);
+}
+
+// a3c4 edge anchor: chroma mv (200,0) q3. Chroma mvQ4 = 200 (x1); the true
+// 8x8-at-(8,8) box is [-320,432] and keeps it -> pos (20,8), phase 8 (convolveXSR).
+// The edges-0 box [-192,176] clamps to 176 -> fullpel copy at col 19 (64/64
+// cells differ). Luma mvQ4 x = 400 -> pos (41,16), subpel 0 -> fullpel copy.
+TEST_CASE("l19 inter coding loop: chroma edge clamp anchor mv (200,0) uses the true MB edges") {
+    pipeline::buildTxOrg();
+    const std::vector<std::uint8_t> ref = makeLumaRef();
+    const std::vector<std::uint8_t> ref_u = makeChromaRef(1);
+    const std::vector<std::uint8_t> ref_v = makeChromaRef(2);
+    // phase 0 row (128 delta) through the oracle is the exact fullpel copy.
+    const std::vector<std::uint8_t> exp_y = oracleConvolveX(ref, kLumaStride, 41, 16, 16, 16, 0);
+    const std::vector<std::uint8_t> exp_u = oracleConvolveX(ref_u, kUvStride, 20, 8, 8, 8, 8);
+    const std::vector<std::uint8_t> exp_v = oracleConvolveX(ref_v, kUvStride, 20, 8, 8, 8, 8);
+
+    // Design 2.3 anchor: U row0 218,223,228,233,238,243,244,255; sum 5822.
+    const int u_row0[8] = {218, 223, 228, 233, 238, 243, 244, 255};
+    const int v_row0[8] = {146, 163, 180, 197, 210, 255, 120, 0};
+    int u_sum = 0, v_sum = 0;
+    for (int col = 0; col < 8; ++col) {
+        CHECK_EQ((int)exp_u[col], u_row0[col]);
+        CHECK_EQ((int)exp_v[col], v_row0[col]);
+    }
+    for (int i = 0; i < 64; ++i) {
+        u_sum += exp_u[i];
+        v_sum += exp_v[i];
+    }
+    CHECK_EQ(u_sum, 5822);
+    CHECK_EQ(v_sum, 10236);
+
+    ChromaLoopFixture f(200, 0, exp_y, exp_u, exp_v);
+    cl::performInterCodingLoop(f.c);
+
+    checkChromaBlockAndSentinel(f, exp_y, exp_u, exp_v);
+    checkChromaZeroResidualSignals(f);
 }
