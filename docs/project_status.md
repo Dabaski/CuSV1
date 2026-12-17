@@ -46,11 +46,11 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at b84c009 (373.15 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 9e16193 (377.26 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
-  7f1d768, 377.10 s at 4e82b00;
+  7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -238,8 +238,12 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   19/19 / 47,123; ctest 20/20 @ 373.15 s at b84c009; GATE unchanged; 12
   committed .obu. Flagged pre-existing lambda defect (computeRdMult/
   av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8; floor 3;
-  existing test pins buggy behaviour) - fix as P2-10c before
-  P2-14/P2-16. See
+  existing test pins buggy behaviour); P2-10c 9e16193 fixed it: l6 lambda
+  chain uses the reference bit-depth convention 8/10/12 and reference
+  SvtAv1FrameUpdateType ordinals (KF 0, LF 1, GF 2, ARF 3, OVERLAY 4,
+  INTNL_OVERLAY 5, INTNL_ARF 6); computeRdMult reproduces 28,883 / fixture
+  lambda 33,847; filtered lambda/ordinal tests 10/10 / 333 assertions; ctest
+  20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu unchanged. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

@@ -365,11 +365,11 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 373.15 s** (measured 2026-12-17 at b84c009;
+- **ctest: 20/20 passed, 0 failed, 377.26 s** (measured 2026-12-17 at 9e16193;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
-  at 7f1d768, 377.10 s at 4e82b00; l4_intra
+  at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -513,16 +513,27 @@ ceiling, not a working encoder.
   layer); decideInterBlock64 chain stack close to the 1 MB default (l19
   scratch on heap; footprint reduction follow-up); artifact A exercises
   NEARESTMV + NEWMV only (empty AMVP stack). FLAGGED pre-existing lambda
-  defect (fix as P2-10c before P2-14/P2-16): pipeline::computeRdMult/
+  defect, RESOLVED in P2-10c 9e16193: pipeline::computeRdMult/
   av1LambdaAssignMd pass bit_depth 0/1 (coding_loop_helpers.cpp:1766/:1768)
   while l15_rc::dcQuantQtx expects kEbEightBit=8 (rc_arith.h:338; reference
   EB_EIGHT_BIT=8 at EbSvtAv1Formats.h:102) -> q=-1 -> rdmult floor 3 for
   every qindex; test_coding_loop_helpers.cpp:1201-1211 pins the buggy
   behaviour; P2-10 threads the reference-derived fixture lambda 33,847
   (q=dc_qlookup_QTX[100]=93; rdmult=28,883; factor 150 -> (28883*150)>>7).
-  NEXT: P2-10c lambda fix, then P2-11 artifact B (2x2 32x32 searched +
-  neighbor contexts + inter tx-type), P2-12..P2-15 artifacts C-F, P2-16
-  close.
+  P2-10c 9e16193 switched the l6 chain to the reference bit-depth
+  convention 8/10/12 (computeRdMultBasedOnQindex switches on
+  l15_rc::kEbEightBit/TenBit/TwelveBit; updateLambda indexes
+  rdFrameTypeFactor[bit_depth != kEbEightBit]; av1LambdaAssignMd passes
+  kEbEightBit/kEbTenBit) and fixed wrong SvtAv1FrameUpdateType ordinals
+  (port KF 0, GF 1, ARF 2, INTNL_ARF 3, LF 4; reference EbSvtAv1Enc.h:181-190
+  KF 0, LF 1, GF 2, ARF 3, OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6;
+  pd_helpers.h kOverlayUpdate=4/kIntnlOverlayUpdate=5/kIntnlArfUpdate=6, was
+  4; pd_driver.h duplicate removed); RED trip 35b 8/8 failed at -1/3, trip
+  35c 512/1,792 cross-check bad; GREEN filtered lambda/ordinal tests 10/10 /
+  333 assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/
+  artifact A unchanged (computeRdMult reproduces 28,883 / lambda 33,847).
+  NEXT: P2-11 artifact B (2x2 32x32 searched + neighbor contexts + inter
+  tx-type), P2-12..P2-15 artifacts C-F, P2-16 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

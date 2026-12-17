@@ -74,10 +74,11 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,491 lines / 651,517 B ASCII+LF after the P2-9a update
-  (2026-12-17; P2-9b added no golden rows; history: 6,473 / 650,057 at P2-8a,
-  6,455 / 648,468 at P2-7b, 5,311 / 579,777 at P2-6, 5,684 / 605,734 at
-  P2-7a, prefixes byte-identical);
+  (`golden_rdo`), 6,497 lines / 652,194 B ASCII+LF after the P2-10b update
+  (2026-12-17; P2-10a added 6 `dtrace` rows at 6,497 / 652,196 B and P2-10b
+  re-measured case 0 to 652,194 B; history: 6,491 / 651,517 at P2-9a,
+  6,473 / 650,057 at P2-8a, 6,455 / 648,468 at P2-7b, 5,311 / 579,777 at
+  P2-6, 5,684 / 605,734 at P2-7a, prefixes byte-identical);
   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
   `src/l17_inter/tests/test_p2_8_helpers.cpp` and
   `src/l17_inter/tests/test_p2_9_model_rd.cpp`
@@ -423,7 +424,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
 
-## P2 subpel-search, inter-rate, inter fast-cost, curvfit and model_rd goldens (P2-1..P2-9a, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-10b, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -539,7 +540,8 @@ that file - currently **442/442 lines identical**, covering (re-measured
     the tie (both return RDCOST over the same rate/distortion); the chooser's
     strict-< first-min argmin and the `MAX_MODE_COST` sentinel
     (product_coding_loop.c:1262/:1271) are NOT in the P2-7b cost surface and
-    remain P2-10 targets; (2) the extreme-MV clamp landing is the
+    remain P2-10 targets (landed in P2-10a `abda317`; see the P2-10 bullet
+    below); (2) the extreme-MV clamp landing is the
     reference's own layout UB (the `mv_cost` CLIP3 +/-16384 indexes one past
     the [-16383..16383] row onto adjacent `nmv_costs_hp[0][0]`; both sides
     zero-init, profile 3 exercises the boundary and pins the end state);
@@ -664,6 +666,134 @@ that file - currently **442/442 lines identical**, covering (re-measured
     precedent). P2-9b adds no rows and no generator edits: its IFS
     selection loop is pinned by a test-side transcription oracle; see
     `docs/provenance.md`.
+- G2 `golden_rdo` P2-10a/P2-10b update (`abda317`, `b84c009`). Section 14 is
+  appended after Section 13, so the pre-P2-10 golden prefix and the
+  pre-P2-10 `svt_rdo_gen.c` prefix stayed byte-identical:
+  - P2-10a (`abda317`): `extract_rdo.ps1` adds no new source-file map entry
+    (`cabac_context_model.c` was already mapped by the G2 oracle `63e2bf3`)
+    and appends 24 verbatim `Emit-Block` calls after the P2-9 blocks (136 ->
+    160 invocations; 161 with the helper definition): the default
+    (primary_ref NONE) inter FRAME_CONTEXT tables `default_newmv_cdf`,
+    `default_zeromv_cdf`, `default_refmv_cdf`, `default_drl_cdf`,
+    `default_inter_compound_mode_cdf`, `default_interintra_cdf`,
+    `default_interintra_mode_cdf`, `default_wedge_interintra_cdf`,
+    `default_compound_type_cdf`, `default_wedge_idx_cdf`,
+    `default_motion_mode_cdf`, `default_obmc_cdf`, `default_intra_inter_cdf`,
+    `default_comp_inter_cdf`, `default_comp_ref_type_cdf`,
+    `default_single_ref_cdf`, `default_comp_ref_cdf`,
+    `default_comp_bwdref_cdf`, `default_skip_cdfs`, `default_skip_mode_cdfs`,
+    `default_compound_idx_cdfs`, `default_comp_group_idx_cdfs`,
+    `default_switchable_interp_cdf` and `default_nmv_context` (24 blocks,
+    all from `cabac_context_model.c`). The TX_SIZES/PARTITION-dependent
+    tables are NOT extracted: the RDO shim TX_SIZES domain is the reduced
+    P2-6 one (4, not the reference 5) and the inter fast cost does not read
+    them. `svt_rdo_gen.c` grows 3,862 -> 4,085 lines and 179,061 -> 192,790 B
+    (+223 lines / +13,729 B).
+  - `rdo_shims.h` (47,170 -> 48,506 B, 968 -> 986 lines): the
+    `AOM_EXPAND_LIST` / `AOM_CDF2`..`AOM_CDF16` default-table initializer
+    macros (cabac_context_model.h:50-65) and `SKIP_MODE_CONTEXTS 3`
+    (definitions.h:1314).
+  - `main_rdo.c` (87,938 -> 98,684 B, 1,652 -> 1,876 lines) adds Section 14
+    `emit_inter_decision` (called last in `main()`; anchors at `b84c009`:
+    Section 14 :1638, `dt_init_default_tables` :1656, `dt_emit` :1756,
+    `emit_inter_decision` :1799): 6 rows tag `dtrace`. Row shape: tag + case
+    + lambda + nc + the ME triple (meMv, meFpMv, meSad) + per candidate
+    (mode, rf0, rf1, mv0, pred0, drl, lumaDist) + chosen index + per
+    candidate fast cost. Oracle: `svt_aom_inter_fast_cost` (rd_cost.c:1005-
+    1202) over the default inter tables built by `dt_init_default_tables`
+    (default CDFs copied into `g_fc`; `svt_aom_estimate_syntax_rate` +
+    `svt_aom_estimate_mv_rate`; the layout-UB cells
+    `switchable_interp_fac_bitss[0][0] = 777`,
+    `motion_mode_fac_bits[0][0] = 888`, `skip_mode_fac_bits[2][1] = 900000`
+    are pinned generator-side as in P2-7b) plus the strict-< first-min
+    chooser. Rows:
+    case 0 the artifact-A cell (2 candidates, lambda 33,847, ME triple
+    -2,097,148 / -2,097,152 / 42,629), case 1 exact tie (three identical
+    NEARESTMV -> chosen 0), case 2 GLOBALMV vs NEWMV vs NEARESTMV, case 3
+    single candidate, case 4 two tied NEARESTMV + lower-distortion NEWMV,
+    case 5 three NEWMV with MVs / pred MVs / DRL indices.
+  - `expected_rdo.txt` guard: 651,517 -> 652,196 B (P2-10a) -> 652,194 B /
+    6,497 lines (P2-10b); +6 `dtrace` rows. The first 651,517 bytes compare
+    equal from the git blobs, so every pre-P2-10 line is byte-identical;
+    P2-10b changed only case 0 (NEWMV luma distortion 7,171,872 -> 687,200
+    and cost 918,502,627 -> 884,646,111; NEARESTMV unchanged 15,593,824 /
+    1,996,164,758; chosen still NEWMV; -2 B = both numbers lose one digit).
+    The 6 `dtrace` rows are lines 6,492-6,497; the case-0 row at `b84c009`
+    is `dtrace 0 33847 2 -2097148 -2097152 42629 13 1 -1 0 0 0 15593824 16
+    1 -1 -2097148 0 0 687200 1 1996164758 88464611`; the live file sha256
+    6a040acf...a4be68 matches the `b84c009` blob and the P2-10b commit
+    records `golden_rdo` run twice byte-identical.
+  - Replay: `src/l6_pipeline/tests/test_p2_10_decision.cpp` (3 cases:
+    `chooseBestInterCandidate` strict-</sentinel; `fastLoopCore`
+    `MAX_MODE_COST` sentinel arms at md_core.cpp:2068/:2078; the full
+    `decideInterBlock64` driver vs all 6 rows). Cases 1-5 are pure-SVT rows
+    over explicit descriptors; case 0 is hybrid (named deviation).
+  - Named deviations: (1) hybrid case-0 row - the generator has no
+    extracted SVT ME, MVP/injection or inter-prediction walk, so case 0's
+    ME triple, candidate descriptors and luma fast distortions are fixture
+    inputs measured on the port driver over the artifact-A cell while the
+    fast costs and chosen index come from the compiled-SVT oracle; a fully
+    SVT-derived artifact-cell walk is a named follow-up; (2) the bridge
+    copies the l7-owned key/intra/palette/tx families from
+    `initDefaultEcFrameContext` and the l7-owned inter families from
+    `initDefaultInterFrameContext`, and uniform-fills only the families the
+    l7 split does not carry (`y_mode`, `cfl_*`, `tx_size`,
+    `txfm_partition`, restoration, `intrabc`, `compound_type`, `wedge_idx`,
+    `wedge_interintra`, `interintra`, `interintra_mode`; token cdfs are
+    zeroed). The inter fast cost reads only families that are real defaults
+    on both sides for this single-ref non-II cell; the generator's unused
+    families carry the LCG fill; (3) 8-bit
+    cells only (`CONFIG_ENABLE_HIGH_BIT_DEPTH` folded 0; hbd rows are P4);
+    (4) the P2-10 lambda is a reference-derived fixture (33,847 = the q100
+    full lambda: dc_qlookup_QTX[100] = 93; inter LF_UPDATE base rdmult =
+    (int64)((3.2 + 0.0015 * 93) * 93 * 93) = 28,883; temporal layer 1 /
+    hierarchical 3 -> INTNL_ARF factor 150 -> (28883 * 150) >> 7), because
+    the landed
+    `av1LambdaAssignMd`/`computeRdMult` pass bit_depth 0/1 while
+    `l15_rc::dcQuantQtx` expects kEbEightBit = 8 (pre-existing defect
+    flagged for P2-10c; see `docs/provenance.md`); (5) the chooser is
+    argmin over MDS0 fast costs only (full RD is P3).
+  - P2-10b (`b84c009`): the generator side is the case-0 fixture
+    re-measurement over the border-extended reference planes (above); no
+    other generator edit. Artifact A `structural_inter_search64.obu`
+    (201 B) and `inter_search64_recon.raw` (6,144 B) are committed l8/l19
+    goldens, not GATE lines: the searched leaf decision is pinned by
+    `dtrace` case 0, the stream by the `tools/verify_decode4.ps1
+    -InterSearch 64` six-plane gate and the l19 driver identity test. See
+    `docs/provenance.md` for the P2-10b port row.
+- P2 summary counts at `b84c009` (P2-10a `abda317` + P2-10b `b84c009`;
+  HEAD `bececd1` is the P2-10 code-state docs commit for `AGENTS.md` /
+  `README.md` / `docs/decode_conformance.md` / `docs/todo.md` /
+  `docs/project_status.md` / `docs/gap_itemization_2026-12-17.md` /
+  `docs/p2_m2_searched_me_design_2026-12-17.md` /
+  `docs/production_program_2026-12-17.md` and touches no code, generator
+  or these three docs): main GATE 442/442 lines / 920,805 B (diff 0,
+  unchanged); golden_p2search 665 rows / 60,034 B (diff 0, unchanged);
+  expected_rdo 6,497 lines / 652,194 B (diff 0; 6 `dtrace` rows appended
+  by P2-10a, case 0 re-measured by P2-10b; first 651,517 bytes
+  byte-identical; live sha256 6a040acf...a4be68); l6_pipeline 366/366
+  cases / 551,870 assertions (was 362/362 / 551,583; P2-10a 365/365 /
+  551,855, +3 cases / +272 assertions; P2-10b +1 case / +15 assertions);
+  l19_encoder 19/19 cases / 47,123 assertions (+1 case; re-verified live
+  by this docs pass); l8_bitstream 37/37 cases / 6,566 assertions
+  (re-verified live); l16_rdo 361/361 / 7,066,251 (no l16 source change);
+  ctest 20/20 @ 373.15 s at `b84c009` and 374.45 s at `abda317`
+  (commit-message times; this docs pass re-ran l19 and l8 live, not the
+  full suite). 12 committed `.obu` artifacts (11 old byte-identical + new
+  201 B artifact A) plus the 6,144 B searched recon raw; decode gates
+  `-Inter 64`, `-Inter2 64` and `-InterSearch 64` are all six planes
+  content-1:1. P2-10 covered the searched single-leaf decision driver
+  (P2-10a) and the searched emission + artifact A + v4 header (P2-10b);
+  mutations P2-10a M1-M4 killed, P2-10b M5-M6 killed, and the
+  reference-border contract is pinned by the RED runs (decode-gate F1
+  divergence and dtrace case-0 mismatch). P2-10c `9e16193` RESOLVED the
+  flagged lambda defect (l6 chain switched to the reference bit-depth
+  convention 8/10/12; `SvtFrameUpdateType` ordinals aligned to the reference
+  KF 0, LF 1, GF 2, ARF 3, OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6; RED trip
+  35b 8/8 assertions failed at -1/3), ctest 20/20 @ 377.26 s; GATE,
+  expected_rdo (652,194 / 6,497), expected_p2search and artifact A bytes
+  unchanged. Next: P2-11 artifact B (2x2 32x32 searched + neighbor contexts
+  + inter tx-type), P2-12..P2-15 artifacts C-F, P2-16 close.
 - P2 summary counts at `7f1d768` (P2-9a `826738b` + P2-9b `7f1d768`;
   HEAD `fd6c24c` is docs-only and touches no code or generator): main GATE
   442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows / 60,034 B
@@ -680,8 +810,8 @@ that file - currently **442/442 lines identical**, covering (re-measured
   `kPredGlobalGlobalMv` constant (24 -> 23; `isGlobalMvBlock` exported and
   pinned by `tests/test_p2_9c_global_mv.cpp`; +1 case; l17_inter 198/198
   cases / 165,666 assertions; ctest 20/20 @ 377.10 s; GATE unchanged), then
-  P2-10 decision driver + artifact A
-  (dependency map in `docs/todo.md`). The P2-9a message's line 530
+  P2-10 decision driver + artifact A (landed at `b84c009`; see the P2-10
+  summary above; dependency map in `docs/todo.md`). The P2-9a message's line 530
   citation for the flagged `enc_prediction.h` constant is stale: measured
   lines 537 at `826738b` and 538 at `7f1d768` (see `docs/provenance.md`).
 - P2 summary counts at 87ab7cf (HEAD 5c50c65 is docs-only; code unchanged):

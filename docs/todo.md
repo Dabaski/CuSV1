@@ -6707,8 +6707,8 @@ Slices as actually landed:
     need the multi-block fixture (artifacts B+); (5) P2-10a's dtrace
     case-0 row was refined in P2-10b once the border-extension contract
     was discovered in the decode gate; both commits state it.
-    PRE-EXISTING LAMBDA DEFECT flagged, NOT fixed in P2-10 (fix as P2-10c
-    before P2-14/P2-16): pipeline::computeRdMult/av1LambdaAssignMd pass
+    PRE-EXISTING LAMBDA DEFECT flagged in P2-10, RESOLVED in P2-10c
+    (9e16193): pipeline::computeRdMult/av1LambdaAssignMd passed
     bit_depth 0/1 (coding_loop_helpers.cpp:1766/:1768) while
     l15_rc::dcQuantQtx expects kEbEightBit = 8 (rc_arith.h:338; reference
     EB_EIGHT_BIT = 8 at EbSvtAv1Formats.h:102); computeRdMultBasedOnQindex
@@ -6724,7 +6724,31 @@ Slices as actually landed:
     dc_qlookup_QTX[100] = 93; rdmult = 28,883; INTNL_ARF factor 150 ->
     (28883 * 150) >> 7) instead of baking 3 into the golden; once fixed,
     the port's own computeRdMult must reproduce 28,883 and the fixture
-    lambda.
+    lambda. 9e16193 P2-10c: l6 chain switched to the reference bit-depth
+    convention 8/10/12 (computeRdMultBasedOnQindex switches on
+    l15_rc::kEbEightBit/TenBit/TwelveBit; updateLambda indexes
+    rdFrameTypeFactor[bit_depth != kEbEightBit]; av1LambdaAssignMd passes
+    kEbEightBit/kEbTenBit); ALSO found and fixed in the same chain: wrong
+    SvtAv1FrameUpdateType ordinals (port KF 0, GF 1, ARF 2, INTNL_ARF 3,
+    LF 4; reference EbSvtAv1Enc.h:181-190: KF 0, LF 1, GF 2, ARF 3,
+    OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6), so LF frames used the 3.25
+    arf multiplier and ARF frames the 3.2 inter multiplier; pd_helpers.h
+    gained kOverlayUpdate=4/kIntnlOverlayUpdate=5/kIntnlArfUpdate=6 (was
+    4), pd_driver.h duplicate removed. RED trip 35b 8/8 assertions failed
+    (computeRdMultBasedOnQindex(8, KF/GF/ARF/INTNL_ARF/LF, 100) got -1 want
+    29748/29315/29315/28883/28883; computeRdMult(p,100,100,8) got 4294967295
+    want 33847; ctx.full_lambda_md[0] got 3 want 33847); RED trip 35c
+    (SVT_AV1_LF_UPDATE got 4 want 1, GF 1 want 2, ARF 2 want 3, INTNL_ARF 3
+    want 6; cross-check bad 512 of 1,792; pd::kIntnlArfUpdate got 4 want 6);
+    existing trip 35/36 lambda pins moved 0/1 -> 8/10. GREEN: filtered
+    lambda/ordinal tests 10/10 cases / 333 assertions; full ctest 20/20 @
+    377.26 s at 9e16193; GATE 920,805 B / 442 lines diff 0; expected_rdo
+    652,194 B / 6,497 lines unchanged (dtrace case-0 lambda 33,847 intact);
+    expected_p2search 60,034 B / 665 rows; 12 .obu + artifact A bytes
+    unchanged. Lead re-verified at 9e16193: GATE diff 0, golden_rdo 652,194 /
+    sha256 6a040acf...a4be68 diff 0, artifact A sha256 e734ebfb...c09b94,
+    ctest -R "pipeline|l17_inter|l16_rdo|l8_bitstream|l19_encoder" 5/5 @
+    71.23 s.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6925,12 +6949,14 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   expected_p2search 60,034 B. Flagged pre-existing lambda defect
   (computeRdMult/av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8;
   floor 3; existing test pins buggy behaviour) - fix as P2-10c.
-  NEXT ACT: P2-10c lambda bit-depth fix (update test_coding_loop_helpers
-  pins + confirm computeRdMult reproduces the reference 28,883 / fixture
-  lambda 33,847 for q100) and P2-11 artifact B (2x2 32x32 searched +
-  neighbor contexts + inter tx-type; mbmi grid, setupRefMvList/
-  generateAv1MvpTable/computeInterModeCtxLight, four-leaf decision-trace
-  golden, decode 1:1); P2-12..P2-15 artifacts C-F; P2-16 close (P2
+  After P2-10c (9e16193): l6 lambda chain 8/10/12 + reference
+  SvtAv1FrameUpdateType ordinals; computeRdMult reproduces 28,883 / fixture
+  lambda 33,847; filtered lambda/ordinal tests 10/10 / 333 assertions;
+  ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/artifact A unchanged.
+  NEXT ACT: P2-11 artifact B (2x2 32x32 searched + neighbor contexts +
+  inter tx-type; mbmi grid, setupRefMvList/generateAv1MvpTable/
+  computeInterModeCtxLight, four-leaf decision-trace golden, searched
+  emission, decode 1:1); P2-12..P2-15 artifacts C-F; P2-16 close (P2
   reference-port floor ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5
   stream/filters; CLI/C ABI.
 

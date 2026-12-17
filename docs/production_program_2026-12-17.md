@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 373.15 s | target #20 = l19_encoder; measured at b84c009 |
+| ctest | 20/20 passed, 377.26 s | target #20 = l19_encoder; measured at 9e16193 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 12 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -301,6 +301,22 @@ expected_p2search 60,034 B / 665 rows untouched; 11 artifacts untouched.
  (computeRdMult/av1LambdaAssignMd bit_depth 0/1 vs dcQuantQtx kEbEightBit=8
  -> q=-1, floor 3; existing test pins buggy behaviour) - fix as P2-10c
  before P2-14/P2-16.
+ P2-10c LANDED (9e16193, 2026-12-17): l6 lambda chain switched to the
+ reference bit-depth convention 8/10/12 (computeRdMultBasedOnQindex switches
+ on l15_rc::kEbEightBit/TenBit/TwelveBit; updateLambda indexes
+ rdFrameTypeFactor[bit_depth != kEbEightBit]; av1LambdaAssignMd passes
+ kEbEightBit/kEbTenBit); also fixed wrong SvtAv1FrameUpdateType ordinals
+ (port KF 0, GF 1, ARF 2, INTNL_ARF 3, LF 4 vs reference KF 0, LF 1, GF 2,
+ ARF 3, OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6; pd_helpers.h gained
+ kOverlayUpdate=4/kIntnlOverlayUpdate=5/kIntnlArfUpdate=6, was 4; pd_driver.h
+ duplicate removed). RED trip 35b 8/8 assertions failed (-1/3);
+ trip 35c 512/1,792 cross-check bad; GREEN filtered lambda/ordinal tests
+ 10/10 cases / 333 assertions; ctest 20/20 @ 377.26 s; GATE 920,805 B /
+ 442 lines / expected_rdo 652,194 B / 6,497 lines / expected_p2search 60,034
+ B / 12 .obu unchanged; computeRdMult reproduces 28,883 / lambda 33,847.
+ Lead re-verified at 9e16193: GATE diff 0, golden_rdo diff 0, artifact A
+ sha256 e734ebfb...c09b94, ctest -R "pipeline|l17_inter|l16_rdo|
+ l8_bitstream|l19_encoder" 5/5 @ 71.23 s.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -418,8 +434,9 @@ build integration, pixel formats, validation harness, perf.
    refinement drivers + real InjNsDrivers (35a6133), P2-9a model_rd/psy
    (826738b), P2-9b IFS + dispatcher (7f1d768), P2-9c kPredGlobalGlobalMv
    fix (4e82b00), P2-10a decision driver + dtrace (abda317), P2-10b searched
-   emission + artifact A + v4 header (b84c009) LANDED.
-   NEXT: P2-10c lambda bit-depth fix, P2-11..P2-15 artifact cells B-F,
+   emission + artifact A + v4 header (b84c009), P2-10c lambda chain +
+   update-type ordinals (9e16193) LANDED.
+   NEXT: P2-11..P2-15 artifact cells B-F,
    P2-16 close; P2
    reference-port floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD
    decision parity (re-baseline).

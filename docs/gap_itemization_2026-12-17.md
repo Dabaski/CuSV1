@@ -96,6 +96,12 @@
 > 3; existing test pins buggy behaviour) - fix as P2-10c; it is a
 > correctness defect, not a missing-lines item, so the coverage ledger is
 > unchanged.
+> **UPDATE 6 (same day): the flagged lambda defect is fixed - P2-10c
+> 9e16193 (l6 lambda chain reference bit-depth 8/10/12; SvtAv1FrameUpdateType
+> ordinals aligned to KF 0, LF 1, GF 2, ARF 3, OVERLAY 4, INTNL_OVERLAY 5,
+> INTNL_ARF 6; RED trip 35b 8/8 failed at -1/3; GREEN 10/10 cases / 333
+> assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu
+> untouched).** Not a coverage move; estimate unchanged.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

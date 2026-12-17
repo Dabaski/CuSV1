@@ -294,6 +294,19 @@ floor 3; existing test pins buggy behaviour; P2-10 threads the
 reference-derived fixture lambda 33,847 (rdmult 28,883). P2 remaining:
 P2-10c, P2-11..P2-15 artifacts B-F, P2-16 close.
 
+**P2-10c LANDED (2026-12-17, 9e16193):** l6 lambda chain switched to the
+reference bit-depth convention 8/10/12 (computeRdMultBasedOnQindex switches
+on l15_rc::kEbEightBit/TenBit/TwelveBit; updateLambda indexes
+rdFrameTypeFactor[bit_depth != kEbEightBit]; av1LambdaAssignMd passes
+kEbEightBit/kEbTenBit); fixed wrong SvtAv1FrameUpdateType ordinals (port
+KF 0, GF 1, ARF 2, INTNL_ARF 3, LF 4; reference KF 0, LF 1, GF 2, ARF 3,
+OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6; pd_helpers.h kOverlayUpdate=4/
+kIntnlOverlayUpdate=5/kIntnlArfUpdate=6, was 4); RED trip 35b 8/8 failed
+at -1/3, trip 35c 512/1,792 cross-check bad; GREEN 10/10 cases / 333
+assertions; ctest 20/20 @ 377.26 s; GATE/expected_rdo/p2search/12 .obu
+unchanged; computeRdMult reproduces 28,883 / lambda 33,847. P2 remaining:
+P2-11..P2-15 artifacts B-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four
