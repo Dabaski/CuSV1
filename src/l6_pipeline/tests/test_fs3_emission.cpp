@@ -10,6 +10,9 @@
 #include <string>
 #include <pipeline.h>
 #include <entropy.h>
+#include <coding_loop_driver.h>
+
+namespace cl = pipeline::cl;
 
 namespace {
 
@@ -182,4 +185,173 @@ TEST_CASE("FS5: 2x2 grid of 32x32 at 64x64 matches the fs5g32 gate (running part
     for (int y = 0; y < S; ++y)
         for (int x = 0; x < S; ++x)
             CHECK((int)recon.at(x, y) == (int)wantR.v[y * S + x]);
+}
+
+// ---------------------------------------------------------------------------
+// M1-a4b: the forced inter emission walk (single 64x64 leaf). Frame 0 is the
+// CS4 S=32 (c32) keyframe walk; frame 1 is pipeline::encodeFrameInterQ with
+// the forced decision LAST/NEARESTMV/MV=(0,0)/skip=0 and the frame-0 recon as
+// the reference. l6 cannot link l19, so this test binds a test-side forced
+// ref-copy callable (MV=0 EIGHTTAP_REGULAR prediction = the reference copy)
+// and records its arguments; the l19 driver test and the decode gate prove
+// the real a1 adapter path. The gate is the generator's independent walk:
+// inter64_tile, inter64_eobs, inter64_recon_y/u/v.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct InterCapture {
+    int calls;
+    cl::InterPredictionArgs a;
+    cl::ClEdCtx ed;
+    cl::ClBlk blk;
+};
+InterCapture g_interCap;
+
+void interRefCopyCallable(const cl::ClEdCtx& ed, const cl::InterPredictionArgs& a,
+                          cl::NeighborArrayUnit*, cl::NeighborArrayUnit*,
+                          cl::NeighborArrayUnit*, std::uint8_t* recon_y,
+                          std::uint32_t recon_y_stride, std::uint8_t* recon_u,
+                          std::uint32_t recon_u_stride, std::uint8_t* recon_v,
+                          std::uint32_t recon_v_stride) {
+    ++g_interCap.calls;
+    g_interCap.a = a;
+    g_interCap.ed = ed;
+    g_interCap.blk = *a.blk;
+    // forced MV=0 EIGHTTAP_REGULAR prediction = reference copy at the block
+    // origin; chroma at the ROUND_UV origin (definitions.h:327: ((x>>3)<<3)),
+    // halved for 4:2:0 (the a3c4 chroma contract).
+    const std::uint32_t cx = ((a.blk_org_x >> 3) << 3) >> 1;
+    const std::uint32_t cy = ((a.blk_org_y >> 3) << 3) >> 1;
+    for (std::uint32_t y = 0; y < ed.bheight; ++y)
+        for (std::uint32_t x = 0; x < ed.bwidth; ++x)
+            recon_y[(a.blk_org_y + y) * recon_y_stride + a.blk_org_x + x] =
+                a.ref_pic_l0[(a.blk_org_y + y) * a.ref_l0_stride + a.blk_org_x + x];
+    for (std::uint32_t y = 0; y < ed.bheight_uv; ++y)
+        for (std::uint32_t x = 0; x < ed.bwidth_uv; ++x) {
+            recon_u[(cy + y) * recon_u_stride + cx + x] =
+                a.ref_pic_u[(cy + y) * a.ref_u_stride + cx + x];
+            recon_v[(cy + y) * recon_v_stride + cx + x] =
+                a.ref_pic_v[(cy + y) * a.ref_v_stride + cx + x];
+        }
+}
+
+}  // namespace
+
+TEST_CASE("inter64: the forced inter emission walk matches the inter64 gate tile/recon") {
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    // Frame 0: the CS4 S=32 (c32) keyframe walk; its recon is frame 1's ref.
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    static std::int32_t c0Y[4096], c0U[1024], c0V[1024];
+    static std::uint8_t m0Y[64], m0U[64], m0V[64];
+    static std::uint16_t e0Y[64], e0U[64], e0V[64];
+    memset(c0Y, 0, sizeof(c0Y)); memset(c0U, 0, sizeof(c0U)); memset(c0V, 0, sizeof(c0V));
+    memset(m0Y, 0, sizeof(m0Y)); memset(m0U, 0, sizeof(m0U)); memset(m0V, 0, sizeof(m0V));
+    memset(e0Y, 0, sizeof(e0Y)); memset(e0U, 0, sizeof(e0U)); memset(e0V, 0, sizeof(e0V));
+    entropy::AomWriter w0{};
+    static unsigned char tile0[32768];
+    memset(tile0, 0, sizeof(tile0));
+    w0.ec.buf = tile0;
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa naY0, naU0, naV0;
+    memset(&naY0, 0xFF, sizeof(naY0)); memset(&naU0, 0xFF, sizeof(naU0)); memset(&naV0, 0xFF, sizeof(naV0));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y, c0U, c0V,
+                                 m0Y, m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &naY0,
+                                 &naU0, &naV0);
+
+    // Frame 1: forced inter; reference = frame-0 recon.
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    static std::int32_t c1Y[4096], c1U[1024], c1V[1024];
+    static std::uint16_t e1Y[1], e1U[1], e1V[1];
+    memset(c1Y, 0, sizeof(c1Y)); memset(c1U, 0, sizeof(c1U)); memset(c1V, 0, sizeof(c1V));
+    e1Y[0] = 0; e1U[0] = 0; e1V[0] = 0;
+    entropy::AomWriter w1{};
+    static unsigned char tile1[32768];
+    memset(tile1, 0, sizeof(tile1));
+    w1.ec.buf = tile1;
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa naY1, naU1, naV1;
+    memset(&naY1, 0xFF, sizeof(naY1)); memset(&naU1, 0xFF, sizeof(naU1)); memset(&naV1, 0xFF, sizeof(naV1));
+    g_interCap = InterCapture();
+    pipeline::encodeFrameInterQ(srcY, srcU, srcV, f0Y, f0U, f0V, rY, rU, rV, c1Y, c1U, c1V,
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &naY1, &naU1, &naV1,
+                                &interRefCopyCallable);
+
+    // the tile bytes vs inter64_tile
+    const Fs2Line wantTile = loadGate("inter64_tile ", 16);
+    REQUIRE(wantTile.n == 1 + (int)w1.pos);
+    for (int i = 0; i < (int)w1.pos; ++i) CHECK((int)tile1[i] == (int)wantTile.v[1 + i]);
+
+    // the per-plane eobs vs inter64_eobs (luma, U, V)
+    const Fs2Line wantE = loadGate("inter64_eobs");
+    REQUIRE(wantE.n == 3);
+    CHECK((int)e1Y[0] == (int)wantE.v[0]);
+    CHECK((int)e1U[0] == (int)wantE.v[1]);
+    CHECK((int)e1V[0] == (int)wantE.v[2]);
+
+    // the recon planes vs inter64_recon_y/u/v
+    const Fs2Line wantY = loadGate("inter64_recon_y");
+    REQUIRE(wantY.n == 4096);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            CHECK((int)rY.at(x, y) == (int)wantY.v[y * 64 + x]);
+    const Fs2Line wantU = loadGate("inter64_recon_u");
+    const Fs2Line wantV = loadGate("inter64_recon_v");
+    REQUIRE(wantU.n == 1024);
+    REQUIRE(wantV.n == 1024);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            CHECK((int)rU.at(x, y) == (int)wantU.v[y * 32 + x]);
+            CHECK((int)rV.at(x, y) == (int)wantV.v[y * 32 + x]);
+        }
+
+    // the forced-prediction contract handed to the callable (a4b scope: MV=0,
+    // LAST, block origin (0,0), 4:2:0 chroma ROUND_UV origin, full mask)
+    REQUIRE(g_interCap.calls == 1);
+    CHECK(g_interCap.blk.block_mi.mode == l16_rdo::NEARESTMV);
+    CHECK(g_interCap.blk.block_mi.ref_frame[0] == 1);   // LAST_FRAME (definitions.h:1360)
+    CHECK(g_interCap.blk.block_mi.ref_frame[1] == -1);  // NONE_FRAME (definitions.h:1358)
+    CHECK(g_interCap.blk.block_mi.mv[0][0] == 0);
+    CHECK(g_interCap.blk.block_mi.mv[0][1] == 0);
+    CHECK(g_interCap.blk.block_mi.skip == 0);
+    CHECK(g_interCap.blk.block_mi.skip_mode == 0);
+    CHECK(g_interCap.blk.block_mi.use_intrabc == 0);
+    CHECK(g_interCap.blk.block_mi.interp_filters == 0);  // EIGHTTAP_REGULAR pack
+    CHECK(g_interCap.ed.blk_org_x == 0);
+    CHECK(g_interCap.ed.blk_org_y == 0);
+    CHECK(g_interCap.ed.bwidth == 64);
+    CHECK(g_interCap.ed.bheight == 64);
+    CHECK(g_interCap.ed.bwidth_uv == 32);
+    CHECK(g_interCap.ed.bheight_uv == 32);
+    CHECK(g_interCap.a.blk_org_x == 0);
+    CHECK(g_interCap.a.blk_org_y == 0);
+    CHECK(g_interCap.a.component_mask == cl::kPictureBufferDescFullMask);  // 1|2 = 3 (Luma|Chroma)
+    CHECK(g_interCap.a.subsampling_x == 1);
+    CHECK(g_interCap.a.subsampling_y == 1);
+    CHECK(g_interCap.a.frame_width == 64);
+    CHECK(g_interCap.a.frame_height == 64);
+    CHECK(g_interCap.a.super_block_size == 64);
+    CHECK(g_interCap.a.mb_to_left_edge == 0);
+    CHECK(g_interCap.a.mb_to_right_edge == 0);
+    CHECK(g_interCap.a.mb_to_top_edge == 0);
+    CHECK(g_interCap.a.mb_to_bottom_edge == 0);
+    CHECK(g_interCap.a.ref_pic_l0 == &f0Y.at(0, 0));
+    CHECK(g_interCap.a.ref_l0_stride == static_cast<std::uint32_t>(f0Y.stride()));
+    CHECK(g_interCap.a.ref_pic_u == &f0U.at(0, 0));
+    CHECK(g_interCap.a.ref_u_stride == static_cast<std::uint32_t>(f0U.stride()));
+    CHECK(g_interCap.a.ref_pic_v == &f0V.at(0, 0));
+    CHECK(g_interCap.a.ref_v_stride == static_cast<std::uint32_t>(f0V.stride()));
+    // chroma ROUND_UV origin at block origin (0,0): roundUv(0)>>1 == 0; the
+    // non-zero-origin ROUND_UV origins (a4c 2x2 32x32) are the a3c4/a4c gate.
+    CHECK((((g_interCap.a.blk_org_x >> 3) << 3) >> 1) == 0);
+    CHECK((((g_interCap.a.blk_org_y >> 3) << 3) >> 1) == 0);
 }

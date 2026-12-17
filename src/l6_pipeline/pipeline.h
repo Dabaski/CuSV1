@@ -9,6 +9,7 @@
 #include <transform.h>
 #include <entropy.h>
 #include "rdlite.h"
+#include "coding_loop_driver.h"  // cl::InterPredictionFn + the inter-args wall (a4b)
 
 namespace pipeline {
 
@@ -279,6 +280,36 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         entropy::AomWriter* w,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                         entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV);
+
+// M1-a4b: the forced-decision inter emission walk (single 64x64 4:2:0 leaf;
+// docs/m1_a4_design_2026-12-17.md sections 0, 1.1, 1.2, 5-a4b). Forced
+// decision: reference LAST, mode NEARESTMV, MV = (0,0), skip = 0,
+// EIGHTTAP_REGULAR; luma TX_64X64 (the compacted emission domain: top-left
+// 32x32 -> quantizeFp64x64Token -> expand for inv64), chroma TX_32X32; U
+// before V. refY/refU/refV are the reference frame's planes (frame 0's recon);
+// reconY/reconU/reconV receive frame 1's recon. The prediction comes through
+// the caller's cl::InterPredictionFn: l6 cannot link l19, so l19's
+// encodeForcedInterFrame passes the real a1 adapter and the l6 test a forced
+// ref-copy callable. The walk emits the decoder-order symbol block:
+//   [partition NONE at the 64x64 root][skip=0 ctx 0][is_inter=1 ctx 0]
+//   [single ref LAST: p1/p3/p4 = 0,0,0 at ctx 1][inter mode NEARESTMV at
+//   mode_ctx 0: newmv=1, zeromv=1, refmv=0][luma chain][U chain][V chain]
+// No tx-size / tx-type / drl / mv / motion-mode / interp / compound /
+// cdef / delta-q symbols for this forced config. The mode block is emitted
+// through the landed l7 inter writers (inter_emission.h). coeffsY (1024
+// compact qcoeff then zeros), coeffsU/V (1024) and the per-plane eobs are
+// outputs; all are written (non-null required). Emits nothing when w/fc are
+// null (recon still produced). Does not refactor encodeFrameChromaQ.
+void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
+                       const pixels::Plane& srcV, const pixels::Plane& refY,
+                       const pixels::Plane& refU, const pixels::Plane& refV,
+                       pixels::Plane& reconY, pixels::Plane& reconU, pixels::Plane& reconV,
+                       std::int32_t* coeffsY, std::int32_t* coeffsU, std::int32_t* coeffsV,
+                       std::uint16_t* eobsY, std::uint16_t* eobsU, std::uint16_t* eobsV,
+                       std::int32_t qindex, entropy::AomWriter* w,
+                       entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
+                       entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV,
+                       cl::InterPredictionFn interPredictionFn);
 
 // Sum of squared sample differences over the full frame (integer, exact).
 std::int64_t frameMse8(const pixels::Plane& a, const pixels::Plane& b);
