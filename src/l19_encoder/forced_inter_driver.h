@@ -17,6 +17,10 @@
 
 #include <pixels.h>
 
+namespace pipeline {
+struct InterDecisionTrace;
+}
+
 namespace l19_encoder {
 
 // Encode the forced-decision 2-frame stream over the CS4 fixture geometry.
@@ -115,5 +119,29 @@ std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t 
                                                pixels::Plane* recon2Y = nullptr,
                                                pixels::Plane* recon2U = nullptr,
                                                pixels::Plane* recon2V = nullptr);
+
+// P2-12d: artifact C2 - the decoded masked-compound three-frame stream. The
+// same three frames and headers as encodeSearchedInterCompoundFrame, except
+// frame 2's source is the DIFFWTD_38 masked blend of the two references
+// (r1 = LAST, f0 = BWDREF): the group-1 candidate 3 (NEAREST_NEARESTMV
+// LAST+BWDREF at MV (0,0)/(0,0), comp_group_idx 1, COMPOUND_DIFFWTD,
+// mask_type 0) wins the searched decision, so frame 2's tile signals
+// comp_group_idx = 1 and the diffwtd mask literal through writeCompoundMode
+// and the decoder rebuilds the mask from the two reference predictions. The
+// wedge branch is not signalable at 64x64 (DIFFWTD-only masked compound at
+// this geometry; is_interinter_compound_used(COMPOUND_WEDGE, BLOCK_64X64) is
+// false), so the exercised group-1 symbols here are comp_group_idx and the
+// mask literal. Returns 0 on geometry failure, an unexpected chosen block
+// (not a group-1 DIFFWTD compound), or assembly failure. The output is the
+// committed structural_inter_search64_masked.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchM 64). Artifacts A/B/C are untouched.
+// When trace2 is non-null, the frame-2 decision trace is written to it.
+std::uint32_t encodeSearchedInterMaskedFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                             const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                             const pixels::Plane& srcV,
+                                             pixels::Plane* recon2Y = nullptr,
+                                             pixels::Plane* recon2U = nullptr,
+                                             pixels::Plane* recon2V = nullptr,
+                                             pipeline::InterDecisionTrace* trace2 = nullptr);
 
 }  // namespace l19_encoder

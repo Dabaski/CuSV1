@@ -66,12 +66,13 @@ bool readFileBytes(const std::string& relPath, std::vector<unsigned char>* out) 
     return rd == (size_t)n;
 }
 
-std::vector<std::string> loadCmp16Row() {
+std::vector<std::string> loadCmpRow(const char* prefix) {
     std::ifstream in(std::string(REPO_ROOT) + "/tools/golden_gen/expected_rdo.txt");
     REQUIRE(in.good());
     std::string line;
+    const std::string p = prefix;
     while (std::getline(in, line)) {
-        if (line.rfind("cmp 16 ", 0) != 0) continue;
+        if (line.rfind(p, 0) != 0) continue;
         std::istringstream is(line);
         std::vector<std::string> t;
         std::string tok;
@@ -80,6 +81,8 @@ std::vector<std::string> loadCmp16Row() {
     }
     return {};
 }
+
+std::vector<std::string> loadCmp16Row() { return loadCmpRow("cmp 16 "); }
 
 std::int64_t tokI(const std::vector<std::string>& t, std::size_t i) {
     return (std::int64_t)std::strtoll(t[i].c_str(), nullptr, 10);
@@ -309,6 +312,129 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
     // (3) the driver's frame-2 recon == the committed raw (Y then U then V).
     std::vector<unsigned char> raw;
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_compound_recon.raw", &raw));
+    REQUIRE(raw.size() == 6144u);
+    std::size_t k = 0;
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) CHECK_EQ((unsigned)r2Y.at(x, y), (unsigned)raw[k++]);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) CHECK_EQ((unsigned)r2U.at(x, y), (unsigned)raw[k++]);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) CHECK_EQ((unsigned)r2V.at(x, y), (unsigned)raw[k++]);
+    CHECK(k == 6144u);
+}
+
+// ===========================================================================
+// P2-12d: artifact C2 - the decoded masked-compound three-frame stream.
+// ===========================================================================
+// encodeSearchedInterMaskedFrame is artifact C with the frame-2 source built
+// as the DIFFWTD_38 masked blend of the two references (r1 = LAST, f0 =
+// BWDREF) instead of their 50/50 average. The group-1 candidates then win:
+//   candidate 3 = NEAREST_NEARESTMV LAST+BWDREF at MV (0,0)/(0,0),
+//                 comp_group_idx 1, COMPOUND_DIFFWTD (type 3),
+//                 mask_type 0 (DIFFWTD_38);
+// so frame 2's tile carries comp_group_idx = 1 and the diffwtd mask literal
+// through the real l7 writeCompoundMode, and the decoder rebuilds the mask
+// from the two reference predictions. The WEDGE branch of the compound-type
+// symbol is not signalable at 64x64 (is_interinter_compound_used(COMPOUND_WEDGE,
+// BLOCK_64X64) is false): at this geometry the masked compound type is always
+// DIFFWTD, so the emitted group-1 symbols are comp_group_idx and the mask
+// literal; wedge's compound_type/wedge_idx/sign remain covered by the l7
+// writer tests and the G2 cmp rows at 32x32/8x8.
+//
+// Three-way identity:
+//  (1) the driver's TU == committed
+//      src/l8_bitstream/tests/goldens/structural_inter_search64_masked.obu;
+//  (2) the driver's frame-2 decision trace == the G2 `cmp 17` row
+//      (tools/golden_gen/expected_rdo.txt Section 15): candidates, luma fast
+//      distortions, compiled-SVT fast costs / rates, chosen index 3;
+//  (3) the driver's frame-2 recon == committed
+//      src/l8_bitstream/tests/goldens/inter_search64_masked_recon.raw
+//      (6,144 B), decoded 1:1 by tools/verify_decode4.ps1 -InterSearchM 64.
+TEST_CASE("P2-12d artifact C2: masked-compound 3-frame TU == artifact; trace == cmp 17; recon == raw") {
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    std::vector<unsigned char> tu(1 << 16, 0);
+    pixels::Plane r2Y(64, 64, 8), r2U(32, 32, 8), r2V(32, 32, 8);
+    pipeline::InterDecisionTrace tr2{};
+    const std::uint32_t tuSize = l19_encoder::encodeSearchedInterMaskedFrame(
+        tu.data(), (std::uint32_t)tu.size(), srcY, srcU, srcV, &r2Y, &r2U, &r2V, &tr2);
+    REQUIRE(tuSize > 0);
+
+    // (1) the driver's TU == the committed artifact.
+    std::vector<unsigned char> artifact;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_inter_search64_masked.obu",
+                          &artifact));
+    REQUIRE(tuSize == (std::uint32_t)artifact.size());
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu[i] == (unsigned)artifact[i]);
+
+    // (2) the driver's frame-2 decision trace vs the compiled-SVT G2 row.
+    const std::vector<std::string> row = loadCmpRow("cmp 17 ");
+    REQUIRE(row.size() == 178);
+    CHECK_EQ((int)tokI(row, 1), 17);
+    CHECK_EQ((int)tokI(row, 25), 12);  // BLOCK_64X64
+    CHECK_EQ((int)tokI(row, 23), 1);   // enable_masked_compound
+    CHECK_EQ((int)tokI(row, 24), 0);   // enable_jnt_comp
+    const std::uint32_t nc = (std::uint32_t)tokI(row, 44);
+    REQUIRE(nc == 7u);
+    REQUIRE(tr2.numCands == nc);
+
+    // The masked group-1 candidate wins: candidate 3, DIFFWTD at MV 0/0.
+    REQUIRE(tr2.chosenIndex == 3u);
+    CHECK_EQ(tr2.chosenCost, tr2.cands[3].fastCost);
+    CHECK_EQ(tr2.cands[3].mode, 17);           // NEAREST_NEARESTMV
+    CHECK_EQ(tr2.cands[3].refFrame[0], 1);     // LAST
+    CHECK_EQ(tr2.cands[3].refFrame[1], 5);     // BWDREF
+    CHECK_EQ(tr2.cands[3].mv[0], 0);
+    CHECK_EQ(tr2.cands[3].mv[1], 0);
+    CHECK_EQ(tr2.cands[3].compGroupIdx, 1);
+    CHECK_EQ(tr2.cands[3].compoundIdx, 1);
+    CHECK_EQ(tr2.cands[3].compoundType, 3);    // COMPOUND_DIFFWTD
+    CHECK_EQ(tr2.cands[3].maskType, 0);        // DIFFWTD_38
+    CHECK_EQ(tr2.cands[3].wedgeIndex, 0);
+    CHECK_EQ(tr2.cands[3].wedgeSign, 0);
+    // The average candidates can no longer predict the source exactly.
+    CHECK(tr2.cands[2].lumaFastDist > 0);
+    CHECK(tr2.cands[2].fastCost > tr2.cands[3].fastCost);
+
+    std::size_t p = 45;
+    for (std::uint32_t i = 0; i < nc; ++i, p += 15) {
+        const pipeline::InterDecisionCand& c = tr2.cands[i];
+        CHECK_EQ((std::int64_t)c.mode, tokI(row, p + 0));
+        CHECK_EQ((std::int64_t)c.refFrame[0], tokI(row, p + 1));
+        CHECK_EQ((std::int64_t)c.refFrame[1], tokI(row, p + 2));
+        CHECK_EQ((std::int64_t)c.mv[0], tokI(row, p + 3));
+        CHECK_EQ((std::int64_t)c.mv[1], tokI(row, p + 4));
+        CHECK_EQ((std::int64_t)c.predMv[0], tokI(row, p + 5));
+        CHECK_EQ((std::int64_t)c.predMv[1], tokI(row, p + 6));
+        CHECK_EQ((std::int64_t)c.drlIndex, tokI(row, p + 7));
+        CHECK_EQ((std::int64_t)c.compGroupIdx, tokI(row, p + 8));
+        CHECK_EQ((std::int64_t)c.compoundIdx, tokI(row, p + 9));
+        CHECK_EQ((std::int64_t)c.compoundType, tokI(row, p + 10));
+        CHECK_EQ((std::int64_t)c.wedgeIndex, tokI(row, p + 11));
+        CHECK_EQ((std::int64_t)c.maskType, tokI(row, p + 12));
+        CHECK_EQ((std::int64_t)c.wedgeSign, tokI(row, p + 13));
+        CHECK_EQ(c.lumaFastDist, tokU(row, p + 14));
+    }
+    std::size_t q = 45 + (std::size_t)nc * 15;
+    for (std::uint32_t i = 0; i < nc; ++i, q += 4) {
+        CHECK_EQ(tr2.cands[i].fastCost, tokU(row, q + 0));
+        CHECK_EQ(tr2.cands[i].fastLumaRate, tokU(row, q + 1));
+        CHECK_EQ(tr2.cands[i].fastChromaRate, tokU(row, q + 2));
+    }
+    CHECK_EQ(tr2.chosenCost, tokU(row, 45 + (std::size_t)nc * 15 + 3 * 4));
+
+    // (3) the driver's frame-2 recon == the committed raw (Y then U then V).
+    std::vector<unsigned char> raw;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_masked_recon.raw", &raw));
     REQUIRE(raw.size() == 6144u);
     std::size_t k = 0;
     for (int y = 0; y < 64; ++y)

@@ -54,6 +54,16 @@
 #    inter_search64_recon.raw (the artifact-A frame-1 walk is byte-identical),
 #    frame 2 vs the committed inter_search64_compound_recon.raw (the compound
 #    driver's frame-2 recon, pinned by the l19 test))
+#         pwsh tools/verify_decode4.ps1 [-InterSearchM 64]
+#   (the P2-12d decoded masked-compound inter mode: artifact C2 - the
+#    committed structural_inter_search64_masked.obu THREE-frame stream;
+#    frame 0 vs the gate's ecs432 keyframe recon, frame 1 vs the committed
+#    inter_search64_recon.raw (the same frame-1 walk as artifact C), frame 2
+#    vs the committed inter_search64_masked_recon.raw (the masked-compound
+#    driver's frame-2 recon, pinned by the l19 test). Frame 2's block is the
+#    group-1 COMPOUND_DIFFWTD candidate (comp_group_idx = 1 + diffwtd mask
+#    literal), so the decoder exercises the masked-compound symbols and the
+#    mask rebuild through the real dav1d path)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -61,7 +71,8 @@ param(
     [int]$Inter2 = -1,
     [int]$InterSearch = -1,
     [int]$InterSearch2 = -1,
-    [int]$InterSearchC = -1
+    [int]$InterSearchC = -1,
+    [int]$InterSearchM = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -72,6 +83,112 @@ New-Item -ItemType Directory $temp -Force | Out-Null
 
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { Write-Output "FAIL: ffmpeg not on PATH"; exit 2 }
+
+if ($InterSearchM -ge 0) {
+    if ($InterSearchM -ne 64) {
+        Write-Output ("FAIL: unknown inter-search-masked geometry " + $InterSearchM + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64_masked.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $recon1File = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_recon.raw"
+    $recon2File = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_masked_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64_masked.raw"
+    Write-Output ("inter-search-masked i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 3 frames)"
+
+    # 18,432 B = 3 x 6,144 B. Frame 0 = [0,6144) vs the gate's c32 keyframe
+    # recon (ecs432_recon_*); frame 1 = [6144,12288) vs the committed
+    # inter_search64_recon.raw (artifact-A frame-1 recon: same keyframe, same
+    # frame-1 source/decision/walk); frame 2 = [12288,18432) vs the committed
+    # inter_search64_masked_recon.raw (the P2-12d masked-compound driver's
+    # frame-2 recon).
+    $f0 = @(
+        @{ name = "F0.Y"; tag = "ecs432_recon_y"; off = 0;    pixels = 4096 },
+        @{ name = "F0.U"; tag = "ecs432_recon_u"; off = 4096; pixels = 1024 },
+        @{ name = "F0.V"; tag = "ecs432_recon_v"; off = 5120; pixels = 1024 })
+    $f1 = @(
+        @{ name = "F1.Y"; roff = 0;    off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; roff = 4096; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; roff = 5120; off = 11264; pixels = 1024 })
+    $f2 = @(
+        @{ name = "F2.Y"; roff = 0;    off = 12288; pixels = 4096 },
+        @{ name = "F2.U"; roff = 4096; off = 16384; pixels = 1024 },
+        @{ name = "F2.V"; roff = 5120; off = 17408; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 18432) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 18432 = 3 x 6144)"); exit 5
+    }
+    $recon1 = [System.IO.File]::ReadAllBytes($recon1File)
+    $recon2 = [System.IO.File]::ReadAllBytes($recon2File)
+    if ($recon1.Length -ne 6144) {
+        Write-Output ("FAIL: committed artifact-A recon has " + $recon1.Length + " bytes (want 6144)"); exit 5
+    }
+    if ($recon2.Length -ne 6144) {
+        Write-Output ("FAIL: committed masked recon has " + $recon2.Length + " bytes (want 6144)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $f0) {
+        $rec = (Get-Content $gatePath | Select-String ("^" + $p.tag + " ")).Line -split " " |
+            Select-Object -Skip 1
+        if ($rec.Count -ne $p.pixels) {
+            Write-Output ("FAIL: gate " + $p.tag + " has " + $rec.Count + " values (want " +
+                          $p.pixels + ")"); $fail = 1; break
+        }
+        $want = [byte[]][int[]]$rec
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $want[$i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs gate " + $p.tag)
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    foreach ($p in $f1) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon1[$p.roff + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed artifact-A recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    foreach ($p in $f2) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon2[$p.roff + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed masked recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH-MASKED CONTENT 1:1: frames 0, 1 and 2 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
 
 if ($InterSearchC -ge 0) {
     if ($InterSearchC -ne 64) {

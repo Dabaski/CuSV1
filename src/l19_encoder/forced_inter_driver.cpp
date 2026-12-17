@@ -5,6 +5,11 @@
 #include <cstring>
 #include <vector>
 
+// P2-12d: l17 headers first. pipeline.h pulls rate_est.h's SWITCHABLE_FILTERS
+// macro, which collides with convolve.h's enumerators if the l17 headers are
+// parsed afterwards (the inter_rate_bridge.cpp include-order precedent).
+#include "blend.h"              // inter::blendA64Mask (P2-12d fixture)
+#include "inter_prediction.h"   // inter::buildCompoundDiffwtdMask (P2-12d)
 #include <bitstream.h>
 #include <pipeline.h>
 #include <inter_decision.h>
@@ -412,10 +417,15 @@ static pipeline::InterSearchedMultiRefPlan fillMultiRefPlan(const pipeline::cl::
     return p;
 }
 
-std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+// P2-12b/P2-12d shared body: artifact C (maskedFrame2 == false, frame-2
+// source = 50/50 average of the recons) and artifact C2 (maskedFrame2 ==
+// true, frame-2 source = the DIFFWTD_38 masked blend of the two recons).
+static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t dst_bytes,
                                                const pixels::Plane& srcY, const pixels::Plane& srcU,
-                                               const pixels::Plane& srcV, pixels::Plane* recon2Y,
-                                               pixels::Plane* recon2U, pixels::Plane* recon2V) {
+                                               const pixels::Plane& srcV, bool maskedFrame2,
+                                               pixels::Plane* recon2Y, pixels::Plane* recon2U,
+                                               pixels::Plane* recon2V,
+                                               pipeline::InterDecisionTrace* trace2) {
     if (dst == nullptr || dst_bytes == 0) return 0;
     if (srcY.width() != 64 || srcY.height() != 64 || srcU.width() != 32 || srcU.height() != 32 ||
         srcV.width() != 32 || srcV.height() != 32) {
@@ -504,20 +514,42 @@ std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t 
     extendBorders8(r1V);
 
     // ---- frame 2: multi-ref + compound decision over r1 (LAST) and f0 (BWDREF) ----
-    // Source = 50/50 average of the two recons: the average-compound candidate
-    // (NEAREST_NEARESTMV, LAST(0,0)+BWDREF(0,0)) predicts it exactly, so the
-    // artifact's chosen block is the group-0 compound-average path (the
-    // masked DIFFWTD candidates are injected, searched and fast-costed in the
-    // same decision trace but do not win on this fixture).
+    // Artifact C (maskedFrame2 == false): source = 50/50 average of the two
+    // recons; the average-compound candidate (NEAREST_NEARESTMV,
+    // LAST(0,0)+BWDREF(0,0)) predicts it exactly, so the chosen block is the
+    // group-0 compound-average path (the masked DIFFWTD candidates are
+    // injected, searched and fast-costed in the same trace but do not win).
+    // Artifact C2 (maskedFrame2 == true): source = the DIFFWTD_38 masked blend
+    // of r1 and f0 (the l17 diffwtd mask builder + the reference blend
+    // formula, full-pel at MV 0/0); the group-1 DIFFWTD candidate predicts it
+    // exactly and wins, so the emitted tile signals comp_group_idx = 1 and the
+    // mask literal.
     pixels::Plane s2Y(64, 64, 8), s2U(32, 32, 8), s2V(32, 32, 8);
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x)
-            s2Y.at(x, y) = (std::uint8_t)((f0Y.at(x, y) + r1Y.at(x, y) + 1) >> 1);
-    for (int y = 0; y < 32; ++y)
-        for (int x = 0; x < 32; ++x) {
-            s2U.at(x, y) = (std::uint8_t)((f0U.at(x, y) + r1U.at(x, y) + 1) >> 1);
-            s2V.at(x, y) = (std::uint8_t)((f0V.at(x, y) + r1V.at(x, y) + 1) >> 1);
-        }
+    if (maskedFrame2) {
+        alignas(16) std::uint8_t mask[64 * 64];
+        inter::buildCompoundDiffwtdMask(mask, inter::Diffwtd38, &r1Y.at(0, 0), r1Y.stride(),
+                                        &f0Y.at(0, 0), f0Y.stride(), 64, 64);
+        inter::blendA64Mask(&s2Y.at(0, 0), (std::uint32_t)s2Y.stride(), &r1Y.at(0, 0),
+                            (std::uint32_t)r1Y.stride(), &f0Y.at(0, 0),
+                            (std::uint32_t)f0Y.stride(), mask, 64, 64, 64, 0, 0);
+        // Chroma: the luma mask subsampled 2x2 (the reference's subw/subh = 1
+        // blend arm at 4:2:0).
+        inter::blendA64Mask(&s2U.at(0, 0), (std::uint32_t)s2U.stride(), &r1U.at(0, 0),
+                            (std::uint32_t)r1U.stride(), &f0U.at(0, 0),
+                            (std::uint32_t)f0U.stride(), mask, 64, 32, 32, 1, 1);
+        inter::blendA64Mask(&s2V.at(0, 0), (std::uint32_t)s2V.stride(), &r1V.at(0, 0),
+                            (std::uint32_t)r1V.stride(), &f0V.at(0, 0),
+                            (std::uint32_t)f0V.stride(), mask, 64, 32, 32, 1, 1);
+    } else {
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                s2Y.at(x, y) = (std::uint8_t)((f0Y.at(x, y) + r1Y.at(x, y) + 1) >> 1);
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 32; ++x) {
+                s2U.at(x, y) = (std::uint8_t)((f0U.at(x, y) + r1U.at(x, y) + 1) >> 1);
+                s2V.at(x, y) = (std::uint8_t)((f0V.at(x, y) + r1V.at(x, y) + 1) >> 1);
+            }
+    }
     pipeline::InterDecisionInput in2{};
     in2.srcY = &s2Y.at(0, 0);
     in2.srcStrideY = static_cast<std::uint32_t>(s2Y.stride());
@@ -543,6 +575,20 @@ std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t 
     pipeline::InterDecisionTrace tr2{};
     const std::uint32_t chosen2 = pipeline::decideInterCompoundBlock64(in2, &blk2, &tr2);
     if (chosen2 >= pipeline::kInterDecisionMaxCands) return 0;
+    if (maskedFrame2) {
+        // The C2 cell's oracle: the chosen block must be the group-1 DIFFWTD
+        // compound at MV 0/0 (mask_type 0) so the emitted stream exercises the
+        // masked-compound symbols; refuse to emit an artifact that silently
+        // fell back to a group-0 average.
+        if (blk2.block_mi.comp_group_idx != 1 ||
+            blk2.block_mi.interinter_type != (std::uint8_t)inter::CompoundDiffwtd ||
+            blk2.block_mi.mask_type != (std::uint8_t)inter::Diffwtd38 ||
+            blk2.block_mi.mode != 17 /* NEAREST_NEARESTMV */ ||
+            blk2.block_mi.mv[0][0] != 0 || blk2.block_mi.mv[0][1] != 0 ||
+            blk2.block_mi.mv[1][0] != 0 || blk2.block_mi.mv[1][1] != 0)
+            return 0;
+    }
+    if (trace2 != nullptr) *trace2 = tr2;
     const pipeline::InterSearchedMultiRefPlan plan2 = fillMultiRefPlan(blk2);
 
     entropy::AomWriter w2{};
@@ -582,6 +628,24 @@ std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t 
     if (recon2V != nullptr) *recon2V = r2V;
     std::memcpy(dst, tu.data(), tuSize);
     return tuSize;
+}
+
+std::uint32_t encodeSearchedInterCompoundFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                               const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                               const pixels::Plane& srcV, pixels::Plane* recon2Y,
+                                               pixels::Plane* recon2U, pixels::Plane* recon2V) {
+    return encodeSearchedInter3Frame(dst, dst_bytes, srcY, srcU, srcV, false, recon2Y, recon2U,
+                                     recon2V, nullptr);
+}
+
+std::uint32_t encodeSearchedInterMaskedFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                             const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                             const pixels::Plane& srcV,
+                                             pixels::Plane* recon2Y, pixels::Plane* recon2U,
+                                             pixels::Plane* recon2V,
+                                             pipeline::InterDecisionTrace* trace2) {
+    return encodeSearchedInter3Frame(dst, dst_bytes, srcY, srcU, srcV, true, recon2Y, recon2U,
+                                     recon2V, trace2);
 }
 
 }  // namespace l19_encoder

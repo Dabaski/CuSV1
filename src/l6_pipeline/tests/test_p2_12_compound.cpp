@@ -86,7 +86,7 @@ TEST_CASE("P2-12a golden refs: 3-ref list estimate bits match compiled SVT C") {
 
 TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match compiled SVT C") {
     const auto rows = loadSection15("cmp ");
-    REQUIRE(rows.size() == 5);
+    REQUIRE(rows.size() == 6);
     int ci = 0;
     for (const auto& t : rows) {
         CHECK_EQ((int)tokI(t, 1), 12 + ci);
@@ -106,7 +106,7 @@ TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match comp
         for (int i = 0; i < 3; ++i)
             for (int k = 0; k < 4; ++k) in.refMvWeight[i][k] = (std::int32_t)tokI(t, 32 + i * 4 + k);
         const std::uint32_t nc = (std::uint32_t)tokI(t, 44);
-        REQUIRE(nc == (ci == 4 ? 7u : 15u));
+        REQUIRE(nc == (ci >= 4 ? 7u : 15u));
         REQUIRE(t.size() == 45 + nc * 15 + nc * 4);
         in.numCands = nc;
         std::size_t p = 45;
@@ -149,6 +149,16 @@ TEST_CASE("P2-12a golden cmp: compound fast cost + compound mode rate match comp
             CHECK(best == 2u);
             CHECK_EQ(out.cands[2].fastCost, 274676ULL);
             CHECK_EQ(out.cands[2].compoundRate, 153u);
+        }
+        // Row case 17 is the P2-12d artifact-C2 frame-2 cell (masked frame-2
+        // source): the group-1 DIFFWTD candidate 3 wins with lumaDist 0, and
+        // its compoundRate is the compiled-SVT group-1 (comp_group_idx 1 +
+        // diffwtd mask literal) rate.
+        if (ci == 5) {
+            std::uint32_t best = 0;
+            for (std::uint32_t i = 1; i < nc; ++i)
+                if (out.cands[i].fastCost < out.cands[best].fastCost) best = i;
+            CHECK(best == 3u);
         }
         ++ci;
     }
