@@ -46,12 +46,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 6257c43 (373.08 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at c19fbc4 (373.60 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
-  374.82 s at 36d760e;
+  374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
+  at fe87e45;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -62,7 +63,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Fourteen committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Fifteen committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -95,6 +96,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frames, F0 vs `ecs432_recon_y/u/v`, F1 vs `inter_search64_recon.raw`, F2
   vs `inter_search64_compound_recon.raw`, 9/9 planes 0 differing; libaom
   cross-decode 0 differing; new `tools/verify_decode4.ps1 -InterSearchC 64`).
+  Also the decoded group-1 masked-compound stream
+  (`structural_inter_search64_masked.obu`, 219 B: F0/F1 as artifact C; F2 =
+  64x64 single leaf NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0),
+  comp_group_idx=1, COMPOUND_DIFFWTD type 3, mask_type 0 (DIFFWTD_38 blend);
+  ffmpeg -> 18,432 B, 9/9 planes vs `ecs432_recon_y/u/v`,
+  `inter_search64_recon.raw`, `inter_search64_masked_recon.raw`; libaom
+  cross-decode 0 differing; new `tools/verify_decode4.ps1 -InterSearchM 64`).
   ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
   in earlier entries; all four decode gates re-ran green under 8.0.1). Their
   decoder acceptance and
@@ -276,8 +284,18 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   60,310; l7 101/97,587; l8 40/6,924; ctest 20/20 @ 373.08 s at 6257c43;
   GATE/expected_p2search unchanged; 14 committed .obu. Flagged pre-existing
   UNIDIR_COMP_REFS 2 vs reference 4 defect (rate_est.h:226, rdo_shims.h:334;
-  ~567 rows re-baseline) - fix as P2-12c; decoded masked-compound block as
-  P2-12d. See
+  ~567 rows re-baseline). P2-12c 440d4ce fixed it (UNIDIR_COMP_REFS 2 -> 4;
+  expected_rdo re-baselined 658,222 -> 659,338 B / 6,518 -> 6,550 lines, 567
+  changed / 32 appended); P2-12d fe87e45 added decoded masked-compound
+  artifact C2 219 B + cmp 17 + -InterSearchM 64 (9/9 planes; expected_rdo
+  659,841 B / 6,551 lines); P2-12c mask row c19fbc4 added the compiled-SVT
+  DIFFWTD mask_type oracle (G2 Section 18 pi_seg 10 rows; expected_rdo
+  660,376 B / 6,561 lines; l17 replay test_p2_12c_mask_golden.cpp). l19
+  22/22 / 66,829; ctest 20/20 @ 373.60 s at c19fbc4; GATE 920,805 B / 442
+  lines; expected_p2search 60,034 B; 15 committed .obu. Flagged pre-existing
+  l18 cdfavg.h UNIDIR_COMP_REFS = 9 defect (fix P2-12e); mask G2 row is
+  DIFFWTD-arm only (wedge arm blocked: wedge-mask family not extracted).
+  See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

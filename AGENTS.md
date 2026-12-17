@@ -365,12 +365,13 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 373.08 s** (measured 2026-12-17 at 6257c43;
+- **ctest: 20/20 passed, 0 failed, 373.60 s** (measured 2026-12-17 at c19fbc4;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
   at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
-  374.82 s at 36d760e;
+  374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
+  at fe87e45;
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
@@ -382,7 +383,7 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
-- **Committed artifacts: 14 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 15 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -414,8 +415,15 @@ ceiling, not a working encoder.
   (8.0.1-full_build) decodes 18,432 B = 3 frames, 9/9 planes 0 differing
   (F0 vs ecs432_recon_*, F1 vs inter_search64_recon.raw, F2 vs
   inter_search64_compound_recon.raw 6,144 B); libaom-av1 cross-decode 0
-  differing; `-InterSearchC 64` gate). All one tile; no lossless artifact
-  yet.
+  differing; `-InterSearchC 64` gate; plus
+  `structural_inter_search64_masked.obu`, 219 B, the P2-12d decoded
+  group-1 masked-compound stream (artifact C2): F0/F1 same as artifact C;
+  F2 = 64x64 single leaf NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0),
+  comp_group_idx=1, COMPOUND_DIFFWTD type 3, mask_type 0 (DIFFWTD_38 blend
+  of r1/f0), lumaDist 0; ffmpeg decodes 18,432 B = 3 frames, 9/9 planes 0
+  differing (F2 vs committed inter_search64_masked_recon.raw 6,144 B);
+  libaom-av1 cross-decode 0 differing; `-InterSearchM 64` gate). All one
+  tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
@@ -613,15 +621,50 @@ ceiling, not a working encoder.
   UNIDIR_COMP_REFS = 4; uni_comp_ref_cdf/uniCompRefFacBits dimensions are
   [][1] vs reference [][3]; ~567 expected_rdo rows re-baseline; current
   P2-12 cells use only LAST+BWDREF (comp type 8 = BIDIR) so no artifact is
-  affected. NEXT: P2-12c (UNIDIR_COMP_REFS 2 -> 4 + pick_interinter_mask G2
-  row + re-baseline), P2-12d (decoded masked-compound artifact C2),
-  P2-13 artifact D (OBMC + warped motion), P2-14 artifact E (GM + GLOBALMV),
-  P2-15 artifact F (inter-intra + IFS), P2-16 close.
+  affected). P2-12c 440d4ce RESOLVED the UNIDIR defect: UNIDIR_COMP_REFS
+  2 -> 4 in rate_est.h/rdo_shims.h + default_uni_comp_ref_cdf extract + G2
+  Section 16 uni rows; RED l16 REQUIRE(2==4)/REQUIRE(t.size()==11) 0==11,
+  l6 REQUIRE(cdfRows.size()==3) 0==3; GREEN l16 363/363 / 7,066,398, l6
+  374/374 / 552,980; ctest 20/20 @ 376.80 s; expected_rdo 658,222 ->
+  659,338 B / 6,550 lines (567 changed: icf_comprate 300/320, icf_cost
+  99/99, icf_reftype 84/112 rt 8..28, sr_inter_* 84; +32 appended; root
+  cause uni loop 3 cols x 3 ctx +12 LCG shifting the fixture stream; fixes
+  inter_cost.cpp:195-202 [1]/[2] alias); 14 .obu unchanged. P2-12d fe87e45
+  (artifact C2 219 B sha256 7B137ACD...F39332 + recon 6,144 B sha256
+  1F0D56A4...71D846D + cmp 17 hybrid row (chosen 3 cost 379919/luma
+  5747/chroma 0/compoundRate 1745; cand 2 44882164/4155/153; cand 5
+  32605901/1745) + -InterSearchM 64 9/9 planes + libaom cross-decode;
+  l19 22/22 / 66,829; l6 374/374; ctest 20/20 @ 373.76 s; expected_rdo
+  659,338 -> 659,841 B / 6,551 lines; decoded F2 Y == DIFFWTD_38 blend
+  diff 0 vs inverse-mask 1,997/4,096; mutation byte 217 bit 4 -> F2
+  2,343/6,144 differ + libaom rejects frame 2; bytes 218/216 -> both
+  decoders drop frame 2) and P2-12c mask row c19fbc4 (compiled-SVT oracle
+  for pick_interinter_seg DIFFWTD arm: svt_rdo_gen +168 lines, G2 Section
+  18 pi_seg 10 rows, l17 replay test_p2_12c_mask_golden.cpp; rows 0,3,5,7,9
+  mask_type 0 DIFFWTD_38, rows 1,2,4,6,8 mask_type 1 DIFFWTD_38_INV; RED
+  REQUIRE(rows == 10) 0 == 10; expected_rdo 659,841 -> 660,376 B / 6,561
+  lines (+10 rows appended, 0 changed; 12d file exact prefix), sha256
+  08E16982...4DF8DD; ctest 20/20 @ 373.60 s) LANDED. WEDGE-arm G2 row NOT
+  extracted (named blocked: needs precomputed wedge-mask family
+  inter_prediction.c:1525-2223 ~700 lines + helpers + shims + init call;
+  svt_aom_is_interintra_wedge_used already extracted reads
+  wedge_params_lookup[bsize].bits); wedge selection pinned by l17 fixed-sign
+  transcription + l7 writer tests / G2 cmp rows 12-15. FLAGGED pre-existing
+  defect, NOT fixed (fix as P2-12e): src/l18_picmgmt/cdfavg.h:62
+  `constexpr int UNIDIR_COMP_REFS = 9;` and :165 uni_comp_ref_cdf [3][8][3]
+  vs reference [3][3][3]; l7 inter_symbols.h:122 already 4. NEXT: P2-12e
+  (l18 cdfavg UNIDIR fix), P2-13 artifact D (OBMC + warped motion: header
+  is_motion_mode_switchable=1, allow_warped_motion=1; wire P2-4/P2-8
+  refinements into injNonSimpleModes with real InjNsWalls; OBMC/warped
+  prediction + precomputeObmcData; writeMotionMode; recover wm_params;
+  trans_face_off=0), P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F
+  (inter-intra + IFS; may carry wedge-mask extraction/G2 row), P2-16
+  close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and the fourteen artifacts at that phase.
+  will re-baseline the goldens and the fifteen artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 

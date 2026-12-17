@@ -6950,6 +6950,122 @@ Slices as actually landed:
     [][3]; fixing + re-baselining affects ~567 expected_rdo rows (lead
     sign-off given for the fix); current P2-12 cells use only LAST+BWDREF
     (comp type 8 = BIDIR) so no artifact is affected.
+  P2-12c + P2-12d + mask row LANDED (2026-12-17; 15 .obu committed; artifact
+  C2 = decoded group-1 masked compound; next P2-12e l18 UNIDIR fix + P2-13):
+    440d4ce P2-12c: UNIDIR_COMP_REFS 2 -> 4 (reference
+    definitions.h:1409: UNIDIR_COMP_REFS = BWDREF_ALTREF_FRAMES + 1 = 4) +
+    uni-dir default CDF/rate/pair G2 rows + expected_rdo re-baseline.
+    Files: src/l16_rdo/rate_est.h, tools/golden_gen/rdo_shims.h (2 -> 4),
+    extract_rdo.ps1 (appended default_uni_comp_ref_cdf block), svt_rdo_gen.c
+    (+7 lines), main_rdo.c Section 16, expected_rdo.txt, l16
+    test_rdo_golden.cpp (2 new cases), new l6 test_p2_12c_rate_bridge.cpp
+    (+CMake). RED: l16 REQUIRE(2==4) and REQUIRE(t.size()==11) values 0==11;
+    l6 REQUIRE(cdfRows.size()==3) values 0==3. GREEN: l16 363/363 /
+    7,066,398 assertions; l6 374/374 / 552,980; ctest 20/20 @ 376.80 s at
+    440d4ce. expected_rdo 658,222 B / 6,518 lines -> 659,338 B / 6,550
+    lines (+1,116 B, +32 rows; 567 changed, 32 appended, 0 removed);
+    changed rows: icf_comprate 300/320, icf_cost 99/99, icf_reftype 84/112
+    (rt 8..28), sr_inter_* 84. Root cause: the uni loop draws 3 cols x 3 ctx
+    (+12 LCG) shifting the fixture stream; fixes inter_cost.cpp:195-202
+    [1]/[2] alias. All 14 .obu unchanged; decode gates green; GATE 920,805 B
+    / 442 lines diff 0; expected_p2search 60,034 B / 665 rows diff 0.
+    fe87e45 P2-12d: decoded masked-compound artifact C2 (group-1
+    COMPOUND_DIFFWTD) + cmp 17 oracle + -InterSearchM 64 decode gate.
+    Artifact C2: structural_inter_search64_masked.obu 219 B (sha256
+    7B137ACDEB810509BDE1C0C268E5BEC77081D913BB29D738CFD62652F0F39332) +
+    inter_search64_masked_recon.raw 6,144 B (sha256
+    1F0D56A44A3276A0F83E413784C4AD84F6D03BED41A7D3F0DC4B679E571D846D).
+    3 frames: F0/F1 identical to artifact C; F2 decided on the DIFFWTD_38
+    masked blend of r1 (LAST) and f0 (BWDREF) using l17
+    buildCompoundDiffwtdMask + blendA64Mask. Chosen block: 64x64 single
+    leaf, NEAREST_NEARESTMV LAST+BWDREF at MV (0,0)/(0,0),
+    comp_group_idx=1, COMPOUND_DIFFWTD (type 3), mask_type=0, lumaDist 0;
+    candidate 2 (avg) lumaDist 348496; chosen fast cost 379919 vs avg
+    44882164. Group-1 symbols exercised: comp_group_idx=1 + diffwtd mask
+    literal; NOT compound_type/wedge: is_interinter_compound_used(
+    COMPOUND_WEDGE, 64x64)=false, so writeCompoundMode emits comp_group_idx
+    then the mask literal at 64x64 (wedge not signalable at 64x64). cmp 17
+    hybrid row (candidates+lumaFastDist driver trace; costs/rates
+    compiled-SVT: chosen 3 cost 379919 / luma 5747 / chroma 0 /
+    compoundRate 1745; cand 2 44882164/4155/153; cand 5 (NEW_NEARESTMV
+    DIFFWTD (0,4)) 32605901/1745). expected_rdo 659,338 -> 659,841 B / 6,550
+    -> 6,551 lines (+503 B, 1 row), sha256 EC503468F62ACAEE3A7D39C164F1427B
+    84029774BFAA1F9E2BA9087255C2591C. l6 cmp replay extended to 6 rows (row
+    17: best 3; all 4 outputs/cand vs compiled SVT incl. group-1
+    compoundRate 1745); l19 C2 test pins TU==.obu, trace==cmp 17,
+    recon==raw, chosen fields. RED: test_p2_12_compound_artifact.cpp(375)
+    REQUIRE(readFileBytes("...structural_inter_search64_masked.obu",
+    &artifact)) values REQUIRE(false); 1 case, 0 passed, 1 failed;
+    assertions 2 | 1 passed 1 failed. GREEN: l19 22/22 / 66,829; l6 374/374
+    / 552,980; ctest 20/20 @ 373.76 s at fe87e45. Decode: ffmpeg
+    8.0.1-full_build, -InterSearchM 64 exit 0, yuv420p 18,432 B (3 frames),
+    9/9 planes 1:1 (F0 vs ecs432_recon_*, F1 vs inter_search64_recon.raw, F2
+    vs masked recon raw); libaom-av1 cross-decode 18,432 B, 0 differing
+    (sha256 94BE9F8E82CE820FE10E16161AFFF34256827B5F649D2839149667FD9208
+    0100); 15 gates green. Decoded F2 Y == DIFFWTD_38 blend(r1,f0)+residual
+    exactly (diff 0; vs inverse-mask blend 1,997/4,096) -> decoder read
+    mask_type 0 and comp_group_idx 1. Mask-symbol mutation (1-bit flips of
+    committed artifact tail; inter2 tile bytes 216..218): byte 217 bit 4
+    (0x93 -> 0x83): dav1d exit 0/18,432 B but F2 diverges Y 1,677/4,096, U
+    504/1,024, V 162/1,024 (2,343/6,144), F0+F1 0/12,288; libaom-av1 rejects
+    frame 2 (12,288 B only); byte 218 bit 7 / byte 216 bit 0: both decoders
+    drop frame 2 (12,288 B).
+    c19fbc4 P2-12c (mask row): compiled-SVT G2 oracle for DIFFWTD mask_type
+    selection (pick_interinter_seg, the DIFFWTD arm of
+    pick_interinter_mask) + l17 replay + expected_rdo append. Extracts in
+    svt_rdo_gen.c (+168 lines; pre-12c2 prefix byte-identical):
+    definitions.h:716 negative_to_zero; inter_prediction.c diffwtd_mask :71,
+    diffwtd_mask_highbd :82, build_compound_diffwtd_mask_highbd :142,
+    build_compound_diffwtd_mask_c :157, wedge_sse_from_residuals_c :2468;
+    enc_inter_prediction.c pick_interinter_seg :540. rdo_shims.h shims:
+    MAX_SB_SIZE/SQUARE, AOM_BLEND_A64_*, DIFF_FACTOR, WEDGE_WEIGHT_BITS,
+    MAX_MASK_VALUE, RTCD pointer->C maps, InterCompCtrls.use_rate. main_rdo.c
+    Section 18 emits 10 pi_seg rows (64x64 x3, 32x32 x3, 8x8 x2, 16x16,
+    32x8; use_rate 0/1; inv 0/1): rows 0,3,5,7,9 -> mask_type 0 (DIFFWTD_38);
+    rows 1,2,4,6,8 -> mask_type 1 (DIFFWTD_38_INV). New l17 test
+    test_p2_12c_mask_golden.cpp replays through inter::pickInterinterMask
+    with COMPOUND_DIFFWTD (4 echoed fixture checksums + mask_type). RED:
+    REQUIRE(rows == 10) values 0 == 10. GREEN: l17 198/198 / 165,666; l16
+    363/363 / 7,066,398; l6 374/374 / 552,980; l19 22/22 / 66,829; ctest
+    20/20 @ 373.60 s at c19fbc4. expected_rdo 659,841 -> 660,376 B / 6,561
+    lines (+535 B, +10 rows appended, 0 changed/removed; the whole 12d file
+    is an exact byte prefix), sha256 08E16982009544A980E8368408452C33331DF1
+    B9DBF011578A220D34AA4DF8DD; golden_rdo re-run byte-identical.
+    MEASURED at c19fbc4 (Lead re-verified): main GATE 920,805 B / 442 lines
+    / diff 0; golden_rdo 660,376 B / 6,561 lines / diff 0 + 659,338 and
+    659,841 prefixes byte-identical (the 658,222 prefix is NOT identical -
+    12c re-baselined 567 rows); golden_p2search 60,034 B / 665 rows / diff
+    0; 15 committed .obu (14 old byte-identical + 219 B artifact C2) + 4
+    recon raws (hashes match); all six decode gates (-Inter 64, -Inter2 64,
+    -InterSearch 64, -InterSearch2 64, -InterSearchC 64, -InterSearchM 64)
+    exit 0 (6/6 or 9/9 planes) under ffmpeg 8.0.1-full_build; ctest -R
+    "pipeline|l19_encoder|l8_bitstream|l7_entropy|l17_inter|l16_rdo" 6/6 @
+    71.08 s.
+    Deviations: mask G2 row is DIFFWTD-arm only (pick_interinter_seg); the
+    WEDGE arm (pick_interinter_wedge -> pick_wedge) is NOT extracted and
+    named blocked: needs the precomputed wedge-mask family
+    inter_prediction.c:1525-2223 (~700 lines: wedge_signflip_lookup 398
+    lines, wedge_codebook_16_* tables, WedgeParamsType lookup with mask
+    pointers, init_wedge_primary_masks/init_wedge_signs/init_wedge_masks,
+    svt_av1_init_wedge_masks) + subtract_block/sum_squares_i16/wedge
+    delta-squares/sign helpers + shim surgery (EbPictureBufferDesc
+    y_buffer/y_stride; a real wedge_params_lookup replacing rdo_shims'
+    bits-only table; svt_aom_is_interintra_wedge_used is already extracted
+    earlier in svt_rdo_gen.c and reads wedge_params_lookup[bsize].bits so
+    the full table must precede it) + an init call; wedge selection remains
+    pinned by the l17 fixed-sign transcription test + l7 writer tests / G2
+    cmp rows 12-15 (32x32/8x8) (follow-up; likely with P2-15 inter-intra);
+    cmp 17's trace still carries the driver-produced mask_type 0 - mask_type
+    SELECTION is now compiled-SVT-oracled at 64x64/32x32 and the decoded C2
+    proves the decoder read mask_type 0 + comp_group_idx 1; C2 exercises
+    comp_group_idx + diffwtd mask literal at 64x64 only; compound_type/
+    wedge_idx/wedge_sign not emitted there.
+    PRE-EXISTING DEFECT flagged, NOT fixed (out of p2-m2i's partition; fix
+    as P2-12e): src/l18_picmgmt/cdfavg.h:62 `constexpr int UNIDIR_COMP_REFS
+    = 9;` (comment "BWDREF_ALTREF_FRAMES + 1") and :165
+    `uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1]
+    [CDF_SIZE(2)]` = [3][8][3] vs reference [3][3][3]; l7 inter_symbols.h:122
+    is already 4. Lead-verified live. Fix + tests in P2-12e.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -7173,16 +7289,28 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   .obu; ctest 20/20 @ 373.08 s; GATE 920,805 B / 442 lines / diff 0;
   expected_p2search 60,034 B. Flagged UNIDIR_COMP_REFS 2 -> 4 defect +
   missing pick_interinter_mask G2 row + undecoded masked compound block.
-  NEXT ACT: P2-12c (UNIDIR_COMP_REFS 2 -> 4 in rate_est.h/rdo_shims.h with
-  reference enum anchor; re-baseline ~567 expected_rdo rows; add
-  pick_interinter_mask G2 row; verify compile + prefix/rows) and P2-12d
-  (decoded masked-compound artifact C2: 32x32-leaf or 8x8-cell where wedge/
-  DIFFWTD wins, group-1 symbols comp_group_idx=1/compound_type/mask literal
-  + sign exercised through the real decoder, 9/9 planes; or fold masked
-  block into P2-15 artifact F if cleaner); then P2-13 artifact D (OBMC +
-  warped motion), P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F
-  (inter-intra + IFS), P2-16 close (P2 reference-port floor ~4,100 nb, band
-  4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  After P2-12c/P2-12d/mask row (440d4ce, fe87e45, c19fbc4): UNIDIR_COMP_REFS
+  2 -> 4 with G2 Section 16 uni rows (expected_rdo re-baselined: 658,222 ->
+  659,338 B / 6,518 -> 6,550 lines, 567 changed / 32 appended); artifact C2
+  structural_inter_search64_masked.obu (219 B, group-1 COMPOUND_DIFFWTD
+  decoded, -InterSearchM 64, 9/9 planes, libaom cross-decode) + cmp 17 +
+  Section 18 pi_seg 10 rows (DIFFWTD mask_type selection); expected_rdo
+  660,376 B / 6,561 lines (659,338 and 659,841 prefixes byte-identical);
+  l6 374/374 / 552,980, l16 363/363 / 7,066,398, l17 198/198, l19 22/22 /
+  66,829, ctest 20/20 @ 373.60 s at c19fbc4; GATE 920,805 B / 442 lines /
+  diff 0; 15 .obu + 4 recon raws. Flagged: l18 cdfavg.h UNIDIR_COMP_REFS=9
+  defect; wedge-arm G2 row blocked (wedge-mask family not extracted).
+  NEXT ACT: P2-12e (l18 cdfavg.h UNIDIR_COMP_REFS 9 -> 4 + dimension/tests;
+  small fix first, no golden change) and P2-13 artifact D (OBMC + warped
+  motion: header is_motion_mode_switchable=1, allow_warped_motion=1; wire
+  P2-4/P2-8 refinements into injNonSimpleModes with real InjNsWalls, OBMC/
+  warped prediction + precomputeObmcData; emit writeMotionMode; recover
+  wm_params; trans_face_off=0; RED refinement transcription + decision row
+  + decode 1:1; motion_mode symbol matches decoder context); then P2-14
+  artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS; may carry
+  the wedge-mask extraction/G2 row), P2-16 close (P2 reference-port floor
+  ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C
+  ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

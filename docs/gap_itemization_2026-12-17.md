@@ -124,6 +124,19 @@
 > UNIDIR_COMP_REFS 2 -> 4 defect (rate_est.h:226, rdo_shims.h:334; ~567
 > expected_rdo rows re-baseline; fix P2-12c, lead sign-off given). Neither
 > is a coverage ledger move.
+> **UPDATE 9 (same day): P2-12c 440d4ce fixed UNIDIR_COMP_REFS 2 -> 4
+> (expected_rdo re-baselined 658,222 -> 659,338 B / 6,550 lines: 567
+> changed, 32 appended; G2 Section 16 uni rows); P2-12d fe87e45 added
+> decoded group-1 masked-compound artifact C2
+> `structural_inter_search64_masked.obu` 219 B + cmp 17 + `-InterSearchM 64`
+> (9/9 planes, libaom cross-decode; expected_rdo 659,841 B / 6,551 lines);
+> c19fbc4 added the compiled-SVT DIFFWTD mask_type oracle (Section 18
+> `pi_seg` 10 rows; expected_rdo 660,376 B / 6,561 lines; l17 replay
+> test_p2_12c_mask_golden.cpp).** 15 `.obu` committed. Named follow-ups:
+> wedge-arm G2 row blocked (needs precomputed wedge-mask family ~700 lines
+> + helpers + shims + init); l18 `cdfavg.h` UNIDIR_COMP_REFS = 9 defect
+> (fix P2-12e); neither is a coverage ledger move; the ~4,100 nb P2 floor
+> estimate is not re-struck.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

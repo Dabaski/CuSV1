@@ -350,6 +350,36 @@ rdo_shims.h:334; reference definitions.h:1396-1410; ~567 expected_rdo rows
 re-baseline; fix P2-12c). P2 remaining: P2-12c, P2-12d (decoded
 masked-compound artifact C2), P2-13..P2-15 artifacts D-F, P2-16 close.
 
+**P2-12c + P2-12d LANDED (2026-12-17):** 440d4ce fixed UNIDIR_COMP_REFS
+2 -> 4 (rate_est.h/rdo_shims.h; reference definitions.h:1409) + G2 Section
+16 uni rows; RED l16 REQUIRE(2==4)/REQUIRE(t.size()==11) 0==11, l6
+REQUIRE(cdfRows.size()==3) 0==3; GREEN l16 363/363 / 7,066,398, l6 374/374
+/ 552,980; ctest 20/20 @ 376.80 s; expected_rdo re-baselined 658,222 ->
+659,338 B / 6,518 -> 6,550 lines (567 changed: icf_comprate 300/320,
+icf_cost 99/99, icf_reftype 84/112 rt 8..28, sr_inter_* 84; +32 appended;
+root cause uni loop 3 cols x 3 ctx +12 LCG shifting the fixture stream;
+fixes inter_cost.cpp:195-202 [1]/[2] alias). fe87e45 added decoded masked
+artifact C2 structural_inter_search64_masked.obu 219 B (F2 64x64 leaf
+NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0), comp_group_idx=1,
+COMPOUND_DIFFWTD type 3, mask_type 0, lumaDist 0; chosen cost 379919 vs avg
+44882164; recon raw 6,144 B) + cmp 17 hybrid row + -InterSearchM 64 (9/9
+planes, libaom cross-decode 0 differing; mask-symbol mutation byte 217 bit
+4 -> F2 2,343/6,144 differ + libaom rejects frame 2); expected_rdo 659,841
+B / 6,551 lines. c19fbc4 added the compiled-SVT pick_interinter_seg
+(DIFFWTD arm) oracle: svt_rdo_gen +168 lines; G2 Section 18 pi_seg 10 rows
+(rows 0,3,5,7,9 mask_type 0 DIFFWTD_38; rows 1,2,4,6,8 mask_type 1
+DIFFWTD_38_INV); l17 replay test_p2_12c_mask_golden.cpp; expected_rdo
+660,376 B / 6,561 lines (+10 rows, 0 changed; 12d file exact prefix);
+ctest 20/20 @ 373.60 s; l19 22/22 / 66,829; GATE unchanged 920,805 B / 442
+lines; expected_p2search 60,034 B; 15 committed .obu. Deviations: mask G2
+row DIFFWTD-arm only (WEDGE arm blocked: needs precomputed wedge-mask
+family ~700 lines inter_prediction.c:1525-2223 + helpers + shims + init;
+wedge selection pinned by l17 fixed-sign transcription + l7 writer tests /
+G2 cmp rows 12-15); C2 exercises comp_group_idx + diffwtd mask literal at
+64x64 only. FLAGGED pre-existing defect, NOT fixed:
+src/l18_picmgmt/cdfavg.h:62 UNIDIR_COMP_REFS = 9 ([3][8][3] vs [3][3][3]);
+fix P2-12e. P2 remaining: P2-12e, P2-13..P2-15 artifacts D-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

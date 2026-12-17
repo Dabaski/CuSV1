@@ -124,6 +124,25 @@ Mode-decision/composition remain project-defined policy.
     libaom-av1 cross-decode 18,432 B with 0 differing bytes. Gate:
     `tools/verify_decode4.ps1 -InterSearchC 64`. The four older inter gates
     and the nine keyframe artifacts are unchanged.
+- **Inter searched 3-frame masked-compound stream, artifact C2 (P2-12d,
+    2026-12-17): content 1:1, 9/9 planes.**
+    `structural_inter_search64_masked.obu` (219 B: 3 frames; F0/F1 identical
+    to artifact C; 64x64 4:2:0 q100; F2 = 64x64 single leaf
+    NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0), comp_group_idx=1,
+    COMPOUND_DIFFWTD type 3, mask_type 0 = DIFFWTD_38 blend of r1/f0, lumaDist
+    0; candidate 2 average lumaDist 348496; chosen fast cost 379919 vs avg
+    44882164). Decodes under ffmpeg to 18,432 B = 3 frames: F0 vs
+    `ecs432_recon_y/u/v`, F1 vs `inter_search64_recon.raw`, F2 vs the
+    committed `inter_search64_masked_recon.raw` (6,144 B); 9/9 planes 0
+    differing; libaom-av1 cross-decode 18,432 B with 0 differing bytes.
+    Decoded F2 Y equals the DIFFWTD_38 blend(r1, f0) plus residual exactly
+    (diff 0; inverse-mask blend differs 1,997/4,096), proving the decoder
+    read comp_group_idx=1 and mask_type 0. Mask-symbol mutation on the
+    committed tail: byte 217 bit 4 -> F2 differs Y 1,677/4,096, U 504/1,024,
+    V 162/1,024 (libaom-av1 rejects frame 2); bytes 218 bit 7 / 216 bit 0 ->
+    both decoders drop frame 2. Gate: `tools/verify_decode4.ps1
+    -InterSearchM 64`. The five older inter gates and the nine keyframe
+    artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -553,14 +572,16 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is FOURTEEN .obu files
+the top of this file), so the committed artifact set is FIFTEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
 the P2-11b searched 2x2 grid 2-frame stream, + `structural_inter_search64_compound.obu`,
-the P2-12b 3-frame multi-reference + compound stream; plus their committed recons
-`inter_search64_recon.raw`, `inter_search64_g32_recon.raw` and
-`inter_search64_compound_recon.raw`, 6,144 B each),
+the P2-12b 3-frame multi-reference + compound stream, +
+`structural_inter_search64_masked.obu`, the P2-12d 3-frame masked-compound
+stream; plus their committed recons `inter_search64_recon.raw`,
+`inter_search64_g32_recon.raw`, `inter_search64_compound_recon.raw` and
+`inter_search64_masked_recon.raw`, 6,144 B each),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
