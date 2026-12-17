@@ -33,17 +33,19 @@ l16_rdo         rate-estimation + trellis + symbol costs + mode config
                                        + P2-7 pred-context/fast-cost + P2-8
                                        refinement drivers/InjNsDrivers; P2-6
                                        wired into l6; P2-9/P2-10/P2-11 add
-                                       no l16 code)
+                                       no l16 code, P2-12b adds md_slices2.h
+                                       wedge carrier fields)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1 + P2-8a refinement helpers
                                        + P2-9a model_rd/psy/switchable-rate
                                        + P2-9b IFS/dispatcher; P2-10a/P2-11
-                                       consume them from l6)
+                                       consume them from l6; P2-12b fixes the
+                                       64x64 DIFFWTD tempMask)
 l18_picmgmt     picture management + threading
                                        (host; A10P/A10Q/A10R/A10S)
-l19_encoder     M1 seam: forced-inter + P2-10b/P2-11b searched drivers
-                                       (host; M1-a4b/a4c + P2-10b/P2-11b;
-                                       tests only)
+l19_encoder     M1 seam: forced-inter + P2-10b/P2-11b/P2-12b drivers
+                                       (host; M1-a4b/a4c + P2-10b/P2-11b/
+                                       P2-12b; tests only)
                           |
              tools/golden_gen (the gate)
              tools/bench (perf)
@@ -362,6 +364,74 @@ named. 91 cases / 783 assertions.
  wedge/diffwtd; enable_jnt_comp off first, compound_idx == 1 asserted,
  order hints off).
 
+ P2-12a (`a288161`, 2026-12-17) and P2-12b (`6257c43`) landed the
+ multi-reference + compound surface (artifact C, 3-frame v5 stream).
+ P2-12a: `inter_rate_bridge` copies the real `compound_type_cdf` /
+ `wedge_idx_cdf` defaults (was uniform rows); `inter_decision` grows
+ `kMaxRefTypeIdx` 8 -> 29, `refListMode` 1 = {LAST, BWDREF, LAST+BWDREF}
+ (reference_mode SELECT), `InterRefsTraceInput`/`Output` +
+ `runInterRefsTrace` (3-entry list bits: `estimate_ref_frame_type_bits`
+ LAST/BWDREF/compound type 8 + `estimate_ref_frames_num_bits`) and
+ `InterCompoundTraceInput`/`Output` + `runInterCompoundTrace`
+ (`svt_aom_inter_fast_cost` + `get_compound_mode_rate` over the
+ artifact-C candidate matrix); `tests/test_p2_12_compound.cpp` replays the
+ 12 `refs` + 4 `cmp` G2 rows. P2-12b: `inter_decision` gains ref1 planes
+ (`pcs.refPicPtrArray[1][0]` BWDREF) + `multiRef`/`enableMaskedCompound`
+ input, a second ME list, masked-compound injection (injCompModes adds
+ DIFFWTD group-1 candidates), `prepareMaskedCompound` (p0/p1 prediction
+ through the real dispatcher, residual1/diff10, l17 `pickInterinterMask`
+ with quantizer `y_dequant_qtx[100][1]` and fullLambda 33,847, useRate=1,
+ picked wedge/mask written back), compound fields through
+ runStage0/trace/fillClBlk and `decideInterCompoundBlock64`;
+ `inter_emission` gains `InterSearchedMultiRefPlan` +
+ `writeSearchedInterMultiRefLeafSymbols` (SELECT-mode ref bits, compound
+ mode, drl + mv suffix for single/compound modes, final
+ `writeCompoundMode` masked on / jnt off); `pipeline::encodeFrameInterQ`
+ takes `ref1Y/U/V` + `searchedMultiRef`; `inter_rate_bridge`
+ heap-allocates `EcFrameContext` (17,440 B) + `InterFc` (2,274 B) +
+ `FcSyntaxCdfs` (12,350 B) in `buildDefaultInterRateTables` (the ~32 KB
+ stack aggregates behind the ~24 KB `InterGridDecision` caused the l19
+ artifact-B stack-overflow SIGSEGV while `InterDecisionTrace` was enlarged;
+ values unchanged: GATE/`golden_rdo` byte-identical; `kInterDecisionMaxCands`
+ kept 24); `md_slices2.h` `InterInjectedCandidate` +=
+ `wedgeIndex`/`wedgeSign`; `md_core.h` `MdCand` and
+ `coding_loop_driver` `BlockModeInfo` carry the compound fields + chroma-L1
+ ref planes through `InterPredictionArgs`/carrier. l6 P2-12a filtered
+ 2/2 cases / 408 assertions at `6257c43` (372 at `a288161`; the test file
+ grew by 14 lines (+14/-2) in P2-12b); cmp rows 5 (case 16 nc=7), strict-< argmin
+ over the fast costs == 2 (cost 274,676, compoundRate 153). Artifact C
+ `structural_inter_search64_compound.obu` 218 B + committed
+ `inter_search64_compound_recon.raw` 6,144 B are l8/l19 goldens (the
+ driver is in the l19 section below; decode gate `-InterSearchC 64`).
+ `expected_rdo.txt` 652,752 -> 657,717 -> 658,222 B / 6,501 -> 6,517 ->
+ 6,518 lines (+12 `refs` + 5 `cmp`; first 652,752 bytes byte-identical;
+ sha256 5675722A...3A23BC). l16_rdo 361/361 / 7,066,251; ctest 20/20
+ @ 373.15 s at `a288161` and 373.08 s at `6257c43` (commit-message times;
+ lead re-ran the six filtered targets pipeline, l19_encoder, l8_bitstream,
+ l7_entropy, l17_inter and l16_rdo 6/6 in 70.91 s at `6257c43`); GATE 442 /
+ 920,805 B diff 0; expected_p2search 665 / 60,034 B unchanged. Named
+ deviations: artifact C's decoded block is COMPOUND_AVERAGE (group 0) -
+ the DIFFWTD candidates are injected, mask-picked (mask type 0) and
+ fast-costed but lose on the average-of-recons source (dist 0); group-1
+ emission/masked prediction are pinned by l7 writers + G2 `cmp` rows +
+ the l19 trace only (wedge not signalable above 32x32; P2-12d);
+ `pick_interinter_mask` has no compiled-SVT G2 row yet (P2-12c); `cmp` 16
+ is hybrid; reference-border contract unchanged (8 px); both inter frames
+ single 64x64 leaves (TX_64X64 luma + TX_32X32 chroma); 8-bit 4:2:0 only;
+ no C ABI/CLI/y4m/IVF and no full RD. FLAGGED pre-existing defect, NOT
+ fixed (P2-12c next, lead sign-off given): `UNIDIR_COMP_REFS` is 2 at
+ `6257c43` in `src/l16_rdo/rate_est.h:226` and
+ `tools/golden_gen/rdo_shims.h:334` vs the reference 4
+ (`definitions.h:1400/:1409`: BWDREF_ALTREF_FRAMES = 3, + 1 = 4), so the
+ [UNIDIR_COMP_REFS - 1] tables are [][1] vs [][3] and `uni[1][1]` aliases
+ `comp_ref[0][0]`; fixing it moves ~567 G2 rows (first change line 5124
+ `sr_inter_swi`), not done in P2-12; artifact C uses only the BIDIR pair
+ {LAST, BWDREF} (comp type 8), so no artifact is affected. Next: P2-12c
+ (fix + re-baseline + `pick_interinter_mask` G2 row), P2-12d (decoded
+ masked-compound artifact), P2-13 artifact D (OBMC + warped motion),
+ P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS),
+ P2-16 close.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -487,6 +557,24 @@ above, not zeros).
  intra stream byte-for-byte). TX_64X64 folds to the DCTONLY set (no
  symbol). Tests: l7 98/98 cases, 97,521 assertions at 404e668/791343c.
 
+ P2-12a (`a288161`, 2026-12-17): the compound-mode CDF families and
+ writers landed in `inter_symbols.{h,cpp}`: `compound_type_cdf` /
+ `wedge_idx_cdf` on `InterFc` with mechanical-extract defaults
+ (`inter_compound_type_cdfs_default.inc` /
+ `inter_wedge_idx_cdfs_default.inc`; `cabac_context_model.c:393-422`);
+ `InterMbMi` gains `interinter_type`/`wedge_index`/`wedge_sign`/
+ `mask_type`; writers `writeCompGroupIdx`, `writeCompoundIndex`,
+ `writeCompoundType` (symbol = type - COMPOUND_WEDGE = 2), `writeWedgeIdx`
+ (16), `writeWedgeSign` (literal bit), `writeDiffwtdMaskType` (1 literal
+ bit) and the reference-ordered aggregate `writeCompoundMode`
+ (`entropy_coding.c:5277-5338`: is_any_masked_compound_used gating, jnt-off
+ `compound_idx == 1` assertion, group-0 cmp_idx vs group-1
+ compound_type/wedge_idx/sign/mask). 3 new `test_inter_symbols` cases
+ (compound/wedge default rows; `writeCompoundMode` walk vs oracle;
+ no-second-reference no-op + wedge sign/mask bit widths); l7_entropy
+ 101/101 cases / 97,587 assertions (was 98/98 / 97,521 at `36d760e`;
+ live exe at `6257c43` re-run 101/101 / 97,587).
+
 A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
 A5E (2026-11-13) added `inter_symbols.{h,cpp}` (818 nb): the inter symbol + context surface of `entropy_coding.c` (comp/intra-inter/motion-mode/inter-mode/drl/mv/filter/ref-mode families and write_ref_frames) with the 19 inter CDF default extracts. The frame-header and tile writers stay parked.
@@ -569,6 +657,37 @@ the committed gate (see `docs/bitstream.md` for the narrative):
  `-Inter2 64`, `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6
  planes under 8.0.1. l8 tests stay 37/37 cases / 6,566 assertions (no l8
  source/test change in P2-11b; the `dtrace2` rows are replayed in l6).
+
+ P2-12a (`a288161`, 2026-12-17): `writeSequenceHeaderObuV3` takes
+ `enableMaskedCompound` (the SPS enable_masked_compound bit at :2802;
+ default 0 keeps the earlier SPS byte-identical); `InterFrameHeaderParams`
+ carries the refresh mask, `ref_dpb_index[7]`, reference_mode and
+ allow_high_precision_mv; `writeInterFrameHeaderV5` is V3/V4's shared
+ `writeInterFrameHeaderParams` writer plus those fields; `bsf3FrameObuV3`
+ grows a params form (`bsf3FrameObuV3WithParams`) and `bsf3FrameObuV5` is
+ its wrapper; `assembleThreeFrameTUv5` packs TD + SPS(multi, masked=1) +
+ key OBU v3 + TD + inter1 OBU v5 + TD + inter2 OBU v5. 3 new
+ `test_bitstream` cases (header v5 == v4 for the v4 params + field bit
+ offsets; masked SPS == multi SPS plus one bit; three-frame TU v5
+ assembly). P2-12b (`6257c43`): artifact C
+ `structural_inter_search64_compound.obu` (218 B, sha256
+ 5EA64EAC...67F1EF) + `inter_search64_compound_recon.raw` (6,144 B, sha256
+ F1B7E76B...77771F) joined the committed set (14 `.obu` + 3 recon raws; the
+ 13 old `.obu` and the two earlier raws are byte-identical). Artifact C is
+ the 3-frame v5 stream: F0 = CS4 c32 keyframe (refresh slot 0); F1 = CS4
+ shifted down 4 luma / 2 chroma rows, searched single-ref LAST NEWMV
+ mv (4,-32), reference_mode SELECT, refresh 0x02 (slot 1), ref_dpb all slot
+ 0; F2 = 50/50 rounded average of the f0/r1 recons, ref list {LAST=r1 slot
+ 1, BWDREF=f0 slot 0, LAST+BWDREF}, chosen candidate 2 =
+ NEAREST_NEARESTMV compound AVERAGE LAST+BWDREF (MV (0,0)/(0,0), dist 0,
+ cost 274,676; DIFFWTD candidates 3/5 lose on this source), ref_dpb LAST=1
+ / BWDREF=0, refresh 0x04; SPS multi, enable_masked_compound=1, jnt off,
+ order hints off. `tools/verify_decode4.ps1 -InterSearchC 64` decodes
+ 18,432 B = 3 frames under ffmpeg 8.0.1 on PATH: F0 vs `ecs432_recon_*`,
+ F1 vs `inter_search64_recon.raw`, F2 vs `inter_search64_compound_recon.raw`,
+ 9/9 planes 0 differing; libaom-av1 cross-decode 18,432 B, 0 differing;
+ the four earlier gates re-run content-1:1. l8_bitstream 40/40 cases /
+ 6,924 assertions (+3 cases; exe re-run at the docs pass matches).
 
  M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
  `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
@@ -866,6 +985,29 @@ stay parked named.
  `efc5168` and 374.82 s at `36d760e` (commit-message times). Next: P2-12
  artifact C (multi-reference + compound).
 
+ P2-12a/P2-12b (2026-12-17, `a288161`/`6257c43`): P2-12a added NO l16_rdo
+ source (the l7 compound writers and G2 `refs`/`cmp` rows consume the
+ landed l16 `estimateRefFrameTypeBits`/`estimateRefFramesNumBits`/
+ `getCompoundModeRate`/`svtAomInterFastCost`); P2-12b added the
+ `md_slices2.h` `InterInjectedCandidate` `wedgeIndex`/`wedgeSign` carrier
+ fields (+4 lines; no l16 function change). `golden_rdo` gained 12 `refs`
+ rows (P2-12a: 3-ref list bits for LAST/BWDREF/BIDIR compound type 8 +
+ `estimate_ref_frames_num_bits`) and 5 `cmp` rows (P2-12a cases 12-15,
+ 15-candidate compound matrix; P2-12b case 16 the 7-candidate artifact-C
+ cell, hybrid: candidate list + lumaFastDist measured on the port driver,
+ costs/rates compiled-SVT), replayed by l6
+ `tests/test_p2_12_compound.cpp`. `expected_rdo.txt` is 6,518 lines /
+ 658,222 B after P2-12b (P2-12a 6,517 / 657,717; P2-11a 6,501 / 652,752;
+ the 652,752-byte prefix is byte-identical; sha256 5675722A...3A23BC).
+ l16_rdo stays 361/361 cases / 7,066,251 assertions; ctest 20/20 @ 373.15 s
+ at `a288161` and 373.08 s at `6257c43` (commit-message times). FLAGGED
+ pre-existing defect, NOT fixed in P2-12 (P2-12c): `UNIDIR_COMP_REFS` is 2
+ at `6257c43` in `rate_est.h:226` vs the reference 4, so the
+ `uni_comp_ref_cdf`/`uniCompRefFacBits` [UNIDIR_COMP_REFS - 1] columns are
+ [][1] vs [][3]; fixing it moves ~567 G2 rows (first change line 5124
+ `sr_inter_swi`). Next: P2-12c (fix + re-baseline + `pick_interinter_mask`
+ G2 row), P2-12d (decoded masked-compound artifact).
+
  P2-8a/P2-8b (2026-12-17, `05d4f99`/`35a6133`): the l17 refinement helpers
  and the l16 refinement drivers landed. `inter_search.{h,cpp}` (261+582
  lines) adds `interIntraSearch` (`mode_decision.c:343-511`; 4-mode loop
@@ -1159,6 +1301,23 @@ mode-config conveyor and the pure-arithmetic mode-decision helpers).
  pin l17 directly for P2-11 (the `dtrace2` rows are the l6 driver + l16
  fast-cost oracle). Next: P2-12 artifact C (multi-reference + compound).
 
+ P2-12b (2026-12-17, `6257c43`): the only l17_inter source change is the
+ 64x64 DIFFWTD `tempMask` fix in `pickInterinterSeg`
+ (`inter_prediction.cpp:1098` at `6257c43`): `tempMask[2*32*32]` ->
+ `tempMask[2*64*64]`. The reference sizes the buffer `2 * MAX_SB_SQUARE`,
+ and `is_interinter_compound_used` admits DIFFWTD at 64x64 (only WEDGE stops
+ at 32x32), so the old 2,048 B stack buffer overflowed on the 4,096 B
+ 64x64 mask. RED: l19 artifact-C calibration run exit -1073740791
+ (0xC0000409), trace reached `inject candTotal=7` then crashed inside
+ `prepareMaskedCompound`; with the fix DIFFWTD candidates 3/5 pick mask
+ type 0 at 64x64. l17_inter stays 198/198 cases / 165,666 assertions (no
+ l17 test-count change; exe re-run at the docs pass matches); no G2 row
+ pins l17 directly for P2-12 (the DIFFWTD mask pick is port-produced; a
+ compiled-SVT `pick_interinter_mask` row is P2-12c). Artifact C and the
+ decode gate are in the l19 section below. Next: P2-12c (UNIDIR_COMP_REFS
+ fix + re-baseline + `pick_interinter_mask` G2 row), P2-12d (decoded
+ masked-compound artifact).
+
  P2-8a (2026-12-17, `05d4f99`): the refinement helpers the P2-8b l16
  drivers consume landed in `enc_prediction.{h,cpp}` / `inter_prediction.{h,cpp}`:
  `calcTargetWeightedPred` (`enc_inter_prediction.c:1755-1819` over the
@@ -1208,14 +1367,16 @@ and the dead `USE_LIMITED_PREC_MULT` branch stay parked. Host only.
 ## l18_picmgmt - picture management + threading (A10P/A10Q/A10R/A10S)
 A10P (2026-11-14) created the first picture-management layer (913 nb, ctest target l18_picmgmt): pic_buffer_desc layout calc/assign + ctor/update, reference_object ring/param updates, sequence_control_set resolution/copy, svt_threads synchronization primitives, and the pcs.c geometry/alloc-size helpers. A10R (2026-11-14) added resource coordination/sys resource/pic manager (1,397 nb). A10S (2026-11-14) added pcs/SCS/encode-context updates (251 A10 + 32 A4 + 7 A11 + 4 A13). A10Q (2026-11-14) added encdec.{h,cpp} + cdfavg.{h,cpp} (1,504 A10 + 15 A3 + 82 A4 + 6 A13): the enc_dec_process/segments/tasks/results surface, the MD-scan family, the PD0/light-PD1 detectors, the SSIM/SSE quality arithmetic and the avg_cdf_symbol family. Host only; the allocation/ctor/dctor walls are parked named.
 
-## l19_encoder - the M1 forced-inter drivers + P2-10b/P2-11b searched drivers (2026-12-17)
+## l19_encoder - the M1 forced-inter drivers + P2-10b/P2-11b/P2-12b searched drivers (2026-12-17)
 
 M1 sealed the encoder seam (`src/l19_encoder`, ctest target #20; M1-a5
 closed 2026-12-17). The stack is still calls-only-from-tests: no C ABI,
 CLI, y4m or IVF and no full RD. M1 added forced decisions only; P2-10b
 adds the first searched-decision driver (`encodeSearchedInterFrame`, one
-64x64 leaf) and P2-11b adds the searched 2x2 grid driver
-(`encodeSearchedInterGrid2x2Frame`, four 32x32 leaves).
+64x64 leaf), P2-11b adds the searched 2x2 grid driver
+(`encodeSearchedInterGrid2x2Frame`, four 32x32 leaves) and P2-12b adds
+the multi-reference + compound 3-frame driver
+(`encodeSearchedInterCompoundFrame`).
 
 - Adapters (landed earlier in M1): `inter_predict_adapter.{h,cpp}` (a1,
   `cl::InterPredictionFn`), `transform_adapter.{h,cpp}` (a2a) and
@@ -1259,6 +1420,32 @@ adds the first searched-decision driver (`encodeSearchedInterFrame`, one
   `bitstream::assembleTwoFrameTUv4`. Output: artifact B
   `structural_inter_search64_g32.obu` 236 B + `inter_search64_g32_recon.raw`
   6,144 B.
+- P2-12b (`6257c43`): `encodeSearchedInterCompoundFrame`
+  (`forced_inter_driver.cpp:415` at `6257c43`; `fillMultiRefPlan` :391) is
+  the multi-reference + compound 3-frame driver. Frame 0 =
+  `pipeline::encodeFrameChromaQ` (CS4 c32, lumaB 64, q100; refresh slot 0);
+  frame 1 source = CS4 shifted down 4 luma / 2 chroma rows, reference =
+  border-extended f0 recon, searched single-ref LAST decision
+  (`pipeline::decideInterBlock64`: chosen candidate 1 NEWMV, MV (4,-32),
+  pred (0,0), drl 0; oracle return 0 on mismatch), `encodeFrameInterQ`
+  with `searchedMultiRef` + real `interPredictAdapter`; frame 2 source =
+  50/50 rounded average of the f0/r1 recons, references r1 (LAST) and f0
+  (BWDREF), `pipeline::decideInterCompoundBlock64` over {LAST=r1 slot 1,
+  BWDREF=f0 slot 0, LAST+BWDREF}, `encodeFrameInterQ` with
+  `searchedMultiRef` + `ref1Y/U/V` + the real adapter compound arm; TU =
+  `bitstream::assembleThreeFrameTUv5` (headers: F1 refresh 0x02, ref_dpb
+  all slot 0; F2 ref_dpb LAST=1 / BWDREF=0, refresh 0x04; SPS multi,
+  enable_masked_compound=1, jnt off). Output: artifact C
+  `structural_inter_search64_compound.obu` 218 B + committed
+  `inter_search64_compound_recon.raw` 6,144 B. Chosen frame-2 block =
+  candidate 2 NEAREST_NEARESTMV compound AVERAGE LAST+BWDREF, MV
+  (0,0)/(0,0), dist 0, cost 274,676 (DIFFWTD candidates 3/5 lose on the
+  average-of-recons source). Checked by `test_p2_12_compound_artifact.cpp`
+  (1 case / 6,519 assertions: driver TU == committed artifact; frame-2
+  trace == G2 `cmp` 16 row; recon == committed raw) and
+  `tools/verify_decode4.ps1 -InterSearchC 64` (18,432 B, 3 frames, 9/9
+  planes content-1:1 under ffmpeg 8.0.1 on PATH; libaom-av1 cross-decode
+  0 differing).
 - The two forced streams are checked by three-way identity tests
   (generator gate line == port-composed == committed file;
   `test_forced_inter_driver.cpp`, `test_bitstream.cpp`); artifact A
@@ -1290,6 +1477,21 @@ adds the first searched-decision driver (`encodeSearchedInterFrame`, one
   writers/CDFs, multi-ref injection + reference pruning, compound average
   + masked wedge/diffwtd); a4d (16x16 leaves / more luma tx types) stays
   deferred.
+- Scope at P2-12b (2026-12-17): the multi-reference + compound cell landed;
+  artifact C is a 3-frame 64x64 4:2:0 q100 stream (single 64x64 leaf per
+  inter frame; TX_64X64 luma + TX_32X32 chroma; 8-bit only), and its
+  decoded block is COMPOUND_AVERAGE (group 0) - the DIFFWTD candidates are
+  injected, mask-picked and fast-costed but lose on the average-of-recons
+  fixture, so the group-1 emission/masked prediction is pinned by l7
+  writers + G2 `cmp` rows + the trace, not by a decoded block (a decoded
+  masked block needs a 32x32 leaf or 8x8 cell: P2-12d). Reference-border
+  contract unchanged (caller extends reference planes by at least the
+  MV/subpel reach; 8 px suffices here, verified by the decode gate). Still
+  no C ABI/CLI/y4m/IVF and no full RD; the next slices are P2-12c
+  (UNIDIR_COMP_REFS 2 -> 4 + re-baseline ~567 G2 rows + a
+  `pick_interinter_mask` G2 row), P2-12d (decoded masked-compound
+  artifact), P2-13 artifact D (OBMC + warped motion), P2-14 artifact E
+  (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS), P2-16 close.
 
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 
@@ -1349,40 +1551,52 @@ hand-traces:
 4. `golden_primitives.exe` dumps the primitive vectors; its output is
    diffed against `committed expected_primitives.txt` (442 lines,
    920,805 B, re-measured 2026-12-17 at 791343c and unchanged at 87ab7cf
-   and 5b0cf6a and through P2-9b `7f1d768`, P2-10b `b84c009` and P2-11b
-   `36d760e`; 427 lines / 885,347 B before the M1 inter drives - 0 diff is
-   a commit precondition).
+   and 5b0cf6a and through P2-9b `7f1d768`, P2-10b `b84c009`, P2-11b
+   `36d760e` and P2-12b `6257c43`; 427 lines / 885,347 B before the M1
+   inter drives - 0 diff is a commit precondition).
    Round-trips and inequalities exit nonzero inside the generator itself.
 5. `golden_frame.exe` captures the D-policy frame golden.
 6. `golden_p2search.exe` (G4c/G4d, P2-1 `4b15189`) dumps the subpel-search
    goldens; its output is diffed against `expected_p2search.txt` (665 rows,
    60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at 5b0cf6a, 35a6133 and
-   through P2-9b `7f1d768`, P2-10b `b84c009` and P2-11b `36d760e`;
-   separate from the main GATE). Replayed by l5 `test_p2search_golden.cpp`
-   and l6 `test_md_subpel_tree.cpp`.
+   through P2-9b `7f1d768`, P2-10b `b84c009`, P2-11b `36d760e` and P2-12b
+   `6257c43`; separate from the main GATE). Replayed by l5
+   `test_p2search_golden.cpp` and l6 `test_md_subpel_tree.cpp`.
 7. `golden_rdo.exe` (G2) dumps the rate-estimation/mode-config goldens;
-   `expected_rdo.txt` is 6,501 lines / 652,752 B after P2-11a `efc5168`
-   (P2-11b `36d760e` and P2-10c `9e16193` left it unchanged; P2-10b
+   `expected_rdo.txt` is 6,518 lines / 658,222 B after P2-12b `6257c43`
+   (P2-12a `a288161` 6,517 / 657,717; P2-11a `efc5168` 6,501 / 652,752, with
+   P2-11b `36d760e` and P2-10c `9e16193` leaving it unchanged; P2-10b
    `b84c009` 6,497 / 652,194; P2-10a `abda317` 6,497 / 652,196; 6,491 /
    651,517 after P2-9a `826738b`;
    6,473 / 650,057 after P2-8a `05d4f99`; 6,455 / 648,468 after P2-7b
    `5b0cf6a`; 5,684 / 605,734 after P2-7a `44f9823`; 5,311 / 579,777 after
    P2-6 `87ab7cf`; 371,537 B / 5,111 lines before; every prefix
-   byte-identical), replayed by
+   byte-identical; sha256 5675722A...3A23BC), replayed by
    `src/l16_rdo/tests/test_rdo_golden.cpp`, `test_mode_config.cpp`,
    `test_md_inject.cpp`, `src/l17_inter/tests/test_p2_8_helpers.cpp` and
    `src/l17_inter/tests/test_p2_9_model_rd.cpp` and l6
-   `tests/test_p2_10_decision.cpp` and `tests/test_p2_11_grid_decision.cpp`;
+   `tests/test_p2_10_decision.cpp`, `tests/test_p2_11_grid_decision.cpp`
+   and `tests/test_p2_12_compound.cpp`;
    P2-7 added the `ic_ctx`/`ic_cidx` and
    `icf_cost`/`icf_reftype`/`icf_swrate`/`icf_comprate` row families; P2-8a
    added the 18 `mrc_curv` rows; P2-9a `826738b` added the 18 `mrd_sb`
    rows; P2-10a `abda317` added the 6 `dtrace` rows (P2-10b `b84c009`
    re-measured case 0 over border-extended reference planes); P2-11a
-   `efc5168` added the 4 `dtrace2` rows (Section 15
-   `emit_inter_grid_decision` in `main_rdo.c`; P2-8b `35a6133`, P2-9b
-   `7f1d768`, P2-10b, P2-10c and P2-11b added no rows and P2-8b/P2-9b/
-   P2-10c/P2-11b touched no generator files other than the P2-10b case-0
-   fixture).
+   `efc5168` added the 4 `dtrace2` rows (the P2-11a paragraph above calls
+   `emit_inter_grid_decision` Section 15; measured at `0f7e725` the file
+   has no Section 15 banner there - `emit_inter_grid_decision` is appended
+   after Section 14, and the first Section 15 banner is P2-12a's
+   (`main_rdo.c:1974` at `a288161`); P2-8b
+   `35a6133`, P2-9b `7f1d768`, P2-10b, P2-10c and P2-11b added no rows and
+   P2-8b/P2-9b/P2-10c/P2-11b touched no generator files other than the
+   P2-10b case-0 fixture). P2-12a `a288161` added the 12 `refs` rows
+   (cases 0-11, lines 6,502-6,513 at `a288161`/`6257c43`) and 4 `cmp` rows
+   (cases 12-15, lines 6,514-6,517) in `main_rdo.c` Section 15
+   `emit_inter_refs_compound` (:2115 `refs_emit`, :2148 `cmp_emit`, :2226
+   `emit_inter_refs_compound`, call :2295 at `a288161`; +307 lines; the
+   `extract_rdo.ps1`/`rdo_shims.h`/`svt_rdo_gen.c` triple unchanged); P2-12b
+   `6257c43` added `cmp` case 16 (line 6,518; `candsC[7]`, +20 lines;
+   `main_rdo.c` 2,317 lines at `6257c43`).
 
 ## Test suite map
 
@@ -1391,18 +1605,25 @@ l4_intra, l5_motion, l7_entropy, l6_pipeline, l8_bitstream,
 l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
-target #20, l19_encoder; ctest 20/20 passed in 374.82 s at 36d760e
-(2026-12-17, P2-11b; 373.52 s at efc5168 P2-11a; 377.26 s at 9e16193
-P2-10c; 374.30 s at 35a6133 P2-8b; 373.15 s at b84c009 P2-10b; 374.45 s
-at abda317 P2-10a; 373.74 s at 7f1d768 P2-9b; 373.19 s at 826738b P2-9a;
-374.40 s at 05d4f99 P2-8a; 373.21 s at 5b0cf6a P2-7b; 372.03 s clean
-re-run at 44f9823 P2-7a; 388.65 s at 87ab7cf P2-6; 406.67 s at bbf1b00
-P2-3, 398.00 s at bd6bc12 P2-4, 390.39 s at 57d1dd9 P2-5, 382.59 s at
-4b15189 P2-1; 397.36 s at 791343c M1-a4c; docs quoting 19/19 are pre-M1;
-the P2-8/P2-9/P2-10/P2-11 ctest times are commit-message times - the P2-9
-docs pass re-ran the l17/l16 targets live, the P2-10 docs pass re-ran l19
-and l8 live, the P2-11 docs pass re-ran the four inter decode gates live,
-not the full suite). GPU-required tests
+target #20, l19_encoder; ctest 20/20 passed in 373.08 s at 6257c43
+(2026-12-17, P2-12b; 373.15 s at a288161 P2-12a; 374.82 s at 36d760e
+P2-11b; 373.52 s at efc5168 P2-11a; 377.26 s at 9e16193 P2-10c; 374.30 s
+at 35a6133 P2-8b; 373.15 s at b84c009 P2-10b; 374.45 s at abda317 P2-10a;
+373.74 s at 7f1d768 P2-9b; 373.19 s at 826738b P2-9a; 374.40 s at 05d4f99
+P2-8a; 373.21 s at 5b0cf6a P2-7b; 372.03 s clean re-run at 44f9823 P2-7a;
+388.65 s at 87ab7cf P2-6; 406.67 s at bbf1b00 P2-3, 398.00 s at bd6bc12
+P2-4, 390.39 s at 57d1dd9 P2-5, 382.59 s at 4b15189 P2-1; 397.36 s at
+791343c M1-a4c; docs quoting 19/19 are pre-M1; the P2-8/P2-9/P2-10/P2-11/
+P2-12 ctest times are commit-message times - the P2-9 docs pass re-ran the
+l17/l16 targets live, the P2-10 docs pass re-ran l19 and l8 live, the
+P2-11 docs pass re-ran the four inter decode gates live, the P2-12 docs
+pass re-ran `-InterSearchC 64` and the l7/l8/l17 test exes live, not the
+full suite; the lead re-ran the six filtered targets pipeline, l19_encoder,
+l8_bitstream, l7_entropy, l17_inter and l16_rdo 6/6 in 70.91 s at `6257c43`
+per the `db51c9e` message; the l16 exe re-run during the P2-12 docs pass hit
+the concurrent uncommitted P2-12c RED tests in `test_rdo_golden.cpp`, so
+l16's 361/361 is the commit-message count).
+GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
 `ctest --test-dir build` runs all twenty.
 
