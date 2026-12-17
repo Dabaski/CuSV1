@@ -59,7 +59,8 @@ constexpr int REF_CONTEXTS = 3;           // :1348
 constexpr int SINGLE_REFS = 7;            // FWD_REFS + BWD_REFS
 constexpr int COMP_REF_TYPE_CONTEXTS = 5; // :1350
 constexpr int UNI_COMP_REF_CONTEXTS = 3;  // :1351
-constexpr int UNIDIR_COMP_REFS = 9;       // BWDREF_ALTREF_FRAMES + 1
+constexpr int UNIDIR_COMP_REFS = 4;       // definitions.h:1409 = BWDREF_ALTREF_FRAMES + 1
+                                          // (9 is TOTAL_UNIDIR_COMP_REFS, :1406)
 constexpr int FWD_REFS = 4;               // GOLDEN_FRAME - LAST_FRAME + 1
 constexpr int BWD_REFS = 3;               // ALTREF_FRAME - BWDREF_FRAME + 1
 constexpr int TXFM_PARTITION_CONTEXTS = ((TX_SIZES - 1) * 6 - 3); // :1353 = 21 with TX_SIZES 5

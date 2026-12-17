@@ -2871,6 +2871,19 @@ std::vector<CdfFamily> makeFamilyTable() {
 }
 } // namespace
 
+// 1:1 target: UNIDIR_COMP_REFS (definitions.h:1409) = BWDREF_ALTREF_FRAMES + 1
+// = 4. The enum also carries TOTAL_UNIDIR_COMP_REFS = 9 (definitions.h:1406),
+// which is a different enumerator (all uni-directional pairs, signaled or
+// implied); uni_comp_ref_cdf is [UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1]
+// [CDF_SIZE(2)] = [3][3][3] (cabac_context_model.h:327).
+TEST_CASE("encdec uni_comp_ref_cdf uses the reference UNIDIR_COMP_REFS dimension") {
+    CHECK(l18_picmgmt::UNIDIR_COMP_REFS == 4);
+    CHECK(l18_picmgmt::UNIDIR_COMP_REFS == l18_picmgmt::BWD_REFS + 1);
+    CHECK(l18_picmgmt::UNI_COMP_REF_CONTEXTS == 3);
+    CHECK(sizeof(l18_picmgmt::FrameCtxCdfs::uni_comp_ref_cdf) ==
+          (std::size_t)3 * 3 * 3 * sizeof(l18_picmgmt::AomCdfProb));
+}
+
 TEST_CASE("encdec avgCdfSymbols averages every family and touches nothing else") {
     auto left = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
     auto right = std::make_unique<l18_picmgmt::FrameCtxCdfs>();
@@ -2943,12 +2956,16 @@ TEST_CASE("encdec avgCdfSymbols averages every family and touches nothing else")
     // untouched regions: intra_ext_tx_cdf[0]/[3] (1768 B each) +
     // inter_ext_tx_cdf[0] (136 B) = 1836 elements, plus the AVG_CDF_STRIDE
     // counter slots (uv_mode 26, partition 32, tx_size[0] 3, palette 42,
-    // delta_q/delta_lf 4). The exact floor is measured: 8129/10451 = 77.8%.
+    // delta_q/delta_lf 4). The exact floor is measured: 8084/10406 = 77.7%.
+    // (The P2-12e UNIDIR_COMP_REFS 9 -> 4 fix shrinks uni_comp_ref_cdf from
+    // 3*8*3 = 72 to 3*3*3 = 27 elements: touchedCount 8129 -> 8084, elems
+    // 10451 -> 10406.)
     std::size_t touchedCount = 0;
     for (std::size_t k = 0; k < elems; ++k) {
         touchedCount += touched[k] ? 1 : 0;
     }
-    CHECK(touchedCount == 8129);
+    CHECK(elems == 10406);
+    CHECK(touchedCount == 8084);
 }
 
 // 1:1 target: the kernel_iter CDF-context selection (enc_dec_process.c:
