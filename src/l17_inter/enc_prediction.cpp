@@ -1,4 +1,4 @@
-﻿#include "enc_prediction.h"
+#include "enc_prediction.h"
 
 #include <cassert>
 #include <cmath>
@@ -2023,6 +2023,166 @@ void interPrediction(InterPredictionCarrier& c, const BlockMiCarrier& blockMi,
                                dstOriginY, componentMask, bitDepth, 0 /*is_16bit_pipeline*/);
     }
 
+}
+
+// ---------- P2-8: calc_target_weighted_pred ----------
+
+namespace {
+
+// svt_av1_calc_target_weighted_pred_above_c / _left_c bound to the landed
+// foreach visitor signature (the reference passes them as the vtable
+// callbacks; the port's visitors take the ObmcXd carrier).
+void calcTargetWeightedPredAboveVisitor(std::uint8_t is16bit, void* xdVoid, int relMiCol, std::uint8_t nbMiWidth,
+                                        const ObmcNbMi* nbMi, void* funCtxt) {
+    (void)is16bit;
+    (void)nbMi;
+    calcTargetWeightedPredAbove(*(const ObmcXd*)xdVoid, relMiCol, nbMiWidth, (CalcTargetWeightedPredCtxt*)funCtxt);
+}
+
+void calcTargetWeightedPredLeftVisitor(std::uint8_t is16bit, void* xdVoid, int relMiRow, std::uint8_t nbMiHeight,
+                                       const ObmcNbMi* nbMi, void* funCtxt) {
+    (void)is16bit;
+    (void)nbMi;
+    calcTargetWeightedPredLeft(*(const ObmcXd*)xdVoid, relMiRow, nbMiHeight, (CalcTargetWeightedPredCtxt*)funCtxt);
+}
+
+}  // namespace
+
+// calc_target_weighted_pred, enc_inter_prediction.c:1755-1819. is16bit is the
+// reference's literal 0 (8-bit only here; the hbd arm is P4). The neighbor
+// walkers are the landed foreachOverlappableNbAbove/Left; the visitor bodies
+// are the landed calcTargetWeightedPredAbove/Left twins.
+void calcTargetWeightedPred(const TargetWeightedPredCtx& c, ObmcXd* xd, int miRow, int miCol,
+                            const std::uint8_t* above, int aboveStride, const std::uint8_t* left,
+                            int leftStride) {
+    if (kBlockSizeWide[c.bsize] > c.maxBlkSizeToRefine || kBlockSizeHigh[c.bsize] > c.maxBlkSizeToRefine) {
+        return;
+    }
+    const std::uint8_t is16bit = 0;
+    const int bw = xd->n4W << kMiSizeLog2;
+    const int bh = xd->n4H << kMiSizeLog2;
+    std::int32_t* maskBuf = c.maskBuf;
+    std::int32_t* wsrcBuf = c.wsrcBuf;
+
+    const int srcScale = 64 * 64;
+    std::memset(wsrcBuf, 0, sizeof(std::int32_t) * bw * bh);
+    for (int i = 0; i < bw * bh; ++i) {
+        maskBuf[i] = 64;
+    }
+
+    // handle above row
+    if (xd->upAvailable) {
+        const int overlap = (kBlockSizeHigh[c.bsize] < kBlockSizeHigh[12 /*BLOCK_64X64*/]
+                                 ? kBlockSizeHigh[c.bsize]
+                                 : kBlockSizeHigh[12]) >>
+            1;
+        CalcTargetWeightedPredCtxt ctxt{maskBuf, wsrcBuf, above, aboveStride, overlap};
+        foreachOverlappableNbAbove(is16bit, c.miCols, xd, miCol, kMaxNeighborObmc[miSizeWideLog2[c.bsize]],
+                                   calcTargetWeightedPredAboveVisitor, &ctxt);
+    }
+
+    for (int i = 0; i < bw * bh; ++i) {
+        wsrcBuf[i] *= 64;
+        maskBuf[i] *= 64;
+    }
+
+    // handle left column
+    if (xd->leftAvailable) {
+        const int overlap = (kBlockSizeWide[c.bsize] < kBlockSizeWide[12 /*BLOCK_64X64*/]
+                                 ? kBlockSizeWide[c.bsize]
+                                 : kBlockSizeWide[12]) >>
+            1;
+        CalcTargetWeightedPredCtxt ctxt{maskBuf, wsrcBuf, left, leftStride, overlap};
+        foreachOverlappableNbLeft(is16bit, c.miRows, xd, miRow, kMaxNeighborObmc[miSizeHighLog2[c.bsize]],
+                                  calcTargetWeightedPredLeftVisitor, &ctxt);
+    }
+
+    const std::uint8_t* src = c.srcBuf + c.blkOrgX + c.blkOrgY * c.srcStride;
+
+    for (int row = 0; row < bh; ++row) {
+        for (int col = 0; col < bw; ++col) {
+            wsrcBuf[col] = src[col] * srcScale - wsrcBuf[col];
+        }
+        wsrcBuf += bw;
+        src += c.srcStride;
+    }
+}
+
+// ---------- P2-8: pick_interintra_wedge ----------
+
+// pick_interintra_wedge, mode_decision.c:314-341. residual1 = src - p1 and
+// diff10 = p1 - p0 feed the fixed-sign (0) wedge pick. The reference's
+// assert(svt_aom_is_interintra_wedge_used(bsize)) is a caller contract.
+std::int64_t pickInterintraWedge(WedgePickCtx& ctx, int bsize, const std::uint8_t* const p0,
+                                 const std::uint8_t* const p1, const std::uint8_t* srcBuf,
+                                 std::uint32_t srcStride, const int* wedgeIdxCost, std::int8_t* wedgeIndexOut) {
+    assert(isInterIntraWedgeUsed(bsize));
+    const int bw = kBlockSizeWide[bsize];
+    const int bh = kBlockSizeHigh[bsize];
+    alignas(32) std::int16_t residual1[32 * 32];  // src - pred1
+    alignas(32) std::int16_t diff10[32 * 32];     // pred1 - pred0
+
+    if (ctx.hbdMd) {
+        highbdSubtractBlockLocal(bh, bw, residual1, bw, (const std::uint16_t*)srcBuf, srcStride,
+                                 (const std::uint16_t*)p1, bw);
+        highbdSubtractBlockLocal(bh, bw, diff10, bw, (const std::uint16_t*)p1, bw, (const std::uint16_t*)p0, bw);
+    } else {
+        subtractBlockLocal(bh, bw, residual1, bw, srcBuf, srcStride, p1, bw);
+        subtractBlockLocal(bh, bw, diff10, bw, p1, bw, p0, bw);
+    }
+
+    std::int8_t wedgeIndex = -1;
+    const std::int64_t rd = pickWedgeFixedSign(ctx, bsize, residual1, diff10, kInterintraWedgeSign, &wedgeIndex,
+                                               wedgeIdxCost);
+    *wedgeIndexOut = wedgeIndex;
+    return rd;
+}
+
+// ---------- P2-8: model_rd_for_sb_with_curvfit ----------
+
+// model_rd_for_sb_with_curvfit, enc_inter_prediction.c:629-679. The body is
+// the reference's loop: per-plane get_plane_block_size(bsize, ss, ss), SSE,
+// ROUND_POWER_OF_TWO(sse, bd_round=0), model_rd_with_curvfit, then the plane
+// out arrays. The sse callee is sse8/sseHighbd (svt_aom_sse_c /
+// svt_aom_highbd_sse_c, enc_inter_prediction.c:615-627 / :600-613); the
+// quantizer threads caller-side into the landed modelRdWithCurvfit.
+void modelRdForSbWithCurvfit(const CurvfitSbCtx& c, int* outRateSum, std::int64_t* outDistSum,
+                             int* planeRate, std::int64_t* planeSse, std::int64_t* planeDist) {
+    const int bdRound = 0;
+    const std::uint32_t fullLambda = c.hbdMd ? c.fullLambdaMd[1] : c.fullLambdaMd[0];
+    std::int64_t rateSum = 0;
+    std::int64_t distSum = 0;
+
+    for (int plane = c.planeFrom; plane <= c.planeTo; ++plane) {
+        const std::int32_t subsampling = plane == 0 ? 0 : 1;
+        const int planeBsize = getPlaneBlockSize(c.bsize, subsampling, subsampling);
+        std::int64_t dist, sse;
+        int rate;
+        if (c.hbdMd) {
+            sse = sseHighbd(c.srcBuf, (int)c.srcStride, c.predBuf, (int)c.predStride, c.bw, c.bh);
+        } else {
+            sse = sse8(c.srcBuf, (int)c.srcStride, c.predBuf, (int)c.predStride, c.bw, c.bh);
+        }
+        sse = roundPowerOfTwo(sse, bdRound);
+        modelRdWithCurvfit(planeBsize, sse, c.bw * c.bh, (std::int16_t)c.quantizer, fullLambda,
+                           (std::uint32_t*)&rate, (std::uint64_t*)&dist);
+
+        rateSum += rate;
+        distSum += dist;
+
+        if (planeRate) {
+            planeRate[plane] = rate;
+        }
+        if (planeSse) {
+            planeSse[plane] = sse;
+        }
+        if (planeDist) {
+            planeDist[plane] = dist;
+        }
+    }
+
+    *outRateSum = (int)rateSum;
+    *outDistSum = distSum;
 }
 
 } // namespace inter

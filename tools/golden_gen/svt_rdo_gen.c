@@ -3164,4 +3164,255 @@ static void estimate_ref_frames_num_bits(ModeDecisionContext* ctx, PictureContro
     }
 }
 
+// ==== SVT-AV1 common_utils.c :239 - svt_aom_ss_size_lookup (verbatim extract; do not edit) ====
+const BlockSize svt_aom_ss_size_lookup[BLOCK_SIZES_ALL][2][2] = {
+    //  ss_x == 0    ss_x == 0        ss_x == 1      ss_x == 1
+    //  ss_y == 0    ss_y == 1        ss_y == 0      ss_y == 1
+    {{BLOCK_4X4, BLOCK_4X4}, {BLOCK_4X4, BLOCK_4X4}},
+    {{BLOCK_4X8, BLOCK_4X4}, {BLOCK_INVALID, BLOCK_4X4}},
+    {{BLOCK_8X4, BLOCK_INVALID}, {BLOCK_4X4, BLOCK_4X4}},
+    {{BLOCK_8X8, BLOCK_8X4}, {BLOCK_4X8, BLOCK_4X4}},
+    {{BLOCK_8X16, BLOCK_8X8}, {BLOCK_INVALID, BLOCK_4X8}},
+    {{BLOCK_16X8, BLOCK_INVALID}, {BLOCK_8X8, BLOCK_8X4}},
+    {{BLOCK_16X16, BLOCK_16X8}, {BLOCK_8X16, BLOCK_8X8}},
+    {{BLOCK_16X32, BLOCK_16X16}, {BLOCK_INVALID, BLOCK_8X16}},
+    {{BLOCK_32X16, BLOCK_INVALID}, {BLOCK_16X16, BLOCK_16X8}},
+    {{BLOCK_32X32, BLOCK_32X16}, {BLOCK_16X32, BLOCK_16X16}},
+    {{BLOCK_32X64, BLOCK_32X32}, {BLOCK_INVALID, BLOCK_16X32}},
+    {{BLOCK_64X32, BLOCK_INVALID}, {BLOCK_32X32, BLOCK_32X16}},
+    {{BLOCK_64X64, BLOCK_64X32}, {BLOCK_32X64, BLOCK_32X32}},
+    {{BLOCK_64X128, BLOCK_64X64}, {BLOCK_INVALID, BLOCK_32X64}},
+    {{BLOCK_128X64, BLOCK_INVALID}, {BLOCK_64X64, BLOCK_64X32}},
+    {{BLOCK_128X128, BLOCK_128X64}, {BLOCK_64X128, BLOCK_64X64}},
+    {{BLOCK_4X16, BLOCK_4X8}, {BLOCK_INVALID, BLOCK_4X8}},
+    {{BLOCK_16X4, BLOCK_INVALID}, {BLOCK_8X4, BLOCK_8X4}},
+    {{BLOCK_8X32, BLOCK_8X16}, {BLOCK_INVALID, BLOCK_4X16}},
+    {{BLOCK_32X8, BLOCK_INVALID}, {BLOCK_16X8, BLOCK_16X4}},
+    {{BLOCK_16X64, BLOCK_16X32}, {BLOCK_INVALID, BLOCK_8X32}},
+    {{BLOCK_64X16, BLOCK_INVALID}, {BLOCK_32X16, BLOCK_32X8}}};
+
+// ==== SVT-AV1 common_utils.h :135 - get_plane_block_size (verbatim extract; do not edit) ====
+static INLINE BlockSize get_plane_block_size(BlockSize bsize, int32_t subsampling_x, int32_t subsampling_y) {
+    if (bsize == BLOCK_INVALID) {
+        return BLOCK_INVALID;
+    }
+    return svt_aom_ss_size_lookup[bsize][subsampling_x][subsampling_y];
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :197 - bsize_curvfit_model_cat_lookup (verbatim extract; do not edit) ====
+static const uint8_t bsize_curvfit_model_cat_lookup[BLOCK_SIZES_ALL] = {0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3,
+                                                                        3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2};
+
+// ==== SVT-AV1 enc_inter_prediction.c :200 - sse_norm_curvfit_model_cat_lookup (verbatim extract; do not edit) ====
+static int sse_norm_curvfit_model_cat_lookup(double sse_norm) {
+    return (sse_norm > 16.0);
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :204 - interp_rgrid_curv (verbatim extract; do not edit) ====
+static const double interp_rgrid_curv[4][65] = {
+    {
+        0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,
+        0.000000,    0.000000,    0.000000,    23.801499,   28.387688,   33.388795,   42.298282,   41.525408,
+        51.597692,   49.566271,   54.632979,   60.321507,   67.730678,   75.766165,   85.324032,   96.600012,
+        120.839562,  173.917577,  255.974908,  354.107573,  458.063476,  562.345966,  668.568424,  772.072881,
+        878.598490,  982.202274,  1082.708946, 1188.037853, 1287.702240, 1395.588773, 1490.825830, 1584.231230,
+        1691.386090, 1766.822555, 1869.630904, 1926.743565, 2002.949495, 2047.431137, 2138.486068, 2154.743767,
+        2209.242472, 2277.593051, 2290.996432, 2307.452938, 2343.567091, 2397.654644, 2469.425868, 2558.591037,
+        2664.860422, 2787.944296, 2927.552932, 3083.396602, 3255.185579, 3442.630134, 3645.440541, 3863.327072,
+        4096.000000,
+    },
+    {
+        0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,
+        0.000000,    0.000000,    0.000000,    8.998436,    9.439592,    9.731837,    10.865931,   11.561347,
+        12.578139,   14.205101,   16.770584,   19.094853,   21.330863,   23.298907,   26.901921,   34.501017,
+        57.891733,   112.234763,  194.853189,  288.302032,  380.499422,  472.625309,  560.226809,  647.928463,
+        734.155122,  817.489721,  906.265783,  999.260562,  1094.489206, 1197.062998, 1293.296825, 1378.926484,
+        1472.760990, 1552.663779, 1635.196884, 1692.451951, 1759.741063, 1822.162720, 1916.515921, 1966.686071,
+        2031.647506, 2033.700134, 2087.847688, 2161.688858, 2242.536028, 2334.023491, 2436.337802, 2549.665519,
+        2674.193198, 2810.107395, 2957.594666, 3116.841567, 3288.034655, 3471.360486, 3667.005616, 3875.156602,
+        4096.000000,
+    },
+    {
+        0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,
+        0.000000,    0.000000,    0.000000,    2.377584,    2.557185,    2.732445,    2.851114,    3.281800,
+        3.765589,    4.342578,    5.145582,    5.611038,    6.642238,    7.945977,    11.800522,   17.346624,
+        37.501413,   87.216800,   165.860942,  253.865564,  332.039345,  408.518863,  478.120452,  547.268590,
+        616.067676,  680.022540,  753.863541,  834.529973,  919.489191,  1008.264989, 1092.230318, 1173.971886,
+        1249.514122, 1330.510941, 1399.523249, 1466.923387, 1530.533471, 1586.515722, 1695.197774, 1746.648696,
+        1837.136959, 1909.075485, 1975.074651, 2060.159200, 2155.335095, 2259.762505, 2373.710437, 2497.447898,
+        2631.243895, 2775.367434, 2930.087523, 3095.673170, 3272.393380, 3460.517161, 3660.313520, 3872.051464,
+        4096.000000,
+    },
+    {
+        0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,    0.000000,
+        0.000000,    0.000000,    0.000000,    0.296997,    0.342545,    0.403097,    0.472889,    0.614483,
+        0.842937,    1.050824,    1.326663,    1.717750,    2.530591,    3.582302,    6.995373,    9.973335,
+        24.042464,   56.598240,   113.680735,  180.018689,  231.050567,  266.101082,  294.957934,  323.326511,
+        349.434429,  380.443211,  408.171987,  441.214916,  475.716772,  512.900000,  551.186939,  592.364455,
+        624.527378,  661.940693,  679.185473,  724.800679,  764.781792,  873.050019,  950.299001,  939.292954,
+        1052.406153, 1033.893184, 1112.182406, 1219.174326, 1337.296681, 1471.648357, 1622.492809, 1790.093491,
+        1974.713858, 2176.617364, 2396.067465, 2633.327614, 2888.661266, 3162.331876, 3454.602899, 3765.737789,
+        4096.000000,
+    },
+};
+
+// ==== SVT-AV1 enc_inter_prediction.c :251 - interp_dgrid_curv (verbatim extract; do not edit) ====
+static const double interp_dgrid_curv[2][65] = {
+    {
+        16.000000, 15.962891, 15.925174, 15.886888, 15.848074, 15.808770, 15.769015, 15.728850, 15.688313, 15.647445,
+        15.606284, 15.564870, 15.525918, 15.483820, 15.373330, 15.126844, 14.637442, 14.184387, 13.560070, 12.880717,
+        12.165995, 11.378144, 10.438769, 9.130790,  7.487633,  5.688649,  4.267515,  3.196300,  2.434201,  1.834064,
+        1.369920,  1.035921,  0.775279,  0.574895,  0.427232,  0.314123,  0.233236,  0.171440,  0.128188,  0.092762,
+        0.067569,  0.049324,  0.036330,  0.027008,  0.019853,  0.015539,  0.011093,  0.008733,  0.007624,  0.008105,
+        0.005427,  0.004065,  0.003427,  0.002848,  0.002328,  0.001865,  0.001457,  0.001103,  0.000801,  0.000550,
+        0.000348,  0.000193,  0.000085,  0.000021,  0.000000,
+    },
+    {
+        16.000000, 15.996116, 15.984769, 15.966413, 15.941505, 15.910501, 15.873856, 15.832026, 15.785466, 15.734633,
+        15.679981, 15.621967, 15.560961, 15.460157, 15.288367, 15.052462, 14.466922, 13.921212, 13.073692, 12.222005,
+        11.237799, 9.985848,  8.898823,  7.423519,  5.995325,  4.773152,  3.744032,  2.938217,  2.294526,  1.762412,
+        1.327145,  1.020728,  0.765535,  0.570548,  0.425833,  0.313825,  0.232959,  0.171324,  0.128174,  0.092750,
+        0.067558,  0.049319,  0.036330,  0.027008,  0.019853,  0.015539,  0.011093,  0.008733,  0.007624,  0.008105,
+        0.005427,  0.004065,  0.003427,  0.002848,  0.002328,  0.001865,  0.001457,  0.001103,  0.000801,  0.000550,
+        0.000348,  0.000193,  0.000085,  0.000021,  -0.000000,
+    },
+};
+
+// ==== SVT-AV1 enc_inter_prediction.c :294 - av1_model_rd_curvfit (verbatim extract; do not edit) ====
+static void av1_model_rd_curvfit(BlockSize bsize, double sse_norm, double xqr, double* rate_f, double* distbysse_f) {
+    const double x_start = -15.5;
+    const double x_end   = 16.5;
+    const double x_step  = 0.5;
+    const double epsilon = 1e-6;
+    const int    rcat    = bsize_curvfit_model_cat_lookup[bsize];
+    const int    dcat    = sse_norm_curvfit_model_cat_lookup(sse_norm);
+
+    xqr             = AOMMAX(xqr, x_start + x_step + epsilon);
+    xqr             = AOMMIN(xqr, x_end - x_step - epsilon);
+    const double x  = (xqr - x_start) / x_step;
+    const int    xi = (int)floor(x);
+    assert(xi > 0);
+
+    const double* prate = &interp_rgrid_curv[rcat][(xi - 1)];
+    *rate_f             = prate[1];
+    const double* pdist = &interp_dgrid_curv[dcat][(xi - 1)];
+    *distbysse_f        = pdist[1];
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :316 - model_rd_with_curvfit (verbatim extract; do not edit) ====
+static void model_rd_with_curvfit(PictureControlSet* pcs, BlockSize plane_bsize, int64_t sse, int num_samples,
+                                  int* rate, int64_t* dist, ModeDecisionContext* ctx, uint32_t rdmult) {
+    (void)plane_bsize;
+    const int           dequant_shift   = 3;
+    int32_t             current_q_index = pcs->ppcs->frm_hdr.quantization_params.base_q_idx;
+    SequenceControlSet* scs             = pcs->scs;
+    Dequants* const     dequants  = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? &scs->enc_ctx->deq_bd : &scs->enc_ctx->deq_8bit;
+    int16_t             quantizer = dequants->y_dequant_qtx[current_q_index][1];
+
+    const int qstep = AOMMAX(quantizer >> dequant_shift, 1);
+
+    if (sse == 0) {
+        if (rate) {
+            *rate = 0;
+        }
+        if (dist) {
+            *dist = 0;
+        }
+        return;
+    }
+
+    const double sse_norm = (double)sse / num_samples;
+    const double xqr      = (double)svt_log2f_safe((uint32_t)sse_norm / (qstep * qstep));
+
+    double rate_f, dist_by_sse_norm_f;
+    av1_model_rd_curvfit(plane_bsize, sse_norm, xqr, &rate_f, &dist_by_sse_norm_f);
+
+    const double dist_f = dist_by_sse_norm_f * sse_norm;
+    int          rate_i = (int)((rate_f * num_samples) + 0.5);
+    int64_t      dist_i = (int64_t)((dist_f * num_samples) + 0.5);
+
+    // Check if skip is better
+    if (rate_i == 0) {
+        dist_i = sse << 4;
+    } else if (RDCOST(rdmult, rate_i, dist_i) >= RDCOST(rdmult, 0, sse << 4)) {
+        rate_i = 0;
+        dist_i = sse << 4;
+    }
+
+    if (rate) {
+        *rate = rate_i;
+    }
+    if (dist) {
+        *dist = dist_i;
+    }
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :615 - svt_aom_sse_c (verbatim extract; do not edit) ====
+int64_t svt_aom_sse_c(const uint8_t* a, int a_stride, const uint8_t* b, int b_stride, int width, int height) {
+    int     y, x;
+    int64_t sse = 0;
+
+    for (y = 0; y < height; y++) {
+        for (x = 0; x < width; x++) {
+            sse += SQR(a[x] - b[x]);
+        }
+        a += a_stride;
+        b += b_stride;
+    }
+    return sse;
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :629 - model_rd_for_sb_with_curvfit (verbatim extract; do not edit) ====
+void model_rd_for_sb_with_curvfit(PictureControlSet* pcs, ModeDecisionContext* ctx, BlockSize bsize, int bw, int bh,
+                                  uint8_t* src_buf, uint32_t src_stride, uint8_t* pred_buf, uint32_t pred_stride,
+                                  int plane_from, int plane_to, int mi_row, int mi_col, int* out_rate_sum,
+                                  int64_t* out_dist_sum, int* plane_rate, int64_t* plane_sse, int64_t* plane_dist) {
+    (void)mi_row;
+    (void)mi_col;
+    // Note our transform coeffs are 8 times an orthogonal transform.
+    // Hence quantizer step is also 8 times. To get effective quantizer
+    // we need to divide by 8 before sending to modeling function.
+    const int bd_round = 0;
+
+    uint32_t full_lambda = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
+                                                             : ctx->full_lambda_md[EB_8_BIT_MD];
+
+    int64_t rate_sum = 0;
+    int64_t dist_sum = 0;
+
+    for (int plane = plane_from; plane <= plane_to; ++plane) {
+        int32_t         subsampling = plane == 0 ? 0 : 1;
+        const BlockSize plane_bsize = get_plane_block_size(bsize, subsampling, subsampling);
+        int64_t         dist, sse;
+        int             rate;
+#if CONFIG_ENABLE_HIGH_BIT_DEPTH
+        if (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)) {
+            sse = svt_aom_highbd_sse(src_buf, src_stride, pred_buf, pred_stride, bw, bh);
+        } else
+#endif
+        {
+            sse = svt_aom_sse(src_buf, src_stride, pred_buf, pred_stride, bw, bh);
+        }
+
+        sse = ROUND_POWER_OF_TWO(sse, bd_round);
+        model_rd_with_curvfit(pcs, plane_bsize, sse, bw * bh, &rate, &dist, ctx, full_lambda);
+
+        rate_sum += rate;
+        dist_sum += dist;
+
+        if (plane_rate) {
+            plane_rate[plane] = rate;
+        }
+        if (plane_sse) {
+            plane_sse[plane] = sse;
+        }
+        if (plane_dist) {
+            plane_dist[plane] = dist;
+        }
+    }
+
+    *out_rate_sum = (int)rate_sum;
+    *out_dist_sum = dist_sum;
+}
+
 

@@ -612,4 +612,64 @@ void interPrediction(InterPredictionCarrier& c, const BlockMiCarrier& blockMi,
                      std::uint16_t dstOriginY, std::uint32_t componentMask, std::uint8_t bitDepth,
                      std::uint8_t is16bitPipeline, PredictIntraFn predictIntra, Pack2dFn pack2d);
 
+// ---------- P2-8: refinement helpers ----------
+
+// model_rd_for_sb_with_curvfit, enc_inter_prediction.c:629-679. NAMED
+// DEVIATION: the quantizer (dequants->y_dequant_qtx[base_q_idx][1]) arrives
+// caller-side (the landed modelRdWithCurvfit precedent), and the 8-bit cells
+// are the golden'd rows; hbdMd != 0 selects the hbd lambda/SSE arm (P4).
+// out_rate_sum / out_dist_sum are written unconditionally; the plane_* arrays
+// are written only when non-null and only for planes in [planeFrom, planeTo].
+struct CurvfitSbCtx {
+    int bsize;                    // ctx->blk_geom->bsize (0..21)
+    int bw;                       // plane width used for both planes (verbatim)
+    int bh;
+    const std::uint8_t* srcBuf;   // pcs input plane origin
+    std::uint32_t srcStride;
+    const std::uint8_t* predBuf;
+    std::uint32_t predStride;
+    int planeFrom;                // PLANE_Y
+    int planeTo;
+    std::uint8_t hbdMd;           // ctx->hbd_md (8-bit rows: 0)
+    std::uint32_t fullLambdaMd[2];// ctx->full_lambda_md[EB_8_BIT_MD/EB_10_BIT_MD]
+    std::uint16_t quantizer;      // dequants->y_dequant_qtx[base_q_idx][1]
+};
+void modelRdForSbWithCurvfit(const CurvfitSbCtx& c, int* outRateSum, std::int64_t* outDistSum,
+                             int* planeRate, std::int64_t* planeSse, std::int64_t* planeDist);
+
+// calc_target_weighted_pred, enc_inter_prediction.c:1755-1819 (A3 unlisted;
+// called by svt_aom_obmc_motion_refinement). The MacroBlockD/ctx/pcs walls
+// thread through TargetWeightedPredCtx + the landed ObmcXd carrier. The
+// reference's pcs/ctx reads are: ctx->blk_geom->bsize,
+// ctx->obmc_ctrls.max_blk_size_to_refine, ctx->blk_org_x/y, ctx->mask_buf,
+// ctx->wsrc_buf, ppcs->enhanced_pic->y_buffer / y_stride, cm->mi_cols/mi_rows.
+// aboves/lefts are the caller's obmc_buff_0/1 neighbor predictions with the
+// caller's bwidth stride. miRow/miCol are the current block's mi origin.
+struct TargetWeightedPredCtx {
+    int bsize;                    // ctx->blk_geom->bsize (0..21)
+    int maxBlkSizeToRefine;       // ctx->obmc_ctrls.max_blk_size_to_refine
+    int blkOrgX;                  // ctx->blk_org_x
+    int blkOrgY;                  // ctx->blk_org_y
+    const std::uint8_t* srcBuf;   // ppcs->enhanced_pic->y_buffer
+    int srcStride;                // ppcs->enhanced_pic->y_stride
+    std::int32_t* maskBuf;        // ctx->mask_buf
+    std::int32_t* wsrcBuf;        // ctx->wsrc_buf
+    int miCols;                   // cm->mi_cols
+    int miRows;                   // cm->mi_rows
+};
+void calcTargetWeightedPred(const TargetWeightedPredCtx& c, ObmcXd* xd, int miRow, int miCol,
+                            const std::uint8_t* above, int aboveStride, const std::uint8_t* left,
+                            int leftStride);
+
+// pick_interintra_wedge, mode_decision.c:314-341. The reference's
+// pcs/ctx walls thread through the landed WedgePickCtx plus the wedge cost
+// row (ctx->md_rate_est_ctx->wedge_idx_fac_bits[bsize]); the sign is the
+// reference's fixed 0 (INTERINTRA_WEDGE_SIGN). p0/p1 are the intra and inter
+// predictors (stride bw); srcBuf is the input origin (stride srcStride). The
+// reference's hbd arm (SVT_EFFECTIVE_HBD_MD(ctx->hbd_md), uint16 planes) is
+// selected by ctx.hbdMd; the 8-bit cells are the golden'd rows (P4 hbd).
+std::int64_t pickInterintraWedge(WedgePickCtx& ctx, int bsize, const std::uint8_t* const p0,
+                                 const std::uint8_t* const p1, const std::uint8_t* srcBuf,
+                                 std::uint32_t srcStride, const int* wedgeIdxCost, std::int8_t* wedgeIndexOut);
+
 } // namespace inter

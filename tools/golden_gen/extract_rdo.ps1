@@ -35,6 +35,8 @@ $files = @{
     "rd_cost.c"            = (Get-Content (Join-Path $src "Codec\rd_cost.c") -Raw)
     "rd_cost.h"            = (Get-Content (Join-Path $src "Codec\rd_cost.h") -Raw)
     "product_coding_loop.c" = (Get-Content (Join-Path $src "Codec\product_coding_loop.c") -Raw)
+    "enc_inter_prediction.c" = (Get-Content (Join-Path $src "Codec\enc_inter_prediction.c") -Raw)
+    "common_utils.h"       = (Get-Content (Join-Path $src "Codec\common_utils.h") -Raw)
 }
 # normalize line endings to LF so multi-line patterns match regardless of
 # how this script was saved
@@ -276,6 +278,22 @@ Emit-Block "rd_cost.c" "int32_t svt_aom_get_switchable_rate(BlockModeInfo* block
 Emit-Block "rd_cost.c" "static uint64_t av1_inter_fast_cost_light" "av1_inter_fast_cost_light"
 Emit-Block "rd_cost.c" "uint64_t svt_aom_inter_fast_cost(PictureControlSet* pcs" "svt_aom_inter_fast_cost"
 Emit-Block "product_coding_loop.c" "static void estimate_ref_frames_num_bits(ModeDecisionContext* ctx, PictureControlSet* pcs)" "estimate_ref_frames_num_bits"
+
+# ---- P2-8: the curvfit RD model + model_rd_for_sb_with_curvfit ----
+# Appended after every P2-7 block so the pre-P2-8 svt_rdo_gen.c prefix is
+# byte-identical. The 8-bit cells only: CONFIG_ENABLE_HIGH_BIT_DEPTH is
+# folded to 0 in rdo_shims.h (named deviation; the hbd rows are P4), so the
+# extracted model_rd_for_sb_with_curvfit body compiles its 8-bit arm.
+Emit-Block "common_utils.c" "const BlockSize svt_aom_ss_size_lookup[BLOCK_SIZES_ALL][2][2]" "svt_aom_ss_size_lookup"
+Emit-Block "common_utils.h" "static INLINE BlockSize get_plane_block_size(BlockSize bsize" "get_plane_block_size"
+Emit-Block "enc_inter_prediction.c" "static const uint8_t bsize_curvfit_model_cat_lookup[BLOCK_SIZES_ALL]" "bsize_curvfit_model_cat_lookup"
+Emit-Block "enc_inter_prediction.c" "static int sse_norm_curvfit_model_cat_lookup(double sse_norm)" "sse_norm_curvfit_model_cat_lookup"
+Emit-Block "enc_inter_prediction.c" "static const double interp_rgrid_curv[4][65]" "interp_rgrid_curv"
+Emit-Block "enc_inter_prediction.c" "static const double interp_dgrid_curv[2][65]" "interp_dgrid_curv"
+Emit-Block "enc_inter_prediction.c" "static void av1_model_rd_curvfit" "av1_model_rd_curvfit"
+Emit-Block "enc_inter_prediction.c" "static void model_rd_with_curvfit(PictureControlSet* pcs" "model_rd_with_curvfit"
+Emit-Block "enc_inter_prediction.c" "int64_t svt_aom_sse_c(const uint8_t* a" "svt_aom_sse_c"
+Emit-Block "enc_inter_prediction.c" "void model_rd_for_sb_with_curvfit(PictureControlSet* pcs" "model_rd_for_sb_with_curvfit"
 
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII

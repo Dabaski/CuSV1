@@ -559,6 +559,21 @@ std::int64_t pickWedgeFixedSign(WedgePickCtx& ctx, int bsize, const std::int16_t
                                 const std::int16_t* diff10, std::int8_t wedgeSign, std::int8_t* bestIndex,
                                 const int* wedgeIdxCost);
 
+// RDCOST (rd_cost.h:36-:38), the local inline (the l16 rate_est macro is
+// unlinkable from l17; the RDDIV_BITS = 7 / AV1_PROB_COST_SHIFT = 9 fold).
+inline std::int64_t rdCost(std::uint32_t rdmult, std::int64_t rate, std::int64_t dist) {
+    return ((rate * (std::int64_t)rdmult + ((1 << 9) >> 1)) >> 9) + (dist << 7);
+}
+
+// svt_aom_subtract_block_c / _highbd (pic_operators.c:58-:69 / :41-:56), the
+// l17-local twins (the SYM1 wb-trio precedent). P2-8 pick_interintra_wedge
+// consumes them.
+void subtractBlockLocal(int rows, int cols, std::int16_t* diff, std::ptrdiff_t diffStride, const std::uint8_t* src,
+                        std::ptrdiff_t srcStride, const std::uint8_t* pred, std::ptrdiff_t predStride);
+void highbdSubtractBlockLocal(int rows, int cols, std::int16_t* diff, std::ptrdiff_t diffStride,
+                              const std::uint16_t* src, std::ptrdiff_t srcStride, const std::uint16_t* pred,
+                              std::ptrdiff_t predStride);
+
 // pick_interinter_wedge, enc_inter_prediction.c:525-:538.
 void pickInterinterWedge(WedgePickCtx& ctx, InterInterCompoundData* comp, int bsize, const std::uint8_t* p0,
                          const std::int16_t* residual1, const std::int16_t* diff10, const void* srcBase,

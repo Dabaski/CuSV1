@@ -722,11 +722,7 @@ inline bool isInterinterCompoundUsedWedge(int bsize) {
         kBlockSizeWide[bsize] < kBlockSizeHigh[bsize] ? kBlockSizeWide[bsize] : kBlockSizeHigh[bsize];
     return compAllowed >= 8 && getWedgeParamsBits(bsize) > 0;
 }
-// RDCOST (rd_cost.h:36-:38), the local inline (the l16 rate_est macro is
-// unlinkable from l17; the RDDIV_BITS = 7 / AV1_PROB_COST_SHIFT = 9 fold).
-inline std::int64_t rdCost(std::uint32_t rdmult, std::int64_t rate, std::int64_t dist) {
-    return ((rate * (std::int64_t)rdmult + ((1 << 9) >> 1)) >> 9) + (dist << 7);
-}
+// (RDCOST rdCost moved to inter_prediction.h for the P2-8 helpers.)
 // ---------- A3E E5: the subpel-params + tf predictor rung ----------
 
 // compute_subpel_params, enc_inter_prediction.c:2394-:2444.

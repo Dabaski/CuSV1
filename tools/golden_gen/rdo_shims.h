@@ -34,6 +34,8 @@
     (ROUND_POWER_OF_TWO(((int64_t)(R)) * ((int64_t)(RM)), AV1_PROB_COST_SHIFT) + \
      ((int64_t)(D) * ((int64_t)1 << RDDIV_BITS)))  // rd_cost.h:36-38
 #define CLIP3(min_val, max_val, a) (((a) < (min_val)) ? (min_val) : (((a) > (max_val)) ? (max_val) : (a)))  // utility.h:101
+#define SQR(x) ((x) * (x))                         // utility.h:107
+#define DECLARE_ALIGNED(n, t, v) t v               // memalign/alignment is not consumed by the G2 bodies
 #define MV_IN_USE_BITS 14                          // cabac_context_model.h:197
 #define MV_UPP (1 << MV_IN_USE_BITS)               // cabac_context_model.h:198
 #define MV_LOW (-(1 << MV_IN_USE_BITS))            // cabac_context_model.h:199
@@ -95,6 +97,22 @@ typedef uint16_t AomCdfProb;
 #define CONFIG_ENABLE_GLOBAL_MOTION 1  // EbConfigMacros.h:183 (non-RTC default)
 #define CONFIG_ENABLE_INTRA_BC 1       // EbConfigMacros.h:214 (non-RTC default)
 
+// P2-8: the G2 8-bit cells are built with HIGH_BIT_DEPTH compiled out (the
+// reference's non-RTC default is 1; the extracted 8-bit runtime arms are
+// identical and the hbd rows are P4). Named deviation, mirrored in
+// extract_rdo.ps1. SVT_EFFECTIVE_* fold to the 8-bit constant exactly as the
+// reference's own #else arm (EbConfigMacros.h:301-305) does.
+#define CONFIG_ENABLE_HIGH_BIT_DEPTH 0
+#define SVT_EFFECTIVE_BIT_DEPTH(bit_depth) (0 ? (bit_depth) : EB_EIGHT_BIT)
+#define SVT_EFFECTIVE_IS_16BIT_PIPELINE(v) (0 ? (v) : 0)
+#define SVT_EFFECTIVE_HBD_MD(v)            (0 ? (v) : 0)
+#define QINDEX_RANGE 256               // definitions.h:1643 (MAXQ - MINQ + 1)
+
+// P2-8: the rtcd function pointer svt_aom_sse (common_dsp_rtcd.h) resolves to
+// the extracted C body svt_aom_sse_c (enc_inter_prediction.c:615-627); the
+// golden's 8-bit cells use the C reference only.
+#define svt_aom_sse svt_aom_sse_c
+
 // The threaded CONFIG_ENABLE_INTER_INTRA shim (svt_rdo_gen.c substitution;
 // defined in main_rdo.c).
 extern int svtd_inter_intra_enabled;
@@ -110,7 +128,15 @@ typedef enum {
     BLOCK_64X32, BLOCK_64X64, BLOCK_64X128, BLOCK_128X64, BLOCK_128X128,
     BLOCK_4X16, BLOCK_16X4, BLOCK_8X32, BLOCK_32X8, BLOCK_16X64, BLOCK_64X16,
     BLOCK_SIZES_ALL,
+    BLOCK_SIZES   = BLOCK_4X16,
+    BLOCK_INVALID = 255,
+    BLOCK_LARGEST = (BLOCK_SIZES - 1),
 } BlockSize;
+
+// EbBitDepth (EbSvtAv1Formats.h:102-104) + MD_BIT_DEPTH_MODE
+// (definitions.h:1855-1860), verbatim ordinals.
+typedef enum { EB_EIGHT_BIT = 8, EB_TEN_BIT = 10, EB_TWELVE_BIT = 12 } EbBitDepth;
+enum { EB_8_BIT_MD = 0, EB_10_BIT_MD = 1, EB_DUAL_BIT_MD = 2 };
 
 // PredictionMode (definitions.h:1167-1206, verbatim order; INTRA_MODES =
 // PAETH_PRED + 1 = 13; the single-inter block NEARESTMV..NEWMV = 13..16;
@@ -541,11 +567,17 @@ typedef struct ModeDecisionCandidateBuffer {
 // bodies compile unmodified.
 // ---------------------------------------------------------------------
 
+// QuantizationParams (av1_structs.h:339-...): the base_q_idx read of
+// model_rd_with_curvfit / model_rd_for_sb. P2-8.
+typedef struct QuantizationParams {
+    uint8_t base_q_idx;
+} QuantizationParams;
+
 // FrameHeader wall (av1_structs.h): exactly the fields
 // svt_aom_estimate_mv_rate reads (md_rate_estimation.c:465/:475) plus the
 // P2-7 inter fields the reference fast-cost / context bodies read
 // (av1_structs.h:489/:581/:584/:588 + the reference_mode / interpolation /
-// motion-mode gates).
+// motion-mode gates). P2-8 adds quantization_params.
 typedef struct FrameHeader {
     uint8_t allow_high_precision_mv;
     uint8_t allow_intrabc;
@@ -556,6 +588,7 @@ typedef struct FrameHeader {
     uint8_t allow_warped_motion;
     ReferenceMode reference_mode;
     SkipModeInfo skip_mode_params;
+    QuantizationParams quantization_params;  // P2-8
 } FrameHeader;
 
 // PictureParentControlSet wall (pcs.h): the fields the RDO surface reads
@@ -579,12 +612,29 @@ typedef struct PictureParentControlSet {
 
 // SvtAv1EncConfig / SequenceControlSet wall (scs.h): the
 // static_config.rtc read (enc_mode_config.c:4171) + the P2-7 seq_header.
+// P2-8 adds the dequant surface (the y_dequant_qtx[base_q_idx][1] read of
+// model_rd_with_curvfit) and the encoder_bit_depth / ac_bias reads.
 typedef struct SvtAv1EncConfig {
     uint8_t rtc;
+    uint8_t encoder_bit_depth;
+    double  ac_bias;
 } SvtAv1EncConfig;
+// Dequants (pcs.h:105-109, verbatim shape) + EncodeContext (encode_context.h).
+typedef struct Dequants {
+    int16_t y_dequant_qtx[QINDEX_RANGE][8];
+    int16_t u_dequant_qtx[QINDEX_RANGE][8];
+    int16_t v_dequant_qtx[QINDEX_RANGE][8];
+} Dequants;
+typedef struct EncodeContext {
+    Dequants deq_bd;    // encode_context.h:188
+    Dequants deq_8bit;  // encode_context.h:190
+} EncodeContext;
 typedef struct SequenceControlSet {
     SvtAv1EncConfig static_config;
     SeqHeader       seq_header;
+    EncodeContext*  enc_ctx;        // sequence_control_set.h:63
+    uint16_t        subsampling_x;  // sequence_control_set.h:111
+    uint16_t        subsampling_y;  // sequence_control_set.h:112
 } SequenceControlSet;
 
 // PictureControlSet wall (pcs.h): approx_inter_rate (estimate_mv_rate
@@ -679,6 +729,9 @@ typedef struct ModeDecisionContext {
     uint8_t            approx_inter_rate;             // :1251
     uint8_t            tot_ref_frame_types;           // :1203
     MvReferenceFrame   ref_frame_type_arr[MODE_CTX_REF_FRAMES];  // :1204
+    // P2-8: the curvfit RD model's lambda read (md_process.h:1066).
+    uint8_t            hbd_md;                        // :1057
+    uint32_t           full_lambda_md[2];             // :1066 (EB_8_BIT_MD / EB_10_BIT_MD)
 } ModeDecisionContext;
 
 // LvMapEobCost / LvMapCoeffCost (md_rate_estimation.h:33-44, verbatim).

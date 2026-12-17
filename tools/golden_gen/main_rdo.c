@@ -1438,6 +1438,87 @@ static void emit_inter_cost(void) {
     emit_icf_comprate_rows();
 }
 
+// =====================================================================
+// Section 12 (P2-8): model_rd_for_sb_with_curvfit
+// (enc_inter_prediction.c:629-679 over model_rd_with_curvfit :316-361,
+// av1_model_rd_curvfit :294-312, the curv tables :197-270, svt_aom_sse_c
+// :615-627). The source/prediction fixture is closed-form and identical in
+// src/l17_inter/tests/test_p2_8_helpers.cpp; every echoed row scalar is the
+// only input. 8-bit cells only (hbd_md = 0; CONFIG_ENABLE_HIGH_BIT_DEPTH is
+// folded to 0 in rdo_shims.h - the hbd rows are P4). The dequant table is a
+// fixture: y_dequant_qtx[0][1] = quantizer, base_q_idx = 0.
+// =====================================================================
+struct MrcCase {
+    int bsize, bw, bh, planeFrom, planeTo, srcStride, predStride, quantizer, fullLambda;
+};
+static const struct MrcCase kMrcCases[18] = {
+    {BLOCK_4X4, 4, 4, 0, 0, 8, 8, 8, 20000},
+    {BLOCK_8X8, 8, 8, 0, 0, 16, 16, 40, 50000},
+    {BLOCK_16X16, 16, 16, 0, 0, 32, 32, 80, 100000},
+    {BLOCK_32X32, 32, 32, 0, 0, 48, 48, 120, 200000},
+    {BLOCK_64X64, 64, 64, 0, 0, 80, 80, 200, 400000},
+    {BLOCK_4X8, 4, 8, 0, 0, 8, 12, 56, 15000},
+    {BLOCK_8X16, 8, 16, 0, 0, 16, 20, 100, 60000},
+    {BLOCK_16X8, 16, 8, 0, 0, 24, 24, 160, 80000},
+    {BLOCK_4X16, 4, 16, 0, 0, 16, 8, 256, 30000},
+    {BLOCK_16X4, 16, 4, 0, 0, 24, 24, 400, 40000},
+    {BLOCK_8X32, 8, 32, 0, 0, 16, 16, 300, 70000},
+    {BLOCK_32X8, 32, 8, 0, 0, 40, 36, 512, 120000},
+    {BLOCK_16X16, 16, 16, 0, 2, 32, 32, 80, 100000},
+    {BLOCK_8X8, 8, 8, 1, 2, 16, 16, 100, 50000},
+    {BLOCK_32X32, 32, 32, 0, 1, 48, 48, 20, 150000},
+    {BLOCK_8X16, 8, 16, 0, 2, 16, 20, 240, 90000},
+    {BLOCK_16X16, 16, 16, 0, 0, 32, 20, 1, 25000},
+    {BLOCK_16X16, 16, 16, 0, 0, 32, 32, 120, 100000},
+};
+
+static void emit_model_rd_curvfit(void) {
+    static EncodeContext enc;
+    ModeDecisionContext ctx;
+    int c;
+    memset(&ctx, 0, sizeof(ctx));
+    memset(&enc, 0, sizeof(enc));
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    g_scs.enc_ctx = &enc;
+    ctx.hbd_md = 0;
+    for (c = 0; c < 18; ++c) {
+        const struct MrcCase* k = &kMrcCases[c];
+        uint8_t src[8192];
+        uint8_t pred[8192];
+        int r, col;
+        int rate_sum = 0;
+        int64_t dist_sum = 0;
+        int plane_rate[3] = {0, 0, 0};
+        int64_t plane_sse[3] = {0, 0, 0};
+        int64_t plane_dist[3] = {0, 0, 0};
+        memset(src, 0xCC, sizeof(src));
+        memset(pred, 0xCC, sizeof(pred));
+        for (r = 0; r < k->bh; ++r) {
+            for (col = 0; col < k->bw; ++col) {
+                uint8_t s = (uint8_t)((r * 31 + col * 7 + c * 13 + 3) & 255);
+                uint8_t p = (c == 17) ? s : (uint8_t)((s + ((r * 3 + col * 5 + c * 11) % 17) - 8) & 255);
+                src[r * k->srcStride + col] = s;
+                pred[r * k->predStride + col] = p;
+            }
+        }
+        g_ppcs.frm_hdr.quantization_params.base_q_idx = 0;
+        enc.deq_8bit.y_dequant_qtx[0][1] = (int16_t)k->quantizer;
+        enc.deq_bd.y_dequant_qtx[0][1] = (int16_t)k->quantizer;
+        ctx.full_lambda_md[0] = (uint32_t)k->fullLambda;
+        ctx.full_lambda_md[1] = (uint32_t)k->fullLambda;
+        model_rd_for_sb_with_curvfit(&g_pcs, &ctx, (BlockSize)k->bsize, k->bw, k->bh, src, (uint32_t)k->srcStride,
+                                     pred, (uint32_t)k->predStride, k->planeFrom, k->planeTo, 0, 0, &rate_sum,
+                                     &dist_sum, plane_rate, plane_sse, plane_dist);
+        printf("mrc_curv %d %d %d %d %d %d %d %d %d %d %d %d %lld %d %d %d %lld %lld %lld %lld %lld %lld\n", c,
+               k->bsize, k->bw, k->bh, k->planeFrom, k->planeTo, k->srcStride, k->predStride, k->quantizer,
+               k->fullLambda, 0, rate_sum, (long long)dist_sum, plane_rate[0], plane_rate[1], plane_rate[2],
+               (long long)plane_sse[0], (long long)plane_sse[1], (long long)plane_sse[2],
+               (long long)plane_dist[0], (long long)plane_dist[1], (long long)plane_dist[2]);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -1450,5 +1531,6 @@ int main(void) {
     emit_estimate_syntax_rate_inter();  // P2-6: appended at the end (intra-row guard)
     emit_inter_ctx();                   // P2-7a: appended at the end
     emit_inter_cost();                  // P2-7b: appended at the end
+    emit_model_rd_curvfit();            // P2-8: appended at the end
     return 0;
 }
