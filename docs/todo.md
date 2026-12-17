@@ -7102,6 +7102,92 @@ Slices as actually landed:
     Section 15 is the row-family emitter); cmp 17 committed row has 7
     candidates (cand 0 234,996,087; cand 1 803,963,872; cand 4 84,378,546;
     cand 6 196,496,743) - full table in README/provenance.
+  P2-13a LANDED (2026-12-17; 15 slices done; artifact D = decoded OBMC
+  motion-mode stream; next P2-13b warped + P2-14 GM/GLOBALMV):
+    3c74270 P2-13a: OBMC motion mode (write_motion_mode, OBMC refinement/
+    injection, OBMC prediction, artifact D), 23 files, +1,607/-38. Files:
+    l8 bitstream.{h,cpp} InterFrameHeaderParams motion-mode flags,
+    writeSequenceHeaderObuV3 warped bit, writeInterFrameHeaderV6,
+    bsf3FrameObuV6, assembleTwoFrameTUv6 (routed through V6); l6
+    inter_decision.cpp enableObmc/enableWarped, obmc_mode 1 controls, real
+    P2-8 InjNsDrivers/ObmcRefineCtx, precomputeObmcData, OBMC
+    interPuPredictionAv1, overlappable counts, trace motionMode/numProjRef;
+    inter_emission.cpp writeMotionMode after MV suffix +
+    derivedOverlappableNeighbors; l19 inter_prediction_adapter.cpp OBMC
+    emission arm over the decided leaf grid; forced_inter_driver.cpp
+    encodeSearchedInterObmcFrame (split-36/18 two-zone fixture); tests
+    test_p2_13_motion_mode.cpp, test_p2_13_obmc_artifact.cpp,
+    test_bitstream.cpp; verify_decode4.ps1 -InterSearchO 64; main_rdo.c
+    dtrace3 emitter appended at end. Artifact D:
+    structural_inter_search64_obmc.obu 272 B (sha256
+    16CAA0FA3DA856C3B2350A0DFBE6E6CF8C6CF3E054198CA06AC8C2B6CFE838F4) +
+    inter_search64_obmc_recon.raw 6,144 B (sha256
+    82354F1DCE19DAF4F5D50B96BF7CCF84F3F4C3D1839645A1F65365A8EEBA9B36).
+    Frame 0 = CS4 S=32 keyframe; frame 1 = split-36/18 fixture searched with
+    enableObmc=1. Decisions: TL NEWMV (0,-36); TR NEARESTMV (0,-36) SIMPLE;
+    BL NEWMV (64,-64) OBMC drl 0; BR NEWMV (72,-64) OBMC drl 1;
+    overlappable 0/1/1/2. Header v6 88-bit, is_motion_mode_switchable=1
+    (byte 5 0x43 -> 0x47), hp=1, SPS unchanged. Decode: ffmpeg 8.0.1 exit
+    0, 12,288 B = 2 frames; F0 vs ecs432_recon_* 3/3 planes 0 differing; F1
+    vs committed recon 3/3 planes 0 differing; libaom-av1 cross-decode
+    12,288 B, F1 0/6,144 differing; existing 15 .obu unchanged.
+    4 dtrace3 rows appended: expected_rdo 660,376 -> 661,202 B, 6,561 ->
+    6,565 lines, prefix byte-identical, sha256
+    297C3CF9CE306E2C83708B8C0F7BBD53C9CA3BBABAE542C672FCEBB4CFBA01D4;
+    expected_p2search 60,034 / 665 unchanged. Compiled-SVT and port costs
+    match for all 12 candidates: leaf0 15154838 / 2516230 (chosen 1); leaf1
+    3078713 / 3142903 (chosen 0); leaf2 401676857 / 401741047 / 295148964 /
+    25855081 (chosen 3, OBMC lumaDist 196352); leaf3 1118973734 / 1005416932
+    / 810519483 / 85308029 (chosen 3, OBMC lumaDist 663568, drl 1).
+    Verification: l8 41/41 / 7,123; l6 376/376 / 553,351; l16 363/363 /
+    7,066,398; l17 199/199 / 165,818; l18 151/151 / 1,411,203; l19 23/23 /
+    73,290; full ctest 20/20 @ 373.26 s at 3c74270; GATE 920,805 B / 442
+    lines diff 0 (sha256 8F022E82...); audit follow-up confirmed (l17 now
+    199 / 165,818 and l6 376 after reconfigure; no separate fix commit was
+    needed). Defects found and fixed while wiring: (1) singleMotionSearch
+    passed 2 for the OBMC subpel tree's use_accurate_subpel_search (comment
+    said USE_8_TAPS; reference enum USE_8_TAPS = 3) - caused null-
+    upsampledPredFn SIGSEGV then wrong-filter path; fixed to 3 + supplied
+    convolve::upsampledPred; (2) interFastCostCb mapped single-ref
+    ref_frame[1] = -1 to 0 (INTRA_FRAME); reference motion-mode rate gate is
+    rf[1] != INTRA_FRAME, so SIMPLE and OBMC had identical fast cost; -1
+    preserved, no existing expected_rdo row moved; (3) l6 component mask (3)
+    passed into l17's OBMC precompute gates (expect 6/7) skipped chroma
+    neighbour precompute and blended uninitialized zeros; adapter now
+    translates luma/chroma bits; (4) 8-px reference padding insufficient
+    for BR MV x=72 (9 px; 8-tap reaches 13 px) - artifact D and l6 fixture
+    edge-replicate 16 px (decoder has full UMV border); 8-px had produced
+    OOB reads, different BR decisions and luma diffs at x=62..63; (5)
+    assembleTwoFrameTUv6 routed through bsf3FrameObuV5 -> now V6. RED:
+    l8 compile C2039 (isMotionModeSwitchable/allowWarpedMotion/
+    enableWarpedMotion/writeInterFrameHeaderV6) and C2660
+    (writeSequenceHeaderObuV3 5 args); after compiling, initial byte
+    assertion 0x63 vs measured 0x47 corrected to pin 0x47/bit 45, 89-bit/
+    12-byte allow=1 header, SPS byte 6 0x99 (bit 55). Mutations: M1
+    nsCtrls.obmcEnabled=0 -> l6 replay fails 12+ CHECKs and l19
+    REQUIRE(tuSize>0) 0>0; M2 emission motion_mode forced 0 -> l19 TU check
+    fails; M3 header switchable bit cleared -> l8 CHECK(bitAt(v6,45)==1)
+    0==1, CHECK(v6[i]==0x47) 67==71 (3 failed), l19 TU mismatch.
+    Lead re-verified at 3c74270: GATE 920,805 / 442 diff 0; golden_rdo
+    661,202 B / 6,565 lines / diff 0 + 660,376-byte prefix byte-identical
+    (sha256 297c3cf9...01d4); golden_p2search 60,034 / 665 diff 0; 16
+    committed .obu (15 old byte-identical + 272 B artifact D) + 5 recon
+    raws; all seven decode gates (-Inter 64, -Inter2 64, -InterSearch 64,
+    -InterSearch2 64, -InterSearchC 64, -InterSearchM 64, -InterSearchO 64)
+    exit 0 under ffmpeg 8.0.1-full_build; ctest -R "pipeline|l19_encoder|
+    l8_bitstream|l7_entropy|l17_inter|l16_rdo|l18_picmgmt" 7/7 @ 71.78 s;
+    l17 exe live 199/199 / 165,818.
+    Deviations: OBMC only - single-ref LAST, 8-bit 4:2:0, EIGHTAP_REGULAR,
+    non-compound; fast-cost OBMC prediction is luma-only (decision cell),
+    emission uses full mask. WARPED (P2-13b) NOT landed: l8 header/SPS
+    primitives are in and pinned (SPS enable_warped_motion bit 55, 89-bit/
+    12-byte allow_warped_motion header), and InterDecisionInput.enableWarped
+    only sets the header allow_warped_motion flag; warped candidate
+    injection (wmEnabled/wmUseForMvp, initWmSamples/wmParamsBridge/
+    wmMotionRefinement), 3-way motion_mode_cdf emission, warped prediction,
+    and a warped artifact/decode gate are NOT wired; with enableWarped=1
+    the decision still chooses SIMPLE/OBMC only (stated in the commit
+    message and inter_decision.h).
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -7341,16 +7427,23 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   15 .obu unchanged. Audit finding: l17 new mask case missing from the built
   exe at c19fbc4 (stale 198/198; derived 199 / 165,818); l6 derived 553,119;
   reconfigure+rebuild+re-run assigned to the P2-13 agent.
-  NEXT ACT: P2-13 artifact D (OBMC + warped motion: header
-  is_motion_mode_switchable=1, allow_warped_motion=1; wire P2-4/P2-8
-  refinements into injNonSimpleModes with real InjNsWalls, OBMC/warped
-  prediction + precomputeObmcData; emit writeMotionMode; recover wm_params;
-  trans_face_off=0; RED refinement transcription + decision row
-  + decode 1:1; motion_mode symbol matches decoder context); then P2-14
-  artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS; may carry
-  the wedge-mask extraction/G2 row), P2-16 close (P2 reference-port floor
-  ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C
-  ABI.
+  After P2-13a (3c74270): artifact D structural_inter_search64_obmc.obu
+  272 B (decoded OBMC motion-mode stream, -InterSearchO 64, 2 frames 6/6
+  planes, libaom cross-decode); expected_rdo 661,202 B / 6,565 lines (+4
+  dtrace3 rows; 660,376 prefix byte-identical); l6 376/376 / 553,351, l17
+  199/199 / 165,818 (reconfigure performed), l8 41/41 / 7,123, l19 23/23 /
+  73,290; ctest 20/20 @ 373.26 s; GATE 920,805 B / 442 lines; 16 .obu + 5
+  recon raws. Warped NOT landed (l8 primitives pinned; injection/emission/
+  prediction/artifact pending).
+  NEXT ACT: P2-13b (warped motion: real warped candidate injection via
+  wmEnabled/wmUseForMvp, initWmSamples/wmParamsBridge/wmMotionRefinement,
+  3-way motion_mode_cdf emission, warped prediction, warped artifact +
+  decode gate 1:1) and P2-14 (artifact E: GM + GLOBALMV - global motion
+  estimation/correspondence, GM params header write, GLOBALMV injection
+  via gmGetMotionVectorEnc/injectGlobalCandidates, artifact + decode 1:1);
+  then P2-15 artifact F (inter-intra + IFS; may carry the wedge-mask
+  extraction/G2 row), P2-16 close (P2 reference-port floor ~4,100 nb, band
+  4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

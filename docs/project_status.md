@@ -46,13 +46,13 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 092d933 (376.90 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 3c74270 (373.26 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
-  at fe87e45, 373.60 s at c19fbc4;
+  at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -63,7 +63,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Fifteen committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Sixteen committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -103,6 +103,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   ffmpeg -> 18,432 B, 9/9 planes vs `ecs432_recon_y/u/v`,
   `inter_search64_recon.raw`, `inter_search64_masked_recon.raw`; libaom
   cross-decode 0 differing; new `tools/verify_decode4.ps1 -InterSearchM 64`).
+  Also the decoded OBMC motion-mode stream (`structural_inter_search64_obmc.obu`,
+  272 B: F0 CS4 S=32 keyframe; F1 split-36/18 searched with enableObmc=1, TL
+  NEWMV (0,-36), TR NEARESTMV (0,-36) SIMPLE, BL NEWMV (64,-64) OBMC drl 0,
+  BR NEWMV (72,-64) OBMC drl 1, overlappable 0/1/1/2; v6 88-bit header byte 5
+  0x43 -> 0x47 is_motion_mode_switchable=1; ffmpeg -> 12,288 B = 2 frames,
+  F0 3/3 planes vs `ecs432_recon_y/u/v`, F1 3/3 vs
+  `inter_search64_obmc_recon.raw`; libaom cross-decode 12,288 B F1 0/6,144;
+  new `tools/verify_decode4.ps1 -InterSearchO 64`).
   ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
   in earlier entries; all four decode gates re-ran green under 8.0.1). Their
   decoder acceptance and
@@ -304,6 +312,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   198/198 / 165,666 is a stale-exe count; derived true 199 / 165,818;
   reconfigure+rebuild+re-run assigned to the P2-13 agent (l6 cmp row 17
   adds ~139 assertions -> 553,119 derived).
+  P2-13a 3c74270 LANDED (OBMC motion mode + artifact D; reconfigure
+  confirmed l17 199/199 / 165,818 and l6 376/376 / 553,351; l8 41/41 /
+  7,123; l19 23/23 / 73,290; expected_rdo 661,202 B / 6,565 lines with
+  prefix identical; ctest 20/20 @ 373.26 s; GATE 920,805 B / 442 lines;
+  16 committed .obu + 5 recon raws; libaom cross-decode; wiring defects:
+  USE_8_TAPS 2 -> 3, single-ref ref_frame[1] -1 preserved, l6->l17 mask
+  translation, 16-px reference edge extension, bsf3FrameObuV6). Warped
+  (P2-13b) not landed: header/SPS primitives pinned; injection, 3-way
+  motion_mode emission, warped prediction, warped artifact pending.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

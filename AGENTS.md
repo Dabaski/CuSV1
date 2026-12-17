@@ -365,13 +365,13 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 376.90 s** (measured 2026-12-17 at 092d933;
+- **ctest: 20/20 passed, 0 failed, 373.26 s** (measured 2026-12-17 at 3c74270;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
   at 7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
-  at fe87e45, 373.60 s at c19fbc4;
+  at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933;
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
@@ -383,7 +383,7 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
-- **Committed artifacts: 15 .obu files, content-1:1** on every plane/frame
+- **Committed artifacts: 16 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
@@ -422,7 +422,16 @@ ceiling, not a working encoder.
   comp_group_idx=1, COMPOUND_DIFFWTD type 3, mask_type 0 (DIFFWTD_38 blend
   of r1/f0), lumaDist 0; ffmpeg decodes 18,432 B = 3 frames, 9/9 planes 0
   differing (F2 vs committed inter_search64_masked_recon.raw 6,144 B);
-  libaom-av1 cross-decode 0 differing; `-InterSearchM 64` gate). All one
+  libaom-av1 cross-decode 0 differing; `-InterSearchM 64` gate; plus
+  `structural_inter_search64_obmc.obu`, 272 B, the P2-13a decoded OBMC
+  motion-mode stream (artifact D): F0 = CS4 S=32 keyframe; F1 = split-36/18
+  fixture searched with enableObmc=1, TL NEWMV (0,-36), TR NEARESTMV
+  (0,-36) SIMPLE, BL NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC
+  drl 1, overlappable 0/1/1/2; v6 88-bit header, byte 5 0x43 -> 0x47
+  (is_motion_mode_switchable=1), hp=1; ffmpeg decodes 12,288 B = 2 frames,
+  F0 3/3 planes vs ecs432_recon_*, F1 3/3 vs committed
+  inter_search64_obmc_recon.raw (6,144 B), 0 differing; libaom-av1
+  cross-decode 12,288 B, F1 0/6,144; `-InterSearchO 64` gate). All one
   tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
@@ -671,18 +680,41 @@ ceiling, not a working encoder.
   comment cites definitions.h:1367 (reference :1406); l19 comment "Section
   15" vs row emitted by Section 17 via shared cmp_emit; cmp 17 has 7
   candidates (cand 0 234,996,087; cand 1 803,963,872; cand 4 84,378,546;
-  cand 6 196,496,743). NEXT: P2-13 artifact D (OBMC + warped motion: header
-  is_motion_mode_switchable=1, allow_warped_motion=1; wire P2-4/P2-8
-  refinements into injNonSimpleModes with real InjNsWalls; OBMC/warped
-  prediction + precomputeObmcData; writeMotionMode; recover wm_params;
-  trans_face_off=0), P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F
-  (inter-intra + IFS; may carry wedge-mask extraction/G2 row), P2-16
-  close.
+  cand 6 196,496,743). P2-13a 3c74270 LANDED: OBMC motion mode
+  (write_motion_mode, OBMC refinement/injection, OBMC prediction, artifact
+  D 272 B sha256 16CAA0FA...E838F4 + recon 6,144 B sha256 82354F1D...BA9B36;
+  -InterSearchO 64 12,288 B 6/6 planes + libaom cross-decode; G2 4 dtrace3
+  rows expected_rdo 660,376 -> 661,202 B / 6,565 lines, prefix identical,
+  sha256 297C3CF9...A01D4; compiled-SVT and port costs match for all 12
+  candidates; l6 376/376 / 553,351, l17 199/199 / 165,818 (reconfigure
+  confirmed), l8 41/41 / 7,123, l19 23/23 / 73,290; ctest 20/20 @ 373.26 s;
+  GATE unchanged; 16 .obu + 5 recon raws). Defects found and fixed while
+  wiring: use_accurate_subpel_search 2 -> 3 (USE_8_TAPS) for the OBMC
+  subpel tree + convolve::upsampledPred; interFastCostCb single-ref
+  ref_frame[1] -1 preserved (was mapped to 0/INTRA_FRAME, making SIMPLE
+  and OBMC fast costs identical); l6->l17 component mask translation
+  (3 -> 6/7); 8-px reference padding insufficient for BR MV x=72 (8-tap
+  reaches 13 px) -> artifact D/l6 fixture edge-replicate 16 px (decoder
+  has full UMV border); assembleTwoFrameTUv6 routed through
+  bsf3FrameObuV6. RED: l8 compile C2039/C2660 then byte 0x63 vs measured
+  0x47 corrected (pins 0x47/bit 45, 89-bit/12-byte allow=1 header, SPS
+  byte 6 0x99/bit 55); mutations M1 obmcEnabled=0 (l6 12+ CHECKs, l19 0>0),
+  M2 motion_mode forced 0 (l19 TU), M3 switchable bit cleared (l8 3
+  failed + l19 TU). Deviations: OBMC only - single-ref LAST, 8-bit 4:2:0,
+  EIGHTAP_REGULAR, non-compound; fast-cost OBMC prediction luma-only,
+  emission full mask. WARPED (P2-13b) NOT landed: l8 header/SPS primitives
+  pinned (enable_warped_motion bit 55, 89-bit/12-byte allow_warped_motion
+  header) and enableWarped only sets the header flag; warped candidate
+  injection (wmEnabled/wmUseForMvp, initWmSamples/wmParamsBridge/
+  wmMotionRefinement), 3-way motion_mode_cdf emission, warped prediction,
+  warped artifact/decode gate NOT wired. NEXT: P2-13b warped, P2-14
+  artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS; may
+  carry wedge-mask extraction/G2 row), P2-16 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and the fifteen artifacts at that phase.
+  will re-baseline the goldens and the sixteen artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 

@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 376.90 s | target #20 = l19_encoder; measured at 092d933 |
+| ctest | 20/20 passed, 373.26 s | target #20 = l19_encoder; measured at 3c74270 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
-| Decoder conformance | 15 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
+| Decoder conformance | 16 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -196,7 +196,7 @@ symbol surface and contexts, and reference frame selection. This includes
  is deferrable to P3 if the schedule tightens. Cells that change l7/l8
  headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
  after a4c, serialized like the generator. P2 does not re-baseline GATE or
-the fifteen artifacts; it adds new cells; P3 re-baselines.
+the sixteen artifacts; it adds new cells; P3 re-baselines.
  P2-1..P2-4 LANDED (4b15189, 4d36ac7, bbf1b00, bd6bc12, 2026-12-17): new
  `golden_p2search` generator (G4c/G4d; 665 rows / 60,034 B; verbatim SVT
  mcomp/av1me search bodies + injected shims), mcomp subpel helpers
@@ -396,12 +396,38 @@ UNIDIR_COMP_REFS = 9 (and [3][8][3] vs reference [3][3][3]); fix as P2-12e.
  9==4 / 144==54 (l18 150/151) then touchedCount 8084==8129 (-45 = 3*5*3)
  fixture to 8084/10,406; GREEN l18 151/151 / 1,411,203; ctest 20/20 @
  376.90 s; GATE/expected_rdo/p2search/15 .obu unchanged; l18-only.
- AUDIT FINDING (docs-p2h): at c19fbc4 l17 source has 199 TEST_CASEs (198 +
- new test_p2_12c_mask_golden.cpp, 1 case / 152 assertions) but the built
- av1_l17_inter_tests.vcxproj OMITTED the new file - reported l17 198/198 /
- 165,666 is a stale-exe count; derived true 199 / 165,818 pending
- reconfigure+rebuild+re-run (assigned to the P2-13 agent); l6 cmp row 17
- adds ~139 assertions -> 553,119 derived.
+AUDIT FINDING (docs-p2h): at c19fbc4 l17 source has 199 TEST_CASEs (198 +
+new test_p2_12c_mask_golden.cpp, 1 case / 152 assertions) but the built
+av1_l17_inter_tests.vcxproj OMITTED the new file - reported l17 198/198 /
+165,666 is a stale-exe count; derived true 199 / 165,818 pending
+reconfigure+rebuild+re-run (assigned to the P2-13 agent); l6 cmp row 17
+adds ~139 assertions -> 553,119 derived.
+ P2-13a LANDED (3c74270, 2026-12-17): OBMC motion mode (write_motion_mode,
+ OBMC refinement/injection, OBMC prediction, artifact D). Artifact D
+ structural_inter_search64_obmc.obu 272 B (2 frames; F0 CS4 S=32 keyframe;
+ F1 split-36/18 searched with enableObmc=1: TL NEWMV (0,-36), TR NEARESTMV
+ SIMPLE, BL NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC drl 1,
+ overlappable 0/1/1/2; v6 header byte 5 0x43 -> 0x47 is_motion_mode_
+ switchable=1) + recon 6,144 B; -InterSearchO 64 12,288 B 6/6 planes +
+ libaom cross-decode 0/6,144; 4 dtrace3 G2 rows expected_rdo 660,376 ->
+ 661,202 B / 6,565 lines (prefix identical; sha256 297C3CF9...A01D4);
+ compiled-SVT and port costs match all 12 candidates; l6 376/376 /
+ 553,351, l17 199/199 / 165,818 (reconfigure confirmed the audit finding),
+ l8 41/41 / 7,123, l19 23/23 / 73,290; ctest 20/20 @ 373.26 s; GATE/
+ expected_p2search unchanged; 16 .obu + 5 recon raws. Wiring defects found
+ and fixed: use_accurate_subpel_search 2 -> 3 (USE_8_TAPS) + convolve::
+ upsampledPred; single-ref interFastCostCb ref_frame[1] -1 preserved (was
+ mapped to 0 = INTRA_FRAME so SIMPLE/OBMC fast costs matched); l6->l17
+ component mask translation 3 -> 6/7; 16-px reference edge extension for
+ BR MV x=72 (8-px padding had OOB reads and luma diffs at x=62..63);
+ assembleTwoFrameTUv6 routed through bsf3FrameObuV6. Deviations: OBMC
+ only - single-ref LAST, 8-bit 4:2:0, EIGHTAP_REGULAR, non-compound;
+ fast-cost OBMC prediction luma-only, emission full mask. WARPED (P2-13b)
+ NOT landed: l8 primitives pinned (SPS enable_warped_motion bit 55,
+ 89-bit/12-byte allow_warped_motion header) and enableWarped only sets the
+ header flag; injection (wmEnabled/wmUseForMvp, initWmSamples/
+ wmParamsBridge/wmMotionRefinement), 3-way motion_mode_cdf emission,
+ warped prediction, warped artifact/decode gate NOT wired.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -426,7 +452,7 @@ that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
 the wiring, not wiring alone, and should build the vendored SVT encoder
 out-of-tree for side-by-side decision checks. P2's itemization errata are
 recorded at the top of `docs/gap_itemization_2026-12-17.md`.
-This changes emission behavior and re-baselines the goldens and the fifteen
+This changes emission behavior and re-baselines the goldens and the sixteen
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
 where the reference's decisions define the output); decoder-verified streams;
@@ -526,9 +552,10 @@ build integration, pixel formats, validation harness, perf.
    compound decision/emission + artifact C + -InterSearchC (6257c43),
    P2-12c UNIDIR_COMP_REFS fix (440d4ce), P2-12d decoded masked-compound
    artifact C2 (fe87e45), P2-12c mask row DIFFWTD oracle (c19fbc4), P2-12e
-   l18 cdfavg UNIDIR fix (092d933) LANDED.
-   NEXT: P2-13..P2-15 artifact cells D-F (reconfigure+rebuild first to
-   verify the l17 mask golden case actually compiles/runs), P2-16 close; P2
+   l18 cdfavg UNIDIR fix (092d933), P2-13a OBMC motion mode + artifact D
+   (3c74270) LANDED.
+   NEXT: P2-13b warped motion, P2-14 artifact E (GM + GLOBALMV), P2-15
+   artifact F (inter-intra + IFS), P2-16 close; P2
    reference-port floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD
    decision parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
@@ -548,7 +575,7 @@ build integration, pixel formats, validation harness, perf.
   (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
   the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
-and fifteen artifacts; the user delegated the RD replacement on 2026-12-17, so
+and sixteen artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build

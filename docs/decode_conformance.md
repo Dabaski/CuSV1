@@ -143,6 +143,19 @@ Mode-decision/composition remain project-defined policy.
     both decoders drop frame 2. Gate: `tools/verify_decode4.ps1
     -InterSearchM 64`. The five older inter gates and the nine keyframe
     artifacts are unchanged.
+- **Inter searched OBMC motion-mode stream, artifact D (P2-13a, 2026-12-17):
+    content 1:1, 6/6 planes.**
+    `structural_inter_search64_obmc.obu` (272 B: 2 frames; F0 = CS4 S=32
+    keyframe; F1 = split-36/18 fixture searched with `enableObmc=1`; 64x64
+    4:2:0 q100; decisions TL NEWMV (0,-36), TR NEARESTMV (0,-36) SIMPLE, BL
+    NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC drl 1, overlappable
+    0/1/1/2; v6 88-bit inter header, `is_motion_mode_switchable=1` (byte 5
+    0x43 -> 0x47), hp=1, SPS unchanged). Decodes under ffmpeg to 12,288 B =
+    2 frames: F0 vs `ecs432_recon_y/u/v`, F1 vs the committed
+    `inter_search64_obmc_recon.raw` (6,144 B), 3/3 planes 0 differing each;
+    libaom-av1 cross-decode 12,288 B, F1 0/6,144 differing. Gate:
+    `tools/verify_decode4.ps1 -InterSearchO 64`. The six older inter gates
+    and the nine keyframe artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -572,16 +585,18 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is FIFTEEN .obu files
+the top of this file), so the committed artifact set is SIXTEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
 the P2-11b searched 2x2 grid 2-frame stream, + `structural_inter_search64_compound.obu`,
 the P2-12b 3-frame multi-reference + compound stream, +
 `structural_inter_search64_masked.obu`, the P2-12d 3-frame masked-compound
-stream; plus their committed recons `inter_search64_recon.raw`,
-`inter_search64_g32_recon.raw`, `inter_search64_compound_recon.raw` and
-`inter_search64_masked_recon.raw`, 6,144 B each),
+stream, + `structural_inter_search64_obmc.obu`, the P2-13a 2-frame OBMC
+motion-mode stream; plus their committed recons `inter_search64_recon.raw`,
+`inter_search64_g32_recon.raw`, `inter_search64_compound_recon.raw`,
+`inter_search64_masked_recon.raw` and `inter_search64_obmc_recon.raw`,
+6,144 B each),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from

@@ -146,6 +146,13 @@
 > 198/198 count; derived 199 / 165,818) and l6 cmp row 17 adds ~139
 > assertions (derived 553,119); reconfigure+rebuild+re-run assigned to the
 > P2-13 agent. Not a coverage ledger move.
+> **UPDATE 11 (same day): P2-13a 3c74270 landed OBMC motion mode + artifact
+> D (`structural_inter_search64_obmc.obu` 272 B, 2 frames, -InterSearchO
+> 64, libaom cross-decode; 4 dtrace3 rows, expected_rdo 660,376 -> 661,202
+> B / 6,565 lines; l6 376/376 / 553,351, l17 199/199 / 165,818 reconfirmed,
+> l8 41/41 / 7,123, l19 23/23 / 73,290; ctest 20/20 @ 373.26 s; GATE
+> unchanged; 16 .obu + 5 raws). Warped (P2-13b) not landed (header/SPS
+> primitives pinned only). Not a coverage ledger move.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

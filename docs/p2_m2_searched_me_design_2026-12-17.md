@@ -395,6 +395,41 @@ at c19fbc4 (stale 198/198; derived 199 / 165,818); l6 derived 553,119;
 reconfigure+rebuild+re-run assigned to P2-13 agent. P2 remaining: P2-13..
 P2-15 artifacts D-F, P2-16 close.
 
+**P2-13a LANDED (2026-12-17, 3c74270):** OBMC motion mode (write_motion_mode,
+OBMC refinement/injection, OBMC prediction, artifact D), 23 files,
++1,607/-38. Artifact D structural_inter_search64_obmc.obu 272 B (sha256
+16CAA0FA...E838F4) + inter_search64_obmc_recon.raw 6,144 B (sha256
+82354F1D...BA9B36): F0 = CS4 S=32 keyframe; F1 = split-36/18 fixture
+searched with enableObmc=1, TL NEWMV (0,-36), TR NEARESTMV (0,-36) SIMPLE,
+BL NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC drl 1, overlappable
+0/1/1/2; v6 88-bit header, byte 5 0x43 -> 0x47 is_motion_mode_switchable=1.
+-InterSearchO 64 12,288 B 6/6 planes + libaom cross-decode F1 0/6,144.
+4 dtrace3 G2 rows appended: expected_rdo 660,376 -> 661,202 B / 6,561 ->
+6,565 lines, prefix identical, sha256 297C3CF9...A01D4; compiled-SVT and
+port costs match all 12 candidates (leaf0 15154838/2516230 chosen 1; leaf1
+3078713/3142903 chosen 0; leaf2 401676857/401741047/295148964/25855081
+chosen 3 OBMC lumaDist 196352; leaf3 1118973734/1005416932/810519483/
+85308029 chosen 3 OBMC lumaDist 663568 drl 1). l8 41/41 / 7,123; l6 376/376
+/ 553,351; l16 363/363 / 7,066,398; l17 199/199 / 165,818; l18 151/151 /
+1,411,203; l19 23/23 / 73,290; ctest 20/20 @ 373.26 s; GATE 920,805 B /
+442 lines; 16 .obu + 5 recon raws. Wiring defects found and fixed:
+use_accurate_subpel_search 2 -> 3 (USE_8_TAPS) + convolve::upsampledPred;
+single-ref interFastCostCb ref_frame[1] -1 preserved (was 0/INTRA_FRAME so
+SIMPLE/OBMC fast costs matched); l6->l17 component mask 3 -> 6/7; 16-px
+reference edge extension for BR MV x=72 (8-px padding had OOB reads and
+luma diffs at x=62..63); assembleTwoFrameTUv6 routed through
+bsf3FrameObuV6. Mutations M1/M2/M3 killed; l8 RED compile C2039/C2660 then
+byte 0x63 vs measured 0x47 corrected (pins 0x47/bit 45, 89-bit/12-byte
+allow=1 header, SPS byte 6 0x99/bit 55). Deviations: OBMC only - single-ref
+LAST, 8-bit 4:2:0, EIGHTAP_REGULAR, non-compound; fast-cost OBMC prediction
+luma-only, emission uses full mask. WARPED (P2-13b) NOT landed: l8 header/
+SPS primitives are in and pinned; enableWarped only sets the header flag;
+warped candidate injection (wmEnabled/wmUseForMvp, initWmSamples/
+wmParamsBridge/wmMotionRefinement), 3-way motion_mode_cdf emission, warped
+prediction, and a warped artifact/decode gate NOT wired. P2 remaining:
+P2-13b, P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra +
+IFS), P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four
