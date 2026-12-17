@@ -177,4 +177,47 @@ void initZzSad(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, bool frameB
 void hmeB64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uint64_t pictureNumber, bool frameBoosted,
             bool frameLeaf, std::uint8_t hierarchicalLevels, bool similarBrightnessRefs);
 
+// P2-5: motion_estimation.c:2636-2735 perform_gm_detection (static in the
+// reference; exported - the cdefSign testability precedent). Active-
+// stationary detection for global motion: over the 480p 64-PU (8x8 -> 16x16
+// -> 32x32 mapped) or >480p 16-PU walk, counts direction/ref-selected
+// candidate blocks whose (int16)best-MV * 4 exceeds +/-4 (480p) or +/-32,
+// then sets pcs.rcMeAllowGm[b64Index] = 1 when any per-(list, ref, component,
+// sign) count is > tot_cnt/2 (strict). The scs->input_resolution <=
+// INPUT_SIZE_480p_RANGE gate travels as PcsCtx::inputResolution480pOrBelow
+// (the computeDistortion threading).
+void performGmDetection(PcsCtx& pcs, std::uint32_t b64Index, const MeCtx& meCtx);
+
+// P2-5: the frame-level inputs svt_aom_motion_estimation_b64 reads off
+// pcs/ppcs/input_ptr. The landed callees (hmeB64, integerSearchB64) take the
+// same values as scalar parameters (A3F), so the entry carries the window in
+// one struct.
+struct MeEntryCtx {
+    std::uint64_t pictureNumber;
+    std::uint16_t inputWidth;    // input_ptr->width
+    std::uint16_t inputHeight;   // input_ptr->height
+    std::uint16_t alignedWidth;  // pcs->aligned_width (integer search extent)
+    std::uint16_t alignedHeight; // pcs->aligned_height
+    std::uint32_t ahdError;
+    std::uint32_t enhancedPicW;
+    std::uint32_t enhancedPicH;
+    std::uint8_t inputResolution;
+    bool frameBoosted;
+    bool frameLeaf;
+    std::uint8_t hierarchicalLevels;
+    bool similarBrightnessRefs;
+};
+
+// P2-5: motion_estimation.c:2888-2963 svt_aom_motion_estimation_b64. The ME
+// entry for one 64x64 block: b64 extent, init_me_hme_data, the static-b64
+// bypass, hme_b64 -> MCTF early exit -> prune_ref gate -> hme_prune ->
+// integer_search_b64 -> me_prune_ref, then the candidate-array branch
+// (single-ref / mrp-off / general), compute_distortion, the
+// rc_me_allow_gm clear and the gm-enabled perform_gm_detection call. The
+// input picture travels as inputWidth/inputHeight (the entry derives the
+// aligned extent exactly as the reference does; the integer search keeps the
+// pcs->aligned_width/height extent, threaded as alignedWidth/alignedHeight).
+void motionEstimationB64(PcsCtx& pcs, std::uint32_t b64Index, std::uint32_t b64OriginX,
+                         std::uint32_t b64OriginY, MeCtx& meCtx, const MeEntryCtx& frame);
+
 }  // namespace motion

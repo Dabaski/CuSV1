@@ -380,6 +380,10 @@ struct MeCtx {
     std::uint8_t useBestUnipredCandOnly;
     // me_static_b64_bypass: me_ds_ref_array[0][0].picture_ptr threaded
     RefPic dsRef00;
+    // P2-5: svt_aom_motion_estimation_b64's MCTF early-exit reads/writes
+    // (me_context.h:471-472).
+    std::uint32_t tfMeExitTh;
+    std::uint8_t tfUsePred64x64OnlyTh;
 };
 
 
@@ -412,6 +416,10 @@ struct PcsCtx {
     std::uint32_t* me16x16Distortion;
     std::uint32_t* me8x8Distortion;
     bool inputResolution480pOrBelow;
+    // P2-5: the GM active-block settings + output (pcs.h: gm_ctrls.enabled and
+    // rc_me_allow_gm[]; the reference writes rc_me_allow_gm[sb_index]).
+    std::uint8_t* rcMeAllowGm;  // pcs->rc_me_allow_gm, indexed by b64_index
+    std::uint8_t gmEnabled;     // pcs->gm_ctrls.enabled
 };
 
 // av1me.c:126-132 svt_aom_mv_err_cost_light.
@@ -751,6 +759,16 @@ void hmePruneRefAndAdjustSr(MeCtx& meCtx);
 // reference). MUTATES me_ctx->hme_l0_sa in place.
 void getHmeL0SearchArea(MeCtx& meCtx, std::uint8_t listIndex, std::uint8_t refPicIndex, std::uint16_t dist,
                         std::int16_t* saWidth, std::int16_t* saHeight);
+
+// definitions.h:2036-2037 _MVXT / _MVYT: the packed-MV component unpack.
+std::int16_t mvxt(std::uint32_t mv);
+std::int16_t mvyt(std::uint32_t mv);
+
+// coefficients.c:291-303 me_idx_85_8x8_to_16x16_conversion (P2-5
+// performGmDetection's 8x8 -> 16x16 candidate mapping).
+extern const std::uint8_t meIdx85To16x16Conversion[64];
+// coefficients.c:304-310 me_idx_16x16_to_parent_32x32_conversion.
+extern const std::uint8_t meIdx16x16ToParent32x32Conversion[16];
 
 // motion_estimation.c:2787-2829 init_me_hme_data (static INLINE in the
 // reference).

@@ -1462,12 +1462,35 @@ void extSadCalculation32x32_64x64(const std::uint32_t* pSad16x16, std::uint32_t*
 }
 
 // definitions.h:2036-2037 _MVXT / _MVYT.
-static std::int16_t mvxt(std::uint32_t mv) {
+std::int16_t mvxt(std::uint32_t mv) {
     return (std::int16_t)(mv & 0xFFFF);
 }
-static std::int16_t mvyt(std::uint32_t mv) {
+std::int16_t mvyt(std::uint32_t mv) {
     return (std::int16_t)(mv >> 16);
 }
+
+// coefficients.c:291-303 / :304-310, verbatim tables (P2-5
+// performGmDetection's 8x8/16x16 -> parent candidate index maps).
+const std::uint8_t meIdx85To16x16Conversion[64] = {
+    5, 5, 6, 6, 7, 7, 8, 8,
+    5, 5, 6, 6, 7, 7, 8, 8,
+
+    9, 9, 10, 10, 11, 11, 12, 12,
+    9, 9, 10, 10, 11, 11, 12, 12,
+
+    13, 13, 14, 14, 15, 15, 16, 16,
+    13, 13, 14, 14, 15, 15, 16, 16,
+
+    17, 17, 18, 18, 19, 19, 20, 20,
+    17, 17, 18, 18, 19, 19, 20, 20,
+};
+const std::uint8_t meIdx16x16ToParent32x32Conversion[16] = {
+    1, 1, 2, 2,
+    1, 1, 2, 2,
+
+    3, 3, 4, 4,
+    3, 3, 4, 4,
+};
 
 // motion_estimation.c:202-316 svt_ext_eight_sad_calculation_8x8_16x16,
 // verbatim (the internal 8x4/8x8 kernels route to the landed instances; the

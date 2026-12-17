@@ -5,8 +5,14 @@
 #include "motion.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace motion {
+
+// definitions.h:89-90 NUM_MV_COMPONENTS / NUM_MV_HIST (performGmDetection's
+// per-signature count dims).
+constexpr int kNumMvComponents = 2;
+constexpr int kNumMvHist = 2;
 
 // me_sad_calculation.c:14-19 svt_initialize_buffer_32bits_c, verbatim.
 void initializeBuffer32bits(std::uint32_t* pointer, std::uint32_t count128, std::uint32_t count32,
@@ -1457,6 +1463,174 @@ void hmeLevel2B64(MeCtx& meCtx, std::uint32_t orgX, std::uint32_t orgY, std::uin
             }
         }  // End ref pic loop
     }  // End list loop
+}
+
+// motion_estimation.c:2636-2735 perform_gm_detection, verbatim. The
+// pcs->ppcs/scs window travels as PcsCtx (enableMe8x8/enableMe16x16,
+// sbResults, maxCand, rcMeAllowGm, gmEnabled, inputResolution480pOrBelow);
+// the Mv components via the definitions.h:2036-2037 _MVXT/_MVYT twins.
+void performGmDetection(PcsCtx& pcs, std::uint32_t b64Index, const MeCtx& meCtx) {
+    std::uint64_t perSigCnt[kMaxNumOfRefPicList][kRefListMaxDepth][kNumMvComponents][kNumMvHist];
+    std::uint64_t totCnt = 0;
+    std::memset(perSigCnt, 0, sizeof(perSigCnt));
+
+    if (pcs.inputResolution480pOrBelow) {
+        for (unsigned i = 0; i < 64; i++) {
+            std::uint8_t nIdx = (std::uint8_t)(21 + i);
+            if (!pcs.enableMe8x8) {
+                if (nIdx >= kMaxSb64PuCountNo8x8) {
+                    nIdx = meIdx85To16x16Conversion[nIdx - kMaxSb64PuCountNo8x8];
+                }
+                if (!pcs.enableMe16x16) {
+                    if (nIdx >= kMaxSb64PuCountWo16x16) {
+                        nIdx = meIdx16x16ToParent32x32Conversion[nIdx - kMaxSb64PuCountWo16x16];
+                    }
+                }
+            }
+            const MeCandidate* meCandidate = &(pcs.sbResults->meCandidateArray[nIdx * pcs.maxCand]);
+
+            const std::uint32_t listIndex = (meCandidate->direction == 0 || meCandidate->direction == 2)
+                ? meCandidate->ref0List
+                : meCandidate->ref1List;
+            const std::uint32_t refPicIndex = (meCandidate->direction == 0 || meCandidate->direction == 2)
+                ? meCandidate->refIdxL0
+                : meCandidate->refIdxL1;
+
+            // Active block detection
+            const int activeTh = 4;
+            const int mx = (int)mvxt(meCtx.pSbBestMv[listIndex][refPicIndex][nIdx]) * 4;
+            if (mx < -activeTh) {
+                perSigCnt[listIndex][refPicIndex][0][0]++;
+            } else if (mx > activeTh) {
+                perSigCnt[listIndex][refPicIndex][0][1]++;
+            }
+            const int my = (int)mvyt(meCtx.pSbBestMv[listIndex][refPicIndex][nIdx]) * 4;
+            if (my < -activeTh) {
+                perSigCnt[listIndex][refPicIndex][1][0]++;
+            } else if (my > activeTh) {
+                perSigCnt[listIndex][refPicIndex][1][1]++;
+            }
+
+            totCnt++;
+        }
+    } else {
+        for (unsigned i = 0; i < 16; i++) {
+            std::uint8_t nIdx = (std::uint8_t)(5 + i);
+            if (!pcs.enableMe16x16) {
+                if (nIdx >= kMaxSb64PuCountWo16x16) {
+                    nIdx = meIdx16x16ToParent32x32Conversion[nIdx - kMaxSb64PuCountWo16x16];
+                }
+            }
+            const MeCandidate* meCandidate = &(pcs.sbResults->meCandidateArray[nIdx * pcs.maxCand]);
+
+            const std::uint32_t listIndex = (meCandidate->direction == 0 || meCandidate->direction == 2)
+                ? meCandidate->ref0List
+                : meCandidate->ref1List;
+            const std::uint32_t refPicIndex = (meCandidate->direction == 0 || meCandidate->direction == 2)
+                ? meCandidate->refIdxL0
+                : meCandidate->refIdxL1;
+
+            // Active block detection
+            const int activeTh = 32;
+            const int mx = (int)mvxt(meCtx.pSbBestMv[listIndex][refPicIndex][nIdx]) * 4;
+            if (mx < -activeTh) {
+                perSigCnt[listIndex][refPicIndex][0][0]++;
+            } else if (mx > activeTh) {
+                perSigCnt[listIndex][refPicIndex][0][1]++;
+            }
+            const int my = (int)mvyt(meCtx.pSbBestMv[listIndex][refPicIndex][nIdx]) * 4;
+            if (my < -activeTh) {
+                perSigCnt[listIndex][refPicIndex][1][0]++;
+            } else if (my > activeTh) {
+                perSigCnt[listIndex][refPicIndex][1][1]++;
+            }
+
+            totCnt++;
+        }
+    }
+
+    for (int l = 0; l < kMaxNumOfRefPicList; l++) {
+        for (int r = 0; r < kRefListMaxDepth; r++) {
+            for (int c = 0; c < kNumMvComponents; c++) {
+                for (int s = 0; s < kNumMvHist; s++) {
+                    if (perSigCnt[l][r][c][s] > (totCnt / 2)) {
+                        pcs.rcMeAllowGm[b64Index] = 1;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// motion_estimation.c:2888-2963 svt_aom_motion_estimation_b64, verbatim. The
+// pcs->ppcs/input_ptr window travels as PcsCtx + MeEntryCtx; the callees are
+// the landed A3F drivers (hmeB64 / integerSearchB64 take their frame scalars
+// as parameters) and the landed A3M helpers (static bypass, prune, candidate
+// construct trio, computeDistortion).
+void motionEstimationB64(PcsCtx& pcs, std::uint32_t b64Index, std::uint32_t b64OriginX,
+                         std::uint32_t b64OriginY, MeCtx& meCtx, const MeEntryCtx& frame) {
+    const std::uint32_t numOfListToSearch = meCtx.numOfListToSearch;
+
+    // input picture width and height might be disaligned after resizing
+    // we use aligned width and height to avoid disalignment of calculation
+    // of block size
+    const std::uint16_t alignedWidth = (std::uint16_t)((frame.inputWidth + 7) & ~7);
+    const std::uint16_t alignedHeight = (std::uint16_t)((frame.inputHeight + 7) & ~7);
+    meCtx.b64Width = (alignedWidth - b64OriginX) < 64u ? (std::uint32_t)(alignedWidth - b64OriginX) : 64u;
+    meCtx.b64Height = (alignedHeight - b64OriginY) < 64u ? (std::uint32_t)(alignedHeight - b64OriginY) : 64u;
+
+    // pruning of the references is not done for alt-ref / when HMeLevel2 not
+    // done
+    const bool pruneRef = meCtx.enableHmeFlag && meCtx.meType != kMeMctf;
+    // Initialize ME/HME buffers. This MUST run for every b64, including the
+    // static-b64 bypass below (init_me_hme_data zeroes p_sb_best_mv across
+    // all lists/refs and resets the per-ref search_results).
+    initMeHmeData(meCtx);
+    if (!meStaticB64Bypass(meCtx, b64OriginX, b64OriginY)) {
+        // HME: Perform Hierarchical Motion Estimation for all reference
+        // frames for the current 64x64 block.
+        hmeB64(meCtx, b64OriginX, b64OriginY, frame.pictureNumber, frame.frameBoosted, frame.frameLeaf,
+               frame.hierarchicalLevels, frame.similarBrightnessRefs);
+
+        if (meCtx.meType == kMeMctf && meCtx.searchResults[0][0].hmeSad < meCtx.tfMeExitTh) {
+            meCtx.tfUsePred64x64OnlyTh = (std::uint8_t)~0;
+            return;
+        }
+        // prune the reference frames based on the HME outputs.
+        if (pruneRef) {
+            hmePruneRefAndAdjustSr(meCtx);
+        }
+        // Full pel: Perform the Integer Motion Estimation on the allowed
+        // reference frames.
+        integerSearchB64(meCtx, b64OriginX, b64OriginY, frame.alignedWidth, frame.alignedHeight,
+                         frame.pictureNumber, frame.ahdError, frame.enhancedPicW, frame.enhancedPicH,
+                         frame.inputResolution);
+
+        // prune the reference frames
+        if (pruneRef && meCtx.enableMeHmeRefPruning) {
+            mePruneRef(meCtx);
+        }
+    }
+
+    if (meCtx.meType != kMeMctf) {
+        if (meCtx.numOfRefPicToSearch[0] == 1 && meCtx.numOfRefPicToSearch[1] == 0) {
+            constructMeCandidateArraySingleRef(pcs, meCtx, numOfListToSearch);
+        } else if (meCtx.numOfRefPicToSearch[0] == 1 && meCtx.numOfRefPicToSearch[1] == 1) {
+            constructMeCandidateArrayMrpOff(pcs, meCtx, numOfListToSearch);
+        } else {
+            constructMeCandidateArray(pcs, meCtx, numOfListToSearch);
+        }
+        // Save the distortion per block size
+        computeDistortion(pcs, b64Index, meCtx);
+
+        // Perform GM detection if GM is enabled
+        pcs.rcMeAllowGm[b64Index] = 0;
+
+        if (pcs.gmEnabled) {
+            performGmDetection(pcs, b64Index, meCtx);
+        }
+    }
 }
 
 }  // namespace motion

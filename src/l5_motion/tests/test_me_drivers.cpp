@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 using motion::MeCtx;
@@ -2839,5 +2840,1039 @@ TEST_CASE("integerSearchB64 derives the search area and sweeps - plain, early ex
         motion::integerSearchB64(f5.me, 16, 16, f5.pictureW, f5.pictureH, f5.pictureNumber, f5.ahdError, f5.enhW,
                                  f5.enhH, f5.inputResolution);
         f5.compareTree(t, refY5, idx, stride, 5);
+    }
+}
+// ===========================================================================
+// P2-5: perform_gm_detection (motion_estimation.c:2636-2735)
+// ===========================================================================
+namespace {
+
+// coefficients.c:291-303 / :304-310, verbatim test-side transcription.
+const std::uint8_t kMeIdx85To16[64] = {
+    5, 5, 6, 6, 7, 7, 8, 8,
+    5, 5, 6, 6, 7, 7, 8, 8,
+    9, 9, 10, 10, 11, 11, 12, 12,
+    9, 9, 10, 10, 11, 11, 12, 12,
+    13, 13, 14, 14, 15, 15, 16, 16,
+    13, 13, 14, 14, 15, 15, 16, 16,
+    17, 17, 18, 18, 19, 19, 20, 20,
+    17, 17, 18, 18, 19, 19, 20, 20,
+};
+const std::uint8_t kMeIdx16To32[16] = {
+    1, 1, 2, 2,
+    1, 1, 2, 2,
+    3, 3, 4, 4,
+    3, 3, 4, 4,
+};
+
+// The independent transcription of perform_gm_detection (motion_estimation.c:
+// 2636-2735): the 480p 64-iteration (8x8/16x16/32x32) and >480p 16-iteration
+// (16x16/32x32) candidate walks, the direction->(list, ref) pick, the active
+// thresholds 4 / 32 applied to (int16)mv * 4, and the per-(list,ref,comp,side)
+// count > tot_cnt/2 gate.
+std::uint8_t oPerformGmDetection(const std::uint32_t (&pSbBestMv)[2][4][85],
+                                 const motion::MeCandidate* cand, std::uint32_t maxCand, bool res480,
+                                 bool en8, bool en16) {
+    std::uint64_t perSig[2][4][2][2] = {};
+    std::uint64_t tot = 0;
+    const std::uint32_t nIter = res480 ? 64u : 16u;
+    for (std::uint32_t i = 0; i < nIter; ++i) {
+        std::uint8_t nIdx = (std::uint8_t)((res480 ? 21u : 5u) + i);
+        if (res480 && !en8) {
+            if (nIdx >= 21) nIdx = kMeIdx85To16[nIdx - 21];
+            if (!en16) {
+                if (nIdx >= 5) nIdx = kMeIdx16To32[nIdx - 5];
+            }
+        } else if (!res480 && !en16) {
+            if (nIdx >= 5) nIdx = kMeIdx16To32[nIdx - 5];
+        }
+        const motion::MeCandidate* mc = &cand[nIdx * maxCand];
+        const std::uint32_t listIndex = (mc->direction == 0 || mc->direction == 2) ? mc->ref0List : mc->ref1List;
+        const std::uint32_t refPicIndex =
+            (mc->direction == 0 || mc->direction == 2) ? mc->refIdxL0 : mc->refIdxL1;
+        const int activeTh = res480 ? 4 : 32;
+        const std::uint32_t mv = pSbBestMv[listIndex][refPicIndex][nIdx];
+        const int mx = (int)(std::int16_t)(mv & 0xFFFFu) * 4;
+        if (mx < -activeTh) {
+            perSig[listIndex][refPicIndex][0][0]++;
+        } else if (mx > activeTh) {
+            perSig[listIndex][refPicIndex][0][1]++;
+        }
+        const int my = (int)(std::int16_t)(mv >> 16) * 4;
+        if (my < -activeTh) {
+            perSig[listIndex][refPicIndex][1][0]++;
+        } else if (my > activeTh) {
+            perSig[listIndex][refPicIndex][1][1]++;
+        }
+        tot++;
+    }
+    for (std::uint32_t l = 0; l < 2; ++l) {
+        for (std::uint32_t r = 0; r < 4; ++r) {
+            for (std::uint32_t c = 0; c < 2; ++c) {
+                for (std::uint32_t s = 0; s < 2; ++s) {
+                    if (perSig[l][r][c][s] > (tot / 2)) {
+                        return 1;
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+struct GmFixture {
+    std::uint32_t mv[2][4][85] = {};
+    motion::MeCandidate cand[85 * 4] = {};
+    motion::Mv mvPool[85 * 4] = {};
+    std::uint8_t totalIdx[85] = {};
+    std::uint8_t allowGm[4] = {0, 0, 0, 0};
+    motion::MeSbResults sb{};
+    motion::MeCtx me{};
+    motion::PcsCtx pcs{};
+
+    GmFixture() {
+        sb.totalMeCandidateIndex = totalIdx;
+        sb.meCandidateArray = &cand[0];
+        sb.meMvArray = &mvPool[0];
+        pcs.enableMe8x8 = 1;
+        pcs.enableMe16x16 = 1;
+        pcs.maxNumberOfPusPerSb = 85;
+        pcs.maxCand = 4;
+        pcs.maxRefs = 8;
+        pcs.maxL0 = 4;
+        pcs.sbResults = &sb;
+        pcs.onlyLBwd = false;
+        pcs.rcMeAllowGm = allowGm;
+        pcs.gmEnabled = 1;
+    }
+
+    void candAt(int nIdx, int dir, int r0List, int r1List, int r0, int r1) {
+        motion::MeCandidate& c = cand[nIdx * 4];
+        c.direction = (std::uint8_t)dir;
+        c.ref0List = (std::uint8_t)r0List;
+        c.ref1List = (std::uint8_t)r1List;
+        c.refIdxL0 = (std::uint8_t)r0;
+        c.refIdxL1 = (std::uint8_t)r1;
+    }
+    void mvAt(int list, int ref, int nIdx, int x, int y) {
+        mv[list][ref][nIdx] = ((std::uint32_t)(std::uint16_t)y << 16) | (std::uint32_t)(std::uint16_t)x;
+    }
+    std::uint8_t check(bool res480, bool en8, bool en16, int b64Index = 0) {
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                for (int i = 0; i < 85; ++i) me.pSbBestMv[l][r][i] = mv[l][r][i];
+            }
+        }
+        pcs.enableMe8x8 = (std::uint8_t)en8;
+        pcs.enableMe16x16 = (std::uint8_t)en16;
+        pcs.inputResolution480pOrBelow = res480;
+        const std::uint8_t expect = oPerformGmDetection(mv, &cand[0], 4u, res480, en8, en16);
+        motion::performGmDetection(pcs, (std::uint32_t)b64Index, me);
+        CHECK(allowGm[b64Index] == expect);
+        return allowGm[b64Index];
+    }
+};
+
+// Fill the 480p 8x8-PU fixture: dir0 list0/ref0, x MV for the first `count`
+// PUs and rest at 0.
+void fill480p8x8(GmFixture& f, int count, int x, int y) {
+    for (int i = 0; i < 64; ++i) {
+        const int n = 21 + i;
+        f.candAt(n, 0, 0, 1, 0, 0);
+        if (i < count) {
+            f.mvAt(0, 0, n, x, y);
+        }
+    }
+}
+
+}  // namespace
+
+TEST_CASE("performGmDetection active-block counts match the transcribed reference") {
+    // (a) 480p 8x8 PUs, active_th = 4: (int16)mv * 4 -> count 32 is NOT > 32,
+    // 33 is; x = 1 (mx = 4) is NOT > 4, x = 2 (mx = 8) is; the negative side
+    // mirrors with < -4 / < -active_th.
+    {
+        GmFixture f;
+        fill480p8x8(f, 64, 2, 0);
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 33, 2, 0);
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 32, 2, 0);
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 64, 1, 0);  // mx = 4 exactly: no count
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 64, -1, 0);  // mx = -4 exactly: no count
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 33, -2, 0);
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 32, -2, 0);
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 64, 0, 1);  // my = 4 exactly: no count
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 33, 0, 2);
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 32, 0, 2);
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        fill480p8x8(f, 33, 0, -2);
+        CHECK(f.check(true, true, true) == 1);
+    }
+
+    // (b) 480p, enable_me_8x8 = 0, enable_me_16x16 = 1: the 64 iterations map
+    // through me_idx_85_8x8_to_16x16_conversion to the 16x16 candidates/MVs.
+    // Each 16x16 index is hit 4 times, so the active set 5..13 gives 36 counts
+    // (> 32 -> allow) while a mapping shifted by one (6..14) gives 32 (-> no
+    // allow): the case pins the table values, not just "some conversion".
+    {
+        GmFixture f;
+        for (int n = 5; n <= 20; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+        }
+        for (int n = 5; n <= 13; ++n) {
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, true) == 1);
+    }
+    {
+        GmFixture f;  // all 16x16 candidates active
+        for (int n = 5; n <= 20; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, true) == 1);
+    }
+    {
+        GmFixture f;  // negative control: active MVs only at the 8x8 indices
+        for (int n = 21; n < 85; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, true) == 0);
+    }
+
+    // (c) 480p, en8 = 0, en16 = 0: both conversions land on the 32x32 parents
+    // 1..4; the count is still over the 64 iterations (tot_cnt = 64). Active
+    // parents 1..3 = 48 counts -> allow; a conv2 shifted by one shifts index 3
+    // to the inactive parent 4 and drops the count to 32 -> no allow.
+    {
+        GmFixture f;
+        for (int n = 1; n <= 4; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+        }
+        for (int n = 1; n <= 3; ++n) {
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, false) == 1);
+    }
+    {
+        GmFixture f;  // all four parents active
+        for (int n = 1; n <= 4; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, false) == 1);
+    }
+    {
+        GmFixture f;  // negative control: active MVs only at the 16x16 indices
+        for (int n = 5; n <= 20; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, false, false) == 0);
+    }
+
+    // (d) >480p: 16 iterations, active_th = 32; 8 of 16 is NOT > 8, 9 is;
+    // y = 8 (my = 32) is NOT > 32, y = 9 (my = 36) is.
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 0, i < 9 ? 9 : 0);
+        }
+        CHECK(f.check(false, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 0, i < 8 ? 9 : 0);
+        }
+        CHECK(f.check(false, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 0, 8);  // my = 32 exactly: no count
+        }
+        CHECK(f.check(false, true, true) == 0);
+    }
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, i < 9 ? 9 : 0, 0);
+        }
+        CHECK(f.check(false, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, i < 9 ? -9 : 0, 0);
+        }
+        CHECK(f.check(false, true, true) == 1);
+    }
+    {
+        GmFixture f;
+        for (int i = 0; i < 16; ++i) {
+            const int n = 5 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 0, i < 9 ? -9 : 0);
+        }
+        CHECK(f.check(false, true, true) == 1);
+    }
+
+    // (e) >480p, enable_me_16x16 = 0: 5..20 map to 1..4 (4 iterations each);
+    // 8 counts is not > 8, 12 is.
+    {
+        GmFixture f;
+        for (int n = 1; n <= 3; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 9, 0);
+        }
+        CHECK(f.check(false, false, false) == 1);
+        GmFixture g;
+        for (int n = 1; n <= 2; ++n) {
+            g.candAt(n, 0, 0, 1, 0, 0);
+            g.mvAt(0, 0, n, 9, 0);
+        }
+        CHECK(g.check(false, false, false) == 0);
+    }
+    {
+        GmFixture f;  // negative control: active MVs only at the 16x16 indices
+        for (int n = 5; n <= 20; ++n) {
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 9, 0);
+        }
+        CHECK(f.check(false, false, false) == 0);
+    }
+
+    // (f) direction routing: 0 / 2 read ref0_list / ref_idx_l0, 1 / 3 read
+    // ref1_list / ref_idx_l1; the counts are per (list, ref) bucket.
+    {
+        GmFixture f;  // 33 active in (list1, ref2) via direction 1, 31 in (0,0)
+        for (int i = 0; i < 33; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 1, 0, 1, 0, 2);
+            f.mvAt(1, 2, n, 2, 0);
+        }
+        for (int i = 33; i < 64; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;  // 32 + 32 across two buckets: neither > 32
+        for (int i = 0; i < 32; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 1, 0, 1, 0, 2);
+            f.mvAt(1, 2, n, 2, 0);
+        }
+        for (int i = 32; i < 64; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 0, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;  // direction 2 reads the list0 fields
+        for (int i = 0; i < 33; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 2, 0, 1, 0, 0);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;  // direction 2 with active MVs only on the list1 fields
+        for (int i = 0; i < 33; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 2, 0, 1, 0, 1);
+            f.mvAt(1, 1, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 0);
+    }
+    {
+        GmFixture f;  // direction 3 falls to the list1 fields (the else arm)
+        for (int i = 0; i < 33; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 3, 0, 1, 0, 1);
+            f.mvAt(1, 1, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 1);
+    }
+    {
+        GmFixture f;  // direction 3 with active MVs only on list0
+        for (int i = 0; i < 33; ++i) {
+            const int n = 21 + i;
+            f.candAt(n, 3, 0, 1, 0, 1);
+            f.mvAt(0, 0, n, 2, 0);
+        }
+        CHECK(f.check(true, true, true) == 0);
+    }
+
+    // (g) the write goes to rc_me_allow_gm[b64_index] only.
+    {
+        GmFixture f;
+        fill480p8x8(f, 33, -2, 0);
+        std::memset(f.allowGm, 0xEE, sizeof(f.allowGm));
+        CHECK(f.check(true, true, true, 2) == 1);
+        CHECK(f.allowGm[0] == 0xEE);
+        CHECK(f.allowGm[1] == 0xEE);
+        CHECK(f.allowGm[2] == 1);
+        CHECK(f.allowGm[3] == 0xEE);
+    }
+}
+
+// ===========================================================================
+// P2-5: svt_aom_motion_estimation_b64 (motion_estimation.c:2888-2963)
+// ===========================================================================
+namespace {
+
+// The ME-entry fixture: a 64x64 gradient source, per-(list, ref) planes either
+// all-zero or a +2/+1 shifted copy of the gradient (so the full-pel search
+// minimum is at MV (-2,-1) with SAD 0), and the PcsCtx/MeSbResults pools.
+struct MeEntryFixture {
+    static constexpr std::uint32_t kStride = 128;
+    static constexpr std::uint16_t kW = 64, kH = 64, kBorder = 8;
+    std::vector<std::uint8_t> planes[2][4];
+    std::vector<std::uint8_t> src64, src32, src16;
+    motion::MeDsRef dsRef[2][4];
+    motion::MeCandidate cand[85 * 4] = {};
+    motion::Mv mvPool[85 * 8] = {};
+    std::uint8_t totalIdx[85] = {};
+    std::uint8_t allowGm[4] = {};
+    std::uint32_t me8x8Var[4] = {};
+    std::uint32_t rcMeDist[4] = {};
+    std::uint32_t me64Dist[4] = {};
+    std::uint32_t me32Dist[4] = {};
+    std::uint32_t me16Dist[4] = {};
+    std::uint32_t me8Dist[4] = {};
+    motion::B64Geom geom[4] = {};
+    motion::MeSbResults sb{};
+    motion::MeCtx me{};
+    motion::PcsCtx pcs{};
+    motion::MeEntryCtx frame{};
+
+    static std::uint8_t grad(int x, int y) { return (std::uint8_t)((x * 7 + y * 13 + 31) & 255); }
+
+    void buildSrc(bool gradient) {
+        src64.assign(64 * 64, 0);
+        src32.assign(32 * 32, 0);
+        src16.assign(16 * 16, 0);
+        if (gradient) {
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) src64[y * 64 + x] = grad(x, y);
+            }
+            for (int y = 0; y < 32; ++y) {
+                for (int x = 0; x < 32; ++x) src32[y * 32 + x] = grad(2 * x, 2 * y);
+            }
+            for (int y = 0; y < 16; ++y) {
+                for (int x = 0; x < 16; ++x) src16[y * 16 + x] = grad(4 * x, 4 * y);
+            }
+        }
+    }
+
+    // kind[l][r] = 0: zero plane; 1: shifted gradient refRel(x,y) = grad(x+2, y+1).
+    void buildPlanes(const int (&kind)[2][4]) {
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                planes[l][r].assign(kStride * 200, 0);
+                if (kind[l][r] == 1) {
+                    for (int y = 0; y < 200; ++y) {
+                        for (int x = 0; x < 128; ++x) {
+                            planes[l][r][y * kStride + x] =
+                                grad(x - (int)kBorder + 2, y - (int)kBorder + 1);
+                        }
+                    }
+                }
+                dsRef[l][r] = motion::MeDsRef{};
+                motion::RefPic& p = dsRef[l][r].picture;
+                p.yStride = kStride;
+                p.width = kW;
+                p.height = kH;
+                p.border = kBorder;
+                p.yBuffer = planes[l][r].data() + kBorder * kStride + kBorder;
+                dsRef[l][r].quarterPicture = p;
+                dsRef[l][r].sixteenthPicture = p;
+                dsRef[l][r].pictureNumber = 900;
+            }
+        }
+    }
+
+    void resetState() {
+        me = motion::MeCtx{};
+        me.numOfListToSearch = 1;
+        me.numOfRefPicToSearch[0] = 1;
+        me.numOfRefPicToSearch[1] = 0;
+        me.temporalLayerIndex = 1;
+        me.meSearchMethod = motion::kFullSadSearch;
+        me.hmeSearchMethod = motion::kFullSadSearch;
+        me.b64SrcPtr = src64.data();
+        me.b64SrcStride = 64;
+        me.b64Width = 64;
+        me.b64Height = 64;
+        me.dsRef00 = dsRef[0][0].picture;
+        me.meSa.saMin.width = 8;
+        me.meSa.saMin.height = 8;
+        me.meSa.saMax.width = 8;
+        me.meSa.saMax.height = 8;
+        for (int l = 0; l < 2; ++l) {
+            for (int r = 0; r < 4; ++r) {
+                me.meDsRefArray[l][r] = dsRef[l][r];
+                me.reduceMeSrDivisor[l][r] = 1;
+            }
+        }
+        std::memset(&sb, 0, sizeof(sb));
+        sb.totalMeCandidateIndex = totalIdx;
+        sb.meCandidateArray = cand;
+        sb.meMvArray = mvPool;
+        std::memset(totalIdx, 0xEE, sizeof(totalIdx));
+        std::memset(cand, 0xEE, sizeof(cand));
+        std::memset(mvPool, 0xEE, sizeof(mvPool));
+        std::memset(allowGm, 0xEE, sizeof(allowGm));
+        for (int i = 0; i < 4; ++i) {
+            me8x8Var[i] = 0xAAu;
+            rcMeDist[i] = 0xAAu;
+            me64Dist[i] = 0xAAu;
+            me32Dist[i] = 0xAAu;
+            me16Dist[i] = 0xAAu;
+            me8Dist[i] = 0xAAu;
+            geom[i] = motion::B64Geom{0, 0, 64, 64, 1};
+        }
+        pcs = motion::PcsCtx{};
+        pcs.enableMe8x8 = 1;
+        pcs.enableMe16x16 = 1;
+        pcs.maxNumberOfPusPerSb = 85;
+        pcs.maxCand = 4;
+        pcs.maxRefs = 8;
+        pcs.maxL0 = 4;
+        pcs.sbResults = &sb;
+        pcs.onlyLBwd = false;
+        pcs.b64Geom = geom;
+        pcs.me8x8CostVariance = me8x8Var;
+        pcs.rcMeDistortion = rcMeDist;
+        pcs.me64x64Distortion = me64Dist;
+        pcs.me32x32Distortion = me32Dist;
+        pcs.me16x16Distortion = me16Dist;
+        pcs.me8x8Distortion = me8Dist;
+        pcs.inputResolution480pOrBelow = true;
+        pcs.rcMeAllowGm = allowGm;
+        pcs.gmEnabled = 0;
+        frame = motion::MeEntryCtx{};
+        frame.pictureNumber = 900;
+        frame.inputWidth = 64;
+        frame.inputHeight = 64;
+        frame.alignedWidth = 64;
+        frame.alignedHeight = 64;
+        frame.ahdError = 0;
+        frame.enhancedPicW = 64;
+        frame.enhancedPicH = 64;
+        frame.inputResolution = 2;
+        frame.frameBoosted = false;
+        frame.frameLeaf = false;
+        frame.hierarchicalLevels = 0;
+        frame.similarBrightnessRefs = false;
+    }
+
+    // Packed full-pel MV (-2, -1): the shifted-gradient match.
+    static std::uint32_t matchMv() {
+        return ((std::uint32_t)(std::uint16_t)(-1) << 16) | (std::uint32_t)(std::uint16_t)(-2);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("motionEstimationB64 static bypass: extent, init, band fill, candidate branch, distortion, GM gate") {
+    // (a) single-ref branch (numOfRef [1,0]); static source/ref (SAD 0).
+    {
+        MeEntryFixture f;
+        f.buildSrc(false);
+        int kind[2][4] = {};
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meStaticB64Th = 1000000;
+        f.me.pSbBestMv[1][1][77] = 0xDEADBEEFu;  // stale MV from a previous b64
+        f.me.searchResults[0][0].hmeScX = 77;
+        f.me.searchResults[0][0].hmeScY = -77;
+        f.me.searchResults[0][0].doRef = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.b64Width == 64);
+        CHECK(f.me.b64Height == 64);
+        // init_me_hme_data ran even on the bypass: the stale MV is zeroed and
+        // every do_ref is re-initialised to 1. With numOfRef [1,0] the bypass
+        // loop only walks the searched (list, ref) slots, so l0/r0 stays 1 and
+        // the out-of-range slots keep the init value; the disabling is pinned
+        // in (a2)/(a3) where the farther refs are inside the search window.
+        CHECK(f.me.pSbBestMv[1][1][77] == 0);
+        CHECK(f.me.searchResults[0][0].doRef == 1);
+        CHECK(f.me.searchResults[0][1].doRef == 1);
+        CHECK(f.me.searchResults[1][0].doRef == 1);
+        CHECK(f.me.searchResults[1][1].doRef == 1);
+        // HME/integer search were skipped: the preset centre survives.
+        CHECK(f.me.searchResults[0][0].hmeScX == 77);
+        CHECK(f.me.searchResults[0][0].hmeScY == -77);
+        // Zero-MV bands from the bypass (zz_sad == 0).
+        CHECK(f.me.zzSad[0][0] == 0);
+        for (int i = 0; i < 85; ++i) CHECK(f.me.pSbBestSad[0][0][i] == 0);
+        // single_ref candidate branch: one direction-0 candidate per PU.
+        for (int pu = 0; pu < 85; ++pu) {
+            CHECK(f.totalIdx[pu] == 1);
+            CHECK(f.cand[pu * 4].direction == 0);
+            CHECK(f.cand[pu * 4].ref0List == 0);
+            CHECK(f.cand[pu * 4].refIdxL0 == 0);
+            CHECK(f.mvPool[pu * 8 + 0].as_int == 0);
+        }
+        // Distortion outputs written (all zero for a zero-SAD bypass).
+        CHECK(f.me8x8Var[0] == 0);
+        CHECK(f.rcMeDist[0] == 0);
+        CHECK(f.me64Dist[0] == 0);
+        CHECK(f.me32Dist[0] == 0);
+        CHECK(f.me16Dist[0] == 0);
+        CHECK(f.me8Dist[0] == 0);
+        // The entry clears rc_me_allow_gm[b64_index] before the GM gate; with
+        // gm disabled the preset 0xEE is replaced by 0.
+        CHECK(f.allowGm[0] == 0);
+        CHECK(f.allowGm[1] == 0xEE);
+        CHECK(f.allowGm[2] == 0xEE);
+        CHECK(f.allowGm[3] == 0xEE);
+    }
+
+    // (a2) general branch (numOfRef [2,1]) with static bypass: the bypass's
+    // do_ref = 0 on every farther reference keeps the candidate array at one
+    // unipred list0/ref0 candidate (not 3).
+    {
+        MeEntryFixture f;
+        f.buildSrc(false);
+        int kind[2][4] = {};
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meStaticB64Th = 1000000;
+        f.me.numOfListToSearch = 2;
+        f.me.numOfRefPicToSearch[0] = 2;
+        f.me.numOfRefPicToSearch[1] = 1;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][0].doRef == 1);
+        CHECK(f.me.searchResults[0][1].doRef == 0);
+        CHECK(f.me.searchResults[1][0].doRef == 0);
+        for (int pu = 0; pu < 85; ++pu) {
+            CHECK(f.totalIdx[pu] == 1);
+            CHECK(f.cand[pu * 4].direction == 0);
+            CHECK(f.cand[pu * 4].refIdxL0 == 0);
+        }
+    }
+
+    // (a3) mrp-off branch (numOfRef [1,1]) with static bypass: list1 is
+    // disabled, so only the list0 unipred candidate survives (count 1, not 3).
+    {
+        MeEntryFixture f;
+        f.buildSrc(false);
+        int kind[2][4] = {};
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meStaticB64Th = 1000000;
+        f.me.numOfListToSearch = 2;
+        f.me.numOfRefPicToSearch[0] = 1;
+        f.me.numOfRefPicToSearch[1] = 1;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][0].doRef == 1);
+        CHECK(f.me.searchResults[1][0].doRef == 0);
+        for (int pu = 0; pu < 85; ++pu) {
+            CHECK(f.totalIdx[pu] == 1);
+            CHECK(f.cand[pu * 4].direction == 0);
+        }
+    }
+
+    // (a4) partial-extent b64: input 60x52 aligns to 64x56 -> b64 64x56 at
+    // origin (0,0) (the extent comes from the ALIGNED input, not inputWidth);
+    // distortion normalises by the geom's width*height; b64_index selects the
+    // output slot.
+    {
+        MeEntryFixture f;
+        f.buildSrc(false);
+        int kind[2][4] = {};
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meStaticB64Th = 1000000;
+        f.frame.inputWidth = 60;
+        f.frame.inputHeight = 52;
+        f.frame.alignedWidth = 64;
+        f.frame.alignedHeight = 56;
+        f.geom[2] = motion::B64Geom{0, 0, 64, 56, 0};
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 2, 0, 0, f.me, f.frame);
+        CHECK(f.me.b64Width == 64);
+        CHECK(f.me.b64Height == 56);
+        CHECK(f.me8x8Var[2] == 0);
+        CHECK(f.rcMeDist[2] == 0);
+        CHECK(f.me64Dist[2] == 0);
+        // The other slots were not written.
+        CHECK(f.me8x8Var[0] == 0xAAu);
+        CHECK(f.allowGm[0] == 0xEE);
+        CHECK(f.allowGm[2] == 0);
+    }
+}
+
+TEST_CASE("motionEstimationB64 non-bypass: full-pel search, candidate branches, GM active write, prune arm, MCTF") {
+    // (b) single-ref [1,0] on the shifted-gradient fixture: the full-pel
+    // search finds MV (-2,-1) with SAD 0 for all 85 PUs; hmeB64's
+    // set_final_search_centre runs; GM (480p, 8x8 PUs) sees 64 active -x
+    // blocks (mx = -8 < -4) and sets rc_me_allow_gm[0] = 1.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meStaticB64Th = 0;
+        f.me.enableHmeFlag = false;
+        f.pcs.gmEnabled = 1;
+        f.me.searchResults[0][0].hmeScX = 77;  // overwritten by setFinalSearchCentreSb
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][0].hmeScX == 0);
+        CHECK(f.me.searchResults[0][0].hmeScY == 0);
+        CHECK(f.me.searchResults[0][0].hmeSad == 0);
+        CHECK(f.me.zzSad[0][0] == (std::uint32_t)~0);  // init only; no zz init ran
+        for (int i = 0; i < 85; ++i) {
+            CHECK(f.me.pSbBestSad[0][0][i] == 0);
+            CHECK(f.me.pSbBestMv[0][0][i] == MeEntryFixture::matchMv());
+        }
+        CHECK(f.totalIdx[0] == 1);
+        CHECK(f.cand[0].direction == 0);
+        CHECK(f.mvPool[0].as_int == MeEntryFixture::matchMv());
+        CHECK(f.allowGm[0] == 1);
+        CHECK(f.allowGm[1] == 0xEE);
+    }
+
+    // (b2) same fixture, GM disabled: detection does not run; the entry clears
+    // the slot to 0.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.enableHmeFlag = false;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.allowGm[0] == 0);
+        CHECK(f.me.pSbBestMv[0][0][21] == MeEntryFixture::matchMv());
+    }
+
+    // (c) mrp-off branch (numOfRef [1,1]): both refs match -> 3 candidates per
+    // PU (list0, list1, BI_PRED); the list-1 MV lands at maxL0. With
+    // use_best_unipred_cand_only = 1 the mrp-off path keeps only the better
+    // (here: list1, since ties pick list1) unipred candidate plus the bipred
+    // candidate -> 2 candidates starting with direction 1; the general path
+    // ignores that flag and would still emit 3 (the split is discriminated
+    // here).
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 2;
+        f.me.numOfRefPicToSearch[0] = 1;
+        f.me.numOfRefPicToSearch[1] = 1;
+        f.me.useBestUnipredCandOnly = 1;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][0].doRef == 1);
+        CHECK(f.me.searchResults[1][0].doRef == 1);
+        CHECK(f.totalIdx[0] == 2);
+        CHECK(f.cand[0].direction == 1);
+        CHECK(f.cand[1].direction == 2);
+        CHECK(f.cand[1].ref0List == 0);
+        CHECK(f.cand[1].ref1List == 1);
+        CHECK(f.mvPool[0].as_int == MeEntryFixture::matchMv());  // the saved list0 MV
+        CHECK(f.mvPool[4].as_int == MeEntryFixture::matchMv());  // maxL0 = 4
+        CHECK(f.totalIdx[21] == 2);
+    }
+
+    // (c2) mrp-off branch, use_best_unipred_cand_only = 0: the plain 3-candidate
+    // form (list0, list1, BI_PRED).
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 2;
+        f.me.numOfRefPicToSearch[0] = 1;
+        f.me.numOfRefPicToSearch[1] = 1;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.totalIdx[0] == 3);
+        CHECK(f.cand[0].direction == 0);
+        CHECK(f.cand[1].direction == 1);
+        CHECK(f.cand[2].direction == 2);
+        CHECK(f.cand[2].ref0List == 0);
+        CHECK(f.cand[2].ref1List == 1);
+        CHECK(f.mvPool[0].as_int == MeEntryFixture::matchMv());
+        CHECK(f.mvPool[4].as_int == MeEntryFixture::matchMv());  // maxL0 = 4
+        // 8x8 PU 21 -> z-to-raster 21 (pu 21).
+        CHECK(f.totalIdx[21] == 3);
+        CHECK(f.mvPool[21 * 8 + 4].as_int == MeEntryFixture::matchMv());
+    }
+
+    // (d) general branch (numOfRef [2,0]): both refs unipred -> 2 candidates
+    // per PU, ref indices 0 then 1.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 1;
+        f.me.numOfRefPicToSearch[0] = 2;
+        f.me.numOfRefPicToSearch[1] = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.totalIdx[0] == 2);
+        CHECK(f.cand[0].direction == 0);
+        CHECK(f.cand[0].refIdxL0 == 0);
+        CHECK(f.cand[1].direction == 0);
+        CHECK(f.cand[1].refIdxL0 == 1);
+        CHECK(f.mvPool[0].as_int == MeEntryFixture::matchMv());
+        CHECK(f.mvPool[1].as_int == MeEntryFixture::matchMv());
+        CHECK(f.totalIdx[21] == 2);
+    }
+
+    // (e) prune arm: enable_hme_flag=1 (all HME levels off), two list0 refs,
+    // ref0 matches (SAD 0) and ref1 is a zero plane (large SAD). With
+    // enable_me_hme_ref_pruning=1 and the deviation threshold 0, me_prune_ref
+    // disables ref1 before the candidate construction -> only the ref0
+    // candidate survives (count 1, do_ref 1 = 0).
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        kind[0][1] = 0;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 1;
+        f.me.numOfRefPicToSearch[0] = 2;
+        f.me.numOfRefPicToSearch[1] = 0;
+        f.me.enableHmeFlag = true;
+        f.me.enableHmeLevel0Flag = false;
+        f.me.enableHmeLevel1Flag = false;
+        f.me.enableHmeLevel2Flag = false;
+        f.me.enableMeHmeRefPruning = 1;
+        f.me.pruneRefIfMeSadDevBiggerThanTh = 0;
+        f.me.pruneRefIfHmeSadDevBiggerThanTh = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][0].doRef == 1);
+        CHECK(f.me.searchResults[0][1].doRef == 0);
+        CHECK(f.totalIdx[0] == 1);
+        CHECK(f.cand[0].direction == 0);
+        CHECK(f.cand[0].refIdxL0 == 0);
+        CHECK(f.mvPool[0].as_int == MeEntryFixture::matchMv());
+        // me_prune_ref's hme_sad fold: ref0 is the zero-SAD sum, ref1 is not.
+        CHECK(f.me.searchResults[0][0].hmeSad == 0);
+        CHECK(f.me.searchResults[0][1].hmeSad > 0);
+    }
+
+    // (e2) enable_hme_flag = 0 -> prune_ref is false: neither hme_prune nor
+    // me_prune_ref runs; ref1 stays in the candidate array (count 2).
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        kind[0][1] = 0;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 1;
+        f.me.numOfRefPicToSearch[0] = 2;
+        f.me.numOfRefPicToSearch[1] = 0;
+        f.me.enableHmeFlag = false;
+        f.me.enableMeHmeRefPruning = 1;
+        f.me.pruneRefIfMeSadDevBiggerThanTh = 0;
+        f.me.pruneRefIfHmeSadDevBiggerThanTh = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][1].doRef == 1);
+        CHECK(f.totalIdx[0] == 2);
+        CHECK(f.cand[1].refIdxL0 == 1);
+    }
+
+    // (e3) enable_me_hme_ref_pruning = 0 -> the me_prune_ref block is gated
+    // off even with enable_hme_flag = 1; ref1 stays (count 2).
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        kind[0][1] = 0;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.numOfListToSearch = 1;
+        f.me.numOfRefPicToSearch[0] = 2;
+        f.me.numOfRefPicToSearch[1] = 0;
+        f.me.enableHmeFlag = true;
+        f.me.enableMeHmeRefPruning = 0;
+        f.me.pruneRefIfMeSadDevBiggerThanTh = 0;
+        f.me.pruneRefIfHmeSadDevBiggerThanTh = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.searchResults[0][1].doRef == 1);
+        CHECK(f.totalIdx[0] == 2);
+    }
+
+    // (e4) the prune_ref arm also calls hme_prune_ref_and_adjust_sr: with
+    // enable_me_sr_adjustment = 1 and the stationary-HME threshold met (hme_sad
+    // 0 < 100), the stationary divisor 2 lands in reduce_me_sr_divisor BEFORE
+    // the integer search.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.enableHmeFlag = true;
+        f.me.enableMeSrAdjustment = 1;
+        f.me.reduceMeSrBasedOnMvLengthTh = 0;
+        f.me.stationaryHmeSadAbsTh = 100;
+        f.me.stationaryMeSrDivisor = 2;
+        f.me.enableMeHmeRefPruning = 0;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.reduceMeSrDivisor[0][0] == 2);
+    }
+    {
+        MeEntryFixture f;  // negative control: enable_hme_flag = 0 gates the call
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.enableHmeFlag = false;
+        f.me.enableMeSrAdjustment = 1;
+        f.me.reduceMeSrBasedOnMvLengthTh = 0;
+        f.me.stationaryHmeSadAbsTh = 100;
+        f.me.stationaryMeSrDivisor = 2;
+        f.pcs.gmEnabled = 0;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.reduceMeSrDivisor[0][0] == 1);
+    }
+
+    // (f) MCTF early exit: hme_sad (0, HME off) < tf_me_exit_th (1) -> the
+    // predicate is set and the entry returns before integer search, candidate
+    // construction, distortion, the allow_gm clear and GM detection.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meType = motion::kMeMctf;
+        f.me.enableHmeFlag = true;
+        f.me.tfMeExitTh = 1;
+        f.me.tfUsePred64x64OnlyTh = 0x5A;
+        f.pcs.gmEnabled = 1;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.tfUsePred64x64OnlyTh == 0xFF);
+        CHECK(f.me.searchResults[0][0].hmeSad == 0);
+        CHECK(f.me.pSbBestMv[0][0][0] == 0);  // integer search did not run
+        CHECK(f.totalIdx[0] == 0xEE);         // candidate construction skipped
+        CHECK(f.allowGm[0] == 0xEE);          // clear + GM skipped
+        CHECK(f.me8x8Var[0] == 0xAAu);
+    }
+
+    // (f2) MCTF with tf_me_exit_th = 0: the early exit does not fire, the
+    // integer search runs, but the me_type != ME_MCTF guard skips candidates,
+    // distortion, the allow_gm clear and GM.
+    {
+        MeEntryFixture f;
+        f.buildSrc(true);
+        int kind[2][4];
+        for (int l = 0; l < 2; ++l)
+            for (int r = 0; r < 4; ++r) kind[l][r] = 1;
+        f.buildPlanes(kind);
+        f.resetState();
+        f.me.meType = motion::kMeMctf;
+        f.me.enableHmeFlag = true;
+        f.me.tfMeExitTh = 0;
+        f.me.tfUsePred64x64OnlyTh = 0x5A;
+        f.pcs.gmEnabled = 1;
+        motion::motionEstimationB64(f.pcs, 0, 0, 0, f.me, f.frame);
+        CHECK(f.me.tfUsePred64x64OnlyTh == 0x5A);
+        CHECK(f.me.pSbBestSad[0][0][0] == 0);
+        CHECK(f.me.pSbBestMv[0][0][0] == MeEntryFixture::matchMv());
+        CHECK(f.totalIdx[0] == 0xEE);
+        CHECK(f.allowGm[0] == 0xEE);
+        CHECK(f.me8x8Var[0] == 0xAAu);
     }
 }
