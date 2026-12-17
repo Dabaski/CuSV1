@@ -6491,6 +6491,114 @@ Slices as actually landed:
     choice); enumerate dual-filter/scale/stage configs; dispatcher
     six-stage routing without parked svt_aom_upsampled_pred (already not
     routed by landed interPrediction - verify and name).
+  P2-9a + P2-9b LANDED (2026-12-17; 11 of 16 P2 slices done; next P2-9c
+  defect fix + P2-10):
+    826738b P2-9a: l17 model_rd_for_sb + psy/full-dist chain + switchable
+    rate / isInterpNeededMd (10 files, +1,521/-1). Ports:
+    getEffectiveAcBias; 8-bit psyDistortion + getSvtPsyFullDist; satd;
+    hadamard4x4/8x8; spatialFullDistortionKernel; fullDistortionKernel16Bits;
+    modelRdForSb (effective_ac_bias from ac_bias/I_SLICE/temporal_layer_index;
+    per-plane blk_org>>ss full dist; psy addition on luma effective / chroma
+    raw; y_dequant_qtx[base_q_idx][1] via table pointer + baseQIdx;
+    modelRdFromSse(bsize/bsize_uv, quantizer, bd, ROUND_POWER_OF_TWO(sse,
+    2*(bd-8)))); isNontransGlobalMotion + isInterpNeededMd; getSwitchableRate
+    over BlockMiCarrier/InterPdCtxCarrier with ObmcXd grid (ObmcNbMi gained
+    refFrame1; InterPdCtxCarrier gained interpolationFilter +
+    switchableInterpFacBits + bsizeUv). G2: added ac_bias.c,
+    C_DEFAULT/picture_operators_c.c, Codec/pic_operators.c,
+    common_dsp_rtcd.c, common_utils.c extracts (get_effective_ac_bias,
+    svt_psy_distortion, get_svt_psy_full_dist, svt_aom_satd_c, hadamard_col4/8
+    + _4x4/_8x8_c, svt_spatial_full_distortion_kernel_c,
+    svt_full_distortion_kernel16_bits_c, eb_num_pels_log2_lookup,
+    model_rd_norm, svt_av1_model_rd_from_var_lapndz, model_rd_from_sse,
+    model_rd_for_sb) + shims (SliceType, EbPictureBufferDesc,
+    EbSpatialFullDistType, ppcs->enhanced_pic, pcs->input_frame16bit/slice_type/
+    temporal_layer_index, BlockGeom bwidth_uv/bheight_uv/bsize_uv,
+    ModeDecisionContext blk_org_x/y). 18 mrd_sb rows, 8-bit psy off/on
+    (ac_bias 0/1.0/1.5/2.0; I_SLICE vs B_SLICE; temporal 0..3), luma/luma+
+    chroma/chroma-only, 4x4..64x64 + 8x16/16x8, base_q_idx 0/1, q 1..512,
+    one pred==src row, per-plane strides 96/80/72. RED: compile C2039
+    ModelRdSbCtx + C2039 interpolationFilter + C2039 getSwitchableRate;
+    behavioral REQUIRE(rows == 18) got 0. First run after golden rows
+    landed matched compiled SVT C exactly (74/74 assertions). GREEN:
+    l17_inter 186/186 cases / 164,728 assertions (was 180/164,619; +6
+    cases/+109 assertions). expected_rdo 650,057 -> 651,517 B / 6,473 ->
+    6,491 lines (+1,460 B / +18 rows; 650,057-byte prefix byte-identical
+    TRUE; golden_rdo twice identical); ctest 20/20 @ 373.19 s at 826738b
+    (l4 263.85, l5 22.25, pipeline 69.41, l16 1.05, l17 0.31).
+    7f1d768 P2-9b: l17 interpolation_filter_search + interPuPredictionAv1
+    dispatcher (4 files, +1,232/-1). Ports: interpolationFilterSearch
+    (9 filter sets, dual-filter skip, is_fp = mv0%8==0 + every compound
+    MV%8==0 + is_not_scaled, getSwitchableRate, interPrediction with
+    use_precomputed_obmc=true / use_precomputed_ii=!need_hbd_comp_mds3 /
+    LUMA mask / hbd?10:8, modelRdForSb on cand.pred or scratch when
+    valid_luma_pred && interp==org && md_stage>0 && 8-bit, RDCOST,
+    ifs_smooth_bias when vq_ctrls.sharpness_ctrls.ifs && ppcs->is_noise_level,
+    strict-< best, valid_luma_pred=false if !is_fp && org!=best,
+    skip_mode_allowed=false if nonzero chosen filter, fast_luma_rate +=
+    switchable_rate); interPuPredictionAv1 (getRefPicBuffer ref0/1,
+    use_intrabc -> getReconPic + ref1=null, IFS gate, chroma-skip rule at
+    md_stage>=1 && valid_luma_pred with DIFFWTD keeping luma and
+    need_hbd_comp_mds3 disabling skip, interPrediction ref origins
+    blk_org_x/y / pred origins 0,0). Carrier additions: InterpCand;
+    InterPredictionCarrier IFS/dispatch fields; InterPdCtxCarrier.shape.
+    Tests (11 new cases): IFS fullpel (rate-only, sentinels untouched, dual
+    0/1); IFS fractional (prediction arm picks prediction-matching x
+    filter); IFS is_not_scaled=0 fullpel takes prediction arm; IFS mds>0
+    ready-pred reuse; IFS ifs_smooth_bias; IFS strict-< tie; IFS compound
+    is_fp (mv1=8/8 rate-only vs mv1=1/8 prediction arm); dispatcher IFS gate
+    (7 cases); dispatcher component-mask/chroma-skip (8 cases incl. DIFFWTD,
+    need_hbd_comp_mds3, chroma off); dispatcher use_intrabc (recon ref + IFS
+    skipped); six-stage routing (PD0, LPD1, MDS0..3 all predict fullpel;
+    MDS0..3 route through IFS). PARKED PATH: svt_aom_upsampled_pred absent
+    from src/l17_inter (grep 0 hits); av1_inter links only av1_core +
+    av1_convolve (not av1_motion); the parked bridge is
+    SubpelVarParams::upsampledPredFn in src/l5_motion/subpel_tree.h (l5
+    subpel search); routes use convolve2d/convolve2dScale in
+    inter_prediction.cpp (named in the six-stage test). RED: with
+    implementation stashed back to P2-9a HEAD, test_p2_9_dispatcher.cpp
+    failed to compile (C2039 InterpCand; C2039 acBias; isISlice/
+    temporalLayerIndex/yDequantQtx); first IFS fixture run showed
+    CHECK(1==0) on fractional/tie assertions - oracle right: a zero vertical
+    subpel makes the y filter prediction-free, so the rate-cheapest pair
+    with the regular x filter is (y=1,x=0) = makeInterpFilters(EIGHTAP_SMOOTH,
+    EIGHTAP_REGULAR); test expectations corrected to the oracle value and
+    the mds>0 fixture now seeds cand.pred with the original filter's
+    prediction. GREEN: l17_inter 197/197 cases / 165,639 assertions (was
+    186/164,728 at P2-9a; +11 cases/+911 assertions); ctest 20/20 @ 373.74 s
+    at 7f1d768 (l4 263.37, l5 22.28, pipeline 70.30, l16 1.04, l17 0.30;
+    an earlier final-tree run was 372.66 s before the last hbd-bitdepth/
+    isNotScaled sync edits).
+    MEASURED at 7f1d768 (Lead re-verified): main GATE 920,805 B / 442 lines
+    / diff 0; golden_rdo 651,517 B / 6,491 lines / diff 0 + 650,057-byte
+    prefix byte-identical; golden_p2search 60,034 B / 665 rows / diff 0;
+    ctest -R "l17_inter|l16_rdo|pipeline" 3/3 @ 70.78 s. Artifacts (11) and
+    coverage (74.4%) unchanged. Deviations: 8-bit cells only (hbd rows P4;
+    getSvtPsyFullDist's hbd branch returns 0 under pinned
+    CONFIG_ENABLE_HIGH_BIT_DEPTH=0; fullDistortionKernel16Bits ported and
+    unit-tested directly); modelRdForSb takes the dequant table pointer +
+    baseQIdx caller-side (P2-8a CurvfitSbCtx precedent); carrier reshaping
+    (IFS/dispatcher ctx fields on InterPredictionCarrier; blk_geom/org/xd/
+    switchable-rate/shape on InterPdCtxCarrier; frame filter/dual-filter
+    explicit carrier fields; interPuPredictionAv1 syncs c.isNotScaled from
+    ppcs and IFS syncs ctx.interpolationFilter from c); IFS selection loop
+    pinned by a test-side transcription oracle (primitives are tested/
+    golden-ed landed functions), no G2 append for P2-9b.
+    DEFECT FLAGGED, NOT CHANGED IN P2-9 (fix as P2-9c before P2-10):
+    enc_prediction.h:538 kPredGlobalGlobalMv = 24, but reference
+    GLOBAL_GLOBALMV = 23 (24 is NEW_NEWMV; definitions.h:1168-1194: DC_PRED 0
+    .. PAETH_PRED 12, NEARESTMV 13, NEARMV 14, GLOBALMV 15, NEWMV 16,
+    NEAREST_NEARESTMV 17 .. GLOBAL_GLOBALMV 23, NEW_NEWMV 24 - Lead
+    re-verified by reading the enum); reference is_global_mv_block
+    (inter_prediction.h:382-388) compares GLOBALMV || GLOBAL_GLOBALMV with
+    type > TRANSLATION && is_motion_variation_allowed_bsize; the port's
+    isGlobalMvBlock (enc_prediction.cpp:1571, used at :1876 and :1955)
+    compares 15 || 24, so NEW_NEWMV is treated as global and
+    GLOBAL_GLOBALMV is not; isNontransGlobalMotion already uses 23. No
+    current P2 cell uses mode 23/24, so no artifact is affected; P2-12
+    (compound) and P2-14 (GM + GLOBALMV) need the fix. Schedule P2-9c:
+    RED/GREEN test pinning isGlobalMvBlock at 15/23/24 with wmtype
+    TRANSLATION vs non-translation, then the constant fix.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6667,14 +6775,22 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   assertions; l16_rdo 361/361 / 7,066,251; 8/8 mutations killed; ctest
   20/20 @ 374.30 s at 35a6133; main GATE 920,805 B / 442 lines / diff 0;
   expected_p2search 60,034 B; coverage unchanged.
-  NEXT ACT: P2-9 dispatcher + model_rd + IFS per the dependency map above
-  (l17 psy/full-dist chain + getSwitchableRate/isInterpNeededMd carriers;
-  modelRdForSb G2 rows 8-bit psy off/on; interpolationFilterSearch;
-  interPuPredictionAv1; IFS fixture; six-stage routing); then P2-10
-  decision driver + artifact A (strict-< first-min argmin +
-  MAX_MODE_COST sentinel now owned here); P2-11..P2-15 artifacts B-F;
-  P2-16 close (P2 reference-port floor ~4,100 nb, band 4,000-4,400);
-  P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  After P2-9a/P2-9b (826738b, 7f1d768): l17 model_rd_for_sb + psy/full-dist
+  chain + switchable rate/isInterpNeededMd (G2 mrd_sb 18 rows) +
+  interpolation_filter_search + interPuPredictionAv1 dispatcher (IFS
+  fixture, six-stage routing); expected_rdo 650,057 -> 651,517 B / 6,473 ->
+  6,491 lines (+18 rows; prefix identical); l17 197/197 / 165,639
+  assertions; ctest 20/20 @ 373.74 s at 7f1d768; main GATE 920,805 B / 442
+  lines / diff 0; expected_p2search 60,034 B; coverage unchanged. Flagged
+  pre-existing defect: enc_prediction.h:538 kPredGlobalGlobalMv = 24 should
+  be 23 (GLOBAL_GLOBALMV; 24 is NEW_NEWMV) - no current cell affected;
+  P2-12/P2-14 need it fixed.
+  NEXT ACT: P2-9c defect fix (RED/GREEN test pinning isGlobalMvBlock at
+  15/23/24 with wmtype TRANSLATION vs non-translation, then the constant);
+  then P2-10 decision driver + artifact A (single 64x64 searched leaf;
+  strict-< first-min argmin + MAX_MODE_COST sentinel owned here);
+  P2-11..P2-15 artifacts B-F; P2-16 close (P2 reference-port floor ~4,100
+  nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

@@ -365,10 +365,10 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 374.30 s** (measured 2026-12-17 at 35a6133;
+- **ctest: 20/20 passed, 0 failed, 373.74 s** (measured 2026-12-17 at 7f1d768;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
-  388.65 s at 87ab7cf, 373.21 s at 5b0cf6a; l4_intra
+  388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -455,10 +455,25 @@ ceiling, not a working encoder.
   8/8 mutations killed) LANDED: expected_rdo.txt 648,468 -> 650,057 B /
   6,455 -> 6,473 lines (+18 rows; prefix byte-identical); ctest 20/20 @
   374.30 s; main GATE untouched; expected_p2search 60,034 B / 665 rows
-  unchanged. NEXT: P2-9 dispatcher + model_rd + IFS (l17 psy/full-dist chain
-  + getSwitchableRate/isInterpNeededMd carriers; modelRdForSb G2 rows 8-bit
-  psy off/on; interpolationFilterSearch; interPuPredictionAv1; IFS fixture;
-  dependency map in docs/todo.md), P2-10 decision driver + artifact A
+  unchanged). P2-9a 826738b (l17 model_rd_for_sb + psy/full-dist chain +
+  switchable rate/isInterpNeededMd; G2 mrd_sb 18 rows, 8-bit psy off/on;
+  l17_inter 186/186 / 164,728) and P2-9b 7f1d768 (l17
+  interpolation_filter_search + interPuPredictionAv1 dispatcher; 11 new
+  cases: IFS fullpel/fractional/scale/bias/tie/compound, dispatcher IFS
+  gate/component mask/use_intrabc, six-stage routing; l17_inter 197/197 /
+  165,639) LANDED: expected_rdo.txt 650,057 -> 651,517 B / 6,473 -> 6,491
+  lines (+18 rows; prefix byte-identical); ctest 20/20 @ 373.74 s; main
+  GATE untouched; expected_p2search 60,034 B / 665 rows unchanged. Flagged
+  pre-existing defect (not changed in P2-9): enc_prediction.h:538
+  kPredGlobalGlobalMv = 24 but reference GLOBAL_GLOBALMV = 23 (24 is
+  NEW_NEWMV; enum re-verified: NEARESTMV 13, GLOBALMV 15, NEWMV 16,
+  NEAREST_NEARESTMV 17..GLOBAL_GLOBALMV 23, NEW_NEWMV 24); port
+  isGlobalMvBlock (enc_prediction.cpp:1571, used :1876/:1955) compares
+  15 || 24 so NEW_NEWMV is treated as global and GLOBAL_GLOBALMV is not;
+  isNontransGlobalMotion already uses 23. No current P2 cell uses mode
+  23/24; P2-12/P2-14 need the fix. NEXT: P2-9c defect fix (RED/GREEN test
+  pinning isGlobalMvBlock at 15/23/24 with wmtype TRANSLATION vs
+  non-translation, then the constant), P2-10 decision driver + artifact A
   (strict-< first-min argmin + MAX_MODE_COST sentinel now owned here),
   P2-11..P2-15 artifacts B-F, P2-16 close (P2 reference-port floor ~4,100
   nb, band 4,000-4,400); then P3 full RD; a4d deferred.

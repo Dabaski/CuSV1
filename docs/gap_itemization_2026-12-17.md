@@ -72,6 +72,15 @@
 > full-distortion kernels, getSwitchableRate/isInterpNeededMd carriers) is
 > NOT yet counted in the 12,235 headline; the P2 reference-port floor of
 > ~4,100 nb remains a working estimate, not a re-struck total.
+> **UPDATE 3 (same day): P2-9 landed as P2-9a 826738b (l17 model_rd_for_sb +
+> psy/full-dist chain + switchable rate/isInterpNeededMd; G2 mrd_sb 18 rows)
+> and P2-9b 7f1d768 (l17 interpolation_filter_search + interPuPredictionAv1
+> dispatcher; IFS fixture; six-stage routing); expected_rdo 650,057 ->
+> 651,517 B / 6,473 -> 6,491 lines (+18 rows, prefix byte-identical).** The
+> psy/full-dist chain is now landed; the P2-9 scope was part of the ~4,100
+> floor estimate, so the estimate is unchanged (not re-struck). The remaining
+> P2-10..P2-15 scope (decision driver, artifacts A-F) and the flagged
+> kPredGlobalGlobalMv defect (P2-9c) are next.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

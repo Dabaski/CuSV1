@@ -46,10 +46,10 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 35a6133 (374.30 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 7f1d768 (373.74 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
-  388.65 s at 87ab7cf, 373.21 s at 5b0cf6a;
+  388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -211,8 +211,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   singleMotionSearch with the OBMC arm, real InjNsDrivers) LANDED:
   expected_rdo 648,468 -> 650,057 B / 6,455 -> 6,473 lines (+18 rows,
   prefix identical); l17 180/180 / 164,619 assertions; l16_rdo 361/361 /
-  7,066,251; 8/8 mutations killed; ctest 20/20 @ 374.30 s. P2-9 not
-  started. See
+  7,066,251; 8/8 mutations killed; ctest 20/20 @ 374.30 s. P2-9a 826738b
+  (l17 model_rd_for_sb + psy/full-dist chain + switchable rate/
+  isInterpNeededMd; G2 mrd_sb 18 rows) and P2-9b 7f1d768 (l17
+  interpolation_filter_search + interPuPredictionAv1 dispatcher; IFS
+  fixture; six-stage routing) LANDED: expected_rdo 650,057 -> 651,517 B /
+  6,473 -> 6,491 lines (+18 rows, prefix identical); l17_inter 197/197 /
+  165,639 assertions; ctest 20/20 @ 373.74 s at 7f1d768. Flagged
+  pre-existing defect: enc_prediction.h:538 kPredGlobalGlobalMv = 24
+  should be 23 (GLOBAL_GLOBALMV); fix scheduled as P2-9c before P2-10. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

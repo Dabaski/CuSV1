@@ -251,6 +251,17 @@ is an injectable callback; inter_intra_search requires
 initIiMasks()+initWedgeMasks(). P2-9 NOT started: dependency map in
 docs/todo.md.
 
+**P2-9 LANDED (2026-12-17):** P2-9a 826738b (l17 model_rd_for_sb +
+psy/full-dist chain + switchable rate/isInterpNeededMd; G2 mrd_sb 18 rows,
+8-bit psy off/on; expected_rdo 650,057 -> 651,517 B / 6,473 -> 6,491 lines,
+prefix identical; l17 186/186 / 164,728) and P2-9b 7f1d768 (l17
+interpolation_filter_search + interPuPredictionAv1 dispatcher; 11 new
+cases; six-stage routing; l17 197/197 / 165,639). Flagged pre-existing
+defect, fix as P2-9c: enc_prediction.h:538 kPredGlobalGlobalMv = 24 should
+be 23 (GLOBAL_GLOBALMV; 24 is NEW_NEWMV); no current cell affected; needed
+by P2-12/P2-14. P2 remaining: P2-9c, P2-10 decision driver + artifact A,
+P2-11..P2-15 artifacts B-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four
