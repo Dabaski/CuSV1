@@ -310,7 +310,7 @@ family-level record:
 | rd_cost.c:47-81, :643-1202 + product_coding_loop.c:7947-7978 + entropy_coding.c:1575-1596, :1159-1195 + inter_prediction.c:2576-2592 + rd_cost.h:71-89 (P2-7b `5b0cf6a`, 2026-12-17) | P2-7b inter fast-cost family: `inter_cost.{h,cpp}` (147+583 lines) - `estimateRefFrameTypeBits`, `getCompoundModeRate`, `getSwitchableRate`, `av1InterFastCostLight`, `svtAomInterFastCost`, `estimateRefFramesNumBits`, the mv cost pair (`mvBitCostLight` + the internal `mvBitCostMv` over the landed `rate_est` `mvBitCost`; `mv_cost` / `svt_av1_mv_bit_cost` arithmetic verbatim in the G2 extract) and the pcs-wall predicates `isNontransGlobalMotion`, `isInterpNeededMd`, `motionModeAllowed` over `InterCostCtx`/`InterCostPcs`/`InterCostCand`/`InterCostCandBuf` carriers; P2-7b exercises the P2-7a `haveNearmvInInterMode` predicate (25-mode oracle; no `inter_ctx` source change in `5b0cf6a`); landed twins reused (`isInterintraAllowed`, `haveNewmvInInterMode`, `av1RefFrameType`, `av1SetRefFrame`, `av1DrlCtx`, `mvBitCost`, `isCompRefAllowed`, `estimateSyntaxRate`/`estimateMvRate`, `ebSizeGroupLookup`) | exact (hand) | G2 `expected_rdo.txt` 605,734 -> 648,468 B / 5,684 -> 6,455 lines (+771 rows: `icf_cost` 99 = 33 profiles x approx 0/1/2 with full + light arms + refbits, `icf_reftype` 112 = 28 ref types x 4 neighbor pairs, `icf_swrate` 240, `icf_comprate` 320; first 605,734 bytes byte-identical); l16_rdo 354/354 cases / 7,066,098 assertions (4 golden cases + 3 independent transcription-oracle cases); 13/13 mutations killed on `inter_cost.cpp`; named deviations: skip-mode strict-< tie equivalence (chooser strict-< argmin + `MAX_MODE_COST` sentinel are P2-10), fixed lambda/dist inputs (real RC is P3), P2-6 layout-UB cells pinned on both sides (777 / 888 / 900000), extreme-MV clamp landing is reference layout UB (zero-init both sides) |
 | mode_decision.c:343-511, :1911-2049, :2107-2218, :2221-2325 + :892-1004 (walls :916/:952/:956/:991) (P2-8b `35a6133`, 2026-12-17) | P2-8b inter refinement drivers: new `inter_search.{h,cpp}` (261+582 lines) - `interIntraSearch` (4-mode loop over the landed `combineInterintra` + l17 `modelRdForSbWithCurvfit`/`rdCost` for `use_rd_model=1` or `sse8` for 0, `inter_intra_mode_fac_bits[bsize_group]`, strict-< argmin, wedge gate, writes `interintraMode`/`useWedgeInterintra`/`interintraWedgeIndex` and zeroes `interpFilters`/`isInterintraUsed` before the prediction callback), `wmMotionRefinement` (9/5-point walk, iter-0 (0,0), `prev_mv` + `mv_record` dedup, `!local_warp_valid` continue, variance + light/full `mvErrCost` with `error_per_bit = fullLambda >> 6`, `chooseBestAv1MvPred`, corrupted-MV gate), `singleMotionSearch` (R2 OBMC_CAUSAL arm only; `refine_level` switch 0/1/3 full+frac vs 2/4 frac; mv_limits from `xd` edges + `mi_size_wide/high`; save/restore around `setMvSearchRange`; `obmcFullPixelSearch` + `findBestObmcSubPixelTreeUp` forcedStop 0 / itersPerStep 2 / USE_8_TAPS 2; rate_mv `mvBitCost` weight 108 / light), `obmcMotionRefinement` (strict `>` size gate, `calcTargetWeightedPred` when `obmc_weighted_pred_ready` clear, `setup_pred_block` luma origin, `singleMotionSearch`, chooseBest, corrupted gate), `wmParamsBridge` (l5 `warpedMotionParameters` + l17 select/find adapters) and `makeInjNsDrivers`; `md_inject.{h,cpp}`: `InjNsDrivers` + `InjNsWalls.drivers`, `injNonSimpleModes` invokes the four callbacks at :916/:952/:956/:991 (null falls back to the legacy scalar flags); `md_slices2.h` `InterInjectedCandidate` += `interpFilters`, `interintraWedgeIndex`; `av1_rdo` PUBLIC links `av1_core av1_transforms av1_motion av1_inter` | exact (hand) | no new G2 rows (consumes the P2-8a `mrc_curv` rows through `interIntraSearch`; `expected_rdo.txt` unchanged 650,057 B / 6,473 lines); l16_rdo 361/361 cases / 7,066,251 assertions (+7 cases / +153 assertions: `interIntraSearch` 3/65, wm + bridge 2/37, obmc+single 1/26, InjNs 1/25); 8/8 mutations killed (II wedge-mode-1 arm, rmode fold, wm dedup, `!local_warp_valid` continue, obmc gate `>` -> `>=`, refine_level 2/4 arm, :956 wmParams unbound, :916 II unbound); RED: compile C2039 `xd` + C2664 `mvErrCost`, then II/obmc SIGSEGV (fixture prerequisites `initIiMasks`/`initWedgeMasks`, padded ref 128x128 + 32 px margin) and wm/INJ fixture-expectation mismatches (all test-side); named deviations: 8-bit cells only (hbd arms P4; 10-bit OBMC neighbor unpack is injectable `unpack2d`; hbd psy not ported), prediction inside II/wm/obmc is an injectable callback (full `InterPredictionCarrier` wiring is P2-13), ref-pic/scaled-ref/`setup_pred_block` resolution caller-side (unscaled P2 cell), `sadPerBit` scalar, wm/obmc rates `fullLambdaMd8` only, `interIntraSearch` requires `inter::initIiMasks()` + `inter::initWedgeMasks()`, `InjNsWalls` keeps legacy scalar fields for pre-P2-8 fixtures |
 
-## l17_inter (src/l17_inter) - MC1 + A3W + P2-8a
+## l17_inter (src/l17_inter) - MC1 + A3W + P2-8a + P2-9a/P2-9b
 
 The inter-prediction compound/dist-weighted/scaled surface, the
 sub-pel-reference convolve family, and the warped-motion + RANSAC
@@ -327,6 +327,8 @@ Span records in `tests/spans.txt`; the family-level record:
 | enc_inter_prediction.c + the global-motion cost/warp helpers | A3G: the enc_inter_prediction driver surface in src/l17_inter/inter_prediction.{h,cpp} - the masked-compound/OBMC/pd0/light-pd1/inter-intra/dispatcher drivers + the global-motion cost/warp helpers | exact (hand) | 2,790 nb charged to A3 (+314 blend_a64_mask.c to A12); 7 commits; coverage-only |
 | inter_prediction.c:37-39, :276-285, :2026-2028, :2576-2592 + inter_prediction.h:250-287, :390-392 (P2-7a/P2-7b `44f9823`/`5b0cf6a`, 2026-12-17) | P2-7 predicate twins: the l16_rdo context/fast-cost port duplicates `isMaskedCompoundType`, `getRelativeDistEnc`, `isInterintraWedgeUsed`, `modeContextAnalyzer` (l17 has them at inter_prediction.cpp:49/:66/:415/:1251 over the int32 rf carrier) and adds `haveNearmvInInterMode`; no l17_inter source changed | exact (hand) | l16 cannot link l17, so the predicate arithmetic is duplicated over l16 `InterBlockMi`/`InterCtxXd` carriers (l7-l13 precedent); oracle is the G2 `ic_ctx`/`icf_*` rows (l16 tests), not l17 tests; l17 tests unchanged |
 | enc_inter_prediction.c:1755-1819 + mode_decision.c:314-341 + enc_inter_prediction.c:629-679 + inter_prediction.h RDCOST (P2-8a `05d4f99`, 2026-12-17) | P2-8a refinement helpers: `calcTargetWeightedPred` in `enc_prediction.{h,cpp}` (over the landed `foreachOverlappableNbAbove`/`Left` walkers + `calcTargetWeightedPredAbove`/`Left` visitors; `TargetWeightedPredCtx` + `ObmcXd` carriers), `pickInterintraWedge` (fixed sign 0 -> landed `pickWedgeFixedSign`; `subtractBlockLocal`/`highbdSubtractBlockLocal` l17 twins; wedge index cost row threaded), `modelRdForSbWithCurvfit` (per-plane `getPlaneBlockSize`, `sse8`/`sseHighbd`, `ROUND_POWER_OF_TWO(sse, 0)`, landed `modelRdWithCurvfit`; `CurvfitSbCtx`; `hbdMd` selects the 10-bit lambda/SSE arm); `rdCost` moved from the `inter_prediction.cpp` file-local inline to `inter_prediction.h` (no behavior change) | exact (hand) | G2 `mrc_curv` 18 rows replayed by `src/l17_inter/tests/test_p2_8_helpers.cpp` (18 rows / 38 assertions), plus transcription/mutation fixtures for `calcTargetWeightedPred` (4 grid fixtures / 6 assertions) and `pickInterintraWedge` (7 fixtures / 7 assertions); l17_inter 180/180 cases / 164,619 assertions (was 177; counts re-verified live at HEAD); mutations: lambda `*2` killed (`mrc_curv` case 5 rate 0 want 24,706), lambda `+1` survived (RD tie-insensitivity, recorded), `calcTargetWeightedPred` srcScale 64*63 killed, `pickInterintraWedge` sign 0 -> 1 killed (7/7, idx 13 want 6), `pickWedgeFixedSign` strict-< -> <= killed (tie fixtures); named deviations: quantizer (`dequants->y_dequant_qtx[base_q_idx][1]`) caller-side, 8-bit golden cells only (`CONFIG_ENABLE_HIGH_BIT_DEPTH` folded 0 in `rdo_shims.h`; hbd rows P4); the validators `is_valid_mv_diff`/`check_mv_validity`/`mv_check_bounds` were already landed (rate_est.cpp:2670, md_slices.cpp:453, md_slices2.cpp:13) and not re-ported |
+| enc_inter_prediction.c:1883-2045 + ac_bias.c:22-99, :147-162, :197-211 + common_dsp_rtcd.c:48-55 + C_DEFAULT/picture_operators_c.c:53-71, :73-115, :119-174 + Codec/pic_operators.c:100-123 + rd_cost.c:849-866 + rd_cost.h:71-83 + entropy_coding.c:1575-1596 (P2-9a `826738b`, 2026-12-17) | P2-9a `model_rd_for_sb` + psy/full-dist chain + switchable rate/interp-needed: `enc_prediction.{h,cpp}` adds `modelRdForSb` (`ModelRdSbCtx`: effective_ac_bias from ac_bias + I_SLICE + temporal_layer_index; per-plane spatial full dist at `blk_org >> ss` on the input plane stride; psy addition when effective_ac_bias - luma uses effective, chroma the raw ac_bias; `y_dequant_qtx[base_q_idx][1]` via caller-side `yDequantQtx`/`baseQIdx`; `modelRdFromSse(bsize/bsize_uv, quantizer, bd, ROUND_POWER_OF_TWO(sse, 2*(bd-8)))`), `getEffectiveAcBias` (l16 `rate_est.cpp` twin duplicated; l17 cannot link l16), `getSvtPsyFullDist` + 8-bit `psyDistortion`, `satd`, `hadamard4x4`/`hadamard8x8`, `spatialFullDistortionKernel`, `fullDistortionKernel16Bits`, `isNontransGlobalMotion` (uses reference 23 for GLOBAL_GLOBALMV) + `isInterpNeededMd` over `BlockMiCarrier`, and `getSwitchableRate` over `BlockMiCarrier`/`InterPdCtxCarrier` with the `ObmcXd` neighbor grid; carrier additions: `inter_prediction.h` `ObmcNbMi.refFrame1` (compound ref-filter context), `enc_prediction.h` `InterPdCtxCarrier.interpolationFilter`/`switchableInterpFacBits`/`bsizeUv` | exact (hand) | G2 `expected_rdo.txt` 650,057 -> 651,517 B / 6,473 -> 6,491 lines (+18 `mrd_sb` rows, 28 tokens each: 26 echoed ints + int64 distSum; luma-only/luma+chroma/chroma-only, all squares + 8x16/16x8 NSQ, psy off/on ac_bias 0/1.0/1.5/2.0 across I_SLICE/B_SLICE, temporal layers 0..3, base_q_idx 0/1, quantizers 1..512, one pred==src row, strides 96/80/72; 650,057-byte prefix byte-identical; sha256 48AA4FBD... -> CF0DA41A...); l17_inter 186/186 cases / 164,728 assertions (was 180/180 / 164,619; +6 cases / +109 assertions: `mrd_sb` 1 case / 74 asserts, psy chain 3, `getSwitchableRate` 1, `isInterpNeededMd` 1; live split re-verified at `7f1d768`: 74 + 35); RED: compile C2039 `ModelRdSbCtx` at `test_p2_9_model_rd.cpp(134)` + C2039 `interpolationFilter` / `getSwitchableRate`; behavioral `REQUIRE(rows == 18)` got 0; first row run after the golden landed matched compiled SVT C exactly; named deviations: 8-bit cells only (hbd rows P4; `getSvtPsyFullDist` hbd branch returns 0 under pinned CONFIG=0), dequant table pointer + baseQIdx caller-side, `fullDistortionKernel16Bits` ported + unit-tested without a golden row |
+| enc_inter_prediction.c:2064-2205 + :3816-3880 (P2-9b `7f1d768`, 2026-12-17) | P2-9b IFS + dispatcher: `enc_prediction.{h,cpp}` adds `interpolationFilterSearch` (nine (y,x) filter sets; dual-filter off skips mismatched pairs; isFp = every used MV %8==0 + `isNotScaled`; `getSwitchableRate`; `interPrediction` with use_precomputed_obmc=true / use_precomputed_ii=!need_hbd_comp_mds3 / LUMA mask / hbd ? 10 : 8; `modelRdForSb` on ready `cand.pred` or `scratchPredictionPtr` when valid_luma_pred && same filter && md_stage>0 && 8-bit; RDCOST; ifs_smooth_bias when vqIfs && isNoiseLevel; strict-< best; invalidates valid_luma_pred when !isFp && filter changed; skip_mode_allowed=false on a nonzero chosen filter; fast_luma_rate += switchableRate) and `interPuPredictionAv1` (`getRefPicBuffer` ref0/ref1; use_intrabc -> `getReconPic` + ref1 null; IFS gate mdsDoIfs && frame filter SWITCHABLE && !intrabc && isInterpNeededMd; chroma-skip rule at md_stage>=1 && valid_luma_pred, DIFFWTD keeps luma, need_hbd_comp_mds3 disables the skip; `interPrediction` with ref origins blk_org_x/y and pred origins (0,0)); carriers: `InterpCand` (blockMi, validLumaPred, skipModeAllowed, fastLumaRate, pred, wmParams0/1) and the `InterPredictionCarrier` IFS/dispatcher read surface; `InterPdCtxCarrier.shape` | exact (hand) | no G2 rows / no generator edits (`expected_rdo.txt` unchanged 651,517 B / 6,491 lines); IFS selection loop pinned by a test-side transcription oracle over the golden-tested primitives; `tests/test_p2_9_dispatcher.cpp` (967 lines) 11 cases / 911 assertions (live re-verified): IFS fullpel (rate-only), fractional (prediction arm; a nonzero chosen filter disables skip_mode), is_not_scaled=0, mds>0 ready-pred reuse, ifs_smooth_bias, strict-< tie, compound is_fp; dispatcher IFS gate (7 cases), component mask (8 cases), use_intrabc, six-stage routing (PD0/LPD1 predict directly; MDS0..MDS3 route through IFS and keep the fullpel block); l17_inter 197/197 cases / 165,639 assertions (was 186/186 / 164,728; +11 cases / +911 assertions; live re-verified); RED: compile C2039 `InterpCand` / `acBias` etc.; first fractional/tie fixture run CHECK(1 == 0) fixed test-side (a zero vertical subpel makes the y filter prediction-free, so the rate-cheapest pair with the regular x filter is (y=1,x=0) = makeInterpFilters(EIGHTTAP_SMOOTH, EIGHTTAP_REGULAR), not (0,0); the mds>0 fixture seeds cand.pred with the original filter's prediction); NAMED parked path: `svt_aom_upsampled_pred` has 0 hits in `src/l17_inter`; the bridge is `SubpelVarParams::upsampledPredFn` in l5 `subpel_tree.h`; `av1_inter` links only `av1_core` + `av1_convolve` (not `av1_motion`), routes use `convolve2d`/`convolve2dScale` |
 
 ## l18_picmgmt (src/l18_picmgmt) - A10P + A10Q/A10R/A10S
 
@@ -386,7 +388,7 @@ desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
 context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
 M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
 
-## P2 searched-ME provenance (P2-1..P2-8b, 2026-12-17)
+## P2 searched-ME provenance (P2-1..P2-9b, 2026-12-17)
 
 P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
 and the first inter-rate fill (code at `87ab7cf`; `5c50c65` is the docs
@@ -402,8 +404,17 @@ the l17 refinement helpers (`calcTargetWeightedPred`, `pickInterintraWedge`,
 `mrc_curv` rows) and the l16 refinement drivers (`interIntraSearch`,
 `wmMotionRefinement`, `singleMotionSearch`, `obmcMotionRefinement`) with
 the real `InjNsDrivers` callback set (library-only; no l6 caller yet;
-P2-8b touched no `tools/golden_gen` file). P2-9 (dispatcher + `model_rd` +
-IFS) has NOT started; the dependency map is in `docs/todo.md`.
+P2-8b touched no `tools/golden_gen` file). At `35a6133` P2-9 (dispatcher +
+`model_rd` + IFS) had NOT started; the dependency map was in
+`docs/todo.md`. P2-9a/P2-9b (`826738b`/`7f1d768`, code at `7f1d768`;
+`fd6c24c` is the P2-9 code-state docs commit for `AGENTS.md` /
+`docs/todo.md` / `docs/project_status.md` and touches no code or these
+three docs) landed the l17 `model_rd_for_sb` + psy/full-dist chain +
+switchable-rate/isInterpNeededMd (P2-9a, which extended `golden_rdo` with
+the 18 `mrd_sb` rows) and `interpolationFilterSearch` +
+`interPuPredictionAv1` (P2-9b, no generator change); library-only, no l6
+caller yet. P2-9c (the flagged `kPredGlobalGlobalMv` defect fix) and
+P2-10 (decision driver + artifact A) are next.
 One row per slice, oracle -> port -> rows -> counts:
 
 | Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
@@ -418,8 +429,10 @@ One row per slice, oracle -> port -> rows -> counts:
 | P2-7b `5b0cf6a` | G2 `golden_rdo` (extract/shim scaffolding from P2-7a; no new extract edits): `main_rdo.c` Section 11 `emit_inter_cost` emits `icf_cost` 99 (33 profiles x approx 0/1/2; full + light + refbits), `icf_reftype` 112 (28 ref types x 4 neighbor pairs), `icf_swrate` 240, `icf_comprate` 320 (5 ref pairs x 8 variants x jnt x hint x state pair); tables `fill_fc_lcg("RDO6")` -> `estimate_syntax_rate(is_i_slice=false)` -> `estimate_mv_rate`; P2-6 layout-UB cells pinned on BOTH sides (777 / 888 / 900000); `expected_rdo.txt` 605,734 -> 648,468 B / 5,684 -> 6,455 (+771; 605,734 prefix byte-identical and hence 579,777 too) | `src/l16_rdo/inter_cost.{h,cpp}` (147+583 lines; `av1_rdo` CMakeLists adds `inter_cost.cpp`): the six cost functions + pcs predicates over `InterCostCtx`/`InterCostPcs`/`InterCostCand`/`InterCostCandBuf`; no `inter_ctx` source change in `5b0cf6a` (`haveNearmvInInterMode` and `InterCtxXd::refMvCount` landed in P2-7a's header; P2-7b adds the 25-mode oracle test and is the only writer of `refMvCount`); landed twins reused (`isInterintraAllowed`, `haveNewmvInInterMode`, `av1RefFrameType`, `av1SetRefFrame`, `av1DrlCtx`, `mvBitCost`, `isCompRefAllowed`, `estimateSyntaxRate`/`estimateMvRate`, `ebSizeGroupLookup`) | golden `icf_cost`/`icf_reftype`/`icf_swrate`/`icf_comprate` 4 cases + 3 independent transcription oracles (`haveNearmvInInterMode` over 25 modes; `is_nontrans_global_motion` + `is_interp_needed_md` over 4 bsize x 25 modes x 7x9 refs x 3 gm x 3 motion modes; `motion_mode_allowed` over 5 bsize x 5 modes x 4 rf1 x switchable x force_integer x allow_warped x 3 numProjRef x overlappable x 3 gm types) | l16_rdo 354/354 cases / 7,066,098 assertions (7 new cases: 4 golden + 3 oracle); RED: C1083 `inter_cost.cpp` absent; behavioral 4/4 icf cases missing (0==99/112/240/320); first fixture red `icf_cost` case 6 out[0] 638280305569 want 5278625 = fixture-only (port `NmvRateCtx` not zero-init; reference mv_cost clamp indexes one past the row onto adjacent `nmv_costs_hp[0][0]`; fixed by zeroing mv in the fixture; profile 3 exercises the boundary); 13/13 mutations killed (MV_COST_WEIGHT 108->109, NEWMV drl bound, refMvCount gate, switchable table +1, inter_compound_mode offset, dual-filter max_dir, comp group idx index, approx<2 gate, MIN/MAX swap, skip_mode_allowed short-circuit, inter-intra CONFIG gate, motion-mode table index, single-ref p4 bit3); ctest 20/20 @ 373.21 s; main GATE diff 0; golden_p2search unchanged |
 | P2-8a `05d4f99` | G2 `golden_rdo`: `extract_rdo.ps1` appends 10 verbatim blocks (112 -> 122 `Emit-Block` calls; `svt_rdo_gen.c` 3,167 -> 3,418 lines / 145,360 -> 158,668 B, +13,308 B; pre-P2-8 prefix byte-identical) after the P2-7 blocks: `svt_aom_ss_size_lookup`, `get_plane_block_size`, `bsize_curvfit_model_cat_lookup`, `sse_norm_curvfit_model_cat_lookup`, `interp_rgrid_curv`, `interp_dgrid_curv`, `av1_model_rd_curvfit`, `model_rd_with_curvfit`, `svt_aom_sse_c`, `model_rd_for_sb_with_curvfit`; `rdo_shims.h` (42,502 -> 45,236 B) folds `CONFIG_ENABLE_HIGH_BIT_DEPTH` to 0 + `SVT_EFFECTIVE_*` macros, maps rtcd `svt_aom_sse` -> `svt_aom_sse_c`, adds `QuantizationParams`/`FrameHeader.quantization_params`, `Dequants`/`EncodeContext`, `ModeDecisionContext.hbd_md` + `full_lambda_md[2]`; `main_rdo.c` Section 12 `emit_model_rd_curvfit` (78,233 -> 82,337 B) emits 18 `mrc_curv` rows (23 tokens each; 5 square + 7 NSQ shapes, 4 plane-range rows, quantizer 1, zero-SSE row); `expected_rdo.txt` 648,468 -> 650,057 B / 6,455 -> 6,473 (+1,589 B / +18 rows; 648,468-byte prefix byte-identical; live `golden_rdo` at HEAD byte-identical to the committed file) | `src/l17_inter/enc_prediction.{h,cpp}`: `calcTargetWeightedPred` (+ `TargetWeightedPredCtx`, `calcTargetWeightedPredAbove`/`Left` visitors), `modelRdForSbWithCurvfit` (+ `CurvfitSbCtx`), `pickInterintraWedge`; `inter_prediction.{h,cpp}`: `subtractBlockLocal`/`highbdSubtractBlockLocal` + `rdCost` moved to `inter_prediction.h`; `tests/test_p2_8_helpers.cpp` (572 lines); `av1_inter` CMakeLists adds the test; `av1_rdo` public link graph unchanged at P2-8a | `mrc_curv` 18 rows / 38 assertions; transcription fixtures: `calcTargetWeightedPred` 4 grid fixtures / 6 assertions (above+left 16x16, above-only 8x8, left-only 8x8, size gate), `pickInterintraWedge` 7 fixtures / 7 assertions; fixture arrays zero-init (reference writes only planes in `[planeFrom, planeTo]`) | l17_inter 180/180 cases / 164,619 assertions (was 177; re-verified live at HEAD); RED: compile C2039 `CurvfitSbCtx` + C2065, then `mrc_curv case 16: first mismatch at [3] got -1 want 0` (fixture arrays -1 vs generator zero-init, fixed test-side); 4/4 discriminating mutations killed (lambda `*2` -> case 5 rate 0 want 24,706; `calcTargetWeightedPred` srcScale 64*63; `pickInterintraWedge` sign 0 -> 1; `pickWedgeFixedSign` strict-< -> <=) with lambda `+1` recorded as RD tie-insensitive survivor; ctest 20/20 @ 374.40 s (commit-message time); main GATE 442 / 920,805 B diff 0 |
 | P2-8b `35a6133` | unchanged: no `tools/golden_gen` file touched; `expected_rdo.txt` 650,057 B / 6,473 lines; `expected_p2search.txt` 665 rows / 60,034 B | `src/l16_rdo/inter_search.{h,cpp}` (261+582 lines) + `tests/test_inter_search.cpp` (1,456 lines): `interIntraSearch`, `wmMotionRefinement`, `singleMotionSearch`, `obmcMotionRefinement`, `wmParamsBridge`, `InjNsDriverCtxt`/`makeInjNsDrivers`; `md_inject.{h,cpp}`: `InjNsDrivers` + `InjNsWalls.drivers`, callbacks at :916/:952/:956/:991 with legacy scalar fallback; `md_slices2.h` `InterInjectedCandidate` += `interpFilters`, `interintraWedgeIndex`; `av1_rdo` links `av1_core av1_transforms av1_motion av1_inter` PUBLIC; `av1_rdo` CMakeLists adds `inter_search.cpp` + `test_inter_search.cpp` | no new golden rows: `interIntraSearch` consumes the P2-8a `mrc_curv` rows; G4c/G4d rows unchanged; transcription oracles: II mode/wedge matrix (12 salts) + SSE/NSQ arm + wedge-mode-1/rmode discriminator, wm loop + bridge, obmc/single_motion_search, InjNs real driver set + legacy fallback | l16_rdo 361/361 cases / 7,066,251 assertions (was 354/354 / 7,066,098; +7 cases / +153 assertions: II 3/65, wm+bridge 2/37, obmc+single 1/26, InjNs 1/25; re-verified live at HEAD); RED: compile C2039 `xd` + C2664 `mvErrCost`, then II/obmc SIGSEGV and wm/INJ fixture-expectation mismatches (all test-side); 8/8 mutations killed (II wedge-mode-1 arm, rmode fold, wm dedup, `!local_warp_valid` continue, obmc gate `>` -> `>=`, refine_level 2/4 arm, :956 wmParams unbound, :916 II unbound); ctest 20/20 @ 374.30 s at `35a6133` (commit-message time); main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B |
+| P2-9a `826738b` | G2 `golden_rdo`: `extract_rdo.ps1` adds 4 source-file map entries (`ac_bias.c`, `C_DEFAULT/picture_operators_c.c`, `pic_operators.c`, `common_dsp_rtcd.c`) + 15 verbatim `Emit-Block` calls (121 -> 136 invocations; 122 -> 137 with the helper definition) after the P2-8 blocks: `get_effective_ac_bias`, `svt_aom_satd_c`, `hadamard_col4`/`hadamard_col8` + `svt_aom_hadamard_4x4_c`/`_8x8_c`, `svt_psy_distortion`, `get_svt_psy_full_dist`, `svt_spatial_full_distortion_kernel_c`, `svt_full_distortion_kernel16_bits_c`, `eb_num_pels_log2_lookup`, `model_rd_norm`, `svt_av1_model_rd_from_var_lapndz`, `model_rd_from_sse`, `model_rd_for_sb`; `svt_rdo_gen.c` 3,418 -> 3,862 lines / 158,668 -> 179,061 B (+20,393 B; pre-P2-9 prefix byte-identical); `rdo_shims.h` 45,236 -> 47,170 B (+44 lines: rtcd `_c` maps, `MAX_PLANES`/`TranLow`, `BlockGeom` uv fields, `SliceType`, `EbPictureBufferDesc`, `EbSpatialFullDistType`, `ppcs->enhanced_pic`, pcs slice/temporal fields, `ModeDecisionContext.blk_org_x/y`); `main_rdo.c` Section 13 `emit_model_rd_sb` (82,337 -> 87,938 B) emits 18 `mrd_sb` rows (28 tokens each); `expected_rdo.txt` 650,057 -> 651,517 B / 6,473 -> 6,491 (+1,460 B / +18 rows; 650,057-byte prefix byte-identical; sha256 48AA... -> CF0D...) | `src/l17_inter/enc_prediction.{h,cpp}`: `modelRdForSb` (+ `ModelRdSbCtx`), `getEffectiveAcBias`, `getSvtPsyFullDist` + 8-bit `psyDistortion`, `satd`, `hadamard4x4`/`8x8`, `spatialFullDistortionKernel`, `fullDistortionKernel16Bits`, `isNontransGlobalMotion`, `isInterpNeededMd`, `getSwitchableRate`; `inter_prediction.h`: `ObmcNbMi.refFrame1`; `tests/test_p2_9_model_rd.cpp` (419 lines); `av1_inter` CMakeLists adds the test | `mrd_sb` 18 rows / 74 assertions; psy chain 3 cases, `getSwitchableRate` 1, `isInterpNeededMd` 1 (35 assertions shared); fixture buffers closed-form and identical to `main_rdo.c`; RED: compile C2039 at `test_p2_9_model_rd.cpp(134)` then `REQUIRE(rows == 18)` got 0 | l17_inter 186/186 cases / 164,728 assertions; ctest 20/20 @ 373.19 s at `826738b` (commit-message time); main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B |
+| P2-9b `7f1d768` | unchanged: no `tools/golden_gen` file touched; `expected_rdo.txt` 651,517 B / 6,491 lines; `expected_p2search.txt` 665 rows / 60,034 B; IFS selection loop not G2-extracted | `src/l17_inter/enc_prediction.{h,cpp}`: `interpolationFilterSearch`, `interPuPredictionAv1`, `InterpCand`, the `InterPredictionCarrier` IFS/dispatcher read surface, `InterPdCtxCarrier.shape`; `tests/test_p2_9_dispatcher.cpp` (967 lines); `av1_inter` CMakeLists adds the test | no new golden rows: IFS selection pinned by a test-side transcription oracle over `interPrediction`/`modelRdForSb`/`getSwitchableRate`; 11 cases / 911 assertions | l17_inter 197/197 cases / 165,639 assertions (was 186/186 / 164,728; +11 cases / +911 assertions; live re-verified); RED: compile C2039 `InterpCand`/`acBias`; first fractional/tie fixture CHECK(1 == 0) corrected test-side; ctest 20/20 @ 373.74 s at `7f1d768` (commit-message time); main GATE 442 / 920,805 B diff 0; golden_p2search unchanged 665 / 60,034 B |
 
-Named deviations and findings (P2-1..P2-8b):
+Named deviations and findings (P2-1..P2-9b):
 
 - subpel_tree carriers: the reference's `MacroBlockD xd` / `AV1Common cm`
   are dropped from the mcomp helpers and both trees; their only consumer
@@ -596,8 +609,87 @@ Named deviations and findings (P2-1..P2-8b):
   and `getSwitchableRate`/`isInterpNeededMd` carriers; G2 `modelRdForSb`
   8-bit psy off/on rows; `interpolationFilterSearch`; `interPuPredictionAv1`;
   an IFS fixture; the six-stage routing.
+- P2-9a/P2-9b 8-bit cells: same `CONFIG_ENABLE_HIGH_BIT_DEPTH` 0 fold as
+  P2-8; the hbd psy branch returns 0 under the pinned CONFIG=0 and hbd rows
+  are P4. `fullDistortionKernel16Bits` is ported and unit-tested without a
+  golden row. `modelRdForSb`'s dequant table pointer + `baseQIdx` are
+  caller-side (`ModelRdSbCtx::yDequantQtx[baseQIdx][1]`; the P2-8a
+  `CurvfitSbCtx` precedent), so `y_dequant_qtx[base_q_idx][1]` is pinned
+  without an EncodeContext.
+- P2-9a `getSwitchableRate` carrier split: the frame filter arrives as
+  `ctx.interpolationFilter` and the rate row as
+  `ctx.switchableInterpFacBits` (the reference reads `frm_hdr` and
+  `ctx->md_rate_est_ctx`); `interpolationFilterSearch` syncs
+  `ctx.interpolationFilter` from `c.interpolationFilter` before calling.
+  `getEffectiveAcBias` duplicates the l16 `rate_est.cpp` twin because l17
+  cannot link l16.
+- P2-9b carrier reshaping: the reference walls are PCS/ctx/BlockMi; the
+  IFS/dispatcher ctx fields live on `InterPredictionCarrier` and the
+  blk_geom/org/xd/switchable-rate fields on `InterPdCtxCarrier`; the frame
+  filter and dual-filter enable arrive as explicit carrier fields
+  (`c.interpolationFilter`, `c.enableDualFilter`); `interPuPredictionAv1`
+  syncs `c.isNotScaled` from `ppcs->isNotScaled`; `is_pred_buffer_ready`
+  uses `(bit_depth == 8)` rather than the reference's
+  `SVT_EFFECTIVE_BIT_DEPTH(encoder_bit_depth) == EB_EIGHT_BIT` (equivalent
+  for the 8-bit cells).
+- P2-9b IFS fixture correction (RED, test-side): the first fractional/tie
+  run showed `CHECK(1 == 0)`; the oracle was right - a zero vertical subpel
+  makes the y filter prediction-free, so the rate-cheapest pair with the
+  regular x filter is `(y=1,x=0)` = `makeInterpFilters(EIGHTTAP_SMOOTH,
+  EIGHTTAP_REGULAR)`, not `(0,0)`; the expectations were corrected. The
+  mds>0 fixture now seeds `cand.pred` with the original filter's prediction
+  (the ready-pred handoff IFS is meant to reuse).
+- P2-9b parked upsampled path: `svt_aom_upsampled_pred` has 0 hits in
+  `src/l17_inter` (grep-verified); the parked bridge is
+  `SubpelVarParams::upsampledPredFn` in `src/l5_motion/subpel_tree.h`;
+  `av1_inter` links only `av1_core` + `av1_convolve` (not `av1_motion`), so
+  the subpel-tree callback is unreachable from this library; the P2-9b
+  routes use `convolve2d`/`convolve2dScale`.
+- P2-9 FLAGGED PRE-EXISTING DEFECT (not changed in P2-9):
+  `enc_prediction.h` `kPredGlobalGlobalMv = 24` at `7f1d768` is line 538
+  (line 537 at `826738b`; the P2-9a/P2-9b messages' `:530` is stale/wrong).
+  The reference `PredictionMode` enum has GLOBALMV = 15 and
+  GLOBAL_GLOBALMV = 23 (definitions.h:1183/:1192), 24 = NEW_NEWMV. The
+  reference `is_global_mv_block` (inter_prediction.h:382-388) compares
+  `GLOBALMV || GLOBAL_GLOBALMV`; the port `isGlobalMvBlock`
+  (`enc_prediction.cpp`, line 1571 at `7f1d768`, with calls at lines 1876
+  and 1955) compares `kPredGlobalMv || kPredGlobalGlobalMv` = 15 || 24, so
+  NEW_NEWMV is treated as global and GLOBAL_GLOBALMV is not.
+  `isNontransGlobalMotion` already uses the reference value 23. No current
+  P2 cell uses mode 23/24; P2-12/P2-14 need the fix. P2-9c is the scheduled
+  fix (RED/GREEN test pinning `isGlobalMvBlock` at 15/23/24 with wmtype
+  TRANSLATION vs non-translation, then the constant); it is not part of
+  P2-9a/P2-9b.
+- P2-9c `4e82b00` RESOLVED the defect (anchors at `4e82b00`):
+  `kPredGlobalGlobalMv` 24 -> 23 (one constant; the only consumers are the
+  two `isGlobalMvBlock` call sites); `isGlobalMvBlock` moved out of the
+  anonymous namespace and declared in `enc_prediction.h` (file-local static
+  in the reference; exported for testability, DF1 precedent) so the l17
+  test can pin it; new `src/l17_inter/tests/test_p2_9c_global_mv.cpp`
+  pins modes 15/23/24 x wmtype IDENTITY/TRANSLATION/ROTZOOM/AFFINE, the
+  is_motion_variation_allowed_bsize gate (4x4/4x8/8x4/4x16/16x4 rejected;
+  8x8/16x16/64x64 admitted), ordinary modes 13/14/16 rejected, and the two
+  constants 15/23. Anchors at `4e82b00`: `enc_prediction.h:538`
+  (`kPredGlobalGlobalMv = 23`), declaration `enc_prediction.h:543`,
+  definition `enc_prediction.cpp:1581`, calls `:1876` and `:1955`.
+  RED 1 compile `C2039 'isGlobalMvBlock' is not a member of 'inter'`;
+  RED 2 (export added, constant still 24): `CHECK(inter::kPredGlobalGlobalMv
+  == 23)` got 24, `isGlobalMvBlock(23, b16x16, kRotzoom)` got 0, 7 failing
+  assertions. No existing test depended on 24 (grep-verified).
+  GREEN: l17_inter 198/198 cases / 165,666 assertions (+1 case/+27
+  assertions); ctest 20/20 @ 377.10 s at `4e82b00`; GATE 920,805 B / 442
+  lines diff 0; expected_rdo 651,517 B / 6,491 lines and expected_p2search
+  60,034 B / 665 rows untouched; 11 artifacts untouched.
+- P2-9 ctest times: 20/20 @ 373.19 s at `826738b` and 20/20 @ 373.74 s at
+  `7f1d768` are commit-message times; this docs pass re-ran the l17_inter
+  (197/197 cases / 165,639 assertions) and l16_rdo (361/361 / 7,066,251)
+  targets live, not the full suite, and verified the `expected_rdo.txt`
+  650,057-byte prefix and sha256 from the git blobs. The existing
+  `golden_rdo.exe` on disk predates P2-9a (built 11:54, P2-9a committed
+  12:01), so it was not run; the P2-9a commit records two byte-identical
+  runs.
 
-Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2-7 from the P2-7 docs pass, P2-8 from this P2-8 docs pass):
+Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2-7 from the P2-7 docs pass, P2-8 from the P2-8 docs pass, P2-9 from this P2-9 docs pass):
 
 - P2-1's message says l5 203/203 cases / 67,043 assertions: measured P2-1
   GREEN = 203 cases / 69,054 assertions (67,041 in the 202 pre-existing
@@ -650,6 +742,40 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   180/180 cases / 164,619 assertions; l16_rdo 361/361 cases / 7,066,251
   assertions. The full ctest 20/20 times (374.40 s / 374.30 s) are from the
   slice commit messages, not re-run here.
+- P2-8a's message/README say `extract_rdo.ps1` appends "112 -> 122
+  `Emit-Block` calls"; measured from the committed script blobs: 111 -> 121
+  `Emit-Block` invocations (the 112/122 figures include the
+  `function Emit-Block` definition on the helper line). P2-9a adds 15
+  calls: 121 -> 136 (137 including the definition). The P2-8 history text is
+  left as written; the P2-9 docs record the measured count.
+- P2-9a/P2-9b messages cite the flagged `kPredGlobalGlobalMv` constant at
+  line 530 of `enc_prediction.h`; measured: line 537 at `826738b`
+  (`kPredGlobalMv` at 536) and line 538 at `7f1d768` (`kPredGlobalMv` at
+  537) - the P2-9b header additions shifted both by one. At `7f1d768`
+  `isGlobalMvBlock` is at line 1571 of `enc_prediction.cpp`, with calls at
+  lines 1876 and 1955, matching the task brief. The three P2-9 docs use
+  line 538 at `7f1d768` and line 537 at `826738b`.
+- P2-9a's message says its golden guard sha256s are 48AA4FBD... and
+  CF0DA41A...; measured from the git blobs: old 650,057 B =
+  48AA4FBDD8CA5537CF7861399B4EC015BF8404964C64C256A33BB46BB59EB9AF, new
+  651,517 B =
+  CF0DA41A5185878ECD6B5C7971E09BAF133FA2F6B2DFC39D2723FB2C4DA8A378 (live
+  file matches the new hash).
+- P2-9a's message shape summary "4x4..64x64 + 8x16/16x8 NSQ" is accurate
+  for coverage (4x4 case 14, 8x8 cases 0-5, 16x16 cases 6-9/15-16, 32x32
+  cases 10/17, 64x64 case 13, 8x16 case 11, 16x8 case 12); the first six
+  rows are 8x8, not 4x4. Also measured: each `mrd_sb` row has 28 tokens
+  (tag + 27 values: 26 echoed ints + int64 distSum).
+- P2-9a's message says "l17_inter 186/186 cases / 164,728 assertions ...
+  +6 cases/+109 assertions"; measured live from the landed tests: 6 new
+  cases / 109 assertions (mrd_sb 1 case / 74, psy chain 3,
+  `getSwitchableRate` 1, `isInterpNeededMd` 1; the 5 non-mrd cases hold 35
+  assertions). P2-9b's "11 new cases / +911 assertions" measured live: 11
+  cases / 911 assertions (l17_inter 197/197 cases / 165,639 assertions).
+- P2-9b's message says `test_p2_9_dispatcher.cpp` 967 lines and lists 11
+  cases; measured: 967 lines, 11 `TEST_CASE`s matching the listed feature
+  set (IFS 7, dispatcher IFS gate 1, component mask 1, use_intrabc 1,
+  six-stage routing 1).
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 

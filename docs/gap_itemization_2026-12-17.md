@@ -81,6 +81,10 @@
 > floor estimate, so the estimate is unchanged (not re-struck). The remaining
 > P2-10..P2-15 scope (decision driver, artifacts A-F) and the flagged
 > kPredGlobalGlobalMv defect (P2-9c) are next.
+> **UPDATE 4 (same day): the flagged defect is fixed - P2-9c 4e82b00
+> (`kPredGlobalGlobalMv` 24 -> 23; `isGlobalMvBlock` exported and pinned by
+> `tests/test_p2_9c_global_mv.cpp`; l17_inter 198/198 cases / 165,666
+> assertions; ctest 20/20 @ 377.10 s; GATE and oracles untouched).**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

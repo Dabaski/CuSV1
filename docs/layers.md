@@ -32,9 +32,11 @@ l16_rdo         rate-estimation + trellis + symbol costs + mode config
                                        (host; RE1-RE7 + P2-6 inter rate fill
                                        + P2-7 pred-context/fast-cost + P2-8
                                        refinement drivers/InjNsDrivers; P2-6
-                                       wired into l6)
+                                       wired into l6; P2-9 adds no l16 code)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
-                                       (host; MC1 + P2-8a refinement helpers)
+                                       (host; MC1 + P2-8a refinement helpers
+                                       + P2-9a model_rd/psy/switchable-rate
+                                       + P2-9b IFS/dispatcher)
 l18_picmgmt     picture management + threading
                                        (host; A10P/A10Q/A10R/A10S)
 l19_encoder     M1 seam: forced-inter 2-frame drivers
@@ -250,6 +252,14 @@ named. 91 cases / 783 assertions.
  assertions at `35a6133` (unchanged); the P2-6 `initRdliteFrameCtx` call
  site is unchanged. `singleMotionSearch`'s OBMC arm now reaches the landed
  l5 `findBestObmcSubPixelTreeUp`, inside the l16 driver only.
+
+ P2-9a/P2-9b (2026-12-17, `826738b`/`7f1d768`) added NO l6 code: the l17
+ `modelRdForSb` + psy/full-dist chain, `getSwitchableRate` /
+ `isInterpNeededMd` (P2-9a) and `interpolationFilterSearch` /
+ `interPuPredictionAv1` (P2-9b) are library-only until the P2-10 decision
+ driver consumes them. The l6 `pipeline` target stays 362/362 cases /
+ 551,583 assertions (P2-9 touches no l6 source; not re-run by this docs
+ pass). The P2-6 `initRdliteFrameCtx` call site is unchanged.
 
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
@@ -674,6 +684,19 @@ stay parked named.
 
 ## l16_rdo - rate estimation + trellis + symbol costs (RE-series)
 
+ P2-9a/P2-9b (2026-12-17, `826738b`/`7f1d768`) touched NO l16_rdo source:
+ the `modelRdForSb` + psy/full-dist chain, `getSwitchableRate` /
+ `isInterpNeededMd` (P2-9a) and `interpolationFilterSearch` /
+ `interPuPredictionAv1` (P2-9b) landed in l17_inter, and `golden_rdo`
+ gained the 18 `mrd_sb` rows replayed by l17
+ `tests/test_p2_9_model_rd.cpp`. `expected_rdo.txt` is 6,491 lines /
+ 651,517 B after P2-9a (6,473 / 650,057 after P2-8a; P2-9b added no rows;
+ the 650,057-byte prefix is byte-identical). l16_rdo 361/361 cases /
+ 7,066,251 assertions (re-verified live at `7f1d768`); ctest 20/20 @
+ 373.74 s at `7f1d768` (373.19 s at `826738b`; commit-message times).
+ P2-9c (the flagged `kPredGlobalGlobalMv` defect) and P2-10 (decision
+ driver + artifact A) are next.
+
  P2-8a/P2-8b (2026-12-17, `05d4f99`/`35a6133`): the l17 refinement helpers
  and the l16 refinement drivers landed. `inter_search.{h,cpp}` (261+582
  lines) adds `interIntraSearch` (`mode_decision.c:343-511`; 4-mode loop
@@ -898,7 +921,57 @@ mode-config conveyor and the pure-arithmetic mode-decision helpers).
   `mv_is_already_injected`, the uni/bipred validity pairs). 23
   TEST_CASEs; coverage-only.
 
-## l17_inter - inter prediction (MC1 + A3W + A3E + A3G + P2-8a)
+## l17_inter - inter prediction (MC1 + A3W + A3E + A3G + P2-8a + P2-9a/P2-9b)
+
+ P2-9a/P2-9b (2026-12-17, `826738b`/`7f1d768`): the `model_rd_for_sb` +
+ psy/full-dist chain and the switchable-rate/interp-needed predicates
+ landed in `enc_prediction.{h,cpp}` (P2-9a), then
+ `interpolationFilterSearch` and the `interPuPredictionAv1` dispatcher
+ followed (P2-9b); `inter_prediction.h` gains the `ObmcNbMi.refFrame1`
+ neighbor field. P2-9a adds `modelRdForSb` (`ModelRdSbCtx`: effective
+ ac_bias from ac_bias/I_SLICE/temporal layer; per-plane spatial full dist
+ at `blk_org >> ss`; psy addition luma effective/chroma raw;
+ `y_dequant_qtx[base_q_idx][1]` caller-side; `modelRdFromSse`),
+ `getEffectiveAcBias`, `getSvtPsyFullDist` + 8-bit `psyDistortion`, `satd`,
+ `hadamard4x4`/`hadamard8x8`, `spatialFullDistortionKernel`,
+ `fullDistortionKernel16Bits`, `isNontransGlobalMotion` (reference 23),
+ `isInterpNeededMd` and `getSwitchableRate` over the `ObmcXd` grid
+ (`ObmcNbMi.refFrame1`, `InterPdCtxCarrier.interpolationFilter`/
+ `switchableInterpFacBits`/`bsizeUv`). Oracle: G2 `mrd_sb` 18 rows / 74
+ assertions replayed in `tests/test_p2_9_model_rd.cpp`, plus 5 cases / 35
+ assertions for the psy chain and the two predicates; l17_inter 186/186
+ cases / 164,728 assertions at P2-9a; `expected_rdo.txt` 650,057 ->
+ 651,517 B / 6,473 -> 6,491 lines (+18 `mrd_sb` rows; 650,057-byte prefix
+ byte-identical). P2-9b adds IFS (nine filter sets, dual-filter skip,
+ fullpel/scale gate, prediction arm via `interPrediction`, `modelRdForSb`
+ on ready pred or scratch, RDCOST, smooth bias, strict-<, skip-mode
+ invalidation) and the dispatcher (`getRefPicBuffer`, intrabc recon pic,
+ IFS gate, chroma-skip component mask for mds>=1 valid luma with DIFFWTD
+ keeping luma and `need_hbd_comp_mds3` disabling the skip) with 11 new
+ cases / 911 assertions in `tests/test_p2_9_dispatcher.cpp`; l17_inter
+ 197/197 cases / 165,639 assertions measured live. No G2 rows for P2-9b:
+ the IFS loop is pinned by a test-side transcription oracle;
+ `svt_aom_upsampled_pred` has 0 hits in `src/l17_inter` (parked bridge
+ `SubpelVarParams::upsampledPredFn` in l5 `subpel_tree.h`; `av1_inter`
+ links only `av1_core` + `av1_convolve`). Named deviations: 8-bit cells
+ only (hbd rows P4; hbd psy branch 0 under pinned CONFIG=0;
+ `fullDistortionKernel16Bits` ported and unit-tested); dequant table
+ pointer + baseQIdx caller-side; IFS/dispatcher ctx fields live on
+ `InterPredictionCarrier`/`InterPdCtxCarrier`; `is_pred_buffer_ready`
+ uses `bit_depth == 8`. FLAGGED (not changed in P2-9):
+ `kPredGlobalGlobalMv = 24` at `7f1d768` is `enc_prediction.h` line 538
+ and should be 23; `isGlobalMvBlock` (`enc_prediction.cpp` lines 1571,
+ 1876 and 1955 at `7f1d768`) compares 15 || 24, so NEW_NEWMV is treated
+ as global and GLOBAL_GLOBALMV is not; `isNontransGlobalMotion` already
+ uses 23. No current P2 cell is affected; P2-9c fixed it. P2-9c (2026-12-17,
+ `4e82b00`): `kPredGlobalGlobalMv` 24 -> 23; `isGlobalMvBlock` exported
+ (declared `enc_prediction.h:543`, defined `enc_prediction.cpp:1581`,
+ calls `:1876`/`:1955`; `enc_prediction.h:538` holds 23 at `4e82b00`) and
+ pinned by `tests/test_p2_9c_global_mv.cpp` (15/23/24 x
+ IDENTITY/TRANSLATION/ROTZOOM/AFFINE, bsize gate, constants 15/23; RED
+ compile C2039 then 7 failing assertions at 24); l17_inter 198/198 cases /
+ 165,666 assertions; ctest 20/20 @ 377.10 s; GATE unchanged. Next: P2-10
+ decision driver + artifact A.
 
  P2-8a (2026-12-17, `05d4f99`): the refinement helpers the P2-8b l16
  drivers consume landed in `enc_prediction.{h,cpp}` / `inter_prediction.{h,cpp}`:
@@ -1040,27 +1113,31 @@ hand-traces:
 4. `golden_primitives.exe` dumps the primitive vectors; its output is
    diffed against `committed expected_primitives.txt` (442 lines,
    920,805 B, re-measured 2026-12-17 at 791343c and unchanged at 87ab7cf
-   and 5b0cf6a and through P2-8b `35a6133`;
+   and 5b0cf6a and through P2-9b `7f1d768`;
    427 lines / 885,347 B before the M1 inter drives - 0 diff is a commit
    precondition).
    Round-trips and inequalities exit nonzero inside the generator itself.
 5. `golden_frame.exe` captures the D-policy frame golden.
 6. `golden_p2search.exe` (G4c/G4d, P2-1 `4b15189`) dumps the subpel-search
    goldens; its output is diffed against `expected_p2search.txt` (665 rows,
-   60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at 5b0cf6a and 35a6133;
+   60,034 B ASCII+LF at P2-3 `bbf1b00`, unchanged at 5b0cf6a, 35a6133 and
+   through P2-9b `7f1d768`;
    separate from the main GATE). Replayed by l5 `test_p2search_golden.cpp`
    and l6 `test_md_subpel_tree.cpp`.
 7. `golden_rdo.exe` (G2) dumps the rate-estimation/mode-config goldens;
-   `expected_rdo.txt` is 6,473 lines / 650,057 B after P2-8a `05d4f99`
-   (6,455 / 648,468 after P2-7b `5b0cf6a`; 5,684 / 605,734 after P2-7a
-   `44f9823`; 5,311 / 579,777 after P2-6 `87ab7cf`; 371,537 B / 5,111 lines
-   before; every prefix byte-identical), replayed by
+   `expected_rdo.txt` is 6,491 lines / 651,517 B after P2-9a `826738b`
+   (6,473 / 650,057 after P2-8a `05d4f99`; 6,455 / 648,468 after P2-7b
+   `5b0cf6a`; 5,684 / 605,734 after P2-7a `44f9823`; 5,311 / 579,777 after
+   P2-6 `87ab7cf`; 371,537 B / 5,111 lines before; every prefix
+   byte-identical), replayed by
    `src/l16_rdo/tests/test_rdo_golden.cpp`, `test_mode_config.cpp`,
-   `test_md_inject.cpp` and `src/l17_inter/tests/test_p2_8_helpers.cpp`;
+   `test_md_inject.cpp`, `src/l17_inter/tests/test_p2_8_helpers.cpp` and
+   `src/l17_inter/tests/test_p2_9_model_rd.cpp`;
    P2-7 added the `ic_ctx`/`ic_cidx` and
    `icf_cost`/`icf_reftype`/`icf_swrate`/`icf_comprate` row families; P2-8a
-   added the 18 `mrc_curv` rows (P2-8b `35a6133` added no rows and touched
-   no generator file).
+   added the 18 `mrc_curv` rows; P2-9a `826738b` added the 18 `mrd_sb`
+   rows (P2-8b `35a6133` and P2-9b `7f1d768` added no rows and touched no
+   generator file).
 
 ## Test suite map
 
@@ -1070,12 +1147,13 @@ l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; ctest 20/20 passed in 374.30 s at 35a6133
-(2026-12-17, P2-8b; 374.40 s at 05d4f99 P2-8a; 373.21 s at 5b0cf6a P2-7b;
-372.03 s clean re-run at 44f9823 P2-7a; 388.65 s at 87ab7cf P2-6; 406.67 s
-at bbf1b00 P2-3, 398.00 s at bd6bc12 P2-4, 390.39 s at 57d1dd9 P2-5,
-382.59 s at 4b15189 P2-1; 397.36 s at 791343c M1-a4c; docs quoting 19/19
-are pre-M1; the P2-8 ctest times are commit-message times - the P2-8 docs
-pass re-ran `golden_rdo` + the l17/l16 targets live). GPU-required tests
+(2026-12-17, P2-8b; 373.74 s at 7f1d768 P2-9b; 373.19 s at 826738b P2-9a;
+374.40 s at 05d4f99 P2-8a; 373.21 s at 5b0cf6a P2-7b; 372.03 s clean
+re-run at 44f9823 P2-7a; 388.65 s at 87ab7cf P2-6; 406.67 s at bbf1b00
+P2-3, 398.00 s at bd6bc12 P2-4, 390.39 s at 57d1dd9 P2-5, 382.59 s at
+4b15189 P2-1; 397.36 s at 791343c M1-a4c; docs quoting 19/19 are pre-M1;
+the P2-8/P2-9 ctest times are commit-message times - the P2-9 docs pass
+re-ran the l17/l16 targets live, not the full suite). GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
 `ctest --test-dir build` runs all twenty.
 

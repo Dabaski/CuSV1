@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 373.74 s | target #20 = l19_encoder; measured at 7f1d768 |
+| ctest | 20/20 passed, 377.10 s | target #20 = l19_encoder; measured at 4e82b00 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 11 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -265,6 +265,16 @@ symbol surface and contexts, and reference frame selection. This includes
  defect (not changed in P2-9): enc_prediction.h:538 kPredGlobalGlobalMv = 24
  should be 23 (GLOBAL_GLOBALMV; 24 is NEW_NEWMV); no current cell affected;
  fix scheduled as P2-9c before P2-10, needed by P2-12/P2-14.
+ P2-9c LANDED (4e82b00, 2026-12-17): kPredGlobalGlobalMv 24 -> 23 (one
+ constant; only consumers are the two isGlobalMvBlock call sites);
+ isGlobalMvBlock exported (declared enc_prediction.h:543, defined
+ enc_prediction.cpp:1581, calls :1876/:1955) and pinned by
+ tests/test_p2_9c_global_mv.cpp (15/23/24 x IDENTITY/TRANSLATION/ROTZOOM/
+ AFFINE, bsize gate, constants 15/23); RED compile C2039 then 7 failing
+ assertions at 24; no existing test depended on 24. l17_inter 198/198
+ cases / 165,666 assertions; ctest 20/20 @ 377.10 s; main GATE untouched
+ 920,805 B / 442 lines; expected_rdo 651,517 B / 6,491 lines and
+ expected_p2search 60,034 B / 665 rows untouched; 11 artifacts untouched.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -380,9 +390,10 @@ build integration, pixel formats, validation harness, perf.
    P2-7a inter pred-context family (44f9823), P2-7b inter fast-cost family +
    pcs predicates (5b0cf6a), P2-8a refinement helpers (05d4f99), P2-8b
    refinement drivers + real InjNsDrivers (35a6133), P2-9a model_rd/psy
-   (826738b), P2-9b IFS + dispatcher (7f1d768) LANDED.
-   NEXT: P2-9c kPredGlobalGlobalMv fix (24 -> 23), P2-10 decision driver +
-   artifact A, P2-11..P2-15 artifact cells B-F, P2-16 close; P2
+   (826738b), P2-9b IFS + dispatcher (7f1d768), P2-9c kPredGlobalGlobalMv
+   fix (4e82b00) LANDED.
+   NEXT: P2-10 decision driver + artifact A, P2-11..P2-15 artifact cells
+   B-F, P2-16 close; P2
    reference-port floor ~4,100 nb (band 4,000-4,400). Then M3/P3 RD
    decision parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled

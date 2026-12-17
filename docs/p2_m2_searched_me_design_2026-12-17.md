@@ -262,6 +262,16 @@ be 23 (GLOBAL_GLOBALMV; 24 is NEW_NEWMV); no current cell affected; needed
 by P2-12/P2-14. P2 remaining: P2-9c, P2-10 decision driver + artifact A,
 P2-11..P2-15 artifacts B-F, P2-16 close.
 
+**P2-9c LANDED (2026-12-17, 4e82b00):** kPredGlobalGlobalMv 24 -> 23;
+isGlobalMvBlock exported (declared enc_prediction.h:543, defined
+enc_prediction.cpp:1581, calls :1876/:1955) and pinned by
+tests/test_p2_9c_global_mv.cpp (15/23/24 x IDENTITY/TRANSLATION/ROTZOOM/
+AFFINE, bsize gate, constants 15/23); RED compile C2039 then 7 failing
+assertions at 24; no existing test depended on 24; l17_inter 198/198 /
+165,666; ctest 20/20 @ 377.10 s; GATE and oracles untouched. P2 remaining:
+P2-10 decision driver + artifact A, P2-11..P2-15 artifacts B-F, P2-16
+close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four

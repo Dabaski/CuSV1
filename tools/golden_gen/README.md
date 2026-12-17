@@ -74,10 +74,13 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,473 lines / 650,057 B ASCII+LF after the P2-8a update
-  (2026-12-17; P2-8b added no golden rows; history: 6,455 / 648,468 at P2-7b,
-  5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a, prefixes byte-identical);
-  replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`
+  (`golden_rdo`), 6,491 lines / 651,517 B ASCII+LF after the P2-9a update
+  (2026-12-17; P2-9b added no golden rows; history: 6,473 / 650,057 at P2-8a,
+  6,455 / 648,468 at P2-7b, 5,311 / 579,777 at P2-6, 5,684 / 605,734 at
+  P2-7a, prefixes byte-identical);
+  replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
+  `src/l17_inter/tests/test_p2_8_helpers.cpp` and
+  `src/l17_inter/tests/test_p2_9_model_rd.cpp`
   plus the mode-config and md-inject tests. See the P2 golden surfaces section
   below.
 
@@ -174,6 +177,8 @@ build\golden_gen\Release\golden_frame.exe        # D-policy frame golden
 | P2-7a inter pred-context family: `svt_aom_get_comp_index_context_enc`, `svt_aom_get_comp_group_idx_context_enc`, `svt_aom_get_ref_filter_type`, `svt_aom_get_pred_context_switchable_interp`, `svt_aom_get_comp_reference_type_context_new`, `svt_av1_get_pred_context_uni_comp_ref_p/_p1/_p2`, `svt_aom_get_reference_mode_context_new`, `svt_aom_collect_neighbors_ref_counts_new`, the comp-ref/bwdref/single-ref P1..P6 family, plus `has_second_ref`/`has_uni_comp_refs`/`is_inter_block`, `is_interinter_compound_used`, `is_any_masked_compound_used`, `have_nearmv_in_inter_mode`, `av1_extract_interp_filter`, `svt_aom_is_masked_compound_type`, `svt_aom_get_relative_dist_enc`, `svt_aom_is_interintra_wedge_used`, `svt_aom_mode_context_analyzer` | Codec/entropy_coding.c, Codec/inter_prediction.{c,h}, Codec/block_structures.h, Codec/definitions.h, Codec/filter.h, Codec/common_utils.c | P2-7a (G2, `extract_rdo.ps1`): 8 new source-file map entries + 52 verbatim blocks (26 `entropy_coding.c` context getters + 26 supporting predicate/plumbing blocks) appended to `svt_rdo_gen.c` (+1,435 lines; pre-P2-7 prefix byte-identical); `rdo_shims.h` P2-7 reference-named carrier shims; `main_rdo.c` Section 10 `ic_ctx` (361 rows x 29 context/count values) + `ic_cidx` (12 compound-index hint drives); feeds `src/l16_rdo/inter_ctx.{h,cpp}` |
 | P2-7b inter fast-cost family: `estimate_ref_frame_type_bits`, `get_compound_mode_rate`, `svt_aom_get_switchable_rate`, `av1_inter_fast_cost_light`, `svt_aom_inter_fast_cost`, `mv_cost`/`svt_av1_mv_bit_cost_light`/`svt_av1_mv_bit_cost`, `estimate_ref_frames_num_bits`, `svt_aom_is_nontrans_global_motion`, `svt_aom_motion_mode_allowed`, `av1_is_interp_needed_md`, `av1_drl_ctx` (+ `eb_size_group_lookup`, `svt_aom_have_newmv_in_inter_mode`, `svt_is_interintra_allowed`) | Codec/rd_cost.{c,h}, Codec/product_coding_loop.c, Codec/entropy_coding.c, Codec/inter_prediction.c, Codec/common_utils.c, Codec/mode_decision.c | P2-7b (G2, `extract_rdo.ps1` 18 blocks + `main_rdo.c` Section 11): `icf_cost` 99 rows (33 profiles x approx 0/1/2, full + light arms + refbits), `icf_reftype` 112, `icf_swrate` 240, `icf_comprate` 320; feeds `src/l16_rdo/inter_cost.{h,cpp}` |
 | P2-8a curvfit RD model: `svt_aom_ss_size_lookup`, `get_plane_block_size`, `bsize_curvfit_model_cat_lookup`, `sse_norm_curvfit_model_cat_lookup`, `interp_rgrid_curv`, `interp_dgrid_curv`, `av1_model_rd_curvfit`, `model_rd_with_curvfit`, `svt_aom_sse_c`, `model_rd_for_sb_with_curvfit` | Codec/common_utils.{c,h}, Codec/enc_inter_prediction.c | P2-8a (G2, `extract_rdo.ps1` 10 blocks -> `svt_rdo_gen.c` +251 lines, 145,360 -> 158,668 B, pre-P2-8 prefix byte-identical; `rdo_shims.h` folds `CONFIG_ENABLE_HIGH_BIT_DEPTH` to 0 and maps `svt_aom_sse` -> `svt_aom_sse_c`, adds QuantizationParams/Dequants/EncodeContext + `hbd_md`/`full_lambda_md`; `main_rdo.c` Section 12 `emit_model_rd_curvfit` -> 18 `mrc_curv` rows); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
+| P2-9a model_rd_for_sb + psy/full-dist chain: `get_effective_ac_bias`, `svt_aom_satd_c`, `hadamard_col4`/`hadamard_col8`, `svt_aom_hadamard_4x4_c`/`svt_aom_hadamard_8x8_c`, `svt_psy_distortion`, `get_svt_psy_full_dist`, `svt_spatial_full_distortion_kernel_c`, `svt_full_distortion_kernel16_bits_c`, `eb_num_pels_log2_lookup`, `model_rd_norm`, `svt_av1_model_rd_from_var_lapndz`, `model_rd_from_sse`, `model_rd_for_sb` | Codec/ac_bias.c, C_DEFAULT/picture_operators_c.c, Codec/pic_operators.c, Codec/common_dsp_rtcd.c, Codec/common_utils.c, Codec/enc_inter_prediction.c | P2-9a (G2, `extract_rdo.ps1` 4 new source-file map entries + 15 verbatim blocks -> `svt_rdo_gen.c` +444 lines / 158,668 -> 179,061 B, pre-P2-9 prefix byte-identical; `rdo_shims.h` 45,236 -> 47,170 B; `main_rdo.c` Section 13 `emit_model_rd_sb` -> 18 `mrd_sb` rows); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
+| P2-9b IFS + dispatcher: no new extract blocks or golden rows (`extract_rdo.ps1`, `rdo_shims.h`, `svt_rdo_gen.c`, `main_rdo.c` unchanged; `expected_rdo.txt` unchanged 651,517 B / 6,491 lines) | Codec/enc_inter_prediction.c `interpolation_filter_search`, `svt_aom_inter_pu_prediction_av1` (not G2-extracted) | P2-9b (no G2 append; the IFS selection loop is pinned by a test-side transcription oracle over the P2-9a golden-tested primitives); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -418,7 +423,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     identity. Nine keyframe artifacts and `structural_inter_64.obu`
     stayed byte-identical through a4c.
 
-## P2 subpel-search, inter-rate, inter fast-cost and curvfit goldens (P2-1..P2-8a, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost, curvfit and model_rd goldens (P2-1..P2-9a, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -597,6 +602,88 @@ that file - currently **442/442 lines identical**, covering (re-measured
   - P2-8b (`35a6133`) added no rows and no generator edits; its l16
     `interIntraSearch` consumes the same `mrc_curv` rows through the l17
     helper.
+- G2 `golden_rdo` P2-9a update (`826738b`; P2-9b `7f1d768` touched no
+  `tools/golden_gen` file and left the golden unchanged). Section 13 is
+  appended after Section 12, so the pre-P2-9 golden prefix and the
+  pre-P2-9 `svt_rdo_gen.c` prefix stayed byte-identical:
+  - `extract_rdo.ps1` adds 4 source-file map entries (`ac_bias.c`,
+    `C_DEFAULT/picture_operators_c.c`, `pic_operators.c`,
+    `common_dsp_rtcd.c`; `common_utils.c` and `enc_inter_prediction.c`
+    were already mapped) and 15 verbatim `Emit-Block` calls appended after
+    the P2-8 blocks: `get_effective_ac_bias`; `svt_aom_satd_c`;
+    `hadamard_col4`, `svt_aom_hadamard_4x4_c`, `hadamard_col8`,
+    `svt_aom_hadamard_8x8_c`; `svt_psy_distortion`, `get_svt_psy_full_dist`;
+    `svt_spatial_full_distortion_kernel_c`;
+    `svt_full_distortion_kernel16_bits_c`; `eb_num_pels_log2_lookup`;
+    `model_rd_norm`, `svt_av1_model_rd_from_var_lapndz`, `model_rd_from_sse`,
+    `model_rd_for_sb`. Invocations 121 -> 136 (the P2-8a note's
+    "112 -> 122" counts the `function Emit-Block` definition too - see
+    `docs/provenance.md` count corrections). `svt_rdo_gen.c` grows
+    3,418 -> 3,862 lines (+444) and 158,668 -> 179,061 B (+20,393 B).
+  - `rdo_shims.h` (45,236 -> 47,170 B, +44 lines): rtcd name maps
+    `svt_aom_satd` -> `_c`, `svt_aom_hadamard_4x4/8x8` -> `_c`,
+    `svt_spatial_full_distortion_kernel` -> `_c`,
+    `svt_full_distortion_kernel16_bits` -> `_c`; `MAX_PLANES`, `TranLow`;
+    `BlockGeom` gains `bwidth_uv`/`bheight_uv`/`bsize_uv`; `SliceType`
+    (definitions.h:1874-1878 verbatim: B_SLICE 0, I_SLICE 1,
+    INVALID_SLICE 0xFF); `EbPictureBufferDesc` (flattened buffers + strides);
+    `EbSpatialFullDistType`; `ppcs->enhanced_pic`;
+    `pcs->input_frame16bit`/`slice_type`/`temporal_layer_index`;
+    `ModeDecisionContext.blk_org_x`/`blk_org_y`.
+  - `main_rdo.c` (82,337 -> 87,938 B, +116 lines) adds Section 13
+    `emit_model_rd_sb` (called last in `main()`): 18 rows tag `mrd_sb`,
+    28 tokens each (tag + 27 values: 26 echoed ints + int64 distSum).
+    Shapes: 8x8 cases 0-5, 16x16 cases 6-9/15-16, 32x32 cases 10/17,
+    64x64 case 13, 8x16 case 11, 16x8 case 12, 4x4 case 14. Plane ranges:
+    luma-only (0..0) cases 0-5 and 8, luma+chroma (0..2) cases 6-7/10-17,
+    chroma-only (1..2) case 9. Psy: ac_bias 0 / 1.0 / 1.5 / 2.0, I_SLICE
+    cases 2/10/16 (B_SLICE the rest), temporal layers 0..3 (cases 0/2/3/4/5
+    sweep t0..t3; NSQ cases 11/12 use t1/t2). Dequant rows: base_q_idx 0 and
+    1 (case 16 uses base_q_idx 1, quantizer 512), quantizers 1..512 (case 17
+    uses q1); one pred==src row (case 15, zero=1); strides 96/80/72.
+    Source/prediction buffers are closed-form deterministic and identical in
+    `src/l17_inter/tests/test_p2_9_model_rd.cpp`.
+  - `expected_rdo.txt` guard: 650,057 -> 651,517 B (+1,460 B), 6,473 ->
+    6,491 lines (+18 `mrd_sb` rows); the 650,057-byte prefix compares equal
+    from the git blobs (hence all earlier prefixes too); the P2-9a commit
+    records `golden_rdo` run twice byte-identical. Old sha256
+    48AA4FBD...B59EB9AF -> new CF0DA41A...C4DA8A378 (the live
+    `expected_rdo.txt` sha256 matches; this docs pass did not rebuild the
+    generator, whose existing exe predates P2-9a).
+  - Ports pinned by these rows: `modelRdForSb` replayed by
+    `src/l17_inter/tests/test_p2_9_model_rd.cpp` (18 rows / 74 assertions),
+    plus the psy chain (3 cases), `getSwitchableRate` (1) and
+    `isInterpNeededMd` (1): 5 cases / 35 assertions; P2-9a measured live
+    6 cases / 109 assertions.
+  - Named deviations: 8-bit cells only (`CONFIG_ENABLE_HIGH_BIT_DEPTH`
+    folded to 0 in `rdo_shims.h`; hbd rows are P4; `getSvtPsyFullDist`'s
+    hbd branch returns 0 under the pinned CONFIG=0);
+    `fullDistortionKernel16Bits` is ported and unit-tested without a golden
+    row; `modelRdForSb`'s dequant table pointer + `baseQIdx` are caller-side
+    (`ModelRdSbCtx::yDequantQtx[baseQIdx][1]`; the P2-8a `CurvfitSbCtx`
+    precedent). P2-9b adds no rows and no generator edits: its IFS
+    selection loop is pinned by a test-side transcription oracle; see
+    `docs/provenance.md`.
+- P2 summary counts at `7f1d768` (P2-9a `826738b` + P2-9b `7f1d768`;
+  HEAD `fd6c24c` is docs-only and touches no code or generator): main GATE
+  442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows / 60,034 B
+  (diff 0); expected_rdo 6,491 lines / 651,517 B (diff 0; 18 `mrd_sb` rows
+  appended by P2-9a, unchanged by P2-9b); l17_inter 197/197 cases /
+  165,639 assertions (was 180/180 / 164,619 at P2-8b; P2-9a 186/186 /
+  164,728, P2-9b +11 cases / +911 assertions); l16_rdo 361/361 cases /
+  7,066,251 assertions (unchanged; re-verified live); ctest 20/20 @
+  373.74 s at `7f1d768` and 373.19 s at `826738b` (commit-message times;
+  this docs pass re-ran the l17/l16 targets live, not the full suite).
+  P2-9 covered `model_rd_for_sb` + the psy/full-dist chain + switchable
+  rate/isInterpNeededMd (P2-9a) and `interpolationFilterSearch` +
+  `interPuPredictionAv1` (P2-9b); P2-9c `4e82b00` fixed the flagged
+  `kPredGlobalGlobalMv` constant (24 -> 23; `isGlobalMvBlock` exported and
+  pinned by `tests/test_p2_9c_global_mv.cpp`; +1 case; l17_inter 198/198
+  cases / 165,666 assertions; ctest 20/20 @ 377.10 s; GATE unchanged), then
+  P2-10 decision driver + artifact A
+  (dependency map in `docs/todo.md`). The P2-9a message's line 530
+  citation for the flagged `enc_prediction.h` constant is stale: measured
+  lines 537 at `826738b` and 538 at `7f1d768` (see `docs/provenance.md`).
 - P2 summary counts at 87ab7cf (HEAD 5c50c65 is docs-only; code unchanged):
   main GATE 442/442 lines / 920,805 B (diff 0); golden_p2search 665 rows /
   60,034 B (diff 0); expected_rdo 5,311 lines / 579,777 B; l5_motion

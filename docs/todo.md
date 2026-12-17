@@ -6584,7 +6584,7 @@ Slices as actually landed:
     ppcs and IFS syncs ctx.interpolationFilter from c); IFS selection loop
     pinned by a test-side transcription oracle (primitives are tested/
     golden-ed landed functions), no G2 append for P2-9b.
-    DEFECT FLAGGED, NOT CHANGED IN P2-9 (fix as P2-9c before P2-10):
+    DEFECT FLAGGED, NOT CHANGED IN P2-9; RESOLVED IN P2-9c (4e82b00):
     enc_prediction.h:538 kPredGlobalGlobalMv = 24, but reference
     GLOBAL_GLOBALMV = 23 (24 is NEW_NEWMV; definitions.h:1168-1194: DC_PRED 0
     .. PAETH_PRED 12, NEARESTMV 13, NEARMV 14, GLOBALMV 15, NEWMV 16,
@@ -6592,13 +6592,31 @@ Slices as actually landed:
     re-verified by reading the enum); reference is_global_mv_block
     (inter_prediction.h:382-388) compares GLOBALMV || GLOBAL_GLOBALMV with
     type > TRANSLATION && is_motion_variation_allowed_bsize; the port's
-    isGlobalMvBlock (enc_prediction.cpp:1571, used at :1876 and :1955)
+    isGlobalMvBlock (enc_prediction.cpp:1571 at 7f1d768, used at :1876 and
+    :1955; :1581 at 4e82b00 after export)
     compares 15 || 24, so NEW_NEWMV is treated as global and
     GLOBAL_GLOBALMV is not; isNontransGlobalMotion already uses 23. No
     current P2 cell uses mode 23/24, so no artifact is affected; P2-12
-    (compound) and P2-14 (GM + GLOBALMV) need the fix. Schedule P2-9c:
-    RED/GREEN test pinning isGlobalMvBlock at 15/23/24 with wmtype
-    TRANSLATION vs non-translation, then the constant fix.
+    (compound) and P2-14 (GM + GLOBALMV) need the fix.
+    4e82b00 P2-9c (RESOLVED): kPredGlobalGlobalMv 24 -> 23 (one constant;
+    the only consumers are the two isGlobalMvBlock call sites); isGlobalMvBlock
+    moved out of the anonymous namespace and declared in enc_prediction.h
+    (enc_prediction.h:543; defined enc_prediction.cpp:1581; calls :1876 and
+    :1955; file-local static in the reference, exported for testability,
+    DF1 precedent); new tests/test_p2_9c_global_mv.cpp pins modes 15/23/24
+    x wmtype IDENTITY/TRANSLATION/ROTZOOM/AFFINE, the
+    is_motion_variation_allowed_bsize gate (4x4/4x8/8x4/4x16/16x4 rejected;
+    8x8/16x16/64x64 admitted), ordinary modes 13/14/16 rejected, and the
+    two constants 15/23. RED 1 compile C2039 'isGlobalMvBlock' is not a
+    member of 'inter'; RED 2 (export added, constant still 24):
+    CHECK(inter::kPredGlobalGlobalMv == 23) got 24;
+    isGlobalMvBlock(23, b16x16, kRotzoom) got 0; 7 failing assertions. No
+    existing test depended on 24 (grep-verified). GREEN: l17_inter 198/198
+    cases / 165,666 assertions (+1 case/+27 assertions); ctest 20/20 @
+    377.10 s at 4e82b00 (l4 265.77, l5 22.34, pipeline 70.95, l16 1.02,
+    l17 0.31); GATE 920,805 B / 442 lines diff 0; expected_rdo 651,517 B /
+    6,491 lines and expected_p2search 60,034 B / 665 rows untouched; 11
+    artifacts untouched.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6785,10 +6803,15 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   pre-existing defect: enc_prediction.h:538 kPredGlobalGlobalMv = 24 should
   be 23 (GLOBAL_GLOBALMV; 24 is NEW_NEWMV) - no current cell affected;
   P2-12/P2-14 need it fixed.
-  NEXT ACT: P2-9c defect fix (RED/GREEN test pinning isGlobalMvBlock at
-  15/23/24 with wmtype TRANSLATION vs non-translation, then the constant);
-  then P2-10 decision driver + artifact A (single 64x64 searched leaf;
-  strict-< first-min argmin + MAX_MODE_COST sentinel owned here);
+  After P2-9c (4e82b00): kPredGlobalGlobalMv 24 -> 23 (isGlobalMvBlock
+  exported + pinned); l17_inter 198/198 / 165,666 assertions; ctest 20/20 @
+  377.10 s at 4e82b00; GATE 920,805 B / 442 lines / diff 0; expected_rdo
+  651,517 B / 6,491 lines; expected_p2search 60,034 B untouched.
+  NEXT ACT: P2-10 decision driver + artifact A (single 64x64 searched
+  leaf; md_encode_block inter spine, product_full_mode_decision, ME +
+  injections + mdStage0 + fastLoopCore + real dispatcher/fast cost,
+  strict-< first-min argmin + MAX_MODE_COST sentinel owned here; emission
+  + artifact A 2-frame searched single-ref stream + ffmpeg 6/6 planes);
   P2-11..P2-15 artifacts B-F; P2-16 close (P2 reference-port floor ~4,100
   nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
 
