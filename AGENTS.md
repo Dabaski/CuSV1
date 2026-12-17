@@ -234,9 +234,9 @@ cmake --build build --config Release --target golden_primitives
 $o = & "build\tools\golden_gen\Release\golden_primitives.exe" 2>$null
 [IO.File]::WriteAllText("out.txt", (($o | Out-String) -replace "`r",""),
                         (New-Object Text.UTF8Encoding $false))
-# out.txt must now be 903,164 B (the 2026-12-17 a4b gate size; it was 886,881 B
-# before the a4b inter-walk lines and 885,347 B before a4a) and byte-identical
-# to expected_primitives.txt
+# out.txt must now be 920,805 B (the 2026-12-17 a4c gate size; it was 903,164 B
+# before the a4c 2x2 lines, 886,881 B before a4b, 885,347 B before a4a) and
+# byte-identical to expected_primitives.txt
 Compare-Object (Get-Content tools\golden_gen\expected_primitives.txt) `
                   (Get-Content out.txt)     # must print nothing
 ```
@@ -365,27 +365,29 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 398.47 s** (measured 2026-12-17 at 1a8579e;
+- **ctest: 20/20 passed, 0 failed, 397.36 s** (measured 2026-12-17 at 791343c;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
-  fb556f1, 387.69 s at 0759629; l4_intra
+  fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
-- **GATE: 435/435 lines, diff 0**, expected_primitives.txt 903,164 B,
-  re-measured 2026-12-17 after M1-a4b 1a8579e added the real forced-inter
-  walk (+16,283 B / +5 lines: five new gate lines inter64_tile 18 B,
-  inter64_eobs, inter64_recon_y/u/v and two rewritten placeholder lines
-  frame_obu_v3_inter 157 -> 31 B, tu_inter64 324 -> 198 B; the a4a file was
-  886,881 B / 430 lines, 885,347 B / 427 lines before that; ecs4_gate.inc
-  unchanged). The M1 seam and the coverage reset did not move the gate; only
-  generator walks (a4a, a4b) did.
-- **Committed artifacts: 10 .obu files, content-1:1** on every plane/frame
+- **GATE: 442/442 lines, diff 0**, expected_primitives.txt 920,805 B,
+  re-measured 2026-12-17 after M1-a4c b1f3bf7 appended 7 lines (+17,641 B:
+  inter2x2_tile 16 B, inter2x2_eobs, inter2x2_recon_y/u/v,
+  frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; existing 435 lines
+  byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
+  886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
+  reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
+- **Committed artifacts: 11 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
   stream: 64x64 4:2:0 q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64
   luma + TX_32X32 chroma; ffmpeg 8.1.2 decodes 12,288 B, 6/6 planes 0
-  differing vs ecs432_recon_* and inter64_recon_*; `-Inter 64` gate). All
-  one tile; no lossless artifact yet.
+  differing vs ecs432_recon_* and inter64_recon_*; `-Inter 64` gate; plus
+  `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
+  contexts and the luma inter tx-type; F0 vs ecs416_recon_*, F1 vs
+  inter2x2_recon_*, 6/6 planes 0 differing; `-Inter2 64` gate). All one
+  tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
@@ -408,19 +410,27 @@ ceiling, not a working encoder.
   1a8579e l19 encodeForcedInterFrame + structural_inter_64.obu + decode
   gate; l6 359/537,656, l8 36/36, l19 17/17; ctest 20/20 @ 398.47 s; GATE
   903,164 B / 435 lines) emitted the first decoder-verified multi-frame
-  inter stream (6/6 planes content-1:1 under ffmpeg 8.1.2); it is still the
-  forced single 64x64 cell. The coding-loop drivers are called only from
-  l6 tests with recording stubs plus the forced l19 two-frame driver
-  (called only from its test); no C ABI, CLI, y4m or IVF exists. Next
-  slices: a4c 2x2 32x32 neighbor contexts + inter tx-type
-  (docs/m1_a4c_design_2026-12-17.md, a4c1..a4c6); a5 close; then P2/M2
-  searched ME (docs/p2_m2_searched_me_design_2026-12-17.md, budget ~3,700
-  nb); P3 full RD.
+  inter stream (6/6 planes content-1:1 under ffmpeg 8.1.2). M1-a4c
+  (da45cb1 a4c1 inter_ext_tx_cdf, 710267f a4c2 writeTxType inter,
+  404e668 a4c3 is_inter chain, b1f3bf7 a4c4 generator 2x2 walk + neighbor
+  grid + GATE 435 -> 442, e4e503d a4c5 l19 2x2 driver +
+  structural_inter_64_g32.obu 167 B + `-Inter2 64` gate, 791343c a4c6
+  refactor + mutation sweep; l7 98/98, l5 202/202, l6 360/360, l8 37/37,
+  l19 18/18; ctest 20/20 @ 397.36 s; GATE 920,805 B / 442 lines) added the
+  2x2 32x32 cell, decoder-confirmed contexts 0/51/51/85 + single_ref
+  1/1/1 -> 2/2/2, and the luma inter tx-type symbol. **M1-a5 is closed
+  (2026-12-17): the forced-decision M1 spine meets its exit criteria.**
+  Still forced decisions: no searched ME, no full RD. The coding-loop
+  drivers are called only from l6 tests with recording stubs plus the
+  forced l19 two-frame drivers (called only from tests); no C ABI, CLI, y4m
+  or IVF exists. Next: P2/M2 searched ME
+  (docs/p2_m2_searched_me_design_2026-12-17.md; start P2-1 golden_p2search
+  generator; budget ~3,700 nb); then P3 full RD; a4d deferred.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
   of the project RD-lite/SAD policy) is adopted as the RD-parity target and
-  will re-baseline the goldens and the ten artifacts at that phase.
+  will re-baseline the goldens and the eleven artifacts at that phase.
 
 ### Earlier campaign state (2026-11-14, the 60.1% campaign close - kept as history)
 

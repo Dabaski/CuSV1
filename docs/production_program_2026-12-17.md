@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 398.47 s | target #20 = l19_encoder; measured at 1a8579e |
-| GATE | 903,164 B, 435 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +16,283 B / +5 lines from M1-a4b after a4a's +1,534 B / +3 lines |
-| Decoder conformance | 10 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, two-frame forced inter; 6/6 planes); all one tile |
+| ctest | 20/20 passed, 397.36 s | target #20 = l19_encoder; measured at 791343c |
+| GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
+| Decoder conformance | 11 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -145,7 +145,20 @@ encodeForcedInterFrame + structural_inter_64.obu 198 B + `-Inter 64` gate:
 ffmpeg 8.1.2 decodes 12,288 B, F0 3/3 planes vs ecs432_recon_*, F1 3/3 planes
 vs inter64_recon_*, 0 differing; GATE 903,164 B / 435 lines; ctest 20/20 @
 398.47 s; l6 359/537,656, l8 36/36, l19 17/17);
-M1-a4c (2x2 32x32 neighbor contexts + inter tx-type); M1-a5 (close).
+M1-a4c LANDED (da45cb1 a4c1 inter_ext_tx_cdf table + init/equality;
+710267f a4c2 writeTxType/readTxType inter branch; 404e668 a4c3 is_inter
+through the coefficient chain; b1f3bf7 a4c4 generator 2x2 walk + neighbor
+grid in l6 + GATE 435 -> 442; e4e503d a4c5 l19 2x2 driver +
+structural_inter_64_g32.obu 167 B + `-Inter2 64` gate: ffmpeg 8.1.2 F0 vs
+ecs416_recon_*, F1 vs inter2x2_recon_*, 6/6 planes 0 differing; 791343c a4c6
+refactor + mutation sweep; decoder-confirmed contexts 0/51/51/85 and
+single_ref 1/1/1 -> 2/2/2, tx-type symbol 1 on
+inter_ext_tx_cdf[3][TX_32X32]; l7 98/98, l5 202/202, l6 360/360, l8 37/37,
+l19 18/18; ctest 20/20 @ 397.36 s; GATE 920,805 B / 442 lines); M1-a5
+CLOSE executed in the docs/register (2026-12-17) - **M1 exit criteria met**
+(keyframe + forced inter decode in ffmpeg, content 1:1 per plane, fixtures
+committed, suite/GATE green). Deferred beyond M1: a4d (16x16/8x8 leaves,
+more luma tx types, q0 lossless), a3c6, a3c7.
 Exit: keyframe + forced inter frame decode in ffmpeg/libdav1d; content 1:1
 vs encoder recon per plane; fixture committed; suite/GATE green.
 
@@ -277,15 +290,21 @@ build integration, pixel formats, validation harness, perf.
    two-frame inter stream: forced 64x64 leaf (encodeFrameInterQ), l19
    encodeForcedInterFrame, structural_inter_64.obu (198 B), ffmpeg `-Inter 64`
    gate 6/6 planes, GATE 903,164 B / 435 lines, ctest 20/20 @ 398.47 s.
-4. M1-a4c (NEXT): per `docs/m1_a4c_design_2026-12-17.md` - 2x2 of 32x32
-   leaves, neighbor contexts (newmv/zeromv/refmv 0/0/0, 3/0/3, 3/0/3, 5/0/5;
-   single_ref 1/1/1 then 2/2/2), inter tx-type via `inter_ext_tx_cdf` +
-   trailing is_inter plumbing, generator `svtd_inter2x2_drive` + `svtd_a4c_drive`,
-   artifact `structural_inter_64_g32.obu`, ffmpeg `-Inter2 64` gate; slices
-   a4c1..a4c6. Then M1-a5 close.
-5. M1-a5: close M1 (artifact + conformance row + register).
-6. M2: searched ME/inter modes (docs/p2_m2_searched_me_design_2026-12-17.md,
-   P2-1..P2-16, budget ~3,700 nb); then M3 RD decision parity (re-baseline).
+4. M1-a4c: LANDED (da45cb1, 710267f, 404e668, b1f3bf7, e4e503d, 791343c) -
+   2x2 of 32x32 leaves, neighbor contexts 0/51/51/85 + single_ref
+   1/1/1 -> 2/2/2, inter tx-type via `inter_ext_tx_cdf[3][TX_32X32]` +
+   trailing is_inter plumbing, generator 2x2 walk + neighbor grid,
+   structural_inter_64_g32.obu 167 B, `-Inter2 64` gate 6/6 planes; GATE
+   920,805 B / 442 lines; ctest 20/20 @ 397.36 s.
+5. M1-a5: CLOSED (docs/register) - M1 exit criteria met. Next: P2/M2.
+6. M2/P2 (NEXT): searched ME/inter modes per
+   docs/p2_m2_searched_me_design_2026-12-17.md - P2-1 golden_p2search
+   generator (G4c/G4d), P2-2 mcomp helpers, P2-3 mcomp trees + md_core
+   binding, P2-4 OBMC subpel, P2-5 ME entry + GM detection, P2-6 rate tables
+   + is_i_slice flip, P2-7 inter fast costs, P2-8 refinement drivers, P2-9
+   dispatcher + model_rd + IFS, P2-10..P2-15 artifact cells A-F, P2-16
+   close; budget ~3,700 nb (band 3,500-4,000). Then M3/P3 RD decision
+   parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
    forward once a2-frame stream exists; it is the bridge to the FFmpeg gate.
 

@@ -58,6 +58,23 @@ Mode-decision/composition remain project-defined policy.
     `test_bitstream.cpp` and `test_forced_inter_driver.cpp`. This is the
     first multi-frame and first inter artifact; it establishes the forced
     decision cell only (no searched ME, no multi-block contexts yet).
+- **Inter 2x2 32x32 stream (M1-a4c, 2026-12-17): content 1:1, 6/6 planes.**
+    `structural_inter_64_g32.obu` (167 B: TD + SPS_multi + frame-0 OBU +
+    TD + forced inter OBU; 64x64 4:2:0 q100; frame 0 = the ecs416 c32
+    keyframe walk, frame 1 = 2x2 of 32x32 leaves with root PARTITION_SPLIT
+    ctx 12 and four PARTITION_NONE ctx 8; luma TX_32X32 + chroma TX_16X16;
+    LAST/NEARESTMV/MV=0/skip=0) decodes under ffmpeg 8.1.2 to 12,288 B:
+    frame 0 Y/U/V match `ecs416_recon_y/u/v` and frame 1 Y/U/V match
+    `inter2x2_recon_y/u/v` (all 4096/1024/1024 bytes 0 differing). This cell
+    exercises the neighbor contexts the decoder derives (single_ref
+    P1/P3/P4 = 1/1/1 TL then 2/2/2 TR/BL/BR; mode_ctx 0/51/51/85 ->
+    newmv/zeromv/refmv rows 0/3/5) and the luma inter tx-type symbol
+    (DCT_DCT = 1 on `inter_ext_tx_cdf[3][TX_32X32] = AOM_CDF2(748)`; emitted
+    at TL/TR where eob>0, legally skipped at BL/BR where eob=0; luma eobs
+    (36,16,0,0), chroma eobs TL (104,107), TR (11,0), BL (0,1), BR (0,0)).
+    Gate: `tools/verify_decode4.ps1 -Inter2 64`; generator hand-rolled walk,
+    l6 walk and l8/l19 assembled TU are byte-identical; the a4b `-Inter 64`
+    cell and all nine keyframe artifacts are unchanged.
 - Our writer <-> aom-entdec roundtrip is EXACT on every TD probe rung
 (adaptation on): the arithmetic, the CDF evolution and the defaults
 are internally consistent with aom's own decoder primitives.
@@ -474,9 +491,9 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is TEN .obu files
-(nine keyframes + `structural_inter_64.obu`, the two-frame forced-inter
-stream), all content-1:1 on every plane/frame.
+the top of this file), so the committed artifact set is ELEVEN .obu files
+(nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
+the two forced-inter 2-frame streams), all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from
 `U 165/1024, V 205/1024` to exact on all three planes at CS7. c4 went from

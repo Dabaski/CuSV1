@@ -46,25 +46,30 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 1a8579e (398.47 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 791343c (397.36 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
-  0759629; l4_intra 273-284 s, pipeline
+  0759629, 398.47 s at 1a8579e; l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
-- The golden primitive gate last measured **435/435 lines with a zero diff on
-  2026-12-17** (903,164 B; M1-a4b 1a8579e added the real forced-inter walk:
-  +16,283 B / +5 lines = five new gate lines (inter64_tile 18 B, inter64_eobs,
-  inter64_recon_y/u/v) and two rewritten placeholder lines (frame_obu_v3_inter
-  157 -> 31 B, tu_inter64 324 -> 198 B); the a4a placeholder file was 886,881 B
-  / 430 lines, and 885,347 B / 427 lines before that).
-- Ten committed structural AV1 artifacts: nine single-frame q100 keyframes
+- The golden primitive gate last measured **442/442 lines with a zero diff on
+  2026-12-17** (920,805 B; M1-a4c b1f3bf7 appended 7 lines: +17,641 B / +7
+  lines = inter2x2_tile 16 B, inter2x2_eobs, inter2x2_recon_y/u/v,
+  frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
+  are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
+  lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
+- Eleven committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
   chroma; ffmpeg 8.1.2 decodes 12,288 B and all 6 planes are content-1:1
   against `ecs432_recon_y/u/v` and `inter64_recon_y/u/v`; new
-  `tools/verify_decode4.ps1 -Inter 64`). Their decoder acceptance and
+  `tools/verify_decode4.ps1 -Inter 64`), and one two-frame 2x2 32x32 inter
+  stream (`structural_inter_64_g32.obu`, 167 B: frame 0 = ecs416 c32 keyframe,
+  frame 1 = 2x2 of 32x32 leaves with neighbor contexts and the luma inter
+  tx-type; ffmpeg 8.1.2 -> 12,288 B, F0 vs `ecs416_recon_y/u/v`, F1 vs
+  `inter2x2_recon_y/u/v`, 6/6 planes 0 differing; new
+  `tools/verify_decode4.ps1 -Inter2 64`). Their decoder acceptance and
   reconstruction comparisons are recorded per artifact and plane in
   [decoder conformance](decode_conformance.md). Lossless artifacts do not
   exist; all are one tile.
@@ -137,12 +142,47 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   40,197. Generator, port and ffmpeg agree on the 198-byte TU and all six
   planes. Deferrals: a4c multi-block contexts + inter tx-type, searched ME
   (P2), l18 picmgmt, CLI/ABI.
+- **M1-a4c (six commits, 2026-12-17):** the 2x2 32x32 inter cell and the
+  inter tx-type surface. `da45cb1` a4c1 `inter_ext_tx_cdf` default table +
+  init/equality in l7 (`inter_ext_tx_cdfs_default.inc`, EXT_TX_SETS_INTER=4);
+  `710267f` a4c2 `writeTxType`/`readTxType` inter branch (DCT_IDTX / eset 3);
+  `404e668` a4c3 `is_inter` through the coefficient chain
+  (`writeTxbCoeffs`/`readTxbCoeffs`/`writeBlockCoeffs`/`readBlockCoeffs`,
+  trailing default 0 so keyframe/intra bytes are unchanged); `b1f3bf7` a4c4
+  generator 2x2 walk + neighbor-context grid in l6 + GATE 435 -> 442
+  (`inter2x2_tile` 16 B, `inter2x2_eobs` `36 104 107 16 11 0 0 1 0 0 0 0`,
+  `inter2x2_recon_y/u/v`, `frame_obu_v3_inter_g32` 29 B, `tu_inter64_g32`
+  167 B); `e4e503d` a4c5 l19 2x2 driver + `structural_inter_64_g32.obu`
+  (167 B, sha256 E56C8CFC1ED10A14...) + `verify_decode4.ps1 -Inter2 64`
+  (exit 0, 6/6 planes: F0 vs ecs416_recon_*, F1 vs inter2x2_recon_*);
+  `791343c` a4c6 refactor (one forced leaf walk) + mutation sweep.
+  Decoder-confirmed contexts: root SPLIT ctx 12, leaf NONE ctx 8,
+  single_ref 1/1/1 TL then 2/2/2 TR/BL/BR, mode_ctx 0/51/51/85
+  (newmv/zeromv/refmv rows 0/3/5), tx-type symbol 1 on
+  `inter_ext_tx_cdf[3][TX_32X32] = AOM_CDF2(748)` (emitted at TL/TR where
+  eob>0, legally skipped at BL/BR where eob=0). Mutations killed: M1
+  mode_ctx, M2 single_ref ctx, M3c chroma txb_skip ctx (7), M4 intra
+  tx-type path, M5 dropped is_inter thread, M6 chroma intraUvTxType, M7
+  sparse-origin grid; M3a/M3b (luma/chroma dc_sign ctx hardcoded 0) are
+  EQUIVALENCE findings for this fixture (luma DC coeff 0 at TL/TR; all
+  nonzero-eob chroma TUs have DC 0; the one derived ctx-1 BR U has eob 0)
+  - recorded, to be discriminated by an a4d fixture with a nonzero DC
+  residual at a nonzero-eob leaf. l7 98/98 cases / 97,521 assertions; l5
+  202/202 / 67,041; l6 360/360 / 550,151; l8 37/37 / 6,566; l19 18/18 /
+  40,536; ctest 20/20 @ 397.36 s; GATE 920,805 B / 442 lines / diff 0.
+- **M1 forced-decision spine CLOSED (a5 close executed 2026-12-17):** exit
+  criteria met - keyframe + forced inter frames decode in ffmpeg/libdav1d;
+  content 1:1 vs encoder recon per plane; two committed inter fixtures
+  (`structural_inter_64.obu`, `structural_inter_64_g32.obu`); suite/GATE
+  green. Deferred beyond M1: a4d (16x16/8x8 leaves, more tx types, q0
+  lossless), a3c6 TX_64X64 emission-domain, a3c7 residual-MV, searched ME
+  (P2), l18 picmgmt, CLI/ABI.
 - The M1 forced-decision inter frame is the first artifact of the production
   program: driver integration + origin contract (a3b LANDED), fractional-MV
   oracle / chroma-contract / tx coverage (a3c LANDED), header + multi SPS + 2-frame
   TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b
-  LANDED), 2x2 32x32 neighbor contexts + inter tx-type (a4c),
-  close (a5). See
+  LANDED), 2x2 32x32 neighbor contexts + inter tx-type (a4c LANDED), close
+  (a5 done in docs). See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

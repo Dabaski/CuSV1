@@ -6093,15 +6093,54 @@ Slices as actually landed:
     903,164 B / 435 lines / diff 0. Deferrals: a4c multi-block contexts +
     inter tx-type, searched ME (P2), a3c6/a3c7, l18 picmgmt, 16x16/8x8/q0,
     CLI/ABI.
+  M1-a4c LANDED (6 commits, 2026-12-17): the 2x2 32x32 inter cell + inter
+    tx-type surface. da45cb1 a4c1 inter_ext_tx_cdf default table + init/
+    equality in l7 (inter_ext_tx_cdfs_default.inc, EXT_TX_SETS_INTER=4);
+    710267f a4c2 writeTxType/readTxType inter branch (DCT_IDTX / eset 3);
+    404e668 a4c3 is_inter through the coefficient chain (writeTxbCoeffs/
+    readTxbCoeffs/writeBlockCoeffs/readBlockCoeffs, trailing default 0 so
+    keyframe/intra bytes are unchanged); b1f3bf7 a4c4 generator 2x2 walk +
+    neighbor-context grid in l6 + GATE 435 -> 442 (inter2x2_tile 16 B,
+    inter2x2_eobs 36 104 107 16 11 0 0 1 0 0 0 0, inter2x2_recon_y/u/v,
+    frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; existing 435 lines
+    byte-identical, ecs4_gate.inc 0 diff); e4e503d a4c5 l19 2x2 driver +
+    goldens/structural_inter_64_g32.obu (167 B, sha256 E56C8CFC1ED10A14...)
+    + verify_decode4.ps1 -Inter2 64 (exit 0; ffmpeg 8.1.2 -> 12,288 B;
+    F0 vs ecs416_recon_y/u/v; F1 vs inter2x2_recon_y/u/v; 6/6 planes 0
+    differing); 791343c a4c6 one-leaf-walk refactor + mutation sweep.
+    Decoder-confirmed: root SPLIT ctx 12, leaf NONE ctx 8, single_ref
+    1/1/1 TL then 2/2/2 TR/BL/BR, mode_ctx 0/51/51/85 (newmv/zeromv/refmv
+    rows 0/3/5), tx-type symbol 1 on inter_ext_tx_cdf[3][TX_32X32] =
+    AOM_CDF2(748) (emitted at TL/TR where eob>0, legally skipped at BL/BR
+    where eob=0; luma eobs (36,16,0,0); chroma eobs TL (104,107), TR
+    (11,0), BL (0,1), BR (0,0)). Mutations killed: M1 mode_ctx, M2
+    single_ref ctx, M3c chroma txb_skip ctx 7, M4 intra tx-type path, M5
+    dropped is_inter thread, M6 chroma intraUvTxType, M7 sparse-origin grid.
+    M3a/M3b (dc_sign ctx hardcoded 0) are EQUIVALENCE findings for this
+    fixture (luma DC coeff 0 at TL/TR; all nonzero-eob chroma TUs DC 0; the
+    one derived ctx-1 BR U has eob 0) - an a4d fixture with a nonzero DC
+    residual at a nonzero-eob leaf would discriminate them. l7 98/98 cases /
+    97,521 assertions; l5 202/202 / 67,041; l6 360/360 / 550,151; l8 37/37 /
+    6,566; l19 18/18 / 40,536; full ctest 20/20 @ 397.36 s at 791343c;
+    GATE 920,805 B / 442 lines / diff 0 (Lead re-verified: gen 920,805 B,
+    diff 0; both -Inter2 64 and -Inter 64 gates exit 0, 6/6 planes). All 11
+    artifacts content-1:1 (a4b/a4c artifacts; nine keyframes unchanged).
+  M1-a5 CLOSE executed in docs 2026-12-17: M1 exit criteria met (keyframe +
+    forced inter decode in ffmpeg/libdav1d; content 1:1 per plane; two
+    committed inter fixtures; suite/GATE green). P1 closed. Deferred beyond
+    M1: a4d (16x16/8x8 leaves, more luma tx types, q0 lossless), a3c6 TX_64X64
+    emission-domain, a3c7 residual-MV, searched ME (P2), l18 picmgmt,
+    CLI/ABI.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
 (the driver test binds them) - zero production callers; l19 has no top-level
 entry that builds carriers, sets bypass_encdec=0, or assembles a frame -
-EXCEPT the a4b forced path: encodeForcedInterFrame builds the forced
-two-frame artifact through encodeFrameChromaQ + encodeFrameInterQ (with the
-real interPredictAdapter) + assembleTwoFrameTUv3; it is called only from
-its test (zero production callers; no general encode loop, CLI, y4m or IVF).
+EXCEPT the a4b/a4c forced paths: encodeForcedInterFrame and
+encodeForcedInter2x2Frame build the forced two-frame artifacts through
+encodeFrameChromaQ + encodeFrameInterQ (with the real interPredictAdapter) +
+assembleTwoFrameTUv3; they are called only from tests (zero production
+callers; no general encode loop, CLI, y4m or IVF).
 performInterCodingLoop / performIntraCodingLoop / encodeB / encodeLoop are
 called only from src/l6_pipeline/tests/test_coding_loop_driver.cpp with
 recording stubs; encodeB early-returns when bypass_encdec (documented as
@@ -6109,15 +6148,16 @@ structurally 1 in production). Of the nine coding-loop wall callables only
 EstimateTransform, QuantizeInvQuantize and InterPrediction are bound by l19;
 PredictIntraBlock, TuneLambda, SsimRdmult, CflPred, TxSizeBits and
 UpdateStats are unbound. l6 emit loops write keyframe tile payloads plus
-the single forced 64x64 inter leaf (encodeFrameInterQ); l8 assembles
+the forced inter walks (encodeFrameInterQ: single 64x64 leaf and 2x2 32x32
+grid with neighbor contexts + inter tx-type); l8 assembles
 keyframe structural TUs plus the 2-frame TD + SPS_multi + key OBU + TD +
 inter OBU stream (assembleTwoFrameTUv3); l7 inter symbols, non-key header
 branches and the inter tile walk are exercised by the a4b path. a3c
 enlarged the l19 adapters (luma edges/frame dims, 4:2:0 chroma,
 TX_8X8/4X4/32X32, cul fix) and factored cl::buildInterPredictionArgs.
-Still absent: searched ME/inter modes (P2), multi-block contexts and inter
-tx-type (a4c), full RD (P3), keyframe generalization/multi-tile/multi-frame
-GOP (P4), filters (P5), C ABI/CLI/y4m/IVF.
+Still absent: searched ME/inter modes (P2), full RD (P3), keyframe
+generalization/multi-tile/multi-frame GOP (P4), filters (P5), C ABI/CLI/
+y4m/IVF, a4d geometries.
 REVISED SLICE ORDER (the plan as described had a3 = drive
 perform_inter_coding_loop with real geometry + non-identity oracle; the
 landed a3 is narrower): M1-a3b driver integration + predictor origin
@@ -6127,8 +6167,10 @@ chroma ref-plane/subsampling contract, TX_8X8/4X4/32X32+ quantize coverage
 (LANDED d35d913, 4797b5a, 22f6096, 2f71fdc, 0759629); M1-a4b inter emission
 walk (encodeFrameInterQ single 64x64) + l19 2-frame driver + decode gate
 (LANDED 98773b6, 8306e01, 1a8579e); M1-a4c 2x2 32x32 neighbor contexts +
-inter tx-type (NEXT; design docs/m1_a4c_design_2026-12-17.md, slices
-a4c1..a4c6); M1-a5 close. Design notes: docs/m1_a4_design_2026-12-17.md,
+inter tx-type (LANDED da45cb1, 710267f, 404e668, b1f3bf7, e4e503d, 791343c);
+M1-a5 close done in docs. NEXT: P2/M2 searched ME per
+docs/p2_m2_searched_me_design_2026-12-17.md (P2-1 golden_p2search generator
+first). Design notes: docs/m1_a4_design_2026-12-17.md,
 docs/m1_a3c_design_2026-12-17.md, docs/m1_a4c_design_2026-12-17.md, P2:
 docs/p2_m2_searched_me_design_2026-12-17.md.
 
@@ -6229,13 +6271,17 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   differing); ten committed .obu artifacts (nine keyframes + 2-frame
   structural_inter_64.obu 198 B); coverage unchanged at 74.4% / 111,418 /
   WIRED 44.2% (reference-line math independent of the new src/test lines).
-  NEXT ACT: M1-a4c per docs/m1_a4c_design_2026-12-17.md (2x2 32x32 inter
-  walk; neighbor contexts 0/51/51/85 and single_ref 1/2/2/2; inter tx-type
-  via inter_ext_tx_cdf; l7 trailing is_inter plumbing; generator
-  svtd_inter2x2_drive + svtd_a4c_drive; artifact structural_inter_64_g32.obu;
-  ffmpeg -Inter2 64 gate; slices a4c1..a4c6). Then M1-a5 close; then P2/M2
-  per docs/p2_m2_searched_me_design_2026-12-17.md (P2-1..P2-16, budget
-  ~3,700 nb); P3 full-RD; P4/P5 stream/filters; CLI/C ABI for the
+  After M1-a4c (da45cb1, 710267f, 404e668, b1f3bf7, e4e503d, 791343c): l7
+  98/98 cases / 97,521 assertions, l5 202/202 / 67,041, l6 360/360 /
+  550,151, l8 37/37 / 6,566, l19 18/18 / 40,536; full ctest 20/20 @ 397.36 s
+  at 791343c; GATE 920,805 B / 442 lines / diff 0 (Lead re-verified: gen
+  920,805 B, diff 0; -Inter2 64 exit 0, 6/6 planes; -Inter 64 exit 0, 6/6
+  planes); eleven committed .obu artifacts; coverage unchanged at 74.4% /
+  111,418 / WIRED 44.2%. M1-a5 close recorded (P1 exit met).
+  NEXT ACT: P2/M2 searched ME per docs/p2_m2_searched_me_design_2026-12-17.md
+  starting with P2-1 (new golden_p2search generator: G4c/G4d mcomp subpel
+  trees + OBMC subpel rows), then P2-2..P2-16 (budget ~3,700 nb, band
+  3,500-4,000); P3 full-RD; P4/P5 stream/filters; CLI/C ABI for the
   production and FFmpeg gates.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
