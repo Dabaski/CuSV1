@@ -365,10 +365,10 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 388.65 s** (measured 2026-12-17 at 87ab7cf;
+- **ctest: 20/20 passed, 0 failed, 373.21 s** (measured 2026-12-17 at 5b0cf6a;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
-  l4_intra
+  388.65 s at 87ab7cf; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -437,16 +437,24 @@ ceiling, not a working encoder.
   lines byte-identical; 4 exempt layout-terminator cells pinned divergent;
   initFrameRateTables derivation tail in md_inject; l5 220/220 / 102,074,
   l16_rdo 338/338 / 6,922,191; ctest 20/20 @ 388.65 s; main GATE untouched;
-  expected_p2search 60,034 B / 665 rows unchanged). NEXT: P2-7 inter fast
-  costs - ERRATA 3: ~950+ nb, not ~515 (7a pred-context family
-  entropy_coding.c:1701-1770/:1780-2100/:52-78/:80-99/:1530-1573 ~412 nb +
-  ModeDecision carriers; 7b estimate_ref_frame_type_bits/
-  estimate_ref_frames_num_bits/get_compound_mode_rate/svt_aom_get_switchable_rate/
-  av1_inter_fast_cost_light/svt_aom_inter_fast_cost + G2 rd_cost.c +
-  entropy_coding.c extraction with xd/pcs/ctx shims, append-only expected_rdo
-  with intra prefix guard); then P2-8 refinement drivers, P2-9 dispatcher +
-  model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close (P2 reference-port
-  floor ~4,100 nb, band 4,000-4,400); then P3 full RD; a4d deferred.
+  expected_p2search 60,034 B / 665 rows unchanged). P2-7a 44f9823
+  (src/l16_rdo/inter_ctx.{h,cpp}: pred-context family + carriers; G2 ic_ctx
+  361 cases x 29 + ic_cidx 12) and P2-7b 5b0cf6a (inter_cost.{h,cpp}:
+  estimate_ref_frame_type_bits/estimate_ref_frames_num_bits/
+  get_compound_mode_rate/svt_aom_get_switchable_rate/av1_inter_fast_cost_light/
+  svt_aom_inter_fast_cost + pcs predicates; G2 icf_cost 99, icf_reftype 112,
+  icf_swrate 240, icf_comprate 320) LANDED: expected_rdo.txt 579,777 ->
+  605,734 -> 648,468 B / 5,311 -> 5,684 -> 6,455 lines (+373/+771 rows; both
+  prefixes byte-identical); l16_rdo 354/354 / 7,066,098 assertions; 13/13
+  mutations killed; ctest 20/20 @ 373.21 s; main GATE untouched 920,805 B /
+  442 lines. NEXT: P2-8 refinement drivers (calc_target_weighted_pred,
+  is_valid_mv_diff/check_mv_validity/mv_check_bounds, pick_interintra_wedge,
+  inter_intra_search, model_rd_for_sb_with_curvfit, wm/obmc refinement,
+  single_motion_search wiring findBestObmcSubPixelTreeUp; replace InjNsWalls),
+  P2-9 dispatcher + model_rd + IFS, P2-10 decision driver + artifact A
+  (strict-< first-min argmin + MAX_MODE_COST sentinel now owned here),
+  P2-11..P2-15 artifacts B-F, P2-16 close (P2 reference-port floor ~4,100
+  nb, band 4,000-4,400); then P3 full RD; a4d deferred.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

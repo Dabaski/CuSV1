@@ -54,6 +54,14 @@
 > is_i_slice=false cases x 50 rows), all 5,111 pre-existing lines
 > byte-identical; 4 exempt cells in the inter rows are layout-terminator
 > UB landings pinned divergent by a dedicated test (named deviation).
+> **UPDATE (same day): P2-7 landed as P2-7a 44f9823 (src/l16_rdo/inter_ctx,
+> pred-context family + carriers; G2 ic_ctx 361 cases x 29 + ic_cidx 12) and
+> P2-7b 5b0cf6a (src/l16_rdo/inter_cost, fast-cost family + pcs predicates;
+> G2 icf_cost 99 / icf_reftype 112 / icf_swrate 240 / icf_comprate 320).
+> expected_rdo.txt 579,777 -> 605,734 -> 648,468 B / 5,311 -> 5,684 -> 6,455
+> lines (+373/+771 rows; both prefixes byte-identical).** The remaining
+> P2-8/P2-9 scope (refinement drivers, dispatcher + model_rd + IFS) has
+> not been re-audited against the reference and may raise the floor again.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

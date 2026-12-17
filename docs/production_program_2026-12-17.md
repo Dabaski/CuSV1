@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 388.65 s | target #20 = l19_encoder; measured at 87ab7cf |
+| ctest | 20/20 passed, 373.21 s | target #20 = l19_encoder; measured at 5b0cf6a |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 11 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type); 6/6 planes each; all one tile |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -222,6 +222,20 @@ symbol surface and contexts, and reference frame selection. This includes
  a G2 rd_cost/entropy_coding extraction put P2-7 at ~950+ nb reference;
  P2 reference-port floor ~4,100 nb (band 4,000-4,400). P2-7 split: 7a
  pred-context family + carriers, 7b cost functions + G2 rows.
+ P2-7a + P2-7b LANDED (44f9823, 5b0cf6a, 2026-12-17): src/l16_rdo/inter_ctx.{h,cpp}
+ (pred-context family + carriers; G2 ic_ctx 361 cases x 29 + ic_cidx 12)
+ and inter_cost.{h,cpp} (estimate_ref_frame_type_bits/estimate_ref_frames_num_bits/
+ get_compound_mode_rate/svt_aom_get_switchable_rate/av1_inter_fast_cost_light/
+ svt_aom_inter_fast_cost + pcs predicates; G2 icf_cost 99, icf_reftype 112,
+ icf_swrate 240, icf_comprate 320). expected_rdo.txt 579,777 -> 605,734 ->
+ 648,468 B / 5,311 -> 5,684 -> 6,455 lines (+373/+771 rows), prefixes
+ byte-identical; l16_rdo 354/354 cases / 7,066,098 assertions; 13/13
+ mutations killed; ctest 20/20 @ 373.21 s at 5b0cf6a; main GATE untouched
+ 920,805 B / 442 lines; expected_p2search 60,034 B / 665 rows unchanged.
+ Named deferrals: skip-mode strict-< chooser argmin + MAX_MODE_COST
+ sentinel move to P2-10; fixed lambda/dist cost-row inputs (real RC is P3);
+ 3 P2-6 layout-UB cells pinned on both sides; extreme-MV clamp landing is
+ reference layout UB.
 Exit: decoder-verified inter frames with searched decisions; mode/setting
 matrix recorded; artifacts committed; decisions traceable to the reference
 primitives.
@@ -333,13 +347,13 @@ build integration, pixel formats, validation harness, perf.
    docs/p2_m2_searched_me_design_2026-12-17.md - P2-1 golden_p2search
    generator (4b15189), P2-2 mcomp helpers (4d36ac7), P2-3 mcomp trees +
    md_core binding (bbf1b00), P2-4 OBMC subpel (bd6bc12), P2-5 ME entry +
-   GM detection (57d1dd9), P2-6 rdo fork flip + inter rate tables (87ab7cf)
-   LANDED.
-   NEXT: P2-7 inter fast costs (ERRATA 3: ~950+ nb, split 7a pred-context
-   family + carriers, 7b cost functions + G2 rows), P2-8 refinement
-   drivers, P2-9 dispatcher + model_rd + IFS, P2-10..P2-15 artifact cells
-   A-F, P2-16 close; P2 reference-port floor ~4,100 nb (band 4,000-4,400).
-   Then M3/P3 RD decision parity (re-baseline).
+   GM detection (57d1dd9), P2-6 rdo fork flip + inter rate tables (87ab7cf),
+   P2-7a inter pred-context family (44f9823), P2-7b inter fast-cost family +
+   pcs predicates (5b0cf6a) LANDED.
+   NEXT: P2-8 refinement drivers, P2-9 dispatcher + model_rd + IFS, P2-10
+   decision driver + artifact A, P2-11..P2-15 artifact cells B-F, P2-16
+   close; P2 reference-port floor ~4,100 nb (band 4,000-4,400). Then
+   M3/P3 RD decision parity (re-baseline).
 7. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled
    forward once a2-frame stream exists; it is the bridge to the FFmpeg gate.
 

@@ -46,9 +46,10 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 87ab7cf (388.65 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 5b0cf6a (373.21 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
-  0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12;
+  0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
+  388.65 s at 87ab7cf;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -196,7 +197,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   `expected_rdo.txt` 371,537 -> 579,777 B / 5,111 -> 5,311 lines, +200
   is_i_slice=false rows, all 5,111 pre-existing lines byte-identical; 4
   exempt layout-terminator cells pinned divergent). P2-7 scoped at ~950+ nb
-  (ERRATA 3: pred-context family + carriers), not started. See
+  (ERRATA 3: pred-context family + carriers). P2-7a 44f9823 (inter_ctx
+  pred-context family + carriers; G2 ic_ctx 361 cases x 29 + ic_cidx 12) and
+  P2-7b 5b0cf6a (inter_cost fast-cost family + pcs predicates; G2 icf_cost
+  99, icf_reftype 112, icf_swrate 240, icf_comprate 320) LANDED:
+  `expected_rdo.txt` 579,777 -> 605,734 -> 648,468 B / 5,311 -> 5,684 ->
+  6,455 lines (+373/+771 rows), prefixes byte-identical; l16_rdo 354/354
+  cases / 7,066,098 assertions; 13/13 mutations killed; ctest 20/20 @
+  373.21 s at 5b0cf6a; main GATE untouched 920,805 B / 442 lines. See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
 

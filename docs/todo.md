@@ -6270,6 +6270,79 @@ Slices as actually landed:
     ~950+ nb reference. ERRATA 3 recorded in gap_itemization + P2 design:
     P2 reference-port floor ~4,100 nb (band 4,000-4,400). Suggested split:
     7a pred-context family + carriers; 7b cost functions + G2 rows.
+  P2-7a + P2-7b LANDED (2026-12-17; P2/M2 7 of 16 slices done):
+    44f9823 P2-7a: inter-reference pred-context family + carriers. New
+    src/l16_rdo/inter_ctx.{h,cpp} (222+492 lines): ref filter type +
+    switchable interp (entropy_coding.c:1522-1573), comp ref type
+    (:1701-1770), uni comp ref p/p1/p2 (:1780-1837), reference mode +
+    collect neighbors ref counts (:1839-1908), comp/single ref contexts
+    (:1918-2100), comp index/group (:52-99), predicates from
+    inter_prediction.h/:c, block_structures.h, definitions.h
+    (:1603-1612); l7 twins (entropy::getCompIndexContextEnc etc.) cannot
+    link into l16 so duplicated over l16 carriers InterBlockMi/InterCtxXd/
+    InterSeqHeader (l7-l13 precedent). G2: rdo_shims gained reference-named
+    carrier shims (BlockModeInfo/MbModeInfo/MacroBlockD/ModeDecision
+    Candidate/Buffer/Context, SeqHeader/OrderHintInfo/FrameHeader, Mv union,
+    RefList, RDCOST/MV_COST_WEIGHT) + extract_rdo.ps1 appended verbatim
+    extracts to svt_rdo_gen.c (pre-P2-7 prefix byte-identical); main_rdo.c
+    emits ic_ctx (361 neighbor-state cases x 29 values) + ic_cidx (12 hint
+    drives); test_inter_ctx 7 cases. RED: compile C1083 inter_ctx.cpp absent;
+    behavioral against pre-7a expected_rdo (5,311 lines): REQUIRE(t.size()==31)
+    got 0; then C2065 x5 NEWMV_CTX_MASK/REFMV_OFFSET/REFMV_CTX_MASK.
+    GREEN: l16_rdo 347/347 cases / 6,935,948 assertions. expected_rdo
+    579,777 -> 605,734 B / 5,311 -> 5,684 lines (+25,957 B / +373 rows;
+    579,777-byte prefix byte-identical TRUE).
+    5b0cf6a P2-7b: inter fast-cost family + pcs predicates. New
+    src/l16_rdo/inter_cost.{h,cpp} (147+583 lines): estimate_ref_frame_type_bits
+    (rd_cost.c:643-779), get_compound_mode_rate (:783-847),
+    svt_aom_get_switchable_rate (:849-866), av1_inter_fast_cost_light
+    (:870-1003), svt_aom_inter_fast_cost (:1005-1202), mv trio/light
+    (:47-81), estimate_ref_frames_num_bits (product_coding_loop.c:7947-7978),
+    is_nontrans_global_motion + motion_mode_allowed (entropy_coding.c
+    :1575-1596/:1159-1195), av1_is_interp_needed_md/av1_drl_ctx
+    (rd_cost.h:71-89), have_nearmv (inter_prediction.h:390-392),
+    mode_context_analyzer (inter_prediction.c:2576-2592); landed twins
+    reused (isInterintraAllowed, haveNewmvInInterMode, av1RefFrameType,
+    av1SetRefFrame, av1DrlCtx, mvBitCost, isCompRefAllowed, estimateSyntaxRate/
+    MvRate, ebSizeGroupLookup). G2: icf_cost 99 rows (33 profiles x
+    approx 0/1/2, full+light + refbits), icf_reftype 112, icf_swrate 240,
+    icf_comprate 320; 3 transcription-oracle cases. RED: compile C1083
+    inter_cost.cpp absent; behavioral against 7a expected_rdo: 4/4 icf cases
+    failed (icf_cost 0==99, icf_reftype 0==112, icf_swrate 0==240,
+    icf_comprate 0==320); first fixture red icf_cost case 6 out[0]
+    638280305569 want 5278625 - fixture-only (port NmvRateCtx not zeroed
+    while generator shim is; ref mv_cost CLIP3 +/-16384 indexes one past
+    the [-16383,16383] row -> adjacent nmv_costs_hp[0][0]); fixed by
+    zeroing mv in the fixture; profile 3 exercises the boundary.
+    GREEN: l16_rdo 354/354 cases / 7,066,098 assertions; 13/13 mutations
+    killed (MV_COST_WEIGHT 108->109, NEWMV drl bound, refMvCount gate,
+    switchable table +1, inter_compound_mode offset, dual-filter max_dir,
+    comp group idx index, approx<2 gate, MIN/MAX swap, skip_mode_allowed
+    short-circuit, inter-intra CONFIG gate, motion-mode table index,
+    single-ref p4 bit3). expected_rdo 605,734 -> 648,468 B / 5,684 -> 6,455
+    lines (+42,734 B / +771 rows = 99+112+240+320; 605,734 prefix
+    byte-identical TRUE and hence 579,777 too); golden_rdo twice identical.
+    MEASURED at 5b0cf6a: ctest 20/20 @ 373.21 s (l16_rdo 1.00 s, pipeline
+    69.96 s); at 44f9823: 20/20 @ 372.03 s (the commit message quotes
+    372.86 s, an in-flight run; 372.03 s is the clean commit-state re-run).
+    Lead re-verified at HEAD: main GATE 920,805 B / 442 lines / diff 0;
+    golden_rdo 648,468 B / 6,455 lines / diff 0; prefixes 579,777 and
+    605,734 byte-identical; golden_p2search 60,034 B / 665 rows / diff 0;
+    ctest -R "l16_rdo|l5_motion|pipeline" 3/3 @ 92.49 s. Artifacts (11) and
+    coverage (74.4%) unchanged. Deviations: (1) P2-7a commit carries the
+    7b extraction scaffolding in rdo_shims/extract_rdo/svt_rdo_gen (no 7b
+    rows/port) to keep shared generator files append-only; (2) skip-mode
+    strict-< (skip_mode_rate < luma_rate) is observationally identical on
+    the tie boundary - the chooser's strict-< first-min argmin and
+    MAX_MODE_COST sentinel are NOT in the 7b cost surface and remain P2-10
+    targets (named deferral); (3) cost rows use fixed lambda/dist inputs
+    per row (real RC lambda is P3); (4) two P2-6 layout-UB cells the fast
+    cost reads (switchable_interp_fac_bitss[0][0]=777,
+    motion_mode_fac_bits[0][0]=888) and skip_mode_fac_bits[2][1]=900000
+    are pinned on both sides; (5) extreme-MV clamp landing is the
+    reference's own layout UB (both sides zero-init, fixture pins the end
+    state); (6) InterCtxXd.refMvCount gained in 7a's header but populated
+    only by the 7b cost path (7a tests leave it zero).
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6429,19 +6502,24 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   assertions; l5 220/220 / 102,074; pipeline 362/362; ctest 20/20 @ 388.65 s
   at 87ab7cf; main GATE 920,805 B / 442 lines / diff 0; expected_p2search
   60,034 B / diff 0; coverage unchanged.
-  NEXT ACT: P2-7 per docs/p2_m2_searched_me_design_2026-12-17.md (ERRATA 3:
-  ~950+ nb, not ~515): 7a inter-reference pred-context family (entropy_coding.c
-  :1701-1770, :1780-2100, :52-78, :80-99, :1530-1573 ~412 nb) + ModeDecision
-  carriers; 7b estimate_ref_frame_type_bits/estimate_ref_frames_num_bits/
-  get_compound_mode_rate/svt_aom_get_switchable_rate/av1_inter_fast_cost_light/
-  svt_aom_inter_fast_cost + G2 rows (rd_cost.c + entropy_coding.c extraction
-  with xd/pcs/ctx shims; append-only expected_rdo, intra prefix guard);
-  then P2-8 refinement drivers (calc_target_weighted_pred, is_valid_mv_diff/
-  check_mv_validity/mv_check_bounds, pick_interintra_wedge,
-  inter_intra_search, model_rd_for_sb_with_curvfit, wm/obmc refinement,
-  single_motion_search with the OBMC arm); P2-9 dispatcher + model_rd_for_sb
-  + IFS; P2-10..P2-15 artifacts A-F; P2-16 close (P2 reference-port floor
-  ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  After P2-7a/P2-7b (44f9823, 5b0cf6a): inter_ctx (pred-context family) +
+  inter_cost (fast-cost family + pcs predicates) landed; expected_rdo
+  579,777 -> 605,734 -> 648,468 B / 5,311 -> 5,684 -> 6,455 lines
+  (+373/+771 rows), prefixes byte-identical; l16_rdo 354/354 / 7,066,098
+  assertions; 13/13 mutations killed; ctest 20/20 @ 373.21 s at 5b0cf6a;
+  main GATE 920,805 B / 442 lines / diff 0; expected_p2search 60,034 B;
+  coverage unchanged.
+  NEXT ACT: P2-8 refinement drivers (calc_target_weighted_pred l17,
+  is_valid_mv_diff/check_mv_validity/mv_check_bounds, pick_interintra_wedge,
+  inter_intra_search, model_rd_for_sb_with_curvfit golden, wm_motion_refinement,
+  obmc_motion_refinement, single_motion_search wiring
+  findBestObmcSubPixelTreeUp; replace InjNsWalls flags); P2-9 dispatcher +
+  model_rd_for_sb + IFS (svt_aom_inter_pu_prediction_av1,
+  interpolation_filter_search, get_switchable_rate); P2-10 decision driver
+  + artifact A (strict-< first-min argmin + MAX_MODE_COST sentinel now
+  owned here); P2-11..P2-15 artifacts B-F; P2-16 close (P2 reference-port
+  floor ~4,100 nb, band 4,000-4,400); P3 full-RD; P4/P5 stream/filters;
+  CLI/C ABI.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

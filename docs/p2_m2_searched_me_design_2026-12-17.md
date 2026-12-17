@@ -229,6 +229,15 @@ and a G2 rd_cost.c + entropy_coding.c extraction are required, so P2-7 is
 P2-7 splits: 7a pred-context family + carriers (transcription/golden),
 7b cost functions + G2 rows.
 
+**P2-7 LANDED (2026-12-17):** P2-7a 44f9823 (src/l16_rdo/inter_ctx 222+492
+lines; G2 ic_ctx 361 cases x 29 + ic_cidx 12; l16_rdo 347/347 cases) and
+P2-7b 5b0cf6a (src/l16_rdo/inter_cost 147+583 lines; G2 icf_cost 99,
+icf_reftype 112, icf_swrate 240, icf_comprate 320; 13/13 mutations killed;
+l16_rdo 354/354 cases / 7,066,098 assertions). expected_rdo.txt 579,777 ->
+605,734 -> 648,468 B / 5,311 -> 5,684 -> 6,455 lines (+373/+771 rows; both
+prefixes byte-identical). P2 remaining: P2-8 refinement drivers, P2-9
+dispatcher + model_rd + IFS, P2-10..P2-15 artifacts A-F, P2-16 close.
+
 Totals: A3 P2 1,866 nb (measured); A4 P2 ~1,750-1,850 nb (named 707+515+349+31+33+90 = 1,725 +
 ~40-70 unlisted small helpers + ~30-50 context twins); A5 fragments ~90 nb + CDF data. **Total
 P2 reference port about 3,700 nb (band 3,500-4,000)**, wiring/tests 3,500-5,500 lines, four
