@@ -11,6 +11,7 @@
 
 #include <coding_loop_helpers.h>
 #include <picops.h>
+#include <rc_arith.h>
 
 namespace picops = pipeline::picops;
 
@@ -1196,19 +1197,19 @@ TEST_CASE("l6 cl lambda chain rd multipliers and update_lambda against hand valu
     CHECK(cl::defArfRdMultiplier(100) == 3.25 + 0.15);
     CHECK(cl::defKfRdMultiplier(100) == 3.3 + 0.15);
 
-    // q0 8-bit: dc q = 1168/16... the landed dcQuantQtx: q = dcQuantQtx(0,
-    // 0, 0). KF: rdmult = (3.3 + .0015q) q^2.
-    const int q0 = l15_rc::dcQuantQtx(0, 0, 0);
-    CHECK(cl::computeRdMultBasedOnQindex(0, cl::SVT_AV1_KF_UPDATE, 0) ==
+    // q0 8-bit: the landed dcQuantQtx: q = dcQuantQtx(0, 0, 8) =
+    // dc_qlookup_QTX[0]. KF: rdmult = (3.3 + .0015q) q^2.
+    const int q0 = l15_rc::dcQuantQtx(0, 0, 8);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_KF_UPDATE, 0) ==
           static_cast<std::int32_t>((3.3 + 0.0015 * q0) * q0 * q0));
-    const int q50 = l15_rc::dcQuantQtx(50, 0, 0);
-    CHECK(cl::computeRdMultBasedOnQindex(0, cl::SVT_AV1_GF_UPDATE, 50) ==
+    const int q50 = l15_rc::dcQuantQtx(50, 0, 8);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_GF_UPDATE, 50) ==
           static_cast<std::int32_t>((3.25 + 0.0015 * q50) * q50 * q50));
-    CHECK(cl::computeRdMultBasedOnQindex(0, cl::SVT_AV1_LF_UPDATE, 50) ==
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_LF_UPDATE, 50) ==
           static_cast<std::int32_t>((3.2 + 0.0015 * q50) * q50 * q50));
     // The qindex clamp happens in dcQuantQtx (MAXQ) - over-range reads the
     // 255 row; the rdmult floor is 1.
-    CHECK(cl::computeRdMultBasedOnQindex(0, cl::SVT_AV1_KF_UPDATE, 300) > 0);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_KF_UPDATE, 300) > 0);
 
     // update_lambda: the frame-type factor + the sb-modulation branches.
     cl::LambdaPcs p;
@@ -1222,29 +1223,108 @@ TEST_CASE("l6 cl lambda chain rd multipliers and update_lambda against hand valu
     p.r0_delta_qp_md = 0;
     p.base_q_idx = 50;
     // rdmult 1280, inter factor 150 -> (1280 * 150) >> 7 = 1500.
-    CHECK(cl::updateLambda(p, 50, 50, 0, 1280) == 1500);
+    CHECK(cl::updateLambda(p, 50, 50, 8, 1280) == 1500);
     // KF + rtc: the KF factor [0][KF_UPDATE] = 150 -> 1500, then the
     // boost *100 >> 7 = 1171.
     p.frame_type = 0;
     p.rtc = 1;
-    CHECK(cl::updateLambda(p, 50, 50, 0, 1280) == (1500 * 100) >> 7);
+    CHECK(cl::updateLambda(p, 50, 50, 8, 1280) == (1500 * 100) >> 7);
     // The stats path (non-rtc, delta off): me_q 46 vs base 50 -> qdiff -4
     // -> factor 100.
     p.frame_type = 1;
     p.rtc = 0;
     p.stats_based_sb_lambda_modulation = 1;
-    CHECK(cl::updateLambda(p, 50, 46, 0, 1280) == ((1500 * 100) >> 7));
+    CHECK(cl::updateLambda(p, 50, 46, 8, 1280) == ((1500 * 100) >> 7));
     // qdiff +2 -> factor 135.
-    CHECK(cl::updateLambda(p, 50, 52, 0, 1280) == ((1500 * 135) >> 7));
+    CHECK(cl::updateLambda(p, 50, 52, 8, 1280) == ((1500 * 135) >> 7));
     // The delta_q path: qdiff -8 or worse -> 90.
     p.delta_q_present = 1;
-    CHECK(cl::updateLambda(p, 40, 50, 0, 1280) == ((1500 * 90) >> 7));
+    CHECK(cl::updateLambda(p, 40, 50, 8, 1280) == ((1500 * 90) >> 7));
     // The rtc-KF + stats path: the rtc KF boost first, then the rtc
     // stats branch (qdiff -4 -> factor 100).
     p.rtc = 1;
     p.frame_type = 0;
     p.delta_q_present = 0;
-    CHECK(cl::updateLambda(p, 50, 46, 0, 1280) == (((1500 * 100) >> 7) * 100) >> 7);
+    CHECK(cl::updateLambda(p, 50, 46, 8, 1280) == (((1500 * 100) >> 7) * 100) >> 7);
+}
+
+// trip 35b (P2-10c): the lambda chain uses the reference bit-depth
+// convention. av1_lambda_assign_md (md_process.c:730-:736) passes
+// EB_EIGHT_BIT (8) and EB_TEN_BIT (10); EB_EIGHT_BIT = 8 at
+// EbSvtAv1Formats.h:102 and svt_aom_dc_quant_qtx switches on 8/10/12
+// (inv_transforms.c:3467-:3482). q100 anchors: dc_qlookup_QTX[100] = 93;
+// inter multiplier (3.2 + 0.0015*93)*93*93 = 28883; INTNL_ARF frame factor
+// 150 -> (28883*150)>>7 = 33847 (the P2-10 dtrace case-0 fixture lambda).
+TEST_CASE("l6 cl lambda chain uses the reference bit-depth convention 8/10/12") {
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_KF_UPDATE, 100) == 29748);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_GF_UPDATE, 100) == 29315);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_ARF_UPDATE, 100) == 29315);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_INTNL_ARF_UPDATE, 100) == 28883);
+    CHECK(cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_LF_UPDATE, 100) == 28883);
+
+    cl::LambdaPcs p;
+    std::memset(&p, 0, sizeof(p));
+    p.update_type = cl::SVT_AV1_INTNL_ARF_UPDATE;
+    p.frame_type = 1;
+    p.temporal_layer_index = 1;
+    p.hierarchical_levels = 3;
+    p.base_q_idx = 100;
+    CHECK(cl::computeRdMult(p, 100, 100, 8) == 33847);
+    // The 10-bit slot under the pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0 build:
+    // dc_quant returns -1 -> rdmult floor 1 -> factor row 1 (128) -> 1.
+    CHECK(cl::computeRdMult(p, 100, 100, 10) == 1);
+
+    // End to end through av1_lambda_assign_md at the q100 cell.
+    cl::LambdaAssignPcs apcs;
+    std::memset(&apcs, 0, sizeof(apcs));
+    apcs.rtc = 0;
+    apcs.stats_based_sb_lambda_modulation = 0;
+    apcs.pcs_temporal_layer_index = 1;
+    apcs.lambda_weight = 128;
+    apcs.lambda_scale_factor = 128;
+    apcs.update_type = cl::SVT_AV1_INTNL_ARF_UPDATE;
+    apcs.ppcs_frame_type = 1;
+    apcs.ppcs_temporal_layer_index = 1;
+    apcs.ppcs_hierarchical_levels = 3;
+    apcs.base_q_idx = 100;
+    cl::LambdaAssignCtx ctx;
+    std::memset(&ctx, 0, sizeof(ctx));
+    ctx.qp_index = 100;
+    ctx.me_q_index = 100;
+    cl::av1LambdaAssignMd(apcs, &ctx);
+    CHECK(ctx.full_lambda_md[0] == 33847);
+}
+
+// trip 35c (P2-10c): the SvtAv1FrameUpdateType ordinals match the reference
+// enum (EbSvtAv1Enc.h:181-190: KF 0, LF 1, GF 2, ARF 3, OVERLAY 4,
+// INTNL_OVERLAY 5, INTNL_ARF 6) and the l6 chain agrees with the G1-pinned
+// l15_rc chain over the whole 8-bit qindex x update-type domain.
+TEST_CASE("l6 cl lambda chain update-type ordinals match the reference and l15_rc") {
+    CHECK(cl::SVT_AV1_KF_UPDATE == 0);
+    CHECK(cl::SVT_AV1_LF_UPDATE == 1);
+    CHECK(cl::SVT_AV1_GF_UPDATE == 2);
+    CHECK(cl::SVT_AV1_ARF_UPDATE == 3);
+    CHECK(cl::SVT_AV1_INTNL_ARF_UPDATE == 6);
+    // Raw reference ordinals at q100 (qstep 93): LF (1), OVERLAY (4),
+    // INTNL_OVERLAY (5) and INTNL_ARF (6) take the inter multiplier 3.2 ->
+    // 28883; GF (2) and ARF (3) take the arf multiplier 3.25 -> 29315.
+    CHECK(cl::computeRdMultBasedOnQindex(8, 1, 100) == 28883);
+    CHECK(cl::computeRdMultBasedOnQindex(8, 2, 100) == 29315);
+    CHECK(cl::computeRdMultBasedOnQindex(8, 3, 100) == 29315);
+    CHECK(cl::computeRdMultBasedOnQindex(8, 4, 100) == 28883);
+    CHECK(cl::computeRdMultBasedOnQindex(8, 5, 100) == 28883);
+    CHECK(cl::computeRdMultBasedOnQindex(8, 6, 100) == 28883);
+
+    int bad = 0;
+    for (int q = 0; q < 256; ++q) {
+        for (int upd = 0; upd < 7; ++upd) {
+            if (cl::computeRdMultBasedOnQindex(8, upd, q) !=
+                l15_rc::computeRdMultBasedOnQindex(8, upd, q)) {
+                ++bad;
+            }
+        }
+    }
+    CHECK(bad == 0);
 }
 
 // trip 36: compute_rd_mult / compute_fast_lambda + av1_lambda_assign_md
@@ -1271,10 +1351,10 @@ TEST_CASE("l6 cl av1LambdaAssignMd applies the modulation and weight chain") {
     ctx.me_q_index = 50;
     cl::av1LambdaAssignMd(pcs, &ctx);
 
-    // Hand run: full[0] = updateLambda(computeRdMultBasedOnQindex(0, LF,
+    // Hand run: full[0] = updateLambda(computeRdMultBasedOnQindex(8, LF,
     // 50)) with me_q == base -> factor 128 -> rdmult. Then the intra
     // modulation *138>>7, then weight *256>>7 = *2, then scale *128>>7.
-    const std::uint32_t rdmult0 = cl::computeRdMultBasedOnQindex(0, cl::SVT_AV1_LF_UPDATE, 50);
+    const std::uint32_t rdmult0 = cl::computeRdMultBasedOnQindex(8, cl::SVT_AV1_LF_UPDATE, 50);
     const std::uint32_t base = cl::updateLambda(
         [&] {
             cl::LambdaPcs p;
@@ -1289,7 +1369,7 @@ TEST_CASE("l6 cl av1LambdaAssignMd applies the modulation and weight chain") {
             p.base_q_idx = 50;
             return p;
         }(),
-        50, 50, 0, rdmult0);
+        50, 50, 8, rdmult0);
     std::uint32_t want_full0 = ((base * 138) >> 7) * 256 >> 7;
     want_full0 = (want_full0 * 128) >> 7;
     CHECK(ctx.full_lambda_md[0] == want_full0);
@@ -1305,20 +1385,20 @@ TEST_CASE("l6 cl av1LambdaAssignMd applies the modulation and weight chain") {
     fp.r0_delta_qp_md = 0;
     fp.base_q_idx = 50;
     const std::uint32_t fast_base =
-        cl::updateLambda(fp, 50, 50, 0, cl::lambdaModeDecision8BitSad[50]);
+        cl::updateLambda(fp, 50, 50, 8, cl::lambdaModeDecision8BitSad[50]);
     std::uint32_t want_fast0 = ((fast_base * 138) >> 7) * 256 >> 7;
     want_fast0 = (want_fast0 * 128) >> 7;
     CHECK(ctx.fast_lambda_md[0] == want_fast0);
     // The 10-bit slot (:733, :753): under the pinned build's
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0 the bit_depth-1 rd-mult chain folds
+    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0 the EB_TEN_BIT rd-mult chain folds
     // through dcQuantQtx's default branch (q = -1) to the rdmult floor 1
-    // (computeRdMultBasedOnQindex(1,..) == 1, pinned); the composition
-    // then runs the same modulation chain at the bit_depth-1 factor row.
-    const std::uint32_t base1 = cl::updateLambda(fp, 50, 50, 1, 1);
+    // (computeRdMultBasedOnQindex(10,..) == 1, pinned); the composition
+    // then runs the same modulation chain at the bit_depth-10 factor row.
+    const std::uint32_t base1 = cl::updateLambda(fp, 50, 50, 10, 1);
     std::uint32_t want_full1 = ((base1 * 138) >> 7) * 256 >> 7;
     want_full1 = (want_full1 * 128) >> 7;
     CHECK(ctx.full_lambda_md[1] == want_full1 * 16);
-    const std::uint32_t fast_base1 = cl::updateLambda(fp, 50, 50, 1, cl::lambdaModeDecision8BitSad[50]);
+    const std::uint32_t fast_base1 = cl::updateLambda(fp, 50, 50, 10, cl::lambdaModeDecision8BitSad[50]);
     std::uint32_t want_fast1 = ((fast_base1 * 138) >> 7) * 256 >> 7;
     want_fast1 = (want_fast1 * 128) >> 7;
     CHECK(ctx.fast_lambda_md[1] == want_fast1 * 4);

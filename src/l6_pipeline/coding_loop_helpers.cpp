@@ -1649,12 +1649,12 @@ std::int32_t computeRdMultBasedOnQindex(int bit_depth, int update_type, int qind
     }
 
     switch (bit_depth) {
-    case 0:  // EB_EIGHT_BIT
+    case l15_rc::kEbEightBit:  // EB_EIGHT_BIT = 8
         break;
-    case 1:  // EB_TEN_BIT
+    case l15_rc::kEbTenBit:  // EB_TEN_BIT = 10
         rdmult = roundPowerOfTwo64(rdmult, 4);
         break;
-    case 2:  // EB_TWELVE_BIT
+    case l15_rc::kEbTwelveBit:  // EB_TWELVE_BIT = 12
         rdmult = roundPowerOfTwo64(rdmult, 8);
         break;
     default:
@@ -1680,7 +1680,7 @@ std::uint32_t updateLambda(const LambdaPcs& pcs, std::uint8_t q_index, std::uint
             : pcs.temporal_layer_index < pcs.hierarchical_levels
                 ? static_cast<std::uint8_t>(SVT_AV1_INTNL_ARF_UPDATE)
                 : static_cast<std::uint8_t>(SVT_AV1_LF_UPDATE);
-    rdmult = (rdmult * rdFrameTypeFactor[bit_depth != 0][gf_update_type]) >> 7;
+    rdmult = (rdmult * rdFrameTypeFactor[bit_depth != l15_rc::kEbEightBit][gf_update_type]) >> 7;
     if (pcs.rtc && pcs.frame_type == 0) {
         rdmult = (rdmult * 100) >> 7;  // RTC_KF_LAMBDA_BOOST
     }
@@ -1763,10 +1763,12 @@ void av1LambdaAssignMd(const LambdaAssignPcs& pcs, LambdaAssignCtx* ctx) {
     lambda_pcs.r0_delta_qp_md = pcs.r0_delta_qp_md;
     lambda_pcs.base_q_idx = pcs.base_q_idx;
 
-    ctx->full_lambda_md[0] = computeRdMult(lambda_pcs, ctx->qp_index, ctx->me_q_index, 0);
-    ctx->fast_lambda_md[0] = computeFastLambda(lambda_pcs, ctx->qp_index, ctx->me_q_index, 0);
-    ctx->full_lambda_md[1] = computeRdMult(lambda_pcs, ctx->qp_index, ctx->me_q_index, 1);
-    ctx->fast_lambda_md[1] = computeFastLambda(lambda_pcs, ctx->qp_index, ctx->me_q_index, 1);
+    ctx->full_lambda_md[0] = computeRdMult(lambda_pcs, ctx->qp_index, ctx->me_q_index, l15_rc::kEbEightBit);
+    ctx->fast_lambda_md[0] =
+        computeFastLambda(lambda_pcs, ctx->qp_index, ctx->me_q_index, l15_rc::kEbEightBit);
+    ctx->full_lambda_md[1] = computeRdMult(lambda_pcs, ctx->qp_index, ctx->me_q_index, l15_rc::kEbTenBit);
+    ctx->fast_lambda_md[1] =
+        computeFastLambda(lambda_pcs, ctx->qp_index, ctx->me_q_index, l15_rc::kEbTenBit);
 
     if (!pcs.rtc && pcs.stats_based_sb_lambda_modulation) {
         if (pcs.pcs_temporal_layer_index > 0) {

@@ -1,4 +1,4 @@
-﻿// l6_pipeline - the pd_process.c carrier-able drivers (A6, PD6+).
+// l6_pipeline - the pd_process.c carrier-able drivers (A6, PD6+).
 // Reference: third_party/SVT-AV1/Source/Lib/Codec/pd_process.c (the spans
 // cited per function below). The struct-free convention (PO1/SRC1/A6C and
 // the RE8A DeblockContext / EMC1 carrier precedents): every wall the
@@ -593,9 +593,7 @@ struct TfPcsLike {
 void setLayerDepth(TfPcsLike& pcs);
 
 // set_frame_update_type (pd_process.c:4612-:4631); kIntnlArfUpdate is
-// the SVT_AV1_INTNL_ARF_UPDATE ordinal 4.
-constexpr std::uint8_t kIntnlArfUpdate = 4;
-
+// the SVT_AV1_INTNL_ARF_UPDATE ordinal 6 (pd_helpers.h).
 void setFrameUpdateType(TfPcsLike& pcs);
 
 // set_gf_group_param (pd_process.c:4633-:4636).

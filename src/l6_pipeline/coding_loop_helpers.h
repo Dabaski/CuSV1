@@ -633,12 +633,18 @@ double defInterRdMultiplier(int qindex);
 double defArfRdMultiplier(int qindex);
 double defKfRdMultiplier(int qindex);
 
-// SvtAv1FrameUpdateType (the svT enum order): KF_UPDATE=0, LF_UPDATE=1,
-// GF_UPDATE=2, ARF_UPDATE=3, INTNL_ARF_UPDATE=4, LF_UPDATE_2.. the
-// reference enum is EbSvtAv1.h's; the rd mult only branches KF / GF|ARF /
-// else, so the three-way fold carries the whole surface.
-enum SvtFrameUpdateType { SVT_AV1_KF_UPDATE = 0, SVT_AV1_GF_UPDATE, SVT_AV1_ARF_UPDATE,
-                          SVT_AV1_INTNL_ARF_UPDATE, SVT_AV1_LF_UPDATE };
+// SvtAv1FrameUpdateType (EbSvtAv1Enc.h:181-190): KF 0, LF 1, GF 2, ARF 3,
+// OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6. The rd mult branches KF /
+// GF|ARF / else, and rd_frame_type_factor is indexed by this ordinal.
+enum SvtFrameUpdateType {
+    SVT_AV1_KF_UPDATE = 0,
+    SVT_AV1_LF_UPDATE = 1,
+    SVT_AV1_GF_UPDATE = 2,
+    SVT_AV1_ARF_UPDATE = 3,
+    SVT_AV1_OVERLAY_UPDATE = 4,
+    SVT_AV1_INTNL_OVERLAY_UPDATE = 5,
+    SVT_AV1_INTNL_ARF_UPDATE = 6,
+};
 
 // rc_process.c:364-:385.
 std::int32_t computeRdMultBasedOnQindex(int bit_depth, int update_type, int qindex);
@@ -667,7 +673,9 @@ std::uint32_t computeRdMult(const LambdaPcs& pcs, std::uint8_t q_index, std::uin
 std::uint32_t computeFastLambda(const LambdaPcs& pcs, std::uint8_t q_index, std::uint8_t me_q_index, int bit_depth);
 
 // md_process.c:722-:765: LAMBDA_MOD_INTRA_TH 50 / SCALING_FACTOR 138 +
-// av1_lambda_assign_md. EbBitDepth: EB_EIGHT_BIT = 0, EB_TEN_BIT = 1.
+// av1_lambda_assign_md. EbBitDepth: EB_EIGHT_BIT = 8, EB_TEN_BIT = 10,
+// EB_TWELVE_BIT = 12 (EbSvtAv1Formats.h:101-107; md_process.c:731-:734
+// passes EB_EIGHT_BIT / EB_TEN_BIT to svt_aom_compute_rd_mult).
 // The carrier threads BOTH temporal_layer_index readings the span makes
 // (pcs->temporal_layer_index at :737 and ppcs->temporal_layer_index inside
 // update_lambda :403) plus the ppcs frame-type / hierarchical fields.

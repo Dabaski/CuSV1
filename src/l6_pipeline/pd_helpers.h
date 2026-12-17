@@ -85,11 +85,15 @@ constexpr std::uint8_t kGmAdapt1 = 4;
 // INVALID_REF = 0xF (mode_decision.h:206; the list1 table's fourth slot).
 constexpr std::int32_t kInvalidRef = 0xF;
 
-// SvtAv1FrameUpdateType ordinals (svt_av1.h; the A6C mirror's values).
+// SvtAv1FrameUpdateType ordinals (EbSvtAv1Enc.h:181-190; the A6C mirror's
+// values): KF 0, LF 1, GF 2, ARF 3, OVERLAY 4, INTNL_OVERLAY 5, INTNL_ARF 6.
 constexpr std::uint8_t kKfUpdate = 0;
 constexpr std::uint8_t kLfUpdate = 1;
 constexpr std::uint8_t kGfUpdate = 2;
 constexpr std::uint8_t kArfUpdate = 3;
+constexpr std::uint8_t kOverlayUpdate = 4;
+constexpr std::uint8_t kIntnlOverlayUpdate = 5;
+constexpr std::uint8_t kIntnlArfUpdate = 6;
 
 // OrderHintInfo (the two consumed fields of sequence_control_set.h's
 // seq_header.order_hint_info).

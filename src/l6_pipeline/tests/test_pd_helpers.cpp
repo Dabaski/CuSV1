@@ -5412,6 +5412,13 @@ TEST_CASE("l6 pd low-delay TF store/release") {
 }
 
 TEST_CASE("l6 pd set_layer_depth and set_frame_update_type") {
+    // P2-10c: the SvtAv1FrameUpdateType ordinals match the reference enum
+    // (EbSvtAv1Enc.h:181-190).
+    CHECK(pd::kKfUpdate == 0);
+    CHECK(pd::kLfUpdate == 1);
+    CHECK(pd::kGfUpdate == 2);
+    CHECK(pd::kArfUpdate == 3);
+    CHECK(pd::kIntnlArfUpdate == 6);
     // KF: depth 0, KF_UPDATE.
     {
         pd::TfPcsLike pcs{};
