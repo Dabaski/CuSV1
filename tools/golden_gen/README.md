@@ -74,20 +74,26 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,518 lines / 658,222 B ASCII+LF after the P2-12b update
-  (2026-12-17; P2-12a added 12 `refs` + 4 `cmp` rows at 6,517 / 657,717 B,
-  P2-12b added one `cmp` row (case 16) at 6,518 / 658,222 B; history:
+  (`golden_rdo`), 6,561 lines / 660,376 B ASCII+LF after the P2-12c2 (mask
+  row) update (2026-12-17; P2-12c re-baselined 567 rows and appended 32 at
+  6,550 / 659,338 B, P2-12d appended one `cmp` row at 6,551 / 659,841 B,
+  P2-12c2 appended 10 `pi_seg` rows at 6,561 / 660,376 B, and P2-12e
+  `092d933` left it unchanged; history: 6,550 /
+  659,338 at P2-12c, 6,551 / 659,841 at P2-12d, 6,518 / 658,222 at P2-12b,
   6,517 / 657,717 at P2-12a, 6,501 / 652,752 at P2-11a (unchanged by
   P2-11b), 6,497 / 652,194 at P2-10b (P2-10a 6,497 / 652,196), 6,491 /
   651,517 at P2-9a, 6,473 / 650,057 at P2-8a, 6,455 / 648,468 at P2-7b,
-  5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a, prefixes
-  byte-identical);
+  5,311 / 579,777 at P2-6, 5,684 / 605,734 at P2-7a; every prefix
+  byte-identical except the P2-12c re-baseline, after which 440d4ce ->
+  fe87e45 -> c19fbc4 are exact byte-prefix chains);
   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
-  `src/l17_inter/tests/test_p2_8_helpers.cpp` and
-  `src/l17_inter/tests/test_p2_9_model_rd.cpp`
-  plus the l6 `tests/test_p2_10_decision.cpp`, `test_p2_11_grid_decision.cpp`
-  and `test_p2_12_compound.cpp` replay tests and the mode-config and
-  md-inject tests. See the P2 golden surfaces section below.
+  `src/l17_inter/tests/test_p2_8_helpers.cpp`,
+  `src/l17_inter/tests/test_p2_9_model_rd.cpp` and
+  `src/l17_inter/tests/test_p2_12c_mask_golden.cpp`
+  plus the l6 `tests/test_p2_10_decision.cpp`, `test_p2_11_grid_decision.cpp`,
+  `test_p2_12_compound.cpp` and `test_p2_12c_rate_bridge.cpp` replay tests
+  and the mode-config and md-inject tests. See the P2 golden surfaces
+  section below.
 
 ## Regeneration
 
@@ -435,7 +441,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6 planes
     under 8.0.1.
 
-## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-11b, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-12e, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -864,6 +870,334 @@ that file - currently **442/442 lines identical**, covering (re-measured
     differ. The other three gates (`-Inter 64`, `-Inter2 64`,
     `-InterSearch 64`) re-ran 6/6 planes content-1:1 under the same PATH
     ffmpeg (all four re-run live for this docs pass).
+- G2 `golden_rdo` P2-12c update (`440d4ce`, 2026-12-17). `UNIDIR_COMP_REFS`
+  2 -> 4 in `src/l16_rdo/rate_est.h` (`:226` at `6257c43` -> `:231` at
+  `440d4ce`) and `tools/golden_gen/rdo_shims.h` (`:334` at `6257c43` ->
+  `:338` at `440d4ce`, `:357` at `c19fbc4` after P2-12c2's top-of-file
+  shims), matching the pinned reference
+  (`third_party/SVT-AV1/Source/Lib/Codec/definitions.h:1396-1410`:
+  LAST_LAST2 0, LAST_LAST3 1, LAST_GOLDEN 2, BWDREF_ALTREF 3 ->
+  `UNIDIR_COMP_REFS = BWDREF_ALTREF_FRAMES + 1 = 4` at `:1409`; note
+  `TOTAL_UNIDIR_COMP_REFS = 9` at `:1406` is a different enumerator). The
+  fix removes the `[][1]` aliasing of `uni_comp_ref_cdf` / `uniCompRefFacBits`
+  (`rate_est.h:445/:532` at `440d4ce`; `rdo_shims.h:843/:923` at `440d4ce`,
+  `:870/:950` at `c19fbc4`): `inter_cost.cpp:195-202`'s `[1]`/`[2]` reads
+  previously landed in `compRefFacBits`. The compiled oracle had aliased the
+  same way, which is why the earlier `icf_reftype` rows for ref types 20..28
+  matched while both sides were wrong. Generator edits:
+  - `extract_rdo.ps1` 28,684 -> 29,171 B / 361 -> 368 lines (+7): appends the
+    `default_uni_comp_ref_cdf` `Emit-Block` (`cabac_context_model.c:453-457`,
+    `[UNI_COMP_REF_CONTEXTS][UNIDIR_COMP_REFS - 1][CDF_SIZE(2)]` =
+    `[3][3][3]`).
+  - `svt_rdo_gen.c` 192,790 -> 193,200 B / 4,085 -> 4,092 lines (+7): the
+    verbatim block lands at `:4085-4090` at `440d4ce`. Append-only in the
+    line sense: all 4,085 pre-P2-12c lines are unchanged; the measured
+    common byte prefix is 192,789 of 192,790 B because the old trailing
+    blank line becomes the separator before the appended block (the older
+    "prefix byte-identical" phrasing is off by that one newline).
+  - `rdo_shims.h` 48,506 -> 48,789 B / 986 -> 990 lines (+5/-1): the
+    `UNIDIR_COMP_REFS` comment/constant block at `:353-357`; the shim's
+    `TOTAL_UNIDIR_COMP_REFS 9` comment still cites `definitions.h:1367`
+    (`:441`; the reference enumerator is at `:1406`, and `:1367` is
+    `REF_FRAMES` - a stale comment in the shim, recorded here).
+  - `main_rdo.c` 122,713 -> 126,782 B / 2,317 -> 2,399 lines (+86/-4, +82
+    net) adds the `Section 16 (P2-12c)` banner (`:2300`),
+    `emit_uni_comp_ref_defaults` (`:2322`) and its `main()` call (`:2397`;
+    anchors at `440d4ce`): 3 `uni_dflt_cdf` (11 tokens: tag, ctx, 3 columns x
+    3 CDF values), 5 `uni_crt_dflt` (5 tokens), 3 `uni_dflt_rate` (8 tokens),
+    5 `uni_crt_rate` (4 tokens), 16 `uni_refbits` (6 tokens: case, above,
+    left, ref type 20..23 = LAST_LAST2 / LAST_LAST3 / LAST_GOLDEN /
+    BWDREF_ALTREF over the 4 Section-11 neighbour-state pairs, bits) = 32
+    rows.
+  - RED (captured before the fix; `440d4ce` message): l16
+    `test_rdo_golden.cpp:1790` `REQUIRE( 2 == 4 )` and `:1809`
+    `REQUIRE( t.size() == 11 )` values `0 == 11` (2 cases, 0 passed, 2
+    failed); l6 `test_p2_12c_rate_bridge.cpp:70` (the message cites :69; the
+    REQUIRE is measured at :70) `REQUIRE( cdfRows.size() == 3 )` values
+    `0 == 3` (1 case, 0 passed, 1 failed).
+  - GREEN: l16 363/363 cases / 7,066,398 assertions (was 361/361 /
+    7,066,251); l6 374/374 / 552,980; ctest 20/20 @ 376.80 s; `golden_rdo`
+    rebuilt byte-identical; GATE 442 / 920,805 B diff 0; `expected_p2search`
+    665 / 60,034 B diff 0; all 14 `.obu` unchanged; 14 decode gates green.
+  - `expected_rdo.txt` re-baseline (prefix-identical rule waived for this
+    commit only, lead sign-off): 658,222 B / 6,518 lines -> 659,338 B /
+    6,550 lines (+1,116 B, +32 rows). 567 existing rows changed, 32 appended,
+    0 removed; first changed 1-based line 5,125 (`sr_inter_swi`; the
+    messages' "line 5124" is the 0-based row index), last changed line
+    6,455. Changed rows by tag: `icf_comprate` 300 of 320, `icf_cost` 99 of
+    99, `icf_reftype` 84 of 112 (ref types 8..28: the 12 bidir pairs'
+    fixture shifts by +12 LCG draws from the corrected 3-column x 3-context
+    loop, and the 9 unidirectional ref types 20..28 now read the real
+    3-column tables; rt 1..7 unchanged), `sr_inter_*` 84 = 21 tags x 4
+    (measured tags: cbr cgi ci cm cr ct drl ib icm ii ii_m mm mm1 mvn rmv sr
+    swi ucr w wii zvm). Appended Section 16 rows at lines 6,519-6,550:
+    `uni_dflt_cdf` 6,519-6,521, `uni_crt_dflt` 6,522-6,526, `uni_dflt_rate`
+    6,527-6,529, `uni_crt_rate` 6,530-6,534, `uni_refbits` 6,535-6,550.
+    sha256 5675722A4420BD882F8DC4CE9D106FB91FDFC645D736D53281CEE868263A23BC ->
+    A625104BDBB1DF9900FB1DC04841425B569EB2E40E32F04FB4A2D9118D2A6717.
+  - Replay: `src/l16_rdo/tests/test_rdo_golden.cpp` (+101 lines: the P2-12c
+    constant case + the Section 16 default/rate/refbits replay; 17 -> 19
+    cases) and new `src/l6_pipeline/tests/test_p2_12c_rate_bridge.cpp` (1
+    case, 121 lines: l7 `initDefaultInterFrameContext` +
+    `pipeline::buildDefaultInterRateTables` vs the compiled-SVT default
+    CDF/rate rows; +CMake).
+
+- G2 `golden_rdo` P2-12d update (`fe87e45`, 2026-12-17). No extract/shim
+  edit; `main_rdo.c` 126,782 -> 129,183 B / 2,399 -> 2,432 lines (+33; `git
+  diff --numstat` +33) adds the `Section 17 (P2-12d)` banner (`:2381`),
+  `emit_inter_masked_compound` (`:2394`) and its `main()` call (`:2430`;
+  anchors at `fe87e45`): one appended `cmp 17` row (178 tokens, 7
+  candidates, hybrid like `cmp` 16: candidate list + `lumaFastDist` from the
+  port driver's trace; fast costs / rates compiled-SVT
+  `svt_aom_inter_fast_cost` + `get_compound_mode_rate`):
+  - cand 0: NEARESTMV LAST, MV (0,0), lumaDist 1,834,576, fastCost
+    234,996,087, lumaRate 2,577, compoundRate 0.
+  - cand 1: NEARESTMV BWDREF, MV (0,0), dist 6,279,360, cost 803,963,872,
+    lumaRate 3,113, compoundRate 0.
+  - cand 2: NEAREST_NEARESTMV LAST+BWDREF AVERAGE (group 0), MV
+    (0,0)/(0,0), dist 348,496, cost 44,882,164, lumaRate 4,155, compoundRate
+    153.
+  - cand 3: NEAREST_NEARESTMV LAST+BWDREF DIFFWTD (group 1, maskType 0), MV
+    (0,0)/(0,0), dist 0, cost 379,919, lumaRate 5,747, compoundRate 1,745 -
+    the strict-< first-min argmin winner.
+  - cand 4: NEW_NEARESTMV LAST+BWDREF AVERAGE (group 0), MV (0,4)/(0,0),
+    dist 654,976, cost 84,378,546, lumaRate 8,193, compoundRate 153.
+  - cand 5: NEW_NEARESTMV LAST+BWDREF DIFFWTD (group 1, maskType 0), MV
+    (0,4)/(0,0), dist 249,680, cost 32,605,901, lumaRate 9,785, compoundRate
+    1,745.
+  - cand 6: NEWMV LAST, MV (0,4), dist 1,532,800, cost 196,496,743, lumaRate
+    4,513, compoundRate 0.
+  (The commit message lists candidates 3/2/5 only; the full table above is
+  measured from the committed row.) `expected_rdo.txt` 659,338 -> 659,841 B /
+  6,550 -> 6,551 lines (+503 B, one appended row at line 6,551; the entire
+  659,338-byte P2-12c file is an exact byte prefix); sha256
+  EC503468F62ACAEE3A7D39C164F1427B84029774BFAA1F9E2BA9087255C2591C.
+  `golden_rdo` re-run byte-identical.
+
+- Artifact C2 (`fe87e45`, 2026-12-17):
+  `src/l8_bitstream/tests/goldens/structural_inter_search64_masked.obu`
+  (219 B, sha256 7B137ACDEB810509BDE1C0C268E5BEC77081D913BB29D738CFD62652F0F39332)
+  and `inter_search64_masked_recon.raw` (6,144 B, sha256
+  1F0D56A44A3276A0F83E413784C4AD84F6D03BED41A7D3F0DC4B679E571D846D) are
+  committed l8/l19 goldens, not GATE lines (so the GATE diff is untouched);
+  15 `.obu` + 4 recon raws total, the 14 old `.obu` byte-identical. It is a
+  3-frame v5 stream whose frames 0/1 are byte-identical to artifact C (CS4
+  c32 keyframe; searched single-ref LAST NEWMV mv (4,-32), refresh 0x02;
+  same headers/SPS: SPS multi, enable_masked_compound=1, jnt off) and whose
+  frame 2 is decided on the DIFFWTD_38 masked blend of the two references
+  (r1 = LAST, f0 = BWDREF; built with the l17 `buildCompoundDiffwtdMask` +
+  `blendA64Mask` primitives). Chosen frame-2 block: 64x64 single leaf,
+  NEAREST_NEARESTMV LAST+BWDREF at MV (0,0)/(0,0), comp_group_idx 1,
+  COMPOUND_DIFFWTD (type 3), mask_type 0 (DIFFWTD_38), lumaDist 0, fast cost
+  379,919 (average candidate 2: lumaDist 348,496, cost 44,882,164). Group-1
+  symbols exercised by a decoded block: `comp_group_idx = 1` + the diffwtd
+  mask literal (no compound_type/wedge symbol at 64x64:
+  `is_interinter_compound_used(COMPOUND_WEDGE, BLOCK_64X64)` is false).
+  `tools/verify_decode4.ps1 -InterSearchM 64` was added in `fe87e45`
+  (`verify_decode4.ps1` 577 -> 694 lines / 28,243 -> 34,014 B, +118/-1):
+  exit 0, yuv420p 18,432 B = 3 frames, 9/9 planes byte-exact (F0 vs
+  `ecs432_recon_*`, F1 vs `inter_search64_recon.raw`, F2 vs
+  `inter_search64_masked_recon.raw`); libaom-av1 cross-decode 18,432 B, 0
+  differing (both decoders: sha256
+  94BE9F8E82CE820FE10E16161AFFF34256827B5F649D2839149667FD92080100; gate and
+  cross-decode re-run live at this docs pass). Decoded F2 Y equals the 8-bit
+  DIFFWTD_38 blend of r1/f0 plus the encoded residual exactly (diff 0; vs
+  the inverse-mask blend 1,997/4,096) -> the decoder read mask_type 0 and
+  comp_group_idx 1. Mask-symbol mutation (single-bit flips of the committed
+  artifact, inter2 tile bytes 216..218; live tail bytes 7c 93 80 at
+  216/217/218): byte 217 bit 4 (0x93 -> 0x83): libdav1d exit 0 / 18,432 B
+  but F2 diverges Y 1,677/4,096, U 504/1,024, V 162/1,024 (2,343/6,144),
+  F0+F1 unchanged (0/12,288); libaom-av1 rejects frame 2 (decodes 12,288 B
+  only); byte 218 bit 7 / byte 216 bit 0: both decoders drop frame 2
+  (12,288 B). Replay: l6 `test_p2_12_compound.cpp` extended to 6 `cmp` rows
+  (row 17: best index 3; every candidate's cost/rates vs compiled SVT incl.
+  group-1 compoundRate 1,745; +12/-2 lines) and l19
+  `test_p2_12_compound_artifact.cpp` C2 case (+128/-2; 1 case / 6,519
+  assertions: TU == committed `.obu`, frame-2 trace == `cmp` 17 with 178
+  tokens, recon == raw, chosen candidate 3 / compGroupIdx 1 / compoundType
+  3 / maskType 0).
+
+- G2 `golden_rdo` P2-12c2 (mask row) update (`c19fbc4`, 2026-12-17). The
+  compiled-SVT oracle for the DIFFWTD `mask_type` selection
+  (`pick_interinter_seg`, the DIFFWTD arm of `pick_interinter_mask`); the
+  WEDGE arm stays unextracted (named blocker below). Generator edits:
+  - `extract_rdo.ps1` 29,171 -> 30,592 B / 368 -> 385 lines (+17): appends
+    seven `Emit-Block` calls (`definitions.h:716-718` `negative_to_zero`;
+    `inter_prediction.c:71-80` `diffwtd_mask`, `:82-140`
+    `diffwtd_mask_highbd`, `:142-155`
+    `svt_av1_build_compound_diffwtd_mask_highbd_c`, `:157-169`
+    `svt_av1_build_compound_diffwtd_mask_c`, `:2468-2477`
+    `svt_av1_wedge_sse_from_residuals_c`; `enc_inter_prediction.c:540-584`
+    `pick_interinter_seg`).
+  - `svt_rdo_gen.c` 193,200 -> 200,937 B / 4,092 -> 4,260 lines (+168):
+    pre-P2-12c2 lines unchanged, measured common byte prefix 193,199 of
+    193,200 B (same trailing-blank-line note as P2-12c). Anchors at
+    `c19fbc4`: `negative_to_zero` `:4092`, `diffwtd_mask` `:4097`,
+    `diffwtd_mask_highbd` `:4109`,
+    `svt_av1_build_compound_diffwtd_mask_highbd_c` `:4170`,
+    `..._mask_c` `:4186`, `svt_av1_wedge_sse_from_residuals_c` `:4201`,
+    `pick_interinter_seg` `:4213`.
+  - `rdo_shims.h` 48,789 -> 50,249 B / 990 -> 1,017 lines (+27): P2-12c2
+    constants at the top (`MAX_SB_SIZE` 128, `MAX_SB_SQUARE`,
+    `AOM_BLEND_A64_ROUND_BITS` 6, `AOM_BLEND_A64_MAX_ALPHA` 64,
+    `DIFF_FACTOR_LOG2` 4, `DIFF_FACTOR` 16, `WEDGE_WEIGHT_BITS` 6,
+    `MAX_MASK_VALUE` 64; RTCD pointer -> C-body maps
+    `svt_av1_wedge_sse_from_residuals`,
+    `svt_av1_build_compound_diffwtd_mask`,
+    `svt_av1_build_compound_diffwtd_mask_highbd`); `InterCompCtrls.use_rate`
+    at `:827` (struct `:794-796`, comment `:792/:826`).
+  - `main_rdo.c` 129,183 -> 134,015 B / 2,432 -> 2,540 lines (+108; `git
+    diff --numstat` +108) adds the `Section 18 (P2-12c2)` banner (`:2413`),
+    `piSegFixture` (`:2447`), `emit_inter_mask_pick` (`:2484`) and its
+    `main()` call (`:2538`; anchors at `c19fbc4`). The `pi_seg` row is 14
+    tokens: tag, case, bsize, bw, bh, useRate, quantizer, fullLambda, inv,
+    sumP0, sumP1, sumRes1, sumDiff10, maskType; the four sums are echoed
+    fixture checksums the l17 replay re-derives before the output compare.
+  - Section 18 rows at `expected_rdo.txt` lines 6,552-6,561 (10 rows,
+    appended after `cmp` 17, so the whole 659,841-byte P2-12d file is an
+    exact byte prefix):
+    - 0: 64x64, useRate 1, q 120, lambda 400,000, inv 0 -> mask_type 0
+      (DIFFWTD_38); sums 522240 / 522184 / 82 / -56.
+    - 1: 64x64, 1, 120, 400,000, 1 -> 1 (DIFFWTD_38_INV); 522240 / 522308 /
+      30 / 68.
+    - 2: 64x64, 0, 120, 400,000, 1 -> 1; 522240 / 522302 / 30 / 62.
+    - 3: 32x32, 1, 80, 100,000, 0 -> 0; 130560 / 129956 / 391 / -604.
+    - 4: 32x32, 1, 80, 100,000, 1 -> 1; 130560 / 130077 / 194 / -483.
+    - 5: 32x32, 0, 80, 100,000, 0 -> 0; 130560 / 130164 / 253 / -396.
+    - 6: 8x8, 1, 40, 50,000, 1 -> 1; 8800 / 8378 / 169 / -422.
+    - 7: 8x8, 0, 40, 50,000, 0 -> 0; 8864 / 8592 / 164 / -272.
+    - 8: 16x16, 1, 200, 80,000, 1 -> 1; 32640 / 32664 / 6 / 24.
+    - 9: 32x8, 1, 60, 60,000, 0 -> 0; 32640 / 32798 / -104 / 158.
+    Rows 0,3,5,7,9 -> DIFFWTD_38; rows 1,2,4,6,8 -> DIFFWTD_38_INV; both
+    mask types win on their intended fixture under SSE-only (useRate 0) and
+    RD (`model_rd_with_curvfit`, useRate 1) scoring.
+  - `expected_rdo.txt` 659,841 -> 660,376 B / 6,551 -> 6,561 lines (+535 B,
+    10 rows appended, 0 changed, 0 removed); sha256
+    08E16982009544A980E8368408452C33331DF1B9DBF011578A220D34AA4DF8DD.
+    `golden_rdo` re-run byte-identical (re-run live at this docs pass:
+    660,376 B / sha256 08E16982...4DF8DD / 6,561 lines).
+  - RED (`c19fbc4` message): `test_p2_12c_mask_golden.cpp:156`
+    `REQUIRE( rows == 10 )` values `0 == 10` (1 case, 0 passed, 1 failed).
+  - Replay: new `src/l17_inter/tests/test_p2_12c_mask_golden.cpp` (157
+    lines, 1 `TEST_CASE`; reconstructs the same closed-form fixture, checks
+    the 4 checksums + mask_type per row through `inter::pickInterinterMask`
+    with a COMPOUND_DIFFWTD compound; +CMake).
+  - Named deviation / blocker (WEDGE arm): `pick_interinter_mask` dispatches
+    WEDGE to `pick_interinter_wedge` -> `pick_wedge`
+    (`enc_inter_prediction.c:424-487`, `:525-538`), which needs the
+    precomputed wedge-mask family in `inter_prediction.c:1525-2223` (~700
+    lines: `wedge_signflip_lookup` 398 lines, the three `wedge_codebook_16_*`
+    tables, `WedgeParamsType` lookup with mask pointers, init_wedge_* +
+    `svt_av1_init_wedge_masks`), plus `svt_aom_subtract_block_c` /
+    `svt_aom_sum_squares_i16` / wedge delta-squares / sign helpers, shim
+    surgery (a real `wedge_params_lookup` replacing the bits-only table;
+    `svt_aom_is_interintra_wedge_used` is already extracted and reads it)
+    and an init call before the rows. The `pi_seg` rows therefore cover
+    DIFFWTD `mask_type` selection only. Wedge selection remains pinned by
+    the l17 fixed-sign transcription test and the l7 writer tests / G2 `cmp`
+    rows at 32x32 and 8x8 (cmp 12-15). `cmp` 17's trace still carries the
+    driver-produced mask_type 0; the mask_type SELECTION is now
+    compiled-SVT-oracled at 64x64/32x32/8x8/16x16/32x8, and the decoded C2
+    artifact proves the decoder read mask_type 0 + comp_group_idx 1.
+
+- P2-12e (`092d933`, 2026-12-17): l18 cdfavg UNIDIR fix (not a generator
+  change; follows `556f43b`). `src/l18_picmgmt/cdfavg.h:62`
+  `UNIDIR_COMP_REFS` 9 -> 4 (with the `:63` comment noting 9 is
+  `TOTAL_UNIDIR_COMP_REFS`, `:1406`), so `uni_comp_ref_cdf` at `:166` is
+  `[3][3][3]` (144 B -> 54 B, 72 -> 27 elements). The reference enum
+  (`definitions.h:1396-1410`) defines `UNIDIR_COMP_REFS =
+  BWDREF_ALTREF_FRAMES + 1 = 4`; 9 was `TOTAL_UNIDIR_COMP_REFS` (`:1406`),
+  all uni-directional pairs, not the signaled subset. All other cdfavg.h
+  family dimensions were enumerated against the reference and match;
+  `cdfavg.cpp`'s `AVERAGE_CDF(uni_comp_ref_cdf, ..., 2)` is the reference
+  line (`enc_dec_process.c:2620`) and needs no edit; no consumer outside l18
+  includes cdfavg.h. RED (`test_encdec.cpp` new `TEST_CASE`): `CHECK(
+  UNIDIR_COMP_REFS == 4)` values `9 == 4`, `CHECK(UNIDIR_COMP_REFS ==
+  BWD_REFS + 1)` values `9 == 4`, `CHECK(sizeof(...uni_comp_ref_cdf) ==
+  3*3*3*sizeof(AomCdfProb))` values `144 == 54` (l18 150/151 passed, 3
+  failed); after the header fix the `avgCdfSymbols` `touchedCount` check
+  fails `8084 == 8129` (-45 = 3 x 5 x 3) and the fixture is updated to
+  8,084 touched / 10,406 elements (was 8,129 / 10,451). GREEN: l18 151/151
+  cases / 1,411,203 assertions; full ctest 20/20 @ 376.90 s; GATE 442 /
+  920,805 B diff 0; `expected_rdo` 660,376 B / 6,561 lines unchanged;
+  `expected_p2search` 60,034 B / 665 rows unchanged; 15 `.obu` unchanged.
+  l18-only: no golden/artifact change.
+
+- P2 summary counts at `c19fbc4` (P2-12c `440d4ce` + P2-12d `fe87e45` +
+  P2-12c2 `c19fbc4`; the `556f43b` docs commit is the P2-12c/12d code-state
+  docs commit for `AGENTS.md` / `README.md` / `docs/decode_conformance.md` /
+  `docs/gap_itemization_2026-12-17.md` /
+  `docs/p2_m2_searched_me_design_2026-12-17.md` /
+  `docs/production_program_2026-12-17.md` / `docs/project_status.md` /
+  `docs/todo.md` and touches no code, generator or these three docs): main
+  GATE 442/442 lines / 920,805 B (diff 0, unchanged); golden_p2search 665
+  rows / 60,034 B (diff 0, unchanged); expected_rdo 6,561 lines / 660,376 B
+  (sha256 08E16982...4DF8DD; live re-run byte-identical at this docs pass;
+  since `6257c43` the appended/normalized rows are 3 `uni_dflt_cdf` + 5
+  `uni_crt_dflt` + 3 `uni_dflt_rate` + 5 `uni_crt_rate` + 16 `uni_refbits` +
+  `cmp` 17 + 10 `pi_seg`, and 567 existing rows re-baselined by P2-12c; the
+  first 659,338 bytes are a prefix of the 659,841 file and the first 659,841
+  bytes are a prefix of the 660,376 file); l16_rdo 363/363 cases / 7,066,398
+  assertions (+2 cases / +147; P2-12d and P2-12c2 touched no l16 source or
+  test); l6_pipeline 374/374 cases (source count; messages report 552,980
+  assertions at `440d4ce`; P2-12d's row-17 replay adds 139 assertions ->
+  553,119 derived at `fe87e45`/`c19fbc4`, not re-measured because the l6
+  exe does not start in this build tree, 0xC0000135); l17_inter: 199 cases
+  in source at `c19fbc4` (198 + the new `pi_seg` case; the messages' 198/198
+  / 165,666 is the stale-exe count and does NOT include the new case, which
+  contributes 152 assertions -> 165,818 derived; see the measured
+  discrepancy note below); l19_encoder 22/22 cases / 66,829 assertions (+1
+  case / +6,519 for artifact C2; live filtered `P2-12*` run at this docs
+  pass: 2 cases / 13,038 assertions); l7_entropy 101/101 / 97,587 and
+  l8_bitstream 40/40 / 6,924 (both untouched by P2-12c/d/c2); ctest 20/20 @
+  376.80 s at `440d4ce`, 373.76 s at `fe87e45` and 373.60 s at `c19fbc4`
+  (commit-message times; not re-run at this docs pass). 15 committed `.obu`
+  artifacts (14 old byte-identical + 219 B artifact C2) and 4 recon raws (3
+  old byte-identical + 6,144 B masked raw); all 15 decode gates green (9
+  geometry/color + 6 inter incl. the new `-InterSearchM 64`, which re-ran
+  live at this docs pass: exit 0, 18,432 B, 9/9 planes; libaom-av1
+  cross-decode 18,432 B / 0 differing). P2-12c fixed the `UNIDIR_COMP_REFS`
+  defect and re-baselined `expected_rdo`; P2-12d landed the decoded
+  masked-compound artifact C2 + `cmp` 17 + `-InterSearchM 64`; P2-12c2
+  added the compiled-SVT DIFFWTD `mask_type` oracle (`pi_seg` 10 rows) + the
+  l17 replay. FLAGGED AT `440d4ce`, NOT FIXED at `556f43b`: at `556f43b`
+  `src/l18_picmgmt/cdfavg.h:62` defined `UNIDIR_COMP_REFS = 9` (comment
+  "BWDREF_ALTREF_FRAMES + 1") and its `uni_comp_ref_cdf` at `:165` was
+  `[3][8][3]` vs the reference `[3][3][3]`, so l18 `avg_cdf_symbols`
+  averaged 8 columns of which 5 were never CDF-filled;
+  `TOTAL_UNIDIR_COMP_REFS` (9) was conflated with `UNIDIR_COMP_REFS` (4);
+  l7 `inter_symbols.h:122` already had 4. RESOLVED in P2-12e `092d933`
+  (follows `556f43b`): `cdfavg.h:62` 9 -> 4, `:166` `[3][3][3]` (144 -> 54
+  B), plus the `test_encdec.cpp` dimension pin (see the P2-12e bullet
+  above). Next: P2-13 artifact D (OBMC + warped motion), P2-14 artifact E
+  (GM + GLOBALMV), P2-15 artifact F (inter-intra + IFS), P2-16 close.
+  - NOTE (measured discrepancies at `c19fbc4`/`fe87e45`): (1) the l17
+    `TEST_CASE` count in source is 199 at `c19fbc4` (198 at `6257c43` plus
+    `test_p2_12c_mask_golden.cpp`'s one case), and the new case contains 152
+    assertions (15 checks per row x 10 rows + 2 `REQUIRE`s) if all pass, so
+    a build that links the new case should report 199/199 / 165,818. The
+    `c19fbc4` message reports 198/198 / 165,666, and the live
+    `build/src/l17_inter/Release/av1_l17_inter_tests.exe` (16:27:11) indeed
+    lists 198 cases, does not list `golden pi_seg`, and reports 198/198 /
+    165,666; its generated `av1_l17_inter_tests.vcxproj` does not mention
+    the new file (the `test_p2_12c_mask_golden.obj` exists in the build tree
+    at 16:25:49, so CMake was not re-run before the reported GREEN/ctest).
+    The RED run (`1 case | 0 passed | 1 failed`) came from an executable
+    that did include the case. Recorded, not silently: the new case's GREEN
+    counts are derived (199 / 165,818), not measured, and a reconfigure +
+    rebuild + l17/ctest re-run is a follow-up. (2) l6: the `fe87e45` and
+    `c19fbc4` messages repeat `374/374 / 552,980` from `440d4ce`, but P2-12d
+    extends the `cmp` replay from 5 to 6 rows, adding 139 assertions
+    (4 per-row + 7 x 15 candidate checks + 1 `numCands` + 7 x 4 rate checks +
+    1 argmin check) -> 553,119 derived; the l6 exe does not start in this
+    build tree (0xC0000135), so this is derived, not measured. (3) the
+    `440d4ce` message cites the rate-bridge RED at `:69`; the REQUIRE is at
+    `:70` (`:69` is `loadSection16("uni_crt_rate ")`). (4) "first change at
+    line 5124 `sr_inter_swi`" in the P2-12b/12c messages is the 0-based row
+    index; the measured first changed 1-based line is 5,125. (5) "pre-P2-12c
+    prefix byte-identical" for `svt_rdo_gen.c` holds for all lines, with a
+    192,789-of-192,790-byte common prefix (the old trailing blank line is
+    the separator); the same holds at P2-12c2 (193,199 of 193,200 B).
 - G2 `golden_rdo` P2-12a/P2-12b update (`a288161`, `6257c43`). The P2-12a
   block is labeled `// Section 15 (P2-12a): multi-reference + compound
   oracle rows (artifact C)` (`main_rdo.c:1974` at `a288161` and `6257c43`)
