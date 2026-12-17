@@ -361,6 +361,7 @@ struct InterPdCtxCarrier {
     std::int32_t interpolationFilter;                  // frm_hdr->interpolation_filter
     const std::int32_t (*switchableInterpFacBits)[3];  // [SWITCHABLE_FILTER_CONTEXTS][3]
     int bsizeUv;                                       // blk_geom->bsize_uv (P2-9b)
+    int shape;                                         // ctx->shape (Part, P2-9b)
 };
 
 // The BlockModeInfo read surface the drivers consume (block_structures.h).
@@ -568,6 +569,49 @@ struct InterPredictionCarrier {
     std::uint8_t obmcIsLumaNeigh10bit;
     std::uint8_t obmcNeighborLumaPredReady;
     std::uint8_t obmcNeighborChromaPredReady;
+    // P2-9b: the IFS/dispatcher read surface (enc:2064-2205, :3816-3880).
+    double acBias;                 // scs->static_config.ac_bias
+    std::uint8_t isISlice;         // pcs->slice_type == I_SLICE
+    std::uint8_t temporalLayerIndex;
+    const std::int16_t (*yDequantQtx)[8]; // scs->enc_ctx->deq_8bit.y_dequant_qtx
+    std::uint8_t baseQIdx;         // ppcs->frm_hdr.quantization_params.base_q_idx
+    std::uint8_t bitDepth;         // 8 for the P2-9 cells
+    std::uint8_t encoderBitDepth;  // scs->static_config.encoder_bit_depth
+    std::uint32_t fullLambdaMd[2]; // ctx->full_lambda_md[EB_8_BIT_MD/EB_10_BIT_MD]
+    std::uint8_t mdStage;          // ctx->md_stage
+    std::uint8_t mdsDoIfs;         // ctx->mds_do_ifs
+    std::uint8_t mdsDoChroma;      // ctx->mds_do_chroma
+    std::uint8_t needHbdCompMds3;  // ctx->need_hbd_comp_mds3
+    std::uint8_t shape;            // ctx->shape (Part)
+    std::int32_t blkOrgX;          // ctx->blk_org_x
+    std::int32_t blkOrgY;          // ctx->blk_org_y
+    PictureBufferDesc* scratchPredictionPtr; // ctx->scratch_prediction_ptr
+    PictureBufferDesc* inputFrame16bit;      // pcs->input_frame16bit (hbd cells)
+    const NaUnitCarrier* reconNeighY;        // ctx->recon_neigh_y
+    const NaUnitCarrier* reconNeighCb;       // ctx->recon_neigh_cb
+    const NaUnitCarrier* reconNeighCr;       // ctx->recon_neigh_cr
+    std::int32_t gmWmtype[8];                // ppcs->global_motion[rf].wmtype
+    std::uint8_t enableDualFilter;           // scs->seq_header.enable_dual_filter
+    std::int32_t interpolationFilter;        // ppcs->frm_hdr.interpolation_filter
+    std::uint8_t isNoiseLevel;               // ppcs->is_noise_level
+    std::uint8_t pictureQp;                  // ppcs->picture_qp
+    std::uint8_t vqIfs;                      // scs->vq_ctrls.sharpness_ctrls.ifs
+    PredictIntraFn predictIntra;             // svt_av1_predict_intra_block
+    Pack2dFn pack2d;                         // svt_aom_pack2d_src
+};
+
+// The ModeDecisionCandidateBuffer surface interpolationFilterSearch /
+// interPuPredictionAv1 read and write (ModeDecisionCandidate::block_mi,
+// valid_luma_pred, skip_mode_allowed, fast_luma_rate, cand->wm_params_l0/l1,
+// cand_bf->pred).
+struct InterpCand {
+    BlockMiCarrier blockMi;
+    std::uint8_t validLumaPred;
+    std::uint8_t skipModeAllowed;
+    std::uint64_t fastLumaRate;
+    PictureBufferDesc* pred;
+    l17_inter::WarpedMotionParams wmParams0;
+    l17_inter::WarpedMotionParams wmParams1;
 };
 
 // The inter_chroma_4xn_pred xd read/write surface (the MacroBlockD mi grid,
@@ -747,6 +791,31 @@ bool isInterpNeededMd(const BlockMiCarrier* blockMi, int bsize, const std::int32
 // frm_hdr->interpolation_filter; ctx.switchableInterpFacBits carries
 // md_rate_est_ctx->switchable_interp_fac_bits; ctx.xd carries blk_ptr->av1xd.
 std::int32_t getSwitchableRate(const BlockMiCarrier& blockMi, const InterPdCtxCarrier& ctx, bool enableDualFilter);
+
+// interpolation_filter_search, enc_inter_prediction.c:2064-2205 (file-local
+// static in the reference; exported for the IFS oracle). Iterates the nine
+// (y,x) filter pairs (dual-filter off keeps the matched pairs only), takes
+// the rate-only RD arm for fullpel MVs (mv%8==0 for every used ref, plus
+// ppcs->is_not_scaled) and the prediction-dependent arm otherwise, applies
+// ifs_smooth_bias when vq_ctrls.sharpness_ctrls.ifs && ppcs->is_noise_level,
+// and updates cand.blockMi.interp_filters, valid_luma_pred, skip_mode_allowed
+// and fast_luma_rate. NAMED DEVIATION: the frame's interpolation filter is
+// carried as c.interpolationFilter and the switchable-rate row as
+// ctx.switchableInterpFacBits (the l16 carrier precedent).
+void interpolationFilterSearch(InterPredictionCarrier& c, InterPdCtxCarrier& ctx, InterpCand& cand,
+                               PictureBufferDesc* refPicList0, PictureBufferDesc* refPicList1,
+                               std::uint8_t hbdMd, std::uint8_t bitDepth);
+
+// svt_aom_inter_pu_prediction_av1, enc_inter_prediction.c:3816-3880: the
+// full inter-prediction dispatcher. getRefPicBuffer for ref_frame[0/1],
+// use_intrabc -> getReconPic + null ref1, the IFS gate
+// (mds_do_ifs && frm_hdr.interpolation_filter == SWITCHABLE && !use_intrabc
+// && isInterpNeededMd), the component-mask/chroma-skip rule for
+// md_stage >= MD_STAGE_1 && valid_luma_pred (DIFFWTD keeps luma), then the
+// interPrediction call with the blk_org ref origins and pred buffer origins
+// (0,0). 8-bit cells (hbd_md = 0); the hbd bit depth threads as in the
+// reference.
+void interPuPredictionAv1(std::uint8_t hbdMd, InterPredictionCarrier& c, InterPdCtxCarrier& ctx, InterpCand& cand);
 
 // pick_interintra_wedge, mode_decision.c:314-341. The reference's
 // pcs/ctx walls thread through the landed WedgePickCtx plus the wedge cost

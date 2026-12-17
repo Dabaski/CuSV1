@@ -2548,4 +2548,199 @@ std::int32_t getSwitchableRate(const BlockMiCarrier& blockMi, const InterPdCtxCa
     return interFilterCost;
 }
 
+// ---------- P2-9b: interpolation_filter_search + interPuPredictionAv1 ----------
+
+namespace {
+
+// is_inter_compound_mode, definitions.h:1603-1608 (NEAREST_NEARESTMV=17 ..
+// NEW_NEWMV=24).
+inline bool isInterpCompoundModeL17(int mode) {
+    return mode >= 17 && mode <= 24;
+}
+
+// Build the model_rd_for_sb carrier from the IFS/dispatcher state: the input
+// picture is pcs->ppcs->enhanced_pic (or pcs->input_frame16bit for the hbd
+// arm), the prediction buffer is cand.pred or ctx->scratch_prediction_ptr.
+ModelRdSbCtx makeModelRdSbCtx(const InterPredictionCarrier& c, const InterPdCtxCarrier& ctx,
+                              const PictureBufferDesc* pred, std::uint8_t bitDepth) {
+    ModelRdSbCtx m{};
+    const PictureBufferDesc* in = (bitDepth > 8 && c.inputFrame16bit)
+        ? c.inputFrame16bit
+        : ((c.pcs && c.pcs->ppcs) ? c.pcs->ppcs->enhancedPic : c.enhancedPic);
+    if (in) {
+        m.inputBuf[0] = in->yBuffer;
+        m.inputBuf[1] = in->uBuffer;
+        m.inputBuf[2] = in->vBuffer;
+        m.inputStride[0] = (std::uint32_t)in->yStride;
+        m.inputStride[1] = (std::uint32_t)in->uStride;
+        m.inputStride[2] = (std::uint32_t)in->vStride;
+    }
+    if (pred) {
+        m.predBuf[0] = pred->yBuffer;
+        m.predBuf[1] = pred->uBuffer;
+        m.predBuf[2] = pred->vBuffer;
+        m.predStride[0] = (std::uint32_t)pred->yStride;
+        m.predStride[1] = (std::uint32_t)pred->uStride;
+        m.predStride[2] = (std::uint32_t)pred->vStride;
+    }
+    m.blkOrgX = ctx.blkOrgX;
+    m.blkOrgY = ctx.blkOrgY;
+    m.bwidth = (std::uint32_t)ctx.bwidth;
+    m.bheight = (std::uint32_t)ctx.bheight;
+    m.bwidthUv = (std::uint32_t)ctx.bwidthUv;
+    m.bheightUv = (std::uint32_t)ctx.bheightUv;
+    m.bsize = ctx.bsize;
+    m.bsizeUv = ctx.bsizeUv;
+    m.ssX = c.ssX;
+    m.ssY = c.ssY;
+    m.acBias = c.acBias;
+    m.isISlice = c.isISlice;
+    m.temporalLayerIndex = c.temporalLayerIndex;
+    m.yDequantQtx = c.yDequantQtx;
+    m.baseQIdx = c.baseQIdx;
+    m.bitDepth = bitDepth;
+    return m;
+}
+
+}  // namespace
+
+// interpolation_filter_search, enc_inter_prediction.c:2064-2205.
+void interpolationFilterSearch(InterPredictionCarrier& c, InterPdCtxCarrier& ctx, InterpCand& cand,
+                               PictureBufferDesc* refPicList0, PictureBufferDesc* refPicList1,
+                               std::uint8_t hbdMd, std::uint8_t bitDepth) {
+    static const std::uint32_t kIfsSmoothBias[64] = {
+        130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130,
+        120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120,
+        110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110, 110,
+        100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100};
+    static const int32_t kFilterSets[9][2] = {
+        {0, 0}, {0, 1}, {0, 2}, {1, 0}, {1, 1}, {1, 2}, {2, 0}, {2, 1}, {2, 2},
+    };
+
+    const std::uint8_t enableDualFilter = c.enableDualFilter;
+    const std::uint32_t orgInterpFilters = cand.blockMi.interpFilters;
+    const bool secondRef = cand.blockMi.refFrame[1] > 0;
+    const bool isFp = (cand.blockMi.mv[0].x % 8 == 0) && (cand.blockMi.mv[0].y % 8 == 0) &&
+        (!secondRef || ((cand.blockMi.mv[1].x % 8 == 0) && (cand.blockMi.mv[1].y % 8 == 0))) &&
+        (c.isNotScaled != 0);
+    const std::uint32_t fullLambdaDivided =
+        hbdMd ? (c.fullLambdaMd[1] >> (2 * ((int)bitDepth - 8))) : c.fullLambdaMd[0];
+
+    assert(c.interpolationFilter == (std::int32_t)convolve::InterpFilter::SWITCHABLE);
+    assert(isInterpNeededMd(&cand.blockMi, ctx.bsize, c.gmWmtype));
+    // getSwitchableRate reads the frame filter from the InterPdCtxCarrier
+    // (the reference passes frm_hdr); keep the carrier's view in sync with c.
+    ctx.interpolationFilter = c.interpolationFilter;
+
+    const ObmcXd emptyXd{};
+    const ObmcXd& xd = ctx.xd ? *ctx.xd : emptyXd;
+
+    std::int32_t switchableRate = 0;
+    std::uint64_t rd = ~(std::uint64_t)0;
+    std::uint32_t bestFilters = 0;
+
+    // Loop over allowable filter combinations and select the best one.
+    for (unsigned int i = 0; i < 9; ++i) {
+        if (enableDualFilter == 0 && kFilterSets[i][0] != kFilterSets[i][1]) {
+            continue;
+        }
+        cand.blockMi.interpFilters = convolve::makeInterpFilters((convolve::InterpFilter)kFilterSets[i][0],
+                                                                 (convolve::InterpFilter)kFilterSets[i][1]);
+        const std::int32_t tmpRs = getSwitchableRate(cand.blockMi, ctx, enableDualFilter != 0);
+        std::uint64_t tmpRd;
+
+        if (isFp) {
+            tmpRd = (std::uint64_t)rdCost(fullLambdaDivided, tmpRs, 0);
+        } else {
+            // Skip the prediction if the interp filter matches the current
+            // interp filter for MDS1 or higher (previously performed at MDS0)
+            // and the 8-bit cell is in use.
+            const bool isPredBufferReady = (cand.validLumaPred != 0) &&
+                (cand.blockMi.interpFilters == orgInterpFilters) && (c.mdStage > 0) && (bitDepth == 8);
+            if (!isPredBufferReady) {
+                interPrediction(c, cand.blockMi, &cand.wmParams0, &cand.wmParams1, xd, ctx.bsize, c.shape,
+                                true /*use_precomputed_obmc*/,
+                                c.needHbdCompMds3 ? false : true /*use_precomputed_ii*/,
+                                c.reconNeighY, c.reconNeighCb, c.reconNeighCr, refPicList0, refPicList1,
+                                (std::uint16_t)ctx.blkOrgX, (std::uint16_t)ctx.blkOrgY, c.scratchPredictionPtr,
+                                0, 0, kPicBufDescLumaMask, (std::uint8_t)(hbdMd ? 10 : 8), 0, c.predictIntra,
+                                c.pack2d);
+            }
+            std::int32_t tmpRate = 0;
+            std::int64_t tmpDist = 0;
+            ModelRdSbCtx m = makeModelRdSbCtx(c, ctx, isPredBufferReady ? cand.pred : c.scratchPredictionPtr,
+                                              (std::uint8_t)(hbdMd ? 10 : 8));
+            modelRdForSb(m, 0, 0, &tmpRate, &tmpDist);
+            tmpRd = (std::uint64_t)rdCost(fullLambdaDivided, tmpRs + tmpRate, tmpDist);
+        }
+
+        if (c.vqIfs && c.isNoiseLevel) {
+            if (kFilterSets[i][0] == 1 || kFilterSets[i][1] == 1) {
+                tmpRd = (tmpRd * kIfsSmoothBias[c.pictureQp]) / 100;
+            }
+        }
+
+        if (tmpRd < rd) {
+            rd = tmpRd;
+            switchableRate = tmpRs;
+            bestFilters = cand.blockMi.interpFilters;
+        }
+    }
+
+    cand.blockMi.interpFilters = bestFilters;
+    // If a new interp filter was selected, the existing pred is not valid
+    // (unless it is a fullpel MV, where the filter does not impact pred).
+    if (!isFp && orgInterpFilters != bestFilters) {
+        cand.validLumaPred = 0;
+    }
+    // If filters are non-zero, cannot use skip_mode: IFS wins over skip_mode.
+    if (cand.skipModeAllowed && cand.blockMi.interpFilters != 0) {
+        cand.skipModeAllowed = 0;
+    }
+    cand.fastLumaRate += (std::uint64_t)switchableRate;
+}
+
+// svt_aom_inter_pu_prediction_av1, enc_inter_prediction.c:3816-3880.
+void interPuPredictionAv1(std::uint8_t hbdMd, InterPredictionCarrier& c, InterPdCtxCarrier& ctx,
+                          InterpCand& cand) {
+    const std::uint8_t bitDepth = hbdMd ? c.encoderBitDepth : 8;
+    const bool isCompound = isInterpCompoundModeL17(cand.blockMi.mode);
+    // The reference reads pcs->ppcs->is_not_scaled in both the IFS gate and
+    // the predictor; keep the carrier's copy in sync with the ppcs wall.
+    if (c.pcs && c.pcs->ppcs) c.isNotScaled = c.pcs->ppcs->isNotScaled;
+
+    PictureBufferDesc* refPicList0 = c.pcs ? getRefPicBuffer(*c.pcs, cand.blockMi.refFrame[0]) : nullptr;
+    PictureBufferDesc* refPicList1 = c.pcs ? getRefPicBuffer(*c.pcs, cand.blockMi.refFrame[1]) : nullptr;
+    if (cand.blockMi.useIntrabc) {
+        refPicList0 = c.pcs ? getReconPic(*c.pcs, hbdMd != 0) : nullptr;
+        refPicList1 = nullptr;
+    }
+
+    if (c.mdsDoIfs && c.interpolationFilter == (std::int32_t)convolve::InterpFilter::SWITCHABLE &&
+        !cand.blockMi.useIntrabc && isInterpNeededMd(&cand.blockMi, ctx.bsize, c.gmWmtype)) {
+        interpolationFilterSearch(c, ctx, cand, refPicList0, refPicList1, hbdMd, bitDepth);
+    }
+
+    std::uint32_t componentMask = c.mdsDoChroma ? kPicBufDescFullMask : kPicBufDescLumaMask;
+    // Skip luma prediction if the luma pred is already valid from an earlier
+    // stage (MDS1+), except for DIFFWTD which needs the luma samples for the
+    // mask generation.
+    if (c.mdStage >= 1 && cand.validLumaPred) {
+        if (componentMask == kPicBufDescFullMask && !c.needHbdCompMds3) {
+            if (!isCompound || cand.blockMi.interinterComp.type != CompoundDiffwtd) {
+                componentMask = kPicBufDescChromaMask;
+            }
+        }
+    }
+
+    const ObmcXd emptyXd{};
+    const ObmcXd& xd = ctx.xd ? *ctx.xd : emptyXd;
+    interPrediction(c, cand.blockMi, &cand.wmParams0, &cand.wmParams1, xd, ctx.bsize, c.shape,
+                    c.needHbdCompMds3 ? false : true /*use_precomputed_obmc*/,
+                    c.needHbdCompMds3 ? false : true /*use_precomputed_ii*/,
+                    c.reconNeighY, c.reconNeighCb, c.reconNeighCr, refPicList0, refPicList1,
+                    (std::uint16_t)ctx.blkOrgX, (std::uint16_t)ctx.blkOrgY, cand.pred, 0, 0, componentMask,
+                    (std::uint8_t)(hbdMd ? 10 : 8), 0, c.predictIntra, c.pack2d);
+}
+
 } // namespace inter
