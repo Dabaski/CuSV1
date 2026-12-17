@@ -28,6 +28,7 @@
 #include <md_slices2.h>
 #include <rate_est.h>
 
+#include "inter_grid_ctx.h"
 #include "inter_rate_bridge.h"
 
 namespace pipeline {
@@ -35,6 +36,7 @@ namespace {
 
 namespace mdc = pipeline::mdc;
 namespace amvp = motion::amvp;
+namespace gridctx = pipeline::gridctx;
 using l16_rdo::CandidateMv;
 using l16_rdo::InterCostCand;
 using l16_rdo::InterCostCandBuf;
@@ -42,19 +44,65 @@ using l16_rdo::InterCostCtx;
 using l16_rdo::InterCostPcs;
 using l16_rdo::InterInjectedCandidate;
 
-// The P2 artifact-A cell constants (docs/p2_m2_searched_me_design_2026-12-17.md
-// sec 2 / artifact cells).
-constexpr entropy::BlockSize kCellBsize = entropy::BLOCK_64X64;
-constexpr std::uint32_t kCellW = 64;
-constexpr std::uint32_t kCellH = 64;
-constexpr std::uint32_t kCellUvW = 32;
-constexpr std::uint32_t kCellUvH = 32;
+// The P2 cell constants (docs/p2_m2_searched_me_design_2026-12-17.md sec 2 /
+// artifact cells): a 64x64 4:2:0 8-bit frame, qindex 100, single reference
+// LAST, EIGHTAP_REGULAR, reduced_tx_set 1. P2-10 = one 64x64 leaf; P2-11 =
+// the 2x2 grid of 32x32 leaves inside the same 64x64 frame.
+constexpr std::uint32_t kFrameW = 64;
+constexpr std::uint32_t kFrameH = 64;
+constexpr std::uint32_t kFrameUvW = 32;
+constexpr std::uint32_t kFrameUvH = 32;
 constexpr std::int32_t kCellQindex = 100;
-constexpr int kCellBsizeL16 = 12;   // l16_rdo::BLOCK_64X64
-constexpr int kCellBsizeUvL16 = 9;  // l16_rdo::BLOCK_32X32
 constexpr int kMaxCands = (int)kInterDecisionMaxCands;
 constexpr int kMaxBufSlots = kMaxCands + 2;
 constexpr int kMaxRefTypeIdx = 8;
+
+// The per-leaf geometry (block origin / size + l16 bsize enum + ME offsets).
+struct LeafGeom {
+    std::uint32_t px{0};
+    std::uint32_t py{0};
+    std::uint32_t bw{64};
+    std::uint32_t bh{64};
+    std::uint32_t buv{32};
+    std::uint32_t buvH{32};
+    entropy::BlockSize bsize{entropy::BLOCK_64X64};
+    int bsizeL16{12};     // l16_rdo::BLOCK_64X64
+    int bsizeUvL16{9};    // l16_rdo::BLOCK_32X32
+    int miRow{0};
+    int miCol{0};
+    int leafMi{16};
+    int meBlockOffset{0};
+    int meCandOffset{0};
+};
+
+// The single 64x64 leaf (artifact A, lumaB 64).
+LeafGeom makeLeaf64() {
+    return LeafGeom{};
+}
+
+// A 32x32 leaf at Z-order leafIndex (0 TL, 1 TR, 2 BL, 3 BR) of the 2x2 grid.
+// The b64 ME candidate array indexes the 32x32 PUs at me_idx_85 offsets
+// 1..4 (svt_aom_get_me_block_offset, mode_decision.c:132-183): TL 1, TR 2,
+// BL 3, BR 4; me_cand_offset = me_block_offset * max_cand (4).
+LeafGeom makeLeaf32(int leafIndex) {
+    LeafGeom g{};
+    const int by = leafIndex / 2, bx = leafIndex % 2;
+    g.px = (std::uint32_t)(bx * 32);
+    g.py = (std::uint32_t)(by * 32);
+    g.bw = 32;
+    g.bh = 32;
+    g.buv = 16;
+    g.buvH = 16;
+    g.bsize = entropy::BLOCK_32X32;
+    g.bsizeL16 = 9;   // l16_rdo::BLOCK_32X32
+    g.bsizeUvL16 = 6; // l16_rdo::BLOCK_16X16
+    g.miRow = by * 8;
+    g.miCol = bx * 8;
+    g.leafMi = 8;
+    g.meBlockOffset = 1 + by * 2 + bx;
+    g.meCandOffset = g.meBlockOffset * 4;
+    return g;
+}
 
 // The P2 subpel-refinement control fixture: the reference md_subpel_me_controls
 // level-4 shape (enc_mode_config.c:3654-3675: USE_4_TAPS / EIGHTH_PEL /
@@ -227,15 +275,27 @@ struct DecisionState {
     motion::MeEntryCtx meFrame{};
     mdc::MdMeSbResults mdMe{};
 
+    // --- the leaf geometry (64x64 for P2-10, 32x32 grid leaf for P2-11) ---
+    LeafGeom leaf{};
+
     // --- AMVP (l5) + the l16 views the injectors read ---
     amvp::Av1Common cm{};
     amvp::MacroBlockD ampXd{};
-    amvp::MbModeInfo miCell{};
+    // The extent-filled owner-pointer grids: P2-11's 2x2 grid of 32x32 leaves
+    // (l5 MbModeInfo for generate_av1_mvp_table / mode ctx; l16 InterBlockMi
+    // for collect_neighbors_ref_counts / the fast-cost xd). Unwritten cells
+    // point at the intra defaults; a decided leaf fills its 8x8 mi extent.
+    amvp::MbModeInfo gridCells[4]{};
+    amvp::MbModeInfo gridIntra{};
     amvp::MbModeInfo* miGrid[16 * 16]{};
+    l16_rdo::InterBlockMi l16Cells[4]{};
+    l16_rdo::InterBlockMi l16Intra{};
+    const l16_rdo::InterBlockMi* l16Grid[16 * 16]{};
     amvp::WarpedMotionParams gmParams[8]{};
     amvp::CandidateMv amvpStack[amvp::kModeCtxRefFrames][8]{};
     std::uint8_t amvpRefCount[amvp::kModeCtxRefFrames]{};
     std::int16_t amvpModeCtx[amvp::kModeCtxRefFrames]{};
+    gridctx::GridAmvpOutput mvp{};
 
     // --- the injector carriers ---
     InterInjectedCandidate injCand[kMaxCands]{};
@@ -275,16 +335,73 @@ struct DecisionState {
     std::uint32_t meSad{};
 };
 
-// The prediction wall's ref / input descriptors for the cell.
+// Reset the 2x2 grid state: every mi cell points at an intra default (the
+// reference's mi pointer grid always has a valid owner; a decided leaf fills
+// its extent). Row-major 16x16 mi grid over the 64x64 frame.
+void resetGrid(DecisionState& s) {
+    s.gridIntra = amvp::MbModeInfo{};
+    s.gridIntra.block_mi.mode = amvp::NEARESTMV;
+    s.gridIntra.block_mi.ref_frame[0] = amvp::kIntraFrame;
+    s.gridIntra.block_mi.ref_frame[1] = amvp::kNoneFrame;
+    s.gridIntra.block_mi.use_intrabc = 0;
+    s.gridIntra.bsize = (int)amvp::BLOCK_32X32;
+    s.gridIntra.partition = (int)amvp::PARTITION_NONE;
+    for (int i = 0; i < 16 * 16; ++i) s.miGrid[i] = &s.gridIntra;
+    for (int i = 0; i < 4; ++i) {
+        s.gridCells[i] = amvp::MbModeInfo{};
+        s.l16Cells[i] = l16_rdo::InterBlockMi{};
+    }
+    s.l16Intra = l16_rdo::InterBlockMi{};
+    s.l16Intra.mode = l16_rdo::NEARESTMV;
+    s.l16Intra.refFrame[0] = l16_rdo::INTRA_FRAME_MV;
+    s.l16Intra.refFrame[1] = l16_rdo::INTRA_FRAME_MV;
+    for (int i = 0; i < 16 * 16; ++i) s.l16Grid[i] = &s.l16Intra;
+}
+
+// Record a decided 32x32 leaf into both carrier grids (extent-filled over its
+// 8x8 mi block), so the next leaf's AMVP scan / mode ctx / ref counts see
+// exactly the neighbour the decoder will have decoded.
+void putGridLeaf(DecisionState& s, int leafIndex, const InterInjectedCandidate& inj) {
+    const int by = leafIndex / 2, bx = leafIndex % 2;
+    const int miRow = by * 8, miCol = bx * 8;
+    amvp::MbModeInfo& c = s.gridCells[leafIndex];
+    c = amvp::MbModeInfo{};
+    c.block_mi.mode = inj.mode;
+    c.block_mi.mv[0].as_int = (std::uint32_t)inj.mv[0];
+    c.block_mi.mv[1].as_int = (std::uint32_t)inj.mv[1];
+    c.block_mi.ref_frame[0] = inj.refFrame[0];
+    c.block_mi.ref_frame[1] = inj.refFrame[1];
+    c.block_mi.use_intrabc = 0;
+    c.bsize = (int)amvp::BLOCK_32X32;
+    c.partition = (int)amvp::PARTITION_NONE;
+    for (int r = 0; r < 8; ++r)
+        for (int cc = 0; cc < 8; ++cc) s.miGrid[(miRow + r) * 16 + (miCol + cc)] = &c;
+
+    l16_rdo::InterBlockMi& l = s.l16Cells[leafIndex];
+    l = l16_rdo::InterBlockMi{};
+    l.mode = (l16_rdo::PredictionMode)inj.mode;
+    l.mv[0].as_int = (std::uint32_t)inj.mv[0];
+    l.mv[1].as_int = (std::uint32_t)inj.mv[1];
+    l.refFrame[0] = (l16_rdo::MvReferenceFrame)inj.refFrame[0];
+    l.refFrame[1] = (l16_rdo::MvReferenceFrame)(inj.refFrame[1] < 0 ? 0 : inj.refFrame[1]);
+    l.interpFilters = inj.interpFilters;
+    l.motion_mode = l16_rdo::SIMPLE_TRANSLATION;
+    l.useIntrabc = 0;
+    for (int r = 0; r < 8; ++r)
+        for (int cc = 0; cc < 8; ++cc) s.l16Grid[(miRow + r) * 16 + (miCol + cc)] = &l;
+}
+
+// The prediction wall's ref / input descriptors for the cell / leaf.
 void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
+    const LeafGeom& g = s.leaf;
     s.pcs = inter::PictureControlSetGetPicCarrier{};
     s.ppcs = inter::PictureParentControlSetGetPicCarrier{};
     s.ref0Obj = inter::EbReferenceObjectCarrier{};
     s.ref0Wrap = inter::EbObjectWrapperCarrier{&s.ref0Obj};
     s.encDec = inter::EncDecContextCarrier{};
     s.ref0Desc = inter::PictureBufferDesc{};
-    s.ref0Desc.width = (int)kCellW;
-    s.ref0Desc.height = (int)kCellH;
+    s.ref0Desc.width = (int)kFrameW;
+    s.ref0Desc.height = (int)kFrameH;
     s.ref0Desc.bitDepth = 8;
     s.ref0Desc.yStride = (int)in.refStrideY;
     s.ref0Desc.uStride = (int)in.refStrideU;
@@ -294,8 +411,8 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.ref0Desc.vBuffer = const_cast<std::uint8_t*>(in.refV);
 
     s.inputDesc = inter::PictureBufferDesc{};
-    s.inputDesc.width = (int)kCellW;
-    s.inputDesc.height = (int)kCellH;
+    s.inputDesc.width = (int)kFrameW;
+    s.inputDesc.height = (int)kFrameH;
     s.inputDesc.bitDepth = 8;
     s.inputDesc.yStride = (int)in.srcStrideY;
     s.inputDesc.uStride = 32;
@@ -309,8 +426,8 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.pcs.refPicPtrArray[0][0] = &s.ref0Wrap;
     s.ppcs.enhancedPic = &s.inputDesc;
     s.ppcs.isNotScaled = 1;
-    s.ppcs.renderWidth = kCellW;
-    s.ppcs.renderHeight = kCellH;
+    s.ppcs.renderWidth = kFrameW;
+    s.ppcs.renderHeight = kFrameH;
     s.ppcs.isRef = 0;
     s.ppcs.encDecPtr = &s.encDec;
     s.encDec.reconPic = &s.inputDesc;
@@ -318,17 +435,17 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
 
     s.obmcXd = inter::ObmcXd{};
     for (int i = 0; i < 256; ++i) s.obmcGrid[i] = inter::ObmcNbMi{};
-    s.obmcXd.mi = &s.obmcGrid[0];
+    s.obmcXd.mi = &s.obmcGrid[g.miRow * 16 + g.miCol];
     s.obmcXd.miStride = 16;
-    s.obmcXd.n4W = 16;
-    s.obmcXd.n4H = 16;
-    s.obmcXd.upAvailable = 0;
-    s.obmcXd.leftAvailable = 0;
-    s.obmcXd.bsize = (int)kCellBsize;
-    s.obmcXd.mbToLeftEdge = 0;
-    s.obmcXd.mbToRightEdge = 0;
-    s.obmcXd.mbToTopEdge = 0;
-    s.obmcXd.mbToBottomEdge = 0;
+    s.obmcXd.n4W = g.leafMi;
+    s.obmcXd.n4H = g.leafMi;
+    s.obmcXd.upAvailable = (g.miRow > 0) ? 1 : 0;
+    s.obmcXd.leftAvailable = (g.miCol > 0) ? 1 : 0;
+    s.obmcXd.bsize = (int)g.bsize;
+    s.obmcXd.mbToLeftEdge = -(std::int32_t)g.px * 8;
+    s.obmcXd.mbToRightEdge = (std::int32_t)(64 - g.px - g.bw) * 8;
+    s.obmcXd.mbToTopEdge = -(std::int32_t)g.py * 8;
+    s.obmcXd.mbToBottomEdge = (std::int32_t)(64 - g.py - g.bh) * 8;
 
     s.predC = inter::InterPredictionCarrier{};
     s.predC.pcs = &s.pcs;
@@ -348,8 +465,8 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.segMaskBuf = s.segMaskBuf;
     s.predC.hasUv = 1;
     s.predC.intrapredBuf = nullptr;
-    s.predC.blkGeomBwidth = kCellW;
-    s.predC.blkGeomBheight = kCellH;
+    s.predC.blkGeomBwidth = g.bw;
+    s.predC.blkGeomBheight = g.bh;
     s.predC.acBias = 0.0;
     s.predC.isISlice = 0;
     s.predC.temporalLayerIndex = 0;
@@ -364,8 +481,8 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.mdsDoChroma = 0;
     s.predC.needHbdCompMds3 = 0;
     s.predC.shape = 0;
-    s.predC.blkOrgX = 0;
-    s.predC.blkOrgY = 0;
+    s.predC.blkOrgX = (std::int32_t)g.px;
+    s.predC.blkOrgY = (std::int32_t)g.py;
     s.predC.scratchPredictionPtr = &s.predDesc;
     s.predC.reconNeighY = nullptr;
     s.predC.reconNeighCb = nullptr;
@@ -380,14 +497,14 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.pack2d = nullptr;
 
     s.predCtx = inter::InterPdCtxCarrier{};
-    s.predCtx.bwidth = kCellW;
-    s.predCtx.bheight = kCellH;
-    s.predCtx.bwidthUv = kCellUvW;
-    s.predCtx.bheightUv = kCellUvH;
-    s.predCtx.bsize = (int)kCellBsize;
-    s.predCtx.bsizeUv = (int)entropy::BLOCK_32X32;
-    s.predCtx.blkOrgX = 0;
-    s.predCtx.blkOrgY = 0;
+    s.predCtx.bwidth = g.bw;
+    s.predCtx.bheight = g.bh;
+    s.predCtx.bwidthUv = g.buv;
+    s.predCtx.bheightUv = g.buvH;
+    s.predCtx.bsize = (int)g.bsize;
+    s.predCtx.bsizeUv = (int)(g.buv == 16 ? entropy::BLOCK_16X16 : entropy::BLOCK_32X32);
+    s.predCtx.blkOrgX = (std::int32_t)g.px;
+    s.predCtx.blkOrgY = (std::int32_t)g.py;
     s.predCtx.tmpConvBuf = s.tmpConvBuf;
     s.predCtx.xd = &s.obmcXd;
     s.predCtx.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
@@ -434,9 +551,9 @@ void fillInterCostCtx(DecisionState& s) {
     c.nmvCostStack = s.rate.mvRate.nmvCostStack;
     c.mbmi = &s.icMbmi;
     c.xd = &s.icXd;
-    c.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
-    c.blkWidth = kCellW;
-    c.blkHeight = kCellH;
+    c.bsize = (l16_rdo::BlockSize)s.leaf.bsizeL16;
+    c.blkWidth = s.leaf.bw;
+    c.blkHeight = s.leaf.bh;
     c.skip_mode_ctx = 0;
     std::memcpy(c.inter_mode_ctx, s.interModeCtx, sizeof(c.inter_mode_ctx));
     c.approx_inter_rate = 0;
@@ -495,8 +612,8 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     const mdc::MdCand& c = *cand_bf.cand;
 
     s->predDesc = inter::PictureBufferDesc{};
-    s->predDesc.width = (int)kCellW;
-    s->predDesc.height = (int)kCellH;
+    s->predDesc.width = (int)s->leaf.bw;
+    s->predDesc.height = (int)s->leaf.bh;
     s->predDesc.bitDepth = 8;
     s->predDesc.yStride = (int)cand_bf.pred.stride;
     s->predDesc.uStride = 32;
@@ -537,6 +654,7 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
                               std::uint64_t luma_fast_dist) {
     DecisionState* s = static_cast<DecisionState*>(f.driverCtx);
     const mdc::MdCand& c = *cand_bf.cand;
+    const int candIdx = (int)(cand_bf.cand - s->fastCand);
 
     InterCostCand costCand{};
     costCand.block_mi.mode = (l16_rdo::PredictionMode)c.mode;
@@ -561,7 +679,9 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
     costCand.pred_mv[0].as_int = (std::uint32_t)c.pred_mv_as_int[0];
     costCand.pred_mv[1].as_int = (std::uint32_t)c.pred_mv_as_int[1];
     costCand.skip_mode_allowed = false;
-    costCand.drl_index = 0;
+    // The MdCand projection has no drl_index field: read the injected
+    // candidate's drlIndex (P2-11 BR leaf drl 1; P2-10 cells all drl 0).
+    costCand.drl_index = (candIdx >= 0 && candIdx < kMaxCands) ? s->injCand[candIdx].drlIndex : 0;
 
     fillInterCostCtx(*s);
 
@@ -587,82 +707,76 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
 }
 
 // ---------------------------------------------------------------------------
-// The AMVP step: generateAv1MvpTable for the no-neighbour single-ref leaf.
+// The AMVP step: generate_av1_mvp_table over the extent-filled neighbour grid
+// (P2-10: single 64x64 leaf with no neighbours; P2-11: a 32x32 grid leaf whose
+// above/left mbmi were decoded by the earlier Z-order leaves). Also fills the
+// l16 fast-cost xd neighbour surface (above/left InterBlockMi + ref counts).
 // ---------------------------------------------------------------------------
-void buildAmvp(DecisionState& s, const InterDecisionInput& in, const mdc::FlCtx& mc) {
-    (void)mc;
+void buildAmvp(DecisionState& s, const InterDecisionInput& in) {
+    const LeafGeom& g = s.leaf;
+    gridctx::GridAmvpInput gi{};
+    gi.grid = s.miGrid;
+    gi.miRows = 16;
+    gi.miCols = 16;
+    gi.miStride = 16;
+    gi.miRow = g.miRow;
+    gi.miCol = g.miCol;
+    gi.leafMi = g.leafMi;
+    gi.bsize = (int)g.bsize;
+    gi.blkOrgX = (std::int32_t)g.px;
+    gi.blkOrgY = (std::int32_t)g.py;
+    gi.sbSize = (int)amvp::BLOCK_64X64;
+    gi.allowHighPrecisionMv = in.allowHighPrecisionMv;
+    gridctx::GridAmvpOutput out{};
+    gridctx::gridAmvp(gi, &out);
+    s.mvp = out;
+
     s.cm = amvp::Av1Common{};
     s.cm.mi_rows = 16;
     s.cm.mi_cols = 16;
     s.cm.mi_stride = 16;
     for (int i = 0; i < amvp::kRefFrames; ++i) s.cm.ref_frame_sign_bias[i] = 0;
-
-    s.miCell = amvp::MbModeInfo{};
-    for (int i = 0; i < 16 * 16; ++i) s.miGrid[i] = &s.miCell;
-
     s.ampXd = amvp::MacroBlockD{};
-    s.ampXd.tile.mi_row_start = 0;
-    s.ampXd.tile.mi_row_end = 16;
-    s.ampXd.tile.mi_col_start = 0;
-    s.ampXd.tile.mi_col_end = 16;
-    s.ampXd.mi = &s.miGrid[0];
+    s.ampXd.mi = &s.miGrid[g.miRow * 16 + g.miCol];
     s.ampXd.mi_stride = 16;
-    s.ampXd.mi_row = 0;
-    s.ampXd.mi_col = 0;
-    s.ampXd.n4_w = 16;
-    s.ampXd.n4_h = 16;
-    s.ampXd.n8_w = 8;
-    s.ampXd.n8_h = 8;
-    s.ampXd.up_available = 0;
-    s.ampXd.left_available = 0;
-    s.ampXd.is_sec_rect = 0;
-    s.ampXd.mb_to_top_edge = 0;
-    s.ampXd.mb_to_bottom_edge = 0;
-    s.ampXd.mb_to_left_edge = 0;
-    s.ampXd.mb_to_right_edge = 0;
-    s.ampXd.chroma_up_available = 0;
-    s.ampXd.chroma_left_available = 0;
-    s.ampXd.above_mbmi = nullptr;
-    s.ampXd.left_mbmi = nullptr;
-    s.ampXd.chroma_above_mbmi = nullptr;
-    s.ampXd.chroma_left_mbmi = nullptr;
-    std::memset(s.ampXd.ref_mv_count, 0, sizeof(s.ampXd.ref_mv_count));
+    s.ampXd.mi_row = g.miRow;
+    s.ampXd.mi_col = g.miCol;
+    s.ampXd.n4_w = g.leafMi;
+    s.ampXd.n4_h = g.leafMi;
+    s.ampXd.n8_w = g.leafMi;
+    s.ampXd.n8_h = g.leafMi;
+    s.ampXd.up_available = (g.miRow > 0) ? 1 : 0;
+    s.ampXd.left_available = (g.miCol > 0) ? 1 : 0;
+    s.ampXd.above_mbmi = (g.miRow > 0) ? s.miGrid[(g.miRow - 1) * 16 + g.miCol] : nullptr;
+    s.ampXd.left_mbmi = (g.miCol > 0) ? s.miGrid[g.miRow * 16 + g.miCol - 1] : nullptr;
 
-    for (int i = 0; i < 8; ++i) {
-        s.gmParams[i] = amvp::WarpedMotionParams{};
-        s.gmParams[i].wmtype = amvp::IDENTITY;
-        for (int k = 0; k < 6; ++k) s.gmParams[i].wmmat[k] = 0;
-    }
-
-    amvp::MvRefSetup setup{};
-    setup.sbSize = (int)amvp::BLOCK_64X64;
-    setup.useRefFrameMvs = 0;
-    setup.allowHighPrecisionMv = in.allowHighPrecisionMv;
-    setup.sb64SqNo4xnGeom = 0;
-    setup.tplMvs = nullptr;
-    setup.curOrderHint = 0;
-    for (int l = 0; l < 2; ++l)
-        for (int i = 0; i < 4; ++i) setup.refOrderHints[l][i] = 0;
-    setup.orderHintInfo.enable_order_hint = 0;
-    setup.orderHintInfo.enable_jnt_comp = 0;
-    setup.orderHintInfo.enable_ref_frame_mvs = 0;
-    setup.orderHintInfo.order_hint_bits = 0;
-
-    const int refFrames[1] = {1};  // LAST_FRAME
-    amvp::generateAv1MvpTable(s.ampXd, s.cm, setup, s.gmParams, in.allowHighPrecisionMv, 0,
-                              (int)amvp::BLOCK_64X64, 0, 0, refFrames, 1, 0, false, s.amvpStack,
-                              s.amvpModeCtx, s.amvpRefCount);
-
-    // The l16 view the injectors / choose-best read (same layouts).
+    // The l16 view the injectors / choose-best / fast cost read (same layouts).
     static_assert(sizeof(amvp::Mv) == sizeof(l16_rdo::Mv), "Mv layout");
     static_assert(sizeof(amvp::CandidateMv) == sizeof(l16_rdo::CandidateMv), "CandidateMv layout");
     for (int i = 0; i < kMaxRefTypeIdx; ++i) {
-        s.refMvCount[i] = s.amvpRefCount[i];
-        s.interModeCtx[i] = s.amvpModeCtx[i];
+        s.amvpRefCount[i] = out.count[i];
+        s.amvpModeCtx[i] = out.modeCtx[i];
+        std::memcpy(s.amvpStack[i], out.stack[i], sizeof(s.amvpStack[i]));
+        s.refMvCount[i] = out.count[i];
+        s.interModeCtx[i] = out.modeCtx[i];
         for (int j = 0; j < 8; ++j) {
-            std::memcpy(&s.refMvStack[i][j], &s.amvpStack[i][j], sizeof(s.refMvStack[i][j]));
+            std::memcpy(&s.refMvStack[i][j], &out.stack[i][j], sizeof(s.refMvStack[i][j]));
         }
     }
+
+    // The l16 fast-cost neighbor surface: above/left InterBlockMi from the
+    // decoded leaves, neighbor ref counts from the l7-mirroring rule.
+    s.icXd = l16_rdo::InterCtxXd{};
+    s.icXd.mi = s.l16Grid;
+    s.icXd.miStride = 16;
+    s.icXd.upAvailable = (g.miRow > 0) ? 1 : 0;
+    s.icXd.leftAvailable = (g.miCol > 0) ? 1 : 0;
+    s.icXd.above_mbmi = (g.miRow > 0) ? s.l16Grid[(g.miRow - 1) * 16 + g.miCol] : nullptr;
+    s.icXd.left_mbmi = (g.miCol > 0) ? s.l16Grid[g.miRow * 16 + g.miCol - 1] : nullptr;
+    for (int i = 0; i < kMaxRefTypeIdx && i < (int)sizeof(s.icXd.refMvCount); ++i) {
+        s.icXd.refMvCount[i] = s.refMvCount[i];
+    }
+    l16_rdo::collectNeighborsRefCounts(&s.icXd);
 }
 
 // The choose-best-av1-mv-pred callback readRefineMeMvs uses.
@@ -686,10 +800,12 @@ void chooseBestCb(mdc::FlCtx& f, std::int32_t refPair, pipeline::Mv2 meMv, pipel
 }
 
 // ---------------------------------------------------------------------------
-// The ME step: the P2-5 motionEstimationB64 entry for b64 0 + readRefineMeMvs
-// with the real pruned subpel tree.
+// The ME steps: the P2-5 motionEstimationB64 entry for b64 0 (64x64 frame,
+// once; the b64 ME fills per-PU MVs for all 85 PUs) + readRefineMeMvs with the
+// real pruned subpel tree for the current leaf geometry (P2-10: the single
+// 64x64 leaf; P2-11: each 32x32 grid leaf reads its own PU slot 1..4).
 // ---------------------------------------------------------------------------
-void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
+void runMeB64(DecisionState& s, const InterDecisionInput& in) {
     const int border = DecisionState::kMeBorder;
     const std::uint32_t st = DecisionState::kMeStride;
     std::memset(s.refPad, 0, sizeof(s.refPad));
@@ -802,7 +918,15 @@ void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
     s.mdMe.total_me_candidate_index = s.meSb.totalMeCandidateIndex;
     s.mdMe.me_mv_array = s.meSb.meMvArray;
     s.mdMe.me_candidate_array = reinterpret_cast<l16_rdo::MeCandidate*>(s.meSb.meCandidateArray);
+}
 
+// The per-leaf subpel refinement: readRefineMeMvs over the current leaf
+// geometry with the b64 ME PU MV for this leaf (its own PU slot) and the
+// leaf's AMVP stack (chooseBestCb).
+void refineLeafMe(DecisionState& s, const InterDecisionInput& in) {
+    const int border = DecisionState::kMeBorder;
+    const std::uint32_t st = DecisionState::kMeStride;
+    const LeafGeom& g = s.leaf;
     mdc::MdSubPelCtrls ctrls = makeSubpelCtrls();
     mdc::PicBuf inputPic{};
     inputPic.buf = const_cast<std::uint8_t*>(in.srcY);
@@ -822,14 +946,14 @@ void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
 
     mdc::FlCtx& mc = s.fl;
     mc = mdc::FlCtx{};
-    mc.geom.bsize = kCellBsize;
-    mc.geom.bwidth = kCellW;
-    mc.geom.bheight = kCellH;
-    mc.geom.bwidth_uv = kCellUvW;
-    mc.geom.bheight_uv = kCellUvH;
-    mc.geom.sq_size = 64;
-    mc.blk_org_x = 0;
-    mc.blk_org_y = 0;
+    mc.geom.bsize = g.bsize;
+    mc.geom.bwidth = g.bw;
+    mc.geom.bheight = g.bh;
+    mc.geom.bwidth_uv = g.buv;
+    mc.geom.bheight_uv = g.buvH;
+    mc.geom.sq_size = g.bw;
+    mc.blk_org_x = (std::int32_t)g.px;
+    mc.blk_org_y = (std::int32_t)g.py;
     mc.sb_origin_x = 0;
     mc.sb_origin_y = 0;
     mc.nmv_vec_cost = s.rate.mvRate.nmvVecCost;
@@ -845,8 +969,8 @@ void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
     mc.me_q_index = (std::uint8_t)in.qindex;
     mc.md_subpel_skip_diag_refinement = ctrls.skip_diag_refinement;
     mc.meSbAddr = 0;
-    mc.meBlockOffset = 0;
-    mc.meCandOffset = 0;
+    mc.meBlockOffset = (std::uint32_t)g.meBlockOffset;
+    mc.meCandOffset = (std::uint32_t)g.meCandOffset;
     mc.totRefFrameTypes = 1;
     mc.refFrameTypeArr[0] = 1;  // LAST_FRAME
     mc.shape = 0;
@@ -860,7 +984,7 @@ void runMotionSearch(DecisionState& s, const InterDecisionInput& in) {
 
     mdc::readRefineMeMvs(&mc, inputPic, &s.mdMe, 4 /* max_l0 */, 8 /* max_refs */, 4 /* max_cand */,
                          (std::uint8_t)in.qindex, chooseBestCb, subpelTreeBinding, ctrls, mdc::MdNsqCtrls{},
-                         mdc::MdSqCtrls{}, 0, 0, 16, 16, false, false);
+                         mdc::MdSqCtrls{}, g.miRow, g.miCol, 16, 16, false, false);
 
     s.meMv = mc.sbMeMv[0][0].as_int;
     s.meFpMv = mc.fpMeMv[0][0].as_int;
@@ -902,7 +1026,7 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     s.bipCtrls.useL0L1Dev = 0xFF;
 
     s.nsCtrls = l16_rdo::InjNsCtrls{};
-    s.nsCtrls.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
+    s.nsCtrls.bsize = (l16_rdo::BlockSize)s.leaf.bsizeL16;
     s.nsCtrls.shape = (l16_rdo::Part)0;
     s.nsCtrls.iiEnabled = 0;
     s.nsCtrls.interIntraCfg = 0;
@@ -969,8 +1093,8 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     d.refMvCount = s.refMvCount;
     d.sbMeMv = sbMvRow;
     d.meResults = &s.meView;
-    d.meBlockOffset = 0;
-    d.meCandOffset = 0;
+    d.meBlockOffset = (std::uint32_t)s.leaf.meBlockOffset;
+    d.meCandOffset = (std::uint32_t)s.leaf.meCandOffset;
     d.chooseBest = &s.chooseBest;
     d.wmSampleInfoNum = s.wmSampleInfoNum;
     d.validPmeMv = nullptr;
@@ -1001,11 +1125,11 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     d.globalMotion = s.gmMd;
     d.gmSkipIdentity = true;
     d.allowHighPrecisionMv = in.allowHighPrecisionMv;
-    d.miRow = 0;
-    d.miCol = 0;
+    d.miRow = (std::uint32_t)s.leaf.miRow;
+    d.miCol = (std::uint32_t)s.leaf.miCol;
     d.cmpStore = &s.cmpStore;
     d.compCtrls = &s.compCtrls;
-    d.bsize = (l16_rdo::BlockSize)kCellBsizeL16;
+    d.bsize = (l16_rdo::BlockSize)s.leaf.bsizeL16;
     d.nsCtrls = &s.nsCtrls;
     d.nsWalls = &s.nsWalls;
     d.pruning = &s.pruning;
@@ -1062,12 +1186,12 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         s.bf[slot] = mdc::MdCandBf{};
         s.bf[slot].pred.buf = s.predStore[slot];
         s.bf[slot].pred.stride = 64;
-        s.bf[slot].pred.width = 64;
-        s.bf[slot].pred.height = 64;
+        s.bf[slot].pred.width = s.leaf.bw;
+        s.bf[slot].pred.height = s.leaf.bh;
         s.bf[slot].residual.buf = reinterpret_cast<std::uint8_t*>(s.residScratch);
         s.bf[slot].residual.stride = 64;
-        s.bf[slot].residual.width = 64;
-        s.bf[slot].residual.height = 64;
+        s.bf[slot].residual.width = s.leaf.bw;
+        s.bf[slot].residual.height = s.leaf.bh;
         s.bf[slot].fast_cost = &s.fastCostArr[slot];
         s.bf[slot].full_cost = &s.fullCostArr[slot];
         s.fastCostArr[slot] = 0;
@@ -1078,14 +1202,14 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
 
     mdc::FlCtx& fl = s.fl;
     fl = mdc::FlCtx{};
-    fl.geom.bsize = kCellBsize;
-    fl.geom.bwidth = kCellW;
-    fl.geom.bheight = kCellH;
-    fl.geom.bwidth_uv = kCellUvW;
-    fl.geom.bheight_uv = kCellUvH;
-    fl.geom.sq_size = 64;
-    fl.blk_org_x = 0;
-    fl.blk_org_y = 0;
+    fl.geom.bsize = s.leaf.bsize;
+    fl.geom.bwidth = s.leaf.bw;
+    fl.geom.bheight = s.leaf.bh;
+    fl.geom.bwidth_uv = s.leaf.buv;
+    fl.geom.bheight_uv = s.leaf.buvH;
+    fl.geom.sq_size = s.leaf.bw;
+    fl.blk_org_x = (std::int32_t)s.leaf.px;
+    fl.blk_org_y = (std::int32_t)s.leaf.py;
     fl.sb_origin_x = 0;
     fl.sb_origin_y = 0;
     fl.hbd_md = 0;
@@ -1157,6 +1281,8 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
     inputPic.stride = in.srcStrideY;
     inputPic.width = 64;
     inputPic.height = 64;
+    const std::uint32_t inputOrigin =
+        (std::uint32_t)s.leaf.py * in.srcStrideY + (std::uint32_t)s.leaf.px;
 
     // Every stage-0 candidate is processed: md_stage_1_count = md_stage_0_count
     // (the P2 projection chooses over all candidates; buffer_count = count + 1
@@ -1171,8 +1297,8 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         const std::uint32_t maxBuffers = count + 1;
         s.fl.target_class = (std::uint8_t)cls;
         s.fl.md_stage_1_count[cls] = count;
-        mdc::mdStage0(&s.fl, s.bfPtrs, s.fastCand, s.candTotal, inputPic, 0, bufferStart, maxBuffers,
-                      0 /* unipred_bias */, (std::uint8_t)in.qindex,
+        mdc::mdStage0(&s.fl, s.bfPtrs, s.fastCand, s.candTotal, inputPic, inputOrigin, bufferStart,
+                      maxBuffers, 0 /* unipred_bias */, (std::uint8_t)in.qindex,
                       (std::uint32_t)l16_rdo::EIGHTTAP_REGULAR_L16);
         // Map candidates of this class to their buffer slots in injection order.
         std::uint32_t k = 0;
@@ -1256,6 +1382,73 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
     blk->inter_mode_ctx = (std::int16_t)s.interModeCtx[1];
     blk->overlappable_neighbors = 0;
     blk->qindex = (std::uint8_t)s.fl.qp_index;
+}
+
+// Fill the P2-11 leaf metadata (contexts the fast cost / emission read).
+void fillGridLeafMeta(const DecisionState& s, const InterInjectedCandidate& inj, int leafIndex,
+                      InterGridLeafDecision* d) {
+    d->leafIndex = (std::uint32_t)leafIndex;
+    d->x = (std::int32_t)s.leaf.px;
+    d->y = (std::int32_t)s.leaf.py;
+    d->modeCtx = s.interModeCtx[1];
+    d->refMvCount = s.refMvCount[1];
+    for (int i = 0; i < 4; ++i) d->refMvWeight[i] = s.refMvStack[1][i].weight;
+    for (int i = 0; i < 8; ++i) d->neighborsRefCounts[i] = s.icXd.neighborsRefCounts[i];
+    d->estimateRefBits = s.estimateRefBits[1];
+    gridctx::drlContexts(s.mvp, 1, inj.mode, d->drlCtx, d->drlCtxNear);
+}
+
+// The explicit trace fixture -> fast cost for one candidate. The caller has
+// already set the state's context surface (inter_mode_ctx, ref stack/count,
+// xd neighbor ref counts, estimate bits); fillInterCostCtx re-copies them.
+std::uint64_t traceCandidateCost(DecisionState& s, const InterTraceCandInput& src, std::uint64_t fullLambda,
+                                 InterDecisionCand* c) {
+    c->mode = src.mode;
+    c->refFrame[0] = src.refFrame[0];
+    c->refFrame[1] = src.refFrame[1];
+    c->mv[0] = src.mv[0];
+    c->mv[1] = src.mv[1];
+    c->predMv[0] = src.predMv[0];
+    c->predMv[1] = src.predMv[1];
+    c->drlIndex = src.drlIndex;
+    c->candClass = 0;
+    c->lumaFastDist = src.lumaFastDist;
+
+    InterCostCand cand{};
+    cand.block_mi.mode = (l16_rdo::PredictionMode)src.mode;
+    cand.block_mi.mv[0].as_int = (std::uint32_t)src.mv[0];
+    cand.block_mi.mv[1].as_int = (std::uint32_t)src.mv[1];
+    cand.block_mi.refFrame[0] = (l16_rdo::MvReferenceFrame)src.refFrame[0];
+    cand.block_mi.refFrame[1] = (l16_rdo::MvReferenceFrame)src.refFrame[1];
+    cand.block_mi.interpFilters = 0;  // EIGHTAP_REGULAR pack
+    cand.block_mi.interinter_comp.type = l16_rdo::COMPOUND_AVERAGE_L16;
+    cand.block_mi.motion_mode = l16_rdo::SIMPLE_TRANSLATION;
+    cand.block_mi.numProjRef = 0;
+    cand.block_mi.interintraMode = 0;
+    cand.block_mi.interintraWedgeIndex = 0;
+    cand.block_mi.isInterintraUsed = 0;
+    cand.block_mi.useWedgeInterintra = 0;
+    cand.block_mi.compGroupIdx = 0;
+    cand.block_mi.compoundIdx = 0;
+    cand.block_mi.skip = 0;
+    cand.block_mi.skipMode = 0;
+    cand.block_mi.useIntrabc = 0;
+    cand.pred_mv[0].as_int = (std::uint32_t)src.predMv[0];
+    cand.pred_mv[1].as_int = (std::uint32_t)src.predMv[1];
+    cand.skip_mode_allowed = false;
+    cand.drl_index = src.drlIndex;
+
+    fillInterCostCtx(s);
+    InterCostCandBuf buf{};
+    buf.cand = &cand;
+    buf.fast_luma_rate = 0;
+    buf.fast_chroma_rate = 0;
+    const std::uint64_t cost =
+        l16_rdo::svtAomInterFastCost(&s.icCtx, &s.icPcs, &buf, fullLambda, src.lumaFastDist);
+    c->fastCost = cost;
+    c->fastLumaRate = buf.fast_luma_rate;
+    c->fastChromaRate = buf.fast_chroma_rate;
+    return cost;
 }
 
 }  // namespace
@@ -1345,11 +1538,18 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     if (in.srcY == nullptr || in.refY == nullptr) return kInterDecisionMaxCands;
     std::unique_ptr<DecisionState> sp(new DecisionState());
     DecisionState& s = *sp;
+    s.leaf = makeLeaf64();
     prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
     wirePrediction(s, in);
+    resetGrid(s);
 
-    buildAmvp(s, in, s.fl);
-    runMotionSearch(s, in);
+    buildAmvp(s, in);
+    fillInterCostCtx(s);
+    l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+    std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+
+    runMeB64(s, in);
+    refineLeafMe(s, in);
     runInjection(s, in);
 
     s.capture = true;
@@ -1363,6 +1563,95 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     const std::uint32_t chosen = localTrace.chosenIndex;
     if (blk != nullptr) fillClBlk(s, chosen, blk);
     return chosen;
+}
+
+void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& ctx,
+                       InterDecisionTrace* out) {
+    if (out == nullptr) return;
+    *out = InterDecisionTrace{};
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    s.leaf = makeLeaf32(0);
+    prepareDecisionState(s, kCellQindex, in.fullLambda, 1);
+
+    // The echoed neighbour-derived context inputs (dtrace2 row fields).
+    s.interModeCtx[1] = ctx.modeCtx;
+    s.refMvCount[1] = ctx.refMvCount;
+    for (int i = 0; i < 4; ++i) s.refMvStack[1][i].weight = ctx.refMvWeight[i];
+    s.icXd.above_mbmi = nullptr;
+    s.icXd.left_mbmi = nullptr;
+    s.icXd.upAvailable = 0;
+    s.icXd.leftAvailable = 0;
+    s.icXd.refMvCount[1] = ctx.refMvCount;
+    std::memcpy(s.icXd.neighborsRefCounts, ctx.neighborsRefCounts, sizeof(s.icXd.neighborsRefCounts));
+    fillInterCostCtx(s);
+    l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+    std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+
+    const std::uint32_t n =
+        in.numCands < kInterDecisionMaxTraceCands ? in.numCands : kInterDecisionMaxTraceCands;
+    out->numCands = n;
+    std::uint64_t costs[kInterDecisionMaxTraceCands];
+    for (std::uint32_t ci = 0; ci < n; ++ci) {
+        InterDecisionCand& c = out->cands[ci];
+        c = InterDecisionCand{};
+        costs[ci] = traceCandidateCost(s, in.cands[ci], in.fullLambda, &c);
+    }
+    out->chosenIndex = chooseBestInterCandidate(costs, n);
+    out->chosenCost = n ? costs[out->chosenIndex] : 0;
+    out->meMv = 0;
+    out->meFpMv = 0;
+    out->meSad = 0;
+}
+
+std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out) {
+    if (in.srcY == nullptr || in.refY == nullptr || out == nullptr) return 1;
+    *out = InterGridDecision{};
+    std::unique_ptr<DecisionState> sp(new DecisionState());
+    DecisionState& s = *sp;
+    s.leaf = makeLeaf64();
+    prepareDecisionState(s, in.qindex, in.fullLambda, in.allowHighPrecisionMv);
+    wirePrediction(s, in);
+    resetGrid(s);
+
+    // The b64 0 ME runs once on the 64x64 frame; each 32x32 leaf reads its own
+    // PU slot of the candidate array for the subpel refinement.
+    runMeB64(s, in);
+
+    for (int li = 0; li < (int)kInterGridLeaves; ++li) {
+        s.leaf = makeLeaf32(li);
+        wirePrediction(s, in);
+
+        // The leaf's neighbour-derived contexts: AMVP stack / mode ctx over
+        // the decoded-neighbour mi grid + l16 neighbor ref counts; then the
+        // fast-cost context surface (estimate_ref_frames_num_bits from the
+        // counts) before any candidate is ranked.
+        buildAmvp(s, in);
+        fillInterCostCtx(s);
+        l16_rdo::estimateRefFramesNumBits(&s.icCtx, &s.icPcs);
+        std::memcpy(s.estimateRefBits, s.icCtx.estimate_ref_frames_num_bits, sizeof(s.estimateRefBits));
+
+        refineLeafMe(s, in);
+        runInjection(s, in);
+
+        s.capture = true;
+        std::uint64_t costs[kMaxCands];
+        for (int i = 0; i < kMaxCands; ++i) costs[i] = 0;
+        runStage0(s, in, costs);
+
+        InterGridLeafDecision& ld = out->leaves[li];
+        ld = InterGridLeafDecision{};
+        buildTrace(s, &ld.trace);
+        const std::uint32_t chosen = ld.trace.chosenIndex;
+        fillClBlk(s, chosen, &ld.blk);
+        if (chosen < s.candTotal) {
+            fillGridLeafMeta(s, s.injCand[chosen], li, &ld);
+            // The chosen leaf becomes the neighbour the next leaf sees.
+            putGridLeaf(s, li, s.injCand[chosen]);
+        }
+        out->numLeaves = (std::uint32_t)(li + 1);
+    }
+    return 0;
 }
 
 }  // namespace pipeline

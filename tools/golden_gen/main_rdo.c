@@ -1857,6 +1857,119 @@ static void emit_inter_decision(void) {
     }
 }
 
+// P2-11a: the 2x2 searched-grid decision rows (artifact B). Per leaf, the
+// candidate list / luma distortions / ME triple / neighbour-derived contexts
+// are the port driver's measured fixture inputs (echoed in the row); the fast
+// costs and chosen index are the COMPILED-SVT svt_aom_inter_fast_cost over the
+// row's echoed context (mode_ctx, ref_mv_count, the first four ref-MV stack
+// weights, the eight neighbour ref counts). dtrace2 row layout:
+//   dtrace2 leaf lambda nc meMv meFpMv meSad modeCtx refMvCount
+//           w0 w1 w2 w3 nrc0..nrc7
+//           [mode rf0 rf1 mv0 pred0 drl lumaDist]*nc chosen [cost]*nc
+static void dt2_emit(int leafIdx, uint64_t lambda, int nc, const struct DtCand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, const int weights[4],
+                     const int nrc[8]) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = SIMPLE_TRANSLATION;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace2 %d %llu %d %d %d %u %d %d", leafIdx, (unsigned long long)lambda, nc, meMv, meFpMv,
+           meSad, modeCtx, refMvCount);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1, cands[i].mv0,
+               cands[i].pred0, cands[i].drl, (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_decision(void) {
+    dt_init_default_tables();
+
+    // Leaf 0 (TL, no neighbours): mode_ctx 0, empty ref-MV stack, no ref
+    // counts. ME fp MV (0,-32) -> subpel (0,-36); chosen NEWMV.
+    {
+        static const struct DtCand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 117184ULL},                    // NEARESTMV mv (0,0)
+            {16, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 16112ULL},              // NEWMV mv (0,-36)
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt2_emit(0, 33847ULL, 2, c, -2359296, -2097152, 838u, 0, 0, w, nrc);
+    }
+    // Leaf 1 (TR, left = TL): mode_ctx 50, stack [TL mv (0,-36)] weight 688,
+    // neighbour ref counts {0,1,...}; the refined ME MV equals the neighbour MV
+    // so the NEWMV candidate is deduped -> single NEARESTMV candidate.
+    {
+        static const struct DtCand c[1] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 23568ULL},  // NEARESTMV mv (0,-36)
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt2_emit(1, 33847ULL, 1, c, -2359296, -2097152, 954u, 50, 1, w, nrc);
+    }
+    // Leaf 2 (BL, above = TL): mode_ctx 50, stack [TL mv (0,-36)] weight 692;
+    // chosen NEWMV mv (-18,-32), predmv (0,-36), drl 0.
+    {
+        static const struct DtCand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 301296ULL},         // NEARESTMV mv (0,-36)
+            {16, LAST_FRAME, NONE_FRAME, -2031634, -2359296, 0, 184064ULL},  // NEWMV mv (-18,-32)
+        };
+        static const int w[4] = {692, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt2_emit(2, 33847ULL, 2, c, -2031634, -2031640, 11750u, 50, 1, w, nrc);
+    }
+    // Leaf 3 (BR, above = TR, left = BL): mode_ctx 84, stack [TR (0,-36) w
+    // 692, BL (-18,-32) w 688], neighbour ref counts {0,2,...}; chosen NEWMV
+    // mv (-26,-32), predmv (-18,-32), drl 1.
+    {
+        static const struct DtCand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 824512ULL},          // NEARESTMV mv (0,-36)
+            {16, LAST_FRAME, NONE_FRAME, -2031642, -2031634, 1, 483424ULL},   // NEWMV mv (-26,-32)
+        };
+        static const int w[4] = {692, 688, 0, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt2_emit(3, 33847ULL, 2, c, -2031642, -2031648, 30341u, 84, 2, w, nrc);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -1872,5 +1985,6 @@ int main(void) {
     emit_model_rd_curvfit();            // P2-8: appended at the end
     emit_model_rd_sb();                 // P2-9: appended at the end
     emit_inter_decision();              // P2-10: appended at the end
+    emit_inter_grid_decision();         // P2-11: appended at the end
     return 0;
 }

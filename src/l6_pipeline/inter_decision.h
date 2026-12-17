@@ -130,4 +130,49 @@ void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out);
 // (or kInterDecisionMaxCands on failure: null planes, wrong geometry).
 std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace);
 
+// ---------------------------------------------------------------------------
+// P2-11a: the per-leaf searched driver over the 2x2 grid of 32x32 leaves
+// (artifact B). Same 64x64 4:2:0 cell and fixture as artifact A; the four
+// leaves are decided in decode Z-order (TL, TR, BL, BR). Each leaf's AMVP
+// stack / DRL / mode_ctx and the single-ref neighbour contexts come from the
+// already-decided neighbours through the same rules the decoder mirrors
+// (generate_av1_mvp_table over the extent-filled mi grid,
+// compute_inter_mode_ctx_light, collect_neighbors_ref_counts).
+// ---------------------------------------------------------------------------
+constexpr std::uint32_t kInterGridLeaves = 4;
+
+struct InterGridLeafDecision {
+    std::uint32_t leafIndex;             // Z-order 0..3 (TL, TR, BL, BR)
+    std::int32_t x, y;                   // leaf pixel origin
+    cl::ClBlk blk;                       // the decided leaf (mode/MV/predmv/drl/mode ctx)
+    InterDecisionTrace trace;            // candidate list + luma dists + costs + chosen
+    std::int16_t modeCtx;                // inter_mode_ctx[LAST]
+    std::uint8_t refMvCount;             // ref_mv_count[LAST]
+    std::int32_t refMvWeight[4];         // ref_mv_stack[LAST][0..3].weight
+    std::uint8_t neighborsRefCounts[8];  // collect_neighbors_ref_counts result
+    std::uint64_t estimateRefBits;       // estimate_ref_frames_num_bits[LAST]
+    std::int8_t drlCtx[2];               // blk->drl_ctx (NEWMV): -1 slots when absent
+    std::int8_t drlCtxNear[2];           // blk->drl_ctx_near (NEARMV): -1 slots when absent
+};
+
+struct InterGridDecision {
+    std::uint32_t numLeaves;
+    InterGridLeafDecision leaves[kInterGridLeaves];
+};
+
+// Returns 0 on success, nonzero on bad input.
+std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out);
+
+// dtrace2 row replay: explicit candidate + neighbour-context fixture through
+// the same fast cost + chooser (estimate_ref_frames_num_bits is recomputed
+// from the echoed neighbor ref counts, as the compiled-SVT generator does).
+struct InterGridTraceContext {
+    std::int16_t modeCtx;
+    std::uint8_t refMvCount;
+    std::int32_t refMvWeight[4];
+    std::uint8_t neighborsRefCounts[8];
+};
+void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& ctx,
+                       InterDecisionTrace* out);
+
 }  // namespace pipeline
