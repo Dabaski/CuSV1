@@ -73,6 +73,16 @@
 #    tile carries the write_motion_mode symbols: TR SIMPLE (bit 0), BL and
 #    BR OBMC_CAUSAL (bit 1), so the decoder exercises the obmc_cdf bit and
 #    the OBMC prediction/blend through the real dav1d path)
+#         pwsh tools/verify_decode4.ps1 [-InterSearchW 64]
+#   (the P2-13b warped-motion inter mode: artifact D2 - the committed
+#    structural_inter_search64_warped.obu two-frame stream; frame 0 vs the
+#    gate's ecs432 keyframe recon, frame 1 vs the committed
+#    inter_search64_warped_recon.raw (the warped driver's recon, pinned by the
+#    l19 test). The inter header sets is_motion_mode_switchable = 1 and
+#    allow_warped_motion = 1 (SPS enable_warped_motion = 1, 89-bit header), and
+#    the tile carries the 3-symbol motion_mode_cdf symbols: TR WARPED (2), BL
+#    WARPED (2), BR OBMC (1), so the decoder exercises the motion_mode_cdf and
+#    the warped prediction through the real dav1d path)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -82,7 +92,8 @@ param(
     [int]$InterSearch2 = -1,
     [int]$InterSearchC = -1,
     [int]$InterSearchM = -1,
-    [int]$InterSearchO = -1
+    [int]$InterSearchO = -1,
+    [int]$InterSearchW = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -276,6 +287,87 @@ if ($InterSearchO -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "INTER-SEARCH-OBMC CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+if ($InterSearchW -ge 0) {
+    if ($InterSearchW -ne 64) {
+        Write-Output ("FAIL: unknown inter-search-warped geometry " + $InterSearchW + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64_warped.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_warped_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64_warped.raw"
+    Write-Output ("inter-search-warped i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Frame 0 = [0,6144) vs the gate's c32 keyframe
+    # recon (ecs432_recon_*); frame 1 = [6144,12288) vs the committed warped
+    # driver recon inter_search64_warped_recon.raw (Y 4096 + U 1024 + V 1024),
+    # pinned by the l19 P2-13b three-way test.
+    $f0 = @(
+        @{ name = "F0.Y"; tag = "ecs432_recon_y"; off = 0;    pixels = 4096 },
+        @{ name = "F0.U"; tag = "ecs432_recon_u"; off = 4096; pixels = 1024 },
+        @{ name = "F0.V"; tag = "ecs432_recon_v"; off = 5120; pixels = 1024 })
+    $f1 = @(
+        @{ name = "F1.Y"; roff = 0;    off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; roff = 4096; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; roff = 5120; off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 6144) {
+        Write-Output ("FAIL: committed warped recon has " + $recon.Length + " bytes (want 6144)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $f0) {
+        $rec = (Get-Content $gatePath | Select-String ("^" + $p.tag + " ")).Line -split " " |
+            Select-Object -Skip 1
+        if ($rec.Count -ne $p.pixels) {
+            Write-Output ("FAIL: gate " + $p.tag + " has " + $rec.Count + " values (want " +
+                          $p.pixels + ")"); $fail = 1; break
+        }
+        $want = [byte[]][int[]]$rec
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $want[$i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs gate " + $p.tag)
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    foreach ($p in $f1) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.roff + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed warped recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH-WARPED CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
         exit 0
     }
     exit 6

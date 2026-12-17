@@ -56,6 +56,120 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     const std::uint8_t blkW = static_cast<std::uint8_t>(ed.bwidth);
     const std::uint8_t blkH = static_cast<std::uint8_t>(ed.bheight);
 
+    // P2-13b: WARPED_CAUSAL arm. The decided leaf's warp model (wmtype AFFINE
+    // + wmmat from the decision's wm_params recovery) drives the l17 warp
+    // predictor (warpPlane/warpAffineC through encMakeInterPredictor isWm).
+    // 8-bit 4:2:0, single reference LAST; the chroma plane is warped only
+    // when the chroma block is at least 8x8 (32x32 leaf -> 16x16 chroma).
+    if (a.blk != nullptr && a.blk->block_mi.motion_mode == 2 /* WARPED_CAUSAL */ &&
+        a.ref_pic_l0 != nullptr) {
+        assert(a.is_16bit == 0);
+        l17_inter::WarpedMotionParams wm0 = l17_inter::defaultWarpParams;
+        l17_inter::WarpedMotionParams wm1 = l17_inter::defaultWarpParams;
+        wm0.wmtype = (l17_inter::TransformationType)a.blk->wm[0].wmtype;
+        for (int k = 0; k < 6; ++k) wm0.wmmat[k] = a.blk->wm[0].wmmat[k];
+        if (wm0.wmtype > l17_inter::Translation) (void)l17_inter::getShearParams(&wm0);
+
+        static thread_local std::uint16_t tmpConv[128 * 128 + 64 * 64];
+        static thread_local inter::PictureControlSetGetPicCarrier pcs{};
+        static thread_local inter::PictureParentControlSetGetPicCarrier ppcs{};
+        static thread_local inter::EbReferenceObjectCarrier ref0Obj{};
+        static thread_local inter::EbObjectWrapperCarrier ref0Wrap{};
+        static thread_local inter::PictureBufferDesc ref0{};
+        static thread_local inter::PictureBufferDesc enh{};
+        static thread_local inter::PictureBufferDesc pred{};
+        pcs = inter::PictureControlSetGetPicCarrier{};
+        ppcs = inter::PictureParentControlSetGetPicCarrier{};
+        ref0Obj = inter::EbReferenceObjectCarrier{};
+        ref0Wrap = inter::EbObjectWrapperCarrier{&ref0Obj};
+        enh = inter::PictureBufferDesc{};
+        enh.width = a.frame_width;
+        enh.height = a.frame_height;
+        enh.bitDepth = 8;
+        ppcs.enhancedPic = &enh;
+        pcs.ppcs = &ppcs;
+        pcs.refPicPtrArray[0][0] = &ref0Wrap;
+        ref0 = inter::PictureBufferDesc{};
+        ref0.width = a.frame_width;
+        ref0.height = a.frame_height;
+        ref0.bitDepth = 8;
+        ref0.yStride = (std::int32_t)a.ref_l0_stride;
+        ref0.uStride = (std::int32_t)a.ref_u_stride;
+        ref0.vStride = (std::int32_t)a.ref_v_stride;
+        ref0.yBuffer = const_cast<std::uint8_t*>(a.ref_pic_l0);
+        ref0.uBuffer = const_cast<std::uint8_t*>(a.ref_pic_u);
+        ref0.vBuffer = const_cast<std::uint8_t*>(a.ref_pic_v);
+        ref0Obj.referencePicture = &ref0;
+        const std::int16_t cx =
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> 1);
+        const std::int16_t cy =
+            static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> 1);
+        pred = inter::PictureBufferDesc{};
+        pred.width = a.frame_width;
+        pred.height = a.frame_height;
+        pred.bitDepth = 8;
+        pred.yStride = (std::int32_t)recon_y_stride;
+        pred.uStride = (std::int32_t)recon_u_stride;
+        pred.vStride = (std::int32_t)recon_v_stride;
+        pred.yBuffer = recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+        pred.uBuffer = recon_u + cx + static_cast<std::size_t>(cy) * recon_u_stride;
+        pred.vBuffer = recon_v + cx + static_cast<std::size_t>(cy) * recon_v_stride;
+
+        inter::InterPredictionCarrier c{};
+        c.pcs = &pcs;
+        c.superBlockSize = (int)a.super_block_size;
+        c.sfIdentity = sf;
+        c.enableOrderHint = false;
+        c.orderHintBits = 0;
+        c.isNotScaled = 1;
+        c.enhancedPic = &enh;
+        c.curOrderHint = 0;
+        c.tmpConvBuf = tmpConv;
+        c.hasUv = 1;
+        c.shape = a.shape;
+        c.blkGeomBwidth = ed.bwidth;
+        c.blkGeomBheight = ed.bheight;
+        c.blkOrgX = (std::int32_t)a.blk_org_x;
+        c.blkOrgY = (std::int32_t)a.blk_org_y;
+        c.miCols = 16;
+        c.miRows = 16;
+        c.ssX = 1;
+        c.ssY = 1;
+        c.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
+        c.bitDepth = 8;
+        c.encoderBitDepth = a.encoder_bit_depth;
+
+        inter::BlockMiCarrier bm{};
+        bm.mv[0].x = static_cast<std::int16_t>(a.blk->block_mi.mv[0][0]);
+        bm.mv[0].y = static_cast<std::int16_t>(a.blk->block_mi.mv[0][1]);
+        bm.mv[1].x = 0;
+        bm.mv[1].y = 0;
+        bm.interpFilters = a.blk->block_mi.interp_filters;
+        bm.refFrame[0] = static_cast<std::uint8_t>(a.blk->block_mi.ref_frame[0]);
+        bm.refFrame[1] = 0;
+        bm.useIntrabc = 0;
+        bm.mode = (int)a.blk->block_mi.mode;
+        bm.motionMode = 2;  // kWarpedCausal
+        bm.compoundIdx = 0;
+        bm.interinterComp.type = inter::CompoundAverage;
+        inter::ObmcXd xd{};
+        xd.bsize = (int)a.bsize;
+        xd.mbToLeftEdge = -(std::int32_t)a.blk_org_x * 8;
+        xd.mbToRightEdge =
+            ((std::int32_t)a.frame_width - (std::int32_t)a.blk_org_x - (std::int32_t)ed.bwidth) * 8;
+        xd.mbToTopEdge = -(std::int32_t)a.blk_org_y * 8;
+        xd.mbToBottomEdge =
+            ((std::int32_t)a.frame_height - (std::int32_t)a.blk_org_y - (std::int32_t)ed.bheight) * 8;
+        std::uint32_t l17Mask = 0;
+        if (a.component_mask & pipeline::kPictureBufferDescLumaMask) l17Mask |= inter::kPicBufDescLumaMask;
+        if (a.component_mask & pipeline::kPictureBufferDescChromaMask) l17Mask |= inter::kPicBufDescChromaMask;
+        inter::interPrediction(c, bm, &wm0, &wm1, xd, (int)a.bsize, (int)a.shape, true, true, nullptr,
+                               nullptr, nullptr, &ref0, nullptr, (std::uint16_t)a.blk_org_x,
+                               (std::uint16_t)a.blk_org_y, &pred, 0, 0, l17Mask, 8, 0, nullptr,
+                               nullptr);
+        return;
+    }
+
     // P2-13a: OBMC arm. The decided leaf's motion mode is OBMC_CAUSAL; the
     // l17 dispatcher runs the reference av1_inter_prediction_obmc path
     // (enc_prediction.cpp:1718-1812): precompute the above/left neighbour

@@ -2960,7 +2960,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                     plan.drlIndex = blk.drl_index;
                     plan.allowHighPrecisionMv = searchedAllowHighPrecisionMv;
                     plan.motionMode = (std::uint8_t)blk.block_mi.motion_mode;
-                    plan.numProjRef = 0;
+                    plan.numProjRef = (std::uint8_t)blk.numProjRef;
                     plan.isMotionModeSwitchable = (motionModeLevel != 0) ? 1 : 0;
                     plan.allowWarpedMotion = (motionModeLevel == 2) ? 1 : 0;
                     writeSearchedInterGridLeaf(w, fc, zi, plan);

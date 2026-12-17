@@ -125,6 +125,37 @@ std::uint32_t encodeSearchedInterObmcFrame(std::uint8_t* dst, std::uint32_t dst_
                                            pixels::Plane* recon1V = nullptr,
                                            pipeline::InterGridDecision* gridOut = nullptr);
 
+// P2-13b: artifact D2 (warped motion) - the searched 2x2 warped-motion
+// two-frame stream. Same composition as encodeSearchedInterObmcFrame (frame
+// 0 = CS4 S=32 keyframe), except:
+//   - frame 1 source is CS4 rotated 6 degrees about the frame centre (luma
+//     (32,32), chroma (16,16)) and bilinearly resampled, so the local motion
+//     is non-translational and the neighbour-fitted affine model predicts
+//     the TR/BL leaves better than a single translation;
+//   - the decision runs with enableWarped = 1: wm_level 1 controls (enabled,
+//     use_wm_for_mvp 1, 16 refinement iterations, refine_diag 1, refine_level
+//     0), svt_aom_init_wm_samples over the decoded-neighbour grid, the real
+//     P2-8 wm refinement + warped_motion_parameters bridge, and frame header
+//     allow_warped_motion = 1 (SPS enable_warped_motion = 1);
+//   - the emitted tile carries the 3-symbol motion_mode_cdf symbol for the
+//     WARPED leaves (and the OBMC bit for the OBMC leaf) and the TU uses
+//     assembleTwoFrameTUv6 with the 89-bit allow_warped_motion header;
+//   - the prediction at emission uses the carried warp model (wmtype AFFINE +
+//     wmmat) through the l17 warp predictor for motion_mode == WARPED_CAUSAL.
+// Decisions (oracle): TL NEWMV mv (-14,10) SIMPLE; TR NEWMV mv (-14,-12)
+// WARPED num_proj_ref 1; BL NEARESTMV mv (-14,10) WARPED num_proj_ref 2;
+// BR NEWMV mv (-15,-21) OBMC drl 1 num_proj_ref 3. Returns 0 on geometry /
+// decision-oracle / assembly failure. The output is the committed
+// structural_inter_search64_warped.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchW 64).
+std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                             const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                             const pixels::Plane& srcV,
+                                             pixels::Plane* recon1Y = nullptr,
+                                             pixels::Plane* recon1U = nullptr,
+                                             pixels::Plane* recon1V = nullptr,
+                                             pipeline::InterGridDecision* gridOut = nullptr);
+
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
 // frame-0 source (64x64 / 32x32):

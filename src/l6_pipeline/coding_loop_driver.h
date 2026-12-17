@@ -279,6 +279,13 @@ struct ClBlk {
     PaletteInfo* palette_info;
     std::uint8_t palette_size[2];
     BlockModeInfo block_mi;
+    // P2-13b: the decided warped-motion parameters (wmtype + wmmat[6], the
+    // l5 amvp warp shape) and the projection sample count. The decoder
+    // re-derives the same model from the decoded neighbour grid and the coded
+    // MV; the emitter carries the decided values so its prediction matches.
+    // Zero/IDENTITY for all non-warped cells.
+    motion::amvp::WarpedMotionParams wm[2];
+    std::int32_t numProjRef;
     Mv2 predmv[2];  // unipred MV stored in idx 0
     std::uint32_t overlappable_neighbors;
     std::int16_t inter_mode_ctx;

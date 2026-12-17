@@ -380,6 +380,13 @@ struct DecisionState {
     std::uint32_t overlappableNeighbors{0};
     l16_rdo::InjNsDriverCtxt nsDriverCtxt{};
     l16_rdo::ObmcRefineCtx obmcRefineCtx{};
+    // P2-13b: warped-motion sample cache (ctx->wm_sample_info[8] of
+    // adaptive_mv_pred.c:1752), the wm refinement context, the refinement
+    // predictor scratch, and the per-reference sample counts the injectors
+    // read as wm_sample_info_num.
+    motion::amvp::WmSampleInfo wmSamples[8]{};
+    l16_rdo::WmRefineCtx wmRefineCtx{};
+    std::uint8_t wmScratch[64 * 64]{};
 
     // --- ME fixture (the P2-5 MeEntryFixture shape) ---
     static constexpr std::uint32_t kMeStride = 128;
@@ -805,10 +812,84 @@ void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t f
 // ---------------------------------------------------------------------------
 // The prediction callable (fastLoopCore predTable[1]).
 // ---------------------------------------------------------------------------
+void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf);
+
+// P2-13b: the l16 carrier's wm params -> the l17 prediction shape. The
+// WARPED_CAUSAL path needs the derived shear quad (alpha/beta/gamma/delta),
+// which the reference's find_projection sets through svt_get_shear_params;
+// the l16 carrier keeps only wmtype + wmmat, so the quad is re-derived from
+// wmmat with the landed getShearParams (idempotent over the same wmmat).
+l17_inter::WarpedMotionParams toL17Wm(const l16_rdo::WmParamsMd& w, bool applyShear) {
+    l17_inter::WarpedMotionParams out{};
+    out.wmtype = (l17_inter::TransformationType)w.wmtype;
+    for (int i = 0; i < 6; ++i) out.wmmat[i] = w.wmmat[i];
+    out.alpha = 0;
+    out.beta = 0;
+    out.gamma = 0;
+    out.delta = 0;
+    out.invalid = 0;
+    if (applyShear && out.wmtype > l17_inter::Translation) {
+        (void)l17_inter::getShearParams(&out);
+    }
+    return out;
+}
+
+// P2-13b: predict one l16 injected candidate into dst (block-sized, stride
+// dstStride) through the l17 dispatcher with its motion mode and recovered
+// warp parameters. Shared by the mdStage0 prediction callable and the wm
+// motion refinement's inner prediction call (mode_decision.c:1992-2011).
+void predictInjected(DecisionState& s, const InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride) {
+    s.predDesc = inter::PictureBufferDesc{};
+    s.predDesc.width = (int)s.leaf.bw;
+    s.predDesc.height = (int)s.leaf.bh;
+    s.predDesc.bitDepth = 8;
+    s.predDesc.yStride = dstStride;
+    s.predDesc.uStride = 32;
+    s.predDesc.vStride = 32;
+    s.predDesc.yBuffer = dst;
+    s.predDesc.uBuffer = s.predUvScratch[0];
+    s.predDesc.vBuffer = s.predUvScratch[1];
+    s.predC.scratchPredictionPtr = &s.predDesc;
+
+    inter::InterpCand ic{};
+    ic.blockMi.mv[0].x = (std::int16_t)(inj.mv[0] & 0xFFFF);
+    ic.blockMi.mv[0].y = (std::int16_t)((inj.mv[0] >> 16) & 0xFFFF);
+    ic.blockMi.mv[1].x = (std::int16_t)(inj.mv[1] & 0xFFFF);
+    ic.blockMi.mv[1].y = (std::int16_t)((inj.mv[1] >> 16) & 0xFFFF);
+    ic.blockMi.interpFilters = (std::uint32_t)inj.interpFilters;
+    ic.blockMi.refFrame[0] = (std::uint8_t)inj.refFrame[0];
+    ic.blockMi.refFrame[1] = (std::uint8_t)(inj.refFrame[1] < 0 ? 0 : inj.refFrame[1]);
+    ic.blockMi.useIntrabc = (std::uint8_t)inj.useIntrabc;
+    ic.blockMi.mode = inj.mode;
+    ic.blockMi.motionMode = inj.motionMode;
+    ic.blockMi.interinterComp.type = (inter::CompoundType)inj.compoundType;
+    ic.blockMi.interinterComp.wedgeIndex = (std::uint8_t)inj.wedgeIndex;
+    ic.blockMi.interinterComp.wedgeSign = (std::uint8_t)inj.wedgeSign;
+    ic.blockMi.interinterComp.maskType = (inter::DiffwtdMaskType)inj.maskType;
+    ic.blockMi.compoundIdx = (std::uint8_t)inj.compoundIdx;
+    ic.pred = &s.predDesc;
+    ic.validLumaPred = 0;
+    ic.skipModeAllowed = 0;
+    ic.fastLumaRate = 0;
+    ic.wmParams0 = toL17Wm(inj.wmParamsL0, inj.motionMode == 2 /* WARPED_CAUSAL */);
+    ic.wmParams1 = toL17Wm(inj.wmParamsL1, false);
+
+    inter::interPuPredictionAv1(0, s.predC, s.predCtx, ic);
+}
+
 void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     DecisionState* s = static_cast<DecisionState*>(f.driverCtx);
     const mdc::MdCand& c = *cand_bf.cand;
-
+    // P2-13b: fastCand is indexed 1:1 with injCand (runStage0 copies every
+    // injected candidate in injection order), so the predicted candidate's
+    // recovered warp parameters are read from the matching injector entry.
+    const int ci = (int)(cand_bf.cand - s->fastCand);
+    if (ci >= 0 && ci < kMaxCands && ci < (int)s->candTotal) {
+        predictInjected(*s, s->injCand[ci], cand_bf.pred.buf, (int)cand_bf.pred.stride);
+        return;
+    }
+    // Defensive fallback: the MdCand projection without wm params (non-warped
+    // cells keep IDENTITY either way).
     s->predDesc = inter::PictureBufferDesc{};
     s->predDesc.width = (int)s->leaf.bw;
     s->predDesc.height = (int)s->leaf.bh;
@@ -832,8 +913,6 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     ic.blockMi.useIntrabc = c.use_intrabc;
     ic.blockMi.mode = (int)c.mode;
     ic.blockMi.motionMode = (int)c.motion_mode;
-    // P2-12b: the compound fields projected from the MdCand (single-ref
-    // candidates keep the zero defaults: AVERAGE, no mask).
     ic.blockMi.interinterComp.type = (inter::CompoundType)c.interinter_type;
     ic.blockMi.interinterComp.wedgeIndex = c.wedge_index;
     ic.blockMi.interinterComp.wedgeSign = c.wedge_sign;
@@ -849,6 +928,13 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     ic.wmParams1.wmtype = l17_inter::Identity;
 
     inter::interPuPredictionAv1(0, s->predC, s->predCtx, ic);
+}
+
+// P2-13b: the wm motion refinement's inner prediction callable
+// (mode_decision.c:1992-2011: svt_aom_inter_prediction over the candidate
+// with its recovered wm_params_l0 into the scratch predictor).
+void wmPredictAdapter(void* ctxt, InterInjectedCandidate* cand, std::uint8_t* predBuf, int predStride) {
+    predictInjected(*static_cast<DecisionState*>(ctxt), *cand, predBuf, predStride);
 }
 
 // ---------------------------------------------------------------------------
@@ -1311,6 +1397,21 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         s.obmcCtrls.transFaceOff = 0;
         s.obmcCtrls.refineLevel = 0;
     }
+    // P2-13b: the reference wm_level 1 control set (enc_mode_config.c:4467-
+    // 4486): enabled, use_wm_for_mvp 1, refinement_iterations 16,
+    // refine_diag 1, refine_level 0, lower_band_th 0, upper_band_th 0xFFFF.
+    // With allow_warped_motion = 1 the injectors add WARPED_CAUSAL twins of
+    // the simple candidates and refine NEWMV through the P2-8 wm driver.
+    const bool warpedOn = in.enableWarped != 0;
+    if (warpedOn) {
+        s.nsCtrls.wmEnabled = 1;
+        s.nsCtrls.wmUseForMvp = 1;
+        s.nsCtrls.wmRefineIters = 16;
+        s.nsCtrls.wmRefineLevel = 0;
+        s.nsCtrls.allowWarpedMotion = true;
+        s.nsCtrls.isMotionModeSwitchable = true;
+        s.nsCtrls.overlappableNeighbors = s.overlappableNeighbors;
+    }
 
     s.pruning = l16_rdo::RefPruningCtrls{};
     s.pruning.enabled = 0;
@@ -1348,6 +1449,61 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         for (int k = 0; k < 6; ++k) s.gmMd[i].wmmat[k] = 0;
     }
     std::memset(s.wmSampleInfoNum, 0, sizeof(s.wmSampleInfoNum));
+
+    // P2-13b: svt_aom_init_wm_samples (adaptive_mv_pred.c:1752-1774) over the
+    // decoded-neighbour mi grid, then the per-ref sample counts the injectors
+    // copy into num_proj_ref (:1558/:2568). Same function the decoder's
+    // sample derivation mirrors from its decoded grid.
+    if (warpedOn) {
+        motion::amvp::WmInitCtx wi{};
+        wi.allow_warped_motion = 1;
+        wi.bsize = s.leaf.bsizeL16;
+        wi.overlappable_neighbors = s.overlappableNeighbors;
+        wi.tot_ref_frame_types = s.totRefFrameTypes;
+        wi.ref_frame_type_arr = (const std::int8_t*)s.refTypeArr;
+        wi.sb_size = (int)motion::amvp::BLOCK_64X64;
+        s.ampXd.tile = motion::amvp::TileInfo{0, 16, 0, 16};
+        std::memset(s.wmSamples, 0, sizeof(s.wmSamples));
+        motion::amvp::initWmSamples(wi, s.cm, s.ampXd, s.wmSamples);
+        for (std::uint32_t ri = 0; ri < s.totRefFrameTypes; ++ri) {
+            const int rf = (int)s.refTypeArr[ri];
+            if (rf >= 0 && rf < 8) s.wmSampleInfoNum[rf] = (std::uint8_t)s.wmSamples[rf].num;
+        }
+        // The P2-8 wm refinement context (mode_decision.c:1911-2049).
+        l16_rdo::WmRefineCtx& wc = s.wmRefineCtx;
+        wc = l16_rdo::WmRefineCtx{};
+        wc.nmvVecCost = s.rate.mvRate.nmvVecCost;
+        wc.nmvCostStack = s.rate.mvRate.nmvCostStack;
+        wc.fullLambdaMd8 = in.fullLambda;
+        wc.inputYBuf = in.srcY;
+        wc.inputYStride = (int)in.srcStrideY;
+        wc.blkOrgX = (int)s.leaf.px;
+        wc.blkOrgY = (int)s.leaf.py;
+        wc.vf = mdc::mefnVf(s.leaf.bsize);
+        wc.allowHighPrecisionMv = (int)in.allowHighPrecisionMv;
+        wc.approxInterRate = 0;
+        wc.refineIterations = 16;
+        wc.refineDiag = 1;
+        wc.lowerBandTh = 0;
+        wc.upperBandTh = 0xFFFF;
+        wc.shutApprox = false;
+        wc.bsize = s.leaf.bsizeL16;
+        wc.bwidth = (int)s.leaf.bw;
+        wc.bheight = (int)s.leaf.bh;
+        wc.wmSampleInfo = s.wmSamples;
+        wc.xd = &s.ampXd;
+        wc.wmParamsFn = nullptr;
+        wc.wmParamsCtxt = nullptr;
+        wc.refMvStack = (const CandidateMv(*)[MAX_REF_MV_STACK_SIZE_MD])s.refMvStack;
+        wc.refMvCount = s.refMvCount;
+        wc.shutFastRate = false;
+        wc.drlModeFacBits = s.rate.me.drlModeFacBits;
+        wc.corruptedMvCheck = 0;
+        wc.predict = &wmPredictAdapter;
+        wc.predictCtxt = &s;
+        wc.scratchPred = s.wmScratch;
+        wc.scratchPredStride = 64;
+    }
 
     l16_rdo::InjInterDriver& d = s.drv;
     d = l16_rdo::InjInterDriver{};
@@ -1460,6 +1616,16 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         oc.drlModeFacBits = s.rate.me.drlModeFacBits;
         s.nsDriverCtxt = l16_rdo::InjNsDriverCtxt{};
         s.nsDriverCtxt.obmc = &oc;
+        if (warpedOn) {
+            s.nsDriverCtxt.wm = &s.wmRefineCtx;
+            s.nsDriverCtxt.wmSampleInfo = s.wmSamples;
+            s.nsDriverCtxt.wmXd = &s.ampXd;
+            s.nsDriverCtxt.wmBsize = s.leaf.bsizeL16;
+            s.nsDriverCtxt.wmBwidth = (int)s.leaf.bw;
+            s.nsDriverCtxt.wmBheight = (int)s.leaf.bh;
+            s.nsDriverCtxt.wmLowerBandTh = 0;
+            s.nsDriverCtxt.wmUpperBandTh = 0xFFFF;
+        }
         s.nsWalls.drivers = l16_rdo::makeInjNsDrivers(&s.nsDriverCtxt);
 
         inter::PrecomputeObmcCtx p{};
@@ -1727,6 +1893,20 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
     blk->block_mi.ref_frame[1] = inj.refFrame[1];
     blk->block_mi.interp_filters = inj.interpFilters;
     blk->block_mi.motion_mode = (std::uint8_t)inj.motionMode;
+    // P2-13b: carry the decided warp model + sample count to the emitter
+    // (IDENTITY / 0 for every non-warped candidate).
+    for (int r = 0; r < 2; ++r) {
+        blk->wm[r] = motion::amvp::WarpedMotionParams{};
+        blk->wm[r].wmtype = (motion::amvp::TransformationType)inj.wmParamsL0.wmtype;
+        for (int k = 0; k < 6; ++k) blk->wm[r].wmmat[k] = inj.wmParamsL0.wmmat[k];
+    }
+    blk->wm[1].wmtype = (motion::amvp::TransformationType)inj.wmParamsL1.wmtype;
+    for (int k = 0; k < 6; ++k) blk->wm[1].wmmat[k] = inj.wmParamsL1.wmmat[k];
+    if (blk->wm[0].wmtype == motion::amvp::IDENTITY) {
+        blk->wm[0].wmmat[2] = 1 << 16;
+        blk->wm[0].wmmat[5] = 1 << 16;
+    }
+    blk->numProjRef = inj.numProjRef;
     blk->block_mi.interintra_mode = (std::uint8_t)inj.interintraMode;
     blk->block_mi.angle_delta[0] = 0;
     blk->block_mi.angle_delta[1] = 0;

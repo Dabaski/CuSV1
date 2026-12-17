@@ -2098,6 +2098,136 @@ static void emit_inter_grid_obmc_decision(void) {
     }
 }
 
+// P2-13b: the WARPED 2x2 searched-grid decision rows (artifact D2). Same
+// hybrid oracle shape as dtrace3: per leaf the candidate descriptors (mode,
+// refs, mv, predmv, drl, motion_mode, num_proj_ref, luma distortion), ME
+// triple, neighbour-derived contexts and the overlappable-neighbour count are
+// the port driver's measured rotation-fixture inputs; the fast costs and
+// chosen index are the COMPILED-SVT svt_aom_inter_fast_cost over the row's
+// echoed context with frm_hdr.is_motion_mode_switchable = 1 and
+// allow_warped_motion = 1 (SPS enable_warped_motion = 1). The four leaves:
+// TL NEWMV (-14,10) SIMPLE (ov 0); TR NEWMV (-14,-12) WARPED npr 1; BL
+// NEARESTMV (-14,10) WARPED npr 2; BR NEWMV (-15,-21) OBMC drl 1 npr 3.
+// dtrace4 row layout is identical to dtrace3.
+static void dt4_emit(int leafIdx, uint64_t lambda, int nc, const struct Dt3Cand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, int ov,
+                     const int weights[4], const int nrc[8]) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    blk.overlappable_neighbors = (uint32_t)ov;
+    g_ppcs.frm_hdr.is_motion_mode_switchable = 1;
+    g_ppcs.frm_hdr.allow_warped_motion = 1;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = (MotionMode)cands[i].mm;
+        cand.block_mi.num_proj_ref = (uint8_t)cands[i].npr;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    g_ppcs.frm_hdr.is_motion_mode_switchable = 0;
+    g_ppcs.frm_hdr.allow_warped_motion = 0;
+    printf("dtrace4 %d %llu %d %d %d %u %d %d %d", leafIdx, (unsigned long long)lambda, nc, meMv,
+           meFpMv, meSad, modeCtx, refMvCount, ov);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1,
+               cands[i].mv0, cands[i].pred0, cands[i].drl, cands[i].mm, cands[i].npr,
+               (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_warped_decision(void) {
+    dt_init_default_tables();
+    // Leaf 0 (TL): no neighbours, ov 0 -> SIMPLE only; NEWMV (-14,10).
+    {
+        static const struct Dt3Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 945040ULL},
+            {16, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 0, 0, 408000ULL},
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt4_emit(0, 33847ULL, 2, c, 720882, 1114096, 23860u, 0, 0, 0, w, nrc);
+    }
+    // Leaf 1 (TR, left = TL): ov 1; NEWMV WARPED (-14,-12) npr 1 wins.
+    {
+        static const struct Dt3Cand c[6] = {
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 0, 1, 3002400ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 2, 1, 3026624ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 1, 1, 3002400ULL},
+            {16, LAST_FRAME, NONE_FRAME, -720908, 720882, 0, 0, 1, 114560ULL},
+            {16, LAST_FRAME, NONE_FRAME, -720910, 720882, 0, 2, 1, 19248ULL},
+            {16, LAST_FRAME, NONE_FRAME, -720918, 720882, 0, 1, 1, 107856ULL},
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt4_emit(1, 33847ULL, 6, c, -720908, -983056, 5756u, 50, 1, 1, w, nrc);
+    }
+    // Leaf 2 (BL, above = TL, top-right = TR): ov 1; NEARESTMV WARPED
+    // (-14,10) npr 2 wins over its SIMPLE twin at the same MV.
+    {
+        static const struct Dt3Cand c[6] = {
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 0, 2, 19984ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 2, 2, 7840ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 1, 2, 19984ULL},
+            {16, LAST_FRAME, NONE_FRAME, 1310734, 720882, 0, 0, 2, 17232ULL},
+            {16, LAST_FRAME, NONE_FRAME, 1114122, 720882, 0, 2, 1, 19136ULL},
+            {16, LAST_FRAME, NONE_FRAME, 1179662, 720882, 0, 1, 2, 16800ULL},
+        };
+        static const int w[4] = {688, 644, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt4_emit(2, 33847ULL, 6, c, 1310734, 1048584, 1342u, 50, 2, 1, w, nrc);
+    }
+    // Leaf 3 (BR, above = TR, left = BL, tl = TL): ov 2; refined OBMC NEWMV
+    // (-15,-21) drl 1 wins.
+    {
+        static const struct Dt3Cand c[6] = {
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 0, 3, 4617824ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 2, 3, 3979696ULL},
+            {13, LAST_FRAME, NONE_FRAME, 720882, 0, 0, 1, 3, 2225920ULL},
+            {16, LAST_FRAME, NONE_FRAME, -852000, -720910, 1, 0, 3, 1050432ULL},
+            {16, LAST_FRAME, NONE_FRAME, -1048611, -720910, 1, 2, 1, 1018192ULL},
+            {16, LAST_FRAME, NONE_FRAME, -1310735, -720910, 1, 1, 3, 642176ULL},
+        };
+        static const int w[4] = {692, 688, 0, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt4_emit(3, 33847ULL, 6, c, -852000, -983064, 62633u, 84, 2, 2, w, nrc);
+    }
+}
+
 // ===========================================================================
 // Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
 // ---------------------------------------------------------------------------
@@ -2665,5 +2795,6 @@ int main(void) {
     emit_inter_masked_compound();       // P2-12d: appended at the end
     emit_inter_mask_pick();             // P2-12c2: appended at the end
     emit_inter_grid_obmc_decision();    // P2-13a: appended at the end
+    emit_inter_grid_warped_decision();  // P2-13b: appended after the OBMC rows
     return 0;
 }
