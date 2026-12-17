@@ -1566,13 +1566,6 @@ inline bool isMotionVariationAllowedBsize(int bsize) {
     return kBlockSizeWide[bsize] >= 8 && kBlockSizeHigh[bsize] >= 8;
 }
 
-// is_global_mv_block, inter_prediction.h:382-:388 (the CONFIG_ENABLE_GLOBAL_
-// MOTION guard is live at 1 - the non-RTC build).
-inline int isGlobalMvBlock(int mode, int bsize, int type) {
-    return (mode == kPredGlobalMv || mode == kPredGlobalGlobalMv) && type > kTransformationTranslation &&
-        isMotionVariationAllowedBsize(bsize);
-}
-
 // is_inter_block, block_structures.h:124-:127. NAMED DEVIATION: the grid
 // ObmcNbMi carrier carries no use_intrabc flag, so is_intrabc_block folds
 // away for the GRID neighbors (the current block's own flag is carried in
@@ -1582,6 +1575,13 @@ inline int isInterBlock(const ObmcNbMi& mi) {
 }
 
 } // namespace
+
+// is_global_mv_block, inter_prediction.h:382-:388 (the CONFIG_ENABLE_GLOBAL_
+// MOTION guard is live at 1 - the non-RTC build).
+int isGlobalMvBlock(int mode, int bsize, int type) {
+    return (mode == kPredGlobalMv || mode == kPredGlobalGlobalMv) && type > kTransformationTranslation &&
+        isMotionVariationAllowedBsize(bsize);
+}
 
 // inter_chroma_4xn_pred, enc:3030-:3208.
 std::uint8_t interChroma4xnPred(const InterPredictionCarrier& c, Chroma4xnXd& xd, const BlockMiCarrier& blockMi,

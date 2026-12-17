@@ -535,8 +535,12 @@ constexpr int kSimpleTranslation = 0;
 constexpr int kObmcCausal = 1;
 constexpr int kWarpedCausal = 2;
 constexpr int kPredGlobalMv = 15;
-constexpr int kPredGlobalGlobalMv = 24;
+constexpr int kPredGlobalGlobalMv = 23;
 constexpr int kTransformationTranslation = 1; // TransformationType, definitions.h:1742
+
+// is_global_mv_block, inter_prediction.h:382-:388 (file-local in the
+// reference; exported for testability, the DF1 precedent).
+int isGlobalMvBlock(int mode, int bsize, int type);
 
 // The svt_aom_inter_prediction read/write surface: the pcs/ppcs/cm/scs walls
 // (the AMVP1 carrier precedent). The OBMC ready flags are in/out.
