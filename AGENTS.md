@@ -364,8 +364,9 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 386.81 s** (measured 2026-12-17 at fb556f1;
-  earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405; l4_intra
+- **ctest: 20/20 passed, 0 failed, 387.69 s** (measured 2026-12-17 at 0759629;
+  earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
+  fb556f1; l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
   quoting 19/19 are pre-M1 and stale.
@@ -391,13 +392,17 @@ ceiling, not a working encoder.
   (still_picture=0, 11 B), writeInterFrameHeaderV3 and assembleTwoFrameTUv3;
   the previously unexercised l7 inter header branches matched the independent
   walk byte-for-byte (l8 35/35 cases / 5717 assertions; ctest 20/20 @ 386.81 s;
-  GATE 886,881 B / 430 lines). The a4a inter OBU still carries the CS4
+  GATE 886,881 B / 430 lines). M1-a3c (d35d913 a3c2 TX_8X8/4X4, 4797b5a a3c3
+  cul DC-sign fix, 22f6096 a3c1 geometry + fractional luma mv (163,0) anchor,
+  2f71fdc a3c4 4:2:0 chroma ROUND_UV, 0759629 a3c5 TX_32X32; l19 16/16 cases /
+  39,796 assertions; ctest 20/20 @ 387.69 s) completed the l19/l6 seam; a3c6
+  TX_64X64 emission-domain and a3c7 residual-MV are deferred. The a4a inter OBU still carries the CS4
   keyframe tile for the assembly gate; the inter emission walk is a4b. The coding-loop
   drivers are called only from l6 tests with recording stubs; l6/l8 emit
   keyframe tile payloads/structural TUs only; l7 inter symbols and non-key
   header branches are ported but only called from l7 tests. No C ABI, CLI,
-  y4m or IVF exists. Next slices: a3c fractional-MV / chroma contract / tx coverage; a4b inter
-  emission walk + 2-frame decode gate; a4c 2x2 32x32 neighbor contexts + inter tx-type; a5 close.
+  y4m or IVF exists. Next slices: a4b inter emission walk + 2-frame decode gate; a4c 2x2 32x32
+  neighbor contexts + inter tx-type; a5 close.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

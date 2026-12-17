@@ -127,11 +127,15 @@ performInterCodingLoop + the three real adapters); M1-a4a LANDED fb556f1
 assembleTwoFrameTUv3, against an independent generator gate; l7's previously
 unexercised inter header branches matched byte-for-byte with no defect;
 GATE 885,347 -> 886,881 B / 427 -> 430 lines, +1,534 B = the 3 new lines
-only); M1-a3c (fractional-MV
-non-identity oracle; chroma ref-plane/subsampling contract; TX_8X8+ quantize
-coverage; mb-edge/frame-dim/superblock plumbing); M1-a4 (inter emission walk,
-non-key header, TU assembly, 2-frame decode gate); M1-a5 (committed artifact +
-conformance row).
+only); M1-a3c LANDED (d35d913 a3c2 TX_8X8+TX_4X4 quantize dispatch; 4797b5a
+a3c3 cul_level DC-sign fix via l3 computeCulLevel; 22f6096 a3c1 geometry
+contract + fractional-MV luma oracle, clamp anchor mv (163,0); 2f71fdc a3c4
+4:2:0 chroma U/V refs + ROUND_UV origin/dst; 0759629 a3c5 TX_32X32; l19
+16/16 cases / 39,796 assertions; l6 358/358; ctest 20/20 @ 387.69 s; GATE
+unchanged; a3c6 TX_64X64 emission-domain and a3c7 residual-MV NOT started);
+M1-a4b (inter emission walk encodeFrameInterQ single 64x64, l19 2-frame
+driver, committed structural_inter_64.obu, ffmpeg -Inter 64 decode gate);
+M1-a4c (2x2 32x32 neighbor contexts + inter tx-type); M1-a5 (close).
 Exit: keyframe + forced inter frame decode in ffmpeg/libdav1d; content 1:1
 vs encoder recon per plane; fixture committed; suite/GATE green.
 
@@ -229,21 +233,17 @@ build integration, pixel formats, validation harness, perf.
    luma 16x16 at (16,16), MV=0, zero residual; RED 1019 assertions; GREEN =
    offset the adapter dst; a1 test updated to the frame-base contract; l19
    5/5 / 8901 assertions; ctest 20/20 @ 380.36 s; GATE diff 0).
-2. M1-a3c (IN FLIGHT at this entry, per docs/m1_a3c_design_2026-12-17.md):
-   a3c2 (TX_8X8+TX_4X4 quantize dispatch), a3c3 (cul_level DC-sign fix; the
-   a2b inline cul omitted the DC-sign bits: 131 vs 3 for TX_16X16
-   coeff[0]=3,[1]=-6), a3c1 (geometry contract + fractional-MV luma anchor
-   mv (163,0); the interior fractional cases already pass at HEAD), a3c4
-   (4:2:0 chroma U/V refs + ROUND_UV), a3c5 (TX_32X32). a3c6 TX_64X64 and
-   a3c7 residual-MV are named later. Fractional-MV non-identity prediction through the driver against
-   an independent eight-tap transcription; chroma ref U/V planes + ROUND_UV
-   origin + subsampling in `InterPredictionArgs`/carrier; TX_8X8 (+ needed
-   sizes) in the quantize adapter; mb-edge/frame-dim/superblock geometry.
-3. M1-a4b: per `docs/m1_a4_design_2026-12-17.md` - inter emission walk (l7
-   symbols + contexts; encodeFrameInterQ single 64x64), l19 2-frame driver,
-   keyframe+inter 2-frame artifact, decode gate vs recon (a4a's header +
-   multi SPS + TU assembly already landed in fb556f1). Then a4c (2x2 32x32
-   neighbor contexts + inter tx-type).
+2. M1-a3c: LANDED (d35d913, 4797b5a, 22f6096, 2f71fdc, 0759629) - geometry
+   contract, fractional-MV luma oracle (clamp anchor mv (163,0)), 4:2:0
+   chroma U/V refs + ROUND_UV, TX_8X8/4X4/32X32 quantize dispatch, cul_level
+   DC-sign fix. a3c6 TX_64X64 emission-domain and a3c7 residual-MV are named
+   later (a4b's l6 emission chain does not need a3c6; a3c6 is needed only if
+   the 64x64 luma block runs through performInterCodingLoop).
+3. M1-a4b (NEXT): per `docs/m1_a4_design_2026-12-17.md` - inter emission walk
+   (l7 symbols + contexts; encodeFrameInterQ single 64x64), l19 2-frame
+   driver, committed structural_inter_64.obu, decode gate `-Inter 64` vs
+   inter64_recon_y/u/v (a4a's header + multi SPS + TU assembly already
+   landed in fb556f1). Then a4c (2x2 32x32 neighbor contexts + inter tx-type).
 4. M1-a5: close M1 (artifact + conformance row + register).
 5. M2: searched ME/inter modes; then M3 RD decision parity (re-baseline).
 6. P4 stream surface (multi-frame all-intra, CLI, C ABI, IVF) can be pulled

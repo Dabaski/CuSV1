@@ -6033,6 +6033,36 @@ Slices as actually landed:
     lines: 53 + 494 + 987 = 1,534 B; ecs4_gate.inc unchanged). Decoding the
     two-frame stream and the inter tile emission are a4b (the a4a gate inter
     tile is the CS4 c32 keyframe tile for both OBUs).
+  M1-a3c LANDED (5 commits, 2026-12-17): a3c2 d35d913 TX_8X8+TX_4X4 quantize
+    dispatch; a3c3 4797b5a cul_level DC-sign semantics via l3
+    computeCulLevel (the a2b inline cul omitted the DC-sign bits: RED
+    4/4/3/2 at HEAD -> 132/132/131/66; zero-DC unchanged); a3c1 22f6096
+    inter geometry contract + fractional-MV luma oracle (additive fields
+    ref_pic_u/v, ref_u/v_stride, frame_width/height, super_block_size,
+    mb_to_*_edge, subsampling_x/y on InterPredictionArgs and U/V refs on
+    InterCodingLoopCarrier; cl::buildInterPredictionArgs factored, shared
+    with a4b, dims pcs->aligned_width/height, sb c.sb_size, edges
+    (-org*8, (w-org-bw)*8, ...), ss=1,1, intrabc recon_y/u/v; luma arm
+    forwards sb/dims/edges; RED clamp anchor mv (163,0) at (16,16): HEAD
+    clamped 326->304, predicted col-35 copy, 251/256 cells differed, recon
+    213 vs 222, y_has_coeff 1 vs 0, eob.y 113 vs 0; interiors (1,0)/(3,-2)
+    already passed at HEAD - mutation-checked; independent Python oracle
+    matched the port on every cell; a3 direct-call test kept via zero-init
+    args); a3c4 2f71fdc 4:2:0 chroma contract (U/V refs + ROUND_UV origin/
+    dst, per-plane dims/strides, guarded legacy arm for the a3 fixture;
+    RED chroma recon_u 151 vs 154 / recon_v 178 vs 192, 258 failed; edge
+    anchor mv (200,0): true box keeps 200 -> pos (20,8) phase 8, U sum 5822,
+    V sum 10236; M4 legacy=false -> a3 chroma SIGSEGV (no silent luma
+    fallback), M5 luma-origin chroma -> 520 assertions; port matched every
+    oracle cell); a3c5 0759629 TX_32X32 dispatch (RED identity cul 128 from
+    sentinel DC vs 0; vector q 0:2,1:-3,2:1,32:-2, dq 0:4,1:-6,2:2,32:-4,
+    eob=6, cul=136). Final: l19 16/16 cases / 39,796 assertions; l6
+    358/358 / 531,450 assertions; full ctest 20/20 @ 387.69 s; GATE
+    886,881 B / 430 lines / diff 0 (not touched). a3c6 TX_64X64
+    emission-domain and a3c7 residual-MV NOT started (named later). Process
+    note: one a3c1 ctest showed stale-exe failures after a mutation restore
+    kept an older mtime (MSBuild skipped a recompile); fixed by touching the
+    source, verified 12/12, full rerun 20/20 - no source was wrong.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -6048,23 +6078,24 @@ UpdateStats are unbound. l6 emit loops write keyframe tile payloads only
 (pipeline.h:230-231); l8 assembles keyframe structural TUs only
 (still_picture=1, hardcoded KEY_FRAME/base_q_idx 0|100, one tile, square
 power-of-two dims); l7 inter symbols and non-key header branches exist but
-are only called by l7 tests; the a4a route now exercises the l7 non-key
-header branches through l8's writeInterFrameHeaderV3, but no inter tile has
-been emitted (the a4a inter OBU carries the CS4 keyframe tile for the
-assembly gate). No C ABI, CLI, y4m or IVF exists; no frame has been emitted
-through l19.
+    are only called by l7 tests; the a4a route now exercises the l7 non-key
+    header branches through l8's writeInterFrameHeaderV3, but no inter tile has
+    been emitted (the a4a inter OBU carries the CS4 keyframe tile for the
+    assembly gate). a3c enlarged the l19 adapters (luma edges/frame dims,
+    4:2:0 chroma, TX_8X8/4X4/32X32, cul fix) and factored
+    cl::buildInterPredictionArgs; zero production callers remain. No C ABI,
+    CLI, y4m or IVF exists; no frame has been emitted through l19.
 REVISED SLICE ORDER (the plan as described had a3 = drive
 perform_inter_coding_loop with real geometry + non-identity oracle; the
 landed a3 is narrower): M1-a3b driver integration + predictor origin
 contract (LANDED d30b405); M1-a4a header + multi SPS + 2-frame TU assembly
-(LANDED fb556f1); M1-a3c fractional-MV
-non-identity prediction oracle, chroma ref-plane/subsampling contract
-(InterPredictionArgs needs U/V ref planes, dims, mb-edges, superblock size),
-TX_8X8+ quantize coverage; M1-a4b inter emission walk (encodeFrameInterQ
-single 64x64) + l19 2-frame driver + decode gate; M1-a4c 2x2 32x32 neighbor
-contexts + inter tx-type; M1-a5 close (committed .obu artifact + conformance
-row). Design notes: docs/m1_a4_design_2026-12-17.md,
-docs/m1_a3c_design_2026-12-17.md.
+(LANDED fb556f1); M1-a3c fractional-MV non-identity prediction oracle,
+chroma ref-plane/subsampling contract, TX_8X8/4X4/32X32+ quantize coverage
+(LANDED d35d913, 4797b5a, 22f6096, 2f71fdc, 0759629); M1-a4b inter emission
+walk (encodeFrameInterQ single 64x64) + l19 2-frame driver + decode gate
+(NEXT); M1-a4c 2x2 32x32 neighbor contexts + inter tx-type; M1-a5 close
+(committed .obu artifact + conformance row). Design notes:
+docs/m1_a4_design_2026-12-17.md, docs/m1_a3c_design_2026-12-17.md.
 
 (4) COVERAGE REPORTING CORRECTED - A2 PASS-3 RESET + WALL-INCLUSIVE CAVEAT.
 The 75.6% headline was not wrong arithmetic, but it was mis-framed and A2
@@ -6153,12 +6184,14 @@ assertions), GATE 886,881 B / 430 lines / diff 0 (delta +1,534 B / +3 lines,
 the three new gate lines only); coverage unchanged at 75.4% / 112,913
 (reference-line math independent of src/l8).
   After pass-4 coverage reset: TOTAL 111,418 / 149,812 = 74.4%; WIRED 44.2%;
-  gap 38,394. a3c2 landed d35d913, a3c3 landed 4797b5a (in flight: a3c1/a3c4/
-  a3c5).
-  NEXT ACT: M1-a3c remaining slices (a3c1 geometry + fractional luma, a3c4
-  chroma 4:2:0, a3c5 TX_32X32; a3c6/a3c7 named later), then a4b (inter
-  emission + 2-frame decode gate; needs a3c4 + a3c5 and the A5 non-key intra
-  mode encode_intra_luma_mode_nonkey_av1), then a4c; then searched ME -> RD
+  gap 38,394. M1-a3c fully landed (d35d913, 4797b5a, 22f6096, 2f71fdc,
+  0759629): l19 16/16 cases / 39,796 assertions; full ctest 20/20 @ 387.69 s
+  at 0759629; GATE 886,881 B / 430 lines / diff 0.
+  NEXT ACT: M1-a4b (inter emission walk encodeFrameInterQ single 64x64 +
+  l19 2-frame driver + structural_inter_64.obu artifact + ffmpeg -Inter 64
+  decode gate; needs the A5 non-key intra mode encode_intra_luma_mode_nonkey_av1
+  if frame 1 carries an intra block; a3c4/a3c5 are in place; a4b's l6 chain
+  does not need a3c6 TX_64X64), then a4c; then searched ME -> RD
   decision parity; keyframe completeness / multi-frame / CLI / C ABI for the
   production and FFmpeg gates.
 

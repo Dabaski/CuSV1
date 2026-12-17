@@ -46,8 +46,8 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at fb556f1 (386.81 s; earlier runs that day
-  399.2 s at b702e2e, 380.36 s at d30b405; l4_intra 273-282 s, pipeline
+  **20/20 passing on 2026-12-17** at 0759629 (387.69 s; earlier runs that day
+  399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1; l4_intra 273-282 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
   19/19 are pre-M1 and stale.
@@ -93,9 +93,25 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   5717 assertions; ctest 20/20 @ 386.81 s; GATE 886,881 B / 430 lines /
   diff 0. The a4a inter OBU carries the CS4 keyframe tile for the assembly
   gate; the inter emission walk and 2-frame decode gate are a4b.
+- **M1-a3c (five commits, 2026-12-17):** the l19/l6 inter seam is completed
+  for the forced-decision slice. `d35d913` a3c2 TX_8X8+TX_4X4 quantize
+  dispatch; `4797b5a` a3c3 cul_level DC-sign semantics via l3
+  `computeCulLevel` (fixed the a2b inline cul that omitted DC-sign bits:
+  131 vs 3 for TX_16X16 coeff[0]=3,[1]=-6); `22f6096` a3c1 geometry contract
+  (additive U/V refs+strides, frame dims, superblock size, mb edges,
+  subsampling; `cl::buildInterPredictionArgs` factored for a4b) + the
+  fractional-MV luma oracle (clamp anchor mv (163,0): HEAD predicted the
+  col-35 copy with 251/256 cells differing; independent Python oracle matched
+  the port on every cell); `2f71fdc` a3c4 4:2:0 chroma U/V refs + ROUND_UV
+  origin/dst with the guarded legacy arm for the a3 fixture (M4 legacy=false
+  crashes the a3 chroma test - no silent luma fallback); `0759629` a3c5
+  TX_32X32 dispatch. l19 16/16 cases / 39,796 assertions; l6 358/358 /
+  531,450 assertions; ctest 20/20 @ 387.69 s; GATE 886,881 B / 430 lines /
+  diff 0. a3c6 TX_64X64 emission-domain and a3c7 residual-MV are deferred
+  (a4b's l6 emission chain does not need a3c6).
 - The M1 forced-decision inter frame is the first artifact of the production
   program: driver integration + origin contract (a3b LANDED), fractional-MV
-  oracle / chroma-contract / tx coverage (a3c), header + multi SPS + 2-frame
+  oracle / chroma-contract / tx coverage (a3c LANDED), header + multi SPS + 2-frame
   TU assembly (a4a LANDED), inter emission walk + 2-frame decode gate (a4b),
   2x2 32x32 neighbor contexts + inter tx-type (a4c), close (a5). See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
