@@ -2409,6 +2409,113 @@ static void emit_inter_masked_compound(void) {
     cmp_emit(17, 33847ULL, 0, 0, nrc0, 1, 0, BLOCK_64X64, modeCtx0, refMvCnt0, weights0, candsC2, 7);
 }
 
+// ===========================================================================
+// Section 18 (P2-12c2): the DIFFWTD mask_type selection oracle
+// (pick_interinter_seg, the DIFFWTD arm of pick_interinter_mask).
+// ---------------------------------------------------------------------------
+// Reference: enc_inter_prediction.c:540-584 (pick_interinter_seg) over the
+// reference 8-bit/highbd mask builders (inter_prediction.c:71-169), the wedge
+// residual SSE (:2468-2477) and model_rd_with_curvfit (:316-361, already
+// extracted for P2-8). The fixture is closed-form and identical in
+// src/l17_inter/tests/test_p2_12c_mask_golden.cpp: p0/p1 with a spread of
+// pixel differences, masks built from them, and residual1 targeted at the
+// normal (inv = 0) or inverse (inv = 1) mask prediction plus a small noise so
+// both mask types are exercised and the intended type wins on SSE / RD. The
+// WEDGE arm (pick_wedge) is not extracted; the rows cover DIFFWTD mask_type
+// selection at 64x64 / 32x32 / 8x8 / 16x16 / 32x8 with use_rate 0 and 1.
+// Row: pi_seg <case> <bsize> <bw> <bh> <useRate> <quantizer> <fullLambda>
+//      <inv> <sumP0> <sumP1> <sumRes1> <sumDiff10> <maskType>
+// The four sums are echoed fixture checksums (the l17 replay recomputes the
+// same fixture and compares them before the mask_type output).
+// ===========================================================================
+struct PiSegCase {
+    int bsize, useRate, quantizer, fullLambda, inv;
+};
+static const struct PiSegCase kPiSegCases[10] = {
+    {BLOCK_64X64, 1, 120, 400000, 0},
+    {BLOCK_64X64, 1, 120, 400000, 1},
+    {BLOCK_64X64, 0, 120, 400000, 1},
+    {BLOCK_32X32, 1, 80, 100000, 0},
+    {BLOCK_32X32, 1, 80, 100000, 1},
+    {BLOCK_32X32, 0, 80, 100000, 0},
+    {BLOCK_8X8, 1, 40, 50000, 1},
+    {BLOCK_8X8, 0, 40, 50000, 0},
+    {BLOCK_16X16, 1, 200, 80000, 1},
+    {BLOCK_32X8, 1, 60, 60000, 0},
+};
+
+static void piSegFixture(int c, int bsize, int inv, uint8_t* p0, uint8_t* p1, int16_t* res1,
+                         int16_t* diff10, long long* sumP0, long long* sumP1, long long* sumRes1,
+                         long long* sumDiff10) {
+    const int bw = block_size_wide[bsize];
+    const int bh = block_size_high[bsize];
+    const int n = bw * bh;
+    long long s0 = 0, s1 = 0, sr = 0, sd = 0;
+    int i;
+    for (i = 0; i < n; ++i) {
+        int p0v = (i * 7 + c * 13 + 3) & 255;
+        int dd = ((i * 5 + c * 11) % 241) - 120;
+        int p1v = p0v + dd;
+        int diff, m, target, noise;
+        if (p1v < 0) p1v = 0;
+        if (p1v > 255) p1v = 255;
+        p0[i] = (uint8_t)p0v;
+        p1[i] = (uint8_t)p1v;
+        diff = p0v - p1v;
+        if (diff < 0) diff = -diff;
+        m = 38 + diff / DIFF_FACTOR;
+        if (m > AOM_BLEND_A64_MAX_ALPHA) m = AOM_BLEND_A64_MAX_ALPHA;
+        target = inv ? (((AOM_BLEND_A64_MAX_ALPHA - m) * p0v + m * p1v + 32) >> 6)
+                     : ((m * p0v + (AOM_BLEND_A64_MAX_ALPHA - m) * p1v + 32) >> 6);
+        noise = ((i * 3 + c * 5) % 5) - 2;
+        res1[i] = (int16_t)(target - p1v + noise);
+        diff10[i] = (int16_t)(p1v - p0v);
+        s0 += p0[i];
+        s1 += p1[i];
+        sr += res1[i];
+        sd += diff10[i];
+    }
+    *sumP0 = s0;
+    *sumP1 = s1;
+    *sumRes1 = sr;
+    *sumDiff10 = sd;
+}
+
+static void emit_inter_mask_pick(void) {
+    static EncodeContext enc;
+    int c;
+    memset(&enc, 0, sizeof(enc));
+    g_ppcs.scs = &g_scs;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_scs;
+    g_scs.enc_ctx = &enc;
+    g_ppcs.frm_hdr.quantization_params.base_q_idx = 0;
+    for (c = 0; c < 10; ++c) {
+        const struct PiSegCase* k = &kPiSegCases[c];
+        uint8_t p0[4096], p1[4096];
+        int16_t res1[4096], diff10[4096];
+        long long s0 = 0, s1 = 0, sr = 0, sd = 0;
+        ModeDecisionContext ctx;
+        InterInterCompoundData comp;
+        const int bw = block_size_wide[k->bsize];
+        const int bh = block_size_high[k->bsize];
+        piSegFixture(c, k->bsize, k->inv, p0, p1, res1, diff10, &s0, &s1, &sr, &sd);
+        enc.deq_8bit.y_dequant_qtx[0][1] = (int16_t)k->quantizer;
+        enc.deq_bd.y_dequant_qtx[0][1] = (int16_t)k->quantizer;
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.hbd_md = 0;
+        ctx.full_lambda_md[0] = (uint32_t)k->fullLambda;
+        ctx.full_lambda_md[1] = (uint32_t)k->fullLambda;
+        ctx.inter_comp_ctrls.use_rate = (uint8_t)k->useRate;
+        memset(&comp, 0, sizeof(comp));
+        comp.type = COMPOUND_DIFFWTD;
+        pick_interinter_seg(&g_pcs, &ctx, &comp, (BlockSize)k->bsize, p0, p1, res1, diff10);
+        printf("pi_seg %d %d %d %d %d %d %d %d %lld %lld %lld %lld %d\n", c, k->bsize, bw, bh,
+               k->useRate, k->quantizer, k->fullLambda, k->inv, s0, s1, sr, sd,
+               (int)comp.mask_type);
+    }
+}
+
 int main(void) {
     emit_sr_cdf();
     emit_estimate_syntax_rate();
@@ -2428,5 +2535,6 @@ int main(void) {
     emit_inter_refs_compound();         // P2-12a: appended at the end
     emit_uni_comp_ref_defaults();       // P2-12c: appended at the end
     emit_inter_masked_compound();       // P2-12d: appended at the end
+    emit_inter_mask_pick();             // P2-12c2: appended at the end
     return 0;
 }

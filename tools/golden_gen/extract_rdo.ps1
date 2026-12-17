@@ -363,6 +363,23 @@ Emit-Block "cabac_context_model.c" "static const AomCdfProb default_switchable_i
 # forces rdo_shims.h UNIDIR_COMP_REFS to the reference value 4.
 Emit-Block "cabac_context_model.c" "static const AomCdfProb default_uni_comp_ref_cdf" "default_uni_comp_ref_cdf"
 
+# ---- P2-12c2: the DIFFWTD mask_type selection oracle (pick_interinter_seg) ----
+# Appended after every pre-P2-12c2 block so the prefix stays byte-identical.
+# The DIFFWTD arm of pick_interinter_mask: the reference mask builder (8-bit +
+# highbd; the row fixtures are 8-bit, hbd_md = 0), the wedge residual SSE, and
+# the reference pick_interinter_seg body. pick_wedge / pick_interinter_wedge
+# (the WEDGE arm) are NOT extracted (the precomputed wedge-mask family is a
+# ~700-line table event); the oracle rows cover DIFFWTD mask_type selection at
+# 64x64 / 32x32 / 8x8 and the l17 replay drives pickInterinterMask's
+# COMPOUND_DIFFWTD arm. Helper constants live in rdo_shims.h.
+Emit-Block "definitions.h" "static INLINE unsigned int negative_to_zero" "negative_to_zero"
+Emit-Block "inter_prediction.c" "static void diffwtd_mask(uint8_t* mask" "diffwtd_mask"
+Emit-Block "inter_prediction.c" "static AOM_FORCE_INLINE void diffwtd_mask_highbd" "diffwtd_mask_highbd"
+Emit-Block "inter_prediction.c" "void svt_av1_build_compound_diffwtd_mask_highbd_c" "svt_av1_build_compound_diffwtd_mask_highbd_c"
+Emit-Block "inter_prediction.c" "void svt_av1_build_compound_diffwtd_mask_c" "svt_av1_build_compound_diffwtd_mask_c"
+Emit-Block "inter_prediction.c" "uint64_t svt_av1_wedge_sse_from_residuals_c" "svt_av1_wedge_sse_from_residuals_c"
+Emit-Block "enc_inter_prediction.c" "static void pick_interinter_seg" "pick_interinter_seg"
+
 Emit ""
 $out.ToString() | Set-Content (Join-Path $PSScriptRoot "svt_rdo_gen.c") -Encoding ASCII
 Write-Host "svt_rdo_gen.c written:" $out.Length "chars"

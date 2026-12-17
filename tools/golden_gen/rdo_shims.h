@@ -36,6 +36,25 @@
 #define CLIP3(min_val, max_val, a) (((a) < (min_val)) ? (min_val) : (((a) > (max_val)) ? (max_val) : (a)))  // utility.h:101
 #define SQR(x) ((x) * (x))                         // utility.h:107
 #define DECLARE_ALIGNED(n, t, v) t v               // memalign/alignment is not consumed by the G2 bodies
+// P2-12c2: constants the extracted DIFFWTD mask_type pick reads:
+// MAX_SB_SIZE / MAX_SB_SQUARE (definitions.h:338-340; temp_mask bound),
+// AOM_BLEND_A64_* (definitions.h:1247-1248), DIFF_FACTOR_LOG2 / DIFF_FACTOR
+// (definitions.h:1252-1253), WEDGE_WEIGHT_BITS (definitions.h:1260),
+// MAX_MASK_VALUE (inter_prediction.c:2438), and the RTCD pointer name
+// svt_av1_wedge_sse_from_residuals (common_dsp_rtcd.h:228) resolved to its C
+// body. Values verbatim from the pinned reference.
+#define MAX_SB_SIZE 128
+#define MAX_SB_SQUARE (MAX_SB_SIZE * MAX_SB_SIZE)
+#define AOM_BLEND_A64_ROUND_BITS 6
+#define AOM_BLEND_A64_MAX_ALPHA (1 << AOM_BLEND_A64_ROUND_BITS)
+#define DIFF_FACTOR_LOG2 4
+#define DIFF_FACTOR (1 << DIFF_FACTOR_LOG2)
+#define WEDGE_WEIGHT_BITS 6
+#define MAX_MASK_VALUE (1 << WEDGE_WEIGHT_BITS)
+#define svt_av1_wedge_sse_from_residuals svt_av1_wedge_sse_from_residuals_c
+// common_dsp_rtcd.h:224/:226 RTCD pointers resolved to their C bodies.
+#define svt_av1_build_compound_diffwtd_mask svt_av1_build_compound_diffwtd_mask_c
+#define svt_av1_build_compound_diffwtd_mask_highbd svt_av1_build_compound_diffwtd_mask_highbd_c
 #define MV_IN_USE_BITS 14                          // cabac_context_model.h:197
 #define MV_UPP (1 << MV_IN_USE_BITS)               // cabac_context_model.h:198
 #define MV_LOW (-(1 << MV_IN_USE_BITS))            // cabac_context_model.h:199
@@ -770,6 +789,12 @@ typedef struct NicCtrls {               // md_process.h:516-521
     uint8_t md_staging_mode;
 } NicCtrls;
 
+// InterCompCtrls (md_process.h:82-111): minimal field set the P2-12c2
+// extracted pick_interinter_seg reads (inter_comp_ctrls.use_rate).
+typedef struct InterCompCtrls {
+    uint8_t use_rate;
+} InterCompCtrls;
+
 // ModeDecisionContext wall (md_process.h): exactly the fields the two
 // extracted setters touch (lpd1_ctrls.pd1_level :4169,
 // cand_reduction_ctrls :4168, nic_ctrls :4589) plus the P2-7 inter-cost
@@ -798,6 +823,8 @@ typedef struct ModeDecisionContext {
     // P2-9: model_rd_for_sb's block origin read (md_process.h:1170-1171).
     int32_t            blk_org_x;
     int32_t            blk_org_y;
+    // P2-12c2: pick_interinter_seg's use_rate read (md_process.h:1134).
+    InterCompCtrls      inter_comp_ctrls;
 } ModeDecisionContext;
 
 // LvMapEobCost / LvMapCoeffCost (md_rate_estimation.h:33-44, verbatim).

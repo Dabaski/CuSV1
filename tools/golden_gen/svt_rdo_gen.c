@@ -4089,4 +4089,172 @@ static const AomCdfProb default_uni_comp_ref_cdf[UNI_COMP_REF_CONTEXTS][UNIDIR_C
     {{AOM_CDF2(31774)}, {AOM_CDF2(25120)}, {AOM_CDF2(26710)}}
 };
 
+// ==== SVT-AV1 definitions.h :716 - negative_to_zero (verbatim extract; do not edit) ====
+static INLINE unsigned int negative_to_zero(int value) {
+    return (value < 0) ? 0 : value;
+}
+
+// ==== SVT-AV1 inter_prediction.c :71 - diffwtd_mask (verbatim extract; do not edit) ====
+static void diffwtd_mask(uint8_t* mask, int which_inverse, int mask_base, const uint8_t* src0, int src0_stride,
+                         const uint8_t* src1, int src1_stride, int h, int w) {
+    for (int i = 0; i < h; ++i) {
+        for (int j = 0; j < w; ++j) {
+            int diff        = abs((int)src0[i * src0_stride + j] - (int)src1[i * src1_stride + j]);
+            int m           = clamp(mask_base + (diff / DIFF_FACTOR), 0, AOM_BLEND_A64_MAX_ALPHA);
+            mask[i * w + j] = which_inverse ? AOM_BLEND_A64_MAX_ALPHA - m : m;
+        }
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.c :82 - diffwtd_mask_highbd (verbatim extract; do not edit) ====
+static AOM_FORCE_INLINE void diffwtd_mask_highbd(uint8_t* mask, int which_inverse, int mask_base, const uint16_t* src0,
+                                                 int src0_stride, const uint16_t* src1, int src1_stride, int h, int w,
+                                                 const unsigned int bd) {
+    assert(bd >= 8);
+    if (bd == 8) {
+        if (which_inverse) {
+            for (int i = 0; i < h; ++i) {
+                for (int j = 0; j < w; ++j) {
+                    int          diff = abs((int)src0[j] - (int)src1[j]) / DIFF_FACTOR;
+                    unsigned int m    = negative_to_zero(mask_base + diff);
+                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
+                    mask[j]           = AOM_BLEND_A64_MAX_ALPHA - m;
+                }
+                src0 += src0_stride;
+                src1 += src1_stride;
+                mask += w;
+            }
+        } else {
+            for (int i = 0; i < h; ++i) {
+                for (int j = 0; j < w; ++j) {
+                    int          diff = abs((int)src0[j] - (int)src1[j]) / DIFF_FACTOR;
+                    unsigned int m    = negative_to_zero(mask_base + diff);
+                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
+                    mask[j]           = m;
+                }
+                src0 += src0_stride;
+                src1 += src1_stride;
+                mask += w;
+            }
+        }
+    } else {
+        const unsigned int bd_shift = bd - 8;
+        if (which_inverse) {
+            for (int i = 0; i < h; ++i) {
+                for (int j = 0; j < w; ++j) {
+                    int          diff = (abs((int)src0[j] - (int)src1[j]) >> bd_shift) / DIFF_FACTOR;
+                    unsigned int m    = negative_to_zero(mask_base + diff);
+                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
+                    mask[j]           = AOM_BLEND_A64_MAX_ALPHA - m;
+                }
+                src0 += src0_stride;
+                src1 += src1_stride;
+                mask += w;
+            }
+        } else {
+            for (int i = 0; i < h; ++i) {
+                for (int j = 0; j < w; ++j) {
+                    int          diff = (abs((int)src0[j] - (int)src1[j]) >> bd_shift) / DIFF_FACTOR;
+                    unsigned int m    = negative_to_zero(mask_base + diff);
+                    m                 = AOMMIN(m, AOM_BLEND_A64_MAX_ALPHA);
+                    mask[j]           = m;
+                }
+                src0 += src0_stride;
+                src1 += src1_stride;
+                mask += w;
+            }
+        }
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.c :142 - svt_av1_build_compound_diffwtd_mask_highbd_c (verbatim extract; do not edit) ====
+void svt_av1_build_compound_diffwtd_mask_highbd_c(uint8_t* mask, DIFFWTD_MASK_TYPE mask_type, const uint8_t* src0,
+                                                  int src0_stride, const uint8_t* src1, int src1_stride, int h, int w,
+                                                  int bd) {
+    switch (mask_type) {
+    case DIFFWTD_38:
+        diffwtd_mask_highbd(mask, 0, 38, (uint16_t*)src0, src0_stride, (uint16_t*)src1, src1_stride, h, w, bd);
+        break;
+    case DIFFWTD_38_INV:
+        diffwtd_mask_highbd(mask, 1, 38, (uint16_t*)src0, src0_stride, (uint16_t*)src1, src1_stride, h, w, bd);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.c :157 - svt_av1_build_compound_diffwtd_mask_c (verbatim extract; do not edit) ====
+void svt_av1_build_compound_diffwtd_mask_c(uint8_t* mask, DIFFWTD_MASK_TYPE mask_type, const uint8_t* src0,
+                                           int src0_stride, const uint8_t* src1, int src1_stride, int h, int w) {
+    switch (mask_type) {
+    case DIFFWTD_38:
+        diffwtd_mask(mask, 0, 38, src0, src0_stride, src1, src1_stride, h, w);
+        break;
+    case DIFFWTD_38_INV:
+        diffwtd_mask(mask, 1, 38, src0, src0_stride, src1, src1_stride, h, w);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+// ==== SVT-AV1 inter_prediction.c :2468 - svt_av1_wedge_sse_from_residuals_c (verbatim extract; do not edit) ====
+uint64_t svt_av1_wedge_sse_from_residuals_c(const int16_t* r1, const int16_t* d, const uint8_t* m, int N) {
+    uint64_t csse = 0;
+
+    for (int i = 0; i < N; i++) {
+        int32_t t = MAX_MASK_VALUE * r1[i] + m[i] * d[i];
+        t         = clamp(t, INT16_MIN, INT16_MAX);
+        csse += t * t;
+    }
+    return ROUND_POWER_OF_TWO(csse, 2 * WEDGE_WEIGHT_BITS);
+}
+
+// ==== SVT-AV1 enc_inter_prediction.c :540 - pick_interinter_seg (verbatim extract; do not edit) ====
+static void pick_interinter_seg(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                InterInterCompoundData* interinter_comp, const BlockSize bsize, const uint8_t* const p0,
+                                const uint8_t* const p1, const int16_t* const residual1, const int16_t* const diff10) {
+    uint8_t           hbd_md      = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) == EB_DUAL_BIT_MD ? EB_8_BIT_MD
+                                                                                        : SVT_EFFECTIVE_HBD_MD(ctx->hbd_md);
+    uint32_t          full_lambda = hbd_md ? ctx->full_lambda_md[EB_10_BIT_MD] : ctx->full_lambda_md[EB_8_BIT_MD];
+    const int         bw          = block_size_wide[bsize];
+    const int         bh          = block_size_high[bsize];
+    const int         N           = 1 << eb_num_pels_log2_lookup[bsize];
+    int               rate;
+    int64_t           dist;
+    DIFFWTD_MASK_TYPE cur_mask_type;
+    int64_t           best_rd        = INT64_MAX;
+    DIFFWTD_MASK_TYPE best_mask_type = 0;
+
+    const int bd_round = 0;
+    // try each mask type and its inverse
+    for (cur_mask_type = 0; cur_mask_type < DIFFWTD_MASK_TYPES; cur_mask_type++) {
+        DECLARE_ALIGNED(16, uint8_t, temp_mask[2 * MAX_SB_SQUARE]);
+        // build mask and inverse
+        if (hbd_md) {
+            svt_av1_build_compound_diffwtd_mask_highbd(temp_mask, cur_mask_type, p0, bw, p1, bw, bh, bw, EB_TEN_BIT);
+        } else {
+            svt_av1_build_compound_diffwtd_mask(temp_mask, cur_mask_type, p0, bw, p1, bw, bh, bw);
+        }
+
+        // compute rd for mask
+        const uint64_t sse = svt_av1_wedge_sse_from_residuals(residual1, diff10, temp_mask, N);
+        int64_t        rd0;
+
+        if (ctx->inter_comp_ctrls.use_rate) {
+            model_rd_with_curvfit(pcs, bsize, ROUND_POWER_OF_TWO(sse, bd_round), N, &rate, &dist, ctx, full_lambda);
+
+            rd0 = RDCOST(full_lambda, rate, dist);
+        } else {
+            rd0 = sse;
+        }
+        if (rd0 < best_rd) {
+            best_mask_type = cur_mask_type;
+            best_rd        = rd0;
+        }
+    }
+
+    interinter_comp->mask_type = best_mask_type;
+}
+
 
