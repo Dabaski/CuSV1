@@ -16,9 +16,9 @@
 // (buildQuantTables for a.qindex; no per-qindex QuantTableBases base), usingQmatrix=false
 // (qm/iqm NULL branch, matches emission), rdoq/shave off + me=nullptr (no l16 carrier),
 // default up-right diagonal scan (defaultScanNxN; correct for DCT_DCT - a txtype-specific
-// scan is an a3/a4 concern), TX_16X16 only (other txsizes are a3/a4 follow-ups driven by
-// their tests), inline cul_level (matches l16's computeCulLevel semantics; non-identity
-// faithfulness verified against golden in a3/a4). Full SVT-faithful quantization + per-qindex
+// scan is an a3/a4 concern), TX_4X4 / TX_8X8 / TX_16X16 dispatch (a3c2; TX_32X32 and
+// TX_64X64 are follow-ups driven by their tests), inline cul_level (a2b shape; the
+// reference DC-sign bits land in a3c3). Full SVT-faithful quantization + per-qindex
 // tables at RD parity.
 #include "transform.h"            // l3: buildQuantTables, defaultScanNxN, quantizeFpNxN, QuantTables
 #include "quantize_adapter.h"     // l6 contract types (coding_loop_driver.h) + this declaration
@@ -45,13 +45,22 @@ std::uint8_t quantizeInvQuantizeAdapter(const pipeline::cl::ClPcs& pcs, const pi
     // eob is written through a.eob (the caller's output pointer): the driver reads qa.eob
     // after the call, so a local would leave the caller's eob untouched.
     switch (a.txsize) {
+        case entropy::TX_4X4:
+            transforms::defaultScan4x4(scan);
+            transforms::quantizeFp4x4(a.coeff, tables, scan, a.quant_coeff, a.recon_coeff, a.eob);
+            break;
+        case entropy::TX_8X8:
+            transforms::defaultScan8x8(scan);
+            transforms::quantizeFp8x8(a.coeff, tables, scan, a.quant_coeff, a.recon_coeff, a.eob);
+            break;
         case entropy::TX_16X16:
             transforms::defaultScan16x16(scan);
             transforms::quantizeFp16x16(a.coeff, tables, scan, a.quant_coeff, a.recon_coeff, a.eob);
             break;
         default:
-            // Named limitation: a2b verifies TX_16X16 (the identity case). Other txsizes
-            // (4x4/8x8/32x32/64x64/non-square) are a3/a4 follow-ups, driven by their tests.
+            // Named limitation: a3c2 verifies TX_4X4 / TX_8X8 / TX_16X16. TX_32X32
+            // (a3c5), TX_64X64 (a3c6, the emission-domain decision) and non-square TX
+            // are follow-ups driven by their tests.
             break;
     }
 
