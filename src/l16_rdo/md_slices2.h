@@ -527,6 +527,12 @@ struct InterInjectedCandidate {
     // A4E-12 amendment: the stage-0 classification write (:3721/:3725/:3729/
     // :3735/:3739 cand->cand_class).
     std::int32_t candClass;         // cand->cand_class (CAND_CLASS_*)
+    // P2-8 amendment: the fields the refinement drivers write/read on the
+    // candidate: inter_intra_search zeroes interp_filters (:380) and the
+    // inter-intra pick writes interintra_wedge_index (:501); the IFS driver
+    // reads/writes interp_filters.
+    std::int32_t interpFilters;     // block_mi.interp_filters
+    std::int32_t interintraWedgeIndex;  // block_mi.interintra_wedge_index
 };
 
 // inject_mvp_candidates_ii_light_pd1 (mode_decision.c:1366-1509). The walls

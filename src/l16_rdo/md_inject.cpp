@@ -75,10 +75,13 @@ void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTot
     if (enableIi && isIiAllowed) {
         InterInjectedCandidate* cand = &candArray[candCount];  // :913
         *cand = simpleTransCand;                               // :914
-        walls.iiSearchCalled = true;                           // :916 the wall (writes parked)
+        walls.iiSearchCalled = true;                           // :916 recorded
+        if (walls.drivers.interIntraSearch) {                  // :916 the real driver
+            walls.drivers.interIntraSearch(cand, walls.drivers.ctxt);
+        }
         cand->isInterintraUsed = 1;                            // :917
         cand->refFrame[1] = INTRA_FRAME_MV;                    // :918
-        const std::int32_t iiMode = cand->interintraMode;      // :919 (the wall's write)
+        const std::int32_t iiMode = cand->interintraMode;      // :919 (the driver's write)
         incMdCandCntA4e(candCount, maxCanCount);               // :920
         // if ii_wedge_mode is 1, then inject wedge/non-wedge as separate
         // candidates; OW, only inject the best (above) (:922-924)
@@ -110,10 +113,20 @@ void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTot
         if (cand->mode == NEWMV_PM && ctrls.wmRefineIters && ctrls.wmRefineLevel == 0) {  // :950
             // Perform refinement; if refinement is off, then MV is valid,
             // since it's been checked above (:951)
-            motionModeValid = walls.wmRefineValid;             // :952 the wall
+            if (walls.drivers.wmMotionRefinement) {            // :952 the real driver
+                motionModeValid = walls.drivers.wmMotionRefinement(cand, walls.drivers.ctxt);
+                walls.wmRefineValid = motionModeValid;
+            } else {
+                motionModeValid = walls.wmRefineValid;         // :952 legacy stub
+            }
         }
         if (motionModeValid) {                                 // :955
-            motionModeValid = walls.wmParamsValid;             // :956 the wall
+            if (walls.drivers.warpedMotionParameters) {        // :956 the real driver
+                motionModeValid = walls.drivers.warpedMotionParameters(cand, walls.drivers.ctxt);
+                walls.wmParamsValid = motionModeValid;
+            } else {
+                motionModeValid = walls.wmParamsValid;         // :956 legacy stub
+            }
         }
         if (motionModeValid) {                                 // :967
             incMdCandCntA4e(candCount, maxCanCount);           // :968
@@ -136,7 +149,12 @@ void injNonSimpleModes(InterInjectedCandidate* candArray, std::uint32_t* candTot
         cand->motionMode = OBMC_CAUSAL;                        // :986
         std::uint8_t motionModeValid = 1;                      // :988
         if (cand->mode == NEWMV_PM && ctrls.obmcRefineLevel == 0) {  // :989
-            motionModeValid = walls.obmcRefineValid;           // :991 the wall
+            if (walls.drivers.obmcMotionRefinement) {          // :991 the real driver
+                motionModeValid = walls.drivers.obmcMotionRefinement(cand, walls.drivers.ctxt);
+                walls.obmcRefineValid = motionModeValid;
+            } else {
+                motionModeValid = walls.obmcRefineValid;       // :991 legacy stub
+            }
         }
         if (motionModeValid) {                                 // :994
             incMdCandCntA4e(candCount, maxCanCount);           // :995

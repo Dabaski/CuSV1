@@ -148,16 +148,29 @@ struct InjNsCtrls {
     std::uint8_t wmEnabled;         // wm_ctrls.enabled (:225)
 };
 
-// The refinement/search walls of inj_non_simple_modes: each field is the
-// wall's RETURN value (the candidate-mutating side of each wall stays parked
-// with the wall - the A4M-3 searchDiffWedgeCalled precedent). inter_intra_
-// search (:916) has no gate on its return, so it threads as the called flag;
-// its cand->block_mi.interintra_mode write is parked, and the :919 ii_mode
-// read stays on the carrier field (deviation, named). The three refinement
-// returns gate the INC - the port reads the field ONLY under the reference's
-// own call condition (:950/:989), so a poisoned field exposes a wrong read.
+// P2-8: the real driver/callback set replacing the pre-P2-8 wall flags. Each
+// callable is invoked at the reference's call site with the candidate (the
+// reference mutates the candidate in place) and the caller's driver context;
+// its return is the reference wall's return (void for inter_intra_search). A
+// null callable falls back to the recorded/legacy scalar below so the A4E-2
+// injection-mechanics fixtures (which drive the walls as stub flags) stay
+// valid. inter_search.h makeInjNsDrivers binds the real refinement drivers.
+struct InjNsDrivers {
+    void (*interIntraSearch)(InterInjectedCandidate* cand, void* ctxt);           // :916
+    std::uint8_t (*wmMotionRefinement)(InterInjectedCandidate* cand, void* ctxt); // :952
+    std::uint8_t (*warpedMotionParameters)(InterInjectedCandidate* cand, void* ctxt);  // :956
+    std::uint8_t (*obmcMotionRefinement)(InterInjectedCandidate* cand, void* ctxt);    // :991
+    void* ctxt;
+};
+
+// The wall records: iiSearchCalled is the :916 called flag; the three Valid
+// fields are the wall returns (written by the driver when bound, else read as
+// the legacy stub input). The INCs gate on the return ONLY under the
+// reference's own call condition (:950/:989), so a poisoned value exposes a
+// wrong read.
 struct InjNsWalls {
-    bool iiSearchCalled;          // :916 the inter_intra_search wall
+    InjNsDrivers drivers;         // P2-8: the real driver/callback set
+    bool iiSearchCalled;          // :916 recorded call
     std::uint8_t wmRefineValid;   // :952 svt_aom_wm_motion_refinement return
     std::uint8_t wmParamsValid;   // :956 svt_aom_warped_motion_parameters return
     std::uint8_t obmcRefineValid; // :991 svt_aom_obmc_motion_refinement return
