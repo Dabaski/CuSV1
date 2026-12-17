@@ -1,0 +1,33 @@
+// l19_encoder - the M1-a4b forced-inter 2-frame driver (the first inter stream).
+//
+// Composes the two l6 emission walks with the real a1 prediction adapter and
+// the l8 two-frame TU assembler:
+//   frame 0 = pipeline::encodeFrameChromaQ (the CS4 S=32 / c32 keyframe walk,
+//             lumaB 64, qindex 100);
+//   frame 1 = pipeline::encodeFrameInterQ (the forced inter walk: LAST /
+//             NEARESTMV / MV=(0,0) / skip=0 / EIGHTTAP_REGULAR, luma TX_64X64
+//             + U/V TX_32X32) with l19_encoder::interPredictAdapter as the
+//             cl::InterPredictionFn and frame 0's recon as the reference;
+//   TU      = bitstream::assembleTwoFrameTUv3(key c32 tile, inter inter64 tile).
+// One tile, two shown frames, 64x64 4:2:0, q100 (docs/m1_a4_design_2026-12-17.md
+// section 0). The output is the committed structural_inter_64.obu stream.
+#pragma once
+
+#include <cstdint>
+
+#include <pixels.h>
+
+namespace l19_encoder {
+
+// Encode the forced-decision 2-frame stream over the CS4 fixture geometry.
+// srcY is 64x64; srcU/srcV are 32x32 (4:2:0). Writes the temporal unit
+// (TD + SPS(multi) + key OBU + TD + inter OBU) to dst and returns its size in
+// bytes; returns 0 when dst is null, the planes are not the 64x64 / 32x32
+// fixture geometry, or dst_bytes is smaller than the assembled TU. The
+// reference for frame 1 is the internally reconstructed frame 0 (no external
+// reference buffer, no l18 picmgmt: a4b scope).
+std::uint32_t encodeForcedInterFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                     const pixels::Plane& srcY, const pixels::Plane& srcU,
+                                     const pixels::Plane& srcV);
+
+}  // namespace l19_encoder

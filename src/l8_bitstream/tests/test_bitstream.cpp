@@ -898,3 +898,120 @@ TEST_CASE("CS5: the port-composed color TU - three-way identity per size") {
         for (std::uint32_t i = 0; i < tuSize; ++i) CHECK(fileBytes[i] == tuBuf[i]);
     }
 }
+
+// M1-a4b: the port-composed 2-frame stream - three-way identity. Frame 0 is
+// the port's CS4 S=32 (c32) keyframe walk (encodeFrameChromaQ on the fixture,
+// q100); frame 1 is the port's forced inter walk (encodeFrameInterQ) with the
+// frame-0 recon as the reference and a test-side forced ref-copy callable
+// (MV=0 EIGHTTAP_REGULAR prediction = the reference copy; l6 cannot link l19,
+// so the l19 driver test proves the real a1 adapter path). The composed TU =
+// assembleTwoFrameTUv3(key c32 tile, inter inter64 tile) must equal the
+// generator tu_inter64 gate line AND the committed structural_inter_64.obu
+// artifact. No value is hand-typed: the tile/recon come from the walk and the
+// artifact comes from the generator's gate line.
+namespace {
+
+void refCopyForTwoFrameTu(const pipeline::cl::ClEdCtx& ed,
+                          const pipeline::cl::InterPredictionArgs& a,
+                          pipeline::cl::NeighborArrayUnit*, pipeline::cl::NeighborArrayUnit*,
+                          pipeline::cl::NeighborArrayUnit*, std::uint8_t* recon_y,
+                          std::uint32_t recon_y_stride, std::uint8_t* recon_u,
+                          std::uint32_t recon_u_stride, std::uint8_t* recon_v,
+                          std::uint32_t recon_v_stride) {
+    // MV=0 EIGHTTAP_REGULAR = reference copy at the block origin; chroma at
+    // the ROUND_UV origin ((x>>3)<<3) halved for 4:2:0 (a3c4 contract).
+    const std::uint32_t cx = ((a.blk_org_x >> 3) << 3) >> 1;
+    const std::uint32_t cy = ((a.blk_org_y >> 3) << 3) >> 1;
+    for (std::uint32_t y = 0; y < ed.bheight; ++y)
+        for (std::uint32_t x = 0; x < ed.bwidth; ++x)
+            recon_y[(a.blk_org_y + y) * recon_y_stride + a.blk_org_x + x] =
+                a.ref_pic_l0[(a.blk_org_y + y) * a.ref_l0_stride + a.blk_org_x + x];
+    for (std::uint32_t y = 0; y < ed.bheight_uv; ++y)
+        for (std::uint32_t x = 0; x < ed.bwidth_uv; ++x) {
+            recon_u[(cy + y) * recon_u_stride + cx + x] =
+                a.ref_pic_u[(cy + y) * a.ref_u_stride + cx + x];
+            recon_v[(cy + y) * recon_v_stride + cx + x] =
+                a.ref_pic_v[(cy + y) * a.ref_v_stride + cx + x];
+        }
+}
+
+}  // namespace
+
+TEST_CASE("inter64: the port-composed two-frame TU - three-way identity") {
+    const std::string f = __FILE__;
+    std::string dir = f.substr(0, f.find_last_of("/\\") + 1);
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    // frame 0: the CS4 c32 walk (its tile is the key OBU tile; its recon is
+    // frame 1's reference)
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    static std::int32_t c0Y[4096], c0U[1024], c0V[1024];
+    static std::uint8_t m0Y[64], m0U[64], m0V[64];
+    static std::uint16_t e0Y[64], e0U[64], e0V[64];
+    memset(c0Y, 0, sizeof(c0Y)); memset(c0U, 0, sizeof(c0U)); memset(c0V, 0, sizeof(c0V));
+    memset(m0Y, 0, sizeof(m0Y)); memset(m0U, 0, sizeof(m0U)); memset(m0V, 0, sizeof(m0V));
+    memset(e0Y, 0, sizeof(e0Y)); memset(e0U, 0, sizeof(e0U)); memset(e0V, 0, sizeof(e0V));
+    entropy::AomWriter w0{};
+    static unsigned char keyTile[32768];
+    memset(keyTile, 0, sizeof(keyTile));
+    w0.ec.buf = keyTile;
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa naY0, naU0, naV0;
+    memset(&naY0, 0xFF, sizeof(naY0)); memset(&naU0, 0xFF, sizeof(naU0)); memset(&naV0, 0xFF, sizeof(naV0));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y, c0U, c0V,
+                                 m0Y, m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &naY0,
+                                 &naU0, &naV0);
+
+    // frame 1: the forced inter walk (reference = frame-0 recon)
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    static std::int32_t c1Y[4096], c1U[1024], c1V[1024];
+    static std::uint16_t e1Y[1], e1U[1], e1V[1];
+    memset(c1Y, 0, sizeof(c1Y)); memset(c1U, 0, sizeof(c1U)); memset(c1V, 0, sizeof(c1V));
+    e1Y[0] = 0; e1U[0] = 0; e1V[0] = 0;
+    entropy::AomWriter w1{};
+    static unsigned char interTile[32768];
+    memset(interTile, 0, sizeof(interTile));
+    w1.ec.buf = interTile;
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa naY1, naU1, naV1;
+    memset(&naY1, 0xFF, sizeof(naY1)); memset(&naU1, 0xFF, sizeof(naU1)); memset(&naV1, 0xFF, sizeof(naV1));
+    pipeline::encodeFrameInterQ(srcY, srcU, srcV, f0Y, f0U, f0V, rY, rU, rV, c1Y, c1U, c1V,
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &naY1, &naU1, &naV1,
+                                &refCopyForTwoFrameTu);
+
+    // the key tile is the gate's ecs432_bytes (the c32 walk tile) and the
+    // inter tile is the gate's inter64_tile (the real forced-inter walk tile)
+    REQUIRE((std::uint32_t)sizeof(ecs432_tile) == w0.pos);
+    for (std::uint32_t i = 0; i < w0.pos; ++i) CHECK(keyTile[i] == ecs432_tile[i]);
+    REQUIRE((std::uint32_t)sizeof(inter64_tile) == w1.pos);
+    for (std::uint32_t i = 0; i < w1.pos; ++i) CHECK(interTile[i] == inter64_tile[i]);
+
+    // compose the two-frame TU from the port's tiles and compare three ways:
+    // composed == generator tu_inter64 == committed structural_inter_64.obu
+    unsigned char tuBuf[2048];
+    memset(tuBuf, 0, sizeof(tuBuf));
+    const std::uint32_t tuSize = bitstream::assembleTwoFrameTUv3(
+        tuBuf, keyTile, w0.pos, interTile, w1.pos, 64);
+    REQUIRE(tuSize == sizeof(tu_inter64));
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tuBuf[i] == (unsigned)tu_inter64[i]);
+
+    char tuFilePath[256];
+    snprintf(tuFilePath, sizeof(tuFilePath), "%sgoldens/structural_inter_64.obu", dir.c_str());
+    FILE* fp = nullptr;
+    fopen_s(&fp, tuFilePath, "rb");
+    REQUIRE(fp != nullptr);
+    unsigned char fileBytes[4096] = {0};
+    const size_t rd = fread(fileBytes, 1, sizeof(fileBytes), fp);
+    fclose(fp);
+    REQUIRE(rd == tuSize);
+    for (std::uint32_t i = 0; i < tuSize; ++i) CHECK(fileBytes[i] == tuBuf[i]);
+}

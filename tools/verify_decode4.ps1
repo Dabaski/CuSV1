@@ -11,13 +11,25 @@
 # recon_u / recon_v lines. Exits 0 on full success (decode + all three
 # planes byte-exact).
 #
+# M1-a4b: the INTER mode - decodes the committed two-frame artifact
+# src/l8_bitstream/tests/goldens/structural_inter_64.obu to yuv420p raw
+# (12,288 B = 2 x 6,144 B frames: each frame 4096 Y + 1024 U + 1024 V) and
+# compares SIX planes separately: frame 0 [0,6144) against the gate's
+# ecs432_recon_y/u/v (the c32 keyframe recon) and frame 1 [6144,12288) against
+# inter64_recon_y/u/v (the generator's forced-inter walk recon). Exits 0 only
+# when all six planes are byte-exact; prints per-plane diff counts and the
+# first divergence index.
+#
 # Usage:  pwsh tools/verify_decode4.ps1 [-Geometry 4|8|16|32|64]
 #   (default: 32 = the committed 47-byte four-16x16-leaves artifact)
 #         pwsh tools/verify_decode4.ps1 [-Color 4|8|16|32]
 #   (the color mode: the committed color keyframe artifacts)
+#         pwsh tools/verify_decode4.ps1 [-Inter 64]
+#   (the inter mode: the committed two-frame stream, six planes)
 param(
     [int]$Geometry = -1,
-    [int]$Color = -1
+    [int]$Color = -1,
+    [int]$Inter = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -28,6 +40,71 @@ New-Item -ItemType Directory $temp -Force | Out-Null
 
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { Write-Output "FAIL: ffmpeg not on PATH"; exit 2 }
+
+if ($Inter -ge 0) {
+    if ($Inter -ne 64) {
+        Write-Output ("FAIL: unknown inter geometry " + $Inter + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_64.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $raw = Join-Path $temp "decode4_inter64.raw"
+    Write-Output ("inter i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Frame 0 = [0,6144), frame 1 = [6144,12288);
+    # within each frame the 4:2:0 planes are contiguous Y[0,4096) U[4096,5120)
+    # V[5120,6144). Frame 0's expected = the c32 keyframe recon; frame 1's =
+    # the forced-inter walk recon.
+    $planes = @(
+        @{ name = "F0.Y"; tag = "ecs432_recon_y";   off = 0;     pixels = 4096 },
+        @{ name = "F0.U"; tag = "ecs432_recon_u";   off = 4096;  pixels = 1024 },
+        @{ name = "F0.V"; tag = "ecs432_recon_v";   off = 5120;  pixels = 1024 },
+        @{ name = "F1.Y"; tag = "inter64_recon_y";  off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; tag = "inter64_recon_u";  off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; tag = "inter64_recon_v";  off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $rec = (Get-Content $gatePath | Select-String ("^" + $p.tag + " ")).Line -split " " |
+            Select-Object -Skip 1
+        if ($rec.Count -ne $p.pixels) {
+            Write-Output ("FAIL: gate " + $p.tag + " has " + $rec.Count + " values (want " +
+                          $p.pixels + ")"); $fail = 1; break
+        }
+        $want = [byte[]][int[]]$rec
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $want[$i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        $fp = ($want[0..3] | ForEach-Object { $_.ToString("x2") }) -join " "
+        Write-Output ("plane " + $p.name + " [" + $p.off + "," + ($p.off + $p.pixels) +
+                      ") (" + $p.pixels + " B): expected fingerprint " + $fp)
+        if ($diff -eq 0) {
+            Write-Output ("  CONTENT 1:1: all " + $p.pixels + " decoded bytes match the generator's " +
+                          $p.tag)
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
 
 if ($Color -ge 0) {
     if ($Color -notin 4, 8, 16, 32) {
