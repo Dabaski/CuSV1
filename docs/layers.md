@@ -34,6 +34,8 @@ l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1)
 l18_picmgmt     picture management + threading
                                        (host; A10P/A10Q/A10R/A10S)
+l19_encoder     M1 seam: forced-inter 2-frame drivers
+                                       (host; M1-a4b/a4c; tests only)
                           |
              tools/golden_gen (the gate)
              tools/bench (perf)
@@ -186,6 +188,30 @@ named. 91 cases / 783 assertions.
 
 ## l6_pipeline - composition + decision
 
+ M1-a4b/a4c (2026-12-17) added the inter emission path beside the
+ intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
+ `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
+ `8306e01`: LAST/NEARESTMV/MV=(0,0)/EIGHTTAP_REGULAR/skip=0, luma
+ TX_64X64 compacted emission domain, U/V TX_32X32) and the 2x2-of-32x32
+ grid (`lumaB = 32`, a4c `b1f3bf7`: root PARTITION_SPLIT ctx 12, four
+ PARTITION_NONE ctx 8, luma TX_32X32 with the inter tx-type symbol, U/V
+ TX_16X16). The mode block lives in `inter_emission.{h,cpp}`
+ (`writeForcedInterLeafSymbols`, `writeForcedInterGridLeaf`,
+ `verifyForcedInter2x2Tile`; a4c6 `791343c` collapsed both walks onto one
+ `writeForcedInterLeafSymbolsFor`) and emits through the landed l7 inter
+ writers - no second inter symbol implementation. `inter_emission.cpp` is
+ the ONLY l6 TU including l7 `inter_symbols.h`: l16 `rate_est.h`
+ SWITCHABLE_FILTERS macros collide with l7's `InterpFilter` enum. The
+ 2x2 grid derives its neighbor contexts from an extent-filled l5
+ `computeInterModeCtxLight` mi grid + l7 ref-count getters: single-ref
+ P1/P3/P4 ctx 1 at TL then 2 at TR/BL/BR, mode_ctx 0/51/51/85 (l5
+ characterization in `test_amvp.cpp`); the l6 read-back helper decodes
+ the tile again through l7 readers on fresh CDF state. Prediction comes
+ through the caller's `cl::InterPredictionFn` (l19 passes the real a1
+ adapter; l6 tests use a forced ref-copy callable). Gate:
+ `inter64_tile` / `inter2x2_tile` + the inter recon planes; l6 360/360
+ cases, 550,151 assertions at 791343c.
+
  A6R (2026-11-14) added coding_loop_driver.{h,cpp} (1,064 nb): the coding_loop.c drivers (av1_encode_loop, av1_encode_generate_recon, perform_intra/inter_coding_loop, update_b, encode_b) + the block_structures predicates/tile setters. The pred_structure.c and move_blk_data spans duplicate A6Q/A4D and are not charged.
 
  A6Q (2026-11-14) added pd_driver.{h,cpp} + pd_pred_struct.{h,cpp} (2,902 nb): the pd_process.c RPS/mini-gop/sframe/HME/overlay drivers and the pred_structure.c surface.
@@ -274,6 +300,19 @@ above, not zeros).
 
 ## l7_entropy - entropy coder + symbols
 
+ M1-a4c (2026-12-17) added the inter tx-type surface: the default table
+ `inter_ext_tx_cdfs_default.inc` (mechanical extract of
+ `cabac_context_model.c:316-333`, `EXT_TX_SETS_INTER = 4` from
+ `definitions.h:1103`; `da45cb1`), the `inter_ext_tx_cdf` field in
+ `EcFrameContext` with init/equality, the `writeTxType`/`readTxType`
+ inter branch (`710267f`: DCT_IDTX eset 3, `AOM_CDF2(748)` for TX_32X32,
+ no intra_dir dim; reader inverts through `av1ExtTxInv`), and a trailing
+ `int is_inter = 0` threaded through `writeTxbCoeffs`/`readTxbCoeffs`/
+ `writeBlockCoeffs`/`readBlockCoeffs` (`404e668`: LUMA branch only -
+ chroma never signals a tx-type, and the default 0 reproduces every
+ intra stream byte-for-byte). TX_64X64 folds to the DCTONLY set (no
+ symbol). Tests: l7 98/98 cases, 97,521 assertions at 404e668/791343c.
+
 A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
 A5E (2026-11-13) added `inter_symbols.{h,cpp}` (818 nb): the inter symbol + context surface of `entropy_coding.c` (comp/intra-inter/motion-mode/inter-mode/drl/mv/filter/ref-mode families and write_ref_frames) with the 19 inter CDF default extracts. The frame-header and tile writers stay parked.
@@ -314,6 +353,24 @@ the committed gate (see `docs/bitstream.md` for the narrative):
   y-mode path, intrabc.
 
 ## l8_bitstream - raw-bit writer + OBU
+
+ M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
+ `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
+ multi-frame SPS `sps_obu_v3_multi`), `writeInterFrameHeaderV3` emits the
+ byte-aligned 88-bit (11-byte) forced-inter header by filling the l7
+ header carriers and calling `entropy::writeFrameHeaderObu` (no second
+ header source; the l7 non-key branches matched the independent generator
+ walk on first execution), and `assembleTwoFrameTUv3` packs TD +
+ SPS(multi) + OBU_FRAME(key, 42-bit v3 header) + TD + OBU_FRAME(inter,
+ 88-bit header) using `bsf3FrameObuV3With` (`fb556f1`). The two committed
+ inter artifacts are `structural_inter_64.obu` (198 B, a4b `1a8579e`) and
+ `structural_inter_64_g32.obu` (167 B, a4c `e4e503d`), mechanical copies
+ of the generator `tu_inter64` / `tu_inter64_g32` gate lines; both are
+ decoder-verified 6/6 planes (docs/decode_conformance.md;
+ `tools/verify_decode4.ps1 -Inter 64` / `-Inter2 64`). Nine keyframe
+ artifacts unchanged; the committed set is now 11 `.obu` files (the
+ authoritative per-artifact sizes and matrix are the decode_conformance.md
+ matrix, not the pre-M1 size list below).
 
 The container ground floor and the structural keyframe assembly (see
 `docs/bitstream.md`): `AomWriteBitBuffer` bit/literal writers, uleb128,
@@ -688,6 +745,39 @@ and the dead `USE_LIMITED_PREC_MULT` branch stay parked. Host only.
 ## l18_picmgmt - picture management + threading (A10P/A10Q/A10R/A10S)
 A10P (2026-11-14) created the first picture-management layer (913 nb, ctest target l18_picmgmt): pic_buffer_desc layout calc/assign + ctor/update, reference_object ring/param updates, sequence_control_set resolution/copy, svt_threads synchronization primitives, and the pcs.c geometry/alloc-size helpers. A10R (2026-11-14) added resource coordination/sys resource/pic manager (1,397 nb). A10S (2026-11-14) added pcs/SCS/encode-context updates (251 A10 + 32 A4 + 7 A11 + 4 A13). A10Q (2026-11-14) added encdec.{h,cpp} + cdfavg.{h,cpp} (1,504 A10 + 15 A3 + 82 A4 + 6 A13): the enc_dec_process/segments/tasks/results surface, the MD-scan family, the PD0/light-PD1 detectors, the SSIM/SSE quality arithmetic and the avg_cdf_symbol family. Host only; the allocation/ctor/dctor walls are parked named.
 
+## l19_encoder - the M1 forced-inter drivers (2026-12-17)
+
+M1 sealed the encoder seam (`src/l19_encoder`, ctest target #20; M1-a5
+closed 2026-12-17). The stack is still calls-only-from-tests: no C ABI,
+CLI, y4m or IVF, no searched ME, no full RD.
+
+- Adapters (landed earlier in M1): `inter_predict_adapter.{h,cpp}` (a1,
+  `cl::InterPredictionFn`), `transform_adapter.{h,cpp}` (a2a) and
+  `quantize_adapter.{h,cpp}` (a2b) wire the real l5/l3 host paths into
+  `pipeline::performInterCodingLoop`.
+- a4b (`1a8579e`): `encodeForcedInterFrame` builds the first
+  decoder-verified two-frame inter stream - frame 0 through
+  `pipeline::encodeFrameChromaQ` (CS4 c32 keyframe walk, lumaB 64, q100),
+  frame 1 through `pipeline::encodeFrameInterQ` with the real
+  `l19_encoder::interPredictAdapter` and frame 0's internally
+  reconstructed planes as the reference, packed by
+  `bitstream::assembleTwoFrameTUv3`. Output artifact:
+  `structural_inter_64.obu` 198 B.
+- a4c (`e4e503d`): `encodeForcedInter2x2Frame` is the 2x2 sibling -
+  frame 0 = `encodeFrameChromaQ` lumaB 32 (ecs416), frame 1 =
+  `encodeFrameInterQ` lumaB 32 (root SPLIT + four 32x32 leaves, luma
+  TX_32X32 + inter tx-type, U/V TX_16X16), artifact
+  `structural_inter_64_g32.obu` 167 B.
+- Both are checked by three-way identity tests (generator gate line ==
+  port-composed == committed file; `test_forced_inter_driver.cpp`,
+  `test_bitstream.cpp`; l19 18/18 cases, 40,536 assertions at a4c6) and
+  by the six-plane ffmpeg 8.1.2 decode gates `tools/verify_decode4.ps1
+  -Inter 64` / `-Inter2 64` (12,288 B each; F0 vs ecs432/ecs416 recon,
+  F1 vs inter64/inter2x2 recon; 6/6 planes content-1:1).
+- Scope limit: forced decisions only (LAST, NEARESTMV, MV=(0,0),
+  EIGHTTAP_REGULAR, skip=0). Next is P2/M2 searched ME; a4d (16x16
+  leaves / more luma tx types) stays deferred.
+
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 
 1. Raster-iterate the 16x16 grid. For each block:
@@ -738,22 +828,29 @@ hand-traces:
 2. `shims.h` is plumbing only (typedefs, RTCD name resolutions); no
    arithmetic.
 3. `composition.c` wires the extracts into the dispatch tables and the
-   frame/policy/chroma/bitstream/token drivers.
+   frame/policy/chroma/bitstream/token drivers; M1 (2026-12-17) added the
+   forced-inter header and emission walks (`svtd_bsf3_frame_header_inter`,
+   `svtd_inter_drive`, `svtd_inter2x2_drive`, `svtd_a4a_drive`,
+   `svtd_a4c_drive`) and the inter CDF extracts recorded in the `svt_gen.c`
+   tail.
 4. `golden_primitives.exe` dumps the primitive vectors; its output is
-   diffed against `committed expected_primitives.txt` (currently 427
-   lines, 885,347 B - 0 diff is a commit precondition). Round-trips and
-   inequalities exit nonzero inside the generator itself.
+   diffed against `committed expected_primitives.txt` (442 lines,
+   920,805 B, re-measured 2026-12-17 at 791343c; 427 lines / 885,347 B
+   before the M1 inter drives - 0 diff is a commit precondition).
+   Round-trips and inequalities exit nonzero inside the generator itself.
 5. `golden_frame.exe` captures the D-policy frame golden.
 
 ## Test suite map
 
-Nineteen doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
+Twenty doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
 l4_intra, l5_motion, l7_entropy, l6_pipeline, l8_bitstream,
 l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
-l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt), each with
-a "test runner boots" guard plus real test files. GPU-required tests
-skip with a `SKIP:`-prefixed message when no CUDA device is present.
-`ctest --test-dir build` runs all nineteen.
+l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
+with a "test runner boots" guard plus real test files. The M1 seam added
+target #20, l19_encoder; ctest 20/20 passed in 397.36 s at 791343c
+(2026-12-17; docs quoting 19/19 are pre-M1). GPU-required tests skip with
+a `SKIP:`-prefixed message when no CUDA device is present.
+`ctest --test-dir build` runs all twenty.
 
 ## Where the deep detail lives
 

@@ -65,7 +65,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   chroma; ffmpeg 8.1.2 decodes 12,288 B and all 6 planes are content-1:1
   against `ecs432_recon_y/u/v` and `inter64_recon_y/u/v`; new
   `tools/verify_decode4.ps1 -Inter 64`), and one two-frame 2x2 32x32 inter
-  stream (`structural_inter_64_g32.obu`, 167 B: frame 0 = ecs416 c32 keyframe,
+  stream (`structural_inter_64_g32.obu`, 167 B: frame 0 = ecs416 c16 keyframe walk (lumaB=32),
   frame 1 = 2x2 of 32x32 leaves with neighbor contexts and the luma inter
   tx-type; ffmpeg 8.1.2 -> 12,288 B, F0 vs `ecs416_recon_y/u/v`, F1 vs
   `inter2x2_recon_y/u/v`, 6/6 planes 0 differing; new

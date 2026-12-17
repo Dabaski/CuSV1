@@ -10,7 +10,12 @@ above each). No golden is hand-typed.
 
 - `extract.ps1` - pulls the symbols listed below out of
   `third_party/SVT-AV1/Source/Lib/...` into `svt_gen.c` (generated, committed
-  so the gate is reproducible without re-running extraction).
+  so the gate is reproducible without re-running extraction). M1 (2026-12-17):
+  the a4b five inter default CDF tables and the a4c inter tx-type table are
+  recorded in `extract.ps1` as PROVENANCE ONLY - the committed `svt_gen.c`
+  tail already carries them verbatim, hand-appended under the G2 pattern
+  (`svt_gen.c` is the source of truth; the extractor entries are the
+  provenance record, not a regeneration path for the tail).
 - `shims.h` - plumbing only (typedefs, RTCD name resolutions like
   `svt_av1_dr_prediction_z1 -> ..._c`, `clip_pixel`), each citing its SVT
   header. No arithmetic.
@@ -36,7 +41,15 @@ above each). No golden is hand-typed.
   frame_header(+_v2)/frame_obu(+_v2)/encode_sps/tile_data(+_v2)), the
   TS-series token drives (svtd_ts1/ts2/ts3_drive,
   svtd_write/read_coeffs_txb, svtd_eob_from_coeffs), the chroma frame
-  drivers (svtd_frame_chroma_*) and the ECP1 partition helpers.
+  drivers (svtd_frame_chroma_*), the ECP1 partition helpers; M1 inter
+  surface (2026-12-17): the forced-inter header walks
+  (svtd_bsf3_frame_header_inter - the independent 88-bit decoder-order
+  walk, svtd_bsf3_sps_payload_v3 stillPicture,
+  svtd_bsf3_encode_sps_v3_multi, svtd_bsf3_frame_obu_v3_inter,
+  svtd_a4a_drive), the forced-inter emission walks (svtd_inter_drive
+  single 64x64 leaf, svtd_inter2x2_drive 2x2 32x32 grid, svtd_a4c_drive
+  g32 TU assembly) with the is_inter wrappers
+  svtd_write/read_coeffs_txb_ex and Ts1FrameContext.inter_ext_tx_cdf.
 - `main_primitives.c` - per-primitive golden dump (diffed against
   `expected_primitives.txt` by the validation gate).
 - `main_frame.c` - frame-policy composition: raster 4x4 loop where each
@@ -126,6 +139,9 @@ build\golden_gen\Release\golden_frame.exe        # D-policy frame golden
 | write_golomb | Codec/entropy_coding.c:236-243 | TS1: golomb writer (the l7 ports the read twin from aom decodetxb.c) |
 | tx_blocks_per_depth, txsize_to_bsize, eb_tx_size_wide_unit/high_unit | Codec/transforms.c:24-46, Codec/inv_transforms.h:319-339, Codec/common_utils.c:65-72 | TS2: per-block TU loop bookkeeping |
 | EbErrorType (EB_ErrorNone) | API/EbSvtAv1.h:122-124 | BSF2: TD return type (only EB_ErrorNone consumed by svt_aom_encode_td_av1) |
+| default_newmv_cdf (cabac_context_model.c:348-350), default_zeromv_cdf (:352-354), default_refmv_cdf (:356-358), default_intra_inter_cdf (:441-443), default_single_ref_cdf (:459-463) | Codec/cabac_context_model.c | a4b (2026-12-17) forced-inter walk: the five inter default CDF tables, verbatim in the svt_gen.c tail (G2) |
+| MvReferenceFrame enum + mode-context macros (NEWMV/GLOBALMV/REFMV_MODE_CONTEXTS, offsets, masks, INTRA_INTER_CONTEXTS, REF_CONTEXTS) | Codec/definitions.h:1319-1329, :1346, :1348, :1357-1386 | a4b: inter CDF table dimensions; svt_gen.c tail |
+| default_inter_ext_tx_cdf, EXT_TX_SETS_INTER (=4) | Codec/cabac_context_model.c:316-333, Codec/definitions.h:1103 | a4c: luma inter tx-type CDFs (eset 3, DCT_IDTX; svt_gen.c tail) + the l7 `.inc` extract |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -148,7 +164,8 @@ inside `build_intra_predictors` is replaced by a generator-controlled global
 `expected_primitives.txt` holds the golden values transcribed from the
 committed tests (test_transform.cpp, test_intra.cpp, test_motion.cpp,
 test_pipeline.cpp). The gate is `golden_primitives.exe` output diffed against
-that file - currently **421/421 lines identical**, covering:
+that file - currently **442/442 lines identical**, covering (re-measured
+2026-12-17 at 920,805 B; 427 lines / 885,347 B before the M1 inter drives):
 
 - transforms: fdct/fadst/idct/iadst 1D vectors at 4/8/16/32/64 (fdct64/idct64
   DCT-only), fwd2d/inv2d gate lines at 4x4/8x8/16x16/32x32 (DCT + ADST) and
@@ -305,6 +322,69 @@ that file - currently **421/421 lines identical**, covering:
   sps_obu_dS + OBU_FRAME(v2 + the tile); the d4 artifact's SPS =
   d8). All five committed artifacts decode content-1:1 per
   geometry (tools/verify_decode4.ps1 -Geometry, the FS5c gate).
+- M1 inter gate lines (2026-12-17; a4a `fb556f1`, a4b `98773b6`, a4c
+  `b1f3bf7`; GATE moved 427 -> 430 -> 435 -> 442 lines, 885,347 ->
+  886,881 -> 903,164 -> 920,805 B; the existing lines stayed
+  byte-identical at every rung, ecs4_gate.inc 0 diff). The oracle for
+  both inter streams is the DECODER: ffmpeg 8.1.2 (libdav1d) decodes
+  the generator TU and the committed artifact to 12,288 B (2 x 6,144)
+  with all six planes content-1:1; the committed streams are gated by
+  `tools/verify_decode4.ps1 -Inter 64` / `-Inter2 64`. The generator
+  walk is a SECOND independent implementation of the same decoder-order
+  stream that l6/l19 emit, so three agents (generator, port, ffmpeg)
+  agree byte-for-byte on the TU and planes.
+  - a4a: `sps_obu_v3_multi` 11 B (0a 09 00 00 00 02 af ff 98 30 21 - the
+    still_picture=0 multi-frame SPS; one bit apart from the key SPS, payload
+    byte 0: 0x10 -> 0x00), `frame_obu_v3_inter` and `tu_inter64`
+    (TD + SPS_multi + key OBU + TD + inter OBU). `svtd_bsf3_frame_header_inter`
+    is an independent bit-by-bit transcription of the aom decoder read
+    order (decodeframe.c:4569-5230) for the forced-inter config (LAST
+    only, MV=(0,0), EIGHTTAP_REGULAR, primary_ref NONE, refresh_frame_context
+    DISABLED, refresh flags 0x01, ref_frame_idx all 0, TX_MODE_LARGEST,
+    reduced_tx_set 1, q100, 64x64 4:2:0, one tile); field count 88 bits
+    = 11 bytes with no byte_alignment padding: 30 e0 20 00 00 03 64 00 00
+    00 80. a4a's tile was a PLACEHOLDER (the CS4 c32 keyframe tile for
+    both frames: 157 B / 324 B lines), retired by a4b.
+  - a4b: `inter64_tile` 18 B (24 33 ee 65 6a 7a f3 f0 bb 17 e2 23 f2 92
+    f2 68 a9 c0), `inter64_eobs` (467 1 1), `inter64_recon_y/u/v`, and
+    the two a4a lines re-written to the real tile (`frame_obu_v3_inter`
+    31 B = 32 1d + 11-byte header + 18-byte tile; `tu_inter64` 198 B).
+    Generated by `svtd_inter_drive`: the CS4 c32 fixture and its captured
+    frame-0 recon are the reference; the forced MV=(0,0) EIGHTTAP_REGULAR
+    prediction is the reference copy; luma runs fwd64 -> top-left 32x32
+    compaction -> quantizeFp64x64Token -> token walk -> dq expansion ->
+    inv64, U then V run fwd32 -> quantizeFp32x32 -> token walk -> inv32.
+    The symbol walk is hand-rolled in decoder order (no l7 call):
+    [partition NONE at the 64x64 root][skip=0 ctx 0][is_inter=1 ctx 0]
+    [single ref LAST p1/p3/p4 bits 0,0,0 at ctx 1][inter mode NEARESTMV
+    at mode_ctx 0: newmv=1, zeromv=1, refmv=0][luma TX_64X64 chain][U
+    TX_32X32 chain][V TX_32X32 chain]; an independent read twin mirrors
+    the decoder order and memcmps the CDF state. Before any port work the
+    generator TU already decoded 6/6 planes content-1:1 under ffmpeg
+    8.1.2; the l6 walk (`encodeFrameInterQ`, `8306e01`) then matched
+    tile/eobs/recon, and the l19 driver + artifact (`1a8579e`) closed the
+    three-way identity.
+  - a4c: `inter2x2_tile` 16 B (ba 76 c3 9c ac 69 07 c1 cb 86 8d 36 b6 77
+    ef c0), `inter2x2_eobs` (luma,U,V per raster leaf: 36 104 107 16 11 0
+    0 1 0 0 0 0), `inter2x2_recon_y/u/v`, `frame_obu_v3_inter_g32` 29 B,
+    `tu_inter64_g32` 167 B. Generated by `svtd_inter2x2_drive`: the CS4
+    S=16 c16 (ecs416) frame-0 recon is the reference; root
+    PARTITION_SPLIT ctx 12, four PARTITION_NONE at BLOCK_32X32 ctx 8;
+    per leaf [skip=0 ctx 0][is_inter=1 ctx 0][single ref LAST p1/p3/p4
+    bits 0,0,0 at ctx 1 (TL) / 2 (TR/BL/BR)][inter mode NEARESTMV at
+    mode_ctx 0/51/51/85][luma TX_32X32 DCT_DCT + inter tx-type symbol
+    (eset 3, AOM_CDF2(748), symbol 1)][U/V TX_16X16 DCT_DCT, no tx-type].
+    `Ts1FrameContext` carries `inter_ext_tx_cdf` (ts1_init memcpys
+    default_inter_ext_tx_cdf, G2-tailed in svt_gen.c); the mode-ctx and
+    single-ref derivation is hand-rolled and asserted in-drive against
+    the expected table; a read twin re-decodes the tile with per-plane NA
+    contexts and memcmps the CDF state. `svtd_a4c_drive` packs the g32
+    two-frame TU over the ecs416 key tile. ffmpeg 8.1.2 decoded the
+    generator TU 6/6 planes content-1:1; the l6 2x2 walk (`b1f3bf7`)
+    agrees byte-for-byte; the l19 driver and
+    `structural_inter_64_g32.obu` (`e4e503d`) close the three-way
+    identity. Nine keyframe artifacts and `structural_inter_64.obu`
+    stayed byte-identical through a4c.
 
 ## EC3 scope statement
 

@@ -20,7 +20,8 @@ record. Status vocabulary:
 - **exact (hand)** - hand-transcribed from the SVT source with the
   arithmetic text unchanged (mechanical renames, C++ `std::` spellings);
   bit-exactness is gate-proven by `tools/golden_gen`
-  (expected_primitives.txt, 421 lines). All pre-extract-era ports (the
+  (expected_primitives.txt, 442 lines as of 2026-12-17; 421 before the
+  M1 inter drives). All pre-extract-era ports (the
   C-series 4x4/8x8/16x16 kernels, the L-series 32x32 kernels, the helpers,
   and all of l4/l5) are this class.
 - **adapted** - SVT structure is preserved but the port changes shape:
@@ -137,6 +138,7 @@ port (tests in test_transform.cpp).
 | product_coding_loop.c / coding_loop.c / md_process.c | A6C: the coding-loop pure helpers in src/l6_pipeline/coding_loop_helpers.{h,cpp} - the neighbour-array update/copy/reset family, `setNics`/`setMdStageCounts`/the stage sorts, the NSQ/subsize/uv-txsize surfaces, the MV/ME helpers, the lambda chain + `av1LambdaAssignMd`, `setupMds`/`setupPcTree` and `updateCoeffCdf` | exact (hand) | 2,420 nb; 40 TEST_CASEs; the context-generation wall parked named |
 | pd_process.c + pic_operators.c + coding_loop.c (the A6P remainder) | A6P: `pd_helpers.{h,cpp}` - the pd_process ref-management/skip-mode/sframe pure helpers (skip-mode gating, GM resolutions, pic-skipped, the ref-management slot state machine, sframe QP/positions, ref-list counts, past-picture search, delayed intra, ref-pics modulation), the pic_operators pack2d dispatches + five pic drivers, and the coding_loop.c CFL trio/composition/recon-copy helpers | exact (hand) | 1,062 nb charged to A6 (+42 to A2); 48 TEST_CASEs; the allocation/driver walls parked named |
 | pd_process.c + pred_structure.c (the drivers) | A6Q: `pd_driver.{h,cpp}` + `pd_pred_struct.{h,cpp}` - the pd_process RPS/mini-gop/sframe/HME/overlay drivers and the pred_structure surface | exact (hand) | 2,902 nb; 13 commits; the struct-walled remainder parked named |
+| coding_loop.c / entropy_coding.c inter surface (M1-a4b/a4c, 2026-12-17) | `encodeFrameInterQ` in `pipeline.h`/`pipeline.cpp` (`lumaB` 64 = the single 64x64 leaf, `lumaB` 32 = the 2x2 grid) + the inter emission seam in `inter_emission.{h,cpp}`: `writeForcedInterLeafSymbols`, `writeForcedInterGridLeaf`, `verifyForcedInter2x2Tile`; a4c6 `791343c` collapsed both forced walks onto the shared `writeForcedInterLeafSymbolsFor` / `InterGridState` / `fillLeafCarriers` / `derivedModeCtx` | adapted | forced-decision walk: LAST, NEARESTMV, MV=(0,0), EIGHTTAP_REGULAR, skip=0, TX_MODE_LARGEST. The mode block goes through the LANDED l7 inter writers (`writePartition`/`writeSkip`/`writeIsInter`/`writeRefFrames`/`writeInterMode`) - no second inter symbol implementation. `inter_emission.cpp` is the ONLY l6 TU including l7 `inter_symbols.h`: l16 `rate_est.h` SWITCHABLE_FILTERS macros collide with l7's InterpFilter enum. a4b: luma TX_64X64 runs the compacted 1024-position emission domain, U/V TX_32X32. a4c: root PARTITION_SPLIT ctx 12, leaf PARTITION_NONE ctx 8, single-ref P1/P3/P4 ctx 1 at TL then 2 at TR/BL/BR, mode_ctx 0/51/51/85 from l5 `computeInterModeCtxLight` over the extent-filled mi grid, luma TX_32X32 with the inter tx-type symbol (emitted at TL/TR where eob>0, legally skipped at BL/BR where eob=0), U/V TX_16X16 DCT_DCT (chroma never signals a tx-type); the read-back helper re-decodes the tile through l7 readers on fresh CDF state and memcmps `EcFrameContext` (covering `inter_ext_tx_cdf`) and `InterFc`. Tests: l6 360/360 (550,151 assertions at 791343c); l5 202/202 (2x2 `computeInterModeCtxLight` characterization in `test_amvp.cpp`) |
 
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
@@ -163,6 +165,8 @@ port (tests in test_transform.cpp).
 | svt_aom_get_nz_map_contexts_c (C_DEFAULT/encode_txb_ref_c.c:17-44) | `getNzMapContexts` | exact (hand) | |
 | write_golomb (entropy_coding.c:236-243) + aom read_golomb twin | `writeGolomb`/`readGolomb` | exact (hand) | read twin from aom decodetxb.c; gate-enumerated byte-identical over [0,65535] (TD2) |
 | tx-type surface (entropy_coding.c:317-353, common_utils.c:195-209, cabac_context_model.c:34-50) | `writeTxType`/`readTxType`/`getExtTxSetType`/`getExtTxSet`/`getExtTxTypes` + ExtTx tables | exact (hand) | reader mirror = aom decodetxb.c av1_read_tx_type; gated by getExtTxTypes > 1 AND base_q_idx > 0; DCT_DCT through eset 2 (DTT4_IDTX, 5 symbols, reduced_tx_set=1 intra) |
+| default_inter_ext_tx_cdf (cabac_context_model.c:316-333), EXT_TX_SETS_INTER (definitions.h:1103) | A4C1 `da45cb1`: `inter_ext_tx_cdfs_default.inc` (mechanical extract via the extended tools/extract_palette_cdfs.ps1 span list; palette/seg .inc outputs byte-identical) + `inter_ext_tx_cdf[4][TX_SIZES][CDF_SIZE(TX_TYPES)]` in `EcFrameContext` + memcpy in `initDefaultEcFrameContext` + memcmp in `ecFrameCdfsEqual` | exact (hand) | a4c inter tx-type CDFs (no intra_dir dim); row 0 zero; [1] = 16-symbol rows, [2] = 12-symbol rows, [3] = `AOM_CDF2(16384/4167/1998/748)` for TX_4X4/8X8/16X16/32X32 (readers store AOM_ICDF; [3][TX_32X32][0] = 32020); TX_64X64 folds to the DCTONLY set (no symbol); [3][TX_32X32] = AOM_CDF2(748) carries the a4c luma DCT_DCT symbol 1 |
+| writeTxType/readTxType inter branch + trailing `is_inter` through the coefficient chain | A4C2 `710267f`: `writeTxType`/`readTxType` trailing `int is_inter = 0` (inter selects `inter_ext_tx_cdf[eset][square_tx_size]`, no intra_dir; reader inverts through `av1ExtTxInv`); A4C3 `404e668`: trailing `int is_inter = 0` on `writeTxbCoeffs`/`readTxbCoeffs` and `writeBlockCoeffs`/`readBlockCoeffs` (both read overloads), threaded to the tx-type call inside the COMPONENT_LUMA branch only | exact (hand) | the default 0 reproduces every intra stream byte-for-byte; chroma is byte-identical for is_inter=0/1 (the tx-type symbol is luma-only, entropy_coding.c:374-376); reading an inter stream with is_inter=0 desyncs (inter row never adapted, CDFs unequal); l7 97/97 cases (95,182 assertions) at a4c2, 98/98 (97,521) at a4c3/791343c |
 | odEcWriteLiteralBit(s) (bitstream_unit.h:255-263) | `odEcWriteLiteralBit`/`odEcWriteLiteralBits` | exact (hand) | |
 | uv_mode surface (entropy_coding.c:1077-1095 write, decodemv.c:823-837 read) | `writeUvMode`/`readUvMode` + the ComponentType enum | exact (hand) | CS1b: ctx = [cfl_allowed][luma_mode] (the DECIDED luma mode); alphabet UV_INTRA_MODES - !cflAllowed = 14 at bsize <= 32x32 / 13 at 64x64; default_uv_mode_cdf (cabac_context_model.c:105) + uv_mode_cdfs_default.inc |
 | uv angle delta (:1087-1092, decodemv.c:830-833) | `writeUvAngleDelta`/`readUvAngleDelta` | exact (hand) | bsize >= 8X8 AND the FOLDED mode directional; gate enumerated over the full 14-mode domain; GATED OFF in our emission (write emits nothing, read consumes nothing and returns -1) |
@@ -186,6 +190,8 @@ port (tests in test_transform.cpp).
 | D1 mono patch spans (entropy_coding.c:2689, :2706-2710, :2385-2386) | generator-side only (composition.c) | policy | court-ratified monochrome still-picture writer: is_monochrome const 0 -> 1, commented spec mono branch live, U/V quantization delta writes skipped (the num_planes guard the pinned writer lacks) - see deviations, item 5. CS3 UN-PATCHED it for color (the mono producers stay pinned for the mono artifact set, gate lines diff-0) |
 | the color header v3 (CS3) | the SPS v3 color config + frame-header v3 in the color packer path | adapted | the D1 un-patch as the spec-faithful non-mono walks: mono bit 0, no early return, csp UNKNOWN 2 bits, separate_uv_delta_q 0 (color section 4 -> 7 bits); frame header 40 -> 42 bits (the U/V delta_q 1 bit each at 0; NO diff_uv_delta bit - the vendored writer emits it only at 1, :2379-2381); gate lines sps_obu_v3/frame_obu_v3/tu_bytes_v3 |
 | - | the committed artifact set `src/l8_bitstream/tests/goldens/structural_keyframe*.obu` (the grayscale five: d4 33B, d8 30B, d16 43B, d32 66B, d64 440B; the color four: color4 214B, color8 161B, color16 136B, color32 165B; the RE7 tx-type regen sizes) | policy | produced from the generator output (never hand-typed); three-way identity composed TU == file == gate bytes per artifact; the grayscale set decoder-accepted AND content-1:1 per geometry (FS5c, verify_decode4.ps1 -Geometry N); the color set full-plane content 1:1 4/4 (color16/color32 from CS5, color8 at CS7 `5ce0224`, color4 at RT21 `927e697` - the decode_conformance.md matrix); v1 bytes remain gated (tu_bytes) |
+| a4a (2026-12-17, `fb556f1`): write_uncompressed_header_obu inter branch (:3294-3637, through the l7 `header_symbols.{h,cpp}` header-writer port) + write_frame_header_av1 (:3843-3920) | `writeSequenceHeaderObuV3(dst, maxDim, stillPicture = 1)` (0 = multi-frame SPS), `writeInterFrameHeaderV3` (88 bits = 11 bytes, byte-aligned; fills l7 HdrSeqHeader/HdrAv1Common/HdrPcs and calls `entropy::writeFrameHeaderObu` - no second header source), `assembleTwoFrameTUv3` (TD + SPS_multi + key OBU(v3) + TD + inter OBU), the v3 OBU packer factored as `bsf3FrameObuV3With` | adapted | forced-inter config: LAST only, MV=(0,0), EIGHTTAP_REGULAR, primary_ref NONE, refresh_frame_context DISABLED, refresh flags 0x01, ref_frame_idx all 0, TX_MODE_LARGEST, reduced_tx_set 1, segmentation/delta_q/loop-filter/CDEF/restoration off, q100, 64x64 4:2:0, one tile; header bytes 30 e0 20 00 00 03 64 00 00 00 80; multi SPS 11 B = 0a 09 00 00 00 02 af ff 98 30 21 (one bit apart from the key SPS: payload byte 0 0x10 -> 0x00); key OBU inside the two-frame TU stays byte-identical to tu_color32/tu_color16; l7 `header_symbols.{h,cpp}` untouched - the previously unexercised non-key header branches matched the independent generator walk byte-for-byte on first execution; l8 35/35 at a4a, 36/36 at a4b, 37/37 at a4c |
+| - | the two committed inter artifacts `src/l8_bitstream/tests/goldens/structural_inter_64.obu` (198 B) and `structural_inter_64_g32.obu` (167 B) | policy | a4b `1a8579e` and a4c `e4e503d`: produced mechanically from the generator's `tu_inter64` / `tu_inter64_g32` gate lines (count token + hex bytes), never hand-typed; three-way identity generator == l6/l8/l19 == committed file (`test_bitstream.cpp`, `test_forced_inter_driver.cpp`); decoder gate `tools/verify_decode4.ps1 -Inter 64` / `-Inter2 64`: ffmpeg 8.1.2 decodes each to 12,288 B (2 x 6,144) and all six planes are content-1:1 (F0 vs ecs432/ecs416 recon, F1 vs inter64/inter2x2 recon); sha256 of the g32 artifact E56C8CFC1ED10A1409BE43125C840F5269719030B90368A1C506620A23B6F5F7 |
 | packetization_process.c + packetization_reorder_queue.c + bitstream_unit.c | A7P: `packet_helpers.{h,cpp}` - the packetizer OBU composition, TU aggregation/layout, the bitstream-unit carriers and the reorder-queue index math | exact (hand) | 421 nb; 22 TEST_CASEs; no new artifact: the SPS region is byte-identical to the committed artifact |
 
 ## l9_analysis (src/l9_analysis) - the AN-series
@@ -325,6 +331,51 @@ host-only, coverage-only (nothing is wired into an encode loop). Span anchors in
 | resource_coordination_process.c + sys_resource_manager.c + pic_manager_process.c | A10R: the resource-coordination/sys-resource/pic-manager surface | exact (hand) | 1,397 nb charged to A10; the driver walls parked named |
 | pcs.c + sequence_control_set.c + encode_context.c | A10S: the pcs/SCS/encode-context updates | exact (hand) | 251 nb charged to A10 (+32 A4, +7 A11, +4 A13); coverage-only |
 
+## l19_encoder (src/l19_encoder) - the M1 forced-inter drivers
+
+The M1 encoder seam (ctest target #20, added by the M1 seam commit
+`0be4bd0` and its a2/a3 siblings; M1-a5 closed 2026-12-17). Host-only; the
+drivers are called only from tests and are not wired into a production
+encode path. The adapters (`inter_predict_adapter`, `transform_adapter`,
+`quantize_adapter`) keep their a1/a2/a3 provenance; the M1-a4b/a4c
+additions are the forced-inter two-frame drivers:
+
+| SVT source | Port family | Status | Notes |
+| --- | --- | --- | --- |
+| M1-a4b/a4c forced-decision inter streams (design docs/m1_a4_design_2026-12-17.md, docs/m1_a4c_design_2026-12-17.md) | `forced_inter_driver.{h,cpp}`: `encodeForcedInterFrame` (a4b `1a8579e`) and `encodeForcedInter2x2Frame` (a4c5 `e4e503d`) - frame 0 = `pipeline::encodeFrameChromaQ` (c32/ecs432 or lumaB 32/ecs416 walk), frame 1 = `pipeline::encodeFrameInterQ` with the REAL a1 `l19_encoder::interPredictAdapter` and frame 0's internally reconstructed planes as the reference, TU = `bitstream::assembleTwoFrameTUv3`; artifacts `structural_inter_64.obu` 198 B and `structural_inter_64_g32.obu` 167 B | adapted | no PicBufferDesc/RefObject/l18 allocator in this scope; a4b: LAST/NEARESTMV/MV=0/skip=0, luma TX_64X64 + U/V TX_32X32; a4c: 2x2 32x32 leaves, root SPLIT + four NONEs, luma TX_32X32 + inter tx-type + U/V TX_16X16; the driver returns 0 on null dst / wrong fixture geometry / insufficient capacity; l19 tests 17/17 at a4b, 18/18 (40,536 assertions) at a4c5/a4c6; ffmpeg 8.1.2 6/6 planes content-1:1 on both artifacts; forced decisions only - no searched ME, no full RD, no C ABI/CLI/y4m/IVF |
+
+## M1 inter stream provenance (a4a/a4b/a4c, 2026-12-17)
+
+The M1 forced-inter spine (a4a header + two-frame TU `fb556f1`; a4b first
+decoder-verified inter stream `98773b6`/`8306e01`/`1a8579e`; a4c 2x2 grid
++ inter tx-type `da45cb1`/`710267f`/`404e668`/`b1f3bf7`/`e4e503d`/`791343c`)
+closed M1-a5 on 2026-12-17. One row per slice, generator -> port ->
+artifact/gate lines -> decoder oracle:
+
+| Slice / commit(s) | Generator (tools/golden_gen) | Port | Artifact / gate lines | Decoder oracle |
+| --- | --- | --- | --- | --- |
+| a4a `fb556f1` | `svtd_bsf3_frame_header_inter` (independent bit walk from aom decodeframe.c:4569-5230, 88 bits), `svtd_bsf3_sps_payload_v3` still_picture, `svtd_bsf3_encode_sps_v3_multi`, `svtd_bsf3_frame_obu_v3_inter`, `svtd_a4a_drive`; gate +3 lines 427 -> 430 | l8 `writeSequenceHeaderObuV3(..., stillPicture)`, `writeInterFrameHeaderV3` (via l7 `writeFrameHeaderObu`), `assembleTwoFrameTUv3`, `bsf3FrameObuV3With`; l7 untouched | a4a's inter lines were PLACEHOLDERS (the CS4 c32 tile for both frames: `frame_obu_v3_inter` 157 B, `tu_inter64` 324 B); retired by a4b | none yet (decoding is a4b) |
+| a4b `98773b6` / `8306e01` / `1a8579e` | five inter default CDF extracts appended to the svt_gen.c tail (provenance in extract.ps1, G2: `default_newmv_cdf` :348-350, `default_zeromv_cdf` :352-354, `default_refmv_cdf` :356-358, `default_intra_inter_cdf` :441-443, `default_single_ref_cdf` :459-463 + enum/macros definitions.h:1319-1329, :1346, :1348, :1357-1386); `svtd_inter_drive` (hand-rolled decoder-order walk + read twin); `svtd_a4a_drive` packs the real tile; gate +5 lines (2 rewritten) 430 -> 435 (903,164 B) | l6 `encodeFrameInterQ` (`lumaB=64`) + `inter_emission.{h,cpp}`; l19 `encodeForcedInterFrame` + the real a1 adapter; l8/l19 tests | `inter64_tile` 18 B, `inter64_eobs` 467 1 1, `inter64_recon_y/u/v`; `frame_obu_v3_inter` 157 -> 31 B, `tu_inter64` 324 -> 198 B; `structural_inter_64.obu` 198 B | ffmpeg 8.1.2 (libdav1d): 12,288 B, 6/6 planes content-1:1 (F0 vs `ecs432_recon_*`, F1 vs `inter64_recon_*`); `tools/verify_decode4.ps1 -Inter 64` |
+| a4c1/a4c2/a4c3 `da45cb1` / `710267f` / `404e668` | l7 side first: no generator change yet. (a4c4 later adds `default_inter_ext_tx_cdf` to the svt_gen.c tail from cabac_context_model.c:316-333 and `EXT_TX_SETS_INTER` = 4 from definitions.h:1103; `Ts1FrameContext.inter_ext_tx_cdf` + `ts1_init` memcpy; `svtd_write/read_coeffs_txb_ex(..., is_inter)` wrappers - the 12-arg write / 11-arg read wrappers stay intra) | l7 `EcFrameContext.inter_ext_tx_cdf` + init/equality; `writeTxType`/`readTxType` inter branch (DCT_IDTX eset 3); `is_inter` threaded through write/readTxbCoeffs + write/readBlockCoeffs (LUMA only) | l7 tests 97 -> 98 cases; no gate/artifact change yet | none (unit-level; exercised by a4c4) |
+| a4c4/a4c5/a4c6 `b1f3bf7` / `e4e503d` / `791343c` | `svtd_inter2x2_drive` (2x2 32x32 walk; hand-rolled mode-ctx/single-ref derivation asserted against 0/51/51/85 and 1 at TL / 2 at TR/BL/BR; read twin with per-plane NA); `svtd_a4c_drive` g32 TU over the ecs416 key tile; gate +7 lines 435 -> 442 (920,805 B) | l6 `encodeFrameInterQ` `lumaB=32` grid walk + `writeForcedInterGridLeaf`/`verifyForcedInter2x2Tile`; l5 `computeInterModeCtxLight` 2x2 characterization; l19 `encodeForcedInter2x2Frame` | `inter2x2_tile` 16 B, `inter2x2_eobs` (12 values: 36 104 107 16 11 0 0 1 0 0 0 0), `inter2x2_recon_y/u/v`, `frame_obu_v3_inter_g32` 29 B, `tu_inter64_g32` 167 B; `structural_inter_64_g32.obu` 167 B | ffmpeg 8.1.2: 12,288 B, 6/6 planes content-1:1 (F0 vs `ecs416_recon_*`, F1 vs `inter2x2_recon_*`); `tools/verify_decode4.ps1 -Inter2 64` |
+
+a4c6 (`791343c`) refactored the two forced walks onto one leaf walk
+(`writeForcedInterLeafSymbolsFor` over one `InterGridState`; no byte or
+behavior change: GATE 920,805 B / 442 lines diff 0, both inter artifacts
+and the nine keyframe artifacts byte-identical, both decode gates 6/6) and
+ran the mutation sweep. Two EQUIVALENCE findings in that sweep (not
+kills): M3a hardcoding luma `dc_sign_ctx` 0 in the generator writer and
+M3b hardcoding chroma `dc_sign_ctx` 0 both left the gate unchanged, because
+the a4c fixture codes no luma DC-sign symbol at a nonzero DC (luma eobs
+(36,16,0,0), DC coefficients 0) and no chroma DC-sign symbol at all (BR U
+derives ctx 1 from BL U's DC -1 but has eob 0). The derivations remain
+covered at the l7 unit level (a4c3); the a4c fixture does not discriminate
+them (design R13's "desyncs at leaf 2" did not reproduce: leaf 2 = BL has
+luma eob 0). M3c (chroma `txb_skip_ctx` hardcoded 7) DID fail (read-twin
+desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
+context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
+M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
+
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
 - l2_gpurt (NVRTC JIT + driver API): **policy** (our infrastructure; no SVT
@@ -417,3 +468,14 @@ host-only, coverage-only (nothing is wired into an encode loop). Span anchors in
     domain. Unification = a 1024-position GPU kernel + bench work;
     for the fs264 fixture the two domains' recons coincide (the
     outer-ring coefficients quantize to 0 at q100).
+13. a4c6 mutation equivalence (M3a/M3b, `791343c`): in the 2x2 a4c
+    fixture the generator-side probes that hardcode luma `dc_sign_ctx`
+    0 (M3a) or chroma `dc_sign_ctx` 0 (M3b) are observationally
+    equivalent to the derived contexts (gate diff 0) - no nonzero-eob
+    luma TU has a nonzero DC, and no chroma DC-sign symbol is coded
+    (the only leaf with a nonzero derived chroma cell, BR U ctx 1 from
+    BL U's DC -1, has eob 0). M3c (chroma `txb_skip_ctx` hardcoded 7)
+    fails as expected (NA-derived ctx 8 at leaf 1). The derivations
+    stay covered at the l7 unit level (a4c3); the a4c fixture does not
+    discriminate the DC-sign rows. This is a fixture-coverage limit,
+    not a known arithmetic divergence.

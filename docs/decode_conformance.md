@@ -60,8 +60,8 @@ Mode-decision/composition remain project-defined policy.
     decision cell only (no searched ME, no multi-block contexts yet).
 - **Inter 2x2 32x32 stream (M1-a4c, 2026-12-17): content 1:1, 6/6 planes.**
     `structural_inter_64_g32.obu` (167 B: TD + SPS_multi + frame-0 OBU +
-    TD + forced inter OBU; 64x64 4:2:0 q100; frame 0 = the ecs416 c32
-    keyframe walk, frame 1 = 2x2 of 32x32 leaves with root PARTITION_SPLIT
+    TD + forced inter OBU; 64x64 4:2:0 q100; frame 0 = the ecs416 c16
+    keyframe walk (lumaB=32), frame 1 = 2x2 of 32x32 leaves with root PARTITION_SPLIT
     ctx 12 and four PARTITION_NONE ctx 8; luma TX_32X32 + chroma TX_16X16;
     LAST/NEARESTMV/MV=0/skip=0) decodes under ffmpeg 8.1.2 to 12,288 B:
     frame 0 Y/U/V match `ecs416_recon_y/u/v` and frame 1 Y/U/V match
