@@ -1,6 +1,7 @@
 #pragma once
 
 #include <climits>
+#include <cstddef>
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
@@ -664,6 +665,17 @@ PartitionType readPartition(AomReader* r, EcFrameContext* fc, BlockSize bsize, i
 // extent. above is indexed by mi_col (caller owns mi_cols entries); left is
 // indexed (mi_row & 15) - MAX_MIB_MASK for the ratified sb_size 64 (caller
 // owns >= 16 entries).
+// P4-3 tail: the reference full-frame partition-context write (ec_update_neighbors
+// :4156-4179 / :5407): above[mi_col..] and the FULL-HEIGHT per-mi left[mi_row..]
+// (no SB ring mask). The decoder (aom update_partition_context / partition_plane
+// _context, av1_common_int.h:1443-1453 / :1541-1554) keeps a MAX_MIB_SIZE=32 mi
+// ring: in-row entries are identical, and at a row start the stale ring entry
+// comes from the full-64 row two SB rows above (lookup 16 -> 0 in every live bsl
+// bit), so both agree for the forced tree. The pre-P4-3 updatePartitionContext
+// below keeps its &15 ring for its pinned callers; the recursive tree walk uses
+// this one (left arrays must hold the frame's mi rows, e.g. 1024).
+void updatePartitionContextFull(std::uint8_t* above, std::uint8_t* left, int mi_row, int mi_col,
+                                BlockSize bsize);
 void updatePartitionContext(std::uint8_t* above, std::uint8_t* left, int mi_row, int mi_col,
                             BlockSize bsize);
 
@@ -803,10 +815,19 @@ TxType readTxType(AomReader* r, EcFrameContext* fc, int base_q_idx, int reduced_
 // arrays (above/left), one uint8_t per 4-pixel unit. Packed: bits 7-6 =
 // dc_sign (0=none, 1=neg, 2=pos), bits 5-0 = cul_level (COEFF_CONTEXT_BITS).
 // ---------------------------------------------------------------------------
-struct DcSignLevelCoeffNa {
-    std::uint8_t above[64];   // per mi column (max 64x64/4 = 16, padded)
-    std::uint8_t left[64];    // per mi row
+template <std::size_t N>
+struct DcSignLevelCoeffNaT {
+    std::uint8_t above[N];  // per mi column
+    std::uint8_t left[N];   // per mi row
 };
+// The pinned 64-mi surface (up to 256-px frames) stays exactly 2*64 B so every
+// existing caller's stack frame is unchanged. P4-3 tail adds the wide surface:
+// 1024 mi units covers 4096-px frames (1280x720 = 320 mi cols / 180 mi rows;
+// the reference NA is allocated at picture dims + 2*64 px). The coefficient
+// writer/reader are templates over the array size so both surfaces share one
+// body (explicitly instantiated in entropy.cpp for 64 and 1024).
+using DcSignLevelCoeffNa = DcSignLevelCoeffNaT<64>;
+using DcSignLevelCoeffNaWide = DcSignLevelCoeffNaT<1024>;
 
 // svt_aom_get_txb_ctx (entropy_coding.c:248-315) flattened: the NA's
 // above/left arrays passed explicitly. plane_bsize == tx_bsize for our
@@ -851,7 +872,8 @@ extern const std::int32_t ebTxSizeHighUnit[TX_SIZES_ALL];
 // reads only the in-frame neighbor units; the NA update (:596-603) still
 // writes the full TU extent. 0 reproduces the pre-P4-3 behavior (all existing
 // whole-frame cells have the clamp inactive).
-void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
+template <std::size_t N>
+void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNaT<N>* na,
                       const std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
@@ -859,7 +881,8 @@ void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                       int is_inter = 0, int plane_mi_cols = 0, int plane_mi_rows = 0);
 // A4C3: both read twins gain the same trailing int is_inter = 0.
 // P4-3: plane_mi_cols/plane_mi_rows mirror writeBlockCoeffs (0 = unclamped).
-int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
+template <std::size_t N>
+int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNaT<N>* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,

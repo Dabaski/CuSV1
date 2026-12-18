@@ -281,18 +281,31 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                         entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV);
 
-// P4-3: the generic keyframe SB-grid walk (all-NONE forced tree, one 64x64
-// leaf per superblock, DC_PRED luma + UV, skip=0 / real qindex residual,
-// TX_64X64 luma + TX_32X32 chroma). One tile, raster SB order. Supported:
-// W/H multiples of 8, max(W,H) <= 256, and every SB root passes the reference
-// write_modes_sb NONE validity condition (the l20 session validates the
-// geometry and refuses the rest). monochrome != 0: luma only (srcU/srcV,
-// reconU/reconV, coeffsU/V, eobsU/V, naU/naV may be null; coeffsY/eobsY sized
-// sbCols*sbRows). Outputs: coeffsY[sbIdx*1024..] = compact 32x32 token qcoeff,
-// eobsY[sbIdx]; coeffsU/V[sbIdx*1024..] + eobsU/V[sbIdx] for 4:2:0. reconY
-// holds the visible WxH frame, reconU/V the (W/2)x(H/2) chroma. Emits nothing
-// when w/fc are null (recon/coeffs still produced). Does not refactor
-// encodeFrameChromaQ (the pinned 64x64 decision walk stays byte-identical).
+// P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
+// partition tree, DC_PRED luma + UV, skip=0 / real qindex residual, TX_64X64
+// luma + TX_32X32 chroma on 64x64 leaves, TX_16X16 luma + TX_8X8 chroma on
+// 16x16 leaves). One tile, raster SB order, recursive DFS leaf order. The
+// forced tree: 64x64 -> PARTITION_NONE iff has_rows && has_cols, else
+// PARTITION_SPLIT (gathered 2-symbol alias when one flag is false, symbol-less
+// forced SPLIT when both are false); 32x32 -> PARTITION_SPLIT; 16x16 ->
+// PARTITION_NONE (full 10-symbol CDF; the geometry rule guarantees both flags).
+// keyframeGridGeometryValid walks that tree and accepts W/H multiples of 8,
+// max(W,H) <= 4096 (DcSignLevelCoeffNa / partition-context arrays hold 1024
+// mi units), and only geometries whose every reached 16x16 leaf has both
+// flags; reason (optional) gets the first rejection. keyframeGridLeafCount is
+// the exact number of leaves in that tree.
+// monochrome != 0: luma only (srcU/srcV, reconU/reconV, coeffsU/V, eobsU/V,
+// naU/naV may be null). Outputs are indexed PER LEAF in tree (DFS) order:
+// coeffsY[leaf*1024..] = luma qcoeff (compact 32x32 token domain for a 64x64
+// leaf, 16x16 raster for a 16x16 leaf), eobsY[leaf]; coeffsU/V[leaf*1024..] +
+// eobsU/V[leaf] for 4:2:0 (each leaf slot holds up to 1024 luma + 1024 chroma
+// entries; 16x16 leaves use the low 256 / 64). Buffers must hold
+// keyframeGridLeafCount(W,H) slots. reconY holds the visible WxH frame,
+// reconU/V the (W/2)x(H/2) chroma. Emits nothing when w/fc are null
+// (recon/coeffs still produced). Does not refactor encodeFrameChromaQ (the
+// pinned 64x64 decision walk stays byte-identical).
+bool keyframeGridGeometryValid(int w, int h, std::string* reason);
+int keyframeGridLeafCount(int w, int h);
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,
@@ -301,9 +314,9 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               std::uint16_t* eobsU, std::uint16_t* eobsV,
                               std::int32_t qindex, entropy::AomWriter* w,
                               entropy::EcFrameContext* fc,
-                              entropy::DcSignLevelCoeffNa* naY,
-                              entropy::DcSignLevelCoeffNa* naU,
-                              entropy::DcSignLevelCoeffNa* naV, int monochrome);
+                              entropy::DcSignLevelCoeffNaWide* naY,
+                              entropy::DcSignLevelCoeffNaWide* naU,
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome);
 
 // M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
 // default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md

@@ -9,11 +9,12 @@
 //   422-423): .ivf = IVF (DKIF/AV01, tools/cli/ivf_writer), .obu = raw OBU
 //   temporal unit(s).
 // - P4-8 encodes a single 64x64 8-bit keyframe (4:2:0 or mono) over the
-//   existing l6 keyframe walk; P4-3 adds the generic all-NONE SB-grid walk
-//   for other geometries (width/height multiples of 8, max 256, full or
-//   >= 32-px edge SBs; 176x144 and 1280x720 frames are refused until the
-//   recursive partition tree lands); --qp is the base_q_idx (1..255;
-//   0 = lossless refused until P4-9). Multi-frame is P4-6.
+//   existing l6 keyframe walk; P4-3 / P4-3 tail adds the generic keyframe
+//   SB-grid walk for other geometries (width/height multiples of 8, max
+//   4096; full SB roots are 64x64 leaves, partial edges use the forced
+//   recursive partition tree down to 16x16 leaves; e.g. 176x144 and
+//   1280x720); --qp is the base_q_idx (1..255; 0 = lossless refused until
+//   P4-9). Multi-frame is P4-6.
 // - --recon writes the encoder's reconstructed frame as raw video (Y then U
 //   then V for 4:2:0; Y only for mono) for the content-1:1 check.
 // - --bench prints one measured wall-clock line (no performance claim is
@@ -89,7 +90,8 @@ void usage() {
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]\n"
         "                   [--level N] [--sps-max WxH] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 64x64 decision walk or the\n"
-        "                generic all-NONE keyframe walk: multiples of 8, max 256)\n"
+        "                generic keyframe tree walk: multiples of 8, max 4096; 64x64\n"
+        "                full SB roots + 16x16 partial-edge leaves)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
         "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
@@ -133,7 +135,7 @@ int cliMain(int argc, char** argv) {
         if (arg == "--version") {
             std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
             std::printf("av1_gpu_enc ABI %s (CuSV1 single-frame 8-bit keyframe: 64x64 decision walk + "
-                        "generic all-NONE grid walk)\n",
+                        "generic keyframe tree walk)\n",
                         av1_gpu_enc_version());
             return kExitOk;
         }

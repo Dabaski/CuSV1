@@ -282,17 +282,20 @@ $b++
 Cli-Check ('B-{0:d2}' -f $b) 'artifact_sps720p_level40' 'committed artifact structural_keyframe_sps720p.obu (1280x720 SPS, level 4.0, 64x64 frame) vs committed CS4 F0 recon' (Join-Path $goldens 'structural_keyframe_sps720p.obu') 1 '420' $synthRecon 'recon: first 6144 B of inter_search64_ifs_recon.raw; SPS max 1280x720'
 
 # B: P4-3 generic all-NONE keyframe grid artifacts (multi-SB; 176x168 has
-# partial right/bottom edge SBs with >= 32 px remaining).
+# partial right/bottom edge SBs with >= 32 px remaining) + the P4-3 tail
+# recursive-tree artifacts (176x144 bottom 16-px SB row; 1280x720 240 SBs).
 $gridArtifacts = @(
-    @{ Tag = '128x64'; W = 128; H = 64; Chroma = '420'; Note = '2 SBs' },
-    @{ Tag = '128x128'; W = 128; H = 128; Chroma = '420'; Note = '2x2 = 4 SBs' },
-    @{ Tag = '192x128'; W = 192; H = 128; Chroma = '420'; Note = '3x2 = 6 SBs' },
-    @{ Tag = '176x168'; W = 176; H = 168; Chroma = '420'; Note = '3x3 = 9 SBs, partial right/bottom edge SBs' },
-    @{ Tag = '128x64_mono'; W = 128; H = 64; Chroma = 'mono'; Note = '2 SBs, mono' }
+    @{ Tag = '128x64'; W = 128; H = 64; Chroma = '420'; Note = '2 SBs'; Obu = 'structural_keyframe_grid_128x64.obu'; Raw = 'keyframe_grid_128x64_recon.raw'; Kind = 'all-NONE 64x64 leaves' },
+    @{ Tag = '128x128'; W = 128; H = 128; Chroma = '420'; Note = '2x2 = 4 SBs'; Obu = 'structural_keyframe_grid_128x128.obu'; Raw = 'keyframe_grid_128x128_recon.raw'; Kind = 'all-NONE 64x64 leaves' },
+    @{ Tag = '192x128'; W = 192; H = 128; Chroma = '420'; Note = '3x2 = 6 SBs'; Obu = 'structural_keyframe_grid_192x128.obu'; Raw = 'keyframe_grid_192x128_recon.raw'; Kind = 'all-NONE 64x64 leaves' },
+    @{ Tag = '176x168'; W = 176; H = 168; Chroma = '420'; Note = '3x3 = 9 SBs, partial right/bottom edge SBs'; Obu = 'structural_keyframe_grid_176x168.obu'; Raw = 'keyframe_grid_176x168_recon.raw'; Kind = 'all-NONE 64x64 leaves' },
+    @{ Tag = '128x64_mono'; W = 128; H = 64; Chroma = 'mono'; Note = '2 SBs, mono'; Obu = 'structural_keyframe_grid_128x64_mono.obu'; Raw = 'keyframe_grid_128x64_mono_recon.raw'; Kind = 'all-NONE 64x64 leaves' },
+    @{ Tag = '176x144'; W = 176; H = 144; Chroma = '420'; Note = '3x3 SBs, bottom 16-px row split 64 -> 32 -> 16x16 leaves (17 leaves)'; Obu = 'structural_keyframe_176x144.obu'; Raw = 'keyframe_176x144_recon.raw'; Kind = 'recursive partition tree' },
+    @{ Tag = '1280x720'; W = 1280; H = 720; Chroma = '420'; Note = '20x12 SBs = 220 64x64 + 80 16x16 edge leaves (300 leaves)'; Obu = 'structural_keyframe_1280x720.obu'; Raw = 'keyframe_1280x720_recon.raw'; Kind = 'recursive partition tree' }
 )
 foreach ($ga in $gridArtifacts) {
     $b++
-    Cli-CheckWH ('B-{0:d2}' -f $b) ('artifact_grid_' + $ga.Tag) ('committed P4-3 grid keyframe ' + $ga.Tag + ' (' + $ga.Note + '; all-NONE 64x64 leaves, DC_PRED, q100) vs committed recon raw') (Join-Path $goldens ('structural_keyframe_grid_' + $ga.Tag + '.obu')) $ga.W $ga.H 1 $ga.Chroma (Join-Path $goldens ('keyframe_grid_' + $ga.Tag + '_recon.raw')) ('recon: committed keyframe_grid_' + $ga.Tag + '_recon.raw') $false
+    Cli-CheckWH ('B-{0:d2}' -f $b) ('artifact_grid_' + $ga.Tag) ('committed P4-3 keyframe ' + $ga.Tag + ' (' + $ga.Note + '; ' + $ga.Kind + ', DC_PRED, q100) vs committed recon raw') (Join-Path $goldens $ga.Obu) $ga.W $ga.H 1 $ga.Chroma (Join-Path $goldens $ga.Raw) ('recon: committed ' + $ga.Raw) $false
 }
 
 # ===========================================================================
@@ -344,7 +347,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame, P4-2 and P4-3 grid recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')

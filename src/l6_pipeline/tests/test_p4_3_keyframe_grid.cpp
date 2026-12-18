@@ -1,14 +1,27 @@
-// P4-3: the generic keyframe SB-grid walk (all-NONE 64x64 leaves, DC_PRED
-// luma + UV, skip=0, real qindex residual) on multi-SB geometries, including
-// partial edge SBs.
+// P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
+// partition tree, DC_PRED luma + UV, skip=0, real qindex residual) on
+// multi-SB geometries, including partial edge SBs and 16x16 split leaves.
+//
+// Forced tree (P4-3 tail; reference svt_aom_write_modes_sb + encode_partition_av1):
+//   BLOCK_64X64: PARTITION_NONE when has_rows && has_cols, else PARTITION_SPLIT
+//                (one false flag -> the gathered 2-symbol alias; both false ->
+//                the symbol-less forced split);
+//   BLOCK_32X32: PARTITION_SPLIT always (only reached in a partial SB);
+//   BLOCK_16X16: PARTITION_NONE (full 10-symbol CDF; geometry guarantees
+//                has_rows && has_cols).
+// Leaves are coded in the recursive DFS order of write_modes_sb; the partition
+// context arrays are the reference full-frame per-mi top/left arrays (direct
+// mi indexing, NOT an SB-masked ring), which is what lets a 64x64 SPLIT below
+// a split row read a left context written by the preceding 16x16 leaf.
 //
 // Oracle: an independent read-back of the emitted tile through the landed l7
 // read twins (readPartition / readSkip / readKfLumaMode / readUvMode /
-// readBlockCoeffs) in the same SB order, compared against the encoder's
-// decisions (mode DC, eob, quantized coefficients) plus the CDF-state equality
-// check (ecFrameCdfsEqual: the reader adapted exactly the same CDFs as the
-// writer). The real cross-decoder proof (ffmpeg libdav1d + libaom) is the
-// per-artifact decode gate in tools/conformance_matrix.ps1.
+// readBlockCoeffs + the 16x16 filter-intra flag) in the same recursive tree
+// order, compared against the encoder's decisions (mode DC, eob, quantized
+// coefficients) plus the CDF-state equality check (ecFrameCdfsEqual: the
+// reader adapted exactly the same CDFs as the writer). The real
+// cross-decoder proof (ffmpeg libdav1d + libaom) is the per-artifact decode
+// gate in tools/conformance_matrix.ps1.
 #include <doctest.h>
 
 #include <cstdint>
@@ -31,6 +44,7 @@ struct WalkOut {
     int H = 0;
     int sbCols = 0;
     int sbRows = 0;
+    int leafCount = 0;
     std::vector<std::uint8_t> tile;
     std::uint32_t tileSize = 0;
     std::vector<std::int32_t> coeffsY, coeffsU, coeffsV;
@@ -45,7 +59,9 @@ WalkOut runWalk(int W, int H, bool monochrome) {
     o.H = H;
     o.sbCols = (W + 63) / 64;
     o.sbRows = (H + 63) / 64;
-    const int sbCount = o.sbCols * o.sbRows;
+    REQUIRE(pipeline::keyframeGridGeometryValid(W, H, nullptr));
+    o.leafCount = pipeline::keyframeGridLeafCount(W, H);
+    const int leafCount = o.leafCount;
     const int cw = W / 2, ch = H / 2;
     pixels::Plane sY(W, H, 8), rY(W, H, 8);
     pixels::Plane sU(cw, ch, 8), sV(cw, ch, 8), rU(cw, ch, 8), rV(cw, ch, 8);
@@ -58,16 +74,16 @@ WalkOut runWalk(int W, int H, bool monochrome) {
                 sV.at(x, y) = srcV(x, y);
             }
     }
-    o.coeffsY.assign((std::size_t)sbCount * 1024, 0);
-    o.coeffsU.assign((std::size_t)sbCount * 1024, 0);
-    o.coeffsV.assign((std::size_t)sbCount * 1024, 0);
-    o.eobsY.assign(sbCount, 0);
-    o.eobsU.assign(sbCount, 0);
-    o.eobsV.assign(sbCount, 0);
+    o.coeffsY.assign((std::size_t)leafCount * 1024, 0);
+    o.coeffsU.assign((std::size_t)leafCount * 1024, 0);
+    o.coeffsV.assign((std::size_t)leafCount * 1024, 0);
+    o.eobsY.assign(leafCount, 0);
+    o.eobsU.assign(leafCount, 0);
+    o.eobsV.assign(leafCount, 0);
     o.tile.assign((std::size_t)W * H * 8 + 65536, 0);
     entropy::AomWriter w{};
     entropy::EcFrameContext fc{};
-    entropy::DcSignLevelCoeffNa naY, naU, naV;
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
     std::memset(&naY, 0xFF, sizeof(naY));
     std::memset(&naU, 0xFF, sizeof(naU));
     std::memset(&naV, 0xFF, sizeof(naV));
@@ -94,93 +110,174 @@ WalkOut runWalk(int W, int H, bool monochrome) {
     return o;
 }
 
-// Independent l7 read-back of the emitted tile for one geometry.
-void readBack(const WalkOut& o, bool monochrome) {
-    const int W = o.W, H = o.H;
-    const int lumaMiCols = W / 4, lumaMiRows = H / 4;
-    const int chromaMiCols = (W / 2) / 4, chromaMiRows = (H / 2) / 4;
-    entropy::EcFrameContext fcR;
-    entropy::initDefaultEcFrameContext(&fcR, kQ);
+// Independent l7 read-back of the emitted tile for one geometry: the same
+// forced recursive tree, leaf symbols read in DFS order.
+struct ReadCtx {
+    const WalkOut& o;
+    bool monochrome;
+    int lumaMiCols, lumaMiRows, chromaMiCols, chromaMiRows;
+    entropy::EcFrameContext fcR{};
     entropy::AomReader r{};
-    REQUIRE(entropy::odEcReaderInit(&r, o.tile.data(), o.tileSize) == 0);
-    r.allow_update_cdf = 1;
-    entropy::DcSignLevelCoeffNa naY, naU, naV;
-    std::memset(&naY, 0xFF, sizeof(naY));
-    std::memset(&naU, 0xFF, sizeof(naU));
-    std::memset(&naV, 0xFF, sizeof(naV));
-    std::int16_t lscan[1024], uscan[1024];
-    transforms::defaultScan32x32(lscan);
-    transforms::defaultScan32x32(uscan);
-    std::uint8_t pAbove[64], pLeft[16];
-    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
-    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::int16_t lscan32[1024]{}, lscan16[256]{}, uscan32[1024]{}, uscan8[64]{};
+    std::uint8_t pAbove[1024]{}, pLeft[1024]{};
+    int leafIdx = 0;
     int anyLumaEob = 0;
-    for (int rr = 0; rr < o.sbRows; ++rr) {
-        for (int cc = 0; cc < o.sbCols; ++cc) {
-            CAPTURE(W);
-            CAPTURE(H);
-            CAPTURE(rr);
-            CAPTURE(cc);
-            const int px = cc * 64, py = rr * 64;
-            const int miRow = py / 4, miCol = px / 4;
-            const int sbIdx = rr * o.sbCols + cc;
-            const int hasRows = (py + 32) < H ? 1 : 0;
-            const int hasCols = (px + 32) < W ? 1 : 0;
-            CHECK(entropy::readPartition(&r, &fcR, entropy::BLOCK_64X64, hasRows, hasCols,
-                                         pAbove[miCol], pLeft[miRow & 15]) ==
-                  entropy::PARTITION_NONE);
-            entropy::updatePartitionContext(pAbove, pLeft, miRow, miCol, entropy::BLOCK_64X64);
-            CHECK(entropy::readSkip(&r, &fcR, 0) == 0);
-            int topCtx = 0, leftCtx = 0, angle = 0;
-            entropy::getKfYModeCtx(cc > 0 ? 1 : 0, static_cast<int>(entropy::DC_PRED),
-                                   rr > 0 ? 1 : 0, static_cast<int>(entropy::DC_PRED), &topCtx,
-                                   &leftCtx);
-            CHECK(entropy::readKfLumaMode(&r, &fcR, entropy::BLOCK_64X64, topCtx, leftCtx,
-                                          &angle) == entropy::DC_PRED);
-            CHECK(angle == 0);
-            if (!monochrome) {
-                CHECK(entropy::readUvMode(&r, &fcR, 0, entropy::DC_PRED) == entropy::UV_DC_PRED);
-            }
-            // Luma TX_64X64 chain (compact 32x32 raster token domain).
-            std::int32_t rl[1024] = {0};
-            const int leob = entropy::readBlockCoeffs(
-                &r, &fcR, &naY, rl, lscan, entropy::TX_64X64, entropy::BLOCK_64X64, miRow,
-                miCol, 1, entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ, nullptr, 0,
-                lumaMiCols, lumaMiRows);
-            CHECK(leob == (int)o.eobsY[sbIdx]);
-            if (leob > 0) ++anyLumaEob;
-            for (int i = 0; i < 1024; ++i) CHECK(rl[i] == o.coeffsY[(std::size_t)sbIdx * 1024 + i]);
-            if (monochrome) continue;
-            const int uvX = px / 2, uvY = py / 2;
-            const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
-            for (int comp = 0; comp < 2; ++comp) {
-                std::int32_t rc[1024] = {0};
-                const std::int32_t* want = comp ? o.coeffsV.data() : o.coeffsU.data();
-                const std::uint16_t* wantEob = comp ? o.eobsV.data() : o.eobsU.data();
-                const int ceob = entropy::readBlockCoeffs(
-                    &r, &fcR, comp ? &naV : &naU, rc, uscan, entropy::TX_32X32,
-                    entropy::BLOCK_32X32, uvmiRow, uvmiCol, 1, entropy::DC_PRED,
-                    entropy::COMPONENT_CHROMA, kQ, nullptr, 0, chromaMiCols, chromaMiRows);
-                CHECK(ceob == (int)wantEob[sbIdx]);
-                for (int i = 0; i < 1024; ++i)
-                    CHECK(rc[i] == want[(std::size_t)sbIdx * 1024 + i]);
+    std::uint64_t chromaEnergy = 0;
+
+    ReadCtx(const WalkOut& out, bool mono) : o(out), monochrome(mono) {}
+
+    void leaf(int px, int py, int b) {
+        const int W = o.W, H = o.H;
+        const int miRow = py / 4, miCol = px / 4;
+        const int idx = leafIdx++;
+        const entropy::BlockSize bs = (b == 64) ? entropy::BLOCK_64X64 : entropy::BLOCK_16X16;
+        CAPTURE(W);
+        CAPTURE(H);
+        CAPTURE(px);
+        CAPTURE(py);
+        CAPTURE(b);
+        CAPTURE(idx);
+        entropy::updatePartitionContextFull(pAbove, pLeft, miRow, miCol, bs);
+        CHECK(entropy::readSkip(&r, &fcR, 0) == 0);
+        int topCtx = 0, leftCtx = 0, angle = 0;
+        const bool hasTop = py > 0;
+        const bool hasLeft = px > 0;
+        entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(entropy::DC_PRED),
+                               hasTop ? 1 : 0, static_cast<int>(entropy::DC_PRED), &topCtx,
+                               &leftCtx);
+        CHECK(entropy::readKfLumaMode(&r, &fcR, bs, topCtx, leftCtx, &angle) ==
+              entropy::DC_PRED);
+        CHECK(angle == 0);
+        if (b == 16) {
+            if (!monochrome) CHECK(entropy::readUvMode(&r, &fcR, 1, entropy::DC_PRED) ==
+                                   entropy::UV_DC_PRED);
+            // filter_intra flag: allowed for DC_PRED at bsize <= 32x32; the
+            // walk never picks filter intra, so the symbol is 0.
+            CHECK(entropy::filterIntraAllowed(1, entropy::BLOCK_16X16, 0,
+                                              static_cast<std::uint32_t>(
+                                                  entropy::DC_PRED)) == 1);
+            CHECK(entropy::odEcReadSymbol(&r, fcR.filter_intra_cdfs[entropy::BLOCK_16X16],
+                                          2) == 0);
+        } else if (!monochrome) {
+            CHECK(entropy::readUvMode(&r, &fcR, 0, entropy::DC_PRED) == entropy::UV_DC_PRED);
+        }
+        // ---- luma chain ----
+        std::int32_t rl[1024] = {0};
+        const int leob =
+            (b == 64)
+                ? entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan32, entropy::TX_64X64,
+                                           entropy::BLOCK_64X64, miRow, miCol, 1,
+                                           entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                           nullptr, 0, lumaMiCols, lumaMiRows)
+                : entropy::readBlockCoeffs(&r, &fcR, &naY, rl, lscan16, entropy::TX_16X16,
+                                           entropy::BLOCK_16X16, miRow, miCol, 1,
+                                           entropy::DC_PRED, entropy::COMPONENT_LUMA, kQ,
+                                           nullptr, 0, lumaMiCols, lumaMiRows);
+        CHECK(leob == (int)o.eobsY[idx]);
+        if (leob > 0) ++anyLumaEob;
+        {
+            int bad = 0;
+            for (int i = 0; i < 1024; ++i)
+                bad += (rl[i] != o.coeffsY[(std::size_t)idx * 1024 + i]) ? 1 : 0;
+            CHECK(bad == 0);
+        }
+        if (monochrome) return;
+        // ---- chroma chains (U then V; 32x32 for a 64x64 leaf, 8x8 for a
+        // 16x16 leaf) ----
+        const int uvX = px / 2, uvY = py / 2;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        const entropy::TxSize utxs = (b == 64) ? entropy::TX_32X32 : entropy::TX_8X8;
+        const entropy::BlockSize ubs = (b == 64) ? entropy::BLOCK_32X32 : entropy::BLOCK_8X8;
+        const std::int16_t* uscan = (b == 64) ? uscan32 : uscan8;
+        for (int comp = 0; comp < 2; ++comp) {
+            std::int32_t rc[1024] = {0};
+            const std::int32_t* want = comp ? o.coeffsV.data() : o.coeffsU.data();
+            const std::uint16_t* wantEob = comp ? o.eobsV.data() : o.eobsU.data();
+            const int ceob = entropy::readBlockCoeffs(
+                &r, &fcR, comp ? &naV : &naU, rc, uscan, utxs, ubs, uvmiRow, uvmiCol, 1,
+                entropy::DC_PRED, entropy::COMPONENT_CHROMA, kQ, nullptr, 0, chromaMiCols,
+                chromaMiRows);
+            CHECK(ceob == (int)wantEob[idx]);
+            chromaEnergy += (std::uint64_t)(ceob > 0 ? ceob : 0);
+            int bad = 0;
+            for (int i = 0; i < 1024; ++i)
+                bad += (rc[i] != want[(std::size_t)idx * 1024 + i]) ? 1 : 0;
+            CHECK(bad == 0);
+        }
+    }
+
+    void node(int px, int py, int size) {
+        const int W = o.W, H = o.H;
+        if (px >= W || py >= H) return;
+        const int half = size / 2;
+        const int hasRows = (py + half) < H ? 1 : 0;
+        const int hasCols = (px + half) < W ? 1 : 0;
+        const int miRow = py / 4, miCol = px / 4;
+        const entropy::BlockSize bs = (size == 64)  ? entropy::BLOCK_64X64
+                                      : (size == 32) ? entropy::BLOCK_32X32
+                                                     : entropy::BLOCK_16X16;
+        // The forced tree: 64 -> NONE iff both flags; 32 -> SPLIT; 16 -> NONE.
+        const bool leafHere = (size == 64 && hasRows && hasCols) || size == 16;
+        if (size == 16) {
+            REQUIRE(hasRows);
+            REQUIRE(hasCols);
+        }
+        const entropy::PartitionType want =
+            leafHere ? entropy::PARTITION_NONE : entropy::PARTITION_SPLIT;
+        CAPTURE(W);
+        CAPTURE(H);
+        CAPTURE(px);
+        CAPTURE(py);
+        CAPTURE(size);
+        CHECK(entropy::readPartition(&r, &fcR, bs, hasRows, hasCols, pAbove[miCol],
+                                     pLeft[miRow]) == want);
+        if (leafHere) {
+            leaf(px, py, size);
+        } else {
+            // reference write_modes_sb SPLIT child order: TL, TR, BL, BR.
+            for (int i = 0; i < 4; ++i) {
+                const int cx = px + (i & 1) * half;
+                const int cy = py + (i >> 1) * half;
+                if (cx >= W || cy >= H) continue;
+                node(cx, cy, half);
             }
         }
     }
+};
+
+// Independent l7 read-back of the emitted tile for one geometry.
+void readBack(const WalkOut& o, bool monochrome) {
+    const int W = o.W, H = o.H;
+    ReadCtx c(o, monochrome);
+    c.lumaMiCols = W / 4;
+    c.lumaMiRows = H / 4;
+    c.chromaMiCols = (W / 2) / 4;
+    c.chromaMiRows = (H / 2) / 4;
+    entropy::initDefaultEcFrameContext(&c.fcR, kQ);
+    REQUIRE(entropy::odEcReaderInit(&c.r, o.tile.data(), o.tileSize) == 0);
+    c.r.allow_update_cdf = 1;
+    std::memset(&c.naY, 0xFF, sizeof(c.naY));
+    std::memset(&c.naU, 0xFF, sizeof(c.naU));
+    std::memset(&c.naV, 0xFF, sizeof(c.naV));
+    transforms::defaultScan32x32(c.lscan32);
+    transforms::defaultScan16x16(c.lscan16);
+    transforms::defaultScan32x32(c.uscan32);
+    transforms::defaultScan8x8(c.uscan8);
+    std::memset(c.pAbove, INVALID_NEIGHBOR_DATA, sizeof(c.pAbove));
+    std::memset(c.pLeft, INVALID_NEIGHBOR_DATA, sizeof(c.pLeft));
+    for (int rr = 0; rr < o.sbRows; ++rr)
+        for (int cc = 0; cc < o.sbCols; ++cc) c.node(cc * 64, rr * 64, 64);
+    CHECK(c.leafIdx == o.leafCount);
     // The read side adapted exactly the same CDF state as the write side: no
     // symbol-order or context mismatch anywhere in the tile.
-    CHECK(entropy::ecFrameCdfsEqual(&o.fc, &fcR) == 1);
+    CHECK(entropy::ecFrameCdfsEqual(&o.fc, &c.fcR) == 1);
     // A real residual was coded (not an all-skip/zero stream).
-    CHECK(anyLumaEob > 0);
-    if (!monochrome) {
-        std::uint64_t chromaEnergy = 0;
-        for (std::uint16_t e : o.eobsU) chromaEnergy += e;
-        for (std::uint16_t e : o.eobsV) chromaEnergy += e;
-        CHECK(chromaEnergy > 0);
-    }
+    CHECK(c.anyLumaEob > 0);
+    if (!monochrome) CHECK(c.chromaEnergy > 0);
     // The read consumed the whole tile (only the arithmetic coder's flush
     // padding may remain: odEcEncDone flushes up to ~40 tail bits).
-    const int tell = entropy::odEcDecTell(&r.ec);
+    const int tell = entropy::odEcDecTell(&c.r.ec);
     CHECK(tell <= (int)o.tileSize * 8);
     CHECK(tell >= (int)o.tileSize * 8 - 64);
 }
@@ -194,7 +291,7 @@ TEST_CASE("P4-3: generic all-NONE keyframe walk emits a read-back-consistent til
         CAPTURE(H);
         WalkOut o = runWalk(W, H, false);
         CHECK(o.tileSize > 0);
-        CHECK(o.eobsY.size() == (std::size_t)((W / 64) * (H / 64)));
+        CHECK(o.leafCount == (W / 64) * (H / 64));
         readBack(o, false);
     }
 }
@@ -203,7 +300,8 @@ TEST_CASE("P4-3: generic all-NONE keyframe walk on partial edge SBs (176x168, 19
     // 176x168: 3x3 SBs; the last SB row/col are partial (40 rows / 48 cols
     // visible) but keep has_rows/has_cols true, so the 64x64 leaves are coded
     // with edge-clamped prediction and coefficient contexts. 176x144 (16-px
-    // bottom row) would need a partition split and is refused at the session.
+    // bottom row) forces the recursive tree and is covered by the P4-3 tail
+    // case below.
     for (int g = 0; g < 2; ++g) {
         const int W = g == 0 ? 176 : 192;
         const int H = g == 0 ? 168 : 128;
@@ -221,9 +319,74 @@ TEST_CASE("P4-3: generic all-NONE keyframe walk on partial edge SBs (176x168, 19
     }
 }
 
-TEST_CASE("P4-3: generic all-NONE keyframe walk mono (128x64 mono)") {
+TEST_CASE("P4-3: recursive partition tree - 16x16 leaves at partial edges (176x144)") {
+    // 176x144 = 3x3 SBs. Rows 0/1 are full 64x64 NONE leaves. The bottom SB
+    // row is 16 px high: each 64x64 root has has_rows = 0 -> gathered 2-symbol
+    // alias SPLIT; each 32x32 has has_rows = 0 -> alias SPLIT; the 16x16
+    // blocks are full-has_rows/has_cols NONE leaves (11 leaves across the
+    // bottom row). 6 x 64x64 + 11 x 16x16 = 17 leaves.
+    WalkOut o = runWalk(176, 144, false);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 17);
+    // The split bottom row really coded residual in the 16x16 leaves: the
+    // leaf-6..16 eobs are the bottom-row leaves (indices 0..5 are the 64x64
+    // leaves of rows 0/1 in DFS order? row 0 SBs 0..2 then row 1 SBs 0..2).
+    int bottomLumaEob = 0;
+    for (int i = 6; i < 17; ++i) bottomLumaEob += (o.eobsY[i] > 0) ? 1 : 0;
+    CHECK(bottomLumaEob > 0);
+    readBack(o, false);
+    int nonzero = 0;
+    for (std::uint8_t v : o.reconY) nonzero += (v != 0);
+    CHECK(nonzero > (176 * 144) / 2);
+}
+
+TEST_CASE("P4-3: recursive partition tree - 1280x720 (240 SBs + 80 16x16 edge leaves)") {
+    // 1280x720 = 20x12 SBs. Rows 0..10 are full 64x64 NONE leaves (220).
+    // The bottom SB row is 16 px high and the full 1280 width: 20 SBs split
+    // 64 -> 32 -> 16, giving 80 16x16 leaves (4 per SB). 220 + 80 = 300.
+    WalkOut o = runWalk(1280, 720, false);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 300);
+    readBack(o, false);
+}
+
+TEST_CASE("P4-3 tail: recursive tree mixed depths (80x64, 64x96, 32x32)") {
+    // 80x64: 2 SBs; right SB is 16 px wide -> 64 alias SPLIT, 32 alias SPLIT,
+    // four 16x16 leaves (one 16-wide column, 4 rows).
+    {
+        WalkOut o = runWalk(80, 64, false);
+        CHECK(o.leafCount == 5);
+        readBack(o, false);
+    }
+    // 64x96: 2 SBs; bottom SB is 32 px high -> 64 alias SPLIT, each 32x32 has
+    // both flags true and is SPLIT with the full 10-symbol CDF, 8 16x16
+    // leaves.
+    {
+        WalkOut o = runWalk(64, 96, false);
+        CHECK(o.leafCount == 9);
+        readBack(o, false);
+    }
+    // 32x32: one SB; 64 has both flags false (forced symbol-less SPLIT), the
+    // 32x32 is SPLIT with the full CDF, four 16x16 leaves with the top-left
+    // one at the frame origin (no top/left neighbours -> DC 128).
+    {
+        WalkOut o = runWalk(32, 32, false);
+        CHECK(o.leafCount == 4);
+        readBack(o, false);
+    }
+}
+
+TEST_CASE("P4-3: generic keyframe walk mono (128x64 mono)") {
     WalkOut o = runWalk(128, 64, true);
     CHECK(o.tileSize > 0);
+    CHECK(o.reconU.empty());
+    readBack(o, true);
+}
+
+TEST_CASE("P4-3 tail: recursive tree mono (80x64 mono, 16x16 leaves; no UV symbols)") {
+    WalkOut o = runWalk(80, 64, true);
+    CHECK(o.tileSize > 0);
+    CHECK(o.leafCount == 5);
     CHECK(o.reconU.empty());
     readBack(o, true);
 }

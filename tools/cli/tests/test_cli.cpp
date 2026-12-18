@@ -478,7 +478,6 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         void (*mutate)(Av1GpuCfg*);
     };
     static const BadCfg bad[] = {
-        {"size 32x32", [](Av1GpuCfg* c) { c->width = 32; c->height = 32; }},
         {"bit_depth 10", [](Av1GpuCfg* c) { c->bit_depth = 10; }},
         {"chroma 2", [](Av1GpuCfg* c) { c->chroma = 2; }},
         {"qp 0 (lossless)", [](Av1GpuCfg* c) { c->qp = 0; }},
@@ -491,14 +490,17 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"level 24 (minor 4)", [](Av1GpuCfg* c) { c->level = 24; }},
         {"max_width 32 < width", [](Av1GpuCfg* c) { c->max_width = 32; }},
         {"max_width 5000", [](Av1GpuCfg* c) { c->max_width = 5000; }},
-        // P4-3 geometry refusals (the generic all-NONE walk surface).
+        // P4-3 / P4-3 tail geometry refusals. 32x32, 176x144 and 1280x720 are
+        // supported now (32x32 = one SB forced SPLIT -> four 16x16 leaves;
+        // 176x144 and 1280x720 = the recursive tree); the refused cells are the
+        // non-multiples of 8 and a partial edge that would need 8x8/4x4 leaves.
         {"size 30x30 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 30; c->height = 30; }},
         {"size 65x65 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 65; c->height = 65; }},
         {"size 130x128 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 130; c->height = 128; }},
-        {"size 1280x720 (frame max dim 256)",
-         [](Av1GpuCfg* c) { c->width = 1280; c->height = 720; }},
-        {"size 176x144 (bottom SB row has 16 px < 32)",
-         [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
+        {"size 72x64 (16x16 leaf at (64,0) has has_cols false)",
+         [](Av1GpuCfg* c) { c->width = 72; c->height = 64; }},
+        {"size 64x72 (16x16 leaf at (0,64) has has_rows false)",
+         [](Av1GpuCfg* c) { c->width = 64; c->height = 72; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);
@@ -714,9 +716,24 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
     struct G {
         int w, h;
         bool mono;
+        const char* obu;
+        const char* raw;
     };
     static const G gs[] = {
-        {128, 64, false}, {128, 128, false}, {192, 128, false}, {176, 168, false}, {128, 64, true},
+        {128, 64, false, "structural_keyframe_grid_128x64.obu", "keyframe_grid_128x64_recon.raw"},
+        {128, 128, false, "structural_keyframe_grid_128x128.obu",
+         "keyframe_grid_128x128_recon.raw"},
+        {192, 128, false, "structural_keyframe_grid_192x128.obu",
+         "keyframe_grid_192x128_recon.raw"},
+        {176, 168, false, "structural_keyframe_grid_176x168.obu",
+         "keyframe_grid_176x168_recon.raw"},
+        {128, 64, true, "structural_keyframe_grid_128x64_mono.obu",
+         "keyframe_grid_128x64_mono_recon.raw"},
+        // P4-3 tail: 176x144 bottom SB row splits 64 -> 32 -> 16x16 leaves
+        // (gathered 2-symbol aliases + full-CDF 16x16 NONE); 1280x720 =
+        // 220 64x64 leaves + 80 16x16 edge leaves.
+        {176, 144, false, "structural_keyframe_176x144.obu", "keyframe_176x144_recon.raw"},
+        {1280, 720, false, "structural_keyframe_1280x720.obu", "keyframe_1280x720_recon.raw"},
     };
     const std::filesystem::path dir = testDir();
     for (const G& g : gs) {
@@ -734,14 +751,12 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
                    0);
         std::vector<std::uint8_t> got, artifact, recon, raw;
         REQUIRE(readFile(outObu.string(), &got));
-        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_grid_" + tag +
-                             ".obu",
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/" + g.obu,
                          &artifact));
         REQUIRE(got.size() == artifact.size());
         for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
         REQUIRE(readFile(outRecon.string(), &recon));
-        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_grid_" + tag +
-                             "_recon.raw",
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/" + g.raw,
                          &raw));
         const std::size_t wantSize =
             g.mono ? (std::size_t)g.w * g.h : (std::size_t)g.w * g.h * 3 / 2;
@@ -754,12 +769,13 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
         std::filesystem::remove(outRecon);
     }
 
-    // ABI: a non-64x64 supported geometry (176x168, partial edge SBs) goes
-    // through send_frame and reports the real recon dims.
+    // ABI: a non-64x64 supported geometry (176x144, forced recursive tree:
+    // bottom SB row 16 px -> 64 alias SPLIT -> 32 alias SPLIT -> 16x16 leaves)
+    // goes through send_frame and reports the real recon dims.
     {
         Av1GpuCfg cfg{};
         cfg.width = 176;
-        cfg.height = 168;
+        cfg.height = 144;
         cfg.fps_num = 30;
         cfg.fps_den = 1;
         cfg.qp = 100;
@@ -768,8 +784,8 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
         cfg.bit_depth = 8;
         Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
         REQUIRE(enc != nullptr);
-        const std::vector<std::uint8_t> y = gridY(176, 168);
-        const std::vector<std::uint8_t> u = gridU(88, 84);
+        const std::vector<std::uint8_t> y = gridY(176, 144);
+        const std::vector<std::uint8_t> u = gridU(88, 72);
         const std::vector<std::uint8_t> v = gridV(u);
         REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), nullptr, 0),
                    AV1_GPU_ENC_OK);
@@ -779,7 +795,7 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
         REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
         std::vector<std::uint8_t> artifact;
         REQUIRE(readFile(kRepo +
-                             "/src/l8_bitstream/tests/goldens/structural_keyframe_grid_176x168.obu",
+                             "/src/l8_bitstream/tests/goldens/structural_keyframe_176x144.obu",
                          &artifact));
         REQUIRE(size == artifact.size());
         for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact[i]);
@@ -789,7 +805,7 @@ TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
         int rw = 0, rh = 0;
         REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
         CHECK_EQ(rw, 176);
-        CHECK_EQ(rh, 168);
+        CHECK_EQ(rh, 144);
         av1_gpu_enc_destroy(enc);
     }
 }
@@ -858,8 +874,9 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(bad);
     }
     // encode errors -> 4: unsupported geometry, multi-frame, no frames.
-    // 128x128 is supported since P4-3; 130x128 (not a multiple of 8) and
-    // 1280x720 (frame max dim 256 for the all-NONE walk) are refused.
+    // 128x128 is supported since P4-3; 176x144 and 1280x720 since the P4-3
+    // tail recursive tree. 130x128 is not a multiple of 8; 72x64 would need a
+    // 16x16 leaf with only 8 px inside the frame (8x8/4x4 leaves not wired).
     {
         std::vector<std::uint8_t> y(130 * 128, 0), u(65 * 64, 0), v(65 * 64, 0);
         const std::filesystem::path big = dir / "big.y4m";
@@ -868,18 +885,11 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(big);
     }
     {
-        std::vector<std::uint8_t> y(1280 * 720, 0), u(640 * 360, 0), v(640 * 360, 0);
-        const std::filesystem::path hd = dir / "hd.y4m";
-        writeFile(hd.string(), makeY4m420("YUV4MPEG2 W1280 H720 F30:1 C420", {y}, {u}, {v}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", hd.string(), "-o", outObu.string()}), 4);
-        std::filesystem::remove(hd);
-    }
-    {
-        // 176x144: the bottom SB row has 16 px (< 32) -> forces a partition
-        // split (recursive tree is the follow-up); refused.
-        std::vector<std::uint8_t> y(176 * 144, 0), u(88 * 72, 0), v(88 * 72, 0);
-        const std::filesystem::path g = dir / "g176x144.y4m";
-        writeFile(g.string(), makeY4m420("YUV4MPEG2 W176 H144 F30:1 C420", {y}, {u}, {v}));
+        // 72x64: 64 -> SPLIT, 32 -> SPLIT, but the 16x16 at (64,0) has
+        // has_cols false (64 + 8 < 72 fails) -> geometry refused.
+        std::vector<std::uint8_t> y(72 * 64, 0), u(36 * 32, 0), v(36 * 32, 0);
+        const std::filesystem::path g = dir / "g72x64.y4m";
+        writeFile(g.string(), makeY4m420("YUV4MPEG2 W72 H64 F30:1 C420", {y}, {u}, {v}));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
         std::filesystem::remove(g);
     }

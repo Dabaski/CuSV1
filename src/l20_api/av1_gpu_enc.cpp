@@ -57,44 +57,13 @@ void setError(Av1GpuEnc* enc, const std::string& msg) {
 
 bool isPinned64(int w, int h) { return w == kKeyWidth && h == kKeyHeight; }
 
-// P4-3 supported geometry surface for the generic all-NONE keyframe walk:
-// W/H multiples of 8, max(W,H) <= 256 (the DcSignLevelCoeffNa above/left
-// arrays hold 64 mi units), and every 64x64 SB root has BOTH halves in frame:
-// has_rows = (mi_row + 8 < mi_rows) AND has_cols = (mi_col + 8 < mi_cols).
-// A partial edge SB whose remaining extent is >= 32 px (e.g. 176 wide: last
-// SB has 48 px) still has both flags true and codes a full 64x64 leaf (the
-// prediction/coeff contexts clamp to the visible extent). A partial edge with
-// < 32 px remaining (e.g. 176x144: bottom SB row has 16 px; 1280x720: 16 px)
-// has has_rows/has_cols false and forces a partition split (the reference
-// only signal 2-symbol aliases there), which is the recursive-partition /
-// 16x16-leaf follow-up - refused explicitly.
+// P4-3 / P4-3 tail supported geometry surface for the generic keyframe walk:
+// delegated to pipeline::keyframeGridGeometryValid, the same forced-tree walk
+// the encoder uses (W/H multiples of 8, max(W,H) <= 4096; full 64x64 SB roots
+// code PARTITION_NONE, partial SB roots split down to 16x16 leaves, and every
+// reached 16x16 leaf must have both halves in frame).
 bool genericGeometrySupported(int w, int h, std::string* reason) {
-    if (w % 8 != 0 || h % 8 != 0) {
-        *reason = "keyframe geometry must be multiples of 8 (got " + std::to_string(w) + "x" +
-                  std::to_string(h) + ")";
-        return false;
-    }
-    if (w > 256 || h > 256) {
-        *reason = "keyframe geometry max dim is 256 for the all-NONE walk (DcSignLevelCoeffNa "
-                  "above/left hold 64 mi units; larger frames need the grown arrays)";
-        return false;
-    }
-    const int miRows = 2 * ((h + 7) >> 3);
-    const int miCols = 2 * ((w + 7) >> 3);
-    const int sbCols = (w + 63) / 64;
-    const int sbRows = (h + 63) / 64;
-    for (int r = 0; r < sbRows; ++r) {
-        for (int c = 0; c < sbCols; ++c) {
-            if (!((16 * r + 8 < miRows) && (16 * c + 8 < miCols))) {
-                *reason = "all-NONE 64x64 SB root needs both halves in frame (has_rows && "
-                          "has_cols): a partial edge SB with < 32 px remaining (e.g. 176x144 "
-                          "bottom row) forces a split; the recursive partition tree / 16x16 "
-                          "leaves are the P4-3 follow-up";
-                return false;
-            }
-        }
-    }
-    return true;
+    return pipeline::keyframeGridGeometryValid(w, h, reason);
 }
 
 std::uint32_t runKeyframe420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
@@ -206,8 +175,8 @@ std::uint32_t runKeyframeGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::
                               const std::uint8_t* v, int ys, int us, int vs, int monochrome) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const int cw = W / 2, ch = H / 2;
-    const int sbCols = (W + 63) / 64, sbRows = (H + 63) / 64;
-    const int sbCount = sbCols * sbRows;
+    const int leafCount = pipeline::keyframeGridLeafCount(W, H);
+    if (leafCount <= 0) return 0;
     pixels::Plane srcY(W, H, 8), recY(W, H, 8);
     pixels::Plane srcU(cw, ch, 8), srcV(cw, ch, 8), recU(cw, ch, 8), recV(cw, ch, 8);
     for (int row = 0; row < H; ++row)
@@ -219,17 +188,17 @@ std::uint32_t runKeyframeGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::
                 srcV.at(col, row) = v[row * vs + col];
             }
     }
-    std::vector<std::int32_t> coeffsY((std::size_t)sbCount * 1024, 0);
-    std::vector<std::int32_t> coeffsU((std::size_t)sbCount * 1024, 0);
-    std::vector<std::int32_t> coeffsV((std::size_t)sbCount * 1024, 0);
-    std::vector<std::uint16_t> eobsY(sbCount, 0), eobsU(sbCount, 0), eobsV(sbCount, 0);
+    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
+    std::vector<std::int32_t> coeffsU((std::size_t)leafCount * 1024, 0);
+    std::vector<std::int32_t> coeffsV((std::size_t)leafCount * 1024, 0);
+    std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
     // Generous tile buffer (the walk is residual-coded at qindex; W*H*8 + 64K
     // covers the worst measured cell by a wide margin; odEcStopEncode + w.pos
     // bounds the real size).
     std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
     entropy::AomWriter w{};
     entropy::EcFrameContext fc{};
-    entropy::DcSignLevelCoeffNa naY, naU, naV;
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
     std::memset(&naY, 0xFF, sizeof(naY));
     std::memset(&naU, 0xFF, sizeof(naU));
     std::memset(&naV, 0xFF, sizeof(naV));

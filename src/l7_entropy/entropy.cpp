@@ -2093,6 +2093,16 @@ void updatePartitionContext(std::uint8_t* above, std::uint8_t* left, int mi_row,
     for (int i = 0; i < mi_h; ++i) left[(mi_row + i) & 15] = partitionContextLookupLeft[bsize];
 }
 
+// P4-3 tail: full-height left write (reference ec_update_neighbors over the
+// frame-sized partition NA; see entropy.h).
+void updatePartitionContextFull(std::uint8_t* above, std::uint8_t* left, int mi_row, int mi_col,
+                                BlockSize bsize) {
+    const int mi_w = blockSizeWide[bsize] >> 2;
+    const int mi_h = blockSizeHigh[bsize] >> 2;
+    for (int j = 0; j < mi_w; ++j) above[mi_col + j] = partitionContextLookupAbove[bsize];
+    for (int i = 0; i < mi_h; ++i) left[mi_row + i] = partitionContextLookupLeft[bsize];
+}
+
 // av1_get_skip_context (entropy_coding.c:983-989) flattened
 int getSkipContext(int above_available, int above_skip, int left_available, int left_skip) {
     const int above_skip_flag = above_available ? above_skip : 0;
@@ -2522,7 +2532,8 @@ static void setDcSign(int* cul_level, int dc_val) {
     }
 }
 
-void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
+template <std::size_t N>
+void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNaT<N>* na,
                       const std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
@@ -2562,7 +2573,8 @@ void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
     for (int k = 0; k < tx_h_unit; ++k) na->left[mi_row + k] = static_cast<std::uint8_t>(cul_level);
 }
 
-int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
+template <std::size_t N>
+int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNaT<N>* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
@@ -2822,5 +2834,36 @@ int readTxbCoeffs(AomReader* r, EcFrameContext* fc, std::int32_t* coeff,
     }
     return eob;
 }
+
+// P4-3 tail: the two coefficient-chain instantiations (the pinned 64-mi NA and
+// the 1024-mi wide NA the recursive keyframe tree uses for 4096-px frames).
+template void writeBlockCoeffs<64>(AomWriter* w, EcFrameContext* fc,
+                                   DcSignLevelCoeffNaT<64>* na, const std::int32_t* coeff,
+                                   const std::int16_t* scan, TxSize tx_size, BlockSize bsize,
+                                   int eob, int mi_row, int mi_col, int reduced_tx_set,
+                                   PredictionMode intra_dir, ComponentType component_type,
+                                   TxType tx_type, int base_q_idx, int is_inter,
+                                   int plane_mi_cols, int plane_mi_rows);
+template void writeBlockCoeffs<1024>(AomWriter* w, EcFrameContext* fc,
+                                     DcSignLevelCoeffNaT<1024>* na, const std::int32_t* coeff,
+                                     const std::int16_t* scan, TxSize tx_size, BlockSize bsize,
+                                     int eob, int mi_row, int mi_col, int reduced_tx_set,
+                                     PredictionMode intra_dir, ComponentType component_type,
+                                     TxType tx_type, int base_q_idx, int is_inter,
+                                     int plane_mi_cols, int plane_mi_rows);
+template int readBlockCoeffs<64>(AomReader* r, EcFrameContext* fc,
+                                 DcSignLevelCoeffNaT<64>* na, std::int32_t* coeff,
+                                 const std::int16_t* scan, TxSize tx_size, BlockSize bsize,
+                                 int mi_row, int mi_col, int reduced_tx_set,
+                                 PredictionMode intra_dir, ComponentType component_type,
+                                 int base_q_idx, TxType* tx_type_out, int is_inter,
+                                 int plane_mi_cols, int plane_mi_rows);
+template int readBlockCoeffs<1024>(AomReader* r, EcFrameContext* fc,
+                                   DcSignLevelCoeffNaT<1024>* na, std::int32_t* coeff,
+                                   const std::int16_t* scan, TxSize tx_size, BlockSize bsize,
+                                   int mi_row, int mi_col, int reduced_tx_set,
+                                   PredictionMode intra_dir, ComponentType component_type,
+                                   int base_q_idx, TxType* tx_type_out, int is_inter,
+                                   int plane_mi_cols, int plane_mi_rows);
 
 }  // namespace entropy
