@@ -365,8 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 382.22 s at P4-6 F0 8e85786 (2026-12-18; Lead full run; author's clean run 379.07 s)**
-  (21/21 @ 383.69 s at P4-3c 6f7fde0; 21/21 @ 382.52 s at P4-3b 63f6f4f; 21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+- **ctest: 21/21 passed, 0 failed, 382.57 s at P4-6 F1 4c8d63b (2026-12-18; Lead full run; author's clean run 381.63 s)**
+  (21/21 @ 382.22 s at P4-6 F0 8e85786; 21/21 @ 383.69 s at P4-3c 6f7fde0; 21/21 @ 382.52 s at P4-3b 63f6f4f; 21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
   21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
@@ -918,6 +918,69 @@ ceiling, not a working encoder.
   all-intra session loop + slot table + RPS header + multi-frame stream/CLI
   (in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile -> P4-7 RA ->
   P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+    P4-6 F1 4c8d63b (2026-12-18): 4-frame low-delay P multi-frame session
+  (task-74; first inter frames through the session/CLI). 34 files (28
+  modified + 6 new: 2 tests, 2 goldens, main_p4rps_f1.c +
+  expected_p4rps_f1.txt). NEW artifact structural_f1_4frame.obu 267 B sha
+  14fe323bec28c850b38e6016899a7e5ab66d72198540b3e7829f49f80e162d95 (TU0
+  165 = TD+SPS+OBU_FRAME key hdr 6 + tile 143; TU1 29; TU2 48; TU3 25) +
+  f1_4frame_recon.raw 24,576 B = 4x6,144 B sha
+  6cd601cedaff1f49b04fe0656e01d04cc991c832c501e77c86cd4021aa471a70 (frame 0
+  recon == F0 frame-0 recon; frame 1 recon == artifact A's committed raw);
+  totals 31 .obu + 19 raws; git diff 8e85786 4c8d63b -- goldens = ONLY the
+  two new F1 binaries (all 30 prior .obu + 18 prior raws byte-identical).
+  DECISIONS: f1 NEWMV (4,-32) fullCost 90,703,390 / lumaDist 680,224 / rate
+  54,982 txDepth 0 (== dtrace9 A row 0); f2 NEWMV (-30,32) 43,329,824 /
+  261,088 / 149,916 txDepth 1; f3 NEWMV (2,-32) 31,387,612 / 220,992 /
+  46,903 txDepth 0. FINDINGS/BUILD: (1) CDF counter reset mandatory: the
+  reference resets cdf[nsymbs] counters before saving a reference frame's
+  FRAME_CONTEXT (packetization_process.c:764) and reloads that state for
+  primary_ref != NONE (ec_process.c:104-111); carrying adapted CDFs without
+  resetting counters failed tile decode. Ported resetEcFrameContextCounters
+  (l7 entropy) and resetInterFcCounters (l7 inter symbols) - InterFc is a
+  separate carrier from EcFrameContext, so both are carried (keepCdfState +
+  interCdfBeginFrame/EndCarryFrame); non-carry frames explicitly clear
+  loadSavedInterFc so same-process A..F2 rebuilds never pick up a prior F1
+  frame's CDF state. (2) Frame 2 chose txDepth 1 (four 32x32 luma TUs) on
+  the single 64x64 leaf; pre-F1 emission hardcoded depth 0
+  (assert(carryTxDepth == 0)); single-leaf carried emission extended to
+  txDepth 0/1/2; prior artifacts unchanged. (3) F1 session surface ONLY:
+  gop_size > 1 (64x64, 4:2:0, 8-bit, qp 100, 30 fps, level 0, SPS max <=
+  64x64; other configs refused at create); --gop N (2..255); without --gop
+  multi-frame stays F0 and single-frame stays legacy; slot table minimal for
+  single-ref LD-CQP (LAST recon + carried CDF + DPB pocs + PdCtx); GM
+  identity, single tile, no show_existing. RED: l6 compile C2660/C2039; l8
+  compile C2039; l19 compile C2039/C2065/C2146; runtime l19
+  artifact-missing REQUIRE. MUTATIONS: M1 primary_ref always 7 -> l6 3
+  failed (CHECK(7==0)), l19 artifact differs; M2 drop carried CDF -> 268 B
+  stream, libdav1d 18,432 B / diff 8,389, libaom 6,144 B then rejects, l19
+  REQUIRE(268==267); M3 drop counter reset -> 268 B stream, both decoders
+  6,144 B then reject, l19 REQUIRE(268==267); M4 force carryTxDepth 0 -> 252
+  B stream, libdav1d 24,576 B / diff 1,832 (f2 1,216, f3 616), l19
+  REQUIRE(252==267). GREEN: l6 434/434 / 571,999; l7 111/111 / 108,338; l8
+  54/54 / 7,947; l19 30/30 / 145,210; cli 15/15 / 357,214; full ctest 21/21
+  @ 381.63 s (Lead full run 21/21 @ 382.57 s). DECODE: verify_decode4 -F1LowDelay 64 exit 0, 13 CONTENT 1:1
+  checks, "F1 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all byte-exact";
+  ffmpeg libdav1d 24,576 B = 4 frames 0 differing on all 12 planes vs
+  f1_4frame_recon.raw; -c:v libaom-av1 identical 24,576 B 0 differing;
+  libaom null-decode exit 0; ffprobe 4 frames; matrix PASS 45 FAIL 0 SKIP 0
+  (A-23; B-06/B-07 F1 CLI .obu/.ivf; old B-06..B-17 renumbered B-08..B-21);
+  matrix doc regenerated. GOLDENS: EIGHT diff 0 - primitives 920,805/442 sha
+  8F022E82...; rdo 672,983/6,615 sha a1d5f09b...; p2search 60,034/665; p3rd
+  118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52; p4rps 233 B/6 rows sha
+  d553e50c...; NEW golden_p4rps_f1 expected_p4rps_f1.txt 435 B / 11 rows sha
+  624b924bd77b860ef3a44f6d87bb2a6db958e08f24a7d6c3306c8130eb28f5db.
+  Lead-verified at 4c8d63b: eight goldens diff 0; 31 .obu + 19 raws clean
+  (goldens diff vs 8e85786 = only the two new F1 binaries); F1 obu 267 B
+  14fe323b..., raw 24,576 B 6cd601ce...; -F1LowDelay 64 exit 0 13 CONTENT
+  1:1; matrix re-run PASS 45 FAIL 0 SKIP 0 (matrix doc clean). NB: non-test
+  src +767 + tools/cli 30 = 797; tests +778; generator +202; tools +109;
+  CMake +6; matrix doc +18/-14; design doc +171; cumulative P4 non-test src
+  4,121 -> 4,888 nb. DEVIATIONS: F1 surface bounded as above; slot table
+  minimal; GM identity; single tile; no show_existing; golden_mdcore 20-row
+  observation pre-existing/ungated/unchanged. HANDOFF: next = P4-4
+  multi-tile (in flight; task-76) -> P4-7 RA -> P4-9 lossless -> P4-10 hbd
+  -> P4-12 RC -> P5 -> P6 -> P7.
   P4-6 F0 8e85786 (2026-12-18): 4-frame all-intra multi-frame session
   (task-72; first real multi-frame encode path). 23 files +1,441/-160.
   NEW artifact structural_f0_4frame.obu 658 B sha
@@ -1001,10 +1064,10 @@ ceiling, not a working encoder.
   decision walks); P4-3 tail added the recursive forced keyframe partition
   tree so 176x144 and 1280x720 encode and decode byte-exactly (29 .obu + 17
   raws); now multi-frame all-intra (P4-6 F0 8e85786: 4-frame KEY_FRAME
-  session/CLI, gop_size 0) plus the single-frame keyframe path; no
-  inter frames through the session/CLI yet (searched inter exists in l19
-  drivers/tests only), no tile config, no lossless/hbd/RC; see the P4
-  bullet above. The M1 seam
+  session/CLI, gop_size 0) AND low-delay P (P4-6 F1 4c8d63b: 4-frame
+  keyframe + 3 searched full-RD inter frames via session/CLI, --gop N,
+  surface 64x64 4:2:0 8-bit qp100 30fps) plus the single-frame keyframe
+  path; no tile config, no lossless/hbd/RC; see the P4 bullet above. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
   quantizeInvQuantizeAdapter (TX_16X16 only), b702e2e a3 chroma ref-copy at

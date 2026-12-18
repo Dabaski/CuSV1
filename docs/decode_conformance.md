@@ -257,6 +257,34 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-6 F1 (2026-12-18, `4c8d63b`).** First decoder-verified **low-delay P**
+    multi-frame stream: `structural_f1_4frame.obu` (267 B; keyframe + 3 searched
+    full-RD inter frames; TU0 165, TU1 29, TU2 48, TU3 25) +
+    `f1_4frame_recon.raw` (24,576 B = 4 x 6,144 B; frame 0 == F0 frame-0
+    recon, frame 1 == artifact A's committed raw). Decisions: f1 NEWMV (4,-32)
+    fullCost 90,703,390 / lumaDist 680,224 / rate 54,982 txDepth 0 (== dtrace9
+    A row 0); f2 NEWMV (-30,32) 43,329,824 / 261,088 / 149,916 **txDepth 1**
+    (four 32x32 luma TUs on the single 64x64 leaf); f3 NEWMV (2,-32)
+    31,387,612 / 220,992 / 46,903 txDepth 0. **CDF parity finding**: the
+    reference resets CDF counters before saving a reference frame's
+    FRAME_CONTEXT (packetization_process.c:764) and reloads that state for
+    primary_ref != NONE (ec_process.c:104-111); carrying adapted CDFs without
+    resetting counters failed tile decode. Ported
+    `resetEcFrameContextCounters` + `resetInterFcCounters`; both carriers
+    (EcFrameContext and InterFc) are carried. Single-leaf carried emission
+    extended to txDepth 0/1/2. Decodes under ffmpeg 8.0.1 **libdav1d** as 4
+    frames = 24,576 B with 0 differing on all 12 planes, and **libaom-av1**
+    identical 0 differing; gate `tools/verify_decode4.ps1 -F1LowDelay 64`
+    (exit 0, 13 CONTENT 1:1 checks); new `golden_p4rps_f1` (435 B / 11 rows,
+    pure-oracle RPS rows for the P sequence). Session/CLI: `--gop N` (2..255)
+    / `gop_size > 1`, surface 64x64 4:2:0 8-bit qp100 30 fps level 0 SPS max
+    <= 64x64; minimal single-ref slot table (LAST recon + carried CDF + DPB
+    pocs + PdCtx), GM identity. Matrix **45/45 PASS** (A 23, B 19, C 3; new
+    A-23, B-06/B-07 F1 CLI .obu/.ivf; old B-06..B-17 renumbered B-08..B-21);
+    artifacts total **31 `.obu` + 19 raws**; RED/M1-M4: primary_ref forced 7 ->
+    l6 3 failed; drop carried CDF -> 268 B, libdav1d diff 8,389, libaom
+    rejects; drop counter reset -> both decoders reject after 6,144 B; force
+    txDepth 0 -> 252 B, libdav1d diff 1,832 (f2 1,216, f3 616).
 - **P4-6 F0 (2026-12-18, `8e85786`).** First multi-frame stream:
     **4-frame all-intra** `structural_f0_4frame.obu` (658 B; 4 KEY_FRAME TUs,
     each TD + SPS + OBU_FRAME, SPS repeated per KEY_FRAME, still_picture=0,

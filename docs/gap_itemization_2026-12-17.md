@@ -379,6 +379,29 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 33 (2026-12-18, late afternoon): P4-6 F1 4c8d63b landed the first
+> low-delay P multi-frame session: 4-frame keyframe + 3 searched full-RD
+> inter frames via session/CLI (--gop N 2..255; surface 64x64 4:2:0 8-bit
+> qp100 30fps level0 SPS max<=64x64; minimal single-ref slot table;
+> primary_ref 0). NEW structural_f1_4frame.obu 267 B 14fe323b... (TU0 165,
+> TU1 29, TU2 48, TU3 25) + f1_4frame_recon.raw 24,576 B 6cd601ce...;
+> totals 31 .obu + 19 raws (all 30 prior .obu + 18 prior raws byte-identical);
+> 8 goldens diff 0 incl. NEW golden_p4rps_f1 435 B/11 rows sha 624b924b...;
+> -F1LowDelay 64 exit 0 13 CONTENT 1:1, libdav1d/libaom 4 frames 0 differing,
+> ffprobe 4; matrix PASS 45 (A 23 / B 19 / C 3; A-23, B-06/B-07, B rows
+> renumbered B-08..B-21); l6 434/434 / 571,999; l7 111/111 / 108,338; l8
+> 54/54 / 7,947; l19 30/30 / 145,210; cli 15/15 / 357,214; ctest 21/21 @
+> 381.63 s (author clean); +767 src + 30 CLI = 797 added nb -> cumulative P4
+> 4,888 nb. Findings: mandatory CDF counter reset before saving a reference
+> FRAME_CONTEXT (packetization_process.c:764; ec_process.c:104-111) -
+> resetEcFrameContextCounters + resetInterFcCounters, both carriers carried;
+> single-leaf carried emission extended to txDepth 0/1/2 (f2 chose txDepth 1).
+> M1 primary_ref 7, M2 drop CDF (268 B; dav1d diff 8,389), M3 drop reset
+> (decoders reject), M4 force txDepth 0 (252 B; diff 1,832) all killed. Not a
+> coverage-ledger move; A4 unported >= 4,817 nb. Next: P4-4 multi-tile (task-76,
+> in flight) -> P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 ->
+> P6 -> P7.
+
 > **UPDATE 32 (2026-12-18, afternoon): P4-6 F0 8e85786 landed the first real
 > multi-frame encode path: 4-frame all-intra session (KEY_FRAME each,
 > refresh 0xFF, primary_ref NONE, SPS repeated per KEY_FRAME), RpsHeaderState
