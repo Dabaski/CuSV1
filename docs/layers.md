@@ -96,20 +96,27 @@ tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                           |
              tools/golden_gen (the gate; golden_p4hdr since P4-1;
                                        golden_p4lvl since P4-2; P4-3/P4-3 tail/
-                                       P4-3b add no golden rows - 29 .obu + 17
-                                       raws at 63f6f4f; all ten searched
-                                       artifacts TX_MODE_SELECT; A 194 / C 211 /
-                                       C2 212 B; expected_rdo 672,983 B sha
-                                       CC0AE101...FB57E6 at 63f6f4f)
+                                       P4-3b/P4-3c add no golden rows - 29 .obu +
+                                       17 raws at 6f7fde0, byte-identical to
+                                       63f6f4f; all ten searched artifacts
+                                       TX_MODE_SELECT; A 194 / C 211 / C2 212 B;
+                                       P4-3c 6f7fde0 re-baselines dtrace9 21
+                                       rows + expected_rdo 672,983 B / 6,615 sha
+                                       a1d5f09b...acd94885 (was CC0AE101...);
+                                       l6 md_core.cpp +49/-1 nb fixes full-RD
+                                       recon parity)
              tools/verify_stream.ps1 + conformance_matrix.ps1 (P4-11 matrix;
                                        P4-3 tail matrix 39 rows at fbd3866;
                                        P4-3b re-baselines A-13 236 -> 209 at
                                        03c417d, A-16..A-21 + B-05/B-06 at
                                        68a919d and A-12/A-14/A-15 at 63f6f4f;
-                                       matrix 39 at 63f6f4f; script unchanged;
-                                       doc 13,960 B sha 377D4ED3...; expected_rdo
-                                       672,983 B; verify_decode4.ps1 stays the
-                                       21-artifact gate)
+                                       P4-3c 6f7fde0 leaves all 29 .obu + 17
+                                       raws and the matrix doc byte-identical;
+                                       matrix 39 at 6f7fde0; script unchanged;
+                                       doc 13,960 B sha 377D4ED3...; verify_decode4
+                                       .ps1 stays the 21-artifact gate; 10/10
+                                       searched-artifact decode gates exit 0
+                                       CONTENT 1:1)
              tools/bench (perf)
              tools/decode_handoff.ps1 + td0_ladder.ps1 (decoders)
 ```
@@ -1358,6 +1365,40 @@ named. 91 cases / 783 assertions.
  slice 4 `:2000-2154`; P4-3c MD-predictor parity next, then P4-4. Old A/C/C2 P2 values in this file stay
  as history; slice 4 ledger in the l19 note below / README.
 
+ P4-3c (`6f7fde0`, 2026-12-18) lands the full-RD recon parity fix in l6
+ `src/l6_pipeline/md_core.cpp` (+49/-1 nb; file 5,112 -> 5,160 nb, 5,510 ->
+ 5,558 lines, 300,618 -> 303,460 B): the prediction path was already
+ decoder-conformant (MDS3 pred == emitted/committed pred 0/1024 for B
+ leaf1/leaf3; mdpred == committed raw for the skip leaf) - the bug was what
+ `cb.recon` carried after the full loop: (1) `updateTxCandBf` (`:4579`;
+ reference `product_coding_loop.c:5148-5220`) never copied recon from the
+ depth-1/2 scratch, so txDepth1/2 winners kept the depth-0 trial recon
+ (B leaf3 Y 555/1024 apart): `:4597-4605` now copies the chosen depth's luma
+ recon into `cand_bf->recon` (named deviation: reference leaves it stale;
+ port contract is decode-side); (2) `full_cost` skip/skip_mode adoption
+ (reference `rd_cost.c:1349-1470`) zeroed coeff/eob but left recon at the
+ non-skip reconstruction (B leaf1 Y 512/1024, U 192/1024 apart):
+ `fullLoopCore:5448-5470` after `flWriteBackCostCand` resets inter recon
+ Y/U/V to pred when `block_has_coeff == 0` (chroma only when
+ `mds_do_chroma`); (3) TX_64X64 full-loop inverse did not expand the
+ compacted 32x32 dq (landed `invTxfm2dAdd64x64` is the 4096 full-raster form;
+ reference facade `inv_transforms.c:2615-2628` compacts):
+ `invTransformReconWrapper:3919-3934` (`:3892`) expands the compacted dq
+ into a zeroed 64x64 raster before `invTxfmAddStagingHb:3935`, fixing A and
+ the shared A/C/C2 frame-1 Y recon and the spatial-SSE cost (row0 A
+ fullDist 722,080 -> 680,224; fullCost 96,060,958 -> 90,703,390; cand
+ fullCosts 396,358,941 -> 366,837,406 and 96,060,958 -> 90,703,390). All 29
+ `dtrace9` recon digests now equal the committed decode-side raw region
+ hashes; all 29 `.obu` + 17 raws stay byte-identical to `63f6f4f`; dtrace2..8
+ and cmp 16/17 unmoved; matrix doc byte-identical; 10/10 decode gates exit 0
+ CONTENT 1:1; l6 stays 432/432 / 571,836 and l7 110/110 / 108,250 (no l7
+ source change); l19 28/28 / 82,607; ctest 21/21 @ 378.57 s; +49 added / -1
+ deleted non-test src nb (net +48; cumulative P4 3,714 nb); design P4-3c
+ `:2156-2298`; next P4-6 F0. Pre-existing ungated observation recorded in
+ the P4-3c note below (golden_mdcore 20 "una" rows). Old dtrace9 case-0
+ values (96,060,958 / 722,080 / `33a7bc95...`) and old expected_rdo sha
+ `CC0AE101...FB57E6` in the P3/P4-3b notes stay as history.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -2346,6 +2387,21 @@ the committed gate (see `docs/bitstream.md` for the narrative):
  The P4-1 zero-invention oracle re-parses the new headers byte-identically;
  l8 stays 51/51 / 7,774. Old A/C/C2 P2/P3/P4-11 values in this file stay as
  history; slice 4 ledger in the l19 note below / README.
+
+ P4-3c (`6f7fde0`, 2026-12-18) makes no l8 source or test change and moves
+ no artifact: all 29 `.obu` + 17 raws are byte-identical to `63f6f4f` (A 194 /
+ B 209 / C 211 / C2 212 B; D..F2 225/261/962/1,165/209/307 B; the nine
+ keyframes + forced `structural_inter_64*` untouched; C/C2 frame-2 sources
+ unchanged; `git diff 63f6f4f 6f7fde0 -- src/l8_bitstream/tests/goldens`
+ empty), so the P4-1 zero-invention oracle (21/21 SPS + full-stream
+ re-encodes), the 21-artifact `verify_decode4` set and matrix doc 68 / 58 /
+ 13,960 B sha `377D4ED3...` (byte-identical) all hold unchanged. The only
+ l8-adjacent move is G2 `expected_rdo.txt` (same 6,615 lines / 672,983 B,
+ sha `CC0AE101...FB57E6` -> `a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885`,
+ 21 dtrace9 rows net 0 lines) plus `main_rdo.c` 21 changed lines net 0; l8
+ stays 51/51 / 7,774; matrix PASS 39; 10/10 searched-artifact decode gates
+ exit 0 CONTENT 1:1. Old P2/P3/P4-3b values in this file stay as history;
+ P4-3c ledger in the l19 note below / README.
 
  M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
  `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
@@ -4151,6 +4207,54 @@ driver set.
  txDepth-2 chains, rect TX, lossless gate; then P4-4/P4-6/P4-5/P4-9/
  P4-10/P4-12 -> P5 -> P6 -> P7.
 
+ P4-3c (`6f7fde0`, 2026-12-18) closes the P3/P4 full-RD recon parity gap for
+ all ten searched artifacts (task-69): the prediction path was already
+ decoder-conformant, but `cb.recon` carried stale/incomplete recon after the
+ full loop. The fix lives in l6 `md_core.cpp` (+49/-1 nb; see the l6 note
+ above: `invTransformReconWrapper:3919` TX_64X64 compacted-dq expansion,
+ `updateTxCandBf:4597` chosen-depth recon copy, `fullLoopCore:5448`
+ skip/skip_mode-adoption pred reset). l19 driver/tests: two oracle additions
+ in `test_forced_inter_driver.cpp` (+67/-2 nb; file 596 -> 661 nb, 628 -> 695
+ lines, 28,279 -> 31,271 B): A pinned chosenCost `:340` refreshed to
+ 90,703,390; A 64x64 TX_64X64 recon oracle `:426-449` (+3 checks, RED
+ chosenCost `CHECK(96060958 == 90703390)` + lumaDiff 1,610, GREEN 0); B
+ 12-check oracle `:662-692` (each leaf `gridCarried[li].reconY/U/V` ==
+ direct-walk decode-side raw; RED 6,626 asserts / 3 failed - leaf1 lumaDiff
+ 512, uDiff 192; leaf3 lumaDiff 555; GREEN 0/0). MUTATIONS killed: M1 drop
+ depth recon copy -> B lumaDiff `CHECK(555 == 0)` li3; M2 drop skip reset ->
+ B lumaDiff `CHECK(192 == 0)`, uDiff `CHECK(192 == 0)` li1; M3 drop 64x64
+ expansion -> A lumaDiff `CHECK(1610 == 0)`, chosenCost `CHECK(96060958 ==
+ 90703390)`. RE-BASELINE: dtrace9 Section 19 21 rows changed, net 0 lines
+ (row 6,587 case 0 A: Y `33a7bc95...` -> `0e64a5af...`, fullDist 722,080 ->
+ 680,224, fullCost 96,060,958 -> 90,703,390, cand fullCosts 396,358,941 ->
+ 366,837,406 and 96,060,958 -> 90,703,390; plus 20 recon-hash rows B leaf1
+ Y/U, B leaf3 Y, D 6-8, D2 9/10/12, E 13-16, E2 17-20, F1 22/24, F2 26/28;
+ unchanged rows 1/3/5/11/21/23/25/27); expected_rdo 6,615 lines / 672,983 B
+ sha `CC0AE101...FB57E6` -> `a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885`;
+ golden_rdo reproduces byte-identically; all 29 dtrace9 recon digests now
+ equal the committed decode-side raw region hashes. Artifacts/raws: all 29
+ `.obu` + 17 raws byte-identical to `63f6f4f`; dtrace2..8 and cmp 16/17
+ unchanged; GATE 920,805/442 sha `8F022E82...` and other 4 goldens diff 0;
+ matrix doc 68 / 58 / 13,960 B sha `377D4ED3...` byte-identical; matrix PASS
+ 39; ten decode gates exit 0 CONTENT 1:1. GREEN: l19 28/28 / 82,607 (+15
+ oracle asserts; was 82,592; same 28 cases); l6 432/432 / 571,836 (counts
+ unchanged); ctest 21/21 @ 378.57 s; +49 non-test src nb (cumulative P4
+ 3,665 + 49 = 3,714 nb); tests +67/-2 nb; main_rdo.c 21 changed lines net 0;
+ expected_rdo 21 changed lines. Old dtrace9 case-0 values (96,060,958 /
+ 722,080 / `33a7bc95...`) and old expected_rdo sha `CC0AE101...FB57E6` in
+ the P2/P3/P4-3b notes stay as history. Pre-existing ungated observation
+ (unchanged, observation only, for the generator owner): standalone
+ `golden_mdcore` stdout (binary from 2026-11-15, deterministic) differs from
+ `expected_mdcore.txt` in 20 "una" pool-index rows (39,543,540 vs
+ 441,492,212); replay test checks only prc/nic0/mbd/essc and passes 432/432.
+ DEVIATIONS: 64x64 compacted-dq expansion in the l6 8-bit wrapper only (HBD
+ TX_64X64 unchanged, 10-bit unwired); port `cb.recon` for skip-adopted
+ blocks is the decode-side pred; spatial-SSE cost move confined to the
+ TX_64X64 leaf and no decision/rate/artifact byte moved. Handoff: P4-6 F0
+ (4-frame all-intra session loop + slot table + RPS header + multi-frame
+ stream/CLI, in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile ->
+ P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+
 ## l20_api + tools/cli - the P4-8 C ABI and CLI (2026-12-18)
 
 `src/l20_api` is the first production library boundary (FFmpeg's native
@@ -5087,6 +5191,45 @@ hand-traces:
    re-run from a `63f6f4f` build (worktree l6/l19 exes being rebuilt for
    the in-flight P4-3c slice).
 
+   At `6f7fde0` (P4-3c, 2026-12-18) the golden set moves once, by rdo only:
+   `expected_rdo.txt` 6,615 lines / 672,983 B (size unchanged), sha
+   `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6` ->
+   `a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885`; 21
+   changed lines, net 0 lines - row 6,587 (`dtrace9` case 0 A: Y
+   `33a7bc95...` -> `0e64a5af...`, fullDist 722,080 -> 680,224, fullCost
+   96,060,958 -> 90,703,390, cand fullCosts 396,358,941 -> 366,837,406 and
+   96,060,958 -> 90,703,390) and 20 recon-hash rows (B leaf1 Y/U, B leaf3 Y,
+   D 6-8, D2 9/10/12, E 13-16, E2 17-20, F1 22/24, F2 26/28; rows 6,589/
+   6,591/6,593-6,597/6,599-6,607/6,609/6,611/6,613/6,615); `main_rdo.c`
+   Section 19 `emit_p3_10_dtrace9:3368` (`:3370-3398`) 21 changed lines net 0
+   (186,092 -> 186,093 B); `golden_rdo` reproduces the committed file
+   byte-identically. All 29 dtrace9 recon digests (Y/U/V) now independently
+   equal the committed decode-side raw region hashes. The other five oracles
+   stay diff 0: GATE 442 / 920,805 B sha `8F022E82...AB7C2B`; p2search 665 /
+   60,034 B sha `1873FD26...025959`; p3rd 1,154 / 118,071 B sha
+   `E8D2572B...C510DA`; p4hdr 13 / 1,261 B sha `1AC9FC80...0C677A`; p4lvl
+   52 / 2,462 B sha `5C281624...63A75E15`. Oracle set at `6f7fde0`: 29
+   `.obu` + 17 raws, byte-identical to `63f6f4f` (`git diff 63f6f4f 6f7fde0
+   -- src/l8_bitstream/tests/goldens` empty; A 194 / B 209 / C 211 / C2 212
+   B; D..F2 225/261/962/1,165/209/307 B; nine keyframes + forced
+   `structural_inter_64*` untouched); dtrace2..8 and cmp 16/17 unchanged;
+   matrix doc 68 / 58 / 13,960 B sha
+   `377D4ED32E3542F0EF02A148FE563334966D6B6846FF98F5D812C5A96BDDBDE4`
+   (byte-identical); script unchanged; matrix PASS 39 FAIL 0 SKIP 0 (Lead
+   re-ran; not re-run at this docs pass). Ten decode gates -InterSearch/
+   -InterSearchC/-InterSearchM/-InterSearch2/-InterSearchO/-InterSearchW/
+   -InterSearchG/-InterSearchG2/-InterSearchF/-InterSearchII 64 all exit 0
+   CONTENT 1:1 (T; this pass re-ran the first four live, libaom == libdav1d).
+   l19 28/28 / 82,607 (+15 oracle asserts; was 82,592; T); l6 432/432 /
+   571,836 (T); l7 110/110 / 108,250, l8 51/51 / 7,774, cli 10/10 / 281,462
+   unchanged; full ctest 21/21 @ 378.57 s (T; 382.52 s at `63f6f4f`); l6
+   md_core.cpp +49/-1 nb (net +48); cumulative P4 non-test src added 3,714
+   nb. Pre-existing ungated observation (unchanged, observation only, for
+   the generator owner): standalone `golden_mdcore` stdout (binary from
+   2026-11-15, deterministic) differs from `expected_mdcore.txt` in 20 "una"
+   pool-index rows (39,543,540 vs 441,492,212); the replay test checks only
+   prc/nic0/mbd/essc and passes 432/432.
+
 ## Test suite map
 
 Twenty-one doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
@@ -5097,7 +5240,8 @@ with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; P4-8 added target #21, `cli` (`tools/cli`,
 `av1_cli_tests`, 8 cases / 1,916 assertions at P4-8; 9 / 2,283 at P4-2;
 10 / 35,195 at P4-3; 10 / 281,462 at P4-3 tail and P4-3b; a 0.05 s target).
-ctest 21/21 passed in 382.52 s at `63f6f4f` (2026-12-18, P4-3b slice 4;
+ctest 21/21 passed in 378.57 s at `6f7fde0` (2026-12-18, P4-3c; 382.52 s
+at `63f6f4f` P4-3b slice 4;
 379.31 s at `68a919d` P4-3b slice 3;
 376.93 s at `03c417d` P4-3b slice 2;
 381.04 s at `c1d6ca4` P4-3b slice 1; 377.44 s at `fbd3866` P4-3 tail; 385.02 s at
@@ -6018,6 +6162,68 @@ numstat while expected_rdo is 2/2. (6) The slice-2/3 handoff "TX_64X64
 blocked on emission-domain fix a3c6" was WRONG; slice 4 corrects it (quant
 already in the compacted 32x32 token domain, no fix needed; old handoff
 text stays as history).
+
+The P4-3c docs pass (code at `6f7fde0`; baseline HEAD `9d4a288`; working
+tree at the pass began clean on tracked files at `6f7fde0` with only
+pre-existing untracked scratch - the concurrent P4-6 F0 work by p3-m3k was
+starting in src/l20_api + tools/cli + src/l6_pipeline + src/l19_encoder and
+was expected later in the pass; every P4-3c anchor is the `git show
+6f7fde0:<file>` blob and earlier anchors remain `63f6f4f`/`9d4a288`; no
+commit was made). Verified against `6f7fde0` and `9d4a288` blobs: six
+goldens diff 0 with rdo new sha
+`a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885` (6,615
+lines / 672,983 B; 21 changed lines, net 0) and `main_rdo.c` 21 changed
+lines (186,093 B; `:3370-3398`); 29 `.obu` + 17 raws byte-identical to
+`63f6f4f` (`git diff 63f6f4f 6f7fde0 -- src/l8_bitstream/tests/goldens`
+empty); 21 changed `dtrace9` rows (row 6,587 case 0 A: Y `33a7bc95f4c90cea`
+-> `0e64a5afac14d6e4`, fullDist 722,080 -> 680,224, fullCost 96,060,958 ->
+90,703,390, cand fullCosts 396,358,941 -> 366,837,406 and 96,060,958 ->
+90,703,390; plus 20 recon-hash rows B leaf1 Y/U, B leaf3 Y, D 6-8, D2
+9/10/12, E 13-16, E2 17-20, F1 22/24, F2 26/28; unchanged 6,588/6,590/
+6,592/6,598/6,608/6,610/6,612/6,614; all 29 dtrace9 recon digests equal the
+committed decode-side raw region hashes); dtrace2..8 and cmp 16/17
+unchanged; GATE 920,805/442 sha `8F022E82...` and p2search/p3rd/p4hdr/p4lvl
+diff 0; matrix doc 68 / 58 / 13,960 B sha `377D4ED3...` byte-identical;
+design doc 2,298 / 2,114 / 177,722 B (P4-3c `:2156-2298`; +144 lines / +133
+nb); `6f7fde0` stat 5 files +304/-45. Live runs at this docs pass:
+`verify_decode4 -InterSearch 64`, `-InterSearchC 64`, `-InterSearchM 64`,
+`-InterSearch2 64` all exit 0 CONTENT 1:1 (194/211/212/209-byte artifacts;
+libaom == libdav1d), plus `cite_check` and the table audit. Not re-run at
+this docs pass: golden_rdo, full ctest (T 21/21 @ 378.57 s), matrix (T
+PASS 39), l19/full l6 from a `6f7fde0` build (T l19 28/28 / 82,607, l6
+432/432 / 571,836), the other six decode gates. Counts: md_core.cpp +49
+added / -1 deleted nb (net +48; file 5,112 -> 5,160 nb, 5,510 -> 5,558
+lines, 300,618 -> 303,460 B); test_forced_inter_driver.cpp +67 added / -2
+deleted nb (596 -> 661 nb, 628 -> 695 lines, 28,279 -> 31,271 B; numstat
++69/-2); main_rdo.c +21/-21 lines (net 0; 186,092 -> 186,093 B);
+expected_rdo +21/-21 lines (net 0; 672,983 B); design +144/-0 lines
+(+133/-0 nb); cumulative P4 non-test src added 3,665 + 49 = 3,714 nb. Scope
+at `6f7fde0`: P4-3b closed for all ten searched artifacts; P3/P4 full-RD
+recon parity gap closed (all 29 dtrace9 recon digests == committed
+decode-side raw hashes; no decision/rate/artifact byte moved); CLI/ABI
+unchanged (single-frame keyframe at `0.4.0`); remaining: P4-3b handoff
+items not exercised (txDepth-2 chains, rect TX, lossless gate) and P4-6 F0
+(4-frame all-intra session loop + slot table + RPS header + multi-frame
+stream/CLI, in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile ->
+P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+Discrepancies for the P4-3c pass: (1) task brief "+49/-1 nb" and cumulative
+"+49": measured non-blank added 49 / deleted 1 (net +48; file 5,112 -> 5,160
+nb); cumulative added 3,714 nb counts added lines. (2) test file numstat
++69/-2 lines; measured non-blank +67/-2 (596 -> 661 nb; 628 -> 695 lines).
+(3) main_rdo.c 186,092 -> 186,093 B (+1 byte; 21/21 lines changed; LF/nb
+unchanged at 3,431 / 3,335). (4) expected_rdo stays 672,983 B / 6,615 lines
+(21/21 lines changed; sha `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6`
+-> `a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885`);
+brief's short sha `a1d5f09b...` matches. (5) design P4-3c +144 lines / +133
+nb (numstat +144/-0; 168,484 -> 177,722 B; 2,154 -> 2,298 lines; 1,981 ->
+2,114 nb). (6) `6f7fde0` stat 5 files +304/-45; the 6 golden binaries are
+`- -` in numstat. (7) old dtrace9 case-0 values (96,060,958 / 722,080 /
+`33a7bc95...`) in the P2-10b/P3-10 histories are superseded; old values stay
+as history. (8) the pre-existing ungated golden_mdcore observation (20
+"una" rows 39,543,540 vs 441,492,212; replay checks only prc/nic0/mbd/essc
+and passes 432/432) is recorded as observation only, left for the generator
+owner. Lead's full ctest run at `6f7fde0` under the concurrent P4-6 build
+measured 383.69 s (author's clean run 378.57 s).
 
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
