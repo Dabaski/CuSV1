@@ -6561,8 +6561,8 @@ Slices as actually landed:
     temporalLayerIndex/yDequantQtx); first IFS fixture run showed
     CHECK(1==0) on fractional/tie assertions - oracle right: a zero vertical
     subpel makes the y filter prediction-free, so the rate-cheapest pair
-    with the regular x filter is (y=1,x=0) = makeInterpFilters(EIGHTAP_SMOOTH,
-    EIGHTAP_REGULAR); test expectations corrected to the oracle value and
+    with the regular x filter is (y=1,x=0) = makeInterpFilters(EIGHTTAP_SMOOTH,
+    EIGHTTAP_REGULAR); test expectations corrected to the oracle value and
     the mds>0 fixture now seeds cand.pred with the original filter's
     prediction. GREEN: l17_inter 197/197 cases / 165,639 assertions (was
     186/164,728 at P2-9a; +11 cases/+911 assertions); ctest 20/20 @ 373.74 s
@@ -7177,7 +7177,7 @@ Slices as actually landed:
     exit 0 under ffmpeg 8.0.1-full_build; ctest -R "pipeline|l19_encoder|
     l8_bitstream|l7_entropy|l17_inter|l16_rdo|l18_picmgmt" 7/7 @ 71.78 s;
     l17 exe live 199/199 / 165,818.
-    Deviations: OBMC only - single-ref LAST, 8-bit 4:2:0, EIGHTAP_REGULAR,
+    Deviations: OBMC only - single-ref LAST, 8-bit 4:2:0, EIGHTTAP_REGULAR,
     non-compound; fast-cost OBMC prediction is luma-only (decision cell),
     emission uses full mask. WARPED (P2-13b) NOT landed: l8 header/SPS
     primitives are in and pinned (SPS enable_warped_motion bit 55, 89-bit/
@@ -7238,7 +7238,7 @@ Slices as actually landed:
     assertions; l19 P2-13 filter 2/2 / 12,954 assertions; full ctest 20/20
     @ 373.93 s; GATE 920,805 B / 442 lines diff 0; p2search 60,034/665 diff
     0; 16 old .obu unchanged (+ D2). Deviations: warped cell single-ref
-    LAST, 8-bit 4:2:0, EIGHTAP_REGULAR, non-compound; fast-cost warp
+    LAST, 8-bit 4:2:0, EIGHTTAP_REGULAR, non-compound; fast-cost warp
     prediction through interPuPredictionAv1 (luma); TR (1 sample) and BL/BR
     (2/3 samples) carry reference np=1 find_affine_int regularization; wm
     projection parameters are the decided ones carried on ClBlk (decoder
@@ -7415,7 +7415,7 @@ Slices as actually landed:
     Deviations: ROTZOOM is the only non-translation model exercised end to
     end; AFFINE and gm_level 5/CORNERS/fast9 correspondence modes not
     wired; GLOBALMV + ROTZOOM only (GLOBAL_GLOBALMV/compound/inter-intra
-    later); single-ref LAST 8-bit 4:2:0 EIGHTAP_REGULAR 64x64 q100 one
+    later); single-ref LAST 8-bit 4:2:0 EIGHTTAP_REGULAR 64x64 q100 one
     tile; P2-14a gm_type_rf0 = IDENTITY limitation stands (E2 has
     motion-mode switchable 0, symbol never written); E2 GM header isolated
     to the V6 writer via InterFrameHeaderParams.gmWmtype/gmWmmat (v3/v4/v5
@@ -7459,7 +7459,7 @@ Slices as actually landed:
     15,162,044/1,578,508; leaf1 1,448,173; leaf2 38,702,863/24,077,855;
     leaf3 105,159,363/62,121,587; ifsc 3/1/1/1; candidate packs 0/65537,
     65537, 0/65537, 131074/65537; chosen 1/0/1/1; all chosen leaves pack
-    65537 (EIGHTAP_SMOOTH/EIGHTAP_SMOOTH). expected_rdo 663,938 -> 664,574
+    65537 (EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH). expected_rdo 663,938 -> 664,574
     B, 6,578 -> 6,582 lines, prefix 663,938 B identical, sha256
     D60A23D93294E5F7E5423CBA263D6711074ECD4A9E414A05A7181EB7EE1F73F1. GATE
     rebuilt byte-identical 920,805 B / 442 lines (sha256 8F022E82...AB7C2B);
@@ -7510,7 +7510,109 @@ Slices as actually landed:
     enableInterintraCompound=1 filter regular flags 0 (V6 12-byte header,
     SPS ...9c 30 21); 4 dtrace8 rows; artifact
     structural_inter_search64_interintra.obu + recon; -InterSearchII 64.
-    P2 remaining: P2-15b, P2-16 close.
+    e75d75b P2-15b: inter-intra on the top-left 32x32 leaf + artifact F2 (27
+    files: l7 inter_symbols + 3 new *.inc extracts + test; l6 inter_decision/
+    inter_emission/inter_rate_bridge/md_core/coding_loop_driver/pipeline +
+    test_p2_15_ii.cpp; l19 forced_inter_driver/inter_prediction_adapter +
+    test; 2 goldens; main_rdo, expected_rdo, verify_decode4). Inter-intra is
+    not signalable on 64x64 so the II block is the TOP-LEFT 32x32 leaf
+    (isInterintraAllowedBsize 8x8..32x32); SPS enable_interintra_compound
+    makes every allowed 32x32 candidate pay the interintra_cdf session flag
+    and non-wedge 32x32 II blocks still emit wedge_interintra flag 0 (wedge
+    mask family + wedge-arm G2 row remain gaps). l7: 3 mechanical extracts
+    from cabac_context_model.c:375-391 -> InterFc families +
+    initDefaultInterFrameContext memcpy; InterMbMi gains is_interintra_used/
+    interintra_mode/use_wedge_interintra/interintra_wedge_index;
+    writeInterIntraBlock mirrors entropy_coding.c:5241-5269 (gate
+    enable_interintra_compound && is_interintra_allowed: bsize 8x8..32x32,
+    mode NEARESTMV..NEWMV, rf0 > INTRA, rf1 <= INTRA; interintra_cdf[group]
+    (2); if used interintra_mode_cdf[group] (4); if wedge-used
+    wedge_interintra_cdf[bsize] (2) and if used wedge_idx_cdf[bsize] (16));
+    test_inter_symbols +2 cases / 89 assertions; RED compile C3861
+    'writeInterIntraBlock' identifier not found and C2039 interintra_cdf/
+    interintra_mode_cdf/wedge_interintra_cdf not members of entropy::InterFc;
+    l7 103/103 / 97,676 (was 101/97,587). l6: InterDecisionInput.
+    enableInterintra; InterDecisionCand/MdCand/BlockModeInfo carry II fields;
+    applyMotionModeHeader sets seqHdr.enableInterintraCompound=1; runInjection
+    for the top-left leaf (px==0 && py==0) nsCtrls.iiEnabled=1,
+    interIntraCfg=1, wedgeModeSq/Nsq=0; fills InterIntraSearchCtx (bsize
+    BLOCK_32X32, source origin, interIntraModeFacBits, wedgeIdxFacBits[bsize],
+    useRdModel=0 SSE arm, lambda 33847, quantizer) + nsDriverCtxt.ii; calls
+    inter::initIiMasks(); makeInjNsDrivers restructured to run when iiOn ||
+    (obmcOn && ov != 0) || warpedOn (TL leaf ov=0; builder binds only
+    non-null carriers so pre-P2-15b cells keep their exact driver set).
+    Top-left intra predictors: fillIiIntraBuffers builds the four precomputed
+    luma predictors with intra::buildIntraPredictors at the picture origin
+    where every neighbour is unavailable: DC 128, V 127, H 129, SMOOTH from
+    above 127 / left 129 / corner 128 (AV1 spec 7.11.2.2, reference
+    enc_intra_prediction.c:86-225) - deliberate deviation from the briefed
+    "constant 128" simplification (constant 128 exact only for DC; real
+    unavailable-edge defaults keep the l6 search and l19/decoder prediction
+    exact for all four INTERINTRA_MODES); chroma predictIntra callback does
+    the same for 16x16 planes. predictInjected/interPredictCb carry II fields
+    into l17 interPrediction; interFastCostCb projects c.interintra_mode/
+    use_wedge/interintra_wedge_index; buildTrace/fillClBlk/putGridLeaf carry
+    them. inter_rate_bridge: interintra_cdf/interintra_mode_cdf/
+    wedge_interintra_cdf uniform placeholders replaced by real copies of the
+    l7 default arrays. inter_emission: InterSearchedLeafPlan carries the II
+    fields + enableInterintraCompound; fillSearchedLeafCarriers sets
+    mb.ref_frame[1]=INTRA_FRAME for an II block; writeSearchedInterGridLeaf
+    calls writeInterIntraBlock after the MV suffix before the motion-mode
+    block; pipeline::encodeFrameInterQ gains trailing int interintraLevel = 0.
+    test_p2_15_ii.cpp (2 cases / 299 assertions): dtrace8 replay + toggle;
+    fixture s1'(x,y) = (shifted + 128 + 1) >> 1; chosen TL candidate 3 NEWMV
+    mv (26,-4) packed -262118, predmv (0,0), drl 0, is_interintra_used 1,
+    interintra_mode DC 0, non-wedge, refs LAST/INTRA, cost 2,527,390; TR
+    NEWMV (36,-6) pred (26,-4); BL/BR NEARESTMV (26,-4). l19 adapter gains
+    the inter-intra arm; artifact F2 structural_inter_search64_interintra.obu
+    333 B (sha256 18A08D8E...F520896; SPS payload 00 00 00 02 af ff 9c 30 21;
+    11-byte V6 inter header 30 e0 20 00 00 43 64 00 00 00 80 regular filter
+    hp=1 flags 0) + inter_search64_interintra_recon.raw 12,288 B (sha256
+    E2DAA337...DBE2AA); ffmpeg 8.0.1 exit 0 12,288 B 6/6 planes 0 differing;
+    libaom cross-decode 0/12,288; -InterSearchII 64 PASS 6/6. Mutations: M1
+    writeInterIntraBlock forces is_interintra_used 0 -> l19 REQUIRE tuSize ==
+    artifact.size() fails; mutated 332 B; ffmpeg F1 1,536/12,288 differ (first
+    6,144); M2 driver SPS enable_interintra_compound=0 -> l19 TU byte compare
+    fails; libdav1d "Invalid data found when processing input", output
+    6,144 B F0 only; M3 fillIiIntraBuffers intrapred 128 -> value change ->
+    l6 dtrace8 fails, TL II luma 13,872 vs 13,808, cost 2,527,390 vs
+    2,519,198; M4 l19 adapter II blend arm disabled -> TU size fails; 350 B;
+    F1 1,536/12,288 differ. RED l19 artifact before generation:
+    REQUIRE(readFileBytes("...structural_inter_search64_interintra.obu"))
+    REQUIRE(false). GREEN: l6/pipeline 386/386 / 555,030 (+2 cases/+299); l7
+    103/103 / 97,676; l8 43/43 / 7,246; l17 201/201 / 165,833; l19 28/28 /
+    84,027 (+1/+413); ctest 20/20 @ 373.69 s at e75d75b. G2: 4 dtrace8 rows
+    appended; expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines (+806
+    B/+4 rows); first 664,574 B byte-identical; sha256
+    848C7B3B4AFC2114029AEDF19519925D8657A4EA015CD3DD1ADEEAD878941B1F;
+    compiled-SVT and port costs match all 10 candidates (leaf 0 99,606,037/
+    4,438,930/101,536,545/2,527,390; leaf 1 102,245,510/101,195,302; leaf 2
+    93,273,222/123,350,874; leaf 3 254,376,308/324,473,532); TL nc4 (2
+    ordinary + 2 II twins), TR/BL/BR nc2. GATE rebuilt byte-identical 920,805
+    B / 442 lines; golden_p2search byte-identical 60,034/665. Existing 20
+    .obu + 9 raws untouched (21 .obu / 10 raws). Deviations: II restricted to
+    TL 32x32 leaf (TR/BL/BR have no II candidates, emit session flag 0);
+    non-wedge only (wedge mask family + wedge-arm G2 row named gaps;
+    wedge_idx writer l7-tested only); single-ref LAST, 8-bit 4:2:0,
+    EIGHTTAP_REGULAR, one 64x64 tile, no hbd/IFS+II combination; BL/BR/TR
+    chosen leaves inherit TL MV (26,-4); modeCtx 0/50/50/84, ov 0/1/1/2,
+    modes 16/16/13/13. Lead re-verified at e75d75b: GATE 920,805/442 diff 0;
+    golden_rdo 665,380 B / 6,586 lines diff 0 + 664,574 prefix byte-identical
+    (sha256 848c7b3b...941b1f); golden_p2search diff 0; 21 .obu + 10 raws;
+    all twelve inter decode gates (adds -InterSearchII 64) exit 0; ctest
+    touched 8/8 @ 94.25 s. P2-16 CLOSE: P2-1..P2-16 = 56 commits
+    cd0e086..e75d75b; deliverable docs/p2_close_2026-12-17.md (measured P2
+    range src/ added 26,227/del 228 across 119 files; non-test src added
+    12,370/del 199 across 61 files: l6_pipeline 4,601, l16_rdo 2,620,
+    l19_encoder 2,214, l5_motion 1,239, l17_inter 1,096, l8_bitstream 304,
+    l7_entropy 294, l18_picmgmt 2; tests 13,857/del 29 across 58 files; 21
+    .obu + 10 raws; 21 decode gates = 12 inter + 9 keyframe/color;
+    expected_rdo 371,537 -> 665,380 B / 5,111 -> 6,586 lines; design estimate
+    ~4,100 nb reference port band 4,000-4,400 vs measured non-test added
+    12,370 lines - different measures, no coverage-ledger move claimed;
+    ctest 20/20 @ 373.69 s). Mode/setting matrix + remaining gaps in
+    docs/p2_close_2026-12-17.md. P3 (full RD) started: docs/p3_full_rd_design_
+    2026-12-17.md + additive RD-cost slices in flight.
 WHAT IS NOT WIRED (measured 2026-12-17): all 16 references to the three
 adapters before a3b were inside src/l19_encoder and its tests; after a3b
 the adapters are still referenced only inside src/l19_encoder and its tests
@@ -7791,14 +7893,24 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   373.93 s; GATE/p2search unchanged; eleven inter decode gates green.
   P2-15b NOT landed (inter-intra 8x8..32x32 only -> F2 = top-left 32x32;
   blueprint in the P2-15a paragraph above).
-  NEXT ACT: P2-15b inter-intra per blueprint (l7 3 CDF defaults + writer;
-  l6 ii injection/prediction/emission top-left-only; intrapredBuf 128;
-  combineInterintra via l17; SPS enable_interintra_compound; l19 adapter;
-  dtrace8 4 rows; artifact F2 structural_inter_search64_interintra.obu;
-  -InterSearchII 64; wedge_interintra flag 0; wedge-arm G2 row + wedge mask
-  family remain named gaps), P2-16 close (mode/setting matrix, artifact
-  list, P3 handoff; P2 reference-port floor ~4,100 nb, band 4,000-4,400);
-  P3 full-RD; P4/P5 stream/filters; CLI/C ABI.
+  P2 CLOSED at e75d75b (2026-12-17): P2-15b inter-intra landed (artifact F2
+  333 B, -InterSearchII 64, 6/6 planes + libaom; dtrace8 4 rows / 10
+  candidates, expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines);
+  P2-16 close deliverable docs/p2_close_2026-12-17.md (mode/setting matrix,
+  P2 range measurements, P3 handoff); 21 .obu + 10 raws, 21 decode gates;
+  ctest 20/20 @ 373.69 s at e75d75b.
+  NEXT ACT: P3 full-RD decision parity - design doc
+  docs/p3_full_rd_design_2026-12-17.md (unported A4 >= 9,619 nb; P2 took
+  ~1,850; P3/P4 ~7,800) + additive full-RD cost oracle slices (rd_cost.c
+  primitives + distortion/rate composition; mode_decision/full-RD
+  evaluation), then the switch-over slice that replaces the fast-cost
+  decision with SVT full RD + l15_rc integration and deliberately
+  re-baselines expected_rdo / expected_p2search / GATE / 21 .obu / 21 gates
+  with the GATE diff explained line by line; then P4 stream surface
+  (keyframe completeness, multi-frame/GOP, IVF/OBU, CLI y4m, C ABI,
+  settings matrix; A5 emission gap 1,544 nb), P5 in-loop filters
+  (deblock/CDEF/restoration), P6 FFmpeg integration after production
+  readiness.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

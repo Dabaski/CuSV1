@@ -186,6 +186,19 @@
 > must be a top-left 32x32 leaf; is_interintra_wedge_used(BLOCK_32X32) true
 > -> wedge_interintra flag 0 still emitted; wedge mask family + wedge-arm
 > G2 row remain named gaps. Not a coverage ledger move.
+> **UPDATE 15 (same day): P2-15b e75d75b landed inter-intra on the top-left
+> 32x32 leaf + artifact F2 `structural_inter_search64_interintra.obu` 333 B
+> + 12,288 B recon, -InterSearchII 64 6/6 planes + libaom 0/12,288; 4
+> dtrace8 rows / 10 candidates, expected_rdo 664,574 -> 665,380 B / 6,582
+> -> 6,586 lines; l6 386/386 / 555,030, l7 103/103 / 97,676, l19 28/28 /
+> 84,027; ctest 20/20 @ 373.69 s; 21 .obu + 10 raws; M1-M4.** P2-16 CLOSED
+> (docs/p2_close_2026-12-17.md: mode/setting matrix, P2 measurements, P3
+> handoff; P2-1..P2-16 = 56 commits cd0e086..e75d75b). Named gaps handed
+> to P3/P4/P5: wedge mask family + WEDGE-arm G2 row; AFFINE GLOBALMV;
+> gm_level 5/CORNERS/fast9; dual-filter IFS 9-set; hbd; TR/BL/BR II;
+> multi-tile; lossless; >16-px edge extension; performMdReferencePruning;
+> combined WARPED + non-identity GM; fast-cost vs full RD -> P3. Not a
+> coverage ledger move.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

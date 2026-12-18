@@ -46,14 +46,15 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 51e0ab7 (373.93 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at e75d75b (373.69 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
   at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
-  373.93 s at 2fe6b64, 374.82 s at b19692f, 375.10 s at 47a36bb;
+  373.93 s at 2fe6b64, 374.82 s at b19692f, 375.10 s at 47a36bb, 373.93 s
+  at 51e0ab7;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -64,7 +65,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Twenty committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Twenty-one committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -377,6 +378,19 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   inter-intra is only signalable for bsize 8x8..32x32, so F2 must be a
   top-left 32x32 leaf (not 64x64); is_interintra_wedge_used(BLOCK_32X32)
   true -> wedge_interintra flag 0 still emitted; blueprint recorded.
+  P2-15b e75d75b landed inter-intra on the top-left 32x32 leaf + artifact
+  F2 (27 files; l7 3 extracts + writeInterIntraBlock; l6 enableInterintra +
+  real unavailable-edge intra predictors DC 128 / V 127 / H 129 / SMOOTH
+  127/129/128 via intra::buildIntraPredictors + emission after MV suffix
+  before motion-mode; l19 adapter II blend arm; artifact F2 333 B sha256
+  18A08D8E...F520896 + recon 12,288 B sha256 E2DAA337...DBE2AA; -InterSearchII
+  64 6/6 planes + libaom 0/12,288; dtrace8 4 rows / 10 candidates;
+  expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines; l6 386/386 /
+  555,030; l7 103/103 / 97,676; l19 28/28 / 84,027; ctest 20/20 @ 373.69 s;
+  21 .obu + 10 raws; M1-M4). P2-16 CLOSED: deliverable
+  docs/p2_close_2026-12-17.md (mode/setting matrix, P2 measurements, P3
+  handoff); P2-1..P2-16 = 56 commits cd0e086..e75d75b; 21 decode gates.
+  P3 full-RD design + additive RD-cost slices in flight.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

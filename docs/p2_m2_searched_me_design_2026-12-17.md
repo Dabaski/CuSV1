@@ -421,7 +421,7 @@ luma diffs at x=62..63); assembleTwoFrameTUv6 routed through
 bsf3FrameObuV6. Mutations M1/M2/M3 killed; l8 RED compile C2039/C2660 then
 byte 0x63 vs measured 0x47 corrected (pins 0x47/bit 45, 89-bit/12-byte
 allow=1 header, SPS byte 6 0x99/bit 55). Deviations: OBMC only - single-ref
-LAST, 8-bit 4:2:0, EIGHTAP_REGULAR, non-compound; fast-cost OBMC prediction
+LAST, 8-bit 4:2:0, EIGHTTAP_REGULAR, non-compound; fast-cost OBMC prediction
 luma-only, emission uses full mask. WARPED (P2-13b) NOT landed: l8 header/
 SPS primitives are in and pinned; enableWarped only sets the header flag;
 warped candidate injection (wmEnabled/wmUseForMvp, initWmSamples/
@@ -474,7 +474,7 @@ wmtype>TRANSLATION arm -> l6 12 asserts fail, TL GLOBALMV luma 2,253,936 ==
 8 raws. Deviations: ROTZOOM only non-translation model end to end; AFFINE
 and gm_level 5/CORNERS/fast9 not wired; GLOBALMV + ROTZOOM only
 (GLOBAL_GLOBALMV/compound/inter-intra later); single-ref LAST 8-bit 4:2:0
-EIGHTAP_REGULAR 64x64 q100 one tile; gm_type_rf0=IDENTITY limitation
+EIGHTTAP_REGULAR 64x64 q100 one tile; gm_type_rf0=IDENTITY limitation
 stands (E2 switchable 0); E2 GM header V6-only. P2 remaining: P2-15 (IFS
 first, then inter-intra), P2-16 close.
 
@@ -499,7 +499,7 @@ structural_inter_search64_ifs.obu 234 B sha256 86FAF15F...AA6460 + recon
 (now 20/9). G2 dt7_emit + emit_inter_grid_ifs_decision: 4 dtrace7 rows; 7
 candidates match compiled SVT (leaf0 15,162,044/1,578,508; leaf1 1,448,173;
 leaf2 38,702,863/24,077,855; leaf3 105,159,363/62,121,587; ifsc 3/1/1/1;
-chosen 1/0/1/1; chosen packs 65537 EIGHTAP_SMOOTH/EIGHTAP_SMOOTH);
+chosen 1/0/1/1; chosen packs 65537 EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH);
 expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines, prefix identical,
 sha256 D60A23D9...1F73F1; GATE/p2search unchanged. Mutations M1-M8
 (omitted filter -> F1 dropped; header filter 0 -> F1 dropped; symbol 0 vs
@@ -527,6 +527,46 @@ per component mask; driver fixture F1 shift with F1 source =
 flags 0 (V6 12-byte header, SPS ...9c 30 21); 4 dtrace8 rows; artifact
 structural_inter_search64_interintra.obu + recon; -InterSearchII 64. P2
 remaining: P2-15b, P2-16 close.
+
+**P2-15b LANDED (2026-12-17, e75d75b) - P2 CLOSED:** inter-intra on the
+top-left 32x32 leaf + artifact F2 (27 files). l7: 3 mechanical extracts from
+cabac_context_model.c:375-391 + InterFc families + writeInterIntraBlock
+mirroring entropy_coding.c:5241-5269 (gate enable_interintra_compound &&
+is_interintra_allowed; interintra_cdf; interintra_mode_cdf; wedge_interintra
++ wedge_idx); RED compile C3861/C2039; l7 103/103 / 97,676. l6:
+enableInterintra; top-left real unavailable-edge intra predictors DC 128 /
+V 127 / H 129 / SMOOTH from above 127 / left 129 / corner 128 via
+intra::buildIntraPredictors (deliberate deviation from briefed constant-128
+- constant 128 exact only for DC); combineInterintra via l17; emission after
+MV suffix before motion-mode; l6 386/386 / 555,030. l19 adapter II blend arm;
+artifact F2 structural_inter_search64_interintra.obu 333 B sha256
+18A08D8E...F520896 (SPS payload 00 00 00 02 af ff 9c 30 21; 11-byte V6
+header 30 e0 20 00 00 43 64 00 00 00 80) + recon 12,288 B sha256
+E2DAA337...DBE2AA; ffmpeg 8.0.1 12,288 B 6/6 planes + libaom 0/12,288;
+-InterSearchII 64 PASS 6/6; l19 28/28 / 84,027. Mutations M1-M4 (II symbol/
+wedge flag 0; SPS bit; intrapred 128 -> value; adapter blend arm). 4
+dtrace8 rows / 10 candidates; chosen TL candidate 3 NEWMV mv (26,-4) II DC
+non-wedge; expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines, prefix
+identical, sha256 848C7B3B...941B1F; GATE/p2search unchanged; ctest 20/20 @
+373.69 s; 21 .obu + 10 raws. Deviations: II TL only (TR/BL/BR no II
+candidates, emit flag 0); non-wedge only (wedge mask family + wedge-arm G2
+row named gaps); EIGHTTAP_REGULAR; no hbd/IFS+II combo.
+
+**P2-16 CLOSE (2026-12-17):** deliverable docs/p2_close_2026-12-17.md - P2
+mode/setting matrix (12 inter artifacts + 9 keyframe), P2 range measurements
+(56 commits cd0e086..e75d75b; src/ added 26,227/del 228 across 119 files;
+non-test 12,370/199 across 61 files; tests 13,857/29 across 58 files; 21
+.obu + 10 raws; 21 decode gates; expected_rdo 371,537 -> 665,380 B / 5,111
+-> 6,586 lines; design estimate ~4,100 nb reference port band 4,000-4,400
+vs measured non-test added 12,370 lines - different measures, no coverage
+ledger move claimed), P2 exit criteria check, and P3 handoff (unported A4
+full-RD >= 9,619 nb; P2 took ~1,850; P3/P4 ~7,800). Named gaps handed
+forward: wedge mask family + WEDGE-arm G2 row; AFFINE GLOBALMV; gm_level
+5/CORNERS/fast9; dual-filter IFS 9-set; hbd; TR/BL/BR II; multi-tile;
+lossless; >16-px edge extension; performMdReferencePruning; combined
+WARPED + non-identity GM. P3 started: docs/p3_full_rd_design_2026-12-17.md +
+additive full-RD cost oracle slices; then the switch-over slice with
+deliberate re-baseline.
 
 **P2-13b + P2-14a LANDED (2026-12-17):** 2fe6b64 warped motion
 (WARPED_CAUSAL injection/refinement, 3-way motion_mode_cdf emission, warp
@@ -641,7 +681,7 @@ citation rule. "Gen: Y" = shared `tools/golden_gen` edit, one agent at a time. E
   driver builds ME context, runs `motionEstimationB64` for b64 0, injects `injectNewCandidates` + `injectNewNearestNewCombCandidates` + `injectMvpCandidatesIi` + `injectGlobalCandidates` (II/OBMC/WM off),
   runs `mdStage0` + `fastLoopCore` with real dispatcher + inter fast cost, picks the strict-`<` argmin, writes
   `ClBlk`, extends the a4b walk to emit searched single-ref symbols (refs, inter mode, drl + `encodeMv`
-  for NEWMV). Artifact A: 2-frame 64x64 q100, LAST only, EIGHTAP_REGULAR, reduced set 1, modes
+  for NEWMV). Artifact A: 2-frame 64x64 q100, LAST only, EIGHTTAP_REGULAR, reduced set 1, modes
   NEARESTMV/NEARMV/ZEROMV/NEWMV/GLOBALMV + fullpel/subpel MVs. RED: decision-trace golden row;
   emission bytes pinned; decode 1:1. Files: `src/l6_pipeline/md_core.{h,cpp}`, new `inter_decision.{h,cpp}` + l19 driver, `pipeline.cpp`, `src/l8_bitstream` artifact +
   test, `verify_decode4.ps1`, generator rows. Accept: row exact; decoder 1:1; suite/GATE green. Gen: Y.
