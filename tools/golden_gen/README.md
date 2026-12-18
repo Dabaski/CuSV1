@@ -74,11 +74,14 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,573 lines / 663,011 B ASCII+LF after the P2-14a (global
-  motion + GLOBALMV) update (2026-12-17; P2-14a `b19692f` appended 4
-  `dtrace5` rows at 6,570-6,573 after P2-13b `2fe6b64` appended 4 `dtrace4`
-  rows at 6,566-6,569; 661,202 -> 662,336 -> 663,011 B, exact byte-prefix
-  extensions; history: 6,569 / 662,336 at P2-13b, 6,565 / 661,202 at P2-13a
+  (`golden_rdo`), 6,578 lines / 663,938 B ASCII+LF after the P2-14b
+  (ROTZOOM global motion + shear-quad GLOBALMV) update (2026-12-17; P2-14b
+  `47a36bb` appended 1 `gmrot` row at 6,574 and 4 `dtrace6` rows at
+  6,575-6,578 after P2-14a `b19692f` appended 4 `dtrace5` rows at
+  6,570-6,573 after P2-13b `2fe6b64` appended 4 `dtrace4` rows at
+  6,566-6,569; 661,202 -> 662,336 -> 663,011 -> 663,938 B, exact byte-prefix
+  extensions; history: 6,573 / 663,011 at P2-14a, 6,569 / 662,336 at P2-13b,
+  6,565 / 661,202 at P2-13a
   `3c74270` (4 `dtrace3` rows at 6,562-6,565); P2-12c2 appended 10 `pi_seg`
   rows at 6,561 / 660,376 B, P2-12d appended one `cmp` row at 6,551 /
   659,841 B, P2-12c re-baselined 567 rows and appended 32 at 6,550 / 659,338
@@ -89,14 +92,15 @@ above each). No golden is hand-typed.
   6,473 / 650,057 at P2-8a, 6,455 / 648,468 at P2-7b, 5,311 / 579,777 at
   P2-6, 5,684 / 605,734 at P2-7a; every prefix byte-identical except the
   P2-12c re-baseline, after which 440d4ce -> fe87e45 -> c19fbc4 -> 3c74270
-  -> 2fe6b64 -> b19692f are exact byte-prefix chains);
+  -> 2fe6b64 -> b19692f -> 47a36bb are exact byte-prefix chains);
   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
   `src/l17_inter/tests/test_p2_8_helpers.cpp`,
   `src/l17_inter/tests/test_p2_9_model_rd.cpp` and
   `src/l17_inter/tests/test_p2_12c_mask_golden.cpp`
   plus the l6 `tests/test_p2_10_decision.cpp`, `test_p2_11_grid_decision.cpp`,
   `test_p2_12_compound.cpp`, `test_p2_12c_rate_bridge.cpp`,
-  `test_p2_13_motion_mode.cpp` and `test_p2_14a_gm.cpp` replay tests
+  `test_p2_13_motion_mode.cpp`, `test_p2_14a_gm.cpp` and
+  `test_p2_14b_gm_rot.cpp` replay tests
   and the mode-config and md-inject tests. See the P2 golden surfaces
   section below.
 
@@ -446,7 +450,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
     `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6 planes
     under 8.0.1.
 
-## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-14a, 2026-12-17)
+## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-14b, 2026-12-17)
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -1496,6 +1500,168 @@ that file - currently **442/442 lines identical**, covering (re-measured
     cannot link (`global_me.h:10-16`). Next: P2-14b (ROTZOOM/AFFINE GLOBALMV
     prediction + decode; GLOBAL_GLOBALMV/compound), P2-15 artifact F
     (inter-intra + IFS; may carry wedge-mask extraction/G2 row), P2-16 close.
+
+- P2-14b (`47a36bb`, 2026-12-17): ROTZOOM global motion + shear-quad GLOBALMV
+  on the searched 2x2 grid (artifact E2). Root cause of the unexercised shear
+  gate flagged at P2-14a: the ported l17_inter::gmGetParamsCost
+  (`src/l17_inter/l17_inter_cost.cpp:133`; reference `global_me_cost.c:24-69`)
+  was a "simplified" transcription whose local countPrimitiveRefsubexpfin
+  used a fake entropy formula and the wrong alpha/translation shift model
+  with n=4096. It over-costed ROTZOOM 4x (124,928 vs 31,232), so global_me's
+  skip-identity gate rejected ROTZOOM (ratio 0.4485 < 0.65 but
+  ratio*paramsCost < 20000 failed) and the 6-degree rotated hash fixture fell
+  back to a translation model. RED `src/l17_inter/tests/test_p2_14b_gm_cost.cpp:47`:
+  `CHECK(l17_inter::gmGetParamsCost(&rz, &kIdentity, 1) == 31232)` values
+  124928 == 31232; AFFINE (10000,-20000,66000,1000,-500,65000)
+  `CHECK(... == 40960)` values 187392 == 40960; TRANSLATION
+  (-131072,-262144,65536,0,0,65536) `CHECK(... == 8192)` values 47104 == 8192;
+  second case at `:60` pins the upscaleWmParams clamp; 2 cases | 1 passed |
+  1 failed. GREEN: verbatim transcription of recenter_nonneg /
+  recenter_finite_nonneg / count_primitive_quniform / count_primitive_subexpfin
+  / count_primitive_refsubexpfin (`entropy_coding.c:2841-2994`;
+  `l17_inter_cost.cpp:45/:56/:65/:73/:98`) with the reference constants
+  (alpha precision 15, non-translation GM translation terms at
+  GM_TRANS_PREC_BITS=6 -> prec diff 10, TRANSLATION GM_TRANS_ONLY_PREC_DIFF +
+  !allow_hp, n = GM_ALPHA_MAX+1 = 4097); `upscaleWmParams` clamp factor
+  GM_TRANS_DECODE_FACTOR 16 -> 1<<10 (`:104-122`). ROTZOOM 31,232 / AFFINE
+  40,960 / TRANSLATION 8,192 / IDENTITY 0; l17 201/201 / 165,833 (+2 cases /
+  +15 assertions).
+  - Wiring: l19 `inter_prediction_adapter.cpp:59-83` warp arm now covers
+    WARPED_CAUSAL (mode 2) OR (wmtype > TRANSLATION and mode 15 GLOBALMV);
+    `motionMode` is carried from `block_mi.motion_mode` (`:72`, `:166`)
+    instead of hardcoded 2. The ROTZOOM GM predicts through the l17 warp
+    predictor with the shear quad re-derived from the header model
+    (`ClBlk.wm[0]` = the injected GLOBALMV candidate's GM model;
+    `getShearParams` at `:83`). l19 `forced_inter_driver.{h,cpp}`:
+    `encodeSearchedInterGmRotFrame` (`forced_inter_driver.cpp:873`; declared
+    `forced_inter_driver.h:232`) - hash-block keyframe (same as E) + frame 1
+    source = hash source rotated 6 degrees about (32,32) bilinear resampled +
+    `decideInterGrid2x2` with `enableGm = 1` (`:942-943`) + oracle assertions
+    + `encodeFrameInterQ` + header `hp.gmWmtype[1] = 2` / `hp.gmWmmat[1] =
+    gd.gmWmmat` (`:1005-1006`) + `assembleTwoFrameTUv6` (`:1009`).
+  - l8 `bitstream.cpp`: `bsf3FrameObuV3WithParams` header-size probe scratch
+    `uint8_t scrub[16]` -> `scrub[256]` (`bitstream.cpp:671`); the 19-byte
+    ROTZOOM V6 header overflowed the 16-byte stack buffer (the E2 driver
+    crashed 0xC0000409 before the buffer was sized for the maximal 8-ref GM
+    header). New l8 test `test_bitstream.cpp:1427` pins the 19-byte ROTZOOM
+    V6 header bytes `30 e0 20 00 00 43 64 00 00 00 fe d7 ff af cf d5 ff af 80`
+    (152 bits: 88-bit V6 base + ROTZOOM 2-bit type code + alpha2/alpha3
+    subexpfin + the two translation terms) and the 50-byte two-frame TU with
+    the 19-byte header at the inter OBU (inter payload uleb 22 = 19 + 3-byte
+    dummy tile); l8 42/42 / 7,169.
+  - G2 rows: `main_rdo.c` gains `dt6_emit` (`main_rdo.c:2363`) +
+    `emit_inter_grid_gm_rot_decision` (`:2420`) at `:2349-2477` (after the
+    P2-14a `dtrace5` block; before the Section 15 banner, now `:2478-2479`;
+    called `:3047`; anchors at `47a36bb`). A `gmrot` header row (18 tokens:
+    applied 1, ROTZOOM 2, est 2, 64 correspondences, refSad 91,890, est ==
+    field wmmat = (-221184, 228352, 65418, 6908, -6908, 65418) - the AV1
+    wmmat[0]/[1] swap is TRANSLATION-only) and four `dtrace6` rows at
+    6,575-6,578 (layout identical to `dtrace5`: 10-token header + w0..w3 +
+    nrc0..nrc7 + 9-token candidates x nc + `chosen` + costs x nc; 53 tokens
+    each at nc=3). 12 measured candidates (4 leaves x 3: NEARESTMV, NEWMV,
+    GLOBALMV) have identical compiled-SVT and port fast costs; per-leaf
+    matrix in `docs/provenance.md`. `expected_rdo.txt` 663,011 -> 663,938 B /
+    6,573 -> 6,578 lines (+5 rows; the existing 663,011-byte prefix is
+    byte-identical); sha256
+    5DE2B78C4F49BAB2DFFF4CB7C90DDB8B81A756B840B6376ABD8DD12EA13CCD33.
+    `main_rdo.c` 153,075 -> 159,894 B / 2,918 -> 3,049 lines (+131); no
+    `extract_rdo.ps1` / `rdo_shims.h` / `svt_rdo_gen.c` edit.
+  - l6 `test_p2_14b_gm_rot.cpp` (2 cases): `:252` replays gmrot + dtrace6
+    against `decideInterGrid2x2` (frame-level ROTZOOM model, all four leaves
+    mode 15 GLOBALMV at (-15,15)/(-15,-12)/(12,15)/(12,-12), chosen index 2,
+    3 candidates, motionMode 0, refs LAST/NONE, shear-gate luma
+    1,675,360/2,576,560/1,799,056/1,339,520), plus an independent shear-quad
+    transcription of the GLOBALMV MVs (`:238`, `:359-374`) and header
+    quantization round-trip checks (translations >> 10, alphas >> 1); `:381`
+    `enableGm=0` drops ROTZOOM/GLOBALMV and TL chooses NEWMV (candidate
+    count 3 -> 2, no mode-15/23 candidates). l6 382/382 / 554,466.
+  - Artifact E2: `structural_inter_search64_gm_rot.obu` (1,724 B, sha256
+    EC6C177EB6431191F0E2EAD82C1AFE8BF98067A5B9C919541F2067E613F4F27C) +
+    `inter_search64_gm_rot_recon.raw` (12,288 B, sha256
+    53435F4EEAD0D9EFB9BF818B18A70A2B56E8542EEA27BFD9EE787C37071D585F); the
+    12,288 B shape is F0 hash keyframe Y/U/V + F1 warp-predicted GLOBALMV
+    leaves + residuals Y/U/V. Frame 1 source = the hash source rotated 6
+    degrees about (32,32). E2 header: inter OBU payload starts at file offset
+    927; the 19-byte GM header at 927..945 is `30 E0 20 00 00 43 64 00 00 00
+    FE D7 FF AF CF D5 FF AF 80`; SPS payload byte 6 at offset 10 = 0x98
+    (warped 0, motion-mode switchable 0). l19
+    `test_p2_14b_gm_rot_artifact.cpp` (1 case, `:82`) is a three-way pin:
+    emitted TU == committed artifact, decision == oracle (ROTZOOM model, four
+    GLOBALMV leaves, chosen index 2, nc 3, motionMode 0, refs LAST/NONE),
+    recon == committed raw; l19 26/26 / 83,322 (+1 case / +1,813).
+  - Decode gate: `tools/verify_decode4.ps1 -InterSearchG2 64` (script 947 ->
+    1,021 lines, +74 net; only its mode-list header comment block changed):
+    ffmpeg 8.0.1 on PATH exit 0, 12,288 B = 2 frames, 6/6 planes 0 differing
+    vs the committed raw; libaom-av1 cross-decode exit 0, 12,288 B, 0/12,288
+    differing. Re-run live at this docs pass: ffmpeg 6/6 content 1:1. The 18
+    earlier `.obu` are byte-identical (19 `.obu` + 8 recon raws after E2).
+  - RED / mutations: RED decode gate (adapter nontrans-GLOBALMV arm
+    disabled, predMode 15 -> 99): emitted stream decoded under ffmpeg 8.0.1
+    with F1 5,926/6,144 bytes differing from the committed warp-model recon
+    (first differing byte at offset 6,144); restored, 6/6 passes. E2
+    GM-header byte mutations (temp copies; first positions are in the 12,288
+    B raw, i.e. 6144 + F1 offset): byte 937 ^ 0x40 (ROTZOOM wmtype bit read
+    as TRANSLATION) -> ffmpeg only frame 0 (6,144 B; frame 1 dropped), libaom
+    rejects frame 1 (`zero_bit out of range`); byte 939 ^ 0x04 (alpha) ->
+    frame 1 dropped; byte 943 ^ 0x10 (ROTZOOM translation) -> frame 1
+    dropped; byte 940 ^ 0x20 (alpha) -> both decoders 12,288 B, F1
+    4,881/6,144 differ. M5 source `set_global_motion_field` applies the
+    TRANSLATION swap to ROTZOOM too -> l6 fails field wmmat[0] 229,376 ==
+    -221,184, GLOBALMV MV -2,621,400 == 1,048,561, luma 105,458,896 ==
+    1,675,360, cost 13,499,007,679 == 214,715,071. M6 source: the decision
+    shear gate drops its wmtype > TRANSLATION arm -> l6 P2-14b 12 assertions
+    fail, TL GLOBALMV luma 2,253,936 == 1,675,360, cost 288,772,799 ==
+    214,715,071.
+  - Counts: l5 221/221 / 102,080 (untouched); l17 201/201 / 165,833; l6
+    382/382 / 554,466; l8 42/42 / 7,169; l16 363/363 / 7,066,398 (untouched);
+    l18 151/151 / 1,411,203 (untouched); l19 26/26 / 83,322; full ctest
+    20/20 @ 375.10 s (commit-message time); GATE 442 / 920,805 B diff 0;
+    `expected_p2search` 60,034 B / 665 rows diff 0; artifacts 18 -> 19 `.obu`
+    and 7 -> 8 recon raws.
+  - Deviations: ROTZOOM is the only non-translation model exercised end to
+    end; AFFINE and the gm_level 5 / CORNERS / fast9 correspondence modes are
+    not wired (the no-swap conversion of est == field is pinned by the gmrot
+    row and M5 for ROTZOOM); GLOBALMV + ROTZOOM only, GLOBAL_GLOBALMV /
+    compound / inter-intra stay for later slices; single-ref LAST, 8-bit
+    4:2:0, EIGHTAP_REGULAR (IFS off), 64x64 q100, one tile; the P2-14a named
+    limitation stands (inter_emission's `writeMotionMode` passes
+    `gm_type_rf0 = IDENTITY`; E2 has motion-mode switchable 0, so the symbol
+    is never written, and combined warped/GLOBALMV + motion-mode cells remain
+    unexercised); the E2 GM header is isolated to the V6 writer through
+    `InterFrameHeaderParams.gmWmtype`/`gmWmmat` (v3/v4/v5 unchanged).
+    Next: P2-15 artifact F (inter-intra + IFS; may carry wedge-mask
+    extraction/G2 row), P2-16 close.
+
+- P2 summary counts at `47a36bb` (P2-14b `47a36bb`; a separate P2-14b
+  docs commit carries the eight other docs and touches no code, generator or
+  these three docs): main GATE 442/442 lines / 920,805 B diff 0
+  (sha256 8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B);
+  golden_p2search 665 rows / 60,034 B diff 0 (sha256
+  1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959);
+  expected_rdo 6,578 lines / 663,938 B (sha256
+  5DE2B78C4F49BAB2DFFF4CB7C90DDB8B81A756B840B6376ABD8DD12EA13CCD33; 1 `gmrot`
+  row at 6,574 and 4 `dtrace6` rows at 6,575-6,578; exact byte-prefix chain
+  661,202 -> 662,336 -> 663,011 -> 663,938; live re-run at this docs pass:
+  663,938 B / same sha256 / diff 0); l5_motion 221/221 / 102,080 (untouched, P2-14a
+  count); l17_inter 201/201 / 165,833 (new gm cost/upscale cases; live
+  P2-14b filter at this docs pass: 2/2 cases / 15 assertions); l6_pipeline
+  382/382 / 554,466 (P2-14b filter 2/2; live P2-14b filter at this docs
+  pass: 2/2 cases / 376 assertions); l8_bitstream 42/42 / 7,169 (live
+  P2-14b filter at this docs pass: 1/1 case / 46 assertions); l16_rdo
+  363/363 / 7,066,398 (untouched); l18_picmgmt 151/151 / 1,411,203
+  (untouched); l7_entropy 101/101 / 97,587 (untouched); l19_encoder 26/26 /
+  83,322 (P2-14b filter 1/1; live P2-14b filter at this docs pass: 1/1 case
+  / 1,813 assertions); ctest 20/20 passed, 375.10 s at `47a36bb`
+  (commit-message time; full ctest not re-run at this docs pass). 19
+  committed `.obu` artifacts (9 keyframe geometry/color + 10 inter; E2 is the
+  10th inter) and 8 recon raws; 19 decode gates (9 geometry/color + 10
+  inter; `-InterSearchG2 64` re-ran live at this docs pass: exit 0, 12,288 B,
+  6/6 planes content-1:1 under ffmpeg 8.0.1). P2-14b landed ROTZOOM global
+  motion + shear-quad GLOBALMV (the l17 gmGetParamsCost/upscaleWmParams
+  transcription fix, the l19 nontrans-GLOBALMV warp arm, the l8 19-byte V6
+  header + scrub[256] fix, dtrace6, artifact E2, `-InterSearchG2 64`). Still
+  no C ABI/CLI/y4m/IVF and no full RD. Next: P2-15 artifact F (inter-intra +
+  IFS; may carry wedge-mask extraction/G2 row), P2-16 close.
 
 - P2 summary counts at `b19692f` (P2-13b `2fe6b64` + P2-14a `b19692f`; the
   docs commit `495b8d3` is the P2-13b/P2-14a code-state docs commit for the
