@@ -80,6 +80,12 @@ struct StreamConfig {
     int enableWarpedMotion = 0;
     int enableInterintraCompound = 0;
     int enableDualFilter = 0;
+    // P5-2b: the SPS cdef/restoration gates (entropy_coding.c:2837-2838;
+    // the frame header carries the cdef params only when cdefLevel=1 and
+    // the restoration mode only when enableRestoration=1). 0/1 each; the
+    // zero defaults keep every pre-P5-2b stream byte-identical.
+    int cdefLevel = 0;
+    int enableRestoration = 0;
     // P4-4: uniform tile spacing (reference tile_info / setTileInfo,
     // entropy_coding.c:2403-2614). tileColsLog2/tileRowsLog2 are log2 tile
     // counts; 0/0 is the single-tile surface (every pre-P4-4 stream is
@@ -132,6 +138,17 @@ struct FrameConfig {
     int loopFilterLevelU = 0;
     int loopFilterLevelV = 0;
     int loopFilterSharpness = 0;
+    // P5-2b: the cdef frame params (encodeCdef, entropy_coding.c:2344-2363;
+    // written only when SPS cdefLevel=1) and the per-plane restoration mode
+    // (encodeRestorationMode; written only when SPS enableRestoration=1).
+    // The defaults preserve the pre-P5-2b zero surface.
+    int cdefDamping = 3;  // encoded as cdef_damping - 3 (2 bits)
+    int cdefBits = 0;     // 2 bits
+    int nbCdefStrengths = 1;
+    int cdefYStrength[HD_CDEF_MAX_STRENGTHS] = {0};
+    int cdefUVStrength[HD_CDEF_MAX_STRENGTHS] = {0};
+    int restorationType[3] = {0, 0, 0};     // HdRestorationType (0 = NONE)
+    int restorationUnitSize[3] = {0, 0, 0};  // unconsumed while the type is NONE
 };
 
 // Geometry helpers: the coded dimensions (the reference superres width

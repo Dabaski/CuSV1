@@ -139,6 +139,32 @@ bool validateFrame(const FrameConfig& frame) {
     // P4-4: -1 = use StreamConfig; 0..6 = tile log2 override.
     if (frame.tileColsLog2 < -1 || frame.tileColsLog2 > 6) return false;
     if (frame.tileRowsLog2 < -1 || frame.tileRowsLog2 > 6) return false;
+    // P5-2b: the cdef/restoration ranges. The 2-bit literals bound
+    // cdef_damping-3 and cdef_bits; the strength count bounds at
+    // HD_CDEF_MAX_STRENGTHS. The restoration types are the reference's
+    // enum range; when ANY plane is non-NONE the reference's own asserts
+    // (encodeRestorationMode, header_symbols.cpp) require plane 0's unit
+    // >= sb_size (64) and the chroma units to equal it or its half - the
+    // port enforces those relationships for every plane (named, stricter).
+    if (frame.cdefDamping < 3 || frame.cdefDamping > 6) return false;
+    if (frame.cdefBits < 0 || frame.cdefBits > 3) return false;
+    if (frame.nbCdefStrengths < 0 || frame.nbCdefStrengths > HD_CDEF_MAX_STRENGTHS)
+        return false;
+    for (int p = 0; p < 3; ++p) {
+        if (frame.restorationType[p] < 0 || frame.restorationType[p] > 3) return false;
+    }
+    bool anyRestore = false;
+    for (int p = 0; p < 3; ++p)
+        if (frame.restorationType[p] != 0) anyRestore = true;
+    if (anyRestore) {
+        if (frame.restorationUnitSize[0] < 64 || frame.restorationUnitSize[0] > 256)
+            return false;
+        for (int p = 1; p < 3; ++p) {
+            const int u = frame.restorationUnitSize[p];
+            const int prev = frame.restorationUnitSize[p - 1];
+            if (!(u == prev || u == (prev >> 1))) return false;
+        }
+    }
     return true;
 }
 
@@ -255,8 +281,13 @@ int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
     sh->seq_force_screen_content_tools = 2;
     sh->seq_force_integer_mv = 2;
     sh->enable_superres = cfg.enableSuperres;
-    sh->cdef_level = 0;
-    sh->enable_restoration = 0;
+    // P5-2b: the cdef/restoration gates (entropy_coding.c:2837-2838). The
+    // zero defaults keep every pre-P5-2b stream byte-identical; the range
+    // check fails loud (build returns 0).
+    if (cfg.cdefLevel < 0 || cfg.cdefLevel > 1) return 0;
+    if (cfg.enableRestoration < 0 || cfg.enableRestoration > 1) return 0;
+    sh->cdef_level = cfg.cdefLevel;
+    sh->enable_restoration = cfg.enableRestoration;
     sh->film_grain_params_present = 0;
     sh->decoder_model_info_present_flag = 0;
     sh->initial_display_delay_present_flag = 0;
@@ -319,7 +350,9 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     pcs->render_width = rw;
     pcs->render_height = rh;
     pcs->monochrome = cfg.monochrome ? 1 : 0;
-    pcs->nb_cdef_strengths = 1;
+    // P5-2b: the strength count is a FrameConfig input now (the pre-P5-2b
+    // hardcode was 1; the default preserves it).
+    pcs->nb_cdef_strengths = frame.nbCdefStrengths;
     pcs->sb_size_is_128 = 0;
     pcs->large_scale_tile = 0;
     // P4-6 F1: REFRESH_FRAME_CONTEXT_BACKWARD (1) writes header bit 0 and
@@ -387,6 +420,18 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     fh.loop_filter_params.filter_level_v = frame.loopFilterLevelV;
     fh.loop_filter_params.sharpness_level = frame.loopFilterSharpness;
     fh.loop_filter_params.mode_ref_delta_enabled = 0;
+    // P5-2b: the cdef frame params + per-plane restoration mode (consumed
+    // by encodeCdef / encodeRestorationMode, gated on the SPS bits above).
+    fh.cdef_params.cdef_damping = frame.cdefDamping;
+    fh.cdef_params.cdef_bits = frame.cdefBits;
+    for (int i = 0; i < HD_CDEF_MAX_STRENGTHS; ++i) {
+        fh.cdef_params.cdef_y_strength[i] = frame.cdefYStrength[i];
+        fh.cdef_params.cdef_uv_strength[i] = frame.cdefUVStrength[i];
+    }
+    for (int p = 0; p < 3; ++p) {
+        pcs->rst_info[p].frame_restoration_type = frame.restorationType[p];
+        pcs->rst_info[p].restoration_unit_size = frame.restorationUnitSize[p];
+    }
     // Tile machinery: setTileInfo (get_tile_limits + calculate_tile_cols/
     // rows + write_tile_info_max_tile preconditions) on the requested log2
     // pair; the layout must be the requested 2^cols x 2^rows uniform grid.
