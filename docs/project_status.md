@@ -46,7 +46,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at e75d75b (373.69 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 8ffa80f (382.98 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
@@ -54,7 +54,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
   at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
   373.93 s at 2fe6b64, 374.82 s at b19692f, 375.10 s at 47a36bb, 373.93 s
-  at 51e0ab7;
+  at 51e0ab7, 373.69 s at e75d75b, 380.17 s at 6bbd2f3 (P3-1);
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -391,6 +391,21 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   docs/p2_close_2026-12-17.md (mode/setting matrix, P2 measurements, P3
   handoff); P2-1..P2-16 = 56 commits cd0e086..e75d75b; 21 decode gates.
   P3 full-RD design + additive RD-cost slices in flight.
+  P3-1 6bbd2f3 landed full-RD cost surface (new l16_rdo/rd_cost.{h,cpp}: 7
+  rd_cost.c functions = 278 nb; fixed W25 TX-domain defects TX_SIZES
+  4 -> 5, MAX_TX_CATS 3 -> 4, TXFM_PARTITION_CONTEXTS 15 -> 21,
+  txfmPartitionContext formula, txsizeToBsize identity -> reference
+  BlockSize map; new oracle golden_p3rd separate from G2, expected_p3rd 59
+  rows / 9,981 B; RED C1083 rd_cost.h; P3-1 7/7 / 8,338; l16 370/370 /
+  7,074,686; ctest 20/20 @ 380.17 s; 11/11 mutations). P3-2 8ffa80f landed
+  per-quadrant source-to-recon distortion (new l6_pipeline/rd_dist.{h,cpp}:
+  calc_scr_to_recon_dist_per_quadrant 50 nb; rd_quad 12 rows; expected_p3rd
+  71 rows / 10,701 B; RED C1083 rd_dist.h; P3-2 2/2 / 106; l6 388/388 /
+  555,136; ctest 20/20 @ 382.98 s; 10/10 mutations). Clean stop at 8ffa80f:
+  GATE 920,805/442, golden_rdo 665,380 / 6,586, golden_p2search 60,034/665,
+  golden_p3rd 10,701 / 71, 21 .obu + 10 raws all diff 0/clean. Resume:
+  P3-2b -> P3-3 -> P3-4 -> P3-5 -> P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10
+  switch-over + re-baseline.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

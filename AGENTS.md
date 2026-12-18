@@ -365,7 +365,7 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 373.69 s** (measured 2026-12-17 at e75d75b;
+- **ctest: 20/20 passed, 0 failed, 382.98 s** (measured 2026-12-17 at 8ffa80f;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
@@ -373,7 +373,7 @@ ceiling, not a working encoder.
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
   at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
   373.93 s at 2fe6b64, 374.82 s at b19692f, 375.10 s at 47a36bb, 373.93 s
-  at 51e0ab7;
+  at 51e0ab7, 373.69 s at e75d75b, 380.17 s at 6bbd2f3 (P3-1);
   l4_intra
   273-282 s, pipeline ~73 s, l5_motion ~23 s, l3_transforms ~15 s, rest
   <= 1.2 s). 20 targets since the M1 seam added l19_encoder (#20); docs
@@ -908,7 +908,37 @@ ceiling, not a working encoder.
   lossless; >16-px edge extension; performMdReferencePruning; combined
   WARPED + non-identity GM. NEXT: P3 full RD (docs/p3_full_rd_design_2026-
   12-17.md + additive RD-cost oracle slices in flight; then switch-over with
-  deliberate re-baseline), P4/P5, FFmpeg.
+  deliberate re-baseline), P4/P5, FFmpeg. P3 STARTED (clean stop at 8ffa80f):
+  design docs/p3_full_rd_design_2026-12-17.md 8d7a217 (unported-A4
+  inventory, data flow, P3-1..P3-10 plan, switch-over/re-baseline plan);
+  P3-1 6bbd2f3 full-RD cost surface: new src/l16_rdo/rd_cost.{h,cpp} ports 7
+  rd_cost.c functions verbatim = 278 nb; two latent W25 TX-domain defects
+  fixed (TX_SIZES 4->5, MAX_TX_CATS 3->4, TXFM_PARTITION_CONTEXTS 15->21,
+  txfmPartitionContext formula; txsizeToBsize identity -> reference
+  BlockSize map); new oracle golden_p3rd separate from G2 (G2 rdo_shims
+  keeps reduced TX domain baked into P2-6 rows): expected_p3rd.txt 59 rows /
+  9,981 B sha256 341C8623...8D9DE8; RED C1083 'rd_cost.h' missing; P3-1
+  7/7 / 8,338, l16 370/370 / 7,074,686, ctest 20/20 @ 380.17 s, 11/11
+  mutations killed. P3-2 8ffa80f per-quadrant source-to-recon distortion:
+  new src/l6_pipeline/rd_dist.{h,cpp} ports
+  calc_scr_to_recon_dist_per_quadrant (50 nb); golden_p3rd Section 5 rd_quad
+  12 rows -> expected_p3rd 71 rows / 10,701 B sha256 F54316AA...52488930;
+  RED C1083 'rd_dist.h' missing; P3-2 2/2 / 106, l6 388/388 / 555,136, ctest
+  20/20 @ 382.98 s, 10/10 mutations killed. At 8ffa80f: GATE 920,805/442
+  diff 0; golden_rdo 665,380 B / 6,586 lines diff 0; golden_p2search
+  60,034/665 diff 0; golden_p3rd 10,701 B / 71 lines diff 0; 21 .obu + 10
+  raws clean. Deviations: inter_rate_bridge new tx CDF rows (cat 3, ctx
+  15..20) uniform placeholders until P3-7 real defaults + allowUpdateCdf;
+  lossless gates fold false (CONFIG_ENABLE_LOSSLESS 0); G2 world untouched
+  (test_rdo_golden legacy 3/15 fill). NEXT: P3-2b txb_estimate_coeff_bits_pd0
+  (108 nb) -> P3-3 coding_loop_context_generation + init_fast_loop (25 nb)
+  -> P3-4 full_loop_core single-DCT -> P3-5 product_full_mode_decision ->
+  P3-6 TX search -> P3-7 config/stats (real tx CDF defaults) -> P3-8 CFL ->
+  P3-9 partition search -> P3-10 switch-over + deliberate re-baseline
+  (expected_rdo/GATE/p2search/21 .obu/21 gates; dtrace..dtrace8 30 rows +
+  cmp 16/17 hybrid rows to revisit; Sections 1-13,16 + pi_seg expected
+  stable); then P4/P5, FFmpeg. No switch-over or re-baseline started; no
+  new .obu; 21 artifacts unchanged.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

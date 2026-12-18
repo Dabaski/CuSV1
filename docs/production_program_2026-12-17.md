@@ -36,7 +36,7 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 373.69 s | target #20 = l19_encoder; measured at e75d75b |
+| ctest | 20/20 passed, 382.98 s | target #20 = l19_encoder; measured at 8ffa80f |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
 | Decoder conformance | 21 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1) + `structural_inter_search64_warped.obu` (301 B, P2-13b decoded WARPED stream, 89-bit/12-byte v6 header allow_warped_motion=1) + `structural_inter_search64_gm.obu` (1,630 B, P2-14a decoded GLOBALMV stream, GM LAST TRANSLATION header, 12,288 B hash-keyframe raw) + `structural_inter_search64_gm_rot.obu` (1,724 B, P2-14b decoded ROTZOOM GM + shear-quad GLOBALMV stream, 19-byte V6 GM header, 12,288 B raw) + `structural_inter_search64_ifs.obu` (234 B, P2-15a decoded IFS switchable filter stream, 11-byte switchable V6 header, 12,288 B raw) + `structural_inter_search64_interintra.obu` (333 B, P2-15b decoded inter-intra stream, TL 32x32 II mode DC non-wedge, 11-byte V6 header, 12,288 B raw); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
@@ -758,3 +758,31 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  docs/p3_full_rd_design_2026-12-17.md + additive full-RD cost oracle slices
  in flight; the switch-over slice re-baselines expected_rdo/expected_
  p2search/GATE/21 .obu/21 gates with the GATE diff explained line by line.
+ P3-1 LANDED (6bbd2f3, 2026-12-17): full-RD cost surface. New
+ src/l16_rdo/rd_cost.{h,cpp} ports 7 rd_cost.c functions verbatim = 278 nb
+ (get_tx_size_context 31, cost_tx_size_vartx 47, cost_selected_tx_size 21,
+ svt_aom_tx_size_bits 29, svt_aom_get_tx_size_bits 31,
+ svt_aom_full_cost_pd0 12, svt_aom_full_cost 107). Two latent W25
+ TX-domain defects fixed: TX_SIZES 4 -> 5 / MAX_TX_CATS 3 -> 4 /
+ TXFM_PARTITION_CONTEXTS 15 -> 21 / txfmPartitionContext
+ (19-1-max)*2 -> (L16_TX_SIZES-1-max)*2; txsizeToBsize identity {0..18} ->
+ reference BlockSize map {0,3,6,9,12,1,2,4,5,7,8,10,11,16,17,18,19,20,21}.
+ New oracle tool golden_p3rd separate from G2 (G2 rdo_shims keeps the
+ reduced TX domain baked into committed P2-6 rows): expected_p3rd.txt 59
+ rows / 9,981 B sha256 341C8623...8D9DE8 (fc_txsz 20, fc_txsz_wrap 12,
+ fc_full 21, fc_full_pd0 6). RED C1083 'rd_cost.h' missing; GREEN P3-1
+ 7/7 / 8,338, l16 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11
+ mutations killed; GATE/rdo/p2search/21 .obu unchanged. P3-2 LANDED
+ (8ffa80f): per-quadrant source-to-recon distortion. New
+ src/l6_pipeline/rd_dist.{h,cpp} ports calc_scr_to_recon_dist_per_quadrant
+ (50 nb) over picops::spatialFullDistortion; golden_p3rd Section 5 rd_quad
+ 12 rows -> expected_p3rd 71 rows / 10,701 B sha256 F54316AA...52488930;
+ RED C1083 'rd_dist.h' missing; GREEN P3-2 2/2 / 106, l6 388/388 / 555,136,
+ ctest 20/20 @ 382.98 s; 10/10 mutations killed. Lead-verified at 8ffa80f:
+ GATE 920,805/442 diff 0; golden_rdo 665,380 B / 6,586 lines diff 0;
+ golden_p2search 60,034/665 diff 0; golden_p3rd 10,701 B / 71 lines diff 0;
+ 21 .obu + 10 raws clean. Deviations: inter_rate_bridge new tx CDF rows
+ (cat 3, ctx 15..20) uniform placeholders until P3-7 real defaults +
+ allowUpdateCdf; lossless gates fold false (CONFIG_ENABLE_LOSSLESS 0); G2
+ world untouched; internal carrier structs until P3-10 switch-over mapping.
+ Stopped clean at 8ffa80f; resume P3-2b -> P3-3 -> ... -> P3-10.

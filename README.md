@@ -100,7 +100,10 @@ cross-decode), and the compiled-SVT DIFFWTD mask_type oracle. The
 forced-decision M1 spine is closed and P2/M2 searched-ME parity is in
 progress (P2-1..P2-16 landed: P2 CLOSED 2026-12-17 at e75d75b; see
 docs/p2_close_2026-12-17.md for the mode/setting matrix and the P3 handoff);
-it is still a fixed single
+the P3 full-RD phase has started (design `docs/p3_full_rd_design_2026-12-17.md`;
+P3-1 full-RD cost surface and P3-2 quadrant distortion landed at 8ffa80f,
+oracle `golden_p3rd` 71 rows / 10,701 B; no switch-over or artifact
+re-baseline yet); it is still a fixed single
 decision cell with no full-RD policy, no CLI/ABI/stream output and no
 general encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,

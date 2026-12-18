@@ -199,6 +199,18 @@
 > multi-tile; lossless; >16-px edge extension; performMdReferencePruning;
 > combined WARPED + non-identity GM; fast-cost vs full RD -> P3. Not a
 > coverage ledger move.
+> **UPDATE 16 (same day): P3 STARTED (clean stop 8ffa80f). P3 design
+> docs/p3_full_rd_design_2026-12-17.md (8d7a217; unported-A4 inventory, data
+> flow, P3-1..P3-10 plan, switch-over/re-baseline plan). P3-1 6bbd2f3:
+> l16_rdo/rd_cost.{h,cpp} 7 rd_cost.c functions = 278 nb (tx-size bits,
+> full_cost/full_cost_pd0); fixed W25 TX domain (TX_SIZES 4 -> 5,
+> MAX_TX_CATS 3 -> 4, TXFM_PARTITION_CONTEXTS 15 -> 21, txsizeToBsize ->
+> reference map); new oracle golden_p3rd expected_p3rd.txt 59 rows / 9,981
+> B; ctest 20/20 @ 380.17 s. P3-2 8ffa80f:
+> calc_scr_to_recon_dist_per_quadrant 50 nb in l6_pipeline/rd_dist.{h,cpp};
+> expected_p3rd 71 rows /
+> 10,701 B; ctest 20/20 @ 382.98 s. GATE/rdo/p2search/21 .obu unchanged;
+> 0 coverage-ledger move. Remaining A4 unported >= 9,291 nb -> P3-2b..P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

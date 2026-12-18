@@ -7899,18 +7899,52 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   P2-16 close deliverable docs/p2_close_2026-12-17.md (mode/setting matrix,
   P2 range measurements, P3 handoff); 21 .obu + 10 raws, 21 decode gates;
   ctest 20/20 @ 373.69 s at e75d75b.
-  NEXT ACT: P3 full-RD decision parity - design doc
-  docs/p3_full_rd_design_2026-12-17.md (unported A4 >= 9,619 nb; P2 took
-  ~1,850; P3/P4 ~7,800) + additive full-RD cost oracle slices (rd_cost.c
-  primitives + distortion/rate composition; mode_decision/full-RD
-  evaluation), then the switch-over slice that replaces the fast-cost
-  decision with SVT full RD + l15_rc integration and deliberately
-  re-baselines expected_rdo / expected_p2search / GATE / 21 .obu / 21 gates
-  with the GATE diff explained line by line; then P4 stream surface
-  (keyframe completeness, multi-frame/GOP, IVF/OBU, CLI y4m, C ABI,
-  settings matrix; A5 emission gap 1,544 nb), P5 in-loop filters
-  (deblock/CDEF/restoration), P6 FFmpeg integration after production
-  readiness.
+  P3 IN PROGRESS (stopped at clean HEAD 8ffa80f, 2026-12-17): design
+  docs/p3_full_rd_design_2026-12-17.md (8d7a217; 419 lines / 37,700 B at
+  HEAD; measured unported-A4 inventory, data flow, P3-1..P3-10 plan,
+  switch-over/re-baseline plan, execution notes); P3-1 6bbd2f3 full-RD cost
+  surface: new src/l16_rdo/rd_cost.{h,cpp} ports 7 rd_cost.c functions
+  verbatim = 278 nb (get_tx_size_context 31, cost_tx_size_vartx 47,
+  cost_selected_tx_size 21, svt_aom_tx_size_bits 29,
+  svt_aom_get_tx_size_bits 31, svt_aom_full_cost_pd0 12,
+  svt_aom_full_cost 107); two latent W25 TX-domain defects fixed (TX_SIZES
+  4 -> 5 / MAX_TX_CATS 3 -> 4 / TXFM_PARTITION_CONTEXTS 15 -> 21 /
+  txfmPartitionContext (19-1-max)*2 -> (L16_TX_SIZES-1-max)*2; txsizeToBsize
+  identity {0..18} -> reference BlockSize map {0,3,6,9,12,1,2,4,5,7,8,10,
+  11,16,17,18,19,20,21}); new oracle tool golden_p3rd separate from G2
+  (G2 rdo_shims keeps the reduced TX domain baked into committed P2-6 rows):
+  59 rows / 9,981 B sha256 341C8623...8D9DE8 (fc_txsz 20, fc_txsz_wrap 12,
+  fc_full 21, fc_full_pd0 6); RED test C1083 'rd_cost.h' missing; GREEN P3-1
+  7/7 / 8,338, l16 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11
+  mutations killed; guards unchanged. P3-2 8ffa80f per-quadrant
+  source-to-recon distortion: new src/l6_pipeline/rd_dist.{h,cpp} ports
+  calc_scr_to_recon_dist_per_quadrant (50 nb) over
+  picops::spatialFullDistortion; quadrants c+(r<<1); chroma only has_uv &&
+  uv_mode <= CHROMA_MODE_1 && quadrant_size > 4; golden_p3rd Section 5
+  rd_quad 12 rows -> expected_p3rd 71 rows / 10,701 B sha256
+  F54316AA...52488930; RED test C1083 'rd_dist.h' missing; GREEN P3-2 2/2 /
+  106, l6 388/388 / 555,136, ctest 20/20 @ 382.98 s on final tree; 10/10
+  mutations killed. Lead-verified at 8ffa80f: GATE 920,805/442 diff 0;
+  golden_rdo 665,380 B / 6,586 lines diff 0; golden_p2search 60,034/665 diff
+  0; golden_p3rd 10,701 B / 71 lines diff 0 (sha256 f54316aa...52488930);
+  21 .obu + 10 raws clean. Deviations: G2 world untouched (test_rdo_golden
+  legacy 3/15 fill); inter_rate_bridge new tx CDF rows (cat 3, ctx 15..20)
+  uniform placeholders until P3-7 real defaults + allowUpdateCdf; lossless
+  gates fold false (CONFIG_ENABLE_LOSSLESS 0); internal carrier structs
+  until P3-10 switch-over mapping.
+  NEXT ACT: resume P3-2b svt_aom_txb_estimate_coeff_bits_pd0 (108 nb +
+  coefficient-chain oracle) -> P3-3 coding_loop_context_generation +
+  init_fast_loop (25 nb; needs default tx CDFs) -> P3-4 full_loop_core
+  single-DCT (183+308+253) -> P3-5 product_full_mode_decision (203 +
+  helpers) -> P3-6 TX search (939+113) -> P3-7 config/stats -> P3-8 CFL ->
+  P3-9 partition search -> P3-10 switch-over + deliberate re-baseline
+  (expected_rdo/GATE/p2search/21 .obu/21 gates; dtrace..dtrace8 30 rows +
+  cmp 16/17 hybrid rows to revisit; Sections 1-13,16 + pi_seg expected
+  stable); then P4 stream surface (keyframe completeness, multi-frame/GOP,
+  IVF/OBU, CLI y4m, C ABI, settings matrix; A5 emission gap 1,544 nb), P5
+  in-loop filters (deblock/CDEF/restoration), P6 FFmpeg integration after
+  production readiness. First docs task on resume: P3 design/P3-1/P3-2
+  provenance in golden_gen README/provenance.md/layers.md.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference
