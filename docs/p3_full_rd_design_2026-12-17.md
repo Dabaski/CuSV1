@@ -46,17 +46,27 @@ are different. Measured corrections:
    (product_coding_loop.c:7980-8033, 50 nb).** It writes the per-quadrant
    source-vs-recon distortion slots consumed by `full_loop_core`; it is not in
    `rd_cost.c`.
-3. **The port's TX-size domain constants are one short of the reference.**
-   Reference `definitions.h` enumerates `TX_4X4=0, TX_8X8=1, TX_16X16=2,
-   TX_32X32=3, TX_64X64=4, TX_4X8=5` so `TX_SIZES = TX_4X8 = 5`,
-   `MAX_TX_CATS = TX_SIZES - TX_SIZE_CTX_MIN = 4`, and
-   `TXFM_PARTITION_CONTEXTS = (TX_SIZES - TX_8X8)*6 - 3 = 21`. Live
+3. **The port's TX-size domain constants are one short of the reference, and
+   the W25 `txsize_to_bsize` table is the identity instead of the reference
+   BlockSize values.** Reference `definitions.h` enumerates `TX_4X4=0,
+   TX_8X8=1, TX_16X16=2, TX_32X32=3, TX_64X64=4, TX_4X8=5` so
+   `TX_SIZES = TX_4X8 = 5`, `MAX_TX_CATS = TX_SIZES - TX_SIZE_CTX_MIN = 4`,
+   and `TXFM_PARTITION_CONTEXTS = (TX_SIZES - TX_8X8)*6 - 3 = 21`. Live
    `src/l16_rdo/rate_est.h:216-219` and `tools/golden_gen/rdo_shims.h:228-231`
-   carry `MAX_TX_CATS 3` and `TXFM_PARTITION_CONTEXTS 15` (and the shim
+   carried `MAX_TX_CATS 3` and `TXFM_PARTITION_CONTEXTS 15` (and the shim
    `TX_SIZES = 4`). The ported W25 `txfmPartitionContext` (rate_est.cpp:2888)
-   therefore computes a negative category at BLOCK_64X64 and wrong 8x8/16x16
-   contexts; P2 never called it, so the defect is latent today. P3-1 fixes the
-   constants and pins the contexts across the full range.
+   computed `(19 - 1 - max_tx_size) * 2` (using TX_SIZES_ALL 19 instead of
+   TX_SIZES 5), so it produced contexts far outside the 15-entry table for
+   every bsize, and the W25 `txsizeToBsize` table was the identity `{0..18}`
+   while the reference maps TxShape to BlockSize enum values
+   `{0,3,6,9,12,1,2,4,5,7,8,10,11,16,17,18,19,20,21}` (inv_transforms.h:364-384);
+   `txfmPartitionUpdate` therefore wrote the wrong mi_size_wide/high at every
+   non-square and every 8x8/16x16 shape. P2 never called these helpers, so both
+   defects were latent. Because the G2 world (rdo_shims.h) carries the reduced
+   TX domain for the committed P2-6 rows, the P3-1 oracle is a separate
+   generator, `golden_p3rd`, with the reference domain; the port's G2 replay
+   keeps comparing its legacy 27/30-value spans (test_rdo_golden.cpp) while
+   the new entries are pinned by `expected_p3rd.txt`.
 4. **The gap's rd_cost.c 766 nb omits 135 nb of bodies.** The listed 11
    functions sum exactly to 766, but `svt_aom_txb_estimate_coeff_bits` (85),
    `cost_selected_tx_size` (21) and `svt_aom_tx_size_bits` (29) are unported
@@ -249,7 +259,7 @@ emitted by a new `main_rdo.c` section (Section 20+) and replayed by an
 
 | slice | content | nb | oracle source (G2) | RED test | guards |
 |---|---|---:|---|---|---|
-| **P3-1** | rd_cost.c cost composition: `get_tx_size_context`, `cost_selected_tx_size`, `cost_tx_size_vartx`, `svt_aom_tx_size_bits`, `svt_aom_get_tx_size_bits`, `svt_aom_full_cost_pd0`, `svt_aom_full_cost` + TX_SIZES/MAX_TX_CATS/TXFM_PARTITION_CONTEXTS fix (5, 4, 21) | 278 + constants | extract the 7 bodies + `bsize_to_tx_size_cat`/`bsize_to_max_depth`/tables (`tx_depth_to_tx_size`, `blocksize_to_txsize`, `eb_sub_tx_size_map`, `eb_tx_size_*_unit`, `tx_size_wide/high`, `mi_size_wide/high`, `block_size_wide/high`, `is_inter_block`, `is_rect_tx`, lossless gate as shim); G2 Section 20 `fc_txsz` rows (bsize 8x8..64x64 x tx_mode SELECT/LARGEST x tx_size/tx_depth x skip x inter/intra x above/left contexts/availability x lossless segment) and `fc_full` rows (block_has_coeff, skip decision both directions, skip_mode_allowed, tx_mode, tune_ssim off/on, fast rates, per-plane SSD/SSIM); replay in `tests/test_p3_1_full_cost.cpp` | compile C2039/C2660 (absent `l16_rdo::fullCost`), then `REQUIRE(rows == N) 0 == N` as the generator rows land; constant pin `TXFM_PARTITION_CONTEXTS == 21`, `MAX_TX_CATS == 4`, 64x64 context >= 0 | expected_rdo append-only; GATE/p2search/all 21 .obu+10 raws byte-identical; no GATE line unless a generator walk is added |
+| **P3-1** | rd_cost.c cost composition: `get_tx_size_context`, `cost_selected_tx_size`, `cost_tx_size_vartx`, `svt_aom_tx_size_bits`, `svt_aom_get_tx_size_bits`, `svt_aom_full_cost_pd0`, `svt_aom_full_cost` + TX_SIZES/MAX_TX_CATS/TXFM_PARTITION_CONTEXTS fix (5, 4, 21) + the `txsize_to_bsize` table fix | 278 + constants | **new golden tool `golden_p3rd`** (`extract_p3rd.ps1` -> `svt_p3rd_gen.c`, `p3rd_shims.h`, `main_p3rd.c`, `expected_p3rd.txt`): reference-correct TX domain (TX_SIZES 5 / MAX_TX_CATS 4 / TXFM_PARTITION_CONTEXTS 21) extracted verbatim; rows `fc_txsz` (20: bsize 8x8..128x128 x tx_mode SELECT/LARGEST x tx_size/tx_depth x skip x inter/intra x availability/neighbour-inter flags/base contexts/edges), `fc_txsz_wrap` (12: the candidate wrapper + neighbour-array copy + txfm context outputs), `fc_full` (21: block_has_coeff, skip decision both directions + tie, skip_mode_allowed both directions + tie, tx_mode SELECT/LARGEST, shut_fast_rate, blk_skip_decision, tune_ssim off/on, skip-adoption txDepth clear), `fc_full_pd0` (6); replay in `tests/test_p3_1_full_cost.cpp` + enumerated `txfmPartitionContext` range pin | compile C1083 (missing `rd_cost.h`) then replay RED | expected_rdo/GATE/p2search/all 21 .obu+10 raws byte-identical |
 | **P3-2** | `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits` wired through the ported `costCoeffsTxb`/`costSkipTxb`; G2 rows for the coefficient-cost chain (`svt_av1_cost_coeffs_txb` + loop helpers + `av1_cost_skip_txb` + `get_eob_cost` + `update_eob_context` + `transform_type_rate_estimation` + `txb_init_levels` + `get_nz_map_contexts` + scan/level tables) | 108 + extracted chain | new G2 Section 21 `txb` rows: 19-shape x tx-type x plane x eob grid on fixed LCG quantized coefficient buffers, with the default rate tables; replay reconstructs the same coefficient buffer/eob/contexts and calls `l16_rdo::txbEstimateCoeffBits` | compile/link RED then first-row `CHECK(bits == golden)` mismatch | as P3-1; expected_rdo append-only; the existing self-authored rate_est tests unchanged |
 | **P3-3** | `svt_aom_coding_loop_context_generation` + `calc_scr_to_recon_dist_per_quadrant` + `product_coding_loop_init_fast_loop` + tx-size bits integration; per-quadrant distortion rows and context-generation rows | 75 | G2 `ctxgen` rows (intra/inter, neighbor mode/tx contexts) + `scr_recon` rows (closed-form source/recon quadrants vs replayed port kernel) | compile RED then row count/values | as P3-1 |
 | **P3-4** | `full_loop_core` single-DCT path: `av1_perform_inverse_transform_recon*` (58 + 195), `perform_dct_dct_tx` (fixed DCT_DCT, max tx size), residual -> fwd txfm -> quantizeInvQuantize -> recon -> distortion -> full cost for one candidate over the tracked 2x2 grid; wire `FlCtx::fullLoopFn` to the port callable | 183 + 308 + 253 + helpers | G2 Section 22 `full_loop` rows: compiled-SVT `full_loop_core` on deterministic prediction/coeff fixtures; plus a hybrid row: candidate list + prediction from the l6 driver, transform/quant/recon/cost from compiled-SVT; replay test over the 2x2 grid | compile RED; then first mismatch on recon bytes / full_cost (expected 64x64 q100 fixture) | existing artifacts byte-identical (driver not switched); expected_rdo append-only; new rows only |
@@ -264,6 +274,20 @@ Ordering rules: cost primitives before the full-loop callers; tx-size bits and
 coeff bits before `full_cost`; `full_cost` before the chooser; choose before
 TX search; partition search after the single-block full loop is stable; the
 switch-over last, after a full-RD decision trace for the 2x2 grid exists.
+
+Execution note (P3-1, measured): the oracle landed as the separate
+`golden_p3rd` tool rather than a G2 section because the P3-1 bodies need the
+reference TX domain while G2's committed P2-6 rows pin the reduced 4/3/15
+domain; a G2 section would have re-baselined `sr_ctx_txs`/`sr_ctx_txfmp`/
+`sr_inter_txs`/`sr_inter_txfmp`/`cr_ctx_*` rows. New files:
+`tools/golden_gen/{p3rd_shims.h,extract_p3rd.ps1,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`
+(58 -> 59 rows after the skip-adoption txDepth row was added),
+`src/l16_rdo/rd_cost.{h,cpp}`, `src/l16_rdo/tests/test_p3_1_full_cost.cpp`.
+The two W25 TX-domain defects are fixed in `src/l16_rdo/rate_est.{h,cpp}` plus
+the hardcoded 3/15 loops in `src/l6_pipeline/inter_rate_bridge.cpp`; the G2
+replay fixture in `test_rdo_golden.cpp` keeps its legacy 3/15 fill/check span
+so the committed expected_rdo prefix is byte-identical (measured 665,380 B /
+6,586 lines after the change).
 
 ## 4. Integration with the l6 searched-grid driver and re-baseline
 

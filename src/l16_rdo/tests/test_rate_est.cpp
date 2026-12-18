@@ -680,7 +680,7 @@ TEST_CASE("l16_rdo the ext-tx + geometry tables match the reference verbatim") {
 }
 
 TEST_CASE("l16_rdo estimateSyntaxRate matches the reference's loop oracle over the live intra surface") {
-    FcSyntaxCdfs fc;
+    FcSyntaxCdfs fc{};
     fillFcSyntaxCdfs(&fc);
     l16_rdo::MdRateEstimationContext me, ome;
     memset(&me, 0xA5, sizeof(me));
@@ -2930,7 +2930,7 @@ TEST_CASE("l16_rdo updateCdf rate saturates at count 32 and bumps past nsymbs 3"
 
 TEST_CASE("l16_rdo transformTypeRateEstimation returns 0 at DCT-only shapes") {
     l16_rdo::MdRateEstimationContext me;
-    l16_rdo::FcSyntaxCdfs fc;
+    l16_rdo::FcSyntaxCdfs fc{};
     std::memset(&me, 0, sizeof(me));
     std::memset(&fc, 0, sizeof(fc));
     // 4x4 intra DCT_DCT: the walk proceeds (7 types at DTT4_IDTX_1DDCT) and
@@ -2941,7 +2941,7 @@ TEST_CASE("l16_rdo transformTypeRateEstimation returns 0 at DCT-only shapes") {
 
 TEST_CASE("l16_rdo transformTypeRateEstimation reads the intra tx-type table") {
     l16_rdo::MdRateEstimationContext me;
-    l16_rdo::FcSyntaxCdfs fc;
+    l16_rdo::FcSyntaxCdfs fc{};
     std::memset(&me, 0, sizeof(me));
     std::memset(&fc, 0, sizeof(fc));
     // TX_16X16 intra, non-reduced: ext_tx_set = 2 (DTT4_IDTX), square = 2,
@@ -2953,7 +2953,7 @@ TEST_CASE("l16_rdo transformTypeRateEstimation reads the intra tx-type table") {
 
 TEST_CASE("l16_rdo transformTypeRateEstimation updates the intra ext-tx cdf") {
     l16_rdo::MdRateEstimationContext me;
-    l16_rdo::FcSyntaxCdfs fc;
+    l16_rdo::FcSyntaxCdfs fc{};
     std::memset(&me, 0, sizeof(me));
     std::memset(&fc, 0, sizeof(fc));
     // TX_16X16 intra ADST_ADST: set 2 (DTT4_IDTX), nsymbs 5, symbol

@@ -212,10 +212,20 @@ struct FcTokenCdfs {
 #define CFL_CONTEXT_V(js) (CFL_SIGN_V(js) * CFL_SIGNS + CFL_SIGN_U(js) - CFL_SIGNS)  // :1135
 #define CFL_ALPHA_CONTEXTS (CFL_JOINT_SIGNS + 1 - CFL_SIGNS)  // definitions.h:1132
 #define CFL_ALLOWED_TYPES 2       // definitions.h:1121
-#define MAX_TX_CATS 3             // definitions.h:407 (TX_SIZES 4 - 1)
+// P3-1 TX-domain fix: the reference enum is TX_4X4=0, TX_8X8=1, TX_16X16=2,
+// TX_32X32=3, TX_64X64=4, TX_4X8=5 so TX_SIZES = TX_4X8 = 5
+// (definitions.h:955-983). MAX_TX_CATS = TX_SIZES - TX_SIZE_CTX_MIN = 5 - 1
+// = 4 (definitions.h:404-407) and TXFM_PARTITION_CONTEXTS =
+// (TX_SIZES - TX_8X8)*6 - 3 = 21 (definitions.h:1353). The pre-P3-1 port
+// carried 3 / 15 (a miscount of the 5th enumerator as 4); the G2 golden rows
+// only pin the first 3 categories / 15 contexts (see test_rdo_golden.cpp),
+// the new entries are pinned by golden_p3rd (expected_p3rd.txt).
+#define L16_TX_SIZES 5            // definitions.h:975 (TX_SIZES = TX_4X8)
+#define MAX_TX_CATS 4             // definitions.h:407 (TX_SIZES 5 - 1)
 #define TX_SIZE_CONTEXTS 3        // cabac_context_model.h:229
 #define MAX_TX_DEPTH 2            // definitions.h:408
-#define TXFM_PARTITION_CONTEXTS 15  // definitions.h:1353 = (4-1)*6-3
+#define MAX_VARTX_DEPTH 2         // definitions.h:375 (cost_tx_size_vartx recursion cap)
+#define TXFM_PARTITION_CONTEXTS 21  // definitions.h:1353 = (5-1)*6-3
 #define RESTORE_SWITCHABLE_TYPES 3  // restoration enums (RESTORE_NONE..)
 #define INTRA_INTER_CONTEXTS 4      // definitions.h:1346
 // P2-6: the !is_i_slice inter-block dimensions (definitions.h; the values

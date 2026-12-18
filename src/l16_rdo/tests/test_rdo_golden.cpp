@@ -177,9 +177,17 @@ void fillFixtures(Fixtures& f, std::uint64_t seed) {
     for (i = 0; i < SWITCHABLE_FILTER_CONTEXTS; ++i) lcgCdf(f.syn.switchable_interp_cdf[i], 3, 1);
     lcgCdf(f.syn.cfl_sign_cdf, 8, 1);
     for (i = 0; i < CFL_ALPHA_CONTEXTS; ++i) lcgCdf(f.syn.cfl_alpha_cdf[i], 16, 1);
-    for (i = 0; i < MAX_TX_CATS; ++i)
+    // P3-1: the G2 generator's row fixture is the legacy TX domain (3 tx
+    // categories x 3 contexts x 3 depths; 15 txfm-partition contexts), so the
+    // LCG stream stays identical to main_rdo.c's fill_fc_lcg and the committed
+    // expected_rdo prefix stays byte-identical. The port's tables are now the
+    // reference 4 / 21 domain; this fixture leaves category 3 and contexts
+    // 15..20 zero (Fixtures is value-initialised at every call site) and the
+    // checkSpan calls below compare only the 27 / 30 values the G2 rows carry.
+    // The new entries are pinned by golden_p3rd (test_p3_1_full_cost.cpp).
+    for (i = 0; i < 3; ++i)
         for (j = 0; j < TX_SIZE_CONTEXTS; ++j) lcgCdf(f.syn.tx_size_cdf[i][j], 3, 1);
-    for (i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) lcgCdf(f.syn.txfm_partition_cdf[i], 2, 1);
+    for (i = 0; i < 15; ++i) lcgCdf(f.syn.txfm_partition_cdf[i], 2, 1);
     for (i = 0; i < EXT_TX_SETS_INTRA; ++i)
         for (j = 0; j < EXT_TX_SIZES; ++j)
             for (k = 0; k < INTRA_MODES; ++k) lcgCdf(f.syn.intra_ext_tx_cdf[i][j][k], 16, 1);
@@ -394,7 +402,7 @@ TEST_CASE("golden sr_ctx: estimate_syntax_rate families match compiled SVT C") {
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F32ULL);
     static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
         {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 1},
@@ -468,9 +476,11 @@ TEST_CASE("golden sr_ctx: estimate_syntax_rate families match compiled SVT C") {
                   PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
         checkSpan(cfl, &me.cflAlphaFacBits[0][0][0],
                   CFL_JOINT_SIGNS * CFL_PRED_PLANES * CFL_ALPHABET_SIZE, {0});
-        checkSpan(txs, &me.txSizeFacBits[0][0][0],
-                  MAX_TX_CATS * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
-        checkSpan(txfmp, &me.txfmPartitionFacBits[0][0], TXFM_PARTITION_CONTEXTS * 2);
+        // P3-1: the committed G2 rows carry the legacy 3/15 span (see the
+        // fillFixtures note); the reference 4/21 entries are pinned in
+        // test_p3_1_full_cost.cpp via expected_p3rd.txt.
+        checkSpan(txs, &me.txSizeFacBits[0][0][0], 3 * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
+        checkSpan(txfmp, &me.txfmPartitionFacBits[0][0], 15 * 2);
         checkSpan(itx, &me.intraTxTypeFacBits[0][0][0][0],
                   EXT_TX_SETS_INTRA * EXT_TX_SIZES * INTRA_MODES * TX_TYPES, {0});
         static const std::vector<std::size_t> etxExempt = [] {
@@ -515,7 +525,7 @@ TEST_CASE("golden sr_ctx exempt cells: the reference layout-UB landings are pinn
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F32ULL);
     for (int c = 0; c < 4; ++c) {
         static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
@@ -587,7 +597,7 @@ TEST_CASE("golden sr_inter: estimate_syntax_rate is_i_slice=false families match
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F32ULL);
     static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
         {0, 0, 0, 0}, {1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 1},
@@ -681,9 +691,11 @@ TEST_CASE("golden sr_inter: estimate_syntax_rate is_i_slice=false families match
                   PALETTE_SIZES * PALETTE_COLOR_INDEX_CONTEXTS * PALETTE_COLORS);
         checkSpan(cfl, &me.cflAlphaFacBits[0][0][0],
                   CFL_JOINT_SIGNS * CFL_PRED_PLANES * CFL_ALPHABET_SIZE, zero);
-        checkSpan(txs, &me.txSizeFacBits[0][0][0],
-                  MAX_TX_CATS * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
-        checkSpan(txfmp, &me.txfmPartitionFacBits[0][0], TXFM_PARTITION_CONTEXTS * 2);
+        // P3-1: the committed G2 rows carry the legacy 3/15 span (see the
+        // fillFixtures note); the reference 4/21 entries are pinned in
+        // test_p3_1_full_cost.cpp via expected_p3rd.txt.
+        checkSpan(txs, &me.txSizeFacBits[0][0][0], 3 * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1));
+        checkSpan(txfmp, &me.txfmPartitionFacBits[0][0], 15 * 2);
         checkSpan(itx, &me.intraTxTypeFacBits[0][0][0][0],
                   EXT_TX_SETS_INTRA * EXT_TX_SIZES * INTRA_MODES * TX_TYPES, zero);
         checkSpan(etx, &me.interTxTypeFacBits[0][0][0],
@@ -735,7 +747,7 @@ TEST_CASE("golden sr_inter exempt cells: the reference layout-UB landings are pi
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F32ULL);
     for (int c = 0; c < 4; ++c) {
         static const struct { std::uint8_t fi, sc, rs, ib; } cases[4] = {
@@ -772,7 +784,7 @@ TEST_CASE("golden cr_ctx: estimate_coefficients_rate families match compiled SVT
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
     for (int c = 0; c < 2; ++c) {
-        Fixtures f;
+        Fixtures f{};
         fillFixtures(f, 0x52444F33ULL + (std::uint64_t)c);
         MdRateEstimationContext me;
         std::memset(&me, kPoison, sizeof(me));
@@ -820,7 +832,7 @@ TEST_CASE("golden mv_ctx: build_nmv_cost_table rows match compiled SVT C") {
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F34ULL);
     for (int c = 0; c < 4; ++c) {
         auto vec = g.next("mv_ctx_vec");
@@ -1455,7 +1467,7 @@ const int kIcfWeightsT[3][8] = {
 const int kIcfOrderHintsT[7] = {4, 6, 8, 10, 12, 14, 16};
 
 void icfBuildTables(l16_rdo::MdRateEstimationContext& me, l16_rdo::NmvRateCtx& mv) {
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F36ULL);  // "RDO6"
     std::memset(&me, 0, sizeof(me));
     std::memset(&mv, 0, sizeof(mv));
@@ -1799,7 +1811,7 @@ TEST_CASE("P2-12c golden uni defaults: default uni-dir CDF/rate and uni-dir pair
     Golden g;
     REQUIRE(g.load(REPO_ROOT "/tools/golden_gen/expected_rdo.txt"));
     using namespace l16_rdo;
-    Fixtures f;
+    Fixtures f{};
     fillFixtures(f, 0x52444F36ULL);
     // Default CDF rows are INPUT data from the compiled-SVT extract
     // (cabac_context_model.c:453-457). The l6 bridge test compares the l7

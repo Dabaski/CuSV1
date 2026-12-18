@@ -98,6 +98,19 @@ target_include_directories(golden_a6min PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(golden_a11 main_a11.c)
 target_include_directories(golden_a11 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# G-P3RD: the P3-1 full-RD cost oracle (main_p3rd.c includes svt_p3rd_gen.c,
+# the verbatim rd_cost.c tx-size-bits + svt_aom_full_cost extracts from
+# extract_p3rd.ps1). stdout = expected_p3rd.txt, replayed against the port by
+# src/l16_rdo/tests/test_p3_1_full_cost.cpp. Deliberately separate from G2:
+# the reference TX domain (TX_SIZES 5, MAX_TX_CATS 4, TXFM_PARTITION_CONTEXTS
+# 21) differs from G2's reduced P2-6 domain (4/3/15), so the P3-1 rows cannot
+# run in the G2 world without re-baselining expected_rdo.
+if(MSVC)
+  add_executable(golden_p3rd main_p3rd.c)
+  target_compile_options(golden_p3rd PRIVATE /GS-)
+  target_include_directories(golden_p3rd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 # G4c/G4d: the A3 subpel-search independent oracle (main_p2search.c includes
 # svt_p2search_gen.c, the verbatim mcomp.c/av1me.c extracts from
 # extract_p2search.ps1). stdout = expected_p2search.txt, replayed against the

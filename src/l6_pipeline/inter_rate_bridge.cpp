@@ -120,12 +120,16 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     for (int i = 0; i < 6 /* CFL_ALPHA_CONTEXTS */; ++i) {
         fillUniformRow(syn->cfl_alpha_cdf[i], 16 /* CFL_ALPHABET_SIZE */);
     }
-    for (int i = 0; i < 3 /* MAX_TX_CATS */; ++i) {
-        for (int j = 0; j < 2 /* TX_SIZE_CONTEXTS */; ++j) {
+    // P3-1: the reference TX domain (MAX_TX_CATS 4, TXFM_PARTITION_CONTEXTS
+    // 21). The rows stay uniform placeholders: l7 owns no default tx-size /
+    // txfm-partition CDF tables yet (the real defaults are a wiring follow-up
+    // named in the P3-1 commit); the fast-cost path does not read these.
+    for (int i = 0; i < MAX_TX_CATS; ++i) {
+        for (int j = 0; j < 3 /* TX_SIZE_CONTEXTS */; ++j) {
             fillUniformRow(syn->tx_size_cdf[i][j], 3 /* MAX_TX_DEPTH + 1 */);
         }
     }
-    for (int i = 0; i < 15 /* TXFM_PARTITION_CONTEXTS */; ++i) {
+    for (int i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) {
         fillUniformRow(syn->txfm_partition_cdf[i], 2);
     }
     fillUniformRow(syn->switchable_restore_cdf, 3 /* RESTORE_SWITCHABLE_TYPES */);

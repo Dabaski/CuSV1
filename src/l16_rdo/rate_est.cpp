@@ -2861,8 +2861,13 @@ std::int32_t maxBlockHigh(std::int32_t blockHigh, std::int32_t mbToBottomEdge, s
 const std::int32_t txSizeWide[19] = {4, 8, 16, 32, 64, 4, 8, 8, 16, 16, 32, 32, 64, 4, 16, 8, 32, 16, 64};
 const std::int32_t txSizeHigh[19] = {4, 8, 16, 32, 64, 8, 4, 16, 8, 32, 16, 64, 32, 16, 4, 32, 8, 64, 16};
 
-// txsize_to_bsize (inv_transforms.h:319-337, verbatim; the BlockSize enum values).
-const std::int32_t txsizeToBsize[19] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18};
+// txsize_to_bsize (inv_transforms.h:364-384, verbatim): the BlockSize enum
+// values in TxShape order - NOT the identity (BlockSize orders 4X8=1, 8X4=2,
+// 8X8=3; TxShape orders 4X8=5, 8X4=6, ...). The pre-P3-1 port carried the
+// identity {0..18}, which made txfm_partition_update write mi_size_wide/high
+// of the wrong block for every non-square and every 8x8/16x16 shape (P3-1
+// caught it through the compiled-SVT fc_txsz context outputs).
+const std::int32_t txsizeToBsize[19] = {0, 3, 6, 9, 12, 1, 2, 4, 5, 7, 8, 10, 11, 16, 17, 18, 19, 20, 21};
 
 // W25/S2 continued: txfm_partition_update (rd_cost.c:1531-1546, verbatim).
 void txfmPartitionUpdate(std::uint8_t* aboveCtx, std::uint8_t* leftCtx, std::int32_t txSize, std::int32_t txbSize) {
@@ -2908,7 +2913,10 @@ std::int32_t txfmPartitionContext(const std::uint8_t* aboveCtx, const std::uint8
     std::int32_t maxTxSize = getSqrTxSize(maxDim);
 
     if (maxTxSize >= 1) {  // TX_8X8
-        category = ((txsizeSqrUpMap[txSize] != maxTxSize && maxTxSize > 1) ? 1 : 0) + (19 - 1 - maxTxSize) * 2;
+        // P3-1: reference (TX_SIZES - 1 - max_tx_size) * 2 (rd_cost.c:1585)
+        // with TX_SIZES = 5; the pre-P3-1 port used 19 (TX_SIZES_ALL).
+        category = ((txsizeSqrUpMap[txSize] != maxTxSize && maxTxSize > 1) ? 1 : 0) +
+                   (L16_TX_SIZES - 1 - maxTxSize) * 2;
     }
     return category * 3 + above + left;
 }
