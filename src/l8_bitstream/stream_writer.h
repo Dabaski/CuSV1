@@ -1,0 +1,145 @@
+#pragma once
+
+#include <cstdint>
+
+#include "header_symbols.h"
+
+// P4-1: the parameterized stream surface (additive; the v1..v6 assemblers and
+// every pre-P4-1 writer are untouched).
+//
+// One StreamConfig describes the sequence (SPS) plus the frame-independent
+// geometry/color configuration; one FrameConfig describes one shown frame's
+// header state (keyframe or inter). buildSeqHeader/buildFramePcs map them
+// onto the landed l7 carriers (HdrSeqHeader / HdrAv1Common / HdrPcs); the
+// generic writers emit through the landed l7 writer family
+// (entropy::writeSequenceHeaderObu / entropy::writeSequenceHeader /
+// entropy::writeUncompressedHeaderObu), so the SPS and uncompressed-header
+// walks have one source shared with the decoder.
+//
+// P4-1 supported surface (the union of what the 21 committed artifacts and
+// the new header cells exercise):
+//   - 8-bit MAIN profile, 4:2:0 or monochrome (10/12-bit is P4-10);
+//   - single tile (P4-4 parameterizes tile layouts and per-tile data);
+//   - shown KEY_FRAME / INTER_FRAME only; no show_existing / S / INTRA_ONLY;
+//   - segmentation, delta-q, qmatrix, CDEF, restoration, film grain off;
+//   - loop filter levels 0; tx_mode TX_MODE_LARGEST; reduced_tx_set 1;
+//   - inter: primary_ref_frame PRIMARY_REF_NONE, refresh_frame_context
+//     DISABLED, error_resilient 0, ref_frame_mvs off, order hints off;
+//     the committed inter header feature set (single/hybrid reference mode,
+//     high-precision MV, switchable interpolation filter, motion-mode
+//     switchable, warped-motion flag, ROTZOOM/AFFINE/TRANSLATION global
+//     motion, masked/warped/inter-intra/dual-filter SPS bits).
+// Any config outside that surface is refused (return 0) rather than emitted.
+//
+// P4-2 owns the level derivation (does_level_match / set_bitstream_level_tier):
+// levelMajor/levelMinor are taken as carried here, and levels above 3.3
+// (which add the seq_tier bit) are outside the P4-1 surface.
+namespace bitstream {
+
+struct StreamConfig {
+    // Frame (superres-upscaled) dimensions and the SPS maximum dimensions.
+    // The coded dimensions derive from the superres denominator
+    // (codedWidth/codedHeight below).
+    int width = 64;
+    int height = 64;
+    int maxWidth = 64;
+    int maxHeight = 64;
+    // Render dimensions: 0 means "same as width/height". A different render
+    // size sets pcs->frame_resize_enabled (reference write_render_size,
+    // entropy_coding.c:2616-2629) and therefore frame_size_override_flag = 1.
+    int renderWidth = 0;
+    int renderHeight = 0;
+    // SCALE_NUMERATOR = 8 is unscaled; 9..16 is a superres denominator
+    // (super_res.c:41-56: width only, height unchanged). enableSuperres is
+    // the SPS enable_superres flag (the frame header then carries the
+    // use_superres bit / coded_denom).
+    int superresDenominator = 8;
+    int enableSuperres = 0;
+    // Bitstream level carried as major.minor (level derivation is P4-2; the
+    // committed artifacts are level 2.0 = seq_level_idx 0).
+    int levelMajor = 2;
+    int levelMinor = 0;
+    int encoderBitDepth = 8;  // 8 only in P4-1
+    int profile = 0;          // MAIN_PROFILE 0 only in P4-1
+    int monochrome = 0;       // 1 = mono color section (D1 / spec 5.5.2)
+    int colorPrimaries = 2;   // EB_CICP_CP_UNSPECIFIED
+    int transferCharacteristics = 2;
+    int matrixCoefficients = 2;
+    int colorRange = 1;       // full range (ratified fixture value)
+    int chromaSamplePosition = 0;  // EB_CSP_UNKNOWN
+    int stillPicture = 1;     // 1 = single-frame stream; 0 = multi-frame
+    int enableMaskedCompound = 0;
+    int enableWarpedMotion = 0;
+    int enableInterintraCompound = 0;
+    int enableDualFilter = 0;
+    // Single tile only in P4-1; a non-zero log2 is refused (P4-4).
+    int tileColsLog2 = 0;
+    int tileRowsLog2 = 0;
+};
+
+struct FrameConfig {
+    int frameType = 0;  // 0 = KEY_FRAME, 1 = INTER_FRAME
+    int showFrame = 1;
+    int baseQIdx = 100;
+    // Inter frame state (ignored for a keyframe).
+    int refreshFrameMask = 0x01;
+    int refDpbIndex[7] = {0, 0, 0, 0, 0, 0, 0};  // [0] = LAST .. [6] = ALTREF
+    int referenceMode = 0;   // 0 SINGLE_REFERENCE, 2 REFERENCE_MODE_SELECT
+    int allowHighPrecisionMv = 0;
+    int isMotionModeSwitchable = 0;
+    int allowWarpedMotion = 0;
+    int interpolationFilter = 0;  // 0..3 EIGHTTAP_REGULAR..BILINEAR, 4 SWITCHABLE
+    // Frame-level global motion (write_global_motion, entropy_coding.c:
+    // 3064-3097): per reference frame LAST..ALTREF (index 1..7) the wmtype
+    // (0 IDENTITY, 1 TRANSLATION, 2 ROTZOOM, 3 AFFINE) and wmmat[6].
+    int gmWmtype[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    int gmWmmat[8][6] = {{0}};
+};
+
+// Geometry helpers: the coded dimensions (the reference superres width
+// formula on width only; height unchanged).
+int codedWidth(const StreamConfig& cfg);
+int codedHeight(const StreamConfig& cfg);
+
+// StreamConfig -> HdrSeqHeader. Returns 1 on success, 0 on an unsupported
+// config (the caller's sh is untouched/zeroed on failure).
+int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh);
+
+// StreamConfig + FrameConfig -> HdrSeqHeader + HdrAv1Common + HdrPcs.
+// Fills sh, cm and pcs; pcs->scs = sh and pcs->av1_cm = cm, so sh and cm must
+// outlive pcs. Returns 1 on success, 0 on an unsupported config.
+int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame,
+                  entropy::HdrSeqHeader* sh, entropy::HdrAv1Common* cm, entropy::HdrPcs* pcs);
+
+// SPS OBU: OBU header + uleb size + payload (svt_aom_encode_sps_av1 structure,
+// entropy_coding.c:3925-3948: phase-1 measure at dst+1, then the uleb and the
+// phase-2 rewrite at dst+1+uleb_size). Returns the OBU byte count, or 0 on an
+// unsupported config / null dst.
+std::uint32_t writeSequenceHeaderObu(std::uint8_t* dst, const StreamConfig& cfg);
+
+// The uncompressed frame header payload only (what sits between the OBU_FRAME
+// uleb size and the tile data): entropy::writeFrameHeaderObu(sh, pcs, dst, 0,
+// 0) - NO OBU header, NO trailing-bits marker. Returns the header byte count
+// (ceil of the bit count), or 0 on an unsupported config.
+std::uint32_t writeFrameHeaderObu(std::uint8_t* dst, const StreamConfig& cfg,
+                                  const FrameConfig& frame);
+
+// Single-tile OBU_FRAME (svt_aom_write_frame_header_av1 structure,
+// entropy_coding.c:3843-3920): OBU header + uleb payload size + frame header
+// + tile bytes (no per-tile size prefix at one tile). The OBU prefix is
+// zeroed before the header so the byte_alignment pad bits are the spec's zero
+// bits. Returns the OBU byte count, or 0 on an unsupported config / null tile
+// with nonzero size.
+std::uint32_t assembleFrameObu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
+                               const std::uint8_t* tileData, std::uint32_t tileSize);
+
+// N-frame stream (packetization_process.c structure): TD + SPS + OBU_FRAME(0),
+// then TD + OBU_FRAME(i) for each subsequent frame. stillPicture = 1 requires
+// frameCount == 1 (spec still_picture); frameCount == 0 is refused. The tile
+// pointer/size arrays have frameCount entries (a NULL tile is legal only with
+// size 0). Returns the total stream byte count, or 0 on an unsupported config.
+std::uint32_t assembleStream(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig* frames,
+                             const std::uint8_t* const* tiles, const std::uint32_t* tileSizes,
+                             int frameCount);
+
+}  // namespace bitstream

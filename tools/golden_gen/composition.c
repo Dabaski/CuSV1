@@ -8385,3 +8385,252 @@ static int svtd_a4a_drive(void) {
     printf("\n");
     return 0;
 }
+
+typedef struct SvtdP4Cell {
+    const char* id;
+    int max_w, max_h;        // SPS max dims
+    int frame_w, frame_h;    // frame (superres-upscaled) dims
+    int render_w, render_h;  // render dims (frame dims when no resize)
+    int enable_superres, superres_denom;
+    int still_picture, mono;
+    int qidx;
+    int frame_count;
+    const uint8_t* tile[2];
+    int tile_size[2];
+} SvtdP4Cell;
+
+// ===========================================================================
+// P4-1: independent generic header walk for the new cells.
+// The generic StreamConfig/FrameConfig writer (src/l8_bitstream/
+// stream_writer.*) is pinned against this walk: expected_p4hdr.txt holds the
+// full stream bytes for 12 new cells that no committed artifact covers
+// (128x64 / 192x128 / 176x144 geometry, render-size != frame, superres
+// denominators 9..16 and 8-with-enable_superres, mono at a new geometry, q0
+// color, 2-frame all-intra, non-pow2 mono). The walk writes the AV1 spec bit
+// order directly (no l7/l8 code): SPS (write_sequence_header :2754-2839 +
+// write_color_config :2687-2752 spec mono form), the uncompressed keyframe
+// header (write_uncompressed_header_obu :3294-3637 with the lossy loopfilter
+// and lossless gates), and the packetizer shells (TD + SPS OBU + OBU_FRAME
+// per frame, entropy_coding.c:3843-3960).
+// ===========================================================================
+static uint32_t svtd_p4_sps_payload(AomWriteBitBuffer* wb, const SvtdP4Cell* c) {
+    svt_aom_wb_write_literal(wb, 0, 3);  // profile MAIN_PROFILE
+    svt_aom_wb_write_bit(wb, c->still_picture);
+    svt_aom_wb_write_bit(wb, 0);  // reduced_still_picture_header
+    svt_aom_wb_write_bit(wb, 0);  // timing_info_present
+    svt_aom_wb_write_bit(wb, 0);  // initial_display_delay_present
+    svt_aom_wb_write_literal(wb, 0, 5);   // operating_points_cnt_minus_1
+    svt_aom_wb_write_literal(wb, 0, 12);  // op_idc
+    svt_aom_wb_write_literal(wb, 0, 5);   // seq_level_idx = 0 (level 2.0)
+    int fwb = svt_log2f(c->max_w);
+    if (c->max_w > (1 << fwb)) ++fwb;
+    if (fwb < 1) fwb = 1;
+    int fhb = svt_log2f(c->max_h);
+    if (c->max_h > (1 << fhb)) ++fhb;
+    if (fhb < 1) fhb = 1;
+    svt_aom_wb_write_literal(wb, fwb - 1, 4);  // frame_width_bits - 1
+    svt_aom_wb_write_literal(wb, fhb - 1, 4);  // frame_height_bits - 1
+    svt_aom_wb_write_literal(wb, c->max_w - 1, fwb);
+    svt_aom_wb_write_literal(wb, c->max_h - 1, fhb);
+    svt_aom_wb_write_bit(wb, 0);  // frame_id_numbers_present_flag
+    svt_aom_wb_write_bit(wb, 0);  // sb_size_is_128
+    svt_aom_wb_write_bit(wb, 1);  // filter_intra_level
+    svt_aom_wb_write_bit(wb, 1);  // enable_intra_edge_filter
+    svt_aom_wb_write_bit(wb, 0);  // enable_interintra_compound
+    svt_aom_wb_write_bit(wb, 0);  // enable_masked_compound
+    svt_aom_wb_write_bit(wb, 0);  // enable_warped_motion
+    svt_aom_wb_write_bit(wb, 0);  // enable_dual_filter
+    svt_aom_wb_write_bit(wb, 0);  // enable_order_hint
+    svt_aom_wb_write_bit(wb, 1);  // seq_force_screen_content_tools == 2
+    svt_aom_wb_write_bit(wb, 1);  // seq_force_integer_mv == 2
+    svt_aom_wb_write_bit(wb, c->enable_superres);
+    svt_aom_wb_write_bit(wb, 0);  // cdef_level
+    svt_aom_wb_write_bit(wb, 0);  // enable_restoration
+    // color_config (spec 5.5.2; the mono arm writes color_range then returns)
+    svt_aom_wb_write_bit(wb, 0);  // high_bitdepth
+    svt_aom_wb_write_bit(wb, c->mono);
+    svt_aom_wb_write_bit(wb, 0);  // color_description_present
+    svt_aom_wb_write_bit(wb, 1);  // color_range = full
+    if (!c->mono) {
+        svt_aom_wb_write_literal(wb, 0, 2);  // chroma_sample_position
+        svt_aom_wb_write_bit(wb, 0);         // separate_uv_delta_q
+    }
+    svt_aom_wb_write_bit(wb, 0);  // film_grain_params_present
+    add_trailing_bits(wb);
+    return svt_aom_wb_bytes_written(wb);
+}
+
+static void svtd_p4_frame_header(AomWriteBitBuffer* wb, const SvtdP4Cell* c) {
+    svt_aom_wb_write_bit(wb, 0);         // show_existing_frame
+    svt_aom_wb_write_literal(wb, 0, 2);  // frame_type = KEY_FRAME
+    svt_aom_wb_write_bit(wb, 1);         // show_frame
+    svt_aom_wb_write_bit(wb, 0);         // disable_cdf_update
+    svt_aom_wb_write_bit(wb, 0);         // allow_screen_content_tools
+    const int resize = (c->render_w != c->frame_w || c->render_h != c->frame_h);
+    const int fso = (c->frame_w != c->max_w || c->frame_h != c->max_h || resize);
+    svt_aom_wb_write_bit(wb, fso);  // frame_size_override_flag
+    if (fso) {
+        int fwb = svt_log2f(c->max_w);
+        if (c->max_w > (1 << fwb)) ++fwb;
+        if (fwb < 1) fwb = 1;
+        int fhb = svt_log2f(c->max_h);
+        if (c->max_h > (1 << fhb)) ++fhb;
+        if (fhb < 1) fhb = 1;
+        svt_aom_wb_write_literal(wb, c->frame_w - 1, fwb);
+        svt_aom_wb_write_literal(wb, c->frame_h - 1, fhb);
+    }
+    if (c->enable_superres) {
+        if (c->superres_denom == 8) {
+            svt_aom_wb_write_bit(wb, 0);  // use_superres = 0
+        } else {
+            svt_aom_wb_write_bit(wb, 1);  // use_superres = 1
+            svt_aom_wb_write_literal(wb, c->superres_denom - 9, 3);
+        }
+    }
+    svt_aom_wb_write_bit(wb, resize);  // render_and_frame_size_different
+    if (resize) {
+        svt_aom_wb_write_literal(wb, c->render_w - 1, 16);
+        svt_aom_wb_write_literal(wb, c->render_h - 1, 16);
+    }
+    // might_bwd_adapt = !reduced && !disable_cdf_update = 1 ->
+    // refresh_frame_context == DISABLED
+    svt_aom_wb_write_bit(wb, 1);
+    // write_tile_info (:2581-2614 -> write_tile_info_max_tile :2403-2448):
+    // uniform flag, then a terminator 0 bit when max_log2_tile_cols > 0
+    // (sb_cols > 1) and when max_log2_tile_rows > 0 (sb_rows > 1); the
+    // increment "ones" are 0 at one tile. 64x64 / 32x32 have sb_cols =
+    // sb_rows = 1 -> no terminator bits (the committed artifacts).
+    {
+        int cw = c->frame_w;
+        if (c->enable_superres && c->superres_denom != 8) {
+            const int min_dim = c->frame_w < 16 ? c->frame_w : 16;
+            cw = (c->frame_w * 8 + c->superres_denom / 2) / c->superres_denom;
+            if (cw < min_dim) cw = min_dim;
+        }
+        const int ch = c->frame_h;
+        const int mi_cols = 2 * ((cw + 7) >> 3);
+        const int mi_rows = 2 * ((ch + 7) >> 3);
+        const int sb_cols = ((mi_cols + 15) & ~15) >> 4;
+        const int sb_rows = ((mi_rows + 15) & ~15) >> 4;
+        int max_log2_cols = 0, max_log2_rows = 0;
+        while ((1 << max_log2_cols) < (sb_cols < 64 ? sb_cols : 64)) ++max_log2_cols;
+        while ((1 << max_log2_rows) < (sb_rows < 64 ? sb_rows : 64)) ++max_log2_rows;
+        svt_aom_wb_write_bit(wb, 1);  // uniform_tile_spacing_flag
+        if (max_log2_cols > 0) svt_aom_wb_write_bit(wb, 0);
+        if (max_log2_rows > 0) svt_aom_wb_write_bit(wb, 0);
+    }
+    // encode_quantization
+    svt_aom_wb_write_literal(wb, c->qidx, 8);  // base_q_idx
+    svt_aom_wb_write_bit(wb, 0);               // delta_q Y dc
+    if (!c->mono) {
+        svt_aom_wb_write_bit(wb, 0);  // delta_q U dc
+        svt_aom_wb_write_bit(wb, 0);  // delta_q U ac
+    }
+    svt_aom_wb_write_bit(wb, 0);  // using_qmatrix
+    svt_aom_wb_write_bit(wb, 0);  // segmentation_enabled
+    const int coded_lossless = (c->qidx == 0);
+    if (!coded_lossless) {
+        svt_aom_wb_write_bit(wb, 0);         // delta_q_present
+        svt_aom_wb_write_literal(wb, 0, 6);  // loop_filter_level[0]
+        svt_aom_wb_write_literal(wb, 0, 6);  // loop_filter_level[1]
+        svt_aom_wb_write_literal(wb, 0, 3);  // loop_filter_sharpness
+        svt_aom_wb_write_bit(wb, 0);         // mode_ref_delta_enabled
+        svt_aom_wb_write_bit(wb, 0);         // tx_mode_select = 0 (LARGEST)
+    }
+    svt_aom_wb_write_bit(wb, 1);  // reduced_tx_set
+}
+
+static uint32_t svtd_p4_write_sps(uint8_t* dst, const SvtdP4Cell* c) {
+    const uint32_t obu_header_size = write_obu_header(OBU_SEQUENCE_HEADER, 0, dst);
+    AomWriteBitBuffer wb = {dst + obu_header_size, 0};
+    const uint32_t payload = svtd_p4_sps_payload(&wb, c);
+    const size_t len = svt_aom_uleb_size_in_bytes(payload);
+    size_t coded = 0;
+    svt_aom_uleb_encode(payload, sizeof(payload), dst + obu_header_size, &coded);
+    AomWriteBitBuffer wb2 = {dst + obu_header_size + len, 0};
+    svtd_p4_sps_payload(&wb2, c);
+    return obu_header_size + (uint32_t)len + payload;
+}
+
+static uint32_t svtd_p4_frame_obu(uint8_t* dst, const SvtdP4Cell* c, int fi) {
+    uint8_t scratch[32];
+    memset(scratch, 0, sizeof(scratch));
+    AomWriteBitBuffer probe = {scratch, 0};
+    svtd_p4_frame_header(&probe, c);
+    const uint32_t hdr = svt_aom_wb_bytes_written(&probe);
+    const uint32_t tile = (uint32_t)c->tile_size[fi];
+    const uint32_t payload = hdr + tile;
+    const uint32_t obu_header_size = write_obu_header(OBU_FRAME, 0, dst);
+    const size_t len = svt_aom_uleb_size_in_bytes(payload);
+    size_t coded = 0;
+    svt_aom_uleb_encode(payload, sizeof(payload), dst + obu_header_size, &coded);
+    const uint32_t write_offset = obu_header_size + (uint32_t)len;
+    memset(dst + write_offset, 0, hdr);
+    AomWriteBitBuffer wb = {dst + write_offset, 0};
+    svtd_p4_frame_header(&wb, c);
+    memcpy(dst + write_offset + hdr, c->tile[fi], tile);
+    return write_offset + payload;
+}
+
+static int svtd_p4_drive(void) {
+    static const uint8_t t_kf_128x64[] = {0x11, 0x22, 0x33};
+    static const uint8_t t_kf_192x128[] = {0x44, 0x55};
+    static const uint8_t t_kf_176x144[] = {0x66, 0x77, 0x88, 0x99};
+    static const uint8_t t_render[] = {0xaa};
+    static const uint8_t t_sr9[] = {0x0a, 0x0b};
+    static const uint8_t t_sr12[] = {0x0c};
+    static const uint8_t t_sr16[] = {0x10};
+    static const uint8_t t_sr8on[] = {0x08};
+    static const uint8_t t_mono128[] = {0x9a, 0x9b};
+    static const uint8_t t_q0[] = {0x00, 0x01};
+    static const uint8_t t_kf2_0[] = {0x21, 0x22};
+    static const uint8_t t_kf2_1[] = {0x23};
+    static const uint8_t t_mono176[] = {0x4d};
+    static const SvtdP4Cell cells[] = {
+        {"kf_128x64_q100", 128, 64, 128, 64, 128, 64, 0, 8, 1, 0, 100, 1,
+         {t_kf_128x64, 0}, {3, 0}},
+        {"kf_192x128_q100", 192, 128, 192, 128, 192, 128, 0, 8, 1, 0, 100, 1,
+         {t_kf_192x128, 0}, {2, 0}},
+        {"kf_176x144_q100", 176, 144, 176, 144, 176, 144, 0, 8, 1, 0, 100, 1,
+         {t_kf_176x144, 0}, {4, 0}},
+        {"kf_128x64_render96x48_q100", 128, 64, 128, 64, 96, 48, 0, 8, 1, 0, 100, 1,
+         {t_render, 0}, {1, 0}},
+        {"kf_128x64_sr9_q100", 128, 64, 128, 64, 128, 64, 1, 9, 1, 0, 100, 1,
+         {t_sr9, 0}, {2, 0}},
+        {"kf_128x64_sr12_q100", 128, 64, 128, 64, 128, 64, 1, 12, 1, 0, 100, 1,
+         {t_sr12, 0}, {1, 0}},
+        {"kf_128x64_sr16_q100", 128, 64, 128, 64, 128, 64, 1, 16, 1, 0, 100, 1,
+         {t_sr16, 0}, {1, 0}},
+        {"kf_128x64_sr8_on_q100", 128, 64, 128, 64, 128, 64, 1, 8, 1, 0, 100, 1,
+         {t_sr8on, 0}, {1, 0}},
+        {"kf_128x64_mono_q100", 128, 64, 128, 64, 128, 64, 0, 8, 1, 1, 100, 1,
+         {t_mono128, 0}, {2, 0}},
+        {"kf_64x64_420_q0", 64, 64, 64, 64, 64, 64, 0, 8, 1, 0, 0, 1,
+         {t_q0, 0}, {2, 0}},
+        {"kf2_128x64_q100", 128, 64, 128, 64, 128, 64, 0, 8, 0, 0, 100, 2,
+         {t_kf2_0, t_kf2_1}, {2, 1}},
+        {"kf_176x144_mono_q100", 176, 144, 176, 144, 176, 144, 0, 8, 1, 1, 100, 1,
+         {t_mono176, 0}, {1, 0}},
+    };
+    const int n = (int)(sizeof(cells) / sizeof(cells[0]));
+    for (int ci = 0; ci < n; ++ci) {
+        const SvtdP4Cell* c = &cells[ci];
+        uint8_t tu[512];
+        memset(tu, 0, sizeof(tu));
+        uint32_t offset = 0;
+        svt_aom_encode_td_av1(tu + offset);
+        offset += 2;
+        offset += svtd_p4_write_sps(tu + offset, c);
+        for (int fi = 0; fi < c->frame_count; ++fi) {
+            if (fi > 0) {
+                svt_aom_encode_td_av1(tu + offset);
+                offset += 2;
+            }
+            offset += svtd_p4_frame_obu(tu + offset, c, fi);
+        }
+        printf("%s %u", c->id, offset);
+        for (uint32_t k = 0; k < offset; ++k) printf(" %02x", tu[k]);
+        printf("\n");
+    }
+    return 0;
+}

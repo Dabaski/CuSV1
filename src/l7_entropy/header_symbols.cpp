@@ -339,6 +339,17 @@ void encodeQuantization(const HdrPcs* pcs, AomWriteBitBuffer* wb) {
     const HdrFrameHeader* frm_hdr = &pcs->frm_hdr;
     wbWriteLiteral(wb, frm_hdr->quantization_params.base_q_idx, HD_QINDEX_BITS);
     writeDeltaQ(wb, frm_hdr->quantization_params.delta_q_dc[HD_PLANE_Y]);
+    // P4-1: the spec's num_planes guard (aom setup_quantization is
+    // num_planes-aware, decodeframe.c:5121-5122; the pinned writer writes the
+    // U/V pair unconditionally at entropy_coding.c:2385-2386): mono has no
+    // U/V delta writes. Non-mono is byte-identical.
+    if (pcs->monochrome) {
+        wbWriteBit(wb, frm_hdr->quantization_params.using_qmatrix);
+        if (frm_hdr->quantization_params.using_qmatrix) {
+            wbWriteLiteral(wb, frm_hdr->quantization_params.qm[HD_PLANE_Y], HD_QM_LEVEL_BITS);
+        }
+        return;
+    }
     std::int32_t diff_uv_delta = (frm_hdr->quantization_params.delta_q_dc[HD_PLANE_U] !=
                                   frm_hdr->quantization_params.delta_q_dc[HD_PLANE_V]) ||
         (frm_hdr->quantization_params.delta_q_ac[HD_PLANE_U] !=
@@ -697,7 +708,9 @@ std::uint32_t getRefOrderHint(const HdrPcs* pcs, int ref_frame) {
 // write_color_config (entropy_coding.c:2687-:2752)
 void writeColorConfig(const HdrSeqHeader* sh, AomWriteBitBuffer* wb) {
     writeBitdepth(sh, wb);
-    const int is_monochrome = 0;  // monochrome is not supported yet
+    // P4-1: the mono bit is threaded from the carrier (was hardcoded 0 here
+    // and in the pinned reference, entropy_coding.c:2689).
+    const int is_monochrome = sh->monochrome ? 1 : 0;
     // monochrome bit
     if (sh->profile != HD_HIGH_PROFILE) {
         wbWriteBit(wb, is_monochrome);
@@ -713,7 +726,14 @@ void writeColorConfig(const HdrSeqHeader* sh, AomWriteBitBuffer* wb) {
         wbWriteLiteral(wb, sh->transfer_characteristics, 8);
         wbWriteLiteral(wb, sh->matrix_coefficients, 8);
     }
-    /* if (is_monochrome) { ... } - commented out upstream */
+    // P4-1: the spec 5.5.2 mono branch (the pinned writer comments it out at
+    // entropy_coding.c:2706-2710): color_range, then return - skips
+    // subsampling, chroma_sample_position and separate_uv_delta_q (the
+    // decoder derives separate_uv_delta_q = 0 for mono).
+    if (is_monochrome) {
+        wbWriteBit(wb, sh->color_range);
+        return;
+    }
     if (sh->color_primaries == 1 && sh->transfer_characteristics == 13 &&
         sh->matrix_coefficients == 0) {  // BT_709 / SRGB / IDENTITY
         /* commented-out asserts upstream */

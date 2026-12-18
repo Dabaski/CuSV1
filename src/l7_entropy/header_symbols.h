@@ -106,6 +106,10 @@ struct HdrSeqHeader {
     int chroma_v_ac_qindex_offset;
     int subsampling_x;   // pcs.h (the SequenceControlSet subsampling facts)
     int subsampling_y;
+    // P4-1: the mono bit (entropy_coding.c:2689 hardcodes 0 and comments the
+    // mono branch out; the spec 5.5.2 / D1 walk is the ratified mono form).
+    // 0 keeps every pre-P4-1 byte identical.
+    int monochrome;
     // seq_header (av1_structs.h:121-:267) - the fields the writer family
     // consumes; grown per slice.
     int enable_superres;   // av1_structs.h:251 (uint8)

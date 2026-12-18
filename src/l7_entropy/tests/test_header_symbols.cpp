@@ -1565,3 +1565,97 @@ TEST_CASE("writeGlobalMotionParams rotzoom + affine vs oracle") {
         CHECK_EQ(h.bitAt(2), 0);  // not TRANSLATION
     }
 }
+// ---------------------------------------------------------------------------
+// P4-1: monochrome in write_color_config / encode_quantization.
+// The pinned reference hardcodes is_monochrome = 0 and comments the mono
+// branch out (entropy_coding.c:2689, :2706-2710) and writes the U/V delta_q
+// pair unconditionally (:2385-2386); the spec is num_planes-aware (mono
+// skips the U/V delta writes and derives separate_uv_delta_q = 0). The
+// generic P4-1 builder needs the mono arms; these pins fix the exact bits
+// against an independent transcription of the spec walk, never the port.
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-1: writeColorConfig monochrome writes the 4-bit D1 color section") {
+    // Spec 5.5.2 / D1: high_bitdepth(0), is_monochrome(1),
+    // color_description_present(0), color_range(1) -> 4 bits 0101; the mono
+    // branch RETURNS (no subsampling, no chroma_sample_position, no
+    // separate_uv_delta_q bit).
+    WbHarness h;
+    entropy::HdrSeqHeader sh{};
+    sh.profile = 0;
+    sh.encoder_bit_depth = 8;
+    sh.color_primaries = 2;
+    sh.transfer_characteristics = 2;
+    sh.matrix_coefficients = 2;
+    sh.color_range = 1;
+    sh.monochrome = 1;
+    entropy::writeColorConfig(&sh, &h.wb);
+    CHECK_EQ(h.bits(), 4u);
+    CHECK_EQ(h.bitAt(0), 0);  // high_bitdepth
+    CHECK_EQ(h.bitAt(1), 1);  // is_monochrome
+    CHECK_EQ(h.bitAt(2), 0);  // color_description_present
+    CHECK_EQ(h.bitAt(3), 1);  // color_range
+    // Non-mono is unchanged: 7 bits (the P4-1 field default 0 keeps the
+    // existing branch matrix byte-identical).
+    WbHarness h2;
+    entropy::HdrSeqHeader sh2{};
+    sh2.profile = 0;
+    sh2.color_primaries = 2;
+    sh2.transfer_characteristics = 2;
+    sh2.matrix_coefficients = 2;
+    sh2.color_range = 1;
+    sh2.subsampling_x = 1;
+    sh2.subsampling_y = 1;
+    entropy::writeColorConfig(&sh2, &h2.wb);
+    CHECK_EQ(h2.bits(), 7u);
+}
+
+TEST_CASE("P4-1: encodeQuantization monochrome skips the U/V delta_q pair") {
+    // In mono the spec's num_planes guard omits the U/V delta writes; the
+    // walk is base_q_idx(8) + delta_q Y(1 at 0) + using_qmatrix(1 at 0) = 10
+    // bits for base_q 100, deltas 0; and with the Y delta -5 (1 + 7-bit two's
+    // complement 1111011) at base_q 200: 8 + 8 + 1 = 17 bits.
+    {
+        WbHarness h;
+        entropy::HdrSeqHeader sh{};
+        entropy::HdrAv1Common cm{};
+        entropy::HdrPcs pcs{};
+        pcs.scs = &sh;
+        pcs.av1_cm = &cm;
+        pcs.monochrome = 1;
+        pcs.frm_hdr.quantization_params.base_q_idx = 100;
+        entropy::encodeQuantization(&pcs, &h.wb);
+        CHECK_EQ(h.bits(), 10u);
+        CHECK_EQ(h.bitAt(8), 0);   // delta_q Y = 0
+        CHECK_EQ(h.bitAt(9), 0);   // using_qmatrix = 0
+    }
+    {
+        WbHarness h;
+        entropy::HdrSeqHeader sh{};
+        entropy::HdrAv1Common cm{};
+        entropy::HdrPcs pcs{};
+        pcs.scs = &sh;
+        pcs.av1_cm = &cm;
+        pcs.monochrome = 1;
+        pcs.frm_hdr.quantization_params.base_q_idx = 200;
+        pcs.frm_hdr.quantization_params.delta_q_dc[entropy::HD_PLANE_Y] = -5;
+        entropy::encodeQuantization(&pcs, &h.wb);
+        CHECK_EQ(h.bits(), 17u);
+        // base_q 200 = 11001000
+        CHECK_EQ(h.bitAt(0), 1);
+        CHECK_EQ(h.bitAt(1), 1);
+        CHECK_EQ(h.bitAt(2), 0);
+        CHECK_EQ(h.bitAt(3), 0);
+        CHECK_EQ(h.bitAt(4), 1);
+        CHECK_EQ(h.bitAt(7), 0);
+        // delta_q Y: 1 then 1111011
+        CHECK_EQ(h.bitAt(8), 1);
+        CHECK_EQ(h.bitAt(9), 1);
+        CHECK_EQ(h.bitAt(10), 1);
+        CHECK_EQ(h.bitAt(11), 1);
+        CHECK_EQ(h.bitAt(12), 1);
+        CHECK_EQ(h.bitAt(13), 0);
+        CHECK_EQ(h.bitAt(14), 1);
+        CHECK_EQ(h.bitAt(15), 1);
+        CHECK_EQ(h.bitAt(16), 0);  // using_qmatrix
+    }
+}

@@ -22,6 +22,14 @@ target_include_directories(golden_primitives PRIVATE
 add_executable(golden_frame main_frame.c)
 target_include_directories(golden_frame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# G-P4HDR: the P4-1 header-parameterization oracle (main_p4hdr.c includes
+# composition.c; its svtd_p4_* walk is the independent spec-order writer for
+# the 12 new header cells). stdout = expected_p4hdr.txt, replayed against the
+# generic bitstream::assembleStream writer by
+# src/l8_bitstream/tests/test_p4_1_header_config.cpp.
+add_executable(golden_p4hdr main_p4hdr.c)
+target_include_directories(golden_p4hdr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # G1: the rate-control arithmetic oracle (main_rc.c includes svt_rc_gen.c,
 # the verbatim SVT extracts from extract_rc.ps1). stdout = expected_rc.txt,
 # replayed against the port by src/l15_rc/tests/test_rc_golden.cpp.
