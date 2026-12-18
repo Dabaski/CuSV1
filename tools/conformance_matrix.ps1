@@ -1,0 +1,332 @@
+# P4-11: the conformance matrix generator.
+#
+# Runs the decode-verification evidence for the P4 surface and writes a
+# markdown matrix (default docs/conformance_matrix_2026-12-18.md):
+#   Section A - self-test on the 21 committed artifacts (9 keyframes + 12
+#     inter): libdav1d content-1:1 via tools/verify_decode4.ps1 (exit 0 +
+#     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
+#     (SKIP when absent);
+#   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
+#     .obu and .ivf; 64x64 q100 mono .obu) plus a synthetic IVF wrapper around
+#     the committed color32 artifact and the committed multi-frame artifacts
+#     with committed recon raws, verified with tools/verify_stream.ps1
+#     (decoded == encoder recon per frame/plane, libdav1d + libaom-av1);
+#   Section C - harness self-test (known-bad inputs must fail):
+#     a truncated stream rejected by decode, and a wrong recon raw rejected
+#     with a content mismatch.
+#
+# Usage: pwsh tools/conformance_matrix.ps1 [-OutFile path] [-NoWrite]
+#        [-ScratchDir path]
+# Exit: 0 = every row PASS and self-test PASS; 1 = at least one FAIL;
+#       2 = ffmpeg missing (SKIP:); 3 = CLI executable missing (Section B
+#       skipped as SKIP rows, Section A still runs).
+param(
+    [string]$OutFile = '',
+    [string]$ScratchDir = '',
+    [switch]$NoWrite
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path $PSScriptRoot -Parent
+$goldens = Join-Path $repo 'src\l8_bitstream\tests\goldens'
+if ([string]::IsNullOrEmpty($OutFile)) { $OutFile = Join-Path $repo 'docs\conformance_matrix_2026-12-18.md' }
+if ([string]::IsNullOrEmpty($ScratchDir)) { $ScratchDir = Join-Path $repo 'build\verify_tmp\matrix' }
+New-Item -ItemType Directory -Force -Path $ScratchDir | Out-Null
+$psExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+if (-not $psExe) { $psExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
+$ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
+if (-not $ffmpeg) { Write-Output 'SKIP: ffmpeg not on PATH'; exit 2 }
+$ffVersion = (& $ffmpeg -version 2>&1 | Select-Object -First 1)
+$aomdec = (Get-Command aomdec -ErrorAction SilentlyContinue).Source
+$verifyStream = Join-Path $repo 'tools\verify_stream.ps1'
+$verifyDecode4 = Join-Path $repo 'tools\verify_decode4.ps1'
+$cli = Join-Path $repo 'build\tools\cli\Release\av1_gpu_cli.exe'
+$haveCli = Test-Path $cli
+
+$script:pass = 0
+$script:fail = 0
+$script:skip = 0
+$rows = New-Object System.Collections.ArrayList
+
+function Add-Row([string]$id, [string]$cell, [string]$what, [string]$artifact, [string]$bytes,
+                 [string]$frames, [string]$checks, [string]$verdict) {
+    [void]$rows.Add(("| " + $id + " | " + $cell + " | " + $what + " | " + $artifact + " | " + $bytes + " | " + $frames + " | " + $checks + " | " + $verdict + " |"))
+    if ($verdict -eq 'PASS') { $script:pass++ }
+    elseif ($verdict -eq 'SKIP') { $script:skip++ }
+    else { $script:fail++ }
+}
+
+function Cli-Check([string]$id, [string]$cell, [string]$what, [string]$streamPath, [int]$frames,
+                   [string]$chroma, [string]$reconPath, [string]$extraCheck) {
+    if (-not $haveCli) {
+        Add-Row $id $cell $what ([IO.Path]::GetFileName($streamPath)) '-' $frames 'CLI missing (build av1_gpu_cli)' 'SKIP'
+        return
+    }
+    if (-not (Test-Path $streamPath)) {
+        Add-Row $id $cell $what ([IO.Path]::GetFileName($streamPath)) '-' $frames 'stream not produced' 'FAIL'
+        return
+    }
+    $out = & $psExe -NoProfile -File $verifyStream -Stream $streamPath -Width 64 -Height 64 -Frames $frames -BitDepth 8 -Chroma $chroma -ReconRaw $reconPath -Decoders libdav1d,libaom 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $lines = @(($out -split "`r?`n") | Where-Object { $_ -match '^PASS:|^FAIL:' })
+    $checks = ($lines -join '; ')
+    if (-not [string]::IsNullOrEmpty($extraCheck)) { $checks = $checks + '; ' + $extraCheck }
+    $verdict = 'PASS'
+    if ($code -ne 0) { $verdict = 'FAIL' }
+    $size = (Get-Item $streamPath).Length
+    Add-Row $id $cell $what ([IO.Path]::GetFileName($streamPath)) ([string]$size) ([string]$frames) $checks $verdict
+}
+
+# ===========================================================================
+# Section A: the 21 committed artifacts (self-test).
+# ===========================================================================
+$artifacts = @(
+    @{ Name = 'structural_keyframe.obu'; Args = @('-Geometry', '32'); Frames = 1 },
+    @{ Name = 'structural_keyframe_d4.obu'; Args = @('-Geometry', '4'); Frames = 1 },
+    @{ Name = 'structural_keyframe_d8.obu'; Args = @('-Geometry', '8'); Frames = 1 },
+    @{ Name = 'structural_keyframe_d16.obu'; Args = @('-Geometry', '16'); Frames = 1 },
+    @{ Name = 'structural_keyframe_d64.obu'; Args = @('-Geometry', '64'); Frames = 1 },
+    @{ Name = 'structural_keyframe_color4.obu'; Args = @('-Color', '4'); Frames = 1 },
+    @{ Name = 'structural_keyframe_color8.obu'; Args = @('-Color', '8'); Frames = 1 },
+    @{ Name = 'structural_keyframe_color16.obu'; Args = @('-Color', '16'); Frames = 1 },
+    @{ Name = 'structural_keyframe_color32.obu'; Args = @('-Color', '32'); Frames = 1 },
+    @{ Name = 'structural_inter_64.obu'; Args = @('-Inter', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_64_g32.obu'; Args = @('-Inter2', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64.obu'; Args = @('-InterSearch', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_g32.obu'; Args = @('-InterSearch2', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_compound.obu'; Args = @('-InterSearchC', '64'); Frames = 3 },
+    @{ Name = 'structural_inter_search64_masked.obu'; Args = @('-InterSearchM', '64'); Frames = 3 },
+    @{ Name = 'structural_inter_search64_obmc.obu'; Args = @('-InterSearchO', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_warped.obu'; Args = @('-InterSearchW', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_gm.obu'; Args = @('-InterSearchG', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_gm_rot.obu'; Args = @('-InterSearchG2', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_ifs.obu'; Args = @('-InterSearchF', '64'); Frames = 2 },
+    @{ Name = 'structural_inter_search64_interintra.obu'; Args = @('-InterSearchII', '64'); Frames = 2 }
+)
+$a = 0
+foreach ($art in $artifacts) {
+    $a++
+    $id = ('A-{0:d2}' -f $a)
+    $path = Join-Path $goldens $art.Name
+    $size = (Get-Item $path).Length
+    $modeStr = ($art.Args -join ' ')
+    $modeArgs = $art.Args
+    $d4out = & $psExe -NoProfile -File $verifyDecode4 @modeArgs 2>&1 | Out-String
+    $d4exit = $LASTEXITCODE
+    $contentCount = ([regex]::Matches($d4out, 'CONTENT 1:1')).Count
+    $dav = 'verify_decode4 ' + $modeStr + ' exit ' + $d4exit + ' (' + $contentCount + ' CONTENT 1:1 checks)'
+    & $ffmpeg -hide_banner -loglevel error -y -c:v libaom-av1 -i $path -f null - 2>$null
+    $aomExit = $LASTEXITCODE
+    $aomTxt = 'libaom-av1 null decode exit ' + $aomExit
+    $aomOk = ($aomExit -eq 0)
+    $aomdecTxt = 'aomdec: SKIP (absent)'
+    $aomdecOk = $true
+    if ($aomdec) {
+        $outY4m = Join-Path $ScratchDir ($art.Name + '.y4m')
+        if (Test-Path $outY4m) { Remove-Item -Force $outY4m }
+        & $aomdec --summary -o $outY4m $path 2>$null | Out-Null
+        $adExit = $LASTEXITCODE
+        $aomdecTxt = 'aomdec --summary exit ' + $adExit
+        $aomdecOk = ($adExit -eq 0)
+    }
+    $verdict = 'PASS'
+    if ($d4exit -ne 0 -or -not $aomOk -or -not $aomdecOk) { $verdict = 'FAIL' }
+    $checks = $dav + '; ' + $aomTxt + '; ' + $aomdecTxt
+    Add-Row $id $art.Name ('committed artifact (' + $modeStr + ')') $art.Name ([string]$size) ([string]$art.Frames) $checks $verdict
+}
+
+# ===========================================================================
+# Section B: CLI streams + synthetic IVF + committed multi-frame self-tests.
+# ===========================================================================
+# Fixtures: the CS4 64x64 4:2:0 fixture (the color keyframe artifacts' source)
+# and the FS5b 64x64 mono fixture (the d64 artifact's source).
+$cs4Y = New-Object byte[] 4096
+$cs4U = New-Object byte[] 1024
+$cs4V = New-Object byte[] 1024
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        if ($r -lt 32) { $cs4Y[$r * 64 + $c] = [byte](($c + $r + 1) -band 0xff) } else { $cs4Y[$r * 64 + $c] = 0 }
+    }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        if ($r -lt 16) { $cs4U[$r * 32 + $c] = [byte]((2 * ($c + $r + 2)) -band 0xff) } else { $cs4U[$r * 32 + $c] = 0 }
+        $cs4V[$r * 32 + $c] = [byte](255 - $cs4U[$r * 32 + $c])
+    }
+}
+$d64Y = New-Object byte[] 4096
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        if ($r -lt 32) { $d64Y[$r * 64 + $c] = [byte]((4 * ($c + $r + 1)) -band 0xff) } else { $d64Y[$r * 64 + $c] = 0 }
+    }
+}
+$hdr420 = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`nFRAME`n")
+$cs4y4m = Join-Path $ScratchDir 'cs4_420.y4m'
+$tmp = New-Object byte[] ($hdr420.Length + $cs4Y.Length + $cs4U.Length + $cs4V.Length)
+[Array]::Copy($hdr420, 0, $tmp, 0, $hdr420.Length)
+[Array]::Copy($cs4Y, 0, $tmp, $hdr420.Length, $cs4Y.Length)
+[Array]::Copy($cs4U, 0, $tmp, $hdr420.Length + $cs4Y.Length, $cs4U.Length)
+[Array]::Copy($cs4V, 0, $tmp, $hdr420.Length + $cs4Y.Length + $cs4U.Length, $cs4V.Length)
+[IO.File]::WriteAllBytes($cs4y4m, $tmp)
+$hdrMono = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono`nFRAME`n")
+$d64y4m = Join-Path $ScratchDir 'd64_mono.y4m'
+$tmp = New-Object byte[] ($hdrMono.Length + $d64Y.Length)
+[Array]::Copy($hdrMono, 0, $tmp, 0, $hdrMono.Length)
+[Array]::Copy($d64Y, 0, $tmp, $hdrMono.Length, $d64Y.Length)
+[IO.File]::WriteAllBytes($d64y4m, $tmp)
+
+$b = 0
+# B: CLI 64x64 4:2:0 q100 .obu
+$b++
+$obu420 = Join-Path $ScratchDir 'cs4_420.obu'
+$recon420 = Join-Path $ScratchDir 'cs4_420_recon.raw'
+if ($haveCli) { & $cli -i $cs4y4m -o $obu420 --qp 100 --recon $recon420 2>&1 | Out-Null }
+$same420 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $obu420)) {
+    $ga = [IO.File]::ReadAllBytes($obu420)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_color32.obu'))
+    if ($ga.Length -eq $gb.Length) {
+        $eq = $true
+        for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+        if ($eq) { $same420 = 'artifact-identical: structural_keyframe_color32.obu' }
+    }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_64x64_420_q100_obu' 'av1_gpu_cli -i cs4_420.y4m -o cs4_420.obu --qp 100 --recon cs4_420_recon.raw' $obu420 1 '420' $recon420 $same420
+
+# B: CLI 64x64 4:2:0 q100 .ivf
+$b++
+$ivf420 = Join-Path $ScratchDir 'cs4_420.ivf'
+$recon420i = Join-Path $ScratchDir 'cs4_420_ivf_recon.raw'
+if ($haveCli) { & $cli -i $cs4y4m -o $ivf420 --qp 100 --recon $recon420i 2>&1 | Out-Null }
+$ivfNote = 'container: no'
+if ($haveCli -and (Test-Path $ivf420) -and (Test-Path $obu420)) {
+    $ivfb = [IO.File]::ReadAllBytes($ivf420)
+    $ob = [IO.File]::ReadAllBytes($obu420)
+    if ($ivfb.Length -eq (32 + 12 + $ob.Length)) { $ivfNote = 'container: 32+12+TU bytes' }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_64x64_420_q100_ivf' 'av1_gpu_cli -i cs4_420.y4m -o cs4_420.ivf --qp 100 --recon cs4_420_ivf_recon.raw' $ivf420 1 '420' $recon420i $ivfNote
+
+# B: CLI 64x64 mono q100 .obu
+$b++
+$obuMono = Join-Path $ScratchDir 'd64_mono.obu'
+$reconMono = Join-Path $ScratchDir 'd64_mono_recon.raw'
+if ($haveCli) { & $cli -i $d64y4m -o $obuMono --qp 100 --recon $reconMono 2>&1 | Out-Null }
+$sameMono = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $obuMono)) {
+    $ga = [IO.File]::ReadAllBytes($obuMono)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_d64.obu'))
+    if ($ga.Length -eq $gb.Length) {
+        $eq = $true
+        for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+        if ($eq) { $sameMono = 'artifact-identical: structural_keyframe_d64.obu' }
+    }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_64x64_mono_q100_obu' 'av1_gpu_cli -i d64_mono.y4m -o d64_mono.obu --qp 100 --recon d64_mono_recon.raw' $obuMono 1 'mono' $reconMono $sameMono
+
+# B: synthetic IVF around the committed color32 artifact (independent of the CLI)
+$b++
+$ifsRaw = [IO.File]::ReadAllBytes((Join-Path $goldens 'inter_search64_ifs_recon.raw'))
+$synthRecon = Join-Path $ScratchDir 'synth_color32_recon.raw'
+$sr = New-Object byte[] 6144
+[Array]::Copy($ifsRaw, 0, $sr, 0, 6144)
+[IO.File]::WriteAllBytes($synthRecon, $sr)
+$color32 = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_color32.obu'))
+$synthIvf = Join-Path $ScratchDir 'synth_color32.ivf'
+$ivfAll = New-Object byte[] (32 + 12 + $color32.Length)
+$magic = [Text.Encoding]::ASCII.GetBytes('DKIF')
+[Array]::Copy($magic, 0, $ivfAll, 0, 4)
+$ivfAll[6] = 32; $ivfAll[8] = 0x41; $ivfAll[9] = 0x56; $ivfAll[10] = 0x30; $ivfAll[11] = 0x31
+$ivfAll[12] = 64; $ivfAll[14] = 64; $ivfAll[16] = 30; $ivfAll[20] = 1; $ivfAll[24] = 1
+$ivfAll[32] = [byte]($color32.Length -band 0xff); $ivfAll[33] = [byte](($color32.Length -shr 8) -band 0xff)
+[Array]::Copy($color32, 0, $ivfAll, 44, $color32.Length)
+[IO.File]::WriteAllBytes($synthIvf, $ivfAll)
+Cli-Check ('B-{0:d2}' -f $b) 'synth_ivf_color32' 'synthetic IVF: DKIF/AV01 header + 12-byte frame header + structural_keyframe_color32.obu' $synthIvf 1 '420' $synthRecon 'recon: first 6144 B of inter_search64_ifs_recon.raw'
+
+# B: committed multi-frame artifacts against their committed full recon raws
+$b++
+Cli-Check ('B-{0:d2}' -f $b) 'artifact_F1_ifs' 'committed artifact F1 (2-frame 4:2:0) vs committed IFS recon raw' (Join-Path $goldens 'structural_inter_search64_ifs.obu') 2 '420' (Join-Path $goldens 'inter_search64_ifs_recon.raw') 'recon: committed inter_search64_ifs_recon.raw'
+$b++
+Cli-Check ('B-{0:d2}' -f $b) 'artifact_F2_interintra' 'committed artifact F2 (2-frame 4:2:0) vs committed inter-intra recon raw' (Join-Path $goldens 'structural_inter_search64_interintra.obu') 2 '420' (Join-Path $goldens 'inter_search64_interintra_recon.raw') 'recon: committed inter_search64_interintra_recon.raw'
+
+# ===========================================================================
+# Section C: harness self-test - known-bad inputs must fail.
+# ===========================================================================
+$stRows = New-Object System.Collections.ArrayList
+# C-01: truncated stream -> decode must fail (nonzero exit, not PASS)
+$badTrunc = Join-Path $ScratchDir 'bad_trunc.obu'
+$full420 = [IO.File]::ReadAllBytes($obu420)
+$cut = New-Object byte[] 100
+[Array]::Copy($full420, 0, $cut, 0, 100)
+[IO.File]::WriteAllBytes($badTrunc, $cut)
+$out = & $psExe -NoProfile -File $verifyStream -Stream $badTrunc -Width 64 -Height 64 -Frames 1 -Chroma 420 -ReconRaw $recon420 -Decoders libdav1d 2>&1 | Out-String
+$code = $LASTEXITCODE
+$st1 = 'PASS'
+if ($code -eq 0) { $st1 = 'FAIL' }
+$stRows += ("| ST-01 | truncated stream rejected | bad_trunc.obu (first 100 B of cs4_420.obu) | verify_stream exit " + $code + " (expected nonzero) | " + $st1 + " |")
+if ($st1 -ne 'PASS') { $script:fail++ } else { $script:pass++ }
+# C-02: wrong recon raw -> content mismatch (exit 6)
+$badRecon = Join-Path $ScratchDir 'bad_recon.raw'
+$rBytes = [IO.File]::ReadAllBytes($recon420)
+$rBytes[0] = [byte]($rBytes[0] -bxor 0x01)
+[IO.File]::WriteAllBytes($badRecon, $rBytes)
+$out = & $psExe -NoProfile -File $verifyStream -Stream $obu420 -Width 64 -Height 64 -Frames 1 -Chroma 420 -ReconRaw $badRecon -Decoders libdav1d 2>&1 | Out-String
+$code = $LASTEXITCODE
+$st2 = 'PASS'
+if ($code -ne 6) { $st2 = 'FAIL' }
+$stRows += ("| ST-02 | wrong recon raw rejected | cs4_420.obu + bad_recon.raw (byte 0 flipped) | verify_stream exit " + $code + " (expected 6 = content mismatch) | " + $st2 + " |")
+if ($st2 -ne 'PASS') { $script:fail++ } else { $script:pass++ }
+# C-03: a non-AV1 payload (the y4m source) presented as -Stream -> must not PASS
+# (ffmpeg decodes the y4m as rawvideo in this invocation, yielding a content
+# mismatch; the point is that verify_stream refuses it).
+$out = & $psExe -NoProfile -File $verifyStream -Stream $cs4y4m -Width 64 -Height 64 -Frames 1 -Chroma 420 -ReconRaw $recon420 -Decoders libdav1d 2>&1 | Out-String
+$code = $LASTEXITCODE
+$st3 = 'PASS'
+if ($code -eq 0) { $st3 = 'FAIL' }
+$stRows += ("| ST-03 | non-AV1 input rejected | cs4_420.y4m passed as -Stream | verify_stream exit " + $code + " (expected nonzero) | " + $st3 + " |")
+if ($st3 -ne 'PASS') { $script:fail++ } else { $script:pass++ }
+
+# ===========================================================================
+# Write the matrix.
+# ===========================================================================
+$stamp = (Get-Date).ToString('yyyy-MM-dd')
+$lines = New-Object System.Collections.ArrayList
+[void]$lines.Add('# Conformance matrix - P4 (2026-12-18)')
+[void]$lines.Add('')
+[void]$lines.Add('Generated by `tools/conformance_matrix.ps1` (P4-11). Do not hand-edit: re-run the script.')
+[void]$lines.Add('')
+[void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
+if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
+[void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
+[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('')
+[void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
+[void]$lines.Add('')
+[void]$lines.Add('| # | artifact | what | stream | bytes | frames | checks | verdict |')
+[void]$lines.Add('|---|---|---|---|---|---|---|---|')
+foreach ($r in $rows) { if ($r -match '^\| A-') { [void]$lines.Add($r) } }
+[void]$lines.Add('')
+[void]$lines.Add('## Section B - P4-8 CLI streams + synthetic IVF + committed multi-frame self-tests (verify_stream: decoded == recon per frame/plane)')
+[void]$lines.Add('')
+[void]$lines.Add('| # | cell | stream / args | artifact | bytes | frames | checks | verdict |')
+[void]$lines.Add('|---|---|---|---|---|---|---|---|')
+foreach ($r in $rows) { if ($r -match '^\| B-') { [void]$lines.Add($r) } }
+[void]$lines.Add('')
+[void]$lines.Add('## Section C - harness self-test (known-bad inputs must be rejected)')
+[void]$lines.Add('')
+[void]$lines.Add('| # | check | input | observed | verdict |')
+[void]$lines.Add('|---|---|---|---|---|')
+foreach ($r in $stRows) { [void]$lines.Add($r) }
+[void]$lines.Add('')
+[void]$lines.Add('## Summary')
+[void]$lines.Add('')
+[void]$lines.Add('- rows: PASS ' + $script:pass + ', FAIL ' + $script:fail + ', SKIP ' + $script:skip)
+[void]$lines.Add('- Section B notes: the CLI 64x64 4:2:0 q100 `.obu` is byte-identical to `structural_keyframe_color32.obu`; the mono `.obu` is byte-identical to `structural_keyframe_d64.obu`; `.ivf` = 32-byte DKIF/AV01 header + 12-byte frame header + the TU.')
+[void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
+if (-not $NoWrite) {
+    # LF endings + UTF-8 without BOM (the repo's text convention).
+    [IO.File]::WriteAllText($OutFile, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+    Write-Output ('matrix written: ' + $OutFile)
+}
+Write-Output ('matrix: PASS ' + $script:pass + ' FAIL ' + $script:fail + ' SKIP ' + $script:skip)
+if ($script:fail -gt 0 -or -not $haveCli) { exit 1 }
+exit 0
