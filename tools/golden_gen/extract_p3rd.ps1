@@ -279,7 +279,26 @@ Emit-Block "full_loop.c" "static bool skip_chroma_rate_est(" "skip_chroma_rate_e
 Emit-Block "full_loop.c" "void svt_aom_full_loop_uv(" "svt_aom_full_loop_uv"
 Emit-Block "product_coding_loop.c" "void av1_perform_inverse_transform_recon_luma(" "av1_perform_inverse_transform_recon_luma"
 Emit-Block "product_coding_loop.c" "static void av1_perform_inverse_transform_recon(" "av1_perform_inverse_transform_recon"
+
+# ---- P3-6: the TX search surface (perform_tx_partitioning + search_dct_dct_only
+# + tx_type_search + the tx-depth candidate-buffer helpers + the txs-enabled
+# get_start_end_tx_depth arms). The TXT multi-type arms compile verbatim but are
+# unreachable for the only_dct_dct rows (the port gates them); the TXS intra /
+# dc-sign neighbour-array arms are write-free no-op shims in p3rd_shims.h. ----
+Emit-Block "common_utils.c" "const int32_t av1_ext_tx_used[EXT_TX_SET_TYPES][TX_TYPES]" "av1_ext_tx_used"
+Emit-Block "definitions.h" "static const TxType tx_type_group[MAX_TX_TYPE_GROUP][TX_TYPES]" "tx_type_group"
+Emit-Block "product_coding_loop.c" "static uint8_t get_end_tx_depth(BlockSize bsize)" "get_end_tx_depth"
+Emit-Block "product_coding_loop.c" "static void copy_txt_data(" "copy_txt_data"
+Emit-Block "product_coding_loop.c" "static uint8_t get_tx_type_group(" "get_tx_type_group"
+Emit-Block "product_coding_loop.c" "static INLINE bool search_dct_dct_only(" "search_dct_dct_only"
+Emit-Block "product_coding_loop.c" "static int32_t av1_txt_rate_est(" "av1_txt_rate_est"
+Emit-Block "product_coding_loop.c" "static INLINE double derive_ssim_threshold_factor_for_tx_type_search(" "derive_ssim_threshold_factor_for_tx_type_search"
+Emit-Block "product_coding_loop.c" "static void tx_type_search(" "tx_type_search"
+Emit-Block "product_coding_loop.c" "static void init_tx_cand_bf(" "init_tx_cand_bf"
+Emit-Block "product_coding_loop.c" "void update_tx_cand_bf(" "update_tx_cand_bf"
+Emit-Block "product_coding_loop.c" "static void perform_tx_partitioning(" "perform_tx_partitioning"
 Emit-Block "product_coding_loop.c" "static void perform_dct_dct_tx(" "perform_dct_dct_tx"
+Emit-Block "product_coding_loop.c" "static void get_start_end_tx_depth(" "get_start_end_tx_depth"
 Emit-Block "product_coding_loop.c" "static void full_loop_core(" "full_loop_core"
 
 # ---- P3-5: svt_aom_product_full_mode_decision (mode_decision.c:3882-4132)

@@ -311,12 +311,13 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
     // P3-2 appended Section 5 (rd_quad), P3-2b Sections 6-9 (txb, txb_pd0,
     // txb_comp, txb_upd), P3-3 Section 10 (ctxgen), P3-4 Section 11
-    // (fl_recon_luma, fl_recon, fl_tx, fl_loop) and P3-5 Section 12
-    // (full_md_drl, full_md) to expected_p3rd.txt; this case pins its own four
-    // sections plus the appended row counts (the rows are pinned by
+    // (fl_recon_luma, fl_recon, fl_tx, fl_loop), P3-5 Section 12
+    // (full_md_drl, full_md) and P3-6 Section 13 (tx_dct_only, tx_start_end,
+    // full_tx) to expected_p3rd.txt; this case pins its own four sections
+    // plus the appended row counts (the rows are pinned by
     // test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen /
-    // test_p3_4_full_loop / test_p3_5_full_md).
-    CHECK(rows.byTag.size() == 16);
+    // test_p3_4_full_loop / test_p3_5_full_md / test_p3_6_full_tx).
+    CHECK(rows.byTag.size() == 19);
     CHECK(rows.byTag["full_md_drl"].size() == 12);
     CHECK(rows.byTag["full_md"].size() == 19);
     CHECK(rows.byTag["fl_recon_luma"].size() == 5);
@@ -333,6 +334,9 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     CHECK(rows.byTag["fc_txsz_wrap"].size() == 12);
     CHECK(rows.byTag["fc_full"].size() == 21);
     CHECK(rows.byTag["fc_full_pd0"].size() == 6);
+    CHECK(rows.byTag["tx_dct_only"].size() == 22);
+    CHECK(rows.byTag["tx_start_end"].size() == 19);
+    CHECK(rows.byTag["full_tx"].size() == 27);
     // Reference enum: TX_4X4..TX_64X64, TX_4X8=5 -> TX_SIZES=5; MAX_TX_CATS
     // 4; TXFM_PARTITION_CONTEXTS (5-1)*6-3 = 21 (definitions.h:975/:407/:1353).
     CHECK(L16_TX_SIZES == 5);

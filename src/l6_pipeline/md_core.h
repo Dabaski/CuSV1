@@ -476,6 +476,23 @@ struct FlCtx {
     std::uint8_t txShortcutApplyPfOnCoeffs; // ctx->tx_shortcut_ctrls.apply_pf_on_coeffs
     std::uint8_t txShortcutChromaDetectorLevel;  // ctx->tx_shortcut_ctrls.chroma_detector_level
     std::uint8_t useTxShortcutsMds3;        // ctx->use_tx_shortcuts_mds3
+    // P3-6: the txs_ctrls window the TX search reads (get_start_end_tx_depth
+    // arms + perform_tx_partitioning's per-depth skip / quadrant gates) and the
+    // depth-1/2 candidate buffers tx_type_search/update_tx_cand_bf commit from.
+    std::uint8_t txsPrevDepthCoeffExitTh;   // ctx->txs_ctrls.prev_depth_coeff_exit_th
+    std::uint8_t txsIntraClassMaxDepthSq;   // ctx->txs_ctrls.intra_class_max_depth_sq
+    std::uint8_t txsIntraClassMaxDepthNsq;  // ctx->txs_ctrls.intra_class_max_depth_nsq
+    std::uint8_t txsInterClassMaxDepthSq;   // ctx->txs_ctrls.inter_class_max_depth_sq
+    std::uint8_t txsInterClassMaxDepthNsq;  // ctx->txs_ctrls.inter_class_max_depth_nsq
+    std::uint32_t txsQuadrantThSf;          // ctx->txs_ctrls.quadrant_th_sf
+    MdCandBf* cand_bf_tx_depth_1;           // ctx->cand_bf_tx_depth_1
+    MdCandBf* cand_bf_tx_depth_2;           // ctx->cand_bf_tx_depth_2
+    // P3-6: the tx-depth / TU-iteration cursors perform_tx_partitioning and
+    // tx_type_search carry on the context (the reference ctx->tx_depth /
+    // txb_itr / txb_1d_offset).
+    std::uint8_t tx_depth;
+    std::uint32_t txb_itr;
+    std::uint32_t txb_1d_offset;
     std::uint8_t cflCplxTh;                 // ctx->cfl_ctrls.cplx_th
     std::uint8_t needHbdCompMds3;           // ctx->need_hbd_comp_mds3
     std::uint8_t isSubresSafe;              // ctx->is_subres_safe
@@ -883,10 +900,45 @@ void av1PerformInverseTransformRecon(FlCtx* ctx, MdCandBf* cand_bf, const MdGeom
 // full loop falls back to the same real leaf.
 void bindRealFullLoopLeaves(FlCtx* ctx, const void* quantCarrier = nullptr);
 
-// product_coding_loop.c:6635-:6665 get_start_end_tx_depth. The single-DCT
-// arm requires txsEnabled == 0 (start = end = 0); a TXS-enabled run is the
-// P3-6 TX-search surface and is asserted out here.
+// product_coding_loop.c:4059-:4071 get_end_tx_depth (the per-bsize maximum
+// tx depth: 2 from 16x16/16x8/... up through 64x64, 1 for 8x8, 0 for 4x4 and
+// the 128x* superblocks).
+std::uint8_t getEndTxDepth(entropy::BlockSize bsize);
+
+// product_coding_loop.c:6635-:6674 get_start_end_tx_depth. All arms are live:
+// txsEnabled == 0 -> 0/0; mds_do_txs == 0 -> cand tx_depth/depth; TXS on ->
+// 0 .. MIN(get_end_tx_depth(bsize), the intra/inter class max depth for
+// PART_N/N), the in-bounds gate (0 for blocks past aligned_width/height), the
+// bypass_tx_th shortcut (0/0) and mimic_only_tx_4x4's force TX_4X4 for 8x8.
 void getStartEndTxDepth(FlCtx* ctx, MdCandBf* cand_bf, std::uint8_t* start_tx_depth, std::uint8_t* end_tx_depth);
+
+// product_coding_loop.c:4475-:4503 search_dct_dct_only: true when TXT is off
+// (mds_do_txt == 0), when the MDS3 shortcuts force DCT-only (mdStage == 3 and
+// useTxShortcutsMds3, or the bypass_tx_th luma-fast-dist shortcut), or when
+// the tx size is > 32 / the ext-tx set is DCT-only. Reads ctx->reducedTxSet
+// (the frm_hdr.reduced_tx_set carrier), geom.bsize/bwidth/bheight and
+// qp_index.
+bool searchDctDctOnly(const FlCtx& ctx, const MdCandBf& cand_bf, std::uint8_t tx_depth, std::uint8_t is_inter);
+
+// product_coding_loop.c:5039-:5146 init_tx_cand_bf: seeds the depth-1/2
+// candidate buffer from the base candidate (cand + block_has_coeff, and for
+// inter the pred/residual block planes).
+void initTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t tx_depth, std::uint8_t is_inter);
+
+// product_coding_loop.c:5148-:5220 update_tx_cand_bf: commits the winning
+// depth-1/2 candidate's cand/eob/quant_dc/y_has_coeff, pred, quant and
+// rec_coeff luma planes back onto the base candidate buffer.
+void updateTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t best_tx_depth);
+
+// product_coding_loop.c:5222-:5371 perform_tx_partitioning: the tx-depth loop
+// over [start, end], DCT-only per-TU tx_type_search (TXT gated), the
+// prev_depth_coeff_exit_th skip, the per-TU cost break, quadrant_th_sf early
+// exit, the tx-size-bits final cost (TX_MODE_SELECT) and the best-depth
+// commit. INTER-only rows; the intra sub-TU prediction / TXS dc-sign neighbour
+// array arms are gated off by assert.
+void performTxPartitioning(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t start_tx_depth,
+                           std::uint8_t end_tx_depth, std::uint32_t qindex, std::uint64_t* y_coeff_bits,
+                           std::uint64_t y_full_distortion[2][2]);
 
 // product_coding_loop.c:5520-:5845 perform_dct_dct_tx (TXS/TXT off path:
 // fixed DCT_DCT at the max tx size, spatial-SSE and TX-domain distortion

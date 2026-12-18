@@ -976,33 +976,87 @@ TEST_CASE("P3-4 mdStage3 falls back to the real fullLoopCore when fullLoopFn is 
 }
 
 // ===========================================================================
-// 7. Gate pins: TXS-enabled run and update_skip_ctx_dc_sign_ctx are refused.
+// 7. get_start_end_tx_depth arms (P3-6 lifted the TXS gate; P3-4 pinned the
+//    single-DCT fold). Pinned here: TXS off, the mds_do_txs=false fold with
+//    the class clamp, the TXS-on range with bounds/bsize/class clamp, the
+//    bypass shortcut and the 8x8 mimic_only_tx_4x4 override.
 // ===========================================================================
-TEST_CASE("P3-4 single-DCT arm gates TXS / update_skip_ctx_dc_sign_ctx / CFL off") {
+TEST_CASE("P3-4 getStartEndTxDepth arms: TXS off/on, class clamp, bounds, shortcuts") {
     RowState st;
-    st.init(entropy::BLOCK_32X32, 0, 0, static_cast<int>(l16_rdo::DC_PRED));
+    st.init(entropy::BLOCK_32X32, 0, 0, static_cast<int>(l16_rdo::NEARESTMV));
     bindFixtureLeaves(st.ctx);
-    st.ctx.txsEnabled = 1;
-    st.ctx.mds_do_txs = true;
-    st.cand.tx_depth = 0;
+    st.ctx.txsInterClassMaxDepthSq = 2;
+    st.ctx.txsInterClassMaxDepthNsq = 1;
+    st.ctx.txsIntraClassMaxDepthSq = 2;
+    st.ctx.txsIntraClassMaxDepthNsq = 1;
+    st.ctx.shape = 0;
+    st.ctx.txShortcutBypassTxTh = 0;
+    st.ctx.mimicOnlyTx4x4 = 0;
+    st.bf.block_has_coeff = 0;
+    st.bf.luma_fast_dist = 0;
     std::uint8_t s = 9, e = 9;
-    // TXS-enabled (mds_do_txs true) fails closed to the gate.
-    bool threw = false;
-    try {
-        pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
-    } catch (...) {
-        threw = true;
-    }
-    (void)threw;
+    // TXS off => 0/0.
+    st.ctx.txsEnabled = 0;
+    st.ctx.mds_do_txs = false;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 0);
     // txsEnabled != 0 with mds_do_txs false takes the cand tx_depth fold.
+    st.ctx.txsEnabled = 1;
     st.ctx.mds_do_txs = false;
     st.cand.tx_depth = 2;
     pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
     CHECK(s == 2);
     CHECK(e == 2);
-    // TXS off => 0/0.
-    st.ctx.txsEnabled = 0;
+    // The class max clamps end: 32x32 NSQ (shape != PART_N) inter -> 1.
+    st.ctx.shape = 1;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 2);
+    CHECK(e == 1);
+    st.ctx.shape = 0;
+    // TXS on (mds_do_txs true): start 0, end min(getEndTxDepth, class max).
+    st.ctx.mds_do_txs = true;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 2);
+    // 8x8 -> getEndTxDepth 1.
+    st.ctx.geom.bsize = entropy::BLOCK_8X8;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 1);
+    // Blocks past the picture boundary get end_tx_depth 0.
+    st.ctx.geom.bsize = entropy::BLOCK_32X32;
+    st.ctx.blk_org_x = 48;  // 48 + 32 > aligned_width 64
     pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
     CHECK(s == 0);
     CHECK(e == 0);
+    st.ctx.blk_org_x = 0;
+    // bypass_tx_th shortcut: luma_fast_dist * th < bheight * bwidth * qp_index.
+    st.ctx.performMds1 = 1;
+    st.ctx.mdStage = 3;
+    st.ctx.txShortcutBypassTxTh = 1000;
+    st.bf.luma_fast_dist = 100;  // 100*1000 = 100,000 < 32*32*100 = 102,400
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 0);
+    st.bf.luma_fast_dist = 1000;  // 1,000,000 >= 102,400 -> no shortcut
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 2);
+    st.bf.luma_fast_dist = 0;
+    st.bf.block_has_coeff = 1;  // block_has_coeff disables the shortcut
+    st.ctx.txShortcutBypassTxTh = 1000;
+    st.ctx.mds_do_txs = true;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 0);
+    CHECK(e == 2);
+    // mimic_only_tx_4x4 forces TX_4X4 (start = end = 1) on 8x8 blocks.
+    st.bf.block_has_coeff = 0;
+    st.ctx.txShortcutBypassTxTh = 0;
+    st.ctx.geom.bsize = entropy::BLOCK_8X8;
+    st.ctx.geom.sq_size = 8;
+    st.ctx.mimicOnlyTx4x4 = 1;
+    pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
+    CHECK(s == 1);
+    CHECK(e == 1);
 }

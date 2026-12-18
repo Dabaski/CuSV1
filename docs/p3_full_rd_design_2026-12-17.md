@@ -594,8 +594,10 @@ surfaces, and every filter cell gets a real-decoder content gate.
 (tx_org builder, residual kernels, picture copies, 32-bit full distortion, max
 eob/uv txsize) live in `src/l6_pipeline/md_core.cpp` as `pipeline::mdc::`
 functions. `FlCtx`/`MdCand`/`MdCandBf` gained the consumed full-loop window
-(`md_core.h`); the `kComponent*` constants moved to `l16_rdo/full_loop.h`
-(`rd_cost.h` includes it, no duplicate definitions). `mdStage1`/`mdStage2`/
+(`md_core.h`); P3-4 drops the duplicate `kComponent*` definitions from
+`rd_cost.h` and includes `l16_rdo/full_loop.h` instead (the constants already
+lived at full_loop.h:85-90 since ea1300b; no move, no duplicate definitions).
+`mdStage1`/`mdStage2`/
 `mdStage3` call `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)`; the
 drivers never set `fullLoopFn`, so the P2 forced/search driver decision path is
 unchanged and all 21 `.obu` + 10 raws stay byte-identical (switch-over is
@@ -673,7 +675,9 @@ failed; M10 `skipModeCtx = 0` -> 2 cases / 4 failed; M11 `skipCoeffCtx =
 20/20 (time in the commit message). The shared oracle row-count cases in
 `test_p3_1_full_cost.cpp` (l16) and `test_p3_2b_txb.cpp` (l6) asserted
 `byTag.size() == 10`; both are updated to 14 with the four new tags (the
-append-only contract makes that assertion the append detector).
+append-only contract makes that assertion the append detector). Generator
+growth measured in P3-4: `svt_p3rd_gen.c` +1,688 lines / +90,223 B
+(3,738 -> 5,426 lines / 236,535 -> 326,758 B).
 
 **Deviations / open items.** (1) The 2x2 grid of 32x32 leaves fills the 64x64
 fixture exactly, so the `aligned_width/height` distortion cropping fold is
@@ -726,8 +730,9 @@ stacks `{700,700,500,100}`, `{500,500,700,100}`, `{640,640,639,640}`,
 carries its own 78 input columns and 66 output columns (the column order is
 in main_p3rd.c `emit_full_md` and mirrored in test_p3_5_full_md.cpp), so the
 replay builds the fixture from the row and compares every output:
-- 0: 3-candidate strict-< sort (costs 5000/3000/7000, NEARMV wins at idx1),
-  pd_pass 0, non-zero tx/eob/quant_dc/drl_index/has_coeff signals;
+- 0: 3-candidate strict-< sort (costs 5000/3000/7000; measured winner idx1 is
+  NEWMV mode 16 at cost 3000, idx0 is NEARMV mode 14 at cost 5000), pd_pass
+  0, non-zero tx/eob/quant_dc/drl_index/has_coeff signals;
 - 1: NEWMV winner pd_pass 1, stack {700,700,500,100}, count 4 -> drl_ctx 0/1
   (both weight-threshold outcomes), inter_mode_ctx 77;
 - 2: NEARMV winner pd_pass 1 -> drl_ctx_near[0]=1, drl_ctx_near[1]=2 (the
@@ -739,8 +744,10 @@ replay builds the fixture from the row and compares every output:
 - 6: NEARESTMV motion_mode WARPED_CAUSAL pd_pass 0 -> wm copied; non-zero
   interp_filters/angle_delta/filter_intra/tx_depth/is_interintra/use_wedge/
   wedge_index/wedge_sign/comp_group/interinter_type/mask_type projection;
-- 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 -> skip_mode 1,
-  block_has_coeff 0, skip 1, candidate skip_mode_allowed cleared;
+- 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 -> measured skip
+  1, skip_mode 0, block_has_coeff 0, bf y/u/v 0/0/0: the non-intrabc INTRA
+  arm clears cand->skip_mode_allowed, so the skip_mode gate does not fire
+  (the skip_mode 1 + bf y/u/v 1/1/1 -> 0/0/0 adoption is INTER case 10);
 - 8: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 1 -> skip_mode 0,
   skip 0, tx/eob/quant_dc/has_coeff present;
 - 9: INTRA palette_info non-null, palette_level 0 -> palette sizes 0 (the
@@ -789,6 +796,21 @@ byte-identical, 31 appended) sha256
 880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F; 21 `.obu` +
 10 raws clean; full ctest 20/20 (time in the commit message). Shared
 row-count cases updated `byTag.size()` 14 -> 16 (the two new tags).
+Generator growth measured in P3-5: `svt_p3rd_gen.c` +282 lines / +14,321 B
+(5,426 -> 5,708 lines / 326,758 -> 341,079 B).
+
+**Corrections (docs-p3c provenance pass, measured; oracle row bytes and
+expected_p3rd unchanged).** (a) full_md case 0's measured winner is idx1 NEWMV
+(mode 16, cost 3000); idx0 is NEARMV (mode 14, cost 5000) - the earlier
+"NEARMV ... wins" wording was wrong (the P3-5 commit message is immutable;
+corrected in the case-0 bullet above and the `main_p3rd.c` comment). (b)
+full_md case 7 (INTRA, skip_mode_allowed 1, has_coeff 0) measures skip 1,
+skip_mode 0, block_has_coeff 0, bf y/u/v 0/0/0 - the non-intrabc INTRA arm
+clears `cand->skip_mode_allowed`, so the skip_mode gate does not fire; the
+"skip_mode 1, bf y/u/v 1/1/1 -> 0/0/0" behaviour is INTER case 10 (the P3-5
+commit message's "skip_mode1, bf y/u/v cleared" for case 7 was wrong).
+(c) The table holds 19 full_md cases (case 0..18), not 18; the
+`main_p3rd.c` "18 cases" comments are corrected.
 
 **Deviations / open items.** (1) The SSIM two-pass selector
 (`tune_ssim_level > 0`) is gated (assert); only the SSD->RD fallback arm is
@@ -830,3 +852,99 @@ main risk is the `perform_tx_partitioning` call graph (tx_depth loop +
 `cost_selected_tx_size` + `svt_aom_tx_size_bits`) pulling more
 `ModeDecisionContext` state (txb skip/dc-sign contexts are already threaded
 through P3-4).
+
+### P3-6 TX search: executed (2026-12-17)
+
+**Landed.** `md_core.{h,cpp}` now carry the DCT-only TX search:
+`getEndTxDepth` (product_coding_loop.c:4059-4071), `searchDctDctOnly`
+(:4475-4503), all arms of `getStartEndTxDepth` (:6635-6674; the P3-4 TXS gate
+is gone), `initTxCandBf` (:5039-5146), `updateTxCandBf` (:5148-5220), the
+DCT-only arm of `txTypeSearchDctOnly` (:4534-5037, one DCT_DCT candidate)
+and `performTxPartitioning` (:5222-5371: tx_depth loop, depth-1/2 candidate
+buffer hand-off, prev-depth coeff exit threshold, per-TU coefficient bits +
+distortion, tx-size-bits RD cost, quadrant-threshold early exit, best-depth
+write-back). `fullLoopCore` now dispatches exactly like the reference:
+`sq_size <= 64 && start == 0 && end == 0 && searchDctDctOnly(...)` runs
+`performDctDctTx`, otherwise `performTxPartitioning`; the shared
+`flFullCostCtx` projection feeds both `fullCost` and the tx-size-bits calls
+(above/left txfm-context pointers from `txfmContextArray` via
+`naTopPtr`/`naLeftPtr`). New `FlCtx` fields: `txsPrevDepthCoeffExitTh`,
+`txsIntra/InterClassMaxDepthSq/Nsq`, `txsQuadrantThSf`,
+`cand_bf_tx_depth_1/2`, `tx_depth`, `txb_itr`, `txb_1d_offset`.
+
+**Oracle.** `golden_p3rd` Section 13 = 68 appended rows: `tx_dct_only` 22
+(bsize 8x8..64x64 x inter/intra-class x reduced set x mds_do_txt x mdStage x
+use_tx_shortcuts_mds3 x bypass/perform_mds1 x block_has_coeff x
+luma_fast_dist gate), `tx_start_end` 19 (every get_start_end_tx_depth arm:
+TXS off, cand fold, in-picture x/y bounds, intra/inter class sq+nsq, 8x8/4x4
+mimic_only_tx_4x4, bypass below/at threshold, mdStage 2, 128x128), and
+`full_tx` 27 (30 inputs + 37 outputs: eobs, fullCost/totalRate/fullDist,
+skip/coeff flags, tx_depth, tx type Y/UV, quant_dc_y0, recon/quant/recon-coeff
+digests, above/left txfm contexts). Rows cover 32x32 2x2 leaves (leaf 0..3),
+64x64 (leaf 0/2/3), tx depth 0..2, TX_MODE_LARGEST/SELECT, TXS on,
+mds_do_txt on/off, inter class max sq/nsq 0..2, prev_depth_exit 255,
+quadrant_th 10 and 1, bypass 10 hit/miss/off, apply_pf_on_coeffs,
+use_tx_shortcuts_mds3, mimic 8x8, spatial SSE vs TX-domain distortion,
+coeff_rate_est_lvl 0/1, srcMode 0/1/3, skip ctx 0/1, blk_skip_decision 0/1,
+skip_mode_allowed 1. `expected_p3rd.txt`: 340 rows / 34,388 B -> 408 rows /
+44,492 B, first 34,388 B byte-identical, sha256
+C6722D8A3782A55108213F83568AC05412E2284EB098957E457FE42F16AFCC70.
+
+**RED -> GREEN.** RED: `cmake --build build --config Release --target
+av1_l6_pipeline_tests` failed at link with LNK2019 unresolved external symbol
+`pipeline::mdc::searchDctDctOnly` (and LNK1120: 1 unresolved externals) from
+test_p3_6_full_tx.obj, while tx_dct_only/tx_start_end resolved through the
+existing shims. GREEN: P3-6 3/3 cases / 1,062 assertions (tx_dct_only 23,
+tx_start_end 39, full_tx 1000); P3-4 filtered 8/8 / 417 assertions
+(`getStartEndTxDepth` arms test rewritten to pin the P3-6 behaviour).
+10/10 mutations killed: getEndTxDepth 8x8 -> 2 (tx_start_end end); in-bounds
+check removed (2 cases / 3); inter sq/nsq class max swapped (2 / 8); prev-depth
+`<` -> `>` (24 rows); spatial per-TU `<< 4` applied to the accumulator
+(17,19); RIGHT_SIGNED_SHIFT -> plain `>>` (18); updateTxCandBf eob zeroed
+(12 rows); quadrant `>` -> `<` (26); lvl-0 coeff-bits base 3000 -> 4000
+(15,20); mimic sq_size 8 -> 16.
+
+**Deviations / gates / flagged defects.**
+(1) Intra TXS and multi-type TXT are named P3-6b gates (assert): rows reach
+the DCT-only TXS/TXT arms only; intra TXS (`!is_inter` TU loop prediction,
+`tx_initialize_neighbor_arrays`) and `tx_update_neighbor_arrays` /
+`update_skip_ctx_dc_sign_ctx` are asserted out, and
+`txTypeSearchDctOnly` asserts `only_dct_dct` so the non-DCT_DCT tx-type
+candidate loop (SATD early exit, ssim selector, copy_txt_data) is not
+exercised. (2) `ac_bias`/psy and `tune_ssim_level` full distortion are
+asserted out (0). (3) `updateTxCandBf` copies only the 16 luma `quant_dc_y`
+bytes; the reference's 64-byte `memcpy(&quant_dc.y, ..., 64)` over-copies
+into u/v/eob.y, which are overwritten before any read (named deviation).
+(4) TX_64X64 TX-domain distortion uses the reference stride/cap
+(`txbwidth < 64 ? txbwidth : 32`, bwidth/bheight <= 32), i.e. only the
+top-left 32x32 coefficient window. (5) The reference `RIGHT_SIGNED_SHIFT`
+macro is ported as `rightSignedShift`; this also fixed a latent P3-4
+`performDctDctTx` bug where `shift` is -2 for TX_64X64 spatial=0 and a plain
+`>>=` was undefined/zeroed the distortion (no P3-4 row hit it; full_tx row 18
+pins it). (6) The reference shifts each TU's spatial distortion (`<< 4`)
+before accumulating; the port originally shifted the accumulator and was
+fixed (full_tx rows 17,19 pin it). (7) FLAGGED pre-existing P3-1 defect, NOT
+fixed (append-only prefix): reference `svt_aom_init_xd`
+(adaptive_mv_pred.c:1061-1062) and `set_mi_row_col`
+(entropy_coding.c:4704-4705) set `xd->n8_w/n8_h = mi_size_wide/high[bsize] =
+bwidth>>2 / bheight>>2`, but the P3-1 fixture (main_p3rd.c:381-382,464-465,
+617-618) and `rd_cost.cpp:188` `n8W/n8H = blockSizeWide/High >> 3` use half
+that. `n8_w/n8_h` are read only by `set_txfm_ctxs`, after the tx-size bits
+are computed, so TX costs are identical; what differs is that the
+TX_MODE_SELECT write-back fills 4 of the block's 8 txfm-context entries per
+row. P3-6 full_tx rows set `g_xd.n8_w/n8_h = bsize>>3` to stay consistent
+with P3-1. Fix forward at the P3-10 re-baseline (change both to `>> 2` /
+`mi_size_wide` and re-baseline fc_txsz/fc_txsz_wrap + full_tx rows 4,5).
+(8) No driver switch-over (P3-10): drivers leave `txsEnabled` 0 and the
+existing 21 `.obu`/10 raws and their decode gates are untouched.
+
+**Checks at close.** full ctest 20/20 (time in the commit message); GATE
+920,805 B / 442 lines diff 0; golden_rdo 665,380 B / 6,586 lines diff 0;
+golden_p2search 60,034 B / 665 diff 0; golden_p3rd diff 0; 21 `.obu` + 10
+raws unchanged. `test_p3_2b_txb.cpp` row-count case updated 16 -> 19 tags
+and the three new tag counts (22/19/27); `test_p3_1_full_cost.cpp` (l16)
+row-count case likewise 16 -> 19 (missing this update was the only failed
+target in the first full ctest run: l16_rdo 369/370, 1 failed on
+`byTag.size() == 16`). Generator growth measured in P3-6:
+`svt_p3rd_gen.c` +1,044 lines / +57,967 B (5,708 -> 6,752 lines /
+341,079 -> 399,046 B).

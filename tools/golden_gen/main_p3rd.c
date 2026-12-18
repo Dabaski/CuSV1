@@ -1976,8 +1976,8 @@ static void emit_full_md_drl(void) {
     }
 }
 
-// The 18 full_md cases: each row carries its own inputs so the replay builds
-// the fixture from the row (the P3-4 convention). Column order:
+// The 19 full_md cases (case 0..18): each row carries its own inputs so the
+// replay builds the fixture from the row (the P3-4 convention). Column order:
 //   inputs: 0 case; 1-3 cand_mode[0..2]; 4-6 cand_rf0[0..2]; 7-9 cand_rf1[0..2];
 //     10 uv_mode; 11 mv0; 12 mv1; 13 pred0; 14 pred1; 15 interp_filters;
 //     16 motion_mode; 17 angle0; 18 angle1; 19 filter_intra; 20 tx_depth;
@@ -2005,7 +2005,7 @@ static void emit_full_md_drl(void) {
 //     137-142 wm_mat0_l1[0..5]; 143 skip_mode_allowed_after
 static void emit_full_md(void) {
     enum { kInputs = 78, kCols = 144 };
-    // Input rows: 18 cases built by a compact initializer.
+    // Input rows: 19 cases built by a compact initializer.
     //   mode[3] rf0[3] rf1[3] | uv mv0 mv1 pred0 pred1 interp motion angle0
     //   angle1 filter_intra tx_depth is_ii use_wedge w_idx w_sign comp_group
     //   comp_idx inter_type mask_type skip_allowed cand_skip has_coeff y u v
@@ -2026,7 +2026,8 @@ static void emit_full_md(void) {
         int pd, fixed, noise, qp, unipred, pal, pal_info, stage3, refcount;
         int stack[4];
     } kC[] = {
-        // 0: 3-cand sort, pd_pass 0 (NEARMV cost 3000 wins), tx/signals present
+        // 0: 3-cand sort, pd_pass 0: measured winner idx1 NEWMV (mode 16,
+        //    cost 3000); idx0 is NEARMV (mode 14, cost 5000)
         {{NEARMV, NEWMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0003FFFB, 0, 0x00050002, 0, 0, 0, 0, 0, 0, 1,
          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 3, 3, 2, 17, 9, 42,
          0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {5000, 3000, 7000}, {100, 90, 110}, {1000, 900, 1200},
@@ -2063,7 +2064,11 @@ static void emit_full_md(void) {
          1, 1, 2, -1, 1, 0, 3, 1, 0, 0, 1, 1, 1, 0, 2, 4, 5, 9, 3, 11,
          3, 2, {31, 32, 33, 34, 35, 36}, {41, 42, 43, 44, 45, 46}, 3, {4000, 5000, 6000}, {230, 240, 250},
          {2300, 2400, 2500}, 0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
-        // 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 -> skip_mode 1, skip 1
+        // 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 ->
+        //    measured skip 1, skip_mode 0, block_has_coeff 0, bf y/u/v 0/0/0:
+        //    the non-intrabc INTRA arm clears cand->skip_mode_allowed, so the
+        //    skip_mode gate does not fire (case 10 is the INTER skip_mode=1
+        //    + bf y/u/v 1/1/1 -> 0/0/0 row)
         {{DC_PRED, NEARESTMV, NEARMV}, {0, 1, 1}, {0, 0, 0}, 1, 0, 0, 0, 0, 0, 0, 5, -2, 3, 1,
          0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, 3, 0, 0, 0,
          0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {80, 90, 100}, {800, 900, 1000},
@@ -2344,6 +2349,524 @@ static void emit_full_md(void) {
     }
 }
 
+// ===========================================================================
+// Section 13 (P3-6): TX search rows.
+//   tx_dct_only <case> <bsize> <txDepth> <isInter> <reducedTxSet>
+//               <mdsDoTxt> <mdStage> <useTxShortcutsMds3> <performMds1>
+//               <bypassTxTh> <blockHasCoeff> <lumaFastDist> <bwidth> <bheight>
+//               <qpIndex> <result>
+//               search_dct_dct_only (product_coding_loop.c:4475-4503). The
+//               rows enumerate the early-1 arms (TXT off; MDS3 shortcut;
+//               bypass_tx_th shortcut) and the fall-through tx-size / ext-tx
+//               checks (64x64 > 32, DCT-only sets, 4x4, 8x8/16x16/32x32,
+//               inter/intra, reduced_tx_set).
+//   tx_start_end <case> <bsize> <blkOrgX> <blkOrgY> <alignedW> <alignedH>
+//                <shape> <isIntraMode> <mdsDoTxs> <txsEnabled> <candTxDepth>
+//                <performMds1> <mdStage> <bypassTxTh> <blockHasCoeff>
+//                <lumaFastDist> <bwidth> <bheight> <qpIndex>
+//                <mimicOnlyTx4x4> <intraSq> <intraNsq> <interSq> <interNsq>
+//                <startTxDepth> <endTxDepth>
+//                get_start_end_tx_depth (product_coding_loop.c:6635-6674),
+//                including the txs-enabled arms, the in-bounds gate, the
+//                class max-depth MIN (PART_N vs NSQ), the bypass_tx_th
+//                shortcut and the mimic_only_tx_4x4 force-4x4 arm.
+//   full_tx <case> <leaf> <bsize> <mode> <mdsDoChroma> <mdsDoTxt> <txMode>
+//           <txsEnabled> <mdsDoTxs> <interSq> <interNsq> <shape>
+//           <performMds1> <mdStage> <bypassTxTh> <blockHasCoeffIn>
+//           <lumaFastDist> <prevDepthCoeffExitTh> <quadrantThSf>
+//           <useTxShortcutsMds3> <applyPfOnCoeffs> <mimicOnlyTx4x4>
+//           <doSpatialSse> <skipCtx> <blkSkipDecision> <skipModeAllowed>
+//           <srcMode> <coeffRateEstLvl> <fullLambda> <qpIndex>
+//           <yEob0> <uEob0> <vEob0> <fullCost> <totalRate> <fullDist>
+//           <skipModeOut> <blockHasCoeff> <yHasCoeff> <uHasCoeff> <vHasCoeff>
+//           <cntNzCoeff> <txDepthOut> <txTypeY0> <txTypeUv> <quantDcY0>
+//           <digestReconY> <digestReconU> <digestReconV> <digestQuantY>
+//           <digestRecCoeffY> <aboveTxfm[0..7]> <leftTxfm[0..7]>
+//           full_loop_core on a 32x32 (or 64x64) INTER leaf with TXS
+//           enabled: perform_tx_partitioning at tx_depth 0..end, DCT-only
+//           tx_type_search, per-TU origins, tx-size bits (TX_MODE_SELECT),
+//           prev_depth_coeff_exit_th / quadrant_th_sf / bypass_tx_th /
+//           use_tx_shortcuts_mds3 shortcuts, and the update_tx_cand_bf winner
+//           commit. srcMode 0 = the Section 11 source, 1 = zero residual,
+//           2 = small residual (src = pred + ((r*3 + c*5 + leaf*7) % 5) - 2).
+//           The txfm-context arrays start at above[i] = (i*7+3)&0xFF,
+//           left[i] = (i*5+11)&0xFF and the first 8 bytes of each after the
+//           call are emitted (TX_MODE_SELECT rows write them).
+// ===========================================================================
+typedef struct FlTxBuf {
+    ModeDecisionCandidate       cand;
+    ModeDecisionCandidateBuffer bf;
+    EbPictureBufferDesc         pred, residual, recon, quant, rec_coeff;
+    uint8_t predY[64 * 64], predU[32 * 32], predV[32 * 32];
+    uint8_t resY[64 * 64 * 2], resU[32 * 32 * 2], resV[32 * 32 * 2];
+    uint8_t recY[64 * 64], recU[32 * 32], recV[32 * 32];
+    uint8_t quantY[64 * 64 * 4], recCoeffY[64 * 64 * 4];
+} FlTxBuf;
+static FlTxBuf g_tx1, g_tx2;
+static uint8_t flAboveCtx[64], flLeftCtx[64];
+static uint8_t flTxfmTop[64], flTxfmLft[64];
+static NeighborArrayUnit flTxfmNa;
+
+static void fl_txbuf_init(FlTxBuf* b, int y_stride, int uv_stride) {
+    memset(b, 0, sizeof(*b));
+    memset(b->predY, FL_SENTINEL, sizeof(b->predY));
+    memset(b->predU, FL_SENTINEL, sizeof(b->predU));
+    memset(b->predV, FL_SENTINEL, sizeof(b->predV));
+    memset(b->resY, FL_SENTINEL, sizeof(b->resY));
+    memset(b->resU, FL_SENTINEL, sizeof(b->resU));
+    memset(b->resV, FL_SENTINEL, sizeof(b->resV));
+    memset(b->recY, FL_SENTINEL, sizeof(b->recY));
+    memset(b->recU, FL_SENTINEL, sizeof(b->recU));
+    memset(b->recV, FL_SENTINEL, sizeof(b->recV));
+    memset(b->quantY, FL_SENTINEL, sizeof(b->quantY));
+    memset(b->recCoeffY, FL_SENTINEL, sizeof(b->recCoeffY));
+    b->bf.cand = &b->cand;
+    b->bf.pred = &b->pred;
+    b->bf.residual = &b->residual;
+    b->bf.recon = &b->recon;
+    b->bf.quant = &b->quant;
+    b->bf.rec_coeff = &b->rec_coeff;
+    b->pred.y_buffer = b->predY; b->pred.u_buffer = b->predU; b->pred.v_buffer = b->predV;
+    b->pred.y_stride = (uint32_t)y_stride; b->pred.u_stride = (uint32_t)uv_stride;
+    b->pred.v_stride = (uint32_t)uv_stride;
+    b->residual.y_buffer = b->resY; b->residual.u_buffer = b->resU; b->residual.v_buffer = b->resV;
+    b->residual.y_stride = (uint32_t)y_stride; b->residual.u_stride = (uint32_t)uv_stride;
+    b->residual.v_stride = (uint32_t)uv_stride;
+    b->recon.y_buffer = b->recY; b->recon.u_buffer = b->recU; b->recon.v_buffer = b->recV;
+    b->recon.y_stride = (uint32_t)y_stride; b->recon.u_stride = (uint32_t)uv_stride;
+    b->recon.v_stride = (uint32_t)uv_stride;
+    b->quant.y_buffer = b->quantY; b->quant.u_buffer = b->quantY; b->quant.v_buffer = b->quantY;
+    b->quant.y_stride = (uint32_t)y_stride; b->quant.u_stride = (uint32_t)y_stride;
+    b->quant.v_stride = (uint32_t)y_stride;
+    b->rec_coeff.y_buffer = b->recCoeffY; b->rec_coeff.u_buffer = b->recCoeffY;
+    b->rec_coeff.v_buffer = b->recCoeffY;
+    b->rec_coeff.y_stride = (uint32_t)y_stride; b->rec_coeff.u_stride = (uint32_t)y_stride;
+    b->rec_coeff.v_stride = (uint32_t)y_stride;
+}
+
+static void fl_tx_setup_common(void) {
+    int i;
+    fl_txbuf_init(&g_tx1, fl.y_stride, fl.uv_stride);
+    fl_txbuf_init(&g_tx2, fl.y_stride, fl.uv_stride);
+    fl.ctx.cand_bf_tx_depth_1 = &g_tx1.bf;
+    fl.ctx.cand_bf_tx_depth_2 = &g_tx2.bf;
+    fl.ctx.above_txfm_context = flAboveCtx;
+    fl.ctx.left_txfm_context = flLeftCtx;
+    memset(flAboveCtx, FL_SENTINEL, sizeof(flAboveCtx));
+    memset(flLeftCtx, FL_SENTINEL, sizeof(flLeftCtx));
+    for (i = 0; i < 64; ++i) {
+        flTxfmTop[i] = (uint8_t)((i * 7 + 3) & 0xFF);
+        flTxfmLft[i] = (uint8_t)((i * 5 + 11) & 0xFF);
+    }
+    flTxfmNa.left_array = flTxfmLft;
+    flTxfmNa.top_array = flTxfmTop;
+    fl.ctx.txfm_context_array = &flTxfmNa;
+    fl.blk.av1xd = &g_xd;
+    g_xd.mi = g_miPtr;
+    g_miPtr[0] = &g_cur;
+    g_xd.above_mbmi = &g_above;
+    g_xd.left_mbmi = &g_left;
+}
+
+// TXS small-eob residual source (srcMode 3): residual = +-16 on the block's
+// top-left 8x8 (so the 32x32 depth-0 eob is 113 < 255), plus +12 at the
+// smaller-TU origins (16,0), (0,16), (16,16), (8,8). At +12 the
+// coefficient is 96: depth-0's q=112 rounds it to 0 (no eob change), while a
+// sub-TU's local DC uses q=93 and keeps qc=1, so the smaller TUs win unless
+// prev_depth_coeff_exit_th skips them.
+static void fl_fill_src_tx_block8(void) {
+    const int bx = fl.ctx.blk_org_x, by = fl.ctx.blk_org_y;
+    const int bw = fl.geom.bwidth, bh = fl.geom.bheight;
+    const int leaf = (bx >> 5) + ((by >> 5) << 1);
+    int r, c;
+    fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 0);
+    for (r = 0; r < bh; ++r) {
+        for (c = 0; c < bw; ++c) {
+            int delta = 0;
+            if (r < 8 && c < 8) delta = (((r + c + leaf) & 1) ? 16 : -16);
+            if ((r == 16 && c == 0) || (r == 0 && c == 16) || (r == 16 && c == 16) ||
+                (r == 8 && c == 8))
+                delta = 12;
+            flSrcY[(by + r) * 64 + (bx + c)] =
+                (uint8_t)CLIP3(0, 255, (int)flPredYB[r * fl.y_stride + c] + delta);
+        }
+    }
+    for (r = 0; r < (int)fl.geom.bheight_uv; ++r) {
+        for (c = 0; c < (int)fl.geom.bwidth_uv; ++c) {
+            flSrcU[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredUB[r * fl.uv_stride + c];
+            flSrcV[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredVB[r * fl.uv_stride + c];
+        }
+    }
+}
+
+// TXS small-residual source: src = pred + ((r*3 + c*5 + leaf*7) % 5) - 2.
+static void fl_fill_src_tx_small(void) {
+    const int bx = fl.ctx.blk_org_x, by = fl.ctx.blk_org_y;
+    const int bw = fl.geom.bwidth, bh = fl.geom.bheight;
+    const int leaf = (bx >> 5) + ((by >> 5) << 1);
+    int r, c;
+    fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 0);
+    for (r = 0; r < bh; ++r) {
+        for (c = 0; c < bw; ++c) {
+            const int delta = ((r * 3 + c * 5 + leaf * 7) % 5) - 2;
+            const int v = (int)flPredYB[r * fl.y_stride + c] + delta;
+            flSrcY[(by + r) * 64 + (bx + c)] = (uint8_t)CLIP3(0, 255, v);
+        }
+    }
+    for (r = 0; r < (int)fl.geom.bheight_uv; ++r) {
+        for (c = 0; c < (int)fl.geom.bwidth_uv; ++c) {
+            flSrcU[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredUB[r * fl.uv_stride + c];
+            flSrcV[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredVB[r * fl.uv_stride + c];
+        }
+    }
+}
+
+static void emit_tx_dct_only(void) {
+    static const struct {
+        int bsize, txDepth, isInter, reduced, mdsDoTxt, mdStage, useTx, performMds1,
+            bypass, blockHasCoeff, lumaFastDist, qp;
+    } kC[] = {
+        /* 0 */ {BLOCK_32X32, 0, 1, 0, 0, 3, 0, 1, 0, 0, 0, 100},
+        /* 1 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 1, 1, 0, 0, 0, 100},
+        /* 2 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 0, 100, 100},
+        /* 3 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 0, 20000, 100},
+        /* 4 */ {BLOCK_32X32, 0, 1, 0, 1, 2, 0, 1, 10, 0, 100, 100},
+        /* 5 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 0, 10, 0, 100, 100},
+        /* 6 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 1, 100, 100},
+        /* 7 */ {BLOCK_64X64, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 8 */ {BLOCK_16X16, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 9 */ {BLOCK_16X16, 0, 1, 1, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 10 */ {BLOCK_8X8, 1, 1, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 11 */ {BLOCK_8X8, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 12 */ {BLOCK_8X8, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 13 */ {BLOCK_32X32, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 14 */ {BLOCK_16X16, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 15 */ {BLOCK_4X4, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 16 */ {BLOCK_4X4, 0, 1, 0, 1, 1, 0, 1, 0, 0, 0, 100},
+        /* 17 */ {BLOCK_32X32, 0, 1, 1, 1, 3, 1, 1, 0, 0, 0, 100},
+        /* 18 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 0, 10240, 100},
+        /* 19 */ {BLOCK_32X32, 0, 1, 0, 1, 2, 0, 1, 10, 0, 20000, 100},
+        /* 20 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 0, 0, 100},
+        /* 21 */ {BLOCK_32X32, 0, 1, 0, 1, 3, 0, 1, 10, 0, 0, 0},
+    };
+    int ci;
+    long long row[17];
+    for (ci = 0; ci < (int)(sizeof(kC) / sizeof(kC[0])); ++ci) {
+        const int bsize = kC[ci].bsize;
+        memset(&fl, 0, sizeof(fl));
+        fl.ppcs.frm_hdr.reduced_tx_set = (uint8_t)kC[ci].reduced;
+        fl.pcs.ppcs = &fl.ppcs;
+        fl.geom.bsize = (BlockSize)bsize;
+        fl.geom.bwidth = block_size_wide[bsize];
+        fl.geom.bheight = block_size_high[bsize];
+        fl.ctx.blk_geom = &fl.geom;
+        fl.ctx.qp_index = (uint8_t)kC[ci].qp;
+        fl.ctx.mds_do_txt = (uint8_t)kC[ci].mdsDoTxt;
+        fl.ctx.md_stage = (uint8_t)kC[ci].mdStage;
+        fl.ctx.use_tx_shortcuts_mds3 = (uint8_t)kC[ci].useTx;
+        fl.ctx.perform_mds1 = (uint8_t)kC[ci].performMds1;
+        fl.ctx.tx_shortcut_ctrls.bypass_tx_th = (uint32_t)kC[ci].bypass;
+        fl.cand.block_mi.mode = kC[ci].isInter ? NEARESTMV : DC_PRED;
+        fl.bf.cand = &fl.cand;
+        fl.bf.block_has_coeff = (uint8_t)kC[ci].blockHasCoeff;
+        fl.bf.luma_fast_dist = (uint64_t)kC[ci].lumaFastDist;
+        {
+            const bool r = search_dct_dct_only(&fl.pcs, &fl.ctx, &fl.bf, (uint8_t)kC[ci].txDepth,
+                                               (uint8_t)kC[ci].isInter);
+            row[0] = ci;
+            row[1] = bsize;
+            row[2] = kC[ci].txDepth;
+            row[3] = kC[ci].isInter;
+            row[4] = kC[ci].reduced;
+            row[5] = kC[ci].mdsDoTxt;
+            row[6] = kC[ci].mdStage;
+            row[7] = kC[ci].useTx;
+            row[8] = kC[ci].performMds1;
+            row[9] = kC[ci].bypass;
+            row[10] = kC[ci].blockHasCoeff;
+            row[11] = kC[ci].lumaFastDist;
+            row[12] = block_size_wide[bsize];
+            row[13] = block_size_high[bsize];
+            row[14] = kC[ci].qp;
+            row[15] = r ? 1 : 0;
+            print_row("tx_dct_only", row, 16);
+        }
+    }
+}
+
+static void emit_tx_start_end(void) {
+    static const struct {
+        int bsize, bx, by, aw, ah, shape, isIntra, mdsDoTxs, txsEnabled, candTxDepth,
+            performMds1, mdStage, bypass, blockHasCoeff, lumaFastDist, qp, mimic,
+            intraSq, intraNsq, interSq, interNsq;
+    } kC[] = {
+        /* 0 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 1 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 1, 2},
+        /* 2 */ {BLOCK_32X32, 0, 0, 64, 64, PART_H, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 0},
+        /* 3 */ {BLOCK_32X32, 40, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 4 */ {BLOCK_32X32, 0, 40, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 5 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 0, 2, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 6 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 0, 1, 1, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 7 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 10, 0, 100, 100, 0, 2, 2, 2, 2},
+        /* 8 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 10, 0, 20000, 100, 0, 2, 2, 2, 2},
+        /* 9 */ {BLOCK_8X8, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 1, 2, 2, 2, 2},
+        /* 10 */ {BLOCK_8X8, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 1, 2, 2, 2, 2},
+        /* 11 */ {BLOCK_8X8, 0, 0, 64, 64, PART_N, 0, 0, 1, 0, 1, 3, 0, 0, 0, 100, 1, 2, 2, 2, 2},
+        /* 12 */ {BLOCK_16X16, 0, 0, 64, 64, PART_N, 1, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 1, 0, 2, 2},
+        /* 13 */ {BLOCK_32X16, 0, 0, 64, 64, PART_H, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 1},
+        /* 14 */ {BLOCK_4X4, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 15 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 10, 0, 10240, 100, 0, 2, 2, 2, 2},
+        /* 16 */ {BLOCK_32X32, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 2, 10, 0, 100, 100, 0, 2, 2, 2, 2},
+        /* 17 */ {BLOCK_64X64, 0, 0, 64, 64, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+        /* 18 */ {BLOCK_128X128, 0, 0, 128, 128, PART_N, 0, 1, 1, 0, 1, 3, 0, 0, 0, 100, 0, 2, 2, 2, 2},
+    };
+    int ci;
+    long long row[26];
+    for (ci = 0; ci < (int)(sizeof(kC) / sizeof(kC[0])); ++ci) {
+        uint8_t start = 0xAA, end = 0xAA;
+        memset(&fl, 0, sizeof(fl));
+        fl.ppcs.aligned_width = (uint16_t)kC[ci].aw;
+        fl.ppcs.aligned_height = (uint16_t)kC[ci].ah;
+        fl.pcs.ppcs = &fl.ppcs;
+        fl.pcs.mimic_only_tx_4x4 = (uint8_t)kC[ci].mimic;
+        fl.geom.bsize = (BlockSize)kC[ci].bsize;
+        fl.geom.bwidth = block_size_wide[kC[ci].bsize];
+        fl.geom.bheight = block_size_high[kC[ci].bsize];
+        fl.geom.sq_size = (uint8_t)(block_size_wide[kC[ci].bsize] > block_size_high[kC[ci].bsize]
+                                        ? block_size_wide[kC[ci].bsize]
+                                        : block_size_high[kC[ci].bsize]);
+        fl.ctx.blk_geom = &fl.geom;
+        fl.ctx.blk_org_x = (uint16_t)kC[ci].bx;
+        fl.ctx.blk_org_y = (uint16_t)kC[ci].by;
+        fl.ctx.shape = (uint8_t)kC[ci].shape;
+        fl.ctx.qp_index = (uint8_t)kC[ci].qp;
+        fl.ctx.txs_ctrls.enabled = (uint8_t)kC[ci].txsEnabled;
+        fl.ctx.txs_ctrls.intra_class_max_depth_sq = (uint8_t)kC[ci].intraSq;
+        fl.ctx.txs_ctrls.intra_class_max_depth_nsq = (uint8_t)kC[ci].intraNsq;
+        fl.ctx.txs_ctrls.inter_class_max_depth_sq = (uint8_t)kC[ci].interSq;
+        fl.ctx.txs_ctrls.inter_class_max_depth_nsq = (uint8_t)kC[ci].interNsq;
+        fl.ctx.mds_do_txs = (uint8_t)kC[ci].mdsDoTxs;
+        fl.ctx.perform_mds1 = (uint8_t)kC[ci].performMds1;
+        fl.ctx.md_stage = (uint8_t)kC[ci].mdStage;
+        fl.ctx.tx_shortcut_ctrls.bypass_tx_th = (uint32_t)kC[ci].bypass;
+        fl.cand.block_mi.mode = kC[ci].isIntra ? DC_PRED : NEARESTMV;
+        fl.cand.block_mi.tx_depth = (uint8_t)kC[ci].candTxDepth;
+        fl.bf.cand = &fl.cand;
+        fl.bf.block_has_coeff = (uint8_t)kC[ci].blockHasCoeff;
+        fl.bf.luma_fast_dist = (uint64_t)kC[ci].lumaFastDist;
+        get_start_end_tx_depth(&fl.pcs, &fl.ctx, &fl.bf, &start, &end);
+        row[0] = ci;
+        row[1] = kC[ci].bsize;
+        row[2] = kC[ci].bx;
+        row[3] = kC[ci].by;
+        row[4] = kC[ci].aw;
+        row[5] = kC[ci].ah;
+        row[6] = kC[ci].shape;
+        row[7] = kC[ci].isIntra;
+        row[8] = kC[ci].mdsDoTxs;
+        row[9] = kC[ci].txsEnabled;
+        row[10] = kC[ci].candTxDepth;
+        row[11] = kC[ci].performMds1;
+        row[12] = kC[ci].mdStage;
+        row[13] = kC[ci].bypass;
+        row[14] = kC[ci].blockHasCoeff;
+        row[15] = kC[ci].lumaFastDist;
+        row[16] = block_size_wide[kC[ci].bsize];
+        row[17] = block_size_high[kC[ci].bsize];
+        row[18] = kC[ci].qp;
+        row[19] = kC[ci].mimic;
+        row[20] = kC[ci].intraSq;
+        row[21] = kC[ci].intraNsq;
+        row[22] = kC[ci].interSq;
+        row[23] = kC[ci].interNsq;
+        row[24] = start;
+        row[25] = end;
+        print_row("tx_start_end", row, 26);
+    }
+}
+
+static void emit_full_tx(void) {
+    static const struct {
+        int leaf, bsize, mode, mdsDoChroma, mdsDoTxt, txMode, txsEnabled, mdsDoTxs,
+            interSq, interNsq, shape, performMds1, mdStage, bypass, blockHasCoeffIn,
+            lumaFastDist, prevDepthExit, quadrantTh, useTx, applyPf, mimic, spatial,
+            skipCtx, blkSkipDecision, skipModeAllowed, srcMode, coeffLvl, qp;
+    } kC[] = {
+        /* 0 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 1 */ {1, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1, 100},
+        /* 2 */ {2, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 100},
+        /* 3 */ {3, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 4 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_SELECT, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 5 */ {1, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_SELECT, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 6 */ {2, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 1, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 7 */ {0, BLOCK_32X32, NEARESTMV, 1, 1, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 8 */ {1, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 9 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 100},
+        /* 10 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 100},
+        /* 11 */ {2, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 10, 0, 0, 0, 1, 1, 0, 0, 0, 1, 100},
+        /* 12 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 0, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 13 */ {0, BLOCK_32X32, NEARESTMV, 1, 1, TX_MODE_LARGEST, 1, 1, 0, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 14 */ {0, BLOCK_32X32, NEARESTMV, 1, 1, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 10, 0, 100, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 100},
+        /* 15 */ {0, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100},
+        /* 16 */ {1, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 100},
+        /* 17 */ {0, BLOCK_64X64, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 18 */ {2, BLOCK_64X64, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 19 */ {3, BLOCK_64X64, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 100},
+        /* 20 */ {3, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 100},
+        /* 21 */ {3, BLOCK_32X32, NEARESTMV, 0, 1, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 22 */ {3, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 23 */ {3, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 100},
+        /* 24 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 1, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 3, 1, 100},
+        /* 25 */ {0, BLOCK_32X32, NEARESTMV, 1, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 1, 100},
+        /* 26 */ {3, BLOCK_32X32, NEARESTMV, 0, 0, TX_MODE_LARGEST, 1, 1, 2, 2, PART_N, 1, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 100},
+    };
+    int ci;
+    long long row[80];
+    init_default_rate_tables(&g_flMe, &g_flFc, 100);
+    {
+        int c, cat, d;
+        for (c = 0; c < SKIP_CONTEXTS; ++c) {
+            g_flMe.skip_fac_bits[c][0] = 100 + c * 17;
+            g_flMe.skip_fac_bits[c][1] = 60 + c * 19;
+            g_flMe.skip_mode_fac_bits[c][0] = 150 + c * 23;
+            g_flMe.skip_mode_fac_bits[c][1] = 12 + c * 3;
+        }
+        for (cat = 0; cat < 4; ++cat)
+            for (c = 0; c < 3; ++c)
+                for (d = 0; d <= MAX_TX_DEPTH; ++d)
+                    g_flMe.tx_size_fac_bits[cat][c][d] = 300 + cat * 41 + c * 13 + d * 5;
+        for (c = 0; c < 21; ++c) {
+            g_flMe.txfm_partition_fac_bits[c][0] = 400 + c * 11;
+            g_flMe.txfm_partition_fac_bits[c][1] = 450 + c * 13;
+        }
+    }
+    for (ci = 0; ci < (int)(sizeof(kC) / sizeof(kC[0])); ++ci) {
+        const int bsize = kC[ci].bsize;
+        const int y_stride = (bsize == BLOCK_64X64) ? 64 : 32;
+        const int leaf = kC[ci].leaf;
+        const int bx = (bsize == BLOCK_64X64) ? 0 : (leaf & 1) * 32;
+        const int by = (bsize == BLOCK_64X64) ? 0 : (leaf >> 1) * 32;
+        int k = 0, i;
+        fl_setup(bsize, bx, by, kC[ci].mode);
+        fl_tx_setup_common();
+        fl.cand.block_mi.ref_frame[0] = LAST_FRAME;
+        fl.cand.block_mi.ref_frame[1] = INTRA_FRAME;
+        g_cur.block_mi.mode = kC[ci].mode;
+        g_cur.block_mi.ref_frame[0] = LAST_FRAME;
+        g_cur.block_mi.ref_frame[1] = INTRA_FRAME;
+        g_cur.block_mi.use_intrabc = 0;
+        g_cur.bsize = (BlockSize)bsize;
+        // P3-1 fixture convention: xd->n8_w/n8_h = bwidth/bheight >> 3 (the
+        // P3-1 fc_txsz rows' set_txfm_ctxs drive; see the named deviation).
+        g_xd.n8_w = (uint8_t)(block_size_wide[bsize] >> 3);
+        g_xd.n8_h = (uint8_t)(block_size_high[bsize] >> 3);
+        memset(flSrcY, 0, sizeof(flSrcY));
+        memset(flSrcU, 0, sizeof(flSrcU));
+        memset(flSrcV, 0, sizeof(flSrcV));
+        if (kC[ci].srcMode == 0) {
+            fl_fill_src_normal();
+        } else if (kC[ci].srcMode == 1) {
+            fl_fill_src_zero_residual();
+        } else if (kC[ci].srcMode == 3) {
+            fl_fill_src_tx_block8();
+        } else {
+            fl_fill_src_tx_small();
+        }
+        fl.ctx.mds_do_chroma = (uint8_t)kC[ci].mdsDoChroma;
+        fl.ctx.mds_do_txt = (uint8_t)kC[ci].mdsDoTxt;
+        fl.ctx.mds_do_spatial_sse = (uint8_t)kC[ci].spatial;
+        fl.ctx.txs_ctrls.enabled = (uint8_t)kC[ci].txsEnabled;
+        fl.ctx.txs_ctrls.inter_class_max_depth_sq = (uint8_t)kC[ci].interSq;
+        fl.ctx.txs_ctrls.inter_class_max_depth_nsq = (uint8_t)kC[ci].interNsq;
+        fl.ctx.txs_ctrls.prev_depth_coeff_exit_th = (uint8_t)kC[ci].prevDepthExit;
+        fl.ctx.txs_ctrls.quadrant_th_sf = kC[ci].quadrantTh;
+        fl.ctx.mds_do_txs = (uint8_t)kC[ci].mdsDoTxs;
+        fl.ctx.shape = (uint8_t)kC[ci].shape;
+        fl.ctx.perform_mds1 = (uint8_t)kC[ci].performMds1;
+        fl.ctx.md_stage = (uint8_t)kC[ci].mdStage;
+        fl.ctx.tx_shortcut_ctrls.bypass_tx_th = (uint32_t)kC[ci].bypass;
+        fl.ctx.tx_shortcut_ctrls.apply_pf_on_coeffs = (uint8_t)kC[ci].applyPf;
+        fl.ctx.use_tx_shortcuts_mds3 = (uint8_t)kC[ci].useTx;
+        fl.ctx.skip_coeff_ctx = (uint8_t)kC[ci].skipCtx;
+        fl.ctx.skip_mode_ctx = (uint8_t)kC[ci].skipCtx;
+        fl.ctx.blk_skip_decision = (uint8_t)kC[ci].blkSkipDecision;
+        fl.ctx.rate_est_ctrls.coeff_rate_est_lvl = (uint8_t)kC[ci].coeffLvl;
+        fl.ctx.qp_index = (uint8_t)kC[ci].qp;
+        fl.ppcs.frm_hdr.tx_mode = (TxMode)kC[ci].txMode;
+        fl.bf.block_has_coeff = (uint8_t)kC[ci].blockHasCoeffIn;
+        fl.bf.luma_fast_dist = (uint64_t)kC[ci].lumaFastDist;
+        fl.cand.skip_mode_allowed = (uint8_t)kC[ci].skipModeAllowed;
+        fl.bf.fast_luma_rate = 100 + leaf * 11;
+        fl.bf.fast_chroma_rate = 40 + leaf * 7;
+        if (!kC[ci].mdsDoChroma) {
+            fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 7);
+            fl.bf.valid_luma_pred = 1;
+        } else {
+            fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 0);
+        }
+        {
+            BlockLocation loc;
+            loc.input_origin_index = (uint32_t)(by * 64 + bx);
+            loc.input_cb_origin_in_index = (uint32_t)((by >> 1) * 32 + (bx >> 1));
+            full_loop_core(&fl.pcs, &fl.ctx, &fl.bf, &fl.src, &loc);
+        }
+        row[k++] = ci;
+        row[k++] = leaf;
+        row[k++] = bsize;
+        row[k++] = kC[ci].mode;
+        row[k++] = kC[ci].mdsDoChroma;
+        row[k++] = kC[ci].mdsDoTxt;
+        row[k++] = kC[ci].txMode;
+        row[k++] = kC[ci].txsEnabled;
+        row[k++] = kC[ci].mdsDoTxs;
+        row[k++] = kC[ci].interSq;
+        row[k++] = kC[ci].interNsq;
+        row[k++] = kC[ci].shape;
+        row[k++] = kC[ci].performMds1;
+        row[k++] = kC[ci].mdStage;
+        row[k++] = kC[ci].bypass;
+        row[k++] = kC[ci].blockHasCoeffIn;
+        row[k++] = kC[ci].lumaFastDist;
+        row[k++] = kC[ci].prevDepthExit;
+        row[k++] = kC[ci].quadrantTh;
+        row[k++] = kC[ci].useTx;
+        row[k++] = kC[ci].applyPf;
+        row[k++] = kC[ci].mimic;
+        row[k++] = kC[ci].spatial;
+        row[k++] = kC[ci].skipCtx;
+        row[k++] = kC[ci].blkSkipDecision;
+        row[k++] = kC[ci].skipModeAllowed;
+        row[k++] = kC[ci].srcMode;
+        row[k++] = kC[ci].coeffLvl;
+        row[k++] = 33847;
+        row[k++] = kC[ci].qp;
+        row[k++] = fl.bf.eob.y[0];
+        row[k++] = fl.bf.eob.u[0];
+        row[k++] = fl.bf.eob.v[0];
+        row[k++] = (long long)fl.full_cost;
+        row[k++] = (long long)fl.bf.total_rate;
+        row[k++] = (long long)fl.bf.full_dist;
+        row[k++] = fl.cand.block_mi.skip_mode;
+        row[k++] = fl.bf.block_has_coeff;
+        row[k++] = fl.bf.y_has_coeff;
+        row[k++] = fl.bf.u_has_coeff;
+        row[k++] = fl.bf.v_has_coeff;
+        row[k++] = fl.bf.cnt_nz_coeff;
+        row[k++] = fl.cand.block_mi.tx_depth;
+        row[k++] = fl.cand.transform_type[0];
+        row[k++] = fl.cand.transform_type_uv;
+        row[k++] = fl.bf.quant_dc.y[0];
+        row[k++] = (long long)fl_digest_plane(flReconYB, 32, 32, fl.y_stride);
+        row[k++] = (long long)fl_digest_plane(flReconUB, 16, 16, fl.uv_stride);
+        row[k++] = (long long)fl_digest_plane(flReconVB, 16, 16, fl.uv_stride);
+        row[k++] = (long long)fl_digest_plane(flQuantYB, y_stride, y_stride, fl.y_stride);
+        row[k++] = (long long)fl_digest_plane(flRecCoeffYB, y_stride, y_stride, fl.y_stride);
+        for (i = 0; i < 8; ++i) row[k++] = fl.ctx.above_txfm_context[i];
+        for (i = 0; i < 8; ++i) row[k++] = fl.ctx.left_txfm_context[i];
+        print_row("full_tx", row, k);
+    }
+}
+
 static void emit_full_loop(void) {
     int c;
     init_default_rate_tables(&g_flMe, &g_flFc, 100);
@@ -2378,5 +2901,8 @@ int main(void) {
     emit_full_loop();
     emit_full_md_drl();
     emit_full_md();
+    emit_tx_dct_only();
+    emit_tx_start_end();
+    emit_full_tx();
     return 0;
 }

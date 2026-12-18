@@ -48,6 +48,9 @@
 #define SVT_EFFECTIVE_HBD_MD(v) (0 ? (v) : 0)             // pinned CONFIG_ENABLE_HIGH_BIT_DEPTH 0 (EbConfigMacros.h:55-57)
 #define RDDIV_BITS 7                                      // rd_cost.h:34
 #define AV1_PROB_COST_SHIFT 9                             // md_rate_estimation.h:29
+#define DIVIDE_AND_ROUND(x, y) (((x) + ((y) >> 1)) / (y)) // utility.h:96
+#define MAX_QP_VALUE 63                                   // definitions.h:1646
+#define MAX_MODE_COST (13754408443200LL * 8)              // coding_unit.h:37
 #define CONFIG_ENABLE_INTER_COMPOUND 1                    // EbConfigMacros.h:186-187 (non-RTC default)
 #define CONFIG_ENABLE_INTRA_BC 1                          // EbConfigMacros.h:213-214 (non-RTC default)
 #define I_SLICE 1                                         // definitions.h:1876 (SliceType)
@@ -154,8 +157,10 @@ typedef enum {
     FLIPADST_DCT = 4, DCT_FLIPADST = 5, FLIPADST_FLIPADST = 6,
     ADST_FLIPADST = 7, FLIPADST_ADST = 8, IDTX = 9,
     V_DCT = 10, H_DCT = 11, V_ADST = 12, H_ADST = 13, V_FLIPADST = 14, H_FLIPADST = 15,
-    TX_TYPES = 16,
+    TX_TYPES = 16, INVALID_TX_TYPE = 17,
 } TxType;
+#define MAX_TX_TYPE_GROUP 6
+typedef uint8_t* EbByte;  // definitions.h:1845
 
 // PredictionMode (definitions.h:1167-1206).
 typedef enum {
@@ -655,10 +660,16 @@ typedef struct PictureParentControlSet {
 // static_config.ac_bias window get_effective_ac_bias reads.
 typedef struct EbSvtAv1EncConfiguration {
     double ac_bias;
+    uint32_t qp;  // P3-6: svt_aom_get_qp_based_th_scaling_factors arg (gated)
 } EbSvtAv1EncConfiguration;
 typedef struct SequenceControlSet {
     EbSvtAv1EncConfiguration static_config;
     uint8_t input_resolution;  // P3-5: derive_ssim_threshold_factor_for_full_md (gated)
+    // P3-6: scs->qp_based_th_scaling_ctrls.txt_qp_based_th_scaling (TXT satd
+    // threshold arm; gated off in the oracle rows).
+    struct {
+        uint8_t txt_qp_based_th_scaling;
+    } qp_based_th_scaling_ctrls;
     // P3-5: scs->vq_ctrls.sharpness_ctrls.unipred_bias (the unipred bias gate).
     struct {
         struct {
@@ -674,6 +685,7 @@ typedef struct PictureControlSet {
     SequenceControlSet*      scs;         // P3-4: ac_bias
     EbPictureBufferDesc*     input_frame16bit;  // P3-4: hbd input (unused in the 8-bit fold)
     uint8_t                  temporal_layer_index;  // P3-4: ac_bias gate
+    uint8_t                  mimic_only_tx_4x4;  // P3-6: get_start_end_tx_depth force-4x4 gate
 } PictureControlSet;
 
 // MdRateEstCtrls (md_process.h:763-770), the consumed fields.
@@ -693,6 +705,19 @@ typedef enum TxCoeffShape {
     N4_SHAPE      = 2,
     ONLY_DC_SHAPE = 3,
 } TxCoeffShape;
+// definitions.h: (Part, verbatim order; P3-6 get_start_end_tx_depth reads PART_N).
+typedef enum {
+    PART_N,
+    PART_H,
+    PART_V,
+    PART_H4,
+    PART_V4,
+    PART_HA,
+    PART_HB,
+    PART_VA,
+    PART_VB,
+    PART_S
+} Part;
 typedef struct PfCtrls {
     TxCoeffShape pf_shape;
 } PfCtrls;
@@ -709,11 +734,28 @@ typedef struct CflCtrls {
 } CflCtrls;
 typedef struct TxsControls {
     uint8_t enabled;
+    uint8_t prev_depth_coeff_exit_th;
     uint8_t intra_class_max_depth_sq;
     uint8_t intra_class_max_depth_nsq;
     uint8_t inter_class_max_depth_sq;
     uint8_t inter_class_max_depth_nsq;
+    int     depth1_txt_group_offset;
+    int     depth2_txt_group_offset;
+    int32_t quadrant_th_sf;
 } TxsControls;
+typedef struct TxtControls {
+    uint8_t  enabled;
+    uint8_t  txt_group_inter_lt_16x16;
+    uint8_t  txt_group_inter_gt_eq_16x16;
+    uint8_t  txt_group_intra_lt_16x16;
+    uint8_t  txt_group_intra_gt_eq_16x16;
+    uint32_t early_exit_dist_th;
+    uint32_t early_exit_coeff_th;
+    uint16_t satd_early_exit_th_intra;
+    uint16_t satd_early_exit_th_inter;
+    uint16_t txt_rate_cost_th;
+    uint16_t satd_th_q_weight;
+} TxtControls;
 
 // BlockLocation (md_process.h / block_location): the two input origins
 // full_loop_core reads (flattened to a parameter in the port).
@@ -769,6 +811,8 @@ typedef struct ModeDecisionContext {
     uint8_t                  mds_do_spatial_sse;
     uint8_t                  mds_do_chroma;
     uint8_t                  mds_do_ifs;
+    uint8_t                  mds_do_txs;   // P3-6: TXS depth search gate
+    uint8_t                  mds_do_txt;   // P3-6: TXT search gate (search_dct_dct_only)
     uint8_t                  md_stage;
     uint32_t                 txb_itr;        // P3-4: perform_dct_dct_tx writes (0)
     uint32_t                 txb_1d_offset;  // P3-4: perform_dct_dct_tx writes (0)
@@ -800,6 +844,16 @@ typedef struct ModeDecisionContext {
     TxShortcutCtrls          tx_shortcut_ctrls;
     CflCtrls                 cfl_ctrls;
     TxsControls              txs_ctrls;
+    TxtControls              txt_ctrls;        // P3-6: tx_type_search (TXT arms gated off)
+    uint8_t                  shape;            // P3-6: get_start_end_tx_depth PART_N gate
+    // P3-6: the depth-1/2 candidate buffers (real structs in main_p3rd.c).
+    ModeDecisionCandidateBuffer* cand_bf_tx_depth_1;
+    ModeDecisionCandidateBuffer* cand_bf_tx_depth_2;
+    // P3-6: the per-tx-type scratch buffer tables tx_type_search indexes in
+    // its non-DCT arm (gated: only_dct_dct rows never reach them).
+    EbPictureBufferDesc*     recon_coeff_ptr[16];
+    EbPictureBufferDesc*     recon_ptr[16];
+    EbPictureBufferDesc*     quant_coeff_ptr[16];
     EbPictureBufferDesc*     tx_coeffs;
     uint8_t*                 cfl_temp_luma_recon;
     uint16_t*                cfl_temp_luma_recon16bit;
@@ -882,25 +936,6 @@ static void opt_non_translation_motion_mode(PictureControlSet* pcs, ModeDecision
                                             ModeDecisionCandidateBuffer* cand_bf, ModeDecisionCandidate* cand) {
     (void)pcs; (void)ctx; (void)cand_bf; (void)cand;
 }
-static INLINE bool search_dct_dct_only(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                       ModeDecisionCandidateBuffer* cand_bf, uint8_t tx_depth, uint8_t is_inter) {
-    (void)pcs; (void)ctx; (void)cand_bf; (void)tx_depth; (void)is_inter;
-    return true;  // TXT off
-}
-static void get_start_end_tx_depth(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                   ModeDecisionCandidateBuffer* cand_bf, uint8_t* start_tx_depth,
-                                   uint8_t* end_tx_depth) {
-    (void)pcs; (void)ctx; (void)cand_bf;
-    *start_tx_depth = *end_tx_depth = 0;  // TXS off
-}
-static void perform_tx_partitioning(ModeDecisionCandidateBuffer* cand_bf, ModeDecisionContext* ctx,
-                                    PictureControlSet* pcs, uint8_t start_tx_depth, uint8_t end_tx_depth,
-                                    uint32_t qindex, uint64_t* y_coeff_bits,
-                                    uint64_t y_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL]) {
-    (void)cand_bf; (void)ctx; (void)pcs; (void)start_tx_depth; (void)end_tx_depth; (void)qindex;
-    (void)y_coeff_bits; (void)y_full_distortion;
-    assert(0 && "P3-4 oracle: perform_tx_partitioning is gated off (TXS/TXT off arm)");
-}
 static void chroma_complexity_check_pred(ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_buffer,
                                          EbPictureBufferDesc* input_pic, BlockLocation* loc, uint8_t use_var) {
     (void)ctx; (void)cand_buffer; (void)input_pic; (void)loc; (void)use_var;
@@ -932,7 +967,44 @@ static uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecis
 }
 static void tx_initialize_neighbor_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, bool is_inter) {
     (void)pcs; (void)ctx; (void)is_inter;
-    assert(0 && "P3-4 oracle: update_skip_ctx_dc_sign_ctx gated off");
+    assert(0 && "P3-6 oracle: tx_initialize_neighbor_arrays needs the TXS intra/dc-sign NA surface gated off");
+}
+// P3-6: the TXS rows are INTER + update_skip_ctx_dc_sign_ctx == 0. In that
+// reachable arm tx_reset_neighbor_arrays / tx_update_neighbor_arrays only
+// write the dc-sign neighbour arrays, which nothing reads (get_txb_ctx is
+// gated off below and every coefficient-rate read passes the zeroed
+// luma/cb/cr txb-skip + dc-sign contexts). The two reference bodies are
+// therefore folded to write-free no-ops; a row that leaves the folded arm
+// fails closed here.
+static void tx_reset_neighbor_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, bool is_inter,
+                                     uint8_t tx_depth) {
+    (void)pcs; (void)ctx; (void)tx_depth;
+    assert(is_inter && "P3-6 oracle: intra TXS (tx_reset_neighbor_arrays) is gated off");
+    assert(!ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx &&
+           "P3-6 oracle: update_skip_ctx_dc_sign_ctx TXS arm is gated off");
+}
+void tx_update_neighbor_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf,
+                               bool is_inter) {
+    (void)pcs; (void)ctx; (void)cand_bf;
+    assert(is_inter && "P3-6 oracle: intra TXS (tx_update_neighbor_arrays) is gated off");
+    assert(!ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx &&
+           "P3-6 oracle: update_skip_ctx_dc_sign_ctx TXS arm is gated off");
+}
+static void av1_intra_luma_prediction(ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                      ModeDecisionCandidateBuffer* cand_bf) {
+    (void)ctx; (void)pcs; (void)cand_bf;
+    assert(0 && "P3-6 oracle: intra TXS sub-TU prediction is gated off");
+}
+static int32_t svt_aom_satd(const TranLow* coeff, int length) {
+    (void)coeff; (void)length;
+    assert(0 && "P3-6 oracle: TXT satd early-exit arm is gated off");
+    return 0;
+}
+static void svt_aom_get_qp_based_th_scaling_factors(bool enable, uint32_t* w, uint32_t* d, uint32_t qp) {
+    (void)enable; (void)qp;
+    assert(0 && "P3-6 oracle: txt satd_th_q_weight arm is gated off");
+    *w = 1;
+    *d = 1;
 }
 static void svt_aom_get_recon_pic(PictureControlSet* pcs, EbPictureBufferDesc** recon_buffer, bool hbd) {
     (void)pcs; (void)hbd;
