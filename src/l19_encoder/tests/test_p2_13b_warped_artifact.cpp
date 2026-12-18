@@ -57,6 +57,22 @@ bool readFileBytes(const std::string& relPath, std::vector<unsigned char>* out) 
     return rd == (size_t)n;
 }
 
+// P4-3b re-baseline aid (P2_DUMP_GM precedent): dumps a file when the env var
+// names a non-empty path.
+void dumpIfEnv(const char* env, const void* data, size_t n) {
+    char* v = nullptr;
+    size_t vn = 0;
+    _dupenv_s(&v, &vn, env);
+    if (v != nullptr && vn > 1) {
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+            fwrite(data, 1, n, fp);
+            fclose(fp);
+        }
+    }
+    free(v);
+}
+
 }  // namespace
 
 TEST_CASE("P2-13b artifact D2: warped 2-frame TU == artifact; oracle; recon == raw") {
@@ -77,6 +93,18 @@ TEST_CASE("P2-13b artifact D2: warped 2-frame TU == artifact; oracle; recon == r
     const std::uint32_t tuSize = l19_encoder::encodeSearchedInterWarpedFrame(
         tu.data(), (std::uint32_t)tu.size(), srcY, srcU, srcV, &rY, &rU, &rV, &gd);
     REQUIRE(tuSize > 0);
+    dumpIfEnv("P2_DUMP_WARPED", tu.data(), tuSize);
+    // P4-3b: also dump the driver recon raw here (before the artifact pin
+    // aborts on a re-baseline run).
+    std::vector<unsigned char> raw;
+    raw.reserve(6144);
+    for (int yy = 0; yy < 64; ++yy)
+        for (int xx = 0; xx < 64; ++xx) raw.push_back(rY.at(xx, yy));
+    for (int yy = 0; yy < 32; ++yy)
+        for (int xx = 0; xx < 32; ++xx) raw.push_back(rU.at(xx, yy));
+    for (int yy = 0; yy < 32; ++yy)
+        for (int xx = 0; xx < 32; ++xx) raw.push_back(rV.at(xx, yy));
+    dumpIfEnv("P2_DUMP_WARPED_RAW", raw.data(), raw.size());
 
     // (1) driver TU == committed artifact.
     std::vector<unsigned char> artifact;
@@ -132,16 +160,9 @@ TEST_CASE("P2-13b artifact D2: warped 2-frame TU == artifact; oracle; recon == r
         }
     }
 
-    // (3) driver recon == committed raw.
+    // (3) driver recon == committed raw (raw built above).
     std::vector<unsigned char> want;
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_warped_recon.raw", &want));
     REQUIRE(want.size() == 6144u);
-    std::size_t k = 0;
-    for (int yy = 0; yy < 64; ++yy)
-        for (int xx = 0; xx < 64; ++xx) CHECK(rY.at(xx, yy) == want[k++]);
-    for (int yy = 0; yy < 32; ++yy)
-        for (int xx = 0; xx < 32; ++xx) CHECK(rU.at(xx, yy) == want[k++]);
-    for (int yy = 0; yy < 32; ++yy)
-        for (int xx = 0; xx < 32; ++xx) CHECK(rV.at(xx, yy) == want[k++]);
+    for (size_t i = 0; i < raw.size(); ++i) CHECK(raw[i] == want[i]);
 }
-

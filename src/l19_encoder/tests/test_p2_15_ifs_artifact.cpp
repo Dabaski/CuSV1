@@ -132,9 +132,10 @@ TEST_CASE("P2-15a artifact F1: IFS 2-frame TU == artifact; oracle; recon == raw"
     // The switchable V6 inter frame header (11 bytes: base 88 + 7 identity GM
     // bits; byte 5 0x43 -> 0x6d is the SWITCHABLE interpolation_filter,
     // is_motion_mode_switchable 0, allow_warped_motion 0, allow_high_precision
-    // 1) from the l8 test pins appears in the TU.
+    // 1, tx_mode_select 1 - P4-3b carried TX state) from the l8 test pins
+    // appears in the TU.
     static const unsigned char kHdr[11] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x6d,
-                                           0x90, 0x00, 0x00, 0x02, 0x00};
+                                           0x90, 0x00, 0x00, 0x0a, 0x00};
     CHECK(containsBytes(artifact, kHdr, sizeof(kHdr)));
 
     // (2) decision oracle: the CS4-shift 2x2 grid with IFS on. Chosen: TL

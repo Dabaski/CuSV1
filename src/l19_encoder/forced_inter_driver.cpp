@@ -506,7 +506,11 @@ std::uint32_t encodeSearchedInterObmcFrame(std::uint8_t* dst, std::uint32_t dst_
     in.distToCostTh = 0xFFFF;
     in.enableObmc = 1;
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // Decision oracle: TL NEWMV (0,-36); TR NEARESTMV (0,-36) SIMPLE; BL NEWMV
     // (64,-64) OBMC_CAUSAL; BR NEWMV (72,-64) OBMC_CAUSAL drl 1.
@@ -552,6 +556,7 @@ std::uint32_t encodeSearchedInterObmcFrame(std::uint8_t* dst, std::uint32_t dst_
     hp.isMotionModeSwitchable = 1;
     hp.allowWarpedMotion = 0;
     hp.enableWarpedMotion = 0;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);
@@ -658,7 +663,10 @@ std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t ds
     in.distToCostTh = 0xFFFF;
     in.enableWarped = 1;
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter.
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // Decision oracle: TL NEWMV (-14,10) SIMPLE; TR NEWMV (-14,-12) WARPED
     // npr 1; BL NEARESTMV (-14,10) WARPED npr 2; BR NEWMV (-15,-21) OBMC drl 1
@@ -709,6 +717,7 @@ std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t ds
     hp.isMotionModeSwitchable = 1;
     hp.allowWarpedMotion = 1;
     hp.enableWarpedMotion = 1;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);
@@ -816,7 +825,11 @@ std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_by
     in.gmRefY = &srcY.at(0, 0);
     in.gmRefStrideY = static_cast<std::uint32_t>(srcY.stride());
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // Decision oracle: GM estimate TRANSLATION (-4,-2) px -> field/header
     // wmmat (-131072,-262144) (the swapped spec order); GLOBALMV MV (-32,-16);
@@ -869,6 +882,7 @@ std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_by
     hp.isMotionModeSwitchable = 0;
     hp.allowWarpedMotion = 0;
     hp.enableWarpedMotion = 0;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     hp.gmWmtype[1] = gd.gmWmtype;  // LAST_FRAME
     for (int k = 0; k < 6; ++k) hp.gmWmmat[1][k] = gd.gmWmmat[k];
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
@@ -972,7 +986,11 @@ std::uint32_t encodeSearchedInterGmRotFrame(std::uint8_t* dst, std::uint32_t dst
     in.gmRefY = &srcY.at(0, 0);
     in.gmRefStrideY = static_cast<std::uint32_t>(srcY.stride());
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // Decision oracle: GM ROTZOOM estimate = field model
     // (-221184, 228352, 65418, 6908, -6908, 65418) (wmmat[2]==wmmat[5],
@@ -1031,6 +1049,7 @@ std::uint32_t encodeSearchedInterGmRotFrame(std::uint8_t* dst, std::uint32_t dst
     hp.isMotionModeSwitchable = 0;
     hp.allowWarpedMotion = 0;
     hp.enableWarpedMotion = 0;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     hp.gmWmtype[1] = gd.gmWmtype;  // LAST_FRAME
     for (int k = 0; k < 6; ++k) hp.gmWmmat[1][k] = gd.gmWmmat[k];
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
@@ -1127,7 +1146,11 @@ std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_b
     in.distToCostTh = 0xFFFF;
     in.enableIfs = 1;
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // The dtrace7 decision oracle: modes/MVs/predmv/DRL and the IFS-selected
     // filter packs (TL NEWMV (0,-36), TR NEARESTMV (0,-36), BL NEWMV (-18,-32),
@@ -1191,6 +1214,7 @@ std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_b
     hp.interpolationFilter = 4;  // SWITCHABLE
     hp.enableInterintraCompound = 0;
     hp.enableDualFilter = 0;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);
@@ -1288,7 +1312,11 @@ std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_by
     in.distToCostTh = 0xFFFF;
     in.enableInterintra = 1;
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant/dq state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // The dtrace8/dtrace9 decision oracle. TL is the inter-intra leaf:
     //   TL: chosen 3 (NEWMV mv (26,-4), predmv (0,0), drl 0), is_interintra_used
@@ -1352,6 +1380,7 @@ std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_by
     hp.interpolationFilter = 0;  // EIGHTTAP_REGULAR
     hp.enableInterintraCompound = 1;
     hp.enableDualFilter = 0;
+    hp.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);

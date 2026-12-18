@@ -131,11 +131,11 @@ TEST_CASE("P2-15b artifact F2: inter-intra 2-frame TU == artifact; oracle; recon
     // The SPS enable_interintra_compound bit (multi SPS payload 9 bytes,
     // byte 6 0x98 -> 0x9c) and the 11-byte V6 inter frame header for a regular
     // interpolation filter + allow_high_precision_mv 1 + motion-mode flags 0
-    // (the byte-5 0x43 base value).
+    // (the byte-5 0x43 base value) + tx_mode_select 1 (P4-3b carried TX state).
     static const unsigned char kSps[9] = {0x00, 0x00, 0x00, 0x02, 0xaf, 0xff, 0x9c, 0x30, 0x21};
     CHECK(containsBytes(artifact, kSps, sizeof(kSps)));
     static const unsigned char kHdr[11] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x43,
-                                           0x64, 0x00, 0x00, 0x00, 0x80};
+                                           0x64, 0x00, 0x00, 0x02, 0x80};
     CHECK(containsBytes(artifact, kHdr, sizeof(kHdr)));
 
     // (2) decision oracle: the blended-CS4 2x2 grid with inter-intra on. TL is
