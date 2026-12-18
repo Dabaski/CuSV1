@@ -147,7 +147,7 @@ Mode-decision/composition remain project-defined policy.
     artifacts are unchanged.
 - **Inter searched OBMC motion-mode stream, artifact D (P2-13a, 2026-12-17):
     content 1:1, 6/6 planes.**
-    `structural_inter_search64_obmc.obu` (272 B: 2 frames; F0 = CS4 S=32
+    `structural_inter_search64_obmc.obu` (225 B at P4-3b 68a919d, was 272 B, sha 477738F3...: 2 frames; F0 = CS4 S=32
     keyframe; F1 = split-36/18 fixture searched with `enableObmc=1`; 64x64
     4:2:0 q100; decisions TL NEWMV (0,-36), TR NEARESTMV (0,-36) SIMPLE, BL
     NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC drl 1, overlappable
@@ -160,7 +160,7 @@ Mode-decision/composition remain project-defined policy.
     and the nine keyframe artifacts are unchanged.
 - **Inter searched WARPED stream, artifact D2 (P2-13b, 2026-12-17): content
     1:1, 6/6 planes.**
-    `structural_inter_search64_warped.obu` (301 B: 2 frames; F0 = CS4 S=32
+    `structural_inter_search64_warped.obu` (261 B at P4-3b 68a919d, was 301 B, sha DE381FFA...: 2 frames; F0 = CS4 S=32
     keyframe; F1 source = CS4 rotated 6 degrees about (32,32) (chroma
     (16,16)) bilinearly resampled; decisions TL NEWMV (-14,10) SIMPLE, TR
     NEWMV (-14,-12) WARPED npr 1, BL NEARESTMV (-14,10) WARPED npr 2, BR
@@ -177,7 +177,7 @@ Mode-decision/composition remain project-defined policy.
     are unchanged.
 - **Inter searched GLOBALMV stream, artifact E (P2-14a, 2026-12-17): content
     1:1, 6/6 planes.**
-    `structural_inter_search64_gm.obu` (1,630 B: 2 frames; F0 = hash-block
+    `structural_inter_search64_gm.obu` (962 B at P4-3b 68a919d, was 1,630 B, sha 05F29FE3...: 2 frames; F0 = hash-block
     keyframe; F1 = source shifted right 4 / down 2 luma px (2/1 chroma);
     header flags 0 + GM LAST TRANSLATION wmmat (-131072,-262144,65536,0,0,
     65536) from estimate (-4,-2 px); GLOBALMV MV (-32,-16) packed -983072,
@@ -194,7 +194,7 @@ Mode-decision/composition remain project-defined policy.
     artifacts are unchanged.
 - **Inter searched ROTZOOM GM + shear-quad GLOBALMV stream, artifact E2
     (P2-14b, 2026-12-17): content 1:1, 6/6 planes.**
-    `structural_inter_search64_gm_rot.obu` (1,724 B: 2 frames; F0 = hash
+    `structural_inter_search64_gm_rot.obu` (1,165 B at P4-3b 68a919d, was 1,724 B, sha 93282BCB...: 2 frames; F0 = hash
     keyframe; F1 source = hash source rotated 6 degrees about (32,32)
     bilinear; ROTZOOM model wmmat (-221184,228352,65418,6908,-6908,65418),
     est == field (wmmat[0]/[1] swap is TRANSLATION-only); all four leaves
@@ -211,7 +211,7 @@ Mode-decision/composition remain project-defined policy.
     nine older inter gates and the nine keyframe artifacts are unchanged.
 - **Inter searched IFS switchable-filter stream, artifact F1 (P2-15a,
     2026-12-17): content 1:1, 6/6 planes.**
-    `structural_inter_search64_ifs.obu` (234 B: 2 frames; F0 = CS4 keyframe;
+    `structural_inter_search64_ifs.obu` (209 B at P4-3b 68a919d, was 234 B, sha 4221EFCC...: 2 frames; F0 = CS4 keyframe;
     F1 = CS4-shift fixture with `enableIfs=1`; TD + multi SPS `...98 30 21`
     + CS4 key OBU 149 B payload + TD + inter OBU `0x41` = 65 B = 11-byte
     switchable header `30 e0 20 00 00 6d 90 00 00 02 00` + 54-byte tile;
@@ -228,7 +228,7 @@ Mode-decision/composition remain project-defined policy.
 - **Inter searched inter-intra stream, artifact F2 (P2-15b, 2026-12-17;
     re-baselined at P3-10 `8a5fcc3`, 2026-12-18):
     content 1:1, 6/6 planes.**
-    `structural_inter_search64_interintra.obu` (323 B at 8a5fcc3, sha256
+    `structural_inter_search64_interintra.obu` (307 B at P4-3b 68a919d, was 323 B at 8a5fcc3, sha256
     `5d47245b...f36d013ee`; re-baselined from the P2-15b 333 B stream sha256
     `18A08D8E...F520896`: 2 frames; F0 = CS4 keyframe; F1 source =
     `(CS4 shift + 128 + 1) >> 1`; SPS payload

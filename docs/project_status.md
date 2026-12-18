@@ -611,6 +611,38 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   txDepth2 (16 TUs), rect TX, lossless gate. NEXT: D/D2 (in flight) ->
   E/E2/F1/F2 -> C/C2 -> A -> MD-predictor fix -> P4-4/P4-6 ->
   P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+  P4-3b slice 3 68a919d landed 2026-12-18: carried-state emission for the
+  remaining 2x2 grid artifacts D, D2, E, E2, F1, F2 with named re-baseline
+  (no new emission code: per-driver heap InterCarriedState[4] ->
+  decideInterGrid2x2, hp.txModeSelect=1, existing assembleTwoFrameTUv6; +35
+  non-test src nb; cumulative P4 3,478 nb). All six fresh streams decoded
+  12,288 B on libdav1d and libaom (identical), 0 differing vs rebuilt raw;
+  verify_decode4 -InterSearchO/W/G/G2/F/II 64 all exit 0 CONTENT 1:1; matrix
+  re-run PASS 39 FAIL 0 SKIP 0 (A-16..A-21 sizes updated); GATE 920,805 B
+  diff 0; six goldens diff 0; 23 other .obu + 11 other raws unchanged;
+  dtrace2..9 unchanged. RE-BASELINE: obmc 272 B 16CAA0FA... -> 225 B
+  477738F3...; warped 301 B 118EB42B... -> 261 B DE381FFA...; gm 1,630 B
+  840E1244... -> 962 B 05F29FE3...; gm_rot 1,724 B EC6C177E... -> 1,165 B
+  93282BCB...; ifs 234 B 86FAF15F... -> 209 B 4221EFCC...; interintra 323 B
+  5D47245B... -> 307 B DCE37900...; recon raws (same lengths): obmc
+  AC5561A2...; warped FCCACEE3...; gm 6B672D56...; gm_rot 6CD67F52...; ifs
+  C561C2ED...; interintra 8AC78D68...; matrix doc rows A-16..A-21 sizes
+  272->225, 301->261, 1630->962, 1724->1165, 234->209, 323->307. RED: E
+  962==1630, E2 1165==1724, F1 209==234, F2 307==323; D/D2 same-size pin
+  (225 vs 272, 261 vs 301); mutation M1 (D txModeSelect forced 0): D test
+  fails CHECK( 0 == 2 ) at test_p2_13_obmc_artifact.cpp:116 (1 failed/6,414),
+  mutated stream decodes but F1 differs 2,422/6,144 -> reverted. GREEN: l19
+  28/28 / 82,620; full ctest 21/21 @ 379.31 s. Lead-verified at 68a919d: six
+  goldens diff 0; 29 .obu + 17 raws clean; new D/D2/E/E2/F1/F2 sizes/shas;
+  -InterSearchO/W/G/G2/F/II 64 exit 0 CONTENT 1:1; matrix re-run PASS 39;
+  ctest -R cli|l7_entropy|l8_bitstream|l19_encoder 4/4. NEXT: A + C/C2
+  single-leaf carried slice (in flight; A and C frame 1 share the single
+  64x64 leaf NEWMV (4,-32); C/C2 frame 2 single 64x64 compound leaf;
+  TX_64X64 carried quant is in the compact 32x32 token domain: fwdTxfm2d64x64N2
+  + handleTransform64x64N2N4 repack, scan32x32, dq 32x32 raster -> expand
+  dq 32x32 to 64-stride + invTxfm2dAdd64x64; emit quant via scan32x32 +
+  writeBlockCoeffs(TX_64X64)) -> MD-predictor fix slice -> P4-4/P4-6 ->
+  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

@@ -50,25 +50,25 @@ NEAREST_NEARESTMV compound AVERAGE LAST+BWDREF, its committed recon
 stream (`structural_inter_search64_masked.obu`, 219 B: frame 2
 COMPOUND_DIFFWTD LAST+BWDREF, comp_group_idx=1, mask_type 0, its committed
 recon `inter_search64_masked_recon.raw`), and the decoded OBMC motion-mode
-stream (`structural_inter_search64_obmc.obu`, 272 B: frame 1 split-36/18
+stream (`structural_inter_search64_obmc.obu`, 225 B at P4-3b 68a919d - was 272 B; now a carried-state stream, sha 477738F3...: frame 1 split-36/18
 searched with OBMC selected for BL/BR, v6 header
 is_motion_mode_switchable=1, its committed recon
 `inter_search64_obmc_recon.raw`), the decoded WARPED stream
-(`structural_inter_search64_warped.obu`, 301 B: WARPED leaves TR/BL, OBMC
+(`structural_inter_search64_warped.obu`, 261 B at P4-3b 68a919d - was 301 B, sha DE381FFA...: WARPED leaves TR/BL, OBMC
 BR, 89-bit/12-byte v6 header allow_warped_motion=1, its committed recon
 `inter_search64_warped_recon.raw`), and the decoded GLOBALMV stream
-(`structural_inter_search64_gm.obu`, 1,630 B: hash keyframe + shifted
+(`structural_inter_search64_gm.obu`, 962 B at P4-3b 68a919d - was 1,630 B, sha 05F29FE3...: hash keyframe + shifted
 frame, GM LAST TRANSLATION header, TL GLOBALMV, its committed recon
 `inter_search64_gm_recon.raw`, 12,288 B), and the decoded ROTZOOM GM +
-shear-quad GLOBALMV stream (`structural_inter_search64_gm_rot.obu`, 1,724 B:
+shear-quad GLOBALMV stream (`structural_inter_search64_gm_rot.obu`, 1,165 B at P4-3b 68a919d - was 1,724 B, sha 93282BCB...:
 hash keyframe + rotated F1, four GLOBALMV leaves with shear prediction,
 19-byte V6 GM header, its committed recon `inter_search64_gm_rot_recon.raw`),
 and the decoded IFS switchable-filter stream
-(`structural_inter_search64_ifs.obu`, 234 B: CS4 keyframe + CS4-shift F1,
+(`structural_inter_search64_ifs.obu`, 209 B at P4-3b 68a919d - was 234 B, sha 4221EFCC...: CS4 keyframe + CS4-shift F1,
 switchable filter header, chosen EIGHTTAP_SMOOTH packs, its committed recon
 `inter_search64_ifs_recon.raw`) -
 and the decoded inter-intra stream
-(`structural_inter_search64_interintra.obu`, 323 B at P3-10 `8a5fcc3`: CS4
+(`structural_inter_search64_interintra.obu`, 307 B at P4-3b 68a919d - was 323 B at P3-10 `8a5fcc3`, sha DCE37900...: CS4
 keyframe + `(shift+128+1)>>1` F1, top-left 32x32 inter-intra leaf, DC mode,
 non-wedge, BL/BR NEWMV (16,-28) drl 0/1 under the full-RD decision; its
 committed recon `inter_search64_interintra_recon.raw`) -

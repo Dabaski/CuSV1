@@ -379,6 +379,17 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 29 (2026-12-18, late morning): P4-3b slice 3 68a919d carried-state
+> emission for D/D2/E/E2/F1/F2 landed (no new emission code; heap carrier ->
+> decideInterGrid2x2 with txModeSelect=1). Re-baseline: obmc 272->225 B,
+> warped 301->261 B, gm 1,630->962 B, gm_rot 1,724->1,165 B, ifs 234->209 B,
+> interintra 323->307 B (+6 recon raw shas); 23 other .obu + 11 other raws
+> unchanged; six goldens diff 0; dtrace2..9 unchanged; 6 decode gates CONTENT
+> 1:1; matrix PASS 39; l19 28/28 / 82,620; ctest 21/21 @ 379.31 s; +35 nb
+> -> cumulative P4 3,478 nb. Not a coverage-ledger move; A4 unported >=
+> 4,817 nb; next A + C/C2 single-leaf carried slice, then MD-predictor fix,
+> P4-4/P4-6/P4-5/P4-9/P4-10/P4-12.
+
 > **UPDATE 28 (2026-12-18, mid-morning): P4-3b slice 1 c1d6ca4 + slice 2
 > 03c417d landed l7 tx-size/txfm-partition writers + full-RD carried-state
 > emission for artifact B (TX_MODE_SELECT header, carried skip/txDepth/txType/

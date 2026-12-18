@@ -365,8 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 376.93 s at P4-3b 03c417d (2026-12-18)**
-  (21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+- **ctest: 21/21 passed, 0 failed, 379.31 s at P4-3b 68a919d (2026-12-18)**
+  (21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
   21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
@@ -442,7 +442,7 @@ ceiling, not a working encoder.
   of r1/f0), lumaDist 0; ffmpeg decodes 18,432 B = 3 frames, 9/9 planes 0
   differing (F2 vs committed inter_search64_masked_recon.raw 6,144 B);
   libaom-av1 cross-decode 0 differing; `-InterSearchM 64` gate; plus
-  `structural_inter_search64_obmc.obu`, 272 B, the P2-13a decoded OBMC
+  `structural_inter_search64_obmc.obu`, 225 B at P4-3b 68a919d (was 272 B; carried-state stream, sha 477738F3...), the P2-13a decoded OBMC
   motion-mode stream (artifact D): F0 = CS4 S=32 keyframe; F1 = split-36/18
   fixture searched with enableObmc=1, TL NEWMV (0,-36), TR NEARESTMV
   (0,-36) SIMPLE, BL NEWMV (64,-64) OBMC drl 0, BR NEWMV (72,-64) OBMC
@@ -451,21 +451,21 @@ ceiling, not a working encoder.
   F0 3/3 planes vs ecs432_recon_*, F1 3/3 vs committed
   inter_search64_obmc_recon.raw (6,144 B), 0 differing; libaom-av1
   cross-decode 12,288 B, F1 0/6,144; `-InterSearchO 64` gate; plus
-  `structural_inter_search64_warped.obu`, 301 B, the P2-13b decoded WARPED
+  `structural_inter_search64_warped.obu`, 261 B at P4-3b 68a919d (was 301 B, sha DE381FFA...), the P2-13b decoded WARPED
   stream (artifact D2): F0 = CS4 S=32 keyframe, F1 source = CS4 rotated 6
   degrees about (32,32); TL SIMPLE, TR WARPED npr 1, BL WARPED npr 2, BR
   OBMC drl 1 npr 3; v6 89-bit/12-byte header (allow_warped_motion 1, SPS
   enable_warped_motion 1); ffmpeg decodes 12,288 B = 2 frames, F0 3/3 +
   F1 3/3 vs committed inter_search64_warped_recon.raw (6,144 B); libaom F1
   0/6,144; `-InterSearchW 64` gate; plus `structural_inter_search64_gm.obu`,
-  1,630 B, the P2-14a decoded GLOBALMV stream (artifact E): hash keyframe
+  962 B at P4-3b 68a919d (was 1,630 B, sha 05F29FE3...), the P2-14a decoded GLOBALMV stream (artifact E): hash keyframe
   F0 + F1 source shifted right 4/down 2 luma px, GM LAST TRANSLATION
   (wmmat (-131072,-262144,65536,0,0,65536), GLOBALMV MV (-32,-16) packed
   -983072), TL GLOBALMV chosen, TR/BL/BR NEARESTMV; ffmpeg decodes 12,288 B
   = 2 frames, 6/6 planes 0 differing vs committed
   inter_search64_gm_recon.raw (12,288 B = F0 hash keyframe + F1 inter
   Y/U/V); libaom 0/12,288; `-InterSearchG 64` gate; plus
-  `structural_inter_search64_gm_rot.obu`, 1,724 B, the P2-14b decoded
+  `structural_inter_search64_gm_rot.obu`, 1,165 B at P4-3b 68a919d (was 1,724 B, sha 93282BCB...), the P2-14b decoded
   ROTZOOM GM + shear-quad GLOBALMV stream (artifact E2): hash keyframe +
   F1 rotated 6 deg about (32,32); ROTZOOM model wmmat
   (-221184,228352,65418,6908,-6908,65418) (wmmat[0]/[1] swap is
@@ -476,14 +476,14 @@ ceiling, not a working encoder.
   ff af 80; ffmpeg decodes 12,288 B = 2 frames, 6/6 planes vs committed
   inter_search64_gm_rot_recon.raw (12,288 B); libaom 0/12,288;
   `-InterSearchG2 64` gate; plus `structural_inter_search64_ifs.obu`,
-  234 B, the P2-15a decoded IFS stream (artifact F1): CS4 keyframe F0 +
+  209 B at P4-3b 68a919d (was 234 B, sha 4221EFCC...), the P2-15a decoded IFS stream (artifact F1): CS4 keyframe F0 +
   CS4-shift F1, switchable filter header (11 bytes 30 e0 20 00 00 6d 90 00
   00 02 00), 4 dtrace7 rows, chosen packs EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH
   65537; ffmpeg decodes 12,288 B = 2 frames, 6/6 planes vs committed
   inter_search64_ifs_recon.raw (12,288 B); libaom 0/12,288;
   `-InterSearchF 64` gate; plus
-  `structural_inter_search64_interintra.obu`, 323 B at P3-10 8a5fcc3
-  (re-baselined from the P2-15b 333 B stream; sha 5d47245b...d013ee), the
+  `structural_inter_search64_interintra.obu`, 307 B at P4-3b 68a919d (was 323 B at P3-10 8a5fcc3, sha DCE37900...),
+  (re-baselined from the P2-15b 333 B stream; old sha 5d47245b...d013ee), the
   decoded inter-intra stream (artifact F2): top-left 32x32 leaf II (mode DC,
   non-wedge), interintra_cdf + wedge_interintra flag 0, SPS `...9c 30 21`,
   11-byte V6 header 30 e0 20 00 00 43 64 00 00 00 80, 4 dtrace8 rows /
@@ -703,9 +703,45 @@ ceiling, not a working encoder.
   Not exercised: txDepth2 (16 TUs), rect TX, lossless gate. STALE DOCS
   corrected forward: B current entries now 209 B / 54E66FE7 + raw
   30ABD04D (old 236 B / EFB41736 / E5505760 kept as history in P2 records).
-  NEXT: P4-3b D/D2 (in flight) -> E/E2/F1/F2 -> C/C2 -> A TX_64X64 fix ->
-  MD-predictor fix slice -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
-  P6 -> P7.
+  P4-3b slice 3 68a919d (2026-12-18): carried-state emission for the
+  remaining 2x2 grid artifacts D, D2, E, E2, F1, F2 with named re-baseline
+  (no new emission code: per-driver heap InterCarriedState[4] ->
+  decideInterGrid2x2, hp.txModeSelect=1, existing assembleTwoFrameTUv6; +35
+  non-test src nb; cumulative P4 3,478 nb; tests edits moved l19 83,975 ->
+  83,888 before the +732 from added F1/F2 checks -> 82,620). All six fresh
+  streams decoded 12,288 B on libdav1d and libaom (identical), 0 differing
+  vs rebuilt raw; verify_decode4 -InterSearchO/W/G/G2/F/II 64 all exit 0
+  CONTENT 1:1; matrix re-run PASS 39 FAIL 0 SKIP 0 (A-16..A-21 sizes
+  updated); GATE 920,805 B diff 0; six goldens diff 0; 23 other .obu + 11
+  other raws unchanged; dtrace2..9 unchanged. RE-BASELINE: obmc 272 B sha
+  16CAA0FA...E838F4 -> 225 B sha 477738F33523CB0FCAFB35D18FF8B6732F966F9D42CDA5F916E98135587CF74B;
+  warped 301 B 118EB42B...6263AF -> 261 B DE381FFAA44C65772EBC229B40288D9DF24B8A7435784820496F23A774AFE8BF;
+  gm 1,630 B 840E1244...551AC -> 962 B 05F29FE3B95AEDD05B721DD49D304833151E0C09A1960093204986A1C5061129;
+  gm_rot 1,724 B EC6C177E...FD50B2 -> 1,165 B 93282BCB0464B55D551DFCA6D1175550DFF720B12201772C74C819C05F0D50B2;
+  ifs 234 B 86FAF15F...A76CA -> 209 B 4221EFCC41415744CF83A670D8F6B26EA213786757E0E01FB948B8D11E2A76CA;
+  interintra 323 B 5D47245B...2ECFFE -> 307 B DCE379004DA68FC3A416D0B62D7E5AC0303DCE77726FB881F222B5AF462ECFFE;
+  recon raws (same lengths; F0 of E/E2 unchanged, F1 is decode-side carried
+  recon): obmc 6,144 B 82354F1D... -> AC5561A2...; warped 6,144 B
+  11229C2F... -> FCCACEE3...; gm 12,288 B 0062BD88... -> 6B672D56...; gm_rot
+  12,288 B 53435F4E... -> 6CD67F52...; ifs 12,288 B BD54CF5B... ->
+  C561C2ED...; interintra 12,288 B 4B27786B... -> 8AC78D68...; matrix doc
+  rows A-16..A-21 sizes 272->225, 301->261, 1630->962, 1724->1165,
+  234->209, 323->307. RED: E 962==1630, E2 1165==1724, F1 209==234, F2
+  307==323; D/D2 same-size pin (225 vs 272, 261 vs 301); mutation M1 (D
+  txModeSelect forced 0): D test fails CHECK( 0 == 2 ) at
+  test_p2_13_obmc_artifact.cpp:116 (1 failed/6,414), mutated stream decodes
+  but F1 differs 2,422/6,144 -> reverted. GREEN: l19 28/28 / 82,620; full
+  ctest 21/21 @ 379.31 s. Lead-verified at 68a919d: six goldens diff 0; 29
+  .obu + 17 raws clean; new D/D2/E/E2/F1/F2 sizes/shas;
+  -InterSearchO/W/G/G2/F/II 64 exit 0 CONTENT 1:1; matrix re-run PASS 39;
+  ctest -R cli|l7_entropy|l8_bitstream|l19_encoder 4/4. NEXT: A + C/C2
+  single-leaf carried slice (in flight; A and C frame 1 share the single
+  64x64 leaf NEWMV (4,-32); C/C2 frame 2 single 64x64 compound leaf;
+  TX_64X64 carried quant is in the compact 32x32 token domain: fwdTxfm2d64x64N2
+  + handleTransform64x64N2N4 repack, scan32x32, dq 32x32 raster -> expand
+  dq 32x32 to 64-stride + invTxfm2dAdd64x64; emit quant via scan32x32 +
+  writeBlockCoeffs(TX_64X64)) -> MD-predictor fix slice -> P4-4/P4-6 ->
+  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
   (Av1GpuEnc C ABI + av1_gpu_cli); P4-3 extended it to a generic keyframe
   SB-grid walk for 128x64/128x128/192x128/176x168/128x64 mono (all-NONE
