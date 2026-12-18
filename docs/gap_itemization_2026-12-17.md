@@ -261,6 +261,28 @@
 > golden_p2search 60,034/665 diff 0; golden_p3rd 34,388/340 diff 0;
 > 21 .obu + 10 raws clean. Not a coverage ledger move; A4 unported
 > >= 8,111 nb -> P3-6..P3-10.**
+> **UPDATE 20 (2026-12-18, early morning): P3-6 27fa48a + P3-7a 964107d
+> landed (cumulative P3 added non-test src lines 2,138 of >= 9,619 nb A4:
+> P3-1 278 + P3-2 50 + P3-2b 108 + P3-3 25 + P3-4 834 + P3-5 213 + P3-6
+> 552 + P3-7a 78; remainder >= 7,481 nb). P3-6 DCT-only TX search
+> (getEndTxDepth, searchDctDctOnly, getStartEndTxDepth all arms,
+> init/updateTxCandBf, txTypeSearchDctOnly, performTxPartitioning,
+> fullLoopCore dispatch, shared flFullCostCtx; golden_p3rd Section 13 = 68
+> rows; expected_p3rd 340->408 rows / 34,388->44,492 B sha C6722D8A...;
+> RED LNK2019 searchDctDctOnly then 120->41->9->0 failed; GREEN 3/3 /
+> 1,062, P3-4 8/8 / 417, ctest 20/20 @ 376.92 s; 10/10 mutations; named
+> P3-6b gate intra TXS + multi-type TXT; flagged pre-existing P3-1 defect
+> n8_w/n8_h >>3 vs reference >>2 -> fix at P3-10 re-baseline). P3-7a real
+> default tx_size_cdf/txfm_partition_cdf (InterFc + two inc extracts from
+> cabac_context_model.c:587-592, 666-671; bridge copyFamily + static_asserts;
+> derived txSizeFacBits/txfmPartitionFacBits; golden_p3rd Section 14 = 4
+> tx_cdf rows; expected_p3rd 408->412 rows / 44,492->44,628 B sha
+> 2B97AB04...; RED 13 failed then SIGSEGV stack overflow -> heap; GREEN 2/2
+> / 114, ctest 20/20 @ 376.93 s; 6/6 mutations). At 964107d (Lead-verified):
+> GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0;
+> golden_p2search 60,034/665 diff 0; golden_p3rd 44,628/412 diff 0
+> (34,388/44,492/44,628 prefix chain identical); 21 .obu + 10 raws clean.
+> Not a coverage ledger move; A4 unported >= 7,481 nb -> P3-7b..P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

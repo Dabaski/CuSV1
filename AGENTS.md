@@ -1054,7 +1054,58 @@ ceiling, not a working encoder.
   Cumulative P3 1,508 nb of >= 9,619 nb A4; remainder >= 8,111 nb. NEXT:
   P3-6 TX search (golden_p3rd Section 13 full_tx) -> P3-7 config/stats +
   real tx CDF defaults -> P3-8 CFL -> P3-9 partition -> P3-10 switch-over +
-  re-baseline; then P4/P5/P6/P7.
+  re-baseline; then P4/P5/P6/P7. P3-6 27fa48a LANDED DCT-only TX search: 552
+  added non-test src lines (md_core.cpp 497, md_core.h 55) + CMake 2;
+  tests +816; golden_gen +1,755 (svt_p3rd_gen.c 5,708 -> 6,752 lines /
+  341,079 -> 399,046 B; main_p3rd.c +531/-5; p3rd_shims.h +93/-21;
+  extract +19); getEndTxDepth (:4059-4071), searchDctDctOnly (:4475-4503),
+  getStartEndTxDepth all arms (:6635-6674), initTxCandBf (:5039-5146),
+  updateTxCandBf (:5148-5220), DCT-only txTypeSearchDctOnly (:4534-5037),
+  performTxPartitioning (:5222-5371), fullLoopCore dispatch (:6817-6890),
+  shared flFullCostCtx; rightSignedShift (definitions.h:547) also fixes
+  latent P3-4 negative-shift UB at TX_64X64 spatial=0. Golden_p3rd Section
+  13 = 68 rows (tx_dct_only 22, tx_start_end 19, full_tx 27); expected_p3rd
+  340 -> 408 rows / 34,388 -> 44,492 B sha C6722D8A...AFCC70. RED LNK2019
+  unresolved searchDctDctOnly + LNK1120; during port full_tx case 3 failed 9
+  asserts, then 64x64 negative shift, then initTxCandBf residual copy
+  (int16 stride as bytes): 120 -> 41 -> 9 -> 0 failed. GREEN P3-6 3/3 /
+  1,062; P3-4 8/8 / 417; ctest 20/20 @ 376.92 s (first run 19/20: l16 stale
+  byTag.size()==16 fixed 16 -> 19); 10/10 mutations. Deviations: intra TXS +
+  multi-type TXT are named P3-6b assert gates; ac_bias/ssim gated;
+  updateTxCandBf quant_dc_y 16 bytes vs ref 64-byte over-copy; TX_64X64
+  TX-domain distortion uses ref stride/cap 32. FLAGGED pre-existing P3-1
+  defect NOT fixed: reference sets xd->n8_w/n8_h = mi_size_wide/high =
+  bwidth>>2/bheight>>2 (adaptive_mv_pred.c:1061-1062,
+  entropy_coding.c:4704-4705) while P3-1 fixture and rd_cost.cpp:188 use
+  >>3; TX costs identical (n8_w/n8_h only drive set_txfm_ctxs after bits);
+  only TX_MODE_SELECT write-back fills 4 of 8 entries; P3-6 full_tx rows
+  4,5 set bsize>>3 to stay P3-1-consistent; fix forward at P3-10 re-baseline
+  (>>2 + re-baseline fc_txsz/fc_txsz_wrap/full_tx 4,5). P3-7a 964107d LANDED
+  real default tx_size_cdf/txfm_partition_cdf: 78 added / 68 net non-test
+  src lines + CMake 3 (inter_symbols.h +16, inter_symbols.cpp +15, new inc
+  txfm_partition_cdfs_default.inc 7 + tx_size_cdfs_default.inc 7;
+  inter_rate_bridge.cpp +19/-12, .h +14/-10; test_p3_7_tx_cdfs.cpp +166;
+  extract_tx_cdfs.ps1 95; tx_cdfs_ref.inc 18; main_p3rd.c +66; expected_p3rd
+  +4). Extracts copy cabac_context_model.c:587-592 and 666-671 verbatim
+  (AOM_CDF-only + ASCII validated); bridge replaces P3-1 uniform loops with
+  copyFamily + 2 static_asserts; initFrameRateTables derives real
+  txSizeFacBits/txfmPartitionFacBits (md_rate_estimation.c:228-236).
+  Golden_p3rd Section 14 = 4 tx_cdf rows; expected_p3rd 408 -> 412 rows /
+  44,492 -> 44,628 B sha 2B97AB04...3F53ECB. RED first complete replay 2
+  cases / 0 passed / 2 failed, 28 asserts / 13 failed (restored files kept
+  pre-split mtimes, MSBuild skipped -> touch + rebuild); then SIGSEGV stack
+  overflow (InterRateTables on stack -> heap). GREEN P3-7 2/2 / 114; l6 P3*
+  25/25 / 4,305; l7 103/103 / 97,676; l16 370/370 / 7,076,640; ctest 20/20
+  @ 376.93 s; 6/6 mutations. Deviations: bridge families outside l7 split
+  stay uniform (y_mode/cfl_*/restore/intrabc); oracle + l7 tables share the
+  extract script but are two independently committed copies. At 964107d
+  (Lead-verified): GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0;
+  golden_p2search 60,034/665 diff 0; golden_p3rd 44,628/412 diff 0
+  (34,388/44,492/44,628 prefix chain identical); 21 .obu + 10 raws clean.
+  Cumulative P3 added non-test src lines 2,138; remainder >= 7,481 nb
+  (9,619 - 2,138 in the added-lines convention). NEXT: P3-7b config/stats ->
+  P3-8 CFL -> P3-9 partition -> P3-10 switch-over + re-baseline; then
+  P4/P5/P6/P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

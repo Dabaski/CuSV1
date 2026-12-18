@@ -8061,6 +8061,70 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   flight; next P3-6 -> P3-7 config/stats + real tx CDF defaults -> P3-8
   CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
   re-baseline -> P4 -> P5 -> P6 -> P7.
+  P3-6 27fa48a LANDED DCT-only TX search: 552 added non-test src lines
+  (md_core.cpp +497/-42, md_core.h +55/-3) + CMake 2; tests +816;
+  golden_gen +1,755 (svt_p3rd_gen.c 5,708 -> 6,752 lines / 341,079 ->
+  399,046 B; main_p3rd.c +531/-5; p3rd_shims.h +93/-21; extract +19);
+  getEndTxDepth (:4059-4071), searchDctDctOnly (:4475-4503),
+  getStartEndTxDepth all arms (:6635-6674), initTxCandBf (:5039-5146),
+  updateTxCandBf (:5148-5220), DCT-only txTypeSearchDctOnly (:4534-5037),
+  performTxPartitioning (:5222-5371), fullLoopCore dispatch (:6817-6890),
+  shared flFullCostCtx; uses rightSignedShift (definitions.h:547) - also
+  fixes latent P3-4 negative-shift UB for TX_64X64 spatial=0. Golden_p3rd
+  Section 13 = 68 rows: tx_dct_only 22, tx_start_end 19, full_tx 27;
+  expected_p3rd 340 -> 408 rows / 34,388 -> 44,492 B sha
+  C6722D8A...AFCC70. RED LNK2019 unresolved searchDctDctOnly + LNK1120;
+  during port full_tx case 3 failed 9 asserts then 64x64 negative shift then
+  initTxCandBf residual copy (int16 stride as bytes): 120 -> 41 -> 9 -> 0
+  failed. GREEN P3-6 3/3 / 1,062 (tx_dct_only 23, tx_start_end 39, full_tx
+  1,000); P3-4 8/8 / 417 (section 7 rewritten; was 401); full ctest 20/20 @
+  376.92 s (first run 19/20: l16_rdo 369/370 stale byTag.size()==16, fixed
+  16 -> 19; row-count cases updated in test_p3_4_full_loop + test_p3_1_
+  full_cost); 10/10 mutations (-tc=*P3-6*,*P3-4*, baseline 11 cases/1,479
+  asserts). Deviations: intra TXS + multi-type TXT are named P3-6b assert
+  gates (rows inter-only, update_skip_ctx_dc_sign_ctx==0); ac_bias/ssim
+  gated; updateTxCandBf quant_dc_y copies 16 bytes vs ref 64-byte over-copy;
+  TX_64X64 TX-domain distortion uses ref stride/cap 32. FLAGGED pre-existing
+  P3-1 defect NOT fixed (append-only prefix): ref svt_aom_init_xd
+  (adaptive_mv_pred.c:1061-1062)/set_mi_row_col (entropy_coding.c:4704-4705)
+  set xd->n8_w/n8_h = mi_size_wide/high = bwidth>>2/bheight>>2, but P3-1
+  fixture (main_p3rd.c:381-382,464-465,617-618) and rd_cost.cpp:188 use
+  >>3; n8_w/n8_h only drive set_txfm_ctxs AFTER bits computed -> TX costs
+  identical; only TX_MODE_SELECT write-back fills 4 of 8 entries; P3-6
+  full_tx rows 4,5 set g_xd.n8_w/n8_h = bsize>>3 to stay P3-1-consistent;
+  fix forward at P3-10 re-baseline (>>2 + re-baseline fc_txsz/
+  fc_txsz_wrap/full_tx 4,5). P3-7a 964107d LANDED real default
+  tx_size_cdf / txfm_partition_cdf: 78 added / 68 net non-test src lines +
+  CMake 3 (inter_symbols.h +16, inter_symbols.cpp +15, two new inc
+  txfm_partition_cdfs_default.inc 7 + tx_size_cdfs_default.inc 7;
+  inter_rate_bridge.cpp +19/-12, .h +14/-10; test_p3_7_tx_cdfs.cpp +166;
+  extract_tx_cdfs.ps1 95; tx_cdfs_ref.inc 18; main_p3rd.c +66; expected_p3rd
+  +4). InterFc gains txfm_partition_cdf[21][CDF_SIZE(2)] + tx_size_cdf[4][3]
+  [CDF_SIZE(3)]; extracts copy cabac_context_model.c:587-592 and 666-671
+  verbatim (AOM_CDF-only rows + ASCII validated); bridge replaces P3-1
+  uniform loops with copyFamily + 2 static_asserts; initFrameRateTables
+  derives real txSizeFacBits/txfmPartitionFacBits (md_rate_estimation.c:
+  228-236). Golden_p3rd Section 14 = 4 tx_cdf rows (ref txfm partition bytes
+  21, ref tx_size bytes 12, derived tx_size_fac_bits 36, derived
+  txfm_partition_fac_bits 42); expected_p3rd 408 -> 412 rows / 44,492 ->
+  44,628 B sha 2B97AB04...3F53ECB. RED first complete replay 2 cases / 0
+  passed / 2 failed, 28 asserts / 15 passed / 13 failed (restored l7/bridge
+  kept pre-split mtimes, MSBuild skipped -> touch + rebuild); then SIGSEGV
+  stack overflow (InterRateTables on stack -> heap). GREEN P3-7 2/2 / 114;
+  l6 P3* 25/25 / 4,305; l7 103/103 / 97,676; l16 370/370 / 7,076,640; full
+  ctest 20/20 @ 376.93 s; 6/6 mutations. Deviations: bridge families
+  outside l7 split stay uniform (y_mode/cfl_*/restore/intrabc); oracle and
+  l7 tables come from the same extract script but are two independently
+  committed copies (tx_cdfs_ref.inc vs src/l7_entropy/*.inc); no driver
+  switch-over (P3-10), artifacts unchanged. Lead re-verified at 964107d:
+  GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0; golden_p2search
+  60,034/665 diff 0; golden_p3rd 44,628/412 diff 0 (34,388/44,492/44,628
+  prefix chain identical); 21 .obu + 10 raws clean. Cumulative P3 added
+  non-test src lines 2,138 (278+50+108+25+834+213+552+78). P3-7b
+  config/stats + P3-8 CFL + P3-9 partition search in flight; next P3-7b ->
+  P3-8 -> P3-9 -> P3-10 switch-over + deliberate re-baseline (incl. n8_w/
+  n8_h >>2 fix + re-baseline of fc_txsz/fc_txsz_wrap/full_tx 4,5) -> P4 ->
+  P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

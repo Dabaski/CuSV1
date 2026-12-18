@@ -438,6 +438,23 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   1caa85a identical), 21 .obu + 10 raws clean. Cumulative P3 1,508 nb of
   >= 9,619 nb A4; remainder >= 8,111 nb. P3-6 TX search in flight; resume
   P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10.
+  P3-6 27fa48a + P3-7a 964107d landed: DCT-only TX search (getEndTxDepth,
+  searchDctDctOnly, getStartEndTxDepth all arms, init/updateTxCandBf,
+  txTypeSearchDctOnly, performTxPartitioning, fullLoopCore dispatch, shared
+  flFullCostCtx; 552 nb; golden_p3rd Section 13 = 68 rows; expected_p3rd
+  340->408 rows / 34,388->44,492 B sha C6722D8A...; 10/10 mutations; ctest
+  20/20 @ 376.92 s; flagged pre-existing P3-1 n8_w/n8_h >>3 vs reference
+  >>2 defect -> fix at P3-10 re-baseline; P3-6b intra TXS + multi-type TXT
+  named gate) and real default tx_size_cdf/txfm_partition_cdf (InterFc +
+  two inc extracts from cabac_context_model.c:587-592, 666-671; bridge
+  copyFamily + static_asserts; derived facility bits; 78 nb; golden_p3rd
+  Section 14 = 4 tx_cdf rows; expected_p3rd 408->412 rows / 44,492->44,628
+  B sha 2B97AB04...; 6/6 mutations; ctest 20/20 @ 376.93 s). At 964107d
+  (Lead-verified): GATE 920,805/442, golden_rdo 665,380/6,586, p2search
+  60,034/665, golden_p3rd 44,628/412 (34,388/44,492/44,628 prefix chain
+  identical), 21 .obu + 10 raws clean. Cumulative P3 2,138 added non-test
+  src lines; remainder >= 7,481 nb. P3-7b/P3-8/P3-9 in flight; resume
+  P3-7b -> P3-8 -> P3-9 -> P3-10 switch-over + deliberate re-baseline.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
