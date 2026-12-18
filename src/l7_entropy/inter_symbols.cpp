@@ -112,6 +112,15 @@ static const AomCdfProb
     switchable_interp_cdf_default[SWITCHABLE_FILTER_CONTEXTS][CDF_SIZE(SWITCHABLE_FILTERS)] = {
 #include "inter_switchable_interp_cdfs_default.inc"
 };
+// P3-7: the transform-size / transform-partition defaults
+// (cabac_context_model.c:587-592 and :666-671, mechanical extract).
+static const AomCdfProb txfm_partition_cdf_default[kTxFmPartitionContexts][CDF_SIZE(2)] = {
+#include "txfm_partition_cdfs_default.inc"
+};
+static const AomCdfProb
+    tx_size_cdf_default[kMaxTxCats][kTxSizeContexts][CDF_SIZE(kMaxTxDepth + 1)] = {
+#include "tx_size_cdfs_default.inc"
+};
 static const NmvContext nmv_context_default = {
 #include "inter_nmv_context_default.inc"
 };
@@ -153,6 +162,12 @@ void initDefaultInterFrameContext(InterFc* fc) {
     std::memcpy(fc->intra_inter_cdf, intra_inter_cdf_default, sizeof(intra_inter_cdf_default));
     std::memcpy(fc->switchable_interp_cdf, switchable_interp_cdf_default,
                 sizeof(switchable_interp_cdf_default));
+    // P3-7: tx-size / txfm-partition families (COPY_CDF of
+    // default_tx_size_cdf / default_txfm_partition_cdf in the reference
+    // svt_aom_init_mode_probs, cabac_context_model.c:750,786).
+    std::memcpy(fc->txfm_partition_cdf, txfm_partition_cdf_default,
+                sizeof(txfm_partition_cdf_default));
+    std::memcpy(fc->tx_size_cdf, tx_size_cdf_default, sizeof(tx_size_cdf_default));
     fc->nmvc = nmv_context_default;
 }
 namespace {

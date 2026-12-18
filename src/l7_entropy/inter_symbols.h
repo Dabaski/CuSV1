@@ -240,6 +240,18 @@ struct InterMbMi {
     int interintra_wedge_index;      // block_mi.interintra_wedge_index
 };
 
+// P3-7: the reference TX CDF dimensions: MAX_TX_CATS=4,
+// TX_SIZE_CONTEXTS=3, MAX_TX_DEPTH=2, TXFM_PARTITION_CONTEXTS=21
+// (definitions.h:407-408,1353; cabac_context_model.h:229). Spelled as
+// entropy-namespaced constants because l16_rdo/rate_est.h defines the same
+// names as macros and inter_rate_bridge.cpp includes both headers.
+enum {
+    kMaxTxCats = 4,
+    kTxSizeContexts = 3,
+    kMaxTxDepth = 2,
+    kTxFmPartitionContexts = 21,
+};
+
 // InterFc - the FRAME_CONTEXT inter surface (cabac_context_model.h:278-:326
 // + the FRAME_CONTEXT tail): the cdf families the inter spans write. The
 // reference reads them through ec_writer->fc (the frame-level context) and
@@ -270,6 +282,10 @@ struct InterFc {
     AomCdfProb skip_mode_cdfs[SKIP_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb switchable_interp_cdf[SWITCHABLE_FILTER_CONTEXTS][CDF_SIZE(SWITCHABLE_FILTERS)];
+    // P3-7: the transform-size / transform-partition CDF families
+    // (cabac_context_model.h:319,347).
+    AomCdfProb txfm_partition_cdf[kTxFmPartitionContexts][CDF_SIZE(2)];
+    AomCdfProb tx_size_cdf[kMaxTxCats][kTxSizeContexts][CDF_SIZE(kMaxTxDepth + 1)];
     NmvContext nmvc;
 };
 

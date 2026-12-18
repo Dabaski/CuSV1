@@ -22,6 +22,15 @@ namespace {
 
 using l16_rdo::AomCdfProb;
 
+// P3-7: the l7 InterFc families and the l16_rdo syntax carriers must have
+// identical byte layouts for the copyFamily copies below.
+static_assert(sizeof(((entropy::InterFc*)nullptr)->txfm_partition_cdf) ==
+                  sizeof(((l16_rdo::FcSyntaxCdfs*)nullptr)->txfm_partition_cdf),
+              "txfm_partition_cdf layout mismatch (l7 vs l16_rdo)");
+static_assert(sizeof(((entropy::InterFc*)nullptr)->tx_size_cdf) ==
+                  sizeof(((l16_rdo::FcSyntaxCdfs*)nullptr)->tx_size_cdf),
+              "tx_size_cdf layout mismatch (l7 vs l16_rdo)");
+
 // Uniform row (nsymbs coded symbols + terminator), the test_md_inject
 // fillUniformCdf fixture formula.
 void fillUniformRow(AomCdfProb* cdf, int nsymbs) {
@@ -105,6 +114,14 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     copyFamily(syn->zeromv_cdf, ifc->zeromv_cdf);
     copyFamily(syn->refmv_cdf, ifc->refmv_cdf);
     copyFamily(syn->drl_cdf, ifc->drl_cdf);
+    // P3-7: the real transform-size / transform-partition defaults (l7
+    // InterFc, mechanical extract of cabac_context_model.c:587-592,666-671);
+    // replaces the P3-1 uniform-row placeholders. initFrameRateTables derives
+    // txSizeFacBits / txfmPartitionFacBits from these via
+    // svt_aom_get_syntax_rate_from_cdf, matching
+    // md_rate_estimation.c:228-236.
+    copyFamily(syn->tx_size_cdf, ifc->tx_size_cdf);
+    copyFamily(syn->txfm_partition_cdf, ifc->txfm_partition_cdf);
 
     l16_rdo::NmvContext nmvc;
     std::memcpy(&nmvc, &ifc->nmvc, sizeof(nmvc));
@@ -120,18 +137,8 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     for (int i = 0; i < 6 /* CFL_ALPHA_CONTEXTS */; ++i) {
         fillUniformRow(syn->cfl_alpha_cdf[i], 16 /* CFL_ALPHABET_SIZE */);
     }
-    // P3-1: the reference TX domain (MAX_TX_CATS 4, TXFM_PARTITION_CONTEXTS
-    // 21). The rows stay uniform placeholders: l7 owns no default tx-size /
-    // txfm-partition CDF tables yet (the real defaults are a wiring follow-up
-    // named in the P3-1 commit); the fast-cost path does not read these.
-    for (int i = 0; i < MAX_TX_CATS; ++i) {
-        for (int j = 0; j < 3 /* TX_SIZE_CONTEXTS */; ++j) {
-            fillUniformRow(syn->tx_size_cdf[i][j], 3 /* MAX_TX_DEPTH + 1 */);
-        }
-    }
-    for (int i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) {
-        fillUniformRow(syn->txfm_partition_cdf[i], 2);
-    }
+    // P3-7: tx_size_cdf / txfm_partition_cdf are copied from the l7 InterFc
+    // defaults above (the P3-1 uniform-row placeholders are gone).
     fillUniformRow(syn->switchable_restore_cdf, 3 /* RESTORE_SWITCHABLE_TYPES */);
     fillUniformRow(syn->wiener_restore_cdf, 2);
     fillUniformRow(syn->sgrproj_restore_cdf, 2);

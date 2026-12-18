@@ -948,3 +948,81 @@ target in the first full ctest run: l16_rdo 369/370, 1 failed on
 `byTag.size() == 16`). Generator growth measured in P3-6:
 `svt_p3rd_gen.c` +1,044 lines / +57,967 B (5,708 -> 6,752 lines /
 341,079 -> 399,046 B).
+
+### P3-7: real default tx_size_cdf / txfm_partition_cdf (2026-12-17)
+
+**Landed (P3-7a; config/stats P3-7b not started).** `entropy::InterFc`
+(src/l7_entropy/inter_symbols.h) gains the two transform CDF families
+`txfm_partition_cdf[21][CDF_SIZE(2)]` and
+`tx_size_cdf[4][3][CDF_SIZE(3)]` (cabac_context_model.h:319,347), sized by
+the entropy-namespaced constants `kMaxTxCats=4`, `kTxSizeContexts=3`,
+`kMaxTxDepth=2`, `kTxFmPartitionContexts=21` (definitions.h:407-408,1353;
+cabac_context_model.h:229 - spelled as l7 constants because
+l16_rdo/rate_est.h defines the same names as macros and the bridge TU
+includes both headers). `initDefaultInterFrameContext` memcpys the two
+default extracts (the reference's `COPY_CDF(txfm_partition_cdf, ...)` /
+`COPY_CDF(tx_size_cdf, ...)` at cabac_context_model.c:750,786). The l6
+bridge (`src/l6_pipeline/inter_rate_bridge.cpp`) replaces the P3-1 uniform
+placeholders with `copyFamily(syn->tx_size_cdf, ifc->tx_size_cdf)` and
+`copyFamily(syn->txfm_partition_cdf, ifc->txfm_partition_cdf)`, guarded by
+two `static_assert`s on the l7/l16 layout equality; `initFrameRateTables`
+then derives the real `txSizeFacBits` / `txfmPartitionFacBits` through
+`svt_aom_get_syntax_rate_from_cdf` (md_rate_estimation.c:228-236). The
+bridge header scope comment is updated (remaining uniform families:
+y_mode / cfl_* / restore / intrabc).
+
+**Extraction.** New `tools/extract_tx_cdfs.ps1` mechanically copies the two
+reference tables verbatim from `third_party/SVT-AV1/Source/Lib/Codec/
+cabac_context_model.c` lines 587-592 (`default_txfm_partition_cdf`, 21
+rows) and 666-671 (`default_tx_size_cdf`, 4x3 rows) - no hand-transcribed
+values - into `src/l7_entropy/{txfm_partition,tx_size}_cdfs_default.inc`
+(the l7 port tables) and `tools/golden_gen/tx_cdfs_ref.inc` (the oracle's
+independent copy; the script validates the extracted lines contain only
+AOM_CDFn entries and fails on non-ASCII).
+
+**Oracle (Section 14, 4 rows).** `tx_cdf <case> <tableId> <count> <hash>`:
+row 0 = reference `default_txfm_partition_cdf` bytes (count 21); row 1 =
+reference `default_tx_size_cdf` bytes (count 12); row 2 = derived
+`tx_size_fac_bits[4][3][3]` int32 bytes (count 36; cat 0's depth-2 cost is
+0 because its rows are AOM_CDF2 two-symbol rows); row 3 = derived
+`txfm_partition_fac_bits[21][2]` int32 bytes (count 42). Hash = FNV-1a 64
+over the little-endian bytes, masked to 62 bits (same function in
+main_p3rd.c and test_p3_7_tx_cdfs.cpp). `expected_p3rd.txt`: 408 -> 412
+rows, 44,492 -> 44,628 B, first 44,492 B byte-identical, sha256
+2B97AB0489AA7F82F66757B330EDE903155A2BB3356F9FEE4C35EDFF93F53ECB.
+
+**RED -> GREEN.** The replay test (`src/l6_pipeline/tests/
+test_p3_7_tx_cdfs.cpp`, 2 cases) was written against the extracted oracle
+rows after wiring the extract + l7 defaults + bridge. First run failed 13
+assertions on the InterFc tables (garbage values read at the shifted
+InterFc offsets) because the restored l7/bridge sources kept their pre-split
+mtimes and MSBuild did
+not rebuild those objects against the new InterFc layout (fixed by touching
+and rebuilding), and the bridge case crashed with a stack overflow
+(`InterRateTables` carries the multi-MB `MdRateEstimationContext`; the test
+now heap-allocates it). GREEN: 2/2 cases / 114 assertions (readable pins
+from cabac_context_model.c:588,667,668,670 + the two hash rows + the two
+derived fac-bits hash rows + depth-cost positivity pins). 6/6 mutations
+killed (`-tc=*P3-7*`): M1 initDefaultInterFrameContext drops the tx_size
+memcpy (2 cases / 29 failed); M2 txfm_partition memcpy half size (2 / 13);
+M3 bridge tx_size_cdf back to uniform rows (1 / 4); M4 bridge
+txfm_partition_cdf back to uniform rows (1 / 1); M5 one txfm default value
+off by 1 (1 / 2); M6 one tx_size default value off by 1 (1 / 2).
+
+**Checks at close.** full ctest 20/20 (time in the commit message); GATE
+920,805 B / 442 lines diff 0; golden_rdo 665,380 B / 6,586 lines diff 0;
+golden_p2search 60,034 B / 665 diff 0; golden_p3rd diff 0; 21 `.obu` + 10
+raws unchanged; l7 103/103 / 97,676; l16 370/370 / 7,076,640; l6 P3*
+25/25 / 4,305. Row-count cases updated 19 -> 20 tags + `tx_cdf` 4
+(test_p3_2b_txb.cpp, test_p3_1_full_cost.cpp).
+
+**Deviations / open items.** (1) P3-7b (config/stats) not started. (2) The
+remaining bridge families outside the l7 split (y_mode / cfl_* / restore /
+intrabc) stay uniform rows (named; unchanged from P2). (3) The oracle and
+the l7 tables come from the same extraction script but are separate
+committed copies (src/l7_entropy/*.inc vs tools/golden_gen/tx_cdfs_ref.inc)
+so the replay compares two independently built artifacts; the reference
+hash rows are over the reference-extract bytes and the replay rows over the
+l7/bridge bytes. (4) No driver switch-over (P3-10): with the driver still
+forced-decision, the bridge now derives real tx-size/txfm-partition rates
+but no `.obu` consumes them; the 21 artifacts are unchanged.

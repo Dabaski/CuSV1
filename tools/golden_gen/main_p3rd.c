@@ -241,6 +241,13 @@ static void svt_aom_inv_transform_recon_wrapper(PictureControlSet* pcs, ModeDeci
 
 #include "svt_p3rd_gen.c"
 
+// P3-7: the reference default transform-size / transform-partition CDF
+// tables, mechanically extracted verbatim from cabac_context_model.c
+// (:587-592, :666-671) by tools/extract_tx_cdfs.ps1 - no hand-transcribed
+// values. The replay test hashes the l7 InterFc tables and the bridge-derived
+// fac bits and compares against the rows emitted by emit_tx_cdf below.
+#include "tx_cdfs_ref.inc"
+
 static MdRateEstimationContext g_me;
 static PictureParentControlSet g_ppcs;
 static PictureControlSet      g_pcs;
@@ -2882,6 +2889,64 @@ static void emit_full_loop(void) {
     emit_fl_loop();
 }
 
+// ===========================================================================
+// Section 14 (P3-7): default tx_size_cdf / txfm_partition_cdf.
+//   tx_cdf <case> <tableId> <count> <hash>
+//   case 0: reference default_txfm_partition_cdf bytes (21 rows);
+//   case 1: reference default_tx_size_cdf bytes (4x3 rows);
+//   case 2: derived tx_size_fac_bits[4][3][3] via the reference
+//           svt_aom_get_syntax_rate_from_cdf (md_rate_estimation.c:228-232);
+//   case 3: derived txfm_partition_fac_bits[21][2] (:234-236).
+//   hash = FNV-1a 64 over the little-endian bytes, masked to 62 bits.
+// ===========================================================================
+static uint64_t tx_cdf_fnv1a64(const void* data, size_t n) {
+    const unsigned char* p = (const unsigned char*)data;
+    uint64_t h = 1469598103934665603ULL;
+    size_t i;
+    for (i = 0; i < n; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h & 0x3FFFFFFFFFFFFFFFULL;
+}
+
+static void emit_tx_cdf(void) {
+    int32_t txSizeFac[MAX_TX_CATS][TX_SIZE_CONTEXTS][MAX_TX_DEPTH + 1];
+    int32_t txfmPartFac[TXFM_PARTITION_CONTEXTS][2];
+    int i, j;
+    long long row[5];
+    memset(txSizeFac, 0, sizeof(txSizeFac));
+    memset(txfmPartFac, 0, sizeof(txfmPartFac));
+    for (i = 0; i < MAX_TX_CATS; ++i) {
+        for (j = 0; j < TX_SIZE_CONTEXTS; ++j) {
+            svt_aom_get_syntax_rate_from_cdf(txSizeFac[i][j], default_tx_size_cdf[i][j], NULL);
+        }
+    }
+    for (i = 0; i < TXFM_PARTITION_CONTEXTS; ++i) {
+        svt_aom_get_syntax_rate_from_cdf(txfmPartFac[i], default_txfm_partition_cdf[i], NULL);
+    }
+    row[0] = 0;
+    row[1] = 0;
+    row[2] = TXFM_PARTITION_CONTEXTS;
+    row[3] = (long long)tx_cdf_fnv1a64(default_txfm_partition_cdf, sizeof(default_txfm_partition_cdf));
+    print_row("tx_cdf", row, 4);
+    row[0] = 1;
+    row[1] = 1;
+    row[2] = MAX_TX_CATS * TX_SIZE_CONTEXTS;
+    row[3] = (long long)tx_cdf_fnv1a64(default_tx_size_cdf, sizeof(default_tx_size_cdf));
+    print_row("tx_cdf", row, 4);
+    row[0] = 2;
+    row[1] = 2;
+    row[2] = MAX_TX_CATS * TX_SIZE_CONTEXTS * (MAX_TX_DEPTH + 1);
+    row[3] = (long long)tx_cdf_fnv1a64(txSizeFac, sizeof(txSizeFac));
+    print_row("tx_cdf", row, 4);
+    row[0] = 3;
+    row[1] = 3;
+    row[2] = TXFM_PARTITION_CONTEXTS * 2;
+    row[3] = (long long)tx_cdf_fnv1a64(txfmPartFac, sizeof(txfmPartFac));
+    print_row("tx_cdf", row, 4);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -2904,5 +2969,6 @@ int main(void) {
     emit_tx_dct_only();
     emit_tx_start_end();
     emit_full_tx();
+    emit_tx_cdf();
     return 0;
 }
