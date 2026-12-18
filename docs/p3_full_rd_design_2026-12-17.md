@@ -1,0 +1,380 @@
+# P3/M3 design: full-RD decision parity (2026-12-17)
+
+Status: design + slice register; base HEAD `e75d75b` (P2-16 close). Owned write:
+this file, then the P3-1/P3-2 additive slices in `src/l16_rdo`, `src/l6_pipeline`,
+`tools/golden_gen` (never `expected_primitives.txt` unless a GATE walk is added).
+Sources read: `docs/production_program_2026-12-17.md` sec "P3 - M3: RD decision
+parity" (:435-459) and "Correction to the P3 assumption" (:65-68),
+`docs/gap_itemization_2026-12-17.md` sec 2.2 (:303-341) + ERRATA 2
+(:17-36), `docs/todo.md` USER DIRECTION (:5949-6270) + NEXT ACT (:7794-7801),
+`docs/p2_m2_searched_me_design_2026-12-17.md` sec 1.3, and the live tree:
+`src/l16_rdo`, `src/l6_pipeline`, `src/l15_rc`, `src/l3_transforms`,
+`src/l4_intra`, `src/l17_inter`, `src/l5_motion`, `src/l7_entropy`,
+`src/l8_bitstream`, `tools/golden_gen`, and the pinned reference
+`third_party/SVT-AV1/Source/Lib/Codec`. Every existence/absence claim below was
+checked by grep or a span read on the live tree; every reference `file:line`
+claim is a read of the pinned tree. "Reference nb" is non-blank lines
+(`Trim().Length > 0`, comments counted), inclusive span, same rule as the gap
+ledger and `coverage.ps1`, so the numbers below reproduce the gap figures where
+the spans agree.
+
+## 0. Verdict and six corrections to the brief
+
+P3 replaces the project's fast-cost/SAD decision policy with SVT's full-RD
+decision loop: a candidate is reconstructed through forward transform, quant,
+inverse quant, inverse transform and recon, its coefficient rate is estimated
+from the quantized levels, and the mode rate + coeff rate + distortion are
+composed into a `RDCOST(lambda, rate, dist)` full cost that the chooser
+minimizes. The task text named libaom-style primitives (`av1_rd_cost`,
+`init_rd_cost`, `txb_rd_cost`, `block_rd_cost`, `rd_cost_update`) and
+`calc_scr_to_recon_dist`. The pinned reference is SVT-AV1, so the exact names
+are different. Measured corrections:
+
+1. **Those five rd-cost primitives do not exist in the pinned reference.**
+   grep over `third_party/SVT-AV1/Source/Lib/Codec` finds no `av1_rd_cost`,
+   `init_rd_cost`, `txb_rd_cost`, `block_rd_cost` or `rd_cost_update`. The
+   reference's RD primitives are the `RDCOST` macro (`rd_cost.h:36-38`,
+   already reflected in `rate_est.cpp` and `md_core.cpp:1841`) and the
+   `rd_cost.c` surface: `svt_aom_full_cost` (:1349-1470, 107 nb),
+   `svt_aom_full_cost_pd0` (:1330-1343, 12), `svt_aom_txb_estimate_coeff_bits`
+   (:1233-1328, 85), `svt_aom_txb_estimate_coeff_bits_pd0` (:1206-1231, 23),
+   the tx-size bits family (`cost_tx_size_vartx` :1591-1649 47,
+   `get_tx_size_context` :1686-1720 31, `cost_selected_tx_size` :1722-1745 21,
+   `svt_aom_tx_size_bits` :1749-1778 29, `svt_aom_get_tx_size_bits` :1782-1816
+   31) and `svt_aom_coding_loop_context_generation` (:1475-1494, 19).
+2. **`calc_scr_to_recon_dist` is `calc_scr_to_recon_dist_per_quadrant`
+   (product_coding_loop.c:7980-8033, 50 nb).** It writes the per-quadrant
+   source-vs-recon distortion slots consumed by `full_loop_core`; it is not in
+   `rd_cost.c`.
+3. **The port's TX-size domain constants are one short of the reference.**
+   Reference `definitions.h` enumerates `TX_4X4=0, TX_8X8=1, TX_16X16=2,
+   TX_32X32=3, TX_64X64=4, TX_4X8=5` so `TX_SIZES = TX_4X8 = 5`,
+   `MAX_TX_CATS = TX_SIZES - TX_SIZE_CTX_MIN = 4`, and
+   `TXFM_PARTITION_CONTEXTS = (TX_SIZES - TX_8X8)*6 - 3 = 21`. Live
+   `src/l16_rdo/rate_est.h:216-219` and `tools/golden_gen/rdo_shims.h:228-231`
+   carry `MAX_TX_CATS 3` and `TXFM_PARTITION_CONTEXTS 15` (and the shim
+   `TX_SIZES = 4`). The ported W25 `txfmPartitionContext` (rate_est.cpp:2888)
+   therefore computes a negative category at BLOCK_64X64 and wrong 8x8/16x16
+   contexts; P2 never called it, so the defect is latent today. P3-1 fixes the
+   constants and pins the contexts across the full range.
+4. **The gap's rd_cost.c 766 nb omits 135 nb of bodies.** The listed 11
+   functions sum exactly to 766, but `svt_aom_txb_estimate_coeff_bits` (85),
+   `cost_selected_tx_size` (21) and `svt_aom_tx_size_bits` (29) are unported
+   and unlisted. P2 landed 515 nb (the inter fast-cost family: 184+133+124+57
+   +17), leaving **405 nb** of rd_cost.c unported today (spans measured below),
+   not 251. This is the same "list is a floor" finding as P2's errata.
+5. **P2's `product_full_mode_decision` is a driver-equivalent chooser, not a
+   verbatim port.** `svt_aom_product_full_mode_decision` (mode_decision.c:
+   3882-4112, 203 nb) is grep-absent from `src/`; its strict-< first-min rule
+   lives in `pipeline::chooseBestInterCandidate` (`inter_decision.cpp`) over
+   fast costs. P3 owns the full-cost chooser and the signal-copy tail (mv,
+   drl_ctx, tx type, eob, coeff bitmasks).
+6. **The full-cost path is already threaded in l6, but unwired.** `md_core.h`
+   declares `FlCtx::fullLoopFn / fullLoopPd0Fn / fullLoopLightPd1Fn`
+   (`md_core.h:367-376`), `mdStage1/2/3` already call them (`md_core.cpp:273,
+   308, 323, 341`), and `fastLoopCore` seeds `*full_cost = *fast_cost`
+   (`md_core.cpp:2098`). P3 supplies the callables; the P2 driver does not yet
+   run MDS1..MDS3 full-loop stages, so P2's `expected_rdo` rows are unaffected
+   by additive P3 slices.
+
+## 1. Measured unported-A4 surface at e75d75b
+
+A4's nine `.c` files (`coverage_areas.txt` row A4): product_coding_loop.c,
+mode_decision.c, rd_cost.c, md_rate_estimation.c, md_config_process.c,
+md_process.c, enc_mode_config.c, pass2_strategy.c, ac_bias.c. Measured total
+non-blank lines (function bodies, inclusive spans, comments counted):
+
+| file | ref lines | fns | all fn nb | unported at gap | P2 landed | unported now (measured) |
+|---|---:|---:|---:|---:|---:|---:|
+| product_coding_loop.c | 10,992 | 129 | 9,740 | 4,736 | 380 | 5,271 (+859 full_loop_core family, +50 calc_scr, +6 init_fast_loop) |
+| mode_decision.c | 4,490 | 86 | 3,887 | 1,022 | 504 | 518 (203 + 109 + 132 + 74; + unlisted helpers) |
+| rd_cost.c | 1,867 | 41 | 1,610 | 766 | 515 | 405 (incl. 19 context generation) |
+| md_rate_estimation.c | 1,107 | 20 | 951 | 449 | 0 | 449 (inter block 90 landed in P2-6) |
+| md_config_process.c | 1,098 | 20 | 883 | 492 | 33 | 459 |
+| md_process.c | 814 | 8 | 699 | 554 | 0 | 554 (ctor/dctor shell) |
+| enc_mode_config.c | 10,252 | 145 | 9,172 | 1,130 | 0 | 1,130 (three sig_deriv dispatches) |
+| pass2_strategy.c | 1,272 | 36 | 1,003 | 0 | 0 | 0 (P4: rate-control pass structure) |
+| ac_bias.c | 212 | 5 | 134 | 0 | 0 | 0 (8-bit surface landed RE4/A4F; hbd 30 nb P4) |
+
+P2's measured A4 landings over the gap ledger: product_coding_loop.c
+`md_encode_block` (349) + `estimate_ref_frames_num_bits` (31) = 380;
+mode_decision.c `single_motion_search` (102) + `inter_intra_search` (160) +
+`svt_aom_wm_motion_refinement` (129) + `svt_aom_obmc_motion_refinement` (89) +
+`pick_interintra_wedge` (24) = 504 (via l16 `inter_search.cpp` / l17 drivers;
+the gap's mode_decision list sums to 920 and omits `single_motion_search` 102,
+so 920 + 102 = 1,022 exactly); rd_cost.c 515 (see correction 4);
+md_config_process.c `init_frame_rate_tables` (33). The gap's 8,595 unported +
+P2 audit unlisted 934 (859+50+19+6) = 9,529 at P2 start; P2 took 1,432 nb of
+A4 (380+504+515+33), leaving the P3/P4 portable A4 remainder at **8,097 nb**
+plus the 90 nb inter rate block that P2-6 also landed (so ~8,007 nb), against
+the program's ~7,800 nb estimate.
+
+### 1.1 P3-owned unported functions (measured spans, grep-verified)
+
+"Twin" is the live port counterpart; "absent" means grep found no snake or
+camel twin in `src/` or `tools/golden_gen` (comments checked by hand).
+
+| ref function | ref span | nb | live status at e75d75b | slice |
+|---|---|---:|---|---|
+| `svt_aom_tx_size_bits` | rd_cost.c:1749-1778 | 29 | absent; threaded as `ClPcs::txSizeBitsFn` (`coding_loop_driver.h:382`) | P3-1 |
+| `svt_aom_get_tx_size_bits` | rd_cost.c:1782-1816 | 31 | absent | P3-1 |
+| `cost_tx_size_vartx` | rd_cost.c:1591-1649 | 47 | absent | P3-1 |
+| `cost_selected_tx_size` | rd_cost.c:1722-1745 | 21 | absent (only a comment in rate_est.h:1092) | P3-1 |
+| `get_tx_size_context` | rd_cost.c:1686-1720 | 31 | absent | P3-1 |
+| `svt_aom_full_cost_pd0` | rd_cost.c:1330-1343 | 12 | absent | P3-1 |
+| `svt_aom_full_cost` | rd_cost.c:1349-1470 | 107 | absent | P3-1 |
+| `svt_aom_txb_estimate_coeff_bits_pd0` | rd_cost.c:1206-1231 | 23 | absent | P3-2 |
+| `svt_aom_txb_estimate_coeff_bits` | rd_cost.c:1233-1328 | 85 | absent | P3-2 |
+| `svt_aom_coding_loop_context_generation` | rd_cost.c:1475-1494 | 19 | absent | P3-3 |
+| `calc_scr_to_recon_dist_per_quadrant` | product_coding_loop.c:7980-8033 | 50 | absent | P3-3 |
+| `product_coding_loop_init_fast_loop` | product_coding_loop.c:958-964 | 6 | absent; threaded wall (`coding_loop_helpers.h:10-25`) | P3-3 |
+| `full_loop_core` | product_coding_loop.c:6772-6962 | 183 | absent; `FlCtx::fullLoopFn` (`md_core.h:369`) | P3-4 |
+| `full_loop_core_pd0` + helpers | :5891-6468 | 523 | absent; `FlCtx::fullLoopPd0Fn` | P3-4 (pd0 later) |
+| `full_loop_core_light_pd1` | :6473-6632 | 153 | absent; `FlCtx::fullLoopLightPd1Fn` | P4/P3-n |
+| `svt_aom_product_full_mode_decision` | mode_decision.c:3882-4112 | 203 | absent; P2 `chooseBestInterCandidate` covers the strict-< rule only | P3-5 |
+| `perform_dct_dct_tx` | product_coding_loop.c:5520-5845 | 308 | absent | P3-4 |
+| `perform_tx_partitioning` | :5222-5371 | 133 | absent | P3-4 |
+| `perform_tx_pd0` | :4271-4472 | 182 | absent | P4 (pd0) |
+| `tx_type_search` | :4534-5037 | 476 | absent | P3-6 |
+| `init_tx_cand_bf` / `update_tx_cand_bf` / `tx_*` neighbours | :5039-5220, :4027-4244 | 330 | absent | P3-6 |
+| `perform_dct_dct_tx_light_pd1` | :5376-5517 | 136 | absent | P4 |
+| `non_normative_txs` | :9099-9226 | 113 | absent | P4 |
+| `av1_intra_luma_prediction` | :3960-4025 | 61 | absent; `intra::buildIntraPredictors` covers the prediction kernels | P3-3/4 |
+| `av1_cost_calc_cfl` / `md_cfl_rd_pick_alpha` / `compute_cfl_ac_components` / `cfl_prediction` | :3327-3492, :3500-3630, :3633-3670, :3678-3846 | 572 | absent (`svt_aom_get_intra_uv_fast_rate` and the CFL rate tables are ported) | P3-8 |
+| `search_best_mds3_uv_mode` / `search_best_independent_uv_mode` | :7248-7453, :7466-7731 | 423 | absent | P3-8 |
+| `md_encode_block_pd0` / `_light_pd1` | :8261-8370, :8945-9097 | 236 | absent | P4 |
+| pc_tree/partition search: `test_depth` 128, `test_split_partition` 79, `test_split_partition_pd0` 78, `svt_aom_pick_partition_pd0` 46, `svt_aom_init_sb_data` 44, `svt_aom_pick_partition` 42, `test_split_partition_lpd1` 16, `svt_aom_pick_partition_lpd1` 91 | :10351-10992 | 534 | absent | P3-9 |
+| `svt_aom_sig_deriv_mode_decision_config_default` / `_rtc` / `_allintra` | enc_mode_config.c:8981-9557, :9578-9991, :9993-10230 | 538+390+202 = 1,130 | absent (the `_rtc` name appears only in a mode_config.cpp comment) | P3-7 |
+| `md_rate_estimation.c` stats updaters: `svt_aom_update_stats` 208, `svt_aom_update_part_stats` 26, `sum_intra_stats` 63, `update_mv_component_stats` 33, `av1_update_mv_stats` 12, `update_palette_cdf` 24, `update_inter_mode_stats` 18, `svt_aom_get_me_qindex` 25, `get_y_mode_cdf` 5 | md_rate_estimation.c:586-590, :641-750, :755-818, :823-1073, :1075-1105 | 449 | absent; `ClPcs::updateStatsFn` wall (`coding_loop_driver.h:388`) | P3-7 (update_stats CDF cells) |
+| `md_config_process.c` remainder: `set_global_motion_field` 61 (landed as l6 global_me), `motion_field_projection` 56, `av1_setup_motion_field` 67, `update_cdef_filters_on_ref_info` 88, `me_based_cdef_skip` 49, kernel_iter 193 + kernel 10, `svt_av1_qm_init` 78 + quantizer 74 + qmlevels 26, `svt_av1_hash_table_create` 33, `derive_*_coeff_level` 54, `mdc_init_qp_update` 11, `get_block_position` 18, ctor/dctor 19, `init_frame_rate_tables` 33 (P2) | md_config_process.c | 883 total | set_global_motion_field landed l6; init_frame_rate_tables landed P2-6; qm/quantizer landed l3; remaining ~400 | P3-3/P3-7/P4/P5 |
+| `md_process.c` ctor/dctor/setup: context dctor 112, ctor 442, `av1_lambda_assign_md` 32, reset 24+27, configure_sb 12, setup_pc_tree 22, set_nics 28 | md_process.c:35-812 | 699 | `av1_lambda_assign_md` landed l6 (`coding_loop_helpers`); ctor/dctor are EB* shell | P4 (shell) |
+| `mod_decision.c` helpers: cand_bf ctor/dctor 74, `intra_bc_search` 132, `inject_*` remainder, `generate_md_stage_0_cand` 101, `av1_drl_ctx` 113, `aom_av1_set_ssim_rdmult` 41, `svt_aom_set_tuned_blk_lambda` 54, SSIM 176 | mode_decision.c | 3,887 total | P2 landed the injectors/refinement; cand_bf ctor/dctor, intra_bc (P4), stage_0 cand generator (P3-5) remain | P3-5/P4 |
+
+### 1.2 Already-ported pieces P3 plugs into (grep-verified)
+
+| capability | live port | note |
+|---|---|---|
+| forward/inverse transforms, quant/dequant (l3) | `src/l3_transforms` | fwd/inv txfm + quant tables; 4x4..64x64 8-bit; hbd P4 |
+| intra prediction (l4) | `intra::buildIntraPredictors` etc. | used by P2-15b inter-intra; P3-3 reuses |
+| inter prediction + IFS + inter-intra (l17) | `inter::interPuPredictionAv1`, `interIntraPrediction`, `combineInterintra`, `modelRd*` | P2-8/9/15 oracles |
+| ME + subpel + GM (l5/l6) | `motion::motionEstimationB64`, both subpel trees, `global_me` | P2-5..P2-14 |
+| quantize_inv_quantize, trellis, shave, recon wrapper (full_loop.c remainder) | `src/l16_rdo/full_loop.{h,cpp}` (816 lines; `quantizeInvQuantize`, `quantizeInvQuantizeLight`, `shaveCoeff`, `computeCulLevel`, `skipChromaRateEst`, `doMdRecon`) | RE2/RE3/A4F; full_loop_core calls the quant/inv chain but itself is absent |
+| coefficient rate estimation | `src/l16_rdo/rate_est.cpp`: `costCoeffsTxb` (:1539, the `cost_coeffs_txb` twin), `costCoeffsEob`, `getEobCost`, `txbInitLevels`, `transformTypeRateEstimation`, `costSkipTxb`, `optimizeB`, `fastOptimizeB` | RE2/RE3; self-authored + partial GATE tests; compiled-SVT oracle for the coeff chain is P3-2's target |
+| syntax/mv rate tables | `rate_est.cpp`: `estimateSyntaxRate` (intra + inter, :1098), `estimateCoefficientsRate`, `estimateMvRate`, `buildNmvCostTable`; G2 Sections 1-4, 9, 16 | compiled-SVT oracled |
+| inter fast cost + pred contexts + compound/switchable rates | `inter_cost.cpp` (`svtAomInterFastCost`, `estimateRefFrameTypeBits`, `getCompoundModeRate`, `svtAomGetSwitchableRate`, `estimateRefFramesNumBits`), `inter_ctx.cpp` | P2-7a/b; G2 Sections 10-11 |
+| distortion kernels | `rate_est.cpp` `psyDistortion`, `psyFullDist`; `l17` `svt_aom_sse_c`; `l3`/l6 SSE | full-distortion chain S1/RE4 |
+| lambda / rdmult | `l15_rc` `computeRdMultBasedOnQindex`, `av1LambdaAssignMd`, `dcQuantQtx`; `pipeline::computeRdMult` fixed P2-10c (bit depth 8/10/12) | fixture lambda 33,847 for qindex 100 |
+| md_core stage walkers + fast loop | `src/l6_pipeline/md_core.cpp`: `fastLoopCore`, `mdStage0/1/2/3`, `sortFullCostBasedCandidates`, `constructBestSortedArraysMdStage3`, `pickPartition*` gates | P2/RE-derived; `fullLoopFn` hooks are null in the P2 driver |
+| coded-block carrier + emission | `coding_loop_driver.{h,cpp}` (`ClBlk`, `ClPcs`, `txSizeBitsFn`, `updateStatsFn`), `inter_emission.cpp`, `l7` writers, `l8` headers, `l19` adapters | P1/P2 artifacts |
+
+## 2. Reference full-RD data flow mapped onto the port
+
+Per block (`md_encode_block`, product_coding_loop.c:9262-9630):
+
+```
+source block (input_pic, blk_org_x/y)
+  -> generate_md_stage_0_cand (mode_decision.c:3634-3745; inter injectors
+     :2517-2957, intra injectors :3200-3382)             [PORTED, P2]
+  -> md_stage_0 / fast_loop_core (product_coding_loop.c:1582-1714, :1209-1293)
+       prediction + luma fast distortion (VF variance) + fast cost
+       = svt_aom_inter_fast_cost / svt_aom_intra_fast_cost   [PORTED, P2]
+       -> fast_cost array, luma_fast_dist, fast_luma_rate, fast_chroma_rate
+  -> md_stage_1/2/3 (product_coding_loop.c:6964-7018, :7084-7129)
+       full_loop_core (product_coding_loop.c:6772-6962, 183 nb)  [P3-4]
+         for each candidate buffer:
+           predict (already computed in stage 0) -> residual
+           -> av1_perform_inverse_transform_recon / perform_dct_dct_tx
+              (product_coding_loop.c:695-953, :5520-5845; TX search
+               tx_type_search :4534-5037, perform_tx_partitioning :5222-5371)
+              -> quantize_inv_quantize (full_loop.c:1519-1753)
+                   [PORTED l16_rdo::quantizeInvQuantize + trellis/shave]
+              -> recon block
+           -> calc_scr_to_recon_dist_per_quadrant (:7980-8033)  [P3-3]
+              fills y/cb/cr_distortion[DIST_SSD|DIST_SSIM][0|1] (non-skip/skip)
+           -> svt_aom_txb_estimate_coeff_bits (:1233-1328)      [P3-2]
+              -> svt_av1_cost_coeffs_txb (:355-474) [PORTED costCoeffsTxb]
+              -> av1_cost_skip_txb (:213-222)        [PORTED]
+           -> svt_aom_full_cost (:1349-1470)                    [P3-1]
+              skip-coeff vs non-skip decision (inter, non-lossless):
+                non_skip_cost = RDCOST(lambda, y/cb/cr_coeff_bits
+                               + non_skip_tx_size_bits + skip_fac[ctx][0], SSD[0])
+                skip_cost     = RDCOST(lambda, skip_fac[ctx][1]
+                               + skip_tx_size_bits, SSD[1])
+                if skip_cost < non_skip_cost -> adopt skip signals
+              coeff_rate -> mode_rate = fast_luma_rate + fast_chroma_rate
+                                      + coeff_rate
+              mode_cost = RDCOST(lambda, mode_rate, y+cb+cr SSD[0])
+              skip_mode_allowed: skip_mode_cost = RDCOST(lambda,
+                  skip_mode_fac[ctx][1], y+cb+cr SSD[1]);
+                  if skip_mode_cost <= mode_cost -> adopt skip_mode
+              cand_bf->full_cost = mode_cost; total_rate; full_dist;
+              (tune_ssim > 0: full_cost_ssim = RDCOST(lambda, mode_rate,
+                  y+cb+cr DIST_SSIM[0]))
+       -> full_cost array; sort_full_cost_based_candidates (:1379-1393)
+  -> svt_aom_product_full_mode_decision (mode_decision.c:3882-4112)  [P3-5]
+       argmin over best_candidate_index_array (strict <), SSIM two-pass when
+       tune_ssim > 0; copy winning block_mi, predmv, drl_ctx, tx types,
+       quant_dc, eob, coeff bitmasks, total_rate/full_dist into BlkStruct;
+       skip_mode |= !block_has_coeff; skip = !block_has_coeff
+  -> update_stats / update_part_stats / CDF update (md_rate_estimation.c
+     :823-1073) [P3-7, non-bypass_encdec cells]
+```
+
+Cost arithmetic (`rd_cost.h:33-38`): `RDCOST(RM, R, D) =
+ROUND_POWER_OF_TWO(R * RM, AV1_PROB_COST_SHIFT) + (D << RDDIV_BITS)`, with
+`RDDIV_BITS 7`, `AV1_PROB_COST_SHIFT 9`. `lambda` is `full_lambda_md[0]`
+(8-bit) from `av1_lambda_assign_md` (`md_process.c:730-765`, ported l6
+`av1LambdaAssignMd`) / the l15_rc rate-control chain: qindex -> q -> rdmult
+-> `(rdmult * lambda_factor) >> 7`; P2-10c pinned the reference bit-depth
+convention (8/10/12) and fixture lambda 33,847 at qindex 100. Rate control
+(P4 work) selects the qindex; P3 consumes the same lambda.
+
+The distortion/rate split that matters for the port: the full RD cost is
+**not** a new distortion metric. Distortion = SSD (plus SSIM when
+`tune_ssim > 0`), rate = mode bits (already computed at stage 0) + coeff bits
+(new) + tx-size bits (new) + skip/skip-mode flags (new). The only new search
+is the TX search around the transform, which P3 lands in two steps: P3-4's
+single-DCT path first, then P3-6's tx-type/tx-partition search.
+
+## 3. Ordered P3 slice plan
+
+Each slice is additive (new module + compiled-SVT oracle rows appended to
+`expected_rdo` with the prefix byte-identical + replay test + mutations +
+full ctest); no existing `.obu`, raw, GATE line or P2 `expected_rdo` row moves
+until the switch-over slice P3-10. The oracle world stays the `golden_rdo` G2
+generator: reference bodies are mechanically extracted into `svt_rdo_gen.c`
+via `extract_rdo.ps1`, minimal field shims live in `rdo_shims.h`, rows are
+emitted by a new `main_rdo.c` section (Section 20+) and replayed by an
+`l16_rdo` test. The generator is the compiler's SVT reference, not the port.
+
+| slice | content | nb | oracle source (G2) | RED test | guards |
+|---|---|---:|---|---|---|
+| **P3-1** | rd_cost.c cost composition: `get_tx_size_context`, `cost_selected_tx_size`, `cost_tx_size_vartx`, `svt_aom_tx_size_bits`, `svt_aom_get_tx_size_bits`, `svt_aom_full_cost_pd0`, `svt_aom_full_cost` + TX_SIZES/MAX_TX_CATS/TXFM_PARTITION_CONTEXTS fix (5, 4, 21) | 278 + constants | extract the 7 bodies + `bsize_to_tx_size_cat`/`bsize_to_max_depth`/tables (`tx_depth_to_tx_size`, `blocksize_to_txsize`, `eb_sub_tx_size_map`, `eb_tx_size_*_unit`, `tx_size_wide/high`, `mi_size_wide/high`, `block_size_wide/high`, `is_inter_block`, `is_rect_tx`, lossless gate as shim); G2 Section 20 `fc_txsz` rows (bsize 8x8..64x64 x tx_mode SELECT/LARGEST x tx_size/tx_depth x skip x inter/intra x above/left contexts/availability x lossless segment) and `fc_full` rows (block_has_coeff, skip decision both directions, skip_mode_allowed, tx_mode, tune_ssim off/on, fast rates, per-plane SSD/SSIM); replay in `tests/test_p3_1_full_cost.cpp` | compile C2039/C2660 (absent `l16_rdo::fullCost`), then `REQUIRE(rows == N) 0 == N` as the generator rows land; constant pin `TXFM_PARTITION_CONTEXTS == 21`, `MAX_TX_CATS == 4`, 64x64 context >= 0 | expected_rdo append-only; GATE/p2search/all 21 .obu+10 raws byte-identical; no GATE line unless a generator walk is added |
+| **P3-2** | `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits` wired through the ported `costCoeffsTxb`/`costSkipTxb`; G2 rows for the coefficient-cost chain (`svt_av1_cost_coeffs_txb` + loop helpers + `av1_cost_skip_txb` + `get_eob_cost` + `update_eob_context` + `transform_type_rate_estimation` + `txb_init_levels` + `get_nz_map_contexts` + scan/level tables) | 108 + extracted chain | new G2 Section 21 `txb` rows: 19-shape x tx-type x plane x eob grid on fixed LCG quantized coefficient buffers, with the default rate tables; replay reconstructs the same coefficient buffer/eob/contexts and calls `l16_rdo::txbEstimateCoeffBits` | compile/link RED then first-row `CHECK(bits == golden)` mismatch | as P3-1; expected_rdo append-only; the existing self-authored rate_est tests unchanged |
+| **P3-3** | `svt_aom_coding_loop_context_generation` + `calc_scr_to_recon_dist_per_quadrant` + `product_coding_loop_init_fast_loop` + tx-size bits integration; per-quadrant distortion rows and context-generation rows | 75 | G2 `ctxgen` rows (intra/inter, neighbor mode/tx contexts) + `scr_recon` rows (closed-form source/recon quadrants vs replayed port kernel) | compile RED then row count/values | as P3-1 |
+| **P3-4** | `full_loop_core` single-DCT path: `av1_perform_inverse_transform_recon*` (58 + 195), `perform_dct_dct_tx` (fixed DCT_DCT, max tx size), residual -> fwd txfm -> quantizeInvQuantize -> recon -> distortion -> full cost for one candidate over the tracked 2x2 grid; wire `FlCtx::fullLoopFn` to the port callable | 183 + 308 + 253 + helpers | G2 Section 22 `full_loop` rows: compiled-SVT `full_loop_core` on deterministic prediction/coeff fixtures; plus a hybrid row: candidate list + prediction from the l6 driver, transform/quant/recon/cost from compiled-SVT; replay test over the 2x2 grid | compile RED; then first mismatch on recon bytes / full_cost (expected 64x64 q100 fixture) | existing artifacts byte-identical (driver not switched); expected_rdo append-only; new rows only |
+| **P3-5** | `svt_aom_product_full_mode_decision` (strict-< argmin, SSIM two-pass, signal-copy tail) + `generate_md_stage_0_cand` / `av1_drl_ctx` helpers; replaces `chooseBestInterCandidate` over fast costs with a full-cost chooser over the candidate list | 203 + helpers | G2 Section 23 `full_md` rows: compiled-SVT `product_full_mode_decision` over explicit candidate buffers (costs, SSIM costs, skip_mode, tile sharpness/unipred_bias, pd_pass) replaying the port chooser | compile RED; tie/order/skip-mode rows in the test | existing artifacts still byte-identical (chooser not yet fed full costs) |
+| **P3-6** | TX search: `tx_type_search` 476, `perform_tx_partitioning` 133, `init_tx_cand_bf`/`update_tx_cand_bf`/`tx_*` neighbour arrays 330, `get_tx_type_group`/`av1_txt_rate_est`/`search_dct_dct_only` | 939 + 113 non_normative | G2 `tx_search` rows: compiled-SVT `tx_type_search` / `perform_tx_partitioning` on fixed predictions/residuals; port replay through the l3 transforms | compile RED; cost/recon/tx_type rows | as P3-4 |
+| **P3-7** | config/stats: the three `svt_aom_sig_deriv_mode_decision_config_*` (1,130) or the P3-used subset; `svt_aom_update_stats` / `_part_stats` / `sum_intra_stats` / mv/inter/palette stats (449) for `bypass_encdec == 0` cells; remaining `md_config_process.c` (motion-field projection, cdef search/recon controls) | 1,130 + 449 + ~400 | G2 `mode_cfg` rows: three dispatches over the reference `md_process`/`scs` fixtures (l16 mode_config tests already port the setter conveyor; these are the top-level dispatches); CDF-update rows compare post-update CDF state | compile RED; dispatch rows; CDF state compare | as P3-1 |
+| **P3-8** | CFL (`av1_cost_calc_cfl`, `md_cfl_rd_pick_alpha`, `compute_cfl_ac_components`, `cfl_prediction`) + independent/S3 uv-mode search | 572 + 423 | G2 `cfl` rows + `uv_search` rows (compiled-SVT on fixed luma/recon/CDF fixtures) | compile RED; alpha/cost/mode rows | additive; no artifact move |
+| **P3-9** | pc_tree / partition search: `test_depth` 128, `test_split_partition` 79, `test_split_partition_pd0` 78, `svt_aom_pick_partition_pd0` 46, `svt_aom_init_sb_data` 44, `svt_aom_pick_partition` 42, `_lpd1` 16+91, `update_part_neighs`, `update_skip_nsq_*`, `pad_hbd_pictures` (P4) | 534 + ~250 | G2 `partition` rows: compiled-SVT `test_depth`/`pick_partition` over deterministic child-cost trees; replay the port search | compile RED; partition decision + cost rows | additive; no artifact move |
+| **P3-10** | **switch-over + deliberate re-baseline**: l6 `decideInterBlock64`/`decideInterGrid2x2` run MDS1..MDS3 with the real `full_loop_core`/TX search and `product_full_mode_decision`-equivalent chooser; new artifacts; re-baseline `expected_rdo` P2 rows that the driver trace moves, `expected_p2search` if ME/GM inputs change (expected: unchanged), GATE if the golden walks move, and the affected `.obu` + recon raws + 21 decode gates; line-by-line GATE explanation | wiring + re-baseline | existing G2 rows replayed against the new driver; `dtrace9` full-RD decision rows; fresh decode gates under ffmpeg 8.0.1 + libaom | RED: new dtrace9 rows + decode gates on the new artifacts; then re-baseline diff is the expected change, explained | explicit re-baseline commit; all artifact hashes recorded; `expected_p2search` only if its rows move |
+
+Ordering rules: cost primitives before the full-loop callers; tx-size bits and
+coeff bits before `full_cost`; `full_cost` before the chooser; choose before
+TX search; partition search after the single-block full loop is stable; the
+switch-over last, after a full-RD decision trace for the 2x2 grid exists.
+
+## 4. Integration with the l6 searched-grid driver and re-baseline
+
+Current driver (P2): `runStage0` (`inter_decision.cpp:1874`) runs per-class
+`mdStage0` + `fastLoopCore` with `interFastCostCb`, fills `fastCostByCand`,
+and `chooseBestInterCandidate` picks the first minimum. `decideInterGrid2x2`
+runs four leaves in Z-order with neighbour-derived contexts. `fullLoopFn` is
+left null; `*full_cost` mirrors `*fast_cost`.
+
+P3 integration points, in order:
+1. `md_core.cpp` `fastLoopCore` keeps seeding `full_cost = fast_cost` until
+   P3-4 wires `ctx->fullLoopFn`; `mdStage1/2/3` already dispatch to it.
+2. P3-4/P3-5 add `runStageFull` after `runStage0` in the single-leaf and 2x2
+   drivers: for each surviving candidate run the full-loop callable, then the
+   full-cost chooser. Keep the P2 fast-cost path selectable behind an input
+   flag (`fullRd` on the `InterDecisionInput` / cell config) so additive
+   slices leave artifacts byte-identical and the switch-over commit flips the
+   default.
+3. The carried state already has what full RD needs per candidate:
+   `MdCandBf` (cand pointer, `fast_luma_rate`, `fast_chroma_rate`,
+   `luma_fast_dist`, `fast_cost`, `full_cost`, `full_dist`, `total_rate`,
+   `quant_dc`, `eob`, coeff bitmasks), `FlCtx` (`full_lambda_md`,
+   `md_rate_est_ctx`, `blk_ptr`/`av1xd`, `blk_geom`, txm context arrays,
+   `above_txfm_context`, `md_levels_buf`, `md_coeff_contexts`,
+   `mds_subres_step`, `recon`/`quant` on `MdCandBf`). New fields added only
+   where the full loop writes them (`full_cost_ssim`, `cnt_nz_coeff`,
+   `block_has_coeff` already there).
+4. Prediction/recon origin: P2-10b's border-extended reference contract and
+   the frame-base origin stay in force; the full-loop recon writes the same
+   recon planes the emitter already reads.
+
+Re-baseline plan (P3-10 only; measured at that commit, not now):
+- `expected_rdo.txt` (665,380 B / 6,586 lines at e75d75b): additive P3
+  sections append only. At switch-over, any P2 row that embeds driver output
+  changes. Hybrid rows that echo the port driver's candidate list,
+  `lumaFastDist` or chosen index are `dtrace`..`dtrace8` (all emitted by
+  `main_rdo.c` Section 14, lines 1641-2802; 30 rows total) plus the hybrid
+  `cmp` rows 16/17 (Section 15/17) and the `pi_seg` rows (Section 18, pure
+  compiled-SVT except the fixture). Expect any row that echoes driver
+  candidate lists/luma distortions/chosen index to move when the driver
+  becomes full-RD, and expect the pure-SVT rows (Sections 1-13, 16 and the
+  pure-SVT dtrace cases) to stay byte-identical. The commit must enumerate
+  each changed row family and state whether the change is driver-input
+  (candidate list/ME) or driver-criterion (fast cost -> full cost).
+- `expected_p2search.txt` (60,034 B / 665 rows): ME/GM inputs only; expected
+  unchanged unless a full-RD decision changes the ME handoff fixture.
+- main GATE (`expected_primitives.txt`, 920,805 B / 442 lines): unchanged by
+  library-only slices; moves only if `main_primitives.c`'s golden walks are
+  changed to drive full-RD paths. Any GATE change is append-only with the
+  diff explained line by line.
+- 21 `.obu` + 10 recon raws: unchanged by additive slices. At switch-over the
+  searched-decision artifacts (A, B, C, C2, D, D2, E, E2, F1, F2) and their
+  raw recon files are regenerated from the new decisions; the 9 keyframes
+  and the forced-inter streams should stay byte-identical (no search) unless
+  the full-RD keyframe path (P4) is also switched. Every changed artifact
+  records its new size/sha256, and all 21 decode gates re-run under ffmpeg
+  8.0.1-full_build + libaom with content-1:1 vs the committed recon.
+- `verify_decode4.ps1` (if a gate is added/changed) and the decode-gate
+  transcript are part of the switch-over commit; `git diff --stat` and the
+  artifact hashes are recorded.
+
+## 5. What stays P4 / P5
+
+P4 (keyframe completeness, multi-frame, stream surface): parameterized SPS /
+frame header (dims, qindex, lossless, multi-tile, segmentation, delta-q,
+QMatrix, superres, film grain, 10/12-bit), multi-SB / rectangular / NSQ
+walks, reference frame management and refresh flags, multi-frame GOP
+structure, IVF/OBU stream, CLI y4m -> .obu/.ivf, C ABI, settings matrix. In
+A4 terms: PD0 / light_pd1 two-pass paths (`md_encode_block_pd0`,
+`_light_pd1`, `full_loop_core_pd0`, `full_loop_core_light_pd1`,
+`perform_tx_pd0`, `perform_dct_dct_tx_light_pd1`, `lpd1_*`), `intra_bc_search`,
+`non_normative_txs`, `pad_hbd_pictures`, `md_process.c` context ctor/dctor
+shell, hbd twins, `pass2_strategy.c`, and the rate-control pass structure
+(LAP / two-pass; the qindex/lambda arithmetic in l15_rc is already ported).
+The A5 emission-driver gap (1,544 nb: `write_modes_b` subtree, intrabc,
+palette, restoration/CDEF symbols, vartx, delta-q, CDF reset counters, level
+derivation) is ported when the corresponding P4 cell needs it.
+P5 (in-loop filters): deblocking, CDEF, loop restoration and film grain in the
+encode loop with filter search and header enable bits; uses the A5 filter
+symbol drivers (restoration writers 133, `write_cdef` 27) plus the A4
+`update_cdef_filters_on_ref_info` / `me_based_cdef_skip` / `set_cdef_*`
+surfaces, and every filter cell gets a real-decoder content gate.
+
+## 6. Risks and named deviations
+
+- **Oracle extraction cost is the main schedule risk.** The coefficient cost
+  chain (P3-2) and full-loop/tx-search bodies pull large static tables and
+  CDF state into the G2 world; each extraction is a mechanical `extract_rdo.ps1`
+  append plus minimal shims, but the shim surfaces (`ModeDecisionContext`,
+  `MacroBlockD`, `BlkStruct`, `ModeDecisionCandidateBuffer`, `NeighborArrayUnit`)
+  grow. Every shim field is verbatim from its cited header; no arithmetic is
+  hand-written in a shim.
+- **TX_SIZES fix changes struct sizes in rate_est and rdo_shims.** `MAX_TX_CATS`
+  3->4 and `TXFM_PARTITION_CONTEXTS` 15->21 shift `MdRateEstimationContext`
+  and `FcSyntaxCdfs` field offsets. The existing P2 oracle rows and tests read
+  fields by name and are expected to stay byte-identical; the P3-1 commit
+  re-runs the full ctest and the G2 regen to prove the prefix.
+- **The 2x2 grid has four leaves with neighbour-derived contexts.** Full-RD
+  recon per candidate must not disturb the neighbour state that the next leaf
+  reads; the P3-4 design keeps per-candidate recon in the candidate buffer and
+  only commits the winning block's recon/neighbour update, matching
+  `full_loop_core`/`md_stage_3` order.
+- **P2 `lumaFastDist` is the VF variance << 4**, not a real prediction SSE.
+  `full_loop_core` computes real distortion from source vs recon; the P2
+  hybrid `dtrace` rows that echo `lumaFastDist` are not full-RD inputs. The
+  full-RD trace rows (`dtrace9+`) echo the real per-plane distortions and
+  coeff bits instead.
+- **No performance claim.** Full RD is slower than the fast-cost policy by
+  construction; any later performance change needs a paired `av1_bench`
+  before/after.
+- **No premature re-baseline.** Until P3-10, the guards are: 21 `.obu` + 10
+  raws byte-identical, `expected_p2search` 60,034 B / 665 rows, main GATE
+  920,805 B / 442 lines diff 0, and `expected_rdo` append-only with the
+  e75d75b prefix byte-identical.
