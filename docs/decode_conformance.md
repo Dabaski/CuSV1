@@ -190,6 +190,23 @@ Mode-decision/composition remain project-defined policy.
     translation bit) -> frame 1 dropped (libaom "zero_bit out of range"),
     937^0x04 -> 6,096. The eight older inter gates and the nine keyframe
     artifacts are unchanged.
+- **Inter searched ROTZOOM GM + shear-quad GLOBALMV stream, artifact E2
+    (P2-14b, 2026-12-17): content 1:1, 6/6 planes.**
+    `structural_inter_search64_gm_rot.obu` (1,724 B: 2 frames; F0 = hash
+    keyframe; F1 source = hash source rotated 6 degrees about (32,32)
+    bilinear; ROTZOOM model wmmat (-221184,228352,65418,6908,-6908,65418),
+    est == field (wmmat[0]/[1] swap is TRANSLATION-only); all four leaves
+    mode 15 GLOBALMV at (-15,15)/(-15,-12)/(12,15)/(12,-12), chosen index
+    2, 3 candidates, motionMode 0; 19-byte V6 GM header bytes 30 e0 20 00
+    00 43 64 00 00 00 fe d7 ff af cf d5 ff af 80). Decodes under ffmpeg to
+    12,288 B = 2 frames: 6/6 planes 0 differing vs the committed
+    `inter_search64_gm_rot_recon.raw` (12,288 B); libaom-av1 cross-decode
+    12,288 B, 0/12,288 differing. Gate: `tools/verify_decode4.ps1
+    -InterSearchG2 64`. Byte mutations: 937^0x40 (ROTZOOM wmtype read as
+    TRANSLATION) -> ffmpeg only frame 0, libaom rejects frame 1 (zero_bit
+    out of range); 939^0x04 -> frame 1 dropped; 943^0x10 -> frame 1
+    dropped; 940^0x20 -> both decoders 12,288 B, F1 4,881/6,144 differ. The
+    nine older inter gates and the nine keyframe artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -619,7 +636,7 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is EIGHTEEN .obu files
+the top of this file), so the committed artifact set is NINETEEN .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
@@ -629,11 +646,13 @@ the P2-12b 3-frame multi-reference + compound stream, +
 stream, + `structural_inter_search64_obmc.obu`, the P2-13a 2-frame OBMC
 motion-mode stream, + `structural_inter_search64_warped.obu`, the P2-13b
 2-frame WARPED stream, + `structural_inter_search64_gm.obu`, the P2-14a
-2-frame GLOBALMV stream; plus their committed recons `inter_search64_recon.raw`,
-`inter_search64_g32_recon.raw`, `inter_search64_compound_recon.raw`,
-`inter_search64_masked_recon.raw`, `inter_search64_obmc_recon.raw` and
-`inter_search64_warped_recon.raw` (6,144 B each) and
-`inter_search64_gm_recon.raw` (12,288 B hash-keyframe + inter)),
+2-frame GLOBALMV stream, + `structural_inter_search64_gm_rot.obu`, the
+P2-14b 2-frame ROTZOOM GM stream; plus their committed recons
+`inter_search64_recon.raw`, `inter_search64_g32_recon.raw`,
+`inter_search64_compound_recon.raw`, `inter_search64_masked_recon.raw`,
+`inter_search64_obmc_recon.raw` and `inter_search64_warped_recon.raw`
+(6,144 B each) and `inter_search64_gm_recon.raw` / `inter_search64_gm_rot_
+recon.raw` (12,288 B hash-keyframe + inter)),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from

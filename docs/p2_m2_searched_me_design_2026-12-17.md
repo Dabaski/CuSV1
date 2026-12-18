@@ -430,6 +430,54 @@ prediction, and a warped artifact/decode gate NOT wired. P2 remaining:
 P2-13b, P2-14 artifact E (GM + GLOBALMV), P2-15 artifact F (inter-intra +
 IFS), P2-16 close.
 
+**P2-14b LANDED (2026-12-17, 47a36bb):** ROTZOOM global motion + shear-quad
+GLOBALMV on the searched 2x2 grid (artifact E2). Root cause: ported
+l17_inter::gmGetParamsCost (global_me_cost.c:24-69) "simplified"
+transcription with fake entropy formula and wrong alpha/translation shift
+model (n=4096) over-costed ROTZOOM 4x (124,928 vs 31,232) so global_me's
+skip-identity gate rejected ROTZOOM (ratio 0.4485 < 0.65 but
+ratio*paramsCost < 20000 failed) and the 6-degree fixture fell back to
+translation. RED test_p2_14b_gm_cost.cpp: ROTZOOM 124928 == 31232; AFFINE
+187392 == 40960; TRANSLATION 47104 == 8192. GREEN: verbatim reference
+recenter_nonneg/recenter_finite_nonneg/count_primitive_quniform/
+count_primitive_subexpfin/count_primitive_refsubexpfin
+(entropy_coding.c:2841-2994), alpha precision 15, non-translation trans
+terms GM_TRANS_PREC_BITS=6 -> prec diff 10, TRANSLATION
+GM_TRANS_ONLY_PREC_DIFF + !allow_hp, n = GM_ALPHA_MAX+1 = 4097;
+upscaleWmParams clamp factor GM_TRANS_DECODE_FACTOR 16 -> 1<<10; ROTZOOM
+31,232 / AFFINE 40,960 / TRANSLATION 8,192 / IDENTITY 0; l17 201/201 /
+165,833. l19 adapter warp arm covers WARPED_CAUSAL (2) OR (wmtype >
+TRANSLATION and mode 15 GLOBALMV); motionMode from block_mi.motion_mode.
+bitstream probe scratch scrub[16] -> scrub[256] (19-byte ROTZOOM V6 header
+overflowed; E2 driver crashed 0xC0000409); l8 pins 19-byte header
+(30 e0 20 00 00 43 64 00 00 00 fe d7 ff af cf d5 ff af 80) + 50-byte TU;
+l8 42/42 / 7,169. G2 dt6_emit + emit_inter_grid_gm_rot_decision: gmrot row
+(applied 1, ROTZOOM 2, est 2, 64 correspondences, refSad 91,890, est ==
+field wmmat (-221184,228352,65418,6908,-6908,65418); wmmat[0]/[1] swap is
+TRANSLATION-only) + 4 dtrace6 rows; expected_rdo 663,011 -> 663,938 B /
+6,573 -> 6,578 lines (+5 rows, prefix identical, sha256
+5DE2B78C...3CCD33); 12 candidates (4 leaves x 3) match compiled SVT; DRL
+stack weights 0/688/688,644/688,688,4; pipeline 382/382 / 554,466. Artifact
+E2 structural_inter_search64_gm_rot.obu 1,724 B (sha256 EC6C177E...F4F27C)
++ recon 12,288 B (sha256 53435F4E...1D585F); all four leaves mode 15
+GLOBALMV at (-15,15)/(-15,-12)/(12,15)/(12,-12), chosen index 2, 3
+candidates, motionMode 0, shear-gate luma 1,675,360/2,576,560/1,799,056/
+1,339,520; l19 26/26 / 83,322 three-way pin; -InterSearchG2 64 12,288 B
+6/6 planes + libaom 0/12,288; RED decode gate (adapter arm disabled
+predMode 15 -> 99) F1 5,926/6,144 differ; byte mutations 937^0x40 (frame
+1 dropped; libaom zero_bit out of range), 939^0x04 (dropped), 943^0x10
+(dropped), 940^0x20 (F1 4,881/6,144 differ); M5 TRANSLATION swap applied
+to ROTZOOM -> l6 field wmmat[0] 229,376 == -221,184, GLOBALMV MV -2,621,400
+== 1,048,561, luma 105,458,896 == 1,675,360; M6 shear gate drops
+wmtype>TRANSLATION arm -> l6 12 asserts fail, TL GLOBALMV luma 2,253,936 ==
+1,675,360; full ctest 20/20 @ 375.10 s; GATE/p2search unchanged; 19 .obu +
+8 raws. Deviations: ROTZOOM only non-translation model end to end; AFFINE
+and gm_level 5/CORNERS/fast9 not wired; GLOBALMV + ROTZOOM only
+(GLOBAL_GLOBALMV/compound/inter-intra later); single-ref LAST 8-bit 4:2:0
+EIGHTAP_REGULAR 64x64 q100 one tile; gm_type_rf0=IDENTITY limitation
+stands (E2 switchable 0); E2 GM header V6-only. P2 remaining: P2-15 (IFS
+first, then inter-intra), P2-16 close.
+
 **P2-13b + P2-14a LANDED (2026-12-17):** 2fe6b64 warped motion
 (WARPED_CAUSAL injection/refinement, 3-way motion_mode_cdf emission, warp
 prediction, artifact D2 structural_inter_search64_warped.obu 301 B sha256

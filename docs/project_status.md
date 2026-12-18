@@ -46,14 +46,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at b19692f (374.82 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 47a36bb (375.10 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
   at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
-  373.93 s at 2fe6b64;
+  373.93 s at 2fe6b64, 374.82 s at b19692f;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -64,7 +64,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Eighteen committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Nineteen committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -124,6 +124,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   NEARESTMV; ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs 12,288 B
   `inter_search64_gm_recon.raw`; libaom 0/12,288; new
   `tools/verify_decode4.ps1 -InterSearchG 64`).
+  Also the decoded ROTZOOM GM + shear-quad GLOBALMV stream
+  (`structural_inter_search64_gm_rot.obu`, 1,724 B: hash keyframe + F1
+  rotated 6 deg about (32,32); ROTZOOM wmmat
+  (-221184,228352,65418,6908,-6908,65418); all four leaves mode 15 GLOBALMV
+  at (-15,15)/(-15,-12)/(12,15)/(12,-12), chosen index 2; 19-byte V6 header;
+  ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs
+  `inter_search64_gm_rot_recon.raw`; libaom 0/12,288; new
+  `tools/verify_decode4.ps1 -InterSearchG2 64`).
   ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
   in earlier entries; all four decode gates re-ran green under 8.0.1). Their
   decoder acceptance and
@@ -343,6 +351,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   cross-decode; GM-header byte mutations; 18 committed .obu + 7 raws).
   Deviations: GLOBALMV at TL only, translation GM only in artifact E
   (ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8 gm_level 4 only.
+  P2-14b 47a36bb landed ROTZOOM GM + shear-quad GLOBALMV (gmGetParamsCost
+  fixed verbatim: ROTZOOM 31,232 / AFFINE 40,960 / TRANSLATION 8,192;
+  artifact E2 1,724 B + 12,288 B raw; 19-byte V6 header scrub[256] fix;
+  5 dt6 rows / 12 candidates; expected_rdo 663,011 -> 663,938 B / 6,573 ->
+  6,578 lines; l17 201/201 / 165,833; pipeline 382/382 / 554,466; l8 42/42
+  / 7,169; l19 26/26 / 83,322; ctest 20/20 @ 375.10 s; ten inter decode
+  gates + libaom; byte mutations + M5/M6; 19 .obu + 8 raws). Deviations:
+  ROTZOOM only (AFFINE/CORNERS/fast9 not wired); GLOBALMV + ROTZOOM only.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

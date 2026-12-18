@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 374.82 s | target #20 = l19_encoder; measured at b19692f |
+| ctest | 20/20 passed, 375.10 s | target #20 = l19_encoder; measured at 47a36bb |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
-| Decoder conformance | 18 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1) + `structural_inter_search64_warped.obu` (301 B, P2-13b decoded WARPED stream, 89-bit/12-byte v6 header allow_warped_motion=1) + `structural_inter_search64_gm.obu` (1,630 B, P2-14a decoded GLOBALMV stream, GM LAST TRANSLATION header, 12,288 B hash-keyframe raw); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
+| Decoder conformance | 19 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1) + `structural_inter_search64_warped.obu` (301 B, P2-13b decoded WARPED stream, 89-bit/12-byte v6 header allow_warped_motion=1) + `structural_inter_search64_gm.obu` (1,630 B, P2-14a decoded GLOBALMV stream, GM LAST TRANSLATION header, 12,288 B hash-keyframe raw) + `structural_inter_search64_gm_rot.obu` (1,724 B, P2-14b decoded ROTZOOM GM + shear-quad GLOBALMV stream, 19-byte V6 GM header, 12,288 B raw); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -196,7 +196,7 @@ symbol surface and contexts, and reference frame selection. This includes
  is deferrable to P3 if the schedule tightens. Cells that change l7/l8
  headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
  after a4c, serialized like the generator. P2 does not re-baseline GATE or
-the eighteen artifacts; it adds new cells; P3 re-baselines.
+the nineteen artifacts; it adds new cells; P3 re-baselines.
  P2-1..P2-4 LANDED (4b15189, 4d36ac7, bbf1b00, bd6bc12, 2026-12-17): new
  `golden_p2search` generator (G4c/G4d; 665 rows / 60,034 B; verbatim SVT
  mcomp/av1me search bodies + injected shims), mcomp subpel helpers
@@ -452,7 +452,7 @@ that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
 the wiring, not wiring alone, and should build the vendored SVT encoder
 out-of-tree for side-by-side decision checks. P2's itemization errata are
 recorded at the top of `docs/gap_itemization_2026-12-17.md`.
-This changes emission behavior and re-baselines the goldens and the eighteen
+This changes emission behavior and re-baselines the goldens and the nineteen
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
 where the reference's decisions define the output); decoder-verified streams;
@@ -575,7 +575,7 @@ build integration, pixel formats, validation harness, perf.
   (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
   the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
-and eighteen artifacts; the user delegated the RD replacement on 2026-12-17, so
+and nineteen artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build
@@ -633,3 +633,51 @@ and eighteen artifacts; the user delegated the RD replacement on 2026-12-17, so
  lines diff 0 + 661,202/662,336 prefixes identical; p2search diff 0; 18
  .obu + 7 raws; nine inter decode gates green under ffmpeg 8.0.1; touched
  ctest 8/8 @ 94.40 s.
+ P2-14b LANDED (47a36bb, 2026-12-17): ROTZOOM global motion + shear-quad
+ GLOBALMV on the searched 2x2 grid (artifact E2). Root cause of the
+ unexercised shear gate: the ported l17_inter::gmGetParamsCost
+ (global_me_cost.c:24-69) was a "simplified" transcription whose
+ countPrimitiveRefsubexpfin used a fake entropy formula and wrong
+ alpha/translation shift model with n=4096 - over-costed ROTZOOM 4x
+ (124,928 vs 31,232), so global_me's skip-identity gate rejected ROTZOOM
+ (ratio 0.4485 < 0.65 but ratio*paramsCost < 20000 failed) and the 6-degree
+ fixture fell back to translation. RED test_p2_14b_gm_cost.cpp: ROTZOOM
+ 124928 == 31232; AFFINE 187392 == 40960; TRANSLATION 47104 == 8192. GREEN:
+ verbatim recenter_nonneg/recenter_finite_nonneg/count_primitive_quniform/
+ count_primitive_subexpfin/count_primitive_refsubexpfin
+ (entropy_coding.c:2841-2994), alpha precision 15, non-translation trans
+ terms GM_TRANS_PREC_BITS=6 -> prec diff 10, TRANSLATION
+ GM_TRANS_ONLY_PREC_DIFF + !allow_hp, n = GM_ALPHA_MAX+1 = 4097;
+ upscaleWmParams clamp factor GM_TRANS_DECODE_FACTOR 16 -> 1<<10; ROTZOOM
+ 31,232 / AFFINE 40,960 / TRANSLATION 8,192 / IDENTITY 0; l17 201/201 /
+ 165,833. l19 adapter warp arm covers WARPED_CAUSAL (2) OR (wmtype >
+ TRANSLATION and mode 15 GLOBALMV); motionMode from block_mi.motion_mode;
+ bitstream probe scratch scrub[16] -> scrub[256] (19-byte ROTZOOM V6
+ header overflowed; E2 driver crashed 0xC0000409); l8 pins 19-byte header
+ (30 e0 20 00 00 43 64 00 00 00 fe d7 ff af cf d5 ff af 80) + 50-byte TU,
+ l8 42/42 / 7,169. G2 dt6_emit + emit_inter_grid_gm_rot_decision: gmrot row
+ (applied 1, ROTZOOM 2, est 2, 64 correspondences, refSad 91,890, est ==
+ field wmmat (-221184,228352,65418,6908,-6908,65418); wmmat[0]/[1] swap is
+ TRANSLATION-only) + 4 dtrace6 rows; expected_rdo 663,011 -> 663,938 B /
+ 6,573 -> 6,578 lines (+5 rows, prefix identical, sha256 5DE2B78C...3CCD33);
+ 12 candidates (4 leaves x 3) match compiled SVT; DRL stack weights
+ 0/688/688,644/688,688,4; pipeline 382/382 / 554,466. Artifact E2
+ structural_inter_search64_gm_rot.obu 1,724 B (sha256
+ EC6C177E...F4F27C) + recon 12,288 B (sha256 53435F4E...1D585F): all four
+ leaves mode 15 GLOBALMV at (-15,15)/(-15,-12)/(12,15)/(12,-12), chosen
+ index 2, 3 candidates, motionMode 0, shear-gate luma
+ 1,675,360/2,576,560/1,799,056/1,339,520; l19 26/26 / 83,322 three-way pin;
+ -InterSearchG2 64 12,288 B 6/6 planes + libaom 0/12,288; RED decode gate
+ (adapter arm disabled predMode 15 -> 99) F1 5,926/6,144 differ; byte
+ mutations 937^0x40 (frame 1 dropped; libaom zero_bit out of range),
+ 939^0x04 (dropped), 943^0x10 (dropped), 940^0x20 (F1 4,881/6,144 differ);
+ M5 TRANSLATION swap applied to ROTZOOM -> l6 field wmmat[0] 229,376 ==
+ -221,184, GLOBALMV MV -2,621,400 == 1,048,561, luma 105,458,896 ==
+ 1,675,360; M6 shear gate drops wmtype>TRANSLATION arm -> l6 12 asserts
+ fail, TL GLOBALMV luma 2,253,936 == 1,675,360; full ctest 20/20 @ 375.10
+ s; GATE/p2search unchanged; 19 .obu + 8 raws. Deviations: ROTZOOM only
+ non-translation model end to end; AFFINE and gm_level 5/CORNERS/fast9 not
+ wired; GLOBALMV + ROTZOOM only (GLOBAL_GLOBALMV/compound/inter-intra
+ later); single-ref LAST 8-bit 4:2:0 EIGHTAP_REGULAR 64x64 q100 one tile;
+ gm_type_rf0=IDENTITY limitation stands (E2 switchable 0); E2 GM header
+ V6-only.

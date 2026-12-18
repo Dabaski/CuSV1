@@ -166,6 +166,16 @@
 > l19 25/25 / 81,509. Deviations: GLOBALMV at TL only, translation GM only
 > in artifact E (ROTZOOM/AFFINE shear gate unexercised; P2-14b), MV_8x8
 > gm_level 4 only. Not a coverage ledger move.**
+> **UPDATE 13 (same day): P2-14b 47a36bb landed ROTZOOM global motion +
+> shear-quad GLOBALMV (artifact E2 `structural_inter_search64_gm_rot.obu`
+> 1,724 B + 12,288 B hash-keyframe raw, -InterSearchG2 64 6/6 planes +
+> libaom 0/12,288; gmGetParamsCost fixed verbatim: ROTZOOM 31,232 / AFFINE
+> 40,960 / TRANSLATION 8,192; 5 dt6 rows / 12 candidates, expected_rdo
+> 663,011 -> 663,938 B / 6,573 -> 6,578 lines; l17 201/201 / 165,833;
+> pipeline 382/382 / 554,466; l8 42/42 / 7,169; l19 26/26 / 83,322; ctest
+> 20/20 @ 375.10 s; 19 .obu + 8 raws). Deviations: ROTZOOM only
+> non-translation model end to end; AFFINE and gm_level 5/CORNERS/fast9 not
+> wired; GLOBALMV + ROTZOOM only. Not a coverage ledger move.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
