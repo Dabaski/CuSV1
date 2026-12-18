@@ -8487,6 +8487,74 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   than replay fixtures. PD0/LPD1 partition arms remain a P4 named arm. P4
   STARTED: P4-1 header parameterization + P4-8 C ABI/CLI in flight; next
   P4-1 -> P4-8 -> P4-11/P4-2 -> P4-3 emitters -> P4-4... -> P5 -> P6 -> P7.
+  P4-1 56afbc2 LANDED 2026-12-18 header parameterization: StreamConfig/
+  FrameConfig -> HdrSeqHeader/HdrPcs generic writer; src/l7_entropy/
+  header_symbols.{h,cpp} (+26/-2), src/l8_bitstream/stream_writer.{h 132,
+  cpp 332} + tests/test_p4_1_header_config.cpp; tools/golden_gen/
+  {composition.c svtd_p4 +243, main_p4hdr.c 22, expected_p4hdr.txt 12 rows
+  / 1,155 B}; non-test src +490 nb; test/tools +1,333 nb. Zero-invention
+  oracle: independent bit reader parses all 21 artifacts -> StreamConfig/
+  FrameConfig -> re-encode -> 21/21 SPS OBUs and 21/21 full streams
+  byte-identical (1 case / 141 assertions); golden_p4hdr 12 cells (128x64,
+  192x128, 176x144, render 96x48, superres 9/12/16/8-on, mono 128x64, q0
+  color, 2-frame, mono 176x144). monochrome added to writeColorConfig;
+  v1..v6 assemblers untouched. RED: C2039 'monochrome' is not a member of
+  'entropy::HdrSeqHeader'; C1083 Cannot open include file: 'stream_writer.h';
+  new-cell replay REQUIRE(in.good()) false; mutation base_q_idx ^ 1 -> frame
+  0 header byte 2 mismatch + stream mismatch (2/2 cases failed). GREEN 6
+  cases / 477 assertions; l8 49/49 / 7,723 (was 43/7,246); l7 105/105 /
+  97,701 (was 103/97,676); ctest 20/20 @ 377.67 s; GATE 920,805/442 diff 0;
+  expected_p4hdr 12 rows diff 0; 21 .obu + 10 raws sha identical; rdo/
+  p2search/p3rd untouched. Deviations: 8-bit MAIN, single tile, shown
+  KEY/INTER only; level carried 2.0 (derivation P4-2); mono subsampling
+  0/0 carrier convention. P4-8 58afb59 LANDED C ABI + CLI: src/l20_api/
+  include/cusv1/av1_gpu_enc.h (98 nb) + av1_gpu_enc.cpp (289) + CMake (8);
+  tools/cli/{y4m_reader,ivf_writer,cli_main,main,cli,tests/test_cli 649,
+  test_harness 5}; non-test src +1,042 nb (l20 395, cli 647); tests +654.
+  Av1GpuEnc session over the existing 64x64 keyframe walk; av1_gpu_cli y4m
+  in -> .obu/.ivf out, --qp 1..255 (q0 refused P4-9), --recon, --bench,
+  --version. RED: first av1_api compile C2143/C2059 at inter_symbols.h(48)
+  (include-order: stream_writer.h before pipeline.h, inter_rate_bridge.h:
+  13-16 precedent); mutations fourcc 0x31305641 -> 0x31305642 (2 failures)
+  and mono monochrome 1 -> 0 (REQUIRE(got.size() == artifact.size())
+  failed); one test-side bug fixed (frame-count patch 7 vs 2). GREEN cli 8
+  cases / 1,916 assertions; ctest 21/21 @ 379.94 s (l4_intra 267.76 s,
+  l5_motion 22.61 s, cli 0.05 s). GATES: CLI 64x64 4:2:0 q100 .obu =
+  structural_keyframe_color32.obu (165 B); mono = structural_keyframe_d64.obu
+  (440 B); --recon == committed CS4 F0 raw (6,144 B, diff 0); .ivf 209 B =
+  32+12+TU; ffmpeg 8.0.1 libdav1d + libaom-av1 on .obu/.ivf/mono exit 0,
+  decoded == recon diff 0; ffprobe nb_read_frames=1; aomdec absent -> SKIP;
+  exit codes 2/3/4/5 verified. Lead independent smoke (custom 64x64 4:2:0
+  y4m): obu 327 B, ivf 371 B (32+12+327), recon 6,144 B; ffmpeg default
+  (libdav1d) and -c:v libaom-av1 both exit 0, 6,144 B, decoded == recon 0
+  differing. Deviations: 64x64-only single-frame path; other geometries ->
+  encode error 4 (P4-3); multi-frame -> 4 (P4-6); "64x64 q100 equals
+  structural_keyframe.obu" corrected: structural_keyframe.obu is the 32x32
+  mono artifact (66 B), so the committed 64x64 q100 artifacts color32
+  (165 B)/d64 (440 B) are the gate; q100 gated; 10-bit refused (P4-10);
+  bitrate/crf refused (P4-12); C ABI additive fields/accessors named; test
+  scratch under build/cli_test_tmp because sandboxed test process got EACCES
+  on %TEMP%. P4-11 4ccbca6 LANDED decode conformance harness:
+  tools/verify_stream.ps1 (190 nb / 9,222 B) + tools/conformance_matrix.ps1
+  (318 nb / 19,590 B) + docs/conformance_matrix_2026-12-18.md (59 lines /
+  9,607 B, LF, ASCII, sha 2FA91435...55ECDE); design doc +103. RED: first
+  matrix run PASS 23 FAIL 7 - FAIL: unknown decoder libdav1d,libaom (pwsh
+  -File comma literal; splitter added) and ST-03 byte-count+7 accepted by
+  ffmpeg (replaced with non-AV1 input); after fixes PASS 30 FAIL 0 SKIP 0.
+  GREEN matrix PASS 30 FAIL 0 SKIP 0 (A 21, B 6, C 3); ctest 21/21 @
+  379.86 s. Details: 21/21 verify_decode4 content-1:1 + 21/21 libaom
+  null-decode exit 0; synthetic IVF; known-bad ST-01/02/03 rejected (exit
+  3/6/6); libdav1d content delegates to verify_decode4 (authoritative
+  per-mode contents); verify_stream does per-frame/per-plane diffs for
+  streams with committed/--recon raws; -Grain unused; -ExpectLosslessSource
+  implemented (first exercised by P4-9); matrix is not a ctest target.
+  Lead-verified at 4ccbca6: golden_primitives 920,805/442 diff 0; golden_rdo
+  672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+  118,071/1,154 diff 0; golden_p4hdr 1,155 B / 12 rows diff 0; 21 .obu + 10
+  raws clean; ctest -R cli|l7_entropy|l8_bitstream 3/3 passed. Cumulative P4
+  non-test src added 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs
+  only. NEXT: P4-2 level derivation -> P4-3 generic SB walk + emitters ->
+  P4-3b full-RD carried-state emission -> P4-4.. -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

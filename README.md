@@ -72,7 +72,20 @@ committed recon `inter_search64_interintra_recon.raw`) -
 have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 
-There is **no end-to-end encoder path yet**: the "M1" work stood up an encoder
+**P4-8 (2026-12-18) landed the first end-to-end encode path**: `Av1GpuEnc`
+(`src/l20_api`, C ABI) and `av1_gpu_cli` (`tools/cli`: y4m in -> `.obu` or
+`.ivf` out, `--qp`, `--recon`, `--bench`, `--version`) encode the 64x64
+8-bit 4:2:0/mono single-frame keyframe through the existing keyframe walk;
+the CLI output for the 64x64 q100 fixture equals the committed
+`structural_keyframe_color32.obu` (165 B; mono `structural_keyframe_d64.obu`,
+440 B), `--recon` equals the committed CS4 F0 raw, and ffmpeg 8.0.1 decodes
+the `.obu`/`.ivf` with both libdav1d and libaom-av1 to the recon byte-for-byte.
+It is still a **64x64-only single-frame keyframe path**: other geometries and
+multi-frame encode are refused at the session until P4-3/P4-6; P4-1 also
+landed generic header/stream parameterization with a zero-invention oracle
+reproducing all 21 artifacts' headers byte-for-byte, and P4-11 the decode
+conformance matrix harness (30/30 rows PASS,
+`docs/conformance_matrix_2026-12-18.md`). The "M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,
 l8), the forced 64x64 inter emission walk + l19 two-frame driver +
@@ -101,15 +114,18 @@ cross-decode), and the compiled-SVT DIFFWTD mask_type oracle. The
 forced-decision M1 spine is closed and P2/M2 searched-ME parity is in
 progress (P2-1..P2-16 landed: P2 CLOSED 2026-12-17 at e75d75b; see
 docs/p2_close_2026-12-17.md for the mode/setting matrix and the P3 handoff);
-the P3 full-RD phase has started (design `docs/p3_full_rd_design_2026-12-17.md`;
-P3-1 full-RD cost surface and P3-2 quadrant distortion landed at 8ffa80f,
-oracle `golden_p3rd` 71 rows / 10,701 B; no switch-over or artifact
-re-baseline yet); the remaining phases have a measured plan
+the P3 full-RD phase has landed through P3-10 (full-RD inter switch-over at
+8a5fcc3 with the deliberate re-baseline: `golden_p3rd` 118,071 B / 1,154 rows
+at 016b5d7 and `golden_rdo` 672,981 B / 6,615 lines) and P3-9b (recursive
+partition tree at 016b5d7; P3 partition-search arm closed; P3-6b/P3-7c/P3-8b
+remain named follow-ups); P4 is in progress (P4-1/P4-8/P4-11 landed at
+56afbc2/58afb59/4ccbca6; next P4-2 level derivation and P4-3 generic SB walk +
+emitters); the remaining phases have a measured plan
 (`docs/p4_p5_p6_design_2026-12-17.md`: P4 stream surface/CLI/C ABI/IVF
 slices P4-1..P4-12, P5 in-loop filters P5-1..P5-8, P6 six-checkpoint DoD gate
-measured 0/6, P7 FFmpeg phases). It is still a fixed single
-decision cell with no full-RD policy, no CLI/ABI/stream output and no
-general encode loop. The
+measured 0/6, P7 FFmpeg phases). The encode loop is still 64x64 keyframe-only
+with fixed emission syntax; full-RD skip/TX/EOB/coeff emission and the
+general multi-SB/multi-frame loop are P4-3/P4-6. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,
 production-ready encoder, with FFmpeg integration after production readiness;
 the phase plan and truthful baseline are in the

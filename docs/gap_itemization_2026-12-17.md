@@ -346,6 +346,23 @@
 > 21 .obu + 10 raws unchanged. P3 partition-search arm closed; P3
 > remaining deferred = P3-6b/P3-7c/P3-8b + PD0/LPD1 (P4 named arm). Not a
 > coverage-ledger move; A4 unported >= 4,817 nb -> P3-6b/7c/8b + P4.**
+> **UPDATE 25 (2026-12-18, morning): P4 STARTED; first production path
+> landed. P4-1 56afbc2 header parameterization (+490 nb; zero-invention
+> oracle 21/21 SPS + 21/21 streams byte-identical; golden_p4hdr 12 cells /
+> 1,155 B); P4-8 58afb59 Av1GpuEnc C ABI (src/l20_api) + av1_gpu_cli
+> (tools/cli y4m -> .obu/.ivf, --recon/--bench/--version) over the 64x64
+> keyframe walk (+1,042 nb; CLI 64x64 4:2:0 q100 == color32.obu 165 B, mono
+> == d64.obu 440 B, --recon == CS4 F0 raw, ffmpeg libdav1d + libaom-av1
+> decoded == recon; Lead independent smoke 327 B obu / 371 B ivf / 0
+> differing); P4-11 4ccbca6 verify_stream.ps1 + conformance_matrix.ps1 +
+> docs/conformance_matrix_2026-12-18.md (matrix 30/30 PASS: A 21, B 6,
+> C 3). Guards: GATE 920,805/442 diff 0; golden_rdo 672,981/6,615 diff 0;
+> golden_p2search 60,034/665 diff 0; golden_p3rd 118,071/1,154 diff 0;
+> golden_p4hdr 1,155/12 diff 0; 21 .obu + 10 raws clean; ctest 21/21 @
+> 379.86 s. Cumulative P4 non-test src added 1,532 nb; P4-11 tools/docs
+> only. Still 64x64-only single-frame keyframe path with fixed emission
+> syntax; A4 unported >= 4,817 nb -> P3-6b/7c/8b + P4-2/P4-3 (generic SB
+> walk + emitters + full-RD carried-state emission) -> P4-4.. -> P5/P6.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

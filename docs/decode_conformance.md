@@ -255,6 +255,20 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-11 decode conformance matrix harness (2026-12-18, `4ccbca6`).**
+    `tools/verify_stream.ps1` + `tools/conformance_matrix.ps1` now run the
+    full matrix: **30/30 rows PASS, 0 FAIL, 0 SKIP** (Section A: 21
+    committed artifacts via `verify_decode4` content 1:1; Section B: 6
+    libaom-av1 null-decode rows; Section C: 3 synthetic/known-bad rows
+    ST-01/02/03 rejected with exit 3/6/6), generated as
+    [conformance_matrix_2026-12-18.md](conformance_matrix_2026-12-18.md).
+    The P4-1 zero-invention header oracle (21/21 SPS + 21/21 full streams
+    byte-identical via the generic `StreamConfig`/`FrameConfig` writer)
+    and the P4-8 CLI/ABI gates (64x64 q100 CLI `.obu` == committed
+    `structural_keyframe_color32.obu` 165 B; `--recon` == CS4 F0 raw;
+    ffmpeg libdav1d + libaom-av1 decode `.obu`/`.ivf` to the recon
+    byte-for-byte) are recorded in the same commit family; the 21 committed
+    artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this

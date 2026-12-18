@@ -365,7 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 376.43 s at P3-10 8a5fcc3 (2026-12-18)**
+- **ctest: 21/21 passed, 0 failed, 379.86 s at P4-11 4ccbca6 (2026-12-18)**
+  (20/20 @ 376.43 s at P3-10 8a5fcc3; 20/20 @ 376.53 s at P3-9b 016b5d7;
   (measured 2026-12-17 at 8ffa80f: 382.98 s;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
@@ -486,7 +487,47 @@ ceiling, not a working encoder.
   8a5fcc3 sha 4b27786b...20f3d); P3-10 21/21 decode gates exit 0 under
   ffmpeg 8.0.1; F2 libaom 0/12,288; `-InterSearchII 64` gate). All one
   tile; no lossless artifact yet.
-- **Encoder state:** no end-to-end encode path. The M1 seam
+- **P4 started at 56afbc2/58afb59/4ccbca6 (2026-12-18): first end-to-end
+  encode path landed.** P4-1 56afbc2 header parameterization: StreamConfig/
+  FrameConfig -> HdrSeqHeader/HdrPcs generic writer (src/l7_entropy/
+  header_symbols, src/l8_bitstream/stream_writer); zero-invention oracle
+  parses all 21 artifacts -> re-encode -> 21/21 SPS OBUs and 21/21 full
+  streams byte-identical; new svtd_p4 walk + golden_p4hdr 12 cells / 1,155 B;
+  monochrome; +490 nb; RED C2039 'monochrome' + C1083 stream_writer.h +
+  replay REQUIRE + base_q_idx^1 mutation; GREEN l7 105/105 / 97,701, l8
+  49/49 / 7,723, ctest 20/20 @ 377.67 s. P4-8 58afb59: src/l20_api
+  Av1GpuEnc C ABI + tools/cli av1_gpu_cli (y4m -> .obu/.ivf, --qp 1..255,
+  --recon, --bench, --version) over the 64x64 keyframe walk; +1,042 nb;
+  RED include-order C2143/C2059 at inter_symbols.h(48) + fourcc/mono
+  mutations; GREEN cli 8/1,916, ctest 21/21 @ 379.94 s; gates: CLI 64x64
+  4:2:0 q100 .obu == structural_keyframe_color32.obu (165 B), mono ==
+  structural_keyframe_d64.obu (440 B), --recon == CS4 F0 raw (6,144 B),
+  .ivf 209 B = 32+12+TU; ffmpeg libdav1d + libaom-av1 exit 0 decoded ==
+  recon; ffprobe 1 frame; exit codes 2/3/4/5. Lead independent smoke:
+  custom 64x64 4:2:0 y4m -> obu 327 B, ivf 371 B, recon 6,144 B; ffmpeg
+  libdav1d + libaom exit 0, decoded == recon 0 differing. P4-11 4ccbca6:
+  tools/verify_stream.ps1 (190 nb) + tools/conformance_matrix.ps1 (318 nb)
+  + docs/conformance_matrix_2026-12-18.md (59 lines / 9,607 B); RED first
+  matrix run PASS 23 FAIL 7 (comma-literal decoder arg; ST-03 byte-count+7
+  accepted -> non-AV1 input); GREEN matrix PASS 30 FAIL 0 SKIP 0 (A 21,
+  B 6, C 3), ctest 21/21 @ 379.86 s; 21/21 verify_decode4 content 1:1 +
+  21/21 libaom null-decode exit 0; ST-01/02/03 rejected exit 3/6/6.
+  At 4ccbca6 (Lead-verified): all five goldens diff 0 (primitives
+  920,805/442; rdo 672,981/6,615; p2search 60,034/665; p3rd 118,071/1,154;
+  p4hdr 1,155/12); 21 .obu + 10 raws clean; ctest -R cli|l7_entropy|
+  l8_bitstream 3/3. Deviations: still a 64x64-only single-frame keyframe
+  path; other geometries/multi-frame refused at the session until P4-3/
+  P4-6; `structural_keyframe.obu` is the 32x32 mono artifact (66 B) so the
+  64x64 q100 gate is color32 (165 B)/d64 (440 B); q0/10-bit/crf refused
+  (P4-9/P4-10/P4-12); level carried 2.0 (P4-2); test scratch
+  build/cli_test_tmp (sandbox EACCES on %TEMP%). Cumulative P4 non-test src
+  added 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs only. NEXT:
+  P4-2 level derivation -> P4-3 generic SB walk + A5 keyframe/multi-SB
+  emitters -> P4-3b full-RD carried-state emission -> P4-4.. -> P5 -> P6
+  -> P7.
+- **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
+  (Av1GpuEnc C ABI + av1_gpu_cli, 64x64 single-frame keyframe only); see
+  the P4 bullet above. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
   quantizeInvQuantizeAdapter (TX_16X16 only), b702e2e a3 chroma ref-copy at

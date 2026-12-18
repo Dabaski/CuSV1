@@ -518,6 +518,24 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   4,817 nb. P3 partition-search arm closed; P4-1 header parameterization +
   P4-8 C ABI/CLI in flight; resume P4-1 -> P4-8 -> P4-11/P4-2 -> P4-3 ->
   P4-4.. -> P5 -> P6 -> P7.
+  P4 STARTED 2026-12-18; first end-to-end encode path landed. P4-1 56afbc2
+  header parameterization (StreamConfig/FrameConfig -> HdrSeqHeader/HdrPcs,
+  header_symbols/stream_writer, zero-invention oracle 21/21 SPS + 21/21
+  streams byte-identical, golden_p4hdr 12 cells / 1,155 B; +490 nb; l8
+  49/49, l7 105/105, ctest 20/20 @ 377.67 s). P4-8 58afb59 Av1GpuEnc C ABI
+  (src/l20_api) + av1_gpu_cli (tools/cli: y4m -> .obu/.ivf, --qp/--recon/
+  --bench/--version) over the 64x64 keyframe walk (+1,042 nb; cli 8/1,916;
+  ctest 21/21 @ 379.94 s); CLI 64x64 4:2:0 q100 == structural_keyframe_
+  color32.obu 165 B, mono == structural_keyframe_d64.obu 440 B, --recon ==
+  CS4 F0 raw, .ivf 209 B = 32+12+TU; ffmpeg libdav1d + libaom-av1 exit 0,
+  decoded == recon; Lead independent CLI smoke: 327 B obu / 371 B ivf /
+  6,144 B recon, 0 differing. P4-11 4ccbca6 verify_stream.ps1 +
+  conformance_matrix.ps1 + docs/conformance_matrix_2026-12-18.md; matrix
+  PASS 30 FAIL 0 SKIP 0 (A 21, B 6, C 3); ctest 21/21 @ 379.86 s. All five
+  goldens diff 0; 21 .obu + 10 raws clean. Cumulative P4 1,532 nb. Still
+  64x64-only single-frame keyframe path; next P4-2 -> P4-3 generic SB walk
+  + emitters -> P4-3b full-RD carried-state emission -> P4-4.. -> P5 ->
+  P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).
