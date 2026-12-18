@@ -1141,3 +1141,142 @@ byte-identical.
    inputs; the oracle fixture sets both from one column (they are the same
    resolution class in the encoder).
 4. `hbd_md` is the pinned 0 fold in the lpd1 gate (P4-10 hbd).
+
+### P3-8a: CFL kernels + cost/alpha (2026-12-18)
+
+**Scope finding (CFL vs P3-10).** P3-10's inter-grid switch-over runs the
+full-loop callable over the existing P2 inter candidate set (ME / AMVP /
+injections: inter modes plus inter-intra). In `full_loop_core` the CFL arm is
+gated by `!is_inter && md_stage == MD_STAGE_3 && cfl_ctrls.enabled &&
+max(bh,bw) <= 32` (product_coding_loop.c:6880-6896); every P3-10 candidate has
+`is_inter_mode(mode)` true (or is II), so the CFL arm is NOT reached by the
+P3-10 64x64 inter-grid artifacts. CFL and the independent/S3 uv search that
+populates `ind_uv_avail` become reachable when intra candidates reach MDS3
+with `cfl_ctrls.enabled` (intra frames / P4 keyframe path) or if P3-10's
+candidate set is extended with intra candidates. Per the slice contract this
+commit lands the cost/alpha kernels + oracle (P3-8a) and keeps the
+`cfl_prediction` / `check_best_indepedant_cfl` driver gates as P3-8b.
+
+**Landed (P3-8a).** `src/l6_pipeline/md_cfl.{h,cpp}` (+385 nb: h 75, cpp 310)
+plus `md_core.h` carrier fields (+10: MdCand `cfl_alpha_idx` /
+`cfl_alpha_signs`; FlCtx `predBufQ3`, `scratchPrediction`, `cflItrTh`,
+`allowScreenContentTools`, `allowIntrabcFrame`) port:
+- kernels: `cflIdxToAlpha` (intra_prediction.h:134-142), `cflPredictLbd`
+  (cfl_c.c:26-41 over get_scaled_luma_q0 :16-20 + clip_pixel_highbd),
+  `cflLumaSubsampling420Lbd` (intra_prediction.c:421-443), `subtractAverage`
+  (:451-477);
+- cost/alpha: `computeCflAcComponents` (product_coding_loop.c:3633-3676,
+  luma recon via the landed `av1PerformInverseTransformReconLuma`),
+  `av1CostCalcCfl` (:3327-3488; CB/CR arms through the landed
+  `svtAomFullLoopUv`), `mdCflRdPickAlpha` (:3500-3631).
+`svt_aom_get_intra_uv_fast_rate` (rd_cost.c:476-530) was already ported as
+`l16_rdo::getIntraUvFastRate` (rate_est.cpp:1819); the Section 16 `cfl_uvrate`
+rows replay against that landed function (no new code).
+
+**Oracle (Section 16).** `extract_p3rd.ps1` adds `cfl_c.c`,
+`intra_prediction.c`, `intra_prediction.h` to the file table + 16 Emit-Block
+lines; `svt_p3rd_gen.c` 453,993 -> 480,948 B / 7,497 -> 7,977 lines.
+`p3rd_shims.h` +96/-6: CFL constants/enums (CFL_BUF_LINE/SQUARE,
+CFL_ALPHABET_SIZE*, CFL_JOINT_SIGNS, CFL_SIGN_*, CFL_IDX_*,
+UvPredictionMode, PALETTE_UV_MODE_CONTEXTS, DIRECTIONAL_MODES,
+MAX_ANGLE_DELTA), rtcd shims + hbd stubs, INTRA_INVALID, g_uv2y /
+get_uv_mode / is_chroma_reference / av1_is_directional_mode /
+cfl_idx_to_alpha / clip_pixel_highbd / svt_aom_allow_palette /
+svt_aom_allow_intrabc, the MdRateEstimationContext CFL/uv fac families,
+FrameHeader.allow_screen_content_tools, Ppcs.slice_type, MdCtx
+pred_buf_q3 / scratch_prediction_ptr. `main_p3rd.c` +432 emits 455 rows
+(`expected_p3rd.txt` 72,782 -> 91,495 B / 566 -> 1,021 rows, first 72,782 B
+byte-identical, sha256
+4656DB8B6F065C1177629F3A695DDE4F895663A713CBA0D7242D40CE282449C9):
+- `cfl_alpha` x256: cfl_idx_to_alpha over all 8 joint signs x 2 planes x 16
+  alphabet indices (distinct alpha values -16..16 incl 0).
+- `cfl_predict` x126: 9 chroma sizes (4x4..16x16, incl. 8x4/4x8/16x8/8x16/
+  16x4/4x16) x 7 alphas {-16,-9,-1,0,1,5,16} x out-of-place/in-place;
+  pred_buf_q3 pattern `((r*7+c*13+5) % 31 - 15) * 48`, pred plane
+  `90 + (r*5+c*9+3) % 60`; 4 edge samples + FNV digest.
+- `cfl_ac` x7: subsample + subtract average over 7 luma shapes 8x8..32x32;
+  before/after FNV hashes, sums, first/last.
+- `cfl_ac_comp` x7: compute_cfl_ac_components over the Section 11 recon
+  fixture (32x32 d1 masks 0xF/0x5/0x0, 32x32 d0 mask 0x1, 64x64 d2 masks
+  0x1/0x5, 64x64 d0 mask 0x1).
+- `cfl_cost` x33: av1_cost_calc_cfl (COMPONENT_CHROMA) over the 32x32 fixture:
+  all 8 joint signs at idx 0, 15 alpha magnitudes 0x11..0xFF, mixed pairs
+  (0x53/0x4C/0x07/0x80/0xF1), check_dc=0/1, leaves 0..3.
+- `cfl_pick` x6: md_cfl_rd_pick_alpha (itr_th 1/2, leaves 0..3; picks
+  17/33/0/2; same pick for itr_th 1 and 2 on leaves 0/1) + the non-CFL
+  (check_dc=1) pair.
+- `cfl_uvrate` x20: svt_aom_get_intra_uv_fast_rate over bsize 4x4..64x64,
+  directional/smooth/CFL uv modes, angle deltas -3..2, accurate-CFL 0/1,
+  palette off/y-only/y+uv, allow_screen_content_tools 0/1.
+
+**Named fixture deviations.** (1) The four CFL/uv rate families in Section 16
+are deterministic fixture fillers (`fill_cfl_rate_families`:
+`1000 + im*17 + uv*5` / `+113` allowed, `500 + js*31 + pl*23 + k*7`,
+`300 + d*11 + a*13`, `700 + y*29 + u*17`), not default-CDF-derived; the real
+tables are the l16 bridge's (P3-7a). `g_flMe` otherwise carries Section 13's
+q100 defaults + tx_size/txfm_partition overrides. (2) `cfl_uvrate` palette
+modelling maps the reference `palette_info != NULL && palette_size > 0` onto
+the landed `IntraFastCandidate.paletteSize[0/1]` (-1 = no palette_info).
+(3) hbd twins gate off (SVT_EFFECTIVE_HBD_MD == 0; fail-closed stubs in
+p3rd_shims). (4) `cfl_prediction` / `check_best_indepedant_cfl` remain gated
+in both worlds; `search_best_independent_uv_mode` not started.
+
+**RED.** The new replay references `md_cfl.h` and the `md_cfl` symbols. With
+`md_cfl.cpp` absent the pipeline build fails
+`error C1083: Cannot open source file: ...\md_cfl.cpp`; with `md_cfl.h`
+absent, `md_cfl.cpp(2,10): error C1083: Cannot open include file: 'md_cfl.h':
+No such file or directory`. First complete build with the port:
+cfl_alpha / cfl_predict / cfl_ac / cfl_uvrate green; the first cfl_ac_comp
+run exposed an oracle fixture bug (`emit_cfl_ac_comp` read `fl.geom` before
+`fl_prep_luma_tx` rebuilt it, so case 4 - the first 64x64 row - hashed case
+3's 32x32 UV dims: got CflTemp hash -2103029996871094193 vs expected
+4600079969360507637, q3 hash -5417558148756555035 vs 4895362276147709641);
+moving the bw/bh/cw/ch reads after the setup fixed the oracle. cfl_cost /
+cfl_pick then exposed a port defect: the CB/Cr distortion zero loops used
+`c < 3` on `[2][2]` arrays (stack-cookie fail-fast 0xC0000409 at
+`av1CostCalcCfl` return; fixed to `c < 2`). All 8 cases green after those two
+fixes.
+
+**GREEN.** P3-8 8/8 cases / 1,982 assertions; l6 419/419 / 561,326; l16
+374/374 / 7,084,312; l6 P3-2b filter 6/6 / 889; full ctest 20/20 @ 375.71 s.
+
+**Mutations: 16 killed** (baseline 8 cases / 1,982): M1 cflIdxToAlpha pos +1
+dropped (247 failed); M2 alpha V index low nibble -> high nibble (115);
+M3 signed-round negative branch drops +32 (328); M4 clip 255->254 (48);
+M5 subsample <<1 -> <<2 (271); M6b subtract round_offset doubled (56; the
+plain drop-round_offset variant fails compile C4100 and was replaced); M7
+subtract half avg (276); M8 ac round_offset >>2 (6); M9 CB check_dc ignored
+(10); M10 Cr alpha uses the U plane (82); M11 mode_rd cfl_allowed 1->0 (6);
+M13 alpha idx U/V swapped (3); M14 alpha_rate joint_sign -> 0 (6); M15b CB
+prediction distortion subtracted (33); M16 progress flag 0 (4); M17
+progress += 1 (2). Survivors, reported: M12/M12b itr_th guard `>` vs `>=`
+(and +1) survive because in all 6 pick rows c=0 improves, so progress >= 1
+at c=1; itr_th semantics are pinned by M16/M17. M15 (CB call with
+COMPONENT_CHROMA instead of CB) is equivalent: av1_cost_calc_cfl discards
+the Cr half of the CB call. The fixture adjustments driven by the run:
+oracle case-4 geom ordering (above).
+
+**Guards.** GATE 920,805 B / 442 lines diff 0; expected_rdo 665,380 B /
+6,586 lines diff 0; expected_p2search 60,034 B / 665 diff 0; expected_p3rd
+prefix 72,782 B byte-identical; 21 `.obu` + 10 raws unchanged.
+
+**Test-fixture fix (pre-existing flake, same commit).**
+`src/l6_pipeline/tests/test_coding_loop_driver.cpp`'s `encodeB` convert-recon
+sub-block sized `recon16` at 8,192 B and `recon8` at 4,096 B while writing the
+4:2:0 u/v planes at byte offsets 8,192/12,288 and 4,096/5,120 - a heap OOB
+read/write. It produced a flaky SIGSEGV in `l6 cl encodeB: the intra/inter
+dispatch, the palette scaling and the convert gate` (observed at ~1/6 runs
+from the shell and once in a ctest run; the same failure signature - 34
+cases / 1,506 assertions / 377 or 385 skipped "encodeB" SIGSEGV - was seen at
+P3-7b HEAD before any P3-8 edit, so it is not caused by this slice). Fixed:
+recon16 12,288 B (y 8,192 + u 2,048 + v 2,048), recon8 6,144 B (y 4,096 + u
+1,024 + v 1,024), recon16_v offset 8,192 + 2,048. The assertions are
+unchanged; 25/25 stress runs of `l6 cl encodeB*` pass and full ctest is
+green.
+
+**Open items.** P3-8b: port `cfl_prediction` + `check_best_indepedant_cfl`
+(ind_uv_avail=0 and =1 arms) + `svt_aom_get_intra_uv_tx_type`, replace the
+fullLoopCore CFL gates, add Section 16 driver rows, and the
+`search_best_independent_uv_mode` S3 driver; needed for intra-MDS3 parity
+(P4 keyframe path) and for any P3-10 candidate set that admits intra
+candidates. Not required for the P3-10 inter-grid switch-over.

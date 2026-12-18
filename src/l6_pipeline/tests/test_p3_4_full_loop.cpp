@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -34,6 +35,8 @@
 #pragma warning(push)
 #pragma warning(disable : 4005)
 #include "md_core.h"
+#include "md_cfl.h"
+#include "src_ops.h"
 #include "full_loop.h"
 #include "rd_cost.h"
 #pragma warning(pop)
@@ -129,6 +132,32 @@ bool gRatesInit = [] {
         gRates.me.skipModeFacBits[c][0] = 150 + c * 23;
         gRates.me.skipModeFacBits[c][1] = 12 + c * 3;
     }
+    // P3-8: the tx_size / txfm_partition overrides emit_full_tx leaves on
+    // g_flMe (Section 13 re-init) and the deterministic CFL / intra-uv rate
+    // families (fill_cfl_rate_families, main_p3rd.c), so the Section 16
+    // rows see the same table state.
+    for (int cat = 0; cat < 4; ++cat)
+        for (int c = 0; c < 3; ++c)
+            for (int d = 0; d <= MAX_TX_DEPTH; ++d)
+                gRates.me.txSizeFacBits[cat][c][d] = 300 + cat * 41 + c * 13 + d * 5;
+    for (int c = 0; c < 21; ++c) {
+        gRates.me.txfmPartitionFacBits[c][0] = 400 + c * 11;
+        gRates.me.txfmPartitionFacBits[c][1] = 450 + c * 13;
+    }
+    for (int im = 0; im < INTRA_MODES; ++im)
+        for (int uv = 0; uv < UV_INTRA_MODES; ++uv) {
+            gRates.me.intraUvModeFacBits[0][im][uv] = 1000 + im * 17 + uv * 5;
+            gRates.me.intraUvModeFacBits[1][im][uv] = 1000 + 113 + im * 17 + uv * 5;
+        }
+    for (int js = 0; js < CFL_JOINT_SIGNS; ++js)
+        for (int pl = 0; pl < CFL_PRED_PLANES; ++pl)
+            for (int k = 0; k < CFL_ALPHABET_SIZE; ++k)
+                gRates.me.cflAlphaFacBits[js][pl][k] = 500 + js * 31 + pl * 23 + k * 7;
+    for (int d = 0; d < DIRECTIONAL_MODES; ++d)
+        for (int a = 0; a < 2 * MAX_ANGLE_DELTA + 1; ++a)
+            gRates.me.angleDeltaFacBits[d][a] = 300 + d * 11 + a * 13;
+    for (int y = 0; y < PALETTE_UV_MODE_CONTEXTS; ++y)
+        for (int u = 0; u < 2; ++u) gRates.me.paletteUvModeFacBits[y][u] = 700 + y * 29 + u * 17;
     return true;
 }();
 
@@ -153,11 +182,13 @@ std::uint8_t gQuantYB[64 * 64 * 4], gQuantUB[32 * 32 * 4], gQuantVB[32 * 32 * 4]
 std::uint8_t gRecCoeffYB[64 * 64 * 4], gRecCoeffUB[32 * 32 * 4], gRecCoeffVB[32 * 32 * 4];
 std::uint8_t gTxCoeffYB[64 * 64 * 4], gTxCoeffUB[32 * 32 * 4], gTxCoeffVB[32 * 32 * 4];
 std::uint8_t gCflTemp[64 * 64];
+std::uint8_t gScratchU[32 * 32], gScratchV[32 * 32];
+std::int16_t gCflQ3[1024];
 std::uint8_t gLevelsBuf[TX_PAD_2D];
 std::int8_t gCoeffContexts[kMaxTxSquare];
 
 struct FlBuffers {
-    PicBuf src, pred, residual, recon, quant, rec_coeff, tx_coeffs;
+    PicBuf src, pred, residual, recon, quant, rec_coeff, tx_coeffs, scratch;
 };
 FlBuffers gBuf;
 
@@ -298,6 +329,9 @@ struct RowState {
         std::memset(gTxCoeffUB, kSentinel, sizeof(gTxCoeffUB));
         std::memset(gTxCoeffVB, kSentinel, sizeof(gTxCoeffVB));
         std::memset(gCflTemp, kSentinel, sizeof(gCflTemp));
+        std::memset(gCflQ3, kSentinel, sizeof(gCflQ3));
+        std::memset(gScratchU, 0xA5, sizeof(gScratchU));
+        std::memset(gScratchV, 0xA5, sizeof(gScratchV));
 
         gBuf.src = PicBuf{};
         gBuf.src.buf = gSrcY; gBuf.src.u_buf = gSrcU; gBuf.src.v_buf = gSrcV;
@@ -321,6 +355,9 @@ struct RowState {
         gBuf.tx_coeffs = PicBuf{};
         gBuf.tx_coeffs.buf = gTxCoeffYB; gBuf.tx_coeffs.u_buf = gTxCoeffUB; gBuf.tx_coeffs.v_buf = gTxCoeffVB;
         gBuf.tx_coeffs.stride = ys; gBuf.tx_coeffs.u_stride = uvs; gBuf.tx_coeffs.v_stride = uvs;
+        gBuf.scratch = PicBuf{};
+        gBuf.scratch.buf = gScratchU; gBuf.scratch.u_buf = gScratchU; gBuf.scratch.v_buf = gScratchV;
+        gBuf.scratch.stride = 32; gBuf.scratch.u_stride = 32; gBuf.scratch.v_stride = 32;
 
         geom.bsize = static_cast<entropy::BlockSize>(bsize);
         geom.bwidth = static_cast<std::uint32_t>(ys);
@@ -393,6 +430,11 @@ struct RowState {
         ctx.mdCoeffContexts = gCoeffContexts;
         ctx.txCoeffs = gBuf.tx_coeffs;
         ctx.cfl_temp_luma_recon = gCflTemp;
+        ctx.predBufQ3 = gCflQ3;
+        ctx.scratchPrediction = gBuf.scratch;
+        ctx.cflItrTh = 0;
+        ctx.allowScreenContentTools = 0;
+        ctx.allowIntrabcFrame = 0;
         ctx.predTable[0] = &testPredIntra;
         ctx.predTable[1] = &testPredInter;
         ctx.fullLoopFn = nullptr;
@@ -1059,4 +1101,277 @@ TEST_CASE("P3-4 getStartEndTxDepth arms: TXS off/on, class clamp, bounds, shortc
     pipeline::mdc::getStartEndTxDepth(&st.ctx, &st.bf, &s, &e);
     CHECK(s == 1);
     CHECK(e == 1);
+}
+
+// ===========================================================================
+// P3-8a: Section 16 replay (CFL kernels + cost/alpha).
+// ===========================================================================
+namespace {
+
+std::uint64_t fnvI16Region(std::uint64_t h, const std::int16_t* buf, int w, int hh, int stride) {
+    for (int r = 0; r < hh; ++r)
+        for (int c = 0; c < w; ++c) {
+            h ^= static_cast<std::uint64_t>(static_cast<std::uint16_t>(buf[r * stride + c]));
+            h *= 1099511628211ULL;
+        }
+    return h;
+}
+std::int32_t i16RegionSum(const std::int16_t* buf, int w, int hh, int stride) {
+    std::int32_t sum = 0;
+    for (int r = 0; r < hh; ++r)
+        for (int c = 0; c < w; ++c) sum += buf[r * stride + c];
+    return sum;
+}
+
+}  // namespace
+
+TEST_CASE("P3-8 cfl_alpha replay: cfl_idx_to_alpha over all joint signs") {
+    const auto& rows = gRows.byTag["cfl_alpha"];
+    REQUIRE(rows.size() == 256);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& r = rows[ci];
+        REQUIRE(r.size() == 5);
+        CHECK(r[0] == static_cast<long long>(ci));
+        const std::int32_t got =
+            pipeline::mdc::cflIdxToAlpha(static_cast<std::int32_t>(r[3]), static_cast<std::int32_t>(r[1]),
+                                         static_cast<int>(r[2]));
+        CHECK(got == static_cast<std::int32_t>(r[4]));
+    }
+}
+
+TEST_CASE("P3-8 cfl_predict replay: svt_cfl_predict_lbd_c over sizes/alphas") {
+    const auto& rows = gRows.byTag["cfl_predict"];
+    REQUIRE(rows.size() == 126);
+    std::int16_t q3[1024];
+    std::uint8_t pred[16 * 16], dst[16 * 16];
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) q3[r * 32 + c] = static_cast<std::int16_t>((((r * 7 + c * 13 + 5) % 31) - 15) * 48);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& row = rows[ci];
+        REQUIRE(row.size() == 10);
+        const int w = static_cast<int>(row[1]);
+        const int h = static_cast<int>(row[2]);
+        const int alpha = static_cast<int>(row[3]);
+        const int inPlace = static_cast<int>(row[4]);
+        for (int r = 0; r < 16; ++r)
+            for (int c = 0; c < 16; ++c) {
+                pred[r * 16 + c] = static_cast<std::uint8_t>(90 + ((r * 5 + c * 9 + 3) % 60));
+                dst[r * 16 + c] = 0xA5;
+            }
+        if (inPlace) {
+            pipeline::mdc::cflPredictLbd(q3, pred, 16, pred, 16, alpha, 8, w, h);
+        } else {
+            pipeline::mdc::cflPredictLbd(q3, pred, 16, dst, 16, alpha, 8, w, h);
+        }
+        const std::uint8_t* out = inPlace ? pred : dst;
+        INFO("cfl_predict case " << ci);
+        CHECK(out[0] == static_cast<int>(row[5]));
+        CHECK(out[w - 1] == static_cast<int>(row[6]));
+        CHECK(out[(h - 1) * 16] == static_cast<int>(row[7]));
+        CHECK(out[(h - 1) * 16 + w - 1] == static_cast<int>(row[8]));
+        CHECK(static_cast<long long>(digestPlane(out, w, h, 16)) == row[9]);
+    }
+}
+
+TEST_CASE("P3-8 cfl_ac replay: 4:2:0 subsample + subtract average") {
+    const auto& rows = gRows.byTag["cfl_ac"];
+    REQUIRE(rows.size() == 7);
+    std::uint8_t luma[32 * 32];
+    std::int16_t buf[1024];
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) luma[r * 32 + c] = static_cast<std::uint8_t>(96 + ((r * 11 + c * 17 + 5) % 64));
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& row = rows[ci];
+        REQUIRE(row.size() == 9);
+        const int w = static_cast<int>(row[1]);
+        const int h = static_cast<int>(row[2]);
+        const int cw = w >> 1, ch = h >> 1;
+        std::memset(buf, 0x5A, sizeof(buf));
+        pipeline::mdc::cflLumaSubsampling420Lbd(luma, 32, buf, w, h);
+        const std::uint64_t hb = fnvI16Region(14695981039346656037ULL, buf, cw, ch, 32);
+        const std::int32_t sb = i16RegionSum(buf, cw, ch, 32);
+        pipeline::mdc::subtractAverage(buf, cw, ch, (cw * ch) >> 1,
+                                       pipeline::srcops::svtLog2f(cw) + pipeline::srcops::svtLog2f(ch));
+        const std::uint64_t ha = fnvI16Region(14695981039346656037ULL, buf, cw, ch, 32);
+        const std::int32_t sa = i16RegionSum(buf, cw, ch, 32);
+        INFO("cfl_ac case " << ci);
+        CHECK(static_cast<long long>(hb) == row[3]);
+        CHECK(static_cast<long long>(sb) == row[4]);
+        CHECK(static_cast<long long>(ha) == row[5]);
+        CHECK(static_cast<long long>(sa) == row[6]);
+        CHECK(buf[0] == static_cast<int>(row[7]));
+        CHECK(buf[(ch - 1) * 32 + cw - 1] == static_cast<int>(row[8]));
+    }
+}
+
+TEST_CASE("P3-8 cfl_ac_comp replay: compute_cfl_ac_components over the recon fixture") {
+    const auto& rows = gRows.byTag["cfl_ac_comp"];
+    REQUIRE(rows.size() == 7);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& r = rows[ci];
+        REQUIRE(r.size() == 9);
+        const int bsize = static_cast<int>(r[1]);
+        const int depth = static_cast<int>(r[2]);
+        const unsigned mask = static_cast<unsigned>(r[3]);
+        RowState st;
+        st.init(bsize, 0, 0, l16_rdo::DC_PRED);
+        bindFixtureLeaves(st.ctx);
+        st.cand.tx_depth = static_cast<std::uint8_t>(depth);
+        st.ctx.cflEnabled = 1;
+        st.ctx.cflItrTh = 0;
+        st.ctx.cflCplxTh = 0;
+        st.ctx.mds_do_chroma = 1;
+        st.ctx.mdStage = 3;
+        st.ctx.mds_do_spatial_sse = 0;
+        fillSrcNormal();
+        fillPredPlanes(st.ctx, st.bf, 0, 0);
+        st.bf.y_has_coeff = static_cast<std::uint16_t>(mask);
+        const int tuCount = entropy::txBlocksPerDepth[bsize][depth];
+        const int txSize = entropy::txDepthToTxSize[depth][bsize];
+        const int nTu = txSizeWideL16[txSize] * txSizeHighL16[txSize];
+        std::int32_t* rc = reinterpret_cast<std::int32_t*>(gRecCoeffYB);
+        for (int i = 0; i < tuCount; ++i) {
+            const int off = i * nTu;
+            if ((mask >> i) & 1u) {
+                const int eob = 1 + ((i * 5 + static_cast<int>(ci) * 3) % nTu);
+                st.bf.eob_y[i] = static_cast<std::uint16_t>(eob);
+                fillTuCoeffs(rc, off, txSize, i, static_cast<int>(ci), eob);
+            } else {
+                st.bf.eob_y[i] = 0;
+                fillTuCoeffs(rc, off, txSize, i, static_cast<int>(ci), 0);
+            }
+        }
+        std::memset(gCflQ3, 0x5A, sizeof(gCflQ3));
+        pipeline::mdc::computeCflAcComponents(&st.ctx, &st.bf);
+        const int bw = static_cast<int>(st.ctx.geom.bwidth), bh = static_cast<int>(st.ctx.geom.bheight);
+        const int cw = static_cast<int>(st.ctx.geom.bwidth_uv), ch = static_cast<int>(st.ctx.geom.bheight_uv);
+        INFO("cfl_ac_comp case " << ci);
+        CHECK(static_cast<long long>(digestPlane(gCflTemp, bw, bh, static_cast<int>(st.bf.recon.stride))) == r[4]);
+        CHECK(static_cast<long long>(fnvI16Region(14695981039346656037ULL, gCflQ3, cw, ch, 32)) == r[5]);
+        CHECK(i16RegionSum(gCflQ3, cw, ch, 32) == static_cast<std::int32_t>(r[6]));
+        CHECK(gCflQ3[0] == static_cast<int>(r[7]));
+        CHECK(gCflQ3[(ch - 1) * 32 + cw - 1] == static_cast<int>(r[8]));
+    }
+}
+
+namespace {
+// Mirrors fl_cfl_cost_setup (main_p3rd.c): a 32x32 DC leaf with luma TX
+// through performDctDctTx and the CFL AC components computed from the recon.
+void cflCostSetup(RowState& st, int leaf, int itrTh) {
+    const int bx = (leaf & 1) * 32;
+    const int by = (leaf >> 1) * 32;
+    st.init(entropy::BLOCK_32X32, bx, by, l16_rdo::DC_PRED);
+    bindFixtureLeaves(st.ctx);
+    st.ctx.cflEnabled = 1;
+    st.ctx.cflItrTh = static_cast<std::uint8_t>(itrTh);
+    st.ctx.cflCplxTh = 0;
+    st.ctx.mds_do_chroma = 1;
+    st.ctx.mdStage = 3;
+    st.ctx.mds_do_spatial_sse = 0;
+    std::memset(gCflQ3, 0x5A, sizeof(gCflQ3));
+    std::memset(gScratchU, 0xA5, sizeof(gScratchU));
+    std::memset(gScratchV, 0xA5, sizeof(gScratchV));
+    fillSrcNormal();
+    fillPredPlanes(st.ctx, st.bf, 0, 0);
+    std::uint64_t yb = 0;
+    std::uint64_t yd[2][2] = {};
+    pipeline::mdc::performDctDctTx(&st.ctx, &st.bf, gBuf.src, 0, 100, &yb, yd);
+    pipeline::mdc::computeCflAcComponents(&st.ctx, &st.bf);
+}
+}  // namespace
+
+TEST_CASE("P3-8 cfl_cost replay: av1_cost_calc_cfl over the fixture") {
+    const auto& rows = gRows.byTag["cfl_cost"];
+    REQUIRE(rows.size() == 33);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& r = rows[ci];
+        REQUIRE(r.size() == 13);
+        RowState st;
+        cflCostSetup(st, static_cast<int>(r[2]), 0);
+        st.cand.cfl_alpha_idx = static_cast<std::uint8_t>(r[3]);
+        st.cand.cfl_alpha_signs = static_cast<std::uint8_t>(r[4]);
+        std::uint64_t fd[2][2] = {};
+        std::uint64_t bits = 0;
+        pipeline::mdc::av1CostCalcCfl(&st.ctx, &st.bf, gBuf.src, 1 /* COMPONENT_CHROMA */, 0, 0, fd, &bits,
+                                      r[5] != 0);
+        const int cw = static_cast<int>(st.ctx.geom.bwidth_uv);
+        const int ch = static_cast<int>(st.ctx.geom.bheight_uv);
+        INFO("cfl_cost case " << ci);
+        CHECK(static_cast<long long>(bits) == r[6]);
+        CHECK(static_cast<long long>(fd[0][0]) == r[7]);
+        CHECK(static_cast<long long>(fd[0][1]) == r[8]);
+        CHECK(static_cast<long long>(digestPlane(gScratchU, cw, ch, 32)) == r[9]);
+        CHECK(static_cast<long long>(digestPlane(gScratchV, cw, ch, 32)) == r[10]);
+        CHECK(gScratchU[0] == static_cast<int>(r[11]));
+        CHECK(gScratchV[(ch - 1) * 32 + cw - 1] == static_cast<int>(r[12]));
+    }
+}
+
+TEST_CASE("P3-8 cfl_pick replay: md_cfl_rd_pick_alpha over the fixture") {
+    const auto& rows = gRows.byTag["cfl_pick"];
+    REQUIRE(rows.size() == 6);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& r = rows[ci];
+        REQUIRE(r.size() == 11);
+        RowState st;
+        cflCostSetup(st, static_cast<int>(r[2]), static_cast<int>(r[3]));
+        std::uint8_t ai = 0, as = 0;
+        const std::uint64_t best =
+            pipeline::mdc::mdCflRdPickAlpha(&st.ctx, &st.bf, gBuf.src, 0, 0, &ai, &as);
+        st.cand.cfl_alpha_idx = 0;
+        st.cand.cfl_alpha_signs = 0;
+        std::uint64_t fd[2][2] = {};
+        std::uint64_t nb = 0;
+        pipeline::mdc::av1CostCalcCfl(&st.ctx, &st.bf, gBuf.src, 1, 0, 0, fd, &nb, true);
+        const int cw = static_cast<int>(st.ctx.geom.bwidth_uv);
+        const int ch = static_cast<int>(st.ctx.geom.bheight_uv);
+        INFO("cfl_pick case " << ci);
+        CHECK(static_cast<int>(ai) == static_cast<int>(r[4]));
+        CHECK(static_cast<int>(as) == static_cast<int>(r[5]));
+        CHECK(static_cast<long long>(best) == r[6]);
+        CHECK(static_cast<long long>(nb) == r[7]);
+        CHECK(static_cast<long long>(fd[0][0]) == r[8]);
+        CHECK(static_cast<long long>(digestPlane(gScratchU, cw, ch, 32)) == r[9]);
+        CHECK(static_cast<long long>(digestPlane(gScratchV, cw, ch, 32)) == r[10]);
+    }
+}
+
+TEST_CASE("P3-8 cfl_uvrate replay: getIntraUvFastRate over the fixture rate tables") {
+    const auto& rows = gRows.byTag["cfl_uvrate"];
+    REQUIRE(rows.size() == 20);
+    for (std::size_t ci = 0; ci < rows.size(); ++ci) {
+        const auto& r = rows[ci];
+        REQUIRE(r.size() == 11);
+        const int bsize = static_cast<int>(r[1]);
+        const int palKind = static_cast<int>(r[9]);
+        l16_rdo::IntraFastCandidate c{};
+        c.mode = static_cast<std::int32_t>(r[2]);
+        c.uvMode = static_cast<std::int32_t>(r[3]);
+        c.angleDelta[0] = 0;
+        c.angleDelta[1] = static_cast<std::int32_t>(r[4]);
+        c.filterIntraMode = 0;
+        c.cflAlphaSigns = static_cast<std::int32_t>(r[6]);
+        c.cflAlphaIdx = static_cast<std::int32_t>(r[5]);
+        c.useIntrabc = false;
+        c.mv = 0;
+        c.predMv = 0;
+        c.paletteSize[0] = (palKind == 0) ? -1 : 1;
+        c.paletteSize[1] = (palKind == 2) ? 1 : (palKind == 0 ? -1 : 0);
+        const std::int32_t rate = l16_rdo::getIntraUvFastRate(
+            &gRates.me, c, bsize, entropy::blockSizeWide[bsize], entropy::blockSizeHigh[bsize], 0, 0, r[7] != 0,
+            static_cast<std::int32_t>(r[8]), 1 /* CONFIG_ENABLE_PALETTE */);
+        INFO("cfl_uvrate case " << ci);
+        CHECK(static_cast<long long>(rate) == r[10]);
+    }
+}
+
+TEST_CASE("P3-8 expected_p3rd Section 16 row counts") {
+    CHECK(gRows.byTag.size() == 29);
+    CHECK(gRows.byTag["cfl_alpha"].size() == 256);
+    CHECK(gRows.byTag["cfl_predict"].size() == 126);
+    CHECK(gRows.byTag["cfl_ac"].size() == 7);
+    CHECK(gRows.byTag["cfl_ac_comp"].size() == 7);
+    CHECK(gRows.byTag["cfl_cost"].size() == 33);
+    CHECK(gRows.byTag["cfl_pick"].size() == 6);
+    CHECK(gRows.byTag["cfl_uvrate"].size() == 20);
 }

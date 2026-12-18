@@ -406,12 +406,20 @@ TEST_CASE("P3-7b mode_cfg readable pins: the P3-10 inter full-RD cell levels") {
 
 TEST_CASE("P3-7b expected_p3rd prefix chain is intact") {
     // expected_p3rd.txt before P3-7b was 44,628 B / 412 rows; P3-7b appends
-    // Section 15 only. The 412-row prefix is pinned by the other P3 replay
-    // cases; this case pins the appended tag sizes and the section order.
+    // Section 15 only, and P3-8a appends Section 16 (the 7 cfl_* tags). The
+    // 412-row prefix is pinned by the other P3 replay cases; this case pins
+    // the appended tag sizes and the section order.
     REQUIRE(gLoaded);
-    CHECK(gRows.byTag.size() == 22);
+    CHECK(gRows.byTag.size() == 29);
     CHECK(gRows.byTag["mode_cfg"].size() == 118);
     CHECK(gRows.byTag["coeff_lvl"].size() == 36);
+    CHECK(gRows.byTag["cfl_alpha"].size() == 256);
+    CHECK(gRows.byTag["cfl_predict"].size() == 126);
+    CHECK(gRows.byTag["cfl_ac"].size() == 7);
+    CHECK(gRows.byTag["cfl_ac_comp"].size() == 7);
+    CHECK(gRows.byTag["cfl_cost"].size() == 33);
+    CHECK(gRows.byTag["cfl_pick"].size() == 6);
+    CHECK(gRows.byTag["cfl_uvrate"].size() == 20);
     CHECK(gRows.byTag["tx_cdf"].size() == 4);
     CHECK(gRows.byTag["full_tx"].size() == 27);
 }

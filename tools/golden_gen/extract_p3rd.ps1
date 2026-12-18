@@ -49,6 +49,9 @@ $files = @{
     "md_process.c"         = (Get-Content (Join-Path $src "Codec\md_process.c") -Raw)
     "enc_mode_config.c"    = (Get-Content (Join-Path $src "Codec\enc_mode_config.c") -Raw)
     "md_config_process.c"  = (Get-Content (Join-Path $src "Codec\md_config_process.c") -Raw)
+    "cfl_c.c"              = (Get-Content (Join-Path $src "C_DEFAULT\cfl_c.c") -Raw)
+    "intra_prediction.c"   = (Get-Content (Join-Path $src "Codec\intra_prediction.c") -Raw)
+    "intra_prediction.h"   = (Get-Content (Join-Path $src "Codec\intra_prediction.h") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -345,6 +348,33 @@ Emit-Block "enc_mode_config.c" "static void set_pic_pd0_lvl_default(" "set_pic_p
 Emit-Block "enc_mode_config.c" "void svt_aom_sig_deriv_mode_decision_config_default(" "svt_aom_sig_deriv_mode_decision_config_default"
 Emit-Block "md_config_process.c" "static void derive_intra_coeff_level(" "derive_intra_coeff_level"
 Emit-Block "md_config_process.c" "static void derive_inter_coeff_level(" "derive_inter_coeff_level"
+
+# ---- P3-8: CFL kernels + cost/alpha (P3-8a)
+# Kernels (cfl_c.c svt_cfl_predict_lbd_c + get_scaled_luma_q0,
+# intra_prediction.c svt_cfl_luma_subsampling_420_lbd_c + svt_subtract_average_c,
+# intra_prediction.h cfl_idx_to_alpha) and the cost/alpha path
+# (product_coding_loop.c av1_cost_calc_cfl + md_cfl_rd_pick_alpha +
+# compute_cfl_ac_components, rd_cost.c svt_aom_get_intra_uv_fast_rate) plus
+# the pure helpers they read (get_uv_mode, av1_is_directional_mode,
+# is_chroma_reference, svt_aom_allow_palette, svt_aom_allow_intrabc,
+# clip_pixel_highbd, g_uv2y). The driver functions cfl_prediction /
+# check_best_indepedant_cfl stay gated in p3rd_shims.h (P3-8b). ----
+Emit-Block "common_utils.c" "const PredictionMode g_uv2y[16] = {" "g_uv2y"
+Emit-Block "common_utils.h" "static INLINE PredictionMode get_uv_mode(" "get_uv_mode"
+Emit-Block "common_utils.h" "static INLINE bool is_chroma_reference(" "is_chroma_reference"
+Emit-Block "intra_prediction.h" "static INLINE int32_t av1_is_directional_mode(" "av1_is_directional_mode"
+Emit-Block "intra_prediction.h" "static INLINE int32_t cfl_idx_to_alpha(" "cfl_idx_to_alpha"
+Emit-Block "definitions.h" "static INLINE uint16_t clip_pixel_highbd(" "clip_pixel_highbd"
+Emit-Block "entropy_coding.c" "int svt_aom_allow_palette(" "svt_aom_allow_palette"
+Emit-Block "entropy_coding.c" "int svt_aom_allow_intrabc(" "svt_aom_allow_intrabc"
+Emit-Block "cfl_c.c" "static INLINE int32_t get_scaled_luma_q0(" "get_scaled_luma_q0"
+Emit-Block "cfl_c.c" "void svt_cfl_predict_lbd_c(" "svt_cfl_predict_lbd_c"
+Emit-Block "intra_prediction.c" "void svt_cfl_luma_subsampling_420_lbd_c(" "svt_cfl_luma_subsampling_420_lbd_c"
+Emit-Block "intra_prediction.c" "void svt_subtract_average_c(" "svt_subtract_average_c"
+Emit-Block "product_coding_loop.c" "static void compute_cfl_ac_components(" "compute_cfl_ac_components"
+Emit-Block "product_coding_loop.c" "static void av1_cost_calc_cfl(" "av1_cost_calc_cfl"
+Emit-Block "product_coding_loop.c" "static uint64_t md_cfl_rd_pick_alpha(" "md_cfl_rd_pick_alpha"
+Emit-Block "rd_cost.c" "uint64_t svt_aom_get_intra_uv_fast_rate(" "svt_aom_get_intra_uv_fast_rate"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

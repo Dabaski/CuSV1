@@ -246,6 +246,7 @@ typedef enum {
     NEAREST_NEARESTMV, NEAR_NEARMV, NEAREST_NEWMV, NEW_NEARESTMV, NEAR_NEWMV,
     NEW_NEARMV, GLOBAL_GLOBALMV, NEW_NEWMV,
     MB_MODE_COUNT,
+    INTRA_INVALID = MB_MODE_COUNT,
     INTRA_MODE_START = DC_PRED,
     INTRA_MODE_END = NEARESTMV,
     SINGLE_INTER_MODE_START = NEARESTMV,
@@ -675,6 +676,90 @@ typedef struct LvMapCoeffCost {
 // P3-2b adds the two token-cost families svt_aom_estimate_coefficients_rate
 // fills and the coefficient-cost chain reads (coeff_fac_bits[TX_SIZES=5] /
 // eob_frac_bits[7][PLANE_TYPES]).
+// P3-8 adds the CFL / intra-uv rate families (intra_uv_mode, cfl_alpha,
+// angle_delta, palette_uv_mode) svt_aom_get_intra_uv_fast_rate and
+// md_cfl_rd_pick_alpha read; filled by deterministic fixture values in
+// main_p3rd.c Section 16 (the real default-derived bridge is P3-7a).
+// ---------------------------------------------------------------------
+// P3-8: CFL kernels + cost/alpha constants and rtcd shims.
+// ---------------------------------------------------------------------
+#define ROUND_POWER_OF_TWO_SIGNED(value, n) \
+    (((value) < 0) ? -ROUND_POWER_OF_TWO(-(value), (n)) : ROUND_POWER_OF_TWO((value), (n)))
+#define CFL_BUF_LINE (32)                          // definitions.h:329
+#define CFL_BUF_SQUARE (CFL_BUF_LINE * CFL_BUF_LINE)
+#define CFL_ALPHABET_SIZE_LOG2 4                   // definitions.h:1112
+#define CFL_ALPHABET_SIZE (1 << CFL_ALPHABET_SIZE_LOG2)
+#define CFL_IDX_U(idx) (idx >> CFL_ALPHABET_SIZE_LOG2)
+#define CFL_IDX_V(idx) (idx & (CFL_ALPHABET_SIZE - 1))
+typedef enum CflPredType {
+    CFL_PRED_U = 0,  // definitions.h:1117-1119
+    CFL_PRED_V = 1,
+    CFL_PRED_PLANES = 2,
+} CflPredType;
+typedef enum CflSignType {
+    CFL_SIGN_ZERO = 0,  // definitions.h:1121
+    CFL_SIGN_NEG = 1,
+    CFL_SIGN_POS = 2,
+    CFL_SIGNS = 3,
+} CflSignType;
+typedef enum CflAllowedType {
+    CFL_DISALLOWED = 0,  // definitions.h:1123
+    CFL_ALLOWED = 1,
+    CFL_ALLOWED_TYPES = 2,
+} CflAllowedType;
+// definitions.h:1126-1136.
+#define CFL_JOINT_SIGNS (CFL_SIGNS * CFL_SIGNS - 1)
+#define CFL_SIGN_U(js) (((js + 1) * 11) >> 5)
+#define CFL_SIGN_V(js) ((js + 1) - CFL_SIGNS * CFL_SIGN_U(js))
+#define CFL_ALPHA_CONTEXTS (CFL_JOINT_SIGNS + 1 - CFL_SIGNS)
+#define CFL_CONTEXT_U(js) (js + 1 - CFL_SIGNS)
+#define CFL_CONTEXT_V(js) (CFL_SIGN_V(js) * CFL_SIGNS + CFL_SIGN_U(js) - CFL_SIGNS)
+#define PALETTE_UV_MODE_CONTEXTS 2                 // cabac_context_model.h:252
+#define DIRECTIONAL_MODES 8                        // definitions.h:1305
+#define MAX_ANGLE_DELTA 3                          // definitions.h:1306
+// UvPredictionMode (definitions.h:1210-1228, verbatim order).
+// UV_INTRA_MODES is already a macro (14) in the p3rd world; UV_MODE_INVALID
+// keeps the reference ordinal 15.
+typedef enum UvPredictionMode {
+    UV_DC_PRED = 0,
+    UV_V_PRED,
+    UV_H_PRED,
+    UV_D45_PRED,
+    UV_D135_PRED,
+    UV_D113_PRED,
+    UV_D157_PRED,
+    UV_D203_PRED,
+    UV_D67_PRED,
+    UV_SMOOTH_PRED,
+    UV_SMOOTH_V_PRED,
+    UV_SMOOTH_H_PRED,
+    UV_PAETH_PRED,
+    UV_CFL_PRED,
+    UV_MODE_INVALID = 15,
+} UvPredictionMode;
+// The reference CFL kernels compile through the rtcd C tables.
+#define svt_cfl_predict_lbd svt_cfl_predict_lbd_c
+#define svt_cfl_predict_hbd svt_cfl_predict_hbd_c
+#define svt_cfl_luma_subsampling_420_lbd svt_cfl_luma_subsampling_420_lbd_c
+#define svt_cfl_luma_subsampling_420_hbd svt_cfl_luma_subsampling_420_hbd_c
+#define svt_subtract_average svt_subtract_average_c
+#define PLANE_SIGN_TO_JOINT_SIGN(plane, a, b) \
+    (plane == CFL_PRED_U ? a * CFL_SIGNS + b - 1 : b * CFL_SIGNS + a - 1)  // product_coding_loop.c:3489
+#define svt_log2f get_msb  // definitions.h:592 (consumed by compute_cfl_ac_components)
+// P3-8: the hbd CFL twins are the pinned 0 fold (SVT_EFFECTIVE_HBD_MD == 0);
+// fail closed if an hbd row ever reaches them.
+static void svt_cfl_predict_hbd_c(const int16_t* pred_buf_q3, uint16_t* pred, int32_t pred_stride, uint16_t* dst,
+                                  int32_t dst_stride, int32_t alpha_q3, int32_t bit_depth, int32_t width,
+                                  int32_t height) {
+    (void)pred_buf_q3; (void)pred; (void)pred_stride; (void)dst; (void)dst_stride; (void)alpha_q3; (void)bit_depth;
+    (void)width; (void)height;
+    assert(0 && "P3-8 oracle: hbd CFL prediction is gated off (8-bit fold)");
+}
+static void svt_cfl_luma_subsampling_420_hbd_c(const uint16_t* input, int32_t input_stride, int16_t* output_q3,
+                                              int32_t width, int32_t height) {
+    (void)input; (void)input_stride; (void)output_q3; (void)width; (void)height;
+    assert(0 && "P3-8 oracle: hbd CFL subsampling is gated off (8-bit fold)");
+}
 typedef struct MdRateEstimationContext {
     int32_t partition_fac_bits[PARTITION_CONTEXTS][EXT_PARTITION_TYPES];
     int32_t skip_fac_bits[SKIP_CONTEXTS][2];
@@ -685,6 +770,10 @@ typedef struct MdRateEstimationContext {
     LvMapEobCost   eob_frac_bits[7][2];
     int32_t intra_tx_type_fac_bits[EXT_TX_SETS_INTRA][EXT_TX_SIZES][INTRA_MODES][TX_TYPES];
     int32_t inter_tx_type_fac_bits[EXT_TX_SETS_INTER][EXT_TX_SIZES][TX_TYPES];
+    int32_t intra_uv_mode_fac_bits[CFL_ALLOWED_TYPES][INTRA_MODES][UV_INTRA_MODES];
+    int32_t cfl_alpha_fac_bits[CFL_JOINT_SIGNS][CFL_PRED_PLANES][CFL_ALPHABET_SIZE];
+    int32_t angle_delta_fac_bits[DIRECTIONAL_MODES][2 * MAX_ANGLE_DELTA + 1];
+    int32_t palette_uv_mode_fac_bits[PALETTE_UV_MODE_CONTEXTS][2];
 } MdRateEstimationContext;
 
 // FRAME_CONTEXT (cabac_context_model.h:236-262): the token + ext-tx cdf
@@ -750,6 +839,7 @@ typedef struct FrameHeader {
     TxMode tx_mode;
     uint8_t reduced_tx_set;   // P3-2b: reduced_transform_set_flag
     uint8_t allow_intrabc;    // P3-3: frame-level intrabc gate
+    uint8_t allow_screen_content_tools;  // P3-8: svt_aom_allow_palette/allow_intrabc input
     uint8_t interpolation_filter;  // P3-5: SWITCHABLE assert only
     // P3-7b: the mode-decision-config composition fields
     // (enc_mode_config.c:8981-9557, enc_mode_config.h: FrameHeader).
@@ -774,6 +864,7 @@ typedef struct PictureParentControlSet {
     uint16_t            aligned_height;
     EbPictureBufferDesc* enhanced_pic;   // P3-4: the 8-bit input picture
     uint8_t              is_noise_level;  // P3-5: unipred_bias gate
+    int32_t              slice_type;      // P3-8: svt_aom_allow_intrabc input
     uint8_t              picture_qp;      // P3-5: uni_psy_bias index
     EncDecContext*       enc_dec_ptr;     // P3-5: bypass_encdec quantized_coeff branch (gated off)
     // P3-7b: the mode-decision-config composition wall (pcs.h / scs.h fields).
@@ -1071,10 +1162,15 @@ typedef struct ModeDecisionContext {
     EbPictureBufferDesc*     tx_coeffs;
     uint8_t*                 cfl_temp_luma_recon;
     uint16_t*                cfl_temp_luma_recon16bit;
+    int16_t*                 pred_buf_q3;             // P3-8: CFL AC buffer (CFL_BUF_SQUARE)
+    EbPictureBufferDesc*     scratch_prediction_ptr;  // P3-8: av1_cost_calc_cfl scratch prediction
     NeighborArrayUnit*       cb_dc_sign_level_coeff_na;
     NeighborArrayUnit*       cr_dc_sign_level_coeff_na;
     NeighborArrayUnit*       full_loop_luma_dc_sign_level_coeff_na;
 } ModeDecisionContext;
+
+uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                        ModeDecisionCandidateBuffer* cand_bf, bool use_accurate_cfl);
 
 // ---------------------------------------------------------------------
 // P3-4: the full_loop_core single-DCT path shims.
@@ -1172,12 +1268,6 @@ static void check_best_indepedant_cfl(PictureControlSet* pcs, EbPictureBufferDes
     (void)cand_bf; (void)cb_qindex; (void)cb_full_distortion; (void)cr_full_distortion; (void)cb_coeff_bits;
     (void)cr_coeff_bits;
     assert(0 && "P3-4 oracle: check_best_indepedant_cfl is gated off");
-}
-static uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
-                                               ModeDecisionCandidateBuffer* cand_bf, bool use_accurate_cfl) {
-    (void)pcs; (void)ctx; (void)cand_bf; (void)use_accurate_cfl;
-    assert(0 && "P3-4 oracle: svt_aom_get_intra_uv_fast_rate is gated off");
-    return 0;
 }
 static void tx_initialize_neighbor_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, bool is_inter) {
     (void)pcs; (void)ctx; (void)is_inter;

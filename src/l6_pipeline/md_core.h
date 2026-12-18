@@ -159,6 +159,9 @@ struct MdCand {
     std::uint8_t skip_mode;         // block_mi.skip_mode
     std::uint8_t skip_mode_allowed; // cand->skip_mode_allowed
     std::uint8_t drl_index;         // P3-5: cand->drl_index (product_full_mode_decision commit)
+    // P3-8: CFL alpha signalling (block_mi.cfl_alpha_idx / cfl_alpha_signs).
+    std::uint8_t cfl_alpha_idx;
+    std::uint8_t cfl_alpha_signs;
     // P3-5: cand->wm_params_l0 / wm_params_l1.
     MdcWmParams wm_params[2];
 };
@@ -326,6 +329,13 @@ struct FlCtx {
     // The inverse-recon window (av1_perform_inverse_transform_recon*).
     std::uint8_t* cfl_temp_luma_recon;             // ctx->cfl_temp_luma_recon
     std::uint16_t* cfl_temp_luma_recon_16bit;      // ctx->cfl_temp_luma_recon16bit
+    // P3-8: the CFL AC buffer + scratch prediction (av1_cost_calc_cfl /
+    // compute_cfl_ac_components); scratchPrediction carries u/v planes only.
+    std::int16_t* predBufQ3;                       // ctx->pred_buf_q3 (CFL_BUF_SQUARE)
+    PicBuf scratchPrediction;                      // ctx->scratch_prediction_ptr
+    std::uint8_t cflItrTh;                         // ctx->cfl_ctrls.itr_th
+    std::uint8_t allowScreenContentTools;          // pcs->ppcs->frm_hdr.allow_screen_content_tools
+    std::uint8_t allowIntrabcFrame;                // pcs->ppcs->frm_hdr.allow_intrabc
     std::uint8_t uv_mode;                          // ctx->uv_ctrls.uv_mode (ChromaSearchMode)
     std::uint8_t fixed_partition;                  // ctx->fixed_partition
     std::uint16_t blk_y_has_coeff;                 // ctx->blk_ptr->y_has_coeff (uint16: 16 TUs at 64x64 depth 2)

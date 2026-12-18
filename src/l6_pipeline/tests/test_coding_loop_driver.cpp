@@ -2391,9 +2391,11 @@ TEST_CASE("l6 cl encodeB: the intra/inter dispatch, the palette scaling and the 
         f.blk.block_mi.ref_frame[0] = 1;
         c.encoder_bit_depth = 8;
         c.allow_intrabc = 1;
-        // the convert-recon buffers: the 16bit recon with a known pattern
-        std::vector<std::uint8_t> recon16 = std::vector<std::uint8_t>(64 * 64 * 2, 0);
-        std::vector<std::uint8_t> recon8 = std::vector<std::uint8_t>(64 * 64, 0);
+        // the convert-recon buffers: the 16bit recon with a known pattern.
+        // Full 4:2:0 planes: y 64x64, u/v 32x32 (the earlier 8,192/4,096-byte
+        // vectors left u/v past the end - heap OOB read/write, flaky SIGSEGV).
+        std::vector<std::uint8_t> recon16 = std::vector<std::uint8_t>(64 * 64 * 2 + 2 * 32 * 32 * 2, 0);
+        std::vector<std::uint8_t> recon8 = std::vector<std::uint8_t>(64 * 64 + 2 * 32 * 32, 0);
         for (int i = 0; i < 16; ++i) {
             for (int j = 0; j < 16; ++j) {
                 reinterpret_cast<std::uint16_t*>(recon16.data())[32 + 16 * 64 + i * 64 + j] =
@@ -2404,7 +2406,7 @@ TEST_CASE("l6 cl encodeB: the intra/inter dispatch, the palette scaling and the 
         c.recon16_y_stride = 64;
         c.recon16_u = recon16.data() + 8192;
         c.recon16_u_stride = 32;
-        c.recon16_v = recon16.data() + 12288;
+        c.recon16_v = recon16.data() + 8192 + 2 * 32 * 32;
         c.recon16_v_stride = 32;
         c.recon8_y = recon8.data();
         c.recon8_y_stride = 64;

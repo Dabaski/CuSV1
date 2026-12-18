@@ -264,6 +264,27 @@ static ModeDecisionCandidate  g_cand;
 static ModeDecisionCandidateBuffer g_bf;
 static uint64_t               g_fullCost, g_fullCostSsim;
 
+// P3-8: the deterministic CFL / intra-uv rate fixture (intra_uv_mode,
+// cfl_alpha, angle_delta, palette_uv_mode fac bits). Filled into g_me for the
+// cfl_uvrate rows and into g_flMe for the cfl_cost / cfl_pick rows.
+static void fill_cfl_rate_families(MdRateEstimationContext* me) {
+    int im, uv, js, pl, k, d, a, y, u;
+    for (im = 0; im < INTRA_MODES; ++im)
+        for (uv = 0; uv < UV_INTRA_MODES; ++uv) {
+            me->intra_uv_mode_fac_bits[0][im][uv] = 1000 + im * 17 + uv * 5;
+            me->intra_uv_mode_fac_bits[1][im][uv] = 1000 + 113 + im * 17 + uv * 5;
+        }
+    for (js = 0; js < CFL_JOINT_SIGNS; ++js)
+        for (pl = 0; pl < CFL_PRED_PLANES; ++pl)
+            for (k = 0; k < CFL_ALPHABET_SIZE; ++k)
+                me->cfl_alpha_fac_bits[js][pl][k] = 500 + js * 31 + pl * 23 + k * 7;
+    for (d = 0; d < DIRECTIONAL_MODES; ++d)
+        for (a = 0; a < 2 * MAX_ANGLE_DELTA + 1; ++a)
+            me->angle_delta_fac_bits[d][a] = 300 + d * 11 + a * 13;
+    for (y = 0; y < PALETTE_UV_MODE_CONTEXTS; ++y)
+        for (u = 0; u < 2; ++u) me->palette_uv_mode_fac_bits[y][u] = 700 + y * 29 + u * 17;
+}
+
 static void init_rate_tables(void) {
     int c, p, cat, d, ctx;
     memset(&g_me, 0, sizeof(g_me));
@@ -284,6 +305,7 @@ static void init_rate_tables(void) {
         g_me.txfm_partition_fac_bits[ctx][0] = 400 + ctx * 11;
         g_me.txfm_partition_fac_bits[ctx][1] = 450 + ctx * 13;
     }
+    fill_cfl_rate_families(&g_me);
 }
 
 static void reset_ctx(void) {
@@ -1467,6 +1489,9 @@ static uint8_t flQuantYB[64 * 64 * 4], flQuantUB[32 * 32 * 4], flQuantVB[32 * 32
 static uint8_t flRecCoeffYB[64 * 64 * 4], flRecCoeffUB[32 * 32 * 4], flRecCoeffVB[32 * 32 * 4];
 static uint8_t flTxCoeffYB[64 * 64 * 4], flTxCoeffUB[32 * 32 * 4], flTxCoeffVB[32 * 32 * 4];
 static uint8_t flCflTemp[64 * 64];
+static uint8_t flScratchU[32 * 32], flScratchV[32 * 32];
+static int16_t flCflQ3[CFL_BUF_SQUARE];
+static EbPictureBufferDesc flScratch;
 static FRAME_CONTEXT g_flFc;
 static MdRateEstimationContext g_flMe;
 
@@ -1595,6 +1620,14 @@ static void fl_setup(int bsize, int blk_org_x, int blk_org_y, int mode) {
     fl.ctx.hbd_md = 0;
     fl.ctx.cfl_temp_luma_recon = flCflTemp;
     fl.ctx.cfl_temp_luma_recon16bit = NULL;
+    fl.ctx.pred_buf_q3 = flCflQ3;
+    flScratch.u_buffer = flScratchU;
+    flScratch.v_buffer = flScratchV;
+    flScratch.y_buffer = flScratchU;
+    flScratch.u_stride = 32;
+    flScratch.v_stride = 32;
+    flScratch.y_stride = 32;
+    fl.ctx.scratch_prediction_ptr = &flScratch;
     fl.ctx.tx_coeffs = &fl.tx_coeffs;
 
     fl.cand.block_mi.mode = (PredictionMode)mode;
@@ -2981,6 +3014,49 @@ static void emit_tx_cdf(void) {
 //   dlfPrevDlfDistTh useAccuratePartCtx.
 //   coeff_lvl <case> <isIntra> <normMeDist> <picAvgVariance> <qp>
 //   <inputResolution> <coeffLvl>
+//
+// Section 16 (P3-8a): CFL kernels + cost/alpha.
+//   cfl_alpha <case> <jointSign> <plane> <alphaIdx> <alphaQ3>
+//     cfl_idx_to_alpha (intra_prediction.h:134-142) over all 8 joint signs x
+//     2 planes x 16 alphabet indices (256 rows).
+//   cfl_predict <case> <w> <h> <alphaQ3> <inPlace> <d00> <d0w> <dh0> <dhw>
+//     <dstHash>
+//     svt_cfl_predict_lbd_c (cfl_c.c:26-41): pred_buf_q3 32x32 pattern
+//     ((r*7 + c*13 + 5) % 31 - 15) * 48; pred plane 16x16 stride 16
+//     90 + (r*5 + c*9 + 3) % 60; dst prefilled 0xA5; inPlace=1 passes dst==pred;
+//     dstHash = FNV over the w x h written region at stride 16.
+//   cfl_ac <case> <w> <h> <hashBefore> <sumBefore> <hashAfter> <sumAfter>
+//     <firstAfter> <lastAfter>
+//     svt_cfl_luma_subsampling_420_lbd_c + svt_subtract_average_c
+//     (intra_prediction.c:421-443, :451-477) over luma 32x32 stride 32
+//     96 + (r*11 + c*17 + 5) % 64; hashes over the (w/2 x h/2) chroma region
+//     at stride 32 (FNV over int16 LE bytes); sums over the same region.
+//   cfl_ac_comp <case> <bsize> <txDepth> <yMask> <hashCflTemp> <hashQ3>
+//     <sumQ3> <firstQ3> <lastQ3>
+//     compute_cfl_ac_components (product_coding_loop.c:3633-3676) over the
+//     Section 11 recon fixture (fl_setup src/pred; yMask bit i sets eob.y[i] =
+//     1 + (i*5 + ci*3) % nTu and fills rec_coeff through fl_fill_tu_coeffs;
+//     hashCflTemp = FNV over the block's bwidth x bheight luma recon,
+//     hashQ3/sumQ3 over the chroma_uv x bheight_uv pred_buf_q3 region).
+//   cfl_cost <case> <bsize> <leaf> <alphaIdx> <signs> <checkDc> <coeffBits>
+//     <fullSsdRes> <fullSsdPred> <hashScratchU> <hashScratchV>
+//     <firstScratchU> <lastScratchV>
+//     av1_cost_calc_cfl (product_coding_loop.c:3327-3488) with
+//     component_mask=COMPONENT_CHROMA over the Section 11 fixture: src normal,
+//     pred planes filled by fl_fill_pred_planes(intra), luma TX through
+//     perform_dct_dct_tx (fixture leaves), compute_cfl_ac_components, then
+//     av1_cost_calc_cfl with the given cfl_alpha_idx / cfl_alpha_signs
+//     (check_dc=1 overrides alpha to 0 for both planes).
+//   cfl_pick <case> <bsize> <leaf> <itrTh> <alphaIdx> <signs> <bestRd>
+//     <nonCflBits> <nonCflDist> <hashScratchU> <hashScratchV>
+//     md_cfl_rd_pick_alpha (product_coding_loop.c:3500-3631) over the same
+//     fixture; bestRd is the returned RD, nonCflBits/nonCflDist the
+//     av1_cost_calc_cfl(check_dc=1) pair; cfl_alpha_fac_bits /
+//     intra_uv_mode_fac_bits are deterministic fixture fillers (see
+//     init_cfl_rate_tables).
+//   cfl_uvrate <case> <bsize> <mode> <uvMode> <angleDelta> <alphaIdx>
+//     <signs> <useAccurate> <allowScreen> <paletteKind> <rate>
+//     svt_aom_get_intra_uv_fast_rate (rd_cost.c:476-530).
 // Reference: derive_intra_coeff_level / derive_inter_coeff_level
 // (md_config_process.c:623-683).
 // ===========================================================================
@@ -3801,6 +3877,355 @@ static void emit_coeff_lvl(void) {
     }
 }
 
+// ===========================================================================
+// Section 16 (P3-8a): CFL kernels + cost/alpha.
+// ===========================================================================
+static uint64_t fnv_i16_region(uint64_t h, const int16_t* buf, int w, int hh, int stride) {
+    int r, c;
+    for (r = 0; r < hh; ++r)
+        for (c = 0; c < w; ++c) {
+            h ^= (uint64_t)(uint16_t)buf[r * stride + c];
+            h *= 1099511628211ULL;
+        }
+    return h;
+}
+static int32_t i16_region_sum(const int16_t* buf, int w, int hh, int stride) {
+    int r, c;
+    int32_t sum = 0;
+    for (r = 0; r < hh; ++r)
+        for (c = 0; c < w; ++c) sum += buf[r * stride + c];
+    return sum;
+}
+static void emit_cfl_alpha(void) {
+    int ci = 0, js, pl, k;
+    long long row[5];
+    for (js = 0; js < CFL_JOINT_SIGNS; ++js)
+        for (pl = 0; pl < CFL_PRED_PLANES; ++pl)
+            for (k = 0; k < CFL_ALPHABET_SIZE; ++k) {
+                const int idx = (pl == CFL_PRED_U) ? (k << CFL_ALPHABET_SIZE_LOG2) : k;
+                row[0] = ci;
+                row[1] = js;
+                row[2] = pl;
+                row[3] = idx;
+                row[4] = cfl_idx_to_alpha(idx, js, (CflPredType)pl);
+                print_row("cfl_alpha", row, 5);
+                ++ci;
+            }
+}
+static void emit_cfl_predict(void) {
+    static const int kW[] = {4, 8, 16, 8, 4, 16, 8, 16, 4};
+    static const int kH[] = {4, 8, 16, 4, 8, 8, 16, 4, 16};
+    static const int kA[] = {-16, -9, -1, 0, 1, 5, 16};
+    uint8_t pred[16 * 16], dst[16 * 16];
+    int16_t q3[CFL_BUF_SQUARE];
+    int ci = 0, si, ai, kind, r, c;
+    long long row[10];
+    for (r = 0; r < 32; ++r)
+        for (c = 0; c < 32; ++c) q3[r * CFL_BUF_LINE + c] = (int16_t)((((r * 7 + c * 13 + 5) % 31) - 15) * 48);
+    for (si = 0; si < 9; ++si)
+        for (ai = 0; ai < 7; ++ai)
+            for (kind = 0; kind < 2; ++kind) {
+                const int w = kW[si], h = kH[si];
+                for (r = 0; r < 16; ++r)
+                    for (c = 0; c < 16; ++c) {
+                        pred[r * 16 + c] = (uint8_t)(90 + ((r * 5 + c * 9 + 3) % 60));
+                        dst[r * 16 + c] = 0xA5;
+                    }
+                if (kind)
+                    svt_cfl_predict_lbd_c(q3, pred, 16, pred, 16, kA[ai], 8, w, h);
+                else
+                    svt_cfl_predict_lbd_c(q3, pred, 16, dst, 16, kA[ai], 8, w, h);
+                row[0] = ci;
+                row[1] = w;
+                row[2] = h;
+                row[3] = kA[ai];
+                row[4] = kind;
+                row[5] = (kind ? pred : dst)[0];
+                row[6] = (kind ? pred : dst)[w - 1];
+                row[7] = (kind ? pred : dst)[(h - 1) * 16];
+                row[8] = (kind ? pred : dst)[(h - 1) * 16 + w - 1];
+                row[9] = (long long)fl_digest_plane(kind ? pred : dst, w, h, 16);
+                print_row("cfl_predict", row, 10);
+                ++ci;
+            }
+}
+static void emit_cfl_ac(void) {
+    static const int kW[] = {8, 16, 8, 16, 32, 32, 16};
+    static const int kH[] = {8, 8, 16, 16, 32, 16, 32};
+    uint8_t luma[32 * 32];
+    int16_t buf[CFL_BUF_SQUARE];
+    int si, r, c;
+    long long row[9];
+    for (r = 0; r < 32; ++r)
+        for (c = 0; c < 32; ++c) luma[r * 32 + c] = (uint8_t)(96 + ((r * 11 + c * 17 + 5) % 64));
+    for (si = 0; si < 7; ++si) {
+        const int w = kW[si], h = kH[si], cw = w >> 1, ch = h >> 1;
+        int32_t sum_b, sum_a;
+        uint64_t hb, ha;
+        memset(buf, 0x5A, sizeof(buf));
+        svt_cfl_luma_subsampling_420_lbd_c(luma, 32, buf, w, h);
+        hb = fnv_i16_region(14695981039346656037ULL, buf, cw, ch, CFL_BUF_LINE);
+        sum_b = i16_region_sum(buf, cw, ch, CFL_BUF_LINE);
+        svt_subtract_average_c(buf, cw, ch, (cw * ch) >> 1, svt_log2f(cw) + svt_log2f(ch));
+        ha = fnv_i16_region(14695981039346656037ULL, buf, cw, ch, CFL_BUF_LINE);
+        sum_a = i16_region_sum(buf, cw, ch, CFL_BUF_LINE);
+        row[0] = si;
+        row[1] = w;
+        row[2] = h;
+        row[3] = (long long)hb;
+        row[4] = (long long)sum_b;
+        row[5] = (long long)ha;
+        row[6] = (long long)sum_a;
+        row[7] = buf[0];
+        row[8] = buf[(ch - 1) * CFL_BUF_LINE + cw - 1];
+        print_row("cfl_ac", row, 9);
+    }
+}
+
+// Prepare the Section 11 recon fixture for a 32x32/64x64 block: luma rec_coeff
+// + eob from the mask, so compute_cfl_ac_components' inverse transform runs a
+// real (fixture-leaf) luma recon into ctx->cfl_temp_luma_recon.
+static void fl_prep_luma_tx(int bsize, int txDepth, unsigned mask, int caseId) {
+    const int tu_count = tx_blocks_per_depth[bsize][txDepth];
+    const TxSize tx_size = tx_depth_to_tx_size[txDepth][bsize];
+    const int tw = tx_size_wide[tx_size], th = tx_size_high[tx_size];
+    const int n_tu = tw * th;
+    int32_t* rc = (int32_t*)flRecCoeffYB;
+    int i, k;
+    fl_setup(bsize, 0, 0, DC_PRED);
+    fl.cand.block_mi.tx_depth = (uint8_t)txDepth;
+    fl.cand.block_mi.mode = DC_PRED;
+    for (k = 0; k < MAX_TXB_COUNT; ++k) fl.cand.transform_type[k] = DCT_DCT;
+    fl.ctx.has_uv = 1;
+    fl.ctx.mds_do_chroma = 1;
+    fl.ctx.md_stage = MD_STAGE_3;
+    fl.ctx.cfl_ctrls.enabled = 1;
+    fl.ctx.cfl_ctrls.itr_th = 0;
+    fl.ctx.cfl_ctrls.cplx_th = 0;
+    fl.ctx.mds_do_spatial_sse = 0;
+    fl_fill_src_normal();
+    fl_fill_pred_planes(&fl.ctx, &fl.bf, 0, 0);
+    fl.bf.y_has_coeff = (uint16_t)(mask & 0xFFFF);
+    for (i = 0; i < tu_count; ++i) {
+        const int off = i * n_tu;
+        if ((mask >> i) & 1u) {
+            const int eob = 1 + ((i * 5 + caseId * 3) % n_tu);
+            fl.bf.eob.y[i] = (uint16_t)eob;
+            fl_fill_tu_coeffs(rc, off, tx_size, i, caseId, eob);
+        } else {
+            fl.bf.eob.y[i] = 0;
+            fl_fill_tu_coeffs(rc, off, tx_size, i, caseId, 0);
+        }
+    }
+}
+
+static void emit_cfl_ac_comp(void) {
+    static const struct {
+        int bsize, txDepth;
+        unsigned mask;
+    } kCases[] = {
+        {BLOCK_32X32, 1, 0x000F},
+        {BLOCK_32X32, 1, 0x0005},
+        {BLOCK_32X32, 1, 0x0000},
+        {BLOCK_32X32, 0, 0x0001},
+        {BLOCK_64X64, 2, 0x0001},
+        {BLOCK_64X64, 2, 0x0005},
+        {BLOCK_64X64, 0, 0x0001},
+    };
+    int ci;
+    long long row[9];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        fl_prep_luma_tx(kCases[ci].bsize, kCases[ci].txDepth, kCases[ci].mask, ci);
+        const int bw = fl.geom.bwidth, bh = fl.geom.bheight;
+        const int cw = fl.geom.bwidth_uv, ch = fl.geom.bheight_uv;
+        memset(flCflQ3, 0x5A, sizeof(flCflQ3));
+        compute_cfl_ac_components(&fl.pcs, &fl.ctx, &fl.bf);
+        row[0] = ci;
+        row[1] = kCases[ci].bsize;
+        row[2] = kCases[ci].txDepth;
+        row[3] = (long long)(kCases[ci].mask & 0xFFFF);
+        row[4] = (long long)fl_digest_plane(flCflTemp, bw, bh, fl.y_stride);
+        row[5] = (long long)fnv_i16_region(14695981039346656037ULL, flCflQ3, cw, ch, CFL_BUF_LINE);
+        row[6] = i16_region_sum(flCflQ3, cw, ch, CFL_BUF_LINE);
+        row[7] = flCflQ3[0];
+        row[8] = flCflQ3[(ch - 1) * CFL_BUF_LINE + cw - 1];
+        print_row("cfl_ac_comp", row, 9);
+    }
+}
+
+// The Section 16 cost/alpha fixture: a 32x32 DC block in one 32x32 leaf of the
+// 2x2 grid (leaf 0..3), src normal, intra pred plane fill, luma TX through
+// perform_dct_dct_tx (fixture leaves), then compute_cfl_ac_components.
+static void fl_cfl_cost_setup(int leaf, int itrTh) {
+    const int bx = (leaf & 1) * 32;
+    const int by = (leaf >> 1) * 32;
+    fill_cfl_rate_families(&g_flMe);
+    fl_setup(BLOCK_32X32, bx, by, DC_PRED);
+    fl.ctx.has_uv = 1;
+    fl.ctx.mds_do_chroma = 1;
+    fl.ctx.md_stage = MD_STAGE_3;
+    fl.ctx.mds_do_spatial_sse = 0;
+    fl.ctx.cfl_ctrls.enabled = 1;
+    fl.ctx.cfl_ctrls.itr_th = (uint8_t)itrTh;
+    fl.ctx.cfl_ctrls.cplx_th = 0;
+    memset(flCflQ3, 0x5A, sizeof(flCflQ3));
+    memset(flScratchU, 0xA5, sizeof(flScratchU));
+    memset(flScratchV, 0xA5, sizeof(flScratchV));
+    fl_fill_src_normal();
+    fl_fill_pred_planes(&fl.ctx, &fl.bf, 0, 0);
+    {
+        uint64_t yb = 0;
+        uint64_t yd[DIST_TOTAL][DIST_CALC_TOTAL];
+        memset(yd, 0, sizeof(yd));
+        perform_dct_dct_tx(&fl.pcs, &fl.ctx, &fl.bf, 0, 100, &yb, yd);
+    }
+    compute_cfl_ac_components(&fl.pcs, &fl.ctx, &fl.bf);
+}
+
+static void emit_cfl_cost(void) {
+    static const struct {
+        int leaf, signs, idx, checkDc;
+    } kCases[] = {
+        {0, 0, 0x00, 0}, {0, 1, 0x00, 0}, {0, 2, 0x00, 0}, {0, 3, 0x00, 0}, {0, 4, 0x00, 0},
+        {0, 5, 0x00, 0}, {0, 6, 0x00, 0}, {0, 7, 0x00, 0}, {0, 7, 0x11, 0}, {0, 7, 0x22, 0},
+        {0, 7, 0x33, 0}, {0, 7, 0x44, 0}, {0, 7, 0x55, 0}, {0, 7, 0x66, 0}, {0, 7, 0x77, 0},
+        {0, 7, 0x88, 0}, {0, 7, 0x99, 0}, {0, 7, 0xAA, 0}, {0, 7, 0xBB, 0}, {0, 7, 0xCC, 0},
+        {0, 7, 0xDD, 0}, {0, 7, 0xEE, 0}, {0, 7, 0xFF, 0}, {0, 4, 0x53, 0}, {0, 3, 0x4C, 0},
+        {0, 2, 0x07, 0}, {0, 5, 0x80, 0}, {0, 1, 0xF1, 0}, {0, 7, 0xFF, 1}, {0, 4, 0x53, 1},
+        {1, 7, 0x33, 0}, {2, 4, 0x53, 0}, {3, 3, 0x4C, 0},
+    };
+    int ci;
+    long long row[13];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        uint64_t fd[DIST_TOTAL][DIST_CALC_TOTAL];
+        uint64_t coeff_bits = 0;
+        fl_cfl_cost_setup(kCases[ci].leaf, 0);
+        fl.cand.block_mi.cfl_alpha_idx = (uint8_t)kCases[ci].idx;
+        fl.cand.block_mi.cfl_alpha_signs = (uint8_t)kCases[ci].signs;
+        memset(fd, 0, sizeof(fd));
+        av1_cost_calc_cfl(&fl.pcs, &fl.bf, &fl.ctx, COMPONENT_CHROMA, &fl.src, 0, 0, fd, &coeff_bits,
+                          (bool)kCases[ci].checkDc);
+        row[0] = ci;
+        row[1] = BLOCK_32X32;
+        row[2] = kCases[ci].leaf;
+        row[3] = kCases[ci].idx;
+        row[4] = kCases[ci].signs;
+        row[5] = kCases[ci].checkDc;
+        row[6] = (long long)coeff_bits;
+        row[7] = (long long)fd[DIST_SSD][DIST_CALC_RESIDUAL];
+        row[8] = (long long)fd[DIST_SSD][DIST_CALC_PREDICTION];
+        row[9] = (long long)fl_digest_plane(flScratchU, fl.geom.bwidth_uv, fl.geom.bheight_uv, 32);
+        row[10] = (long long)fl_digest_plane(flScratchV, fl.geom.bwidth_uv, fl.geom.bheight_uv, 32);
+        row[11] = flScratchU[0];
+        row[12] = flScratchV[(fl.geom.bheight_uv - 1) * 32 + fl.geom.bwidth_uv - 1];
+        print_row("cfl_cost", row, 13);
+    }
+}
+
+static void emit_cfl_pick(void) {
+    static const struct {
+        int leaf, itrTh;
+    } kCases[] = {{0, 1}, {1, 1}, {2, 1}, {3, 1}, {0, 2}, {1, 2}};
+    int ci;
+    long long row[11];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        uint8_t alpha_idx = 0, signs = 0;
+        uint64_t best_rd;
+        uint64_t fd[DIST_TOTAL][DIST_CALC_TOTAL];
+        uint64_t non_bits = 0;
+        fl_cfl_cost_setup(kCases[ci].leaf, kCases[ci].itrTh);
+        best_rd = md_cfl_rd_pick_alpha(&fl.pcs, &fl.bf, &fl.ctx, &fl.src, 0, 0, &alpha_idx, &signs);
+        fl.cand.block_mi.cfl_alpha_idx = 0;
+        fl.cand.block_mi.cfl_alpha_signs = 0;
+        memset(fd, 0, sizeof(fd));
+        av1_cost_calc_cfl(&fl.pcs, &fl.bf, &fl.ctx, COMPONENT_CHROMA, &fl.src, 0, 0, fd, &non_bits, 1);
+        row[0] = ci;
+        row[1] = BLOCK_32X32;
+        row[2] = kCases[ci].leaf;
+        row[3] = kCases[ci].itrTh;
+        row[4] = alpha_idx;
+        row[5] = signs;
+        row[6] = (long long)best_rd;
+        row[7] = (long long)non_bits;
+        row[8] = (long long)fd[DIST_SSD][DIST_CALC_RESIDUAL];
+        row[9] = (long long)fl_digest_plane(flScratchU, fl.geom.bwidth_uv, fl.geom.bheight_uv, 32);
+        row[10] = (long long)fl_digest_plane(flScratchV, fl.geom.bwidth_uv, fl.geom.bheight_uv, 32);
+        print_row("cfl_pick", row, 11);
+    }
+}
+
+static void emit_cfl_uvrate(void) {
+    static const struct {
+        int bsize, mode, uvMode, angleDelta, alphaIdx, signs, useAccurate, allowScreen, palKind;
+    } kCases[] = {
+        {BLOCK_32X32, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 1, 0, 0},
+        {BLOCK_32X32, V_PRED, UV_V_PRED, 0, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, V_PRED, UV_V_PRED, 2, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, V_PRED, UV_V_PRED, -3, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, V_PRED, UV_H_PRED, 1, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, H_PRED, UV_D45_PRED, -1, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, SMOOTH_PRED, UV_SMOOTH_PRED, 0, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_CFL_PRED, 0, 0x00, 0, 0, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_CFL_PRED, 0, 0x12, 3, 0, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_CFL_PRED, 0, 0x00, 4, 1, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_CFL_PRED, 0, 0x12, 3, 1, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_CFL_PRED, 0, 0xFF, 7, 1, 0, 0},
+        {BLOCK_32X32, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 1, 1},
+        {BLOCK_32X32, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 1, 2},
+        {BLOCK_32X32, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 0, 1},
+        {BLOCK_64X64, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 1, 1},
+        {BLOCK_4X4, DC_PRED, UV_DC_PRED, 0, 0x00, 0, 0, 1, 1},
+        {BLOCK_8X8, V_PRED, UV_V_PRED, 0, 0x00, 0, 0, 0, 0},
+        {BLOCK_16X16, H_PRED, UV_H_PRED, 2, 0x00, 0, 0, 0, 0},
+    };
+    static PaletteInfo pal;
+    int ci;
+    long long row[11];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        uint64_t rate;
+        reset_ctx();
+        g_ppcs.frm_hdr.allow_screen_content_tools = (uint8_t)kCases[ci].allowScreen;
+        g_ppcs.slice_type = 0;
+        g_geom.bsize = (BlockSize)kCases[ci].bsize;
+        g_geom.bwidth = (uint8_t)block_size_wide[kCases[ci].bsize];
+        g_geom.bheight = (uint8_t)block_size_high[kCases[ci].bsize];
+        g_geom.bwidth_uv = (uint8_t)(g_geom.bwidth >> 1);
+        g_geom.bheight_uv = (uint8_t)(g_geom.bheight >> 1);
+        g_ctx.has_uv = 1;
+        g_ctx.blk_geom = &g_geom;
+        g_ctx.blk_org_x = 0;
+        g_ctx.blk_org_y = 0;
+        g_cand.block_mi.mode = (PredictionMode)kCases[ci].mode;
+        g_cand.block_mi.uv_mode = (uint8_t)kCases[ci].uvMode;
+        g_cand.block_mi.angle_delta[PLANE_TYPE_UV] = (int8_t)kCases[ci].angleDelta;
+        g_cand.block_mi.cfl_alpha_idx = (uint8_t)kCases[ci].alphaIdx;
+        g_cand.block_mi.cfl_alpha_signs = (uint8_t)kCases[ci].signs;
+        g_cand.block_mi.use_intrabc = 0;
+        g_cand.palette_info = NULL;
+        g_cand.palette_size[0] = 0;
+        g_cand.palette_size[1] = 0;
+        if (kCases[ci].palKind) {
+            g_cand.palette_info = &pal;
+            g_cand.palette_size[0] = 1;
+            g_cand.palette_size[1] = (kCases[ci].palKind == 2) ? 1 : 0;
+        }
+        rate = svt_aom_get_intra_uv_fast_rate(&g_pcs, &g_ctx, &g_bf, (bool)kCases[ci].useAccurate);
+        row[0] = ci;
+        row[1] = kCases[ci].bsize;
+        row[2] = kCases[ci].mode;
+        row[3] = kCases[ci].uvMode;
+        row[4] = kCases[ci].angleDelta;
+        row[5] = kCases[ci].alphaIdx;
+        row[6] = kCases[ci].signs;
+        row[7] = kCases[ci].useAccurate;
+        row[8] = kCases[ci].allowScreen;
+        row[9] = kCases[ci].palKind;
+        row[10] = (long long)rate;
+        print_row("cfl_uvrate", row, 11);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -3826,5 +4251,12 @@ int main(void) {
     emit_tx_cdf();
     emit_mode_cfg();
     emit_coeff_lvl();
+    emit_cfl_alpha();
+    emit_cfl_predict();
+    emit_cfl_ac();
+    emit_cfl_ac_comp();
+    emit_cfl_cost();
+    emit_cfl_pick();
+    emit_cfl_uvrate();
     return 0;
 }

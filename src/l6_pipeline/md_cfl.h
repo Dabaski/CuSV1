@@ -1,0 +1,75 @@
+// P3-8a: CFL kernels + cost/alpha (chroma-from-luma).
+//
+// Ports the CFL kernel and cost/alpha surface the reference full-loop CFL
+// path is built from:
+//   cfl_idx_to_alpha            intra_prediction.h:134-142
+//   get_scaled_luma_q0          cfl_c.c:16-20
+//   svt_cfl_predict_lbd_c       cfl_c.c:26-41
+//   svt_cfl_luma_subsampling_420_lbd_c  intra_prediction.c:421-443
+//   svt_subtract_average_c      intra_prediction.c:451-477
+//   compute_cfl_ac_components   product_coding_loop.c:3633-3676
+//   av1_cost_calc_cfl           product_coding_loop.c:3327-3488
+//   md_cfl_rd_pick_alpha        product_coding_loop.c:3500-3631
+// svt_aom_get_intra_uv_fast_rate (rd_cost.c:476-530) is already ported in
+// l16_rdo/rate_est.{h,cpp} (getIntraUvFastRate); the Section 16 cfl_uvrate
+// rows replay against that landed function.
+//
+// The driver functions cfl_prediction / check_best_indepedant_cfl stay gated
+// in md_core.cpp fullLoopCore (P3-4 named gates) and are the P3-8b scope.
+// Named deviations: the hbd twins fold off (SVT_EFFECTIVE_HBD_MD == 0), and
+// the CFL alpha / intra-uv rate families are fixture fillers in the Section 16
+// oracle rows (the real default-derived tables are the l16_rdo bridge's).
+#ifndef PIPELINE_MD_CFL_H
+#define PIPELINE_MD_CFL_H
+
+#include <cstdint>
+
+#include "md_core.h"
+
+namespace pipeline {
+namespace mdc {
+
+// CFL constants (definitions.h:329-332, :1112-1136).
+constexpr int kCflBufLine = 32;
+constexpr int kCflBufSquare = kCflBufLine * kCflBufLine;
+constexpr int kCflAlphabetSizeLog2 = 4;
+constexpr int kCflAlphabetSize = 1 << kCflAlphabetSizeLog2;
+
+// cfl_idx_to_alpha (intra_prediction.h:134-142). pred_type: 0 = U, 1 = V.
+std::int32_t cflIdxToAlpha(std::int32_t alpha_idx, std::int32_t joint_sign, int pred_type);
+
+// svt_cfl_predict_lbd_c (cfl_c.c:26-41) over get_scaled_luma_q0 (:16-20).
+void cflPredictLbd(const std::int16_t* pred_buf_q3, std::uint8_t* pred, std::int32_t pred_stride,
+                   std::uint8_t* dst, std::int32_t dst_stride, std::int32_t alpha_q3, std::int32_t bit_depth,
+                   std::int32_t width, std::int32_t height);
+
+// svt_cfl_luma_subsampling_420_lbd_c (intra_prediction.c:421-443).
+void cflLumaSubsampling420Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height);
+
+// svt_subtract_average_c (intra_prediction.c:451-477).
+void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
+                     std::int32_t round_offset, std::int32_t num_pel_log2);
+
+// compute_cfl_ac_components (product_coding_loop.c:3633-3676): luma recon
+// (av1PerformInverseTransformReconLuma) -> 4:2:0 subsample -> AC average.
+void computeCflAcComponents(FlCtx* ctx, MdCandBf* cand_bf);
+
+// av1_cost_calc_cfl (product_coding_loop.c:3327-3488): CFL prediction into
+// ctx->scratchPrediction, chroma residual + full_loop_uv (CB/CR arms), full
+// distortion and coefficient bits. component_mask: 1 CHROMA, 2 CHROMA_CB,
+// 3 CHROMA_CR, 4 ALL. full_dist is [DIST_TOTAL][DIST_CALC_TOTAL].
+void av1CostCalcCfl(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t component_mask,
+                    std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                    std::uint64_t full_dist[2][2], std::uint64_t* coeff_bits, bool check_dc);
+
+// md_cfl_rd_pick_alpha (product_coding_loop.c:3500-3631): the alpha search
+// over the CFL alphabet; writes the chosen (idx, signs), returns best_rd.
+std::uint64_t mdCflRdPickAlpha(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                               std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                               std::uint8_t* cfl_alpha_idx, std::uint8_t* cfl_alpha_signs);
+
+}  // namespace mdc
+}  // namespace pipeline
+
+#endif  // PIPELINE_MD_CFL_H

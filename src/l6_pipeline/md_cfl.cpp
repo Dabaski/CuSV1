@@ -1,0 +1,310 @@
+// P3-8a: CFL kernels + cost/alpha. See md_cfl.h for the function map.
+#include "md_cfl.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+
+#include "src_ops.h"
+
+namespace pipeline {
+namespace mdc {
+
+namespace {
+
+constexpr int kCflChroma = 1;    // COMPONENT_CHROMA
+constexpr int kCflChromaCb = 2;  // COMPONENT_CHROMA_CB
+constexpr int kCflChromaCr = 3;  // COMPONENT_CHROMA_CR
+constexpr int kCflAll = 4;       // COMPONENT_ALL
+
+// ROUND_POWER_OF_TWO_SIGNED (cfl_c.c:17-18).
+std::int32_t roundPowerOfTwoSigned(std::int32_t value, int n) {
+    return value < 0 ? -(((static_cast<std::int32_t>(-value) + ((1 << n) >> 1))) >> n)
+                     : ((value + ((1 << n) >> 1)) >> n);
+}
+
+// get_scaled_luma_q0 (cfl_c.c:16-20).
+std::int32_t getScaledLumaQ0(std::int32_t alpha_q3, std::int16_t pred_buf_q3) {
+    const std::int32_t scaled_luma_q6 = alpha_q3 * pred_buf_q3;
+    return roundPowerOfTwoSigned(scaled_luma_q6, 6);
+}
+
+// clip_pixel_highbd (definitions.h:704-712).
+std::int32_t clipPixelHighbd(std::int32_t val, std::int32_t bd) {
+    switch (bd) {
+    case 8:
+    default:
+        return std::clamp(val, 0, 255);
+    case 10:
+        return std::clamp(val, 0, 1023);
+    case 12:
+        return std::clamp(val, 0, 4095);
+    }
+}
+
+// ROUND_UV (definitions.h:319-321).
+inline std::uint32_t roundUv(std::uint32_t x) { return (x >> 3) << 3; }
+
+}  // namespace
+
+std::int32_t cflIdxToAlpha(std::int32_t alpha_idx, std::int32_t joint_sign, int pred_type) {
+    // CFL_SIGN_U/V + CFL_SIGN_ZERO/NEG/POS (definitions.h:1124-1135).
+    const std::int32_t alpha_sign = (pred_type == 0 /* CFL_PRED_U */) ? (((joint_sign + 1) * 11) >> 5)
+                                                                      : ((joint_sign + 1) - 3 * (((joint_sign + 1) * 11) >> 5));
+    if (alpha_sign == 0 /* CFL_SIGN_ZERO */) {
+        return 0;
+    }
+    const std::int32_t abs_alpha_q3 = (pred_type == 0 /* CFL_PRED_U */) ? (alpha_idx >> kCflAlphabetSizeLog2)
+                                                                        : (alpha_idx & (kCflAlphabetSize - 1));
+    return (alpha_sign == 2 /* CFL_SIGN_POS */) ? abs_alpha_q3 + 1 : -abs_alpha_q3 - 1;
+}
+
+void cflPredictLbd(const std::int16_t* pred_buf_q3, std::uint8_t* pred, std::int32_t pred_stride,
+                   std::uint8_t* dst, std::int32_t dst_stride, std::int32_t alpha_q3, std::int32_t bit_depth,
+                   std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            dst[i] = static_cast<std::uint8_t>(
+                clipPixelHighbd(getScaledLumaQ0(alpha_q3, pred_buf_q3[i]) + static_cast<std::int16_t>(pred[i]),
+                                bit_depth));
+        }
+        dst += dst_stride;
+        pred += pred_stride;
+        pred_buf_q3 += kCflBufLine;
+    }
+}
+
+void cflLumaSubsampling420Lbd(const std::uint8_t* input, std::int32_t input_stride, std::int16_t* output_q3,
+                              std::int32_t width, std::int32_t height) {
+    for (std::int32_t j = 0; j < height; j += 2) {
+        for (std::int32_t i = 0; i < width; i += 2) {
+            const std::int32_t bot = i + input_stride;
+            output_q3[i >> 1] = static_cast<std::int16_t>((input[i] + input[i + 1] + input[bot] + input[bot + 1]) << 1);
+        }
+        input += input_stride << 1;
+        output_q3 += kCflBufLine;
+    }
+}
+
+void subtractAverage(std::int16_t* pred_buf_q3, std::int32_t width, std::int32_t height,
+                     std::int32_t round_offset, std::int32_t num_pel_log2) {
+    std::int32_t sum_q3 = 0;
+    std::int16_t* pred_buf = pred_buf_q3;
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            sum_q3 += pred_buf[i];
+        }
+        pred_buf += kCflBufLine;
+    }
+    const std::int32_t avg_q3 = (sum_q3 + round_offset) >> num_pel_log2;
+    for (std::int32_t j = 0; j < height; j++) {
+        for (std::int32_t i = 0; i < width; i++) {
+            pred_buf_q3[i] -= static_cast<std::int16_t>(avg_q3);
+        }
+        pred_buf_q3 += kCflBufLine;
+    }
+}
+
+void computeCflAcComponents(FlCtx* ctx, MdCandBf* cand_bf) {
+    const MdGeom& blk_geom = ctx->geom;
+    // 1: recon the luma (av1_perform_inverse_transform_recon_luma).
+    av1PerformInverseTransformReconLuma(ctx, cand_bf);
+    // 2: form the pred_buf_q3 (block origin offset in the cfl_temp recon).
+    const std::int32_t org_x = ctx->blk_org_x - static_cast<std::int32_t>(ctx->sb_origin_x);
+    const std::int32_t org_y = ctx->blk_org_y - static_cast<std::int32_t>(ctx->sb_origin_y);
+    const std::uint32_t rec_luma_offset =
+        (roundUv(static_cast<std::uint32_t>(org_y)) * cand_bf->recon.stride) +
+        roundUv(static_cast<std::uint32_t>(org_x));
+    const std::uint32_t chroma_width = blk_geom.bwidth_uv;
+    const std::uint32_t chroma_height = blk_geom.bheight_uv;
+    cflLumaSubsampling420Lbd(&ctx->cfl_temp_luma_recon[rec_luma_offset], static_cast<std::int32_t>(cand_bf->recon.stride),
+                             ctx->predBufQ3,
+                             blk_geom.bwidth_uv == blk_geom.bwidth ? static_cast<std::int32_t>(blk_geom.bwidth_uv << 1)
+                                                                   : static_cast<std::int32_t>(blk_geom.bwidth),
+                             blk_geom.bheight_uv == blk_geom.bheight
+                                 ? static_cast<std::int32_t>(blk_geom.bheight_uv << 1)
+                                 : static_cast<std::int32_t>(blk_geom.bheight));
+    const std::int32_t round_offset = static_cast<std::int32_t>((chroma_width * chroma_height) >> 1);
+    subtractAverage(ctx->predBufQ3, static_cast<std::int32_t>(chroma_width),
+                    static_cast<std::int32_t>(chroma_height), round_offset,
+                    srcops::svtLog2f(static_cast<std::int32_t>(chroma_width)) +
+                        srcops::svtLog2f(static_cast<std::int32_t>(chroma_height)));
+}
+
+void av1CostCalcCfl(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t component_mask,
+                    std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                    std::uint64_t full_dist[2][2], std::uint64_t* coeff_bits, bool check_dc) {
+    MdCand* cand = cand_bf->cand;
+    std::uint64_t cb_full_distortion[2][2] = {};
+    std::uint64_t cr_full_distortion[2][2] = {};
+    const std::uint32_t chroma_width = ctx->geom.bwidth_uv;
+    const std::uint32_t chroma_height = ctx->geom.bheight_uv;
+    const std::uint16_t cb_qindex = ctx->qp_index;
+
+    full_dist[0][0] = 0;
+    full_dist[0][1] = 0;
+    full_dist[1][0] = 0;
+    full_dist[1][1] = 0;
+    *coeff_bits = 0;
+
+    // Cb arm.
+    if (component_mask == kCflChromaCb || component_mask == kCflChroma || component_mask == kCflAll) {
+        for (int d = 0; d < 2; ++d)
+            for (int c = 0; c < 2; ++c) cb_full_distortion[d][c] = cr_full_distortion[d][c] = 0;
+        std::uint64_t cb_coeff_bits = 0;
+        std::uint64_t cr_coeff_bits = 0;
+        const std::int32_t alpha_q3 =
+            check_dc ? 0 : cflIdxToAlpha(cand->cfl_alpha_idx, cand->cfl_alpha_signs, 0 /* CFL_PRED_U */);
+        assert(chroma_width * kCflBufLine + chroma_height <= kCflBufSquare);
+        cflPredictLbd(ctx->predBufQ3, &cand_bf->pred.u_buf[blk_chroma_origin_index], cand_bf->pred.u_stride,
+                      &ctx->scratchPrediction.u_buf[blk_chroma_origin_index], ctx->scratchPrediction.u_stride,
+                      alpha_q3, 8, static_cast<std::int32_t>(chroma_width), static_cast<std::int32_t>(chroma_height));
+        residualKernel(input_pic.u_buf, input_cb_origin_in_index, input_pic.u_stride, ctx->scratchPrediction.u_buf,
+                       blk_chroma_origin_index, ctx->scratchPrediction.u_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.u_buf), blk_chroma_origin_index,
+                       cand_bf->residual.u_stride, false, chroma_width, chroma_height);
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, kCflChromaCb, cb_qindex,
+                         cb_full_distortion, cr_full_distortion, &cb_coeff_bits, &cr_coeff_bits, false);
+        full_dist[0][0] += cb_full_distortion[0][0];
+        full_dist[0][1] += cb_full_distortion[0][1];
+        full_dist[1][0] += cb_full_distortion[1][0];
+        full_dist[1][1] += cb_full_distortion[1][1];
+        *coeff_bits += cb_coeff_bits;
+    }
+
+    // Cr arm.
+    if (component_mask == kCflChromaCr || component_mask == kCflChroma || component_mask == kCflAll) {
+        for (int d = 0; d < 2; ++d)
+            for (int c = 0; c < 2; ++c) cb_full_distortion[d][c] = cr_full_distortion[d][c] = 0;
+        std::uint64_t cb_coeff_bits = 0;
+        std::uint64_t cr_coeff_bits = 0;
+        const std::int32_t alpha_q3 =
+            check_dc ? 0 : cflIdxToAlpha(cand->cfl_alpha_idx, cand->cfl_alpha_signs, 1 /* CFL_PRED_V */);
+        assert(chroma_width * kCflBufLine + chroma_height <= kCflBufSquare);
+        cflPredictLbd(ctx->predBufQ3, &cand_bf->pred.v_buf[blk_chroma_origin_index], cand_bf->pred.v_stride,
+                      &ctx->scratchPrediction.v_buf[blk_chroma_origin_index], ctx->scratchPrediction.v_stride,
+                      alpha_q3, 8, static_cast<std::int32_t>(chroma_width), static_cast<std::int32_t>(chroma_height));
+        residualKernel(input_pic.v_buf, input_cb_origin_in_index, input_pic.v_stride, ctx->scratchPrediction.v_buf,
+                       blk_chroma_origin_index, ctx->scratchPrediction.v_stride,
+                       reinterpret_cast<std::int16_t*>(cand_bf->residual.v_buf), blk_chroma_origin_index,
+                       cand_bf->residual.v_stride, false, chroma_width, chroma_height);
+        svtAomFullLoopUv(ctx, cand_bf, input_pic, input_cb_origin_in_index, kCflChromaCr, cb_qindex,
+                         cb_full_distortion, cr_full_distortion, &cb_coeff_bits, &cr_coeff_bits, false);
+        full_dist[0][0] += cr_full_distortion[0][0];
+        full_dist[0][1] += cr_full_distortion[0][1];
+        full_dist[1][0] += cr_full_distortion[1][0];
+        full_dist[1][1] += cr_full_distortion[1][1];
+        *coeff_bits += cr_coeff_bits;
+    }
+}
+
+std::uint64_t mdCflRdPickAlpha(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic,
+                               std::uint32_t input_cb_origin_in_index, std::uint32_t blk_chroma_origin_index,
+                               std::uint8_t* cfl_alpha_idx, std::uint8_t* cfl_alpha_signs) {
+    MdCand* cand = cand_bf->cand;
+    const l16_rdo::MdRateEstimationContext* me = ctx->mdRateEstCtx;
+    std::uint64_t best_rd = kMaxModeCost;
+    std::uint64_t full_dist[2][2];
+    std::uint64_t coeff_bits;
+    const std::uint32_t full_lambda = ctx->hbd_md ? ctx->full_lambda_md[1] : ctx->full_lambda_md[0];
+    const std::int64_t mode_rd =
+        RDCOST(full_lambda, static_cast<std::uint64_t>(me->intraUvModeFacBits[1 /* CFL_ALLOWED */][static_cast<int>(cand->mode)][l16_rdo::UV_CFL_PRED]), 0);
+    std::uint64_t best_rd_uv[8 /* CFL_JOINT_SIGNS */][2 /* CFL_PRED_PLANES */];
+    std::uint8_t best_c[8][2];
+
+    for (std::uint8_t plane = 0; plane < 2; plane++) {
+        coeff_bits = 0;
+        full_dist[0][0] = 0;
+        full_dist[1][0] = 0;
+        for (std::uint8_t joint_sign = 0; joint_sign < 8; joint_sign++) {
+            best_rd_uv[joint_sign][plane] = kMaxModeCost;
+            best_c[joint_sign][plane] = 0;
+        }
+        // Collect RD stats for an alpha value of zero in this plane.
+        const std::uint8_t joint_sign_neg = (plane == 0) ? (0 * 3 + 1 /* CFL_SIGN_NEG */ - 1)
+                                                         : (1 /* CFL_SIGN_NEG */ * 3 + 0 - 1);
+        cand->cfl_alpha_idx = 0;
+        cand->cfl_alpha_signs = joint_sign_neg;
+        av1CostCalcCfl(ctx, cand_bf, input_pic, (plane == 0) ? kCflChromaCb : kCflChromaCr, input_cb_origin_in_index,
+                       blk_chroma_origin_index, full_dist, &coeff_bits, false);
+        if (coeff_bits != std::numeric_limits<std::uint64_t>::max()) {
+            const std::int32_t alpha_rate_neg = me->cflAlphaFacBits[joint_sign_neg][plane][0];
+            best_rd_uv[joint_sign_neg][plane] =
+                RDCOST(full_lambda, coeff_bits + static_cast<std::uint64_t>(alpha_rate_neg), full_dist[0][0]);
+            const std::uint8_t joint_sign_pos = (plane == 0) ? (0 * 3 + 2 /* CFL_SIGN_POS */ - 1)
+                                                             : (2 /* CFL_SIGN_POS */ * 3 + 0 - 1);
+            const std::int32_t alpha_rate_pos = me->cflAlphaFacBits[joint_sign_pos][plane][0];
+            best_rd_uv[joint_sign_pos][plane] =
+                RDCOST(full_lambda, coeff_bits + static_cast<std::uint64_t>(alpha_rate_pos), full_dist[0][0]);
+        }
+    }
+
+    std::uint8_t best_joint_sign = 0;
+    bool best_joint_sign_found = false;
+
+    for (std::uint8_t plane = 0; plane < 2; plane++) {
+        for (std::uint8_t pn_sign = 1 /* CFL_SIGN_NEG */; pn_sign < 3 /* CFL_SIGNS */; pn_sign++) {
+            std::uint8_t progress = 0;
+            for (std::uint8_t c = 0; c < kCflAlphabetSize; c++) {
+                std::uint8_t flag = 0;
+                if (c > ctx->cflItrTh && progress < c) {
+                    break;
+                }
+                coeff_bits = 0;
+                full_dist[0][0] = 0;
+                full_dist[1][0] = 0;
+                for (std::uint8_t i = 0; i < 3 /* CFL_SIGNS */; i++) {
+                    const std::uint8_t joint_sign =
+                        (plane == 0) ? (pn_sign * 3 + i - 1) : (i * 3 + pn_sign - 1);
+                    if (i == 0) {
+                        cand->cfl_alpha_idx = static_cast<std::uint8_t>((c << kCflAlphabetSizeLog2) + c);
+                        cand->cfl_alpha_signs = joint_sign;
+                        av1CostCalcCfl(ctx, cand_bf, input_pic, (plane == 0) ? kCflChromaCb : kCflChromaCr,
+                                       input_cb_origin_in_index, blk_chroma_origin_index, full_dist, &coeff_bits,
+                                       false);
+                        if (coeff_bits == std::numeric_limits<std::uint64_t>::max()) {
+                            break;
+                        }
+                    }
+                    const std::int32_t alpha_rate = me->cflAlphaFacBits[joint_sign][plane][c];
+                    std::uint64_t this_rd = RDCOST(full_lambda, coeff_bits + static_cast<std::uint64_t>(alpha_rate),
+                                                   full_dist[0][0]);
+                    if (this_rd >= best_rd_uv[joint_sign][plane]) {
+                        continue;
+                    }
+                    best_rd_uv[joint_sign][plane] = this_rd;
+                    best_c[joint_sign][plane] = c;
+                    flag = ctx->cflItrTh;
+                    if (best_rd_uv[joint_sign][1 - plane] == kMaxModeCost) {
+                        continue;
+                    }
+                    this_rd += static_cast<std::uint64_t>(mode_rd) + best_rd_uv[joint_sign][1 - plane];
+                    if (this_rd >= best_rd) {
+                        continue;
+                    }
+                    best_rd = this_rd;
+                    best_joint_sign = joint_sign;
+                    best_joint_sign_found = true;
+                }
+                progress += flag;
+            }
+        }
+    }
+
+    if (best_rd != kMaxModeCost) {
+        std::uint8_t ind = 0;
+        if (best_joint_sign_found) {
+            const std::uint8_t u = best_c[best_joint_sign][0];
+            const std::uint8_t v = best_c[best_joint_sign][1];
+            ind = static_cast<std::uint8_t>((u << kCflAlphabetSizeLog2) + v);
+        }
+        *cfl_alpha_idx = ind;
+        *cfl_alpha_signs = best_joint_sign;
+    }
+    return best_rd;
+}
+
+}  // namespace mdc
+}  // namespace pipeline

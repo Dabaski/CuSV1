@@ -318,8 +318,9 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     // plus the appended row counts (the rows are pinned by
     // test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen /
     // test_p3_4_full_loop / test_p3_5_full_md / test_p3_6_full_tx /
-    // test_p3_7_tx_cdfs / test_p3_7b_mode_cfg).
-    CHECK(rows.byTag.size() == 22);
+    // test_p3_7_tx_cdfs / test_p3_7b_mode_cfg / test_p3_8_cfl (Section 16
+    // cfl_alpha..cfl_uvrate)).
+    CHECK(rows.byTag.size() == 29);
     CHECK(rows.byTag["full_md_drl"].size() == 12);
     CHECK(rows.byTag["full_md"].size() == 19);
     CHECK(rows.byTag["fl_recon_luma"].size() == 5);
@@ -342,6 +343,13 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     CHECK(rows.byTag["tx_cdf"].size() == 4);
     CHECK(rows.byTag["mode_cfg"].size() == 118);
     CHECK(rows.byTag["coeff_lvl"].size() == 36);
+    CHECK(rows.byTag["cfl_alpha"].size() == 256);
+    CHECK(rows.byTag["cfl_predict"].size() == 126);
+    CHECK(rows.byTag["cfl_ac"].size() == 7);
+    CHECK(rows.byTag["cfl_ac_comp"].size() == 7);
+    CHECK(rows.byTag["cfl_cost"].size() == 33);
+    CHECK(rows.byTag["cfl_pick"].size() == 6);
+    CHECK(rows.byTag["cfl_uvrate"].size() == 20);
     // Reference enum: TX_4X4..TX_64X64, TX_4X8=5 -> TX_SIZES=5; MAX_TX_CATS
     // 4; TXFM_PARTITION_CONTEXTS (5-1)*6-3 = 21 (definitions.h:975/:407/:1353).
     CHECK(L16_TX_SIZES == 5);
