@@ -8646,3 +8646,231 @@ static int svtd_p4_drive(void) {
     }
     return 0;
 }
+
+// ===========================================================================
+// P4-4: independent multi-tile header + tile-group layout walk.
+// expected_p4tile.txt holds complete TD + SPS OBU + OBU_FRAME streams for 8
+// synthetic-tile cells, replaying src/l8_bitstream/stream_writer.*
+// (assembleFrameTilesTu). Source: entropy_coding.c:2403-2614 (write_tile_info /
+// write_tile_info_max_tile / tile limits), :3765-3782
+// (write_tile_group_header), :3843-3918 (svt_aom_write_frame_header_av1: OBU
+// header + uleb + frame header + [tile group header] + per-tile LE size-1
+// prefixes + tile bytes), :32-53 (mem_put_varsize little-endian).
+// No l6/l7/l8 code is used: the frame header bit order and the tile framing
+// are written directly from the spec/reference shape.
+// ===========================================================================
+typedef struct SvtdP4TileCell {
+    const char* id;
+    int max_w, max_h;
+    int frame_w, frame_h;
+    int render_w, render_h;
+    int enable_superres, superres_denom;
+    int still_picture, mono;
+    int qidx;
+    int frame_count;
+    int seq_level_idx, seq_tier;
+    int tile_cols_log2, tile_rows_log2;
+    int tile_count;
+    int tile_size[4];
+} SvtdP4TileCell;
+
+static uint32_t svtd_p4tile_sps_payload(AomWriteBitBuffer* wb, const SvtdP4TileCell* c) {
+    SvtdP4Cell tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.max_w = c->max_w;
+    tmp.max_h = c->max_h;
+    tmp.frame_w = c->frame_w;
+    tmp.frame_h = c->frame_h;
+    tmp.still_picture = c->still_picture;
+    tmp.mono = c->mono;
+    tmp.enable_superres = c->enable_superres;
+    tmp.superres_denom = c->superres_denom;
+    tmp.seq_level_idx = c->seq_level_idx;
+    tmp.seq_tier = c->seq_tier;
+    return svtd_p4_sps_payload(wb, &tmp);
+}
+
+static void svtd_p4tile_frame_header(AomWriteBitBuffer* wb, const SvtdP4TileCell* c) {
+    svt_aom_wb_write_bit(wb, 0);         // show_existing_frame
+    svt_aom_wb_write_literal(wb, 0, 2);  // frame_type = KEY_FRAME
+    svt_aom_wb_write_bit(wb, 1);         // show_frame
+    svt_aom_wb_write_bit(wb, 0);         // disable_cdf_update
+    svt_aom_wb_write_bit(wb, 0);         // allow_screen_content_tools
+    const int resize = (c->render_w != c->frame_w || c->render_h != c->frame_h);
+    const int fso = (c->frame_w != c->max_w || c->frame_h != c->max_h || resize);
+    svt_aom_wb_write_bit(wb, fso);  // frame_size_override_flag
+    if (fso) {
+        int fwb = svt_log2f(c->max_w);
+        if (c->max_w > (1 << fwb)) ++fwb;
+        if (fwb < 1) fwb = 1;
+        int fhb = svt_log2f(c->max_h);
+        if (c->max_h > (1 << fhb)) ++fhb;
+        if (fhb < 1) fhb = 1;
+        svt_aom_wb_write_literal(wb, c->frame_w - 1, fwb);
+        svt_aom_wb_write_literal(wb, c->frame_h - 1, fhb);
+    }
+    if (c->enable_superres) {
+        if (c->superres_denom == 8) {
+            svt_aom_wb_write_bit(wb, 0);
+        } else {
+            svt_aom_wb_write_bit(wb, 1);
+            svt_aom_wb_write_literal(wb, c->superres_denom - 9, 3);
+        }
+    }
+    svt_aom_wb_write_bit(wb, resize);  // render_and_frame_size_different
+    if (resize) {
+        svt_aom_wb_write_literal(wb, c->render_w - 1, 16);
+        svt_aom_wb_write_literal(wb, c->render_h - 1, 16);
+    }
+    // might_bwd_adapt = !reduced && !disable_cdf_update = 1 ->
+    // refresh_frame_context == DISABLED (bit 1).
+    svt_aom_wb_write_bit(wb, 1);
+    // write_tile_info (:2581-2614 -> write_tile_info_max_tile :2403-2448):
+    // uniform spacing; unary tile_cols_log2 / tile_rows_log2 "ones" then a
+    // terminator 0 when below max_log2 (min_log2_* = 0 on this <= 64-SB /
+    // <= 2304-SB surface); then for >1 tiles the tile id (tile_cnt-1 over
+    // cols_log2+rows_log2 bits) and tile_size_bytes_minus_1 (2 bits, from the
+    // max non-last tile size).
+    int cw = c->frame_w;
+    const int ch = c->frame_h;
+    const int mi_cols = 2 * ((cw + 7) >> 3);
+    const int mi_rows = 2 * ((ch + 7) >> 3);
+    const int sb_cols = ((mi_cols + 15) & ~15) >> 4;
+    const int sb_rows = ((mi_rows + 15) & ~15) >> 4;
+    int max_log2_cols = 0, max_log2_rows = 0;
+    while ((1 << max_log2_cols) < (sb_cols < 64 ? sb_cols : 64)) ++max_log2_cols;
+    while ((1 << max_log2_rows) < (sb_rows < 64 ? sb_rows : 64)) ++max_log2_rows;
+    svt_aom_wb_write_bit(wb, 1);  // uniform_tile_spacing_flag
+    for (int i = 0; i < c->tile_cols_log2; ++i) svt_aom_wb_write_bit(wb, 1);
+    if (c->tile_cols_log2 < max_log2_cols) svt_aom_wb_write_bit(wb, 0);
+    for (int i = 0; i < c->tile_rows_log2; ++i) svt_aom_wb_write_bit(wb, 1);
+    if (c->tile_rows_log2 < max_log2_rows) svt_aom_wb_write_bit(wb, 0);
+    const int tile_cnt = (1 << c->tile_cols_log2) * (1 << c->tile_rows_log2);
+    if (tile_cnt > 1) {
+        svt_aom_wb_write_literal(wb, tile_cnt - 1, c->tile_cols_log2 + c->tile_rows_log2);
+        uint32_t max_tile_size = 0;
+        for (int i = 0; i < tile_cnt - 1; ++i) {
+            if ((uint32_t)c->tile_size[i] > max_tile_size) max_tile_size = (uint32_t)c->tile_size[i];
+        }
+        int minus1 = 0;
+        if (max_tile_size >> 24) minus1 = 3;
+        else if (max_tile_size >> 16) minus1 = 2;
+        else if (max_tile_size >> 8) minus1 = 1;
+        svt_aom_wb_write_literal(wb, minus1, 2);
+    }
+    // encode_quantization
+    svt_aom_wb_write_literal(wb, c->qidx, 8);  // base_q_idx
+    svt_aom_wb_write_bit(wb, 0);               // delta_q Y dc
+    if (!c->mono) {
+        svt_aom_wb_write_bit(wb, 0);  // delta_q U dc
+        svt_aom_wb_write_bit(wb, 0);  // delta_q U ac
+    }
+    svt_aom_wb_write_bit(wb, 0);  // using_qmatrix
+    svt_aom_wb_write_bit(wb, 0);  // segmentation_enabled
+    const int coded_lossless = (c->qidx == 0);
+    if (!coded_lossless) {
+        svt_aom_wb_write_bit(wb, 0);         // delta_q_present
+        svt_aom_wb_write_literal(wb, 0, 6);  // loop_filter_level[0]
+        svt_aom_wb_write_literal(wb, 0, 6);  // loop_filter_level[1]
+        svt_aom_wb_write_literal(wb, 0, 3);  // loop_filter_sharpness
+        svt_aom_wb_write_bit(wb, 0);         // mode_ref_delta_enabled
+        svt_aom_wb_write_bit(wb, 0);         // tx_mode_select = 0
+    }
+    svt_aom_wb_write_bit(wb, 1);  // reduced_tx_set
+}
+
+static uint32_t svtd_p4tile_write_sps(uint8_t* dst, const SvtdP4TileCell* c) {
+    const uint32_t obu_header_size = write_obu_header(OBU_SEQUENCE_HEADER, 0, dst);
+    AomWriteBitBuffer wb = {dst + obu_header_size, 0};
+    const uint32_t payload = svtd_p4tile_sps_payload(&wb, c);
+    const size_t len = svt_aom_uleb_size_in_bytes(payload);
+    size_t coded = 0;
+    svt_aom_uleb_encode(payload, sizeof(payload), dst + obu_header_size, &coded);
+    AomWriteBitBuffer wb2 = {dst + obu_header_size + len, 0};
+    svtd_p4tile_sps_payload(&wb2, c);
+    return obu_header_size + (uint32_t)len + payload;
+}
+
+static uint32_t svtd_p4tile_frame_obu(uint8_t* dst, const SvtdP4TileCell* c) {
+    const int tile_cnt = c->tile_count;
+    uint8_t scratch[64];
+    memset(scratch, 0, sizeof(scratch));
+    AomWriteBitBuffer probe = {scratch, 0};
+    svtd_p4tile_frame_header(&probe, c);
+    const uint32_t hdr = svt_aom_wb_bytes_written(&probe);
+    const int tg = tile_cnt > 1 ? 1 : 0;
+    uint32_t max_tile_size = 0;
+    for (int i = 0; i < tile_cnt - 1; ++i) {
+        if ((uint32_t)c->tile_size[i] > max_tile_size) max_tile_size = (uint32_t)c->tile_size[i];
+    }
+    int minus1 = 0;
+    if (max_tile_size >> 24) minus1 = 3;
+    else if (max_tile_size >> 16) minus1 = 2;
+    else if (max_tile_size >> 8) minus1 = 1;
+    const int size_bytes = minus1 + 1;
+    uint32_t tile_data = 0;
+    for (int i = 0; i < tile_cnt; ++i) {
+        tile_data += (uint32_t)c->tile_size[i];
+        if (tile_cnt > 1 && i < tile_cnt - 1) tile_data += (uint32_t)size_bytes;
+    }
+    const uint32_t payload = hdr + (uint32_t)tg + tile_data;
+    const uint32_t obu_header_size = write_obu_header(OBU_FRAME, 0, dst);
+    const size_t len = svt_aom_uleb_size_in_bytes(payload);
+    size_t coded = 0;
+    svt_aom_uleb_encode(payload, sizeof(payload), dst + obu_header_size, &coded);
+    const uint32_t write_offset = obu_header_size + (uint32_t)len;
+    memset(dst + write_offset, 0, (size_t)hdr + (size_t)tg);
+    AomWriteBitBuffer wb = {dst + write_offset, 0};
+    svtd_p4tile_frame_header(&wb, c);
+    uint32_t off = write_offset + hdr;
+    if (tg) dst[off++] = 0x00;  // tile group header: flag bit 0 + pad bits 0
+    for (int i = 0; i < tile_cnt; ++i) {
+        if (tile_cnt > 1 && i < tile_cnt - 1) {
+            uint32_t v = (uint32_t)c->tile_size[i] - 1;  // mem_put_varsize LE
+            for (int b = 0; b < size_bytes; ++b) {
+                dst[off++] = (uint8_t)(v & 0xFF);
+                v >>= 8;
+            }
+        }
+        for (int k = 0; k < c->tile_size[i]; ++k) {
+            dst[off++] = (uint8_t)((i * 53 + k * 7 + 1) & 0xFF);
+        }
+    }
+    return off;
+}
+
+static int svtd_p4tile_drive(void) {
+    static const SvtdP4TileCell cells[] = {
+        {"tiles_128x128_2x1_q100", 128, 128, 128, 128, 128, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1, 0, 2,
+         {4, 3, 0, 0}},
+        {"tiles_128x128_2x1_big_q100", 128, 128, 128, 128, 128, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1,
+         0, 2, {300, 3, 0, 0}},
+        {"tiles_128x128_1x2_q100", 128, 128, 128, 128, 128, 128, 0, 8, 1, 0, 100, 1, 0, 0, 0, 1, 2,
+         {4, 300, 0, 0}},
+        {"tiles_192x128_2x1_q100", 192, 128, 192, 128, 192, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1, 0, 2,
+         {300, 6, 0, 0}},
+        {"tiles_256x128_2x2_q100", 256, 128, 256, 128, 256, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1, 1, 4,
+         {300, 260, 400, 7}},
+        {"tiles_256x128_2x2_small_q100", 256, 128, 256, 128, 256, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1,
+         1, 4, {5, 6, 7, 8}},
+        {"tiles_256x128_2x1_q100", 256, 128, 256, 128, 256, 128, 0, 8, 1, 0, 100, 1, 0, 0, 1, 0, 2,
+         {256, 300, 0, 0}},
+        {"tiles_256x128_2x1_edge255_q100", 256, 128, 256, 128, 256, 128, 0, 8, 1, 0, 100, 1, 0, 0,
+         1, 0, 2, {255, 300, 0, 0}},
+    };
+    const int n = (int)(sizeof(cells) / sizeof(cells[0]));
+    for (int ci = 0; ci < n; ++ci) {
+        const SvtdP4TileCell* c = &cells[ci];
+        uint8_t tu[2048];
+        memset(tu, 0, sizeof(tu));
+        uint32_t offset = 0;
+        svt_aom_encode_td_av1(tu + offset);
+        offset += 2;
+        offset += svtd_p4tile_write_sps(tu + offset, c);
+        offset += svtd_p4tile_frame_obu(tu + offset, c);
+        printf("%s %u", c->id, offset);
+        for (uint32_t k = 0; k < offset; ++k) printf(" %02x", tu[k]);
+        printf("\n");
+    }
+    return 0;
+}

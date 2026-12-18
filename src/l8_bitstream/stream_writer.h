@@ -80,7 +80,11 @@ struct StreamConfig {
     int enableWarpedMotion = 0;
     int enableInterintraCompound = 0;
     int enableDualFilter = 0;
-    // Single tile only in P4-1; a non-zero log2 is refused (P4-4).
+    // P4-4: uniform tile spacing (reference tile_info / setTileInfo,
+    // entropy_coding.c:2403-2614). tileColsLog2/tileRowsLog2 are log2 tile
+    // counts; 0/0 is the single-tile surface (every pre-P4-4 stream is
+    // byte-identical). Validated against the reference get_tile_limits and
+    // the power-of-two uniform layout by validateTileConfig.
     int tileColsLog2 = 0;
     int tileRowsLog2 = 0;
 };
@@ -114,12 +118,40 @@ struct FrameConfig {
     // (0 IDENTITY, 1 TRANSLATION, 2 ROTZOOM, 3 AFFINE) and wmmat[6].
     int gmWmtype[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     int gmWmmat[8][6] = {{0}};
+    // P4-4: per-frame uniform tile override. -1 = use StreamConfig's
+    // tileColsLog2/tileRowsLog2; >= 0 overrides (the tile layout is a frame
+    // header property; the SPS is unaffected).
+    int tileColsLog2 = -1;
+    int tileRowsLog2 = -1;
 };
 
 // Geometry helpers: the coded dimensions (the reference superres width
 // formula on width only; height unchanged).
 int codedWidth(const StreamConfig& cfg);
 int codedHeight(const StreamConfig& cfg);
+
+// P4-4: uniform-tile validation. Mirrors the reference
+// svt_av1_get_tile_limits (entropy_coding.c:2450-2467), the log2 clamps in
+// set_tile_info (:2537-2579) and the uniform-spacing tile count in
+// calculate_tile_cols/rows (:2469-2535), on the coded frame dims:
+//   - tileColsLog2/tileRowsLog2 must be the effective (unclamped) values and
+//     the uniform formula must yield exactly 2^cols x 2^rows tiles (the
+//     header tile-id field is cols+rows bits, so non-power-of-two uniform
+//     layouts are refused rather than mis-signalled);
+//   - tile count <= HD_MAX_TILE_CNTS (128); tile width <= 4096 px and tile
+//     area <= 4096*2304 (the min-tile-count arm);
+//   - cols/rows capped by the 64x64 max tile grid and the frame's SB grid.
+// Returns true iff the requested pair is valid for cfg's coded frame dims.
+bool validateTileConfig(const StreamConfig& cfg, int tileColsLog2, int tileRowsLog2);
+
+// P4-4: the effective tile log2 pair for a frame (FrameConfig override when
+// >= 0, else StreamConfig).
+void effectiveTileLog2(const StreamConfig& cfg, const FrameConfig& frame, int* tileColsLog2,
+                       int* tileRowsLog2);
+
+// P4-4: the tile count (2^(cols+rows)) when the effective tile config is
+// valid, else 0.
+int tileCountFor(const StreamConfig& cfg, const FrameConfig& frame);
 
 // StreamConfig -> HdrSeqHeader. Returns 1 on success, 0 on an unsupported
 // config (the caller's sh is untouched/zeroed on failure).
@@ -128,8 +160,13 @@ int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh);
 // StreamConfig + FrameConfig -> HdrSeqHeader + HdrAv1Common + HdrPcs.
 // Fills sh, cm and pcs; pcs->scs = sh and pcs->av1_cm = cm, so sh and cm must
 // outlive pcs. Returns 1 on success, 0 on an unsupported config.
+// P4-4: for a multi-tile frame the caller passes the per-tile entropy coder
+// sizes (tileSizes, tileCount == effective tile count) so write_tile_info can
+// derive tile_size_bytes_minus_1 from the non-last tiles
+// (entropy_coding.c:2598-2612); single-tile callers may omit them.
 int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame,
-                  entropy::HdrSeqHeader* sh, entropy::HdrAv1Common* cm, entropy::HdrPcs* pcs);
+                  entropy::HdrSeqHeader* sh, entropy::HdrAv1Common* cm, entropy::HdrPcs* pcs,
+                  const std::uint32_t* tileSizes = nullptr, int tileCount = 0);
 
 // SPS OBU: OBU header + uleb size + payload (svt_aom_encode_sps_av1 structure,
 // entropy_coding.c:3925-3948: phase-1 measure at dst+1, then the uleb and the
@@ -140,9 +177,12 @@ std::uint32_t writeSequenceHeaderObu(std::uint8_t* dst, const StreamConfig& cfg)
 // The uncompressed frame header payload only (what sits between the OBU_FRAME
 // uleb size and the tile data): entropy::writeFrameHeaderObu(sh, pcs, dst, 0,
 // 0) - NO OBU header, NO trailing-bits marker. Returns the header byte count
-// (ceil of the bit count), or 0 on an unsupported config.
+// (ceil of the bit count), or 0 on an unsupported config. P4-4: a multi-tile
+// header requires tileSizes/tileCount for tile_size_bytes_minus_1.
 std::uint32_t writeFrameHeaderObu(std::uint8_t* dst, const StreamConfig& cfg,
-                                  const FrameConfig& frame);
+                                  const FrameConfig& frame,
+                                  const std::uint32_t* tileSizes = nullptr,
+                                  int tileCount = 0);
 
 // Single-tile OBU_FRAME (svt_aom_write_frame_header_av1 structure,
 // entropy_coding.c:3843-3920): OBU header + uleb payload size + frame header
@@ -152,6 +192,25 @@ std::uint32_t writeFrameHeaderObu(std::uint8_t* dst, const StreamConfig& cfg,
 // with nonzero size.
 std::uint32_t assembleFrameObu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
                                const std::uint8_t* tileData, std::uint32_t tileSize);
+
+// P4-4: multi-tile OBU_FRAME (svt_aom_write_frame_header_av1,
+// entropy_coding.c:3843-3918): OBU header + uleb payload size + frame header
+// (tile_info: uniform flag, cols/rows unary, tile id, tile_size_bytes_minus_1)
+// + [1-byte tile group header 0x00 when tileCount > 1
+//    (write_tile_group_header, entropy_coding.c:3765-3782, flag 0)]
+// + tile data: each non-last tile prefixed by its size-1 in
+//   (tile_size_bytes_minus_1 + 1) little-endian bytes (mem_put_varsize
+//   :32-53), the last tile raw. tiles/tileSizes have tileCount entries; the
+// effective tile count must equal tileCount. Returns the OBU byte count or 0.
+std::uint32_t assembleFrameTilesObu(std::uint8_t* dst, const StreamConfig& cfg,
+                                    const FrameConfig& frame, const std::uint8_t* const* tiles,
+                                    const std::uint32_t* tileSizes, int tileCount);
+
+// P4-4: one per-frame temporal unit for a multi-tile frame: TD + [SPS when
+// frameType == 0] + multi-tile OBU_FRAME (mirrors assembleFrameTu).
+std::uint32_t assembleFrameTilesTu(std::uint8_t* dst, const StreamConfig& cfg,
+                                   const FrameConfig& frame, const std::uint8_t* const* tiles,
+                                   const std::uint32_t* tileSizes, int tileCount);
 
 // N-frame stream (packetization_process.c structure): TD + SPS + OBU_FRAME(0),
 // then TD + OBU_FRAME(i) for each subsequent frame. stillPicture = 1 requires

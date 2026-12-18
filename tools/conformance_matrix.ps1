@@ -2,9 +2,10 @@
 #
 # Runs the decode-verification evidence for the P4 surface and writes a
 # markdown matrix (default docs/conformance_matrix_2026-12-18.md):
-#   Section A - self-test on the 23 committed artifacts (9 keyframes + 12
+#   Section A - self-test on the 25 committed artifacts (9 keyframes + 12
 #     inter + the P4-6 F0 4-frame all-intra stream + the P4-6 F1 4-frame
-#     low-delay P stream): libdav1d content-1:1 via
+#     low-delay P stream + the P4-4 128x128 2-tile-column and 256x128 2x2
+#     multi-tile keyframes): libdav1d content-1:1 via
 #     tools/verify_decode4.ps1 (exit 0 +
 #     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
 #     (SKIP when absent);
@@ -12,7 +13,8 @@
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
 #     64x64 coded frame) plus a synthetic IVF wrapper around the committed
 #     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
-#     artifacts with committed recon raws, verified with tools/verify_stream.ps1
+#     artifacts (incl. the P4-4 multi-tile CLI/artifact rows) with committed
+#     recon raws, verified with tools/verify_stream.ps1
 #     (decoded == encoder recon per frame/plane, libdav1d + libaom-av1);
 #   Section C - harness self-test (known-bad inputs must fail):
 #     a truncated stream rejected by decode, and a wrong recon raw rejected
@@ -87,7 +89,7 @@ function Cli-CheckWH([string]$id, [string]$cell, [string]$what, [string]$streamP
 }
 
 # ===========================================================================
-# Section A: the 23 committed artifacts (self-test).
+# Section A: the 25 committed artifacts (self-test).
 # ===========================================================================
 $artifacts = @(
     @{ Name = 'structural_keyframe.obu'; Args = @('-Geometry', '32'); Frames = 1 },
@@ -112,7 +114,9 @@ $artifacts = @(
     @{ Name = 'structural_inter_search64_ifs.obu'; Args = @('-InterSearchF', '64'); Frames = 2 },
     @{ Name = 'structural_inter_search64_interintra.obu'; Args = @('-InterSearchII', '64'); Frames = 2 },
     @{ Name = 'structural_f0_4frame.obu'; Args = @('-F0AllIntra', '64'); Frames = 4 },
-    @{ Name = 'structural_f1_4frame.obu'; Args = @('-F1LowDelay', '64'); Frames = 4 }
+    @{ Name = 'structural_f1_4frame.obu'; Args = @('-F1LowDelay', '64'); Frames = 4 },
+    @{ Name = 'structural_keyframe_128x128_tiles2.obu'; Args = @('-Tiles2', '64'); Frames = 1 },
+    @{ Name = 'structural_keyframe_256x128_tiles4.obu'; Args = @('-Tiles4', '64'); Frames = 1 }
 )
 $a = 0
 foreach ($art in $artifacts) {
@@ -411,6 +415,94 @@ foreach ($ga in $gridArtifacts) {
     Cli-CheckWH ('B-{0:d2}' -f $b) ('artifact_grid_' + $ga.Tag) ('committed P4-3 keyframe ' + $ga.Tag + ' (' + $ga.Note + '; ' + $ga.Kind + ', DC_PRED, q100) vs committed recon raw') (Join-Path $goldens $ga.Obu) $ga.W $ga.H 1 $ga.Chroma (Join-Path $goldens $ga.Raw) ('recon: committed ' + $ga.Raw) $false
 }
 
+# B: P4-4 multi-tile keyframes. Fixtures use the grid formula of
+# tools/cli/tests/test_cli.cpp (gridY = c*3 + r*5 + 11, gridU = c*7 + r*3 + 29,
+# gridV = 255 - gridU): 128x128 with --tiles 2x1 (two 64x128 tiles) and
+# 256x128 with --tiles 2x2 (four 128x64 tiles).
+function New-GridY4m([int]$w, [int]$h, [string]$path) {
+    $hdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W$w H$h F30:1 Ip A1:1 C420`nFRAME`n")
+    $y = New-Object byte[] ($w * $h)
+    $cw = $w / 2; $ch = $h / 2
+    $u = New-Object byte[] ($cw * $ch)
+    $v = New-Object byte[] ($cw * $ch)
+    for ($r = 0; $r -lt $h; $r++) {
+        for ($c = 0; $c -lt $w; $c++) { $y[$r * $w + $c] = [byte]((($c * 3 + $r * 5 + 11) -band 0xff)) }
+    }
+    for ($r = 0; $r -lt $ch; $r++) {
+        for ($c = 0; $c -lt $cw; $c++) {
+            $uv = [byte]((($c * 7 + $r * 3 + 29) -band 0xff))
+            $u[$r * $cw + $c] = $uv
+            $v[$r * $cw + $c] = [byte](255 - $uv)
+        }
+    }
+    $tmp = New-Object byte[] ($hdr.Length + $y.Length + $u.Length + $v.Length)
+    [Array]::Copy($hdr, 0, $tmp, 0, $hdr.Length)
+    [Array]::Copy($y, 0, $tmp, $hdr.Length, $y.Length)
+    [Array]::Copy($u, 0, $tmp, $hdr.Length + $y.Length, $u.Length)
+    [Array]::Copy($v, 0, $tmp, $hdr.Length + $y.Length + $u.Length, $v.Length)
+    [IO.File]::WriteAllBytes($path, $tmp)
+}
+$tiles2Y4m = Join-Path $ScratchDir 'tiles2_128x128.y4m'
+$tiles4Y4m = Join-Path $ScratchDir 'tiles4_256x128.y4m'
+New-GridY4m 128 128 $tiles2Y4m
+New-GridY4m 256 128 $tiles4Y4m
+
+function Test-BytesEqual([byte[]]$a, [byte[]]$b) {
+    if ($a.Length -ne $b.Length) { return $false }
+    for ($i = 0; $i -lt $a.Length; $i++) { if ($a[$i] -ne $b[$i]) { return $false } }
+    return $true
+}
+
+# B: CLI 128x128 --tiles 2x1 .obu == structural_keyframe_128x128_tiles2.obu
+# (two 64x128 tiles; tile_info cols_log2=1/rows_log2=0; tile id + 2-byte
+# tile_size_bytes_minus_1; 1-byte tile group header; 2-byte LE prefix).
+$b++
+$t2obu = Join-Path $ScratchDir 'tiles2_128x128.obu'
+$t2recon = Join-Path $ScratchDir 'tiles2_128x128_recon.raw'
+if ($haveCli) { & $cli -i $tiles2Y4m -o $t2obu --qp 100 --tiles 2x1 --recon $t2recon 2>&1 | Out-Null }
+$sameT2 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $t2obu)) {
+    $ga = [IO.File]::ReadAllBytes($t2obu)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_128x128_tiles2.obu'))
+    if (Test-BytesEqual $ga $gb) { $sameT2 = 'artifact-identical: structural_keyframe_128x128_tiles2.obu' }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_tiles2_128x128_obu' 'av1_gpu_cli -i tiles2_128x128.y4m -o tiles2_128x128.obu --qp 100 --tiles 2x1 --recon tiles2_128x128_recon.raw' $t2obu 128 128 1 '420' $t2recon ($sameT2 + '; 2 tile columns = two 64x128 tiles; uniform tile spacing; per-tile CDFs/contexts; OBU_FRAME tile group header + 2-byte LE size-1 prefixes') $true
+
+# B: CLI 256x128 --tiles 2x2 .obu == structural_keyframe_256x128_tiles4.obu
+# (four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3 over 2 bits; 3 of 4
+# tiles carry the 2-byte LE prefix, the last tile is raw).
+$b++
+$t4obu = Join-Path $ScratchDir 'tiles4_256x128.obu'
+$t4recon = Join-Path $ScratchDir 'tiles4_256x128_recon.raw'
+if ($haveCli) { & $cli -i $tiles4Y4m -o $t4obu --qp 100 --tiles 2x2 --recon $t4recon 2>&1 | Out-Null }
+$sameT4 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $t4obu)) {
+    $ga = [IO.File]::ReadAllBytes($t4obu)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_256x128_tiles4.obu'))
+    if (Test-BytesEqual $ga $gb) { $sameT4 = 'artifact-identical: structural_keyframe_256x128_tiles4.obu' }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_tiles4_256x128_obu' 'av1_gpu_cli -i tiles4_256x128.y4m -o tiles4_256x128.obu --qp 100 --tiles 2x2 --recon tiles4_256x128_recon.raw' $t4obu 256 128 1 '420' $t4recon ($sameT4 + '; 2x2 tiles = four 128x64 tiles; uniform tile spacing; per-tile CDFs/contexts; OBU_FRAME tile group header + 2-byte LE prefixes on 3 tiles') $true
+
+# B: the same 128x128 multi-tile stream in IVF: 32 + 12 + 4278 = 4322 B.
+$b++
+$t2ivf = Join-Path $ScratchDir 'tiles2_128x128.ivf'
+$t2ivfRecon = Join-Path $ScratchDir 'tiles2_128x128_ivf_recon.raw'
+if ($haveCli) { & $cli -i $tiles2Y4m -o $t2ivf --qp 100 --tiles 2x1 --recon $t2ivfRecon 2>&1 | Out-Null }
+$t2ivfNote = 'container: no'
+if ($haveCli -and (Test-Path $t2ivf) -and (Test-Path $t2obu)) {
+    $ivfb = [IO.File]::ReadAllBytes($t2ivf)
+    $ob = [IO.File]::ReadAllBytes($t2obu)
+    if ($ivfb.Length -eq (32 + 12 + $ob.Length)) { $t2ivfNote = 'container: 32+12+TU bytes; frameCount 1' }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_tiles2_128x128_ivf' 'av1_gpu_cli -i tiles2_128x128.y4m -o tiles2_128x128.ivf --qp 100 --tiles 2x1 --recon tiles2_128x128_ivf_recon.raw' $t2ivf 128 128 1 '420' $t2ivfRecon $t2ivfNote $true
+
+# B: committed P4-4 multi-tile artifacts against their committed recon raws
+# (verify_stream checks libdav1d AND libaom-av1 decoded == recon 1:1).
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_tiles2_128x128' 'committed P4-4 128x128 2-tile-column keyframe (2x1 uniform tiles) vs committed recon raw' (Join-Path $goldens 'structural_keyframe_128x128_tiles2.obu') 128 128 1 '420' (Join-Path $goldens 'keyframe_128x128_tiles2_recon.raw') 'recon: committed keyframe_128x128_tiles2_recon.raw' $false
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_tiles4_256x128' 'committed P4-4 256x128 2x2-tile keyframe (4 uniform tiles) vs committed recon raw' (Join-Path $goldens 'structural_keyframe_256x128_tiles4.obu') 256 128 1 '420' (Join-Path $goldens 'keyframe_256x128_tiles4_recon.raw') 'recon: committed keyframe_256x128_tiles4_recon.raw' $false
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -460,7 +552,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 23 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream and the P4-6 F1 4-frame low-delay P stream) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI) / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 25 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream and the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI and the P4-4 --tiles 2x1/2x2 CLI) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree and P4-4 multi-tile recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -486,6 +578,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- Section B notes: the CLI 64x64 4:2:0 q100 `.obu` is byte-identical to `structural_keyframe_color32.obu`; the mono `.obu` is byte-identical to `structural_keyframe_d64.obu`; `.ivf` = 32-byte DKIF/AV01 header + 12-byte frame header + the TU.')
 [void]$lines.Add('- P4-6 F0: the 4-frame y4m CLI `.obu` is byte-identical to `structural_f0_4frame.obu` (658 B; 4 TUs, each TD + SPS + OBU_FRAME with the SPS repeated per KEY_FRAME, still_picture=0); `--recon` == `f0_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 658 = 738 B with frameCount 4 and one IVF frame per TU. All-intra RPS: every frame KEY_FRAME, refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE, fresh default CDFs per frame.')
 [void]$lines.Add('- P4-6 F1: the 4-frame y4m CLI `.obu` with `--gop 4` is byte-identical to `structural_f1_4frame.obu` (267 B; TU0 = TD + SPS + OBU_FRAME keyframe 165 B, TU1..3 = TD + OBU_FRAME inter 29/48/25 B); `--recon` == `f1_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 267 = 347 B with frameCount 4. Low-delay P: frame 0 KEY_FRAME (refresh 0xFF, primary_ref NONE); frames 1..3 P_SLICE single ref LAST, primary_ref 0, refresh_frame_context BACKWARD, LD-CQP refresh masks 0x02/0x04/0x01, carried adapted CDFs with counters reset between frames; inter replay is the searched single 64x64 leaf (frame 1 NEWMV mv(4,-32) txDepth 0, frame 2 NEWMV mv(-30,32) txDepth 1, frame 3 NEWMV mv(2,-32) txDepth 0).')
+[void]$lines.Add('- P4-4: the 128x128 y4m CLI `.obu` with `--tiles 2x1` is byte-identical to `structural_keyframe_128x128_tiles2.obu` (4,278 B; two 64x128 tiles; tile_info cols_log2=1/rows_log2=0; tile id 1 over 1 bit; 2-byte tile_size_bytes_minus_1; 1-byte tile group header 0x00; one 2-byte LE size-1 prefix + two tile payloads); `--recon` == `keyframe_128x128_tiles2_recon.raw` (24,576 B); the `.ivf` is 32 + 12 + 4278 = 4,322 B. The 256x128 y4m CLI `.obu` with `--tiles 2x2` is byte-identical to `structural_keyframe_256x128_tiles4.obu` (8,643 B; four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3 over 2 bits; 2-byte prefixes on 3 tiles, last tile raw); `--recon` == `keyframe_256x128_tiles4_recon.raw` (49,152 B). Every tile carries fresh default CDFs, tile-local partition/coefficient NA contexts and tile-relative prediction availability; frames in both artifacts are independent single-frame still pictures (still_picture=1).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).

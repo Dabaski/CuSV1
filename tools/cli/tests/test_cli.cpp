@@ -1276,3 +1276,250 @@ TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
     std::filesystem::remove(in);
     std::filesystem::remove(out);
 }
+
+// P4-4: multi-tile keyframe CLI/C ABI. 128x128 --tiles 2x1 == the committed
+// 2-tile-column artifact; 256x128 --tiles 2x2 == the committed 4-tile
+// artifact; --recon == the committed recon raw; .ivf wraps the same TU;
+// --tiles 1x1 (and no --tiles) keeps the single-tile grid artifact
+// byte-identical; the C ABI tile_cols_log2/tile_rows_log2 fields drive the
+// same streams.
+TEST_CASE("P4-4: CLI/C ABI --tiles 2x1 (128x128) and 2x2 (256x128) == committed multi-tile artifacts") {
+    std::vector<std::uint8_t> obu2, raw2, obu4, raw4, single128;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_128x128_tiles2.obu",
+                     &obu2));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_128x128_tiles2_recon.raw",
+                     &raw2));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_256x128_tiles4.obu",
+                     &obu4));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_256x128_tiles4_recon.raw",
+                     &raw4));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_grid_128x128.obu",
+                     &single128));
+    REQUIRE(raw2.size() == 24576u);
+    REQUIRE(raw4.size() == 49152u);
+
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in2 = dir / "tiles2_128.y4m";
+    const std::filesystem::path in4 = dir / "tiles4_256x128.y4m";
+    const std::filesystem::path out2 = dir / "tiles2_128.obu";
+    const std::filesystem::path out4 = dir / "tiles4_256x128.obu";
+    const std::filesystem::path rawOut2 = dir / "tiles2_128_recon.raw";
+    const std::filesystem::path rawOut4 = dir / "tiles4_256x128_recon.raw";
+    const std::filesystem::path outIvf = dir / "tiles2_128.ivf";
+    const std::filesystem::path out11 = dir / "tiles_1x1.obu";
+    writeFile(in2.string(), fixtureGridY4m420(128, 128));
+    writeFile(in4.string(), fixtureGridY4m420(256, 128));
+
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out2.string(), "--qp", "100",
+                     "--tiles", "2x1", "--recon", rawOut2.string()}),
+             0);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in4.string(), "-o", out4.string(), "--qp", "100",
+                     "--tiles", "2x2", "--recon", rawOut4.string()}),
+             0);
+    std::vector<std::uint8_t> got2, got4, gotRaw2, gotRaw4;
+    REQUIRE(readFile(out2.string(), &got2));
+    REQUIRE(readFile(out4.string(), &got4));
+    REQUIRE(readFile(rawOut2.string(), &gotRaw2));
+    REQUIRE(readFile(rawOut4.string(), &gotRaw4));
+    REQUIRE(got2.size() == obu2.size());
+    REQUIRE(got4.size() == obu4.size());
+    for (std::size_t i = 0; i < obu2.size(); ++i) CHECK_EQ((int)got2[i], (int)obu2[i]);
+    for (std::size_t i = 0; i < obu4.size(); ++i) CHECK_EQ((int)got4[i], (int)obu4[i]);
+    REQUIRE(gotRaw2.size() == raw2.size());
+    REQUIRE(gotRaw4.size() == raw4.size());
+    for (std::size_t i = 0; i < raw2.size(); ++i) CHECK_EQ((int)gotRaw2[i], (int)raw2[i]);
+    for (std::size_t i = 0; i < raw4.size(); ++i) CHECK_EQ((int)gotRaw4[i], (int)raw4[i]);
+
+    // 1x1 (and the default) stays the single-tile grid stream: byte-identical
+    // to the committed 128x128 single-tile artifact.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out11.string(), "--qp", "100",
+                     "--tiles", "1x1"}),
+             0);
+    std::vector<std::uint8_t> got11;
+    REQUIRE(readFile(out11.string(), &got11));
+    REQUIRE(got11.size() == single128.size());
+    for (std::size_t i = 0; i < single128.size(); ++i)
+        CHECK_EQ((int)got11[i], (int)single128[i]);
+
+    // IVF wraps the same multi-tile TU: DKIF/AV01, one frame.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", outIvf.string(), "--qp", "100",
+                     "--tiles", "2x1"}),
+             0);
+    std::vector<std::uint8_t> ivf;
+    REQUIRE(readFile(outIvf.string(), &ivf));
+    REQUIRE(ivf.size() == 32 + 12 + obu2.size());
+    CHECK_EQ((int)le32At(ivf, 8), 0x31305641);
+    CHECK_EQ((int)le32At(ivf, 24), 1);
+    CHECK_EQ((int)le32At(ivf, 32), (int)obu2.size());
+    for (std::size_t i = 0; i < obu2.size(); ++i)
+        CHECK_EQ((int)ivf[32 + 12 + i], (int)obu2[i]);
+
+    // C ABI: tile_cols_log2/tile_rows_log2 (additive tail fields).
+    {
+        struct One {
+            int w, h, tcl, trl;
+            const std::vector<std::uint8_t>* obu;
+            const std::vector<std::uint8_t>* raw;
+        };
+        const One cases[2] = {{128, 128, 1, 0, &obu2, &raw2}, {256, 128, 1, 1, &obu4, &raw4}};
+        for (const One& c : cases) {
+            CAPTURE(c.w);
+            CAPTURE(c.h);
+            Av1GpuCfg cfg;
+            std::memset(&cfg, 0, sizeof(cfg));
+            cfg.width = c.w;
+            cfg.height = c.h;
+            cfg.fps_num = 30;
+            cfg.fps_den = 1;
+            cfg.qp = 100;
+            cfg.gop_size = 1;
+            cfg.chroma = AV1_GPU_CHROMA_420;
+            cfg.bit_depth = 8;
+            cfg.tile_cols_log2 = c.tcl;
+            cfg.tile_rows_log2 = c.trl;
+            Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+            REQUIRE(enc != nullptr);
+            const std::vector<std::uint8_t> y = gridY(c.w, c.h);
+            const std::vector<std::uint8_t> u = gridU(c.w / 2, c.h / 2);
+            const std::vector<std::uint8_t> v = gridV(u);
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), nullptr, 7),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            CHECK_EQ(pts, 7);
+            REQUIRE(size == c.obu->size());
+            for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)(*c.obu)[i]);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int rw = 0, rh = 0;
+            REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+            REQUIRE(rw == c.w);
+            REQUIRE(rh == c.h);
+            const std::size_t ysz = (std::size_t)c.w * c.h;
+            const std::size_t csz = ysz / 4;
+            REQUIRE(c.raw->size() == ysz + 2 * csz);
+            for (std::size_t i = 0; i < ysz; ++i) CHECK_EQ((int)ry[i], (int)(*c.raw)[i]);
+            for (std::size_t i = 0; i < csz; ++i) {
+                CHECK_EQ((int)ru[i], (int)(*c.raw)[ysz + i]);
+                CHECK_EQ((int)rv[i], (int)(*c.raw)[ysz + csz + i]);
+            }
+            av1_gpu_enc_destroy(enc);
+        }
+    }
+    std::filesystem::remove(in2);
+    std::filesystem::remove(in4);
+    std::filesystem::remove(out2);
+    std::filesystem::remove(out4);
+    std::filesystem::remove(rawOut2);
+    std::filesystem::remove(rawOut4);
+    std::filesystem::remove(outIvf);
+    std::filesystem::remove(out11);
+}
+
+// P4-4: --tiles usage errors (exit 2) + multi-tile session create refusals.
+TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in128 = dir / "tiles_bad_128.y4m";
+    const std::filesystem::path out = dir / "tiles_bad.obu";
+    writeFile(in128.string(), fixtureGridY4m420(128, 128));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "0x1"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "1x0"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "3x1"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "2"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "abc"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles",
+                     "2x2x1"}),
+             2);
+    // Valid parse but invalid layout for the frame -> create error (exit 4).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "4x1"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "1x4"}),
+             4);
+    // gop_size != 1 (multi-frame all-intra or low-delay P) with tiles is
+    // refused at create (exit 4).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--tiles", "2x1",
+                     "--gop", "4"}),
+             4);
+    {
+        // A 2-frame y4m takes the all-intra multi-frame (gop_size = 0) path;
+        // --tiles is single-frame only.
+        const std::filesystem::path in2f = dir / "tiles_bad_2f.y4m";
+        const std::vector<std::uint8_t> one = fixtureGridY4m420(128, 128);
+        std::vector<std::uint8_t> two = one;
+        // Append the second FRAME: skip the 1-frame header + FRAME marker.
+        const std::string hdr = "YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420\nFRAME\n";
+        const std::string frameMarker = "FRAME\n";
+        two.insert(two.end(), frameMarker.begin(), frameMarker.end());
+        two.insert(two.end(), one.begin() + (std::ptrdiff_t)hdr.size(), one.end());
+        writeFile(in2f.string(), two);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2f.string(), "-o", out.string(), "--tiles", "2x1"}),
+                 4);
+        std::filesystem::remove(in2f);
+    }
+    // 64x64 has a single SB in each dimension: no tile split is possible.
+    const std::filesystem::path in64 = dir / "tiles_bad_64.y4m";
+    writeFile(in64.string(), fixtureGridY4m420(64, 64));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--tiles", "2x1"}),
+             4);
+    // 176x144 (admitted single-tile partial-edge geometry) is not on the
+    // full-SB multi-tile surface -> create error.
+    const std::filesystem::path in176 = dir / "tiles_bad_176x144.y4m";
+    writeFile(in176.string(), fixtureGridY4m420(176, 144));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--tiles", "2x1"}),
+             4);
+
+    Av1GpuCfg base;
+    std::memset(&base, 0, sizeof(base));
+    base.width = 128;
+    base.height = 128;
+    base.fps_num = 30;
+    base.fps_den = 1;
+    base.qp = 100;
+    base.gop_size = 1;
+    base.chroma = AV1_GPU_CHROMA_420;
+    base.bit_depth = 8;
+    base.tile_cols_log2 = 1;
+    base.tile_rows_log2 = 0;
+    struct BadCfg {
+        const char* what;
+        void (*mutate)(Av1GpuCfg*);
+    };
+    static const BadCfg bad[] = {
+        {"tile_cols_log2 -1", [](Av1GpuCfg* c) { c->tile_cols_log2 = -1; }},
+        {"tile_rows_log2 -1", [](Av1GpuCfg* c) { c->tile_rows_log2 = -1; }},
+        {"tile_cols_log2 7", [](Av1GpuCfg* c) { c->tile_cols_log2 = 7; }},
+        {"tile_rows_log2 7", [](Av1GpuCfg* c) { c->tile_rows_log2 = 7; }},
+        {"128x128 4 tile cols", [](Av1GpuCfg* c) { c->tile_cols_log2 = 2; }},
+        {"128x128 4 tile rows", [](Av1GpuCfg* c) { c->tile_cols_log2 = 0; c->tile_rows_log2 = 2;
+                                              }},
+        {"64x64 tiles", [](Av1GpuCfg* c) { c->width = 64; c->height = 64; }},
+        {"176x144 tiles", [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
+        {"1280x720 tiles", [](Av1GpuCfg* c) { c->width = 1280; c->height = 720; }},
+        {"low-delay P 64x64 tiles", [](Av1GpuCfg* c) {
+             c->width = 64;
+             c->height = 64;
+             c->gop_size = 4;
+         }},
+        {"all-intra multi-frame 128x128 tiles", [](Av1GpuCfg* c) { c->gop_size = 0; }},
+    };
+    for (const BadCfg& b : bad) {
+        CAPTURE(b.what);
+        Av1GpuCfg c = base;
+        b.mutate(&c);
+        CHECK(av1_gpu_enc_create(&c) == nullptr);
+        CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
+    }
+    std::filesystem::remove(in128);
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in176);
+    std::filesystem::remove(out);
+}

@@ -43,6 +43,32 @@ int scaledSuperresWidth(const StreamConfig& cfg) {
     return w;
 }
 
+int alignPow2(int value, int n) { return (value + ((1 << n) - 1)) & ~((1 << n) - 1); }
+
+// tile_log2 (block_structures.h:131-135): smallest k with (blkSize << k) >= target.
+int tileLog2(int blkSize, int target) {
+    int k = 0;
+    while ((blkSize << k) < target) ++k;
+    return k;
+}
+
+// SB grid from coded dims: mi_cols = 2*((dim+7)>>3), aligned up to the 16-mi
+// SB; equals ceil(dim / 64) for every positive dim.
+int sbColsOf(int dim) { return (dim + 63) / 64; }
+
+// P4-4: max non-last tile size -> tile_size_bytes_minus_1
+// (write_tile_info, entropy_coding.c:2598-2612).
+std::uint8_t tileSizeBytesMinus1(const std::uint32_t* tileSizes, int tileCount) {
+    std::uint32_t maxTileSize = 0;
+    for (int i = 0; i < tileCount - 1; ++i) {
+        if (tileSizes[i] > maxTileSize) maxTileSize = tileSizes[i];
+    }
+    if (maxTileSize >> 24) return 3;
+    if (maxTileSize >> 16) return 2;
+    if (maxTileSize >> 8) return 1;
+    return 0;
+}
+
 bool validateStream(const StreamConfig& cfg) {
     if (cfg.profile != 0) return false;            // MAIN only (P4-10 adds HBD)
     if (cfg.encoderBitDepth != 8) return false;    // 8-bit only (P4-10)
@@ -58,7 +84,7 @@ bool validateStream(const StreamConfig& cfg) {
         cfg.superresDenominator > HD_SCALE_NUMERATOR + (1 << HD_SUPERRES_SCALE_BITS))
         return false;
     if (!cfg.enableSuperres && cfg.superresDenominator != HD_SCALE_NUMERATOR) return false;
-    if (cfg.tileColsLog2 != 0 || cfg.tileRowsLog2 != 0) return false;  // P4-4
+    if (!validateTileConfig(cfg, cfg.tileColsLog2, cfg.tileRowsLog2)) return false;  // P4-4
     // P4-2: level is the reference static_config.level (0 = derive, else
     // major*10+minor with major 2..6, minor 0..3 -> a valid seq_level_idx).
     if (cfg.level != 0) {
@@ -71,11 +97,12 @@ bool validateStream(const StreamConfig& cfg) {
     if (cfg.transferCharacteristics < 0 || cfg.transferCharacteristics > 255) return false;
     if (cfg.matrixCoefficients < 0 || cfg.matrixCoefficients > 255) return false;
     if (cfg.chromaSamplePosition < 0 || cfg.chromaSamplePosition > 3) return false;
-    // Single-tile surface: the frame must fit the max tile width/area so
-    // setTileInfo keeps exactly one tile.
+    // SPS max-dims surface (P4-1/P4-2): <= 4096 each and <= 2304 SBs total.
+    // Multi-tile frames choose their layout on the coded frame dims
+    // (validateTileConfig above); the max-dims bound stays unchanged.
     if (cfg.maxWidth > HD_MAX_TILE_WIDTH || cfg.maxHeight > HD_MAX_TILE_WIDTH) return false;
-    const int sbCols = (cfg.maxWidth + 63) / 64;
-    const int sbRows = (cfg.maxHeight + 63) / 64;
+    const int sbCols = sbColsOf(cfg.maxWidth);
+    const int sbRows = sbColsOf(cfg.maxHeight);
     if (sbCols > HD_MAX_TILE_COLS || sbRows > HD_MAX_TILE_ROWS) return false;
     if (sbCols * sbRows > (HD_MAX_TILE_AREA / (64 * 64))) return false;
     return true;
@@ -105,6 +132,9 @@ bool validateFrame(const FrameConfig& frame) {
     for (int r = 0; r < 8; ++r) {
         if (frame.gmWmtype[r] < 0 || frame.gmWmtype[r] > 3) return false;
     }
+    // P4-4: -1 = use StreamConfig; 0..6 = tile log2 override.
+    if (frame.tileColsLog2 < -1 || frame.tileColsLog2 > 6) return false;
+    if (frame.tileRowsLog2 < -1 || frame.tileRowsLog2 > 6) return false;
     return true;
 }
 
@@ -112,6 +142,67 @@ bool validateFrame(const FrameConfig& frame) {
 
 int codedWidth(const StreamConfig& cfg) { return scaledSuperresWidth(cfg); }
 int codedHeight(const StreamConfig& cfg) { return cfg.height; }
+
+bool validateTileConfig(const StreamConfig& cfg, int tileColsLog2, int tileRowsLog2) {
+    if (tileColsLog2 < 0 || tileColsLog2 > 6 || tileRowsLog2 < 0 || tileRowsLog2 > 6) return false;
+    const int w = codedWidth(cfg);
+    const int h = codedHeight(cfg);
+    if (w < 1 || h < 1) return false;
+    const int sbCols = sbColsOf(w);
+    const int sbRows = sbColsOf(h);
+    // svt_av1_get_tile_limits (entropy_coding.c:2450-2467), sb 64.
+    const int maxTileWidthSb = HD_MAX_TILE_WIDTH >> 6;  // 64 SBs
+    const int maxTileAreaSb = HD_MAX_TILE_AREA >> (2 * 6);  // 2304 SBs
+    const int minLog2TileCols = tileLog2(maxTileWidthSb, sbCols);
+    const int maxLog2TileCols =
+        tileLog2(1, sbCols < HD_MAX_TILE_COLS ? sbCols : (int)HD_MAX_TILE_COLS);
+    const int maxLog2TileRows =
+        tileLog2(1, sbRows < HD_MAX_TILE_ROWS ? sbRows : (int)HD_MAX_TILE_ROWS);
+    int minLog2Tiles = tileLog2(maxTileAreaSb, sbCols * sbRows);
+    if (minLog2Tiles < minLog2TileCols) minLog2Tiles = minLog2TileCols;
+    // set_tile_info (:2537-2579): clamp cols, then derive the row minimum
+    // from the tile-area arm, clamp rows. The requested pair must be the
+    // effective (unclamped) pair.
+    int colsLog2 = tileColsLog2;
+    if (colsLog2 < minLog2TileCols) colsLog2 = minLog2TileCols;
+    if (colsLog2 > maxLog2TileCols) colsLog2 = maxLog2TileCols;
+    if (colsLog2 != tileColsLog2) return false;
+    const int minLog2TileRows = minLog2Tiles - colsLog2 > 0 ? minLog2Tiles - colsLog2 : 0;
+    int rowsLog2 = tileRowsLog2;
+    if (rowsLog2 < minLog2TileRows) rowsLog2 = minLog2TileRows;
+    if (rowsLog2 > maxLog2TileRows) rowsLog2 = maxLog2TileRows;
+    if (rowsLog2 != tileRowsLog2) return false;
+    if ((1 << colsLog2) * (1 << rowsLog2) > HD_MAX_TILE_CNTS) return false;
+    // calculate_tile_cols/rows (:2469-2535) uniform spacing: the header
+    // signals 2^log2 tiles, so the spacing must produce exactly that count
+    // (size_sb = align(sb, log2) >> log2).
+    const int sizeSbCols = alignPow2(sbCols, colsLog2) >> colsLog2;
+    if (sizeSbCols <= 0) return false;
+    int tileCols = 0;
+    for (int s = 0; s < sbCols; s += sizeSbCols) ++tileCols;
+    if (tileCols != (1 << colsLog2)) return false;
+    const int sizeSbRows = alignPow2(sbRows, rowsLog2) >> rowsLog2;
+    if (sizeSbRows <= 0) return false;
+    int tileRows = 0;
+    for (int s = 0; s < sbRows; s += sizeSbRows) ++tileRows;
+    if (tileRows != (1 << rowsLog2)) return false;
+    return true;
+}
+
+void effectiveTileLog2(const StreamConfig& cfg, const FrameConfig& frame, int* tileColsLog2,
+                       int* tileRowsLog2) {
+    if (tileColsLog2 != nullptr)
+        *tileColsLog2 = frame.tileColsLog2 >= 0 ? frame.tileColsLog2 : cfg.tileColsLog2;
+    if (tileRowsLog2 != nullptr)
+        *tileRowsLog2 = frame.tileRowsLog2 >= 0 ? frame.tileRowsLog2 : cfg.tileRowsLog2;
+}
+
+int tileCountFor(const StreamConfig& cfg, const FrameConfig& frame) {
+    int colsLog2 = 0, rowsLog2 = 0;
+    effectiveTileLog2(cfg, frame, &colsLog2, &rowsLog2);
+    if (!validateTileConfig(cfg, colsLog2, rowsLog2)) return 0;
+    return (1 << colsLog2) * (1 << rowsLog2);
+}
 
 int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
     if (sh == nullptr) return 0;
@@ -184,7 +275,8 @@ int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
 }
 
 int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::HdrSeqHeader* sh,
-                  entropy::HdrAv1Common* cm, entropy::HdrPcs* pcs) {
+                  entropy::HdrAv1Common* cm, entropy::HdrPcs* pcs,
+                  const std::uint32_t* tileSizes, int tileCount) {
     if (sh == nullptr || cm == nullptr || pcs == nullptr) return 0;
     std::memset(cm, 0, sizeof(*cm));
     std::memset(pcs, 0, sizeof(*pcs));
@@ -210,8 +302,15 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     pcs->scs = sh;
     pcs->av1_cm = cm;
     pcs->log2_sb_size = 4;  // sb 64
-    pcs->log2_tile_cols = 0;
-    pcs->log2_tile_rows = 0;
+    // P4-4: effective uniform tile config (FrameConfig override >= 0 else
+    // StreamConfig); validation mirrors set_tile_info/get_tile_limits.
+    int tileColsLog2 = 0, tileRowsLog2 = 0;
+    effectiveTileLog2(cfg, frame, &tileColsLog2, &tileRowsLog2);
+    if (!validateTileConfig(cfg, tileColsLog2, tileRowsLog2)) return 0;
+    pcs->log2_tile_cols = (std::uint8_t)tileColsLog2;
+    pcs->log2_tile_rows = (std::uint8_t)tileRowsLog2;
+    pcs->ec_writer_pos = tileSizes;
+    pcs->ec_writer_pos_count = tileCount > 0 ? (std::uint32_t)tileCount : 0u;
     pcs->frame_resize_enabled = (rw != cfg.width || rh != cfg.height) ? 1 : 0;
     pcs->render_width = rw;
     pcs->render_height = rh;
@@ -279,10 +378,19 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     fh.loop_filter_params.filter_level[1] = 0;
     fh.loop_filter_params.sharpness_level = 0;
     fh.loop_filter_params.mode_ref_delta_enabled = 0;
-    // Tile machinery: one tile (validated above); setTileInfo sets the
-    // uniform_tile_spacing_flag and derives tiles_info.tile_cols/rows = 1.
+    // Tile machinery: setTileInfo (get_tile_limits + calculate_tile_cols/
+    // rows + write_tile_info_max_tile preconditions) on the requested log2
+    // pair; the layout must be the requested 2^cols x 2^rows uniform grid.
     entropy::setTileInfo(pcs);
-    if (cm->tiles_info.tile_cols != 1 || cm->tiles_info.tile_rows != 1) return 0;
+    if (cm->tiles_info.tile_cols != (1 << tileColsLog2) ||
+        cm->tiles_info.tile_rows != (1 << tileRowsLog2))
+        return 0;
+    const int totalTiles = (1 << tileColsLog2) * (1 << tileRowsLog2);
+    if (totalTiles > 1) {
+        if (tileCount != totalTiles || tileSizes == nullptr) return 0;
+    } else if (tileCount > 1) {
+        return 0;
+    }
     return 1;
 }
 
@@ -307,28 +415,58 @@ std::uint32_t writeSequenceHeaderObu(std::uint8_t* dst, const StreamConfig& cfg)
 }
 
 std::uint32_t writeFrameHeaderObu(std::uint8_t* dst, const StreamConfig& cfg,
-                                  const FrameConfig& frame) {
+                                  const FrameConfig& frame, const std::uint32_t* tileSizes,
+                                  int tileCount) {
     if (dst == nullptr) return 0;
     entropy::HdrSeqHeader sh{};
     entropy::HdrAv1Common cm{};
     entropy::HdrPcs pcs{};
-    if (!buildFramePcs(cfg, frame, &sh, &cm, &pcs)) return 0;
+    if (!buildFramePcs(cfg, frame, &sh, &cm, &pcs, tileSizes, tileCount)) return 0;
     return entropy::writeFrameHeaderObu(&sh, &pcs, dst, 0, 0);
 }
 
 std::uint32_t assembleFrameObu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
                                const std::uint8_t* tileData, std::uint32_t tileSize) {
-    if (dst == nullptr) return 0;
-    if (tileSize > 0 && tileData == nullptr) return 0;
+    // P4-4: the single-tile API is the 1-tile case of the multi-tile OBU_FRAME
+    // layout; a StreamConfig/FrameConfig whose effective tile count is not 1
+    // is refused here (callers with tiles use assembleFrameTilesObu).
+    return assembleFrameTilesObu(dst, cfg, frame, &tileData, &tileSize, 1);
+}
+
+std::uint32_t assembleFrameTilesObu(std::uint8_t* dst, const StreamConfig& cfg,
+                                    const FrameConfig& frame, const std::uint8_t* const* tiles,
+                                    const std::uint32_t* tileSizes, int tileCount) {
+    if (dst == nullptr || tiles == nullptr || tileSizes == nullptr) return 0;
+    if (tileCount < 1) return 0;
+    if (!validateStream(cfg) || !validateFrame(frame)) return 0;
+    if (tileCountFor(cfg, frame) != tileCount) return 0;
+    int tileColsLog2 = 0, tileRowsLog2 = 0;
+    effectiveTileLog2(cfg, frame, &tileColsLog2, &tileRowsLog2);
+    for (int i = 0; i < tileCount; ++i) {
+        if (tileSizes[i] > 0 && tiles[i] == nullptr) return 0;
+        if (tileCount > 1 && i < tileCount - 1 && tileSizes[i] == 0) return 0;  // size-1 prefix
+    }
     // Measure the frame-header byte length first (the payload size depends on
     // it), then zero the whole OBU prefix so the byte_alignment pad bits are
     // the spec's zero bits.
-    std::uint8_t scratch[256] = {0};
-    const std::uint32_t hdrSize = writeFrameHeaderObu(scratch, cfg, frame);
+    std::uint8_t scratch[512] = {0};
+    const std::uint32_t hdrSize =
+        writeFrameHeaderObu(scratch, cfg, frame, tileSizes, tileCount);
     if (hdrSize == 0 || hdrSize > sizeof(scratch)) return 0;
-    const std::uint32_t payloadSize = hdrSize + tileSize;
+    const std::uint8_t sizeBytesMinus1 = tileSizeBytesMinus1(tileSizes, tileCount);
+    const std::uint32_t sizeBytes = (std::uint32_t)sizeBytesMinus1 + 1u;
+    const std::uint32_t tgHdrSize = tileCount > 1 ? 1u : 0u;  // write_tile_group_header
+    std::uint64_t tileDataSize = 0;
+    for (int i = 0; i < tileCount; ++i) {
+        tileDataSize += tileSizes[i];
+        if (tileCount > 1 && i < tileCount - 1) tileDataSize += sizeBytes;
+    }
+    const std::uint64_t payload64 = (std::uint64_t)hdrSize + tgHdrSize + tileDataSize;
+    if (payload64 > 0xFFFFFFFFull) return 0;
+    const std::uint32_t payloadSize = (std::uint32_t)payload64;
     const std::size_t lengthFieldSize = ulebSizeInBytes(payloadSize);
-    const std::uint32_t prefix = 1 + static_cast<std::uint32_t>(lengthFieldSize) + hdrSize;
+    const std::uint32_t prefix =
+        1 + static_cast<std::uint32_t>(lengthFieldSize) + hdrSize + tgHdrSize;
     for (std::uint32_t i = 0; i < prefix; ++i) dst[i] = 0;
     const std::uint32_t obuHeaderSize = writeObuHeader(OBU_FRAME, 0, dst);
     std::size_t codedSize = 0;
@@ -336,9 +474,30 @@ std::uint32_t assembleFrameObu(std::uint8_t* dst, const StreamConfig& cfg, const
         return 0;
     const std::uint32_t writeOffset =
         obuHeaderSize + static_cast<std::uint32_t>(lengthFieldSize);
-    if (writeFrameHeaderObu(dst + writeOffset, cfg, frame) != hdrSize) return 0;
-    for (std::uint32_t i = 0; i < tileSize; ++i) dst[writeOffset + hdrSize + i] = tileData[i];
-    return writeOffset + payloadSize;
+    if (writeFrameHeaderObu(dst + writeOffset, cfg, frame, tileSizes, tileCount) != hdrSize)
+        return 0;
+    std::uint32_t off = writeOffset + hdrSize;
+    if (tileCount > 1) {
+        // tile_start_and_end_present_flag = 0 over tiles_log2 bits
+        // (write_tile_group_header, entropy_coding.c:3765-3782); the prefix
+        // byte is already zeroed.
+        const std::uint32_t tg = entropy::writeTileGroupHeader(
+            dst + off, 0, 0, tileColsLog2 + tileRowsLog2, 0);
+        if (tg != 1) return 0;
+        off += tg;
+    }
+    for (int i = 0; i < tileCount; ++i) {
+        if (tileCount > 1 && i < tileCount - 1) {
+            std::uint32_t v = tileSizes[i] - 1u;  // mem_put_varsize LE (size - 1)
+            for (std::uint32_t b = 0; b < sizeBytes; ++b) {
+                dst[off++] = (std::uint8_t)(v & 0xFFu);
+                v >>= 8;
+            }
+        }
+        for (std::uint32_t k = 0; k < tileSizes[i]; ++k) dst[off + k] = tiles[i][k];
+        off += tileSizes[i];
+    }
+    return off;
 }
 
 std::uint32_t assembleStream(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig* frames,
@@ -380,9 +539,20 @@ std::uint32_t assembleStream(std::uint8_t* dst, const StreamConfig& cfg, const F
 // untouched for the P4-1 oracle cells and the legacy single-frame session.
 std::uint32_t assembleFrameTu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
                               const std::uint8_t* tileData, std::uint32_t tileSize) {
-    if (dst == nullptr) return 0;
-    if (tileSize > 0 && tileData == nullptr) return 0;
+    // P4-4: the single-tile TU is the 1-tile case; multi-tile callers use
+    // assembleFrameTilesTu.
+    return assembleFrameTilesTu(dst, cfg, frame, &tileData, &tileSize, 1);
+}
+
+std::uint32_t assembleFrameTilesTu(std::uint8_t* dst, const StreamConfig& cfg,
+                                   const FrameConfig& frame, const std::uint8_t* const* tiles,
+                                   const std::uint32_t* tileSizes, int tileCount) {
+    if (dst == nullptr || tiles == nullptr || tileSizes == nullptr) return 0;
+    if (tileCount < 1) return 0;
     if (!validateStream(cfg) || !validateFrame(frame)) return 0;
+    for (int i = 0; i < tileCount; ++i) {
+        if (tileSizes[i] > 0 && tiles[i] == nullptr) return 0;
+    }
     std::uint32_t offset = 0;
     encodeTdAv1(dst + offset);
     offset += 2;  // TD_SIZE (packetization_process.c:300)
@@ -392,7 +562,7 @@ std::uint32_t assembleFrameTu(std::uint8_t* dst, const StreamConfig& cfg, const 
         offset += spsSize;
     }
     const std::uint32_t frameSize =
-        assembleFrameObu(dst + offset, cfg, frame, tileData, tileSize);
+        assembleFrameTilesObu(dst + offset, cfg, frame, tiles, tileSizes, tileCount);
     if (frameSize == 0) return 0;
     return offset + frameSize;
 }

@@ -2666,14 +2666,20 @@ struct KeyframeGridCtx {
     std::uint8_t pAbove[1024];   // reference top_array: one entry per mi column
     std::uint8_t pLeft[1024];    // reference left_array: one entry per mi row
     int leafIdx;
+    // P4-4: tile origin in pixels. Prediction availability is tile-relative
+    // (reference set_mi_row_col / adaptive_mv_pred: up_available =
+    // mi_row > tile.mi_row_start, left_available = mi_col > tile.mi_col_start);
+    // single-tile callers keep (0, 0) so the pinned walk is unchanged.
+    int tileX0;
+    int tileY0;
 };
 
 static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     const int W = g.W, H = g.H;
     const int miRow = py / 4, miCol = px / 4;
     const int idx = g.leafIdx++;
-    const bool hasTop = py > 0;
-    const bool hasLeft = px > 0;
+    const bool hasTop = py > g.tileY0;
+    const bool hasLeft = px > g.tileX0;
     const int nTopPx = hasTop ? ((W - px) < 64 ? (W - px) : 64) : 0;
     const int nLeftPx = hasLeft ? ((H - py) < 64 ? (H - py) : 64) : 0;
     std::uint8_t above[65] = {0};
@@ -2793,8 +2799,8 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
 static void encodeKeyframeGridLeaf16(KeyframeGridCtx& g, int px, int py) {
     const int miRow = py / 4, miCol = px / 4;
     const int idx = g.leafIdx++;
-    const bool hasTop = py > 0;
-    const bool hasLeft = px > 0;
+    const bool hasTop = py > g.tileY0;
+    const bool hasLeft = px > g.tileX0;
     // The geometry rule guarantees a full 16x16 block inside the frame, so the
     // reference edge counts nTopPx/nLeftPx reduce to B when the edge exists.
     const int nTopPx = hasTop ? 16 : 0;
@@ -2951,6 +2957,69 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
     }
 }
 
+int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* tileCols,
+                         int* tileRows, int colStartPx[65], int colEndPx[65],
+                         int rowStartPx[65], int rowEndPx[65]) {
+    if (tileColsLog2 < 0 || tileColsLog2 > 6 || tileRowsLog2 < 0 || tileRowsLog2 > 6) return 0;
+    if (W <= 0 || H <= 0 || W > 4096 || H > 4096) return 0;
+    // Full-SB tile surface (tile boundaries and partial frame-edge SBs are
+    // not mixed in P4-4).
+    if ((W % 64) != 0 || (H % 64) != 0) return 0;
+    const int sbCols = W / 64;
+    const int sbRows = H / 64;
+    auto tileLog2 = [](int blkSize, int target) {
+        int k = 0;
+        while ((blkSize << k) < target) ++k;
+        return k;
+    };
+    auto alignPow2 = [](int v, int n) { return (v + ((1 << n) - 1)) & ~((1 << n) - 1); };
+    // svt_av1_get_tile_limits (entropy_coding.c:2450-2467), sb 64.
+    const int maxTileWidthSb = 4096 >> 6;
+    const int maxTileAreaSb = (4096 * 2304) >> 12;
+    const int minCols = tileLog2(maxTileWidthSb, sbCols);
+    const int maxCols = tileLog2(1, sbCols < 64 ? sbCols : 64);
+    const int maxRows = tileLog2(1, sbRows < 64 ? sbRows : 64);
+    int minTiles = tileLog2(maxTileAreaSb, sbCols * sbRows);
+    if (minTiles < minCols) minTiles = minCols;
+    // set_tile_info (:2537-2579): the requested pair must be effective.
+    int colsLog2 = tileColsLog2;
+    if (colsLog2 < minCols) colsLog2 = minCols;
+    if (colsLog2 > maxCols) colsLog2 = maxCols;
+    if (colsLog2 != tileColsLog2) return 0;
+    const int minRows = minTiles - colsLog2 > 0 ? minTiles - colsLog2 : 0;
+    int rowsLog2 = tileRowsLog2;
+    if (rowsLog2 < minRows) rowsLog2 = minRows;
+    if (rowsLog2 > maxRows) rowsLog2 = maxRows;
+    if (rowsLog2 != tileRowsLog2) return 0;
+    if ((1 << colsLog2) * (1 << rowsLog2) > 128) return 0;
+    // calculate_tile_cols/rows (:2469-2535): uniform spacing, exact power of
+    // two tile count.
+    const int sizeSbCols = alignPow2(sbCols, colsLog2) >> colsLog2;
+    const int sizeSbRows = alignPow2(sbRows, rowsLog2) >> rowsLog2;
+    if (sizeSbCols <= 0 || sizeSbRows <= 0) return 0;
+    int cols = 0;
+    for (int s = 0; s < sbCols; s += sizeSbCols) {
+        colStartPx[cols] = s * 64;
+        int e = s + sizeSbCols;
+        if (e > sbCols) e = sbCols;
+        colEndPx[cols] = e * 64 < W ? e * 64 : W;
+        ++cols;
+    }
+    if (cols != (1 << colsLog2)) return 0;
+    int rows = 0;
+    for (int s = 0; s < sbRows; s += sizeSbRows) {
+        rowStartPx[rows] = s * 64;
+        int e = s + sizeSbRows;
+        if (e > sbRows) e = sbRows;
+        rowEndPx[rows] = e * 64 < H ? e * 64 : H;
+        ++rows;
+    }
+    if (rows != (1 << rowsLog2)) return 0;
+    if (tileCols) *tileCols = cols;
+    if (tileRows) *tileRows = rows;
+    return cols * rows;
+}
+
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,
@@ -2992,6 +3061,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsV = eobsV;
     g.qindex = qindex;
     g.leafIdx = 0;
+    g.tileX0 = 0;
+    g.tileY0 = 0;
     if (g.emit) {
         entropy::initDefaultEcFrameContext(fc, qindex);
         entropy::odEcEncReset(&w->ec);
@@ -3010,6 +3081,104 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     for (int r = 0; r < sbRows; ++r)
         for (int c = 0; c < sbCols; ++c) encodeKeyframeGridNode(g, c * 64, r * 64, 64);
     if (w) entropy::odEcStopEncode(w);
+}
+
+int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
+                              const pixels::Plane& srcV, pixels::Plane& reconY,
+                              pixels::Plane& reconU, pixels::Plane& reconV,
+                              std::int32_t* coeffsY, std::int32_t* coeffsU,
+                              std::int32_t* coeffsV, std::uint16_t* eobsY,
+                              std::uint16_t* eobsU, std::uint16_t* eobsV, std::int32_t qindex,
+                              entropy::AomWriter* tileWriters,
+                              entropy::EcFrameContext* tileCdfs,
+                              entropy::DcSignLevelCoeffNaWide* naY,
+                              entropy::DcSignLevelCoeffNaWide* naU,
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int tileColsLog2, int tileRowsLog2) {
+    if (tileWriters == nullptr || tileCdfs == nullptr || naY == nullptr || naU == nullptr ||
+        naV == nullptr)
+        return 0;
+    const int W = srcY.width(), H = srcY.height();
+    int cols = 0, rows = 0;
+    int cs[65], ce[65], rs[65], re[65];
+    const int tileCount =
+        keyframeUniformTiles(W, H, tileColsLog2, tileRowsLog2, &cols, &rows, cs, ce, rs, re);
+    if (tileCount <= 0) return 0;
+    // Plane geometry must match the frame dims (4:2:0 chroma at half size;
+    // mono allows null chroma like the single-tile walk).
+    const int cw = W / 2, ch = H / 2;
+    if (reconY.width() != W || reconY.height() != H) return 0;
+    if (!monochrome) {
+        if (srcU.width() != cw || srcU.height() != ch || srcV.width() != cw ||
+            srcV.height() != ch || reconU.width() != cw || reconU.height() != ch ||
+            reconV.width() != cw || reconV.height() != ch)
+            return 0;
+    }
+    KeyframeGridCtx g;
+    g.W = W;
+    g.H = H;
+    g.cw = cw;
+    g.ch = ch;
+    g.lumaMiCols = W / 4;
+    g.lumaMiRows = H / 4;
+    g.chromaMiCols = cw / 4;
+    g.chromaMiRows = ch / 4;
+    g.monochrome = monochrome;
+    g.emit = true;
+    g.w = nullptr;
+    g.fc = nullptr;
+    g.naY = naY;
+    g.naU = naU;
+    g.naV = naV;
+    g.srcY = &srcY;
+    g.srcU = &srcU;
+    g.srcV = &srcV;
+    g.reconY = &reconY;
+    g.reconU = &reconU;
+    g.reconV = &reconV;
+    g.coeffsY = coeffsY;
+    g.coeffsU = coeffsU;
+    g.coeffsV = coeffsV;
+    g.eobsY = eobsY;
+    g.eobsU = eobsU;
+    g.eobsV = eobsV;
+    g.qindex = qindex;
+    g.leafIdx = 0;
+    g.tileX0 = 0;
+    g.tileY0 = 0;
+    transforms::buildQuantTables(qindex, g.qt);
+    transforms::defaultScan32x32(g.lscan32);
+    transforms::defaultScan16x16(g.lscan16);
+    transforms::defaultScan32x32(g.uscan32);
+    transforms::defaultScan8x8(g.uscan8);
+    int t = 0;
+    for (int tr = 0; tr < rows; ++tr) {
+        for (int tc = 0; tc < cols; ++tc, ++t) {
+            g.w = &tileWriters[t];
+            g.fc = &tileCdfs[t];
+            // Fresh default CDFs per tile (keyframe primary_ref = NONE;
+            // reference reset_entropy_coding_picture resets each tile's
+            // frame context).
+            entropy::initDefaultEcFrameContext(g.fc, qindex);
+            entropy::odEcEncReset(&g.w->ec);
+            g.w->allow_update_cdf = 1;
+            g.w->pos = 0;
+            // Tile-local partition context and coefficient NA arrays.
+            memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
+            memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
+            memset(naY, 0xFF, sizeof(*naY));
+            memset(naU, 0xFF, sizeof(*naU));
+            memset(naV, 0xFF, sizeof(*naV));
+            g.tileX0 = cs[tc];
+            g.tileY0 = rs[tr];
+            const int r0 = rs[tr] / 64, r1 = re[tr] / 64;
+            const int c0 = cs[tc] / 64, c1 = ce[tc] / 64;
+            for (int r = r0; r < r1; ++r)
+                for (int c = c0; c < c1; ++c) encodeKeyframeGridNode(g, c * 64, r * 64, 64);
+            entropy::odEcStopEncode(g.w);
+        }
+    }
+    return g.leafIdx;
 }
 
 // M1-a4b: the forced-decision inter emission walk (single 64x64 4:2:0 leaf;

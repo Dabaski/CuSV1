@@ -44,9 +44,20 @@
  *     (multi-frame: one TU per sent frame, AGAIN until the flush marker, EOF).
  *     F1 surface: 64x64, 4:2:0, 8-bit, qp 100, 30 fps, level 0 (auto), SPS
  *     max <= 64x64; other configs are refused at create.
+ *   - P4-4 additive (tile_cols_log2/tile_rows_log2 at the tail): uniform
+ *     multi-tile keyframe encoding (reference get_tile_limits / setTileInfo /
+ *     write_tile_info / tile group layout). 0/0 keeps the single-tile path
+ *     byte-identical. Non-zero log2 values select the multi-tile keyframe
+ *     grid walk on the full-SB tile surface (width/height multiples of 64,
+ *     power-of-two tile counts satisfying the reference tile limits): each
+ *     tile has fresh default CDFs, tile-local partition/NA contexts and
+ *     tile-relative prediction availability, and the OBU_FRAME carries the
+ *     tile group header + LE tile size-1 prefixes. Single-frame still-picture
+ *     keyframes only (gop_size == 1); multi-frame all-intra (gop_size == 0)
+ *     and low-delay P (gop_size > 1) with tiles are refused.
  * Reserved (must be 0, refused otherwise): bitrate, crf, preset. The FFmpeg
  * target's Av1GpuCfg fields are kept verbatim; chroma/bit_depth/level/
- * max_width/max_height are additive at the tail.
+ * max_width/max_height/tile_cols_log2/tile_rows_log2 are additive at the tail.
  */
 #ifndef CUSV1_AV1_GPU_ENC_H
 #define CUSV1_AV1_GPU_ENC_H
@@ -94,6 +105,12 @@ typedef struct Av1GpuCfg {
      * max than the coded frame, frame_size_override_flag = 1). */
     int level;
     int max_width, max_height;
+    /* P4-4 additive: uniform tile spacing log2 counts (0 = one tile).
+     * 0..6; validated against the reference tile limits on the coded frame
+     * dims. Non-zero values require width/height multiples of 64 and
+     * gop_size == 1 (single-frame keyframes only). */
+    int tile_cols_log2;
+    int tile_rows_log2;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;

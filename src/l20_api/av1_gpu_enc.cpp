@@ -98,6 +98,10 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     sc.monochrome = monochrome ? 1 : 0;
     sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
     sc.level = enc->cfg.level;
+    // P4-4: uniform tile config carried through StreamConfig (0/0 = single
+    // tile, every pre-P4-4 session byte-identical).
+    sc.tileColsLog2 = enc->cfg.tile_cols_log2;
+    sc.tileRowsLog2 = enc->cfg.tile_rows_log2;
     return sc;
 }
 
@@ -106,8 +110,8 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
 // from pipeline::pd::generateRpsInfo (refresh_frame_mask 0xFF, primary_ref
 // PRIMARY_REF_NONE) and feeds the l8 FrameConfig. Every KEY_FRAME resets the
 // CDFs, so the walk runs with a fresh default EcFrameContext per frame.
-bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile,
-                       int64_t pts) {
+bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
+                       const std::vector<std::vector<std::uint8_t>>& tiles, int64_t pts) {
     pipeline::pd::PdCtx pdCtx{};
     pipeline::pd::initPdContextDefaults(&pdCtx);
     pipeline::pd::RpsPcs pcs{};
@@ -127,9 +131,23 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome, const std::vector<std::ui
     frame.frameType = 0;  // KEY_FRAME
     frame.baseQIdx = enc->cfg.qp;
     frame.refreshFrameMask = hs.refresh_frame_mask;
-    std::vector<std::uint8_t> out(tile.size() + 512, 0);
-    const std::uint32_t n = bitstream::assembleFrameTu(out.data(), sc, frame, tile.data(),
-                                                        static_cast<std::uint32_t>(tile.size()));
+    const int tileCount = static_cast<int>(tiles.size());
+    std::vector<const std::uint8_t*> tilePtrs((std::size_t)tileCount);
+    std::vector<std::uint32_t> tileSizes((std::size_t)tileCount);
+    std::size_t total = 0;
+    for (int t = 0; t < tileCount; ++t) {
+        tilePtrs[(std::size_t)t] = tiles[(std::size_t)t].data();
+        tileSizes[(std::size_t)t] = static_cast<std::uint32_t>(tiles[(std::size_t)t].size());
+        total += tileSizes[(std::size_t)t];
+    }
+    std::vector<std::uint8_t> out(total + 1024, 0);
+    std::uint32_t n = 0;
+    if (tileCount == 1) {
+        n = bitstream::assembleFrameTu(out.data(), sc, frame, tilePtrs[0], tileSizes[0]);
+    } else {
+        n = bitstream::assembleFrameTilesTu(out.data(), sc, frame, tilePtrs.data(),
+                                            tileSizes.data(), tileCount);
+    }
     if (n == 0) return false;
     out.resize(n);
     enc->pending.push_back({std::move(out), pts});
@@ -309,6 +327,90 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     return true;
 }
 
+// P4-4: the multi-tile keyframe walk (uniform tiles, full-SB tile surface).
+// Every tile is encoded with its own writer/CDF context by
+// pipeline::encodeFrameKeyframeTilesQ; the recon is the full frame. The tile
+// buffers are returned in raster order for the OBU_FRAME tile-group assembly.
+bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
+                             const std::uint8_t* v, int ys, int us, int vs, int monochrome,
+                             std::vector<std::vector<std::uint8_t>>* tileOut) {
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    const int cw = W / 2, ch = H / 2;
+    int cols = 0, rows = 0;
+    int cs[65], ce[65], rs[65], re[65];
+    const int tileCount = pipeline::keyframeUniformTiles(W, H, enc->cfg.tile_cols_log2,
+                                                         enc->cfg.tile_rows_log2, &cols, &rows,
+                                                         cs, ce, rs, re);
+    if (tileCount <= 0) return false;
+    const int leafCount = pipeline::keyframeGridLeafCount(W, H);
+    if (leafCount <= 0) return false;
+    pixels::Plane srcY(W, H, 8), recY(W, H, 8);
+    pixels::Plane srcU(cw, ch, 8), srcV(cw, ch, 8), recU(cw, ch, 8), recV(cw, ch, 8);
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col) srcY.at(col, row) = y[row * ys + col];
+    if (!monochrome) {
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                srcU.at(col, row) = u[row * us + col];
+                srcV.at(col, row) = v[row * vs + col];
+            }
+    }
+    std::vector<std::int32_t> coeffsY((std::size_t)leafCount * 1024, 0);
+    std::vector<std::int32_t> coeffsU((std::size_t)leafCount * 1024, 0);
+    std::vector<std::int32_t> coeffsV((std::size_t)leafCount * 1024, 0);
+    std::vector<std::uint16_t> eobsY(leafCount, 0), eobsU(leafCount, 0), eobsV(leafCount, 0);
+    // Per-tile arithmetic-coder buffers: worst case 4 bytes/pixel for the
+    // tile plus slack (tile pixels <= W*H/4 for >=4 tiles; a 2-tile split has
+    // at most W*H/2, so W*H*8 + 64K per tile is a generous bound measured on
+    // the committed cells).
+    std::vector<std::vector<std::uint8_t>> bufs((std::size_t)tileCount);
+    std::vector<entropy::AomWriter> writers((std::size_t)tileCount);
+    std::vector<entropy::EcFrameContext> cdfs((std::size_t)tileCount);
+    int t = 0;
+    for (int tr = 0; tr < rows; ++tr) {
+        for (int tc = 0; tc < cols; ++tc, ++t) {
+            const int tw = ce[tc] - cs[tc], th = re[tr] - rs[tr];
+            bufs[(std::size_t)t].assign((std::size_t)tw * th * 8 + 65536, 0);
+            writers[(std::size_t)t].ec.buf = bufs[(std::size_t)t].data();
+        }
+    }
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    const int leaves = pipeline::encodeFrameKeyframeTilesQ(
+        srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
+        eobsY.data(), eobsU.data(), eobsV.data(), enc->cfg.qp, writers.data(), cdfs.data(),
+        &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2);
+    if (leaves != leafCount) return false;
+    tileOut->resize((std::size_t)tileCount);
+    t = 0;
+    for (int tr = 0; tr < rows; ++tr) {
+        for (int tc = 0; tc < cols; ++tc, ++t) {
+            const int tw = ce[tc] - cs[tc], th = re[tr] - rs[tr];
+            const std::uint32_t pos = writers[(std::size_t)t].pos;
+            const std::size_t cap = (std::size_t)tw * th * 8 + 65536;
+            if (pos == 0 || pos > cap) return false;
+            (*tileOut)[(std::size_t)t].assign(bufs[(std::size_t)t].begin(),
+                                               bufs[(std::size_t)t].begin() + pos);
+        }
+    }
+    enc->reconY.resize((std::size_t)W * H);
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col)
+            enc->reconY[(std::size_t)row * W + col] = recY.at(col, row);
+    if (!monochrome) {
+        enc->reconU.resize((std::size_t)cw * ch);
+        enc->reconV.resize((std::size_t)cw * ch);
+        for (int row = 0; row < ch; ++row)
+            for (int col = 0; col < cw; ++col) {
+                enc->reconU[(std::size_t)row * cw + col] = recU.at(col, row);
+                enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
+            }
+    }
+    return true;
+}
+
 // Legacy single-frame session assembly (gop_size == 1): still_picture = 1,
 // one TU = TD + SPS + OBU_FRAME. Byte-identical to the P4-8/P4-3 output.
 bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile) {
@@ -321,6 +423,38 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
     const std::uint32_t tileSize = static_cast<std::uint32_t>(tile.size());
     const std::uint32_t n =
         bitstream::assembleStream(out.data(), sc, &frame, &tilePtr, &tileSize, 1);
+    if (n == 0) return false;
+    out.resize(n);
+    enc->packet = std::move(out);
+    return true;
+}
+
+// P4-4: legacy single-frame assembly for a multi-tile frame: still_picture=1,
+// one TU = TD + SPS + OBU_FRAME (assembleFrameTilesTu has the same TD + SPS +
+// OBU_FRAME shape as assembleStream's single-frame path).
+bool assembleLegacyTiles(Av1GpuEnc* enc, int monochrome,
+                         const std::vector<std::vector<std::uint8_t>>& tiles) {
+    bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
+    bitstream::FrameConfig frame{};
+    frame.frameType = 0;
+    frame.baseQIdx = enc->cfg.qp;
+    const int tileCount = static_cast<int>(tiles.size());
+    std::vector<const std::uint8_t*> tilePtrs((std::size_t)tileCount);
+    std::vector<std::uint32_t> tileSizes((std::size_t)tileCount);
+    std::size_t total = 0;
+    for (int t = 0; t < tileCount; ++t) {
+        tilePtrs[(std::size_t)t] = tiles[(std::size_t)t].data();
+        tileSizes[(std::size_t)t] = static_cast<std::uint32_t>(tiles[(std::size_t)t].size());
+        total += tileSizes[(std::size_t)t];
+    }
+    std::vector<std::uint8_t> out(total + 1024, 0);
+    std::uint32_t n = 0;
+    if (tileCount == 1) {
+        n = bitstream::assembleStream(out.data(), sc, &frame, tilePtrs.data(), tileSizes.data(), 1);
+    } else {
+        n = bitstream::assembleFrameTilesTu(out.data(), sc, frame, tilePtrs.data(),
+                                            tileSizes.data(), tileCount);
+    }
     if (n == 0) return false;
     out.resize(n);
     enc->packet = std::move(out);
@@ -449,6 +583,39 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
+    // P4-4: uniform tile surface. 0/0 = single tile (all prior sessions
+    // unchanged); non-zero log2 requires the full-SB tile surface, a valid
+    // reference tile layout and a keyframe-only gop mode.
+    if (cfg->tile_cols_log2 < 0 || cfg->tile_cols_log2 > 6 || cfg->tile_rows_log2 < 0 ||
+        cfg->tile_rows_log2 > 6) {
+        createError() = "tile_cols_log2/tile_rows_log2 must be 0..6";
+        return nullptr;
+    }
+    if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+        if (cfg->gop_size != 1) {
+            createError() =
+                "multi-tile keyframes are single-frame only (gop_size == 1); multi-frame all-intra "
+                "and low-delay P with tiles are not wired (P4-4)";
+            return nullptr;
+        }
+        if ((cfg->width % 64) != 0 || (cfg->height % 64) != 0) {
+            createError() = "multi-tile keyframe walk requires width/height multiples of 64";
+            return nullptr;
+        }
+        bitstream::StreamConfig sc{};
+        sc.width = cfg->width;
+        sc.height = cfg->height;
+        sc.maxWidth = cfg->max_width > 0 ? cfg->max_width : cfg->width;
+        sc.maxHeight = cfg->max_height > 0 ? cfg->max_height : cfg->height;
+        sc.tileColsLog2 = cfg->tile_cols_log2;
+        sc.tileRowsLog2 = cfg->tile_rows_log2;
+        if (!bitstream::validateTileConfig(sc, cfg->tile_cols_log2, cfg->tile_rows_log2)) {
+            createError() =
+                "tile_cols_log2/tile_rows_log2 invalid for the frame (reference tile limits / "
+                "power-of-two uniform layout)";
+            return nullptr;
+        }
+    }
     Av1GpuEnc* enc = new (std::nothrow) Av1GpuEnc();
     if (enc == nullptr) {
         createError() = "out of memory";
@@ -541,31 +708,45 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         enc->lastError.clear();
         return AV1_GPU_ENC_OK;
     }
-    std::vector<std::uint8_t> tile;
     const bool pinned = isPinned64(W, H);
+    const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
+    std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;
-    if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
-        ok = pinned ? encodeKeyframeTileMono(enc, yp, ys, &tile)
-                    : encodeKeyframeTileGrid(enc, yp, nullptr, nullptr, ys, 0, 0, 1, &tile);
-    } else {
+    if (multiTile) {
         const std::uint8_t* up = static_cast<const std::uint8_t*>(u);
         const std::uint8_t* vp = static_cast<const std::uint8_t*>(v);
-        ok = pinned ? encodeKeyframeTile420(enc, yp, up, vp, ys, us, vs, &tile)
-                    : encodeKeyframeTileGrid(enc, yp, up, vp, ys, us, vs, 0, &tile);
+        ok = (enc->cfg.chroma == AV1_GPU_CHROMA_MONO)
+                 ? encodeKeyframeTilesGrid(enc, yp, nullptr, nullptr, ys, 0, 0, 1, &tiles)
+                 : encodeKeyframeTilesGrid(enc, yp, up, vp, ys, us, vs, 0, &tiles);
+    } else {
+        std::vector<std::uint8_t> tile;
+        if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
+            ok = pinned ? encodeKeyframeTileMono(enc, yp, ys, &tile)
+                        : encodeKeyframeTileGrid(enc, yp, nullptr, nullptr, ys, 0, 0, 1, &tile);
+        } else {
+            const std::uint8_t* up = static_cast<const std::uint8_t*>(u);
+            const std::uint8_t* vp = static_cast<const std::uint8_t*>(v);
+            ok = pinned ? encodeKeyframeTile420(enc, yp, up, vp, ys, us, vs, &tile)
+                        : encodeKeyframeTileGrid(enc, yp, up, vp, ys, us, vs, 0, &tile);
+        }
+        if (ok && !tile.empty()) tiles.push_back(std::move(tile));
     }
-    if (!ok || tile.empty()) {
+    if (!ok || tiles.empty() || tiles[0].empty()) {
         setError(enc, "keyframe walk/assembly failed");
         return AV1_GPU_ENC_ERR_UNSUPPORTED;
     }
+    const int monochrome = enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0;
     if (allIntraMulti) {
-        if (!emitAllIntraFrame(enc, enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0, tile, pts)) {
+        if (!emitAllIntraFrame(enc, monochrome, tiles, pts)) {
             setError(enc, "multi-frame all-intra TU assembly failed");
             return AV1_GPU_ENC_ERR_UNSUPPORTED;
         }
         ++enc->framesSent;
         enc->haveFrame = true;
     } else {
-        if (!assembleLegacySingle(enc, enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0, tile)) {
+        const bool asmOk = multiTile ? assembleLegacyTiles(enc, monochrome, tiles)
+                                     : assembleLegacySingle(enc, monochrome, tiles[0]);
+        if (!asmOk) {
             setError(enc, "keyframe assembly failed");
             return AV1_GPU_ENC_ERR_UNSUPPORTED;
         }

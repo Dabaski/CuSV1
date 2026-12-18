@@ -318,6 +318,44 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::DcSignLevelCoeffNaWide* naU,
                               entropy::DcSignLevelCoeffNaWide* naV, int monochrome);
 
+// P4-4: uniform tile geometry for a multi-tile keyframe frame, mirroring
+// svt_av1_get_tile_limits / setTileInfo / calculateTileCols / calculateTileRows
+// (entropy_coding.c:2450-2535). Full-SB tile surface: W and H must be
+// multiples of 64 (<= 4096), the uniform spacing must yield exactly
+// 2^tileColsLog2 x 2^tileRowsLog2 tiles, and the layout must satisfy the
+// reference tile limits (4096-px tile width, 2304-SB tile area, 64x64 max
+// grid, 128 tiles). Fills the pixel bounds of each column/row and returns
+// the tile count in raster order (row-major); returns 0 when the layout is
+// invalid/unsupported. Arrays have room for 65 columns/rows.
+int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* tileCols,
+                         int* tileRows, int colStartPx[65], int colEndPx[65],
+                         int rowStartPx[65], int rowEndPx[65]);
+
+// P4-4: multi-tile keyframe SB-grid walk. Each tile is coded independently:
+// its own entropy writer (tileWriters[t].ec.buf is set by the caller; the
+// function resets pos/od_ec state), a fresh default CDF frame context per
+// tile (keyframes primary_ref = PRIMARY_REF_NONE; reference
+// reset_entropy_coding_picture resets the frame context per tile), tile-local
+// partition context (pAbove/pLeft reset), tile-local coefficient NA arrays
+// (reset), and tile-relative prediction availability (up_available =
+// mi_row > tile.mi_row_start, left_available = mi_col > tile.mi_col_start,
+// entropy_coding.c:4687-4688). tiles = 2^(cols+rows); the caller supplies
+// tileWriters/tileCdfs arrays of that length. Output coeffs/eobs are indexed
+// per leaf in tile raster order then DFS tree order. Returns the leaf count,
+// or 0 on an invalid geometry/tile config or null arrays.
+int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
+                              const pixels::Plane& srcV, pixels::Plane& reconY,
+                              pixels::Plane& reconU, pixels::Plane& reconV,
+                              std::int32_t* coeffsY, std::int32_t* coeffsU,
+                              std::int32_t* coeffsV, std::uint16_t* eobsY,
+                              std::uint16_t* eobsU, std::uint16_t* eobsV, std::int32_t qindex,
+                              entropy::AomWriter* tileWriters,
+                              entropy::EcFrameContext* tileCdfs,
+                              entropy::DcSignLevelCoeffNaWide* naY,
+                              entropy::DcSignLevelCoeffNaWide* naU,
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int tileColsLog2, int tileRowsLog2);
+
 // M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
 // default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md
 // sections 0, 1.1, 1.2, 5-a4b. lumaB = 32 (M1-a4c,

@@ -153,6 +153,22 @@
 #    counters reset between frames). Decodes 24,576 B = 4 x 6,144 B and
 #    compares every frame/plane against the committed f1_4frame_recon.raw
 #    (24,576 B, per frame Y 4096 + U 1024 + V 1024); no frame may drift)
+#         pwsh tools/verify_decode4.ps1 [-Tiles2 64]
+#   (the P4-4 2-tile-column keyframe mode: the committed
+#    structural_keyframe_128x128_tiles2.obu - 128x128 4:2:0 q100, uniform
+#    2x1 tiles (two 64x128 tiles, each 2 SB rows x 1 SB column), tile_info
+#    cols_log2=1/rows_log2=0, tile id + tile_size_bytes_minus_1 in the frame
+#    header, 1-byte tile group header and 2-byte LE tile size-1 prefixes.
+#    Decodes 24,576 B = Y 16,384 + U 4,096 + V 4,096 and compares every plane
+#    against the committed keyframe_128x128_tiles2_recon.raw (24,576 B))
+#         pwsh tools/verify_decode4.ps1 [-Tiles4 64]
+#   (the P4-4 2x2-tile keyframe mode: the committed
+#    structural_keyframe_256x128_tiles4.obu - 256x128 4:2:0 q100, uniform
+#    2x2 tiles (four 128x64 tiles, each 1 SB row x 2 SB columns), tile_info
+#    cols_log2=1/rows_log2=1, tile id 3 over 2 bits + tile_size_bytes_minus_1,
+#    1-byte tile group header, 2-byte LE tile size-1 prefixes for 3 of 4
+#    tiles. Decodes 49,152 B = Y 32,768 + U 8,192 + V 8,192 and compares every
+#    plane against the committed keyframe_256x128_tiles4_recon.raw (49,152 B))
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -169,7 +185,9 @@ param(
     [int]$InterSearchF = -1,
     [int]$InterSearchII = -1,
     [int]$F0AllIntra = -1,
-    [int]$F1LowDelay = -1
+    [int]$F1LowDelay = -1,
+    [int]$Tiles2 = -1,
+    [int]$Tiles4 = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -236,6 +254,83 @@ if ($F1LowDelay -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "F1 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+if ($Tiles2 -ge 0 -or $Tiles4 -ge 0) {
+    if ($Tiles2 -ge 0 -and $Tiles4 -ge 0) {
+        Write-Output "FAIL: choose one of -Tiles2 / -Tiles4"; exit 1
+    }
+    if ($Tiles2 -ge 0) {
+        if ($Tiles2 -ne 64) {
+            Write-Output ("FAIL: unknown tiles-2 geometry " + $Tiles2 + " (only 64 is committed)"); exit 1
+        }
+        # P4-4: 128x128 2-tile-column keyframe (two 64x128 tiles; uniform 2x1).
+        $artifactName = "structural_keyframe_128x128_tiles2.obu"
+        $reconName = "keyframe_128x128_tiles2_recon.raw"
+        $raw = Join-Path $temp "decode4_tiles2_128x128.raw"
+        $label = "TILES2"
+        $desc = "128x128 2 tile columns (2 tiles)"
+        $total = 24576
+        $planes = @(
+            @{ name = "Y"; off = 0;     pixels = 16384 },
+            @{ name = "U"; off = 16384; pixels = 4096 },
+            @{ name = "V"; off = 20480; pixels = 4096 })
+    } else {
+        if ($Tiles4 -ne 64) {
+            Write-Output ("FAIL: unknown tiles-4 geometry " + $Tiles4 + " (only 64 is committed)"); exit 1
+        }
+        # P4-4: 256x128 2x2-tile keyframe (four 128x64 tiles; uniform 2x2).
+        $artifactName = "structural_keyframe_256x128_tiles4.obu"
+        $reconName = "keyframe_256x128_tiles4_recon.raw"
+        $raw = Join-Path $temp "decode4_tiles4_256x128.raw"
+        $label = "TILES4"
+        $desc = "256x128 2x2 tiles (4 tiles)"
+        $total = 49152
+        $planes = @(
+            @{ name = "Y"; off = 0;     pixels = 32768 },
+            @{ name = "U"; off = 32768; pixels = 8192 },
+            @{ name = "V"; off = 40960; pixels = 8192 })
+    }
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $reconName)
+    Write-Output ($label + " tile keyframe i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 1 frame)"
+
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne $total) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want " + $total + ")"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne $total) {
+        Write-Output ("FAIL: committed " + $label + " recon has " + $recon.Length + " bytes (want " + $total + ")"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed " + $label + " recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output ($label + " CONTENT 1:1: " + $desc + " (Y, U, V) all byte-exact")
         exit 0
     }
     exit 6
