@@ -8703,7 +8703,9 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   ABI). Matrix PASS 39 FAIL 0 SKIP 0 (A 21, B 15, C 3; new B-14
   artifact_grid_176x144, B-15 artifact_grid_1280x720); matrix doc
   regenerated (66 lines / 12,955 B at fbd3866); matrix script 379 lines /
-  362 nb / 22,965 B. NB: non-test src +587 added / -256 superseded (net
+  362 nb / 22,965 B (both are the 4d79008 state - corrected forward: at
+  fbd3866 matrix doc 68 lines / 13,961 B sha DE086373...; script 382 lines
+  / 365 nb / 24,050 B sha 6F0832B6...). NB: non-test src +587 added / -256 superseded (net
   +331): l6 494 + l7 71 + l20 13 + cli 9; tests/tools test_p4_3 +251/-96;
   test_cli +42/-32; matrix ps1 +11/-8; matrix doc +9/-7; cumulative P4
   non-test src added 2,246 + 587 = 2,833 nb. RED: compile C2039

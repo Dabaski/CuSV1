@@ -593,7 +593,7 @@ ceiling, not a working encoder.
   29 .obu + 17 raws; both decode ffmpeg 8.0.1 libdav1d AND libaom-av1 diff
   0; CLI regenerates both byte-for-byte; matrix PASS 39 FAIL 0 SKIP 0
   (A21 B15 C3; new B-14 artifact_grid_176x144, B-15 artifact_grid_1280x720;
-  matrix doc 66 lines / 12,955 B; script 379 lines / 362 nb / 22,965 B).
+  matrix doc 68 lines / 13,961 B sha DE086373...; script 382 lines / 365 nb / 24,050 B sha 6F0832B6...; the 66/12,955 and 379/22,965 figures in earlier notes are the 4d79008 state, corrected forward).
   RED: compile C2039 keyframeGridGeometryValid/keyframeGridLeafCount;
   updated reader vs old all-NONE encoder on 176x144 read alias 0->HORZ
   instead of SPLIT + old pAbove[64] SIGSEGV on 1280x720; &15 clamp real
@@ -621,6 +621,21 @@ ceiling, not a working encoder.
   A/C stay txDepth 0 -> emitting carried TX state moves B/D/D2/E/E2/F1/F2
   + recons (named re-baseline), updates dtrace9/l19/CLI/matrix; 9 keyframes
   + forced structural_inter_64* stay unchanged unless forced path wired.
+  Recorded discrepancies: 48x48/64x80 are admitted (predicate + live CLI
+  exit 0) but NOT in the read-back matrix (read-back covers 80x64 5
+  leaves, 64x96 9, 32x32 4, 176x144 17, 1280x720 300, 128x64/128x128/
+  176x168/192x128, mono 128x64/80x64); message 'test_p4_3 +251/-96 (451
+  nb)' - measured added non-blank 251 / deleted 96 (net +155; 217 -> 372
+  nb, 229 -> 392 lines); '+3 P4-3 cases/+66,777' belongs to 4d79008
+  (at fbd3866 +4 cases 3->7, l6 428->432, assertions 634,023->571,836 =
+  -62,187 from replacing the 3-case flat 66,777 read-back with the
+  7-case 4,590 recursive oracle); src/l20_api/include/cusv1/av1_gpu_enc.h:57
+  stale 'P4-8 keyframe walk: 64x64 only' (recorded, not edited); new
+  artifacts drop the structural_keyframe_grid_ prefix; uninvestigated
+  observation: zero-content CLI probe 48x48 -> 529 B obu (3,456 B recon,
+  ffmpeg 0 differing) vs 64x80/80x64 -> 39 B and 48x64/64x48 -> 133 B
+  (48x48 admitted but uncommitted/not read-back-tested - flagged for
+  P4-3b/P4-4).
   NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
   P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
