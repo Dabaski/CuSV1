@@ -93,6 +93,15 @@ static const AomCdfProb
 static const AomCdfProb wedge_idx_cdf_default[BLOCK_SIZES_ALL][CDF_SIZE(16)] = {
 #include "inter_wedge_idx_cdfs_default.inc"
 };
+static const AomCdfProb interintra_cdf_default[BlockSize_GROUPS][CDF_SIZE(2)] = {
+#include "inter_interintra_cdfs_default.inc"
+};
+static const AomCdfProb interintra_mode_cdf_default[BlockSize_GROUPS][CDF_SIZE(INTERINTRA_MODES)] = {
+#include "inter_interintra_mode_cdfs_default.inc"
+};
+static const AomCdfProb wedge_interintra_cdf_default[BLOCK_SIZES_ALL][CDF_SIZE(2)] = {
+#include "inter_wedge_interintra_cdfs_default.inc"
+};
 static const AomCdfProb skip_mode_cdfs_default[SKIP_MODE_CONTEXTS][CDF_SIZE(2)] = {
 #include "inter_skip_mode_cdfs_default.inc"
 };
@@ -136,6 +145,10 @@ void initDefaultInterFrameContext(InterFc* fc) {
     std::memcpy(fc->compound_type_cdf, compound_type_cdf_default,
                 sizeof(compound_type_cdf_default));
     std::memcpy(fc->wedge_idx_cdf, wedge_idx_cdf_default, sizeof(wedge_idx_cdf_default));
+    std::memcpy(fc->interintra_cdf, interintra_cdf_default, sizeof(interintra_cdf_default));
+    std::memcpy(fc->interintra_mode_cdf, interintra_mode_cdf_default, sizeof(interintra_mode_cdf_default));
+    std::memcpy(fc->wedge_interintra_cdf, wedge_interintra_cdf_default,
+                sizeof(wedge_interintra_cdf_default));
     std::memcpy(fc->skip_mode_cdfs, skip_mode_cdfs_default, sizeof(skip_mode_cdfs_default));
     std::memcpy(fc->intra_inter_cdf, intra_inter_cdf_default, sizeof(intra_inter_cdf_default));
     std::memcpy(fc->switchable_interp_cdf, switchable_interp_cdf_default,
@@ -1146,6 +1159,49 @@ void writeCompoundMode(AomWriter* w, InterFc* fc, const InterMbD* xd, const Inte
         } else {
             assert(mbmi->interinter_type == COMPOUND_DIFFWTD);
             writeDiffwtdMaskType(w, mbmi->mask_type);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P2-15b: the inter-intra symbol writer (entropy_coding.c:5241-5269).
+// ---------------------------------------------------------------------------
+namespace {
+
+// eb_size_group_lookup (common_utils.c:36-37): bsize -> BlockSize_GROUPS.
+const std::uint8_t kL7SizeGroup[BLOCK_SIZES_ALL] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3,
+                                                    3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2};
+
+// svt_aom_is_interintra_allowed_bsize/mode/ref (mode_decision.h:142-155),
+// composed as svt_aom_is_interintra_allowed (entropy_coding.c:4923-4928).
+inline int isInterIntraAllowedL7(const InterMbMi* mbmi, BlockSize bsize) {
+    const int mode = (int)mbmi->mode;
+    return bsize >= BLOCK_8X8 && bsize <= BLOCK_32X32 && mode >= (int)NEARESTMV && mode < (int)NEAREST_NEARESTMV &&
+        mbmi->ref_frame[0] > INTRA_FRAME && mbmi->ref_frame[1] <= INTRA_FRAME;
+}
+
+}  // namespace
+
+// write_intra_inter / the inter-intra arm of write_modes_b
+// (entropy_coding.c:5241-5269). The SPS flag is the outer gate; then the
+// is_interintra_allowed block predicate; then the session flag, the mode,
+// the wedge-used flag and the 16-way wedge index.
+void writeInterIntraBlock(AomWriter* w, InterFc* fc, const InterMbMi* mbmi, BlockSize bsize,
+                          int enableInterintraCompound) {
+    if (!enableInterintraCompound || !isInterIntraAllowedL7(mbmi, bsize)) {
+        return;
+    }
+    const int interintra = mbmi->is_interintra_used;
+    const int bsize_group = kL7SizeGroup[bsize];
+    odEcWriteSymbol(w, interintra, fc->interintra_cdf[bsize_group], 2);
+    if (interintra) {
+        odEcWriteSymbol(w, mbmi->interintra_mode, fc->interintra_mode_cdf[bsize_group],
+                        INTERINTRA_MODES);
+        if (kL7WedgeBits[bsize] > 0) {
+            odEcWriteSymbol(w, mbmi->use_wedge_interintra, fc->wedge_interintra_cdf[bsize], 2);
+            if (mbmi->use_wedge_interintra) {
+                odEcWriteSymbol(w, mbmi->interintra_wedge_index, fc->wedge_idx_cdf[bsize], 16);
+            }
         }
     }
 }

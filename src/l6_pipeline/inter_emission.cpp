@@ -152,10 +152,17 @@ void fillSearchedLeafCarriers(InterGridState& s, int leafIndex, const InterSearc
     entropy::InterMbMi& mb = s.mbmi[leafIndex];
     mb.mode = static_cast<entropy::PredictionMode>(plan.mode);
     mb.ref_frame[0] = LAST_FRAME;
-    mb.ref_frame[1] = NONE_FRAME;
+    // P2-15b: an inter-intra block carries ref_frame[1] = INTRA_FRAME (the
+    // reference's write_modes_b sets it before the II symbol block); the
+    // single-ref tree still sees has_second_ref false (rf[1] > INTRA_FRAME).
+    mb.ref_frame[1] = plan.isInterintraUsed ? INTRA_FRAME : NONE_FRAME;
     mb.interp_filters = plan.interpFilters;  // P2-15: decided filter pack (0 = regular)
     mb.motion_mode = (entropy::MotionMode)plan.motionMode;
     mb.num_proj_ref = plan.numProjRef;
+    mb.is_interintra_used = plan.isInterintraUsed ? 1 : 0;
+    mb.interintra_mode = (int)plan.interintraMode;
+    mb.use_wedge_interintra = plan.useWedgeInterintra ? 1 : 0;
+    mb.interintra_wedge_index = (int)plan.interintraWedgeIndex;
     mb.compound_idx = 0;
     mb.comp_group_idx = 0;
     mb.skip_mode = 0;
@@ -529,6 +536,14 @@ void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* 
         entropy::encodeMv(0 /* frm_hdr.force_integer_mv */, w, mv, refMv, &g.ifc.nmvc,
                           (int)plan.allowHighPrecisionMv);
     }
+    // P2-15b: the inter-intra symbol block (entropy_coding.c:5241-5269) at the
+    // reference position: after the MV suffix and before write_motion_mode.
+    // The SPS enable_interintra_compound is the outer gate; the per-block
+    // is_interintra_allowed predicate inside the writer. A non-wedge 32x32
+    // inter-intra block still emits the wedge_interintra flag 0 (the wedge
+    // mask/index family is a named P2-15b gap).
+    entropy::writeInterIntraBlock(w, &g.ifc, &g.mbmi[leafIndex], entropy::BLOCK_32X32,
+                                  (int)plan.enableInterintraCompound);
     // P2-13: write_motion_mode (entropy_coding.c:1201-1217), after the MV
     // suffix and before the compound group / interp filter positions. The
     // decoder derives overlappable_neighbors from its decoded neighbours, so

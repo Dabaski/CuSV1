@@ -267,6 +267,40 @@ std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_b
                                           pixels::Plane* recon1V = nullptr,
                                           pipeline::InterGridDecision* gridOut = nullptr);
 
+// P2-15b: artifact F2 (inter-intra on the top-left 32x32 leaf) - the searched
+// 2x2 two-frame stream. Same composition as encodeSearchedInterIfsFrame
+// (frame 0 = CS4 S=32 keyframe; frame 0 recon border-extended 8 px), except:
+//   - frame 1 source = the CS4 shift (down 4 luma / 2 chroma rows) BLENDED
+//     50/50 with 128: (shifted + 128 + 1) >> 1, so a top-left inter-intra
+//     block's DC-mask blend of the inter prediction and the 128-default intra
+//     predictor reproduces the source;
+//   - the SPS enable_interintra_compound = 1 (SPS payload ...9c 30 21) and
+//     the frame-header interpolation_filter = EIGHTTAP_REGULAR (0);
+//   - decideInterGrid2x2 runs with enableInterintra = 1: the l16
+//     interIntraSearch driver injects the inter-intra candidate for the
+//     top-left leaf; the chosen TL leaf is NEWMV mv (26,-4) with
+//     is_interintra_used = 1, interintra_mode = DC (0), non-wedge; TR is
+//     NEWMV mv (36,-6), BL/BR NEARESTMV mv (26,-4), all non-II and paying the
+//     interintra_cdf session flag 0 rate;
+//   - emission writes writeInterIntraBlock per leaf after the MV suffix
+//     (TL: flag 1 + mode 0 + wedge flag 0; TR/BL/BR: flag 0) and the l19
+//     adapter combines the inter prediction with the top-left intra
+//     predictor per component mask.
+// The optional recon0*/recon1* outputs carry frame 0 (CS4 keyframe, pad 16)
+// and frame 1 (II inter, pad 8) recons for the committed
+// inter_search64_interintra_recon.raw (12,288 B = F0 Y/U/V + F1 Y/U/V).
+// Returns 0 on geometry / decision-oracle / assembly failure. Output:
+// committed structural_inter_search64_interintra.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchII 64).
+std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                         pixels::Plane* recon0Y = nullptr,
+                                         pixels::Plane* recon0U = nullptr,
+                                         pixels::Plane* recon0V = nullptr,
+                                         pixels::Plane* recon1Y = nullptr,
+                                         pixels::Plane* recon1U = nullptr,
+                                         pixels::Plane* recon1V = nullptr,
+                                         pipeline::InterGridDecision* gridOut = nullptr);
+
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
 // frame-0 source (64x64 / 32x32):

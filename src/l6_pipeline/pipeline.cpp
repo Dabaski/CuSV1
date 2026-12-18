@@ -2542,7 +2542,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
-                       int ifsLevel) {
+                       int ifsLevel, int interintraLevel) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -2558,6 +2558,9 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // P2-15: IFS emission is the searched 2x2 grid cell only (the switchable
     // frame-header field + the per-leaf write_mb_interp_filter symbols).
     assert(ifsLevel == 0 || (lumaB == 32 && searchedGrid != nullptr && motionModeLevel == 0));
+    // P2-15b: inter-intra emission is the searched 2x2 grid cell only; the
+    // enabled cell carries the per-leaf writeInterIntraBlock symbols.
+    assert(interintraLevel == 0 || (lumaB == 32 && searchedGrid != nullptr && motionModeLevel == 0));
     assert(srcY.width() == 64 && srcY.height() == 64);
     assert(srcU.width() == 32 && srcU.height() == 32);
     assert(srcV.width() == 32 && srcV.height() == 32);
@@ -2977,6 +2980,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         : (std::uint8_t)0;  // EIGHTTAP_REGULAR
                     plan.enableDualFilter = 0;
                     for (int k = 0; k < 8; ++k) plan.gmWmtype[k] = 0;
+                    // P2-15b: the inter-intra plan (TL cell: is_interintra_used on
+                    // the decided block; other leaves carry 0); the SPS bit is
+                    // the emission switch.
+                    plan.isInterintraUsed = (std::uint8_t)(blk.block_mi.is_interintra_used ? 1 : 0);
+                    plan.interintraMode = (std::uint8_t)blk.block_mi.interintra_mode;
+                    plan.useWedgeInterintra = (std::uint8_t)(blk.block_mi.use_wedge_interintra ? 1 : 0);
+                    plan.interintraWedgeIndex = (std::uint8_t)blk.block_mi.interintra_wedge_index;
+                    plan.enableInterintraCompound = (interintraLevel != 0) ? 1 : 0;
                     writeSearchedInterGridLeaf(w, fc, zi, plan);
                 } else {
                     writeForcedInterGridLeaf(w, fc, zi);

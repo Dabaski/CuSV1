@@ -63,6 +63,9 @@ enum InterpFilter {
 #define SKIP_MODE_CONTEXTS 3                   // definitions.h:1315
 #define COMP_INDEX_CONTEXTS 6                  // definitions.h:1316
 #define COMP_GROUP_IDX_CONTEXTS 6              // definitions.h:1317
+// cabac_context_model.h:227 / definitions.h:1241 (P2-15b inter-intra).
+#define BlockSize_GROUPS 4
+#define INTERINTRA_MODES 4
 // definitions.h:1238-1245 (COMPOUND_TYPE) + :1273 (MAX_DIFFWTD_MASK_BITS).
 constexpr int COMPOUND_AVERAGE = 0;
 constexpr int COMPOUND_DISTWTD = 1;
@@ -229,6 +232,12 @@ struct InterMbMi {
     int wedge_index;                 // interinter_comp.wedge_index
     int wedge_sign;                  // interinter_comp.wedge_sign
     int mask_type;                   // interinter_comp.mask_type
+    // P2-15b: block_mi inter-intra fields (block_structures.h:80-83) the
+    // writeInterIntraBlock gate + symbol walk read.
+    int is_interintra_used;          // block_mi.is_interintra_used
+    int interintra_mode;             // block_mi.interintra_mode
+    int use_wedge_interintra;        // block_mi.use_wedge_interintra
+    int interintra_wedge_index;      // block_mi.interintra_wedge_index
 };
 
 // InterFc - the FRAME_CONTEXT inter surface (cabac_context_model.h:278-:326
@@ -254,6 +263,10 @@ struct InterFc {
     AomCdfProb comp_group_idx_cdf[COMP_GROUP_IDX_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb compound_type_cdf[BLOCK_SIZES_ALL][CDF_SIZE(MASKED_COMPOUND_TYPES)];
     AomCdfProb wedge_idx_cdf[BLOCK_SIZES_ALL][CDF_SIZE(16)];
+    // P2-15b: the inter-intra CDF families (cabac_context_model.h:337-340).
+    AomCdfProb interintra_cdf[BlockSize_GROUPS][CDF_SIZE(2)];
+    AomCdfProb interintra_mode_cdf[BlockSize_GROUPS][CDF_SIZE(INTERINTRA_MODES)];
+    AomCdfProb wedge_interintra_cdf[BLOCK_SIZES_ALL][CDF_SIZE(2)];
     AomCdfProb skip_mode_cdfs[SKIP_MODE_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb intra_inter_cdf[INTRA_INTER_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb switchable_interp_cdf[SWITCHABLE_FILTER_CONTEXTS][CDF_SIZE(SWITCHABLE_FILTERS)];
@@ -466,6 +479,24 @@ void writeCompoundMode(AomWriter* w, InterFc* fc, const InterMbD* xd, const Inte
                        BlockSize bsize, int enableMaskedCompound, int enableJntComp,
                        int curFrameIndex, int bckFrameIndex, int fwdFrameIndex,
                        int enableOrderHint, int orderHintBits);
+
+// == P2-15b: the inter-intra symbol writer (entropy_coding.c:5241-5269) ==
+// The block between the MV suffix and write_motion_mode in write_modes_b:
+//   when seq_header.enable_interintra_compound && is_interintra_allowed(mbmi):
+//     [is_interintra_used (2) at interintra_cdf[bsize_group]]
+//     if used:
+//       [interintra_mode (4) at interintra_mode_cdf[bsize_group]]
+//       if is_interintra_wedge_used(bsize):
+//         [use_wedge_interintra (2) at wedge_interintra_cdf[bsize]]
+//         if used: [interintra_wedge_index (16) at wedge_idx_cdf[bsize]]
+// is_interintra_allowed (entropy_coding.c:4923-4928) = bsize in
+// BLOCK_8X8..BLOCK_32X32, mode in NEARESTMV..NEWMV (SINGLE_INTER_MODE range),
+// ref_frame[0] > INTRA_FRAME && ref_frame[1] <= INTRA_FRAME.
+// is_interintra_wedge_used (inter_prediction.c:2026-2028) reads
+// wedge_params_lookup[bsize].bits: 4 for BLOCK_8X8..BLOCK_32X32 (incl. the
+// 8x32/32x8 rects), 0 elsewhere.
+void writeInterIntraBlock(AomWriter* w, InterFc* fc, const InterMbMi* mbmi, BlockSize bsize,
+                          int enableInterintraCompound);
 
 // initDefaultInterFrameContext - the inter surface's COPY_CDF extract of
 // svt_aom_init_mode_probs (cabac_context_model.c:734-:788): fills the

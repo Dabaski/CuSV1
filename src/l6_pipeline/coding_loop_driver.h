@@ -108,6 +108,7 @@ struct BlockModeInfo {
     std::uint32_t interp_filters;
     std::uint8_t motion_mode;
     std::uint8_t interintra_mode;
+    std::int8_t interintra_wedge_index;
     std::int8_t angle_delta[2];  // PLANE_TYPES (rate_est.h:141 = 2, the
                                  // macro shadows the enum; see the A6C
                                  // header note)

@@ -90,6 +90,13 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     // these two families is replaced by the default extract.
     copyFamily(syn->compound_type_cdf, ifc->compound_type_cdf);
     copyFamily(syn->wedge_idx_cdf, ifc->wedge_idx_cdf);
+    // P2-15b: the inter-intra rate families (inter_intra_fac_bits,
+    // inter_intra_mode_fac_bits, wedge_inter_intra_fac_bits and the wedge_idx
+    // family above) now come from the real l7 default extract; the pre-P2-15b
+    // uniform-row placeholders are gone.
+    copyFamily(syn->interintra_cdf, ifc->interintra_cdf);
+    copyFamily(syn->interintra_mode_cdf, ifc->interintra_mode_cdf);
+    copyFamily(syn->wedge_interintra_cdf, ifc->wedge_interintra_cdf);
     copyFamily(syn->motion_mode_cdf, ifc->motion_mode_cdf);
     copyFamily(syn->obmc_cdf, ifc->obmc_cdf);
     copyFamily(syn->compound_index_cdf, ifc->compound_index_cdf);
@@ -104,9 +111,8 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     l16_rdo::NmvContext ndvc;
     std::memcpy(&ndvc, &ifc->nmvc, sizeof(ndvc));
 
-    // --- families the l7 split does not carry: uniform rows (P2-15's
-    // inter-intra / II families; unused by the single-ref and compound-avg /
-    // masked fast cost paths; named deviation, see header).
+    // --- families outside the inter surface: uniform rows (the intra
+    // prediction/coefficient side; unused by the inter fast cost paths).
     for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
         fillUniformRow(syn->y_mode_cdf[i], 13 /* INTRA_MODES */);
     }
@@ -126,14 +132,6 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     fillUniformRow(syn->wiener_restore_cdf, 2);
     fillUniformRow(syn->sgrproj_restore_cdf, 2);
     fillUniformRow(syn->intrabc_cdf, 2);
-    for (int i = 0; i < 22 /* BLOCK_SIZES_ALL */; ++i) {
-        fillUniformRow(syn->wedge_interintra_cdf[i], 2);
-    }
-    for (int i = 0; i < 4 /* BlockSize_GROUPS */; ++i) {
-        fillUniformRow(syn->interintra_cdf[i], 2);
-        fillUniformRow(syn->interintra_mode_cdf[i], 4 /* INTERINTRA_MODES */);
-    }
-
     l16_rdo::FcTokenCdfs token;
     std::memset(&token, 0, sizeof(token));
 

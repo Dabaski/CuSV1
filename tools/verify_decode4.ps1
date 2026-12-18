@@ -120,6 +120,21 @@
 #    smooth-filter subpel prediction. Both frames are compared plane-by-plane
 #    (6 planes) against the committed inter_search64_ifs_recon.raw (12,288 B
 #    = frame 0 Y/U/V + frame 1 Y/U/V, pinned by the l19 P2-15a test))
+#         pwsh tools/verify_decode4.ps1 [-InterSearchII 64]
+#   (the P2-15b inter-intra inter mode: artifact F2 - the committed
+#    structural_inter_search64_interintra.obu two-frame stream; frame 0 is the
+#    CS4 S=32 keyframe walk (same fixture as artifact B/F1) and frame 1 the
+#    searched 2x2 inter walk over the (CS4 shift + 128 + 1) >> 1 source with
+#    SPS enable_interintra_compound = 1 (SPS payload ...9c 30 21) and regular
+#    interpolation filter. The top-left 32x32 leaf is decoded as an
+#    inter-intra block (is_interintra_used 1, interintra_mode DC 0, wedge flag
+#    0, NEWMV mv (26,-4)); TR/BL/BR are ordinary inter leaves carrying the
+#    interintra session flag 0 (TR NEWMV (36,-6); BL/BR NEARESTMV (26,-4)).
+#    Both frames are compared plane-by-plane (6 planes) against the committed
+#    inter_search64_interintra_recon.raw (12,288 B = frame 0 Y/U/V + frame 1
+#    Y/U/V, pinned by the l19 P2-15b test), so the decoder exercises the
+#    interintra_cdf mode/mode-cdf symbols at the TL and the combineInterintra
+#    prediction through the real dav1d path)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -133,7 +148,8 @@ param(
     [int]$InterSearchW = -1,
     [int]$InterSearchG = -1,
     [int]$InterSearchG2 = -1,
-    [int]$InterSearchF = -1
+    [int]$InterSearchF = -1,
+    [int]$InterSearchII = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -444,6 +460,66 @@ if ($InterSearchF -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "INTER-SEARCH-IFS CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+if ($InterSearchII -ge 0) {
+    if ($InterSearchII -ne 64) {
+        Write-Output ("FAIL: unknown inter-search-interintra geometry " + $InterSearchII + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64_interintra.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_interintra_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64_interintra.raw"
+    Write-Output ("inter-search-interintra i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Both frames compare against the committed
+    # inter_search64_interintra_recon.raw: frame 0 = CS4 keyframe recon;
+    # frame 1 = inter-intra inter walk recon (TL DC inter-intra block, other
+    # leaves ordinary inter; the decoder derives the same combineInterintra
+    # prediction as the l19 adapter).
+    $planes = @(
+        @{ name = "F0.Y"; off = 0;     pixels = 4096 },
+        @{ name = "F0.U"; off = 4096;  pixels = 1024 },
+        @{ name = "F0.V"; off = 5120;  pixels = 1024 },
+        @{ name = "F1.Y"; off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 12288) {
+        Write-Output ("FAIL: committed inter-intra recon has " + $recon.Length + " bytes (want 12288)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed inter-intra recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH-INTERINTRA CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
         exit 0
     }
     exit 6

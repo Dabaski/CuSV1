@@ -138,6 +138,12 @@ struct MdCand {
     std::uint8_t mask_type;
     std::uint8_t comp_group_idx;
     std::uint8_t compound_idx;
+    // P2-15b: the candidate's inter-intra fields (block_mi.is_interintra_used /
+    // interintra_mode / use_wedge_interintra / interintra_wedge_index); the
+    // fastCost callable projects them onto the inter-fast-cost II rate block.
+    std::uint8_t interintra_mode;
+    std::uint8_t use_wedge_interintra;
+    std::uint8_t interintra_wedge_index;
 };
 
 // The ModeDecisionCandidateBuffer window. fast_cost/full_cost are the

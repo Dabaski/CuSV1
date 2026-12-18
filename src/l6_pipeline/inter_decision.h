@@ -108,6 +108,17 @@ struct InterDecisionInput {
     // filter pack back onto the candidate and charges the switchable rate in
     // the fast cost. 0 keeps every pre-P2-15 cell byte-identical.
     std::uint8_t enableIfs;
+    // P2-15b: inter-intra on the top-left 32x32 leaf (artifact F2 cell).
+    // enableInterintra = 1 sets SPS enable_interintra_compound = 1, runs the
+    // reference inj_non_simple_modes II injection through the real
+    // l16_rdo::interIntraSearch driver (interintra mode/wedge pick + the
+    // combineInterintra prediction against the top-left 128-default intra
+    // predictors), and charges the II rate in the fast cost for every 32x32
+    // candidate. Restricted to the top-left leaf (px == 0 && py == 0): the
+    // other three leaves have no current-frame reconstructed neighbour arrays
+    // in this decision state (named deviation); they still emit the session
+    // flag 0. 0 keeps every pre-P2-15b cell byte-identical.
+    std::uint8_t enableInterintra;
     std::int32_t qindex;            // 100
     std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
     std::uint8_t allowHighPrecisionMv;  // 1
@@ -144,6 +155,12 @@ struct InterDecisionCand {
     // P2-15: the candidate's selected interpolation filter pack after IFS
     // (broadcast EIGHTTAP_REGULAR = 0 when IFS is off).
     std::int32_t interpFilters;
+    // P2-15b: the candidate's inter-intra fields (the dtrace8 hybrid rows
+    // echo them into the compiled-SVT fast-cost replay).
+    std::int32_t isInterintraUsed;
+    std::int32_t interintraMode;
+    std::int32_t useWedgeInterintra;
+    std::int32_t interintraWedgeIndex;
 };
 
 struct InterDecisionTrace {

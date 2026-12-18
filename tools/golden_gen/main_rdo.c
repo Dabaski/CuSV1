@@ -2659,6 +2659,145 @@ static void emit_inter_grid_ifs_decision(void) {
     // Restore the pre-IFS sentinel so the table's state is as dt_init left it.
     g_me.switchable_interp_fac_bitss[0][0] = 777;
 }
+
+// P2-15b: the inter-intra decision rows on the blended-CS4 2x2 grid (the
+// artifact-F2 fixture with the SPS enable_interintra_compound = 1). The fast
+// cost is the COMPILED-SVT svt_aom_inter_fast_cost: because the SPS bit is on,
+// every allowed 32x32 candidate pays interintra_cdf[group][is_interintra_used]
+// (and the mode / wedge terms for inter-intra candidates); the TL leaf also
+// carries the two inter-intra twins of its simple candidates. The row echoes
+// the port driver's measured fixture inputs (modeCtx, refMvCount, stack
+// weights, neighbour ref counts, the ME triple) and the candidate descriptors
+// (including the inter-intra fields), and prints the compiled-SVT fast costs
+// and the strict-< first-min chosen index. Row layout:
+//   dtrace8 leaf lambda nc meMv meFpMv meSad modeCtx refMvCount ov
+//           w[4] nrc[8]
+//           { mode rf0 rf1 mv0 pred0 drl mm npr filt iiUsed iiMode useWedge iiWedge luma }*
+//           chosen { cost }*
+struct Dt8Cand {
+    int mode, rf0, rf1, mv0, pred0, drl, mm, npr, filt;
+    int iiUsed, iiMode, useWedge, iiWedge;
+    uint64_t lumaDist;
+};
+
+static void dt8_emit(int leafIdx, uint64_t lambda, int nc, const struct Dt8Cand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, int ov,
+                     const int weights[4], const int nrc[8]) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    blk.overlappable_neighbors = (uint32_t)ov;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = (uint32_t)cands[i].filt;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = (MotionMode)cands[i].mm;
+        cand.block_mi.num_proj_ref = (uint8_t)cands[i].npr;
+        cand.block_mi.is_interintra_used = (uint8_t)cands[i].iiUsed;
+        cand.block_mi.interintra_mode = (InterIntraMode)cands[i].iiMode;
+        cand.block_mi.use_wedge_interintra = (uint8_t)cands[i].useWedge;
+        cand.block_mi.interintra_wedge_index = (int8_t)cands[i].iiWedge;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace8 %d %llu %d %d %d %u %d %d %d", leafIdx, (unsigned long long)lambda, nc, meMv,
+           meFpMv, meSad, modeCtx, refMvCount, ov);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0,
+               cands[i].rf1, cands[i].mv0, cands[i].pred0, cands[i].drl, cands[i].mm, cands[i].npr,
+               cands[i].filt, cands[i].iiUsed, cands[i].iiMode, cands[i].useWedge, cands[i].iiWedge,
+               (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_ii_decision(void) {
+    dt_init_default_tables();
+    // The SPS enable_interintra_compound bit: every allowed 32x32 candidate
+    // pays the interintra_cdf session-flag rate (and inter-intra candidates pay
+    // the mode / wedge terms).
+    g_scs.seq_header.enable_interintra_compound = 1;
+    g_ppcs.frm_hdr.interpolation_filter = EIGHTTAP_REGULAR;
+    // Leaf 0 (TL): the inter-intra leaf. Candidates: NEARESTMV (0,0) and
+    // NEWMV (26,-4) = packed -262118, each with an inter-intra twin carrying
+    // is_interintra_used 1, interintra_mode DC (0), non-wedge, ref_frame[1]
+    // INTRA_FRAME. The NEWMV inter-intra twin wins (cost 2,527,390).
+    {
+        static const struct Dt8Cand c[4] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 776928ULL},
+            {13, LAST_FRAME, INTRA_FRAME, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31632ULL},
+            {16, LAST_FRAME, NONE_FRAME, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 789184ULL},
+            {16, LAST_FRAME, INTRA_FRAME, -262118, 0, 0, 0, 0, 0, 1, 0, 0, 0, 13872ULL},
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt8_emit(0, 33847ULL, 4, c, -262118, 24, 47780u, 0, 0, 0, w, nrc);
+    }
+    // Leaf 1 (TR): non-II. NEARESTMV (26,-4) inherited from TL's chosen MV;
+    // NEWMV (36,-6) = -393180 pred (26,-4) = -262118; chosen NEWMV.
+    {
+        static const struct Dt8Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 798368ULL},
+            {16, LAST_FRAME, NONE_FRAME, -393180, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 787552ULL},
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt8_emit(1, 33847ULL, 2, c, -393180, 24, 44924u, 50, 1, 1, w, nrc);
+    }
+    // Leaf 2 (BL): NEARESTMV (26,-4); NEWMV (16,-28) = -1834992 pred (26,-4);
+    // chosen NEARESTMV.
+    {
+        static const struct Dt8Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 728272ULL},
+            {16, LAST_FRAME, NONE_FRAME, -1834992, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 959312ULL},
+        };
+        static const int w[4] = {688, 644, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt8_emit(2, 33847ULL, 2, c, -1834992, -2097128, 56116u, 50, 2, 1, w, nrc);
+    }
+    // Leaf 3 (BR): NEARESTMV (26,-4); NEWMV (16,-28) pred (26,-4); chosen
+    // NEARESTMV.
+    {
+        static const struct Dt8Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1986816ULL},
+            {16, LAST_FRAME, NONE_FRAME, -1834992, -262118, 0, 0, 0, 0, 0, 0, 0, 0, 2530496ULL},
+        };
+        static const int w[4] = {692, 688, 0, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt8_emit(3, 33847ULL, 2, c, -1834992, -2097128, 146532u, 84, 2, 2, w, nrc);
+    }
+}
 // ===========================================================================
 // Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
 // ---------------------------------------------------------------------------
@@ -3230,5 +3369,6 @@ int main(void) {
     emit_inter_grid_gm_decision();      // P2-14a: appended after the warped rows
     emit_inter_grid_gm_rot_decision();  // P2-14b: appended after the GM rows
     emit_inter_grid_ifs_decision();     // P2-15a: appended after the GM-ROT rows
+    emit_inter_grid_ii_decision();      // P2-15b: appended after the IFS rows
     return 0;
 }

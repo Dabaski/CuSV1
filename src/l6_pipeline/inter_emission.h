@@ -113,6 +113,15 @@ struct InterSearchedLeafPlan {
     std::uint8_t interpolationFilter;
     std::uint8_t enableDualFilter;
     std::int32_t gmWmtype[8];
+    // P2-15b: inter-intra. isInterintraUsed carries block_mi.is_interintra_used;
+    // interintraMode/useWedgeInterintra/interintraWedgeIndex carry the decided
+    // block_mi fields; enableInterintraCompound is the SPS bit (the
+    // writeInterIntraBlock outer gate). All zero for the pre-P2-15b cells.
+    std::uint8_t isInterintraUsed;
+    std::uint8_t interintraMode;
+    std::uint8_t useWedgeInterintra;
+    std::uint8_t interintraWedgeIndex;
+    std::uint8_t enableInterintraCompound;
 };
 void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
                                 const InterSearchedLeafPlan& plan);

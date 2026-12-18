@@ -11,12 +11,30 @@
 // headers do not coexist in the reverse order in one TU (found in the a1 RED). Downward
 // seam: this uses the l6 contract + the l17 impl; neither l6 nor l17 includes this.
 #include "enc_prediction.h"            // l17: encMakeInterPredictor, getConvParamsNoRound, ScaleFactors, kRefNoScale, Mv, ConvolveParams
+#include <intra.h>                     // P2-15b: the top-left intra predictor (l4)
 #include "inter_prediction_adapter.h"  // l6 contract types (coding_loop_driver.h) + this adapter's declaration
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 
 namespace l19_encoder {
+
+namespace {
+
+// P2-15b: the intra predictor for an inter-intra block at the top-left picture
+// origin, where every neighbour is unavailable. The AV1 spec 7.11.2.2
+// unavailable-edge defaults are above 127 / left 129 / corner 128, so the
+// four INTERINTRA_MODES resolve to DC 128, V 127, H 129 and SMOOTH from
+// 127/129. buildIntraPredictors implements that resolution (the reference
+// build_intra_predictors, enc_intra_prediction.c:86-225), so the l19 combine
+// below uses the same intra predictors the decoder derives.
+void fillTopLeftIntra(int intraMode, int bw, int bh, std::uint8_t* dst, int stride) {
+    std::uint8_t dummy[32] = {0};
+    intra::buildIntraPredictors(dst, stride, intraMode, 0, bw, bh, 128, dummy, 0, 0, dummy, 0, 0,
+                                intra::NeighborContext(), -1, false);
+}
+
+}  // namespace
 
 void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
                          const pipeline::cl::InterPredictionArgs& a,
@@ -598,9 +616,45 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
             }
         }
     }
+
+    // P2-15b: inter-intra arm. The plain single-ref inter prediction above
+    // wrote the inter part into dst; now combine it with the top-left intra
+    // predictor per component mask through the landed
+    // inter::combineInterintra (inter_prediction.c:2479-2509), which uses the
+    // mode mask (get_ii_mask) rather than a uniform average. 8-bit 4:2:0,
+    // 32x32 luma leaf + 16x16 chroma planes, non-wedge (the wedge mask family
+    // is a named P2-15b gap); the driver oracle pins interintra_mode = DC.
+    if (a.blk != nullptr && a.blk->block_mi.is_interintra_used != 0) {
+        assert(a.is_16bit == 0);
+        assert((int)a.bsize == (int)l17_inter::BLOCK_32X32);
+        const int mode = (int)a.blk->block_mi.interintra_mode;
+        const int intraMode = inter::kInterintraToIntraMode[mode];
+        static thread_local std::uint8_t intraBuf[32 * 32];
+        if ((a.component_mask & kLumaMask) != 0 && recon_y != nullptr) {
+            fillTopLeftIntra(intraMode, 32, 32, intraBuf, 32);
+            std::uint8_t* const ii_dst_y =
+                recon_y + a.blk_org_x + static_cast<std::size_t>(a.blk_org_y) * recon_y_stride;
+            inter::combineInterintra(mode, 0 /*use_wedge_interintra*/, 0, 0, l17_inter::BLOCK_32X32,
+                                     l17_inter::BLOCK_32X32, ii_dst_y, (int)recon_y_stride, ii_dst_y,
+                                     (int)recon_y_stride, intraBuf, 32);
+        }
+        if ((a.component_mask & (1u << 1)) != 0 && recon_u != nullptr && recon_v != nullptr) {
+            fillTopLeftIntra(intraMode, 16, 16, intraBuf, 16);
+            const std::int16_t cx =
+                static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_x)) >> 1);
+            const std::int16_t cy =
+                static_cast<std::int16_t>(inter::roundUv(static_cast<std::uint16_t>(a.blk_org_y)) >> 1);
+            std::uint8_t* const dst_u =
+                recon_u + static_cast<std::size_t>(cx) + static_cast<std::size_t>(cy) * recon_u_stride;
+            std::uint8_t* const dst_v =
+                recon_v + static_cast<std::size_t>(cx) + static_cast<std::size_t>(cy) * recon_v_stride;
+            inter::combineInterintra(mode, 0, 0, 0, l17_inter::BLOCK_32X32, l17_inter::BLOCK_16X16,
+                                     dst_u, (int)recon_u_stride, dst_u, (int)recon_u_stride, intraBuf, 16);
+            inter::combineInterintra(mode, 0, 0, 0, l17_inter::BLOCK_32X32, l17_inter::BLOCK_16X16,
+                                     dst_v, (int)recon_v_stride, dst_v, (int)recon_v_stride, intraBuf, 16);
+        }
+    }
     // compound/warp/masked arms land past a3.
 }
 
 }  // namespace l19_encoder
-
-

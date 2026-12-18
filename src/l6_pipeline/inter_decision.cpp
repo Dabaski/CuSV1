@@ -7,12 +7,14 @@
 // -> md_core -> l16 headers, so it follows them. Same convention as
 // inter_rate_bridge.cpp.
 #include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <memory>
 
 #include <amvp.h>
 #include <enc_prediction.h>
 #include <entropy.h>
+#include <intra.h>
 #include <me_drivers.h>
 #include <motion.h>
 #include <motion_search.h>
@@ -374,6 +376,17 @@ struct DecisionState {
     // P2-15: the 8-bit y_dequant_qtx table rows the IFS model-rd path reads
     // (y_dequant_qtx[baseQIdx][1] = acQuantQtx(qindex, 0, 8)).
     std::int16_t yDequantQtx[256][8]{};
+    // P2-15b: the inter-intra precomputed luma intra predictors for the
+    // top-left 32x32 block (the reference's ctx->intrapred_buf[4]). At the
+    // picture origin every neighbour is unavailable, so the AV1 intra
+    // predictor defaults apply: DC 128 everywhere, V 127 everywhere, H 129
+    // everywhere, SMOOTH from the 127 above row / 129 left column / 128
+    // corner. Filled by fillIiIntraBuffers; the pointer row is what the l17
+    // interPrediction reads when a candidate is inter-intra.
+    std::uint8_t iiIntraBuf[4][32 * 32]{};
+    const std::uint8_t* iiIntraPtrs[4]{};
+    l16_rdo::InterIntraSearchCtx iiCtx{};
+    std::uint8_t enableInterintra{};
     // P2-13: OBMC / warped scratch (the l17 precompute + refinement buffers;
     // sizes: obmc_buff 3 * 64 * 64 bytes, mask/wsrc 64 * 64 int32, conv tmp
     // 128 * 128 + 64 * 64 uint16).
@@ -522,6 +535,53 @@ void resetGrid(DecisionState& s) {
     s.overlappableNeighbors = 0;
 }
 
+// P2-15b: the reference's svt_aom_precompute_intra_pred_for_inter_intra
+// (enc_intra_prediction.c:718-730 over intra_luma_prediction_for_interintra
+// :658-716) for the top-left 32x32 leaf. At the picture origin every
+// neighbour is unavailable, so build_intra_predictors resolves the defaults:
+// DC 128, V 127, H 129, SMOOTH from above=127 / left=129 / corner=128 (the
+// AV1 spec 7.11.2.2 unavailable-edge values, enc_intra_prediction.c:51-54,
+// :86-98, :124-130, :154-160, :163-174). The luma predictors are the four
+// INTERINTRA_MODES mapped through interintra_to_intra_mode.
+void fillIiIntraBuffers(DecisionState& s) {
+    std::uint8_t dummy[32] = {0};
+    for (int j = 0; j < 4; ++j) {
+        const int intraMode = inter::kInterintraToIntraMode[j];
+        intra::buildIntraPredictors(s.iiIntraBuf[j], 32, intraMode, 0, 32, 32, 128, dummy, 0, 0, dummy,
+                                    0, 0, intra::NeighborContext(), -1, false);
+        s.iiIntraPtrs[j] = s.iiIntraBuf[j];
+    }
+}
+
+// The predictIntra wall for the chroma planes of an inter-intra block
+// (inter_intra_prediction calls it for planes 1/2 at the top-left origin,
+// where the 16x16 chroma block's neighbours are unavailable too).
+void iiPredictIntraAdapter(void* xd, int bsize, int txSize, int mode, int angleDelta, int usePalette,
+                           void* paletteInfo, int filterIntraMode, const std::uint8_t* topNeighArray,
+                           const std::uint8_t* leftNeighArray, inter::PictureBufferDesc* reconBuffer,
+                           int colOff, int rowOff, int plane, int shape, std::uint32_t dstOffsetX,
+                           std::uint32_t dstOffsetY, int bitDepth) {
+    (void)xd; (void)txSize; (void)angleDelta; (void)usePalette; (void)paletteInfo;
+    (void)filterIntraMode; (void)topNeighArray; (void)leftNeighArray; (void)colOff; (void)rowOff;
+    (void)shape; (void)dstOffsetX; (void)dstOffsetY; (void)bitDepth; (void)bsize;
+    assert(plane != 0 && bsize == (int)entropy::BLOCK_32X32);
+    std::uint8_t* const dst = plane == 1 ? reconBuffer->uBuffer : reconBuffer->vBuffer;
+    const int stride = plane == 1 ? reconBuffer->uStride : reconBuffer->vStride;
+    std::uint8_t dummy[32] = {0};
+    intra::buildIntraPredictors(dst, stride, mode, 0, 16, 16, 128, dummy, 0, 0, dummy, 0, 0,
+                                intra::NeighborContext(), -1, false);
+}
+
+void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride);
+
+// inter_intra_search's luma prediction wall (mode_decision.c:380): regular
+// inter prediction of the simple-translation candidate into predBuf (the
+// reference's svt_aom_inter_prediction with is_interintra_used = 0, which
+// interIntraSearch sets before calling).
+void iiPredictAdapter(void* ctxt, InterInjectedCandidate* cand, std::uint8_t* predBuf, int predStride) {
+    predictInjected(*static_cast<DecisionState*>(ctxt), *cand, predBuf, predStride);
+}
+
 // Record a decided 32x32 leaf into both carrier grids (extent-filled over its
 // 8x8 mi block), so the next leaf's AMVP scan / mode ctx / ref counts see
 // exactly the neighbour the decoder will have decoded.
@@ -551,6 +611,13 @@ void putGridLeaf(DecisionState& s, int leafIndex, const InterInjectedCandidate& 
     l.interpFilters = inj.interpFilters;
     l.motion_mode = l16_rdo::SIMPLE_TRANSLATION;
     l.useIntrabc = 0;
+    // P2-15b: the decided leaf's inter-intra fields (the neighbour mbmi the
+    // decoder would hold; no context getter reads them today, carried for
+    // parity and the next-leaf diagnostics).
+    l.isInterintraUsed = (std::uint8_t)inj.isInterintraUsed;
+    l.interintraMode = inj.interintraMode;
+    l.useWedgeInterintra = (std::uint8_t)inj.useWedgeInterintra;
+    l.interintraWedgeIndex = (std::int8_t)inj.interintraWedgeIndex;
     for (int r = 0; r < 8; ++r)
         for (int cc = 0; cc < 8; ++cc) s.l16Grid[(miRow + r) * 16 + (miCol + cc)] = &l;
 
@@ -694,6 +761,13 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.pictureQp = 0;
     s.predC.vqIfs = 0;
     s.predC.predictIntra = nullptr;
+    // P2-15b: the inter-intra prediction wall for the top-left leaf: the four
+    // precomputed luma intra predictors + the chroma predictIntra callback.
+    if (s.enableInterintra) {
+        fillIiIntraBuffers(s);
+        s.predC.intrapredBuf = s.iiIntraPtrs;
+        s.predC.predictIntra = &iiPredictIntraAdapter;
+    }
     s.predC.pack2d = nullptr;
     // P2-13: the OBMC prediction / precompute buffers on the dispatcher
     // carrier (inter_precompute_obmc_data reads obmc_buff_0/1 + obmc_conv_buf;
@@ -762,6 +836,13 @@ void applyMotionModeHeader(DecisionState& s, const InterDecisionInput& in) {
     if (in.enableIfs != 0) {
         s.frmHdr.interpolation_filter = l16_rdo::kSwitchableFilterL16;
         s.ifsLevel = 1;  // IFS_MDS0 (definitions.h:858-864)
+    }
+    // P2-15b: the SPS enable_interintra_compound bit: the fast cost charges
+    // the interintra_cdf session-flag rate for every allowed 32x32 candidate
+    // and the emission writer gates the II symbol block on it.
+    if (in.enableInterintra != 0) {
+        s.enableInterintra = 1;
+        s.seqHdr.enableInterintraCompound = 1;
     }
 }
 
@@ -898,6 +979,14 @@ void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t
     ic.blockMi.interinterComp.wedgeSign = (std::uint8_t)inj.wedgeSign;
     ic.blockMi.interinterComp.maskType = (inter::DiffwtdMaskType)inj.maskType;
     ic.blockMi.compoundIdx = (std::uint8_t)inj.compoundIdx;
+    // P2-15b: the inter-intra fields: the l17 interPrediction's II arm reads
+    // isInterintraUsed + the mode and combines the precomputed intra
+    // predictors (luma) / predictIntra output (chroma) with the inter
+    // prediction.
+    ic.blockMi.isInterintraUsed = (std::uint8_t)inj.isInterintraUsed;
+    ic.blockMi.interintraMode = inj.interintraMode;
+    ic.blockMi.useWedgeInterintra = (std::uint8_t)inj.useWedgeInterintra;
+    ic.blockMi.interintraWedgeIndex = inj.interintraWedgeIndex;
     ic.pred = &s.predDesc;
     ic.validLumaPred = 0;
     ic.skipModeAllowed = 0;
@@ -962,6 +1051,10 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     ic.blockMi.interinterComp.wedgeSign = c.wedge_sign;
     ic.blockMi.interinterComp.maskType = (inter::DiffwtdMaskType)c.mask_type;
     ic.blockMi.compoundIdx = c.compound_idx;
+    ic.blockMi.isInterintraUsed = c.is_interintra_used;
+    ic.blockMi.interintraMode = c.interintra_mode;
+    ic.blockMi.useWedgeInterintra = c.use_wedge_interintra;
+    ic.blockMi.interintraWedgeIndex = c.interintra_wedge_index;
     ic.pred = &s->predDesc;
     ic.validLumaPred = 0;
     ic.skipModeAllowed = 0;
@@ -1008,10 +1101,13 @@ std::uint64_t interFastCostCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf, std::uint64
     costCand.block_mi.interinter_comp.mask_type = (std::int32_t)c.mask_type;
     costCand.block_mi.motion_mode = (l16_rdo::MotionMode)c.motion_mode;
     costCand.block_mi.numProjRef = (std::uint8_t)c.num_proj_ref;
-    costCand.block_mi.interintraMode = 0;
-    costCand.block_mi.interintraWedgeIndex = 0;
+    // P2-15b: the candidate's real inter-intra fields (the fast cost charges
+    // interintra_cdf[group][is_interintra_used], interintra_mode_cdf and the
+    // wedge flag/index when the SPS bit is on).
+    costCand.block_mi.interintraMode = c.interintra_mode;
+    costCand.block_mi.interintraWedgeIndex = c.interintra_wedge_index;
     costCand.block_mi.isInterintraUsed = c.is_interintra_used;
-    costCand.block_mi.useWedgeInterintra = 0;
+    costCand.block_mi.useWedgeInterintra = c.use_wedge_interintra;
     costCand.block_mi.compGroupIdx = c.comp_group_idx;
     costCand.block_mi.compoundIdx = c.compound_idx;
     costCand.block_mi.skip = 0;
@@ -1429,6 +1525,50 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
     s.nsCtrls.wmEnabled = 0;
     s.nsWalls = l16_rdo::InjNsWalls{};
 
+    // P2-15b: inter-intra on the top-left 32x32 leaf. The reference's
+    // inter_intra_comp_ctrls (enabled=1, inter_intra_cfg=1, wedge_mode_sq/nsq
+    // 0: non-wedge candidate only) runs the real l16_rdo::interIntraSearch
+    // driver inside inj_non_simple_modes, which needs the four precomputed
+    // luma intra predictors (fillIiIntraBuffers, wired into the prediction
+    // carrier) and the luma inter-prediction callback. The injNonSimpleModes
+    // driver set is built below when iiOn || (obmcOn && ov != 0) || warpedOn;
+    // the top-left leaf has overlappableNeighbors == 0, so the old
+    // (obmcOn && ov != 0) gate would never bind the II callback.
+    // DEVIATION (named): only the top-left leaf runs II (s.leaf origin 0,0);
+    // TR/BL/BR inter-intra needs current-frame reconstructed neighbour arrays
+    // the l6 decision state does not carry. The emission still writes the
+    // session flag 0 for those leaves when the SPS bit is on.
+    const bool iiOn = (s.enableInterintra != 0) && (s.leaf.px == 0) && (s.leaf.py == 0);
+    s.nsDriverCtxt = l16_rdo::InjNsDriverCtxt{};
+    if (iiOn) {
+        s.nsCtrls.iiEnabled = 1;
+        s.nsCtrls.interIntraCfg = 1;
+        s.nsCtrls.wedgeModeSq = 0;
+        s.nsCtrls.wedgeModeNsq = 0;
+        inter::initIiMasks();
+        l16_rdo::InterIntraSearchCtx& ic = s.iiCtx;
+        ic = l16_rdo::InterIntraSearchCtx{};
+        ic.bsize = s.leaf.bsizeL16;
+        ic.bwidth = (int)s.leaf.bw;
+        ic.bheight = (int)s.leaf.bh;
+        ic.shape = 0;
+        ic.srcBuf = in.srcY + (std::size_t)s.leaf.py * in.srcStrideY + (std::size_t)s.leaf.px;
+        ic.srcStride = (int)in.srcStrideY;
+        ic.intrapredBuf = s.iiIntraPtrs;
+        ic.interIntraModeFacBits = s.rate.me.interIntraModeFacBits;
+        ic.wedgeIdxFacBits = s.rate.me.wedgeIdxFacBits[s.leaf.bsizeL16];
+        ic.useRdModel = 0;  // 8-bit SSE arm (the P2-8 interIntraSearch SSE path)
+        ic.wedgeModeSq = 0;
+        ic.wedgeModeNsq = 0;
+        ic.hbdMd = 0;
+        ic.fullLambdaMd[0] = in.fullLambda;
+        ic.fullLambdaMd[1] = 0;
+        ic.quantizer = (std::uint16_t)s.yDequantQtx[kCellQindex][1];
+        ic.predict = &iiPredictAdapter;
+        ic.predictCtxt = &s;
+        s.nsDriverCtxt.ii = &s.iiCtx;
+    }
+
     // P2-13a: the reference obmc_mode 1 controls (enc_mode_config.c:2949-2958:
     // enabled, max_blk_size 128, refine_level 0, trans_face_off 0,
     // fpel_search_range 16, fpel_search_diag 1). trans_face_off 0 is NAMED:
@@ -1673,7 +1813,6 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         oc.refMvCount = s.refMvCount;
         oc.shutFastRate = false;
         oc.drlModeFacBits = s.rate.me.drlModeFacBits;
-        s.nsDriverCtxt = l16_rdo::InjNsDriverCtxt{};
         s.nsDriverCtxt.obmc = &oc;
         if (warpedOn) {
             s.nsDriverCtxt.wm = &s.wmRefineCtx;
@@ -1685,8 +1824,6 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
             s.nsDriverCtxt.wmLowerBandTh = 0;
             s.nsDriverCtxt.wmUpperBandTh = 0xFFFF;
         }
-        s.nsWalls.drivers = l16_rdo::makeInjNsDrivers(&s.nsDriverCtxt);
-
         inter::PrecomputeObmcCtx p{};
         p.obmcBuff0 = s.obmcBuff0;
         p.obmcBuff1 = s.obmcBuff1;
@@ -1709,6 +1846,15 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
         p.ssY = 1;
         inter::precomputeObmcData(p, inter::kPicBufDescLumaMask);
         s.obmcWeightedPredReady = 0;
+    }
+
+    // P2-13a/P2-15b: bind the real InjNs driver set when any wall the
+    // injection can call has a carrier (II on the top-left leaf, OBMC with
+    // overlappable neighbours, or warped motion). The builders only bind
+    // non-null carriers, so the pre-P2-15b cells keep the exact driver set
+    // they had (none when OBMC is on and ov == 0).
+    if (iiOn || (obmcOn && s.overlappableNeighbors != 0) || warpedOn) {
+        s.nsWalls.drivers = l16_rdo::makeInjNsDrivers(&s.nsDriverCtxt);
     }
 
     s.candTotal = 0;
@@ -1738,6 +1884,9 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         fc.motion_mode = (std::uint8_t)inj.motionMode;
         fc.num_proj_ref = (std::uint8_t)inj.numProjRef;
         fc.is_interintra_used = (std::uint8_t)inj.isInterintraUsed;
+        fc.interintra_mode = (std::uint8_t)inj.interintraMode;
+        fc.use_wedge_interintra = (std::uint8_t)inj.useWedgeInterintra;
+        fc.interintra_wedge_index = (std::uint8_t)inj.interintraWedgeIndex;
         fc.num_proj_ref = (std::uint8_t)inj.numProjRef;
         fc.ref_frame[0] = inj.refFrame[0];
         fc.ref_frame[1] = inj.refFrame[1];
@@ -1928,6 +2077,10 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
         c.motionMode = inj.motionMode;
         c.numProjRef = inj.numProjRef;
         c.interpFilters = inj.interpFilters;
+        c.isInterintraUsed = inj.isInterintraUsed;
+        c.interintraMode = inj.interintraMode;
+        c.useWedgeInterintra = inj.useWedgeInterintra;
+        c.interintraWedgeIndex = inj.interintraWedgeIndex;
     }
     std::uint64_t costs[kMaxCands];
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];
@@ -1975,7 +2128,8 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
     blk->block_mi.cfl_alpha_idx = 0;
     blk->block_mi.tx_depth = 0;
     blk->block_mi.is_interintra_used = (unsigned)inj.isInterintraUsed;
-    blk->block_mi.use_wedge_interintra = 0;
+    blk->block_mi.use_wedge_interintra = (unsigned)(inj.useWedgeInterintra != 0);
+    blk->block_mi.interintra_wedge_index = (std::int8_t)inj.interintraWedgeIndex;
     blk->block_mi.comp_group_idx = (unsigned)(inj.compGroupIdx != 0);
     blk->block_mi.compound_idx = (unsigned)(inj.compoundIdx != 0);
     blk->block_mi.interinter_type = (std::uint8_t)inj.compoundType;

@@ -1173,6 +1173,162 @@ std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_b
     return tuSize;
 }
 
+// P2-15b: artifact F2 - the inter-intra two-frame stream. See
+// forced_inter_driver.h for the composition. The CS4 source is built here
+// (the artifact-B fixture), frame 1 = (CS4 shifted down 4/2 rows + 128 + 1) >>
+// 1, and the decision runs with enableInterintra = 1.
+std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                         pixels::Plane* recon0Y, pixels::Plane* recon0U,
+                                         pixels::Plane* recon0V, pixels::Plane* recon1Y,
+                                         pixels::Plane* recon1U, pixels::Plane* recon1V,
+                                         pipeline::InterGridDecision* gridOut) {
+    if (dst == nullptr || dst_bytes == 0) return 0;
+    // CS4 source (the artifact-B cell).
+    pixels::Plane srcY(64, 64, 8), srcU(32, 32, 8), srcV(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x)
+            srcY.at(x, y) = static_cast<std::uint8_t>((y < 32) ? (x + y + 1) : 0);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const std::uint8_t u = static_cast<std::uint8_t>((y < 16) ? 2 * (x + y + 2) : 0);
+            srcU.at(x, y) = u;
+            srcV.at(x, y) = static_cast<std::uint8_t>(255 - u);
+        }
+
+    pixels::Plane f0Y(64, 64, 8), f0U(32, 32, 8), f0V(32, 32, 8);
+    pixels::Plane rY(64, 64, 8), rU(32, 32, 8), rV(32, 32, 8);
+    std::vector<std::int32_t> c0Y(4096, 0), c0U(1024, 0), c0V(1024, 0);
+    std::uint8_t m0Y[1] = {0}, m0U[1] = {0}, m0V[1] = {0};
+    std::uint16_t e0Y[1] = {0}, e0U[1] = {0}, e0V[1] = {0};
+    std::vector<std::int32_t> c1Y(4096, 0), c1U(1024, 0), c1V(1024, 0);
+    std::uint16_t e1Y[4] = {0, 0, 0, 0}, e1U[4] = {0, 0, 0, 0}, e1V[4] = {0, 0, 0, 0};
+    std::vector<unsigned char> keyTile(32768, 0);
+    std::vector<unsigned char> interTile(32768, 0);
+
+    // Frame 0: the CS4 S=32 keyframe walk (artifact A/B/F1 frame 0).
+    entropy::AomWriter w0{};
+    w0.ec.buf = keyTile.data();
+    entropy::EcFrameContext fc0;
+    entropy::DcSignLevelCoeffNa na0Y, na0U, na0V;
+    std::memset(&na0Y, 0xFF, sizeof(na0Y));
+    std::memset(&na0U, 0xFF, sizeof(na0U));
+    std::memset(&na0V, 0xFF, sizeof(na0V));
+    pipeline::encodeFrameChromaQ(srcY, srcU, srcV, f0Y, f0U, f0V, c0Y.data(), c0U.data(), c0V.data(), m0Y,
+                                 m0U, m0V, e0Y, e0U, e0V, 100, 64, &w0, &fc0, &na0Y, &na0U, &na0V);
+    if (w0.pos == 0 || w0.pos > keyTile.size()) return 0;
+    extendBorders8(f0Y);
+    extendBorders8(f0U);
+    extendBorders8(f0V);
+
+    // Frame 1 source: the CS4 shift blended 50/50 with 128:
+    // s1'(x,y) = (shifted + 128 + 1) >> 1.
+    pixels::Plane s1Y(64, 64, 8), s1U(32, 32, 8), s1V(32, 32, 8);
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) {
+            const int shifted = srcY.at(x, y >= 4 ? y - 4 : 0);
+            s1Y.at(x, y) = static_cast<std::uint8_t>((shifted + 128 + 1) >> 1);
+        }
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            const int su = srcU.at(x, y >= 2 ? y - 2 : 0);
+            const int sv = srcV.at(x, y >= 2 ? y - 2 : 0);
+            s1U.at(x, y) = static_cast<std::uint8_t>((su + 128 + 1) >> 1);
+            s1V.at(x, y) = static_cast<std::uint8_t>((sv + 128 + 1) >> 1);
+        }
+
+    pipeline::InterDecisionInput in{};
+    in.srcY = &s1Y.at(0, 0);
+    in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.refY = &f0Y.at(0, 0);
+    in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
+    in.refU = &f0U.at(0, 0);
+    in.refStrideU = static_cast<std::uint32_t>(f0U.stride());
+    in.refV = &f0V.at(0, 0);
+    in.refStrideV = static_cast<std::uint32_t>(f0V.stride());
+    in.qindex = 100;
+    in.fullLambda = 33847u;
+    in.allowHighPrecisionMv = 1;
+    in.distToCostTh = 0xFFFF;
+    in.enableInterintra = 1;
+    pipeline::InterGridDecision gd{};
+    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+
+    // The dtrace8 decision oracle. TL is the inter-intra leaf:
+    //   TL: chosen 3 (NEWMV mv (26,-4), predmv (0,0), drl 0), is_interintra_used
+    //       1, interintra_mode 0 (DC), use_wedge_interintra 0, refs LAST/INTRA;
+    //   TR: chosen 1 (NEWMV mv (36,-6), predmv (26,-4), drl 0), non-II LAST;
+    //   BL/BR: chosen 0 (NEARESTMV mv (26,-4), predmv (0,0)), non-II LAST.
+    struct Aim {
+        int chosen, mode, mvx, mvy, predx, predy;
+        int isIi, iiMode, ref1;
+    };
+    static const Aim kAim[4] = {
+        {3, 16, 26, -4, 0, 0, 1, 0, 0},
+        {1, 16, 36, -6, 26, -4, 0, 0, -1},
+        {0, 13, 26, -4, 0, 0, 0, 0, -1},
+        {0, 13, 26, -4, 0, 0, 0, 0, -1},
+    };
+    pipeline::cl::ClBlk grid[4];
+    for (int li = 0; li < 4; ++li) {
+        const pipeline::cl::ClBlk& b = gd.leaves[li].blk;
+        const Aim& a = kAim[li];
+        if ((int)gd.leaves[li].trace.chosenIndex != a.chosen) return 0;
+        if ((int)b.block_mi.mode != a.mode) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][0] != a.mvx) return 0;
+        if ((int)(std::int16_t)b.block_mi.mv[0][1] != a.mvy) return 0;
+        if ((int)b.predmv[0].x != a.predx || (int)b.predmv[0].y != a.predy) return 0;
+        if ((int)b.drl_index != 0) return 0;
+        if (b.block_mi.ref_frame[0] != 1 || b.block_mi.ref_frame[1] != a.ref1) return 0;
+        if ((int)b.block_mi.motion_mode != 0) return 0;
+        if ((int)b.block_mi.is_interintra_used != a.isIi) return 0;
+        if ((int)b.block_mi.interintra_mode != a.iiMode) return 0;
+        if ((int)b.block_mi.use_wedge_interintra != 0) return 0;
+        grid[li] = b;
+    }
+
+    // Frame 1: the searched 2x2 inter walk with the inter-intra emission plan
+    // (SPS enable_interintra_compound = 1, regular interpolation filter).
+    entropy::AomWriter w1{};
+    w1.ec.buf = interTile.data();
+    entropy::EcFrameContext fc1;
+    entropy::DcSignLevelCoeffNa na1Y, na1U, na1V;
+    std::memset(&na1Y, 0xFF, sizeof(na1Y));
+    std::memset(&na1U, 0xFF, sizeof(na1U));
+    std::memset(&na1V, 0xFF, sizeof(na1V));
+    pipeline::encodeFrameInterQ(s1Y, s1U, s1V, f0Y, f0U, f0V, rY, rU, rV, c1Y.data(), c1U.data(), c1V.data(),
+                                e1Y, e1U, e1V, 100, &w1, &fc1, &na1Y, &na1U, &na1V, &interPredictAdapter, 32,
+                                nullptr, grid, 1, nullptr, nullptr, nullptr, nullptr, 0 /* motionModeLevel=0 */,
+                                0 /* ifsLevel=0 */, 1 /* interintraLevel=1 */);
+    if (w1.pos == 0 || w1.pos > interTile.size()) return 0;
+
+    // TU: TD + SPS(multi, inter-intra on) + key OBU + TD + inter OBU (V6 header,
+    // regular filter, allow_high_precision_mv 1, no motion-mode/warped bits).
+    bitstream::InterFrameHeaderParams hp{};
+    hp.refreshFrameMask = 0x01;
+    for (int i = 0; i < 7; ++i) hp.refDpbIndex[i] = 0;
+    hp.referenceMode = 0;  // SINGLE_REFERENCE
+    hp.allowHighPrecisionMv = 1;
+    hp.isMotionModeSwitchable = 0;
+    hp.allowWarpedMotion = 0;
+    hp.enableWarpedMotion = 0;
+    hp.interpolationFilter = 0;  // EIGHTTAP_REGULAR
+    hp.enableInterintraCompound = 1;
+    hp.enableDualFilter = 0;
+    std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
+    const std::uint32_t tuSize =
+        bitstream::assembleTwoFrameTUv6(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, hp, 64);
+    if (tuSize == 0 || tuSize > dst_bytes) return 0;
+    if (recon0Y != nullptr) *recon0Y = f0Y;
+    if (recon0U != nullptr) *recon0U = f0U;
+    if (recon0V != nullptr) *recon0V = f0V;
+    if (recon1Y != nullptr) *recon1Y = rY;
+    if (recon1U != nullptr) *recon1U = rU;
+    if (recon1V != nullptr) *recon1V = rV;
+    if (gridOut != nullptr) *gridOut = gd;
+    std::memcpy(dst, tu.data(), tuSize);
+    return tuSize;
+}
+
 // P2-12b: the searched multi-reference / compound 64x64 leaf plan from the
 // decided ClBlk carrier (refs, both MVs/pred-MVs, DRL, compound fields).
 static pipeline::InterSearchedMultiRefPlan fillMultiRefPlan(const pipeline::cl::ClBlk& blk) {

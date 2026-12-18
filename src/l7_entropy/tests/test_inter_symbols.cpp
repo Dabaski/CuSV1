@@ -1927,3 +1927,149 @@ TEST_CASE("P2-12a: compound writers no-op without a second reference; wedge sign
     REQUIRE(entropy::odEcReaderInit(&rb, bbuf, wb.pos) == 0);
     for (int i = 0; i < 8; ++i) CHECK_EQ(entropy::odEcReadBit(&rb), (i >> 1) & 1);
 }
+
+TEST_CASE("P2-15b: interintra_cdf / interintra_mode_cdf / wedge_interintra_cdf default rows (cabac_context_model.c:375-391)") {
+    entropy::InterFc fc;
+    std::memset(&fc, 0, sizeof(fc));
+    entropy::initDefaultInterFrameContext(&fc);
+    // default_interintra_cdf [BlockSize_GROUPS][2] = {16384, 26887, 27597, 30237}.
+    CHECK_EQ(fc.interintra_cdf[0][0], AOM_ICDF(16384));
+    CHECK_EQ(fc.interintra_cdf[1][0], AOM_ICDF(26887));
+    CHECK_EQ(fc.interintra_cdf[2][0], AOM_ICDF(27597));
+    CHECK_EQ(fc.interintra_cdf[3][0], AOM_ICDF(30237));
+    CHECK_EQ(fc.interintra_cdf[3][1], 0);
+    // default_interintra_mode_cdf [BlockSize_GROUPS][INTERINTRA_MODES] =
+    // {8192,16384,24576}, {1875,11082,27332}, {2473,9996,26388},
+    // {4238,11537,25926}.
+    CHECK_EQ(fc.interintra_mode_cdf[0][0], AOM_ICDF(8192));
+    CHECK_EQ(fc.interintra_mode_cdf[0][1], AOM_ICDF(16384));
+    CHECK_EQ(fc.interintra_mode_cdf[0][2], AOM_ICDF(24576));
+    CHECK_EQ(fc.interintra_mode_cdf[1][0], AOM_ICDF(1875));
+    CHECK_EQ(fc.interintra_mode_cdf[1][2], AOM_ICDF(27332));
+    CHECK_EQ(fc.interintra_mode_cdf[2][1], AOM_ICDF(9996));
+    CHECK_EQ(fc.interintra_mode_cdf[3][0], AOM_ICDF(4238));
+    CHECK_EQ(fc.interintra_mode_cdf[3][2], AOM_ICDF(25926));
+    CHECK_EQ(fc.interintra_mode_cdf[3][3], 0);
+    // default_wedge_interintra_cdf [BLOCK_SIZES_ALL][2]: 16384 for 4x4/4x8/8x4
+    // and rows 10..21; the block rows carry 20036 (8x8), 24957 (8x16),
+    // 26704 (16x8), 27530 (16x16), 29564 (16x32), 29444 (32x16), 26872 (32x32).
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_4X4][0], AOM_ICDF(16384));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_8X8][0], AOM_ICDF(20036));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_8X16][0], AOM_ICDF(24957));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_16X8][0], AOM_ICDF(26704));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_16X16][0], AOM_ICDF(27530));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_16X32][0], AOM_ICDF(29564));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_32X16][0], AOM_ICDF(29444));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_32X32][0], AOM_ICDF(26872));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_64X64][0], AOM_ICDF(16384));
+    CHECK_EQ(fc.wedge_interintra_cdf[entropy::BLOCK_32X32][1], 0);
+}
+
+TEST_CASE("P2-15b: writeInterIntraBlock gate matrix + symbol walk vs oracle") {
+    struct Case {
+        entropy::BlockSize bsize;
+        int enable;
+        int mode;        // PredictionMode
+        int rf0, rf1;    // MvReferenceFrame
+        int iiUsed;
+        int iiMode;
+        int useWedge;
+        int wedgeIdx;
+    };
+    static const Case cases[] = {
+        // 32x32 TL cell: non-wedge inter-intra writes flag 1 + mode only
+        // (is_interintra_wedge_used(BLOCK_32X32) is true, so the wedge flag 0
+        // is emitted too).
+        {entropy::BLOCK_32X32, 1, 13 /*NEARESTMV*/, OH_LAST, OH_NONE, 1, 0, 0, 0},
+        {entropy::BLOCK_32X32, 1, 16 /*NEWMV*/, OH_LAST, OH_NONE, 1, 2, 0, 0},
+        // Block 0: only the session flag (bit 0).
+        {entropy::BLOCK_32X32, 1, 13, OH_LAST, OH_NONE, 0, 0, 0, 0},
+        {entropy::BLOCK_32X32, 1, 15 /*GLOBALMV*/, OH_LAST, OH_NONE, 0, 0, 0, 0},
+        // Wedge arm: flag 1 + mode + wedge flag 1 + 16-way wedge index.
+        {entropy::BLOCK_8X8, 1, 14 /*NEARMV*/, OH_LAST, OH_NONE, 1, 3, 1, 7},
+        {entropy::BLOCK_16X16, 1, 16, OH_LAST, OH_INTRA, 1, 1, 1, 15},
+        // Rect 16x32: allowed (<= 32x32), wedge used.
+        {entropy::BLOCK_16X32, 1, 13, OH_LAST, OH_NONE, 1, 2, 1, 3},
+        // Gate-offs: SPS bit off, bsize 64x64 / 4x4, compound modes, refs.
+        {entropy::BLOCK_32X32, 0, 13, OH_LAST, OH_NONE, 1, 0, 0, 0},
+        {entropy::BLOCK_64X64, 1, 13, OH_LAST, OH_NONE, 1, 0, 0, 0},
+        {entropy::BLOCK_4X4, 1, 13, OH_LAST, OH_NONE, 1, 0, 0, 0},
+        {entropy::BLOCK_32X32, 1, 17 /*NEAREST_NEARESTMV*/, OH_LAST, OH_BWDREF, 0, 0, 0, 0},
+        {entropy::BLOCK_32X32, 1, 13, OH_INTRA, OH_NONE, 1, 0, 0, 0},
+        {entropy::BLOCK_32X32, 1, 13, OH_LAST, OH_LAST2, 1, 0, 0, 0},
+    };
+    static const int kGroups[] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 0, 0, 1, 1, 2, 2};
+    for (const Case& c : cases) {
+        entropy::InterFc fcW;
+        std::memset(&fcW, 0, sizeof(fcW));
+        entropy::initDefaultInterFrameContext(&fcW);
+        entropy::InterFc fcR = fcW;
+        entropy::InterMbMi mbmi{};
+        mbmi.mode = static_cast<entropy::PredictionMode>(c.mode);
+        mbmi.ref_frame[0] = c.rf0;
+        mbmi.ref_frame[1] = c.rf1;
+        mbmi.is_interintra_used = c.iiUsed;
+        mbmi.interintra_mode = c.iiMode;
+        mbmi.use_wedge_interintra = c.useWedge;
+        mbmi.interintra_wedge_index = c.wedgeIdx;
+        entropy::AomWriter w{};
+        unsigned char buf[256] = {0};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::writeInterIntraBlock(&w, &fcW, &mbmi, c.bsize, c.enable);
+        entropy::odEcStopEncode(&w);
+
+        // Independently derive the symbol steps from the reference gate
+        // (entropy_coding.c:4923-4928, :5241-5269): bsize 8x8..32x32 (enum 3..9),
+        // single-inter mode 13..16, rf0 > INTRA and rf1 <= INTRA.
+        const bool allowed = c.enable != 0 && c.bsize >= entropy::BLOCK_8X8 && c.bsize <= entropy::BLOCK_32X32 &&
+            c.mode >= 13 && c.mode <= 16 && c.rf0 > 0 && c.rf1 <= 0;
+        // wedge_params_lookup bits: 8x8..32x32 (incl. 8x32/32x8) carry 4 bits.
+        const bool wedgeSignalable = (c.bsize >= entropy::BLOCK_8X8 && c.bsize <= entropy::BLOCK_32X32);
+
+        struct Step { int family; int ctx; int symbol; int nsym; };
+        Step steps[4];
+        int n = 0;
+        if (allowed) {
+            const int grp = kGroups[c.bsize];
+            steps[n++] = {0, grp, c.iiUsed, 2};
+            if (c.iiUsed) {
+                steps[n++] = {1, grp, c.iiMode, 4};
+                if (wedgeSignalable) {
+                    steps[n++] = {2, (int)c.bsize, c.useWedge, 2};
+                    if (c.useWedge) steps[n++] = {3, (int)c.bsize, c.wedgeIdx, 16};
+                }
+            }
+        }
+        entropy::AomReader r;
+        REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+        r.allow_update_cdf = 1;
+        for (int k = 0; k < n; ++k) {
+            const Step& s = steps[k];
+            entropy::AomCdfProb* rowR = nullptr;
+            entropy::AomCdfProb* rowW = nullptr;
+            switch (s.family) {
+                case 0: rowR = fcR.interintra_cdf[s.ctx]; rowW = fcW.interintra_cdf[s.ctx]; break;
+                case 1: rowR = fcR.interintra_mode_cdf[s.ctx]; rowW = fcW.interintra_mode_cdf[s.ctx]; break;
+                case 2: rowR = fcR.wedge_interintra_cdf[s.ctx]; rowW = fcW.wedge_interintra_cdf[s.ctx]; break;
+                default: rowR = fcR.wedge_idx_cdf[s.ctx]; rowW = fcW.wedge_idx_cdf[s.ctx]; break;
+            }
+            CHECK_EQ(entropy::odEcReadSymbol(&r, rowR, s.nsym), s.symbol);
+            CHECK(std::memcmp(rowW, rowR, sizeof(entropy::AomCdfProb) * (std::size_t)(s.nsym + 1)) == 0);
+        }
+        // Exhaust the stream: nothing else was written (flush tail only).
+        if (n == 0) {
+            entropy::AomWriter wBase{};
+            unsigned char bbuf[256] = {0};
+            wBase.ec.buf = bbuf;
+            entropy::odEcEncReset(&wBase.ec);
+            wBase.allow_update_cdf = 1;
+            wBase.pos = 0;
+            entropy::odEcStopEncode(&wBase);
+            CHECK_EQ(w.pos, wBase.pos);
+            CHECK(std::memcmp(buf, bbuf, w.pos) == 0);
+        }
+    }
+}
