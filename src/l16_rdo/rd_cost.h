@@ -15,7 +15,6 @@
 // p3rd_shims.h and the P3-1 commit message.
 //
 // What is deliberately NOT here yet (named follow-ups in the design doc):
-//   - svt_aom_coding_loop_context_generation (P3-3),
 //   - svt_aom_product_full_mode_decision (P3-5),
 //   - full_loop_core and the TX search (P3-4/P3-6),
 //   - the real default tx_size_cdf / txfm_partition_cdf fill for the TX
@@ -25,6 +24,7 @@
 
 #include <cstdint>
 
+#include "inter_ctx.h"
 #include "rate_est.h"
 
 namespace l16_rdo {
@@ -270,5 +270,47 @@ std::uint64_t txbEstimateCoeffBitsPd0(const TxbEstimateCtx& ctx, const TxbCoeffB
 // dispatch (LUMA / CHROMA / CHROMA_CB / CHROMA_CR / ALL), luma shifted by
 // mds_subres_step, chroma not shifted, eob==0 -> av1_cost_skip_txb.
 void txbEstimateCoeffBits(const TxbEstimateIn& in, TxbEstimateOut* out);
+
+// ---------------------------------------------------------------------------
+// P3-3: coding-loop context generation (rd_cost.c:1475-1494), the mode
+// contexts svt_aom_full_cost and the fast costs consume.
+// ---------------------------------------------------------------------------
+
+// SliceType value compared against I_SLICE (definitions.h:1875-1876; B_SLICE
+// = 0, I_SLICE = 1). Only the equality test is observed.
+constexpr std::int32_t kSliceISlice = 1;
+
+// The consumed (pcs, ctx, blk_ptr->av1xd) window of
+// svt_aom_coding_loop_context_generation (rd_cost.c:1475-1494). `xd` is the
+// blk_ptr->av1xd carrier: its neighborsRefCounts is zeroed/counted in place by
+// collect_neighbors_ref_counts_new (inter_ctx.cpp), exactly as the reference
+// mutates xd->neighbors_ref_counts.
+struct CodingLoopContextIn {
+    InterCtxXd* xd;
+    std::int32_t sliceType;           // pcs->slice_type
+    std::uint8_t allowIntrabc;        // pcs->ppcs->frm_hdr.allow_intrabc
+    std::uint8_t shutFastRate;        // ctx->shut_fast_rate
+    std::uint8_t approxInterRate;     // ctx->approx_inter_rate
+    std::uint8_t updateSkipCoeffCtx;  // ctx->rate_est_ctrls.update_skip_coeff_ctx
+};
+
+// The ModeDecisionContext fields the function writes. `intraLumaTopCtx`,
+// `intraLumaLeftCtx`, `isInterCtx` and `skipModeCtx` are written only when
+// !shutFastRate (kf-Y also only on I_SLICE), and `skipCoeffCtx` is 0 when
+// updateSkipCoeffCtx is false; the caller's prior values survive otherwise.
+struct CodingLoopContextState {
+    std::uint8_t intraLumaTopCtx;
+    std::uint8_t intraLumaLeftCtx;
+    std::uint8_t isInterCtx;
+    std::uint8_t skipModeCtx;
+    std::uint8_t skipCoeffCtx;
+};
+
+// svt_aom_coding_loop_context_generation (rd_cost.c:1475-1494): under
+// !shut_fast_rate fills the kf-Y contexts (I_SLICE only), is_inter_ctx and
+// skip_mode_ctx; collects the neighbour ref counts when the slice is inter (or
+// allow_intrabc) and approx_inter_rate < 2; and sets skip_coeff_ctx from the
+// skip contexts when update_skip_coeff_ctx is set (else 0).
+void codingLoopContextGeneration(const CodingLoopContextIn& in, CodingLoopContextState* state);
 
 }  // namespace l16_rdo

@@ -262,7 +262,7 @@ emitted by a new `main_rdo.c` section (Section 20+) and replayed by an
 | **P3-1** | rd_cost.c cost composition: `get_tx_size_context`, `cost_selected_tx_size`, `cost_tx_size_vartx`, `svt_aom_tx_size_bits`, `svt_aom_get_tx_size_bits`, `svt_aom_full_cost_pd0`, `svt_aom_full_cost` + TX_SIZES/MAX_TX_CATS/TXFM_PARTITION_CONTEXTS fix (5, 4, 21) + the `txsize_to_bsize` table fix | 278 + constants | **new golden tool `golden_p3rd`** (`extract_p3rd.ps1` -> `svt_p3rd_gen.c`, `p3rd_shims.h`, `main_p3rd.c`, `expected_p3rd.txt`): reference-correct TX domain (TX_SIZES 5 / MAX_TX_CATS 4 / TXFM_PARTITION_CONTEXTS 21) extracted verbatim; rows `fc_txsz` (20: bsize 8x8..128x128 x tx_mode SELECT/LARGEST x tx_size/tx_depth x skip x inter/intra x availability/neighbour-inter flags/base contexts/edges), `fc_txsz_wrap` (12: the candidate wrapper + neighbour-array copy + txfm context outputs), `fc_full` (21: block_has_coeff, skip decision both directions + tie, skip_mode_allowed both directions + tie, tx_mode SELECT/LARGEST, shut_fast_rate, blk_skip_decision, tune_ssim off/on, skip-adoption txDepth clear), `fc_full_pd0` (6); replay in `tests/test_p3_1_full_cost.cpp` + enumerated `txfmPartitionContext` range pin | compile C1083 (missing `rd_cost.h`) then replay RED | expected_rdo/GATE/p2search/all 21 .obu+10 raws byte-identical |
 | **P3-2** | `calc_scr_to_recon_dist_per_quadrant` (product_coding_loop.c:7980-8033, 50 nb) over the landed `picops::spatialFullDistortion`; the per-quadrant SSD half of the full-RD cost (luma quadrants + chroma when `has_uv && uv_mode <= CHROMA_MODE_1 && quadrant_size > 4`) | 50 | **golden_p3rd Section 5 `rd_quad`** (12 rows over a fixed src/recon plane fixture: sq_size 4/8/16/32/64 + rect 8x16, has_uv 0/1, uv_mode 0/1/2, offset origins, luma 96x96 / chroma 48x48 strides; the verbatim function + `svt_spatial_full_distortion_kernel_c` extracts live in `svt_p3rd_gen.c`, `p3rd_shims.h` carries the windows); replay in `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` + quadrant-order and chroma-gate pins | compile C1083 (missing `rd_dist.h`) then replay RED | as P3-1 (expected_rdo/GATE/p2search/artifacts identical) |
 | **P3-2b** | `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits` wired through the ported `costCoeffsTxb`/`costSkipTxb`; G2 rows for the coefficient-cost chain (`svt_av1_cost_coeffs_txb` + loop helpers + `av1_cost_skip_txb` + `get_eob_cost` + `update_eob_context` + `transform_type_rate_estimation` + `txb_init_levels` + `get_nz_map_contexts` + scan/level tables) | 108 + extracted chain | new G2 Section 21 `txb` rows: 19-shape x tx-type x plane x eob grid on fixed LCG quantized coefficient buffers, with the default rate tables; replay reconstructs the same coefficient buffer/eob/contexts and calls `l16_rdo::txbEstimateCoeffBits` | compile/link RED then first-row `CHECK(bits == golden)` mismatch | as P3-1; expected_rdo append-only; the existing self-authored rate_est tests unchanged |
-| **P3-3** | `svt_aom_coding_loop_context_generation` + `product_coding_loop_init_fast_loop` + tx-size bits integration (the per-quadrant distortion moved to P3-2); context inputs for P3-1's `full_cost` (`skip_coeff_ctx`, `skip_mode_ctx`, `intra_inter_ctx`, kf-y contexts) | 25 (+ helper extracts) | G2/P3RD `ctxgen` rows (intra/inter, neighbor mode/tx contexts; needs the mi-grid context helpers `av1_get_skip_context`, `av1_get_skip_mode_context`, `svt_av1_get_intra_inter_context`, `svt_aom_get_kf_y_mode_ctx` shimmed) | compile RED then row count/values | as P3-1 |
+| **P3-3** | `svt_aom_coding_loop_context_generation` (19) + `product_coding_loop_init_fast_loop` (6) + the four mode-context getters `av1_get_skip_context` (7), `svt_aom_get_kf_y_mode_ctx` (17), `av1_get_skip_mode_context` (7), `svt_av1_get_intra_inter_context` (15) + `intra_mode_context` table (15); reuses P2-7a `collectNeighborsRefCounts`; context inputs for P3-1's `full_cost` (`skip_coeff_ctx`, `skip_mode_ctx`, `intra_inter_ctx`, kf-y contexts); tx-size bits were already P3-1 and the per-quadrant distortion P3-2 | 19 + 6 + 46 + 15 | P3RD `ctxgen` rows (intra/inter, neighbour modes/refs/skip flags, availability, gates; needs the mi-grid context helpers and `intra_mode_context` shimmed) | compile RED then first-row context mismatch | as P3-1 |
 | **P3-4** | `full_loop_core` single-DCT path: `av1_perform_inverse_transform_recon*` (58 + 195), `perform_dct_dct_tx` (fixed DCT_DCT, max tx size), residual -> fwd txfm -> quantizeInvQuantize -> recon -> distortion -> full cost for one candidate over the tracked 2x2 grid; wire `FlCtx::fullLoopFn` to the port callable | 183 + 308 + 253 + helpers | G2 Section 22 `full_loop` rows: compiled-SVT `full_loop_core` on deterministic prediction/coeff fixtures; plus a hybrid row: candidate list + prediction from the l6 driver, transform/quant/recon/cost from compiled-SVT; replay test over the 2x2 grid | compile RED; then first mismatch on recon bytes / full_cost (expected 64x64 q100 fixture) | existing artifacts byte-identical (driver not switched); expected_rdo append-only; new rows only |
 | **P3-5** | `svt_aom_product_full_mode_decision` (strict-< argmin, SSIM two-pass, signal-copy tail) + `generate_md_stage_0_cand` / `av1_drl_ctx` helpers; replaces `chooseBestInterCandidate` over fast costs with a full-cost chooser over the candidate list | 203 + helpers | G2 Section 23 `full_md` rows: compiled-SVT `product_full_mode_decision` over explicit candidate buffers (costs, SSIM costs, skip_mode, tile sharpness/unipred_bias, pd_pass) replaying the port chooser | compile RED; tie/order/skip-mode rows in the test | existing artifacts still byte-identical (chooser not yet fed full costs) |
 | **P3-6** | TX search: `tx_type_search` 476, `perform_tx_partitioning` 133, `init_tx_cand_bf`/`update_tx_cand_bf`/`tx_*` neighbour arrays 330, `get_tx_type_group`/`av1_txt_rate_est`/`search_dct_dct_only` | 939 + 113 non_normative | G2 `tx_search` rows: compiled-SVT `tx_type_search` / `perform_tx_partitioning` on fixed predictions/residuals; port replay through the l3 transforms | compile RED; cost/recon/tx_type rows | as P3-4 |
@@ -351,6 +351,76 @@ br-cdf clamp, one-eob gate). Guards: expected_p3rd diff 0; expected_rdo
 848C7B3B4AFC2114029AEDF19519925D8657A4EA015CD3DD1ADEEAD878941B1F unchanged;
 GATE 920,805 B / 442 lines unchanged; expected_p2search 60,034/665
 unchanged; 21 .obu + 10 raws untouched.
+
+Execution note (P3-3, measured): the coding-loop context generation landed as
+`l16_rdo::codingLoopContextGeneration` (`svt_aom_coding_loop_context_generation`,
+rd_cost.c:1475-1494, 19 nb) + the four mode-context getters in
+`inter_ctx.{h,cpp}` (`getSkipContext` = av1_get_skip_context :983-990, 7 nb;
+`getKfYModeCtx` = svt_aom_get_kf_y_mode_ctx :1004-1021, 17 nb;
+`getSkipModeContext` = av1_get_skip_mode_context :1097-1104, 7 nb;
+`getIntraInterContext` = svt_av1_get_intra_inter_context :1126-1143, 15 nb)
++ the l16 twin of `intra_mode_context` (common_utils.c:134-148, 15 nb;
+duplicated from l7 `entropy::intraModeContext`, l16 cannot link l7) and
+`pipeline::productCodingLoopInitFastLoop` (product_coding_loop.c:958-964,
+6 nb) in `coding_loop_helpers.{h,cpp}` (the parked note is retired). The
+neighbour-ref-count path reuses the P2-7a `inter_ctx::collectNeighborsRefCounts`
+(the oracle also extracted has_second_ref 6 nb and
+svt_aom_collect_neighbors_ref_counts_new 22 nb). 164 non-blank port lines
+added across the seven non-test files (inter_ctx.h/.cpp +78,
+rd_cost.h/.cpp +68, coding_loop_helpers.h/.cpp +40, md_core.cpp -7 net).
+`md_core.cpp` lost its file-local isInterSinglerefMode copy (the new
+inter_ctx.h include makes l16_rdo::isInterSinglerefMode visible via ADL) and
+calls the shared l16 helper; the two ranges are identical
+(NEARESTMV..NEAREST_NEARESTMV = SINGLE_INTER_MODE_START..SINGLE_INTER_MODE_END
+= 13..16).
+Oracle: golden_p3rd Section 10 `ctxgen`, 24 rows appended to expected_p3rd.txt
+(255 -> 279 rows / 21,819 -> 24,183 B; first 21,819 bytes byte-identical;
+sha256 B0B16575774F61EB85A03AC1FC340C398F37E37B8CE2C7AA8C0C1DD686A21175).
+6 scenario classes (I_SLICE full; I_SLICE approx=2/update=0; I_SLICE intrabc;
+B_SLICE full; B_SLICE shut_fast_rate; B_SLICE approx=2/update=0) x 4
+availability patterns (none/up/left/both), run through
+product_coding_loop_init_fast_loop. The priors are visible in the outputs:
+tx_depth 2/2, contexts 0x51..0x55, neighbors_ref_counts 0x50+i, so each gate
+(shut_fast_rate, approx_inter_rate<2, update_skip_coeff_ctx, slice_type,
+allow_intrabc, the availability flags, and the reference's pointer-null vs
+availability split between skip contexts, collect and kf-Y) is pinned. For
+the B_SLICE rows the neighbour inter/intra type is independent of
+availability and compound refs sit on available edges (row 17 above 2+1,
+row 18 left 6+1); I_SLICE intrabc sits on an available edge (row 9 above,
+row 11 left), so collect counts ref_frame[0]=INTRA (0) and kf-Y takes the
+intrabc arm. The first fixture draft had availability entangled with
+inter/intra: B_SLICE inter neighbours were only ever unavailable, so
+compound-ref counting was unexercised and mutation M17 (drop the above
+second-ref count) survived; the fixture was reworked so all 21/21 mutations
+die. Replay test `src/l6_pipeline/tests/test_p3_3_ctxgen.cpp` (2 cases / 401
+assertions: 24-row replay + a gate-matrix coverage pin) plus row-count
+updates in test_p3_1_full_cost.cpp and test_p3_2b_txb.cpp (10 tags, ctxgen
+24).
+RED: port API absent (`InterBlockMi` / `CodingLoopContextIn` /
+`productCodingLoopInitFastLoop` undeclared -> C2182/C2065/C2143/C2447); then
+stub body -> first-row `CHECK(st.context.intraLumaTopCtx == r[28])`
+`81 == 0`, intraLumaLeftCtx `82 == 0`, isInterCtx `83 == 0`, skipModeCtx
+`84 == 0`, skipCoeffCtx `85 == 0`. GREEN: P3-3 2/2 / 401; l6 pipeline
+396/396 / 556,413 (was 394/556,011; +2 cases / +402); l16 370/370 /
+7,076,630; full ctest 20/20 at 375.64 s.
+21/21 mutations killed (tx_depth and block_mi tx_depth zeroing, kf-Y gate,
+kf-Y arg order, shut_fast_rate gate, skipMode/isInter write gates, skipCoeff
+ctx source, allow_intrabc/approx/slice collect gates, update=0 skipCoeff,
+skip-vs-skipMode reads, both-intra 3 vs 2, one-edge factor 2 vs 1,
+above/left second-ref counts, intra_mode_context[3], kf-Y left availability,
+mi[-1] vs mi[-miStride] top read).
+Guards: expected_p3rd diff 0; expected_rdo 665,380 B / 6,586 lines sha256
+848C7B3B4AFC2114029AEDF19519925D8657A4EA015CD3DD1ADEEAD878941B1F unchanged;
+GATE 920,805 B / 442 lines unchanged; expected_p2search 60,034/665
+unchanged; 21 .obu + 10 raws untouched.
+Observed transient, not reproduced: one standalone full l6 run logged
+`svtPmeSadLoopKernel` `CHECK( best_cost == want_cost ) 4067 == 4066`; the case
+passed in isolation 12/12 and in the next two full runs (standalone l6
+396/396 and ctest 20/20). Not touched by P3-3; flagged as a possible
+pre-existing order/uninitialized-data flake in that test.
+Named: the `inter_rate_bridge` uniform placeholders for tx_size_cdf[3] /
+txfm_partition_cdf[15..20] are NOT read by ctxgen (nor by full_cost); they
+stay P3-7 (and P3-6's TX search does not read them either).
 
 Execution note (P3-1, measured): the oracle landed as the separate
 `golden_p3rd` tool rather than a G2 section because the P3-1 bodies need the

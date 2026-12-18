@@ -471,4 +471,28 @@ void txbEstimateCoeffBits(const TxbEstimateIn& in, TxbEstimateOut* out) {
     }
 }
 
+// svt_aom_coding_loop_context_generation (rd_cost.c:1475-1494, verbatim over
+// the CodingLoopContextIn/State carriers).
+void codingLoopContextGeneration(const CodingLoopContextIn& in, CodingLoopContextState* state) {
+    InterCtxXd* const xd = in.xd;
+    if (!in.shutFastRate) {
+        if (in.sliceType == kSliceISlice) {
+            getKfYModeCtx(xd, &state->intraLumaTopCtx, &state->intraLumaLeftCtx);
+        }
+        state->isInterCtx = static_cast<std::uint8_t>(getIntraInterContext(xd));
+        state->skipModeCtx = static_cast<std::uint8_t>(getSkipModeContext(xd));
+    }
+    // Collect Neighbor ref cout
+    // At approx_inter_rate>=2, estimate_ref_frames_num_bits is skipped so ref
+    // counts are not consumed in MD. EC has its own call to
+    // collect_neighbors_ref_counts_new.
+    if ((in.sliceType != kSliceISlice || in.allowIntrabc != 0) && in.approxInterRate < 2) {
+        collectNeighborsRefCounts(xd);
+    }
+
+    // Skip Coeff Context
+    state->skipCoeffCtx =
+        in.updateSkipCoeffCtx ? static_cast<std::uint8_t>(getSkipContext(xd)) : 0;
+}
+
 }  // namespace l16_rdo

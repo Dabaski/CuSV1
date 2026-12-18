@@ -38,6 +38,7 @@ $files = @{
     "md_rate_estimation.c" = (Get-Content (Join-Path $src "Codec\md_rate_estimation.c") -Raw)
     "md_rate_estimation.h" = (Get-Content (Join-Path $src "Codec\md_rate_estimation.h") -Raw)
     "entropy_coding.h"     = (Get-Content (Join-Path $src "Codec\entropy_coding.h") -Raw)
+    "entropy_coding.c"     = (Get-Content (Join-Path $src "Codec\entropy_coding.c") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -226,6 +227,20 @@ Emit-Block "rd_cost.c" "static INLINE int32_t av1_cost_coeffs_txb_loop_cost_eob"
 Emit-Block "rd_cost.c" "uint64_t svt_av1_cost_coeffs_txb(" "svt_av1_cost_coeffs_txb"
 Emit-Block "rd_cost.c" "EbErrorType svt_aom_txb_estimate_coeff_bits_pd0" "svt_aom_txb_estimate_coeff_bits_pd0"
 Emit-Block "rd_cost.c" "EbErrorType svt_aom_txb_estimate_coeff_bits(" "svt_aom_txb_estimate_coeff_bits"
+
+# ---- P3-3: coding-loop context generation (rd_cost.c:1475-1494 +
+# product_coding_loop.c:958-964) and the four mode-context getters
+# (entropy_coding.c:983-1137, :1883-1908) + the block predicates
+# (block_structures.h) + intra_mode_context (common_utils.c:134-148). ----
+Emit-Block "common_utils.c" "const uint8_t intra_mode_context[INTRA_MODES]" "intra_mode_context"
+Emit-Block "block_structures.h" "static AOM_INLINE int has_second_ref" "has_second_ref"
+Emit-Block "entropy_coding.c" "uint8_t av1_get_skip_context(" "av1_get_skip_context"
+Emit-Block "entropy_coding.c" "void svt_aom_get_kf_y_mode_ctx(" "svt_aom_get_kf_y_mode_ctx"
+Emit-Block "entropy_coding.c" "uint8_t av1_get_skip_mode_context(" "av1_get_skip_mode_context"
+Emit-Block "entropy_coding.c" "uint8_t svt_av1_get_intra_inter_context(" "svt_av1_get_intra_inter_context"
+Emit-Block "entropy_coding.c" "void svt_aom_collect_neighbors_ref_counts_new(" "svt_aom_collect_neighbors_ref_counts_new"
+Emit-Block "rd_cost.c" "void svt_aom_coding_loop_context_generation(" "svt_aom_coding_loop_context_generation"
+Emit-Block "product_coding_loop.c" "static void product_coding_loop_init_fast_loop(" "product_coding_loop_init_fast_loop"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

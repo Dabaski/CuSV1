@@ -47,6 +47,10 @@
 #define SVT_EFFECTIVE_HBD_MD(v) (0 ? (v) : 0)             // pinned CONFIG_ENABLE_HIGH_BIT_DEPTH 0 (EbConfigMacros.h:55-57)
 #define RDDIV_BITS 7                                      // rd_cost.h:34
 #define AV1_PROB_COST_SHIFT 9                             // md_rate_estimation.h:29
+#define CONFIG_ENABLE_INTER_COMPOUND 1                    // EbConfigMacros.h:186-187 (non-RTC default)
+#define CONFIG_ENABLE_INTRA_BC 1                          // EbConfigMacros.h:213-214 (non-RTC default)
+#define I_SLICE 1                                         // definitions.h:1876 (SliceType)
+#define B_SLICE 0                                         // definitions.h:1875 (SliceType)
 #define ROUND_POWER_OF_TWO(value, n) (((value) + (((1 << (n)) >> 1))) >> (n))  // definitions.h:457
 #define RDCOST(RM, R, D)                                                         \
     (ROUND_POWER_OF_TWO(((int64_t)(R)) * ((int64_t)(RM)), AV1_PROB_COST_SHIFT) + \
@@ -143,6 +147,7 @@ typedef enum {
 enum {
     NONE_FRAME = -1, INTRA_FRAME, LAST_FRAME, LAST2_FRAME, LAST3_FRAME,
     GOLDEN_FRAME, BWDREF_FRAME, ALTREF2_FRAME, ALTREF_FRAME,
+    REF_FRAMES,
     TOTAL_REFS_PER_FRAME = 8,
 };
 typedef int MvReferenceFrame;
@@ -283,6 +288,8 @@ typedef struct {
 #define av1_cost_literal(n) ((n) * (1 << AV1_PROB_COST_SHIFT))
 // definitions.h:512-516 (EB_ASSUME; MSVC has no builtin assume).
 #define EB_ASSUME(x) ((void)0)
+// definitions.h:1634.
+#define av1_zero(dest) memset(&(dest), 0, sizeof(dest))
 // common.c SVT_MEMCPY: memcpy semantics.
 #define SVT_MEMCPY(dst, src, n) memcpy((dst), (src), (n))
 
@@ -295,6 +302,8 @@ extern const PredictionMode fimode_to_intradir[FILTER_INTRA_MODES];
 extern ScanOrder     eb_av1_scan_orders[TX_SIZES_ALL][3];
 extern const int     tx_type_to_scan_index[TX_TYPES];
 extern const int8_t* eb_av1_nz_map_ctx_offset[19];
+// common_utils.c:134-148: the KF luma-mode context table (P3-3).
+extern const uint8_t intra_mode_context[INTRA_MODES];
 // RTCD single-coder dispatch macros (aom_dsp_rtcd.c SET_ONLY_C): the C bodies
 // emitted in svt_p3rd_gen.c are the only implementations in this oracle.
 #define svt_av1_txb_init_levels svt_av1_txb_init_levels_c
@@ -317,6 +326,7 @@ typedef struct BlockModeInfo {
     PredictionMode   mode;
     MvReferenceFrame ref_frame[2];
     uint8_t          use_intrabc : 1;
+    uint8_t          skip : 1;
     uint8_t          skip_mode : 1;
     uint8_t          tx_depth;
     uint8_t          filter_intra_mode;  // P3-2b: tx-type rate estimation
@@ -342,6 +352,7 @@ typedef struct MacroBlockD {
     uint8_t*    left_txfm_context;
     uint8_t     n8_w;
     uint8_t     n8_h;
+    uint8_t     neighbors_ref_counts[REF_FRAMES];  // P3-3: collect_neighbors_ref_counts_new
 } MacroBlockD;
 
 // NeighborArrayUnit (neighbor_arrays.h:43-53): only the two pointer fields the
@@ -387,6 +398,7 @@ typedef struct UvCtrls {
 // BlkStruct (coding_unit.h:159-212), the consumed fields.
 typedef struct BlkStruct {
     MacroBlockD* av1xd;
+    BlockModeInfo block_mi;  // P3-3: product_coding_loop_init_fast_loop zeroes tx_depth
     uint8_t      segment_id;
 } BlkStruct;
 
@@ -554,6 +566,7 @@ typedef struct ModeDecisionContext {
     uint8_t                  is_inter_ctx;
     uint8_t                  approx_inter_rate;
     MdRateEstCtrls           rate_est_ctrls;
+    uint8_t                  tx_depth;  // P3-3: init_fast_loop zeroes it
 } ModeDecisionContext;
 
 #endif  // SVTD_P3RD_SHIMS_H

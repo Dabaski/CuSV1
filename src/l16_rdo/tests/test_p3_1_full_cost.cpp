@@ -309,16 +309,17 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     using namespace l16_rdo;
     Rows rows;
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
-    // P3-2 appended Section 5 (rd_quad) and P3-2b appended Sections 6-9
-    // (txb, txb_pd0, txb_comp, txb_upd) to expected_p3rd.txt; this case pins
-    // its own four sections (the appended rows are pinned by
-    // test_p3_2_rd_dist / test_p3_2b_txb).
-    CHECK(rows.byTag.size() == 9);
+    // P3-2 appended Section 5 (rd_quad), P3-2b Sections 6-9 (txb, txb_pd0,
+    // txb_comp, txb_upd) and P3-3 Section 10 (ctxgen) to expected_p3rd.txt;
+    // this case pins its own four sections (the appended rows are pinned by
+    // test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen).
+    CHECK(rows.byTag.size() == 10);
     CHECK(rows.byTag["rd_quad"].size() == 12);
     CHECK(rows.byTag["txb"].size() == 95);
     CHECK(rows.byTag["txb_pd0"].size() == 76);
     CHECK(rows.byTag["txb_comp"].size() == 5);
     CHECK(rows.byTag["txb_upd"].size() == 8);
+    CHECK(rows.byTag["ctxgen"].size() == 24);
     CHECK(rows.byTag["fc_txsz"].size() == 20);
     CHECK(rows.byTag["fc_txsz_wrap"].size() == 12);
     CHECK(rows.byTag["fc_full"].size() == 21);

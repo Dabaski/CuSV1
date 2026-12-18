@@ -9,11 +9,6 @@
 // common_utils.c / definitions.h citation.
 //
 // PARKED (named, not faked):
-//   product_coding_loop_init_fast_loop :958-:964 - the body sets
-//     ctx->tx_depth = ctx->blk_ptr->block_mi.tx_depth = 0 then calls
-//     svt_aom_coding_loop_context_generation (rd_cost.c:1475+), whose body
-//     is dominated by the ModeDecisionContext/xd state wall (kf ctx, inter
-//     ctx, skip ctx, neighbour ref counts). Not ported.
 //   md_update_all_neighbour_arrays' svt_aom_update_mi_map call (:672) -
 //     the mi-map mutation quartet is parked per AMVP1 (the
 //     update_mi_map_enc_dec / copy_mi_map_grid_c / get_mbmi /
@@ -53,6 +48,12 @@
 #undef TX_32X32
 #undef TX_4X4
 #undef TX_16X16
+
+// P3-3: the coding-loop context generation carriers (l16_rdo inter_ctx.h /
+// rd_cost.h). rate_est.h is already included above, so the macro names stay
+// undefined here (the undefs above win).
+#include <inter_ctx.h>
+#include <rd_cost.h>
 
 namespace pipeline {
 
@@ -850,5 +851,24 @@ void hadamardPath(const std::uint8_t* input, std::uint32_t input_stride, std::ui
                   const std::uint8_t* pred, std::uint32_t pred_stride, std::int16_t* residual,
                   std::uint32_t residual_stride, std::int32_t* coeff, entropy::BlockSize bsize, bool hbd,
                   std::uint32_t* satd_cost_out);
+
+// ---------------------------------------------------------------------------
+// P3-3: product_coding_loop_init_fast_loop (product_coding_loop.c:958-964).
+// ---------------------------------------------------------------------------
+
+// The two tx_depth fields product_coding_loop_init_fast_loop writes (ctx->
+// tx_depth and ctx->blk_ptr->block_mi.tx_depth) plus the CodingLoopContextState
+// svt_aom_coding_loop_context_generation writes. The txDepth/blkTxDepth values
+// are in/out: the wrapper overwrites both with 0.
+struct FastLoopInitState {
+    std::uint8_t txDepth;     // ctx->tx_depth
+    std::uint8_t blkTxDepth;  // ctx->blk_ptr->block_mi.tx_depth
+    l16_rdo::CodingLoopContextState context;
+};
+
+// product_coding_loop_init_fast_loop (product_coding_loop.c:958-964):
+// sets ctx->tx_depth = ctx->blk_ptr->block_mi.tx_depth = 0 then runs
+// svt_aom_coding_loop_context_generation.
+void productCodingLoopInitFastLoop(const l16_rdo::CodingLoopContextIn& in, FastLoopInitState* state);
 
 }  // namespace pipeline

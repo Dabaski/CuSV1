@@ -421,8 +421,10 @@ void replayTxbUpd(const Rows& rows, DefaultCache& cache) {
 TEST_CASE("P3-2b expected_p3rd.txt row counts and the reference coefficient TX domain") {
     Rows rows;
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
-    // P3-1 (4 tags) + P3-2 rd_quad (1) + P3-2b txb/txb_pd0/txb_comp/txb_upd (4).
-    CHECK(rows.byTag.size() == 9);
+    // P3-1 (4 tags) + P3-2 rd_quad (1) + P3-2b txb/txb_pd0/txb_comp/txb_upd
+    // (4) + P3-3 ctxgen (1).
+    CHECK(rows.byTag.size() == 10);
+    CHECK(rows.byTag["ctxgen"].size() == 24);
     CHECK(rows.byTag["txb"].size() == 95);
     CHECK(rows.byTag["txb_pd0"].size() == 76);
     CHECK(rows.byTag["txb_comp"].size() == 5);

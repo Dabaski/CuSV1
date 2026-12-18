@@ -3596,3 +3596,143 @@ EbErrorType svt_aom_txb_estimate_coeff_bits(ModeDecisionContext* ctx, uint8_t al
     return return_error;
 }
 
+// ==== SVT-AV1 common_utils.c :134 - intra_mode_context (verbatim extract; do not edit) ====
+const uint8_t intra_mode_context[INTRA_MODES] = {
+    0,
+    1,
+    2,
+    3,
+    4,
+    4,
+    4,
+    4,
+    3,
+    0,
+    1,
+    2,
+    0,
+};
+
+// ==== SVT-AV1 block_structures.h :106 - has_second_ref (verbatim extract; do not edit) ====
+static AOM_INLINE int has_second_ref(const BlockModeInfo* block_mi) {
+    if (!CONFIG_ENABLE_INTER_COMPOUND) {
+        return 0; // compound off -> const-folds, cascades DCE
+    }
+    return block_mi->ref_frame[1] > INTRA_FRAME;
+}
+
+// ==== SVT-AV1 entropy_coding.c :983 - av1_get_skip_context (verbatim extract; do not edit) ====
+uint8_t av1_get_skip_context(const MacroBlockD* xd) {
+    const MbModeInfo* const above_mi   = xd->above_mbmi;
+    const MbModeInfo* const left_mi    = xd->left_mbmi;
+    const uint8_t           above_skip = above_mi ? above_mi->block_mi.skip : 0;
+    const uint8_t           left_skip  = left_mi ? left_mi->block_mi.skip : 0;
+    return above_skip + left_skip;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1004 - svt_aom_get_kf_y_mode_ctx (verbatim extract; do not edit) ====
+void svt_aom_get_kf_y_mode_ctx(const MacroBlockD* xd, uint8_t* above_ctx, uint8_t* left_ctx) {
+    PredictionMode intra_luma_left_mode = DC_PRED;
+    PredictionMode intra_luma_top_mode  = DC_PRED;
+    if (xd->left_available) {
+        // When called for key frame, neighbouring mode should be intra
+        assert(!is_inter_block(&xd->mi[-1]->block_mi) || is_intrabc_block(&xd->mi[-1]->block_mi));
+        intra_luma_left_mode = xd->mi[-1]->block_mi.mode;
+    }
+    if (xd->up_available) {
+        // When called for key frame, neighbouring mode should be intra
+        assert(!is_inter_block(&xd->mi[-xd->mi_stride]->block_mi) ||
+               is_intrabc_block(&xd->mi[-xd->mi_stride]->block_mi));
+        intra_luma_top_mode = xd->mi[-xd->mi_stride]->block_mi.mode;
+    }
+
+    *above_ctx = intra_mode_context[intra_luma_top_mode];
+    *left_ctx  = intra_mode_context[intra_luma_left_mode];
+}
+
+// ==== SVT-AV1 entropy_coding.c :1097 - av1_get_skip_mode_context (verbatim extract; do not edit) ====
+uint8_t av1_get_skip_mode_context(const MacroBlockD* xd) {
+    const MbModeInfo* const above_mi        = xd->above_mbmi;
+    const MbModeInfo* const left_mi         = xd->left_mbmi;
+    const int               above_skip_mode = above_mi ? above_mi->block_mi.skip_mode : 0;
+    const int               left_skip_mode  = left_mi ? left_mi->block_mi.skip_mode : 0;
+    return above_skip_mode + left_skip_mode;
+}
+
+// ==== SVT-AV1 entropy_coding.c :1126 - svt_av1_get_intra_inter_context (verbatim extract; do not edit) ====
+uint8_t svt_av1_get_intra_inter_context(const MacroBlockD* xd) {
+    const MbModeInfo* const above_mbmi = xd->above_mbmi;
+    const MbModeInfo* const left_mbmi  = xd->left_mbmi;
+    const int               has_above  = xd->up_available;
+    const int               has_left   = xd->left_available;
+
+    if (has_above && has_left) { // both edges available
+        const int above_intra = !is_inter_block(&above_mbmi->block_mi);
+        const int left_intra  = !is_inter_block(&left_mbmi->block_mi);
+        return left_intra && above_intra ? 3 : left_intra || above_intra;
+    } else if (has_above || has_left) { // one edge available
+        return 2 * !is_inter_block(has_above ? &above_mbmi->block_mi : &left_mbmi->block_mi);
+    } else {
+        return 0;
+    }
+}
+
+// ==== SVT-AV1 entropy_coding.c :1883 - svt_aom_collect_neighbors_ref_counts_new (verbatim extract; do not edit) ====
+void svt_aom_collect_neighbors_ref_counts_new(MacroBlockD* const xd) {
+    av1_zero(xd->neighbors_ref_counts);
+
+    uint8_t* const ref_counts = xd->neighbors_ref_counts;
+
+    const MbModeInfo* const above_mbmi     = xd->above_mbmi;
+    const MbModeInfo* const left_mbmi      = xd->left_mbmi;
+    const int               above_in_image = xd->up_available;
+    const int               left_in_image  = xd->left_available;
+
+    // Above neighbor
+    if (above_in_image && is_inter_block(&above_mbmi->block_mi)) {
+        ref_counts[above_mbmi->block_mi.ref_frame[0]]++;
+        if (has_second_ref(&above_mbmi->block_mi)) {
+            ref_counts[above_mbmi->block_mi.ref_frame[1]]++;
+        }
+    }
+
+    // Left neighbor
+    if (left_in_image && is_inter_block(&left_mbmi->block_mi)) {
+        ref_counts[left_mbmi->block_mi.ref_frame[0]]++;
+        if (has_second_ref(&left_mbmi->block_mi)) {
+            ref_counts[left_mbmi->block_mi.ref_frame[1]]++;
+        }
+    }
+}
+
+// ==== SVT-AV1 rd_cost.c :1475 - svt_aom_coding_loop_context_generation (verbatim extract; do not edit) ====
+void svt_aom_coding_loop_context_generation(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    BlkStruct*   blk_ptr = ctx->blk_ptr;
+    MacroBlockD* xd      = blk_ptr->av1xd;
+    if (!ctx->shut_fast_rate) {
+        if (pcs->slice_type == I_SLICE) {
+            svt_aom_get_kf_y_mode_ctx(xd, &ctx->intra_luma_top_ctx, &ctx->intra_luma_left_ctx);
+        }
+        ctx->is_inter_ctx  = svt_av1_get_intra_inter_context(xd);
+        ctx->skip_mode_ctx = av1_get_skip_mode_context(xd);
+    }
+    // Collect Neighbor ref cout
+    // At approx_inter_rate>=2, estimate_ref_frames_num_bits is skipped so ref counts
+    // are not consumed in MD. EC has its own call to collect_neighbors_ref_counts_new.
+    if ((pcs->slice_type != I_SLICE || pcs->ppcs->frm_hdr.allow_intrabc) && ctx->approx_inter_rate < 2) {
+        svt_aom_collect_neighbors_ref_counts_new(blk_ptr->av1xd);
+    }
+
+    // Skip Coeff Context
+    ctx->skip_coeff_ctx = ctx->rate_est_ctrls.update_skip_coeff_ctx ? av1_get_skip_context(xd) : 0;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :958 - product_coding_loop_init_fast_loop (verbatim extract; do not edit) ====
+static void product_coding_loop_init_fast_loop(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    ctx->tx_depth = ctx->blk_ptr->block_mi.tx_depth = 0;
+    // Generate Split, Skip and intra mode contexts for the rate estimation
+    svt_aom_coding_loop_context_generation(pcs, ctx);
+
+    return;
+}
+

@@ -204,6 +204,21 @@ std::int32_t getReferenceModeContext(const InterCtxXd* xd);
 // svt_aom_collect_neighbors_ref_counts_new (:1883-1908).
 void collectNeighborsRefCounts(InterCtxXd* xd);
 
+// P3-3: the coding-loop mode-context getters (entropy_coding.c:983-1137).
+// intra_mode_context (common_utils.c:134-148) is duplicated here verbatim
+// (l16_rdo cannot link l7_entropy's entropy::intraModeContext).
+extern const std::uint8_t intraModeContext[INTRA_MODES];
+// av1_get_skip_context (entropy_coding.c:983-990): neighbour pointers may be
+// null; availability flags are deliberately NOT consulted.
+std::int32_t getSkipContext(const InterCtxXd* xd);
+// av1_get_skip_mode_context (entropy_coding.c:1097-1104).
+std::int32_t getSkipModeContext(const InterCtxXd* xd);
+// svt_av1_get_intra_inter_context (entropy_coding.c:1126-1143).
+std::int32_t getIntraInterContext(const InterCtxXd* xd);
+// svt_aom_get_kf_y_mode_ctx (entropy_coding.c:1004-1021): reads the DECIDED
+// neighbour modes at xd->mi[-1] / xd->mi[-xd->mi_stride], not above/left_mbmi.
+void getKfYModeCtx(const InterCtxXd* xd, std::uint8_t* aboveCtx, std::uint8_t* leftCtx);
+
 // The comp-ref wrappers (:1998-2026).
 std::int32_t getPredContextCompRefP(const InterCtxXd* xd);
 std::int32_t getPredContextCompRefP1(const InterCtxXd* xd);

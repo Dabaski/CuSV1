@@ -77,6 +77,29 @@
 //            context after the call (sum of the updated txb_skip / eob /
 //            coeff_base / coeff_br / dc_sign / ext_tx cdfs; order fixed in
 //            hash_txb_cdfs()).
+//   ctxgen   <case> <sliceType> <shutFastRate> <allowIntrabc> <approxInterRate>
+//            <updateSkipCoeffCtx> <upAvail> <leftAvail>
+//            <aboveMode> <aboveRef0> <aboveRef1> <aboveSkip> <aboveSkipMode>
+//            <aboveIntrabc> <leftMode> <leftRef0> <leftRef1> <leftSkip>
+//            <leftSkipMode> <leftIntrabc> <curMode> <curRef0> <curRef1>
+//            <curIntrabc> <curSkip> <curSkipMode>
+//            <outTxDepth> <outBlkTxDepth> <intraLumaTop> <intraLumaLeft>
+//            <isInterCtx> <skipModeCtx> <skipCoeffCtx> <refCount0..7>
+//            svt_aom_coding_loop_context_generation (rd_cost.c:1475-1494) run
+//            through product_coding_loop_init_fast_loop
+//            (product_coding_loop.c:958-964): 6 scenario classes x 4
+//            availability patterns (none / up / left / both) = 24 rows. The
+//            contexts start at 0x51..0x55, tx_depth at 2/2, and
+//            neighbors_ref_counts at 0x50+i so the gates (shut_fast_rate,
+//            approx_inter_rate, update_skip_coeff_ctx, slice_type,
+//            allow_intrabc) are visible in the outputs. above_mbmi/left_mbmi
+//            always point at the neighbour grid entries; xd.mi[-mi_stride] is
+//            the above entry and xd.mi[-1] the left entry (mi_stride 3).
+//            For the B_SLICE rows the neighbour inter/intra type is
+//            independent of availability (bit 1 / bit 2 of the case index),
+//            so the collect path counts inter single-ref and compound-ref
+//            neighbours; the I_SLICE intrabc rows put intrabc on an
+//            available edge (above on row 9, left on row 11).
 //
 // Coefficient fixture for the txb* sections (identical formula in
 // src/l6_pipeline/tests/test_p3_2b_txb.cpp):
@@ -1118,6 +1141,179 @@ static void emit_txb_upd(void) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P3-3: coding-loop context generation (rd_cost.c:1475-1494 +
+// product_coding_loop.c:958-964).
+// ---------------------------------------------------------------------------
+static MbModeInfo g_cgAbove, g_cgLeft, g_cgCur;
+static MbModeInfo* g_cgMi[9];
+static MacroBlockD g_cgXd;
+static BlkStruct g_cgBlk;
+static ModeDecisionContext g_cgCtx;
+static PictureParentControlSet g_cgPpcs;
+static PictureControlSet g_cgPcs;
+static const PredictionMode kCgIntraModes[13] = {
+    DC_PRED, V_PRED, H_PRED, D45_PRED, D135_PRED, D113_PRED, D157_PRED,
+    D203_PRED, D67_PRED, SMOOTH_PRED, SMOOTH_V_PRED, SMOOTH_H_PRED, PAETH_PRED,
+};
+static const struct {
+    int sliceType, shut, intrabc, approx, update;
+} kCgCases[6] = {
+    /* 0 keyframe full */ {I_SLICE, 0, 0, 0, 1},
+    /* 1 keyframe approx>=2 */ {I_SLICE, 0, 0, 2, 0},
+    /* 2 keyframe intrabc */ {I_SLICE, 0, 1, 1, 1},
+    /* 3 inter full */ {B_SLICE, 0, 0, 0, 1},
+    /* 4 inter shut */ {B_SLICE, 1, 0, 0, 1},
+    /* 5 inter approx>=2 */ {B_SLICE, 0, 0, 2, 0},
+};
+static const int kCgRefs[8] = {LAST_FRAME, LAST2_FRAME, LAST3_FRAME, GOLDEN_FRAME,
+                               BWDREF_FRAME, ALTREF2_FRAME, ALTREF_FRAME, LAST_FRAME};
+
+static void cg_fill_block(MbModeInfo* mi, int mode, int ref0, int ref1, int skip, int skipMode, int intrabc) {
+    memset(mi, 0, sizeof(*mi));
+    mi->block_mi.mode = (PredictionMode)mode;
+    mi->block_mi.ref_frame[0] = (MvReferenceFrame)ref0;
+    mi->block_mi.ref_frame[1] = (MvReferenceFrame)ref1;
+    mi->block_mi.skip = (uint8_t)(skip & 1);
+    mi->block_mi.skip_mode = (uint8_t)(skipMode & 1);
+    mi->block_mi.use_intrabc = (uint8_t)(intrabc & 1);
+}
+
+static void emit_ctxgen(void) {
+    int ci, i;
+    for (ci = 0; ci < 24; ++ci) {
+        const int c = ci / 4;
+        const int a = ci % 4;
+        const int up = (a & 1) != 0;
+        const int left = (a & 2) != 0;
+        const int slice = kCgCases[c].sliceType;
+        const int shut = kCgCases[c].shut;
+        const int intrabc = kCgCases[c].intrabc;
+        const int approx = kCgCases[c].approx;
+        const int update = kCgCases[c].update;
+        int am, ar0, ar1, askip, asm_, aibc;
+        int lm, lr0, lr1, lskip, lsm, libc;
+        long long row[48];
+        const int aboveSkip = (ci + 1) % 2;
+        const int leftSkip = (ci / 2) % 2;
+        const int aboveSkipMode = (ci + 2) % 2;
+        const int leftSkipMode = (ci / 3) % 2;
+        if (slice == I_SLICE) {
+            am = (int)kCgIntraModes[(ci * 3 + 1) % 13];
+            lm = (int)kCgIntraModes[(ci * 5 + 2) % 13];
+            ar0 = INTRA_FRAME;
+            lr0 = INTRA_FRAME;
+            ar1 = NONE_FRAME;
+            lr1 = NONE_FRAME;
+            aibc = (intrabc && ((ci + 1) % 3 == 1)) ? 1 : 0;
+            libc = (intrabc && ((ci + 2) % 3 == 1)) ? 1 : 0;
+        } else {
+            // Inter/intra type is deliberately independent of availability so
+            // the collect path counts inter (single and compound) neighbours.
+            const int aboveInter = (((ci / 2) & 1) == 0);
+            const int leftInter = (((ci / 4) & 1) == 0);
+            if (aboveInter) {
+                am = 13 + ((ci * 3 + 1) % 12);
+                ar0 = kCgRefs[ci % 8];
+                ar1 = (ci % 3 == 2) ? ((ar0 == LAST_FRAME) ? BWDREF_FRAME : LAST_FRAME) : NONE_FRAME;
+            } else {
+                am = (int)kCgIntraModes[(ci * 3 + 1) % 13];
+                ar0 = INTRA_FRAME;
+                ar1 = NONE_FRAME;
+            }
+            if (leftInter) {
+                lm = 13 + ((ci * 5 + 2) % 12);
+                lr0 = kCgRefs[(ci + 3) % 8];
+                lr1 = (ci % 3 == 0) ? ((lr0 == LAST_FRAME) ? ALTREF_FRAME : LAST_FRAME) : NONE_FRAME;
+            } else {
+                lm = (int)kCgIntraModes[(ci * 5 + 2) % 13];
+                lr0 = INTRA_FRAME;
+                lr1 = NONE_FRAME;
+            }
+            aibc = 0;
+            libc = 0;
+        }
+        askip = aboveSkip;
+        lskip = leftSkip;
+        asm_ = aboveSkipMode;
+        lsm = leftSkipMode;
+
+        memset(&g_cgXd, 0, sizeof(g_cgXd));
+        memset(&g_cgBlk, 0, sizeof(g_cgBlk));
+        memset(&g_cgCtx, 0, sizeof(g_cgCtx));
+        memset(&g_cgPpcs, 0, sizeof(g_cgPpcs));
+        memset(&g_cgPcs, 0, sizeof(g_cgPcs));
+        cg_fill_block(&g_cgAbove, am, ar0, ar1, askip, asm_, aibc);
+        cg_fill_block(&g_cgLeft, lm, lr0, lr1, lskip, lsm, libc);
+        cg_fill_block(&g_cgCur, 0 /*DC_PRED*/, INTRA_FRAME, NONE_FRAME, 0, 0, 0);
+        for (i = 0; i < 9; ++i) g_cgMi[i] = &g_cgCur;
+        g_cgMi[1] = &g_cgAbove;  // xd.mi[-3]
+        g_cgMi[3] = &g_cgLeft;   // xd.mi[-1]
+        g_cgMi[4] = &g_cgCur;    // xd.mi[0]
+        g_cgXd.mi = &g_cgMi[4];
+        g_cgXd.mi_stride = 3;
+        g_cgXd.above_mbmi = &g_cgAbove;
+        g_cgXd.left_mbmi = &g_cgLeft;
+        g_cgXd.up_available = (int8_t)(up ? 1 : 0);
+        g_cgXd.left_available = (int8_t)(left ? 1 : 0);
+        for (i = 0; i < 8; ++i) g_cgXd.neighbors_ref_counts[i] = (uint8_t)(0x50 + i);
+
+        g_cgCtx.blk_ptr = &g_cgBlk;
+        g_cgBlk.av1xd = &g_cgXd;
+        g_cgCtx.shut_fast_rate = (uint8_t)shut;
+        g_cgCtx.approx_inter_rate = (uint8_t)approx;
+        g_cgCtx.rate_est_ctrls.update_skip_coeff_ctx = update != 0;
+        g_cgCtx.tx_depth = 2;
+        g_cgBlk.block_mi.tx_depth = 2;
+        g_cgCtx.intra_luma_top_ctx = 0x51;
+        g_cgCtx.intra_luma_left_ctx = 0x52;
+        g_cgCtx.is_inter_ctx = 0x53;
+        g_cgCtx.skip_mode_ctx = 0x54;
+        g_cgCtx.skip_coeff_ctx = 0x55;
+        g_cgPcs.ppcs = &g_cgPpcs;
+        g_cgPcs.slice_type = slice;
+        g_cgPpcs.frm_hdr.allow_intrabc = (uint8_t)intrabc;
+
+        product_coding_loop_init_fast_loop(&g_cgPcs, &g_cgCtx);
+
+        row[0] = ci;
+        row[1] = slice;
+        row[2] = shut;
+        row[3] = intrabc;
+        row[4] = approx;
+        row[5] = update;
+        row[6] = up ? 1 : 0;
+        row[7] = left ? 1 : 0;
+        row[8] = am;
+        row[9] = ar0;
+        row[10] = ar1;
+        row[11] = askip;
+        row[12] = asm_;
+        row[13] = aibc;
+        row[14] = lm;
+        row[15] = lr0;
+        row[16] = lr1;
+        row[17] = lskip;
+        row[18] = lsm;
+        row[19] = libc;
+        row[20] = 0;
+        row[21] = INTRA_FRAME;
+        row[22] = NONE_FRAME;
+        row[23] = 0;
+        row[24] = 0;
+        row[25] = 0;
+        row[26] = g_cgCtx.tx_depth;
+        row[27] = g_cgBlk.block_mi.tx_depth;
+        row[28] = g_cgCtx.intra_luma_top_ctx;
+        row[29] = g_cgCtx.intra_luma_left_ctx;
+        row[30] = g_cgCtx.is_inter_ctx;
+        row[31] = g_cgCtx.skip_mode_ctx;
+        row[32] = g_cgCtx.skip_coeff_ctx;
+        for (i = 0; i < 8; ++i) row[33 + i] = g_cgXd.neighbors_ref_counts[i];
+        print_row("ctxgen", row, 41);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -1132,5 +1328,6 @@ int main(void) {
     emit_txb_pd0();
     emit_txb_comp();
     emit_txb_upd();
+    emit_ctxgen();
     return 0;
 }

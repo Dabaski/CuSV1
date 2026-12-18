@@ -23,8 +23,9 @@ add_executable(av1_l6_pipeline_tests tests/test_harness.cpp tests/test_pipeline.
                                  tests/test_p2_14b_gm_rot.cpp
                                  tests/test_p2_15_ifs.cpp
                                  tests/test_p2_15_ii.cpp
-                                 tests/test_p3_2_rd_dist.cpp
-                                 tests/test_p3_2b_txb.cpp)
+   tests/test_p3_2_rd_dist.cpp
+   tests/test_p3_2b_txb.cpp
+   tests/test_p3_3_ctxgen.cpp)
 target_include_directories(av1_l6_pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_l6_pipeline_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_l6_pipeline_tests PRIVATE av1_pipeline)

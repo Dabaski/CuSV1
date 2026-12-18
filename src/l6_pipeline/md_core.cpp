@@ -1916,13 +1916,6 @@ void fastLoopCoreLightPd1(MdCandBf* cand_bf, FlCtx* ctx, const PicBuf& input_pic
     }
 }
 
-// definitions.h:1608 is_inter_singleref_mode folded through isInterMode:
-// NEARESTMV <= mode < NEAREST_NEARESTMV (the single-ref block).
-static bool isInterSinglerefMode(l16_rdo::PredictionMode mode) {
-    return static_cast<std::int32_t>(mode) >= l16_rdo::NEARESTMV &&
-        static_cast<std::int32_t>(mode) < l16_rdo::NEAREST_NEARESTMV;
-}
-
 // product_coding_loop.c:1040-:1136 obmc_trans_face_off.
 void obmcTransFaceOff(MdCandBf* cand_bf, FlCtx* ctx, const PicBuf& input_pic, std::uint32_t input_origin_index) {
     // 10bit lambda is shifted left by 4 to account for the difference in range between 8bit/10bit SSE. The 10bit variance function
@@ -1933,7 +1926,7 @@ void obmcTransFaceOff(MdCandBf* cand_bf, FlCtx* ctx, const PicBuf& input_pic, st
     MdCand* cand = cand_bf->cand;
     const PicBuf& pred = cand_bf->pred;
 
-    if (isInterSinglerefMode(cand->mode)) {
+        if (l16_rdo::isInterSinglerefMode(cand->mode) != 0) {
         const std::int32_t rf[2] = {cand->ref_frame[0], cand->ref_frame[1]};
 
         const std::uint8_t is_obmc_allowed =
@@ -2317,7 +2310,7 @@ void mdStage0(FlCtx* ctx, MdCandBf** cand_bf_ptr_array_base, MdCand* fast_candid
 
             tot_processed_cand++;
 
-            if (apply_unipred_bias && isInterSinglerefMode(cand_bf->cand->mode)) {
+        if (apply_unipred_bias && l16_rdo::isInterSinglerefMode(cand_bf->cand->mode) != 0) {
                 *cand_bf->fast_cost = (*cand_bf->fast_cost * uniPsyBias[picture_qp]) / 100;
             }
             if (*cand_bf->fast_cost < ctx->mds0_best_cost) {

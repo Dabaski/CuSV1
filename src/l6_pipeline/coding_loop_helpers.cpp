@@ -2229,4 +2229,14 @@ void hadamardPath(const std::uint8_t* input, std::uint32_t input_stride, std::ui
     *satd_cost_out = satd_cost;
 }
 
+// product_coding_loop_init_fast_loop (product_coding_loop.c:958-964,
+// verbatim over the FastLoopInitState carrier): ctx->tx_depth =
+// ctx->blk_ptr->block_mi.tx_depth = 0, then the context generation.
+void productCodingLoopInitFastLoop(const l16_rdo::CodingLoopContextIn& in, FastLoopInitState* state) {
+    state->txDepth = 0;
+    state->blkTxDepth = 0;
+    // Generate Split, Skip and intra mode contexts for the rate estimation
+    l16_rdo::codingLoopContextGeneration(in, &state->context);
+}
+
 }  // namespace pipeline

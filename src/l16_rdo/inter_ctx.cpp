@@ -3,6 +3,7 @@
 // the pinned SVT-AV1 reference over the InterBlockMi/InterCtxXd carriers.
 #include "inter_ctx.h"
 
+#include <cassert>
 #include <cstdlib>
 #include <cstring>
 
@@ -374,6 +375,68 @@ void collectNeighborsRefCounts(InterCtxXd* xd) {
             ref_counts[left_mbmi->refFrame[1]]++;
         }
     }
+}
+
+// P3-3: intra_mode_context (common_utils.c:134-148, verbatim; the l16 twin
+// of entropy::intraModeContext).
+const std::uint8_t intraModeContext[INTRA_MODES] = {
+    0, 1, 2, 3, 4, 4, 4, 4, 3, 0, 1, 2, 0,
+};
+
+// av1_get_skip_context (entropy_coding.c:983-990, verbatim over the carrier).
+std::int32_t getSkipContext(const InterCtxXd* xd) {
+    const InterBlockMi* const above_mi = xd->above_mbmi;
+    const InterBlockMi* const left_mi = xd->left_mbmi;
+    const std::uint8_t above_skip = above_mi ? above_mi->skip : 0;
+    const std::uint8_t left_skip = left_mi ? left_mi->skip : 0;
+    return static_cast<std::int32_t>(above_skip + left_skip);
+}
+
+// av1_get_skip_mode_context (entropy_coding.c:1097-1104, verbatim).
+std::int32_t getSkipModeContext(const InterCtxXd* xd) {
+    const InterBlockMi* const above_mi = xd->above_mbmi;
+    const InterBlockMi* const left_mi = xd->left_mbmi;
+    const int above_skip_mode = above_mi ? above_mi->skipMode : 0;
+    const int left_skip_mode = left_mi ? left_mi->skipMode : 0;
+    return above_skip_mode + left_skip_mode;
+}
+
+// svt_av1_get_intra_inter_context (entropy_coding.c:1126-1143, verbatim).
+std::int32_t getIntraInterContext(const InterCtxXd* xd) {
+    const InterBlockMi* const above_mbmi = xd->above_mbmi;
+    const InterBlockMi* const left_mbmi = xd->left_mbmi;
+    const int has_above = xd->upAvailable;
+    const int has_left = xd->leftAvailable;
+    if (has_above && has_left) {  // both edges available
+        const int above_intra = !isInterBlock(above_mbmi);
+        const int left_intra = !isInterBlock(left_mbmi);
+        return left_intra && above_intra ? 3 : left_intra || above_intra;
+    } else if (has_above || has_left) {  // one edge available
+        return 2 * !isInterBlock(has_above ? above_mbmi : left_mbmi);
+    } else {
+        return 0;
+    }
+}
+
+// svt_aom_get_kf_y_mode_ctx (entropy_coding.c:1004-1021, verbatim). The
+// availability flags and the mi[-1]/mi[-mi_stride] pointers mirror the
+// reference: the neighbour MODE is read from the decided mi grid, not from
+// above_mbmi/left_mbmi.
+void getKfYModeCtx(const InterCtxXd* xd, std::uint8_t* aboveCtx, std::uint8_t* leftCtx) {
+    PredictionMode intra_luma_left_mode = DC_PRED;
+    PredictionMode intra_luma_top_mode = DC_PRED;
+    if (xd->leftAvailable) {
+        const InterBlockMi* const left_mi = xd->mi[-1];
+        assert(!isInterBlock(left_mi) || left_mi->useIntrabc != 0);
+        intra_luma_left_mode = left_mi->mode;
+    }
+    if (xd->upAvailable) {
+        const InterBlockMi* const above_mi = xd->mi[-xd->miStride];
+        assert(!isInterBlock(above_mi) || above_mi->useIntrabc != 0);
+        intra_luma_top_mode = above_mi->mode;
+    }
+    *aboveCtx = intraModeContext[static_cast<int>(intra_luma_top_mode)];
+    *leftCtx = intraModeContext[static_cast<int>(intra_luma_left_mode)];
 }
 
 // The common comp/single-ref context helpers (entropy_coding.c:1918-1991).
