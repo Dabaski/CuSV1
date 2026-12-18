@@ -87,10 +87,12 @@ std::uint32_t runKeyframe420(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
     bitstream::StreamConfig sc{};
     sc.width = kKeyWidth;
     sc.height = kKeyHeight;
-    sc.maxWidth = kKeyWidth;
-    sc.maxHeight = kKeyHeight;
+    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : kKeyWidth;
+    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : kKeyHeight;
     sc.stillPicture = 1;
     sc.monochrome = 0;
+    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
+    sc.level = enc->cfg.level;
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->cfg.qp;
@@ -133,10 +135,12 @@ std::uint32_t runKeyframeMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys) {
     bitstream::StreamConfig sc{};
     sc.width = kKeyWidth;
     sc.height = kKeyHeight;
-    sc.maxWidth = kKeyWidth;
-    sc.maxHeight = kKeyHeight;
+    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : kKeyWidth;
+    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : kKeyHeight;
     sc.stillPicture = 1;
     sc.monochrome = 1;
+    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
+    sc.level = enc->cfg.level;
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->cfg.qp;
@@ -204,6 +208,40 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->gop_size != 0 && cfg->gop_size != 1) {
         createError() = "gop_size > 1 needs the multi-frame session (P4-6)";
         return nullptr;
+    }
+    // P4-2: level derivation surface. level 0 = derive; else static_config.level
+    // encoding (major*10+minor). SPS max dims default to the frame dims and may
+    // be larger (frame_size_override_flag = 1); the generic writer's single-tile
+    // surface bounds them (<= 4096 and <= 2304 SBs of 64x64).
+    if (cfg->level != 0) {
+        const int major = cfg->level / 10;
+        const int minor = cfg->level % 10;
+        if (major < 2 || major > 6 || minor < 0 || minor > 3) {
+            createError() = "level must be 0 (auto) or 20..63 with major 2..6 and minor 0..3";
+            return nullptr;
+        }
+    }
+    if (cfg->max_width < 0 || cfg->max_height < 0) {
+        createError() = "max_width/max_height must be non-negative (0 = frame dims)";
+        return nullptr;
+    }
+    if (cfg->max_width != 0 || cfg->max_height != 0) {
+        const int mw = cfg->max_width > 0 ? cfg->max_width : cfg->width;
+        const int mh = cfg->max_height > 0 ? cfg->max_height : cfg->height;
+        if (mw < cfg->width || mh < cfg->height) {
+            createError() = "max_width/max_height must be >= width/height";
+            return nullptr;
+        }
+        if (mw > 4096 || mh > 4096) {
+            createError() = "SPS max dims above 4096 need multi-tile (P4-4)";
+            return nullptr;
+        }
+        const int sbCols = (mw + 63) / 64;
+        const int sbRows = (mh + 63) / 64;
+        if (sbCols * sbRows > 2304) {
+            createError() = "SPS max dims exceed the single-tile area limit";
+            return nullptr;
+        }
     }
     Av1GpuEnc* enc = new (std::nothrow) Av1GpuEnc();
     if (enc == nullptr) {

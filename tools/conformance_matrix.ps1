@@ -7,9 +7,10 @@
 #     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
 #     (SKIP when absent);
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
-#     .obu and .ivf; 64x64 q100 mono .obu) plus a synthetic IVF wrapper around
-#     the committed color32 artifact and the committed multi-frame artifacts
-#     with committed recon raws, verified with tools/verify_stream.ps1
+#     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
+#     64x64 coded frame) plus a synthetic IVF wrapper around the committed
+#     color32 artifact and the committed multi-frame / P4-2 artifacts with
+#     committed recon raws, verified with tools/verify_stream.ps1
 #     (decoded == encoder recon per frame/plane, libdav1d + libaom-av1);
 #   Section C - harness self-test (known-bad inputs must fail):
 #     a truncated stream rejected by decode, and a wrong recon raw rejected
@@ -247,6 +248,32 @@ $b++
 Cli-Check ('B-{0:d2}' -f $b) 'artifact_F1_ifs' 'committed artifact F1 (2-frame 4:2:0) vs committed IFS recon raw' (Join-Path $goldens 'structural_inter_search64_ifs.obu') 2 '420' (Join-Path $goldens 'inter_search64_ifs_recon.raw') 'recon: committed inter_search64_ifs_recon.raw'
 $b++
 Cli-Check ('B-{0:d2}' -f $b) 'artifact_F2_interintra' 'committed artifact F2 (2-frame 4:2:0) vs committed inter-intra recon raw' (Join-Path $goldens 'structural_inter_search64_interintra.obu') 2 '420' (Join-Path $goldens 'inter_search64_interintra_recon.raw') 'recon: committed inter_search64_interintra_recon.raw'
+
+# B: P4-2 1280x720 SPS with level 4.0 (explicit --level 40; the coded frame
+# stays the 64x64 y4m frame via frame_size_override_flag = 1).
+$b++
+$sps720 = Join-Path $ScratchDir 'sps720p.obu'
+$sps720Recon = Join-Path $ScratchDir 'sps720p_recon.raw'
+if ($haveCli) { & $cli -i $cs4y4m -o $sps720 --qp 100 --sps-max 1280x720 --level 40 --recon $sps720Recon 2>&1 | Out-Null }
+$sameSps720 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $sps720)) {
+    $ga = [IO.File]::ReadAllBytes($sps720)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_sps720p.obu'))
+    if ($ga.Length -eq $gb.Length) {
+        $eq = $true
+        for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+        if ($eq) { $sameSps720 = 'artifact-identical: structural_keyframe_sps720p.obu' }
+    }
+}
+$spsLevel = '?'
+if ($haveCli -and (Test-Path $sps720)) {
+    $spsLevel = (& ffprobe -v error -select_streams v:0 -show_entries stream=level -of default=noprint_wrappers=1:nokey=1 $sps720 2>$null | Out-String).Trim()
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_kf_sps720p_level40' 'av1_gpu_cli -i cs4_420.y4m -o sps720p.obu --qp 100 --sps-max 1280x720 --level 40 --recon sps720p_recon.raw' $sps720 1 '420' $sps720Recon ($sameSps720 + '; SPS max 1280x720; ffprobe level=' + $spsLevel + ' (8 = AV1 level 4.0); coded frame 64x64')
+
+# B: the committed 1280x720-SPS artifact against the committed CS4 F0 recon.
+$b++
+Cli-Check ('B-{0:d2}' -f $b) 'artifact_sps720p_level40' 'committed artifact structural_keyframe_sps720p.obu (1280x720 SPS, level 4.0, 64x64 frame) vs committed CS4 F0 recon' (Join-Path $goldens 'structural_keyframe_sps720p.obu') 1 '420' $synthRecon 'recon: first 6144 B of inter_search64_ifs_recon.raw; SPS max 1280x720'
 
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.

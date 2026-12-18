@@ -1353,9 +1353,151 @@ void writeUncompressedHeaderObu(HdrSeqHeader* sh, HdrPcs* pcs, AomWriteBitBuffer
                              sh->subsampling_y);
     }
 }
-// write_sequence_header_obu (entropy_coding.c:3699-:3763). set_bitstream_level_tier
-// (:1111) is PARKED (the level-derivation search, not a bit writer): scs->level
-// is threaded as the carrier input (level_major/level_minor). OP_POINTS_
+// does_level_match (entropy_coding.c:101-:109), P4-2 verbatim port. The
+// display-sample-rate comparison is the reference's double arithmetic.
+int doesLevelMatch(int width, int height, double fps, int lvlWidth, int lvlHeight, double lvlFps,
+                   int lvlDimMult) {
+    const int64_t lvl_luma_pels           = (int64_t)lvlWidth * lvlHeight;
+    const double  lvl_display_sample_rate = lvl_luma_pels * lvlFps;
+    const int64_t luma_pels               = (int64_t)width * height;
+    const double  display_sample_rate     = luma_pels * fps;
+    return luma_pels <= lvl_luma_pels && display_sample_rate <= lvl_display_sample_rate &&
+        width <= lvlWidth * lvlDimMult && height <= lvlHeight * lvlDimMult;
+}
+
+// set_bitstream_level_tier (entropy_coding.c:111-:234), P4-2 verbatim port:
+// the reference's static_config.level override (0 = derive from max dims +
+// frame rate) and the ordered does_level_match chain (2.0 .. 6.2), default
+// {9, 3} (seq_level_idx 31) when nothing matches, then every operating point
+// gets the level and main tier (seq_tier = 0).
+void setBitstreamLevelTier(HdrLevelScs* scs) {
+    // This is a placeholder function that only addresses dimensions
+    // and max display sample rates.
+    // Need to add checks for max bit rate, max decoded luma sample rate, header
+    // rate, etc. that are not covered by this function.
+
+    HdrBitstreamLevel bl = {9, 3};
+    if (scs->static_config.level) {
+        bl.major = scs->static_config.level / 10;
+        bl.minor = scs->static_config.level % 10;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              512,
+                              288,
+                              30.0,
+                              4)) {
+        bl.major = 2;
+        bl.minor = 0;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              704,
+                              396,
+                              30.0,
+                              4)) {
+        bl.major = 2;
+        bl.minor = 1;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              1088,
+                              612,
+                              30.0,
+                              4)) {
+        bl.major = 3;
+        bl.minor = 0;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              1376,
+                              774,
+                              30.0,
+                              4)) {
+        bl.major = 3;
+        bl.minor = 1;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              2048,
+                              1152,
+                              30.0,
+                              3)) {
+        bl.major = 4;
+        bl.minor = 0;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              2048,
+                              1152,
+                              60.0,
+                              3)) {
+        bl.major = 4;
+        bl.minor = 1;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              4096,
+                              2176,
+                              30.0,
+                              2)) {
+        bl.major = 5;
+        bl.minor = 0;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              4096,
+                              2176,
+                              60.0,
+                              2)) {
+        bl.major = 5;
+        bl.minor = 1;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              4096,
+                              2176,
+                              120.0,
+                              2)) {
+        bl.major = 5;
+        bl.minor = 2;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              8192,
+                              4352,
+                              30.0,
+                              2)) {
+        bl.major = 6;
+        bl.minor = 0;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              8192,
+                              4352,
+                              60.0,
+                              2)) {
+        bl.major = 6;
+        bl.minor = 1;
+    } else if (doesLevelMatch(scs->seq_header.max_frame_width,
+                              scs->seq_header.max_frame_height,
+                              scs->frame_rate,
+                              8192,
+                              4352,
+                              120.0,
+                              2)) {
+        bl.major = 6;
+        bl.minor = 2;
+    }
+    for (int32_t i = 0; i < HD_MAX_NUM_OPERATING_POINTS; ++i) {
+        scs->level[i] = bl;
+        scs->seq_header.operating_point[i].seq_tier = 0; // setting main tier by default
+    }
+}
+
+// write_sequence_header_obu (entropy_coding.c:3699-:3763). The level/tier
+// carriers (level_major/level_minor/seq_tier) are derived by P4-2
+// setBitstreamLevelTier; this writer only emits them. OP_POINTS_
 // CNT_MINUS_1_BITS 5 / OP_POINTS_IDC_BITS 12 (definitions.h:399-:400); the
 // decoder_model_info branch is the reference's SVT_ERROR shell (:3737-:3743).
 std::uint32_t writeSequenceHeaderObu(HdrSeqHeader* sh, std::uint8_t* const dst,

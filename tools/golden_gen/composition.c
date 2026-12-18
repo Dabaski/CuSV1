@@ -8397,6 +8397,10 @@ typedef struct SvtdP4Cell {
     int frame_count;
     const uint8_t* tile[2];
     int tile_size[2];
+    // P4-2: seq_level_idx (5 bits) + seq_tier (written when major > 3).
+    // 0 = level 2.0 (the P4-1 cells); 8 = level 4.0 (the 1280x720 SPS cell).
+    int seq_level_idx;
+    int seq_tier;
 } SvtdP4Cell;
 
 // ===========================================================================
@@ -8421,7 +8425,10 @@ static uint32_t svtd_p4_sps_payload(AomWriteBitBuffer* wb, const SvtdP4Cell* c) 
     svt_aom_wb_write_bit(wb, 0);  // initial_display_delay_present
     svt_aom_wb_write_literal(wb, 0, 5);   // operating_points_cnt_minus_1
     svt_aom_wb_write_literal(wb, 0, 12);  // op_idc
-    svt_aom_wb_write_literal(wb, 0, 5);   // seq_level_idx = 0 (level 2.0)
+    svt_aom_wb_write_literal(wb, c->seq_level_idx, 5);  // seq_level_idx (0 = 2.0; 8 = 4.0)
+    if (((c->seq_level_idx >> 2) + 2) > 3) {
+        svt_aom_wb_write_bit(wb, c->seq_tier);  // seq_tier (level major > 3)
+    }
     int fwb = svt_log2f(c->max_w);
     if (c->max_w > (1 << fwb)) ++fwb;
     if (fwb < 1) fwb = 1;
@@ -8586,6 +8593,7 @@ static int svtd_p4_drive(void) {
     static const uint8_t t_kf2_0[] = {0x21, 0x22};
     static const uint8_t t_kf2_1[] = {0x23};
     static const uint8_t t_mono176[] = {0x4d};
+    static const uint8_t t_sps720p[] = {0xab, 0xcd};
     static const SvtdP4Cell cells[] = {
         {"kf_128x64_q100", 128, 64, 128, 64, 128, 64, 0, 8, 1, 0, 100, 1,
          {t_kf_128x64, 0}, {3, 0}},
@@ -8611,6 +8619,10 @@ static int svtd_p4_drive(void) {
          {t_kf2_0, t_kf2_1}, {2, 1}},
         {"kf_176x144_mono_q100", 176, 144, 176, 144, 176, 144, 0, 8, 1, 1, 100, 1,
          {t_mono176, 0}, {1, 0}},
+        // P4-2: SPS max dims 1280x720, level auto-derived 4.0 (seq_level_idx 8,
+        // tier 0) with a 64x64 frame (frame_size_override_flag = 1).
+        {"kf_sps720p_64x64_q100", 1280, 720, 64, 64, 64, 64, 0, 8, 1, 0, 100, 1,
+         {t_sps720p, 0}, {2, 0}, 8, 0},
     };
     const int n = (int)(sizeof(cells) / sizeof(cells[0]));
     for (int ci = 0; ci < n; ++ci) {

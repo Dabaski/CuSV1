@@ -30,6 +30,13 @@ target_include_directories(golden_frame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_executable(golden_p4hdr main_p4hdr.c)
 target_include_directories(golden_p4hdr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
+# G-P4LVL: the P4-2 level-derivation oracle (main_p4lvl.c includes
+# svt_p4lvl_gen.c: the verbatim SVT does_level_match + set_bitstream_level_tier
+# extracts from extract_p4lvl.ps1). stdout = expected_p4lvl.txt, replayed
+# against the l7 port by src/l7_entropy/tests/test_p4_2_level.cpp.
+add_executable(golden_p4lvl main_p4lvl.c)
+target_include_directories(golden_p4lvl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
 # G1: the rate-control arithmetic oracle (main_rc.c includes svt_rc_gen.c,
 # the verbatim SVT extracts from extract_rc.ps1). stdout = expected_rc.txt,
 # replayed against the port by src/l15_rc/tests/test_rc_golden.cpp.

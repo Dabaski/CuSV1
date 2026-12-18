@@ -513,6 +513,8 @@ int hdFrameMightAllowRefFrameMvs(const HdrPcs* pcs);
 int hdFrameMightAllowWarpedMotion(const HdrPcs* pcs);
 // av1_superres_unscaled (restoration.h:300-:302)
 int hdAv1SuperresUnscaled(const HdrFrameSize* frm_size);
+// major_minor_to_seq_level_idx (entropy_coding.h:81-:84)
+std::uint8_t hdMajorMinorToSeqLevelIdx(int major, int minor);
 // write_bitstream_level (:3693-:3697)
 void writeBitstreamLevel(int major, int minor, AomWriteBitBuffer* wb);
 // add_trailing_bits (:3668-:3675)
@@ -547,11 +549,47 @@ void writeFrameSizeWithRefs(HdrPcs* pcs, AomWriteBitBuffer* wb,
 // write_uncompressed_header_obu (:3294-:3637)
 void writeUncompressedHeaderObu(HdrSeqHeader* sh, HdrPcs* pcs, AomWriteBitBuffer* wb,
                                 std::uint8_t show_existing);
-// write_sequence_header_obu (:3699-:3763); set_bitstream_level_tier PARKED
-// (the level search) - the level carrier input.
+// write_sequence_header_obu (:3699-:3763); the derived level/tier arrive in
+// the carrier (P4-2: setBitstreamLevelTier below computes them).
 std::uint32_t writeSequenceHeaderObu(HdrSeqHeader* sh, std::uint8_t* const dst,
                                      std::uint8_t number_spatial_layers);
 // write_frame_header_obu (:3784-:3802)
 std::uint32_t writeFrameHeaderObu(HdrSeqHeader* sh, HdrPcs* pcs, std::uint8_t* const dst,
                                   std::uint8_t show_existing, std::int32_t appendTrailingBits);
+
+// ---------------------------------------------------------------------------
+// P4-2: level derivation (entropy_coding.c:101-234; 132 nb).
+// ---------------------------------------------------------------------------
+// set_bitstream_level_tier writes scs->level[i] and
+// scs->seq_header.operating_point[i].seq_tier for every operating point
+// (MAX_NUM_OPERATING_POINTS = MAX_NUM_TEMPORAL_LAYERS (8) *
+// MAX_NUM_SPATIAL_LAYERS (4) = 32, definitions.h:1453-1455). The minimal
+// carrier carries exactly the fields the reference bodies read/write with
+// verbatim field names: static_config.level, seq_header.max_frame_width /
+// max_frame_height, seq_header.operating_point[i].seq_tier, frame_rate,
+// level[i].
+#define HD_MAX_NUM_OPERATING_POINTS 32
+typedef struct HdrBitstreamLevel {
+    int major;
+    int minor;
+} HdrBitstreamLevel;
+typedef struct HdrLevelScs {
+    struct {
+        int level;
+    } static_config;
+    struct {
+        int max_frame_width;
+        int max_frame_height;
+        struct {
+            int seq_tier;
+        } operating_point[HD_MAX_NUM_OPERATING_POINTS];
+    } seq_header;
+    double frame_rate;
+    HdrBitstreamLevel level[HD_MAX_NUM_OPERATING_POINTS];
+} HdrLevelScs;
+// does_level_match (entropy_coding.c:101-109)
+int doesLevelMatch(int width, int height, double fps, int lvlWidth, int lvlHeight, double lvlFps,
+                   int lvlDimMult);
+// set_bitstream_level_tier (entropy_coding.c:111-234)
+void setBitstreamLevelTier(HdrLevelScs* scs);
 }  // namespace entropy

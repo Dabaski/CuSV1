@@ -59,13 +59,39 @@ bool parseQp(const std::string& s, int* out) {
     return true;
 }
 
+bool parseLevel(const std::string& s, int* out) {
+    if (s.empty() || s.size() > 2) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    *out = std::atoi(s.c_str());
+    return true;
+}
+
+// --sps-max WxH: SPS max frame dims (P4-2; the frame stays the y4m size, so a
+// larger max writes frame_size_override_flag = 1).
+bool parseMaxDims(const std::string& s, int* w, int* h) {
+    const std::size_t x = s.find('x');
+    if (x == std::string::npos || x == 0 || x + 1 >= s.size()) return false;
+    std::string a = s.substr(0, x), b = s.substr(x + 1);
+    int mw = 0, mh = 0;
+    if (!parseQp(a, &mw) || !parseQp(b, &mh)) return false;
+    *w = mw;
+    *h = mh;
+    return true;
+}
+
 void usage() {
     std::printf(
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]\n"
-        "                   [--bench] [--version]\n"
+        "                   [--level N] [--sps-max WxH] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono, 64x64 for the P4-8 keyframe walk)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
         "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
+        "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
+        "                from the SPS max dims + fps (P4-2 default)\n"
+        "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
+        "                max keeps the coded frame size and sets frame_size_override_flag)\n"
         "  --recon FILE  write the reconstructed frame as raw video\n"
         "  --bench       print a measured encode timing line\n"
         "  --version     print the CLI/ABI version and exit\n");
@@ -95,6 +121,8 @@ int cliMain(int argc, char** argv) {
     int qp = 100;
     bool bench = false;
     bool sawQp = false;
+    int level = 0;
+    int spsMaxW = 0, spsMaxH = 0;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -132,6 +160,16 @@ int cliMain(int argc, char** argv) {
                 return kExitUsage;
             }
             reconPath = argv[++i];
+        } else if (arg == "--level") {
+            if (i + 1 >= argc || !parseLevel(argv[++i], &level)) {
+                std::fprintf(stderr, "av1_gpu_cli: --level needs an integer 0..63\n");
+                return kExitUsage;
+            }
+        } else if (arg == "--sps-max") {
+            if (i + 1 >= argc || !parseMaxDims(argv[++i], &spsMaxW, &spsMaxH)) {
+                std::fprintf(stderr, "av1_gpu_cli: --sps-max needs WxH (e.g. 1280x720)\n");
+                return kExitUsage;
+            }
         } else if (arg == "--bench") {
             bench = true;
         } else {
@@ -190,6 +228,9 @@ int cliMain(int argc, char** argv) {
     cfg.gop_size = 1;
     cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO : AV1_GPU_CHROMA_420;
     cfg.bit_depth = y4m.info.bitDepth;
+    cfg.level = level;
+    cfg.max_width = spsMaxW;
+    cfg.max_height = spsMaxH;
     Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
     if (enc == nullptr) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());

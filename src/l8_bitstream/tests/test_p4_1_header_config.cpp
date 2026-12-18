@@ -165,9 +165,13 @@ void parseSps(const std::vector<std::uint8_t>& pl, bitstream::StreamConfig* sc) 
     if (r.bits(5) != 0) fail("operating_points_cnt_minus_1 != 0");
     if (r.bits(12) != 0) fail("op_idc != 0");
     const int levelIdx = r.bits(5);
-    sc->levelMajor = (levelIdx >> 2) + 2;
-    sc->levelMinor = levelIdx & 3;
-    if (sc->levelMajor > 3) fail("tier bit (level > 3.3) outside P4-1 surface");
+    const int levelMajor = (levelIdx >> 2) + 2;
+    const int levelMinor = levelIdx & 3;
+    // P4-2: StreamConfig carries the reference static_config.level encoding
+    // (major*10+minor); the parsed level is re-fed explicitly so the 21
+    // committed artifacts keep their level bits without a timing_info parse.
+    sc->level = levelMajor * 10 + levelMinor;
+    if (levelMajor > 3) fail("tier bit (level > 3.3) outside the 21-artifact oracle");
     const int fwb = r.bits(4) + 1;
     const int fhb = r.bits(4) + 1;
     sc->maxWidth = r.bits(fwb) + 1;
@@ -492,6 +496,15 @@ std::vector<NewCell> newCells() {
         sc.monochrome = 1;
         add("kf_176x144_mono_q100", sc, {kfCfg(100)}, {{0x4d}});
     }
+    {
+        // P4-2: SPS max dims 1280x720 with explicit level 4.0 (level = 40 ->
+        // seq_level_idx 8, tier 0) and a 64x64 frame (fso = 1). Auto derivation
+        // at 30 fps would pick 3.1; the explicit input pins 4.0.
+        bitstream::StreamConfig sc{};
+        sc.width = 64; sc.height = 64; sc.maxWidth = 1280; sc.maxHeight = 720;
+        sc.level = 40;
+        add("kf_sps720p_64x64_q100", sc, {kfCfg(100)}, {{0xab, 0xcd}});
+    }
     return cells;
 }
 
@@ -557,7 +570,7 @@ TEST_CASE("P4-1: buildSeqHeader maps StreamConfig onto HdrSeqHeader") {
         sc.enableInterintraCompound = 1;
         sc.enableDualFilter = 1;
         sc.enableSuperres = 1;
-        sc.levelMajor = 4; sc.levelMinor = 0;
+        sc.level = 40;  // P4-2: explicit static_config.level 4.0
         entropy::HdrSeqHeader sh{};
         REQUIRE(bitstream::buildSeqHeader(sc, &sh) == 1);
         CHECK(sh.max_frame_width == 128);
@@ -902,7 +915,7 @@ TEST_CASE("P4-1: generic writer matches the independent svtd_p4 walk on the new 
     }
     const std::vector<NewCell> cells = newCells();
     REQUIRE(golden.size() == cells.size());
-    REQUIRE(cells.size() == 12);
+    REQUIRE(cells.size() == 13);
     for (const NewCell& c : cells) {
         CAPTURE(c.id);
         auto it = golden.find(c.id);

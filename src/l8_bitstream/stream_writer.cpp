@@ -59,8 +59,14 @@ bool validateStream(const StreamConfig& cfg) {
         return false;
     if (!cfg.enableSuperres && cfg.superresDenominator != HD_SCALE_NUMERATOR) return false;
     if (cfg.tileColsLog2 != 0 || cfg.tileRowsLog2 != 0) return false;  // P4-4
-    if (cfg.levelMajor < 2 || cfg.levelMajor > 6) return false;
-    if (cfg.levelMinor < 0 || cfg.levelMinor > 3) return false;
+    // P4-2: level is the reference static_config.level (0 = derive, else
+    // major*10+minor with major 2..6, minor 0..3 -> a valid seq_level_idx).
+    if (cfg.level != 0) {
+        const int major = cfg.level / 10;
+        const int minor = cfg.level % 10;
+        if (major < 2 || major > 6 || minor < 0 || minor > 3) return false;
+    }
+    if (!(cfg.frameRate > 0.0) || cfg.frameRate > 1.0e9) return false;
     if (cfg.colorPrimaries < 0 || cfg.colorPrimaries > 255) return false;
     if (cfg.transferCharacteristics < 0 || cfg.transferCharacteristics > 255) return false;
     if (cfg.matrixCoefficients < 0 || cfg.matrixCoefficients > 255) return false;
@@ -160,9 +166,18 @@ int buildSeqHeader(const StreamConfig& cfg, entropy::HdrSeqHeader* sh) {
     sh->initial_display_delay_present_for_this_op = 0;
     sh->initial_display_delay = 0;
     sh->op_idc = 0;
-    sh->seq_tier = 0;
-    sh->level_major = cfg.levelMajor;
-    sh->level_minor = cfg.levelMinor;
+    // P4-2: reference set_bitstream_level_tier(scs) reads the SPS max dims,
+    // scs->frame_rate and static_config.level, then writes every operating
+    // point's level and main tier. The one emitted operating point is [0].
+    entropy::HdrLevelScs lscs{};
+    lscs.static_config.level = cfg.level;
+    lscs.seq_header.max_frame_width = cfg.maxWidth;
+    lscs.seq_header.max_frame_height = cfg.maxHeight;
+    lscs.frame_rate = cfg.frameRate;
+    entropy::setBitstreamLevelTier(&lscs);
+    sh->level_major = lscs.level[0].major;
+    sh->level_minor = lscs.level[0].minor;
+    sh->seq_tier = lscs.seq_header.operating_point[0].seq_tier;
     return 1;
 }
 

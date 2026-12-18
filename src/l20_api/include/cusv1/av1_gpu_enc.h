@@ -55,6 +55,14 @@ typedef struct Av1GpuCfg {
     int gop_size; /* 0 or 1 = all-intra single frame; >1 refused (P4-6) */
     int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */
     int bit_depth; /* must be 8 in P4-8 (10-bit is P4-10) */
+    /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
+     * level is the reference static_config.level encoding: 0 = derive from the
+     * SPS max dims + fps (default), 20..63 = explicit major*10+minor. Empty or
+     * must be a valid level (major 2..6, minor 0..3); max_width/max_height are
+     * the SPS max frame dims, 0 = same as width/height (allowing a larger SPS
+     * max than the coded frame, frame_size_override_flag = 1). */
+    int level;
+    int max_width, max_height;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;

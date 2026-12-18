@@ -132,6 +132,7 @@ std::vector<std::uint8_t> fixtureY4mMono() {
     return makeY4mMono("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono", {d64Y()});
 }
 
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -455,6 +456,10 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"crf", [](Av1GpuCfg* c) { c->crf = 30; }},
         {"preset", [](Av1GpuCfg* c) { c->preset = 4; }},
         {"gop_size 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
+        {"level 10 (major 1)", [](Av1GpuCfg* c) { c->level = 10; }},
+        {"level 24 (minor 4)", [](Av1GpuCfg* c) { c->level = 24; }},
+        {"max_width 32 < width", [](Av1GpuCfg* c) { c->max_width = 32; }},
+        {"max_width 5000", [](Av1GpuCfg* c) { c->max_width = 5000; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);
@@ -602,6 +607,70 @@ TEST_CASE("P4-8: CLI 64x64 mono q100 keyframe == structural_keyframe_d64.obu") {
     std::filesystem::remove(outRecon);
 }
 
+TEST_CASE("P4-2: CLI --sps-max 1280x720 --level 40 keyframe == structural_keyframe_sps720p.obu") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "cs4_420.y4m";
+    const std::filesystem::path outObu = dir / "sps720p.obu";
+    const std::filesystem::path outRecon = dir / "sps720p_recon.raw";
+    writeFile(in.string(), fixtureY4m420());
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--qp", "100",
+                       "--sps-max", "1280x720", "--level", "40", "--recon", outRecon.string()}),
+               0);
+    std::vector<std::uint8_t> got, artifact;
+    REQUIRE(readFile(outObu.string(), &got));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_sps720p.obu",
+                     &artifact));
+    REQUIRE(got.size() == artifact.size());
+    for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
+    // The frame is still 64x64: the recon is the committed CS4 F0 raw.
+    std::vector<std::uint8_t> recon;
+    REQUIRE(readFile(outRecon.string(), &recon));
+    CHECK_EQ(recon.size(), (std::size_t)6144);
+
+    // Auto level for 1280x720 @30 fps is 3.1, so dropping --level changes the
+    // SPS level bits: the 4.0 artifact is NOT what auto derivation emits.
+    const std::filesystem::path outAuto = dir / "sps720p_auto.obu";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outAuto.string(), "--qp", "100",
+                       "--sps-max", "1280x720"}),
+               0);
+    std::vector<std::uint8_t> autoBytes;
+    REQUIRE(readFile(outAuto.string(), &autoBytes));
+    CHECK(autoBytes != artifact);
+
+    // The C ABI carries the same derivation inputs.
+    {
+        Av1GpuCfg cfg{};
+        cfg.width = 64;
+        cfg.height = 64;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 1;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        cfg.max_width = 1280;
+        cfg.max_height = 720;
+        cfg.level = 40;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        std::vector<std::uint8_t> y = cs4Y(), u = cs4U(), v = cs4V();
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), nullptr, 0),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        REQUIRE(size == artifact.size());
+        for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact[i]);
+        av1_gpu_enc_destroy(enc);
+    }
+
+    std::filesystem::remove(in);
+    std::filesystem::remove(outObu);
+    std::filesystem::remove(outAuto);
+    std::filesystem::remove(outRecon);
+}
+
 TEST_CASE("P4-8: CLI bad-input error codes") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path goodIn = dir / "good.y4m";
@@ -620,6 +689,23 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
              2);
     // --qp 0 is a valid argument but lossless is not wired -> encode error 4
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "0"}),
+             4);
+    // P4-2 level/SPS-max options: malformed -> usage 2; out-of-surface -> encode 4.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--level"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--level",
+                     "abc"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--level",
+                     "99"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--sps-max"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--sps-max",
+                     "1280"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--sps-max",
+                     "32x32"}),
              4);
     // input errors -> 3
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", (dir / "missing.y4m").string(), "-o", outObu.string()}),

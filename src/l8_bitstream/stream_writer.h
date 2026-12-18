@@ -32,8 +32,9 @@
 // Any config outside that surface is refused (return 0) rather than emitted.
 //
 // P4-2 owns the level derivation (does_level_match / set_bitstream_level_tier):
-// levelMajor/levelMinor are taken as carried here, and levels above 3.3
-// (which add the seq_tier bit) are outside the P4-1 surface.
+// HdrSeqHeader.level_major/level_minor/seq_tier are derived from the SPS max
+// dims + frameRate + the explicit `level` input; levels above 3.3 emit the
+// seq_tier bit (main tier = 0 from set_bitstream_level_tier).
 namespace bitstream {
 
 struct StreamConfig {
@@ -55,10 +56,14 @@ struct StreamConfig {
     // use_superres bit / coded_denom).
     int superresDenominator = 8;
     int enableSuperres = 0;
-    // Bitstream level carried as major.minor (level derivation is P4-2; the
-    // committed artifacts are level 2.0 = seq_level_idx 0).
-    int levelMajor = 2;
-    int levelMinor = 0;
+    // P4-2 level-derivation inputs. frameRate is the reference scs->frame_rate
+    // (static_config.frame_rate_numerator / frame_rate_denominator,
+    // resource_coordination_process.c:808). level is static_config.level in
+    // the reference's encoding: 0 = derive from SPS max dims + frameRate;
+    // 20..63 = explicit major*10+minor (e.g. 40 = 4.0). The derived
+    // major/minor/tier land in HdrSeqHeader through setBitstreamLevelTier.
+    double frameRate = 30.0;
+    int level = 0;
     int encoderBitDepth = 8;  // 8 only in P4-1
     int profile = 0;          // MAIN_PROFILE 0 only in P4-1
     int monochrome = 0;       // 1 = mono color section (D1 / spec 5.5.2)
