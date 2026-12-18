@@ -379,6 +379,28 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 31 (2026-12-18, early afternoon): P4-3c 6f7fde0 landed full-RD
+> recon parity with decode-side recon (task-69). Root cause was NOT the
+> prediction path (already decoder-conformant) but three md_core.cpp
+> carrier defects: updateTxCandBf never copied depth-1/2 recon (B leaf3 Y
+> 555/1024), skip/skip_mode adoption left non-skip recon (B leaf1 Y 512 +
+> U 192/1024), TX_64X64 full-loop inverse did not expand the compacted
+> 32x32 dq (A + shared A/C/C2 frame-1 Y wrong; spatial-SSE costs moved:
+> A row0 Y 33a7bc95...->0e64a5af..., fullDist 722,080->680,224, fullCost
+> 96,060,958->90,703,390, cand fullCosts 396,358,941->366,837,406 and
+> 96,060,958->90,703,390). Fix md_core.cpp +49/-1 nb; B/A oracles RED
+> 3 failed / 6,626 and chosenCost 96060958==90703390 + lumaDiff 1,610; M1-M3
+> killed. Re-baseline: dtrace9 Section 19 21 rows changed net 0 lines (all 29
+> recon digests now == committed decode-side raw hashes); expected_rdo
+> 672,983 B sha CC0AE101... -> a1d5f09b...; golden_rdo byte-identical; ALL
+> 29 .obu + 17 raws BYTE-IDENTICAL to 63f6f4f; dtrace2..8, cmp16/17, other
+> goldens unchanged; 10/10 decode gates 1:1; matrix 39; l19 28/28 / 82,607;
+> l6 432/432 / 571,836; ctest 21/21 @ 378.57 s; cumulative P4 3,714 nb.
+> P3/P4 parity gap from 63f6f4f closed for all ten searched artifacts. Not a
+> coverage-ledger move; A4 unported >= 4,817 nb. Next: P4-6 F0 4-frame
+> all-intra (task-72, in flight), F1 low-delay P, P4-4 multi-tile, P4-7 RA,
+> P4-9 lossless, P4-10 hbd, P4-12 RC, P5, P6, P7.
+
 > **UPDATE 30 (2026-12-18, noon): P4-3b slice 4 63f6f4f landed carried-state
 > emission for the single-leaf artifacts A, C, C2 + G2 cmp 16/17 re-baseline.
 > ALL TEN searched artifacts (A, B, C, C2, D, D2, E, E2, F1, F2) are now

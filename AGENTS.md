@@ -365,8 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 382.52 s at P4-3b 63f6f4f (2026-12-18)**
-  (21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+- **ctest: 21/21 passed, 0 failed, 383.69 s at P4-3c 6f7fde0 (2026-12-18; Lead full run under concurrent P4-6 build; author's clean run 378.57 s)**
+  (21/21 @ 382.52 s at P4-3b 63f6f4f; 21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
   21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
@@ -840,6 +840,84 @@ ceiling, not a working encoder.
   fractional-MV right-column leaves; moves dtrace9/dtrace2..8 + likely
   decisions/costs/artifacts), txDepth-2 chains, rect TX, lossless gate;
   then P4-4/P4-6/P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+  P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
+  (task-69). The P3/P4 parity gap from 63f6f4f is CLOSED for all ten
+  searched artifacts: all 29 dtrace9 recon digests (Y/U/V) now independently
+  equal the committed decode-side raw region hashes. ROOT CAUSE: the
+  prediction path was ALREADY decoder-conformant (MDS3 prediction ==
+  emitted/committed prediction 0/1024 for B leaf1/leaf3; mdpred == committed
+  raw for the skip leaf); the bug was what cb.recon carried after the full
+  loop - three defects in src/l6_pipeline/md_core.cpp. (1) updateTxCandBf
+  (reference product_coding_loop.c:5148-5220) never copies recon from the
+  depth-1/2 scratch; the port reads cb.recon as decode-side recon (dtrace9 +
+  carried InterCarriedState), so txDepth1/2 winners kept the depth-0 trial
+  recon: B leaf3 (BR NEWMV (-26,-32), txDepth1, non-skip) depth-0 residual
+  in all four 16x16 quadrants vs decode raw top two only, Y 555/1024 apart.
+  (2) full_cost skip/skip_mode adoption (rd_cost.c:1349-1470) zeroes
+  coeff/eob state but leaves recon at the non-skip reconstruction, while the
+  decoder recon of that syntax is the prediction: B leaf1 (TR NEARESTMV
+  (0,-36), skip=1) depth-1 trial had 3 coeffs in TU3 (eob_y[0]=0, cnt=3,
+  y_has_coeff=8), full_cost adopted skip; Y 512/1024, U 192/1024 apart.
+  (3) TX_64X64 full-loop inverse did not expand the compacted 32x32 dq: the
+  landed invTxfm2dAdd64x64 is the 4096 full-raster form (FS5d gap); the
+  reference facade inv_transforms.c:2615-2628 compacts; invTransformRecon
+  Wrapper passed the compacted dq straight in (same compact token domain as
+  P4-3b slice 4, now on the inverse side), so the single 64x64 leaf (A and
+  the shared A/C/C2 frame-1) reconstructed Y wrong while U/V TX_32X32
+  matched; ENC_MR spatialSseLevel=SSSE_MDS1 reads recon for spatial-SSE
+  distortion, so A fullDist/fullCost were wrong too. FIX (md_core.cpp +49/-1
+  nb): invTransformReconWrapper:3919 (8-bit TX_64X64 expand compact 32x32 dq
+  into a zeroed 64x64 raster before invTxfmAddStagingHb); updateTxCandBf:4597
+  (copy chosen depth luma recon into cand_bf->recon; named deviation vs
+  reference); fullLoopCore:5448 (after flWriteBackCostCand, reset inter
+  recon Y/U/V to pred when block_has_coeff==0; chroma only when
+  mds_do_chroma). RED: B oracle (test_forced_inter_driver.cpp, +12 checks;
+  each leaf gridCarried[li].reconY/U/V == direct-walk decode-side raw):
+  6,626 asserts / 3 failed (leaf1 lumaDiff 512, uDiff 192; leaf3 lumaDiff
+  555; x0 leaves 0), GREEN 0/0. A oracle (+3 checks, 64x64 TX_64X64 leaf):
+  RED before expansion chosenCost CHECK(96060958 == 90703390) + lumaDiff
+  1,610; GREEN 0; A pinned chosenCost refreshed to 90,703,390. MUTATIONS
+  killed: M1 drop depth recon copy -> B lumaDiff CHECK(555==0) li3; M2 drop
+  skip reset -> B lumaDiff CHECK(192==0), uDiff CHECK(192==0) li1; M3 drop
+  64x64 expansion -> A lumaDiff CHECK(1610==0), chosenCost CHECK(96060958 ==
+  90703390). RE-BASELINE: dtrace9 Section 19 21 rows changed, net 0 lines
+  (row0 A + 20 recon-hash rows: B leaf1 Y 1e385727...->32ac8378..., U
+  009f2ae6...->375ab3d8...; B leaf3 Y 3ea422a9...->14055692...; D 6-8; D2
+  9/10/12; E 13-16 (leaf2 also U); E2 17-20; F1 22/24 (leaf1 also U,V); F2
+  26/28); row0 A: Y 33a7bc95...->0e64a5af..., fullDist 722,080->680,224,
+  fullCost 96,060,958->90,703,390, candidate fullCosts 396,358,941->
+  366,837,406 and 96,060,958->90,703,390 (chosen/rate unchanged);
+  expected_rdo.txt 6,615 lines / 672,983 B, sha CC0AE101...FB57E6 ->
+  a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885 (21
+  changed lines; golden_rdo reproduces committed file byte-identically).
+  ALL 29 .obu + 17 raws BYTE-IDENTICAL to 63f6f4f (9 keyframes + forced
+  structural_inter_64* untouched; C/C2 F2 sources unchanged; cmp 16/17
+  unchanged); dtrace2..8 unchanged; golden_primitives 920,805/442 sha
+  8F022E82... diff 0; p2search 60,034/665; p3rd 118,071/1,154; p4hdr
+  1,261/13; p4lvl 2,462/52. GREEN: l19 28/28 / 82,607 (+15 oracle asserts,
+  was 82,592); l6 pipeline 432/432 / 571,836 (counts unchanged); full
+  ctest 21/21 @ 378.57 s; verify_decode4 -InterSearch/-InterSearchC/
+  -InterSearchM/-InterSearch2/-InterSearchO/-InterSearchW/-InterSearchG/
+  -InterSearchG2/-InterSearchF/-InterSearchII 64 all 10 exit 0 CONTENT
+  1:1; matrix PASS 39 FAIL 0 SKIP 0 (matrix doc byte-identical). Lead-
+  verified at 6f7fde0: six goldens diff 0 (rdo new sha a1d5f09b...); 29
+  .obu + 17 raws clean; ten decode gates exit 0 CONTENT 1:1; matrix re-run
+  PASS 39. NB: non-test src +49 (md_core.cpp); tests +67 (one file);
+  generator main_rdo.c 21 changed lines net 0; expected_rdo 21 changed
+  lines; cumulative P4 non-test src added 3,665 + 49 = 3,714 nb.
+  DEVIATIONS: 64x64 expansion in the l6 8-bit wrapper only (HBD TX_64X64
+  unchanged, 10-bit unwired; rect 64-dim facades already compacting); port
+  cb.recon for skip-adopted blocks is decode-side pred (differs
+  intentionally from the reference's internal non-skip recon it never reads
+  as decoded output); spatial-SSE cost move confined to the TX_64X64 leaf,
+  no decision/rate/artifact byte moved. Pre-existing ungated observation:
+  standalone golden_mdcore stdout (binary from 2026-11-15, deterministic)
+  differs from expected_mdcore.txt in 20 "una" pool-index rows
+  (39543540 vs 441492212); the replay test only checks prc/nic0/mbd/essc
+  and passes; left for the generator owner. HANDOFF: next = P4-6 F0 4-frame
+  all-intra session loop + slot table + RPS header + multi-frame stream/CLI
+  (in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile -> P4-7 RA ->
+  P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
   (Av1GpuEnc C ABI + av1_gpu_cli); P4-3 extended it to a generic keyframe
   SB-grid walk for 128x64/128x128/192x128/176x168/128x64 mono (all-NONE
