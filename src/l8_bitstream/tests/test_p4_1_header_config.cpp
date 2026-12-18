@@ -999,3 +999,101 @@ TEST_CASE("P4-1: generic writers refuse unsupported configs loudly") {
         CHECK(bitstream::assembleStream(buf, sc, two, tp, ts, 1) > 0);
     }
 }
+
+// ---------------------------------------------------------------------------
+// P4-6 F0: the 4-frame multi-frame SPS + keyframe header independent-walk rows
+// (expected_p4rps.txt sps/fhdr rows; tools/golden_gen/main_p4rps.c reuses the
+// P4-1 svtd_p4 independent walk on the F0 StreamConfig: 64x64 4:2:0 q100 30fps
+// still_picture=0). The RPS-projected keyframe state refreshes all 8 slots
+// (refresh_frame_mask 0xFF) with primary_ref_frame = PRIMARY_REF_NONE; the
+// keyframe header itself does not write either field (spec 5.9.2 / reference
+// entropy_coding.c:3394 primary-ref condition and :3399-3402 refresh-mask
+// condition).
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-6 F0: 4-frame multi-frame SPS + keyframe header bytes (independent walk)") {
+    const std::string path = std::string(REPO_ROOT) + "/tools/golden_gen/expected_p4rps.txt";
+    std::ifstream f(path, std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), "expected_p4rps.txt missing: " << path);
+    std::vector<std::uint8_t> spsWant, fhdrWant;
+    std::string line;
+    while (std::getline(f, line)) {
+        std::istringstream ss(line);
+        std::string tag, nstr, h;
+        if (!(ss >> tag >> nstr)) continue;
+        if (tag == "sps" || tag == "fhdr") {
+            std::vector<std::uint8_t>* dst = (tag == "sps") ? &spsWant : &fhdrWant;
+            while (ss >> h) dst->push_back((std::uint8_t)std::strtoul(h.c_str(), nullptr, 16));
+        }
+    }
+    REQUIRE(spsWant.size() == 11);
+    REQUIRE(fhdrWant.size() == 6);
+    bitstream::StreamConfig sc{};
+    sc.width = 64;
+    sc.height = 64;
+    sc.maxWidth = 64;
+    sc.maxHeight = 64;
+    sc.stillPicture = 0;
+    sc.frameRate = 30.0;
+    bitstream::FrameConfig frame{};
+    frame.frameType = 0;
+    frame.baseQIdx = 100;
+    frame.refreshFrameMask = 0xFF;  // RPS-projected keyframe state
+    std::vector<std::uint8_t> sps(64, 0), hdr(64, 0);
+    const std::uint32_t spsSize = bitstream::writeSequenceHeaderObu(sps.data(), sc);
+    REQUIRE(spsSize == spsWant.size());
+    for (size_t i = 0; i < spsWant.size(); ++i) CHECK((int)sps[i] == (int)spsWant[i]);
+    const std::uint32_t hdrSize = bitstream::writeFrameHeaderObu(hdr.data(), sc, frame);
+    REQUIRE(hdrSize == fhdrWant.size());
+    for (size_t i = 0; i < fhdrWant.size(); ++i) CHECK((int)hdr[i] == (int)fhdrWant[i]);
+}
+
+// ---------------------------------------------------------------------------
+// P4-6: per-frame temporal unit assembly (reference packetization_process.c:
+// one TU per frame: TD + [SPS when frame_type == KEY_FRAME] + OBU_FRAME;
+// packetization_process.c:779-785 writes the SPS for every KEY_FRAME). The
+// oracle composes the expected bytes from the independent P4-6 rows in
+// expected_p4rps.txt (TD 12 00, SPS, OBU_FRAME header 32 + uleb(6 + tile),
+// the 6-byte keyframe header, the tile bytes).
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-6: assembleFrameTu per-frame TU = TD + SPS + OBU_FRAME (independent composition)") {
+    const std::string path = std::string(REPO_ROOT) + "/tools/golden_gen/expected_p4rps.txt";
+    std::ifstream f(path, std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), "expected_p4rps.txt missing: " << path);
+    std::vector<std::uint8_t> spsWant, fhdrWant;
+    std::string line;
+    while (std::getline(f, line)) {
+        std::istringstream ss(line);
+        std::string tag, nstr, h;
+        if (!(ss >> tag >> nstr)) continue;
+        std::vector<std::uint8_t>* dst = (tag == "sps") ? &spsWant : (tag == "fhdr") ? &fhdrWant : nullptr;
+        if (dst == nullptr) continue;
+        while (ss >> h) dst->push_back((std::uint8_t)std::strtoul(h.c_str(), nullptr, 16));
+    }
+    REQUIRE(spsWant.size() == 11);
+    REQUIRE(fhdrWant.size() == 6);
+    bitstream::StreamConfig sc{};
+    sc.width = 64;
+    sc.height = 64;
+    sc.maxWidth = 64;
+    sc.maxHeight = 64;
+    sc.stillPicture = 0;
+    sc.frameRate = 30.0;
+    bitstream::FrameConfig frame{};
+    frame.frameType = 0;
+    frame.baseQIdx = 100;
+    frame.refreshFrameMask = 0xFF;
+    const std::uint8_t tile[2] = {0xde, 0xad};
+    std::vector<std::uint8_t> want;
+    want.push_back(0x12);
+    want.push_back(0x00);
+    want.insert(want.end(), spsWant.begin(), spsWant.end());
+    want.push_back(0x32);  // OBU_FRAME, has_size=1
+    want.push_back((std::uint8_t)(6 + (int)sizeof(tile)));  // uleb of 8
+    want.insert(want.end(), fhdrWant.begin(), fhdrWant.end());
+    want.push_back(tile[0]);
+    want.push_back(tile[1]);
+    std::vector<std::uint8_t> got(64, 0);
+    const std::uint32_t n = bitstream::assembleFrameTu(got.data(), sc, frame, tile, 2);
+    REQUIRE(n == want.size());
+    for (size_t i = 0; i < want.size(); ++i) CHECK((int)got[i] == (int)want[i]);
+}

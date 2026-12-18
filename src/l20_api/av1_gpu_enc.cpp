@@ -24,6 +24,7 @@
 #include "bitstream.h"
 #include "stream_writer.h"
 #include "pipeline.h"
+#include <pd_driver.h>
 
 namespace {
 
@@ -47,6 +48,18 @@ struct Av1GpuEnc {
     std::vector<std::uint8_t> reconY;
     std::vector<std::uint8_t> reconU;
     std::vector<std::uint8_t> reconV;
+    // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
+    // temporal unit per KEY_FRAME queued at send time; receive pops them in
+    // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
+    // receive_packet returns AV1_GPU_ENC_EOF once the queue is drained.
+    struct QueuedPacket {
+        std::vector<std::uint8_t> data;
+        int64_t pts;
+    };
+    std::vector<QueuedPacket> pending;
+    std::size_t pendingCursor = 0;
+    bool eos = false;
+    int framesSent = 0;
 };
 
 namespace {
@@ -66,8 +79,61 @@ bool genericGeometrySupported(int w, int h, std::string* reason) {
     return pipeline::keyframeGridGeometryValid(w, h, reason);
 }
 
-std::uint32_t runKeyframe420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
-                             const std::uint8_t* v, int ys, int us, int vs) {
+// P4-6: the StreamConfig shared by the legacy single-frame path (stillPicture
+// = 1) and the multi-frame all-intra path (stillPicture = 0, one TU per
+// KEY_FRAME with the SPS repeated on every KEY_FRAME like the reference
+// packetizer).
+bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, int stillPicture) {
+    bitstream::StreamConfig sc{};
+    sc.width = enc->cfg.width;
+    sc.height = enc->cfg.height;
+    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : enc->cfg.width;
+    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : enc->cfg.height;
+    sc.stillPicture = stillPicture;
+    sc.monochrome = monochrome ? 1 : 0;
+    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
+    sc.level = enc->cfg.level;
+    return sc;
+}
+
+// P4-6 F0: append one all-intra KEY_FRAME temporal unit (TD + SPS + OBU_FRAME)
+// to the session packet queue. The RPS state for the all-intra sequence comes
+// from pipeline::pd::generateRpsInfo (refresh_frame_mask 0xFF, primary_ref
+// PRIMARY_REF_NONE) and feeds the l8 FrameConfig. Every KEY_FRAME resets the
+// CDFs, so the walk runs with a fresh default EcFrameContext per frame.
+bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile,
+                       int64_t pts) {
+    pipeline::pd::PdCtx pdCtx{};
+    pipeline::pd::initPdContextDefaults(&pdCtx);
+    pipeline::pd::RpsPcs pcs{};
+    pcs.allintra = 1;
+    pcs.slice_type = pipeline::pd::kISlice;
+    pcs.frame_type = pipeline::pd::kKeyFrame;
+    pcs.picture_number = static_cast<std::uint64_t>(enc->framesSent);
+    pcs.temporal_layer_index = 2;
+    pcs.hierarchical_levels = 3;
+    pcs.pred_structure = pipeline::pd::kPredAllIntra;
+    pipeline::pd::SframeEnc sframeEnc{};
+    pipeline::pd::generateRpsInfo(pcs, pdCtx, sframeEnc, 0, 0);
+    pipeline::pd::RpsHeaderState hs{};
+    pipeline::pd::rpsHeaderState(pcs, &hs);
+    bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 0);
+    bitstream::FrameConfig frame{};
+    frame.frameType = 0;  // KEY_FRAME
+    frame.baseQIdx = enc->cfg.qp;
+    frame.refreshFrameMask = hs.refresh_frame_mask;
+    std::vector<std::uint8_t> out(tile.size() + 512, 0);
+    const std::uint32_t n = bitstream::assembleFrameTu(out.data(), sc, frame, tile.data(),
+                                                        static_cast<std::uint32_t>(tile.size()));
+    if (n == 0) return false;
+    out.resize(n);
+    enc->pending.push_back({std::move(out), pts});
+    return true;
+}
+
+bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
+                           const std::uint8_t* v, int ys, int us, int vs,
+                           std::vector<std::uint8_t>* tileOut) {
     pixels::Plane srcY(kKeyWidth, kKeyHeight, 8), srcU(kKeyWidth / 2, kKeyHeight / 2, 8),
         srcV(kKeyWidth / 2, kKeyHeight / 2, 8);
     pixels::Plane recY(kKeyWidth, kKeyHeight, 8), recU(kKeyWidth / 2, kKeyHeight / 2, 8),
@@ -94,26 +160,9 @@ std::uint32_t runKeyframe420(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
     pipeline::encodeFrameChromaQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                  coeffsU.data(), coeffsV.data(), modesY, modesU, modesV, eobsY,
                                  eobsU, eobsV, enc->cfg.qp, 64, &w, &fc, &naY, &naU, &naV);
-    if (w.pos == 0 || w.pos > tile.size()) return 0;
-    bitstream::StreamConfig sc{};
-    sc.width = kKeyWidth;
-    sc.height = kKeyHeight;
-    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : kKeyWidth;
-    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : kKeyHeight;
-    sc.stillPicture = 1;
-    sc.monochrome = 0;
-    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
-    sc.level = enc->cfg.level;
-    bitstream::FrameConfig frame{};
-    frame.frameType = 0;
-    frame.baseQIdx = enc->cfg.qp;
-    std::vector<std::uint8_t> out((1 << 16) + 512, 0);
-    const std::uint8_t* tilePtr = tile.data();
-    const std::uint32_t tileSize = (std::uint32_t)w.pos;
-    const std::uint32_t n = bitstream::assembleStream(out.data(), sc, &frame, &tilePtr, &tileSize, 1);
-    if (n == 0) return 0;
-    out.resize(n);
-    enc->packet = std::move(out);
+    if (w.pos == 0 || w.pos > tile.size()) return false;
+    tile.resize((std::size_t)w.pos);
+    *tileOut = std::move(tile);
     enc->reconY.resize((std::size_t)kKeyWidth * kKeyHeight);
     enc->reconU.resize((std::size_t)(kKeyWidth / 2) * (kKeyHeight / 2));
     enc->reconV.resize((std::size_t)(kKeyWidth / 2) * (kKeyHeight / 2));
@@ -125,10 +174,11 @@ std::uint32_t runKeyframe420(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
             enc->reconU[(std::size_t)row * (kKeyWidth / 2) + col] = recU.at(col, row);
             enc->reconV[(std::size_t)row * (kKeyWidth / 2) + col] = recV.at(col, row);
         }
-    return (std::uint32_t)enc->packet.size();
+    return true;
 }
 
-std::uint32_t runKeyframeMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys) {
+bool encodeKeyframeTileMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys,
+                            std::vector<std::uint8_t>* tileOut) {
     pixels::Plane srcY(kKeyWidth, kKeyHeight, 8), recY(kKeyWidth, kKeyHeight, 8);
     for (int row = 0; row < kKeyHeight; ++row)
         for (int col = 0; col < kKeyWidth; ++col)
@@ -142,41 +192,25 @@ std::uint32_t runKeyframeMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys) {
     std::memset(&na, 0xFF, sizeof(na));
     w.ec.buf = tile.data();
     pipeline::encodeFrameAuto64x64Q(srcY, recY, coeffs.data(), modes, enc->cfg.qp, &w, &fc, &na);
-    if (w.pos == 0 || w.pos > tile.size()) return 0;
-    bitstream::StreamConfig sc{};
-    sc.width = kKeyWidth;
-    sc.height = kKeyHeight;
-    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : kKeyWidth;
-    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : kKeyHeight;
-    sc.stillPicture = 1;
-    sc.monochrome = 1;
-    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
-    sc.level = enc->cfg.level;
-    bitstream::FrameConfig frame{};
-    frame.frameType = 0;
-    frame.baseQIdx = enc->cfg.qp;
-    std::vector<std::uint8_t> out((1 << 16) + 512, 0);
-    const std::uint8_t* tilePtr = tile.data();
-    const std::uint32_t tileSize = (std::uint32_t)w.pos;
-    const std::uint32_t n = bitstream::assembleStream(out.data(), sc, &frame, &tilePtr, &tileSize, 1);
-    if (n == 0) return 0;
-    out.resize(n);
-    enc->packet = std::move(out);
+    if (w.pos == 0 || w.pos > tile.size()) return false;
+    tile.resize((std::size_t)w.pos);
+    *tileOut = std::move(tile);
     enc->reconY.resize((std::size_t)kKeyWidth * kKeyHeight);
     for (int row = 0; row < kKeyHeight; ++row)
         for (int col = 0; col < kKeyWidth; ++col)
             enc->reconY[(std::size_t)row * kKeyWidth + col] = recY.at(col, row);
-    return (std::uint32_t)enc->packet.size();
+    return true;
 }
 
 // P4-3: the generic keyframe SB-grid walk behind the same session (all
 // geometries other than the pinned 64x64 decision walk; 4:2:0 or mono).
-std::uint32_t runKeyframeGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
-                              const std::uint8_t* v, int ys, int us, int vs, int monochrome) {
+bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
+                            const std::uint8_t* v, int ys, int us, int vs, int monochrome,
+                            std::vector<std::uint8_t>* tileOut) {
     const int W = enc->cfg.width, H = enc->cfg.height;
     const int cw = W / 2, ch = H / 2;
     const int leafCount = pipeline::keyframeGridLeafCount(W, H);
-    if (leafCount <= 0) return 0;
+    if (leafCount <= 0) return false;
     pixels::Plane srcY(W, H, 8), recY(W, H, 8);
     pixels::Plane srcU(cw, ch, 8), srcV(cw, ch, 8), recU(cw, ch, 8), recV(cw, ch, 8);
     for (int row = 0; row < H; ++row)
@@ -207,26 +241,9 @@ std::uint32_t runKeyframeGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->cfg.qp, &w, &fc, &naY, &naU, &naV,
                                        monochrome);
-    if (w.pos == 0 || w.pos > tile.size()) return 0;
-    bitstream::StreamConfig sc{};
-    sc.width = W;
-    sc.height = H;
-    sc.maxWidth = enc->cfg.max_width > 0 ? enc->cfg.max_width : W;
-    sc.maxHeight = enc->cfg.max_height > 0 ? enc->cfg.max_height : H;
-    sc.stillPicture = 1;
-    sc.monochrome = monochrome ? 1 : 0;
-    sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
-    sc.level = enc->cfg.level;
-    bitstream::FrameConfig frame{};
-    frame.frameType = 0;
-    frame.baseQIdx = enc->cfg.qp;
-    std::vector<std::uint8_t> out(tile.size() + 4096, 0);
-    const std::uint8_t* tilePtr = tile.data();
-    const std::uint32_t tileSize = (std::uint32_t)w.pos;
-    const std::uint32_t n = bitstream::assembleStream(out.data(), sc, &frame, &tilePtr, &tileSize, 1);
-    if (n == 0) return 0;
-    out.resize(n);
-    enc->packet = std::move(out);
+    if (w.pos == 0 || w.pos > tile.size()) return false;
+    tile.resize((std::size_t)w.pos);
+    *tileOut = std::move(tile);
     enc->reconY.resize((std::size_t)W * H);
     for (int row = 0; row < H; ++row)
         for (int col = 0; col < W; ++col)
@@ -240,7 +257,25 @@ std::uint32_t runKeyframeGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::
                 enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
             }
     }
-    return (std::uint32_t)enc->packet.size();
+    return true;
+}
+
+// Legacy single-frame session assembly (gop_size == 1): still_picture = 1,
+// one TU = TD + SPS + OBU_FRAME. Byte-identical to the P4-8/P4-3 output.
+bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std::uint8_t>& tile) {
+    bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
+    bitstream::FrameConfig frame{};
+    frame.frameType = 0;
+    frame.baseQIdx = enc->cfg.qp;
+    std::vector<std::uint8_t> out(tile.size() + 512, 0);
+    const std::uint8_t* tilePtr = tile.data();
+    const std::uint32_t tileSize = static_cast<std::uint32_t>(tile.size());
+    const std::uint32_t n =
+        bitstream::assembleStream(out.data(), sc, &frame, &tilePtr, &tileSize, 1);
+    if (n == 0) return false;
+    out.resize(n);
+    enc->packet = std::move(out);
+    return true;
 }
 
 }  // namespace
@@ -297,7 +332,7 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->gop_size != 0 && cfg->gop_size != 1) {
-        createError() = "gop_size > 1 needs the multi-frame session (P4-6)";
+        createError() = "gop_size > 1 (low-delay P) is not wired yet (P4-6 F0 lands all-intra gop_size=0)";
         return nullptr;
     }
     // P4-2: level derivation surface. level 0 = derive; else static_config.level
@@ -353,7 +388,24 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
 int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const void* v,
                            const int strides[3], int64_t pts) {
     if (enc == nullptr) return AV1_GPU_ENC_ERR_INVALID;
-    if (enc->haveFrame) {
+    const bool allIntraMulti = enc->cfg.gop_size == 0;
+    // P4-6: flush/EOS marker (send_frame with y == u == v == NULL) on the
+    // multi-frame all-intra session; receive_packet returns EOF after the
+    // queued per-frame TUs are drained.
+    if (allIntraMulti && y == nullptr && u == nullptr && v == nullptr) {
+        if (enc->eos) {
+            setError(enc, "session already flushed");
+            return AV1_GPU_ENC_ERR_STATE;
+        }
+        enc->eos = true;
+        enc->lastError.clear();
+        return AV1_GPU_ENC_OK;
+    }
+    if (enc->eos) {
+        setError(enc, "session already flushed");
+        return AV1_GPU_ENC_ERR_STATE;
+    }
+    if (!allIntraMulti && enc->haveFrame) {
         setError(enc, "single-frame session: a frame was already sent");
         return AV1_GPU_ENC_ERR_STATE;
     }
@@ -386,30 +438,63 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         }
     }
     const std::uint8_t* yp = static_cast<const std::uint8_t*>(y);
-    std::uint32_t n = 0;
+    std::vector<std::uint8_t> tile;
     const bool pinned = isPinned64(W, H);
+    bool ok = false;
     if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
-        n = pinned ? runKeyframeMono(enc, yp, ys)
-                   : runKeyframeGrid(enc, yp, nullptr, nullptr, ys, 0, 0, 1);
+        ok = pinned ? encodeKeyframeTileMono(enc, yp, ys, &tile)
+                    : encodeKeyframeTileGrid(enc, yp, nullptr, nullptr, ys, 0, 0, 1, &tile);
     } else {
         const std::uint8_t* up = static_cast<const std::uint8_t*>(u);
         const std::uint8_t* vp = static_cast<const std::uint8_t*>(v);
-        n = pinned ? runKeyframe420(enc, yp, up, vp, ys, us, vs)
-                   : runKeyframeGrid(enc, yp, up, vp, ys, us, vs, 0);
+        ok = pinned ? encodeKeyframeTile420(enc, yp, up, vp, ys, us, vs, &tile)
+                    : encodeKeyframeTileGrid(enc, yp, up, vp, ys, us, vs, 0, &tile);
     }
-    if (n == 0) {
+    if (!ok || tile.empty()) {
         setError(enc, "keyframe walk/assembly failed");
         return AV1_GPU_ENC_ERR_UNSUPPORTED;
     }
-    enc->haveFrame = true;
-    enc->delivered = false;
-    enc->pts = pts;
+    if (allIntraMulti) {
+        if (!emitAllIntraFrame(enc, enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0, tile, pts)) {
+            setError(enc, "multi-frame all-intra TU assembly failed");
+            return AV1_GPU_ENC_ERR_UNSUPPORTED;
+        }
+        ++enc->framesSent;
+        enc->haveFrame = true;
+    } else {
+        if (!assembleLegacySingle(enc, enc->cfg.chroma == AV1_GPU_CHROMA_MONO ? 1 : 0, tile)) {
+            setError(enc, "keyframe assembly failed");
+            return AV1_GPU_ENC_ERR_UNSUPPORTED;
+        }
+        enc->haveFrame = true;
+        enc->delivered = false;
+        enc->pts = pts;
+    }
     enc->lastError.clear();
     return AV1_GPU_ENC_OK;
 }
 
 int av1_gpu_enc_receive_packet(Av1GpuEnc* enc, uint8_t** buf, size_t* size, int64_t* pts) {
     if (enc == nullptr || buf == nullptr || size == nullptr) return AV1_GPU_ENC_ERR_INVALID;
+    if (enc->cfg.gop_size == 0) {
+        // P4-6 multi-frame all-intra: one queued TU per KEY_FRAME, then AGAIN
+        // until the flush marker, then EOF.
+        if (enc->pendingCursor < enc->pending.size()) {
+            Av1GpuEnc::QueuedPacket& q = enc->pending[enc->pendingCursor++];
+            enc->packet = std::move(q.data);
+            enc->pts = q.pts;
+            *buf = enc->packet.data();
+            *size = enc->packet.size();
+            if (pts != nullptr) *pts = enc->pts;
+            if (enc->pendingCursor == enc->pending.size()) {
+                enc->pending.clear();
+                enc->pendingCursor = 0;
+            }
+            return AV1_GPU_ENC_OK;
+        }
+        if (enc->eos) return AV1_GPU_ENC_EOF;
+        return AV1_GPU_ENC_AGAIN;
+    }
     if (!enc->haveFrame) return AV1_GPU_ENC_AGAIN;
     if (enc->delivered) return AV1_GPU_ENC_EOF;
     enc->delivered = true;

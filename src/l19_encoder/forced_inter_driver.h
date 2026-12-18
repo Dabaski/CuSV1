@@ -353,4 +353,24 @@ std::uint32_t encodeSearchedInterMaskedFrame(std::uint8_t* dst, std::uint32_t ds
                                              pixels::Plane* recon2V = nullptr,
                                              pipeline::InterDecisionTrace* trace2 = nullptr);
 
+// P4-6 F0: the 4-frame all-intra stream (64x64 4:2:0 q100, 30 fps,
+// still_picture=0). Frames 0..3 are deterministic CS4-derived sources
+// (frame 0 = the CS4 c32 base; frame 1 = shifted down 4 luma rows / 2 chroma
+// rows; frame 2 = shifted right 4 luma cols / 2 chroma cols; frame 3 =
+// shifted down+right). Each frame is the pinned 64x64 keyframe walk
+// (pipeline::encodeFrameChromaQ) with a fresh default EcFrameContext (a
+// KEY_FRAME resets CDFs; primary_ref none); the per-frame RPS output
+// (pipeline::pd::generateRpsInfo allintra KEY_FRAME -> refresh_frame_mask
+// 0xFF, primary_ref none) feeds the l8 FrameConfig; one TU per frame
+// (bitstream::assembleFrameTu: TD + SPS + OBU_FRAME, the SPS repeated on each
+// KEY_FRAME like the reference packetizer) so an IVF carries one packet per
+// frame and a concatenated .obu is TD-delimited. reconOut is 4 x 6,144 B
+// (per frame Y 4096, U 1024, V 1024); may be null. Returns the TU byte count
+// or 0 on geometry / capacity / assembly failure. Output = the committed
+// structural_f0_4frame.obu stream (decode gate: verify_decode4 -F0 64).
+void f0FourFrameSources(std::uint8_t y[4][4096], std::uint8_t u[4][1024],
+                        std::uint8_t v[4][1024]);
+std::uint32_t encodeF0FourFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                std::uint8_t* reconOut, std::uint32_t reconBytes);
+
 }  // namespace l19_encoder

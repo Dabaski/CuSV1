@@ -2,8 +2,9 @@
 #
 # Runs the decode-verification evidence for the P4 surface and writes a
 # markdown matrix (default docs/conformance_matrix_2026-12-18.md):
-#   Section A - self-test on the 21 committed artifacts (9 keyframes + 12
-#     inter): libdav1d content-1:1 via tools/verify_decode4.ps1 (exit 0 +
+#   Section A - self-test on the 22 committed artifacts (9 keyframes + 12
+#     inter + the P4-6 F0 4-frame all-intra stream): libdav1d content-1:1 via
+#     tools/verify_decode4.ps1 (exit 0 +
 #     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
 #     (SKIP when absent);
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
@@ -85,7 +86,7 @@ function Cli-CheckWH([string]$id, [string]$cell, [string]$what, [string]$streamP
 }
 
 # ===========================================================================
-# Section A: the 21 committed artifacts (self-test).
+# Section A: the 22 committed artifacts (self-test).
 # ===========================================================================
 $artifacts = @(
     @{ Name = 'structural_keyframe.obu'; Args = @('-Geometry', '32'); Frames = 1 },
@@ -108,7 +109,8 @@ $artifacts = @(
     @{ Name = 'structural_inter_search64_gm.obu'; Args = @('-InterSearchG', '64'); Frames = 2 },
     @{ Name = 'structural_inter_search64_gm_rot.obu'; Args = @('-InterSearchG2', '64'); Frames = 2 },
     @{ Name = 'structural_inter_search64_ifs.obu'; Args = @('-InterSearchF', '64'); Frames = 2 },
-    @{ Name = 'structural_inter_search64_interintra.obu'; Args = @('-InterSearchII', '64'); Frames = 2 }
+    @{ Name = 'structural_inter_search64_interintra.obu'; Args = @('-InterSearchII', '64'); Frames = 2 },
+    @{ Name = 'structural_f0_4frame.obu'; Args = @('-F0AllIntra', '64'); Frames = 4 }
 )
 $a = 0
 foreach ($art in $artifacts) {
@@ -182,6 +184,48 @@ $tmp = New-Object byte[] ($hdrMono.Length + $d64Y.Length)
 [Array]::Copy($d64Y, 0, $tmp, $hdrMono.Length, $d64Y.Length)
 [IO.File]::WriteAllBytes($d64y4m, $tmp)
 
+# P4-6 F0 fixture: 4 deterministic CS4-derived 64x64 4:2:0 frames (the same
+# formula as l19_encoder::f0FourFrameSources / tools/cli/tests/test_cli.cpp):
+# frame 0 = CS4 base; frame 1 = down 4 luma rows / 2 chroma rows; frame 2 =
+# right 4 luma cols / 2 chroma cols; frame 3 = down+right.
+$f0Hdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`n")
+$f0ShiftX = @(0, 0, 4, 4)
+$f0ShiftY = @(0, 4, 0, 4)
+$f0y4m = Join-Path $ScratchDir 'f0_4.y4m'
+$f0Bytes = New-Object System.Collections.Generic.List[byte]
+$f0Bytes.AddRange($f0Hdr)
+$f0FrameMarker = [Text.Encoding]::ASCII.GetBytes("FRAME`n")
+for ($f = 0; $f -lt 4; $f++) {
+    $f0Bytes.AddRange($f0FrameMarker)
+    $sx = [int]($f0ShiftX[$f] / 2)
+    $sy = [int]($f0ShiftY[$f] / 2)
+    for ($r = 0; $r -lt 64; $r++) {
+        for ($c = 0; $c -lt 64; $c++) {
+            if ($r -ge $f0ShiftY[$f]) { $sr = $r - $f0ShiftY[$f] } else { $sr = 0 }
+            if ($c -ge $f0ShiftX[$f]) { $sc = $c - $f0ShiftX[$f] } else { $sc = 0 }
+            if ($sr -lt 32) { $v = ($sc + $sr + 1) -band 0xff } else { $v = 0 }
+            $f0Bytes.Add([byte]$v)
+        }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            if ($r -ge $sy) { $sr = $r - $sy } else { $sr = 0 }
+            if ($c -ge $sx) { $sc = $c - $sx } else { $sc = 0 }
+            if ($sr -lt 16) { $u = (2 * ($sc + $sr + 2)) -band 0xff } else { $u = 0 }
+            $f0Bytes.Add([byte]$u)
+        }
+    }
+    for ($r = 0; $r -lt 32; $r++) {
+        for ($c = 0; $c -lt 32; $c++) {
+            if ($r -ge $sy) { $sr = $r - $sy } else { $sr = 0 }
+            if ($c -ge $sx) { $sc = $c - $sx } else { $sc = 0 }
+            if ($sr -lt 16) { $u = (2 * ($sc + $sr + 2)) -band 0xff } else { $u = 0 }
+            $f0Bytes.Add([byte](255 - $u))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($f0y4m, $f0Bytes.ToArray())
+
 $b = 0
 # B: CLI 64x64 4:2:0 q100 .obu
 $b++
@@ -229,6 +273,39 @@ if ($haveCli -and (Test-Path $obuMono)) {
     }
 }
 Cli-Check ('B-{0:d2}' -f $b) 'cli_64x64_mono_q100_obu' 'av1_gpu_cli -i d64_mono.y4m -o d64_mono.obu --qp 100 --recon d64_mono_recon.raw' $obuMono 1 'mono' $reconMono $sameMono
+
+# B: P4-6 F0 multi-frame all-intra CLI (4-frame y4m -> gop_size=0 stream):
+# .obu == committed structural_f0_4frame.obu, 4 TUs (TD + SPS + OBU_FRAME per
+# KEY_FRAME), --recon == committed f0_4frame_recon.raw (4 x 6,144 B).
+$b++
+$f0obu = Join-Path $ScratchDir 'f0_4.obu'
+$f0recon = Join-Path $ScratchDir 'f0_4_recon.raw'
+if ($haveCli) { & $cli -i $f0y4m -o $f0obu --qp 100 --recon $f0recon 2>&1 | Out-Null }
+$sameF0 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $f0obu)) {
+    $ga = [IO.File]::ReadAllBytes($f0obu)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_f0_4frame.obu'))
+    if ($ga.Length -eq $gb.Length) {
+        $eq = $true
+        for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+        if ($eq) { $sameF0 = 'artifact-identical: structural_f0_4frame.obu' }
+    }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_f0_4frame_obu' 'av1_gpu_cli -i f0_4.y4m -o f0_4.obu --qp 100 --recon f0_4_recon.raw (4-frame all-intra, gop_size=0)' $f0obu 4 '420' $f0recon ($sameF0 + '; 4 TUs TD+SPS+OBU_FRAME per KEY_FRAME; RPS refresh_frame_mask 0xFF, primary_ref NONE, fresh default CDFs per frame; still_picture=0')
+
+# B: the same multi-frame CLI stream in IVF: 32-byte stream header with
+# frameCount 4 + 4 x (12-byte frame header + TU) = 32 + 48 + 658 B.
+$b++
+$f0ivf = Join-Path $ScratchDir 'f0_4.ivf'
+$f0ivfRecon = Join-Path $ScratchDir 'f0_4_ivf_recon.raw'
+if ($haveCli) { & $cli -i $f0y4m -o $f0ivf --qp 100 --recon $f0ivfRecon 2>&1 | Out-Null }
+$f0ivfNote = 'container: no'
+if ($haveCli -and (Test-Path $f0ivf) -and (Test-Path $f0obu)) {
+    $ivfb = [IO.File]::ReadAllBytes($f0ivf)
+    $ob = [IO.File]::ReadAllBytes($f0obu)
+    if ($ivfb.Length -eq (32 + 4 * 12 + $ob.Length)) { $f0ivfNote = 'container: 32 + 4x12 + 4 TUs; frameCount 4' }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_f0_4frame_ivf' 'av1_gpu_cli -i f0_4.y4m -o f0_4.ivf --qp 100 --recon f0_4_ivf_recon.raw (4-frame all-intra, gop_size=0)' $f0ivf 4 '420' $f0ivfRecon $f0ivfNote
 
 # B: synthetic IVF around the committed color32 artifact (independent of the CLI)
 $b++
@@ -347,7 +424,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 22 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream) + CLI streams (incl. the P4-6 F0 multi-frame CLI) / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -371,6 +448,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('')
 [void]$lines.Add('- rows: PASS ' + $script:pass + ', FAIL ' + $script:fail + ', SKIP ' + $script:skip)
 [void]$lines.Add('- Section B notes: the CLI 64x64 4:2:0 q100 `.obu` is byte-identical to `structural_keyframe_color32.obu`; the mono `.obu` is byte-identical to `structural_keyframe_d64.obu`; `.ivf` = 32-byte DKIF/AV01 header + 12-byte frame header + the TU.')
+[void]$lines.Add('- P4-6 F0: the 4-frame y4m CLI `.obu` is byte-identical to `structural_f0_4frame.obu` (658 B; 4 TUs, each TD + SPS + OBU_FRAME with the SPS repeated per KEY_FRAME, still_picture=0); `--recon` == `f0_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 658 = 738 B with frameCount 4 and one IVF frame per TU. All-intra RPS: every frame KEY_FRAME, refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE, fresh default CDFs per frame.')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).

@@ -693,3 +693,130 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P4-6 F0: the 4-frame all-intra stream (task-72).
+// Three-way / structural identity:
+//   (1) l19_encoder::encodeF0FourFrame TU == committed
+//       src/l8_bitstream/tests/goldens/structural_f0_4frame.obu;
+//   (2) the four per-frame recons == committed f0_4frame_recon.raw
+//       (24,576 B = 4 x 6,144 B: per frame Y 4096 + U 1024 + V 1024);
+//   (3) the stream is 4 self-contained temporal units, one per KEY_FRAME:
+//       each TU = TD (12 00) + SPS (the expected_p4rps sps row) + OBU_FRAME
+//       (32 + uleb payload + the expected_p4rps fhdr row + tile), matching the
+//       reference packetizer's "SPS on every KEY_FRAME" rule
+//       (packetization_process.c:779-785) and the RPS-projected keyframe state
+//       (allintra RPS: refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE;
+//       neither field is written in the keyframe header).
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-6 F0: 4-frame all-intra stream - TU == artifact, per-frame recon == raw, 4 RPS/keyframe TUs") {
+    // expected_p4rps sps/fhdr rows (independent generic-walk oracle).
+    std::vector<unsigned char> spsWant, fhdrWant;
+    {
+        const std::string path = std::string(REPO_ROOT) + "/tools/golden_gen/expected_p4rps.txt";
+        std::ifstream f(path, std::ios::binary);
+        REQUIRE_MESSAGE(f.good(), "expected_p4rps.txt missing: " << path);
+        std::string line;
+        while (std::getline(f, line)) {
+            std::istringstream ss(line);
+            std::string tag, nstr, h;
+            if (!(ss >> tag >> nstr)) continue;
+            std::vector<unsigned char>* dst =
+                (tag == "sps") ? &spsWant : (tag == "fhdr") ? &fhdrWant : nullptr;
+            if (dst == nullptr) continue;
+            while (ss >> h) dst->push_back((unsigned char)std::strtoul(h.c_str(), nullptr, 16));
+        }
+    }
+    REQUIRE(spsWant.size() == 11);
+    REQUIRE(fhdrWant.size() == 6);
+
+    std::vector<unsigned char> tu(4u * 8192u, 0);
+    std::vector<unsigned char> recon(4u * 6144u, 0);
+    const std::uint32_t tuSize =
+        l19_encoder::encodeF0FourFrame(tu.data(), (std::uint32_t)tu.size(), recon.data(),
+                                       (std::uint32_t)recon.size());
+    REQUIRE(tuSize > 0);
+    tu.resize(tuSize);
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4F0_DUMP_OBU");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                std::fwrite(tu.data(), 1, tu.size(), fp);
+                std::fclose(fp);
+            }
+        }
+        std::free(v);
+    }
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4F0_DUMP_RAW");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                std::fwrite(recon.data(), 1, recon.size(), fp);
+                std::fclose(fp);
+            }
+        }
+        std::free(v);
+    }
+
+    // (1) TU == committed artifact.
+    std::vector<unsigned char> artifact;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_f0_4frame.obu", &artifact));
+    REQUIRE(tu.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i) CHECK((unsigned)tu[i] == (unsigned)artifact[i]);
+
+    // (2) per-frame recon == committed raw (4 frames; frame 0 of the raw is the
+    // CS4 keyframe recon, identical to the first 6,144 B of the other raws'
+    // frame 0; frames 1..3 are the shifted sources' recon).
+    std::vector<unsigned char> raw;
+    REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/f0_4frame_recon.raw", &raw));
+    REQUIRE(raw.size() == 4u * 6144u);
+    for (std::size_t i = 0; i < raw.size(); ++i) CHECK((unsigned)recon[i] == (unsigned)raw[i]);
+    // The four frames are distinct content (no accidental repeated frame).
+    for (int f = 1; f < 4; ++f) {
+        const unsigned char* a = recon.data();
+        const unsigned char* b = recon.data() + (std::size_t)f * 6144u;
+        int diff = 0;
+        for (int i = 0; i < 6144; ++i) if (a[i] != b[i]) ++diff;
+        CAPTURE(f);
+        CHECK(diff > 0);
+    }
+
+    // (3) Structural parse: 4 self-contained TUs, each = TD + SPS + OBU_FRAME
+    // with the independent SPS / keyframe-header bytes.
+    std::size_t pos = 0;
+    for (int f = 0; f < 4; ++f) {
+        CAPTURE(f);
+        REQUIRE(pos + 2 + spsWant.size() + 2 <= tu.size());
+        CHECK((int)tu[pos] == 0x12);
+        CHECK((int)tu[pos + 1] == 0x00);
+        pos += 2;
+        for (std::size_t i = 0; i < spsWant.size(); ++i)
+            CHECK((int)tu[pos + i] == (int)spsWant[i]);
+        pos += spsWant.size();
+        REQUIRE(pos + 1 < tu.size());
+        CHECK((int)tu[pos] == 0x32);  // OBU_FRAME, has_size = 1
+        pos += 1;
+        std::uint32_t payload = 0;
+        int shift = 0;
+        while (pos < tu.size() && shift < 28) {
+            const int byte = (int)tu[pos++];
+            payload |= (std::uint32_t)(byte & 0x7f) << shift;
+            if ((byte & 0x80) == 0) break;
+            shift += 7;
+        }
+        REQUIRE(payload >= fhdrWant.size());
+        REQUIRE(pos + payload <= tu.size());
+        for (std::size_t i = 0; i < fhdrWant.size(); ++i)
+            CHECK((int)tu[pos + i] == (int)fhdrWant[i]);
+        const std::uint32_t tileSize = payload - (std::uint32_t)fhdrWant.size();
+        CHECK(tileSize > 0);
+        pos += payload;
+    }
+    CHECK(pos == tu.size());
+}

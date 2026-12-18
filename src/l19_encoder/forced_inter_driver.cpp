@@ -12,9 +12,11 @@
 #include "blend.h"              // inter::blendA64Mask (P2-12d fixture)
 #include "inter_prediction.h"   // inter::buildCompoundDiffwtdMask (P2-12d)
 #include <bitstream.h>
+#include <stream_writer.h>
 #include <pipeline.h>
 #include <inter_decision.h>
 #include <inter_emission.h>
+#include <pd_driver.h>
 
 #include "inter_prediction_adapter.h"
 
@@ -1681,6 +1683,124 @@ std::uint32_t encodeSearchedInterMaskedFrame(std::uint8_t* dst, std::uint32_t ds
                                              pipeline::InterDecisionTrace* trace2) {
     return encodeSearchedInter3Frame(dst, dst_bytes, srcY, srcU, srcV, true, recon2Y, recon2U,
                                      recon2V, trace2);
+}
+
+// P4-6 F0: the 4-frame all-intra fixture. All four frames derive from the CS4
+// c32 pattern (the color keyframe artifacts' source): frame 0 is the base;
+// frames 1..3 are shifted copies so every frame has distinct content and a
+// distinct decode-side recon.
+void f0FourFrameSources(std::uint8_t y[4][4096], std::uint8_t u[4][1024],
+                        std::uint8_t v[4][1024]) {
+    std::uint8_t baseY[64][64];
+    std::uint8_t baseU[32][32];
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c)
+            baseY[r][c] = static_cast<std::uint8_t>((r < 32) ? (c + r + 1) : 0);
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c)
+            baseU[r][c] = static_cast<std::uint8_t>((r < 16) ? 2 * (c + r + 2) : 0);
+    const int shiftX[4] = {0, 0, 4, 4};
+    const int shiftY[4] = {0, 4, 0, 4};
+    for (int f = 0; f < 4; ++f) {
+        const int sx = shiftX[f] >> 1;  // chroma shift (4:2:0)
+        const int sy = shiftY[f] >> 1;
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                const int srcR = r >= shiftY[f] ? r - shiftY[f] : 0;
+                const int srcC = c >= shiftX[f] ? c - shiftX[f] : 0;
+                y[f][r * 64 + c] = baseY[srcR][srcC];
+            }
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) {
+                const int srcR = r >= sy ? r - sy : 0;
+                const int srcC = c >= sx ? c - sx : 0;
+                u[f][r * 32 + c] = baseU[srcR][srcC];
+                v[f][r * 32 + c] = static_cast<std::uint8_t>(255 - baseU[srcR][srcC]);
+            }
+    }
+}
+
+std::uint32_t encodeF0FourFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                std::uint8_t* reconOut, std::uint32_t reconBytes) {
+    if (dst == nullptr) return 0;
+    if (reconOut != nullptr && reconBytes < 4u * 6144u) return 0;
+    std::uint8_t srcY[4][4096], srcU[4][1024], srcV[4][1024];
+    f0FourFrameSources(srcY, srcU, srcV);
+    bitstream::StreamConfig sc{};
+    sc.width = 64;
+    sc.height = 64;
+    sc.maxWidth = 64;
+    sc.maxHeight = 64;
+    sc.stillPicture = 0;  // multi-frame: N frames, SPS still_picture = 0
+    sc.monochrome = 0;
+    sc.frameRate = 30.0;
+    // The session's RPS/slot-table state for the all-intra sequence: one
+    // allintra KEY_FRAME RPS per frame (refresh_frame_mask 0xFF, primary_ref
+    // PRIMARY_REF_NONE); every frame resets the ref-mgmt slots and its CDFs.
+    pipeline::pd::PdCtx pdCtx{};
+    pipeline::pd::initPdContextDefaults(&pdCtx);
+    std::uint32_t offset = 0;
+    for (int f = 0; f < 4; ++f) {
+        pixels::Plane sy(64, 64, 8), su(32, 32, 8), sv(32, 32, 8);
+        pixels::Plane ry(64, 64, 8), ru(32, 32, 8), rv(32, 32, 8);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) sy.at(c, r) = srcY[f][r * 64 + c];
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) {
+                su.at(c, r) = srcU[f][r * 32 + c];
+                sv.at(c, r) = srcV[f][r * 32 + c];
+            }
+        std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(1024, 0), coeffsV(1024, 0);
+        std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
+        std::uint16_t eobsY[1] = {0}, eobsU[1] = {0}, eobsV[1] = {0};
+        std::vector<std::uint8_t> tile(1 << 16, 0);
+        entropy::AomWriter w{};
+        entropy::EcFrameContext fc{};  // fresh default CDFs: KEY_FRAME resets them
+        entropy::DcSignLevelCoeffNa naY, naU, naV;
+        std::memset(&naY, 0xFF, sizeof(naY));
+        std::memset(&naU, 0xFF, sizeof(naU));
+        std::memset(&naV, 0xFF, sizeof(naV));
+        w.ec.buf = tile.data();
+        pipeline::encodeFrameChromaQ(sy, su, sv, ry, ru, rv, coeffsY.data(), coeffsU.data(),
+                                     coeffsV.data(), modesY, modesU, modesV, eobsY, eobsU,
+                                     eobsV, 100, 64, &w, &fc, &naY, &naU, &naV);
+        if (w.pos == 0 || w.pos > tile.size()) return 0;
+
+        pipeline::pd::RpsPcs pcs{};
+        pcs.allintra = 1;
+        pcs.slice_type = pipeline::pd::kISlice;
+        pcs.frame_type = pipeline::pd::kKeyFrame;
+        pcs.picture_number = static_cast<std::uint64_t>(f);
+        pcs.temporal_layer_index = 2;
+        pcs.hierarchical_levels = 3;
+        pcs.pred_structure = pipeline::pd::kPredAllIntra;
+        pipeline::pd::SframeEnc enc{};
+        pipeline::pd::generateRpsInfo(pcs, pdCtx, enc, 0, 0);
+        pipeline::pd::RpsHeaderState hs{};
+        pipeline::pd::rpsHeaderState(pcs, &hs);
+        bitstream::FrameConfig frame{};
+        frame.frameType = 0;  // KEY_FRAME
+        frame.baseQIdx = 100;
+        frame.refreshFrameMask = hs.refresh_frame_mask;
+
+        if (offset > dst_bytes) return 0;
+        const std::uint32_t tuSize =
+            bitstream::assembleFrameTu(dst + offset, sc, frame, tile.data(),
+                                       static_cast<std::uint32_t>(w.pos));
+        if (tuSize == 0 || tuSize > dst_bytes - offset) return 0;
+        offset += tuSize;
+        if (reconOut != nullptr) {
+            std::uint8_t* rf = reconOut + static_cast<std::size_t>(f) * 6144u;
+            for (int r = 0; r < 64; ++r)
+                for (int c = 0; c < 64; ++c) rf[r * 64 + c] = ry.at(c, r);
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) {
+                    rf[4096 + r * 32 + c] = ru.at(c, r);
+                    rf[5120 + r * 32 + c] = rv.at(c, r);
+                }
+        }
+    }
+    return offset;
 }
 
 }  // namespace l19_encoder

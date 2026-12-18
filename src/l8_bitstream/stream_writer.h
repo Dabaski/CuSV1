@@ -151,4 +151,13 @@ std::uint32_t assembleStream(std::uint8_t* dst, const StreamConfig& cfg, const F
                              const std::uint8_t* const* tiles, const std::uint32_t* tileSizes,
                              int frameCount);
 
+// P4-6: one per-frame temporal unit (reference packetizer: one TU per frame,
+// TD + [SPS when frame_type == KEY_FRAME] + OBU_FRAME; the reference writes
+// the SPS for every KEY_FRAME, packetization_process.c:779-785). The session
+// emits one TU per frame so an IVF container carries one packet per frame and
+// a concatenated .obu stream is still TD-delimited. Returns the TU byte count,
+// or 0 on an unsupported config / null tile with nonzero size.
+std::uint32_t assembleFrameTu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
+                              const std::uint8_t* tileData, std::uint32_t tileSize);
+
 }  // namespace bitstream

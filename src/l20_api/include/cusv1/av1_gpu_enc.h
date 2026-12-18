@@ -18,12 +18,25 @@
  *     1280x720) forces a partition split and is refused until the recursive
  *     partition tree / 16x16 leaves land;
  *   - qindex (cfg.qp) 1..255; lossless (qp == 0) is P4-9 and is refused;
- *   - one frame per session: send_frame encodes synchronously, receive_packet
- *     returns the single complete temporal unit (TD + SPS + OBU_FRAME) once,
- *     then AV1_GPU_ENC_EOF. The multi-frame loop / slot table / RPS is P4-6.
- * Reserved (must be 0, refused otherwise): bitrate, crf, preset, gop_size
- * (0 or 1 accepted). The FFmpeg target's Av1GpuCfg fields are kept verbatim;
- * chroma/bit_depth/level/max_width/max_height are additive at the tail.
+ *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
+ *     encodes synchronously, receive_packet returns the single complete
+ *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a
+ *     second send_frame is a state error.
+ *   - gop_size == 0 (P4-6 F0): multi-frame all-intra session. Every sent frame
+ *     is a KEY_FRAME; send_frame encodes it synchronously into its own
+ *     temporal unit (TD + SPS + OBU_FRAME, the SPS repeated on every
+ *     KEY_FRAME per the reference packetizer, still_picture=0) and queues it;
+ *     receive_packet returns one queued TU per call with its pts, then
+ *     AV1_GPU_ENC_AGAIN until the caller signals end of stream with
+ *     send_frame(enc, NULL, NULL, NULL, NULL, 0), after which the drained
+ *     session returns AV1_GPU_ENC_EOF. All-intra KEY_FRAMEs refresh all 8
+ *     reference slots (refresh_frame_mask 0xFF), infer primary_ref_frame =
+ *     PRIMARY_REF_NONE and reset the CDFs (fresh default EcFrameContext per
+ *     frame); the RPS/header state comes from pipeline::pd::generateRpsInfo.
+ *     gop_size > 1 (low-delay P) is refused until F1.
+ * Reserved (must be 0, refused otherwise): bitrate, crf, preset. The FFmpeg
+ * target's Av1GpuCfg fields are kept verbatim; chroma/bit_depth/level/
+ * max_width/max_height are additive at the tail.
  */
 #ifndef CUSV1_AV1_GPU_ENC_H
 #define CUSV1_AV1_GPU_ENC_H
@@ -60,7 +73,7 @@ typedef struct Av1GpuCfg {
     int crf; /* reserved (P4-12); must be 0 in P4-8 */
     int qp; /* base_q_idx (qindex) 1..255; 0 = lossless, refused (P4-9) */
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
-    int gop_size; /* 0 or 1 = all-intra single frame; >1 refused (P4-6) */
+    int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 refused (F1) */
     int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */
     int bit_depth; /* must be 8 in P4-8 (10-bit is P4-10) */
     /* P4-2 additive (not part of the FFmpeg target): level derivation inputs.
@@ -90,25 +103,30 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg);
 /* Queue and encode one host frame. y is width*height bytes; u/v are
  * (width/2)*(height/2) bytes for 4:2:0 and must be NULL for mono. strides is
  * either NULL (tightly packed) or {y_stride, u_stride, v_stride} in bytes
- * (>= the plane width). pts is returned with the packet. P4-8: a second
- * send_frame on one session returns AV1_GPU_ENC_ERR_STATE. Returns
- * AV1_GPU_ENC_OK or a negative error code; av1_gpu_enc_last_error() names
- * the reason. */
+ * (>= the plane width). pts is returned with the packet. gop_size == 1: a
+ * second send_frame on one session returns AV1_GPU_ENC_ERR_STATE. gop_size
+ * == 0: any number of frames may be sent; send_frame(enc, NULL, NULL, NULL,
+ * NULL, 0) is the end-of-stream flush marker. Returns AV1_GPU_ENC_OK or a
+ * negative error code; av1_gpu_enc_last_error() names the reason. */
 int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const void* v,
                            const int strides[3], int64_t pts);
 
 /* Pull the next complete temporal unit. Returns AV1_GPU_ENC_OK and sets
  * *buf/*size/*pts (the buffer is owned by the encoder and stays valid until
  * the next send_frame/receive_packet/destroy); AV1_GPU_ENC_AGAIN when the
- * encoder has no packet yet (call send_frame first); AV1_GPU_ENC_EOF after
- * the single-frame packet was already returned. */
+ * encoder has no packet yet (call send_frame first; multi-frame: after the
+ * queue drained but before the flush marker); AV1_GPU_ENC_EOF after the
+ * single-frame packet was already returned or after a flushed multi-frame
+ * session's queue drained. */
 int av1_gpu_enc_receive_packet(Av1GpuEnc* enc, uint8_t** buf, size_t* size, int64_t* pts);
 
 /* P4-8 additive (not part of the FFmpeg target): after a successful
  * send_frame, the session's reconstructed frame is readable for the
- * content-1:1 / --recon check. *u/*v are NULL for mono. The plane buffers are
- * owned by the encoder and valid until destroy. Returns AV1_GPU_ENC_OK or
- * AV1_GPU_ENC_ERR_STATE when no frame has been encoded yet. */
+ * content-1:1 / --recon check (multi-frame: the most recently sent frame;
+ * the CLI reads it per frame right after each send). *u/*v are NULL for mono.
+ * The plane buffers are owned by the encoder and valid until destroy.
+ * Returns AV1_GPU_ENC_OK or AV1_GPU_ENC_ERR_STATE when no frame has been
+ * encoded yet. */
 int av1_gpu_enc_recon(Av1GpuEnc* enc, const uint8_t** y, const uint8_t** u, const uint8_t** v,
                       int* width, int* height);
 

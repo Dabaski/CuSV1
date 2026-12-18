@@ -133,3 +133,6 @@ endif()
 # tree) src/l6_pipeline/tests/test_md_subpel_tree.cpp.
 add_executable(golden_p2search main_p2search.c)
 target_include_directories(golden_p2search PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(golden_p4rps main_p4rps.c)
+target_include_directories(golden_p4rps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

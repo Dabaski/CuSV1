@@ -365,4 +365,28 @@ std::uint32_t assembleStream(std::uint8_t* dst, const StreamConfig& cfg, const F
     return offset;
 }
 
+// P4-6: one per-frame temporal unit (TD + [SPS when KEY_FRAME] + OBU_FRAME).
+// Reference packetization_process.c: one TU per frame; the SPS is written for
+// every KEY_FRAME (:779-785), so a 4-frame all-intra stream repeats the same
+// SPS in each frame's TU. assembleStream's single-TU layout (SPS once) is
+// untouched for the P4-1 oracle cells and the legacy single-frame session.
+std::uint32_t assembleFrameTu(std::uint8_t* dst, const StreamConfig& cfg, const FrameConfig& frame,
+                              const std::uint8_t* tileData, std::uint32_t tileSize) {
+    if (dst == nullptr) return 0;
+    if (tileSize > 0 && tileData == nullptr) return 0;
+    if (!validateStream(cfg) || !validateFrame(frame)) return 0;
+    std::uint32_t offset = 0;
+    encodeTdAv1(dst + offset);
+    offset += 2;  // TD_SIZE (packetization_process.c:300)
+    if (frame.frameType == 0) {
+        const std::uint32_t spsSize = writeSequenceHeaderObu(dst + offset, cfg);
+        if (spsSize == 0) return 0;
+        offset += spsSize;
+    }
+    const std::uint32_t frameSize =
+        assembleFrameObu(dst + offset, cfg, frame, tileData, tileSize);
+    if (frameSize == 0) return 0;
+    return offset + frameSize;
+}
+
 }  // namespace bitstream

@@ -14,9 +14,16 @@
 //   4096; full SB roots are 64x64 leaves, partial edges use the forced
 //   recursive partition tree down to 16x16 leaves; e.g. 176x144 and
 //   1280x720); --qp is the base_q_idx (1..255; 0 = lossless refused until
-//   P4-9). Multi-frame is P4-6.
+//   P4-9); --level / --sps-max are P4-2.
+// - P4-6 F0: a multi-frame y4m is encoded as an all-intra multi-frame stream
+//   (gop_size=0: every frame a KEY_FRAME, one complete TU per frame with the
+//   SPS repeated on each KEY_FRAME, still_picture=0; RPS refresh all slots,
+//   primary_ref none, fresh default CDFs per frame); a single-frame y4m keeps
+//   the legacy still_picture=1 path byte-for-byte. Output .obu = all TUs
+//   concatenated; .ivf = one IVF frame per TU with frameCount = frame count.
 // - --recon writes the encoder's reconstructed frame as raw video (Y then U
-//   then V for 4:2:0; Y only for mono) for the content-1:1 check.
+//   then V for 4:2:0; Y only for mono) for the content-1:1 check; a
+//   multi-frame encode writes the per-frame recons concatenated in order.
 // - --bench prints one measured wall-clock line (no performance claim is
 //   made from a single run; AGENTS bench rule applies to perf changes).
 #include <chrono>
@@ -91,14 +98,15 @@ void usage() {
         "                   [--level N] [--sps-max WxH] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 64x64 decision walk or the\n"
         "                generic keyframe tree walk: multiples of 8, max 4096; 64x64\n"
-        "                full SB roots + 16x16 partial-edge leaves)\n"
+        "                full SB roots + 16x16 partial-edge leaves); N > 1 frames =\n"
+        "                all-intra multi-frame (P4-6 F0; one TU per KEY_FRAME)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
         "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
         "                from the SPS max dims + fps (P4-2 default)\n"
         "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
         "                max keeps the coded frame size and sets frame_size_override_flag)\n"
-        "  --recon FILE  write the reconstructed frame as raw video\n"
+        "  --recon FILE  write the reconstructed frame(s) as raw video (per frame)\n"
         "  --bench       print a measured encode timing line\n"
         "  --version     print the CLI/ABI version and exit\n");
 }
@@ -134,8 +142,8 @@ int cliMain(int argc, char** argv) {
         const std::string arg = argv[i];
         if (arg == "--version") {
             std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
-            std::printf("av1_gpu_enc ABI %s (CuSV1 single-frame 8-bit keyframe: 64x64 decision walk + "
-                        "generic keyframe tree walk)\n",
+            std::printf("av1_gpu_enc ABI %s (CuSV1 8-bit keyframe: 64x64 decision walk + generic "
+                        "keyframe tree walk; P4-6 multi-frame all-intra)\n",
                         av1_gpu_enc_version());
             return kExitOk;
         }
@@ -216,13 +224,11 @@ int cliMain(int argc, char** argv) {
         std::fprintf(stderr, "av1_gpu_cli: input error: y4m has no frames\n");
         return kExitInput;
     }
-    if (y4m.frames.size() != 1) {
-        std::fprintf(stderr,
-                     "av1_gpu_cli: encode error: P4-8 encodes one frame per stream (got %zu); "
-                     "multi-frame is P4-6\n",
-                     y4m.frames.size());
-        return kExitEncode;
-    }
+    // P4-6 F0: a multi-frame y4m is encoded as an all-intra multi-frame stream
+    // (gop_size = 0: every frame a KEY_FRAME, one TU per frame); a single-
+    // frame y4m keeps the legacy still_picture=1 gop_size = 1 path, so the
+    // committed single-frame CLI outputs stay byte-identical.
+    const bool multiFrame = y4m.frames.size() > 1;
 
     // ---- session ----
     Av1GpuCfg cfg;
@@ -232,7 +238,7 @@ int cliMain(int argc, char** argv) {
     cfg.fps_num = y4m.info.fpsNum;
     cfg.fps_den = y4m.info.fpsDen;
     cfg.qp = qp;
-    cfg.gop_size = 1;
+    cfg.gop_size = multiFrame ? 0 : 1;
     cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO : AV1_GPU_CHROMA_420;
     cfg.bit_depth = y4m.info.bitDepth;
     cfg.level = level;
@@ -243,17 +249,21 @@ int cliMain(int argc, char** argv) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());
         return kExitEncode;
     }
-    const Y4mFrame& f = y4m.frames[0];
-    const void* up = f.u.empty() ? nullptr : f.u.data();
-    const void* vp = f.v.empty() ? nullptr : f.v.data();
     int rc = AV1_GPU_ENC_OK;
     std::vector<std::uint8_t> recon;
     std::vector<std::vector<std::uint8_t>> packets;
     double encodeMs = 0.0;
     {
         const auto t0 = std::chrono::steady_clock::now();
-        rc = av1_gpu_enc_send_frame(enc, f.y.data(), up, vp, nullptr, 0);
-        if (rc == AV1_GPU_ENC_OK) {
+        for (std::size_t fi = 0; fi < y4m.frames.size(); ++fi) {
+            const Y4mFrame& f = y4m.frames[fi];
+            const void* up = f.u.empty() ? nullptr : f.u.data();
+            const void* vp = f.v.empty() ? nullptr : f.v.data();
+            rc = av1_gpu_enc_send_frame(enc, f.y.data(), up, vp, nullptr,
+                                        static_cast<int64_t>(fi));
+            if (rc != AV1_GPU_ENC_OK) break;
+            // Drain the queued packet(s) for this frame (multi-frame: one TU
+            // per KEY_FRAME; legacy single-frame: one TU then EOF).
             std::uint8_t* buf = nullptr;
             std::size_t size = 0;
             int64_t pts = 0;
@@ -263,8 +273,46 @@ int cliMain(int argc, char** argv) {
                     packets.emplace_back(buf, buf + size);
                     continue;
                 }
-                if (rc == AV1_GPU_ENC_EOF || rc == AV1_GPU_ENC_AGAIN) break;
-                break;
+                break;  // AV1_GPU_ENC_EOF (legacy) or AV1_GPU_ENC_AGAIN (multi)
+            }
+            // Per-frame --recon raw (the encoder keeps the most recent frame's
+            // reconstruction until the next send_frame).
+            if (!reconPath.empty() && rc != AV1_GPU_ENC_ERR_INVALID) {
+                const uint8_t* ry = nullptr;
+                const uint8_t* ru = nullptr;
+                const uint8_t* rv = nullptr;
+                int rw = 0, rh = 0;
+                if (av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh) != AV1_GPU_ENC_OK) {
+                    std::fprintf(stderr, "av1_gpu_cli: encode error: recon unavailable\n");
+                    av1_gpu_enc_destroy(enc);
+                    return kExitEncode;
+                }
+                recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh);
+                if (ru != nullptr && rv != nullptr) {
+                    const std::size_t cw = (std::size_t)rw / 2;
+                    const std::size_t ch = (std::size_t)rh / 2;
+                    recon.insert(recon.end(), ru, ru + cw * ch);
+                    recon.insert(recon.end(), rv, rv + cw * ch);
+                }
+            }
+        }
+        const bool loopOk = (rc == AV1_GPU_ENC_OK || rc == AV1_GPU_ENC_AGAIN ||
+                             rc == AV1_GPU_ENC_EOF);
+        if (loopOk && multiFrame) {
+            // End-of-stream flush marker; drain anything still queued.
+            rc = av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0);
+            if (rc == AV1_GPU_ENC_OK) {
+                std::uint8_t* buf = nullptr;
+                std::size_t size = 0;
+                int64_t pts = 0;
+                while (true) {
+                    rc = av1_gpu_enc_receive_packet(enc, &buf, &size, &pts);
+                    if (rc == AV1_GPU_ENC_OK) {
+                        packets.emplace_back(buf, buf + size);
+                        continue;
+                    }
+                    break;
+                }
             }
         }
         const auto t1 = std::chrono::steady_clock::now();
@@ -282,25 +330,6 @@ int cliMain(int argc, char** argv) {
         return kExitEncode;
     }
 
-    // ---- recon (raw video: Y then U then V; Y only for mono) ----
-    if (!reconPath.empty()) {
-        const uint8_t* ry = nullptr;
-        const uint8_t* ru = nullptr;
-        const uint8_t* rv = nullptr;
-        int rw = 0, rh = 0;
-        if (av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh) != AV1_GPU_ENC_OK) {
-            std::fprintf(stderr, "av1_gpu_cli: encode error: recon unavailable\n");
-            av1_gpu_enc_destroy(enc);
-            return kExitEncode;
-        }
-        recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh);
-        if (ru != nullptr && rv != nullptr) {
-            const std::size_t cw = (std::size_t)rw / 2;
-            const std::size_t ch = (std::size_t)rh / 2;
-            recon.insert(recon.end(), ru, ru + cw * ch);
-            recon.insert(recon.end(), rv, rv + cw * ch);
-        }
-    }
     av1_gpu_enc_destroy(enc);
 
     // ---- output ----

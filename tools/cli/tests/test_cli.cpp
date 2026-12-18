@@ -873,7 +873,7 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
         std::filesystem::remove(bad);
     }
-    // encode errors -> 4: unsupported geometry, multi-frame, no frames.
+    // encode errors -> 4: unsupported geometry, no frames.
     // 128x128 is supported since P4-3; 176x144 and 1280x720 since the P4-3
     // tail recursive tree. 130x128 is not a multiple of 8; 72x64 would need a
     // 16x16 leaf with only 8 px inside the frame (8x8/4x4 leaves not wired).
@@ -894,10 +894,12 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(g);
     }
     {
+        // P4-6 F0: a multi-frame y4m is no longer an encode error (all-intra
+        // multi-frame, gop_size=0); two identical CS4 frames encode cleanly.
         const std::filesystem::path two = dir / "two.y4m";
         writeFile(two.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420",
                                            {cs4Y(), cs4Y()}, {cs4U(), cs4U()}, {cs4V(), cs4V()}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", two.string(), "-o", outObu.string()}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", two.string(), "-o", outObu.string()}), 0);
         std::filesystem::remove(two);
     }
     {
@@ -915,4 +917,183 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
     }
     std::filesystem::remove(goodIn);
     std::filesystem::remove(outObu);
+}
+
+namespace {
+
+// P4-6 F0 fixture: 4 deterministic CS4-derived 64x64 4:2:0 frames; frame 0 =
+// the CS4 c32 base, frame 1 = down 4 luma rows / 2 chroma rows, frame 2 =
+// right 4 luma cols / 2 chroma cols, frame 3 = down+right. Same formula as
+// l19_encoder::f0FourFrameSources (the driver/artifact producer).
+void f0Sources(std::vector<std::vector<std::uint8_t>>* ys,
+               std::vector<std::vector<std::uint8_t>>* us,
+               std::vector<std::vector<std::uint8_t>>* vs) {
+    std::uint8_t baseY[64][64];
+    std::uint8_t baseU[32][32];
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) baseY[r][c] = (r < 32) ? (std::uint8_t)(c + r + 1) : 0;
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) baseU[r][c] = (r < 16) ? (std::uint8_t)(2 * (c + r + 2)) : 0;
+    const int shiftX[4] = {0, 0, 4, 4};
+    const int shiftY[4] = {0, 4, 0, 4};
+    ys->clear(); us->clear(); vs->clear();
+    for (int f = 0; f < 4; ++f) {
+        const int sx = shiftX[f] >> 1, sy = shiftY[f] >> 1;
+        std::vector<std::uint8_t> y(64 * 64), u(32 * 32), v(32 * 32);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) {
+                const int sr = r >= shiftY[f] ? r - shiftY[f] : 0;
+                const int sc = c >= shiftX[f] ? c - shiftX[f] : 0;
+                y[(std::size_t)r * 64 + c] = baseY[sr][sc];
+            }
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) {
+                const int sr = r >= sy ? r - sy : 0;
+                const int sc = c >= sx ? c - sx : 0;
+                u[(std::size_t)r * 32 + c] = baseU[sr][sc];
+                v[(std::size_t)r * 32 + c] = (std::uint8_t)(255 - baseU[sr][sc]);
+            }
+        ys->push_back(std::move(y));
+        us->push_back(std::move(u));
+        vs->push_back(std::move(v));
+    }
+}
+
+std::uint32_t le32At(const std::vector<std::uint8_t>& b, std::size_t off) {
+    return (std::uint32_t)b[off] | ((std::uint32_t)b[off + 1] << 8) |
+           ((std::uint32_t)b[off + 2] << 16) | ((std::uint32_t)b[off + 3] << 24);
+}
+
+}  // namespace
+
+// P4-6 F0: the multi-frame all-intra C ABI session (gop_size=0): every sent
+// frame is a KEY_FRAME with its own complete TU (TD + SPS + OBU_FRAME, the SPS
+// repeated per KEY_FRAME like the reference packetizer), queued in order;
+// receive_packet returns one TU per frame with its pts, then AGAIN until the
+// flush marker, then EOF. The concatenation of the four TUs is the committed
+// structural_f0_4frame.obu artifact.
+TEST_CASE("P4-6 F0: C ABI multi-frame all-intra session == structural_f0_4frame.obu") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    std::vector<std::uint8_t> artifact;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f0_4frame.obu",
+                     &artifact));
+
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 0;  // multi-frame all-intra
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+    }
+    std::vector<std::uint8_t> joined;
+    for (int f = 0; f < 4; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, ys[(size_t)f].data(), us[(size_t)f].data(),
+                                          vs[(size_t)f].data(), nullptr, (int64_t)(10 + f)),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK_EQ(pts, (int64_t)(10 + f));
+        REQUIRE(size > 0);
+        joined.insert(joined.end(), buf, buf + size);
+        // One packet per frame; nothing else is queued yet; EOS not flushed.
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+        // recon is the most recent frame's reconstruction (6,144 B layout).
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 64);
+        CHECK_EQ(rh, 64);
+        REQUIRE(ru != nullptr);
+        REQUIRE(rv != nullptr);
+    }
+    REQUIRE(joined.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i)
+        CHECK_EQ((int)joined[i], (int)artifact[i]);
+    // Flush: END-OF-STREAM marker, then EOF; a send after flush is a state error.
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0), AV1_GPU_ENC_OK);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+    }
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, ys[0].data(), us[0].data(), vs[0].data(), nullptr, 0),
+             AV1_GPU_ENC_ERR_STATE);
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0),
+             AV1_GPU_ENC_ERR_STATE);
+    av1_gpu_enc_destroy(enc);
+}
+
+// P4-6 F0: CLI 4-frame y4m -> all-intra multi-frame .obu == committed
+// structural_f0_4frame.obu, --recon == committed f0_4frame_recon.raw (24,576 B
+// = 4 frames), .ivf = DKIF/AV01 with frameCount 4 and one IVF frame per TU.
+TEST_CASE("P4-6 F0: CLI 4-frame y4m == structural_f0_4frame.obu; IVF 4 frames; recon == raw") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    std::vector<std::uint8_t> artifact, rawWant;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f0_4frame.obu",
+                     &artifact));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/f0_4frame_recon.raw", &rawWant));
+    REQUIRE(rawWant.size() == 4u * 6144u);
+
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "f0_4.y4m";
+    const std::filesystem::path outObu = dir / "f0_4.obu";
+    const std::filesystem::path outIvf = dir / "f0_4.ivf";
+    const std::filesystem::path outRaw = dir / "f0_4_recon.raw";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420", ys, us, vs));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--recon",
+                     outRaw.string()}),
+             0);
+    std::vector<std::uint8_t> gotObu, gotRaw;
+    REQUIRE(readFile(outObu.string(), &gotObu));
+    REQUIRE(readFile(outRaw.string(), &gotRaw));
+    REQUIRE(gotObu.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i) CHECK_EQ((int)gotObu[i], (int)artifact[i]);
+    REQUIRE(gotRaw.size() == rawWant.size());
+    for (std::size_t i = 0; i < rawWant.size(); ++i) CHECK_EQ((int)gotRaw[i], (int)rawWant[i]);
+
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outIvf.string()}), 0);
+    std::vector<std::uint8_t> ivf;
+    REQUIRE(readFile(outIvf.string(), &ivf));
+    REQUIRE(ivf.size() == 32 + 4 * 12 + artifact.size());
+    CHECK_EQ((int)ivf[0], 'D');
+    CHECK_EQ((int)ivf[1], 'K');
+    CHECK_EQ((int)ivf[2], 'I');
+    CHECK_EQ((int)ivf[3], 'F');
+    CHECK_EQ((int)le32At(ivf, 8), 0x31305641);  // AV01
+    CHECK_EQ((int)le32At(ivf, 24), 4);           // frame count = 4
+    // Walk the 4 IVF frame headers: byte counts sum to the .obu size and
+    // timestamps are 0..3.
+    std::size_t pos = 32;
+    std::size_t total = 0;
+    for (int f = 0; f < 4; ++f) {
+        const std::uint32_t n = le32At(ivf, pos);
+        CHECK_EQ((int)le32At(ivf, pos + 4), f);
+        CHECK_EQ((int)le32At(ivf, pos + 8), 0);
+        pos += 12 + n;
+        total += n;
+    }
+    CHECK_EQ(total, artifact.size());
+    CHECK_EQ(pos, ivf.size());
+    std::filesystem::remove(in);
+    std::filesystem::remove(outObu);
+    std::filesystem::remove(outIvf);
+    std::filesystem::remove(outRaw);
 }

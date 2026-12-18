@@ -135,6 +135,14 @@
 #    Y/U/V, pinned by the l19 P2-15b test), so the decoder exercises the
 #    interintra_cdf mode/mode-cdf symbols at the TL and the combineInterintra
 #    prediction through the real dav1d path)
+#         pwsh tools/verify_decode4.ps1 [-F0AllIntra 64]
+#   (the P4-6 F0 4-frame all-intra mode: the committed
+#    structural_f0_4frame.obu multi-frame stream - 64x64 4:2:0 q100,
+#    still_picture=0, every frame a KEY_FRAME with its own TD + SPS + OBU_FRAME
+#    TU; all-intra RPS refresh_frame_mask 0xFF / primary_ref none / fresh
+#    default CDFs per frame. Decodes 24,576 B = 4 x 6,144 B and compares
+#    every frame/plane against the committed f0_4frame_recon.raw (24,576 B,
+#    per frame Y 4096 + U 1024 + V 1024); no frame may drift)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -149,7 +157,8 @@ param(
     [int]$InterSearchG = -1,
     [int]$InterSearchG2 = -1,
     [int]$InterSearchF = -1,
-    [int]$InterSearchII = -1
+    [int]$InterSearchII = -1,
+    [int]$F0AllIntra = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -160,6 +169,65 @@ New-Item -ItemType Directory $temp -Force | Out-Null
 
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { Write-Output "FAIL: ffmpeg not on PATH"; exit 2 }
+
+if ($F0AllIntra -ge 0) {
+    if ($F0AllIntra -ne 64) {
+        Write-Output ("FAIL: unknown F0-all-intra geometry " + $F0AllIntra + " (only 64 is committed)"); exit 1
+    }
+    # P4-6 F0: the 4-frame all-intra stream (64x64 4:2:0 q100, still_picture=0;
+    # every frame a KEY_FRAME with its own TD + SPS + OBU_FRAME TU). Decodes
+    # 24,576 B = 4 x 6,144 B; every frame/plane compares against the committed
+    # per-frame recon raw f0_4frame_recon.raw (4 x [Y 4096, U 1024, V 1024]).
+    $artifactName = "structural_f0_4frame.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\f0_4frame_recon.raw"
+    $raw = Join-Path $temp "decode4_f0_4frame.raw"
+    Write-Output ("f0 4-frame all-intra i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 4 frames)"
+
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 24576) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 24576 = 4 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 24576) {
+        Write-Output ("FAIL: committed F0 recon has " + $recon.Length + " bytes (want 24576)"); exit 5
+    }
+    $fail = 0
+    for ($f = 0; $f -lt 4; $f++) {
+        $base = $f * 6144
+        $planes = @(
+            @{ name = ("F" + $f + ".Y"); off = $base;        pixels = 4096 },
+            @{ name = ("F" + $f + ".U"); off = $base + 4096; pixels = 1024 },
+            @{ name = ("F" + $f + ".V"); off = $base + 5120; pixels = 1024 })
+        foreach ($p in $planes) {
+            $diff = 0
+            $first = -1
+            for ($i = 0; $i -lt $p.pixels; $i++) {
+                if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+            }
+            if ($diff -eq 0) {
+                Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed F0 recon")
+            } else {
+                Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                              " bytes differ, first at " + $first)
+                $fail = 1
+            }
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "F0 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
 
 if ($InterSearchM -ge 0) {
     if ($InterSearchM -ne 64) {

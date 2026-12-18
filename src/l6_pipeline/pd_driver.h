@@ -449,6 +449,28 @@ void rpsInfoRaHl5(RpsPcs& pcs, PdCtx& ctx, std::uint32_t pic_idx, std::uint32_t 
 // no-op - the port has no error channel.
 void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_idx, std::uint32_t mg_idx);
 
+// P4-6: the RPS output projected onto the frame-header state the l8
+// StreamConfig/FrameConfig writer and the session consume (refresh mask,
+// primary_ref inference, ref_dpb_index, ref list counts, show flags). For a
+// KEY_FRAME or INTRA_ONLY_FRAME, primary_ref_frame is inferred as
+// PRIMARY_REF_NONE (7) (spec 5.9.2; reference resource_coordination_process.c:
+// 411 default + pic_manager_process.c:866/871 for inter). Inter-frame primary
+// ref selection is P4-5/F1; the RPS driver itself does not carry it.
+struct RpsHeaderState {
+    std::uint8_t frame_type;
+    std::uint8_t refresh_frame_mask;
+    std::uint8_t primary_ref_frame;
+    std::uint8_t is_ref;
+    std::uint8_t show_frame;
+    std::uint8_t has_show_existing;
+    std::uint8_t show_existing_frame;
+    std::uint8_t ref_list0_count;
+    std::uint8_t ref_list1_count;
+    std::uint8_t ref_dpb_index[7];
+};
+
+void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out);
+
 // ---------------------------------------------------------------------------
 // PD17: the overlay analysis (pd_process.c:3515-:3594).
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-﻿#include <pd_driver.h>
+#include <pd_driver.h>
 
 #include <cstring>
 
@@ -2719,6 +2719,31 @@ void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_
     if (pcs.is_overlay) {
         pcs.av1_ref_signal.refresh_frame_mask = 0;
     }
+}
+
+// P4-6: the RPS output projected onto the frame-header state the l8 writer
+// and the session consume. The allintra KEY_FRAME RPS leaves refresh_frame_mask
+// at 0xFF (pd_process.c:1933), is_ref 0 (:1924-1926), ref lists 0
+// (setRefListCounts I_SLICE arm, pd_helpers.cpp:514-518), show_frame 1 /
+// has_show_existing 0 (set_key_frame_rps, :1482-1494), and leaves the
+// zero-initialised ref_dpb_index untouched (early return :1946-1953).
+// primary_ref_frame does not travel in the RPS output; for intra-only frames
+// it is PRIMARY_REF_NONE (7) (spec 5.9.2; resource_coordination_process.c:411
+// default, pic_manager_process.c:866/871 for inter).
+void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out) {
+    if (out == nullptr) return;
+    RpsHeaderState s{};
+    s.frame_type = pcs.frame_type;
+    s.refresh_frame_mask = pcs.av1_ref_signal.refresh_frame_mask;
+    s.primary_ref_frame = 7;  // PRIMARY_REF_NONE (definitions.h:1451)
+    s.is_ref = pcs.is_ref;
+    s.show_frame = pcs.show_frame;
+    s.has_show_existing = pcs.has_show_existing;
+    s.show_existing_frame = pcs.show_existing_frame;
+    s.ref_list0_count = pcs.ref_list0_count;
+    s.ref_list1_count = pcs.ref_list1_count;
+    for (int i = 0; i < 7; ++i) s.ref_dpb_index[i] = pcs.av1_ref_signal.ref_dpb_index[i];
+    *out = s;
 }
 
 // ---------------------------------------------------------------------------
