@@ -662,7 +662,13 @@ static std::uint32_t bsf3FrameObuV3WithParams(std::uint8_t* dst, const std::uint
                                               FrameHeaderWriter write_header,
                                               InterHeaderWriter write_inter_header,
                                               const InterFrameHeaderParams* params) {
-    std::uint8_t scrub[16] = {0};
+    // P2-14b: the frame-header byte-size probe needs the full header scratch.
+    // The 16-byte buffer was enough for the pre-GM headers and the P2-14a
+    // TRANSLATION GM header (14 bytes), but a ROTZOOM/AFFINE global-motion
+    // header adds alpha + translation subexpfin symbols (the E2 ROTZOOM header
+    // is 22 bytes -> 176 bits; the worst case is 88 bits + 7 refs *
+    // ~132 bits = ~127 bytes). 256 bytes covers the maximal 8-ref GM header.
+    std::uint8_t scrub[256] = {0};
     const std::uint32_t hdr_size = params ? write_inter_header(scrub, *params)
                                           : write_header(scrub);
     const std::uint32_t prefix =

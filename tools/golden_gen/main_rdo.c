@@ -2345,6 +2345,136 @@ static void emit_inter_grid_gm_decision(void) {
         dt5_emit(3, 33847ULL, 2, c, -983072, -983072, 165491u, 85, 1, 2, w, nrc);
     }
 }
+
+// P2-14b: the ROTZOOM global-motion + GLOBALMV 2x2 searched-grid decision
+// rows (artifact E2). Same hybrid oracle shape as dtrace3/4/5: per leaf the
+// candidate descriptors (NEARESTMV, NEWMV, GLOBALMV), luma distortions, ME
+// triple, neighbour contexts and overlappable count are the port driver's
+// measured rotated-hash-fixture inputs; the fast costs and chosen index are
+// the COMPILED-SVT svt_aom_inter_fast_cost over the row's echoed context
+// (motion-mode switchable off, allow_warped 0; the compiled fast cost does
+// not read the GM model at IFS_OFF, so the echo is exact).
+// The `gmrot` header row (before the four dtrace6 rows) pins the frame-level
+// GM conversion outcome: applied=1, ROTZOOM (2), estimate wmtype 2,
+// 64 correspondences, ref SAD 91890, and est == field wmmat
+// (-221184, 228352, 65418, 6908, -6908, 65418) - the AV1 spec wmmat[0]/[1]
+// swap is TRANSLATION-only, so a non-translation model is unchanged by
+// set_global_motion_field. dtrace6 row layout is identical to dtrace5.
+static void dt6_emit(int leafIdx, uint64_t lambda, int nc, const struct Dt3Cand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, int ov,
+                     const int weights[4], const int nrc[8]) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    blk.overlappable_neighbors = (uint32_t)ov;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = 0;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = (MotionMode)cands[i].mm;
+        cand.block_mi.num_proj_ref = (uint8_t)cands[i].npr;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace6 %d %llu %d %d %d %u %d %d %d", leafIdx, (unsigned long long)lambda, nc, meMv,
+           meFpMv, meSad, modeCtx, refMvCount, ov);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1,
+               cands[i].mv0, cands[i].pred0, cands[i].drl, cands[i].mm, cands[i].npr,
+               (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_gm_rot_decision(void) {
+    dt_init_default_tables();
+    // Frame-level ROTZOOM conversion row: applied wmtype estWmtype corr refSad
+    // estWmmat[6] fieldWmmat[6]. The 6-degree hash rotation's estimate
+    // (-221184, 228352, 65418, 6908, -6908, 65418) is ROTZOOM
+    // (wmmat[2]==wmmat[5]==65418, wmmat[4]==-wmmat[3]==-6908); estimate and
+    // field model are identical (no TRANSLATION-style swap).
+    printf("gmrot 1 2 2 64 91890 -221184 228352 65418 6908 -6908 65418 -221184 228352 65418 6908 -6908 65418\n");
+    // Leaf 0 (TL): NEARESTMV 0, NEWMV (-12,14) = 983028, GLOBALMV (-15,15) =
+    // 1048561; GLOBALMV's warp prediction (luma 1,675,360) wins by >7x over
+    // NEWMV (12,079,904).
+    {
+        static const struct Dt3Cand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 27323072ULL},
+            {16, LAST_FRAME, NONE_FRAME, 983028, 0, 0, 0, 0, 12079904ULL},
+            {15, LAST_FRAME, NONE_FRAME, 1048561, 0, 0, 0, 0, 1675360ULL},
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt6_emit(0, 33847ULL, 3, c, 983028, 1114104, 692158u, 0, 0, 0, w, nrc);
+    }
+    // Leaf 1 (TR): NEARESTMV (-15,15) inherited from TL, NEWMV (-14,-12),
+    // GLOBALMV (-15,-12) = -720911; chosen GLOBALMV.
+    {
+        static const struct Dt3Cand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 1048561, 0, 0, 0, 0, 51268512ULL},
+            {16, LAST_FRAME, NONE_FRAME, -720910, 1048561, 0, 0, 0, 14991712ULL},
+            {15, LAST_FRAME, NONE_FRAME, -720911, 0, 0, 0, 0, 2576560ULL},
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt6_emit(1, 33847ULL, 3, c, -720910, -983056, 863291u, 51, 1, 1, w, nrc);
+    }
+    // Leaf 2 (BL): NEARESTMV (-15,15), NEWMV (12,12), GLOBALMV (12,15) =
+    // 983052; chosen GLOBALMV.
+    {
+        static const struct Dt3Cand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, 1048561, 0, 0, 0, 0, 38273536ULL},
+            {16, LAST_FRAME, NONE_FRAME, 786444, 1048561, 0, 0, 0, 11387984ULL},
+            {15, LAST_FRAME, NONE_FRAME, 983052, 0, 0, 0, 0, 1799056ULL},
+        };
+        static const int w[4] = {688, 644, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt6_emit(2, 33847ULL, 3, c, 786444, 524304, 647630u, 51, 2, 1, w, nrc);
+    }
+    // Leaf 3 (BR): NEARESTMV (-15,-12) from TR, NEWMV (14,-14) drl 1,
+    // GLOBALMV (12,-12) = -786420; chosen GLOBALMV.
+    {
+        static const struct Dt3Cand c[3] = {
+            {13, LAST_FRAME, NONE_FRAME, -720911, 0, 0, 0, 0, 27439520ULL},
+            {16, LAST_FRAME, NONE_FRAME, -917490, 983052, 1, 0, 0, 7873520ULL},
+            {15, LAST_FRAME, NONE_FRAME, -786420, 0, 0, 0, 0, 1339520ULL},
+        };
+        static const int w[4] = {688, 688, 4, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt6_emit(3, 33847ULL, 3, c, -917490, -1048560, 454579u, 85, 3, 2, w, nrc);
+    }
+}
 // ===========================================================================
 // Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
 // ---------------------------------------------------------------------------
@@ -2914,5 +3044,6 @@ int main(void) {
     emit_inter_grid_obmc_decision();    // P2-13a: appended at the end
     emit_inter_grid_warped_decision();  // P2-13b: appended after the OBMC rows
     emit_inter_grid_gm_decision();      // P2-14a: appended after the warped rows
+    emit_inter_grid_gm_rot_decision();  // P2-14b: appended after the GM rows
     return 0;
 }

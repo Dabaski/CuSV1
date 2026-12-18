@@ -1412,3 +1412,53 @@ TEST_CASE("P2-12a: 3-frame TU v5 assembly: TD + SPS(masked) + key + TD + inter1 
     }
     CHECK(off == tuSize);
 }
+
+// P2-14b: a ROTZOOM global-motion header is 19 bytes (152 bits): the 88-bit
+// V6 base + the 2-bit type code (not IDENTITY, ROTZOOM, no TRANSLATION bit)
+// + alpha2/alpha3 subexpfin (GM_ALPHA_MAX+1 symbols, 15-bit precision) +
+// the two translation terms (trans_bits 12, prec diff 10). The bytes below
+// are the measured V6 writer output for the E2 model
+// (-221184, 228352, 65418, 6908, -6908, 65418).
+// The second half pins the packer: bsf3FrameObuV3WithParams originally
+// probed the header length into a 16-byte stack scratch buffer, which a
+// 19-byte ROTZOOM header overflowed (the E2 driver crashed with 0xC0000409
+// before the buffer was sized to the maximal 8-ref GM header); the assembled
+// two-frame TU must carry the full 19-byte header at the inter OBU.
+TEST_CASE("P2-14b ROTZOOM global-motion V6 header: 19 bytes + TU packer scrub") {
+    bitstream::InterFrameHeaderParams hp{};
+    hp.refreshFrameMask = 0x01;
+    for (int i = 0; i < 7; ++i) hp.refDpbIndex[i] = 0;
+    hp.referenceMode = 0;  // SINGLE_REFERENCE
+    hp.allowHighPrecisionMv = 1;
+    hp.isMotionModeSwitchable = 0;
+    hp.allowWarpedMotion = 0;
+    hp.enableWarpedMotion = 0;
+    hp.gmWmtype[1] = 2;  // LAST_FRAME ROTZOOM
+    static const std::int32_t kWm[6] = {-221184, 228352, 65418, 6908, -6908, 65418};
+    for (int k = 0; k < 6; ++k) hp.gmWmmat[1][k] = kWm[k];
+    static const unsigned char kWantHdr[19] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x43, 0x64, 0x00, 0x00, 0x00,
+                                               0xfe, 0xd7, 0xff, 0xaf, 0xcf, 0xd5, 0xff, 0xaf, 0x80};
+    unsigned char hdr[256];
+    memset(hdr, 0xa5, sizeof(hdr));
+    CHECK(bitstream::writeInterFrameHeaderV6(hdr, hp) == 19);
+    for (int i = 0; i < 19; ++i) CHECK_MESSAGE((unsigned)hdr[i] == (unsigned)kWantHdr[i], "hdr byte " << i);
+
+    // Two-frame TU with 3-byte dummy tiles: TD(2) + SPS(11) + key OBU(11) +
+    // TD(2) + inter OBU(1 + 1 + 19 + 3 = 24) = 50 bytes.
+    unsigned char keyTile[3] = {0x11, 0x22, 0x33};
+    unsigned char interTile[3] = {0x44, 0x55, 0x66};
+    unsigned char tu[256];
+    memset(tu, 0xa5, sizeof(tu));
+    const std::uint32_t tuSize = bitstream::assembleTwoFrameTUv6(tu, keyTile, 3, interTile, 3, hp, 64);
+    REQUIRE(tuSize == 50);
+    // Inter OBU: 0x32, uleb 22, then the 19-byte ROTZOOM header, then the tile.
+    CHECK(tu[26] == 0x32);
+    CHECK(tu[27] == 0x16);
+    for (int i = 0; i < 19; ++i)
+        CHECK_MESSAGE((unsigned)tu[28 + i] == (unsigned)kWantHdr[i], "TU hdr byte " << i);
+    CHECK(tu[47] == 0x44);
+    CHECK(tu[48] == 0x55);
+    CHECK(tu[49] == 0x66);
+    CHECK(tu[50] == 0xa5);
+}
+

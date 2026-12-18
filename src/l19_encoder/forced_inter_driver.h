@@ -195,6 +195,49 @@ std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_by
                                          pixels::Plane* recon1V = nullptr,
                                          pipeline::InterGridDecision* gridOut = nullptr);
 
+// P2-14b: artifact E2 (ROTZOOM/AFFINE global motion + GLOBALMV prediction) -
+// the searched 2x2 global-motion two-frame stream with a non-translational
+// global model. Same composition as encodeSearchedInterGmFrame (frame 0 =
+// the hash-block keyframe), except:
+//   - frame 1 source is frame 0's hash-block source rotated 6 degrees about
+//     the frame centre (luma (32,32), chroma (16,16)), bilinearly resampled;
+//   - the decision runs with enableGm = 1: the gm_level 4 search runs
+//     TRANSLATION..ROTZOOM, and on this fixture the ROTZOOM model wins the
+//     error-advantage gate (paramsCost 31232; the gmGetParamsCost
+//     transcription fix in this slice) and refines to
+//     wmmat (-221184, 228352, 65418, 6908, -6908, 65418) (ROTZOOM:
+//     wmmat[2]==wmmat[5], wmmat[4]==-wmmat[3]; the AV1 spec wmmat[0]/[1]
+//     swap is TRANSLATION-only, so estimate == field model for ROTZOOM);
+//   - the GLOBALMV candidates' MVs come from the shear quad
+//     (gm_get_motion_vector_enc) at the leaf centres: TL (-15,15),
+//     TR (-15,-12), BL (12,15), BR (12,-12); all four leaves choose GLOBALMV
+//     (index 2, 3 candidates) because the warp prediction beats every
+//     single-translation candidate (e.g. TL luma 1,675,360 vs NEWMV
+//     12,079,904);
+//   - the header writes write_global_motion LAST ROTZOOM (type bits 1,1 +
+//     alpha2/alpha3 + translation at trans_bits 12 / prec diff 10); the
+//     decoder reconstructs the same wmmat exactly (the alpha terms are
+//     15-bit and the ROTZOOM translation terms 6-bit quantized), and warps
+//     the reference with it;
+//   - emission predicts each GLOBALMV leaf through the l19 adapter's
+//     nontranslational GLOBALMV arm (the header GM model on ClBlk.wm[0] ->
+//     getShearParams -> l17 warp predictor), the same path the decoder runs
+//     for is_global_mv_block.
+// The optional recon0*/recon1* outputs carry frame 0 (hash keyframe, pad 16)
+// and frame 1 (inter, pad 8) recons for the committed
+// inter_search64_gm_rot_recon.raw (12,288 B = F0 Y/U/V + F1 Y/U/V). Returns 0
+// on geometry / decision-oracle / assembly failure. Output: committed
+// structural_inter_search64_gm_rot.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchG2 64).
+std::uint32_t encodeSearchedInterGmRotFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                            pixels::Plane* recon0Y = nullptr,
+                                            pixels::Plane* recon0U = nullptr,
+                                            pixels::Plane* recon0V = nullptr,
+                                            pixels::Plane* recon1Y = nullptr,
+                                            pixels::Plane* recon1U = nullptr,
+                                            pixels::Plane* recon1V = nullptr,
+                                            pipeline::InterGridDecision* gridOut = nullptr);
+
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
 // frame-0 source (64x64 / 32x32):

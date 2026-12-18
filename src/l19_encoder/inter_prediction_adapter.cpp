@@ -56,12 +56,24 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
     const std::uint8_t blkW = static_cast<std::uint8_t>(ed.bwidth);
     const std::uint8_t blkH = static_cast<std::uint8_t>(ed.bheight);
 
-    // P2-13b: WARPED_CAUSAL arm. The decided leaf's warp model (wmtype AFFINE
-    // + wmmat from the decision's wm_params recovery) drives the l17 warp
+    // P2-13b: WARPED_CAUSAL arm; P2-14b: the nontranslational GLOBALMV arm.
+    // The decided leaf's warp model (wmtype + wmmat) drives the l17 warp
     // predictor (warpPlane/warpAffineC through encMakeInterPredictor isWm).
-    // 8-bit 4:2:0, single reference LAST; the chroma plane is warped only
-    // when the chroma block is at least 8x8 (32x32 leaf -> 16x16 chroma).
-    if (a.blk != nullptr && a.blk->block_mi.motion_mode == 2 /* WARPED_CAUSAL */ &&
+    // For WARPED_CAUSAL the model is the neighbour-fitted AFFINE; for GLOBALMV
+    // with a ROTZOOM/AFFINE global model it is the frame's header GM model
+    // carried on ClBlk.wm[0] (fillClBlk copies the injected candidate's
+    // wm_params_l0 = ppcs->global_motion[frame_type]). The reference routes
+    // both through the same warp path: is_global_mv_block(blockMi.mode,
+    // bsize, wmParams->wmtype) at enc_prediction.cpp:1875-1876 (luma) and
+    // :1954-1956 (chroma), with the shear quad re-derived from wmmat
+    // (getShearParams). 8-bit 4:2:0, single reference LAST; the chroma plane
+    // is warped only when the chroma block is at least 8x8 (32x32 leaf ->
+    // 16x16 chroma).
+    const int motionMode = a.blk != nullptr ? (int)a.blk->block_mi.motion_mode : 0;
+    const int predMode = a.blk != nullptr ? (int)a.blk->block_mi.mode : 0;
+    const bool isNontransGlobal = a.blk != nullptr && a.blk->wm[0].wmtype > 1 /* TRANSLATION */ &&
+        predMode == 15 /* GLOBALMV */;
+    if (a.blk != nullptr && (motionMode == 2 /* WARPED_CAUSAL */ || isNontransGlobal) &&
         a.ref_pic_l0 != nullptr) {
         assert(a.is_16bit == 0);
         l17_inter::WarpedMotionParams wm0 = l17_inter::defaultWarpParams;
@@ -149,7 +161,9 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
         bm.refFrame[1] = 0;
         bm.useIntrabc = 0;
         bm.mode = (int)a.blk->block_mi.mode;
-        bm.motionMode = 2;  // kWarpedCausal
+        // WARPED_CAUSAL (2) keeps the warp path; GLOBALMV (SIMPLE_TRANSLATION,
+        // 0) reaches the warp path through is_global_mv_block, not motionMode.
+        bm.motionMode = (int)a.blk->block_mi.motion_mode;
         bm.compoundIdx = 0;
         bm.interinterComp.type = inter::CompoundAverage;
         inter::ObmcXd xd{};
@@ -588,3 +602,5 @@ void interPredictAdapter(const pipeline::cl::ClEdCtx& ed,
 }
 
 }  // namespace l19_encoder
+
+

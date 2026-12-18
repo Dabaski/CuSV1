@@ -94,6 +94,19 @@
 #    = frame 0 Y/U/V + frame 1 Y/U/V, pinned by the l19 P2-14a test), so the
 #    decoder exercises the global-motion header symbols and the GLOBALMV
 #    inter-mode symbol through the real dav1d path)
+#         pwsh tools/verify_decode4.ps1 [-InterSearchG2 64]
+#   (the P2-14b ROTZOOM global-motion + shear-quad GLOBALMV inter mode:
+#    artifact E2 - the committed structural_inter_search64_gm_rot.obu
+#    two-frame stream; frame 0 is the hash-block keyframe walk and frame 1 the
+#    searched 2x2 inter walk over the 6-degree rotated hash source, with the
+#    recovered GM model in the header (write_global_motion LAST ROTZOOM
+#    (-221184, 228352, 65418, 6908, -6908, 65418)) and all four leaves
+#    GLOBALMV at the shear-quad MVs (-15,15) / (-15,-12) / (12,15) / (12,-12).
+#    Both frames are compared plane-by-plane (6 planes) against the committed
+#    inter_search64_gm_rot_recon.raw (12,288 B = frame 0 Y/U/V + frame 1
+#    Y/U/V, pinned by the l19 P2-14b test), so the decoder exercises the
+#    ROTZOOM header symbols (alpha + ROTZOOM translation subexpfin) and the
+#    shear-quad GLOBALMV prediction through the real dav1d path)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -105,7 +118,8 @@ param(
     [int]$InterSearchM = -1,
     [int]$InterSearchO = -1,
     [int]$InterSearchW = -1,
-    [int]$InterSearchG = -1
+    [int]$InterSearchG = -1,
+    [int]$InterSearchG2 = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -357,6 +371,66 @@ if ($InterSearchG -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "INTER-SEARCH-GM CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+if ($InterSearchG2 -ge 0) {
+    if ($InterSearchG2 -ne 64) {
+        Write-Output ("FAIL: unknown inter-search-gm-rotzoom geometry " + $InterSearchG2 + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64_gm_rot.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_gm_rot_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64_gm_rot.raw"
+    Write-Output ("inter-search-gm-rotzoom i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Both frames compare against the committed
+    # inter_search64_gm_rot_recon.raw: frame 0 = hash-block keyframe recon;
+    # frame 1 = ROTZOOM GLOBALMV inter walk recon. The decoder reconstructs
+    # the ROTZOOM wmmat from the header and warps the reference for all four
+    # GLOBALMV leaves (is_global_mv_block).
+    $planes = @(
+        @{ name = "F0.Y"; off = 0;     pixels = 4096 },
+        @{ name = "F0.U"; off = 4096;  pixels = 1024 },
+        @{ name = "F0.V"; off = 5120;  pixels = 1024 },
+        @{ name = "F1.Y"; off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 12288) {
+        Write-Output ("FAIL: committed GM-ROT recon has " + $recon.Length + " bytes (want 12288)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed GM-ROT recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH-GM-ROTZOOM CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
         exit 0
     }
     exit 6
