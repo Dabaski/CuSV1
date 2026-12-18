@@ -480,7 +480,10 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
     static const BadCfg bad[] = {
         {"bit_depth 10", [](Av1GpuCfg* c) { c->bit_depth = 10; }},
         {"chroma 2", [](Av1GpuCfg* c) { c->chroma = 2; }},
-        {"qp 0 (lossless)", [](Av1GpuCfg* c) { c->qp = 0; }},
+        // qp 0 is handled by the P4-9 lossless keyframe path for this 64x64
+        // single-frame config; only out-of-range qp values are create errors.
+        {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
+        {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
         {"qp 300", [](Av1GpuCfg* c) { c->qp = 300; }},
         {"bitrate", [](Av1GpuCfg* c) { c->bitrate = 500000; }},
         {"crf", [](Av1GpuCfg* c) { c->crf = 30; }},
@@ -826,9 +829,11 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
              2);
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "300"}),
              2);
-    // --qp 0 is a valid argument but lossless is not wired -> encode error 4
+    // --qp 0 is the P4-9 lossless keyframe path: the 64x64 CS4 fixture encodes
+    // (exit 0); lossless refusals for non-multiple-of-64 / tiles / --gop are
+    // covered by the P4-9 refusal case.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "0"}),
-             4);
+             0);
     // P4-2 level/SPS-max options: malformed -> usage 2; out-of-surface -> encode 4.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--level"}),
              2);
@@ -1522,4 +1527,304 @@ TEST_CASE("P4-4: --tiles usage errors + multi-tile create refusals") {
     std::filesystem::remove(in64);
     std::filesystem::remove(in176);
     std::filesystem::remove(out);
+}
+
+// P4-9: lossless keyframe CLI/C ABI. qp 0 / --lossless encode 64x64 CS4 and
+// 128x128 grid cells whose decoded output equals the source exactly; the
+// committed lossless artifacts (coded_lossless q0 header, ONLY_4X4 4x4 WHT
+// keyframe walk) and recon raws are byte-pinned, and --recon == source.
+TEST_CASE("P4-9: CLI/C ABI lossless keyframes (64x64, 128x128) == committed lossless artifacts") {
+    std::vector<std::uint8_t> obu64, raw64, obu128, raw128;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_lossless_64.obu",
+                     &obu64));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_lossless_64_recon.raw",
+                     &raw64));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_lossless_128.obu",
+                     &obu128));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_lossless_128_recon.raw",
+                     &raw128));
+    REQUIRE(raw64.size() == 6144u);
+    REQUIRE(raw128.size() == 24576u);
+    // The committed lossless recon raw IS the source frame (100% lossless).
+    {
+        std::vector<std::uint8_t> src;
+        const std::vector<std::uint8_t> y = cs4Y(), u = cs4U(), v = cs4V();
+        src.insert(src.end(), y.begin(), y.end());
+        src.insert(src.end(), u.begin(), u.end());
+        src.insert(src.end(), v.begin(), v.end());
+        REQUIRE(src.size() == raw64.size());
+        for (std::size_t i = 0; i < src.size(); ++i) CHECK_EQ((int)src[i], (int)raw64[i]);
+    }
+    {
+        std::vector<std::uint8_t> src;
+        const std::vector<std::uint8_t> y = gridY(128, 128), u = gridU(64, 64);
+        const std::vector<std::uint8_t> v = gridV(u);
+        src.insert(src.end(), y.begin(), y.end());
+        src.insert(src.end(), u.begin(), u.end());
+        src.insert(src.end(), v.begin(), v.end());
+        REQUIRE(src.size() == raw128.size());
+        for (std::size_t i = 0; i < src.size(); ++i) CHECK_EQ((int)src[i], (int)raw128[i]);
+    }
+
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in64 = dir / "ll64.y4m";
+    const std::filesystem::path in128 = dir / "ll128.y4m";
+    const std::filesystem::path out64 = dir / "ll64.obu";
+    const std::filesystem::path out64q0 = dir / "ll64_qp0.obu";
+    const std::filesystem::path out128 = dir / "ll128.obu";
+    const std::filesystem::path rawOut64 = dir / "ll64_recon.raw";
+    const std::filesystem::path rawOut128 = dir / "ll128_recon.raw";
+    const std::filesystem::path outIvf = dir / "ll64.ivf";
+    writeFile(in64.string(), fixtureY4m420());
+    writeFile(in128.string(), fixtureGridY4m420(128, 128));
+
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out64.string(), "--lossless",
+                     "--recon", rawOut64.string()}),
+             0);
+    std::vector<std::uint8_t> got64, gotRaw64;
+    REQUIRE(readFile(out64.string(), &got64));
+    REQUIRE(readFile(rawOut64.string(), &gotRaw64));
+    REQUIRE(got64.size() == obu64.size());
+    for (std::size_t i = 0; i < obu64.size(); ++i) CHECK_EQ((int)got64[i], (int)obu64[i]);
+    REQUIRE(gotRaw64.size() == raw64.size());
+    for (std::size_t i = 0; i < raw64.size(); ++i) CHECK_EQ((int)gotRaw64[i], (int)raw64[i]);
+
+    // --qp 0 is the same lossless path as --lossless.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out128.string(), "--qp", "0",
+                     "--recon", rawOut128.string()}),
+             0);
+    std::vector<std::uint8_t> got128, gotRaw128;
+    REQUIRE(readFile(out128.string(), &got128));
+    REQUIRE(readFile(rawOut128.string(), &gotRaw128));
+    REQUIRE(got128.size() == obu128.size());
+    for (std::size_t i = 0; i < obu128.size(); ++i) CHECK_EQ((int)got128[i], (int)obu128[i]);
+    REQUIRE(gotRaw128.size() == raw128.size());
+    for (std::size_t i = 0; i < raw128.size(); ++i)
+        CHECK_EQ((int)gotRaw128[i], (int)raw128[i]);
+
+    // --lossless and --qp 0 together are accepted; --lossless == --qp 0.
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out64q0.string(), "--lossless",
+                     "--qp", "0"}),
+             0);
+    std::vector<std::uint8_t> got64q0;
+    REQUIRE(readFile(out64q0.string(), &got64q0));
+    REQUIRE(got64q0.size() == obu64.size());
+    for (std::size_t i = 0; i < obu64.size(); ++i) CHECK_EQ((int)got64q0[i], (int)obu64[i]);
+
+    // IVF wraps the lossless TU (one frame).
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", outIvf.string(), "--lossless"}),
+             0);
+    std::vector<std::uint8_t> ivf;
+    REQUIRE(readFile(outIvf.string(), &ivf));
+    REQUIRE(ivf.size() == 32 + 12 + obu64.size());
+    CHECK_EQ((int)le32At(ivf, 24), 1);
+    CHECK_EQ((int)le32At(ivf, 32), (int)obu64.size());
+    for (std::size_t i = 0; i < obu64.size(); ++i)
+        CHECK_EQ((int)ivf[32 + 12 + i], (int)obu64[i]);
+
+    // C ABI: qp = 0 selects the same lossless keyframe path for both sizes.
+    {
+        struct One {
+            int w, h;
+            const std::vector<std::uint8_t>* obu;
+            const std::vector<std::uint8_t>* raw;
+        };
+        const One ones[] = {{64, 64, &obu64, &raw64}, {128, 128, &obu128, &raw128}};
+        for (const One& o : ones) {
+            CAPTURE(o.w);
+            Av1GpuCfg cfg;
+            std::memset(&cfg, 0, sizeof(cfg));
+            cfg.width = o.w;
+            cfg.height = o.h;
+            cfg.fps_num = 30;
+            cfg.fps_den = 1;
+            cfg.qp = 0;
+            cfg.gop_size = 1;
+            cfg.chroma = AV1_GPU_CHROMA_420;
+            cfg.bit_depth = 8;
+            Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+            REQUIRE(enc != nullptr);
+            std::vector<std::uint8_t> y, u, v;
+            if (o.w == 64) {
+                y = cs4Y();
+                u = cs4U();
+                v = cs4V();
+            } else {
+                y = gridY(128, 128);
+                u = gridU(64, 64);
+                v = gridV(u);
+            }
+            const int strides[3] = {o.w, o.w / 2, o.w / 2};
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), strides, 3),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            REQUIRE(size == o.obu->size());
+            for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)(*o.obu)[i]);
+            CHECK_EQ(pts, 3);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int rw = 0, rh = 0;
+            REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+            CHECK_EQ(rw, o.w);
+            CHECK_EQ(rh, o.h);
+            REQUIRE(ru != nullptr);
+            REQUIRE(rv != nullptr);
+            const std::size_t yn = (std::size_t)o.w * o.h;
+            const std::size_t cn = (std::size_t)(o.w / 2) * (o.h / 2);
+            for (std::size_t i = 0; i < yn; ++i) CHECK_EQ((int)ry[i], (int)(*o.raw)[i]);
+            for (std::size_t i = 0; i < cn; ++i) {
+                CHECK_EQ((int)ru[i], (int)(*o.raw)[yn + i]);
+                CHECK_EQ((int)rv[i], (int)(*o.raw)[yn + cn + i]);
+            }
+            av1_gpu_enc_destroy(enc);
+        }
+    }
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(out64);
+    std::filesystem::remove(out64q0);
+    std::filesystem::remove(out128);
+    std::filesystem::remove(rawOut64);
+    std::filesystem::remove(rawOut128);
+    std::filesystem::remove(outIvf);
+}
+
+// P4-9: --lossless usage errors + lossless create refusals. Lossless is
+// single-frame / all-intra multi-frame, full-SB multiple-of-64, single-tile
+// keyframes only; full-RD lossless inter (--gop) and multi-tile lossless are
+// refused at create (exit 4).
+TEST_CASE("P4-9: --lossless usage errors + lossless create refusals") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in64 = dir / "ll_bad64.y4m";
+    const std::filesystem::path in128 = dir / "ll_bad128.y4m";
+    const std::filesystem::path in176 = dir / "ll_bad176.y4m";
+    const std::filesystem::path out = dir / "ll_bad.obu";
+    writeFile(in64.string(), fixtureY4m420());
+    writeFile(in128.string(), fixtureGridY4m420(128, 128));
+    writeFile(in176.string(), fixtureGridY4m420(176, 144));
+
+    // usage: --lossless conflicts with a non-zero --qp
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                     "--qp", "100"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                     "--qp", "1"}),
+             2);
+    // create refusals (exit 4): non-multiple-of-64 geometry, tiles, low-delay P
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in176.string(), "-o", out.string(), "--lossless"}), 4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in128.string(), "-o", out.string(), "--lossless",
+                     "--tiles", "2x1"}),
+             4);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--lossless",
+                     "--gop", "2"}),
+             4);
+
+    Av1GpuCfg base;
+    std::memset(&base, 0, sizeof(base));
+    base.width = 64;
+    base.height = 64;
+    base.fps_num = 30;
+    base.fps_den = 1;
+    base.qp = 0;
+    base.gop_size = 1;
+    base.chroma = AV1_GPU_CHROMA_420;
+    base.bit_depth = 8;
+    struct BadCfg {
+        const char* what;
+        void (*mutate)(Av1GpuCfg*);
+    };
+    static const BadCfg bad[] = {
+        {"qp 0 176x144", [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
+        {"qp 0 48x48", [](Av1GpuCfg* c) { c->width = 48; c->height = 48; }},
+        {"qp 0 tiles", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
+        {"qp 0 gop 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
+        {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
+        {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
+    };
+    for (const BadCfg& b : bad) {
+        CAPTURE(b.what);
+        Av1GpuCfg c = base;
+        b.mutate(&c);
+        CHECK(av1_gpu_enc_create(&c) == nullptr);
+        CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
+    }
+    std::filesystem::remove(in64);
+    std::filesystem::remove(in128);
+    std::filesystem::remove(in176);
+    std::filesystem::remove(out);
+}
+
+// P4-9: 2-frame all-intra lossless F0 cell (still_picture=0; frame 0 = CS4
+// 64x64, frame 1 = grid 64x64; both q0 ONLY_4X4 WHT keyframes). --lossless
+// reproduces the committed 2-frame artifact, the 2-frame source raw and the
+// 2-frame IVF wrapper.
+TEST_CASE("P4-9: CLI 2-frame all-intra lossless F0 cell == committed artifact") {
+    std::vector<std::uint8_t> obu, raw;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f0_lossless_2frame.obu",
+                     &obu));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/f0_lossless_2frame_recon.raw",
+                     &raw));
+    REQUIRE(raw.size() == 12288u);
+    // The committed 2-frame recon raw is the two source frames concatenated.
+    {
+        const std::vector<std::uint8_t> u1 = gridU(32, 32);
+        const std::vector<std::uint8_t> v1 = gridV(u1);
+        std::vector<std::uint8_t> src;
+        const std::vector<std::uint8_t> y0 = cs4Y(), u0 = cs4U(), v0 = cs4V();
+        src.insert(src.end(), y0.begin(), y0.end());
+        src.insert(src.end(), u0.begin(), u0.end());
+        src.insert(src.end(), v0.begin(), v0.end());
+        const std::vector<std::uint8_t> y1 = gridY(64, 64);
+        src.insert(src.end(), y1.begin(), y1.end());
+        src.insert(src.end(), u1.begin(), u1.end());
+        src.insert(src.end(), v1.begin(), v1.end());
+        REQUIRE(src.size() == raw.size());
+        for (std::size_t i = 0; i < src.size(); ++i) CHECK_EQ((int)src[i], (int)raw[i]);
+    }
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "ll_f0_2frame.y4m";
+    const std::filesystem::path out = dir / "ll_f0_2frame.obu";
+    const std::filesystem::path rawOut = dir / "ll_f0_2frame_recon.raw";
+    const std::filesystem::path outIvf = dir / "ll_f0_2frame.ivf";
+    {
+        const std::vector<std::uint8_t> u1 = gridU(32, 32);
+        const std::vector<std::uint8_t> v1 = gridV(u1);
+        writeFile(in.string(),
+                  makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420",
+                             {cs4Y(), gridY(64, 64)}, {cs4U(), u1}, {cs4V(), v1}));
+    }
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--lossless",
+                     "--recon", rawOut.string()}),
+             0);
+    std::vector<std::uint8_t> got, gotRaw;
+    REQUIRE(readFile(out.string(), &got));
+    REQUIRE(readFile(rawOut.string(), &gotRaw));
+    REQUIRE(got.size() == obu.size());
+    for (std::size_t i = 0; i < obu.size(); ++i) CHECK_EQ((int)got[i], (int)obu[i]);
+    REQUIRE(gotRaw.size() == raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) CHECK_EQ((int)gotRaw[i], (int)raw[i]);
+
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outIvf.string(), "--lossless"}), 0);
+    std::vector<std::uint8_t> ivf;
+    REQUIRE(readFile(outIvf.string(), &ivf));
+    REQUIRE(ivf.size() == 32 + 24 + obu.size());
+    CHECK_EQ((int)le32At(ivf, 24), 2);
+    const std::size_t s0 = (std::size_t)le32At(ivf, 32);
+    REQUIRE(s0 > 0);
+    const std::size_t s1 = (std::size_t)le32At(ivf, 32 + 12 + s0);
+    REQUIRE(s1 > 0);
+    CHECK(s0 + s1 == obu.size());
+    for (std::size_t i = 0; i < s0; ++i)
+        CHECK_EQ((int)ivf[32 + 12 + i], (int)obu[i]);
+    for (std::size_t i = 0; i < s1; ++i)
+        CHECK_EQ((int)ivf[32 + 12 + s0 + 12 + i], (int)obu[s0 + i]);
+
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rawOut);
+    std::filesystem::remove(outIvf);
 }

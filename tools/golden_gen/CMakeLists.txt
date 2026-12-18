@@ -142,3 +142,6 @@ target_include_directories(golden_p4rps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(golden_p4rps_f1 main_p4rps_f1.c)
 target_include_directories(golden_p4rps_f1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(golden_p4lossless main_p4lossless.c)
+target_include_directories(golden_p4lossless PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

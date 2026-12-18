@@ -306,6 +306,25 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
 // pinned 64x64 decision walk stays byte-identical).
 bool keyframeGridGeometryValid(int w, int h, std::string* reason);
 int keyframeGridLeafCount(int w, int h);
+// P4-9: lossless surface. Lossless keyframes use the same forced recursive
+// keyframe tree but code every 64x64 leaf's luma 64x64 and chroma 32x32
+// planes as TX_4X4 units (ONLY_4X4 derived from coded_lossless; the header
+// writes no tx_mode bit and no tx_type symbol), each TU a reversible 4x4
+// WHT (reference svt_aom_estimate_transform lossless branch,
+// transforms.c:3440-3451) with the qindex-0 quantizer output levels =
+// transposed fwdFwht4x4 / 4 and dequant 4*levels. Full-SB multiple-of-64
+// geometries only (same surface as the multi-tile walk) so every leaf is a
+// 64x64 leaf, no 16x16 partial-edge leaves.
+bool keyframeLosslessGeometryValid(int w, int h);
+// Lossless 4x4 WHT TU helper: residual[16] (raster) -> encoded levels[16]
+// (raster coefficient-buffer layout: transposed fwdFwht4x4 / 4, i.e. the
+// qindex-0 qcoeff) and eob in the default 4x4 scan order. Returns eob.
+int losslessTx4x4(const std::int16_t residual[16], std::int32_t levels[16]);
+// Decoder-conformant lossless 4x4 reconstruction: dq = 4*levels (qindex-0
+// dequant), inverse WHT (eob > 1: iwht4x4_16Add; 1: iwht4x4_1Add; 0:
+// prediction only), clipped and added to pred[16] (raster) -> recon[16].
+void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t pred[16],
+                      std::uint8_t recon[16]);
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,
@@ -316,7 +335,13 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::EcFrameContext* fc,
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
-                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome);
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int lossless = 0);
+// P4-9: trailing lossless = 1 selects the lossless 4x4 WHT leaf path
+// (qindex 0; keyframeLosslessGeometryValid geometry; per-leaf coeffs/eobs
+// are NOT populated - eobs are set to the 0xFFFF sentinel when supplied -
+// because a 64x64 lossless leaf carries 256+64+64 4x4 TUs, not one
+// whole-block TU). Default 0 keeps every P4-3/P4-4 lossy call unchanged.
 
 // P4-4: uniform tile geometry for a multi-tile keyframe frame, mirroring
 // svt_av1_get_tile_limits / setTileInfo / calculateTileCols / calculateTileRows

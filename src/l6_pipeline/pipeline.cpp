@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstring>
 #include <string>
+#include <transform_hbd.h>
 
 #include "coding_loop_helpers.h"
 #include "inter_emission.h"
@@ -2612,6 +2613,14 @@ int keyframeGridLeafCount(int w, int h) {
     return n;
 }
 
+// P4-9: full-SB multiple-of-64 lossless surface (every leaf is a 64x64
+// leaf; no 16x16 partial-edge leaves), bounded by the 4096-px walk limit.
+bool keyframeLosslessGeometryValid(int w, int h) {
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) return false;
+    if ((w % 64) != 0 || (h % 64) != 0) return false;
+    return keyframeGridGeometryValid(w, h, nullptr);
+}
+
 // P4-3 / P4-3 tail: the generic keyframe SB-grid walk (forced recursive
 // partition tree; DC_PRED luma + UV, skip=0, real qindex residual). This is
 // the composed equivalent of write_modes_b's keyframe arm over the landed l7
@@ -2658,11 +2667,13 @@ struct KeyframeGridCtx {
     std::uint16_t* eobsU;
     std::uint16_t* eobsV;
     std::int32_t qindex;
+    int lossless;
     transforms::QuantTables qt;
     std::int16_t lscan32[1024];  // TX_64X64 token domain (32x32 scan)
     std::int16_t lscan16[256];   // TX_16X16 luma scan
     std::int16_t uscan32[1024];  // TX_32X32 chroma scan
     std::int16_t uscan8[64];     // TX_8X8 chroma scan
+    std::int16_t lscan4[16];     // TX_4X4 default scan (lossless WHT TUs)
     std::uint8_t pAbove[1024];   // reference top_array: one entry per mi column
     std::uint8_t pLeft[1024];    // reference left_array: one entry per mi row
     int leafIdx;
@@ -2673,6 +2684,99 @@ struct KeyframeGridCtx {
     int tileX0;
     int tileY0;
 };
+
+// P4-9: lossless 4x4 WHT TU helper (reference svt_aom_estimate_transform
+// lossless branch, transforms.c:3440-3451; fwht4x4 transforms.c:3369-3421;
+// full_loop.c:31-82 quantize_b at qindex 0: dc/ac qtx 4 -> qcoeff =
+// floor((4*H + 2) / 4) = H; inverse pair inv_transforms.c:2783-2873 with
+// the eob > 1 dispatch :2884-2899 and dequant 4*H).
+int losslessTx4x4(const std::int16_t residual[16], std::int32_t levels[16]) {
+    std::int32_t fwd[16];
+    transforms::fwdFwht4x4(residual, fwd, 4);
+    // reference transpose: coeff_buffer[(j << 2) + i] = dst[(i << 2) + j];
+    // fwht output is 4*H and the qindex-0 qcoeff is H (exact /4).
+    std::int32_t buf[16];
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+    for (int k = 0; k < 16; ++k) levels[k] = buf[k] / 4;
+    std::int16_t scan[16];
+    transforms::defaultScan4x4(scan);
+    int eob = 0;
+    for (int k = 0; k < 16; ++k)
+        if (levels[scan[k]] != 0) eob = k + 1;
+    return eob;
+}
+
+void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t pred[16],
+                      std::uint8_t recon[16]) {
+    if (eob <= 0) {
+        for (int k = 0; k < 16; ++k) recon[k] = pred[k];
+        return;
+    }
+    std::int32_t dq[16];
+    for (int k = 0; k < 16; ++k) dq[k] = levels[k] * 4;  // qindex-0 dequant: 4
+    std::uint16_t dstR[16], dstW[16];
+    for (int k = 0; k < 16; ++k) dstR[k] = pred[k];
+    if (eob > 1)
+        transforms::iwht4x4_16AddHb(dq, dstR, 4, dstW, 4, 8);
+    else
+        transforms::iwht4x4_1AddHb(dq, dstR, 4, dstW, 4, 8);
+    for (int k = 0; k < 16; ++k) recon[k] = static_cast<std::uint8_t>(dstW[k]);
+}
+
+// Emit and reconstruct one lossless 4x4 TU at (sx, sy) of src/recon.
+// P4-9: intra prediction runs PER TRANSFORM BLOCK under ONLY_4X4 (dav1d
+// recon_b_intra predicts each luma/chroma TU with dav1d_prepare_intra_edges
+// at the TU position and reads the reconstructed neighbours, including TUs
+// reconstructed earlier in the same 64x64 block; the mode is the block's
+// DC_PRED / UV_DC_PRED). Availability is TU-relative: above exists when
+// sy > tileY0 (for chroma, the tile origin is passed in chroma pixels),
+// left when sx > tileX0. The prediction is built from the CURRENT recon
+// samples, so the raster TU walk reconstructs the block in place.
+// The decoder expects no txfm_partition/tx-size/tx-type symbols under
+// ONLY_4X4; writeBlockCoeffs with TX_4X4 + base_q_idx 0 folds the tx-type
+// symbol (l7 writeTxbCoeffs gate) and updates the per-plane NA over the
+// 4x4 extent.
+static void emitLossless4x4TU(KeyframeGridCtx& g, const pixels::Plane& src,
+                              pixels::Plane& recon, int sx, int sy, int miRow, int miCol,
+                              entropy::BlockSize bsize, entropy::ComponentType comp,
+                              entropy::DcSignLevelCoeffNaWide* na, int planeMiCols,
+                              int planeMiRows, int tileX0, int tileY0, bool chroma) {
+    const bool haveTop = sy > tileY0;
+    const bool haveLeft = sx > tileX0;
+    std::uint8_t above[4] = {0}, left[4] = {0}, pred4[16] = {0}, recon4[16] = {0};
+    if (haveTop)
+        for (int i = 0; i < 4; ++i) above[i] = recon.at(sx + i, sy - 1);
+    if (haveLeft)
+        for (int i = 0; i < 4; ++i) left[i] = recon.at(sx - 1, sy + i);
+    const std::uint8_t aboveLeft = (haveTop && haveLeft) ? recon.at(sx - 1, sy - 1) : 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    if (chroma) {
+        intra::buildIntraPredictorsUv(pred4, 4, intra::UV_DC_PRED, 0, 4, 4, aboveLeft, above,
+                                      haveTop ? 4 : 0, 0, left, haveLeft ? 4 : 0, 0, nctx);
+    } else {
+        intra::buildIntraPredictors(pred4, 4, intra::DC_PRED, 0, 4, 4, aboveLeft, above,
+                                    haveTop ? 4 : 0, 0, left, haveLeft ? 4 : 0, 0, nctx);
+    }
+    std::int16_t res[16];
+    std::uint8_t pred8[16];
+    for (int k = 0; k < 16; ++k) {
+        pred8[k] = pred4[k];
+        res[k] = static_cast<std::int16_t>(src.at(sx + (k & 3), sy + (k >> 2)) - pred8[k]);
+    }
+    std::int32_t levels[16];
+    const int eob = losslessTx4x4(res, levels);
+    if (g.emit) {
+        entropy::writeBlockCoeffs(g.w, g.fc, na, levels, g.lscan4, entropy::TX_4X4, bsize,
+                                  eob, miRow, miCol, 1, entropy::DC_PRED, comp,
+                                  entropy::DCT_DCT, g.qindex, 0, planeMiCols, planeMiRows);
+    }
+    losslessRecon4x4(levels, eob, pred8, recon4);
+    for (int iy = 0; iy < 4; ++iy)
+        for (int ix = 0; ix < 4; ++ix) recon.at(sx + ix, sy + iy) = recon4[iy * 4 + ix];
+}
 
 static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
     const int W = g.W, H = g.H;
@@ -2697,6 +2801,60 @@ static void encodeKeyframeGridLeaf64(KeyframeGridCtx& g, int px, int py) {
                                 left, nLeftPx, 0, nctx);
     const int vw = (W - px) < 64 ? (W - px) : 64;
     const int vh = (H - py) < 64 ? (H - py) : 64;
+    if (g.lossless) {
+        // P4-9: ONLY_4X4 lossless leaf. Mode symbols first (same keyframe
+        // block modes as the lossy path), then luma 4x4 WHT TUs in raster
+        // order, then chroma: all U 4x4 TUs in raster order, then all V TUs
+        // (dav1d recon_b_intra: pl = 0 then pl = 1). Each 4x4 TU is
+        // intra-predicted from the current reconstructed neighbours (per-TU
+        // prediction, see emitLossless4x4TU); no txfm_partition/tx-size/
+        // tx-type symbols under ONLY_4X4 (coded_lossless header skips the
+        // tx_mode bit).
+        if (g.emit) {
+            int topCtx = 0, leftCtx = 0;
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                                   hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+                                   &leftCtx);
+            entropy::writeKfLumaMode(g.w, g.fc, entropy::BLOCK_64X64, entropy::DC_PRED, topCtx,
+                                     leftCtx, 0);
+            if (!g.monochrome) {
+                entropy::writeUvMode(g.w, g.fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
+            }
+        }
+        if (g.eobsY) g.eobsY[idx] = 0xFFFF;
+        for (int ty = 0; ty < 64; ty += 4)
+            for (int tx = 0; tx < 64; tx += 4)
+                emitLossless4x4TU(g, *g.srcY, *g.reconY, px + tx, py + ty,
+                                  miRow + ty / 4, miCol + tx / 4, entropy::BLOCK_64X64,
+                                  entropy::COMPONENT_LUMA, g.naY, g.lumaMiCols,
+                                  g.lumaMiRows, g.tileX0, g.tileY0, false);
+        if (g.monochrome) {
+            if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+            if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+            return;
+        }
+        const int uvX = px / 2, uvY = py / 2;
+        const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+        // dav1d recon_b_intra: chroma pl = 0 then pl = 1 (all U 4x4 TUs in
+        // raster order, then all V TUs), after the luma TUs; each chroma TU
+        // is predicted from the current chroma recon with TU-relative
+        // availability (tile origin in chroma pixels).
+        for (int comp = 0; comp < 2; ++comp) {
+            const pixels::Plane& csrc = comp ? *g.srcV : *g.srcU;
+            pixels::Plane& crecon = comp ? *g.reconV : *g.reconU;
+            entropy::DcSignLevelCoeffNaWide* cna = comp ? g.naV : g.naU;
+            for (int ty = 0; ty < 32; ty += 4)
+                for (int tx = 0; tx < 32; tx += 4)
+                    emitLossless4x4TU(g, csrc, crecon, uvX + tx, uvY + ty,
+                                      uvmiRow + ty / 4, uvmiCol + tx / 4,
+                                      entropy::BLOCK_32X32,
+                                      entropy::COMPONENT_CHROMA, cna, g.chromaMiCols,
+                                      g.chromaMiRows, g.tileX0 / 2, g.tileY0 / 2, true);
+        }
+        if (g.eobsU) g.eobsU[idx] = 0xFFFF;
+        if (g.eobsV) g.eobsV[idx] = 0xFFFF;
+        return;
+    }
     std::int16_t residual[4096] = {0};
     for (int y = 0; y < vh; ++y)
         for (int x = 0; x < vw; ++x)
@@ -3030,7 +3188,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
                               entropy::EcFrameContext* fc,
                               entropy::DcSignLevelCoeffNaWide* naY,
                               entropy::DcSignLevelCoeffNaWide* naU,
-                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome) {
+                              entropy::DcSignLevelCoeffNaWide* naV, int monochrome,
+                              int lossless) {
     KeyframeGridCtx g;
     g.W = srcY.width();
     g.H = srcY.height();
@@ -3060,6 +3219,7 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsU = eobsU;
     g.eobsV = eobsV;
     g.qindex = qindex;
+    g.lossless = lossless ? 1 : 0;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
@@ -3074,6 +3234,8 @@ void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan16x16(g.lscan16);
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
+    transforms::defaultScan4x4(g.lscan4);
+    if (g.lossless && (!keyframeLosslessGeometryValid(g.W, g.H) || qindex != 0)) return;
     memset(g.pAbove, INVALID_NEIGHBOR_DATA, sizeof(g.pAbove));
     memset(g.pLeft, INVALID_NEIGHBOR_DATA, sizeof(g.pLeft));
     const int sbCols = (g.W + 63) / 64;
@@ -3143,6 +3305,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     g.eobsU = eobsU;
     g.eobsV = eobsV;
     g.qindex = qindex;
+    g.lossless = 0;
     g.leafIdx = 0;
     g.tileX0 = 0;
     g.tileY0 = 0;
@@ -3151,6 +3314,7 @@ int encodeFrameKeyframeTilesQ(const pixels::Plane& srcY, const pixels::Plane& sr
     transforms::defaultScan16x16(g.lscan16);
     transforms::defaultScan32x32(g.uscan32);
     transforms::defaultScan8x8(g.uscan8);
+    transforms::defaultScan4x4(g.lscan4);
     int t = 0;
     for (int tr = 0; tr < rows; ++tr) {
         for (int tc = 0; tc < cols; ++tc, ++t) {

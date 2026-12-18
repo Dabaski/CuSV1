@@ -187,7 +187,10 @@ param(
     [int]$F0AllIntra = -1,
     [int]$F1LowDelay = -1,
     [int]$Tiles2 = -1,
-    [int]$Tiles4 = -1
+    [int]$Tiles4 = -1,
+    [int]$Lossless64 = -1,
+    [int]$Lossless128 = -1,
+    [int]$LosslessF0 = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -254,6 +257,143 @@ if ($F1LowDelay -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "F1 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+# P4-9: lossless keyframe modes. Decodes the committed coded_lossless q0
+# keyframe artifact (ONLY_4X4 4x4 WHT walk) to yuv420p and compares all
+# planes byte-exactly against the committed recon raw, which IS the source
+# frame (Y/U/V 100% equal to source; the CLI test and the matrix rows pin
+# decoded == source).
+if ($Lossless64 -ge 0 -or $Lossless128 -ge 0) {
+    if ($Lossless64 -ge 0 -and $Lossless128 -ge 0) {
+        Write-Output "FAIL: choose one of -Lossless64 / -Lossless128"; exit 1
+    }
+    if ($Lossless64 -ge 0) {
+        if ($Lossless64 -ne 64) {
+            Write-Output ("FAIL: unknown lossless-64 geometry " + $Lossless64 + " (only 64 is committed)"); exit 1
+        }
+        $artifactName = "structural_keyframe_lossless_64.obu"
+        $reconName = "keyframe_lossless_64_recon.raw"
+        $raw = Join-Path $temp "decode4_lossless_64.raw"
+        $label = "LOSSLESS64"
+        $desc = "64x64 lossless keyframe (q0, ONLY_4X4 WHT; Y/U/V == source)"
+        $total = 6144
+        $planes = @(
+            @{ name = "Y"; off = 0;    pixels = 4096 },
+            @{ name = "U"; off = 4096; pixels = 1024 },
+            @{ name = "V"; off = 5120; pixels = 1024 })
+    } else {
+        if ($Lossless128 -ne 128) {
+            Write-Output ("FAIL: unknown lossless-128 geometry " + $Lossless128 + " (only 128 is committed)"); exit 1
+        }
+        $artifactName = "structural_keyframe_lossless_128.obu"
+        $reconName = "keyframe_lossless_128_recon.raw"
+        $raw = Join-Path $temp "decode4_lossless_128.raw"
+        $label = "LOSSLESS128"
+        $desc = "128x128 lossless keyframe (q0, ONLY_4X4 WHT; Y/U/V == source)"
+        $total = 24576
+        $planes = @(
+            @{ name = "Y"; off = 0;     pixels = 16384 },
+            @{ name = "U"; off = 16384; pixels = 4096 },
+            @{ name = "V"; off = 20480; pixels = 4096 })
+    }
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $reconName)
+    Write-Output ($label + " lossless keyframe : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 1 frame)"
+
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne $total) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want " + $total + ")"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne $total) {
+        Write-Output ("FAIL: committed " + $label + " recon has " + $recon.Length + " bytes (want " + $total + ")"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed " + $label + " recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output ($label + " CONTENT 1:1: " + $desc + " (Y, U, V) all byte-exact")
+        exit 0
+    }
+    exit 6
+}
+
+# P4-9: 2-frame all-intra lossless (F0 multi-frame): frame 0 = CS4 64x64
+# 4:2:0, frame 1 = grid 64x64 4:2:0; both coded_lossless q0 ONLY_4X4 WHT
+# keyframes (still_picture=0, SPS repeated per KEY_FRAME). Decodes 12,288 B =
+# 2 x 6,144 B; both frames/planes compare byte-exactly against the committed
+# recon raw, which IS the two source frames.
+if ($LosslessF0 -ge 0) {
+    if ($LosslessF0 -ne 64) {
+        Write-Output ("FAIL: unknown lossless-F0 geometry " + $LosslessF0 + " (only 64 is committed)"); exit 1
+    }
+    $artifact = Join-Path $repo "src\l8_bitstream\tests\goldens\structural_f0_lossless_2frame.obu"
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\f0_lossless_2frame_recon.raw"
+    $raw = Join-Path $temp "decode4_f0_lossless_2frame.raw"
+    Write-Output ("f0 2-frame lossless i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 12288) {
+        Write-Output ("FAIL: committed F0 lossless recon has " + $recon.Length + " bytes (want 12288)"); exit 5
+    }
+    $fail = 0
+    for ($f = 0; $f -lt 2; $f++) {
+        $base = $f * 6144
+        $planes = @(
+            @{ name = ("F" + $f + ".Y"); off = $base;        pixels = 4096 },
+            @{ name = ("F" + $f + ".U"); off = $base + 4096; pixels = 1024 },
+            @{ name = ("F" + $f + ".V"); off = $base + 5120; pixels = 1024 })
+        foreach ($p in $planes) {
+            $diff = 0
+            $first = -1
+            for ($i = 0; $i -lt $p.pixels; $i++) {
+                if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+            }
+            if ($diff -eq 0) {
+                Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed F0 lossless recon")
+            } else {
+                Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                              " bytes differ, first at " + $first)
+                $fail = 1
+            }
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "F0 LOSSLESS CONTENT 1:1: frames 0 and 1 (Y, U, V) all byte-exact (== source)"
         exit 0
     }
     exit 6

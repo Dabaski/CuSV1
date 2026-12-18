@@ -2,10 +2,12 @@
 #
 # Runs the decode-verification evidence for the P4 surface and writes a
 # markdown matrix (default docs/conformance_matrix_2026-12-18.md):
-#   Section A - self-test on the 25 committed artifacts (9 keyframes + 12
+#   Section A - self-test on the 28 committed artifacts (9 keyframes + 12
 #     inter + the P4-6 F0 4-frame all-intra stream + the P4-6 F1 4-frame
 #     low-delay P stream + the P4-4 128x128 2-tile-column and 256x128 2x2
-#     multi-tile keyframes): libdav1d content-1:1 via
+#     multi-tile keyframes + the P4-9 64x64, 128x128 and 2-frame all-intra
+#     lossless keyframes):
+#     libdav1d content-1:1 via
 #     tools/verify_decode4.ps1 (exit 0 +
 #     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
 #     (SKIP when absent);
@@ -13,7 +15,8 @@
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
 #     64x64 coded frame) plus a synthetic IVF wrapper around the committed
 #     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
-#     artifacts (incl. the P4-4 multi-tile CLI/artifact rows) with committed
+#     artifacts (incl. the P4-4 multi-tile and P4-9 lossless CLI/artifact rows)
+#     with committed
 #     recon raws, verified with tools/verify_stream.ps1
 #     (decoded == encoder recon per frame/plane, libdav1d + libaom-av1);
 #   Section C - harness self-test (known-bad inputs must fail):
@@ -116,7 +119,10 @@ $artifacts = @(
     @{ Name = 'structural_f0_4frame.obu'; Args = @('-F0AllIntra', '64'); Frames = 4 },
     @{ Name = 'structural_f1_4frame.obu'; Args = @('-F1LowDelay', '64'); Frames = 4 },
     @{ Name = 'structural_keyframe_128x128_tiles2.obu'; Args = @('-Tiles2', '64'); Frames = 1 },
-    @{ Name = 'structural_keyframe_256x128_tiles4.obu'; Args = @('-Tiles4', '64'); Frames = 1 }
+    @{ Name = 'structural_keyframe_256x128_tiles4.obu'; Args = @('-Tiles4', '64'); Frames = 1 },
+    @{ Name = 'structural_keyframe_lossless_64.obu'; Args = @('-Lossless64', '64'); Frames = 1 },
+    @{ Name = 'structural_keyframe_lossless_128.obu'; Args = @('-Lossless128', '128'); Frames = 1 },
+    @{ Name = 'structural_f0_lossless_2frame.obu'; Args = @('-LosslessF0', '64'); Frames = 2 }
 )
 $a = 0
 foreach ($art in $artifacts) {
@@ -503,6 +509,84 @@ Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_tiles2_128x128' 'committed P4-4 128x128
 $b++
 Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_tiles4_256x128' 'committed P4-4 256x128 2x2-tile keyframe (4 uniform tiles) vs committed recon raw' (Join-Path $goldens 'structural_keyframe_256x128_tiles4.obu') 256 128 1 '420' (Join-Path $goldens 'keyframe_256x128_tiles4_recon.raw') 'recon: committed keyframe_256x128_tiles4_recon.raw' $false
 
+# B: P4-9 lossless keyframes (coded_lossless q0, ONLY_4X4 4x4 WHT walk).
+# CLIs --lossless / --qp 0 reproduce the committed lossless artifacts; the
+# committed recon raw is the source frame, so decoded == source on every
+# plane/frame (verify_stream compares decoded against the recon raw).
+$ll64Y4m = $cs4y4m
+$ll128Y4m = Join-Path $ScratchDir 'lossless_128x128.y4m'
+New-GridY4m 128 128 $ll128Y4m
+$ll64Obu = Join-Path $ScratchDir 'lossless_64.obu'
+$ll64Recon = Join-Path $ScratchDir 'lossless_64_recon.raw'
+$ll128Obu = Join-Path $ScratchDir 'lossless_128.obu'
+$ll128Recon = Join-Path $ScratchDir 'lossless_128_recon.raw'
+if ($haveCli) {
+    & $cli -i $ll64Y4m -o $ll64Obu --lossless --recon $ll64Recon 2>&1 | Out-Null
+    & $cli -i $ll128Y4m -o $ll128Obu --qp 0 --recon $ll128Recon 2>&1 | Out-Null
+}
+$ll64Note = 'recon: committed keyframe_lossless_64_recon.raw == source; --lossless'
+if ((Test-Path $ll64Obu) -and (Test-Path $ll64Recon)) {
+    $sameL64 = Test-BytesEqual ([IO.File]::ReadAllBytes($ll64Obu)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_lossless_64.obu')))
+    $sameR64 = Test-BytesEqual ([IO.File]::ReadAllBytes($ll64Recon)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'keyframe_lossless_64_recon.raw')))
+    if ($sameL64) { $ll64Note += '; artifact-identical: structural_keyframe_lossless_64.obu' } else { $ll64Note += '; .obu differs from artifact' }
+    if ($sameR64) { $ll64Note += '; --recon == committed recon raw (source)' } else { $ll64Note += '; --recon differs from committed raw' }
+}
+$ll128Note = 'recon: committed keyframe_lossless_128_recon.raw == source; --qp 0'
+if ((Test-Path $ll128Obu) -and (Test-Path $ll128Recon)) {
+    $sameL128 = Test-BytesEqual ([IO.File]::ReadAllBytes($ll128Obu)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'structural_keyframe_lossless_128.obu')))
+    $sameR128 = Test-BytesEqual ([IO.File]::ReadAllBytes($ll128Recon)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'keyframe_lossless_128_recon.raw')))
+    if ($sameL128) { $ll128Note += '; artifact-identical: structural_keyframe_lossless_128.obu' } else { $ll128Note += '; .obu differs from artifact' }
+    if ($sameR128) { $ll128Note += '; --recon == committed recon raw (source)' } else { $ll128Note += '; --recon differs from committed raw' }
+}
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_lossless_64_obu' 'av1_gpu_cli -i cs4_420.y4m -o lossless_64.obu --lossless --recon lossless_64_recon.raw' $ll64Obu 64 64 1 '420' $ll64Recon $ll64Note $true
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_lossless_128_obu' 'av1_gpu_cli -i lossless_128x128.y4m -o lossless_128.obu --qp 0 --recon lossless_128_recon.raw' $ll128Obu 128 128 1 '420' $ll128Recon $ll128Note $true
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_lossless_64' 'committed P4-9 64x64 lossless keyframe (q0, ONLY_4X4 WHT) vs committed recon raw (== source)' (Join-Path $goldens 'structural_keyframe_lossless_64.obu') 64 64 1 '420' (Join-Path $goldens 'keyframe_lossless_64_recon.raw') 'recon: committed keyframe_lossless_64_recon.raw == source' $false
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_lossless_128' 'committed P4-9 128x128 lossless keyframe (q0, ONLY_4X4 WHT) vs committed recon raw (== source)' (Join-Path $goldens 'structural_keyframe_lossless_128.obu') 128 128 1 '420' (Join-Path $goldens 'keyframe_lossless_128_recon.raw') 'recon: committed keyframe_lossless_128_recon.raw == source' $false
+
+# B: P4-9 2-frame all-intra lossless F0 cell (frame 0 = CS4 64x64, frame 1 =
+# grid 64x64; both q0 lossless keyframes, still_picture=0). The CLI
+# --lossless .obu == structural_f0_lossless_2frame.obu; recon == the 2-frame
+# source raw (committed f0_lossless_2frame_recon.raw).
+$f0llY4m = Join-Path $ScratchDir 'lossless_f0_2frame.y4m'
+$gy = New-Object byte[] 4096
+$gu = New-Object byte[] 1024
+$gv = New-Object byte[] 1024
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) { $gy[$r * 64 + $c] = [byte]((($c * 3 + $r * 5 + 11) -band 0xff)) }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        $uv = [byte]((($c * 7 + $r * 3 + 29) -band 0xff))
+        $gu[$r * 32 + $c] = $uv
+        $gv[$r * 32 + $c] = [byte](255 - $uv)
+    }
+}
+$f0llHdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`n")
+$f0llMarker = [Text.Encoding]::ASCII.GetBytes("FRAME`n")
+$f0ll = New-Object System.Collections.Generic.List[byte]
+$f0ll.AddRange([byte[]]$f0llHdr)
+$f0ll.AddRange([byte[]]$f0llMarker); $f0ll.AddRange([byte[]]$cs4Y); $f0ll.AddRange([byte[]]$cs4U); $f0ll.AddRange([byte[]]$cs4V)
+$f0ll.AddRange([byte[]]$f0llMarker); $f0ll.AddRange([byte[]]$gy); $f0ll.AddRange([byte[]]$gu); $f0ll.AddRange([byte[]]$gv)
+[IO.File]::WriteAllBytes($f0llY4m, $f0ll.ToArray())
+$f0llObu = Join-Path $ScratchDir 'lossless_f0_2frame.obu'
+$f0llRecon = Join-Path $ScratchDir 'lossless_f0_2frame_recon.raw'
+if ($haveCli) { & $cli -i $f0llY4m -o $f0llObu --lossless --recon $f0llRecon 2>&1 | Out-Null }
+$f0llNote = 'recon: committed f0_lossless_2frame_recon.raw == 2 source frames; --lossless F0'
+if ((Test-Path $f0llObu) -and (Test-Path $f0llRecon)) {
+    $sameF0L = Test-BytesEqual ([IO.File]::ReadAllBytes($f0llObu)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'structural_f0_lossless_2frame.obu')))
+    $sameF0R = Test-BytesEqual ([IO.File]::ReadAllBytes($f0llRecon)) ([IO.File]::ReadAllBytes((Join-Path $goldens 'f0_lossless_2frame_recon.raw')))
+    if ($sameF0L) { $f0llNote += '; artifact-identical: structural_f0_lossless_2frame.obu' } else { $f0llNote += '; .obu differs from artifact' }
+    if ($sameF0R) { $f0llNote += '; --recon == committed recon raw (source)' } else { $f0llNote += '; --recon differs from committed raw' }
+}
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_f0_lossless_2frame_obu' 'av1_gpu_cli -i lossless_f0_2frame.y4m -o lossless_f0_2frame.obu --lossless --recon lossless_f0_2frame_recon.raw' $f0llObu 64 64 2 '420' $f0llRecon $f0llNote $true
+$b++
+Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_f0_lossless_2frame' 'committed P4-9 2-frame all-intra lossless F0 cell vs committed 2-frame recon raw (== source)' (Join-Path $goldens 'structural_f0_lossless_2frame.obu') 64 64 2 '420' (Join-Path $goldens 'f0_lossless_2frame_recon.raw') 'recon: committed f0_lossless_2frame_recon.raw == 2 source frames' $false
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -552,7 +636,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 25 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream and the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI and the P4-4 --tiles 2x1/2x2 CLI) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree and P4-4 multi-tile recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 28 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes and the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI and the P4-9 --lossless / --qp 0 CLI) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile and P4-9 lossless recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -579,6 +663,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- P4-6 F0: the 4-frame y4m CLI `.obu` is byte-identical to `structural_f0_4frame.obu` (658 B; 4 TUs, each TD + SPS + OBU_FRAME with the SPS repeated per KEY_FRAME, still_picture=0); `--recon` == `f0_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 658 = 738 B with frameCount 4 and one IVF frame per TU. All-intra RPS: every frame KEY_FRAME, refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE, fresh default CDFs per frame.')
 [void]$lines.Add('- P4-6 F1: the 4-frame y4m CLI `.obu` with `--gop 4` is byte-identical to `structural_f1_4frame.obu` (267 B; TU0 = TD + SPS + OBU_FRAME keyframe 165 B, TU1..3 = TD + OBU_FRAME inter 29/48/25 B); `--recon` == `f1_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 267 = 347 B with frameCount 4. Low-delay P: frame 0 KEY_FRAME (refresh 0xFF, primary_ref NONE); frames 1..3 P_SLICE single ref LAST, primary_ref 0, refresh_frame_context BACKWARD, LD-CQP refresh masks 0x02/0x04/0x01, carried adapted CDFs with counters reset between frames; inter replay is the searched single 64x64 leaf (frame 1 NEWMV mv(4,-32) txDepth 0, frame 2 NEWMV mv(-30,32) txDepth 1, frame 3 NEWMV mv(2,-32) txDepth 0).')
 [void]$lines.Add('- P4-4: the 128x128 y4m CLI `.obu` with `--tiles 2x1` is byte-identical to `structural_keyframe_128x128_tiles2.obu` (4,278 B; two 64x128 tiles; tile_info cols_log2=1/rows_log2=0; tile id 1 over 1 bit; 2-byte tile_size_bytes_minus_1; 1-byte tile group header 0x00; one 2-byte LE size-1 prefix + two tile payloads); `--recon` == `keyframe_128x128_tiles2_recon.raw` (24,576 B); the `.ivf` is 32 + 12 + 4278 = 4,322 B. The 256x128 y4m CLI `.obu` with `--tiles 2x2` is byte-identical to `structural_keyframe_256x128_tiles4.obu` (8,643 B; four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3 over 2 bits; 2-byte prefixes on 3 tiles, last tile raw); `--recon` == `keyframe_256x128_tiles4_recon.raw` (49,152 B). Every tile carries fresh default CDFs, tile-local partition/coefficient NA contexts and tile-relative prediction availability; frames in both artifacts are independent single-frame still pictures (still_picture=1).')
+[void]$lines.Add('- P4-9: the 64x64 y4m CLI `.obu` with `--lossless` (== `--qp 0`) is byte-identical to `structural_keyframe_lossless_64.obu` (601 B; coded_lossless q0 header, ONLY_4X4 4x4 WHT walk, per-TU intra prediction, all U then all V chroma TUs); `--recon` == `keyframe_lossless_64_recon.raw` (6,144 B). The 128x128 grid y4m CLI `.obu` with `--qp 0` is byte-identical to `structural_keyframe_lossless_128.obu` (9,884 B); `--recon` == `keyframe_lossless_128_recon.raw` (24,576 B). Both committed recon raws are the SOURCE frames, so the content-1:1 checks are decoded == source on every Y/U/V plane (ffmpeg libdav1d and libaom-av1; verify_decode4 -Lossless64 64 / -Lossless128 128). The 2-frame all-intra F0 lossless y4m CLI `--lossless` `.obu` is byte-identical to `structural_f0_lossless_2frame.obu` (3,134 B; frame 0 = CS4 64x64, frame 1 = grid 64x64, still_picture=0, both q0 ONLY_4X4 WHT keyframes); `--recon` == `f0_lossless_2frame_recon.raw` (12,288 B == the 2 source frames; verify_decode4 -LosslessF0 64).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).

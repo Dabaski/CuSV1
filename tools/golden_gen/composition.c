@@ -8874,3 +8874,273 @@ static int svtd_p4tile_drive(void) {
     }
     return 0;
 }
+
+// ===========================================================================
+// P4-9: independent lossless oracle (WHT/quant + lossless header cells).
+// expected_p4lossless.txt holds:
+//   - wht4x4_<k>: input/pred block, the lossless coefficient levels, eob and
+//     reconstruction for 8 deterministic 4x4 blocks. The forward WHT, the
+//     transpose into the coefficient buffer, the qindex-0 quantizer output
+//     (levels = transposed fwdFwht4x4 / UNIT_QUANT_FACTOR, dequant = 4*levels)
+//     and the inverse WHT pair are written directly from the reference shape
+//     (transforms.c:3369-3421 fwht4x4, :3440-3451 estimate_transform lossless
+//     branch, inv_transforms.c:2783-2842 iwht4x4_16, :2844-2873 iwht4x4_1,
+//     :2884-2899 lossless dispatch eob > 1; full_loop.c:31-82 quantize_b at
+//     qindex 0: dc/ac qtx 4 -> qcoeff = floor((4*H + 2) / 4) = H, dequant 4*H;
+//     coefficients.c:345-363 default 4x4 scan). No l3/l6/l7 code is used:
+//     the butterfly arithmetic and scan are transcribed from the reference.
+//   - ll_hdr_<cell>: complete TD + SPS OBU + OBU_FRAME streams for lossless
+//     header cells (q0 coded_lossless, 64x64 / 128x128 4:2:0 and mono,
+//     176x144, superres 12 q0 all_lossless=0), written with the P4-1 walk
+//     (svtd_p4_frame_obu) where coded_lossless = (qidx == 0) skips
+//     delta_q_present, loop filter and the tx_mode bit, and writes no
+//     tx_type at q0 (entropy_coding.c:3589-3606, :321-322).
+// The WHT rows are replayed by src/l6_pipeline/tests/test_p4_9_lossless.cpp
+// against pipeline::losslessTx4x4 / losslessRecon4x4; the header rows by
+// src/l8_bitstream/tests/test_p4_9_lossless.cpp against assembleStream.
+// ===========================================================================
+static void ll_fwht4x4(const int16_t* input, int32_t* output, uint32_t stride) {
+    const int32_t unitQuantFactor = 4;  // UNIT_QUANT_FACTOR = 1 << 2
+    int            i;
+    int64_t        a1, b1, c1, d1, e1;
+    const int16_t* ip_pass0 = input;
+    const int32_t* ip       = NULL;
+    int32_t*       op       = output;
+
+    for (i = 0; i < 4; i++) {
+        a1 = ip_pass0[0 * stride];
+        b1 = ip_pass0[1 * stride];
+        c1 = ip_pass0[2 * stride];
+        d1 = ip_pass0[3 * stride];
+        a1 += b1;
+        d1 = d1 - c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[0] = (int32_t)a1;
+        op[1] = (int32_t)c1;
+        op[2] = (int32_t)d1;
+        op[3] = (int32_t)b1;
+        ip_pass0++;
+        op += 4;
+    }
+    ip = output;
+    op = output;
+    for (i = 0; i < 4; i++) {
+        a1 = ip[4 * 0];
+        b1 = ip[4 * 1];
+        c1 = ip[4 * 2];
+        d1 = ip[4 * 3];
+        a1 += b1;
+        d1 -= c1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= c1;
+        d1 += b1;
+        op[4 * 0] = (int32_t)(a1 * unitQuantFactor);
+        op[4 * 1] = (int32_t)(c1 * unitQuantFactor);
+        op[4 * 2] = (int32_t)(d1 * unitQuantFactor);
+        op[4 * 3] = (int32_t)(b1 * unitQuantFactor);
+        ip++;
+        op++;
+    }
+}
+
+static int ll_clip8(int v) { return v < 0 ? 0 : (v > 255 ? 255 : v); }
+
+static void ll_iwht4x4_16(const int32_t* input, const uint16_t* dstR, uint16_t* dstW) {
+    int32_t  output[16];
+    int32_t  a1, b1, c1, d1, e1;
+    const int32_t* ip = input;
+    int32_t*       op = output;
+    int            i;
+    for (i = 0; i < 4; i++) {
+        a1 = ip[0] >> 2;
+        c1 = ip[1] >> 2;
+        d1 = ip[2] >> 2;
+        b1 = ip[3] >> 2;
+        a1 += c1;
+        d1 -= b1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= b1;
+        d1 += c1;
+        op[0] = a1;
+        op[1] = b1;
+        op[2] = c1;
+        op[3] = d1;
+        ip += 4;
+        op += 4;
+    }
+    ip = output;
+    for (i = 0; i < 4; i++) {
+        a1 = ip[4 * 0];
+        c1 = ip[4 * 1];
+        d1 = ip[4 * 2];
+        b1 = ip[4 * 3];
+        a1 += c1;
+        d1 -= b1;
+        e1 = (a1 - d1) >> 1;
+        b1 = e1 - b1;
+        c1 = e1 - c1;
+        a1 -= b1;
+        d1 += c1;
+        dstW[4 * 0 + i] = (uint16_t)ll_clip8((int)dstR[4 * 0 + i] + a1);
+        dstW[4 * 1 + i] = (uint16_t)ll_clip8((int)dstR[4 * 1 + i] + b1);
+        dstW[4 * 2 + i] = (uint16_t)ll_clip8((int)dstR[4 * 2 + i] + c1);
+        dstW[4 * 3 + i] = (uint16_t)ll_clip8((int)dstR[4 * 3 + i] + d1);
+        ip++;
+    }
+}
+
+static void ll_iwht4x4_1(const int32_t* in, const uint16_t* dstR, uint16_t* dstW) {
+    int32_t tmp[4];
+    int     i;
+    int32_t a1 = in[0] >> 2;
+    int32_t e1 = a1 >> 1;
+    a1 -= e1;
+    tmp[0] = a1;
+    tmp[1] = tmp[2] = tmp[3] = e1;
+    for (i = 0; i < 4; i++) {
+        int32_t o0 = tmp[i] >> 1;
+        int32_t o1 = tmp[i] - o0;
+        dstW[4 * 0 + i] = (uint16_t)ll_clip8((int)dstR[4 * 0 + i] + o1);
+        dstW[4 * 1 + i] = (uint16_t)ll_clip8((int)dstR[4 * 1 + i] + o0);
+        dstW[4 * 2 + i] = (uint16_t)ll_clip8((int)dstR[4 * 2 + i] + o0);
+        dstW[4 * 3 + i] = (uint16_t)ll_clip8((int)dstR[4 * 3 + i] + o0);
+    }
+}
+
+static void ll_default_scan4x4(int16_t scan[16]) {
+    const int W = 4, H = 4;
+    int       idx = 0;
+    for (int d = 0; d < W + H - 1; ++d) {
+        int rlo = (d - (W - 1)) > 0 ? (d - (W - 1)) : 0;
+        int rhi = d < (H - 1) ? d : (H - 1);
+        int incr = (H > W) ? 1 : (W > H) ? 0 : (d & 1);
+        if (incr) {
+            for (int r = rlo; r <= rhi; ++r) scan[idx++] = (int16_t)(r * W + (d - r));
+        } else {
+            for (int r = rhi; r >= rlo; --r) scan[idx++] = (int16_t)(r * W + (d - r));
+        }
+    }
+}
+
+static uint32_t ll_rc(uint32_t* s) {
+    *s = *s * 1664525u + 1013904223u;
+    return *s;
+}
+
+static int svtd_p4lossless_drive(void) {
+    // ---- lossless header cells: full TD + SPS + OBU_FRAME streams ----
+    static const uint8_t t_h64[] = {0x00, 0x01};
+    static const uint8_t t_h64m[] = {0x9a};
+    static const uint8_t t_h128[] = {0x11, 0x22, 0x33};
+    static const uint8_t t_h128m[] = {0x44, 0x55};
+    static const uint8_t t_h176[] = {0x66, 0x77};
+    static const uint8_t t_hsr[] = {0x0c};
+    static const SvtdP4Cell cells[] = {
+        {"ll_hdr_64x64_420_q0", 64, 64, 64, 64, 64, 64, 0, 8, 1, 0, 0, 1,
+         {t_h64, 0}, {2, 0}},
+        {"ll_hdr_64x64_mono_q0", 64, 64, 64, 64, 64, 64, 0, 8, 1, 1, 0, 1,
+         {t_h64m, 0}, {1, 0}},
+        {"ll_hdr_128x128_420_q0", 128, 128, 128, 128, 128, 128, 0, 8, 1, 0, 0, 1,
+         {t_h128, 0}, {3, 0}},
+        {"ll_hdr_128x128_mono_q0", 128, 128, 128, 128, 128, 128, 0, 8, 1, 1, 0, 1,
+         {t_h128m, 0}, {2, 0}},
+        {"ll_hdr_176x144_420_q0", 176, 144, 176, 144, 176, 144, 0, 8, 1, 0, 0, 1,
+         {t_h176, 0}, {2, 0}},
+        {"ll_hdr_128x128_sr12_q0", 128, 128, 128, 128, 128, 128, 1, 12, 1, 0, 0, 1,
+         {t_hsr, 0}, {1, 0}},
+    };
+    const int ncells = (int)(sizeof(cells) / sizeof(cells[0]));
+    for (int ci = 0; ci < ncells; ++ci) {
+        const SvtdP4Cell* c = &cells[ci];
+        uint8_t tu[512];
+        memset(tu, 0, sizeof(tu));
+        uint32_t offset = 0;
+        svt_aom_encode_td_av1(tu + offset);
+        offset += 2;
+        offset += svtd_p4_write_sps(tu + offset, c);
+        offset += svtd_p4_frame_obu(tu + offset, c, 0);
+        printf("%s %u", c->id, offset);
+        for (uint32_t k = 0; k < offset; ++k) printf(" %02x", tu[k]);
+        printf("\n");
+    }
+    // ---- WHT / quant rows: independent lossless 4x4 reference walk ----
+    // Cell 0: zero residual (eob 0, no inverse). Cell 1: a residual pattern
+    // whose levels are nonzero only at scan[0] (eob 1, iwht4x4_1). Cells
+    // 2..7: deterministic residual/prediction blocks incl. negative and
+    // full-range amplitudes.
+    int16_t scan[16];
+    ll_default_scan4x4(scan);
+    int foundEob1 = 0;
+    for (int k = 0; k < 8; ++k) {
+        int16_t  src[16], pred[16];
+        uint32_t seed = 0x9e3779b9u + (uint32_t)k * 0x1020304u;
+        for (int i = 0; i < 16; ++i) {
+            src[i] = (int16_t)(ll_rc(&seed) % 256);
+            pred[i] = (int16_t)(ll_rc(&seed) % 256);
+        }
+        if (k == 0) {
+            for (int i = 0; i < 16; ++i) src[i] = pred[i];
+        } else if (k == 1 && !foundEob1) {
+            // deterministic search for a block with eob == 1 (only scan[0]
+            // nonzero) so the iwht4x4_1 branch is pinned.
+            int16_t cand[16];
+            for (int a = 1; a <= 40 && !foundEob1; ++a) {
+                for (int b = 0; b < 16; ++b) cand[b] = 0;
+                cand[0] = (int16_t)a;
+                int32_t fwd[16], buf[16], lv[16];
+                ll_fwht4x4(cand, fwd, 4);
+                for (int i = 0; i < 4; ++i)
+                    for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+                int eob = 0;
+                for (int q = 0; q < 16; ++q) {
+                    lv[q] = buf[q] / 4;
+                    if (lv[scan[q]] != 0) eob = q + 1;
+                }
+                if (eob == 1) {
+                    for (int i = 0; i < 16; ++i) {
+                        pred[i] = 128;
+                        src[i] = (int16_t)(128 + cand[i]);
+                    }
+                    foundEob1 = 1;
+                }
+            }
+        }
+        int16_t residual[16];
+        for (int i = 0; i < 16; ++i) residual[i] = (int16_t)(src[i] - pred[i]);
+        int32_t fwd[16], buf[16], lv[16], dq[16];
+        ll_fwht4x4(residual, fwd, 4);
+        for (int i = 0; i < 4; ++i)
+            for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+        int eob = 0;
+        for (int q = 0; q < 16; ++q) {
+            lv[q] = buf[q] / 4;
+            if (lv[scan[q]] != 0) eob = q + 1;
+            dq[q] = lv[q] * 4;  // dequant at qindex 0: dc/ac qtx 4
+        }
+        uint16_t r16[16], w16[16];
+        for (int i = 0; i < 16; ++i) r16[i] = (uint16_t)pred[i];
+        if (eob == 0) {
+            for (int i = 0; i < 16; ++i) w16[i] = r16[i];
+        } else if (eob > 1) {
+            ll_iwht4x4_16(dq, r16, w16);
+        } else {
+            ll_iwht4x4_1(dq, r16, w16);
+        }
+        printf("wht4x4_%d", k);
+        for (int i = 0; i < 16; ++i) printf(" %d", (int)src[i]);
+        for (int i = 0; i < 16; ++i) printf(" %d", (int)pred[i]);
+        for (int i = 0; i < 16; ++i) printf(" %d", (int)lv[i]);
+        printf(" %d", eob);
+        for (int i = 0; i < 16; ++i) printf(" %d", (int)w16[i]);
+        printf("\n");
+    }
+    return 0;
+}

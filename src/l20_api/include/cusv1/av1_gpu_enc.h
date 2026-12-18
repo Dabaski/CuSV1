@@ -17,7 +17,10 @@
  *     right/bottom SBs). A partial edge with < 32 px remaining (176x144,
  *     1280x720) forces a partition split and is refused until the recursive
  *     partition tree / 16x16 leaves land;
- *   - qindex (cfg.qp) 1..255; lossless (qp == 0) is P4-9 and is refused;
+ *   - qindex (cfg.qp) 0..255; qp 0 = lossless keyframes (P4-9: coded_lossless/
+ *     all_lossless q0 header, ONLY_4X4 4x4 WHT keyframe walk; full-SB
+ *     multiple-of-64 single-tile keyframes only; full-RD lossless inter and
+ *     lossless multi-tile are refused);
  *   - gop_size == 1: legacy single-frame still_picture=1 session - send_frame
  *     encodes synchronously, receive_packet returns the single complete
  *     temporal unit (TD + SPS + OBU_FRAME) once, then AV1_GPU_ENC_EOF; a
@@ -92,7 +95,7 @@ typedef struct Av1GpuCfg {
     int fps_num, fps_den; /* timebase; 0/0 defaults to 30/1 */
     int bitrate; /* reserved (P4-12); must be 0 in P4-8 */
     int crf; /* reserved (P4-12); must be 0 in P4-8 */
-    int qp; /* base_q_idx (qindex) 1..255; 0 = lossless, refused (P4-9) */
+    int qp; /* base_q_idx (qindex) 0..255; 0 = lossless keyframes (P4-9) */
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
     int chroma; /* AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO */

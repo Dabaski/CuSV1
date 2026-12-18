@@ -307,7 +307,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
                                        eobsV.data(), enc->cfg.qp, &w, &fc, &naY, &naU, &naV,
-                                       monochrome);
+                                       monochrome, enc->cfg.qp == 0 ? 1 : 0);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -498,13 +498,28 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "chroma must be AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO";
         return nullptr;
     }
-    if (cfg->qp == 0) {
-        createError() = "qp 0 (lossless) is not wired yet (P4-9)";
+    if (cfg->qp < 0 || cfg->qp > 255) {
+        createError() = "qp (base_q_idx) must be 0..255 (0 = lossless)";
         return nullptr;
     }
-    if (cfg->qp < 0 || cfg->qp > 255) {
-        createError() = "qp (base_q_idx) must be 1..255";
-        return nullptr;
+    if (cfg->qp == 0) {
+        // P4-9: lossless keyframes (coded_lossless/all_lossless, base_q_idx 0,
+        // ONLY_4X4 WHT keyframe walk). Full-RD lossless inter (low-delay P)
+        // and multi-tile lossless are not wired.
+        if (cfg->gop_size > 1) {
+            createError() =
+                "lossless low-delay P (full-RD lossless) is not wired (P4-9 keyframes only)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "lossless multi-tile is not wired (P4-9 single-tile keyframes)";
+            return nullptr;
+        }
+        if (!pipeline::keyframeLosslessGeometryValid(cfg->width, cfg->height)) {
+            createError() =
+                "lossless keyframe walk requires width/height multiples of 64 (full-SB surface)";
+            return nullptr;
+        }
     }
     if (cfg->bitrate != 0 || cfg->crf != 0) {
         createError() = "bitrate/crf rate control is not wired yet (P4-12)";
@@ -708,7 +723,9 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         enc->lastError.clear();
         return AV1_GPU_ENC_OK;
     }
-    const bool pinned = isPinned64(W, H);
+    // P4-9: lossless keyframes use the generic keyframe grid walk (the pinned
+    // 64x64 decision walk is the q100 lossy path).
+    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0;
     const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;

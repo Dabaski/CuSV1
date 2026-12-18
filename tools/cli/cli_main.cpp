@@ -1,7 +1,7 @@
 // P4-8: the av1_gpu_cli command line (y4m in -> .obu / .ivf out), the first
 // real consumer of the Av1GpuEnc C ABI (src/l20_api).
 //
-//   av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]
+//   av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless] [--recon out.raw]
 //               [--tiles CxR] [--bench] [--version]
 //
 // Exit codes: 0 ok; 2 usage; 3 input parse; 4 encode; 5 write.
@@ -13,8 +13,10 @@
 //   SB-grid walk for other geometries (width/height multiples of 8, max
 //   4096; full SB roots are 64x64 leaves, partial edges use the forced
 //   recursive partition tree down to 16x16 leaves; e.g. 176x144 and
-//   1280x720); --qp is the base_q_idx (1..255; 0 = lossless refused until
-//   P4-9); --level / --sps-max are P4-2.
+//   1280x720); --qp is the base_q_idx (0..255; 0 = lossless, also --lossless):
+//   lossless keyframes are single-frame or all-intra multi-frame, width/height
+//   multiples of 64, single-tile only (P4-9); --tiles or --gop with lossless
+//   is refused at create. --level / --sps-max are P4-2.
 // - P4-6 F0: a multi-frame y4m is encoded as an all-intra multi-frame stream
 //   (gop_size=0: every frame a KEY_FRAME, one complete TU per frame with the
 //   SPS repeated on each KEY_FRAME, still_picture=0; RPS refresh all slots,
@@ -136,8 +138,9 @@ bool parseTiles(const std::string& s, int* colsLog2, int* rowsLog2) {
 
 void usage() {
     std::printf(
-        "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--gop N] [--tiles CxR]\n"
-        "                   [--recon out.raw] [--level N] [--sps-max WxH] [--bench] [--version]\n"
+        "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless]\n"
+        "                   [--gop N] [--tiles CxR] [--recon out.raw] [--level N]\n"
+        "                   [--sps-max WxH] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 64x64 decision walk or the\n"
         "                generic keyframe tree walk: multiples of 8, max 4096; 64x64\n"
         "                full SB roots + 16x16 partial-edge leaves); N > 1 frames =\n"
@@ -147,7 +150,10 @@ void usage() {
         "                frames with primary_ref 0 + carried CDFs (64x64 4:2:0 q100\n"
         "                30 fps, level auto, SPS max 64x64 only)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
-        "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
+        "  --qp N        base_q_idx 0..255 (default 100); 0 = lossless keyframes (P4-9)\n"
+        "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
+        "                ONLY_4X4 4x4 WHT keyframe walk (single-frame or all-intra\n"
+        "                multi-frame, width/height multiples of 64, single-tile)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
         "                from the SPS max dims + fps (P4-2 default)\n"
         "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
@@ -184,6 +190,7 @@ bool writeRawFile(const std::string& path, const std::vector<std::uint8_t>& byte
 int cliMain(int argc, char** argv) {
     std::string inPath, outPath, reconPath;
     int qp = 100;
+    bool lossless = false;
     bool bench = false;
     bool sawQp = false;
     int gop = 0;
@@ -224,6 +231,8 @@ int cliMain(int argc, char** argv) {
                 return kExitUsage;
             }
             sawQp = true;
+        } else if (arg == "--lossless") {
+            lossless = true;
         } else if (arg == "--recon") {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "av1_gpu_cli: --recon needs a file argument\n");
@@ -269,6 +278,11 @@ int cliMain(int argc, char** argv) {
         std::fprintf(stderr, "av1_gpu_cli: --qp must be 0..255\n");
         return kExitUsage;
     }
+    if (lossless && sawQp && qp != 0) {
+        std::fprintf(stderr, "av1_gpu_cli: --lossless conflicts with --qp %d (use one)\n", qp);
+        return kExitUsage;
+    }
+    if (lossless) qp = 0;
     const std::string outLower = lowerAscii(outPath);
     const bool isIvf = endsWith(outLower, ".ivf");
     const bool isObu = endsWith(outLower, ".obu");
@@ -277,11 +291,6 @@ int cliMain(int argc, char** argv) {
                      outPath.c_str());
         return kExitUsage;
     }
-    if (qp == 0) {
-        std::fprintf(stderr, "av1_gpu_cli: encode error: qp 0 (lossless) is not wired yet (P4-9)\n");
-        return kExitEncode;
-    }
-
     // ---- input ----
     Y4mFile y4m;
     std::string err;
