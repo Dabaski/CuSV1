@@ -223,20 +223,32 @@ Mode-decision/composition remain project-defined policy.
     predicting SMOOTH -> F1 1,297/6,144 differ (F0 0/6,144); SPS/inter
     header flag bits pinned by l8. The ten older inter gates and the nine
     keyframe artifacts are unchanged.
-- **Inter searched inter-intra stream, artifact F2 (P2-15b, 2026-12-17):
+- **Inter searched inter-intra stream, artifact F2 (P2-15b, 2026-12-17;
+    re-baselined at P3-10 `8a5fcc3`, 2026-12-18):
     content 1:1, 6/6 planes.**
-    `structural_inter_search64_interintra.obu` (333 B: 2 frames; F0 = CS4
-    keyframe; F1 source = `(CS4 shift + 128 + 1) >> 1`; SPS payload
+    `structural_inter_search64_interintra.obu` (323 B at 8a5fcc3, sha256
+    `5d47245b...f36d013ee`; re-baselined from the P2-15b 333 B stream sha256
+    `18A08D8E...F520896`: 2 frames; F0 = CS4 keyframe; F1 source =
+    `(CS4 shift + 128 + 1) >> 1`; SPS payload
     `00 00 00 02 af ff 9c 30 21` (enable_interintra_compound=1); 11-byte V6
     header `30 e0 20 00 00 43 64 00 00 00 80`; TL 32x32 leaf is inter-intra
     (candidate 3 NEWMV mv (26,-4) packed -262118, predmv (0,0), drl 0,
     is_interintra_used 1, interintra_mode DC 0, non-wedge, refs
-    LAST/INTRA); TR NEWMV (36,-6) pred (26,-4); BL/BR NEARESTMV (26,-4); 4
-    dtrace8 rows / 10 candidates). Decodes under ffmpeg to 12,288 B = 2
-    frames: 6/6 planes 0 differing vs the committed
-    `inter_search64_interintra_recon.raw` (12,288 B); libaom-av1 cross-decode
-    12,288 B, 0/12,288 differing. Gate: `tools/verify_decode4.ps1
-    -InterSearchII 64`. Mutations: M1 force is_interintra_used 0 -> l19 TU
+    LAST/INTRA); TR NEWMV (36,-6) pred (26,-4); BL/BR now NEWMV (16,-28)
+    drl 0/1 under the P3-10 full-RD decision (the P2-15b stream had BL/BR
+    NEARESTMV (26,-4)); 4 dtrace8 rows / 10 candidates; P3-10: only dtrace8
+    row3 (BR) changed, because the full-RD BL winner (16,-28) feeds BR's
+    AMVP stack - meSad 146,532 -> 146,314, refMvCount 2 -> 3, weights
+    {692,688,0,0} -> {688,688,4,0}, fast costs 254,376,308/324,473,532 ->
+    254,095,732/324,089,713, fast argmin 0, full-RD winner 1). Decodes under
+    ffmpeg 8.0.1 to 12,288 B = 2 frames: 6/6 planes 0 differing vs the
+    committed `inter_search64_interintra_recon.raw` (12,288 B at 8a5fcc3,
+    sha256 `4b27786b...550120f3d`; old `e2daa337...DBE2AA`); libaom-av1
+    cross-decode 12,288 B, 0/12,288 differing. Gate:
+    `tools/verify_decode4.ps1 -InterSearchII 64`. P3-10 re-baseline: 21/21
+    decode gates exit 0 content 1:1 under ffmpeg 8.0.1; only F2 changed
+    (9 keyframes + forced + 10 other searched artifacts unchanged). Mutations:
+    M1 force is_interintra_used 0 -> l19 TU
     mismatch (332 B), ffmpeg F1 1,536/12,288 differ; M2 SPS
     enable_interintra_compound=0 -> TU mismatch, libdav1d rejects (output
     6,144 B = F0 only); M3 intrapred 128 -> value change -> l6 dtrace8 fails

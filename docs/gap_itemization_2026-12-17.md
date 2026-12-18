@@ -314,6 +314,26 @@
 > golden_p2search 60,034/665 diff 0; golden_p3rd 100,566/1,112 diff 0;
 > 21 .obu + 10 raws clean. Not a coverage ledger move; A4 unported >= 5,975
 > nb -> P3-9b/P3-10.**
+> **UPDATE 23 (2026-12-18, morning): P3-10 8a5fcc3 landed full-RD inter
+> switch-over + n8 >>2 fix + deliberate re-baseline (+854 nb; cumulative P3
+> added non-test src lines 3,644 -> 4,498 of >= 9,619 nb A4; remainder >=
+> 5,121 nb). inter_decision runStage0: MDS0 fast pass then MDS1..MDS3 +
+> productFullModeDecision; configureFullRd; bindRealFullLoopLeaves;
+> av1LambdaAssignMd lambda 33,847; buildTxOrg bring-up fix; n8 >>2 in
+> rd_cost.cpp + main_p3rd.c. Re-baseline: expected_p3rd 100,566 -> 100,578 B
+> / 1,112 rows (21 changed rows: fc_txsz 0,13,14; fc_txsz_wrap
+> 1,2,4,5,6,7,8,9; fc_full 7..13,20; full_tx 4,5; 0 appended) sha
+> 93F41E0E...; expected_rdo 665,380 -> 672,981 B / 6,586 -> 6,615 lines
+> (first 6,585 rows byte-identical incl. Sections 1-13,16 and pi_seg; 1
+> changed = dtrace8 row3; +29 dtrace9 rows Section 19) sha 53897685...;
+> only artifact F2 changed 333 -> 323 B sha 5d47245b... + raw 12,288 B sha
+> 4b27786b...; 20 other artifacts unchanged; 21/21 decode gates exit 0
+> content 1:1 under ffmpeg 8.0.1 + libaom F2 0/12,288; GATE 920,805/442 diff
+> 0; golden_p2search 60,034/665 diff 0; RED quoted; GREEN l6 423/423 /
+> 564,447, l19 28/28 / 84,029, l16 P3-1 8/8 / 8,432, ctest 20/20 @
+> 376.43 s; M1-M7 mutations. Not a coverage-ledger move (P3 additive +
+> re-baseline of the P2 hybrid rows); remaining A4 >= 5,121 nb ->
+> P3-9b/P3-6b/P3-7c/P3-8b + P4.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

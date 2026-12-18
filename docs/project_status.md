@@ -489,6 +489,23 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   full-MD test_split_partition + pick_partition + tree recursion + real
   NSQ/neighbour wiring (PD0/LPD1 -> P4). P3-10 switch-over in flight; resume
   P3-10 -> P3-9b -> P4.
+  P3-10 8a5fcc3 landed 2026-12-18: full-RD inter switch-over + n8 >>2 fix +
+  deliberate re-baseline (inter_decision runStage0: MDS0 fast pass then
+  MDS1..MDS3 + productFullModeDecision; configureFullRd; bindRealFullLoopLeaves;
+  av1LambdaAssignMd lambda 33,847; TXS on/TX_MODE_SELECT; buildTxOrg bring-up
+  fix; n8 >>2 in rd_cost.cpp + main_p3rd.c; +854 nb; cumulative P3 4,498).
+  Re-baseline: expected_p3rd 100,566 -> 100,578 B (21 changed rows, 0
+  appended, sha 93F41E0E...); expected_rdo 665,380 -> 672,981 B / 6,586 ->
+  6,615 lines (first 6,585 rows byte-identical; 1 changed = dtrace8 row3;
+  +29 dtrace9 rows Section 19, sha 53897685...); F2 changed 333 -> 323 B sha
+  5d47245b... + raw 12,288 B sha 4b27786b...; 20 other artifacts unchanged;
+  21/21 decode gates exit 0 content 1:1 under ffmpeg 8.0.1 + libaom F2
+  0/12,288; GATE 920,805/442, p2search 60,034/665 unchanged; RED quoted;
+  GREEN l6 423/423 / 564,447, l19 28/28 / 84,029, l16 P3-1 8/8 / 8,432,
+  ctest 20/20 @ 376.43 s; M1-M7 mutations. Handoff: emitter fixed skip=0/
+  DCT_DCT/TX_64X64-32x32 syntax (carried full-RD state not emitted -> P4-3);
+  TXT/stats/lossless folds; IFS MDS0-only; C/C2 pinned via l19+cmp. P3-9b
+  in flight; resume P3-9b -> P3 close -> P4.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

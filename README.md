@@ -65,9 +65,10 @@ and the decoded IFS switchable-filter stream
 switchable filter header, chosen EIGHTTAP_SMOOTH packs, its committed recon
 `inter_search64_ifs_recon.raw`) -
 and the decoded inter-intra stream
-(`structural_inter_search64_interintra.obu`, 333 B: CS4 keyframe +
-`(shift+128+1)>>1` F1, top-left 32x32 inter-intra leaf, DC mode, non-wedge,
-its committed recon `inter_search64_interintra_recon.raw`) -
+(`structural_inter_search64_interintra.obu`, 323 B at P3-10 `8a5fcc3`: CS4
+keyframe + `(shift+128+1)>>1` F1, top-left 32x32 inter-intra leaf, DC mode,
+non-wedge, BL/BR NEWMV (16,-28) drl 0/1 under the full-RD decision; its
+committed recon `inter_search64_interintra_recon.raw`) -
 have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 

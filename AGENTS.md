@@ -365,7 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 20/20 passed, 0 failed, 382.98 s** (measured 2026-12-17 at 8ffa80f;
+- **ctest: 20/20 passed, 0 failed, 376.43 s at P3-10 8a5fcc3 (2026-12-18)**
+  (measured 2026-12-17 at 8ffa80f: 382.98 s;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s
@@ -385,6 +386,15 @@ ceiling, not a working encoder.
   byte-identical, ecs4_gate.inc 0 diff; a4b was 903,164 B / 435 lines, a4a
   886,881 B / 430, 885,347 B / 427 before that). The M1 seam and the coverage
   reset did not move the gate; only generator walks (a4a, a4b, a4c) did.
+- **P3-10 landed at 8a5fcc3 (2026-12-18): full-RD inter switch-over +
+  deliberate re-baseline.** golden_rdo 672,981 B / 6,615 lines (1 changed
+  row = dtrace8 row3; +29 dtrace9 rows Section 19; first 6,585 rows
+  byte-identical incl. Sections 1-13,16 and pure-SVT rows); golden_p3rd
+  100,578 B / 1,112 rows (21 re-baselined rows: fc_txsz 0,13,14;
+  fc_txsz_wrap 1,2,4,5,6,7,8,9; fc_full 7..13,20; full_tx 4,5); only
+  artifact F2 changed (323 B sha 5d47245b...d013ee, from 333 B); 21/21
+  decode gates exit 0 content 1:1 under ffmpeg 8.0.1 + libaom F2 0/12,288;
+  P3 added non-test src lines 4,498; remainder >= 5,121 nb.
 - **Committed artifacts: 21 .obu files, content-1:1** on every plane/frame
   (9 single-frame q100 keyframes: 5 grayscale geometries + 4 color 4:2:0;
   plus `structural_inter_64.obu`, 198 B, the two-frame forced-decision inter
@@ -465,13 +475,17 @@ ceiling, not a working encoder.
   65537; ffmpeg decodes 12,288 B = 2 frames, 6/6 planes vs committed
   inter_search64_ifs_recon.raw (12,288 B); libaom 0/12,288;
   `-InterSearchF 64` gate; plus
-  `structural_inter_search64_interintra.obu`, 333 B, the P2-15b decoded
-  inter-intra stream (artifact F2): top-left 32x32 leaf II (mode DC,
+  `structural_inter_search64_interintra.obu`, 323 B at P3-10 8a5fcc3
+  (re-baselined from the P2-15b 333 B stream; sha 5d47245b...d013ee), the
+  decoded inter-intra stream (artifact F2): top-left 32x32 leaf II (mode DC,
   non-wedge), interintra_cdf + wedge_interintra flag 0, SPS `...9c 30 21`,
   11-byte V6 header 30 e0 20 00 00 43 64 00 00 00 80, 4 dtrace8 rows /
-  10 candidates; ffmpeg decodes 12,288 B = 2 frames, 6/6 planes vs committed
-  inter_search64_interintra_recon.raw (12,288 B); libaom 0/12,288;
-  `-InterSearchII 64` gate). All one tile; no lossless artifact yet.
+  10 candidates (BL/BR now NEWMV (16,-28) drl 0/1 under the full-RD
+  decision; dtrace8 row3 changed); ffmpeg decodes 12,288 B = 2 frames, 6/6
+  planes vs committed inter_search64_interintra_recon.raw (12,288 B at
+  8a5fcc3 sha 4b27786b...20f3d); P3-10 21/21 decode gates exit 0 under
+  ffmpeg 8.0.1; F2 libaom 0/12,288; `-InterSearchII 64` gate). All one
+  tile; no lossless artifact yet.
 - **Encoder state:** no end-to-end encode path. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b

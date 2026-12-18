@@ -1106,4 +1106,47 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  md_update_all_neighbour_arrays_multiple + eval_sub_depth_skip_cond1 +
  real NSQ/neighbour callbacks (PD0/LPD1 arms deferred to P4; P3-9a Section
  17 rows stay additive). P3-10 switch-over in flight; next P3-10 ->
- P3-9b -> P4 -> P5 -> P6 -> P7.
+  P3-9b -> P4 -> P5 -> P6 -> P7.
+ P3-10 LANDED (8a5fcc3, 2026-12-18): full-RD inter switch-over + n8 >>2 fix
+ + deliberate re-baseline; 25 files +1,516/-110. inter_decision.{h,cpp}:
+ runStage0 keeps P2 MDS0 fast pass then MDS1 per class -> MDS2 -> MDS3 ->
+ productFullModeDecision over the same buffers; configureFullRd = P3-7b
+ ENC_MR base inter cell (TXS on / TX_MODE_SELECT / setTxShortcutCtrls(0);
+ SSSE_MDS1; av1LambdaAssignMd bit-depth 8 -> full lambda 33,847 at q100;
+ bindRealFullLoopLeaves; q100 quant rows via l15_rc + invert_quant);
+ resetTxfmContext 0xFF + updateTxfmContextLeaf; skip decision on; TXT +
+ update-stats at P3 folds; pd_pass 0 multi-ref compound / 1 otherwise.
+ InterDecisionInput srcU/srcV; Cand/Trace full cost/dist/rate + tx/skip/
+ EOB/quant/recon-digest surface; inter_rate_bridge real token CDFs +
+ estimateCoefficients=true; runFullRdStages builds tx-org on first use
+ (bring-up bug: l19 F2 returned 0 while l6 chose leaf1=1 because l6's test
+ exe had buildTxOrg() via a static initializer and l19 did not; fixed;
+ l19 F2 now matches dtrace9 cases 25..28). n8 >>2 in rd_cost.cpp:188-189 +
+ main_p3rd.c 4 fixture sites; Section 17 banner part_depth x20 -> x34.
+ Re-baseline: expected_p3rd 100,566 -> 100,578 B / 1,112 rows, 21 changed
+ rows (fc_txsz 0,13,14; fc_txsz_wrap 1,2,4,5,6,7,8,9; fc_full 7..13,20;
+ full_tx 4,5), 0 appended, sha 93F41E0E...B1530CA8; expected_rdo 665,380 ->
+ 672,981 B / 6,586 -> 6,615 lines (first 6,585 rows byte-identical incl.
+ Sections 1-13,16 + pi_seg; 1 changed = dtrace8 row3; +29 dtrace9 rows
+ Section 19), sha 53897685...03FDF0F; only artifact F2 changed 333 -> 323
+ B sha 5d47245b...f36d013ee + raw 12,288 B sha 4b27786b...550120f3d; 20
+ other artifacts unchanged; 21/21 decode gates exit 0 content 1:1 under
+ ffmpeg 8.0.1 + libaom F2 0/12,288. RED quoted (forced_inter_driver:322
+ 96060958 != 88464611; p2_12:318/:400; p2_14a:180/:189; p2_14b:154;
+ p2_13:337; p2_15_ii:239/:308; l19 F2 REQUIRE(tuSize>0) 0>0; n8 M1 l16 3/8
+ failed/221). GREEN l6 423/423 / 564,447; l19 28/28 / 84,029; l16 P3-1 8/8
+ / 8,432; ctest 20/20 @ 376.43 s. M1-M7 mutations killed (M7
+ call-removal-only survived on 2x2 grid; invalid-fill variant
+ discriminating). Deviations/handoff: emitter still writes fixed skip=0/
+ DCT_DCT/TX_64X64-32x32 syntax; full-RD skip/TX/EOB/coeff state carried on
+ ClBlk/trace but not emitted -> P4-3; F2 stays decodable because BL/BR are
+ SIMPLE NEWMV on the same emission path; TXT/stats/lossless at P3 folds;
+ IFS MDS0-only; C/C2 not in dtrace9 (pinned by l19 full-cost asserts + cmp
+ 16/17 fast rows); txfm 0xFF vs decoder 64 equivalent in fixture world;
+ dtrace9 measured port pins (compiled-SVT oracle remains dtrace..dtrace8 +
+ cmp/pi_seg). Lead-verified at 8a5fcc3: GATE 920,805/442 diff 0; golden_rdo
+ 672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+ 100,578/1,112 diff 0; 21 .obu + 10 raws clean (F2 323 B sha 5d47245b...);
+ all 12 decode gates exit 0 content 1:1. P3 added non-test src lines 4,498
+ (3,644 + 854); remainder >= 5,121 nb. P3-9b in flight; next P3-9b -> P3
+ close -> P4-1/P4-2/P4-8/P4-11 -> P4-3 -> ... -> P5 -> P6 -> P7.

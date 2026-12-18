@@ -8281,6 +8281,102 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   >>2 fix + re-baseline; expected_rdo Sections 14-15 + cmp 16/17 +
   pi_seg; new dtrace9; artifacts + decode gates); P3-10 -> P3-9b -> P4 ->
   P5 -> P6 -> P7.
+  P3-10 8a5fcc3 LANDED (2026-12-18): full-RD inter switch-over + n8 >>2 fix
+  + deliberate re-baseline; 25 files, +1,516/-110. src/l6_pipeline/
+  inter_decision.{h,cpp}: runStage0 keeps P2 MDS0 fast pass ("trace") then
+  runs MDS1 per class -> MDS2 -> MDS3 -> productFullModeDecision over the
+  same buffers; configureFullRd = P3-7b ENC_MR base inter cell (TXS on /
+  TX_MODE_SELECT / setTxShortcutCtrls(0); SSSE_MDS1; av1LambdaAssignMd
+  bit-depth 8 -> full lambda 33,847 at q100; real l3/l16 leaves via
+  bindRealFullLoopLeaves; q100 quant rows via l15_rc + invert_quant);
+  resetTxfmContext (0xFF) + updateTxfmContextLeaf per leaf; skip decision
+  on; TXT + update-stats stay at P3 folds (mds_do_txt=0/txtEnabled=0,
+  updateSkipCtxDcSignCtx=0); pd_pass 0 for multi-ref compound cells, 1
+  otherwise. InterDecisionInput gained srcU/srcStrideU/srcV/srcStrideV
+  (chroma full loop); Cand/Trace gained full cost/dist/rate + tx/skip/EOB/
+  quant/recon-digest surface; buildTrace/fillClBlk carry full-RD chosen/
+  block; trace-only APIs remain fast-only. inter_rate_bridge.cpp: real
+  coefficient token CDFs copied from ec (eobFlag16..1024, txbSkip,
+  coeffBaseEob/Base, eobExtra, dcSign, coeffBr) and
+  in.estimateCoefficients=true. runFullRdStages builds tx-org on first use:
+  buildTxOrg() - FOUND BY BRING-UP: l19 F2 returned 0 while l6 chose
+  leaf1=1; hashes showed identical inputs/pred/residual but l6 [COST] txd=1
+  vs l19 txd=1 with different y-dist; l6 test exe had buildTxOrg() called
+  by a test-TU static initializer, l19 never did -> txOrg all-zero; fix
+  makes l19 F2 decisions match dtrace9 cases 25..28 exactly. n8 fix:
+  src/l16_rdo/rd_cost.cpp >>2 + main_p3rd.c 4 fixture sites >>2; Section 17
+  banner part_depth x20 -> x34 (verified 34 rows). l19
+  forced_inter_driver.cpp: srcU/srcV added at all sites; F2 aim table
+  updated (TL 3, TR 1, BL/BR 1 with NEWMV (16,-28), pred (26,-4)/(16,-28),
+  drl 0/1). Tests: l6 P2-10/11/13/14a/14b/15_ifs/15_ii + new
+  tests/p3_10_dtrace9.h (184 non-blank lines; DT9_CHECK + P3_DTRACE9_DUMP=1
+  re-dump); l19 test_forced_inter_driver, p2_12_compound_artifact,
+  p2_14a/14b, p2_15b updated to full costs/chosen. RED (quoted):
+  forced_inter_driver:322 96060958 != 88464611; p2_12:318 440606 != 274676,
+  :400 545849 != 379919; p2_14a:180 399226140 != 393728703, :189
+  655998313/492854633/353333054 vs fast; p2_14b:154
+  224202690/362496398/234494541/191234175 vs fast; p2_13:337 off BL/BR mode
+  13 == 16; p2_15_ii:239 254159525 == 254095732, :308 -262118 == 0; l19 F2
+  REQUIRE(tuSize>0) 0>0; n8 mutation M1 after fix: l16 -tc=*P3-1* 8 cases /
+  3 failed / 221 asserts (e.g. test_p3_1_full_cost.cpp:117 above 0 == 4).
+  GREEN: l6 423/423, 564,447 assertions (+2,157); l19 28/28, 84,029 (+2);
+  l16 P3-1 8/8 / 8,432; ctest 20/20 @ 376.43 s (also 375.70 s pre-cleanup).
+  GATE 920,805 B / 442 diff 0; golden_p2search 60,034/665 diff 0;
+  golden_p3rd and golden_rdo regenerate byte-identical. GOLDENS:
+  expected_p3rd 100,566 -> 100,578 B, 1,112 rows, 21 changed (fc_txsz
+  0,13,14; fc_txsz_wrap 1,2,4,5,6,7,8,9; fc_full 7..13,20; full_tx 4,5), 0
+  appended, sha 93F41E0E...B1530CA8. expected_rdo 665,380 -> 672,981 B,
+  6,586 -> 6,615 lines; first 6,585 rows byte-identical (Sections 1-13,16
+  incl. pi_seg and all pure-SVT rows); 1 existing row changed = dtrace8
+  row3; +29 dtrace9 rows appended (Section 19), measured pins replayed by
+  l6 tests; sha 53897685...03FDF0F. dtrace8 row3 (artifact F2 BR): full-RD
+  BL winner NEWMV (16,-28) feeds BR AMVP, so NEARESTMV=(36,-6)=-393180,
+  NEWMV=(16,-28) pred -1834992 drl1; meSad 146532->146314, refMvCount
+  2->3, weights {692,688,0,0}->{688,688,4,0}; fast costs
+  254376308/324473532 -> 254095732/324089713; fast argmin 0, full-RD winner
+  1. dtrace9 layout: dtrace9 case tag leaf nc lambda chosen fastChosen
+  fullCost totalRate fullDist skip txDepth txTypeY txTypeUv hasCoeff cntNz
+  reconY reconU reconV eobY[16] eobU[4] eobV[4] qdcY[16] qdcU[4] qdcV[4]
+  candFullCost[nc] candFastCost[nc] (72 tokens for nc=2; 16-hex 62-bit
+  FNV-1a digests). Cases 0 A; 1-4 B; 5-8 D; 9-12 D2; 13-16 E; 17-20 E2;
+  21-24 F1; 25-28 F2. ARTIFACTS/DECODE: ONLY F2 changed:
+  structural_inter_search64_interintra.obu 333 -> 323 B sha
+  5d47245b...f36d013ee (old 18a08d8e...F520896); inter_search64_interintra_
+  recon.raw 12,288 B sha 4b27786b...550120f3d (old e2daa337...DBE2AA). F2
+  BL/BR now NEWMV (16,-28) drl 0/1; all other searched artifacts chose the
+  same candidate as the fast argmin (their costs/recon unchanged, only l19
+  cost assertions moved); 9 keyframes + forced structural_inter_64* + 10
+  other searched artifacts unchanged. 21/21 tools/verify_decode4.ps1 gates
+  exit 0 content 1:1 under ffmpeg 8.0.1-full_build; F2 libaom-av1
+  cross-decode 12,288 B decoded, 0/12,288 differing. MUTATIONS (all
+  reverted): M1 rd_cost >>3: l16 3/8 failed/221; M2 full lambda 28883: l6
+  P2-10 8 asserts (chosenCost 96060958 == 95527891); M3 fast chooser in
+  buildTrace: 88464611 == 96060958; M4 TXS off: l6 P2-11 14 asserts
+  (40300699 == 28968883); M5 tx-org init removed: l19 F2 REQUIRE 0>0; M6
+  SSSE off: l6 P2-10 7 asserts (10047390 == 96060958, dist 50099 == 722080,
+  recon hashes differ); M7 txfm invalid fill 0xFF->0x00: l6 P2-11 (12982181
+  == 12956003, rate 47715 == 47311); call-removal-only M7 survived on 2x2
+  grid (TL 32x32 ctx maps to same getTxSizeBits branch as invalid >=32;
+  invalid-fill mutation discriminating, recorded). DEVIATIONS/HANDOFF:
+  emitter still writes fixed skip=0/DCT_DCT/TX_64X64-32x32 syntax; full-RD
+  skip/TX/EOB/coeff state is carried on ClBlk/trace but not emitted -> P4-3;
+  F2 stays decodable because BL/BR are SIMPLE NEWMV on the same emission
+  path; TXT/stats/lossless at P3 folds; IFS MDS0-only as before; C/C2 not
+  in dtrace9 (pinned by l19 full-cost asserts + cmp 16/17 fast rows); txfm
+  reset 0xFF vs decoder 64 equivalent in this fixture world; dtrace9 is
+  measured port pins (compiled-SVT oracle remains dtrace..dtrace8 +
+  cmp/pi_seg). nb: non-test src +854 (inter_decision.cpp 728, .h 52,
+  forced_inter_driver 49, inter_rate_bridge 19, rd_cost 6) -> cumulative P3
+  3,644 + 854 = 4,498; tests/header 314; generator tools 131 (incl. 51
+  golden data lines). Lead re-verified at 8a5fcc3: GATE 920,805/442 diff
+  0; golden_rdo 672,981/6,615 diff 0 (1 changed row + 29 appended vs
+  66765be); golden_p2search 60,034/665 diff 0; golden_p3rd 100,578/1,112
+  diff 0 (21 changed rows, 0 appended); 21 .obu + 10 raws clean; F2 323 B
+  sha 5d47245b..., raw 12,288 B sha 4b27786b...; all 12 decode gates exit
+  0 content 1:1. P3-9b in flight (full-MD test_split_partition +
+  svt_aom_pick_partition + tree recursion + real NSQ/neighbour callbacks;
+  PD0/LPD1 -> P4; P3-9a rows additive); next P3-9b -> P3 close -> P4-1/
+  P4-2/P4-8/P4-11 -> P4-3 -> P4-4.. -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference
