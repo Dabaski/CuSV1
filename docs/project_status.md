@@ -536,6 +536,27 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   64x64-only single-frame keyframe path; next P4-2 -> P4-3 generic SB walk
   + emitters -> P4-3b full-RD carried-state emission -> P4-4.. -> P5 ->
   P6 -> P7.
+  P4-2 b13fa88 + P4-3 4d79008 landed 2026-12-18. P4-2: level derivation
+  (doesLevelMatch + setBitstreamLevelTier; HdrLevelScs/HdrBitstreamLevel;
+  StreamConfig frameRate+level -> level_*/seq_tier; --level/--sps-max;
+  +302 nb; golden_p4lvl 52 rows / 2,462 B; golden_p4hdr 13 rows / 1,261 B;
+  structural_keyframe_sps720p.obu 169 B level 4.0; RED C2039 x3; M1/M2
+  mutations; ctest 21/21 @ 386.87 s; matrix 32). P4-3: generic keyframe
+  SB-grid walk all-NONE 64x64 leaves (encodeFrameKeyframeGridQ; DC_PRED;
+  skip=0 real residual; TX_64X64/TX_32X32; edge prediction counts +
+  visible-only residual; mono; trailing plane_mi_cols/rows clamp; CLI/ABI
+  geometry surface; +412 nb); 5 new artifacts + raws (128x64 2,153 B,
+  128x128 4,269 B, 192x128 6,443 B, 176x168 9,594 B, 128x64_mono 785 B);
+  total 27 .obu + 15 raws; RED compile C2664/C2665 + 176x144 libaom
+  'Corrupt frame detected' (has_rows/has_cols=0 bottom SB row; 2-symbol
+  partition_gather_vert_alike alias decodes symbol 0 as PARTITION_HORZ ->
+  all-NONE requires has_rows && has_cols; >=32-px partial edges ok 176x168;
+  <32-px refused); M1c clamp mutation killed; GREEN l6 428/428 / 634,023,
+  cli 10/10 / 35,195, ctest 21/21 @ 385.02 s; matrix PASS 37 (A21 B13 C3);
+  all five goldens diff 0; cumulative P4 2,246 nb. Not landed: 176x144 /
+  1280x720 full frames, P4-3b full-RD carried-state emission, P4-6
+  multi-frame. P4-3 tail + P4-3b in flight; resume P4-3 tail -> P4-3b ->
+  P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

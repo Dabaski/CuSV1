@@ -80,12 +80,22 @@ the CLI output for the 64x64 q100 fixture equals the committed
 `structural_keyframe_color32.obu` (165 B; mono `structural_keyframe_d64.obu`,
 440 B), `--recon` equals the committed CS4 F0 raw, and ffmpeg 8.0.1 decodes
 the `.obu`/`.ivf` with both libdav1d and libaom-av1 to the recon byte-for-byte.
-It is still a **64x64-only single-frame keyframe path**: other geometries and
-multi-frame encode are refused at the session until P4-3/P4-6; P4-1 also
-landed generic header/stream parameterization with a zero-invention oracle
-reproducing all 21 artifacts' headers byte-for-byte, and P4-11 the decode
-conformance matrix harness (30/30 rows PASS,
-`docs/conformance_matrix_2026-12-18.md`). The "M1" work stood up the encoder
+P4-2 added level derivation (`does_level_match`/`set_bitstream_level_tier`,
+`--level`/`--sps-max`, oracle `golden_p4lvl` 52 rows) and a 1280x720 SPS
+level-4.0 artifact; P4-3 added a generic keyframe SB-grid walk (all-NONE
+64x64 leaves, DC_PRED, real q100 residual, TX_64X64 luma / TX_32X32 chroma,
+trailing `plane_mi_cols/rows` clamp) for 128x64, 128x128, 192x128, 176x168
+and 128x64 mono (5 new artifacts + recons, decode-gated under both decoders);
+64x64 keeps the pinned decision walks. Total committed artifacts are now
+**27 .obu + 15 raw**. It is still a **single-frame keyframe-only path**: the
+tree is forced all-NONE (no split/vartx/tx-size/filter-intra), 176x144 and
+1280x720 full frames are refused for now (P4-3 tail), and multi-frame,
+full-RD carried-state emission, tile config, lossless, 10-bit and rate
+control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
+header/stream parameterization with a zero-invention oracle reproducing all
+21 artifacts' headers byte-for-byte, and P4-11 the decode conformance matrix
+harness (**37/37 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
+"M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,
 l8), the forced 64x64 inter emission walk + l19 two-frame driver +

@@ -1227,3 +1227,66 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  P4-3 generic SB walk + A5 keyframe/multi-SB emitters (forced-tree artifacts
  128x128, 128x64, 192x128, 176x144; drop 64x64 refusal) -> P4-3b full-RD
  carried-state emission -> P4-4.. -> P5 -> P6 -> P7.
+ P4-2 b13fa88 LANDED 2026-12-18: level derivation (doesLevelMatch 9 +
+ setBitstreamLevelTier 123 verbatim; HdrBitstreamLevel/HdrLevelScs;
+ StreamConfig frameRate+level -> level_*/seq_tier; --level/--sps-max; 302
+ nb). New oracle golden_p4lvl 52 rows / 2,462 B sha 5C281624...63A75E15
+ (id maxW maxH fps explicitLevel major minor tier op; op=32; chain 2.0..6.2
+ + dimensional/rate boundaries incl. 1280x720 153/154, 1920x1080 68/69,
+ default {9,3}->31, explicit 20..63); golden_p4hdr 12 -> 13 rows / 1,261 B
+ sha 1AC9FC80...0C677A first 12 byte-identical; structural_keyframe_sps720p
+ .obu 169 B sha B8B6FA94...B44946F8 (SPS max 1280x720, seq_level_idx 8 =
+ 4.0, tier 0, coded 64x64 fso=1; ffmpeg + libaom decode 6,144 B 0
+ differing; matrix B-07/B-08). RED C2039 HdrLevelScs/level/frameRate;
+ mutations M1 fps bound 60->59 (4 failed), M2 level_minor+1 (12 failed);
+ GREEN l7 108/108 / 98,240, l8 51/51 / 7,774, cli 9/9 / 2,283, ctest 21/21
+ @ 386.87 s; matrix 32.
+ P4-3 4d79008 LANDED 2026-12-18: generic keyframe SB-grid walk (all-NONE
+ forced tree) + multi-SB / partial-edge artifacts, CLI/ABI geometry
+ surface, decode gates (+412 nb; l6 221, l7 32, l20 150, cli 9):
+ encodeFrameKeyframeGridQ all-NONE 64x64 leaves raster SB order, DC_PRED
+ luma+UV, skip=0 real q100 residual, TX_64X64 luma + TX_32X32 chroma, edge
+ prediction counts + visible-only residual, mono; trailing
+ plane_mi_cols/rows clamp on writeBlockCoeffs/readBlockCoeffs (default 0 =
+ pre-P4-3; reference get_txb_ctx :258-261 clamp, NA full extent);
+ 64x64 keeps pinned walks, other geometries runKeyframeGrid; 5 new
+ artifacts + raws: 128x64 2,153 B sha 8D79C8BE... + raw 12,288; 128x128
+ 4,269 B sha 1B81F225... + raw 24,576; 192x128 6,443 B sha 74D24583... +
+ raw 36,864; 176x168 9,594 B sha A18F4FC3... + raw 44,352 (3x3 SBs,
+ partial 48-px right / 40-px bottom); 128x64_mono 785 B sha 351578D4... +
+ raw 8,192; total 27 .obu + 15 raws. Oracle: independent l7 read-back +
+ ecFrameCdfsEqual + full-tile consumption; all 5 decode ffmpeg 8.0.1
+ libdav1d AND libaom-av1 0 differing vs recon (matrix B-09..B-13); matrix
+ PASS 37 FAIL 0 SKIP 0 (A21 B13 C3). RED: compile C2664/C2665; decode first
+ 176x144 all-NONE attempt: libaom 'Corrupt frame detected' (0 bytes),
+ libdav1d 38,016 B diff=4198 first=22528 (=176*128), read-back CHECK(1==0)
+ - root cause bottom SB row has_rows=0 and reference 2-symbol
+ partition_gather_vert_alike alias decodes symbol 0 as PARTITION_HORZ so a
+ 64x64 NONE leaf is not signalable at a 16-px bottom row; resolution
+ all-NONE requires has_rows && has_cols, >=32-px partial edges stay
+ all-NONE (176x168), <32-px edges refused (176x144, 1280x720). Mutation M1c
+ clamp loosened +4 mi units: 176x168 diff=15103 first=11392, l6 7,821
+ failed of 66,777. GREEN l6 pipeline 428/428 / 634,023; cli 10/10 / 35,195;
+ l7 108/108 / 98,240; ctest 21/21 @ 385.02 s. Lead-verified at 4d79008:
+ GATE 920,805/442 diff 0; golden_rdo 672,981/6,615 diff 0; p2search
+ 60,034/665 diff 0; p3rd 118,071/1,154 diff 0; p4hdr 1,261/13 diff 0;
+ p4lvl 2,462/52 diff 0; 27 .obu + 15 raws clean; ctest -R cli|l7_entropy|
+ l8_bitstream 3/3; matrix re-run PASS 37. Cumulative P4 non-test src added
+ 2,246 nb (490 + 1,042 + 302 + 412). Deviations: P4-3 is the coherent
+ smaller slice - verbatim write_modes_b/sb/ec_update_neighbors/set_mi_row_
+ col NOT landed (composed equivalent over l7 writers; no compiled-SVT
+ symbol oracle); all-NONE 64x64 leaves only (no split/vartx/tx-size/
+ filter-intra; DC_PRED; 8-bit; 4:2:0/mono; TX_64X64/TX_32X32; single frame,
+ single tile; q 1..255, artifacts q100); 176x144 and 1280x720 full frame
+ NOT landed (1280x720 level 4.0 only via 64x64-frame artifact);
+ DcSignLevelCoeffNa above/left 64 mi units must grow to 1024 for 4096-px
+ rows; new geometries .obu decode-gated only, no IVF matrix row; ABI 0.4.0;
+ Av1GpuCfg tail fields additive; tier always 0; {9,3}->31 only via pure
+ oracle; StreamConfig frameRate+level replaces levelMajor/Minor. Handoff:
+ P4-3 tail recursive partition tree for sub-32-px edges -> 176x144 +
+ 1280x720; P4-3b full-RD carried-state emission (skip/TX/txType/EOB/coeff)
+ vs fixed skip=0/DCT_DCT/TX_64X64-32x32, named re-baseline where full-RD
+ chosen differs; P4-4 tile config refused; P4-6 multi-frame/session/RPS
+ untouched; P4-9 qp 0 refused; P4-10 10-bit refused; P4-12 rate control
+ refused. NEXT: P4-3 tail (in flight) -> P4-3b (in flight) -> P4-4/P4-6 ->
+ P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.

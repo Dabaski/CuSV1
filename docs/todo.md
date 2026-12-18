@@ -8555,6 +8555,121 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   non-test src added 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs
   only. NEXT: P4-2 level derivation -> P4-3 generic SB walk + emitters ->
   P4-3b full-RD carried-state emission -> P4-4.. -> P5 -> P6 -> P7.
+  P4-2 b13fa88 LANDED level derivation 2026-12-18: doesLevelMatch (9 nb) +
+  setBitstreamLevelTier (123 nb) verbatim; HdrBitstreamLevel + HdrLevelScs;
+  StreamConfig.levelMajor/Minor replaced by frameRate + level; buildSeqHeader
+  derives level_*/seq_tier; --level / --sps-max WxH CLI + Av1GpuCfg tail
+  level/max_width/max_height; 302 nb non-test src (l7 181, l8 31, l20 50,
+  cli 40). New oracle golden_p4lvl 52 rows / 2,462 B sha
+  5C281624...63A75E15 (id maxW maxH fps explicitLevel major minor tier op;
+  op = count of the 32 operating points with identical {level,tier} = 32);
+  rows cover chain 2.0..6.2, luma-pel/dim-mult/display-rate boundaries
+  (512x289, 704x397, 1088x613, 1377x774, 2049x1152, 4096x2177, 6144x384 vs
+  6145x300, 8192x1088 vs 8193x1087, 30 vs 30.001, 64x64 1080/1081, 1280x720
+  153/154, 1920x1080 68/69), default {9,3}->idx31 (8192x4352@121), explicit
+  20/23/30/33/40/41/43/50/53/60/62/63; files p4lvl_shims.h, extract_p4lvl.ps1,
+  svt_p4lvl_gen.c, main_p4lvl.c, expected_p4lvl.txt, composition.c svtd cell.
+  golden_p4hdr 12 -> 13 rows / 1,155 -> 1,261 B sha 1AC9FC80...0C677A, first
+  12 byte-identical (cell kf_sps720p_64x64_q100 = 1280x720 max, explicit
+  level 4.0, fso=1). Artifact structural_keyframe_sps720p.obu 169 B sha
+  B8B6FA94...B44946F8: SPS max 1280x720, seq_level_idx 8 = level 4.0, tier
+  0, coded frame 64x64 (fso=1); ffprobe level=8 width=64 height=64; ffmpeg
+  8.0.1 libdav1d + libaom-av1 decode 6,144 B, F0.Y/U/V 0 differing vs CS4
+  recon; matrix B-07/B-08. RED: l7 test_p4_2_level.cpp(61) error C2039
+  'HdrLevelScs': is not a member of 'entropy' (+C2065/C2146); l8
+  test_p4_1_header_config.cpp(173) error C2039 'level': is not a member of
+  'bitstream::StreamConfig'; test_p4_2_level.cpp(36) error C2039 'frameRate'.
+  Mutations: M1 4.1 fps bound 60.0->59.0: P4-2 l7 filter 3 cases | 2 passed |
+  1 failed, 539 asserts | 535 passed | 4 failed (1280x720_153 5==4,
+  1920x1080_68 5==4/0==1); M2 level_minor+1: l8 P4-2 filter 2 cases | 0
+  passed | 2 failed, 47 asserts | 35 passed | 12 failed. GREEN l7 108/108 /
+  98,240; l8 51/51 / 7,774; cli 9/9 / 2,283; full ctest 21/21 @ 386.87 s;
+  matrix PASS 32 (A21 B8 C3). P4-3 4d79008 LANDED generic keyframe SB-grid
+  walk (all-NONE forced tree) + multi-SB / partial-edge artifacts, CLI/ABI
+  geometry surface, decode gates: 412 nb non-test src (l6 221, l7 32, l20
+  150, cli 9). src/l6_pipeline/pipeline.{h,cpp} encodeFrameKeyframeGridQ:
+  all-NONE 64x64 leaves raster SB order, DC_PRED luma+UV, skip=0 real q100
+  residual, TX_64X64 luma + TX_32X32 chroma, edge prediction counts +
+  visible-only residual, mono; src/l7_entropy/entropy.{h,cpp}: trailing
+  plane_mi_cols/rows clamp on writeBlockCoeffs/readBlockCoeffs (default 0 =
+  pre-P4-3; reference get_txb_ctx :258-261 clamp, NA update full extent);
+  src/l20_api: 64x64 keeps pinned decision walks, other geometries
+  runKeyframeGrid, genericGeometrySupported, real recon dims; tools/cli
+  usage/version; tests l6 test_p4_3_keyframe_grid.cpp 3 cases / 66,777,
+  test_cli +144 nb; matrix script + doc. Artifacts added (5 .obu + 5 raws;
+  existing 21 .obu + 10 raws byte-identical): 128x64 2,153 B sha
+  8D79C8BE...B89C69D + raw 12,288; 128x128 4,269 B sha 1B81F225...5AD3A4 +
+  raw 24,576; 192x128 6,443 B sha 74D24583...C23A3A + raw 36,864; 176x168
+  9,594 B sha A18F4FC3...C17B47 + raw 44,352 (3x3 = 9 SBs, partial right
+  48-px / bottom 40-px edge SBs); 128x64_mono 785 B sha
+  351578D4...E63AA8 + raw 8,192. Total 27 .obu + 15 raws (21 + 1 P4-2 + 5
+  P4-3; raws 10 + 5). Oracle: independent l7 read-back (readPartition/
+  readSkip/readKfLumaMode/readUvMode/readBlockCoeffs vs encoder decisions/
+  eob/coeffs) + ecFrameCdfsEqual + full-tile consumption in l6 test; all 5
+  artifacts decode under ffmpeg 8.0.1 libdav1d AND libaom-av1 with 0
+  differing bytes vs committed recon (matrix B-09..B-13); matrix PASS 37
+  FAIL 0 SKIP 0 (A21 B13 C3). RED: (1) compile pipeline.cpp(2645)/(2706)
+  error C2664 writeBlockCoeffs transforms::TxType -> entropy::TxType;
+  test_p4_3_keyframe_grid.cpp(147)/(162) error C2665 readBlockCoeffs
+  overload. (2) decode: first all-NONE 176x144 attempt: libaom-av1 'Failed
+  to decode frame: Corrupt frame detected' / 'Failed to decode tile data'
+  (0 bytes); libdav1d decoded 38,016 B diff=4198 first=22528 (=176*128,
+  luma row 128 = bottom SB row); read-back CHECK(1 == 0) at readPartition
+  for the 3 bottom-row SBs. Root cause: bottom SB row has has_rows=0;
+  reference 2-symbol partition_gather_vert_alike alias decodes symbol 0 as
+  PARTITION_HORZ, so a 64x64 NONE leaf is NOT signalable; 176x144 bottom
+  row is only 16 px (<32). Resolution: all-NONE requires has_rows &&
+  has_cols on every SB root; >=32-px partial edges stay all-NONE (176x168);
+  <32-px edges refused (176x144, 1280x720 frame). (3) Mutation M1c
+  (write-side clamp loosened +4 mi units): 176x168 decode diff=15103
+  first=11392 (=176*64+128, partial right-edge SB row1); l6 P4-3 filter 3
+  cases | 2 passed | 1 failed, 66,777 asserts | 58,956 passed | 7,821
+  failed. Killed. GREEN l6 pipeline full 428/428 / 634,023 (was 425 cases);
+  cli 10/10 / 35,195; l7 108/108 / 98,240; full ctest 21/21 @ 385.02 s
+  (l4_intra 270.55 s, l5_motion 22.79 s); GATE 920,805/442 diff 0;
+  golden_p4hdr 13 / golden_p4lvl 52 unchanged; rdo/p2search/p3rd untouched.
+  Lead-verified at 4d79008: GATE 920,805/442 diff 0; golden_rdo 672,981/
+  6,615 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd 118,071/
+  1,154 diff 0; golden_p4hdr 1,261 B / 13 rows diff 0; golden_p4lvl 2,462 B
+  / 52 rows diff 0; 27 .obu + 15 raws clean; ctest -R cli|l7_entropy|
+  l8_bitstream 3/3; matrix re-run PASS 37 FAIL 0 SKIP 0. NB: P4-2 302 nb,
+  P4-3 412 nb; cumulative P4 non-test src added 2,246 nb (P4-1 490 + P4-8
+  1,042 + P4-2 302 + P4-3 412; P4-11 tools/docs only). DEVIATIONS/RISKS:
+  P4-3 is the coherent smaller slice: verbatim write_modes_b (449) +
+  write_modes_sb (125) + ec_update_neighbors (58) + set_mi_row_col (39) NOT
+  landed; walk is composed equivalent of write_modes_b keyframe arm over
+  landed l7 writers; no compiled-SVT symbol oracle (oracle = l7 read-back +
+  CDF equality + ffmpeg/libaom decode+recon equality); forced tree all-NONE
+  64x64 leaves only (no split/vartx/tx-size/filter-intra; DC_PRED only;
+  8-bit; 4:2:0 or mono; TX_64X64/TX_32X32; single frame, single tile; q
+  1..255, artifacts q100); 176x144 NOT landed; 1280x720 full frame NOT
+  landed (same + DcSignLevelCoeffNa above/left 64 mi units need growth to
+  1024 for 4096-px rows); 1280x720 level 4.0 covered by P4-2 64x64-frame
+  artifact only; 64x64 through the session still uses pinned decision walk
+  so committed 64x64 artifacts/CLI gates stay byte-identical; new
+  geometries .obu decode-gated only, .ivf carries same TU but no
+  new-geometry IVF matrix row; ABI version stays 0.4.0; Av1GpuCfg tail
+  fields level/max_width/max_height additive (source-compatible, not
+  binary-compatible with pre-P4-2 callers); seq tier always 0 (reference
+  hardcodes main tier); {9,3}->31 reachable only via pure oracle;
+  StreamConfig.levelMajor/Minor replaced by frameRate+level (P4-1 oracle
+  feeds parsed level explicitly; 21/21 artifacts still byte-identical);
+  P4-3b (full-RD carried-state emission), P4-6 F0 4-frame all-intra NOT
+  reached. P4-3 tail/P4-3b HANDOFF: P4-3 tail = recursive partition tree for
+  sub-32-px edges (SPLIT at has_rows/has_cols false to 16x16 leaves;
+  gathered 2-symbol aliases SPLIT/HORZ; filter-intra flag for <=32x32;
+  TX_16X16 luma / TX_8X8 chroma; chroma 8x8 prediction at 4:2:0; edge clamp
+  for smaller TUs) -> unlocks 176x144 + 1280x720; then verbatim
+  write_modes_b/sb/ec_update_neighbors/set_mi_row_col port if required.
+  P4-3b = emit carried full-RD block state (InterDecisionTrace/ClBlk:
+  skip, tx_depth, txTypeY/Uv, eobY/Uv, quant, blockHasCoeff, cntNzCoeff,
+  coeff tokens) instead of fixed skip=0/DCT_DCT/TX_64X64-32x32; where
+  full-RD chosen differs from fixed syntax -> named re-baseline (keep 9
+  keyframes + forced structural_inter_64* unless their state differs).
+  P4-4 tile config refused; P4-6 multi-frame/session/RPS untouched; P4-9 qp
+  0 refused; P4-10 10-bit refused; P4-12 rate control refused. NEXT: P4-3
+  tail (in flight) -> P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/
+  P4-12 -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

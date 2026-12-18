@@ -255,6 +255,20 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-2/P4-3 additions (2026-12-18, `b13fa88`/`4d79008`).**
+    `structural_keyframe_sps720p.obu` (169 B; 1280x720 max, seq_level_idx 8 =
+    level 4.0, tier 0, coded 64x64 fso=1) decodes under ffmpeg 8.0.1
+    libdav1d and libaom-av1 to 6,144 B with F0.Y/U/V 0 differing vs CS4
+    recon (matrix B-07/B-08). Five new multi-SB keyframe artifacts decode
+    under both decoders with 0 differing bytes vs their committed recons
+    (matrix B-09..B-13): 128x64 2,153 B, 128x128 4,269 B, 192x128 6,443 B,
+    176x168 9,594 B (3x3 SBs, partial 48-px right / 40-px bottom edges),
+    128x64 mono 785 B. 176x144 and 1280x720 full frames are refused: a
+    bottom SB row with `has_rows=0`/`has_cols=0` makes a 64x64 NONE leaf
+    unsignalable (the reference 2-symbol `partition_gather_vert_alike`
+    alias decodes symbol 0 as PARTITION_HORZ) until the P4-3 tail recursive
+    split lands. Matrix now **37/37 PASS** (A 21, B 13, C 3); 27 .obu + 15
+    raw committed, all killed mutations recorded in the commits.
 - **P4-11 decode conformance matrix harness (2026-12-18, `4ccbca6`).**
     `tools/verify_stream.ps1` + `tools/conformance_matrix.ps1` now run the
     full matrix: **30/30 rows PASS, 0 FAIL, 0 SKIP** (Section A: 21

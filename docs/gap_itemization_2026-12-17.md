@@ -363,6 +363,22 @@
 > only. Still 64x64-only single-frame keyframe path with fixed emission
 > syntax; A4 unported >= 4,817 nb -> P3-6b/7c/8b + P4-2/P4-3 (generic SB
 > walk + emitters + full-RD carried-state emission) -> P4-4.. -> P5/P6.**
+> **UPDATE 26 (2026-12-18, morning): P4-2 b13fa88 + P4-3 4d79008 landed
+> (+302 + 412 nb; cumulative P4 non-test src added 2,246 nb). P4-2 level
+> derivation (doesLevelMatch 9 + setBitstreamLevelTier 123; HdrLevelScs;
+> StreamConfig frameRate+level -> level_*/seq_tier; golden_p4lvl 52 rows /
+> 2,462 B sha 5C281624...; golden_p4hdr 13 rows / 1,261 B;
+> structural_keyframe_sps720p.obu 169 B level 4.0). P4-3 generic keyframe
+> SB-grid walk all-NONE 64x64 leaves (encodeFrameKeyframeGridQ; DC_PRED;
+> skip=0 real residual; TX_64X64/TX_32X32; edge prediction counts +
+> visible-only residual; trailing plane_mi_cols/rows clamp; CLI/ABI
+> geometry surface); 5 new artifacts + raws (128x64 2,153 B; 128x128
+> 4,269 B; 192x128 6,443 B; 176x168 9,594 B; 128x64_mono 785 B); 27 .obu +
+> 15 raws; matrix PASS 37 FAIL 0 SKIP 0 (A21 B13 C3); all six goldens diff
+> 0; ctest 21/21 @ 385.02 s; l6 428/428 / 634,023; cli 10/10 / 35,195.
+> Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
+> geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
+> P4-4.. remain.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

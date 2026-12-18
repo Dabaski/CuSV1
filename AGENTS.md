@@ -365,8 +365,10 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 379.86 s at P4-11 4ccbca6 (2026-12-18)**
-  (20/20 @ 376.43 s at P3-10 8a5fcc3; 20/20 @ 376.53 s at P3-9b 016b5d7;
+- **ctest: 21/21 passed, 0 failed, 385.02 s at P4-3 4d79008 (2026-12-18)**
+  (21/21 @ 386.87 s at P4-2 b13fa88; 21/21 @ 379.86 s at P4-11 4ccbca6;
+  21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
+  20/20 @ 376.53 s at P3-9b 016b5d7;
   (measured 2026-12-17 at 8ffa80f: 382.98 s;
   earlier runs this day: 399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at
   fb556f1, 387.69 s at 0759629, 398.47 s at 1a8579e, 398.00 s at bd6bc12;
@@ -521,13 +523,67 @@ ceiling, not a working encoder.
   64x64 q100 gate is color32 (165 B)/d64 (440 B); q0/10-bit/crf refused
   (P4-9/P4-10/P4-12); level carried 2.0 (P4-2); test scratch
   build/cli_test_tmp (sandbox EACCES on %TEMP%). Cumulative P4 non-test src
-  added 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs only. NEXT:
-  P4-2 level derivation -> P4-3 generic SB walk + A5 keyframe/multi-SB
-  emitters -> P4-3b full-RD carried-state emission -> P4-4.. -> P5 -> P6
-  -> P7.
+  added 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs only. P4-2
+  b13fa88: level derivation (doesLevelMatch 9 + setBitstreamLevelTier 123
+  verbatim; HdrBitstreamLevel/HdrLevelScs; StreamConfig frameRate+level ->
+  level_*/seq_tier; --level/--sps-max; 302 nb) + golden_p4lvl 52 rows /
+  2,462 B sha 5C281624...63A75E15 (chain 2.0..6.2 + dim/rate boundaries
+  incl. 1280x720 153/154, 1920x1080 68/69, default {9,3}->31) and
+  golden_p4hdr 12 -> 13 rows / 1,261 B sha 1AC9FC80...0C677A (first 12
+  byte-identical) + structural_keyframe_sps720p.obu 169 B sha
+  B8B6FA94...B44946F8 (SPS max 1280x720, level 4.0, tier 0, coded 64x64
+  fso=1; ffmpeg + libaom 6,144 B 0 differing); RED C2039 x3; M1 fps bound
+  60->59 (4 failed), M2 level_minor+1 (12 failed); l7 108/108 / 98,240,
+  l8 51/51 / 7,774, cli 9/9 / 2,283, ctest 21/21 @ 386.87 s; matrix 32.
+  P4-3 4d79008: generic keyframe SB-grid walk all-NONE 64x64 leaves
+  (encodeFrameKeyframeGridQ; DC_PRED luma+UV; skip=0 real q100 residual;
+  TX_64X64 luma + TX_32X32 chroma; edge prediction counts + visible-only
+  residual; mono; trailing plane_mi_cols/rows clamp in writeBlockCoeffs/
+  readBlockCoeffs (default 0 = pre-P4-3; reference get_txb_ctx :258-261
+  clamp, NA full extent); 64x64 keeps pinned walks, other geometries
+  runKeyframeGrid; +412 nb) + 5 new artifacts/raws (128x64 2,153 B sha
+  8D79C8BE...; 128x128 4,269 B sha 1B81F225...; 192x128 6,443 B sha
+  74D24583...; 176x168 9,594 B sha A18F4FC3... (3x3 SBs, partial 48-px
+  right / 40-px bottom); 128x64_mono 785 B sha 351578D4...); total 27
+  .obu + 15 raws; read-back oracle + ecFrameCdfsEqual + full-tile
+  consumption; all 5 decode ffmpeg 8.0.1 libdav1d AND libaom-av1 0
+  differing vs recon; matrix PASS 37 FAIL 0 SKIP 0 (A21 B13 C3). RED:
+  compile C2664/C2665; decode first 176x144 all-NONE attempt: libaom
+  'Corrupt frame detected' / 'Failed to decode tile data' (0 bytes),
+  libdav1d 38,016 B diff=4198 first=22528 (=176*128) - bottom SB row
+  has_rows=0 and reference 2-symbol partition_gather_vert_alike alias
+  decodes symbol 0 as PARTITION_HORZ so a 64x64 NONE leaf is not
+  signalable at a 16-px bottom row; resolution all-NONE requires has_rows
+  && has_cols, >=32-px partial edges stay all-NONE (176x168), <32-px edges
+  refused (176x144, 1280x720); M1c clamp loosened +4 mi units: 176x168
+  diff=15103 first=11392, l6 7,821 failed of 66,777. GREEN l6 pipeline
+  428/428 / 634,023; cli 10/10 / 35,195; l7 108/108 / 98,240; ctest 21/21
+  @ 385.02 s. Lead-verified at 4d79008: all six goldens diff 0 (primitives
+  920,805/442; rdo 672,981/6,615; p2search 60,034/665; p3rd 118,071/1,154;
+  p4hdr 1,261/13; p4lvl 2,462/52); 27 .obu + 15 raws clean; ctest -R
+  cli|l7_entropy|l8_bitstream 3/3; matrix re-run PASS 37. Cumulative P4
+  non-test src added 2,246 nb (490 + 1,042 + 302 + 412; P4-11 tools/docs
+  only). Handling deviations: verbatim write_modes_b (449)/write_modes_sb
+  (125)/ec_update_neighbors (58)/set_mi_row_col (39) not landed (composed
+  equivalent over l7 writers; no compiled-SVT symbol oracle); all-NONE
+  64x64 leaves only (DC_PRED; TX_64X64/TX_32X32; 8-bit; 4:2:0/mono; single
+  frame, single tile; q 1..255); 176x144 and 1280x720 full frame not landed
+  (1280x720 level 4.0 only via 64x64-frame artifact; DcSignLevelCoeffNa
+  above/left 64 mi units must grow to 1024 for 4096-px rows); new
+  geometries .obu decode-gated only; ABI 0.4.0; Av1GpuCfg tail fields
+  additive; tier always 0; {9,3}->31 only via pure oracle; StreamConfig
+  frameRate+level replaces levelMajor/Minor. NEXT: P4-3 tail recursive
+  partition tree (sub-32-px edges -> 176x144/1280x720) -> P4-3b full-RD
+  carried-state emission (skip/TX/txType/EOB/coeff; named re-baseline where
+  full-RD chosen differs) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
+  P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
-  (Av1GpuEnc C ABI + av1_gpu_cli, 64x64 single-frame keyframe only); see
-  the P4 bullet above. The M1 seam
+  (Av1GpuEnc C ABI + av1_gpu_cli); P4-3 extended it to a generic keyframe
+  SB-grid walk for 128x64/128x128/192x128/176x168/128x64 mono (all-NONE
+  64x64 leaves, DC_PRED, real q100 residual; 64x64 keeps the pinned
+  decision walks); still single-frame keyframe-only, no inter/multi-frame
+  path, no full-RD carried-state emission, no tile config; see the P4
+  bullet above. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
   quantizeInvQuantizeAdapter (TX_16X16 only), b702e2e a3 chroma ref-copy at
