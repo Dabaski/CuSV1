@@ -40,3 +40,36 @@ TEST_CASE("build keyframe rc carriers wires the encoder params into the RC carri
     CHECK(rcCtl.optimalBufferLevel > 0);
     CHECK(rcCtl.maximumBufferSize > 0);
 }
+
+// P4-12b-1: the keyframe pick entry. buildKeyframeRcCarriers (P4-12a) wires
+// the config-derived carrier fields; the pick entry completes the reference
+// rc_init AOM_CBR state (rc_process.c:503-535) + the first-keyframe state and
+// runs rcPickQAndBoundsNoStatsCbr with null refs (no reference pictures).
+// First assertion: the picked qindex is a legal qindex (the search range the
+// pick honours is [bestQuality, worstQuality] = the quantizer-mapped qp
+// bounds).
+TEST_CASE("pick keyframe qindex cbr returns a legal qindex for the first keyframe") {
+    namespace rc = l15_rc;
+    const int q = rc::pickKeyframeQindexCbr(1000000, /*width*/ 128, /*height*/ 128,
+                                            /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                                            /*frameNumber*/ 0);
+    CHECK(q >= 0);
+    CHECK(q <= 255);
+}
+
+// The pick must respond to the bitrate target: at a binding geometry (1080p,
+// where the rate model binds rather than the q floor), a higher target gives a
+// no-worse (lower-or-equal) qindex, strictly better across the measured span.
+// Measured on the landed wiring: 1080p q = 199 (1 Mbps), 138 (3), 55 (10),
+// 14 (30), 1 (100); 720p: 154 (1), 48 (5), 7 (20). 128x128 sits at the q
+// floor (0) at every target because the rate never binds at that size - the
+// monotonicity pin therefore uses 1080p, not 128x128.
+TEST_CASE("pick keyframe qindex cbr is monotonic in the target bitrate") {
+    namespace rc = l15_rc;
+    const int q1 = rc::pickKeyframeQindexCbr(1000000, 1920, 1080, 8, 30.0, 0);
+    const int q10 = rc::pickKeyframeQindexCbr(10000000, 1920, 1080, 8, 30.0, 0);
+    const int q100 = rc::pickKeyframeQindexCbr(100000000, 1920, 1080, 8, 30.0, 0);
+    CHECK(q1 >= q10);
+    CHECK(q10 >= q100);
+    CHECK(q1 > q100);
+}

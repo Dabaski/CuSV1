@@ -40,4 +40,59 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     pcs.thisFrameTarget = calcIframeTargetSizeOnePassCbr(rc, cfg, pcs, frameRate);
 }
 
+int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                          double frameRate, int frameNumber) {
+    RcControl rc;
+    RcConfig cfg;
+    PcsCarrier pcs;
+    buildKeyframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
+
+    // The reference's quantizer -> qindex qp-bound mapping (pass2_strategy.c
+    // :929-930; the landed twin is setRcParam, rc_arith.cpp:5203-5204).
+    cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
+    cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
+    // SVT default max_intra_bitrate_pct = 300 (enc_settings.c:978); the
+    // iframe-target clamp reads it (rcClampIframeTargetSize).
+    cfg.maxIntraBitratePct = 300;
+
+    // The reference rc_init (svt_av1_rc_init, rc_process.c:498-536; the landed
+    // verbatim twin is rcInit): the CBR quality window [bestAllowedQ,
+    // worstAllowedQ], rcf 0.7 (CBR keeps KF_STD at 0.7), avgFrameBandwidth =
+    // targetBitRate / newFramerate, maxFrameBandwidth. hierarchicalLevels 0
+    // (the single-layer forced surface); numMbs is the 16x16 MB grid;
+    // vbrmaxSection = the SVT default 2000 (enc_settings.c:974). Frame-rate
+    // pair: the integer approximation of frameRate (the reference reads the
+    // static_config numerator/denominator pair; a named deviation).
+    double newFramerate = 0.0;
+    const int frNum = frameRate >= 1.0 ? static_cast<int>(frameRate + 0.5) : 1;
+    rcInit(rc, cfg, newFramerate, frNum, 1, /*hierarchicalLevels*/ 0, bandwidthBps,
+           ((width + 15) / 16) * ((height + 15) / 16), /*vbrmaxSection*/ 2000);
+
+    // Recompute the target with the reference bandwidth values (build's seeds
+    // were the initial values): the clamp depends on avgFrameBandwidth /
+    // maxFrameBandwidth. The reference reads scs->new_framerate here
+    // (rc_vbr_cbr.c:543).
+    pcs.thisFrameTarget = calcIframeTargetSizeOnePassCbr(rc, cfg, pcs, newFramerate);
+
+    // First-keyframe state: the intra-only branch of svt_aom_one_pass_rt_rate_alloc
+    // (rc_vbr_cbr.c:558-563) + set_gf_interval_update_onepass_rt (:363-380):
+    // kf/gfu boost = the real-time defaults; the first frame is frameOffset 0
+    // (the KEY qdelta arm stays skipped), not forced, no refs, base temporal
+    // layer. updateType LF / I-slice / no scene-change class.
+    rc.kfBoost = kDefaultKfBoostRt;
+    rc.gfuBoost = kDefaultGfBoostRt;
+    pcs.frameOffset = 0;
+    pcs.temporalLayerIndex = 0;
+    pcs.refList0CountTry = 0;
+    pcs.refList1CountTry = 0;
+    pcs.updateType = kSvtAv1LfUpdate;
+    pcs.scClass1 = false;
+    pcs.sliceType = kIslice;
+
+    // No reference pictures (single-frame keyframe surface); ip = -1 keeps the
+    // intra-refresh blend out.
+    return rcPickQAndBoundsNoStatsCbr(rc, cfg, pcs, nullptr, nullptr, nullptr, nullptr,
+                                      /*frameUpdated*/ 0, /*intraPeriodLength*/ -1);
+}
+
 }  // namespace l15_rc
