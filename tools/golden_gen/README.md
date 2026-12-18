@@ -455,6 +455,55 @@ above each). No golden is hand-typed.
   of 66,777. GREEN: l6 428/428 / 634,023; cli 10/10 / 35,195; l7 108/108 /
   98,240; ctest 21/21 @ 385.02 s. +412 non-test nb (l6 221, l7 32, l20 150,
   cli 9). Deviations/handoff in the P4-3 subsection below.
+- P4-3 tail (`fbd3866`, 2026-12-18 06:15:07 -0500) forced recursive keyframe
+  partition tree + 176x144 / 1280x720 artifacts: `src/l6_pipeline/pipeline.{h,cpp}`
+  (+494 added / -198 superseded non-blank) adds the recursive tree
+  in `encodeFrameKeyframeGridQ` (`pipeline.h:284-319`, `pipeline.cpp:2535-3012`):
+  64x64 `PARTITION_NONE` iff `has_rows && has_cols`, else
+  `PARTITION_SPLIT` (one-false gathered 2-symbol alias, SPLIT = 1; both-false
+  symbol-less SPLIT), 32x32 SPLIT always, 16x16 NONE full 10-symbol CDF,
+  children TL/TR/BL/BR with out-of-frame skipped; 64x64 leaf unchanged;
+  16x16 leaf `[skip=0][kf DC luma][uv DC cfl=1][filter-intra flag 0][TX_16X16
+  luma][U,V TX_8X8]`; new `updatePartitionContextFull` writes the full-height
+  left array (fixes the `&15` ring bug: a 64x64 SPLIT below a split row needs
+  the left byte from the preceding 16x16 leaf); `keyframeGridGeometryValid`/
+  `keyframeGridLeafCount` (multiples of 8, max 4096, reached 16x16 leaves
+  full; admits 32x32/48x48/64x80/80x64/64x96/176x144/1280x720; refuses
+  72x64/64x72); per-leaf DFS coeff/eob indexing. `src/l7_entropy/entropy.{h,cpp}`
+  (+71/-7 nb): `DcSignLevelCoeffNaT<N>` (`<64>` stays 128 B - fixes
+  the l19 stack overflow at `test_forced_inter_driver.cpp:410` when the
+  single struct grew to 1024 B; `<1024>` wide NA for the walk),
+  `writeBlockCoeffs`/`readBlockCoeffs` templates with `<64>`/`<1024>`
+  instantiations (`entropy.cpp:2840-2867`). `src/l20_api/av1_gpu_enc.cpp` (+13/-44) delegates
+  `genericGeometrySupported` to the predicate, sizes per-leaf buffers by
+  `keyframeGridLeafCount`, routes pinned 64x64 vs generic, returns real recon
+  dims; `tools/cli/cli_main.cpp` (+9/-7) usage/refusals. No generator change;
+  six goldens unchanged. Two additive `.obu` + two raws: 176x144 `.obu`
+  7,315 B sha `193CE232...7145522C` (17 leaves) + recon 38,016 B sha
+  `7B8A7EAD...79FDD090`; 1280x720 `.obu` 241,216 B sha `50668072...9FCE6377`
+  (300 leaves = 220 64 + 80 16) + recon 1,382,400 B sha `456EBF84...F8EC4A88`;
+  totals 29 `.obu` + 17 raws; both decode 0 differing under ffmpeg 8.0.1
+  libdav1d and libaom-av1; new artifacts drop the `structural_keyframe_grid_`
+  prefix. Matrix B-14/B-15 -> PASS 39 (A 21, B 15, C 3); matrix doc 68 / 58 /
+  13,961 B sha `DE086373...85CBE7`; script 382 / 365 / 24,050 B sha
+  `6F0832B6...874F2C`. Oracle: recursive independent l7 read-back
+  (`test_p4_3_keyframe_grid.cpp` 392 / 372 / 17,031 B; 7 cases / 4,590
+  assertions, was 3 / 66,777 - per-leaf coeff compare aggregated into one
+  mismatch CHECK per block) + `ecFrameCdfsEqual` + full-tile `odEcDecTell` +
+  decoder equality. RED: C2039 `keyframeGridGeometryValid`/
+  `keyframeGridLeafCount` (`:62/63`); 176x144 read alias 0 -> HORZ + 1280x720
+  old `pAbove[64]` SIGSEGV; `&15` decoders 176x144 `diff=3439 first=22560`
+  (row 128, x=32), 1280x720 `diff=29798 first=901152` (row 704, x=32), libaom
+  0 B; CLI artifact gate 32,298 -> 32,299 assertions. M1 alias->0 (l6 3
+  failed cases / 69 failed asserts, CLI 916 failed, `diff=4210 first=22528`);
+  M2 no edge split (l6 861 failed, obu 9,007 B, `diff=4206 first=22528`); M3
+  `&15` clamp (l6 green, CLI 23,299/23,300, `diff=3439 first=22560`); M4
+  64-edge pred clamp (l6 green, CLI 12,900/12,901, `diff=3734 first=11392`);
+  all killed. GREEN: l6 432/432 / 571,836 (P4-3 filter 7/4,590); l7 108/108 /
+  98,240; l8 51/51 / 7,774; cli 10/10 / 281,462; l19 28/28 / 84,029; ctest
+  21/21 @ 377.44 s. +587 non-test nb (l6 494, l7 71, l20 13, cli 9; -256
+  superseded; cumulative P4 2,833 nb). Deviations/handoff in the P4-3 tail
+  subsection below.
 
 ## Regeneration
 
@@ -573,6 +622,8 @@ build\golden_gen\Release\golden_p4lvl.exe        # diff vs expected_p4lvl.txt (5
 | P2-9b IFS + dispatcher: no new extract blocks or golden rows (`extract_rdo.ps1`, `rdo_shims.h`, `svt_rdo_gen.c`, `main_rdo.c` unchanged; `expected_rdo.txt` unchanged 651,517 B / 6,491 lines) | Codec/enc_inter_prediction.c `interpolation_filter_search`, `svt_aom_inter_pu_prediction_av1` (not G2-extracted) | P2-9b (no G2 append; the IFS selection loop is pinned by a test-side transcription oracle over the P2-9a golden-tested primitives); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
 | P4-1 header parameterization (no new extract): `write_sequence_header_obu` (entropy_coding.c:3699-3763), `write_uncompressed_header_obu` (:3294-3637), `write_color_config` (:2687-2752; spec 5.5.2 mono arm), `encode_quantization` (:2367-2392; the spec `num_planes` guard the pinned writer lacks at :2385-2386), `write_frame_header_av1` (:3843-3920), `encode_sps_av1` (:3925-3948), `write_global_motion` (:3064-3097), `write_tile_info` (:2403-2614), plus `write_obu_header` (:3639-3654), the uleb/TD writers (:1313-1341, :3953-3960) and the `wb` writers (:1343-1382) already listed above. P4-8 app-side ports (not extracted): `Source/App/app_input_y4m.c` (255 nb + .h 19 nb) and `Source/App/app_output_ivf.c` (50 nb + .h 17 nb). P4-11 tools have no SVT counterpart. | P4-1: `src/l8_bitstream/stream_writer.{h,cpp}` (132 + 332 nb; generic `StreamConfig`/`FrameConfig` -> `HdrSeqHeader`/`HdrAv1Common`/`HdrPcs` writer over the landed l7 writer family; `codedWidth`/`codedHeight` use the reference superres formula, `super_res.c:41-56`; OBU_FRAME/stream shells follow `entropy_coding.c:3843-3960` and `packetization_process.c`) + `src/l7_entropy/header_symbols.{h,cpp}` mono arms (+26/-2 nb: `HdrSeqHeader.monochrome` `header_symbols.h:112`, `writeColorConfig` `header_symbols.cpp:709-736`, `encodeQuantization` `:346-352`); `svtd_p4` independent walk in `tools/golden_gen/composition.c:8389-8636` -> `golden_p4hdr` 12 rows; `src/l8_bitstream/tests/test_p4_1_header_config.cpp` zero-invention oracle over the 21 artifacts. P4-8: `tools/cli/{y4m_reader,ivf_writer}.{h,cpp}` port `Source/App/app_input_y4m.c` / `app_output_ivf.c` (named deviations in `y4m_reader.h`: interlace, unknown tags, bit depth > 8, 411/422/444 rejected; `X` accepted and ignored; truncation/trailing garbage rejected; mono added), `tools/cli/cli_main.cpp` (CLI, exit codes 0/2/3/4/5; container by extension), `src/l20_api/av1_gpu_enc.cpp` (session over `pipeline::encodeFrameChromaQ` / `encodeFrameAuto64x64Q` and `bitstream::assembleStream`). P4-11: `tools/verify_stream.ps1` + `tools/conformance_matrix.ps1` (no SVT source). | exact (hand) + adapted; no new SVT extract in P4-1/P4-8/P4-11; the P4-1 header walks reuse the landed l7 writer family (`writeSequenceHeaderObu`, `writeFrameHeaderObu`, `writeColorConfig`, `encodeQuantization`, `writeGlobalMotionParams`, `writeTileInfo`, `writeObuMetadata`) and the mono arms express the spec 5.5.2 / D1 walk on the generic writer; the `svtd_p4` walk writes the spec bit order directly with no l7/l8 call; P4-1's mono `subsampling_x/y = 0/0` carrier convention is the reference's mono-override convention. App-side y4m/IVF ports are outside the golden generator; the P4-8 session refuses configs outside the 64x64 single-frame keyframe surface. See the P4 golden surfaces section below and `docs/provenance.md` items 40/41/42. |
 | P4-2 level derivation (compiled-SVT oracle only; no new extract in the port): `does_level_match` (`entropy_coding.c:101-109`) and `set_bitstream_level_tier` (`:111-234`, the explicit `static_config.level` override, ordered 2.0..6.2 chain, `{9, 3}` fallback, 32-operating-point main-tier write). P4-3 keyframe-grid clamp reference: `svt_aom_get_txb_ctx` clamp (`entropy_coding.c:258-261`) and the NA update over the full TU extent (`:596-603`); no P4-3 generator change (P4-3 has no golden rows). | P4-2: `tools/golden_gen/extract_p4lvl.ps1` -> `svt_p4lvl_gen.c` (verbatim `does_level_match` + `set_bitstream_level_tier`), `p4lvl_shims.h` (minimal reference-named fields), `main_p4lvl.c` -> `golden_p4lvl`, `expected_p4lvl.txt` 52 rows / 2,462 B sha256 `5C281624...63A75E15`; `src/l7_entropy/header_symbols.{h,cpp}` (`HdrBitstreamLevel`/`HdrLevelScs` `header_symbols.h:571-589`, `doesLevelMatch` `:1358`, `setBitstreamLevelTier` `:1373`), `src/l8_bitstream/stream_writer.{h,cpp}` (`frameRate`/`level` `:65-66`, derivation `:169-180`), `src/l20_api` + `tools/cli` (`--level`/`--sps-max`), `composition.c` 13th `svtd_p4` cell; `golden_p4hdr` 13 rows / 1,261 B sha256 `1AC9FC80...0C677A`. P4-3: `src/l6_pipeline/pipeline.{h,cpp}` `encodeFrameKeyframeGridQ`, `src/l7_entropy/entropy.{h,cpp}` trailing `plane_mi_cols`/`plane_mi_rows` clamp (default 0 = unclamped), `src/l20_api` geometry surface, `tools/cli` usage text; no new generator files or golden rows; five additive `.obu` + five recon raws, matrix B-09..B-13. | exact (hand) + compiled-SVT oracle (P4-2) / composed equivalent + independent l7 read-back + decoder oracle (P4-3): P4-2: `golden_p4lvl` is a separate oracle; 52 rows cover the whole chain, luma-pel / dim-mult / display-rate boundaries, `{9, 3}` -> seq_level_idx 31 and explicit overrides; `golden_p4hdr` first 12 rows byte-identical; P4-2 RED C2039 x3, mutations M1 (fps bound 60.0 -> 59.0) and M2 (`level_minor + 1`); artifact `structural_keyframe_sps720p.obu` 169 B. P4-3: no compiled-SVT `write_modes_b`/`write_modes_sb`/`ec_update_neighbors`/`set_mi_row_col` symbol oracle (those verbatim bodies did NOT land); oracle is the independent l7 read-back + `ecFrameCdfsEqual` + full-tile consumption + ffmpeg libdav1d/libaom decode-and-recon equality; five artifacts 128x64/128x128/192x128/176x168/128x64 mono + five raws; 176x144/1280x720 full frame NOT landed (has_rows/has_cols false at 16-px edge rows). See the P4 golden surfaces section below and `docs/provenance.md` items 43/44. |
+
+| P4-3 tail recursive keyframe partition tree (no new extract): `svt_aom_write_modes_sb` (entropy_coding.c:5423-5551) + `encode_partition_av1` (`:932-981`, 64x64 NONE iff `has_rows && has_cols` else SPLIT; 32x32 SPLIT; 16x16 NONE), `ec_update_neighbors` (`:4156-4179` / `neighbor_arrays.h:194-200`, full-frame partition context), `svt_aom_filter_intra_allowed` (`:5047-5059`, only the zero flag at 16x16), cfl_allowed at 16x16 (`:5032`); no generator change (P4-3 tail adds no golden rows). | `src/l6_pipeline/pipeline.{h,cpp}`: forced recursive tree `encodeKeyframeGridNode` (64 -> SPLIT -> 32 SPLIT -> 16x16 NONE, gathered 2-symbol aliases, both-false symbol-less SPLIT), 16x16 leaf (`[skip=0][kf DC][uv DC cfl=1][filter-intra flag 0][TX_16X16 luma][U,V TX_8X8]`), `updatePartitionContextFull` (full-height left array), `keyframeGridGeometryValid`/`keyframeGridLeafCount` (multiples of 8, max 4096; 48x48/64x80/80x64/64x96/176x144/1280x720/32x32 admitted; 72x64/64x72 refused), `DcSignLevelCoeffNaWide` (`<1024>`); `src/l7_entropy/entropy.{h,cpp}`: `DcSignLevelCoeffNaT<N>` (`<64>` = 128 B unchanged), `writeBlockCoeffs`/`readBlockCoeffs<64>` + `<1024>` template instantiations, `updatePartitionContextFull`; `src/l20_api/av1_gpu_enc.cpp` (`genericGeometrySupported` delegates to the predicate; `runKeyframeGrid`; recon dims) + `tools/cli/cli_main.cpp` (usage/refusals); no generator files or golden rows; +2 `.obu` + 2 raws (176x144 7,315 B, 1280x720 241,216 B), matrix B-14/B-15; totals 29 `.obu` + 17 raws. | composed equivalent over the landed l7 writers; no compiled-SVT `write_modes_sb` symbol oracle: recursive independent l7 read-back (7 cases / 4,590 assertions: 16x16 `[filter_intra flag 0][TX_16X16][TX_8X8]` reader + per-leaf coeff compare) + `ecFrameCdfsEqual` + full-tile `odEcDecTell` + ffmpeg 8.0.1 libdav1d/libaom decode-and-recon equality (176x144 38,016 B and 1280x720 1,382,400 B, 0 differing). See the P4-3 tail subsection below and `docs/provenance.md` item 45. |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -894,6 +945,37 @@ that file - currently **442/442 lines identical**, covering (re-measured
   `PASS 37 FAIL 0 SKIP 0` (A 21, B 13, C 3) at `4d79008` (P4-2 32: A 21,
   B 8, C 3). P4-2 + P4-3 non-test src added 714 nb (302 + 412; cumulative
   P4 2,246 nb).
+- P4-3 tail guards at `fbd3866` (P4-3 tail commit, 2026-12-18 06:15:07 -0500;
+  Lead-verified at the commit: six golden oracles diff 0, 29 `.obu` + 17
+  raws clean, ctest `-R cli|l7_entropy|l8_bitstream` 3/3, matrix re-run PASS
+  39; this docs pass re-ran the l6/l7/l8/cli/l19 test exes live - counts
+  below match the commit message exactly - and re-hashed the committed
+  blobs; full ctest, the matrix and the 28 decode gates are
+  commit-message/Lead measured, not re-run at this docs pass): six golden
+  oracles unchanged and diff 0 - main GATE 442/442 lines / 920,805 B sha256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B`;
+  `golden_rdo` 6,615 lines / 672,981 B sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`;
+  `golden_p2search` 665 rows / 60,034 B sha256
+  `1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959`;
+  `golden_p3rd` 1,154 rows / 118,071 B sha256
+  `E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA`;
+  `golden_p4hdr` 13 rows / 1,261 B sha256
+  `1AC9FC800A1007608E6956A28332138C9B9106389759FBEE0D23AFA9050C677A`;
+  `golden_p4lvl` 52 rows / 2,462 B sha256
+  `5C28162407E32E38D22392150653FCD4B75AAFE9F42433315688958163A75E15`.
+  29 `.obu` + 17 recon raws at `fbd3866` (27 old `.obu` + 15 old raws
+  byte-identical; P4-3 tail adds `structural_keyframe_176x144.obu` 7,315 B
+  sha256 `193CE232...7145522C` + `keyframe_176x144_recon.raw` 38,016 B sha256
+  `7B8A7EAD...79FDD090`, and `structural_keyframe_1280x720.obu` 241,216 B
+  sha256 `50668072...9FCE6377` + `keyframe_1280x720_recon.raw` 1,382,400 B
+  sha256 `456EBF84...F8EC4A88`). ctest 21/21 passed, 0 failed, 377.44 s at
+  `fbd3866`; matrix `PASS 39 FAIL 0 SKIP 0` (A 21, B 15, C 3; new B-14
+  `artifact_grid_176x144`, B-15 `artifact_grid_1280x720`). P4-3 tail
+  non-test src added 587 nb (l6 494 = h 28 + cpp 466; l7 71 = h 28 + cpp 43;
+  l20 13; cli 9; -256 superseded; cumulative P4 2,833 nb). Tests: l6
+  pipeline 432/432 / 571,836 (P4-3 subset 7/4,590); cli 10/10 / 281,462;
+  l7 108/108 / 98,240; l8 51/51 / 7,774; l19 28/28 / 84,029.
 
 ## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-16, 2026-12-17)
 
@@ -5289,12 +5371,14 @@ that file - currently **442/442 lines identical**, covering (re-measured
   anchors here stay at `016b5d7`, and neither commit touches the files cited
   for P3-9b.)
 
-## P4 assembly, parameterization, C ABI/CLI, level derivation, keyframe SB-grid and decode-conformance goldens (P4-1, P4-2, P4-3, P4-8, P4-11; 2026-12-18)
+## P4 assembly, parameterization, C ABI/CLI, level derivation, keyframe SB-grid/tree and decode-conformance goldens (P4-1, P4-2, P4-3, P4-3 tail, P4-8, P4-11; 2026-12-18)
 
 P4 is the assembly + parameterization + verification arm
 (`docs/p4_p5_p6_design_2026-12-17.md`; section 8 holds the P4 execution
 notes; 1,216 lines at `4ccbca6`, P4-1 +147 / P4-8 +161 / P4-11 +103; 1,511
-lines / 1,381 non-blank / 128,079 B at `4d79008`, P4-2 +118 / P4-3 +177).
+lines / 1,381 non-blank / 128,079 B at `4d79008`, P4-2 +118 / P4-3 +177;
+1,714 lines / 1,577 non-blank / 141,649 B at `fbd3866`, P4-3 tail +203
+lines / +196 non-blank).
 Three slices landed before the P4-1/P4-8/P4-11 docs pass: P4-1 `56afbc2`
 (header parameterization), P4-8 `58afb59` (Av1GpuEnc C ABI + av1_gpu_cli)
 and P4-11 `4ccbca6` (decode conformance matrix harness). None of them moves
@@ -5314,9 +5398,19 @@ keyframe SB-grid walk. P4-2 adds the sixth separate oracle (`golden_p4lvl`,
 oracle is an independent l7 read-back + decoder checks) and five additive
 artifacts + five recon raws (27 `.obu` + 15 raws total). The main GATE,
 `expected_rdo`, `expected_p2search` and `expected_p3rd` stay untouched.
-Next: P4-3 tail (recursive partition tree for < 32-px edges -> 176x144 and
-1280x720 full frames), P4-3b full-RD carried-state emission, P4-4 tiles,
-P4-6 multi-frame, P4-9 lossless, P4-10 HBD, P4-12 RC.
+One more slice landed after that docs pass: P4-3 tail `fbd3866` (2026-12-18
+06:15:07 -0500) adds the forced recursive keyframe partition tree (64x64
+SPLIT on partial edges -> 32x32 SPLIT -> 16x16 NONE), the full-frame
+partition-context arrays, the wide `DcSignLevelCoeffNaT<1024>` coefficient
+NA, and two additive artifacts (`176x144` 7,315 B + `1280x720` 241,216 B,
+plus two recons) decoded 0 differing under ffmpeg 8.0.1 libdav1d and
+libaom-av1. At `fbd3866`: 29 `.obu` + 17 raws; the six goldens, GATE and
+the 27 old `.obu` + 15 old raws are unchanged; matrix PASS 39 FAIL 0 SKIP 0
+(A 21, B 15, C 3; new B-14 `artifact_grid_176x144`, B-15
+`artifact_grid_1280x720`); `--sps-max`/`--level` and the geometry/CLI/ABI
+surface extend to 16x16 partial-edge leaves; ctest 21/21 @ 377.44 s.
+Next: P4-3b full-RD carried-state emission (documented handoff below), P4-4
+tiles, P4-6 multi-frame, P4-9 lossless, P4-10 HBD, P4-12 RC.
 
 ### P4-1 header parameterization (`56afbc2`, 2026-12-18 04:22:55 -0500)
 
@@ -6046,6 +6140,225 @@ full-RD carried-state emission (emit skip/TX/txType/EOB/coeff from
 unchanged. P4-4 tiles, P4-6 multi-frame/RPS/slot table, P4-9 lossless,
 P4-10 10-bit, P4-12 rate control not started.
 
+### P4-3 tail recursive keyframe partition tree (`fbd3866`, 2026-12-18 06:15:07 -0500)
+
+Scope: the forced recursive keyframe partition tree for partial-edge
+superblocks in `encodeFrameKeyframeGridQ` (reference `svt_aom_write_modes_sb`
+`entropy_coding.c:5423-5551` + `encode_partition_av1` `:932-981`), the
+full-frame partition-context arrays it needs, the wide coefficient NAs
+(`DcSignLevelCoeffNaT<1024>`), the recursive geometry walk + CLI/ABI surface,
+and two additive artifacts (`176x144` and `1280x720`) decoded 0 differing on
+every plane under ffmpeg 8.0.1 libdav1d and `-c:v libaom-av1`. 15 files,
++1,121/-399 lines; non-test src +587 added / -256 superseded (net +331);
+cumulative P4 non-test src added 2,833 nb (P4-1 490 + P4-8 1,042 + P4-2 302
++ P4-3 412 + P4-3 tail 587; P4-11 tools/docs only). No generator change and
+no new golden rows: the six goldens stay `442 / 920,805 B`, `6,615 /
+672,981 B`, `665 / 60,034 B`, `1,154 / 118,071 B`, `13 / 1,261 B`,
+`52 / 2,462 B`, and the 27 old `.obu` + 15 old raws stay byte-identical (the
+176x168 all-NONE cell included). Existing 29 `.obu` + 17 raws total.
+
+Files at `fbd3866` (LF / non-blank / bytes; non-blank +/- measured against
+`7065862`; the design doc row is lines added):
+
+| file | blob | change | role |
+| --- | --- | --- | --- |
+| `src/l6_pipeline/pipeline.h` | 447 / 401 / 28,881 | +28/-15 | `keyframeGridGeometryValid` `:307`, `keyframeGridLeafCount` `:308`, recursive `encodeFrameKeyframeGridQ` signature `:309-319` (`DcSignLevelCoeffNaWide` NAs, per-leaf DFT-order coeff/eob indexing); tree/geometry comment `:284-306` |
+| `src/l6_pipeline/pipeline.cpp` | 3,783 / 3,547 / 197,505 | +474/-183 (+466/-183 nb) | forced tree + leaf coding + geometry predicate (below); comments `:2524-2636`; `keyframeGridValidNode` `:2535-2562`; `keyframeGridGeometryValid` `:2564-2585`; `keyframeGridCountNode` `:2587-2602`; `keyframeGridLeafCount` `:2604-2612`; `KeyframeGridCtx` `:2637-2668` (`pAbove`/`pLeft` 1024, DFS `leafIdx` `:2987`); `encodeKeyframeGridLeaf64` `:2670-2790`; `encodeKeyframeGridLeaf16` `:2792-2912`; `encodeKeyframeGridNode` `:2914-2951`; `encodeFrameKeyframeGridQ` `:2953-3012` (SB loop `:3009-3010`, `odEcStopEncode` `:3011`) |
+| `src/l7_entropy/entropy.h` | 1,032 / 925 / 53,730 | +28/-5 (+28/-5 nb) | `updatePartitionContextFull` `:677-678` (comment `:663-676`), old `updatePartitionContext` kept `:679-680`; `DcSignLevelCoeffNaT<N>` `:818-822`, `DcSignLevelCoeffNa = <64>` `:829`, `DcSignLevelCoeffNaWide = <1024>` `:830` (comment `:823-828`); `writeBlockCoeffs` `:875-881` / `readBlockCoeffs` `:884-890` templates over N (legacy `readBlockCoeffs` overload `:891-895` kept) |
+| `src/l7_entropy/entropy.cpp` | 2,869 / 2,643 / 129,260 | +45/-2 (+43/-2 nb) | old `updatePartitionContext` `:2088-2094`; new `updatePartitionContextFull` `:2096-2104`; `writeBlockCoeffs` template `:2535-2575`; `readBlockCoeffs` template `:2576-2582` (signature; body follows); explicit instantiations `<64>`/`<1024>` `:2840-2867` (comment `:2838-2839`) |
+| `src/l20_api/av1_gpu_enc.cpp` | 445 / 420 / 18,742 | +13/-44 (+13/-44 nb) | `genericGeometrySupported` delegates to `pipeline::keyframeGridGeometryValid` `:65-67`; `runKeyframeGrid` `:172-244` (leafCount `:178`; coeff/eob buffers `:191-194`; `DcSignLevelCoeffNaWide` `:201`; walk call `:206-209`; recon dims `:230-242`); `create` gates `!isPinned64` `:268-274`; `send_frame` routes pinned/generic `:390-399`; `recon` real dims `:422-440` |
+| `tools/cli/cli_main.cpp` | 338 / 318 / 12,865 | +9/-7 (+9/-7 nb) | usage `:88-104` ("64x64 decision walk or the generic keyframe tree walk: multiples of 8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves"), version `:137-139`; `--qp 1..255`, `--level`, `--sps-max` unchanged |
+| `src/l6_pipeline/tests/test_p4_3_keyframe_grid.cpp` | 392 / 372 / 17,031 | +259/-96 (+251/-96 nb) | recursive read-back oracle: 7 cases / 4,590 assertions (was 3 / 66,777; per-leaf coefficient compare aggregated into one `mismatch CHECK` per block - lower assertion count, same coverage) |
+| `tools/cli/tests/test_cli.cpp` | 918 / 879 / 41,672 | +42/-32 (+42/-32 nb) | P4-3 CLI geometry case extended to 7 artifacts (`:715-811`, 176x144 `:735`, 1280x720 `:736`; ABI 176x144 `:772-810`); ABI geometry refusals `:493-503` (72x64 `:500`, 64x72 `:502`, non-multiples of 8); CLI 130x128 `:880-886`, 72x64 `:887-895`; 176x144/1280x720 now accepted; 10 cases / 281,462 assertions |
+| `tools/conformance_matrix.ps1` | 382 / 365 / 24,050 | +11/-8 | B-14/B-15 rows: `$gridArtifacts` 176x144 `:293` (17 leaves) and 1280x720 `:294` (300 leaves, "220 64x64 + 80 16x16 edge leaves"), P4-3 tail comment `:284-286`; PASS 39 rows |
+| `docs/conformance_matrix_2026-12-18.md` | 68 / 58 / 13,961 | +9/-7 | generated matrix: B-14 `artifact_grid_176x144` and B-15 `artifact_grid_1280x720`; summary `PASS 39, FAIL 0, SKIP 0` (A 21, B 15, C 3) |
+| `docs/p4_p5_p6_design_2026-12-17.md` | 1,714 / 1,577 / 141,649 | +203 lines (+196 nb) | "P4-3 tail" execution notes + P4-3b/P4-4/P4-6 handoff `:1513-1714` (at `4d79008`: 1,511 / 1,381 / 128,079) |
+| 4 golden binaries | 7,315 / 38,016 / 241,216 / 1,382,400 B | +4 binary | 176x144 `.obu` + recon; 1280x720 `.obu` + recon (table below) |
+
+Forced tree (`encodeKeyframeGridNode`, raster SB order, DFS child order
+TL/TR/BL/BR, a child with `x >= W || y >= H` skipped):
+
+| node | condition | emitted |
+| --- | --- | --- |
+| 64x64 | `PARTITION_NONE` iff `has_rows && has_cols` (`(py+32) < H && (px+32) < W`, reference `:941-943`); else `PARTITION_SPLIT`; a child with `x >= W` or `y >= H` skipped (`:5497-5499`) | both flags true: full 10-symbol CDF NONE; one flag false: gathered 2-symbol alias in `writePartition` (`!has_rows && has_cols` -> `partitionGatherVertAlike`, `has_rows && !has_cols` -> horz-alike; SPLIT = symbol 1); both false: symbol-less forced SPLIT (`:962-965`) |
+| 32x32 | `PARTITION_SPLIT` always; only reached inside a partial SB | full 10-symbol CDF when both flags, gathered alias otherwise; SPLIT = symbol 1 |
+| 16x16 | `PARTITION_NONE` through the full 10-symbol CDF | geometry guarantees both flags, so NONE is signalable |
+
+Leaf coding (both leaf types start with `[partition NONE][skip=0][kf DC
+luma][uv DC][chroma mode]`; anchor `pipeline.cpp:2670` 64 leaf, `:2792` 16
+leaf):
+
+| leaf | symbols | notes |
+| --- | --- | --- |
+| 64x64 | unchanged from P4-3: `[skip=0][kf DC luma][uv DC cfl=0]` then `TX_64X64` luma DCT_DCT (compacted 32x32 token domain) and `TX_32X32` chroma U then V DCT_DCT | no filter-intra flag (bsize > 32x32); reference visible edge counts for prediction, visible-only residual; mono skips UV |
+| 16x16 | `[skip=0][kf DC luma][uv DC cfl=1][filter-intra flag 0][luma TX_16X16 DCT_DCT][U then V TX_8X8 DCT_DCT, chroma 8x8 UV_DC_PRED]` | cfl=1 (`entropy_coding.c:5032`); filter-intra allowed at DC_PRED/bsize <= 32x32 (`svt_aom_filter_intra_allowed` `:5047-5059`, SPS `filter_intra_level = 1`), never chosen so the symbol is 0; `is_chroma_reference` always true at 4:2:0 (`common_utils.h:315-320`); chroma edge counts `min(8, cw-uvX)` / `min(8, ch-uvY)`; luma `writeUvMode` cfl=1 `:2837`, filter-intra flag `:2842-2845`, luma `:2846-2849`, chroma pred `:2875-2900`, chroma U/V `:2902-2906` |
+
+Partition context + wide NA findings:
+
+- Full-frame partition context: the reference `partition_context_na` is
+  per-mi over the frame (top `top_array + (org_x>>2)`, left `left_array +
+  (org_y>>2)`, `neighbor_arrays.h:194-200`; writes in `ec_update_neighbors`
+  `:4156-4179` at the leaf). New `updatePartitionContextFull`
+  (`entropy.cpp:2096-2104`; `entropy.h:677-678`, comment `:663-676`) writes
+  the full-height `left[mi_row+i]`; the pre-P4-3 `updatePartitionContext`
+  (`entropy.cpp:2088-2094`) keeps its `&15` ring for pinned callers. The
+  decoder keeps a `MAX_MIB_SIZE = 32` mi ring (`av1_common_int.h:1443-1453`
+  / `:1541-1546`): in-row entries are identical, and at a row start the stale
+  ring entry is the full-64 lookup 16 -> 0 in every live bsl bit, so both
+  agree for the forced tree. Real bug fixed: a 64x64 SPLIT below a split row
+  needs the left byte written by the preceding 16x16 leaf - e.g. the 32x32
+  node at (32,64) read `left[16] = INVALID` -> ctx 8 instead of `left[32] =
+  28` -> ctx 10; the decoder read ctx 10 and decoded HORZ instead of SPLIT
+  (measured on decoders: 176x144 `diff=3439 first=22560` (row 128, x=32);
+  1280x720 `diff=29798 first=901152` (row 704, x=32); both libaom "Corrupt
+  frame detected / Failed to decode tile data", 0 B).
+- Wide NA without stack growth: `DcSignLevelCoeffNa` becomes the template
+  `DcSignLevelCoeffNaT<N>` (`entropy.h:818-830`). `DcSignLevelCoeffNa =
+  <64>` stays exactly 128 B so every existing caller's/l19 stack frame is
+  unchanged; `DcSignLevelCoeffNaWide = <1024>` covers 4096-px frames
+  (1280x720 = 320 mi cols / 180 mi rows; the reference NA is allocated at
+  picture dims + 2*64 px). `writeBlockCoeffs`/`readBlockCoeffs` are
+  templates over N (`entropy.h:875-890`) with explicit `<64>`/`<1024>`
+  instantiations (`entropy.cpp:2840-2867`). Growing the single struct to
+  1024 B fields had overflowed the l19 stack (`test_forced_inter_driver.cpp:410`
+  SIGSEGV - Stack overflow); the template split fixes it.
+- Coeffs/eobs are indexed PER LEAF in DFS order; leaf slots hold up to 1024
+  luma + 1024 chroma entries (16x16 leaves use the low 256 / 64);
+  `reconY`/`reconU`/`reconV` hold the visible frame.
+
+Geometry admission (`keyframeGridGeometryValid`/`keyframeGridLeafCount`
+`pipeline.cpp:2564-2612`, `pipeline.h:307-308`; W/H multiples of 8, max
+4096, every reached 16x16 leaf with both flags; CLI/ABI use the same
+predicate via `genericGeometrySupported` `av1_gpu_enc.cpp:65-67`):
+
+| geometry | admitted | forced-tree shape | evidence |
+| --- | --- | --- | --- |
+| 32x32 | yes | one SB; 64 has both flags false -> symbol-less SPLIT; 32 SPLIT with full CDF; four 16x16 leaves | l6 read-back `:369-375` (4 leaves) |
+| 48x48 | yes | one SB; root has both flags (`32 < 48`) -> one 64x64 NONE leaf | predicate/CLI probe only; not in the read-back tests (see discrepancies) |
+| 64x80 / 80x64 | yes (64x80) / yes (80x64) | one full 64 leaf + one partial SB: 16-px edge -> 64 alias SPLIT, 32 alias SPLIT -> 16x16 leaves (5 leaves); 64x80 mirrors 80x64 | 80x64 l6 read-back `:353-359` (5 leaves); 64x80 not in read-back tests |
+| 64x96 | yes | two SBs; bottom 32-px SB -> 64 alias SPLIT (has_rows false), 32 full CDF, each 32 SPLIT -> eight 16x16 leaves (9 leaves) | l6 read-back `:361-367` (9 leaves) |
+| 176x144 | yes | 3x3 SBs; bottom 16-px row: 64 alias SPLIT -> 32 alias SPLIT -> 16x16 NONE; 3+3 + 4+4+3 = 17 leaves | l6 read-back `:322-337` (17 leaves); artifact 7,315 B; ffmpeg 0 differing |
+| 1280x720 | yes | 20x12 SBs = 220 64x64 leaves (rows 0..10) + 80 16x16 edge leaves (bottom 16-px row, 4 per SB) = 300 leaves | l6 read-back `:343-350` (300 leaves); artifact 241,216 B; ffmpeg 0 differing |
+| 72x64 / 64x72 | no | 64 SPLIT -> 32 SPLIT -> 16x16 at (64,0)/(0,64) has `has_cols`/`has_rows` false (needs 8x8/4x4 leaves) | named refusal at `pipeline.cpp:2541-2550`; CLI/ABI exit 4 |
+
+Read-back oracle at `fbd3866` (`test_p4_3_keyframe_grid.cpp` 392 / 372 /
+17,031 B, 7 cases / 4,590 assertions): the recursive reader mirrors the
+forced tree (`ReadCtx::node` `:210-246`, `readPartition` `:233`,
+`ReadCtx::leaf` `:130-208` with `updatePartitionContextFull` `:141`,
+`readSkip` `:142`, `readKfLumaMode` `:149`, `readUvMode` `:153`/`:163`,
+16x16 `filterIntraAllowed` + filter-intra symbol 0 `:157-161`, luma
+`readBlockCoeffs` `:169`/`:173` (`TX_64X64`/`TX_16X16`), chroma U/V `:197`
+(`TX_32X32`/`TX_8X8`)), leaf-count `CHECK` `:271`, `ecFrameCdfsEqual` `:274`,
+residual energy `:276-277`, full-tile `odEcDecTell` `:280-282`; cases
+`:287` (128x64, 128x128), `:299` (176x168, 192x128), `:322` (176x144),
+`:343` (1280x720), `:353` (80x64, 64x96, 32x32), `:379` (128x64 mono),
+`:386` (80x64 mono). Per-leaf coeff/eob compare aggregated into one mismatch
+CHECK per block (`:180-184`, `:203-206`); full-tile consumption still
+bounded by `odEcDecTell`. CLI `test_cli.cpp` 10 cases / 281,462 assertions
+(P4-3 case `:715-811` covers 7 committed geometries + ABI 176x144
+`:772-810`; CLI geometry refusals `:877-895`); l6 pipeline full 432/432 /
+571,836; l7 108/108 / 98,240; l8 51/51 / 7,774; l19 28/28 / 84,029.
+
+Artifacts at `fbd3866` (2 additive `.obu` + 2 additive raws; totals 29 `.obu`
++ 17 raws; old 27 `.obu` + 15 raws byte-identical; `git diff 4d79008 fbd3866
+-- src/l8_bitstream/tests/goldens` = 4 added binaries):
+
+| file | size | sha256 | notes |
+| --- | --- | --- | --- |
+| `src/l8_bitstream/tests/goldens/structural_keyframe_176x144.obu` | 7,315 B | `193CE2320ED71250D5CBB599ACD2357FFF7FD660F8C89F72E6693B477145522C` | 17-leaf recursive tree (3x3 SBs; bottom row 16 px); ffmpeg 8.0.1 libdav1d + libaom-av1 decode 38,016 B, 0 differing |
+| `src/l8_bitstream/tests/goldens/keyframe_176x144_recon.raw` | 38,016 B | `7B8A7EAD1A59FF8E9AF6B925AE024B3403791A7874160C82DFDD3DB279FDD090` | 176*144*3/2 |
+| `src/l8_bitstream/tests/goldens/structural_keyframe_1280x720.obu` | 241,216 B | `506680727F5BC8CD305904396089AEA7B6A6C187E33CB31742364DB79FCE6377` | 300-leaf recursive tree (220 64x64 + 80 16x16); ffmpeg 8.0.1 libdav1d + libaom-av1 decode 1,382,400 B, 0 differing |
+| `src/l8_bitstream/tests/goldens/keyframe_1280x720_recon.raw` | 1,382,400 B | `456EBF845835E5A2AA8837984B6B83B43AD8B66D3E014CA9DACF79C1F8EC4A88` | 1280*720*3/2 |
+
+Note the two new artifacts do NOT carry the `structural_keyframe_grid_`
+prefix: `structural_keyframe_176x144.obu`, `keyframe_176x144_recon.raw`,
+`structural_keyframe_1280x720.obu`, `keyframe_1280x720_recon.raw`. CLI
+regenerates both byte-for-byte (176x144 also through the C ABI: ABI test
+`test_cli.cpp:772-810` reports real 176x144 recon dims). Matrix rows B-14
+`artifact_grid_176x144` and B-15 `artifact_grid_1280x720`
+(`tools/conformance_matrix.ps1` `:284-299`); matrix doc at `fbd3866` is 68 lines / 58 non-blank
+/ 13,961 B sha256
+`DE086373C5EE7A209536D3470BF16BCDCC76B95C62C422DD0B1B2FB46A85CBE7`; script
+382 lines / 365 non-blank / 24,050 B sha256
+`6F0832B6AF47DFA5557168EC74EEC8944AED60A09C8799F64E6DD99FB2874F2C`; matrix
+`PASS 39 FAIL 0 SKIP 0` (A 21, B 15, C 3).
+
+RED (measured, in order; commit message):
+
+| # | RED state | resolution |
+| --- | --- | --- |
+| 1 | compile: `test_p4_3_keyframe_grid.cpp(62/63)`: error C2039 `keyframeGridGeometryValid` / `keyframeGridLeafCount`: is not a member of `pipeline` (C3861 too) | geometry predicate + leaf count land |
+| 2 | semantic: updated recursive reader vs old all-NONE encoder on 176x144 read NONE, expected SPLIT, got alias symbol 0 -> HORZ; the 1280x720 case in the same run crashed the old `pAbove[64]` walk (SIGSEGV) | recursive encoder + 1024-mi arrays |
+| 3 | real decoders, first recursive run with the `&15` partition-context write: 176x144 libdav1d `diff=3439 first=22560` (row 128, x=32), libaom "Corrupt frame detected / Failed to decode tile data" 0 B; 1280x720 libdav1d `diff=29798 first=901152` (row 704, x=32), libaom 0 B. Root cause first seen on the 64x80 probe at row 64 x=32: the 32x32 node at (32,64) read `left[16] = INVALID` -> ctx 8 instead of `left[32] = 28` -> ctx 10; the decoder read ctx 10 and decoded HORZ instead of SPLIT | `updatePartitionContextFull` writes the full-height left array |
+| 4 | CLI/artifact gate: `REQUIRE(readFile(... structural_keyframe_176x144.obu, &artifact))` 32,298 -> 32,299 assertions with the artifacts absent | two `.obu` + two raws added |
+
+Mutations (restored clean and rebuilt each; measured):
+
+| mutation | measured failure | verdict |
+| --- | --- | --- |
+| M1 alias (`!has_rows && has_cols` writes symbol 0) | l6 P4-3 7 cases / 4 passed / 3 failed, 4,521/4,590 assertions (69 failed); CLI P4-3 29,709/30,625 (916 failed); 176x144 obu 7,315 B, dav1d `diff=4210 first=22528` | killed |
+| M2 split (64 partial never splits) | l6 3 passed / 4 failed, 3,729/4,590 (861 failed); CLI P4-3 23,299/23,300 (1 failed); obu 9,007 B, dav1d `diff=4206 first=22528` | killed |
+| M3 context clamp (`&15` on the full-frame left write) | l6 P4-3 stays green (writer and reader both use the helper); CLI P4-3 23,299/23,300 (1 failed, artifact 7,316 B vs 7,315); dav1d `diff=3439 first=22560` | killed |
+| M4 prediction edge clamp (64x64 `nTopPx`/`nLeftPx` = 64) | l6 stays green (the read-back does not re-check prediction); CLI P4-3 12,900/12,901 (1 failed, 176x168 artifact mismatch first); 176x144 obu 7,316 B, dav1d `diff=3734 first=11392` | killed |
+
+GREEN (measured at `fbd3866`): l6 pipeline 432/432 cases / 571,836
+assertions (P4-3 subset 7/4,590; +3 cases, was 428/425); l7 108/108 /
+98,240; l8 51/51 / 7,774; cli 10/10 / 281,462; l19 28/28 / 84,029; full
+ctest 21/21 passed, 0 failed, 377.44 s (commit-message). GATE 920,805 B /
+442 lines diff 0; `golden_rdo` 672,981 B / 6,615; `golden_p2search` 60,034 B
+/ 665; `golden_p3rd` 118,071 B / 1,154; `golden_p4hdr` 1,261 B / 13;
+`golden_p4lvl` 2,462 B / 52 - all diff 0. 27 old `.obu` + 15 old raws
+unchanged.
+
+Deviations / limits:
+
+- Forced tree only: 64x64 leaves on full SBs and 16x16 leaves at partial
+  edges; DC_PRED luma + UV; skip=0; DCT_DCT; cfl=1 for 16x16 (cfl=0 for
+  64x64); filter-intra never chosen; 8-bit; 4:2:0 or mono; single frame,
+  single tile, q 1..255.
+- 32x32 / 48x48 / 64x80 / 80x64 / 64x96 are accepted by the walk/ABI (live
+  CLI probe: 48x48 and 64x80 exit 0; 72x64 / 64x72 exit 4 with the named
+  reason), but only 176x144 and 1280x720 have committed artifacts and decode
+  rows. The read-back tests cover 80x64, 64x96, 32x32, 176x144, 1280x720
+  and the mono cells; 48x48 and 64x80 are NOT in the read-back matrix (the
+  commit message's "32x32/48x48/64x80/80x64/64x96 ... read-back-tested"
+  grouping overstates it; recorded).
+- The verbatim `write_modes_b`/`write_modes_sb`/`ec_update_neighbors`/
+  `set_mi_row_col` port and a compiled-SVT symbol oracle are still not
+  landed; the walk is the composed equivalent over l7 writers. Oracle is the
+  recursive independent l7 read-back + `ecFrameCdfsEqual` + full-tile
+  consumption + ffmpeg libdav1d/libaom decode-and-recon equality.
+- No new-geometry `.ivf` row; ABI version stays `0.4.0`; `Av1GpuCfg` tail
+  fields unchanged; tier always 0; `{9, 3}` -> 31 only via the pure P4-2
+  oracle.
+- `src/l20_api/include/cusv1/av1_gpu_enc.h:57` still says "coded dimensions;
+  P4-8 keyframe walk: 64x64 only" (stale; header `:9-27`, `create`/
+  `send_frame`/`recon` describe the P4-3/P4-3 tail geometry surface;
+  recorded, not edited).
+- No generator change: `expected_p4hdr.txt`/`expected_p4lvl.txt` and the
+  four P2/P3/P4 goldens are untouched; `tools/verify_stream.ps1` unchanged
+  (196 / 190 / 9,222 B).
+
+Handoff: P4-3b full-RD carried-state emission NOT started. Needs
+`txfm_partition_context` + `write_tx_size_vartx`/`txfm_partition_update`
+(`entropy_coding.c:4486-4555`) and the tx-size symbol chain
+(`write_selected_tx_size`, `av1_code_tx_size`, `code_tx_size`,
+`get_tx_size_context`, `:4585-4750`); the inter frame headers must switch
+`tx_mode_select` to 1 (`TX_MODE_SELECT`, carried by P4-1
+`writeFrameHeaderObu`) and `write_modes_b` emits the tx-size symbols only
+then (`:5369-5379`); carried state already in `ClBlk`/`inter_decision`
+(P3-10): `block_mi.skip`, `block_mi.tx_depth`, `tx_type[]`/`tx_type_uv`,
+`eob.y/u/v`, `*_has_coeff`, `cnt_nz_coeff`, `coeff_tmp_*`, `recon_tmp_*`.
+dtrace9 facts: every chosen leaf of A..F2 has skip=0, so skip emission alone
+moves nothing; txDepth=1 on B leaf 3, D leaves 2/3, D2 leaves 0/3, E leaves
+0..3, E2 leaves 0..3, F1 leaf 3, F2 leaves 1/3 (A, C stay txDepth 0), so
+emitting carried TX state moves artifacts B, D, D2, E, E2, F1, F2 and their
+recons (named re-baseline like P3-10), updates dtrace9/l19/CLI/matrix rows;
+9 keyframes + the two frozen forced streams (`structural_inter_64.obu`,
+`structural_inter_64_g32.obu`) stay unchanged unless their forced path is
+also wired. P4-4 multi-tile and P4-6 F0 4-frame all-intra not reached; plans
+in the design doc P4-3 tail handoff (`:1677-1714`).
+
 ### P4 summary at `4ccbca6` (docs pass; 2026-12-18)
 
 - Slices: P4-1 `56afbc2`, P4-8 `58afb59`, P4-11 `4ccbca6` (all 2026-12-18;
@@ -6209,6 +6522,129 @@ P4-10 10-bit, P4-12 rate control not started.
   is 6 cases / 481 assertions (+4 for the 13th cell); 7,246 (the other 45
   cases) + 47 + 481 = 7,774 = the full l8 count; the new file's own count
   is 47.
+
+### P4 summary at `fbd3866` (docs pass; 2026-12-18)
+
+- Slices: P4-1 `56afbc2`, P4-8 `58afb59`, P4-11 `4ccbca6`, P4-2 `b13fa88`
+  (2026-12-18 05:11:30 -0500), P4-3 `4d79008` (2026-12-18 05:31:13 -0500),
+  P4-3 tail `fbd3866` (2026-12-18 06:15:07 -0500); design doc
+  `docs/p4_p5_p6_design_2026-12-17.md` 1,714 lines / 1,577 non-blank /
+  141,649 B at `fbd3866` (1,511 / 1,381 / 128,079 at `4d79008`; P4-3 tail
+  +203 lines / +196 non-blank). Cumulative P4 non-test src added: 2,833 nb
+  (490 + 1,042 + 302 + 412 + 587; P4-11 tools/docs only).
+- P4 slice table at `fbd3866`:
+
+| slice | commit | scope | non-test nb | oracle / artifact delta |
+| --- | --- | --- | --- | --- |
+| P4-1 | `56afbc2` | header parameterization + generic writers + mono arms | 490 (l7 26 + l8 464) | `golden_p4hdr` 12 rows; zero-invention 21/21 |
+| P4-8 | `58afb59` | Av1GpuEnc C ABI + av1_gpu_cli + y4m/IVF + ctest `cli` #21 | 1,042 (l20 395 + cli 647) | first end-to-end 64x64 keyframe path; 27 old `.obu` unchanged |
+| P4-11 | `4ccbca6` | verify_stream.ps1 + conformance_matrix.ps1 + generated matrix | tools/docs only | matrix 30 rows; 0 build inputs |
+| P4-2 | `b13fa88` | level derivation, `frameRate`/`level`, `--level`/`--sps-max`, 1280x720-SPS artifact | 302 (l7 181 + l8 31 + l20 50 + cli 40) | `golden_p4lvl` 52 rows / 2,462 B (new oracle); `golden_p4hdr` 12 -> 13 rows; +1 `.obu` (169 B); matrix 32 rows |
+| P4-3 | `4d79008` | generic all-NONE keyframe SB-grid walk, trailing `plane_mi_cols`/`rows` clamp, geometry surface | 412 (l6 221 + l7 32 + l20 150 + cli 9) | no golden rows; +5 `.obu` + 5 raws; matrix 37 rows |
+| P4-3 tail | `fbd3866` | forced recursive keyframe partition tree, full-frame partition context, wide coeff NA, 16x16 leaves, 176x144/1280x720 artifacts | 587 (l6 494 + l7 71 + l20 13 + cli 9; -256 superseded) | no golden rows; +2 `.obu` + 2 raws (176x144 7,315 B, 1280x720 241,216 B); matrix 39 rows |
+
+- Tests at `fbd3866` (T = commit-message measured; live re-runs this pass
+  where noted): l6_pipeline 432/432 / 571,836 (was 428/634,023 at `4d79008`;
+  +4 cases - the P4-3 file goes 3 -> 7 - and -62,187 assertions because the
+  old 3-case 66,777-assertion flat read-back is replaced by the 7-case
+  4,590-assertion recursive oracle; live full exe 432/432 / 571,836,
+  P4-3 filter 7/7 / 4,590); cli 10/10 / 281,462 (was 10/10 / 35,195; same
+  10 cases, +246,267 assertions from the 7-artifact byte loops; live
+  10/10 / 281,462, P4-3 filter 1/1 / 279,168); l7_entropy 108/108 / 98,240
+  (live); l8_bitstream 51/51 / 7,774 (live); l19_encoder 28/28 / 84,029
+  (live); ctest 21/21 passed, 0 failed, 377.44 s at `fbd3866` (T; 385.02 s
+  at `4d79008`; 386.87 s at `b13fa88`; 379.86 s at `4ccbca6`; Lead ran
+  `ctest -R cli|l7_entropy|l8_bitstream` 3/3 at `fbd3866`).
+- Guards at `fbd3866` (Lead-verified at the P4-3 tail commit: six goldens
+  diff 0, 29 `.obu` + 17 raws clean, ctest filtered 3/3, matrix PASS 39;
+  this docs pass re-hashed the committed blobs and re-ran the l6/l7/l8/cli/
+  l19 exes - counts match the commit message exactly; the six golden
+  binaries, full ctest, matrix and the 28 decode gates were not re-run at
+  this docs pass): six golden oracles diff 0 - main GATE 442/442 lines /
+  920,805 B sha256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B`;
+  `golden_rdo` 6,615 / 672,981 B sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`;
+  `golden_p2search` 665 / 60,034 B sha256
+  `1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959`;
+  `golden_p3rd` 1,154 / 118,071 B sha256
+  `E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA`;
+  `golden_p4hdr` 13 / 1,261 B sha256
+  `1AC9FC800A1007608E6956A28332138C9B9106389759FBEE0D23AFA9050C677A`;
+  `golden_p4lvl` 52 / 2,462 B sha256
+  `5C28162407E32E38D22392150653FCD4B75AAFE9F42433315688958163A75E15`.
+  29 `.obu` + 17 recon raws at `fbd3866`: 27 old `.obu` + 15 old raws
+  byte-identical (`git diff 4d79008 fbd3866 -- src/l8_bitstream/tests/goldens`
+  = 4 added binaries); new `structural_keyframe_176x144.obu` 7,315 B sha
+  `193CE232...7145522C` + `keyframe_176x144_recon.raw` 38,016 B sha
+  `7B8A7EAD...79FDD090`; new `structural_keyframe_1280x720.obu` 241,216 B
+  sha `50668072...9FCE6377` + `keyframe_1280x720_recon.raw` 1,382,400 B sha
+  `456EBF84...F8EC4A88`. Matrix at `fbd3866`: `PASS 39 FAIL 0 SKIP 0`
+  (A 21, B 15, C 3; new B-14 `artifact_grid_176x144`, B-15
+  `artifact_grid_1280x720`; Lead re-ran PASS 39; not re-run at this docs
+  pass); `tools/conformance_matrix.ps1` 382 lines / 365 non-blank /
+  24,050 B sha256
+  `6F0832B6AF47DFA5557168EC74EEC8944AED60A09C8799F64E6DD99FB2874F2C`;
+  `docs/conformance_matrix_2026-12-18.md` 68 lines / 58 non-blank / 13,961 B
+  sha256
+  `DE086373C5EE7A209536D3470BF16BCDCC76B95C62C422DD0B1B2FB46A85CBE7`
+  (`4d79008`'s 379 / 362 / 22,965 B sha `C0B71657...0FEECB` and 66 / 56 /
+  12,955 B sha `A3A5B4FE...F547` are history; the task brief quoted those
+  4d79008 sizes as if current - see discrepancies).
+- State at `fbd3866`: P4-1/P4-8/P4-11/P4-2/P4-3/P4-3 tail landed; CLI/ABI
+  surface is single-frame keyframe at ABI `0.4.0`: 64x64 keeps the pinned
+  decision walks; other geometries run the forced recursive keyframe tree
+  (`--sps-max`/`--level` carried); 16x16 leaves at partial edges so 176x144
+  and 1280x720 full frames encode and decode byte-exactly; geometry admitted:
+  multiples of 8, max 4096, reached 16x16 leaves full (32x32/48x48/64x80/
+  80x64/64x96/176x144/1280x720; 72x64/64x72 refused); still no inter in the
+  CLI, no multi-frame, no tiles, no full-RD carried-state emission, no
+  lossless/10-bit/rate control. Next: P4-3b full-RD carried-state emission
+  (handoff above) -> P4-4 tiles -> P4-6 multi-frame -> P4-9/P4-10/P4-12 ->
+  P5 -> P6 -> P7.
+- Docs-pass verification and discrepancies: verified against the `fbd3866`
+  blobs (sizes, LF/non-blank counts, sha256, line anchors); re-hashed the
+  six golden blobs, all 29 `.obu` + 17 raws, matrix script/doc; live re-runs
+  in this pass: `l6_pipeline` 432/432 / 571,836 (P4-3 filter 7/7 / 4,590),
+  `l7_entropy` 108/108 / 98,240, `l8_bitstream` 51/51 / 7,774, `cli` 10/10
+  / 281,462 (P4-3 filter 1/1 / 279,168), `l19_encoder` 28/28 / 84,029; live
+  CLI geometry probe: 48x48 and 64x80 exit 0, 72x64 / 64x72 exit 4 with the
+  named 16x16-leaf refusal. Not re-run at this docs pass: full ctest
+  (commit-message 21/21 @ 377.44 s; Lead ran filtered 3/3), the 28 decode
+  gates, the matrix (37 rows at `4d79008`, 39 at `fbd3866`), and the six golden binaries (all
+  commit-message/Lead measured; the six goldens are unchanged from
+  `4d79008` and were re-hashed at `fbd3866` in this pass). The build-tree exes re-run
+  here were timestamped 06:06-06:07 and their l6/l7/l8/cli/l19 counts match
+  the `fbd3866` message exactly; the working tree turned dirty in
+  `src/l7_entropy/inter_symbols.{cpp,h}` during this pass (concurrent P4-3b
+  work), so every anchor here is the `git show fbd3866:<file>` blob.
+  Discrepancies recorded: (1) the matrix script/doc at `fbd3866` are 382 /
+  365 / 24,050 B sha `6F0832B6...` and 68 / 58 / 13,961 B sha
+  `DE086373...`, not the 379 / 362 / 22,965 B and 66 / 56 / 12,955 B quoted
+  in the task brief (those are the `4d79008` values; the P4-3 tail commit
+  does touch both files, +11/-8 and +9/-7 lines); (2) the P4-3 tail message
+  groups "32x32/48x48/64x80/80x64/64x96 accepted ... and read-back-tested",
+  but the read-back tests cover 80x64, 64x96 and 32x32 (+176x144/1280x720,
+  128x64/128x128/176x168/192x128, mono 128x64/80x64); 48x48 and 64x80 are
+  admitted by the predicate/CLI probe but are NOT in the read-back matrix;
+  (3) the P4-3 tail message's `test_p4_3_keyframe_grid.cpp +251/-96 (451
+  nb, ...)` has no 451 match: measured added non-blank 251 / deleted 96 (net
+  +155; file 217 -> 372 non-blank, 229 -> 392 lines) and 7 cases / 4,590
+  assertions, which the live filter confirms; (4) the message's "l6 pipeline
+  432/432 ... (P4-3 subset 7/4,590)" is right, but the "+3 P4-3 cases" line
+  belongs to `4d79008` (here the P4-3 file adds +4 cases, 3 -> 7; the
+  -62,187-assertion drop is the aggregated per-block coefficient compare);
+  (5) `docs/conformance_matrix_2026-12-18.md` is in the P4-3 tail commit
+  (the P4-3 commit did not touch it): 59/49/9,607 B at `4ccbca6` -> 66/56/
+  12,955 B at `4d79008` -> 68/58/13,961 B at `fbd3866`; (6)
+  `src/l20_api/include/cusv1/av1_gpu_enc.h:57` still says "coded dimensions;
+  P4-8 keyframe walk: 64x64 only" (stale; header `:9-27` and `create`/
+  `send_frame`/`recon` implement the P4-3/P4-3 tail surface; recorded, not
+  edited); (7) `tools/verify_stream.ps1` unchanged (196 / 190 / 9,222 B);
+  the 176x144/1280x720 artifacts deliberately drop the
+  `structural_keyframe_grid_` prefix (`structural_keyframe_176x144.obu`,
+  `structural_keyframe_1280x720.obu`), so matrix B-14/B-15 use explicit
+  filenames.
 
 ## EC3 scope statement
 
