@@ -827,6 +827,83 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   all-intra session loop + slot table + RPS header + multi-frame stream/CLI
   (in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile -> P4-7 RA ->
   P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+
+  P4-6 F0 8e85786 (2026-12-18): 4-frame all-intra multi-frame session
+  (task-72; first real multi-frame encode path). 23 files +1,441/-160.
+  NEW artifact structural_f0_4frame.obu 658 B sha
+  ad6a430a6ac5497d3d126bdf7d2d17008ef7407e603c796b61718cfe25668915 (4
+  all-intra KEY_FRAME TUs, each TD + SPS + OBU_FRAME with the SPS repeated
+  per KEY_FRAME; TU sizes f0 165/tile 143, f1 171/149, f2 157/135, f3
+  165/143) + f0_4frame_recon.raw 24,576 B = 4x6,144 B sha
+  e80e464293a7f5d149dedc9a996cd7fe86eab0b66a9476a41cf20e8c32ea3a39; totals
+  now 30 .obu + 18 raws; all 29 prior .obu + 17 prior raws byte-identical;
+  expected_primitives.txt untouched. PORT: l6 RpsHeaderState + rpsHeaderState
+  (pd_driver.h:459/:472, pd_driver.cpp:2733) projects RPS output -> header
+  state (allintra KEY_FRAME: refresh 0xFF, is_ref 0, ref lists 0, show_frame
+  1 / has_show_existing 0, primary_ref PRIMARY_REF_NONE 7, ref_dpb_index 0);
+  l8 assembleFrameTu (stream_writer.h:160, stream_writer.cpp:373) = TD +
+  [SPS on KEY_FRAME] + OBU_FRAME; assembleStream untouched (P4-1 cells +
+  legacy single-frame byte-identical); l19 f0FourFrameSources +
+  encodeF0FourFrame (forced_inter_driver.h:371/:373, .cpp:1692/:1723): 4
+  CS4-derived frames (base, down, right, down+right), pinned 64x64 keyframe
+  walk, fresh default CDFs per KEY_FRAME, per-frame RPS -> FrameConfig -> TU;
+  session/ABI (av1_gpu_enc.cpp + header): gop_size==1 legacy single-frame
+  still_picture=1 unchanged; gop_size==0 multi-frame all-intra (send queues
+  one TU, receive one TU/frame with pts then AGAIN until flush
+  send_frame(NULL,NULL,NULL,NULL,0) then EOF; send after flush = STATE; recon
+  = last sent frame; version stays 0.4.0); gop_size>1 refused until F1;
+  CLI: N>1 y4m -> multi-frame (was exit 4), single-frame path unchanged
+  byte-identical, .obu concat TUs, .ivf one frame/TU frameCount N (738 B =
+  32+4x12+658), --recon per-frame concat. ORACLE: new golden_p4rps
+  (tools/golden_gen/main_p4rps.c) -> expected_p4rps.txt 233 B / 6 rows sha
+  d553e50c105d90aedfd2cc54f08843f07630e6004ebd5549ce6f710903437ddf: sps 0a
+  09 00 00 00 02 af ff 98 30 21 (still_picture=0, level derived 2.0), fhdr
+  10 d9 00 00 00 40 (no primary_ref/refresh_mask bits), 4 rps rows
+  "rps f 0 0 255 0 0 0 1 0 0 7 0 0 0 0 0 0 0". RPS rows are a PURE ORACLE
+  from the pinned reference table (named fallback; static
+  av1_generate_rps_info not extracted as compiled SVT). Replayed by
+  test_p4_6_rps.cpp (80 asserts), l8 P4-6 SPS/header (22) + assembleFrameTu
+  composition (12 00+sps+32 08+fhdr+de ad), l19 F0 (25,346 asserts:
+  TU==artifact, recon==raw, 4 TUs structurally parsed), CLI C ABI + 4-frame
+  y4m. RED: compile C2039 'RpsHeaderState', C3861 'rpsHeaderState'; C2039
+  'assembleFrameTu'; l19 REQUIRE(readFileBytes("...structural_f0_4frame.obu"))
+  -> false (5 asserts: 4 passed/1 failed); prior tree rejected two-frame y4m
+  with exit 4. MUTATIONS: M1 refresh mask 0xFF->0x01 l6 8 failed/80
+  (CHECK(1 == 255) x4 frames x2 sites); M2 SPS still_picture forced 1 l8
+  CHECK(16 == 0); M3 no SPS on KEY_FRAME l8 REQUIRE(12 == 23); M4 gop_size 0
+  refused cli 2 cases fail (enc nullptr, 4 != 0); M5 CLI forces gop_size 0
+  for single-frame existing CLI 64x64 gate fails CHECK_EQ(0,16) obu byte 2 +
+  IVF byte 44+i (2/386); all reverted. GREEN: l6 433/433 / 571,916 (+80); l8
+  53/53 / 7,823 (+2 cases/+49); l19 29/29 / 107,953 (+1/+25,346); cli 12/12
+  / 307,431 (+2/+25,969); full ctest 21/21 @ 379.07 s. DECODE:
+  verify_decode4 -F0AllIntra 64 (renamed from -F0: PowerShell $f0 collides
+  case-insensitively with frame-0 plane arrays; first attempt broke 6 inter
+  rows and was fixed) -> ffmpeg libdav1d 4 frames = 24,576 B, 12/12 planes
+  CONTENT 1:1, "F0 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all
+  byte-exact", exit 0; libaom-av1 null decode exit 0 (A-22) + content decode
+  0 differing; ffprobe nb_read_frames=4; matrix PASS 42 FAIL 0 SKIP 0 (A 22
+  / B 17 / C 3; A-22 + B-04 cli_f0_4frame_obu artifact-identical + B-05
+  cli_f0_4frame_ivf); matrix doc regenerated +18/-14. Lead-verified at
+  8e85786: seven goldens diff 0 (incl. p4rps 233 B/6 rows sha d553e50c...);
+  30 .obu + 18 raws clean; F0 obu 658 B ad6a430a..., raw 24,576 B e80e4642...;
+  -F0AllIntra 64 exit 0 12/12 planes CONTENT 1:1; matrix re-run PASS 42 FAIL
+  0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 382.22 s. NB: non-test src
+  +407 (pd_driver.h 20, pd_driver.cpp 25, stream_writer.h 8, .cpp 23,
+  forced_inter_driver.h 19, .cpp 116, av1_gpu_enc.cpp 162, header 34);
+  tools/cli +69; tests +473; generator +63 +6 rows; tools +146 (verify_decode4
+  66, matrix 80); CMake +4; matrix doc +18/-14; cumulative P4 non-test src
+  3,714 + 407 = 4,121 nb (CLI +69 more); design section +207 lines.
+  DEVIATIONS: pure-oracle RPS (named fallback); only 64x64 4:2:0 F0
+  committed (session/CLI work for any supported geometry, uncommitted);
+  all-intra only, every frame KEY_FRAME (no INTRA_ONLY mode, no inter; F0
+  slot table trivial since each keyframe refreshes all 8 slots/resets
+  ref-mgmt - no cross-frame DPB reuse exercised); inter primary-ref selection
+  is P4-5/F1; RPS recomputed per frame with fresh PdCtx; CLI bad-input
+  two-frame expectation 4->0; gop_size 4 still refused. HANDOFF: next = F1
+  low-delay P (4-frame P with refresh mask, inter RPS/slot wiring,
+  primary-ref from frame context, searched inter through session/CLI; in
+  flight; task-74) -> P4-4 multi-tile -> P4-7 RA -> P4-9 lossless -> P4-10
+  hbd -> P4-12 RC -> P5 -> P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

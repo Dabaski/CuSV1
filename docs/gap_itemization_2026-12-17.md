@@ -379,6 +379,27 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 32 (2026-12-18, afternoon): P4-6 F0 8e85786 landed the first real
+> multi-frame encode path: 4-frame all-intra session (KEY_FRAME each,
+> refresh 0xFF, primary_ref NONE, SPS repeated per KEY_FRAME), RpsHeaderState
+> + assembleFrameTu + encodeF0FourFrame + session/CLI multi-frame (gop_size
+> 0 all-intra, gop_size 1 legacy single-frame unchanged), new golden_p4rps
+> oracle 233 B / 6 rows sha d553e50c..., new artifact
+> structural_f0_4frame.obu 658 B ad6a430a... + f0_4frame_recon.raw 24,576 B
+> e80e4642...; totals 30 .obu + 18 raws (all 29 prior .obu + 17 prior raws
+> byte-identical; expected_primitives untouched); -F0AllIntra 64 ffmpeg
+> libdav1d 4 frames 12/12 planes 1:1 + libaom 0 differing + ffprobe 4; matrix
+> PASS 42 (A 22 / B 17 / C 3; A-22, B-04, B-05); l6 433/433 / 571,916; l8
+> 53/53 / 7,823; l19 29/29 / 107,953; cli 12/12 / 307,431; ctest 21/21 @
+> 379.07 s (Lead full run 382.22 s); non-test src +407 -> cumulative P4 4,121
+> nb (+69 CLI). Named deviations: pure-oracle RPS fallback (static
+> av1_generate_rps_info not extracted as compiled SVT); 64x64 4:2:0 F0 only;
+> all-intra KEY_FRAME only (trivial slot table, no cross-frame DPB reuse
+> exercised); gop_size 4 still refused. Not a coverage-ledger move; A4
+> unported >= 4,817 nb. Next: F1 low-delay P (task-74, in flight) -> P4-4
+> multi-tile -> P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 ->
+> P6 -> P7.
+
 > **UPDATE 31 (2026-12-18, early afternoon): P4-3c 6f7fde0 landed full-RD
 > recon parity with decode-side recon (task-69). Root cause was NOT the
 > prediction path (already decoder-conformant) but three md_core.cpp

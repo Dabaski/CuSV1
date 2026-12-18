@@ -29,7 +29,7 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Twenty-one committed `.obu` artifacts - nine
+filtering and utility modules. Thirty committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
@@ -95,14 +95,21 @@ with the full-frame partition context (`updatePartitionContextFull`), a
 (multiples of 8, up to 4096; 32x32/48x48/64x80/80x64/64x96/176x144/1280x720).
 That unlocked **176x144** (7,315 B, 17 leaves) and **1280x720** (241,216 B,
 300 leaves), both decoded byte-exactly by ffmpeg 8.0.1 libdav1d and
-libaom-av1; total committed artifacts are now **29 .obu + 17 raw**. It is
-still a **single-frame keyframe-only path**: tree shapes are forced (no
+libaom-av1; **P4-6 F0** (8e85786) added the first multi-frame stream
+`structural_f0_4frame.obu` (658 B, 4 all-intra KEY_FRAME TUs, SPS at
+every KEY_FRAME, `f0_4frame_recon.raw` 24,576 B, decoded as 4 frames
+12/12 planes 1:1 by ffmpeg 8.0.1 libdav1d and libaom-av1), the
+`golden_p4rps` RPS oracle (233 B / 6 rows), multi-frame session/CLI
+support (`gop_size 0` all-intra; `gop_size 1` legacy single-frame
+byte-identical) and matrix rows A-22/B-04/B-05 (matrix **42/42 PASS**);
+total committed artifacts are now **30 .obu + 18 raw**. It is
+still a **single-frame-keyframe / multi-frame all-intra path**: tree shapes are forced (no
 searched partition, vartx beyond 16x16 edges, tx-size or filter-intra
 selection), and multi-frame, full-RD carried-state emission, tile config,
 lossless, 10-bit and rate control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
 header/stream parameterization with a zero-invention oracle reproducing all
 21 artifacts' headers byte-for-byte, and P4-11 the decode conformance matrix
-harness (**39/39 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
+harness (**42/42 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
 "M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,

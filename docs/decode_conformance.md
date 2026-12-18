@@ -257,6 +257,22 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-6 F0 (2026-12-18, `8e85786`).** First multi-frame stream:
+    **4-frame all-intra** `structural_f0_4frame.obu` (658 B; 4 KEY_FRAME TUs,
+    each TD + SPS + OBU_FRAME, SPS repeated per KEY_FRAME, still_picture=0,
+    refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE, fresh default CDFs
+    per frame) + `f0_4frame_recon.raw` (24,576 B = 4 x 6,144 B), decoded by
+    ffmpeg 8.0.1 **libdav1d** as 4 frames = 24,576 B with 12/12 planes 0
+    differing and by **libaom-av1** with 0 differing; ffprobe
+    nb_read_frames=4. New `golden_p4rps` oracle (233 B / 6 rows, pure-oracle
+    reference RPS rows for the all-intra sequence; SPS `0a 09 00 00 00 02 af
+    ff 98 30 21`, fhdr `10 d9 00 00 00 40`). Session/CLI: `gop_size 0`
+    multi-frame all-intra, `gop_size 1` legacy single-frame byte-identical;
+    N>1 y4m -> multi-frame `.obu` (TUs concatenated) / `.ivf` (738 B =
+    32+4x12+658, frameCount 4); matrix **42/42 PASS** (A 22, B 17, C 3; new
+    A-22, B-04, B-05); artifacts total **30 `.obu` + 18 raws**; gate
+    `tools/verify_decode4.ps1 -F0AllIntra 64` (renamed from -F0: PowerShell
+    `$f0` collides case-insensitively with frame-0 plane arrays).
 - **P4-3 tail (2026-12-18, `fbd3866`).** Recursive forced keyframe
     partition tree + full-frame partition context unlocked two more
     artifacts, both decoded byte-exactly by ffmpeg 8.0.1 **libdav1d and
