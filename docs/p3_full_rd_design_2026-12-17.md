@@ -422,6 +422,38 @@ Named: the `inter_rate_bridge` uniform placeholders for tx_size_cdf[3] /
 txfm_partition_cdf[15..20] are NOT read by ctxgen (nor by full_cost); they
 stay P3-7 (and P3-6's TX search does not read them either).
 
+Execution state at the P3-2b/P3-3 stop (P3-4 NOT started, no WIP): the
+remaining reference spans were measured for the next round:
+`av1_perform_inverse_transform_recon_luma` product_coding_loop.c:695-752
+(58 nb), `av1_perform_inverse_transform_recon` :754-953 (195 nb),
+`perform_dct_dct_tx` :5520-5845 (308 nb), `full_loop_core` :6772-6962
+(166 nb), plus the helpers it reaches: `svt_aom_full_loop_uv`
+(full_loop.c:2033), `get_start_end_tx_depth` (:6635),
+`perform_tx_partitioning` (:5222), `search_dct_dct_only` (:4475),
+`opt_non_translation_motion_mode` (:6696), `product_prediction_fun_table`
+and the CFL / chroma-detector arms. Already ported and reusable:
+`pipeline::residualKernel` (coding_loop_helpers), `l16_rdo` cost/coeff/full-
+cost/context primitives from P3-1/P3-2/P3-2b/P3-3, l3 fwd/inv transforms +
+`transforms::invTransformRecon8bit`/`invTransformReconHb` (transform_hbd.h),
+and `FlCtx` / `MdCandBf` carriers whose `fullLoopFn` is called at
+md_core.cpp:273/:308/:418 (only the test_md_core recording stubs bind it
+today). golden_p3rd has no `full_loop` tag yet. Planned split for the next
+round: (a) extract `av1_perform_inverse_transform_recon(_luma)` +
+`perform_dct_dct_tx` + `full_loop_core` into golden_p3rd with the prediction
+function table supplied by a deterministic fixture callback and the TX
+search / CFL / chroma-detector gates folded OFF (single-DCT path: start=end
+tx_depth 0, TXS/TXT off, no CFL), emitting `full_loop` rows for a 64x64 q100
+4:2:0 2x2-grid cell (prediction + coeff fixtures -> recon bytes, eob, coeff
+bits, distortions, full_cost); (b) port the two recon functions and
+`perform_dct_dct_tx` to l16_rdo/full_loop.* over the l3 transforms; (c) port
+`full_loop_core` to l6_pipeline over the existing prediction adapters and
+bind the real `FlCtx::fullLoopFn`; (d) RED compile, first recon/full_cost
+mismatch, mutation sweep over the recon seams (eob==0, plane origins, subres
+shift, block_has_coeff, full_cost inputs). The oracle is the expensive part:
+`full_loop_core` references the prediction table and TX-partitioning/CFL
+arms even when gated off, so the p3rd shims need stub definitions for those
+paths (or a second, tighter extract) before the first row can run.
+
 Execution note (P3-1, measured): the oracle landed as the separate
 `golden_p3rd` tool rather than a G2 section because the P3-1 bodies need the
 reference TX domain while G2's committed P2-6 rows pin the reduced 4/3/15
