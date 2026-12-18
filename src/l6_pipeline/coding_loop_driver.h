@@ -309,6 +309,12 @@ struct ClBlk {
     std::uint32_t recon_tmp_u_stride;
     const std::uint8_t* recon_tmp_v;
     std::uint32_t recon_tmp_v_stride;
+    // P4-3b: the full-RD winner's dequantized coefficients (flat per-TU
+    // natural order, same layout as coeff_tmp_y/u/v); the emitter rebuilds
+    // the recon from these + its decoder-conformant prediction.
+    std::int32_t* dq_tmp_y;
+    std::int32_t* dq_tmp_u;
+    std::int32_t* dq_tmp_v;
     // the xd ctx-window fields the update_se walk writes
     // (blk_ptr->av1xd->tile_ctx / above_txfm_context / left_txfm_context;
     // the xd struct wall is the amvp window's sibling) + the mi[0] row.

@@ -433,6 +433,21 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
     const std::uint32_t tuSize =
         l19_encoder::encodeSearchedInterGrid2x2Frame(tu, (std::uint32_t)sizeof(tu), srcY, srcU, srcV);
     REQUIRE(tuSize > 0);
+    // P4-3b re-baseline aid (P3_DTRACE9_DUMP precedent): P4B_DUMP_B writes the
+    // fresh artifact bytes, P4B_DUMP_B_RAW the fresh frame-1 recon raw.
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4B_DUMP_B");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                std::fwrite(tu, 1, tuSize, fp);
+                std::fclose(fp);
+            }
+        }
+        std::free(v);
+    }
 
     // 2. the four dtrace2 rows (expected_rdo.txt, appended after P2-10's rows).
     std::vector<std::vector<std::string>> rows;
@@ -493,7 +508,10 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
     in.allowHighPrecisionMv = 1;
     in.distToCostTh = 0xFFFF;
     pipeline::InterGridDecision gd{};
-    REQUIRE(pipeline::decideInterGrid2x2(in, &gd) == 0);
+    // P4-3b: the carried full-RD state (one carrier per leaf) must outlive
+    // the decision call so the direct walk emits the same carried block.
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    REQUIRE(pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) == 0);
     REQUIRE(gd.numLeaves == 4);
     pipeline::cl::ClBlk grid[4];
     for (int li = 0; li < 4; ++li) {
@@ -541,7 +559,8 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
     REQUIRE(w1.pos > 0);
     std::vector<unsigned char> tu2(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize2 =
-        bitstream::assembleTwoFrameTUv4(tu2.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, 64);
+        bitstream::assembleTwoFrameTUv4(tu2.data(), keyTile.data(), w0.pos, interTile.data(),
+                                        w1.pos, 64, 1);
     REQUIRE(tuSize2 == tuSize);
     for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu2[i] == (unsigned)tu[i]);
 
@@ -553,6 +572,19 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
             raw[4096 + (size_t)y * 32 + x] = rU.at(x, y);
             raw[5120 + (size_t)y * 32 + x] = rV.at(x, y);
         }
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4B_DUMP_B_RAW");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                std::fwrite(raw.data(), 1, raw.size(), fp);
+                std::fclose(fp);
+            }
+        }
+        std::free(v);
+    }
 
     std::vector<unsigned char> artifact;
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_inter_search64_g32.obu", &artifact));

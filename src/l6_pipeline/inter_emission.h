@@ -46,6 +46,18 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
                                    std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
                                    std::int32_t predMvy, std::uint8_t drlIndex,
                                    std::uint8_t allowHighPrecisionMv);
+// P4-3b: after writeSearchedInterLeafSymbols on a single 64x64 leaf under a
+// TX_MODE_SELECT header, emit the block's tx-size / txfm-partition symbols on
+// the same running InterFc (entropy_coding.c:5369-5379 -> code_tx_size). The
+// txfm-context arrays start at NEIGHBOR_ARRAY_INVALID (0xFF) per tile, as in
+// the reference ec_process reset.
+void writeSearchedInterLeafTxSize(entropy::AomWriter* w, entropy::BlockSize bsize, int txDepth,
+                                  int skip, int n8w, int n8h);
+// P4-3b: the same TX_MODE_SELECT tx-size block for the searched 2x2 grid
+// (after writeSearchedInterGridLeaf on the running InterFc; the txfm-context
+// arrays are indexed at the leaf's mi origin).
+void writeSearchedInterGridLeafTxSize(entropy::AomWriter* w, int leafIndex,
+                                      entropy::BlockSize bsize, int txDepth, int skip);
 
 // M1-a4c: the 2x2-of-32x32 forced-inter grid walk (docs/m1_a4c_design_2026-
 // 12-17.md sec 1.3). A single-threaded per-frame state, reset on leaf 0 and
@@ -92,6 +104,10 @@ struct InterSearchedLeafPlan {
     std::int16_t predMvx, predMvy;  // chosen candidate's pred_mv
     std::uint8_t drlIndex;
     std::uint8_t allowHighPrecisionMv;
+    // P4-3b: the carried block skip flag (full-RD winner); skip=1 writes the
+    // skip symbol at the neighbour-derived context and suppresses the
+    // tx-size symbols and coefficient chains (write_modes_b).
+    std::uint8_t skip;
     // P2-13: the motion-mode suffix. isMotionModeSwitchable emits
     // write_motion_mode (entropy_coding.c:1201-1217) after the MV symbols;
     // the decoder derives overlappable_neighbors and num_proj_ref from its

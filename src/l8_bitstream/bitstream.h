@@ -229,9 +229,14 @@ std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_ti
 // Identical to v3 / assembleTwoFrameTUv3 except that one header bit. The v3
 // forced-inter artifacts (structural_inter_64.obu, ..._g32.obu) are unchanged.
 std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst);
+// P4-3b: txModeSelect != 0 flips the header's tx_mode_select bit to 1
+// (TX_MODE_SELECT; the tile then carries the per-block tx-size /
+// txfm-partition symbols). Default 0 keeps every existing v4 stream
+// byte-identical.
 std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_tile_data,
                                    std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
-                                   std::uint32_t inter_tile_size, int maxDim);
+                                   std::uint32_t inter_tile_size, int maxDim,
+                                   int txModeSelect = 0);
 
 // ---------------------------------------------------------------------------
 // P2-12a: artifact C's multi-reference / compound headers (3-frame stream).
@@ -277,6 +282,11 @@ struct InterFrameHeaderParams {
     std::uint8_t interpolationFilter;
     std::uint8_t enableInterintraCompound;
     std::uint8_t enableDualFilter;
+    // P4-3b: the frame-header tx_mode_select bit (TX_MODE_SELECT = 1;
+    // default 0 = the pinned TX_MODE_LARGEST of every pre-P4-3b header).
+    // Set only by the carried-state searched paths; the header writer emits
+    // tx-size/txfm-partition symbols in the tile only when this is 1.
+    std::uint8_t txModeSelect;
 };
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p);
 

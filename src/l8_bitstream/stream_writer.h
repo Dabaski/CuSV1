@@ -94,6 +94,10 @@ struct FrameConfig {
     int isMotionModeSwitchable = 0;
     int allowWarpedMotion = 0;
     int interpolationFilter = 0;  // 0..3 EIGHTTAP_REGULAR..BILINEAR, 4 SWITCHABLE
+    // P4-3b: frame-header tx_mode_select bit (1 = TX_MODE_SELECT: the tile
+    // carries tx-size / txfm-partition symbols). Default 0 keeps every
+    // pre-P4-3b stream byte-identical.
+    int txModeSelect = 0;
     // Frame-level global motion (write_global_motion, entropy_coding.c:
     // 3064-3097): per reference frame LAST..ALTREF (index 1..7) the wmtype
     // (0 IDENTITY, 1 TRANSLATION, 2 ROTZOOM, 3 AFFINE) and wmmat[6].

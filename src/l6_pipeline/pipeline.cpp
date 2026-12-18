@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 
+#include "coding_loop_helpers.h"
 #include "inter_emission.h"
 
 namespace pipeline {
@@ -3350,6 +3351,14 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             // P2-11b: the searched grid form replaces the forced defaults with
             // the decided leaf (mode, MV, predmv, DRL, mode ctx).
             if (searchedGrid != nullptr) blk = searchedGrid[zi];
+            // P4-3b: a full-RD carried leaf (quant/dq pointers populated by
+            // decideInterGrid2x2 with a caller-owned InterCarriedState) emits
+            // the carried TX/skip/txType/EOB/coeff state and reconstructs from
+            // the carried dequantized coefficients + this walk's prediction.
+            const bool carriedState =
+                searchedGrid != nullptr && blk.coeff_tmp_y != nullptr &&
+                blk.dq_tmp_y != nullptr &&
+                ((int)blk.block_mi.tx_depth == 0 || (int)blk.block_mi.tx_depth == 1);
             blk.qindex = static_cast<std::uint8_t>(qindex);
             cl::InterCodingLoopCarrier carrier{};
             carrier.pcs = &pcs;
@@ -3441,6 +3450,22 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                 (comp ? eobsV : eobsU)[bidx] = cEob[comp];
             }
 
+            // P4-3b: the carried full-RD winner's quantized coefficients (flat
+            // per-TU natural order: 1024 int32 luma, 256 per chroma plane) are
+            // the outputs and the token source. eobsY[bidx] keeps the first
+            // TU's EOB (the per-TU EOBs ride on the ClBlk).
+            if (carriedState) {
+                for (int i = 0; i < 1024; ++i) coeffsY[bidx * 1024 + i] = blk.coeff_tmp_y[i];
+                eobsY[bidx] = (std::uint16_t)blk.eob.y[0];
+                for (int comp = 0; comp < 2; ++comp) {
+                    const std::int32_t* q = comp ? blk.coeff_tmp_v : blk.coeff_tmp_u;
+                    std::int32_t* ccoeffs = comp ? coeffsV : coeffsU;
+                    for (int i = 0; i < 256; ++i) ccoeffs[bidx * 256 + i] = q[i];
+                    (comp ? eobsV : eobsU)[bidx] =
+                        (std::uint16_t)(comp ? blk.eob.v[0] : blk.eob.u[0]);
+                }
+            }
+
             // 4. the decoder-order symbols: mode block (running InterFc +
             // partition state + neighbor grids in inter_emission), then the
             // three chains; is_inter=1 reaches the luma tx-type call so
@@ -3455,6 +3480,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                     plan.predMvx = blk.predmv[0].x;
                     plan.predMvy = blk.predmv[0].y;
                     plan.drlIndex = blk.drl_index;
+                    // P4-3b: the full-RD skip flag is honored only on the
+                    // carried path; the pre-P4-3b fixed-emission drivers keep
+                    // skip=0 (their committed artifacts stay byte-identical).
+                    plan.skip = (std::uint8_t)((carriedState && blk.block_mi.skip) ? 1 : 0);
                     plan.allowHighPrecisionMv = searchedAllowHighPrecisionMv;
                     plan.motionMode = (std::uint8_t)blk.block_mi.motion_mode;
                     plan.numProjRef = (std::uint8_t)blk.numProjRef;
@@ -3482,29 +3511,117 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                 } else {
                     writeForcedInterGridLeaf(w, fc, zi);
                 }
-                entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, entropy::TX_32X32,
-                                          entropy::BLOCK_32X32, leob, miRow, miCol, 1,
-                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                          entropy::DCT_DCT, qindex, 1);
-                entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_16X16,
-                                          entropy::BLOCK_16X16, cEob[0], uvmiRow, uvmiCol, 1,
-                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                          entropy::DCT_DCT, qindex, 1);
-                entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_16X16,
-                                          entropy::BLOCK_16X16, cEob[1], uvmiRow, uvmiCol, 1,
-                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                          entropy::DCT_DCT, qindex, 1);
+                if (carriedState) {
+                    // P4-3b: TX_MODE_SELECT tx-size/txfm-partition symbols,
+                    // then the carried per-TU luma chains and the U/V chains.
+                    // skip=1 leaves emit the context-only arm (no symbols) and
+                    // no coefficient chains (write_modes_b :5382).
+                    const int txDepth = (int)blk.block_mi.tx_depth;
+                    writeSearchedInterGridLeafTxSize(w, zi, entropy::BLOCK_32X32, txDepth,
+                                                     (int)blk.block_mi.skip);
+                    if (blk.block_mi.skip == 0) {
+                    buildTxOrg();
+                    const entropy::TxSize txSize =
+                        entropy::txDepthToTxSize[txDepth][entropy::BLOCK_32X32];
+                    const int tuCount =
+                        entropy::txBlocksPerDepth[entropy::BLOCK_32X32][txDepth];
+                    const int tuW = entropy::txSizeWide[txSize];
+                    const int tuH = entropy::txSizeHigh[txSize];
+                    std::int16_t lscanTu[1024];
+                    if (txSize == entropy::TX_32X32)
+                        transforms::defaultScan32x32(lscanTu);
+                    else
+                        transforms::defaultScan16x16(lscanTu);
+                    int tuOffset = 0;
+                    for (int ti = 0; ti < tuCount; ++ti) {
+                        const int ox = (int)txOrg[entropy::BLOCK_32X32][1][txDepth][ti].x;
+                        const int oy = (int)txOrg[entropy::BLOCK_32X32][1][txDepth][ti].y;
+                        entropy::writeBlockCoeffs(
+                            w, fc, naY, blk.coeff_tmp_y + tuOffset, lscanTu, txSize,
+                            entropy::BLOCK_32X32, (int)blk.eob.y[ti], miRow + oy / 4,
+                            miCol + ox / 4, 1, entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                            (entropy::TxType)blk.tx_type[ti], qindex, 1);
+                        tuOffset += tuW * tuH;
+                    }
+                    entropy::writeBlockCoeffs(
+                        w, fc, naU, blk.coeff_tmp_u, uscan, entropy::TX_16X16,
+                        entropy::BLOCK_16X16, (int)blk.eob.u[0], uvmiRow, uvmiCol, 1,
+                        entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                        (entropy::TxType)blk.tx_type_uv, qindex, 1);
+                    entropy::writeBlockCoeffs(
+                        w, fc, naV, blk.coeff_tmp_v, uscan, entropy::TX_16X16,
+                        entropy::BLOCK_16X16, (int)blk.eob.v[0], uvmiRow, uvmiCol, 1,
+                        entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                        (entropy::TxType)blk.tx_type_uv, qindex, 1);
+                    }
+                } else {
+                    entropy::writeBlockCoeffs(w, fc, naY, lqc, lscan, entropy::TX_32X32,
+                                              entropy::BLOCK_32X32, leob, miRow, miCol, 1,
+                                              entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                              entropy::DCT_DCT, qindex, 1);
+                    entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_16X16,
+                                              entropy::BLOCK_16X16, cEob[0], uvmiRow, uvmiCol, 1,
+                                              entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                              entropy::DCT_DCT, qindex, 1);
+                    entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_16X16,
+                                              entropy::BLOCK_16X16, cEob[1], uvmiRow, uvmiCol, 1,
+                                              entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                              entropy::DCT_DCT, qindex, 1);
+                }
             }
 
             // 5. inverse transforms onto the prediction at the leaf origin.
-            transforms::invTxfm2dAdd32x32(ldq, &reconY.at(px, py),
-                                          static_cast<std::uint32_t>(reconY.stride()),
-                                          transforms::TxType::DCT_DCT);
-            for (int comp = 0; comp < 2; ++comp) {
-                pixels::Plane& crecon = comp ? reconV : reconU;
-                transforms::invTxfm2dAdd16x16(cDq[comp], &crecon.at(uvX, uvY),
-                                              static_cast<std::uint32_t>(crecon.stride()),
+            if (carriedState) {
+                // P4-3b: recon = the walk's decoder-conformant prediction +
+                // the carried dequantized coefficients (the decoder's path).
+                // skip leaves add nothing (recon = prediction).
+                if (blk.block_mi.skip == 0) {
+                    const int txDepth = (int)blk.block_mi.tx_depth;
+                    const entropy::TxSize txSize =
+                        entropy::txDepthToTxSize[txDepth][entropy::BLOCK_32X32];
+                    const int tuCount =
+                        entropy::txBlocksPerDepth[entropy::BLOCK_32X32][txDepth];
+                    const int tuW = entropy::txSizeWide[txSize];
+                    const int tuH = entropy::txSizeHigh[txSize];
+                    int tuOffset = 0;
+                    for (int ti = 0; ti < tuCount; ++ti) {
+                        const int ox = (int)txOrg[entropy::BLOCK_32X32][1][txDepth][ti].x;
+                        const int oy = (int)txOrg[entropy::BLOCK_32X32][1][txDepth][ti].y;
+                        if (blk.eob.y[ti] > 0) {
+                            if (txSize == entropy::TX_32X32)
+                                transforms::invTxfm2dAdd32x32(
+                                    blk.dq_tmp_y + tuOffset, &reconY.at(px + ox, py + oy),
+                                    static_cast<std::uint32_t>(reconY.stride()),
+                                    transforms::TxType::DCT_DCT);
+                            else
+                                transforms::invTxfm2dAdd16x16(
+                                    blk.dq_tmp_y + tuOffset, &reconY.at(px + ox, py + oy),
+                                    static_cast<std::uint32_t>(reconY.stride()),
+                                    transforms::TxType::DCT_DCT);
+                        }
+                        tuOffset += tuW * tuH;
+                    }
+                    for (int comp = 0; comp < 2; ++comp) {
+                        pixels::Plane& crecon = comp ? reconV : reconU;
+                        const std::int32_t* dq = comp ? blk.dq_tmp_v : blk.dq_tmp_u;
+                        const int eob = comp ? (int)blk.eob.v[0] : (int)blk.eob.u[0];
+                        if (eob > 0)
+                            transforms::invTxfm2dAdd16x16(
+                                dq, &crecon.at(uvX, uvY),
+                                static_cast<std::uint32_t>(crecon.stride()),
+                                transforms::TxType::DCT_DCT);
+                    }
+                }
+            } else {
+                transforms::invTxfm2dAdd32x32(ldq, &reconY.at(px, py),
+                                              static_cast<std::uint32_t>(reconY.stride()),
                                               transforms::TxType::DCT_DCT);
+                for (int comp = 0; comp < 2; ++comp) {
+                    pixels::Plane& crecon = comp ? reconV : reconU;
+                    transforms::invTxfm2dAdd16x16(cDq[comp], &crecon.at(uvX, uvY),
+                                                  static_cast<std::uint32_t>(crecon.stride()),
+                                                  transforms::TxType::DCT_DCT);
+                }
             }
         }
     }

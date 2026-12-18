@@ -246,10 +246,42 @@ struct InterTraceInput {
 // prediction). Fills the trace fields (candClass 0, rates, costs, chosen).
 void runInterDecisionTrace(const InterTraceInput& in, InterDecisionTrace* out);
 
+// P4-3b: caller-owned copies of the full-RD winner's carried state (recon
+// planes + quantized coefficients) so the ClBlk pointers filled by fillClBlk
+// (recon_tmp_y/u/v, coeff_tmp_y/u/v) outlive the local DecisionState inside
+// the drivers. One per leaf. Layout: reconY is the full 64x64 store at
+// stride 64; reconU/V are 32x32 stores at the recorded reconStrideU/V
+// (cb.recon.u_stride: 32 for a 64x64 leaf, 16 for a 32x32 leaf); quantY is
+// the flat int32 TU-order buffer at stride 64 for a 64x64 leaf (natural
+// 64x64) and 32/16-wide natural TUs packed at txb_1d_offset for the smaller
+// leaves; quantU/V are flat natural-order per component.
+struct InterCarriedState {
+    std::uint8_t reconY[64 * 64];
+    std::uint8_t reconU[32 * 32];
+    std::uint8_t reconV[32 * 32];
+    std::int32_t quantY[64 * 64];
+    std::int32_t quantU[32 * 32];
+    std::int32_t quantV[32 * 32];
+    // P4-3b: the winner's dequantized coefficients (same flat per-TU layout as
+    // quantY/U/V) so the emitter rebuilds recon from the emitted syntax with
+    // its decoder-conformant prediction instead of copying cb.recon (the MD
+    // predictor and the decoder predictor differ by +/-1 on fractional MVs).
+    std::int32_t dqY[64 * 64];
+    std::int32_t dqU[32 * 32];
+    std::int32_t dqV[32 * 32];
+    int reconStrideU = 32, reconStrideV = 32;
+};
+
 // The full decision driver for the single 64x64 searched leaf. Fills *blk
 // (the ClBlk carrier) and, when non-null, *trace. Returns the chosen index
 // (or kInterDecisionMaxCands on failure: null planes, wrong geometry).
-std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace);
+// P4-3b: when carried != nullptr and the full-RD winner exists, the winner's
+// recon/quant state is copied into *carried and blk->recon_tmp_*/coeff_tmp_*
+// point at it (otherwise those ClBlk pointers stay null and the emitter keeps
+// its fixed recomputation).
+std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
+                                 InterDecisionTrace* trace,
+                                 InterCarriedState* carried = nullptr);
 
 // P2-12b: the multi-reference + compound form of the single 64x64 leaf
 // decision (artifact C frame 2). Forces multiRef = 1 on a copy of the input
@@ -297,8 +329,12 @@ struct InterGridDecision {
     std::int64_t gmRefSad;
 };
 
-// Returns 0 on success, nonzero on bad input.
-std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out);
+// Returns 0 on success, nonzero on bad input. P4-3b: when carried != nullptr
+// it must point at kInterGridLeaves (4) InterCarriedState entries in leaf
+// Z-order; each decided leaf's ClBlk.recon_tmp_*/coeff_tmp_* then point into
+// the matching entry (full-RD winner copied out of the local DecisionState).
+std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out,
+                                 InterCarriedState* carried = nullptr);
 
 // dtrace2 row replay: explicit candidate + neighbour-context fixture through
 // the same fast cost + chooser (estimate_ref_frames_num_bits is recomputed

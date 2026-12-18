@@ -51,6 +51,11 @@ struct InterGridState {
     // state lives in the caller's pipeline loop)
     std::uint8_t naLAbove[16], naLLeft[16];
     std::uint8_t naUAbove[8], naULeft[8], naVAbove[8], naVLeft[8];
+    // P4-3b: per-tile transform-context arrays for the TX_MODE_SELECT tx-size
+    // / txfm-partition symbols (mi units; 0xFF = NEIGHBOR_ARRAY_INVALID).
+    std::uint8_t txfmAbove[16], txfmLeft[16];
+    // P4-3b: per-leaf skip flags (leaf Z-order) for the skip context.
+    std::uint8_t leafSkip[kGridLeaves];
 };
 
 InterGridState g;
@@ -87,6 +92,7 @@ void resetGridState(InterGridState& s, int lumaB) {
         s.planP3[i] = 0;
         s.planP4[i] = 0;
         s.planLeafCtx[i] = 0;
+        s.leafSkip[i] = 0;
     }
     memset(s.naLAbove, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.naLAbove));
     memset(s.naLLeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.naLLeft));
@@ -94,6 +100,8 @@ void resetGridState(InterGridState& s, int lumaB) {
     memset(s.naULeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.naULeft));
     memset(s.naVAbove, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.naVAbove));
     memset(s.naVLeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.naVLeft));
+    memset(s.txfmAbove, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.txfmAbove));
+    memset(s.txfmLeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.txfmLeft));
 }
 
 // One forced LeafPlan -> both carrier copies and the extent-filled l5 grid.
@@ -166,7 +174,9 @@ void fillSearchedLeafCarriers(InterGridState& s, int leafIndex, const InterSearc
     mb.compound_idx = 0;
     mb.comp_group_idx = 0;
     mb.skip_mode = 0;
-    mb.skip = 0;
+    // P4-3b: the full-RD skip flag rides the single-ref tree verbatim.
+    mb.skip = plan.skip;
+    s.leafSkip[leafIndex] = plan.skip ? 1 : 0;
 }
 
 // l7 neighbor carrier for the leaf: above = (by-1,bx), left = (by,bx-1);
@@ -446,6 +456,27 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
     }
 }
 
+// P4-3b: the TX_MODE_SELECT tx-size block for the single 64x64 leaf, emitted
+// on the running InterFc after the mode/MV block (entropy_coding.c:5369-5379
+// write_modes_b -> code_tx_size -> av1_code_tx_size's inter arm).
+void writeSearchedInterLeafTxSize(entropy::AomWriter* w, entropy::BlockSize bsize, int txDepth,
+                                  int skip, int n8w, int n8h) {
+    if (!w) return;
+    entropy::TxfmCtx xd{g.txfmAbove, g.txfmLeft, 0, 0};
+    entropy::codeTxSizeInter(w, &g.ifc, xd, bsize, txDepth, skip, n8w, n8h, 1);
+}
+
+void writeSearchedInterGridLeafTxSize(entropy::AomWriter* w, int leafIndex,
+                                      entropy::BlockSize bsize, int txDepth, int skip) {
+    if (!w) return;
+    const int by = leafIndex / g.gridSide, bx = leafIndex % g.gridSide;
+    const int miRow = by * g.leafMi, miCol = bx * g.leafMi;
+    // The 64x64 cell is always inside its frame: max_block_wide/high are the
+    // full leaf extent, so the edge fields are 0.
+    entropy::TxfmCtx xd{g.txfmAbove + miCol, g.txfmLeft + miRow, 0, 0};
+    entropy::codeTxSizeInter(w, &g.ifc, xd, bsize, txDepth, skip, g.leafMi, g.leafMi, 1);
+}
+
 // P2-11b: the searched 2x2 grid leaf (see inter_emission.h). Root SPLIT on
 // leaf 0, then per leaf the same partition/skip/is_inter/single-ref/mode walk
 // as the forced a4c grid with the decided plan, followed by the reference's
@@ -477,7 +508,12 @@ void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* 
     g.planLeafCtx[leafIndex] = leafCtx;
     entropy::writePartition(w, fc, entropy::BLOCK_32X32, 1, 1, g.pAbove[miCol],
                             g.pLeft[miRow & 15], entropy::PARTITION_NONE);
-    entropy::writeSkip(w, fc, 0, 0);
+    // P4-3b: skip context from the extended neighbour grid (av1_get_skip_context).
+    {
+        const int aboveSkip = by > 0 ? (int)g.leafSkip[(by - 1) * 2 + bx] : 0;
+        const int leftSkip = bx > 0 ? (int)g.leafSkip[by * 2 + bx - 1] : 0;
+        entropy::writeSkip(w, fc, aboveSkip + leftSkip, plan.skip ? 1 : 0);
+    }
     entropy::updatePartitionContext(g.pAbove, g.pLeft, miRow, miCol, entropy::BLOCK_32X32);
 
     // The AMVP table over the decoded-neighbour owner grid: the reference

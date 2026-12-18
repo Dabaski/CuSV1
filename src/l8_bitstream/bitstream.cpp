@@ -475,7 +475,8 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
                                                  const std::int32_t (*gmWmmat)[6] = nullptr,
                                                  int interpolationFilter = 0,
                                                  int enableInterintraCompound = 0,
-                                                 int enableDualFilter = 0) {
+                                                 int enableDualFilter = 0,
+                                                 int txModeSelect = 0) {
     entropy::HdrSeqHeader sh{};
     entropy::HdrAv1Common cm{};
     entropy::HdrPcs pcs{};
@@ -575,7 +576,10 @@ static std::uint32_t writeInterFrameHeaderParams(std::uint8_t* dst, int allowHig
     pcs.frm_hdr.skip_mode_params.skip_mode_flag = 0;
     pcs.frm_hdr.allow_warped_motion = allowWarpedMotion ? 1 : 0;
     pcs.frm_hdr.reduced_tx_set = 1;
-    pcs.frm_hdr.tx_mode = entropy::HD_TX_MODE_LARGEST;
+    // P4-3b: tx_mode_select 1 bit = 1 -> HD_TX_MODE_SELECT; the tile then
+    // carries the tx-size/txfm-partition symbols (write_modes_b :5369-5379).
+    pcs.frm_hdr.tx_mode = txModeSelect ? entropy::HD_TX_MODE_SELECT
+                                       : entropy::HD_TX_MODE_LARGEST;
     pcs.frm_hdr.coded_lossless = 0;
     pcs.frm_hdr.all_lossless = 0;
     pcs.frm_hdr.allow_intrabc = 0;
@@ -620,13 +624,21 @@ std::uint32_t writeInterFrameHeaderV4(std::uint8_t* dst) {
                                        (int)entropy::SINGLE_REFERENCE);
 }
 
+// P4-3b: the artifact-A v4 header with tx_mode_select = 1 (allow-high-
+// precision bit unchanged; same 88 bits / 11 bytes, one bit flipped).
+static std::uint32_t writeInterFrameHeaderV4Tx(std::uint8_t* dst) {
+    return writeInterFrameHeaderParams(dst, 1, 0x01, kInterRefDpbAllSlot0,
+                                       (int)entropy::SINGLE_REFERENCE, 0, 0, 0, nullptr, nullptr,
+                                       0, 0, 0, /*txModeSelect*/ 1);
+}
+
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p) {
     return writeInterFrameHeaderParams(dst, p.allowHighPrecisionMv != 0, p.refreshFrameMask,
                                        p.refDpbIndex, p.referenceMode,
                                        p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
                                        p.enableWarpedMotion != 0, p.gmWmtype, p.gmWmmat,
                                        p.interpolationFilter, p.enableInterintraCompound,
-                                       p.enableDualFilter);
+                                       p.enableDualFilter, p.txModeSelect != 0);
 }
 
 std::uint32_t writeInterFrameHeaderV6(std::uint8_t* dst, const InterFrameHeaderParams& p) {
@@ -635,7 +647,7 @@ std::uint32_t writeInterFrameHeaderV6(std::uint8_t* dst, const InterFrameHeaderP
                                        p.isMotionModeSwitchable != 0, p.allowWarpedMotion != 0,
                                        p.enableWarpedMotion != 0, p.gmWmtype, p.gmWmmat,
                                        p.interpolationFilter, p.enableInterintraCompound,
-                                       p.enableDualFilter);
+                                       p.enableDualFilter, p.txModeSelect != 0);
 }
 
 // svt_aom_encode_sps_av1 structure with the v3 payload (phase 1 measure,
@@ -770,7 +782,8 @@ std::uint32_t assembleTwoFrameTUv3(std::uint8_t* dst, const std::uint8_t* key_ti
 
 std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_tile_data,
                                    std::uint32_t key_tile_size, const std::uint8_t* inter_tile_data,
-                                   std::uint32_t inter_tile_size, int maxDim) {
+                                   std::uint32_t inter_tile_size, int maxDim,
+                                   int txModeSelect) {
     // P2-10b: the same two-frame temporal unit as assembleTwoFrameTUv3, with
     // the inter frame header v4 (allow_high_precision_mv = 1) for the searched
     // fractional-MV cell. Keyframe header, SPS and OBU structure unchanged.
@@ -781,8 +794,12 @@ std::uint32_t assembleTwoFrameTUv4(std::uint8_t* dst, const std::uint8_t* key_ti
     offset += bsf3FrameObuV3With(dst + offset, key_tile_data, key_tile_size, &writeFrameHeaderV3);
     encodeTdAv1(dst + offset);
     offset += 2;
-    offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
-                                 &writeInterFrameHeaderV4);
+    if (txModeSelect)
+        offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
+                                     &writeInterFrameHeaderV4Tx);
+    else
+        offset += bsf3FrameObuV3With(dst + offset, inter_tile_data, inter_tile_size,
+                                     &writeInterFrameHeaderV4);
     return offset;
 }
 

@@ -376,7 +376,11 @@ std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t d
     in.allowHighPrecisionMv = 1;
     in.distToCostTh = 0xFFFF;
     pipeline::InterGridDecision gd{};
-    if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
+    // P4-3b: carry the full-RD winners' recon/quant state into the emitter
+    // (one InterCarriedState per leaf, leaf Z-order).
+    std::vector<pipeline::InterCarriedState> gridCarried(4);
+    if (pipeline::decideInterGrid2x2(in, &gd, gridCarried.data()) != 0 || gd.numLeaves != 4)
+        return 0;
 
     // The dtrace2 decision oracle (rows 0..3): leaf modes/MVs/predmv/DRL.
     static const int kAimMode[4] = {16 /* NEWMV */, 13 /* NEARESTMV */, 16, 16};
@@ -412,10 +416,11 @@ std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t d
     if (w1.pos == 0 || w1.pos > interTile.size()) return 0;
 
     // TD + SPS(multi) + key OBU (v3 42-bit header) + TD + searched g32 OBU (v4
-    // 88-bit header, allow_high_precision_mv = 1).
+    // 88-bit header, allow_high_precision_mv = 1, tx_mode_select = 1).
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
-        bitstream::assembleTwoFrameTUv4(tu.data(), keyTile.data(), w0.pos, interTile.data(), w1.pos, 64);
+        bitstream::assembleTwoFrameTUv4(tu.data(), keyTile.data(), w0.pos, interTile.data(),
+                                        w1.pos, 64, 1);
     if (tuSize == 0 || tuSize > dst_bytes) return 0;
     std::memcpy(dst, tu.data(), tuSize);
     return tuSize;

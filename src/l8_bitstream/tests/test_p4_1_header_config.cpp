@@ -363,7 +363,8 @@ ParsedFrame parseFrameHeader(const std::vector<std::uint8_t>& payload,
         // cdef_level / enable_restoration are 0 -> absent
     }
     if (!codedLossless) {
-        if (r.bit() != 0) fail("tx_mode_select != 0");
+        // P4-3b: tx_mode_select is live in the header (artifact B carries 1).
+        fc.txModeSelect = r.bit();
     }
     if (ft == 1) {
         fc.referenceMode = r.bit() ? 2 : 0;

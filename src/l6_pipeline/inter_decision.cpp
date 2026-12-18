@@ -2786,7 +2786,8 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
 }
 
 // Fill the ClBlk carrier from the chosen candidate.
-void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
+void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk,
+               InterCarriedState* carried = nullptr) {
     *blk = cl::ClBlk{};
     if (chosen >= s.candTotal) return;
     const InterInjectedCandidate& inj = s.injCand[chosen];
@@ -2875,6 +2876,35 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
                 blk->drl_ctx[i] = fm.blk.drl_ctx[i];
                 blk->drl_ctx_near[i] = fm.blk.drl_ctx_near[i];
             }
+        }
+        // P4-3b: copy the winner's recon + quantized coefficients into the
+        // caller-owned carrier so the ClBlk pointers outlive DecisionState.
+        if (carried != nullptr) {
+            const std::uint32_t slot = s.candSlotOf[s.fullMdChosen];
+            const mdc::MdCandBf& cb = s.bf[slot];
+            std::memcpy(carried->reconY, cb.recon.buf, sizeof(carried->reconY));
+            std::memcpy(carried->reconU, cb.recon.u_buf, sizeof(carried->reconU));
+            std::memcpy(carried->reconV, cb.recon.v_buf, sizeof(carried->reconV));
+            carried->reconStrideU = (int)cb.recon.u_stride;
+            carried->reconStrideV = (int)cb.recon.v_stride;
+            std::memcpy(carried->quantY, cb.quant.buf, sizeof(carried->quantY));
+            std::memcpy(carried->quantU, cb.quant.u_buf, sizeof(carried->quantU));
+            std::memcpy(carried->quantV, cb.quant.v_buf, sizeof(carried->quantV));
+            std::memcpy(carried->dqY, cb.rec_coeff.buf, sizeof(carried->dqY));
+            std::memcpy(carried->dqU, cb.rec_coeff.u_buf, sizeof(carried->dqU));
+            std::memcpy(carried->dqV, cb.rec_coeff.v_buf, sizeof(carried->dqV));
+            blk->recon_tmp_y = carried->reconY;
+            blk->recon_tmp_y_stride = 64;
+            blk->recon_tmp_u = carried->reconU;
+            blk->recon_tmp_u_stride = (std::uint32_t)carried->reconStrideU;
+            blk->recon_tmp_v = carried->reconV;
+            blk->recon_tmp_v_stride = (std::uint32_t)carried->reconStrideV;
+            blk->coeff_tmp_y = carried->quantY;
+            blk->coeff_tmp_u = carried->quantU;
+            blk->coeff_tmp_v = carried->quantV;
+            blk->dq_tmp_y = carried->dqY;
+            blk->dq_tmp_u = carried->dqU;
+            blk->dq_tmp_v = carried->dqV;
         }
     }
 }
@@ -3112,7 +3142,8 @@ void prepareMaskedCompound(DecisionState& s, const InterDecisionInput& in) {
     }
 }
 
-std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, InterDecisionTrace* trace) {
+std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
+                                 InterDecisionTrace* trace, InterCarriedState* carried) {
     if (in.srcY == nullptr || in.refY == nullptr) return kInterDecisionMaxCands;
     if (in.multiRef && (in.ref1Y == nullptr || in.ref1U == nullptr || in.ref1V == nullptr))
         return kInterDecisionMaxCands;
@@ -3157,7 +3188,7 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     buildTrace(s, &localTrace);
     if (trace != nullptr) *trace = localTrace;
     const std::uint32_t chosen = localTrace.chosenIndex;
-    if (blk != nullptr) fillClBlk(s, chosen, blk);
+    if (blk != nullptr) fillClBlk(s, chosen, blk, carried);
     return chosen;
 }
 
@@ -3207,7 +3238,8 @@ void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& c
     out->meSad = 0;
 }
 
-std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out) {
+std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision* out,
+                                 InterCarriedState* carried) {
     if (in.srcY == nullptr || in.refY == nullptr || out == nullptr) return 1;
     *out = InterGridDecision{};
     std::unique_ptr<DecisionState> sp(new DecisionState());
@@ -3287,7 +3319,7 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
         ld = InterGridLeafDecision{};
         buildTrace(s, &ld.trace);
         const std::uint32_t chosen = ld.trace.chosenIndex;
-        fillClBlk(s, chosen, &ld.blk);
+        fillClBlk(s, chosen, &ld.blk, carried ? &carried[li] : nullptr);
         // The chosen leaf's tx size becomes the next Z-order leaf's txfm
         // context (mode_decision_update_neighbor_arrays).
         updateTxfmContextLeaf(s, (std::uint8_t)ld.blk.block_mi.tx_depth);
