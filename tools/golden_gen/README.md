@@ -74,8 +74,17 @@ above each). No golden is hand-typed.
   the main GATE.
 - `extract_rdo.ps1` / `rdo_shims.h` / `main_rdo.c` / `svt_rdo_gen.c` /
   `expected_rdo.txt` - the G2 rate-estimation + mode-config oracle
-  (`golden_rdo`), 6,586 lines / 665,380 B ASCII+LF after the P2-15b
-  (inter-intra + artifact F2) update (2026-12-17; P2-15b `e75d75b` appended
+  (`golden_rdo`), 6,615 lines / 672,981 B ASCII+LF after the P3-10 (full-RD
+  inter switch-over + deliberate re-baseline) update (2026-12-18; P3-10
+  `8a5fcc3` changed 1 existing row, `dtrace8` row 3 at line 6,586, and
+  appended 29 `dtrace9` rows at lines 6,587-6,615 in Section 19 as measured
+  port pins; the first 6,585 rows are byte-identical, sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`; live
+  `golden_rdo` re-run at the P3-10 docs pass: 672,981 B / same sha256 / diff
+  0; history: 6,586 / 665,380 at P2-15b `e75d75b`, 6,582 / 664,574 at P2-15a
+  `51e0ab7`, 6,578 / 663,938 at P2-14b `47a36bb`, 6,573 / 663,011 at P2-14a
+  `b19692f`, 6,569 / 662,336 at P2-13b `2fe6b64`, 6,565 / 661,202 at P2-13a
+  `3c74270`; P2-15b `e75d75b` appended
   4 `dtrace8` rows at 6,583-6,586 after P2-15a `51e0ab7` appended 4
   `dtrace7` rows at 6,579-6,582 after P2-14b `47a36bb` appended 1 `gmrot`
   row at 6,574 and 4 `dtrace6` rows at 6,575-6,578 after P2-14a `b19692f`
@@ -95,7 +104,9 @@ above each). No golden is hand-typed.
   P2-6, 5,684 / 605,734 at P2-7a; every prefix byte-identical except the
   P2-12c re-baseline, after which 440d4ce -> fe87e45 -> c19fbc4 -> 3c74270
   -> 2fe6b64 -> b19692f -> 47a36bb -> 51e0ab7 -> e75d75b are exact
-  byte-prefix chains);
+  byte-prefix chains; P3-10 `8a5fcc3` breaks the prefix chain at line 6,586
+  only: `dtrace8` row 3 changed and the 29 `dtrace9` rows follow, while
+  Sections 1-13 and 16 and all pure compiled-SVT rows stay byte-identical);
   replayed by `src/l16_rdo/tests/test_rdo_golden.cpp`,
   `src/l17_inter/tests/test_p2_8_helpers.cpp`,
   `src/l17_inter/tests/test_p2_9_model_rd.cpp` and
@@ -103,17 +114,22 @@ above each). No golden is hand-typed.
   plus the l6 `tests/test_p2_10_decision.cpp`, `test_p2_11_grid_decision.cpp`,
   `test_p2_12_compound.cpp`, `test_p2_12c_rate_bridge.cpp`,
   `test_p2_13_motion_mode.cpp`, `test_p2_14a_gm.cpp`, `test_p2_14b_gm_rot.cpp`,
-  `test_p2_15_ifs.cpp` and `test_p2_15_ii.cpp` replay tests
+  `test_p2_15_ifs.cpp` and `test_p2_15_ii.cpp` replay tests (the last seven
+  include the P3-10 `tests/p3_10_dtrace9.h` header and replay the `dtrace9`
+  rows)
   and the mode-config and md-inject tests. See the P2 golden surfaces
   section below.
 - `extract_p3rd.ps1` / `p3rd_shims.h` / `main_p3rd.c` / `svt_p3rd_gen.c` /
   `expected_p3rd.txt` - the G-P3RD full-RD cost oracle (`golden_p3rd`,
-  P3-1..P3-9a, 2026-12-17/18). Deliberately SEPARATE from G2 (`golden_rdo`):
+  P3-1..P3-10, 2026-12-17/18). Deliberately SEPARATE from G2 (`golden_rdo`):
   G2's `rdo_shims.h` carries the reduced TX domain (TX_SIZES 4, MAX_TX_CATS
   3, TXFM_PARTITION_CONTEXTS 15) baked into the committed P2-6 rows, while
   the P3-1 bodies need the reference domain (TX_SIZES 5, MAX_TX_CATS 4,
   TXFM_PARTITION_CONTEXTS 21). `extract_p3rd.ps1` copies VERBATIM into
-  `svt_p3rd_gen.c` (8,606 lines / 7,977 non-blank / 480,948 B LF-only at
+  `svt_p3rd_gen.c` (9,003 lines / 8,334 non-blank / 499,790 B LF-only at
+  `66765be` and unchanged at `8a5fcc3` - P3-10 touched no extract, shim or
+  generated body, only the 4 n8 `>> 2` fixture sites + the Section 17 banner
+  in `main_p3rd.c`; 8,606 lines / 7,977 non-blank / 480,948 B LF-only at
   `7fc81f1`; 8,080 lines / 7,497 non-blank / 453,993 B at `fae3c5d`; 6,752
   lines / 6,260 non-blank / 399,046 B at `964107d`; 5,708 lines / 5,291
   non-blank / 341,079 B at `5d2778d`; 3,738 lines / 3,463 non-blank /
@@ -154,11 +170,15 @@ above each). No golden is hand-typed.
   `get_sqr_bsize_idx`, `get_partition_subsize`, `partition_mi_offset`,
   `svt_aom_partition_rate_cost`, `svt_aom_do_md_recon`, `update_part_neighs`
   and `test_depth`, P3-9a). `p3rd_shims.h` (1,527 lines / 72,809 B at
-  `66765be`; 1,352 lines / 64,076 B at `7fc81f1`; 1,262 lines / 59,411 B at
+  `66765be` and unchanged at `8a5fcc3`; 1,352 lines / 64,076 B at
+  `7fc81f1`; 1,262 lines / 59,411 B at
   `fae3c5d`; 1,048 lines / 50,250 B at `964107d`; 976 lines / 47,088 B at
   `5d2778d`; 572 lines / 25,080 B at `1caa85a`) holds the minimal
-  verbatim-field carriers; `main_p3rd.c` (4,838 lines / 220,402 B at
-  `66765be`; 4,262 lines / 194,117 B at `7fc81f1`; 3,830 lines / 174,496 B
+  verbatim-field carriers; `main_p3rd.c` (4,845 lines / 220,856 B at
+  `8a5fcc3`, P3-10 +18/-11: four n8 `>> 2` fixture sites at `:423-424`,
+  `:506-507`, `:659-660`, `:2817-2818` + the Section 17 banner at `:4262`;
+  4,838 lines / 220,402 B at `66765be`; 4,262 lines / 194,117 B at `7fc81f1`;
+  3,830 lines / 174,496 B
   at `fae3c5d`; 2,974 lines / 147,368 B at `964107d`; 2,382 lines / 115,567 B
   at `5d2778d`; 1,333 lines / 61,901 B at `1caa85a`) emits thirty-two row
   families across Sections 1..17 (Section 11 is P3-4, Section 12 is P3-5,
@@ -172,9 +192,16 @@ above each). No golden is hand-typed.
   `tx_cdf` 4 (P3-7a), `mode_cfg` 118, `coeff_lvl` 36 (P3-7b), `cfl_alpha`
   256, `cfl_predict` 126, `cfl_ac` 7, `cfl_ac_comp` 7, `cfl_cost` 33,
   `cfl_pick` 6, `cfl_uvrate` 20 (P3-8a), `part_ctx` 10, `part_rate` 47,
-  `part_depth` 34 (P3-9a) = 1,112 rows / 100,566 B ASCII+LF at `66765be`,
+  `part_depth` 34 (P3-9a) = 1,112 rows / 100,578 B ASCII+LF at `8a5fcc3`,
   sha256
-  001F1E0D9BDCCB8DB5CAFDB5FAF5F6DD958F86C3636691C20356B24C9841B42A.
+  93F41E0E4CD72A7EF1FCF7C812CCE7EA3F0788FDEF3D6267D2A82609B1530CA8.
+  P3-10 changed 21 rows (no row added or removed; the n8 `>> 2` MI-width
+  fix moves txfm-context output entries only): `fc_txsz` 0, 13, 14;
+  `fc_txsz_wrap` 1, 2, 4, 5, 6, 7, 8, 9; `fc_full` 7..13, 20; `full_tx`
+  4, 5. At `66765be` the file was 1,112 rows / 100,566 B sha256
+  001F1E0D9BDCCB8DB5CAFDB5FAF5F6DD958F86C3636691C20356B24C9841B42A; live
+  `golden_p3rd` re-run at the P3-10 docs pass: 100,578 B / same sha256 / diff
+  0. The per-row old/new ledger is in `docs/provenance.md`.
   (P3-1..P3-2 were 71 rows / 10,701 B sha256 F54316AA...52488930 at
   `8ffa80f`; P3-2b -> 255 rows / 21,819 B, P3-3 -> 279 rows / 24,183 B,
   P3-4 -> 309 rows / 27,418 B sha256 9D067E33...964ED32, P3-5 -> 340 rows
@@ -186,7 +213,9 @@ above each). No golden is hand-typed.
   001F1E0D...41B42A, each append-only; the 91,495-byte P3-8a prefix is
   byte-identical at `66765be`; the 24,183-byte P3-3 prefix is byte-identical
   at `7fc81f1`, as are the 34,388-byte P3-5, 44,492-byte P3-6, 44,628-byte
-  P3-7a and 72,782-byte P3-7b prefixes.) Replayed by
+  P3-7a and 72,782-byte P3-7b prefixes. P3-10's 21 changed rows are all in
+  the 1,112-row set inherited from `66765be`; every other row of that set
+  is byte-identical at `8a5fcc3`.) Replayed by
   `src/l16_rdo/tests/test_p3_1_full_cost.cpp`,
   `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp`,
   `src/l6_pipeline/tests/test_p3_2b_txb.cpp`,
@@ -199,7 +228,10 @@ above each). No golden is hand-typed.
   `test_p3_7b_mode_cfg.cpp` replays Section 15 and `test_p3_4_full_loop.cpp`'s
   P3-8 cases replay Section 16; the Section 14 reference bytes come from
   `tools/extract_tx_cdfs.ps1` -> `tools/golden_gen/tx_cdfs_ref.inc` (the
-  same script writes the l7 tables, see P3-7a).
+  same script writes the l7 tables, see P3-7a). The P3-10 re-baselined rows
+  are replayed by the same `test_p3_1_full_cost.cpp` cases (the `fc_txsz` /
+  `fc_txsz_wrap` / `fc_full` rows) and the l6 `test_p3_6_full_tx.cpp` TX row
+  replay; no new `golden_p3rd` rows or families were added by P3-10.
   Separate from the main GATE and from `golden_rdo`/`golden_p2search`. See
   the P3 golden surfaces section below.
 
@@ -2649,7 +2681,7 @@ that file - currently **442/442 lines identical**, covering (re-measured
   "6 NSQ shapes" is a miscount: the 18 rows hold 7 NSQ shapes (see
   `docs/provenance.md` count corrections).
 
-## P3 full-RD cost, coefficient-cost, context-generation, full-loop, TX-search, default tx-CDF, mode-decision-config, CFL and partition-search goldens (P3-1..P3-9a, 2026-12-17/18)
+## P3 full-RD cost, coefficient-cost, context-generation, full-loop, TX-search, default tx-CDF, mode-decision-config, CFL, partition-search and full-RD switch-over goldens (P3-1..P3-10, 2026-12-17/18)
 
 - P3 design (`8d7a217`, docs-only): `docs/p3_full_rd_design_2026-12-17.md`
   (380 lines at `8d7a217`; 419 lines / 37,700 B at `8ffa80f` after the
@@ -4045,6 +4077,269 @@ that file - currently **442/442 lines identical**, covering (re-measured
   full-RD rows; 21 `.obu` + 21 decode gates re-baselined for the searched
   artifacts.
 
+- P3-10 (`8a5fcc3`, 2026-12-18 03:14:41 -0500): full-RD inter switch-over +
+  n8 `>> 2` fix + deliberate re-baseline. 25 files, +1,516/-110 (measured
+  numstat; design doc +185, non-test src +872 numstat / 854 non-blank added,
+  tests/header +327 / 314 non-blank added, generator tools +132 / 131
+  non-blank added including 51 golden data lines). Docs-only `8d7e72a`
+  (P3-9a docs) and the Lead's state commit `02ab914` (7 files +222/-19)
+  are the surrounding docs/state changes.
+  Source at `8a5fcc3`:
+  - `src/l6_pipeline/inter_decision.{h,cpp}` (+746/-10 `.cpp`, 3,453 lines /
+    155,391 B; +52/-7 `.h`, 386 lines / 18,930 B): `runStage0` keeps the P2
+    MDS0 fast pass (candidate injection, `mdStage0` + `fastLoopCore`, fast
+    trace) and then runs the real full-RD chain over the same candidate
+    buffers. New `configureFullRd` (`inter_decision.cpp:2091`) composes the
+    P3-7b `deriveMdCfgDefault` ENC_MR base inter cell: `txsLevel` 2 -> TXS
+    on with `TX_MODE_SELECT` and `setTxShortcutCtrls(0)`;
+    `setSpatialSseFullLoopLevel(1)` -> SSSE_MDS1; `setRateEstCtrls(1)`;
+    `av1LambdaAssignMd` (`:2170`) with the P2-10c bit-depth convention
+    (rtc 0, stats 0, tl 2, hier 3, `lambda_weight` from the cell; ENC_MR
+    gives 0 -> full lambda 33,847 at q100). `buildFullRdQuant` (`:1994`)
+    builds the q100 8-bit `dc/ac_quant_qtx` rows from `l15_rc` and inverts
+    them; `bindRealFullLoopLeaves` (`:2269`) binds them into the full-loop
+    carrier. `resetTxfmContext` (`:2066`, 0xFF invalid fill) +
+    `updateTxfmContextLeaf` (`:2082`) run per leaf. `runFullRdStages`
+    (`:2413`) assigns the class buffer slots (`candSlotOf`), runs `mdStage1`
+    per class (`:2462`) -> `mdStage2` (`:2470`) -> `mdStage3` (`:2475`) ->
+    `productFullModeDecision` (`:2494`); `pd_pass` is 0 for the multi-ref
+    compound cells and 1 otherwise; TXT stays off (`mds_do_txt = 0`,
+    `txtEnabled = 0`), the update-stats flags stay at their P3 folds
+    (`updateSkipCtxDcSignCtx = 0`; `blkSkipDecision = 1`), lossless false.
+    `buildTxOrg()` is called on first use in `runFullRdStages` (`:2421`): the
+    reference calls `svt_aom_build_tx_org` once at init and the l19 artifact
+    drivers never run the l6 test-harness init, so without it the depth-1/2
+    TXS origins and TX_64X64 origins collapsed to (0,0). `InterDecisionInput`
+    gains `srcU/srcStrideU/srcV/srcStrideV` (`inter_decision.h:64-67`);
+    `InterDecisionCand` gains `fullCost/fullDist/totalRate` (`:160-162`);
+    `InterDecisionTrace` gains `fullRdValid` (`:201`), `txDepth` (`:202`),
+    `totalRate` (`:203`), `fullDist` (`:204`), `skip` (`:205`),
+    `blockHasCoeff` (`:206`), `cntNzCoeff` (`:207`), `txTypeY` / `txTypeUv`
+    (`:208-209`), `eobY/U/V` (`:210-212`), `quantDcY/U/V` (`:213-215`) and
+    `reconHashY/U/V` (`:216-218`). `buildTrace` (`:2707`) keeps the P2 fast
+    trace and overlays the full-RD winner/cost (`:2742-2747`); `fillClBlk`
+    (`:2789`) overlays the full-RD `tx_depth/skip/skip_mode/uv_mode/tx
+    types/eob/quant_dc/block_has_coeff/cnt_nz/y/u/v_has_coeff`,
+    `inter_mode_ctx` and `drl_ctx` (`:2843-2849`). `runInterDecisionTrace`
+    (`:2964`) and `runInterGridTrace` (`:3171`) keep fast-only semantics;
+    `chooseBestInterCandidate` (`:2951`) still serves them and the fast
+    trace.
+  - `src/l6_pipeline/inter_rate_bridge.cpp` (+19/-1, 179 lines / 9,088 B):
+    copies the real default coefficient token CDFs from l7 `EcFrameContext`
+    (`eobFlagCdf16..1024`, `txbSkipCdf`, `coeffBaseEobCdf`, `coeffBaseCdf`,
+    `eobExtraCdf`, `dcSignCdf`, `coeffBrCdf` at `:153-165`) and sets
+    `in.estimateCoefficients = true` (`:175`).
+  - `src/l16_rdo/rd_cost.cpp` (+6/-2, 502 lines / 25,998 B): the P3-1 n8
+    defect fix. The reference `xd->n8_w/n8_h` are MI units
+    (`mi_size_wide/high[bsize] = bsize >> 2`, `adaptive_mv_pred.c:1061-1062`,
+    `entropy_coding.c:4704-4705`); P3-1 used `>> 3` (half). `txSizeBits`
+    now uses `>> 2` (`:192-193`).
+  - `src/l19_encoder/forced_inter_driver.cpp` (+49/-8, 1,630 lines /
+    82,225 B): `srcU/srcV` added at all ten `InterDecisionInput` sites
+    (`:250-255`, `:361-366`, `:485-490`, `:637-642`, `:793-798`,
+    `:949-954`, `:1106-1111`, `:1267-1272`, `:1446-1451`, `:1528-1533`);
+    the F2 aim table now checks `drl` per leaf and expects TL 3 / TR 1 /
+    BL 1 / BR 1 with BL/BR NEWMV `(16,-28)` (`:1289-1313`).
+  - `tools/golden_gen/main_p3rd.c` (+18/-11, 4,845 lines / 220,856 B): four
+    n8 fixture sites `>> 3` -> `>> 2` (`:423-424` `emit_txsz`, `:506-507`
+    `emit_txsz_wrap`, `:659-660` `emit_full`, `:2817-2818` `emit_full_tx`)
+    and the Section 17 banner `part_depth x20` -> `x34` (`:4262`; the
+    emitter prints 34 rows and `expected_p3rd.txt` carries 34).
+    `extract_p3rd.ps1`, `p3rd_shims.h`, `svt_p3rd_gen.c` unchanged.
+  - `tools/golden_gen/main_rdo.c` (+63/-6, 3,431 lines / 186,111 B): the
+    `dtrace8` leaf-3 fixture re-pinned (`:2789-2801`) and Section 19
+    `emit_p3_10_dtrace9` (`:3351-3398`, call `:3429`) appending the 29
+    measured-pin rows. `extract_rdo.ps1`, `rdo_shims.h`, `svt_rdo_gen.c`
+    unchanged.
+  - Tests (+327/-43 numstat, 314 non-blank added): new
+    `src/l6_pipeline/tests/p3_10_dtrace9.h` (197 lines / 184 non-blank /
+    11,503 B; `Dtrace9Row` `:39`, `loadDtrace9Rows` `:84`, `dumpDtrace9`
+    `:122`, `DT9_CHECK` `:148`, `firstMinFull` / `firstMinFast` `:68` /
+    `:76`; `P3_DTRACE9_DUMP=1` re-dumps) included by the l6 P2-10/11/13/14a/
+    14b/15_ifs/15_ii tests (`DT9_CHECK` at `test_p2_10_decision.cpp:445`,
+    `test_p2_11_grid_decision.cpp:264`, `test_p2_13_motion_mode.cpp:275` /
+    `:542`, `test_p2_14a_gm.cpp:274`, `test_p2_14b_gm_rot.cpp:343`,
+    `test_p2_15_ifs.cpp:262`, `test_p2_15_ii.cpp:231`); the nine l6 test
+    files also gain `srcU/srcV` fixture fields and full-cost/chosen updates
+    (test_p2_10_decision +7/-1, p2_11_grid_decision +7/-1,
+    p2_13_motion_mode +18/-6, p2_14a_gm +9/-3, p2_14b_gm_rot +7/-1,
+    p2_15_ifs +7/-1, p2_15_ii +25/-13); the five l19 artifact tests gain
+    `srcU/srcV` and full-cost/chosen assertions (test_forced_inter_driver
+    +12/-2, test_p2_12_compound_artifact +18/-3, test_p2_14a_gm_artifact
+    +7/-3, test_p2_14b_gm_rot_artifact +3/-1, test_p2_15b_ii_artifact
+    +10/-8). `docs/p3_full_rd_design_2026-12-17.md` +185 (1,660 lines /
+    118,020 B at `8a5fcc3`; 1,475 / 106,694 at `66765be`).
+  Re-baseline ledger (measured old vs new at `66765be` -> `8a5fcc3`):
+  - `expected_p3rd.txt`: 100,566 -> 100,578 B (+12 B), 1,112 -> 1,112 rows
+    (0 added / 0 removed), 21 changed rows, sha256
+    `001F1E0D...41B42A` -> `93F41E0E4CD72A7EF1FCF7C812CCE7EA3F0788FDEF3D6267D2A82609B1530CA8`:
+    `fc_txsz` 0 (row 1: `above[2]` / `left[2]` 0 -> 4), 13 (row 14:
+    `above[1..2]` / `left[1..2]` 4 -> 8), 14 (row 15: `left[3..4]` 0 -> 16);
+    `fc_txsz_wrap` 1 (row 22: 16 tokens -> 64), 2 (row 23: 15 tokens -> 32),
+    4 (row 25: `above[4..7]` / `left[4..7]` -> 32), 5 (row 26: `above[1]` /
+    `left[1]` -> 8), 6 (row 27: `above[0..1]` / `left[0..1]` -> 8), 7
+    (row 28: `above[2..3]` / `left[2..3]` -> 16), 8 (row 29: `above[2..3]` /
+    `left[2..3]` -> 8), 9 (row 30: 16 tokens -> 64); `fc_full` 7..13 (rows
+    40-46: `aboveOut` / `leftOut` entries -> 64 / 32 / 16, 8-32 tokens per
+    row), 20 (row 53: `aboveOut[4..7]` / `leftOut[4..7]` -> 32); `full_tx`
+    4 (row 386) and 5 (row 387): `aboveTxfm[8]` / `leftTxfm[8]` -> 32 (16
+    tokens each). Every changed token is a txfm-context output column; no
+    `bits` / `fullCost` / `totalRate` / `fullDist` / eob / quant / tx-depth
+    column changed. The P3-9a plan predicted `fc_txsz`/`fc_txsz_wrap`/
+    `full_tx` rows 4,5; measured, `full_tx` 4,5 moved but the `fc_txsz` /
+    `fc_txsz_wrap` rows that moved are the nine/three listed above (rows
+    4,5 of `fc_txsz` and `fc_txsz_wrap` are unchanged).
+  - `expected_rdo.txt`: 665,380 -> 672,981 B (+7,601 B), 6,586 -> 6,615
+    lines (+29), sha256 `848C7B3B...941B1F` ->
+    `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`.
+    The first 6,585 rows are byte-identical (all rows before line 6,586,
+    including Sections 1-13 and 16, `cmp` 16/17, `pi_seg` and the `dtrace`..
+    `dtrace8` rows 0-2). One existing row changed: line 6,586 =
+    `dtrace8` row 3 (artifact F2 BR). The full-RD BL winner NEWMV `(16,-28)`
+    (dtrace9 case 27) now feeds BR's AMVP stack, so NEARESTMV is TR's chosen
+    NEWMV `(36,-6)` = -393,180 (was `(26,-4)` = -262,118), the NEWMV
+    candidate keeps `(16,-28)` = -1,834,992 with pred -1,834,992 (was
+    -262,118) and drl 1 (was 0), lumaDist 1,984,624 (was 1,986,816) /
+    2,530,496; context echo meSad 146,532 -> 146,314, refMvCount 2 -> 3,
+    weights `{692,688,0,0}` -> `{688,688,4,0}`; compiled-SVT fast costs
+    254,376,308 / 324,473,532 -> 254,095,732 / 324,089,713; fast argmin
+    stays 0, full-RD winner is 1. Old and new rows are quoted in full in
+    `docs/provenance.md`. 29 rows appended at lines 6,587-6,615 = Section 19
+    `dtrace9` (measured port pins; the compiled-SVT G2 extract has no
+    `full_loop_core` / `product_full_mode_decision`). Layout: `dtrace9 case
+    tag leaf nc lambda chosen fastChosen fullCost totalRate fullDist skip
+    txDepth txTypeY txTypeUv hasCoeff cntNz reconY reconU reconV` +
+    `eobY[16] eobU[4] eobV[4]` + `qdcY[16] qdcU[4] qdcV[4]` +
+    `candFullCost[nc] candFastCost[nc]`; fixed 68 tokens + 2*nc (70 / 72 /
+    74 / 76 / 80 tokens for nc 1 / 2 / 3 / 4 / 6; 72 for nc 2); recon
+    digests are 16-hex 62-bit FNV-1a; lambda 33,847 on every row; all
+    `txTypeY` / `txTypeUv` 0 (DCT_DCT), `txDepth` 0 or 1; `skip` 1 on 11
+    zero-residual rows (cases 1, 2, 5, 6, 10, 11, 14, 15, 16, 21, 22);
+    `chosen` differs from `fastChosen` only on cases 27 and 28 (F2 BL/BR:
+    chosen 1 NEWMV, fastChosen 0 NEARESTMV); case 25 F2 TL is chosen 3 /
+    fastChosen 3; case 0 A is chosen 1 / fastChosen 1. Cases: 0 A; 1-4 B;
+    5-8 D; 9-12 D2; 13-16 E; 17-20 E2; 21-24 F1; 25-28 F2.
+  Unchanged guards at `8a5fcc3` (all four golden binaries re-run live at
+  this docs pass, byte-identical): main GATE 442/442 lines / 920,805 B
+  sha256 `8F022E82...AB7C2B` diff 0; `golden_p2search` 665 rows / 60,034 B
+  sha256 `1873FD26...025959` diff 0; `golden_p3rd` 100,578 B sha
+  `93F41E0E...1530CA8` diff 0; `golden_rdo` 672,981 B sha
+  `53897685...803FDF0F` diff 0.
+  Artifacts and decode: only F2 changed. `structural_inter_search64_
+  interintra.obu`: 333 -> 323 B, sha256 `18a08d8e...f520896` ->
+  `5d47245b2f94385118da8bf6b1dc4d7862a9ea92746480cc93bf862f36d013ee`;
+  `inter_search64_interintra_recon.raw`: 12,288 B (same size), sha256
+  `e2daa337...d7dbe2aa` -> `4b27786b4378f7814109786791c50dac1e92177b23bfe16e2a6a55bd50120f3d`.
+  F2 frame-1 BL/BR are now NEWMV `(16,-28)` with pred `(26,-4)` / `(16,-28)`
+  and drl 0/1; TL (chosen 3 NEWMV `(26,-4)`, inter-intra DC) and TR (chosen
+  1 NEWMV `(36,-6)`, pred `(26,-4)`, drl 0) are unchanged. The other 20
+  artifacts (9 keyframes, forced `structural_inter_64*`, and searched
+  A/B/C/C2/D/D2/E/E2/F1 + recon raws) are byte-identical. F2 remains
+  decodable because BL/BR are SIMPLE NEWMV on the same fixed emission path.
+  Decode: 21/21 `tools/verify_decode4.ps1` gates re-run live at this docs
+  pass, all exit 0 with content 1:1 under ffmpeg 8.0.1-full_build (including
+  `-InterSearchII 64`: 323 B artifact, 12,288 B, 6/6 planes vs the
+  regenerated raw). F2 libaom-av1 cross-decode: 12,288 B decoded, 0 / 12,288
+  differing (commit-message/design-doc measured; not re-run at this docs
+  pass because `libaom-av1` is not on PATH here).
+  Tests and RED (RED evidence is quoted from the `8a5fcc3` commit message;
+  line numbers are the red-tree test lines - tests updated to the full-RD
+  expectations first, code/dist still at the old driver):
+  - test_forced_inter_driver.cpp:322 `CHECK(chosenCost == 88464611)` got
+    96060958; test_p2_12_compound_artifact.cpp:318 440606 vs 274676, :400
+    545849 vs 379919; test_p2_14a_gm_artifact.cpp:180 399226140 vs
+    393728703, :189 655998313 vs 646405439 / 492854633 vs 480755007 /
+    353333054 vs 338867989; test_p2_14b_gm_rot_artifact.cpp:154 224202690 vs
+    214715071 / 362496398 vs 329956288 / 234494541 vs 230435776 / 191234175
+    vs 171608227; test_p2_13_motion_mode.cpp:337 off BL/BR mode 13 == 16;
+    test_p2_15_ii.cpp:239 254159525 == 254095732, :308 -262118 == 0; l19 F2
+    `encodeSearchedInterIiFrame` returned 0 (tuSize 0) after the BL/BR
+    full-RD move. Bring-up trace: l6 leaf1 full cost 20,241,195 vs l19
+    16,076,735 with identical prediction/residual hashes -> the missing
+    tx-org init; with `buildTxOrg()` in `runFullRdStages` the l19 F2 leaves
+    match dtrace9 cases 25..28. n8 re-baseline mutation M1 (below) also
+    gives RED: `-tc=*P3-1*` 8 cases / 3 failed / 221 assertions.
+  - GREEN (commit-message counts; live re-run at this docs pass where
+    noted): l6 423/423 cases / 564,447 assertions (was 562,290; +2,157;
+    live: 423/423 / 564,447 in 71.1 s); l19 28/28 / 84,029 (+2; was
+    84,027; live: 28/28 / 84,029); l16 `-tc=*P3-1*` 8/8 / 8,432 (live:
+    8/8 / 8,432; the wildcard also matches the P3-7b case "P3-7b mode_cfg
+    readable pins: the P3-10 inter full-RD cell levels", +1 case / 66
+    assertions; P3-1 proper 7/7 / 8,366, P3-7b 4/4 / 7,666, l16 P3 filter
+    11/11 / 16,032 = unchanged from `66765be`); full ctest 20/20 passed, 0
+    failed, 376.43 s (commit-message time; also 375.70 s pre-cleanup; not
+    re-run at this docs pass).
+  - Mutations killed (applied one at a time, reverted before commit):
+    M1 `rd_cost.cpp` `>> 2` -> `>> 3`: l16 `-tc=*P3-1*` 8 cases / 3 failed /
+    221 assertions (e.g. `test_p3_1_full_cost.cpp:117` above 0 == 4);
+    M2 full lambda 33,847 -> 28,883: l6 P2-10 4 cases / 1 failed / 8
+    assertions (chosenCost 96,060,958 == 95,527,891); M3 fast-cost chooser
+    in `buildTrace`: l6 P2-10 chosenCost 88,464,611 == 96,060,958 (3
+    assertions); M4 TXS off (`txsEnabled = 0`, `txMode = 0`): l6 P2-11 2
+    cases / 1 failed / 14 assertions (B leaf3 full cost 40,300,699 ==
+    28,968,883); M5 tx-org init removed: l19 F2 `REQUIRE(tuSize > 0)` 0 > 0;
+    M6 SSSE off (`spatialSseLevel = 3`): l6 P2-10 4 cases / 1 failed / 7
+    assertions (cost 10,047,390 == 96,060,958, dist 50,099 == 722,080, recon
+    digests differ); M7 txfm-context invalid fill 0xFF -> 0x00: l6 P2-11 1
+    failed (leaf1 full cost 12,982,181 == 12,956,003; totalRate 47,715 ==
+    47,311). Survivor note: a first M7 attempt that only removed
+    `updateTxfmContextLeaf` survived on the 2x2 grid because the 32x32 TL
+    leaf's context is 32/max and `getTxSizeBits` treats anything >= max as
+    the same branch; the invalid-fill mutation is the discriminating one.
+  Deviations, limits, handoff:
+  - The P2/M1 emitter still writes its fixed `skip=0` / `DCT_DCT` /
+    `TX_64X64-or-TX_32X32` coefficient chain. Full-RD costs/decisions are
+    carried in `InterDecisionTrace`, `ClBlk` and `dtrace9`, but skip, TX
+    types, EOB and quantized coefficients are not yet emitted; wiring them
+    into streams is P4-3. Current artifacts remain decodable because their
+    chosen blocks' syntax is unchanged or expressible by the fixed emitter
+    (F2 BL/BR are SIMPLE NEWMV on the same path).
+  - TXT stays off (P3-6b fold); update-stats flags stay at their P3 folds
+    (`updateSkipCtxDcSignCtx = 0`, `blkSkipDecision = 1`); lossless stays
+    false; IFS runs at MDS0 only when the cell enables it (`mds_do_ifs` at
+    MDS3 is 0 for non-IFS cells; F1's chosen packs are unchanged).
+  - C/C2 compound cells are not in `dtrace9` (their chosen indexes are
+    unchanged: C chosen 2 full cost 440,606, fast 274,676; C2 chosen 3 full
+    cost 545,849, fast 379,919; the full-RD costs are pinned in the l19
+    tests and `cmp` 16/17 keep the compiled-SVT fast rows).
+  - txfm-context invalid fill is 0xFF (P3-4 carrier fill) while the decoder
+    uses 64; both are >= the 32x32 max txfm size in this fixture world and
+    `getTxSizeBits` maps them identically (pinned by the M7 survivor note).
+  - `dtrace9` rows are measured port pins, not compiled-SVT recomputation;
+    the compiled-SVT oracle remains the fast-cost rows (`dtrace`..`dtrace8`)
+    and the `cmp` / `pi_seg` rows.
+  - Design predictions vs measured: the P3-9a plan expected `expected_rdo`
+    Sections 14-15 30 rows + `cmp` 16/17 + `pi_seg` to need re-baselining;
+    measured only one existing row moved (`dtrace8` row 3), `cmp` 16/17 and
+    `pi_seg` and all pure-SVT rows stayed byte-identical. The plan expected
+    all 21 `.obu` gates to be re-baselined; measured only F2 changed. The
+    plan's `fc_txsz` / `fc_txsz_wrap` / `full_tx` rows 4,5 prediction is
+    corrected in the ledger above.
+  - Count notes: "+1,516/-110" is the full-commit numstat (25 files,
+    including the binary golden pair and the design doc). The "+854 nb"
+    non-test src figure is the non-blank added-line count
+    (`inter_decision.cpp` 728, `.h` 52, `forced_inter_driver.cpp` 49,
+    `inter_rate_bridge.cpp` 19, `rd_cost.cpp` 6); the numstat addition count
+    for non-test src is +872 (`inter_decision.cpp` +746, `.h` +52,
+    `forced_inter_driver.cpp` +49, `inter_rate_bridge.cpp` +19,
+    `rd_cost.cpp` +6). Cumulative P3 non-test src is 3,644 + 854 = 4,498
+    under the non-blank-additions convention used by the P3-10 message and
+    design doc; under the numstat convention the cumulative figure would be
+    4,516. The remaining measured A4 surface is >= 5,121 nb (9,619 - 4,498).
+    "tests/header 314" (numstat +327) includes the new 197-line
+    `p3_10_dtrace9.h` (184 non-blank) and the 13 edited test files;
+    "generator tools 131" (numstat +132) = `main_p3rd.c` 18 + `main_rdo.c`
+    62 non-blank (63 added) + 51 golden data lines (`expected_p3rd` +21,
+    `expected_rdo` +30); the design doc adds +185 lines / 168 non-blank.
+    `l16 P3-1 8/8 / 8,432` is the `-tc=*P3-1*` filter (P3-1 proper is
+    7/7 / 8,366); l16's full total is not quoted by the P3-10 message.
+  - Handoff: P3-9b (recursive partition tree) is still the next P3 slice;
+    it consumes `productFullModeDecision` and the per-block `ClBlk` /
+    full-RD trace surface landed here. P4-3 consumes the carried
+    skip/TX/EOB/coeff state on `ClBlk` / trace and replaces the fixed
+    emitter. P3-7c (stats) and P3-8b (CFL driver) remain open for multi-SB
+    CDF parity / intra-MDS3. Still no C ABI/CLI/y4m/IVF.
+
 - P3 summary at `8ffa80f` (docs commit `88ecc19`; 2026-12-17): P3-1
   `6bbd2f3` + P3-2 `8ffa80f` + design `8d7a217`; 21 committed `.obu` + 10
   recon raws (unchanged; no new artifact, no switch-over, no re-baseline);
@@ -4321,6 +4616,65 @@ that file - currently **442/442 lines identical**, covering (re-measured
   1-13, 16-17 otherwise expected stable). P3-7c (stats) and P3-8b (CFL
   driver) remain open for multi-SB CDF parity / intra-MDS3. Still no
   C ABI/CLI/y4m/IVF and no full RD wired into the driver.
+
+- P3 summary at `8a5fcc3` (docs pass after P3-10 `8a5fcc3`; 2026-12-18):
+  P3-1 `6bbd2f3` + P3-2 `8ffa80f` + P3-2b `e65830b` + P3-3 `ecbf2b6` + P3-4
+  `2ef76a3` + P3-5 `5d2778d` + P3-6 `27fa48a` + P3-7a `964107d` + P3-7b
+  `fae3c5d` + P3-8a `7fc81f1` + P3-9a `66765be` + P3-10 `8a5fcc3` + design
+  `8d7a217` + P3-4 state/plan `1caa85a` (the P3-9a docs commit `8d7e72a`
+  and the Lead's P3-10 state commit `02ab914` touch no code/golden).
+  21 committed `.obu` + 10 recon raws; P3-10 is the first P3 slice to change
+  an artifact: only F2 changed (`structural_inter_search64_interintra.obu`
+  323 B sha256 `5d47245b...d013ee`; `inter_search64_interintra_recon.raw`
+  12,288 B sha256 `4b27786b...120f3d`); the other 20 are byte-identical.
+  Guards at `8a5fcc3` (blob sizes verified live; all four golden binaries
+  re-run live at this docs pass and byte-identical; 21/21 decode gates
+  re-run live, exit 0 content 1:1 under ffmpeg 8.0.1-full_build): main GATE
+  442/442 lines / 920,805 B sha256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B`
+  diff 0; golden_rdo 6,615 lines / 672,981 B sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`
+  diff 0 (first 6,585 rows byte-identical vs `66765be`; 1 changed =
+  `dtrace8` row 3; +29 `dtrace9` rows Section 19); golden_p2search 665 rows
+  / 60,034 B sha256
+  `1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959`
+  diff 0; golden_p3rd 1,112 rows / 100,578 B sha256
+  `93F41E0E4CD72A7EF1FCF7C812CCE7EA3F0788FDEF3D6267D2A82609B1530CA8`
+  diff 0 (21 re-baselined rows vs `66765be`; every other row byte-identical;
+  the 91,495-byte P3-8a prefix is no longer a contiguous byte-prefix of the
+  file because the changed rows sit inside the first 409 rows; the
+  `fc_txsz` / `fc_txsz_wrap` / `fc_full` / `full_tx` row set is the same
+  1,112 rows).
+  Tests: P3-10 l6 423/423 / 564,447 (live 71.1 s), l19 28/28 / 84,029
+  (live), l16 `-tc=*P3-1*` 8/8 / 8,432 (live; P3-1 proper 7/7 / 8,366,
+  P3-7b 4/4 / 7,666, l16 P3 filter 11/11 / 16,032 unchanged); earlier
+  per-slice counts: P3-1 7/7, P3-2 2/2 / 106, P3-2b 6/6 / 889, P3-3 2/2 /
+  401, P3-4 8/8 / 417, P3-5 2/2 / 1,325, P3-6 3/3 / 1,062, P3-7 2/2 / 114,
+  P3-7b 4/4 / 7,656, P3-8 8/8 / 1,982, P3-9a 4/4 / 958; l7_entropy 103/103
+  / 97,676 (unchanged; not re-run); ctest 20/20 passed, 0 failed, 376.43 s
+  at `8a5fcc3` (commit-message time; also 375.70 s pre-cleanup; full ctest
+  not re-run at this docs pass; earlier: 375.19 s at `66765be`). Oracle
+  file sizes at `8a5fcc3`: `svt_p3rd_gen.c` 9,003 lines / 8,334 non-blank /
+  499,790 B LF-only (unchanged); `p3rd_shims.h` 1,527 lines / 72,809 B
+  (unchanged); `main_p3rd.c` 4,845 lines / 220,856 B; `extract_p3rd.ps1`
+  406 lines / 32,061 B (unchanged); `main_rdo.c` 3,431 lines / 186,111 B;
+  `svt_rdo_gen.c` 4,260 lines / 200,937 B (unchanged); `rdo_shims.h` 1,017
+  lines / 50,249 B (unchanged); `extract_rdo.ps1` 385 lines / 30,592 B
+  (unchanged); `docs/p3_full_rd_design_2026-12-17.md` 1,660 lines / 118,020
+  B (P3-10 +185; 1,475 / 106,694 at `66765be`). Commit timestamp
+  `8a5fcc3`: 2026-12-18 03:14:41 -0500. Count notes: the "+854 nb" P3-10
+  non-test src figure is non-blank added lines; the numstat addition count
+  is +872, so cumulative P3 is 4,498 under the message/design non-blank
+  convention (4,516 under the numstat convention); remaining measured A4
+  surface >= 5,121 nb (9,619 - 4,498); the design's own P3 remaining
+  estimate was ~7,679 nb. `l16 P3-1 8/8 / 8,432` is the `-tc=*P3-1*` filter
+  which also matches the P3-7b case "P3-7b mode_cfg readable pins: the
+  P3-10 inter full-RD cell levels" (+1 case / 66 assertions); P3-1 proper
+  is 7/7 / 8,366. State at `8a5fcc3`: P3-10 landed the full-RD inter
+  switch-over + n8 `>> 2` fix + deliberate re-baseline; P3-9b (recursive
+  partition tree) is open and next; P4-3 consumes the carried skip/TX/EOB/
+  coeff state on `ClBlk` / trace; P3-7c (stats) and P3-8b (CFL driver)
+  remain open; still no C ABI/CLI/y4m/IVF.
 
 ## EC3 scope statement
 
