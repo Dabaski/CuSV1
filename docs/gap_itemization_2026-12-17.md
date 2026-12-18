@@ -283,6 +283,24 @@
 > golden_p2search 60,034/665 diff 0; golden_p3rd 44,628/412 diff 0
 > (34,388/44,492/44,628 prefix chain identical); 21 .obu + 10 raws clean.
 > Not a coverage ledger move; A4 unported >= 7,481 nb -> P3-7b..P3-10.**
+> **UPDATE 21 (2026-12-18, early morning): P3-7b fae3c5d + P3-8a 7fc81f1
+> landed (cumulative P3 added non-test src lines 3,291 of >= 9,619 nb A4:
+> baseline 2,138 + P3-7b 758 + P3-8a 395; remainder >= 6,328 nb). P3-7b
+> default mode-decision-config composition + coeff-level derivation
+> (src/l16_rdo/mode_config.{h,cpp} 758 nb: deriveMdCfgDefault 118x42 -> 61
+> outputs; deriveIntraCoeffLevel/deriveInterCoeffLevel 36 rows; golden_p3rd
+> Section 15 mode_cfg 118 + coeff_lvl 36; expected_p3rd 44,628/412 ->
+> 72,782/566 sha 992BEB09...; 16/16 mutations; ctest 20/20 @ 375.93 s;
+> update_stats/update_part_stats parked to P3-7c). P3-8a CFL kernels +
+> cost/alpha (src/l6_pipeline/md_cfl.{h,cpp} 385 nb + md_core.h 10;
+> golden_p3rd Section 16 = 455 rows; expected_p3rd 72,782/566 -> 91,495 B
+> /1,021 rows sha 4656DB8B...; 16 mutations killed, M12/M12b/M15 survivors
+> documented; CFL not on P3-10 inter-grid critical path -> P3-8b deferred;
+> pre-existing l6 encodeB heap OOB fixed; ctest 20/20 @ 375.71 s). At
+> 7fc81f1 (Lead-verified): GATE 920,805/442 diff 0; golden_rdo
+> 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+> 91,495/1,021 diff 0 (44,628/72,782 prefixes identical); 21 .obu + 10 raws
+> clean. Not a coverage ledger move; A4 unported >= 6,328 nb -> P3-9/P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

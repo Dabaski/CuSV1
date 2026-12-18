@@ -981,3 +981,74 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  identical); 21 .obu + 10 raws clean. Cumulative P3 added non-test src
  lines 2,138; remainder >= 7,481 nb. P3-7b config/stats + P3-8 CFL + P3-9
  partition search in flight; next P3-10 switch-over + re-baseline.
+ P3-7b LANDED (fae3c5d, 2026-12-18): default mode-decision-config
+ composition + coeff-level derivation. src/l16_rdo/mode_config.{h,cpp} +758
+ nb (cpp +600, h +158): MdCfgPcs/MdCfgOut/deriveMdCfgDefault (118x42 ->
+ 61 outputs: rdoq/cdf/hp-mv/hierarchical-mv/obmc/switchable/txt/lambda/nsq/
+ depth-removal/IQ/pme-subpel/dlf/r0-modulation/mfmv),
+ deriveIntraCoeffLevel/deriveInterCoeffLevel (36 rows); all static build
+ configs + guards; 12 files +3,887/-9; golden_p3rd Section 15 mode_cfg 118
+ rows / 42 inputs + 61 outputs + coeff_lvl 36; extract_p3rd.ps1 +
+ enc_mode_config.c/md_config_process.c + 22 Emit-Block lines; p3rd_shims.h
+ +214; main_p3rd.c +856; svt_p3rd_gen.c 453,993 B / 7,497 lines. RED C2039
+ 'deriveIntraCoeffLevel' / 'MdCfgPcs', C3861 'deriveInterCoeffLevel', C2737
+ 'got', LNK2019 x3 + LNK1120: 3; first full build only the 4 hand-written
+ pin asserts failed; 118x61 + 36 rows green. GREEN P3-7b 4/4 / 7,656; l16
+ 374/374 / 7,084,298; l6 411/411 / 559,337; ctest 20/20 @ 375.93 s; 16/16
+ mutations (rdoq M10->M9, cdf base->1, hp-mv </<=, wm hier<=3 base,
+ switchable obmc arm, txt M10->M9, lambda qp>=16, nsq_search qp,
+ depth-removal M1->M0, IQ lambda +128->+127, inter coeff HIGH >/>=,
+ pme_subpel, dlf shift -3->-2, r0-mod </<=, mfmv L0/L1 arms); one
+ equivalent switchable-obmc first variant replaced/documented; fixture
+ r0=0.40 at tl2, enable_dlf_flag=2 at ENC_M12. expected_p3rd 44,628/412 ->
+ 72,782 B/566 rows (prefix byte-identical) sha 992BEB09...882223. Decision:
+ svt_aom_update_stats/update_part_stats NOT landed -> P3-7c (runs only in
+ update_b/update_se tail + encode_sb; CDF writes consumed at next SB/frame
+ boundary; P3-10 consumes config composition + sigDerivEncDec* +
+ av1LambdaAssignMd, not update_stats; P3-7c needed for multi-SB/multi-frame
+ CDF parity P4-3/P4-6); rtc/allintra dispatchers P4; hbd_md pinned 0.
+ P3-8a LANDED (7fc81f1, 2026-12-18): CFL kernels + cost/alpha. New
+ src/l6_pipeline/md_cfl.{h,cpp} +385 nb (h 75, cpp 310) + md_core.h +10;
+ cflIdxToAlpha (intra_prediction.h:134-142), cflPredictLbd (cfl_c.c:26-41),
+ cflLumaSubsampling420Lbd (intra_prediction.c:421-443), subtractAverage
+ (:451-477), computeCflAcComponents (product_coding_loop.c:3633-3676),
+ av1CostCalcCfl (:3327-3488), mdCflRdPickAlpha (:3500-3631);
+ svt_aom_get_intra_uv_fast_rate already = l16 getIntraUvFastRate
+ (rate_est.cpp:1819); cfl_uvrate replays it; MdCand cfl_alpha_idx/
+ cfl_alpha_signs; FlCtx predBufQ3/scratchPrediction/cflItrTh/
+ allowScreenContentTools/allowIntrabcFrame. Scope finding: CFL arm gated
+ !is_inter && md_stage == MD_STAGE_3 && cfl_ctrls.enabled && max(bh,bw) <=
+ 32 (product_coding_loop.c:6880-6896); every P3-10 candidate is inter or II
+ -> CFL NOT on P3-10 64x64 inter-grid critical path; reachable at
+ intra-MDS3 (P4 keyframe path) or if candidates admit intra; driver wiring
+ P3-8b deferred. Golden_p3rd Section 16 = 455 rows (cfl_alpha 256,
+ cfl_predict 126, cfl_ac 7, cfl_ac_comp 7, cfl_cost 33, cfl_pick 6,
+ cfl_uvrate 20); expected_p3rd 72,782/566 -> 91,495 B/1,021 rows (+455,
+ 29 tags; 72,782-byte prefix byte-identical) sha 4656DB8B...2449C9. RED
+ C1083 md_cfl.cpp/md_cfl.h; then oracle bug (emit_cfl_ac_comp read fl.geom
+ before fl_prep_luma_tx rebuilt it; case 4 64x64 row hashed 32x32 UV dims:
+ CflTemp -2103029996871094193 vs 4600079969360507637; q3
+ -5417558148756555035 vs 4895362276147709641; moved bw/bh/cw/ch reads
+ after setup); port defect (CB/Cr zero loops c<3 on [2][2] -> stack-cookie
+ 0xC0000409 at av1CostCalcCfl return; fixed c<2). GREEN 8/8 / 1,982; l6
+ 419/419 / 561,326; l16 374/374 / 7,084,312; P3-2b filter 6/6 / 889; ctest
+ 20/20 @ 375.71 s; 16 mutations killed; survivors M12/M12b itr_th guard
+ (> vs >=) not discriminated (in all 6 pick rows c=0 improves; itr_th
+ pinned by M16/M17), M15 equivalent (CB call with COMPONENT_CHROMA;
+ av1_cost_calc_cfl discards Cr half). Deviations: four CFL/uv rate families
+ are deterministic fixture fillers (fill_cfl_rate_families), not
+ default-CDF-derived; cfl_uvrate palette maps palette_info != NULL &&
+ palette_size > 0 -> paletteSize[0/1]; hbd twins gated; cfl_prediction/
+ check_best_indepedant_cfl gated; search_best_independent_uv_mode not
+ started. Pre-existing l6 flake FIXED in 7fc81f1: test_coding_loop_driver
+ encodeB recon16 8,192 B / recon8 4,096 B while writing 4:2:0 u/v at byte
+ offsets 8,192/12,288 and 4,096/5,120 -> heap OOB (SIGSEGV ~1/6 runs; hit
+ at P3-7b HEAD and once in ctest); fixed recon16 12,288 B (y 8,192 + u
+ 2,048 + v 2,048), recon8 6,144 B (4,096 + 1,024 + 1,024), recon16_v
+ offset 10,240; assertions unchanged; 25/25 stress runs pass. Lead-verified
+ at 7fc81f1: GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0;
+ golden_p2search 60,034/665 diff 0; golden_p3rd 91,495/1,021 diff 0
+ (44,628/72,782 prefixes identical; 24,183-chain); 21 .obu + 10 raws
+ clean. Cumulative P3 added non-test src lines 3,291 (2,138 + 758 + 395);
+ remainder >= 6,328 nb. P3-9 partition search in flight; next P3-9 ->
+ P3-10 switch-over + deliberate re-baseline -> P4 -> P5 -> P6 -> P7.

@@ -455,6 +455,24 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   identical), 21 .obu + 10 raws clean. Cumulative P3 2,138 added non-test
   src lines; remainder >= 7,481 nb. P3-7b/P3-8/P3-9 in flight; resume
   P3-7b -> P3-8 -> P3-9 -> P3-10 switch-over + deliberate re-baseline.
+  P3-7b fae3c5d + P3-8a 7fc81f1 landed: default mode-decision-config
+  composition + coeff-level derivation (src/l16_rdo/mode_config.{h,cpp} 758
+  nb: deriveMdCfgDefault 118x42 -> 61 outputs, deriveIntraCoeffLevel/
+  deriveInterCoeffLevel 36 rows; golden_p3rd Section 15 mode_cfg 118 +
+  coeff_lvl 36; expected_p3rd 44,628/412 -> 72,782/566 sha 992BEB09...;
+  16/16 mutations; ctest 20/20 @ 375.93 s; update_stats parked to P3-7c)
+  and CFL kernels + cost/alpha (new src/l6_pipeline/md_cfl.{h,cpp} 385 nb +
+  md_core.h 10: cflIdxToAlpha/cflPredictLbd/cflLumaSubsampling420Lbd/
+  subtractAverage/computeCflAcComponents/av1CostCalcCfl/mdCflRdPickAlpha;
+  golden_p3rd Section 16 = 455 rows; expected_p3rd 72,782/566 -> 91,495 B
+  /1,021 rows sha 4656DB8B...; 16 mutations killed; CFL not on P3-10
+  inter-grid critical path -> driver P3-8b deferred; pre-existing l6
+  encodeB heap OOB fixed; ctest 20/20 @ 375.71 s). At 7fc81f1
+  (Lead-verified): GATE 920,805/442, golden_rdo 665,380/6,586, p2search
+  60,034/665, golden_p3rd 91,495/1,021 (44,628 and 72,782 prefixes
+  identical), 21 .obu + 10 raws clean. Cumulative P3 3,291 added non-test
+  src lines; remainder >= 6,328 nb. P3-9 partition search in flight; resume
+  P3-9 -> P3-10 switch-over + deliberate re-baseline.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

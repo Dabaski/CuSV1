@@ -1105,6 +1105,64 @@ ceiling, not a working encoder.
   Cumulative P3 added non-test src lines 2,138; remainder >= 7,481 nb
   (9,619 - 2,138 in the added-lines convention). NEXT: P3-7b config/stats ->
   P3-8 CFL -> P3-9 partition -> P3-10 switch-over + re-baseline; then
+  P4/P5/P6/P7. P3-7b fae3c5d LANDED default mode-decision-config
+  composition + coeff-level derivation: src/l16_rdo/mode_config.{h,cpp}
+  +758 nb (cpp +600, h +158): MdCfgPcs/MdCfgOut/deriveMdCfgDefault (118x42
+  -> 61 outputs: rdoq/cdf/hp-mv/hierarchical-mv/obmc/switchable/txt/lambda/
+  nsq/depth-removal/IQ/pme-subpel/dlf/r0-modulation/mfmv),
+  deriveIntraCoeffLevel/deriveInterCoeffLevel (36 rows); 12 files
+  +3,887/-9; golden_p3rd Section 15 mode_cfg 118 + coeff_lvl 36;
+  svt_p3rd_gen.c 453,993 B / 7,497 lines; expected_p3rd 44,628/412 ->
+  72,782 B/566 rows sha 992BEB09...882223. RED C2039/C3861/C2737/LNK2019 x3
+  + LNK1120: 3; first full build only the 4 hand-written pin asserts
+  failed. GREEN 4/4 / 7,656; l16 374/374 / 7,084,298; l6 411/411 / 559,337;
+  ctest 20/20 @ 375.93 s; 16/16 mutations; one equivalent switchable-obmc
+  variant replaced/documented; fixture r0=0.40 at tl2, enable_dlf_flag=2 at
+  ENC_M12. Decision: update_stats/update_part_stats NOT landed -> P3-7c
+  (runs only in update_b/update_se tail + encode_sb; CDF writes consumed at
+  next SB/frame boundary; P3-10 consumes config composition +
+  sigDerivEncDec* + av1LambdaAssignMd, not update_stats; P3-7c needed for
+  multi-SB/multi-frame CDF parity P4-3/P4-6); rtc/allintra dispatchers P4;
+  hbd_md pinned 0. P3-8a 7fc81f1 LANDED CFL kernels + cost/alpha: new
+  src/l6_pipeline/md_cfl.{h,cpp} +385 nb (h 75, cpp 310) + md_core.h +10;
+  cflIdxToAlpha, cflPredictLbd, cflLumaSubsampling420Lbd, subtractAverage,
+  computeCflAcComponents, av1CostCalcCfl, mdCflRdPickAlpha;
+  svt_aom_get_intra_uv_fast_rate already = l16 getIntraUvFastRate
+  (rate_est.cpp:1819); cfl_uvrate replays it; MdCand cfl_alpha_idx/
+  cfl_alpha_signs; FlCtx predBufQ3/scratchPrediction/cflItrTh/
+  allowScreenContentTools/allowIntrabcFrame. Scope finding: CFL arm gated
+  !is_inter && md_stage == MD_STAGE_3 && cfl_ctrls.enabled && max(bh,bw) <=
+  32 (product_coding_loop.c:6880-6896); every P3-10 candidate is inter or II
+  -> CFL NOT on P3-10 64x64 inter-grid critical path; reachable at
+  intra-MDS3 (P4 keyframe path) or if candidates admit intra; driver wiring
+  P3-8b deferred. Golden_p3rd Section 16 = 455 rows (cfl_alpha 256,
+  cfl_predict 126, cfl_ac 7, cfl_ac_comp 7, cfl_cost 33, cfl_pick 6,
+  cfl_uvrate 20); expected_p3rd 72,782/566 -> 91,495 B/1,021 rows (+455,
+  29 tags; 72,782-byte prefix byte-identical) sha 4656DB8B...2449C9. RED
+  C1083 md_cfl.cpp/md_cfl.h; then oracle bug (emit_cfl_ac_comp read fl.geom
+  before fl_prep_luma_tx rebuilt it; CflTemp -2103029996871094193 vs
+  4600079969360507637) and port defect (CB/Cr zero loops c<3 on [2][2] ->
+  stack-cookie 0xC0000409 at av1CostCalcCfl return; fixed c<2). GREEN 8/8 /
+  1,982; l6 419/419 / 561,326; l16 374/374 / 7,084,312; ctest 20/20 @
+  375.71 s; 16 mutations killed; survivors M12/M12b itr_th guard (> vs >=)
+  not discriminated (in all 6 pick rows c=0 improves; itr_th pinned by
+  M16/M17), M15 equivalent (CB call with COMPONENT_CHROMA; av1_cost_calc_cfl
+  discards Cr half). Deviations: four CFL/uv rate families are deterministic
+  fixture fillers (fill_cfl_rate_families), not default-CDF-derived;
+  cfl_uvrate palette maps palette_info != NULL && palette_size > 0 ->
+  paletteSize[0/1]; hbd twins gated; cfl_prediction/
+  check_best_indepedant_cfl gated; search_best_independent_uv_mode not
+  started. Pre-existing l6 flake FIXED in 7fc81f1: test_coding_loop_driver
+  encodeB recon16 8,192 B / recon8 4,096 B while writing 4:2:0 u/v at byte
+  offsets 8,192/12,288 and 4,096/5,120 -> heap OOB (SIGSEGV ~1/6 runs; hit
+  at P3-7b HEAD and once in ctest); fixed recon16 12,288 B (y 8,192 + u
+  2,048 + v 2,048), recon8 6,144 B (4,096 + 1,024 + 1,024), recon16_v
+  offset 10,240; 25/25 stress runs pass. At 7fc81f1 (Lead-verified): GATE
+  920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0; golden_p2search
+  60,034/665 diff 0; golden_p3rd 91,495/1,021 diff 0 (44,628 and 72,782
+  prefixes identical; 24,183-chain); 21 .obu + 10 raws clean. Cumulative P3
+  added non-test src lines 3,291 (2,138 + 758 + 395); remainder >= 6,328
+  nb. NEXT: P3-9 partition search -> P3-10 switch-over + re-baseline; then
   P4/P5/P6/P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
