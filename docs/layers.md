@@ -926,6 +926,34 @@ named. 91 cases / 783 assertions.
  artifact, no re-baseline. Next: P3-7b config/stats -> P3-8 CFL -> P3-9
  partition search -> P3-10 switch-over + deliberate re-baseline.
 
+ P3-7b/P3-8a (`fae3c5d`/`7fc81f1`, 2026-12-18): P3-7b is an l16 change
+ (`mode_config` composition + coeff-level derivation) plus row-count bumps in
+ l6 tests (`test_p3_2b_txb.cpp` +4/-2). P3-8a is the CFL addition to l6: new
+ `src/l6_pipeline/md_cfl.{h,cpp}` (75 + 310 lines) with `cflIdxToAlpha`
+ (`md_cfl.cpp:52`), `cflPredictLbd` (`:64`), `cflLumaSubsampling420Lbd`
+ (`:79`), `subtractAverage` (`:91`), `computeCflAcComponents` (`:110`),
+ `av1CostCalcCfl` (`:136`) and `mdCflRdPickAlpha` (`:203`), and `md_core.h`
+ +10 carriers (`MdCand` `cfl_alpha_idx`/`cfl_alpha_signs` `:163-164`;
+ `FlCtx` `predBufQ3`/`scratchPrediction`/`cflItrTh`/`allowScreenContentTools`/
+ `allowIntrabcFrame` `:334-338`); `src/l6_pipeline/CMakeLists.txt` +1/-1 adds
+ `md_cfl.cpp`; `test_p3_4_full_loop.cpp` +316/-1 adds the 8 Section 16 replay
+ cases (`:1107`; P3-8 filter 8/8 / 1,982 assertions at `7fc81f1`); row-count
+ cases 22 -> 29 tags in `test_p3_2b_txb.cpp` (+10/-2) and l16's
+ `test_p3_1_full_cost.cpp`. `test_coding_loop_driver.cpp`'s `encodeB` heap
+ OOB is fixed (`:2395-2398`, `:2409` at `7fc81f1`: recon16 12,288 B, recon8
+ 6,144 B, recon16_v offset 10,240; assertions unchanged; 25/25 stress runs).
+ Scope: the CFL arm is gated `!is_inter && md_stage == MD_STAGE_3 &&
+ cfl_ctrls.enabled && max(bh,bw) <= 32` (`product_coding_loop.c:6880-6896`),
+ so CFL is NOT on the P3-10 64x64 inter-grid critical path; driver wiring is
+ P3-8b. Oracle: `golden_p3rd` Sections 15-16 (`expected_p3rd` 412 -> 566 ->
+ 1,021 rows / 44,628 -> 72,782 -> 91,495 B sha256 `4656DB8B...282449C9`).
+ GREEN: P3-7b 4/4 / 7,656, P3-8 8/8 / 1,982; l6 411/411 / 559,337 at
+ `fae3c5d` then 419/419 / 561,326 at `7fc81f1`; ctest 20/20 @ 375.93 s then
+ 375.71 s. P3 scope at `7fc81f1`: l6 gains the CFL cost/alpha surface and
+ the `encodeB` test fix; no driver wiring, no artifact move, no re-baseline;
+ 21 `.obu` + 10 raws unchanged. Next: P3-9 partition search -> P3-10
+ switch-over + deliberate re-baseline.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -1199,6 +1227,15 @@ above, not zeros).
  l7_entropy 103/103 cases / 97,676 assertions unchanged. The P3-1
  placeholder note above is superseded for these two families; the remaining
  bridge families (y_mode / cfl_* / restore / intrabc) stay uniform.
+
+ P3-7b/P3-8a (`fae3c5d`/`7fc81f1`, 2026-12-18) touched no l7 source or test:
+ P3-7b's config composition / coeff-level derivations live in l16
+ `mode_config.{h,cpp}`; P3-8a's CFL kernels/cost live in l6 `md_cfl.{h,cpp}`
+ and the `cfl_uvrate` rows replay l16's landed `getIntraUvFastRate`; the
+ oracle's Section 16 CFL/uv rate families are fixture fillers
+ (`fill_cfl_rate_families`), not l7 CDF defaults. l7_entropy stays 103/103
+ cases / 97,676 assertions (unchanged; not re-run at this docs pass). Next:
+ P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -1998,6 +2035,26 @@ stay parked named.
  switch-over, no driver wiring, no artifact move, no re-baseline. Next:
  P3-7b config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10
  switch-over + deliberate re-baseline.
+
+ P3-7b/P3-8a (`fae3c5d`/`7fc81f1`, 2026-12-18) changed l16 in P3-7b:
+ `src/l16_rdo/mode_config.{h,cpp}` gains `MdCfgPcs` / `MdCfgOut` /
+ `deriveMdCfgDefault` (`mode_config.cpp:8834`; `mode_config.h:2334` /
+ `:2382` / `:2437`) and `deriveIntraCoeffLevel` / `deriveInterCoeffLevel`
+ (`mode_config.cpp:8800` / `:8817`; `mode_config.h:2442` / `:2444`) at
+ `7fc81f1`, +600 / +158 added src lines to the pre-existing EMC2 files
+ (9,368 LF / 367,110 B + 2,448 LF / 108,639 B at `7fc81f1`); new
+ `tests/test_p3_7b_mode_cfg.cpp` (425 lines / 19,526 B; 4 cases / 7,656
+ assertions; CMake +1/-1 adds it and appends `mode_config.cpp`); row-count
+ bump `test_p3_1_full_cost.cpp` 20 -> 22 tags (+8/-5). P3-8a changed no l16
+ source: only `test_p3_1_full_cost.cpp` 22 -> 29 tags (+10/-2) and
+ `test_p3_7b_mode_cfg.cpp` 22 -> 29 tags (+11/-3); the CFL kernels/cost are
+ l6 `md_cfl.{h,cpp}` and `cfl_uvrate` replays the existing
+ `l16_rdo::getIntraUvFastRate` (`rate_est.cpp:1819`). `l16_rdo` 374/374 cases
+ / 7,084,298 assertions at `fae3c5d` and 374/374 / 7,084,312 at `7fc81f1`
+ (commit-message counts; not re-run at this docs pass). P3 scope at
+ `7fc81f1`: additive config composition/coeff-level + CFL cost/alpha only;
+ no switch-over, no driver wiring, no artifact move, no re-baseline. Next:
+ P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
 
  P2-8a/P2-8b (2026-12-17, `05d4f99`/`35a6133`): the l17 refinement helpers
  and the l16 refinement drivers landed. `inter_search.{h,cpp}` (261+582
@@ -2807,6 +2864,16 @@ driver set.
   `964107d`: P3-1..P3-7a add no l19 code and no artifact; switch-over +
   deliberate re-baseline is P3-10. Next: P3-7b config/stats -> P3-8 CFL ->
   P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
+- P3-7b/P3-8a (`fae3c5d`/`7fc81f1`, 2026-12-18) touched no l19 source or
+  test: additive config composition/coeff-level + CFL kernels/cost surfaces
+  only (no switch-over, no searched-driver change, no new artifact). The
+  drivers still leave `FlCtx::fullLoopFn` null / `txsEnabled` 0 and consume
+  none of the config/CFL surfaces, so the committed set is 21 `.obu` + 10
+  recon raws, 21 decode gates (9 geometry/color + 12 inter), byte-identical.
+  l19_encoder stays 28/28 cases / 84,027 assertions (commit-message count;
+  not re-run at this docs pass). P3 scope at `7fc81f1`: P3-1..P3-8a add no
+  l19 code and no artifact; switch-over + deliberate re-baseline is P3-10.
+  Next: P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
 - The two forced streams are checked by three-way identity tests
   (generator gate line == port-composed == committed file;
   `test_forced_inter_driver.cpp`, `test_bitstream.cpp`); artifact A
@@ -3218,13 +3285,15 @@ hand-traces:
 
 8. `golden_p3rd.exe` (G-P3RD, P3-1 `6bbd2f3`; P3-2 `8ffa80f`; P3-2b
    `e65830b`; P3-3 `ecbf2b6`; P3-4 `2ef76a3`; P3-5 `5d2778d`; P3-6
-   `27fa48a`; P3-7a `964107d`) dumps the full-RD cost, coefficient-cost,
-   context-generation, full-loop, full-mode-decision, DCT-only TX-search and
-   default tx-CDF goldens; `expected_p3rd.txt` is 412 rows / 44,628 B
-   ASCII+LF at `964107d` (sha256
-   2B97AB0489AA7F82F66757B330EDE903155A2BB3356F9FEE4C35EDFF93F53ECB;
-   Lead-verified diff 0 at `964107d`; the golden binaries were not re-run
-   at this docs pass). Row-family ledger: P3-1 `6bbd2f3` 59 rows / 9,981 B
+   `27fa48a`; P3-7a `964107d`; P3-7b `fae3c5d`; P3-8a `7fc81f1`) dumps the
+   full-RD cost, coefficient-cost, context-generation, full-loop,
+   full-mode-decision, DCT-only TX-search, default tx-CDF, mode-decision-config
+   and CFL goldens; `expected_p3rd.txt` is 1,021 rows / 91,495 B ASCII+LF at
+   `7fc81f1` (sha256
+   4656DB8B6F065C1177629F3A695DDE4F895663A713CBA0D7242D40CE282449C9;
+   Lead-verified diff 0 at `7fc81f1`; the golden binaries were not re-run
+   at this docs pass; the `964107d` snapshot was 412 rows / 44,628 B sha256
+   2B97AB04...3F53ECB). Row-family ledger: P3-1 `6bbd2f3` 59 rows / 9,981 B
    sha256 341C8623319FF6DDDC7838C671A38C51C4A6D43ABC93D7A7A1E3234E258D9DE8;
    P3-2 `8ffa80f` appended 12 `rd_quad` rows at 60-71 -> 71 rows / 10,701 B
    sha256 F54316AA45ACD60C6F8021E4C9A38E350F0F8D0D895E194F172FE01F52488930
@@ -3250,7 +3319,17 @@ hand-traces:
    409-412 (`tx_cdf`) -> 412 rows / 44,628 B sha256
    2B97AB0489AA7F82F66757B330EDE903155A2BB3356F9FEE4C35EDFF93F53ECB
    (44,492-byte prefix byte-identical; the 24,183-byte P3-3 prefix and
-   34,388-byte P3-5 prefix are byte-identical at `964107d`). Separate from G2
+   34,388-byte P3-5 prefix are byte-identical at `964107d`); P3-7b `fae3c5d`
+   appended 154 rows at 413-566 (`mode_cfg` 118, `coeff_lvl` 36) -> 566 rows /
+   72,782 B sha256
+   992BEB09BF98C941F58E01ABBBA66464E2F9C5B8273AA17991C1BA6324882223
+   (44,628-byte prefix byte-identical); P3-8a `7fc81f1` appended 455 rows at
+   567-1021 (`cfl_alpha` 256, `cfl_predict` 126, `cfl_ac` 7, `cfl_ac_comp` 7,
+   `cfl_cost` 33, `cfl_pick` 6, `cfl_uvrate` 20) -> 1,021 rows / 91,495 B
+   sha256
+   4656DB8B6F065C1177629F3A695DDE4F895663A713CBA0D7242D40CE282449C9
+   (72,782-byte prefix byte-identical; the 44,628-byte P3-7a prefix is also
+   byte-identical at `fae3c5d`). Separate from G2
    (`golden_rdo`) and the
    main GATE: the P3-1 bodies need the reference TX domain (TX_SIZES 5,
    MAX_TX_CATS 4, TXFM_PARTITION_CONTEXTS 21) while G2's `rdo_shims.h` keeps
@@ -3301,22 +3380,47 @@ hand-traces:
    :684-693 remain `8ffa80f` anchors - the header comment grew in P3-2b
    and P3-4, shifting the later sections), and
    `expected_p3rd.txt`; target added in `tools/golden_gen/CMakeLists.txt`
-   (`/GS-`, MSVC). Row families: `fc_txsz` 20, `fc_txsz_wrap` 12,
+   (`/GS-`, MSVC).
+   At `7fc81f1` (after P3-7b/P3-8a): `extract_p3rd.ps1` 384 lines /
+   30,272 B (`Emit-Block` calls 196 = 158 at `964107d` + 22 P3-7b + 16
+   P3-8a; `Emit-Lines-To` 4 calls; file table adds `enc_mode_config.c` `:50`,
+   `md_config_process.c` `:51`, `cfl_c.c` `:52`, `intra_prediction.c` `:53`,
+   `intra_prediction.h` `:54`), `svt_p3rd_gen.c` 8,606 lines / 7,977
+   non-blank / 480,948 B LF-only (8,080 / 7,497 / 453,993 at `fae3c5d`),
+   `p3rd_shims.h` 1,352 lines / 64,076 B (1,262 / 59,411 at `fae3c5d`),
+   `main_p3rd.c` 4,262 lines / 194,117 B (3,830 / 174,496 at `fae3c5d`;
+   anchors at `7fc81f1`: Section 15 banner `:2984`, `mcBase` `:3081`,
+   `mc_emit` `:3128`, `emit_mode_cfg` `:3300`, `emit_coeff_lvl` `:3798`,
+   Section 16 comment `:3018-3061`, `fill_cfl_rate_families` `:270`,
+   `emit_cfl_alpha` `:3899`, `emit_cfl_predict` `:3915`, `emit_cfl_ac`
+   `:3952`, `emit_cfl_ac_comp` `:4022`, `fl_cfl_cost_setup` `:4059`,
+   `emit_cfl_cost` `:4085`, `emit_cfl_pick` `:4125`, `emit_cfl_uvrate`
+   `:4157`, `main` `:4229-4262`; the `964107d` anchors above remain the
+   `964107d` ones - P3-7b/P3-8a grew the header comment and appended the
+   sections, shifting later lines). Row families: `fc_txsz` 20,
+   `fc_txsz_wrap` 12,
    `fc_full` 21, `fc_full_pd0` 6, `rd_quad` 12, `txb` 95, `txb_pd0` 76,
    `txb_comp` 5, `txb_upd` 8, `ctxgen` 24, `fl_recon_luma` 5, `fl_recon` 5,
    `fl_tx` 6, `fl_loop` 14, `full_md_drl` 12, `full_md` 19, `tx_dct_only` 22,
-   `tx_start_end` 19, `full_tx` 27, `tx_cdf` 4. Replayed by
+   `tx_start_end` 19, `full_tx` 27, `tx_cdf` 4, `mode_cfg` 118, `coeff_lvl`
+   36 (P3-7b, Section 15), `cfl_alpha` 256, `cfl_predict` 126, `cfl_ac` 7,
+   `cfl_ac_comp` 7, `cfl_cost` 33, `cfl_pick` 6, `cfl_uvrate` 20 (P3-8a,
+   Section 16) = 29 families / 1,021 rows. Replayed by
    `src/l16_rdo/tests/test_p3_1_full_cost.cpp` (7 cases),
    `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106
-   assertions), `src/l6_pipeline/tests/test_p3_2b_txb.cpp` (6 cases / 879
-   assertions at `964107d`; 875 at `e65830b`), `src/l6_pipeline/tests/
+   assertions), `src/l6_pipeline/tests/test_p3_2b_txb.cpp` (6 cases / 889
+   assertions at `7fc81f1`; 882 at `fae3c5d`; 879 at `964107d`; 875 at
+   `e65830b`), `src/l6_pipeline/tests/
    test_p3_3_ctxgen.cpp` (2 cases / 401 assertions),
-   `src/l6_pipeline/tests/test_p3_4_full_loop.cpp` (8 cases / 417 assertions
-   at `964107d`; 401 at `2ef76a3`), `src/l6_pipeline/tests/
+   `src/l6_pipeline/tests/test_p3_4_full_loop.cpp` (P3-4 8 cases / 417
+   assertions at `964107d`; 401 at `2ef76a3`; P3-8 adds 8 cases / 1,982
+   assertions under the P3-8 filter at `7fc81f1`), `src/l6_pipeline/tests/
    test_p3_5_full_md.cpp` (2 cases / 1,325 assertions),
    `src/l6_pipeline/tests/test_p3_6_full_tx.cpp` (3 cases / 1,062
-   assertions) and `src/l6_pipeline/tests/test_p3_7_tx_cdfs.cpp` (2 cases /
-   114 assertions). `main_p3rd.c` is the only TU (`#include
+   assertions), `src/l6_pipeline/tests/test_p3_7_tx_cdfs.cpp` (2 cases / 114
+   assertions) and `src/l16_rdo/tests/test_p3_7b_mode_cfg.cpp` (4 cases /
+   7,656 assertions; 425 lines / 19,526 B at `7fc81f1`).
+   `main_p3rd.c` is the only TU (`#include
    "svt_p3rd_gen.c"`; `#include "tx_cdfs_ref.inc"`).
 
 ## Test suite map
@@ -3327,7 +3431,8 @@ l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; ctest 20/20 passed in 373.69 s at `e75d75b`
-(2026-12-17, P2-15b; 388.93 s at `5d2778d` P3-5; 376.34 s at `2ef76a3`
+(2026-12-17, P2-15b; 375.71 s at `7fc81f1` P3-8a; 375.93 s at `fae3c5d`
+P3-7b; 388.93 s at `5d2778d` P3-5; 376.34 s at `2ef76a3`
 P3-4; 375.64 s at `ecbf2b6` P3-3; 377.99 s at `e65830b` P3-2b; 382.98 s
 at `8ffa80f` P3-2; 380.17 s at `6bbd2f3` P3-1; 373.93 s at `51e0ab7`
 P2-15a; 375.10 s at `47a36bb`
@@ -3562,6 +3667,50 @@ commit message says "P3-6 rows 4,5 set g_xd.n8_w/n8_h = bsize>>3"; measured,
 per-slice sum 4,304 remains a one-assertion discrepancy. Next: P3-7b
 config/stats, P3-8 CFL, P3-9 partition search, P3-10 switch-over +
 deliberate re-baseline.
+
+The P3-7b/P3-8a docs pass (code at `7fc81f1`): verified against the
+`7fc81f1` blobs: `expected_p3rd.txt` 1,021 rows / 91,495 B sha256
+4656DB8B6F065C1177629F3A695DDE4F895663A713CBA0D7242D40CE282449C9 (the
+24,183-byte P3-3, 34,388-byte P3-5, 44,492-byte P3-6, 44,628-byte P3-7a and
+72,782-byte P3-7b prefixes are byte-identical at `7fc81f1`; the 44,628-byte
+prefix is also byte-identical at `fae3c5d`); `expected_rdo.txt` 665,380 B /
+6,586 lines; `expected_p2search.txt` 60,034 B / 665 rows;
+`expected_primitives.txt` 920,805 B / 442 lines (all diff 0 per the
+Lead-verified guard at `7fc81f1`; the golden binaries, the decode gates and
+ctest were not re-run at this docs pass). Committed set: 21 `.obu` + 10
+recon raws, 21 decode gates, unchanged. Counts (commit-message; guards
+Lead-verified diff 0 at `7fc81f1`): P3-7b 4/4 / 7,656, P3-8 8/8 / 1,982 (plus
+P3-1 7/7, P3-2 2/2 / 106, P3-2b 6/6 / 889, P3-3 2/2 / 401, P3-4 8/8 / 417,
+P3-5 2/2 / 1,325, P3-6 3/3 / 1,062, P3-7 2/2 / 114); l16_rdo 374/374 /
+7,084,312; l6 419/419 / 561,326; l6 P3-2b filter 6/6 / 889; ctest 20/20 @
+375.93 s at `fae3c5d` and 375.71 s at `7fc81f1` (full ctest not re-run at
+this docs pass). Count notes (measured against the blobs; anchored at
+`7fc81f1`): P3-7b `mode_config.{h,cpp}` pre-existed (8,768 LF / 343,686 B +
+2,290 LF / 101,420 B at `dbc34b2`; 9,368 LF / 367,110 B + 2,448 LF / 108,639
+B at `7fc81f1`), +600 / +158 numstat added lines (non-blank added 718), new
+code at the end (`mode_config.cpp:8800` / `:8817` / `:8834`; `mode_config.h`:
+`:2334` / `:2382` / `:2437` / `:2442` / `:2444`); `svt_p3rd_gen.c` 6,752 ->
+8,080 LF lines (6,260 -> 7,497 non-blank) / 399,046 -> 453,993 B;
+`p3rd_shims.h` 1,048 -> 1,262 lines / 50,250 -> 59,411 B (+214);
+`main_p3rd.c` 2,974 -> 3,830 lines / 147,368 -> 174,496 B (+856);
+`extract_p3rd.ps1` 323 -> 354 lines / 24,967 -> 27,870 B (+31; `Emit-Block`
+158 -> 180, `Emit-Lines-To` 4 calls); P3-7b is 12 files +3,887/-9. P3-8a:
+`svt_p3rd_gen.c` 453,993 -> 480,948 B (8,080 -> 8,606 LF lines; 7,497 ->
+7,977 non-blank); `p3rd_shims.h` 1,262 -> 1,352 lines / 59,411 -> 64,076 B
+(+96/-6); `main_p3rd.c` 3,830 -> 4,262 lines / 174,496 -> 194,117 B (+432);
+`extract_p3rd.ps1` 354 -> 384 lines / 27,870 -> 30,272 B (+30; `Emit-Block`
+180 -> 196); new `md_cfl.{h,cpp}` 75 lines / 3,901 B + 310 lines / 15,780 B
+(+385 numstat; 347 non-blank added) and `md_core.h` +10 (395 added src
+lines); new `test_p3_7b_mode_cfg.cpp` 425 lines / 19,526 B; `test_p3_4_
+full_loop.cpp` 1,377 lines; P3-8a is 15 files +2,427/-19. The P3-7b/P3-8a
+commit messages quote `svt_p3rd_gen.c` as "7,497 lines" / "7,497 -> 7,977
+lines" - those are the non-blank counts; the LF line counts are 8,080 and
+8,606, and the +1,328 / +526 deltas are LF deltas. `docs/p3_full_rd_design_
+2026-12-17.md` is 1,282 lines / 94,039 B at `7fc81f1` (1,143 / 85,360 at
+`fae3c5d`; 1,028 / 77,968 at `964107d`; P3-7b +116/-1, P3-8a +139). Commit
+timestamps: P3-7b 2026-12-18 00:45:59 -0500; P3-8a 2026-12-18 01:28:14
+-0500. Next: P3-9 partition search, P3-10 switch-over + deliberate
+re-baseline; P3-7c (stats) and P3-8b (CFL driver) remain open.
 
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
