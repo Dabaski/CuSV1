@@ -50,6 +50,14 @@ above each). No golden is hand-typed.
   single 64x64 leaf, svtd_inter2x2_drive 2x2 32x32 grid, svtd_a4c_drive
   g32 TU assembly) with the is_inter wrappers
   svtd_write/read_coeffs_txb_ex and Ts1FrameContext.inter_ext_tx_cdf.
+  P4-1 (2026-12-18) adds the independent spec-order header walk
+  `svtd_p4_*` (`composition.c:8389-8636` at `4ccbca6`: `SvtdP4Cell` `:8389`,
+  `svtd_p4_sps_payload` `:8416`, `svtd_p4_frame_header` `:8463`,
+  `svtd_p4_write_sps` `:8543`, `svtd_p4_frame_obu` `:8555`,
+  `svtd_p4_drive` `:8575`, 12 cells `:8589-8614`; no l7/l8 calls) for
+  `golden_p4hdr`; it reuses only the already-listed SVT extracts
+  (`write_obu_header`, `svt_aom_uleb_size_in_bytes`/`svt_aom_uleb_encode`,
+  `svt_aom_encode_td_av1`, `wb` writers, `add_trailing_bits`, `svt_log2f`).
 - `main_primitives.c` - per-primitive golden dump (diffed against
   `expected_primitives.txt` by the validation gate).
 - `main_frame.c` - frame-policy composition: raster 4x4 loop where each
@@ -278,6 +286,64 @@ above each). No golden is hand-typed.
   Separate from the main GATE and from `golden_rdo`/`golden_p2search`. See
   the P3 golden surfaces section below.
 
+- `main_p4hdr.c` / `expected_p4hdr.txt` - the G-P4HDR P4-1 header
+  parameterization oracle (`golden_p4hdr`; 12 rows / 1,155 B ASCII+LF,
+  sha256 `1D2A0A78EF4F9705B79F4F2E8A4D16EE2CBA3E10B2ADF9E130A5EF06590EC392`
+  at `4ccbca6`; target added by P4-1 `56afbc2`; separate from the main
+  GATE, G2, G4 and P3RD). `main_p4hdr.c` (23 lines / 22 non-blank /
+  1,121 B) is the only TU (`#include "composition.c"`; `main` calls
+  `svtd_p4_drive`); the writer is the independent spec-order walk in
+  `composition.c` named in the `composition.c` bullet above (the walk and
+  `SvtdP4Cell` at `:8389-8636` at `4ccbca6`). `expected_p4hdr.txt` row
+  layout: `<cellId> <nbytes> <hex bytes...>` - the complete TD + SPS OBU +
+  OBU_FRAME(s) stream per cell. Replayed full-stream by
+  `src/l8_bitstream/tests/test_p4_1_header_config.cpp`
+  (`P4-1: generic writer matches the independent svtd_p4 walk on the new
+  cells`, `:886` at `4ccbca6`).
+- P4-1 (`56afbc2`, 2026-12-18) header parameterization: `src/l7_entropy/
+  header_symbols.{h,cpp}` gains the monochrome arm (`HdrSeqHeader.monochrome`
+  `header_symbols.h:112`; `writeColorConfig` `header_symbols.cpp:709-736`;
+  `encodeQuantization` `:346-352`); new `src/l8_bitstream/stream_writer.{h,cpp}`
+  (145 lines / 132 non-blank / 7,492 B and 351 / 332 / 15,869 B) adds
+  `StreamConfig` (`stream_writer.h:39`), `FrameConfig` (`:80`),
+  `codedWidth`/`codedHeight` (`:101-102`), `buildSeqHeader` (`:106`),
+  `buildFramePcs` (`:111`), `writeSequenceHeaderObu` (`:118`),
+  `writeFrameHeaderObu` (`:124`), `assembleFrameObu` (`:133`) and
+  `assembleStream` (`:141`); implementations `stream_writer.cpp:46`
+  (`validateStream`), `:105-106`, `:108` (`buildSeqHeader`), `:169`
+  (`buildFramePcs`), `:264`, `:284`, `:294` and `:319`. The v1..v6
+  writers/assemblers and every committed artifact are untouched.
+  Zero-invention oracle: `test_p4_1_header_config.cpp:758` (1 case / 141
+  assertions) parses all 21 committed artifacts with an independent bit
+  reader into `StreamConfig`/`FrameConfig` (no per-artifact config table)
+  and re-encodes through the generic writer: 21/21 SPS OBUs and 21/21 full
+  streams byte-identical. New cells: `svtd_p4` -> `expected_p4hdr.txt` 12
+  rows; P4-1 6 cases / 477 assertions; l7 105/105 / 97,701; l8 49/49 /
+  7,723; ctest 20/20 @ 377.67 s; +490 non-test non-blank src lines (l7 26
+  added / 2 deleted, l8 464). Details/deviations in the P4 section below.
+- P4-8 (`58afb59`, 2026-12-18) C ABI + CLI: `src/l20_api/include/cusv1/
+  av1_gpu_enc.h` (98 nb), `src/l20_api/av1_gpu_enc.cpp` (289 nb),
+  `src/l20_api/CMakeLists.txt` (8 nb); `tools/cli/y4m_reader.{h,cpp}`
+  (61 + 193 nb), `tools/cli/ivf_writer.{h,cpp}` (27 + 72 nb),
+  `tools/cli/cli_main.cpp` (272 nb), `tools/cli/{cli.h,main.cpp,
+  CMakeLists.txt}` (7 + 2 + 13 nb), `tools/cli/tests/test_cli.cpp` (649 nb)
+  + `test_harness.cpp` (5 nb); ctest target #21 `cli`; root `CMakeLists.txt`
+  +2 lines. Gate: CLI 64x64 4:2:0 q100 `.obu` 165 B ==
+  `structural_keyframe_color32.obu`; mono `.obu` 440 B ==
+  `structural_keyframe_d64.obu`; `--recon` 6,144 B == the committed CS4 F0
+  raw; `.ivf` 209 B = 32 + 12 + TU; ffmpeg 8.0.1 libdav1d + libaom-av1
+  exit 0, decoded == recon; +1,042 non-test nb (l20 395 + cli 647); tests
+  +654; cli 8 cases / 1,916 assertions; ctest 21/21 @ 379.94 s.
+  Details/deviations in the P4 section below.
+- P4-11 (`4ccbca6`, 2026-12-18) decode conformance harness:
+  `tools/verify_stream.ps1` (190 nb / 9,222 B) + `tools/conformance_matrix.ps1`
+  (332 lines / 319 non-blank / 19,678 B at `4ccbca6`) +
+  `docs/conformance_matrix_2026-12-18.md` (59 lines / 9,607 B, LF, ASCII,
+  sha256 `2FA91435920B127D4B8D5E56B2D4F5C81BFA1FE4B28D5D1D01F0CD963355ECDE`);
+  matrix PASS 30 FAIL 0 SKIP 0 (Section A 21, B 6, C 3); tools/docs only,
+  no build input change; ctest 21/21 @ 379.86 s. Details/deviations in the
+  P4 section below.
+
 ## Regeneration
 
 ```
@@ -292,6 +358,13 @@ powershell -ExecutionPolicy Bypass -File tools/extract_tx_cdfs.ps1
 powershell -ExecutionPolicy Bypass -File tools/golden_gen/extract_p3rd.ps1
 cmake --build build/golden_gen --config Release --target golden_p3rd
 build\golden_gen\Release\golden_p3rd.exe         # diff vs expected_p3rd.txt
+
+# P4-1 header-parameterization oracle (golden_p4hdr; separate from the main
+# GATE, G2, G4 and P3RD; no extract step - the walk is in composition.c):
+cmake --build build/golden_gen --config Release --target golden_p4hdr
+build\golden_gen\Release\golden_p4hdr.exe        # diff vs expected_p4hdr.txt
+# (the root build places the target at build\tools\golden_gen\Release\
+#  golden_p4hdr.exe; the P4 docs pass re-ran that path live)
 ```
 
 ## Provenance table
@@ -379,6 +452,7 @@ build\golden_gen\Release\golden_p3rd.exe         # diff vs expected_p3rd.txt
 | P2-8a curvfit RD model: `svt_aom_ss_size_lookup`, `get_plane_block_size`, `bsize_curvfit_model_cat_lookup`, `sse_norm_curvfit_model_cat_lookup`, `interp_rgrid_curv`, `interp_dgrid_curv`, `av1_model_rd_curvfit`, `model_rd_with_curvfit`, `svt_aom_sse_c`, `model_rd_for_sb_with_curvfit` | Codec/common_utils.{c,h}, Codec/enc_inter_prediction.c | P2-8a (G2, `extract_rdo.ps1` 10 blocks -> `svt_rdo_gen.c` +251 lines, 145,360 -> 158,668 B, pre-P2-8 prefix byte-identical; `rdo_shims.h` folds `CONFIG_ENABLE_HIGH_BIT_DEPTH` to 0 and maps `svt_aom_sse` -> `svt_aom_sse_c`, adds QuantizationParams/Dequants/EncodeContext + `hbd_md`/`full_lambda_md`; `main_rdo.c` Section 12 `emit_model_rd_curvfit` -> 18 `mrc_curv` rows); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
 | P2-9a model_rd_for_sb + psy/full-dist chain: `get_effective_ac_bias`, `svt_aom_satd_c`, `hadamard_col4`/`hadamard_col8`, `svt_aom_hadamard_4x4_c`/`svt_aom_hadamard_8x8_c`, `svt_psy_distortion`, `get_svt_psy_full_dist`, `svt_spatial_full_distortion_kernel_c`, `svt_full_distortion_kernel16_bits_c`, `eb_num_pels_log2_lookup`, `model_rd_norm`, `svt_av1_model_rd_from_var_lapndz`, `model_rd_from_sse`, `model_rd_for_sb` | Codec/ac_bias.c, C_DEFAULT/picture_operators_c.c, Codec/pic_operators.c, Codec/common_dsp_rtcd.c, Codec/common_utils.c, Codec/enc_inter_prediction.c | P2-9a (G2, `extract_rdo.ps1` 4 new source-file map entries + 15 verbatim blocks -> `svt_rdo_gen.c` +444 lines / 158,668 -> 179,061 B, pre-P2-9 prefix byte-identical; `rdo_shims.h` 45,236 -> 47,170 B; `main_rdo.c` Section 13 `emit_model_rd_sb` -> 18 `mrd_sb` rows); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
 | P2-9b IFS + dispatcher: no new extract blocks or golden rows (`extract_rdo.ps1`, `rdo_shims.h`, `svt_rdo_gen.c`, `main_rdo.c` unchanged; `expected_rdo.txt` unchanged 651,517 B / 6,491 lines) | Codec/enc_inter_prediction.c `interpolation_filter_search`, `svt_aom_inter_pu_prediction_av1` (not G2-extracted) | P2-9b (no G2 append; the IFS selection loop is pinned by a test-side transcription oracle over the P2-9a golden-tested primitives); feeds `src/l17_inter/enc_prediction.{h,cpp}` |
+| P4-1 header parameterization (no new extract): `write_sequence_header_obu` (entropy_coding.c:3699-3763), `write_uncompressed_header_obu` (:3294-3637), `write_color_config` (:2687-2752; spec 5.5.2 mono arm), `encode_quantization` (:2367-2392; the spec `num_planes` guard the pinned writer lacks at :2385-2386), `write_frame_header_av1` (:3843-3920), `encode_sps_av1` (:3925-3948), `write_global_motion` (:3064-3097), `write_tile_info` (:2403-2614), plus `write_obu_header` (:3639-3654), the uleb/TD writers (:1313-1341, :3953-3960) and the `wb` writers (:1343-1382) already listed above. P4-8 app-side ports (not extracted): `Source/App/app_input_y4m.c` (255 nb + .h 19 nb) and `Source/App/app_output_ivf.c` (50 nb + .h 17 nb). P4-11 tools have no SVT counterpart. | P4-1: `src/l8_bitstream/stream_writer.{h,cpp}` (132 + 332 nb; generic `StreamConfig`/`FrameConfig` -> `HdrSeqHeader`/`HdrAv1Common`/`HdrPcs` writer over the landed l7 writer family; `codedWidth`/`codedHeight` use the reference superres formula, `super_res.c:41-56`; OBU_FRAME/stream shells follow `entropy_coding.c:3843-3960` and `packetization_process.c`) + `src/l7_entropy/header_symbols.{h,cpp}` mono arms (+26/-2 nb: `HdrSeqHeader.monochrome` `header_symbols.h:112`, `writeColorConfig` `header_symbols.cpp:709-736`, `encodeQuantization` `:346-352`); `svtd_p4` independent walk in `tools/golden_gen/composition.c:8389-8636` -> `golden_p4hdr` 12 rows; `src/l8_bitstream/tests/test_p4_1_header_config.cpp` zero-invention oracle over the 21 artifacts. P4-8: `tools/cli/{y4m_reader,ivf_writer}.{h,cpp}` port `Source/App/app_input_y4m.c` / `app_output_ivf.c` (named deviations in `y4m_reader.h`: interlace, unknown tags, bit depth > 8, 411/422/444 rejected; `X` accepted and ignored; truncation/trailing garbage rejected; mono added), `tools/cli/cli_main.cpp` (CLI, exit codes 0/2/3/4/5; container by extension), `src/l20_api/av1_gpu_enc.cpp` (session over `pipeline::encodeFrameChromaQ` / `encodeFrameAuto64x64Q` and `bitstream::assembleStream`). P4-11: `tools/verify_stream.ps1` + `tools/conformance_matrix.ps1` (no SVT source). | exact (hand) + adapted | No new SVT extract in P4-1/P4-8/P4-11; the P4-1 header walks reuse the landed l7 writer family (`writeSequenceHeaderObu`, `writeFrameHeaderObu`, `writeColorConfig`, `encodeQuantization`, `writeGlobalMotionParams`, `writeTileInfo`, `writeObuMetadata`) and the mono arms express the spec 5.5.2 / D1 walk on the generic writer; the `svtd_p4` walk writes the spec bit order directly with no l7/l8 call; P4-1's mono `subsampling_x/y = 0/0` carrier convention is the reference's mono-override convention. App-side y4m/IVF ports are outside the golden generator; the P4-8 session refuses configs outside the 64x64 single-frame keyframe surface. See the P4 golden surfaces section below and `docs/provenance.md` items 40/41/42. |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -625,10 +699,35 @@ that file - currently **442/442 lines identical**, covering (re-measured
   - FFMPEG VERSION CORRECTION (measured 2026-12-17 at `36d760e`): the
     ffmpeg on PATH on this machine is 8.0.1-full_build-www.gyan.dev
     (libdav1d default), not 8.1.2 as the a4 paragraphs above name; the
-    "ffmpeg 8.1.2" there is the ffmpeg on PATH at the time those cells
-    were recorded. All four decode gates (`-Inter 64`, `-Inter2 64`,
-    `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6 planes
-    under 8.0.1.
+  "ffmpeg 8.1.2" there is the ffmpeg on PATH at the time those cells
+  were recorded. All four decode gates (`-Inter 64`, `-Inter2 64`,
+  `-InterSearch 64`, `-InterSearch2 64`) re-ran exit 0 / 6/6 planes
+  under 8.0.1.
+- P4-1 header-parameterization oracle (`golden_p4hdr`; target added by P4-1
+  `56afbc2`; separate from the main GATE, G2, G4 and P3RD): 12 rows /
+  1,155 B ASCII+LF at `4ccbca6`, sha256
+  `1D2A0A78EF4F9705B79F4F2E8A4D16EE2CBA3E10B2ADF9E130A5EF06590EC392`;
+  the main `expected_primitives.txt` stays 442 lines / 920,805 B (the P4-1
+  commit's own message and design note say 1,143 B for `expected_p4hdr.txt`;
+  the blob at `56afbc2` and `4ccbca6` measures 1,155 B and a live
+  `golden_p4hdr` re-run at this P4 docs pass reproduces it byte-for-byte).
+  Replayed by `test_p4_1_header_config.cpp` (`:886` at `4ccbca6`).
+- P4 guards at `4ccbca6` (Lead-verified at the P4-11 commit; the P4 docs pass
+  re-measured `golden_p4hdr` live and re-ran the `cli`, `l7_entropy` and
+  `l8_bitstream` test exes): five golden oracles diff 0 - main GATE 442/442
+  lines / 920,805 B sha256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B`;
+  `golden_rdo` 6,615 lines / 672,981 B sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`;
+  `golden_p2search` 665 rows / 60,034 B sha256
+  `1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959`;
+  `golden_p3rd` 1,154 rows / 118,071 B sha256
+  `E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA`;
+  `golden_p4hdr` 12 rows / 1,155 B sha256
+  `1D2A0A78EF4F9705B79F4F2E8A4D16EE2CBA3E10B2ADF9E130A5EF06590EC392`.
+  21 `.obu` + 10 recon raws byte-identical (no artifact moved in P4-1/P4-8/
+  P4-11). ctest 21/21 passed, 0 failed, 379.86 s at `4ccbca6` (P4-11
+  message; P4-8 21/21 @ 379.94 s; P4-1 20/20 @ 377.67 s).
 
 ## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-16, 2026-12-17)
 
@@ -5023,6 +5122,443 @@ that file - currently **442/442 lines identical**, covering (re-measured
   (P4-1 `56afbc2` and P4-8 `58afb59` landed mid-pass after the live runs;
   anchors here stay at `016b5d7`, and neither commit touches the files cited
   for P3-9b.)
+
+## P4 assembly, parameterization, C ABI/CLI and decode-conformance goldens (P4-1, P4-8, P4-11; 2026-12-18)
+
+P4 is the assembly + parameterization + verification arm
+(`docs/p4_p5_p6_design_2026-12-17.md`; section 8 holds the P4 execution
+notes; 1,216 lines at `4ccbca6`, P4-1 +147 / P4-8 +161 / P4-11 +103). Three
+slices landed before this docs pass: P4-1 `56afbc2` (header
+parameterization), P4-8 `58afb59` (Av1GpuEnc C ABI + av1_gpu_cli) and P4-11
+`4ccbca6` (decode conformance matrix harness). None of them moves the main
+GATE, `expected_rdo`, `expected_p2search`, `expected_p3rd` or any of the 21
+committed `.obu` + 10 recon raws; P4-1 adds a fifth, separate oracle
+(`golden_p4hdr`). P4-8 lands the first end-to-end encode path (y4m -> `.obu`/
+`.ivf`), still 64x64 single-frame keyframe only. Next: P4-2 (level
+derivation), P4-3 (generic recursive SB walk + A5 emitters).
+
+### P4-1 header parameterization (`56afbc2`, 2026-12-18 04:22:55 -0500)
+
+Scope: `StreamConfig`/`FrameConfig` -> `HdrSeqHeader`/`HdrAv1Common`/`HdrPcs`;
+the generic SPS / frame-header / OBU / stream writers; the monochrome arms in
+`writeColorConfig` and `encodeQuantization`; the zero-invention oracle over
+all 21 committed artifacts; the independent `svtd_p4` walk for 12 new header
+cells. Additive: the v1..v6 writers/assemblers and all committed artifacts
+stay byte-identical.
+
+Files: `src/l7_entropy/header_symbols.{h,cpp}` (+26 added / -2 deleted
+non-blank: `HdrSeqHeader.monochrome` `header_symbols.h:112`;
+`writeColorConfig` `header_symbols.cpp:709-736`, the spec 5.5.2 mono arm
+`color_range` then return, replacing the pinned writer's commented-out
+branch at `entropy_coding.c:2706-2710`; `encodeQuantization`
+`header_symbols.cpp:346-352`, the spec `num_planes` guard the pinned writer
+lacks at `entropy_coding.c:2385-2386`); new
+`src/l8_bitstream/stream_writer.{h,cpp}` (132 + 332 non-blank):
+`StreamConfig` (`stream_writer.h:39`), `FrameConfig` (`:80`),
+`codedWidth`/`codedHeight` (`:101-102`; reference superres formula on width
+only, `super_res.c:41-56`), `buildSeqHeader` (`:106`), `buildFramePcs`
+(`:111`), `writeSequenceHeaderObu` (`:118`; OBU shell + l7 phase-1/phase-2
+payload), `writeFrameHeaderObu` (`:124`; uncompressed payload only through
+`entropy::writeFrameHeaderObu(sh,pcs,dst,0,0)`), `assembleFrameObu` (`:133`;
+single-tile OBU_FRAME), `assembleStream` (`:141`; TD + SPS + OBU_FRAME(0),
+then TD + OBU_FRAME(i) per later frame); implementations at
+`stream_writer.cpp:46` (`validateStream`), `:105-106`, `:108`, `:169`,
+`:264`, `:284`, `:294`, `:319`. The writer refuses configs outside the P4-1
+surface (return 0): 8-bit MAIN only, single tile, shown KEY/INTER only;
+10-bit/12-bit is P4-10, tiles P4-4, lossless encode P4-9. `svtd_p4` walk:
+`tools/golden_gen/composition.c:8389-8636` (+249 lines / +243 non-blank)
++ `main_p4hdr.c` (23 lines / 22 non-blank / 1,121 B) ->
+`expected_p4hdr.txt` (12 rows / 1,155 B, sha256
+`1D2A0A78EF4F9705B79F4F2E8A4D16EE2CBA3E10B2ADF9E130A5EF06590EC392`; separate
+from the main GATE, which stays 920,805 B / 442 lines). Tests:
+`src/l8_bitstream/tests/test_p4_1_header_config.cpp` (987 lines / 962
+non-blank) + `test_header_symbols.cpp` (+95/-1 numstat, 94 added non-blank).
+P4-1 non-test src added: 490 nb (l7 26 + l8 464). Test/tools added: 1,333
+nb (l8 test 962, l7 test 94, composition 243, main_p4hdr 22, expected 12).
+
+Zero-invention oracle (`test_p4_1_header_config.cpp:758`, 1 case / 141
+assertions): an independent bit reader parses every one of the 21 committed
+artifacts - OBU shell, SPS (profile through film grain + trailing bits) and
+the uncompressed frame header (keyframe v1/v2/v3 22/40/42-bit walks; inter
+88/89-bit walks through v3..v6 including refresh mask, 7 ref indices, HP MV,
+interp filter, motion-mode switch, hybrid-pred bit, warped flag, 7-ref GM
+wmtype + TRANSLATION/ROTZOOM primitive decode and reduced_tx_set) - into
+`StreamConfig`/`FrameConfig` with no per-artifact config table (any bit
+pattern outside the P4-1 surface fails the parse loudly). The config is
+re-encoded through `writeSequenceHeaderObu` / `writeFrameHeaderObu` /
+`assembleStream` and compared byte-for-byte: **21/21 SPS OBUs and 21/21 full
+streams byte-identical** (the per-artifact table is in `docs/provenance.md`).
+
+New cells (`expected_p4hdr.txt`, 12 rows / 1,155 B; replayed full-stream by
+`P4-1: generic writer matches the independent svtd_p4 walk on the new
+cells`, `test_p4_1_header_config.cpp:886`; the walk writes the AV1 spec bit
+order directly, no l7/l8 call, and pins SPS lengths, the 42/40/22-bit frame
+headers, fso=1 frame+render dims, superres bits and the TD-per-frame
+one-SPS layout):
+
+| row | cell | config (max/frame dims, render, superres, mono, qidx, frames) | SPS OBU | stream bytes |
+| --- | --- | --- | --- | --- |
+| 1 | `kf_128x64_q100` | 128x64 / 128x64, no render, sr off, color, q100, 1 frame | 12 | 25 |
+| 2 | `kf_192x128_q100` | 192x128 / 192x128, no render, sr off, color, q100, 1 frame | 12 | 24 |
+| 3 | `kf_176x144_q100` | 176x144 / 176x144, no render, sr off, color, q100, 1 frame | 12 | 26 |
+| 4 | `kf_128x64_render96x48_q100` | 128x64 frame, render 96x48, sr off, color, q100, 1 frame | 12 | 28 |
+| 5 | `kf_128x64_sr9_q100` | 128x64, superres denom 9, color, q100, 1 frame | 12 | 24 |
+| 6 | `kf_128x64_sr12_q100` | 128x64, superres denom 12, color, q100, 1 frame | 12 | 23 |
+| 7 | `kf_128x64_sr16_q100` | 128x64, superres denom 16, color, q100, 1 frame | 12 | 23 |
+| 8 | `kf_128x64_sr8_on_q100` | 128x64, enable_superres with denom 8 (`use_superres=0`), color, q100, 1 frame | 12 | 23 |
+| 9 | `kf_128x64_mono_q100` | 128x64 mono, q100, 1 frame | 11 | 23 |
+| 10 | `kf_64x64_420_q0` | 64x64 4:2:0, q0 (coded_lossless header), 1 frame | 11 | 20 |
+| 11 | `kf2_128x64_q100` | 128x64, 2-frame all-intra, `still_picture=0`, color, q100 | 12 | 35 |
+| 12 | `kf_176x144_mono_q100` | 176x144 mono, q100, 1 frame | 12 | 23 |
+
+RED (in order, with the exact failures from the commit message):
+
+| # | RED state | resolution |
+| --- | --- | --- |
+| 1 | l7 mono tests added first: C2039 `'monochrome': is not a member of 'entropy::HdrSeqHeader'` (`test_header_symbols.cpp:1590`) | `HdrSeqHeader.monochrome` added; mono color/quant arms land |
+| 2 | l8 test added before `stream_writer` existed: C1083 `Cannot open include file: 'stream_writer.h'` (`test_p4_1_header_config.cpp:27`) | `stream_writer.{h,cpp}` land; include resolves |
+| 3 | new-cell replay added before `expected_p4hdr.txt` existed: `test_p4_1_header_config.cpp(869): FATAL ERROR: REQUIRE( in.good() ) is NOT correct! values: REQUIRE( false )` (the pre-file line; the check is at `:888` in the final file) | `svtd_p4` walk + `expected_p4hdr.txt` land; replay green |
+| 4 | discriminating mutation `base_q_idx ^ 1` in `buildFramePcs`: oracle `frame 0 header byte 2 mismatch` + `svtd` `stream mismatch` -> 2 cases / 2 failed (24 assertions, 22 passed); reverted, rebuilt green | mutation killed |
+
+Two defects the oracle/golden caught while landing: (a) `buildSeqHeader`
+must derive `frame_width_bits`/`frame_height_bits` (the
+`frame_size_override_flag = 1` walk reads them via `write_frame_size`,
+`entropy_coding.c:2660`): the render cell emitted a 10-byte header (frame
+width 128 written as 65) instead of 11; (b) `tile_info` terminator bits: a
+single-tile frame wider than 64 writes a 0 terminator when
+`max_log2_tile_cols > 0` (`sb_cols > 1`: 128x64 -> 1 bit; 192x128 and
+176x144 -> 2 bits; 128-wide superres with coded 114/65 -> 1 bit, coded 43
+-> 0); the `svtd_p4` walk originally wrote the uniform bit only (64x64 needs
+no terminator). The l7 `writeTileInfo` bytes were right; the independent walk
+was corrected to the reference `get_tile_limits` / `write_tile_info_max_tile`
+rule.
+
+GREEN: P4-1 6 cases / 477 assertions (live re-run at this docs pass: 6/6 /
+477; zero-invention case 1/1 / 141); l8 49/49 / 7,723 (was 43/7,246; live
+re-run); l7 105/105 / 97,701 (was 103/97,676; P4-1 filter 2/2 / 25; live
+re-run); full ctest 20/20, 0 failed, 377.67 s (l4_intra 265.73 s). Guards:
+GATE 920,805 B / 442 lines diff 0; `expected_p4hdr` 12 rows diff 0 on
+regeneration; 21 `.obu` + 10 `.raw` sha256 identical (F2 323 B sha
+`5D47245B...D013EE`); `expected_rdo` / `expected_p2search` / `expected_p3rd`
+untouched (no file edits; `composition.c` additions are additive functions
+only).
+
+Deviations / limits (also named in `stream_writer.h` and the design doc
+section 8): 8-bit MAIN, single tile, shown KEY/INTER frames only; no
+segmentation / delta-q / qmatrix / CDEF / restoration / film grain; loop
+filter zeros; `TX_MODE_LARGEST`; `reduced_tx_set = 1`; `primary_ref_frame`
+NONE; `refresh_frame_context` DISABLED; error_resilient 0; order hints off.
+`levelMajor`/`levelMinor` are carried as given (2.0 in every new cell; > 3.3
+adds the tier bit via l7); level derivation is P4-2, 10/12-bit P4-10,
+lossless encode P4-9 (the q0 cell pins the 22/24-bit coded_lossless header
+only). Mono carriers use the reference's mono-override convention
+(`subsampling_x/y = 0/0`, `writeFilmGrainParams`' mono fact) and the spec
+5.5.2 4-bit color section. Render-size != frame sets
+`pcs->frame_resize_enabled = 1`, which by the reference
+`write_uncompressed_header_obu` (`:3386`) also sets
+`frame_size_override_flag = 1`. Superres scales width only, clamps the
+downscaled width to min(16, w), derives coded `mi_cols`/`mi_rows` as
+`2*((coded+7)>>3)`, and writes `use_superres` + `coded_denom` for
+denominators 9..16 and `use_superres=0` for `enable_superres=1` with
+denominator 8. `validateStream` rejects a single tile needing > 1 tile (max
+dim > 4096 px or max-tile area exceeded); `tileColsLog2`/`tileRowsLog2` are
+reserved and refused (P4-4). `FrameConfig.gmWmmat` is consumed only for
+non-identity `wmtype` (IDENTITY refs use the default-warp values).
+
+Handoff: P4-2 wires `StreamConfig.levelMajor/levelMinor` -> `HdrSeqHeader`
+level fields in `buildSeqHeader` (already wired; a 1280x720 SPS needs no
+P4-1 change: fwb 11 / fhb 10, single tile, 20x12 SBs <= max tile area); P4-3
+feeds per-frame SB tile bytes into `assembleFrameObu`/`assembleStream`; P4-4
+extends `validateStream`, `buildFramePcs` (`setTileInfo` already computes
+the grid from log2 cols/rows), `assembleFrameObu` (per-tile size prefixes)
+and the `svtd_p4` tile walk; P4-6 uses `assembleStream`'s N-frame layout
+(TD + SPS + frame 0, TD + frame i; `stillPicture == (frameCount == 1)`
+enforced); P4-8 emits through this surface. No P4-1 change is needed for
+P4-2/P4-3 beyond the level fields and tile-buffer plumbing.
+
+### P4-8 Av1GpuEnc C ABI + av1_gpu_cli (`58afb59`, 2026-12-18 04:36:43 -0500)
+
+Scope: `src/l20_api` (the C ABI + session over the existing 64x64 keyframe
+walk) and `tools/cli` (y4m reader port, IVF writer port, `av1_gpu_cli`, new
+ctest target `cli` = #21). Existing 21 artifacts, goldens and targets
+untouched; root `CMakeLists.txt` +2 lines (`add_subdirectory(src/l20_api)` /
+`add_subdirectory(tools/cli)` at `:42-43`).
+
+- `src/l20_api/include/cusv1/av1_gpu_enc.h` (116 lines / 98 non-blank / 5,001
+  B): `Av1GpuCfg` (`:48`), opaque `Av1GpuEnc` (`:60`), `Av1GpuPacket` (`:62`),
+  `av1_gpu_enc_create` (`:72`), `av1_gpu_enc_send_frame` (`:81`),
+  `av1_gpu_enc_receive_packet` (`:89`), `av1_gpu_enc_recon` (`:96`; additive,
+  `--recon`), `av1_gpu_enc_destroy` (`:100`), `av1_gpu_enc_version` (`:103`),
+  `av1_gpu_enc_last_error` (`:107`), `av1_gpu_enc_last_create_error` (`:110`);
+  version `0.4.0` (`:30-33`); return codes `OK 0`, `AGAIN 1`, `ERR_INVALID
+  -1`, `ERR_STATE -2`, `ERR_NOMEM -3`, `ERR_UNSUPPORTED -4`, `EOF -5`
+  (`:36-42`); `chroma` 420/mono (`:45-46`) and `bit_depth` are additive
+  tail fields of the FFmpeg target's `Av1GpuCfg`; P4-8 additive extensions
+  over the `docs/ffmpeg_integration.md:55-62` sketch are named.
+- `src/l20_api/av1_gpu_enc.cpp` (311 lines / 289 non-blank / 11,978 B) +
+  `CMakeLists.txt` (8 nb): single-frame session. 4:2:0:
+  `runKeyframe420` (`:58`) -> `pipeline::encodeFrameChromaQ` (CS4 chroma
+  walk, lumaB = 64, any qindex 1..255) -> tile -> `bitstream::assembleStream`
+  (TD + SPS(still_picture=1) + OBU_FRAME). Mono: `runKeyframeMono` (`:118`)
+  -> `pipeline::encodeFrameAuto64x64Q` (FS5b mono walk) -> D1 mono SPS +
+  header through the same generic writer (the P4-1 `StreamConfig` mono
+  surface). `create` (`:170`) validates loudly: 64x64 only (`:176-179`),
+  8-bit (`:180-183`), chroma 420/mono (`:184-187`), qp 1..255 with qp 0
+  refused (`:188-195`), bitrate/crf (`:196-199`), preset (`:200-203`),
+  gop_size 0/1 (`:204-207`); `send_frame` (`:224`) encodes synchronously and
+  keeps the tapped recon for `--recon`; `receive_packet` (`:277`) returns
+  OK once, `AGAIN` before a frame, `EOF` after the packet; a second
+  `send_frame` returns `ERR_STATE`; `recon` at `:288`; `destroy` at `:309`.
+- `tools/cli/y4m_reader.{h,cpp}` (72 lines / 61 nb / 2,201 B; 206 / 193 nb /
+  9,019 B): port of `Source/App/app_input_y4m.c` (255 nb + .h 19 nb):
+  W/H/F/I/A/C/X header parse, 8-bit 4:2:0 variants (`420`, `420jpeg`,
+  `420mpeg2`, `420paldv`) + `mono`, FRAME markers, multi-frame read. Named
+  deviations in `y4m_reader.h`: interlace (`I t/b/?`) rejected, unknown tags
+  rejected (`X` accepted and ignored), bit depth > 8 and 411/422/444
+  rejected loudly, mono added, truncation / bad FRAME marker / trailing
+  garbage rejected.
+- `tools/cli/ivf_writer.{h,cpp}` (34 lines / 27 nb / 1,597 B; 82 / 72 nb /
+  3,489 B): port of `Source/App/app_output_ivf.c` (50 nb + .h 17 nb): 32-byte
+  DKIF/AV01 stream header (`ivfStreamHeader` `:31`: version 0, header size
+  32, fourcc `0x31305641` = 'AV01', le16 width/height, le32 rate/scale,
+  le32 frame count, unused 0) and 12-byte frame headers (`ivfFrameHeader`
+  `:49`: le32 byte count + le64 timestamp = the reference's `ivf_count`).
+  The count is patched at close (`writeIvfFile` `:56`; 7-frame test header
+  vs 2-frame patch pinned by the test).
+- `tools/cli/cli_main.cpp` (290 lines / 272 nb / 10,675 B) + `cli.h` (8 / 7
+  nb / 263 B) + `main.cpp` (3 / 2 nb / 87 B) + `CMakeLists.txt` (15 / 13 nb
+  / 826 B): `-i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]
+  [--bench] [--version]`; container by extension (reference
+  `app_config.c:422-423`); exit codes 0 ok / 2 usage / 3 input / 4 encode /
+  5 write (`tools/cli/cli_main.cpp:35-39`); `--recon` raw video (Y U V for 4:2:0, Y
+  for mono; `:248-254`); `--bench` prints one measured encode line
+  (`:280-286`, no perf claim); `--version` prints `av1_gpu_cli 0.4.0` + the
+  ABI line (`:101-105`).
+- `tools/cli/tests/test_cli.cpp` (681 lines / 649 nb / 30,028 B) +
+  `test_harness.cpp` (6 / 5 nb / 121 B): 8 cases / 1,916 assertions (7
+  `TEST_CASE`s + the runner-boot case): `P4-8: y4m header parse grid`
+  (`:140`; 9 good + 23 bad), `P4-8: y4m frame reader: frames, mono,
+  truncation, garbage` (`:209`), `P4-8: IVF header bytes (32+12, le fields,
+  DKIF/AV01)` (`:290`), `P4-8: Av1GpuEnc C ABI
+  create/send/receive/recon/destroy` (`:361`), `P4-8: CLI 64x64 4:2:0 q100
+  keyframe == structural_keyframe_color32.obu` (`:519`), `P4-8: CLI 64x64
+  mono q100 keyframe == structural_keyframe_d64.obu` (`:582`), `P4-8: CLI
+  bad-input error codes` (`:605`).
+
+RED / failures observed while landing:
+
+| # | RED state | resolution |
+| --- | --- | --- |
+| 1 | first `av1_api` compile: C2143/C2059 syntax errors at `src/l7_entropy/inter_symbols.h:48-49` (`SWITCHABLE = SWITCHABLE_FILTERS + 1`): `pipeline.h` pulls `l16_rdo/rate_est.h` and its `SWITCHABLE_FILTERS` macro first | production TU includes `stream_writer.h` (`header_symbols.h` -> `inter_symbols.h`) before `pipeline.h` (the `inter_rate_bridge.h:13-16` precedent); not a test-side include tweak |
+| 2 | mutation `ivf_writer.cpp` fourcc `0x31305641` -> `0x31305642`: `IVF header bytes` fails `CHECK_EQ((int)hdr[i], (int)wantHdr[i])` at the fourcc bytes and the file-bytes check (2 failures of 115 assertions in the filtered pair) | mutation killed; reverted |
+| 3 | mutation `runKeyframeMono` `StreamConfig.monochrome` 1 -> 0: `CLI 64x64 mono q100 keyframe == structural_keyframe_d64.obu` fails `REQUIRE(got.size() == artifact.size())` | mutation killed; reverted |
+| 4 | first green run exposed one test-side bug: the IVF file check compared all 32 header bytes against the 7-frame header while `writeIvfFile` correctly patches the count to 2 | test compares bytes 0..23 + 28..31 and pins 24..27 = 2 |
+
+Gates (measured):
+
+| gate | measured result |
+| --- | --- |
+| CLI 64x64 4:2:0 q100 `.obu` | 165 B byte-identical to `structural_keyframe_color32.obu` (`tools/cli/tests/test_cli.cpp:519`); C ABI path with non-tight strides (68/36/36) yields the same packet, `pts` 7 pass-through, second `send_frame` = `ERR_STATE`, second receive = `EOF` (`:361`) |
+| `--recon` (4:2:0) | 6,144 B == the first 6,144 B of committed `inter_search64_ifs_recon.raw`, diff 0/6,144 |
+| CLI 64x64 mono q100 `.obu` | 440 B byte-identical to `structural_keyframe_d64.obu` (`:582`); mono `--recon` 4,096 B (Y only) |
+| `.ivf` | 209 B = 32-byte DKIF/AV01 (64x64, rate 30, scale 1, count 1) + 12-byte frame header (165 le32 + timestamp 0) + 165-byte TU; unit test pins every le field and the count patch |
+| ffmpeg 8.0.1-full_build (libdav1d default + `-c:v libaom-av1`) | `.obu` 420, `.ivf`, mono `.obu`: `-f null -` exit 0; raw decodes exit 0: both decoders 6,144 B, diff 0/6,144 vs `--recon` (420); mono gray 4,096 B, diff 0/4,096; `ffprobe -count_frames` `nb_read_frames=1`; `aomdec` absent -> SKIP |
+| `--bench` / `--version` | `bench: frames=1 bytes=165 encode_ms=0.995 fps=1004.6` (one measured run, no claim); `av1_gpu_cli 0.4.0` + ABI line |
+| bad-input exit codes | 2 usage, 3 input (missing / non-y4m / truncated / 10-bit / header-only), 4 encode (`--qp 0`, 128x128, 2-frame), 5 write (missing output dir) |
+| Lead independent smoke (2026-12-18, `build/cli_smoke`) | custom 64x64 4:2:0 y4m -> `out.obu` 327 B, `out.ivf` 371 B = 32 + 12 + 327, `rec.raw` 6,144 B; ffmpeg 8.0.1 default libdav1d and `-c:v libaom-av1` exit 0, 6,144 B, decoded == recon 0 differing; this docs pass re-hashed the artifacts: the three decoded raws are 6,144 B each and byte-equal to `rec.raw`, and `ivf[44..370]` is byte-equal to `out.obu` |
+
+Guards: GATE 920,805 B / 442 lines diff 0; `expected_p4hdr` 12 rows diff 0;
+21 `.obu` + 10 `.raw` sha256 identical; `expected_rdo` / `expected_p2search`
+/ `expected_p3rd` untouched; full ctest 21/21, 0 failed, 379.94 s (l4_intra
+267.76 s, l5_motion 22.61 s, pipeline ~73 s, `cli` 0.05 s = 8 cases / 1,916
+assertions; live re-run at this docs pass: 8/8 / 1,916).
+
+Deviations / limits: P4-8 encodes 64x64 only - the existing keyframe walks
+(`encodeFrameChromaQ` lumaB=64 for 4:2:0; `encodeFrameAuto64x64Q` for mono);
+other geometries are refused with encode error 4 (generic recursive walk is
+P4-3), multi-frame with error 4 (P4-6). Single-frame all-intra path only: no
+inter, no tiles, no RC, no filters. The briefed "64x64 q100 keyframe from the
+CLI equals `structural_keyframe.obu`" cannot hold as written:
+`structural_keyframe.obu` is the 32x32 mono D1 artifact (66 B; SPS max_frame
+32x32, parsed by the P4-1 oracle), so the committed 64x64 q100 artifacts
+`structural_keyframe_color32.obu` (4:2:0, 165 B) / `structural_keyframe_d64.obu`
+(mono, 440 B) are the gate (byte-identical). qindex 1..255 is accepted by
+the session; only q100 is decode-gated this round; `qp 0` lossless is refused
+(P4-9); bitrate/crf/preset/gop > 1 refused (P4-12 / P4-6); bit_depth must be
+8 (P4-10); chroma 420 or mono only. C ABI additive extensions named above;
+host planes only (no CUDA/hwcontext yet); one frame per session; `send_frame`
+encodes synchronously (errors at send time). `.obu` is the raw concatenation
+of emitted temporal units; `.ivf` frames carry the complete TU; IVF
+timestamps are the frame index (`ivf_count`), not the pts. Test scratch is
+under `build/cli_test_tmp` because on this host a sandboxed test process was
+denied writes under `%TEMP%` (`create_directories` ec=5); named as an
+environment fact, not product behavior.
+
+Handoff: P4-2 adds a level field/hook to `Av1GpuCfg` (the session currently
+uses StreamConfig's default level 2.0); P4-3 swaps the 64x64 keyframe walks
+behind the same session and removes the 64x64 refusal in `create`; P4-6 adds
+the frame loop/multi-frame receive and `gop_size`/`preset` handling; P4-11
+drives `av1_gpu_cli` + `--recon`; P4-12 wires crf/bitrate onto `qp` + l15_rc.
+
+### P4-11 decode conformance matrix harness (`4ccbca6`, 2026-12-18 04:48:18 -0500)
+
+Scope: two new tools + the generated matrix; no `src/`, test, CMake, golden
+or artifact change (tools/docs only, 4 files +690 lines: `verify_stream.ps1`
++196, `conformance_matrix.ps1` +332, `docs/conformance_matrix_2026-12-18.md`
++59, design doc +103).
+
+- `tools/verify_stream.ps1` (196 lines / 190 non-blank / 9,222 B): generic
+  decode + content verification, generalizing `tools/verify_decode4.ps1`
+  (which hardcodes the 21 artifact paths/modes). Parameters
+  (`tools/verify_stream.ps1:18-32`): `-Stream -Width -Height -Frames -BitDepth
+  -Chroma 420|mono -ReconRaw -ExpectLosslessSource -Grain -Decoders
+  libdav1d,libaom -Cell -RowOut -ScratchDir`. Decodes with ffmpeg
+  (`-c:v libaom-av1` for libaom, `-c:v av1` for `av1`, default libdav1d),
+  checks decoded raw size = frames x plane bytes, and diffs every
+  frame/plane against the recon raw (`--recon`) or, for lossless cells, the
+  y4m source; raw layouts: 4:2:0 = Y U V; mono = Y; 8-bit and 10/12-bit LE
+  (`yuv420p10le`/`gray10le` etc.) at `:48-65`; prints
+  `PASS/FAIL ... diffs=[F0.Y:0 ...]`. Exit codes (`:16-17`, `:42-45`,
+  `:127-196`): 0 PASS, 1 usage/unknown decoder, 2 ffmpeg missing (SKIP),
+  3 decode failed / no raw, 5 byte-count or recon-length mismatch, 6
+  content mismatch. Comma lists are split at `:35-37` (`pwsh -File` passes
+  `-Decoders libdav1d,libaom` as one literal string).
+- `tools/conformance_matrix.ps1` (332 lines / 319 non-blank / 19,678 B):
+  generates `docs/conformance_matrix_2026-12-18.md` (59 lines / 9,607 B,
+  LF, ASCII, sha256
+  `2FA91435920B127D4B8D5E56B2D4F5C81BFA1FE4B28D5D1D01F0CD963355ECDE`).
+  Section A: the 21 committed artifacts (9 keyframes + 12 inter): libdav1d
+  content-1:1 through `verify_decode4.ps1` (exit 0 + `CONTENT 1:1`
+  checks), libaom-av1 null-decode exit 0, aomdec `--summary` when present
+  else SKIP recorded in the header and every row (`:293-300`). Section B:
+  P4-8 CLI cells (64x64 4:2:0 q100 `.obu` and `.ivf`, 64x64 mono `.obu`;
+  artifact-identity checks vs the committed goldens; `.ivf` = 32+12+TU
+  bytes), a synthetic IVF wrapper around `structural_keyframe_color32.obu`
+  (independent of the CLI), and the committed multi-frame artifacts F1/F2
+  against their committed recon raws - each through `verify_stream` with
+  libdav1d + libaom-av1. Section C: known-bad self-tests that must fail
+  (truncated stream, wrong recon raw, non-AV1 input). Exit: 0 every row
+  PASS and self-test PASS; 1 any FAIL or CLI missing; 2 ffmpeg missing;
+  3 CLI executable missing (Section B SKIP rows, Section A still runs);
+  scratch under `build/verify_tmp/matrix`; `-OutFile`, `-NoWrite`,
+  `-ScratchDir` overrides.
+
+Measured (2026-12-18, commit-message and Lead-verified): `matrix: PASS 30
+FAIL 0 SKIP 0`, exit 0 (Section A 21, Section B 6, Section C 3).
+
+| section | rows | measured |
+| --- | --- | --- |
+| A: committed artifacts | A-01..A-21 | 21/21 `verify_decode4` exit 0 (mono keyframes 1 `CONTENT 1:1` line each: A-01 66 B, A-02 33 B, A-03 30 B, A-04 43 B, A-05 440 B; color 4 lines: A-06 214 B, A-07 161 B, A-08 136 B, A-09 165 B; inter 7 lines for 2-frame / 10 for 3-frame: A-10 198 B, A-11 167 B, A-12 201 B, A-13 236 B, A-14 218 B, A-15 219 B, A-16 272 B, A-17 301 B, A-18 1,630 B, A-19 1,724 B, A-20 234 B, A-21 323 B); 21/21 libaom-av1 null decode exit 0; aomdec absent -> SKIP on all rows and in the header |
+| B: CLI + synthetic IVF + F1/F2 | B-01..B-06 | B-01 `.obu` 165 B artifact-identical to `structural_keyframe_color32.obu`; B-02 `.ivf` 209 B = 32+12+TU; B-03 mono `.obu` 440 B artifact-identical to `structural_keyframe_d64.obu`; B-04 synthetic IVF 209 B; B-05 F1 234 B / B-06 F2 323 B (2 frames each): libdav1d + libaom decoded per frame/plane diffs 0 (6,144 B 420 / 4,096 B mono / 12,288 B 2-frame) |
+| C: known-bad self-tests | ST-01..ST-03 | ST-01 truncated stream (first 100 B of `cs4_420.obu`) -> exit 3; ST-02 wrong recon raw (byte 0 flipped) -> exit 6; ST-03 non-AV1 input (`cs4_420.y4m` passed as `-Stream`) -> exit 6; all three expected nonzero and PASS |
+
+RED / harness defects caught before landing:
+
+1. First matrix run: `matrix: PASS 23 FAIL 7` (exit 1). Six Section B rows
+   printed `FAIL: unknown decoder libdav1d,libaom`: `pwsh -File` passes
+   `-Decoders libdav1d,libaom` as ONE literal string, so `[string[]]` got a
+   single element; `verify_stream` now splits comma lists (and still accepts
+   separate elements).
+2. The first ST-03 was "IVF frame byte count +7" and `verify_stream`
+   returned exit 0: ffmpeg ignored the over-declared count and decoded the
+   payload correctly, so that known-bad was not discriminating. Replaced by
+   a non-AV1 input (deterministic nonzero); ST-01 (truncation, exit 3) /
+   ST-02 (wrong recon, exit 6) pin decode-failure and content-mismatch
+   discrimination.
+3. `verify_stream` smoke before the matrix: F1 artifact (2 frames) vs
+   committed IFS raw -> libdav1d and libaom both `decoded=12288
+   ref=recon-raw diffs=[F0.Y:0 F0.U:0 F0.V:0 F1.Y:0 F1.U:0 F1.V:0]`.
+
+After fixes: `PASS 30 FAIL 0 SKIP 0`, exit 0; full ctest 21/21 @ 379.86 s
+(l4_intra 268.26 s, l5_motion 22.63 s, `cli` 0.05 s) on the unchanged build.
+
+Guards: no build-input change; GATE 920,805 B / 442 lines diff 0; 21 `.obu` +
+10 `.raw` sha256 identical; `expected_p4hdr` 12 rows diff 0; `expected_rdo`
+/ `expected_p2search` / `expected_p3rd` untouched.
+
+Deviations / limits: libdav1d content-1:1 for the 21 committed artifacts is
+delegated to `tools/verify_decode4.ps1` (the authoritative per-mode expected
+content table); `verify_stream.ps1` does the byte-level per-frame/per-plane
+diff for streams with a committed or `--recon` raw (Section B). `-Grain` is
+accepted for future film-grain cells but no row uses it (no grain artifact
+exists yet). `-ExpectLosslessSource` is implemented (y4m header + frame
+parse, decoded == source per frame) and is first exercised by P4-9; no
+lossless stream exists at P4-11. The matrix is a self-test/evidence
+generator, not a ctest target (needs ffmpeg + a built CLI, ~30 s); the ctest
+list is 21 targets. `docs/conformance_matrix_2026-12-18.md` is generated;
+re-run `pwsh tools/conformance_matrix.ps1` to regenerate it; the per-row
+`aomdec: SKIP (absent)` cells are machine-generated from PATH. A matrix row
+whose only `aomdec` check SKIPs is still PASS (SKIP is recorded in the
+checks column; the summary's SKIP counter counts row verdicts, so it reads 0
+with aomdec absent). Note: the script's Section C source comments label the
+  three cells `C-01`/`C-02`/`C-03` (`tools/conformance_matrix.ps1:255`, `:267`,
+`:278`) while the emitted rows are `ST-01`/`ST-02`/`ST-03` (`:265`, `:276`,
+`:285`); the matrix doc and the `ST-*` names are authoritative.
+
+Handoff: extend `conformance_matrix.ps1` with cells as P4-3/P4-4/P4-6/P4-9/
+P4-10/P4-12 land: run `av1_gpu_cli` with `--recon`, then `verify_stream.ps1`
+with `-ReconRaw` (and `-ExpectLosslessSource` for lossless cells);
+multi-frame cells pass `-Frames N`; mono cells pass `-Chroma mono`; bit
+depths 10/12 pass `-BitDepth 10|12`. Section A rows stay reusable unchanged
+as the artifact regression matrix: new artifacts are additive rows; the
+existing 21 rows must stay PASS with unchanged artifact bytes.
+
+### P4 summary at `4ccbca6` (docs pass; 2026-12-18)
+
+- Slices: P4-1 `56afbc2`, P4-8 `58afb59`, P4-11 `4ccbca6` (all 2026-12-18;
+  design doc P4 execution notes in section 8). Cumulative P4 non-test src
+  added: 1,532 nb (P4-1 490 + P4-8 1,042); P4-11 tools/docs only.
+- Guards at `4ccbca6` (Lead-verified at the P4-11 commit; this docs pass
+  re-measured `golden_p4hdr` live and re-ran the `cli`/`l7`/`l8` test exes):
+  main GATE 442/442 lines / 920,805 B / sha256
+  `8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B` diff 0;
+  `golden_rdo` 6,615 lines / 672,981 B / sha256
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F` diff 0;
+  `golden_p2search` 665 rows / 60,034 B / sha256
+  `1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959` diff 0;
+  `golden_p3rd` 1,154 rows / 118,071 B / sha256
+  `E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA` diff 0;
+  `golden_p4hdr` 12 rows / 1,155 B / sha256
+  `1D2A0A78EF4F9705B79F4F2E8A4D16EE2CBA3E10B2ADF9E130A5EF06590EC392` diff 0.
+  21 `.obu` + 10 recon raws byte-identical (F2 323 B sha
+  `5D47245B...36D013EE`); ctest 21/21 passed, 0 failed, 379.86 s at
+  `4ccbca6` (P4-8 21/21 @ 379.94 s; P4-1 20/20 @ 377.67 s).
+- Tests at `4ccbca6`: `cli` 8/8 / 1,916 (new target #21); `l7_entropy`
+  105/105 / 97,701 (+2 cases / +25 assertions for P4-1); `l8_bitstream`
+  49/49 / 7,723 (+6 cases / +477 assertions for P4-1); P4-1 filter 6/6 /
+  477 with the zero-invention case 1/1 / 141. All three exes re-run live at
+  this docs pass and match.
+- State: P4-1/P4-8/P4-11 landed; still a 64x64-only single-frame keyframe
+  encode path (other geometries -> encode error 4; multi-frame -> 4); q0 /
+  10-bit / crf refused; level carried 2.0; no tiles; no inter in the CLI;
+  21 artifacts + 5 goldens unchanged. Next: P4-2 level derivation -> P4-3
+  generic SB walk + A5 keyframe/multi-SB emitters -> P4-3b full-RD
+  carried-state emission -> P4-4 multi-tile -> P4-6 multi-frame -> P4-9
+  lossless, P4-10 HBD, P4-12 RC -> P5 -> P6 -> P7.
+- Docs-pass verification and discrepancies: verified against the `4ccbca6`
+  blobs (sizes, LF/non-blank counts, sha256, line anchors); re-ran
+  `golden_p4hdr` live -> 1,155 B / 12 rows / same sha256 / diff 0; re-ran
+  `cli` (8/8 / 1,916), `l7_entropy` (105/105 / 97,701; P4-1 filter 2/2 / 25)
+  and `l8_bitstream` (49/49 / 7,723; P4-1 filter 6/6 / 477) live; re-hashed
+  the Lead smoke artifacts under `build/cli_smoke` (327 B obu / 371 B ivf /
+  6,144 B recon; three 6,144 B decodes byte-equal to recon; ivf[44..370] ==
+  obu). Not re-run at this docs pass: full ctest (commit-message 21/21 @
+  379.86 s; Lead ran `ctest -R cli|l7_entropy|l8_bitstream` 3/3), the other
+  four golden binaries (Lead verified all five diff 0 at `4ccbca6`), the
+  21 decode gates and the 30-row matrix (commit-message 30/30; Lead
+  verified). Discrepancies recorded: (1) `expected_p4hdr.txt` is 1,155 B at
+  `56afbc2` and `4ccbca6`, while the P4-1 commit message and design note say
+  1,143 B (measured blob and live `golden_p4hdr` win); (2)
+  `tools/conformance_matrix.ps1` is 332 lines / 319 non-blank / 19,678 B at
+  `4ccbca6`, while the P4-11 commit message, design note and `AGENTS.md`
+  say 318 non-blank / 19,590 B (measured blob wins; no commit after
+  `4ccbca6` touches the file); (3) `tools/verify_stream.ps1:188` prints a
+  `PASS: ...` line before the `FAIL: ... content mismatch` line on a
+  content-mismatch run (the verdict is the exit code, 6; ST-02 pins it);
+  (4) the `C-01`/`C-02`/`C-03` source comments vs the emitted `ST-*` row
+  names noted above; (5) the P4-1 commit message's "l7 97,701 / l8 7,723"
+  and "+26/-2 nb" are added-non-blank conventions (net +24 non-blank; numstat
+  l7 source +26/-2 = +22/-2 cpp +4 h).
 
 ## EC3 scope statement
 
