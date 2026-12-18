@@ -378,9 +378,14 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     }
     fh.quantization_params.using_qmatrix = 0;
     fh.delta_q_params.delta_q_present = 0;
-    fh.loop_filter_params.filter_level[0] = 0;
-    fh.loop_filter_params.filter_level[1] = 0;
-    fh.loop_filter_params.sharpness_level = 0;
+    // P5-2a: the loop-filter frame-header surface (encodeLoopfilter,
+    // entropy_coding.c:2284-2342); the all-zero defaults keep every
+    // pre-P5-2a stream byte-identical.
+    fh.loop_filter_params.filter_level[0] = frame.loopFilterLevel[0];
+    fh.loop_filter_params.filter_level[1] = frame.loopFilterLevel[1];
+    fh.loop_filter_params.filter_level_u = frame.loopFilterLevelU;
+    fh.loop_filter_params.filter_level_v = frame.loopFilterLevelV;
+    fh.loop_filter_params.sharpness_level = frame.loopFilterSharpness;
     fh.loop_filter_params.mode_ref_delta_enabled = 0;
     // Tile machinery: setTileInfo (get_tile_limits + calculate_tile_cols/
     // rows + write_tile_info_max_tile preconditions) on the requested log2

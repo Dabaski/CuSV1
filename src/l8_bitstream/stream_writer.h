@@ -123,6 +123,15 @@ struct FrameConfig {
     // header property; the SPS is unaffected).
     int tileColsLog2 = -1;
     int tileRowsLog2 = -1;
+    // P5-2a: the loop-filter frame-header surface (encodeLoopfilter,
+    // entropy_coding.c:2284-2342). All-zero defaults keep every pre-P5-2a
+    // stream byte-identical. When either Y level is nonzero the reference
+    // writes the U/V level pair (:2293-2297); mode_ref_delta_enabled stays
+    // 0 (the reference writer errors out on it, :2305-2340, writes nothing).
+    int loopFilterLevel[2] = {0, 0};
+    int loopFilterLevelU = 0;
+    int loopFilterLevelV = 0;
+    int loopFilterSharpness = 0;
 };
 
 // Geometry helpers: the coded dimensions (the reference superres width
