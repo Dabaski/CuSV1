@@ -28,6 +28,8 @@ $files = @{
     "neighbor_arrays.h"    = (Get-Content (Join-Path $src "Codec\neighbor_arrays.h") -Raw)
     "inter_prediction.h"   = (Get-Content (Join-Path $src "Codec\inter_prediction.h") -Raw)
     "inv_transforms.h"     = (Get-Content (Join-Path $src "Codec\inv_transforms.h") -Raw)
+    "product_coding_loop.c" = (Get-Content (Join-Path $src "Codec\product_coding_loop.c") -Raw)
+    "picture_operators_c.c" = (Get-Content (Join-Path $src "C_DEFAULT\picture_operators_c.c") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -131,6 +133,11 @@ Emit-Block "rd_cost.c" "uint64_t svt_aom_tx_size_bits" "svt_aom_tx_size_bits"
 Emit-Block "rd_cost.c" "uint64_t svt_aom_get_tx_size_bits" "svt_aom_get_tx_size_bits"
 Emit-Block "rd_cost.c" "EbErrorType svt_aom_full_cost_pd0" "svt_aom_full_cost_pd0"
 Emit-Block "rd_cost.c" "void svt_aom_full_cost(PictureControlSet* pcs" "svt_aom_full_cost"
+
+# ---- P3-2: the per-quadrant source-to-recon distortion (C_DEFAULT kernel +
+# product_coding_loop.c:7980-8033) ----
+Emit-Block "picture_operators_c.c" "uint64_t svt_spatial_full_distortion_kernel_c" "svt_spatial_full_distortion_kernel_c"
+Emit-Block "product_coding_loop.c" "static void calc_scr_to_recon_dist_per_quadrant" "calc_scr_to_recon_dist_per_quadrant"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

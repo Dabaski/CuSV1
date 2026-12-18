@@ -133,10 +133,10 @@ camel twin in `src/` or `tools/golden_gen` (comments checked by hand).
 | `get_tx_size_context` | rd_cost.c:1686-1720 | 31 | absent | P3-1 |
 | `svt_aom_full_cost_pd0` | rd_cost.c:1330-1343 | 12 | absent | P3-1 |
 | `svt_aom_full_cost` | rd_cost.c:1349-1470 | 107 | absent | P3-1 |
-| `svt_aom_txb_estimate_coeff_bits_pd0` | rd_cost.c:1206-1231 | 23 | absent | P3-2 |
-| `svt_aom_txb_estimate_coeff_bits` | rd_cost.c:1233-1328 | 85 | absent | P3-2 |
+| `svt_aom_txb_estimate_coeff_bits_pd0` | rd_cost.c:1206-1231 | 23 | absent | P3-2b |
+| `svt_aom_txb_estimate_coeff_bits` | rd_cost.c:1233-1328 | 85 | absent | P3-2b |
 | `svt_aom_coding_loop_context_generation` | rd_cost.c:1475-1494 | 19 | absent | P3-3 |
-| `calc_scr_to_recon_dist_per_quadrant` | product_coding_loop.c:7980-8033 | 50 | absent | P3-3 |
+| `calc_scr_to_recon_dist_per_quadrant` | product_coding_loop.c:7980-8033 | 50 | absent | P3-2 (landed) |
 | `product_coding_loop_init_fast_loop` | product_coding_loop.c:958-964 | 6 | absent; threaded wall (`coding_loop_helpers.h:10-25`) | P3-3 |
 | `full_loop_core` | product_coding_loop.c:6772-6962 | 183 | absent; `FlCtx::fullLoopFn` (`md_core.h:369`) | P3-4 |
 | `full_loop_core_pd0` + helpers | :5891-6468 | 523 | absent; `FlCtx::fullLoopPd0Fn` | P3-4 (pd0 later) |
@@ -199,9 +199,9 @@ source block (input_pic, blk_org_x/y)
               -> quantize_inv_quantize (full_loop.c:1519-1753)
                    [PORTED l16_rdo::quantizeInvQuantize + trellis/shave]
               -> recon block
-           -> calc_scr_to_recon_dist_per_quadrant (:7980-8033)  [P3-3]
+           -> calc_scr_to_recon_dist_per_quadrant (:7980-8033)  [P3-2]
               fills y/cb/cr_distortion[DIST_SSD|DIST_SSIM][0|1] (non-skip/skip)
-           -> svt_aom_txb_estimate_coeff_bits (:1233-1328)      [P3-2]
+           -> svt_aom_txb_estimate_coeff_bits (:1233-1328)      [P3-2b]
               -> svt_av1_cost_coeffs_txb (:355-474) [PORTED costCoeffsTxb]
               -> av1_cost_skip_txb (:213-222)        [PORTED]
            -> svt_aom_full_cost (:1349-1470)                    [P3-1]
@@ -260,8 +260,9 @@ emitted by a new `main_rdo.c` section (Section 20+) and replayed by an
 | slice | content | nb | oracle source (G2) | RED test | guards |
 |---|---|---:|---|---|---|
 | **P3-1** | rd_cost.c cost composition: `get_tx_size_context`, `cost_selected_tx_size`, `cost_tx_size_vartx`, `svt_aom_tx_size_bits`, `svt_aom_get_tx_size_bits`, `svt_aom_full_cost_pd0`, `svt_aom_full_cost` + TX_SIZES/MAX_TX_CATS/TXFM_PARTITION_CONTEXTS fix (5, 4, 21) + the `txsize_to_bsize` table fix | 278 + constants | **new golden tool `golden_p3rd`** (`extract_p3rd.ps1` -> `svt_p3rd_gen.c`, `p3rd_shims.h`, `main_p3rd.c`, `expected_p3rd.txt`): reference-correct TX domain (TX_SIZES 5 / MAX_TX_CATS 4 / TXFM_PARTITION_CONTEXTS 21) extracted verbatim; rows `fc_txsz` (20: bsize 8x8..128x128 x tx_mode SELECT/LARGEST x tx_size/tx_depth x skip x inter/intra x availability/neighbour-inter flags/base contexts/edges), `fc_txsz_wrap` (12: the candidate wrapper + neighbour-array copy + txfm context outputs), `fc_full` (21: block_has_coeff, skip decision both directions + tie, skip_mode_allowed both directions + tie, tx_mode SELECT/LARGEST, shut_fast_rate, blk_skip_decision, tune_ssim off/on, skip-adoption txDepth clear), `fc_full_pd0` (6); replay in `tests/test_p3_1_full_cost.cpp` + enumerated `txfmPartitionContext` range pin | compile C1083 (missing `rd_cost.h`) then replay RED | expected_rdo/GATE/p2search/all 21 .obu+10 raws byte-identical |
-| **P3-2** | `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits` wired through the ported `costCoeffsTxb`/`costSkipTxb`; G2 rows for the coefficient-cost chain (`svt_av1_cost_coeffs_txb` + loop helpers + `av1_cost_skip_txb` + `get_eob_cost` + `update_eob_context` + `transform_type_rate_estimation` + `txb_init_levels` + `get_nz_map_contexts` + scan/level tables) | 108 + extracted chain | new G2 Section 21 `txb` rows: 19-shape x tx-type x plane x eob grid on fixed LCG quantized coefficient buffers, with the default rate tables; replay reconstructs the same coefficient buffer/eob/contexts and calls `l16_rdo::txbEstimateCoeffBits` | compile/link RED then first-row `CHECK(bits == golden)` mismatch | as P3-1; expected_rdo append-only; the existing self-authored rate_est tests unchanged |
-| **P3-3** | `svt_aom_coding_loop_context_generation` + `calc_scr_to_recon_dist_per_quadrant` + `product_coding_loop_init_fast_loop` + tx-size bits integration; per-quadrant distortion rows and context-generation rows | 75 | G2 `ctxgen` rows (intra/inter, neighbor mode/tx contexts) + `scr_recon` rows (closed-form source/recon quadrants vs replayed port kernel) | compile RED then row count/values | as P3-1 |
+| **P3-2** | `calc_scr_to_recon_dist_per_quadrant` (product_coding_loop.c:7980-8033, 50 nb) over the landed `picops::spatialFullDistortion`; the per-quadrant SSD half of the full-RD cost (luma quadrants + chroma when `has_uv && uv_mode <= CHROMA_MODE_1 && quadrant_size > 4`) | 50 | **golden_p3rd Section 5 `rd_quad`** (12 rows over a fixed src/recon plane fixture: sq_size 4/8/16/32/64 + rect 8x16, has_uv 0/1, uv_mode 0/1/2, offset origins, luma 96x96 / chroma 48x48 strides; the verbatim function + `svt_spatial_full_distortion_kernel_c` extracts live in `svt_p3rd_gen.c`, `p3rd_shims.h` carries the windows); replay in `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` + quadrant-order and chroma-gate pins | compile C1083 (missing `rd_dist.h`) then replay RED | as P3-1 (expected_rdo/GATE/p2search/artifacts identical) |
+| **P3-2b** | `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits` wired through the ported `costCoeffsTxb`/`costSkipTxb`; G2 rows for the coefficient-cost chain (`svt_av1_cost_coeffs_txb` + loop helpers + `av1_cost_skip_txb` + `get_eob_cost` + `update_eob_context` + `transform_type_rate_estimation` + `txb_init_levels` + `get_nz_map_contexts` + scan/level tables) | 108 + extracted chain | new G2 Section 21 `txb` rows: 19-shape x tx-type x plane x eob grid on fixed LCG quantized coefficient buffers, with the default rate tables; replay reconstructs the same coefficient buffer/eob/contexts and calls `l16_rdo::txbEstimateCoeffBits` | compile/link RED then first-row `CHECK(bits == golden)` mismatch | as P3-1; expected_rdo append-only; the existing self-authored rate_est tests unchanged |
+| **P3-3** | `svt_aom_coding_loop_context_generation` + `product_coding_loop_init_fast_loop` + tx-size bits integration (the per-quadrant distortion moved to P3-2); context inputs for P3-1's `full_cost` (`skip_coeff_ctx`, `skip_mode_ctx`, `intra_inter_ctx`, kf-y contexts) | 25 (+ helper extracts) | G2/P3RD `ctxgen` rows (intra/inter, neighbor mode/tx contexts; needs the mi-grid context helpers `av1_get_skip_context`, `av1_get_skip_mode_context`, `svt_av1_get_intra_inter_context`, `svt_aom_get_kf_y_mode_ctx` shimmed) | compile RED then row count/values | as P3-1 |
 | **P3-4** | `full_loop_core` single-DCT path: `av1_perform_inverse_transform_recon*` (58 + 195), `perform_dct_dct_tx` (fixed DCT_DCT, max tx size), residual -> fwd txfm -> quantizeInvQuantize -> recon -> distortion -> full cost for one candidate over the tracked 2x2 grid; wire `FlCtx::fullLoopFn` to the port callable | 183 + 308 + 253 + helpers | G2 Section 22 `full_loop` rows: compiled-SVT `full_loop_core` on deterministic prediction/coeff fixtures; plus a hybrid row: candidate list + prediction from the l6 driver, transform/quant/recon/cost from compiled-SVT; replay test over the 2x2 grid | compile RED; then first mismatch on recon bytes / full_cost (expected 64x64 q100 fixture) | existing artifacts byte-identical (driver not switched); expected_rdo append-only; new rows only |
 | **P3-5** | `svt_aom_product_full_mode_decision` (strict-< argmin, SSIM two-pass, signal-copy tail) + `generate_md_stage_0_cand` / `av1_drl_ctx` helpers; replaces `chooseBestInterCandidate` over fast costs with a full-cost chooser over the candidate list | 203 + helpers | G2 Section 23 `full_md` rows: compiled-SVT `product_full_mode_decision` over explicit candidate buffers (costs, SSIM costs, skip_mode, tile sharpness/unipred_bias, pd_pass) replaying the port chooser | compile RED; tie/order/skip-mode rows in the test | existing artifacts still byte-identical (chooser not yet fed full costs) |
 | **P3-6** | TX search: `tx_type_search` 476, `perform_tx_partitioning` 133, `init_tx_cand_bf`/`update_tx_cand_bf`/`tx_*` neighbour arrays 330, `get_tx_type_group`/`av1_txt_rate_est`/`search_dct_dct_only` | 939 + 113 non_normative | G2 `tx_search` rows: compiled-SVT `tx_type_search` / `perform_tx_partitioning` on fixed predictions/residuals; port replay through the l3 transforms | compile RED; cost/recon/tx_type rows | as P3-4 |
@@ -274,6 +275,20 @@ Ordering rules: cost primitives before the full-loop callers; tx-size bits and
 coeff bits before `full_cost`; `full_cost` before the chooser; choose before
 TX search; partition search after the single-block full loop is stable; the
 switch-over last, after a full-RD decision trace for the 2x2 grid exists.
+
+Execution note (P3-2, measured): `calc_scr_to_recon_dist_per_quadrant`
+(50 nb) landed as `src/l6_pipeline/rd_dist.{h,cpp}` (namespace `pipeline`,
+`QuadDistInput` carrier, `calcScrToReconDistPerQuadrant`) on top of the
+already-ported `picops::spatialFullDistortion`; the oracle is golden_p3rd
+Section 5 `rd_quad` (12 rows; expected_p3rd.txt now 71 rows / 10,701 B;
+`svt_p3rd_gen.c` gained the verbatim `svt_spatial_full_distortion_kernel_c` +
+`calc_scr_to_recon_dist_per_quadrant` extracts); replay test
+`src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106 assertions) plus
+quadrant-order perturbation and chroma-gate pins; 10/10 mutations killed. The
+reference's 16-bit kernel arm is unreachable under the pinned
+CONFIG_ENABLE_HIGH_BIT_DEPTH 0 (`SVT_EFFECTIVE_HBD_MD` folds to 0) and is a
+declared stub in the shim. The planned P3-2 coeff-bits slice is now P3-2b;
+P3-3 keeps context generation + init_fast_loop.
 
 Execution note (P3-1, measured): the oracle landed as the separate
 `golden_p3rd` tool rather than a G2 section because the P3-1 bodies need the
@@ -374,7 +389,7 @@ surfaces, and every filter cell gets a real-decoder content gate.
 ## 6. Risks and named deviations
 
 - **Oracle extraction cost is the main schedule risk.** The coefficient cost
-  chain (P3-2) and full-loop/tx-search bodies pull large static tables and
+  chain (P3-2b) and full-loop/tx-search bodies pull large static tables and
   CDF state into the G2 world; each extraction is a mechanical `extract_rdo.ps1`
   append plus minimal shims, but the shim surfaces (`ModeDecisionContext`,
   `MacroBlockD`, `BlkStruct`, `ModeDecisionCandidateBuffer`, `NeighborArrayUnit`)

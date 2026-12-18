@@ -43,6 +43,8 @@
 #endif
 #define CLIP3(min_val, max_val, a) (((a) < (min_val)) ? (min_val) : (((a) > (max_val)) ? (max_val) : (a)))
 #define IMPLIES(a, b) (!(a) || (b))                       // definitions.h:484
+#define SQR(x) ((x) * (x))                                // utility.h:107
+#define SVT_EFFECTIVE_HBD_MD(v) (0 ? (v) : 0)             // pinned CONFIG_ENABLE_HIGH_BIT_DEPTH 0 (EbConfigMacros.h:55-57)
 #define RDDIV_BITS 7                                      // rd_cost.h:34
 #define AV1_PROB_COST_SHIFT 9                             // md_rate_estimation.h:29
 #define ROUND_POWER_OF_TWO(value, n) (((value) + (((1 << (n)) >> 1))) >> (n))  // definitions.h:457
@@ -160,6 +162,24 @@ typedef enum {
 } PartitionType;
 #define PARTITION_CONTEXTS 20
 
+// Spatial full-distortion RTCD signature (common_dsp_rtcd.h:160-168) and the
+// C bodies mapped to it (C_DEFAULT/picture_operators_c.c:53-71 and its 16-bit
+// twin). SVT_EFFECTIVE_HBD_MD is pinned 0 (8-bit MD), so only the _c body is
+// reachable; the 16-bit twin is a declared stub (unreachable).
+typedef uint64_t (*EbSpatialFullDistType)(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+                                          uint8_t* recon, int32_t recon_offset, uint32_t recon_stride,
+                                          uint32_t area_width, uint32_t area_height);
+#define svt_spatial_full_distortion_kernel svt_spatial_full_distortion_kernel_c
+#define svt_full_distortion_kernel16_bits svt_full_distortion_kernel16_bits_c
+static INLINE uint64_t svt_full_distortion_kernel16_bits_c(uint8_t* input, uint32_t input_offset,
+                                                           uint32_t input_stride, uint8_t* recon,
+                                                           int32_t recon_offset, uint32_t recon_stride,
+                                                           uint32_t area_width, uint32_t area_height) {
+    (void)input; (void)input_offset; (void)input_stride; (void)recon; (void)recon_offset;
+    (void)recon_stride; (void)area_width; (void)area_height;
+    return 0;
+}
+
 // ---------------------------------------------------------------------
 // Struct windows, VERBATIM field names.
 // ---------------------------------------------------------------------
@@ -212,10 +232,36 @@ typedef struct NeighborArrayUnit {
 
 // BlockGeom (utility.h:45-62), the consumed fields.
 typedef struct BlockGeom {
+    uint8_t   sq_size;   // size of parent square (P3-2 quadrant split)
     uint8_t   bwidth;
     uint8_t   bheight;
     BlockSize bsize;
 } BlockGeom;
+
+// EbPictureBufferDesc (enc_defs.h): the three plane pointers/strides the
+// quadrant distortion reads.
+typedef struct EbPictureBufferDesc {
+    uint8_t* y_buffer;
+    uint8_t* u_buffer;
+    uint8_t* v_buffer;
+    uint32_t y_stride;
+    uint32_t u_stride;
+    uint32_t v_stride;
+} EbPictureBufferDesc;
+
+// ChromaLevel (definitions.h:2052-2056): the chroma-mode gate of the
+// quadrant distortion (uv_mode <= CHROMA_MODE_1).
+typedef enum ChromaLevel {
+    CHROMA_MODE_0 = 0,
+    CHROMA_MODE_1 = 1,
+    CHROMA_MODE_2 = 2,
+} ChromaLevel;
+
+// UvCtrls (md_process.h:639-...).
+typedef struct UvCtrls {
+    uint8_t enabled;
+    uint8_t uv_mode;
+} UvCtrls;
 
 // BlkStruct (coding_unit.h:159-212), the consumed fields.
 typedef struct BlkStruct {
@@ -248,6 +294,7 @@ typedef struct ModeDecisionCandidate {
 // ModeDecisionCandidateBuffer (mode_decision.h:63-95), the consumed fields.
 typedef struct ModeDecisionCandidateBuffer {
     ModeDecisionCandidate* cand;
+    EbPictureBufferDesc*   recon;   // P3-2: calc_scr_to_recon_dist reader
     uint64_t*              full_cost;
     uint64_t*              full_cost_ssim;
     uint64_t               fast_luma_rate;
@@ -322,6 +369,11 @@ typedef struct ModeDecisionContext {
     uint8_t                  shut_fast_rate;
     uint8_t                  blk_skip_decision;
     uint8_t                  tune_ssim_level;
+    // P3-2: calc_scr_to_recon_dist_per_quadrant windows.
+    uint8_t                  hbd_md;
+    uint8_t                  has_uv;
+    UvCtrls                  uv_ctrls;
+    uint64_t                 rec_dist_per_quadrant[4];
 } ModeDecisionContext;
 
 #endif  // SVTD_P3RD_SHIMS_H

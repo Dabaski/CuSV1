@@ -30,6 +30,15 @@
 //            svt_aom_full_cost (rd_cost.c:1349-1470); 81 columns.
 //   fc_full_pd0 <case> <lambda> <yCoeffBits> <yDist> <fullCost>
 //            svt_aom_full_cost_pd0 (rd_cost.c:1330-1343).
+//   rd_quad  <case> <sqSize> <bsize> <hasUv> <uvMode> <x> <y> <cx> <cy>
+//            <d0> <d1> <d2> <d3>
+//            calc_scr_to_recon_dist_per_quadrant (product_coding_loop.c:
+//            7980-8033) over the fixed src/recon plane fixture below (luma
+//            96x96 stride 96, chroma 48x48 stride 48; src[i] = (i*7 +
+//            (i/96)*13 + 3) & 0xFF, rec[i] = (i*5 + (i/96)*11 + 17) & 0xFF;
+//            u/v use src[i] = (i*3 + 5) & 0xFF / (i*11 + 7) & 0xFF and
+//            rec[i] = (i*9 + 29) & 0xFF / (i*13 + 31) & 0xFF). Quadrant order
+//            c + (r << 1): d0 = (0,0), d1 = (1,0), d2 = (0,1), d3 = (1,1).
 //
 // The rate-table fixture (identical formula in test_p3_1_full_cost.cpp):
 //   skip_fac_bits[c][0] = 100 + c*17;          [c][1] = 130 + c*19
@@ -580,11 +589,105 @@ static void emit_full_pd0(void) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Section 5 (P3-2): calc_scr_to_recon_dist_per_quadrant
+// (product_coding_loop.c:7980-8033) over the fixed src/recon plane fixture.
+// ---------------------------------------------------------------------------
+static uint8_t g_srcY[96 * 96], g_recY[96 * 96];
+static uint8_t g_srcU[48 * 48], g_recU[48 * 48];
+static uint8_t g_srcV[48 * 48], g_recV[48 * 48];
+static EbPictureBufferDesc g_inBuf, g_recBuf;
+static ModeDecisionCandidateBuffer g_phaseBuf;
+static ModeDecisionContext g_quadCtx;
+static BlkStruct g_quadBlk;
+
+static void init_quad_planes(void) {
+    int i;
+    for (i = 0; i < 96 * 96; ++i) {
+        g_srcY[i] = (uint8_t)((i * 7 + (i / 96) * 13 + 3) & 0xFF);
+        g_recY[i] = (uint8_t)((i * 5 + (i / 96) * 11 + 17) & 0xFF);
+    }
+    for (i = 0; i < 48 * 48; ++i) {
+        g_srcU[i] = (uint8_t)((i * 3 + 5) & 0xFF);
+        g_recU[i] = (uint8_t)((i * 9 + 29) & 0xFF);
+        g_srcV[i] = (uint8_t)((i * 11 + 7) & 0xFF);
+        g_recV[i] = (uint8_t)((i * 13 + 31) & 0xFF);
+    }
+    g_inBuf.y_buffer = g_srcY;
+    g_inBuf.u_buffer = g_srcU;
+    g_inBuf.v_buffer = g_srcV;
+    g_inBuf.y_stride = 96;
+    g_inBuf.u_stride = 48;
+    g_inBuf.v_stride = 48;
+    g_recBuf.y_buffer = g_recY;
+    g_recBuf.u_buffer = g_recU;
+    g_recBuf.v_buffer = g_recV;
+    g_recBuf.y_stride = 96;
+    g_recBuf.u_stride = 48;
+    g_recBuf.v_stride = 48;
+}
+
+struct RdQuadCase {
+    int sqSize, bsize, hasUv, uvMode, x, y, cx, cy;
+};
+static const struct RdQuadCase kRdQuad[] = {
+    /* 0 */ {64, BLOCK_64X64, 0, 0, 0, 0, 0, 0},
+    /* 1 */ {64, BLOCK_64X64, 1, 0, 16, 16, 8, 8},
+    /* 2 */ {64, BLOCK_64X64, 1, 1, 0, 32, 0, 16},
+    /* 3 */ {32, BLOCK_32X32, 1, 0, 8, 8, 4, 4},
+    /* 4 */ {32, BLOCK_32X32, 1, 2, 24, 16, 12, 8},
+    /* 5 */ {16, BLOCK_16X16, 1, 1, 12, 20, 6, 10},
+    /* 6 */ {8, BLOCK_8X8, 1, 0, 4, 4, 2, 2},
+    /* 7 */ {4, BLOCK_4X4, 1, 0, 2, 2, 1, 1},
+    /* 8 */ {16, BLOCK_8X16, 1, 0, 3, 5, 1, 2},
+    /* 9 */ {64, BLOCK_64X64, 1, 1, 0, 0, 0, 0},
+    /* 10 */ {32, BLOCK_32X32, 0, 1, 16, 0, 8, 0},
+    /* 11 */ {16, BLOCK_16X16, 1, 0, 0, 0, 0, 0},
+};
+
+static void emit_rd_quad(void) {
+    int c, r;
+    for (c = 0; c < (int)(sizeof(kRdQuad) / sizeof(kRdQuad[0])); ++c) {
+        const struct RdQuadCase* k = &kRdQuad[c];
+        long long row[16];
+        reset_ctx();
+        g_geom.sq_size = (uint8_t)k->sqSize;
+        g_geom.bsize = (BlockSize)k->bsize;
+        g_geom.bwidth = (uint8_t)block_size_wide[k->bsize];
+        g_geom.bheight = (uint8_t)block_size_high[k->bsize];
+        g_quadCtx = g_ctx;  // keeps md_rate_est_ctx/blk_ptr/blk_geom wiring
+        g_quadCtx.hbd_md = 0;
+        g_quadCtx.has_uv = (uint8_t)k->hasUv;
+        g_quadCtx.uv_ctrls.uv_mode = (uint8_t)k->uvMode;
+        for (r = 0; r < 4; ++r) g_quadCtx.rec_dist_per_quadrant[r] = 0;
+        g_phaseBuf = g_bf;
+        g_bf.recon = &g_recBuf;
+        calc_scr_to_recon_dist_per_quadrant(&g_quadCtx, &g_inBuf,
+                                            (uint32_t)(k->y * 96 + k->x),
+                                            (uint32_t)(k->cy * 48 + k->cx), &g_bf,
+                                            (uint32_t)(k->y * 96 + k->x),
+                                            (uint32_t)(k->cy * 48 + k->cx));
+        row[0] = c;
+        row[1] = k->sqSize;
+        row[2] = k->bsize;
+        row[3] = k->hasUv;
+        row[4] = k->uvMode;
+        row[5] = k->x;
+        row[6] = k->y;
+        row[7] = k->cx;
+        row[8] = k->cy;
+        for (r = 0; r < 4; ++r) row[9 + r] = (long long)g_quadCtx.rec_dist_per_quadrant[r];
+        print_row("rd_quad", row, 13);
+    }
+}
+
 int main(void) {
     init_rate_tables();
+    init_quad_planes();
     emit_txsz();
     emit_txsz_wrap();
     emit_full();
     emit_full_pd0();
+    emit_rd_quad();
     return 0;
 }

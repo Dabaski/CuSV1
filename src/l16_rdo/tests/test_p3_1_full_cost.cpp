@@ -309,7 +309,10 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     using namespace l16_rdo;
     Rows rows;
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
-    CHECK(rows.byTag.size() == 4);
+    // P3-2 appended Section 5 (rd_quad) to expected_p3rd.txt; this case pins
+    // its own four sections (the rd_quad rows are pinned by test_p3_2_rd_dist).
+    CHECK(rows.byTag.size() == 5);
+    CHECK(rows.byTag["rd_quad"].size() == 12);
     CHECK(rows.byTag["fc_txsz"].size() == 20);
     CHECK(rows.byTag["fc_txsz_wrap"].size() == 12);
     CHECK(rows.byTag["fc_full"].size() == 21);

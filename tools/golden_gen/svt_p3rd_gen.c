@@ -737,3 +737,80 @@ void svt_aom_full_cost(PictureControlSet* pcs, ModeDecisionContext* ctx, ModeDec
     return;
 }
 
+// ==== SVT-AV1 picture_operators_c.c :53 - svt_spatial_full_distortion_kernel_c (verbatim extract; do not edit) ====
+uint64_t svt_spatial_full_distortion_kernel_c(uint8_t* input, uint32_t input_offset, uint32_t input_stride,
+                                              uint8_t* recon, int32_t recon_offset, uint32_t recon_stride,
+                                              uint32_t area_width, uint32_t area_height) {
+    uint64_t spatial_distortion = 0;
+    input += input_offset;
+    recon += recon_offset;
+
+    for (uint32_t row_index = 0; row_index < area_height; ++row_index) {
+        uint32_t column_index = 0;
+        while (column_index < area_width) {
+            spatial_distortion += (int64_t)SQR((int64_t)(input[column_index]) - (recon[column_index]));
+            ++column_index;
+        }
+
+        input += input_stride;
+        recon += recon_stride;
+    }
+    return spatial_distortion;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :7980 - calc_scr_to_recon_dist_per_quadrant (verbatim extract; do not edit) ====
+static void calc_scr_to_recon_dist_per_quadrant(ModeDecisionContext* ctx, EbPictureBufferDesc* input_pic,
+                                                const uint32_t               input_origin_index,
+                                                const uint32_t               input_cb_origin_in_index,
+                                                ModeDecisionCandidateBuffer* cand_bf, const uint32_t blk_origin_index,
+                                                const uint32_t blk_chroma_origin_index) {
+    EbPictureBufferDesc* recon_ptr = cand_bf->recon;
+
+    EbSpatialFullDistType spatial_full_dist_type_fun = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md)
+        ? svt_full_distortion_kernel16_bits
+        : svt_spatial_full_distortion_kernel;
+
+    uint8_t r, c;
+    int32_t quadrant_size = ctx->blk_geom->sq_size >> 1;
+
+    for (r = 0; r < 2; r++) {
+        for (c = 0; c < 2; c++) {
+            ctx->rec_dist_per_quadrant[c + (r << 1)] = spatial_full_dist_type_fun(
+                input_pic->y_buffer,
+                input_origin_index + c * quadrant_size + (r * quadrant_size) * input_pic->y_stride,
+                input_pic->y_stride,
+                recon_ptr->y_buffer,
+                blk_origin_index + c * quadrant_size + (r * quadrant_size) * recon_ptr->y_stride,
+                recon_ptr->y_stride,
+                (uint32_t)quadrant_size,
+                (uint32_t)quadrant_size);
+            // If quadrant_size == 4 then rec_dist_per_quadrant will have luma only because spatial_full_dist_type_fun does not support smaller than 4x4
+            if (ctx->has_uv && ctx->uv_ctrls.uv_mode <= CHROMA_MODE_1 && quadrant_size > 4) {
+                ctx->rec_dist_per_quadrant[c + (r << 1)] += spatial_full_dist_type_fun(
+                    input_pic->u_buffer,
+                    input_cb_origin_in_index + c * (quadrant_size >> 1) +
+                        (r * (quadrant_size >> 1)) * input_pic->u_stride,
+                    input_pic->u_stride,
+                    recon_ptr->u_buffer,
+                    blk_chroma_origin_index + c * (quadrant_size >> 1) +
+                        (r * (quadrant_size >> 1)) * recon_ptr->u_stride,
+                    recon_ptr->u_stride,
+                    (uint32_t)(quadrant_size >> 1),
+                    (uint32_t)(quadrant_size >> 1));
+
+                ctx->rec_dist_per_quadrant[c + (r << 1)] += spatial_full_dist_type_fun(
+                    input_pic->v_buffer,
+                    input_cb_origin_in_index + c * (quadrant_size >> 1) +
+                        (r * (quadrant_size >> 1)) * input_pic->v_stride,
+                    input_pic->v_stride,
+                    recon_ptr->v_buffer,
+                    blk_chroma_origin_index + c * (quadrant_size >> 1) +
+                        (r * (quadrant_size >> 1)) * recon_ptr->v_stride,
+                    recon_ptr->v_stride,
+                    (uint32_t)(quadrant_size >> 1),
+                    (uint32_t)(quadrant_size >> 1));
+            }
+        }
+    }
+}
+
