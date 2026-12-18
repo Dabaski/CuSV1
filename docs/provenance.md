@@ -2674,7 +2674,7 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   record + roadmap update (`docs/p2_close_2026-12-17.md`), not a code commit;
   next is P3 full RD.
 
-## P3 full-RD provenance (P3-1..P3-8a, 2026-12-17/18)
+## P3 full-RD provenance (P3-1..P3-9a, 2026-12-17/18)
 
 P3 replaces the fast-cost/SAD decision policy with SVT's full-RD decision
 loop (`docs/p3_full_rd_design_2026-12-17.md`). Design `8d7a217` (docs-only,
@@ -3266,9 +3266,121 @@ read/write producing the flaky SIGSEGV in "l6 cl encodeB: the intra/inter
 dispatch, the palette scaling and the convert gate" (~1/6 runs; the same
 34-cases/1,506-assertions failure was seen at P3-7b HEAD before any P3-8
 edit). Fixed at `:2395-2398` / `:2409` (at `7fc81f1`): `recon16` 12,288 B
-(y 8,192 + u 2,048 + v 2,048), `recon8` 6,144 B (y 4,096 + u 1,024 +
-v 1,024), `recon16_v` offset 8,192 + 2,048 = 10,240; assertions unchanged;
-25/25 stress runs of `l6 cl encodeB*` pass.
+  (y 8,192 + u 2,048 + v 2,048), `recon8` 6,144 B (y 4,096 + u 1,024 +
+  v 1,024), `recon16_v` offset 8,192 + 2,048 = 10,240; assertions unchanged;
+  25/25 stress runs of `l6 cl encodeB*` pass.
+
+P3-9a (`66765be`, code at `66765be`, 2026-12-18 02:01:13 -0500) landed the
+partition-search foundations and their oracle. New
+`src/l6_pipeline/md_partition.{h,cpp}` (149 lines / 7,047 B + 204 lines /
+9,930 B; +353 added non-test src lines, 307 non-blank = 134 + 173) +
+`src/l6_pipeline/tests/test_p3_9_partition.cpp` (405 lines / 18,613 B; 388
+non-blank; 4 cases / 958 assertions); 14 files, +2,238/-10. No `md_core`
+change; no driver switch-over (P3-10); 21 `.obu` + 10 raws unchanged.
+Ported functions (anchors at `66765be`):
+- `pipeline::mdp::updatePartNeighs` (`src/l6_pipeline/md_partition.cpp:40`;
+  `product_coding_loop.c:10638-10650`): the ctx `leaf_partition_na` left/top
+  byte at the square block origin (`blk_org_x/y = mi_col/mi_row << 2` via the
+  landed `cl::naLeftPtrPu` / `cl::naTopPtrPu` = `neighbor_arrays.h:194-200`,
+  4-px PU granularity); `INVALID_NEIGHBOR_DATA` (`0xFF`,
+  `md_partition.h:24`) -> 0.
+- `pipeline::mdp::testDepth` (`md_partition.cpp:56`;
+  `product_coding_loop.c:10788-10933`): the shape-set loop over `PartScan`
+  (`MdScan`: tot_shapes/shapes[PART_S]/mds_idx/bsize/is_child/split_flag),
+  the shape validity/boundary gates and the `shape_block_cnt` decrement
+  (H4/V4 `mi_row|mi_col + 3*quarter_step >= mi_rows|mi_cols`),
+  `nsBlkOffsetMd`/`nsBlkOffset128Md` block indexing, `partitionRateCost` per
+  shape, `partitionMiOffset` per-nsi origin, `rdCost(full_lambda, part_rate,
+  0)` + the per-block cost sum, the parent-rdc early exit (`part_cost >=
+  rdc`, `tested_blk` set before the break), the mid-shape break, the
+  strict-< `valid_part` update, the `copy_neigh_arrays` flag (`tot_shapes > 2
+  || split_flag || (tot_shapes > 1 && shapes[0] != PART_N)`), the save (MD ->
+  NSQ, `kMdNeighborArrayIndex -> kNsqNeighborArrayIndex`) and restore (NSQ ->
+  MD) copies through `copied_neigh_arrays`, `updateAllNeighbourArrays` on
+  `nsi + 1 < shape_block_cnt`, the `params_status == 1` reset arm select
+  (`allintra ? 1 : rtc ? 2 : 0`), the 8-bit vs 10-bit-at-MDS3 lambda fold
+  (`encoder_bit_depth > 8 && bypass_encdec && pd_pass == 1 && do_md_recon`;
+  `SVT_EFFECTIVE_HBD_MD` is the pinned 0 fold), the `slice_type != I_SLICE`
+  faster-settings gate (`kSliceISlice = 1`, reference ordinal B 0 / I 1), and
+  the `redundant_blk` / `updateRedundant` encode gate.
+- Carriers (`md_partition.h`): `PartGeom` `:35`, `PartBlk` `:44`, `PartTree`
+  `:52`, `PartScan` `:66`, `PartCallbacks` `:78`, `PartCtx` `:108`. Walls
+  travel on `PartCallbacks` (P3-4 `fullLoopFn` pattern): `resetParams` `:81`,
+  `initBlock` `:85` (`init_block_data`'s partition-observable subset:
+  blk_org_x/y, shape, blk_ptr->mds_idx), `skipProcessingNsq` `:88`,
+  `fasterMdSettingsNsq` `:91`, `updateRedundant` `:94`, `encodeBlock` `:97`
+  (`md_encode_block`), `updateAllNeighbourArrays` `:100`,
+  `copyNeighbourArrays` `:103`.
+
+Extraction/Oracle: `extract_p3rd.ps1` +22 lines (384 -> 406; `Emit-Block`
+calls 196 -> 208, `Emit-Lines-To` 4 unchanged; P3-9a comment `:378-387`, the
+12 verbatim bodies `:388-399` at `66765be`: `common_utils.c`
+`svt_aom_subsize_lookup`, `num_ns_per_shape`, `ns_blk_offset_md`,
+`ns_blk_offset_128_md`, `from_shape_to_part`; `common_utils.h`
+`get_sqr_bsize_idx`, `get_partition_subsize`, `partition_mi_offset`;
+`rd_cost.c` `svt_aom_partition_rate_cost`; `full_loop.c`
+`svt_aom_do_md_recon`; `product_coding_loop.c` `update_part_neighs`,
+`test_depth`); `svt_p3rd_gen.c` 480,948 -> 499,790 B (LF 8,606 -> 9,003;
+non-blank 7,977 -> 8,334; +397 lines); `p3rd_shims.h` 1,352 -> 1,527 lines /
+64,076 -> 72,809 B (+176/-1: PC_TREE/MdScan/`PartitionContextType`, the four
+neighbour-derived partition rate families in the rate-table shim,
+ModeDecisionContext/BlkStruct/ppcs/scs/ctx fields, `SVT_ALLINTRA`/
+`SVT_RTC_TUNE`, the record-only wall shims + fixture hooks); `main_p3rd.c`
+4,262 -> 4,838 lines / 194,117 -> 220,402 B (+576: rate families
+`:300-308`, `PartDepthCase` `:4505`, fixture state `:4291`, hooks
+`p3rd_part_reset_params` `:4315` / `p3rd_part_init_block` `:4320` /
+`p3rd_part_skip_nsq` `:4325` / `p3rd_part_faster_nsq` `:4330` /
+`p3rd_part_update_redundant` `:4334` / `p3rd_part_encode_block` `:4339` /
+`p3rd_part_update_neigh` `:4353` / `p3rd_part_copy_neigh` `:4357`,
+`emit_part_ctx` `:4363`, `emit_part_rate` `:4404`, `emit_part_depth` `:4521`,
+calls `:4834-4836`; Section 17 comment `:4239-4280`, whose banner at `:4255`
+says "part_depth x20" while 34 rows are emitted). `golden_p3rd` Section 17 =
+91 rows appended to `expected_p3rd.txt` (1,021 -> 1,112 rows / 91,495 ->
+100,566 B, first 91,495 bytes byte-identical, sha256
+`001F1E0D9BDCCB8DB5CAFDB5FAF5F6DD958F86C3636691C20356B24C9841B42A`):
+`part_ctx` 10 (1022-1031), `part_rate` 47 (1032-1078), `part_depth` 34
+(1079-1112); row table below.
+
+RED -> GREEN. `test_p3_9_partition.cpp` (4 cases / 958 assertions) was added
+to `av1_l6_pipeline_tests` before `md_partition.cpp`; the build failed at
+link:
+`test_p3_9_partition.obj : error LNK2019: unresolved external symbol "void
+__cdecl pipeline::mdp::updatePartNeighs(...)" referenced in function
+DOCTEST_ANON_FUNC_2`, `... unresolved external symbol "bool __cdecl
+pipeline::mdp::testDepth(...)" referenced in function DOCTEST_ANON_FUNC_12`,
+`av1_l6_pipeline_tests.exe : fatal error LNK1120: 2 unresolved externals`.
+First complete build: part_ctx, part_depth and the discriminators passed; two
+hand-written part_rate pins in the test were wrong (the 128x128 vert_alike
+table used for a 64x64 bottom row, and ctx 12 instead of 15 for the 64x64
+in-bounds row; measured 746 = 300 + 15*29 + 11 and 665 = 200 + 15*31); pins
+corrected, 4/4 green. GREEN: P3-9a 4/4 / 958; l6 423/423 / 562,290 (was
+419/419 / 561,326; +4 cases / 958 + 6 row-count assertions in l6); l16 P3
+filter 11/11 / 16,032 (P3-1 7/7 + P3-7b 4/4; full l16 count not reported in
+the commit message); full ctest 20/20 @ 375.19 s (l6 pipeline 70.31 s,
+l16_rdo 1.10 s). 26/26 mutations killed (table below); GATE 920,805 B / 442
+lines, `expected_rdo` 665,380 B / 6,586 lines, `expected_p2search` 60,034 B
+/ 665 rows diff 0; 21 `.obu` + 10 raws unchanged. Named fixture deviations:
+(1) partition rate tables and child costs are deterministic fixtures, not
+default-CDF-derived (real default-CDF-derived partition rate family pinned
+by the l16 `rate_est` tests + P3-7a and wired by P3-10); (2) the NSQ skip
+family, `update_redundant`, the neighbour-array updates and the sig_deriv
+config trio are record-only callbacks in Section 17 (skip family pinned by
+the A4D S2 tests, config by P3-7b; real wiring is P3-9b); (3) the 64-entry
+`blk_geom_mds` table is folded to the row's one `BlockGeom` and
+`init_block_data` is stubbed to its partition-observable subset
+(blk_org_x/y, shape, blk_ptr->mds_idx); (4) `svt_aom_do_md_recon` is extracted
+verbatim and re-derived in replay through the landed `l16_rdo::doMdRecon`;
+`hbd_md` is the pinned 0 `SVT_EFFECTIVE_HBD_MD` fold (P4-10); (5)
+`PartCtx::slice_type` uses the reference SliceType ordinal (B 0 / I 1); (6)
+8x8 boundary rows are not exercised (the reference asserts `bsize !=
+BLOCK_8X8` in the two boundary arms); (7) tie semantics: flipping only the
+early-exit `>=` -> `>` or only the update `<` -> `<=` survives because the
+other branch keeps the parent on equality; the tie is pinned jointly and
+the combined flip (M15) is killed by row 30. P3-9b (test_split_partition /
+pick_partition / from_part_to_shape / md_update_all_neighbour_arrays_multiple
+/ real NSQ-neighbour callbacks) is not started; state + plan in the design
+doc (`docs/p3_full_rd_design_2026-12-17.md:1452-1474` at `66765be`); P3-10
+stays the next switch-over slice and is not started (design `:1475`).
 
 Files touched (measured from `git show --stat`): P3-1 16 files (+2,963 /
 -40): `tools/golden_gen/{CMakeLists.txt,extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
@@ -3310,11 +3422,15 @@ P3-2b 15 files (+4,496 / -36): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,
 -19): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
 `src/l6_pipeline/{CMakeLists.txt,md_cfl.cpp,md_cfl.h,md_core.h,tests/test_p3_4_full_loop.cpp,tests/test_coding_loop_driver.cpp,tests/test_p3_2b_txb.cpp}`,
 `src/l16_rdo/tests/{test_p3_1_full_cost.cpp,test_p3_7b_mode_cfg.cpp}`,
+`docs/p3_full_rd_design_2026-12-17.md`; P3-9a `66765be` 14 files (+2,238 /
+-10): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
+`src/l6_pipeline/{CMakeLists.txt,md_partition.h,md_partition.cpp,tests/test_p3_9_partition.cpp,tests/test_p3_2b_txb.cpp,tests/test_p3_4_full_loop.cpp}`,
+`src/l16_rdo/tests/{test_p3_1_full_cost.cpp,test_p3_7b_mode_cfg.cpp}`,
 `docs/p3_full_rd_design_2026-12-17.md`.
 P3-1..P3-6 added no `.inc` extract and no XML/vcxproj edit: the CMakeLists
 additions regenerate the vcxproj on reconfigure. P3-7a adds the three `.inc`
 extracts written by `tools/extract_tx_cdfs.ps1` (two l7 tables + the oracle
-copy `tx_cdfs_ref.inc`); P3-7b/P3-8a add no `.inc` extract; still no
+copy `tx_cdfs_ref.inc`); P3-7b/P3-8a/P3-9a add no `.inc` extract; still no
 XML/vcxproj edit.
 
 One row per slice, oracle -> port -> rows -> counts:
@@ -3336,6 +3452,8 @@ One row per slice, oracle -> port -> rows -> counts:
 | P3-7b `fae3c5d` | `golden_p3rd` Section 15: `extract_p3rd.ps1` +31 lines (323 -> 354; `Emit-Block` calls 158 -> 180; +22 bodies: 20 `enc_mode_config.c` + 2 `md_config_process.c`; file table adds `enc_mode_config.c` `:50` / `md_config_process.c` `:51`, bodies `:329-350`); `p3rd_shims.h` +214 (1,048 -> 1,262 lines / 50,250 -> 59,411 B: config enums/constants, +42 pcs/ppcs/scs/frm_hdr fields, `DlfCtrls`, `CdfControls`, ref objects, `EB_MALLOC_ARRAY`); `main_p3rd.c` +856 (2,974 -> 3,830 lines / 147,368 -> 174,496 B: Section 15 banner `:2984`, `mcBase` `:3081`, `mc_emit` `:3128`, `emit_mode_cfg` `:3300`, `emit_coeff_lvl` `:3798`, calls `:4252-4253`); `svt_p3rd_gen.c` +1,328 LF lines / +54,947 B (6,752 -> 8,080 LF lines / 6,260 -> 7,497 non-blank / 399,046 -> 453,993 B LF-only); `expected_p3rd.txt` +154 (`mode_cfg` 118 at 413-530, `coeff_lvl` 36 at 531-566; 412 -> 566 rows / 44,628 -> 72,782 B sha256 `992BEB09...4882223`; 44,628-byte prefix byte-identical) | `src/l16_rdo/mode_config.{h,cpp}` (+600 / +158 added non-test src lines; pre-existing EMC2 files: `MdCfgPcs` 42 inputs, `MdCfgOut` 61 outputs, `deriveMdCfgDefault`, `deriveIntraCoeffLevel`, `deriveInterCoeffLevel` at `mode_config.cpp:8800` / `:8817` / `:8834`, carriers/declarations `mode_config.h:2334` / `:2382` / `:2437` / `:2442` / `:2444` at `7fc81f1`); new `tests/test_p3_7b_mode_cfg.cpp` (425 lines / 19,526 B at `7fc81f1`; 4 cases / 7,656 assertions; CMake +1/-1 adds it and appends `mode_config.cpp`); row-count bumps `test_p3_1_full_cost.cpp` (+8/-5) / `test_p3_2b_txb.cpp` (+4/-2) 20 -> 22 tags + `mode_cfg` 118 / `coeff_lvl` 36 | `mode_cfg` 118 rows (105 tokens = tag + case + 42 inputs + 61 outputs) + `coeff_lvl` 36 rows (9 tokens); layouts in the table below | P3-7b 4/4 / 7,656; l16_rdo 374/374 / 7,084,298; l6 411/411 / 559,337 (P3-2b filter 6/6 / 882); ctest 20/20 @ 375.93 s; 16/16 mutations killed; GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
 
 | P3-8a `7fc81f1` | `golden_p3rd` Section 16: `extract_p3rd.ps1` +30 lines (354 -> 384; `Emit-Block` calls 180 -> 196; +16 bodies: `g_uv2y`, `get_uv_mode`, `is_chroma_reference`, `av1_is_directional_mode`, `cfl_idx_to_alpha`, `clip_pixel_highbd`, `svt_aom_allow_palette`, `svt_aom_allow_intrabc`, `get_scaled_luma_q0`, `svt_cfl_predict_lbd_c`, `svt_cfl_luma_subsampling_420_lbd_c`, `svt_subtract_average_c`, `compute_cfl_ac_components`, `av1_cost_calc_cfl`, `md_cfl_rd_pick_alpha`, `svt_aom_get_intra_uv_fast_rate`; file table adds `cfl_c.c` `:52`, `intra_prediction.c` `:53`, `intra_prediction.h` `:54`, bodies `:362-377`); `p3rd_shims.h` +96/-6 (1,262 -> 1,352 lines / 59,411 -> 64,076 B: CFL constants/enums, rtcd + hbd stubs, `INTRA_INVALID`, uv-mode helpers, `MdRateEstimationContext` CFL/uv fac families, `allow_screen_content_tools`, `slice_type`, `pred_buf_q3` / `scratch_prediction_ptr`); `main_p3rd.c` +432 (3,830 -> 4,262 lines / 174,496 -> 194,117 B: Section 16 comment `:3018-3061`, `fill_cfl_rate_families` `:270`, `emit_cfl_alpha` `:3899`, `emit_cfl_predict` `:3915`, `emit_cfl_ac` `:3952`, `emit_cfl_ac_comp` `:4022`, `fl_cfl_cost_setup` `:4059`, `emit_cfl_cost` `:4085`, `emit_cfl_pick` `:4125`, `emit_cfl_uvrate` `:4157`, calls `:4254-4260`); `svt_p3rd_gen.c` +526 LF lines / +26,955 B (8,080 -> 8,606 LF lines / 7,497 -> 7,977 non-blank / 453,993 -> 480,948 B LF-only); `expected_p3rd.txt` +455 (`cfl_alpha` 256 at 567-822, `cfl_predict` 126 at 823-948, `cfl_ac` 7 at 949-955, `cfl_ac_comp` 7 at 956-962, `cfl_cost` 33 at 963-995, `cfl_pick` 6 at 996-1001, `cfl_uvrate` 20 at 1002-1021; 566 -> 1,021 rows / 72,782 -> 91,495 B sha256 `4656DB8B...282449C9`; 72,782-byte prefix byte-identical) | new `src/l6_pipeline/md_cfl.{h,cpp}` (75 lines / 3,901 B + 310 lines / 15,780 B; 385 added non-test src lines) + `md_core.h` +10 (`MdCand::cfl_alpha_idx`/`cfl_alpha_signs` `:163-164`; `FlCtx` `predBufQ3`/`scratchPrediction`/`cflItrTh`/`allowScreenContentTools`/`allowIntrabcFrame` `:334-338` at `7fc81f1`): `cflIdxToAlpha` `md_cfl.cpp:52`, `cflPredictLbd` `:64`, `cflLumaSubsampling420Lbd` `:79`, `subtractAverage` `:91`, `computeCflAcComponents` `:110`, `av1CostCalcCfl` `:136`, `mdCflRdPickAlpha` `:203`; `tests/test_p3_4_full_loop.cpp` +316/-1 (1,377 lines at `7fc81f1`; P3-8 section `:1107`; 8 cases / 1,982 assertions under the P3-8 filter); `test_coding_loop_driver.cpp` encodeB OOB fix +6/-4 (`:2395-2398` / `:2409`); row-count bumps `test_p3_1_full_cost.cpp` (+10/-2), `test_p3_2b_txb.cpp` (+10/-2), `test_p3_7b_mode_cfg.cpp` (+11/-3) 22 -> 29 tags + 7 `cfl_*` counts | `cfl_alpha` 256 (6 tokens), `cfl_predict` 126 (11), `cfl_ac` 7 (10), `cfl_ac_comp` 7 (10), `cfl_cost` 33 (14), `cfl_pick` 6 (12), `cfl_uvrate` 20 (12); layouts in the table below | P3-8 8/8 / 1,982; l6 419/419 / 561,326; l16 374/374 / 7,084,312; l6 P3-2b filter 6/6 / 889; ctest 20/20 @ 375.71 s; 16/16 mutations killed (M12/M12b survivors, M15 equivalent, reported); GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
+
+| P3-9a `66765be` | `golden_p3rd` Section 17: `extract_p3rd.ps1` +22 lines (384 -> 406; `Emit-Block` calls 196 -> 208, `Emit-Lines-To` 4 unchanged; comment `:378-387`, 12 bodies `:388-399`: `common_utils.c` `svt_aom_subsize_lookup` / `num_ns_per_shape` / `ns_blk_offset_md` / `ns_blk_offset_128_md` / `from_shape_to_part`, `common_utils.h` `get_sqr_bsize_idx` / `get_partition_subsize` / `partition_mi_offset`, `rd_cost.c` `svt_aom_partition_rate_cost`, `full_loop.c` `svt_aom_do_md_recon`, `product_coding_loop.c` `update_part_neighs` / `test_depth`); `p3rd_shims.h` +176/-1 (1,352 -> 1,527 lines / 64,076 -> 72,809 B: PC_TREE/MdScan/`PartitionContextType`, the four neighbour-derived partition rate families, ModeDecisionContext/BlkStruct/ppcs/scs/ctx fields, `SVT_ALLINTRA`/`SVT_RTC_TUNE`, record-only wall shims + fixture hooks); `main_p3rd.c` +576 (4,262 -> 4,838 lines / 194,117 -> 220,402 B: Section 17 comment `:4239-4280`, rate families `:300-308`, fixture state `:4291`, hooks `:4315-4361`, `emit_part_ctx` `:4363`, `emit_part_rate` `:4404`, `emit_part_depth` `:4521`, calls `:4834-4836`); `svt_p3rd_gen.c` +397 LF lines / +18,842 B (8,606 -> 9,003 LF lines / 7,977 -> 8,334 non-blank / 480,948 -> 499,790 B LF-only); `expected_p3rd.txt` +91 (`part_ctx` 10 at 1022-1031, `part_rate` 47 at 1032-1078, `part_depth` 34 at 1079-1112; 1,021 -> 1,112 rows / 91,495 -> 100,566 B sha256 `001F1E0D...41B42A`; 91,495-byte prefix byte-identical) | new `src/l6_pipeline/md_partition.{h,cpp}` (149 lines / 7,047 B + 204 lines / 9,930 B; 353 added non-test src lines, 307 non-blank = 134 + 173): `updatePartNeighs` `md_partition.cpp:40` (`product_coding_loop.c:10638-10650`), `testDepth` `:56` (`:10788-10933`), carriers `PartGeom` `md_partition.h:35`, `PartBlk` `:44`, `PartTree` `:52`, `PartScan` `:66`, `PartCallbacks` `:78`, `PartCtx` `:108`, walls `:81-103`; new `tests/test_p3_9_partition.cpp` (405 lines / 18,613 B; 388 non-blank; 4 cases / 958 assertions; CMake +3/-2 adds `md_partition.cpp` + the test); row-count bumps `test_p3_1_full_cost.cpp` (+6/-2) / `test_p3_2b_txb.cpp` (+6/-2) / `test_p3_7b_mode_cfg.cpp` (+6/-2) / `test_p3_4_full_loop.cpp` (+4/-1) 29 -> 32 tags + `part_ctx` 10 / `part_rate` 47 / `part_depth` 34 | `part_ctx` 10 (7 tokens = tag + case, miRow, miCol, leftByte, topByte, leftOut, aboveOut), `part_rate` 47 (10 tokens = tag + case, bsize, miRow, miCol, miRows, miCols, leftCtx, aboveCtx, p, rate), `part_depth` 34 (60 values = tag + 40 inputs + 20 outputs); layouts in the row table below | P3-9a 4/4 / 958; l6 423/423 / 562,290; l16 P3 filter 11/11 / 16,032; ctest 20/20 @ 375.19 s; 26/26 mutations killed (M15 tie + equivalents reported); GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
 
 `expected_p3rd.txt` row table at `8ffa80f` (71 rows / 10,701 B):
 
@@ -3415,6 +3533,18 @@ P3-7b appended 154 rows at 413-566, P3-8a appended 455 rows at 567-1021; the
 | `cfl_cost` | 33 | 963-995 | `av1_cost_calc_cfl` (`product_coding_loop.c:3327-3488`): 14 tokens = tag + case, bsize, leaf, alphaIdx, signs, checkDc, coeffBits, fullSsdRes, fullSsdPred, hashScratchU, hashScratchV, firstScratchU, lastScratchV; COMPONENT_CHROMA over the 32x32 DC fixture; all 8 joint signs at idx 0x00 (cases 0-7), 15 alpha magnitudes 0x11..0xFF with signs 7 (8-22), mixed pairs 0x53/0x4C/0x07/0x80/0xF1 (23-27), `check_dc=1` pair (28-29), leaves 1/2/3 (30-32) |
 | `cfl_pick` | 6 | 996-1001 | `md_cfl_rd_pick_alpha` (`product_coding_loop.c:3500-3631`): 12 tokens = tag + case, bsize, leaf, itrTh, alphaIdx, signs, bestRd, nonCflBits, nonCflDist, hashScratchU, hashScratchV; leaves 0..3 at itr_th 1 and leaves 0/1 at itr_th 2; picks (alphaIdx 17, signs 3), (33, 6), (0, 6), (2, 6); itr_th 1 and 2 pick the same on leaves 0/1; `nonCflBits`/`nonCflDist` are the `check_dc=1` pair |
 | `cfl_uvrate` | 20 | 1002-1021 | `svt_aom_get_intra_uv_fast_rate` (`rd_cost.c:476-530`, replayed by `l16_rdo::getIntraUvFastRate`): 12 tokens = tag + case, bsize, mode, uvMode, angleDelta, alphaIdx, signs, useAccurate, allowScreen, paletteKind, rate; bsize 32x32 (cases 0-15), 64x64 (16), 4x4 (17), 8x8 (18), 16x16 (19); directional/smooth/CFL uv modes; angle deltas -3..2; accurate-CFL 0/1; palette off (0) / y-only (1) / y+uv (2); `allow_screen_content_tools` 0/1 |
+
+Sections 15-17 at `66765be` (`expected_p3rd.txt` 1,112 rows / 100,566 B;
+P3-7b appended 154 rows at 413-566, P3-8a appended 455 rows at 567-1021,
+P3-9a appended 91 rows at 1022-1112; the 91,495-byte P3-8a prefix is
+byte-identical at `66765be`; sha256 chain: 1,021 rows `4656DB8B...282449C9`
+-> P3-9a `001F1E0D9BDCCB8DB5CAFDB5FAF5F6DD958F86C3636691C20356B24C9841B42A`):
+
+| tag | rows | lines | content |
+| --- | ---: | --- | --- |
+| `part_ctx` | 10 | 1022-1031 | `update_part_neighs` (`product_coding_loop.c:10638-10650`): 8 tokens = tag + case, miRow, miCol, leftByte, topByte, leftOut, aboveOut; fixture ring `left[i] = i & 0x3F`, `top[i] = (i*3+1) & 0x3F` with the selected entry replaced, pre-state 0x55; cases (3,5,3,1), (0,0,0,0), (7,9,0xFF,2), (6,4,4,0xFF), (8,11,0xFF,0xFF), (1,2,1,4), (15,31,4,4), (2,14,5,5), (12,6,0,3), (10,20,2,0); valid contexts 0..5 and INVALID left / top / both |
+| `part_rate` | 47 | 1032-1078 | `svt_aom_partition_rate_cost` (`rd_cost.c:1822-1867`): 11 tokens = tag + case, bsize, miRow, miCol, miRows, miCols, leftCtx, aboveCtx, p, rate; deterministic families `partition_fac_bits 200+ctx*31+p*7`, vert_alike `300+ctx*29+p*11`, horz_alike `400+ctx*37+p*13`, 128x128 vert_alike `500+ctx*41+p*17`, 128x128 horz_alike `600+ctx*43+p*19`; cases 0-19 in-bounds (bsize 8x8..128x128 x 4 (left,above) bit pairs with p = (bsl*4+lb*2+ab)%10), 20-43 bottom/right/both-out arms for 16..128 (p NONE/SPLIT), 44-46 <8x8 zero arm (4x4, 4x8, 8x4) |
+| `part_depth` | 34 | 1079-1112 | `test_depth` (`product_coding_loop.c:10788-10933`): 61 tokens = tag + 40 inputs (case, bsize, mi_row, mi_col, mi_rows, mi_cols, mds_idx, tot_shapes, shapes[8], is_child, split_flag, lam8, lam10, hbd_md, bit_depth, bypass, pd_pass, params_status, allintra, rtc, slice_type, parent_valid, parent_cost, parent_part, left_ctx, above_ctx, redundant_blk, copied_neigh, seed, enc_base, enc_step, redundant_ret, mdrecon_flags) + 20 outputs (do_md_recon, return, partition, rdc valid/cost, params_status, copied_neigh_arrays, sig arm, sig count, FNV-1a 64 call / encode / 48-block cost digests, tested mask, 7 counters at row[53..59]); child cost `enc_base + enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11 + seed*13) % 11)`; covers shape accumulation, parent early exit, row 30 tie (parent 2,117 == SQ RD cost 1,117+1,000; HORZ kept), row 31 mid-shape break (tested 0x30, nsi 0 only updated), bottom/right/corner bounds, H4/V4 quarter_step, 128x128 offsets, reset arms, I_SLICE gate, is_child, redundant gate, save/restore copies, 8/10-bit lambda fold, hbd_md 0 fold, rows 32/33 lambda-threshold pair |
 
 P3-1 RED / GREEN / mutations (`6bbd2f3`):
 
@@ -3645,6 +3775,42 @@ P3-8a RED / GREEN / mutations (`7fc81f1`):
 | M17 | progress += 1 -> 2 |
 | M12 / M12b | survivors, reported: `itr_th` guard `>` vs `>=` (and `+1`) survive because in all 6 pick rows c=0 improves, so progress >= 1 at c=1; the `itr_th` semantics are pinned by M16/M17 |
 | M15 | equivalent: CB call with COMPONENT_CHROMA; `av1_cost_calc_cfl` discards the Cr half of the CB call |
+
+P3-9a RED / GREEN / mutations (`66765be`):
+
+| item | evidence |
+| --- | --- |
+| RED (link) | replay added before `md_partition.cpp`: `test_p3_9_partition.obj : error LNK2019: unresolved external symbol "void __cdecl pipeline::mdp::updatePartNeighs(...)" referenced in function DOCTEST_ANON_FUNC_2`; `... unresolved external symbol "bool __cdecl pipeline::mdp::testDepth(...)" referenced in function DOCTEST_ANON_FUNC_12`; `av1_l6_pipeline_tests.exe : fatal error LNK1120: 2 unresolved externals` |
+| RED (pins) | first complete build: part_ctx, part_depth and the discriminators green; two hand-written part_rate pins wrong (128x128 vert_alike table for a 64x64 bottom row; ctx 12 for the 64x64 in-bounds row); measured 746 = 300 + 15*29 + 11 and 665 = 200 + 15*31; pins corrected at `test_p3_9_partition.cpp:255-265` |
+| GREEN | P3-9a 4 cases / 958 assertions; l6 423/423 / 562,290; l16 P3 filter 11/11 / 16,032; full ctest 20/20 @ 375.19 s |
+| M1 | above INVALID fallback dropped -> 2 failed |
+| M2 | left ctx uses the above byte -> 5 |
+| M3 | left/top ring arrays swapped -> 18 (first x/y-swap variant was a C4100 warning-as-error build failure, replaced) |
+| M4 | params_status gate inverted -> 105 |
+| M5 | allintra/rtc arm swap -> 4 |
+| M6 | copy_neigh_arrays `tot_shapes > 2` -> `> 3` -> 12 |
+| M7 | hbs `>> 1` -> `>> 2` -> 40 |
+| M8 | right-boundary shape exemption swapped -> 5 |
+| M9 | boundary shape_block_cnt decrement dropped -> 48 |
+| M10 | H4 quarter_step 3 -> 2 -> 9 |
+| M11 | 10-bit lambda `pd_pass == 1` -> 0 -> 3 |
+| M12 | lambda select swapped -> 3 |
+| M13 | block-cost accumulation dropped -> 153 |
+| M14 | early-exit gate disabled -> 125 |
+| M15 | early-exit `>=` -> `>` AND strict-< update -> `<=` -> 1 failed (row 30 partition) |
+| M16 | tested_blk set after the early-exit -> 25 |
+| M17 | redundant_blk gate inverted -> 73 |
+| M18 | neighbour-update nsi gate `<` -> `<=` -> 76 |
+| M19 | copied_neigh_arrays save gate dropped -> 18 |
+| M20 | 128x128 offset table -> normal table -> 3 |
+| M21 | I_SLICE faster_md_settings gate dropped -> 2 |
+| M22 | NSQ shape gate dropped -> 70 |
+| M23 | restore-copy nsi gate 0 -> 1 -> 20 |
+| M24 | partition ctx left/above swapped -> 20 (`md_core.cpp`) |
+| M25 | partition boundary arm swapped -> 23 (`md_core.cpp`) |
+| M26 | 128 vert arm -> normal table -> 4 (`md_core.cpp`) |
+| equivalent | flipping only the early-exit `>=` -> `>` or only the update `<` -> `<=` survives because the other keeps the parent on equality; the tie is pinned jointly and the combined flip (M15) is killed by row 30; M3's first x/y-swap variant was a C4100 warning-as-error build failure and was replaced |
+| M24-M26 | target the landed `md_core.cpp` partition rate surface, not new P3-9a code, and are counted in the 26 |
 
 P3 deviations and named follow-ups:
 - G2 world untouched: `tools/golden_gen/rdo_shims.h` keeps the reduced TX
@@ -3916,6 +4082,40 @@ P3 deviations and named follow-ups:
   +2,427/-19. P3-8a touched no l7 or l19 source/test; 21 `.obu` + 10 raws
   unchanged. Commit timestamps: P3-7b 2026-12-18 00:45:59 -0500, P3-8a
   2026-12-18 01:28:14 -0500.
+- P3-9a: (1) deterministic fixture partition rate tables + child costs (the
+  real default-CDF-derived rate family is pinned by the l16 `rate_est` tests
+  and wired P3-10); (2) the NSQ skip family / `update_redundant` /
+  neighbour-array updates / sig_deriv trio are record-only callbacks in
+  Section 17 (skip family pinned by A4D S2, config by P3-7b; wired P3-9b);
+  (3) the 64-entry `blk_geom_mds` table is folded to the row's one
+  `BlockGeom` and `init_block_data` is stubbed to its partition-observable
+  subset; (4) `svt_aom_do_md_recon` is extracted verbatim and re-derived in
+  replay through `l16_rdo::doMdRecon`; `hbd_md` is the pinned 0
+  `SVT_EFFECTIVE_HBD_MD` fold (P4-10); (5) `PartCtx::slice_type` uses the
+  reference SliceType ordinal (B 0 / I 1), older l6 carriers use other folds;
+  (6) 8x8 boundary rows are not exercised (the reference asserts `bsize !=
+  BLOCK_8X8` there); (7) tie semantics: only the joint flip (M15) is killed;
+  M24-M26 target `md_core.cpp`, not new P3-9a code. P3-9b
+  (`test_split_partition` / `svt_aom_pick_partition` / `from_part_to_shape` /
+  `md_update_all_neighbour_arrays_multiple` / `eval_sub_depth_skip_cond1` +
+  real NSQ/neighbour callbacks; PD0/LPD1 arms to P4) is not started, and
+  P3-10 is not started. Count notes: "+353 nb" is the numstat addition count
+  (`md_partition.h` 149 + `md_partition.cpp` 204; non-blank added 307 = 134 +
+  173); `svt_p3rd_gen.c` LF 8,606 -> 9,003 (+397; non-blank 7,977 -> 8,334);
+  `p3rd_shims.h` +176/-1 = 1,352 -> 1,527 LF; `main_p3rd.c` +576 = 4,262 ->
+  4,838; `extract_p3rd.ps1` +22 = 384 -> 406 with +12 `Emit-Block` calls
+  (196 -> 208) and `Emit-Lines-To` unchanged at 4; `expected_p3rd.txt` +91
+  rows = 1,021 -> 1,112 rows / 91,495 -> 100,566 B, 91,495-byte prefix
+  byte-identical, sha256 `001F1E0D...41B42A`. The P3-9a message's
+  `l16 P3 filter 11/11 / 16,032` is the only l16 count quoted (P3-1 7/7 +
+  P3-7b 4/4); the full l16 total was not reported. The Section 17 banner
+  comment at `main_p3rd.c:4255` says "part_depth x20" while the emitter
+  prints 34 rows and `expected_p3rd.txt` carries 34 (rows win; recorded, not
+  edited). Commit timestamp: 2026-12-18 02:01:13 -0500; the P3 arc spans
+  2026-12-17 into 2026-12-18. `docs/p3_full_rd_design_2026-12-17.md` is
+  1,475 lines / 106,694 B at `66765be` (1,282 / 94,039 at `7fc81f1`; P3-9a
+  +193). `l6 423/423 / 562,290` at `66765be`; P3-9a touched no l7 or l19
+  source/test; 21 `.obu` + 10 raws unchanged.
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
@@ -4694,3 +4894,49 @@ P3 deviations and named follow-ups:
     `decideInterBlock64`, `:2478` `decideInterGrid2x2`, `:2220`/`:2294`
     `chooseBestInterCandidate`, hardcodes `:1948-1955`, `main_p3rd.c:410-411`,
     `:493-494`, `:646-647`, `:2799-2802`, `rd_cost.cpp:188-189`).
+37. P3-9a scope, evidence and named limitations (`66765be`, 2026-12-18
+    02:01:13 -0500): partition search foundations. New
+    `src/l6_pipeline/md_partition.{h,cpp}` (149 + 204 lines; 353 added
+    non-test src lines, 307 non-blank = 134 + 173) + `md_core` unchanged; new
+    `tests/test_p3_9_partition.cpp` (405 lines / 388 non-blank; 4 cases /
+    958 assertions). Ported at `66765be`: `updatePartNeighs`
+    `src/l6_pipeline/md_partition.cpp:40` (`product_coding_loop.c:10638-10650`),
+    `testDepth` `:56` (`:10788-10933`); carriers `md_partition.h`: `PartGeom`
+    `:35`, `PartBlk` `:44`, `PartTree` `:52`, `PartScan` `:66`,
+    `PartCallbacks` `:78`, `PartCtx` `:108`; walls `:81-103`. Oracle:
+    `golden_p3rd` Section 17 = 91 rows (`part_ctx` 10, `part_rate` 47,
+    `part_depth` 34; `expected_p3rd` 1,021 -> 1,112 rows / 91,495 -> 100,566 B
+    sha256 `001F1E0D...41B42A`, 91,495-byte prefix byte-identical);
+    `extract_p3rd.ps1` 384 -> 406 lines (`Emit-Block` 196 -> 208; +12
+    bodies); `p3rd_shims.h` 1,352 -> 1,527 lines / 64,076 -> 72,809 B;
+    `main_p3rd.c` 4,262 -> 4,838; `svt_p3rd_gen.c` 8,606 -> 9,003 LF lines
+    (7,977 -> 8,334 non-blank) / 480,948 -> 499,790 B. Evidence: RED LNK2019
+    x2 (`updatePartNeighs` / `testDepth`) + LNK1120: 2; first complete build
+    had two wrong hand-written `part_rate` pins (746 = 300 + 15*29 + 11,
+    665 = 200 + 15*31) fixed in the test; GREEN P3-9a 4/4 / 958, l6 423/423
+    / 562,290, l16 P3 filter 11/11 / 16,032, ctest 20/20 @ 375.19 s; 26/26
+    mutations killed (M15 tie jointly pinned; only single-flip equivalents
+    survive; M24-M26 target `md_core.cpp`); GATE 442 / 920,805 B,
+    `expected_rdo` 6,586 / 665,380 B, `expected_p2search` 665 / 60,034 B,
+    21 `.obu` + 10 raws unchanged. Named limitations: deterministic partition
+    rate / child-cost fixtures; NSQ skip / update_redundant / neighbour-array
+    / sig_deriv record-only callbacks in Section 17; folded `blk_geom_mds`
+    and `init_block_data` subset; `svt_aom_do_md_recon` re-derived through
+    `l16_rdo::doMdRecon`; `hbd_md` pinned 0; reference SliceType ordinal;
+    8x8 boundary rows unexercised; tie semantics. P3-9b is not started
+    (`test_split_partition` / `pick_partition` / `from_part_to_shape` /
+    `md_update_all_neighbour_arrays_multiple` / `eval_sub_depth_skip_cond1`
+    + real NSQ/neighbour callbacks; PD0/LPD1 arms to P4; ~350-450 nb);
+    P3-10 is not started. Next: P3-9b -> P3-10 switch-over + deliberate
+    re-baseline (anchors at `66765be`: `inter_decision.cpp:1874`
+    `runStage0`, `:2384` `decideInterBlock64`, `:2478` `decideInterGrid2x2`,
+    `:2220`/`:2294` `chooseBestInterCandidate`, hardcodes `:1948-1955`;
+    `n8_w`/`n8_h` fix at `main_p3rd.c:419`, `:502`, `:655`, convention
+    `:2808-2810`, `rd_cost.cpp:188-189`; re-baseline `fc_txsz`/`fc_txsz_wrap`/
+    `full_tx` rows 4,5, `expected_rdo` Sections 14-15 30 rows + hybrid `cmp`
+    16/17 + `pi_seg`; new `dtrace9`; 21 `.obu` + 21 decode gates; Sections
+    1-13, 16-17 otherwise expected stable; `expected_p2search` expected
+    unchanged). Count note: "+353 nb" is the numstat addition count;
+    `l16 P3 filter 11/11 / 16,032` is the only l16 count quoted; the Section
+    17 banner comment at `main_p3rd.c:4255` says "part_depth x20" while 34
+    rows are emitted.
