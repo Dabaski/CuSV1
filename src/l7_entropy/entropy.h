@@ -844,19 +844,27 @@ extern const std::int32_t ebTxSizeHighUnit[TX_SIZES_ALL];
 // (entropy_coding.c:321-322: get_ext_tx_types > 1 AND base_q_idx > 0).
 // A4C3: trailing int is_inter = 0 threads through to writeTxbCoeffs (LUMA
 // tx-type only; chroma byte-identical for 0/1); default 0 reproduces HEAD.
+// P4-3: plane_mi_cols/plane_mi_rows (0 = unclamped) are the plane's mi dims
+// (luma: width/4 x height/4; chroma 4:2:0: width/8 x height/8). The reference
+// svt_aom_get_txb_ctx (:258-261) clamps the context sweep to
+// MIN(tx_unit, (aligned_plane_width - blk_org_x) >> 2) so a partial edge block
+// reads only the in-frame neighbor units; the NA update (:596-603) still
+// writes the full TU extent. 0 reproduces the pre-P4-3 behavior (all existing
+// whole-frame cells have the clamp inactive).
 void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                       const std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
                       ComponentType component_type, TxType tx_type, int base_q_idx,
-                      int is_inter = 0);
+                      int is_inter = 0, int plane_mi_cols = 0, int plane_mi_rows = 0);
 // A4C3: both read twins gain the same trailing int is_inter = 0.
+// P4-3: plane_mi_cols/plane_mi_rows mirror writeBlockCoeffs (0 = unclamped).
 int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
                     ComponentType component_type, int base_q_idx, TxType* tx_type_out,
-                    int is_inter = 0);
+                    int is_inter = 0, int plane_mi_cols = 0, int plane_mi_rows = 0);
 int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     std::int32_t* coeff, const std::int16_t* scan, TxSize tx_size,
                     BlockSize bsize, int mi_row, int mi_col,

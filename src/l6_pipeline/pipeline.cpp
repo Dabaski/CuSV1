@@ -2521,6 +2521,205 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     if (w) entropy::odEcStopEncode(w);
 }
 
+// P4-3: the generic keyframe SB-grid walk (all-NONE forced tree, one 64x64
+// leaf per superblock, DC_PRED luma + UV, skip=0 / real qindex residual).
+// This is the composed equivalent of write_modes_b's keyframe arm over the
+// landed l7 writers, decoupled from the fixed grid=1 CS4 walk above:
+//   per SB (raster order, one tile):
+//     [partition symbol at BLOCK_64X64: NONE; has_rows/has_cols from the SB
+//      origin vs the frame dims, 2-symbol gather at the right/bottom edge]
+//     [skip=0 ctx 0][kf luma DC at the neighbour-derived ctx][uv DC, cfl=0]
+//     [luma TX_64X64 chain (32x32 token domain)][U then V TX_32X32 chains]
+//   Prediction: buildIntraPredictors (DC) with the reference edge counts
+//   nTopPx = hasTop ? min(64, W-px) : 0, nLeftPx = hasLeft ? min(64, H-py) : 0
+//   and chroma nTopUv/nLeftUv = min(32, cw-uvX)/(ch-uvY) (enc_intra_prediction.c
+//   :559-562 / :489-492). Residual pixels outside the visible frame area are 0
+//   (source = prediction there), so the coded coefficients reproduce the
+//   visible recon exactly; the decoder still reconstructs the full block and
+//   clips display. Reconstruction is the decoder-side inv tx on the real
+//   prediction.
+// Supported surface: W/H multiples of 8, max(W,H) <= 256 (the DcSignLevelCoeffNa
+// above/left arrays are 64 mi units), every SB root with BOTH halves in frame
+// (has_rows = mi_row + 8 < mi_rows AND has_cols = mi_col + 8 < mi_cols). A
+// partial edge SB with >= 32 px remaining (e.g. 176 wide: 48 px) keeps both
+// flags true and codes a 64x64 leaf with the edge-clamped prediction + coeff
+// contexts; < 32 px remaining (e.g. 176x144 bottom row: 16 px) forces a
+// partition split (the reference only signals 2-symbol aliases there), which
+// is the recursive-partition / 16x16-leaf follow-up - the caller refuses it.
+// monochrome != 0: luma only (no uv symbols, no chroma residual); srcU/srcV,
+// reconU/reconV, coeffsU/V, naU/naV may be null.
+void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
+                              const pixels::Plane& srcV, pixels::Plane& reconY,
+                              pixels::Plane& reconU, pixels::Plane& reconV,
+                              std::int32_t* coeffsY, std::int32_t* coeffsU,
+                              std::int32_t* coeffsV, std::uint16_t* eobsY,
+                              std::uint16_t* eobsU, std::uint16_t* eobsV,
+                              std::int32_t qindex, entropy::AomWriter* w,
+                              entropy::EcFrameContext* fc,
+                              entropy::DcSignLevelCoeffNa* naY,
+                              entropy::DcSignLevelCoeffNa* naU,
+                              entropy::DcSignLevelCoeffNa* naV, int monochrome) {
+    const int W = srcY.width();
+    const int H = srcY.height();
+    const int sbCols = (W + 63) / 64;
+    const int sbRows = (H + 63) / 64;
+    const int cw = W / 2, ch = H / 2;
+    const int lumaMiCols = W / 4, lumaMiRows = H / 4;
+    const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
+    if (w && fc) {
+        entropy::initDefaultEcFrameContext(fc, qindex);
+        entropy::odEcEncReset(&w->ec);
+        w->allow_update_cdf = 1;  // the BSF4-fix coupling
+        w->pos = 0;
+    }
+    transforms::QuantTables qt;
+    transforms::buildQuantTables(qindex, qt);
+    std::int16_t lscan[1024], uscan[1024];
+    transforms::defaultScan32x32(lscan);  // TX_64X64 token scan (1024 positions)
+    transforms::defaultScan32x32(uscan);  // TX_32X32 chroma scan
+    std::uint8_t pAbove[64], pLeft[16];
+    memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    for (int r = 0; r < sbRows; ++r) {
+        for (int c = 0; c < sbCols; ++c) {
+            const int px = c * 64, py = r * 64;
+            const int miRow = py / 4, miCol = px / 4;
+            const int sbIdx = r * sbCols + c;
+            const bool hasTop = r > 0;
+            const bool hasLeft = c > 0;
+            // ---- partition: NONE at the 64x64 SB root (reference
+            // encode_partition_av1 has_rows/has_cols = origin + 32 < dims) ----
+            if (w && fc) {
+                const int hasRows = (py + 32) < H ? 1 : 0;
+                const int hasCols = (px + 32) < W ? 1 : 0;
+                entropy::writePartition(w, fc, entropy::BLOCK_64X64, hasRows, hasCols,
+                                        pAbove[miCol], pLeft[miRow & 15],
+                                        entropy::PARTITION_NONE);
+                entropy::updatePartitionContext(pAbove, pLeft, miRow, miCol,
+                                                entropy::BLOCK_64X64);
+                entropy::writeSkip(w, fc, 0, 0);
+            }
+            // ---- luma prediction + residual chain ----
+            const int nTopPx = hasTop ? ((W - px) < 64 ? (W - px) : 64) : 0;
+            const int nLeftPx = hasLeft ? ((H - py) < 64 ? (H - py) : 64) : 0;
+            std::uint8_t above[65] = {0};
+            std::uint8_t left[65] = {0};
+            if (hasTop)
+                for (int i = 0; i < nTopPx; ++i) above[i] = reconY.at(px + i, py - 1);
+            if (hasLeft)
+                for (int i = 0; i < nLeftPx; ++i) left[i] = reconY.at(px - 1, py + i);
+            const std::uint8_t aboveLeft =
+                (hasTop && hasLeft) ? reconY.at(px - 1, py - 1) : 0;
+            intra::NeighborContext nctx;
+            nctx.aboveMode = intra::DC_PRED;
+            nctx.leftMode = intra::DC_PRED;
+            std::uint8_t pred[4096] = {0};
+            intra::buildIntraPredictors(pred, 64, intra::DC_PRED, 0, 64, 64, aboveLeft, above,
+                                        nTopPx, 0, left, nLeftPx, 0, nctx);
+            const int vw = (W - px) < 64 ? (W - px) : 64;
+            const int vh = (H - py) < 64 ? (H - py) : 64;
+            std::int16_t residual[4096] = {0};
+            for (int y = 0; y < vh; ++y)
+                for (int x = 0; x < vw; ++x)
+                    residual[y * 64 + x] = static_cast<std::int16_t>(srcY.at(px + x, py + y) -
+                                                                     pred[y * 64 + x]);
+            // luma: TX_64X64 DCT_DCT; the emission token domain is the compacted
+            // top-left 32x32 (quantizeFp64x64Token), the inv side expands back.
+            std::int32_t cb[4096] = {0}, qc[4096] = {0}, dq[4096] = {0};
+            std::uint16_t eob = 0;
+            transforms::fwdTxfm2d64x64(residual, cb, 64, transforms::TxType::DCT_DCT);
+            std::int32_t cbTok[1024] = {0};
+            for (int r32 = 0; r32 < 32; ++r32)
+                for (int c32 = 0; c32 < 32; ++c32) cbTok[r32 * 32 + c32] = cb[r32 * 64 + c32];
+            transforms::quantizeFp64x64Token(cbTok, qt, lscan, qc, dq, &eob);
+            for (int i = 0; i < 1024; ++i) coeffsY[sbIdx * 1024 + i] = qc[i];
+            eobsY[sbIdx] = eob;
+            if (w && fc) {
+                int topCtx = 0, leftCtx = 0;
+                entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                                       hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                                       &topCtx, &leftCtx);
+                entropy::writeKfLumaMode(w, fc, entropy::BLOCK_64X64,
+                                         entropy::DC_PRED, topCtx, leftCtx, 0);
+                if (!monochrome) {
+                    entropy::writeUvMode(w, fc, 0, entropy::DC_PRED,
+                                         entropy::UV_DC_PRED);
+                }
+                entropy::writeBlockCoeffs(w, fc, naY, qc, lscan, entropy::TX_64X64,
+                                          entropy::BLOCK_64X64, eob, miRow, miCol, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                          entropy::DCT_DCT, qindex, 0, lumaMiCols, lumaMiRows);
+            }
+            {
+                std::int32_t dq64[4096] = {0};
+                for (int r32 = 0; r32 < 32; ++r32)
+                    for (int c32 = 0; c32 < 32; ++c32) dq64[r32 * 64 + c32] = dq[r32 * 32 + c32];
+                std::uint8_t blk[4096] = {0};
+                for (int i = 0; i < 4096; ++i) blk[i] = pred[i];
+                transforms::invTxfm2dAdd64x64(dq64, blk, 64, transforms::TxType::DCT_DCT);
+                for (int y = 0; y < vh; ++y)
+                    for (int x = 0; x < vw; ++x) reconY.at(px + x, py + y) = blk[y * 64 + x];
+            }
+            if (monochrome) {
+                if (eobsU) eobsU[sbIdx] = 0xFFFF;
+                if (eobsV) eobsV[sbIdx] = 0xFFFF;
+                continue;
+            }
+            // ---- chroma (U then V, one 32x32 TU each, DC_PRED) ----
+            const int uvX = px / 2, uvY = py / 2;
+            const int uvmiCol = uvX / 4, uvmiRow = uvY / 4;
+            const int nTopUv = hasTop ? ((cw - uvX) < 32 ? (cw - uvX) : 32) : 0;
+            const int nLeftUv = hasLeft ? ((ch - uvY) < 32 ? (ch - uvY) : 32) : 0;
+            const int uvw = (cw - uvX) < 32 ? (cw - uvX) : 32;
+            const int uvh = (ch - uvY) < 32 ? (ch - uvY) : 32;
+            for (int comp = 0; comp < 2; ++comp) {
+                const pixels::Plane& csrc = comp ? srcV : srcU;
+                pixels::Plane& crecon = comp ? reconV : reconU;
+                std::int32_t* ccoeffs = comp ? coeffsV : coeffsU;
+                std::uint16_t* ceobs = comp ? eobsV : eobsU;
+                entropy::DcSignLevelCoeffNa* cna = comp ? naV : naU;
+                std::uint8_t cAbove[65] = {0};
+                std::uint8_t cLeft[65] = {0};
+                if (hasTop)
+                    for (int i = 0; i < nTopUv; ++i) cAbove[i] = crecon.at(uvX + i, uvY - 1);
+                if (hasLeft)
+                    for (int i = 0; i < nLeftUv; ++i) cLeft[i] = crecon.at(uvX - 1, uvY + i);
+                const std::uint8_t cAl =
+                    (hasTop && hasLeft) ? crecon.at(uvX - 1, uvY - 1) : 0;
+                intra::NeighborContext cNctx;
+                cNctx.aboveMode = intra::DC_PRED;
+                cNctx.leftMode = intra::DC_PRED;
+                std::uint8_t cPred[1024] = {0};
+                intra::buildIntraPredictorsUv(cPred, 32, intra::UV_DC_PRED, 0, 32, 32, cAl,
+                                              cAbove, nTopUv, 0, cLeft, nLeftUv, 0, cNctx);
+                std::int16_t cRes[1024] = {0};
+                for (int y = 0; y < uvh; ++y)
+                    for (int x = 0; x < uvw; ++x)
+                        cRes[y * 32 + x] = static_cast<std::int16_t>(
+                            csrc.at(uvX + x, uvY + y) - cPred[y * 32 + x]);
+                std::int32_t cCb[1024] = {0};
+                std::int32_t cQc[1024] = {0}, cDq[1024] = {0};
+                std::uint16_t cEob = 0;
+                transforms::fwdTxfm2d32x32(cRes, cCb, 32, transforms::TxType::DCT_DCT);
+                transforms::quantizeFp32x32(cCb, qt, uscan, cQc, cDq, &cEob);
+                for (int i = 0; i < 1024; ++i) ccoeffs[sbIdx * 1024 + i] = cQc[i];
+                ceobs[sbIdx] = cEob;
+                if (w && fc) {
+                    entropy::writeBlockCoeffs(
+                        w, fc, cna, cQc, uscan, entropy::TX_32X32, entropy::BLOCK_32X32, cEob,
+                        uvmiRow, uvmiCol, 1, entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                        entropy::DCT_DCT, qindex, 0, chromaMiCols, chromaMiRows);
+                }
+                transforms::invTxfm2dAdd32x32(cDq, cPred, 32, transforms::TxType::DCT_DCT);
+                for (int y = 0; y < uvh; ++y)
+                    for (int x = 0; x < uvw; ++x)
+                        crecon.at(uvX + x, uvY + y) = cPred[y * 32 + x];
+            }
+        }
+    }
+    if (w) entropy::odEcStopEncode(w);
+}
+
 // M1-a4b: the forced-decision inter emission walk (single 64x64 4:2:0 leaf;
 // docs/m1_a4_design_2026-12-17.md sections 0, 1.1, 1.2, 5-a4b). Kept as its
 // own function (encodeFrameChromaQ is NOT refactored - its bytes are pinned by

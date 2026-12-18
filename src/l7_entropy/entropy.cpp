@@ -2527,11 +2527,21 @@ void writeBlockCoeffs(AomWriter* w, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                       BlockSize bsize, int eob, int mi_row, int mi_col,
                       int reduced_tx_set, PredictionMode intra_dir,
                       ComponentType component_type, TxType tx_type, int base_q_idx,
-                      int is_inter) {
+                      int is_inter, int plane_mi_cols, int plane_mi_rows) {
     const int tx_w_unit = static_cast<int>(ebTxSizeWideUnit[tx_size]);
     const int tx_h_unit = static_cast<int>(ebTxSizeHighUnit[tx_size]);
+    // P4-3: the reference get_txb_ctx clamp (:258-261): the context sweep only
+    // covers the in-frame units of a partial edge block. 0 = unclamped.
+    int sweep_w_unit = tx_w_unit;
+    int sweep_h_unit = tx_h_unit;
+    if (plane_mi_cols > 0 && mi_col + sweep_w_unit > plane_mi_cols) {
+        sweep_w_unit = plane_mi_cols > mi_col ? plane_mi_cols - mi_col : 0;
+    }
+    if (plane_mi_rows > 0 && mi_row + sweep_h_unit > plane_mi_rows) {
+        sweep_h_unit = plane_mi_rows > mi_row ? plane_mi_rows - mi_row : 0;
+    }
     int txb_skip_ctx = 0, dc_sign_ctx = 0;
-    getTxbCtx(&na->above[mi_col], &na->left[mi_row], tx_w_unit, tx_h_unit,
+    getTxbCtx(&na->above[mi_col], &na->left[mi_row], sweep_w_unit, sweep_h_unit,
               (component_type == COMPONENT_CHROMA) ? PLANE_TYPE_UV : PLANE_TYPE_Y, bsize, tx_size,
               &txb_skip_ctx, &dc_sign_ctx);
 
@@ -2557,11 +2567,19 @@ int readBlockCoeffs(AomReader* r, EcFrameContext* fc, DcSignLevelCoeffNa* na,
                     BlockSize bsize, int mi_row, int mi_col,
                     int reduced_tx_set, PredictionMode intra_dir,
                     ComponentType component_type, int base_q_idx, TxType* tx_type_out,
-                    int is_inter) {
+                    int is_inter, int plane_mi_cols, int plane_mi_rows) {
     const int tx_w_unit = static_cast<int>(ebTxSizeWideUnit[tx_size]);
     const int tx_h_unit = static_cast<int>(ebTxSizeHighUnit[tx_size]);
+    int sweep_w_unit = tx_w_unit;
+    int sweep_h_unit = tx_h_unit;
+    if (plane_mi_cols > 0 && mi_col + sweep_w_unit > plane_mi_cols) {
+        sweep_w_unit = plane_mi_cols > mi_col ? plane_mi_cols - mi_col : 0;
+    }
+    if (plane_mi_rows > 0 && mi_row + sweep_h_unit > plane_mi_rows) {
+        sweep_h_unit = plane_mi_rows > mi_row ? plane_mi_rows - mi_row : 0;
+    }
     int txb_skip_ctx = 0, dc_sign_ctx = 0;
-    getTxbCtx(&na->above[mi_col], &na->left[mi_row], tx_w_unit, tx_h_unit,
+    getTxbCtx(&na->above[mi_col], &na->left[mi_row], sweep_w_unit, sweep_h_unit,
               (component_type == COMPONENT_CHROMA) ? PLANE_TYPE_UV : PLANE_TYPE_Y, bsize, tx_size,
               &txb_skip_ctx, &dc_sign_ctx);
 

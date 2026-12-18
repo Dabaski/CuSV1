@@ -6,16 +6,24 @@
  * av1_gpu_enc_send_frame, complete temporal units pulled with
  * av1_gpu_enc_receive_packet, then av1_gpu_enc_destroy.
  *
- * P4-8 surface (single-frame keyframe, the existing l6 keyframe walk):
- *   - 64x64 8-bit frames, 4:2:0 or monochrome;
+ * P4-8 + P4-3 surface (single-frame keyframe):
+ *   - 64x64 8-bit 4:2:0/monochrome: the pinned l6 decision/keyframe walks
+ *     (encodeFrameChromaQ / encodeFrameAuto64x64Q) - the committed 64x64
+ *     artifacts stay byte-identical;
+ *   - P4-3 generic all-NONE keyframe SB-grid walk (encodeFrameKeyframeGridQ)
+ *     for other geometries, 8-bit 4:2:0 or monochrome: width/height multiples
+ *     of 8, max(W,H) <= 256, and every 64x64 SB root with both halves in
+ *     frame (full or >= 32-px partial edge SBs; 176x168 exercises partial
+ *     right/bottom SBs). A partial edge with < 32 px remaining (176x144,
+ *     1280x720) forces a partition split and is refused until the recursive
+ *     partition tree / 16x16 leaves land;
  *   - qindex (cfg.qp) 1..255; lossless (qp == 0) is P4-9 and is refused;
  *   - one frame per session: send_frame encodes synchronously, receive_packet
  *     returns the single complete temporal unit (TD + SPS + OBU_FRAME) once,
- *     then AV1_GPU_ENC_EOF. The multi-frame loop / slot table / RPS is P4-6;
- *     other geometries need the generic walk (P4-3).
- * Reserved (must be 0 in P4-8, refused otherwise): bitrate, crf, preset,
- * gop_size (0 or 1 accepted). The FFmpeg target's Av1GpuCfg fields are kept
- * verbatim; chroma/bit_depth are additive at the tail.
+ *     then AV1_GPU_ENC_EOF. The multi-frame loop / slot table / RPS is P4-6.
+ * Reserved (must be 0, refused otherwise): bitrate, crf, preset, gop_size
+ * (0 or 1 accepted). The FFmpeg target's Av1GpuCfg fields are kept verbatim;
+ * chroma/bit_depth/level/max_width/max_height are additive at the tail.
  */
 #ifndef CUSV1_AV1_GPU_ENC_H
 #define CUSV1_AV1_GPU_ENC_H

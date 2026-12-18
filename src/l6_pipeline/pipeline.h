@@ -281,6 +281,30 @@ void encodeFrameChromaQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                         entropy::EcFrameContext* fc, entropy::DcSignLevelCoeffNa* naY,
                         entropy::DcSignLevelCoeffNa* naU, entropy::DcSignLevelCoeffNa* naV);
 
+// P4-3: the generic keyframe SB-grid walk (all-NONE forced tree, one 64x64
+// leaf per superblock, DC_PRED luma + UV, skip=0 / real qindex residual,
+// TX_64X64 luma + TX_32X32 chroma). One tile, raster SB order. Supported:
+// W/H multiples of 8, max(W,H) <= 256, and every SB root passes the reference
+// write_modes_sb NONE validity condition (the l20 session validates the
+// geometry and refuses the rest). monochrome != 0: luma only (srcU/srcV,
+// reconU/reconV, coeffsU/V, eobsU/V, naU/naV may be null; coeffsY/eobsY sized
+// sbCols*sbRows). Outputs: coeffsY[sbIdx*1024..] = compact 32x32 token qcoeff,
+// eobsY[sbIdx]; coeffsU/V[sbIdx*1024..] + eobsU/V[sbIdx] for 4:2:0. reconY
+// holds the visible WxH frame, reconU/V the (W/2)x(H/2) chroma. Emits nothing
+// when w/fc are null (recon/coeffs still produced). Does not refactor
+// encodeFrameChromaQ (the pinned 64x64 decision walk stays byte-identical).
+void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
+                              const pixels::Plane& srcV, pixels::Plane& reconY,
+                              pixels::Plane& reconU, pixels::Plane& reconV,
+                              std::int32_t* coeffsY, std::int32_t* coeffsU,
+                              std::int32_t* coeffsV, std::uint16_t* eobsY,
+                              std::uint16_t* eobsU, std::uint16_t* eobsV,
+                              std::int32_t qindex, entropy::AomWriter* w,
+                              entropy::EcFrameContext* fc,
+                              entropy::DcSignLevelCoeffNa* naY,
+                              entropy::DcSignLevelCoeffNa* naU,
+                              entropy::DcSignLevelCoeffNa* naV, int monochrome);
+
 // M1-a4b/a4c: the forced-decision inter emission walk. lumaB = 64 (the
 // default): the single 64x64 4:2:0 leaf of docs/m1_a4_design_2026-12-17.md
 // sections 0, 1.1, 1.2, 5-a4b. lumaB = 32 (M1-a4c,

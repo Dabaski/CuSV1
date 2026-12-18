@@ -132,6 +132,37 @@ std::vector<std::uint8_t> fixtureY4mMono() {
     return makeY4mMono("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono", {d64Y()});
 }
 
+// P4-3 grid fixture: Y = (3x + 5y + 11) & 0xff; U = (7x + 3y + 29) & 0xff;
+// V = 255 - U (the same formula as the l6 generic-walk test and the
+// tools/conformance_matrix.ps1 rows).
+std::vector<std::uint8_t> gridY(int w, int h) {
+    std::vector<std::uint8_t> y((std::size_t)w * h);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) y[(std::size_t)r * w + c] = (std::uint8_t)((c * 3 + r * 5 + 11) & 0xff);
+    return y;
+}
+std::vector<std::uint8_t> gridU(int w, int h) {
+    std::vector<std::uint8_t> u((std::size_t)w * h);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) u[(std::size_t)r * w + c] = (std::uint8_t)((c * 7 + r * 3 + 29) & 0xff);
+    return u;
+}
+std::vector<std::uint8_t> gridV(const std::vector<std::uint8_t>& u) {
+    std::vector<std::uint8_t> v = u;
+    for (auto& x : v) x = (std::uint8_t)(255 - x);
+    return v;
+}
+std::vector<std::uint8_t> fixtureGridY4m420(int w, int h) {
+    const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                            " F30:1 Ip A1:1 C420";
+    const std::vector<std::uint8_t> u = gridU(w / 2, h / 2);
+    return makeY4m420(hdr, {gridY(w, h)}, {u}, {gridV(u)});
+}
+std::vector<std::uint8_t> fixtureGridY4mMono(int w, int h) {
+    const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                            " F30:1 Ip A1:1 Cmono";
+    return makeY4mMono(hdr, {gridY(w, h)});
+}
 
 }  // namespace
 
@@ -460,6 +491,14 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"level 24 (minor 4)", [](Av1GpuCfg* c) { c->level = 24; }},
         {"max_width 32 < width", [](Av1GpuCfg* c) { c->max_width = 32; }},
         {"max_width 5000", [](Av1GpuCfg* c) { c->max_width = 5000; }},
+        // P4-3 geometry refusals (the generic all-NONE walk surface).
+        {"size 30x30 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 30; c->height = 30; }},
+        {"size 65x65 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 65; c->height = 65; }},
+        {"size 130x128 (not multiple of 8)", [](Av1GpuCfg* c) { c->width = 130; c->height = 128; }},
+        {"size 1280x720 (frame max dim 256)",
+         [](Av1GpuCfg* c) { c->width = 1280; c->height = 720; }},
+        {"size 176x144 (bottom SB row has 16 px < 32)",
+         [](Av1GpuCfg* c) { c->width = 176; c->height = 144; }},
     };
     for (const BadCfg& b : bad) {
         CAPTURE(b.what);
@@ -671,6 +710,90 @@ TEST_CASE("P4-2: CLI --sps-max 1280x720 --level 40 keyframe == structural_keyfra
     std::filesystem::remove(outRecon);
 }
 
+TEST_CASE("P4-3: CLI generic keyframe geometries == committed grid artifacts") {
+    struct G {
+        int w, h;
+        bool mono;
+    };
+    static const G gs[] = {
+        {128, 64, false}, {128, 128, false}, {192, 128, false}, {176, 168, false}, {128, 64, true},
+    };
+    const std::filesystem::path dir = testDir();
+    for (const G& g : gs) {
+        CAPTURE(g.w);
+        CAPTURE(g.h);
+        CAPTURE(g.mono);
+        const std::string tag = std::to_string(g.w) + "x" + std::to_string(g.h) +
+                                (g.mono ? "_mono" : "");
+        const std::filesystem::path in = dir / ("grid_" + tag + ".y4m");
+        const std::filesystem::path outObu = dir / ("grid_" + tag + ".obu");
+        const std::filesystem::path outRecon = dir / ("grid_" + tag + "_recon.raw");
+        writeFile(in.string(), g.mono ? fixtureGridY4mMono(g.w, g.h) : fixtureGridY4m420(g.w, g.h));
+        REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--qp", "100",
+                           "--recon", outRecon.string()}),
+                   0);
+        std::vector<std::uint8_t> got, artifact, recon, raw;
+        REQUIRE(readFile(outObu.string(), &got));
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_grid_" + tag +
+                             ".obu",
+                         &artifact));
+        REQUIRE(got.size() == artifact.size());
+        for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
+        REQUIRE(readFile(outRecon.string(), &recon));
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_grid_" + tag +
+                             "_recon.raw",
+                         &raw));
+        const std::size_t wantSize =
+            g.mono ? (std::size_t)g.w * g.h : (std::size_t)g.w * g.h * 3 / 2;
+        REQUIRE(recon.size() == wantSize);
+        REQUIRE(raw.size() == wantSize);
+        for (std::size_t i = 0; i < wantSize; ++i)
+            if (recon[i] != raw[i]) FAIL("recon byte " << i << " differs from the committed raw");
+        std::filesystem::remove(in);
+        std::filesystem::remove(outObu);
+        std::filesystem::remove(outRecon);
+    }
+
+    // ABI: a non-64x64 supported geometry (176x168, partial edge SBs) goes
+    // through send_frame and reports the real recon dims.
+    {
+        Av1GpuCfg cfg{};
+        cfg.width = 176;
+        cfg.height = 168;
+        cfg.fps_num = 30;
+        cfg.fps_den = 1;
+        cfg.qp = 100;
+        cfg.gop_size = 1;
+        cfg.chroma = AV1_GPU_CHROMA_420;
+        cfg.bit_depth = 8;
+        Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+        REQUIRE(enc != nullptr);
+        const std::vector<std::uint8_t> y = gridY(176, 168);
+        const std::vector<std::uint8_t> u = gridU(88, 84);
+        const std::vector<std::uint8_t> v = gridV(u);
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, y.data(), u.data(), v.data(), nullptr, 0),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        std::vector<std::uint8_t> artifact;
+        REQUIRE(readFile(kRepo +
+                             "/src/l8_bitstream/tests/goldens/structural_keyframe_grid_176x168.obu",
+                         &artifact));
+        REQUIRE(size == artifact.size());
+        for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact[i]);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 176);
+        CHECK_EQ(rh, 168);
+        av1_gpu_enc_destroy(enc);
+    }
+}
+
 TEST_CASE("P4-8: CLI bad-input error codes") {
     const std::filesystem::path dir = testDir();
     const std::filesystem::path goodIn = dir / "good.y4m";
@@ -734,13 +857,31 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
         std::filesystem::remove(bad);
     }
-    // encode errors -> 4: unsupported geometry, multi-frame, no frames
+    // encode errors -> 4: unsupported geometry, multi-frame, no frames.
+    // 128x128 is supported since P4-3; 130x128 (not a multiple of 8) and
+    // 1280x720 (frame max dim 256 for the all-NONE walk) are refused.
     {
-        std::vector<std::uint8_t> y(128 * 128, 0), u(64 * 64, 0), v(64 * 64, 0);
+        std::vector<std::uint8_t> y(130 * 128, 0), u(65 * 64, 0), v(65 * 64, 0);
         const std::filesystem::path big = dir / "big.y4m";
-        writeFile(big.string(), makeY4m420("YUV4MPEG2 W128 H128 F30:1 C420", {y}, {u}, {v}));
+        writeFile(big.string(), makeY4m420("YUV4MPEG2 W130 H128 F30:1 C420", {y}, {u}, {v}));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", big.string(), "-o", outObu.string()}), 4);
         std::filesystem::remove(big);
+    }
+    {
+        std::vector<std::uint8_t> y(1280 * 720, 0), u(640 * 360, 0), v(640 * 360, 0);
+        const std::filesystem::path hd = dir / "hd.y4m";
+        writeFile(hd.string(), makeY4m420("YUV4MPEG2 W1280 H720 F30:1 C420", {y}, {u}, {v}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", hd.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(hd);
+    }
+    {
+        // 176x144: the bottom SB row has 16 px (< 32) -> forces a partition
+        // split (recursive tree is the follow-up); refused.
+        std::vector<std::uint8_t> y(176 * 144, 0), u(88 * 72, 0), v(88 * 72, 0);
+        const std::filesystem::path g = dir / "g176x144.y4m";
+        writeFile(g.string(), makeY4m420("YUV4MPEG2 W176 H144 F30:1 C420", {y}, {u}, {v}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(g);
     }
     {
         const std::filesystem::path two = dir / "two.y4m";

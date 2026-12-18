@@ -9,8 +9,8 @@
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
 #     64x64 coded frame) plus a synthetic IVF wrapper around the committed
-#     color32 artifact and the committed multi-frame / P4-2 artifacts with
-#     committed recon raws, verified with tools/verify_stream.ps1
+#     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
+#     artifacts with committed recon raws, verified with tools/verify_stream.ps1
 #     (decoded == encoder recon per frame/plane, libdav1d + libaom-av1);
 #   Section C - harness self-test (known-bad inputs must fail):
 #     a truncated stream rejected by decode, and a wrong recon raw rejected
@@ -59,7 +59,13 @@ function Add-Row([string]$id, [string]$cell, [string]$what, [string]$artifact, [
 
 function Cli-Check([string]$id, [string]$cell, [string]$what, [string]$streamPath, [int]$frames,
                    [string]$chroma, [string]$reconPath, [string]$extraCheck) {
-    if (-not $haveCli) {
+    Cli-CheckWH $id $cell $what $streamPath 64 64 $frames $chroma $reconPath $extraCheck $true
+}
+
+function Cli-CheckWH([string]$id, [string]$cell, [string]$what, [string]$streamPath, [int]$width,
+                     [int]$height, [int]$frames, [string]$chroma, [string]$reconPath,
+                     [string]$extraCheck, [bool]$requireCli) {
+    if ($requireCli -and -not $haveCli) {
         Add-Row $id $cell $what ([IO.Path]::GetFileName($streamPath)) '-' $frames 'CLI missing (build av1_gpu_cli)' 'SKIP'
         return
     }
@@ -67,7 +73,7 @@ function Cli-Check([string]$id, [string]$cell, [string]$what, [string]$streamPat
         Add-Row $id $cell $what ([IO.Path]::GetFileName($streamPath)) '-' $frames 'stream not produced' 'FAIL'
         return
     }
-    $out = & $psExe -NoProfile -File $verifyStream -Stream $streamPath -Width 64 -Height 64 -Frames $frames -BitDepth 8 -Chroma $chroma -ReconRaw $reconPath -Decoders libdav1d,libaom 2>&1 | Out-String
+    $out = & $psExe -NoProfile -File $verifyStream -Stream $streamPath -Width $width -Height $height -Frames $frames -BitDepth 8 -Chroma $chroma -ReconRaw $reconPath -Decoders libdav1d,libaom 2>&1 | Out-String
     $code = $LASTEXITCODE
     $lines = @(($out -split "`r?`n") | Where-Object { $_ -match '^PASS:|^FAIL:' })
     $checks = ($lines -join '; ')
@@ -275,6 +281,20 @@ Cli-Check ('B-{0:d2}' -f $b) 'cli_kf_sps720p_level40' 'av1_gpu_cli -i cs4_420.y4
 $b++
 Cli-Check ('B-{0:d2}' -f $b) 'artifact_sps720p_level40' 'committed artifact structural_keyframe_sps720p.obu (1280x720 SPS, level 4.0, 64x64 frame) vs committed CS4 F0 recon' (Join-Path $goldens 'structural_keyframe_sps720p.obu') 1 '420' $synthRecon 'recon: first 6144 B of inter_search64_ifs_recon.raw; SPS max 1280x720'
 
+# B: P4-3 generic all-NONE keyframe grid artifacts (multi-SB; 176x168 has
+# partial right/bottom edge SBs with >= 32 px remaining).
+$gridArtifacts = @(
+    @{ Tag = '128x64'; W = 128; H = 64; Chroma = '420'; Note = '2 SBs' },
+    @{ Tag = '128x128'; W = 128; H = 128; Chroma = '420'; Note = '2x2 = 4 SBs' },
+    @{ Tag = '192x128'; W = 192; H = 128; Chroma = '420'; Note = '3x2 = 6 SBs' },
+    @{ Tag = '176x168'; W = 176; H = 168; Chroma = '420'; Note = '3x3 = 9 SBs, partial right/bottom edge SBs' },
+    @{ Tag = '128x64_mono'; W = 128; H = 64; Chroma = 'mono'; Note = '2 SBs, mono' }
+)
+foreach ($ga in $gridArtifacts) {
+    $b++
+    Cli-CheckWH ('B-{0:d2}' -f $b) ('artifact_grid_' + $ga.Tag) ('committed P4-3 grid keyframe ' + $ga.Tag + ' (' + $ga.Note + '; all-NONE 64x64 leaves, DC_PRED, q100) vs committed recon raw') (Join-Path $goldens ('structural_keyframe_grid_' + $ga.Tag + '.obu')) $ga.W $ga.H 1 $ga.Chroma (Join-Path $goldens ('keyframe_grid_' + $ga.Tag + '_recon.raw')) ('recon: committed keyframe_grid_' + $ga.Tag + '_recon.raw') $false
+}
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -324,7 +344,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 21 committed artifacts (Section A) + CLI streams / synthetic IVF / committed multi-frame, P4-2 and P4-3 grid recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
