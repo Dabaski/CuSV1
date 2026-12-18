@@ -1448,7 +1448,7 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
   344528/655696/258288/1559856 and ME candidate mv 0x00040000 (0,4) ->
   0x00040008 (8,4) for candidates 4..6 (NEW_NEARESTMV/NEWMV);
   golden_rdo regenerated expected_rdo.txt: 6,615 lines, 672,981 -> 672,983
-  B, sha 53897685...4BAA -> CC0AE101...FB57E6; exactly 2 rows changed:
+  B, sha 53897685...3FDF0F -> CC0AE101...FB57E6; exactly 2 rows changed:
   line 6518 (cmp 16: 6 lumaFastDist + 6 fastCost tokens) and line 6551
   (cmp 17: 6 lumaFastDist + 3 mv + 6 fastCost + 3 fastLumaRate tokens;
   cand 3 fast cost 379,919 and chosen cost 545,849 unchanged); golden_rdo

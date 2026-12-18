@@ -94,7 +94,12 @@ above each). No golden is hand-typed.
   port pins; the first 6,585 rows are byte-identical, sha256
   `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`; live
   `golden_rdo` re-run at the P3-10 docs pass: 672,981 B / same sha256 / diff
-  0; history: 6,586 / 665,380 at P2-15b `e75d75b`, 6,582 / 664,574 at P2-15a
+  0; re-baselined again at P4-3b slice 4 `63f6f4f` (2026-12-18 07:27:00
+  -0500): 672,983 B, same 6,615 lines, sha256
+  `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6`, exactly
+  rows 6518 (cmp 16) and 6551 (cmp 17); the 672,981 B / `53897685...3FDF0F`
+  state above stays as the P3-10 history and the ledger is in the P4-3b
+  slice 4 subsection below; history: 6,586 / 665,380 at P2-15b `e75d75b`, 6,582 / 664,574 at P2-15a
   `51e0ab7`, 6,578 / 663,938 at P2-14b `47a36bb`, 6,573 / 663,011 at P2-14a
   `b19692f`, 6,569 / 662,336 at P2-13b `2fe6b64`, 6,565 / 661,202 at P2-13a
   `3c74270`; P2-15b `e75d75b` appended
@@ -642,6 +647,87 @@ above each). No golden is hand-typed.
   (single 64x64 leaf, blocked on the TX_64X64 full-loop emission-domain
   layout); depth-2 TX, rect TX, lossless gate not exercised; MD-predictor
   finding own slice. Details in the P4-3b slice 3 subsection below.
+- P4-3b slice 4 (`63f6f4f`, 2026-12-18 07:27:00 -0500) adds carried-state
+  emission for the single-leaf artifacts A, C, C2 and re-baselines G2
+  cmp 16/17; all ten searched artifacts (A, B, C, C2, D, D2, E, E2, F1, F2)
+  are now carried-state TX_MODE_SELECT streams. No emission-domain fix was
+  needed after all: the full-loop TX_64X64 quant is already in the compacted
+  32x32 token domain (`estimateTransformN2` -> `handleTransform64x64N2N4`
+  repacks rows 1..31; `defaultScan32x32` reads the 1024 token positions;
+  quant/dq are 32x32 rasters), so expand the carried 32x32 dq to a 64-stride
+  buffer for `invTxfm2dAdd64x64` and emit the carried 32x32 quant with
+  `scan32x32` / `writeBlockCoeffs(TX_64X64)`. `inter_decision.h`:
+  `decideInterCompoundBlock64` gains optional trailing `InterCarriedState*
+  carried` (`:291-293`, forwarded at `inter_decision.cpp:3195-3199`);
+  `forced_inter_driver.cpp` (+27 added / -5 deleted nb): A `:194` carrier
+  `:270-271` assemble `assembleTwoFrameTUv4(..., 64, 1)` `:298`; C/C2 shared
+  body `encodeSearchedInter3Frame` `:1444` with `gridCarried(2)` `:1516`,
+  frame 1 `decideInterBlock64` `:1518`, `fillMultiRefPlan` `:1534`/`:1625`,
+  frame 2 `decideInterCompoundBlock64` `:1609`, `h1.txModeSelect = 1` `:1646`,
+  `h2.txModeSelect = 1` `:1654`, `assembleThreeFrameTUv5` `:1658`;
+  `fillMultiRefPlan` `:1403` copies quant/dq pointers, eob y/u/v, skip,
+  txDepth into the plan (`:1425-1438`). `inter_emission.h/.cpp`:
+  `InterSearchedMultiRefPlan` carried fields `:163-191`; trailing `int skip =
+  0` on `writeSearchedInterLeafSymbols` `:45-48` (`:396-415`, `writeSkip
+  :415`) and `writeSearchedInterMultiRefLeafSymbols` `:193-194` (`:620`,
+  `writeSkip` at `:661`); `writeSearchedInterLeafTxSize` `:56-57` (`:462-467`).
+  `pipeline.cpp` single-leaf branch (lumaB==64): carried detection `:3157-3193`
+  (assert `carryTxDepth == 0` at `:3193`, guarded by `!carriedState`); TX_64X64 compact
+  chain `:3259-3288`; chroma chains `:3290-3320`; symbol block with
+  `carrySkip` `:3322-3345`; `writeSearchedInterLeafTxSize(w, BLOCK_64X64, 0,
+  carrySkip, 16, 16)` `:3346` (one txfm_partition symbol 0 for d0/skip=0;
+  context-only for skip=1); carried chains unless skip `:3342-3360`; recon =
+  wall prediction + expanded dq `invTxfm2dAdd64x64` / `invTxfm2dAdd32x32`
+  only where eob > 0 `:3377-3395`; carried skip recon = prediction. Carried
+  state: A/C frame 1 NEWMV mv(4,-32) skip=0 txDepth=0 eob y/u/v 466/56/1;
+  C frame 2 skip=1 txDepth=0 eob 0/0/0 (50/50 average prediction exact); C2
+  frame 2 skip=1 txDepth=0 eob 0/0/0 (DIFFWTD_38 prediction exact); C chosen
+  cost 440,606; C2 cand 3 fast cost 379,919 / chosen 545,849 unchanged.
+  FINDING: old fixed-chain raw != full-RD winner's recon; new A/C F1 raw
+  differs old in 1,999/6,144 bytes; fresh streams decode 12,288 B (A/C F1) /
+  18,432 B (C/C2) on libdav1d and libaom identical, 0 differing vs rebuilt
+  raw; right-column +/-1 MD-predictor finding stands separately (task-69).
+  G2 cmp 16/17 re-baseline (`tools/golden_gen/main_rdo.c` 15 changed lines,
+  net 0; `:3117-3126` cmp 16, `:3230-3240` cmp 17): C lumaFastDist
+  3711680/3720592/348496/318656/530288/3024288 ->
+  3679088/3708368/344528/310144/511664/2982720; C2 lumaFastDist
+  1834576/6279360/348496/654976/249680/1532800 ->
+  1823280/6243184/344528/655696/258288/1559856 and cands 4..6 mv
+  0x00040000 -> 0x00040008 (C cands 4..6 stay 0x00060008); expected_rdo.txt
+  6,615 lines, 672,981 -> 672,983 B, sha `53897685...3FDF0F` ->
+  `CC0AE101...FB57E6`, exactly rows 6518 (cmp 16) and 6551 (cmp 17); golden_rdo
+  reproduces the committed file byte-identically; other five goldens diff 0.
+  Ledger (6 goldens): A 201 -> 194 B sha `32FA4A99...A15D7E8`; C 218 -> 211 B
+  sha `9C2EE299...BE7859E`; C2 219 -> 212 B sha `9A80DB6A...6FEC39C2`; raws
+  A/C `B3291E2A...644BBABF` -> `B3101849...B8A3D70E`; C `F1B7E76B...F64E1D54`
+  -> `B63A201D...6D225766`; C2 `1F0D56A4...4A3276A0` -> `A663B7F4...34D5AC8`;
+  `git diff 68a919d 63f6f4f -- src/l8_bitstream/tests/goldens` = those 6
+  binaries only; 26 other `.obu` + 14 other raws unchanged; dtrace2..9
+  unmoved. Matrix doc 68 / 58 / 13,960 B sha `412BD12C...D9F274` ->
+  `377D4ED3...DBDE4` (rows A-12 `:25` 201->194, A-14 `:27` 218->211, A-15
+  `:28` 219->212; script unchanged); matrix PASS 39. RED: A `REQUIRE(194 ==
+  201)`, C `REQUIRE(211 == 218)`, C2 `REQUIRE(212 == 219)`; first re-baseline
+  run C 12 failed assertions (6 lumaFastDist + 6 fastCost; candidate fields /
+  rates unchanged), C2 18 failed (6 lumaFastDist + 3 mv 262144 vs 262152 + 6
+  fastCost + 3 fastLumaRate 8193->10149, 9785->11741, 4513->6469); all three
+  fresh streams decoded immediately. M1 (A driver `assembleTwoFrameTUv4(...,
+  64, 0)`) keeps 194 B, fails `CHECK( 0 == 2 )` at
+  `test_forced_inter_driver.cpp:268` and `CHECK( 2 == 0 )` at `:395` (2 failed
+  / 6,574 assertions); mutated stream decodes (libdav1d exit 0, 12,288 B) but
+  F1 differs 4,446/6,144; reverted. GREEN: l19 28/28 / 82,592 (-28 = A -14
+  [artifact + re-assembly TU loops 201->194 twice], C -7, C2 -7; same 28
+  cases); l6/l7/l8/cli unchanged; ctest 21/21 @ 382.52 s; verify_decode4
+  -InterSearch 64 / -InterSearchC 64 / -InterSearchM 64 / -InterSearch2 64
+  all exit 0 CONTENT 1:1; libaom null decode exit 0 every matrix row; GATE
+  920,805 B == out.txt 0 diff; golden_rdo == expected_rdo sha equal. Non-test
+  src +187 added / -51 deleted nb (net +136; added: pipeline.cpp 131,
+  forced_inter_driver.cpp 27, inter_emission.h 18, inter_emission.cpp 6,
+  inter_decision.h 3, inter_decision.cpp 2); tests +67 added / -3 deleted nb
+  (2 files: test_forced_inter_driver.cpp +32/-2, test_p2_12_compound_artifact.cpp
+  +35/-1); main_rdo.c 15 changed lines (net 0); cumulative P4 non-test src
+  added 3,478 + 187 = 3,665 nb. Handoff: MD-predictor parity slice (task-69 /
+  P4-3c in flight), txDepth-2 chains, rect TX, lossless gate; then P4-4/P4-6/
+  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
 
 ## Regeneration
 
@@ -763,7 +849,7 @@ build\golden_gen\Release\golden_p4lvl.exe        # diff vs expected_p4lvl.txt (5
 
 | P4-3 tail recursive keyframe partition tree (no new extract): `svt_aom_write_modes_sb` (entropy_coding.c:5423-5551) + `encode_partition_av1` (`:932-981`, 64x64 NONE iff `has_rows && has_cols` else SPLIT; 32x32 SPLIT; 16x16 NONE), `ec_update_neighbors` (`:4156-4179` / `neighbor_arrays.h:194-200`, full-frame partition context), `svt_aom_filter_intra_allowed` (`:5047-5059`, only the zero flag at 16x16), cfl_allowed at 16x16 (`:5032`); no generator change (P4-3 tail adds no golden rows). | `src/l6_pipeline/pipeline.{h,cpp}`: forced recursive tree `encodeKeyframeGridNode` (64 -> SPLIT -> 32 SPLIT -> 16x16 NONE, gathered 2-symbol aliases, both-false symbol-less SPLIT), 16x16 leaf (`[skip=0][kf DC][uv DC cfl=1][filter-intra flag 0][TX_16X16 luma][U,V TX_8X8]`), `updatePartitionContextFull` (full-height left array), `keyframeGridGeometryValid`/`keyframeGridLeafCount` (multiples of 8, max 4096; 48x48/64x80/80x64/64x96/176x144/1280x720/32x32 admitted; 72x64/64x72 refused), `DcSignLevelCoeffNaWide` (`<1024>`); `src/l7_entropy/entropy.{h,cpp}`: `DcSignLevelCoeffNaT<N>` (`<64>` = 128 B unchanged), `writeBlockCoeffs`/`readBlockCoeffs<64>` + `<1024>` template instantiations, `updatePartitionContextFull`; `src/l20_api/av1_gpu_enc.cpp` (`genericGeometrySupported` delegates to the predicate; `runKeyframeGrid`; recon dims) + `tools/cli/cli_main.cpp` (usage/refusals); no generator files or golden rows; +2 `.obu` + 2 raws (176x144 7,315 B, 1280x720 241,216 B), matrix B-14/B-15; totals 29 `.obu` + 17 raws. | composed equivalent over the landed l7 writers; no compiled-SVT `write_modes_sb` symbol oracle: recursive independent l7 read-back (7 cases / 4,590 assertions: 16x16 `[filter_intra flag 0][TX_16X16][TX_8X8]` reader + per-leaf coeff compare) + `ecFrameCdfsEqual` + full-tile `odEcDecTell` + ffmpeg 8.0.1 libdav1d/libaom decode-and-recon equality (176x144 38,016 B and 1280x720 1,382,400 B, 0 differing). See the P4-3 tail subsection below and `docs/provenance.md` item 45. |
 
-| P4-3b tx-size / txfm-partition writers + carried-state inter emission (no new extract in the port): `write_tx_size_vartx` + `txfm_partition_update` + `txfm_partition_context` + `av1_code_tx_size` inter arm + `tx_mode_select` (entropy_coding.c:4427-4722; tables `eb_sub_tx_size_map` / `blocksize_to_txsize` common_utils.c:73-88 / :214-237; the header `write_uncompressed_header_obu` :3294-3637 was already extracted) | `src/l7_entropy/inter_symbols.{h,cpp}` (+293 nb: `TxfmCtx`, `maxBlockWide`/`maxBlockHigh`, `txfmPartitionUpdate`/`txfmPartitionContext`, `writeTxSizeVartx`, `setTxfmCtxs`, `getTxSizeContext`, `writeSelectedTxSize`, `codeTxSizeInter`; tables `:1234-1264`, writers `:1318-1460`); `src/l6_pipeline/inter_emission.{h,cpp}` (`writeSearchedInterLeafTxSize`/`writeSearchedInterGridLeafTxSize`, skip grid, carried skip/tx-size/txType/EOB/coeff chains), `inter_decision.{h,cpp}` (`InterCarriedState`, `fillClBlk` carrier copy), `pipeline.cpp` carried path (`:3354-3361` at `03c417d`); `src/l8_bitstream/bitstream.{h,cpp}` + `stream_writer.{h,cpp}` (`InterFrameHeaderParams.txModeSelect`, `FrameConfig.txModeSelect`, `writeInterFrameHeaderV4Tx`, `assembleTwoFrameTUv4(..., txModeSelect)`) | slice 1 `c1d6ca4` (l7 writers + oracle 2 cases / 10,010 assertions; l7 110/110 / 108,250); slice 2 `03c417d` (artifact B re-baseline 236 -> 209 B sha `54E66FE7...A9ACB26`, raw `30ABD04D...561DD7`; TX_MODE_SELECT + carried skip/txDepth/txType/EOB/coeffs + recon rebuilt from carried dq; both decoders 0 differing; MD-predictor finding recorded). Six goldens unchanged; 28 other `.obu` + 16 other raws unchanged. See the P4-3b subsections below and `docs/provenance.md` item 46. |
+| P4-3b tx-size / txfm-partition writers + carried-state inter emission (no new extract in the port): `write_tx_size_vartx` + `txfm_partition_update` + `txfm_partition_context` + `av1_code_tx_size` inter arm + `tx_mode_select` (entropy_coding.c:4427-4722; tables `eb_sub_tx_size_map` / `blocksize_to_txsize` common_utils.c:73-88 / :214-237; the header `write_uncompressed_header_obu` :3294-3637 was already extracted) | `src/l7_entropy/inter_symbols.{h,cpp}` (+293 nb: `TxfmCtx`, `maxBlockWide`/`maxBlockHigh`, `txfmPartitionUpdate`/`txfmPartitionContext`, `writeTxSizeVartx`, `setTxfmCtxs`, `getTxSizeContext`, `writeSelectedTxSize`, `codeTxSizeInter`; tables `:1234-1264`, writers `:1318-1460`); `src/l6_pipeline/inter_emission.{h,cpp}` (`writeSearchedInterLeafTxSize`/`writeSearchedInterGridLeafTxSize`, skip grid, carried skip/tx-size/txType/EOB/coeff chains), `inter_decision.{h,cpp}` (`InterCarriedState`, `fillClBlk` carrier copy), `pipeline.cpp` carried path (`:3354-3361` at `03c417d`); `src/l8_bitstream/bitstream.{h,cpp}` + `stream_writer.{h,cpp}` (`InterFrameHeaderParams.txModeSelect`, `FrameConfig.txModeSelect`, `writeInterFrameHeaderV4Tx`, `assembleTwoFrameTUv4(..., txModeSelect)`) | slice 1 `c1d6ca4` (l7 writers + oracle 2 cases / 10,010 assertions; l7 110/110 / 108,250); slice 2 `03c417d` (artifact B re-baseline 236 -> 209 B sha `54E66FE7...A9ACB26`, raw `30ABD04D...561DD7`; TX_MODE_SELECT + carried skip/txDepth/txType/EOB/coeffs + recon rebuilt from carried dq; both decoders 0 differing; MD-predictor finding recorded); slice 3 `68a919d` (D, D2, E, E2, F1, F2 re-baselined in place to 225/261/962/1,165/209/307 B + 6 raws; B 209 B; 23 other `.obu` + 11 other raws unchanged; six goldens diff 0); slice 4 `63f6f4f` (single-leaf A, C, C2 carried-state emission: A/C frame 1 skip=0 txDepth=0 eob 466/56/1, C/C2 frame 2 skip=1 eob 0/0/0; all ten searched artifacts now TX_MODE_SELECT; A/C/C2 re-baselined to 194/211/212 B sha `32FA4A99...`/`9C2EE299...`/`9A80DB6A...` + raws `B3101849...`/`B63A201D...`/`A663B7F4...`; 26 other `.obu` + 14 other raws unchanged; G2 cmp 16/17 re-baseline: expected_rdo 672,981 -> 672,983 B sha `CC0AE101...FB57E6`, rows 6518/6551; other five goldens diff 0; matrix 39; MD-predictor finding still open, task-69). See the P4-3b slices 1-4 subsections below and `docs/provenance.md` items 46/47/48. |
 
 Second documented deviation (EC0): the WORDS_BIGENDIAN `#if` guard around the
 HToLE/HToBE macro family (bitstream_unit.h:148-164) is dropped; the
@@ -1199,16 +1285,61 @@ that file - currently **442/442 lines identical**, covering (re-measured
   `CHECK( 0 == 2 )` at `test_p2_13_obmc_artifact.cpp:116` (1 failed / 6,414);
   mutated stream decodes but F1 differs 2,422/6,144. Next: A + C/C2
   single-leaf carried slice (in flight) -> MD-predictor slice -> P4-4...
+- P4-3b slice 4 guards at `63f6f4f` (2026-12-18 07:27:00 -0500; Lead-verified
+  at the commit: six goldens diff 0 with rdo now 672,983 B / 6,615 lines sha
+  `CC0AE101...FB57E6`, 29 `.obu` + 17 raws clean with A 194 B / C 211 B /
+  C2 212 B and the three new raws, `-InterSearch 64` / `-InterSearchC 64` /
+  `-InterSearchM 64` / `-InterSearch2 64` exit 0 CONTENT 1:1, matrix re-run
+  PASS 39, ctest `-R cli|l7_entropy|l8_bitstream|l19_encoder` 4/4; this docs
+  pass re-hashed the committed blobs and ran the four decode gates live -
+  all exit 0 CONTENT 1:1, libaom == libdav1d - while full ctest/matrix/l19
+  and golden_rdo are commit-message/Lead measured): six golden oracles diff
+  0 - GATE 442 / 920,805 B sha `8F022E82...AB7C2B`; rdo 6,615 / 672,983 B sha
+  `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6` (was
+  672,981 B / `53897685...3FDF0F`; rows 6518/6551); p2search 665 / 60,034 B
+  sha `1873FD26...025959`; p3rd 1,154 / 118,071 B sha `E8D2572B...C510DA`;
+  p4hdr 13 / 1,261 B sha `1AC9FC80...0C677A`; p4lvl 52 / 2,462 B sha
+  `5C281624...63A75E15`. 29 `.obu` + 17 raws at `63f6f4f` (same counts): A
+  `structural_inter_search64.obu` 201 -> 194 B sha `32FA4A99...A15D7E8`; C
+  `structural_inter_search64_compound.obu` 218 -> 211 B sha
+  `9C2EE299...BE7859E`; C2 `structural_inter_search64_masked.obu` 219 ->
+  212 B sha `9A80DB6A...6FEC39C2`; raws `inter_search64_recon.raw` (A and C
+  F1) `B3291E2A...644BBABF` -> `B3101849...B8A3D70E`;
+  `inter_search64_compound_recon.raw` (C F2) `F1B7E76B...F64E1D54` ->
+  `B63A201D...6D225766`; `inter_search64_masked_recon.raw` (C2 F2)
+  `1F0D56A4...4A3276A0` -> `A663B7F4...34D5AC8`; 26 other `.obu` + 14 other
+  raws, 9 keyframes and forced `structural_inter_64*` byte-identical (`git
+  diff 68a919d 63f6f4f -- src/l8_bitstream/tests/goldens` = those 6 binaries
+  only); dtrace2..9 unmoved. Matrix doc 68 / 58 / 13,960 B sha
+  `377D4ED32E3542F0EF02A148FE563334966D6B6846FF98F5D812C5A96BDDBDE4` (rows
+  A-12 `:25` 194, A-14 `:27` 211, A-15 `:28` 212; was `412BD12C...D9F274`);
+  script unchanged; matrix `PASS 39 FAIL 0 SKIP 0` (A 21, B 15, C 3).
+  `golden_rdo` reproduces expected_rdo byte-identically (commit message/Lead;
+  not re-run at this docs pass). l19 28/28 / 82,592 (was 82,620 at `68a919d`;
+  -28 = A -14, C -7, C2 -7; T - worktree l19 exe may be rebuilt for in-flight
+  P4-3c); l6 432/432 / 571,836, l7 110/110 / 108,250, l8 51/51 / 7,774, cli
+  10/10 / 281,462 unchanged; ctest 21/21 @ 382.52 s (T; 379.31 s at `68a919d`).
+  M1 (A driver `tx_mode_select=0`): header byte 178 0x02 -> 0x00, 194 B TU
+  unchanged, `CHECK( 0 == 2 )` at `test_forced_inter_driver.cpp:268` and
+  `CHECK( 2 == 0 )` at `:395` (2 failed / 6,574); mutated stream decodes
+  12,288 B but F1 differs 4,446/6,144. Non-test src +187 added / -51 deleted
+  nb; cumulative P4 3,665 nb. Next: A + C/C2 completed here - remaining
+  P4-3b = MD-predictor parity (task-69 / P4-3c, in flight), txDepth-2
+  chains, rect TX, lossless gate; then P4-4/P4-6/P4-5/P4-9/P4-10/P4-12.
 
 ## P2 subpel-search, inter-rate, inter fast-cost, curvfit, model_rd and inter-decision goldens (P2-1..P2-16, 2026-12-17)
 
-NOTE (current state at `68a919d`): the P2-13a/P2-13b/P2-14a/P2-14b/P2-15a/
-P2-15b artifact records below (and the P4-11 "measured" matrix table) quote
-the sizes/shas as landed at their own commits. Artifacts D, D2, E, E2, F1,
-F2 were re-baselined at P4-3b slice 2 (`03c417d`, B only) and slice 3
-(`68a919d`, D..F2 carried-state streams): current sizes/shas and the full
-old->new ledger are in the P4-3b slice 2 and slice 3 subsections below (and
-`docs/provenance.md` items 46/47); the old values here stay as history.
+NOTE (current state at `63f6f4f`): the P2-10b/P2-12b/P2-12d and
+P2-13a..P2-15b artifact records below (and the P4-11 "measured" matrix table)
+quote the sizes/shas as landed at their own commits. Artifacts B, D, D2, E,
+E2, F1, F2 were re-baselined at P4-3b slice 2 (`03c417d`) and slice 3
+(`68a919d`), and A, C, C2 at slice 4 (`63f6f4f`); all ten searched artifacts
+are carried-state TX_MODE_SELECT streams, and `expected_rdo.txt` was
+re-baselined to 672,983 B / 6,615 lines at slice 4 (cmp 16/17, rows 6518 and
+6551). Current sizes/shas and the full old->new ledgers are in the P4-3b
+slice 2, slice 3 and slice 4 subsections below (and `docs/provenance.md`
+items 46/47/48); the old values here and in the P3/P4 histories stay as
+history.
 
 - G4c/G4d `golden_p2search` (`extract_p2search.ps1`, `p2search_shims.h`,
   `main_p2search.c` includes `svt_p2search_gen.c`, output diffed against
@@ -5617,8 +5748,9 @@ lines / 1,381 non-blank / 128,079 B at `4d79008`, P4-2 +118 / P4-3 +177;
 lines / +196 non-blank; 1,931 lines / 1,778 non-blank / 155,136 B at
 `03c417d`, P4-3b +217 lines / +201 non-blank = slice 1 +83 lines / +76 nb,
 slice 2 +134 lines / +125 nb; 2,018 lines / 1,856 non-blank / 160,439 B at
-`68a919d`, P4-3b slice 3 +87 lines / +78 nb; P4-3b total +304 lines / +279
-nb).
+`68a919d`, P4-3b slice 3 +87 lines / +78 nb; 2,154 lines / 1,981 non-blank /
+168,484 B at `63f6f4f`, slice 4 +136 lines / +125 nb; P4-3b total +440 lines
+/ +404 nb).
 Three slices landed before the P4-1/P4-8/P4-11 docs pass: P4-1 `56afbc2`
 (header parameterization), P4-8 `58afb59` (Av1GpuEnc C ABI + av1_gpu_cli)
 and P4-11 `4ccbca6` (decode conformance matrix harness). None of them moves
@@ -5702,6 +5834,59 @@ leaf; TX_64X64 carried quant in the compact 32x32 token domain via
 32x32 raster -> expand to 64-stride + `invTxfm2dAdd64x64`, emit quant via
 `scan32x32` + `writeBlockCoeffs(TX_64X64)`) -> MD-predictor fix slice ->
 P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+
+One more slice landed after the slice 3 docs pass: P4-3b slice 4 `63f6f4f`
+(2026-12-18 07:27:00 -0500; carried-state emission for the single-leaf
+artifacts A, C, C2 + G2 cmp 16/17 re-baseline - all ten searched artifacts
+(A, B, C, C2, D, D2, E, E2, F1, F2) are now carried-state TX_MODE_SELECT
+streams). KEY CORRECTION to the earlier P3-10 handoff note: the full-loop
+TX_64X64 quant is ALREADY in the compacted 32x32 token domain
+(`estimateTransformN2` -> `handleTransform64x64N2N4` repacks rows 1..31 into
+the first 32x32 indices; `defaultScan32x32` reads the 1024 token positions;
+quant/dq are 32x32 rasters), so NO emission-domain fix was needed: expand
+the carried 32x32 dq into a 64-stride buffer for `invTxfm2dAdd64x64` and emit
+the carried 32x32 quant with `scan32x32` / `writeBlockCoeffs(TX_64X64)`.
+A/C frame 1 share the single 64x64 leaf (NEWMV (4,-32), pred (0,0), drl 0,
+LAST; skip=0, txDepth=0, eob y/u/v 466/56/1, cntNz 466); C/C2 frame 2 are
+skip=1, txDepth=0, eob 0/0/0 (exact average / DIFFWTD_38 prediction), chosen
+decisions unchanged. FINDING: the old fixed-chain raw was NOT the full-RD
+winner's recon - new A/C frame 1 raw (decode-side recon) differs from the
+old raw in 1,999/6,144 bytes; fresh streams decode 12,288 B (A/C F1) and
+18,432 B (C/C2) on libdav1d and libaom identical, decoded F1 == new raw
+0/6,144; the slice-2 right-column +/-1 MD-predictor finding stands
+separately (task-69 / P4-3c). G2 re-baseline: C2 frame-2 source = DIFFWTD_38
+blend of carried F1 recon, C frame-2 source = average of carried F1 recon;
+`tools/golden_gen/main_rdo.c` cmp 16/17 hybrid constants updated (C lumaFastDist
+3,711,680/3,720,592/348,496/318,656/530,288/3,024,288 ->
+3,679,088/3,708,368/344,528/310,144/511,664/2,982,720; C2
+1,834,576/6,279,360/348,496/654,976/249,680/1,532,800 ->
+1,823,280/6,243,184/344,528/655,696/258,288/1,559,856; C2 cands 4..6 ME mv
+0x00040000 (0,4) -> 0x00040008 (8,4)); `expected_rdo.txt` 6,615 lines,
+672,981 -> 672,983 B, sha `53897685...3FDF0F` -> `CC0AE101...FB57E6`,
+exactly rows 6518 (cmp 16) and 6551 (cmp 17); golden_rdo reproduces the file
+byte-identically; all other goldens diff 0. Re-baseline ledger: A 201 -> 194 B
+sha `32FA4A99...A15D7E8`; C 218 -> 211 B sha `9C2EE299...BE7859E`; C2 219 ->
+212 B sha `9A80DB6A...6FEC39C2`; raws A/C `B3101849...B8A3D70E`, C
+`B63A201D...6D225766`, C2 `A663B7F4...34D5AC8`; matrix rows A-12 194,
+A-14 211, A-15 212; 26 other `.obu` + 14 other raws unchanged; dtrace2..9
+unmoved. RED: A `REQUIRE(194 == 201)`, C `REQUIRE(211 == 218)`, C2
+`REQUIRE(212 == 219)`; first re-baseline run C 12 failed (6 lumaFastDist + 6
+fastCost), C2 18 failed (6 lumaFastDist + 3 mv 262144 vs 262152 + 6 fastCost
++ 3 fastLumaRate 8193->10149, 9785->11741, 4513->6469); M1 (A driver
+`assembleTwoFrameTUv4(..., 64, 0)`) keeps the 194 B TU, fails `CHECK(0 == 2)`
+at `test_forced_inter_driver.cpp:268` and `CHECK(2 == 0)` at `:395` (2
+failed / 6,574), mutated stream decodes but F1 differs 4,446/6,144. GREEN:
+l19 28/28 / 82,592 (-28 = A -14, C -7, C2 -7); l6/l7/l8/cli unchanged; full
+ctest 21/21 @ 382.52 s; `-InterSearch/-InterSearchC/-InterSearchM/
+-InterSearch2 64` all exit 0 CONTENT 1:1; matrix PASS 39; GATE 920,805 B
+diff 0; golden_rdo == expected_rdo sha equal. Non-test src +187 added (net
++136; +131 pipeline.cpp, +27 forced_inter_driver.cpp, +18 inter_emission.h,
++6 inter_emission.cpp, +3 inter_decision.h, +2 inter_decision.cpp); tests +67
+(2 files); `main_rdo.c` 15 changed lines (net 0); cumulative P4 non-test src
+added 3,478 + 187 = 3,665 nb. Handoff: MD-predictor parity slice (task-69 in
+flight; moves dtrace9/dtrace2..8 + likely decisions/costs/artifacts),
+txDepth-2 chains, rect TX, lossless gate; then P4-4/P4-6/P4-5/P4-9/P4-10/
+P4-12 -> P5 -> P6 -> P7.
 
 ### P4-1 header parameterization (`56afbc2`, 2026-12-18 04:22:55 -0500)
 
@@ -6014,7 +6199,7 @@ FAIL 0 SKIP 0`, exit 0 (Section A 21, Section B 6, Section C 3).
 
 | section | rows | measured |
 | --- | --- | --- |
-| A: committed artifacts | A-01..A-21 | 21/21 `verify_decode4` exit 0 (mono keyframes 1 `CONTENT 1:1` line each: A-01 66 B, A-02 33 B, A-03 30 B, A-04 43 B, A-05 440 B; color 4 lines: A-06 214 B, A-07 161 B, A-08 136 B, A-09 165 B; inter 7 lines for 2-frame / 10 for 3-frame: A-10 198 B, A-11 167 B, A-12 201 B, A-13 236 B (the P4-11 measurement; re-baselined to 209 B at P4-3b `03c417d`, see the P4-3b ledger), A-14 218 B, A-15 219 B, A-16 272 B, A-17 301 B, A-18 1,630 B, A-19 1,724 B, A-20 234 B, A-21 323 B (the P4-11 measurements; A-16..A-21 are re-baselined at P4-3b `68a919d` to 225 / 261 / 962 / 1,165 / 209 / 307 B - see the slice 3 ledger)); 21/21 libaom-av1 null decode exit 0; aomdec absent -> SKIP on all rows and in the header |
+| A: committed artifacts | A-01..A-21 | 21/21 `verify_decode4` exit 0 (mono keyframes 1 `CONTENT 1:1` line each: A-01 66 B, A-02 33 B, A-03 30 B, A-04 43 B, A-05 440 B; color 4 lines: A-06 214 B, A-07 161 B, A-08 136 B, A-09 165 B; inter 7 lines for 2-frame / 10 for 3-frame: A-10 198 B, A-11 167 B, A-12 201 B, A-13 236 B (the P4-11 measurement; re-baselined to 209 B at P4-3b `03c417d`, see the P4-3b ledger), A-14 218 B, A-15 219 B (A-12/A-14/A-15 re-baselined at P4-3b `63f6f4f` to 194 / 211 / 212 B, see the slice 4 ledger), A-16 272 B, A-17 301 B, A-18 1,630 B, A-19 1,724 B, A-20 234 B, A-21 323 B (the P4-11 measurements; A-16..A-21 are re-baselined at P4-3b `68a919d` to 225 / 261 / 962 / 1,165 / 209 / 307 B - see the slice 3 ledger)); 21/21 libaom-av1 null decode exit 0; aomdec absent -> SKIP on all rows and in the header |
 | B: CLI + synthetic IVF + F1/F2 | B-01..B-06 | B-01 `.obu` 165 B artifact-identical to `structural_keyframe_color32.obu`; B-02 `.ivf` 209 B = 32+12+TU; B-03 mono `.obu` 440 B artifact-identical to `structural_keyframe_d64.obu`; B-04 synthetic IVF 209 B; B-05 F1 234 B (209 B at P4-3b `68a919d`) / B-06 F2 323 B (307 B at `68a919d`) (2 frames each; sizes at P4-11): libdav1d + libaom decoded per frame/plane diffs 0 (6,144 B 420 / 4,096 B mono / 12,288 B 2-frame) |
 | C: known-bad self-tests | ST-01..ST-03 | ST-01 truncated stream (first 100 B of `cs4_420.obu`) -> exit 3; ST-02 wrong recon raw (byte 0 flipped) -> exit 6; ST-03 non-AV1 input (`cs4_420.y4m` passed as `-Stream`) -> exit 6; all three expected nonzero and PASS |
 
@@ -7021,6 +7206,162 @@ TX_64X64 carried quant lives in the compact 32x32 token domain
 quant via `scan32x32` + `writeBlockCoeffs(TX_64X64)`) - recorded as the next
 slice; all facts above verified at `68a919d` blobs.
 
+### P4-3b slice 4 carried-state emission for the single-leaf artifacts A, C, C2 + G2 cmp 16/17 re-baseline (`63f6f4f`, 2026-12-18 07:27:00 -0500)
+
+All remaining searched artifacts now emit the full-RD winner's carried TX
+state: all ten searched artifacts (A, B, C, C2, D, D2, E, E2, F1, F2) are
+carried-state TX_MODE_SELECT streams. The single 64x64 leaf path (A, C
+frame 1, C/C2 frame 2) was the old fixed residual recomputation; and,
+contrary to the P3-10 handoff note, the full-loop TX_64X64 quant is ALREADY
+in the compacted 32x32 token domain (`estimateTransformN2` ->
+`handleTransform64x64N2N4` repacks rows 1..31 into the first 32x32 indices;
+`defaultScan32x32` reads the 1024 token positions; quant and dq are 32x32
+rasters), so NO emission-domain fix was needed: expand the carried 32x32 dq
+into a 64-stride buffer for `invTxfm2dAdd64x64` and emit the carried 32x32
+quant with `scan32x32` / `writeBlockCoeffs(TX_64X64)`. Commit 18 files
++431/-93 lines (6 goldens, 2 l19 test files, 6 l6 files, `forced_inter_driver.cpp`,
+`main_rdo.c`, `expected_rdo.txt`, design doc, matrix doc); non-test src +187
+added / -51 deleted nb (net +136); tests +67 added / -3 deleted nb;
+`main_rdo.c` 15 changed lines (net 0); design +155/-19 lines (+144/-19 nb);
+matrix doc +3/-3 lines/nb; cumulative P4 non-test src added 3,665 nb.
+
+| file | lines / non-blank / bytes | delta (added/deleted nb) | anchors at `63f6f4f` |
+| --- | --- | --- | --- |
+| `src/l6_pipeline/pipeline.cpp` | 3,996 / 3,759 / 209,731 | +131/-35 nb | single-leaf carried detection `:3157-3193` (assert `carryTxDepth == 0` at `:3193`, guarded by `!carriedState`); TX_64X64 compact chain `:3259-3288`; chroma chains `:3290-3320`; symbol block with `carrySkip` `:3322-3345`; tx-size `:3346`; carried chains `:3342-3360`; recon `:3377-3395`; grid path `:3454`/`:3579` (unchanged) |
+| `src/l6_pipeline/inter_decision.h` | 424 / 401 / 21,126 | +3/-1 nb | `InterCarriedState` `:258-273`; `decideInterBlock64` `:282-284`; `decideInterCompoundBlock64` `:290-293`; `decideInterGrid2x2` `:338-339` |
+| `src/l6_pipeline/inter_decision.cpp` | 3,485 / 3,319 / 157,425 | +2/-2 nb | `fillClBlk` carried `:2790`/`:2882-2908`; `decideInterBlock64` `:3145`; `decideInterCompoundBlock64` `:3195-3199` (forwards carried to `:3145`) |
+| `src/l6_pipeline/inter_emission.h` | 209 / 200 / 12,827 | +18/-2 nb | `writeSearchedInterLeafSymbols` trailing `int skip = 0` `:45-48` (comment `:49-50`); `writeSearchedInterLeafTxSize` `:56-57`; `InterSearchedMultiRefPlan` carried fields `:178-191`; `writeSearchedInterMultiRefLeafSymbols` trailing `int skip = 0` `:193-194` |
+| `src/l6_pipeline/inter_emission.cpp` | 884 / 825 / 43,115 | +6/-6 nb | `writeSearchedInterLeafSymbols` `:396-415` (`writeSkip` `:415`); `writeSearchedInterLeafTxSize` `:462-467`; `writeSearchedInterMultiRefLeafSymbols` `:620` (`mb.skip` `:655`, `writeSkip` `:661`) |
+| `src/l19_encoder/forced_inter_driver.cpp` | 1,686 / 1,583 / 85,415 | +27/-5 nb | A `encodeSearchedInterFrame` `:194`, `gridCarried(1)` `:270-271`, `assembleTwoFrameTUv4(..., 64, 1)` `:298`; `fillMultiRefPlan` `:1403`, carried copy `:1425-1438`; C/C2 shared `encodeSearchedInter3Frame` `:1444`, `gridCarried(2)` `:1516`, frame 1 `decideInterBlock64` `:1518`, plan1 `:1534`, frame 2 `decideInterCompoundBlock64` `:1609`, plan2 `:1625`, `h1.txModeSelect = 1` `:1646`, `h2.txModeSelect = 1` `:1654`, `assembleThreeFrameTUv5` `:1658`; `encodeSearchedInterCompoundFrame` `:1668`, `encodeSearchedInterMaskedFrame` `:1676` |
+| `src/l19_encoder/tests/test_forced_inter_driver.cpp` | 628 / 596 / 28,279 | +32/-2 nb | `P4B_DUMP_A` `:255`; `gridCarried(1)` `:313-314`; artifact byte compare `:268` (M1 `CHECK(0 == 2)`); `P4B_DUMP_A_RAW` `:409`; direct re-assembly compare `:395` (M1 `CHECK(2 == 0)`) |
+| `src/l19_encoder/tests/test_p2_12_compound_artifact.cpp` | 498 / 474 / 23,706 | +35/-1 nb | `P2_DUMP_C`/`P2_DUMP_C_RAW` `:143-144`; C artifact pin `:148-150`; direct frame-1 carrier `:233-234`; C2 `P2_DUMP_C2`/`P2_DUMP_C2_RAW` `:416-417`; C2 artifact pin `:421-423` |
+| `tools/golden_gen/main_rdo.c` | 3,431 / 3,335 / 186,092 | +15/-15 nb (net 0) | cmp 16 `candsC[7]` `:3117-3126`; cmp 17 `candsC2[7]` `:3230-3240`; `emit_inter_masked_compound` `:3225` |
+| `tools/golden_gen/expected_rdo.txt` | 6,615 / 6,615 / 672,983 | +2/-2 lines | rows 6518 (cmp 16), 6551 (cmp 17); sha `CC0AE101...FB57E6` |
+| `docs/p4_p5_p6_design_2026-12-17.md` | 2,154 / 1,981 / 168,484 | +155/-19 lines (+144/-19 nb) | slice 4 `:2000-2154`; finding `:2056-2062`; G2 `:2064-2078`; ledger `:2080-2095`; RED `:2097-2109`; M1 `:2111-2119`; tests `:2121-2127`; NB `:2129-2133`; handoff `:2135-2154` |
+| `docs/conformance_matrix_2026-12-18.md` | 68 / 58 / 13,960 | +3/-3 lines/nb | A-12 `:25` 194, A-14 `:27` 211, A-15 `:28` 212; sha `412BD12C...D9F274` -> `377D4ED3...DBDE4` |
+| 6 goldens | binaries | 3 `.obu` + 3 raws replaced | ledger below |
+
+What landed:
+- Decisions: `decideInterCompoundBlock64` gains an optional trailing
+  `InterCarriedState* carried` (`inter_decision.h:291-293`, forwarded at
+  `:3195-3199`); A/C frame 1 pass a heap `std::vector<InterCarriedState>(1)`
+  to `decideInterBlock64` (`forced_inter_driver.cpp:270-271`; C/C2 shared
+  body `:1516-1518`), C/C2 pass `gridCarried(2)` (frame 1 through
+  `decideInterBlock64`, frame 2 through `decideInterCompoundBlock64`);
+  `fillMultiRefPlan` (`:1403`) copies the decided blk's carried quant/dq
+  pointers, eob y/u/v, skip and txDepth into `InterSearchedMultiRefPlan`
+  (`:1425-1438`) because C/C2 emit through the multi-ref plan whose ClBlk
+  is rebuilt from the plan.
+- Single-leaf emission in `encodeFrameInterQ` (lumaB==64): carried state
+  switches the branch from residual recomputation to symbol block with
+  `carrySkip` (`pipeline.cpp:3322-3345`), then
+  `writeSearchedInterLeafTxSize(w, BLOCK_64X64, 0, carrySkip, 16, 16)`
+  (`:3346`; one txfm_partition symbol 0 for d0/skip=0; context-only for
+  skip=1), then carried chains unless skip=1 (`:3342-3360`): luma TX_64X64
+  from `coeff_tmp_y`/`eob.y[0]`, chroma U then V TX_32X32 from
+  `coeff_tmp_u/v`/`eob.u/v[0]`; outputs coeffsY/U/V and eobsY/U/V from the
+  carried arrays (zeros for a skip leaf). Non-carried path (pre-P4-3b direct
+  walks) untouched.
+- Recon: prediction from the existing l19 wall call; carried skip leaf
+  leaves recon = prediction; else luma `dq64[r*64+c] = dqTok[r*32+c]` +
+  `invTxfm2dAdd64x64`, chroma `invTxfm2dAdd32x32` only when its eob > 0
+  (`pipeline.cpp:3377-3395`). The old fixed chain always ran both inverses
+  on its recomputed dq.
+- Headers: A uses `assembleTwoFrameTUv4(..., 64, 1)` (V4 tx_mode_select=1);
+  C/C2 set `h1.txModeSelect = h2.txModeSelect = 1` (V5); lengths unchanged,
+  V5 header bytes move.
+- Tests: A test carries the decision, dumps `P4B_DUMP_A` / `P4B_DUMP_A_RAW`,
+  assembles with `txModeSelect=1`; C test direct-walk frame-1 decision
+  carries the full-RD state (frame-2 source built from it); C/C2 tests gain
+  `P2_DUMP_C`/`C_RAW` and `P2_DUMP_C2`/`C2_RAW`.
+
+Carried state exercised:
+
+| artifact / frame | leaf | mode / MV | skip | txDepth | eob y/u/v | notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| A frame 1, C frame 1 (shared `inter_search64_recon.raw`) | single 64x64 | NEWMV mv (4,-32), pred (0,0), drl 0, LAST | 0 | 0 | 466 / 56 / 1 | cntNz 466 |
+| C frame 2 | single 64x64 | NEAREST_NEARESTMV LAST+BWDREF AVERAGE (cand 2, full cost 440,606) | 1 | 0 | 0 / 0 / 0 | 50/50 average prediction exact |
+| C2 frame 2 | single 64x64 | NEAREST_NEARESTMV LAST+BWDREF, comp_group_idx 1, COMPOUND_DIFFWTD, mask_type 0 (cand 3, full cost 545,849, fast cost 379,919) | 1 | 0 | 0 / 0 / 0 | DIFFWTD_38 masked-blend prediction exact |
+
+C/C2 frame-2 chosen decisions unchanged (C candidate 2 full cost 440,606; C2
+candidate 3 fast cost 379,919 / full cost 545,849 unchanged). FINDING
+(confirmed, not fixed): the old fixed-chain raw was NOT the full-RD winner's
+recon. A/C frame 1 new raw (decode-side recon) differs from the old raw in
+1,999/6,144 bytes; the fresh stream decodes 12,288 B on libdav1d and libaom
+(identical), decoded F1 == new raw 0/6,144; C/C2 F1 decoded == A F1 0
+diffs; x=0 prediction parity holds; the slice-2 right-column +/-1
+MD-predictor finding stands separately (task-69 / P4-3c).
+
+G2 cmp 16/17 re-baseline (C2 frame-2 source = DIFFWTD_38 blend of the
+carried F1 recon; C frame-2 source = average of the carried F1 recon;
+`tools/golden_gen/main_rdo.c` hybrid fixture constants updated): C lumaFastDist
+3,711,680 / 3,720,592 / 348,496 / 318,656 / 530,288 / 3,024,288 ->
+3,679,088 / 3,708,368 / 344,528 / 310,144 / 511,664 / 2,982,720; C2
+lumaFastDist 1,834,576 / 6,279,360 / 348,496 / 654,976 / 249,680 / 1,532,800
+-> 1,823,280 / 6,243,184 / 344,528 / 655,696 / 258,288 / 1,559,856 and ME
+candidate mv 0x00040000 (0,4) -> 0x00040008 (8,4) for candidates 4..6
+(NEW_NEARESTMV/NEWMV; C's candidates 4..6 stay 0x00060008 (8,6)). Candidate
+fields, rates, chosen index and chosen cost are unchanged. `golden_rdo`
+regenerated `expected_rdo.txt`: 6,615 lines, 672,981 -> 672,983 B, sha
+`53897685...3FDF0F` -> `CC0AE101...FB57E6`; exactly two rows changed: line
+6518 (cmp 16: 6 lumaFastDist + 6 fastCost tokens) and line 6551 (cmp 17: 6
+lumaFastDist + 3 mv + 6 fastCost + 3 fastLumaRate tokens: 8,193 -> 10,149,
+9,785 -> 11,741, 4,513 -> 6,469; cand 3 fast cost 379,919 and chosen cost
+545,849 unchanged); `golden_rdo` reproduces the committed file
+byte-identically; all other goldens diff 0 (GATE 920,805/442; p2search
+60,034/665; p3rd 118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52); dtrace2..9
+unmoved; 26 other `.obu` + 14 other raws unchanged.
+
+RED: fresh TUs vs old goldens - A `REQUIRE( tuSize == (std::uint32_t)
+artifact.size() )` values `REQUIRE( 194 == 201 )`; C `REQUIRE( 211 == 218 )`;
+C2 `REQUIRE( 212 == 219 )`. First re-baseline run: C test 12 failed
+assertions (6 lumaFastDist + 6 fastCost; candidate fields/chosen/rates
+unchanged), C2 test 18 failed (6 lumaFastDist + 3 mv [262144 vs 262152] + 6
+fastCost + 3 fastLumaRate [8193->10149, 9785->11741, 4513->6469]); root
+cause = frame-2 source built from carried F1 recon while cmp 16/17 hybrid
+constants were frozen on the old recon. All three fresh streams decoded
+immediately: A/C F1 12,288 B, C/C2 18,432 B, libdav1d == libaom, 0 differing
+vs rebuilt raw. MUTATION M1 (A driver): `assembleTwoFrameTUv4(..., 64, 0)`
+keeps the 194 B TU length; A test fails `CHECK( (unsigned)tu[i] ==
+(unsigned)artifact[i] )` at `test_forced_inter_driver.cpp:268` with `values:
+CHECK( 0 == 2 )` (artifact byte 178) and direct-walk re-assembly `CHECK(
+(unsigned)tu2[i] == (unsigned)tu[i] )` at `:395` with `values: CHECK( 2 ==
+0 )` (2 failed / 6,574 assertions); mutated stream decodes (libdav1d exit 0,
+12,288 B) with F1 differing 4,446/6,144 vs committed raw; reverted.
+
+Named re-baseline ledger (slice 4; 6 goldens + expected_rdo + matrix doc;
+old values are the `68a919d`/P2/P3 state and stay as history):
+
+| artifact / raw | at `68a919d` | at `63f6f4f` |
+| --- | --- | --- |
+| `structural_inter_search64.obu` (A) | 201 B sha `E734EBFB5AC62A5F03CCBC958B41A799D2B81245A687C379DD953CD823C09B94` | 194 B sha `32FA4A99F3BF477E9118F213A34364CA07C57CE83D3CCB809552268BAA15D7E8` |
+| `structural_inter_search64_compound.obu` (C) | 218 B sha `5EA64EAC6C82E41324243C27263EB6D8EC1DDA6976DBF9D5D09625EE0867F1EF` | 211 B sha `9C2EE299087A116FFE7144F3A67F825801D06A4C03D8D41A301FE6A93BE7859E` |
+| `structural_inter_search64_masked.obu` (C2) | 219 B sha `7B137ACDEB810509BDE1C0C268E5BEC77081D913BB29D738CFD62652F0F39332` | 212 B sha `9A80DB6A80FCBD1611DC67359AD24BF0858AD8399489338C11A7F5926FEC39C2` |
+| `inter_search64_recon.raw` (A and C F1) | 6,144 B sha `B3291E2A644BBABFF05686DBFAF6CB829273A3F13710B0BBC72C70D7BE706A28` | 6,144 B sha `B310184900D2B37039D833E99727F369B04F299D9484245606A27B31B8A3D70E` |
+| `inter_search64_compound_recon.raw` (C F2) | 6,144 B sha `F1B7E76BF64E1D54F9789347E3656543F762A509275769D372E9DEB63A77771F` | 6,144 B sha `B63A201D23C38A44590C7E0EFF2BC24252BDF98FC38026FE1EE8C96A6D225766` |
+| `inter_search64_masked_recon.raw` (C2 F2) | 6,144 B sha `1F0D56A44A3276A0F83E413784C4AD84F6D03BED41A7D3F0DC4B679E571D846D` | 6,144 B sha `A663B7F4AB74DBB623257209D8AEB718392D8C58322C88916F07811DB1345AC8` |
+| `expected_rdo.txt` | 6,615 lines / 672,981 B sha `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F` | 6,615 lines / 672,983 B sha `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6` |
+| matrix doc | 68 / 58 / 13,960 B sha `412BD12C...D9F274` | 68 / 58 / 13,960 B sha `377D4ED3...DBDE4` (A-12 194, A-14 211, A-15 212) |
+
+GREEN: l19 28/28 / 82,592 (was 28 / 82,620 at `68a919d`: -28 = A -14 [the
+artifact and re-assembly TU loops 201->194 twice], C -7, C2 -7; same 28
+cases); l6 432/432 / 571,836, l7 110/110 / 108,250, l8 51/51 / 7,774, cli
+10/10 / 281,462 unchanged; full ctest 21/21 @ 382.52 s;
+`verify_decode4 -InterSearch 64` / `-InterSearchC 64` / `-InterSearchM 64`
+/ `-InterSearch2 64` all exit 0 CONTENT 1:1 (F0/F1 or F0/F1/F2 planes;
+libaom-av1 null decode exit 0 on every matrix row); matrix PASS 39 FAIL 0
+SKIP 0; GATE expected 920,805 B == out.txt, 0 diff lines; golden_rdo ==
+expected_rdo sha equal.
+
+Handoff (remaining P4-3b scope): MD-predictor parity slice (task-69 / P4-3c
+in flight: full-RD MD prediction vs decoder prediction on fractional-MV
+right-column leaves, +/-1; dtrace9 recon digests are cb.recon, never
+decoder-verified; fixing moves dtrace9/dtrace2..8 and likely
+decisions/costs/artifacts); depth-2 TX chains (`txDepth 2`, 16 children on
+a 64x64 leaf; the single-leaf carried path asserts txDepth 0), rect TX
+sizes and the lossless-segment gate not exercised; then P4-4/P4-6/P4-5/
+P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+
 ### P4 summary at `4ccbca6` (docs pass; 2026-12-18)
 
 - Slices: P4-1 `56afbc2`, P4-8 `58afb59`, P4-11 `4ccbca6` (all 2026-12-18;
@@ -7550,6 +7891,117 @@ slice; all facts above verified at `68a919d` blobs.
   and `inter_search64_gm_rot_recon.raw`; the other four raw/obu binaries are
   `- -` in numstat. (6) Handoff "D/D2/E/E2/F1/F2" in the slice-2 text is
   history: completed by slice 3; remaining P4-3b work is A + C/C2.
+
+### P4 summary at `63f6f4f` (docs pass; 2026-12-18)
+
+- Slices: P4-1 `56afbc2`, P4-8 `58afb59`, P4-11 `4ccbca6`, P4-2 `b13fa88`,
+  P4-3 `4d79008`, P4-3 tail `fbd3866`, P4-3b slice 1 `c1d6ca4` (06:29:29),
+  slice 2 `03c417d` (06:57:22), slice 3 `68a919d` (07:11:08), slice 4
+  `63f6f4f` (2026-12-18 07:27:00 -0500). Design doc
+  `docs/p4_p5_p6_design_2026-12-17.md` 2,154 lines / 1,981 non-blank /
+  168,484 B at `63f6f4f` (2,018 / 1,856 / 160,439 B at `68a919d`; slice 4
+  +136 lines / +125 nb; P4-3b total +440 lines / +404 nb). Cumulative P4
+  non-test src added: 3,665 nb (3,478 + 187; slice 4 deletes 51 nb -> net
+  +136). Docs-only commits `014da79` (07:01:30) and `5e4fab3` (07:26:58)
+  sit between the code slices and are not build inputs.
+- P4 slice table at `63f6f4f`:
+
+| slice | commit | scope | non-test nb | oracle / artifact delta |
+| --- | --- | --- | --- | --- |
+| P4-1 | `56afbc2` | header parameterization + generic writers + mono arms | 490 | `golden_p4hdr` 12 rows; zero-invention 21/21 |
+| P4-8 | `58afb59` | Av1GpuEnc C ABI + av1_gpu_cli + y4m/IVF + ctest `cli` #21 | 1,042 | first end-to-end 64x64 keyframe path; 21 `.obu` unchanged |
+| P4-11 | `4ccbca6` | verify_stream.ps1 + conformance_matrix.ps1 + generated matrix | tools/docs only | matrix 30 rows; 0 build inputs |
+| P4-2 | `b13fa88` | level derivation, `frameRate`/`level`, `--level`/`--sps-max`, 1280x720-SPS artifact | 302 | `golden_p4lvl` 52 rows / 2,462 B; `golden_p4hdr` 13 rows; +1 `.obu`; matrix 32 |
+| P4-3 | `4d79008` | generic all-NONE keyframe SB-grid walk, trailing `plane_mi_cols`/`rows` clamp, geometry surface | 412 | no golden rows; +5 `.obu` + 5 raws; matrix 37 |
+| P4-3 tail | `fbd3866` | forced recursive keyframe partition tree, full-frame partition context, wide coeff NA, 16x16 leaves, 176x144/1280x720 artifacts | 587 | no golden rows; +2 `.obu` + 2 raws; matrix 39 |
+| P4-3b slice 1 | `c1d6ca4` | l7 tx-size / txfm-partition writers + independent oracle (additive) | 293 | no golden/artifact/CLI change; l7 110/110 / 108,250 |
+| P4-3b slice 2 | `03c417d` | TX_MODE_SELECT header + carried-state emission for B; MD-predictor finding | 317 added / -41 deleted | six goldens diff 0; B 236 -> 209 B; matrix 39; dtrace2..9 unmoved |
+| P4-3b slice 3 | `68a919d` | carried-state emission for D, D2, E, E2, F1, F2 (per-driver heap carrier, `txModeSelect=1`, `assembleTwoFrameTUv6`) | 35 added / -6 deleted | six goldens diff 0; D..F2 re-baselined (225/261/962/1,165/209/307 B; 6 raws); matrix 39; dtrace2..9 unmoved |
+| P4-3b slice 4 | `63f6f4f` | carried-state emission for the single-leaf artifacts A, C, C2 + G2 cmp 16/17 re-baseline (all 10 searched artifacts TX_MODE_SELECT) | 187 added / -51 deleted (net +136) | rdo 672,981 -> 672,983 B (rows 6518/6551); six goldens diff 0; A/C/C2 re-baselined (194/211/212 B; 3 raws); 26 other `.obu` + 14 other raws unchanged; matrix 39; dtrace2..9 unmoved |
+
+- Tests at `63f6f4f` (T = commit-message measured): l19_encoder 28/28 /
+  82,592 (was 28 / 82,620 at `68a919d`; -28 = A -14 [artifact and
+  re-assembly TU loops 201->194 twice], C -7, C2 -7; same 28 cases; T - the
+  worktree l19 exe was rebuilt for concurrent P4-3c work and is not a
+  `63f6f4f` oracle); l6_pipeline 432/432 / 571,836, l7_entropy 110/110 /
+  108,250, l8_bitstream 51/51 / 7,774, cli 10/10 / 281,462 all unchanged;
+  full ctest 21/21 @ 382.52 s (T; 379.31 s at `68a919d`; Lead ran filtered
+  4/4 at `63f6f4f`).
+- Guards at `63f6f4f` (Lead-verified at the commit: six goldens diff 0 with
+  rdo 672,983 / 6,615 sha `CC0AE101...FB57E6`, 29 `.obu` + 17 raws clean,
+  `-InterSearch 64` / `-InterSearchC 64` / `-InterSearchM 64` /
+  `-InterSearch2 64` exit 0 CONTENT 1:1, matrix re-run PASS 39, ctest
+  filtered 4/4; this docs pass re-hashed the committed blobs and ran the
+  four decode gates live - exit 0 CONTENT 1:1, libaom == libdav1d - while
+  golden_rdo, full ctest, matrix and l19 are commit-message/Lead measured):
+  six golden oracles diff 0 - GATE 442 / 920,805 B sha `8F022E82...AB7C2B`;
+  rdo 6,615 / 672,983 B sha
+  `CC0AE101F11CF9D9EBE1C9E3B8244FABE27F72AFA72F6E9794A4BA6B88FB57E6`;
+  p2search 665 / 60,034 B sha `1873FD26...025959`; p3rd 1,154 / 118,071 B
+  sha `E8D2572B...C510DA`; p4hdr 13 / 1,261 B sha `1AC9FC80...0C677A`;
+  p4lvl 52 / 2,462 B sha `5C281624...63A75E15`. 29 `.obu` + 17 raws at
+  `63f6f4f`: A 194 B sha `32FA4A99...A15D7E8`; B 209 B sha
+  `54E66FE7...A9ACB26`; C 211 B sha `9C2EE299...BE7859E`; C2 212 B sha
+  `9A80DB6A...6FEC39C2`; D 225 B sha `477738F3...87CF74B`; D2 261 B sha
+  `DE381FFA...AFE8BF`; E 962 B sha `05F29FE3...061129`; E2 1,165 B sha
+  `93282BCB...0D50B2`; F1 209 B sha `4221EFCC...A76CA`; F2 307 B sha
+  `DCE37900...2ECFFE`; raws A/C `B3101849...B8A3D70E`, B
+  `30ABD04D...561DD7`, C `B63A201D...6D225766`, C2
+  `A663B7F4...34D5AC8`, D `AC5561A2...`, D2 `FCCACEE3...`, E
+  `6B672D56...`, E2 `6CD67F52...`, F1 `C561C2ED...`, F2 `8AC78D68...`
+  (the full 64-hex values are in the slice 2/3/4 ledgers). `git diff
+  68a919d 63f6f4f -- src/l8_bitstream/tests/goldens` = 6 binaries only;
+  26 other `.obu` + 14 other raws, 9 keyframes and forced
+  `structural_inter_64*` byte-identical; dtrace2..9 unmoved. Matrix doc 68
+  / 58 / 13,960 B sha
+  `377D4ED32E3542F0EF02A148FE563334966D6B6846FF98F5D812C5A96BDDBDE4` (was
+  `412BD12C...D9F274`; rows A-12 `:25` 201->194, A-14 `:27` 218->211,
+  A-15 `:28` 219->212); matrix PASS 39 FAIL 0 SKIP 0; script unchanged 382
+  / 365 / 24,050 B sha `6F0832B6...874F2C`. `golden_rdo` reproduces
+  expected_rdo byte-identically (T; not re-run at this docs pass).
+- State at `63f6f4f`: P4-1/P4-8/P4-11/P4-2/P4-3/P4-3 tail/P4-3b slices 1-4
+  landed. CLI/ABI unchanged (single-frame keyframe at ABI `0.4.0`); all ten
+  searched artifacts (A, B, C, C2, D, D2, E, E2, F1, F2) are decoder-verified
+  carried-state TX_MODE_SELECT streams; the old fixed-chain raw finding
+  (1,999/6,144 bytes vs the full-RD winner's recon) is recorded, and the
+  slice-2 right-column +/-1 MD-predictor finding is still open (P4-3c,
+  task-69 in flight). Remaining P4-3b: MD-predictor parity, txDepth-2 chains,
+  rect TX, lossless gate; then P4-4/P4-6/P4-5/P4-9/P4-10/P4-12 -> P5 -> P6
+  -> P7.
+- Docs-pass verification and discrepancies: verified against `63f6f4f`
+  blobs (sizes, LF/non-blank, sha256, anchors, numstat/non-blank deltas,
+  old `68a919d` blobs for the ledger, old `expected_rdo` 672,981 B);
+  live re-runs this pass: the four `-InterSearch/-InterSearchC/-InterSearchM/
+  -InterSearch2 64` decode gates (all exit 0 CONTENT 1:1; libaom ==
+  libdav1d) - l19/full l6, full ctest, matrix and golden_rdo were not re-run
+  from a `63f6f4f` build (worktree exes are being rebuilt for P4-3c).
+  Working tree at pass start was clean on tracked files at `63f6f4f`;
+  P4-3c WIP is expected later in the pass; anchors are `git show
+  63f6f4f:<file>` (slices 1-3: `git show 03c417d:<file>` / `68a919d`).
+  Discrepancies: (1) the task brief's CONTEXT listed
+  `test_p2_13_obmc_artifact.cpp` as changed in slice 4; the commit stat and
+  `git diff` show the two l19 test files are `test_forced_inter_driver.cpp`
+  (+32/-2 nb) and `test_p2_12_compound_artifact.cpp` (+35/-1 nb); no
+  `test_p2_13` change in `63f6f4f`. (2) "+187 non-test src" is added nb;
+  deleted is -51 (net +136; per-file added matches: pipeline 131,
+  forced_driver 27, inter_emission.h 18, inter_emission.cpp 6,
+  inter_decision.h 3, inter_decision.cpp 2; deleted: pipeline 35,
+  forced_driver 5, inter_emission.cpp 6, inter_emission.h 2,
+  inter_decision.cpp 2, inter_decision.h 1); tests +67 added / -3 deleted;
+  cumulative added 3,665 nb. (3) expected_rdo grows +2 bytes (672,981 ->
+  672,983 B) with the same 6,615 lines: 2 rows changed, digit widths change
+  (e.g. 3711680 -> 3679088, 3024288 -> 2982720, mv 0x00040000 ->
+  0x00040008); the brief's old-sha prefix `53897685...4BAA` is wrong: the
+  full old sha is
+  `5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F`
+  (suffix 3FDF0F). (4) Design doc slice 4 delta measured +136 lines / +125
+  nb (numstat +155/-19 lines; non-blank +144/-19 = +125); overall at
+  `63f6f4f` 2,154 / 1,981 / 168,484 B. (5) `63f6f4f` stat 18 files
+  +431/-93; the 6 golden binaries are `- -` in numstat while
+  `expected_rdo.txt` is 2/2. (6) The slice-2/3 handoff note "TX_64X64
+  blocked on emission-domain fix a3c6" was WRONG and is corrected by this
+  slice (quant already in the compacted 32x32 token domain; no fix needed);
+  the old handoff statements in the slice 2/3 subsections stay as history.
 
 ## EC3 scope statement
 
