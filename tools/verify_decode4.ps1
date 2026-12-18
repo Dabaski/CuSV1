@@ -169,6 +169,12 @@
 #    1-byte tile group header, 2-byte LE tile size-1 prefixes for 3 of 4
 #    tiles. Decodes 49,152 B = Y 32,768 + U 8,192 + V 8,192 and compares every
 #    plane against the committed keyframe_256x128_tiles4_recon.raw (49,152 B))
+#         pwsh tools/verify_decode4.ps1 [-TenBit128 128]
+#   (the P4-10a 10-bit keyframe mode: the committed
+#    structural_keyframe_10bit_128.obu - 128x128 4:2:0 10-bit q100, 64x64-leaf
+#    DC-only walk, 2 bytes/sample LE. Decodes to yuv420p10le raw 49,152 B =
+#    Y 32,768 + U 8,192 + V 8,192 and compares every plane sample-exactly
+#    (16-bit LE) against the committed keyframe_10bit_128_recon.raw)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -190,7 +196,8 @@ param(
     [int]$Tiles4 = -1,
     [int]$Lossless64 = -1,
     [int]$Lossless128 = -1,
-    [int]$LosslessF0 = -1
+    [int]$LosslessF0 = -1,
+    [int]$TenBit128 = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -394,6 +401,62 @@ if ($LosslessF0 -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "F0 LOSSLESS CONTENT 1:1: frames 0 and 1 (Y, U, V) all byte-exact (== source)"
+        exit 0
+    }
+    exit 6
+}
+
+# P4-10a: 10-bit keyframe mode. Decodes the committed
+# structural_keyframe_10bit_128.obu (128x128 4:2:0 10-bit q100, 64x64-leaf
+# DC-only walk, 2 bytes/sample LE) to yuv420p10le raw (49,152 B = Y 32,768 +
+# U 8,192 + V 8,192) and compares all three planes sample-exactly (16-bit LE)
+# against the committed keyframe_10bit_128_recon.raw (49,152 B).
+if ($TenBit128 -ge 0) {
+    if ($TenBit128 -ne 128) {
+        Write-Output ("FAIL: unknown 10-bit geometry " + $TenBit128 + " (only 128 is committed)"); exit 1
+    }
+    $artifact = Join-Path $repo "src\l8_bitstream\tests\goldens\structural_keyframe_10bit_128.obu"
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\keyframe_10bit_128_recon.raw"
+    $raw = Join-Path $temp "decode4_10bit_128.raw"
+    Write-Output ("TENBIT128 keyframe : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p10le $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p10le, 1 frame, 2 bytes/sample LE)"
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 49152) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 49152 = Y 32768 + U 8192 + V 8192)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 49152) {
+        Write-Output ("FAIL: committed TENBIT128 recon has " + $recon.Length + " bytes (want 49152)"); exit 5
+    }
+    $planes = @(
+        @{ name = "Y"; off = 0;     samples = 16384 },
+        @{ name = "U"; off = 32768; samples = 4096 },
+        @{ name = "V"; off = 40960; samples = 4096 })
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.samples; $i++) {
+            $a = [BitConverter]::ToUInt16($got, $p.off + 2 * $i)
+            $b = [BitConverter]::ToUInt16($recon, $p.off + 2 * $i)
+            if ($a -ne $b) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.samples + " samples, " + (2 * $p.samples) + " B) vs committed TENBIT128 recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.samples +
+                          " samples differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "TENBIT128 CONTENT 1:1: 128x128 10-bit 4:2:0 keyframe (Y, U, V) all sample-exact"
         exit 0
     }
     exit 6

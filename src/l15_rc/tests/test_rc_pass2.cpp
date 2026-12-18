@@ -247,12 +247,11 @@ TEST_CASE("find_qindex_by_rate_with_correction matches the oracle over the param
     CHECK(bad == 0);
 }
 
-TEST_CASE("find_qindex_by_rate_with_correction pins the bd-10 park collapse") {
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0: convert_qindex_to_q returns -1/16 for
-    // bd 10, so every mid_bits is negative and the search collapses to
-    // best_qindex (the deterministic park outcome; the real 10-bit table is
-    // the named HBD park).
-    CHECK(l15_rc::findQindexByRateWithCorrection(50000, 10, 4.0, 1.0, 100, 0, 255) == 0);
+TEST_CASE("find_qindex_by_rate_with_correction pins the bd-10 HBD search") {
+    // HBD enabled: convert_qindex_to_q returns the real 10-bit ac table
+    // (ac10[255]/16 = 457.0625), so the rate search walks the full 0..255
+    // domain instead of collapsing to best_qindex.
+    CHECK(l15_rc::findQindexByRateWithCorrection(50000, 10, 4.0, 1.0, 100, 0, 255) == 17);
     CHECK(l15_rc::findQindexByRateWithCorrection(50000, 10, 4.0, 1.0, 100, 40, 220) == 40);
 }
 

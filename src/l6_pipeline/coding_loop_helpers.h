@@ -666,10 +666,12 @@ struct LambdaPcs {
 std::uint32_t updateLambda(const LambdaPcs& pcs, std::uint8_t q_index, std::uint8_t me_q_index, int bit_depth,
                            std::int64_t rdmult);
 
-// rc_process.c:446-:464 (+ the 8-bit sad table lambda_rate_tables.h:23-:39;
-// the 10/12-bit tables are dead under the pinned build's
-// CONFIG_ENABLE_HIGH_BIT_DEPTH=0, lambda_rate_tables.h:41).
+// rc_process.c:446-:464 (+ the SAD tables lambda_rate_tables.h:23-:39
+// 8-bit, :42-:58 10-bit, :60-:76 12-bit; compute_fast_lambda uses the
+// 8-bit table for 8-bit and the 10-bit table for 10/12-bit).
 extern const std::uint32_t lambdaModeDecision8BitSad[256];
+extern const std::uint32_t lambdaModeDecision10BitSad[256];
+extern const std::uint32_t lambdaModeDecision12BitSad[256];
 std::uint32_t computeRdMult(const LambdaPcs& pcs, std::uint8_t q_index, std::uint8_t me_q_index, int bit_depth);
 std::uint32_t computeFastLambda(const LambdaPcs& pcs, std::uint8_t q_index, std::uint8_t me_q_index, int bit_depth);
 

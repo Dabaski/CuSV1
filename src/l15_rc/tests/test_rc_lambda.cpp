@@ -131,15 +131,16 @@ TEST_CASE("compute_rd_mult_based_on_qindex pins the branches at hand-derived anc
     CHECK(l15_rc::computeRdMultBasedOnQindex(8, 1, 255) == 9288598);
 }
 
-TEST_CASE("compute_rd_mult_based_on_qindex pins the 10/12-bit park outcomes") {
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0: dcQuantQtx returns -1 for bd 10/12
-    // (the assert-removed default), so rdmult = (int64)(def_*(-1)) = 3 and
-    // ROUND_POWER_OF_TWO(3, 4) = (3+8)>>4 = 0 -> not > 0 -> the function
-    // returns 1 (the deterministic park outcome, not the reference's real
-    // 10-bit arithmetic - that table is the named HBD park).
+TEST_CASE("compute_rd_mult_based_on_qindex pins the 10/12-bit HBD values") {
+    // HBD enabled: dcQuantQtx(100,0,10) = dc10[100] = 369 and
+    // dcQuantQtx(100,0,12) = dc12[100] = 1469 feed the reference formula,
+    // then rdFrameTypeFactor[1] = {128,144,128,128,144,144,128} is applied.
+    // Measured per update 0..6:
+    const std::uint32_t want10[7] = {32794, 31943, 32368, 32368, 31943, 31943, 31943};
+    const std::uint32_t want12[7] = {46392, 45549, 45970, 45970, 45549, 45549, 45549};
     for (int upd = 0; upd < 7; ++upd) {
-        CHECK(l15_rc::computeRdMultBasedOnQindex(10, upd, 100) == 1);
-        CHECK(l15_rc::computeRdMultBasedOnQindex(12, upd, 100) == 1);
+        CHECK(l15_rc::computeRdMultBasedOnQindex(10, upd, 100) == want10[upd]);
+        CHECK(l15_rc::computeRdMultBasedOnQindex(12, upd, 100) == want12[upd]);
     }
     CHECK(l15_rc::computeRdMultBasedOnQindex(4, 0, 100) == -1);
 }
@@ -350,11 +351,13 @@ TEST_CASE("compute_fast_lambda starts from the SAD table then applies update_lam
     CHECK(l15_rc::computeFastLambda(kf, 100, 100, 8, false, false) == 2360);
     const l15_rc::PcsCarrier interLf = lambdaPcs(1, 4, 4, 100, false, false);
     CHECK(l15_rc::computeFastLambda(interLf, 100, 100, 8, false, false) == 2832);
-    // The HBD branch is the named park (lambda_rate_tables.h:46 "RTC is
-    // 8-bit only -> 10/12-bit lambda tables are dead"): bd 10 still reads
-    // the 8-bit table, then the 10-bit KF factor row {128}:
-    // (2014*128)>>7 = 2014 (the identity shift). MEASURED.
-    CHECK(l15_rc::computeFastLambda(kf, 100, 100, 10, false, false) == 2014);
+    // HBD enabled (lambda_rate_tables.h:42-58): bd 10 and bd 12 both read
+    // lambdaModeDecision10BitSad[100] = 1998 (the reference's
+    // bit_depth == EB_EIGHT_BIT ? 8-bit : 10-bit selector), then the bd10/
+    // bd12 KF factor row {128} is the identity shift: (1998*128)>>7 = 1998.
+    // MEASURED.
+    CHECK(l15_rc::computeFastLambda(kf, 100, 100, 10, false, false) == 1998);
+    CHECK(l15_rc::computeFastLambda(kf, 100, 100, 12, false, false) == 1998);
 }
 
 TEST_CASE("lambda_assign assigns and applies the scale factor") {
@@ -373,10 +376,18 @@ TEST_CASE("lambda_assign assigns and applies the scale factor") {
     l15_rc::lambdaAssign(kf, fastMul, fullMul, 8, 100, true, 128, false, false);
     CHECK(fullMul == 34860);
     CHECK(fastMul == 2014);
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0: for bd 10 the assert-removed else
-    // leaves the caller's values in place; only the scale shift applies.
-    std::uint32_t fastPark = 5, fullPark = 7;
-    l15_rc::lambdaAssign(kf, fastPark, fullPark, 10, 100, false, 100, false, false);
-    CHECK(fullPark == 5);
-    CHECK(fastPark == 3);
+    // HBD enabled: bd 10 full reads computeRdMult (32794) and fast reads
+    // lambdaModeDecision10BitSad[100] = 1998. scale 100:
+    // (32794*100)>>7 = 25620; (1998*100)>>7 = 1560. MEASURED.
+    CHECK(l15_rc::computeRdMult(kf, 100, 100, 10, false, false) == 32794);
+    std::uint32_t fast10 = 0, full10 = 0;
+    l15_rc::lambdaAssign(kf, fast10, full10, 10, 100, false, 100, false, false);
+    CHECK(full10 == 25620);
+    CHECK(fast10 == 1560);
+    // multiply_lambda=true applies *16 (full) and *4 (fast) before the
+    // scale shift. scale 128: 32794*16 = 524704; 1998*4 = 7992. MEASURED.
+    std::uint32_t fastMul10 = 0, fullMul10 = 0;
+    l15_rc::lambdaAssign(kf, fastMul10, fullMul10, 10, 100, true, 128, false, false);
+    CHECK(fullMul10 == 524704);
+    CHECK(fastMul10 == 7992);
 }

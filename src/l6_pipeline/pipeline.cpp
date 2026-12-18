@@ -3115,6 +3115,170 @@ static void encodeKeyframeGridNode(KeyframeGridCtx& g, int px, int py, int size)
     }
 }
 
+// P4-10a: 10-bit 4:2:0 keyframe surface: full-SB multiple-of-64 geometries,
+// all-NONE 64x64 leaves (luma DC_PRED TX_64X64 DCT_DCT, chroma UV_DC_PRED
+// TX_32X32 DCT_DCT), HBD prediction / fwd+inv transform / qtx quant-dequant
+// and the same l7 mode/coeff symbol sequence as the 8-bit all-NONE walk.
+// Reference anchors: highbd intra build_intra_predictors_high
+// (enc_intra_prediction.c:227-431), svt_aom_estimate_transform /
+// highbd_quantize_fp (full_loop.c:329-397, transforms.c:3726 / :3730 /
+// :4037), inv_transforms.c 10/12-bit qtx tables (:3375-3464), and the HBD
+// inverse facades invTxfm2dAddHb64x64 / 32x32 (inv_transforms.c:2591-2764).
+// The 64x64 fwd writes the natural 64x64 raster then the caller compacts the
+// top-left 32x32 (svt_handle_transform64x64, transforms.c:2525-2540); quant
+// runs on the compact 1024-position token domain (logScale 2) and the inverse
+// expands the compact dq back to a 64x64 raster (the FS5d convention).
+bool keyframeHbdGeometryValid(int w, int h) {
+    return w >= 64 && h >= 64 && w <= 4096 && h <= 4096 && (w % 64) == 0 && (h % 64) == 0;
+}
+
+void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* reconY,
+                                   const std::uint16_t* srcU, const std::uint16_t* srcV,
+                                   std::uint16_t* reconU, std::uint16_t* reconV, int width,
+                                   int height, std::int32_t qindex, entropy::AomWriter* writer,
+                                   entropy::EcFrameContext* fc,
+                                   entropy::DcSignLevelCoeffNaWide* naY,
+                                   entropy::DcSignLevelCoeffNaWide* naU,
+                                   entropy::DcSignLevelCoeffNaWide* naV) {
+    if (writer == nullptr || fc == nullptr || naY == nullptr || naU == nullptr ||
+        naV == nullptr || srcY == nullptr || reconY == nullptr || srcU == nullptr ||
+        srcV == nullptr || reconU == nullptr || reconV == nullptr)
+        return;
+    if (!keyframeHbdGeometryValid(width, height) || qindex <= 0 || qindex > 255) return;
+    constexpr int bd = 10;
+    const int cw = width / 2, ch = height / 2;
+    const int lumaMiCols = width / 4, lumaMiRows = height / 4;
+    const int chromaMiCols = cw / 4, chromaMiRows = ch / 4;
+    transforms::QuantTables qt;
+    transforms::buildQuantTablesBd(qindex, bd, qt);
+    std::int16_t scan32[1024];
+    transforms::defaultScan32x32(scan32);
+    std::uint8_t pAbove[1024], pLeft[1024];
+    std::memset(pAbove, INVALID_NEIGHBOR_DATA, sizeof(pAbove));
+    std::memset(pLeft, INVALID_NEIGHBOR_DATA, sizeof(pLeft));
+    entropy::initDefaultEcFrameContext(fc, qindex);
+    entropy::odEcEncReset(&writer->ec);
+    writer->allow_update_cdf = 1;
+    writer->pos = 0;
+    intra::NeighborContext nctx;
+    nctx.aboveMode = intra::DC_PRED;
+    nctx.leftMode = intra::DC_PRED;
+    for (int py = 0; py < height; py += 64) {
+        for (int px = 0; px < width; px += 64) {
+            const int miRow = py / 4, miCol = px / 4;
+            const bool hasTop = py > 0;
+            const bool hasLeft = px > 0;
+            entropy::writePartition(writer, fc, entropy::BLOCK_64X64, 1, 1, pAbove[miCol],
+                                    pLeft[miRow], entropy::PARTITION_NONE);
+            entropy::updatePartitionContextFull(pAbove, pLeft, miRow, miCol,
+                                                entropy::BLOCK_64X64);
+            entropy::writeSkip(writer, fc, 0, 0);
+            int topCtx = 0, leftCtx = 0;
+            entropy::getKfYModeCtx(hasLeft ? 1 : 0, static_cast<int>(intra::DC_PRED),
+                                   hasTop ? 1 : 0, static_cast<int>(intra::DC_PRED), &topCtx,
+                                   &leftCtx);
+            entropy::writeKfLumaMode(writer, fc, entropy::BLOCK_64X64, entropy::DC_PRED,
+                                     topCtx, leftCtx, 0);
+            entropy::writeUvMode(writer, fc, 0, entropy::DC_PRED, entropy::UV_DC_PRED);
+            // ---- luma: DC_PRED 64x64, TX_64X64 DCT_DCT ----
+            std::uint16_t above[64] = {0}, left[64] = {0}, pred[4096] = {0};
+            if (hasTop)
+                for (int i = 0; i < 64; ++i) above[i] = reconY[(py - 1) * width + px + i];
+            if (hasLeft)
+                for (int i = 0; i < 64; ++i) left[i] = reconY[(py + i) * width + px - 1];
+            const std::uint16_t aboveLeft =
+                (hasTop && hasLeft) ? reconY[(py - 1) * width + px - 1] : 0;
+            intra::buildIntraPredictorsHigh(pred, 64, intra::DC_PRED, 0, 64, 64, aboveLeft,
+                                            above, hasTop ? 64 : 0, 0, left,
+                                            hasLeft ? 64 : 0, 0, nctx, -1, false, bd);
+            std::int16_t res[4096] = {0};
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x)
+                    res[y * 64 + x] = static_cast<std::int16_t>(
+                        srcY[(py + y) * width + px + x] - pred[y * 64 + x]);
+            transforms::TxfmParamHb tp{};
+            tp.txType = transforms::TxType::DCT_DCT;
+            tp.txSize = transforms::TxSize::TX_64X64;
+            tp.lossless = 0;
+            tp.bd = bd;
+            tp.isHbd = 1;
+            tp.eob = 0;
+            std::int32_t coeff64[4096] = {0};
+            transforms::highbdFwdTxfmHb(res, coeff64, 64, tp);
+            std::int32_t coeffTok[1024] = {0}, qc[1024] = {0}, dq[1024] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) coeffTok[r * 32 + c] = coeff64[r * 64 + c];
+            std::uint16_t eob = 0;
+            transforms::quantizeFpHb(coeffTok, qt, scan32, 1024, 2, qc, dq, &eob);
+            entropy::writeBlockCoeffs(writer, fc, naY, qc, scan32, entropy::TX_64X64,
+                                      entropy::BLOCK_64X64, eob, miRow, miCol, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                      entropy::DCT_DCT, qindex, 0, lumaMiCols, lumaMiRows);
+            std::uint16_t blk[4096];
+            std::memcpy(blk, pred, sizeof(pred));
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dq[r * 32 + c];
+            transforms::invTxfm2dAddHb64x64(dq64, blk, 64, blk, 64,
+                                            transforms::TxType::DCT_DCT, bd);
+            for (int y = 0; y < 64; ++y)
+                for (int x = 0; x < 64; ++x)
+                    reconY[(py + y) * width + px + x] = blk[y * 64 + x];
+            // ---- chroma: U then V, UV_DC_PRED 32x32, TX_32X32 DCT_DCT ----
+            const int uvX = px / 2, uvY = py / 2;
+            const int uvmiRow = uvY / 4, uvmiCol = uvX / 4;
+            const bool cHasTop = uvY > 0;
+            const bool cHasLeft = uvX > 0;
+            for (int comp = 0; comp < 2; ++comp) {
+                const std::uint16_t* csrc = comp ? srcV : srcU;
+                std::uint16_t* crecon = comp ? reconV : reconU;
+                entropy::DcSignLevelCoeffNaWide* cna = comp ? naV : naU;
+                std::uint16_t cabove[32] = {0}, cleft[32] = {0}, cpred[1024] = {0};
+                if (cHasTop)
+                    for (int i = 0; i < 32; ++i)
+                        cabove[i] = crecon[(uvY - 1) * cw + uvX + i];
+                if (cHasLeft)
+                    for (int i = 0; i < 32; ++i)
+                        cleft[i] = crecon[(uvY + i) * cw + uvX - 1];
+                const std::uint16_t cAl =
+                    (cHasTop && cHasLeft) ? crecon[(uvY - 1) * cw + uvX - 1] : 0;
+                intra::buildIntraPredictorsHigh(cpred, 32, intra::DC_PRED, 0, 32, 32, cAl,
+                                                cabove, cHasTop ? 32 : 0, 0, cleft,
+                                                cHasLeft ? 32 : 0, 0, nctx, -1, false, bd);
+                std::int16_t cres[1024] = {0};
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x)
+                        cres[y * 32 + x] = static_cast<std::int16_t>(
+                            csrc[(uvY + y) * cw + uvX + x] - cpred[y * 32 + x]);
+                transforms::TxfmParamHb ctp{};
+                ctp.txType = transforms::TxType::DCT_DCT;
+                ctp.txSize = transforms::TxSize::TX_32X32;
+                ctp.lossless = 0;
+                ctp.bd = bd;
+                ctp.isHbd = 1;
+                ctp.eob = 0;
+                std::int32_t ccoeff[1024] = {0}, cqc[1024] = {0}, cdq[1024] = {0};
+                transforms::highbdFwdTxfmHb(cres, ccoeff, 32, ctp);
+                std::uint16_t ceob = 0;
+                transforms::quantizeFpHb(ccoeff, qt, scan32, 1024, 1, cqc, cdq, &ceob);
+                entropy::writeBlockCoeffs(writer, fc, cna, cqc, scan32,
+                                          entropy::TX_32X32, entropy::BLOCK_32X32, ceob,
+                                          uvmiRow, uvmiCol, 1, entropy::DC_PRED,
+                                          entropy::COMPONENT_CHROMA, entropy::DCT_DCT,
+                                          qindex, 0, chromaMiCols, chromaMiRows);
+                std::uint16_t cblk[1024];
+                std::memcpy(cblk, cpred, sizeof(cpred));
+                transforms::invTxfm2dAddHb32x32(cdq, cblk, 32, cblk, 32,
+                                                transforms::TxType::DCT_DCT, bd);
+                for (int y = 0; y < 32; ++y)
+                    for (int x = 0; x < 32; ++x)
+                        crecon[(uvY + y) * cw + uvX + x] = cblk[y * 32 + x];
+            }
+        }
+    }
+    entropy::odEcStopEncode(writer);
+}
+
 int keyframeUniformTiles(int W, int H, int tileColsLog2, int tileRowsLog2, int* tileCols,
                          int* tileRows, int colStartPx[65], int colEndPx[65],
                          int rowStartPx[65], int rowEndPx[65]) {

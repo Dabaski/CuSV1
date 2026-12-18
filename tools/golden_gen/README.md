@@ -796,6 +796,14 @@ build\golden_gen\Release\golden_p4hdr.exe        # diff vs expected_p4hdr.txt (1
 powershell -ExecutionPolicy Bypass -File tools/golden_gen/extract_p4lvl.ps1
 cmake --build build/golden_gen --config Release --target golden_p4lvl
 build\golden_gen\Release\golden_p4lvl.exe        # diff vs expected_p4lvl.txt (52 rows)
+
+# P4-10a 10-bit keyframe oracle (golden_p4hbd; separate from the main GATE,
+# G2, G4, P3RD, P4HDR, P4LVL, P4RPS, P4TILE and P4LOSSLESS; 10/12-bit qtx
+# tables + 10-bit 4:2:0 header walk in composition.c; no extract step):
+cmake --build build/golden_gen --config Release --target golden_p4hbd
+build\golden_gen\Release\golden_p4hbd.exe        # diff vs expected_p4hbd.txt (6 rows / 1,080 tokens)
+# (the root build places the target at build\tools\golden_gen\Release\
+#  golden_p4hbd.exe)
 ```
 
 ## Provenance table

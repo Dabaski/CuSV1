@@ -67,16 +67,16 @@ l15_rc::MeStatCarrier meFixture(const std::vector<std::uint32_t>& d8, const std:
 }  // namespace
 
 TEST_CASE("convert_qindex_to_q_fp8 shifts the ac table") {
-    // ac[0]=4 ac[1]=8 ac[255]=1828; fp8 = <<6 (8-bit), <<4 (10), <<3 (12).
-    // The pinned tree is CONFIG_ENABLE_HIGH_BIT_DEPTH=0: the callee's 10/12
-    // branches are compiled out -> -1, so the 10/12 cases return -1 << 4
-    // and -1 << 3 (the reference's own shift applied to the callee's -1).
+    // HBD is enabled: ac8[0]=4 ac8[1]=8 ac8[255]=1828; ac10[255]=7312;
+    // ac12[255]=29247. fp8 = <<6 (8-bit), <<4 (10), <<3 (12).
+    // 8-bit: 1828<<6 = 116992; 10-bit: 7312<<4 = 116992;
+    // 12-bit: 29247<<3 = 233976.
     CHECK(l15_rc::convertQindexToQFp8(0, 8) == 256);
     CHECK(l15_rc::convertQindexToQFp8(1, 8) == 512);
     CHECK(l15_rc::convertQindexToQFp8(255, 8) == 116992);
-    CHECK(l15_rc::convertQindexToQFp8(255, 10) == -16);
-    CHECK(l15_rc::convertQindexToQFp8(255, 12) == -8);
-    // the CONFIG_ENABLE_HIGH_BIT_DEPTH=0 default branch: assert + -1.
+    CHECK(l15_rc::convertQindexToQFp8(255, 10) == 116992);
+    CHECK(l15_rc::convertQindexToQFp8(255, 12) == 233976);
+    // the default branch (unsupported bit depth): -1.
     CHECK(l15_rc::convertQindexToQFp8(255, 4) == -1);
 }
 

@@ -49,6 +49,11 @@ struct Av1GpuEnc {
     std::vector<std::uint8_t> reconY;
     std::vector<std::uint8_t> reconU;
     std::vector<std::uint8_t> reconV;
+    // P4-10a: 10-bit reconstruction (yuv420p10le sample storage; recon()
+    // returns these as uint8 byte pointers, 2 bytes/sample LE).
+    std::vector<std::uint16_t> reconY16;
+    std::vector<std::uint16_t> reconU16;
+    std::vector<std::uint16_t> reconV16;
     // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
     // temporal unit per KEY_FRAME queued at send time; receive pops them in
     // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
@@ -98,6 +103,10 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     sc.monochrome = monochrome ? 1 : 0;
     sc.frameRate = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
     sc.level = enc->cfg.level;
+    // P4-10: 10-bit keyframes ride the same generic stream writer (MAIN
+    // profile, 4:2:0 only); 8-bit stays profile 0.
+    sc.encoderBitDepth = enc->cfg.bit_depth;
+    sc.profile = 0;
     // P4-4: uniform tile config carried through StreamConfig (0/0 = single
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
@@ -327,6 +336,53 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     return true;
 }
 
+// P4-10a: 10-bit 4:2:0 keyframe walk. The C ABI carries 10-bit planes as
+// yuv420p10le bytes (2 bytes/sample little-endian) with strides in bytes;
+// this converts to planar uint16 samples, runs the l6 HBD walk and keeps the
+// 16-bit reconstruction for recon()/CLI --recon (2 bytes/sample LE).
+bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
+                              const std::uint8_t* v, int ysB, int usB, int vsB,
+                              std::vector<std::uint8_t>* tileOut) {
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    const int cw = W / 2, ch = H / 2;
+    auto load10 = [](const std::uint8_t* p, int strideBytes, int w, int h,
+                     std::vector<std::uint16_t>* out) {
+        out->resize((std::size_t)w * h);
+        for (int r = 0; r < h; ++r) {
+            for (int c = 0; c < w; ++c) {
+                const std::size_t off = (std::size_t)r * strideBytes + (std::size_t)c * 2;
+                (*out)[(std::size_t)r * w + c] =
+                    (std::uint16_t)((std::uint16_t)p[off] | ((std::uint16_t)p[off + 1] << 8));
+            }
+        }
+    };
+    std::vector<std::uint16_t> srcY, srcU, srcV, recY, recU, recV;
+    load10(y, ysB, W, H, &srcY);
+    load10(u, usB, cw, ch, &srcU);
+    load10(v, vsB, cw, ch, &srcV);
+    recY.assign((std::size_t)W * H, 0);
+    recU.assign((std::size_t)cw * ch, 0);
+    recV.assign((std::size_t)cw * ch, 0);
+    std::vector<std::uint8_t> tile((std::size_t)W * H * 8 + 65536, 0);
+    entropy::AomWriter w{};
+    entropy::EcFrameContext fc{};
+    entropy::DcSignLevelCoeffNaWide naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    w.ec.buf = tile.data();
+    pipeline::encodeFrameKeyframeGridHbd10Q(srcY.data(), recY.data(), srcU.data(), srcV.data(),
+                                            recU.data(), recV.data(), W, H, enc->cfg.qp, &w,
+                                            &fc, &naY, &naU, &naV);
+    if (w.pos == 0 || w.pos > tile.size()) return false;
+    tile.resize((std::size_t)w.pos);
+    *tileOut = std::move(tile);
+    enc->reconY16 = std::move(recY);
+    enc->reconU16 = std::move(recU);
+    enc->reconV16 = std::move(recV);
+    return true;
+}
+
 // P4-4: the multi-tile keyframe walk (uniform tiles, full-SB tile surface).
 // Every tile is encoded with its own writer/CDF context by
 // pipeline::encodeFrameKeyframeTilesQ; the recon is the full frame. The tile
@@ -480,19 +536,46 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "cfg is NULL";
         return nullptr;
     }
-    // P4-3: the pinned 64x64 decision walk stays behind the 64x64 config; other
-    // geometries route through the generic all-NONE SB-grid walk
-    // (genericGeometrySupported). 64x64 is always accepted (the pinned path).
-    if (!isPinned64(cfg->width, cfg->height)) {
+    const bool hbd10 = cfg->bit_depth == 10;
+    if (cfg->bit_depth != 8 && !hbd10) {
+        createError() = "bit_depth must be 8 or 10 (12-bit is not wired; P4-10a)";
+        return nullptr;
+    }
+    if (hbd10) {
+        // P4-10a: 10-bit MAIN 4:2:0 single-frame keyframe walk (HBD
+        // prediction/transform/quant/emission/recon); full-SB
+        // multiple-of-64 geometry. 10-bit mono, lossless, multi-frame,
+        // multi-tile and low-delay P are not wired.
+        if (cfg->chroma != AV1_GPU_CHROMA_420) {
+            createError() = "10-bit keyframes support 4:2:0 only (P4-10a)";
+            return nullptr;
+        }
+        if (!pipeline::keyframeHbdGeometryValid(cfg->width, cfg->height)) {
+            createError() =
+                "10-bit keyframe walk requires width/height multiples of 64 (full-SB surface)";
+            return nullptr;
+        }
+        if (cfg->gop_size != 1) {
+            createError() = "10-bit multi-frame / low-delay P is not wired (P4-10a single keyframe)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "10-bit multi-tile is not wired (P4-10a single tile)";
+            return nullptr;
+        }
+        if (cfg->qp == 0) {
+            createError() = "10-bit lossless is not wired (P4-10a qindex 1..255)";
+            return nullptr;
+        }
+    } else if (!isPinned64(cfg->width, cfg->height)) {
+        // P4-3: the pinned 64x64 decision walk stays behind the 64x64 config;
+        // other geometries route through the generic all-NONE SB-grid walk
+        // (genericGeometrySupported). 64x64 is always accepted (the pinned path).
         std::string why;
         if (!genericGeometrySupported(cfg->width, cfg->height, &why)) {
             createError() = why;
             return nullptr;
         }
-    }
-    if (cfg->bit_depth != 8) {
-        createError() = "P4-8 supports 8-bit only (10/12-bit is P4-10)";
-        return nullptr;
     }
     if (cfg->chroma != AV1_GPU_CHROMA_420 && cfg->chroma != AV1_GPU_CHROMA_MONO) {
         createError() = "chroma must be AV1_GPU_CHROMA_420 or AV1_GPU_CHROMA_MONO";
@@ -696,17 +779,26 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         return AV1_GPU_ENC_ERR_INVALID;
     }
     const int W = enc->cfg.width, H = enc->cfg.height;
-    int ys = W, us = W / 2, vs = W / 2;
+    const bool hbd10 = enc->cfg.bit_depth == 10;
+    // 8-bit: strides are in bytes == samples. 10-bit: strides are in bytes
+    // (2 bytes/sample yuv420p10le little-endian).
+    int ys = hbd10 ? W * 2 : W, us = hbd10 ? (W / 2) * 2 : W / 2,
+        vs = hbd10 ? (W / 2) * 2 : W / 2;
     if (strides != nullptr) {
         ys = strides[0];
         us = strides[1];
         vs = strides[2];
-        if (ys < W) {
+        if (ys < (hbd10 ? W * 2 : W)) {
             setError(enc, "y stride must be >= width");
             return AV1_GPU_ENC_ERR_INVALID;
         }
-        if (enc->cfg.chroma == AV1_GPU_CHROMA_420 && (us < W / 2 || vs < W / 2)) {
+        if (enc->cfg.chroma == AV1_GPU_CHROMA_420 &&
+            (us < (hbd10 ? (W / 2) * 2 : W / 2) || vs < (hbd10 ? (W / 2) * 2 : W / 2))) {
             setError(enc, "u/v stride must be >= width/2");
+            return AV1_GPU_ENC_ERR_INVALID;
+        }
+        if (hbd10 && ((ys & 1) != 0 || (us & 1) != 0 || (vs & 1) != 0)) {
+            setError(enc, "10-bit strides must be even byte counts (2 bytes/sample)");
             return AV1_GPU_ENC_ERR_INVALID;
         }
     }
@@ -725,11 +817,16 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
     }
     // P4-9: lossless keyframes use the generic keyframe grid walk (the pinned
     // 64x64 decision walk is the q100 lossy path).
-    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0;
+    const bool pinned = isPinned64(W, H) && enc->cfg.qp != 0 && !hbd10;
     const bool multiTile = (enc->cfg.tile_cols_log2 != 0 || enc->cfg.tile_rows_log2 != 0);
     std::vector<std::vector<std::uint8_t>> tiles;
     bool ok = false;
-    if (multiTile) {
+    if (hbd10) {
+        std::vector<std::uint8_t> tile;
+        ok = encodeKeyframeTileGrid10(enc, yp, static_cast<const std::uint8_t*>(u),
+                                      static_cast<const std::uint8_t*>(v), ys, us, vs, &tile);
+        if (ok && !tile.empty()) tiles.push_back(std::move(tile));
+    } else if (multiTile) {
         const std::uint8_t* up = static_cast<const std::uint8_t*>(u);
         const std::uint8_t* vp = static_cast<const std::uint8_t*>(v);
         ok = (enc->cfg.chroma == AV1_GPU_CHROMA_MONO)
@@ -813,13 +910,21 @@ int av1_gpu_enc_recon(Av1GpuEnc* enc, const uint8_t** y, const uint8_t** u, cons
         setError(enc, "no frame has been encoded yet");
         return AV1_GPU_ENC_ERR_STATE;
     }
-    *y = enc->reconY.data();
-    if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
-        if (u != nullptr) *u = nullptr;
-        if (v != nullptr) *v = nullptr;
+    if (enc->cfg.bit_depth == 10) {
+        // P4-10a: 16-bit samples exposed as yuv420p10le bytes (2 bytes/sample
+        // little-endian; host byte order is LE on the supported targets).
+        *y = reinterpret_cast<const std::uint8_t*>(enc->reconY16.data());
+        if (u != nullptr) *u = reinterpret_cast<const std::uint8_t*>(enc->reconU16.data());
+        if (v != nullptr) *v = reinterpret_cast<const std::uint8_t*>(enc->reconV16.data());
     } else {
-        if (u != nullptr) *u = enc->reconU.data();
-        if (v != nullptr) *v = enc->reconV.data();
+        *y = enc->reconY.data();
+        if (enc->cfg.chroma == AV1_GPU_CHROMA_MONO) {
+            if (u != nullptr) *u = nullptr;
+            if (v != nullptr) *v = nullptr;
+        } else {
+            if (u != nullptr) *u = enc->reconU.data();
+            if (v != nullptr) *v = enc->reconV.data();
+        }
     }
     *width = enc->cfg.width;
     *height = enc->cfg.height;

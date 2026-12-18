@@ -8,8 +8,14 @@
 // the verbatim stdout of this program (UTF-8, LF); the port test
 // src/l15_rc/tests/test_rc_golden.cpp replays the same inputs against the
 // port and compares line by line.
+//
+// P4-10a: CONFIG_ENABLE_HIGH_BIT_DEPTH=1 is defined before the generated
+// include so the high-bit-depth (10/12-bit) qtx/lambda arms and tables are
+// the live branch of the compiled SVT C oracle (matching the port's wired
+// 10-bit support). The 8-bit rows are unchanged by this define.
 #include <stdio.h>
 
+#define CONFIG_ENABLE_HIGH_BIT_DEPTH 1
 #include "svt_rc_gen.c"
 
 static uint64_t svtd_lcg_state = 0x853c49e6748fea9bULL;
@@ -93,7 +99,7 @@ int main(void) {
     static const int bds[3] = {EB_EIGHT_BIT, EB_TEN_BIT, EB_TWELVE_BIT};
     int i, j, c;
 
-    // ---- q2q: convert_qindex_to_q (8-bit table; 10/12 = the CONFIG=0 park) ----
+    // ---- q2q: convert_qindex_to_q (8/10/12-bit tables; HBD live) ----
     for (c = 0; c < 3; ++c) {
         for (i = 0; i < 10; ++i) {
             printf("q2q %d %d ", bds[c], qset[i]);
@@ -244,7 +250,7 @@ int main(void) {
         }
     }
 
-    // ---- rdmq: compute_rd_mult_based_on_qindex (all depths incl. parks) ----
+    // ---- rdmq: compute_rd_mult_based_on_qindex (8/10/12-bit, HBD live) ----
     for (i = 0; i < 3; ++i) {
         for (j = 0; j < SVT_AV1_FRAME_UPDATE_TYPES; ++j) {
             for (c = 0; c < 10; ++c) {
@@ -276,7 +282,7 @@ int main(void) {
                bqidx, bd, (long long)rdmult, update_lambda(&env.pcs, (uint8_t)qi, (uint8_t)meqi, bd, rdmult));
     }
 
-    // ---- rdm: compute_rd_mult ----
+    // ---- rdm: compute_rd_mult (8-bit rows + bd 10/12 every 8th; HBD live) ----
     for (c = 0; c < 64; ++c) {
         SvtdLambdaEnv env;
         int ut = c % SVT_AV1_FRAME_UPDATE_TYPES;

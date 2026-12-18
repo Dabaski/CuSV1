@@ -20,10 +20,17 @@ extern const RcTable rcTables[];
 
 const std::int32_t* findTable(const char* name, std::int32_t& len);
 
-// av1_lambda_mode_decision8_bit_sad (lambda_rate_tables.h:23-45): the 8-bit
+// av1_lambda_mode_decision8_bit_sad (lambda_rate_tables.h:23-39): the 8-bit
 // SAD lambda table (256 entries, mechanically extracted; see rc_tables.cpp).
-// The 10/12-bit lambda tables are the named HBD park (dead in the pinned
-// RTC 8-bit build - lambda_rate_tables.h:46).
 extern const std::uint32_t kLambdaModeDecision8BitSad[256];
+
+// av1lambda_mode_decision10_bit_sad / av1lambda_mode_decision12_bit_sad
+// (lambda_rate_tables.h:42-58 / :60-76): the 10/12-bit SAD lambda tables
+// under CONFIG_ENABLE_HIGH_BIT_DEPTH (256 entries each, mechanically
+// extracted; see rc_tables.cpp). The reference uses the 10-bit table for
+// both 10-bit and 12-bit fast lambda (rc_process.c:457-458); the 12-bit
+// table is consumed by svt_aom_lambda_assign's 12-bit branch (:485).
+extern const std::uint32_t kLambdaModeDecision10BitSad[256];
+extern const std::uint32_t kLambdaModeDecision12BitSad[256];
 
 }

@@ -118,27 +118,23 @@ TEST_CASE("dc/ac quant qtx read the 8-bit tables with clamped index") {
     CHECK(l15_rc::acQuantQtx(0, 10, 8) == 17);
     CHECK(l15_rc::dcQuantQtx(0, -5, 8) == 4);
     CHECK(l15_rc::dcQuantQtx(250, 10, 8) == 1336);
-    // the CONFIG_ENABLE_HIGH_BIT_DEPTH=0 park: 10/12 hit the default branch
-    // (assert removed under NDEBUG -> -1).
-    CHECK(l15_rc::dcQuantQtx(100, 0, 10) == -1);
-    CHECK(l15_rc::acQuantQtx(100, 0, 12) == -1);
+    // HBD is enabled: 10-bit DC and 12-bit AC read their own tables
+    // (dc10[100] = 369, ac12[100] = 1758; reference inv_transforms.c:3467-3499).
+    CHECK(l15_rc::dcQuantQtx(100, 0, 10) == 369);
+    CHECK(l15_rc::acQuantQtx(100, 0, 12) == 1758);
 }
 
 TEST_CASE("convert_qindex_to_q is the ac table divided by the bit-depth scale") {
-    // ac[0]=4, ac[1]=8, ac[255]=1828 -> 1.0 / 2.0 / 457.0 (8-bit: /4, exact
-    // powers of two, so the doubles are exact). The pinned tree builds with
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0 (EbConfigMacros.h), so the callee's
-    // bd-10/12 branches are compiled out and ac/dc_quant_qtx fall to the
-    // default branch (assert removed under NDEBUG) -> -1; the 10/12 cases
-    // of convert_qindex_to_q then return -1/16.0 and -1/64.0. Absolute 1e-9
+    // HBD is enabled: ac8[255]=1828 -> 457.0 (/4), ac10[255]=7312 ->
+    // 457.0 (/16), ac12[255]=29247 -> 456.984375 (/64). Absolute 1e-9
     // comparisons (the brief's float discipline; doctest's Approx is
     // relative, so the bound is written out).
     CHECK(std::fabs(l15_rc::convertQindexToQ(0, 8) - 1.0) <= 1e-9);
     CHECK(std::fabs(l15_rc::convertQindexToQ(1, 8) - 2.0) <= 1e-9);
     CHECK(std::fabs(l15_rc::convertQindexToQ(255, 8) - 457.0) <= 1e-9);
-    CHECK(std::fabs(l15_rc::convertQindexToQ(255, 10) + 0.0625) <= 1e-9);
-    CHECK(std::fabs(l15_rc::convertQindexToQ(255, 12) + 0.015625) <= 1e-9);
-    // the same -1 default park as the qtx pair.
+    CHECK(std::fabs(l15_rc::convertQindexToQ(255, 10) - 457.0) <= 1e-9);
+    CHECK(std::fabs(l15_rc::convertQindexToQ(255, 12) - 456.984375) <= 1e-9);
+    // the unsupported-bit-depth default branch: -1 / 4 = -1.0.
     CHECK(std::fabs(l15_rc::convertQindexToQ(100, 4) + 1.0) <= 1e-9);
     // monotone non-decreasing across the full range (property).
     double prev = 0.0;

@@ -325,6 +325,23 @@ int losslessTx4x4(const std::int16_t residual[16], std::int32_t levels[16]);
 // prediction only), clipped and added to pred[16] (raster) -> recon[16].
 void losslessRecon4x4(const std::int32_t levels[16], int eob, const std::uint8_t pred[16],
                       std::uint8_t recon[16]);
+// P4-10a: 10-bit 4:2:0 keyframe surface. Full-SB multiple-of-64 geometries
+// (all-NONE 64x64 leaves; luma DC_PRED TX_64X64 DCT_DCT, chroma UV_DC_PRED
+// TX_32X32 DCT_DCT; HBD intra prediction/transform/quant/emission/recon).
+bool keyframeHbdGeometryValid(int w, int h);
+// Planar 16-bit source/recon (stride = width / width/2). qindex 1..255
+// (10-bit lossless is not wired); single-frame keyframe walk; 4:2:0 only.
+// Recon is the decoder-conformant HBD reconstruction (prediction + inverse
+// HBD transform of the dequantized qcoeff); the artifact gate compares the
+// decoder's yuv420p10le output against this recon raw.
+void encodeFrameKeyframeGridHbd10Q(const std::uint16_t* srcY, std::uint16_t* reconY,
+                                   const std::uint16_t* srcU, const std::uint16_t* srcV,
+                                   std::uint16_t* reconU, std::uint16_t* reconV, int width,
+                                   int height, std::int32_t qindex, entropy::AomWriter* writer,
+                                   entropy::EcFrameContext* fc,
+                                   entropy::DcSignLevelCoeffNaWide* naY,
+                                   entropy::DcSignLevelCoeffNaWide* naU,
+                                   entropy::DcSignLevelCoeffNaWide* naV);
 void encodeFrameKeyframeGridQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                               const pixels::Plane& srcV, pixels::Plane& reconY,
                               pixels::Plane& reconU, pixels::Plane& reconV,

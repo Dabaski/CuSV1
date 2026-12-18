@@ -602,11 +602,14 @@ TEST_CASE("P4-1: buildSeqHeader maps StreamConfig onto HdrSeqHeader") {
         CHECK(sh.frame_width_bits == 8);
         CHECK(sh.frame_height_bits == 8);
     }
-    // Unsupported surface is rejected loudly (return 0).
+    // Supported HBD surface (P4-10): 10-bit MAIN 4:2:0 is admitted; 12-bit
+    // MAIN is not an AV1 profile cell and is rejected loudly (return 0).
     {
         entropy::HdrSeqHeader sh{};
         bitstream::StreamConfig sc{};
         sc.encoderBitDepth = 10;
+        CHECK(bitstream::buildSeqHeader(sc, &sh) == 1);
+        sc.encoderBitDepth = 12;
         CHECK(bitstream::buildSeqHeader(sc, &sh) == 0);
         sc = bitstream::StreamConfig{};
         sc.profile = 1;
@@ -976,6 +979,16 @@ TEST_CASE("P4-1: generic writers refuse unsupported configs loudly") {
     {
         bitstream::StreamConfig bad{};
         bad.encoderBitDepth = 10;
+        // P4-10: 10-bit MAIN 4:2:0 headers are writable.
+        CHECK(bitstream::writeSequenceHeaderObu(buf, bad) > 0);
+        bitstream::FrameConfig fc{};
+        CHECK(bitstream::writeFrameHeaderObu(buf, bad, fc) > 0);
+        CHECK(bitstream::assembleFrameObu(buf, bad, fc, nullptr, 0) > 0);
+    }
+    {
+        // 12-bit MAIN is not an AV1 profile cell and remains refused.
+        bitstream::StreamConfig bad{};
+        bad.encoderBitDepth = 12;
         CHECK(bitstream::writeSequenceHeaderObu(buf, bad) == 0);
         bitstream::FrameConfig fc{};
         CHECK(bitstream::writeFrameHeaderObu(buf, bad, fc) == 0);

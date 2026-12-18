@@ -96,17 +96,23 @@ Emit "#include <string.h>"
 Emit-Verbatim "definitions.h" "static INLINE int32_t clamp" "clamp"
 Emit-Verbatim "definitions.h" "static INLINE double fclamp" "fclamp"
 
-# ---- inv_transforms.c: the 8-bit quantizer tables + the two qtx functions ----
-# The CONFIG_ENABLE_HIGH_BIT_DEPTH guards compile out (undefined macro = 0),
-# so the 8-bit-only selection is the live branch - the same CONFIG=0 build
-# the port pins.
+# ---- inv_transforms.c: the 8/10/12-bit quantizer tables + the two qtx functions ----
+# main_rc.c defines CONFIG_ENABLE_HIGH_BIT_DEPTH=1 before including the
+# generated file, so the guarded 10/12-bit table arms select from these
+# verbatim copies (P4-10a). With the macro undefined they compile out.
 Emit-Verbatim "inv_transforms.c" "static const int16_t ac_qlookup_QTX" "ac_qlookup_QTX"
 Emit-Verbatim "inv_transforms.c" "static const int16_t dc_qlookup_QTX" "dc_qlookup_QTX"
+Emit-Verbatim "inv_transforms.c" "static const int16_t ac_qlookup_10_QTX" "ac_qlookup_10_QTX"
+Emit-Verbatim "inv_transforms.c" "static const int16_t ac_qlookup_12_QTX" "ac_qlookup_12_QTX"
+Emit-Verbatim "inv_transforms.c" "static const int16_t dc_qlookup_10_QTX" "dc_qlookup_10_QTX"
+Emit-Verbatim "inv_transforms.c" "static const int16_t dc_qlookup_12_QTX" "dc_qlookup_12_QTX"
 Emit-Verbatim "inv_transforms.c" "int16_t svt_aom_dc_quant_qtx" "svt_aom_dc_quant_qtx"
 Emit-Verbatim "inv_transforms.c" "int16_t svt_aom_ac_quant_qtx" "svt_aom_ac_quant_qtx"
 
-# ---- lambda_rate_tables.h: the 8-bit SAD lambda table (256 entries) ----
+# ---- lambda_rate_tables.h: the 8/10/12-bit SAD lambda tables (256 entries each) ----
 Emit-Verbatim "lambda_rate_tables.h" "static const uint32_t av1_lambda_mode_decision8_bit_sad" "av1_lambda_mode_decision8_bit_sad"
+Emit-Verbatim "lambda_rate_tables.h" "static const uint32_t av1lambda_mode_decision10_bit_sad" "av1lambda_mode_decision10_bit_sad"
+Emit-Verbatim "lambda_rate_tables.h" "static const uint32_t av1lambda_mode_decision12_bit_sad" "av1lambda_mode_decision12_bit_sad"
 
 # ---- rc_process.h: rate_factor_level enum (consumed by rate_factor_levels) ----
 Emit-Verbatim "rc_process.h" "typedef enum rate_factor_level {" "rate_factor_level"

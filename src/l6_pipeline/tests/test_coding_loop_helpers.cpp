@@ -1270,9 +1270,10 @@ TEST_CASE("l6 cl lambda chain uses the reference bit-depth convention 8/10/12") 
     p.hierarchical_levels = 3;
     p.base_q_idx = 100;
     CHECK(cl::computeRdMult(p, 100, 100, 8) == 33847);
-    // The 10-bit slot under the pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0 build:
-    // dc_quant returns -1 -> rdmult floor 1 -> factor row 1 (128) -> 1.
-    CHECK(cl::computeRdMult(p, 100, 100, 10) == 1);
+    // 10-bit slot with CONFIG_ENABLE_HIGH_BIT_DEPTH=1: dcQuantQtx(100,0,10)
+    // = dc_qlookup_10_QTX[100] = 369 (reference quantization.c), so the
+    // rd-mult is computed from the real 10-bit DC quantizer.
+    CHECK(cl::computeRdMult(p, 100, 100, 10) == 31943);
 
     // End to end through av1_lambda_assign_md at the q100 cell.
     cl::LambdaAssignPcs apcs;
@@ -1389,16 +1390,18 @@ TEST_CASE("l6 cl av1LambdaAssignMd applies the modulation and weight chain") {
     std::uint32_t want_fast0 = ((fast_base * 138) >> 7) * 256 >> 7;
     want_fast0 = (want_fast0 * 128) >> 7;
     CHECK(ctx.fast_lambda_md[0] == want_fast0);
-    // The 10-bit slot (:733, :753): under the pinned build's
-    // CONFIG_ENABLE_HIGH_BIT_DEPTH=0 the EB_TEN_BIT rd-mult chain folds
-    // through dcQuantQtx's default branch (q = -1) to the rdmult floor 1
-    // (computeRdMultBasedOnQindex(10,..) == 1, pinned); the composition
-    // then runs the same modulation chain at the bit_depth-10 factor row.
-    const std::uint32_t base1 = cl::updateLambda(fp, 50, 50, 10, 1);
+    // The 10-bit slot (:733, :753): HBD is enabled, so the full path feeds
+    // computeRdMultBasedOnQindex(10, LF_UPDATE, 50) (10-bit DC quantizer) and
+    // the fast path feeds lambdaModeDecision10BitSad[50] (10-bit SAD table);
+    // av1LambdaAssignMd then applies the 10-bit multipliers (full *16, fast
+    // *4) to the already-modulated values.
+    const std::uint32_t base1 =
+        cl::updateLambda(fp, 50, 50, 10,
+                         cl::computeRdMultBasedOnQindex(10, cl::SVT_AV1_LF_UPDATE, 50));
     std::uint32_t want_full1 = ((base1 * 138) >> 7) * 256 >> 7;
     want_full1 = (want_full1 * 128) >> 7;
     CHECK(ctx.full_lambda_md[1] == want_full1 * 16);
-    const std::uint32_t fast_base1 = cl::updateLambda(fp, 50, 50, 10, cl::lambdaModeDecision8BitSad[50]);
+    const std::uint32_t fast_base1 = cl::updateLambda(fp, 50, 50, 10, cl::lambdaModeDecision10BitSad[50]);
     std::uint32_t want_fast1 = ((fast_base1 * 138) >> 7) * 256 >> 7;
     want_fast1 = (want_fast1 * 128) >> 7;
     CHECK(ctx.fast_lambda_md[1] == want_fast1 * 4);

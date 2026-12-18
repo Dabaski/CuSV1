@@ -1,7 +1,8 @@
 // P4-8: CLI + C ABI tests.
-//   - y4m header parse grid (valid tags, interlace/bit-depth/chroma/unknown
-//     rejections, missing fields, bad values);
-//   - y4m frame reader (frames, mono, truncation, garbage, header-only);
+//   - y4m header parse grid (valid tags, 8-bit and C420p10, interlace/
+//     bit-depth/chroma/unknown rejections, missing fields, bad values);
+//   - y4m frame reader (frames, mono, 10-bit LE samples, truncation, garbage,
+//     header-only);
 //   - IVF header bytes (32-byte DKIF/AV01 stream header + 12-byte frame
 //     header, little-endian fields, frame-count patch);
 //   - Av1GpuEnc C ABI contract (create/send/receive/recon/destroy, refusals);
@@ -9,6 +10,8 @@
 //     64x64 mono q100 == structural_keyframe_d64.obu, .ivf container bytes,
 //     --recon == the committed CS4 F0 recon (first 6,144 B of
 //     inter_search64_ifs_recon.raw), --bench, --version;
+//   - P4-10 10-bit: 128x128 4:2:0 C420p10 == structural_keyframe_10bit_128.obu
+//     + keyframe_10bit_128_recon.raw (16-bit LE recon);
 //   - bad-input exit codes: 2 usage, 3 input, 4 encode, 5 write.
 #include <doctest.h>
 
@@ -164,6 +167,37 @@ std::vector<std::uint8_t> fixtureGridY4mMono(int w, int h) {
     return makeY4mMono(hdr, {gridY(w, h)});
 }
 
+// P4-10a 10-bit fixture: w x h 4:2:0 yuv420p10le (2 bytes/sample LE).
+// Y[r][c] = (7c + 11r + 64) & 1023, U = (13c + 5r + 200) & 1023, V = 1023 - U
+// (same formula as structural_keyframe_10bit_128.obu and
+// keyframe_10bit_128_recon.raw).
+void appendLe16(std::vector<std::uint8_t>* out, std::uint16_t s) {
+    out->push_back((std::uint8_t)(s & 0xff));
+    out->push_back((std::uint8_t)(s >> 8));
+}
+std::vector<std::uint8_t> hbdRaw420p10(int w, int h) {
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve((std::size_t)w * h * 2 + 2 * (std::size_t)(w / 2) * (h / 2) * 2);
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            appendLe16(&bytes, (std::uint16_t)((c * 7 + r * 11 + 64) & 1023));
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c)
+            appendLe16(&bytes, (std::uint16_t)((c * 13 + r * 5 + 200) & 1023));
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c)
+            appendLe16(&bytes, (std::uint16_t)(1023 - ((c * 13 + r * 5 + 200) & 1023)));
+    return bytes;
+}
+std::vector<std::uint8_t> hbdY4m420p10(int w, int h) {
+    const std::string hdr = "YUV4MPEG2 W" + std::to_string(w) + " H" + std::to_string(h) +
+                            " F30:1 Ip A1:1 C420p10\nFRAME\n";
+    std::vector<std::uint8_t> bytes(hdr.begin(), hdr.end());
+    const std::vector<std::uint8_t> raw = hbdRaw420p10(w, h);
+    bytes.insert(bytes.end(), raw.begin(), raw.end());
+    return bytes;
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -172,18 +206,19 @@ std::vector<std::uint8_t> fixtureGridY4mMono(int w, int h) {
 TEST_CASE("P4-8: y4m header parse grid") {
     struct Good {
         const char* line;
-        int w, h, fn, fd, chroma;
+        int w, h, fn, fd, chroma, bd;
     };
     static const Good good[] = {
-        {"YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", 64, 64, 30, 1, 0},
-        {"YUV4MPEG2 W64 H64 F30:1 C420jpeg", 64, 64, 30, 1, 0},
-        {"YUV4MPEG2 W64 H64 F30:1 C420mpeg2", 64, 64, 30, 1, 0},
-        {"YUV4MPEG2 W64 H64 F30:1 C420paldv", 64, 64, 30, 1, 0},
-        {"YUV4MPEG2 W64 H64 F30:1 Cmono", 64, 64, 30, 1, 1},
-        {"YUV4MPEG2 W64 H64 F24000:1001", 64, 64, 24000, 1001, 0},  // default C420
-        {"YUV4MPEG2 W128 H64 F60:1 Ip C420 Xvendor=abc", 128, 64, 60, 1, 0},
-        {"YUV4MPEG2 A1:1 Cmono W176 H144 F25:1", 176, 144, 25, 1, 1},
-        {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1},  // mono odd dims legal
+        {"YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", 64, 64, 30, 1, 0, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C420jpeg", 64, 64, 30, 1, 0, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C420mpeg2", 64, 64, 30, 1, 0, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 C420paldv", 64, 64, 30, 1, 0, 8},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono", 64, 64, 30, 1, 1, 8},
+        {"YUV4MPEG2 W64 H64 F24000:1001", 64, 64, 24000, 1001, 0, 8},  // default C420
+        {"YUV4MPEG2 W128 H64 F60:1 Ip C420 Xvendor=abc", 128, 64, 60, 1, 0, 8},
+        {"YUV4MPEG2 A1:1 Cmono W176 H144 F25:1", 176, 144, 25, 1, 1, 8},
+        {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1, 8},  // mono odd dims legal
+        {"YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420p10", 128, 128, 30, 1, 0, 10},
     };
     for (const Good& g : good) {
         CAPTURE(g.line);
@@ -194,7 +229,7 @@ TEST_CASE("P4-8: y4m header parse grid") {
         CHECK_EQ(r.info.fpsNum, g.fn);
         CHECK_EQ(r.info.fpsDen, g.fd);
         CHECK_EQ(r.info.chroma, g.chroma);
-        CHECK_EQ(r.info.bitDepth, 8);
+        CHECK_EQ(r.info.bitDepth, g.bd);
     }
     // Trailing newline / CRLF accepted.
     CHECK(cli::parseY4mHeader("YUV4MPEG2 W64 H64 F30:1 C420\n").ok());
@@ -222,9 +257,11 @@ TEST_CASE("P4-8: y4m header parse grid") {
         {"YUV4MPEG2 W64 H64 F30:1 C422", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C444", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
-        {"YUV4MPEG2 W64 H64 F30:1 C420p10", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 Cmono10", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 C420p9", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 C420p12", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 C420p16", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono12", cli::Y4mError::UnsupportedBitDepth},
         {"YUV4MPEG2 W64 H64 F30:1 Cxyz", cli::Y4mError::UnsupportedChroma},
         {"YUV4MPEG2 W64 H64 F30:1 Z1", cli::Y4mError::UnknownTag},
         {"YUV4MPEG2 W64 H64 F30:1 X", cli::Y4mError::BadValue},  // empty vendor tag
@@ -270,6 +307,44 @@ TEST_CASE("P4-8: y4m frame reader: frames, mono, truncation, garbage") {
         CHECK(f.frames[0].u.empty());
         CHECK(f.frames[0].v.empty());
         CHECK_EQ(f.info.chroma, 1);
+    }
+    // P4-10a 10-bit 4:2:0 frame: 2 bytes/sample LE, Y 2*w*h, U/V 2*(w/2)*(h/2)
+    {
+        cli::Y4mFile f;
+        std::string err;
+        const std::vector<std::uint8_t> bytes = hbdY4m420p10(128, 128);
+        REQUIRE(cli::parseY4mBytes(bytes, &f, &err));
+        REQUIRE(f.frames.size() == 1);
+        CHECK_EQ(f.info.bitDepth, 10);
+        CHECK_EQ(f.info.chroma, 0);
+        const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+        REQUIRE_EQ(raw.size(), 49152u);
+        CHECK_EQ(f.frames[0].y.size(), 32768u);
+        CHECK_EQ(f.frames[0].u.size(), 8192u);
+        CHECK_EQ(f.frames[0].v.size(), 8192u);
+        CHECK(f.frames[0].y == std::vector<std::uint8_t>(raw.begin(), raw.begin() + 32768));
+        CHECK(f.frames[0].u == std::vector<std::uint8_t>(raw.begin() + 32768, raw.begin() + 40960));
+        CHECK(f.frames[0].v == std::vector<std::uint8_t>(raw.begin() + 40960, raw.end()));
+    }
+    // P4-10a truncated 10-bit frame is rejected (2 bytes/sample accounting)
+    {
+        std::vector<std::uint8_t> bytes = hbdY4m420p10(128, 128);
+        bytes.resize(bytes.size() - 1);
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes(bytes, &f, &err));
+        CHECK(err.find("truncated") != std::string::npos);
+    }
+    // P4-10a 10-bit mono / 9-bit are refused loudly at header parse
+    {
+        const std::string mono = "YUV4MPEG2 W64 H64 F30:1 Cmono10\n";
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes(std::vector<std::uint8_t>(mono.begin(), mono.end()), &f, &err));
+        CHECK(err.find("10-bit monochrome") != std::string::npos);
+        const std::string p9 = "YUV4MPEG2 W64 H64 F30:1 C420p9\n";
+        CHECK_FALSE(cli::parseY4mBytes(std::vector<std::uint8_t>(p9.begin(), p9.end()), &f, &err));
+        CHECK(err.find("bit depth") != std::string::npos);
     }
     // header-only is a readable (empty) stream; the CLI rejects it as a frame error
     {
@@ -478,7 +553,8 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         void (*mutate)(Av1GpuCfg*);
     };
     static const BadCfg bad[] = {
-        {"bit_depth 10", [](Av1GpuCfg* c) { c->bit_depth = 10; }},
+        {"bit_depth 9", [](Av1GpuCfg* c) { c->bit_depth = 9; }},
+        {"bit_depth 12", [](Av1GpuCfg* c) { c->bit_depth = 12; }},
         {"chroma 2", [](Av1GpuCfg* c) { c->chroma = 2; }},
         // qp 0 is handled by the P4-9 lossless keyframe path for this 64x64
         // single-frame config; only out-of-range qp values are create errors.
@@ -513,6 +589,144 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
     }
     CHECK(av1_gpu_enc_create(nullptr) == nullptr);
+
+    // P4-10a: 10-bit keyframe create matrix. Accepted: 4:2:0, gop 1, single
+    // tile, default level, qp 1..255, width and height multiples of 64
+    // (128x128 and other multiple-of-64 geometries; 64x128 is exercised
+    // below and decode-verified out of tree). Refused with a reason: 12-bit,
+    // 10-bit mono, qp 0 (lossless), gop 0 / 2 (multi-frame / low-delay P),
+    // tiles, geometry not a multiple of 64.
+    {
+        Av1GpuCfg c10 = cfg;
+        c10.bit_depth = 10;
+        c10.width = 128;
+        c10.height = 128;
+        Av1GpuEnc* enc10 = av1_gpu_enc_create(&c10);
+        REQUIRE(enc10 != nullptr);
+        // 10-bit send_frame refusals: odd or too-small byte strides, NULL
+        // plane. Strides are in BYTES (2 bytes/sample): y >= 256, u/v >= 128
+        // and even.
+        {
+            const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+            const std::uint8_t* y = raw.data();
+            const std::uint8_t* u = raw.data() + 32768;
+            const std::uint8_t* v = raw.data() + 40960;
+            const int oddStride[3] = {257, 132, 132};
+            const int smallStride[3] = {254, 132, 132};
+            const int smallUv[3] = {256, 126, 132};
+            const int oddUv[3] = {256, 131, 132};
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, nullptr, u, v, nullptr, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, y, nullptr, v, nullptr, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, y, u, v, oddStride, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, y, u, v, smallStride, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, y, u, v, smallUv, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+            CHECK_EQ(av1_gpu_enc_send_frame(enc10, y, u, v, oddUv, 0),
+                     AV1_GPU_ENC_ERR_INVALID);
+        }
+        // Encode the 128x128 10-bit fixture with non-tight even byte strides
+        // (y 260, u/v 132); the packet == structural_keyframe_10bit_128.obu
+        // and recon == keyframe_10bit_128_recon.raw.
+        {
+            const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+            REQUIRE_EQ(raw.size(), 49152u);
+            std::vector<std::uint8_t> yp(128 * 260, 0xEE), up(64 * 132, 0xEE),
+                vp(64 * 132, 0xEE);
+            for (int r = 0; r < 128; ++r)
+                std::memcpy(yp.data() + (std::size_t)r * 260, raw.data() + (std::size_t)r * 256,
+                            256);
+            for (int r = 0; r < 64; ++r) {
+                std::memcpy(up.data() + (std::size_t)r * 132, raw.data() + 32768 + (std::size_t)r * 128,
+                            128);
+                std::memcpy(vp.data() + (std::size_t)r * 132, raw.data() + 40960 + (std::size_t)r * 128,
+                            128);
+            }
+            const int strides[3] = {260, 132, 132};
+            REQUIRE_EQ(av1_gpu_enc_send_frame(enc10, yp.data(), up.data(), vp.data(), strides, 11),
+                       AV1_GPU_ENC_OK);
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            REQUIRE_EQ(av1_gpu_enc_receive_packet(enc10, &buf, &size, &pts), AV1_GPU_ENC_OK);
+            std::vector<std::uint8_t> artifact10;
+            REQUIRE(readFile(kRepo +
+                                 "/src/l8_bitstream/tests/goldens/structural_keyframe_10bit_128.obu",
+                             &artifact10));
+            REQUIRE(size == artifact10.size());
+            for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact10[i]);
+            CHECK_EQ(pts, 11);
+            CHECK_EQ(av1_gpu_enc_receive_packet(enc10, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+            const uint8_t* ry = nullptr;
+            const uint8_t* ru = nullptr;
+            const uint8_t* rv = nullptr;
+            int rw = 0, rh = 0;
+            REQUIRE_EQ(av1_gpu_enc_recon(enc10, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+            CHECK_EQ(rw, 128);
+            CHECK_EQ(rh, 128);
+            REQUIRE(ry != nullptr);
+            REQUIRE(ru != nullptr);
+            REQUIRE(rv != nullptr);
+            std::vector<std::uint8_t> recon;
+            REQUIRE(readFile(kRepo +
+                                 "/src/l8_bitstream/tests/goldens/keyframe_10bit_128_recon.raw",
+                             &recon));
+            REQUIRE_EQ(recon.size(), 49152u);
+            CHECK(std::memcmp(ry, recon.data(), 32768) == 0);
+            CHECK(std::memcmp(ru, recon.data() + 32768, 8192) == 0);
+            CHECK(std::memcmp(rv, recon.data() + 40960, 8192) == 0);
+        }
+        av1_gpu_enc_destroy(enc10);
+    }
+    {
+        // Non-square multiples of 64 are admitted by the 10-bit HBD walk
+        // (full-SB grid, one 64x64 leaf per cell); 64x128 is encode- and
+        // decode-verified through the CLI (798 B, libdav1d/libaom 0 diff).
+        Av1GpuCfg cns = cfg;
+        cns.bit_depth = 10;
+        cns.width = 64;
+        cns.height = 128;
+        Av1GpuEnc* encNs = av1_gpu_enc_create(&cns);
+        CHECK(encNs != nullptr);
+        if (encNs != nullptr) av1_gpu_enc_destroy(encNs);
+    }
+    {
+        Av1GpuCfg c10 = cfg;
+        c10.bit_depth = 10;
+        c10.width = 128;
+        c10.height = 128;
+        struct Bad10 {
+            const char* what;
+            void (*mutate)(Av1GpuCfg*);
+        };
+        static const Bad10 bad10[] = {
+            {"10-bit chroma 2 (4:2:2)", [](Av1GpuCfg* c) { c->chroma = 2; }},
+            {"10-bit mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
+            {"10-bit qp 0 (lossless)", [](Av1GpuCfg* c) { c->qp = 0; }},
+            {"10-bit gop 0 (all-intra multi)", [](Av1GpuCfg* c) { c->gop_size = 0; }},
+            {"10-bit gop 2 (low-delay P)", [](Av1GpuCfg* c) { c->gop_size = 2; }},
+            {"10-bit tile_cols_log2 1", [](Av1GpuCfg* c) { c->tile_cols_log2 = 1; }},
+            {"10-bit tile_rows_log2 1", [](Av1GpuCfg* c) { c->tile_rows_log2 = 1; }},
+            {"10-bit 128x96 (not multiple of 64)",
+             [](Av1GpuCfg* c) { c->height = 96; }},
+            {"10-bit 96x128 (not multiple of 64)",
+             [](Av1GpuCfg* c) { c->width = 96; }},
+            {"10-bit 128x32 (not multiple of 64)",
+             [](Av1GpuCfg* c) { c->height = 32; }},
+            {"10-bit 32x32 (not multiple of 64)",
+             [](Av1GpuCfg* c) { c->width = 32; c->height = 32; }},
+        };
+        for (const Bad10& b : bad10) {
+            CAPTURE(std::string(b.what));
+            Av1GpuCfg c = c10;
+            b.mutate(&c);
+            CHECK(av1_gpu_enc_create(&c) == nullptr);
+            CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
+        }
+    }
 
     // send_frame refusals.
     {
@@ -871,12 +1085,51 @@ TEST_CASE("P4-8: CLI bad-input error codes") {
         std::filesystem::remove(bad);
     }
     {
-        // 10-bit y4m -> input parse error
+        // 10-bit y4m header with no frame -> no frames (exit 3).
         const std::string h = "YUV4MPEG2 W64 H64 F30:1 C420p10\nFRAME\n";
         const std::filesystem::path bad = dir / "tenbit.y4m";
         writeFile(bad.string(), std::vector<std::uint8_t>(h.begin(), h.end()));
         CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
         std::filesystem::remove(bad);
+    }
+    {
+        // truncated 10-bit frame (raw payload cut by 2 bytes) -> input error.
+        std::vector<std::uint8_t> bytes = hbdY4m420p10(128, 128);
+        bytes.resize(bytes.size() - 2);
+        const std::filesystem::path bad = dir / "tenbit_trunc.y4m";
+        writeFile(bad.string(), bytes);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(bad);
+    }
+    {
+        // 10-bit monochrome -> input parse error (Cmono10 refused).
+        const std::string h = "YUV4MPEG2 W64 H64 F30:1 Cmono10\nFRAME\n";
+        const std::filesystem::path bad = dir / "tenbit_mono.y4m";
+        writeFile(bad.string(), std::vector<std::uint8_t>(h.begin(), h.end()));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(bad);
+    }
+    {
+        // 10-bit geometry refusal: 128x96 is not a multiple of 64 -> exit 4.
+        const std::filesystem::path g = dir / "tenbit_128x96.y4m";
+        writeFile(g.string(), hbdY4m420p10(128, 96));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(g);
+    }
+    {
+        // 10-bit multi-frame / low-delay P refused at create -> exit 4.
+        std::vector<std::uint8_t> two = hbdY4m420p10(128, 128);
+        const std::string fr = "FRAME\n";
+        two.insert(two.end(), fr.begin(), fr.end());
+        const std::vector<std::uint8_t> raw = hbdRaw420p10(128, 128);
+        two.insert(two.end(), raw.begin(), raw.end());
+        const std::filesystem::path g = dir / "tenbit_two.y4m";
+        writeFile(g.string(), two);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string()}), 4);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", g.string(), "-o", outObu.string(), "--gop",
+                         "2"}),
+                 4);
+        std::filesystem::remove(g);
     }
     // encode errors -> 4: unsupported geometry, no frames.
     // 128x128 is supported since P4-3; 176x144 and 1280x720 since the P4-3
@@ -1827,4 +2080,36 @@ TEST_CASE("P4-9: CLI 2-frame all-intra lossless F0 cell == committed artifact") 
     std::filesystem::remove(out);
     std::filesystem::remove(rawOut);
     std::filesystem::remove(outIvf);
+}
+
+// P4-10: 10-bit CLI end-to-end. A 128x128 4:2:0 10-bit y4m (YUV4MPEG2 C420p10,
+// raw little-endian 16-bit samples) encodes to the committed 10-bit keyframe
+// artifact and recon raw byte-for-byte; --recon writes 16-bit samples (2 bytes
+// per sample) in Y/U/V plane order.
+TEST_CASE("P4-10: CLI 10-bit keyframe 128x128 == committed artifact + recon") {
+    std::vector<std::uint8_t> obu, raw;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_10bit_128.obu",
+                     &obu));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/keyframe_10bit_128_recon.raw",
+                     &raw));
+    CHECK_EQ((int)obu.size(), 2973);
+    REQUIRE(raw.size() == 49152u);
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "hbd128.y4m";
+    const std::filesystem::path out = dir / "hbd128.obu";
+    const std::filesystem::path rawOut = dir / "hbd128_recon.raw";
+    writeFile(in.string(), hbdY4m420p10(128, 128));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--qp", "100",
+                     "--recon", rawOut.string()}),
+             0);
+    std::vector<std::uint8_t> got, gotRaw;
+    REQUIRE(readFile(out.string(), &got));
+    REQUIRE(readFile(rawOut.string(), &gotRaw));
+    REQUIRE(got.size() == obu.size());
+    for (std::size_t i = 0; i < obu.size(); ++i) CHECK_EQ((int)got[i], (int)obu[i]);
+    REQUIRE(gotRaw.size() == raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) CHECK_EQ((int)gotRaw[i], (int)raw[i]);
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
+    std::filesystem::remove(rawOut);
 }

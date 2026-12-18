@@ -34,6 +34,12 @@
 // - --recon writes the encoder's reconstructed frame as raw video (Y then U
 //   then V for 4:2:0; Y only for mono) for the content-1:1 check; a
 //   multi-frame encode writes the per-frame recons concatenated in order.
+// - P4-10: y4m C420p10 (10-bit 4:2:0, little-endian 16-bit samples) drives
+//   cfg.bit_depth = 10 and writes --recon as 16-bit LE samples (2 bytes per
+//   sample). The 10-bit surface is a 128x128 (or other multiple-of-64)
+//   single-frame, single-tile, 4:2:0 keyframe with qp 1..255; 10-bit mono,
+//   lossless, multi-frame, low-delay P, tiles and 12-bit are refused at create
+//   (the y4m bit depth flows from the header, there is no --bit-depth flag).
 // - P4-4: --tiles CxR selects uniform multi-tile coding (C tile columns, R
 //   tile rows; powers of two, e.g. 2x1 = two tile columns, 2x2 = four tiles;
 //   default 1x1 = single tile, every pre-P4-4 output byte-identical). The
@@ -141,10 +147,12 @@ void usage() {
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless]\n"
         "                   [--gop N] [--tiles CxR] [--recon out.raw] [--level N]\n"
         "                   [--sps-max WxH] [--bench] [--version]\n"
-        "  -i FILE       input y4m (8-bit 4:2:0 or mono; 64x64 decision walk or the\n"
-        "                generic keyframe tree walk: multiples of 8, max 4096; 64x64\n"
-        "                full SB roots + 16x16 partial-edge leaves); N > 1 frames =\n"
-        "                all-intra multi-frame (P4-6 F0; one TU per KEY_FRAME)\n"
+        "  -i FILE       input y4m (8-bit 4:2:0 or mono; 10-bit C420p10 4:2:0; 64x64\n"
+        "                decision walk or the generic keyframe tree walk: multiples of\n"
+        "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
+        "                10-bit: 128x128 or other multiple-of-64 4:2:0 keyframe, qp\n"
+        "                1..255, single tile/frame only; N > 1 8-bit frames = all-intra\n"
+        "                multi-frame (P4-6 F0; one TU per KEY_FRAME)\n"
         "  --gop N       low-delay P GOP length (P4-6 F1; N in 2..255): every N-th\n"
         "                frame is a KEY_FRAME, the rest are single-reference LAST P\n"
         "                frames with primary_ref 0 + carried CDFs (64x64 4:2:0 q100\n"
@@ -205,7 +213,7 @@ int cliMain(int argc, char** argv) {
             std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
             std::printf("av1_gpu_enc ABI %s (CuSV1 8-bit keyframe: 64x64 decision walk + generic "
                         "keyframe tree walk; P4-4 multi-tile; P4-6 multi-frame all-intra + "
-                        "low-delay P)\n",
+                        "low-delay P; P4-10 10-bit 4:2:0 keyframe)\n",
                         av1_gpu_enc_version());
             return kExitOk;
         }
@@ -372,12 +380,13 @@ int cliMain(int argc, char** argv) {
                     av1_gpu_enc_destroy(enc);
                     return kExitEncode;
                 }
-                recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh);
+                const std::size_t bps = y4m.info.bitDepth > 8 ? 2 : 1;
+                recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh * bps);
                 if (ru != nullptr && rv != nullptr) {
                     const std::size_t cw = (std::size_t)rw / 2;
                     const std::size_t ch = (std::size_t)rh / 2;
-                    recon.insert(recon.end(), ru, ru + cw * ch);
-                    recon.insert(recon.end(), rv, rv + cw * ch);
+                    recon.insert(recon.end(), ru, ru + cw * ch * bps);
+                    recon.insert(recon.end(), rv, rv + cw * ch * bps);
                 }
             }
         }

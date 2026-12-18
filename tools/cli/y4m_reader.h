@@ -11,9 +11,10 @@
 //     records scan_type; the encoder has no interlace path);
 //   - unknown header tags are REJECTED (the reference silently skips them)
 //     while the y4m vendor tag X stays accepted and ignored;
-//   - the bit-depth / chroma set is narrowed to the P4-8 encode surface:
-//     8-bit 4:2:0 ("420", "420jpeg", "420mpeg2", "420paldv") and 8-bit mono
-//     ("mono"); 9/10/12/14/16-bit and 411/422/444 are rejected loudly;
+//   - the bit-depth / chroma set is narrowed to the encode surface: 8-bit
+//     4:2:0 ("420", "420jpeg", "420mpeg2", "420paldv"), 8-bit mono ("mono"),
+//     and (P4-10) 10-bit 4:2:0 ("420p10", little-endian 16-bit samples per
+//     plane); 9/12/14/16-bit, 10-bit mono and 411/422/444 are rejected loudly;
 //   - a malformed/truncated frame or trailing garbage is rejected (the
 //     reference's fread path cannot distinguish a short read).
 namespace cli {
