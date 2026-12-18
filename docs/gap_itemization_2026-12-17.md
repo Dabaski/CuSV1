@@ -211,6 +211,23 @@
 > expected_p3rd 71 rows /
 > 10,701 B; ctest 20/20 @ 382.98 s. GATE/rdo/p2search/21 .obu unchanged;
 > 0 coverage-ledger move. Remaining A4 unported >= 9,291 nb -> P3-2b..P3-10.**
+> **UPDATE 17 (same day, evening): P4/P5/P6 design landed
+> (docs/p4_p5_p6_design_2026-12-17.md, 84,413 B / 805 lines; commit
+> 332032b). Measured remaining-gap inventory: A5 genuine portable gap
+> 1,637 nb (P4 1,477 = P4-3 1,147 + P4-5 198 + P4-2 132; P5 160); A5
+> coverage 6,549/8,460 (gap 1,911 = 274 wall + 1,637); P4 extra hbd qtx 68
+> + hbd A3 242 + app ports 341; reference driver walls not ported 5,804 nb;
+> P5 library remainder svt_sb_compute_cdef_list 44 + ~1,200 A8 parks; P3
+> remainder derived ~7,679 nb A4 (8,007 - 278 P3-1 - 50 P3-2). Key
+> correction: "pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0" is a PORT FOLD, not
+> the vendored default (EbConfigMacros.h:25-33,174-176 non-RTC = 1; 10/12-bit
+> qtx tables live at inv_transforms.c:3374-3410,3428-3464) -> hbd is
+> P4-10a/b/c; aomdec/dav1d binaries are not on PATH (only ffmpeg 8.0.1
+> libdav1d + libaom-av1), so the DoD's "aomdec + dav1d + ffmpeg" wording
+> needs aomdec installed or a ratified two-decoder definition; stale PARKED
+> comments contradict landed code in src/l10_filters/restoration_pick.h,
+> src/l10_filters/cdef.h, src/l6_pipeline/pd_helpers.h. Not a coverage
+> ledger move.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

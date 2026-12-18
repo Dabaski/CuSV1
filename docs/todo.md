@@ -3478,7 +3478,7 @@ Conformance: each filter surface gets the real-decoder content gate
 7. ROBUSTNESS, PACKAGING, OPS
 ------------------------------------------------------------
 - [ ] Error-handling sweep: CUDA error propagation, fail-loud surfaces
-- [ ] CI pipeline: build matrix + 19-target suite + GATE + ladder + bench
+- [ ] CI pipeline: build matrix + 20-target suite + GATE + ladder + bench
       regression thresholds on every commit
 - [ ] Versioning + CHANGELOG + release tagging
 - [ ] Install story (CMake install/package; CUDA runtime deps documented)
@@ -7945,6 +7945,18 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   in-loop filters (deblock/CDEF/restoration), P6 FFmpeg integration after
   production readiness. First docs task on resume: P3 design/P3-1/P3-2
   provenance in golden_gen README/provenance.md/layers.md.
+  RESUME NOTES (2026-12-17 evening): P3 design/P3-1/P3-2 provenance landed
+  in golden_gen README/provenance.md/layers.md at 00cefa8; P4/P5/P6 design
+  landed at 332032b (docs/p4_p5_p6_design_2026-12-17.md, 84,413 B / 805
+  lines: measured remaining-gap inventory + ordered P4-1..P4-12, P5-1..P5-8,
+  P6/P7 plan; A5 genuine portable gap 1,637 nb; P3 remainder ~7,679 nb;
+  "pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0" is a PORT FOLD, not the vendored
+  default -> hbd is P4-10a/b/c; aomdec/dav1d not on PATH - only ffmpeg 8.0.1
+  libdav1d + libaom-av1; stale PARKED comments in l10_filters/
+  restoration_pick.h, l10_filters/cdef.h, l6_pipeline/pd_helpers.h). P3-2b
+  (txb coeff bits) in flight; next: P3-2b/P3-3/P3-4 -> P3-5..P3-10 ->
+  P4-1/P4-2/P4-8/P4-11 in parallel after P3 switch-over plan -> P4-3.. ->
+  P5 -> P6 evidence -> P7 FFmpeg.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

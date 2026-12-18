@@ -103,7 +103,10 @@ docs/p2_close_2026-12-17.md for the mode/setting matrix and the P3 handoff);
 the P3 full-RD phase has started (design `docs/p3_full_rd_design_2026-12-17.md`;
 P3-1 full-RD cost surface and P3-2 quadrant distortion landed at 8ffa80f,
 oracle `golden_p3rd` 71 rows / 10,701 B; no switch-over or artifact
-re-baseline yet); it is still a fixed single
+re-baseline yet); the remaining phases have a measured plan
+(`docs/p4_p5_p6_design_2026-12-17.md`: P4 stream surface/CLI/C ABI/IVF
+slices P4-1..P4-12, P5 in-loop filters P5-1..P5-8, P6 six-checkpoint DoD gate
+measured 0/6, P7 FFmpeg phases). It is still a fixed single
 decision cell with no full-RD policy, no CLI/ABI/stream output and no
 general encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,

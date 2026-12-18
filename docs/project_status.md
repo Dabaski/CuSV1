@@ -406,6 +406,12 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   golden_p3rd 10,701 / 71, 21 .obu + 10 raws all diff 0/clean. Resume:
   P3-2b -> P3-3 -> P3-4 -> P3-5 -> P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10
   switch-over + re-baseline.
+  P4/P5/P6 design 332032b: docs/p4_p5_p6_design_2026-12-17.md (84,413 B /
+  805 lines) - measured remaining-gap inventory + ordered P4-1..P4-12,
+  P5-1..P5-8, P6/P7 plan. A5 genuine portable gap 1,637 nb; P3 remainder
+  ~7,679 nb; hbd is a port fold (reference non-RTC HIGH_BIT_DEPTH = 1) and
+  lands P4-10a/b/c; aomdec/dav1d are not on PATH (only ffmpeg 8.0.1
+  libdav1d + libaom-av1); DoD six checkpoints 0/6; P7 = FFmpeg phases 0-6.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

@@ -466,7 +466,8 @@ superres, film grain, 10/12-bit), multi-SB/rectangular/NSQ walks, reference
 frame management and refresh flags, multi-frame all-intra then GOP structure
 (GF/ARF/BWD/overlay), IVF/OBU stream, CLI y4m -> .obu/.ivf, C ABI
 (`av1_gpu_enc_create/send_frame/receive_packet/destroy`), settings matrix.
-The A5 emission-driver gap (1,544 nb: write_modes_b subtree, CDF reset
+The A5 emission-driver gap (1,637 nb measured: 1,544 + 93 unlisted bodies:
+write_modes_b subtree, CDF reset
 counters, level derivation) is ported here where it is not already needed by
 a4b/a4c (non-key intra mode, intrabc, palette, restoration/CDEF symbols,
 vartx, delta-q).
@@ -786,3 +787,46 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  allowUpdateCdf; lossless gates fold false (CONFIG_ENABLE_LOSSLESS 0); G2
  world untouched; internal carrier structs until P3-10 switch-over mapping.
  Stopped clean at 8ffa80f; resume P3-2b -> P3-3 -> ... -> P3-10.
+ P4/P5/P6 DESIGN LANDED (332032b, docs/p4_p5_p6_design_2026-12-17.md, 84,413
+ B / 805 lines): measured remaining-gap inventory + ordered plan. P4 =
+ assembly + parameterization + verification, not a missing-library phase
+ (header writer header_symbols.cpp 1,318 nb, packet helpers 417 nb, filter
+ kernels/drivers src/l10_filters top-level 12,428 nb, RPS/GOP pd_driver.cpp
+ 2,786 nb + pd_helpers.cpp 1,072 + coding_loop_driver 1,424 already
+ landed). P4 ordered slices P4-1..P4-12 (header parameterization with a
+ zero-invention oracle - generic writer must reproduce all 21 artifacts'
+ SPS/frame headers byte-for-byte; level derivation 132 nb; generic
+ recursive SB walk + A5 emitters; multi-tile; cross-frame A5 extras 198 nb;
+ multi-frame all-intra -> low-delay P -> RA GOP; C ABI src/l20_api + CLI +
+ y4m/IVF; lossless; hbd 68 nb qtx tables + 242 nb hbd A3; settings matrix
+ harness tools/verify_stream.ps1 + conformance_matrix.ps1; RC l15_rc
+ WIRED=0). P4-1/2/8/11 and fixed-tree P4-3/4/5 can land before P3-10;
+ P4-6/7/9/10/12 after. P5 ordered slices P5-1..P5-8 (filter symbols +
+ CDF/state 160 nb = restoration 133 + write_cdef 27; header/config;
+ deblock; CDEF + svt_sb_compute_cdef_list 44 nb; restoration;
+ combined+grain+superres; filter decision parity after P3-10; close).
+ Decode acceptance: filtered artifacts need encoder filtered recon
+ committed (--recon) for per-plane content-1:1 via ffmpeg libdav1d and
+ -c:v libaom-av1; decoded != unfiltered recon proves filter active; grain
+ compares -filmgrain 0 vs pre-grain recon and -filmgrain 1 vs grain-applied
+ output (reference applies grain to OUTPUT recon only,
+ enc_dec_process.c:479-487). Settings matrix G0 (~24 exit cells), G1
+ (~80-120 DoD cells), G2 perf. P6 = the six-checkpoint DoD (measured 0/6);
+ P7 = FFmpeg phases 0-6; concrete target Layer A C ABI + CLI -> .obu/.ivf
+ decoded by ffmpeg, then Layer B native AVCodec av1_gpu with CUDA context
+ adoption. Measured gaps: A5 genuine portable 1,637 nb (P4 1,477 = P4-3
+ 1,147 + P4-5 198 + P4-2 132; P5 160); A5 coverage 6,549/8,460 (gap 1,911
+ = 274 wall + 1,637); P4 extra hbd qtx 68 + hbd A3 242 + app ports 341;
+ reference driver walls not ported 5,804 nb; P5 library remainder
+ svt_sb_compute_cdef_list 44 + ~1,200 A8 parks; P3 remainder derived
+ ~7,679 nb A4 (8,007 - 278 P3-1 - 50 P3-2). Corrections recorded:
+ "pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0" is a PORT FOLD, not the vendored
+ default (EbConfigMacros.h:25-33,174-176 non-RTC = 1; 10/12-bit qtx tables
+ live at inv_transforms.c:3374-3410,3428-3464) -> hbd is P4-10a/b/c;
+ aomdec/dav1d binaries are not on PATH (only ffmpeg 8.0.1 with libdav1d +
+ libaom-av1), so the DoD's "aomdec + dav1d + ffmpeg" wording needs aomdec
+ installed or a ratified two-decoder definition; stale PARKED comments in
+ l10_filters/restoration_pick.h, l10_filters/cdef.h, l6_pipeline/
+ pd_helpers.h contradict landed code (A8E/pd drivers); todo 19-target
+ suite line stale (20 today); no committed lossless artifact yet; 9
+ keyframe artifacts have no writer tool (test_bitstream reads them only).

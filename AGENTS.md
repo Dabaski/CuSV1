@@ -939,6 +939,38 @@ ceiling, not a working encoder.
   cmp 16/17 hybrid rows to revisit; Sections 1-13,16 + pi_seg expected
   stable); then P4/P5, FFmpeg. No switch-over or re-baseline started; no
   new .obu; 21 artifacts unchanged.
+  P4/P5/P6 DESIGN (332032b, docs/p4_p5_p6_design_2026-12-17.md, 84,413 B /
+  805 lines): measured remaining-gap inventory + ordered plan. P4 =
+  assembly + parameterization + verification (header parameterization
+  P4-1 with zero-invention oracle reproducing all 21 artifacts' SPS/frame
+  headers byte-for-byte; level derivation 132 nb P4-2; generic recursive SB
+  walk + A5 emitters P4-3; multi-tile P4-4; cross-frame A5 extras 198 nb
+  P4-5; multi-frame all-intra -> low-delay P -> RA GOP P4-6/7; C ABI
+  src/l20_api + CLI + y4m/IVF P4-8; lossless P4-9; hbd P4-10a/b/c; settings
+  matrix + tools/verify_stream.ps1 + conformance_matrix.ps1 P4-11; RC
+  l15_rc WIRED=0 P4-12). P5 = filter symbols + CDF/state 160 nb (P5-1),
+  header/config (P5-2), deblock (P5-3), CDEF + svt_sb_compute_cdef_list
+  44 nb (P5-4), restoration (P5-5), combined+grain+superres (P5-6), filter
+  decision parity after P3-10 (P5-7), close (P5-8). Measured gaps: A5
+  genuine portable 1,637 nb (P4 1,477 = P4-3 1,147 + P4-5 198 + P4-2 132;
+  P5 160); P4 extra hbd qtx 68 + hbd A3 242 + app ports 341; reference
+  driver walls not ported 5,804 nb; P5 library remainder
+  svt_sb_compute_cdef_list 44 + ~1,200 A8 parks; P3 remainder derived
+  ~7,679 nb A4 (8,007 - 278 - 50). Finding: "pinned
+  CONFIG_ENABLE_HIGH_BIT_DEPTH=0" is a PORT FOLD, not the vendored default
+  (EbConfigMacros.h:25-33,174-176 non-RTC = 1; 10/12-bit qtx tables live at
+  inv_transforms.c:3374-3410,3428-3464) -> hbd is P4-10a/b/c, not permanently
+  parked. Decode acceptance for filtered artifacts: commit encoder filtered
+  recon (--recon) for per-plane content-1:1 via ffmpeg libdav1d and
+  -c:v libaom-av1; decoded != unfiltered recon proves filter active.
+  aomdec/dav1d binaries are NOT on PATH (only ffmpeg 8.0.1 libdav1d +
+  libaom-av1); DoD "aomdec + dav1d + ffmpeg" wording needs aomdec installed
+  or a ratified two-decoder definition. Stale PARKED comments contradict
+  landed code in src/l10_filters/restoration_pick.h, src/l10_filters/cdef.h,
+  src/l6_pipeline/pd_helpers.h (repair-on-touch). P6 = six-checkpoint DoD
+  (0/6 met); P7 = FFmpeg phases 0-6; target Layer A C ABI + CLI -> .obu/.ivf
+  decoded by ffmpeg, then Layer B native AVCodec av1_gpu with CUDA context
+  adoption.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
