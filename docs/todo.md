@@ -7999,6 +7999,68 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   tx CDF defaults) -> P3-8 CFL -> P3-9 partition search -> P3-10
   switch-over + deliberate re-baseline; then P4-1/P4-2/P4-8/P4-11 ->
   P4-3.. -> P4-6/7/9/10/12 -> P5 -> P6 evidence -> P7 FFmpeg.
+  P3-4 2ef76a3 LANDED full_loop_core single-DCT path: av1_perform_inverse_
+  transform_recon_luma / _recon, perform_dct_dct_tx, full_loop_core,
+  svt_aom_full_loop_uv, get_start_end_tx_depth (txs-off fold),
+  skip_chroma_rate_est, get_effective_ac_bias + leaf helpers as
+  pipeline::mdc:: in md_core.cpp/h + rd_cost.h = 834 nb production; test
+  1,008 lines/897 nb; oracle gen +951; kComponent* moved to
+  l16_rdo/full_loop.h; FlCtx/MdCand/MdCandBf gain the full-loop window;
+  mdStage1/2/3 call (ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore),
+  drivers leave fullLoopFn null so P2 decision path unchanged and 21 .obu +
+  10 raws byte-identical; real leaves bound via bindRealFullLoopLeaves
+  (estimateTransformN2 + quantizeInvQuantize through QuantInvQuantCarrier
+  + invTransformReconWrapper; fixture leaves injectable via
+  FlCtx::fullLoopLeaves). Bugs caught: FlCtx::blk_y_has_coeff uint8 ->
+  uint16 (reference BlkStruct.y_has_coeff uint16; 0xA5A5 rows); missing
+  init-time svt_aom_build_tx_org()/buildTxOrg() in oracle main() and replay
+  (all TU origins (0,0); M2 survived until built). Oracle narrowed: golden_
+  p3rd Section 11 = 30 rows over 64x64 4:2:0 q100 2x2-cell fixture
+  (fl_recon_luma 5, fl_recon 5, fl_tx 6, fl_loop 14; FNV-1a 64 digests;
+  0x5A sentinels; fixture leaf formulas in both oracle and replay, rest
+  reference verbatim; TXS/TXT/CFL/chroma-detector/WM/ac_bias/SSIM/
+  bypass_encdec assert-gated); real-leaf bridge tests cover a nonzero 32x32
+  inter leaf, zero-residual skip-mode row (1190/18/0/skip_mode 1), and
+  mdStage3-null == direct fullLoopCore. RED C2039 'bindRealFullLoopLeaves'
+  not a member of pipeline::mdc / C3861 fullLoopCore not found; first run
+  after port 3/8 cases, 28/401 asserts failed (coeffRateEstLvl=1: oracle
+  1,439,241 == port 444,428; chroma residual stride bug in test: eob_u
+  84==85, eob_v 113==73, full_dist 6,342,944==12,188,320) fixed in test;
+  11/11 mutations; l6 406/558,139, l16 370/7,076,636, ctest 20/20 @
+  376.34 s; expected_p3rd 24,183/279 -> 27,418 B/309 rows (first 279
+  byte-identical, 30 appended) sha 9D067E33...ED32. P3-5 5d2778d LANDED
+  product_full_mode_decision: new full_mode_decision.{h,cpp} + test; 213
+  nb production + CMake 2; MdCand.drl_index + wm_params[2]; strict-< first-
+  min over full_cost gated md_stage_3_total_count > 1; unipred bias
+  cost*uni_psy_bias[qp]/100 when sharpness unipred_bias && is_noise_level;
+  RDCOST(full_sb_lambda_md[0], total_rate, full_dist) unless pd_pass ==
+  PD_PASS_1 && fixed_partition; cl::BlockModeInfo projection; INTER
+  drl_index/compound-average assert/predmv[0..1]/wm copy/pd_pass1
+  inter_mode_ctx + av1DrlCtx; INTRA palette no-copy + skip_mode_allowed=0;
+  TX skip_mode |= !block_has_coeff, candidate y/u/v clear, skip, tx_type/
+  tx_type_uv, eob/quant_dc; golden_p3rd Section 12 = 31 rows (full_md_drl
+  12 + full_md 19); RED intermediate build C2039s; first complete build
+  passed (2 cases / 1,325 assertions) with 24/24 mutations killed (-tc=
+  *P3-5*); l6 406/558,139, l16 370/7,076,636, ctest 20/20 @ 388.93 s;
+  expected_p3rd 27,418/309 -> 34,388 B/340 rows (first 309 byte-identical,
+  31 appended) sha 880F37EA...C34F. Lead re-verified at 5d2778d: GATE
+  920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0; golden_p2search
+  60,034/665 diff 0; golden_p3rd 34,388/340 diff 0 (24,183-byte prefix vs
+  1caa85a identical); 21 .obu + 10 raws clean. Deviations: P3-4 2x2 32x32
+  grid fills 64x64 so aligned_width/height distortion cropping ported but
+  unexercised; fixture leaves not real transform math (real-leaf bridge
+  covers 1 nonzero 32x32 leaf + chroma and zero-residual row; 64x64
+  depth-2 real-leaf recon oracle-only); TXS/TXT/CFL/chroma-detector/WM/
+  SSIM/bypass_encdec gated to P3-6/P3-7/P3-8/P3-10; P3-5 SSIM two-pass
+  selector gated, palette pmi/color_idx_map copy gated (P4), compound
+  winner at pd_pass 1 gated, generate_md_stage_0_cand not re-oracled, 32x32
+  rows only, wm alpha/beta/gamma/delta copied not oracled. Cumulative P3
+  landed 1,508 nb of >= 9,619 nb A4; remainder >= 8,111 nb. P3-6 (TX
+  search: perform_tx_partitioning, search_dct_dct_only, txs-enabled
+  get_start_end_tx_depth, shortcuts; golden_p3rd Section 13 full_tx) in
+  flight; next P3-6 -> P3-7 config/stats + real tx CDF defaults -> P3-8
+  CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
+  re-baseline -> P4 -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

@@ -870,3 +870,62 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  order/uninit flake; HBD wording corrected (port 8-bit fold, not a
  reference pin; reference non-RTC HIGH_BIT_DEPTH=1). P3-4 in flight; resume
  P3-4 -> P3-5 -> P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10.
+ P3-4 LANDED (2ef76a3, 2026-12-17): full_loop_core single-DCT path.
+ av1_perform_inverse_transform_recon_luma (product_coding_loop.c:695-752),
+ av1_perform_inverse_transform_recon (:754-953), perform_dct_dct_tx
+ (:5520-5845), full_loop_core (:6772-6962), svt_aom_full_loop_uv
+ (full_loop.c:2033-2497), get_start_end_tx_depth (:6635-6665 txs-off fold),
+ skip_chroma_rate_est, get_effective_ac_bias + leaf helpers as
+ pipeline::mdc:: in md_core.cpp (746 nb) + md_core.h (87 nb) + rd_cost.h (1
+ nb) = 834 nb production; test 1,008 lines / 897 nb; oracle gen +951 lines;
+ kComponent* moved to l16_rdo/full_loop.h (rd_cost.h includes it);
+ FlCtx/MdCand/MdCandBf gain the full-loop window; mdStage1/2/3 call
+ (ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore); drivers leave
+ fullLoopFn null so P2 decision path unchanged and 21 .obu + 10 raws
+ byte-identical; bindRealFullLoopLeaves binds real leaves
+ (estimateTransformN2 + quantizeInvQuantize through QuantInvQuantCarrier +
+ invTransformReconWrapper; fixtures injectable via FlCtx::fullLoopLeaves).
+ Bugs caught: FlCtx::blk_y_has_coeff uint8 -> uint16 (reference BlkStruct
+ uint16; 0xA5A5 rows), and missing init-time svt_aom_build_tx_org()/
+ buildTxOrg() in oracle + replay (all TU origins (0,0); M2 survived until
+ built). Golden_p3rd Section 11 = 30 rows (fl_recon_luma 5, fl_recon 5,
+ fl_tx 6, fl_loop 14; FNV-1a 64 digests; 0x5A sentinels; fixture leaves
+ exact formulas in oracle+replay, rest reference verbatim; TXS/TXT/CFL/
+ chroma-detector/WM/ac_bias/SSIM/bypass_encdec assert-gated); real-leaf
+ bridge tests (nonzero 32x32 inter leaf; zero-residual skip-mode
+ 1190/18/0/skip_mode 1; mdStage3-null == direct fullLoopCore). RED C2039
+ 'bindRealFullLoopLeaves' / C3861 fullLoopCore; first run after port 3/8
+ cases, 28/401 asserts (coeffRateEstLvl=1: oracle 1,439,241 == port 444,428;
+ chroma residual stride bug in test) fixed in test; 11/11 mutations; l6
+ 406/558,139, l16 370/7,076,636, ctest 20/20 @ 376.34 s; expected_p3rd
+ 24,183/279 -> 27,418 B/309 rows sha 9D067E33...ED32. P3-5 LANDED (5d2778d):
+ product_full_mode_decision + signal commit. New full_mode_decision.{h,cpp}
+ + test; 213 nb production (174+31+8) + CMake 2; MdCand.drl_index +
+ wm_params[2]; strict-< first-min over full_cost gated
+ md_stage_3_total_count > 1; unipred bias cost*uni_psy_bias[qp]/100 when
+ sharpness unipred_bias && is_noise_level; RDCOST(full_sb_lambda_md[0],
+ total_rate, full_dist) unless pd_pass==PD_PASS_1 && fixed_partition;
+ BlockModeInfo projection; INTER drl_index/compound-average assert/predmv/
+ wm copy/pd_pass1 inter_mode_ctx + av1DrlCtx; INTRA palette no-copy +
+ skip_mode_allowed=0; TX skip_mode |= !block_has_coeff, candidate y/u/v
+ clear, skip, tx_type/tx_type_uv, eob/quant_dc; golden_p3rd Section 12 = 31
+ rows (full_md_drl 12 + full_md 19); RED intermediate build C2039s; first
+ complete build passed (2 cases / 1,325 assertions) with 24/24 mutations
+ killed; l6 406/558,139, l16 370/7,076,636, ctest 20/20 @ 388.93 s;
+ expected_p3rd 27,418/309 -> 34,388 B/340 rows sha 880F37EA...C34F.
+ Lead-verified at 5d2778d: GATE 920,805/442 diff 0; golden_rdo
+ 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+ 34,388/340 diff 0 (24,183-byte prefix vs 1caa85a identical); 21 .obu + 10
+ raws clean. Deviations: P3-4 2x2 32x32 grid fills 64x64 so aligned_width/
+ height distortion cropping ported but unexercised; fixture leaves not real
+ transform math (bridge covers 1 nonzero 32x32 leaf + chroma and
+ zero-residual row; 64x64 depth-2 real-leaf recon oracle-only); TXS/TXT/
+ CFL/chroma-detector/WM/SSIM/bypass_encdec gated to P3-6/P3-7/P3-8/P3-10;
+ P3-5 SSIM two-pass selector gated; palette pmi/color_idx_map copy gated
+ (P4); compound winner at pd_pass 1 gated; generate_md_stage_0_cand not
+ re-oracled; 32x32 rows only; wm alpha/beta/gamma/delta copied not
+ oracled. Cumulative P3 landed 1,508 nb of >= 9,619 nb A4; remainder >=
+ 8,111 nb. P3-6 (TX search: perform_tx_partitioning, search_dct_dct_only,
+ txs-enabled get_start_end_tx_depth, shortcuts; golden_p3rd Section 13
+ full_tx) in flight; next P3-6 -> P3-7 -> P3-8 CFL -> P3-9 partition ->
+ P3-10 switch-over + re-baseline.

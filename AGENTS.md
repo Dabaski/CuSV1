@@ -1005,7 +1005,56 @@ ceiling, not a working encoder.
   corrected (port 8-bit fold, not a reference pin). NEXT: P3-4 full_loop_core
   -> P3-5 product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats
   -> P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + re-baseline;
-  then P4/P5/P6/P7.
+  then P4/P5/P6/P7. P3-4 2ef76a3 LANDED full_loop_core single-DCT path:
+  av1_perform_inverse_transform_recon_luma/_recon, perform_dct_dct_tx,
+  full_loop_core, svt_aom_full_loop_uv, get_start_end_tx_depth (txs-off),
+  skip_chroma_rate_est, get_effective_ac_bias + helpers as pipeline::mdc::
+  in md_core.cpp/h + rd_cost.h = 834 nb production; test 1,008 lines/897
+  nb; oracle gen +951; kComponent* moved to l16_rdo/full_loop.h;
+  FlCtx/MdCand/MdCandBf gain the full-loop window; mdStage1/2/3 call
+  (ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore); drivers leave
+  fullLoopFn null so P2 decision path unchanged and 21 .obu + 10 raws
+  byte-identical; bindRealFullLoopLeaves binds real leaves
+  (estimateTransformN2 + quantizeInvQuantize + invTransformReconWrapper;
+  fixtures injectable via FlCtx::fullLoopLeaves). Bugs caught:
+  blk_y_has_coeff uint8 -> uint16 (reference uint16; 0xA5A5 rows) and
+  missing init-time buildTxOrg() in oracle + replay (TU origins (0,0)).
+  Golden_p3rd Section 11 30 rows (fl_recon_luma 5, fl_recon 5, fl_tx 6,
+  fl_loop 14; FNV-1a 64 digests; 0x5A sentinels; fixture leaves exact
+  formulas in oracle+replay; rest reference verbatim; TXS/TXT/CFL/chroma-
+  detector/WM/ac_bias/SSIM/bypass_encdec assert-gated); real-leaf bridge
+  tests (nonzero 32x32 inter leaf; zero-residual skip-mode 1190/18/0/
+  skip_mode 1; mdStage3-null == fullLoopCore). RED C2039
+  'bindRealFullLoopLeaves' / C3861 fullLoopCore; first run after port 3/8
+  cases, 28/401 asserts (coeffRateEstLvl=1: 1,439,241 == 444,428; chroma
+  residual stride bug in test) fixed; 11/11 mutations; l6 406/558,139, l16
+  370/7,076,636, ctest 20/20 @ 376.34 s; expected_p3rd 24,183/279 ->
+  27,418/309 sha 9D067E33...ED32. P3-5 5d2778d LANDED
+  product_full_mode_decision: full_mode_decision.{h,cpp} + test; 213 nb +
+  CMake 2; MdCand.drl_index + wm_params[2]; strict-< first-min over
+  full_cost gated stage3_total_count > 1; unipred bias
+  cost*uni_psy_bias[qp]/100 when sharpness unipred_bias && is_noise_level;
+  RDCOST unless pd_pass==PD_PASS_1 && fixed_partition; BlockModeInfo
+  projection; INTER drl_index/compound-average assert/predmv/wm copy/
+  pd_pass1 inter_mode_ctx + av1DrlCtx; INTRA palette no-copy +
+  skip_mode_allowed=0; TX skip_mode |= !block_has_coeff, candidate y/u/v
+  clear, skip, tx_type/tx_type_uv, eob/quant_dc; Section 12 31 rows
+  (full_md_drl 12 + full_md 19); first complete build passed (2/1,325) with
+  first-build-pass rule satisfied by 24/24 mutations; l6 406/558,139, l16
+  370/7,076,636, ctest 20/20 @ 388.93 s; expected_p3rd 27,418/309 ->
+  34,388/340 sha 880F37EA...C34F. At 5d2778d (Lead-verified): GATE
+  920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0; golden_p2search
+  60,034/665 diff 0; golden_p3rd 34,388/340 diff 0 (24,183 prefix vs
+  1caa85a identical); 21 .obu + 10 raws clean. Deviations: P3-4 cropping
+  unexercised (2x2 32x32 fills 64x64), fixture leaves not real transform
+  math (bridge covers 1 leaf + chroma + zero-residual row), gated arms to
+  P3-6/P3-7/P3-8/P3-10; P3-5 SSIM two-pass gated, palette pmi/color_idx_map
+  copy gated (P4), compound pd_pass1 winner gated, generate_md_stage_0_cand
+  not re-oracled, 32x32 rows only, wm alpha/beta/gamma/delta not oracled.
+  Cumulative P3 1,508 nb of >= 9,619 nb A4; remainder >= 8,111 nb. NEXT:
+  P3-6 TX search (golden_p3rd Section 13 full_tx) -> P3-7 config/stats +
+  real tx CDF defaults -> P3-8 CFL -> P3-9 partition -> P3-10 switch-over +
+  re-baseline; then P4/P5/P6/P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

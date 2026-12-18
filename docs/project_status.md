@@ -426,6 +426,18 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   golden_p2search 60,034/665, golden_p3rd 24,183/279 sha b0b16575... (10,701
   prefix vs 8ffa80f identical), 21 .obu + 10 raws clean. P3-4 in flight;
   resume P3-4 -> P3-5 -> P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10.
+  P3-4 2ef76a3 + P3-5 5d2778d landed: full_loop_core single-DCT path
+  (recon*/perform_dct_dct_tx/full_loop_core/full_loop_uv 834 nb; golden_p3rd
+  Section 11 30 rows; caught blk_y_has_coeff uint8->uint16 + tx_org init;
+  11/11 mutations; l6 406/558,139, l16 370/7,076,636, ctest 20/20 @
+  376.34 s) and product_full_mode_decision + signal commit
+  (full_mode_decision.{h,cpp} 213 nb + CMake 2; golden_p3rd Section 12 31
+  rows; 24/24 mutations; ctest 20/20 @ 388.93 s). At 5d2778d
+  (Lead-verified): GATE 920,805/442, golden_rdo 665,380/6,586, p2search
+  60,034/665, golden_p3rd 34,388/340 sha 880F37EA... (24,183 prefix vs
+  1caa85a identical), 21 .obu + 10 raws clean. Cumulative P3 1,508 nb of
+  >= 9,619 nb A4; remainder >= 8,111 nb. P3-6 TX search in flight; resume
+  P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

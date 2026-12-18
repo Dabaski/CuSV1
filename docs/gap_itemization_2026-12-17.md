@@ -246,6 +246,21 @@
 > golden_p3rd 24,183/279 diff 0; 21 .obu + 10 raws clean. Not a coverage
 > ledger move; P3 remainder >= 9,158 nb
 > (9,619 - 461) -> P3-4..P3-10.**
+> **UPDATE 19 (2026-12-17, late night): P3-4 2ef76a3 + P3-5 5d2778d landed
+> (cumulative P3 1,508 nb of >= 9,619 nb A4: P3-1 278 + P3-2 50 + P3-2b 108
+> + P3-3 25 + P3-4 834 + P3-5 213; remainder >= 8,111 nb). P3-4
+> full_loop_core single-DCT path (recon*/perform_dct_dct_tx/full_loop_core/
+> full_loop_uv; golden_p3rd Section 11 30 rows; expected_p3rd 24,183/279 ->
+> 27,418/309 sha 9D067E33...; caught blk_y_has_coeff uint8->uint16 and
+> tx_org init; 11/11 mutations; ctest 20/20 @ 376.34 s). P3-5
+> product_full_mode_decision + signal commit (full_mode_decision.{h,cpp}
+> 213 nb + CMake 2; golden_p3rd Section 12 31 rows; expected_p3rd
+> 27,418/309 -> 34,388/340 sha 880F37EA...; first complete build passed
+> with 24/24 mutations; ctest 20/20 @ 388.93 s). At 5d2778d (Lead-verified):
+> GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0;
+> golden_p2search 60,034/665 diff 0; golden_p3rd 34,388/340 diff 0;
+> 21 .obu + 10 raws clean. Not a coverage ledger move; A4 unported
+> >= 8,111 nb -> P3-6..P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
