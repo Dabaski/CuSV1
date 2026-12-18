@@ -970,7 +970,42 @@ ceiling, not a working encoder.
   src/l6_pipeline/pd_helpers.h (repair-on-touch). P6 = six-checkpoint DoD
   (0/6 met); P7 = FFmpeg phases 0-6; target Layer A C ABI + CLI -> .obu/.ivf
   decoded by ffmpeg, then Layer B native AVCodec av1_gpu with CUDA context
-  adoption.
+  adoption. P3-2b e65830b LANDED coefficient-cost chain: txbEstimateCoeffBitsPd0
+  (rd_cost.c:1206-1231, 23 nb) + txbEstimateCoeffBits (:1233-1328, 85 nb) over
+  costCoeffsTxb/costSkipTxb; 179 non-blank port lines in rd_cost.{h,cpp} + 20
+  in rate_est.{h,cpp}; golden_p3rd Sections 6-9 txb 95 / txb_pd0 76 /
+  txb_comp 5 / txb_upd 8 = 184 rows; expected_p3rd 71 -> 255 rows / 10,701
+  -> 21,819 B sha256 86668997...F5D4844; two latent defects fixed:
+  FcTokenCdfs/coeffFacBits TX_SIZES 4 -> L16_TX_SIZES 5 (pipeline.cpp l7
+  token copy truncated the 5th table; TX_SIZES stays 4 as G2 tag so
+  expected_rdo unchanged) and estimateCoefficientsRate missing the reference
+  AOMMIN(tx_size,TX_32X32) coeffBrCdf clamp (md_rate_estimation.c:554; lps
+  cost differed for txs_ctx 4, 1,077 ints; test_rate_est oracle fixed, loop
+  5, brRate[4] -> [4+1]); RED C2065 kMaxTxSquare / first row CHECK 0 == 12226;
+  GREEN P3-2b 6/6 / 875, l6 394/394 / 556,011, l16 370/370 / 7,076,629,
+  ctest 20/20 @ 377.99 s; 16/16 mutations. P3-3 ecbf2b6 LANDED coding-loop
+  context generation: codingLoopContextGeneration 19 nb +
+  productCodingLoopInitFastLoop 6 nb + 4 inter_ctx getters (getSkipContext 7,
+  getKfYModeCtx 17, getSkipModeContext 7, getIntraInterContext 15) +
+  intraModeContext table 15; md_core.cpp file-local isInterSinglerefMode
+  dropped -> l16_rdo::isInterSinglerefMode; golden_p3rd Section 10 ctxgen
+  24 rows; expected_p3rd 255 -> 279 rows / 21,819 -> 24,183 B sha256
+  B0B16575...A21175; fixture rework (first draft entangled availability with
+  inter/intra so M17 survived; now 21/21 die); RED C2182 InterBlockMi / first
+  row CHECK 81 == 0; GREEN 2/2 / 401, l6 396/396 / 556,413, l16 370/370 /
+  7,076,630, ctest 20/20 @ 375.64 s. 1caa85a docs-only: P3-4 state/plan
+  (measured spans recon luma 58 nb, recon 195 nb, perform_dct_dct_tx 308 nb,
+  full_loop_core 166 nb). At 1caa85a: GATE 920,805/442 diff 0; golden_rdo
+  665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+  24,183/279 diff 0 (10,701-byte prefix vs 8ffa80f identical); 21 .obu + 10
+  raws clean; ctest 20/20 @ 375.64 s. Deviations: tx CDF placeholders not
+  read by ctxgen/full_cost -> P3-7; one transient l6 standalone run
+  (svtPmeSadLoopKernel 4067==4066, passed in isolation and next two full
+  runs) flagged as possible pre-existing order/uninit flake; HBD wording
+  corrected (port 8-bit fold, not a reference pin). NEXT: P3-4 full_loop_core
+  -> P3-5 product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats
+  -> P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + re-baseline;
+  then P4/P5/P6/P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

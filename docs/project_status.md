@@ -412,6 +412,20 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   ~7,679 nb; hbd is a port fold (reference non-RTC HIGH_BIT_DEPTH = 1) and
   lands P4-10a/b/c; aomdec/dav1d are not on PATH (only ffmpeg 8.0.1
   libdav1d + libaom-av1); DoD six checkpoints 0/6; P7 = FFmpeg phases 0-6.
+  P3-2b e65830b + P3-3 ecbf2b6 landed: coefficient-cost chain
+  (txbEstimateCoeffBitsPd0/_coeffBits 108 nb; golden_p3rd Sections 6-9
+  184 rows; two latent defects fixed: FcTokenCdfs/coeffFacBits
+  TX_SIZES 4 -> L16_TX_SIZES 5 and estimateCoefficientsRate TX_32X32 clamp;
+  P3-2b 6/6 / 875, l6 394/394 / 556,011, l16 370/370 / 7,076,629, ctest
+  20/20 @ 377.99 s, 16/16 mutations) and coding-loop context generation
+  (codingLoopContextGeneration 19 nb + productCodingLoopInitFastLoop 6 nb +
+  4 inter_ctx getters + intraModeContext; golden_p3rd Section 10 ctxgen
+  24 rows; P3-3 2/2 / 401, l6 396/396 / 556,413, l16 370/370 / 7,076,630,
+  ctest 20/20 @ 375.64 s, 21/21 mutations). 1caa85a docs P3-4 state/plan.
+  At 1caa85a (Lead-verified): GATE 920,805/442, golden_rdo 665,380/6,586,
+  golden_p2search 60,034/665, golden_p3rd 24,183/279 sha b0b16575... (10,701
+  prefix vs 8ffa80f identical), 21 .obu + 10 raws clean. P3-4 in flight;
+  resume P3-4 -> P3-5 -> P3-6 -> P3-7 -> P3-8 -> P3-9 -> P3-10.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

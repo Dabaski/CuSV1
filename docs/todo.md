@@ -7953,10 +7953,52 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   "pinned CONFIG_ENABLE_HIGH_BIT_DEPTH=0" is a PORT FOLD, not the vendored
   default -> hbd is P4-10a/b/c; aomdec/dav1d not on PATH - only ffmpeg 8.0.1
   libdav1d + libaom-av1; stale PARKED comments in l10_filters/
-  restoration_pick.h, l10_filters/cdef.h, l6_pipeline/pd_helpers.h). P3-2b
-  (txb coeff bits) in flight; next: P3-2b/P3-3/P3-4 -> P3-5..P3-10 ->
-  P4-1/P4-2/P4-8/P4-11 in parallel after P3 switch-over plan -> P4-3.. ->
-  P5 -> P6 evidence -> P7 FFmpeg.
+  restoration_pick.h, l10_filters/cdef.h, l6_pipeline/pd_helpers.h).
+  P3-2b e65830b LANDED (coefficient-cost chain: txbEstimateCoeffBitsPd0 23
+  nb + txbEstimateCoeffBits 85 nb over costCoeffsTxb/costSkipTxb; 179
+  non-blank port lines in rd_cost.{h,cpp} + 20 in rate_est.{h,cpp};
+  golden_p3rd Sections 6-9 txb 95 / txb_pd0 76 / txb_comp 5 / txb_upd 8 =
+  184 rows; expected_p3rd 71 -> 255 rows / 10,701 -> 21,819 B sha256
+  86668997...F5D4844; two latent defects found by the oracle and fixed:
+  FcTokenCdfs/coeffFacBits TX_SIZES 4 -> L16_TX_SIZES 5 (pipeline.cpp l7
+  token copy truncated the 5th table; TX_SIZES stays 4 as the G2 tag so
+  expected_rdo unchanged) and estimateCoefficientsRate coeffBrCdf[tx_size]
+  missing the reference AOMMIN(tx_size,TX_32X32) clamp
+  (md_rate_estimation.c:554; lps_cost differed for txs_ctx 4, 1,077 ints;
+  test_rate_est oracle fixed the same way, loop extended to 5 and brRate[4]
+  -> [4+1]); RED C2065 kMaxTxSquare / first row CHECK(out.y==r[22]) 0 ==
+  12226; GREEN P3-2b 6/6 / 875, l6 394/394 / 556,011, l16 370/370 /
+  7,076,629, ctest 20/20 @ 377.99 s; 16/16 mutations). P3-3 ecbf2b6 LANDED
+  (codingLoopContextGeneration 19 nb + productCodingLoopInitFastLoop 6 nb
+  in coding_loop_helpers + 4 getters in inter_ctx: getSkipContext 7,
+  getKfYModeCtx 17, getSkipModeContext 7, getIntraInterContext 15 +
+  intraModeContext table 15; reuses P2-7a collectNeighborsRefCounts; 164
+  non-blank port lines in 7 non-test files; md_core.cpp file-local
+  isInterSinglerefMode dropped -> l16_rdo::isInterSinglerefMode;
+  golden_p3rd Section 10 ctxgen 24 rows; expected_p3rd 255 -> 279 rows /
+  21,819 -> 24,183 B sha256 B0B16575...A21175; first fixture draft
+  entangled availability with inter/intra so M17 survived; fixture reworked
+  and 21/21 mutations die; RED C2182 InterBlockMi / first row CHECK 81 ==
+  0; GREEN 2/2 / 401, l6 396/396 / 556,413, l16 370/370 / 7,076,630, ctest
+  20/20 @ 375.64 s). 1caa85a docs-only: P3-4 state/plan appended to
+  docs/p3_full_rd_design_2026-12-17.md (measured spans
+  av1_perform_inverse_transform_recon_luma 58 nb, recon 195 nb,
+  perform_dct_dct_tx 308 nb, full_loop_core 166 nb; planned split). Lead
+  re-verified at 1caa85a: GATE 920,805/442 diff 0; golden_rdo 665,380 B /
+  6,586 lines diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+  24,183 B / 279 rows diff 0 sha256 b0b16575...; expected_p3rd 10,701-byte
+  prefix vs 8ffa80f byte-identical; 21 .obu + 10 raws clean. Deviations:
+  tx_size_cdf[3]/txfm_partition_cdf[15..20] placeholders NOT read by
+  ctxgen/full_cost -> P3-7; one transient in a standalone l6 run
+  (test_coding_loop_helpers svtPmeSadLoopKernel 4067==4066, passed in
+  isolation and next two full runs) flagged as possible pre-existing
+  order/uninit flake; HBD wording corrected (port's current 8-bit fold, not
+  a reference pin; reference non-RTC HIGH_BIT_DEPTH=1; HBD/lossless P4-9/
+  P4-10). P3-4 (full_loop_core) in flight; next: P3-4 -> P3-5
+  product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats (real
+  tx CDF defaults) -> P3-8 CFL -> P3-9 partition search -> P3-10
+  switch-over + deliberate re-baseline; then P4-1/P4-2/P4-8/P4-11 ->
+  P4-3.. -> P4-6/7/9/10/12 -> P5 -> P6 evidence -> P7 FFmpeg.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

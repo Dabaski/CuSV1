@@ -228,6 +228,24 @@
 > comments contradict landed code in src/l10_filters/restoration_pick.h,
 > src/l10_filters/cdef.h, src/l6_pipeline/pd_helpers.h. Not a coverage
 > ledger move.**
+> **UPDATE 18 (same day, late evening): P3-2b e65830b + P3-3 ecbf2b6 landed
+> (P3 additive; P3-1 278 + P3-2 50 + P3-2b 108 + P3-3 25 = 461 nb landed of
+> the >= 9,619 nb measured A4 surface). P3-2b: txbEstimateCoeffBitsPd0 23 nb
+> + txbEstimateCoeffBits 85 nb; golden_p3rd Sections 6-9 184 rows;
+> expected_p3rd 71 -> 255 rows / 10,701 -> 21,819 B; fixed FcTokenCdfs/
+> coeffFacBits TX_SIZES 4 -> L16_TX_SIZES 5 and estimateCoefficientsRate
+> TX_32X32 clamp (md_rate_estimation.c:554); P3-2b 6/6 / 875, l6 394/394 /
+> 556,011, l16 370/370 / 7,076,629, ctest 20/20 @ 377.99 s, 16/16
+> mutations. P3-3: codingLoopContextGeneration 19 nb +
+> productCodingLoopInitFastLoop 6 nb + 4 inter_ctx getters + intraModeContext
+> table; golden_p3rd Section 10 ctxgen 24 rows; expected_p3rd 255 -> 279
+> rows / 21,819 -> 24,183 B sha256 B0B16575...A21175; P3-3 2/2 / 401, l6
+> 396/396 / 556,413, l16 370/370 / 7,076,630, ctest 20/20 @ 375.64 s,
+> 21/21 mutations. At 1caa85a (Lead-verified): GATE 920,805/442 diff 0;
+> golden_rdo 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0;
+> golden_p3rd 24,183/279 diff 0; 21 .obu + 10 raws clean. Not a coverage
+> ledger move; P3 remainder >= 9,158 nb
+> (9,619 - 461) -> P3-4..P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,
