@@ -506,11 +506,11 @@ ceiling, not a working encoder.
   recon; ffprobe 1 frame; exit codes 2/3/4/5. Lead independent smoke:
   custom 64x64 4:2:0 y4m -> obu 327 B, ivf 371 B, recon 6,144 B; ffmpeg
   libdav1d + libaom exit 0, decoded == recon 0 differing. P4-11 4ccbca6:
-  tools/verify_stream.ps1 (190 nb) + tools/conformance_matrix.ps1 (318 nb)
+  tools/verify_stream.ps1 (190 nb) + tools/conformance_matrix.ps1 (319 nb / 19,678 B / 332 lines)
   + docs/conformance_matrix_2026-12-18.md (59 lines / 9,607 B); RED first
   matrix run PASS 23 FAIL 7 (comma-literal decoder arg; ST-03 byte-count+7
   accepted -> non-AV1 input); GREEN matrix PASS 30 FAIL 0 SKIP 0 (A 21,
-  B 6, C 3), ctest 21/21 @ 379.86 s; 21/21 verify_decode4 content 1:1 +
+  B 6, C 3), ctest 21/21 @ 379.86 s; note: expected_p4hdr blob is 1,155 B / 12 rows (56afbc2 message/design said 1,143 B); conformance_matrix.ps1 is 332 lines / 319 nb / 19,678 B sha 43FB0707... (message/design said 318 nb / 19,590 B); verify_stream prints PASS before FAIL; C-01..C-03 comments vs ST-01..ST-03 rows; l7 +26 added/-2 deleted nb (net +24); root CMake +2 lines not in P4-8 1,042; test_cli 7 TEST_CASEs + runner boot = 8 cases; 21/21 verify_decode4 content 1:1 +
   21/21 libaom null-decode exit 0; ST-01/02/03 rejected exit 3/6/6.
   At 4ccbca6 (Lead-verified): all five goldens diff 0 (primitives
   920,805/442; rdo 672,981/6,615; p2search 60,034/665; p3rd 118,071/1,154;

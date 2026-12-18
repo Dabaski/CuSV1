@@ -8536,7 +8536,7 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   scratch under build/cli_test_tmp because sandboxed test process got EACCES
   on %TEMP%. P4-11 4ccbca6 LANDED decode conformance harness:
   tools/verify_stream.ps1 (190 nb / 9,222 B) + tools/conformance_matrix.ps1
-  (318 nb / 19,590 B) + docs/conformance_matrix_2026-12-18.md (59 lines /
+  (319 nb / 19,678 B / 332 lines; message/design said 318 nb / 19,590 B) + docs/conformance_matrix_2026-12-18.md (59 lines /
   9,607 B, LF, ASCII, sha 2FA91435...55ECDE); design doc +103. RED: first
   matrix run PASS 23 FAIL 7 - FAIL: unknown decoder libdav1d,libaom (pwsh
   -File comma literal; splitter added) and ST-03 byte-count+7 accepted by
@@ -8548,7 +8548,7 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   per-mode contents); verify_stream does per-frame/per-plane diffs for
   streams with committed/--recon raws; -Grain unused; -ExpectLosslessSource
   implemented (first exercised by P4-9); matrix is not a ctest target.
-  Lead-verified at 4ccbca6: golden_primitives 920,805/442 diff 0; golden_rdo
+  expected_p4hdr blob is 1,155 B / 12 rows (56afbc2 message/design said 1,143 B); verify_stream prints PASS before FAIL; C-01..C-03 comments vs ST-01..ST-03 rows; l7 +26 added/-2 deleted nb (net +24); root CMake +2 lines not in P4-8 1,042; test_cli 7 TEST_CASEs + runner boot = 8 cases. Lead-verified at 4ccbca6: golden_primitives 920,805/442 diff 0; golden_rdo
   672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
   118,071/1,154 diff 0; golden_p4hdr 1,155 B / 12 rows diff 0; 21 .obu + 10
   raws clean; ctest -R cli|l7_entropy|l8_bitstream 3/3 passed. Cumulative P4

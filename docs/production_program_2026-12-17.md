@@ -1214,7 +1214,7 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  .obu is 32x32 mono 66 B, gate is color32/d64; q0/10-bit/crf refused
  (P4-9/P4-10/P4-12); test scratch build/cli_test_tmp (sandbox EACCES on
  %TEMP%). P4-11 4ccbca6: decode conformance harness tools/verify_stream.ps1
- (190 nb / 9,222 B) + tools/conformance_matrix.ps1 (318 nb / 19,590 B) +
+ (190 nb / 9,222 B) + tools/conformance_matrix.ps1 (319 nb / 19,678 B / 332 lines) +
  docs/conformance_matrix_2026-12-18.md (59 lines / 9,607 B); RED first
  matrix run PASS 23 FAIL 7 (comma-literal decoder arg; ST-03 byte-count+7
  accepted -> non-AV1 input); GREEN matrix PASS 30 FAIL 0 SKIP 0 (A 21,
@@ -1223,7 +1223,7 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  at 4ccbca6: all five goldens diff 0 (primitives 920,805/442; rdo
  672,981/6,615; p2search 60,034/665; p3rd 118,071/1,154; p4hdr 1,155/12);
  21 .obu + 10 raws clean; ctest -R cli|l7_entropy|l8_bitstream 3/3.
- Cumulative P4 non-test src added 1,532 nb. NEXT: P4-2 level derivation ->
+ Corrections: expected_p4hdr blob 1,155 B / 12 rows (56afbc2 message/design said 1,143 B); conformance_matrix.ps1 319 nb / 19,678 B / 332 lines sha 43FB0707... (message/design said 318 nb / 19,590 B); verify_stream prints PASS before FAIL; C-01..C-03 comments vs ST-01..ST-03 rows; P4-1 l7 +26 added/-2 deleted nb (net +24); root CMake +2 lines not in P4-8 1,042; test_cli 7 TEST_CASEs + runner boot = 8 cases. Cumulative P4 non-test src added 1,532 nb. NEXT: P4-2 level derivation ->
  P4-3 generic SB walk + A5 keyframe/multi-SB emitters (forced-tree artifacts
  128x128, 128x64, 192x128, 176x144; drop 64x64 refusal) -> P4-3b full-RD
  carried-state emission -> P4-4.. -> P5 -> P6 -> P7.
