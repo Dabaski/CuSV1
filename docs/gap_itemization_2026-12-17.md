@@ -389,7 +389,7 @@
 > 8 goldens diff 0 incl. NEW golden_p4rps_f1 435 B/11 rows sha 624b924b...;
 > -F1LowDelay 64 exit 0 13 CONTENT 1:1, libdav1d/libaom 4 frames 0 differing,
 > ffprobe 4; matrix PASS 45 (A 23 / B 19 / C 3; A-23, B-06/B-07, B rows
-> renumbered B-08..B-21); l6 434/434 / 571,999; l7 111/111 / 108,338; l8
+> renumbered B-08..B-19; matrix has B-01..B-19); l6 434/434 / 571,999; l7 111/111 / 108,338; l8
 > 54/54 / 7,947; l19 30/30 / 145,210; cli 15/15 / 357,214; ctest 21/21 @
 > 381.63 s (author clean); +767 src + 30 CLI = 797 added nb -> cumulative P4
 > 4,888 nb. Findings: mandatory CDF counter reset before saving a reference

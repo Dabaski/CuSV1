@@ -964,7 +964,7 @@ ceiling, not a working encoder.
   ffmpeg libdav1d 24,576 B = 4 frames 0 differing on all 12 planes vs
   f1_4frame_recon.raw; -c:v libaom-av1 identical 24,576 B 0 differing;
   libaom null-decode exit 0; ffprobe 4 frames; matrix PASS 45 FAIL 0 SKIP 0
-  (A-23; B-06/B-07 F1 CLI .obu/.ivf; old B-06..B-17 renumbered B-08..B-21);
+  (A-23; B-06/B-07 F1 CLI .obu/.ivf; old B-06..B-17 renumbered B-08..B-19; matrix has B-01..B-19);
   matrix doc regenerated. GOLDENS: EIGHT diff 0 - primitives 920,805/442 sha
   8F022E82...; rdo 672,983/6,615 sha a1d5f09b...; p2search 60,034/665; p3rd
   118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52; p4rps 233 B/6 rows sha
