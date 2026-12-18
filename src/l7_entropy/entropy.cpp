@@ -726,6 +726,43 @@ static const AomCdfProb
 #include "spatial_pred_seg_tree_cdfs_default.inc"
 };
 
+// P4-5a: the A5/P5 CDF-family default tables. Verbatim text with the
+// vendored reference (AOM_CDF convention at :503-515 above):
+//   if_y_mode_cdf            cabac_context_model.c:98-103  (default_if_y_mode_cdf)
+//   switchable_restore_cdf   cabac_context_model.c:625-627 (default_switchable_restore_cdf)
+//   wiener_restore_cdf       cabac_context_model.c:629-631 (default_wiener_restore_cdf)
+//   sgrproj_restore_cdf      cabac_context_model.c:633-635 (default_sgrproj_restore_cdf)
+//   delta_q_cdf              cabac_context_model.c:637-639 (default_delta_q_cdf)
+//   delta_lf_multi_cdf       cabac_context_model.c:641-647 (default_delta_lf_multi_cdf)
+//   delta_lf_cdf             cabac_context_model.c:648-650 (default_delta_lf_cdf)
+static const AomCdfProb if_y_mode_cdfs_default[BlockSize_GROUPS][CDF_SIZE(INTRA_MODES)] = {
+    {AOM_CDF13(22801, 23489, 24293, 24756, 25601, 26123, 26606, 27418, 27945, 29228, 29685, 30349)},
+    {AOM_CDF13(18673, 19845, 22631, 23318, 23950, 24649, 25527, 27364, 28152, 29701, 29984, 30852)},
+    {AOM_CDF13(19770, 20979, 23396, 23939, 24241, 24654, 25136, 27073, 27830, 29360, 29730, 30659)},
+    {AOM_CDF13(20155, 21301, 22838, 23178, 23261, 23533, 23703, 24804, 25352, 26575, 27016, 28049)}
+};
+static const AomCdfProb switchable_restore_cdfs_default[CDF_SIZE(RESTORE_SWITCHABLE_TYPES)] = {
+    AOM_CDF3(9413, 22581)
+};
+static const AomCdfProb wiener_restore_cdfs_default[CDF_SIZE(2)] = {
+    AOM_CDF2(11570)
+};
+static const AomCdfProb sgrproj_restore_cdfs_default[CDF_SIZE(2)] = {
+    AOM_CDF2(16855)
+};
+static const AomCdfProb delta_q_cdfs_default[CDF_SIZE(DELTA_Q_PROBS + 1)] = {
+    AOM_CDF4(28160, 32120, 32677)
+};
+static const AomCdfProb delta_lf_multi_cdfs_default[FRAME_LF_COUNT][CDF_SIZE(DELTA_LF_PROBS + 1)] = {
+    {AOM_CDF4(28160, 32120, 32677)},
+    {AOM_CDF4(28160, 32120, 32677)},
+    {AOM_CDF4(28160, 32120, 32677)},
+    {AOM_CDF4(28160, 32120, 32677)}
+};
+static const AomCdfProb delta_lf_cdfs_default[CDF_SIZE(DELTA_LF_PROBS + 1)] = {
+    AOM_CDF4(28160, 32120, 32677)
+};
+
 // av1_num_ext_tx_set (common_utils.c:195, verbatim)
 const int32_t av1NumExtTxSet[EXT_TX_SET_TYPES] = {1, 2, 5, 7, 12, 16};
 
@@ -876,6 +913,20 @@ void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx) {
     memcpy(fc->seg.pred_cdf, segment_pred_cdfs_default, sizeof(fc->seg.pred_cdf));
     memcpy(fc->seg.spatial_pred_seg_cdf, spatial_pred_seg_tree_cdfs_default,
            sizeof(fc->seg.spatial_pred_seg_cdf));
+    // P4-5a: the A5/P5 CDF families (COPY_CDF cabac_context_model.c:769-772
+    // restore + y_mode; :787-789 delta_q / delta_lf / delta_lf_multi in the
+    // same reset block; none of them is qindex-bucketed).
+    memcpy(fc->switchable_restore_cdf, switchable_restore_cdfs_default,
+           sizeof(fc->switchable_restore_cdf));
+    memcpy(fc->wiener_restore_cdf, wiener_restore_cdfs_default,
+           sizeof(fc->wiener_restore_cdf));
+    memcpy(fc->sgrproj_restore_cdf, sgrproj_restore_cdfs_default,
+           sizeof(fc->sgrproj_restore_cdf));
+    memcpy(fc->y_mode_cdf, if_y_mode_cdfs_default, sizeof(fc->y_mode_cdf));
+    memcpy(fc->delta_q_cdf, delta_q_cdfs_default, sizeof(fc->delta_q_cdf));
+    memcpy(fc->delta_lf_multi_cdf, delta_lf_multi_cdfs_default,
+           sizeof(fc->delta_lf_multi_cdf));
+    memcpy(fc->delta_lf_cdf, delta_lf_cdfs_default, sizeof(fc->delta_lf_cdf));
 }
 
 namespace {

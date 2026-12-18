@@ -286,6 +286,12 @@ PredictionMode uv2y(UvPredictionMode mode);
 #define MAX_SEGMENTS 8              // definitions.h:1674
 #define SEG_TEMPORAL_PRED_CTXS 3    // cabac_context_model.h:264
 #define SPATIAL_PREDICTION_PROBS 3  // cabac_context_model.h:265
+// P4-5a: the A5/P5 CDF-family constants.
+#define BlockSize_GROUPS 4          // cabac_context_model.h:227 (SVT's own spelling)
+#define RESTORE_SWITCHABLE_TYPES 3  // definitions.h:1422-1426 (RESTORE_NONE..RESTORE_SWITCHABLE)
+#define DELTA_Q_PROBS 3             // definitions.h:1334-1335 (DELTA_Q_SMALL)
+#define DELTA_LF_PROBS 3            // definitions.h:1337-1338 (DELTA_LF_SMALL)
+#define FRAME_LF_COUNT 4            // definitions.h:388
 // palette.c:639 (the hash bound; the lookup table has MAX + 1 entries).
 #define MAX_COLOR_CONTEXT_HASH 8
 // SEG_LVL_FEATURES count (segmentation_params.h:17-27; SEG_LVL_MAX = 8).
@@ -602,6 +608,16 @@ struct EcFrameContext {
         AomCdfProb pred_cdf[SEG_TEMPORAL_PRED_CTXS][CDF_SIZE(2)];
         AomCdfProb spatial_pred_seg_cdf[SPATIAL_PREDICTION_PROBS][CDF_SIZE(MAX_SEGMENTS)];
     } seg;
+    // P4-5a: the A5/P5 CDF families (cabac_context_model.h:331-334,
+    // :348-350; defaults cabac_context_model.c:98-103, :625-650; COPY_CDF
+    // :769-772; none of them is qindex-bucketed).
+    AomCdfProb switchable_restore_cdf[CDF_SIZE(RESTORE_SWITCHABLE_TYPES)];
+    AomCdfProb wiener_restore_cdf[CDF_SIZE(2)];
+    AomCdfProb sgrproj_restore_cdf[CDF_SIZE(2)];
+    AomCdfProb y_mode_cdf[BlockSize_GROUPS][CDF_SIZE(INTRA_MODES)];
+    AomCdfProb delta_q_cdf[CDF_SIZE(DELTA_Q_PROBS + 1)];
+    AomCdfProb delta_lf_multi_cdf[FRAME_LF_COUNT][CDF_SIZE(DELTA_LF_PROBS + 1)];
+    AomCdfProb delta_lf_cdf[CDF_SIZE(DELTA_LF_PROBS + 1)];
 };
 
 // Initialize from the SVT default tables (cabac_context_model.c:59-97,
