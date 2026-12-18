@@ -41,7 +41,11 @@ l16_rdo         rate-estimation + trellis + symbol costs + mode config
                                         source; P2-15a/P2-15b touch no l16
                                         source; P3-1 adds rd_cost + the W25
                                         TX-domain fix; P3-2 touches no l16
-                                        source)
+                                        source; P3-2b/P3-3 extend
+                                        rd_cost/rate_est/inter_ctx; P3-4
+                                        touches only rd_cost.h (full_loop.h
+                                        include + duplicate kComponent*
+                                        drop); P3-5 touches no l16 source)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1 + P2-8a refinement helpers
                                        + P2-9a model_rd/psy/switchable-rate
@@ -65,7 +69,7 @@ l19_encoder     M1 seam: forced-inter + P2-10b/P2-11b/P2-12b/P2-12d/P2-13a
                                        (host; M1-a4b/a4c + P2-10b/P2-11b/
                                        P2-12b/P2-12d/P2-13a/P2-13b/P2-14a/
                                        P2-14b/P2-15a/P2-15b; P3 touches no
-                                       l19 source; tests only)
+                                       l19 source (P3-1..P3-5); tests only)
                           |
              tools/golden_gen (the gate)
              tools/bench (perf)
@@ -763,6 +767,108 @@ named. 91 cases / 783 assertions.
  search -> P3-7 config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10
  switch-over + deliberate re-baseline.
 
+ P3-4 (`2ef76a3`, 2026-12-17) added the `full_loop_core` single-DCT path in
+ l6: `md_core.cpp` +851/-37 lines (746 nb) + `md_core.h` +144/-1 (87 nb) +
+ `rd_cost.h` +6/-6 (1 nb) = 834 nb production. Ported bodies:
+ `av1PerformInverseTransformReconLuma` (`md_core.cpp:3982`),
+ `av1PerformInverseTransformRecon` (`:4031`), `getEffectiveAcBias` (`:4220`),
+ `skipChromaRateEst` (`:4233`), `getStartEndTxDepth` (`:4401`),
+ `performDctDctTx` (`:4423`), `svtAomFullLoopUv` (`:4602`), `fullLoopCore`
+ (`:4837`), plus `av1GetMaxEob` (`:3881`), `invTransformReconWrapper`
+ (`:3892`), `pictureCopyY/Cb/Cr` (`:3927/:3937/:3948`) and the real leaf
+ binders `flRealEstimateTransform` (`:4348`), `flRealQuantizeInvQuantize`
+ (`:4362`), `flRealInvTransformRecon` (`:4377`), `bindRealFullLoopLeaves`
+ (`:4391`). `mdStage1`/`mdStage2`/`mdStage3` call
+ `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)`
+ (`md_core.cpp:281` / `:316` / `:426`); the drivers leave `fullLoopFn` null
+ so the P2 forced/search path is unchanged and 21 `.obu` + 10 raws stay
+ byte-identical. `rd_cost.h` drops its duplicate `kComponent*` constants and
+ includes `l16_rdo/full_loop.h` (`rd_cost.h:32`; the constants live at
+ `src/l16_rdo/full_loop.h:85-90`). Oracle (narrowed, named): `golden_p3rd` Section 11
+ = 30 rows (`fl_recon_luma` 5, `fl_recon` 5, `fl_tx` 6, `fl_loop` 14) over
+ the 64x64 4:2:0 q100 2x2-cell fixture; fixture leaves exact formulas in
+ `main_p3rd.c:183/:197/:224` and `test_p3_4_full_loop.cpp:188/:198`
+ (`coeff = residual*8`; q 93/112; `recon_coeff = quant*q`; eob = last
+ nonzero scan + 1; `rec = clip(pred + recon_coeff/8)`); everything else
+ reference verbatim; TXS/TXT/CFL/chroma-detector/WM-refinement/ac_bias/SSIM/
+ `update_skip_ctx_dc_sign_ctx`/`bypass_encdec` assert-gated
+ (`p3rd_shims.h:902-963`; P3-6/P3-7/P3-8/P3-10). Three real-leaf bridge
+ tests: nonzero 32x32 inter leaf + chroma with independent
+ `estimateTransformN2` + `quantizeInvQuantize` + `invTransformReconWrapper`
+ composition (`test_p3_4_full_loop.cpp:781`; pins eob/quant/recon,
+ `full_dist == (SSD_Y+SSD_U+SSD_V)<<4`, `full_cost == RDCOST(33847,
+ total_rate, full_dist)`), zero-residual skip-mode row (`:868`;
+ `full_cost 1190 / total_rate 18 / full_dist 0 / skip_mode 1` + 3 recon
+ digests), and `mdStage3` null-fallback == direct `fullLoopCore` (`:915`).
+ Bugs caught: `FlCtx::blk_y_has_coeff` was `uint8_t` -> `uint16_t`
+ (`md_core.h:331`; `coding_unit.h:179`; 16 TUs at 64x64 depth 2; the 0xA5A5
+ rows forced it); and neither oracle `main()` (`main_p3rd.c:2367`) nor the
+ replay (`test_p3_4_full_loop.cpp:139`) called `svt_aom_build_tx_org()` /
+ `pipeline::buildTxOrg()` (`transforms.c:55`; `coding_loop_helpers.cpp:575`),
+ so every TU origin was (0,0) and M2 (`recon is_inter=false`) survived until
+ the table was built. RED C2039 `bindRealFullLoopLeaves`/C3861 `fullLoopCore`
+ then 3/8 cases / 28/401 assertions -> GREEN P3-4 8/401, l6_pipeline
+ 406/406 / 558,139 (was 396/396 / 556,413 at `1caa85a`), ctest 20/20 @
+ 376.34 s; 11/11 mutations killed; `expected_p3rd` 279 -> 309 rows / 24,183
+ -> 27,418 B sha256 `9D067E33...964ED32`; `expected_rdo` 665,380 B /
+ 6,586 lines, GATE 442 / 920,805 B, `expected_p2search` 665 / 60,034 B and
+ 21 `.obu` + 10 raws unchanged. Deviations: aligned-width/height distortion
+ cropping ported but unexercised (2x2 grid fills 64x64); fixture leaves not
+ real transform math (real-leaf bridge covers one nonzero 32x32 leaf +
+ chroma and the zero-residual row); `bypass_encdec` gated; TXS-enabled
+ `getStartEndTxDepth` arms and `txShortcutBypassTxTh` shortcut gated (P3-6);
+ chroma detector/CFL gated (P3-8). Next: P3-5.
+
+ P3-5 (`5d2778d`, 2026-12-17) added the full-RD selector +
+ block-signal commit: new `full_mode_decision.{h,cpp}` in l6 (79 + 237
+ lines; 213 nb = `.cpp` 174 + `.h` 31 + `md_core.h` 8) and `md_core.h`
+ +12 lines (`MdcWmParams` `:114-122`, `MdCand::drl_index` `:161`,
+ `MdCand::wm_params[2]` `:163`). `pipeline::productFullModeDecision`
+ (`full_mode_decision.cpp:77`) ports `svt_aom_product_full_mode_decision`
+ (`mode_decision.c:3882-4132`) over `FullMdBlk` (`.h:47`) and `FullMdEnv`
+ (`.h:57`; `kFullMdRefTypes` 29 `.h:40`): strict-`<` first-min over
+ `full_cost` gated `stage3TotalCount > 1`; unipred bias
+ `cost * uni_psy_bias[picture_qp] / 100` for single-ref INTER when
+ `sharpnessUnipredBias && isNoiseLevel`; `RDCOST(full_sb_lambda_md[0],
+ total_rate, full_dist)` written unless `pd_pass == 1 && fixed_partition`;
+ `fillBlockModeInfo` (`:37`) projection; INTER `drl_index`/compound-average
+ assert/`palette_size` 0/`predmv[0..1]`/wm copy (`copyWm` `:66`)/pd_pass 1
+ `inter_mode_ctx` + `av1DrlCtx` `drl_ctx[0..1]`/`drl_ctx_near[0..1]`; INTRA
+ palette no-copy + `skip_mode_allowed = 0`; TX `skip_mode |=
+ !block_has_coeff` with bf y/u/v clear, `skip = !block_has_coeff`,
+ tx_type/tx_type_uv, eob/quant_dc copies. `generateMdStage0Cand`
+ (`md_inject.cpp:1549`) and `av1DrlCtx` (`md_slices2.cpp:428`) were already
+ landed in P2; P3-5 adds compiled-SVT `full_md_drl` rows and pins
+ `av1DrlCtx` through the winner commit. Oracle Section 12 = 31 rows:
+ `full_md_drl` 12 (4 weight stacks x refIdx 0..2; REF_CAT_LEVEL 640 both
+ ways), `full_md` 19 (145 tokens = tag + 78 inputs + 66 outputs; cases
+ 0-18). RED: intermediate C2039s then first complete build passed (2 cases
+ / 1,325 assertions) -> 24/24 mutations killed; GREEN P3-5 2/1,325,
+ l6_pipeline 406/406 / 558,139, ctest 20/20 @ 388.93 s; `expected_p3rd`
+ 309 -> 340 rows / 27,418 -> 34,388 B sha256
+ `880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F`;
+ `expected_rdo` 665,380 B / 6,586 lines, GATE 442 / 920,805 B,
+ `expected_p2search` 665 / 60,034 B and 21 `.obu` + 10 raws unchanged.
+ Named gates: SSIM selector (`:84`), palette pmi/color_idx_map copy (`:180`),
+ bypass_encdec coeff copy (`:231`), compound winner at pd_pass 1 (`:143`;
+ single-ref `av1_ref_frame_type` shim `p3rd_shims.h:971`), rows 32x32 only.
+ Row-description corrections measured from the committed rows: `full_md`
+ case 0's winner at idx1 is mode 16 NEWMV (not NEARMV); INTRA case 7
+ outputs `skip` 1 and `skip_mode` 0 because the non-intrabc arm clears
+ `skip_mode_allowed` (the `skip_mode` 1 + bf y/u/v clear arm is INTER case
+ 10); the oracle comments at `main_p3rd.c:1979`/`:2008` say 18 cases for 19
+ rows. P3 scope at `5d2778d`: additive full-loop/selector surfaces only;
+ no switch-over, no driver wiring, no new artifact, no re-baseline. P3-6
+ state: `getStartEndTxDepth` folds `txsEnabled == 0` and asserts on the
+ TXS-enabled arm (`md_core.cpp:4408`); `performDctDctTx` is the single-TU
+ `tx_depth 0` arm; `search_dct_dct_only` returns true (TXT off);
+ `perform_tx_partitioning` gated assert (`md_core.cpp:4891`); shortcut gates
+ ported but no row sets them; `mds_do_txs`/`mds_do_txt` false. Next: P3-6 TX
+ search (`perform_tx_partitioning` + txs-enabled `getStartEndTxDepth` arms +
+ shortcuts; `golden_p3rd` Section 13 `full_tx` rows; ~600-900 nb) -> P3-7
+ config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10 switch-over +
+ deliberate re-baseline.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -995,6 +1101,16 @@ above, not zeros).
  l7_entropy count at `1caa85a`: 103/103 cases / 97,676 assertions
  (commit-message count; not re-run at this docs pass); `expected_rdo`
  665,380 B / 6,586 lines unchanged.
+
+ P3-4/P3-5 (`2ef76a3`/`5d2778d`, 2026-12-17) also touched no l7 source or
+ test. The full-loop path reuses the landed l7 rates/CDFs through l16
+ (`fullCost`, `txbEstimateCoeffBits`, `codingLoopContextGeneration`) and
+ the `full_md` rows read no l7 CDF tables; `av1_drl_ctx` is an l16 twin
+ (`md_slices2.cpp:428`) over `REF_CAT_LEVEL 640`. No new CDF defaults,
+ no `allowUpdateCdf` change (the `tx_size_cdf[3]` / `txfm_partition_cdf
+ [15..20]` placeholders stay P3-7). `expected_rdo` 665,380 B / 6,586 lines
+ and l7_entropy 103/103 cases / 97,676 assertions are unchanged
+ (commit-message count; not re-run at this docs pass).
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -1760,6 +1876,24 @@ stay parked named.
  product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats ->
  P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
  re-baseline.
+
+ P3-4/P3-5 (`2ef76a3`/`5d2778d`, 2026-12-17) left the l16 surface nearly
+ unchanged. P3-4: `src/l16_rdo/rd_cost.h` +6/-6 only - it drops the duplicate
+ `kComponent*` constants (added in P3-2b) and includes the existing
+ `full_loop.h` copy (`src/l16_rdo/full_loop.h:85-90`; `#include "full_loop.h"`
+ `rd_cost.h:32`); `full_loop.h` itself is unchanged (`ea1300b` holds the
+ constants and the quantize/inv-quantize drivers); the full-loop bodies and
+ `FullLoopLeaves` live in l6 `md_core.{h,cpp}`; `test_p3_1_full_cost.cpp`
+ bumps `byTag.size()` 10 -> 14. P3-5 touched no l16 source: the selector is
+ l6 `full_mode_decision.{h,cpp}` and `MdcWmParams` is an l6 `md_core.h`
+ carrier; `test_p3_1_full_cost.cpp` bumps `byTag.size()` 14 -> 16 and pins
+ `full_md_drl` 12 / `full_md` 19. `l16_rdo` 370/370 cases / 7,076,636
+ assertions (commit-message count; not re-run at this docs pass; 7,076,630
+ at `1caa85a` + 6 = 4 from the P3-4 tag bump + 2 from the P3-5 tag bump).
+ P3 scope at `5d2778d`: additive cost/coeff/context/full-loop/selector
+ surfaces; no switch-over, no driver wiring, no artifact move, no
+ re-baseline. Next: P3-6 TX search -> P3-7 config/stats -> P3-8 CFL ->
+ P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
 
  P2-8a/P2-8b (2026-12-17, `05d4f99`/`35a6133`): the l17 refinement helpers
  and the l16 refinement drivers landed. `inter_search.{h,cpp}` (261+582
@@ -2547,6 +2681,17 @@ driver set.
   today). Next: P3-4 full_loop_core -> P3-5 chooser -> P3-6 TX search ->
   P3-7 config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10
   switch-over + deliberate re-baseline.
+- P3-4/P3-5 (`2ef76a3`/`5d2778d`, 2026-12-17) touched no l19 source or
+  test: additive full-loop/selector surfaces only (no switch-over, no
+  searched-driver change, no new artifact). The drivers still leave
+  `FlCtx::fullLoopFn` null (the P2 decision path is unchanged) and no
+  artifact emission changed, so the committed set is 21 `.obu` + 10 recon
+  raws, 21 decode gates (9 geometry/color + 12 inter), byte-identical.
+  l19_encoder stays 28/28 cases / 84,027 assertions (commit-message count;
+  not re-run at this docs pass). P3 scope at `5d2778d`: P3-1..P3-5 add no
+  l19 code and no artifact; switch-over + deliberate re-baseline is
+  P3-10. Next: P3-6 TX search -> P3-7 config/stats -> P3-8 CFL -> P3-9
+  partition search -> P3-10 switch-over + deliberate re-baseline.
 - The two forced streams are checked by three-way identity tests
   (generator gate line == port-composed == committed file;
   `test_forced_inter_driver.cpp`, `test_bitstream.cpp`); artifact A
@@ -2957,11 +3102,12 @@ hand-traces:
    the current P2 close count (anchors at `e75d75b`).
 
 8. `golden_p3rd.exe` (G-P3RD, P3-1 `6bbd2f3`; P3-2 `8ffa80f`; P3-2b
-   `e65830b`; P3-3 `ecbf2b6`) dumps the full-RD cost, coefficient-cost and
-   context-generation goldens; `expected_p3rd.txt` is 279 rows / 24,183 B
-   ASCII+LF at `1caa85a` (sha256
-   B0B16575774F61EB85A03AC1FC340C398F37E37B8CE2C7AA8C0C1DD686A21175;
-   Lead-verified diff 0 at `1caa85a`; the golden binaries were not re-run
+   `e65830b`; P3-3 `ecbf2b6`; P3-4 `2ef76a3`; P3-5 `5d2778d`) dumps the
+   full-RD cost, coefficient-cost, context-generation, full-loop and
+   full-mode-decision goldens; `expected_p3rd.txt` is 340 rows / 34,388 B
+   ASCII+LF at `5d2778d` (sha256
+   880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F;
+   Lead-verified diff 0 at `5d2778d`; the golden binaries were not re-run
    at this docs pass). Row-family ledger: P3-1 `6bbd2f3` 59 rows / 9,981 B
    sha256 341C8623319FF6DDDC7838C671A38C51C4A6D43ABC93D7A7A1E3234E258D9DE8;
    P3-2 `8ffa80f` appended 12 `rd_quad` rows at 60-71 -> 71 rows / 10,701 B
@@ -2971,19 +3117,42 @@ hand-traces:
    21,819 B sha256
    866689978ACF627B15567F102A35F6106438D5CB2C5FA8B36AB39AA1AF5D4844
    (10,701-byte prefix byte-identical); P3-3 `ecbf2b6` appended 24 rows at
-   256-279 (`ctxgen`) -> 279 rows / 24,183 B sha256 B0B16575... (21,819-byte
-   prefix byte-identical). Separate from G2 (`golden_rdo`) and the main
-   GATE: the P3-1 bodies need the reference TX domain (TX_SIZES 5,
+   256-279 (`ctxgen`) -> 279 rows / 24,183 B sha256
+   B0B16575774F61EB85A03AC1FC340C398F37E37B8CE2C7AA8C0C1DD686A21175
+   (21,819-byte prefix byte-identical); P3-4 `2ef76a3` appended 30 rows at
+   280-309 (`fl_recon_luma` 5, `fl_recon` 5, `fl_tx` 6, `fl_loop` 14) -> 309
+   rows / 27,418 B sha256
+   9D067E338DC6997856FA7F12CE12FF9857B65D1170F450FCBB8C1B6C7964ED32
+   (24,183-byte prefix byte-identical); P3-5 `5d2778d` appended 31 rows at
+   310-340 (`full_md_drl` 12, `full_md` 19) -> 340 rows / 34,388 B sha256
+   880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F
+   (27,418-byte prefix byte-identical; the 24,183-byte P3-3 prefix is
+   byte-identical at `5d2778d`). Separate from G2 (`golden_rdo`) and the
+   main GATE: the P3-1 bodies need the reference TX domain (TX_SIZES 5,
    MAX_TX_CATS 4, TXFM_PARTITION_CONTEXTS 21) while G2's `rdo_shims.h` keeps
    the reduced 4/3/15 domain baked into the committed P2-6 rows. Files at
-   `1caa85a`: `extract_p3rd.ps1` (250 lines / 18,292 B; 147 / 9,202 at
-   `8ffa80f`; `Emit-Block` calls 112 = 46 at `8ffa80f` + 57 P3-2b + 9 P3-3)
-   -> `svt_p3rd_gen.c` (3,738 lines / 3,463 non-blank / 236,535 B LF-only;
-   816 / 35,453 at `8ffa80f`; 3,598 / 230,488 at `e65830b`), `p3rd_shims.h`
-   (572 lines / 25,080 B; 379 / 15,467 at `8ffa80f`), `main_p3rd.c` (1,333
-   lines / 61,901 B; 693 / 32,466 at `8ffa80f`; anchors at `1caa85a`:
-   header comment :1-123, `#include "svt_p3rd_gen.c"` :125,
-   `init_rate_tables` :143, Section 4
+   `5d2778d`: `extract_p3rd.ps1` (304 lines / 23,287 B; `Emit-Block` calls
+   145 = 112 at `1caa85a` + 25 P3-4 + 8 P3-5; P3-4 also adds one
+   `Emit-Lines-To` at `:261`) -> `svt_p3rd_gen.c` (5,708 lines / 5,291
+   non-blank / 341,079 B LF-only; 5,426 / 326,758 at `2ef76a3`; 3,738 /
+   236,535 at `1caa85a`), `p3rd_shims.h` (976 lines / 47,088 B; 846 /
+   40,923 at `2ef76a3`; 572 / 25,080 at `1caa85a`), `main_p3rd.c` (2,382
+   lines / 115,567 B; 1,970 / 91,950 at `2ef76a3`; 1,333 / 61,901 at
+   `1caa85a`; anchors at `5d2778d`: header comment :1-123, P3-4 fixture
+   banner :125-148, `#include "p3rd_shims.h"` :149, `#include
+   "svt_p3rd_gen.c"` :242, Sections 1-10 anchors unchanged from `1caa85a`
+   (`init_rate_tables` :143, Section 4 `emit_full_pd0` :629, Section 5
+   `init_quad_planes` :676, `emit_rd_quad` :720, P3-2b
+   `init_default_rate_tables` :792, `fill_txb_coeff` :820, `txb_prepare`
+   :838, `txb_eob_grid` :869, Section 6 `emit_txb` :879, Section 7
+   `emit_txb_pd0` :948, Section 8 `emit_txb_comp` :1000, `hash_txb_cdfs`
+   :1058, Section 9 `emit_txb_upd` :1093, Section 10 `emit_ctxgen` :1182,
+   print :1313), Section 11 banner :1435, `emit_fl_recon_luma` :1661,
+   `emit_fl_recon` :1712, `emit_fl_tx` :1789, `emit_fl_loop` :1839,
+   Section 12 banner :1938, `emit_full_md_drl` :1955, column comment
+   :1979-2005, `emit_full_md` :2006, `emit_full_loop` :2347, `main`
+   :2362-2382; the `1caa85a` anchors were header comment :1-123, `#include
+   "svt_p3rd_gen.c"` :125, `init_rate_tables` :143, Section 4
    `emit_full_pd0` :629, Section 5 `init_quad_planes` :676, `emit_rd_quad`
    :720, P3-2b `init_default_rate_tables` :792, `fill_txb_coeff` :820,
    `txb_prepare` :838, `txb_eob_grid` :869, Section 6 `emit_txb` :879,
@@ -2991,16 +3160,20 @@ hand-traces:
    `hash_txb_cdfs` :1058, Section 9 `emit_txb_upd` :1093, Section 10
    `emit_ctxgen` :1182 (print :1313), `main` :1317-1333; the `8ffa80f`
    anchors header :1-51, Section 1 :133, Section 5 :604/:648/:680, `main`
-   :684-693 remain `8ffa80f` anchors - the header comment grew +72 lines in
-   P3-2b, shifting the later sections), and `expected_p3rd.txt`; target
-   added in `tools/golden_gen/CMakeLists.txt` (`/GS-`, MSVC). Row families:
-   `fc_txsz` 20, `fc_txsz_wrap` 12, `fc_full` 21, `fc_full_pd0` 6,
-   `rd_quad` 12, `txb` 95, `txb_pd0` 76, `txb_comp` 5, `txb_upd` 8,
-   `ctxgen` 24. Replayed by `src/l16_rdo/tests/test_p3_1_full_cost.cpp`
-   (7 cases), `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106
+   :684-693 remain `8ffa80f` anchors - the header comment grew in P3-2b
+   and P3-4, shifting the later sections), and
+   `expected_p3rd.txt`; target added in `tools/golden_gen/CMakeLists.txt`
+   (`/GS-`, MSVC). Row families: `fc_txsz` 20, `fc_txsz_wrap` 12,
+   `fc_full` 21, `fc_full_pd0` 6, `rd_quad` 12, `txb` 95, `txb_pd0` 76,
+   `txb_comp` 5, `txb_upd` 8, `ctxgen` 24, `fl_recon_luma` 5, `fl_recon` 5,
+   `fl_tx` 6, `fl_loop` 14, `full_md_drl` 12, `full_md` 19. Replayed by
+   `src/l16_rdo/tests/test_p3_1_full_cost.cpp` (7 cases),
+   `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106
    assertions), `src/l6_pipeline/tests/test_p3_2b_txb.cpp` (6 cases / 875
-   assertions) and `src/l6_pipeline/tests/test_p3_3_ctxgen.cpp` (2 cases /
-   401 assertions). `main_p3rd.c` is the only TU (`#include
+   assertions), `src/l6_pipeline/tests/test_p3_3_ctxgen.cpp` (2 cases /
+   401 assertions), `src/l6_pipeline/tests/test_p3_4_full_loop.cpp` (8
+   cases / 401 assertions) and `src/l6_pipeline/tests/test_p3_5_full_md.cpp`
+   (2 cases / 1,325 assertions). `main_p3rd.c` is the only TU (`#include
    "svt_p3rd_gen.c"`).
 
 ## Test suite map
@@ -3011,7 +3184,10 @@ l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder), each
 with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; ctest 20/20 passed in 373.69 s at `e75d75b`
-(2026-12-17, P2-15b; 373.93 s at `51e0ab7` P2-15a; 375.10 s at `47a36bb`
+(2026-12-17, P2-15b; 388.93 s at `5d2778d` P3-5; 376.34 s at `2ef76a3`
+P3-4; 375.64 s at `ecbf2b6` P3-3; 377.99 s at `e65830b` P3-2b; 382.98 s
+at `8ffa80f` P3-2; 380.17 s at `6bbd2f3` P3-1; 373.93 s at `51e0ab7`
+P2-15a; 375.10 s at `47a36bb`
 P2-14b; 374.82 s at `b19692f` P2-14a; 373.93 s at `2fe6b64`
 P2-13b; 373.26 s at 3c74270
 P2-13a; 373.08 s at 6257c43 P2-12b; 373.60 s at c19fbc4 P2-12c2; 373.76 s at fe87e45
@@ -3160,6 +3336,53 @@ the `e65830b` blob). `docs/p3_full_rd_design_2026-12-17.md` is 583 lines /
 full_loop_core single-DCT, then P3-5 chooser, P3-6 TX search, P3-7
 config/stats, P3-8 CFL, P3-9 partition search, P3-10 switch-over +
 deliberate re-baseline.
+
+The P3-4/P3-5 docs pass (code at `5d2778d`): verified against the
+`5d2778d` blobs: `expected_p3rd.txt` 340 rows / 34,388 B sha256
+880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F;
+`expected_rdo.txt` 665,380 B / 6,586 lines sha256 848C7B3B...941B1F;
+`expected_p2search.txt` 60,034 B / 665 rows sha256 1873FD26...025959;
+`expected_primitives.txt` 920,805 B / 442 lines sha256 8F022E82...AB7C2B
+(all diff 0 per the Lead-verified guard at `5d2778d`; the golden binaries,
+the decode gates and ctest were not re-run at this docs pass). Committed
+set: 21 `.obu` + 10 recon raws, 21 decode gates, unchanged. Counts
+(commit-message; guards Lead-verified diff 0 at `5d2778d`): P3-4 8/8 / 401,
+P3-5 2/2 / 1,325; l16_rdo 370/370 / 7,076,636; l6_pipeline 406/406 /
+558,139; ctest 20/20 @ 376.34 s at `2ef76a3`, 388.93 s at `5d2778d` (full
+ctest not re-run at this docs pass). P3-4/P3-5 touched no
+l5/l7/l8/l17/l18/l19 source; l19_encoder stays 28/28 / 84,027 (not re-run
+at this docs pass). Count notes (measured against the blobs; all anchored
+at `5d2778d` unless stated): P3-4 appended 30 rows at 280-309 (24,183 ->
+27,418 B / 279 -> 309 rows, sha256
+9D067E338DC6997856FA7F12CE12FF9857B65D1170F450FCBB8C1B6C7964ED32), P3-5
+appended 31 rows at 310-340 (27,418 -> 34,388 B / 309 -> 340 rows); the
+24,183-byte P3-3 prefix and the 27,418-byte P3-4 prefix are byte-identical
+at `5d2778d`. `svt_p3rd_gen.c` is 3,738 -> 5,426 lines / 236,535 ->
+326,758 B at `2ef76a3` and 5,426 -> 5,708 lines (5,291 non-blank) /
+326,758 -> 341,079 B at `5d2778d`; the P3-4/P3-5 commit messages quote
+only the `main_p3rd.c`/`p3rd_shims.h`/`extract_p3rd.ps1` line counts and
+omit the `svt_p3rd_gen.c` growth (+1,688 and +282 lines; +90,223 and
++14,321 B) and the +25 / +8 `Emit-Block` calls (plus one `Emit-Lines-To`
+in P3-4; call sites 112 -> 137 -> 145). `p3rd_shims.h` 572 -> 846 -> 976
+lines / 25,080 -> 40,923 -> 47,088 B; `main_p3rd.c` 1,333 -> 1,970 ->
+2,382 lines / 61,901 -> 91,950 -> 115,567 B; `extract_p3rd.ps1` 250 ->
+288 -> 304 lines / 18,292 -> 21,835 -> 23,287 B. `docs/p3_full_rd_design_
+2026-12-17.md` is 691 lines / 56,171 B at `2ef76a3` and 832 lines /
+65,371 B at `5d2778d` (P3-4 +108 lines, P3-5 +141 lines). `kComponent*`
+constants were already in `src/l16_rdo/full_loop.h:85-90` (since `ea1300b`);
+P3-4 removes the duplicate in `rd_cost.h` and adds the include (+6/-6).
+Row-description corrections vs the commit messages / design doc: `full_md`
+case 0's winner at idx1 is mode 16 NEWMV (candidate 1, cost 3000; candidate
+0 is NEARMV at 5000); INTRA case 7 outputs `skip` 1 / `skip_mode` 0
+because the non-intrabc arm clears `skip_mode_allowed` (the `skip_mode` 1
++ bf y/u/v clear arm is INTER case 10, input y/u/v 1/1/1 -> 0/0/0); the
+oracle comments at `main_p3rd.c:1979`/`:2008` say 18 `full_md` cases while
+19 rows are emitted and `:2029`/`:2066` repeat the two row inaccuracies;
+`interp_filters` case 6 carries 1 (EIGHTTAP_SMOOTH) and outputs 1, and the
+SWITCHABLE+skip_mode IMPLIES assert is vacuous (env interpolation_filter
+0 in every row), so the "rows use EIGHTAP_REGULAR" shorthand is imprecise.
+Next: P3-6 TX search, P3-7 config/stats, P3-8 CFL, P3-9 partition search,
+P3-10 switch-over + deliberate re-baseline.
 
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.

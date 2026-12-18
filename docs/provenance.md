@@ -179,6 +179,14 @@ port (tests in test_transform.cpp).
 
 | entropy_coding.c:983-990, :1004-1021, :1097-1104, :1126-1143, :1883-1908 + common_utils.c:134-148 + rd_cost.c:1475-1494 + product_coding_loop.c:958-964 (P3-3 `ecbf2b6`, 2026-12-17) | `src/l16_rdo/rd_cost.{h,cpp}`: `CodingLoopContextIn` / `CodingLoopContextState` (`src/l16_rdo/rd_cost.h:288-314`), `codingLoopContextGeneration` (`rd_cost.cpp:476`; 19 nb); `src/l16_rdo/inter_ctx.{h,cpp}`: `getSkipContext` (`inter_ctx.cpp:387`; 7 nb), `getSkipModeContext` (`:396`; 7 nb), `getIntraInterContext` (`:405`; 15 nb), `getKfYModeCtx` (`:425`; 17 nb), `intraModeContext` (`:382`; 15 nb; l16 twin of l7's table), reusing the P2-7a `collectNeighborsRefCounts` (`:353`); `src/l6_pipeline/coding_loop_helpers.{h,cpp}`: `FastLoopInitState` (`coding_loop_helpers.h:863`), `productCodingLoopInitFastLoop` (`coding_loop_helpers.cpp:2235`; 6 nb; the parked note is retired); `src/l6_pipeline/md_core.cpp`: file-local `isInterSinglerefMode` copy removed (+2/-9 net -7), call sites `:1929` / `:2313` use `l16_rdo::isInterSinglerefMode`; 164 non-blank port lines across the seven non-test files; `tests/test_p3_3_ctxgen.cpp` (171 lines at `1caa85a`, 2 cases / 401 assertions); row-count bumps in `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` (10 tags); `av1_l6_pipeline_tests` CMakeLists adds the test; `tools/golden_gen`: `extract_p3rd.ps1` 235 -> 250 lines / 17,008 -> 18,292 B (`Emit-Block` 104 -> 113), `p3rd_shims.h` 559 -> 572 lines / 24,186 -> 25,080 B, `main_p3rd.c` 1,136 -> 1,333 lines / 53,438 -> 61,901 B, `svt_p3rd_gen.c` 3,598 -> 3,738 lines (3,463 non-blank) / 230,488 -> 236,535 B LF-only, `expected_p3rd.txt` +24 rows (255 -> 279 rows / 21,819 -> 24,183 B sha256 `B0B16575...A686A21175`) | exact (hand) + compiled-SVT oracle | golden_p3rd Section 10 `ctxgen` 24 rows (6 scenario classes x 4 availability, through reference `product_coding_loop_init_fast_loop`); pointer-null vs availability split (skip/skip_mode read `above_mbmi`/`left_mbmi` without flags; collect and intra/inter consult flags; kf-Y reads `xd->mi[-1]`/`xd->mi[-mi_stride]`); first fixture entangled availability with inter/intra so M17 survived -> reworked, 21/21 mutations die; RED C2182/C2065 `InterBlockMi` then first-row `CHECK(st.context.intraLumaTopCtx == r[28])` `81 == 0`, left `82 == 0`, isInter `83 == 0`, skipMode `84 == 0`, skipCoeff `85 == 0`; GREEN P3-3 2/2 / 401, l6_pipeline 396/396 / 556,413 (was 394/394 / 556,011), l16_rdo 370/370 / 7,076,630, ctest 20/20 @ 375.64 s; GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380 B, `expected_p2search` 665 / 60,034 B, 21 `.obu` + 10 raws unchanged; transient l6 `svtPmeSadLoopKernel` `4067 == 4066` flagged, not reproduced; `tx_size_cdf`/`txfm_partition_cdf` placeholders still P3-7; HBD wording as corrected; no switch-over |
 
+| product_coding_loop.c:695-752, :754-953, :5520-5845, :6772-6962, :6635-6665 + full_loop.c:1793, :2033-2497 + ac_bias.c:197 + transforms.c:50-90 + common_utils.c/h + coding_loop.c:69 + pic_operators.c/h + picture_operators_c.c + C_DEFAULT/picture_operators_c.c:53-71 (P3-4 `2ef76a3`, 2026-12-17) | `src/l6_pipeline/md_core.cpp` (746 nb): `av1GetMaxEob` `:3881`, `invTransformReconWrapper` `:3892`, `pictureCopyY/Cb/Cr` `:3927/:3937/:3948`, `av1PerformInverseTransformReconLuma` `:3982`, `av1PerformInverseTransformRecon` `:4031`, `getEffectiveAcBias` `:4220`, `skipChromaRateEst` `:4233`, `flRealEstimateTransform` `:4348`, `flRealQuantizeInvQuantize` `:4362`, `flRealInvTransformRecon` `:4377`, `bindRealFullLoopLeaves` `:4391`, `getStartEndTxDepth` `:4401`, `performDctDctTx` `:4423`, `svtAomFullLoopUv` `:4602`, `fullLoopCore` `:4837`; `src/l6_pipeline/md_core.h` (87 nb): `FullLoopLeaves` `:176`, `FlCtx::fullLoopLeaves` `:469`, `MdCandBf::blk_y_has_coeff` `uint16_t` `:331`, full-loop window fields; `src/l16_rdo/rd_cost.h` (+6/-6): drops the duplicate `kComponent*` constants, `#include "full_loop.h"` `:32` (the copy lives at `src/l16_rdo/full_loop.h:85-90` since `ea1300b`); `mdStage1/2/3` `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)` `md_core.cpp:281/:316/:426`; `src/l6_pipeline/tests/test_p3_4_full_loop.cpp` (1,008 lines, 8 cases / 401 assertions; CMake adds it); row-count bumps `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` 10 -> 14 tags; `tools/golden_gen`: `extract_p3rd.ps1` 250 -> 288 lines / 18,292 -> 21,835 B (`Emit-Block` calls 112 -> 137, +25 calls + 1 `Emit-Lines-To`), `p3rd_shims.h` 572 -> 846 lines / 25,080 -> 40,923 B, `main_p3rd.c` 1,333 -> 1,970 lines / 61,901 -> 91,950 B (Section 11 `:1435`, `emit_fl_recon_luma` `:1661`, `emit_fl_recon` `:1712`, `emit_fl_tx` `:1789`, `emit_fl_loop` `:1839`, `emit_full_loop` `:2347`, `svt_aom_build_tx_org()` call `:2367`), `svt_p3rd_gen.c` 3,738 -> 5,426 lines / 236,535 -> 326,758 B LF-only, `expected_p3rd.txt` +30 rows (279 -> 309 rows / 24,183 -> 27,418 B sha256 `9D067E33...964ED32`) | exact (hand) + narrowed compiled-SVT oracle (fixture leaves, named) | 834 nb (746 + 87 + 1); reference-body nb 58 + 195 + 308 + 166 for recon_luma / recon / perform_dct_dct_tx / full_loop_core (plus full_loop_uv 2033-2497, get_start_end_tx_depth 6635-6665, skip_chroma_rate_est 1793, get_effective_ac_bias 197 and the leaf helpers); real leaves bound by `bindRealFullLoopLeaves(ctx, &quantCarrier)` (`transforms::estimateTransformN2` + `l16_rdo::quantizeInvQuantize` over a `QuantInvQuantCarrier` + `invTransformReconWrapper`); fixture leaves exact formulas in `main_p3rd.c:183/:197/:224` and `test_p3_4_full_loop.cpp:188/:198` (`coeff = residual*8`; q = 93 DC / 112 AC = `dc/ac_qlookup_QTX[100]`, `quant = trunc(coeff/q)`, `recon_coeff = quant*q`, eob = last nonzero scan + 1; `rec = clip(pred + recon_coeff/8)`); `golden_p3rd` Section 11 = `fl_recon_luma` 5 + `fl_recon` 5 + `fl_tx` 6 + `fl_loop` 14 (FNV-1a 64 over block planes, 0x5A sentinels); real-leaf bridge tests at `test_p3_4_full_loop.cpp:781` (eob/quant/recon + `full_dist == (SSD_Y+SSD_U+SSD_V)<<4` + `full_cost == RDCOST(33847,total_rate,full_dist)`), `:868` (zero-residual row: `full_cost 1190 / total_rate 18 / full_dist 0 / skip_mode 1` + 3 recon digests), `:915` (`mdStage3` null-fallback == direct `fullLoopCore`); drivers leave `fullLoopFn` null -> P2 decision path unchanged, 21 `.obu` + 10 raws byte-identical; bug fix `blk_y_has_coeff` `uint8_t` -> `uint16_t` (defect row below); init defect `svt_aom_build_tx_org`/`buildTxOrg` (defect row below); RED C2039/C3861 then 3/8 cases 28/401 assertions -> GREEN P3-4 8/401, l6 406/406 / 558,139, l16 370/370 / 7,076,636, ctest 20/20 @ 376.34 s; 11/11 mutations killed; GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380 B, `expected_p2search` 665 / 60,034 B unchanged |
+
+| mode_decision.c:3882-4132 + definitions.h:1595-1612 (is_intra_mode / is_inter_mode / is_inter_compound_mode / is_inter_singleref_mode) + Source/Lib/Codec/inter_prediction.h:390 have_nearmv_in_inter_mode + Source/Lib/Codec/rd_cost.h:85 av1_drl_ctx + md_process.c:29 uni_psy_bias + mode_decision.c:3384-3393 `svt_av1_allow_palette` + mode_decision.c:3875 `derive_ssim_threshold_factor_for_full_md` (P3-5 `5d2778d`, 2026-12-17) | new `src/l6_pipeline/full_mode_decision.{h,cpp}` (79 + 237 lines; 213 nb = `.cpp` 174 + `.h` 31 + `md_core.h` 8): `FullMdBlk` `full_mode_decision.h:47`, `FullMdEnv` `:57`, `kFullMdRefTypes` 29 `:40`, `productFullModeDecision` `full_mode_decision.cpp:77` (`fillBlockModeInfo` `:37`, `copyWm` `:66`, `svtAv1AllowPalette` `:29`, strict-< loop `:90-104`, unipred bias `:95-98`, cost write `:109-114`, INTER commit `:121-173`, INTRA `:176-187`, TX/skip `:190-226`); `src/l6_pipeline/md_core.h`: `MdcWmParams` `:114`, `MdCand::drl_index` `:161`, `MdCand::wm_params[2]` `:163` (+12 lines); `tests/test_p3_5_full_md.cpp` (330 lines / 286 nb, 2 cases / 1,325 assertions; `kInputs` 78 / `kCols` 144 `:75-76`; `full_md_drl` `:83`, `full_md` `:98`); `av1_l6_pipeline_tests` CMake adds `full_mode_decision.cpp` + the test; row-count bumps `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` 14 -> 16 tags; `tools/golden_gen`: `extract_p3rd.ps1` 288 -> 304 lines / 21,835 -> 23,287 B (`Emit-Block` calls 137 -> 145, +8), `p3rd_shims.h` 846 -> 976 lines / 40,923 -> 47,088 B, `main_p3rd.c` 1,970 -> 2,382 lines / 91,950 -> 115,567 B (Section 12 `:1938`, `emit_full_md_drl` `:1955`, `emit_full_md` `:2006`, `emit_full_loop` `:2347`, `main` `:2362`; column comment `:1979-2005`; `av1_ref_frame_type` single-ref shim `p3rd_shims.h:971`; gates `:939`/`:956`/`:963`), `svt_p3rd_gen.c` 5,426 -> 5,708 lines / 326,758 -> 341,079 B LF-only, `expected_p3rd.txt` +31 rows (309 -> 340 rows / 27,418 -> 34,388 B sha256 `880F37EA...641C34F`) | exact (hand) + compiled-SVT oracle | 213 nb; `golden_p3rd` Section 12 = `full_md_drl` 12 (4 stacks `{700,700,500,100}`, `{500,500,700,100}`, `{640,640,639,640}`, `{640,639,640,639}` x refIdx 0..2; `REF_CAT_LEVEL` 640 boundary rows; 8 tokens) + `full_md` 19 (145 tokens = tag + 144 columns; 78 inputs `r[0..77]`, 66 outputs `r[78..143]`; 19 cases listed in the P3-5 narrative and the row table below); `generateMdStage0Cand` (`md_inject.cpp:1549`, P2 test `test_md_inject.cpp:4091`) and `av1DrlCtx` (`md_slices2.cpp:428`) were already landed in P2 (P3-5 adds compiled-SVT `full_md_drl` rows and pins `av1DrlCtx` through the winner's `drl_ctx`/`drl_ctx_near` commit); named gates in `full_mode_decision.cpp`/`p3rd_shims.h`: SSIM selector `:84`, palette copy `:180`, bypass_encdec coeff copy `:231`, compound winner at pd_pass 1 `:143`, compound `av1_ref_frame_type` `p3rd_shims.h:972`; RED: first-build pass (2 cases / 1,325 assertions) after intermediate C2039 compile failures -> 24/24 mutations killed; GREEN P3-5 2/1,325, l6 406/406 / 558,139, l16 370/370 / 7,076,636, ctest 20/20 @ 388.93 s; GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380 B, `expected_p2search` 665 / 60,034 B unchanged |
+
+| coding_unit.h:179-181 `BlkStruct.y_has_coeff` `uint16_t` (P3-4 defect fix, `2ef76a3`, 2026-12-17) | `src/l6_pipeline/md_core.h:331`: `std::uint16_t blk_y_has_coeff` (was `std::uint8_t`; reference `BlkStruct.y_has_coeff` is `uint16_t`, `u_has_coeff`/`v_has_coeff` are `uint8_t`, `coding_unit.h:179-181`); the 32x32/depth 0..1 rows keep the low bits, the 64x64 tx-depth 2 rows carry 16 TUs (`tx_blocks_per_depth[BLOCK_64X64][2] = 16`), so a byte mask would silently drop TX 8..15; `tools/golden_gen/p3rd_shims.h:507` `uint16_t y_has_coeff`; `main_p3rd.c:1687` / `:1745` cast the 0xA5A5 / 0x0F masks into `uint16_t` | exact (hand) + compiled-SVT oracle | bug caught by the oracle: the `fl_recon_luma` mask rows 0/1 (0x0F/0x05) and the 64x64 depth-2 0xA5A5 rows forced the width fix; `av1PerformInverseTransformReconLuma` reads `cand_bf->y_has_coeff & (1 << txb_itr)` (`md_core.cpp:4003`; `MdCandBf::y_has_coeff` is `uint16_t`, `md_core.h:218`), while `av1PerformInverseTransformRecon` reads `ctx->blk_y_has_coeff` / `blk_u_has_coeff` / `blk_v_has_coeff` (`:4096` / `:4158` / `:4170`; `FlCtx::blk_y_has_coeff` at `md_core.h:331` is the fixed `uint16_t`); no 32x32/depth 0..1 behavior change; replay and oracle both serialize the full `uint16_t` mask (row tokens `yMask` 0x0F / 0x05 / 0xA5A5 / 0x01) |
+
+| transforms.c:50-90 `Position tx_org` + `svt_aom_build_tx_org` (P3-4 oracle/replay init defect, `2ef76a3`, 2026-12-17) | `tools/golden_gen/main_p3rd.c:2367` calls `svt_aom_build_tx_org()` in `main()`; `src/l6_pipeline/tests/test_p3_4_full_loop.cpp:139` calls `pipeline::buildTxOrg()` (`src/l6_pipeline/coding_loop_helpers.cpp:575`; declared `coding_loop_helpers.h:276`) before the rows; `md_core.cpp` reads `txOrg[bsize][is_inter][tx_depth][txb_itr]` at `:3994-3995`/`:4039-4040`/`:4081-4083`/`:4437-4438`/`:4633-4635`; `extract_p3rd.ps1:261` `Emit-Lines-To` extracts `Position tx_org` + `svt_aom_build_tx_org` verbatim (`transforms.c:50-90`; `svt_aom_build_tx_org` at `:55`) | exact (hand) + compiled-SVT oracle | init defect caught before commit: neither the oracle `main()` nor the replay built the table, so every TU origin was (0,0) and the M2 mutation (`recon is_inter=false`) survived; after the init call was added, M2 is killed by the 64x64 depth-2 inter digest (quad vs raster order of the 16 TUs); also caught the P3-4 fixture's chroma residual stride bug (`eob_u 84 == 85`, `eob_v 113 == 73`, `full_dist 6,342,944 == 12,188,320`) before the replay went green |
+
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
 | SVT symbol (file:line) | Port artifact(s) | Status | Notes |
@@ -2658,7 +2666,7 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   record + roadmap update (`docs/p2_close_2026-12-17.md`), not a code commit;
   next is P3 full RD.
 
-## P3 full-RD provenance (P3-1..P3-3, 2026-12-17)
+## P3 full-RD provenance (P3-1..P3-5, 2026-12-17)
 
 P3 replaces the fast-cost/SAD decision policy with SVT's full-RD decision
 loop (`docs/p3_full_rd_design_2026-12-17.md`). Design `8d7a217` (docs-only,
@@ -2779,6 +2787,166 @@ plan (oracle rows; recon + `perform_dct_dct_tx` port; `full_loop_core` +
 `FlCtx::fullLoopFn` binding; RED/mutation sweep). No switch-over or
 re-baseline started; no new `.obu`; 21 `.obu` + 10 raws unchanged.
 
+P3-4 (`2ef76a3`, code at `2ef76a3`) landed the `full_loop_core` single-DCT
+path as 834 nb in `src/l6_pipeline/md_core.cpp` (746 nb; `+851/-37` lines)
++ `src/l6_pipeline/md_core.h` (87 nb; `+144/-1`) + `src/l16_rdo/rd_cost.h`
+(1 nb; `+6/-6`: the duplicate `kComponent*` constants are dropped and the
+existing `l16_rdo/full_loop.h` copy is included at `rd_cost.h:32`; the
+constants have lived in `src/l16_rdo/full_loop.h:85-90` since `ea1300b`). The ported
+reference bodies are `av1PerformInverseTransformReconLuma` (`md_core.cpp:3982`;
+`product_coding_loop.c:695-752`, 58 nb), `av1PerformInverseTransformRecon`
+(`:4031`; `:754-953`, 195 nb), `getEffectiveAcBias` (`:4220`; `ac_bias.c:197`),
+`skipChromaRateEst` (`:4233`; `full_loop.c:1793`), `getStartEndTxDepth`
+(`:4401`; `product_coding_loop.c:6635-6665`, txs-off fold), `performDctDctTx`
+(`:4423`; `:5520-5845`, 308 nb), `svtAomFullLoopUv` (`:4602`;
+`full_loop.c:2033-2497`) and `fullLoopCore` (`:4837`; `:6772-6962`, 166 nb),
+plus the leaf helpers `av1GetMaxEob` (`:3881`), `invTransformReconWrapper`
+(`:3892`), `pictureCopyY/Cb/Cr` (`:3927/:3937/:3948`), the `txOrg` lookup,
+residual kernels, 32-bit full distortion and `av1GetMaxUvTxsize`. `FlCtx`/
+`MdCand`/`MdCandBf` gained the consumed full-loop window (`md_core.h`;
+`FullLoopLeaves` `:176`, `FlCtx::fullLoopLeaves` `:469`, `MdCandBf::
+blk_y_has_coeff` `uint16_t` `:331`). `mdStage1`/`mdStage2`/`mdStage3` call
+`(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)` (`md_core.cpp:281` /
+`:316` / `:426`); the drivers leave `fullLoopFn` null, so the P2 forced/search
+decision path is unchanged and all 21 `.obu` + 10 raws stay byte-identical
+(switch-over is P3-10). Real leaves bind through `bindRealFullLoopLeaves(ctx,
+&quantCarrier)` (`:4391`): `transforms::estimateTransformN2`
+(`flRealEstimateTransform` `:4348`), `l16_rdo::quantizeInvQuantize` through a
+`QuantInvQuantCarrier` (`flRealQuantizeInvQuantize` `:4362`) and
+`mdc::invTransformReconWrapper` (`flRealInvTransformRecon` `:4377`); fixture
+leaves are injectable through `FlCtx::fullLoopLeaves`.
+
+The oracle is NARROWED AND NAMED: `golden_p3rd` Section 11 emits 30 rows
+over the 64x64 4:2:0 q100 2x2-cell fixture - `fl_recon_luma` x5 (2x2 32x32
+depth 1 masks 0x0F/0x05; 64x64 depth 2 intra and inter 0xA5A5; 64x64 depth
+0), `fl_recon` x5 (luma+chroma, has_uv 0/1, uv_mode 0/1), `fl_tx` x6
+(inter/intra, 4 leaves, tx-skip, spatial-SSE and TX-domain distortion),
+`fl_loop` x14 (cases 0-3 the 2x2 inter grid with skip contexts 0/2/1/2; 4-7
+the 2x2 intra grid; 8 MDS1-style luma-only TX-domain row with no prediction
+callback; 9 skip+skip_mode adoption on zero residual (`skipModeOut` 1,
+`cost 793`); 10 skip adoption only (`skipModeOut` 0, `cost 13221`); 11
+skip_mode allowed on a nonzero residual (`skipModeOut` 0); 12 skip_mode on a
+zero residual (`skipModeOut` 1, `cost 1190 / rate 18`); 13 block-skip
+decision on a nonzero residual). Digests are FNV-1a 64 over the block planes;
+buffers are 0x5A-sentineled so untouched bytes are pinned. This is NOT a
+compiled-SVT `full_loop_core` transcript: the reference body pulls ~15 function
+bodies plus `svt_aom_estimate_transform` / `svt_aom_quantize_inv_quantize` /
+`svt_aom_inv_transform_recon_wrapper`, whose oracles belong to the transform
+campaign. The three leaves are exact fixture formulas in both `main_p3rd.c`
+(`:183` estimate, `:197` quantize, `:224` inv recon) and the replay
+(`test_p3_4_full_loop.cpp:188` / `:198` / `:221` `fixtureInvRecon`): estimate
+`coeff = residual * 8`; quantize `q = 93 (DC) / 112 (AC)` = `dc/ac_qlookup_QTX
+[100]`, `quant = trunc(coeff/q)`, `recon_coeff = quant*q`, eob = last nonzero
+scan index + 1; inverse recon `rec = clip(pred + recon_coeff/8)`. Everything
+else is reference code verbatim; the TXS/TXT/CFL/chroma-detector/WM-refinement
+arms, the ac_bias/SSIM distortion arms, `update_skip_ctx_dc_sign_ctx` and
+`bypass_encdec` are gated off by shims that assert if reached (`p3rd_shims.h`
+`:902-963`; named P3-6/P3-7/P3-8/P3-10). The replay closes the gap with three
+real-leaf tests: (a) a nonzero 32x32 inter leaf composed independently from
+`estimateTransformN2` + `quantizeInvQuantize` (reference q100 quant rows built
+from `dcQuantQtx`/`acQuantQtx` + the reference `invert_quant` formula) +
+`invTransformReconWrapper` pins eob/quant/recon bytes,
+`full_dist == (SSD_Y+SSD_U+SSD_V) << 4` and `full_cost == RDCOST(33847,
+total_rate, full_dist)` (`:781`); (b) the oracle zero-residual skip-mode row
+(real leaves collapse to the fixture leaves when eob == 0) reproduces
+`full_cost 1190 / total_rate 18 / full_dist 0 / skip_mode 1` and the three
+recon digests (`:868`); (c) `mdStage3` with `fullLoopFn == nullptr` equals a
+direct `fullLoopCore` call (`:915`).
+
+Bugs caught. (1) `FlCtx::blk_y_has_coeff` was `uint8_t` while the reference
+`BlkStruct.y_has_coeff` is `uint16_t` (`coding_unit.h:179`) and 64x64
+tx-depth 2 has 16 TUs; the 0xA5A5 rows forced the width fix (`md_core.h:331`).
+(2) Before commit, neither oracle `main()` (`main_p3rd.c:2367`) nor the
+replay (`test_p3_4_full_loop.cpp:139`) called the init-time
+`svt_aom_build_tx_org()` / `pipeline::buildTxOrg()` (`transforms.c:55`;
+`coding_loop_helpers.cpp:575`), so every TU origin was (0,0); the M2 mutation
+(`recon is_inter=false`) survived until the table was built, then is killed by
+the 64x64 depth-2 inter digest (quad vs raster order). RED: first build of
+`test_p3_4_full_loop.cpp` against the pre-port tree failed with `C2039
+'bindRealFullLoopLeaves': is not a member of 'pipeline::mdc'`, `C3861
+'fullLoopCore': identifier not found`, `C2039 'fullLoopCore': is not a member
+of 'pipeline::mdc'`; after the port was in place the replay failed 3 of 8
+cases / 28 of 401 assertions on the first run (missing `coeffRateEstLvl = 1`
+in the replay fixture: oracle 1,439,241 == port 444,428 on `fl_loop`
+total_rate; chroma residual stride bug in the test's independent composition:
+`eob_u 84 == 85`, `eob_v 113 == 73`, `full_dist 6,342,944 == 12,188,320`),
+all fixed in the test fixture. GREEN: P3-4 8 cases / 401 assertions;
+l6_pipeline 406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @
+376.34 s; 11/11 mutations killed (table below). Guards at `2ef76a3`: GATE
+920,805 B / 442 lines diff 0; `expected_rdo` 665,380 B / 6,586 lines diff 0;
+`expected_p2search` 60,034 B / 665 rows diff 0; `expected_p3rd` 24,183 ->
+27,418 B / 279 -> 309 rows (first 279 rows byte-identical, 30 appended)
+sha256 `9D067E338DC6997856FA7F12CE12FF9857B65D1170F450FCBB8C1B6C7964ED32`;
+21 `.obu` + 10 raws byte-identical. Shared oracle row-count cases in
+`test_p3_1_full_cost.cpp` (l16) and `test_p3_2b_txb.cpp` (l6) moved
+`byTag.size()` 10 -> 14. Named deviations: (1) the 2x2 grid of 32x32 leaves
+fills the 64x64 fixture exactly, so the aligned_width/height distortion
+cropping fold is ported but unexercised; (2) fixture leaves are not the real
+transform/quantizer math - the real-leaf bridge covers one nonzero 32x32 leaf
++ chroma and the zero-residual row, while 64x64 depth-2 real-leaf recon stays
+oracle-only via fixture leaves; (3) `bypass_encdec` recon-pointer branch
+ported but gated off; (4) TXS-enabled `getStartEndTxDepth` arms and
+`txShortcutBypassTxTh` shortcut gated off (P3-6); (5) chroma detector/CFL
+arms gated off (P3-8).
+
+P3-5 (`5d2778d`, code at `5d2778d`) landed `svt_aom_product_full_mode_decision`
+(`mode_decision.c:3882-4132`) as `src/l6_pipeline/full_mode_decision.{h,cpp}`
+(79 + 237 lines; 213 nb = `.cpp` 174 + `.h` 31 + `md_core.h` 8; CMake adds
+`full_mode_decision.cpp` and `tests/test_p3_5_full_md.cpp`) and extended
+`md_core.h` (+12 lines / 8 nb: `MdcWmParams` `:114-122`, `MdCand::drl_index`
+`:161`, `MdCand::wm_params[2]` `:163`). `pipeline::productFullModeDecision`
+(`full_mode_decision.cpp:77`) takes `FullMdBlk` (`full_mode_decision.h:47`:
+`cl::ClBlk` + `cost` + `full_dist`) and `FullMdEnv` (`.h:57`: `stage3TotalCount`,
+`sharpnessUnipredBias`, `isNoiseLevel`, `pictureQp`, `mdPaletteLevel`,
+`interpolationFilter`, `fullSbLambdaMd[2]`, `refMvStack[29]`, `refMvCount`,
+`interModeCtx`; `kFullMdRefTypes` 29 `.h:40`). Behavior mirrored: strict-`<`
+first-min over `full_cost` gated by `stage3TotalCount > 1`; unipred bias
+`cost * uni_psy_bias[picture_qp] / 100` for single-ref INTER when
+`sharpnessUnipredBias && isNoiseLevel` (`md_process.c:29`); cost =
+`RDCOST(full_sb_lambda_md[0], total_rate, full_dist)` written unless
+`pd_pass == PD_PASS_1 && fixed_partition`; `fillBlockModeInfo` (`:37`)
+projection; INTER: `drl_index`, compound-average assert, `palette_size` 0,
+`predmv[0]`/`predmv[1]` (`hasSecondRef`), wm copy for WARPED_CAUSAL / GLOBALMV
+/ GLOBAL_GLOBALMV (`copyWm` `:66`), pd_pass 1 `inter_mode_ctx` + `av1DrlCtx`
+`drl_ctx[0..1]` (NEWMV, `ref_mv_count > idx+1`) and `drl_ctx_near[0..1]`
+(`haveNearmvInInterMode`, near stack offset 1..2); INTRA: palette no-copy +
+`skip_mode_allowed = 0` (non-intrabc); TX: `block_has_coeff`/`cnt_nz_coeff`,
+`skip_mode |= !block_has_coeff` with candidate y/u/v clear,
+`skip = !block_has_coeff`, tx_type/tx_type_uv, eob/quant_dc copies.
+`generateMdStage0Cand` (`md_inject.cpp:1549`, pinned by
+`test_md_inject.cpp:4091`) and `av1DrlCtx` (`md_slices2.cpp:428`) were already
+landed in P2; P3-5 adds compiled-SVT rows for `av1_drl_ctx` and pins it
+through the winner's `drl_ctx`/`drl_ctx_near` commit. Oracle Section 12 = 31
+rows: `full_md_drl` x12 and `full_md` x19 (case list in the row table below;
+each `full_md` row is 145 tokens = tag + 78 inputs + 66 outputs; the row
+fixture and every output are pinned in `test_p3_5_full_md.cpp`). RED: the
+port and oracle were written together and the replay passed its first complete
+build (2 cases / 1,325 assertions) after intermediate port compile failures
+(`C2039 'isInterSinglerefMode' is not a member of 'pipeline::l16_rdo'` - a
+forward declaration inside `namespace pipeline` shadowed `::l16_rdo`; `C2039
+cost/full_dist not members of cl::ClBlk`; `C2039 drl_index not a member of
+MdCand`); per the first-build-pass rule the slice is proven discriminating by
+24/24 mutations killed. GREEN: P3-5 2 cases / 1,325 assertions; l6_pipeline
+406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @ 388.93 s.
+Guards at `5d2778d`: GATE 920,805 B / 442 lines diff 0; `expected_rdo`
+665,380 B / 6,586 lines diff 0; `expected_p2search` 60,034 B / 665 rows diff
+0; `expected_p3rd` 27,418 -> 34,388 B / 309 -> 340 rows (first 309 rows
+byte-identical, 31 appended) sha256
+`880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F`;
+21 `.obu` + 10 raws byte-identical. Row-count cases moved 14 -> 16. Named
+deviations: (1) SSIM two-pass selector gated (`tune_ssim_level > 0`); only the
+SSD->RD arm ported; (2) palette pmi/color_idx_map copy gated (P4) - only the
+palette_info non-null + palette_level 0 no-copy row is pinned; (3)
+bypass_encdec coeff_tmp copy gated (P4); (4) compound winner at pd_pass 1
+gated (`av1_ref_frame_type` is a single-ref shim, `p3rd_shims.h:971`); the
+compound row runs at pd_pass 0 where `av1_ref_frame_type` is not read; (5)
+generate_md_stage_0_cand already landed in P2 and not re-oracled; (6) 32x32
+rows only, 64x64 palette rows unexercised; (7) inter-intra fields
+projection-only; (8) wm alpha/beta/gamma/delta copied, not oracled;
+`interp_filters` copied (case 6 carries 1 and outputs 1) but the
+SWITCHABLE+skip_mode IMPLIES assert is vacuous in every row (env
+`interpolation_filter` is 0; case 6's candidate carries 1 = EIGHTTAP_SMOOTH).
+
 Files touched (measured from `git show --stat`): P3-1 16 files (+2,963 /
 -40): `tools/golden_gen/{CMakeLists.txt,extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
 `src/l16_rdo/{CMakeLists.txt,rate_est.h,rate_est.cpp,rd_cost.h,rd_cost.cpp,tests/test_p3_1_full_cost.cpp,tests/test_rate_est.cpp,tests/test_rdo_golden.cpp}`,
@@ -2794,6 +2962,14 @@ P3-2b 15 files (+4,496 / -36): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,
 `src/l16_rdo/{inter_ctx.h,inter_ctx.cpp,rd_cost.h,rd_cost.cpp,tests/test_p3_1_full_cost.cpp}`,
 `src/l6_pipeline/{CMakeLists.txt,coding_loop_helpers.h,coding_loop_helpers.cpp,md_core.cpp,tests/test_p3_2b_txb.cpp,tests/test_p3_3_ctxgen.cpp}`,
 `docs/p3_full_rd_design_2026-12-17.md`; `1caa85a` 1 file (+32 / -0):
+`docs/p3_full_rd_design_2026-12-17.md`; P3-4 `2ef76a3` 13 files (+4,800 /
+-53): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
+`src/l6_pipeline/{CMakeLists.txt,md_core.h,md_core.cpp,tests/test_p3_4_full_loop.cpp,tests/test_p3_2b_txb.cpp}`,
+`src/l16_rdo/{rd_cost.h,tests/test_p3_1_full_cost.cpp}`,
+`docs/p3_full_rd_design_2026-12-17.md`; P3-5 `5d2778d` 13 files (+1,697 /
+-22): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
+`src/l6_pipeline/{CMakeLists.txt,full_mode_decision.h,full_mode_decision.cpp,md_core.h,tests/test_p3_5_full_md.cpp,tests/test_p3_2b_txb.cpp}`,
+`src/l16_rdo/tests/test_p3_1_full_cost.cpp`,
 `docs/p3_full_rd_design_2026-12-17.md`.
 No new `.inc` extract and no XML/vcxproj edit: the CMakeLists additions
 regenerate the vcxproj on reconfigure.
@@ -2807,6 +2983,9 @@ One row per slice, oracle -> port -> rows -> counts:
 
 | P3-2b `e65830b` | `golden_p3rd` Sections 6-9: `extract_p3rd.ps1` +88 lines (147 -> 235; `Emit-Block` calls 46 -> 103) - verbatim `rd_cost.c` chain :84-474 + :1206-1328, `coefficients.c/h` scan + nz-map tables, `encode_txb_ref_c.c` nz contexts, `cabac_context_model.c/h` default token CDF tables + `update_cdf`, `md_rate_estimation.c/h` `av1_cost_symbol` + `svt_aom_get_syntax_rate_from_cdf` + `svt_aom_estimate_coefficients_rate`, `entropy_coding.h` eob/tx-size helpers; `p3rd_shims.h` +180 lines (379 -> 559); `main_p3rd.c` +443 lines (693 -> 1,136: `init_default_rate_tables` at :792, `fill_txb_coeff` :820, `txb_prepare` :838, `txb_eob_grid` :869, `emit_txb` :879, `emit_txb_pd0` :948, `emit_txb_comp` :1000, `hash_txb_cdfs` :1058, `emit_txb_upd` :1093; anchors at `1caa85a`); `svt_p3rd_gen.c` +2,782 lines (816 -> 3,598 lines / 35,453 -> 230,488 B LF-only); `expected_p3rd.txt` +184 (`txb` 95 at 72-166, `txb_pd0` 76 at 167-242, `txb_comp` 5 at 243-247, `txb_upd` 8 at 248-255; 71 -> 255 rows / 10,701 -> 21,819 B sha256 `86668997...1AF5D4844`; first 10,701 bytes byte-identical) | `src/l16_rdo/rd_cost.{h,cpp}` (179 non-blank lines; `txbEstimateCoeffBitsPd0` 23 nb, `txbEstimateCoeffBits` 85 nb over `costCoeffsTxb`/`costSkipTxb`; carriers `TxbEstimateCtx`/`TxbCoeffBufs`/`TxbEstimateIn`/`TxbEstimateOut`); `src/l16_rdo/rate_est.{h,cpp}` (20 non-blank lines: `L16_TX_SIZES` token/coeff domain, 5-table loop, `AOMMIN` br-cdf clamp); `src/l6_pipeline/pipeline.cpp` token copy picks up the 5th table through the grown struct (no edit); `src/l6_pipeline/tests/test_p3_2b_txb.cpp` (505 lines at `1caa85a`, 6 cases / 875 assertions; CMakeLists adds it); `test_p3_1_full_cost.cpp` 5 -> 9 tags; `test_rate_est.cpp`, `test_md_inject.cpp` | `txb` 95, `txb_pd0` 76, `txb_comp` 5, `txb_upd` 8; token rows 26/12/27/28 tokens; LCG coefficient buffers at each row's origin index, last scanned coeff forced non-zero when eob > 0; default rate tables (reference CDF-derived; replay from l7 defaults + port routines) | P3-2b 6/6 / 875; l6_pipeline 394/394 / 556,011 (was 388/388 / 555,136); l16_rdo 370/370 / 7,076,629; ctest 20/20 @ 377.99 s; 16/16 mutations killed; GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
 | P3-3 `ecbf2b6` | `golden_p3rd` Section 10: `extract_p3rd.ps1` +15 lines (235 -> 250; `Emit-Block` calls 103 -> 112: `intra_mode_context`, `has_second_ref` 6 nb, five `entropy_coding.c` helpers incl. `svt_aom_collect_neighbors_ref_counts_new` 22 nb, `svt_aom_coding_loop_context_generation`, `product_coding_loop_init_fast_loop`); `p3rd_shims.h` +13 lines (559 -> 572: `CONFIG_ENABLE_INTER_COMPOUND=1` / `CONFIG_ENABLE_INTRA_BC=1`, `I_SLICE`/`B_SLICE`, `av1_zero`, `REF_FRAMES`, `BlockModeInfo.skip`, `BlkStruct.block_mi`, `MacroBlockD.neighbors_ref_counts`, `ModeDecisionContext.tx_depth`); `main_p3rd.c` +197 lines (1,136 -> 1,333: `emit_ctxgen` at :1182, 41-value rows printed at :1313); `svt_p3rd_gen.c` +140 lines (3,598 -> 3,738 lines (3,463 non-blank) / 230,488 -> 236,535 B LF-only); `expected_p3rd.txt` +24 (`ctxgen` at 256-279; 255 -> 279 rows / 21,819 -> 24,183 B sha256 `B0B16575...A686A21175`; first 21,819 bytes byte-identical) | `src/l16_rdo/rd_cost.{h,cpp}` (68 non-blank lines: `CodingLoopContextIn`/`CodingLoopContextState`, `codingLoopContextGeneration` 19 nb); `src/l16_rdo/inter_ctx.{h,cpp}` (+78 non-blank: `getSkipContext` 7 nb, `getKfYModeCtx` 17 nb, `getSkipModeContext` 7 nb, `getIntraInterContext` 15 nb, `intraModeContext` 15 nb, reuse of `collectNeighborsRefCounts`); `src/l6_pipeline/coding_loop_helpers.{h,cpp}` (+40 non-blank: `FastLoopInitState`, `productCodingLoopInitFastLoop` 6 nb; parked note retired); `src/l6_pipeline/md_core.cpp` (+2/-9: file-local `isInterSinglerefMode` removed, `l16_rdo::isInterSinglerefMode` at :1929/:2313); `src/l6_pipeline/tests/test_p3_3_ctxgen.cpp` (171 lines at `1caa85a`, 2 cases / 401 assertions; CMakeLists adds it); row counts `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` (10 tags) | `ctxgen` 24 rows (6 scenario classes x 4 availability; 41-value rows); priors tx_depth 2/2, contexts 0x51..0x55, neighbors_ref_counts 0x50+i; B_SLICE compound refs rows 17/18; I_SLICE intrabc rows 9/11; runs through reference `product_coding_loop_init_fast_loop` | P3-3 2/2 / 401; l6_pipeline 396/396 / 556,413 (was 394/394 / 556,011); l16_rdo 370/370 / 7,076,630; ctest 20/20 @ 375.64 s; 21/21 mutations killed (first fixture let M17 survive; reworked); GATE/rdo/p2search/21 `.obu` + 10 raws unchanged; transient l6 flake flagged |
+
+| P3-4 `2ef76a3` | `golden_p3rd` Section 11: `extract_p3rd.ps1` +38 lines (250 -> 288; `Emit-Block` calls 112 -> 137, +25 calls + 1 `Emit-Lines-To` at `:261`): `common_utils.c` `svt_aom_ss_size_lookup` + `get_plane_block_size`, `transforms.c` `tx_blocks_per_depth` + `Position tx_org` / `svt_aom_build_tx_org` (`Emit-Lines-To`), `full_loop.c` `av1_get_tx_scale_tab` + `skip_chroma_rate_est` + `svt_aom_full_loop_uv`, `inv_transforms.h` `av1_get_max_eob`, `common_utils.h` `av1_get_max_uv_txsize` + `av1_get_tx_size`, `coding_loop.c` `svt_aom_residual_kernel`, `pic_operators.c/h` `svt_residual_kernel8/16bit_c` + `svt_av1_picture_copy_y/cb/cr` + `svt_full_distortion_kernel32_bits_c` + `svt_full_distortion_kernel_cbf_zero32_bits_c` + `svt_aom_picture_full_distortion32_bits_single`, `C_DEFAULT/picture_operators_c.c` `svt_av1_copy_wxh_8/16bit_c`, `ac_bias.c` `get_effective_ac_bias`, and the four `product_coding_loop.c` bodies `av1_perform_inverse_transform_recon_luma` / `av1_perform_inverse_transform_recon` / `perform_dct_dct_tx` / `full_loop_core`; `p3rd_shims.h` +276/-2 lines (572 -> 846: full-loop carriers, `tx_org` extern, `search_dct_dct_only` true shim, gated `perform_tx_partitioning` / chroma detector / CFL / `update_skip_ctx_dc_sign_ctx` / bypass_encdec / `svt_aom_get_txb_ctx` / SSIM / psy asserts); `main_p3rd.c` +637 lines (1,333 -> 1,970: Section 11 banner `:1435`, fixture leaves `:183/:197/:224`, `emit_fl_recon_luma` `:1661`, `emit_fl_recon` `:1712`, `emit_fl_tx` `:1789`, `emit_fl_loop` `:1839`, `emit_full_loop` `:2347`, `svt_aom_build_tx_org()` `:2367`); `svt_p3rd_gen.c` +1,688 lines / +90,223 B (3,738 -> 5,426 lines / 236,535 -> 326,758 B LF-only); `expected_p3rd.txt` +30 (`fl_recon_luma` 5 at 280-284, `fl_recon` 5 at 285-289, `fl_tx` 6 at 290-295, `fl_loop` 14 at 296-309; 279 -> 309 rows / 24,183 -> 27,418 B sha256 `9D067E33...964ED32`; first 24,183 bytes byte-identical) | `src/l6_pipeline/md_core.{h,cpp}` (746 + 87 nb; full-loop bodies + helpers + `FullLoopLeaves`); `src/l16_rdo/rd_cost.h` (+6/-6 include `full_loop.h`, drop duplicate `kComponent*`); `src/l6_pipeline/tests/test_p3_4_full_loop.cpp` (1,008 lines / 897 nb, 8 cases / 401 assertions; CMakeLists adds it); row counts `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` (10 -> 14 tags) | `fl_recon_luma` 5 (7 tokens), `fl_recon` 5 (13), `fl_tx` 6 (16), `fl_loop` 14 (32); FNV-1a 64 over block planes; 0x5A-sentineled buffers; real-leaf bridge tests `:781`/`:868`/`:915`; bug fix `blk_y_has_coeff` uint16; init `tx_org` table; narrowed oracle (fixture leaves) | P3-4 8/401; l6_pipeline 406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @ 376.34 s; 11/11 mutations killed; GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
+| P3-5 `5d2778d` | `golden_p3rd` Section 12: `extract_p3rd.ps1` +16 lines (288 -> 304; `Emit-Block` calls 137 -> 145, +8): `definitions.h` `is_inter_compound_mode` / `is_inter_singleref_mode`, `inter_prediction.h` `have_nearmv_in_inter_mode`, `rd_cost.h` `av1_drl_ctx`, `mode_decision.c` `svt_av1_allow_palette` + `derive_ssim_threshold_factor_for_full_md` + `svt_aom_product_full_mode_decision`, `md_process.c` `uni_psy_bias`; `p3rd_shims.h` +142/-12 lines (846 -> 976: P3-5 window + `ref_mv_count`, `palette_info`, `wm_params_l0/l1`, `is_noise_level`, `picture_qp`, `enc_dec_ptr`, `tune_ssim_level`; single-ref `av1_ref_frame_type` shim `:971`); `main_p3rd.c` +412 lines (1,970 -> 2,382: Section 12 banner `:1938`, `emit_full_md_drl` `:1955`, column comment `:1979-2005`, `emit_full_md` `:2006`, `emit_full_loop` `:2347`, `main` `:2362`); `svt_p3rd_gen.c` +282 lines / +14,321 B (5,426 -> 5,708 lines / 326,758 -> 341,079 B LF-only); `expected_p3rd.txt` +31 (`full_md_drl` 12 at 310-321, `full_md` 19 at 322-340; 309 -> 340 rows / 27,418 -> 34,388 B sha256 `880F37EA...641C34F`; first 309 rows byte-identical) | `src/l6_pipeline/full_mode_decision.{h,cpp}` (79 + 237 lines; 213 nb = `.cpp` 174 + `.h` 31 + `md_core.h` 8); `src/l6_pipeline/md_core.h` (+12 lines: `MdcWmParams`, `drl_index`, `wm_params[2]`); `src/l6_pipeline/tests/test_p3_5_full_md.cpp` (330 lines / 286 nb, 2 cases / 1,325 assertions; CMakeLists adds `full_mode_decision.cpp` + the test); row counts `test_p3_1_full_cost.cpp` / `test_p3_2b_txb.cpp` (14 -> 16 tags) | `full_md_drl` 12 (8 tokens; 4 stacks x refIdx 0..2) + `full_md` 19 (145 tokens = tag + 78 inputs + 66 outputs); case list in the row table below; SSIM / palette copy / bypass coeff / compound-pd_pass1 gates assert | P3-5 2/1,325; l6_pipeline 406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @ 388.93 s; 24/24 mutations killed (first-build pass); GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
 
 `expected_p3rd.txt` row table at `8ffa80f` (71 rows / 10,701 B):
 
@@ -2839,6 +3018,19 @@ the first 21,819 bytes are the P3-2b file):
 | `txb_comp` | 5 | 243-247 | component-arm dispatch {LUMA, CHROMA, CHROMA_CB, CHROMA_CR, ALL} over qindex 0/40/61/100/130 (all four `TOKEN_CDF_Q_CTXS` buckets): 27 tokens incl. component; unselected outputs pinned at sentinel `0x5A5A5A5AA5A5A5A5` |
 | `txb_upd` | 8 | 248-255 | `allow_update_cdf = 1`: 28 tokens = tag + 23 row inputs + component + yBits/cbBits/crBits + cdfHash; FNV-1a 64 hash over token + ext-tx CDF families in the fixed `hash_txb_cdfs()` order |
 | `ctxgen` | 24 | 256-279 | `svt_aom_coding_loop_context_generation` (rd_cost.c:1475-1494) through `product_coding_loop_init_fast_loop` (product_coding_loop.c:958-964): 42 tokens = case, sliceType, shutFastRate, allowIntrabc, approxInterRate, updateSkipCoeffCtx, upAvail, leftAvail, aboveMode/Ref0/Ref1/Skip/SkipMode/Intrabc, left* (same six), curMode/Ref0/Ref1/Intrabc/Skip/SkipMode, outTxDepth, outBlkTxDepth, intraLumaTop, intraLumaLeft, isInterCtx, skipModeCtx, skipCoeffCtx, refCount0..7; 6 scenario classes x 4 availability patterns |
+
+Sections 11-12 at `5d2778d` (`expected_p3rd.txt` 340 rows / 34,388 B;
+P3-4 appended 30 rows at `2ef76a3`, P3-5 appended 31 rows at `5d2778d`;
+the 24,183-byte P3-3 prefix is byte-identical at both):
+
+| tag | rows | lines | content |
+| --- | ---: | --- | --- |
+| `fl_recon_luma` | 5 | 280-284 | `av1_perform_inverse_transform_recon_luma` (product_coding_loop.c:695-752): case, bsize, mode, txDepth, yMask, digestY (7 tokens); 2x2 32x32 depth 1 masks 0x0F/0x05; 64x64 depth 2 intra and inter 0xA5A5; 64x64 depth 0 (mode NEARESTMV) |
+| `fl_recon` | 5 | 285-289 | `av1_perform_inverse_transform_recon` (product_coding_loop.c:754-953): case, bsize, mode, txDepth, yMask, uMask, vMask, hasUv, uvMode, digestY, digestU, digestV (13 tokens); luma+chroma, has_uv 0/1, uv_mode 0/1, zero/nonzero Y masks |
+| `fl_tx` | 6 | 290-295 | `perform_dct_dct_tx` (product_coding_loop.c:5520-5845): case, bsize, mode, blkOrgX, blkOrgY, txSkip, doSpatialSse, yEob, yCoeffBits, ySsdRes, ySsdPred, txTypeY, txTypeUv, yHasCoeff, digestReconY (16 tokens); inter/intra, 4 leaves of the 2x2 grid, tx-skip leaf 2 (row 4, spatial on), spatial-SSE off / TX-domain distortion (row 5) |
+| `fl_loop` | 14 | 296-309 | `full_loop_core` (product_coding_loop.c:6772-6962) + `svt_aom_full_loop_uv` (full_loop.c:2033-2497): case, leaf, mode, isInter, mdsDoChroma, doSpatialSse, skipCtx, blkSkipDecision, skipModeAllowed, zeroResidual, yEob, uEob, vEob, fullCost, totalRate, fullDist, skipModeOut, blockHasCoeff, yHasCoeff, uHasCoeff, vHasCoeff, cntNzCoeff, txDepthOut, txTypeY, txTypeUv, quantDcY0/U0/V0, digestReconY/U/V (32 tokens); cases 0-3 2x2 inter grid, 4-7 2x2 intra grid, 8 MDS1-style luma-only TX-domain row, 9 skip+skip_mode zero-residual (`skipModeOut` 1, cost 793), 10 skip adoption only (`skipModeOut` 0, cost 13221), 11 skip_mode allowed nonzero residual (`skipModeOut` 0), 12 skip_mode zero-residual leaf 1 (`skipModeOut` 1, cost 1190 / rate 18, the real-leaf replay row), 13 block_skip_decision nonzero residual |
+| `full_md_drl` | 12 | 310-321 | `av1_drl_ctx` (Source/Lib/Codec/rd_cost.h:85-89) over the reference `product_full_mode_decision` lines that call it: case, w0..w3, refIdx, result (8 tokens); stacks `{700,700,500,100}`, `{500,500,700,100}`, `{640,640,639,640}`, `{640,639,640,639}` x refIdx 0..2; results 0/1/2, 2/0/1, 0/1/0, 1/0/1; the 640 stacks pin `>= REF_CAT_LEVEL` / `< REF_CAT_LEVEL` (definitions.h:1344) both ways |
+| `full_md` | 19 | 322-340 | `svt_aom_product_full_mode_decision` (mode_decision.c:3882-4132): 145 tokens = tag + 78 inputs (case, cand_mode[3], cand_rf0[3], cand_rf1[3], uv_mode, mv0, mv1, pred0, pred1, interp_filters, motion_mode, angle0, angle1, filter_intra, tx_depth, is_interintra, use_wedge, wedge_index, wedge_sign, comp_group, comp_idx, interinter_type, mask_type, skip_mode_allowed, cand_skip_mode, has_coeff, y/u/v_has, drl_index, tx_type0, tx_type_uv, eob_y0, quant_dc_y0, cnt_nz, wm_type0, wm_type1, wm_mat0[6], wm_mat1[6], n_cands, cost[3], rate[3], dist[3], pd_pass, fixed_part, is_noise, pic_qp, unipred_bias, pal_level, palette_info, stage3_total, ref_mv_count, stack_w[4]) + 66 outputs (chosen, total_rate, cost, full_dist, mode..mask_type, skip, skip_mode, use_intrabc, block_has_coeff, y/u/v_has, bf y/u/v_has, drl_index, drl_ctx[2], drl_ctx_near[2], inter_mode_ctx, pal[2], tx_type0, tx_type_uv, eob_y0, quant_dc_y0, cnt_nz, wm_type_l0, wm_mat0_l0[6], wm_type_l1, wm_mat0_l1[6], skip_mode_allowed_after); cases 0-18: 0 3-cand sort (5000/3000/7000; NEWMV mode 16 at idx1 wins); 1 NEWMV pd_pass 1 drl_ctx 0/1, imc 77; 2 NEARMV pd_pass 1 near 1/2; 3 NEWMV count 2 -> drl_ctx 0/-1; 4 NEWMV stack {500,500,700,0} -> drl_ctx 2/0; 5 GLOBALMV wm copies (wm0 ROTZOOM 11..16, wm1 TRANSLATION 21..26); 6 NEARESTMV WARPED_CAUSAL wm copies (wm0 AFFINE 31..36, wm1 ROTZOOM 41..46) + non-zero projection fields; 7 INTRA skip_mode_allowed 1, has_coeff 0 -> skip 1, skip_mode 0, allowed cleared; 8 INTRA skip_mode_allowed 1, has_coeff 1 -> skip 0, bf 1/1/0; 9 INTRA palette_info non-null, palette_level 0 -> pal sizes 0, skip 1; 10 INTER skip_mode_allowed 1, has_coeff 0, y/u/v 1/1/1 -> skip_mode 1, bf cleared 0/0/0; 11 INTER skip_mode_allowed 1, has_coeff 1 -> skip_mode 0, bf 1/0/0; 12 unipred qp 20 (95): 1000 -> 950, idx0; 13 noise off: idx1; 14 qp 48 (100): idx1; 15 tie 4000/4000: idx0; 16 single candidate: idx0; 17 fixed_partition+pd_pass 1: cost/full_dist 0, imc 77; 18 compound NEW_NEWMV pd_pass 0: rf 1/5, predmv[0..1] 851970/917509, interinter_type 1 |
 
 P3-1 RED / GREEN / mutations (`6bbd2f3`):
 
@@ -2928,6 +3120,57 @@ P3-3 RED / GREEN / mutations (`ecbf2b6`):
 | M20 | kf-Y top reads mi[-1] -> 1/2; `4 == 1` |
 | M21 | collect drops left second ref -> 1/2; `0 == 1` |
 
+P3-4 RED / GREEN / mutations (`2ef76a3`):
+
+| item | evidence |
+| --- | --- |
+| RED (compile) | first build of `test_p3_4_full_loop.cpp` against the pre-port tree: `error C2039: 'bindRealFullLoopLeaves': is not a member of 'pipeline::mdc'`; `error C3861: 'fullLoopCore': identifier not found`; `error C2039: 'fullLoopCore': is not a member of 'pipeline::mdc'` |
+| RED (first run after the port) | 3 of 8 cases / 28 of 401 assertions failed: missing `coeffRateEstLvl = 1` in the replay fixture (oracle 1439241 == port 444428 on `fl_loop` total_rate); chroma residual stride bug in the test's independent composition (`eob_u 84 == 85`, `eob_v 113 == 73`, `full_dist 6342944 == 12188320`), all fixed in the test fixture |
+| GREEN | P3-4 8 cases / 401 assertions; l6_pipeline 406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @ 376.34 s |
+| M1 | recon_luma rec origin +1 -> 5 failed (digest) |
+| M2 | recon `is_inter=false` -> 1 failed (64x64 depth-2 digest; survived until the `tx_org` init fix) |
+| M3 | perform tx-skip branch negated -> 3 cases / 111 failed |
+| M4 | `fullLoopCore` inter residual negated -> 3 cases / 57 failed |
+| M5 | chroma gate off -> 3 cases / 105 failed |
+| M6 | `v_has_coeff` inverted -> 2 cases / 11 failed |
+| M7 | `full_lambda + 1` -> 2 cases / 13 failed |
+| M8 | `tx_type` DCT_ADST -> 3 cases / 52 failed |
+| M9 | spatial shift 4 -> 3 -> 3 cases / 31 failed |
+| M10 | `skipModeCtx = 0` -> 2 cases / 4 failed |
+| M11 | `skipCoeffCtx = (ctx+1)%3` -> 1 case / 24 failed |
+
+P3-5 RED / GREEN / mutations (`5d2778d`):
+
+| item | evidence |
+| --- | --- |
+| RED (intermediate builds) | the port and oracle were written together; intermediate port compile errors: `C2039 'isInterSinglerefMode': is not a member of 'pipeline::l16_rdo'` (a forward declaration inside `namespace pipeline` shadowed `::l16_rdo`); `C2039 'cost'/'full_dist': is not a member of 'cl::ClBlk'`; `C2039 'drl_index': is not a member of 'MdCand'`; `C2065 'INTRA_MODES': undeclared identifier` |
+| RED (first complete build) | none separately: the replay passed its first complete build (2 cases / 1,325 assertions) -> per the first-build-pass rule the slice is proven discriminating by the 24/24 mutation sweep below |
+| GREEN | P3-5 2 cases / 1,325 assertions; l6_pipeline 406/406 / 558,139; l16_rdo 370/370 / 7,076,636; ctest 20/20 @ 388.93 s |
+| M1 | tie strict `<` -> `<=` -> 6 failed |
+| M2 | `lowestCost` init 0 -> 20 |
+| M3 | unipred bias neutralized -> 7 |
+| M4 | `isNoiseLevel` gate dropped -> 7 |
+| M5 | `stage3TotalCount > 100` -> 20 |
+| M6 | fixed_partition cost gate removed -> 2 |
+| M7 | `fullSbLambdaMd[0] + 1` -> 3 |
+| M8 | drl `ref_mv_count >` -> `>=` -> 1 |
+| M9 | drl_near loop `idx<3` -> `idx<2` -> 1 |
+| M10 | `have_nearmv` always true -> 7 |
+| M11 | NEWMV drl_ctx gate off -> 3 |
+| M12 | `inter_mode_ctx` zeroed -> 5 |
+| M13 | wm GLOBALMV arm dropped -> 14 |
+| M14 | wm copy crosses lists -> 14 |
+| M15 | second-ref predmv dropped -> 1 |
+| M16 | `predmv[0]` from pred1 -> 7 |
+| M17 | intra `skip_mode_allowed` clear removed -> 5 |
+| M18 | skip_mode bf_y clear removed -> 4 |
+| M19 | `skip = !block_has_coeff` -> 0 -> 4 |
+| M20 | `tx_type_uv` from `tx_type[0]` -> 4 |
+| M21 | `interp_filters` zeroed -> 1 |
+| M22 | `skip_mode |=` inverted -> 12 |
+| M23 | `av1DrlCtx >=` -> `>` -> 3 |
+| M24 | `av1DrlCtx <` -> `<=` -> 2 |
+
 P3 deviations and named follow-ups:
 - G2 world untouched: `tools/golden_gen/rdo_shims.h` keeps the reduced TX
   domain (TX_SIZES 4, MAX_TX_CATS 3, TXFM_PARTITION_CONTEXTS 15);
@@ -3010,6 +3253,69 @@ P3 deviations and named follow-ups:
   product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats (real
   tx CDF defaults + allowUpdateCdf) -> P3-8 CFL -> P3-9 partition search ->
   P3-10 switch-over + deliberate re-baseline.
+- P3-4: (1) the 2x2 grid of 32x32 leaves fills the 64x64 fixture exactly,
+  so the `aligned_width`/`height` distortion cropping fold is ported but
+  unexercised; the `min(tx_width, aligned - (blk_org+tx_org))` expressions
+  stay unexercised and are flagged for a wider-frame P3-9/P4 fixture. (2)
+  The fixture leaf formulas are not the real transform/quantizer math; the
+  real-leaf bridge covers the orchestration on one nonzero 32x32 leaf +
+  chroma and the zero-residual row; 64x64 depth-2 real-leaf recon remains
+  oracle-only through fixture leaves (the real leaf path is pinned by
+  l3/l16 oracles). (3) The `bypass_encdec` recon-pointer branch is ported
+  but gated off (assert) and untested. (4) `get_start_end_tx_depth`
+  txs-enabled arms are gated off (P3-6); its `txShortcutBypassTxTh`
+  shortcut is ported but no row sets the threshold nonzero (P3-6/P3-7).
+  (5) `svt_aom_full_loop_uv` chroma detector / `chroma_complexity_check_pred`
+  and CFL arms are gated off (P3-8). (6) The commit message's "the
+  `kComponent*` constants move to `l16_rdo/full_loop.h`" is imprecise: the
+  constants already lived in `src/l16_rdo/full_loop.h:85-90` since `ea1300b`; the P3-4
+  edit removes the duplicate `rd_cost.h` copy (added in P3-2b) and adds
+  `#include "full_loop.h"` (`rd_cost.h:32`; the whole `rd_cost.h` change is
+  +6/-6). (7) The commit message's oracle-generator line counts (+951 =
+  `main_p3rd.c` +637, `p3rd_shims.h` +276, `extract_p3rd.ps1` +38) omit
+  the `svt_p3rd_gen.c` growth: the 25 new `Emit-Block` calls and one
+  `Emit-Lines-To` grow the generated file by 1,688 lines / 90,223 B (3,738
+  -> 5,426 lines / 236,535 -> 326,758 B LF-only).
+- P3-5: (1) The SSIM two-pass selector (`tune_ssim_level > 0`) is gated
+  (assert); only the SSD->RD fallback arm is ported. (2) The palette
+  `pmi`/`color_idx_map` copy is gated (assert when `palette_info` non-null
+  AND palette allowed; P4 palette landscape); the `palette_info` non-null +
+  `palette_level` 0 row pins the no-copy branch only. (3) The
+  `bypass_encdec && pd_pass == 1` `coeff_tmp` copy is gated (P4). (4) A
+  compound winner at `pd_pass == 1` is gated: `av1_ref_frame_type` is a
+  single-ref shim (`p3rd_shims.h:971`); the compound row runs at
+  `pd_pass == 0` where the reference does not read it. (5)
+  `generate_md_stage_0_cand` was already landed in P2 and is not re-oracled
+  here; its P2 tests stand. (6) Only 32x32 rows are oracled; the
+  `svt_av1_allow_palette` bsize range and 64x64 palette rows are
+  unexercised. (7) `is_interintra_used`/wedge fields are projection-only
+  here (the II prediction/rate chain is P2-15b/P3-7). (8) `interp_filters`
+  is copied (case 6 carries candidate `interp_filters` 1 = EIGHTTAP_SMOOTH
+  and outputs 1) but the SWITCHABLE+skip_mode IMPLIES assert is vacuous in
+  every row because env `interpolation_filter` is 0; the commit-message
+  shorthand "rows use EIGHTAP_REGULAR" is also a typo and not literally
+  true for case 6. (9) The commit message's oracle-generator line counts
+  (+570 = `main_p3rd.c` +412, `p3rd_shims.h` +142/-12, `extract_p3rd.ps1`
+  +16) omit the `svt_p3rd_gen.c` growth: +282 lines / +14,321 B (5,426 ->
+  5,708 lines / 326,758 -> 341,079 B LF-only; 8 new `Emit-Block` calls).
+  (10) The commit message's "CMake 2" is two added entries
+  (`full_mode_decision.cpp` in `av1_pipeline`, `test_p3_5_full_md.cpp` in
+  `av1_l6_pipeline_tests`; numstat +3/-2 because two existing list lines
+  changed). (11) Row-description corrections measured from the committed
+  rows: `full_md` case 0's winner at idx1 is mode 16 NEWMV (candidate 1,
+  cost 3000); candidate 0 is NEARMV (cost 5000). In INTRA case 7 the
+  non-intrabc arm clears `cand->skip_mode_allowed` before the skip_mode
+  gate, so the row outputs `skip` 1 and `skip_mode` 0 (not `skip_mode` 1);
+  the `skip_mode` 1 + bf y/u/v clear behavior is pinned by INTER case 10
+  (input y/u/v 1/1/1 -> 0/0/0). The oracle's own comments at
+  `main_p3rd.c:2029` ("NEARMV cost 3000 wins") and `:2066` ("skip_mode 1")
+  repeat the same two inaccuracies; the committed rows and the replay are
+  authoritative. The comments at `main_p3rd.c:1979` ("The 18 full_md
+  cases") and `:2008` ("Input rows: 18 cases") also undercount by one:
+  19 rows (case 0..18) are emitted, as `test_p3_5_full_md.cpp` asserts
+  (`rows.size() == 19`). (12) The commit message's "first 309 rows byte-identical"
+  is measured as the 27,418-byte prefix; the 24,183-byte P3-3 prefix is
+  also byte-identical.
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
@@ -3535,3 +3841,99 @@ P3 deviations and named follow-ups:
     product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats ->
     P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
     re-baseline.
+31. P3-4 scope, evidence and named limitations (`2ef76a3`, 2026-12-17):
+    `full_loop_core` single-DCT path. `src/l6_pipeline/md_core.cpp` (746 nb)
+    + `md_core.h` (87 nb) + `rd_cost.h` (1 nb) = 834 nb production ports
+    `av1_perform_inverse_transform_recon_luma` (`product_coding_loop.c:695-752`,
+    58 nb), `av1_perform_inverse_transform_recon` (`:754-953`, 195 nb),
+    `perform_dct_dct_tx` (`:5520-5845`, 308 nb), `full_loop_core`
+    (`:6772-6962`, 166 nb), `svt_aom_full_loop_uv` (`full_loop.c:2033-2497`),
+    `get_start_end_tx_depth` (`:6635-6665`, txs-off fold),
+    `skip_chroma_rate_est` (`full_loop.c:1793`), `get_effective_ac_bias`
+    (`ac_bias.c:197`) and the leaf helpers (tx_org builder, residual
+    kernels, picture copies, 32-bit full distortion, max eob/uv txsize) as
+    `pipeline::mdc::` functions. `FlCtx`/`MdCand`/`MdCandBf` gain the
+    consumed full-loop window; `rd_cost.h` drops the duplicate `kComponent*`
+    constants and includes `l16_rdo/full_loop.h` (the copy lives at
+    `src/l16_rdo/full_loop.h:85-90`, `+6/-6`); `mdStage1/2/3` call
+    `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)`; drivers leave
+    `fullLoopFn` null so the P2 decision path is unchanged and 21 `.obu` +
+    10 raws stay byte-identical. Real leaves bind by
+    `bindRealFullLoopLeaves(ctx, &quantCarrier)` (`transforms::estimateTransformN2`
+    + `l16_rdo::quantizeInvQuantize` through a `QuantInvQuantCarrier` +
+    `mdc::invTransformReconWrapper`); fixture leaves are injectable through
+    `FlCtx::fullLoopLeaves`. Oracle (narrowed, named): `golden_p3rd`
+    Section 11 = 30 rows - `fl_recon_luma` 5, `fl_recon` 5, `fl_tx` 6,
+    `fl_loop` 14 - over the 64x64 4:2:0 q100 2x2-cell fixture; FNV-1a 64
+    digests over block planes, 0x5A-sentineled buffers; fixture leaves
+    `coeff = residual*8`, q = 93/112 = `dc/ac_qlookup_QTX[100]`,
+    `recon_coeff = quant*q`, eob = last nonzero scan+1,
+    `rec = clip(pred + recon_coeff/8)`; everything else reference verbatim;
+    TXS/TXT/CFL/chroma-detector/WM-refinement/ac_bias/SSIM/
+    `update_skip_ctx_dc_sign_ctx`/`bypass_encdec` assert-gated (P3-6/P3-7/
+    P3-8/P3-10). Three real-leaf bridge tests: nonzero 32x32 inter leaf
+    (`test_p3_4_full_loop.cpp:781`), zero-residual skip-mode row (`:868`),
+    `mdStage3` null fallback (`:915`). Bugs caught: `blk_y_has_coeff`
+    `uint8_t` -> `uint16_t` (`md_core.h:331`; `coding_unit.h:179`; 16 TUs at
+    64x64 depth 2); missing init `svt_aom_build_tx_org()`/`buildTxOrg()`
+    (`main_p3rd.c:2367`; `test_p3_4_full_loop.cpp:139`). Evidence: RED
+    C2039/C3861 then 3/8 cases / 28/401 assertions -> GREEN P3-4 8/401,
+    l6_pipeline 406/406 / 558,139, l16_rdo 370/370 / 7,076,636, ctest 20/20
+    @ 376.34 s; 11/11 mutations killed; `expected_p3rd.txt` 279 -> 309 rows
+    / 24,183 -> 27,418 B sha256 `9D067E33...964ED32` (first 24,183 bytes
+    byte-identical); `svt_p3rd_gen.c` 3,738 -> 5,426 lines / 236,535 ->
+    326,758 B LF-only; `p3rd_shims.h` 572 -> 846; `main_p3rd.c` 1,333 ->
+    1,970; `extract_p3rd.ps1` 250 -> 288 (`Emit-Block` calls 112 -> 137).
+    Guards: GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380 B,
+    `expected_p2search` 665 / 60,034 B, 21 `.obu` + 10 raws unchanged.
+    Named deviations: cropping unexercised (2x2 grid fills 64x64); fixture
+    leaves vs real-leaf bridge; `bypass_encdec` gated; TXS arms and
+    `txShortcutBypassTxTh` gated (P3-6); chroma detector/CFL gated (P3-8).
+    Next: P3-5.
+32. P3-5 scope, evidence and named limitations (`5d2778d`, 2026-12-17):
+    `product_full_mode_decision` + block-signal commit. New
+    `src/l6_pipeline/full_mode_decision.{h,cpp}` (79 + 237 lines; 213 nb =
+    `.cpp` 174 + `.h` 31 + `md_core.h` 8) ports
+    `svt_aom_product_full_mode_decision` (`mode_decision.c:3882-4132`) as
+    `pipeline::productFullModeDecision`; `FullMdBlk` (`.h:47`),
+    `FullMdEnv` (`.h:57`), `MdCand::drl_index`/`wm_params[2]` (`md_core.h`
+    `+12` lines). Behavior: strict-`<` first-min over `full_cost` gated
+    `stage3TotalCount > 1`; unipred bias `cost*uni_psy_bias[picture_qp]/100`
+    for single-ref INTER when `sharpnessUnipredBias && isNoiseLevel`;
+    `RDCOST(full_sb_lambda_md[0], total_rate, full_dist)` written unless
+    `pd_pass == PD_PASS_1 && fixed_partition`; `cl::BlockModeInfo`
+    projection; INTER `drl_index`/compound-average assert/`palette_size` 0/
+    `predmv[0..1]`/wm copy/pd_pass 1 `inter_mode_ctx` + `av1DrlCtx`
+    `drl_ctx`/`drl_ctx_near`; INTRA palette no-copy +
+    `skip_mode_allowed = 0`; TX `skip_mode |= !block_has_coeff` with bf
+    y/u/v clear, `skip = !block_has_coeff`, tx_type/eob/quant_dc copies.
+    `generateMdStage0Cand` and `av1DrlCtx` were already landed in P2; P3-5
+    adds compiled-SVT `full_md_drl` rows and pins `av1DrlCtx` through the
+    winner commit. Oracle `golden_p3rd` Section 12 = 31 rows: `full_md_drl`
+    12 (4 stacks x refIdx 0..2; `REF_CAT_LEVEL` 640 both ways), `full_md`
+    19 (145 tokens = tag + 78 inputs + 66 outputs; cases 0-18). Evidence:
+    RED intermediate C2039s; first complete build passed (2 cases / 1,325
+    assertions) -> 24/24 mutations killed; GREEN P3-5 2/1,325, l6_pipeline
+    406/406 / 558,139, l16_rdo 370/370 / 7,076,636, ctest 20/20 @ 388.93 s;
+    `expected_p3rd.txt` 309 -> 340 rows / 27,418 -> 34,388 B sha256
+    `880F37EA...641C34F` (first 27,418 bytes byte-identical);
+    `svt_p3rd_gen.c` 5,426 -> 5,708 lines (5,291 non-blank) / 326,758 ->
+    341,079 B LF-only; `p3rd_shims.h` 846 -> 976; `main_p3rd.c` 1,970 ->
+    2,382; `extract_p3rd.ps1` 288 -> 304 (`Emit-Block` calls 137 -> 145).
+    Guards: GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380 B,
+    `expected_p2search` 665 / 60,034 B, 21 `.obu` + 10 raws unchanged.
+    Named deviations: SSIM selector gated; palette pmi/color_idx_map copy
+    gated (P4); bypass_encdec coeff copy gated; compound pd_pass 1 gated;
+    generate_md_stage_0_cand not re-oracled; 32x32 rows only; wm
+    alpha/beta/gamma/delta copied not oracled; `interp_filters` copied but
+    SWITCHABLE+skip_mode assert vacuous. Row-description corrections:
+    `full_md` case 0 winner at idx1 is mode 16 NEWMV (not NEARMV); INTRA
+    case 7 outputs `skip` 1 / `skip_mode` 0 because the non-intrabc arm
+    clears `skip_mode_allowed` (the `skip_mode` 1 + bf-clear arm is INTER
+    case 10); the oracle comments at `main_p3rd.c:1979`/`:2008` say 18
+    cases for 19 rows and `:2029`/`:2066` repeat the two inaccuracies.
+    Next: P3-6 TX search (`perform_tx_partitioning` + `search_dct_dct_only`
+    + txs-enabled `getStartEndTxDepth` arms + shortcuts; `golden_p3rd`
+    Section 13 `full_tx` rows; ~600-900 nb; main risk the
+    `perform_tx_partitioning` call graph) -> P3-7 config/stats -> P3-8 CFL
+    -> P3-9 partition search -> P3-10 switch-over + deliberate re-baseline.
