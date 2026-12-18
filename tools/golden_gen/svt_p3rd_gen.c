@@ -9001,3 +9001,581 @@ static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDeci
     return pc_tree->rdc.valid;
 }
 
+// ==== SVT-AV1 product_coding_loop.c :9632 - update_skip_nsq_based_on_split_rate (verbatim extract; do not edit) ====
+static bool update_skip_nsq_based_on_split_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                                const PC_TREE* const pc_tree, const MdScan* const mds) {
+    bool       skip_nsq = false;
+    const Part shape    = ctx->shape;
+    const int  sq_size  = ctx->blk_geom->sq_size;
+
+    // return immediately if SQ, or NSQ but Parent not available
+    if (shape == PART_N || !pc_tree->tested_blk[PART_N][0]) {
+        return skip_nsq;
+    }
+
+    const BlkStruct* sq_blk_ptr = pc_tree->block_data[PART_N][0];
+    // if hbd_md is 0, we may still use 10bit lambda to generate final costs if we are bypassing encdec for 10bit content.
+    const bool     used_10bit_at_mds3 = (SVT_EFFECTIVE_BIT_DEPTH(ctx->encoder_bit_depth) > EB_EIGHT_BIT &&
+                                     ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1 &&
+                                     svt_aom_do_md_recon(pcs->ppcs, ctx));
+    const uint32_t full_lambda        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) || used_10bit_at_mds3
+               ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
+               : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+    uint32_t       nsq_split_cost_th  = ctx->nsq_search_ctrls.nsq_split_cost_th;
+    // Get the rate cost of splitting into the current NSQ shape.
+    // If the cost of the split rate is significant, then the shape is unlikely to be selected.
+    if (nsq_split_cost_th) {
+        if (sq_size <= 16) {
+            nsq_split_cost_th = MAX(1, nsq_split_cost_th - ctx->nsq_search_ctrls.rate_th_offset_lte16);
+        }
+        const uint64_t split_rate = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                                pc_tree->bsize,
+                                                                pc_tree->mi_row,
+                                                                pc_tree->mi_col,
+                                                                ctx->md_rate_est_ctx,
+                                                                from_shape_to_part[shape],
+                                                                pc_tree->left_part_ctx,
+                                                                pc_tree->above_part_ctx);
+        const uint64_t part_cost  = RDCOST(full_lambda, split_rate, 0);
+
+        if (part_cost * 1000 > sq_blk_ptr->cost * nsq_split_cost_th) {
+            return true;
+        }
+    }
+    uint32_t H_vs_V_split_rate_th = ctx->nsq_search_ctrls.H_vs_V_split_rate_th;
+    // Skip H/V if the rate cost of signaling H/V is significantly bigger than the rate cost of signaling V/H
+    if (H_vs_V_split_rate_th && (shape == PART_H || shape == PART_V)) {
+        if (sq_size <= 16) {
+            H_vs_V_split_rate_th += ctx->nsq_search_ctrls.rate_th_offset_lte16;
+        }
+        const uint64_t H_rate      = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                            pc_tree->bsize,
+                                                            pc_tree->mi_row,
+                                                            pc_tree->mi_col,
+                                                            ctx->md_rate_est_ctx,
+                                                            PARTITION_HORZ,
+                                                            pc_tree->left_part_ctx,
+                                                            pc_tree->above_part_ctx);
+        const uint64_t H_rate_cost = RDCOST(full_lambda, H_rate, 0);
+
+        const uint64_t V_rate      = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                            pc_tree->bsize,
+                                                            pc_tree->mi_row,
+                                                            pc_tree->mi_col,
+                                                            ctx->md_rate_est_ctx,
+                                                            PARTITION_VERT,
+                                                            pc_tree->left_part_ctx,
+                                                            pc_tree->above_part_ctx);
+        const uint64_t V_rate_cost = RDCOST(full_lambda, V_rate, 0);
+
+        if (shape == PART_H && H_rate_cost * H_vs_V_split_rate_th > V_rate_cost * 100) {
+            return true;
+        }
+
+        if (shape == PART_V && V_rate_cost * H_vs_V_split_rate_th > H_rate_cost * 100) {
+            return true;
+        }
+    }
+    uint32_t non_HV_split_rate_th = ctx->nsq_search_ctrls.non_HV_split_rate_th;
+    // Skip non-H/V if the rate cost of signaling the shape is significantly bigger than the rate cost of signaling the current best shape
+    if (non_HV_split_rate_th && !(shape == PART_H || shape == PART_V)) {
+        if (sq_size <= 16) {
+            non_HV_split_rate_th += ctx->nsq_search_ctrls.rate_th_offset_lte16;
+        }
+        const uint64_t part_rate = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                               pc_tree->bsize,
+                                                               pc_tree->mi_row,
+                                                               pc_tree->mi_col,
+                                                               ctx->md_rate_est_ctx,
+                                                               from_shape_to_part[shape],
+                                                               pc_tree->left_part_ctx,
+                                                               pc_tree->above_part_ctx);
+        const uint64_t part_cost = RDCOST(full_lambda, part_rate, 0);
+
+        const uint64_t best_part_rate = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                                    pc_tree->bsize,
+                                                                    pc_tree->mi_row,
+                                                                    pc_tree->mi_col,
+                                                                    ctx->md_rate_est_ctx,
+                                                                    pc_tree->partition,
+                                                                    pc_tree->left_part_ctx,
+                                                                    pc_tree->above_part_ctx);
+        const uint64_t best_part_cost = RDCOST(full_lambda, best_part_rate, 0);
+
+        if (part_cost * non_HV_split_rate_th > best_part_cost * 100) {
+            return true;
+        }
+    }
+    uint32_t lower_depth_split_cost_th = ctx->nsq_search_ctrls.lower_depth_split_cost_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (lower_depth_split_cost_th && mds->split_flag) {
+        if (sq_size <= 16) {
+            lower_depth_split_cost_th += ctx->nsq_search_ctrls.rate_th_offset_lte16;
+        }
+        const uint64_t split_rate = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                                pc_tree->bsize,
+                                                                pc_tree->mi_row,
+                                                                pc_tree->mi_col,
+                                                                ctx->md_rate_est_ctx,
+                                                                PARTITION_SPLIT,
+                                                                pc_tree->left_part_ctx,
+                                                                pc_tree->above_part_ctx);
+        const uint64_t split_cost = RDCOST(full_lambda, split_rate, 0);
+        if (split_cost * 10000 < sq_blk_ptr->cost * lower_depth_split_cost_th) {
+            return true;
+        }
+    }
+    const uint32_t component_multiple_th = ctx->nsq_search_ctrls.component_multiple_th;
+    // Skip testing NSQ shapes at this depth if the rate cost of splitting is very low (assuming a lower depth is available for splitting)
+    if (component_multiple_th) {
+        const uint64_t parent_rate_cost = RDCOST(full_lambda, sq_blk_ptr->total_rate, 0);
+        const uint64_t parent_dist_cost = RDCOST(full_lambda, 0, sq_blk_ptr->full_dist);
+
+        const uint64_t max_comp = MAX(parent_rate_cost, parent_dist_cost);
+        const uint64_t min_comp = MIN(parent_rate_cost, parent_dist_cost);
+
+        if (max_comp > component_multiple_th * min_comp) {
+            return true;
+        }
+    }
+    return skip_nsq;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :9771 - update_skip_nsq_based_on_sq_recon_dist (verbatim extract; do not edit) ====
+static bool update_skip_nsq_based_on_sq_recon_dist(ModeDecisionContext* ctx, const PC_TREE* const pc_tree) {
+    uint32_t   max_part0_to_part1_dev = ctx->nsq_search_ctrls.max_part0_to_part1_dev;
+    const Part shape                  = ctx->shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or max_part0_to_part1_dev is off
+    if (shape == PART_N || !pc_tree->tested_blk[PART_N][0] || max_part0_to_part1_dev == 0) {
+        return false;
+    }
+
+    BlkStruct* sq_blk_ptr = pc_tree->block_data[PART_N][0];
+
+    // Derive the distortion/cost ratio
+    const uint32_t full_lambda     = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_lambda_md[EB_10_BIT_MD]
+                                                                       : ctx->full_lambda_md[EB_8_BIT_MD];
+    const uint64_t dist            = RDCOST(full_lambda, 0, sq_blk_ptr->full_dist);
+    const uint64_t dist_cost_ratio = (dist * 100) / sq_blk_ptr->cost;
+    const uint64_t min_ratio       = 50;
+    const uint64_t max_ratio       = 100;
+    const uint64_t modulated_th    = (100 * (dist_cost_ratio - min_ratio)) / (max_ratio - min_ratio);
+
+    // Modulate TH based on parent SQ pred_mode
+    switch (sq_blk_ptr->block_mi.mode) {
+    case NEWMV:
+    case NEW_NEWMV:
+        max_part0_to_part1_dev = ((max_part0_to_part1_dev * 75) / 100);
+        break;
+    case DC_PRED:
+    case H_PRED:
+    case V_PRED:
+    case NEAREST_NEARESTMV:
+    case NEAR_NEARMV:
+        max_part0_to_part1_dev *= 2;
+        break;
+    case D45_PRED:
+    case D135_PRED:
+    case D113_PRED:
+    case D157_PRED:
+    case D203_PRED:
+    case D67_PRED:
+    case SMOOTH_PRED:
+    case SMOOTH_H_PRED:
+    case SMOOTH_V_PRED:
+    case PAETH_PRED:
+    case GLOBALMV:
+    case GLOBAL_GLOBALMV:
+        max_part0_to_part1_dev <<= 2;
+        break;
+    default:
+        break;
+    }
+
+    if (shape == PART_H || shape == PART_HA || shape == PART_HB || shape == PART_H4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D67 / V / D113 (H_path)
+        if (sq_blk_ptr->block_mi.mode == V_PRED || sq_blk_ptr->block_mi.mode == D67_PRED ||
+            sq_blk_ptr->block_mi.mode == D113_PRED || sq_blk_ptr->block_mi.mode == D45_PRED ||
+            sq_blk_ptr->block_mi.mode == D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr->block_mi.mode == H_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const uint64_t dist_q0 = MAX(1, ctx->rec_dist_per_quadrant[0]);
+        const uint64_t dist_q1 = MAX(1, ctx->rec_dist_per_quadrant[1]);
+        const uint64_t dist_q2 = MAX(1, ctx->rec_dist_per_quadrant[2]);
+        const uint64_t dist_q3 = MAX(1, ctx->rec_dist_per_quadrant[3]);
+
+        const uint64_t dist_h0 = dist_q0 + dist_q1;
+        const uint64_t dist_h1 = dist_q2 + dist_q3;
+
+        const uint32_t dev = (uint32_t)((ABS((int64_t)dist_h0 - (int64_t)dist_h1) * 100) / MIN(dist_h0, dist_h1));
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0 - to - q1 deviation, and dev_1 is q2 - to - q3 deviation
+        const uint32_t quad_dev_t = (uint32_t)((ABS((int64_t)dist_q0 - (int64_t)dist_q1) * 100) /
+                                               MIN(dist_q0, dist_q1));
+        const uint32_t quad_dev_b = (uint32_t)((ABS((int64_t)dist_q2 - (int64_t)dist_q3) * 100) /
+                                               MIN(dist_q2, dist_q3));
+        max_part0_to_part1_dev    = max_part0_to_part1_dev +
+            (((uint64_t)max_part0_to_part1_dev * MIN(quad_dev_t, quad_dev_b)) / 100);
+
+        max_part0_to_part1_dev = (uint32_t)((dist_cost_ratio <= min_ratio) ? 0
+                                                : (dist_cost_ratio <= max_ratio)
+                                                ? (max_part0_to_part1_dev * modulated_th) / 100
+                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+
+    if (shape == PART_V || shape == PART_VA || shape == PART_VB || shape == PART_V4) {
+        // multiply the TH by 4 when Parent is D45 or D135 (diagonal) or when Parent is D157 / H / D203 (V_path)
+        if (sq_blk_ptr->block_mi.mode == H_PRED || sq_blk_ptr->block_mi.mode == D157_PRED ||
+            sq_blk_ptr->block_mi.mode == D203_PRED || sq_blk_ptr->block_mi.mode == D45_PRED ||
+            sq_blk_ptr->block_mi.mode == D135_PRED) {
+            max_part0_to_part1_dev <<= 2;
+        } else if (sq_blk_ptr->block_mi.mode == V_PRED) {
+            max_part0_to_part1_dev = 0;
+        }
+
+        const uint64_t dist_q0 = MAX(1, ctx->rec_dist_per_quadrant[0]);
+        const uint64_t dist_q1 = MAX(1, ctx->rec_dist_per_quadrant[1]);
+        const uint64_t dist_q2 = MAX(1, ctx->rec_dist_per_quadrant[2]);
+        const uint64_t dist_q3 = MAX(1, ctx->rec_dist_per_quadrant[3]);
+
+        const uint64_t dist_v0 = dist_q0 + dist_q2;
+        const uint64_t dist_v1 = dist_q1 + dist_q3;
+
+        const uint32_t dev = (uint32_t)((ABS((int64_t)dist_v0 - (int64_t)dist_v1) * 100) / MIN(dist_v0, dist_v1));
+
+        // TH = TH + TH * Min(dev_0,dev_1); dev_0 is q0-to-q2 deviation, and dev_1 is q1-to-q3 deviation
+        const uint32_t quad_dev_l = (uint32_t)((ABS((int64_t)dist_q0 - (int64_t)dist_q2) * 100) /
+                                               MIN(dist_q0, dist_q2));
+        const uint32_t quad_dev_r = (uint32_t)((ABS((int64_t)dist_q1 - (int64_t)dist_q3) * 100) /
+                                               MIN(dist_q1, dist_q3));
+        max_part0_to_part1_dev    = max_part0_to_part1_dev +
+            (((uint64_t)max_part0_to_part1_dev * MIN(quad_dev_l, quad_dev_r)) / 100);
+
+        max_part0_to_part1_dev = (uint32_t)((dist_cost_ratio <= min_ratio) ? 0
+                                                : (dist_cost_ratio <= max_ratio)
+                                                ? (max_part0_to_part1_dev * modulated_th) / 100
+                                                : dist_cost_ratio);
+        if (dev < max_part0_to_part1_dev) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :9909 - update_skip_nsq_shapes (verbatim extract; do not edit) ====
+static uint8_t update_skip_nsq_shapes(ModeDecisionContext* ctx, const PC_TREE* const pc_tree) {
+    const Part shape     = ctx->shape;
+    uint8_t    skip_nsq  = 0;
+    uint32_t   sq_weight = ctx->nsq_search_ctrls.sq_weight;
+    // return immediately if the skip nsq threshold is infinite
+    if (sq_weight == (uint32_t)~0) {
+        return skip_nsq;
+    }
+
+    // use a conservative threshold for H4, V4 blocks
+    if (shape == PART_H4 || shape == PART_V4) {
+        sq_weight += CONSERVATIVE_OFFSET_0;
+    }
+
+    if (shape == PART_HA || shape == PART_HB || shape == PART_H4) {
+        if (pc_tree->tested_blk[PART_N][0] && pc_tree->tested_blk[PART_H][0] && pc_tree->tested_blk[PART_H][1]) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == PART_HA) {
+                if (!pc_tree->block_data[PART_H][0]->block_has_coeff) {
+                    sq_weight = (int32_t)sq_weight + AGGRESSIVE_OFFSET_1;
+                }
+            }
+            if (shape == PART_HB) {
+                if (!pc_tree->block_data[PART_H][1]->block_has_coeff) {
+                    sq_weight = (int32_t)sq_weight + AGGRESSIVE_OFFSET_1;
+                }
+            }
+
+            // compute the cost of the SQ block and H block
+            const uint64_t sq_cost = pc_tree->block_data[PART_N][0]->cost;
+            const uint64_t h_cost  = pc_tree->block_data[PART_H][0]->cost + pc_tree->block_data[PART_H][1]->cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and H blocks
+            skip_nsq = (h_cost > ((sq_cost * sq_weight) / 100));
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && pc_tree->tested_blk[PART_V][0] && pc_tree->tested_blk[PART_V][1]) {
+                //compute the cost of V partition
+                const uint64_t v_cost   = pc_tree->block_data[PART_V][0]->cost + pc_tree->block_data[PART_V][1]->cost;
+                const uint32_t v_weight = ctx->nsq_search_ctrls.hv_weight;
+                //if the cost of H partition is bigger than the V partition by a certain percentage
+                skip_nsq = (h_cost > ((v_cost * v_weight) / 100));
+            }
+        }
+    }
+
+    if (shape == PART_VA || shape == PART_VB || shape == PART_V4) {
+        if (pc_tree->tested_blk[PART_N][0] && pc_tree->tested_blk[PART_V][0] && pc_tree->tested_blk[PART_V][1]) {
+            // Use aggressive thresholds for blocks without coeffs
+            if (shape == PART_VA) {
+                if (!pc_tree->block_data[PART_V][0]->block_has_coeff) {
+                    sq_weight = (int32_t)sq_weight + AGGRESSIVE_OFFSET_1;
+                }
+            }
+            if (shape == PART_VB) {
+                if (!pc_tree->block_data[PART_V][1]->block_has_coeff) {
+                    sq_weight = (int32_t)sq_weight + AGGRESSIVE_OFFSET_1;
+                }
+            }
+
+            // compute the cost of the SQ block and V block
+            const uint64_t sq_cost = pc_tree->block_data[PART_N][0]->cost;
+            const uint64_t v_cost  = pc_tree->block_data[PART_V][0]->cost + pc_tree->block_data[PART_V][1]->cost;
+
+            // Determine if nsq shapes can be skipped based on the relative cost of SQ and V blocks
+            skip_nsq = (v_cost > ((sq_cost * sq_weight) / 100));
+
+            // If not skipping, perform a check on the relative H/V costs
+            if (!skip_nsq && pc_tree->tested_blk[PART_H][0] && pc_tree->tested_blk[PART_H][1]) {
+                const uint64_t h_cost   = pc_tree->block_data[PART_H][0]->cost + pc_tree->block_data[PART_H][1]->cost;
+                const uint32_t h_weight = ctx->nsq_search_ctrls.hv_weight;
+                //if the cost of V partition is bigger than the H partition by a certain percentage
+                skip_nsq = (v_cost > ((h_cost * h_weight) / 100));
+            }
+        }
+    }
+
+    return skip_nsq;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :9988 - update_skip_nsq_based_on_sq_txs (verbatim extract; do not edit) ====
+static bool update_skip_nsq_based_on_sq_txs(ModeDecisionContext* ctx, const PC_TREE* const pc_tree) {
+    const Part shape = ctx->shape;
+
+    // return immediately if SQ, or NSQ but Parent not available, or sq_txs is off
+    if (shape == PART_N || !pc_tree->tested_blk[PART_N][0] || !ctx->nsq_psq_txs_ctrls.enabled) {
+        return false;
+    }
+
+    BlkStruct* sq_md_blk_arr_nsq = pc_tree->block_data[PART_N][0];
+    if ((ctx->min_nz_h != (uint16_t)~0) && (ctx->min_nz_v != (uint16_t)~0)) {
+        uint32_t hv_to_sq_th = ctx->nsq_psq_txs_ctrls.hv_to_sq_th;
+        uint32_t h_to_v_th   = ctx->nsq_psq_txs_ctrls.h_to_v_th;
+        uint16_t cnt_h_min   = ctx->min_nz_h;
+        uint16_t cnt_v_min   = ctx->min_nz_v;
+        uint16_t cnt_h_best  = cnt_h_min << 1;
+        uint16_t cnt_v_best  = cnt_v_min << 1;
+
+        if ((cnt_h_best >= ((sq_md_blk_arr_nsq->cnt_nz_coeff * hv_to_sq_th) / 100)) &&
+            (cnt_v_best >= ((sq_md_blk_arr_nsq->cnt_nz_coeff * hv_to_sq_th) / 100))) {
+            return true;
+        }
+
+        if (shape == PART_H || shape == PART_HA || shape == PART_HB || shape == PART_H4) {
+            if ((cnt_v_best <= cnt_h_best) && (cnt_h_best >= ((sq_md_blk_arr_nsq->cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+
+        if (shape == PART_V || shape == PART_VA || shape == PART_VB || shape == PART_V4) {
+            if ((cnt_h_best <= cnt_v_best) && (cnt_v_best >= ((sq_md_blk_arr_nsq->cnt_nz_coeff * h_to_v_th) / 100))) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :10297 - eval_sub_depth_skip_cond1 (verbatim extract; do not edit) ====
+static bool eval_sub_depth_skip_cond1(ModeDecisionContext* ctx, const PC_TREE* const pc_tree) {
+    uint8_t n = 4;
+    float   average, variance, std_deviation, sum = 0, sum1 = 0;
+
+    // Compute the sum of all dist
+    for (uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum = sum + ctx->rec_dist_per_quadrant[q_idx];
+    }
+    average = sum / (float)n;
+
+    // Compute variance and standard deviation
+    for (uint8_t q_idx = 0; q_idx < n; q_idx++) {
+        sum1 = sum1 + (float)pow((ctx->rec_dist_per_quadrant[q_idx] - average), 2);
+    }
+    variance      = sum1 / n;
+    std_deviation = sqrtf(variance);
+
+    uint32_t count_non_zero_coeffs = pc_tree->block_data[PART_N][0]->cnt_nz_coeff;
+
+    uint32_t total_samples = (ctx->blk_geom->sq_size * ctx->blk_geom->sq_size);
+    uint32_t coeff_perc    = (count_non_zero_coeffs * 100) / total_samples;
+
+    if (std_deviation < ctx->skip_sub_depth_ctrls.quad_deviation_th &&
+        coeff_perc < ctx->skip_sub_depth_ctrls.coeff_perc) {
+        return true;
+    }
+
+    return false;
+}
+
+// ==== SVT-AV1 common_utils.c :282 - from_part_to_shape (verbatim extract; do not edit) ====
+from_part_to_shape[PART_S + 1]          = {
+    PART_N, PART_H, PART_V, PART_S, PART_HA, PART_HB, PART_VA, PART_VB, PART_H4, PART_V4};
+
+// ==== SVT-AV1 product_coding_loop.c :676 - md_update_all_neighbour_arrays_multiple (verbatim extract; do not edit) ====
+static void md_update_all_neighbour_arrays_multiple(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                                    PC_TREE* pc_tree) {
+    const Part    shape           = from_part_to_shape[pc_tree->partition];
+    const uint8_t shape_block_cnt = num_ns_per_shape[shape];
+
+    for (uint32_t blk_it = 0; blk_it < shape_block_cnt; blk_it++) {
+        // Only update neighbour arrays if the current block was tested. This should always be true
+        // if we're calling this function, except for blocks that are outside the picture boundary,
+        // but that are part of a valid shape (e.g. second block in PART_H at bottom pic boundary).
+        if (pc_tree->tested_blk[shape][blk_it]) {
+            md_update_all_neighbour_arrays(pcs, ctx, pc_tree, shape, blk_it);
+        }
+    }
+}
+
+// ==== SVT-AV1 product_coding_loop.c :10699 - test_split_partition (verbatim extract; do not edit) ====
+static bool test_split_partition(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds,
+                                 PC_TREE* pc_tree, int mi_row, int mi_col) {
+    const int mi_rows = pcs->ppcs->av1_cm->mi_rows;
+    const int mi_cols = pcs->ppcs->av1_cm->mi_cols;
+    // For properly set MdScan, this should never be true. This check is added as a safeguard, in case
+    // we try testing a block that is completely outside the picture boundaries.
+    if (mi_row >= mi_rows || mi_col >= mi_cols) {
+        return false;
+    }
+    // if hbd_md is 0, we may still use 10bit lambda to generate final costs if we are bypassing encdec for 10bit content.
+    const bool     used_10bit_at_mds3 = (SVT_EFFECTIVE_BIT_DEPTH(ctx->encoder_bit_depth) > EB_EIGHT_BIT &&
+                                     ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1 &&
+                                     svt_aom_do_md_recon(pcs->ppcs, ctx));
+    const uint32_t full_lambda        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) || used_10bit_at_mds3
+               ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
+               : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+    int64_t        above_split_rate   = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                           pc_tree->bsize,
+                                                           mi_row,
+                                                           mi_col,
+                                                           ctx->md_rate_est_ctx,
+                                                           PARTITION_SPLIT,
+                                                           pc_tree->left_part_ctx,
+                                                           pc_tree->above_part_ctx);
+
+    // If not using accurate partition rate, bias against splitting by increasing the rate of SPLIT partition
+    if (!pcs->ppcs->use_accurate_part_ctx) {
+        above_split_rate *= 2;
+    }
+    int64_t split_cost = RDCOST(full_lambda, above_split_rate, 0);
+
+    bool      last_quad_valid = true;
+    const int mi_step         = mi_size_wide[pc_tree->bsize] / 2;
+    for (int i = 0; i < SUB_PARTITIONS_SPLIT; ++i) {
+        const int x_idx = (i & 1) * mi_step;
+        const int y_idx = (i >> 1) * mi_step;
+
+        // if block fully outside pic, don't process
+        if (mi_row + y_idx >= mi_rows || mi_col + x_idx >= mi_cols) {
+            // If any quadrant is out of bounds, the last quadrant will be
+            last_quad_valid = false;
+            continue;
+        }
+
+        // Check current depth cost; if larger than parent, exit early
+        if (pc_tree->rdc.valid) {
+            assert(!ctx->pred_depth_only && "In pred depth only mode, parent depth cost should be unavailable");
+            const uint32_t th = (i == 0)
+                ? (ctx->depth_early_exit_ctrls.split_cost_th == 0 ? 1000 : ctx->depth_early_exit_ctrls.split_cost_th)
+                : (ctx->depth_early_exit_ctrls.early_exit_th == 0 ? 1000 : ctx->depth_early_exit_ctrls.early_exit_th);
+            if ((pc_tree->rdc.rd_cost * th * ctx->parent_cost_bias) <= (split_cost * 1000 * 1000)) {
+                return false;
+            }
+        }
+
+        const bool valid_split_partition = svt_aom_pick_partition(
+            scs, pcs, ctx, mds->split[i], pc_tree->split[i], mi_row + y_idx, mi_col + x_idx);
+
+        if (!valid_split_partition) {
+            // If split is invalid, then exit (all
+            // split quadrants must be valid for split to be selected).
+            return false;
+        }
+        split_cost += pc_tree->split[i]->rdc.rd_cost;
+    }
+
+    // Only get here if all partitions are valid (and/or out of bounds).
+    PC_TREE* array_update_part = pc_tree;
+    if (pc_tree->rdc.valid && (ctx->parent_cost_bias * pc_tree->rdc.rd_cost <= split_cost * 1000)) {
+        pc_tree->rdc.valid = 1;
+    } else {
+        pc_tree->rdc.rd_cost = split_cost;
+        pc_tree->rdc.valid   = 1;
+        pc_tree->partition   = PARTITION_SPLIT;
+        array_update_part    = last_quad_valid ? pc_tree->split[3] : NULL;
+    }
+
+    // When current depth is selected, this array update is for the 3rd quadrant (which is not updated in
+    // svt_aom_pick_partition to avoid redundant copies). Check that the block is available, since it may be
+    // an out of bounds block (the previous, in bound, quadrants would have updated the relevant neighbour
+    // arrays in svt_aom_pick_partition) and check that it is not further subdivided, in which case the neighbour
+    // arrays would already be updated.
+    if (array_update_part && array_update_part->partition != PARTITION_SPLIT) {
+        md_update_all_neighbour_arrays_multiple(pcs, ctx, array_update_part);
+    }
+
+    return true;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :10944 - svt_aom_pick_partition (verbatim extract; do not edit) ====
+bool svt_aom_pick_partition(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds,
+                            PC_TREE* pc_tree, int mi_row, int mi_col) {
+    pc_tree->mi_row    = mi_row;
+    pc_tree->mi_col    = mi_col;
+    pc_tree->rdc.valid = 0;
+
+    // Update the left and above partition neighbours for the square block, which are used to derive
+    // the partition rate
+    update_part_neighs(ctx, pc_tree, mi_row, mi_col);
+
+    // Test current depth if shapes are set to be tested
+    if (mds->tot_shapes) {
+        test_depth(scs, pcs, ctx, mds, pc_tree, mi_row, mi_col);
+
+        if (ctx->skip_sub_depth_ctrls.enabled && ctx->blk_geom->sq_size <= ctx->skip_sub_depth_ctrls.max_size &&
+            mds->split_flag && // could be further splitted
+            pc_tree->tested_blk[PART_N][0] && // valid block
+            eval_sub_depth_skip_cond1(ctx, pc_tree)) {
+            mds->split_flag = false;
+        }
+
+        // Now have checked all d1 blocks, so update d2 info
+        if (ctx->copied_neigh_arrays && mds->split_flag) {
+            // Copy data for SQ block
+            svt_aom_copy_neighbour_arrays( //restore [1] in [0] after done last ns block
+                pcs,
+                ctx,
+                NSQ_NEIGHBOR_ARRAY_INDEX,
+                MD_NEIGHBOR_ARRAY_INDEX,
+                pc_tree->bsize,
+                mi_row,
+                mi_col);
+        }
+
+        ctx->copied_neigh_arrays = 0;
+    }
+
+    // Test lower depths if flagged to be tested
+    if (mds->split_flag) {
+        const bool valid_part = test_split_partition(scs, pcs, ctx, mds, pc_tree, mi_row, mi_col);
+        if (!valid_part && pc_tree->rdc.valid) {
+            md_update_all_neighbour_arrays_multiple(pcs, ctx, pc_tree);
+        }
+    } else if (pc_tree->rdc.valid && mds->index < 3) {
+        md_update_all_neighbour_arrays_multiple(pcs, ctx, pc_tree);
+    }
+
+    return pc_tree->rdc.valid;
+}
+

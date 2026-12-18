@@ -320,8 +320,9 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     // test_p3_4_full_loop / test_p3_5_full_md / test_p3_6_full_tx /
     // test_p3_7_tx_cdfs / test_p3_7b_mode_cfg / test_p3_8_cfl (Section 16
     // cfl_alpha..cfl_uvrate) / test_p3_9_partition (Section 17 part_ctx,
-    // part_rate, part_depth)).
-    CHECK(rows.byTag.size() == 32);
+    // part_rate, part_depth) / test_p3_9b_partition_tree (Section 18
+    // part_tree)).
+    CHECK(rows.byTag.size() == 33);
     CHECK(rows.byTag["full_md_drl"].size() == 12);
     CHECK(rows.byTag["full_md"].size() == 19);
     CHECK(rows.byTag["fl_recon_luma"].size() == 5);
@@ -354,6 +355,7 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     CHECK(rows.byTag["part_ctx"].size() == 10);
     CHECK(rows.byTag["part_rate"].size() == 47);
     CHECK(rows.byTag["part_depth"].size() == 34);
+    CHECK(rows.byTag["part_tree"].size() == 42);
     // Reference enum: TX_4X4..TX_64X64, TX_4X8=5 -> TX_SIZES=5; MAX_TX_CATS
     // 4; TXFM_PARTITION_CONTEXTS (5-1)*6-3 = 21 (definitions.h:975/:407/:1353).
     CHECK(L16_TX_SIZES == 5);

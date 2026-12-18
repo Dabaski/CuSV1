@@ -1658,3 +1658,226 @@ added by P3-10: 854 non-blank lines (inter_decision.cpp 728, inter_decision.h
 52, forced_inter_driver.cpp 49, inter_rate_bridge.cpp 19, rd_cost.cpp 6);
 test/header 314; generator tools 131 (including the two golden data files).
 P3 cumulative non-test added: 3,644 + 854 = 4,498.
+
+## P3-9b execution note (recursive partition tree, 2026-12-18)
+
+**Landed.** P3-9b closes the P3 partition-search arm. The recursive driver
+lands in `src/l6_pipeline/md_partition.{h,cpp}` (+304 non-blank lines: h 58,
+cpp 246; 12 deleted) on top of the P3-9a carriers:
+- `pipeline::mdp::testSplitPartition` = `test_split_partition`
+  (product_coding_loop.c:10699-10786): the out-of-bounds guard, the
+  `used_10bit_at_mds3` lambda fold, `svt_aom_partition_rate_cost(...,
+  PARTITION_SPLIT)`, the `!use_accurate_part_ctx` `above_split_rate *= 2`
+  bias, the per-quadrant loop with `last_quad_valid`, the depth early-exit
+  thresholds (`depth_early_exit_ctrls.split_cost_th` at i==0 /
+  `early_exit_th` at i>0, 0 -> 1000) and `parent_cost_bias` comparison, the
+  recursive `pickPartition` call, the parent-cost retention
+  (`parent_cost_bias * rdc <= split_cost * 1000`), the `PARTITION_SPLIT`
+  assignment and `array_update_part = last_quad_valid ? split[3] : nullptr`,
+  and the `array_update_part->partition != PARTITION_SPLIT` gate before
+  `mdUpdateAllNeighbourArraysMultiple`.
+- `pipeline::mdp::pickPartition` = `svt_aom_pick_partition`
+  (product_coding_loop.c:10944-10991): `mi_row/mi_col`/`rdc_valid = 0`,
+  `updatePartNeighs` from `ctx->leaf_partition_na`, `testDepth`, the
+  `skip_sub_depth_ctrls` gate (`enabled && sq_size <= max_size && split_flag
+  && tested_blk[PART_N][0] && evalSubDepthSkipCond1`) clearing
+  `mds->split_flag`, the `copied_neigh_arrays && mds->split_flag` restore
+  copy (NSQ -> MD), `copied_neigh_arrays = 0`, `testSplitPartition`, the
+  `!valid_part && rdc_valid` multiple update, and the `rdc_valid &&
+  mds->index < 3` multiple update.
+- `pipeline::mdp::mdUpdateAllNeighbourArraysMultiple` =
+  `md_update_all_neighbour_arrays_multiple` (:676-689): `fromPartToShape`,
+  `numNsPerShape`, the `tested_blk` gate, and the single-block
+  `PartCallbacks::updateAllNeighbourArrays` wall.
+- `pipeline::mdp::getSkipProcessingNsqBlock` / `evalSubDepthSkipCond1`: the
+  bridges from `PartCtx`/`PartTree` to the landed `mdc::NsqSkipCtx` /
+  `mdc::NsqTree` / `mdc::NsqCtrls` / `mdc::NsqPsqTxsCtrls` /
+  `mdc::SkipSubDepthCtrls` carriers (md_core.cpp:9632-:10025, :1224-1251).
+  The four NSQ skip arms and `eval_sub_depth_skip_cond1` were already ported
+  and pinned by A4D S2; P3-9b wires them into the tree (the replay binds
+  `skipProcessingNsq` to the bridge; `pickPartition` calls the eval bridge).
+- Carriers: `PartTree` gains `split[4]`, `index`, `parent`; `PartScan` gains
+  `split[4]`, `index`; `PartBlk` gains `mode` (block_mi.mode), `total_rate`,
+  `full_dist`; `PartCtx` gains `use_accurate_part_ctx`, `pred_depth_only`,
+  `parent_cost_bias`, `depth_split_cost_th`, `depth_early_exit_th`,
+  `leaf_partition_na`, `full_lambda_md[2]`, `rec_dist_per_quadrant[4]`,
+  `min_nz_h/v`, `nsq` (NsqCtrls), `nsq_psq_txs`, `skip_sub_depth`.
+  `PartCallbacks::skipProcessingNsq` gains the `const PartScan* mds` argument
+  (the real family reads `mds->split_flag`); the P3-9a replay's callback
+  signature is updated and its Section 17 rows stay byte-identical.
+- `testDepth` syncs `ctx->geom` from `pc_tree->bsize` when the node bsize
+  differs (the reference sets `blk_geom = get_blk_geom_mds(..., blk_idx_mds)`
+  per block; the port folds the 64-entry table to the current node's square
+  geometry, sq_size in pixels). Section 17 rows carry one bsize, so the guard
+  leaves their fixture geometry (and rows) untouched.
+
+**Oracle (Section 18; 1 tag, 42 rows appended).**
+`extract_p3rd.ps1` +18 lines adds 9 verbatim extracts: common_utils.c
+`from_part_to_shape`; product_coding_loop.c
+`update_skip_nsq_based_on_split_rate`, `update_skip_nsq_based_on_sq_recon_dist`,
+`update_skip_nsq_shapes`, `update_skip_nsq_based_on_sq_txs`,
+`eval_sub_depth_skip_cond1`, `md_update_all_neighbour_arrays_multiple`,
+`test_split_partition`, `svt_aom_pick_partition`. Generator growth:
+`svt_p3rd_gen.c` 499,790 -> 529,490 B (+29,700 B; +578 lines);
+`p3rd_shims.h` 72,809 -> 76,929 B (+4,120 B; +87/-6 lines, 84 added non-blank: NsqSearchCtrls / NsqPsqTxsCtrls /
+DepthEarlyExitCtrls / SkipSubDepthCtrls, ModeDecisionContext fields,
+CONSERVATIVE_OFFSET_0 / AGGRESSIVE_OFFSET_1, forward declarations, per-node
+geoms in get_blk_geom_mds, the get_skip_processing_nsq_block shim that
+records the call and runs the four extracted arms, the md_encode_block
+node_mds_idx argument); `main_p3rd.c` 220,856 -> 254,381 B (+33,525 B; +662
+lines, 655 added non-blank: the Section 18
+`PartTreeCase` / `pt_defaults` / `pt_build` / `pt_emit` / `emit_part_tree`,
+the depth_bias term and total_rate/full_dist/mode/cnt_nz_coeff fills in the
+encode hook, `p3rd_part_node_geom[21]`). `expected_p3rd.txt` 100,578 ->
+118,071 B, 1,112 -> 1,154 rows; first 1,112 rows byte-identical (prefix diff
+0); sha256 E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA.
+- `part_tree` x42: a deterministic flat 3-level tree (root -> 4 children ->
+  16 grandchildren; 21 nodes; mds_idx = node * 32; per-node block_data /
+  tested_blk) over the deterministic child-cost formula
+  `cost = enc_base + enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11
+  + seed*13) % 11) + depth_bias * depth` (clamped at 0), with
+  total_rate/full_dist/block_mi.mode/block_has_coeff/cnt_nz_coeff filled
+  deterministically for the skip arms. Rows cover: parent wins (0), split
+  wins (1), split wins with grandchildren (2), last_quad_valid boundaries
+  (3-5: 1 / 2 / 2 quadrants in bounds), parent_cost_bias 900 vs 1100 at the
+  near-tie (6/7), use_accurate_part_ctx 0 vs 1 (8/9), depth early exit at
+  i=0 and i=1 (10/11), eval_sub_depth_skip_cond1 true / high deviation /
+  max_size 32 (12-14), NSQ arms nsq_split_cost_th (15), H_vs_V 100 / 102
+  (16/17), non_HV (18), lower_depth_split_cost_th with split_flag=1 (19),
+  component_multiple_th (20), max_part0_to_part1_dev flat / asymmetric
+  (21/22), sq_weight 50 / 300 (23/37), hv_weight 90 (24), sq_txs h_to_v 10 /
+  50 and min_nz 10/10 (25-27), copied_neigh_arrays save/restore with shape
+  order {H,V,N} (28) and copied_neigh_init=1 (29), 10-bit-at-MDS3 lambda
+  fold vs 8-bit (30/31), root tot_shapes=0 (32), invalid child (33), root
+  split_flag=0 index<3 (34), redundant_blk gate (35/36), H4 conservative
+  offset (38), bottom-boundary H-only tested_blk gate (39), out-of-bounds
+  root guard (40), and root origin (8,8) partition context (41). The shape
+  order {V,H,N,HA} in rows 23/24/37/38 is deliberate: H/V rate costs differ,
+  so V first lets both V blocks run before the parent-rdc early exit; the
+  shapes arm needs tested H0/H1.
+
+**RED.** `src/l6_pipeline/tests/test_p3_9b_partition_tree.cpp` (new; 2 cases /
+2,797 assertions) was added to `av1_l6_pipeline_tests` before the Section 18
+rows existed; the build succeeded and the tests failed at:
+`test_p3_9b_partition_tree.cpp(303): FATAL ERROR: REQUIRE( rows.size() == 39 )
+is NOT correct! values: REQUIRE( 0 == 39 )` and
+`test_p3_9b_partition_tree.cpp(434): FATAL ERROR: REQUIRE( rows.size() == 39 )
+is NOT correct! values: REQUIRE( 0 == 39 )`.
+The row count was later extended to 42 (rows 39-41 added for the tested_blk
+gate, the out-of-bounds guard and the neighbour-context wiring); the replay
+then passed on the first complete run except two hand-written discriminator
+pins (row 19 lower_depth arm is gated on mds->split_flag; row 22 H0+H1 both
+run), which were corrected.
+
+**GREEN.** P3-9b 2/2 cases / 2,797 assertions; l6 425/425 / 567,246 (was
+423/564,447; +2 cases / +2,799); l16 374/374 / 7,084,320 (+2 assertions);
+full ctest 20/20, 0 failed, 376.53 s (pipeline 70.86 s, l16_rdo 1.18 s).
+
+**Mutations: 20/20 killed + 3 equivalent survivors** (baseline 2 cases /
+2,797; `-tc=*P3-9b*`): M1 accurate bias *=2 -> *=1 (4 failed); M2 *=2 -> *=4
+(13); M3 parent retention <= -> >= (56); M4 early-exit <= -> >= (280); M5 th
+select i==0 -> i!=0 (24); M8b array_update_part != SPLIT gate inverted (24);
+M9 mds->index < 3 -> <= 3 (22); M10 !valid_part gate inverted (18); M11
+eval_sub_depth split_flag clear dropped (20); M12 pick_partition restore
+copy dropped (4); M13 copied_neigh_arrays reset dropped (50); M14 split_cost
+accumulation dropped (64); M15 early-exit rdc.valid gate dropped (75); M16
+out-of-bounds guard dropped (6); M17 tested_blk gate dropped (4); M18
+multiple shape fromPartToShape -> PART_N (22); M19 skip_sub max_size <= ->
+>= (20); M20 updatePartNeighs call dropped (2); M21 skip callback dropped
+(139; a constant-false variant is a C4127 warning-as-error build failure, so
+the mutation uses `(ctx->mi_rows < 0)`); M22 updateAll callback dropped (84).
+Equivalent survivors: M6 `last_quad_valid = false -> true` and M7
+`array_update_part = split[3]` always: when `last_quad_valid` is false,
+quadrant 3 is out of bounds and never visited, so `split[3]` is untested and
+`md_update_all_neighbour_arrays_multiple`'s tested_blk gate makes the call a
+no-op (the reference has the same property); M8 dropping the
+`partition != PARTITION_SPLIT` gate: `from_part_to_shape[PARTITION_SPLIT]` is
+`PART_S` (9), so `numNsPerShape[9]` reads one byte past the 9-entry table
+(0 in this build) and the loop is empty; the gate is a UB guard (the
+reference relies on the same caller invariant) and the inverted-gate M8b is
+killed.
+
+**Guards measured.** GATE 920,805 B / 442 lines diff 0 (sha
+8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B);
+expected_rdo 672,981 B / 6,615 lines diff 0 (sha
+5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F);
+expected_p2search 60,034 B / 665 diff 0 (sha
+1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959);
+expected_p3rd diff 0; 21 `.obu` + 10 raws byte-identical (F2 323 B sha
+5D47245B2F94385118DA8BF6B1DC4D7862A9EA92746480CC93BF862F36D013EE).
+
+**Deviations / risks.**
+1. Deterministic fixture partition rate tables + child costs (as P3-9a); the
+   real default-CDF-derived rate family is pinned by l16 rate_est and wired
+   by P3-10.
+2. `faster_md_settings_nsq`, `update_redundant`, the single-block
+   `md_update_all_neighbour_arrays` and `svt_aom_copy_neighbour_arrays` stay
+   record-only walls in Section 18. The `update_redundant` stub returns the
+   row's `redundant_ret` for every shape (including SQ), so rows 35/36 pin
+   the encode gate, not the real redundant-block match; the real
+   `update_redundant` is ported (md_core.cpp:1142) and pinned by A4D S2.
+3. `get_skip_processing_nsq_block` is the shim wrapper that records the call
+   and runs the four extracted arms (the reference body is the same four
+   ifs); the arms themselves are verbatim extracts.
+4. `svt_aom_do_md_recon` is called by the oracle; the port's
+   `testSplitPartition` and the bridge read `ctx->do_md_recon` (the replay
+   computes it through `l16_rdo::doMdRecon` and pins the emitted value).
+5. The 64-entry `blk_geom_mds` table is folded to the current node's square
+   geometry (pixel sq_size); `get_blk_geom_mds` in the oracle returns the
+   per-node geom for the flat tree (Section 17 keeps the row's single geom).
+6. `PartCtx::geom` is synced from `pc_tree->bsize` in `testDepth` only when
+   the bsize differs, so Section 17's fixture geometry is untouched.
+7. The `last_quad_valid` guard is redundant under the tested_blk gate for
+   square quadrants (equivalent mutants M6/M7); it is kept verbatim.
+8. PD0 / LPD1 arms (`test_split_partition_pd0` 78 nb,
+   `svt_aom_pick_partition_pd0` 46, `_lpd1` 91+16, `svt_aom_init_sb_data` 44)
+   remain unported and are deferred to P4 as a named arm (their encode walls
+   are `md_encode_block_pd0` / `md_encode_block_light_pd1`, P4 PD0/LPD1
+   scope).
+9. The recursive tree is exercised over a 3-level 64x64 fixture; 128x128
+   nodes and the `ns_blk_offset_128_md` path are pinned by Section 17
+   part_depth rows, not by part_tree.
+
+## P3 close and P4 handoff (2026-12-18)
+
+P3-9b is the last P3 slice; the P3 partition-search arm is closed. Cumulative
+P3 non-test source added: 4,498 + 304 = 4,802 non-blank lines (P3-1..P3-8
+3,644, P3-10 854, P3-9b 304). P3-9b added: non-test src 304; test 515 (+3
+callback-signature lines in test_p3_9_partition.cpp, 14 row-count lines
+across four tests, 3 CMake lines); generator tools 1,262 non-blank (extract
+17, p3rd_shims 84, main_p3rd 655, svt_p3rd_gen 506, including 42 golden data
+lines). expected_p3rd.txt is 118,071 B / 1,154 rows; expected_rdo 672,981 B /
+6,615 lines; expected_p2search 60,034 B / 665 rows; GATE 920,805 B / 442
+lines; 21 `.obu` + 10 raws unchanged.
+
+What P4 needs from the tree as it stands:
+- **P4-1 (header parameterization, zero-invention oracle):** the 21 artifacts
+  and their SPS/frame headers are unchanged at P3-9b; `src/l8_bitstream` +
+  `tools/golden_gen/main_rdo.c` header walks (`writeSequenceHeaderObuV3`,
+  `writeInterFrameHeaderV3..V6`, `assembleTwoFrameTUv3..V6`) are the source
+  of the header parameter sets. No P3-9b change touches headers.
+- **P4-2 (level derivation, 132 nb):** independent of P3-9b; the level inputs
+  (picture size, frame rate, tier) are not yet threaded through the l6/l19
+  drivers.
+- **P4-3 (generic recursive SB walk + A5 emitters):** consumes the carried
+  full-RD block surface from P3-10 (`InterDecisionTrace` / `ClBlk`:
+  `tx_depth`, `skip`, `skip_mode`, `uv_mode`, `txTypeY/Uv`, `eobY/Uv`,
+  `quantDcY/Uv`, `blockHasCoeff`, `cntNzCoeff`, `inter_mode_ctx`, `drl_ctx`)
+  and the P3-9b partition tree (`mdp::pickPartition` / `PartTree` /
+  `PartScan` / `PartBlk`) to emit real skip/TX/EOB/coefficient syntax; the
+  current emitter still writes fixed skip=0 / DCT_DCT / TX_64X64-or-32X32.
+  The P3-9b tree is single-SB (one 64x64 root, 3 levels); P4-3's generic walk
+  must build the flat tree per SB and call `pickPartition` per SB, then feed
+  the chosen `PartTree`/`PartBlk` into the emitters. `PartBlk` carries
+  `mode`, `cost`, `total_rate`, `full_dist`, `block_has_coeff`, `cnt_nz_coeff`
+  but not yet the full-RD coefficient/EOB/recon payload; P4-3 must extend
+  the carrier or read the `ClBlk`/candidate buffers.
+- **P4-8 (C ABI `src/l20_api` + CLI + y4m/IVF):** no encoder entry point
+  exists; the l19 drivers are test-only. P4-8 needs the l6/l19 driver chain
+  (including the P3-10 full-RD decision and the P3-9b partition tree) behind
+  a stable C ABI; the P3-9b tree is caller-owned (flat arrays) with no
+  allocation, which suits a C ABI, but the `PartCallbacks` walls
+  (`encodeBlock`, `initBlock`, `updateAllNeighbourArrays`,
+  `copyNeighbourArrays`) must be bound to the real l6/l19 implementations
+  rather than the replay fixtures.
+- PD0/LPD1 partition arms remain a P4 named arm (see deviation 8 above).

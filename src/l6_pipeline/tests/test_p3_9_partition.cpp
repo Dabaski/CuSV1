@@ -138,8 +138,9 @@ void cbInitBlock(void* user, PartCtx* ctx, PartTree* tree, int mi_row, int mi_co
     fnvRec(&fx->callDigest, 2, (std::uint64_t)mi_row, (std::uint64_t)mi_col, (std::uint64_t)shape,
            (std::uint64_t)blk_idx_mds, 0);
 }
-int cbSkipProcessingNsq(void* user, PartCtx* ctx, const PartTree* tree, pipeline::Part shape, std::uint32_t nsi) {
-    (void)ctx; (void)tree;
+int cbSkipProcessingNsq(void* user, PartCtx* ctx, const PartTree* tree, const PartScan* mds, pipeline::Part shape,
+                        std::uint32_t nsi) {
+    (void)ctx; (void)tree; (void)mds;
     PartFixture* fx = static_cast<PartFixture*>(user);
     fx->counters[2]++;
     fnvRec(&fx->callDigest, 3, (std::uint64_t)shape, (std::uint64_t)nsi, 0, 0, 0);

@@ -398,6 +398,24 @@ Emit-Block "full_loop.c" "uint8_t svt_aom_do_md_recon(" "svt_aom_do_md_recon"
 Emit-Block "product_coding_loop.c" "static void update_part_neighs(" "update_part_neighs"
 Emit-Block "product_coding_loop.c" "static bool test_depth(" "test_depth"
 
+# ---- P3-9b: recursive partition tree: the NSQ skip family
+# (product_coding_loop.c:9632-:10024), eval_sub_depth_skip_cond1 (:10297-10325),
+# md_update_all_neighbour_arrays_multiple (:676-689), test_split_partition
+# (:10699-10786) and svt_aom_pick_partition (:10944-10991). The single-block
+# wall md_update_all_neighbour_arrays (:661-674) and the
+# get_skip_processing_nsq_block wrapper (:10279-10295) stay fixture hooks in
+# p3rd_shims.h: the wrapper records the call and runs the four extracted arms;
+# the single-block wall is a record stub. ----
+Emit-Block "product_coding_loop.c" "static bool update_skip_nsq_based_on_split_rate(" "update_skip_nsq_based_on_split_rate"
+Emit-Block "product_coding_loop.c" "static bool update_skip_nsq_based_on_sq_recon_dist(" "update_skip_nsq_based_on_sq_recon_dist"
+Emit-Block "product_coding_loop.c" "static uint8_t update_skip_nsq_shapes(" "update_skip_nsq_shapes"
+Emit-Block "product_coding_loop.c" "static bool update_skip_nsq_based_on_sq_txs(" "update_skip_nsq_based_on_sq_txs"
+Emit-Block "product_coding_loop.c" "static bool eval_sub_depth_skip_cond1(" "eval_sub_depth_skip_cond1"
+Emit-Block "common_utils.c" "from_part_to_shape[PART_S + 1]" "from_part_to_shape"
+Emit-Block "product_coding_loop.c" "static void md_update_all_neighbour_arrays_multiple(" "md_update_all_neighbour_arrays_multiple"
+Emit-Block "product_coding_loop.c" "static bool test_split_partition(" "test_split_partition"
+Emit-Block "product_coding_loop.c" "bool svt_aom_pick_partition(" "svt_aom_pick_partition"
+
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).
 $text = $out.ToString().Replace("`r`n", "`n")

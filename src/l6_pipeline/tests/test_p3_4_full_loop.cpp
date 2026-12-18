@@ -1366,7 +1366,9 @@ TEST_CASE("P3-8 cfl_uvrate replay: getIntraUvFastRate over the fixture rate tabl
 }
 
 TEST_CASE("P3-8 expected_p3rd Section 16 row counts") {
-    CHECK(gRows.byTag.size() == 32);
+    // P3-9a appends Section 17 (part_ctx, part_rate, part_depth); P3-9b
+    // appends Section 18 (part_tree).
+    CHECK(gRows.byTag.size() == 33);
     CHECK(gRows.byTag["cfl_alpha"].size() == 256);
     CHECK(gRows.byTag["cfl_predict"].size() == 126);
     CHECK(gRows.byTag["cfl_ac"].size() == 7);
@@ -1377,4 +1379,5 @@ TEST_CASE("P3-8 expected_p3rd Section 16 row counts") {
     CHECK(gRows.byTag["part_ctx"].size() == 10);
     CHECK(gRows.byTag["part_rate"].size() == 47);
     CHECK(gRows.byTag["part_depth"].size() == 34);
+    CHECK(gRows.byTag["part_tree"].size() == 42);
 }

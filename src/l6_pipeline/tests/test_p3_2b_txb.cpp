@@ -426,8 +426,8 @@ TEST_CASE("P3-2b expected_p3rd.txt row counts and the reference coefficient TX d
     // P3-5 full_md_drl/full_md (2) + P3-6 tx_dct_only/tx_start_end/full_tx (3)
     // + P3-7 tx_cdf (1) + P3-7b mode_cfg/coeff_lvl (2) + P3-8a cfl_alpha/
     // cfl_predict/cfl_ac/cfl_ac_comp/cfl_cost/cfl_pick/cfl_uvrate (7) + P3-9a
-    // part_ctx/part_rate/part_depth (3).
-    CHECK(rows.byTag.size() == 32);
+    // part_ctx/part_rate/part_depth (3) + P3-9b part_tree (1).
+    CHECK(rows.byTag.size() == 33);
     CHECK(rows.byTag["ctxgen"].size() == 24);
     CHECK(rows.byTag["txb"].size() == 95);
     CHECK(rows.byTag["txb_pd0"].size() == 76);
@@ -449,6 +449,7 @@ TEST_CASE("P3-2b expected_p3rd.txt row counts and the reference coefficient TX d
     CHECK(rows.byTag["part_ctx"].size() == 10);
     CHECK(rows.byTag["part_rate"].size() == 47);
     CHECK(rows.byTag["part_depth"].size() == 34);
+    CHECK(rows.byTag["part_tree"].size() == 42);
     // Reference token/coefficient domain: TX_SIZES = 5 (TX_4X4..TX_64X64,
     // TX_4X8) and txs_ctx = 4 for the 64-participating shapes.
     CHECK(L16_TX_SIZES == 5);

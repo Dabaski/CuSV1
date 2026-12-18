@@ -40,15 +40,20 @@ struct PartGeom {
 };
 
 // BlkStruct consumed window (coding_unit.h:159-212): the partition search
-// reads block_data[shape][nsi]->cost and the NSQ skip family reads the rest.
+// reads block_data[shape][nsi]->cost and the NSQ skip family reads the rest
+// (block_mi.mode, total_rate, full_dist, block_has_coeff, cnt_nz_coeff).
 struct PartBlk {
+    l16_rdo::PredictionMode mode;  // block_mi.mode
     std::uint64_t cost;
+    std::uint64_t total_rate;
+    std::uint64_t full_dist;
     std::uint8_t block_has_coeff;
     std::uint16_t cnt_nz_coeff;
     std::uint16_t mds_idx;
 };
 
-// PC_TREE window (md_process.h:891-910): the partition search node.
+// PC_TREE window (md_process.h:891-907): the partition search node. split[4]
+// links the child nodes of a split; index/parent mirror the reference fields.
 struct PartTree {
     entropy::BlockSize bsize;
     l16_rdo::PartitionType partition;
@@ -60,6 +65,9 @@ struct PartTree {
     std::uint8_t above_part_ctx;
     std::uint8_t tested_blk[9][4];  // [PART_S][4]
     PartBlk* block_data[9][4];      // [PART_S][4], points into PartCtx::md_blk_arr_nsq
+    PartTree* split[4];             // child nodes (caller-owned flat tree)
+    int index;                      // sibling index (0..3)
+    PartTree* parent;
 };
 
 // MdScan window (md_process.h:857-873): the shapes tested at this depth.
@@ -70,6 +78,8 @@ struct PartScan {
     pipeline::Part shapes[9];  // PART_S
     std::uint8_t is_child;
     std::uint8_t split_flag;
+    PartScan* split[4];        // child scans (caller-owned flat tree)
+    int index;                 // sibling index (0..3)
 };
 
 // The partition-search walls. Every callback receives the carrier + the
@@ -85,8 +95,9 @@ struct PartCallbacks {
     void (*initBlock)(void* user, struct PartCtx* ctx, PartTree* tree, int mi_row, int mi_col, pipeline::Part shape,
                       std::uint32_t blk_idx_mds);
     // get_skip_processing_nsq_block: return nonzero to abandon the shape.
-    int (*skipProcessingNsq)(void* user, struct PartCtx* ctx, const PartTree* tree, pipeline::Part shape,
-                             std::uint32_t nsi);
+    // P3-9b passes the depth scan too (the real family reads mds->split_flag).
+    int (*skipProcessingNsq)(void* user, struct PartCtx* ctx, const PartTree* tree, const PartScan* mds,
+                             pipeline::Part shape, std::uint32_t nsi);
     // faster_md_settings_nsq.
     void (*fasterMdSettingsNsq)(void* user, struct PartCtx* ctx, const PartTree* tree, bool is_child);
     // update_redundant: return nonzero when the block was copied from the
@@ -96,7 +107,8 @@ struct PartCallbacks {
     // ctx->md_blk_arr_nsq[blk_idx_mds].
     void (*encodeBlock)(void* user, struct PartCtx* ctx, PartTree* tree, const PartScan* mds, int mi_row, int mi_col,
                         pipeline::Part shape, std::uint32_t nsi, std::uint32_t blk_idx_mds);
-    // md_update_all_neighbour_arrays.
+    // md_update_all_neighbour_arrays (the single-block wall; the ported
+    // md_update_all_neighbour_arrays_multiple calls it once per tested block).
     void (*updateAllNeighbourArrays)(void* user, struct PartCtx* ctx, PartTree* tree, pipeline::Part shape,
                                      std::uint32_t nsi);
     // svt_aom_copy_neighbour_arrays (src_idx -> dst_idx).
@@ -119,6 +131,21 @@ struct PartCtx {
     std::uint8_t slice_type;             // pcs->slice_type (B_SLICE 0 / I_SLICE 1)
     std::uint8_t allintra;               // scs->allintra
     std::uint8_t rtc;                    // scs->static_config.rtc
+    // P3-9b partition-tree search inputs (pick_partition / test_split_partition
+    // / the NSQ skip family).
+    std::uint8_t use_accurate_part_ctx;  // ppcs->use_accurate_part_ctx
+    std::uint8_t pred_depth_only;        // ctx->pred_depth_only (assert gate)
+    std::uint32_t parent_cost_bias;      // ctx->parent_cost_bias
+    std::uint16_t depth_split_cost_th;   // depth_early_exit_ctrls.split_cost_th
+    std::uint16_t depth_early_exit_th;   // depth_early_exit_ctrls.early_exit_th
+    const NeighborArrayUnit* leaf_partition_na;  // ctx->leaf_partition_na
+    std::uint32_t full_lambda_md[2];     // ctx->full_lambda_md (sq_recon_dist arm)
+    std::uint64_t rec_dist_per_quadrant[4];
+    std::uint16_t min_nz_h;              // (uint16)~0 = sentinel off
+    std::uint16_t min_nz_v;
+    mdc::NsqCtrls nsq;                   // ctx->nsq_search_ctrls
+    mdc::NsqPsqTxsCtrls nsq_psq_txs;     // ctx->nsq_psq_txs_ctrls
+    mdc::SkipSubDepthCtrls skip_sub_depth;  // ctx->skip_sub_depth_ctrls
     int mi_rows;                         // ppcs->av1_cm->mi_rows
     int mi_cols;                         // ppcs->av1_cm->mi_cols
     PartBlk* blk_ptr;                    // ctx->blk_ptr
@@ -144,6 +171,37 @@ void updatePartNeighs(const NeighborArrayUnit& leaf_partition_na, int mi_row, in
 
 // product_coding_loop.c:10788-10933 test_depth. Returns pc_tree->rdc.valid.
 bool testDepth(PartCtx* ctx, const PartScan* mds, PartTree* pc_tree, int mi_row, int mi_col);
+
+// product_coding_loop.c:676-689 md_update_all_neighbour_arrays_multiple: walk
+// the selected partition's blocks and call the single-block wall
+// (PartCallbacks::updateAllNeighbourArrays) for each tested block.
+void mdUpdateAllNeighbourArraysMultiple(PartCtx* ctx, PartTree* pc_tree);
+
+// product_coding_loop.c:10279-10295 get_skip_processing_nsq_block over the
+// landed mdc NSQ skip family (md_core.cpp:9632-:10024): bridges PartCtx /
+// PartTree to mdc::NsqSkipCtx / mdc::NsqTree and runs the four arms
+// (split_rate, sq_txs, sq_recon_dist, shapes). This is the replay callback
+// for PartCallbacks::skipProcessingNsq.
+bool getSkipProcessingNsqBlock(const PartCtx* ctx, const PartTree* tree, const PartScan* mds);
+
+// product_coding_loop.c:10297-10325 eval_sub_depth_skip_cond1 over the landed
+// mdc twin (md_core.cpp:1224): the 4-quadrant rec_dist deviation / coeff_perc
+// gate pick_partition uses to clear mds->split_flag.
+bool evalSubDepthSkipCond1(const PartCtx* ctx, const PartTree* tree);
+
+// product_coding_loop.c:10699-10786 test_split_partition: the recursive split
+// arm of pick_partition (split-rate cost, use_accurate_part_ctx *=2 bias,
+// depth early-exit thresholds, per-quadrant recursion, parent_cost_bias
+// retention, last_quad_valid boundary, and the array_update_part neighbour
+// update).
+bool testSplitPartition(PartCtx* ctx, PartScan* mds, PartTree* pc_tree, int mi_row, int mi_col);
+
+// product_coding_loop.c:10944-10991 svt_aom_pick_partition: the recursive
+// partition-tree driver (update_part_neighs, test_depth, the
+// eval_sub_depth_skip_cond1 split_flag clear, the copied_neigh_arrays &&
+// split_flag restore copy, test_split_partition, and the neighbour-update
+// arms for !valid_part and mds->index < 3).
+bool pickPartition(PartCtx* ctx, PartScan* mds, PartTree* pc_tree, int mi_row, int mi_col);
 
 }  // namespace mdp
 }  // namespace pipeline

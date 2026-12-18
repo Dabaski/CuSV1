@@ -4297,6 +4297,7 @@ static uint8_t            g_partLeftArr[64], g_partTopArr[64];
 
 // Fixture state for the part_depth rows.
 static uint64_t g_partEncBase, g_partEncStep;
+static int64_t  g_partDepthBias;  // P3-9b: signed per-depth cost bias (0 for Section 17)
 static uint32_t g_partSeed;
 static int      g_partRedundantRet;
 static int      g_partCounters[8];  // init, encode, skip, faster, redundant, update, copy, sig
@@ -4304,6 +4305,7 @@ static int      g_partSigArm;
 static uint64_t g_partCallDigest, g_partEncodeDigest;
 
 BlockGeom p3rd_part_geom;
+BlockGeom p3rd_part_node_geom[21];  // P3-9b: per-node geoms for the flat tree
 
 static uint64_t part_fnv_value(uint64_t h, uint64_t v) {
     h ^= v;
@@ -4343,19 +4345,26 @@ int p3rd_part_update_redundant(int nsi) {
     part_fnv_rec(&g_partCallDigest, 5, (uint64_t)nsi, (uint64_t)g_partRedundantRet, 0, 0, 0);
     return g_partRedundantRet;
 }
-void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col) {
-    const uint32_t h = (uint32_t)(blk_idx * 3 + shape * 5 + mi_row * 7 + mi_col * 11 + (int)g_partSeed * 13);
-    const uint64_t cost = g_partEncBase + g_partEncStep * (uint64_t)(h % 11);
+void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col,
+                            int node_mds_idx) {
+    const int      node  = node_mds_idx / 32;
+    const int      depth = node == 0 ? 0 : (node <= 4 ? 1 : 2);
+    const int64_t  h     = (int64_t)blk_idx * 3 + shape * 5 + mi_row * 7 + mi_col * 11 + (int64_t)g_partSeed * 13;
+    int64_t        cost  = (int64_t)g_partEncBase + (int64_t)g_partEncStep * (h % 11) + g_partDepthBias * depth;
+    if (cost < 0) cost = 0;
     if (ctx->blk_ptr) {
-        ctx->blk_ptr->cost = cost;
+        ctx->blk_ptr->cost = (uint64_t)cost;
+        ctx->blk_ptr->total_rate = (uint64_t)((blk_idx * 7 + shape * 3 + (int)g_partSeed * 5) % 1000);
+        ctx->blk_ptr->full_dist = (uint64_t)((blk_idx * 11 + shape * 5 + (int)g_partSeed * 3) % 5000);
+        ctx->blk_ptr->block_mi.mode = (PredictionMode)((blk_idx + shape + (int)g_partSeed) % 13);
         ctx->blk_ptr->block_has_coeff = (uint8_t)((blk_idx + shape) & 1);
-        ctx->blk_ptr->cnt_nz_coeff = (uint16_t)((blk_idx * 5 + shape) & 0xFF);
+        ctx->blk_ptr->cnt_nz_coeff = (uint16_t)((blk_idx * 5 + shape * 7 + 13) & 0xFF);
     }
     g_partCounters[1]++;
     part_fnv_rec(&g_partEncodeDigest, (uint64_t)blk_idx, (uint64_t)shape, (uint64_t)mi_row, (uint64_t)mi_col,
-                 cost, 0);
+                 (uint64_t)cost, 0);
     part_fnv_rec(&g_partCallDigest, 6, (uint64_t)blk_idx, (uint64_t)shape, (uint64_t)mi_row, (uint64_t)mi_col,
-                 cost);
+                 (uint64_t)cost);
 }
 void p3rd_part_update_neigh(int shape, int nsi) {
     g_partCounters[5]++;
@@ -4685,6 +4694,7 @@ static void emit_part_depth(void) {
         // fixture state
         g_partEncBase = (uint64_t)c->enc_base;
         g_partEncStep = (uint64_t)c->enc_step;
+        g_partDepthBias = 0;
         g_partSeed = c->seed;
         g_partRedundantRet = c->redundant_ret;
         memset(g_partCounters, 0, sizeof(g_partCounters));
@@ -4806,6 +4816,650 @@ static void emit_part_depth(void) {
     }
 }
 
+// ===========================================================================
+// Section 18 (P3-9b): recursive partition tree.
+//
+// Tag: part_tree xN: product_coding_loop.c:10944-10991 svt_aom_pick_partition
+// over a deterministic flat 3-level tree (root -> 4 children -> 16
+// grandchildren; 21 nodes; mds_idx = node * 32; per-node block_data /
+// tested_blk) with the real NSQ skip family (get_skip_processing_nsq_block +
+// its four arms), eval_sub_depth_skip_cond1, md_update_all_neighbour_arrays_
+// multiple, test_split_partition and update_part_neighs. Child costs:
+//   cost = enc_base + enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11
+//                                 + seed*13) % 11) + depth_bias * depth
+// (clamped at 0; depth 0 root / 1 children / 2 grandchildren). The encode
+// hook also fills total_rate, full_dist, block_mi.mode, block_has_coeff and
+// cnt_nz_coeff deterministically for the skip arms. The single-block wall
+// md_update_all_neighbour_arrays and the walls faster_md_settings_nsq /
+// update_redundant / svt_aom_copy_neighbour_arrays stay record-only fixture
+// hooks; the call digest and counters pin their order and args.
+//
+// Row layout (all ints, 142 columns):
+//   inputs  0..78: case, root_bsize, root_mi_row, root_mi_col, mi_rows,
+//            mi_cols, root_tot, root_shapes[8], child_tot, child_shapes[8],
+//            leaf_tot, leaf_shapes[8], root_split, child_split, lam8, lam10,
+//            hbd_md, bit_depth, bypass, pd_pass, allintra, rtc, slice_type,
+//            use_accurate_part_ctx, parent_cost_bias, split_cost_th,
+//            early_exit_th, skip_sub_enabled, skip_sub_max_size,
+//            skip_sub_quad_dev_th, skip_sub_coeff_perc, rec_dist[4],
+//            nsq_split_cost_th, rate_th_offset_lte16, H_vs_V_split_rate_th,
+//            non_HV_split_rate_th, lower_depth_split_cost_th,
+//            component_multiple_th, max_part0_to_part1_dev, sq_weight,
+//            hv_weight, sub_depth_block_lvl, nsq_psq_txs_enabled, hv_to_sq_th,
+//            h_to_v_th, min_nz_h, min_nz_v, copied_neigh_init, redundant_blk,
+//            redundant_ret, seed, enc_base, enc_step, depth_bias,
+//            mdrecon_flags
+//   outputs 79..141: do_md_recon, ret, root_partition, root_rdc_valid,
+//            root_rdc_cost, node_part[21], node_cost[21], node_valid_mask,
+//            tested_digest, cost_digest, call_digest, encode_digest,
+//            copied_neigh_arrays, params_status, sig_arm, counters[8]
+// ===========================================================================
+#define PT_NODES 21
+#define PT_STRIDE 32
+#define PT_BLKS (PT_NODES * PT_STRIDE)
+
+typedef struct PartTreeFx {
+    PC_TREE   nodes[PT_NODES];
+    MdScan    mds[PT_NODES];
+    BlkStruct blks[PT_BLKS];
+    bool      tested[PT_NODES][PART_S][4];
+} PartTreeFx;
+static PartTreeFx g_ptFx;
+
+typedef struct PartTreeCase {
+    int root_bsize, root_mi_row, root_mi_col, mi_rows, mi_cols;
+    int root_tot, root_shapes[8];
+    int child_tot, child_shapes[8];
+    int leaf_tot, leaf_shapes[8];
+    int root_split, child_split;
+    uint32_t lam8, lam10;
+    int hbd_md, bit_depth, bypass, pd_pass, allintra, rtc, slice_type;
+    int use_accurate_part_ctx;
+    int parent_cost_bias;
+    int split_cost_th, early_exit_th;
+    int skip_sub_enabled, skip_sub_max_size, skip_sub_quad_dev_th, skip_sub_coeff_perc;
+    uint32_t rec_dist[4];
+    int nsq_split_cost_th, rate_th_offset_lte16, H_vs_V_split_rate_th, non_HV_split_rate_th;
+    int lower_depth_split_cost_th, component_multiple_th, max_part0_to_part1_dev;
+    uint32_t sq_weight;
+    int hv_weight, sub_depth_block_lvl;
+    int nsq_psq_txs_enabled, hv_to_sq_th, h_to_v_th;
+    int min_nz_h, min_nz_v;
+    int copied_neigh_init, redundant_blk, redundant_ret;
+    uint32_t seed;
+    long long enc_base, enc_step, depth_bias;
+    int mdrecon_flags;
+} PartTreeCase;
+
+static void pt_defaults(PartTreeCase* c) {
+    memset(c, 0, sizeof(*c));
+    c->root_bsize = BLOCK_64X64;
+    c->mi_rows = 64;
+    c->mi_cols = 64;
+    c->root_tot = 1;
+    c->root_shapes[0] = PART_N;
+    c->child_tot = 1;
+    c->child_shapes[0] = PART_N;
+    c->leaf_tot = 1;
+    c->leaf_shapes[0] = PART_N;
+    c->lam8 = 1000;
+    c->lam10 = 2000;
+    c->bit_depth = 8;
+    c->use_accurate_part_ctx = 1;
+    c->parent_cost_bias = 1000;
+    c->skip_sub_max_size = 64;
+    c->sq_weight = 0xFFFFFFFFu;
+    c->min_nz_h = 0xFFFF;
+    c->min_nz_v = 0xFFFF;
+    c->enc_base = 5000;
+    c->enc_step = 10;
+}
+
+static void pt_build(const PartTreeCase* c) {
+    int n, i, j, k;
+    int bsize_lvl[3];
+    int step0, step1;
+    memset(&g_ptFx, 0, sizeof(g_ptFx));
+    memset(p3rd_part_node_geom, 0, sizeof(p3rd_part_node_geom));
+    bsize_lvl[0] = c->root_bsize;
+    bsize_lvl[1] = (int)get_partition_subsize((BlockSize)bsize_lvl[0], PARTITION_SPLIT);
+    bsize_lvl[2] = (int)get_partition_subsize((BlockSize)bsize_lvl[1], PARTITION_SPLIT);
+    step0 = mi_size_wide[bsize_lvl[0]] / 2;
+    step1 = mi_size_wide[bsize_lvl[1]] / 2;
+    for (n = 0; n < PT_NODES; ++n) {
+        int depth, bsize, mi_row, mi_col, index, parent;
+        if (n == 0) {
+            depth = 0; bsize = bsize_lvl[0]; mi_row = c->root_mi_row; mi_col = c->root_mi_col;
+            index = 0; parent = -1;
+        } else if (n <= 4) {
+            i = n - 1; depth = 1; bsize = bsize_lvl[1]; index = i; parent = 0;
+            mi_row = c->root_mi_row + (i >> 1) * step0;
+            mi_col = c->root_mi_col + (i & 1) * step0;
+        } else {
+            i = (n - 5) / 4; j = (n - 5) % 4; depth = 2; bsize = bsize_lvl[2]; index = j; parent = 1 + i;
+            mi_row = c->root_mi_row + (i >> 1) * step0 + (j >> 1) * step1;
+            mi_col = c->root_mi_col + (i & 1) * step0 + (j & 1) * step1;
+        }
+        g_ptFx.nodes[n].bsize = (BlockSize)bsize;
+        g_ptFx.nodes[n].mi_row = mi_row;
+        g_ptFx.nodes[n].mi_col = mi_col;
+        g_ptFx.nodes[n].index = index;
+        g_ptFx.nodes[n].parent = parent >= 0 ? &g_ptFx.nodes[parent] : NULL;
+        g_ptFx.nodes[n].tested_blk = g_ptFx.tested[n];
+        g_ptFx.nodes[n].partition = PARTITION_NONE;
+        g_ptFx.nodes[n].rdc.valid = false;
+        g_ptFx.nodes[n].rdc.rd_cost = 0;
+        g_ptFx.nodes[n].left_part_ctx = 0;
+        g_ptFx.nodes[n].above_part_ctx = 0;
+        g_ptFx.mds[n].bsize = (BlockSize)bsize;
+        g_ptFx.mds[n].mds_idx = (uint32_t)(n * PT_STRIDE);
+        g_ptFx.mds[n].index = index;
+        g_ptFx.mds[n].is_child = depth > 0;
+        g_ptFx.mds[n].split_flag = (depth == 0) ? (c->root_split != 0)
+                                                : (depth == 1 ? (c->child_split != 0) : false);
+        if (depth == 0) {
+            g_ptFx.mds[n].tot_shapes = (uint8_t)c->root_tot;
+            for (k = 0; k < c->root_tot; ++k) g_ptFx.mds[n].shapes[k] = (Part)c->root_shapes[k];
+        } else if (depth == 1) {
+            g_ptFx.mds[n].tot_shapes = (uint8_t)c->child_tot;
+            for (k = 0; k < c->child_tot; ++k) g_ptFx.mds[n].shapes[k] = (Part)c->child_shapes[k];
+        } else {
+            g_ptFx.mds[n].tot_shapes = (uint8_t)c->leaf_tot;
+            for (k = 0; k < c->leaf_tot; ++k) g_ptFx.mds[n].shapes[k] = (Part)c->leaf_shapes[k];
+        }
+        p3rd_part_node_geom[n].bsize = (BlockSize)bsize;
+        p3rd_part_node_geom[n].sq_size = (uint8_t)block_size_wide[bsize];
+        p3rd_part_node_geom[n].bwidth = (uint8_t)block_size_wide[bsize];
+        p3rd_part_node_geom[n].bheight = (uint8_t)block_size_high[bsize];
+    }
+    for (n = 0; n < PT_NODES; ++n) {
+        if (g_ptFx.mds[n].split_flag) {
+            if (n == 0) {
+                for (i = 0; i < 4; ++i) {
+                    g_ptFx.mds[0].split[i] = &g_ptFx.mds[1 + i];
+                    g_ptFx.nodes[0].split[i] = &g_ptFx.nodes[1 + i];
+                }
+            } else if (n <= 4) {
+                i = n - 1;
+                for (j = 0; j < 4; ++j) {
+                    const int child = 5 + i * 4 + j;
+                    g_ptFx.mds[n].split[j] = &g_ptFx.mds[child];
+                    g_ptFx.nodes[n].split[j] = &g_ptFx.nodes[child];
+                }
+            }
+        }
+    }
+}
+
+static void pt_emit(const PartTreeCase* c, int ci) {
+    int i, k, s, kk;
+    long long row[160];
+    uint8_t do_md_recon;
+    bool ret;
+    uint64_t cost_digest, tested_digest;
+    long long node_valid_mask;
+    memset(&g_partScs, 0, sizeof(g_partScs));
+    memset(&g_partCm, 0, sizeof(g_partCm));
+    memset(&g_ppcs, 0, sizeof(g_ppcs));
+    memset(&g_pcs, 0, sizeof(g_pcs));
+    memset(&g_ctx, 0, sizeof(g_ctx));
+    memset(&g_partNa, 0, sizeof(g_partNa));
+    memset(&g_partTree, 0, sizeof(g_partTree));
+    memset(&g_partMds, 0, sizeof(g_partMds));
+    memset(&p3rd_part_geom, 0, sizeof(p3rd_part_geom));
+    // fixture state
+    g_partEncBase = (uint64_t)c->enc_base;
+    g_partEncStep = (uint64_t)c->enc_step;
+    g_partDepthBias = c->depth_bias;
+    g_partSeed = c->seed;
+    g_partRedundantRet = c->redundant_ret;
+    memset(g_partCounters, 0, sizeof(g_partCounters));
+    g_partSigArm = -1;
+    g_partCallDigest = 14695981039346656037ULL;
+    g_partEncodeDigest = 14695981039346656037ULL;
+    // scs / ppcs / pcs / ctx
+    g_partScs.static_config.rtc = (uint8_t)c->rtc;
+    g_partScs.static_config.recon_enabled = (uint8_t)((c->mdrecon_flags >> 1) & 1);
+    g_partScs.allintra = (uint8_t)c->allintra;
+    g_partCm.mi_rows = c->mi_rows;
+    g_partCm.mi_cols = c->mi_cols;
+    g_ppcs.av1_cm = &g_partCm;
+    g_ppcs.scs = &g_partScs;
+    g_ppcs.is_ref = (uint8_t)(c->mdrecon_flags & 1);
+    g_ppcs.dlf_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 4) & 1);
+    g_ppcs.cdef_search_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 5) & 1);
+    g_ppcs.cdef_search_ctrls.use_qp_strength = (uint8_t)((c->mdrecon_flags >> 6) & 1);
+    g_ppcs.cdef_search_ctrls.use_reference_cdef_fs = (uint8_t)((c->mdrecon_flags >> 7) & 1);
+    g_ppcs.enable_restoration = (uint8_t)((c->mdrecon_flags >> 8) & 1);
+    g_ppcs.compute_psnr = (uint8_t)((c->mdrecon_flags >> 9) & 1);
+    g_ppcs.compute_ssim = (uint8_t)((c->mdrecon_flags >> 10) & 1);
+    g_ppcs.use_accurate_part_ctx = (uint8_t)c->use_accurate_part_ctx;
+    g_pcs.ppcs = &g_ppcs;
+    g_pcs.scs = &g_partScs;
+    g_pcs.slice_type = c->slice_type;
+    g_ctx.md_rate_est_ctx = &g_me;
+    g_ctx.md_blk_arr_nsq = g_ptFx.blks;
+    g_ctx.full_sb_lambda_md[EB_8_BIT_MD] = c->lam8;
+    g_ctx.full_sb_lambda_md[EB_10_BIT_MD] = c->lam10;
+    g_ctx.full_lambda_md[EB_8_BIT_MD] = c->lam8;
+    g_ctx.full_lambda_md[EB_10_BIT_MD] = c->lam10;
+    g_ctx.hbd_md = (uint8_t)c->hbd_md;
+    g_ctx.encoder_bit_depth = (uint8_t)c->bit_depth;
+    g_ctx.bypass_encdec = (uint8_t)c->bypass;
+    g_ctx.pd_pass = (uint8_t)c->pd_pass;
+    g_ctx.params_status = 0;
+    g_ctx.copied_neigh_arrays = (uint8_t)c->copied_neigh_init;
+    g_ctx.redundant_blk = (uint8_t)c->redundant_blk;
+    g_ctx.skip_intra = (uint8_t)((c->mdrecon_flags >> 2) & 1);
+    g_ctx.inter_intra_comp_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 3) & 1);
+    g_ctx.parent_cost_bias = (uint32_t)c->parent_cost_bias;
+    g_ctx.depth_early_exit_ctrls.split_cost_th = (uint16_t)c->split_cost_th;
+    g_ctx.depth_early_exit_ctrls.early_exit_th = (uint16_t)c->early_exit_th;
+    g_ctx.skip_sub_depth_ctrls.enabled = (uint8_t)c->skip_sub_enabled;
+    g_ctx.skip_sub_depth_ctrls.max_size = (uint8_t)c->skip_sub_max_size;
+    g_ctx.skip_sub_depth_ctrls.quad_deviation_th = c->skip_sub_quad_dev_th;
+    g_ctx.skip_sub_depth_ctrls.coeff_perc = (uint8_t)c->skip_sub_coeff_perc;
+    for (i = 0; i < 4; ++i) g_ctx.rec_dist_per_quadrant[i] = c->rec_dist[i];
+    g_ctx.nsq_search_ctrls.sq_weight = c->sq_weight;
+    g_ctx.nsq_search_ctrls.hv_weight = (uint32_t)c->hv_weight;
+    g_ctx.nsq_search_ctrls.max_part0_to_part1_dev = (uint32_t)c->max_part0_to_part1_dev;
+    g_ctx.nsq_search_ctrls.nsq_split_cost_th = (uint32_t)c->nsq_split_cost_th;
+    g_ctx.nsq_search_ctrls.lower_depth_split_cost_th = (uint32_t)c->lower_depth_split_cost_th;
+    g_ctx.nsq_search_ctrls.H_vs_V_split_rate_th = (uint32_t)c->H_vs_V_split_rate_th;
+    g_ctx.nsq_search_ctrls.non_HV_split_rate_th = (uint32_t)c->non_HV_split_rate_th;
+    g_ctx.nsq_search_ctrls.rate_th_offset_lte16 = (uint32_t)c->rate_th_offset_lte16;
+    g_ctx.nsq_search_ctrls.component_multiple_th = (uint32_t)c->component_multiple_th;
+    g_ctx.nsq_search_ctrls.sub_depth_block_lvl = (uint8_t)c->sub_depth_block_lvl;
+    g_ctx.nsq_psq_txs_ctrls.enabled = (uint8_t)c->nsq_psq_txs_enabled;
+    g_ctx.nsq_psq_txs_ctrls.hv_to_sq_th = (uint32_t)c->hv_to_sq_th;
+    g_ctx.nsq_psq_txs_ctrls.h_to_v_th = (uint32_t)c->h_to_v_th;
+    g_ctx.min_nz_h = (uint16_t)c->min_nz_h;
+    g_ctx.min_nz_v = (uint16_t)c->min_nz_v;
+    // leaf_partition_na ring (same pattern as part_ctx)
+    for (i = 0; i < 64; ++i) {
+        g_partLeftArr[i] = (uint8_t)(i & 0x3F);
+        g_partTopArr[i] = (uint8_t)((i * 3 + 1) & 0x3F);
+    }
+    g_partNa.left_array = g_partLeftArr;
+    g_partNa.top_array = g_partTopArr;
+    g_ctx.leaf_partition_na = &g_partNa;
+    // tree
+    pt_build(c);
+    g_ctx.blk_geom = &p3rd_part_node_geom[0];
+    do_md_recon = svt_aom_do_md_recon(&g_ppcs, &g_ctx);
+    ret = svt_aom_pick_partition(&g_partScs, &g_pcs, &g_ctx, &g_ptFx.mds[0], &g_ptFx.nodes[0], c->root_mi_row,
+                                 c->root_mi_col);
+    cost_digest = 14695981039346656037ULL;
+    for (i = 0; i < PT_BLKS; ++i) cost_digest = part_fnv_value(cost_digest, g_ptFx.blks[i].cost);
+    tested_digest = 14695981039346656037ULL;
+    node_valid_mask = 0;
+    for (i = 0; i < PT_NODES; ++i) {
+        if (g_ptFx.nodes[i].rdc.valid) node_valid_mask |= (1LL << i);
+        for (s = 0; s < PART_S; ++s)
+            for (kk = 0; kk < 4; ++kk) tested_digest = part_fnv_value(tested_digest, g_ptFx.tested[i][s][kk] ? 1u : 0u);
+    }
+    // inputs 0..78
+    row[0] = ci;
+    row[1] = c->root_bsize;
+    row[2] = c->root_mi_row;
+    row[3] = c->root_mi_col;
+    row[4] = c->mi_rows;
+    row[5] = c->mi_cols;
+    row[6] = c->root_tot;
+    for (k = 0; k < 8; ++k) row[7 + k] = c->root_shapes[k];
+    row[15] = c->child_tot;
+    for (k = 0; k < 8; ++k) row[16 + k] = c->child_shapes[k];
+    row[24] = c->leaf_tot;
+    for (k = 0; k < 8; ++k) row[25 + k] = c->leaf_shapes[k];
+    row[33] = c->root_split;
+    row[34] = c->child_split;
+    row[35] = (long long)c->lam8;
+    row[36] = (long long)c->lam10;
+    row[37] = c->hbd_md;
+    row[38] = c->bit_depth;
+    row[39] = c->bypass;
+    row[40] = c->pd_pass;
+    row[41] = c->allintra;
+    row[42] = c->rtc;
+    row[43] = c->slice_type;
+    row[44] = c->use_accurate_part_ctx;
+    row[45] = c->parent_cost_bias;
+    row[46] = c->split_cost_th;
+    row[47] = c->early_exit_th;
+    row[48] = c->skip_sub_enabled;
+    row[49] = c->skip_sub_max_size;
+    row[50] = c->skip_sub_quad_dev_th;
+    row[51] = c->skip_sub_coeff_perc;
+    for (i = 0; i < 4; ++i) row[52 + i] = (long long)c->rec_dist[i];
+    row[56] = c->nsq_split_cost_th;
+    row[57] = c->rate_th_offset_lte16;
+    row[58] = c->H_vs_V_split_rate_th;
+    row[59] = c->non_HV_split_rate_th;
+    row[60] = c->lower_depth_split_cost_th;
+    row[61] = c->component_multiple_th;
+    row[62] = c->max_part0_to_part1_dev;
+    row[63] = (long long)c->sq_weight;
+    row[64] = c->hv_weight;
+    row[65] = c->sub_depth_block_lvl;
+    row[66] = c->nsq_psq_txs_enabled;
+    row[67] = c->hv_to_sq_th;
+    row[68] = c->h_to_v_th;
+    row[69] = c->min_nz_h;
+    row[70] = c->min_nz_v;
+    row[71] = c->copied_neigh_init;
+    row[72] = c->redundant_blk;
+    row[73] = c->redundant_ret;
+    row[74] = (long long)c->seed;
+    row[75] = c->enc_base;
+    row[76] = c->enc_step;
+    row[77] = c->depth_bias;
+    row[78] = c->mdrecon_flags;
+    // outputs 79..141
+    row[79] = do_md_recon;
+    row[80] = ret ? 1 : 0;
+    row[81] = (long long)g_ptFx.nodes[0].partition;
+    row[82] = g_ptFx.nodes[0].rdc.valid ? 1 : 0;
+    row[83] = (long long)g_ptFx.nodes[0].rdc.rd_cost;
+    for (i = 0; i < PT_NODES; ++i) row[84 + i] = (long long)g_ptFx.nodes[i].partition;
+    for (i = 0; i < PT_NODES; ++i) row[105 + i] = (long long)g_ptFx.nodes[i].rdc.rd_cost;
+    row[126] = node_valid_mask;
+    row[127] = (long long)tested_digest;
+    row[128] = (long long)cost_digest;
+    row[129] = (long long)g_partCallDigest;
+    row[130] = (long long)g_partEncodeDigest;
+    row[131] = g_ctx.copied_neigh_arrays;
+    row[132] = g_ctx.params_status;
+    row[133] = g_partSigArm;
+    for (i = 0; i < 8; ++i) row[134 + i] = g_partCounters[i];
+    print_row("part_tree", row, 142);
+}
+
+static void emit_part_tree(void) {
+    PartTreeCase c;
+    int ci = 0;
+    // 0: root split loses to the parent (children cost more: depth_bias 0)
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1;
+    pt_emit(&c, ci++);
+    // 1: split wins (children cheaper: depth_bias -5000); array_update_part =
+    // split[3] (leaf) -> multiple on child 3; children 0..2 index<3 -> multiple
+    // on themselves; copied_neigh_arrays save/restore arm fires.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 2: split wins with child_split=1 (grandchildren); split[3] is itself
+    // SPLIT -> no array_update_part multiple; grandchildren index<3 update.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.child_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 3: last_quad_valid false: 64x64 at (0,0), mi_rows=8, mi_cols=8 -> only
+    // quadrant 0 in bounds; split wins -> array_update_part = NULL.
+    pt_defaults(&c);
+    c.mi_rows = 8; c.mi_cols = 8;
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 4: bottom boundary: mi_rows=8, mi_cols=64 -> quadrants 0,1 in bounds.
+    pt_defaults(&c);
+    c.mi_rows = 8; c.mi_cols = 64;
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 5: right boundary: mi_rows=64, mi_cols=8 -> quadrants 0,2 in bounds.
+    pt_defaults(&c);
+    c.mi_rows = 64; c.mi_cols = 8;
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 6: parent_cost_bias 900 (favours the parent) with a near-tie
+    // (parent 6117, split ~6058): 900*6117 <= 6058*1000 -> parent kept.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -4700; c.parent_cost_bias = 900;
+    pt_emit(&c, ci++);
+    // 7: parent_cost_bias 1100 (favours the split) with the same near-tie:
+    // 1100*6117 > 6058*1000 -> split wins.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -4700; c.parent_cost_bias = 1100;
+    pt_emit(&c, ci++);
+    // 8: use_accurate_part_ctx=0 -> split rate *= 2 (depth_bias -4900):
+    // split ~6417 > parent 6117 -> parent kept.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -4900; c.use_accurate_part_ctx = 0;
+    pt_emit(&c, ci++);
+    // 9: same tree with use_accurate_part_ctx=1: split ~5258 < parent 6117 ->
+    // split wins (pins the *=2 bias).
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -4900;
+    pt_emit(&c, ci++);
+    // 10: depth early exit at i=0 (split_cost_th=150): parent 6117 <=
+    // split_rate_cost 1158 / 0.15 -> test_split_partition returns false ->
+    // multiple on root.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000; c.split_cost_th = 150;
+    pt_emit(&c, ci++);
+    // 11: depth early exit at i=1 (split_cost_th=1000, early_exit_th=150):
+    // quadrant 0 runs, then parent 6117 <= 1158 / 0.15 -> exit; multiple on root.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000; c.early_exit_th = 150;
+    pt_emit(&c, ci++);
+    // 12: eval_sub_depth_skip_cond1 true (flat rec_dist, low coeff_perc) ->
+    // split_flag cleared -> no split; index<3 -> multiple on root.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    c.skip_sub_enabled = 1; c.skip_sub_max_size = 64; c.skip_sub_quad_dev_th = 100; c.skip_sub_coeff_perc = 100;
+    c.rec_dist[0] = 100; c.rec_dist[1] = 100; c.rec_dist[2] = 100; c.rec_dist[3] = 100;
+    pt_emit(&c, ci++);
+    // 13: eval_sub_depth_skip_cond1 false (high quadrant deviation) -> split.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    c.skip_sub_enabled = 1; c.skip_sub_max_size = 64; c.skip_sub_quad_dev_th = 100; c.skip_sub_coeff_perc = 100;
+    c.rec_dist[0] = 0; c.rec_dist[1] = 1000; c.rec_dist[2] = 0; c.rec_dist[3] = 1000;
+    pt_emit(&c, ci++);
+    // 14: eval_sub_depth gate false (max_size 32 < root sq_size 64) -> split.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    c.skip_sub_enabled = 1; c.skip_sub_max_size = 32; c.skip_sub_quad_dev_th = 100; c.skip_sub_coeff_perc = 100;
+    c.rec_dist[0] = 100; c.rec_dist[1] = 100; c.rec_dist[2] = 100; c.rec_dist[3] = 100;
+    pt_emit(&c, ci++);
+    // 15: NSQ nsq_split_cost_th=200 skips H and V (only N tested).
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.nsq_split_cost_th = 200;
+    pt_emit(&c, ci++);
+    // 16: NSQ H_vs_V_split_rate_th=100 -> V skipped, H tested.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.H_vs_V_split_rate_th = 100;
+    pt_emit(&c, ci++);
+    // 17: NSQ H_vs_V_split_rate_th=102 -> H and V both skipped.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.H_vs_V_split_rate_th = 102;
+    pt_emit(&c, ci++);
+    // 18: NSQ non_HV_split_rate_th=100 -> HA skipped.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_HA;
+    c.non_HV_split_rate_th = 100;
+    pt_emit(&c, ci++);
+    // 19: NSQ lower_depth_split_cost_th=2500 with split_flag=1 (the arm is
+    // gated on mds->split_flag) -> H skipped; the invalid children make
+    // test_split_partition return false and the root rdc valid -> multiple on
+    // root (encode 1).
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.lower_depth_split_cost_th = 2500;
+    c.root_split = 1; c.child_tot = 0; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 20: NSQ component_multiple_th=10 (seed 7) -> H skipped.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.component_multiple_th = 10; c.seed = 7;
+    pt_emit(&c, ci++);
+    // 21: NSQ max_part0_to_part1_dev=100 (flat rec_dist) -> H skipped.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.max_part0_to_part1_dev = 100; c.seed = 7;
+    c.rec_dist[0] = 100; c.rec_dist[1] = 100; c.rec_dist[2] = 100; c.rec_dist[3] = 100;
+    pt_emit(&c, ci++);
+    // 22: NSQ max_part0_to_part1_dev=100, asymmetric rec_dist -> H tested.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.max_part0_to_part1_dev = 100; c.seed = 7;
+    c.rec_dist[0] = 0; c.rec_dist[1] = 1000; c.rec_dist[2] = 0; c.rec_dist[3] = 0;
+    pt_emit(&c, ci++);
+    // 23: NSQ shapes sq_weight=50 -> HA skipped (h_cost > 50% sq_cost). The
+    // shape order {V,H,N,HA} lets H and V test both blocks before the parent
+    // rdc early exit (H/V rate costs differ; V first completes both).
+    pt_defaults(&c);
+    c.root_tot = 4; c.root_shapes[0] = PART_V; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_N;
+    c.root_shapes[3] = PART_HA;
+    c.sq_weight = 50;
+    pt_emit(&c, ci++);
+    // 24: NSQ shapes hv_weight=90 with a high finite sq_weight -> HA skipped
+    // via the H/V cost check (h_cost 10080 > v_cost*90/100 = 9072).
+    pt_defaults(&c);
+    c.root_tot = 4; c.root_shapes[0] = PART_V; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_N;
+    c.root_shapes[3] = PART_HA;
+    c.sq_weight = 100000; c.hv_weight = 90;
+    pt_emit(&c, ci++);
+    // 25: NSQ sq_txs enabled, min_nz 1/1, h_to_v_th=10 -> H skipped.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.nsq_psq_txs_enabled = 1; c.min_nz_h = 1; c.min_nz_v = 1; c.hv_to_sq_th = 50; c.h_to_v_th = 10;
+    pt_emit(&c, ci++);
+    // 26: NSQ sq_txs enabled, min_nz 1/1, h_to_v_th=50 -> H tested.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.nsq_psq_txs_enabled = 1; c.min_nz_h = 1; c.min_nz_v = 1; c.hv_to_sq_th = 50; c.h_to_v_th = 50;
+    pt_emit(&c, ci++);
+    // 27: NSQ sq_txs enabled, min_nz 10/10, hv_to_sq_th=50 -> H skipped.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.nsq_psq_txs_enabled = 1; c.min_nz_h = 10; c.min_nz_v = 10; c.hv_to_sq_th = 50; c.h_to_v_th = 50;
+    pt_emit(&c, ci++);
+    // 28: copied_neigh_arrays save/restore with split_flag=1 and shape order
+    // {H,V,N}: H is tested first (rdc invalid) so both H blocks run and the
+    // save fires at H nsi=0; V restores; pick_partition restores again because
+    // copied_neigh_arrays && split_flag.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_H; c.root_shapes[1] = PART_V; c.root_shapes[2] = PART_N;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 29: copied_neigh_init=1 with split_flag=0 -> test_depth restore copies on
+    // each shape nsi=0; no pick_partition restore.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.copied_neigh_init = 1;
+    pt_emit(&c, ci++);
+    // 30: 10-bit-at-MDS3 lambda fold (bypass 1, bit_depth 10, pd_pass 1,
+    // do_md_recon 1) -> full_lambda = lam10; split wins (enc_base 12000).
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.enc_base = 12000; c.depth_bias = -12000;
+    c.bypass = 1; c.bit_depth = 10; c.pd_pass = 1; c.mdrecon_flags = 3;
+    pt_emit(&c, ci++);
+    // 31: same with bit_depth 8 -> full_lambda = lam8.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.enc_base = 12000; c.depth_bias = -12000;
+    c.bypass = 1; c.bit_depth = 8; c.pd_pass = 1; c.mdrecon_flags = 3;
+    pt_emit(&c, ci++);
+    // 32: root tot_shapes=0 (rdc invalid from test_depth) + split -> split
+    // wins; array_update_part = split[3] -> multiple on child 3.
+    pt_defaults(&c);
+    c.root_tot = 0;
+    c.child_tot = 3; c.child_shapes[0] = PART_N; c.child_shapes[1] = PART_H; c.child_shapes[2] = PART_V;
+    c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 33: child invalid (child_tot=0, child_split=0) -> test_split_partition
+    // returns false at i=0; root rdc valid -> multiple on root.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.child_tot = 0; c.root_split = 1; c.depth_bias = -5000;
+    pt_emit(&c, ci++);
+    // 34: root split_flag=0, index 0 < 3 -> multiple on root.
+    pt_defaults(&c);
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    pt_emit(&c, ci++);
+    // 35: redundant_blk=1, redundant_ret=1 -> update_redundant stub gate skips
+    // encode for every block (N0 cost stays 0).
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.redundant_blk = 1; c.redundant_ret = 1;
+    pt_emit(&c, ci++);
+    // 36: redundant_blk=1, redundant_ret=0 -> encode runs.
+    pt_defaults(&c);
+    c.root_tot = 2; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H;
+    c.redundant_blk = 1; c.redundant_ret = 0;
+    pt_emit(&c, ci++);
+    // 37: NSQ shapes sq_weight=300, hv_weight=100000 -> h_cost 10080 <=
+    // sq_cost*300/100 = 15000 and <= v_cost*100000/100 -> HA tested.
+    pt_defaults(&c);
+    c.root_tot = 4; c.root_shapes[0] = PART_V; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_N;
+    c.root_shapes[3] = PART_HA;
+    c.sq_weight = 300; c.hv_weight = 100000;
+    pt_emit(&c, ci++);
+    // 38: NSQ shapes H4 with sq_weight=50 -> conservative offset (+5) and
+    // H4 skip (h_cost > sq_cost*55/100).
+    pt_defaults(&c);
+    c.root_tot = 4; c.root_shapes[0] = PART_V; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_N;
+    c.root_shapes[3] = PART_H4;
+    c.sq_weight = 50;
+    pt_emit(&c, ci++);
+    // 39: bottom-boundary H-only shape: shape_block_cnt decrements 2 -> 1, so
+    // only H0 is tested; H wins and md_update_all_neighbour_arrays_multiple
+    // skips the untested H1 (update 1, not 2).
+    pt_defaults(&c);
+    c.mi_rows = 8; c.mi_cols = 64;
+    c.root_tot = 1; c.root_shapes[0] = PART_H;
+    pt_emit(&c, ci++);
+    // 40: root origin at mi_row == mi_rows (out of bounds): test_depth tests
+    // only the H shape (the boundary arm), then test_split_partition's
+    // mi_row >= mi_rows guard returns false -> multiple on root.
+    pt_defaults(&c);
+    c.root_mi_row = 64; c.mi_rows = 64; c.mi_cols = 64;
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    c.root_split = 1; c.child_tot = 1;
+    pt_emit(&c, ci++);
+    // 41: root origin (8,8): update_part_neighs reads left[8]=8 / top[8]=25
+    // -> 64x64 bsl 3 context bits left=1, above=1 -> ctx 15 (N rate 665 ->
+    // root cost 6309); dropping update_part_neighs would leave ctx 12 (6127).
+    pt_defaults(&c);
+    c.root_mi_row = 8; c.root_mi_col = 8;
+    c.root_tot = 3; c.root_shapes[0] = PART_N; c.root_shapes[1] = PART_H; c.root_shapes[2] = PART_V;
+    pt_emit(&c, ci++);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -4841,5 +5495,6 @@ int main(void) {
     emit_part_ctx();
     emit_part_rate();
     emit_part_depth();
+    emit_part_tree();
     return 0;
 }

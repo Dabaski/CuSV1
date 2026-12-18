@@ -27,6 +27,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <assert.h>
+#include <math.h>
 
 #define INLINE inline
 #define AOM_FORCE_INLINE inline
@@ -97,6 +98,10 @@
 #define SKIP_CONTEXTS 3                                   // definitions.h:1313
 #define TX_SIZE_CONTEXTS 3                                // cabac_context_model.h:229
 #define MAX_TX_CATS 4                                     // definitions.h:407 = TX_SIZES 5 - TX_SIZE_CTX_MIN 1
+
+// P3-9b: NSQ skip family constants (definitions.h:248-251).
+#define CONSERVATIVE_OFFSET_0 5
+#define AGGRESSIVE_OFFSET_1 (-10)
 #define TXFM_PARTITION_CONTEXTS ((TX_SIZES - TX_8X8) * 6 - 3)  // definitions.h:1353 = 21
 
 // Non-RTC build defaults (EbConfigMacros.h:89/:214/:191).
@@ -1144,6 +1149,39 @@ typedef struct MdScan {
     bool                 is_child;
 } MdScan;
 
+// P3-9b: the partition-search control structs (md_process.h:420-427, :546-584,
+// :586-595, :823-833), verbatim field names for the extracted skip family and
+// pick_partition / test_split_partition.
+typedef struct NsqPsqTxsCtrls {
+    uint8_t  enabled;
+    uint32_t hv_to_sq_th;
+    uint32_t h_to_v_th;
+} NsqPsqTxsCtrls;
+typedef struct NsqSearchCtrls {
+    bool     enabled;
+    uint32_t sq_weight;
+    uint32_t hv_weight;
+    uint32_t max_part0_to_part1_dev;
+    uint32_t nsq_split_cost_th;
+    uint32_t lower_depth_split_cost_th;
+    uint32_t H_vs_V_split_rate_th;
+    uint32_t non_HV_split_rate_th;
+    uint32_t rate_th_offset_lte16;
+    uint32_t component_multiple_th;
+    uint8_t  psq_txs_lvl;
+    uint8_t  sub_depth_block_lvl;
+} NsqSearchCtrls;
+typedef struct DepthEarlyExitCtrls {
+    uint16_t split_cost_th;
+    uint16_t early_exit_th;
+} DepthEarlyExitCtrls;
+typedef struct SkipSubDepthCtrls {
+    uint8_t enabled;
+    uint8_t max_size;
+    int     quad_deviation_th;
+    uint8_t coeff_perc;
+} SkipSubDepthCtrls;
+
 // ModeDecisionContext (md_process.h), the consumed fields for the P3-1 rows.
 typedef struct ModeDecisionContext {
     MdRateEstimationContext* md_rate_est_ctx;
@@ -1156,6 +1194,16 @@ typedef struct ModeDecisionContext {
     uint8_t                  redundant_blk;      // P3-9a: update_redundant gate
     uint8_t                  encoder_bit_depth;  // P3-9a: used_10bit_at_mds3 input
     uint8_t                  skip_intra;         // P3-9a: do_md_recon input
+    // P3-9b: partition-tree search windows (md_process.h:1122, :1145-1146,
+    // :1153, :1210, :1257, :1289-1290).
+    SkipSubDepthCtrls        skip_sub_depth_ctrls;
+    NsqSearchCtrls           nsq_search_ctrls;
+    DepthEarlyExitCtrls      depth_early_exit_ctrls;
+    NsqPsqTxsCtrls           nsq_psq_txs_ctrls;
+    bool                     pred_depth_only;
+    uint32_t                 parent_cost_bias;
+    uint16_t                 min_nz_h;
+    uint16_t                 min_nz_v;
     struct {
         uint8_t enabled;
     } inter_intra_comp_ctrls;                    // P3-9a: do_md_recon input
@@ -1455,17 +1503,40 @@ static INLINE int8_t av1_ref_frame_type(const MvReferenceFrame* const rf) {
 //     hooks).
 // ---------------------------------------------------------------------
 extern BlockGeom p3rd_part_geom;
+extern BlockGeom p3rd_part_node_geom[21];  // P3-9b: per-node geoms (flat tree)
 void p3rd_part_reset_params(int arm);
 void p3rd_part_init_block(int mi_row, int mi_col, int shape, int blk_idx_mds);
 int  p3rd_part_skip_nsq(int shape, int nsi);
 void p3rd_part_faster_nsq(int is_child);
 int  p3rd_part_update_redundant(int nsi);
-void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col);
+void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col,
+                            int node_mds_idx);
 void p3rd_part_update_neigh(int shape, int nsi);
 void p3rd_part_copy_neigh(int src_idx, int dst_idx, int bsize, int mi_row, int mi_col);
 
+// P3-9b: the extracted skip family / tree bodies are defined in
+// svt_p3rd_gen.c (included after this header); declare them for the shims.
+static bool update_skip_nsq_based_on_split_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                                const PC_TREE* const pc_tree, const MdScan* const mds);
+static bool update_skip_nsq_based_on_sq_recon_dist(ModeDecisionContext* ctx, const PC_TREE* const pc_tree);
+static uint8_t update_skip_nsq_shapes(ModeDecisionContext* ctx, const PC_TREE* const pc_tree);
+static bool update_skip_nsq_based_on_sq_txs(ModeDecisionContext* ctx, const PC_TREE* const pc_tree);
+static bool eval_sub_depth_skip_cond1(ModeDecisionContext* ctx, const PC_TREE* const pc_tree);
+static void md_update_all_neighbour_arrays_multiple(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                                    PC_TREE* pc_tree);
+static bool test_split_partition(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                 MdScan* mds, PC_TREE* pc_tree, int mi_row, int mi_col);
+bool svt_aom_pick_partition(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds,
+                            PC_TREE* pc_tree, int mi_row, int mi_col);
+
 static const BlockGeom* get_blk_geom_mds(const BlockGeom* blk_geom_table, uint32_t bidx_mds) {
-    (void)blk_geom_table; (void)bidx_mds;
+    (void)blk_geom_table;
+    // P3-9b: the flat tree assigns mds_idx = node * 32; the per-node geom
+    // table carries the node's square size (pixel sq_size, utility.c:257).
+    // Section 17 rows leave p3rd_part_node_geom zeroed -> fall back to the
+    // row's single geom (p3rd_part_geom).
+    const uint32_t node = bidx_mds / 32u;
+    if (node < 21u && p3rd_part_node_geom[node].bsize != 0) return &p3rd_part_node_geom[node];
     return &p3rd_part_geom;
 }
 static void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionContext* ctx) {
@@ -1489,10 +1560,20 @@ static void init_block_data(PictureControlSet* pcs, ModeDecisionContext* ctx, co
     if (ctx->blk_ptr) ctx->blk_ptr->mds_idx = (uint16_t)blk_idx_mds;
     p3rd_part_init_block(mi_row, mi_col, (int)shape, (int)blk_idx_mds);
 }
+// P3-9b: get_skip_processing_nsq_block (:10279-10295) is the four-arm
+// wrapper over the extracted helpers; the shim records the call (the
+// Section 17/18 call-digest tag 3) and then runs the real arms. Section 17
+// rows keep sq_weight = ~0 and all other controls 0, so the real arms return
+// false exactly like the P3-9a record-only stub did; Section 18 rows enable
+// the controls.
 static bool get_skip_processing_nsq_block(PictureControlSet* pcs, ModeDecisionContext* ctx,
                                           const PC_TREE* const pc_tree, const MdScan* const mds) {
-    (void)pcs; (void)pc_tree; (void)mds;
-    return p3rd_part_skip_nsq((int)ctx->shape, 0) != 0;
+    p3rd_part_skip_nsq((int)ctx->shape, 0);
+    if (update_skip_nsq_based_on_split_rate(pcs, ctx, pc_tree, mds)) return true;
+    if (update_skip_nsq_based_on_sq_txs(ctx, pc_tree)) return true;
+    if (update_skip_nsq_based_on_sq_recon_dist(ctx, pc_tree)) return true;
+    if (update_skip_nsq_shapes(ctx, pc_tree)) return true;
+    return false;
 }
 static void faster_md_settings_nsq(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                                    const bool is_child) {
@@ -1505,12 +1586,12 @@ static bool update_redundant(PictureControlSet* pcs, ModeDecisionContext* ctx, P
 }
 static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
                             const MdScan* const mds, EbPictureBufferDesc* input_pic) {
-    (void)pcs; (void)pc_tree; (void)mds; (void)input_pic;
+    (void)pcs; (void)pc_tree; (void)input_pic;
     const int      mi_row  = (int)(ctx->blk_org_y >> MI_SIZE_LOG2);
     const int      mi_col  = (int)(ctx->blk_org_x >> MI_SIZE_LOG2);
     const int      shape   = (int)ctx->shape;
     const uint32_t blk_idx = (uint32_t)(ctx->blk_ptr - ctx->md_blk_arr_nsq);
-    p3rd_part_encode_block(ctx, (int)blk_idx, shape, mi_row, mi_col);
+    p3rd_part_encode_block(ctx, (int)blk_idx, shape, mi_row, mi_col, (int)mds->mds_idx);
 }
 static void md_update_all_neighbour_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_TREE* pc_tree,
                                            Part shape, int nsi) {

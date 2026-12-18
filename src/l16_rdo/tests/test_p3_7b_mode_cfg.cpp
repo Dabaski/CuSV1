@@ -409,9 +409,9 @@ TEST_CASE("P3-7b expected_p3rd prefix chain is intact") {
     // Section 15 only, and P3-8a appends Section 16 (the 7 cfl_* tags). The
     // 412-row prefix is pinned by the other P3 replay cases; this case pins
     // the appended tag sizes and the section order. P3-9a appends Section 17
-    // (part_ctx, part_rate, part_depth).
+    // (part_ctx, part_rate, part_depth); P3-9b appends Section 18 (part_tree).
     REQUIRE(gLoaded);
-    CHECK(gRows.byTag.size() == 32);
+    CHECK(gRows.byTag.size() == 33);
     CHECK(gRows.byTag["mode_cfg"].size() == 118);
     CHECK(gRows.byTag["coeff_lvl"].size() == 36);
     CHECK(gRows.byTag["cfl_alpha"].size() == 256);
@@ -424,6 +424,7 @@ TEST_CASE("P3-7b expected_p3rd prefix chain is intact") {
     CHECK(gRows.byTag["part_ctx"].size() == 10);
     CHECK(gRows.byTag["part_rate"].size() == 47);
     CHECK(gRows.byTag["part_depth"].size() == 34);
+    CHECK(gRows.byTag["part_tree"].size() == 42);
     CHECK(gRows.byTag["tx_cdf"].size() == 4);
     CHECK(gRows.byTag["full_tx"].size() == 27);
 }
