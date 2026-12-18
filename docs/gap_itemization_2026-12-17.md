@@ -301,6 +301,19 @@
 > 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
 > 91,495/1,021 diff 0 (44,628/72,782 prefixes identical); 21 .obu + 10 raws
 > clean. Not a coverage ledger move; A4 unported >= 6,328 nb -> P3-9/P3-10.**
+> **UPDATE 22 (2026-12-18, morning): P3-9a 66765be landed partition search
+> foundations (new src/l6_pipeline/md_partition.{h,cpp} +353 nb +
+> test_p3_9_partition.cpp; pipeline::mdp::updatePartNeighs + testDepth
+> verbatim with PartCallbacks walls; golden_p3rd Section 17 = 91 rows:
+> part_ctx 10, part_rate 47, part_depth 34; expected_p3rd 91,495/1,021 ->
+> 100,566/1,112 B sha 001F1E0D...; RED LNK2019 x2 + 2 hand-written
+> part_rate pins wrong; GREEN 4/4 / 958, l6 423/423 / 562,290, ctest 20/20
+> @ 375.19 s; 26/26 mutations). Cumulative P3 added non-test src lines
+> 3,644 of >= 9,619 nb A4; remainder >= 5,975 nb. At 66765be
+> (Lead-verified): GATE 920,805/442 diff 0; golden_rdo 665,380/6,586 diff 0;
+> golden_p2search 60,034/665 diff 0; golden_p3rd 100,566/1,112 diff 0;
+> 21 .obu + 10 raws clean. Not a coverage ledger move; A4 unported >= 5,975
+> nb -> P3-9b/P3-10.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

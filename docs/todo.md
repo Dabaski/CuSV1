@@ -8202,6 +8202,85 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   + P3-7b 758 + P3-8a 395); remainder >= 6,328 nb. P3-9 partition search
   in flight (P3-9a foundations + P3-9b split/pick); next P3-9 -> P3-10
   switch-over + deliberate re-baseline -> P4 -> P5 -> P6 -> P7.
+  P3-9a 66765be LANDED partition search foundations: 14 files +2,238/-10;
+  new src/l6_pipeline/md_partition.h (149 lines), md_partition.cpp (204),
+  tests/test_p3_9_partition.cpp (388 non-blank); +353 nb (h 149, cpp 204;
+  307 non-blank); no md_core change; CMakeLists +3/-2. pipeline::mdp::
+  updatePartNeighs = update_part_neighs (product_coding_loop.c:10638-10650)
+  over ctx leaf_partition_na ring via cl::naLeftPtrPu/naTopPtrPu
+  (neighbor_arrays.h:194-200, 4-px PU granularity; INVALID_NEIGHBOR_DATA
+  0xFF -> 0); pipeline::mdp::testDepth = test_depth (:10788-10933)
+  verbatim over PartCtx/PartTree/PartScan/PartBlk (shape-set loop, validity/
+  boundary gates, shape_block_cnt decrement incl. H4/V4 3*quarter_step,
+  ns_blk_offset_md/ns_blk_offset_128_md, partitionRateCost, partitionMiOffset
+  per-nsi origin, RDCOST(lambda, part_rate, 0) + sum(cost), parent-rdc early
+  exit with tested_blk set before break, mid-shape break, strict-< update,
+  copy_neigh_arrays save/restore via copied_neigh_arrays,
+  md_update_all_neighbour_arrays on nsi+1<shape_block_cnt, params_status==1
+  reset arm select, 8-bit vs 10-bit-at-MDS3 lambda fold, redundant_blk/
+  update_redundant gate); PartCallbacks walls (resetParams, initBlock,
+  skipProcessingNsq, fasterMdSettingsNsq, updateRedundant, encodeBlock,
+  updateAllNeighbourArrays, copyNeighbourArrays). Golden_p3rd Section 17 =
+  3 tags / 91 rows appended: part_ctx 10, part_rate 47, part_depth 34;
+  expected_p3rd 91,495/1,021 -> 100,566 B/1,112 rows (91,495-byte prefix
+  byte-identical) sha 001F1E0D...41B42A; extract_p3rd.ps1 +22 (12 verbatim
+  extracts from common_utils.c/.h, rd_cost.c, full_loop.c,
+  product_coding_loop.c); svt_p3rd_gen.c 480,948 -> 499,790 B (+397 LF);
+  p3rd_shims.h 64,076 -> 72,809 B (+176/-1); main_p3rd.c 194,117 -> 220,402
+  B (+576); row-count tests 29 -> 32 tags. RED: test added before
+  md_partition.cpp; LNK2019 unresolved pipeline::mdp::updatePartNeighs /
+  pipeline::mdp::testDepth + LNK1120: 2; first complete build had 2
+  hand-written part_rate pins wrong (used 128x128 table for 64x64 bottom;
+  ctx 12 vs 15; measured 746 = 300+15*29+11, 665 = 200+15*31), pins fixed
+  -> 4/4 green. GREEN P3-9a 4/4 / 958; l6 423/423 / 562,290 (was
+  419/561,326); l16 P3 filter 11/11 / 16,032; full ctest 20/20 @ 375.19 s
+  (pipeline 70.31 s, l16_rdo 1.10 s). Mutations 26/26 killed (-tc=*P3-9a*):
+  M1 above INVALID fallback; M2 left ctx uses above byte; M3 left/top ring
+  arrays swapped; M4 params_status gate inverted; M5 allintra/rtc arm swap;
+  M6 copy_neigh_arrays tot_shapes>2 -> >3; M7 hbs >>1 -> >>2; M8 right-
+  boundary exemption; M9 shape_block_cnt decrement; M10 H4 quarter_step
+  3->2; M11 10-bit pd_pass==1 -> 0; M12 lambda select; M13 block-cost
+  accumulation; M14 early-exit gate; M15 early-exit >= -> > AND strict-<
+  update -> <= (row 30 partition); M16 tested_blk set after early-exit;
+  M17 redundant_blk gate; M18 nsi gate < -> <=; M19 copied_neigh_arrays
+  save gate; M20 128 offset table; M21 I_SLICE faster gate; M22 NSQ shape
+  gate; M23 restore-copy nsi 0 -> 1; M24 partition ctx left/above swapped
+  (md_core.cpp); M25 boundary arm swapped (md_core.cpp); M26 128 vert arm
+  (md_core.cpp). Equivalent-mutant note: flipping only early-exit >= -> >
+  or only update < -> <= survives; tie pinned jointly (combined M15 killed
+  by row 30); M3 first x/y-swap variant was C4100 warning-as-error build
+  failure replaced. Deviations: (1) partition rate tables and child costs
+  are deterministic fixtures (real default-CDF-derived partition rate
+  family pinned by l16 rate_est tests, wired P3-10); (2) NSQ skip family,
+  update_redundant, neighbour-array updates and sig_deriv trio are
+  record-only callbacks in Section 17 (skip family pinned by A4D S2, config
+  by P3-7b); wiring P3-9b; (3) blk_geom_mds 64-entry table folded to the
+  row's single BlockGeom; init_block_data stubbed to its partition-
+  observable subset (blk_org_x/y, shape, blk_ptr->mds_idx); (4)
+  svt_aom_do_md_recon extracted verbatim and re-derived in replay via
+  l16_rdo::doMdRecon; hbd_md is the pinned 0 SVT_EFFECTIVE_HBD_MD fold
+  (P4-10); (5) PartCtx::slice_type uses reference SliceType ordinal (B=0,
+  I=1); older l6 carriers use other folds; (6) 8x8 boundary rows not
+  exercised (reference asserts bsize != BLOCK_8X8 there); (7) tie
+  semantics. Lead re-verified at 66765be: GATE 920,805/442 diff 0;
+  golden_rdo 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0;
+  golden_p3rd 100,566/1,112 diff 0 (91,495 prefix vs 7fc81f1 identical);
+  21 .obu + 10 raws clean. Cumulative P3 added non-test src lines 3,644
+  (3,291 + 353); remainder >= 5,975 nb. P3-9b NOT started: full-MD
+  test_split_partition (79 nb) + svt_aom_pick_partition (42) +
+  from_part_to_shape + md_update_all_neighbour_arrays_multiple (~19) +
+  eval_sub_depth_skip_cond1 + real NSQ/neighbour callbacks; PD0/LPD1 arms
+  (78 + 46 + 91+16 + 44) deferred to P4; plan (a) extract, (b) PartTree
+  split[4] + block_data/tested_blk windows + PartScan split[4] +
+  parent_cost_bias/split_cost_th/early_exit_th/use_accurate_part_ctx/
+  split_flag + copied_neigh_arrays&&split_flag restore, (c) bind real NSQ
+  skip family + md_update_all_neighbour_arrays(_multiple), (d) Section 17
+  part_tree rows + replay + ~10-14 mutations, est ~350-450 nb. P3-10
+  switch-over in flight (PinStage0 arm -> MDS1..MDS3 fullLoopCore + TX
+  search + productFullModeDecision + bindRealFullLoopLeaves; n8_w/n8_h
+  >>2 fix + re-baseline; expected_rdo Sections 14-15 + cmp 16/17 +
+  pi_seg; new dtrace9; artifacts + decode gates); P3-10 -> P3-9b -> P4 ->
+  P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

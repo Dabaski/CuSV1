@@ -1052,3 +1052,58 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  clean. Cumulative P3 added non-test src lines 3,291 (2,138 + 758 + 395);
  remainder >= 6,328 nb. P3-9 partition search in flight; next P3-9 ->
  P3-10 switch-over + deliberate re-baseline -> P4 -> P5 -> P6 -> P7.
+ P3-9a LANDED (66765be, 2026-12-18): partition search foundations. New
+ src/l6_pipeline/md_partition.h (149 lines) + md_partition.cpp (204) +
+ tests/test_p3_9_partition.cpp (388 non-blank) + CMake = +353 nb raw added
+ non-test src lines (307 non-blank); no md_core change. pipeline::mdp::
+ updatePartNeighs = update_part_neighs (product_coding_loop.c:10638-10650)
+ over ctx leaf_partition_na ring via cl::naLeftPtrPu/naTopPtrPu
+ (neighbor_arrays.h:194-200, 4-px PU granularity; INVALID_NEIGHBOR_DATA
+ 0xFF -> 0); pipeline::mdp::testDepth = test_depth (:10788-10933) verbatim
+ over PartCtx/PartTree/PartScan/PartBlk (shape-set loop; validity/boundary
+ gates; shape_block_cnt decrement incl. H4/V4 3*quarter_step;
+ ns_blk_offset_md/ns_blk_offset_128_md; partitionRateCost; partitionMiOffset
+ per-nsi origin; RDCOST(lambda, part_rate, 0) + sum(cost); parent-rdc early
+ exit with tested_blk set before break; mid-shape break; strict-< update;
+ copy_neigh_arrays save/restore via copied_neigh_arrays;
+ md_update_all_neighbour_arrays on nsi+1<shape_block_cnt; params_status==1
+ reset arm select; 8-bit vs 10-bit-at-MDS3 lambda fold; redundant_blk/
+ update_redundant gate); PartCallbacks walls (resetParams, initBlock,
+ skipProcessingNsq, fasterMdSettingsNsq, updateRedundant, encodeBlock,
+ updateAllNeighbourArrays, copyNeighbourArrays). Golden_p3rd Section 17 =
+ 3 tags / 91 rows appended: part_ctx 10, part_rate 47, part_depth 34;
+ expected_p3rd 91,495/1,021 -> 100,566 B/1,112 rows (91,495-byte prefix
+ byte-identical) sha 001F1E0D...41B42A; extract_p3rd.ps1 +22 lines / 12
+ verbatim extracts (common_utils.c/.h, rd_cost.c, full_loop.c,
+ product_coding_loop.c); svt_p3rd_gen.c 480,948 -> 499,790 B (+397 LF);
+ p3rd_shims.h 64,076 -> 72,809 B (+176/-1); main_p3rd.c 194,117 -> 220,402
+ B (+576); row-count tests 29 -> 32 tags. RED: test added before
+ md_partition.cpp; LNK2019 unresolved pipeline::mdp::updatePartNeighs /
+ pipeline::mdp::testDepth + LNK1120: 2; first complete build had 2
+ hand-written part_rate pins wrong (used 128x128 table for 64x64 bottom;
+ ctx 12 vs 15; measured 746 = 300+15*29+11, 665 = 200+15*31), pins fixed
+ -> 4/4 green. GREEN P3-9a 4/4 / 958; l6 423/423 / 562,290 (was
+ 419/561,326); l16 P3 filter 11/11 / 16,032; full ctest 20/20 @ 375.19 s
+ (pipeline 70.31 s, l16_rdo 1.10 s). Mutations 26/26 killed (-tc=*P3-9a*).
+ Lead-verified at 66765be: GATE 920,805/442 diff 0; golden_rdo
+ 665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+ 100,566/1,112 diff 0 (91,495 prefix vs 7fc81f1 identical); 21 .obu + 10
+ raws clean. Deviations: (1) partition rate tables + child costs
+ deterministic fixtures (real default-CDF-derived family pinned by l16
+ rate_est tests, wired P3-10); (2) NSQ skip family, update_redundant,
+ neighbour-array updates and sig_deriv trio are record-only callbacks in
+ Section 17 (skip family pinned A4D S2, config P3-7b); wiring P3-9b; (3)
+ blk_geom_mds 64-entry table folded to the row's single BlockGeom;
+ init_block_data stubbed to its partition-observable subset; (4)
+ svt_aom_do_md_recon extracted verbatim and re-derived in replay via
+ l16_rdo::doMdRecon; hbd_md = pinned 0 SVT_EFFECTIVE_HBD_MD fold (P4-10);
+ (5) PartCtx::slice_type uses reference SliceType ordinal (B=0, I=1);
+ (6) 8x8 boundary rows not exercised; (7) tie semantics: flipping only
+ early-exit >= -> > or only update < -> <= survives, tie pinned jointly
+ (combined M15 killed by row 30). Cumulative P3 added non-test src lines
+ 3,644; remainder >= 5,975 nb. P3-9b scope accepted: full-MD
+ test_split_partition + svt_aom_pick_partition + from_part_to_shape +
+ md_update_all_neighbour_arrays_multiple + eval_sub_depth_skip_cond1 +
+ real NSQ/neighbour callbacks (PD0/LPD1 arms deferred to P4; P3-9a Section
+ 17 rows stay additive). P3-10 switch-over in flight; next P3-10 ->
+ P3-9b -> P4 -> P5 -> P6 -> P7.

@@ -473,6 +473,22 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   identical), 21 .obu + 10 raws clean. Cumulative P3 3,291 added non-test
   src lines; remainder >= 6,328 nb. P3-9 partition search in flight; resume
   P3-9 -> P3-10 switch-over + deliberate re-baseline.
+  P3-9a 66765be landed: partition search foundations (new
+  src/l6_pipeline/md_partition.{h,cpp} + test_p3_9_partition.cpp, +353 nb;
+  updatePartNeighs + testDepth verbatim with PartCallbacks walls;
+  golden_p3rd Section 17 = 91 rows: part_ctx 10, part_rate 47, part_depth
+  34; expected_p3rd 91,495/1,021 -> 100,566/1,112 sha 001F1E0D...; RED
+  LNK2019 x2 + 2 hand-written part_rate pins wrong; GREEN 4/4 / 958, l6
+  423/423 / 562,290, ctest 20/20 @ 375.19 s, 26/26 mutations; deviations:
+  deterministic partition fixtures, record-only NSQ/sig callbacks, folded
+  blk_geom_mds, doMdRecon re-derivation, SliceType ordinal, 8x8 boundary
+  unexercised, tie semantics). At 66765be (Lead-verified): GATE 920,805/442,
+  golden_rdo 665,380/6,586, p2search 60,034/665, golden_p3rd 100,566/1,112
+  (91,495 prefix vs 7fc81f1 identical), 21 .obu + 10 raws clean. Cumulative
+  P3 3,644 added non-test src lines; remainder >= 5,975 nb. P3-9b scope:
+  full-MD test_split_partition + pick_partition + tree recursion + real
+  NSQ/neighbour wiring (PD0/LPD1 -> P4). P3-10 switch-over in flight; resume
+  P3-10 -> P3-9b -> P4.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

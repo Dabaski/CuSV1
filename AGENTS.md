@@ -1163,7 +1163,44 @@ ceiling, not a working encoder.
   prefixes identical; 24,183-chain); 21 .obu + 10 raws clean. Cumulative P3
   added non-test src lines 3,291 (2,138 + 758 + 395); remainder >= 6,328
   nb. NEXT: P3-9 partition search -> P3-10 switch-over + re-baseline; then
-  P4/P5/P6/P7.
+  P4/P5/P6/P7. P3-9a 66765be LANDED partition search foundations: new
+  src/l6_pipeline/md_partition.{h,cpp} (h 149, cpp 204 = +353 nb) +
+  test_p3_9_partition.cpp (388 non-blank) + CMake; pipeline::mdp::
+  updatePartNeighs (product_coding_loop.c:10638-10650) + testDepth
+  (:10788-10933) verbatim over PartCtx/PartTree/PartScan/PartBlk with
+  PartCallbacks walls (resetParams, initBlock, skipProcessingNsq,
+  fasterMdSettingsNsq, updateRedundant, encodeBlock, updateAllNeighbourArrays,
+  copyNeighbourArrays). Golden_p3rd Section 17 = 3 tags / 91 rows (part_ctx
+  10, part_rate 47, part_depth 34); expected_p3rd 91,495/1,021 -> 100,566 B
+  /1,112 rows (91,495 prefix identical) sha 001F1E0D...41B42A; gen
+  svt_p3rd_gen.c 480,948 -> 499,790 B (+397 LF); p3rd_shims.h 72,809 B;
+  main_p3rd.c 220,402 B. RED LNK2019 updatePartNeighs/testDepth + LNK1120:
+  2; first complete build 2 hand-written part_rate pins wrong (128x128
+  table for 64x64 bottom; ctx 12 vs 15; measured 746 = 300+15*29+11, 665 =
+  200+15*31); fixed -> 4/4 green. GREEN 4/4 / 958; l6 423/423 / 562,290;
+  l16 P3 filter 11/11 / 16,032; ctest 20/20 @ 375.19 s; 26/26 mutations
+  (combined M15 tie; equivalents documented). Deviations: partition rate
+  tables + child costs deterministic fixtures (real family wired P3-10);
+  NSQ/update_redundant/neighbour/sig_deriv callbacks record-only until
+  P3-9b; blk_geom_mds folded; doMdRecon re-derived via l16_rdo::doMdRecon;
+  SliceType ordinal B=0/I=1; 8x8 boundary unexercised; tie semantics. At
+  66765be (Lead-verified): GATE 920,805/442 diff 0; golden_rdo
+  665,380/6,586 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+  100,566/1,112 diff 0; 21 .obu + 10 raws clean. Cumulative P3 added
+  non-test src lines 3,644; remainder >= 5,975 nb. P3-9b scope accepted:
+  full-MD test_split_partition + svt_aom_pick_partition + from_part_to_shape
+  + md_update_all_neighbour_arrays_multiple + eval_sub_depth_skip_cond1 +
+  real NSQ/neighbour callbacks; PD0/LPD1 arms -> P4; P3-9a Section 17 rows
+  stay additive. P3-10 switch-over in flight (PinStage0 arm ->
+  MDS1..MDS3 fullLoopCore + performTxPartitioning/searchDctDctOnly +
+  productFullModeDecision + bindRealFullLoopLeaves; av1LambdaAssignMd
+  lambda; n8_w/n8_h >>2 fix + re-baseline fc_txsz/fc_txsz_wrap/full_tx 4,5;
+  expected_rdo Sections 14-15 30 rows + cmp 16/17 + pi_seg expected to
+  move; pure-SVT Sections 1-13,16 byte-identical; new dtrace9 rows;
+  searched artifacts + recon raws + all decode gates regenerated under
+  ffmpeg 8.0.1 + libaom; GATE + expected_p2search + keyframes/forced
+  structural_inter_64* expected unchanged). NEXT: P3-10 -> P3-9b -> P4 ->
+  P5 -> P6 -> P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place
