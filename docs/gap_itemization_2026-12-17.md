@@ -379,6 +379,23 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 30 (2026-12-18, noon): P4-3b slice 4 63f6f4f landed carried-state
+> emission for the single-leaf artifacts A, C, C2 + G2 cmp 16/17 re-baseline.
+> ALL TEN searched artifacts (A, B, C, C2, D, D2, E, E2, F1, F2) are now
+> carried-state TX_MODE_SELECT streams (the P3-10 handoff note that TX_64X64
+> needed an emission-domain fix was wrong: the full-loop quant is already in
+> the compacted 32x32 token domain). Re-baseline: A 201->194 B 32FA4A99...,
+> C 218->211 B 9C2EE299..., C2 219->212 B 9A80DB6A...; raws B3101849.../
+> B63A201D.../A663B7F4...; expected_rdo 672,981 -> 672,983 B sha CC0AE101...
+> (2 rows: cmp 16 line 6518, cmp 17 line 6551); G2 cmp 16/17 hybrid
+> constants updated; matrix doc A-12/14/15; 26 other .obu + 14 other raws +
+> 9 keyframes + forced unchanged; l19 28/28 / 82,592; ctest 21/21 @
+> 382.52 s; +187 nb -> cumulative P4 3,665 nb. FINDING confirmed: old
+> fixed-chain raw != full-RD recon (1,999/6,144); right-column +/-1
+> MD-predictor finding stands for P4-3c (task-69, in flight). Not a
+> coverage-ledger move; A4 unported >= 4,817 nb; remaining P4-3b bits
+> txDepth-2/rect TEX/lossless gate + P4-4/P4-6/P4-5/P4-9/P4-10/P4-12.
+
 > **UPDATE 29 (2026-12-18, late morning): P4-3b slice 3 68a919d carried-state
 > emission for D/D2/E/E2/F1/F2 landed (no new emission code; heap carrier ->
 > decideInterGrid2x2 with txModeSelect=1). Re-baseline: obmc 272->225 B,

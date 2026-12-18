@@ -77,7 +77,7 @@ Mode-decision/composition remain project-defined policy.
     l6 walk and l8/l19 assembled TU are byte-identical; the a4b `-Inter 64`
     cell and all nine keyframe artifacts are unchanged.
 - **Inter searched stream, artifact A (P2-10b, 2026-12-17): content 1:1,
-    6/6 planes.** `structural_inter_search64.obu` (201 B: TD + SPS_multi (11 B)
+    6/6 planes.** `structural_inter_search64.obu` (194 B at P4-3b 63f6f4f, was 201 B, sha 32FA4A99...: TD + SPS_multi (11 B)
     + frame-0 OBU (v4 keyframe header) + TD + searched-inter OBU (v4 header,
     allow-high-precision bit set); 64x64 4:2:0 q100; frame 0 = the ecs432 c32
     keyframe walk, frame 1 = the searched decision for the single top-left
@@ -110,7 +110,7 @@ Mode-decision/composition remain project-defined policy.
     unchanged.
 - **Inter searched 3-frame multi-reference + compound stream, artifact C
     (P2-12b, 2026-12-17): content 1:1, 9/9 planes.**
-    `structural_inter_search64_compound.obu` (218 B: TD + SPS_multi
+    `structural_inter_search64_compound.obu` (211 B at P4-3b 63f6f4f, was 218 B, sha 9C2EE299...: TD + SPS_multi
     (enable_masked_compound=1, jnt comp off, order hints off) + frame-0 v5
     keyframe OBU + TD + v5 inter OBU (frame 1) + TD + v5 inter OBU (frame 2);
     64x64 4:2:0 q100; frame 0 = CS4 c32 keyframe walk (slot 0); frame 1 = CS4
@@ -128,7 +128,7 @@ Mode-decision/composition remain project-defined policy.
     and the nine keyframe artifacts are unchanged.
 - **Inter searched 3-frame masked-compound stream, artifact C2 (P2-12d,
     2026-12-17): content 1:1, 9/9 planes.**
-    `structural_inter_search64_masked.obu` (219 B: 3 frames; F0/F1 identical
+    `structural_inter_search64_masked.obu` (212 B at P4-3b 63f6f4f, was 219 B, sha 9A80DB6A...: 3 frames; F0/F1 identical
     to artifact C; 64x64 4:2:0 q100; F2 = 64x64 single leaf
     NEAREST_NEARESTMV LAST+BWDREF MV (0,0)/(0,0), comp_group_idx=1,
     COMPOUND_DIFFWTD type 3, mask_type 0 = DIFFWTD_38 blend of r1/f0, lumaDist

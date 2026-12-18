@@ -34,7 +34,7 @@ grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
 contexts and the luma inter tx-type symbol), the first searched-decision
-two-frame stream (`structural_inter_search64.obu`, 201 B: ME + AMVP/injections
+two-frame stream (`structural_inter_search64.obu`, 194 B at P4-3b 63f6f4f - was 201 B, sha 32FA4A99...: ME + AMVP/injections
 + `mdStage0` + `fastLoopCore` + strict-`<` argmin, v4 headers; frame 1 NEWMV
 with subpel MV (4,-32), its committed recon `inter_search64_recon.raw`),
 the first searched 2x2 grid stream (`structural_inter_search64_g32.obu`,
@@ -44,10 +44,10 @@ txType/EOB/coeff state; four searched 32x32 leaves with neighbour-derived
 AMVP/DRL/mode/ref contexts, its committed recon `inter_search64_g32_recon.raw`,
 sha 30ABD04D...561DD7), and the first
 3-frame multi-reference + compound stream
-(`structural_inter_search64_compound.obu`, 218 B: v5 header, frame 2
+(`structural_inter_search64_compound.obu`, 211 B at P4-3b 63f6f4f - was 218 B, sha 9C2EE299...: v5 header, frame 2
 NEAREST_NEARESTMV compound AVERAGE LAST+BWDREF, its committed recon
 `inter_search64_compound_recon.raw`), and the decoded group-1 masked-compound
-stream (`structural_inter_search64_masked.obu`, 219 B: frame 2
+stream (`structural_inter_search64_masked.obu`, 212 B at P4-3b 63f6f4f - was 219 B, sha 9A80DB6A...: frame 2
 COMPOUND_DIFFWTD LAST+BWDREF, comp_group_idx=1, mask_type 0, its committed
 recon `inter_search64_masked_recon.raw`), and the decoded OBMC motion-mode
 stream (`structural_inter_search64_obmc.obu`, 225 B at P4-3b 68a919d - was 272 B; now a carried-state stream, sha 477738F3...: frame 1 split-36/18
