@@ -257,6 +257,41 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-4 multi-tile (2026-12-18, `5649b5a`).** Uniform multi-tile
+    keyframes: **`structural_keyframe_128x128_tiles2.obu`** (4,278 B; 128x128
+    4:2:0 q100, 2x1 tiles = two 64x128 tiles; cols_log2=1/rows_log2=0; tile id
+    1; 2-byte minus1; one 2-byte LE prefix; recon
+    `keyframe_128x128_tiles2_recon.raw` 24,576 B) and
+    **`structural_keyframe_256x128_tiles4.obu`** (8,643 B; 256x128 4:2:0
+    q100, 2x2 tiles = four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3;
+    three 2-byte LE prefixes; recon `keyframe_256x128_tiles4_recon.raw`
+    49,152 B). Tile config: `StreamConfig`/`FrameConfig`
+    `tileColsLog2`/`tileRowsLog2`, `Av1GpuCfg` tail `tile_cols_log2`/
+    `tile_rows_log2`, CLI `--tiles CxR` (power-of-two; 1x1 == single-tile
+    path); `validateTileConfig` port of `get_tile_limits` (:2450-2467):
+    4096-px tile width, 2304-SB tile area/min-tiles, 64x64 grid, 128 tiles;
+    non-pow2 uniform layouts refused. Header: `tile_info` uniform flag,
+    cols/rows unary, tile id, 2-bit `tile_size_bytes_minus_1` from max
+    NON-LAST tile size. OBU: reference packetizer `OBU_FRAME` single tile
+    group (`svt_aom_write_frame_header_av1` :3843-3918): frame header +
+    [1-byte tile group header 0x00 when >1 tile] + raster tiles, non-last
+    size-1 LE prefixes, last raw; no separate `OBU_TILE_GROUP`. l6
+    `keyframeUniformTiles` + `encodeFrameKeyframeTilesQ`: per-tile writer,
+    fresh default `EcFrameContext`, tile-local pAbove/pLeft + NA resets,
+    tile-relative prediction availability. Multi-tile is single-frame
+    still-picture only (`gop_size==1`, W/H multiples 64; F0/F1 with tiles
+    refused; `--tiles` with multi-frame exits 4). New `golden_p4tile`
+    (8 rows / 9,934 B, sha `387accfb...`; 1-byte vs 2-byte prefix arms,
+    255/256 boundary, last-tile exclusion, 1x2/2x1/2x2, 192x128 odd-SB).
+    Decodes under ffmpeg 8.0.1 **libdav1d** as 1 frame yuv420p 0 differing and
+    **libaom-av1** identical 0 differing; gates `-Tiles2 64` / `-Tiles4 64`
+    exit 0, 3 CONTENT 1:1 each; matrix **52/52 PASS** (A 25, B 24, ST 3; new
+    A-24/A-25 + 5 B rows); artifacts total **33 `.obu` + 21 raws**. RED/M1-M2:
+    compile C2039/C3861 + golden-missing runtime; big-endian size prefix ->
+    l8 12 failed, libdav1d AND libaom drop frame exit 69 ("Invalid data
+    found"); hasLeft=px>0 -> l6 tile1 REQUIRE(2367==2365), decoded recon
+    differs 12,040/24,576 first at tile boundary offset 64. GREEN: l8 57/57 /
+    11,290; l6 436/436 / 880,405; cli 17/17 / 539,150.
 - **P4-6 F1 (2026-12-18, `4c8d63b`).** First decoder-verified **low-delay P**
     multi-frame stream: `structural_f1_4frame.obu` (267 B; keyframe + 3 searched
     full-RD inter frames; TU0 165, TU1 29, TU2 48, TU3 25) +

@@ -29,7 +29,7 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Thirty-one committed `.obu` artifacts - nine
+filtering and utility modules. Thirty-three committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
@@ -108,15 +108,24 @@ byte-identical) and matrix rows A-22/B-04/B-05 (matrix **42/42 PASS**);
 frames 12/12 planes 1:1 by libdav1d and libaom-av1), `golden_p4rps_f1`
 (435 B / 11 rows), `--gop N` session/CLI, mandatory CDF counter reset on
 reference-frame save, and matrix rows A-23/B-06/B-07 (matrix **45/45 PASS**);
-total committed artifacts are now **31 .obu + 19 raw**. It is
-still a **single-frame-keyframe / multi-frame all-intra / low-delay-P path**
+**P4-4** (5649b5a) added uniform multi-tile keyframes:`structural_keyframe_128x128_tiles2.obu` (4,278 B, 128x128 2 tile columns = two
+64x128 tiles, `keyframe_128x128_tiles2_recon.raw` 24,576 B) and
+`structural_keyframe_256x128_tiles4.obu` (8,643 B, 256x128 2x2 tiles,
+`keyframe_256x128_tiles4_recon.raw` 49,152 B), the `golden_p4tile` oracle
+(8 rows / 9,934 B; tile_info bits + 1/2-byte size prefixes + 255/256
+boundary + last-tile exclusion), `--tiles CxR` / `tileColsLog2`/
+`tileRowsLog2` config + validateTileConfig, per-tile CDF/context walks and
+matrix rows A-24/A-25 + 5 B rows (matrix **52/52 PASS**); total committed
+artifacts are now **33 .obu + 21 raw**. It is
+still a **single-frame-keyframe / multi-frame all-intra / low-delay-P /
+uniform-multi-tile-keyframe path**
 (F1 surface bounded to 64x64 4:2:0 8-bit qp100 30fps): tree shapes are forced (no
 searched partition, vartx beyond 16x16 edges, tx-size or filter-intra
 selection), and multi-frame, full-RD carried-state emission, tile config,
 lossless, 10-bit and rate control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
 header/stream parameterization with a zero-invention oracle reproducing all
 21 artifacts' headers byte-for-byte, and P4-11 the decode conformance matrix
-harness (**45/45 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
+harness (**52/52 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
 "M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,

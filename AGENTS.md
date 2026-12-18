@@ -365,8 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 382.57 s at P4-6 F1 4c8d63b (2026-12-18; Lead full run; author's clean run 381.63 s)**
-  (21/21 @ 382.22 s at P4-6 F0 8e85786; 21/21 @ 383.69 s at P4-3c 6f7fde0; 21/21 @ 382.52 s at P4-3b 63f6f4f; 21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+- **ctest: 21/21 passed, 0 failed, 381.10 s at P4-4 5649b5a (2026-12-18; Lead full run; author's clean run 382.70 s)**
+  (21/21 @ 382.57 s at P4-6 F1 4c8d63b; 21/21 @ 382.22 s at P4-6 F0 8e85786; 21/21 @ 383.69 s at P4-3c 6f7fde0; 21/21 @ 382.52 s at P4-3b 63f6f4f; 21/21 @ 379.31 s at P4-3b 68a919d; 21/21 @ 376.93 s at P4-3b 03c417d; 21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
   21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
@@ -918,6 +918,83 @@ ceiling, not a working encoder.
   all-intra session loop + slot table + RPS header + multi-frame stream/CLI
   (in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile -> P4-7 RA ->
   P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+    P4-4 5649b5a (2026-12-18): uniform multi-tile keyframes + tile config
+  validation + tile_info/tile-group OBU walk (task-76; on 00f0455 docs-p4b,
+  anchored on 4c8d63b code). 24 files +2,185/-65. NEW artifacts:
+  structural_keyframe_128x128_tiles2.obu 4,278 B sha
+  50b51a9f06b71d052d4e66e2392feaa9e9a7da7c2db3ec8aff3f847d84b3a2ce (128x128
+  4:2:0 q100, 2x1 tiles = two 64x128 tiles; cols_log2=1/rows_log2=0; tile id
+  1; 2-byte minus1; one 2-byte LE prefix) + keyframe_128x128_tiles2_recon.raw
+  24,576 B sha 292a46efcb6edcafd32e10064c5a6b5a3bc52dd42d2fe45302deffdc3b8b8c8f;
+  structural_keyframe_256x128_tiles4.obu 8,643 B sha
+  fde30fbbf20f10e40482c4093db2db764699f9a55f3343ee289d6c4546c7a7ef (256x128
+  4:2:0 q100, 2x2 tiles = four 128x64 tiles; cols_log2=1/rows_log2=1; tile id
+  3; 2-byte minus1; three 2-byte LE prefixes) +
+  keyframe_256x128_tiles4_recon.raw 49,152 B sha
+  85b9a83ac869d5ea744adce6ab577d117169d77c124d788bb76d40bd89f17058; totals
+  33 .obu + 21 raws; git diff 4c8d63b 5649b5a -- goldens = ONLY the 4 new
+  binaries (all 31 prior .obu + 19 prior raws byte-identical);
+  expected_primitives.txt untouched. BUILD: StreamConfig.tileColsLog2/
+  tileRowsLog2 + FrameConfig same pair as per-frame override (-1 = cfg) +
+  Av1GpuCfg tail tile_cols_log2/tile_rows_log2 (additive, ABI 0.4.0) +
+  CLI --tiles CxR (power-of-two; 1x1 == single-tile path; 0/0 unchanged).
+  validateTileConfig port of get_tile_limits (:2450-2467) + set_tile_info
+  clamps + uniform count: 4096-px tile width, 2304-SB tile area/min-tiles,
+  64x64 grid, 128 tiles; requested pair must equal effective; non-pow2
+  uniform layouts refused. l7 C3 tiles driven with effective log2 + per-tile
+  sizes; write_tile_info bits: uniform flag, cols/rows unary, tile id (cnt-1
+  over cols+rows bits), 2-bit tile_size_bytes_minus_1 from max NON-LAST tile
+  size. OBU reference packetizer OBU_FRAME single tile group
+  (svt_aom_write_frame_header_av1 :3843-3918): frame header + [1-byte tile
+  group header 0x00 when >1 tile, flag 0] + raster tiles, non-last size-1 LE
+  prefixes in (minus1+1) bytes, last raw; no separate OBU_TILE_GROUP; the
+  1-tile assembleFrameObu/Tu cases refuse effective tile count != 1. l6
+  keyframeUniformTiles + encodeFrameKeyframeTilesQ: full-SB tile surface W/H
+  multiples 64 <= 4096; per-tile writer, fresh default EcFrameContext,
+  tile-local pAbove/pLeft + NA resets, tile-relative prediction availability
+  (hasTop/hasLeft vs tile origin). Session/CLI encodeKeyframeTilesGrid +
+  assembleLegacyTiles: multi-tile is single-frame still-picture only
+  (gop_size==1, W/H multiples 64); F0/F1 with tiles refused at create;
+  --tiles with multi-frame y4m/--gop exits 4. New golden_p4tile
+  expected_p4tile.txt 8 rows / 9,934 B sha
+  387accfbe01fd2d1a1b98735465e17eae3915bf3938dbfaacfa993dbbbf7a331 (1-byte vs
+  2-byte prefix arms, 255/256 boundary, last-tile exclusion, 1x2/2x1/2x2,
+  192x128 odd-SB). RED: compile C2039/C3861 (validateTileConfig/
+  assembleFrameTilesTu; keyframeUniformTiles) + l8 golden-missing runtime
+  RED. MUTATIONS: M1 big-endian tile-size prefix -> l8 replay 12 failed
+  (CHECK(143==1) etc); mutated CLI stream still 4,278 B, libdav1d AND
+  libaom both drop frame 0 B exit 69 ("Invalid data found"); M2 leaf64
+  hasLeft=px>0 -> l6 tile 1 REQUIRE(2367==2365); mutated stream decodes
+  24,576 B but decoded recon differs 12,040/24,576 bytes, first at offset 64
+  (tile boundary). GREEN: l8 57/57 / 11,290 (was 54/54/7,947); l6 436/436 /
+  880,405 (was 434/434/571,999); cli 17/17 / 539,150 (was 15/15/357,214);
+  full ctest 21/21 @ 382.70 s. DECODE: -Tiles2 64 / -Tiles4 64 exit 0, 3
+  CONTENT 1:1 each ("TILES2 CONTENT 1:1: 128x128 2 tile columns (2 tiles)
+  (Y, U, V) all byte-exact"; "TILES4 CONTENT 1:1: 256x128 2x2 tiles (4
+  tiles) (Y, U, V) all byte-exact"); ffmpeg 8.0.1 libdav1d 24,576/49,152 B =
+  1 frame yuv420p 0 differing; libaom-av1 identical 0 differing; ffprobe av1
+  128x128/256x128 yuv420p 1 frame; matrix PASS 52 FAIL 0 SKIP 0 (A 25 /
+  B 24 / ST 3; new A-24/A-25 + 5 B rows); matrix doc regenerated;
+  golden_mdcore unchanged pre-existing 20-row ungated mismatch. GOLDENS:
+  NINE diff 0 - primitives 920,805/442 sha 8F022E82...; rdo 672,983/6,615
+  sha a1d5f09b...; p2search 60,034/665; p3rd 118,071/1,154; p4hdr 1,261/13;
+  p4lvl 2,462/52; p4rps 233/6 d553e50c...; p4rps_f1 435/11 624b924b...; NEW
+  p4tile 8 rows / 9,934 B sha 387accfb.... Lead-verified at 5649b5a: nine
+  goldens diff 0; 33 .obu + 21 raws clean; new obu/raws sizes/shas;
+  -Tiles2 64 / -Tiles4 64 exit 0 3 CONTENT 1:1 each; matrix re-run PASS 52
+  FAIL 0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 381.10 s (Lead full run; author's clean run 382.70 s). NB: non-test
+  src +663 + CMake +5 + tools/cli 53 = 721; tests +731; generator +251;
+  tools +186; matrix doc +10/-2; design doc +201; total +2,185/-65;
+  cumulative P4 non-test src 4,888 + 663 = 5,551 nb. DEVIATIONS:
+  multi-tile keyframes only (full-SB, uniform power-of-two, single still
+  picture, existing forced all-NONE/recursive keyframe tree, 8-bit,
+  420/mono, q1..255); F0/F1 with tiles refused; no separate OBU_TILE_GROUP,
+  no multiple/non-uniform tile groups, large_scale_tile 0; non-pow2 layouts
+  refused (192x128 4 cols, 1280x720 3/4/8 col or 3 row logs); partial-edge
+  frames stay single-tile; prefix arms 2/3 ported but not exercised (1/2 +
+  255/256 boundary + last-tile exclusion pinned); 4096x4096/4096x2560 only
+  validateTileConfig unit-tested. HANDOFF: P4-9 lossless (task-78 in flight)
+  -> P4-10 HBD -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
     P4-6 F1 4c8d63b (2026-12-18): 4-frame low-delay P multi-frame session
   (task-74; first inter frames through the session/CLI). 34 files (28
   modified + 6 new: 2 tests, 2 goldens, main_p4rps_f1.c +
@@ -1066,8 +1143,10 @@ ceiling, not a working encoder.
   raws); now multi-frame all-intra (P4-6 F0 8e85786: 4-frame KEY_FRAME
   session/CLI, gop_size 0) AND low-delay P (P4-6 F1 4c8d63b: 4-frame
   keyframe + 3 searched full-RD inter frames via session/CLI, --gop N,
-  surface 64x64 4:2:0 8-bit qp100 30fps) plus the single-frame keyframe
-  path; no tile config, no lossless/hbd/RC; see the P4 bullet above. The M1 seam
+  surface 64x64 4:2:0 8-bit qp100 30fps), uniform multi-tile
+  keyframes (P4-4 5649b5a: 128x128 2x1 tiles, 256x128 2x2 tiles via
+  --tiles CxR / tileColsLog2/tileRowsLog2) plus the single-frame keyframe
+  path; no lossless/hbd/RC; see the P4 bullet above. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b
   quantizeInvQuantizeAdapter (TX_16X16 only), b702e2e a3 chroma ref-copy at

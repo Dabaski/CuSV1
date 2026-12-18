@@ -379,6 +379,24 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 34 (2026-12-18, evening): P4-4 multi-tile 5649b5a landed uniform
+> power-of-two multi-tile keyframes + tile config/validation + tile_info +
+> single OBU_FRAME tile group. NEW structural_keyframe_128x128_tiles2.obu
+> 4,278 B 50b51a9f... (128x128 2x1 tiles, two 64x128; recon 24,576 B
+> 292a46ef...) + structural_keyframe_256x128_tiles4.obu 8,643 B fde30fbb...
+> (256x128 2x2 tiles, four 128x64; recon 49,152 B 85b9a83a...); totals 33
+> .obu + 21 raws (all 31 prior .obu + 19 prior raws byte-identical); 9
+> goldens diff 0 incl. NEW golden_p4tile 8 rows / 9,934 B sha 387accfb...;
+> -Tiles2 64 / -Tiles4 64 exit 0 3 CONTENT 1:1 each; libdav1d/libaom 1
+> frame 0 differing; matrix PASS 52 (A 25 / B 24 / ST 3; new A-24/A-25 +
+> 5 B rows); l8 57/57 / 11,290; l6 436/436 / 880,405; cli 17/17 / 539,150;
+> ctest 21/21 @ 382.70 s; +663 src + 5 CMake + 53 CLI = 721 added nb ->
+> cumulative P4 5,551 nb. M1 big-endian prefix (libdav1d AND libaom exit 69
+> 'Invalid data found'), M2 hasLeft=px>0 (recon differs 12,040/24,576 first
+> at tile boundary) killed. Not a coverage-ledger move; A4 unported >= 4,154
+> nb. Next: P4-9 lossless (task-78 in flight) -> P4-10 HBD -> P4-7 RA ->
+> P4-12 RC -> P5 -> P6 -> P7.
+
 > **UPDATE 33 (2026-12-18, late afternoon): P4-6 F1 4c8d63b landed the first
 > low-delay P multi-frame session: 4-frame keyframe + 3 searched full-RD
 > inter frames via session/CLI (--gop N 2..255; surface 64x64 4:2:0 8-bit
