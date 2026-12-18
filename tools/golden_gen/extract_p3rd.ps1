@@ -30,6 +30,14 @@ $files = @{
     "inv_transforms.h"     = (Get-Content (Join-Path $src "Codec\inv_transforms.h") -Raw)
     "product_coding_loop.c" = (Get-Content (Join-Path $src "Codec\product_coding_loop.c") -Raw)
     "picture_operators_c.c" = (Get-Content (Join-Path $src "C_DEFAULT\picture_operators_c.c") -Raw)
+    "coefficients.c"       = (Get-Content (Join-Path $src "Codec\coefficients.c") -Raw)
+    "coefficients.h"       = (Get-Content (Join-Path $src "Codec\coefficients.h") -Raw)
+    "encode_txb_ref_c.c"   = (Get-Content (Join-Path $src "C_DEFAULT\encode_txb_ref_c.c") -Raw)
+    "cabac_context_model.c" = (Get-Content (Join-Path $src "Codec\cabac_context_model.c") -Raw)
+    "cabac_context_model.h" = (Get-Content (Join-Path $src "Codec\cabac_context_model.h") -Raw)
+    "md_rate_estimation.c" = (Get-Content (Join-Path $src "Codec\md_rate_estimation.c") -Raw)
+    "md_rate_estimation.h" = (Get-Content (Join-Path $src "Codec\md_rate_estimation.h") -Raw)
+    "entropy_coding.h"     = (Get-Content (Join-Path $src "Codec\entropy_coding.h") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -59,12 +67,26 @@ function Extract-Block([string]$text, [string]$pattern, [string]$label) {
     return @{ body = $body; line = $loc.line }
 }
 
+function Extract-Lines-To([string]$text, [string]$start, [string]$end, [string]$label) {
+    $a = Find-Line $text $start
+    $e = $text.IndexOf($end, $a.idx, [System.StringComparison]::Ordinal)
+    if ($e -lt 0) { throw "end marker not found for $label`: $end" }
+    $body = $text.Substring($a.idx, $e - $a.idx).TrimEnd()
+    return @{ body = $body; line = $a.line }
+}
+
 $out = New-Object System.Text.StringBuilder
 function Emit([string]$s) { [void]$out.AppendLine($s) }
 function Emit-Block([string]$file, [string]$pattern, [string]$label) {
     $r = Extract-Block $files[$file] $pattern $label
     Emit ""
     Emit "// ==== SVT-AV1 $file :$($r.line) - $label (verbatim extract; do not edit) ===="
+    Emit $r.body
+}
+function Emit-Lines-To([string]$file, [string]$start, [string]$end, [string]$label) {
+    $r = Extract-Lines-To $files[$file] $start $end $label
+    Emit ""
+    Emit "// ==== SVT-AV1 $file :$($r.line) - $label (verbatim line-range extract; do not edit) ===="
     Emit $r.body
 }
 
@@ -138,6 +160,72 @@ Emit-Block "rd_cost.c" "void svt_aom_full_cost(PictureControlSet* pcs" "svt_aom_
 # product_coding_loop.c:7980-8033) ----
 Emit-Block "picture_operators_c.c" "uint64_t svt_spatial_full_distortion_kernel_c" "svt_spatial_full_distortion_kernel_c"
 Emit-Block "product_coding_loop.c" "static void calc_scr_to_recon_dist_per_quadrant" "calc_scr_to_recon_dist_per_quadrant"
+
+# ---- P3-2b: the coefficient-cost chain (rd_cost.c:84-474 + :1206-1328) and
+# its token/scan/context dependencies. The default token CDF tables + the
+# coefficient rate estimator build the default rate tables the chain reads.
+# ----
+Emit-Block "definitions.h" "static INLINE int32_t get_msb(uint32_t n) {
+    unsigned long first_set_bit;" "get_msb (MSVC branch)"
+Emit-Block "definitions.h" "static INLINE int32_t clamp(int32_t value, int32_t low, int32_t high)" "clamp"
+Emit-Block "common_utils.c" "const TxSize txsize_sqr_map[TX_SIZES_ALL]" "txsize_sqr_map"
+Emit-Block "common_utils.c" "const int32_t av1_num_ext_tx_set[EXT_TX_SET_TYPES]" "av1_num_ext_tx_set"
+Emit-Block "common_utils.c" "const PredictionMode fimode_to_intradir[FILTER_INTRA_MODES]" "fimode_to_intradir"
+Emit-Block "common_utils.c" "const int32_t ext_tx_set_index[2][EXT_TX_SET_TYPES]" "ext_tx_set_index"
+Emit-Block "inv_transforms.h" "static const int8_t txsize_log2_minus4[TX_SIZES_ALL]" "txsize_log2_minus4"
+Emit-Block "common_utils.h" "static INLINE TxSetType get_ext_tx_set_type" "get_ext_tx_set_type"
+Emit-Block "common_utils.h" "static INLINE int32_t get_ext_tx_types" "get_ext_tx_types"
+Emit-Block "common_utils.h" "static INLINE int32_t get_ext_tx_set(" "get_ext_tx_set"
+Emit-Block "common_utils.h" "static INLINE uint8_t* set_levels" "set_levels"
+Emit-Block "common_utils.h" "static INLINE int get_txb_bwl" "get_txb_bwl"
+Emit-Block "common_utils.h" "static INLINE int get_txb_wide" "get_txb_wide"
+Emit-Block "common_utils.h" "static INLINE int get_txb_high" "get_txb_high"
+Emit-Block "entropy_coding.h" "static INLINE int get_eob_pos_token" "get_eob_pos_token"
+Emit-Block "entropy_coding.h" "static INLINE TxSize get_txsize_entropy_ctx" "get_txsize_entropy_ctx"
+Emit-Block "coefficients.h" "static const int nz_map_ctx_offset_1d[32]" "nz_map_ctx_offset_1d"
+Emit-Block "coefficients.h" "static const int32_t tx_size_2d[TX_SIZES_ALL + 1]" "tx_size_2d"
+Emit-Block "coefficients.h" "static inline const ScanOrder* get_scan_order" "get_scan_order"
+Emit-Block "coefficients.h" "static INLINE int get_lower_levels_ctx_eob" "get_lower_levels_ctx_eob"
+Emit-Block "coefficients.h" "static AOM_FORCE_INLINE int get_br_ctx_eob" "get_br_ctx_eob"
+Emit-Block "coefficients.h" "static AOM_FORCE_INLINE int get_br_ctx(" "get_br_ctx"
+Emit-Block "coefficients.h" "static INLINE int get_padded_idx" "get_padded_idx"
+Emit-Block "coefficients.h" "static AOM_FORCE_INLINE int get_nz_mag" "get_nz_mag"
+Emit-Block "coefficients.h" "static AOM_FORCE_INLINE int get_nz_map_ctx_from_stats" "get_nz_map_ctx_from_stats"
+Emit-Block "coefficients.h" "static AOM_FORCE_INLINE int get_lower_levels_ctx(" "get_lower_levels_ctx"
+Emit-Block "coefficients.c" "const int tx_type_to_scan_index[TX_TYPES]" "tx_type_to_scan_index"
+Emit-Lines-To "coefficients.c" "static const int8_t eb_av1_nz_map_ctx_offset_4x4[16]" "const uint8_t me_idx_85_8x8_to_16x16_conversion[64]" "nz_map_ctx_offset LUT (through the pointer array)"
+Emit-Lines-To "coefficients.c" "ScanOrder eb_av1_scan_orders[TX_SIZES_ALL][3];" "void svt_aom_init_iscan(void)" "scan pools + shared orders"
+Emit-Block "coefficients.c" "void svt_aom_init_iscan(void)" "svt_aom_init_iscan"
+Emit-Block "encode_txb_ref_c.c" "static INLINE int get_nz_map_ctx(" "get_nz_map_ctx"
+Emit-Block "encode_txb_ref_c.c" "void svt_av1_get_nz_map_contexts_c(" "svt_av1_get_nz_map_contexts_c"
+Emit-Block "md_rate_estimation.h" "static const int use_inter_ext_tx_for_txsize" "use_inter_ext_tx_for_txsize"
+Emit-Block "md_rate_estimation.h" "static const int32_t use_intra_ext_tx_for_txsize" "use_intra_ext_tx_for_txsize"
+Emit-Block "md_rate_estimation.h" "static const int32_t av1_ext_tx_set_idx_to_type" "av1_ext_tx_set_idx_to_type"
+Emit-Block "cabac_context_model.c" "const TxClass tx_type_to_class[TX_TYPES]" "tx_type_to_class"
+Emit-Block "cabac_context_model.c" "const int32_t av1_ext_tx_ind[EXT_TX_SET_TYPES][TX_TYPES]" "av1_ext_tx_ind"
+Emit-Block "cabac_context_model.c" "const int32_t av1_ext_tx_inv[EXT_TX_SET_TYPES][TX_TYPES]" "av1_ext_tx_inv"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_intra_ext_tx_cdf" "default_intra_ext_tx_cdf"
+Emit-Block "cabac_context_model.c" "static const AomCdfProb default_inter_ext_tx_cdf" "default_inter_ext_tx_cdf"
+Emit-Lines-To "cabac_context_model.c" "static const AomCdfProb av1_default_dc_sign_cdfs" "// clang-format on" "default token CDF tables (dc_sign, txb_skip, eob_extra, eob_multi16..1024, coeff_lps, coeff_base, coeff_base_eob)"
+Emit-Block "cabac_context_model.c" "static int32_t get_q_ctx(int32_t q)" "get_q_ctx"
+Emit-Block "cabac_context_model.c" "void svt_av1_default_coef_probs(FRAME_CONTEXT* fc, int32_t base_qindex)" "svt_av1_default_coef_probs"
+Emit-Block "cabac_context_model.h" "static INLINE uint8_t get_prob(unsigned int num, unsigned int den)" "get_prob"
+Emit-Block "cabac_context_model.h" "static INLINE void update_cdf(AomCdfProb* cdf, int val, int nsymbs)" "update_cdf"
+Emit-Block "md_rate_estimation.h" "static const uint16_t av1_prob_cost" "av1_prob_cost"
+Emit-Block "md_rate_estimation.c" "static INLINE int32_t av1_cost_symbol(AomCdfProb p15)" "av1_cost_symbol"
+Emit-Block "md_rate_estimation.c" "void svt_aom_get_syntax_rate_from_cdf" "svt_aom_get_syntax_rate_from_cdf"
+Emit-Block "md_rate_estimation.c" "void svt_aom_estimate_coefficients_rate" "svt_aom_estimate_coefficients_rate"
+Emit-Block "rd_cost.c" "static INLINE int32_t get_golomb_cost(int32_t abs_qc)" "get_golomb_cost"
+Emit-Block "rd_cost.c" "void svt_av1_txb_init_levels_c" "svt_av1_txb_init_levels_c"
+Emit-Block "rd_cost.c" "static int32_t av1_transform_type_rate_estimation" "av1_transform_type_rate_estimation"
+Emit-Block "rd_cost.c" "static void update_eob_context" "update_eob_context"
+Emit-Block "rd_cost.c" "int get_eob_cost(int eob" "get_eob_cost"
+Emit-Block "rd_cost.c" "static INLINE int32_t av1_cost_skip_txb" "av1_cost_skip_txb"
+Emit-Block "rd_cost.c" "static INLINE int32_t av1_cost_coeffs_txb_loop_cost_one_eob" "av1_cost_coeffs_txb_loop_cost_one_eob"
+Emit-Block "rd_cost.c" "static INLINE int32_t av1_cost_coeffs_txb_loop_cost_eob" "av1_cost_coeffs_txb_loop_cost_eob"
+Emit-Block "rd_cost.c" "uint64_t svt_av1_cost_coeffs_txb(" "svt_av1_cost_coeffs_txb"
+Emit-Block "rd_cost.c" "EbErrorType svt_aom_txb_estimate_coeff_bits_pd0" "svt_aom_txb_estimate_coeff_bits_pd0"
+Emit-Block "rd_cost.c" "EbErrorType svt_aom_txb_estimate_coeff_bits(" "svt_aom_txb_estimate_coeff_bits"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

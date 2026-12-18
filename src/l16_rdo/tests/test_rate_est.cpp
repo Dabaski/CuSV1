@@ -326,7 +326,11 @@ TEST_CASE("l16_rdo getSyntaxRateFromCdf matches the oracle on the partition row-
 // duplication precedent - so the slice carries the SAME families with the
 // SAME dims, cited to entropy.h:562-574 = cabac_context_model.h:261-291).
 // ---------------------------------------------------------------------------
-static const int kTxSizes = 4;        // TX_SIZES
+// P3-2b: the reference coefficient/token domain is TX_SIZES = 5 (the 5th
+// table is the TX_64X64 / TX_32X64 / TX_64X32 txs_ctx 4 row; the port's
+// TX_SIZES macro stays 4 as the G2 legacy tag, L16_TX_SIZES is the port
+// coefficient domain).
+static const int kTxSizes = 5;        // L16_TX_SIZES (reference TX_SIZES = 5)
 static const int kPlaneTypes = 2;     // PLANE_TYPES
 static const int kTxbSkipContexts = 13;
 static const int kSigCoefContexts = 42;  // SIG_COEF_CONTEXTS_2D 26 + 1D 16
@@ -359,13 +363,14 @@ static void fillFcTokenCdfs(FcTokenCdfs* fc) {
             fillRow(&fc->eobFlagCdf512[p][c][0], 10, seed++);
             fillRow(&fc->eobFlagCdf1024[p][c][0], 11, seed++);
         }
-    for (int t = 0; t < 4; ++t) {
+    for (int t = 0; t < kTxSizes; ++t) {
         for (int c = 0; c < 13; ++c) fillRow(&fc->txbSkipCdf[t][c][0], 2, seed++);
         for (int p = 0; p < 2; ++p) {
             for (int c = 0; c < 4; ++c) fillRow(&fc->coeffBaseEobCdf[t][p][c][0], 3, seed++);
             for (int c = 0; c < 42; ++c) fillRow(&fc->coeffBaseCdf[t][p][c][0], 4, seed++);
             for (int c = 0; c < 9; ++c) fillRow(&fc->eobExtraCdf[t][p][c][0], 2, seed++);
-            for (int c = 0; c < 21; ++c) fillRow(&fc->coeffBrCdf[t][p][c][0], 4, seed++);
+            for (int c = 0; c < 21; ++c)
+                fillRow(&fc->coeffBrCdf[t < TX_32X32 ? t : TX_32X32][p][c][0], 4, seed++);
         }
     }
     for (int p = 0; p < 2; ++p)
@@ -396,7 +401,7 @@ static void oracleEstimateCoefficientsRate(l16_rdo::MdRateEstimationContext* me,
             }
         }
     }
-    for (int tx_size = 0; tx_size < 4; ++tx_size) {
+    for (int tx_size = 0; tx_size < kTxSizes; ++tx_size) {
         for (int plane = 0; plane < nplanes; ++plane) {
             l16_rdo::LvMapCoeffCost* pcost = &me->coeffFacBits[tx_size][plane];
             for (int ctx = 0; ctx < 13; ++ctx)
@@ -416,10 +421,15 @@ static void oracleEstimateCoefficientsRate(l16_rdo::MdRateEstimationContext* me,
             for (int ctx = 0; ctx < 3; ++ctx)
                 oracleRateFromCdf(pcost->dcSignCost[ctx], &fc->dcSignCdf[plane][ctx][0], nullptr);
             for (int ctx = 0; ctx < 21; ++ctx) {
-                std::int32_t brRate[4];
+                // +1: oracleRateFromCdf writes the nsymbs+1 values (the
+                // terminator cost included), matching svt_aom_get_syntax_rate_
+                // from_cdf; a 4-entry local would overflow one int (the
+                // reference's own br_rate[BR_CDF_SIZE] shape).
+                std::int32_t brRate[4 + 1];
                 std::int32_t prevCost = 0;
                 int i, j;
-                oracleRateFromCdf(brRate, &fc->coeffBrCdf[tx_size][plane][ctx][0], nullptr);
+                oracleRateFromCdf(brRate,
+                                  &fc->coeffBrCdf[tx_size < TX_32X32 ? tx_size : TX_32X32][plane][ctx][0], nullptr);
                 for (i = 0; i < 12; i += 3) {
                     for (j = 0; j < 3; ++j) pcost->lpsCost[ctx][i + j] = prevCost + brRate[j];
                     prevCost += brRate[j];
@@ -461,7 +471,7 @@ TEST_CASE("l16_rdo estimateCoefficientsRate fills the token cost arrays 1:1 with
                     CHECK(me.eobFracBits[ms][p].eobCost[c][i] == expect.eobFracBits[ms][p].eobCost[c][i]);
                     ++nCheck;
                 }
-    for (int t = 0; t < 4; ++t)
+    for (int t = 0; t < kTxSizes; ++t)
         for (int p = 0; p < 2; ++p) {
             const l16_rdo::LvMapCoeffCost& a = me.coeffFacBits[t][p];
             const l16_rdo::LvMapCoeffCost& b = expect.coeffFacBits[t][p];
@@ -4859,4 +4869,3 @@ TEST_CASE("W25/S4 set_txfm_ctxs uses tx_size_wide/high when skip=0") {
     CHECK(aboveCtx[0] == 4);
     CHECK(leftCtx[0] == 4);
 }
-

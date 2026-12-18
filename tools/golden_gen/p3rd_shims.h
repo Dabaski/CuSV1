@@ -181,6 +181,126 @@ static INLINE uint64_t svt_full_distortion_kernel16_bits_c(uint8_t* input, uint3
 }
 
 // ---------------------------------------------------------------------
+// P3-2b: coefficient-cost chain constants, enums and entropy plumbing.
+// ---------------------------------------------------------------------
+// definitions.h:405-429 (TX pad / levels geometry).
+#define MAX_TX_SIZE_LOG2 6
+#define MAX_TX_SIZE (1 << MAX_TX_SIZE_LOG2)
+#define MIN_TX_SIZE_LOG2 2
+#define MIN_TX_SIZE (1 << MIN_TX_SIZE_LOG2)
+#define MAX_TX_SQUARE (MAX_TX_SIZE * MAX_TX_SIZE)
+#define TX_PAD_HOR 4
+#define TX_PAD_HOR_LOG2 2
+#define TX_PAD_TOP 0
+#define TX_PAD_BOTTOM 4
+#define TX_PAD_VER (TX_PAD_TOP + TX_PAD_BOTTOM)
+#define TX_PAD_END 16
+#define TX_PAD_2D ((MAX_TX_SIZE + TX_PAD_HOR) * (MAX_TX_SIZE + TX_PAD_VER) + TX_PAD_END)
+#define LEVELS_TAIL_OFFSET ((MAX_TX_SIZE + TX_PAD_HOR) * MAX_TX_SIZE)
+
+// definitions.h:1102-1104 (ext-tx set domain).
+#define EXT_TX_SIZES 4
+#define EXT_TX_SETS_INTER 4
+#define EXT_TX_SETS_INTRA 3
+
+// definitions.h:1167-1295 (prediction mode counts).
+#define INTRA_MODES 13
+#define FILTER_INTRA_MODES 5
+#define UV_INTRA_MODES 14
+
+// definitions.h:674-685 (COMPONENT_TYPE + PlaneType, verbatim order).
+typedef enum {
+    COMPONENT_LUMA      = 0,
+    COMPONENT_CHROMA    = 1,
+    COMPONENT_CHROMA_CB = 2,
+    COMPONENT_CHROMA_CR = 3,
+    COMPONENT_ALL       = 4,
+    COMPONENT_NONE      = 15
+} COMPONENT_TYPE;
+typedef enum { PLANE_TYPE_Y, PLANE_TYPE_UV, PLANE_TYPES } PlaneType;
+
+// definitions.h:1071-1085 (TxSetType, verbatim order).
+typedef enum {
+    EXT_TX_SET_DCTONLY,
+    EXT_TX_SET_DCT_IDTX,
+    EXT_TX_SET_DTT4_IDTX,
+    EXT_TX_SET_DTT4_IDTX_1DDCT,
+    EXT_TX_SET_DTT9_IDTX_1DDCT,
+    EXT_TX_SET_ALL16,
+    EXT_TX_SET_TYPES
+} TxSetType;
+
+// definitions.h:986 (TranLow) + coefficients.h:22-24 (ScanOrder).
+typedef int32_t TranLow;
+// definitions.h:989-994 (TX_CLASS, verbatim order).
+typedef enum TxClass { TX_CLASS_2D = 0, TX_CLASS_HORIZ = 1, TX_CLASS_VERT = 2 } TxClass;
+typedef struct {
+    const int16_t* scan;
+    const int16_t* iscan;
+} ScanOrder;
+
+// cabac_context_model.h:109-129 (token context counts, verbatim values).
+#define TOKEN_CDF_Q_CTXS 4
+#define TXB_SKIP_CONTEXTS 13
+#define EOB_COEF_CONTEXTS 9
+#define SIG_COEF_CONTEXTS_2D 26
+#define SIG_COEF_CONTEXTS_1D 16
+#define SIG_COEF_CONTEXTS_EOB 4
+#define SIG_COEF_CONTEXTS (SIG_COEF_CONTEXTS_2D + SIG_COEF_CONTEXTS_1D)
+#define DC_SIGN_CONTEXTS 3
+#define LEVEL_CONTEXTS 21
+#define NUM_BASE_LEVELS 2
+#define BR_CDF_SIZE 4
+#define COEFF_BASE_RANGE (4 * (BR_CDF_SIZE - 1))
+
+// coefficients.h:24-26 (nz-map context offsets).
+#define NZ_MAP_CTX_0 SIG_COEF_CONTEXTS_2D
+#define NZ_MAP_CTX_5 (NZ_MAP_CTX_0 + 5)
+#define NZ_MAP_CTX_10 (NZ_MAP_CTX_0 + 10)
+
+// cabac_context_model.h:38-65 (CDF representation + initializers).
+#define CDF_PROB_BITS 15
+#define CDF_PROB_TOP (1 << CDF_PROB_BITS)
+#define AOM_ICDF(x) (CDF_PROB_TOP - (x))
+#define AOM_EXPAND_LIST(x) x
+#define AOM_CDF2(a0)  AOM_ICDF(a0), 0
+#define AOM_CDF3(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF2(__VA_ARGS__))
+#define AOM_CDF4(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF3(__VA_ARGS__))
+#define AOM_CDF5(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF4(__VA_ARGS__))
+#define AOM_CDF6(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF5(__VA_ARGS__))
+#define AOM_CDF7(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF6(__VA_ARGS__))
+#define AOM_CDF8(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF7(__VA_ARGS__))
+#define AOM_CDF9(a0,  ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF8(__VA_ARGS__))
+#define AOM_CDF10(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF9(__VA_ARGS__))
+#define AOM_CDF11(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF10(__VA_ARGS__))
+#define AOM_CDF12(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF11(__VA_ARGS__))
+#define AOM_CDF13(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF12(__VA_ARGS__))
+#define AOM_CDF14(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF13(__VA_ARGS__))
+#define AOM_CDF15(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF14(__VA_ARGS__))
+#define AOM_CDF16(a0, ...) AOM_ICDF(a0), AOM_EXPAND_LIST(AOM_CDF15(__VA_ARGS__))
+// bitstream_unit.h:87-88 (EC_MIN_PROB) + md_rate_estimation.h:31.
+#define EC_MIN_PROB 4
+#define av1_cost_literal(n) ((n) * (1 << AV1_PROB_COST_SHIFT))
+// definitions.h:512-516 (EB_ASSUME; MSVC has no builtin assume).
+#define EB_ASSUME(x) ((void)0)
+// common.c SVT_MEMCPY: memcpy semantics.
+#define SVT_MEMCPY(dst, src, n) memcpy((dst), (src), (n))
+
+// coefficients.h / coefficients.c extern tables (defined in svt_p3rd_gen.c,
+// in emission order before their consumers where the reference requires it).
+extern const TxSize  txsize_sqr_map[TX_SIZES_ALL];
+extern const int32_t av1_num_ext_tx_set[EXT_TX_SET_TYPES];
+extern const int32_t ext_tx_set_index[2][EXT_TX_SET_TYPES];
+extern const PredictionMode fimode_to_intradir[FILTER_INTRA_MODES];
+extern ScanOrder     eb_av1_scan_orders[TX_SIZES_ALL][3];
+extern const int     tx_type_to_scan_index[TX_TYPES];
+extern const int8_t* eb_av1_nz_map_ctx_offset[19];
+// RTCD single-coder dispatch macros (aom_dsp_rtcd.c SET_ONLY_C): the C bodies
+// emitted in svt_p3rd_gen.c are the only implementations in this oracle.
+#define svt_av1_txb_init_levels svt_av1_txb_init_levels_c
+#define svt_av1_get_nz_map_contexts svt_av1_get_nz_map_contexts_c
+
+// ---------------------------------------------------------------------
 // Struct windows, VERBATIM field names.
 // ---------------------------------------------------------------------
 typedef uint8_t TXFM_CONTEXT;  // definitions.h:1355
@@ -199,6 +319,7 @@ typedef struct BlockModeInfo {
     uint8_t          use_intrabc : 1;
     uint8_t          skip_mode : 1;
     uint8_t          tx_depth;
+    uint8_t          filter_intra_mode;  // P3-2b: tx-type rate estimation
 } BlockModeInfo;
 
 // MbModeInfo (block_structures.h:97-104).
@@ -313,33 +434,67 @@ typedef struct ModeDecisionCandidateBuffer {
 // Quantization / rate-table windows.
 #define CDF_SIZE(x) ((x) + 1)
 typedef uint16_t AomCdfProb;
+// update_cdf (cabac_context_model.h:76-105) is emitted verbatim in
+// svt_p3rd_gen.c after the P3-1 cost blocks that call it; forward declaration.
+static INLINE void update_cdf(AomCdfProb* cdf, int val, int nsymbs);
+
+// LvMapEobCost / LvMapCoeffCost (md_rate_estimation.h:33-44, verbatim layout).
+typedef struct LvMapEobCost {
+    int32_t eob_cost[2][11];
+} LvMapEobCost;
+typedef struct LvMapCoeffCost {
+    int32_t txb_skip_cost[TXB_SKIP_CONTEXTS][2];
+    int32_t base_eob_cost[SIG_COEF_CONTEXTS_EOB][3];
+    int32_t base_cost[SIG_COEF_CONTEXTS][8];
+    int32_t eob_extra_cost[EOB_COEF_CONTEXTS][2];
+    int32_t dc_sign_cost[DC_SIGN_CONTEXTS][2];
+    int32_t lps_cost[LEVEL_CONTEXTS][COEFF_BASE_RANGE + 1 + COEFF_BASE_RANGE + 1];
+} LvMapCoeffCost;
 
 // MdRateEstimationContext (md_rate_estimation.h:49-125), the consumed fields.
+// P3-2b adds the two token-cost families svt_aom_estimate_coefficients_rate
+// fills and the coefficient-cost chain reads (coeff_fac_bits[TX_SIZES=5] /
+// eob_frac_bits[7][PLANE_TYPES]).
 typedef struct MdRateEstimationContext {
     int32_t partition_fac_bits[PARTITION_CONTEXTS][EXT_PARTITION_TYPES];
     int32_t skip_fac_bits[SKIP_CONTEXTS][2];
     int32_t skip_mode_fac_bits[SKIP_CONTEXTS][2];
     int32_t tx_size_fac_bits[4][3][MAX_TX_DEPTH + 1];      // MAX_TX_CATS = 4
     int32_t txfm_partition_fac_bits[21][2];                // TXFM_PARTITION_CONTEXTS = 21
+    LvMapCoeffCost coeff_fac_bits[TX_SIZES][PLANE_TYPES];
+    LvMapEobCost   eob_frac_bits[7][2];
+    int32_t intra_tx_type_fac_bits[EXT_TX_SETS_INTRA][EXT_TX_SIZES][INTRA_MODES][TX_TYPES];
+    int32_t inter_tx_type_fac_bits[EXT_TX_SETS_INTER][EXT_TX_SIZES][TX_TYPES];
 } MdRateEstimationContext;
 
-// FRAME_CONTEXT (cabac_context_model.h:236-262): only the two cdf families the
-// allow_update_cdf arms touch. The P3-1 rows pass allow_update_cdf = 0 and
-// ec_ctx = NULL (CDF-update cells are P3-7), so update_cdf below is a
-// deliberately named no-op shim.
+// FRAME_CONTEXT (cabac_context_model.h:236-262): the token + ext-tx cdf
+// families the P3-2b chain and the reference update_cdf arms read, plus the
+// tx_size/txfm_partition families P3-1's live update paths will use.
 typedef struct FRAME_CONTEXT {
     AomCdfProb tx_size_cdf[4][3][CDF_SIZE(MAX_TX_DEPTH + 1)];
     AomCdfProb txfm_partition_cdf[21][CDF_SIZE(2)];
+    AomCdfProb inter_ext_tx_cdf[EXT_TX_SETS_INTER][EXT_TX_SIZES][CDF_SIZE(TX_TYPES)];
+    AomCdfProb intra_ext_tx_cdf[EXT_TX_SETS_INTRA][EXT_TX_SIZES][INTRA_MODES][CDF_SIZE(TX_TYPES)];
+    AomCdfProb eob_flag_cdf16[PLANE_TYPES][2][CDF_SIZE(5)];
+    AomCdfProb eob_flag_cdf32[PLANE_TYPES][2][CDF_SIZE(6)];
+    AomCdfProb eob_flag_cdf64[PLANE_TYPES][2][CDF_SIZE(7)];
+    AomCdfProb eob_flag_cdf128[PLANE_TYPES][2][CDF_SIZE(8)];
+    AomCdfProb eob_flag_cdf256[PLANE_TYPES][2][CDF_SIZE(9)];
+    AomCdfProb eob_flag_cdf512[PLANE_TYPES][2][CDF_SIZE(10)];
+    AomCdfProb eob_flag_cdf1024[PLANE_TYPES][2][CDF_SIZE(11)];
+    AomCdfProb txb_skip_cdf[TX_SIZES][TXB_SKIP_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb coeff_base_eob_cdf[TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS_EOB][CDF_SIZE(3)];
+    AomCdfProb coeff_base_cdf[TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS][CDF_SIZE(4)];
+    AomCdfProb eob_extra_cdf[TX_SIZES][PLANE_TYPES][EOB_COEF_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb dc_sign_cdf[PLANE_TYPES][DC_SIGN_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb coeff_br_cdf[TX_32X32 + 1][PLANE_TYPES][LEVEL_CONTEXTS][CDF_SIZE(BR_CDF_SIZE)];
 } FRAME_CONTEXT;
-static INLINE void update_cdf(AomCdfProb* cdf, int val, int nsymbs) {
-    (void)cdf;
-    (void)val;
-    (void)nsymbs;
-}
 
 // FrameHeader / PictureParentControlSet / PictureControlSet windows.
 typedef struct FrameHeader {
     TxMode tx_mode;
+    uint8_t reduced_tx_set;   // P3-2b: reduced_transform_set_flag
+    uint8_t allow_intrabc;    // P3-3: frame-level intrabc gate
     struct {
         uint8_t segmentation_enabled;
     } segmentation_params;
@@ -352,7 +507,13 @@ typedef struct PictureParentControlSet {
 typedef struct PictureControlSet {
     PictureParentControlSet* ppcs;
     const uint8_t*           lossless;
+    int32_t                  slice_type;  // P3-3: I_SLICE vs inter frames
 } PictureControlSet;
+
+// MdRateEstCtrls (md_process.h:763-770), the consumed field.
+typedef struct MdRateEstCtrls {
+    bool update_skip_coeff_ctx;
+} MdRateEstCtrls;
 
 // ModeDecisionContext (md_process.h), the consumed fields for the P3-1 rows.
 typedef struct ModeDecisionContext {
@@ -374,6 +535,25 @@ typedef struct ModeDecisionContext {
     uint8_t                  has_uv;
     UvCtrls                  uv_ctrls;
     uint64_t                 rec_dist_per_quadrant[4];
+    // P3-2b: coefficient-cost chain windows (md_process.h:1034-1038, :1114,
+    // :1116, :1302-1303).
+    int16_t                  luma_txb_skip_context;
+    int16_t                  luma_dc_sign_context;
+    int16_t                  cb_txb_skip_context;
+    int16_t                  cb_dc_sign_context;
+    int16_t                  cr_txb_skip_context;
+    int16_t                  cr_dc_sign_context;
+    uint8_t                  mds_subres_step;
+    uint8_t                  mds_fast_coeff_est_level;
+    uint8_t                  md_levels_buf[TX_PAD_2D];
+    int8_t                   md_coeff_contexts[MAX_TX_SQUARE];
+    // P3-3: coding_loop_context_generation windows (md_process.h:1012-1017,
+    // :1251).
+    uint8_t                  intra_luma_top_ctx;
+    uint8_t                  intra_luma_left_ctx;
+    uint8_t                  is_inter_ctx;
+    uint8_t                  approx_inter_rate;
+    MdRateEstCtrls           rate_est_ctrls;
 } ModeDecisionContext;
 
 #endif  // SVTD_P3RD_SHIMS_H

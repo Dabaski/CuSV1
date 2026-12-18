@@ -134,7 +134,14 @@ void buildNmvComponentCostTable(std::int32_t* mvcost, const NmvComponent* mvcomp
 // cabac_context_model.h (the l7_entropy port carries the same values:
 // entropy.h:453-:465).
 // ---------------------------------------------------------------------
-#define TX_SIZES 4          // cabac_context_model.h (TX_4X4..TX_32X32 + 1)
+// P3-2b: the reference coefficient/token domain is TX_SIZES = 5
+// (TX_4X4..TX_64X64, TX_4X8 = 5; definitions.h:975). The port uses
+// L16_TX_SIZES for the coefficient/token families. TX_SIZES stays 4 as the
+// G2 replay's legacy domain tag (test_rdo_golden.cpp's fillFixtures and cr_ctx
+// check loops deliberate over the first 4 tables so expected_rdo stays
+// byte-identical); no port table is dimensioned with TX_SIZES any more.
+#define TX_SIZES 4          // G2 legacy domain tag (reference value is L16_TX_SIZES = 5)
+#define L16_TX_SIZES 5      // definitions.h:975 (TX_SIZES = TX_4X8)
 #define TX_32X32 3          // the [TX_32X32 + 1] br-cdf clamp bound
 #define TX_4X4 0            // the ext-tx walk's start bound (definitions.h:955)
 #define TX_16X16 2          // the ext-tx set-type fork (common_utils.h:73/:75)
@@ -179,10 +186,10 @@ struct FcTokenCdfs {
     AomCdfProb eobFlagCdf256[PLANE_TYPES][2][CDF_SIZE(9)];
     AomCdfProb eobFlagCdf512[PLANE_TYPES][2][CDF_SIZE(10)];
     AomCdfProb eobFlagCdf1024[PLANE_TYPES][2][CDF_SIZE(11)];
-    AomCdfProb txbSkipCdf[TX_SIZES][TXB_SKIP_CONTEXTS][CDF_SIZE(2)];
-    AomCdfProb coeffBaseEobCdf[TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS_EOB][CDF_SIZE(3)];
-    AomCdfProb coeffBaseCdf[TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS][CDF_SIZE(4)];
-    AomCdfProb eobExtraCdf[TX_SIZES][PLANE_TYPES][EOB_COEF_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb txbSkipCdf[L16_TX_SIZES][TXB_SKIP_CONTEXTS][CDF_SIZE(2)];
+    AomCdfProb coeffBaseEobCdf[L16_TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS_EOB][CDF_SIZE(3)];
+    AomCdfProb coeffBaseCdf[L16_TX_SIZES][PLANE_TYPES][SIG_COEF_CONTEXTS][CDF_SIZE(4)];
+    AomCdfProb eobExtraCdf[L16_TX_SIZES][PLANE_TYPES][EOB_COEF_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb dcSignCdf[PLANE_TYPES][DC_SIGN_CONTEXTS][CDF_SIZE(2)];
     AomCdfProb coeffBrCdf[TX_32X32 + 1][PLANE_TYPES][LEVEL_CONTEXTS][CDF_SIZE(BR_CDF_SIZE)];
 };
@@ -220,7 +227,6 @@ struct FcTokenCdfs {
 // carried 3 / 15 (a miscount of the 5th enumerator as 4); the G2 golden rows
 // only pin the first 3 categories / 15 contexts (see test_rdo_golden.cpp),
 // the new entries are pinned by golden_p3rd (expected_p3rd.txt).
-#define L16_TX_SIZES 5            // definitions.h:975 (TX_SIZES = TX_4X8)
 #define MAX_TX_CATS 4             // definitions.h:407 (TX_SIZES 5 - 1)
 #define TX_SIZE_CONTEXTS 3        // cabac_context_model.h:229
 #define MAX_TX_DEPTH 2            // definitions.h:408
@@ -400,7 +406,7 @@ extern const std::int32_t av1ExtTxInv[EXT_TX_SET_TYPES][TX_TYPES];
 // here.
 struct MdRateEstimationContext {
     // S7: token tables (the reference's :486-:584 fields).
-    LvMapCoeffCost coeffFacBits[TX_SIZES][PLANE_TYPES];
+    LvMapCoeffCost coeffFacBits[L16_TX_SIZES][PLANE_TYPES];
     LvMapEobCost   eobFracBits[7][2];
     // S8: syntax-rate tables (the reference's :92-:256 fields; the
     // inter-only families :271-:357 stay parked with the slice).

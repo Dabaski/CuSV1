@@ -371,4 +371,104 @@ void fullCost(const FullCostCtx& ctx, FullCostCand* cand, std::uint64_t lambda,
     out->fullCostSsim = updateFullCostSsim ? rdCost(lambda, modeRate, modeSsimDistortion) : 0;
 }
 
+// ---------------------------------------------------------------------------
+// P3-2b: the coefficient-cost chain (rd_cost.c:84-474 + :1206-1328).
+// ---------------------------------------------------------------------------
+namespace {
+
+// (int32_t*)&buffer[origin * sizeof(int32_t)] (rd_cost.c:1215/:1258/:1283/:1307).
+inline const std::int32_t* txbCoeffPtr(const std::uint8_t* buffer, std::uint32_t origin) {
+    return reinterpret_cast<const std::int32_t*>(buffer + origin * sizeof(std::int32_t));
+}
+
+// svt_av1_cost_coeffs_txb (or av1_cost_skip_txb when eob == 0) for one plane,
+// without the luma subres shift (the caller applies it).
+std::uint64_t txbPlaneCost(const TxbEstimateCtx& ctx, const std::uint8_t* buffer, std::uint32_t origin,
+                           std::uint32_t eob, std::int32_t planeType, std::int32_t txSize, std::int32_t txType,
+                           std::int16_t txbSkipCtx, std::int16_t dcSignCtx, bool reducedTxSet) {
+    if (eob != 0) {
+        CostCoeffsTxbArgs a{};
+        a.me = ctx.me;
+        a.allowUpdateCdf = ctx.allowUpdateCdf;
+        a.fc = ctx.fc;
+        a.fcSyntax = ctx.fcSyntax;
+        a.isInter = ctx.isInter;
+        a.lumaMode = ctx.lumaMode;
+        a.filterIntraMode = ctx.filterIntraMode;
+        a.qcoeff = txbCoeffPtr(buffer, origin);
+        a.eob = (std::uint16_t)eob;
+        a.planeType = planeType;
+        a.transformSize = txSize;
+        a.transformType = txType;
+        a.txbSkipCtx = txbSkipCtx;
+        a.dcSignCtx = dcSignCtx;
+        a.reducedTxSet = reducedTxSet;
+        a.levelsBuf = ctx.levelsBuf;
+        a.coeffContexts = ctx.coeffContexts;
+        a.fastCoeffEstLevel = ctx.mdsFastCoeffEstLevel;
+        a.subresStep = ctx.mdsSubresStep;
+        return (std::uint64_t)(std::int64_t)costCoeffsTxb(a);
+    }
+    return (std::uint64_t)costSkipTxb(ctx.me, ctx.allowUpdateCdf, ctx.fc, txSize, planeType, txbSkipCtx);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// svt_aom_txb_estimate_coeff_bits_pd0 (rd_cost.c:1206-1231).
+// ---------------------------------------------------------------------------
+std::uint64_t txbEstimateCoeffBitsPd0(const TxbEstimateCtx& ctx, const TxbCoeffBufs& bufs, std::uint32_t yOrigin,
+                                      std::uint32_t yEob, std::int32_t txSize, std::uint64_t* yTxbCoeffBits) {
+    if (yEob != 0) {
+        // svt_av1_cost_coeffs_txb(ctx, 0, 0, cand_bf, qcoeff, eob, PLANE_TYPE_Y,
+        // txsize, DCT_DCT, 0, 0, 0): the reduced_transform_set_flag argument is
+        // the literal 0 in the pd0 wrapper (rd_cost.c:1222), independent of
+        // pcs->ppcs->frm_hdr.reduced_tx_set.
+        *yTxbCoeffBits = txbPlaneCost(ctx, bufs.yBuffer, yOrigin, yEob, kPlaneTypeY, txSize, 0 /* DCT_DCT */, 0, 0,
+                                      false);
+        *yTxbCoeffBits = (*yTxbCoeffBits) << ctx.mdsSubresStep;
+    } else {
+        *yTxbCoeffBits = txbPlaneCost(ctx, bufs.yBuffer, yOrigin, 0, kPlaneTypeY, txSize, 0, 0, 0, false);
+    }
+    return *yTxbCoeffBits;
+}
+
+// ---------------------------------------------------------------------------
+// svt_aom_txb_estimate_coeff_bits (rd_cost.c:1233-1328).
+// ---------------------------------------------------------------------------
+void txbEstimateCoeffBits(const TxbEstimateIn& in, TxbEstimateOut* out) {
+    const TxbEstimateCtx& ctx = *in.ctx;
+    if (in.componentType == kComponentLuma || in.componentType == kComponentAll) {
+        if (in.yEob != 0) {
+            std::uint64_t bits = txbPlaneCost(ctx, in.bufs->yBuffer, in.yOrigin, in.yEob, kPlaneTypeY, in.txSize,
+                                              in.txType, ctx.lumaTxbSkipCtx, ctx.lumaDcSignCtx, ctx.reducedTxSet);
+            bits = bits << ctx.mdsSubresStep;
+            out->y = bits;
+        } else {
+            out->y = txbPlaneCost(ctx, in.bufs->yBuffer, in.yOrigin, 0, kPlaneTypeY, in.txSize, in.txType,
+                                  ctx.lumaTxbSkipCtx, ctx.lumaDcSignCtx, ctx.reducedTxSet);
+        }
+    }
+    if (in.componentType == kComponentChromaCb || in.componentType == kComponentChroma ||
+        in.componentType == kComponentAll) {
+        if (in.cbEob != 0) {
+            out->cb = txbPlaneCost(ctx, in.bufs->uBuffer, in.cbOrigin, in.cbEob, kPlaneTypeUv, in.txSizeUv,
+                                   in.txTypeUv, ctx.cbTxbSkipCtx, ctx.cbDcSignCtx, ctx.reducedTxSet);
+        } else {
+            out->cb = txbPlaneCost(ctx, in.bufs->uBuffer, in.cbOrigin, 0, kPlaneTypeUv, in.txSizeUv, in.txTypeUv,
+                                   ctx.cbTxbSkipCtx, ctx.cbDcSignCtx, ctx.reducedTxSet);
+        }
+    }
+    if (in.componentType == kComponentChromaCr || in.componentType == kComponentChroma ||
+        in.componentType == kComponentAll) {
+        if (in.crEob != 0) {
+            out->cr = txbPlaneCost(ctx, in.bufs->vBuffer, in.cbOrigin, in.crEob, kPlaneTypeUv, in.txSizeUv,
+                                   in.txTypeUv, ctx.crTxbSkipCtx, ctx.crDcSignCtx, ctx.reducedTxSet);
+        } else {
+            out->cr = txbPlaneCost(ctx, in.bufs->vBuffer, in.cbOrigin, 0, kPlaneTypeUv, in.txSizeUv, in.txTypeUv,
+                                   ctx.crTxbSkipCtx, ctx.crDcSignCtx, ctx.reducedTxSet);
+        }
+    }
+}
+
 }  // namespace l16_rdo

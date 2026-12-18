@@ -15,7 +15,6 @@
 // p3rd_shims.h and the P3-1 commit message.
 //
 // What is deliberately NOT here yet (named follow-ups in the design doc):
-//   - svt_aom_txb_estimate_coeff_bits / _pd0 (P3-2),
 //   - svt_aom_coding_loop_context_generation (P3-3),
 //   - svt_aom_product_full_mode_decision (P3-5),
 //   - full_loop_core and the TX search (P3-4/P3-6),
@@ -179,5 +178,97 @@ void fullCost(const FullCostCtx& ctx, FullCostCand* cand, std::uint64_t lambda,
               std::uint64_t yDistortion[2][2], std::uint64_t cbDistortion[2][2],
               std::uint64_t crDistortion[2][2], std::uint64_t yCoeffBits, std::uint64_t cbCoeffBits,
               std::uint64_t crCoeffBits, FullCostOut* out);
+
+// ---------------------------------------------------------------------------
+// P3-2b: the coefficient-cost chain (rd_cost.c:84-474 + :1206-1328).
+//   svt_aom_txb_estimate_coeff_bits_pd0 -> txbEstimateCoeffBitsPd0
+//   svt_aom_txb_estimate_coeff_bits     -> txbEstimateCoeffBits
+// over the landed rate_est.h chain (costCoeffsTxb, costSkipTxb,
+// getEobCost, updateEobContext, transformTypeRateEstimation, txbInitLevels,
+// getNzMapContexts, the scan orders and the levels/context scratches).
+// ---------------------------------------------------------------------------
+// COMPONENT_TYPE values (definitions.h:674-681), verbatim.
+constexpr std::int32_t kComponentLuma = 0;
+constexpr std::int32_t kComponentChroma = 1;
+constexpr std::int32_t kComponentChromaCb = 2;
+constexpr std::int32_t kComponentChromaCr = 3;
+constexpr std::int32_t kComponentAll = 4;
+// PlaneType values (definitions.h:685), verbatim.
+constexpr std::int32_t kPlaneTypeY = 0;
+constexpr std::int32_t kPlaneTypeUv = 1;
+// MAX_TX_SQUARE (definitions.h:414) = 64*64; md_coeff_contexts bytes.
+constexpr std::int32_t kMaxTxSquare = 4096;
+
+// The ModeDecisionContext + candidate walls of the coefficient-cost chain,
+// threaded as one carrier. levelsBuf is ctx->md_levels_buf (TX_PAD_2D bytes,
+// zeroed by the caller as md_process.c:238 does); coeffContexts is
+// ctx->md_coeff_contexts (kMaxTxSquare bytes).
+struct TxbEstimateCtx {
+    const MdRateEstimationContext* me;  // ctx->md_rate_est_ctx
+    std::int32_t mdsSubresStep;         // ctx->mds_subres_step
+    std::int32_t mdsFastCoeffEstLevel;  // ctx->mds_fast_coeff_est_level
+    std::uint8_t* levelsBuf;            // ctx->md_levels_buf
+    std::int8_t* coeffContexts;         // ctx->md_coeff_contexts
+    std::int32_t lumaMode;              // cand->block_mi.mode
+    std::int32_t filterIntraMode;       // cand->block_mi.filter_intra_mode
+    bool isInter;                       // is_inter_mode(cand->block_mi.mode)
+    bool reducedTxSet;                  // pcs->ppcs->frm_hdr.reduced_tx_set
+    std::int16_t lumaTxbSkipCtx;        // ctx->luma_txb_skip_context
+    std::int16_t cbTxbSkipCtx;          // ctx->cb_txb_skip_context
+    std::int16_t crTxbSkipCtx;          // ctx->cr_txb_skip_context
+    std::int16_t lumaDcSignCtx;         // ctx->luma_dc_sign_context
+    std::int16_t cbDcSignCtx;           // ctx->cb_dc_sign_context
+    std::int16_t crDcSignCtx;           // ctx->cr_dc_sign_context
+    std::uint8_t allowUpdateCdf;        // allow_update_cdf
+    FcTokenCdfs* fc;                    // token cdf update target (allowUpdateCdf)
+    FcSyntaxCdfs* fcSyntax;             // tx-type cdf update target (allowUpdateCdf)
+};
+
+// EbPictureBufferDesc's three coefficient planes. The reference addresses a
+// plane as (int32_t*)&buffer[origin * sizeof(int32_t)]; the same byte-buffer
+// + int32-origin pair is carried here.
+struct TxbCoeffBufs {
+    const std::uint8_t* yBuffer;
+    const std::uint8_t* uBuffer;
+    const std::uint8_t* vBuffer;
+};
+
+// Inputs of svt_aom_txb_estimate_coeff_bits (rd_cost.c:1233-1328). origin
+// indexes are the reference's txb_origin_index / txb_chroma_origin_index
+// (the chroma origin is shared by Cb and Cr, as in the reference).
+struct TxbEstimateIn {
+    const TxbEstimateCtx* ctx;
+    const TxbCoeffBufs* bufs;
+    std::uint32_t yOrigin;
+    std::uint32_t cbOrigin;
+    std::uint32_t yEob;
+    std::uint32_t cbEob;
+    std::uint32_t crEob;
+    std::int32_t txSize;
+    std::int32_t txSizeUv;
+    std::int32_t txType;
+    std::int32_t txTypeUv;
+    std::int32_t componentType;
+};
+
+// Outputs written through the reference's pointer arguments. Only the
+// planes selected by componentType are written; the caller initialises the
+// rest (and the replay compares them against the untouched sentinel).
+struct TxbEstimateOut {
+    std::uint64_t y;
+    std::uint64_t cb;
+    std::uint64_t cr;
+};
+
+// svt_aom_txb_estimate_coeff_bits_pd0 (rd_cost.c:1206-1231): luma only,
+// DCT_DCT, contexts 0, allow_update_cdf 0; the eob>0 arm shifts the cost by
+// ctx->mds_subres_step, the eob==0 arm returns av1_cost_skip_txb unshifted.
+std::uint64_t txbEstimateCoeffBitsPd0(const TxbEstimateCtx& ctx, const TxbCoeffBufs& bufs, std::uint32_t yOrigin,
+                                      std::uint32_t yEob, std::int32_t txSize, std::uint64_t* yTxbCoeffBits);
+
+// svt_aom_txb_estimate_coeff_bits (rd_cost.c:1233-1328): the per-component
+// dispatch (LUMA / CHROMA / CHROMA_CB / CHROMA_CR / ALL), luma shifted by
+// mds_subres_step, chroma not shifted, eob==0 -> av1_cost_skip_txb.
+void txbEstimateCoeffBits(const TxbEstimateIn& in, TxbEstimateOut* out);
 
 }  // namespace l16_rdo

@@ -285,10 +285,72 @@ Section 5 `rd_quad` (12 rows; expected_p3rd.txt now 71 rows / 10,701 B;
 `calc_scr_to_recon_dist_per_quadrant` extracts); replay test
 `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106 assertions) plus
 quadrant-order perturbation and chroma-gate pins; 10/10 mutations killed. The
-reference's 16-bit kernel arm is unreachable under the pinned
-CONFIG_ENABLE_HIGH_BIT_DEPTH 0 (`SVT_EFFECTIVE_HBD_MD` folds to 0) and is a
-declared stub in the shim. The planned P3-2 coeff-bits slice is now P3-2b;
-P3-3 keeps context generation + init_fast_loop.
+16-bit kernel arm is a declared stub under the port's current 8-bit fold
+(`SVT_EFFECTIVE_HBD_MD` is 0); that fold is a PORT choice, not a reference
+pin: the reference non-RTC default has HIGH_BIT_DEPTH = 1 (`EbConfigMacros.h`)
+and the 10/12-bit qtx tables + HBD bodies are live there. HBD/lossless stay
+P4-9/P4-10 scope; P3-2b..P3-4 stay on the 8-bit path. The planned P3-2
+coeff-bits slice is now P3-2b; P3-3 keeps context generation + init_fast_loop.
+
+Execution note (P3-2b, measured): the coefficient-cost chain landed as two
+new `rd_cost.{h,cpp}` wrappers (`l16_rdo::txbEstimateCoeffBitsPd0` =
+`svt_aom_txb_estimate_coeff_bits_pd0`, rd_cost.c:1206-1231, 23 nb;
+`l16_rdo::txbEstimateCoeffBits` = `svt_aom_txb_estimate_coeff_bits`,
+rd_cost.c:1233-1328, 85 nb) over the landed `costCoeffsTxb`/`costSkipTxb`
+chain; 179 non-blank port lines added in `rd_cost.{h,cpp}` + 20 in
+`rate_est.{h,cpp}`. Oracle: golden_p3rd Sections 6-9 appended to
+expected_p3rd.txt (71 -> 255 rows / 10,701 -> 21,819 B; prefix bytes
+byte-identical; sha256
+866689978ACF627B15567F102A35F6106438D5CB2C5FA8B36AB39AA1AF5D4844):
+`txb` 95 rows (19 shapes x 5-point eob grid; txType/txSizeUv/mode/
+filterIntraMode/reducedTxSet/subresStep/fastCoeffEstLevel/contexts/origins),
+`txb_pd0` 76 rows (19 shapes x eob {0, 1, n/2, n}), `txb_comp` 5 rows
+(component arms LUMA/CHROMA/CHROMA_CB/CHROMA_CR/ALL over qindex
+0/40/61/100/130 = all four TOKEN_CDF_Q_CTXS buckets; unselected outputs
+pinned at sentinel 0x5A5A5A5AA5A5A5A5), `txb_upd` 8 rows (allow_update_cdf
+= 1; bits + FNV-1a 64 hash of the post-call token/ext-tx cdf state). The
+rate tables are the DEFAULT ones: reference `svt_av1_default_coef_probs
+(qindex)` + `default_intra/inter_ext_tx_cdf` -> `svt_aom_estimate_coefficients_rate`
++ `svt_aom_get_syntax_rate_from_cdf`; replay builds the port tables from l7
+`entropy::initDefaultEcFrameContext` + the same port routines. `txb_pd0`
+passes the literal `reduced_transform_set_flag = 0` as the reference
+wrapper does (rd_cost.c:1222), independent of `frm_hdr.reduced_tx_set`;
+the port mirrors that. Replay test
+`src/l6_pipeline/tests/test_p3_2b_txb.cpp` (6 cases / 875 assertions; it
+lives in l6 because only that target links l7_entropy + av1_rdo).
+`extract_p3rd.ps1` grows `svt_p3rd_gen.c` from 816 to 3,348 lines / 35,453
+to 220,257 B (rd_cost.c chain :84-474/:1206-1328; coefficients.c/h scan +
+nz-map tables; encode_txb_ref_c.c nz contexts; cabac_context_model.c/h
+default token tables + update_cdf; md_rate_estimation.c/h cost-symbol +
+coefficient-rate; entropy_coding.h eob/tx-size helpers). Two latent defects
+were found by the oracle and fixed:
+1. `FcTokenCdfs`/`MdRateEstimationContext::coeffFacBits` were dimensioned
+   with the G2 legacy `TX_SIZES = 4`; the reference domain is `TX_SIZES = 5`
+   and TX_64X64/TX_32X64/TX_64X32 use txs_ctx 4. The port tables now use
+   `L16_TX_SIZES` (5), `estimateCoefficientsRate` loops 5, and
+   `pipeline.cpp`'s l7 token copy now carries the 5th table (the old memcpy
+   truncated it). `TX_SIZES` stays 4 as the G2 replay tag so expected_rdo
+   stays byte-identical.
+2. `estimateCoefficientsRate` indexed `fc->coeffBrCdf[tx_size]` directly;
+   the reference clamps `AOMMIN(tx_size, TX_32X32)` (md_rate_estimation.c
+   :554). The unclamped read only surfaced with the 5th table (lps_cost
+   differed for txs_ctx 4); the test oracle in test_rate_est.cpp was fixed
+   the same way and its loop extended to 5 tables (l16 370 cases /
+   7,076,629 assertions, +1,943).
+RED: port API absent (test added to av1_l6_pipeline_tests; `kMaxTxSquare`/
+`TxbEstimateCtx`/`txbEstimateCoeffBits` undeclared -> C2065/C4430/C2146);
+then stub bodies zeroing the outputs -> first-row `CHECK(out.y ==
+(std::uint64_t)r[22])` `0 == 12226`, `out.cb` `0 == 240`, `out.cr` `0 == 575`.
+GREEN: P3-2b 6/6 / 875, l6 pipeline 394/394 / 556,011 (was 388/555,136;
++6 cases / +875), l16 370/370 / 7,076,629, full ctest 20/20 at 377.99 s.
+16/16 mutations killed (pd0/full luma subres shift, pd0 reduced flag,
+chroma origin, Cr plane, skip ctx, component arms, luma tx-type,
+allow_update_cdf, full reduced flag, cb skip ctx, dcSign ctx, 4-table loop,
+br-cdf clamp, one-eob gate). Guards: expected_p3rd diff 0; expected_rdo
+665,380 B / 6,586 lines sha256
+848C7B3B4AFC2114029AEDF19519925D8657A4EA015CD3DD1ADEEAD878941B1F unchanged;
+GATE 920,805 B / 442 lines unchanged; expected_p2search 60,034/665
+unchanged; 21 .obu + 10 raws untouched.
 
 Execution note (P3-1, measured): the oracle landed as the separate
 `golden_p3rd` tool rather than a G2 section because the P3-1 bodies need the

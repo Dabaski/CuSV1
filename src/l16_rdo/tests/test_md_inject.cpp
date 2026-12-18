@@ -4552,7 +4552,7 @@ void fillAllTokenCdfs(l16_rdo::FcTokenCdfs& t) {
             fillUniformCdf(t.eobFlagCdf512[i][j], 10);
             fillUniformCdf(t.eobFlagCdf1024[i][j], 11);
         }
-    for (int i = 0; i < TX_SIZES; ++i) {
+    for (int i = 0; i < L16_TX_SIZES; ++i) {
         for (int j = 0; j < TXB_SKIP_CONTEXTS; ++j) fillUniformCdf(t.txbSkipCdf[i][j], 2);
         for (int j = 0; j < PLANE_TYPES; ++j) {
             for (int k = 0; k < SIG_COEF_CONTEXTS_EOB; ++k) fillUniformCdf(t.coeffBaseEobCdf[i][j][k], 3);

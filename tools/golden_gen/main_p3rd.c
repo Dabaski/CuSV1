@@ -39,6 +39,55 @@
 //            u/v use src[i] = (i*3 + 5) & 0xFF / (i*11 + 7) & 0xFF and
 //            rec[i] = (i*9 + 29) & 0xFF / (i*13 + 31) & 0xFF). Quadrant order
 //            c + (r << 1): d0 = (0,0), d1 = (1,0), d2 = (0,1), d3 = (1,1).
+//   txb      <case> <qindex> <txSize> <txType> <txSizeUv> <txTypeUv>
+//            <mode> <filterIntraMode> <reducedTxSet> <subresStep>
+//            <fastCoeffEstLevel> <txbSkipY> <txbSkipCb> <txbSkipCr>
+//            <dcSignY> <dcSignCb> <dcSignCr> <yOrigin> <cbOrigin>
+//            <yEob> <cbEob> <crEob> <yBits> <cbBits> <crBits>
+//            svt_aom_txb_estimate_coeff_bits (rd_cost.c:1233-1328) over the
+//            default rate tables (qindex 100, token buckets from
+//            svt_av1_default_coef_probs + svt_aom_estimate_coefficients_rate;
+//            ext-tx rate tables from default_intra/inter_ext_tx_cdf through
+//            svt_aom_get_syntax_rate_from_cdf). 19 shapes x 5 eob grid points
+//            = 95 rows; component_type = COMPONENT_ALL; coefficient buffers
+//            are the LCG fixture below (fill_txb_coeff), placed at the
+//            row's origin index, with the last scanned coefficient forced
+//            non-zero when eob > 0.
+//   txb_pd0  <case> <qindex> <txSize> <mode> <filterIntraMode> <reducedTxSet>
+//            <subresStep> <fastCoeffEstLevel> <yOrigin> <yEob> <yBits>
+//            svt_aom_txb_estimate_coeff_bits_pd0 (rd_cost.c:1206-1231):
+//            19 shapes x 4 eob grid points {0, 1, n/2, n} = 76 rows.
+//   txb_comp <case> <qindex> <txSize> <txType> <txSizeUv> <txTypeUv> <mode>
+//            <filterIntraMode> <reducedTxSet> <subresStep>
+//            <fastCoeffEstLevel> <txbSkipY> <txbSkipCb> <txbSkipCr>
+//            <dcSignY> <dcSignCb> <dcSignCr> <yOrigin> <cbOrigin>
+//            <yEob> <cbEob> <crEob> <component> <yBits> <cbBits> <crBits>
+//            5 rows: component arm dispatch {LUMA, CHROMA, CHROMA_CB,
+//            CHROMA_CR, ALL} with qindex {0, 40, 61, 100, 130} (all four
+//            TOKEN_CDF_Q_CTXS buckets). Unselected outputs are initialised to
+//            the sentinel 0x5A5A5A5AA5A5A5A5 and must stay untouched.
+//   txb_upd  <case> <qindex> <txSize> <txType> <txSizeUv> <txTypeUv> <mode>
+//            <filterIntraMode> <reducedTxSet> <subresStep>
+//            <fastCoeffEstLevel> <txbSkipY> <txbSkipCb> <txbSkipCr>
+//            <dcSignY> <dcSignCb> <dcSignCr> <yOrigin> <cbOrigin>
+//            <yEob> <cbEob> <crEob> <component> <yBits> <cbBits> <crBits>
+//            <cdfHash>
+//            8 rows with allow_update_cdf = 1 (component ALL): bits plus the
+//            FNV-1a 64 hash of the canonical CDF walk below over the frame
+//            context after the call (sum of the updated txb_skip / eob /
+//            coeff_base / coeff_br / dc_sign / ext_tx cdfs; order fixed in
+//            hash_txb_cdfs()).
+//
+// Coefficient fixture for the txb* sections (identical formula in
+// src/l6_pipeline/tests/test_p3_2b_txb.cpp):
+//   lcg(s): s = s * 1664525 + 1013904223 (uint32); r = s;
+//   mag = (r >> 2) % 24; if ((r & 3) == 0) mag = 0;
+//   coeff[i] = ((r >> 8) & 1) ? -mag : mag;
+//   seed(case, base) = base + case * 2654435761 (uint32);
+//   base: txb 0x5EED0000, txb_pd0 0x5EED1000, txb_comp 0x5EED2000,
+//         txb_upd 0x5EED3000.
+//   The buffer is uint8_t; the origin index is applied exactly as the
+//   reference callers do: (int32_t*)&buffer[origin * sizeof(int32_t)].
 //
 // The rate-table fixture (identical formula in test_p3_1_full_cost.cpp):
 //   skip_fac_bits[c][0] = 100 + c*17;          [c][1] = 130 + c*19
@@ -681,13 +730,407 @@ static void emit_rd_quad(void) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P3-2b: the coefficient-cost chain rows (rd_cost.c:84-474, :1206-1328).
+// ---------------------------------------------------------------------------
+#define TXB_COEFF_BYTES ((MAX_TX_SQUARE + 4) * 4)
+#define TXB_SENTINEL 0x5A5A5A5AA5A5A5A5ULL
+static uint8_t g_txbCoeffY[TXB_COEFF_BYTES];
+static uint8_t g_txbCoeffU[TXB_COEFF_BYTES];
+static uint8_t g_txbCoeffV[TXB_COEFF_BYTES];
+static EbPictureBufferDesc g_txbCoeffBuf;
+static MdRateEstimationContext g_txbMe;
+static FRAME_CONTEXT g_txbFc;
+static ModeDecisionContext g_txbCtx;
+static ModeDecisionCandidate g_txbCand;
+static ModeDecisionCandidateBuffer g_txbBf;
+static PictureParentControlSet g_txbPpcs;
+static PictureControlSet g_txbPcs;
+
+static const int kTxbTxTypes[16] = {
+    DCT_DCT, ADST_DCT, DCT_ADST, ADST_ADST, FLIPADST_DCT, DCT_FLIPADST,
+    FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST, IDTX, V_DCT, H_DCT,
+    V_ADST, H_ADST, V_FLIPADST, H_FLIPADST,
+};
+
+static uint32_t txb_lcg(uint32_t* s) {
+    *s = *s * 1664525u + 1013904223u;
+    return *s;
+}
+
+static int txb_num_coeffs(int txSize) {
+    return get_txb_wide((TxSize)txSize) * get_txb_high((TxSize)txSize);
+}
+
+// Default rate tables: qindex-bucketed token CDFs (svt_av1_default_coef_probs)
+// + the default ext-tx CDFs, fed through the reference coefficient rate
+// estimator and svt_aom_get_syntax_rate_from_cdf exactly as
+// svt_aom_estimate_syntax_rate fills the tx-type tables.
+static void init_default_rate_tables(MdRateEstimationContext* me, FRAME_CONTEXT* fc, int qindex) {
+    int i, j, s;
+    memset(me, 0, sizeof(*me));
+    memset(fc, 0, sizeof(*fc));
+    svt_av1_default_coef_probs(fc, qindex);
+    memcpy(fc->inter_ext_tx_cdf, default_inter_ext_tx_cdf, sizeof(default_inter_ext_tx_cdf));
+    memcpy(fc->intra_ext_tx_cdf, default_intra_ext_tx_cdf, sizeof(default_intra_ext_tx_cdf));
+    svt_aom_estimate_coefficients_rate(me, fc);
+    for (i = TX_4X4; i < EXT_TX_SIZES; ++i) {
+        for (s = 1; s < EXT_TX_SETS_INTER; ++s) {
+            if (use_inter_ext_tx_for_txsize[s][i]) {
+                svt_aom_get_syntax_rate_from_cdf(me->inter_tx_type_fac_bits[s][i], fc->inter_ext_tx_cdf[s][i],
+                                                 av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[1][s]]);
+            }
+        }
+        for (s = 1; s < EXT_TX_SETS_INTRA; ++s) {
+            if (use_intra_ext_tx_for_txsize[s][i]) {
+                for (j = 0; j < INTRA_MODES; ++j) {
+                    svt_aom_get_syntax_rate_from_cdf(me->intra_tx_type_fac_bits[s][i][j],
+                                                     fc->intra_ext_tx_cdf[s][i][j],
+                                                     av1_ext_tx_inv[av1_ext_tx_set_idx_to_type[0][s]]);
+                }
+            }
+        }
+    }
+}
+
+// LCG coefficient-buffer fixture (formula in the header comment).
+static void fill_txb_coeff(uint8_t* buf, int origin, int txSize, int txType, int eob, uint32_t seed) {
+    const int n = txb_num_coeffs(txSize);
+    int32_t* c = (int32_t*)(buf + origin * (int)sizeof(int32_t));
+    uint32_t s = seed;
+    int i;
+    for (i = 0; i < n; ++i) {
+        uint32_t r = txb_lcg(&s);
+        int32_t mag = (int32_t)((r >> 2) % 24u);
+        if ((r & 3u) == 0u) mag = 0;
+        c[i] = ((r >> 8) & 1u) ? -mag : mag;
+    }
+    if (eob > 0) {
+        const int16_t* scan = get_scan_order((TxSize)txSize, (TxType)txType)->scan;
+        const int pos = scan[eob - 1];
+        if (c[pos] == 0) c[pos] = (eob & 1) ? 5 : -3;
+    }
+}
+
+static void txb_prepare(int qindex, int txSize, int txType, int mode, int filterIntraMode, int reducedTxSet,
+                        int subresStep, int fastCoeffEstLevel, int txbSkipY, int txbSkipCb, int txbSkipCr,
+                        int dcSignY, int dcSignCb, int dcSignCr) {
+    (void)txSize;
+    (void)txType;
+    init_default_rate_tables(&g_txbMe, &g_txbFc, qindex);
+    memset(&g_txbCtx, 0, sizeof(g_txbCtx));
+    memset(&g_txbCand, 0, sizeof(g_txbCand));
+    memset(&g_txbBf, 0, sizeof(g_txbBf));
+    memset(&g_txbPpcs, 0, sizeof(g_txbPpcs));
+    memset(&g_txbPcs, 0, sizeof(g_txbPcs));
+    g_txbCtx.md_rate_est_ctx = &g_txbMe;
+    g_txbCtx.mds_subres_step = (uint8_t)subresStep;
+    g_txbCtx.mds_fast_coeff_est_level = (uint8_t)fastCoeffEstLevel;
+    g_txbCtx.luma_txb_skip_context = (int16_t)txbSkipY;
+    g_txbCtx.luma_dc_sign_context = (int16_t)dcSignY;
+    g_txbCtx.cb_txb_skip_context = (int16_t)txbSkipCb;
+    g_txbCtx.cb_dc_sign_context = (int16_t)dcSignCb;
+    g_txbCtx.cr_txb_skip_context = (int16_t)txbSkipCr;
+    g_txbCtx.cr_dc_sign_context = (int16_t)dcSignCr;
+    g_txbCand.block_mi.mode = (PredictionMode)mode;
+    g_txbCand.block_mi.filter_intra_mode = (uint8_t)filterIntraMode;
+    g_txbBf.cand = &g_txbCand;
+    g_txbPpcs.frm_hdr.reduced_tx_set = (uint8_t)reducedTxSet;
+    g_txbPcs.ppcs = &g_txbPpcs;
+    g_txbCoeffBuf.y_buffer = g_txbCoeffY;
+    g_txbCoeffBuf.u_buffer = g_txbCoeffU;
+    g_txbCoeffBuf.v_buffer = g_txbCoeffV;
+}
+
+// The 5-point eob grid: index 0..4.
+static void txb_eob_grid(int g, int n, int nuv, int* y, int* cb, int* cr) {
+    switch (g) {
+    case 0: *y = 1; *cb = 0; *cr = 0; break;
+    case 1: *y = 2; *cb = 2; *cr = 0; break;
+    case 2: *y = n / 4; *cb = nuv / 4; *cr = 1; break;
+    case 3: *y = n / 2; *cb = 0; *cr = nuv; break;
+    default: *y = n; *cb = nuv; *cr = nuv; break;
+    }
+}
+
+static void emit_txb(void) {
+    int s, g;
+    for (s = 0; s < 19; ++s) {
+        for (g = 0; g < 5; ++g) {
+            const int ci = s * 5 + g;
+            const int txSize = s;
+            const int txType = kTxbTxTypes[(s + g * 3) % 16];
+            const int uvShape = s % 4;
+            const int txTypeUv = kTxbTxTypes[(s * 2 + g * 5 + 3) % 16];
+            const int isInter = ((s + g) & 1) == 0;
+            const int mode = isInter ? (13 + ((s + g) % 12)) : ((s * 3 + g) % 13);
+            const int fim = isInter ? 5 : ((s + g) % 6);
+            const int reduced = ((s + g) % 3 == 0) ? 1 : 0;
+            const int subres = (s + g) % 2;
+            const int fast = (s + 2 * g) % 4;
+            const int skipY = (s * 3 + g * 7) % 13;
+            const int skipCb = (s * 5 + g * 3 + 1) % 13;
+            const int skipCr = (s * 7 + g + 4) % 13;
+            const int dcY = (s + g) % 3;
+            const int dcCb = (s + 2 * g + 1) % 3;
+            const int dcCr = (s + 3 * g + 2) % 3;
+            const int yOrigin = (s + g) % 4;
+            const int cbOrigin = (s + 2 * g) % 4;
+            const int n = txb_num_coeffs(txSize);
+            const int nuv = txb_num_coeffs(uvShape);
+            int eobY, eobCb, eobCr;
+            uint32_t seed = 0x5EED0000u + (uint32_t)ci * 2654435761u;
+            uint64_t yb = TXB_SENTINEL, cbb = TXB_SENTINEL, crb = TXB_SENTINEL;
+            long long row[32];
+            txb_eob_grid(g, n, nuv, &eobY, &eobCb, &eobCr);
+            txb_prepare(100, txSize, txType, mode, fim, reduced, subres, fast, skipY, skipCb, skipCr, dcY, dcCb,
+                        dcCr);
+            fill_txb_coeff(g_txbCoeffY, yOrigin, txSize, txType, eobY, seed);
+            fill_txb_coeff(g_txbCoeffU, cbOrigin, uvShape, txTypeUv, eobCb, seed ^ 0xA5A5A5A5u);
+            fill_txb_coeff(g_txbCoeffV, cbOrigin, uvShape, txTypeUv, eobCr, seed ^ 0x5A5A5A5Au);
+            svt_aom_txb_estimate_coeff_bits(
+                &g_txbCtx, 0, NULL, &g_txbPcs, &g_txbBf, (uint32_t)yOrigin, (uint32_t)cbOrigin, &g_txbCoeffBuf,
+                (uint32_t)eobY, (uint32_t)eobCb, (uint32_t)eobCr, &yb, &cbb, &crb, (TxSize)txSize, (TxSize)uvShape,
+                (TxType)txType, (TxType)txTypeUv, COMPONENT_ALL);
+            row[0] = ci;
+            row[1] = 100;
+            row[2] = txSize;
+            row[3] = txType;
+            row[4] = uvShape;
+            row[5] = txTypeUv;
+            row[6] = mode;
+            row[7] = fim;
+            row[8] = reduced;
+            row[9] = subres;
+            row[10] = fast;
+            row[11] = skipY;
+            row[12] = skipCb;
+            row[13] = skipCr;
+            row[14] = dcY;
+            row[15] = dcCb;
+            row[16] = dcCr;
+            row[17] = yOrigin;
+            row[18] = cbOrigin;
+            row[19] = eobY;
+            row[20] = eobCb;
+            row[21] = eobCr;
+            row[22] = (long long)yb;
+            row[23] = (long long)cbb;
+            row[24] = (long long)crb;
+            print_row("txb", row, 25);
+        }
+    }
+}
+
+static void emit_txb_pd0(void) {
+    int s, g;
+    for (s = 0; s < 19; ++s) {
+        for (g = 0; g < 4; ++g) {
+            const int ci = s * 4 + g;
+            const int txSize = s;
+            const int isInter = ((s + g) & 1) == 0;
+            const int mode = isInter ? (13 + ((s + g) % 12)) : ((s * 3 + g) % 13);
+            const int fim = isInter ? 5 : ((s + g) % 6);
+            const int reduced = ((s + g) % 3 == 0) ? 1 : 0;
+            const int subres = (s + g) % 2;
+            const int fast = (s + 2 * g) % 4;
+            const int yOrigin = (s + g) % 4;
+            const int n = txb_num_coeffs(txSize);
+            const int eob = (g == 0) ? 0 : (g == 1) ? 1 : (g == 2) ? (n / 2) : n;
+            uint32_t seed = 0x5EED1000u + (uint32_t)ci * 2654435761u;
+            uint64_t yb = TXB_SENTINEL;
+            long long row[12];
+            txb_prepare(100, txSize, DCT_DCT, mode, fim, reduced, subres, fast, 0, 0, 0, 0, 0, 0);
+            fill_txb_coeff(g_txbCoeffY, yOrigin, txSize, DCT_DCT, eob, seed);
+            svt_aom_txb_estimate_coeff_bits_pd0(&g_txbCtx, &g_txbBf, (uint32_t)yOrigin, &g_txbCoeffBuf,
+                                                (uint32_t)eob, &yb, (TxSize)txSize);
+            row[0] = ci;
+            row[1] = 100;
+            row[2] = txSize;
+            row[3] = mode;
+            row[4] = fim;
+            row[5] = reduced;
+            row[6] = subres;
+            row[7] = fast;
+            row[8] = yOrigin;
+            row[9] = eob;
+            row[10] = (long long)yb;
+            print_row("txb_pd0", row, 11);
+        }
+    }
+}
+
+struct TxbCompCase {
+    int qindex, txSize, txType, uvShape, txTypeUv, mode, fim, reduced, subres, fast;
+    int yEob, cbEob, crEob, component;
+};
+static const struct TxbCompCase kTxbComp[5] = {
+    /* 0 */ {0, TX_16X16, ADST_ADST, TX_8X8, DCT_DCT, 16 /*NEWMV*/, 5, 0, 0, 0, 256, 64, 64, COMPONENT_LUMA},
+    /* 1 */ {40, TX_32X32, IDTX, TX_16X16, ADST_DCT, 0 /*DC_PRED*/, 2, 0, 1, 1, 1024, 256, 256,
+             COMPONENT_CHROMA},
+    /* 2 */ {61, TX_8X16, V_DCT, TX_4X4, H_DCT, 14 /*NEARMV*/, 5, 0, 0, 2, 128, 16, 16, COMPONENT_CHROMA_CB},
+    /* 3 */ {100, TX_16X32, H_ADST, TX_8X8, ADST_ADST, 3 /*D45_PRED*/, 1, 1, 1, 3, 512, 64, 64,
+             COMPONENT_CHROMA_CR},
+    /* 4 */ {130, TX_64X64, DCT_DCT, TX_4X4, DCT_DCT, 24 /*NEW_NEWMV*/, 5, 0, 0, 0, 1024, 16, 16, COMPONENT_ALL},
+};
+
+static void emit_txb_comp(void) {
+    int c;
+    for (c = 0; c < 5; ++c) {
+        const struct TxbCompCase* k = &kTxbComp[c];
+        uint32_t seed = 0x5EED2000u + (uint32_t)c * 2654435761u;
+        uint64_t yb = TXB_SENTINEL, cbb = TXB_SENTINEL, crb = TXB_SENTINEL;
+        long long row[32];
+        const int yOrigin = c % 4;
+        const int cbOrigin = (c + 1) % 4;
+        txb_prepare(k->qindex, k->txSize, k->txType, k->mode, k->fim, k->reduced, k->subres, k->fast,
+                    (c * 3 + 1) % 13, (c * 5 + 2) % 13, (c * 7 + 3) % 13, c % 3, (c + 1) % 3, (c + 2) % 3);
+        fill_txb_coeff(g_txbCoeffY, yOrigin, k->txSize, k->txType, k->yEob, seed);
+        fill_txb_coeff(g_txbCoeffU, cbOrigin, k->uvShape, k->txTypeUv, k->cbEob, seed ^ 0xA5A5A5A5u);
+        fill_txb_coeff(g_txbCoeffV, cbOrigin, k->uvShape, k->txTypeUv, k->crEob, seed ^ 0x5A5A5A5Au);
+        svt_aom_txb_estimate_coeff_bits(
+            &g_txbCtx, 0, NULL, &g_txbPcs, &g_txbBf, (uint32_t)yOrigin, (uint32_t)cbOrigin, &g_txbCoeffBuf,
+            (uint32_t)k->yEob, (uint32_t)k->cbEob, (uint32_t)k->crEob, &yb, &cbb, &crb, (TxSize)k->txSize,
+            (TxSize)k->uvShape, (TxType)k->txType, (TxType)k->txTypeUv, (COMPONENT_TYPE)k->component);
+        row[0] = c;
+        row[1] = k->qindex;
+        row[2] = k->txSize;
+        row[3] = k->txType;
+        row[4] = k->uvShape;
+        row[5] = k->txTypeUv;
+        row[6] = k->mode;
+        row[7] = k->fim;
+        row[8] = k->reduced;
+        row[9] = k->subres;
+        row[10] = k->fast;
+        row[11] = (c * 3 + 1) % 13;
+        row[12] = (c * 5 + 2) % 13;
+        row[13] = (c * 7 + 3) % 13;
+        row[14] = c % 3;
+        row[15] = (c + 1) % 3;
+        row[16] = (c + 2) % 3;
+        row[17] = yOrigin;
+        row[18] = cbOrigin;
+        row[19] = k->yEob;
+        row[20] = k->cbEob;
+        row[21] = k->crEob;
+        row[22] = k->component;
+        row[23] = (long long)yb;
+        row[24] = (long long)cbb;
+        row[25] = (long long)crb;
+        print_row("txb_comp", row, 26);
+    }
+}
+
+// Canonical CDF-state hash for the allow_update_cdf = 1 rows (FNV-1a 64 over
+// the token + ext-tx families in fixed order; identical walk in the replay
+// test over FcTokenCdfs + FcSyntaxCdfs).
+static void fnv16(uint64_t* h, const AomCdfProb* p, int n) {
+    int i;
+    for (i = 0; i < n; ++i) {
+        *h ^= (uint64_t)p[i];
+        *h *= 1099511628211ULL;
+    }
+}
+static uint64_t hash_txb_cdfs(const FRAME_CONTEXT* fc) {
+    uint64_t h = 14695981039346656037ULL;
+    fnv16(&h, &fc->inter_ext_tx_cdf[0][0][0], EXT_TX_SETS_INTER * EXT_TX_SIZES * CDF_SIZE(TX_TYPES));
+    fnv16(&h, &fc->intra_ext_tx_cdf[0][0][0][0], EXT_TX_SETS_INTRA * EXT_TX_SIZES * INTRA_MODES * CDF_SIZE(TX_TYPES));
+    fnv16(&h, &fc->eob_flag_cdf16[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(5));
+    fnv16(&h, &fc->eob_flag_cdf32[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(6));
+    fnv16(&h, &fc->eob_flag_cdf64[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(7));
+    fnv16(&h, &fc->eob_flag_cdf128[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(8));
+    fnv16(&h, &fc->eob_flag_cdf256[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(9));
+    fnv16(&h, &fc->eob_flag_cdf512[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(10));
+    fnv16(&h, &fc->eob_flag_cdf1024[0][0][0], PLANE_TYPES * 2 * CDF_SIZE(11));
+    fnv16(&h, &fc->txb_skip_cdf[0][0][0], TX_SIZES * TXB_SKIP_CONTEXTS * CDF_SIZE(2));
+    fnv16(&h, &fc->coeff_base_eob_cdf[0][0][0][0], TX_SIZES * PLANE_TYPES * SIG_COEF_CONTEXTS_EOB * CDF_SIZE(3));
+    fnv16(&h, &fc->coeff_base_cdf[0][0][0][0], TX_SIZES * PLANE_TYPES * SIG_COEF_CONTEXTS * CDF_SIZE(4));
+    fnv16(&h, &fc->eob_extra_cdf[0][0][0][0], TX_SIZES * PLANE_TYPES * EOB_COEF_CONTEXTS * CDF_SIZE(2));
+    fnv16(&h, &fc->dc_sign_cdf[0][0][0], PLANE_TYPES * DC_SIGN_CONTEXTS * CDF_SIZE(2));
+    fnv16(&h, &fc->coeff_br_cdf[0][0][0][0], (TX_32X32 + 1) * PLANE_TYPES * LEVEL_CONTEXTS * CDF_SIZE(BR_CDF_SIZE));
+    return h;
+}
+
+struct TxbUpdCase {
+    int qindex, txSize, txType, uvShape, txTypeUv, mode, fim, reduced, subres, fast;
+    int yEob, cbEob, crEob;
+};
+static const struct TxbUpdCase kTxbUpd[8] = {
+    /* 0 */ {100, TX_4X4, DCT_DCT, TX_4X4, DCT_DCT, 16, 5, 0, 0, 0, 1, 0, 0},
+    /* 1 */ {100, TX_8X8, ADST_ADST, TX_8X8, ADST_ADST, 0, 5, 0, 1, 1, 16, 4, 1},
+    /* 2 */ {100, TX_16X16, IDTX, TX_8X8, DCT_DCT, 14, 5, 1, 0, 2, 100, 16, 16},
+    /* 3 */ {100, TX_32X32, V_DCT, TX_16X16, ADST_DCT, 3, 1, 0, 1, 3, 1, 1, 1},
+    /* 4 */ {100, TX_4X8, H_DCT, TX_4X4, DCT_DCT, 18, 5, 0, 0, 0, 32, 0, 2},
+    /* 5 */ {100, TX_8X16, FLIPADST_ADST, TX_8X8, IDTX, 5, 1, 0, 1, 1, 64, 0, 0},
+    /* 6 */ {100, TX_64X64, DCT_DCT, TX_4X4, DCT_DCT, 24, 5, 0, 0, 0, 1024, 1, 0},
+    /* 7 */ {100, TX_32X64, ADST_DCT, TX_8X8, V_DCT, 15, 5, 0, 0, 0, 0, 0, 0},
+};
+
+static void emit_txb_upd(void) {
+    int c;
+    for (c = 0; c < 8; ++c) {
+        const struct TxbUpdCase* k = &kTxbUpd[c];
+        uint32_t seed = 0x5EED3000u + (uint32_t)c * 2654435761u;
+        uint64_t yb = TXB_SENTINEL, cbb = TXB_SENTINEL, crb = TXB_SENTINEL;
+        long long row[32];
+        const int yOrigin = c % 4;
+        const int cbOrigin = (c + 2) % 4;
+        uint64_t hash;
+        txb_prepare(k->qindex, k->txSize, k->txType, k->mode, k->fim, k->reduced, k->subres, k->fast,
+                    (c * 3 + 1) % 13, (c * 5 + 2) % 13, (c * 7 + 3) % 13, c % 3, (c + 2) % 3, (c + 1) % 3);
+        fill_txb_coeff(g_txbCoeffY, yOrigin, k->txSize, k->txType, k->yEob, seed);
+        fill_txb_coeff(g_txbCoeffU, cbOrigin, k->uvShape, k->txTypeUv, k->cbEob, seed ^ 0xA5A5A5A5u);
+        fill_txb_coeff(g_txbCoeffV, cbOrigin, k->uvShape, k->txTypeUv, k->crEob, seed ^ 0x5A5A5A5Au);
+        svt_aom_txb_estimate_coeff_bits(
+            &g_txbCtx, 1, &g_txbFc, &g_txbPcs, &g_txbBf, (uint32_t)yOrigin, (uint32_t)cbOrigin, &g_txbCoeffBuf,
+            (uint32_t)k->yEob, (uint32_t)k->cbEob, (uint32_t)k->crEob, &yb, &cbb, &crb, (TxSize)k->txSize,
+            (TxSize)k->uvShape, (TxType)k->txType, (TxType)k->txTypeUv, COMPONENT_ALL);
+        hash = hash_txb_cdfs(&g_txbFc);
+        row[0] = c;
+        row[1] = k->qindex;
+        row[2] = k->txSize;
+        row[3] = k->txType;
+        row[4] = k->uvShape;
+        row[5] = k->txTypeUv;
+        row[6] = k->mode;
+        row[7] = k->fim;
+        row[8] = k->reduced;
+        row[9] = k->subres;
+        row[10] = k->fast;
+        row[11] = (c * 3 + 1) % 13;
+        row[12] = (c * 5 + 2) % 13;
+        row[13] = (c * 7 + 3) % 13;
+        row[14] = c % 3;
+        row[15] = (c + 2) % 3;
+        row[16] = (c + 1) % 3;
+        row[17] = yOrigin;
+        row[18] = cbOrigin;
+        row[19] = k->yEob;
+        row[20] = k->cbEob;
+        row[21] = k->crEob;
+        row[22] = COMPONENT_ALL;
+        row[23] = (long long)yb;
+        row[24] = (long long)cbb;
+        row[25] = (long long)crb;
+        row[26] = (long long)hash;
+        print_row("txb_upd", row, 27);
+    }
+}
+
 int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
     init_quad_planes();
+    svt_aom_init_iscan();
     emit_txsz();
     emit_txsz_wrap();
     emit_full();
     emit_full_pd0();
     emit_rd_quad();
+    emit_txb();
+    emit_txb_pd0();
+    emit_txb_comp();
+    emit_txb_upd();
     return 0;
 }

@@ -910,7 +910,7 @@ void estimateCoefficientsRate(MdRateEstimationContext* me, const FcTokenCdfs* fc
             }
         }
     }
-    for (int tx_size = 0; tx_size < TX_SIZES; ++tx_size) {
+    for (int tx_size = 0; tx_size < L16_TX_SIZES; ++tx_size) {
         for (int plane = 0; plane < nplanes; ++plane) {
             LvMapCoeffCost* pcost = &me->coeffFacBits[tx_size][plane];
             for (int ctx = 0; ctx < TXB_SKIP_CONTEXTS; ++ctx) {
@@ -947,7 +947,12 @@ void estimateCoefficientsRate(MdRateEstimationContext* me, const FcTokenCdfs* fc
                 std::int32_t br_rate[BR_CDF_SIZE + 1];
                 std::int32_t prev_cost = 0;
                 int i, j;
-                getSyntaxRateFromCdf(br_rate, &fc->coeffBrCdf[tx_size][plane][ctx][0], nullptr);
+                // P3-2b: the reference clamps the br-cdf table to TX_32X32
+                // (md_rate_estimation.c:554 AOMMIN(tx_size, TX_32X32)); the
+                // pre-P3-2b port indexed [tx_size] directly, which was
+                // harmless only while the loop stopped at 4 tables.
+                getSyntaxRateFromCdf(br_rate, &fc->coeffBrCdf[(tx_size < TX_32X32) ? tx_size : TX_32X32][plane][ctx][0],
+                                     nullptr);
                 for (i = 0; i < COEFF_BASE_RANGE; i += BR_CDF_SIZE - 1) {
                     for (j = 0; j < BR_CDF_SIZE - 1; j++) {
                         pcost->lpsCost[ctx][i + j] = prev_cost + br_rate[j];
