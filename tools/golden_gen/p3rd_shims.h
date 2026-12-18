@@ -65,6 +65,23 @@
 #define EB_ALIGN(n)                                       // definitions.h:499 (MSVC arm is alignas; alignment is not observed)
 #define PD_PASS_0 0                                       // definitions.h:1845-1848
 #define PD_PASS_1 1
+// P3-5: pinned non-RTC folds for the reference inlines extracted with
+// svt_aom_product_full_mode_decision (palette/intrabc/compound on; the oracle
+// rows keep use_intrabc=0 and palette_level=0, so the palette/intrabc arms are
+// gated, not exercised).
+#define CONFIG_ENABLE_INTER_COMPOUND 1
+#define CONFIG_ENABLE_PALETTE 1
+#define CONFIG_ENABLE_INTRA_BC 1
+#define AOM_INLINE inline
+#define SWITCHABLE 4                                      // definitions.h:818-827 (SWITCHABLE_FILTERS+1)
+#define MAX_PALETTE_SQUARE (64 * 64)                      // definitions.h:378
+#define MAX_REF_MV_STACK_SIZE 8                           // definitions.h:1343
+#define REF_CAT_LEVEL 640                                 // definitions.h:1344
+#define TOTAL_COMP_REFS 21                                // definitions.h:1406-1417
+#define MODE_CTX_REF_FRAMES (TOTAL_REFS_PER_FRAME + TOTAL_COMP_REFS)  // definitions.h:1419 = 29
+#define MAX_PARAMDIM 6                                    // definitions.h:1748
+#define WARPED_CAUSAL 2                                   // definitions.h:1229-1234 MotionMode
+#define INPUT_SIZE_1080p_RANGE 4                          // definitions.h:1813 (EbInputResolution)
 #define RDCOST(RM, R, D)                                                         \
     (ROUND_POWER_OF_TWO(((int64_t)(R)) * ((int64_t)(RM)), AV1_PROB_COST_SHIFT) + \
      ((int64_t)(D) * ((int64_t)1 << RDDIV_BITS)))  // rd_cost.h:36-38
@@ -334,15 +351,65 @@ typedef struct Mv {
     };
 } Mv;
 
+// CandidateMv (mv.h / mode_decision.h: candidate_mv): av1_drl_ctx reads weight.
+typedef struct CandidateMv {
+    Mv           this_mv;
+    Mv           comp_mv;
+    int32_t      weight;
+} CandidateMv;
+
+// TransformationType / WarpedMotionParams (definitions.h:1755-1762). wmtype is
+// an enum ordinal; the oracle rows carry INT32 values.
+typedef int32_t TransformationType;
+typedef struct WarpedMotionParams {
+    TransformationType wmtype;
+    int32_t            wmmat[MAX_PARAMDIM];
+    int16_t            alpha, beta, gamma, delta;
+    int8_t             invalid;
+} WarpedMotionParams;
+
+// PaletteModeInfo / PaletteInfo (block_structures.h): the palette branch of
+// product_full_mode_decision copies pmi + color_idx_map; the oracle rows set
+// palette_info = NULL (palette landscape is P4).
+typedef struct PaletteModeInfo {
+    int32_t  palette_size[2];
+    uint16_t palette_colors[3 * 16];
+} PaletteModeInfo;
+typedef struct PaletteInfo {
+    PaletteModeInfo pmi;
+    uint8_t         color_idx_map[MAX_PALETTE_SQUARE];
+} PaletteInfo;
+typedef struct InterInterCompoundData {
+    uint8_t type;
+    uint8_t wedge_index;
+    uint8_t wedge_sign;
+    uint8_t mask_type;
+} InterInterCompoundData;
+#define COMPOUND_AVERAGE 0  // definitions.h:1239 (first InterInterCompoundType)
+
 // BlockModeInfo (block_structures.h:36-95), the consumed fields.
 typedef struct BlockModeInfo {
     PredictionMode   mode;
     MvReferenceFrame ref_frame[2];
+    Mv               mv[2];
+    uint8_t          uv_mode;
+    uint32_t         interp_filters;
+    uint8_t          motion_mode;
+    uint8_t          interintra_mode;
+    int8_t           interintra_wedge_index;
+    int8_t           angle_delta[2];
     uint8_t          use_intrabc : 1;
     uint8_t          skip : 1;
     uint8_t          skip_mode : 1;
     uint8_t          tx_depth;
     uint8_t          filter_intra_mode;  // P3-2b: tx-type rate estimation
+    uint8_t          cfl_alpha_signs;
+    uint8_t          cfl_alpha_idx;
+    uint8_t          is_interintra_used : 1;
+    uint8_t          use_wedge_interintra : 1;
+    uint8_t          comp_group_idx : 1;
+    uint8_t          compound_idx : 1;
+    InterInterCompoundData interinter_comp;
 } BlockModeInfo;
 
 // MbModeInfo (block_structures.h:97-104).
@@ -366,6 +433,7 @@ typedef struct MacroBlockD {
     uint8_t     n8_w;
     uint8_t     n8_h;
     uint8_t     neighbors_ref_counts[REF_FRAMES];  // P3-3: collect_neighbors_ref_counts_new
+    uint8_t     ref_mv_count[MODE_CTX_REF_FRAMES];  // P3-5: product_full_mode_decision drl ctx gate
 } MacroBlockD;
 
 // NeighborArrayUnit (neighbor_arrays.h:43-53): only the two pointer fields the
@@ -397,6 +465,13 @@ typedef struct EbPictureBufferDesc {
     uint32_t v_stride;
 } EbPictureBufferDesc;
 
+// EncDecContext (enc_dec.h): only the quantized_coeff plane wall the reference
+// bypass_encdec branch of product_full_mode_decision indexes (gated off; rows
+// run bypass_encdec = 0).
+typedef struct EncDecContext {
+    EbPictureBufferDesc* quantized_coeff[8];
+} EncDecContext;
+
 // ChromaLevel (definitions.h:2052-2056): the chroma-mode gate of the
 // quadrant distortion (uv_mode <= CHROMA_MODE_1).
 typedef enum ChromaLevel {
@@ -411,18 +486,6 @@ typedef struct UvCtrls {
     uint8_t uv_mode;
 } UvCtrls;
 
-// BlkStruct (coding_unit.h:159-212), the consumed fields.
-typedef struct BlkStruct {
-    MacroBlockD* av1xd;
-    BlockModeInfo block_mi;  // P3-3: product_coding_loop_init_fast_loop zeroes tx_depth
-    EbPictureBufferDesc* recon_tmp;  // P3-4: the bypass_encdec recon branch (unreachable, gated off)
-    uint16_t     y_has_coeff;  // P3-4: av1_perform_inverse_transform_recon gate
-    uint8_t      u_has_coeff;
-    uint8_t      v_has_coeff;
-    uint32_t     qindex;       // P3-4: perform_dct_dct_tx qindex
-    uint8_t      segment_id;
-} BlkStruct;
-
 // QuantDcData / EobData (coding_unit.h:147-157).
 typedef struct EobData {
     uint16_t y[MAX_TXB_COUNT];
@@ -435,6 +498,39 @@ typedef struct QuantDcData {
     uint8_t v[MAX_TXB_COUNT_UV];
 } QuantDcData;
 
+// BlkStruct (coding_unit.h:159-212), the consumed fields.
+typedef struct BlkStruct {
+    MacroBlockD* av1xd;
+    BlockModeInfo block_mi;  // P3-3: product_coding_loop_init_fast_loop zeroes tx_depth
+    EbPictureBufferDesc* recon_tmp;  // P3-4: the bypass_encdec recon branch (unreachable, gated off)
+    EbPictureBufferDesc* coeff_tmp;  // P3-5: the bypass_encdec quantized-coeff branch (gated off)
+    uint16_t     y_has_coeff;  // P3-4: av1_perform_inverse_transform_recon gate
+    uint8_t      u_has_coeff;
+    uint8_t      v_has_coeff;
+    uint32_t     qindex;       // P3-4: perform_dct_dct_tx qindex
+    uint8_t      segment_id;
+    // P3-5: the window svt_aom_product_full_mode_decision writes (coding_unit.h
+    // :159-212 + the inter/intra/tx signal copies).
+    uint64_t     total_rate;
+    uint64_t     cost;
+    uint64_t     full_dist;
+    Mv           predmv[2];
+    PaletteInfo* palette_info;
+    int32_t      palette_size[2];
+    WarpedMotionParams wm_params_l0;
+    WarpedMotionParams wm_params_l1;
+    uint8_t      drl_index;
+    int8_t       drl_ctx[2];
+    int8_t       drl_ctx_near[2];
+    int16_t      inter_mode_ctx;
+    uint8_t      block_has_coeff;
+    uint16_t     cnt_nz_coeff;
+    TxType       tx_type[MAX_TXB_COUNT];
+    TxType       tx_type_uv;
+    QuantDcData  quant_dc;
+    EobData      eob;
+} BlkStruct;
+
 // ModeDecisionCandidate (mode_decision.h:45-60), the consumed fields.
 typedef struct ModeDecisionCandidate {
     BlockModeInfo block_mi;
@@ -443,6 +539,10 @@ typedef struct ModeDecisionCandidate {
     TxType        transform_type_uv;
     bool          skip_mode_allowed;
     uint8_t       drl_index;
+    PaletteInfo*  palette_info;   // P3-5: NULL in the oracle rows (palette P4)
+    int32_t       palette_size[2];
+    WarpedMotionParams wm_params_l0;  // P3-5: copied for WARPED_CAUSAL / GLOBALMV
+    WarpedMotionParams wm_params_l1;
 } ModeDecisionCandidate;
 
 // ModeDecisionCandidateBuffer (mode_decision.h:63-95), the consumed fields.
@@ -534,6 +634,7 @@ typedef struct FrameHeader {
     TxMode tx_mode;
     uint8_t reduced_tx_set;   // P3-2b: reduced_transform_set_flag
     uint8_t allow_intrabc;    // P3-3: frame-level intrabc gate
+    uint8_t interpolation_filter;  // P3-5: SWITCHABLE assert only
     struct {
         uint8_t segmentation_enabled;
         int16_t feature_data[MAX_SEGMENTS][SEG_LVL_MAX];  // P3-4: SEG_LVL_ALT_Q
@@ -545,6 +646,9 @@ typedef struct PictureParentControlSet {
     uint16_t            aligned_width;   // P3-4: full_loop distortion cropping
     uint16_t            aligned_height;
     EbPictureBufferDesc* enhanced_pic;   // P3-4: the 8-bit input picture
+    uint8_t              is_noise_level;  // P3-5: unipred_bias gate
+    uint8_t              picture_qp;      // P3-5: uni_psy_bias index
+    EncDecContext*       enc_dec_ptr;     // P3-5: bypass_encdec quantized_coeff branch (gated off)
 } PictureParentControlSet;
 
 // SequenceControlSet / EbSvtAv1EncConfiguration (scs.h / EbSvtAv1Enc.h): the
@@ -554,6 +658,13 @@ typedef struct EbSvtAv1EncConfiguration {
 } EbSvtAv1EncConfiguration;
 typedef struct SequenceControlSet {
     EbSvtAv1EncConfiguration static_config;
+    uint8_t input_resolution;  // P3-5: derive_ssim_threshold_factor_for_full_md (gated)
+    // P3-5: scs->vq_ctrls.sharpness_ctrls.unipred_bias (the unipred bias gate).
+    struct {
+        struct {
+            uint8_t unipred_bias;
+        } sharpness_ctrls;
+    } vq_ctrls;
 } SequenceControlSet;
 
 typedef struct PictureControlSet {
@@ -662,6 +773,16 @@ typedef struct ModeDecisionContext {
     uint32_t                 txb_itr;        // P3-4: perform_dct_dct_tx writes (0)
     uint32_t                 txb_1d_offset;  // P3-4: perform_dct_dct_tx writes (0)
     uint8_t                  ind_uv_avail;   // P3-4: full_loop_core CFL gate
+    // P3-5: the product_full_mode_decision windows (md_process.h:1061-1063,
+    // :1085; the full_sb_lambda_md pair).
+    uint32_t                 md_stage_3_total_count;
+    uint32_t                 full_sb_lambda_md[2];
+    uint8_t                  md_palette_level;
+    CandidateMv              ref_mv_stack[MODE_CTX_REF_FRAMES][MAX_REF_MV_STACK_SIZE];
+    int16_t                  inter_mode_ctx[MODE_CTX_REF_FRAMES];
+    uint32_t                 sb_index;        // P3-5: bypass_encdec quantized_coeff branch (gated off)
+    uint32_t                 coded_area_sb;   // P3-5: bypass_encdec quantized_coeff branch (gated off)
+    uint32_t                 coded_area_sb_uv;
     uint8_t                  use_tx_shortcuts_mds3;
     uint8_t                  bypass_encdec;
     uint8_t                  fixed_partition;
@@ -841,6 +962,15 @@ static uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const ui
     (void)s; (void)so; (void)sp; (void)r; (void)ro; (void)rp; (void)w; (void)h; (void)is_hbd; (void)ac_bias;
     assert(0 && "P3-4 oracle: psy distortion gated off (ac_bias = 0)");
     return 0;
+}
+
+// inter_prediction.h:447-459 av1_ref_frame_type: the single-ref arm
+// (rf[1] <= INTRA_FRAME -> rf[0]) is what the P3-5 oracle rows exercise
+// (single-ref inter winners at pd_pass=1); a compound winner at pd_pass=1 would
+// need get_uni_comp_ref_idx and is gated (compound rows run at pd_pass=0).
+static INLINE int8_t av1_ref_frame_type(const MvReferenceFrame* const rf) {
+    assert(rf[1] <= INTRA_FRAME && "P3-5 oracle: compound ref_frame_type not extracted");
+    return (int8_t)rf[0];
 }
 
 #endif  // SVTD_P3RD_SHIMS_H

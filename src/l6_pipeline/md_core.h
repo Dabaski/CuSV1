@@ -108,6 +108,15 @@ struct MdGeom {
 // The ModeDecisionCandidate window (block_mi + the cand fields the spans
 // read/write). The mv halves travel as their packed as_int pairs (the RE3
 // precedent).
+// P3-5: the candidate's warped-motion parameters (coding_unit.h / definitions.h
+// :1755-1762 WarpedMotionParams), copied by product_full_mode_decision when
+// motion_mode == WARPED_CAUSAL or mode is GLOBALMV / GLOBAL_GLOBALMV.
+struct MdcWmParams {
+    std::int32_t wmtype;
+    std::int32_t wmmat[6];
+    std::int16_t alpha, beta, gamma, delta;
+    std::int8_t invalid;
+};
 struct MdCand {
     l16_rdo::PredictionMode mode;   // block_mi.mode
     std::uint8_t use_intrabc;       // block_mi.use_intrabc
@@ -149,6 +158,9 @@ struct MdCand {
     // carried on the candidate.
     std::uint8_t skip_mode;         // block_mi.skip_mode
     std::uint8_t skip_mode_allowed; // cand->skip_mode_allowed
+    std::uint8_t drl_index;         // P3-5: cand->drl_index (product_full_mode_decision commit)
+    // P3-5: cand->wm_params_l0 / wm_params_l1.
+    MdcWmParams wm_params[2];
 };
 
 // The full-loop leaf seam (P3-4): the three stages whose reference bodies live

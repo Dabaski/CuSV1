@@ -20,6 +20,7 @@ $src  = Join-Path $repo "third_party\SVT-AV1\Source\Lib"
 
 $files = @{
     "rd_cost.c"            = (Get-Content (Join-Path $src "Codec\rd_cost.c") -Raw)
+    "rd_cost.h"            = (Get-Content (Join-Path $src "Codec\rd_cost.h") -Raw)
     "common_utils.c"       = (Get-Content (Join-Path $src "Codec\common_utils.c") -Raw)
     "common_utils.h"       = (Get-Content (Join-Path $src "Codec\common_utils.h") -Raw)
     "block_structures.h"   = (Get-Content (Join-Path $src "Codec\block_structures.h") -Raw)
@@ -45,6 +46,7 @@ $files = @{
     "pic_operators.h"      = (Get-Content (Join-Path $src "Codec\pic_operators.h") -Raw)
     "pic_operators.c"      = (Get-Content (Join-Path $src "Codec\pic_operators.c") -Raw)
     "ac_bias.c"            = (Get-Content (Join-Path $src "Codec\ac_bias.c") -Raw)
+    "md_process.c"         = (Get-Content (Join-Path $src "Codec\md_process.c") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -279,6 +281,20 @@ Emit-Block "product_coding_loop.c" "void av1_perform_inverse_transform_recon_lum
 Emit-Block "product_coding_loop.c" "static void av1_perform_inverse_transform_recon(" "av1_perform_inverse_transform_recon"
 Emit-Block "product_coding_loop.c" "static void perform_dct_dct_tx(" "perform_dct_dct_tx"
 Emit-Block "product_coding_loop.c" "static void full_loop_core(" "full_loop_core"
+
+# ---- P3-5: svt_aom_product_full_mode_decision (mode_decision.c:3882-4132)
+# and the helpers it calls (is_intra_mode, is_inter_compound_mode,
+# is_inter_singleref_mode, has_second_ref, is_inter_block, is_intrabc_block,
+# have_nearmv_in_inter_mode, av1_drl_ctx, svt_av1_allow_palette, uni_psy_bias).
+# av1_ref_frame_type is a single-ref shim in p3rd_shims.h (compound rows gate). ----
+Emit-Block "definitions.h" "static INLINE int32_t is_inter_compound_mode(PredictionMode mode) {" "is_inter_compound_mode"
+Emit-Block "definitions.h" "static INLINE int is_inter_singleref_mode(PredictionMode mode) {" "is_inter_singleref_mode"
+Emit-Block "inter_prediction.h" "static INLINE uint32_t have_nearmv_in_inter_mode(PredictionMode mode) {" "have_nearmv_in_inter_mode"
+Emit-Block "rd_cost.h" "static INLINE uint8_t av1_drl_ctx(" "av1_drl_ctx"
+Emit-Block "mode_decision.c" "int svt_av1_allow_palette(int allow_palette, BlockSize bsize) {" "svt_av1_allow_palette"
+Emit-Block "md_process.c" "const uint8_t uni_psy_bias[64] = {" "uni_psy_bias"
+Emit-Block "mode_decision.c" "static INLINE double derive_ssim_threshold_factor_for_full_md(" "derive_ssim_threshold_factor_for_full_md"
+Emit-Block "mode_decision.c" "uint32_t svt_aom_product_full_mode_decision(" "svt_aom_product_full_mode_decision"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

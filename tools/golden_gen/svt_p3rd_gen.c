@@ -5424,3 +5424,285 @@ static void full_loop_core(PictureControlSet* pcs, ModeDecisionContext* ctx, Mod
                       &cr_coeff_bits);
 }
 
+// ==== SVT-AV1 definitions.h :1603 - is_inter_compound_mode (verbatim extract; do not edit) ====
+static INLINE int32_t is_inter_compound_mode(PredictionMode mode) {
+    if (!CONFIG_ENABLE_INTER_COMPOUND) {
+        return 0; // single-ref: no compound modes -> const-folds, cascades DCE
+    }
+    return mode >= NEAREST_NEARESTMV && mode <= NEW_NEWMV;
+}
+
+// ==== SVT-AV1 definitions.h :1610 - is_inter_singleref_mode (verbatim extract; do not edit) ====
+static INLINE int is_inter_singleref_mode(PredictionMode mode) {
+    return mode >= SINGLE_INTER_MODE_START && mode < SINGLE_INTER_MODE_END;
+}
+
+// ==== SVT-AV1 inter_prediction.h :390 - have_nearmv_in_inter_mode (verbatim extract; do not edit) ====
+static INLINE uint32_t have_nearmv_in_inter_mode(PredictionMode mode) {
+    return (mode == NEARMV || mode == NEAR_NEARMV || mode == NEAR_NEWMV || mode == NEW_NEARMV);
+}
+
+// ==== SVT-AV1 rd_cost.h :85 - av1_drl_ctx (verbatim extract; do not edit) ====
+static INLINE uint8_t av1_drl_ctx(const CandidateMv* ref_mv_stack, int32_t ref_idx) {
+    return ref_mv_stack[ref_idx].weight >= REF_CAT_LEVEL   ? ref_mv_stack[ref_idx + 1].weight >= REF_CAT_LEVEL ? 0 : 1
+        : ref_mv_stack[ref_idx + 1].weight < REF_CAT_LEVEL ? 2
+                                                           : 0;
+}
+
+// ==== SVT-AV1 mode_decision.c :3384 - svt_av1_allow_palette (verbatim extract; do not edit) ====
+int svt_av1_allow_palette(int allow_palette, BlockSize bsize) {
+#if !CONFIG_ENABLE_PALETTE
+    (void)allow_palette;
+    (void)bsize;
+    return 0;
+#else
+    assert(bsize < BLOCK_SIZES_ALL);
+    return allow_palette && block_size_wide[bsize] <= 64 && block_size_high[bsize] <= 64 && bsize >= BLOCK_8X8;
+#endif
+}
+
+// ==== SVT-AV1 md_process.c :29 - uni_psy_bias (verbatim extract; do not edit) ====
+const uint8_t uni_psy_bias[64] = {
+    85, 85, 85, 85, 85,  85,  85,  85,  85,  85,  85,  85,  85,  85,  85,  85,  95,  95,  95,  95,  95, 95,
+    95, 95, 95, 95, 95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95,  95, 95,
+    95, 95, 95, 95, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100,
+};
+
+// ==== SVT-AV1 mode_decision.c :3875 - derive_ssim_threshold_factor_for_full_md (verbatim extract; do not edit) ====
+static INLINE double derive_ssim_threshold_factor_for_full_md(SequenceControlSet* scs) {
+    return scs->input_resolution >= INPUT_SIZE_1080p_RANGE ? 1.02 : 1.03;
+}
+
+// ==== SVT-AV1 mode_decision.c :3882 - svt_aom_product_full_mode_decision (verbatim extract; do not edit) ====
+uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                            ModeDecisionCandidateBuffer** buffer_ptr_array,
+                                            uint32_t candidate_total_count, uint32_t* best_candidate_index_array) {
+    SequenceControlSet* scs                = pcs->scs;
+    BlkStruct*          blk_ptr            = ctx->blk_ptr;
+    uint32_t            lowest_cost_index  = best_candidate_index_array[0];
+    const bool          use_ssim_full_cost = ctx->tune_ssim_level > SSIM_LVL_0 ? true : false;
+
+    // Find the candidate with the lowest cost
+    // Only need to sort if have multiple candidates
+    if (ctx->md_stage_3_total_count > 1) {
+        if (use_ssim_full_cost) {
+            // Pass one: find candidate with the lowest SSD cost
+            uint64_t ssd_lowest_cost = 0xFFFFFFFFFFFFFFFFull;
+            for (uint32_t i = 0; i < candidate_total_count; ++i) {
+                uint32_t cand_index = best_candidate_index_array[i];
+                uint64_t cost       = *(buffer_ptr_array[cand_index]->full_cost);
+                if (cost < ssd_lowest_cost) {
+                    lowest_cost_index = cand_index;
+                    ssd_lowest_cost   = cost;
+                }
+            }
+
+            // Pass two: among the candidates with SSD cost not greater than the threshold, find the one with the lowest SSIM cost
+            const double   threshold_factor   = derive_ssim_threshold_factor_for_full_md(scs);
+            const uint64_t ssd_cost_threshold = (uint64_t)(threshold_factor * ssd_lowest_cost);
+            uint64_t       ssim_lowest_cost   = 0xFFFFFFFFFFFFFFFFull;
+            for (uint32_t i = 0; i < candidate_total_count; ++i) {
+                uint32_t cand_index = best_candidate_index_array[i];
+
+                uint64_t ssim_cost = *(buffer_ptr_array[cand_index]->full_cost_ssim);
+                uint64_t ssd_cost  = *(buffer_ptr_array[cand_index]->full_cost);
+                if (ssim_cost < ssim_lowest_cost) {
+                    if (ssd_cost <= ssd_cost_threshold) {
+                        lowest_cost_index = cand_index;
+                        ssim_lowest_cost  = ssim_cost;
+                        ssd_lowest_cost   = ssd_cost;
+                    }
+                } else if (ssim_cost == ssim_lowest_cost) {
+                    // if two candidates have the same ssim cost, choose the one with lower ssd cost
+                    if (ssd_cost < ssd_lowest_cost) {
+                        lowest_cost_index = cand_index;
+                        ssd_lowest_cost   = ssd_cost;
+                    }
+                }
+            }
+        } else { // fallback to SSD based RD cost
+            uint64_t lowest_cost = 0xFFFFFFFFFFFFFFFFull;
+            for (uint32_t i = 0; i < candidate_total_count; ++i) {
+                uint32_t cand_index = best_candidate_index_array[i];
+
+                uint64_t cost = *(buffer_ptr_array[cand_index]->full_cost);
+                if (scs->vq_ctrls.sharpness_ctrls.unipred_bias && pcs->ppcs->is_noise_level &&
+                    is_inter_singleref_mode(buffer_ptr_array[cand_index]->cand->block_mi.mode)) {
+                    cost = (cost * uni_psy_bias[pcs->ppcs->picture_qp]) / 100;
+                }
+
+                if (cost < lowest_cost) {
+                    lowest_cost_index = cand_index;
+                    lowest_cost       = cost;
+                }
+            }
+        }
+    }
+    ModeDecisionCandidateBuffer* cand_bf = buffer_ptr_array[lowest_cost_index];
+    ModeDecisionCandidate*       cand    = cand_bf->cand;
+    blk_ptr->total_rate                  = cand_bf->total_rate;
+    if (!(ctx->pd_pass == PD_PASS_1 && ctx->fixed_partition)) {
+        // When lambda tuning is on, lambda of each block is set separately, however at interdepth decision the sb lambda is used
+        uint32_t full_lambda    = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
+                                                                    : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+        ctx->blk_ptr->cost      = RDCOST(full_lambda, cand_bf->total_rate, cand_bf->full_dist);
+        ctx->blk_ptr->full_dist = cand_bf->full_dist;
+    }
+
+    // Set common signals (INTER/INTRA)
+    svt_memcpy(&blk_ptr->block_mi, &cand->block_mi, sizeof(BlockModeInfo));
+    // Set INTER mode signals
+    // INTER signals set first b/c INTER shuts Palette, so INTRA must overwrite if Palette + intrabc is used
+    if (is_inter_block(&blk_ptr->block_mi)) {
+        blk_ptr->drl_index = cand->drl_index;
+        assert(IMPLIES(
+            is_inter_compound_mode(cand->block_mi.mode) && blk_ptr->block_mi.interinter_comp.type == COMPOUND_AVERAGE,
+            (blk_ptr->block_mi.comp_group_idx == 0 && blk_ptr->block_mi.compound_idx == 1)));
+
+        blk_ptr->palette_size[0] = blk_ptr->palette_size[1] = 0;
+        // Set MVs
+        blk_ptr->predmv[0].as_int = cand->pred_mv[0].as_int;
+        if (has_second_ref(&blk_ptr->block_mi)) {
+            blk_ptr->predmv[1].as_int = cand->pred_mv[1].as_int;
+        }
+        if (blk_ptr->block_mi.motion_mode == WARPED_CAUSAL ||
+            (cand->block_mi.mode == GLOBALMV || cand->block_mi.mode == GLOBAL_GLOBALMV)) {
+            svt_memcpy(&ctx->blk_ptr->wm_params_l0, &cand->wm_params_l0, sizeof(WarpedMotionParams));
+            svt_memcpy(&ctx->blk_ptr->wm_params_l1, &cand->wm_params_l1, sizeof(WarpedMotionParams));
+        }
+
+        if (ctx->pd_pass == PD_PASS_1) {
+            const int8_t ref_frame_type = av1_ref_frame_type(blk_ptr->block_mi.ref_frame);
+            // Store winning inter_mode_ctx in blk to avoid storing for all ref frames for EC
+            blk_ptr->inter_mode_ctx = ctx->inter_mode_ctx[ref_frame_type];
+            // Store drl_ctx in blk to avoid storing final_ref_mv_stack for EC
+            if (blk_ptr->block_mi.mode == NEWMV || blk_ptr->block_mi.mode == NEW_NEWMV) {
+                for (uint8_t idx = 0; idx < 2; ++idx) {
+                    if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                        blk_ptr->drl_ctx[idx] = av1_drl_ctx(ctx->ref_mv_stack[ref_frame_type], idx);
+                    } else {
+                        blk_ptr->drl_ctx[idx] = -1;
+                    }
+                }
+            }
+
+            if (have_nearmv_in_inter_mode(blk_ptr->block_mi.mode)) {
+                // TODO(jingning): Temporary solution to compensate the NEARESTMV offset.
+                for (uint8_t idx = 1; idx < 3; ++idx) {
+                    if (blk_ptr->av1xd->ref_mv_count[ref_frame_type] > idx + 1) {
+                        blk_ptr->drl_ctx_near[idx - 1] = av1_drl_ctx(ctx->ref_mv_stack[ref_frame_type], idx);
+                    } else {
+                        blk_ptr->drl_ctx_near[idx - 1] = -1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Set INTRA mode signals
+    if (is_intra_mode(blk_ptr->block_mi.mode)) {
+        if (!cand->palette_info) {
+            blk_ptr->palette_size[0] = blk_ptr->palette_size[1] = 0;
+        } else if (svt_av1_allow_palette(ctx->md_palette_level, ctx->blk_geom->bsize)) {
+            memcpy(&blk_ptr->palette_info->pmi, &cand->palette_info->pmi, sizeof(PaletteModeInfo));
+            memcpy(blk_ptr->palette_info->color_idx_map, cand->palette_info->color_idx_map, MAX_PALETTE_SQUARE);
+            blk_ptr->palette_size[0] = cand->palette_size[0];
+            blk_ptr->palette_size[1] = cand->palette_size[1];
+        }
+
+        if (blk_ptr->block_mi.use_intrabc == 0) {
+            cand->skip_mode_allowed = false;
+        }
+    }
+
+    // Set TX and coeff-related data
+    blk_ptr->block_has_coeff   = ((cand_bf->block_has_coeff) > 0) ? true : false;
+    ctx->blk_ptr->cnt_nz_coeff = cand_bf->cnt_nz_coeff;
+
+    // If skip_mode is allowed, and block has no coeffs, use skip_mode
+    if (cand->skip_mode_allowed == true) {
+        blk_ptr->block_mi.skip_mode |= !blk_ptr->block_has_coeff;
+    }
+
+    assert(IMPLIES(pcs->ppcs->frm_hdr.interpolation_filter == SWITCHABLE && blk_ptr->block_mi.skip_mode,
+                   cand->block_mi.interp_filters == 0));
+    if (blk_ptr->block_mi.skip_mode) {
+        blk_ptr->block_has_coeff = 0;
+        cand_bf->y_has_coeff     = 0;
+        cand_bf->u_has_coeff     = 0;
+        cand_bf->v_has_coeff     = 0;
+    }
+
+    blk_ptr->block_mi.skip = !blk_ptr->block_has_coeff;
+    blk_ptr->y_has_coeff   = cand_bf->y_has_coeff;
+    blk_ptr->u_has_coeff   = cand_bf->u_has_coeff;
+    blk_ptr->v_has_coeff   = cand_bf->v_has_coeff;
+    svt_memcpy(blk_ptr->tx_type, cand->transform_type, sizeof(TxType) * MAX_TXB_COUNT);
+    blk_ptr->tx_type_uv = cand->transform_type_uv;
+    svt_memcpy(&blk_ptr->quant_dc, &cand_bf->quant_dc, sizeof(QuantDcData));
+    svt_memcpy(&blk_ptr->eob, &cand_bf->eob, sizeof(EobData));
+
+    // If bypassing EncDec, save recon/coeff
+    if (ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1) {
+        const uint16_t tu_total_count = tx_blocks_per_depth[ctx->blk_geom->bsize][blk_ptr->block_mi.tx_depth];
+        int32_t        txb_1d_offset = 0, txb_1d_offset_uv = 0;
+        const TxSize   tx_size      = tx_depth_to_tx_size[blk_ptr->block_mi.tx_depth][ctx->blk_geom->bsize];
+        const int      tx_width     = tx_size_wide[tx_size];
+        const int      tx_height    = tx_size_high[tx_size];
+        const TxSize   tx_size_uv   = av1_get_max_uv_txsize(ctx->blk_geom->bsize, 1, 1);
+        const int      tx_width_uv  = tx_size_wide[tx_size_uv];
+        const int      tx_height_uv = tx_size_high[tx_size_uv];
+        for (uint16_t txb_itr = 0; txb_itr < tu_total_count; txb_itr++) {
+            const bool uv_pass = (blk_ptr->block_mi.tx_depth == 0 || txb_itr == 0);
+
+            int32_t* src_ptr = &(((int32_t*)cand_bf->quant->y_buffer)[txb_1d_offset]);
+            int32_t* dst_ptr = &(((int32_t*)ctx->blk_ptr->coeff_tmp->y_buffer)[txb_1d_offset]);
+
+            if (ctx->fixed_partition) {
+                dst_ptr = ((int32_t*)pcs->ppcs->enc_dec_ptr->quantized_coeff[ctx->sb_index]->y_buffer) +
+                    ctx->coded_area_sb;
+                ctx->coded_area_sb += tx_width * tx_height;
+            }
+
+            if (blk_ptr->y_has_coeff & (1 << txb_itr)) {
+                svt_memcpy(dst_ptr, src_ptr, tx_width * tx_height * sizeof(int32_t));
+            }
+
+            txb_1d_offset += tx_width * tx_height;
+
+            if (ctx->has_uv && uv_pass) {
+                // Cb
+                src_ptr = &(((int32_t*)cand_bf->quant->u_buffer)[txb_1d_offset_uv]);
+                dst_ptr = &(((int32_t*)ctx->blk_ptr->coeff_tmp->u_buffer)[txb_1d_offset_uv]);
+
+                if (ctx->fixed_partition) {
+                    dst_ptr = ((int32_t*)pcs->ppcs->enc_dec_ptr->quantized_coeff[ctx->sb_index]->u_buffer) +
+                        ctx->coded_area_sb_uv;
+                }
+
+                if (blk_ptr->u_has_coeff & (1 << txb_itr)) {
+                    svt_memcpy(dst_ptr, src_ptr, tx_width_uv * tx_height_uv * sizeof(int32_t));
+                }
+
+                // Cr
+                src_ptr = &(((int32_t*)cand_bf->quant->v_buffer)[txb_1d_offset_uv]);
+                dst_ptr = &(((int32_t*)ctx->blk_ptr->coeff_tmp->v_buffer)[txb_1d_offset_uv]);
+
+                if (ctx->fixed_partition) {
+                    dst_ptr = ((int32_t*)pcs->ppcs->enc_dec_ptr->quantized_coeff[ctx->sb_index]->v_buffer) +
+                        ctx->coded_area_sb_uv;
+                    ctx->coded_area_sb_uv += tx_width_uv * tx_height_uv;
+                }
+
+                if (blk_ptr->v_has_coeff & (1 << txb_itr)) {
+                    svt_memcpy(dst_ptr, src_ptr, tx_width_uv * tx_height_uv * sizeof(int32_t));
+                }
+
+                txb_1d_offset_uv += tx_width_uv * tx_height_uv;
+            }
+        }
+    }
+
+    return lowest_cost_index;
+}
+

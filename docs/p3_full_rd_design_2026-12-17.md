@@ -689,3 +689,144 @@ untested. (4) `get_start_end_tx_depth` txs-enabled arms are gated off (P3-6);
 its `txShortcutBypassTxTh` shortcut is ported but no row sets the threshold
 nonzero (P3-6/P3-7). (5) `svt_aom_full_loop_uv` chroma detector /
 `chroma_complexity_check_pred` and CFL arms are gated off (P3-8).
+
+### P3-5: product_full_mode_decision + full_md oracle (2026-12-17)
+
+**Landed.** `src/l6_pipeline/full_mode_decision.{h,cpp}` ports
+`svt_aom_product_full_mode_decision` (mode_decision.c:3882-4132) as
+`pipeline::productFullModeDecision(ctx, bufferPtrArray, candidateTotalCount,
+bestCandidateIndexArray, env, FullMdBlk* out)`; `FullMdBlk` carries the
+`cl::ClBlk` carrier (block_mi, predmv, wm, drl fields, inter_mode_ctx, palette
+sizes, has_coeff/cnt_nz, tx_type/eob/quant_dc, total_rate) plus the two
+BlkStruct fields ClBlk leaves on the cost side (`cost`, `full_dist`).
+`FullMdEnv` threads the context/pcs/scs window (`stage3TotalCount`,
+`fullSbLambdaMd[2]`, `mdPaletteLevel`, `sharpnessUnipredBias`, `isNoiseLevel`,
+`picture_qp`, `interpolationFilter`, `refMvStack[29]`, `refMvCount[29]`,
+`interModeCtx[29]`). `MdCand` gains `drl_index` and `wm_params[2]`
+(`MdcWmParams` = the WarpedMotionParams fields product_full copies for
+WARPED_CAUSAL / GLOBALMV / GLOBAL_GLOBALMV). The helpers the brief names are
+the already-landed P2 twins: `l16_rdo::generateMdStage0Cand`
+(md_inject.cpp:1549, pinned by test_md_inject.cpp:4091) and
+`l16_rdo::av1DrlCtx` (md_slices2.cpp:428); P3-5 adds the compiled-SVT
+`full_md_drl` rows for `av1_drl_ctx` (including the REF_CAT_LEVEL 640
+boundary) and pins `av1_drl_ctx` through the winner's
+drl_ctx/drl_ctx_near commit. Selection: strict-`<` first-min over `full_cost`
+with `unipred_bias && is_noise_level && is_inter_singleref_mode` scaling
+`(cost * uni_psy_bias[picture_qp]) / 100` (the landed mdc::uniPsyBias table);
+cost written when `!(pd_pass == PD_PASS_1 && fixed_partition)` via `RDCOST`;
+skip_mode adoption `skip_mode |= !block_has_coeff` with the candidate-buffer
+y/u/v clear; `skip = !block_has_coeff`; TX/eob/quant_dc/transform-type copies.
+The reference stores `transform_type` on the candidate; P3-4 carries it on
+`MdCandBf`, so P3-5 reads `candBf->transform_type*` (documented).
+
+**Oracle (Section 12, 31 rows).** `full_md_drl` x12: four 4-entry weight
+stacks `{700,700,500,100}`, `{500,500,700,100}`, `{640,640,639,640}`,
+`{640,639,640,639}` x refIdx 0..2 (the last two pin the `>= REF_CAT_LEVEL` /
+`< REF_CAT_LEVEL` comparisons exactly at 640). `full_md` x19: each row
+carries its own 78 input columns and 66 output columns (the column order is
+in main_p3rd.c `emit_full_md` and mirrored in test_p3_5_full_md.cpp), so the
+replay builds the fixture from the row and compares every output:
+- 0: 3-candidate strict-< sort (costs 5000/3000/7000, NEARMV wins at idx1),
+  pd_pass 0, non-zero tx/eob/quant_dc/drl_index/has_coeff signals;
+- 1: NEWMV winner pd_pass 1, stack {700,700,500,100}, count 4 -> drl_ctx 0/1
+  (both weight-threshold outcomes), inter_mode_ctx 77;
+- 2: NEARMV winner pd_pass 1 -> drl_ctx_near[0]=1, drl_ctx_near[1]=2 (the
+  near-mode stack offset from idx 1);
+- 3: NEWMV pd_pass 1 with ref_mv_count 2 -> drl_ctx[0]=0, drl_ctx[1]=-1 (the
+  count gate);
+- 4: NEWMV pd_pass 1 stack {500,500,700,0} -> drl_ctx 2/0;
+- 5: GLOBALMV winner pd_pass 0 -> both wm param lists copied;
+- 6: NEARESTMV motion_mode WARPED_CAUSAL pd_pass 0 -> wm copied; non-zero
+  interp_filters/angle_delta/filter_intra/tx_depth/is_interintra/use_wedge/
+  wedge_index/wedge_sign/comp_group/interinter_type/mask_type projection;
+- 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 -> skip_mode 1,
+  block_has_coeff 0, skip 1, candidate skip_mode_allowed cleared;
+- 8: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 1 -> skip_mode 0,
+  skip 0, tx/eob/quant_dc/has_coeff present;
+- 9: INTRA palette_info non-null, palette_level 0 -> palette sizes 0 (the
+  allow_palette-gated no-copy arm);
+- 10: INTER skip_mode_allowed 1, has_coeff 0, y/u/v_has 1 -> skip_mode 1,
+  block_has_coeff 0 and bf y/u/v_has cleared, skip 1;
+- 11: INTER skip_mode_allowed 1, has_coeff 1 -> skip_mode stays 0, skip 0;
+- 12: unipred bias on (noise 1, qp 20 -> 95): NEARESTMV 1000 -> 950 beats
+  DC_PRED 960 -> idx0, cost 950;
+- 13: same inputs with is_noise_level 0 -> no scaling: 1000 vs 960 -> idx1;
+- 14: bias on at qp 48 (uni_psy_bias 100) -> 1000 vs 960 -> idx1;
+- 15: tie 4000/4000 -> first-min strict-< picks idx0;
+- 16: single candidate (stage3_total 1) -> selection loop skipped, idx0;
+- 17: fixed_partition 1 + pd_pass 1 -> cost/full_dist not written (0),
+  total_rate/drl/inter_mode_ctx written;
+- 18: compound NEW_NEWMV winner (LAST+BWDREF, AVERAGE, comp_group_idx 0 /
+  compound_idx 1) pd_pass 0 -> has_second_ref copies predmv[1]; the compound
+  average assert holds and av1_ref_frame_type is not read at pd_pass 0.
+
+**RED.** No separate RED run: the port and oracle were written together and
+the replay passed on its first complete build (2 cases / 1325 assertions).
+The intermediate build failures were port compile errors (shadowed
+`pipeline::l16_rdo` from a forward declaration placed inside `namespace
+pipeline`: `C2039 isInterSinglerefMode is not a member of pipeline::l16_rdo`;
+`C2039 cost/full_dist is not a member of cl::ClBlk`; `C2039 drl_index is not a
+member of MdCand`). Per the first-build-pass rule, the slice is proven
+discriminating by the mutation sweep below (24/24 killed).
+
+**Mutations (24/24 killed, `-tc=*P3-5*`, 2 cases / 1325 assertions).** M1 tie
+`<` -> `<=` (6 failed); M2 `lowestCost` init 0 (20); M3 unipred bias
+neutralized (7); M4 isNoiseLevel gate dropped (7); M5 stage3TotalCount gate
+>100 (20); M6 fixed_partition cost gate removed (2); M7 fullSbLambdaMd[0]+1
+(3); M8 drl ref_mv_count `>` -> `>=` (1); M9 drl_near loop idx<3 -> idx<2 (1);
+M10 have_nearmv gate always true (7); M11 NEWMV drl_ctx gate off (3); M12
+inter_mode_ctx zeroed (5); M13 wm copy GLOBALMV arm dropped (14); M14 wm copy
+crosses lists (14); M15 second-ref predmv dropped (1); M16 predmv[0] from
+pred1 (7); M17 intra skip_mode_allowed clear removed (5); M18 skip_mode bf_y
+clear removed (4); M19 skip = !block_has_coeff -> 0 (4); M20 tx_type_uv from
+tx_type[0] (4); M21 interp_filters zeroed (1); M22 skip_mode |= inverted (12);
+M23 `av1DrlCtx` `>=` -> `>` (3); M24 `av1DrlCtx` `<` -> `<=` (2).
+
+**Guards measured.** GATE 920,805 B / 442 lines diff 0; `expected_rdo`
+665,380 B / 6,586 lines diff 0; `expected_p2search` 60,034 B / 665 rows diff 0;
+`expected_p3rd` 27,418 -> 34,388 B / 309 -> 340 rows (first 309 rows
+byte-identical, 31 appended) sha256
+880F37EACEAA4A8E94D8047FA322F46A886E9C993D106157DC0499F18641C34F; 21 `.obu` +
+10 raws clean; full ctest 20/20 (time in the commit message). Shared
+row-count cases updated `byTag.size()` 14 -> 16 (the two new tags).
+
+**Deviations / open items.** (1) The SSIM two-pass selector
+(`tune_ssim_level > 0`) is gated (assert); only the SSD->RD fallback arm is
+ported. (2) The palette `pmi`/`color_idx_map` copy is gated (assert when
+palette_info non-null AND allow_palette true; P4 palette landscape); the
+palette_info non-null + palette_level 0 row pins the no-copy branch only. (3)
+`bypass_encdec && pd_pass == 1` coeff_tmp copy is gated (P4). (4) A compound
+winner at pd_pass == 1 is gated: `av1_ref_frame_type` is a single-ref shim
+(rf[1] <= INTRA_FRAME -> rf[0]); the compound row runs at pd_pass 0 where the
+reference does not read it. (5) `generate_md_stage_0_cand` was already landed
+in P2 and is not re-oracled here; its P2 tests stand. (6) Only 32x32 rows are
+oracled; `svt_av1_allow_palette`'s bsize range and 64x64 palette rows are
+unexercised. (7) `is_interintra_used/wedge` fields are projection-only here
+(the II prediction/rate chain is P2-15b/P3-7). (8) `interp_filters` is asserted
+only through the SWITCHABLE+skip_mode IMPLIES gate (rows use EIGHTAP_REGULAR).
+
+### P3-6 TX search: state and plan (not started)
+
+State at this commit: the TX-search arms are ported only as far as the
+single-DCT fold. `getStartEndTxDepth` (md_core.cpp) returns 0/0 for
+`txsEnabled == 0`, folds `cand->tx_depth` when `txsEnabled != 0` and
+`mds_do_txs == false`, and asserts on the TXS-enabled arm (`P3-6 named gate:
+TXS-enabled full loop is P3-6`); `performDctDctTx` runs the single-TU
+`tx_depth == 0` arm with `tx_org (0,0)` only; `search_dct_dct_only` is a
+shim returning true (TXT off); `perform_tx_partitioning` (product_coding_loop.c
+:5300-:5522) is a gated shim assert; `tx_shortcut_bypass_tx_th` and
+`use_tx_shortcuts_mds3` gates are ported but no row sets them nonzero;
+`mds_do_txs`/`mds_do_txt` are folded false. Plan for P3-6: (a) port
+`perform_tx_partitioning` + `search_dct_dct_only` + the txs-enabled
+`get_start_end_tx_depth` arms + the `tx_shortcut_ctrls` shortcuts (real
+`svt_aom_estimate_transform`/quant/inv leaves already bound through
+`FlCtx::fullLoopLeaves`/`bindRealFullLoopLeaves`); (b) extract the TXS/TXT
+oracle bodies into `golden_p3rd` Section 13 (`full_tx` rows: 32x32 2x2-grid
+leaves at tx_depth 0..2, TXS on/off, mds_do_txt on/off, tx-shortcut
+thresholds, the recursive `perform_dct_dct_tx` loop with per-TU origins and
+the tx-size-bits/cost_selected_tx_size calls already landed in P3-1); (c)
+replay + mutations; no driver switch-over (P3-10). Estimated ~600-900 nb; the
+main risk is the `perform_tx_partitioning` call graph (tx_depth loop +
+`cost_selected_tx_size` + `svt_aom_tx_size_bits`) pulling more
+`ModeDecisionContext` state (txb skip/dc-sign contexts are already threaded
+through P3-4).

@@ -1934,6 +1934,416 @@ static void emit_fl_loop(void) {
     }
 }
 
+// ===========================================================================
+// Section 12 (P3-5): svt_aom_product_full_mode_decision rows.
+//   full_md_drl <case> <w0> <w1> <w2> <w3> <refIdx> <result>
+//   full_md <78 inputs> <66 outputs> (see the column list in the emit body and
+//           the identical order in src/l6_pipeline/tests/test_p3_5_full_md.cpp)
+// ===========================================================================
+static ModeDecisionCandidate g_fmCand[3];
+static ModeDecisionCandidateBuffer g_fmBuf[3];
+static uint64_t g_fmCost[3], g_fmSsim[3];
+static BlkStruct g_fmBlk;
+static MacroBlockD g_fmXd;
+static ModeDecisionContext g_fmCtx;
+static PictureParentControlSet g_fmPpcs;
+static PictureControlSet g_fmPcs;
+static SequenceControlSet g_fmScs;
+static BlockGeom g_fmGeom;
+static PaletteInfo g_fmPal;
+
+static void emit_full_md_drl(void) {
+    // REF_CAT_LEVEL (640) boundary stacks included: {640,640,639,640} and
+    // {640,639,640,639} pin the >= / < comparisons exactly.
+    static const int kStacks[4][4] = {
+        {700, 700, 500, 100}, {500, 500, 700, 100}, {640, 640, 639, 640}, {640, 639, 640, 639}};
+    int ci, ri;
+    long long row[8];
+    for (ci = 0; ci < 4; ++ci) {
+        CandidateMv stack[4];
+        memset(stack, 0, sizeof(stack));
+        for (ri = 0; ri < 4; ++ri) stack[ri].weight = kStacks[ci][ri];
+        for (ri = 0; ri < 3; ++ri) {
+            row[0] = ci;
+            row[1] = kStacks[ci][0];
+            row[2] = kStacks[ci][1];
+            row[3] = kStacks[ci][2];
+            row[4] = kStacks[ci][3];
+            row[5] = ri;
+            row[6] = av1_drl_ctx(stack, ri);
+            print_row("full_md_drl", row, 7);
+        }
+    }
+}
+
+// The 18 full_md cases: each row carries its own inputs so the replay builds
+// the fixture from the row (the P3-4 convention). Column order:
+//   inputs: 0 case; 1-3 cand_mode[0..2]; 4-6 cand_rf0[0..2]; 7-9 cand_rf1[0..2];
+//     10 uv_mode; 11 mv0; 12 mv1; 13 pred0; 14 pred1; 15 interp_filters;
+//     16 motion_mode; 17 angle0; 18 angle1; 19 filter_intra; 20 tx_depth;
+//     21 is_interintra; 22 use_wedge_intra; 23 wedge_index_intra; 24 wedge_sign;
+//     25 comp_group; 26 comp_idx; 27 interinter_type; 28 mask_type;
+//     29 skip_mode_allowed; 30 cand_skip_mode; 31 has_coeff; 32 y_has;
+//     33 u_has; 34 v_has; 35 drl_index; 36 tx_type0; 37 tx_type_uv;
+//     38 eob_y0; 39 quant_dc_y0; 40 cnt_nz; 41 wm_type0; 42 wm_type1;
+//     43-48 wm_mat0[0..5]; 49-54 wm_mat1[0..5]; 55 n_cands;
+//     56-58 cost[0..2]; 59-61 rate[0..2]; 62-64 dist[0..2]; 65 pd_pass;
+//     66 fixed_part; 67 is_noise; 68 pic_qp; 69 unipred_bias; 70 pal_level;
+//     71 palette_info; 72 stage3_total; 73 ref_mv_count; 74-77 stack_w[0..3]
+//   outputs (78..143): 78 chosen; 79 total_rate; 80 cost; 81 full_dist;
+//     82 mode; 83 uv_mode; 84 rf0; 85 rf1; 86 mv0x; 87 mv0y; 88 mv1x; 89 mv1y;
+//     90 pred0; 91 pred1; 92 interp_filters; 93 motion_mode; 94 angle0;
+//     95 angle1; 96 filter_intra; 97 tx_depth; 98 is_interintra;
+//     99 use_wedge_intra; 100 wedge_index_intra; 101 wedge_sign;
+//     102 comp_group; 103 comp_idx; 104 interinter_type; 105 mask_type;
+//     106 skip; 107 skip_mode; 108 use_intrabc; 109 block_has_coeff;
+//     110 y_has; 111 u_has; 112 v_has; 113 bf_y_has; 114 bf_u_has; 115 bf_v_has;
+//     116 drl_index; 117 drl_ctx0; 118 drl_ctx1; 119 drl_ctx_near0;
+//     120 drl_ctx_near1; 121 inter_mode_ctx; 122 pal0; 123 pal1;
+//     124 tx_type0; 125 tx_type_uv; 126 eob_y0; 127 quant_dc_y0; 128 cnt_nz;
+//     129 wm_type_l0; 130-135 wm_mat0_l0[0..5]; 136 wm_type_l1;
+//     137-142 wm_mat0_l1[0..5]; 143 skip_mode_allowed_after
+static void emit_full_md(void) {
+    enum { kInputs = 78, kCols = 144 };
+    // Input rows: 18 cases built by a compact initializer.
+    //   mode[3] rf0[3] rf1[3] | uv mv0 mv1 pred0 pred1 interp motion angle0
+    //   angle1 filter_intra tx_depth is_ii use_wedge w_idx w_sign comp_group
+    //   comp_idx inter_type mask_type skip_allowed cand_skip has_coeff y u v
+    //   drl_index tx0 txuv eob0 qdc0 cnt_nz | wm0t wm1t wm0[6] wm1[6] | n
+    //   cost[3] rate[3] dist[3] | pd fixed noise qp unipred pal pal_info
+    //   stage3 refcount stack[4]
+    static const struct {
+        int mode[3], rf0[3], rf1[3];
+        int uv;
+        unsigned mv0, mv1, pred0, pred1, interp;
+        int motion, angle0, angle1, filter_intra, tx_depth;
+        int is_ii, use_wedge, w_idx, w_sign, comp_group, comp_idx, inter_type, mask_type;
+        int skip_allowed, cand_skip, has_coeff, y_has, u_has, v_has, drl_index;
+        int tx0, txuv, eob0, qdc0, cnt_nz;
+        int wm0t, wm1t, wm0[6], wm1[6];
+        int n;
+        unsigned cost[3], rate[3], dist[3];
+        int pd, fixed, noise, qp, unipred, pal, pal_info, stage3, refcount;
+        int stack[4];
+    } kC[] = {
+        // 0: 3-cand sort, pd_pass 0 (NEARMV cost 3000 wins), tx/signals present
+        {{NEARMV, NEWMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0003FFFB, 0, 0x00050002, 0, 0, 0, 0, 0, 0, 1,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 3, 3, 2, 17, 9, 42,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {5000, 3000, 7000}, {100, 90, 110}, {1000, 900, 1200},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 1: NEWMV winner pd_pass 1, stack {700,700,500,100}, count 4: drl 0/1
+        {{NEWMV, NEARESTMV, NEARMV}, {1, 1, 1}, {0, 0, 0}, 0, 0x0010FFFE, 0x00200004, 0x00110003, 0x00220005, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1, 2, 2, 5, 21, 11, 33,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {4000, 5000, 6000}, {200, 210, 220}, {2000, 2100, 2200},
+         1, 0, 0, 48, 0, 0, 0, 3, 4, {700, 700, 500, 100}},
+        // 2: NEARMV winner pd_pass 1: drl_ctx_near 1/2 (have_nearmv)
+        {{NEARMV, NEARESTMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0008FFFD, 0, 0x00090004, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 5000, 7000}, {150, 160, 170}, {1500, 1600, 1700},
+         1, 0, 0, 48, 0, 0, 0, 3, 4, {700, 700, 500, 100}},
+        // 3: NEWMV pd_pass 1, ref_mv_count 2 -> drl_ctx[1] = -1 (count gate)
+        {{NEWMV, NEARESTMV, NEARMV}, {1, 1, 1}, {0, 0, 0}, 0, 0x0004FFFC, 0, 0x00060007, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {2000, 5000, 9000}, {120, 130, 140}, {1200, 1300, 1400},
+         1, 0, 0, 48, 0, 0, 0, 3, 2, {700, 700, 0, 0}},
+        // 4: NEWMV pd_pass 1, stack {500,500,700,0} -> drl_ctx 2/0
+        {{NEWMV, NEARMV, NEARESTMV}, {1, 1, 1}, {0, 0, 0}, 0, 0x0002FFFB, 0, 0x00030005, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {1500, 6000, 8000}, {130, 140, 150}, {1300, 1400, 1500},
+         1, 0, 0, 48, 0, 0, 0, 3, 4, {500, 500, 700, 0}},
+        // 5: GLOBALMV winner pd_pass 0: wm params copied (both lists)
+        {{GLOBALMV, NEARESTMV, NEWMV}, {1, 1, 1}, {0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+         2, 1, {11, 12, 13, 14, 15, 16}, {21, 22, 23, 24, 25, 26}, 3, {5000, 6000, 7000}, {300, 310, 320},
+         {3000, 3100, 3200}, 0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 6: NEARESTMV with motion_mode WARPED_CAUSAL pd_pass 0: wm params copied;
+        //    non-zero interp/angle/filter-intra/tx-depth/inter-intra/interinter
+        //    projection fields
+        {{NEARESTMV, NEARMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0007FFFE, 0, 0x00080001, 0, 1, 2, 5, -2, 3, 1,
+         1, 1, 2, -1, 1, 0, 3, 1, 0, 0, 1, 1, 1, 0, 2, 4, 5, 9, 3, 11,
+         3, 2, {31, 32, 33, 34, 35, 36}, {41, 42, 43, 44, 45, 46}, 3, {4000, 5000, 6000}, {230, 240, 250},
+         {2300, 2400, 2500}, 0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 7: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 0 -> skip_mode 1, skip 1
+        {{DC_PRED, NEARESTMV, NEARMV}, {0, 1, 1}, {0, 0, 0}, 1, 0, 0, 0, 0, 0, 0, 5, -2, 3, 1,
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 4, 3, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {80, 90, 100}, {800, 900, 1000},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 8: INTRA DC_PRED winner, skip_mode_allowed 1, has_coeff 1 -> skip_mode 0, skip 0
+        {{DC_PRED, NEARESTMV, NEARMV}, {0, 1, 1}, {0, 0, 0}, 0, 0x0001FFFA, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 13, 2, 21,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {81, 91, 101}, {810, 910, 1010},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 9: INTRA palette_info != NULL, palette_level 0 (gated) -> pal sizes 0
+        {{DC_PRED, NEARESTMV, NEARMV}, {0, 1, 1}, {0, 0, 0}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {2000, 4000, 5000}, {50, 60, 70}, {500, 600, 700},
+         0, 0, 0, 48, 0, 0, 1, 3, 0, {0, 0, 0, 0}},
+        // 10: INTER skip_mode adoption: skip_mode_allowed 1, has_coeff 0,
+        //     y/u/v_has 1 -> skip_mode 1, has_coeff 0, bf y/u/v cleared, skip 1
+        {{NEARESTMV, NEARMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0006FFFD, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {82, 92, 102}, {820, 920, 1020},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 11: INTER skip_mode_allowed 1, has_coeff 1 -> skip_mode stays 0, skip 0
+        {{NEARESTMV, NEARMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0006FFFD, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {83, 93, 103}, {830, 930, 1030},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 12: unipred bias: qp 20 (95), inter 1000 -> 950 < intra 960 -> idx0
+        {{NEARESTMV, DC_PRED, DC_PRED}, {1, 0, 0}, {0, 0, 0}, 0, 0x0005FFFC, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {1000, 960, 9000}, {60, 70, 80}, {600, 700, 800},
+         0, 0, 1, 20, 1, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 13: same but noise level off -> inter 1000 > intra 960 -> idx1
+        {{NEARESTMV, DC_PRED, DC_PRED}, {1, 0, 0}, {0, 0, 0}, 0, 0x0005FFFC, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {1000, 960, 9000}, {60, 70, 80}, {600, 700, 800},
+         0, 0, 0, 20, 1, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 14: bias on but qp 48 (bias 100) -> inter 1000 > intra 960 -> idx1
+        {{NEARESTMV, DC_PRED, DC_PRED}, {1, 0, 0}, {0, 0, 0}, 0, 0x0005FFFC, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {1000, 960, 9000}, {60, 70, 80}, {600, 700, 800},
+         0, 0, 1, 48, 1, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 15: tie 4000/4000 -> first-min strict < -> idx0
+        {{NEARESTMV, NEARMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0001FFFB, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {4000, 4000, 5000}, {110, 120, 130}, {1100, 1200, 1300},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+        // 16: single candidate (stage3_total 1) -> loop skipped, idx0
+        {{NEARESTMV, 0, 0}, {1, 0, 0}, {0, 0, 0}, 0, 0x0002FFFD, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 1, {7777, 0, 0}, {123, 0, 0}, {456, 0, 0},
+         0, 0, 0, 48, 0, 0, 0, 1, 0, {0, 0, 0, 0}},
+        // 17: fixed_partition + pd_pass 1 -> cost/full_dist not written; drl/
+        //     inter_mode_ctx written
+        {{NEARESTMV, NEARMV, DC_PRED}, {1, 1, 0}, {0, 0, 0}, 0, 0x0009FFFE, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3000, 4000, 5000}, {84, 94, 104}, {840, 940, 1040},
+         1, 1, 0, 48, 0, 0, 0, 3, 4, {700, 700, 500, 100}},
+        // 18: compound NEW_NEWMV winner pd_pass 0 (LAST+BWDREF, AVERAGE):
+        //     has_second_ref copies predmv[1]; comp_group_idx 0 / compound_idx 1
+        {{NEW_NEWMV, NEARESTMV, DC_PRED}, {1, 1, 0}, {5, 0, 0}, 0, 0x000BFFFD, 0x000C0003, 0x000D0002, 0x000E0005,
+         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+         0, 0, {0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0}, 3, {3500, 4000, 5000}, {250, 260, 270}, {2500, 2600, 2700},
+         0, 0, 0, 48, 0, 0, 0, 3, 0, {0, 0, 0, 0}},
+    };
+    int ci, i;
+    long long row[kCols];
+    g_fmGeom.bsize = BLOCK_32X32;
+    g_fmGeom.bwidth = 32;
+    g_fmGeom.bheight = 32;
+    g_fmGeom.bwidth_uv = 16;
+    g_fmGeom.bheight_uv = 16;
+    g_fmGeom.sq_size = 32;
+    for (ci = 0; ci < (int)(sizeof(kC) / sizeof(kC[0])); ++ci) {
+        const int n = kC[ci].n;
+        memset(&g_fmBlk, 0, sizeof(g_fmBlk));
+        memset(&g_fmXd, 0, sizeof(g_fmXd));
+        memset(&g_fmCtx, 0, sizeof(g_fmCtx));
+        memset(&g_fmPpcs, 0, sizeof(g_fmPpcs));
+        memset(&g_fmPcs, 0, sizeof(g_fmPcs));
+        memset(&g_fmScs, 0, sizeof(g_fmScs));
+        memset(g_fmCand, 0, sizeof(g_fmCand));
+        memset(g_fmBuf, 0, sizeof(g_fmBuf));
+        memset(g_fmCost, 0, sizeof(g_fmCost));
+        memset(g_fmSsim, 0, sizeof(g_fmSsim));
+        memset(&g_fmPal, 0, sizeof(g_fmPal));
+        g_fmPcs.ppcs = &g_fmPpcs;
+        g_fmPcs.scs = &g_fmScs;
+        g_fmPpcs.is_noise_level = (uint8_t)kC[ci].noise;
+        g_fmPpcs.picture_qp = (uint8_t)kC[ci].qp;
+        g_fmPpcs.frm_hdr.interpolation_filter = 0;
+        g_fmScs.vq_ctrls.sharpness_ctrls.unipred_bias = (uint8_t)kC[ci].unipred;
+        g_fmCtx.blk_ptr = &g_fmBlk;
+        g_fmCtx.blk_geom = &g_fmGeom;
+        g_fmCtx.md_stage_3_total_count = (uint32_t)kC[ci].stage3;
+        g_fmCtx.full_sb_lambda_md[EB_8_BIT_MD] = 33847;
+        g_fmCtx.full_sb_lambda_md[EB_10_BIT_MD] = 33847;
+        g_fmCtx.md_palette_level = (uint8_t)kC[ci].pal;
+        g_fmCtx.pd_pass = (uint8_t)kC[ci].pd;
+        g_fmCtx.fixed_partition = (uint8_t)kC[ci].fixed;
+        g_fmCtx.bypass_encdec = 0;
+        g_fmCtx.tune_ssim_level = 0;
+        g_fmCtx.hbd_md = 0;
+        g_fmCtx.inter_mode_ctx[1] = 77;
+        g_fmCtx.inter_mode_ctx[2] = 88;
+        g_fmBlk.av1xd = &g_fmXd;
+        for (i = 0; i < 4; ++i) g_fmCtx.ref_mv_stack[1][i].weight = kC[ci].stack[i];
+        g_fmXd.ref_mv_count[1] = (uint8_t)kC[ci].refcount;
+        for (i = 0; i < n; ++i) {
+            ModeDecisionCandidate* c = &g_fmCand[i];
+            ModeDecisionCandidateBuffer* b = &g_fmBuf[i];
+            c->block_mi.mode = (PredictionMode)kC[ci].mode[i];
+            c->block_mi.ref_frame[0] = (MvReferenceFrame)kC[ci].rf0[i];
+            c->block_mi.ref_frame[1] = (MvReferenceFrame)kC[ci].rf1[i];
+            c->block_mi.uv_mode = (uint8_t)kC[ci].uv;
+            c->block_mi.mv[0].as_int = (int32_t)kC[ci].mv0;
+            c->block_mi.mv[1].as_int = (int32_t)kC[ci].mv1;
+            c->pred_mv[0].as_int = (int32_t)kC[ci].pred0;
+            c->pred_mv[1].as_int = (int32_t)kC[ci].pred1;
+            c->block_mi.interp_filters = kC[ci].interp;
+            c->block_mi.motion_mode = (uint8_t)kC[ci].motion;
+            c->block_mi.angle_delta[0] = (int8_t)kC[ci].angle0;
+            c->block_mi.angle_delta[1] = (int8_t)kC[ci].angle1;
+            c->block_mi.filter_intra_mode = (uint8_t)kC[ci].filter_intra;
+            c->block_mi.tx_depth = (uint8_t)kC[ci].tx_depth;
+            c->block_mi.is_interintra_used = (uint8_t)kC[ci].is_ii;
+            c->block_mi.use_wedge_interintra = (uint8_t)kC[ci].use_wedge;
+            c->block_mi.interintra_wedge_index = (int8_t)kC[ci].w_idx;
+            c->block_mi.interinter_comp.wedge_sign = (uint8_t)kC[ci].w_sign;
+            c->block_mi.comp_group_idx = (uint8_t)kC[ci].comp_group;
+            c->block_mi.compound_idx = (uint8_t)kC[ci].comp_idx;
+            c->block_mi.interinter_comp.type = (uint8_t)kC[ci].inter_type;
+            c->block_mi.interinter_comp.mask_type = (uint8_t)kC[ci].mask_type;
+            c->skip_mode_allowed = (bool)kC[ci].skip_allowed;
+            c->block_mi.skip_mode = (uint8_t)kC[ci].cand_skip;
+            c->drl_index = (uint8_t)kC[ci].drl_index;
+            c->transform_type[0] = (TxType)kC[ci].tx0;
+            c->transform_type_uv = (TxType)kC[ci].txuv;
+            c->wm_params_l0.wmtype = kC[ci].wm0t;
+            c->wm_params_l1.wmtype = kC[ci].wm1t;
+            for (int m = 0; m < 6; ++m) {
+                c->wm_params_l0.wmmat[m] = kC[ci].wm0[m];
+                c->wm_params_l1.wmmat[m] = kC[ci].wm1[m];
+            }
+            c->palette_info = kC[ci].pal_info ? &g_fmPal : NULL;
+            b->cand = c;
+            g_fmCost[i] = kC[ci].cost[i];
+            g_fmSsim[i] = kC[ci].cost[i];
+            b->full_cost = &g_fmCost[i];
+            b->full_cost_ssim = &g_fmSsim[i];
+            b->total_rate = kC[ci].rate[i];
+            b->full_dist = kC[ci].dist[i];
+            b->block_has_coeff = (uint8_t)kC[ci].has_coeff;
+            b->cnt_nz_coeff = (uint16_t)kC[ci].cnt_nz;
+            b->y_has_coeff = (uint16_t)kC[ci].y_has;
+            b->u_has_coeff = (uint8_t)kC[ci].u_has;
+            b->v_has_coeff = (uint8_t)kC[ci].v_has;
+            b->eob.y[0] = (uint16_t)kC[ci].eob0;
+            b->quant_dc.y[0] = (uint8_t)kC[ci].qdc0;
+        }
+        {
+            ModeDecisionCandidateBuffer* ptrs[3] = {&g_fmBuf[0], &g_fmBuf[1], &g_fmBuf[2]};
+            uint32_t best[3] = {0, 1, 2};
+            uint32_t chosen = svt_aom_product_full_mode_decision(&g_fmPcs, &g_fmCtx, ptrs, (uint32_t)n, best);
+            const ModeDecisionCandidateBuffer* wb = &g_fmBuf[chosen];
+            const ModeDecisionCandidate* wc = wb->cand;
+            int k = 0;
+            row[k++] = ci;
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].mode[i];
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].rf0[i];
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].rf1[i];
+            row[k++] = kC[ci].uv;
+            row[k++] = (long long)(uint32_t)kC[ci].mv0;
+            row[k++] = (long long)(uint32_t)kC[ci].mv1;
+            row[k++] = (long long)(uint32_t)kC[ci].pred0;
+            row[k++] = (long long)(uint32_t)kC[ci].pred1;
+            row[k++] = kC[ci].interp;
+            row[k++] = kC[ci].motion;
+            row[k++] = kC[ci].angle0;
+            row[k++] = kC[ci].angle1;
+            row[k++] = kC[ci].filter_intra;
+            row[k++] = kC[ci].tx_depth;
+            row[k++] = kC[ci].is_ii;
+            row[k++] = kC[ci].use_wedge;
+            row[k++] = kC[ci].w_idx;
+            row[k++] = kC[ci].w_sign;
+            row[k++] = kC[ci].comp_group;
+            row[k++] = kC[ci].comp_idx;
+            row[k++] = kC[ci].inter_type;
+            row[k++] = kC[ci].mask_type;
+            row[k++] = kC[ci].skip_allowed;
+            row[k++] = kC[ci].cand_skip;
+            row[k++] = kC[ci].has_coeff;
+            row[k++] = kC[ci].y_has;
+            row[k++] = kC[ci].u_has;
+            row[k++] = kC[ci].v_has;
+            row[k++] = kC[ci].drl_index;
+            row[k++] = kC[ci].tx0;
+            row[k++] = kC[ci].txuv;
+            row[k++] = kC[ci].eob0;
+            row[k++] = kC[ci].qdc0;
+            row[k++] = kC[ci].cnt_nz;
+            row[k++] = kC[ci].wm0t;
+            row[k++] = kC[ci].wm1t;
+            for (i = 0; i < 6; ++i) row[k++] = kC[ci].wm0[i];
+            for (i = 0; i < 6; ++i) row[k++] = kC[ci].wm1[i];
+            row[k++] = n;
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].cost[i];
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].rate[i];
+            for (i = 0; i < 3; ++i) row[k++] = kC[ci].dist[i];
+            row[k++] = kC[ci].pd;
+            row[k++] = kC[ci].fixed;
+            row[k++] = kC[ci].noise;
+            row[k++] = kC[ci].qp;
+            row[k++] = kC[ci].unipred;
+            row[k++] = kC[ci].pal;
+            row[k++] = kC[ci].pal_info;
+            row[k++] = kC[ci].stage3;
+            row[k++] = kC[ci].refcount;
+            for (i = 0; i < 4; ++i) row[k++] = kC[ci].stack[i];
+            // outputs
+            row[k++] = chosen;
+            row[k++] = (long long)g_fmBlk.total_rate;
+            row[k++] = (long long)g_fmBlk.cost;
+            row[k++] = (long long)g_fmBlk.full_dist;
+            row[k++] = g_fmBlk.block_mi.mode;
+            row[k++] = g_fmBlk.block_mi.uv_mode;
+            row[k++] = g_fmBlk.block_mi.ref_frame[0];
+            row[k++] = g_fmBlk.block_mi.ref_frame[1];
+            row[k++] = g_fmBlk.block_mi.mv[0].x;
+            row[k++] = g_fmBlk.block_mi.mv[0].y;
+            row[k++] = g_fmBlk.block_mi.mv[1].x;
+            row[k++] = g_fmBlk.block_mi.mv[1].y;
+            row[k++] = (long long)(uint32_t)g_fmBlk.predmv[0].as_int;
+            row[k++] = (long long)(uint32_t)g_fmBlk.predmv[1].as_int;
+            row[k++] = (long long)g_fmBlk.block_mi.interp_filters;
+            row[k++] = g_fmBlk.block_mi.motion_mode;
+            row[k++] = g_fmBlk.block_mi.angle_delta[0];
+            row[k++] = g_fmBlk.block_mi.angle_delta[1];
+            row[k++] = g_fmBlk.block_mi.filter_intra_mode;
+            row[k++] = g_fmBlk.block_mi.tx_depth;
+            row[k++] = g_fmBlk.block_mi.is_interintra_used;
+            row[k++] = g_fmBlk.block_mi.use_wedge_interintra;
+            row[k++] = g_fmBlk.block_mi.interintra_wedge_index;
+            row[k++] = g_fmBlk.block_mi.interinter_comp.wedge_sign;
+            row[k++] = g_fmBlk.block_mi.comp_group_idx;
+            row[k++] = g_fmBlk.block_mi.compound_idx;
+            row[k++] = g_fmBlk.block_mi.interinter_comp.type;
+            row[k++] = g_fmBlk.block_mi.interinter_comp.mask_type;
+            row[k++] = g_fmBlk.block_mi.skip;
+            row[k++] = g_fmBlk.block_mi.skip_mode;
+            row[k++] = g_fmBlk.block_mi.use_intrabc;
+            row[k++] = g_fmBlk.block_has_coeff;
+            row[k++] = g_fmBlk.y_has_coeff;
+            row[k++] = g_fmBlk.u_has_coeff;
+            row[k++] = g_fmBlk.v_has_coeff;
+            row[k++] = wb->y_has_coeff;
+            row[k++] = wb->u_has_coeff;
+            row[k++] = wb->v_has_coeff;
+            row[k++] = g_fmBlk.drl_index;
+            row[k++] = g_fmBlk.drl_ctx[0];
+            row[k++] = g_fmBlk.drl_ctx[1];
+            row[k++] = g_fmBlk.drl_ctx_near[0];
+            row[k++] = g_fmBlk.drl_ctx_near[1];
+            row[k++] = g_fmBlk.inter_mode_ctx;
+            row[k++] = g_fmBlk.palette_size[0];
+            row[k++] = g_fmBlk.palette_size[1];
+            row[k++] = g_fmBlk.tx_type[0];
+            row[k++] = g_fmBlk.tx_type_uv;
+            row[k++] = g_fmBlk.eob.y[0];
+            row[k++] = g_fmBlk.quant_dc.y[0];
+            row[k++] = g_fmBlk.cnt_nz_coeff;
+            row[k++] = g_fmBlk.wm_params_l0.wmtype;
+            for (i = 0; i < 6; ++i) row[k++] = g_fmBlk.wm_params_l0.wmmat[i];
+            row[k++] = g_fmBlk.wm_params_l1.wmtype;
+            for (i = 0; i < 6; ++i) row[k++] = g_fmBlk.wm_params_l1.wmmat[i];
+            row[k++] = wc->skip_mode_allowed;
+            print_row("full_md", row, k);
+        }
+    }
+}
+
 static void emit_full_loop(void) {
     int c;
     init_default_rate_tables(&g_flMe, &g_flFc, 100);
@@ -1966,5 +2376,7 @@ int main(void) {
     emit_txb_upd();
     emit_ctxgen();
     emit_full_loop();
+    emit_full_md_drl();
+    emit_full_md();
     return 0;
 }

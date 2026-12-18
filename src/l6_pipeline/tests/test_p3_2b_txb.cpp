@@ -422,8 +422,9 @@ TEST_CASE("P3-2b expected_p3rd.txt row counts and the reference coefficient TX d
     Rows rows;
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
     // P3-1 (4 tags) + P3-2 rd_quad (1) + P3-2b txb/txb_pd0/txb_comp/txb_upd
-    // (4) + P3-3 ctxgen (1) + P3-4 fl_recon_luma/fl_recon/fl_tx/fl_loop (4).
-    CHECK(rows.byTag.size() == 14);
+    // (4) + P3-3 ctxgen (1) + P3-4 fl_recon_luma/fl_recon/fl_tx/fl_loop (4) +
+    // P3-5 full_md_drl/full_md (2).
+    CHECK(rows.byTag.size() == 16);
     CHECK(rows.byTag["ctxgen"].size() == 24);
     CHECK(rows.byTag["txb"].size() == 95);
     CHECK(rows.byTag["txb_pd0"].size() == 76);
