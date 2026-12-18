@@ -707,8 +707,10 @@ ceiling, not a working encoder.
   remaining 2x2 grid artifacts D, D2, E, E2, F1, F2 with named re-baseline
   (no new emission code: per-driver heap InterCarriedState[4] ->
   decideInterGrid2x2, hp.txModeSelect=1, existing assembleTwoFrameTUv6; +35
-  non-test src nb; cumulative P4 3,478 nb; tests edits moved l19 83,975 ->
-  83,888 before the +732 from added F1/F2 checks -> 82,620). All six fresh
+  non-test src nb; cumulative P4 3,478 nb; l19 28/28 / 82,620 (28 cases
+  unchanged, no new case; 83,975 -> 82,620 = -1,355 = D -47, D2 -40, E
+  -668, E2 -559, F1 -25, F2 -16; D/D2 edits alone -87 -> 83,888, then
+  E/E2/F1/F2 -1,268)). All six fresh
   streams decoded 12,288 B on libdav1d and libaom (identical), 0 differing
   vs rebuilt raw; verify_decode4 -InterSearchO/W/G/G2/F/II 64 all exit 0
   CONTENT 1:1; matrix re-run PASS 39 FAIL 0 SKIP 0 (A-16..A-21 sizes
