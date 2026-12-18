@@ -8604,3 +8604,400 @@ uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionCont
     return chroma_rate;
 }
 
+// ==== SVT-AV1 common_utils.c :313 - svt_aom_subsize_lookup (verbatim extract; do not edit) ====
+const BlockSize svt_aom_subsize_lookup[EXT_PARTITION_TYPES][SQR_BLOCK_SIZES] = {
+  {     // PARTITION_NONE
+    BLOCK_4X4, BLOCK_8X8, BLOCK_16X16,
+    BLOCK_32X32, BLOCK_64X64, BLOCK_128X128
+  }, {  // PARTITION_HORZ
+    BLOCK_INVALID, BLOCK_8X4, BLOCK_16X8,
+    BLOCK_32X16, BLOCK_64X32, BLOCK_128X64
+  }, {  // PARTITION_VERT
+    BLOCK_INVALID, BLOCK_4X8, BLOCK_8X16,
+    BLOCK_16X32, BLOCK_32X64, BLOCK_64X128
+  }, {  // PARTITION_SPLIT
+    BLOCK_INVALID, BLOCK_4X4, BLOCK_8X8,
+    BLOCK_16X16, BLOCK_32X32, BLOCK_64X64
+  }, {  // PARTITION_HORZ_A
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X8,
+    BLOCK_32X16, BLOCK_64X32, BLOCK_128X64
+  }, {  // PARTITION_HORZ_B
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X8,
+    BLOCK_32X16, BLOCK_64X32, BLOCK_128X64
+  }, {  // PARTITION_VERT_A
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_8X16,
+    BLOCK_16X32, BLOCK_32X64, BLOCK_64X128
+  }, {  // PARTITION_VERT_B
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_8X16,
+    BLOCK_16X32, BLOCK_32X64, BLOCK_64X128
+  }, {  // PARTITION_HORZ_4
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_16X4,
+    BLOCK_32X8, BLOCK_64X16, BLOCK_INVALID
+  }, {  // PARTITION_VERT_4
+    BLOCK_INVALID, BLOCK_INVALID, BLOCK_4X16,
+    BLOCK_8X32, BLOCK_16X64, BLOCK_INVALID
+  }
+};
+
+// ==== SVT-AV1 common_utils.c :265 - num_ns_per_shape (verbatim extract; do not edit) ====
+const uint8_t num_ns_per_shape[PART_S] = {1, 2, 2, 4, 4, 3, 3, 3, 3};
+
+// ==== SVT-AV1 common_utils.c :269 - ns_blk_offset_md (verbatim extract; do not edit) ====
+const uint32_t ns_blk_offset_md[PART_S]     = {0, 1, 3, 5, 9, 13, 16, 19, 22};
+
+// ==== SVT-AV1 common_utils.c :270 - ns_blk_offset_128_md (verbatim extract; do not edit) ====
+const uint32_t ns_blk_offset_128_md[PART_S] = {0, 1, 3, 0 /*H4 not allowed*/, 0 /*V4 not allowed*/, 5, 8, 11, 14};
+
+// ==== SVT-AV1 common_utils.c :272 - from_shape_to_part (verbatim extract; do not edit) ====
+const PartitionType from_shape_to_part[EXT_PARTITION_TYPES] = {PARTITION_NONE,
+                                                               PARTITION_HORZ,
+                                                               PARTITION_VERT,
+                                                               PARTITION_HORZ_4,
+                                                               PARTITION_VERT_4,
+                                                               PARTITION_HORZ_A,
+                                                               PARTITION_HORZ_B,
+                                                               PARTITION_VERT_A,
+                                                               PARTITION_VERT_B,
+                                                               PARTITION_SPLIT};
+
+// ==== SVT-AV1 common_utils.h :194 - get_sqr_bsize_idx (verbatim extract; do not edit) ====
+static INLINE int get_sqr_bsize_idx(BlockSize bsize) {
+    switch (bsize) {
+    case BLOCK_4X4: return 0;
+    case BLOCK_8X8: return 1;
+    case BLOCK_16X16: return 2;
+    case BLOCK_32X32: return 3;
+    case BLOCK_64X64: return 4;
+    case BLOCK_128X128: return 5;
+    default: return SQR_BLOCK_SIZES;
+    }
+}
+
+// ==== SVT-AV1 common_utils.h :212 - get_partition_subsize (verbatim extract; do not edit) ====
+static INLINE BlockSize get_partition_subsize(BlockSize bsize,
+    PartitionType partition) {
+    if (partition == PARTITION_INVALID) {
+        return BLOCK_INVALID;
+    }
+    else {
+        const int sqr_bsize_idx = get_sqr_bsize_idx(bsize);
+        return sqr_bsize_idx >= SQR_BLOCK_SIZES
+            ? BLOCK_INVALID
+            : svt_aom_subsize_lookup[partition][sqr_bsize_idx];
+    }
+}
+
+// ==== SVT-AV1 common_utils.h :239 - partition_mi_offset (verbatim extract; do not edit) ====
+static INLINE BlockSize partition_mi_offset(const BlockSize bsize, const Part shape, const unsigned int nsi, int* mi_row, int* mi_col) {
+    const int hbs = mi_size_wide[bsize] >> 1;
+    const int quarter_step = mi_size_wide[bsize] >> 2;
+    PartitionType sub_bsize_part = PARTITION_INVALID;
+    switch (shape) {
+    case PART_N:
+        assert(nsi == 0);
+        return bsize;
+    case PART_H:
+        assert(nsi < SUB_PARTITIONS_RECT);
+        if (nsi) {
+            *mi_row += hbs;
+        }
+        sub_bsize_part = PARTITION_HORZ;
+        break;
+    case PART_V:
+        assert(nsi < SUB_PARTITIONS_RECT);
+        if (nsi) {
+            *mi_col += hbs;
+        }
+        sub_bsize_part = PARTITION_VERT;
+        break;
+    case PART_HA:
+        assert(nsi < SUB_PARTITIONS_AB);
+        if (nsi) {
+            *mi_col += nsi == 1 ? hbs : 0;
+            *mi_row += nsi == 1 ? 0 : hbs;
+        }
+        sub_bsize_part = nsi < 2 ? PARTITION_SPLIT : PARTITION_HORZ_A;
+        break;
+    case PART_HB:
+        assert(nsi < SUB_PARTITIONS_AB);
+        if (nsi) {
+            *mi_col += nsi == 1 ? 0 : hbs;
+            *mi_row += hbs;
+        }
+        sub_bsize_part = nsi == 0 ? PARTITION_HORZ_B : PARTITION_SPLIT;
+        break;
+    case PART_VA:
+        assert(nsi < SUB_PARTITIONS_AB);
+        if (nsi) {
+            *mi_col += nsi == 1 ? 0 : hbs;
+            *mi_row += nsi == 1 ? hbs : 0;
+        }
+        sub_bsize_part = nsi < 2 ? PARTITION_SPLIT : PARTITION_VERT_A;
+        break;
+    case PART_VB:
+        assert(nsi < SUB_PARTITIONS_AB);
+        if (nsi) {
+            *mi_col += hbs;
+            *mi_row += nsi == 1 ? 0 : hbs;
+        }
+        sub_bsize_part = nsi == 0 ? PARTITION_VERT_B : PARTITION_SPLIT;
+        break;
+    case PART_H4:
+        assert(nsi < SUB_PARTITIONS_PART4);
+        *mi_row += nsi * quarter_step;
+        sub_bsize_part = PARTITION_HORZ_4;
+        break;
+    case PART_V4:
+        assert(nsi < SUB_PARTITIONS_PART4);
+        *mi_col += nsi * quarter_step;
+        sub_bsize_part = PARTITION_VERT_4;
+        break;
+    case PART_S:
+        assert(nsi < SUB_PARTITIONS_SPLIT);
+        *mi_col += (nsi & 1) * hbs;
+        *mi_row += (nsi >> 1) * hbs;
+        sub_bsize_part = PARTITION_SPLIT;
+        break;
+    default:
+        assert(0 && "invalid shape");
+    }
+    return get_partition_subsize(bsize, sub_bsize_part);
+}
+
+// ==== SVT-AV1 rd_cost.c :1822 - svt_aom_partition_rate_cost (verbatim extract; do not edit) ====
+int64_t svt_aom_partition_rate_cost(PictureParentControlSet* ppcs, const BlockSize bsize, const int mi_row,
+                                    const int mi_col, MdRateEstimationContext* md_rate_est_ctx, PartitionType p,
+                                    const PartitionContextType left_ctx, const PartitionContextType above_ctx) {
+    if (bsize < BLOCK_8X8) {
+        return 0;
+    }
+    assert(bsize < BLOCK_SIZES_ALL && mi_size_wide_log2[bsize] == mi_size_high_log2[bsize]);
+
+    const int hbs      = mi_size_wide[bsize] >> 1;
+    const int has_rows = (mi_row + hbs) < ppcs->av1_cm->mi_rows;
+    const int has_cols = (mi_col + hbs) < ppcs->av1_cm->mi_cols;
+    // Don't consider invalid partitions or blocks outside the picture
+    if (!has_rows && !has_cols) {
+        return 0;
+    }
+
+    const int bsl = mi_size_wide_log2[bsize] - mi_size_wide_log2[BLOCK_8X8];
+    assert(bsl >= 0);
+
+    const int      above = (above_ctx >> bsl) & 1, left = (left_ctx >> bsl) & 1;
+    const uint32_t context_index = (left * 2 + above) + bsl * PARTITION_PLOFFSET;
+
+    uint64_t split_rate = 0;
+
+    if (has_rows && has_cols) {
+        split_rate = (uint64_t)md_rate_est_ctx->partition_fac_bits[context_index][p];
+    } else if (!has_rows && has_cols) {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert paritition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the paritition CDFs for 16x16 and larger blocks
+        assert(bsize != BLOCK_8X8);
+        split_rate = bsize == BLOCK_128X128
+            ? (uint64_t)md_rate_est_ctx->partition_vert_alike_128x128_fac_bits[context_index][p == PARTITION_SPLIT]
+            : (uint64_t)md_rate_est_ctx->partition_vert_alike_fac_bits[context_index][p == PARTITION_SPLIT];
+    } else {
+        // 8x8 blocks will not use the split_or_horz or the split_or_vert paritition CDFs, per
+        // section 8.3.2 of the AV1 spec (Cdf selection process).  Therefore, only update partition ctx 4+,
+        // which corresponds to the paritition CDFs for 16x16 and larger blocks
+        assert(bsize != BLOCK_8X8);
+        split_rate = bsize == BLOCK_128X128
+            ? (uint64_t)md_rate_est_ctx->partition_horz_alike_128x128_fac_bits[context_index][p == PARTITION_SPLIT]
+            : (uint64_t)md_rate_est_ctx->partition_horz_alike_fac_bits[context_index][p == PARTITION_SPLIT];
+    }
+
+    return split_rate;
+}
+
+// ==== SVT-AV1 full_loop.c :2544 - svt_aom_do_md_recon (verbatim extract; do not edit) ====
+uint8_t svt_aom_do_md_recon(PictureParentControlSet* pcs, ModeDecisionContext* ctx) {
+    const uint8_t encdec_bypass = ctx->bypass_encdec &&
+        (ctx->pd_pass == PD_PASS_1); // if enc dec is bypassed MD has to produce the final recon
+    const uint8_t need_md_rec_for_intra_pred = !ctx->skip_intra ||
+        ctx->inter_intra_comp_ctrls.enabled; // for intra prediction of current frame
+    const uint8_t need_md_rec_for_ref = (pcs->is_ref || pcs->scs->static_config.recon_enabled) &&
+        encdec_bypass; // for inter prediction of future frame or if recon is being output
+    const uint8_t need_md_rec_for_dlf_search  = pcs->dlf_ctrls.enabled; // for DLF levels
+    const uint8_t need_md_rec_for_cdef_search = pcs->cdef_search_ctrls.enabled &&
+        !pcs->cdef_search_ctrls.use_qp_strength &&
+        !pcs->cdef_search_ctrls.use_reference_cdef_fs; // CDEF search levels needing the recon samples
+    const uint8_t need_md_rec_for_restoration_search = pcs->enable_restoration; // any resoration search level
+    const uint8_t need_md_rec_for_quality            = (pcs->compute_psnr || pcs->compute_ssim) &&
+        (ctx->pd_pass == PD_PASS_1); // stat report needs recon samples for metrics
+    uint8_t do_recon;
+    if (need_md_rec_for_intra_pred || need_md_rec_for_ref || need_md_rec_for_dlf_search ||
+        need_md_rec_for_cdef_search || need_md_rec_for_restoration_search || need_md_rec_for_quality) {
+        do_recon = 1;
+    } else {
+        do_recon = 0;
+    }
+
+    return do_recon;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :10638 - update_part_neighs (verbatim extract; do not edit) ====
+static void update_part_neighs(ModeDecisionContext* ctx, PC_TREE* pc_tree, const int mi_row, const int mi_col) {
+    const uint32_t blk_org_x = mi_col << MI_SIZE_LOG2;
+    const uint32_t blk_org_y = mi_row << MI_SIZE_LOG2;
+
+    NeighborArrayUnit* leaf_partition_na = ctx->leaf_partition_na;
+    const uint8_t      left_byte         = *svt_aom_na_left_ptr_pu(leaf_partition_na, blk_org_y);
+    const uint8_t      above_byte        = *svt_aom_na_top_ptr_pu(leaf_partition_na, blk_org_x);
+
+    // Generate Partition context
+    pc_tree->above_part_ctx = (above_byte == INVALID_NEIGHBOR_DATA) ? 0 : (PartitionContextType)above_byte;
+
+    pc_tree->left_part_ctx = (left_byte == INVALID_NEIGHBOR_DATA) ? 0 : (PartitionContextType)left_byte;
+}
+
+// ==== SVT-AV1 product_coding_loop.c :10788 - test_depth (verbatim extract; do not edit) ====
+static bool test_depth(SequenceControlSet* scs, PictureControlSet* pcs, ModeDecisionContext* ctx, MdScan* mds,
+                       PC_TREE* pc_tree, const int mi_row, const int mi_col) {
+    const bool           allintra         = SVT_ALLINTRA(scs);
+    const bool           rtc_tune         = SVT_RTC_TUNE(scs);
+    EbPictureBufferDesc* input_pic        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) ? pcs->input_frame16bit
+                                                                              : pcs->ppcs->enhanced_pic;
+    const uint32_t       base_blk_idx_mds = mds->mds_idx;
+
+    // Reset settings, in case they were over-written by previous block
+    // Only reset settings when features that change settings are used.
+    if (ctx->params_status == 1) {
+        allintra       ? svt_aom_sig_deriv_enc_dec_allintra(pcs, ctx)
+            : rtc_tune ? svt_aom_sig_deriv_enc_dec_rtc(pcs, ctx)
+                       : svt_aom_sig_deriv_enc_dec_default(pcs, ctx);
+
+        ctx->params_status = 0;
+    }
+
+    // Copy neighbour arrays to temp buffer for later reuse if testing more than 1 NSQ shape
+    // or will be splitting (SQ doesn't need to update neighbour arrays)
+    const bool copy_neigh_arrays = (mds->tot_shapes > 2) || mds->split_flag ||
+        (mds->tot_shapes > 1 && mds->shapes[0] != PART_N);
+
+    const int mi_rows      = pcs->ppcs->av1_cm->mi_rows;
+    const int mi_cols      = pcs->ppcs->av1_cm->mi_cols;
+    const int hbs          = mi_size_wide[mds->bsize] >> 1;
+    const int quarter_step = mi_size_wide[mds->bsize] >> 2;
+
+    // if hbd_md is 0, we may still use 10bit lambda to generate final costs if we are bypassing encdec for 10bit content.
+    const bool     used_10bit_at_mds3 = (SVT_EFFECTIVE_BIT_DEPTH(ctx->encoder_bit_depth) > EB_EIGHT_BIT &&
+                                     ctx->bypass_encdec && ctx->pd_pass == PD_PASS_1 &&
+                                     svt_aom_do_md_recon(pcs->ppcs, ctx));
+    const uint32_t full_lambda        = SVT_EFFECTIVE_HBD_MD(ctx->hbd_md) || used_10bit_at_mds3
+               ? ctx->full_sb_lambda_md[EB_10_BIT_MD]
+               : ctx->full_sb_lambda_md[EB_8_BIT_MD];
+    // Loop over all shapes set to be tested at the current depth
+    for (uint32_t shape_idx = 0; shape_idx < mds->tot_shapes; shape_idx++) {
+        const Part shape           = mds->shapes[shape_idx];
+        uint8_t    shape_block_cnt = num_ns_per_shape[shape];
+        uint32_t   blk_idx_mds     = base_blk_idx_mds +
+            (pc_tree->bsize == BLOCK_128X128 ? ns_blk_offset_128_md[shape] : ns_blk_offset_md[shape]);
+
+        // Check that shape is valid, and adjust tested blocks so only valid blocks are tested
+        const bool has_rows = mi_row + hbs < mi_rows;
+        const bool has_cols = mi_col + hbs < mi_cols;
+        if ((!has_rows && !has_cols) || (!has_cols && shape != PART_V) || (!has_rows && shape != PART_H)) {
+            continue;
+        } else if (!has_rows || !has_cols || (shape == PART_H4 && mi_row + 3 * quarter_step >= mi_rows) ||
+                   (shape == PART_V4 && mi_col + 3 * quarter_step >= mi_cols)) {
+            shape_block_cnt--;
+        }
+
+        const int64_t part_rate  = svt_aom_partition_rate_cost(pcs->ppcs,
+                                                              pc_tree->bsize,
+                                                              mi_row,
+                                                              mi_col,
+                                                              ctx->md_rate_est_ctx,
+                                                              from_shape_to_part[shape],
+                                                              pc_tree->left_part_ctx,
+                                                              pc_tree->above_part_ctx);
+        int64_t       part_cost  = RDCOST(full_lambda, part_rate, 0);
+        bool          valid_part = true;
+
+        for (uint32_t nsi = 0; nsi < shape_block_cnt; nsi++, blk_idx_mds++) {
+            // Get the blk_geom and blk_ptr for the current block within the shape being tested
+            ctx->blk_geom                   = get_blk_geom_mds(scs->blk_geom_mds, blk_idx_mds);
+            pc_tree->block_data[shape][nsi] = ctx->blk_ptr = &ctx->md_blk_arr_nsq[blk_idx_mds];
+
+            // Get the origin of the current block (within the NSQ shape). Don't want to overwrite
+            // mi_row/col, which should remain the SQ origin since that will be reused for processing
+            // future shapes.
+            int temp_mi_row = mi_row;
+            int temp_mi_col = mi_col;
+            partition_mi_offset(pc_tree->bsize, shape, nsi, &temp_mi_row, &temp_mi_col);
+            init_block_data(pcs, ctx, temp_mi_row, temp_mi_col, shape, blk_idx_mds);
+
+            // If performing NSQ search, take shortcuts to reduce NSQ overhead
+            if (shape != PART_N && nsi == 0) {
+                // Update settings for the NSQ(s) for certain speed features
+                if (pcs->slice_type != I_SLICE) {
+                    faster_md_settings_nsq(pcs, ctx, pc_tree, mds->is_child);
+                }
+
+                // call nsq-reduction func if NSQ is on
+                if (get_skip_processing_nsq_block(pcs, ctx, pc_tree, mds)) {
+                    valid_part = false;
+                    break;
+                }
+            }
+
+            if (ctx->copied_neigh_arrays && nsi == 0) {
+                // Copy info of SQ block
+                svt_aom_copy_neighbour_arrays( //restore [1] in [0] after done last ns block
+                    pcs,
+                    ctx,
+                    NSQ_NEIGHBOR_ARRAY_INDEX,
+                    MD_NEIGHBOR_ARRAY_INDEX,
+                    pc_tree->bsize,
+                    mi_row,
+                    mi_col);
+            }
+
+            // encode the current block (unless it's redundant, then copy the data from redundant blk)
+            if (!ctx->redundant_blk || !update_redundant(pcs, ctx, pc_tree, nsi)) {
+                md_encode_block(pcs, ctx, pc_tree, mds, input_pic);
+            }
+            pc_tree->tested_blk[shape][nsi] = true;
+
+            part_cost += pc_tree->block_data[shape][nsi]->cost;
+
+            if (pc_tree->rdc.valid && part_cost >= pc_tree->rdc.rd_cost) {
+                valid_part = false;
+                break;
+            }
+
+            // Copy neighbour arrays to temp buffer for later reuse if testing more than 1 NSQ shape
+            // or will be splitting (SQ doesn't need to update neighbour arrays)
+            if (nsi + 1 < shape_block_cnt) {
+                if (!ctx->copied_neigh_arrays && copy_neigh_arrays) {
+                    // Save info for whole SQ block
+                    svt_aom_copy_neighbour_arrays( //save a clean neigh in [1], encode uses [0], reload the clean in [0] after done last ns block in a partition
+                        pcs,
+                        ctx,
+                        MD_NEIGHBOR_ARRAY_INDEX,
+                        NSQ_NEIGHBOR_ARRAY_INDEX,
+                        pc_tree->bsize,
+                        mi_row,
+                        mi_col);
+                    ctx->copied_neigh_arrays = 1;
+                }
+                assert(pc_tree->tested_blk[shape][nsi]);
+                md_update_all_neighbour_arrays(pcs, ctx, pc_tree, shape, nsi);
+            }
+        }
+
+        if (valid_part) {
+            if (!pc_tree->rdc.valid || part_cost < pc_tree->rdc.rd_cost) {
+                pc_tree->partition   = from_shape_to_part[shape];
+                pc_tree->rdc.rd_cost = part_cost;
+                pc_tree->rdc.valid   = 1;
+            }
+        }
+    }
+
+    return pc_tree->rdc.valid;
+}
+

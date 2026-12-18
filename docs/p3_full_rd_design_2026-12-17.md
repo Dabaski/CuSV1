@@ -1280,3 +1280,196 @@ fullLoopCore CFL gates, add Section 16 driver rows, and the
 `search_best_independent_uv_mode` S3 driver; needed for intra-MDS3 parity
 (P4 keyframe path) and for any P3-10 candidate set that admits intra
 candidates. Not required for the P3-10 inter-grid switch-over.
+
+### P3-9a: partition search foundations (2026-12-18)
+
+**Landed.** New `src/l6_pipeline/md_partition.{h,cpp}` (+353 added lines:
+h 149, cpp 204; 307 non-blank) ports two reference bodies verbatim over the
+existing carriers and the P3-4-style callable-wall pattern:
+- `pipeline::mdp::updatePartNeighs` = `update_part_neighs`
+  (product_coding_loop.c:10638-10650): the ctx leaf_partition_na left/top
+  byte at the square block origin (`blk_org_x/y = mi_col/mi_row << 2`; the
+  landed `cl::naLeftPtrPu` / `cl::naTopPtrPu` = neighbor_arrays.h:194-200 at
+  the 4-px PU granularity), `INVALID_NEIGHBOR_DATA` (0xFF) -> 0.
+- `pipeline::mdp::testDepth` = `test_depth` (product_coding_loop.c
+  :10788-10933): the shape-set loop over `PartScan` (`MdScan`:
+  tot_shapes/shapes[PART_S]/mds_idx/bsize/is_child/split_flag), the shape
+  validity/boundary gates and the `shape_block_cnt` decrement (H4/V4
+  `mi_row|mi_col + 3*quarter_step >= mi_rows|mi_cols`),
+  `ns_blk_offset_md`/`ns_blk_offset_128_md` block indexing,
+  `partitionRateCost` per shape, `partitionMiOffset` per-nsi origin, the
+  `RDCOST(lambda, part_rate, 0) + sum(block cost)` accumulation, the
+  parent-rdc early exit (`part_cost >= rdc`, with `tested_blk` set before the
+  break), the mid-shape break, the `valid_part` strict-< update, the
+  `copy_neigh_arrays` flag (`tot_shapes > 2 || split_flag || (tot_shapes > 1
+  && shapes[0] != PART_N)`), the save (MD -> NSQ) and restore (NSQ -> MD)
+  copies through `copied_neigh_arrays`, `md_update_all_neighbour_arrays` on
+  `nsi + 1 < shape_block_cnt`, the pending `params_status == 1` reset arm
+  select (allintra ? allintra : rtc ? rtc : default), the 8-bit vs
+  10-bit-at-MDS3 lambda fold (`encoder_bit_depth > 8 && bypass_encdec &&
+  pd_pass == 1 && do_md_recon`; `SVT_EFFECTIVE_HBD_MD` is the pinned 0 fold),
+  and the `redundant_blk` / `update_redundant` encode gate.
+  Walls travel on `PartCallbacks`: `resetParams` (sig_deriv trio), `initBlock`
+  (init_block_data's partition-observable subset: blk_org_x/y, shape,
+  blk_ptr->mds_idx), `skipProcessingNsq` (get_skip_processing_nsq_block),
+  `fasterMdSettingsNsq`, `updateRedundant`, `encodeBlock` (md_encode_block),
+  `updateAllNeighbourArrays`, `copyNeighbourArrays`. Carriers: `PartCtx`
+  (ModeDecisionContext + ppcs/scs/pcs consumed window), `PartTree`
+  (PC_TREE), `PartScan` (MdScan), `PartBlk`, `PartGeom`.
+
+**Oracle (Section 17; 3 tags, 91 rows appended).**
+`extract_p3rd.ps1` +22 lines adds 12 verbatim extracts: common_utils.c
+`svt_aom_subsize_lookup`, `num_ns_per_shape`, `ns_blk_offset_md`,
+`ns_blk_offset_128_md`, `from_shape_to_part`; common_utils.h
+`get_sqr_bsize_idx`, `get_partition_subsize`, `partition_mi_offset`;
+rd_cost.c `svt_aom_partition_rate_cost`; full_loop.c `svt_aom_do_md_recon`;
+product_coding_loop.c `update_part_neighs`, `test_depth`. Generator growth:
+`svt_p3rd_gen.c` 480,948 -> 499,790 B (+18,842 B; +397 lines);
+`p3rd_shims.h` 64,076 -> 72,809 B (+8,733 B; +176/-1: PC_TREE/MdScan/
+PartitionContextType, the four neighbour-derived partition rate families in
+the rate-table shim, ModeDecisionContext/BlkStruct/ppcs/scs/ctx fields,
+`SVT_ALLINTRA`/`SVT_RTC_TUNE`, the record-only wall shims + fixture hooks);
+`main_p3rd.c` 194,117 -> 220,402 B (+26,285 B; +576: deterministic
+partition-rate filler families in `init_rate_tables`, the `p3rd_part_*`
+hooks, `emit_part_ctx` x10, `emit_part_rate` x47, `emit_part_depth` x34).
+`expected_p3rd.txt` 91,495 -> 100,566 B (+9,071 B), 1,021 -> 1,112 rows;
+first 91,495 bytes byte-identical; sha256
+001F1E0D9BDCCB8DB5CAFDB5FAF5F6DD958F86C3636691C20356B24C9841B42A.
+- `part_ctx` x10: update_part_neighs over a fixture `leaf_partition_na` ring
+  filled `(i & 0x3F)` / `((i*3+1) & 0x3F)` with the selected entry replaced;
+  covers valid contexts 0..5 and INVALID_NEIGHBOR_DATA (0xFF) on the left,
+  the top and both sides; the ring pre-state sentinel is 0x55.
+- `part_rate` x47: svt_aom_partition_rate_cost over the deterministic
+  partition rate families: every bsize 8x8..128x128 x every (left, above)
+  context-bit pair with the other context bits set (pins `(ctx >> bsl) & 1`
+  and the bsl*4 context index) x p cycling 0..9; the bottom / right / both-out
+  boundary arms for bsize 16..128 (vert_alike / horz_alike and the 128x128
+  variants, p == PARTITION_SPLIT and not); and the <8x8 zero arm (4x4, 4x8,
+  8x4).
+- `part_depth` x34: test_depth over deterministic child-cost trees:
+  `cost = enc_base + enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11 +
+  seed*13) % 11)` written by the `md_encode_block` fixture hook; each row
+  carries 40 input columns and 20 output columns (do_md_recon, return,
+  partition, rdc valid/cost, params_status, copied_neigh_arrays, sig arm +
+  count, FNV-1a 64 call digest, encode-call digest, 48-block cost digest,
+  tested mask, and the eight call counters). Rows cover: SQ/NSQ/H4-V4 shape
+  sets and accumulation (incl. uniform-cost ties), parent-rdc early exit,
+  strict-< parent retention at exact equality (row 30: parent cost 2117 ==
+  the SQ RD cost, parent partition HORZ kept), mid-shape break (row 31:
+  tested H[0]+H[1] = 0x30 but only nsi 0 reached the neighbour update),
+  bottom/right/corner bounds incl. the shape_block_cnt decrement and the
+  H4/V4 quarter_step tests, 128x128 ns_blk_offset_128_md (rows 10/11), the
+  params_status reset arm select (default/allintra/rtc), the I_SLICE vs
+  B_SLICE faster_md_settings_nsq gate, is_child pass-through, the
+  redundant_blk/update_redundant encode gate (rows 18/19), the
+  copy_neigh_arrays/copied_neigh_arrays save and restore copies (rows
+  20-23), the 8-bit vs 10-bit-at-MDS3 lambda fold via svt_aom_do_md_recon
+  (rows 24-27, incl. the hbd_md 0 fold and do_md_recon 0 with 10-bit
+  inputs), and the lambda-threshold pair rows 32/33 (parent cost 2000
+  between the 8-bit 1875 and 10-bit 2750 SQ RD costs: do_md_recon 1 keeps the
+  parent, do_md_recon 0 lets the shape win).
+
+**RED.** The replay `src/l6_pipeline/tests/test_p3_9_partition.cpp` (new; 4
+cases / 958 assertions) was added to `av1_l6_pipeline_tests` before
+`md_partition.cpp`; the build failed at link:
+`test_p3_9_partition.obj : error LNK2019: unresolved external symbol "void
+__cdecl pipeline::mdp::updatePartNeighs(...)" referenced in function
+DOCTEST_ANON_FUNC_2` and `... unresolved external symbol "bool __cdecl
+pipeline::mdp::testDepth(...)" referenced in function DOCTEST_ANON_FUNC_12`,
+`av1_l6_pipeline_tests.exe : fatal error LNK1120: 2 unresolved externals`.
+First complete build: part_ctx, part_depth and the discriminators passed; two
+hand-written `part_rate` pins in the test were wrong (I used the 128x128
+vert_alike table for a 64x64 bottom row and ctx 12 instead of 15 for the
+64x64 in-bounds row; measured 746 = 300 + 15*29 + 11 and 665 = 200 + 15*31);
+pins corrected, all 4 cases green.
+
+**GREEN.** P3-9a 4/4 cases / 958 assertions; l6 423/423 / 562,290
+(419/561,326 at P3-8a + 4 cases / 958 + the row-count additions); l16 P3
+filter 11/11 / 16,032; full ctest 20/20, 0 failed, 375.19 s (l6 pipeline
+70.31 s, l16_rdo 1.10 s). Row-count cases updated 29 -> 32 tags in
+test_p3_1_full_cost.cpp, test_p3_2b_txb.cpp, test_p3_4_full_loop.cpp,
+test_p3_7b_mode_cfg.cpp plus the three new tag counts (10/47/34).
+
+**Mutations: 26/26 killed** (baseline 4 cases / 958; `-tc=*P3-9a*`):
+M1 above INVALID fallback dropped (2 failed); M2 left ctx uses the above
+byte (5); M3 left ring reads the top pointer / left/top arrays swapped (18;
+the first x/y-swap variant was a C4100 warning-as-error build failure and
+was replaced); M4 params_status gate inverted (105); M5 allintra/rtc arm
+swap (4); M6 copy_neigh_arrays tot_shapes > 2 -> > 3 (12); M7 hbs >> 1 ->
+>> 2 (40); M8 right-boundary shape exemption swapped (5); M9 boundary
+shape_block_cnt decrement dropped (48); M10 H4 quarter_step 3 -> 2 (9);
+M11 10-bit lambda pd_pass == 1 -> 0 (3); M12 lambda select swapped (3);
+M13 block-cost accumulation dropped (153); M14 early-exit gate disabled
+(125); M15 early-exit `>=` -> `>` AND strict-< update -> `<=` (1 failed:
+row 30 partition); M16 tested_blk set after the early-exit (25); M17
+redundant_blk gate inverted (73); M18 neighbour-update nsi gate < -> <=
+(76); M19 copied_neigh_arrays save gate dropped (18); M20 128x128 offset
+table -> normal table (3); M21 I_SLICE faster_md_settings gate dropped (2);
+M22 NSQ shape gate dropped (70); M23 restore-copy nsi gate 0 -> 1 (20);
+M24 partition ctx left/above swapped (20, md_core.cpp); M25 partition
+boundary arm swapped (23, md_core.cpp); M26 128 vert arm -> normal table
+(4, md_core.cpp). Equivalent-mutant note: flipping only the early-exit
+`>=` -> `>` or only the update `<` -> `<=` survives because the other keeps
+the parent on equality; the tie is pinned jointly and the combined flip
+(M15) is killed by row 30.
+
+**Guards measured.** GATE 920,805 B / 442 lines diff 0 (sha
+8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B);
+expected_rdo 665,380 B / 6,586 lines diff 0 (sha
+848C7B3B4AFC2114029AEDF19519925D8657A4EA015CD3DD1ADEEAD878941B1F);
+expected_p2search 60,034 B / 665 diff 0 (sha
+1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959);
+expected_p3rd diff 0 (sha 001F1E0D...1B42A); 21 `.obu` + 10 raws
+byte-identical (git status clean of artifacts).
+
+**Deviations / open items.**
+1. The partition rate tables and child costs are deterministic fixtures, not
+   default-CDF-derived: Section 17 oracles the rate/context/selection
+   arithmetic. The real default-CDF-derived partition rate family is pinned
+   by the l16 rate_est tests (rate_est.cpp:1109-1126) and is wired by P3-10.
+2. The NSQ skip family (`get_skip_processing_nsq_block`,
+   `faster_md_settings_nsq`), `update_redundant`, the neighbour-array
+   updates and the sig_deriv config trio are record-only callbacks in
+   Section 17; the skip family is pinned by the A4D S2 tests and the config
+   composition by P3-7b. Wiring the real callbacks is P3-9b.
+3. The 64-entry `blk_geom_mds` table is folded to the row's one `BlockGeom`;
+   `init_block_data` is stubbed to its partition-observable subset
+   (blk_org_x/y, shape, blk_ptr->mds_idx). The remaining fields are pinned by
+   the A4D S7 tests and are re-bound in P3-10.
+4. `svt_aom_do_md_recon` is extracted verbatim; the row emits its result and
+   the replay re-derives it through the landed `l16_rdo::doMdRecon`, pinning
+   both twins; `hbd_md` is the pinned 0 `SVT_EFFECTIVE_HBD_MD` fold (hbd is
+   P4-10).
+5. `PartCtx::slice_type` follows the reference SliceType ordinal (B_SLICE 0 /
+   I_SLICE 1); older l6 carriers used other folds.
+6. The reference `svt_aom_partition_rate_cost` asserts `bsize != BLOCK_8X8`
+   in the two boundary arms; `part_rate` rows do not exercise 8x8 at a
+   boundary (the assert would fire in the oracle).
+7. `mode_decision_update_neighbor_arrays_pd0` / `md_update_all_neighbour_arrays
+   _multiple` / `svt_aom_pick_partition` / `test_split_partition` /
+   `init_sb_data` / `lpd1` are not ported yet (P3-9b, next).
+
+**P3-9b state and plan (not started; no WIP).** P3-9b lands the recursive
+partition tree over the Section 17 fixture world: (a) extract
+`test_split_partition` (product_coding_loop.c:10699-10786),
+`svt_aom_pick_partition` (:10944-10991), `from_part_to_shape` and
+`md_update_all_neighbour_arrays_multiple`; optionally
+`test_split_partition_pd0`/`svt_aom_pick_partition_pd0`/`_lpd1` + `init_sb_data`
+as a separate P3-9c or P4 arm since their encode walls (`md_encode_block_pd0`,
+`md_encode_block_light_pd1`) are P4 PD0/LPD1 scope. (b) Extend `PartTree` with
+`split[4]` child carriers and the `block_data`/`tested_blk` windows over a
+caller-owned flat tree (the landed `PcTree`/`setupPcTree` indexing can carry
+it), add the `parent_cost_bias`, depth-early-exit thresholds
+(`split_cost_th`/`early_exit_th`), `use_accurate_part_ctx`, `split_flag`
+mutation and `copy_neigh_arrays` restore arm (`pick_partition`'s
+`copied_neigh_arrays && split_flag` restore copy) to the carriers. (c) Wire
+the real NSQ skip family + `md_update_all_neighbour_arrays` (+ `_multiple`)
+as the replay callbacks (`PartCtx`/`PartTree` -> `NsqSkipCtx`/`NsqTree`
+bridge) and add Section 17 `part_tree` rows over deterministic child-cost
+trees: split recursion (4 quadrants, `last_quad_valid` at the picture
+boundary), parent cost bias tie arms (`parent_cost_bias * rdc <= split_cost *
+1000`), the split-rate `*= 2` bias when `!use_accurate_part_ctx`,
+`md_update_all_neighbour_arrays_multiple` on the `!valid_part` and
+`mds->index < 3` arms, and the `eval_sub_depth_skip_cond1` gate. (d) replay
+test + RED + mutations (~10-14) + row-count updates; estimated ~350-450 nb.
+P3-10 remains the next switch-over slice and is NOT started this round.

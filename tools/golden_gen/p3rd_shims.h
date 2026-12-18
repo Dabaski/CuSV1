@@ -109,6 +109,10 @@
 // reference header.
 // ---------------------------------------------------------------------
 #define SVT_EFFECTIVE_BIT_DEPTH(bit_depth) (bit_depth)  // EbConfigMacros.h:293
+// P3-9a: the allintra / rtc tune selectors (EbConfigMacros.h:313-314; the
+// pinned build is not RTC_BUILD so RTC_BUILD folds to 0).
+#define SVT_RTC_TUNE(scs) ((scs)->static_config.rtc)
+#define SVT_ALLINTRA(scs) ((scs)->allintra)
 // Non-RTC build default (EbConfigMacros.h:249-250): the MD-side CDF/stats
 // adaptation is live (the pinned build is neither RTC_BUILD nor MINIMAL_BUILD;
 // the RTC-minimal 0 default is EbConfigMacros.h:112-113).
@@ -276,8 +280,18 @@ typedef enum {
     PARTITION_HORZ_A, PARTITION_HORZ_B, PARTITION_VERT_A, PARTITION_VERT_B,
     PARTITION_HORZ_4, PARTITION_VERT_4, EXT_PARTITION_TYPES,
     PARTITION_TYPES = PARTITION_SPLIT + 1,
+    PARTITION_INVALID = 255,
 } PartitionType;
 #define PARTITION_CONTEXTS 20
+#define SQR_BLOCK_SIZES 6  // definitions.h (BLOCK_4X4..BLOCK_128X128)
+// P3-9a: partition search constants (definitions.h:334, :942; entropy.h:440;
+// product_coding_loop.c:10826/:10952; pcs.h:40-45).
+#define PARTITION_PLOFFSET 4
+#define SUB_PARTITIONS_SPLIT 4
+#define INVALID_NEIGHBOR_DATA 0xFFu
+#define NSQ_NEIGHBOR_ARRAY_INDEX 0
+#define MD_NEIGHBOR_ARRAY_INDEX 1
+typedef char PartitionContextType;
 
 // Spatial full-distortion RTCD signature (common_dsp_rtcd.h:160-168) and the
 // C bodies mapped to it (C_DEFAULT/picture_operators_c.c:53-71 and its 16-bit
@@ -591,6 +605,7 @@ typedef struct BlkStruct {
     uint8_t      v_has_coeff;
     uint32_t     qindex;       // P3-4: perform_dct_dct_tx qindex
     uint8_t      segment_id;
+    uint16_t     mds_idx;      // P3-9a: init_block_data sets blk_ptr->mds_idx
     // P3-5: the window svt_aom_product_full_mode_decision writes (coding_unit.h
     // :159-212 + the inter/intra/tx signal copies).
     uint64_t     total_rate;
@@ -762,6 +777,13 @@ static void svt_cfl_luma_subsampling_420_hbd_c(const uint16_t* input, int32_t in
 }
 typedef struct MdRateEstimationContext {
     int32_t partition_fac_bits[PARTITION_CONTEXTS][EXT_PARTITION_TYPES];
+    // P3-9a: the four neighbour-derived partition rate families
+    // svt_aom_partition_rate_cost reads for the boundary arms
+    // (md_rate_estimation.h:50-56).
+    int32_t partition_vert_alike_fac_bits[PARTITION_CONTEXTS][2];
+    int32_t partition_horz_alike_fac_bits[PARTITION_CONTEXTS][2];
+    int32_t partition_vert_alike_128x128_fac_bits[PARTITION_CONTEXTS][2];
+    int32_t partition_horz_alike_128x128_fac_bits[PARTITION_CONTEXTS][2];
     int32_t skip_fac_bits[SKIP_CONTEXTS][2];
     int32_t skip_mode_fac_bits[SKIP_CONTEXTS][2];
     int32_t tx_size_fac_bits[4][3][MAX_TX_DEPTH + 1];      // MAX_TX_CATS = 4
@@ -828,6 +850,12 @@ typedef struct EbReferenceObject {
 typedef struct EbObjectWrapper {
     void* object_ptr;
 } EbObjectWrapper;
+// Av1Common (common_av1.h: the frame mi grid bounds): the ppcs->av1_cm wall
+// svt_aom_partition_rate_cost / update_skip_nsq_based_on_split_rate read.
+typedef struct Av1Common {
+    int mi_rows;
+    int mi_cols;
+} Av1Common;
 // rtime_alloc_ec_ctx_array's only macro; the oracle does not read the
 // allocated array back (the pointer is written, never dereferenced).
 #define EB_MALLOC_ARRAY(pa, count) \
@@ -890,6 +918,16 @@ typedef struct PictureParentControlSet {
     uint8_t              pic_obmc_level;
     uint8_t              use_accurate_part_ctx;
     uint8_t              palette_level;
+    // P3-9a: the partition-search walls (pcs.h / ppcs fields).
+    Av1Common*           av1_cm;
+    uint8_t              enable_restoration;
+    uint8_t              compute_psnr;
+    uint8_t              compute_ssim;
+    struct {
+        uint8_t enabled;
+        uint8_t use_qp_strength;
+        uint8_t use_reference_cdef_fs;
+    } cdef_search_ctrls;
     uint32_t             cur_order_hint;
     int32_t              ref_order_hint[8];
     DlfCtrls             dlf_ctrls;
@@ -903,6 +941,8 @@ typedef struct EbSvtAv1EncConfiguration {
     // P3-7b: the mode-decision-config composition static_config fields.
     uint8_t fast_decode;
     uint8_t encoder_bit_depth;
+    uint8_t rtc;             // P3-9a: SVT_RTC_TUNE(scs) input
+    uint8_t recon_enabled;   // P3-9a: svt_aom_do_md_recon is_ref wall
     uint8_t resize_mode;
     uint8_t tune;
     uint8_t extended_crf_qindex_offset;
@@ -911,6 +951,9 @@ typedef struct EbSvtAv1EncConfiguration {
 typedef struct SequenceControlSet {
     EbSvtAv1EncConfiguration static_config;
     uint8_t input_resolution;  // P3-5: derive_ssim_threshold_factor_for_full_md (gated)
+    // P3-9a: SVT_ALLINTRA(scs) input + the blk_geom table get_blk_geom_mds reads.
+    uint8_t allintra;
+    const struct BlockGeom* blk_geom_mds;
     // P3-7b: the mode-decision-config composition scs fields.
     uint8_t mfmv_enabled;
     uint8_t rc_stat_gen_pass_mode;
@@ -1069,11 +1112,53 @@ typedef struct BlockLocation {
     uint32_t input_cb_origin_in_index;
 } BlockLocation;
 
+// P3-9a: the PC_TREE / MdScan carriers (md_process.h:857-910), verbatim field
+// names for the partition-search extracts. tested_blk is the reference's
+// bool (*)[4] row pointer into the fixture's [PART_S][4] array; split[4] links
+// children (P3-9b).
+typedef struct PC_TREE {
+    BlockSize      bsize;
+    PartitionType  partition;
+    struct {
+        int64_t rd_cost;
+        bool    valid;
+    } rdc;
+    BlkStruct*             block_data[PART_S][4];
+    struct PC_TREE*        split[4];
+    int                    index;
+    struct PC_TREE*        parent;
+    bool (*tested_blk)[4];
+    int                    mi_row;
+    int                    mi_col;
+    PartitionContextType   left_part_ctx;
+    PartitionContextType   above_part_ctx;
+} PC_TREE;
+typedef struct MdScan {
+    Part                 shapes[PART_S];
+    uint8_t              tot_shapes;
+    struct MdScan*       split[4];
+    int                  index;
+    BlockSize            bsize;
+    uint32_t             mds_idx;
+    bool                 split_flag;
+    bool                 is_child;
+} MdScan;
+
 // ModeDecisionContext (md_process.h), the consumed fields for the P3-1 rows.
 typedef struct ModeDecisionContext {
     MdRateEstimationContext* md_rate_est_ctx;
     BlkStruct*               blk_ptr;
-    BlockGeom*               blk_geom;
+    BlkStruct*               md_blk_arr_nsq;  // P3-9a: test_depth's block array
+    const BlockGeom*         blk_geom;
+    NeighborArrayUnit*       leaf_partition_na;  // P3-9a: update_part_neighs source
+    uint8_t                  params_status;      // P3-9a: sig_deriv reset gate
+    uint8_t                  copied_neigh_arrays;  // P3-9a: save-copy gate
+    uint8_t                  redundant_blk;      // P3-9a: update_redundant gate
+    uint8_t                  encoder_bit_depth;  // P3-9a: used_10bit_at_mds3 input
+    uint8_t                  skip_intra;         // P3-9a: do_md_recon input
+    struct {
+        uint8_t enabled;
+    } inter_intra_comp_ctrls;                    // P3-9a: do_md_recon input
     uint16_t                 blk_org_x;
     uint16_t                 blk_org_y;
     uint32_t                 sb_origin_x;   // P3-4: recon blk_org - sb_origin
@@ -1347,6 +1432,96 @@ static uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const ui
 static INLINE int8_t av1_ref_frame_type(const MvReferenceFrame* const rf) {
     assert(rf[1] <= INTRA_FRAME && "P3-5 oracle: compound ref_frame_type not extracted");
     return (int8_t)rf[0];
+}
+
+// ---------------------------------------------------------------------
+// P3-9a: the partition-search walls (product_coding_loop.c:10638-:10933).
+// The reference bodies update_part_neighs / test_depth are extracted
+// verbatim; the heavy callees below are the partition-search fixture hooks
+// defined in main_p3rd.c (and mirrored by the replay test):
+//   - md_encode_block: deterministic child cost f(blk_idx, shape, mi_row,
+//     mi_col, seed) written to ctx->blk_ptr->cost;
+//   - sig_deriv_enc_dec_{default,allintra,rtc}: record the arm only (the real
+//     config composition is oracled by Section 15);
+//   - init_block_data: its partition-observable subset (ctx->blk_org_x/y,
+//     ctx->shape, blk_ptr->mds_idx) + record;
+//   - get_skip_processing_nsq_block / faster_md_settings_nsq /
+//     update_redundant / md_update_all_neighbour_arrays /
+//     svt_aom_copy_neighbour_arrays: record-only stubs with a row-controlled
+//     return for the redundant gate. The real NSQ skip family is pinned by
+//     the A4D S2 tests and wired by P3-9b;
+//   - get_blk_geom_mds: the 64-entry geom table is folded to the row's one
+//     BlockGeom (test_depth reads blk_geom only through the init/encode
+//     hooks).
+// ---------------------------------------------------------------------
+extern BlockGeom p3rd_part_geom;
+void p3rd_part_reset_params(int arm);
+void p3rd_part_init_block(int mi_row, int mi_col, int shape, int blk_idx_mds);
+int  p3rd_part_skip_nsq(int shape, int nsi);
+void p3rd_part_faster_nsq(int is_child);
+int  p3rd_part_update_redundant(int nsi);
+void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col);
+void p3rd_part_update_neigh(int shape, int nsi);
+void p3rd_part_copy_neigh(int src_idx, int dst_idx, int bsize, int mi_row, int mi_col);
+
+static const BlockGeom* get_blk_geom_mds(const BlockGeom* blk_geom_table, uint32_t bidx_mds) {
+    (void)blk_geom_table; (void)bidx_mds;
+    return &p3rd_part_geom;
+}
+static void svt_aom_sig_deriv_enc_dec_default(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    (void)pcs; (void)ctx;
+    p3rd_part_reset_params(0);
+}
+static void svt_aom_sig_deriv_enc_dec_allintra(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    (void)pcs; (void)ctx;
+    p3rd_part_reset_params(1);
+}
+static void svt_aom_sig_deriv_enc_dec_rtc(PictureControlSet* pcs, ModeDecisionContext* ctx) {
+    (void)pcs; (void)ctx;
+    p3rd_part_reset_params(2);
+}
+static void init_block_data(PictureControlSet* pcs, ModeDecisionContext* ctx, const int mi_row, const int mi_col,
+                            const Part shape, const uint32_t blk_idx_mds) {
+    (void)pcs;
+    ctx->blk_org_x = (uint16_t)(mi_col << MI_SIZE_LOG2);
+    ctx->blk_org_y = (uint16_t)(mi_row << MI_SIZE_LOG2);
+    ctx->shape = (uint8_t)shape;
+    if (ctx->blk_ptr) ctx->blk_ptr->mds_idx = (uint16_t)blk_idx_mds;
+    p3rd_part_init_block(mi_row, mi_col, (int)shape, (int)blk_idx_mds);
+}
+static bool get_skip_processing_nsq_block(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                          const PC_TREE* const pc_tree, const MdScan* const mds) {
+    (void)pcs; (void)pc_tree; (void)mds;
+    return p3rd_part_skip_nsq((int)ctx->shape, 0) != 0;
+}
+static void faster_md_settings_nsq(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
+                                   const bool is_child) {
+    (void)pcs; (void)ctx; (void)pc_tree;
+    p3rd_part_faster_nsq(is_child ? 1 : 0);
+}
+static bool update_redundant(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_TREE* pc_tree, const int nsi) {
+    (void)pcs; (void)ctx; (void)pc_tree;
+    return p3rd_part_update_redundant(nsi) != 0;
+}
+static void md_encode_block(PictureControlSet* pcs, ModeDecisionContext* ctx, const PC_TREE* const pc_tree,
+                            const MdScan* const mds, EbPictureBufferDesc* input_pic) {
+    (void)pcs; (void)pc_tree; (void)mds; (void)input_pic;
+    const int      mi_row  = (int)(ctx->blk_org_y >> MI_SIZE_LOG2);
+    const int      mi_col  = (int)(ctx->blk_org_x >> MI_SIZE_LOG2);
+    const int      shape   = (int)ctx->shape;
+    const uint32_t blk_idx = (uint32_t)(ctx->blk_ptr - ctx->md_blk_arr_nsq);
+    p3rd_part_encode_block(ctx, (int)blk_idx, shape, mi_row, mi_col);
+}
+static void md_update_all_neighbour_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, PC_TREE* pc_tree,
+                                           Part shape, int nsi) {
+    (void)pcs; (void)ctx; (void)pc_tree;
+    p3rd_part_update_neigh((int)shape, nsi);
+}
+static void svt_aom_copy_neighbour_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, uint32_t src_idx,
+                                          uint32_t dst_idx, const BlockSize bsize, const int mi_row,
+                                          const int mi_col) {
+    (void)pcs; (void)ctx;
+    p3rd_part_copy_neigh((int)src_idx, (int)dst_idx, (int)bsize, mi_row, mi_col);
 }
 
 #endif  // SVTD_P3RD_SHIMS_H

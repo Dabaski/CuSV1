@@ -297,6 +297,15 @@ static void init_rate_tables(void) {
     for (ctx = 0; ctx < PARTITION_CONTEXTS; ++ctx)
         for (p = 0; p < EXT_PARTITION_TYPES; ++p)
             g_me.partition_fac_bits[ctx][p] = 200 + ctx * 31 + p * 7;
+    // P3-9a: the four neighbour-derived partition rate families
+    // svt_aom_partition_rate_cost reads at picture boundaries.
+    for (ctx = 0; ctx < PARTITION_CONTEXTS; ++ctx)
+        for (p = 0; p < 2; ++p) {
+            g_me.partition_vert_alike_fac_bits[ctx][p] = 300 + ctx * 29 + p * 11;
+            g_me.partition_horz_alike_fac_bits[ctx][p] = 400 + ctx * 37 + p * 13;
+            g_me.partition_vert_alike_128x128_fac_bits[ctx][p] = 500 + ctx * 41 + p * 17;
+            g_me.partition_horz_alike_128x128_fac_bits[ctx][p] = 600 + ctx * 43 + p * 19;
+        }
     for (cat = 0; cat < 4; ++cat)
         for (c = 0; c < 3; ++c)
             for (d = 0; d <= MAX_TX_DEPTH; ++d)
@@ -4226,6 +4235,570 @@ static void emit_cfl_uvrate(void) {
     }
 }
 
+// ===========================================================================
+// Section 17 (P3-9a): partition search foundations.
+//
+// Three tags appended after Section 16:
+//   part_ctx   x10: product_coding_loop.c:10638-10650 update_part_neighs over
+//                  a fixture leaf_partition_na ring (index = mi_row / mi_col
+//                  for the 4-px PU granularity), covering valid contexts
+//                  0..5 and INVALID_NEIGHBOR_DATA (0xFF) on the left, the
+//                  top, and both sides;
+//   part_rate  x47: rd_cost.c:1822-1867 svt_aom_partition_rate_cost over the
+//                  deterministic fixture partition rate families: every
+//                  bsize 8x8..128x128 x every (left,above) context-bit pair
+//                  (with the other context bits set, pinning `(ctx >> bsl)
+//                  & 1`) x p cycling 0..9; the bottom / right / both-out
+//                  boundary arms (vert_alike / horz_alike / the 128x128
+//                  variants, p==PARTITION_SPLIT and not); and the <8x8 zero
+//                  arm (4x4, 4x8, 8x4);
+//   part_depth x20: product_coding_loop.c:10788-10933 test_depth over a
+//                  deterministic child-cost fixture: cost = enc_base +
+//                  enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11 +
+//                  seed*13) % 11) written by the md_encode_block fixture hook.
+//                  The other walls (sig_deriv trio, init_block_data's
+//                  partition-observable subset, get_skip_processing_nsq_block,
+//                  faster_md_settings_nsq, update_redundant,
+//                  md_update_all_neighbour_arrays,
+//                  svt_aom_copy_neighbour_arrays) are record-only fixture
+//                  hooks in p3rd_shims.h; their call order/args are pinned by
+//                  the FNV call digest and counters. Rows cover: shape-set
+//                  accumulation (SQ / NSQ / H4,V4), parent-rdc early exit,
+//                  strict-< parent retention on equal cost, mid-shape break,
+//                  bottom / right / corner bounds (incl. the shape_block_cnt
+//                  decrement and the H4/V4 quarter_step tests), 128x128
+//                  ns_blk_offset_128_md, params_status reset arm selection
+//                  (default / allintra / rtc), the 8-bit vs 10-bit-at-MDS3
+//                  lambda fold via svt_aom_do_md_recon (full_loop.c:2544),
+//                  the redundant_blk/update_redundant encode gate, and the
+//                  copy_neigh_arrays / copied_neigh_arrays gating.
+//
+// The child-cost and partition-rate fixtures are deterministic (named
+// deviation): the real default-CDF-derived partition rate family is pinned
+// by the l16 rate_est / P3-7a tests and wired by P3-10; the real NSQ skip
+// family is pinned by the A4D S2 tests and wired by P3-9b.
+// ===========================================================================
+
+static SequenceControlSet g_partScs;
+static Av1Common          g_partCm;
+static BlkStruct          g_partBlks[48];
+static bool               g_partTested[PART_S][4];
+static PC_TREE            g_partTree;
+static MdScan             g_partMds;
+static NeighborArrayUnit  g_partNa;
+static uint8_t            g_partLeftArr[64], g_partTopArr[64];
+
+// Fixture state for the part_depth rows.
+static uint64_t g_partEncBase, g_partEncStep;
+static uint32_t g_partSeed;
+static int      g_partRedundantRet;
+static int      g_partCounters[8];  // init, encode, skip, faster, redundant, update, copy, sig
+static int      g_partSigArm;
+static uint64_t g_partCallDigest, g_partEncodeDigest;
+
+BlockGeom p3rd_part_geom;
+
+static uint64_t part_fnv_value(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ULL;
+    return h;
+}
+static void part_fnv_rec(uint64_t* h, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e, uint64_t f) {
+    *h ^= a; *h *= 1099511628211ULL;
+    *h ^= b; *h *= 1099511628211ULL;
+    *h ^= c; *h *= 1099511628211ULL;
+    *h ^= d; *h *= 1099511628211ULL;
+    *h ^= e; *h *= 1099511628211ULL;
+    *h ^= f; *h *= 1099511628211ULL;
+}
+
+void p3rd_part_reset_params(int arm) {
+    g_partSigArm = arm;
+    g_partCounters[7]++;
+    part_fnv_rec(&g_partCallDigest, 1, (uint64_t)arm, 0, 0, 0, 0);
+}
+void p3rd_part_init_block(int mi_row, int mi_col, int shape, int blk_idx_mds) {
+    g_partCounters[0]++;
+    part_fnv_rec(&g_partCallDigest, 2, (uint64_t)mi_row, (uint64_t)mi_col, (uint64_t)shape,
+                 (uint64_t)blk_idx_mds, 0);
+}
+int p3rd_part_skip_nsq(int shape, int nsi) {
+    g_partCounters[2]++;
+    part_fnv_rec(&g_partCallDigest, 3, (uint64_t)shape, (uint64_t)nsi, 0, 0, 0);
+    return 0;
+}
+void p3rd_part_faster_nsq(int is_child) {
+    g_partCounters[3]++;
+    part_fnv_rec(&g_partCallDigest, 4, (uint64_t)is_child, 0, 0, 0, 0);
+}
+int p3rd_part_update_redundant(int nsi) {
+    g_partCounters[4]++;
+    part_fnv_rec(&g_partCallDigest, 5, (uint64_t)nsi, (uint64_t)g_partRedundantRet, 0, 0, 0);
+    return g_partRedundantRet;
+}
+void p3rd_part_encode_block(ModeDecisionContext* ctx, int blk_idx, int shape, int mi_row, int mi_col) {
+    const uint32_t h = (uint32_t)(blk_idx * 3 + shape * 5 + mi_row * 7 + mi_col * 11 + (int)g_partSeed * 13);
+    const uint64_t cost = g_partEncBase + g_partEncStep * (uint64_t)(h % 11);
+    if (ctx->blk_ptr) {
+        ctx->blk_ptr->cost = cost;
+        ctx->blk_ptr->block_has_coeff = (uint8_t)((blk_idx + shape) & 1);
+        ctx->blk_ptr->cnt_nz_coeff = (uint16_t)((blk_idx * 5 + shape) & 0xFF);
+    }
+    g_partCounters[1]++;
+    part_fnv_rec(&g_partEncodeDigest, (uint64_t)blk_idx, (uint64_t)shape, (uint64_t)mi_row, (uint64_t)mi_col,
+                 cost, 0);
+    part_fnv_rec(&g_partCallDigest, 6, (uint64_t)blk_idx, (uint64_t)shape, (uint64_t)mi_row, (uint64_t)mi_col,
+                 cost);
+}
+void p3rd_part_update_neigh(int shape, int nsi) {
+    g_partCounters[5]++;
+    part_fnv_rec(&g_partCallDigest, 7, (uint64_t)shape, (uint64_t)nsi, 0, 0, 0);
+}
+void p3rd_part_copy_neigh(int src_idx, int dst_idx, int bsize, int mi_row, int mi_col) {
+    g_partCounters[6]++;
+    part_fnv_rec(&g_partCallDigest, 8, (uint64_t)src_idx, (uint64_t)dst_idx, (uint64_t)bsize, (uint64_t)mi_row,
+                 (uint64_t)mi_col);
+}
+
+static void emit_part_ctx(void) {
+    static const struct {
+        int miRow, miCol, leftByte, topByte;
+    } kCases[] = {
+        {3, 5, 3, 1},
+        {0, 0, 0, 0},
+        {7, 9, INVALID_NEIGHBOR_DATA, 2},
+        {6, 4, 4, INVALID_NEIGHBOR_DATA},
+        {8, 11, INVALID_NEIGHBOR_DATA, INVALID_NEIGHBOR_DATA},
+        {1, 2, 1, 4},
+        {15, 31, 4, 4},
+        {2, 14, 5, 5},
+        {12, 6, 0, 3},
+        {10, 20, 2, 0},
+    };
+    int ci, i;
+    long long row[7];
+    g_ctx.leaf_partition_na = &g_partNa;
+    g_partNa.left_array = g_partLeftArr;
+    g_partNa.top_array = g_partTopArr;
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        for (i = 0; i < 64; ++i) {
+            g_partLeftArr[i] = (uint8_t)(i & 0x3F);
+            g_partTopArr[i] = (uint8_t)((i * 3 + 1) & 0x3F);
+        }
+        g_partLeftArr[kCases[ci].miRow] = (uint8_t)kCases[ci].leftByte;
+        g_partTopArr[kCases[ci].miCol] = (uint8_t)kCases[ci].topByte;
+        g_partTree.left_part_ctx = 0x55;
+        g_partTree.above_part_ctx = 0x55;
+        update_part_neighs(&g_ctx, &g_partTree, kCases[ci].miRow, kCases[ci].miCol);
+        row[0] = ci;
+        row[1] = kCases[ci].miRow;
+        row[2] = kCases[ci].miCol;
+        row[3] = kCases[ci].leftByte;
+        row[4] = kCases[ci].topByte;
+        row[5] = (long long)(int)g_partTree.left_part_ctx;
+        row[6] = (long long)(int)g_partTree.above_part_ctx;
+        print_row("part_ctx", row, 7);
+    }
+}
+
+static void emit_part_rate(void) {
+    static const int kSq[5] = {BLOCK_8X8, BLOCK_16X16, BLOCK_32X32, BLOCK_64X64, BLOCK_128X128};
+    static const int kSmall[3] = {BLOCK_4X4, BLOCK_4X8, BLOCK_8X4};
+    int ci = 0, bsl, lb, ab, p, i;
+    long long row[10];
+    g_ppcs.av1_cm = &g_partCm;
+    g_ctx.md_rate_est_ctx = &g_me;
+    // in-bounds: every bsize x every (left,above) context bit (the other
+    // context bits are set opposite so the bsl shift+mask is pinned).
+    for (bsl = 0; bsl < 5; ++bsl) {
+        const int bsize = kSq[bsl];
+        const int dim = (bsize == BLOCK_128X128) ? 128 : 64;
+        g_partCm.mi_rows = dim;
+        g_partCm.mi_cols = dim;
+        for (lb = 0; lb < 2; ++lb) {
+            for (ab = 0; ab < 2; ++ab) {
+                const int left = (int)((0x1F & ~(1 << bsl)) | (lb << bsl));
+                const int above = (int)((0x1F & ~(1 << bsl)) | (ab << bsl));
+                int64_t rate;
+                p = (bsl * 4 + lb * 2 + ab) % 10;
+                rate = svt_aom_partition_rate_cost(&g_ppcs, (BlockSize)bsize, 0, 0, &g_me, (PartitionType)p,
+                                                   (PartitionContextType)left, (PartitionContextType)above);
+                row[0] = ci++;
+                row[1] = bsize;
+                row[2] = 0;
+                row[3] = 0;
+                row[4] = dim;
+                row[5] = dim;
+                row[6] = left;
+                row[7] = above;
+                row[8] = p;
+                row[9] = (long long)rate;
+                print_row("part_rate", row, 10);
+            }
+        }
+    }
+    // boundary arms: bottom (has_rows=0), right (has_cols=0), both-out.
+    for (i = 0; i < 4; ++i) {
+        const int bsize = kSq[i + 1];  // 16x16, 32x32, 64x64, 128x128
+        const int hbs = mi_size_wide[bsize] >> 1;
+        int arm, pp;
+        for (arm = 0; arm < 3; ++arm) {
+            int mi_row, mi_col, mi_rows, mi_cols;
+            if (arm == 0) {  // bottom: !has_rows && has_cols
+                mi_rows = hbs + 4;
+                mi_cols = (bsize == BLOCK_128X128) ? 128 : 64;
+                mi_row = mi_rows - 2;
+                mi_col = 0;
+            } else if (arm == 1) {  // right: has_rows && !has_cols
+                mi_rows = (bsize == BLOCK_128X128) ? 128 : 64;
+                mi_cols = hbs + 4;
+                mi_row = 0;
+                mi_col = mi_cols - 2;
+            } else {  // both out
+                mi_rows = hbs + 4;
+                mi_cols = hbs + 4;
+                mi_row = mi_rows - 1;
+                mi_col = mi_cols - 1;
+            }
+            g_partCm.mi_rows = mi_rows;
+            g_partCm.mi_cols = mi_cols;
+            for (pp = 0; pp < 2; ++pp) {
+                const int part = pp == 0 ? 0 : PARTITION_SPLIT;
+                const int left = (arm == 1) ? 0x1F : ((i & 1) ? 0x1F : 0);
+                const int above = (arm == 0) ? 0x1F : ((i & 1) ? 0 : 0x1F);
+                int64_t rate = svt_aom_partition_rate_cost(&g_ppcs, (BlockSize)bsize, mi_row, mi_col, &g_me,
+                                                           (PartitionType)part, (PartitionContextType)left,
+                                                           (PartitionContextType)above);
+                row[0] = ci++;
+                row[1] = bsize;
+                row[2] = mi_row;
+                row[3] = mi_col;
+                row[4] = mi_rows;
+                row[5] = mi_cols;
+                row[6] = left;
+                row[7] = above;
+                row[8] = part;
+                row[9] = (long long)rate;
+                print_row("part_rate", row, 10);
+            }
+        }
+    }
+    // small blocks: bsize < BLOCK_8X8 -> 0.
+    g_partCm.mi_rows = 64;
+    g_partCm.mi_cols = 64;
+    for (i = 0; i < 3; ++i) {
+        int64_t rate = svt_aom_partition_rate_cost(&g_ppcs, (BlockSize)kSmall[i], 0, 0, &g_me, PARTITION_SPLIT, 0, 0);
+        row[0] = ci++;
+        row[1] = kSmall[i];
+        row[2] = 0;
+        row[3] = 0;
+        row[4] = 64;
+        row[5] = 64;
+        row[6] = 0;
+        row[7] = 0;
+        row[8] = PARTITION_SPLIT;
+        row[9] = (long long)rate;
+        print_row("part_rate", row, 10);
+    }
+}
+
+struct PartDepthCase {
+    int      bsize, mi_row, mi_col, mi_rows, mi_cols;
+    int      mds_idx, tot_shapes, shapes[8];
+    int      is_child, split_flag;
+    uint32_t lam8, lam10;
+    int      hbd_md, bit_depth, bypass, pd_pass, params_status, allintra, rtc, slice_type;
+    int      parent_valid, parent_part;
+    long long parent_cost;
+    int      left_ctx, above_ctx;
+    int      redundant_blk, copied_neigh;
+    uint32_t seed;
+    long long enc_base, enc_step;
+    int      redundant_ret;
+    int      mdrecon_flags;
+};
+
+static void emit_part_depth(void) {
+    static const struct PartDepthCase kCases[] = {
+        // 0
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 5, 5, 0, 0, 1, 1000, 100, 0, 0},
+        // 1
+        {BLOCK_64X64, 0, 16, 64, 64, 0, 4, {PART_HA, PART_HB, PART_VA, PART_VB, 0, 0, 0, 0},
+         0, 0, 3000, 3000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 3, 1, 0, 0, 2, 500, 37, 0, 0},
+        // 2
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 5, {PART_N, PART_H, PART_V, PART_H4, PART_V4, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 3, 1000, 0, 0, 0},
+        // 3
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         1, 1, 100, 2, 0, 0, 0, 4, 1000, 100, 0, 0},
+        // 4
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 4, {PART_N, PART_H, PART_HA, PART_V, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         1, 0, 900000, 3, 2, 0, 0, 5, 1000, 100, 0, 0},
+        // 5
+        {BLOCK_64X64, 16, 0, 24, 64, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 2, 0, 0, 6, 1000, 100, 0, 0},
+        // 6
+        {BLOCK_64X64, 0, 16, 64, 24, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 2, 0, 0, 0, 7, 1000, 100, 0, 0},
+        // 7
+        {BLOCK_64X64, 16, 16, 24, 24, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 8, 1000, 100, 0, 0},
+        // 8
+        {BLOCK_64X64, 32, 0, 44, 64, 0, 2, {PART_H4, PART_V4, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 9, 1000, 100, 0, 0},
+        // 9
+        {BLOCK_64X64, 0, 32, 64, 44, 0, 2, {PART_H4, PART_V4, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 10, 1000, 100, 0, 0},
+        // 10
+        {BLOCK_128X128, 0, 0, 128, 128, 2, 5, {PART_N, PART_HA, PART_HB, PART_VA, PART_VB, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 11, 700, 53, 0, 0},
+        // 11
+        {BLOCK_128X128, 96, 0, 100, 128, 0, 3, {PART_N, PART_H, PART_V, 0, 0, 0, 0, 0},
+         0, 1, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 12, 800, 41, 0, 0},
+        // 12
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 1, {PART_N, 0, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 1, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 13, 1000, 100, 0, 0},
+        // 13
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 1, {PART_N, 0, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 1, 1, 0, 1,
+         0, 0, 0, 0, 0, 0, 0, 14, 1000, 100, 0, 0},
+        // 14
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 1, {PART_N, 0, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 1, 0, 1, 0,
+         0, 0, 0, 0, 0, 0, 0, 15, 1000, 100, 0, 0},
+        // 15
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 1, 1, 0,
+         0, 0, 0, 0, 0, 0, 0, 16, 1000, 100, 0, 0},
+        // 16
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 3, {PART_N, PART_H, PART_HA, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 1,
+         0, 0, 0, 0, 0, 0, 0, 17, 1000, 100, 0, 0},
+        // 17
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 3, {PART_N, PART_H, PART_HA, 0, 0, 0, 0, 0},
+         1, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 18, 1000, 100, 0, 0},
+        // 18
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 1, 0, 19, 1000, 100, 1, 0},
+        // 19
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 1, 0, 20, 1000, 100, 0, 0},
+        // 20
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 3, {PART_N, PART_H, PART_HA, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 21, 1000, 100, 0, 0},
+        // 21
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 2, {PART_H, PART_HA, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 1, 22, 1000, 100, 0, 0},
+        // 22
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 23, 1000, 100, 0, 0},
+        // 23
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 1, {PART_H, 0, 0, 0, 0, 0, 0, 0},
+         0, 1, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 24, 1000, 100, 0, 0},
+        // 24
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 10, 1, 1, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 25, 1000, 100, 0, 0},
+        // 25
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 10, 1, 1, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 26, 1000, 100, 0, 4},
+        // 26
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 1, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 27, 1000, 100, 0, 0},
+        // 27
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 10, 1, 1, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 28, 1000, 100, 0, 260},
+        // 28
+        {BLOCK_16X16, 0, 0, 16, 16, 0, 3, {PART_N, PART_H4, PART_V4, 0, 0, 0, 0, 0},
+         0, 0, 500, 900, 0, 8, 0, 0, 0, 0, 0, 0,
+         0, 0, 0, 0, 0, 0, 0, 29, 600, 23, 0, 0},
+        // 29
+        {BLOCK_32X32, 8, 8, 64, 64, 1, 3, {PART_N, PART_H, PART_VA, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         1, 2, 900000, 4, 1, 0, 0, 30, 700, 61, 0, 0},
+        // 30
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 1, {PART_N, 0, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         1, 1, 2117, 5, 5, 0, 0, 31, 1000, 0, 0, 0},
+        // 31
+        {BLOCK_64X64, 0, 0, 64, 64, 0, 1, {PART_H, 0, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 8, 0, 0, 0, 0, 0, 0,
+         1, 0, 3000, 5, 5, 0, 0, 32, 1000, 100, 0, 0},
+        // 32
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 10, 1, 1, 0, 0, 0, 0,
+         1, 0, 2000, 0, 0, 0, 0, 33, 1000, 100, 0, 0},
+        // 33
+        {BLOCK_32X32, 0, 0, 32, 32, 0, 2, {PART_N, PART_H, 0, 0, 0, 0, 0, 0},
+         0, 0, 1000, 2000, 0, 10, 1, 1, 0, 0, 0, 0,
+         1, 0, 2000, 0, 0, 0, 0, 33, 1000, 100, 0, 4},
+    };
+    int ci, i, k;
+    long long row[60];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        const struct PartDepthCase* c = &kCases[ci];
+        uint8_t do_md_recon;
+        bool ret;
+        uint64_t cost_digest = 14695981039346656037ULL;
+        long long tested_mask = 0;
+        memset(&g_partScs, 0, sizeof(g_partScs));
+        memset(&g_partCm, 0, sizeof(g_partCm));
+        memset(&g_ppcs, 0, sizeof(g_ppcs));
+        memset(&g_pcs, 0, sizeof(g_pcs));
+        memset(&g_ctx, 0, sizeof(g_ctx));
+        memset(g_partBlks, 0, sizeof(g_partBlks));
+        memset(g_partTested, 0, sizeof(g_partTested));
+        memset(&g_partTree, 0, sizeof(g_partTree));
+        memset(&g_partMds, 0, sizeof(g_partMds));
+        memset(&p3rd_part_geom, 0, sizeof(p3rd_part_geom));
+        // fixture state
+        g_partEncBase = (uint64_t)c->enc_base;
+        g_partEncStep = (uint64_t)c->enc_step;
+        g_partSeed = c->seed;
+        g_partRedundantRet = c->redundant_ret;
+        memset(g_partCounters, 0, sizeof(g_partCounters));
+        g_partSigArm = -1;
+        g_partCallDigest = 14695981039346656037ULL;
+        g_partEncodeDigest = 14695981039346656037ULL;
+        // scs / ppcs / pcs / ctx
+        g_partScs.static_config.rtc = (uint8_t)c->rtc;
+        g_partScs.static_config.recon_enabled = (uint8_t)((c->mdrecon_flags >> 1) & 1);
+        g_partScs.allintra = (uint8_t)c->allintra;
+        g_partCm.mi_rows = c->mi_rows;
+        g_partCm.mi_cols = c->mi_cols;
+        g_ppcs.av1_cm = &g_partCm;
+        g_ppcs.scs = &g_partScs;
+        g_ppcs.is_ref = (uint8_t)(c->mdrecon_flags & 1);
+        g_ppcs.dlf_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 4) & 1);
+        g_ppcs.cdef_search_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 5) & 1);
+        g_ppcs.cdef_search_ctrls.use_qp_strength = (uint8_t)((c->mdrecon_flags >> 6) & 1);
+        g_ppcs.cdef_search_ctrls.use_reference_cdef_fs = (uint8_t)((c->mdrecon_flags >> 7) & 1);
+        g_ppcs.enable_restoration = (uint8_t)((c->mdrecon_flags >> 8) & 1);
+        g_ppcs.compute_psnr = (uint8_t)((c->mdrecon_flags >> 9) & 1);
+        g_ppcs.compute_ssim = (uint8_t)((c->mdrecon_flags >> 10) & 1);
+        g_pcs.ppcs = &g_ppcs;
+        g_pcs.scs = &g_partScs;
+        g_pcs.slice_type = c->slice_type;
+        p3rd_part_geom.bsize = (BlockSize)c->bsize;
+        p3rd_part_geom.sq_size = (uint8_t)mi_size_wide[c->bsize];
+        p3rd_part_geom.bwidth = (uint8_t)block_size_wide[c->bsize];
+        p3rd_part_geom.bheight = (uint8_t)block_size_high[c->bsize];
+        g_ctx.md_rate_est_ctx = &g_me;
+        g_ctx.blk_geom = &p3rd_part_geom;
+        g_ctx.md_blk_arr_nsq = g_partBlks;
+        g_ctx.full_sb_lambda_md[EB_8_BIT_MD] = c->lam8;
+        g_ctx.full_sb_lambda_md[EB_10_BIT_MD] = c->lam10;
+        g_ctx.hbd_md = (uint8_t)c->hbd_md;
+        g_ctx.encoder_bit_depth = (uint8_t)c->bit_depth;
+        g_ctx.bypass_encdec = (uint8_t)c->bypass;
+        g_ctx.pd_pass = (uint8_t)c->pd_pass;
+        g_ctx.params_status = (uint8_t)c->params_status;
+        g_ctx.copied_neigh_arrays = (uint8_t)c->copied_neigh;
+        g_ctx.redundant_blk = (uint8_t)c->redundant_blk;
+        g_ctx.skip_intra = (uint8_t)((c->mdrecon_flags >> 2) & 1);
+        g_ctx.inter_intra_comp_ctrls.enabled = (uint8_t)((c->mdrecon_flags >> 3) & 1);
+        g_partTree.bsize = (BlockSize)c->bsize;
+        g_partTree.mi_row = c->mi_row;
+        g_partTree.mi_col = c->mi_col;
+        g_partTree.partition = (PartitionType)c->parent_part;
+        g_partTree.rdc.valid = c->parent_valid != 0;
+        g_partTree.rdc.rd_cost = c->parent_cost;
+        g_partTree.left_part_ctx = (PartitionContextType)c->left_ctx;
+        g_partTree.above_part_ctx = (PartitionContextType)c->above_ctx;
+        g_partTree.tested_blk = g_partTested;
+        g_partMds.bsize = (BlockSize)c->bsize;
+        g_partMds.mds_idx = (uint32_t)c->mds_idx;
+        g_partMds.tot_shapes = (uint8_t)c->tot_shapes;
+        for (k = 0; k < 8; ++k) g_partMds.shapes[k] = (Part)c->shapes[k];
+        g_partMds.is_child = c->is_child != 0;
+        g_partMds.split_flag = c->split_flag != 0;
+        do_md_recon = svt_aom_do_md_recon(&g_ppcs, &g_ctx);
+        ret = test_depth(&g_partScs, &g_pcs, &g_ctx, &g_partMds, &g_partTree, c->mi_row, c->mi_col);
+        for (i = 0; i < 48; ++i) cost_digest = part_fnv_value(cost_digest, g_partBlks[i].cost);
+        for (i = 0; i < PART_S; ++i)
+            for (k = 0; k < 4; ++k)
+                if (g_partTested[i][k]) tested_mask |= (1LL << (i * 4 + k));
+        row[0] = ci;
+        row[1] = c->bsize;
+        row[2] = c->mi_row;
+        row[3] = c->mi_col;
+        row[4] = c->mi_rows;
+        row[5] = c->mi_cols;
+        row[6] = c->mds_idx;
+        row[7] = c->tot_shapes;
+        for (k = 0; k < 8; ++k) row[8 + k] = c->shapes[k];
+        row[16] = c->is_child;
+        row[17] = c->split_flag;
+        row[18] = (long long)c->lam8;
+        row[19] = (long long)c->lam10;
+        row[20] = c->hbd_md;
+        row[21] = c->bit_depth;
+        row[22] = c->bypass;
+        row[23] = c->pd_pass;
+        row[24] = c->params_status;
+        row[25] = c->allintra;
+        row[26] = c->rtc;
+        row[27] = c->slice_type;
+        row[28] = c->parent_valid;
+        row[29] = c->parent_cost;
+        row[30] = c->parent_part;
+        row[31] = c->left_ctx;
+        row[32] = c->above_ctx;
+        row[33] = c->redundant_blk;
+        row[34] = c->copied_neigh;
+        row[35] = (long long)c->seed;
+        row[36] = c->enc_base;
+        row[37] = c->enc_step;
+        row[38] = c->redundant_ret;
+        row[39] = c->mdrecon_flags;
+        row[40] = do_md_recon;
+        row[41] = ret ? 1 : 0;
+        row[42] = (long long)g_partTree.partition;
+        row[43] = g_partTree.rdc.valid ? 1 : 0;
+        row[44] = (long long)g_partTree.rdc.rd_cost;
+        row[45] = g_ctx.params_status;
+        row[46] = g_ctx.copied_neigh_arrays;
+        row[47] = g_partSigArm;
+        row[48] = g_partCounters[7];
+        row[49] = (long long)g_partCallDigest;
+        row[50] = (long long)g_partEncodeDigest;
+        row[51] = (long long)cost_digest;
+        row[52] = tested_mask;
+        row[53] = g_partCounters[0];
+        row[54] = g_partCounters[1];
+        row[55] = g_partCounters[2];
+        row[56] = g_partCounters[3];
+        row[57] = g_partCounters[4];
+        row[58] = g_partCounters[5];
+        row[59] = g_partCounters[6];
+        print_row("part_depth", row, 60);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -4258,5 +4831,8 @@ int main(void) {
     emit_cfl_cost();
     emit_cfl_pick();
     emit_cfl_uvrate();
+    emit_part_ctx();
+    emit_part_rate();
+    emit_part_depth();
     return 0;
 }

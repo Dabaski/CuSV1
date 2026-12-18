@@ -376,6 +376,28 @@ Emit-Block "product_coding_loop.c" "static void av1_cost_calc_cfl(" "av1_cost_ca
 Emit-Block "product_coding_loop.c" "static uint64_t md_cfl_rd_pick_alpha(" "md_cfl_rd_pick_alpha"
 Emit-Block "rd_cost.c" "uint64_t svt_aom_get_intra_uv_fast_rate(" "svt_aom_get_intra_uv_fast_rate"
 
+# ---- P3-9a: partition search foundations: the shape tables + partition
+# subsize/mi-offset helpers (common_utils.c/h), the partition rate cost
+# (rd_cost.c:1822-1867), the md-recon decision test_depth reads for the
+# 10-bit-at-MDS3 lambda fold (full_loop.c:2544-2567), update_part_neighs
+# (:10638-10650) and test_depth (:10788-10933). The heavy callees of
+# test_depth (md_encode_block, the sig_deriv config trio, init_block_data,
+# get_skip_processing_nsq_block, faster_md_settings_nsq, update_redundant,
+# md_update_all_neighbour_arrays, svt_aom_copy_neighbour_arrays,
+# get_blk_geom_mds) are the deterministic fixture hooks in p3rd_shims.h. ----
+Emit-Block "common_utils.c" "const BlockSize svt_aom_subsize_lookup[EXT_PARTITION_TYPES][SQR_BLOCK_SIZES]" "svt_aom_subsize_lookup"
+Emit-Block "common_utils.c" "const uint8_t num_ns_per_shape[PART_S]" "num_ns_per_shape"
+Emit-Block "common_utils.c" "const uint32_t ns_blk_offset_md[PART_S]" "ns_blk_offset_md"
+Emit-Block "common_utils.c" "const uint32_t ns_blk_offset_128_md[PART_S]" "ns_blk_offset_128_md"
+Emit-Block "common_utils.c" "const PartitionType from_shape_to_part[EXT_PARTITION_TYPES]" "from_shape_to_part"
+Emit-Block "common_utils.h" "static INLINE int get_sqr_bsize_idx(" "get_sqr_bsize_idx"
+Emit-Block "common_utils.h" "static INLINE BlockSize get_partition_subsize(" "get_partition_subsize"
+Emit-Block "common_utils.h" "static INLINE BlockSize partition_mi_offset(" "partition_mi_offset"
+Emit-Block "rd_cost.c" "int64_t svt_aom_partition_rate_cost(" "svt_aom_partition_rate_cost"
+Emit-Block "full_loop.c" "uint8_t svt_aom_do_md_recon(" "svt_aom_do_md_recon"
+Emit-Block "product_coding_loop.c" "static void update_part_neighs(" "update_part_neighs"
+Emit-Block "product_coding_loop.c" "static bool test_depth(" "test_depth"
+
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).
 $text = $out.ToString().Replace("`r`n", "`n")
