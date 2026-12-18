@@ -1,0 +1,290 @@
+// P4-8: the av1_gpu_cli command line (y4m in -> .obu / .ivf out), the first
+// real consumer of the Av1GpuEnc C ABI (src/l20_api).
+//
+//   av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]
+//               [--bench] [--version]
+//
+// Exit codes: 0 ok; 2 usage; 3 input parse; 4 encode; 5 write.
+// - The output container is selected by extension (reference app_config.c:
+//   422-423): .ivf = IVF (DKIF/AV01, tools/cli/ivf_writer), .obu = raw OBU
+//   temporal unit(s).
+// - P4-8 encodes a single 64x64 8-bit keyframe (4:2:0 or mono) over the
+//   existing l6 keyframe walk; --qp is the base_q_idx (1..255; 0 = lossless
+//   refused until P4-9). Other geometries / multi-frame are P4-3 / P4-6.
+// - --recon writes the encoder's reconstructed frame as raw video (Y then U
+//   then V for 4:2:0; Y only for mono) for the content-1:1 check.
+// - --bench prints one measured wall-clock line (no performance claim is
+//   made from a single run; AGENTS bench rule applies to perf changes).
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include <cusv1/av1_gpu_enc.h>
+
+#include "ivf_writer.h"
+#include "y4m_reader.h"
+
+namespace cli {
+
+namespace {
+
+constexpr int kExitOk = 0;
+constexpr int kExitUsage = 2;
+constexpr int kExitInput = 3;
+constexpr int kExitEncode = 4;
+constexpr int kExitWrite = 5;
+
+std::string lowerAscii(const std::string& s) {
+    std::string r = s;
+    for (char& c : r) {
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    }
+    return r;
+}
+
+bool endsWith(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool parseQp(const std::string& s, int* out) {
+    if (s.empty() || s.size() > 4) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    *out = std::atoi(s.c_str());
+    return true;
+}
+
+void usage() {
+    std::printf(
+        "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]\n"
+        "                   [--bench] [--version]\n"
+        "  -i FILE       input y4m (8-bit 4:2:0 or mono, 64x64 for the P4-8 keyframe walk)\n"
+        "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
+        "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
+        "  --recon FILE  write the reconstructed frame as raw video\n"
+        "  --bench       print a measured encode timing line\n"
+        "  --version     print the CLI/ABI version and exit\n");
+}
+
+bool writeRawFile(const std::string& path, const std::vector<std::uint8_t>& bytes,
+                  std::string* error) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        *error = "cannot open output file: " + path;
+        return false;
+    }
+    if (!bytes.empty())
+        out.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+    out.flush();
+    if (!out) {
+        *error = "write failed: " + path;
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+int cliMain(int argc, char** argv) {
+    std::string inPath, outPath, reconPath;
+    int qp = 100;
+    bool bench = false;
+    bool sawQp = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--version") {
+            std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
+            std::printf("av1_gpu_enc ABI %s (CuSV1 P4-8 single-frame keyframe: 64x64 8-bit 4:2:0/mono)\n",
+                        av1_gpu_enc_version());
+            return kExitOk;
+        }
+        if (arg == "-h" || arg == "--help") {
+            usage();
+            return kExitOk;
+        }
+        if (arg == "-i") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "av1_gpu_cli: -i needs a file argument\n");
+                return kExitUsage;
+            }
+            inPath = argv[++i];
+        } else if (arg == "-o") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "av1_gpu_cli: -o needs a file argument\n");
+                return kExitUsage;
+            }
+            outPath = argv[++i];
+        } else if (arg == "--qp") {
+            if (i + 1 >= argc || !parseQp(argv[++i], &qp)) {
+                std::fprintf(stderr, "av1_gpu_cli: --qp needs an integer 0..255\n");
+                return kExitUsage;
+            }
+            sawQp = true;
+        } else if (arg == "--recon") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "av1_gpu_cli: --recon needs a file argument\n");
+                return kExitUsage;
+            }
+            reconPath = argv[++i];
+        } else if (arg == "--bench") {
+            bench = true;
+        } else {
+            std::fprintf(stderr, "av1_gpu_cli: unknown argument: %s\n", arg.c_str());
+            return kExitUsage;
+        }
+    }
+    if (inPath.empty() || outPath.empty()) {
+        std::fprintf(stderr, "av1_gpu_cli: -i and -o are required (try --help)\n");
+        return kExitUsage;
+    }
+    if (sawQp && (qp < 0 || qp > 255)) {
+        std::fprintf(stderr, "av1_gpu_cli: --qp must be 0..255\n");
+        return kExitUsage;
+    }
+    const std::string outLower = lowerAscii(outPath);
+    const bool isIvf = endsWith(outLower, ".ivf");
+    const bool isObu = endsWith(outLower, ".obu");
+    if (!isIvf && !isObu) {
+        std::fprintf(stderr, "av1_gpu_cli: output must end in .obu or .ivf (got %s)\n",
+                     outPath.c_str());
+        return kExitUsage;
+    }
+    if (qp == 0) {
+        std::fprintf(stderr, "av1_gpu_cli: encode error: qp 0 (lossless) is not wired yet (P4-9)\n");
+        return kExitEncode;
+    }
+
+    // ---- input ----
+    Y4mFile y4m;
+    std::string err;
+    if (!readY4mFile(inPath, &y4m, &err)) {
+        std::fprintf(stderr, "av1_gpu_cli: input error: %s\n", err.c_str());
+        return kExitInput;
+    }
+    if (y4m.frames.empty()) {
+        std::fprintf(stderr, "av1_gpu_cli: input error: y4m has no frames\n");
+        return kExitInput;
+    }
+    if (y4m.frames.size() != 1) {
+        std::fprintf(stderr,
+                     "av1_gpu_cli: encode error: P4-8 encodes one frame per stream (got %zu); "
+                     "multi-frame is P4-6\n",
+                     y4m.frames.size());
+        return kExitEncode;
+    }
+
+    // ---- session ----
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = y4m.info.width;
+    cfg.height = y4m.info.height;
+    cfg.fps_num = y4m.info.fpsNum;
+    cfg.fps_den = y4m.info.fpsDen;
+    cfg.qp = qp;
+    cfg.gop_size = 1;
+    cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO : AV1_GPU_CHROMA_420;
+    cfg.bit_depth = y4m.info.bitDepth;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    if (enc == nullptr) {
+        std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());
+        return kExitEncode;
+    }
+    const Y4mFrame& f = y4m.frames[0];
+    const void* up = f.u.empty() ? nullptr : f.u.data();
+    const void* vp = f.v.empty() ? nullptr : f.v.data();
+    int rc = AV1_GPU_ENC_OK;
+    std::vector<std::uint8_t> recon;
+    std::vector<std::vector<std::uint8_t>> packets;
+    double encodeMs = 0.0;
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        rc = av1_gpu_enc_send_frame(enc, f.y.data(), up, vp, nullptr, 0);
+        if (rc == AV1_GPU_ENC_OK) {
+            std::uint8_t* buf = nullptr;
+            std::size_t size = 0;
+            int64_t pts = 0;
+            while (true) {
+                rc = av1_gpu_enc_receive_packet(enc, &buf, &size, &pts);
+                if (rc == AV1_GPU_ENC_OK) {
+                    packets.emplace_back(buf, buf + size);
+                    continue;
+                }
+                if (rc == AV1_GPU_ENC_EOF || rc == AV1_GPU_ENC_AGAIN) break;
+                break;
+            }
+        }
+        const auto t1 = std::chrono::steady_clock::now();
+        encodeMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    }
+    if (rc != AV1_GPU_ENC_OK && rc != AV1_GPU_ENC_EOF && rc != AV1_GPU_ENC_AGAIN) {
+        std::fprintf(stderr, "av1_gpu_cli: encode error: %s (rc=%d)\n",
+                     av1_gpu_enc_last_error(enc), rc);
+        av1_gpu_enc_destroy(enc);
+        return kExitEncode;
+    }
+    if (packets.empty()) {
+        std::fprintf(stderr, "av1_gpu_cli: encode error: encoder produced no packet\n");
+        av1_gpu_enc_destroy(enc);
+        return kExitEncode;
+    }
+
+    // ---- recon (raw video: Y then U then V; Y only for mono) ----
+    if (!reconPath.empty()) {
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        if (av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh) != AV1_GPU_ENC_OK) {
+            std::fprintf(stderr, "av1_gpu_cli: encode error: recon unavailable\n");
+            av1_gpu_enc_destroy(enc);
+            return kExitEncode;
+        }
+        recon.insert(recon.end(), ry, ry + (std::size_t)rw * rh);
+        if (ru != nullptr && rv != nullptr) {
+            const std::size_t cw = (std::size_t)rw / 2;
+            const std::size_t ch = (std::size_t)rh / 2;
+            recon.insert(recon.end(), ru, ru + cw * ch);
+            recon.insert(recon.end(), rv, rv + cw * ch);
+        }
+    }
+    av1_gpu_enc_destroy(enc);
+
+    // ---- output ----
+    std::string writeErr;
+    if (isIvf) {
+        if (!writeIvfFile(outPath, y4m.info.width, y4m.info.height, (std::uint32_t)y4m.info.fpsNum,
+                          (std::uint32_t)y4m.info.fpsDen, packets, &writeErr)) {
+            std::fprintf(stderr, "av1_gpu_cli: write error: %s\n", writeErr.c_str());
+            return kExitWrite;
+        }
+    } else {
+        std::vector<std::uint8_t> flat;
+        for (const auto& p : packets) flat.insert(flat.end(), p.begin(), p.end());
+        if (!writeRawFile(outPath, flat, &writeErr)) {
+            std::fprintf(stderr, "av1_gpu_cli: write error: %s\n", writeErr.c_str());
+            return kExitWrite;
+        }
+    }
+    if (!reconPath.empty()) {
+        if (!writeRawFile(reconPath, recon, &writeErr)) {
+            std::fprintf(stderr, "av1_gpu_cli: write error: %s\n", writeErr.c_str());
+            return kExitWrite;
+        }
+    }
+    if (bench) {
+        std::size_t total = 0;
+        for (const auto& p : packets) total += p.size();
+        const double fps = encodeMs > 0.0 ? 1000.0 / encodeMs : 0.0;
+        std::printf("bench: frames=%zu bytes=%zu encode_ms=%.3f fps=%.1f\n", packets.size(), total,
+                    encodeMs, fps);
+    }
+    return kExitOk;
+}
+
+}  // namespace cli

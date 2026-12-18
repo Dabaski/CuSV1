@@ -1,0 +1,681 @@
+// P4-8: CLI + C ABI tests.
+//   - y4m header parse grid (valid tags, interlace/bit-depth/chroma/unknown
+//     rejections, missing fields, bad values);
+//   - y4m frame reader (frames, mono, truncation, garbage, header-only);
+//   - IVF header bytes (32-byte DKIF/AV01 stream header + 12-byte frame
+//     header, little-endian fields, frame-count patch);
+//   - Av1GpuEnc C ABI contract (create/send/receive/recon/destroy, refusals);
+//   - CLI end-to-end: 64x64 4:2:0 q100 == structural_keyframe_color32.obu,
+//     64x64 mono q100 == structural_keyframe_d64.obu, .ivf container bytes,
+//     --recon == the committed CS4 F0 recon (first 6,144 B of
+//     inter_search64_ifs_recon.raw), --bench, --version;
+//   - bad-input exit codes: 2 usage, 3 input, 4 encode, 5 write.
+#include <doctest.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include <cusv1/av1_gpu_enc.h>
+
+#include "cli.h"
+#include "ivf_writer.h"
+#include "y4m_reader.h"
+
+namespace {
+
+bool readFile(const std::string& path, std::vector<std::uint8_t>* out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    out->assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+void writeFile(const std::string& path, const std::vector<std::uint8_t>& bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    REQUIRE(out.good());
+    if (!bytes.empty())
+        out.write(reinterpret_cast<const char*>(bytes.data()), (std::streamsize)bytes.size());
+    out.flush();
+    REQUIRE(out.good());
+}
+
+std::filesystem::path testDir() {
+    // Scratch lives under the build tree: on this host a sandboxed test
+    // process may be denied writes outside the workspace, and build/ is
+    // already untracked scratch. Individual files are removed per test.
+    const std::filesystem::path dir = std::filesystem::path(REPO_ROOT) / "build" / "cli_test_tmp";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        std::fprintf(stderr, "testDir: dir=[%s] ec=%d %s\n", dir.string().c_str(), ec.value(),
+                     ec.message().c_str());
+        std::filesystem::create_directories(dir);
+    }
+    return dir;
+}
+
+int runCli(const std::vector<std::string>& args) {
+    std::vector<std::string> store = args;
+    std::vector<char*> argv;
+    for (auto& s : store) argv.push_back(&s[0]);
+    argv.push_back(nullptr);
+    return cli::cliMain((int)args.size(), argv.data());
+}
+
+// The CS4 S=32 (64x64 4:2:0) fixture used by the color keyframe artifacts:
+// Y[y<32] = x+y+1, else 0; U[y<16] = 2*(x+y+2), else 0; V = 255-U.
+std::vector<std::uint8_t> cs4Y() {
+    std::vector<std::uint8_t> y(64 * 64);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c) y[(std::size_t)r * 64 + c] = (r < 32) ? (std::uint8_t)(c + r + 1) : 0;
+    return y;
+}
+std::vector<std::uint8_t> cs4U() {
+    std::vector<std::uint8_t> u(32 * 32);
+    for (int r = 0; r < 32; ++r)
+        for (int c = 0; c < 32; ++c) u[(std::size_t)r * 32 + c] = (r < 16) ? (std::uint8_t)(2 * (c + r + 2)) : 0;
+    return u;
+}
+std::vector<std::uint8_t> cs4V() {
+    std::vector<std::uint8_t> v = cs4U();
+    for (auto& x : v) x = (std::uint8_t)(255 - x);
+    return v;
+}
+
+// The FS5b 64x64 mono fixture (the d64 artifact): Y[y<32] = 4*(x+y+1), else 0.
+std::vector<std::uint8_t> d64Y() {
+    std::vector<std::uint8_t> y(64 * 64);
+    for (int r = 0; r < 64; ++r)
+        for (int c = 0; c < 64; ++c)
+            y[(std::size_t)r * 64 + c] = (r < 32) ? (std::uint8_t)(4 * (c + r + 1)) : 0;
+    return y;
+}
+
+std::vector<std::uint8_t> makeY4m420(const std::string& header, const std::vector<std::vector<std::uint8_t>>& ys,
+                                     const std::vector<std::vector<std::uint8_t>>& us,
+                                     const std::vector<std::vector<std::uint8_t>>& vs) {
+    std::vector<std::uint8_t> out(header.begin(), header.end());
+    out.push_back('\n');
+    for (std::size_t i = 0; i < ys.size(); ++i) {
+        const char marker[] = "FRAME\n";
+        out.insert(out.end(), marker, marker + 6);
+        out.insert(out.end(), ys[i].begin(), ys[i].end());
+        out.insert(out.end(), us[i].begin(), us[i].end());
+        out.insert(out.end(), vs[i].begin(), vs[i].end());
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> makeY4mMono(const std::string& header,
+                                      const std::vector<std::vector<std::uint8_t>>& ys) {
+    std::vector<std::uint8_t> out(header.begin(), header.end());
+    out.push_back('\n');
+    for (const auto& y : ys) {
+        const char marker[] = "FRAME\n";
+        out.insert(out.end(), marker, marker + 6);
+        out.insert(out.end(), y.begin(), y.end());
+    }
+    return out;
+}
+
+const std::string kRepo = REPO_ROOT;
+
+std::vector<std::uint8_t> fixtureY4m420() {
+    return makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", {cs4Y()}, {cs4U()}, {cs4V()});
+}
+std::vector<std::uint8_t> fixtureY4mMono() {
+    return makeY4mMono("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 Cmono", {d64Y()});
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// y4m header parser grid.
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-8: y4m header parse grid") {
+    struct Good {
+        const char* line;
+        int w, h, fn, fd, chroma;
+    };
+    static const Good good[] = {
+        {"YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", 64, 64, 30, 1, 0},
+        {"YUV4MPEG2 W64 H64 F30:1 C420jpeg", 64, 64, 30, 1, 0},
+        {"YUV4MPEG2 W64 H64 F30:1 C420mpeg2", 64, 64, 30, 1, 0},
+        {"YUV4MPEG2 W64 H64 F30:1 C420paldv", 64, 64, 30, 1, 0},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono", 64, 64, 30, 1, 1},
+        {"YUV4MPEG2 W64 H64 F24000:1001", 64, 64, 24000, 1001, 0},  // default C420
+        {"YUV4MPEG2 W128 H64 F60:1 Ip C420 Xvendor=abc", 128, 64, 60, 1, 0},
+        {"YUV4MPEG2 A1:1 Cmono W176 H144 F25:1", 176, 144, 25, 1, 1},
+        {"YUV4MPEG2 W63 H63 F30:1 Cmono", 63, 63, 30, 1, 1},  // mono odd dims legal
+    };
+    for (const Good& g : good) {
+        CAPTURE(g.line);
+        const cli::Y4mParseResult r = cli::parseY4mHeader(g.line);
+        REQUIRE(r.ok());
+        CHECK_EQ(r.info.width, g.w);
+        CHECK_EQ(r.info.height, g.h);
+        CHECK_EQ(r.info.fpsNum, g.fn);
+        CHECK_EQ(r.info.fpsDen, g.fd);
+        CHECK_EQ(r.info.chroma, g.chroma);
+        CHECK_EQ(r.info.bitDepth, 8);
+    }
+    // Trailing newline / CRLF accepted.
+    CHECK(cli::parseY4mHeader("YUV4MPEG2 W64 H64 F30:1 C420\n").ok());
+    CHECK(cli::parseY4mHeader("YUV4MPEG2 W64 H64 F30:1 C420\r\n").ok());
+
+    struct Bad {
+        const char* line;
+        cli::Y4mError want;
+    };
+    static const Bad bad[] = {
+        {"", cli::Y4mError::NotY4m},
+        {"YUV4MPEG W64 H64 F30:1", cli::Y4mError::NotY4m},
+        {"YUV4MPEG2W64 H64 F30:1", cli::Y4mError::NotY4m},
+        {"YUV4MPEG2 F30:1 C420", cli::Y4mError::MissingField},         // no W/H
+        {"YUV4MPEG2 W64 H64 C420", cli::Y4mError::MissingField},       // no F
+        {"YUV4MPEG2 W0 H64 F30:1", cli::Y4mError::BadValue},
+        {"YUV4MPEG2 Wabc H64 F30:1", cli::Y4mError::BadValue},
+        {"YUV4MPEG2 W64 H-4 F30:1", cli::Y4mError::BadValue},
+        {"YUV4MPEG2 W64 H64 F30", cli::Y4mError::BadValue},
+        {"YUV4MPEG2 W64 H64 F30:0", cli::Y4mError::BadValue},
+        {"YUV4MPEG2 W63 H64 F30:1 C420", cli::Y4mError::BadValue},     // odd 4:2:0
+        {"YUV4MPEG2 W64 H64 F30:1 It", cli::Y4mError::Interlaced},
+        {"YUV4MPEG2 W64 H64 F30:1 Ib", cli::Y4mError::Interlaced},
+        {"YUV4MPEG2 W64 H64 F30:1 I?", cli::Y4mError::Interlaced},
+        {"YUV4MPEG2 W64 H64 F30:1 C422", cli::Y4mError::UnsupportedChroma},
+        {"YUV4MPEG2 W64 H64 F30:1 C444", cli::Y4mError::UnsupportedChroma},
+        {"YUV4MPEG2 W64 H64 F30:1 C411", cli::Y4mError::UnsupportedChroma},
+        {"YUV4MPEG2 W64 H64 F30:1 C420p10", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 Cmono10", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 C420p12", cli::Y4mError::UnsupportedBitDepth},
+        {"YUV4MPEG2 W64 H64 F30:1 Cxyz", cli::Y4mError::UnsupportedChroma},
+        {"YUV4MPEG2 W64 H64 F30:1 Z1", cli::Y4mError::UnknownTag},
+        {"YUV4MPEG2 W64 H64 F30:1 X", cli::Y4mError::BadValue},  // empty vendor tag
+    };
+    for (const Bad& b : bad) {
+        CAPTURE(b.line);
+        const cli::Y4mParseResult r = cli::parseY4mHeader(b.line);
+        CHECK_FALSE(r.ok());
+        CHECK_EQ((int)r.error, (int)b.want);
+        CHECK_FALSE(r.message.empty());
+    }
+}
+
+TEST_CASE("P4-8: y4m frame reader: frames, mono, truncation, garbage") {
+    // one 4:2:0 frame round-trips byte-exactly
+    {
+        cli::Y4mFile f;
+        std::string err;
+        const std::vector<std::uint8_t> bytes = fixtureY4m420();
+        REQUIRE(cli::parseY4mBytes(bytes, &f, &err));
+        REQUIRE(f.frames.size() == 1);
+        CHECK(f.frames[0].y == cs4Y());
+        CHECK(f.frames[0].u == cs4U());
+        CHECK(f.frames[0].v == cs4V());
+        CHECK_EQ(f.info.width, 64);
+    }
+    // two frames + an X-tagged header
+    {
+        const std::vector<std::uint8_t> bytes = makeY4m420(
+            "YUV4MPEG2 W64 H64 F30:1 C420 Xfoo=bar", {cs4Y(), cs4Y()}, {cs4U(), cs4U()}, {cs4V(), cs4V()});
+        cli::Y4mFile f;
+        std::string err;
+        REQUIRE(cli::parseY4mBytes(bytes, &f, &err));
+        CHECK_EQ(f.frames.size(), 2u);
+    }
+    // mono frame: Y only
+    {
+        cli::Y4mFile f;
+        std::string err;
+        REQUIRE(cli::parseY4mBytes(fixtureY4mMono(), &f, &err));
+        REQUIRE(f.frames.size() == 1);
+        CHECK(f.frames[0].y == d64Y());
+        CHECK(f.frames[0].u.empty());
+        CHECK(f.frames[0].v.empty());
+        CHECK_EQ(f.info.chroma, 1);
+    }
+    // header-only is a readable (empty) stream; the CLI rejects it as a frame error
+    {
+        const std::string h = "YUV4MPEG2 W64 H64 F30:1 C420\n";
+        cli::Y4mFile f;
+        std::string err;
+        REQUIRE(cli::parseY4mBytes(std::vector<std::uint8_t>(h.begin(), h.end()), &f, &err));
+        CHECK(f.frames.empty());
+    }
+    // truncated frame
+    {
+        std::vector<std::uint8_t> bytes = fixtureY4m420();
+        bytes.resize(bytes.size() - 7);
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes(bytes, &f, &err));
+        CHECK(err.find("truncated") != std::string::npos);
+    }
+    // bad frame marker
+    {
+        std::vector<std::uint8_t> bytes = fixtureY4m420();
+        bytes[bytes.size() - 6144 - 6] = 'X';  // first char of "FRAME"
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes(bytes, &f, &err));
+        CHECK(err.find("FRAME") != std::string::npos);
+    }
+    // trailing garbage after the last frame
+    {
+        std::vector<std::uint8_t> bytes = fixtureY4m420();
+        bytes.push_back('j');
+        bytes.push_back('u');
+        bytes.push_back('n');
+        bytes.push_back('k');
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes(bytes, &f, &err));
+    }
+    // empty input
+    {
+        cli::Y4mFile f;
+        std::string err;
+        CHECK_FALSE(cli::parseY4mBytes({}, &f, &err));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// IVF container bytes (32-byte DKIF header + 12-byte frame header).
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-8: IVF header bytes (32+12, le fields, DKIF/AV01)") {
+    std::uint8_t hdr[32];
+    cli::ivfStreamHeader(hdr, 64, 64, 30, 1, 7);
+    static const std::uint8_t wantHdr[32] = {
+        'D',  'K',  'I',  'F',           // 0..3  magic
+        0x00, 0x00,                      // 4..5  version 0
+        0x20, 0x00,                      // 6..7  header size 32
+        0x41, 0x56, 0x30, 0x31,          // 8..11 fourcc 'AV01' = 0x31305641
+        0x40, 0x00,                      // 12..13 width 64 le16
+        0x40, 0x00,                      // 14..15 height 64 le16
+        0x1e, 0x00, 0x00, 0x00,          // 16..19 rate 30 le32
+        0x01, 0x00, 0x00, 0x00,          // 20..23 scale 1 le32
+        0x07, 0x00, 0x00, 0x00,          // 24..27 frame count 7 le32
+        0x00, 0x00, 0x00, 0x00,          // 28..31 unused
+    };
+    for (int i = 0; i < 32; ++i) CHECK_EQ((int)hdr[i], (int)wantHdr[i]);
+    // width/height are the aggressive little-endian fields (0x1234 -> 34 12)
+    std::uint8_t h2[32];
+    cli::ivfStreamHeader(h2, 0x1234, 0x5678, 0x01020304u, 0x05060708u, 0x0a0b0c0du);
+    CHECK_EQ((int)h2[12], 0x34);
+    CHECK_EQ((int)h2[13], 0x12);
+    CHECK_EQ((int)h2[14], 0x78);
+    CHECK_EQ((int)h2[15], 0x56);
+    CHECK_EQ((int)h2[16], 0x04);
+    CHECK_EQ((int)h2[17], 0x03);
+    CHECK_EQ((int)h2[18], 0x02);
+    CHECK_EQ((int)h2[19], 0x01);
+    CHECK_EQ((int)h2[20], 0x08);
+    CHECK_EQ((int)h2[21], 0x07);
+    CHECK_EQ((int)h2[22], 0x06);
+    CHECK_EQ((int)h2[23], 0x05);
+    CHECK_EQ((int)h2[24], 0x0d);
+    CHECK_EQ((int)h2[25], 0x0c);
+    CHECK_EQ((int)h2[26], 0x0b);
+    CHECK_EQ((int)h2[27], 0x0a);
+
+    // 12-byte frame header: le32 byte count + le64 timestamp (the reference's
+    // ivf_count split low/high 32).
+    std::uint8_t fh[12];
+    cli::ivfFrameHeader(fh, 165, 0);
+    static const std::uint8_t wantFh0[12] = {0xa5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 12; ++i) CHECK_EQ((int)fh[i], (int)wantFh0[i]);
+    cli::ivfFrameHeader(fh, 0x11223344u, 0x0102030405060708ull);
+    static const std::uint8_t wantFh1[12] = {0x44, 0x33, 0x22, 0x11, 0x08, 0x07, 0x06, 0x05,
+                                             0x04, 0x03, 0x02, 0x01};
+    for (int i = 0; i < 12; ++i) CHECK_EQ((int)fh[i], (int)wantFh1[i]);
+
+    // File writer: header + 12 + payload per packet, total bytes and count.
+    const std::filesystem::path p = testDir() / "container.ivf";
+    const std::vector<std::vector<std::uint8_t>> packets = {{1, 2, 3}, {4, 5, 6, 7, 8}};
+    std::string err;
+    REQUIRE(cli::writeIvfFile(p.string(), 64, 64, 30, 1, packets, &err));
+    std::vector<std::uint8_t> got;
+    REQUIRE(readFile(p.string(), &got));
+    REQUIRE(got.size() == 32 + 12 + 3 + 12 + 5);
+    // all fields except the patched frame count match the 7-frame header
+    for (int i = 0; i < 24; ++i) CHECK_EQ((int)got[i], (int)wantHdr[i]);
+    for (int i = 28; i < 32; ++i) CHECK_EQ((int)got[i], (int)wantHdr[i]);
+    // patched frame count is the actual packet count (2), not 7
+    CHECK_EQ((int)got[24], 2);
+    CHECK_EQ((int)got[25], 0);
+    CHECK_EQ((int)got[32], 3);       // first frame byte count le32
+    CHECK_EQ((int)got[32 + 4], 0);   // timestamp 0
+    CHECK_EQ((int)got[32 + 12 + 3], 5);  // second frame byte count
+    CHECK_EQ((int)got[32 + 12 + 3 + 4], 1);  // timestamp 1
+    std::filesystem::remove(p);
+}
+
+// ---------------------------------------------------------------------------
+// Av1GpuEnc C ABI contract.
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
+    REQUIRE(std::string(av1_gpu_enc_version()) == "0.4.0");
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    // receive before any frame: no packet yet
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+        const uint8_t* ry = nullptr;
+        CHECK_EQ(av1_gpu_enc_recon(enc, &ry, nullptr, nullptr, nullptr, nullptr),
+                 AV1_GPU_ENC_ERR_INVALID);
+    }
+    // send the CS4 fixture with non-tight strides (stride = width + 4)
+    {
+        const std::vector<std::uint8_t> y = cs4Y(), u = cs4U(), v = cs4V();
+        std::vector<std::uint8_t> yp(64 * 68, 0xEE), up(32 * 36, 0xEE), vp(32 * 36, 0xEE);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) yp[(std::size_t)r * 68 + c] = y[(std::size_t)r * 64 + c];
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) {
+                up[(std::size_t)r * 36 + c] = u[(std::size_t)r * 32 + c];
+                vp[(std::size_t)r * 36 + c] = v[(std::size_t)r * 32 + c];
+            }
+        const int strides[3] = {68, 36, 36};
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, yp.data(), up.data(), vp.data(), strides, 7),
+                   AV1_GPU_ENC_OK);
+    }
+    // a second send is a state error
+    {
+        const std::vector<std::uint8_t> y = cs4Y();
+        CHECK_EQ(av1_gpu_enc_send_frame(enc, y.data(), cs4U().data(), cs4V().data(), nullptr, 1),
+                 AV1_GPU_ENC_ERR_STATE);
+    }
+    // receive: one packet == structural_keyframe_color32.obu, pts == 7, then EOF
+    std::vector<std::uint8_t> artifact;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_color32.obu",
+                     &artifact));
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        REQUIRE(size == artifact.size());
+        for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)artifact[i]);
+        CHECK_EQ(pts, 7);
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+    }
+    // recon == the committed CS4 frame-0 recon (first 6,144 B of the IFS raw)
+    {
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 64);
+        CHECK_EQ(rh, 64);
+        REQUIRE(ru != nullptr);
+        REQUIRE(rv != nullptr);
+        std::vector<std::uint8_t> raw;
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/inter_search64_ifs_recon.raw",
+                         &raw));
+        REQUIRE(raw.size() == 12288);
+        for (int r = 0; r < 64; ++r) CHECK(std::memcmp(ry + r * 64, raw.data() + r * 64, 64) == 0);
+        for (int r = 0; r < 32; ++r) {
+            CHECK(std::memcmp(ru + r * 32, raw.data() + 4096 + r * 32, 32) == 0);
+            CHECK(std::memcmp(rv + r * 32, raw.data() + 4096 + 1024 + r * 32, 32) == 0);
+        }
+    }
+    av1_gpu_enc_destroy(enc);
+
+    // Unsupported / invalid configs are refused with a reason.
+    struct BadCfg {
+        const char* what;
+        void (*mutate)(Av1GpuCfg*);
+    };
+    static const BadCfg bad[] = {
+        {"size 32x32", [](Av1GpuCfg* c) { c->width = 32; c->height = 32; }},
+        {"bit_depth 10", [](Av1GpuCfg* c) { c->bit_depth = 10; }},
+        {"chroma 2", [](Av1GpuCfg* c) { c->chroma = 2; }},
+        {"qp 0 (lossless)", [](Av1GpuCfg* c) { c->qp = 0; }},
+        {"qp 300", [](Av1GpuCfg* c) { c->qp = 300; }},
+        {"bitrate", [](Av1GpuCfg* c) { c->bitrate = 500000; }},
+        {"crf", [](Av1GpuCfg* c) { c->crf = 30; }},
+        {"preset", [](Av1GpuCfg* c) { c->preset = 4; }},
+        {"gop_size 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
+    };
+    for (const BadCfg& b : bad) {
+        CAPTURE(b.what);
+        Av1GpuCfg c = cfg;
+        b.mutate(&c);
+        CHECK(av1_gpu_enc_create(&c) == nullptr);
+        CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
+    }
+    CHECK(av1_gpu_enc_create(nullptr) == nullptr);
+
+    // send_frame refusals.
+    {
+        Av1GpuEnc* mono = av1_gpu_enc_create(&cfg);
+        REQUIRE(mono != nullptr);
+        std::vector<std::uint8_t> y = cs4Y(), u = cs4U(), v = cs4V();
+        CHECK_EQ(av1_gpu_enc_send_frame(mono, nullptr, u.data(), v.data(), nullptr, 0),
+                 AV1_GPU_ENC_ERR_INVALID);
+        CHECK_EQ(av1_gpu_enc_send_frame(mono, y.data(), nullptr, v.data(), nullptr, 0),
+                 AV1_GPU_ENC_ERR_INVALID);
+        const int smallStride[3] = {32, 32, 32};
+        CHECK_EQ(av1_gpu_enc_send_frame(mono, y.data(), u.data(), v.data(), smallStride, 0),
+                 AV1_GPU_ENC_ERR_INVALID);
+        av1_gpu_enc_destroy(mono);
+    }
+    {
+        Av1GpuCfg mc = cfg;
+        mc.chroma = AV1_GPU_CHROMA_MONO;
+        Av1GpuEnc* mono = av1_gpu_enc_create(&mc);
+        REQUIRE(mono != nullptr);
+        std::vector<std::uint8_t> y = d64Y();
+        // mono requires u == v == NULL
+        CHECK_EQ(av1_gpu_enc_send_frame(mono, y.data(), y.data(), nullptr, nullptr, 0),
+                 AV1_GPU_ENC_ERR_INVALID);
+        // mono path -> structural_keyframe_d64.obu
+        REQUIRE_EQ(av1_gpu_enc_send_frame(mono, y.data(), nullptr, nullptr, nullptr, 3),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(mono, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        std::vector<std::uint8_t> d64;
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_d64.obu",
+                         &d64));
+        REQUIRE(size == d64.size());
+        for (std::size_t i = 0; i < size; ++i) CHECK_EQ((int)buf[i], (int)d64[i]);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(mono, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 64);
+        CHECK_EQ(rh, 64);
+        CHECK(ru == nullptr);
+        CHECK(rv == nullptr);
+        av1_gpu_enc_destroy(mono);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI end-to-end gates.
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-8: CLI 64x64 4:2:0 q100 keyframe == structural_keyframe_color32.obu") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "cs4_420.y4m";
+    const std::filesystem::path outObu = dir / "cs4_420.obu";
+    const std::filesystem::path outIvf = dir / "cs4_420.ivf";
+    const std::filesystem::path outRecon = dir / "cs4_420_recon.raw";
+    writeFile(in.string(), fixtureY4m420());
+
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--qp", "100",
+                       "--recon", outRecon.string()}),
+               0);
+    std::vector<std::uint8_t> got, artifact;
+    REQUIRE(readFile(outObu.string(), &got));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_color32.obu",
+                     &artifact));
+    REQUIRE(got.size() == artifact.size());
+    for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
+
+    // --recon == committed CS4 F0 recon raw (first 6,144 B of the IFS raw)
+    {
+        std::vector<std::uint8_t> recon, raw;
+        REQUIRE(readFile(outRecon.string(), &recon));
+        REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/inter_search64_ifs_recon.raw",
+                         &raw));
+        REQUIRE(recon.size() == 6144);
+        for (std::size_t i = 0; i < 6144; ++i) {
+            if (recon[i] != raw[i]) {
+                FAIL("recon byte " << i << " differs from the committed raw");
+            }
+        }
+    }
+
+    // .ivf container: 32-byte DKIF/AV01 header (frame count 1, 64x64, 30/1) +
+    // 12-byte frame header (byte count == TU size) + the TU bytes.
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outIvf.string()}), 0);
+    {
+        std::vector<std::uint8_t> ivf;
+        REQUIRE(readFile(outIvf.string(), &ivf));
+        REQUIRE(ivf.size() == 32 + 12 + artifact.size());
+        static const std::uint8_t wantHdr[32] = {
+            'D',  'K',  'I',  'F',  0x00, 0x00, 0x20, 0x00, 0x41, 0x56, 0x30,
+            0x31, 0x40, 0x00, 0x40, 0x00, 0x1e, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        for (int i = 0; i < 32; ++i) CHECK_EQ((int)ivf[i], (int)wantHdr[i]);
+        CHECK_EQ((int)ivf[32], (int)(artifact.size() & 0xff));
+        CHECK_EQ((int)ivf[33], (int)((artifact.size() >> 8) & 0xff));
+        for (int i = 0; i < 8; ++i) CHECK_EQ((int)ivf[36 + i], 0);  // timestamp 0
+        for (std::size_t i = 0; i < artifact.size(); ++i)
+            CHECK_EQ((int)ivf[44 + i], (int)artifact[i]);
+    }
+
+    // --bench exits 0 and reports the measured encode
+    CHECK_EQ(runCli({"av1_gpu_cli", "--bench", "-i", in.string(), "-o", outObu.string()}), 0);
+    // --version exits 0
+    CHECK_EQ(runCli({"av1_gpu_cli", "--version"}), 0);
+
+    std::filesystem::remove(in);
+    std::filesystem::remove(outObu);
+    std::filesystem::remove(outIvf);
+    std::filesystem::remove(outRecon);
+}
+
+TEST_CASE("P4-8: CLI 64x64 mono q100 keyframe == structural_keyframe_d64.obu") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "d64_mono.y4m";
+    const std::filesystem::path outObu = dir / "d64_mono.obu";
+    const std::filesystem::path outRecon = dir / "d64_mono_recon.raw";
+    writeFile(in.string(), fixtureY4mMono());
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--recon",
+                       outRecon.string()}),
+               0);
+    std::vector<std::uint8_t> got, artifact;
+    REQUIRE(readFile(outObu.string(), &got));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_keyframe_d64.obu",
+                     &artifact));
+    REQUIRE(got.size() == artifact.size());
+    for (std::size_t i = 0; i < got.size(); ++i) CHECK_EQ((int)got[i], (int)artifact[i]);
+    std::vector<std::uint8_t> recon;
+    REQUIRE(readFile(outRecon.string(), &recon));
+    CHECK_EQ(recon.size(), (std::size_t)64 * 64);  // mono raw = Y only
+    std::filesystem::remove(in);
+    std::filesystem::remove(outObu);
+    std::filesystem::remove(outRecon);
+}
+
+TEST_CASE("P4-8: CLI bad-input error codes") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path goodIn = dir / "good.y4m";
+    const std::filesystem::path outObu = dir / "out.obu";
+    writeFile(goodIn.string(), fixtureY4m420());
+    // usage errors -> 2
+    CHECK_EQ(runCli({"av1_gpu_cli"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string()}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-o", outObu.string()}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--bogus"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", "out.txt"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "abc"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "300"}),
+             2);
+    // --qp 0 is a valid argument but lossless is not wired -> encode error 4
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", outObu.string(), "--qp", "0"}),
+             4);
+    // input errors -> 3
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", (dir / "missing.y4m").string(), "-o", outObu.string()}),
+             3);
+    {
+        const std::filesystem::path bad = dir / "bad.y4m";
+        const std::string s = "not a y4m\n";
+        writeFile(bad.string(), std::vector<std::uint8_t>(s.begin(), s.end()));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(bad);
+    }
+    {
+        // truncated frame -> input error
+        std::vector<std::uint8_t> bytes = fixtureY4m420();
+        bytes.resize(bytes.size() - 10);
+        const std::filesystem::path bad = dir / "trunc.y4m";
+        writeFile(bad.string(), bytes);
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(bad);
+    }
+    {
+        // 10-bit y4m -> input parse error
+        const std::string h = "YUV4MPEG2 W64 H64 F30:1 C420p10\nFRAME\n";
+        const std::filesystem::path bad = dir / "tenbit.y4m";
+        writeFile(bad.string(), std::vector<std::uint8_t>(h.begin(), h.end()));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", bad.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(bad);
+    }
+    // encode errors -> 4: unsupported geometry, multi-frame, no frames
+    {
+        std::vector<std::uint8_t> y(128 * 128, 0), u(64 * 64, 0), v(64 * 64, 0);
+        const std::filesystem::path big = dir / "big.y4m";
+        writeFile(big.string(), makeY4m420("YUV4MPEG2 W128 H128 F30:1 C420", {y}, {u}, {v}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", big.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(big);
+    }
+    {
+        const std::filesystem::path two = dir / "two.y4m";
+        writeFile(two.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420",
+                                           {cs4Y(), cs4Y()}, {cs4U(), cs4U()}, {cs4V(), cs4V()}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", two.string(), "-o", outObu.string()}), 4);
+        std::filesystem::remove(two);
+    }
+    {
+        const std::string h = "YUV4MPEG2 W64 H64 F30:1 C420\n";
+        const std::filesystem::path empty = dir / "empty.y4m";
+        writeFile(empty.string(), std::vector<std::uint8_t>(h.begin(), h.end()));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", empty.string(), "-o", outObu.string()}), 3);
+        std::filesystem::remove(empty);
+    }
+    // write errors -> 5: output directory does not exist
+    {
+        const std::filesystem::path badOut = dir / "no_such_subdir" / "out.obu";
+        std::filesystem::remove_all(dir / "no_such_subdir");
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", goodIn.string(), "-o", badOut.string()}), 5);
+    }
+    std::filesystem::remove(goodIn);
+    std::filesystem::remove(outObu);
+}

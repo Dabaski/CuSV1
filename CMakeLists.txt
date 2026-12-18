@@ -39,6 +39,8 @@ if(BUILD_TESTING)
   add_subdirectory(src/l17_inter)
 add_subdirectory(src/l18_picmgmt)
 add_subdirectory(src/l19_encoder)
+add_subdirectory(src/l20_api)
+add_subdirectory(tools/cli)
 endif()
 
 # benchmark tool: own target, not a ctest (tools/bench/README notes inside
