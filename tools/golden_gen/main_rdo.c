@@ -3115,13 +3115,13 @@ static void emit_inter_refs_compound(void) {
     // 32x32); the DIFFWTD candidates (cases 3/5) were picked by the l17
     // pickInterinterMask in the driver and are fast-costed here.
     static const struct P212Cand candsC[7] = {
-        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3711680ULL},
-        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3720592ULL},
+        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3679088ULL},
+        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3708368ULL},
         {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 0ULL},
-        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 348496ULL},
-        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 318656ULL},
-        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 530288ULL},
-        {NEWMV, LAST_FRAME, NONE_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 3024288ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 344528ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 310144ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 511664ULL},
+        {NEWMV, LAST_FRAME, NONE_FRAME, 0x00060008 /*(8,6)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 2982720ULL},
     };
     cmp_emit(c++, 33847ULL, 0, 0, nrcFixtures[0], 1, 0, BLOCK_64X64, modeCtx0, refMvCnt0, weights0,
              candsC, 7);
@@ -3217,9 +3217,9 @@ static void emit_uni_comp_ref_defaults(void) {
 // fast costs / rates are compiled-SVT. The masked group-1 candidate 3
 // (NEAREST_NEARESTMV LAST+BWDREF at MV (0,0)/(0,0), comp_group_idx 1,
 // COMPOUND_DIFFWTD, mask_type 0) predicts the source exactly (lumaDist 0) and
-// wins (fast cost 379919); the average candidate 2 has lumaDist 348496. The
-// ME candidates' MVs are the ones the driver's search finds on this source
-// ((0,4)) and are echoed here. Emitted AFTER Section 16 so the P2-12c
+// wins; the average candidate 2 has lumaDist 344528. The ME candidates'
+// MVs are the ones the driver's search finds on this source ((8,4)) and are
+// echoed here. Emitted AFTER Section 16 so the P2-12c
 // expected_rdo prefix stays byte-identical and this row is a pure append.
 // ===========================================================================
 static void emit_inter_masked_compound(void) {
@@ -3228,13 +3228,13 @@ static void emit_inter_masked_compound(void) {
     static const int refMvCnt0[3] = {0, 0, 0};
     static const int modeCtx0[3] = {0, 0, 0};
     static const struct P212Cand candsC2[7] = {
-        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 1834576ULL},
-        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 6279360ULL},
-        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 348496ULL},
+        {NEARESTMV, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 1823280ULL},
+        {NEARESTMV, BWDREF_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 6243184ULL},
+        {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 344528ULL},
         {NEAREST_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 0ULL},
-        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00040000 /*(0,4)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 654976ULL},
-        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00040000 /*(0,4)*/, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 249680ULL},
-        {NEWMV, LAST_FRAME, NONE_FRAME, 0x00040000 /*(0,4)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 1532800ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00040008 /*(8,4)*/, 0, 0, 0, 0, 0, 1, COMPOUND_AVERAGE, 0, 0, 0, 655696ULL},
+        {NEW_NEARESTMV, LAST_FRAME, BWDREF_FRAME, 0x00040008 /*(8,4)*/, 0, 0, 0, 0, 1, 1, COMPOUND_DIFFWTD, 0, 0, 0, 258288ULL},
+        {NEWMV, LAST_FRAME, NONE_FRAME, 0x00040008 /*(8,4)*/, 0, 0, 0, 0, 0, 0, COMPOUND_AVERAGE, 0, 0, 0, 1559856ULL},
     };
     p212_init_tables(1, 0);
     cmp_emit(17, 33847ULL, 0, 0, nrc0, 1, 0, BLOCK_64X64, modeCtx0, refMvCnt0, weights0, candsC2, 7);

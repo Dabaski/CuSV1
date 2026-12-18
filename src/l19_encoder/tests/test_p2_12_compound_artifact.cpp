@@ -66,6 +66,35 @@ bool readFileBytes(const std::string& relPath, std::vector<unsigned char>* out) 
     return rd == (size_t)n;
 }
 
+// P4-3b re-baseline aid (P2_DUMP_GM precedent): dump a file when the env var
+// names a non-empty path.
+void dumpIfEnv(const char* env, const void* data, size_t n) {
+    char* v = nullptr;
+    size_t vn = 0;
+    _dupenv_s(&v, &vn, env);
+    if (v != nullptr && vn > 1) {
+        FILE* fp = nullptr;
+        if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+            if (n > 0) fwrite(data, 1, n, fp);
+            fclose(fp);
+        }
+    }
+    free(v);
+}
+
+void dumpRecon6144IfEnv(const char* env, const pixels::Plane& y, const pixels::Plane& u,
+                        const pixels::Plane& v) {
+    std::vector<unsigned char> raw(6144, 0);
+    for (int yy = 0; yy < 64; ++yy)
+        for (int xx = 0; xx < 64; ++xx) raw[(size_t)yy * 64 + xx] = y.at(xx, yy);
+    for (int yy = 0; yy < 32; ++yy)
+        for (int xx = 0; xx < 32; ++xx) {
+            raw[4096 + (size_t)yy * 32 + xx] = u.at(xx, yy);
+            raw[5120 + (size_t)yy * 32 + xx] = v.at(xx, yy);
+        }
+    dumpIfEnv(env, raw.data(), raw.size());
+}
+
 std::vector<std::string> loadCmpRow(const char* prefix) {
     std::ifstream in(std::string(REPO_ROOT) + "/tools/golden_gen/expected_rdo.txt");
     REQUIRE(in.good());
@@ -111,6 +140,8 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
     const std::uint32_t tuSize = l19_encoder::encodeSearchedInterCompoundFrame(
         tu.data(), (std::uint32_t)tu.size(), srcY, srcU, srcV, &r2Y, &r2U, &r2V);
     REQUIRE(tuSize > 0);
+    dumpIfEnv("P2_DUMP_C", tu.data(), tuSize);
+    dumpRecon6144IfEnv("P2_DUMP_C_RAW", r2Y, r2U, r2V);
 
     // (1) the driver's TU == the committed artifact.
     std::vector<unsigned char> artifact;
@@ -197,7 +228,10 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
     in1.allowHighPrecisionMv = 1;
     in1.distToCostTh = 0xFFFF;
     pipeline::cl::ClBlk blk1{};
-    REQUIRE(pipeline::decideInterBlock64(in1, &blk1, nullptr) == 1u);
+    // P4-3b: the direct walk carries the full-RD TX state so its frame-1 recon
+    // matches the driver's (the frame-2 source is built from it).
+    std::vector<pipeline::InterCarriedState> gridCarried(1);
+    REQUIRE(pipeline::decideInterBlock64(in1, &blk1, nullptr, gridCarried.data()) == 1u);
     // reproduce the driver's frame-1 walk (same emission path as the driver).
     {
         // The multi-ref plan for frame 1: single LAST NEWMV mv (4,-32) pred
@@ -379,6 +413,8 @@ TEST_CASE("P2-12d artifact C2: masked-compound 3-frame TU == artifact; trace == 
     const std::uint32_t tuSize = l19_encoder::encodeSearchedInterMaskedFrame(
         tu.data(), (std::uint32_t)tu.size(), srcY, srcU, srcV, &r2Y, &r2U, &r2V, &tr2);
     REQUIRE(tuSize > 0);
+    dumpIfEnv("P2_DUMP_C2", tu.data(), tuSize);
+    dumpRecon6144IfEnv("P2_DUMP_C2_RAW", r2Y, r2U, r2V);
 
     // (1) the driver's TU == the committed artifact.
     std::vector<unsigned char> artifact;

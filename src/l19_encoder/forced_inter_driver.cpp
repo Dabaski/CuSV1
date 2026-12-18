@@ -266,7 +266,9 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
     in.distToCostTh = 0xFFFF;
     pipeline::cl::ClBlk blk{};
     pipeline::InterDecisionTrace tr{};
-    const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr);
+    // P4-3b: carry the full-RD winner's TX state into the single-leaf emitter.
+    std::vector<pipeline::InterCarriedState> gridCarried(1);
+    const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr, gridCarried.data());
     // The dtrace case-0 oracle: candidate 1 = NEWMV, mv (4,-32) (subpel
     // refined from the full-pel ME MV (0,-32)), predmv (0,0), drl 0, LAST.
     if (chosen != 1) return 0;
@@ -290,11 +292,11 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
     if (w1.pos == 0 || w1.pos > interTile.size()) return 0;
 
     // TD + SPS(multi) + key OBU (v3 42-bit header) + TD + searched inter OBU
-    // (v4 88-bit header, allow_high_precision_mv = 1).
+    // (v4 88-bit header, allow_high_precision_mv = 1, tx_mode_select = 1).
     std::vector<std::uint8_t> tu(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize =
         bitstream::assembleTwoFrameTUv4(tu.data(), keyTile.data(), w0.pos, interTile.data(),
-                                        w1.pos, 64);
+                                        w1.pos, 64, 1);
     if (tuSize == 0 || tuSize > dst_bytes) return 0;
     std::memcpy(dst, tu.data(), tuSize);
     return tuSize;
@@ -1419,6 +1421,20 @@ static pipeline::InterSearchedMultiRefPlan fillMultiRefPlan(const pipeline::cl::
     p.allowHighPrecisionMv = 1;
     p.enableMaskedCompound = 1;
     p.referenceMode = 2;  // REFERENCE_MODE_SELECT (l7 entropy constant)
+    // P4-3b: carry the full-RD winner's TX state into the single-leaf emitter.
+    if (blk.coeff_tmp_y != nullptr && blk.dq_tmp_y != nullptr) {
+        p.carriedQuantY = blk.coeff_tmp_y;
+        p.carriedQuantU = blk.coeff_tmp_u;
+        p.carriedQuantV = blk.coeff_tmp_v;
+        p.carriedDqY = blk.dq_tmp_y;
+        p.carriedDqU = blk.dq_tmp_u;
+        p.carriedDqV = blk.dq_tmp_v;
+        p.carriedEobY = (int)blk.eob.y[0];
+        p.carriedEobU = (int)blk.eob.u[0];
+        p.carriedEobV = (int)blk.eob.v[0];
+        p.carriedSkip = blk.block_mi.skip ? 1 : 0;
+        p.carriedTxDepth = (int)blk.block_mi.tx_depth;
+    }
     return p;
 }
 
@@ -1496,7 +1512,10 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     in1.distToCostTh = 0xFFFF;
     pipeline::cl::ClBlk blk1{};
     pipeline::InterDecisionTrace tr1{};
-    const std::uint32_t chosen1 = pipeline::decideInterBlock64(in1, &blk1, &tr1);
+    // P4-3b: carried full-RD state for frame 1 and frame 2 (one per leaf).
+    std::vector<pipeline::InterCarriedState> gridCarried(2);
+    const std::uint32_t chosen1 =
+        pipeline::decideInterBlock64(in1, &blk1, &tr1, gridCarried.data());
     // The artifact-A cell oracle: chosen candidate 1 = NEWMV, mv (4,-32),
     // predmv (0,0), drl 0, single ref LAST.
     if (chosen1 != 1) return 0;
@@ -1586,7 +1605,8 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     in2.distToCostTh = 0xFFFF;
     pipeline::cl::ClBlk blk2{};
     pipeline::InterDecisionTrace tr2{};
-    const std::uint32_t chosen2 = pipeline::decideInterCompoundBlock64(in2, &blk2, &tr2);
+    const std::uint32_t chosen2 =
+        pipeline::decideInterCompoundBlock64(in2, &blk2, &tr2, gridCarried.data() + 1);
     if (chosen2 >= pipeline::kInterDecisionMaxCands) return 0;
     if (maskedFrame2) {
         // The C2 cell's oracle: the chosen block must be the group-1 DIFFWTD
@@ -1623,6 +1643,7 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     for (int i = 0; i < 7; ++i) h1.refDpbIndex[i] = 0;  // all refs -> slot 0 (key)
     h1.referenceMode = 2;  // REFERENCE_MODE_SELECT
     h1.allowHighPrecisionMv = 1;
+    h1.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
     bitstream::InterFrameHeaderParams h2{};
     h2.refreshFrameMask = 0x04;  // refresh slot 2
     for (int i = 0; i < 7; ++i) h2.refDpbIndex[i] = 0;
@@ -1630,6 +1651,7 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     h2.refDpbIndex[4] = 0;  // BWDREF -> slot 0 (key)
     h2.referenceMode = 2;
     h2.allowHighPrecisionMv = 1;
+    h2.txModeSelect = 1;  // P4-3b: TX_MODE_SELECT header (carried TX state)
 
     std::vector<std::uint8_t> tu(3 * (2 + 64) + 32768 * 3 + 64, 0);
     const std::uint32_t tuSize =

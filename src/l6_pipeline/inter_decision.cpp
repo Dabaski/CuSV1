@@ -3193,10 +3193,10 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
 }
 
 std::uint32_t decideInterCompoundBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
-                                         InterDecisionTrace* trace) {
+                                         InterDecisionTrace* trace, InterCarriedState* carried) {
     InterDecisionInput copy = in;
     copy.multiRef = 1;
-    return decideInterBlock64(copy, blk, trace);
+    return decideInterBlock64(copy, blk, trace, carried);
 }
 
 void runInterGridTrace(const InterTraceInput& in, const InterGridTraceContext& ctx,

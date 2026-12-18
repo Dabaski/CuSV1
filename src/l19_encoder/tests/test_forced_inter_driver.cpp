@@ -248,6 +248,20 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
     const std::uint32_t tuSize =
         l19_encoder::encodeSearchedInterFrame(tu, (std::uint32_t)sizeof(tu), srcY, srcU, srcV);
     REQUIRE(tuSize > 0);
+    // P4-3b re-baseline aid: P4B_DUMP_A writes the fresh artifact bytes.
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4B_DUMP_A");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                if (tuSize > 0) fwrite(tu, 1, tuSize, fp);
+                fclose(fp);
+            }
+        }
+        free(v);
+    }
     std::vector<unsigned char> artifact;
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_inter_search64.obu", &artifact));
     REQUIRE(tuSize == (std::uint32_t)artifact.size());
@@ -295,7 +309,9 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
     in.distToCostTh = 0xFFFF;
     pipeline::cl::ClBlk blk{};
     pipeline::InterDecisionTrace tr{};
-    const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr);
+    // P4-3b: carry the full-RD winner's TX state into the single-leaf emitter.
+    std::vector<pipeline::InterCarriedState> gridCarried(1);
+    const std::uint32_t chosen = pipeline::decideInterBlock64(in, &blk, &tr, gridCarried.data());
 
     // dtrace case-0 token layout: [0]=dtrace [1]=case [2]=lambda [3]=numCands
     // [4]=meMv [5]=meFpMv [6]=meSad; candidate 0 at [7..13], candidate 1 at
@@ -374,7 +390,7 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
     std::vector<unsigned char> tu2(2 + 64 + 32768 + 2 + 64 + 32768, 0);
     const std::uint32_t tuSize2 =
         bitstream::assembleTwoFrameTUv4(tu2.data(), keyTile.data(), w0.pos, interTile.data(),
-                                        w1.pos, 64);
+                                        w1.pos, 64, 1);
     REQUIRE(tuSize2 == tuSize);
     for (std::uint32_t i = 0; i < tuSize; ++i) CHECK((unsigned)tu2[i] == (unsigned)tu[i]);
 
@@ -386,6 +402,20 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
             raw[4096 + (size_t)y * 32 + x] = rU.at(x, y);
             raw[5120 + (size_t)y * 32 + x] = rV.at(x, y);
         }
+    // P4-3b re-baseline aid: P4B_DUMP_A_RAW writes the fresh recon raw.
+    {
+        char* v = nullptr;
+        size_t n = 0;
+        _dupenv_s(&v, &n, "P4B_DUMP_A_RAW");
+        if (v != nullptr && n > 1) {
+            FILE* fp = nullptr;
+            if (fopen_s(&fp, v, "wb") == 0 && fp != nullptr) {
+                fwrite(raw.data(), 1, raw.size(), fp);
+                fclose(fp);
+            }
+        }
+        free(v);
+    }
     std::vector<unsigned char> want;
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_recon.raw", &want));
     REQUIRE(want.size() == raw.size());

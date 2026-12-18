@@ -45,7 +45,9 @@ void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext*
 void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
                                    std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
                                    std::int32_t predMvy, std::uint8_t drlIndex,
-                                   std::uint8_t allowHighPrecisionMv);
+                                   std::uint8_t allowHighPrecisionMv, int skip = 0);
+// P4-3b: writeSearchedInterLeafSymbols' skip flag is honored on the carried
+// path (skip = 0 default keeps the pre-P4-3b streams byte-identical).
 // P4-3b: after writeSearchedInterLeafSymbols on a single 64x64 leaf under a
 // TX_MODE_SELECT header, emit the block's tx-size / txfm-partition symbols on
 // the same running InterFc (entropy_coding.c:5369-5379 -> code_tx_size). The
@@ -173,9 +175,23 @@ struct InterSearchedMultiRefPlan {
     std::uint8_t allowHighPrecisionMv;
     std::uint8_t enableMaskedCompound;
     std::uint8_t referenceMode;   // REFERENCE_MODE_SELECT
+    // P4-3b: carried full-RD state for the single 64x64 leaf. The pointers
+    // reference the driver's InterCarriedState (which outlives the emitter
+    // call); all-null = the pre-P4-3b fixed recomputation chain.
+    const std::int32_t* carriedQuantY = nullptr;
+    const std::int32_t* carriedQuantU = nullptr;
+    const std::int32_t* carriedQuantV = nullptr;
+    const std::int32_t* carriedDqY = nullptr;
+    const std::int32_t* carriedDqU = nullptr;
+    const std::int32_t* carriedDqV = nullptr;
+    int carriedEobY = 0;
+    int carriedEobU = 0;
+    int carriedEobV = 0;
+    int carriedSkip = 0;
+    int carriedTxDepth = 0;
 };
 void writeSearchedInterMultiRefLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc,
-                                           const InterSearchedMultiRefPlan& plan);
+                                           const InterSearchedMultiRefPlan& plan, int skip = 0);
 
 // M1-a4c read-back helper (a4 R14: test_fs3_emission.cpp includes pipeline.h,
 // so it cannot include inter_symbols.h; this helper lives here). Re-decodes a

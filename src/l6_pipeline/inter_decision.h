@@ -287,8 +287,10 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
 // decision (artifact C frame 2). Forces multiRef = 1 on a copy of the input
 // (ref list {LAST, BWDREF, LAST+BWDREF}, reference_mode SELECT, masked
 // compound per enableMaskedCompound, jnt comp off) and runs the same driver.
+// P4-3b: the optional carried state is filled like decideInterBlock64.
 std::uint32_t decideInterCompoundBlock64(const InterDecisionInput& in, cl::ClBlk* blk,
-                                         InterDecisionTrace* trace);
+                                         InterDecisionTrace* trace,
+                                         InterCarriedState* carried = nullptr);
 
 // ---------------------------------------------------------------------------
 // P2-11a: the per-leaf searched driver over the 2x2 grid of 32x32 leaves

@@ -396,7 +396,7 @@ void writeForcedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext*
 void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc, int mode,
                                    std::int32_t mvx, std::int32_t mvy, std::int32_t predMvx,
                                    std::int32_t predMvy, std::uint8_t drlIndex,
-                                   std::uint8_t allowHighPrecisionMv) {
+                                   std::uint8_t allowHighPrecisionMv, int skip) {
     if (!w || !fc) return;
     resetGridState(g, 64);
     // root partition at the 64x64 node: fresh above/left bytes -> ctx 12.
@@ -411,8 +411,8 @@ void writeSearchedInterLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContex
     g.mbmi[0].mode = static_cast<entropy::PredictionMode>(mode);
     entropy::InterMbD xdL7 = makeL7Xd(g, 0);
 
-    // skip = 0 at ctx 0.
-    entropy::writeSkip(w, fc, 0, 0);
+    // skip at ctx 0 (P4-3b: the carried flag; 0 for the pre-P4-3b drivers).
+    entropy::writeSkip(w, fc, 0, skip);
 
     // Leaf contexts: mode ctx from the l5 extent-grid rule (0 at the top-left
     // leaf with no neighbours); single-ref contexts 1/1/1 from the empty ref
@@ -618,7 +618,7 @@ void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc
 // the no-neighbour context, the compound block adds the l7 writeCompoundMode
 // aggregate, and the mode/MV suffix follows entropy_coding.c:5195-5240.
 void writeSearchedInterMultiRefLeafSymbols(entropy::AomWriter* w, entropy::EcFrameContext* fc,
-                                           const InterSearchedMultiRefPlan& plan) {
+                                           const InterSearchedMultiRefPlan& plan, int skip) {
     if (!w || !fc) return;
     resetGridState(g, 64);
     entropy::writePartition(w, fc, entropy::BLOCK_64X64, 1, 1, g.pAbove[0], g.pLeft[0],
@@ -653,12 +653,12 @@ void writeSearchedInterMultiRefLeafSymbols(entropy::AomWriter* w, entropy::EcFra
     mb.wedge_sign = plan.wedgeSign;
     mb.mask_type = plan.maskType;
     mb.skip_mode = 0;
-    mb.skip = 0;
+    mb.skip = static_cast<std::uint8_t>(skip);
 
     entropy::InterMbD xdL7 = makeL7Xd(g, 0);
     const int modeCtx = derivedModeCtx(g, 0);
 
-    entropy::writeSkip(w, fc, 0, 0);
+    entropy::writeSkip(w, fc, 0, skip);
     entropy::writeIsInter(w, &g.ifc, &xdL7, 1);
     entropy::writeRefFrames(w, &g.ifc, &xdL7, &g.mbmi[0], entropy::BLOCK_64X64,
                             (int)plan.referenceMode);

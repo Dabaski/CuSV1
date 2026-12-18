@@ -3150,6 +3150,47 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         blk.block_mi.tx_depth = 0;
         blk.qindex = static_cast<std::uint8_t>(qindex);
     }
+    // P4-3b: carried full-RD state for the single 64x64 leaf (A and C/C2
+    // frame 1 through searchedDecision's ClBlk pointers; C/C2 frame 2 through
+    // the multi-ref plan, whose carriers were copied from its decided blk).
+    // All-null = the pre-P4-3b fixed recomputation chain.
+    const std::int32_t* carryQY = nullptr;
+    const std::int32_t* carryQU = nullptr;
+    const std::int32_t* carryQV = nullptr;
+    const std::int32_t* carryDY = nullptr;
+    const std::int32_t* carryDU = nullptr;
+    const std::int32_t* carryDV = nullptr;
+    int carryEobY = 0, carryEobU = 0, carryEobV = 0, carrySkip = 0, carryTxDepth = 0;
+    if (searchedDecision != nullptr && blk.coeff_tmp_y != nullptr &&
+        blk.dq_tmp_y != nullptr) {
+        carryQY = blk.coeff_tmp_y;
+        carryQU = blk.coeff_tmp_u;
+        carryQV = blk.coeff_tmp_v;
+        carryDY = blk.dq_tmp_y;
+        carryDU = blk.dq_tmp_u;
+        carryDV = blk.dq_tmp_v;
+        carryEobY = (int)blk.eob.y[0];
+        carryEobU = (int)blk.eob.u[0];
+        carryEobV = (int)blk.eob.v[0];
+        carrySkip = blk.block_mi.skip ? 1 : 0;
+        carryTxDepth = (int)blk.block_mi.tx_depth;
+    }
+    if (searchedMultiRef != nullptr && searchedMultiRef->carriedQuantY != nullptr &&
+        searchedMultiRef->carriedDqY != nullptr) {
+        carryQY = searchedMultiRef->carriedQuantY;
+        carryQU = searchedMultiRef->carriedQuantU;
+        carryQV = searchedMultiRef->carriedQuantV;
+        carryDY = searchedMultiRef->carriedDqY;
+        carryDU = searchedMultiRef->carriedDqU;
+        carryDV = searchedMultiRef->carriedDqV;
+        carryEobY = searchedMultiRef->carriedEobY;
+        carryEobU = searchedMultiRef->carriedEobU;
+        carryEobV = searchedMultiRef->carriedEobV;
+        carrySkip = searchedMultiRef->carriedSkip;
+        carryTxDepth = searchedMultiRef->carriedTxDepth;
+    }
+    const bool carriedState = carryQY != nullptr && carryDY != nullptr;
+    assert(!carriedState || carryTxDepth == 0);
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
     carrier.ed = &ed;
@@ -3215,20 +3256,33 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // pred = the recon planes' current content (written by the prediction);
     // residual = src - pred; fwd64 -> top-left 32x32 compaction -> token
     // quantize (1024 positions) -> dq expanded to 64x64 for inv64 (FS2/FS5d).
-    std::int16_t lres[4096];
-    for (int y = 0; y < 64; ++y)
-        for (int x = 0; x < 64; ++x)
-            lres[y * 64 + x] =
-                static_cast<std::int16_t>(srcY.at(x, y) - reconY.at(x, y));
-    std::int32_t cb[4096] = {0};
-    transforms::fwdTxfm2d64x64(lres, cb, 64, transforms::TxType::DCT_DCT);
-    std::int32_t cbTok[1024] = {0};
-    for (int r = 0; r < 32; ++r)
-        for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
     std::int32_t qcTok[1024] = {0};
     std::int32_t dqTok[1024] = {0};
     std::uint16_t eobTok = 0;
-    transforms::quantizeFp64x64Token(cbTok, qt, lscan, qcTok, dqTok, &eobTok);
+    if (carriedState) {
+        // P4-3b: the full-RD TX_64X64 quant/dq are already in the compacted
+        // 32x32 token domain (estimateTransformN2 repacks rows 1..31, the
+        // scan is the 32x32 default, dq is the 32x32 raster); emit them as-is.
+        if (carrySkip == 0) {
+            eobTok = (std::uint16_t)carryEobY;
+            for (int i = 0; i < 1024; ++i) {
+                qcTok[i] = carryQY[i];
+                dqTok[i] = carryDY[i];
+            }
+        }
+    } else {
+        std::int16_t lres[4096];
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                lres[y * 64 + x] =
+                    static_cast<std::int16_t>(srcY.at(x, y) - reconY.at(x, y));
+        std::int32_t cb[4096] = {0};
+        transforms::fwdTxfm2d64x64(lres, cb, 64, transforms::TxType::DCT_DCT);
+        std::int32_t cbTok[1024] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) cbTok[r * 32 + c] = cb[r * 64 + c];
+        transforms::quantizeFp64x64Token(cbTok, qt, lscan, qcTok, dqTok, &eobTok);
+    }
     for (int i = 0; i < 1024; ++i) coeffsY[i] = qcTok[i];
     for (int i = 1024; i < 4096; ++i) coeffsY[i] = 0;
     eobsY[0] = eobTok;
@@ -3237,6 +3291,18 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     std::int32_t cQc[2][1024] = {{0}};
     std::int32_t cDq[2][1024] = {{0}};
     std::uint16_t cEob[2] = {0, 0};
+    if (carriedState) {
+        if (carrySkip == 0) {
+            cEob[0] = (std::uint16_t)carryEobU;
+            cEob[1] = (std::uint16_t)carryEobV;
+            for (int i = 0; i < 1024; ++i) {
+                cQc[0][i] = carryQU[i];
+                cQc[1][i] = carryQV[i];
+                cDq[0][i] = carryDU[i];
+                cDq[1][i] = carryDV[i];
+            }
+        }
+    } else
     for (int comp = 0; comp < 2; ++comp) {
         const pixels::Plane& csrc = comp ? srcV : srcU;
         pixels::Plane& crecon = comp ? reconV : reconU;
@@ -3261,41 +3327,71 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         // P2-10b: a searched decision emits the same block with its mode / DRL
         // / MV symbol (allow_high_precision_mv 1: the v4 header) instead.
         if (searchedMultiRef != nullptr) {
-            writeSearchedInterMultiRefLeafSymbols(w, fc, *searchedMultiRef);
+            // P4-3b: the carried skip flag rides the writer (0 for the
+            // pre-P4-3b direct walk that builds the plan without carriers).
+            writeSearchedInterMultiRefLeafSymbols(
+                w, fc, *searchedMultiRef, carriedState ? carrySkip : 0);
         } else if (searchedDecision != nullptr) {
             writeSearchedInterLeafSymbols(
                 w, fc, (int)blk.block_mi.mode, blk.block_mi.mv[0][0], blk.block_mi.mv[0][1],
                 (std::int32_t)blk.predmv[0].x, (std::int32_t)blk.predmv[0].y, blk.drl_index,
-                1 /* allow_high_precision_mv (v4 header) */);
+                1 /* allow_high_precision_mv (v4 header) */, carriedState ? carrySkip : 0);
         } else {
             writeForcedInterLeafSymbols(w, fc);
         }
-        entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
-                                  entropy::BLOCK_64X64, eobTok, 0, 0, 1,
-                                  entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                  entropy::DCT_DCT, qindex);
-        entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
-                                  entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
-                                  entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                  entropy::DCT_DCT, qindex);
-        entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_32X32,
-                                  entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
-                                  entropy::DC_PRED, entropy::COMPONENT_CHROMA,
-                                  entropy::DCT_DCT, qindex);
+        if (carriedState) {
+            // P4-3b TX_MODE_SELECT block: tx-size symbol(s) on the single
+            // 64x64 leaf (one txfm_partition symbol 0 for d0/skip=0; context
+            // only for skip=1), then the carried chains (none when skip).
+            writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, carrySkip, 16, 16);
+            if (carrySkip == 0) {
+                entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
+                                          entropy::BLOCK_64X64, eobTok, 0, 0, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                          entropy::DCT_DCT, qindex);
+                entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
+                                          entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex);
+                entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_32X32,
+                                          entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
+                                          entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                          entropy::DCT_DCT, qindex);
+            }
+        } else {
+            entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
+                                      entropy::BLOCK_64X64, eobTok, 0, 0, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                      entropy::DCT_DCT, qindex);
+            entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
+                                      entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                      entropy::DCT_DCT, qindex);
+            entropy::writeBlockCoeffs(w, fc, naV, cQc[1], uscan, entropy::TX_32X32,
+                                      entropy::BLOCK_32X32, cEob[1], 0, 0, 1,
+                                      entropy::DC_PRED, entropy::COMPONENT_CHROMA,
+                                      entropy::DCT_DCT, qindex);
+        }
     }
 
     // ---- inverse transform onto the prediction (recon = pred + inv(dq)) ----
-    std::int32_t dq64[4096] = {0};
-    for (int r = 0; r < 32; ++r)
-        for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
-    transforms::invTxfm2dAdd64x64(dq64, &reconY.at(0, 0),
-                                  static_cast<std::uint32_t>(reconY.stride()),
-                                  transforms::TxType::DCT_DCT);
-    for (int comp = 0; comp < 2; ++comp) {
-        pixels::Plane& crecon = comp ? reconV : reconU;
-        transforms::invTxfm2dAdd32x32(cDq[comp], &crecon.at(0, 0),
-                                      static_cast<std::uint32_t>(crecon.stride()),
+    // P4-3b: a carried skip leaf leaves recon = prediction; otherwise the
+    // carried dq is expanded 32x32 -> 64-stride for the luma TX_64X64 inverse
+    // and added per chroma plane only when its EOB is non-zero.
+    if (!(carriedState && carrySkip != 0)) {
+        std::int32_t dq64[4096] = {0};
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+        transforms::invTxfm2dAdd64x64(dq64, &reconY.at(0, 0),
+                                      static_cast<std::uint32_t>(reconY.stride()),
                                       transforms::TxType::DCT_DCT);
+        for (int comp = 0; comp < 2; ++comp) {
+            if (carriedState && cEob[comp] == 0) continue;
+            pixels::Plane& crecon = comp ? reconV : reconU;
+            transforms::invTxfm2dAdd32x32(cDq[comp], &crecon.at(0, 0),
+                                          static_cast<std::uint32_t>(crecon.stride()),
+                                          transforms::TxType::DCT_DCT);
+        }
     }
     } else {
         // ---- M1-a4c: 2x2 of 32x32 inter leaves ---------------------------
