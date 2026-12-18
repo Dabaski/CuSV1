@@ -50,3 +50,22 @@ add_subdirectory(tools/bench)
 # committed golden-gate infrastructure - regenerates
 # expected_primitives.txt; see tools/golden_gen/README.md
 add_subdirectory(tools/golden_gen)
+
+# ---------------------------------------------------------------------------
+# Checkpoint 6 packaging (P6): install the CLI, the static libraries and the
+# public C ABI header tree. install() rules do not affect cmake --build or
+# ctest; the targets are defined in the default (BUILD_TESTING=ON) build, so
+# the rules are guarded to match. The version surface is av1_gpu_cli
+# --version (CUSV1_VERSION_* in cusv1/av1_gpu_enc.h). CI workflow and CPack
+# are deferred (a bare Windows runner lacks CUDA for the GPU tests - runner
+# strategy decision needed first).
+# ---------------------------------------------------------------------------
+if(BUILD_TESTING)
+  set(AV1_CUSV1_INSTALL_LIBS
+    av1_convolve av1_gpurt av1_filters av1_resize av1_palette av1_utility
+    av1_rc av1_rdo av1_inter av1_picmgmt av1_encoder av1_api av1_transforms
+    av1_intra av1_motion av1_pipeline av1_entropy av1_bitstream av1_analysis)
+  install(TARGETS ${AV1_CUSV1_INSTALL_LIBS} ARCHIVE DESTINATION lib)
+  install(TARGETS av1_gpu_cli RUNTIME DESTINATION bin)
+  install(DIRECTORY src/l20_api/include/cusv1 DESTINATION include)
+endif()
