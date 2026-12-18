@@ -1221,4 +1221,241 @@ void writeInterIntraBlock(AomWriter* w, InterFc* fc, const InterMbMi* mbmi, Bloc
     }
 }
 
+// ---------------------------------------------------------------------------
+// P4-3b: the transform-size / transform-partition writers
+// (entropy_coding.c:4427-4762 + common_utils.c:73-88/:214-237 +
+// inter_prediction.h:289-310, verbatim folds).
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr int kMiSize = 4;  // MI_SIZE (definitions.h)
+
+// common_utils.c:73-88 (verbatim order).
+const TxSize kEbSubTxSizeMap[TX_SIZES_ALL] = {
+    TX_4X4,   TX_4X4,   TX_8X8,   TX_16X16, TX_32X32, TX_4X4,   TX_4X4,
+    TX_8X8,   TX_8X8,   TX_16X16, TX_16X16, TX_32X32, TX_32X32, TX_4X8,
+    TX_8X4,   TX_8X16,  TX_16X8,  TX_16X32, TX_32X16,
+};
+
+// common_utils.c:214-237 (verbatim order).
+const TxSize kBlockSizeToTxSize[BLOCK_SIZES_ALL] = {
+    TX_4X4,   // BLOCK_4X4
+    TX_4X8,   // BLOCK_4X8
+    TX_8X4,   // BLOCK_8X4
+    TX_8X8,   // BLOCK_8X8
+    TX_8X16,  // BLOCK_8X16
+    TX_16X8,  // BLOCK_16X8
+    TX_16X16, // BLOCK_16X16
+    TX_16X32, // BLOCK_16X32
+    TX_32X16, // BLOCK_32X16
+    TX_32X32, // BLOCK_32X32
+    TX_32X64, // BLOCK_32X64
+    TX_64X32, // BLOCK_64X32
+    TX_64X64, // BLOCK_64X64
+    TX_64X64, // BLOCK_64X128
+    TX_64X64, // BLOCK_128X64
+    TX_64X64, // BLOCK_128X128
+    TX_4X16,  // BLOCK_4X16
+    TX_16X4,  // BLOCK_16X4
+    TX_8X32,  // BLOCK_8X32
+    TX_32X8,  // BLOCK_32X8
+    TX_16X64, // BLOCK_16X64
+    TX_64X16, // BLOCK_64X16
+};
+
+// inter_prediction.h:289-300.
+int bsizeToTxSizeCat(BlockSize bsize) {
+    TxSize tx_size = kBlockSizeToTxSize[bsize];
+    int depth = 0;
+    while (tx_size != TX_4X4) {
+        depth++;
+        tx_size = kEbSubTxSizeMap[tx_size];
+    }
+    return depth - 1;
+}
+
+// inter_prediction.h:302-310.
+int bsizeToMaxDepth(BlockSize bsize) {
+    TxSize tx_size = kBlockSizeToTxSize[bsize];
+    int depth = 0;
+    while (depth < kMaxTxDepth && tx_size != TX_4X4) {
+        depth++;
+        tx_size = kEbSubTxSizeMap[tx_size];
+    }
+    return depth;
+}
+
+// entropy_coding.c:4466-4484.
+TxSize getSqrTxSize(int tx_dim) {
+    switch (tx_dim) {
+    case 128:
+    case 64:
+        return TX_64X64;
+    case 32:
+        return TX_32X32;
+    case 16:
+        return TX_16X16;
+    case 8:
+        return TX_8X8;
+    default:
+        return TX_4X4;
+    }
+}
+
+// entropy_coding.c:4575-4583.
+int txSizeToDepth(TxSize tx_size, BlockSize bsize) {
+    TxSize ctx_size = kBlockSizeToTxSize[bsize];
+    int depth = 0;
+    while (tx_size != ctx_size) {
+        depth++;
+        ctx_size = kEbSubTxSizeMap[ctx_size];
+    }
+    return depth;
+}
+
+}  // namespace
+
+int maxBlockWide(const TxfmCtx& xd, BlockSize bsize, int plane) {
+    int max_blocks_wide = blockSizeWide[bsize];
+    if (xd.mb_to_right_edge < 0)
+        max_blocks_wide += xd.mb_to_right_edge >> (3 + !!plane);
+    // block_size_wide >> tx_size_wide_log2[0]; TX_4X4 is 4 px -> log2 2.
+    return max_blocks_wide >> 2;
+}
+
+int maxBlockHigh(const TxfmCtx& xd, BlockSize bsize, int plane) {
+    int max_blocks_high = blockSizeHigh[bsize];
+    if (xd.mb_to_bottom_edge < 0)
+        max_blocks_high += xd.mb_to_bottom_edge >> (3 + !!plane);
+    return max_blocks_high >> 2;
+}
+
+void txfmPartitionUpdate(std::uint8_t* above_ctx, std::uint8_t* left_ctx, TxSize tx_size,
+                         TxSize txb_size) {
+    const BlockSize bsize = txsizeToBsize[txb_size];
+    const int bh = blockSizeHigh[bsize] >> 2;  // mi_size_high
+    const int bw = blockSizeWide[bsize] >> 2;  // mi_size_wide
+    const int txw = txSizeWide[tx_size];
+    const int txh = txSizeHigh[tx_size];
+    for (int i = 0; i < bh; ++i) left_ctx[i] = (std::uint8_t)txh;
+    for (int i = 0; i < bw; ++i) above_ctx[i] = (std::uint8_t)txw;
+}
+
+int txfmPartitionContext(const std::uint8_t* above_ctx, const std::uint8_t* left_ctx,
+                         BlockSize bsize, TxSize tx_size) {
+    const int txw = txSizeWide[tx_size];
+    const int txh = txSizeHigh[tx_size];
+    const int above = *above_ctx < txw;
+    const int left = *left_ctx < txh;
+    int category = kTxFmPartitionContexts;
+    if (tx_size == TX_4X4) return 0;
+    const int max_dim =
+        blockSizeWide[bsize] > blockSizeHigh[bsize] ? blockSizeWide[bsize] : blockSizeHigh[bsize];
+    const TxSize max_tx_size = getSqrTxSize(max_dim);
+    if (max_tx_size >= TX_8X8) {
+        category = (txsizeSqrUpMap[tx_size] != max_tx_size && max_tx_size > TX_8X8) +
+                   (TX_SIZES - 1 - max_tx_size) * 2;
+    }
+    return category * 3 + above + left;
+}
+
+void writeTxSizeVartx(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
+                      int txDepth, TxSize tx_size, int depth, int blkRow, int blkCol) {
+    const int max_blocks_high = maxBlockHigh(xd, bsize, 0);
+    const int max_blocks_wide = maxBlockWide(xd, bsize, 0);
+    if (blkRow >= max_blocks_high || blkCol >= max_blocks_wide) return;
+    if (depth == 2 /* MAX_VARTX_DEPTH */) {
+        txfmPartitionUpdate(xd.above + blkCol, xd.left + blkRow, tx_size, tx_size);
+        return;
+    }
+    const int ctx = txfmPartitionContext(xd.above + blkCol, xd.left + blkRow, bsize, tx_size);
+    const int write_txfm_partition = (tx_size == txDepthToTxSize[txDepth][bsize]);
+    if (write_txfm_partition) {
+        odEcWriteSymbol(w, 0, fc->txfm_partition_cdf[ctx], 2);
+        txfmPartitionUpdate(xd.above + blkCol, xd.left + blkRow, tx_size, tx_size);
+    } else {
+        const TxSize sub_txs = kEbSubTxSizeMap[tx_size];
+        const int bsw = ebTxSizeWideUnit[sub_txs];
+        const int bsh = ebTxSizeHighUnit[sub_txs];
+        odEcWriteSymbol(w, 1, fc->txfm_partition_cdf[ctx], 2);
+        if (sub_txs == TX_4X4) {
+            txfmPartitionUpdate(xd.above + blkCol, xd.left + blkRow, sub_txs, tx_size);
+            return;
+        }
+        for (int row = 0; row < ebTxSizeHighUnit[tx_size]; row += bsh) {
+            for (int col = 0; col < ebTxSizeWideUnit[tx_size]; col += bsw) {
+                writeTxSizeVartx(w, fc, xd, bsize, txDepth, sub_txs, depth + 1, blkRow + row,
+                                 blkCol + col);
+            }
+        }
+    }
+}
+
+void setTxfmCtxs(TxSize tx_size, int n8w, int n8h, int skip, std::uint8_t* above_ctx,
+                 std::uint8_t* left_ctx) {
+    int bw = txSizeWide[tx_size];
+    int bh = txSizeHigh[tx_size];
+    if (skip) {
+        bw = n8w * kMiSize;
+        bh = n8h * kMiSize;
+    }
+    for (int i = 0; i < n8w; ++i) above_ctx[i] = (std::uint8_t)bw;
+    for (int i = 0; i < n8h; ++i) left_ctx[i] = (std::uint8_t)bh;
+}
+
+int getTxSizeContext(const TxfmCtx& xd, BlockSize bsize, int upAvailable, int leftAvailable,
+                     const InterMbMi* aboveMi, BlockSize aboveBsize, const InterMbMi* leftMi,
+                     BlockSize leftBsize) {
+    const TxSize max_tx_size = kBlockSizeToTxSize[bsize];
+    const int max_tx_wide = txSizeWide[max_tx_size];
+    const int max_tx_high = txSizeHigh[max_tx_size];
+    int above = xd.above[0] >= max_tx_wide;
+    int left = xd.left[0] >= max_tx_high;
+    if (upAvailable) {
+        if (isInterBlock(aboveMi)) {
+            above = blockSizeWide[aboveBsize] >= max_tx_wide;
+        }
+    }
+    if (leftAvailable) {
+        if (isInterBlock(leftMi)) {
+            left = blockSizeHigh[leftBsize] >= max_tx_high;
+        }
+    }
+    if (upAvailable && leftAvailable) return above + left;
+    if (upAvailable) return above;
+    if (leftAvailable) return left;
+    return 0;
+}
+
+void writeSelectedTxSize(AomWriter* w, InterFc* fc, BlockSize bsize, TxSize tx_size,
+                         int tx_size_ctx) {
+    if (bsize <= BLOCK_4X4) return;  // block_signals_txsize
+    const int depth = txSizeToDepth(tx_size, bsize);
+    const int max_depths = bsizeToMaxDepth(bsize);
+    const int tx_size_cat = bsizeToTxSizeCat(bsize);
+    odEcWriteSymbol(w, depth, fc->tx_size_cdf[tx_size_cat][tx_size_ctx], max_depths + 1);
+}
+
+void codeTxSizeInter(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize, int txDepth,
+                     int skip, int n8w, int n8h, int txModeSelect) {
+    const int is_inter_tx = 1;
+    const TxSize tx_size = txDepthToTxSize[txDepth][bsize];
+    // av1_code_tx_size gate: TX_MODE_SELECT && block_signals_txsize(bsize) &&
+    // !(is_inter_tx && skip); lossless is not wired (P4-9).
+    if (txModeSelect && bsize > BLOCK_4X4 && !(is_inter_tx && skip)) {
+        const TxSize max_tx_size = kBlockSizeToTxSize[bsize];
+        const int txbh = ebTxSizeHighUnit[max_tx_size];
+        const int txbw = ebTxSizeWideUnit[max_tx_size];
+        const int width = blockSizeWide[bsize] >> 2;
+        const int height = blockSizeHigh[bsize] >> 2;
+        for (int idy = 0; idy < height; idy += txbh) {
+            for (int idx = 0; idx < width; idx += txbw) {
+                writeTxSizeVartx(w, fc, xd, bsize, txDepth, max_tx_size, 0, idy, idx);
+            }
+        }
+    } else {
+        setTxfmCtxs(tx_size, n8w, n8h, skip && is_inter_tx, xd.above, xd.left);
+    }
+}
+
 }  // namespace entropy

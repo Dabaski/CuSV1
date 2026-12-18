@@ -514,6 +514,89 @@ void writeCompoundMode(AomWriter* w, InterFc* fc, const InterMbD* xd, const Inte
 void writeInterIntraBlock(AomWriter* w, InterFc* fc, const InterMbMi* mbmi, BlockSize bsize,
                           int enableInterintraCompound);
 
+// == P4-3b: the transform-size / transform-partition symbol writers ==
+// Reference entropy_coding.c:4427-4480 (max_block_wide/high,
+// txfm_partition_update, get_sqr_tx_size, txfm_partition_context),
+// :4510-4555 (write_tx_size_vartx), :4620-4662 (write_selected_tx_size),
+// :4663-4722 (av1_code_tx_size), :4740-4762 (code_tx_size), and
+// common_utils.c:73-88 / :214-237 (eb_sub_tx_size_map, blocksize_to_txsize)
+// plus inter_prediction.h:289-310 (bsize_to_tx_size_cat /
+// bsize_to_max_depth) - all verbatim folds. l7 cannot link l6/l16's
+// duplicates of the two tables, so the tables live in inter_symbols.cpp.
+//
+// Units and edge arithmetic match the reference: `above`/`left` point at
+// the block origin in the tile's per-mi transform-context arrays (uint8_t
+// per 4-pixel mi unit, NEIGHBOR_ARRAY_INVALID = 0xFF at frame/tile start);
+// blkRow/blkCol are mi units; mbToRightEdge/mbToBottomEdge are the
+// MacroBlockD 1/8-pel edge fields (0 or negative; set_mi_row_col:
+// -((mi_cols - bw - mi_col) * 4) * 8), so maxBlockWide/High fold the
+// frame-edge clamp exactly like the reference.
+//
+// The reference call sites (write_modes_b :5369-5379, av1_code_tx_size):
+// tx-size symbols are emitted ONLY when the frame header's tx_mode is
+// TX_MODE_SELECT (tx_mode_select = 1); with TX_MODE_LARGEST the else arm
+// only runs setTxfmCtxs. codeTxSizeInter covers the inter arm of
+// av1_code_tx_size; writeSelectedTxSize + getTxSizeContext cover the intra
+// arm (av1_code_tx_size's intra branch also calls setTxfmCtxs afterwards).
+// Lossless segments are not wired (P4-9); callers are non-lossless.
+struct TxfmCtx {
+    std::uint8_t* above;             // xd->above_txfm_context + blk_col
+    std::uint8_t* left;              // xd->left_txfm_context + blk_row
+    std::int32_t mb_to_right_edge;   // 1/8-pel, 0 or negative
+    std::int32_t mb_to_bottom_edge;  // 1/8-pel, 0 or negative
+};
+
+// entropy_coding.c:4427-4447: max_block_wide/high (plane 0 = luma).
+int maxBlockWide(const TxfmCtx& xd, BlockSize bsize, int plane);
+int maxBlockHigh(const TxfmCtx& xd, BlockSize bsize, int plane);
+
+// entropy_coding.c:4449-4464: write the TU extent (in mi units) into the
+// above/left context arrays. txb_size is the parent TU size (the tile of
+// the array extent; txsize_to_bsize[txb_size]).
+void txfmPartitionUpdate(std::uint8_t* above_ctx, std::uint8_t* left_ctx, TxSize tx_size,
+                         TxSize txb_size);
+
+// entropy_coding.c:4486-4508: category*3 + above + left (TXFM_PARTITION_
+// CONTEXTS = 21). TX_4X4 returns 0 (dummy, never coded).
+int txfmPartitionContext(const std::uint8_t* above_ctx, const std::uint8_t* left_ctx,
+                         BlockSize bsize, TxSize tx_size);
+
+// entropy_coding.c:4510-4553: recursive variable-TX-tree writer. depth
+// starts at 0; blkRow/blkCol are mi units; txDepth is mbmi->block_mi.tx_depth.
+// The recursion descends with depth+1 and sub_txs; at MAX_VARTX_DEPTH it
+// only updates the contexts. Emits txfm_partition_cdf[ctx] symbols: 0 at a
+// TU that reaches tx_depth_to_tx_size[txDepth][bsize], 1 at a split.
+void writeTxSizeVartx(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
+                      int txDepth, TxSize tx_size, int depth, int blkRow, int blkCol);
+
+// entropy_coding.c:4555-4573: set_txfm_ctx/set_txfm_ctxs. With skip the
+// context extent is the block's n8w/n8h mi extent * MI_SIZE.
+void setTxfmCtxs(TxSize tx_size, int n8w, int n8h, int skip, std::uint8_t* above_ctx,
+                 std::uint8_t* left_ctx);
+
+// entropy_coding.c:4585-4618: get_tx_size_context (above/left inter
+// neighbours override the txfm-context byte with their block extent key).
+// `aboveMi`/`leftMi` are only read when the corresponding availability is
+// set; their bsize comes from the mbmi carriers the caller read.
+int getTxSizeContext(const TxfmCtx& xd, BlockSize bsize, int upAvailable, int leftAvailable,
+                     const InterMbMi* aboveMi, BlockSize aboveBsize, const InterMbMi* leftMi,
+                     BlockSize leftBsize);
+
+// entropy_coding.c:4620-4640: write_selected_tx_size. The gate sits at
+// block_signals_txsize(bsize) (bsize > BLOCK_4X4); caller passes the
+// getTxSizeContext result. Depth symbol at tx_size_cdf[cat][ctx] with
+// alphabet maxDepths + 1.
+void writeSelectedTxSize(AomWriter* w, InterFc* fc, BlockSize bsize, TxSize tx_size,
+                         int tx_size_ctx);
+
+// entropy_coding.c:4663-4722: av1_code_tx_size. txModeSelect mirrors the
+// frame-header tx_mode == TX_MODE_SELECT gate; bsize > BLOCK_4X4 is folded
+// in; skip is the block's skip flag (inter+skip emits no tx-size symbols,
+// only setTxfmCtxs with the skip extent). n8w/n8h are the block's mi
+// extents (xd->n8_w/n8_h).
+void codeTxSizeInter(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsize,
+                     int txDepth, int skip, int n8w, int n8h, int txModeSelect);
+
 // initDefaultInterFrameContext - the inter surface's COPY_CDF extract of
 // svt_aom_init_mode_probs (cabac_context_model.c:734-:788): fills the
 // InterFc families with the default tables (newmv/zeromv/refmv/drl/

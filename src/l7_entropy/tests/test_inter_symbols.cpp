@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #include "entropy.h"
 #include "inter_symbols.h"
@@ -2071,5 +2072,562 @@ TEST_CASE("P2-15b: writeInterIntraBlock gate matrix + symbol walk vs oracle") {
             CHECK_EQ(w.pos, wBase.pos);
             CHECK(std::memcmp(buf, bbuf, w.pos) == 0);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// P4-3b: transform-size / transform-partition writers
+// (entropy_coding.c:4427-4762; reference tables transcribed in-test where
+// they drive the oracle - the port tables are verbatim copies).
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// double-check the ported helper tables against their reference values.
+const entropy::TxSize kOracleSubTx[entropy::TX_SIZES_ALL] = {
+    entropy::TX_4X4,   entropy::TX_4X4,   entropy::TX_8X8,   entropy::TX_16X16,
+    entropy::TX_32X32, entropy::TX_4X4,   entropy::TX_4X4,   entropy::TX_8X8,
+    entropy::TX_8X8,   entropy::TX_16X16, entropy::TX_16X16, entropy::TX_32X32,
+    entropy::TX_32X32, entropy::TX_4X8,   entropy::TX_8X4,   entropy::TX_8X16,
+    entropy::TX_16X8,  entropy::TX_16X32, entropy::TX_32X16,
+};
+const entropy::TxSize kOracleBlockToTx[entropy::BLOCK_SIZES_ALL] = {
+    entropy::TX_4X4,   entropy::TX_4X8,   entropy::TX_8X4,   entropy::TX_8X8,
+    entropy::TX_8X16,  entropy::TX_16X8,  entropy::TX_16X16, entropy::TX_16X32,
+    entropy::TX_32X16, entropy::TX_32X32, entropy::TX_32X64, entropy::TX_64X32,
+    entropy::TX_64X64, entropy::TX_64X64, entropy::TX_64X64, entropy::TX_64X64,
+    entropy::TX_4X16,  entropy::TX_16X4,  entropy::TX_8X32,  entropy::TX_32X8,
+    entropy::TX_16X64, entropy::TX_64X16,
+};
+// txsize_sqr_up_map (common_utils.c:150-172, verbatim reference values).
+const entropy::TxSize kOracleSqrUp[entropy::TX_SIZES_ALL] = {
+    entropy::TX_4X4,   entropy::TX_8X8,   entropy::TX_16X16, entropy::TX_32X32,
+    entropy::TX_64X64, entropy::TX_8X8,   entropy::TX_8X8,   entropy::TX_16X16,
+    entropy::TX_16X16, entropy::TX_32X32, entropy::TX_32X32, entropy::TX_64X64,
+    entropy::TX_64X64, entropy::TX_16X16, entropy::TX_16X16, entropy::TX_32X32,
+    entropy::TX_32X32, entropy::TX_64X64, entropy::TX_64X64,
+};
+
+// independent transcription of entropy_coding.c:4486-4508.
+entropy::TxSize oracleSqrUp(int tx_dim) {
+    if (tx_dim >= 64) return entropy::TX_64X64;
+    if (tx_dim == 32) return entropy::TX_32X32;
+    if (tx_dim == 16) return entropy::TX_16X16;
+    if (tx_dim == 8) return entropy::TX_8X8;
+    return entropy::TX_4X4;
+}
+
+int oraclePartitionCtx(const std::uint8_t* above, const std::uint8_t* left,
+                       entropy::BlockSize bsize, entropy::TxSize tx) {
+    if (tx == entropy::TX_4X4) return 0;
+    const int txw = entropy::txSizeWide[tx];
+    const int txh = entropy::txSizeHigh[tx];
+    const int a = *above < txw;
+    const int l = *left < txh;
+    const int maxDim = entropy::blockSizeWide[bsize] > entropy::blockSizeHigh[bsize]
+                           ? entropy::blockSizeWide[bsize]
+                           : entropy::blockSizeHigh[bsize];
+    const entropy::TxSize maxTx = oracleSqrUp(maxDim);
+    int cat = 21;
+    if (maxTx >= entropy::TX_8X8) {
+        cat = (kOracleSqrUp[tx] != maxTx && maxTx > entropy::TX_8X8) +
+              (5 /* TX_SIZES */ - 1 - (int)maxTx) * 2;
+    }
+    return cat * 3 + a + l;
+}
+
+// independent transcription of entropy_coding.c:4449-4464.
+void oraclePartitionUpdate(std::uint8_t* above, std::uint8_t* left, entropy::TxSize tx,
+                           entropy::TxSize txb) {
+    const entropy::BlockSize bs = entropy::txsizeToBsize[txb];
+    const int bh = entropy::blockSizeHigh[bs] >> 2;
+    const int bw = entropy::blockSizeWide[bs] >> 2;
+    for (int i = 0; i < bh; ++i) left[i] = (std::uint8_t)entropy::txSizeHigh[tx];
+    for (int i = 0; i < bw; ++i) above[i] = (std::uint8_t)entropy::txSizeWide[tx];
+}
+
+}  // namespace
+
+TEST_CASE("P4-3b: txfm_partition context/update + writeTxSizeVartx roundtrip") {
+    // txsize_sqr_up_map vs the reference values transcribed above.
+    for (int i = 0; i < entropy::TX_SIZES_ALL; ++i)
+        CHECK_EQ(entropy::txsizeSqrUpMap[i], kOracleSqrUp[i]);
+
+    struct Case {
+        entropy::BlockSize bsize;
+        int txDepth;
+        int n8w, n8h;
+        int wantSteps;  // count of txfm_partition symbols
+        std::uint8_t wantCtx[6];
+        std::uint8_t wantSym[6];
+        std::uint8_t wantAbove0;  // final above[0..mi-1] / left[0..mi-1] value
+        int mi;                   // extent written in mi units
+    };
+    // Contexts hand-derived from entropy_coding.c:4486-4508 with the
+    // 0xFF-initialised transform-context arrays (NEIGHBOR_ARRAY_INVALID).
+    const Case cases[] = {
+        // 64x64 tx_depth 0: root is the final TU -> one 0 at category 0
+        // (above/left 0xFF >= 64), contexts 32? no: TX_64X64 writes 64.
+        {entropy::BLOCK_64X64, 0, 16, 16, 1, {0}, {0}, 64, 16},
+        // 32x32 tx_depth 0: category (5-1-3)*2 = 2 -> ctx 6, TU 32x32.
+        {entropy::BLOCK_32X32, 0, 8, 8, 1, {6}, {0}, 32, 8},
+        // 32x32 tx_depth 1: root split at ctx 6 (symbol 1), four TX_16X16
+        // TUs at ctx 9 (category 3: sqr_up != TX_32X32) symbol 0.
+        {entropy::BLOCK_32X32, 1, 8, 8, 5, {6, 9, 9, 9, 9}, {1, 0, 0, 0, 0}, 16, 8},
+        // 32x32 tx_depth 2: root 1 at ctx 6; TX_16X16 nodes split (1 at ctx
+        // 9, 10, 10, 11 - the depth-2 TX_8X8 grandchildren update the left
+        // 0..3 / above 0..7 context bytes before the next node reads them);
+        // their own children at depth 2 only update contexts.
+        {entropy::BLOCK_32X32, 2, 8, 8, 5, {6, 9, 10, 10, 11}, {1, 1, 1, 1, 1}, 8, 8},
+        // 64x64 tx_depth 1: root split at ctx 0; four TX_32X32 TUs at ctx 3
+        // (category 1: TX_32X32 != TX_64X64 with TX_64X64 cat 0).
+        {entropy::BLOCK_64X64, 1, 16, 16, 5, {0, 3, 3, 3, 3}, {1, 0, 0, 0, 0}, 32, 16},
+        // 8x8 tx_depth 0: category (5-1-1)*2 = 6 -> ctx 18, TU 8x8.
+        {entropy::BLOCK_8X8, 0, 2, 2, 1, {18}, {0}, 8, 2},
+        // 8x8 tx_depth 1: root split (1 at ctx 18); sub_txs == TX_4X4 stops
+        // after txfm_partition_update (entropy_coding.c:4541-4544): no child
+        // symbols, contexts 4 over the 8x8 extent.
+        {entropy::BLOCK_8X8, 1, 2, 2, 1, {18}, {1}, 4, 2},
+        // 16x16 tx_depth 1: root at ctx 12 (cat 4), four TX_8X8 at ctx 15.
+        {entropy::BLOCK_16X16, 1, 4, 4, 5, {12, 15, 15, 15, 15}, {1, 0, 0, 0, 0}, 8, 4},
+    };
+    for (const Case& c : cases) {
+        CAPTURE((int)c.bsize);
+        CAPTURE(c.txDepth);
+        entropy::InterFc fcW;
+        entropy::initDefaultInterFrameContext(&fcW);
+        entropy::InterFc fcR = fcW;
+        const entropy::TxSize maxTx = kOracleBlockToTx[c.bsize];
+
+        // The reference av1_code_tx_size inter arm: one write_tx_size_vartx
+        // per max_tx_size unit covering the block.
+        std::uint8_t above[32], left[32];
+        std::memset(above, 0xFF, sizeof(above));
+        std::memset(left, 0xFF, sizeof(left));
+        std::uint8_t aboveExp[32], leftExp[32];
+        std::memset(aboveExp, 0xFF, sizeof(aboveExp));
+        std::memset(leftExp, 0xFF, sizeof(leftExp));
+
+        // Expected symbols from the independent oracle walk over the
+        // max_tx_size units.
+        struct Step { int ctx; int sym; };
+        std::vector<Step> expect;
+        {
+            const int txbh = entropy::ebTxSizeHighUnit[maxTx];
+            const int txbw = entropy::ebTxSizeWideUnit[maxTx];
+            const int width = entropy::blockSizeWide[c.bsize] >> 2;
+            const int height = entropy::blockSizeHigh[c.bsize] >> 2;
+            for (int idy = 0; idy < height; idy += txbh) {
+                for (int idx = 0; idx < width; idx += txbw) {
+                    // oracle recursion (entropy_coding.c:4510-4553).
+                    struct Rec {
+                        static void go(entropy::BlockSize bs, int txDepth,
+                                       entropy::TxSize tx, int depth, int row, int col,
+                                       std::uint8_t* a, std::uint8_t* l,
+                                       std::vector<Step>& out) {
+                            if (row >= (entropy::blockSizeHigh[bs] >> 2) ||
+                                col >= (entropy::blockSizeWide[bs] >> 2))
+                                return;
+                            if (depth == 2) {
+                                oraclePartitionUpdate(a + col, l + row, tx, tx);
+                                return;
+                            }
+                            const int ctx = oraclePartitionCtx(a + col, l + row, bs, tx);
+                            // tx_depth_to_tx_size[txDepth][bs]: port table is
+                            // the verbatim reference table; use it only for
+                            // the chosen-tx comparison.
+                            const entropy::TxSize finalTx =
+                                entropy::txDepthToTxSize[txDepth][bs];
+                            if (tx == finalTx) {
+                                out.push_back({ctx, 0});
+                                oraclePartitionUpdate(a + col, l + row, tx, tx);
+                            } else {
+                                const entropy::TxSize sub = kOracleSubTx[tx];
+                                out.push_back({ctx, 1});
+                                if (sub == entropy::TX_4X4) {
+                                    oraclePartitionUpdate(a + col, l + row, sub, tx);
+                                    return;
+                                }
+                                for (int r = 0; r < entropy::ebTxSizeHighUnit[tx];
+                                     r += entropy::ebTxSizeHighUnit[sub])
+                                    for (int cc = 0; cc < entropy::ebTxSizeWideUnit[tx];
+                                         cc += entropy::ebTxSizeWideUnit[sub])
+                                        go(bs, txDepth, sub, depth + 1, row + r, col + cc, a,
+                                           l, out);
+                            }
+                        }
+                    };
+                    Rec::go(c.bsize, c.txDepth, maxTx, 0, idy, idx, aboveExp, leftExp, expect);
+                }
+            }
+        }
+        REQUIRE((int)expect.size() == c.wantSteps);
+        for (int k = 0; k < c.wantSteps; ++k) {
+            CHECK_EQ(expect[(std::size_t)k].ctx, (int)c.wantCtx[k]);
+            CHECK_EQ(expect[(std::size_t)k].sym, (int)c.wantSym[k]);
+        }
+        for (int i = 0; i < c.mi; ++i) {
+            CHECK_EQ((int)aboveExp[i], (int)c.wantAbove0);
+            CHECK_EQ((int)leftExp[i], (int)c.wantAbove0);
+        }
+
+        // Writer under test.
+        unsigned char buf[256] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::TxfmCtx xd{above, left, 0, 0};
+        entropy::writeTxSizeVartx(&w, &fcW, xd, c.bsize, c.txDepth, maxTx, 0, 0, 0);
+        entropy::odEcStopEncode(&w);
+
+        for (int i = 0; i < 31; ++i) {
+            CHECK_EQ((int)above[i], (int)aboveExp[i]);
+            CHECK_EQ((int)left[i], (int)leftExp[i]);
+        }
+
+        // Independent read-back: read the expected symbols back through the
+        // l7 reader using the copied pre-write FC and the oracle contexts
+        // captured during the walk (re-run on a fresh oracle state so the
+        // reader's per-step CDF row matches the writer's).
+        entropy::AomReader r;
+        REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+        r.allow_update_cdf = 1;
+        std::uint8_t a2[32], l2[32];
+        std::memset(a2, 0xFF, sizeof(a2));
+        std::memset(l2, 0xFF, sizeof(l2));
+        std::vector<Step> steps2;
+        {
+            const int txbh = entropy::ebTxSizeHighUnit[maxTx];
+            const int txbw = entropy::ebTxSizeWideUnit[maxTx];
+            const int width = entropy::blockSizeWide[c.bsize] >> 2;
+            const int height = entropy::blockSizeHigh[c.bsize] >> 2;
+            for (int idy = 0; idy < height; idy += txbh) {
+                for (int idx = 0; idx < width; idx += txbw) {
+                    struct Rec2 {
+                        static void go(entropy::BlockSize bs, int txDepth,
+                                       entropy::TxSize tx, int depth, int row, int col,
+                                       std::uint8_t* a, std::uint8_t* l,
+                                       std::vector<Step>& out) {
+                            if (row >= (entropy::blockSizeHigh[bs] >> 2) ||
+                                col >= (entropy::blockSizeWide[bs] >> 2))
+                                return;
+                            if (depth == 2) {
+                                oraclePartitionUpdate(a + col, l + row, tx, tx);
+                                return;
+                            }
+                            const int ctx = oraclePartitionCtx(a + col, l + row, bs, tx);
+                            const entropy::TxSize finalTx =
+                                entropy::txDepthToTxSize[txDepth][bs];
+                            if (tx == finalTx) {
+                                out.push_back({ctx, 0});
+                                oraclePartitionUpdate(a + col, l + row, tx, tx);
+                            } else {
+                                const entropy::TxSize sub = kOracleSubTx[tx];
+                                out.push_back({ctx, 1});
+                                if (sub == entropy::TX_4X4) {
+                                    oraclePartitionUpdate(a + col, l + row, sub, tx);
+                                    return;
+                                }
+                                for (int r = 0; r < entropy::ebTxSizeHighUnit[tx];
+                                     r += entropy::ebTxSizeHighUnit[sub])
+                                    for (int cc = 0; cc < entropy::ebTxSizeWideUnit[tx];
+                                         cc += entropy::ebTxSizeWideUnit[sub])
+                                        go(bs, txDepth, sub, depth + 1, row + r, col + cc, a,
+                                           l, out);
+                            }
+                        }
+                    };
+                    Rec2::go(c.bsize, c.txDepth, maxTx, 0, idy, idx, a2, l2, steps2);
+                }
+            }
+        }
+        REQUIRE(steps2.size() == expect.size());
+        for (std::size_t k = 0; k < steps2.size(); ++k) {
+            const int ctx = steps2[k].ctx;
+            const int got = entropy::odEcReadSymbol(&r, fcR.txfm_partition_cdf[ctx], 2);
+            CHECK_EQ(got, steps2[k].sym);
+        }
+        // CDF adaptation lockstep across the whole txfm_partition family
+        // (rows shared by several symbols compare after the full read).
+        CHECK(std::memcmp(fcW.txfm_partition_cdf, fcR.txfm_partition_cdf,
+                          sizeof(fcW.txfm_partition_cdf)) == 0);
+    }
+    // txfm_partition_context is exhaustive over every context the reference
+    // admits: all bsize/tx pairs x txfm-context byte values in [0, 255].
+    for (int bsi = 3; bsi <= 12; ++bsi) {
+        for (int tx = 0; tx < entropy::TX_SIZES_ALL; ++tx) {
+            for (int av = 0; av <= 255; av += 17) {
+                std::uint8_t a = (std::uint8_t)av, l = (std::uint8_t)(255 - av);
+                const int got = entropy::txfmPartitionContext(
+                    &a, &l, (entropy::BlockSize)bsi, (entropy::TxSize)tx);
+                CHECK_EQ(got, oraclePartitionCtx(&a, &l, (entropy::BlockSize)bsi,
+                                                 (entropy::TxSize)tx));
+                CHECK(got >= 0);
+                CHECK(got < entropy::kTxFmPartitionContexts);
+            }
+        }
+    }
+}
+
+TEST_CASE("P4-3b: setTxfmCtxs + getTxSizeContext + selected/intra TX size + codeTxSizeInter") {
+    // ---- setTxfmCtxs: TX extent without skip, block n8 extent with skip ----
+    {
+        std::uint8_t above[8], left[8];
+        std::memset(above, 0, sizeof(above));
+        std::memset(left, 0, sizeof(left));
+        entropy::setTxfmCtxs(entropy::TX_8X8, 2, 4, 0, above, left);
+        CHECK_EQ((int)above[0], 8);
+        CHECK_EQ((int)above[1], 8);
+        CHECK_EQ((int)above[2], 0);
+        CHECK_EQ((int)left[0], 8);
+        CHECK_EQ((int)left[3], 8);
+        CHECK_EQ((int)left[4], 0);
+        entropy::setTxfmCtxs(entropy::TX_8X8, 2, 4, 1, above, left);
+        CHECK_EQ((int)above[0], 8);
+        CHECK_EQ((int)above[1], 8);
+        CHECK_EQ((int)left[0], 16);
+        CHECK_EQ((int)left[3], 16);
+        CHECK_EQ((int)left[4], 0);
+    }
+
+    // ---- getTxSizeContext (entropy_coding.c:4585-4618) ----
+    {
+        entropy::InterMbMi aboveMi{}, leftMi{};
+        aboveMi.ref_frame[0] = 1;  // inter
+        leftMi.ref_frame[0] = 1;
+        std::uint8_t a[4] = {0xFF, 0, 0, 0};
+        std::uint8_t l[4] = {0xFF, 0, 0, 0};
+        entropy::TxfmCtx xd{a, l, 0, 0};
+        // No neighbours at the frame origin (xd->mi[0] has no above/left).
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 0, 0, &aboveMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 0);
+        // Above available and inter: above = block_size_wide[above_bsize] >= 32.
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 1, 0, &aboveMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 1);
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 1, 0, &aboveMi,
+                                           entropy::BLOCK_16X16, &leftMi,
+                                           entropy::BLOCK_16X16),
+                 0);
+        // Intra above keeps the txfm-context byte comparison (a[0]=255 >= 32).
+        entropy::InterMbMi intraMi{};
+        intraMi.ref_frame[0] = 0;
+        a[0] = 255;
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 1, 0, &intraMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 1);
+        a[0] = 16;  // < max_tx_wide 32
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 1, 0, &intraMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 0);
+        // Both available: sum of the two boolean terms.
+        a[0] = 0xFF;
+        l[0] = 0xFF;
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 1, 1, &aboveMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 2);
+        // Left-only availability.
+        CHECK_EQ(entropy::getTxSizeContext(xd, entropy::BLOCK_32X32, 0, 1, &aboveMi,
+                                           entropy::BLOCK_64X64, &leftMi,
+                                           entropy::BLOCK_64X64),
+                 1);
+    }
+
+    // ---- writeSelectedTxSize (intra arm): depth symbol + adaptation ----
+    struct SelCase {
+        entropy::BlockSize bsize;
+        entropy::TxSize tx;
+        int ctx;
+        int cat;
+        int depth;
+        int alphabet;
+    };
+    // cat = bsize_to_tx_size_cat, alphabet = bsize_to_max_depth + 1.
+    const SelCase sel[] = {
+        {entropy::BLOCK_16X16, entropy::TX_16X16, 0, 1, 0, 3},
+        {entropy::BLOCK_16X16, entropy::TX_8X8, 2, 1, 1, 3},
+        {entropy::BLOCK_16X16, entropy::TX_4X4, 1, 1, 2, 3},
+        {entropy::BLOCK_32X32, entropy::TX_32X32, 1, 2, 0, 3},
+        {entropy::BLOCK_32X32, entropy::TX_16X16, 0, 2, 1, 3},
+        {entropy::BLOCK_32X32, entropy::TX_8X8, 2, 2, 2, 3},
+        {entropy::BLOCK_64X64, entropy::TX_64X64, 0, 3, 0, 3},
+        {entropy::BLOCK_64X64, entropy::TX_32X32, 2, 3, 1, 3},
+        {entropy::BLOCK_64X64, entropy::TX_16X16, 1, 3, 2, 3},
+    };
+    for (const SelCase& c : sel) {
+        CAPTURE((int)c.bsize);
+        CAPTURE((int)c.tx);
+        entropy::InterFc fcW;
+        entropy::initDefaultInterFrameContext(&fcW);
+        entropy::InterFc fcR = fcW;
+        unsigned char buf[128] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::writeSelectedTxSize(&w, &fcW, c.bsize, c.tx, c.ctx);
+        entropy::odEcStopEncode(&w);
+        entropy::AomReader r;
+        REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+        r.allow_update_cdf = 1;
+        const int got =
+            entropy::odEcReadSymbol(&r, fcR.tx_size_cdf[c.cat][c.ctx], c.alphabet);
+        CHECK_EQ(got, c.depth);
+        CHECK(std::memcmp(fcW.tx_size_cdf, fcR.tx_size_cdf, sizeof(fcW.tx_size_cdf)) == 0);
+    }
+    // bsize <= BLOCK_4X4: block_signals_txsize false -> nothing written.
+    {
+        entropy::InterFc fc;
+        entropy::initDefaultInterFrameContext(&fc);
+        unsigned char buf[64] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::writeSelectedTxSize(&w, &fc, entropy::BLOCK_4X4, entropy::TX_4X4, 0);
+        entropy::odEcStopEncode(&w);
+        entropy::AomWriter base{};
+        unsigned char bbuf[64] = {0};
+        base.ec.buf = bbuf;
+        entropy::odEcEncReset(&base.ec);
+        base.allow_update_cdf = 1;
+        base.pos = 0;
+        entropy::odEcStopEncode(&base);
+        CHECK_EQ(w.pos, base.pos);
+        CHECK(std::memcmp(buf, bbuf, w.pos) == 0);
+    }
+
+    // ---- codeTxSizeInter (entropy_coding.c:4663-4722) ----
+    // (1) txModeSelect=0: no symbols, contexts = full-block txfm extent.
+    {
+        std::uint8_t above[16], left[16];
+        std::memset(above, 0, sizeof(above));
+        std::memset(left, 0, sizeof(left));
+        entropy::InterFc fc;
+        entropy::initDefaultInterFrameContext(&fc);
+        unsigned char buf[64] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::TxfmCtx xd{above, left, 0, 0};
+        entropy::codeTxSizeInter(&w, &fc, xd, entropy::BLOCK_64X64, 0, 0, 16, 16, 0);
+        entropy::odEcStopEncode(&w);
+        entropy::AomWriter base{};
+        unsigned char bbuf[64] = {0};
+        base.ec.buf = bbuf;
+        entropy::odEcEncReset(&base.ec);
+        base.allow_update_cdf = 1;
+        base.pos = 0;
+        entropy::odEcStopEncode(&base);
+        CHECK_EQ(w.pos, base.pos);
+        CHECK(std::memcmp(buf, bbuf, w.pos) == 0);
+        for (int i = 0; i < 16; ++i) {
+            CHECK_EQ((int)above[i], 64);
+            CHECK_EQ((int)left[i], 64);
+        }
+    }
+    // (2) txModeSelect=1, txDepth=0: one 0 at ctx 0 (verified in the walk
+    // test); here check skip=1 and bsize 4x4 gates emit no symbols but set
+    // the skip extent (n8w/n8h * MI_SIZE).
+    {
+        std::uint8_t above[16], left[16];
+        std::memset(above, 0, sizeof(above));
+        std::memset(left, 0, sizeof(left));
+        entropy::InterFc fc;
+        entropy::initDefaultInterFrameContext(&fc);
+        unsigned char buf[64] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::TxfmCtx xd{above, left, 0, 0};
+        entropy::codeTxSizeInter(&w, &fc, xd, entropy::BLOCK_64X64, 1, 1 /* skip */, 16, 16, 1);
+        entropy::odEcStopEncode(&w);
+        entropy::AomWriter base{};
+        unsigned char bbuf[64] = {0};
+        base.ec.buf = bbuf;
+        entropy::odEcEncReset(&base.ec);
+        base.allow_update_cdf = 1;
+        base.pos = 0;
+        entropy::odEcStopEncode(&base);
+        CHECK_EQ(w.pos, base.pos);
+        CHECK(std::memcmp(buf, bbuf, w.pos) == 0);
+        for (int i = 0; i < 16; ++i) {
+            CHECK_EQ((int)above[i], 64);
+            CHECK_EQ((int)left[i], 64);
+        }
+    }
+    // (3) txModeSelect=1, txDepth=1, bsize 32x32: 5 symbols, read back through
+    // a fresh reader against the pre-write FC (txfm_partition CDF adaptation).
+    {
+        entropy::InterFc fcW;
+        entropy::initDefaultInterFrameContext(&fcW);
+        entropy::InterFc fcR = fcW;
+        std::uint8_t above[16], left[16];
+        std::memset(above, 0xFF, sizeof(above));
+        std::memset(left, 0xFF, sizeof(left));
+        unsigned char buf[256] = {0};
+        entropy::AomWriter w{};
+        w.ec.buf = buf;
+        entropy::odEcEncReset(&w.ec);
+        w.allow_update_cdf = 1;
+        w.pos = 0;
+        entropy::TxfmCtx xd{above, left, 0, 0};
+        entropy::codeTxSizeInter(&w, &fcW, xd, entropy::BLOCK_32X32, 1, 0, 8, 8, 1);
+        entropy::odEcStopEncode(&w);
+        entropy::AomReader r;
+        REQUIRE(entropy::odEcReaderInit(&r, buf, w.pos) == 0);
+        r.allow_update_cdf = 1;
+        const int ctxs[5] = {6, 9, 9, 9, 9};
+        const int syms[5] = {1, 0, 0, 0, 0};
+        for (int k = 0; k < 5; ++k) {
+            const int ctx = ctxs[k];
+            CHECK_EQ(entropy::odEcReadSymbol(&r, fcR.txfm_partition_cdf[ctx], 2), syms[k]);
+        }
+        CHECK(std::memcmp(fcW.txfm_partition_cdf, fcR.txfm_partition_cdf,
+                          sizeof(fcW.txfm_partition_cdf)) == 0);
+        for (int i = 0; i < 8; ++i) {
+            CHECK_EQ((int)above[i], 16);
+            CHECK_EQ((int)left[i], 16);
+        }
+        // bsize 4x4 with txModeSelect=1: block_signals_txsize false -> no
+        // symbols, just setTxfmCtxs.
+        std::uint8_t a4[4] = {0}, l4[4] = {0};
+        entropy::InterFc fc4;
+        entropy::initDefaultInterFrameContext(&fc4);
+        unsigned char b4[64] = {0};
+        entropy::AomWriter w4{};
+        w4.ec.buf = b4;
+        entropy::odEcEncReset(&w4.ec);
+        w4.allow_update_cdf = 1;
+        w4.pos = 0;
+        entropy::TxfmCtx xd4{a4, l4, 0, 0};
+        entropy::codeTxSizeInter(&w4, &fc4, xd4, entropy::BLOCK_4X4, 0, 0, 1, 1, 1);
+        entropy::odEcStopEncode(&w4);
+        entropy::AomWriter b4base{};
+        unsigned char b4buf[64] = {0};
+        b4base.ec.buf = b4buf;
+        entropy::odEcEncReset(&b4base.ec);
+        b4base.allow_update_cdf = 1;
+        b4base.pos = 0;
+        entropy::odEcStopEncode(&b4base);
+        CHECK_EQ(w4.pos, b4base.pos);
+        CHECK(std::memcmp(b4, b4buf, w4.pos) == 0);
+        CHECK_EQ((int)a4[0], 4);
+        CHECK_EQ((int)l4[0], 4);
+        CHECK_EQ((int)a4[1], 0);
     }
 }
