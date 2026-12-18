@@ -207,6 +207,22 @@ Mode-decision/composition remain project-defined policy.
     out of range); 939^0x04 -> frame 1 dropped; 943^0x10 -> frame 1
     dropped; 940^0x20 -> both decoders 12,288 B, F1 4,881/6,144 differ. The
     nine older inter gates and the nine keyframe artifacts are unchanged.
+- **Inter searched IFS switchable-filter stream, artifact F1 (P2-15a,
+    2026-12-17): content 1:1, 6/6 planes.**
+    `structural_inter_search64_ifs.obu` (234 B: 2 frames; F0 = CS4 keyframe;
+    F1 = CS4-shift fixture with `enableIfs=1`; TD + multi SPS `...98 30 21`
+    + CS4 key OBU 149 B payload + TD + inter OBU `0x41` = 65 B = 11-byte
+    switchable header `30 e0 20 00 00 6d 90 00 00 02 00` + 54-byte tile;
+    chosen packs EIGHTAP_SMOOTH/EIGHTAP_SMOOTH 65537 on all four leaves; 4
+    dtrace7 rows / 7 candidates). Decodes under ffmpeg to 12,288 B = 2
+    frames: 6/6 planes 0 differing vs the committed `inter_search64_ifs_
+    recon.raw` (12,288 B); libaom-av1 cross-decode 12,288 B, 0/12,288
+    differing. Gate: `tools/verify_decode4.ps1 -InterSearchF 64`. Mutations:
+    omit `writeMbInterpFilter` -> l19 REQUIRE 233 != 234, both decoders drop
+    F1; header filter forced 0 -> both decoders drop F1; emit symbol 0 while
+    predicting SMOOTH -> F1 1,297/6,144 differ (F0 0/6,144); SPS/inter
+    header flag bits pinned by l8. The ten older inter gates and the nine
+    keyframe artifacts are unchanged.
 - **ffmpeg version correction (2026-12-17, measured at `36d760e`).** The
     ffmpeg on PATH on this machine is **8.0.1-full_build-www.gyan.dev**
     (libdav1d default decoder), not the 8.1.2 that earlier entries in this
@@ -636,7 +652,7 @@ re-measured 2026-11-01.
 | c4  | 1:1 (0/4096) | 1:1 (0/1024) | 1:1 (0/1024) | **1:1** | RT21 (`927e697`) |
 
 The five grayscale artifacts are content-1:1 per geometry (the table at
-the top of this file), so the committed artifact set is NINETEEN .obu files
+the top of this file), so the committed artifact set is TWENTY .obu files
 (nine keyframes + `structural_inter_64.obu` + `structural_inter_64_g32.obu`,
 the two forced-inter 2-frame streams, + `structural_inter_search64.obu`,
 the P2-10b searched-decision 2-frame stream, + `structural_inter_search64_g32.obu`,
@@ -647,12 +663,13 @@ stream, + `structural_inter_search64_obmc.obu`, the P2-13a 2-frame OBMC
 motion-mode stream, + `structural_inter_search64_warped.obu`, the P2-13b
 2-frame WARPED stream, + `structural_inter_search64_gm.obu`, the P2-14a
 2-frame GLOBALMV stream, + `structural_inter_search64_gm_rot.obu`, the
-P2-14b 2-frame ROTZOOM GM stream; plus their committed recons
+P2-14b 2-frame ROTZOOM GM stream, + `structural_inter_search64_ifs.obu`,
+the P2-15a 2-frame IFS switchable-filter stream; plus their committed recons
 `inter_search64_recon.raw`, `inter_search64_g32_recon.raw`,
 `inter_search64_compound_recon.raw`, `inter_search64_masked_recon.raw`,
 `inter_search64_obmc_recon.raw` and `inter_search64_warped_recon.raw`
 (6,144 B each) and `inter_search64_gm_recon.raw` / `inter_search64_gm_rot_
-recon.raw` (12,288 B hash-keyframe + inter)),
+recon.raw` / `inter_search64_ifs_recon.raw` (12,288 B hash-keyframe + inter)),
 all content-1:1 on every plane/frame.
 
 **Full-plane color conformance is 4/4, CLOSED at `927e697`.** c8 went from

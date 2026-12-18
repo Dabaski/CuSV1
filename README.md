@@ -29,7 +29,7 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Nineteen committed `.obu` artifacts - nine
+filtering and utility modules. Twenty committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
@@ -59,8 +59,11 @@ frame, GM LAST TRANSLATION header, TL GLOBALMV, its committed recon
 `inter_search64_gm_recon.raw`, 12,288 B), and the decoded ROTZOOM GM +
 shear-quad GLOBALMV stream (`structural_inter_search64_gm_rot.obu`, 1,724 B:
 hash keyframe + rotated F1, four GLOBALMV leaves with shear prediction,
-19-byte V6 GM header, its committed recon `inter_search64_gm_rot_recon.raw`)
--
+19-byte V6 GM header, its committed recon `inter_search64_gm_rot_recon.raw`),
+and the decoded IFS switchable-filter stream
+(`structural_inter_search64_ifs.obu`, 234 B: CS4 keyframe + CS4-shift F1,
+switchable filter header, chosen EIGHTAP_SMOOTH packs, its committed recon
+`inter_search64_ifs_recon.raw`) -
 have decoder conformance results recorded in the
 [conformance matrix](docs/decode_conformance.md).
 
@@ -88,10 +91,11 @@ motion-mode artifact D (`structural_inter_search64_obmc.obu`,
 WARPED artifact D2 (`-InterSearchW 64` gate 6/6 planes), GLOBALMV artifact E
 (`-InterSearchG 64` gate 6/6 planes, libaom cross-decode) and ROTZOOM GM
 artifact E2 (`-InterSearchG2 64` gate 6/6 planes, libaom cross-decode), and
-the compiled-SVT DIFFWTD mask_type oracle. The
+the IFS artifact F1 (`-InterSearchF 64` gate 6/6 planes, libaom
+cross-decode), and the compiled-SVT DIFFWTD mask_type oracle. The
 forced-decision M1 spine is closed and P2/M2 searched-ME parity is in
-progress (P2-1..P2-14b landed of P2-1..P2-16; AFFINE GLOBALMV, inter-intra/
-IFS pending); it is still a fixed single
+progress (P2-1..P2-15a landed of P2-1..P2-16; AFFINE GLOBALMV and
+inter-intra pending); it is still a fixed single
 decision cell with no full-RD policy, no CLI/ABI/stream output and no
 general encode loop. The
 2026-12-17 direction resets the goal to a full-parity, bit-exact,

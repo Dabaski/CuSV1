@@ -176,6 +176,16 @@
 > 20/20 @ 375.10 s; 19 .obu + 8 raws). Deviations: ROTZOOM only
 > non-translation model end to end; AFFINE and gm_level 5/CORNERS/fast9 not
 > wired; GLOBALMV + ROTZOOM only. Not a coverage ledger move.**
+> **UPDATE 14 (same day): P2-15a 51e0ab7 landed interpolation filter search
+> (IFS) + artifact F1 `structural_inter_search64_ifs.obu` 234 B + 12,288 B
+> recon, -InterSearchF 64 6/6 planes + libaom 0/12,288; 4 dtrace7 rows / 7
+> candidates, expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines;
+> l6 384/384 / 554,731, l8 43/43 / 7,246, l19 27/27 / 83,614; ctest 20/20 @
+> 373.93 s; 20 .obu + 9 raws; M1-M8.** P2-15b inter-intra NOT landed;
+> correction: inter-intra is signalable only for bsize 8x8..32x32, so F2
+> must be a top-left 32x32 leaf; is_interintra_wedge_used(BLOCK_32X32) true
+> -> wedge_interintra flag 0 still emitted; wedge mask family + wedge-arm
+> G2 row remain named gaps. Not a coverage ledger move.
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

@@ -46,14 +46,14 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
 ## Verified milestones
 
 - The project has 20 CTest targets. The full Release suite last measured
-  **20/20 passing on 2026-12-17** at 47a36bb (375.10 s; earlier runs that day
+  **20/20 passing on 2026-12-17** at 51e0ab7 (373.93 s; earlier runs that day
   399.2 s at b702e2e, 380.36 s at d30b405, 386.81 s at fb556f1, 387.69 s at
   0759629, 398.47 s at 1a8579e, 397.36 s at 791343c, 398.00 s at bd6bc12,
   388.65 s at 87ab7cf, 373.21 s at 5b0cf6a, 374.30 s at 35a6133, 373.74 s at
   7f1d768, 377.10 s at 4e82b00, 373.15 s at b84c009, 377.26 s at 9e16193,
   374.82 s at 36d760e, 373.08 s at 6257c43, 376.80 s at 440d4ce, 373.76 s
   at fe87e45, 373.60 s at c19fbc4, 376.90 s at 092d933, 373.26 s at 3c74270,
-  373.93 s at 2fe6b64, 374.82 s at b19692f;
+  373.93 s at 2fe6b64, 374.82 s at b19692f, 375.10 s at 47a36bb;
   l4_intra 273-287 s, pipeline
   ~73 s, l5_motion ~23 s, l3_transforms ~15 s; the rest <= 1.2 s). The 20th target,
   `l19_encoder`, was added by the 2026-12-10..14 M1 seam commits; docs quoting
@@ -64,7 +64,7 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   frame_obu_v3_inter_g32 29 B, tu_inter64_g32 167 B; the existing 435 lines
   are byte-identical, ecs4_gate.inc 0 diff; the a4b file was 903,164 B / 435
   lines, a4a 886,881 B / 430, and 885,347 B / 427 before that).
-- Nineteen committed structural AV1 artifacts: nine single-frame q100 keyframes
+- Twenty committed structural AV1 artifacts: nine single-frame q100 keyframes
   (five grayscale geometries + four 4:2:0 color geometries) and one two-frame
   forced-decision inter stream (`structural_inter_64.obu`, 198 B, 64x64 4:2:0
   q100, frame 1 = LAST/NEARESTMV/MV=0/skip=0, TX_64X64 luma + TX_32X32
@@ -132,6 +132,12 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs
   `inter_search64_gm_rot_recon.raw`; libaom 0/12,288; new
   `tools/verify_decode4.ps1 -InterSearchG2 64`).
+  Also the decoded IFS switchable-filter stream
+  (`structural_inter_search64_ifs.obu`, 234 B: CS4 keyframe + CS4-shift
+  F1, switchable filter header 11 bytes, dtrace7 4 rows / 7 candidates,
+  chosen packs 65537; ffmpeg -> 12,288 B = 2 frames, 6/6 planes vs
+  `inter_search64_ifs_recon.raw`; libaom 0/12,288; new
+  `tools/verify_decode4.ps1 -InterSearchF 64`).
   ffmpeg on PATH measured 8.0.1-full_build-www.gyan.dev (not the 8.1.2 named
   in earlier entries; all four decode gates re-ran green under 8.0.1). Their
   decoder acceptance and
@@ -359,6 +365,18 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   / 7,169; l19 26/26 / 83,322; ctest 20/20 @ 375.10 s; ten inter decode
   gates + libaom; byte mutations + M5/M6; 19 .obu + 8 raws). Deviations:
   ROTZOOM only (AFFINE/CORNERS/fast9 not wired); GLOBALMV + ROTZOOM only.
+  P2-15a 51e0ab7 landed IFS + artifact F1 (20 files; l8 flags
+  enable_interintra_compound/enable_dual_filter + 11-byte switchable V6
+  header; l6 enableIfs + SWITCHABLE(4) IFS_MDS0 + interpolation_filter_search
+  + y_dequant_qtx rows + current cell mi slot; emission writeMbInterpFilter
+  after motion-mode; l19 encodeSearchedInterIfsFrame; artifact F1 234 B +
+  recon 12,288 B; -InterSearchF 64 6/6 planes + libaom; 4 dtrace7 rows / 7
+  candidates; expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines;
+  l6 384/384 / 554,731; l8 43/43 / 7,246; l19 27/27 / 83,614; ctest 20/20 @
+  373.93 s; 20 .obu + 9 raws; M1-M8). P2-15b inter-intra NOT landed:
+  inter-intra is only signalable for bsize 8x8..32x32, so F2 must be a
+  top-left 32x32 leaf (not 64x64); is_interintra_wedge_used(BLOCK_32X32)
+  true -> wedge_interintra flag 0 still emitted; blueprint recorded.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

@@ -478,6 +478,56 @@ EIGHTAP_REGULAR 64x64 q100 one tile; gm_type_rf0=IDENTITY limitation
 stands (E2 switchable 0); E2 GM header V6-only. P2 remaining: P2-15 (IFS
 first, then inter-intra), P2-16 close.
 
+**P2-15a LANDED (2026-12-17, 51e0ab7):** interpolation filter search (IFS)
++ artifact F1 (20 files). l8 writeSequenceHeaderObuV3/bsf3SequenceHeader
+gain enable_interintra_compound + enable_dual_filter; InterFrameHeaderParams
+interpolationFilter/enableInterintraCompound/enableDualFilter; switchable
+V6 header 11 bytes 30 e0 20 00 00 6d 90 00 00 02 00; SPS ...98 30 21; l8
+43/43 / 7,246. l6 InterDecisionInput.enableIfs; header filter SWITCHABLE(4)
++ IFS_MDS0; interpolation_filter_search inside interPuPredictionAv1; pack
+written back blockMi.interpFilters -> fastCand.interp_filters ->
+trace/grid/ClBlk; switchable rate in svtAomInterFastCost; two missing
+surfaces landed after first-probe SIGSEGV: 8-bit y_dequant_qtx rows from
+l15_rc::dcQuantQtx/acQuantQtx (modelRdForSb IFS reads [baseQIdx][1]) and
+InterCtxXd.mi = current cell slot &l16Grid[miRow*16+miCol] (context indexes
+mi[-1]/mi[-miStride]); l6 384/384 / 554,731. Emission writes
+entropy::writeMbInterpFilter after the motion-mode block; l19
+encodeSearchedInterIfsFrame; l19 27/27 / 83,614. Artifact F1
+structural_inter_search64_ifs.obu 234 B sha256 86FAF15F...AA6460 + recon
+12,288 B sha256 BD54CF5B...76F7; ffmpeg 8.0.1 12,288 B 6/6 planes + libaom
+0/12,288; -InterSearchF 64 PASS 6/6; existing 19 .obu/8 .raw untouched
+(now 20/9). G2 dt7_emit + emit_inter_grid_ifs_decision: 4 dtrace7 rows; 7
+candidates match compiled SVT (leaf0 15,162,044/1,578,508; leaf1 1,448,173;
+leaf2 38,702,863/24,077,855; leaf3 105,159,363/62,121,587; ifsc 3/1/1/1;
+chosen 1/0/1/1; chosen packs 65537 EIGHTAP_SMOOTH/EIGHTAP_SMOOTH);
+expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines, prefix identical,
+sha256 D60A23D9...1F73F1; GATE/p2search unchanged. Mutations M1-M8
+(omitted filter -> F1 dropped; header filter 0 -> F1 dropped; symbol 0 vs
+SMOOTH -> F1 1,297/6,144 differ; enableIfs=0 -> oracle rejects; ifs_level=0
+-> l6 15/265; SPS interintra bit -> l8; header filter regular -> l8 8
+asserts). ctest 20/20 @ 373.93 s. Deviations: single-ref LAST
+2x2-of-32x32 8-bit 4:2:0; enable_dual_filter=0 (one filter symbol per
+leaf, single-direction sets only; 9-set dual arm not exercised); header
+filter only 0 or 4; F1 enable_interintra_compound=0. P2-15b inter-intra NOT
+landed; correction: inter-intra is NOT signalable on 64x64
+(svt_aom_is_interintra_allowed entropy_coding.c:4923-4928 requires bsize
+8x8..32x32; getIiMask(BLOCK_64X64, 0) == nullptr pinned; intrapred_buf
+32*32 per mode) -> F2 = top-left 32x32 leaf; is_interintra_wedge_used(
+BLOCK_32X32) true so wedge_interintra flag 0 still emitted; wedge mask
+family + wedge-arm G2 row remain named gaps. Blueprint: l7 3 default CDFs
+(svt_rdo_gen.c:3894-3915) + InterFc arrays + memcpy + writeInterIntraBlock
+after MV suffix before motion-mode; l6 enableInterintra +
+seqHdr.enableInterintraCompound=1 + initIiMasks + ii controls +
+nsDriverCtxt.ii + runInjection restructure (currently gated on obmcOn && ov;
+TL leaf ov=0) + InterIntraSearchCtx + intrapredBuf 128 for top-left leaf +
+combineInterintra via l17 (mask-based) + MdCand fields + real CDF copies in
+inter_rate_bridge + iiEnabled top-left-only; l19 adapter combineInterintra
+per component mask; driver fixture F1 shift with F1 source =
+(shift(src)+128+1)>>1; header enableInterintraCompound=1 filter regular
+flags 0 (V6 12-byte header, SPS ...9c 30 21); 4 dtrace8 rows; artifact
+structural_inter_search64_interintra.obu + recon; -InterSearchII 64. P2
+remaining: P2-15b, P2-16 close.
+
 **P2-13b + P2-14a LANDED (2026-12-17):** 2fe6b64 warped motion
 (WARPED_CAUSAL injection/refinement, 3-way motion_mode_cdf emission, warp
 prediction, artifact D2 structural_inter_search64_warped.obu 301 B sha256

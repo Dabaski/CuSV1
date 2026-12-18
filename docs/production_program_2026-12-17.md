@@ -36,9 +36,9 @@ Goal: a full-parity, bit-exact, production-ready AV1 encoder.
 | WIRED SHARE | 44.2% (49,240 / 111,418) | covered lines in areas wired into the emission |
 | INDEPENDENCE | 19 / 114 test files | tests with a golden/committed oracle; 114/114 mutation-audited as of 2026-11-15 |
 | Gap classification | 38,394 uncovered = 14,399 identified unported (2,164 wall + 12,235 portable, parity-required) + 5,337 accounting/header residual + 18,658 other itemized wall/park | see `docs/coverage_reset2_2026-12-17.md` and `docs/gap_itemization_2026-12-17.md` |
-| ctest | 20/20 passed, 375.10 s | target #20 = l19_encoder; measured at 47a36bb |
+| ctest | 20/20 passed, 373.93 s | target #20 = l19_encoder; measured at 51e0ab7 |
 | GATE | 920,805 B, 442 lines, diff 0 | `tools/golden_gen/expected_primitives.txt`; +17,641 B / +7 lines from M1-a4c (a4b +16,283 B / +5, a4a +1,534 B / +3) |
-| Decoder conformance | 19 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1) + `structural_inter_search64_warped.obu` (301 B, P2-13b decoded WARPED stream, 89-bit/12-byte v6 header allow_warped_motion=1) + `structural_inter_search64_gm.obu` (1,630 B, P2-14a decoded GLOBALMV stream, GM LAST TRANSLATION header, 12,288 B hash-keyframe raw) + `structural_inter_search64_gm_rot.obu` (1,724 B, P2-14b decoded ROTZOOM GM + shear-quad GLOBALMV stream, 19-byte V6 GM header, 12,288 B raw); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
+| Decoder conformance | 20 `.obu` fixtures, content-1:1 | 9 single-frame q100 keyframes (5 grayscale + 4 color 4:2:0) + `structural_inter_64.obu` (198 B, single 64x64 forced inter) + `structural_inter_64_g32.obu` (167 B, 2x2 32x32 forced inter with contexts + tx-type) + `structural_inter_search64.obu` (201 B, P2-10b searched single 64x64 leaf, NEWMV subpel MV (4,-32), v4 headers) + `structural_inter_search64_g32.obu` (236 B, P2-11b searched 2x2 grid, neighbour contexts + DRL) + `structural_inter_search64_compound.obu` (218 B, P2-12b 3-frame multi-reference + compound, NEAREST_NEARESTMV AVERAGE LAST+BWDREF, v5 headers) + `structural_inter_search64_masked.obu` (219 B, P2-12d decoded group-1 masked compound, COMPOUND_DIFFWTD mask_type 0) + `structural_inter_search64_obmc.obu` (272 B, P2-13a decoded OBMC motion-mode 2-frame stream, v6 header is_motion_mode_switchable=1) + `structural_inter_search64_warped.obu` (301 B, P2-13b decoded WARPED stream, 89-bit/12-byte v6 header allow_warped_motion=1) + `structural_inter_search64_gm.obu` (1,630 B, P2-14a decoded GLOBALMV stream, GM LAST TRANSLATION header, 12,288 B hash-keyframe raw) + `structural_inter_search64_gm_rot.obu` (1,724 B, P2-14b decoded ROTZOOM GM + shear-quad GLOBALMV stream, 19-byte V6 GM header, 12,288 B raw) + `structural_inter_search64_ifs.obu` (234 B, P2-15a decoded IFS switchable filter stream, 11-byte switchable V6 header, 12,288 B raw); 6/6 or 9/9 planes each; all one tile; ffmpeg on PATH measured 8.0.1-full_build |
 | End-to-end encode path | ABSENT | no top-level driver is called by production; no CLI/y4m/IVF/C ABI; no frame emitted through the l19 seam |
 
 ### 2.1 Genuine portable gaps (gap itemization, 2026-12-17)
@@ -196,7 +196,7 @@ symbol surface and contexts, and reference frame selection. This includes
  is deferrable to P3 if the schedule tightens. Cells that change l7/l8
  headers (multi-ref/compound, OBMC/warped, GM, inter-intra/IFS) are added
  after a4c, serialized like the generator. P2 does not re-baseline GATE or
-the nineteen artifacts; it adds new cells; P3 re-baselines.
+the twenty artifacts; it adds new cells; P3 re-baselines.
  P2-1..P2-4 LANDED (4b15189, 4d36ac7, bbf1b00, bd6bc12, 2026-12-17): new
  `golden_p2search` generator (G4c/G4d; 665 rows / 60,034 B; verbatim SVT
  mcomp/av1me search bodies + injected shims), mcomp subpel helpers
@@ -452,7 +452,7 @@ that and P3/P4 keep ~7,800 nb. `update_stats` 449 is mostly P3/P4
 the wiring, not wiring alone, and should build the vendored SVT encoder
 out-of-tree for side-by-side decision checks. P2's itemization errata are
 recorded at the top of `docs/gap_itemization_2026-12-17.md`.
-This changes emission behavior and re-baselines the goldens and the nineteen
+This changes emission behavior and re-baselines the goldens and the twenty
 `.obu` artifacts; the re-baseline is part of this phase, not a regression.
 Exit: decisions match the SVT reference for the enumerated settings (bit-exact
 where the reference's decisions define the output); decoder-verified streams;
@@ -575,7 +575,7 @@ build integration, pixel formats, validation harness, perf.
   (>= 9,619) and A3 searched-ME surface (~2,108) are the P2/P3 budgets that
   the earlier plan underestimated.
 - Full RD parity is the largest phase and will invalidate the current goldens
-and nineteen artifacts; the user delegated the RD replacement on 2026-12-17, so
+and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
   the campaign proceeds on that basis and re-baselines in P3.
 - The l19 seam is new architecture; its adapter contracts (origin, chroma ref
   planes, tx sizes, geometry) are being corrected slice by slice. Do not build
@@ -681,3 +681,48 @@ and nineteen artifacts; the user delegated the RD replacement on 2026-12-17, so
  later); single-ref LAST 8-bit 4:2:0 EIGHTAP_REGULAR 64x64 q100 one tile;
  gm_type_rf0=IDENTITY limitation stands (E2 switchable 0); E2 GM header
  V6-only.
+ P2-15a LANDED (51e0ab7, 2026-12-17): interpolation filter search (IFS) +
+ artifact F1 (20 files; l8 bitstream + l6 decision/emission + l19 driver +
+ goldens). l8 writeSequenceHeaderObuV3/bsf3SequenceHeader gain
+ enable_interintra_compound + enable_dual_filter; InterFrameHeaderParams
+ interpolationFilter/enableInterintraCompound/enableDualFilter; defaults 0
+ keep prior SPS/header bytes identical; switchable V6 header 11 bytes
+ 30 e0 20 00 00 6d 90 00 00 02 00; SPS ...98 30 21; l8 43/43 / 7,246. l6
+ InterDecisionInput.enableIfs; header filter SWITCHABLE(4) + IFS_MDS0;
+ interpolation_filter_search inside interPuPredictionAv1; pack written back
+ blockMi.interpFilters -> fastCand.interp_filters -> trace/grid/ClBlk;
+ switchable rate in svtAomInterFastCost; two missing surfaces landed after
+ first-probe SIGSEGV: 8-bit y_dequant_qtx rows from l15_rc::dcQuantQtx/
+ acQuantQtx (modelRdForSb IFS reads [baseQIdx][1]) and InterCtxXd.mi =
+ current cell slot &l16Grid[miRow*16+miCol] (context indexes mi[-1]/
+ mi[-miStride]); l6 384/384 / 554,731. Emission writes
+ entropy::writeMbInterpFilter after the motion-mode block; l19
+ encodeSearchedInterIfsFrame; l19 27/27 / 83,614. Artifact F1
+ structural_inter_search64_ifs.obu 234 B (TD + multi SPS ...98 30 21 + CS4
+ key OBU 149 B payload + TD + inter OBU 0x41 = 65 B = 11-byte header +
+ 54-byte tile) + inter_search64_ifs_recon.raw 12,288 B; ffmpeg 8.0.1
+ 12,288 B = 2 frames 6/6 planes + libaom 0/12,288; -InterSearchF 64 PASS
+ 6/6; existing 19 .obu/8 .raw untouched (now 20/9). G2 dt7_emit +
+ emit_inter_grid_ifs_decision: 4 dtrace7 rows; 7 candidates match compiled
+ SVT (leaf0 15,162,044/1,578,508; leaf1 1,448,173; leaf2
+ 38,702,863/24,077,855; leaf3 105,159,363/62,121,587; ifsc 3/1/1/1; chosen
+ 1/0/1/1; chosen packs 65537 EIGHTAP_SMOOTH/EIGHTAP_SMOOTH);
+ expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines, prefix identical,
+ sha256 D60A23D9...1F73F1; GATE/p2search unchanged. Mutations M1-M8
+ (omitted filter -> F1 dropped; header filter 0 -> F1 dropped; symbol 0 vs
+ SMOOTH -> F1 1,297/6,144 differ; enableIfs=0 -> oracle rejects; ifs_level=0
+ -> l6 15/265; SPS interintra bit -> l8; header filter regular -> l8 8
+ asserts). ctest 20/20 @ 373.93 s. Deviations: single-ref LAST
+ 2x2-of-32x32 8-bit 4:2:0; enable_dual_filter=0 (one filter symbol per
+ leaf, single-direction sets only; 9-set dual arm not exercised); header
+ filter only 0 or 4; F1 enable_interintra_compound=0. P2-15b inter-intra
+ NOT landed; correction: inter-intra is NOT signalable on 64x64
+ (svt_aom_is_interintra_allowed entropy_coding.c:4923-4928 requires bsize
+ 8x8..32x32; getIiMask(BLOCK_64X64, 0) == nullptr pinned; intrapred_buf
+ 32*32 per mode) -> F2 = top-left 32x32 leaf; is_interintra_wedge_used(
+ BLOCK_32X32) true so wedge_interintra flag 0 still emitted; wedge mask
+ family + wedge-arm G2 row remain named gaps. Blueprint in task-41/P2
+ design. Lead re-verified at 51e0ab7: GATE 920,805/442 diff 0; golden_rdo
+ 664,574 B / 6,582 lines diff 0 + 663,938 prefix identical; golden_p2search
+ diff 0; 20 .obu + 9 raws; all eleven inter decode gates (adds
+ -InterSearchF 64) exit 0; touched ctest 8/8 @ 94.39 s.
