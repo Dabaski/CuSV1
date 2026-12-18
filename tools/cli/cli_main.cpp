@@ -105,6 +105,19 @@ bool parseLevel(const std::string& s, int* out) {
     return true;
 }
 
+// P4-12b: --bitrate N (bits per second). The Av1GpuCfg field is int, so the
+// accepted range is 1..INT_MAX; 0 is "rate control off" and refused here.
+bool parseBitrate(const std::string& s, int* out) {
+    if (s.empty() || s.size() > 10) return false;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+    }
+    long long v = std::strtoll(s.c_str(), nullptr, 10);
+    if (v < 1 || v > 2147483647LL) return false;
+    *out = static_cast<int>(v);
+    return true;
+}
+
 // --sps-max WxH: SPS max frame dims (P4-2; the frame stays the y4m size, so a
 // larger max writes frame_size_override_flag = 1).
 bool parseMaxDims(const std::string& s, int* w, int* h) {
@@ -145,8 +158,8 @@ bool parseTiles(const std::string& s, int* colsLog2, int* rowsLog2) {
 void usage() {
     std::printf(
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless]\n"
-        "                   [--gop N] [--tiles CxR] [--recon out.raw] [--level N]\n"
-        "                   [--sps-max WxH] [--deblock] [--bench] [--version]\n"
+        "                   [--gop N] [--bitrate N] [--tiles CxR] [--recon out.raw]\n"
+        "                   [--level N] [--sps-max WxH] [--deblock] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 10-bit C420p10 4:2:0; 64x64\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
@@ -159,6 +172,10 @@ void usage() {
         "                30 fps, level auto, SPS max 64x64 only)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
         "  --qp N        base_q_idx 0..255 (default 100); 0 = lossless keyframes (P4-9)\n"
+        "  --bitrate N   one-pass CBR keyframe rate control (P4-12b; N in 1..2147483647\n"
+        "                bits/sec): the l15 RC pick sets the keyframe qindex from the target.\n"
+        "                Replaces --qp; conflicts with --qp/--lossless; 8-bit single-frame\n"
+        "                keyframes only (multi-frame RC is P4-12c)\n"
         "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
         "                ONLY_4X4 4x4 WHT keyframe walk (single-frame or all-intra\n"
         "                multi-frame, width/height multiples of 64, single-tile)\n"
@@ -211,6 +228,8 @@ int cliMain(int argc, char** argv) {
     int level = 0;
     int spsMaxW = 0, spsMaxH = 0;
     int tileColsLog2 = 0, tileRowsLog2 = 0;
+    int bitrate = 0;
+    bool sawBitrate = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -278,6 +297,14 @@ int cliMain(int argc, char** argv) {
                 return kExitUsage;
             }
             sawGop = true;
+        } else if (arg == "--bitrate") {
+            if (i + 1 >= argc || !parseBitrate(argv[++i], &bitrate)) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --bitrate needs an integer 1..2147483647 (bits per "
+                             "second; one-pass CBR keyframe rate control)\n");
+                return kExitUsage;
+            }
+            sawBitrate = true;
         } else if (arg == "--bench") {
             bench = true;
         } else {
@@ -295,6 +322,17 @@ int cliMain(int argc, char** argv) {
     }
     if (lossless && sawQp && qp != 0) {
         std::fprintf(stderr, "av1_gpu_cli: --lossless conflicts with --qp %d (use one)\n", qp);
+        return kExitUsage;
+    }
+    // P4-12b: --bitrate is the one-pass CBR keyframe rate control; it replaces
+    // the fixed --qp quality and is refused together with it (and with
+    // --lossless, which has no qindex to regulate).
+    if (sawBitrate && sawQp) {
+        std::fprintf(stderr, "av1_gpu_cli: --bitrate conflicts with --qp %d (use one)\n", qp);
+        return kExitUsage;
+    }
+    if (sawBitrate && lossless) {
+        std::fprintf(stderr, "av1_gpu_cli: --bitrate conflicts with --lossless (use one)\n");
         return kExitUsage;
     }
     if (lossless) qp = 0;
@@ -345,6 +383,7 @@ int cliMain(int argc, char** argv) {
     cfg.tile_cols_log2 = tileColsLog2;
     cfg.tile_rows_log2 = tileRowsLog2;
     cfg.deblock = deblock ? 1 : 0;
+    cfg.bitrate = bitrate;  // P4-12b: 0 = rate control off (the fixed --qp path)
     Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
     if (enc == nullptr) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());

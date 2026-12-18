@@ -25,6 +25,7 @@
 #include "stream_writer.h"
 #include "pipeline.h"
 #include "deblock_apply.h"
+#include "rc_wiring.h"  // P4-12b: the l15 one-pass CBR keyframe pick entry
 #include <pd_driver.h>
 #include <forced_inter_driver.h>
 
@@ -42,6 +43,11 @@ std::string& createError() {
 
 struct Av1GpuEnc {
     Av1GpuCfg cfg{};
+    // P4-12b: the effective qindex the keyframe walk + frame header consume.
+    // Rate control off (bitrate == 0): cfg.qp (byte-identical to every
+    // pre-P4-12b session). On: the l15 one-pass CBR keyframe pick over the
+    // still surface (computed at create; frameNumber 0).
+    int effQ = 0;
     bool haveFrame = false;
     bool delivered = false;
     int64_t pts = 0;
@@ -144,7 +150,7 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome,
     bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 0);
     bitstream::FrameConfig frame{};
     frame.frameType = 0;  // KEY_FRAME
-    frame.baseQIdx = enc->cfg.qp;
+    frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
     frame.refreshFrameMask = hs.refresh_frame_mask;
     const int tileCount = static_cast<int>(tiles.size());
     std::vector<const std::uint8_t*> tilePtrs((std::size_t)tileCount);
@@ -290,7 +296,7 @@ bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uin
     w.ec.buf = tile.data();
     pipeline::encodeFrameChromaQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                  coeffsU.data(), coeffsV.data(), modesY, modesU, modesV, eobsY,
-                                 eobsU, eobsV, enc->cfg.qp, 64, &w, &fc, &naY, &naU, &naV);
+                                 eobsU, eobsV, enc->effQ, 64, &w, &fc, &naY, &naU, &naV);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -324,7 +330,7 @@ bool encodeKeyframeTileMono(Av1GpuEnc* enc, const std::uint8_t* y, int ys,
     entropy::DcSignLevelCoeffNa na;
     std::memset(&na, 0xFF, sizeof(na));
     w.ec.buf = tile.data();
-    pipeline::encodeFrameAuto64x64Q(srcY, recY, coeffs.data(), modes, enc->cfg.qp, &w, &fc, &na);
+    pipeline::encodeFrameAuto64x64Q(srcY, recY, coeffs.data(), modes, enc->effQ, &w, &fc, &na);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
     *tileOut = std::move(tile);
@@ -372,7 +378,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     w.ec.buf = tile.data();
     pipeline::encodeFrameKeyframeGridQ(srcY, srcU, srcV, recY, recU, recV, coeffsY.data(),
                                        coeffsU.data(), coeffsV.data(), eobsY.data(), eobsU.data(),
-                                       eobsV.data(), enc->cfg.qp, &w, &fc, &naY, &naU, &naV,
+                                       eobsV.data(), enc->effQ, &w, &fc, &naY, &naU, &naV,
                                        monochrome, enc->cfg.qp == 0 ? 1 : 0);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
@@ -432,7 +438,7 @@ bool encodeKeyframeTileGrid10(Av1GpuEnc* enc, const std::uint8_t* y, const std::
     std::memset(&naV, 0xFF, sizeof(naV));
     w.ec.buf = tile.data();
     pipeline::encodeFrameKeyframeGridHbd10Q(srcY.data(), recY.data(), srcU.data(), srcV.data(),
-                                            recU.data(), recV.data(), W, H, enc->cfg.qp, &w,
+                                            recU.data(), recV.data(), W, H, enc->effQ, &w,
                                             &fc, &naY, &naU, &naV);
     if (w.pos == 0 || w.pos > tile.size()) return false;
     tile.resize((std::size_t)w.pos);
@@ -496,7 +502,7 @@ bool encodeKeyframeTilesGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::u
     std::memset(&naV, 0xFF, sizeof(naV));
     const int leaves = pipeline::encodeFrameKeyframeTilesQ(
         srcY, srcU, srcV, recY, recU, recV, coeffsY.data(), coeffsU.data(), coeffsV.data(),
-        eobsY.data(), eobsU.data(), eobsV.data(), enc->cfg.qp, writers.data(), cdfs.data(),
+        eobsY.data(), eobsU.data(), eobsV.data(), enc->effQ, writers.data(), cdfs.data(),
         &naY, &naU, &naV, monochrome, enc->cfg.tile_cols_log2, enc->cfg.tile_rows_log2);
     if (leaves != leafCount) return false;
     tileOut->resize((std::size_t)tileCount);
@@ -533,7 +539,7 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
     bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
-    frame.baseQIdx = enc->cfg.qp;
+    frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
     // P5-3b: route the deblock-picked levels to the frame header so the
     // declared loop-filter params match the applied filter.
     if (enc->deblocked) {
@@ -561,7 +567,7 @@ bool assembleLegacyTiles(Av1GpuEnc* enc, int monochrome,
     bitstream::StreamConfig sc = makeStreamConfig(enc, monochrome, 1);
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
-    frame.baseQIdx = enc->cfg.qp;
+    frame.baseQIdx = enc->effQ;  // P4-12b: the RC-picked qindex when bitrate is on
     const int tileCount = static_cast<int>(tiles.size());
     std::vector<const std::uint8_t*> tilePtrs((std::size_t)tileCount);
     std::vector<std::uint32_t> tileSizes((std::size_t)tileCount);
@@ -672,9 +678,34 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
-    if (cfg->bitrate != 0 || cfg->crf != 0) {
-        createError() = "bitrate/crf rate control is not wired yet (P4-12)";
+    if (cfg->crf != 0) {
+        createError() =
+            "crf rate control is not wired yet (P4-12e; CQP + one-pass CBR are the landed modes)";
         return nullptr;
+    }
+    if (cfg->bitrate != 0) {
+        // P4-12b: one-pass CBR keyframe rate control on the single-frame
+        // still surface. The picked qindex replaces cfg.qp as the frame's
+        // base_q_idx (enc->effQ, computed after fps normalization); the
+        // multi-frame / low-delay RC targets are P4-12c.
+        if (cfg->bitrate < 0) {
+            createError() = "bitrate must be positive (0 = rate control off)";
+            return nullptr;
+        }
+        if (cfg->bit_depth != 8) {
+            createError() = "bitrate rate control is 8-bit only (P4-12b)";
+            return nullptr;
+        }
+        if (cfg->gop_size != 1) {
+            createError() =
+                "bitrate rate control is single-frame keyframes only (gop_size == 1); "
+                "multi-frame rate control is P4-12c";
+            return nullptr;
+        }
+        if (cfg->qp == 0) {
+            createError() = "bitrate rate control conflicts with lossless (qp 0)";
+            return nullptr;
+        }
     }
     if (cfg->deblock != 0) {
         // P5-3b: deblock is the uniform 64x64 NONE-leaf grid surface: 8-bit
@@ -830,6 +861,15 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "fps_num/fps_den must be non-negative";
         delete enc;
         return nullptr;
+    }
+    // P4-12b: the effective qindex. Rate control off: the fixed --qp path.
+    // On: the l15 one-pass CBR keyframe pick over the still surface
+    // (frameNumber 0; fps is the normalized session rate).
+    enc->effQ = enc->cfg.qp;
+    if (enc->cfg.bitrate != 0) {
+        const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
+        enc->effQ = l15_rc::pickKeyframeQindexCbr(enc->cfg.bitrate, enc->cfg.width, enc->cfg.height,
+                                                  enc->cfg.bit_depth, fps, /*frameNumber*/ 0);
     }
     if (enc->cfg.gop_size > 1) {
         enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size);

@@ -561,7 +561,10 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"qp -1", [](Av1GpuCfg* c) { c->qp = -1; }},
         {"qp 256", [](Av1GpuCfg* c) { c->qp = 256; }},
         {"qp 300", [](Av1GpuCfg* c) { c->qp = 300; }},
-        {"bitrate", [](Av1GpuCfg* c) { c->bitrate = 500000; }},
+        // P4-12b: bitrate is no longer a create refusal - a positive bitrate
+        // on this 8-bit single-frame config wires the one-pass CBR keyframe
+        // pick (the CLI tests pin the surface + refusals below). crf stays
+        // refused (P4-12e).
         {"crf", [](Av1GpuCfg* c) { c->crf = 30; }},
         {"preset", [](Av1GpuCfg* c) { c->preset = 4; }},
         {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
@@ -2112,4 +2115,84 @@ TEST_CASE("P4-10: CLI 10-bit keyframe 128x128 == committed artifact + recon") {
     std::filesystem::remove(in);
     std::filesystem::remove(out);
     std::filesystem::remove(rawOut);
+}
+
+// P4-12b: --bitrate wires the one-pass CBR keyframe rate control. The l15
+// pick entry picks qindex 16 for 320x240 @ 1 Mbps / 30 fps (measured with
+// the pick probe against av1_rc.lib). The equivalence below pins the whole
+// chain - --bitrate -> cfg.bitrate -> session pick -> effQ -> keyframe walk
+// - because the --bitrate stream must be byte-identical to the same geometry
+// encoded at the picked qindex (the RC pick is the only difference between
+// the two runs).
+TEST_CASE("P4-12b: CLI --bitrate one-pass CBR keyframe == --qp picked-q stream") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "rc_320x240.y4m";
+    writeFile(in.string(), fixtureGridY4m420(320, 240));
+    const std::filesystem::path outBw = dir / "rc_bitrate.obu";
+    const std::filesystem::path outQ = dir / "rc_qp16.obu";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--bitrate",
+                       "1000000"}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ.string(), "--qp", "16"}), 0);
+    std::vector<std::uint8_t> a, b;
+    REQUIRE(readFile(outBw.string(), &a));
+    REQUIRE(readFile(outQ.string(), &b));
+    REQUIRE(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) CHECK_EQ((int)a[i], (int)b[i]);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outBw);
+    std::filesystem::remove(outQ);
+}
+
+// P4-12b: --bitrate usage errors (2) + create refusals (4). The refusals are
+// the named P4-12b surface bounds: 8-bit single-frame still keyframes only
+// (multi-frame / low-delay RC is P4-12c; 10-bit and lossless are named).
+TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in64 = dir / "rc64.y4m";
+    writeFile(in64.string(), fixtureGridY4m420(64, 64));
+    const std::filesystem::path out = dir / "rc_out.obu";
+    // usage errors: missing / non-integer / out-of-range values + conflicts
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "abc"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "0"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "-5"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate",
+                     "2147483648"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "1000000",
+                     "--qp", "50"}),
+             2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "1000000",
+                     "--lossless"}),
+             2);
+    // create refusals: multi-frame all-intra (gop_size 0) + --bitrate
+    {
+        const std::filesystem::path in2 = dir / "rc2frame.y4m";
+        writeFile(in2.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420",
+                                           {gridY(64, 64), gridY(64, 64)},
+                                           {gridU(32, 32), gridU(32, 32)},
+                                           {gridV(gridU(32, 32)), gridV(gridU(32, 32))}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--bitrate",
+                         "1000000"}),
+                 4);
+        std::filesystem::remove(in2);
+    }
+    // create refusals: low-delay P (--gop 4) + --bitrate
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--gop", "4",
+                     "--bitrate", "1000000"}),
+             4);
+    // create refusal: 10-bit + --bitrate
+    {
+        const std::filesystem::path in10 = dir / "rc10.y4m";
+        writeFile(in10.string(), hbdY4m420p10(128, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--bitrate",
+                         "1000000"}),
+                 4);
+        std::filesystem::remove(in10);
+    }
+    std::filesystem::remove(in64);
+    std::filesystem::remove(out);
 }

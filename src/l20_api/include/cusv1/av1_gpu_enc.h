@@ -58,9 +58,12 @@
  *     tile group header + LE tile size-1 prefixes. Single-frame still-picture
  *     keyframes only (gop_size == 1); multi-frame all-intra (gop_size == 0)
  *     and low-delay P (gop_size > 1) with tiles are refused.
- * Reserved (must be 0, refused otherwise): bitrate, crf, preset. The FFmpeg
- * target's Av1GpuCfg fields are kept verbatim; chroma/bit_depth/level/
- * max_width/max_height/tile_cols_log2/tile_rows_log2 are additive at the tail.
+ * Reserved (must be 0, refused otherwise): crf, preset. bitrate is wired
+ * (P4-12b): a positive bitrate enables the one-pass CBR keyframe rate control
+ * on the single-frame 8-bit still surface (the l15 RC pick sets base_q_idx);
+ * multi-frame / 10-bit / lossless with bitrate are refused (named). The
+ * FFmpeg target's Av1GpuCfg fields are kept verbatim;
+ * chroma/bit_depth/level/max_width/max_height/tile_cols_log2/tile_rows_log2 are additive at the tail.
  */
 #ifndef CUSV1_AV1_GPU_ENC_H
 #define CUSV1_AV1_GPU_ENC_H
@@ -93,8 +96,8 @@ extern "C" {
 typedef struct Av1GpuCfg {
     int width, height; /* coded dimensions; P4-8 keyframe walk: 64x64 only */
     int fps_num, fps_den; /* timebase; 0/0 defaults to 30/1 */
-    int bitrate; /* reserved (P4-12); must be 0 in P4-8 */
-    int crf; /* reserved (P4-12); must be 0 in P4-8 */
+    int bitrate; /* one-pass CBR keyframe rate control (P4-12b): 0 = off; positive = bits/sec target (8-bit single-frame still surface) */
+    int crf; /* reserved (P4-12e); must be 0 */
     int qp; /* base_q_idx (qindex) 0..255; 0 = lossless keyframes (P4-9) */
     int preset; /* reserved (mode_config conveyor, P4-6); must be 0 */
     int gop_size; /* 1 = single-frame still_picture=1; 0 = multi-frame all-intra; >1 = low-delay P GOP length (F1) */
