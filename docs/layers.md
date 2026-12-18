@@ -85,26 +85,34 @@ l20_api         P4-8 Av1GpuEnc C ABI session + P4-2 level + P4-3 generic
                                        supported geometries incl. 176x144/
                                        1280x720, 4:2:0 + mono, version 0.4.0;
                                        P4-8; P4-2/P4-3 at 4d79008; P4-3 tail
-                                       at fbd3866; P4-3b touches no l20_api)
+                                       at fbd3866; P4-3b touches no l20_api;
+                                       P4-3c touches no l20_api; P4-6 F0 at
+                                       8e85786 adds the gop_size 0/1 multi-frame
+                                       session + flush/EOF)
 tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                                        --bench/--version; P4-2 --level N,
                                        --sps-max WxH; exit codes 0/2/3/4/5;
                                        ctest target cli = #21; P4-3 generic
                                        keyframe geometries; P4-3 tail
                                        recursive tree + 176x144/1280x720;
-                                       P4-3b touches no cli source)
+                                       P4-3b/P4-3c touch no cli source; P4-6 F0
+                                       8e85786 N>1 y4m -> gop_size=0 all-intra
+                                       multi-frame, .obu concat TUs, .ivf one
+                                       frame/TU, --recon per-frame concat)
                           |
              tools/golden_gen (the gate; golden_p4hdr since P4-1;
-                                       golden_p4lvl since P4-2; P4-3/P4-3 tail/
-                                       P4-3b/P4-3c add no golden rows - 29 .obu +
-                                       17 raws at 6f7fde0, byte-identical to
-                                       63f6f4f; all ten searched artifacts
-                                       TX_MODE_SELECT; A 194 / C 211 / C2 212 B;
-                                       P4-3c 6f7fde0 re-baselines dtrace9 21
-                                       rows + expected_rdo 672,983 B / 6,615 sha
-                                       a1d5f09b...acd94885 (was CC0AE101...);
-                                       l6 md_core.cpp +49/-1 nb fixes full-RD
-                                       recon parity)
+                                       golden_p4lvl since P4-2; golden_p4rps
+                                       new at P4-6 F0 8e85786 (6 rows / 233 B
+                                       sha d553e50c...); seven goldens diff 0;
+                                       30 .obu + 18 raws at 8e85786 (29 prior
+                                       .obu + 17 prior raws byte-identical to
+                                       6f7fde0/63f6f4f; expected_primitives
+                                       untouched); new structural_f0_4frame.obu
+                                       658 B + f0_4frame_recon.raw 24,576 B; all
+                                       ten searched artifacts TX_MODE_SELECT;
+                                       rdo 672,983 B / 6,615 sha a1d5f09b...
+                                       from P4-3c; P4-3b/P4-3c/P4-6 F0 add no
+                                       main-GATE rows)
              tools/verify_stream.ps1 + conformance_matrix.ps1 (P4-11 matrix;
                                        P4-3 tail matrix 39 rows at fbd3866;
                                        P4-3b re-baselines A-13 236 -> 209 at
@@ -112,11 +120,14 @@ tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                                        68a919d and A-12/A-14/A-15 at 63f6f4f;
                                        P4-3c 6f7fde0 leaves all 29 .obu + 17
                                        raws and the matrix doc byte-identical;
-                                       matrix 39 at 6f7fde0; script unchanged;
-                                       doc 13,960 B sha 377D4ED3...; verify_decode4
-                                       .ps1 stays the 21-artifact gate; 10/10
-                                       searched-artifact decode gates exit 0
-                                       CONTENT 1:1)
+                                       P4-6 F0 8e85786: matrix PASS 42 (A 22 /
+                                       B 17 / C 3; A-22 + new B-04/B-05, old
+                                       B-04..B-15 -> B-06..B-17), matrix doc 72
+                                       lines / 15,845 B sha 0D8EFDFC...; script
+                                       460 / 440 / 28,598 B; verify_decode4
+                                       gains -F0AllIntra 64 (renamed from -F0);
+                                       12/12 planes CONTENT 1:1; 30-artifact
+                                       gate)
              tools/bench (perf)
              tools/decode_handoff.ps1 + td0_ladder.ps1 (decoders)
 ```
@@ -1399,6 +1410,25 @@ named. 91 cases / 783 assertions.
  values (96,060,958 / 722,080 / `33a7bc95...`) and old expected_rdo sha
  `CC0AE101...FB57E6` in the P3/P4-3b notes stay as history.
 
+ P4-6 F0 (`8e85786`, 2026-12-18) adds the RPS -> frame-header projection in
+ l6: `RpsHeaderState` (`pd_driver.h:459`) + `rpsHeaderState` (`:472`;
+ impl `pd_driver.cpp:2733`, all-intra projection `:2735`), projecting the
+ RPS output onto frame-header state (`frame_type`, `refresh_frame_mask`,
+ `primary_ref_frame`, `is_ref`, show flags, ref-list counts,
+ `ref_dpb_index[7]`). All-intra KEY_FRAME result: refresh mask 0xFF
+ (`pd_process.c:1933`), is_ref 0 (`:1924-1926`), ref lists 0, show_frame 1 /
+ has_show_existing 0 (`:1482-1494`), ref_dpb_index all 0 (`:1946-1953`),
+ primary_ref PRIMARY_REF_NONE 7 (`resource_coordination_process.c:411`;
+ `pic_manager_process.c:866/871`); a keyframe header writes neither
+ primary_ref nor refresh_mask (`entropy_coding.c:3394`/`:3399-3402`).
+ `pd_driver.{h,cpp}` +20/+25 nb (file 615 / 2,810 nb; 705 / 3,102 lines;
+ 30,791 / 146,632 B). Replayed by `test_p4_6_rps.cpp` (80 asserts: the
+ first P4-6 F0 l6 case; l6 433/433 / 571,916, was 432/571,836); M1
+ refresh-mask 0xFF -> 0x01 kills 8 asserts / 80; the new golden is
+ `golden_p4rps` (6 rows / 233 B sha `d553e50c...`). No other l6 source
+ changed; handoff F1 low-delay P (inter RPS/slot table, primary-ref
+ selection) is next, then P4-4/P4-7/P4-9/P4-10/P4-12 -> P5/P6/P7.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -1880,6 +1910,14 @@ above, not zeros).
  context-only arm for skip leaves (C/C2 frame 2, skip=1, txDepth=0) and the
  one-symbol d0 arm for A/C frame 1 (skip=0, txDepth=0), exercising the
  writer on TX_64X64 leaf shapes rather than a new l7 path.
+ P4-3c (`6f7fde0`) and P4-6 F0 (`8e85786`) touch no l7 source or test: l7
+ stays 110/110 / 108,250. P4-6 F0 reuses the landed l7 header/tile writers
+ (`assembleFrameTu` composes TD + [SPS on KEY_FRAME] + OBU_FRAME; the
+ keyframe `writeFrameHeaderObu` path emits no primary_ref/refresh_mask bits;
+ fresh default CDFs per KEY_FRAME are the landed l7 tables); the new
+ `golden_p4rps` rows are sps/fhdr from the P4-1 generic walk + pure-oracle
+ RPS rows (no new l7 symbol surface). Matrix doc at `8e85786` 72 lines /
+ 15,845 B sha `0D8EFDFC...`; PASS 42 (A 22 / B 17 / C 3).
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -2402,6 +2440,29 @@ the committed gate (see `docs/bitstream.md` for the narrative):
  stays 51/51 / 7,774; matrix PASS 39; 10/10 searched-artifact decode gates
  exit 0 CONTENT 1:1. Old P2/P3/P4-3b values in this file stay as history;
  P4-3c ledger in the l19 note below / README.
+
+ P4-6 F0 (`8e85786`, 2026-12-18) adds `bitstream::assembleFrameTu`
+ (`stream_writer.h:160`, impl `stream_writer.cpp:373`): one TU per frame =
+ TD + [SPS when KEY_FRAME] + OBU_FRAME, with the SPS repeated on every
+ KEY_FRAME like the reference packetizer (`packetization_process.c:779-785`);
+ `assembleStream` is untouched (P4-1 cells + legacy single-frame
+ byte-identical). `stream_writer.{h,cpp}` +8/+23 nb (149 / 372 nb; 163 / 392
+ lines; 8,738 / 18,086 B); no l8 source or test change beyond the new P4-6
+ cells and the 2 new P4-6 tests: `test_p4_1_header_config.cpp` +96 nb
+ (`:1013` F0 SPS/keyframe header bytes, 22 asserts; `:1058` `assembleFrameTu`
+ independent composition 12 00 + sps(11) + 32 08 + fhdr(6) + de ad = 23 B)
+ and `test_p4_6_rps.cpp` (+81 nb, new; 80 asserts; SPS/fhdr rows);
+ l8 53/53 / 7,823 (+2 cases/+49, was 51/7,774). Artifacts/raws all 29 prior
+ `.obu` + 17 prior raws byte-identical; new `structural_f0_4frame.obu` 658 B
+ + `f0_4frame_recon.raw` 24,576 B; 30 `.obu` + 18 raws; `expected_primitives`
+ untouched; seven goldens diff 0 (new `golden_p4rps` 6 rows / 233 B sha
+ `d553e50c...`); matrix doc 72 lines / 15,845 B sha `0D8EFDFC...` (+A-22,
+ +B-04/B-05, old B-04..B-15 -> B-06..B-17); matrix PASS 42; `-F0AllIntra 64`
+ ffmpeg libdav1d 4 frames = 24,576 B 12/12 planes CONTENT 1:1, libaom null
+ exit 0 + content 0 differing, ffprobe 4 frames; l8 53/53 / 7,823; ctest
+ 21/21 @ 379.07 s. M2/M3 (l8) kill `CHECK(16 == 0)` and `REQUIRE(12 == 23)`.
+ Old values in this file stay as history; P4-6 F0 ledger in the l19 note
+ below / README.
 
  M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
  `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
@@ -4254,6 +4315,37 @@ driver set.
  (4-frame all-intra session loop + slot table + RPS header + multi-frame
  stream/CLI, in flight; task-72) -> F1 low-delay P -> P4-4 multi-tile ->
  P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7.
+ P4-6 F0 (`8e85786`, 2026-12-18) lands the first multi-frame l19 driver:
+ `f0FourFrameSources` + `encodeF0FourFrame` (`forced_inter_driver.h:371`/
+ `:373`, impl `:1692`/`:1723`) build 4 deterministic CS4-derived 64x64 4:2:0
+ frames (frame 0 = CS4 base; f1 down 4 luma / 2 chroma rows; f2 right 4
+ luma / 2 chroma cols; f3 down+right), run the pinned 64x64 keyframe walk
+ per frame with a fresh default `EcFrameContext` per KEY_FRAME, and per
+ frame project the RPS output via `rpsHeaderState` into `FrameConfig{KEY_FRAME,
+ baseQIdx 100, refresh 0xFF}` -> `assembleFrameTu`; `forced_inter_driver.{h,
+ cpp}` +19/+116 nb (358 / 1,699 nb; 376 / 1,806 lines; 25,173 / 90,970 B).
+ Artifact `structural_f0_4frame.obu` 658 B sha `ad6a430a...668915` (TU sizes
+ f0 165/tile 143, f1 171/149, f2 157/135, f3 165/143) + `f0_4frame_recon.raw`
+ 24,576 B = 4 x 6,144 B sha `e80e4642...ea3a39`; test
+ `test_forced_inter_driver.cpp` +122 nb (F0 test `:700-782`; 25,346 asserts:
+ TU == artifact, 4 per-frame recons == raw, 4 TUs structurally parsed);
+ l19 29/29 / 107,953 (+1 case/+25,346, was 28/82,607); `-F0AllIntra 64`
+ libdav1d 4 frames = 24,576 B 12/12 planes CONTENT 1:1, libaom null exit 0 +
+ content 0 differing; matrix PASS 42 (A 22 / B 17 / C 3; A-22 + B-04/B-05);
+ l6/l8/l19/cli all grew; ctest 21/21 @ 379.07 s (author clean run; Lead full
+ run 382.22 s); cumulative P4 non-test src 3,714 + 407 = 4,121 nb; design
+ P4-6 F0 `:2300-2506`. DEVIATIONS: all-intra KEY_FRAME only (trivial F0 slot
+ table; no cross-frame DPB reuse; no INTRA_ONLY multi mode, no inter/P);
+ only 64x64 4:2:0 F0 committed/gated (session/CLI works for any supported
+ geometry, uncommitted); RPS rows pure oracle from the pinned reference
+ table (named fallback: `static av1_generate_rps_info` not extracted as
+ compiled SVT); RPS recomputed per frame with a fresh default `PdCtx`;
+ `primary_ref` 7 intra-only, inter primary-ref selection is P4-5/F1;
+ `gop_size > 1` refused until F1; CLI two-frame expectation 4 -> 0;
+ `gop_size 4` refused. HANDOFF: F1 low-delay P (task-74, in flight) -> P4-4
+ multi-tile -> P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC -> P5 ->
+ P6 -> P7. Pre-existing ungated observation: golden_mdcore 20 "una" rows
+ unchanged, not gated.
 
 ## l20_api + tools/cli - the P4-8 C ABI and CLI (2026-12-18)
 
@@ -4520,6 +4612,42 @@ the stale "P4-8 keyframe walk: 64x64 only" line - recorded, not edited):
   row; ABI `0.4.0`; stale `av1_gpu_enc.h:57` comment. Next: P4-3b full-RD
   carried-state emission; P4-4 tiles; P4-6 multi-frame; P4-9/P4-10/P4-12.
 
+ P4-6 F0 (`8e85786`, 2026-12-18) extends the session/ABI and CLI to
+ multi-frame all-intra: `av1_gpu_enc.cpp` +162/-80 nb and `av1_gpu_enc.h`
+ +34/-16 nb (file 530/502/22,592 B and 150/132/7,369 B) add
+ `emitAllIntraFrame:104` + session state `:51-54`: `gop_size == 1` keeps
+ the legacy single-frame still_picture=1 path unchanged (bytes/EOF/state
+ refusal), `gop_size == 0` is a multi-frame all-intra session (send queues
+ one TU per frame; `receive_packet:477` returns one TU/frame with pts,
+ then AGAIN until flush `send_frame(NULL,NULL,NULL,NULL,0)` then EOF; send
+ after flush = state error; recon = last sent frame; `gop_size > 1` refused
+ `:334-335`; ABI version stays 0.4.0, additive). CLI (`tools/cli/cli_main.cpp:227-265`,
+ +69/-40 nb; 367/347/14,992 B): N>1 y4m -> `gop_size=0` multi-frame (was
+ exit 4), single-frame `gop_size=1` byte-identical; `.obu` = concatenated
+ TUs, `.ivf` = one IVF frame per TU with frameCount N (738 B = 32 + 4x12 +
+ 658), `--recon` = per-frame recons concatenated; C ABI + 4-frame CLI
+ tests `tools/cli/tests/test_cli.cpp:975`/`:1046` (+174/-2 nb); cli 12/12 / 307,431
+ (+2/+25,969), was 10/281,462; M4/M5 killed (gop_size 0 refused; CLI
+ forcing 0 for single-frame breaks the 64x64 gate CHECK_EQ(0,16) at obu
+ byte 2 + IVF byte 44+i, 2/386). Artifacts: 30 `.obu` + 18 raws, new
+ `structural_f0_4frame.obu` 658 B sha `ad6a430a...668915` +
+ `f0_4frame_recon.raw` 24,576 B sha `e80e4642...ea3a39`; all 29 prior
+ `.obu` + 17 prior raws byte-identical. Matrix PASS 42 (A 22 / B 17 / C 3;
+ A-22 + new B-04 cli_f0_4frame_obu artifact-identical + B-05
+ cli_f0_4frame_ivf; doc 72 lines / 15,845 B sha `0D8EFDFC...`); decode
+ gates `-F0AllIntra 64` 12/12 planes CONTENT 1:1 (libdav1d 4 frames =
+ 24,576 B, libaom null exit 0 + content 0 differing, ffprobe 4 frames);
+ ctest 21/21 @ 379.07 s (author clean; Lead full run 382.22 s). Handoff:
+ F1 low-delay P (inter RPS/slot table, primary-ref selection, per-frame
+ CDF slots; task-74, in flight) -> P4-4 multi-tile -> P4-7 RA -> P4-9
+ lossless -> P4-10 hbd -> P4-12 RC -> P5 -> P6 -> P7. Deviations: all-intra
+ KEY_FRAME only (trivial F0 slot table, no cross-frame DPB reuse, no
+ INTRA_ONLY multi mode/inter/P); only 64x64 4:2:0 F0 committed/gated
+ (session/CLI works for any supported geometry, uncommitted); RPS rows pure
+ oracle (named fallback); RPS recomputed per frame with fresh default
+ PdCtx; primary_ref 7 intra-only, inter primary-ref selection is P4-5/F1;
+ `gop_size > 1` refused until F1; CLI two-frame expectation 4 -> 0;
+ `gop_size 4` refused.
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 
 1. Raster-iterate the 16x16 grid. For each block:
@@ -5230,6 +5358,42 @@ hand-traces:
    pool-index rows (39,543,540 vs 441,492,212); the replay test checks only
    prc/nic0/mbd/essc and passes 432/432.
 
+   At `8e85786` (P4-6 F0, 2026-12-18) the golden set gains a seventh oracle
+   and the artifact set gains one multi-frame stream, with no main-GATE move:
+   new `golden_p4rps` 6 rows / 233 B sha
+   `d553e50c105d90aedfd2cc54f08843f07630e6004ebd5549ce6f710903437ddf`
+   (`sps 11 0a 09 00 00 00 02 af ff 98 30 21`; `fhdr 6 10 d9 00 00 00 40`;
+   4 rows `rps f 0 0 255 0 0 0 1 0 0 7 0 0 0 0 0 0 0`; pure-oracle RPS from
+   the pinned reference table, named fallback - `static
+   av1_generate_rps_info` is not extracted as compiled SVT - plus
+   `svtd_p4_write_sps` + `wb` bits probe for sps/fhdr); `expected_primitives`
+   untouched at 920,805 / 442 sha `8F022E82...AB7C2B` diff 0 (the main GATE
+   still has 442 rows); rdo 672,983 / 6,615 sha `a1d5f09b...acd94885`;
+   p2search 60,034 / 665; p3rd 118,071 / 1,154; p4hdr 1,261 / 13; p4lvl
+   2,462 / 52 - all diff 0. Artifacts: 30 `.obu` + 18 raws at `8e85786` -
+   NEW `structural_f0_4frame.obu` 658 B sha `ad6a430a...668915` (TU sizes
+   f0 165/tile 143, f1 171/149, f2 157/135, f3 165/143) +
+   `f0_4frame_recon.raw` 24,576 B = 4 x 6,144 B sha `e80e4642...ea3a39`;
+   all 29 prior `.obu` + 17 prior raws byte-identical (`git diff 6f7fde0
+   8e85786 -- src/l8_bitstream/tests/goldens` = the two new binaries only;
+   9 keyframes + forced `structural_inter_64*` + sps720p + grid/176x144/
+   1280x720 unchanged); matrix doc 72 lines / 62 nb / 15,845 B sha
+   `0D8EFDFC...` (+18/-14; A-22 `:35`, new B-04 `:44` and B-05 `:45`, old
+   B-04..B-15 -> B-06..B-17); script 460 / 440 / 28,598 B; verify_decode4
+   1,238 / 1,189 / 61,490 B; matrix PASS 42 FAIL 0 SKIP 0 (A 22 / B 17 /
+   C 3; Lead re-ran PASS 42, doc not dirty; not re-run at this docs pass).
+   Decode: `-F0AllIntra 64` (renamed from `-F0`: PowerShell `$f0` collision)
+   libdav1d 4 frames = 24,576 B 12/12 planes CONTENT 1:1 ("F0 CONTENT 1:1:
+   frames 0, 1, 2 and 3 (Y, U, V) all byte-exact"); libaom-av1 null decode
+   exit 0 + content 24,576 B 0 differing; ffprobe `nb_read_frames=4`; B-04/
+   B-05 libdav1d + libaom 24,576 B 0 differing. Tests: l6 433/433 / 571,916
+   (+80); l8 53/53 / 7,823 (+2 cases/+49); l19 29/29 / 107,953 (+1 case/
+   +25,346); cli 12/12 / 307,431 (+2/+25,969); l7 110/110 / 108,250
+   unchanged; ctest 21/21 @ 379.07 s (T; author's clean run; Lead full run
+   382.22 s). NB: non-test src +407 added nb (API files also -80/-16
+   deleted; net +310); tools/cli +69; tests +473; generator +63 + 6 rows;
+   tools +146; CMake +4; matrix doc +18/-14; design +208 lines / +195 nb;
+   cumulative P4 non-test src 3,714 + 407 = 4,121 nb (CLI tool +69 more).
 ## Test suite map
 
 Twenty-one doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
@@ -5240,7 +5404,8 @@ with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; P4-8 added target #21, `cli` (`tools/cli`,
 `av1_cli_tests`, 8 cases / 1,916 assertions at P4-8; 9 / 2,283 at P4-2;
 10 / 35,195 at P4-3; 10 / 281,462 at P4-3 tail and P4-3b; a 0.05 s target).
-ctest 21/21 passed in 378.57 s at `6f7fde0` (2026-12-18, P4-3c; 382.52 s
+ctest 21/21 passed in 382.22 s at `8e85786` (2026-12-18, P4-6 F0; Lead
+full run; author's clean run 379.07 s; 378.57 s at `6f7fde0` P4-3c, 382.52 s
 at `63f6f4f` P4-3b slice 4;
 379.31 s at `68a919d` P4-3b slice 3;
 376.93 s at `03c417d` P4-3b slice 2;
@@ -6225,6 +6390,61 @@ and passes 432/432) is recorded as observation only, left for the generator
 owner. Lead's full ctest run at `6f7fde0` under the concurrent P4-6 build
 measured 383.69 s (author's clean run 378.57 s).
 
+The P4-6 F0 docs pass (code at `8e85786`; baseline docs HEAD `ab1a1b9`;
+working tree at the pass began clean on tracked files at `8e85786` with
+only pre-existing untracked scratch - p3-m3k was concurrently starting F1
+low-delay P (task-74) in src/ + tools/ + design doc and Lead docs were
+being edited; every P4-6 F0 anchor is the `git show 8e85786:<file>` blob
+and earlier anchors remain `6f7fde0`/`63f6f4f`/`9d4a288`; no commit was
+made). Verified against `8e85786` and `ab1a1b9` blobs: seven goldens diff
+0 with new `golden_p4rps` 6 rows / 233 B sha
+`d553e50c105d90aedfd2cc54f08843f07630e6004ebd5549ce6f710903437ddf` and
+`expected_primitives` untouched at 920,805 / 442 sha `8F022E82...`; rdo
+672,983 / 6,615 sha `a1d5f09b...`; p2search 60,034/665; p3rd 118,071/1,154;
+p4hdr 1,261/13; p4lvl 2,462/52; 30 `.obu` + 18 raws (new
+`structural_f0_4frame.obu` 658 B sha `ad6a430a...668915` + TU sizes
+165/171/157/165; `f0_4frame_recon.raw` 24,576 B sha `e80e4642...ea3a39`;
+all 29 prior `.obu` + 17 prior raws byte-identical; `git diff 6f7fde0
+8e85786 -- src/l8_bitstream/tests/goldens` = the two new binaries only);
+matrix doc 72 lines / 62 nb / 15,845 B sha `0D8EFDFC...` (+18/-14; A-22
+`:35`, B-04 `:44`, B-05 `:45`, old B-04..B-15 -> B-06..B-17); script 460 /
+440 / 28,598 B; verify_decode4 1,238 / 1,189 / 61,490 B; design doc 2,506 /
+2,309 / 190,606 B (P4-6 F0 `:2300-2506`; +208 lines / +195 nb); `8e85786`
+stat 23 files +1,441/-160. Live runs at this docs pass: `verify_decode4
+-F0AllIntra 64` exit 0 CONTENT 1:1 (libdav1d 4 frames = 24,576 B 12/12
+planes, libaom == libdav1d), `cite_check`, table audit. Not re-run at this
+docs pass: full ctest (T 21/21 @ 379.07 s author clean; Lead full run
+382.22 s), matrix (T PASS 42), l6/l8/l19/cli/l7 exes from an `8e85786`
+build (T/Lead measured), golden generators (T; new p4rps byte-identical),
+other decode gates. Counts: non-test src +407 added nb (API files also
+-80/-16 deleted; net +310); tools/cli +69 added nb; tests +473 added nb
+(4 files); generator +63 nb + 6 rows; tools +146; CMake +4; matrix doc
++18/-14; design +208 lines / +195 nb; cumulative P4 non-test src 3,714 +
+407 = 4,121 nb (CLI +69 more). Scope at `8e85786`: first multi-frame
+milestone - 4-frame all-intra stream through the real session loop, RPS
+table, per-frame header state and CLI; `gop_size` 0/1 semantics + flush/
+EOF; all-intra KEY_FRAME only (trivial F0 slot table); only 64x64 4:2:0 F0
+committed/gated; RPS pure oracle; ABI 0.4.0 additive; expected_primitives
+untouched; 30 `.obu` + 18 raws; handoff F1 low-delay P (in flight; task-74)
+-> P4-4 multi-tile -> P4-7 RA -> P4-9 lossless -> P4-10 hbd -> P4-12 RC ->
+P5 -> P6 -> P7. Discrepancies for the P4-6 F0 pass: (1) commit stat 23
+files +1,441/-160; non-test src +407 is added non-blank, net +310; CLI
++69 added (net +29); cumulative 4,121 counts added lines (3,714 + 407).
+(2) tests +473 added nb across 4 files (test_p4_6_rps 81, test_p4_1 96,
+test_forced_inter_driver 122, test_cli 174/-2; numstat 91, 98, 127,
+183/-2); test_cli.cpp 1,099/1,051/49,949 B. (3) design P4-6 F0 +208 lines
+/ +195 nb (numstat +208/-0; 2,298 -> 2,506 lines; 2,114 -> 2,309 nb;
+177,722 -> 190,606 B; brief's "207 lines" is 208 LF added, 13 blank).
+(4) matrix doc +18/-14 lines, 68 -> 72 LF, 13,960 -> 15,845 B, sha
+`377D4ED3...` -> `0D8EFDFC...`; old B-04..B-15 renumber B-06..B-17.
+(5) verify_decode4 +66 nb (numstat +69/-1), conformance_matrix +80 nb
+(numstat +83/-5), tools +146. (6) CMake +4 added nb (src/l6_pipeline 2/1;
+tools/golden_gen 3 lines/2 nb). (7) expected_p4rps.txt 6 lines / 233 B (1
+sps, 1 fhdr, 4 rps; ASCII+LF). (8) `-F0AllIntra 64` current parameter name
+(`-F0` collides with `$f0` in PowerShell). (9) golden_mdcore 20 "una" rows
+observation pre-existing, ungated, unchanged. (10) HEAD at pass end may
+advance or tree may turn dirty from F1 (task-74) + Lead docs edits; anchors
+are `git show 8e85786:<file>` blobs.
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
 `ctest --test-dir build` runs all twenty-one.
