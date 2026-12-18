@@ -34,6 +34,11 @@
 #include <rc_arith.h>
 #include <rate_est.h>
 
+#include <full_loop.h>
+#include <full_mode_decision.h>
+#include <mode_config.h>
+#include <coding_loop_helpers.h>
+
 #include "inter_grid_ctx.h"
 #include "inter_rate_bridge.h"
 #include "global_me.h"
@@ -495,6 +500,65 @@ struct DecisionState {
     std::int32_t coeffScratch[64 * 64]{};
     std::uint32_t candSlotOf[kMaxCands]{};
 
+    // --- P3-10: full-RD state (MDS1..MDS3 + productFullModeDecision) ---
+    // The landed real-leaf carrier (l3 estimateTransformN2 + l16
+    // quantizeInvQuantize + l3 invTransformReconWrapper) and its qindex-100
+    // quantizer rows (the P3-4 real-leaf fixture layout: 8-bit rows built from
+    // dcQuantQtx/acQuantQtx + the reference invert_quant formula).
+    struct QuantBacking {
+        l16_rdo::QuantTableBases bases;
+        std::int16_t rows[3][7][256 * 8];
+        const l16_rdo::QmVal* gq[16][3][l16_rdo::kTxSizesAll];
+        const l16_rdo::QmVal* giq[16][3][l16_rdo::kTxSizesAll];
+        l16_rdo::QuantInvQuantCarrier carrier;
+    };
+    QuantBacking quantBacking{};
+    // Per-slot full-loop planes (indexed by candidate buffer slot; only the
+    // candidate's own slot is ever written so the candidates cannot alias).
+    std::uint8_t predUStore[kMaxBufSlots][32 * 32]{};
+    std::uint8_t predVStore[kMaxBufSlots][32 * 32]{};
+    std::int16_t residualYStore[kMaxBufSlots][64 * 64]{};
+    std::int16_t residualUStore[kMaxBufSlots][32 * 32]{};
+    std::int16_t residualVStore[kMaxBufSlots][32 * 32]{};
+    std::uint8_t reconYStore[kMaxBufSlots][64 * 64]{};
+    std::uint8_t reconUStore[kMaxBufSlots][32 * 32]{};
+    std::uint8_t reconVStore[kMaxBufSlots][32 * 32]{};
+    std::uint8_t quantYStore[kMaxBufSlots][64 * 64 * 4]{};
+    std::uint8_t quantUStore[kMaxBufSlots][32 * 32 * 4]{};
+    std::uint8_t quantVStore[kMaxBufSlots][32 * 32 * 4]{};
+    std::uint8_t recCoeffYStore[kMaxBufSlots][64 * 64 * 4]{};
+    std::uint8_t recCoeffUStore[kMaxBufSlots][32 * 32 * 4]{};
+    std::uint8_t recCoeffVStore[kMaxBufSlots][32 * 32 * 4]{};
+    std::int32_t txCoeffY[64 * 64]{};
+    std::int32_t txCoeffU[32 * 32]{};
+    std::int32_t txCoeffV[32 * 32]{};
+    std::uint8_t cflTempLuma[64 * 64]{};
+    // TX_PAD_2D = (MAX_TX_SIZE 64 + TX_PAD_HOR 4) * (64 + TX_PAD_VER 4) +
+    // TX_PAD_END 16 = 4,640 bytes; md_coeff_contexts = kMaxTxSquare 4,096.
+    std::uint8_t levelsBuf[(64 + 4) * (64 + 4) + 16]{};
+    std::int8_t coeffContexts[l16_rdo::kMaxTxSquare]{};
+    // TXS depth-1/2 candidate buffer scratch (performTxPartitioning owns the
+    // init/update copy); luma-only Y planes at the 64x64 leaf stride.
+    mdc::MdCand txCand[2]{};
+    mdc::MdCandBf txBf[2]{};
+    std::uint8_t txPredY[2][64 * 64]{};
+    std::int16_t txResidualY[2][64 * 64]{};
+    std::uint8_t txReconY[2][64 * 64]{};
+    std::uint8_t txQuantY[2][64 * 64 * 4]{};
+    std::uint8_t txRecCoeffY[2][64 * 64 * 4]{};
+    // txfm-context neighbour array (PU granularity 4: 16 entries for 64 px);
+    // reset 0xFF per the reference md_txfm_context_array reset, updated per
+    // decided leaf with the chosen tx size (mode_decision_update_neighbor_arrays).
+    NeighborArrayUnit txfmNa{};
+    std::uint8_t txfmTop[16]{};
+    std::uint8_t txfmLeft[16]{};
+    std::uint8_t aboveTxfmCtx[64]{};
+    std::uint8_t leftTxfmCtx[64]{};
+    // productFullModeDecision results.
+    FullMdBlk fullMd{};
+    std::uint32_t fullMdChosen{0};
+    std::uint8_t fullMdValid{0};
+
     // --- ME MV bookkeeping for the trace ---
     std::int32_t meMv{};
     std::int32_t meFpMv{};
@@ -572,7 +636,8 @@ void iiPredictIntraAdapter(void* xd, int bsize, int txSize, int mode, int angleD
                                 intra::NeighborContext(), -1, false);
 }
 
-void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride);
+void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride,
+                     std::uint8_t* uOut = nullptr, std::uint8_t* vOut = nullptr);
 
 // inter_intra_search's luma prediction wall (mode_decision.c:380): regular
 // inter prediction of the simple-translation candidate into predBuf (the
@@ -950,17 +1015,24 @@ l17_inter::WarpedMotionParams toL17Wm(const l16_rdo::WmParamsMd& w, bool applySh
 // dstStride) through the l17 dispatcher with its motion mode and recovered
 // warp parameters. Shared by the mdStage0 prediction callable and the wm
 // motion refinement's inner prediction call (mode_decision.c:1992-2011).
-void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride) {
+void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride,
+                     std::uint8_t* uOut, std::uint8_t* vOut) {
     s.predDesc = inter::PictureBufferDesc{};
     s.predDesc.width = (int)s.leaf.bw;
     s.predDesc.height = (int)s.leaf.bh;
     s.predDesc.bitDepth = 8;
     s.predDesc.yStride = dstStride;
-    s.predDesc.uStride = 32;
-    s.predDesc.vStride = 32;
+    // P3-10: block-local chroma stride (leaf chroma width: 32 for a 64x64
+    // leaf, 16 for a 32x32 grid leaf). The injection/search callers write
+    // into the shared 32x32 scratch with the same block-local footprint.
+    s.predDesc.uStride = (std::int32_t)s.leaf.buv;
+    s.predDesc.vStride = (std::int32_t)s.leaf.buvH;
     s.predDesc.yBuffer = dst;
-    s.predDesc.uBuffer = s.predUvScratch[0];
-    s.predDesc.vBuffer = s.predUvScratch[1];
+    // P3-10: the full-loop MDS3 chroma pass predicts into the candidate
+    // buffer's own U/V planes (uOut/vOut); the injection/search callers keep
+    // the shared scratch planes.
+    s.predDesc.uBuffer = (uOut != nullptr) ? uOut : s.predUvScratch[0];
+    s.predDesc.vBuffer = (vOut != nullptr) ? vOut : s.predUvScratch[1];
     s.predC.scratchPredictionPtr = &s.predDesc;
 
     inter::InterpCand ic{};
@@ -1014,7 +1086,14 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     // recovered warp parameters are read from the matching injector entry.
     const int ci = (int)(cand_bf.cand - s->fastCand);
     if (ci >= 0 && ci < kMaxCands && ci < (int)s->candTotal) {
-        predictInjected(*s, s->injCand[ci], cand_bf.pred.buf, (int)cand_bf.pred.stride);
+        // P3-10: mirror the full-loop stage controls onto the prediction
+        // carrier (MDS1 luma-only, MDS3 chroma full mask, IFS only at its
+        // configured stage).
+        s->predC.mdStage = f.mdStage;
+        s->predC.mdsDoChroma = f.mds_do_chroma ? 1 : 0;
+        s->predC.mdsDoIfs = f.mds_do_ifs ? 1 : 0;
+        predictInjected(*s, s->injCand[ci], cand_bf.pred.buf, (int)cand_bf.pred.stride,
+                        cand_bf.pred.u_buf, cand_bf.pred.v_buf);
         // The MdCand the fast cost reads is the same fastCand[ci]: publish the
         // IFS-selected filter pack (mdStage0 reset it to the default before
         // prediction).
@@ -1869,7 +1948,562 @@ void runInjection(DecisionState& s, const InterDecisionInput& in) {
 }
 
 // ---------------------------------------------------------------------------
-// The md stage-0 step: classify, then mdStage0 per class, then the chooser.
+// P3-10: the full-RD switch (MDS1..MDS3 + productFullModeDecision).
+//
+// The P2 candidate set (ME / AMVP / injection / IFS / II / WM / OBMC / GM) is
+// unchanged; the chooser is no longer the MDS0 fast-cost argmin. runStage0
+// keeps the P2 mdStage0 pass (prediction + fast cost + the fast trace), then
+// runs the real full-RD chain over the same candidate buffers:
+//   MDS1 (fullLoopCore, luma-only, spatial SSE per config)
+//   MDS2 (inter candidates skipped unless IFS-MDS2 / first-SSSE-MDS2)
+//   MDS3 (fullLoopCore, chroma + TX search: performTxPartitioning when TXS is
+//         enabled, performDctDctTx / searchDctDctOnly otherwise)
+//   productFullModeDecision (strict-< first-min over full_cost; the P3-5
+//         selector + block-signal commit)
+// The real leaves are the landed l3/l16 primitives, bound through
+// bindRealFullLoopLeaves with the qindex-100 8-bit quantizer rows (P3-4).
+//
+// Configuration: the P3-7b default mode-decision config composition
+// (svt_aom_sig_deriv_mode_decision_config_default) at the ENC_MR base inter
+// cell (golden_p3rd Section 15 mode_cfg case 0: txs 2 / TX_MODE_SELECT,
+// spatial_sse_full_loop_level 1 -> SSSE_MDS1, txt 3, tx_shortcut 0,
+// rate_est 1, lambda_weight 0, bypass off). Two named folds keep the chain
+// inside the landed P3 surfaces:
+//   - TXT is forced off (txtEnabled = 0): the multi-type tx_type_search arm is
+//     the P3-6b gate; mds_do_txt = 0 keeps searchDctDctOnly true (DCT_DCT only).
+//   - the update_stats flags (update_skip_ctx_dc_sign_ctx /
+//     update_skip_coeff_ctx) are forced off: P3-7c is not landed.
+// The frame-header flags (motion-mode switchable / warped / IFS / II) stay
+// cell-driven exactly as in P2 (applyMotionModeHeader); the config only feeds
+// the full-loop control fields.
+// ---------------------------------------------------------------------------
+
+// Reference svt_av1_invert_quant (inv_transforms.c:3516-3525) for the q100
+// 8-bit quantizer rows (the P3-4 real-leaf builder).
+void invertQuantRows(std::int16_t* quant, std::int16_t* shift, std::int32_t d) {
+    std::uint32_t t = (std::uint32_t)d;
+    int l = 0;
+    for (; t > 1; l++) t >>= 1;
+    const int m = 1 + (1 << (16 + l)) / d;
+    *quant = (std::int16_t)(m - (1 << 16));
+    *shift = (std::int16_t)(1 << (16 - l));
+}
+
+// Build the qindex-100 8-bit QuantInvQuantCarrier rows (the P3-4 real-leaf
+// fixture layout: dcQuantQtx/acQuantQtx + invert_quant, 7 row families).
+void buildFullRdQuant(DecisionState& s, int qindex) {
+    DecisionState::QuantBacking& rq = s.quantBacking;
+    std::memset(&rq, 0, sizeof(rq));
+    for (int plane = 0; plane < 3; ++plane) {
+        for (int q = 0; q < 256; ++q) {
+            const int qzbin = (q == 0) ? 64 : 84;
+            const int qround = (q == 0) ? 64 : 48;
+            for (int i = 0; i < 2; ++i) {
+                const int qtx = (i == 0) ? l15_rc::dcQuantQtx(q, 0, 8) : l15_rc::acQuantQtx(q, 0, 8);
+                std::int16_t quant, shift;
+                invertQuantRows(&quant, &shift, qtx);
+                rq.rows[plane][0][q * 8 + i] = quant;
+                rq.rows[plane][1][q * 8 + i] = static_cast<std::int16_t>((1 << 16) / qtx);
+                rq.rows[plane][2][q * 8 + i] = static_cast<std::int16_t>((64 * qtx) >> 7);
+                rq.rows[plane][3][q * 8 + i] = shift;
+                rq.rows[plane][4][q * 8 + i] = static_cast<std::int16_t>((qzbin * qtx + 64) >> 7);
+                rq.rows[plane][5][q * 8 + i] = static_cast<std::int16_t>((qround * qtx) >> 7);
+                rq.rows[plane][6][q * 8 + i] = static_cast<std::int16_t>(qtx);
+            }
+            for (int i = 2; i < 8; ++i)
+                for (int a = 0; a < 7; ++a) rq.rows[plane][a][q * 8 + i] = rq.rows[plane][a][q * 8 + 1];
+        }
+    }
+    auto wire = [&](l16_rdo::QuantPlaneRows& r, int plane) {
+        r.quant = rq.rows[plane][0];
+        r.quantFp = rq.rows[plane][1];
+        r.roundFp = rq.rows[plane][2];
+        r.quantShift = rq.rows[plane][3];
+        r.zbin = rq.rows[plane][4];
+        r.round = rq.rows[plane][5];
+        r.dequantQtx = rq.rows[plane][6];
+    };
+    wire(rq.bases.y8, 0);
+    wire(rq.bases.u8, 1);
+    wire(rq.bases.v8, 2);
+    wire(rq.bases.yBd, 0);
+    wire(rq.bases.uBd, 1);
+    wire(rq.bases.vBd, 2);
+    l16_rdo::QuantInvQuantCarrier& c = rq.carrier;
+    c.usingQmatrix = false;
+    c.qmLevel[0] = c.qmLevel[1] = c.qmLevel[2] = 15;
+    c.deltaQPresent = false;
+    c.baseQIdx = qindex;
+    c.deltaQDcU = 0;
+    c.deltaQDcV = 0;
+    c.segEnabled = false;
+    c.segFeatureData = nullptr;
+    c.pictureQp = qindex;
+    c.gqmatrix = rq.gq;
+    c.giqmatrix = rq.giq;
+    c.tables = &rq.bases;
+    c.mdsDoRdoq = false;
+    c.rdoqCtrls = l16_rdo::RdoqCtrls{};
+    c.coeffShavingCtrls = l16_rdo::CoeffShavingCtrls{0, 0, 0, 0};
+    c.updateSkipCtxDcSignCtx = false;
+    c.me = &s.rate.me;
+    c.mdLevelsBuf = s.levelsBuf;
+    c.sbQindex = qindex;
+    c.segmentId = 0;
+    c.losslessCfg = 0;
+    c.lossless = nullptr;
+    c.is16bitPipeline = 0;
+    c.useSharpness = false;
+    c.sharpnessCfg = 0;
+    c.allintra = false;
+    c.rtc = false;
+}
+
+// Reset the txfm-context neighbour array to the reference's invalid fill
+// (md_txfm_context_array reset). The decoder's tile-start fill is 64, which is
+// equivalent to 0xFF for every txfm-context comparison (both are >= every
+// tx_size <= 64 and neither is < any tx_size).
+void resetTxfmContext(DecisionState& s) {
+    s.txfmNa = NeighborArrayUnit{};
+    s.txfmNa.top_array = s.txfmTop;
+    s.txfmNa.left_array = s.txfmLeft;
+    s.txfmNa.unit_size = 1;
+    s.txfmNa.granularity_log2 = 2;  // PU_NEIGHBOR_ARRAY_GRANULARITY = 4
+    s.txfmNa.top_array_size = 16;
+    s.txfmNa.left_array_size = 16;
+    std::memset(s.txfmTop, 0xFF, sizeof(s.txfmTop));
+    std::memset(s.txfmLeft, 0xFF, sizeof(s.txfmLeft));
+}
+
+// mode_decision_update_neighbor_arrays' txfm-context write
+// (product_coding_loop.c:233-243): the chosen leaf's tx size fills the top /
+// left txfm context over the leaf extent so the next Z-order leaf's
+// TX_MODE_SELECT rate reads the decided neighbour.
+void updateTxfmContextLeaf(DecisionState& s, std::uint8_t txDepth) {
+    const entropy::TxSize txSize = entropy::txDepthToTxSize[txDepth][(int)s.leaf.bsize];
+    const std::uint8_t bw = (std::uint8_t)entropy::txSizeWide[txSize];
+    const std::uint8_t bh = (std::uint8_t)entropy::txSizeHigh[txSize];
+    neighborArrayUnitModeWritePu(&s.txfmNa, &bw, s.leaf.px, s.leaf.py, s.leaf.bw, s.leaf.bh, kNaTopMask);
+    neighborArrayUnitModeWritePu(&s.txfmNa, &bh, s.leaf.px, s.leaf.py, s.leaf.bw, s.leaf.bh, kNaLeftMask);
+}
+
+// P3-10 config composition + lambda + full-loop control fields.
+void configureFullRd(DecisionState& s, const InterDecisionInput& in) {
+    using namespace l16_rdo::mode_config;
+    // ENC_MR base inter cell (mode_cfg case 0 inputs; mcBase with ENC_MR).
+    MdCfgPcs pcs{};
+    pcs.encMode = ENC_MR;
+    pcs.isISlice = false;
+    pcs.temporalLayerIndex = 2;
+    pcs.inputResolution = (ResolutionRange)2;
+    pcs.scsInputResolution = pcs.inputResolution;
+    pcs.pictureQp = 30;
+    pcs.scClass5 = 0;
+    pcs.hierarchicalLevels = 3;
+    pcs.transitionPresent = false;
+    pcs.isHighestLayer = false;
+    pcs.isRef = true;
+    pcs.frameType = INTER_FRAME;
+    pcs.errorResilientMode = false;
+    pcs.segmentationEnabled = false;
+    pcs.allowIntrabc = false;
+    pcs.baseQIdx = (std::uint8_t)in.qindex;
+    pcs.refHpPercentage = 40;
+    pcs.refIntraPercentage = 60;
+    pcs.refSkipPercentage = 10;
+    pcs.coeffLvl = NORMAL_LVL;
+    pcs.fastDecode = 0;
+    pcs.qp = 30;
+    pcs.encoderBitDepth = 8;
+    pcs.resizeMode = 0;
+    pcs.tune = 0;  // TUNE_VQ
+    pcs.extendedCrfQindexOffset = 0;
+    pcs.enableDlfFlag = 1;
+    pcs.mfmvEnabled = true;
+    pcs.rcStatGenPassMode = 0;
+    pcs.seqQpMod = 0;
+    pcs.superBlockSize = 64;
+    pcs.tpl = false;
+    pcs.enableInterintraCompound = true;
+    pcs.refList0CountTry = 2;
+    pcs.refList1CountTry = 1;
+    pcs.r0Gen = false;
+    pcs.r0 = 0.0;
+    pcs.frameSuperresEnabled = false;
+    pcs.frameResizeEnabled = false;
+    pcs.pictureSbWidth = 1;
+    pcs.pictureSbHeight = 1;
+    pcs.refL0MfmvUsed = false;
+    pcs.refL1MfmvUsed = false;
+    MdCfgOut out{};
+    deriveMdCfgDefault(pcs, &out);
+
+    TxsCtrls txs{};
+    setTxsCtrls(txs, out.txsLevel, false);
+    TxShortcutCtrls tsc{};
+    setTxShortcutCtrls(tsc, out.txShortcutLevel);
+    SpatialSseCtrls sse{};
+    setSpatialSseFullLoopLevel(sse, out.spatialSseFullLoopLevel);
+    MdRateEstCtrls rec{};
+    setRateEstCtrls(rec, out.rateEstLevel);
+
+    // Lambda: av1LambdaAssignMd over the config's lambda weight and the
+    // q100 8-bit inter-frame update chain. ENC_MR lambda_weight = 0 so the
+    // derived full_lambda_md[0] is 33,847 (the fixture lambda).
+    LambdaAssignPcs apcs{};
+    apcs.rtc = 0;
+    apcs.stats_based_sb_lambda_modulation = 0;
+    apcs.pcs_temporal_layer_index = pcs.temporalLayerIndex;
+    apcs.ref_intra_percentage = pcs.refIntraPercentage;
+    apcs.lambda_weight = out.lambdaWeight;
+    apcs.lambda_scale_factor = 128;
+    apcs.update_type = (std::uint8_t)SVT_AV1_INTNL_ARF_UPDATE;
+    apcs.ppcs_frame_type = (std::uint8_t)INTER_FRAME;
+    apcs.ppcs_temporal_layer_index = pcs.temporalLayerIndex;
+    apcs.ppcs_hierarchical_levels = pcs.hierarchicalLevels;
+    apcs.delta_q_present = 0;
+    apcs.r0_delta_qp_md = 0;
+    apcs.base_q_idx = (std::uint8_t)in.qindex;
+    LambdaAssignCtx lam{};
+    lam.qp_index = (std::uint8_t)in.qindex;
+    lam.me_q_index = (std::uint8_t)in.qindex;
+    av1LambdaAssignMd(apcs, &lam);
+
+    mdc::FlCtx& fl = s.fl;
+    fl.full_lambda_md[0] = lam.full_lambda_md[0];
+    fl.full_lambda_md[1] = lam.full_lambda_md[1];
+    fl.fast_lambda_md[0] = lam.fast_lambda_md[0];
+    fl.fast_lambda_md[1] = lam.fast_lambda_md[1];
+    fl.full_sb_lambda_md[0] = lam.full_sb_lambda_md[0];
+    fl.full_sb_lambda_md[1] = lam.full_sb_lambda_md[1];
+
+    fl.shut_fast_rate = 0;
+    fl.hbd_md = 0;
+    fl.encoder_bit_depth_gt_8 = 0;
+    fl.pd_pass = (s.refListMode == 1) ? 0 : 1;
+    fl.bypass_encdec = out.picBypassEncdec ? 1 : 0;
+    fl.fixed_partition = 0;
+    fl.has_uv = 1;
+    fl.uv_mode = 0;  // CHROMA_MODE_0
+    fl.shape = 0;    // PART_N
+    fl.pfShape = 0;
+    fl.reducedTxSet = 1;  // cell frame header reduced_tx_set = 1
+    fl.isSubresSafe = 0;
+    fl.subresStep = 0;
+    fl.rateEstPd0FastCoeffEstLevel = rec.pd0FastCoeffEstLevel;
+    fl.mimicOnlyTx4x4 = 0;
+    fl.segQpOffset = 0;
+    fl.segmentId = 0;
+    fl.alignedWidth = 64;
+    fl.alignedHeight = 64;
+    fl.acBias = 0.0;
+    fl.acBiasIsISlice = 0;
+    fl.acBiasTemporalLayerIndex = 0;
+    fl.tuneSsimLevel = 0;
+    fl.threeQuadEnergy = 0;
+    fl.chromaComplexity = 0;
+    fl.cflComplexity = 0;
+    fl.qp_index = (std::uint8_t)in.qindex;
+    fl.me_q_index = (std::uint8_t)in.qindex;
+    // P3-7c what-if / CFL folds (the chain's admitted control set).
+    fl.coeffRateEstLvl = rec.coeffRateEstLvl;
+    fl.updateSkipCtxDcSignCtx = 0;
+    fl.txShortcutBypassTxTh = tsc.bypassTxTh;
+    fl.txShortcutApplyPfOnCoeffs = tsc.applyPfOnCoeffs;
+    fl.txShortcutChromaDetectorLevel = tsc.chromaDetectorLevel;
+    fl.useTxShortcutsMds3 = 0;
+    fl.cflEnabled = 0;
+    fl.cflCplxTh = 0;
+    fl.needHbdCompMds3 = 0;
+    // MDS1..MDS3 + TXS controls (ENC_MR: TXS level 2 -> enabled, TX_MODE_SELECT;
+    // blk_skip_decision true for CHROMA_MODE_0). The P2/M1 emission layer keeps
+    // its fixed skip=0 / DCT_DCT / TX_64X64-or-TX_32X32 coefficient chain
+    // (P4-3 owns the full-RD coefficient/tx emission); the decision layer's
+    // skip / tx_depth / eob / quant state is carried on ClBlk and the trace.
+    fl.performMds1 = 1;
+    fl.bypassMdStage1 = 0;
+    fl.bypassMdStage2 = 0;
+    fl.spatialSseLevel = sse.level;
+    fl.txsEnabled = txs.enabled;
+    fl.txMode = out.txMode;
+    fl.txtEnabled = 0;  // P3-6b fold (DCT_DCT only)
+    fl.txsPrevDepthCoeffExitTh = txs.prevDepthCoeffExitTh;
+    fl.txsIntraClassMaxDepthSq = txs.intraClassMaxDepthSq;
+    fl.txsIntraClassMaxDepthNsq = txs.intraClassMaxDepthNsq;
+    fl.txsInterClassMaxDepthSq = txs.interClassMaxDepthSq;
+    fl.txsInterClassMaxDepthNsq = txs.interClassMaxDepthNsq;
+    fl.txsQuadrantThSf = txs.quadrantThSf;
+    fl.skipCoeffCtx = 0;
+    fl.skipModeCtx = 0;
+    fl.blkSkipDecision = 1;  // uv_mode CHROMA_MODE_0 -> blk_skip_decision true
+    fl.lumaTxbSkipContext = 0;
+    fl.lumaDcSignContext = 0;
+    fl.cbTxbSkipContext = 0;
+    fl.cbDcSignContext = 0;
+    fl.crTxbSkipContext = 0;
+    fl.crDcSignContext = 0;
+    fl.sb64SbSizeIs64 = 1;
+    fl.indUvAvail = 0;
+    fl.indUvLastMds = 0;
+    fl.scalePalette = 0;
+    // Full-loop carriers.
+    fl.mdRateEstCtx = &s.rate.me;
+    fl.mdLevelsBuf = s.levelsBuf;
+    fl.mdCoeffContexts = s.coeffContexts;
+    fl.txCoeffs = mdc::PicBuf{};
+    fl.txCoeffs.buf = reinterpret_cast<std::uint8_t*>(s.txCoeffY);
+    fl.txCoeffs.u_buf = reinterpret_cast<std::uint8_t*>(s.txCoeffU);
+    fl.txCoeffs.v_buf = reinterpret_cast<std::uint8_t*>(s.txCoeffV);
+    fl.txCoeffs.stride = 64;
+    fl.txCoeffs.u_stride = 32;
+    fl.txCoeffs.v_stride = 32;
+    fl.cfl_temp_luma_recon = s.cflTempLuma;
+    fl.txfmContextArray = &s.txfmNa;
+    fl.aboveTxfmContext = s.aboveTxfmCtx;
+    fl.leftTxfmContext = s.leftTxfmCtx;
+    fl.cand_bf_tx_depth_1 = &s.txBf[0];
+    fl.cand_bf_tx_depth_2 = &s.txBf[1];
+    fl.fullLoopFn = nullptr;
+    fl.fullLoopLeaves = mdc::FullLoopLeaves{};
+    buildFullRdQuant(s, in.qindex);
+    bindRealFullLoopLeaves(&fl, &s.quantBacking.carrier);
+    // The per-leaf xd / txfm-context neighbour surface.
+    const int miRow = s.leaf.miRow;
+    const int miCol = s.leaf.miCol;
+    fl.xdUpAvailable = (miRow > 0) ? 1 : 0;
+    fl.xdLeftAvailable = (miCol > 0) ? 1 : 0;
+    const amvp::MbModeInfo* above = fl.xdUpAvailable ? s.miGrid[(miRow - 1) * 16 + miCol] : nullptr;
+    const amvp::MbModeInfo* left = fl.xdLeftAvailable ? s.miGrid[miRow * 16 + (miCol - 1)] : nullptr;
+    fl.xdAboveBsize = above ? above->bsize : 0;
+    fl.xdLeftBsize = left ? left->bsize : 0;
+    fl.xdAboveInter = (above != nullptr && (above->block_mi.ref_frame[0] > 0 || above->block_mi.use_intrabc)) ? 1 : 0;
+    fl.xdLeftInter = (left != nullptr && (left->block_mi.ref_frame[0] > 0 || left->block_mi.use_intrabc)) ? 1 : 0;
+    fl.xdMbToRightEdge = (16 - (int)(s.leaf.bw >> 2) - miCol) * 4 * 8;
+    fl.xdMbToBottomEdge = (16 - (int)(s.leaf.bh >> 2) - miRow) * 4 * 8;
+}
+
+// Wire the per-slot full-loop planes onto the candidate buffers mdStage0
+// produced (candidate ci -> slot s.candSlotOf[ci]).
+void wireFullLoopBuffers(DecisionState& s) {
+    const int ys = 64;
+    const int uvs = (int)s.leaf.buv;
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        const std::uint32_t slot = s.candSlotOf[ci];
+        mdc::MdCandBf& b = s.bf[slot];
+        b.pred = mdc::PicBuf{};
+        b.pred.buf = s.predStore[slot];
+        b.pred.u_buf = s.predUStore[slot];
+        b.pred.v_buf = s.predVStore[slot];
+        b.pred.stride = ys;
+        b.pred.u_stride = uvs;
+        b.pred.v_stride = (int)s.leaf.buvH;
+        b.pred.width = s.leaf.bw;
+        b.pred.height = s.leaf.bh;
+        b.residual = mdc::PicBuf{};
+        b.residual.buf = reinterpret_cast<std::uint8_t*>(s.residualYStore[slot]);
+        b.residual.u_buf = reinterpret_cast<std::uint8_t*>(s.residualUStore[slot]);
+        b.residual.v_buf = reinterpret_cast<std::uint8_t*>(s.residualVStore[slot]);
+        b.residual.stride = ys;
+        b.residual.u_stride = uvs;
+        b.residual.v_stride = uvs;
+        b.residual.width = s.leaf.bw;
+        b.residual.height = s.leaf.bh;
+        b.recon = mdc::PicBuf{};
+        b.recon.buf = s.reconYStore[slot];
+        b.recon.u_buf = s.reconUStore[slot];
+        b.recon.v_buf = s.reconVStore[slot];
+        b.recon.stride = ys;
+        b.recon.u_stride = uvs;
+        b.recon.v_stride = uvs;
+        b.recon.width = s.leaf.bw;
+        b.recon.height = s.leaf.bh;
+        b.quant = mdc::PicBuf{};
+        b.quant.buf = s.quantYStore[slot];
+        b.quant.u_buf = s.quantUStore[slot];
+        b.quant.v_buf = s.quantVStore[slot];
+        b.quant.stride = ys;
+        b.quant.u_stride = uvs;
+        b.quant.v_stride = uvs;
+        b.rec_coeff = mdc::PicBuf{};
+        b.rec_coeff.buf = s.recCoeffYStore[slot];
+        b.rec_coeff.u_buf = s.recCoeffUStore[slot];
+        b.rec_coeff.v_buf = s.recCoeffVStore[slot];
+        b.rec_coeff.stride = ys;
+        b.rec_coeff.u_stride = uvs;
+        b.rec_coeff.v_stride = uvs;
+        // Full-loop state reset (the P3-4 full_loop_core start state).
+        b.block_has_coeff = 0;
+        b.y_has_coeff = 0;
+        b.u_has_coeff = 0;
+        b.v_has_coeff = 0;
+        b.cnt_nz_coeff = 0;
+        b.full_dist = 0;
+        b.total_rate = 0;
+        b.transform_type_uv = 0;
+        std::memset(b.eob_y, 0, sizeof(b.eob_y));
+        std::memset(b.eob_u, 0, sizeof(b.eob_u));
+        std::memset(b.eob_v, 0, sizeof(b.eob_v));
+        std::memset(b.transform_type, 0, sizeof(b.transform_type));
+        std::memset(b.quant_dc_y, 0, sizeof(b.quant_dc_y));
+        std::memset(b.quant_dc_u, 0, sizeof(b.quant_dc_u));
+        std::memset(b.quant_dc_v, 0, sizeof(b.quant_dc_v));
+        *b.full_cost = 0;
+    }
+    // TXS depth-1/2 scratch buffers (luma Y planes, 64-px stride).
+    for (int i = 0; i < 2; ++i) {
+        s.txCand[i] = mdc::MdCand{};
+        mdc::MdCandBf& t = s.txBf[i];
+        t = mdc::MdCandBf{};
+        t.cand = &s.txCand[i];
+        t.pred = mdc::PicBuf{};
+        t.pred.buf = s.txPredY[i];
+        t.pred.u_buf = s.predUStore[0];
+        t.pred.v_buf = s.predVStore[0];
+        t.pred.stride = ys;
+        t.pred.u_stride = uvs;
+        t.pred.v_stride = uvs;
+        t.pred.width = s.leaf.bw;
+        t.pred.height = s.leaf.bh;
+        t.residual = mdc::PicBuf{};
+        t.residual.buf = reinterpret_cast<std::uint8_t*>(s.txResidualY[i]);
+        t.residual.u_buf = reinterpret_cast<std::uint8_t*>(s.residualUStore[0]);
+        t.residual.v_buf = reinterpret_cast<std::uint8_t*>(s.residualVStore[0]);
+        t.residual.stride = ys;
+        t.residual.u_stride = uvs;
+        t.residual.v_stride = uvs;
+        t.recon = mdc::PicBuf{};
+        t.recon.buf = s.txReconY[i];
+        t.recon.u_buf = s.reconUStore[0];
+        t.recon.v_buf = s.reconVStore[0];
+        t.recon.stride = ys;
+        t.recon.u_stride = uvs;
+        t.recon.v_stride = uvs;
+        t.quant = mdc::PicBuf{};
+        t.quant.buf = s.txQuantY[i];
+        t.quant.u_buf = s.quantUStore[0];
+        t.quant.v_buf = s.quantVStore[0];
+        t.quant.stride = ys;
+        t.quant.u_stride = uvs;
+        t.quant.v_stride = uvs;
+        t.rec_coeff = mdc::PicBuf{};
+        t.rec_coeff.buf = s.txRecCoeffY[i];
+        t.rec_coeff.u_buf = s.recCoeffUStore[0];
+        t.rec_coeff.v_buf = s.recCoeffVStore[0];
+        t.rec_coeff.stride = ys;
+        t.rec_coeff.u_stride = uvs;
+        t.rec_coeff.v_stride = uvs;
+    }
+}
+
+// FNV-1a 64 over a block plane (row-major, height rows of width bytes at
+// stride); the dtrace9 recon digests.
+std::uint64_t fnvPlane(const std::uint8_t* p, int w, int h, int stride) {
+    std::uint64_t hsh = 1469598103934665603ULL;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            hsh ^= (std::uint64_t)p[y * stride + x];
+            hsh *= 1099511628211ULL;
+        }
+    }
+    return hsh & 0x3FFFFFFFFFFFFFFFULL;
+}
+
+// Run MDS1 -> MDS2 -> MDS3 and productFullModeDecision over the candidate
+// slots. Returns the winning candidate index (injection order).
+std::uint32_t runFullRdStages(DecisionState& s, const mdc::PicBuf& inputPic, std::uint32_t inputOrigin) {
+    // P3-10: the reference builds the tx-org table once at init
+    // (svt_aom_build_tx_org, transforms.c:52-90). The tests that exercise the
+    // production driver (l19 artifact drivers) never run the l6 test-harness
+    // init, so the table must be built here on first full-RD use (depth-1/2
+    // TXS origins and TX_64X64 origins read it; an all-zero table silently
+    // collapses every sub-TU origin to (0,0)).
+    static const bool kTxOrgBuilt = [] {
+        buildTxOrg();
+        return true;
+    }();
+    (void)kTxOrgBuilt;
+    mdc::FlCtx& fl = s.fl;
+    // Candidate slots split by class (class 1 MVP, class 2 NEWMV - the only
+    // classes the P2 candidate set injects).
+    std::uint32_t classSlots[2][kMaxCands];
+    std::uint32_t classCount[2] = {0, 0};
+    std::uint32_t allSlots[kMaxCands];
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        const std::uint32_t cls = s.fastCand[ci].cand_class;
+        const int k = (cls == 1) ? 0 : (cls == 2) ? 1 : -1;
+        assert(k >= 0 && "P3-10: only inter candidate classes 1/2 are injected");
+        if (k < 0) continue;
+        classSlots[k][classCount[k]] = s.candSlotOf[ci];
+        ++classCount[k];
+    }
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) allSlots[ci] = s.candSlotOf[ci];
+    for (int c = 0; c < l16_rdo::kCandClassTotalInj; ++c) {
+        fl.md_stage_1_count[c] = 0;
+        fl.mdStage2Count[c] = 0;
+        fl.mdStage3Count[c] = 0;
+        fl.candBuffIndices[c] = nullptr;
+    }
+    fl.candBuffIndices[1] = classSlots[0];
+    fl.candBuffIndices[2] = classSlots[1];
+    fl.md_stage_1_count[1] = classCount[0];
+    fl.md_stage_1_count[2] = classCount[1];
+    fl.mdStage2Count[1] = classCount[0];
+    fl.mdStage2Count[2] = classCount[1];
+    fl.mdStage3Count[1] = classCount[0];
+    fl.mdStage3Count[2] = classCount[1];
+    fl.bestCandidateIndexArray = allSlots;
+    const mdc::MdLosslessSeg lossless{};
+
+    // MDS1 (all classes).
+    fl.mdStage = 1;
+    for (int k = 0; k < 2; ++k) {
+        if (classCount[k] == 0) continue;
+        fl.target_class = (std::uint8_t)(k == 0 ? 1 : 2);
+        mdc::mdStage1(&fl, inputPic, inputOrigin);
+    }
+    // MDS2 (no-op for inter candidates at SSSE_MDS1 with IFS off; called for
+    // the reference walk).
+    fl.mdStage = 2;
+    for (int k = 0; k < 2; ++k) {
+        if (classCount[k] == 0) continue;
+        fl.target_class = (std::uint8_t)(k == 0 ? 1 : 2);
+        mdc::mdStage2(&fl, inputPic, inputOrigin, lossless, 0);
+    }
+    // MDS3 (chroma + TX search).
+    fl.mdStage = 3;
+    fl.target_class = 0;
+    mdc::mdStage3(&fl, inputPic, inputOrigin, s.candTotal, lossless, 0);
+
+    // productFullModeDecision over all candidate slots in injection order.
+    FullMdEnv env{};
+    env.stage3TotalCount = s.candTotal;
+    env.sharpnessUnipredBias = 0;
+    env.isNoiseLevel = 0;
+    env.pictureQp = 30;
+    env.mdPaletteLevel = 0;
+    env.interpolationFilter = (std::uint8_t)s.frmHdr.interpolation_filter;
+    env.fullSbLambdaMd[0] = fl.full_sb_lambda_md[0];
+    env.fullSbLambdaMd[1] = fl.full_sb_lambda_md[1];
+    for (int i = 0; i < kFullMdRefTypes; ++i) {
+        env.refMvStack[i] = s.refMvStack[i];
+    }
+    env.refMvCount = s.refMvCount;
+    env.interModeCtx = s.interModeCtx;
+    s.fullMd = FullMdBlk{};
+    s.fullMdValid = 0;
+    const std::uint32_t chosenSlot = productFullModeDecision(&fl, s.bfPtrs, s.candTotal, allSlots, env, &s.fullMd);
+    s.fullMdValid = 1;
+    std::uint32_t chosenCi = 0;
+    for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+        if (s.candSlotOf[ci] == chosenSlot) chosenCi = ci;
+    }
+    s.fullMdChosen = chosenCi;
+    return chosenCi;
+}
+
+// ---------------------------------------------------------------------------
+// The md stage-0 step: classify, mdStage0 per class (the P2 fast trace), then
+// the P3-10 full-RD stages + chooser.
 // ---------------------------------------------------------------------------
 std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uint64_t* fastCostByCand) {
     l16_rdo::classifyStage0Candidates(s.injCand, s.candTotal, s.mdStage0Count, false);
@@ -1911,6 +2545,15 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         fc.mask_type = (std::uint8_t)inj.maskType;
         fc.comp_group_idx = (std::uint8_t)inj.compGroupIdx;
         fc.compound_idx = (std::uint8_t)inj.compoundIdx;
+        // P3-10: full-loop / productFullModeDecision inputs the P2 fast trace
+        // did not carry: the DRL index and the warp parameters.
+        fc.drl_index = (std::uint8_t)inj.drlIndex;
+        fc.wm_params[0].wmtype = inj.wmParamsL0.wmtype;
+        fc.wm_params[1].wmtype = inj.wmParamsL1.wmtype;
+        for (int k = 0; k < 6; ++k) {
+            fc.wm_params[0].wmmat[k] = inj.wmParamsL0.wmmat[k];
+            fc.wm_params[1].wmmat[k] = inj.wmParamsL1.wmmat[k];
+        }
     }
 
     for (int slot = 0; slot < kMaxBufSlots; ++slot) {
@@ -2006,10 +2649,17 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
     fl.bypassMdStage2 = 1;
     fl.reducedTxSet = 1;
     fl.driverCtx = &s;
+    // P3-10: the P3-7b config composition + derived lambda + full-loop
+    // controls (also sets full_lambda_md[0] = 33,847 for the q100 8-bit cell).
+    configureFullRd(s, in);
 
     mdc::PicBuf inputPic{};
     inputPic.buf = const_cast<std::uint8_t*>(in.srcY);
     inputPic.stride = in.srcStrideY;
+    inputPic.u_buf = const_cast<std::uint8_t*>(in.srcU);
+    inputPic.v_buf = const_cast<std::uint8_t*>(in.srcV);
+    inputPic.u_stride = in.srcStrideU;
+    inputPic.v_stride = in.srcStrideV;
     inputPic.width = 64;
     inputPic.height = 64;
     const std::uint32_t inputOrigin =
@@ -2041,6 +2691,11 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
         bufferStart += maxBuffers;
     }
     (void)perClassSlot;
+
+    // P3-10: wire the per-slot full-loop planes, then run MDS1..MDS3 +
+    // productFullModeDecision over the same candidate buffers.
+    wireFullLoopBuffers(s);
+    runFullRdStages(s, inputPic, inputOrigin);
 
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
         fastCostByCand[ci] = s.fastCostArr[s.candSlotOf[ci]];
@@ -2084,8 +2739,47 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
     }
     std::uint64_t costs[kMaxCands];
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];
-    trace->chosenIndex = chooseBestInterCandidate(costs, s.candTotal);
-    trace->chosenCost = s.candTotal ? costs[trace->chosenIndex] : 0;
+    if (s.fullMdValid) {
+        // P3-10: the full driver's decision is the productFullModeDecision
+        // winner over the full-RD costs (chosenIndex/chosenCost = full winner
+        // and full_cost); the fast-cost candidate capture stays in cands[].
+        trace->chosenIndex = s.fullMdChosen;
+        trace->chosenCost = s.fullMd.cost;
+        trace->fullRdValid = 1;
+        for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) {
+            const mdc::MdCandBf& cb = s.bf[s.candSlotOf[ci]];
+            trace->cands[ci].fullCost = *cb.full_cost;
+            trace->cands[ci].fullDist = cb.full_dist;
+            trace->cands[ci].totalRate = cb.total_rate;
+        }
+        const FullMdBlk& fm = s.fullMd;
+        trace->totalRate = fm.blk.total_rate;
+        trace->fullDist = fm.full_dist;
+        trace->txDepth = fm.blk.block_mi.tx_depth;
+        trace->skip = fm.blk.block_mi.skip;
+        trace->blockHasCoeff = fm.blk.block_has_coeff;
+        trace->cntNzCoeff = fm.blk.cnt_nz_coeff;
+        trace->txTypeY = (std::int32_t)fm.blk.tx_type[0];
+        trace->txTypeUv = (std::int32_t)fm.blk.tx_type_uv;
+        for (int i = 0; i < 16; ++i) {
+            trace->eobY[i] = (std::int32_t)fm.blk.eob.y[i];
+            trace->quantDcY[i] = (std::int32_t)fm.blk.quant_dc.y[i];
+        }
+        for (int i = 0; i < 4; ++i) {
+            trace->eobU[i] = (std::int32_t)fm.blk.eob.u[i];
+            trace->eobV[i] = (std::int32_t)fm.blk.eob.v[i];
+            trace->quantDcU[i] = (std::int32_t)fm.blk.quant_dc.u[i];
+            trace->quantDcV[i] = (std::int32_t)fm.blk.quant_dc.v[i];
+        }
+        const std::uint32_t slot = s.candSlotOf[s.fullMdChosen];
+        const mdc::MdCandBf& cb = s.bf[slot];
+        trace->reconHashY = fnvPlane(cb.recon.buf, (int)s.leaf.bw, (int)s.leaf.bh, 64);
+        trace->reconHashU = fnvPlane(cb.recon.u_buf, (int)s.leaf.buv, (int)s.leaf.buvH, (int)s.leaf.buv);
+        trace->reconHashV = fnvPlane(cb.recon.v_buf, (int)s.leaf.buv, (int)s.leaf.buvH, (int)s.leaf.buvH);
+    } else {
+        trace->chosenIndex = chooseBestInterCandidate(costs, s.candTotal);
+        trace->chosenCost = s.candTotal ? costs[trace->chosenIndex] : 0;
+    }
     trace->meMv = s.meMv;
     trace->meFpMv = s.meFpMv;
     trace->meSad = s.meSad;
@@ -2146,6 +2840,43 @@ void fillClBlk(const DecisionState& s, std::uint32_t chosen, cl::ClBlk* blk) {
                                                               : s.interModeCtx[1]);
     blk->overlappable_neighbors = s.overlappableNeighbors;
     blk->qindex = (std::uint8_t)s.fl.qp_index;
+    // P3-10: overlay the full-RD productFullModeDecision commit (skip / TX
+    // depth / tx types / EOB / quant DC / has-coeff state / total rate, and the
+    // pd_pass-1 mode/drl contexts). The mode/MV/ref/wm/base-context fields
+    // above are the candidate carrier the emitter reads and match the fullMd
+    // block_mi.
+    if (s.fullMdValid) {
+        const FullMdBlk& fm = s.fullMd;
+        blk->total_rate = fm.blk.total_rate;
+        blk->block_mi.tx_depth = fm.blk.block_mi.tx_depth;
+        blk->block_mi.skip = fm.blk.block_mi.skip;
+        blk->block_mi.skip_mode = fm.blk.block_mi.skip_mode;
+        blk->block_mi.uv_mode = fm.blk.block_mi.uv_mode;
+        blk->tx_type_uv = fm.blk.tx_type_uv;
+        for (int i = 0; i < 16; ++i) {
+            blk->tx_type[i] = fm.blk.tx_type[i];
+            blk->eob.y[i] = fm.blk.eob.y[i];
+            blk->quant_dc.y[i] = fm.blk.quant_dc.y[i];
+        }
+        for (int i = 0; i < 4; ++i) {
+            blk->eob.u[i] = fm.blk.eob.u[i];
+            blk->eob.v[i] = fm.blk.eob.v[i];
+            blk->quant_dc.u[i] = fm.blk.quant_dc.u[i];
+            blk->quant_dc.v[i] = fm.blk.quant_dc.v[i];
+        }
+        blk->block_has_coeff = fm.blk.block_has_coeff;
+        blk->cnt_nz_coeff = fm.blk.cnt_nz_coeff;
+        blk->y_has_coeff = fm.blk.y_has_coeff;
+        blk->u_has_coeff = fm.blk.u_has_coeff;
+        blk->v_has_coeff = fm.blk.v_has_coeff;
+        if (s.fl.pd_pass == 1) {
+            blk->inter_mode_ctx = fm.blk.inter_mode_ctx;
+            for (int i = 0; i < 2; ++i) {
+                blk->drl_ctx[i] = fm.blk.drl_ctx[i];
+                blk->drl_ctx_near[i] = fm.blk.drl_ctx_near[i];
+            }
+        }
+    }
 }
 
 // Fill the P2-11 leaf metadata (contexts the fast cost / emission read).
@@ -2405,6 +3136,7 @@ std::uint32_t decideInterBlock64(const InterDecisionInput& in, cl::ClBlk* blk, I
     }
     wirePrediction(s, in);
     resetGrid(s);
+    resetTxfmContext(s);
 
     buildAmvp(s, in);
     fillInterCostCtx(s);
@@ -2485,6 +3217,7 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
     applyMotionModeHeader(s, in);
     wirePrediction(s, in);
     resetGrid(s);
+    resetTxfmContext(s);
 
     // The b64 0 ME runs once on the 64x64 frame; each 32x32 leaf reads its own
     // PU slot of the candidate array for the subpel refinement.
@@ -2555,6 +3288,9 @@ std::uint32_t decideInterGrid2x2(const InterDecisionInput& in, InterGridDecision
         buildTrace(s, &ld.trace);
         const std::uint32_t chosen = ld.trace.chosenIndex;
         fillClBlk(s, chosen, &ld.blk);
+        // The chosen leaf's tx size becomes the next Z-order leaf's txfm
+        // context (mode_decision_update_neighbor_arrays).
+        updateTxfmContextLeaf(s, (std::uint8_t)ld.blk.block_mi.tx_depth);
         if (chosen < s.candTotal) {
             fillGridLeafMeta(s, s.injCand[chosen], li, &ld);
             // The chosen leaf becomes the neighbour the next leaf sees.

@@ -37,6 +37,7 @@
 #include <md_core.h>
 
 #include "inter_decision.h"
+#include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
 #define REPO_ROOT "."
@@ -129,6 +130,10 @@ pipeline::InterDecisionInput makeInput(const ObmcFixture& fx, std::uint8_t enabl
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -266,7 +271,8 @@ TEST_CASE("P2-13a grid driver vs dtrace3 rows: OBMC candidate list, compiled-SVT
                                                                    << ac.fastCost << " want " << r.costs[c]);
         }
         CHECK_MESSAGE(t.chosenIndex == r.chosen, "leaf " << li << " chosen");
-        CHECK_MESSAGE(t.chosenCost == r.costs[r.chosen], "leaf " << li << " chosen cost");
+        CHECK_MESSAGE(t.chosenCost == t.cands[t.chosenIndex].fullCost, "leaf " << li << " chosen full cost");
+        DT9_CHECK((int)(5 + li), "D", (int)li, t);
 
         // The decided leaf mirrors the chosen candidate (and the oracle).
         REQUIRE(r.chosen < r.numCands);
@@ -317,9 +323,10 @@ TEST_CASE("P2-13a OBMC toggle: enableObmc=0 drops the OBMC candidates and change
             CHECK(off.leaves[li].trace.cands[ci].motionMode == 0);
         }
     }
-    // BL/BR: the toggle off has only SIMPLE candidates (2 fewer); the chosen
-    // MVs are the unrefined ME ones; the toggle on adds the OBMC candidates
-    // and chooses OBMC_CAUSAL.
+    // BL/BR: the toggle off has only SIMPLE candidates (2 fewer); the full-RD
+    // driver chooses the SIMPLE NEARESTMV candidate (index 0) on both; the
+    // toggle on adds the OBMC candidates and chooses the OBMC_CAUSAL NEWMV
+    // candidate (index 3).
     for (int li = 2; li < 4; ++li) {
         CHECK(off.leaves[li].trace.numCands == 2);
         CHECK(on.leaves[li].trace.numCands == 4);
@@ -328,7 +335,7 @@ TEST_CASE("P2-13a OBMC toggle: enableObmc=0 drops the OBMC candidates and change
         }
         CHECK((int)off.leaves[li].blk.block_mi.motion_mode == 0);
         CHECK((int)on.leaves[li].blk.block_mi.motion_mode == 1);
-        CHECK((int)off.leaves[li].blk.block_mi.mode == 16);
+        CHECK((int)off.leaves[li].blk.block_mi.mode == 13);
         CHECK((int)on.leaves[li].blk.block_mi.mode == 16);
         const int offMvx = (int)(std::int16_t)off.leaves[li].blk.block_mi.mv[0][0];
         const int onMvx = (int)(std::int16_t)on.leaves[li].blk.block_mi.mv[0][0];
@@ -419,6 +426,10 @@ pipeline::InterDecisionInput makeWarpInput(const WarpedFixture& fx, std::uint8_t
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -527,7 +538,8 @@ TEST_CASE("P2-13b grid driver vs dtrace4 rows: WARPED candidate list, compiled-S
                                                                    << ac.fastCost << " want " << r.costs[c]);
         }
         CHECK_MESSAGE(t.chosenIndex == r.chosen, "leaf " << li << " chosen");
-        CHECK_MESSAGE(t.chosenCost == r.costs[r.chosen], "leaf " << li << " chosen cost");
+        CHECK_MESSAGE(t.chosenCost == t.cands[t.chosenIndex].fullCost, "leaf " << li << " chosen full cost");
+        DT9_CHECK((int)(9 + li), "D2", (int)li, t);
 
         REQUIRE(r.chosen < r.numCands);
         const Dtrace3Cand& wc = r.cands[r.chosen];

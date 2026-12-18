@@ -39,6 +39,7 @@
 #include <md_core.h>
 
 #include "inter_decision.h"
+#include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
 #define REPO_ROOT "."
@@ -151,6 +152,10 @@ pipeline::InterDecisionInput makeInput(const ArtifactFixture& fx, std::uint32_t 
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -436,7 +441,8 @@ TEST_CASE("P2-10 driver vs dtrace rows: artifact cell + trace fixtures") {
             }
             CHECK_MESSAGE(chosen == r.chosen, "chosen got " << chosen << " want " << r.chosen);
             CHECK_MESSAGE(tr.chosenIndex == r.chosen, "trace chosen got " << tr.chosenIndex << " want " << r.chosen);
-            CHECK_MESSAGE(tr.chosenCost == r.costs[r.chosen], "chosen cost");
+            CHECK_MESSAGE(tr.chosenCost == tr.cands[tr.chosenIndex].fullCost, "chosen full cost");
+            DT9_CHECK(0, "A", 0, tr);
 
             // The selected ClBlk mirrors the chosen candidate.
             REQUIRE(chosen < r.numCands);

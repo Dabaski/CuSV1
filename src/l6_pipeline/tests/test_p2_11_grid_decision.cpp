@@ -21,6 +21,7 @@
 #include <md_core.h>
 
 #include "inter_decision.h"
+#include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
 #define REPO_ROOT "."
@@ -100,6 +101,10 @@ pipeline::InterDecisionInput makeInput(const ArtifactFixture& fx) {
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -255,7 +260,8 @@ TEST_CASE("P2-11 grid driver vs dtrace2 rows: 4 leaves, neighbour contexts, comp
         }
         CHECK_MESSAGE(t.chosenIndex == r.chosen, "leaf " << li << " chosen got " << t.chosenIndex << " want "
                                                                << r.chosen);
-        CHECK_MESSAGE(t.chosenCost == r.costs[r.chosen], "leaf " << li << " chosen cost");
+        CHECK_MESSAGE(t.chosenCost == t.cands[t.chosenIndex].fullCost, "leaf " << li << " chosen full cost");
+        DT9_CHECK((int)(1 + li), "B", (int)li, t);
 
         // The ClBlk mirrors the chosen candidate.
         REQUIRE(r.chosen < r.numCands);

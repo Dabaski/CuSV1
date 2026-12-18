@@ -19,19 +19,25 @@
 //      fastCostTable[1] = svt_aom_inter_fast_cost over the default-CDF rate
 //      tables (inter_rate_bridge), mds0_use_hadamard_blk = 0 (VF variance),
 //      IFS off (frame filter EIGHTAP_REGULAR, non-switchable).
-//   5. the P2 chooser over the fast costs: first-min strict-< argmin (the
-//      product_full_mode_decision strict-< rule; P2 deviation: the choice is
-//      over the MDS0 fast cost, not the MDS3 full cost - P3 owns full RD).
+//   5. P3-10: the full-RD chooser. The MDS0 pass above is kept for the fast
+//      cost + fast trace; the same candidate buffers then run MDS1..MDS3
+//      (fullLoopCore with the real l3/l16 leaves, TXS and the P3-7b ENC_MR
+//      config composition) followed by productFullModeDecision, whose
+//      strict-< first-min over full_cost selects the winner. TXT and the
+//      update-stats flags stay at their P3 named folds. The P2 fast-cost trace
+//      is unchanged; dtrace9 rows pin the full-RD outcome.
 //   6. write the selected block into the coding-loop ClBlk carrier
 //      (block_mi, predmv, drl fields, inter_mode_ctx, overlappable 0) and
 //      return/record the decision trace.
 //
 // The decision trace (dtrace G2 rows, expected_rdo.txt Section 14): per
 // candidate in injection order, the candidate descriptor, the luma fast
-// distortion (the VF variance << 4) and the fast cost; then the chosen index
-// under the strict-< first-min rule. runInterDecisionTrace replays an explicit
-// candidate+distortion fixture through the same fast-cost + chooser code; the
-// full driver must reproduce the artifact cell's row exactly.
+// distortion (the VF variance << 4), the fast cost and (P3-10) the full-RD
+// full_cost / full_dist / total_rate; then the full-RD chosen index, its
+// cost and the chosen block's skip / TX / EOB / quant / recon-digest summary
+// (dtrace9, expected_rdo.txt Section 19). runInterDecisionTrace replays an
+// explicit candidate+distortion fixture through the fast-cost path only; the
+// full driver must reproduce the artifact cell's dtrace rows exactly.
 #pragma once
 
 #include <cstdint>
@@ -52,6 +58,13 @@ constexpr std::uint32_t kInterDecisionMaxTraceCands = 8;
 struct InterDecisionInput {
     const std::uint8_t* srcY;       // 64x64 luma source (frame 1)
     std::uint32_t srcStrideY;
+    // P3-10: the frame-1 4:2:0 source chroma planes (32x32) the full-loop
+    // chroma distortion / residual / transform chain reads. Required by the
+    // full-RD driver; the fast-cost-only trace replay never touches them.
+    const std::uint8_t* srcU;
+    std::uint32_t srcStrideU;
+    const std::uint8_t* srcV;
+    std::uint32_t srcStrideV;
     // 64x64 luma / 32x32 chroma reference planes (frame 0 recon). P2-10b
     // contract: the planes must be BORDER-EXTENDED (edge-replicated into
     // their padding by at least the subpel/MV reach; the artifact-A cell
@@ -140,6 +153,13 @@ struct InterDecisionCand {
     std::uint64_t fastCost;       // svt_aom_inter_fast_cost
     std::uint64_t fastLumaRate;
     std::uint64_t fastChromaRate;
+    // P3-10: the candidate's full-RD outcome (fullLoopCore -> fullCost):
+    // full_cost = RDCOST(lambda, total_rate, full_dist), plus the distortion
+    // and total rate it was formed from. Zero when fullRdValid is false (the
+    // fast-cost trace replay path).
+    std::uint64_t fullCost;
+    std::uint64_t fullDist;
+    std::uint64_t totalRate;
     // P2-12b: the candidate's compound fields (the decision trace's hybrid
     // row carries them into the G2 replay).
     std::int32_t compoundType;
@@ -171,6 +191,31 @@ struct InterDecisionTrace {
     std::int32_t meMv;        // b64 0 ME MV after subpel refinement (1/8 pel)
     std::int32_t meFpMv;      // b64 0 ME MV before subpel refinement (1/8 pel)
     std::uint32_t meSad;     // post-subpel ME cost (md_me_dist)
+    // P3-10: the full-RD outcome of the chosen candidate (the fullLoopCore /
+    // productFullModeDecision path). fullRdValid is false for the fast-cost
+    // replay fixtures (runInterDecisionTrace / runInterGridTrace), which do
+    // not run the full loop. For the full drivers chosenIndex/chosenCost are
+    // the full-RD winner and its full_cost (RDCOST(lambda, total_rate,
+    // full_dist)); the per-candidate fastCost fields stay the P2 fast-cost
+    // trace values.
+    std::uint8_t fullRdValid;
+    std::uint32_t txDepth;
+    std::uint64_t totalRate;
+    std::uint64_t fullDist;
+    std::uint32_t skip;
+    std::uint32_t blockHasCoeff;
+    std::uint32_t cntNzCoeff;
+    std::int32_t txTypeY;
+    std::int32_t txTypeUv;
+    std::int32_t eobY[16];
+    std::int32_t eobU[4];
+    std::int32_t eobV[4];
+    std::int32_t quantDcY[16];
+    std::int32_t quantDcU[4];
+    std::int32_t quantDcV[4];
+    std::uint64_t reconHashY;
+    std::uint64_t reconHashU;
+    std::uint64_t reconHashV;
 };
 
 // P2 chooser: first-min strict-< argmin over the candidate fast costs in

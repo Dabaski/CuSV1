@@ -185,8 +185,12 @@ std::uint64_t txSizeBits(const TxSizeBitsInput& in, const MdRateEstimationContex
     std::uint64_t bits = 0;
     const bool isInterTx = (in.useIntrabc != 0) || (in.refFrame0 > INTRA_FRAME);
     const bool skip = in.skip != 0;
-    const std::int32_t n8W = blockSizeWide[in.bsize] >> 3;
-    const std::int32_t n8H = blockSizeHigh[in.bsize] >> 3;
+    // Reference xd->n8_w/n8_h are MI units: mi_size_wide/high[bsize] =
+    // block size >> 2 (adaptive_mv_pred.c:1061-1062,
+    // entropy_coding.c:4704-4705). P3-1 used >> 3 (half); fixed forward at the
+    // P3-10 re-baseline of the tx_size_bits rows.
+    const std::int32_t n8W = blockSizeWide[in.bsize] >> 2;
+    const std::int32_t n8H = blockSizeHigh[in.bsize] >> 2;
     // svt_av1_is_lossless_segment folds to false: CONFIG_ENABLE_LOSSLESS = 0 in
     // the pinned non-RTC build (EbConfigMacros.h:89).
     if (in.txMode == kTxModeSelect && blockSignalsTxsize((BlockSize)in.bsize) && !(isInterTx && skip)) {

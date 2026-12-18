@@ -31,6 +31,7 @@
 #include <coding_loop_helpers.h>
 
 #include "inter_decision.h"
+#include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
 #define REPO_ROOT "."
@@ -105,6 +106,10 @@ pipeline::InterDecisionInput makeIfsInput(const IfsFixture& fx, int enableIfs) {
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -253,7 +258,8 @@ TEST_CASE("P2-15a grid driver vs dtrace7 rows: IFS-selected filters, switchable 
             if (ec.filt == 0x00020002) sawSharp = true;
         }
         CHECK_MESSAGE(t.chosenIndex == r.chosen, "leaf " << li << " chosen");
-        CHECK_MESSAGE(t.chosenCost == r.costs[r.chosen], "leaf " << li << " chosen cost");
+        CHECK_MESSAGE(t.chosenCost == t.cands[t.chosenIndex].fullCost, "leaf " << li << " chosen full cost");
+        DT9_CHECK((int)(21 + li), "F1", (int)li, t);
 
         // Chosen leaf oracle: the IFS-selected pack is the SMOOTH/SMOOTH
         // broadcast pack and rides block_mi.interp_filters.

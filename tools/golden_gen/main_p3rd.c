@@ -416,8 +416,12 @@ static void emit_txsz(void) {
         g_xd.left_available = (int8_t)k->leftAvail;
         g_xd.mb_to_right_edge = k->mbR;
         g_xd.mb_to_bottom_edge = k->mbB;
-        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 3);
-        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 3);
+        // Reference xd->n8_w/n8_h are MI units: mi_size_wide/high[bsize] =
+        // bwidth/bheight >> 2 (adaptive_mv_pred.c:1061-1062,
+        // entropy_coding.c:4704-4705). P3-1 used >> 3 (half); fixed forward at
+        // the P3-10 re-baseline of the tx_size_bits rows.
+        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 2);
+        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 2);
         for (i = 0; i < 16; ++i) {
             g_aboveCtx[i] = (uint8_t)k->aboveIn;
             g_leftCtx[i] = (uint8_t)k->leftIn;
@@ -499,8 +503,8 @@ static void emit_txsz_wrap(void) {
         g_ctx.blk_org_y = (uint16_t)k->blkOrgY;
         g_xd.up_available = (int8_t)k->upAvail;
         g_xd.left_available = (int8_t)k->leftAvail;
-        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 3);
-        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 3);
+        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 2);
+        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 2);
         g_cand.block_mi.ref_frame[0] = k->isInter ? LAST_FRAME : INTRA_FRAME;
         g_cand.block_mi.ref_frame[1] = NONE_FRAME;
         g_cand.block_mi.use_intrabc = 0;
@@ -652,8 +656,8 @@ static void emit_full(void) {
         g_left.block_mi.ref_frame[1] = NONE_FRAME;
         g_xd.up_available = 1;
         g_xd.left_available = 1;
-        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 3);
-        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 3);
+        g_xd.n8_w = (uint8_t)(g_geom.bwidth >> 2);
+        g_xd.n8_h = (uint8_t)(g_geom.bheight >> 2);
         for (i = 0; i < 64; ++i) {
             g_topArr[i] = (uint8_t)((i * 5 + c * 7 + 2) & 0x3F);
             g_leftArr[i] = (uint8_t)((i * 3 + c * 11 + 4) & 0x3F);
@@ -2805,10 +2809,13 @@ static void emit_full_tx(void) {
         g_cur.block_mi.ref_frame[1] = INTRA_FRAME;
         g_cur.block_mi.use_intrabc = 0;
         g_cur.bsize = (BlockSize)bsize;
-        // P3-1 fixture convention: xd->n8_w/n8_h = bwidth/bheight >> 3 (the
-        // P3-1 fc_txsz rows' set_txfm_ctxs drive; see the named deviation).
-        g_xd.n8_w = (uint8_t)(block_size_wide[bsize] >> 3);
-        g_xd.n8_h = (uint8_t)(block_size_high[bsize] >> 3);
+        // Reference xd->n8_w/n8_h in MI units = block size >> 2
+        // (adaptive_mv_pred.c:1061-1062, entropy_coding.c:4704-4705). The
+        // P3-1 fixture used >> 3 (half); fixed forward at the P3-10
+        // re-baseline (the full_tx rows whose TX_MODE_SELECT skip write-back
+        // fills the txfm-context entries).
+        g_xd.n8_w = (uint8_t)(block_size_wide[bsize] >> 2);
+        g_xd.n8_h = (uint8_t)(block_size_high[bsize] >> 2);
         memset(flSrcY, 0, sizeof(flSrcY));
         memset(flSrcU, 0, sizeof(flSrcU));
         memset(flSrcV, 0, sizeof(flSrcV));
@@ -4252,7 +4259,7 @@ static void emit_cfl_uvrate(void) {
 //                  boundary arms (vert_alike / horz_alike / the 128x128
 //                  variants, p==PARTITION_SPLIT and not); and the <8x8 zero
 //                  arm (4x4, 4x8, 8x4);
-//   part_depth x20: product_coding_loop.c:10788-10933 test_depth over a
+//   part_depth x34: product_coding_loop.c:10788-10933 test_depth over a
 //                  deterministic child-cost fixture: cost = enc_base +
 //                  enc_step * ((blk_idx*3 + shape*5 + mi_row*7 + mi_col*11 +
 //                  seed*13) % 11) written by the md_encode_block fixture hook.

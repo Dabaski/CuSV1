@@ -141,14 +141,16 @@ TEST_CASE("P2-15b artifact F2: inter-intra 2-frame TU == artifact; oracle; recon
     // (2) decision oracle: the blended-CS4 2x2 grid with inter-intra on. TL is
     // the inter-intra leaf: NEWMV (26,-4), predmv (0,0), drl 0,
     // is_interintra_used 1, interintra_mode 0 (DC), non-wedge, refs LAST/INTRA;
-    // TR NEWMV (36,-6) pred (26,-4) drl 0; BL/BR NEARESTMV (26,-4) pred (0,0).
+    // TR NEWMV (36,-6) pred (26,-4) drl 0; the full-RD driver chooses NEWMV
+    // (16,-28) on BL (pred (26,-4), drl 0) and BR (pred (16,-28), drl 1).
     REQUIRE(gd.numLeaves == 4);
-    static const int kAimMode[4] = {16 /* NEWMV */, 16, 13 /* NEARESTMV */, 13};
-    static const std::int16_t kAimMvx[4] = {26, 36, 26, 26};
-    static const std::int16_t kAimMvy[4] = {-4, -6, -4, -4};
-    static const std::int16_t kAimPredx[4] = {0, 26, 0, 0};
-    static const std::int16_t kAimPredy[4] = {0, -4, 0, 0};
-    static const int kAimChosen[4] = {3, 1, 0, 0};
+    static const int kAimMode[4] = {16 /* NEWMV */, 16, 16, 16};
+    static const std::int16_t kAimMvx[4] = {26, 36, 16, 16};
+    static const std::int16_t kAimMvy[4] = {-4, -6, -28, -28};
+    static const std::int16_t kAimPredx[4] = {0, 26, 26, 16};
+    static const std::int16_t kAimPredy[4] = {0, -4, -4, -28};
+    static const int kAimDrl[4] = {0, 0, 0, 1};
+    static const int kAimChosen[4] = {3, 1, 1, 1};
     static const std::uint32_t kAimNc[4] = {4, 2, 2, 2};
     static const int kAimIi[4] = {1, 0, 0, 0};
     static const int kAimIim[4] = {0, 0, 0, 0};
@@ -160,7 +162,7 @@ TEST_CASE("P2-15b artifact F2: inter-intra 2-frame TU == artifact; oracle; recon
         CHECK((int)(std::int16_t)ld.blk.block_mi.mv[0][1] == (int)kAimMvy[li]);
         CHECK((int)ld.blk.predmv[0].x == (int)kAimPredx[li]);
         CHECK((int)ld.blk.predmv[0].y == (int)kAimPredy[li]);
-        CHECK(ld.blk.drl_index == 0);
+        CHECK((int)ld.blk.drl_index == kAimDrl[li]);
         CHECK((int)ld.blk.block_mi.motion_mode == 0);
         CHECK((int)ld.blk.block_mi.ref_frame[0] == 1);
         CHECK((int)ld.blk.block_mi.ref_frame[1] == kAimRef1[li]);

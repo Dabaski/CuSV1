@@ -1473,3 +1473,188 @@ boundary), parent cost bias tie arms (`parent_cost_bias * rdc <= split_cost *
 `mds->index < 3` arms, and the `eval_sub_depth_skip_cond1` gate. (d) replay
 test + RED + mutations (~10-14) + row-count updates; estimated ~350-450 nb.
 P3-10 remains the next switch-over slice and is NOT started this round.
+
+## P3-10 execution note (full-RD inter switch-over, 2026-12-18)
+
+P3-10 is landed in this commit. `runStage0` in `src/l6_pipeline/inter_decision.cpp`
+now keeps the P2 MDS0 fast-cost pass (candidate injection, `mdStage0` +
+`fastLoopCore`, fast trace) and then, over the same candidate buffers, runs the
+real full-RD chain:
+
+1. `configureFullRd` composes the P3-7b `deriveMdCfgDefault` ENC_MR base inter
+   cell: `txsLevel` 2 -> TXS enabled with `TX_MODE_SELECT` and
+   `setTxShortcutCtrls(0)`; `setSpatialSseFullLoopLevel(1)` -> SSSE_MDS1;
+   `setRateEstCtrls(1)`; `av1LambdaAssignMd` with the P2-10c bit-depth
+   convention (rtc 0, stats 0, tl 2, hier 3, `lambda_weight` from the cell
+   config; ENC_MR gives 0 -> full lambda 33,847 for q100, the dtrace/dtrace9
+   lambda); `mdRateEstCtx = &s.rate.me` with the real coefficient token CDFs
+   filled by `inter_rate_bridge.cpp` (`in.estimateCoefficients = true`); TXS
+   depth-1/2 scratch carriers, `txCoeffs`, levels/contexts, and the xd
+   up/left/mb-to-edge fields. TXT stays at the P3-6b fold (`mds_do_txt = 0`,
+   `txtEnabled = 0`) and the update-stats flags stay at their P3 named folds
+   (`updateSkipCtxDcSignCtx = 0`; `blkSkipDecision = 1`).
+2. `buildFullRdQuant` builds the q100 8-bit `dc/ac_quant_qtx` rows from
+   `l15_rc` and inverts them for the real l3/l16 leaves;
+   `bindRealFullLoopLeaves` binds them into the full-loop carrier.
+3. `runFullRdStages` assigns the class buffer slots (`candSlotOf`), sets the
+   above/left txfm contexts (`resetTxfmContext` 0xFF invalid fill,
+   `updateTxfmContextLeaf` after each chosen leaf), then runs
+   `mdc::mdStage1` per class -> `mdc::mdStage2` -> `mdc::mdStage3` (all
+   candidates, `lossless` false, `pd_pass` 0 for the multi-ref compound cells
+   and 1 otherwise) -> `productFullModeDecision(&fl, s.bfPtrs, s.candTotal,
+   allSlots, env, &s.fullMd)`. `env` carries the real `interModeCtx`,
+   ref-MV stack/count, interpolation filter and full-SB lambda.
+4. `runFullRdStages` builds the tx-org table on first use (`buildTxOrg()`):
+   the reference calls `svt_aom_build_tx_org` once at init, and the l19
+   artifact drivers never run the l6 test-harness init, so without this the
+   depth-1/2 TXS origins and TX_64X64 origins collapsed to (0,0).
+
+`InterDecisionInput` gains `srcU/srcStrideU/srcV/srcStrideV` (the full loop's
+chroma residual needs the source chroma; every l6/l19 driver builder sets
+them). `InterDecisionCand` gains `fullCost/fullDist/totalRate`;
+`InterDecisionTrace` gains `fullRdValid`, `txDepth`, `totalRate`, `fullDist`,
+`skip`, `blockHasCoeff`, `cntNzCoeff`, `txTypeY/txTypeUv`, `eobY[16]/eobU[4]/
+eobV[4]`, `quantDcY[16]/quantDcU[4]/quantDcV[4]`, recon digests, and per-cand
+full cost/dist/rate. `buildTrace` builds the P2 fast trace as before and, when
+the full loop ran, overrides `chosenIndex/chosenCost` with
+`fullMdChosen/fullMd.cost` and fills the full-RD fields; `fillClBlk` overlays
+the full-RD `tx_depth/skip/skip_mode/uv_mode/tx types/eob/quant_dc/
+block_has_coeff/cnt_nz/y/u/v_has_coeff`, `inter_mode_ctx` and `drl_ctx`
+(`pd_pass` 1 cells). `runInterDecisionTrace`/`runInterGridTrace` keep fast-only
+semantics.
+
+### n8_w/n8_h fix (P3-1 fixture + port re-baseline)
+
+The reference `xd->n8_w/n8_h` are MI units (`mi_size_wide/high[bsize] =
+bwidth/bheight >> 2`, adaptive_mv_pred.c:1061-1062, entropy_coding.c:4704-4705).
+P3-1's `txSizeBits` and the `main_p3rd.c` `fc_txsz`/`fc_txsz_wrap`/`fc_full`/
+`full_tx` fixtures used `>> 3`. Fixed forward in `src/l16_rdo/rd_cost.cpp`
+(2 lines) and `tools/golden_gen/main_p3rd.c` (4 fixture sites). The Section 17
+banner now reads `part_depth x34` (the emitter prints 34 rows; docs-p3f's
+row-count ledger of +6 assertions is unchanged).
+
+Re-baseline ledger:
+
+- `expected_p3rd.txt`: 100,566 -> 100,578 B, 1,112 rows unchanged, 21 rows
+  changed (`fc_txsz` 0, 13, 14; `fc_txsz_wrap` 1, 2, 4, 5, 6, 7, 8, 9;
+  `fc_full` 7..13, 20; `full_tx` 4, 5), 0 rows added/removed;
+  sha256 93F41E0E4CD72A7EF1FCF7C812CCE7EA3F0788FDEF3D6267D2A82609B1530CA8.
+- `expected_rdo.txt`: 665,380 -> 672,981 B, 6,586 -> 6,615 lines (+29 dtrace9
+  rows, Section 19); 6,585 prefix rows byte-identical (Sections 1-13 and 16,
+  including `pi_seg` and all pure compiled-SVT rows), 1 existing row changed
+  (`dtrace8 3`), 29 rows appended; sha256
+  5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F.
+- `dtrace8 3` (artifact F2 BR): the full-RD BL winner (NEWMV (16,-28)) feeds
+  BR's AMVP stack, so NEARESTMV is TR's chosen NEWMV (36,-6) = -393180 and
+  the NEWMV candidate is (16,-28) = -1834992 with pred (-1834992) and drl 1;
+  context echo moves meSad 146,532 -> 146,314, refMvCount 2 -> 3, weights
+  {692,688,0,0} -> {688,688,4,0}; compiled-SVT fast costs 254,376,308 /
+  324,473,532 -> 254,095,732 / 324,089,713; fast argmin stays 0 (NEARESTMV),
+  the full-RD leaf winner is 1 (NEWMV, dtrace9 case 28). The pure-SVT
+  `dtrace8` rows 0..2 are byte-identical.
+- `dtrace9` rows (29, appended after the dtrace8 rows) are MEASURED PINS:
+  the compiled-SVT G2 extract has no `full_loop_core` /
+  `product_full_mode_decision`, so the port driver's full-RD outcomes are
+  recorded and replayed by `src/l6_pipeline/tests/p3_10_dtrace9.h` inside
+  the P2-10/11/13/14/15 driver tests. Layout: `dtrace9 case tag leaf nc
+  lambda chosen fastChosen fullCost totalRate fullDist skip txDepth txTypeY
+  txTypeUv hasCoeff cntNz reconY reconU reconV eobY[16] eobU[4] eobV[4]
+  qdcY[16] qdcU[4] qdcV[4] candFullCost[nc] candFastCost[nc]` (72 tokens for
+  nc 2; recon digests are 16-hex 62-bit FNV-1a). Cases: 0 A; 1-4 B; 5-8 D;
+  9-12 D2; 13-16 E; 17-20 E2; 21-24 F1; 25-28 F2. `P3_DTRACE9_DUMP=1`
+  re-dumps the rows from the live driver (`p3_10_dtrace9.h`).
+
+### Artifacts and decode matrix
+
+Only artifact F2's decision changed; its frame-1 BL/BR leaves now choose
+NEWMV (16,-28) with drl 0/1 where the fast argmin chose NEARESTMV (26,-4):
+
+- `structural_inter_search64_interintra.obu`: 333 -> 323 B,
+  sha256 5d47245b2f94385118da8bf6b1dc4d7862a9ea92746480cc93bf862f36d013ee
+  (old 18a08d8eb5466756efa54012a2b6aeac9a04507305aa995756a986ef7f520896).
+- `inter_search64_interintra_recon.raw`: 12,288 B (size unchanged),
+  sha256 4b27786b4378f7814109786791c50dac1e92177b23bfe16e2a6a55bd50120f3d
+  (old e2daa33711ffc93723102208ef298439ae35e2ced7cba8fb851c0e1ad7dbe2aa).
+- The 9 keyframes, the forced `structural_inter_64*.obu`, and the other ten
+  searched artifacts + recon raws are unchanged.
+
+All 21 decode gates (`tools/verify_decode4.ps1`: `-Geometry 4/8/16/32/64`,
+`-Color 4/8/16/32`, `-Inter 64`, `-Inter2 64`, `-InterSearch*` through
+`-InterSearchII 64`) exited 0 with content 1:1 under ffmpeg 8.0.1-full_build
+(libdav1d); `-InterSearchII 64` reproduces 12,288 B / 6/6 planes against the
+regenerated raw. libaom cross-decode of the F2 artifact: 12,288 B decoded,
+0 / 12,288 differing.
+
+### Tests and mutation evidence
+
+- l6: 423/423 cases, 564,447 assertions (was 562,290 at 66765be; +2,157).
+  P2-10..P2-15 driver tests now replay dtrace9 rows; hardcoded P2 aim
+  expectations updated where the full-RD decision moved: P2-13a OBMC toggle
+  off BL/BR choose SIMPLE NEARESTMV (mode 13) and on chooses OBMC NEWMV
+  (mode 16, index 3), and P2-15b off-state TL chooses NEWMV (26,-4) so TR's
+  NEARESTMV inherits that MV.
+- l19: 28/28 cases, 84,029 assertions (+2). F2 artifact regenerated and its
+  aim table updated (BL/BR chosen 1, drl 0/1); E/E2/C/C2 chosen indices are
+  unchanged and their assertions pin the full-RD costs (A 96,060,958; C
+  440,606; C2 545,849; E 399,226,140 / 655,998,313 / 492,854,633 /
+  353,333,054; E2 224,202,690 / 362,496,398 / 234,494,541 / 191,234,175).
+  The l6/l19 dtrace8-vs-dtrace9 mismatch during bring-up exposed the missing
+  tx-org init (l19 F2 returned 0 until `buildTxOrg()` was added).
+- Full `ctest --test-dir build -C Release`: 20/20 passed, 0 failed, 376.43 s
+  (the same tree also measured 375.70 s on the pre-cleanup run).
+- GATE: 920,805 B / 442 lines, diff 0 (`golden_primitives`). `expected_p2search`
+  60,034 B / 665 rows diff 0. `golden_p3rd` and `golden_rdo` reproduce the
+  committed files byte-for-byte.
+- Mutations killed (applied one at a time, reverted before commit):
+  M1 `rd_cost.cpp` `>> 2` -> `>> 3`: l16 `-tc=*P3-1*` 8 cases / 3 failed /
+  221 assertions (e.g. test_p3_1_full_cost.cpp:117 above 0 == 4).
+  M2 full lambda 33,847 -> 28,883: l6 P2-10 4 cases / 1 failed / 8
+  assertions (chosenCost 96,060,958 == 95,527,891).
+  M3 fast-cost chooser in `buildTrace`: l6 P2-10 chosenCost 88,464,611 ==
+  96,060,958 (3 assertions).
+  M4 TXS off (`txsEnabled = 0`, `txMode = 0`): l6 P2-11 2 cases / 1 failed /
+  14 assertions (B leaf3 full cost 40,300,699 == 28,968,883).
+  M5 tx-org init removed: l19 F2 `REQUIRE(tuSize > 0)` 0 > 0 (the driver's
+  BL/BR AMVP stack diverges, so the aim check rejects the frame).
+  M6 SSSE off (`spatialSseLevel = 3`): l6 P2-10 4 cases / 1 failed / 7
+  assertions (cost 10,047,390 == 96,060,958, dist 50,099 == 722,080, recon
+  digests differ).
+  M7 txfm-context invalid fill 0xFF -> 0x00: l6 P2-11 1 failed (leaf1 full
+  cost 12,982,181 == 12,956,003; totalRate 47,715 == 47,311).
+  (A first M7 attempt that only removed `updateTxfmContextLeaf` survived on
+  the 2x2 grid because the 32x32 TL leaf's context is 32/max and
+  `getTxSizeBits` treats anything >= max as the same branch; the invalid-fill
+  mutation is the discriminating one.)
+
+### Deviations, limits, and handoff
+
+- Full-RD costs/decisions are carried in `InterDecisionTrace`, `ClBlk` and
+  dtrace9; the P2/M1 emitter still writes its fixed skip=0 / DCT_DCT /
+  TX_64X64-or-TX_32X32 coefficient chain. Wiring skip, TX types, EOB and
+  quantized coefficients into the emitted streams is P4-3 (full-RD emission);
+  the current artifacts remain decodable because their chosen blocks' syntax
+  is unchanged or already expressible by the fixed emitter (F2's BL/BR are
+  SIMPLE NEWMV, the same emission path as before).
+- TXT stays off (P3-6b fold), the update-stats flags stay at their P3 folds,
+  lossless stays false, and IFS runs at MDS0 only when the cell enables it
+  (`mds_do_ifs` at MDS3 is 0 for non-IFS cells; F1's chosen packs are
+  unchanged).
+- C/C2 compound cells are not part of dtrace9 (their chosen indexes are
+  unchanged; full-RD costs are pinned in the l19 tests and cmp 16/17 keep
+  the compiled-SVT fast rows).
+- The txfm-context invalid value is 0xFF (P3-4 carrier fill) while the
+  decoder uses 64; both are >= the 32x32 max txfm size in this fixture world
+  and `getTxSizeBits` maps them identically (verified by the surviving
+  call-removal mutation above).
+- dtrace9 rows are measured port pins, not compiled-SVT recomputation; the
+  compiled-SVT oracle remains the fast-cost rows (dtrace..dtrace8) and the
+  cmp/pi_seg rows.
+
+Handoff: P3-9b (recursive partition tree) is still the next P3 slice; it
+consumes `productFullModeDecision` and the per-block `ClBlk`/full-RD trace
+surface landed here. P4-3 must replace the fixed emitter with the full-RD
+skip/TX/EOB/coeff syntax now carried on the block and trace. Non-test source
+added by P3-10: 854 non-blank lines (inter_decision.cpp 728, inter_decision.h
+52, forced_inter_driver.cpp 49, inter_rate_bridge.cpp 19, rd_cost.cpp 6);
+test/header 314; generator tools 131 (including the two golden data files).
+P3 cumulative non-test added: 3,644 + 854 = 4,498.

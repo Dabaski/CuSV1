@@ -182,6 +182,10 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
     pipeline::InterDecisionInput in1{};
     in1.srcY = &s1Y.at(0, 0);
     in1.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in1.srcU = &s1U.at(0, 0);
+    in1.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in1.srcV = &s1V.at(0, 0);
+    in1.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in1.refY = &f0Y.at(0, 0);
     in1.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in1.refU = &f0U.at(0, 0);
@@ -247,6 +251,10 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
     pipeline::InterDecisionInput in2{};
     in2.srcY = &s2Y.at(0, 0);
     in2.srcStrideY = static_cast<std::uint32_t>(s2Y.stride());
+    in2.srcU = &s2U.at(0, 0);
+    in2.srcStrideU = static_cast<std::uint32_t>(s2U.stride());
+    in2.srcV = &s2V.at(0, 0);
+    in2.srcStrideV = static_cast<std::uint32_t>(s2V.stride());
     in2.refY = &r1Y.at(0, 0);
     in2.refStrideY = static_cast<std::uint32_t>(r1Y.stride());
     in2.refU = &r1U.at(0, 0);
@@ -307,7 +315,10 @@ TEST_CASE("P2-12b artifact C: multi-ref + compound 3-frame TU == artifact; trace
         CHECK_EQ(tr2.cands[i].fastLumaRate, tokU(row, q + 1));
         CHECK_EQ(tr2.cands[i].fastChromaRate, tokU(row, q + 2));
     }
-    CHECK_EQ(tr2.chosenCost, tokU(row, 45 + (std::size_t)nc * 15 + 2 * 4));  // candidate 2's fast cost
+    // P3-10: the chosen cost is the full-RD full_cost (candidate 2's fast cost
+    // 274,676 is pinned by cmp 16; the full-RD full_cost is 440,606).
+    CHECK_EQ(tr2.chosenCost, 440606ULL);
+    CHECK_EQ(tr2.chosenCost, tr2.cands[tr2.chosenIndex].fullCost);
 
     // (3) the driver's frame-2 recon == the committed raw (Y then U then V).
     std::vector<unsigned char> raw;
@@ -389,7 +400,10 @@ TEST_CASE("P2-12d artifact C2: masked-compound 3-frame TU == artifact; trace == 
 
     // The masked group-1 candidate wins: candidate 3, DIFFWTD at MV 0/0.
     REQUIRE(tr2.chosenIndex == 3u);
-    CHECK_EQ(tr2.chosenCost, tr2.cands[3].fastCost);
+    // P3-10: full-RD full_cost of candidate 3 (cmp 17 pins its fast cost
+    // 379,919); the full-RD cost is 545,849.
+    CHECK_EQ(tr2.chosenCost, 545849ULL);
+    CHECK_EQ(tr2.chosenCost, tr2.cands[3].fullCost);
     CHECK_EQ(tr2.cands[3].mode, 17);           // NEAREST_NEARESTMV
     CHECK_EQ(tr2.cands[3].refFrame[0], 1);     // LAST
     CHECK_EQ(tr2.cands[3].refFrame[1], 5);     // BWDREF
@@ -430,7 +444,8 @@ TEST_CASE("P2-12d artifact C2: masked-compound 3-frame TU == artifact; trace == 
         CHECK_EQ(tr2.cands[i].fastLumaRate, tokU(row, q + 1));
         CHECK_EQ(tr2.cands[i].fastChromaRate, tokU(row, q + 2));
     }
-    CHECK_EQ(tr2.chosenCost, tokU(row, 45 + (std::size_t)nc * 15 + 3 * 4));
+    CHECK_EQ(tr2.chosenCost, 545849ULL);
+    CHECK_EQ(tr2.chosenCost, tr2.cands[3].fullCost);
 
     // (3) the driver's frame-2 recon == the committed raw (Y then U then V).
     std::vector<unsigned char> raw;

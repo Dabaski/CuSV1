@@ -250,6 +250,10 @@ std::uint32_t encodeSearchedInterFrame(std::uint8_t* dst, std::uint32_t dst_byte
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -357,6 +361,10 @@ std::uint32_t encodeSearchedInterGrid2x2Frame(std::uint8_t* dst, std::uint32_t d
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -477,6 +485,10 @@ std::uint32_t encodeSearchedInterObmcFrame(std::uint8_t* dst, std::uint32_t dst_
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -625,6 +637,10 @@ std::uint32_t encodeSearchedInterWarpedFrame(std::uint8_t* dst, std::uint32_t ds
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -777,6 +793,10 @@ std::uint32_t encodeSearchedInterGmFrame(std::uint8_t* dst, std::uint32_t dst_by
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -929,6 +949,10 @@ std::uint32_t encodeSearchedInterGmRotFrame(std::uint8_t* dst, std::uint32_t dst
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -1082,6 +1106,10 @@ std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_b
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -1239,6 +1267,10 @@ std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_by
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -1253,20 +1285,21 @@ std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_by
     pipeline::InterGridDecision gd{};
     if (pipeline::decideInterGrid2x2(in, &gd) != 0 || gd.numLeaves != 4) return 0;
 
-    // The dtrace8 decision oracle. TL is the inter-intra leaf:
+    // The dtrace8/dtrace9 decision oracle. TL is the inter-intra leaf:
     //   TL: chosen 3 (NEWMV mv (26,-4), predmv (0,0), drl 0), is_interintra_used
     //       1, interintra_mode 0 (DC), use_wedge_interintra 0, refs LAST/INTRA;
     //   TR: chosen 1 (NEWMV mv (36,-6), predmv (26,-4), drl 0), non-II LAST;
-    //   BL/BR: chosen 0 (NEARESTMV mv (26,-4), predmv (0,0)), non-II LAST.
+    //   BL: chosen 1 (NEWMV mv (16,-28), predmv (26,-4), drl 0), non-II LAST;
+    //   BR: chosen 1 (NEWMV mv (16,-28), predmv (16,-28), drl 1), non-II LAST.
     struct Aim {
-        int chosen, mode, mvx, mvy, predx, predy;
+        int chosen, mode, mvx, mvy, predx, predy, drl;
         int isIi, iiMode, ref1;
     };
     static const Aim kAim[4] = {
-        {3, 16, 26, -4, 0, 0, 1, 0, 0},
-        {1, 16, 36, -6, 26, -4, 0, 0, -1},
-        {0, 13, 26, -4, 0, 0, 0, 0, -1},
-        {0, 13, 26, -4, 0, 0, 0, 0, -1},
+        {3, 16, 26, -4, 0, 0, 0, 1, 0, 0},
+        {1, 16, 36, -6, 26, -4, 0, 0, 0, -1},
+        {1, 16, 16, -28, 26, -4, 0, 0, 0, -1},
+        {1, 16, 16, -28, 16, -28, 1, 0, 0, -1},
     };
     pipeline::cl::ClBlk grid[4];
     for (int li = 0; li < 4; ++li) {
@@ -1277,7 +1310,7 @@ std::uint32_t encodeSearchedInterIiFrame(std::uint8_t* dst, std::uint32_t dst_by
         if ((int)(std::int16_t)b.block_mi.mv[0][0] != a.mvx) return 0;
         if ((int)(std::int16_t)b.block_mi.mv[0][1] != a.mvy) return 0;
         if ((int)b.predmv[0].x != a.predx || (int)b.predmv[0].y != a.predy) return 0;
-        if ((int)b.drl_index != 0) return 0;
+        if ((int)b.drl_index != a.drl) return 0;
         if (b.block_mi.ref_frame[0] != 1 || b.block_mi.ref_frame[1] != a.ref1) return 0;
         if ((int)b.block_mi.motion_mode != 0) return 0;
         if ((int)b.block_mi.is_interintra_used != a.isIi) return 0;
@@ -1413,6 +1446,10 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     pipeline::InterDecisionInput in1{};
     in1.srcY = &s1Y.at(0, 0);
     in1.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in1.srcU = &s1U.at(0, 0);
+    in1.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in1.srcV = &s1V.at(0, 0);
+    in1.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in1.refY = &f0Y.at(0, 0);
     in1.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in1.refU = &f0U.at(0, 0);
@@ -1491,6 +1528,10 @@ static std::uint32_t encodeSearchedInter3Frame(std::uint8_t* dst, std::uint32_t 
     pipeline::InterDecisionInput in2{};
     in2.srcY = &s2Y.at(0, 0);
     in2.srcStrideY = static_cast<std::uint32_t>(s2Y.stride());
+    in2.srcU = &s2U.at(0, 0);
+    in2.srcStrideU = static_cast<std::uint32_t>(s2U.stride());
+    in2.srcV = &s2V.at(0, 0);
+    in2.srcStrideV = static_cast<std::uint32_t>(s2V.stride());
     in2.refY = &r1Y.at(0, 0);
     in2.refStrideY = static_cast<std::uint32_t>(r1Y.stride());
     in2.refU = &r1U.at(0, 0);

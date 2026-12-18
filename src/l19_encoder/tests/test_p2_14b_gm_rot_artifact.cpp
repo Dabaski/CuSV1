@@ -131,6 +131,7 @@ TEST_CASE("P2-14b artifact E2: ROTZOOM GM 2-frame TU == artifact; oracle; recon 
     static const std::int16_t kAimMvy[4] = {15, -12, 15, -12};
     static const int kAimChosen[4] = {2, 2, 2, 2};
     static const std::uint32_t kAimNc[4] = {3, 3, 3, 3};
+    static const std::uint64_t kAimFull[4] = {224202690ULL, 362496398ULL, 234494541ULL, 191234175ULL};
     for (int li = 0; li < 4; ++li) {
         const pipeline::InterGridLeafDecision& ld = gd.leaves[li];
         CHECK((int)ld.blk.block_mi.mode == kAimMode[li]);
@@ -151,7 +152,8 @@ TEST_CASE("P2-14b artifact E2: ROTZOOM GM 2-frame TU == artifact; oracle; recon 
         CHECK(ld.trace.cands[2].numProjRef == 0);
         CHECK(ld.trace.cands[2].lumaFastDist < ld.trace.cands[1].lumaFastDist);
         CHECK(ld.trace.cands[2].fastCost < ld.trace.cands[1].fastCost);
-        CHECK(ld.trace.chosenCost == ld.trace.cands[2].fastCost);
+        CHECK(ld.trace.chosenCost == ld.trace.cands[2].fullCost);
+        CHECK(ld.trace.chosenCost == kAimFull[li]);  // dtrace9 cases 17..20
     }
     // The shear-quad MVs are non-trivial and differ per leaf.
     CHECK(gd.leaves[0].trace.cands[2].mv[0] != gd.leaves[3].trace.cands[2].mv[0]);

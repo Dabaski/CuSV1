@@ -177,16 +177,20 @@ TEST_CASE("P2-14a artifact E: GM 2-frame TU == artifact; oracle; recon == raw") 
         CHECK(tl.trace.cands[2].mode == 15);
         CHECK(tl.trace.cands[1].lumaFastDist == tl.trace.cands[2].lumaFastDist);
         CHECK(tl.trace.cands[2].fastCost < tl.trace.cands[1].fastCost);
-        CHECK(tl.trace.chosenCost == tl.trace.cands[2].fastCost);
+        CHECK(tl.trace.chosenCost == tl.trace.cands[2].fullCost);
+        CHECK(tl.trace.chosenCost == 399226140ULL);  // dtrace9 case 13 full_cost
     }
-    // TR/BL/BR: NEARESTMV at the same MV is cheaper than GLOBALMV.
+    // TR/BL/BR: NEARESTMV at the same MV is cheaper than GLOBALMV on the fast
+    // cost and is also the full-RD winner.
+    static const std::uint64_t kAimFull[3] = {655998313ULL, 492854633ULL, 353333054ULL};
     for (int li = 1; li < 4; ++li) {
         const pipeline::InterGridLeafDecision& ld = gd.leaves[li];
         CHECK(ld.trace.cands[0].mode == 13);
         CHECK(ld.trace.cands[1].mode == 15);
         CHECK(ld.trace.cands[0].lumaFastDist == ld.trace.cands[1].lumaFastDist);
         CHECK(ld.trace.cands[0].fastCost < ld.trace.cands[1].fastCost);
-        CHECK(ld.trace.chosenCost == ld.trace.cands[0].fastCost);
+        CHECK(ld.trace.chosenCost == ld.trace.cands[0].fullCost);
+        CHECK(ld.trace.chosenCost == kAimFull[li - 1]);  // dtrace9 cases 14..16
     }
 
     // (3) driver recon == committed raw (F0 Y/U/V then F1 Y/U/V, 4:2:0).

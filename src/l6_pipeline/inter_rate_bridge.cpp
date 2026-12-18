@@ -145,6 +145,24 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     fillUniformRow(syn->intrabc_cdf, 2);
     l16_rdo::FcTokenCdfs token;
     std::memset(&token, 0, sizeof(token));
+    // P3-10: the full-RD chain's coefficient-bit estimation reads the real
+    // default coefficient token CDFs (the same EcFrameContext fields the
+    // P3-2b/P3-6 coefficient oracle builds its tables from). P2's fast cost
+    // never read them, so the bridge left estimateCoefficients false; the
+    // full loop needs coefficient-rate tables.
+    std::memcpy(token.eobFlagCdf16, ec->eob_flag_cdf16, sizeof(token.eobFlagCdf16));
+    std::memcpy(token.eobFlagCdf32, ec->eob_flag_cdf32, sizeof(token.eobFlagCdf32));
+    std::memcpy(token.eobFlagCdf64, ec->eob_flag_cdf64, sizeof(token.eobFlagCdf64));
+    std::memcpy(token.eobFlagCdf128, ec->eob_flag_cdf128, sizeof(token.eobFlagCdf128));
+    std::memcpy(token.eobFlagCdf256, ec->eob_flag_cdf256, sizeof(token.eobFlagCdf256));
+    std::memcpy(token.eobFlagCdf512, ec->eob_flag_cdf512, sizeof(token.eobFlagCdf512));
+    std::memcpy(token.eobFlagCdf1024, ec->eob_flag_cdf1024, sizeof(token.eobFlagCdf1024));
+    std::memcpy(token.txbSkipCdf, ec->txb_skip_cdf, sizeof(token.txbSkipCdf));
+    std::memcpy(token.coeffBaseEobCdf, ec->coeff_base_eob_cdf, sizeof(token.coeffBaseEobCdf));
+    std::memcpy(token.coeffBaseCdf, ec->coeff_base_cdf, sizeof(token.coeffBaseCdf));
+    std::memcpy(token.eobExtraCdf, ec->eob_extra_cdf, sizeof(token.eobExtraCdf));
+    std::memcpy(token.dcSignCdf, ec->dc_sign_cdf, sizeof(token.dcSignCdf));
+    std::memcpy(token.coeffBrCdf, ec->coeff_br_cdf, sizeof(token.coeffBrCdf));
 
     l16_rdo::FrameRateTableIn in{};
     in.isISlice = false;
@@ -154,7 +172,7 @@ void buildDefaultInterRateTables(InterRateTables* out, std::int32_t qindex, std:
     in.allowIntrabc = 0;
     in.approxInterRate = false;
     in.allowHighPrecisionMv = allowHighPrecisionMv != 0;
-    in.estimateCoefficients = false;
+    in.estimateCoefficients = true;
     l16_rdo::initFrameRateTables(in, &out->me, syn.get(), &token, &out->mvRate, &nmvc, &ndvc);
 }
 

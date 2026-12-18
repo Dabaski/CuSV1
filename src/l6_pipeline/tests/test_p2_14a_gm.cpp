@@ -41,6 +41,7 @@
 #include <md_core.h>
 
 #include "inter_decision.h"
+#include "p3_10_dtrace9.h"
 
 #ifndef REPO_ROOT
 #define REPO_ROOT "."
@@ -134,6 +135,10 @@ pipeline::InterDecisionInput makeGmInput(const GmFixture& fx, int enableGm) {
     pipeline::InterDecisionInput in{};
     in.srcY = &fx.s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(fx.s1Y.stride());
+    in.srcU = &fx.s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(fx.s1U.stride());
+    in.srcV = &fx.s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(fx.s1V.stride());
     in.refY = &fx.f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(fx.f0Y.stride());
     in.refU = &fx.f0U.at(0, 0);
@@ -265,7 +270,8 @@ TEST_CASE("P2-14a grid driver vs dtrace5 rows: GLOBALMV list, GM model, costs, c
                                                                    << ac.fastCost << " want " << r.costs[c]);
         }
         CHECK_MESSAGE(t.chosenIndex == r.chosen, "leaf " << li << " chosen");
-        CHECK_MESSAGE(t.chosenCost == r.costs[r.chosen], "leaf " << li << " chosen cost");
+        CHECK_MESSAGE(t.chosenCost == t.cands[t.chosenIndex].fullCost, "leaf " << li << " chosen full cost");
+        DT9_CHECK((int)(13 + li), "E", (int)li, t);
 
         // Chosen leaf oracle: TL GLOBALMV, TR/BL/BR NEARESTMV; all at the
         // global MV (-32,-16); SIMPLE; single-ref LAST.
@@ -290,7 +296,7 @@ TEST_CASE("P2-14a grid driver vs dtrace5 rows: GLOBALMV list, GM model, costs, c
         CHECK(tl.trace.cands[1].mv[0] == tl.trace.cands[2].mv[0]);
         CHECK(tl.trace.cands[1].lumaFastDist == tl.trace.cands[2].lumaFastDist);
         CHECK(tl.trace.cands[2].fastCost < tl.trace.cands[1].fastCost);
-        CHECK(tl.trace.chosenCost == tl.trace.cands[2].fastCost);
+    CHECK(tl.trace.chosenCost == tl.trace.cands[2].fullCost);
     }
     // TR/BL/BR: NEARESTMV at the same global MV beats GLOBALMV on the zeromv
     // symbol rate (equal distortion).
@@ -302,7 +308,7 @@ TEST_CASE("P2-14a grid driver vs dtrace5 rows: GLOBALMV list, GM model, costs, c
         CHECK(ld.trace.cands[0].mv[0] == ld.trace.cands[1].mv[0]);
         CHECK(ld.trace.cands[0].lumaFastDist == ld.trace.cands[1].lumaFastDist);
         CHECK(ld.trace.cands[0].fastCost < ld.trace.cands[1].fastCost);
-        CHECK(ld.trace.chosenCost == ld.trace.cands[0].fastCost);
+    CHECK(ld.trace.chosenCost == ld.trace.cands[0].fullCost);
     }
 }
 

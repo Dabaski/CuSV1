@@ -279,6 +279,10 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
@@ -308,14 +312,16 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
         const long long vMeFpMv = tok(5);
         const long long vMeSad = tok(6);
         const long long vChosen = tok(21);
-        const long long vChosenCost = tok(22 + (size_t)chosen);
         CHECK(tr.numCands == (std::uint32_t)vNumCands);
         CHECK(tr.meMv == (std::int32_t)vMeMv);
         CHECK(tr.meFpMv == (std::int32_t)vMeFpMv);
         CHECK(tr.meSad == (std::uint32_t)vMeSad);
         CHECK(chosen == (std::uint32_t)vChosen);
         CHECK(tr.chosenIndex == (std::uint32_t)vChosen);
-        CHECK(tr.chosenCost == (std::uint64_t)vChosenCost);
+        // P3-10: dtrace is the fast-cost hybrid row; the driver's chosen
+        // cost is now the full-RD full_cost (dtrace9 case 0: 96,060,958).
+        CHECK(tr.chosenCost == (std::uint64_t)96060958ULL);
+        CHECK(tr.chosenCost == tr.cands[tr.chosenIndex].fullCost);
     }
     for (std::uint32_t c = 0; c < tr.numCands; ++c) {
         const size_t base = 7 + 7 * (size_t)c;
@@ -472,6 +478,10 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
     pipeline::InterDecisionInput in{};
     in.srcY = &s1Y.at(0, 0);
     in.srcStrideY = static_cast<std::uint32_t>(s1Y.stride());
+    in.srcU = &s1U.at(0, 0);
+    in.srcStrideU = static_cast<std::uint32_t>(s1U.stride());
+    in.srcV = &s1V.at(0, 0);
+    in.srcStrideV = static_cast<std::uint32_t>(s1V.stride());
     in.refY = &f0Y.at(0, 0);
     in.refStrideY = static_cast<std::uint32_t>(f0Y.stride());
     in.refU = &f0U.at(0, 0);
