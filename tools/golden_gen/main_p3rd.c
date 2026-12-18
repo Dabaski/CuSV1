@@ -122,6 +122,123 @@
 // are G2's pinned surface); formula values keep the oracle independent of
 // the CDF-fill world while exercising every lookup index.
 
+// ===========================================================================
+// P3-4: the full_loop_core single-DCT fixture leaves + prediction callbacks.
+// Identical formulas in src/l6_pipeline/tests/test_p3_4_full_loop.cpp.
+//
+// prediction (block-local planes, blk_geom 32x32 / 16x16 uv):
+//   leaf = (blk_org_x >> 5) + (blk_org_y >> 5) * 2
+//   predY[r][c] = 128 + ((r*7 + c*11 + leaf*37 + (isInter ? 0 : 60)) % 41) - 20
+//   predU[r][c] = 128 + ((r*5 + c*13 + leaf*23 + (isInter ? 0 : 40)) % 31) - 15
+//   predV[r][c] = 128 + ((r*11 + c*3 + leaf*29 + (isInter ? 0 : 40)) % 27) - 13
+// source frame (64x64 4:2:0):
+//   srcY[r][c] = 128 + ((r*13 + c*7 + 3) % 45) - 22
+//   srcU[r][c] = 128 + ((r*3 + c*17 + 5) % 33) - 16
+//   srcV[r][c] = 128 + ((r*19 + c*5 + 7) % 35) - 17
+// The zero-residual rows build the 32x32 / 16x16 block of the source from the
+// leaf-0 inter prediction (residual == 0).
+//
+// fixture leaves (the reference transform / quantizer / inverse-transform
+// chains are pinned by their own oracles; P3-4 pins the full-loop orchestration):
+//   estimate:  coeff[k] = residual[k] * 8 (raster), three_quad_energy = 0
+//   quantize:  q = (k == 0) ? 93 : 112  (reference dc/ac_qlookup_QTX[100]);
+//              quant = trunc(coeff / q); recon_coeff = quant * q;
+//              eob = last nonzero scan position + 1 (0 if all zero)
+//   inv recon: rec[r][c] = clip(pred[r][c] + recon_coeff[r][c] / 8, 0, 255)
+// ===========================================================================
+#include "p3rd_shims.h"
+
+static void fl_fill_pred_planes(ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_bf, int isInter,
+                                int extra) {
+    const int bw = ctx->blk_geom->bwidth, bh = ctx->blk_geom->bheight;
+    const int bw_uv = ctx->blk_geom->bwidth_uv, bh_uv = ctx->blk_geom->bheight_uv;
+    const int leaf = (ctx->blk_org_x >> 5) + ((ctx->blk_org_y >> 5) << 1);
+    int r, c;
+    for (r = 0; r < bh; ++r)
+        for (c = 0; c < bw; ++c)
+            cand_bf->pred->y_buffer[r * cand_bf->pred->y_stride + c] =
+                (uint8_t)(128 + (((r * 7 + c * 11 + leaf * 37 + (isInter ? 0 : 60)) % 41) - 20) + extra);
+    for (r = 0; r < bh_uv; ++r)
+        for (c = 0; c < bw_uv; ++c) {
+            cand_bf->pred->u_buffer[r * cand_bf->pred->u_stride + c] =
+                (uint8_t)(128 + (((r * 5 + c * 13 + leaf * 23 + (isInter ? 0 : 40)) % 31) - 15) + extra);
+            cand_bf->pred->v_buffer[r * cand_bf->pred->v_stride + c] =
+                (uint8_t)(128 + (((r * 11 + c * 3 + leaf * 29 + (isInter ? 0 : 40)) % 27) - 13) + extra);
+        }
+}
+static EbErrorType fl_pred_intra(uint8_t hbd_md, ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                 ModeDecisionCandidateBuffer* cand_bf) {
+    (void)hbd_md; (void)pcs;
+    fl_fill_pred_planes(ctx, cand_bf, 0, 0);
+    return EB_ErrorNone;
+}
+static EbErrorType fl_pred_inter(uint8_t hbd_md, ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                 ModeDecisionCandidateBuffer* cand_bf) {
+    (void)hbd_md; (void)pcs;
+    fl_fill_pred_planes(ctx, cand_bf, 1, 0);
+    return EB_ErrorNone;
+}
+EbPredictionFunc product_prediction_fun_table[2] = {fl_pred_intra, fl_pred_inter};
+
+static void svt_aom_estimate_transform(PictureControlSet* pcs, ModeDecisionContext* ctx, int16_t* residual_buffer,
+                                       uint32_t residual_stride, int32_t* coeff_buffer, uint32_t coeff_stride,
+                                       TxSize transform_size, uint64_t* three_quad_energy, uint32_t bit_depth,
+                                       TxType transform_type, PlaneType component_type, TxCoeffShape trans_coeff_shape) {
+    (void)pcs; (void)ctx; (void)coeff_stride; (void)bit_depth; (void)transform_type; (void)component_type;
+    (void)trans_coeff_shape;
+    const int w = tx_size_wide[transform_size];
+    const int h = tx_size_high[transform_size];
+    int r, c;
+    for (r = 0; r < h; ++r)
+        for (c = 0; c < w; ++c) coeff_buffer[r * w + c] = (int32_t)residual_buffer[r * residual_stride + c] * 8;
+    *three_quad_energy = 0;
+}
+
+static uint8_t svt_aom_quantize_inv_quantize(PictureControlSet* pcs, ModeDecisionContext* ctx, int32_t* coeff,
+                                             int32_t* quant_coeff, int32_t* recon_coeff, uint32_t qindex,
+                                             int32_t segmentation_qp_offset, TxSize txsize, uint16_t* eob,
+                                             uint32_t component_type, uint32_t bit_depth, TxType tx_type,
+                                             int16_t txb_skip_context, int16_t dc_sign_context,
+                                             PredictionMode pred_mode, uint32_t lambda, bool is_encode_pass) {
+    (void)pcs; (void)ctx; (void)qindex; (void)segmentation_qp_offset; (void)component_type; (void)bit_depth;
+    (void)txb_skip_context; (void)dc_sign_context; (void)pred_mode; (void)lambda; (void)is_encode_pass;
+    const int w = tx_size_wide[txsize];
+    const int h = tx_size_high[txsize];
+    const int n = w * h;
+    const int16_t* scan = get_scan_order(txsize, tx_type)->scan;
+    int i;
+    uint16_t e = 0;
+    for (i = 0; i < n; ++i) {
+        const int q = (i == 0) ? 93 : 112;
+        const int32_t qc = coeff[i] / q;
+        quant_coeff[i] = qc;
+        recon_coeff[i] = qc * q;
+    }
+    for (i = 0; i < n; ++i) {
+        if (quant_coeff[scan[i]] != 0) e = (uint16_t)(i + 1);
+    }
+    *eob = e;
+    return 0;
+}
+
+static void svt_aom_inv_transform_recon_wrapper(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                                uint8_t* pred_buffer, uint32_t pred_offset, uint32_t pred_stride,
+                                                uint8_t* rec_buffer, uint32_t rec_offset, uint32_t rec_stride,
+                                                int32_t* rec_coeff_buffer, uint32_t coeff_offset, bool hbd,
+                                                TxSize txsize, TxType transform_type, PlaneType component_type,
+                                                uint32_t eob) {
+    (void)pcs; (void)ctx; (void)hbd; (void)transform_type; (void)component_type; (void)eob;
+    const int w = tx_size_wide[txsize];
+    const int h = tx_size_high[txsize];
+    int r, c;
+    for (r = 0; r < h; ++r)
+        for (c = 0; c < w; ++c) {
+            const int32_t d = rec_coeff_buffer[coeff_offset + r * w + c] / 8;
+            const int v = (int)pred_buffer[pred_offset + r * pred_stride + c] + d;
+            rec_buffer[rec_offset + r * rec_stride + c] = (uint8_t)CLIP3(0, 255, v);
+        }
+}
+
 #include "svt_p3rd_gen.c"
 
 static MdRateEstimationContext g_me;
@@ -1314,11 +1431,530 @@ static void emit_ctxgen(void) {
     }
 }
 
+// ===========================================================================
+// Section 11 (P3-4): full_loop_core single-DCT path rows.
+//   fl_recon_luma <case> <bsize> <mode> <txDepth> <yMask> <digestY>
+//   fl_recon      <case> <bsize> <mode> <txDepth> <yMask> <uMask> <vMask>
+//                 <hasUv> <uvMode> <digestY> <digestU> <digestV>
+//   fl_tx         <case> <bsize> <mode> <blkOrgX> <blkOrgY> <txSkip>
+//                 <doSpatialSse> <yEob> <yCoeffBits> <ySsdRes> <ySsdPred>
+//                 <txTypeY> <txTypeUv> <yHasCoeff> <digestReconY>
+//   fl_loop       <case> <leaf> <mode> <isInter> <mdsDoChroma> <doSpatialSse>
+//                 <skipCtx> <blkSkipDecision> <skipModeAllowed> <zeroResidual>
+//                 <yEob> <uEob> <vEob> <fullCost> <totalRate> <fullDist>
+//                 <skipModeOut> <blockHasCoeff> <yHasCoeff> <uHasCoeff> <vHasCoeff>
+//                 <cntNzCoeff> <txDepthOut> <txTypeY> <txTypeUv> <quantDcY0>
+//                 <quantDcU0> <quantDcV0> <digestReconY> <digestReconU>
+//                 <digestReconV>
+// The digests are FNV-1a 64 (offset 14695981039346656037, prime
+// 1099511628211) over the block region rows, width bytes per row at the
+// buffer stride. Candidate buffers are initialised to 0x5A before each row so
+// untouched bytes are pinned.
+// ===========================================================================
+#define FL_SENTINEL 0x5A
+static uint8_t flSrcY[64 * 64], flSrcU[32 * 32], flSrcV[32 * 32];
+static uint8_t flPredYB[64 * 64], flPredUB[32 * 32], flPredVB[32 * 32];
+static uint8_t flResYB[64 * 64 * 2], flResUB[32 * 32 * 2], flResVB[32 * 32 * 2];
+static uint8_t flReconYB[64 * 64], flReconUB[32 * 32], flReconVB[32 * 32];
+static uint8_t flQuantYB[64 * 64 * 4], flQuantUB[32 * 32 * 4], flQuantVB[32 * 32 * 4];
+static uint8_t flRecCoeffYB[64 * 64 * 4], flRecCoeffUB[32 * 32 * 4], flRecCoeffVB[32 * 32 * 4];
+static uint8_t flTxCoeffYB[64 * 64 * 4], flTxCoeffUB[32 * 32 * 4], flTxCoeffVB[32 * 32 * 4];
+static uint8_t flCflTemp[64 * 64];
+static FRAME_CONTEXT g_flFc;
+static MdRateEstimationContext g_flMe;
+
+typedef struct FlFixture {
+    PictureParentControlSet ppcs;
+    PictureControlSet pcs;
+    SequenceControlSet scs;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    ModeDecisionCandidate cand;
+    ModeDecisionCandidateBuffer bf;
+    EbPictureBufferDesc src, pred, residual, recon, quant, rec_coeff, tx_coeffs;
+    uint64_t full_cost, full_cost_ssim;
+    int y_stride, uv_stride;
+} FlFixture;
+static FlFixture fl;
+
+static uint64_t fnv_bytes(uint64_t h, const uint8_t* p, int n) {
+    int i;
+    for (i = 0; i < n; ++i) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static uint64_t fl_digest_plane(const uint8_t* buf, int w, int h, int stride) {
+    uint64_t hsh = 14695981039346656037ULL;
+    int r;
+    for (r = 0; r < h; ++r) hsh = fnv_bytes(hsh, buf + r * stride, w);
+    return hsh;
+}
+
+static void fl_setup(int bsize, int blk_org_x, int blk_org_y, int mode) {
+    memset(&fl, 0, sizeof(fl));
+    fl.y_stride = (bsize == BLOCK_64X64) ? 64 : 32;
+    fl.uv_stride = fl.y_stride >> 1;
+    memset(flSrcY, 0, sizeof(flSrcY));
+    memset(flSrcU, 0, sizeof(flSrcU));
+    memset(flSrcV, 0, sizeof(flSrcV));
+    memset(flPredYB, FL_SENTINEL, sizeof(flPredYB));
+    memset(flPredUB, FL_SENTINEL, sizeof(flPredUB));
+    memset(flPredVB, FL_SENTINEL, sizeof(flPredVB));
+    memset(flResYB, FL_SENTINEL, sizeof(flResYB));
+    memset(flResUB, FL_SENTINEL, sizeof(flResUB));
+    memset(flResVB, FL_SENTINEL, sizeof(flResVB));
+    memset(flReconYB, FL_SENTINEL, sizeof(flReconYB));
+    memset(flReconUB, FL_SENTINEL, sizeof(flReconUB));
+    memset(flReconVB, FL_SENTINEL, sizeof(flReconVB));
+    memset(flQuantYB, FL_SENTINEL, sizeof(flQuantYB));
+    memset(flQuantUB, FL_SENTINEL, sizeof(flQuantUB));
+    memset(flQuantVB, FL_SENTINEL, sizeof(flQuantVB));
+    memset(flRecCoeffYB, FL_SENTINEL, sizeof(flRecCoeffYB));
+    memset(flRecCoeffUB, FL_SENTINEL, sizeof(flRecCoeffUB));
+    memset(flRecCoeffVB, FL_SENTINEL, sizeof(flRecCoeffVB));
+    memset(flTxCoeffYB, FL_SENTINEL, sizeof(flTxCoeffYB));
+    memset(flTxCoeffUB, FL_SENTINEL, sizeof(flTxCoeffUB));
+    memset(flTxCoeffVB, FL_SENTINEL, sizeof(flTxCoeffVB));
+    memset(flCflTemp, FL_SENTINEL, sizeof(flCflTemp));
+
+    fl.src.y_buffer = flSrcY; fl.src.u_buffer = flSrcU; fl.src.v_buffer = flSrcV;
+    fl.src.y_stride = 64; fl.src.u_stride = 32; fl.src.v_stride = 32;
+    fl.pred.y_buffer = flPredYB; fl.pred.u_buffer = flPredUB; fl.pred.v_buffer = flPredVB;
+    fl.pred.y_stride = fl.y_stride; fl.pred.u_stride = fl.uv_stride; fl.pred.v_stride = fl.uv_stride;
+    fl.residual.y_buffer = flResYB; fl.residual.u_buffer = flResUB; fl.residual.v_buffer = flResVB;
+    fl.residual.y_stride = fl.y_stride; fl.residual.u_stride = fl.uv_stride; fl.residual.v_stride = fl.uv_stride;
+    fl.recon.y_buffer = flReconYB; fl.recon.u_buffer = flReconUB; fl.recon.v_buffer = flReconVB;
+    fl.recon.y_stride = fl.y_stride; fl.recon.u_stride = fl.uv_stride; fl.recon.v_stride = fl.uv_stride;
+    fl.quant.y_buffer = flQuantYB; fl.quant.u_buffer = flQuantUB; fl.quant.v_buffer = flQuantVB;
+    fl.quant.y_stride = fl.y_stride; fl.quant.u_stride = fl.uv_stride; fl.quant.v_stride = fl.uv_stride;
+    fl.rec_coeff.y_buffer = flRecCoeffYB; fl.rec_coeff.u_buffer = flRecCoeffUB; fl.rec_coeff.v_buffer = flRecCoeffVB;
+    fl.rec_coeff.y_stride = fl.y_stride; fl.rec_coeff.u_stride = fl.uv_stride; fl.rec_coeff.v_stride = fl.uv_stride;
+    fl.tx_coeffs.y_buffer = flTxCoeffYB; fl.tx_coeffs.u_buffer = flTxCoeffUB; fl.tx_coeffs.v_buffer = flTxCoeffVB;
+    fl.tx_coeffs.y_stride = fl.y_stride; fl.tx_coeffs.u_stride = fl.uv_stride; fl.tx_coeffs.v_stride = fl.uv_stride;
+
+    fl.ppcs.aligned_width = 64;
+    fl.ppcs.aligned_height = 64;
+    fl.ppcs.enhanced_pic = &fl.src;
+    fl.pcs.ppcs = &fl.ppcs;
+    fl.pcs.scs = &fl.scs;
+    fl.pcs.slice_type = 0;
+    fl.pcs.temporal_layer_index = 0;
+    fl.scs.static_config.ac_bias = 0.0;
+
+    fl.geom.bsize = (BlockSize)bsize;
+    fl.geom.sq_size = (uint8_t)fl.y_stride;
+    fl.geom.bwidth = (uint8_t)fl.y_stride;
+    fl.geom.bheight = (uint8_t)fl.y_stride;
+    fl.geom.bwidth_uv = (uint8_t)fl.uv_stride;
+    fl.geom.bheight_uv = (uint8_t)fl.uv_stride;
+    fl.geom.bsize_uv = (bsize == BLOCK_64X64) ? BLOCK_32X32 : BLOCK_16X16;
+    fl.blk.qindex = 100;
+    fl.blk.segment_id = 0;
+    fl.ctx.blk_ptr = &fl.blk;
+    fl.ctx.blk_geom = &fl.geom;
+    fl.ctx.blk_org_x = (uint16_t)blk_org_x;
+    fl.ctx.blk_org_y = (uint16_t)blk_org_y;
+    fl.ctx.sb_origin_x = 0;
+    fl.ctx.sb_origin_y = 0;
+    fl.ctx.md_rate_est_ctx = &g_flMe;
+    fl.ctx.full_lambda_md[EB_8_BIT_MD] = 33847;
+    fl.ctx.full_lambda_md[EB_10_BIT_MD] = 33847;
+    fl.ctx.qp_index = 100;
+    fl.ctx.has_uv = 1;
+    fl.ctx.uv_ctrls.uv_mode = 0;
+    fl.ctx.mds_subres_step = 0;
+    fl.ctx.mds_fast_coeff_est_level = 1;
+    fl.ctx.is_subres_safe = 0;
+    fl.ctx.bypass_encdec = 0;
+    fl.ctx.fixed_partition = 0;
+    fl.ctx.pd_pass = 1;
+    fl.ctx.perform_mds1 = 1;
+    fl.ctx.tune_ssim_level = 0;
+    fl.ctx.use_tx_shortcuts_mds3 = 0;
+    fl.ctx.pf_ctrls.pf_shape = DEFAULT_SHAPE;
+    fl.ctx.txs_ctrls.enabled = 0;
+    fl.ctx.rate_est_ctrls.update_skip_ctx_dc_sign_ctx = false;
+    fl.ctx.rate_est_ctrls.coeff_rate_est_lvl = 1;
+    fl.ctx.tx_shortcut_ctrls.bypass_tx_th = 0;
+    fl.ctx.tx_shortcut_ctrls.apply_pf_on_coeffs = 0;
+    fl.ctx.tx_shortcut_ctrls.chroma_detector_level = 0;
+    fl.ctx.cfl_ctrls.enabled = false;
+    fl.ctx.cfl_ctrls.cplx_th = 0;
+    fl.ctx.md_stage = MD_STAGE_3;
+    fl.ctx.three_quad_energy = 0;
+    fl.ctx.hbd_md = 0;
+    fl.ctx.cfl_temp_luma_recon = flCflTemp;
+    fl.ctx.cfl_temp_luma_recon16bit = NULL;
+    fl.ctx.tx_coeffs = &fl.tx_coeffs;
+
+    fl.cand.block_mi.mode = (PredictionMode)mode;
+    fl.cand.block_mi.use_intrabc = 0;
+    fl.cand.block_mi.tx_depth = 0;
+    fl.cand.transform_type_uv = DCT_DCT;
+    fl.cand.block_mi.skip_mode = 0;
+    fl.cand.skip_mode_allowed = 0;
+    fl.bf.cand = &fl.cand;
+    fl.bf.pred = &fl.pred;
+    fl.bf.residual = &fl.residual;
+    fl.bf.recon = &fl.recon;
+    fl.bf.quant = &fl.quant;
+    fl.bf.rec_coeff = &fl.rec_coeff;
+    fl.bf.full_cost = &fl.full_cost;
+    fl.bf.full_cost_ssim = &fl.full_cost_ssim;
+    fl.bf.valid_luma_pred = 0;
+}
+
+static void fl_fill_src_normal(void) {
+    int r, c;
+    for (r = 0; r < 64; ++r)
+        for (c = 0; c < 64; ++c) flSrcY[r * 64 + c] = (uint8_t)(128 + (((r * 13 + c * 7 + 3) % 45) - 22));
+    for (r = 0; r < 32; ++r)
+        for (c = 0; c < 32; ++c) {
+            flSrcU[r * 32 + c] = (uint8_t)(128 + (((r * 3 + c * 17 + 5) % 33) - 16));
+            flSrcV[r * 32 + c] = (uint8_t)(128 + (((r * 19 + c * 5 + 7) % 35) - 17));
+        }
+}
+// Zero-residual rows: build the block region of the source from the leaf's
+// prediction pattern (pred-fill for the row's leaf/inter flag), so residual is
+// exactly zero.
+static void fl_fill_src_zero_residual(void) {
+    const int bx = fl.ctx.blk_org_x, by = fl.ctx.blk_org_y;
+    const int bw = fl.geom.bwidth, bh = fl.geom.bheight;
+    const int buv = fl.geom.bwidth_uv, bhv = fl.geom.bheight_uv;
+    int r, c;
+    fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 0);
+    for (r = 0; r < bh; ++r)
+        for (c = 0; c < bw; ++c)
+            flSrcY[(by + r) * 64 + (bx + c)] = flPredYB[r * fl.y_stride + c];
+    for (r = 0; r < bhv; ++r)
+        for (c = 0; c < buv; ++c) {
+            flSrcU[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredUB[r * fl.uv_stride + c];
+            flSrcV[((by >> 1) + r) * 32 + ((bx >> 1) + c)] = flPredVB[r * fl.uv_stride + c];
+        }
+}
+
+// Fill one TU's recon-coefficient buffer with a deterministic pattern inside
+// the eob scan prefix (zero beyond), at txb_1d_offset (int32 elements).
+static void fl_fill_tu_coeffs(int32_t* rc, int txb_1d_offset, TxSize tx_size, int txb_itr, int case_id, int eob) {
+    const int n = tx_size_wide[tx_size] * tx_size_high[tx_size];
+    const int16_t* scan = get_scan_order(tx_size, DCT_DCT)->scan;
+    int i;
+    for (i = 0; i < n; ++i) rc[txb_1d_offset + i] = 0;
+    for (i = 0; i < eob; ++i) rc[txb_1d_offset + scan[i]] = ((i * 37 + txb_itr * 11 + case_id * 13) % 101) - 50;
+}
+
+static void fl_fill_pred_recon(int case_id, int bw, int bh, int buv, int bhv) {
+    int r, c;
+    for (r = 0; r < bh; ++r)
+        for (c = 0; c < bw; ++c)
+            flPredYB[r * fl.y_stride + c] = (uint8_t)(128 + (((r * 7 + c * 11 + case_id * 3) % 41) - 20));
+    for (r = 0; r < bhv; ++r)
+        for (c = 0; c < buv; ++c) {
+            flPredUB[r * fl.uv_stride + c] = (uint8_t)(128 + (((r * 5 + c * 13 + case_id * 3) % 31) - 15));
+            flPredVB[r * fl.uv_stride + c] = (uint8_t)(128 + (((r * 11 + c * 3 + case_id * 3) % 27) - 13));
+        }
+}
+
+static void emit_fl_recon_luma(void) {
+    static const struct {
+        int bsize, mode, txDepth;
+        unsigned mask;
+    } kCases[] = {
+        {BLOCK_32X32, DC_PRED, 1, 0x0F},
+        {BLOCK_32X32, DC_PRED, 1, 0x05},
+        {BLOCK_64X64, NEARESTMV, 2, 0xA5A5},
+        {BLOCK_64X64, DC_PRED, 2, 0xA5A5},
+        {BLOCK_64X64, NEARESTMV, 0, 0x01},
+    };
+    int ci;
+    long long row[8];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        const int bsize = kCases[ci].bsize;
+        const int bw = (bsize == BLOCK_64X64) ? 64 : 32;
+        const int depth = kCases[ci].txDepth;
+        const int is_inter = is_inter_mode((PredictionMode)kCases[ci].mode) ? 1 : 0;
+        const int tu_count = tx_blocks_per_depth[bsize][depth];
+        const TxSize tx_size = tx_depth_to_tx_size[depth][bsize];
+        const int tw = tx_size_wide[tx_size], th = tx_size_high[tx_size];
+        const int n_tu = tw * th;
+        int32_t* rc = (int32_t*)flRecCoeffYB;
+        int i;
+        fl_setup(bsize, 0, 0, kCases[ci].mode);
+        fl.cand.block_mi.tx_depth = (uint8_t)depth;
+        fl.bf.y_has_coeff = (uint16_t)(kCases[ci].mask & 0xFFFF);
+        fl_fill_pred_recon(ci, bw, bw, 0, 0);
+        for (i = 0; i < tu_count; ++i) {
+            const int txb_1d_offset = i * n_tu;
+            if ((kCases[ci].mask >> i) & 1u) {
+                const int eob = 1 + ((i * 5 + ci * 3) % n_tu);
+                fl.bf.eob.y[i] = (uint16_t)eob;
+                fl_fill_tu_coeffs(rc, txb_1d_offset, tx_size, i, ci, eob);
+            } else {
+                fl.bf.eob.y[i] = 0;
+                fl_fill_tu_coeffs(rc, txb_1d_offset, tx_size, i, ci, 0);
+            }
+        }
+        (void)is_inter;
+        av1_perform_inverse_transform_recon_luma(&fl.pcs, &fl.ctx, &fl.bf);
+        row[0] = ci;
+        row[1] = bsize;
+        row[2] = kCases[ci].mode;
+        row[3] = depth;
+        row[4] = (long long)(kCases[ci].mask & 0xFFFF);
+        row[5] = (long long)fl_digest_plane(flCflTemp, bw, bw, bw);
+        print_row("fl_recon_luma", row, 6);
+    }
+}
+
+static void emit_fl_recon(void) {
+    static const struct {
+        int bsize, mode, txDepth;
+        unsigned yMask, uMask, vMask;
+        int hasUv, uvMode;
+    } kCases[] = {
+        {BLOCK_32X32, DC_PRED, 1, 0x0F, 0x01, 0x01, 1, 0},
+        {BLOCK_32X32, NEARESTMV, 0, 0x01, 0x01, 0x01, 1, 1},
+        {BLOCK_32X32, DC_PRED, 0, 0x01, 0x00, 0x00, 0, 0},
+        {BLOCK_64X64, NEARESTMV, 2, 0xA5A5, 0x01, 0x01, 1, 0},
+        {BLOCK_32X32, DC_PRED, 0, 0x00, 0x01, 0x01, 1, 1},
+    };
+    int ci;
+    long long row[14];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        const int bsize = kCases[ci].bsize;
+        const int bw = (bsize == BLOCK_64X64) ? 64 : 32;
+        const int buv = bw >> 1;
+        const int depth = kCases[ci].txDepth;
+        const int is_inter = is_inter_mode((PredictionMode)kCases[ci].mode) ? 1 : 0;
+        const int tu_count = tx_blocks_per_depth[bsize][depth];
+        const TxSize tx_size = tx_depth_to_tx_size[depth][bsize];
+        const int tw = tx_size_wide[tx_size], th = tx_size_high[tx_size];
+        const int n_tu = tw * th;
+        const TxSize tx_size_uv = av1_get_max_uv_txsize((BlockSize)bsize, 1, 1);
+        const int n_uv = tx_size_wide[tx_size_uv] * tx_size_high[tx_size_uv];
+        int32_t* rcy = (int32_t*)flRecCoeffYB;
+        int32_t* rcu = (int32_t*)flRecCoeffUB;
+        int32_t* rcv = (int32_t*)flRecCoeffVB;
+        int i;
+        fl_setup(bsize, 0, 0, kCases[ci].mode);
+        fl.cand.block_mi.tx_depth = (uint8_t)depth;
+        fl.cand.transform_type_uv = DCT_DCT;
+        fl.blk.y_has_coeff = (uint16_t)(kCases[ci].yMask & 0xFFFF);
+        fl.blk.u_has_coeff = (uint8_t)(kCases[ci].uMask & 0xFF);
+        fl.blk.v_has_coeff = (uint8_t)(kCases[ci].vMask & 0xFF);
+        fl.ctx.has_uv = (uint8_t)kCases[ci].hasUv;
+        fl.ctx.uv_ctrls.uv_mode = (uint8_t)kCases[ci].uvMode;
+        fl_fill_pred_recon(ci, bw, bw, buv, buv);
+        for (i = 0; i < tu_count; ++i) {
+            const int txb_1d_offset = i * n_tu;
+            if ((kCases[ci].yMask >> i) & 1u) {
+                const int eob = 1 + ((i * 5 + ci * 3) % n_tu);
+                fl.bf.eob.y[i] = (uint16_t)eob;
+                fl_fill_tu_coeffs(rcy, txb_1d_offset, tx_size, i, ci, eob);
+            } else {
+                fl.bf.eob.y[i] = 0;
+                fl_fill_tu_coeffs(rcy, txb_1d_offset, tx_size, i, ci, 0);
+            }
+        }
+        // chroma: one TU at txb_itr 0 (tx_depth == 0 || txb_itr == 0)
+        {
+            const int eob_u = (kCases[ci].uMask & 1u) ? 1 + ((ci * 7 + 5) % n_uv) : 0;
+            const int eob_v = (kCases[ci].vMask & 1u) ? 1 + ((ci * 7 + 11) % n_uv) : 0;
+            fl.bf.eob.u[0] = (uint16_t)eob_u;
+            fl.bf.eob.v[0] = (uint16_t)eob_v;
+            fl_fill_tu_coeffs(rcu, 0, tx_size_uv, 0, ci, eob_u);
+            fl_fill_tu_coeffs(rcv, 0, tx_size_uv, 0, ci + 1, eob_v);
+        }
+        (void)is_inter;
+        av1_perform_inverse_transform_recon(&fl.pcs, &fl.ctx, &fl.bf, &fl.geom);
+        row[0] = ci;
+        row[1] = bsize;
+        row[2] = kCases[ci].mode;
+        row[3] = depth;
+        row[4] = (long long)(kCases[ci].yMask & 0xFFFF);
+        row[5] = (long long)(kCases[ci].uMask & 0xFF);
+        row[6] = (long long)(kCases[ci].vMask & 0xFF);
+        row[7] = kCases[ci].hasUv;
+        row[8] = kCases[ci].uvMode;
+        row[9] = (long long)fl_digest_plane(flReconYB, bw, bw, fl.y_stride);
+        row[10] = (long long)fl_digest_plane(flReconUB, buv, buv, fl.uv_stride);
+        row[11] = (long long)fl_digest_plane(flReconVB, buv, buv, fl.uv_stride);
+        print_row("fl_recon", row, 12);
+    }
+}
+
+static void emit_fl_tx(void) {
+    static const struct {
+        int bsize, mode, leaf;
+        int txSkip, spatial;
+    } kCases[] = {
+        {BLOCK_32X32, NEARESTMV, 0, 0, 1},
+        {BLOCK_32X32, NEARESTMV, 1, 0, 1},
+        {BLOCK_32X32, DC_PRED, 0, 0, 1},
+        {BLOCK_32X32, DC_PRED, 3, 0, 1},
+        {BLOCK_32X32, NEARESTMV, 2, 1, 1},
+        {BLOCK_32X32, NEARESTMV, 1, 0, 0},
+    };
+    int ci;
+    long long row[17];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        const int bx = (kCases[ci].leaf & 1) * 32;
+        const int by = (kCases[ci].leaf >> 1) * 32;
+        const int is_inter = is_inter_mode((PredictionMode)kCases[ci].mode) ? 1 : 0;
+        uint64_t y_bits = 0;
+        uint64_t y_dist[DIST_TOTAL][DIST_CALC_TOTAL];
+        memset(y_dist, 0, sizeof(y_dist));
+        fl_setup(kCases[ci].bsize, bx, by, kCases[ci].mode);
+        fl_fill_src_normal();
+        fl_fill_pred_planes(&fl.ctx, &fl.bf, is_inter, 0);
+        fl.ctx.mds_do_spatial_sse = (uint8_t)kCases[ci].spatial;
+        if (is_inter) {
+            svt_aom_residual_kernel(flSrcY, (uint32_t)(by * 64 + bx), 64, flPredYB, 0, (uint32_t)fl.y_stride,
+                                    (int16_t*)flResYB, 0, (uint32_t)fl.y_stride, false, (uint32_t)fl.y_stride,
+                                    (uint32_t)fl.y_stride);
+        }
+        perform_dct_dct_tx(&fl.pcs, &fl.ctx, &fl.bf, (uint8_t)kCases[ci].txSkip, 100, &y_bits, y_dist);
+        row[0] = ci;
+        row[1] = kCases[ci].bsize;
+        row[2] = kCases[ci].mode;
+        row[3] = bx;
+        row[4] = by;
+        row[5] = kCases[ci].txSkip;
+        row[6] = kCases[ci].spatial;
+        row[7] = fl.bf.eob.y[0];
+        row[8] = (long long)y_bits;
+        row[9] = (long long)y_dist[DIST_SSD][DIST_CALC_RESIDUAL];
+        row[10] = (long long)y_dist[DIST_SSD][DIST_CALC_PREDICTION];
+        row[11] = fl.cand.transform_type[0];
+        row[12] = fl.cand.transform_type_uv;
+        row[13] = fl.bf.y_has_coeff;
+        row[14] = (long long)fl_digest_plane(flReconYB, 32, 32, fl.y_stride);
+        print_row("fl_tx", row, 15);
+    }
+}
+
+static void emit_fl_loop(void) {
+    static const struct {
+        int leaf, mode, isInter, mdsDoChroma, doSpatialSse, skipCtx, blkSkipDecision, skipModeAllowed,
+            zeroResidual;
+    } kCases[] = {
+        // 0-3: the 2x2 INTER grid (neighbour-derived skip contexts 0/2/1/2)
+        {0, NEARESTMV, 1, 1, 1, 0, 0, 0, 0},
+        {1, NEARESTMV, 1, 1, 1, 2, 0, 0, 0},
+        {2, NEARESTMV, 1, 1, 1, 1, 0, 0, 0},
+        {3, NEARESTMV, 1, 1, 1, 2, 0, 0, 0},
+        // 4-7: the 2x2 INTRA grid
+        {0, DC_PRED, 0, 1, 1, 0, 0, 0, 0},
+        {1, DC_PRED, 0, 1, 1, 2, 0, 0, 0},
+        {2, DC_PRED, 0, 1, 1, 1, 0, 0, 0},
+        {3, DC_PRED, 0, 1, 1, 2, 0, 0, 0},
+        // 8: MDS1-style INTER: chroma off, TX-domain distortion, no pred callback
+        {0, NEARESTMV, 1, 0, 0, 0, 0, 0, 0},
+        // 9: skip adoption then skip_mode adoption (zero residual)
+        {0, NEARESTMV, 1, 1, 1, 0, 1, 1, 1},
+        // 10: skip adoption only (zero residual)
+        {0, NEARESTMV, 1, 1, 1, 0, 1, 0, 1},
+        // 11: skip_mode on a nonzero residual (skip decision off)
+        {2, NEARESTMV, 1, 1, 1, 1, 0, 1, 0},
+        // 12: skip_mode on a zero residual (skip decision off, leaf 1)
+        {1, NEARESTMV, 1, 1, 1, 2, 0, 1, 1},
+        // 13: block_skip_decision gate with a nonzero residual (leaf 3)
+        {3, NEARESTMV, 1, 1, 1, 2, 1, 0, 0},
+    };
+    int ci;
+    long long row[33];
+    for (ci = 0; ci < (int)(sizeof(kCases) / sizeof(kCases[0])); ++ci) {
+        const int leaf = kCases[ci].leaf;
+        const int bx = (leaf & 1) * 32;
+        const int by = (leaf >> 1) * 32;
+        fl_setup(BLOCK_32X32, bx, by, kCases[ci].mode);
+        fl_fill_src_normal();
+        fl.ctx.mds_do_chroma = (uint8_t)kCases[ci].mdsDoChroma;
+        fl.ctx.mds_do_spatial_sse = (uint8_t)kCases[ci].doSpatialSse;
+        fl.ctx.skip_coeff_ctx = (uint8_t)kCases[ci].skipCtx;
+        fl.ctx.skip_mode_ctx = (uint8_t)kCases[ci].skipCtx;
+        fl.ctx.blk_skip_decision = (uint8_t)kCases[ci].blkSkipDecision;
+        fl.ctx.md_stage = kCases[ci].mdsDoChroma ? MD_STAGE_3 : MD_STAGE_1;
+        fl.cand.skip_mode_allowed = (uint8_t)kCases[ci].skipModeAllowed;
+        fl.bf.fast_luma_rate = 100 + leaf * 11;
+        fl.bf.fast_chroma_rate = 40 + leaf * 7;
+        if (kCases[ci].zeroResidual) {
+            fl_fill_src_zero_residual();
+        }
+        if (!kCases[ci].mdsDoChroma) {
+            // MDS1-style row: the prediction callback must NOT run; prefill the
+            // pred planes with a shifted pattern so a runaway callback would
+            // change the result.
+            fl_fill_pred_planes(&fl.ctx, &fl.bf, 1, 7);
+            fl.bf.valid_luma_pred = 1;
+        } else if (!kCases[ci].isInter) {
+            fl.bf.valid_luma_pred = 1;  // intra: MDS0 produced the luma pred
+        }
+        {
+            BlockLocation loc;
+            loc.input_origin_index = (uint32_t)(by * 64 + bx);
+            loc.input_cb_origin_in_index = (uint32_t)((by >> 1) * 32 + (bx >> 1));
+            full_loop_core(&fl.pcs, &fl.ctx, &fl.bf, &fl.src, &loc);
+        }
+        row[0] = ci;
+        row[1] = leaf;
+        row[2] = kCases[ci].mode;
+        row[3] = kCases[ci].isInter;
+        row[4] = kCases[ci].mdsDoChroma;
+        row[5] = kCases[ci].doSpatialSse;
+        row[6] = kCases[ci].skipCtx;
+        row[7] = kCases[ci].blkSkipDecision;
+        row[8] = kCases[ci].skipModeAllowed;
+        row[9] = kCases[ci].zeroResidual;
+        row[10] = fl.bf.eob.y[0];
+        row[11] = fl.bf.eob.u[0];
+        row[12] = fl.bf.eob.v[0];
+        row[13] = (long long)fl.full_cost;
+        row[14] = (long long)fl.bf.total_rate;
+        row[15] = (long long)fl.bf.full_dist;
+        row[16] = fl.cand.block_mi.skip_mode;
+        row[17] = fl.bf.block_has_coeff;
+        row[18] = fl.bf.y_has_coeff;
+        row[19] = fl.bf.u_has_coeff;
+        row[20] = fl.bf.v_has_coeff;
+        row[21] = fl.bf.cnt_nz_coeff;
+        row[22] = fl.cand.block_mi.tx_depth;
+        row[23] = fl.cand.transform_type[0];
+        row[24] = fl.cand.transform_type_uv;
+        row[25] = fl.bf.quant_dc.y[0];
+        row[26] = fl.bf.quant_dc.u[0];
+        row[27] = fl.bf.quant_dc.v[0];
+        row[28] = (long long)fl_digest_plane(flReconYB, 32, 32, fl.y_stride);
+        row[29] = (long long)fl_digest_plane(flReconUB, 16, 16, fl.uv_stride);
+        row[30] = (long long)fl_digest_plane(flReconVB, 16, 16, fl.uv_stride);
+        print_row("fl_loop", row, 31);
+    }
+}
+
+static void emit_full_loop(void) {
+    int c;
+    init_default_rate_tables(&g_flMe, &g_flFc, 100);
+    for (c = 0; c < SKIP_CONTEXTS; ++c) {
+        g_flMe.skip_fac_bits[c][0] = 100 + c * 17;
+        g_flMe.skip_fac_bits[c][1] = 60 + c * 19;
+        g_flMe.skip_mode_fac_bits[c][0] = 150 + c * 23;
+        g_flMe.skip_mode_fac_bits[c][1] = 12 + c * 3;
+    }
+    emit_fl_recon_luma();
+    emit_fl_recon();
+    emit_fl_tx();
+    emit_fl_loop();
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
     init_quad_planes();
     svt_aom_init_iscan();
+    svt_aom_build_tx_org();
     emit_txsz();
     emit_txsz_wrap();
     emit_full();
@@ -1329,5 +1965,6 @@ int main(void) {
     emit_txb_comp();
     emit_txb_upd();
     emit_ctxgen();
+    emit_full_loop();
     return 0;
 }

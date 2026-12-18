@@ -39,6 +39,12 @@ $files = @{
     "md_rate_estimation.h" = (Get-Content (Join-Path $src "Codec\md_rate_estimation.h") -Raw)
     "entropy_coding.h"     = (Get-Content (Join-Path $src "Codec\entropy_coding.h") -Raw)
     "entropy_coding.c"     = (Get-Content (Join-Path $src "Codec\entropy_coding.c") -Raw)
+    "transforms.c"         = (Get-Content (Join-Path $src "Codec\transforms.c") -Raw)
+    "full_loop.c"          = (Get-Content (Join-Path $src "Codec\full_loop.c") -Raw)
+    "coding_loop.c"        = (Get-Content (Join-Path $src "Codec\coding_loop.c") -Raw)
+    "pic_operators.h"      = (Get-Content (Join-Path $src "Codec\pic_operators.h") -Raw)
+    "pic_operators.c"      = (Get-Content (Join-Path $src "Codec\pic_operators.c") -Raw)
+    "ac_bias.c"            = (Get-Content (Join-Path $src "Codec\ac_bias.c") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -241,6 +247,38 @@ Emit-Block "entropy_coding.c" "uint8_t svt_av1_get_intra_inter_context(" "svt_av
 Emit-Block "entropy_coding.c" "void svt_aom_collect_neighbors_ref_counts_new(" "svt_aom_collect_neighbors_ref_counts_new"
 Emit-Block "rd_cost.c" "void svt_aom_coding_loop_context_generation(" "svt_aom_coding_loop_context_generation"
 Emit-Block "product_coding_loop.c" "static void product_coding_loop_init_fast_loop(" "product_coding_loop_init_fast_loop"
+
+# ---- P3-4: the full_loop_core single-DCT path (recon + perform_dct_dct_tx +
+# full_loop_core + svt_aom_full_loop_uv) and the leaf helpers/RTCD C bodies
+# they call. The transform/quantize/inv-recon leaves are fixture shims in
+# main_p3rd.c; TXS/TXT/CFL/chroma-detector/WM-refinement arms are gated off
+# in p3rd_shims.h. ----
+Emit-Block "common_utils.c" "const BlockSize svt_aom_ss_size_lookup[BLOCK_SIZES_ALL][2][2] = {" "svt_aom_ss_size_lookup"
+Emit-Block "common_utils.h" "static INLINE BlockSize get_plane_block_size(" "get_plane_block_size"
+Emit-Block "transforms.c" "const uint8_t tx_blocks_per_depth[BLOCK_SIZES_ALL][MAX_VARTX_DEPTH + 1] = {" "tx_blocks_per_depth"
+Emit-Lines-To "transforms.c" "Position tx_org[BLOCK_SIZES_ALL][2 /*is_inter*/][MAX_VARTX_DEPTH + 1][MAX_TXB_COUNT];" "static const int8_t fdct4_range_mult2" "tx_org + svt_aom_build_tx_org"
+Emit-Block "full_loop.c" "const int av1_get_tx_scale_tab[TX_SIZES_ALL]" "av1_get_tx_scale_tab"
+Emit-Block "inv_transforms.h" "static INLINE int32_t av1_get_max_eob(" "av1_get_max_eob"
+Emit-Block "common_utils.h" "static INLINE TxSize av1_get_max_uv_txsize(" "av1_get_max_uv_txsize"
+Emit-Block "common_utils.h" "static INLINE TxSize av1_get_tx_size(" "av1_get_tx_size"
+Emit-Block "coding_loop.c" "void svt_aom_residual_kernel(" "svt_aom_residual_kernel"
+Emit-Block "pic_operators.c" "void svt_residual_kernel16bit_c(" "svt_residual_kernel16bit_c"
+Emit-Block "pic_operators.c" "void svt_residual_kernel8bit_c(" "svt_residual_kernel8bit_c"
+Emit-Block "picture_operators_c.c" "void svt_av1_copy_wxh_8bit_c(" "svt_av1_copy_wxh_8bit_c"
+Emit-Block "picture_operators_c.c" "void svt_av1_copy_wxh_16bit_c(" "svt_av1_copy_wxh_16bit_c"
+Emit-Block "pic_operators.h" "static inline void svt_av1_picture_copy_y(" "svt_av1_picture_copy_y"
+Emit-Block "pic_operators.h" "static inline void svt_av1_picture_copy_cb(" "svt_av1_picture_copy_cb"
+Emit-Block "pic_operators.h" "static inline void svt_av1_picture_copy_cr(" "svt_av1_picture_copy_cr"
+Emit-Block "pic_operators.c" "void svt_full_distortion_kernel32_bits_c(" "svt_full_distortion_kernel32_bits_c"
+Emit-Block "pic_operators.c" "void svt_full_distortion_kernel_cbf_zero32_bits_c(" "svt_full_distortion_kernel_cbf_zero32_bits_c"
+Emit-Block "pic_operators.c" "void svt_aom_picture_full_distortion32_bits_single(" "svt_aom_picture_full_distortion32_bits_single"
+Emit-Block "ac_bias.c" "double get_effective_ac_bias(" "get_effective_ac_bias"
+Emit-Block "full_loop.c" "static bool skip_chroma_rate_est(" "skip_chroma_rate_est"
+Emit-Block "full_loop.c" "void svt_aom_full_loop_uv(" "svt_aom_full_loop_uv"
+Emit-Block "product_coding_loop.c" "void av1_perform_inverse_transform_recon_luma(" "av1_perform_inverse_transform_recon_luma"
+Emit-Block "product_coding_loop.c" "static void av1_perform_inverse_transform_recon(" "av1_perform_inverse_transform_recon"
+Emit-Block "product_coding_loop.c" "static void perform_dct_dct_tx(" "perform_dct_dct_tx"
+Emit-Block "product_coding_loop.c" "static void full_loop_core(" "full_loop_core"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

@@ -581,3 +581,111 @@ surfaces, and every filter cell gets a real-decoder content gate.
   raws byte-identical, `expected_p2search` 60,034 B / 665 rows, main GATE
   920,805 B / 442 lines diff 0, and `expected_rdo` append-only with the
   e75d75b prefix byte-identical.
+
+## 7. Execution notes
+
+### P3-4: full_loop_core single-DCT path (2026-12-17)
+
+**Landed.** `av1_perform_inverse_transform_recon_luma` (product_coding_loop.c:
+695-752), `av1_perform_inverse_transform_recon` (:754-953), `perform_dct_dct_tx`
+(:5520-5845), `full_loop_core` (:6772-6962), `svt_aom_full_loop_uv`
+(full_loop.c:2033-2497), `get_start_end_tx_depth` (:6635-6665, txs-off fold),
+`skip_chroma_rate_est`, `get_effective_ac_bias` and the supported leaf helpers
+(tx_org builder, residual kernels, picture copies, 32-bit full distortion, max
+eob/uv txsize) live in `src/l6_pipeline/md_core.cpp` as `pipeline::mdc::`
+functions. `FlCtx`/`MdCand`/`MdCandBf` gained the consumed full-loop window
+(`md_core.h`); the `kComponent*` constants moved to `l16_rdo/full_loop.h`
+(`rd_cost.h` includes it, no duplicate definitions). `mdStage1`/`mdStage2`/
+`mdStage3` call `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)`; the
+drivers never set `fullLoopFn`, so the P2 forced/search driver decision path is
+unchanged and all 21 `.obu` + 10 raws stay byte-identical (switch-over is
+P3-10). Real leaves are bound by `bindRealFullLoopLeaves(ctx, &quantCarrier)`:
+`transforms::estimateTransformN2`, `l16_rdo::quantizeInvQuantize` through a
+`QuantInvQuantCarrier`, and `mdc::invTransformReconWrapper`. Fixture leaves can
+be injected through `FlCtx::fullLoopLeaves` (`estimateTransformFn`,
+`quantizeInvQuantizeFn`, `invTransformReconFn`).
+
+**Oracle (narrowed, named).** `golden_p3rd` Section 11 emits 30 rows:
+`fl_recon_luma` x5 (2x2 32x32 depth 1 masks 0x0F/0x05; 64x64 depth 2 intra and
+inter 0xA5A5; 64x64 depth 0), `fl_recon` x5 (luma+chroma, has_uv 0/1, uv_mode
+0/1), `fl_tx` x6 (inter/intra, 4 leaves, tx-skip, spatial-SSE and TX-domain
+distortion), `fl_loop` x14 (2x2 inter grid, 2x2 intra grid, MDS1-style
+luma-only TX-domain row, skip/skip_mode arms). Digests are FNV-1a 64 over the
+block planes; buffers are 0x5A-sentineled so untouched bytes are pinned. The
+oracle is **not** a compiled-SVT `full_loop_core` transcript: the reference
+body pulls ~15 function bodies and the transform/quantizer/inverse-transform
+chains (`svt_aom_estimate_transform`, `svt_aom_quantize_inv_quantize`,
+`svt_aom_inv_transform_recon_wrapper`) whose oracles belong to the transform
+campaign. The three leaves are exact fixture formulas in both `main_p3rd.c`
+and the replay: estimate `coeff = residual * 8`; quantize `q = 93 (DC) / 112
+(AC)` = `dc/ac_qlookup_QTX[100]`, `quant = trunc(coeff/q)`,
+`recon_coeff = quant*q`, eob = last nonzero scan index + 1; inverse recon
+`rec = clip(pred + recon_coeff/8)`. Everything else is reference code verbatim;
+the TXS/TXT/CFL/chroma-detector/WM-refinement arms, the `ac_bias`/SSIM
+distortion arms, `update_skip_ctx_dc_sign_ctx` and `bypass_encdec` are gated
+off by shims that assert if reached (named P3-6/P3-7/P3-8). The replay then
+closes the gap with two real-leaf tests: a nonzero 32x32 inter leaf composed
+independently from the landed `estimateTransformN2` + `quantizeInvQuantize`
+(reference q100 quant rows built from `dcQuantQtx`/`acQuantQtx` + the
+reference `invert_quant` formula) + `invTransformReconWrapper` pins
+eob/quant/recon bytes, `full_dist == (SSD_Y+SSD_U+SSD_V) << 4` and
+`full_cost == RDCOST(33847, total_rate, full_dist)`; and the oracle's
+zero-residual skip-mode row (all-zero residual collapses the real leaves to
+the fixture leaves) reproduces `full_cost 1190 / total_rate 18 / full_dist 0 /
+skip_mode 1` and the three recon digests. `mdStage3` with `fullLoopFn ==
+nullptr` is pinned equal to a direct `fullLoopCore` call.
+
+**Bug caught by the oracle.** `FlCtx::blk_y_has_coeff` was `uint8_t`; the
+reference `BlkStruct.y_has_coeff` is `uint16_t` (coding_unit.h) and 64x64
+tx-depth 2 has 16 TUs (`(1 << txb_itr)` for 8..15). The 64x64 depth-2 rows
+forced the width fix; the replay's 0xA5A5 mask would otherwise silently treat
+TX 8..15 as has-coeff=0. Also caught before commit: the replay first built
+all TU origins as (0,0) because neither the oracle `main()` nor the replay
+called the init-time `svt_aom_build_tx_org()` / `pipeline::buildTxOrg()`; the
+mutation `recon is_inter=false` survived until the table was built, after
+which it is killed by the 64x64 depth-2 inter digest (quad vs raster order).
+
+**RED.** First build of `test_p3_4_full_loop.cpp` against the pre-port tree
+failed to compile/run: `C2039 'bindRealFullLoopLeaves': is not a member of
+'pipeline::mdc'` (old stub called the 1-arg signature), `C3861
+'fullLoopCore': identifier not found`, `C2039 'fullLoopCore': is not a member
+of 'pipeline::mdc'` (test called `fullLoopCore` unqualified); after the port
+was in place the replay failed 3 of 8 cases / 28 of 401 assertions on the
+first run (missing `coeffRateEstLvl = 1` in the replay fixture: oracle
+1439241 == port 444428 on `fl_loop` total_rate; chroma residual stride bug
+in the test's independent composition: `eob_u 84 == 85`, `eob_v 113 == 73`,
+`full_dist 6342944 == 12188320`), all fixed in the test fixture.
+
+**Mutations (11/11 killed, `-tc=*P3-4*`, 401 assertions).** M1 recon_luma rec
+offset +1 -> 5 failed (digest); M2 recon `is_inter=false` -> 1 failed
+(64x64 depth-2 digest); M3 perform tx-skip branch negated -> 3 cases / 111
+failed; M4 `fullLoopCore` inter residual negated -> 3 cases / 57 failed; M5
+chroma gate off -> 3 cases / 105 failed; M6 `v_has_coeff` inverted -> 2 cases
+/ 11 failed; M7 `full_lambda + 1` -> 2 cases / 13 failed; M8 `tx_type =
+DCT_ADST` -> 3 cases / 52 failed; M9 spatial shift 4 -> 3 -> 3 cases / 31
+failed; M10 `skipModeCtx = 0` -> 2 cases / 4 failed; M11 `skipCoeffCtx =
+(ctx+1)%3` -> 1 case / 24 failed.
+
+**Guards measured at commit time.** GATE 920,805 B / 442 lines diff 0;
+`expected_rdo` 665,380 B / 6,586 lines diff 0; `expected_p2search` 60,034 B /
+665 rows diff 0; `expected_p3rd` 24,183 -> 27,418 B / 279 -> 309 rows, first
+279 rows byte-identical, 30 appended; 21 `.obu` + 10 raws clean; full ctest
+20/20 (time in the commit message). The shared oracle row-count cases in
+`test_p3_1_full_cost.cpp` (l16) and `test_p3_2b_txb.cpp` (l6) asserted
+`byTag.size() == 10`; both are updated to 14 with the four new tags (the
+append-only contract makes that assertion the append detector).
+
+**Deviations / open items.** (1) The 2x2 grid of 32x32 leaves fills the 64x64
+fixture exactly, so the `aligned_width/height` distortion cropping fold is
+ported but not exercised by these rows (cropping is a no-op here); the
+`min(tx_width, aligned - (blk_org+tx_org))` expressions remain unexercised
+and are flagged for a wider-frame P3-9/P4 fixture. (2) The fixture leaf
+formulas are not the real transform/quantizer math; the real-leaf bridge
+covers the orchestration on one nonzero 32x32 leaf + chroma and the
+zero-residual row; 64x64 depth-2 real-leaf recon remains oracle-only through
+the fixture leaves (real leaf path pinned by l3/l16 oracles). (3) The
+`bypass_encdec` recon-pointer branch is ported but gated off (assert) and
+untested. (4) `get_start_end_tx_depth` txs-enabled arms are gated off (P3-6);
+its `txShortcutBypassTxTh` shortcut is ported but no row sets the threshold
+nonzero (P3-6/P3-7). (5) `svt_aom_full_loop_uv` chroma detector /
+`chroma_complexity_check_pred` and CFL arms are gated off (P3-8).

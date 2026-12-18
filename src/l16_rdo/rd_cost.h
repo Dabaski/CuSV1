@@ -26,6 +26,10 @@
 
 #include "inter_ctx.h"
 #include "rate_est.h"
+// P3-4: the COMPONENT_TYPE constants and the quantize/inverse-quantize driver
+// live in full_loop.h (full_loop.c:674-681 / :1519); include it here so both
+// headers can be consumed in one translation unit without redefinition.
+#include "full_loop.h"
 
 namespace l16_rdo {
 
@@ -187,12 +191,8 @@ void fullCost(const FullCostCtx& ctx, FullCostCand* cand, std::uint64_t lambda,
 // getEobCost, updateEobContext, transformTypeRateEstimation, txbInitLevels,
 // getNzMapContexts, the scan orders and the levels/context scratches).
 // ---------------------------------------------------------------------------
-// COMPONENT_TYPE values (definitions.h:674-681), verbatim.
-constexpr std::int32_t kComponentLuma = 0;
-constexpr std::int32_t kComponentChroma = 1;
-constexpr std::int32_t kComponentChromaCb = 2;
-constexpr std::int32_t kComponentChromaCr = 3;
-constexpr std::int32_t kComponentAll = 4;
+// COMPONENT_TYPE values (definitions.h:674-681), verbatim, are the
+// full_loop.h kComponent* constants (included above).
 // PlaneType values (definitions.h:685), verbatim.
 constexpr std::int32_t kPlaneTypeY = 0;
 constexpr std::int32_t kPlaneTypeUv = 1;

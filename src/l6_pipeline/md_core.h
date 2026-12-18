@@ -144,6 +144,46 @@ struct MdCand {
     std::uint8_t interintra_mode;
     std::uint8_t use_wedge_interintra;
     std::uint8_t interintra_wedge_index;
+    // P3-4: full_loop_core clears block_mi.skip_mode at entry and fullCost may
+    // adopt skip / skip_mode (rd_cost.c:1349-1470); the admitted state is
+    // carried on the candidate.
+    std::uint8_t skip_mode;         // block_mi.skip_mode
+    std::uint8_t skip_mode_allowed; // cand->skip_mode_allowed
+};
+
+// The full-loop leaf seam (P3-4): the three stages whose reference bodies live
+// in the transform / quantizer modules (svt_aom_estimate_transform,
+// svt_aom_quantize_inv_quantize, svt_aom_inv_transform_recon_wrapper). Those
+// bodies pull the l3 transform / l16 quantizer stacks, which are already
+// pinned by their own oracles; P3-4's compiled-SVT full_loop rows pin the
+// orchestration around them (gates, offsets/strides, eob/transform-type
+// propagation, coefficient-bit and full-cost composition). Production binds
+// the landed l3/l16 primitives through bindRealFullLoopLeaves; the
+// golden_p3rd replay binds the fixture leaves the oracle rows use. A null
+// functor falls back to the real leaf.
+struct FullLoopLeaves {
+    // svt_aom_estimate_transform (transforms.c:3428): residual -> coeff.
+    using EstimateTransformFn = void (*)(void* user, const std::int16_t* residual, std::uint32_t residual_stride,
+                                         std::int32_t* coeff, int tx_size, int bit_depth, int tx_type,
+                                         int plane_type, int pf_shape, std::uint64_t* three_quad_energy);
+    // svt_aom_quantize_inv_quantize (full_loop.c:1519): the coeff -> quant ->
+    // recon-coeff driver, returning the cul level (0 when the update flag is
+    // off, which is the full-loop path's update_skip_ctx_dc_sign_ctx = 0 fold).
+    using QuantizeInvQuantizeFn = std::uint8_t (*)(void* user, const std::int32_t* coeff, std::int32_t* quant_coeff,
+                                                   std::int32_t* recon_coeff, std::uint32_t qindex,
+                                                   std::int32_t seg_qp, int tx_size, std::uint16_t* eob,
+                                                   int component_type, int bit_depth, int tx_type,
+                                                   std::int16_t txb_skip_context, std::int16_t dc_sign_context,
+                                                   int pred_mode, std::uint32_t lambda, bool is_encode_pass);
+    // svt_aom_inv_transform_recon_wrapper (full_loop.c:1755).
+    using InvTransformReconFn = void (*)(void* user, const std::int32_t* rec_coeff, std::uint32_t coeff_offset,
+                                         std::uint8_t* pred_buffer, std::uint32_t pred_offset,
+                                         std::uint32_t pred_stride, std::uint8_t* rec_buffer,
+                                         std::uint32_t rec_offset, std::uint32_t rec_stride, bool hbd,
+                                         int tx_size, int tx_type, int plane_type, std::uint32_t eob);
+    EstimateTransformFn estimateTransformFn;
+    QuantizeInvQuantizeFn quantizeInvQuantizeFn;
+    InvTransformReconFn invTransformReconFn;
 };
 
 // The ModeDecisionCandidateBuffer window. fast_cost/full_cost are the
@@ -156,10 +196,12 @@ struct MdCandBf {
     PicBuf rec_coeff;  // cand_bf->rec_coeff (int32 through the byte-pointer convention)
     std::uint64_t* fast_cost;
     std::uint64_t* full_cost;
+    std::uint64_t* full_cost_ssim;
     std::uint64_t fast_luma_rate;
     std::uint64_t fast_chroma_rate;
     std::uint64_t luma_fast_dist;
     std::uint64_t full_dist;
+    std::uint64_t total_rate;
     std::uint8_t valid_luma_pred;
     std::uint16_t y_has_coeff;   // cand_bf->y_has_coeff (the TU bitmask)
     std::uint8_t u_has_coeff;
@@ -169,6 +211,16 @@ struct MdCandBf {
     std::uint16_t eob_v[16];
     std::uint8_t transform_type[16];   // cand->transform_type[txb_itr]
     std::uint8_t transform_type_uv;    // cand->transform_type_uv
+    // P3-4: the full-loop per-candidate quantized-coefficient buffer and the
+    // carried coefficient state (cand_bf->quant is int32 through the
+    // byte-pointer convention; block_has_coeff/cnt_nz_coeff/quant_dc are the
+    // cand_bf fields the full loop writes and fullCost reads/adopts).
+    PicBuf quant;
+    std::uint8_t block_has_coeff;
+    std::uint16_t cnt_nz_coeff;
+    std::uint8_t quant_dc_y[16];
+    std::uint8_t quant_dc_u[4];
+    std::uint8_t quant_dc_v[4];
 };
 
 // The prediction / fast-cost callables: the landed-prediction walls
@@ -264,7 +316,7 @@ struct FlCtx {
     std::uint16_t* cfl_temp_luma_recon_16bit;      // ctx->cfl_temp_luma_recon16bit
     std::uint8_t uv_mode;                          // ctx->uv_ctrls.uv_mode (ChromaSearchMode)
     std::uint8_t fixed_partition;                  // ctx->fixed_partition
-    std::uint8_t blk_y_has_coeff;                  // ctx->blk_ptr->y_has_coeff
+    std::uint16_t blk_y_has_coeff;                 // ctx->blk_ptr->y_has_coeff (uint16: 16 TUs at 64x64 depth 2)
     std::uint8_t blk_u_has_coeff;
     std::uint8_t blk_v_has_coeff;
     PicBuf bypass_recon_pic;                       // svt_aom_get_recon_pic (the wall, pre-resolved)
@@ -396,6 +448,63 @@ struct FlCtx {
     std::uint8_t sb64SbSizeIs64;          // scs->super_block_size == 64
     std::uint8_t sb64_sq_no4xn_geom;      // ctx->sb64_sq_no4xn_geom (written)
     std::uint8_t redundant_blk;           // ctx->redundant_blk
+    // ---------------------------------------------------------------------------
+    // P3-4: the full-loop single-DCT window (full_loop_core
+    // product_coding_loop.c:6772-6962, perform_dct_dct_tx :5520-5845,
+    // svt_aom_full_loop_uv full_loop.c:2033). Each field is the reference
+    // carrier read by those bodies; the row fixture fills them explicitly.
+    // ---------------------------------------------------------------------------
+    FullLoopLeaves fullLoopLeaves;          // transform/quant/inv-recon seams (null = real leaves)
+    void* fullLoopLeafUser;                 // the quant leaf's QuantInvQuantCarrier (bindRealFullLoopLeaves)
+    std::uint8_t mdStage;                   // ctx->md_stage (MdStage: 0..3)
+    std::uint8_t tuneSsimLevel;             // ctx->tune_ssim_level (SsimLevel)
+    std::uint8_t coeffRateEstLvl;           // ctx->rate_est_ctrls.coeff_rate_est_lvl
+    std::uint8_t updateSkipCtxDcSignCtx;    // ctx->rate_est_ctrls.update_skip_ctx_dc_sign_ctx
+    std::uint32_t txShortcutBypassTxTh;     // ctx->tx_shortcut_ctrls.bypass_tx_th
+    std::uint8_t txShortcutApplyPfOnCoeffs; // ctx->tx_shortcut_ctrls.apply_pf_on_coeffs
+    std::uint8_t txShortcutChromaDetectorLevel;  // ctx->tx_shortcut_ctrls.chroma_detector_level
+    std::uint8_t useTxShortcutsMds3;        // ctx->use_tx_shortcuts_mds3
+    std::uint8_t cflCplxTh;                 // ctx->cfl_ctrls.cplx_th
+    std::uint8_t needHbdCompMds3;           // ctx->need_hbd_comp_mds3
+    std::uint8_t isSubresSafe;              // ctx->is_subres_safe
+    std::uint8_t mimicOnlyTx4x4;            // pcs->mimic_only_tx_4x4
+    std::uint8_t segmentId;                 // ctx->blk_ptr->segment_id
+    std::int32_t segQpOffset;               // frm_hdr.segmentation_params alt-q offset (0 = off)
+    std::uint8_t skipCoeffCtx;              // ctx->skip_coeff_ctx
+    std::uint8_t skipModeCtx;               // ctx->skip_mode_ctx
+    std::uint8_t blkSkipDecision;           // ctx->blk_skip_decision
+    std::uint8_t txMode;                    // pcs->ppcs->frm_hdr.tx_mode
+    std::uint32_t alignedWidth;             // pcs->ppcs->aligned_width
+    std::uint32_t alignedHeight;            // pcs->ppcs->aligned_height
+    double acBias;                          // pcs->scs->static_config.ac_bias
+    std::uint8_t acBiasIsISlice;            // pcs->slice_type == I_SLICE
+    std::uint8_t acBiasTemporalLayerIndex;  // pcs->temporal_layer_index
+    std::uint64_t threeQuadEnergy;          // ctx->three_quad_energy
+    std::uint8_t chromaComplexity;          // ctx->chroma_complexity (written by the full loop)
+    std::uint8_t cflComplexity;             // ctx->cfl_complexity (written by the full loop)
+    PicBuf txCoeffs;                        // ctx->tx_coeffs (int32 planes through the byte convention)
+    const l16_rdo::MdRateEstimationContext* mdRateEstCtx;  // ctx->md_rate_est_ctx
+    std::uint8_t* mdLevelsBuf;              // ctx->md_levels_buf (TX_PAD_2D scratch)
+    std::int8_t* mdCoeffContexts;           // ctx->md_coeff_contexts (MAX_TX_SQUARE scratch)
+    std::int16_t lumaTxbSkipContext;        // ctx->luma_txb_skip_context
+    std::int16_t lumaDcSignContext;         // ctx->luma_dc_sign_context
+    std::int16_t cbTxbSkipContext;          // ctx->cb_txb_skip_context
+    std::int16_t cbDcSignContext;           // ctx->cb_dc_sign_context
+    std::int16_t crTxbSkipContext;          // ctx->cr_txb_skip_context
+    std::int16_t crDcSignContext;           // ctx->cr_dc_sign_context
+    // The tx-size-bits wall (fullCost's TX_MODE_SELECT arm; unused at
+    // TX_MODE_LARGEST): xd->up_available/left_available/above_mbmi/left_mbmi/
+    // mb_to_right_edge/mb_to_bottom_edge and the txfm-context neighbour arrays.
+    std::uint8_t xdUpAvailable;
+    std::uint8_t xdLeftAvailable;
+    std::int32_t xdAboveBsize;
+    std::int32_t xdLeftBsize;
+    std::int32_t xdAboveInter;
+    std::int32_t xdLeftInter;
+    std::int32_t xdMbToRightEdge;
+    std::int32_t xdMbToBottomEdge;
+    std::uint8_t* aboveTxfmContext;         // ctx->above_txfm_context
+    std::uint8_t* leftTxfmContext;          // ctx->left_txfm_context
     // P2-10: opaque driver state for the predTable / fastCostTable callables
     // (the l6 inter decision driver binds its predicate/cost carriers here).
     void* driverCtx;
@@ -751,6 +860,40 @@ void av1PerformInverseTransformReconLuma(FlCtx* ctx, MdCandBf* cand_bf);
 
 // product_coding_loop.c:754-:953 av1_perform_inverse_transform_recon.
 void av1PerformInverseTransformRecon(FlCtx* ctx, MdCandBf* cand_bf, const MdGeom& blk_geom);
+
+// ---------------------------------------------------------------------------
+// P3-4: the full_loop_core single-DCT path.
+// ---------------------------------------------------------------------------
+
+// bindRealFullLoopLeaves: bind the landed l3 forward transform (estimateTransformN2),
+// the l16 quantize/inverse-quantize driver (quantizeInvQuantize) and
+// invTransformReconWrapper onto ctx->fullLoopLeaves. A null functor in the
+// full loop falls back to the same real leaf.
+void bindRealFullLoopLeaves(FlCtx* ctx, const void* quantCarrier = nullptr);
+
+// product_coding_loop.c:6635-:6665 get_start_end_tx_depth. The single-DCT
+// arm requires txsEnabled == 0 (start = end = 0); a TXS-enabled run is the
+// P3-6 TX-search surface and is asserted out here.
+void getStartEndTxDepth(FlCtx* ctx, MdCandBf* cand_bf, std::uint8_t* start_tx_depth, std::uint8_t* end_tx_depth);
+
+// product_coding_loop.c:5520-:5845 perform_dct_dct_tx (TXS/TXT off path:
+// fixed DCT_DCT at the max tx size, spatial-SSE and TX-domain distortion
+// arms, coefficient-bit estimate, transform-type/has-coeff write-back).
+void performDctDctTx(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint8_t tx_search_skip_flag,
+                     std::uint32_t qindex, std::uint64_t* y_coeff_bits, std::uint64_t y_full_distortion[2][2]);
+
+// full_loop.c:2033-:2497 svt_aom_full_loop_uv (COMPONENT_CHROMA arm: Cb then Cr
+// residual -> transform -> quantize/inv-quantize -> recon -> distortion ->
+// coefficient-bit estimate).
+void svtAomFullLoopUv(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_cb_origin_in_index,
+                      int component_type, std::uint32_t chroma_qindex,
+                      std::uint64_t cb_full_distortion[2][2], std::uint64_t cr_full_distortion[2][2],
+                      std::uint64_t* cb_coeff_bits, std::uint64_t* cr_coeff_bits, bool is_full_loop);
+
+// product_coding_loop.c:6772-:6962 full_loop_core (the single-DCT arm: TXS/TXT
+// off, no CFL, no chroma detector, no WM/OBMC refinement; the prediction
+// callables are ctx->predTable[0/1]).
+void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::uint32_t input_origin_index);
 
 // product_coding_loop.c:2021-:2190 md_nsq_motion_search. The pcs walls
 // thread: pa_me_data max_refs/max_l0/max_cand, enable_me_8x8/16x16,

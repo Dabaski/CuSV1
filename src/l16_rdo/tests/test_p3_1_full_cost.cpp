@@ -310,10 +310,16 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     Rows rows;
     REQUIRE(rows.load(REPO_ROOT "/tools/golden_gen/expected_p3rd.txt"));
     // P3-2 appended Section 5 (rd_quad), P3-2b Sections 6-9 (txb, txb_pd0,
-    // txb_comp, txb_upd) and P3-3 Section 10 (ctxgen) to expected_p3rd.txt;
-    // this case pins its own four sections (the appended rows are pinned by
-    // test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen).
-    CHECK(rows.byTag.size() == 10);
+    // txb_comp, txb_upd), P3-3 Section 10 (ctxgen) and P3-4 Section 11
+    // (fl_recon_luma, fl_recon, fl_tx, fl_loop) to expected_p3rd.txt; this
+    // case pins its own four sections plus the appended row counts (the rows
+    // are pinned by test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen /
+    // test_p3_4_full_loop).
+    CHECK(rows.byTag.size() == 14);
+    CHECK(rows.byTag["fl_recon_luma"].size() == 5);
+    CHECK(rows.byTag["fl_recon"].size() == 5);
+    CHECK(rows.byTag["fl_tx"].size() == 6);
+    CHECK(rows.byTag["fl_loop"].size() == 14);
     CHECK(rows.byTag["rd_quad"].size() == 12);
     CHECK(rows.byTag["txb"].size() == 95);
     CHECK(rows.byTag["txb_pd0"].size() == 76);

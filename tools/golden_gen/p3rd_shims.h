@@ -26,6 +26,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <stdlib.h>
+#include <assert.h>
 
 #define INLINE inline
 #define AOM_FORCE_INLINE inline
@@ -52,6 +53,18 @@
 #define I_SLICE 1                                         // definitions.h:1876 (SliceType)
 #define B_SLICE 0                                         // definitions.h:1875 (SliceType)
 #define ROUND_POWER_OF_TWO(value, n) (((value) + (((1 << (n)) >> 1))) >> (n))  // definitions.h:457
+#define ROUND_UV(x) (((x) >> 3) << 3)                     // definitions.h:327
+#define RIGHT_SIGNED_SHIFT(value, n) ((n) < 0 ? ((value) << (-(n))) : ((value) >> (n)))  // definitions.h:547
+#define MAX_TX_SCALE 1                                    // inv_transforms.h:28
+#define SEG_LVL_ALT_Q 0                                   // segmentation_params.h:18
+#define MAX_SEGMENTS 8                                    // segmentation_params.h
+#define SEG_LVL_MAX 2                                     // segmentation_params.h
+#define EB_8_BIT_MD 0                                     // definitions.h:1857
+#define EB_10_BIT_MD 1                                    // definitions.h:1858
+#define NOT_USED_VALUE 0                                  // utility.h:95
+#define EB_ALIGN(n)                                       // definitions.h:499 (MSVC arm is alignas; alignment is not observed)
+#define PD_PASS_0 0                                       // definitions.h:1845-1848
+#define PD_PASS_1 1
 #define RDCOST(RM, R, D)                                                         \
     (ROUND_POWER_OF_TWO(((int64_t)(R)) * ((int64_t)(RM)), AV1_PROB_COST_SHIFT) + \
      ((int64_t)(D) * ((int64_t)1 << RDDIV_BITS)))  // rd_cost.h:36-38
@@ -155,7 +168,7 @@ typedef int MvReferenceFrame;
 // DistType / DistCalcType (definitions.h): the [DIST_TOTAL][DIST_CALC_TOTAL]
 // distortion arrays svt_aom_full_cost consumes.
 typedef enum DistType { DIST_SSD = 0, DIST_SSIM = 1, DIST_TOTAL = 2 } DistType;
-typedef enum DistCalcType { DIST_CALC_NONE = 0, DIST_CALC_PREDICTION = 1, DIST_CALC_TOTAL = 2 } DistCalcType;
+typedef enum DistCalcType { DIST_CALC_RESIDUAL = 0, DIST_CALC_PREDICTION = 1, DIST_CALC_TOTAL = 2 } DistCalcType;
 
 // PartitionType (definitions.h:911-925): only PARTITION_NONE is read by the
 // full_cost_pd0 approximation.
@@ -367,7 +380,10 @@ typedef struct BlockGeom {
     uint8_t   sq_size;   // size of parent square (P3-2 quadrant split)
     uint8_t   bwidth;
     uint8_t   bheight;
+    uint8_t   bwidth_uv;   // P3-4: full_loop_core / full_loop_uv chroma residual
+    uint8_t   bheight_uv;
     BlockSize bsize;
+    BlockSize bsize_uv;    // P3-4: get_txb_ctx gate carrier
 } BlockGeom;
 
 // EbPictureBufferDesc (enc_defs.h): the three plane pointers/strides the
@@ -399,6 +415,11 @@ typedef struct UvCtrls {
 typedef struct BlkStruct {
     MacroBlockD* av1xd;
     BlockModeInfo block_mi;  // P3-3: product_coding_loop_init_fast_loop zeroes tx_depth
+    EbPictureBufferDesc* recon_tmp;  // P3-4: the bypass_encdec recon branch (unreachable, gated off)
+    uint16_t     y_has_coeff;  // P3-4: av1_perform_inverse_transform_recon gate
+    uint8_t      u_has_coeff;
+    uint8_t      v_has_coeff;
+    uint32_t     qindex;       // P3-4: perform_dct_dct_tx qindex
     uint8_t      segment_id;
 } BlkStruct;
 
@@ -427,6 +448,10 @@ typedef struct ModeDecisionCandidate {
 // ModeDecisionCandidateBuffer (mode_decision.h:63-95), the consumed fields.
 typedef struct ModeDecisionCandidateBuffer {
     ModeDecisionCandidate* cand;
+    EbPictureBufferDesc*   pred;     // P3-4: prediction buffer
+    EbPictureBufferDesc*   residual; // P3-4: residual (int16 through the byte buffer)
+    EbPictureBufferDesc*   quant;    // P3-4: quantized coeffs (int32 through the byte buffer)
+    EbPictureBufferDesc*   rec_coeff;// P3-4: inverse-quantized coeffs (int32)
     EbPictureBufferDesc*   recon;   // P3-2: calc_scr_to_recon_dist reader
     uint64_t*              full_cost;
     uint64_t*              full_cost_ssim;
@@ -441,6 +466,8 @@ typedef struct ModeDecisionCandidateBuffer {
     uint8_t                u_has_coeff;
     uint8_t                v_has_coeff;
     uint16_t               y_has_coeff;
+    uint8_t                valid_luma_pred;  // P3-4: full_loop_core prediction gate
+    uint64_t               luma_fast_dist;   // P3-4: tx_search_skip_flag gate
 } ModeDecisionCandidateBuffer;
 
 // Quantization / rate-table windows.
@@ -509,23 +536,80 @@ typedef struct FrameHeader {
     uint8_t allow_intrabc;    // P3-3: frame-level intrabc gate
     struct {
         uint8_t segmentation_enabled;
+        int16_t feature_data[MAX_SEGMENTS][SEG_LVL_MAX];  // P3-4: SEG_LVL_ALT_Q
     } segmentation_params;
 } FrameHeader;
 
 typedef struct PictureParentControlSet {
     FrameHeader frm_hdr;
+    uint16_t            aligned_width;   // P3-4: full_loop distortion cropping
+    uint16_t            aligned_height;
+    EbPictureBufferDesc* enhanced_pic;   // P3-4: the 8-bit input picture
 } PictureParentControlSet;
+
+// SequenceControlSet / EbSvtAv1EncConfiguration (scs.h / EbSvtAv1Enc.h): the
+// static_config.ac_bias window get_effective_ac_bias reads.
+typedef struct EbSvtAv1EncConfiguration {
+    double ac_bias;
+} EbSvtAv1EncConfiguration;
+typedef struct SequenceControlSet {
+    EbSvtAv1EncConfiguration static_config;
+} SequenceControlSet;
 
 typedef struct PictureControlSet {
     PictureParentControlSet* ppcs;
     const uint8_t*           lossless;
     int32_t                  slice_type;  // P3-3: I_SLICE vs inter frames
+    SequenceControlSet*      scs;         // P3-4: ac_bias
+    EbPictureBufferDesc*     input_frame16bit;  // P3-4: hbd input (unused in the 8-bit fold)
+    uint8_t                  temporal_layer_index;  // P3-4: ac_bias gate
 } PictureControlSet;
 
-// MdRateEstCtrls (md_process.h:763-770), the consumed field.
+// MdRateEstCtrls (md_process.h:763-770), the consumed fields.
 typedef struct MdRateEstCtrls {
+    bool update_skip_ctx_dc_sign_ctx;
     bool update_skip_coeff_ctx;
+    uint8_t coeff_rate_est_lvl;
+    int8_t lpd0_qp_offset;
+    uint8_t pd0_fast_coeff_est_level;
 } MdRateEstCtrls;
+
+// PfCtrls / TxShortcutCtrls / CflCtrls / TxsControls (md_process.h:287-296,
+// :791-803, :756-761, :597-620), the full-loop consumed windows.
+typedef enum TxCoeffShape {
+    DEFAULT_SHAPE = 0,
+    N2_SHAPE      = 1,
+    N4_SHAPE      = 2,
+    ONLY_DC_SHAPE = 3,
+} TxCoeffShape;
+typedef struct PfCtrls {
+    TxCoeffShape pf_shape;
+} PfCtrls;
+typedef struct TxShortcutCtrls {
+    uint32_t bypass_tx_th;
+    uint8_t  apply_pf_on_coeffs;
+    uint8_t  chroma_detector_level;
+    uint32_t use_mds3_shortcuts_th;
+} TxShortcutCtrls;
+typedef struct CflCtrls {
+    bool    enabled;
+    uint8_t itr_th;
+    uint8_t cplx_th;
+} CflCtrls;
+typedef struct TxsControls {
+    uint8_t enabled;
+    uint8_t intra_class_max_depth_sq;
+    uint8_t intra_class_max_depth_nsq;
+    uint8_t inter_class_max_depth_sq;
+    uint8_t inter_class_max_depth_nsq;
+} TxsControls;
+
+// BlockLocation (md_process.h / block_location): the two input origins
+// full_loop_core reads (flattened to a parameter in the port).
+typedef struct BlockLocation {
+    uint32_t input_origin_index;
+    uint32_t input_cb_origin_in_index;
+} BlockLocation;
 
 // ModeDecisionContext (md_process.h), the consumed fields for the P3-1 rows.
 typedef struct ModeDecisionContext {
@@ -534,6 +618,8 @@ typedef struct ModeDecisionContext {
     BlockGeom*               blk_geom;
     uint16_t                 blk_org_x;
     uint16_t                 blk_org_y;
+    uint32_t                 sb_origin_x;   // P3-4: recon blk_org - sb_origin
+    uint32_t                 sb_origin_y;
     NeighborArrayUnit*       txfm_context_array;
     uint8_t*                 above_txfm_context;
     uint8_t*                 left_txfm_context;
@@ -567,6 +653,194 @@ typedef struct ModeDecisionContext {
     uint8_t                  approx_inter_rate;
     MdRateEstCtrls           rate_est_ctrls;
     uint8_t                  tx_depth;  // P3-3: init_fast_loop zeroes it
+    // P3-4: the full_loop_core / perform_dct_dct_tx / svt_aom_full_loop_uv
+    // windows (md_process.h:1004-1294 + the ctrl structs).
+    uint8_t                  mds_do_spatial_sse;
+    uint8_t                  mds_do_chroma;
+    uint8_t                  mds_do_ifs;
+    uint8_t                  md_stage;
+    uint32_t                 txb_itr;        // P3-4: perform_dct_dct_tx writes (0)
+    uint32_t                 txb_1d_offset;  // P3-4: perform_dct_dct_tx writes (0)
+    uint8_t                  ind_uv_avail;   // P3-4: full_loop_core CFL gate
+    uint8_t                  use_tx_shortcuts_mds3;
+    uint8_t                  bypass_encdec;
+    uint8_t                  fixed_partition;
+    uint8_t                  pd_pass;
+    uint8_t                  perform_mds1;
+    uint8_t                  is_subres_safe;
+    uint8_t                  need_hbd_comp_mds3;
+    uint8_t                  chroma_complexity;
+    uint8_t                  cfl_complexity;
+    uint8_t                  uv_intra_comp_only;
+    uint8_t                  qp_index;
+    uint64_t                 three_quad_energy;
+    uint32_t                 full_lambda_md[2];
+    PfCtrls                  pf_ctrls;
+    TxShortcutCtrls          tx_shortcut_ctrls;
+    CflCtrls                 cfl_ctrls;
+    TxsControls              txs_ctrls;
+    EbPictureBufferDesc*     tx_coeffs;
+    uint8_t*                 cfl_temp_luma_recon;
+    uint16_t*                cfl_temp_luma_recon16bit;
+    NeighborArrayUnit*       cb_dc_sign_level_coeff_na;
+    NeighborArrayUnit*       cr_dc_sign_level_coeff_na;
+    NeighborArrayUnit*       full_loop_luma_dc_sign_level_coeff_na;
 } ModeDecisionContext;
+
+// ---------------------------------------------------------------------
+// P3-4: the full_loop_core single-DCT path shims.
+// The reference bodies (product_coding_loop.c recon/perform_dct_dct_tx/
+// full_loop_core, full_loop.c full_loop_uv) are extracted verbatim in
+// svt_p3rd_gen.c. Their leaf stages whose reference bodies live in the
+// transform / quantizer modules (svt_aom_estimate_transform,
+// svt_aom_quantize_inv_quantize, svt_aom_inv_transform_recon_wrapper) are the
+// fixture leaves defined in main_p3rd.c (identical formulas in the port replay
+// test test_p3_4_full_loop.cpp). The TX-search / CFL / chroma-detector / WM
+// refinement arms are gated OFF by the shims below (single-DCT arm), and the
+// ac_bias / SSIM distortion arms are gated off (ac_bias = 0, ssim = 0).
+// ---------------------------------------------------------------------
+typedef enum EbBitDepth {
+    EB_EIGHT_BIT  = 8,
+    EB_TEN_BIT    = 10,
+    EB_TWELVE_BIT = 12,
+} EbBitDepth;
+typedef enum MdStage {
+    MD_STAGE_0,
+    MD_STAGE_1,
+    MD_STAGE_2,
+    MD_STAGE_3,
+    MD_STAGE_TOTAL,
+    INVALID_MD_STAGE
+} MdStage;
+typedef struct Position {
+    int x;
+    int y;
+} Position;
+extern Position      tx_org[BLOCK_SIZES_ALL][2][MAX_VARTX_DEPTH + 1][MAX_TXB_COUNT];
+void                 svt_aom_build_tx_org(void);
+extern const uint8_t tx_blocks_per_depth[BLOCK_SIZES_ALL][MAX_VARTX_DEPTH + 1];
+extern const int     av1_get_tx_scale_tab[TX_SIZES_ALL];
+extern const int32_t tx_size_wide[TX_SIZES_ALL];
+extern const int32_t tx_size_high[TX_SIZES_ALL];
+static inline const ScanOrder* get_scan_order(TxSize tx_size, TxType tx_type);
+void svt_residual_kernel8bit_c(uint8_t* input, uint32_t input_stride, uint8_t* pred, uint32_t pred_stride,
+                               int16_t* residual, uint32_t residual_stride, uint32_t area_width,
+                               uint32_t area_height);
+void svt_residual_kernel16bit_c(uint16_t* input, uint32_t input_stride, uint16_t* pred, uint32_t pred_stride,
+                                int16_t* residual, uint32_t residual_stride, uint32_t area_width,
+                                uint32_t area_height);
+void svt_av1_copy_wxh_8bit_c(uint8_t* src, uint32_t src_stride, uint8_t* dst, uint32_t dst_stride,
+                             uint32_t height, uint32_t width);
+void svt_av1_copy_wxh_16bit_c(uint16_t* src, uint32_t src_stride, uint16_t* dst, uint32_t dst_stride,
+                              uint32_t height, uint32_t width);
+void svt_full_distortion_kernel32_bits_c(int32_t* coeff, int32_t* recon_coeff, uint32_t stride,
+                                         uint32_t area_width, uint32_t area_height,
+                                         uint64_t distortion_result[DIST_CALC_TOTAL]);
+void svt_full_distortion_kernel_cbf_zero32_bits_c(int32_t* coeff, uint32_t coeff_stride,
+                                                  uint64_t distortion_result[DIST_CALC_TOTAL],
+                                                  uint32_t area_width, uint32_t area_height);
+
+// RTCD C-body aliases (SET_ONLY_C).
+#define svt_av1_copy_wxh_8bit svt_av1_copy_wxh_8bit_c
+#define svt_av1_copy_wxh_16bit svt_av1_copy_wxh_16bit_c
+#define svt_residual_kernel8bit svt_residual_kernel8bit_c
+#define svt_residual_kernel16bit svt_residual_kernel16bit_c
+#define svt_full_distortion_kernel32_bits svt_full_distortion_kernel32_bits_c
+#define svt_full_distortion_kernel_cbf_zero32_bits svt_full_distortion_kernel_cbf_zero32_bits_c
+static INLINE void svt_memcpy_c(void* dst, const void* src, size_t n) { memcpy(dst, src, n); }
+
+// EbPredictionFunc (mode_decision.h:100-101): the fixture prediction callbacks
+// (defined in main_p3rd.c; the reference table is product_coding_loop.c:57).
+typedef EbErrorType (*EbPredictionFunc)(uint8_t hbd_md, ModeDecisionContext* ctx, PictureControlSet* pcs,
+                                        ModeDecisionCandidateBuffer* cand_bf);
+extern EbPredictionFunc product_prediction_fun_table[2];
+
+// Gated-off arms (the single-DCT reachable arm; every one is unreachable for
+// the fixture's gate settings and returns/fails closed if reached).
+static void opt_non_translation_motion_mode(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                            ModeDecisionCandidateBuffer* cand_bf, ModeDecisionCandidate* cand) {
+    (void)pcs; (void)ctx; (void)cand_bf; (void)cand;
+}
+static INLINE bool search_dct_dct_only(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                       ModeDecisionCandidateBuffer* cand_bf, uint8_t tx_depth, uint8_t is_inter) {
+    (void)pcs; (void)ctx; (void)cand_bf; (void)tx_depth; (void)is_inter;
+    return true;  // TXT off
+}
+static void get_start_end_tx_depth(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                   ModeDecisionCandidateBuffer* cand_bf, uint8_t* start_tx_depth,
+                                   uint8_t* end_tx_depth) {
+    (void)pcs; (void)ctx; (void)cand_bf;
+    *start_tx_depth = *end_tx_depth = 0;  // TXS off
+}
+static void perform_tx_partitioning(ModeDecisionCandidateBuffer* cand_bf, ModeDecisionContext* ctx,
+                                    PictureControlSet* pcs, uint8_t start_tx_depth, uint8_t end_tx_depth,
+                                    uint32_t qindex, uint64_t* y_coeff_bits,
+                                    uint64_t y_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL]) {
+    (void)cand_bf; (void)ctx; (void)pcs; (void)start_tx_depth; (void)end_tx_depth; (void)qindex;
+    (void)y_coeff_bits; (void)y_full_distortion;
+    assert(0 && "P3-4 oracle: perform_tx_partitioning is gated off (TXS/TXT off arm)");
+}
+static void chroma_complexity_check_pred(ModeDecisionContext* ctx, ModeDecisionCandidateBuffer* cand_buffer,
+                                         EbPictureBufferDesc* input_pic, BlockLocation* loc, uint8_t use_var) {
+    (void)ctx; (void)cand_buffer; (void)input_pic; (void)loc; (void)use_var;
+    assert(0 && "P3-4 oracle: chroma_complexity_check_pred is gated off");
+}
+static void cfl_prediction(PictureControlSet* pcs, ModeDecisionCandidateBuffer* cand_bf, ModeDecisionContext* ctx,
+                           EbPictureBufferDesc* input_pic, uint32_t input_cb_origin_in_index,
+                           uint32_t blk_chroma_origin_index) {
+    (void)pcs; (void)cand_bf; (void)ctx; (void)input_pic; (void)input_cb_origin_in_index;
+    (void)blk_chroma_origin_index;
+    assert(0 && "P3-4 oracle: cfl_prediction is gated off (cfl enabled = 0)");
+}
+static void check_best_indepedant_cfl(PictureControlSet* pcs, EbPictureBufferDesc* input_pic, ModeDecisionContext* ctx,
+                                      uint32_t input_cb_origin_in_index, uint32_t blk_chroma_origin_index,
+                                      ModeDecisionCandidateBuffer* cand_bf, uint8_t cb_qindex,
+                                      uint64_t cb_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL],
+                                      uint64_t cr_full_distortion[DIST_TOTAL][DIST_CALC_TOTAL],
+                                      uint64_t* cb_coeff_bits, uint64_t* cr_coeff_bits) {
+    (void)pcs; (void)input_pic; (void)ctx; (void)input_cb_origin_in_index; (void)blk_chroma_origin_index;
+    (void)cand_bf; (void)cb_qindex; (void)cb_full_distortion; (void)cr_full_distortion; (void)cb_coeff_bits;
+    (void)cr_coeff_bits;
+    assert(0 && "P3-4 oracle: check_best_indepedant_cfl is gated off");
+}
+static uint64_t svt_aom_get_intra_uv_fast_rate(PictureControlSet* pcs, ModeDecisionContext* ctx,
+                                               ModeDecisionCandidateBuffer* cand_bf, bool use_accurate_cfl) {
+    (void)pcs; (void)ctx; (void)cand_bf; (void)use_accurate_cfl;
+    assert(0 && "P3-4 oracle: svt_aom_get_intra_uv_fast_rate is gated off");
+    return 0;
+}
+static void tx_initialize_neighbor_arrays(PictureControlSet* pcs, ModeDecisionContext* ctx, bool is_inter) {
+    (void)pcs; (void)ctx; (void)is_inter;
+    assert(0 && "P3-4 oracle: update_skip_ctx_dc_sign_ctx gated off");
+}
+static void svt_aom_get_recon_pic(PictureControlSet* pcs, EbPictureBufferDesc** recon_buffer, bool hbd) {
+    (void)pcs; (void)hbd;
+    assert(0 && "P3-4 oracle: bypass_encdec recon_pic branch gated off");
+    *recon_buffer = NULL;
+}
+static void svt_aom_get_txb_ctx(PictureControlSet* pcs, const int32_t plane,
+                                NeighborArrayUnit* dc_sign_level_coeff_neighbor_array, uint32_t blk_org_x,
+                                uint32_t blk_org_y, const BlockSize plane_bsize, const TxSize tx_size,
+                                int16_t* const txb_skip_ctx, int16_t* const dc_sign_ctx) {
+    (void)pcs; (void)plane; (void)dc_sign_level_coeff_neighbor_array; (void)blk_org_x; (void)blk_org_y;
+    (void)plane_bsize; (void)tx_size; (void)txb_skip_ctx; (void)dc_sign_ctx;
+    assert(0 && "P3-4 oracle: svt_aom_get_txb_ctx gated off");
+}
+static uint64_t svt_spatial_full_distortion_ssim_kernel(uint8_t* input, uint32_t input_offset,
+                                                       uint32_t input_stride, uint8_t* recon, int32_t recon_offset,
+                                                       uint32_t recon_stride, uint32_t area_width,
+                                                       uint32_t area_height, bool hbd, double ac_bias) {
+    (void)input; (void)input_offset; (void)input_stride; (void)recon; (void)recon_offset; (void)recon_stride;
+    (void)area_width; (void)area_height; (void)hbd; (void)ac_bias;
+    assert(0 && "P3-4 oracle: SSIM distortion gated off (tune_ssim_level = 0)");
+    return 0;
+}
+static uint64_t get_svt_psy_full_dist(const void* s, const uint32_t so, const uint32_t sp, const void* r,
+                                      const uint32_t ro, const uint32_t rp, const uint32_t w, const uint32_t h,
+                                      const uint8_t is_hbd, const double ac_bias) {
+    (void)s; (void)so; (void)sp; (void)r; (void)ro; (void)rp; (void)w; (void)h; (void)is_hbd; (void)ac_bias;
+    assert(0 && "P3-4 oracle: psy distortion gated off (ac_bias = 0)");
+    return 0;
+}
 
 #endif  // SVTD_P3RD_SHIMS_H
