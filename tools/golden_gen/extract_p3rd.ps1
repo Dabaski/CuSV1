@@ -47,6 +47,8 @@ $files = @{
     "pic_operators.c"      = (Get-Content (Join-Path $src "Codec\pic_operators.c") -Raw)
     "ac_bias.c"            = (Get-Content (Join-Path $src "Codec\ac_bias.c") -Raw)
     "md_process.c"         = (Get-Content (Join-Path $src "Codec\md_process.c") -Raw)
+    "enc_mode_config.c"    = (Get-Content (Join-Path $src "Codec\enc_mode_config.c") -Raw)
+    "md_config_process.c"  = (Get-Content (Join-Path $src "Codec\md_config_process.c") -Raw)
 }
 foreach ($k in @($files.Keys)) { $files[$k] = $files[$k].Replace("`r`n", "`n") }
 
@@ -314,6 +316,35 @@ Emit-Block "mode_decision.c" "int svt_av1_allow_palette(int allow_palette, Block
 Emit-Block "md_process.c" "const uint8_t uni_psy_bias[64] = {" "uni_psy_bias"
 Emit-Block "mode_decision.c" "static INLINE double derive_ssim_threshold_factor_for_full_md(" "derive_ssim_threshold_factor_for_full_md"
 Emit-Block "mode_decision.c" "uint32_t svt_aom_product_full_mode_decision(" "svt_aom_product_full_mode_decision"
+
+# ---- P3-7b: the OQ default mode-decision-config composition
+# (svt_aom_sig_deriv_mode_decision_config_default, enc_mode_config.c:8981-9557)
+# and every helper getter/setter it calls (the level ladders, cdf controls,
+# mfmv, pd0 level, depth-removal / block-based-depth-refinement / lpd1 level,
+# lambda weight and dlf controls). The reference body is extracted whole; the
+# p3rd shims carry the pcs/ppcs/scs/frm_hdr fields it reads/writes. ----
+Emit-Block "enc_mode_config.c" "static void dlf_level_modulation(" "dlf_level_modulation"
+Emit-Block "enc_mode_config.c" "static uint8_t get_dlf_level_default(" "get_dlf_level_default"
+Emit-Block "enc_mode_config.c" "static void svt_aom_set_dlf_controls(" "svt_aom_set_dlf_controls"
+Emit-Block "enc_mode_config.c" "uint8_t get_filter_intra_level_default(" "get_filter_intra_level_default"
+Emit-Block "enc_mode_config.c" "void svt_aom_get_intra_mode_levels_default(" "svt_aom_get_intra_mode_levels_default"
+Emit-Block "enc_mode_config.c" "uint8_t get_inter_compound_level(" "get_inter_compound_level"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_chroma_level_default(" "svt_aom_get_chroma_level_default"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_inter_intra_level(" "svt_aom_get_inter_intra_level"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_obmc_level(" "svt_aom_get_obmc_level"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nic_level_default(" "svt_aom_get_nic_level_default"
+Emit-Block "enc_mode_config.c" "bool svt_aom_get_disallow_4x4_default(" "svt_aom_get_disallow_4x4_default"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_bypass_encdec_default(" "svt_aom_get_bypass_encdec_default"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nsq_geom_level_default(" "svt_aom_get_nsq_geom_level_default"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_nsq_search_level_default(" "svt_aom_get_nsq_search_level_default"
+Emit-Block "enc_mode_config.c" "static void mfmv_controls(" "mfmv_controls"
+Emit-Block "enc_mode_config.c" "static void set_cdf_controls(" "set_cdf_controls"
+Emit-Block "enc_mode_config.c" "uint8_t svt_aom_get_update_cdf_level_default(" "svt_aom_get_update_cdf_level_default"
+Emit-Block "enc_mode_config.c" "static EbErrorType rtime_alloc_ec_ctx_array(" "rtime_alloc_ec_ctx_array"
+Emit-Block "enc_mode_config.c" "static void set_pic_pd0_lvl_default(" "set_pic_pd0_lvl_default"
+Emit-Block "enc_mode_config.c" "void svt_aom_sig_deriv_mode_decision_config_default(" "svt_aom_sig_deriv_mode_decision_config_default"
+Emit-Block "md_config_process.c" "static void derive_intra_coeff_level(" "derive_intra_coeff_level"
+Emit-Block "md_config_process.c" "static void derive_inter_coeff_level(" "derive_inter_coeff_level"
 
 Emit ""
 # LF-only output (repo convention; Set-Content would emit CRLF via AppendLine).

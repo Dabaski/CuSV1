@@ -2947,6 +2947,860 @@ static void emit_tx_cdf(void) {
     print_row("tx_cdf", row, 4);
 }
 
+// ===========================================================================
+// Section 15 (P3-7b): the OQ default mode-decision-config composition.
+//   mode_cfg <case> <42 inputs> <61 outputs>
+// Reference: svt_aom_sig_deriv_mode_decision_config_default
+// (enc_mode_config.c:8981-9557) + the helpers it calls (the level getters,
+// set_cdf_controls, mfmv_controls, set_pic_pd0_lvl_default, the depth-removal
+// / block-based-depth-refinement / lpd1 ladders, the lambda-weight block and
+// the DLF controls; all extracted verbatim into svt_p3rd_gen.c).
+// Inputs: encMode sliceType temporalLayerIndex inputResolution pictureQp
+//   scClass5 hierarchicalLevels transitionPresent isHighestLayer isRef
+//   frameType errorResilientMode baseQIdx refHpPercentage refIntraPercentage
+//   refSkipPercentage coeffLvl fastDecode staticQp encoderBitDepth resizeMode
+//   tune extendedCrfQindexOffset enableDlfFlag mfmvEnabled rcStatGenPassMode
+//   seqQpMod superBlockSize tpl enableInterintraCompound refList0CountTry
+//   refList1CountTry r0Gen r0Bp frameSuperresEnabled frameResizeEnabled
+//   pictureSbWidth pictureSbHeight refL0Mfmv refL1Mfmv segmentationEnabled
+//   allowIntrabc
+// Outputs: rdoqLevel coeffShavingLevel rateEstLevel cdfUpdateMv cdfUpdateSe
+//   cdfUpdateCoef cdfEnabled picFilterIntraLevel allowHighPrecisionMv wmLevel
+//   allowWarpedMotion isMotionModeSwitchable picObmcLevel approxInterRate
+//   skipIntra intraLevel distBasedAngIntraLevel candReductionLevel txtLevel
+//   txShortcutLevel pd0CostBiasWeight interpolationSearchLevel
+//   interpolationFilter chromaLevel cflLevel newNearestNearCombInjection
+//   unipred3x3Injection bipred3x3Injection interCompoundMode
+//   distBasedRefPruning spatialSseFullLoopLevel nsqGeomLevel nsqSearchLevel
+//   interIntraLevel txsLevel txMode nicLevel mdSqMvSearchLevel
+//   mdNsqMvSearchLevel mdPmeLevel meSubpelLevel pmeSubpelLevel mds0Level
+//   picDisallow4x4 picBypassEncdec picPd0Lvl picDepthRemovalLevel
+//   picBlockBasedDepthRefinementLevel picLpd1Lvl lambdaWeight useRefFrameMvs
+//   dlfEnabled dlfSbBasedDlf dlfPickMethod dlfDlfAvg dlfUseRefAvgY
+//   dlfUseRefAvgUv dlfEarlyExitConvergence dlfZeroFilterStrengthLvl
+//   dlfPrevDlfDistTh useAccuratePartCtx.
+//   coeff_lvl <case> <isIntra> <normMeDist> <picAvgVariance> <qp>
+//   <inputResolution> <coeffLvl>
+// Reference: derive_intra_coeff_level / derive_inter_coeff_level
+// (md_config_process.c:623-683).
+// ===========================================================================
+typedef struct McIn {
+    int encMode, sliceType, temporalLayerIndex, inputResolution, pictureQp;
+    int scClass5, hierarchicalLevels, transitionPresent, isHighestLayer, isRef;
+    int frameType, errorResilientMode, baseQIdx, refHpPercentage, refIntraPercentage;
+    int refSkipPercentage, coeffLvl, fastDecode, staticQp, encoderBitDepth;
+    int resizeMode, tune, extendedCrfQindexOffset, enableDlfFlag, mfmvEnabled;
+    int rcStatGenPassMode, seqQpMod, superBlockSize, tpl, enableInterintraCompound;
+    int refList0CountTry, refList1CountTry, r0Gen, r0Bp, frameSuperresEnabled;
+    int frameResizeEnabled, pictureSbWidth, pictureSbHeight, refL0Mfmv, refL1Mfmv;
+    int segmentationEnabled, allowIntrabc;
+} McIn;
+
+static PictureControlSet       g_mcPcs;
+static PictureParentControlSet g_mcPpcs;
+static SequenceControlSet      g_mcScs;
+static EbReferenceObject       g_mcRefL0, g_mcRefL1;
+static EbObjectWrapper         g_mcRefW0, g_mcRefW1;
+
+static McIn mcBase(void) {
+    McIn x;
+    x.encMode = 1;
+    x.sliceType = 0;
+    x.temporalLayerIndex = 2;
+    x.inputResolution = 2;
+    x.pictureQp = 30;
+    x.scClass5 = 0;
+    x.hierarchicalLevels = 3;
+    x.transitionPresent = 0;
+    x.isHighestLayer = 0;
+    x.isRef = 1;
+    x.frameType = INTER_FRAME;
+    x.errorResilientMode = 0;
+    x.baseQIdx = 100;
+    x.refHpPercentage = 40;
+    x.refIntraPercentage = 60;
+    x.refSkipPercentage = 10;
+    x.coeffLvl = NORMAL_LVL;
+    x.fastDecode = 0;
+    x.staticQp = 30;
+    x.encoderBitDepth = 8;
+    x.resizeMode = RESIZE_NONE;
+    x.tune = TUNE_VQ;
+    x.extendedCrfQindexOffset = 0;
+    x.enableDlfFlag = 1;
+    x.mfmvEnabled = 1;
+    x.rcStatGenPassMode = 0;
+    x.seqQpMod = 0;
+    x.superBlockSize = 64;
+    x.tpl = 0;
+    x.enableInterintraCompound = 1;
+    x.refList0CountTry = 2;
+    x.refList1CountTry = 1;
+    x.r0Gen = 0;
+    x.r0Bp = 0;
+    x.frameSuperresEnabled = 0;
+    x.frameResizeEnabled = 0;
+    x.pictureSbWidth = 1;
+    x.pictureSbHeight = 1;
+    x.refL0Mfmv = 0;
+    x.refL1Mfmv = 0;
+    x.segmentationEnabled = 0;
+    x.allowIntrabc = 0;
+    return x;
+}
+
+static void mc_emit(int c, const McIn* in) {
+    long long row[1 + 42 + 61];
+    int n = 0;
+    memset(&g_mcScs, 0, sizeof(g_mcScs));
+    memset(&g_mcPpcs, 0, sizeof(g_mcPpcs));
+    memset(&g_mcPcs, 0, sizeof(g_mcPcs));
+    memset(&g_mcRefL0, 0, sizeof(g_mcRefL0));
+    memset(&g_mcRefL1, 0, sizeof(g_mcRefL1));
+    g_mcScs.static_config.fast_decode = (uint8_t)in->fastDecode;
+    g_mcScs.static_config.qp = (uint32_t)in->staticQp;
+    g_mcScs.static_config.encoder_bit_depth = (uint8_t)in->encoderBitDepth;
+    g_mcScs.static_config.resize_mode = (uint8_t)in->resizeMode;
+    g_mcScs.static_config.tune = (uint8_t)in->tune;
+    g_mcScs.static_config.extended_crf_qindex_offset = (uint8_t)in->extendedCrfQindexOffset;
+    g_mcScs.static_config.enable_dlf_flag = (uint8_t)in->enableDlfFlag;
+    g_mcScs.input_resolution = (uint8_t)in->inputResolution;
+    g_mcScs.mfmv_enabled = (uint8_t)in->mfmvEnabled;
+    g_mcScs.rc_stat_gen_pass_mode = (uint8_t)in->rcStatGenPassMode;
+    g_mcScs.seq_qp_mod = (uint8_t)in->seqQpMod;
+    g_mcScs.super_block_size = (uint32_t)in->superBlockSize;
+    g_mcScs.tpl = (uint8_t)in->tpl;
+    g_mcScs.seq_header.enable_interintra_compound = (uint8_t)in->enableInterintraCompound;
+
+    g_mcPpcs.scs = &g_mcScs;
+    g_mcPpcs.frm_hdr.frame_type = (uint8_t)in->frameType;
+    g_mcPpcs.frm_hdr.error_resilient_mode = (uint8_t)in->errorResilientMode;
+    g_mcPpcs.frm_hdr.segmentation_params.segmentation_enabled = (uint8_t)in->segmentationEnabled;
+    g_mcPpcs.frm_hdr.allow_intrabc = (uint8_t)in->allowIntrabc;
+    g_mcPpcs.frm_hdr.quantization_params.base_q_idx = (uint32_t)in->baseQIdx;
+    g_mcPpcs.temporal_layer_index = (uint8_t)in->temporalLayerIndex;
+    g_mcPpcs.input_resolution = (uint8_t)in->inputResolution;
+    g_mcPpcs.sc_class5 = (uint8_t)in->scClass5;
+    g_mcPpcs.hierarchical_levels = (uint8_t)in->hierarchicalLevels;
+    g_mcPpcs.transition_present = (int8_t)in->transitionPresent;
+    g_mcPpcs.is_highest_layer = (uint8_t)in->isHighestLayer;
+    g_mcPpcs.is_ref = (uint8_t)in->isRef;
+    g_mcPpcs.picture_qp = (uint8_t)in->pictureQp;
+    g_mcPpcs.picture_sb_width = (uint16_t)in->pictureSbWidth;
+    g_mcPpcs.picture_sb_height = (uint16_t)in->pictureSbHeight;
+    g_mcPpcs.ref_list0_count_try = (uint8_t)in->refList0CountTry;
+    g_mcPpcs.ref_list1_count_try = (uint8_t)in->refList1CountTry;
+    g_mcPpcs.r0_gen = (uint8_t)in->r0Gen;
+    g_mcPpcs.r0 = (double)in->r0Bp / 100.0;
+    g_mcPpcs.frame_superres_enabled = (uint8_t)in->frameSuperresEnabled;
+    g_mcPpcs.frame_resize_enabled = (uint8_t)in->frameResizeEnabled;
+    g_mcPpcs.hbd_md = 0;
+
+    g_mcRefL0.is_mfmv_used = (uint8_t)in->refL0Mfmv;
+    g_mcRefL1.is_mfmv_used = (uint8_t)in->refL1Mfmv;
+    g_mcRefW0.object_ptr = &g_mcRefL0;
+    g_mcRefW1.object_ptr = &g_mcRefL1;
+    g_mcPcs.ppcs = &g_mcPpcs;
+    g_mcPcs.scs = &g_mcScs;
+    g_mcPcs.slice_type = in->sliceType == 1 ? I_SLICE : B_SLICE;
+    g_mcPcs.temporal_layer_index = (uint8_t)in->temporalLayerIndex;
+    g_mcPcs.enc_mode = in->encMode;
+    g_mcPcs.coeff_lvl = in->coeffLvl;
+    g_mcPcs.ref_hp_percentage = (uint8_t)in->refHpPercentage;
+    g_mcPcs.ref_intra_percentage = (uint8_t)in->refIntraPercentage;
+    g_mcPcs.ref_skip_percentage = (uint8_t)in->refSkipPercentage;
+    g_mcPcs.ref_pic_ptr_array[REF_LIST_0][0] = &g_mcRefW0;
+    g_mcPcs.ref_pic_ptr_array[REF_LIST_1][0] = &g_mcRefW1;
+
+    svt_aom_sig_deriv_mode_decision_config_default(&g_mcScs, &g_mcPcs);
+
+    row[n++] = c;
+    row[n++] = in->encMode;
+    row[n++] = in->sliceType;
+    row[n++] = in->temporalLayerIndex;
+    row[n++] = in->inputResolution;
+    row[n++] = in->pictureQp;
+    row[n++] = in->scClass5;
+    row[n++] = in->hierarchicalLevels;
+    row[n++] = in->transitionPresent;
+    row[n++] = in->isHighestLayer;
+    row[n++] = in->isRef;
+    row[n++] = in->frameType;
+    row[n++] = in->errorResilientMode;
+    row[n++] = in->baseQIdx;
+    row[n++] = in->refHpPercentage;
+    row[n++] = in->refIntraPercentage;
+    row[n++] = in->refSkipPercentage;
+    row[n++] = in->coeffLvl;
+    row[n++] = in->fastDecode;
+    row[n++] = in->staticQp;
+    row[n++] = in->encoderBitDepth;
+    row[n++] = in->resizeMode;
+    row[n++] = in->tune;
+    row[n++] = in->extendedCrfQindexOffset;
+    row[n++] = in->enableDlfFlag;
+    row[n++] = in->mfmvEnabled;
+    row[n++] = in->rcStatGenPassMode;
+    row[n++] = in->seqQpMod;
+    row[n++] = in->superBlockSize;
+    row[n++] = in->tpl;
+    row[n++] = in->enableInterintraCompound;
+    row[n++] = in->refList0CountTry;
+    row[n++] = in->refList1CountTry;
+    row[n++] = in->r0Gen;
+    row[n++] = in->r0Bp;
+    row[n++] = in->frameSuperresEnabled;
+    row[n++] = in->frameResizeEnabled;
+    row[n++] = in->pictureSbWidth;
+    row[n++] = in->pictureSbHeight;
+    row[n++] = in->refL0Mfmv;
+    row[n++] = in->refL1Mfmv;
+    row[n++] = in->segmentationEnabled;
+    row[n++] = in->allowIntrabc;
+    row[n++] = g_mcPcs.rdoq_level;
+    row[n++] = g_mcPcs.coeff_shaving_level;
+    row[n++] = g_mcPcs.rate_est_level;
+    row[n++] = g_mcPcs.cdf_ctrl.update_mv;
+    row[n++] = g_mcPcs.cdf_ctrl.update_se;
+    row[n++] = g_mcPcs.cdf_ctrl.update_coef;
+    row[n++] = g_mcPcs.cdf_ctrl.enabled;
+    row[n++] = g_mcPcs.pic_filter_intra_level;
+    row[n++] = g_mcPpcs.frm_hdr.allow_high_precision_mv;
+    row[n++] = g_mcPcs.wm_level;
+    row[n++] = g_mcPpcs.frm_hdr.allow_warped_motion;
+    row[n++] = g_mcPpcs.frm_hdr.is_motion_mode_switchable;
+    row[n++] = g_mcPpcs.pic_obmc_level;
+    row[n++] = g_mcPcs.approx_inter_rate;
+    row[n++] = g_mcPcs.skip_intra;
+    row[n++] = g_mcPcs.intra_level;
+    row[n++] = g_mcPcs.dist_based_ang_intra_level;
+    row[n++] = g_mcPcs.cand_reduction_level;
+    row[n++] = g_mcPcs.txt_level;
+    row[n++] = g_mcPcs.tx_shortcut_level;
+    row[n++] = g_mcPcs.pd0_cost_bias_weight;
+    row[n++] = g_mcPcs.interpolation_search_level;
+    row[n++] = g_mcPpcs.frm_hdr.interpolation_filter;
+    row[n++] = g_mcPcs.chroma_level;
+    row[n++] = g_mcPcs.cfl_level;
+    row[n++] = g_mcPcs.new_nearest_near_comb_injection;
+    row[n++] = g_mcPcs.unipred3x3_injection;
+    row[n++] = g_mcPcs.bipred3x3_injection;
+    row[n++] = g_mcPcs.inter_compound_mode;
+    row[n++] = g_mcPcs.dist_based_ref_pruning;
+    row[n++] = g_mcPcs.spatial_sse_full_loop_level;
+    row[n++] = g_mcPcs.nsq_geom_level;
+    row[n++] = g_mcPcs.nsq_search_level;
+    row[n++] = g_mcPcs.inter_intra_level;
+    row[n++] = g_mcPcs.txs_level;
+    row[n++] = g_mcPpcs.frm_hdr.tx_mode;
+    row[n++] = g_mcPcs.nic_level;
+    row[n++] = g_mcPcs.md_sq_mv_search_level;
+    row[n++] = g_mcPcs.md_nsq_mv_search_level;
+    row[n++] = g_mcPcs.md_pme_level;
+    row[n++] = g_mcPcs.me_subpel_level;
+    row[n++] = g_mcPcs.pme_subpel_level;
+    row[n++] = g_mcPcs.mds0_level;
+    row[n++] = g_mcPcs.pic_disallow_4x4;
+    row[n++] = g_mcPcs.pic_bypass_encdec;
+    row[n++] = g_mcPcs.pic_pd0_lvl;
+    row[n++] = g_mcPcs.pic_depth_removal_level;
+    row[n++] = g_mcPcs.pic_block_based_depth_refinement_level;
+    row[n++] = g_mcPcs.pic_lpd1_lvl;
+    row[n++] = g_mcPcs.lambda_weight;
+    row[n++] = g_mcPpcs.frm_hdr.use_ref_frame_mvs;
+    row[n++] = g_mcPpcs.dlf_ctrls.enabled;
+    row[n++] = g_mcPpcs.dlf_ctrls.sb_based_dlf;
+    row[n++] = g_mcPpcs.dlf_ctrls.pick_method;
+    row[n++] = g_mcPpcs.dlf_ctrls.dlf_avg;
+    row[n++] = g_mcPpcs.dlf_ctrls.use_ref_avg_y;
+    row[n++] = g_mcPpcs.dlf_ctrls.use_ref_avg_uv;
+    row[n++] = g_mcPpcs.dlf_ctrls.early_exit_convergence;
+    row[n++] = g_mcPpcs.dlf_ctrls.zero_filter_strength_lvl;
+    row[n++] = g_mcPpcs.dlf_ctrls.prev_dlf_dist_th;
+    row[n++] = g_mcPpcs.use_accurate_part_ctx;
+    print_row("mode_cfg", row, n);
+}
+
+static void emit_mode_cfg(void) {
+    McIn in;
+    int c = 0;
+    int m;
+    static const int kModes[15] = {ENC_MR, ENC_M0, ENC_M1, ENC_M2, ENC_M3,
+                                   ENC_M4, ENC_M5, ENC_M6, ENC_M7, ENC_M8,
+                                   ENC_M9, ENC_M10, ENC_M11, ENC_M12, ENC_M13};
+    /* cases 0..14: every enc_mode at the base inter scenario */
+    for (m = 0; m < 15; ++m) {
+        in = mcBase();
+        in.encMode = kModes[m];
+        mc_emit(c++, &in);
+    }
+    /* frame / layer / slice axes */
+    in = mcBase();
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.temporalLayerIndex = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    in.refHpPercentage = 0;
+    in.refIntraPercentage = 100;
+    in.refSkipPercentage = 100;
+    in.refList0CountTry = 1;
+    in.refList1CountTry = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.transitionPresent = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.isHighestLayer = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.isRef = 0;
+    in.refIntraPercentage = 40;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.errorResilientMode = 1;
+    mc_emit(c++, &in);
+    /* resolution axes */
+    in = mcBase();
+    in.inputResolution = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.inputResolution = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.inputResolution = 3;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.inputResolution = 4;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.inputResolution = 5;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.inputResolution = 6;
+    mc_emit(c++, &in);
+    /* picture_qp / lambda_weight axes (tune 0) */
+    in = mcBase();
+    in.pictureQp = 10;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 15;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 16;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 55;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 56;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 61;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 62;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 62;
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 63;
+    in.staticQp = 63;
+    in.extendedCrfQindexOffset = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 63;
+    in.staticQp = 63;
+    in.extendedCrfQindexOffset = 2;
+    in.encMode = ENC_MR;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.pictureQp = 63;
+    in.staticQp = 63;
+    in.extendedCrfQindexOffset = 4;
+    mc_emit(c++, &in);
+    /* tune axis */
+    in = mcBase();
+    in.tune = TUNE_IQ;
+    in.pictureQp = 30;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.tune = TUNE_IQ;
+    in.pictureQp = 60;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.tune = TUNE_SSIM;
+    mc_emit(c++, &in);
+    /* coeff_lvl axes */
+    in = mcBase();
+    in.coeffLvl = VLOW_LVL;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.coeffLvl = LOW_LVL;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.coeffLvl = HIGH_LVL;
+    mc_emit(c++, &in);
+    /* fast_decode axes */
+    in = mcBase();
+    in.fastDecode = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.fastDecode = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.fastDecode = 2;
+    in.encMode = ENC_M9;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.fastDecode = 2;
+    in.encMode = ENC_M12;
+    mc_emit(c++, &in);
+    /* seq_qp_mod axes (obmc / nsq / txs banding) */
+    in = mcBase();
+    in.encMode = ENC_M2;
+    in.staticQp = 40;
+    in.pictureQp = 40;
+    in.seqQpMod = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M2;
+    in.staticQp = 44;
+    in.pictureQp = 44;
+    in.seqQpMod = 3;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M2;
+    in.staticQp = 46;
+    in.pictureQp = 46;
+    in.seqQpMod = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M7;
+    in.staticQp = 47;
+    in.pictureQp = 47;
+    in.seqQpMod = 3;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M7;
+    in.staticQp = 57;
+    in.pictureQp = 57;
+    in.seqQpMod = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.staticQp = 61;
+    in.pictureQp = 61;
+    in.seqQpMod = 2;
+    in.coeffLvl = HIGH_LVL;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M1;
+    in.staticQp = 61;
+    in.pictureQp = 61;
+    in.seqQpMod = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M0;
+    in.staticQp = 61;
+    in.pictureQp = 61;
+    in.seqQpMod = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M7;
+    in.staticQp = 62;
+    in.pictureQp = 62;
+    in.seqQpMod = 1;
+    in.coeffLvl = HIGH_LVL;
+    mc_emit(c++, &in);
+    /* mfmv axes */
+    in = mcBase();
+    in.mfmvEnabled = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.r0Gen = 1;
+    in.r0Bp = 5;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.r0Gen = 1;
+    in.r0Bp = 40;
+    in.tpl = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.r0Gen = 1;
+    in.r0Bp = 8;
+    in.tpl = 1;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.refL0Mfmv = 1;
+    in.tpl = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.refL1Mfmv = 1;
+    in.tpl = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.tpl = 1;
+    in.r0Gen = 1;
+    in.r0Bp = 8;
+    in.temporalLayerIndex = 0;
+    in.refL0Mfmv = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    in.r0Gen = 1;
+    in.r0Bp = 5;
+    in.tpl = 1;
+    mc_emit(c++, &in);
+    /* superres / resize / frame-header axes */
+    in = mcBase();
+    in.frameSuperresEnabled = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.frameResizeEnabled = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.baseQIdx = 150;
+    in.refHpPercentage = 60;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.baseQIdx = 200;
+    in.refHpPercentage = 40;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.baseQIdx = 128;
+    in.refHpPercentage = 50;
+    mc_emit(c++, &in);
+    /* wm_level axes (enc_mode / hier / layer / res / qp banding) */
+    in = mcBase();
+    in.encMode = ENC_M2;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M3;
+    in.temporalLayerIndex = 1;
+    in.hierarchicalLevels = 4;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M4;
+    in.temporalLayerIndex = 0;
+    in.inputResolution = 3;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M4;
+    in.temporalLayerIndex = 0;
+    in.inputResolution = 4;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M10;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M8;
+    in.hierarchicalLevels = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.hierarchicalLevels = 2;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M7;
+    in.hierarchicalLevels = 1;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M4;
+    in.temporalLayerIndex = 0;
+    in.inputResolution = 3;
+    in.staticQp = 56;
+    in.pictureQp = 56;
+    in.seqQpMod = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M3;
+    in.temporalLayerIndex = 0;
+    in.staticQp = 56;
+    in.pictureQp = 56;
+    in.seqQpMod = 2;
+    mc_emit(c++, &in);
+    /* depth-removal / block-based-refinement / lpd1 axes */
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M5;
+    in.coeffLvl = NORMAL_LVL;
+    in.inputResolution = 3;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M8;
+    in.coeffLvl = LOW_LVL;
+    in.inputResolution = 4;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M9;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 2;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M10;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 2;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M10;
+    in.coeffLvl = HIGH_LVL;
+    in.inputResolution = 1;
+    in.superBlockSize = 128;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M8;
+    in.coeffLvl = HIGH_LVL;
+    in.superBlockSize = 128;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M9;
+    in.coeffLvl = HIGH_LVL;
+    in.superBlockSize = 128;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M11;
+    in.superBlockSize = 128;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M12;
+    in.superBlockSize = 128;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M12;
+    in.superBlockSize = 128;
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M7;
+    in.coeffLvl = HIGH_LVL;
+    in.superBlockSize = 128;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M13;
+    in.superBlockSize = 128;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    /* sc_class5 axes for depth removal / refinement */
+    in = mcBase();
+    in.scClass5 = 1;
+    in.encMode = ENC_M5;
+    in.coeffLvl = HIGH_LVL;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    in.encMode = ENC_M8;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    in.encMode = ENC_M10;
+    in.coeffLvl = VLOW_LVL;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    in.encMode = ENC_M3;
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.scClass5 = 1;
+    in.encMode = ENC_M4;
+    in.temporalLayerIndex = 0;
+    mc_emit(c++, &in);
+    /* dlf axes */
+    in = mcBase();
+    in.enableDlfFlag = 2;
+    in.encMode = ENC_M12;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 1;
+    in.encMode = ENC_M8;
+    in.coeffLvl = HIGH_LVL;
+    in.temporalLayerIndex = 0;
+    in.refSkipPercentage = 30;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 1;
+    in.encMode = ENC_M10;
+    in.coeffLvl = HIGH_LVL;
+    in.temporalLayerIndex = 0;
+    in.inputResolution = 0;
+    in.refSkipPercentage = 80;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 1;
+    in.encMode = ENC_M12;
+    in.temporalLayerIndex = 0;
+    in.refSkipPercentage = 10;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 1;
+    in.encMode = ENC_M12;
+    in.temporalLayerIndex = 0;
+    in.fastDecode = 2;
+    in.refSkipPercentage = 10;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableDlfFlag = 1;
+    in.encMode = ENC_M5;
+    in.isHighestLayer = 1;
+    in.refSkipPercentage = 60;
+    mc_emit(c++, &in);
+    /* ref-list pruning / inter-intra / iic axes */
+    in = mcBase();
+    in.refList0CountTry = 1;
+    in.refList1CountTry = 1;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.enableInterintraCompound = 0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.allowIntrabc = 1;
+    in.sliceType = 1;
+    in.frameType = KEY_FRAME;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.segmentationEnabled = 1;
+    in.encMode = ENC_M0;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.segmentationEnabled = 1;
+    in.encMode = ENC_M5;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M9;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M10;
+    mc_emit(c++, &in);
+    in = mcBase();
+    in.encMode = ENC_M11;
+    mc_emit(c++, &in);
+}
+
+static void emit_coeff_lvl(void) {
+    long long row[8];
+    static const struct {
+        int isIntra, normMe, picVar, qp, res, want;
+    } kC[] = {
+        /* inter: res 2 (480p, x1.3: th 78/157/451) */
+        {0, 1000, 0, 30, 2, 0},
+        {0, 2000, 0, 30, 2, 0},
+        {0, 2310, 0, 30, 2, 0},
+        {0, 2340, 0, 30, 2, 1},
+        {0, 4000, 0, 30, 2, 1},
+        {0, 4800, 0, 30, 2, 2},
+        {0, 10000, 0, 30, 2, 2},
+        {0, 13530, 0, 30, 2, 2},
+        {0, 13560, 0, 30, 2, 3},
+        /* res 0 (240p, x1.7: th 102/205/590) */
+        {0, 3000, 0, 30, 0, 0},
+        {0, 3100, 0, 30, 0, 1},
+        {0, 6200, 0, 30, 0, 2},
+        {0, 18000, 0, 30, 0, 3},
+        /* res 3 (720p, x1.2: th 72/145/416) */
+        {0, 3000, 0, 30, 3, 1},
+        {0, 4500, 0, 30, 3, 2},
+        {0, 13000, 0, 30, 3, 3},
+        /* res 6 (8K, unscaled: th 60/121/347) */
+        {0, 2000, 0, 30, 6, 1},
+        {0, 4000, 0, 30, 6, 2},
+        {0, 11000, 0, 30, 6, 3},
+        /* qp 0: MAX(1, qp) = 1 */
+        {0, 100, 0, 0, 2, 1},
+        {0, 500, 0, 0, 6, 3},
+        /* intra: res 2 (x1.3: th 32/65/195) */
+        {1, 0, 900, 30, 2, 0},
+        {1, 0, 1000, 30, 2, 1},
+        {1, 0, 2000, 30, 2, 2},
+        {1, 0, 6000, 30, 2, 3},
+        /* intra res 0 (x1.7: th 42/85/255) */
+        {1, 0, 900, 20, 0, 1},
+        {1, 0, 2000, 20, 0, 2},
+        {1, 0, 6000, 20, 0, 3},
+        /* intra res 1/3 (x1.3 / x1.2) */
+        {1, 0, 2000, 30, 1, 2},
+        {1, 0, 6000, 30, 3, 3},
+        /* intra res 4/5/6 (unscaled: th 25/50/150) */
+        {1, 0, 700, 30, 4, 0},
+        {1, 0, 1500, 30, 4, 2},
+        {1, 0, 5000, 30, 4, 3},
+        {1, 0, 700, 30, 6, 0},
+        {1, 0, 4500, 30, 5, 2},
+        {1, 0, 4530, 30, 5, 3},
+    };
+    int i;
+    int n = (int)(sizeof(kC) / sizeof(kC[0]));
+    for (i = 0; i < n; ++i) {
+        memset(&g_mcScs, 0, sizeof(g_mcScs));
+        memset(&g_mcPpcs, 0, sizeof(g_mcPpcs));
+        memset(&g_mcPcs, 0, sizeof(g_mcPcs));
+        g_mcScs.static_config.qp = (uint32_t)kC[i].qp;
+        g_mcPpcs.scs = &g_mcScs;
+        g_mcPpcs.input_resolution = (uint8_t)kC[i].res;
+        g_mcPpcs.norm_me_dist = (uint64_t)kC[i].normMe;
+        g_mcPpcs.pic_avg_variance = (uint16_t)kC[i].picVar;
+        g_mcPcs.ppcs = &g_mcPpcs;
+        g_mcPcs.scs = &g_mcScs;
+        g_mcPcs.coeff_lvl = NORMAL_LVL;
+        if (kC[i].isIntra) {
+            derive_intra_coeff_level(&g_mcPcs);
+        } else {
+            derive_inter_coeff_level(&g_mcPcs);
+        }
+        row[0] = i;
+        row[1] = kC[i].isIntra;
+        row[2] = kC[i].normMe;
+        row[3] = kC[i].picVar;
+        row[4] = kC[i].qp;
+        row[5] = kC[i].res;
+        row[6] = g_mcPcs.coeff_lvl;
+        row[7] = kC[i].want;
+        print_row("coeff_lvl", row, 8);
+    }
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     init_rate_tables();
@@ -2970,5 +3824,7 @@ int main(void) {
     emit_tx_start_end();
     emit_full_tx();
     emit_tx_cdf();
+    emit_mode_cfg();
+    emit_coeff_lvl();
     return 0;
 }

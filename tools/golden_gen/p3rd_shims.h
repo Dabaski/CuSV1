@@ -103,6 +103,82 @@
 #define CONFIG_ENABLE_LOSSLESS 0
 #define CONFIG_ENABLE_INTRA_BC 1
 
+// ---------------------------------------------------------------------
+// P3-7b: the mode-decision-config composition (enc_mode_config.c:8981-9557)
+// constants, enums and helpers. Every value is verbatim from its cited
+// reference header.
+// ---------------------------------------------------------------------
+#define SVT_EFFECTIVE_BIT_DEPTH(bit_depth) (bit_depth)  // EbConfigMacros.h:293
+// Non-RTC build default (EbConfigMacros.h:249-250): the MD-side CDF/stats
+// adaptation is live (the pinned build is neither RTC_BUILD nor MINIMAL_BUILD;
+// the RTC-minimal 0 default is EbConfigMacros.h:112-113).
+#define CONFIG_ENABLE_MD_CDF_UPDATE 1
+#define HIGH_PRECISION_MV_QTHRESH_0 128        // definitions.h:76
+#define HIGH_PRECISION_MV_QTHRESH_1 196        // definitions.h:77
+#define HIGH_PRECISION_REF_PERC_TH 50          // definitions.h:78
+#define LAMBDA_WEIGHT_NEUTRAL 128              // definitions.h:1647
+#define MAX_INTRA_LEVEL 10                     // enc_mode_config.c:22
+#define MAX_WARP_LVL 4                         // enc_mode_config.c:4465
+#define MAX_PD0_LVL 8                          // enc_mode_config.c:20
+#define MAX_TEMPORAL_LAYERS 6                  // EbSvtAv1.h:59
+#define COEFF_LVL_INTRA_TH_0 25                // definitions.h:254
+#define COEFF_LVL_INTRA_TH_1 50                // definitions.h:255
+#define COEFF_LVL_INTRA_TH_2 150               // definitions.h:256
+#define COEFF_LVL_INTER_TH_0 (5833 / 96)       // definitions.h:258
+#define COEFF_LVL_INTER_TH_1 (5833 / 48)       // definitions.h:259
+#define COEFF_LVL_INTER_TH_2 (16666 / 48)      // definitions.h:260
+#define EIGHTTAP_REGULAR 0                     // definitions.h:818-827 InterpFilter
+#define ENC_MR (-1)                            // EbSvtAv1Enc.h:44-61
+#define ENC_M0 0
+#define ENC_M1 1
+#define ENC_M2 2
+#define ENC_M3 3
+#define ENC_M4 4
+#define ENC_M5 5
+#define ENC_M6 6
+#define ENC_M7 7
+#define ENC_M8 8
+#define ENC_M9 9
+#define ENC_M10 10
+#define ENC_M11 11
+#define ENC_M12 12
+#define ENC_M13 13
+#define TUNE_VQ 0                              // definitions.h:1863-1869 Tune
+#define TUNE_PSNR 1
+#define TUNE_SSIM 2
+#define TUNE_IQ 3
+#define TUNE_MS_SSIM 4
+#define TUNE_VMAF 5
+#define RESIZE_NONE 0                          // EbSvtAv1Enc.h:124-131 RESIZE_MODE
+#define REF_LIST_0 0                           // definitions.h:1882-1886 RefList
+#define REF_LIST_1 1
+#define INPUT_SIZE_240p_RANGE 0                // definitions.h:1808-1817 ResolutionRange
+#define INPUT_SIZE_360p_RANGE 1
+#define INPUT_SIZE_480p_RANGE 2
+#define INPUT_SIZE_720p_RANGE 3
+// INPUT_SIZE_1080p_RANGE (4) is defined above (P3-5 block).
+#define INPUT_SIZE_4K_RANGE 5
+#define INPUT_SIZE_8K_RANGE 6
+#define INPUT_SIZE_COUNT 7
+#define KEY_FRAME 0                            // definitions.h:1585-1591 FrameType
+#define INTER_FRAME 1
+#define INTRA_ONLY_FRAME 2
+#define S_FRAME 3
+#define VLOW_LVL 0                             // definitions.h:262-269 InputCoeffLvl
+#define LOW_LVL 1
+#define NORMAL_LVL 2
+#define HIGH_LVL 3
+#define LPF_PICK_FROM_FULL_IMAGE 0             // deblocking_filter.h:24-33 LpfPickMethod
+#define LPF_PICK_FROM_SUBIMAGE 1
+#define LPF_PICK_FROM_Q 2
+#define LPF_PICK_MINIMAL_LPF 3
+// The extracted config code names these as types (the values are the macros
+// above; the port's mode_config carries them as typed enums).
+typedef int EncMode;
+typedef int InputCoeffLvl;
+typedef int ResolutionRange;
+typedef int SliceType;
+
 // svt_memcpy is an RTCD function pointer (common_dsp_rtcd.h:1084); the
 // extracted body only needs copy semantics.
 static INLINE void svt_memcpy(void* dst, const void* src, size_t n) { memcpy(dst, src, n); }
@@ -635,15 +711,61 @@ typedef struct FRAME_CONTEXT {
 } FRAME_CONTEXT;
 
 // FrameHeader / PictureParentControlSet / PictureControlSet windows.
+// P3-7b: DlfCtrls (pcs.h:872-894, verbatim field order/types) the extracted
+// svt_aom_set_dlf_controls writes; CdfControls (pcs.h:130-135) the cdf
+// controls write; EbReferenceObject/EbObjectWrapper the mfmv_controls walk
+// reads; and the dispatcher's pcs/ppcs/scs/frm_hdr fields (appended to the
+// existing windows).
+typedef struct DlfCtrls {
+    uint8_t  enabled;
+    uint8_t  sb_based_dlf;
+    uint8_t  pick_method;
+    bool     dlf_avg;
+    bool     use_ref_avg_y;
+    bool     use_ref_avg_uv;
+    uint8_t  early_exit_convergence;
+    uint8_t  zero_filter_strength_lvl;
+    uint16_t prev_dlf_dist_th;
+} DlfCtrls;
+typedef struct CdfControls {
+    uint8_t update_mv;
+    uint8_t update_se;
+    uint8_t update_coef;
+    uint8_t enabled;
+} CdfControls;
+typedef struct EbReferenceObject {
+    uint8_t is_mfmv_used;
+} EbReferenceObject;
+typedef struct EbObjectWrapper {
+    void* object_ptr;
+} EbObjectWrapper;
+// rtime_alloc_ec_ctx_array's only macro; the oracle does not read the
+// allocated array back (the pointer is written, never dereferenced).
+#define EB_MALLOC_ARRAY(pa, count) \
+    do {                           \
+        (pa) = calloc((size_t)(count), 1); \
+    } while (0)
+
 typedef struct FrameHeader {
     TxMode tx_mode;
     uint8_t reduced_tx_set;   // P3-2b: reduced_transform_set_flag
     uint8_t allow_intrabc;    // P3-3: frame-level intrabc gate
     uint8_t interpolation_filter;  // P3-5: SWITCHABLE assert only
+    // P3-7b: the mode-decision-config composition fields
+    // (enc_mode_config.c:8981-9557, enc_mode_config.h: FrameHeader).
+    uint8_t frame_type;                 // FrameType ordinal
+    uint8_t error_resilient_mode;
+    uint8_t allow_warped_motion;
+    uint8_t is_motion_mode_switchable;
+    uint8_t allow_high_precision_mv;
+    uint8_t use_ref_frame_mvs;
     struct {
         uint8_t segmentation_enabled;
         int16_t feature_data[MAX_SEGMENTS][SEG_LVL_MAX];  // P3-4: SEG_LVL_ALT_Q
     } segmentation_params;
+    struct {
+        uint32_t base_q_idx;
+    } quantization_params;
 } FrameHeader;
 
 typedef struct PictureParentControlSet {
@@ -654,6 +776,32 @@ typedef struct PictureParentControlSet {
     uint8_t              is_noise_level;  // P3-5: unipred_bias gate
     uint8_t              picture_qp;      // P3-5: uni_psy_bias index
     EncDecContext*       enc_dec_ptr;     // P3-5: bypass_encdec quantized_coeff branch (gated off)
+    // P3-7b: the mode-decision-config composition wall (pcs.h / scs.h fields).
+    struct SequenceControlSet* scs;
+    uint8_t              temporal_layer_index;
+    uint8_t              input_resolution;  // ResolutionRange ordinal
+    uint8_t              sc_class5;
+    uint8_t              hierarchical_levels;
+    int8_t               transition_present;
+    uint8_t              is_highest_layer;
+    uint8_t              is_ref;
+    uint8_t              frame_superres_enabled;
+    uint8_t              frame_resize_enabled;
+    uint16_t             picture_sb_width;
+    uint16_t             picture_sb_height;
+    uint8_t              ref_list0_count_try;
+    uint8_t              ref_list1_count_try;
+    uint8_t              r0_gen;
+    double               r0;
+    uint64_t             norm_me_dist;
+    uint16_t             pic_avg_variance;
+    uint8_t              hbd_md;
+    uint8_t              pic_obmc_level;
+    uint8_t              use_accurate_part_ctx;
+    uint8_t              palette_level;
+    uint32_t             cur_order_hint;
+    int32_t              ref_order_hint[8];
+    DlfCtrls             dlf_ctrls;
 } PictureParentControlSet;
 
 // SequenceControlSet / EbSvtAv1EncConfiguration (scs.h / EbSvtAv1Enc.h): the
@@ -661,10 +809,26 @@ typedef struct PictureParentControlSet {
 typedef struct EbSvtAv1EncConfiguration {
     double ac_bias;
     uint32_t qp;  // P3-6: svt_aom_get_qp_based_th_scaling_factors arg (gated)
+    // P3-7b: the mode-decision-config composition static_config fields.
+    uint8_t fast_decode;
+    uint8_t encoder_bit_depth;
+    uint8_t resize_mode;
+    uint8_t tune;
+    uint8_t extended_crf_qindex_offset;
+    uint8_t enable_dlf_flag;
 } EbSvtAv1EncConfiguration;
 typedef struct SequenceControlSet {
     EbSvtAv1EncConfiguration static_config;
     uint8_t input_resolution;  // P3-5: derive_ssim_threshold_factor_for_full_md (gated)
+    // P3-7b: the mode-decision-config composition scs fields.
+    uint8_t mfmv_enabled;
+    uint8_t rc_stat_gen_pass_mode;
+    uint8_t seq_qp_mod;
+    uint32_t super_block_size;
+    uint8_t tpl;
+    struct {
+        uint8_t enable_interintra_compound;
+    } seq_header;
     // P3-6: scs->qp_based_th_scaling_ctrls.txt_qp_based_th_scaling (TXT satd
     // threshold arm; gated off in the oracle rows).
     struct {
@@ -686,6 +850,56 @@ typedef struct PictureControlSet {
     EbPictureBufferDesc*     input_frame16bit;  // P3-4: hbd input (unused in the 8-bit fold)
     uint8_t                  temporal_layer_index;  // P3-4: ac_bias gate
     uint8_t                  mimic_only_tx_4x4;  // P3-6: get_start_end_tx_depth force-4x4 gate
+    // P3-7b: the mode-decision-config composition pcs fields
+    // (enc_mode_config.c:8981-9557; pcs.h:130-135, :312-355, :380-391).
+    int32_t                  enc_mode;  // EncMode ordinal
+    int32_t                  coeff_lvl;  // InputCoeffLvl ordinal
+    uint8_t                  ref_hp_percentage;
+    uint8_t                  wm_level;
+    uint8_t                  rdoq_level;
+    uint8_t                  coeff_shaving_level;
+    uint8_t                  rate_est_level;
+    uint8_t                  pic_filter_intra_level;
+    uint8_t                  approx_inter_rate;
+    uint8_t                  skip_intra;
+    uint8_t                  ref_intra_percentage;
+    uint8_t                  ref_skip_percentage;
+    uint8_t                  intra_level;
+    uint8_t                  dist_based_ang_intra_level;
+    uint8_t                  cand_reduction_level;
+    uint8_t                  txt_level;
+    uint8_t                  tx_shortcut_level;
+    uint16_t                 pd0_cost_bias_weight;
+    uint8_t                  interpolation_search_level;
+    uint8_t                  chroma_level;
+    uint8_t                  cfl_level;
+    uint8_t                  new_nearest_near_comb_injection;
+    uint8_t                  unipred3x3_injection;
+    uint8_t                  bipred3x3_injection;
+    uint8_t                  inter_compound_mode;
+    uint8_t                  dist_based_ref_pruning;
+    uint8_t                  spatial_sse_full_loop_level;
+    uint8_t                  nsq_geom_level;
+    uint8_t                  nsq_search_level;
+    uint8_t                  inter_intra_level;
+    uint8_t                  txs_level;
+    uint8_t                  nic_level;
+    uint8_t                  md_sq_mv_search_level;
+    uint8_t                  md_nsq_mv_search_level;
+    uint8_t                  md_pme_level;
+    uint8_t                  me_subpel_level;
+    uint8_t                  pme_subpel_level;
+    uint8_t                  mds0_level;
+    uint8_t                  pic_disallow_4x4;
+    uint8_t                  pic_bypass_encdec;
+    uint8_t                  pic_depth_removal_level;
+    uint8_t                  pic_block_based_depth_refinement_level;
+    uint8_t                  pic_pd0_lvl;
+    uint8_t                  pic_lpd1_lvl;
+    uint16_t                 lambda_weight;
+    CdfControls              cdf_ctrl;
+    EbObjectWrapper*         ref_pic_ptr_array[2][1];
+    void*                    ec_ctx_array;
 } PictureControlSet;
 
 // MdRateEstCtrls (md_process.h:763-770), the consumed fields.

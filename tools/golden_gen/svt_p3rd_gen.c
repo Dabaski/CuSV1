@@ -6750,3 +6750,1331 @@ uint32_t svt_aom_product_full_mode_decision(PictureControlSet* pcs, ModeDecision
     return lowest_cost_index;
 }
 
+// ==== SVT-AV1 enc_mode_config.c :1450 - dlf_level_modulation (verbatim extract; do not edit) ====
+static void dlf_level_modulation(PictureControlSet* pcs, uint8_t* default_dlf_level, uint8_t modulation_mode) {
+    uint8_t dlf_level = *default_dlf_level;
+
+    if (modulation_mode == 1 || modulation_mode == 2) {
+        if (pcs->ref_skip_percentage < 25) {
+            dlf_level = dlf_level == 0 ? 6 : dlf_level > 5 ? MAX(5, dlf_level - 2) : dlf_level;
+        } else if (pcs->ref_skip_percentage < 50) {
+            dlf_level = dlf_level == 0 ? 7 : dlf_level > 5 ? dlf_level - 1 : dlf_level;
+        }
+    }
+
+    if (modulation_mode == 2 || modulation_mode == 3) {
+        if (dlf_level > 4) {
+            if (pcs->ref_skip_percentage > 95) {
+                dlf_level = dlf_level >= 6 ? 0 : dlf_level + 2;
+            } else if (pcs->ref_skip_percentage > 75) {
+                dlf_level = dlf_level == 7 ? 0 : dlf_level + 1;
+            }
+        }
+    }
+
+    *default_dlf_level = dlf_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :1474 - get_dlf_level_default (verbatim extract; do not edit) ====
+static uint8_t get_dlf_level_default(PictureControlSet* pcs, EncMode enc_mode, uint8_t is_not_last_layer,
+                                     uint8_t fast_decode, ResolutionRange resolution, int is_base) {
+    uint8_t dlf_level       = 0;
+    uint8_t modulation_mode = 0; // 0: off, 1: only towards bd-rate, 2: both sides; , 3: only towards speed
+
+    if (fast_decode <= 1 || resolution <= INPUT_SIZE_360p_RANGE) { // fast-decode 0 && fast-decode 1
+        if (enc_mode <= ENC_M0) {
+            dlf_level = 1;
+        } else if (enc_mode <= ENC_M3) {
+            dlf_level = 2;
+        } else if (enc_mode <= ENC_M6) {
+            dlf_level = is_not_last_layer ? 3 : 6;
+        } else if (enc_mode <= ENC_M7) {
+            dlf_level       = is_not_last_layer ? 3 : 6;
+            modulation_mode = 3;
+        } else if (enc_mode <= ENC_M9) {
+            dlf_level       = is_not_last_layer ? 6 : 0;
+            modulation_mode = 3;
+        } else if (enc_mode <= ENC_M11) {
+            if (pcs->coeff_lvl == HIGH_LVL) {
+                dlf_level = is_base ? 6 : 0;
+            } else {
+                dlf_level = is_base ? 6 : is_not_last_layer ? 7 : 0;
+            }
+            modulation_mode = 3;
+        } else {
+            dlf_level       = 0;
+            modulation_mode = 3;
+        }
+    } else { // fast-decode 2
+        if (enc_mode <= ENC_M6) {
+            dlf_level = 4;
+        } else if (enc_mode <= ENC_M7) {
+            dlf_level       = 6;
+            modulation_mode = 3;
+        } else if (enc_mode <= ENC_M10) {
+            dlf_level       = is_not_last_layer ? 6 : 0;
+            modulation_mode = 3;
+        } else {
+            dlf_level       = is_not_last_layer ? 7 : 0;
+            modulation_mode = 3;
+        }
+    }
+
+    if (!is_base) {
+        dlf_level_modulation(pcs, &dlf_level, modulation_mode);
+    }
+
+    return dlf_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :1569 - svt_aom_set_dlf_controls (verbatim extract; do not edit) ====
+static void svt_aom_set_dlf_controls(PictureParentControlSet* pcs, uint8_t dlf_level) {
+    DlfCtrls* ctrls = &pcs->dlf_ctrls;
+
+    switch (dlf_level) {
+    case 0:
+        ctrls->enabled                  = 0;
+        ctrls->sb_based_dlf             = 0;
+        ctrls->pick_method              = LPF_PICK_FROM_FULL_IMAGE;
+        ctrls->dlf_avg                  = 0;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 0;
+        ctrls->early_exit_convergence   = 0;
+        ctrls->zero_filter_strength_lvl = 0;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 1:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 0;
+        ctrls->pick_method              = LPF_PICK_FROM_FULL_IMAGE;
+        ctrls->dlf_avg                  = 0;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 0;
+        ctrls->early_exit_convergence   = 0;
+        ctrls->zero_filter_strength_lvl = 0;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 2:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 0;
+        ctrls->pick_method              = LPF_PICK_FROM_FULL_IMAGE;
+        ctrls->dlf_avg                  = 1;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 1;
+        ctrls->early_exit_convergence   = 1;
+        ctrls->zero_filter_strength_lvl = 0;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 3:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 0;
+        ctrls->pick_method              = LPF_PICK_FROM_FULL_IMAGE;
+        ctrls->dlf_avg                  = 1;
+        ctrls->use_ref_avg_y            = 1;
+        ctrls->use_ref_avg_uv           = 1;
+        ctrls->early_exit_convergence   = 1;
+        ctrls->zero_filter_strength_lvl = 0;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 4:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 0;
+        ctrls->pick_method              = LPF_PICK_FROM_FULL_IMAGE;
+        ctrls->dlf_avg                  = 1;
+        ctrls->use_ref_avg_y            = 1;
+        ctrls->use_ref_avg_uv           = 1;
+        ctrls->early_exit_convergence   = 1;
+        ctrls->zero_filter_strength_lvl = 2;
+        ctrls->prev_dlf_dist_th         = 10;
+        break;
+    case 5:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 1;
+        ctrls->pick_method              = LPF_PICK_FROM_Q;
+        ctrls->dlf_avg                  = 0;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 0;
+        ctrls->early_exit_convergence   = 0;
+        ctrls->zero_filter_strength_lvl = 1;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 6:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 1;
+        ctrls->pick_method              = LPF_PICK_FROM_Q;
+        ctrls->dlf_avg                  = 0;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 0;
+        ctrls->early_exit_convergence   = 0;
+        ctrls->zero_filter_strength_lvl = 2;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    case 7:
+        ctrls->enabled                  = 1;
+        ctrls->sb_based_dlf             = 1;
+        ctrls->pick_method              = LPF_PICK_FROM_Q;
+        ctrls->dlf_avg                  = 0;
+        ctrls->use_ref_avg_y            = 0;
+        ctrls->use_ref_avg_uv           = 0;
+        ctrls->early_exit_convergence   = 0;
+        ctrls->zero_filter_strength_lvl = 3;
+        ctrls->prev_dlf_dist_th         = 0;
+        break;
+    default:
+        assert(0);
+        break;
+    }
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8852 - get_filter_intra_level_default (verbatim extract; do not edit) ====
+uint8_t get_filter_intra_level_default(EncMode enc_mode) {
+    uint8_t filter_intra_level;
+    if (enc_mode <= ENC_M1) {
+        filter_intra_level = 1;
+    } else if (enc_mode <= ENC_M5) {
+        filter_intra_level = 2;
+    } else {
+        filter_intra_level = 0;
+    }
+
+    return filter_intra_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :5377 - svt_aom_get_intra_mode_levels_default (verbatim extract; do not edit) ====
+void svt_aom_get_intra_mode_levels_default(EncMode enc_mode, bool is_islice, bool is_base, int transition_present,
+                                           uint32_t* intra_level_ptr, uint32_t* dist_based_ang_intra_level_ptr) {
+    uint32_t intra_level;
+    uint32_t dist_based_ang_intra_level;
+
+    if (enc_mode <= ENC_MR) {
+        intra_level                = is_base ? 1 : 2;
+        dist_based_ang_intra_level = 0;
+    } else if (enc_mode <= ENC_M2) {
+        intra_level                = is_base ? 1 : 2;
+        dist_based_ang_intra_level = is_base ? 0 : 1;
+    } else if (enc_mode <= ENC_M5) {
+        intra_level                = is_base ? 1 : 6;
+        dist_based_ang_intra_level = is_islice ? 0 : 2;
+    } else if (enc_mode <= ENC_M7) {
+        intra_level                = is_base ? 2 : 6;
+        dist_based_ang_intra_level = is_islice ? 0 : 2;
+    } else if (enc_mode <= ENC_M11) {
+        intra_level                = (is_islice || transition_present == 1) ? 4 : 6;
+        dist_based_ang_intra_level = is_islice ? 0 : 2;
+    } else {
+        intra_level                = MAX_INTRA_LEVEL - 1;
+        dist_based_ang_intra_level = 0;
+    }
+
+    *intra_level_ptr                = intra_level;
+    *dist_based_ang_intra_level_ptr = dist_based_ang_intra_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8839 - get_inter_compound_level (verbatim extract; do not edit) ====
+uint8_t get_inter_compound_level(EncMode enc_mode) {
+    uint8_t comp_level;
+    if (enc_mode <= ENC_M0) {
+        comp_level = 3;
+    } else if (enc_mode <= ENC_M2) {
+        comp_level = 4;
+    } else {
+        comp_level = 0;
+    }
+
+    return comp_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8628 - svt_aom_get_chroma_level_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_chroma_level_default(EncMode enc_mode, const uint8_t is_islice) {
+    uint8_t chroma_level;
+
+    if (enc_mode <= ENC_MR) {
+        chroma_level = 1;
+    } else if (enc_mode <= ENC_M0) {
+        chroma_level = is_islice ? 1 : 4;
+    } else if (enc_mode <= ENC_M5) {
+        chroma_level = 4;
+    } else {
+        chroma_level = 5;
+    }
+
+    return chroma_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8884 - svt_aom_get_inter_intra_level (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_inter_intra_level(EncMode enc_mode, uint8_t transition_present) {
+    uint8_t inter_intra_level = 0;
+    if (enc_mode <= ENC_M1) {
+        inter_intra_level = 2;
+    } else if (enc_mode <= ENC_M8) {
+        inter_intra_level = transition_present ? 2 : 0;
+    } else {
+        inter_intra_level = 0;
+    }
+    return inter_intra_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8896 - svt_aom_get_obmc_level (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_obmc_level(EncMode enc_mode, uint32_t qp, uint8_t seq_qp_mod) {
+    uint8_t obmc_level = 0;
+
+    if (enc_mode <= ENC_MR) {
+        obmc_level = 1;
+    } else if (enc_mode <= ENC_M1) {
+        obmc_level = 3;
+    } else if (enc_mode <= ENC_M5) {
+        obmc_level = 5;
+    } else if (enc_mode <= ENC_M8) {
+        obmc_level = 6;
+    } else {
+        obmc_level = 0;
+    }
+    // QP-banding
+    if (!(enc_mode <= ENC_M0) && obmc_level && seq_qp_mod) {
+        if (enc_mode <= ENC_M3) {
+            if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 43) {
+                obmc_level = obmc_level + 2;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 53) {
+                obmc_level = obmc_level + 1;
+            } else if ((seq_qp_mod == 1 || seq_qp_mod == 2) && qp > 60) {
+                obmc_level = obmc_level == 1 ? 1 : obmc_level - 1;
+            }
+        } else {
+            if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 43) {
+                obmc_level = obmc_level + 2;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 55) {
+                obmc_level = obmc_level + 1;
+            } else if ((seq_qp_mod == 1 || seq_qp_mod == 2) && qp > 59) {
+                obmc_level = obmc_level == 1 ? 1 : obmc_level - 1;
+            }
+        }
+    }
+
+    return obmc_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :4521 - svt_aom_get_nic_level_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_nic_level_default(EncMode enc_mode, uint8_t is_base) {
+    uint8_t nic_level;
+    if (enc_mode <= ENC_MR) {
+        nic_level = is_base ? 1 : 2;
+    } else if (enc_mode <= ENC_M0) {
+        nic_level = is_base ? 2 : 4;
+    } else if (enc_mode <= ENC_M1) {
+        nic_level = is_base ? 4 : 5;
+    } else if (enc_mode <= ENC_M3) {
+        nic_level = is_base ? 5 : 6;
+    } else if (enc_mode <= ENC_M5) {
+        nic_level = 7;
+    } else if (enc_mode <= ENC_M6) {
+        nic_level = 8;
+    } else if (enc_mode <= ENC_M7) {
+        nic_level = is_base ? 8 : 9;
+    } else if (enc_mode <= ENC_M8) {
+        nic_level = 9;
+    } else if (enc_mode <= ENC_M9) {
+        nic_level = is_base ? 9 : 11;
+    } else {
+        nic_level = 11;
+    }
+    return nic_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8245 - svt_aom_get_disallow_4x4_default (verbatim extract; do not edit) ====
+bool svt_aom_get_disallow_4x4_default(EncMode enc_mode) {
+    if (enc_mode <= ENC_M2) {
+        return false;
+    } else {
+        return true;
+    }
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8494 - svt_aom_get_bypass_encdec_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_bypass_encdec_default(EncMode enc_mode, uint8_t encoder_bit_depth) {
+    uint8_t bypass_encdec = 1;
+    if (SVT_EFFECTIVE_BIT_DEPTH(encoder_bit_depth) == EB_EIGHT_BIT) {
+        // 8bit settings
+        if (enc_mode <= ENC_M2) {
+            bypass_encdec = 0;
+        } else {
+            bypass_encdec = 1;
+        }
+    } else {
+        // 10bit settings
+        if (enc_mode <= ENC_M7) {
+            bypass_encdec = 0;
+        } else {
+            bypass_encdec = 1;
+        }
+    }
+    return bypass_encdec;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8292 - svt_aom_get_nsq_geom_level_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_nsq_geom_level_default(EncMode enc_mode, InputCoeffLvl coeff_lvl) {
+    uint8_t nsq_geom_level;
+    if (enc_mode <= ENC_M0) {
+        if (coeff_lvl == HIGH_LVL) {
+            nsq_geom_level = 2;
+        } else { // regular or low
+            nsq_geom_level = 1;
+        }
+    } else if (enc_mode <= ENC_M5) {
+        if (coeff_lvl == HIGH_LVL) {
+            nsq_geom_level = 3;
+        } else { // regular or low
+            nsq_geom_level = 2;
+        }
+    } else {
+        nsq_geom_level = 3;
+    }
+    return nsq_geom_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8330 - svt_aom_get_nsq_search_level_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_nsq_search_level_default(PictureControlSet* pcs, EncMode enc_mode, InputCoeffLvl coeff_lvl,
+                                             uint32_t qp) {
+    int nsq_search_level;
+
+    if (enc_mode <= ENC_M0) {
+        const uint8_t is_base = pcs->ppcs->temporal_layer_index == 0;
+        nsq_search_level      = is_base ? 2 : 3;
+    } else if (enc_mode <= ENC_M2) {
+        nsq_search_level = 7;
+    } else if (enc_mode <= ENC_M3) {
+        nsq_search_level = 9;
+    } else if (enc_mode <= ENC_M4) {
+        nsq_search_level = 12;
+    } else if (enc_mode <= ENC_M6) {
+        nsq_search_level = 15;
+    } else if (enc_mode <= ENC_M7) {
+        nsq_search_level = 18;
+    } else {
+        nsq_search_level = 19;
+    }
+
+    // If NSQ search is off, don't apply offsets
+    if (nsq_search_level == 0) {
+        return nsq_search_level;
+    }
+
+#define NSQ_MODULATION_MIN_LEVEL 8
+    if (nsq_search_level > NSQ_MODULATION_MIN_LEVEL) {
+        if (pcs->ppcs->r0_gen) {
+            double r0_tab[MAX_TEMPORAL_LAYERS] = {0.10, 0.15, 0.20, 0.25, 0.25, 0.25};
+            double r0_th                       = pcs->slice_type == I_SLICE ? 0.05 : r0_tab[pcs->temporal_layer_index];
+            if (pcs->ppcs->r0 < r0_th) {
+                nsq_search_level = MIN(nsq_search_level, MAX(NSQ_MODULATION_MIN_LEVEL, MAX(nsq_search_level - 4, 1)));
+            }
+        }
+    }
+
+    // offset level based on coeff_lvl
+    if (coeff_lvl == HIGH_LVL) {
+        nsq_search_level = nsq_search_level + 2 > 19 ? 0 : nsq_search_level + 2;
+    } else if (coeff_lvl == VLOW_LVL || coeff_lvl == LOW_LVL) {
+        nsq_search_level = MAX(nsq_search_level - 3, 1);
+    }
+
+    // If NSQ search is off, don't apply QP offsets
+    if (nsq_search_level == 0) {
+        return nsq_search_level;
+    }
+
+    const uint8_t seq_qp_mod = pcs->scs->seq_qp_mod;
+    // offset level based on sequence QP
+    if (seq_qp_mod) {
+        if (enc_mode <= ENC_M6) {
+            if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 39) {
+                nsq_search_level = nsq_search_level + 3 > 19 ? 0 : nsq_search_level + 3;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 45) {
+                nsq_search_level = nsq_search_level + 2 > 19 ? 0 : nsq_search_level + 2;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 48) {
+                nsq_search_level = nsq_search_level + 1 > 19 ? 0 : nsq_search_level + 1;
+            } else if ((seq_qp_mod == 1 || seq_qp_mod == 2) && qp > 59) {
+                nsq_search_level = MAX(nsq_search_level - 1, 1);
+            }
+        } else {
+            if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 39) {
+                nsq_search_level = nsq_search_level + 3 > 19 ? 0 : nsq_search_level + 3;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 43) {
+                nsq_search_level = nsq_search_level + 2 > 19 ? 0 : nsq_search_level + 2;
+            } else if ((seq_qp_mod == 2 || seq_qp_mod == 3) && qp <= 48) {
+                nsq_search_level = nsq_search_level + 1 > 19 ? 0 : nsq_search_level + 1;
+            } else if ((seq_qp_mod == 1 || seq_qp_mod == 2) && qp > 56) {
+                nsq_search_level = MAX(nsq_search_level - 1, 1);
+            }
+        }
+    }
+    return nsq_search_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8934 - mfmv_controls (verbatim extract; do not edit) ====
+static void mfmv_controls(PictureControlSet* pcs, uint8_t mfmv_level) {
+    PictureParentControlSet* ppcs    = pcs->ppcs;
+    const uint8_t            is_base = ppcs->temporal_layer_index == 0;
+    double                   r0_th   = 0;
+    ppcs->frm_hdr.use_ref_frame_mvs  = 0;
+    switch (mfmv_level) {
+    case 0:
+        ppcs->frm_hdr.use_ref_frame_mvs = 0;
+        break;
+    case 1:
+        ppcs->frm_hdr.use_ref_frame_mvs = 1;
+        break;
+    case 2:
+        r0_th = ppcs->scs->tpl ? 0.15 : 0;
+        break;
+    case 3:
+        r0_th = ppcs->scs->tpl ? 0.13 : 0;
+        break;
+    case 4:
+        r0_th = ppcs->scs->tpl ? 0.10 : 0;
+        break;
+    default:
+        assert(0);
+        break;
+    }
+
+    if (r0_th) {
+        if (pcs->ppcs->r0_gen && is_base) {
+            if (pcs->ppcs->r0 < r0_th) {
+                ppcs->frm_hdr.use_ref_frame_mvs = 1;
+            }
+        }
+        assert(pcs->slice_type != I_SLICE);
+        // Maintain using mfmv if at least 1 of the closest refefrace frame(s) has mfmv enabled
+        EbReferenceObject* ref_obj_l0 = (EbReferenceObject*)pcs->ref_pic_ptr_array[REF_LIST_0][0]->object_ptr;
+        if (ref_obj_l0->is_mfmv_used) {
+            ppcs->frm_hdr.use_ref_frame_mvs = 1;
+        }
+        if (pcs->slice_type == B_SLICE && ppcs->ref_list1_count_try) {
+            EbReferenceObject* ref_obj_l1 = (EbReferenceObject*)pcs->ref_pic_ptr_array[REF_LIST_1][0]->object_ptr;
+            if (ref_obj_l1->is_mfmv_used) {
+                ppcs->frm_hdr.use_ref_frame_mvs = 1;
+            }
+        }
+    }
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8544 - set_cdf_controls (verbatim extract; do not edit) ====
+static void set_cdf_controls(PictureControlSet* pcs, uint8_t update_cdf_level) {
+    CdfControls* ctrl = &pcs->cdf_ctrl;
+    switch (update_cdf_level) {
+    case 0:
+        ctrl->update_mv   = 0;
+        ctrl->update_se   = 0;
+        ctrl->update_coef = 0;
+        break;
+    case 1:
+        ctrl->update_mv   = 1;
+        ctrl->update_se   = 1;
+        ctrl->update_coef = (pcs->rate_est_level || pcs->rdoq_level) ? 1 : 0;
+        break;
+    case 2:
+        ctrl->update_mv   = 0;
+        ctrl->update_se   = 1;
+        ctrl->update_coef = (pcs->rate_est_level || pcs->rdoq_level) ? 1 : 0;
+        break;
+    case 3:
+        ctrl->update_mv   = 0;
+        ctrl->update_se   = 1;
+        ctrl->update_coef = 0;
+        break;
+    default:
+        assert(0);
+        break;
+    }
+
+    ctrl->update_mv = pcs->slice_type == I_SLICE ? 0 : ctrl->update_mv;
+    ctrl->enabled   = ctrl->update_coef | ctrl->update_mv | ctrl->update_se;
+#if !CONFIG_ENABLE_MD_CDF_UPDATE
+    // MD-side CDF/stats adaptation is compiled out (svt_aom_update_stats stripped). It must stay
+    // disabled at runtime in this build (RTC-minimal: update_cdf_level==0 for M9+).
+    assert(!ctrl->enabled);
+#endif
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8591 - svt_aom_get_update_cdf_level_default (verbatim extract; do not edit) ====
+uint8_t svt_aom_get_update_cdf_level_default(EncMode enc_mode, SliceType is_islice, uint8_t is_base) {
+    uint8_t update_cdf_level;
+    if (enc_mode <= ENC_M0) {
+        update_cdf_level = 1;
+    } else if (enc_mode <= ENC_M3) {
+        update_cdf_level = is_base ? 1 : 2;
+    } else if (enc_mode <= ENC_M8) {
+        update_cdf_level = is_islice ? 1 : 0;
+    } else {
+        update_cdf_level = 0;
+    }
+    return update_cdf_level;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8586 - rtime_alloc_ec_ctx_array (verbatim extract; do not edit) ====
+static EbErrorType rtime_alloc_ec_ctx_array(PictureControlSet* pcs, uint16_t all_sb) {
+    EB_MALLOC_ARRAY(pcs->ec_ctx_array, all_sb);
+    return EB_ErrorNone;
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8673 - set_pic_pd0_lvl_default (verbatim extract; do not edit) ====
+static void set_pic_pd0_lvl_default(PictureControlSet* pcs, EncMode enc_mode) {
+    PictureParentControlSet* ppcs               = pcs->ppcs;
+    const uint8_t            is_base            = ppcs->temporal_layer_index == 0;
+    const uint8_t            is_islice          = pcs->slice_type == I_SLICE;
+    const bool               transition_present = (ppcs->transition_present == 1);
+    InputCoeffLvl            coeff_lvl          = pcs->coeff_lvl;
+    const ResolutionRange    input_resolution   = ppcs->input_resolution;
+    const uint8_t            ldp0_lvl_offset[4] = {2, 2, 1, 0};
+    uint8_t                  qp_band_idx        = 0;
+    const uint8_t            seq_qp_mod         = pcs->scs->seq_qp_mod;
+
+    if (pcs->scs->static_config.qp <= 27) {
+        qp_band_idx = 0;
+    } else if (pcs->scs->static_config.qp <= 39) {
+        qp_band_idx = 1;
+    } else if (pcs->scs->static_config.qp <= 43) {
+        qp_band_idx = 2;
+    } else {
+        qp_band_idx = 3;
+    }
+
+    if (enc_mode <= ENC_M2) {
+        pcs->pic_pd0_lvl = 0;
+    } else if (enc_mode <= ENC_M3) {
+        pcs->pic_pd0_lvl = 1;
+    } else if (enc_mode <= ENC_M7) {
+        if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+            pcs->pic_pd0_lvl = 3;
+        } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+            pcs->pic_pd0_lvl = (is_base || transition_present) ? 3 : 5;
+        } else {
+            if (coeff_lvl == HIGH_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? 7 : 8;
+            } else if (coeff_lvl == NORMAL_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? 4 : 6;
+            } else {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? 3 : 5;
+            }
+        }
+    } else if (enc_mode <= ENC_M8) {
+        if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : (int)ldp0_lvl_offset[qp_band_idx];
+            pcs->pic_pd0_lvl    = MIN(MAX_PD0_LVL, 3 + qp_offset);
+        } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : MAX((int)((int)ldp0_lvl_offset[qp_band_idx] - 1), 0);
+            pcs->pic_pd0_lvl    = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 3 + qp_offset)
+                                                                  : MIN(MAX_PD0_LVL, 5 + qp_offset);
+        } else {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : MAX((int)((int)ldp0_lvl_offset[qp_band_idx] - 1), 0);
+            if (coeff_lvl == HIGH_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 7 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 8 + qp_offset);
+            } else if (coeff_lvl == NORMAL_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 5 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 7 + qp_offset);
+            } else {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 3 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 5 + qp_offset);
+            }
+        }
+    } else if (enc_mode <= ENC_M10) {
+        if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : (int)ldp0_lvl_offset[qp_band_idx];
+            if (coeff_lvl == VLOW_LVL || coeff_lvl == LOW_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 3 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 5 + qp_offset);
+            } else if (coeff_lvl == NORMAL_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 4 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 6 + qp_offset);
+            } else {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 5 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 7 + qp_offset);
+            }
+        } else {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : (int)ldp0_lvl_offset[qp_band_idx];
+            if (coeff_lvl == HIGH_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 7 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 8 + qp_offset);
+            } else if (coeff_lvl == NORMAL_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 5 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 7 + qp_offset);
+            } else {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 3 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 5 + qp_offset);
+            }
+        }
+    } else {
+        if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+            // For seq_qp_mode 3, there is no conservative offset to disallow because the qp offset is limited to at least 0
+            const int qp_offset = (seq_qp_mod <= 1) ? 0 : (int)ldp0_lvl_offset[qp_band_idx];
+            if (coeff_lvl == VLOW_LVL || coeff_lvl == LOW_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 3 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 5 + qp_offset);
+            } else if (coeff_lvl == NORMAL_LVL) {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 4 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 6 + qp_offset);
+            } else {
+                pcs->pic_pd0_lvl = (is_base || transition_present) ? MIN(MAX_PD0_LVL, 5 + qp_offset)
+                                                                   : MIN(MAX_PD0_LVL, 7 + qp_offset);
+            }
+        } else {
+            if (coeff_lvl == HIGH_LVL) {
+                pcs->pic_pd0_lvl = 7;
+            } else {
+                pcs->pic_pd0_lvl = (is_islice || transition_present) ? 6 : 7;
+            }
+        }
+    }
+
+    // SB128 is conservatively capped to PD0_LVL_0; the light PD0 path supports up to PD0_LVL_6 here.
+    if (pcs->scs->super_block_size == 128) {
+        pcs->pic_pd0_lvl = 0;
+    }
+}
+
+// ==== SVT-AV1 enc_mode_config.c :8981 - svt_aom_sig_deriv_mode_decision_config_default (verbatim extract; do not edit) ====
+void svt_aom_sig_deriv_mode_decision_config_default(SequenceControlSet* scs, PictureControlSet* pcs) {
+    PictureParentControlSet* ppcs                = pcs->ppcs;
+    EncMode                  enc_mode            = pcs->enc_mode;
+    const uint8_t            is_ref              = ppcs->is_ref;
+    const uint8_t            is_base             = ppcs->temporal_layer_index == 0;
+    const uint8_t            is_layer1           = ppcs->temporal_layer_index == 1;
+    const ResolutionRange    input_resolution    = ppcs->input_resolution;
+    const uint8_t            is_islice           = pcs->slice_type == I_SLICE;
+    const uint8_t            sc_class5           = ppcs->sc_class5;
+    const uint8_t            fast_decode         = scs->static_config.fast_decode;
+    const uint32_t           hierarchical_levels = ppcs->hierarchical_levels;
+    const bool               transition_present  = (ppcs->transition_present == 1);
+    const bool               is_not_last_layer   = !ppcs->is_highest_layer;
+    const uint32_t           sq_qp               = scs->static_config.qp;
+
+    //MFMV
+    uint8_t mfmv_level = 0;
+    if (is_islice || scs->mfmv_enabled == 0 || pcs->ppcs->frm_hdr.error_resilient_mode) {
+        mfmv_level = 0;
+    } else {
+        if (fast_decode == 0 || input_resolution <= INPUT_SIZE_360p_RANGE) {
+            if (enc_mode <= ENC_MR) {
+                mfmv_level = 1;
+            } else if (enc_mode <= ENC_M8) {
+                mfmv_level = (input_resolution <= INPUT_SIZE_360p_RANGE) ? 1 : 2;
+            } else {
+                mfmv_level = (input_resolution <= INPUT_SIZE_360p_RANGE) ? 1 : 4;
+            }
+        } else {
+            mfmv_level = 4;
+        }
+    }
+    mfmv_controls(pcs, mfmv_level);
+    // Set RDOQ level
+    if (enc_mode <= ENC_M10) {
+        pcs->rdoq_level = 1;
+    } else {
+        pcs->rdoq_level = 2;
+    }
+
+    pcs->coeff_shaving_level = 0;
+
+    pcs->rate_est_level      = 1;
+    uint8_t update_cdf_level = svt_aom_get_update_cdf_level_default(enc_mode, is_islice, is_base);
+    set_cdf_controls(pcs, update_cdf_level);
+    if (pcs->cdf_ctrl.enabled) {
+        const uint16_t picture_sb_w = ppcs->picture_sb_width;
+        const uint16_t picture_sb_h = ppcs->picture_sb_height;
+        const uint16_t all_sb       = picture_sb_w * picture_sb_h;
+        rtime_alloc_ec_ctx_array(pcs, all_sb);
+    }
+
+    pcs->pic_filter_intra_level = get_filter_intra_level_default(enc_mode);
+
+    if (pcs->enc_mode <= ENC_M8) {
+        pcs->ppcs->use_accurate_part_ctx = true;
+    } else {
+        pcs->ppcs->use_accurate_part_ctx = false;
+    }
+
+    FrameHeader* frm_hdr             = &ppcs->frm_hdr;
+    frm_hdr->allow_high_precision_mv = (frm_hdr->quantization_params.base_q_idx < HIGH_PRECISION_MV_QTHRESH_0 ||
+                                        (pcs->ref_hp_percentage > HIGH_PRECISION_REF_PERC_TH &&
+                                         frm_hdr->quantization_params.base_q_idx < HIGH_PRECISION_MV_QTHRESH_1)) &&
+            scs->input_resolution <= INPUT_SIZE_480p_RANGE
+        ? 1
+        : 0;
+    // Set Warped Motion level and enabled flag
+    pcs->wm_level = 0;
+    if (frm_hdr->frame_type == KEY_FRAME || frm_hdr->frame_type == INTRA_ONLY_FRAME || frm_hdr->error_resilient_mode ||
+        pcs->ppcs->frame_superres_enabled || pcs->ppcs->frame_resize_enabled) {
+        pcs->wm_level = 0;
+    } else {
+        if (enc_mode <= ENC_M1) {
+            pcs->wm_level = 1;
+        } else if (enc_mode <= ENC_M3) {
+            if (hierarchical_levels <= 3) {
+                pcs->wm_level = is_base ? 1 : 3;
+            } else {
+                pcs->wm_level = (is_base || is_layer1) ? 2 : 3;
+            }
+        } else if (enc_mode <= ENC_M9) {
+            if (input_resolution <= INPUT_SIZE_720p_RANGE) {
+                pcs->wm_level = is_base ? 3 : 0;
+            } else {
+                pcs->wm_level = is_base ? 4 : 0;
+            }
+        } else if (enc_mode <= ENC_M11) {
+            pcs->wm_level = is_base ? 4 : 0;
+        } else {
+            pcs->wm_level = 0;
+        }
+    }
+    if (hierarchical_levels <= 2) {
+        pcs->wm_level = enc_mode <= ENC_M6 ? pcs->wm_level : 0;
+    }
+    if (enc_mode <= ENC_M7 && scs->seq_qp_mod) {
+        if (sq_qp > 55 && (scs->seq_qp_mod == 1 || scs->seq_qp_mod == 2)) {
+            pcs->wm_level = pcs->wm_level == 1 ? pcs->wm_level : pcs->wm_level == 0 ? MAX_WARP_LVL : pcs->wm_level - 1;
+        }
+    }
+
+    bool enable_wm = pcs->wm_level ? 1 : 0;
+    // Note: local warp should be disabled when super-res or resize is ON
+    // according to the AV1 spec 5.11.27
+    frm_hdr->allow_warped_motion = enable_wm &&
+        !(frm_hdr->frame_type == KEY_FRAME || frm_hdr->frame_type == INTRA_ONLY_FRAME) &&
+        !frm_hdr->error_resilient_mode && !pcs->ppcs->frame_superres_enabled &&
+        scs->static_config.resize_mode == RESIZE_NONE;
+
+    frm_hdr->is_motion_mode_switchable = frm_hdr->allow_warped_motion;
+    ppcs->pic_obmc_level               = svt_aom_get_obmc_level(enc_mode, sq_qp, scs->seq_qp_mod);
+    // Switchable Motion Mode
+    frm_hdr->is_motion_mode_switchable = frm_hdr->is_motion_mode_switchable || ppcs->pic_obmc_level;
+
+    if (enc_mode <= ENC_M9) {
+        pcs->approx_inter_rate = 0;
+    } else {
+        pcs->approx_inter_rate = 1;
+    }
+
+    if (is_islice || transition_present) {
+        pcs->skip_intra = 0;
+    } else {
+        if (enc_mode <= ENC_M1) {
+            pcs->skip_intra = 0;
+        } else {
+            pcs->skip_intra = (is_ref || pcs->ref_intra_percentage > 50) ? 0 : 1;
+        }
+    }
+    uint32_t intra_level                = 0;
+    uint32_t dist_based_ang_intra_level = 0;
+
+    svt_aom_get_intra_mode_levels_default(
+        enc_mode, is_islice, is_base, transition_present, &intra_level, &dist_based_ang_intra_level);
+
+    pcs->intra_level                = intra_level;
+    pcs->dist_based_ang_intra_level = dist_based_ang_intra_level;
+    // Set the level for the candidate(s) reduction feature
+    pcs->cand_reduction_level = 0;
+    if (is_islice) {
+        pcs->cand_reduction_level = 0;
+    } else if (enc_mode <= ENC_MR) {
+        pcs->cand_reduction_level = 0;
+    } else if (enc_mode <= ENC_M2) {
+        pcs->cand_reduction_level = is_base ? 0 : 1;
+    } else if (enc_mode <= ENC_M7) {
+        pcs->cand_reduction_level = 1;
+    } else {
+        pcs->cand_reduction_level = 2;
+    }
+
+    if (scs->rc_stat_gen_pass_mode) {
+        pcs->cand_reduction_level = 6;
+    }
+
+    // Set the level for the txt search
+    pcs->txt_level = 0;
+    if (enc_mode <= ENC_MR) {
+        pcs->txt_level = is_base ? 2 : 3;
+    } else if (enc_mode <= ENC_M2) {
+        pcs->txt_level = is_base ? 2 : 5;
+    } else if (enc_mode <= ENC_M10) {
+        pcs->txt_level = is_base ? 7 : 9;
+    } else if (enc_mode <= ENC_M11) {
+        pcs->txt_level = 10;
+    } else {
+        pcs->txt_level = 0;
+    }
+    // Set the level for the txt shortcut feature
+    // Any tx_shortcut_level having the chroma detector off in REF frames should be reserved for M13+
+    pcs->tx_shortcut_level = 0;
+
+    if (enc_mode <= ENC_M2) {
+        pcs->tx_shortcut_level = 0;
+    } else if (enc_mode <= ENC_M10) {
+        pcs->tx_shortcut_level = is_base ? 0 : 1;
+    } else {
+        pcs->tx_shortcut_level = is_islice ? 1 : 3;
+    }
+    pcs->pd0_cost_bias_weight = 0;
+
+    // Set the level the interpolation search
+    pcs->interpolation_search_level = 0;
+    if (enc_mode <= ENC_MR) {
+        pcs->interpolation_search_level = 2;
+    } else if (enc_mode <= ENC_M8) {
+        pcs->interpolation_search_level = 4;
+    } else {
+        pcs->interpolation_search_level = 4;
+        if (!is_base) {
+            const uint8_t th[INPUT_SIZE_COUNT] = {100, 100, 85, 50, 30, 30, 30};
+            const uint8_t skip_area            = pcs->ref_skip_percentage;
+            if (skip_area > th[input_resolution]) {
+                pcs->interpolation_search_level = 0;
+            }
+        }
+    }
+    frm_hdr->interpolation_filter = pcs->interpolation_search_level ? SWITCHABLE : EIGHTTAP_REGULAR;
+
+    pcs->chroma_level = svt_aom_get_chroma_level_default(enc_mode, is_islice);
+
+    // Set the level for cfl
+    pcs->cfl_level = 0;
+    if (enc_mode <= ENC_M1) {
+        pcs->cfl_level = 1;
+    } else if (enc_mode <= ENC_M9) {
+        pcs->cfl_level = is_base ? 2 : 0;
+    } else if (enc_mode <= ENC_M10) {
+        pcs->cfl_level = is_islice ? 2 : 0;
+    } else {
+        pcs->cfl_level = 0;
+    }
+
+    // Set the level for new/nearest/near injection
+    if (enc_mode <= ENC_MR) {
+        pcs->new_nearest_near_comb_injection = 1;
+    } else if (enc_mode <= ENC_M1) {
+        pcs->new_nearest_near_comb_injection = is_base ? 2 : 0;
+    } else {
+        pcs->new_nearest_near_comb_injection = 0;
+    }
+
+    // Set the level for unipred3x3 injection
+    if (enc_mode <= ENC_MR) {
+        pcs->unipred3x3_injection = 1;
+    } else {
+        pcs->unipred3x3_injection = 0;
+    }
+
+    // Set the level for bipred3x3 injection
+
+    if (enc_mode <= ENC_M0) {
+        pcs->bipred3x3_injection = 1;
+    } else if (enc_mode <= ENC_M1) {
+        pcs->bipred3x3_injection = 2;
+    } else {
+        pcs->bipred3x3_injection = 0;
+    }
+
+    // Set the level for inter-inter compound
+    pcs->inter_compound_mode = get_inter_compound_level(enc_mode);
+
+    // Set the level for the distance-based red pruning
+    if (pcs->ppcs->ref_list0_count_try > 1 || pcs->ppcs->ref_list1_count_try > 1) {
+        if (enc_mode <= ENC_MR) {
+            pcs->dist_based_ref_pruning = 0;
+        } else if (enc_mode <= ENC_M2) {
+            pcs->dist_based_ref_pruning = is_base ? 1 : 5;
+        } else if (enc_mode <= ENC_M8) {
+            pcs->dist_based_ref_pruning = is_base ? 2 : 5;
+        } else if (enc_mode <= ENC_M11) {
+            pcs->dist_based_ref_pruning = is_base ? 2 : 5;
+        } else {
+            pcs->dist_based_ref_pruning = 8;
+        }
+    } else {
+        pcs->dist_based_ref_pruning = 0;
+    }
+
+    // Set the level the spatial sse @ full-loop
+    if (enc_mode <= ENC_M2) {
+        pcs->spatial_sse_full_loop_level = 1;
+    } else {
+        pcs->spatial_sse_full_loop_level = 3;
+    }
+
+    //set the nsq_level
+    pcs->nsq_geom_level   = svt_aom_get_nsq_geom_level_default(enc_mode, pcs->coeff_lvl);
+    pcs->nsq_search_level = svt_aom_get_nsq_search_level_default(pcs, enc_mode, pcs->coeff_lvl, scs->static_config.qp);
+
+    // Set the level for inter-intra level
+    if (!is_islice && scs->seq_header.enable_interintra_compound) {
+        pcs->inter_intra_level = svt_aom_get_inter_intra_level(enc_mode, transition_present);
+    } else {
+        pcs->inter_intra_level = 0;
+    }
+
+    if (enc_mode <= ENC_M1) {
+        pcs->txs_level = 2;
+    } else if (enc_mode <= ENC_M8) {
+        pcs->txs_level = is_base ? 3 : 0;
+    } else if (enc_mode <= ENC_M9) {
+        pcs->txs_level = is_base ? 4 : 0;
+    } else {
+        pcs->txs_level = 0;
+    }
+
+    // QP-banding
+    if (pcs->txs_level && scs->seq_qp_mod) {
+        if (sq_qp > 58 && (scs->seq_qp_mod == 1 || scs->seq_qp_mod == 2)) {
+            pcs->txs_level = pcs->txs_level == 1 ? pcs->txs_level : pcs->txs_level - 1;
+        }
+    }
+    // Set tx_mode for the frame header
+    frm_hdr->tx_mode = (pcs->txs_level) ? TX_MODE_SELECT : TX_MODE_LARGEST;
+    // Set the level for nic
+    pcs->nic_level = svt_aom_get_nic_level_default(enc_mode, is_base);
+
+    // Set the level for SQ me-search
+    pcs->md_sq_mv_search_level = 0;
+
+    // Set the level for NSQ me-search
+    pcs->md_nsq_mv_search_level = 2;
+    // Set the level for PME search
+    if (enc_mode <= ENC_MR) {
+        pcs->md_pme_level = 1;
+    } else if (enc_mode <= ENC_M0) {
+        pcs->md_pme_level = 2;
+    } else if (enc_mode <= ENC_M5) {
+        pcs->md_pme_level = 3;
+    } else if (enc_mode <= ENC_M9) {
+        pcs->md_pme_level = 4;
+    } else {
+        pcs->md_pme_level = 0;
+    }
+    if (enc_mode <= ENC_M2) {
+        pcs->me_subpel_level = 1;
+    } else if (enc_mode <= ENC_M8) {
+        pcs->me_subpel_level = 4;
+    } else if (enc_mode <= ENC_M11) {
+        pcs->me_subpel_level = 5;
+    } else {
+        pcs->me_subpel_level = 6;
+    }
+
+    if (enc_mode <= ENC_MR) {
+        pcs->pme_subpel_level = 1;
+    } else {
+        pcs->pme_subpel_level = 2;
+    }
+    // Set the level for mds0
+    pcs->mds0_level = 0;
+    if (enc_mode <= ENC_M2) {
+        pcs->mds0_level = 0;
+    } else if (enc_mode <= ENC_M5) {
+        pcs->mds0_level = is_base ? 0 : 1;
+    } else if (enc_mode <= ENC_M10) {
+        pcs->mds0_level = is_islice ? 0 : 2;
+    } else {
+        pcs->mds0_level = 2;
+    }
+    /*
+    disallow_4x4
+    */
+    pcs->pic_disallow_4x4 = svt_aom_get_disallow_4x4_default(enc_mode);
+    /*
+    Bypassing EncDec
+    */
+    // This signal can only be modified per picture right now, not per SB.  Per SB requires
+    // neighbour array updates at EncDec for all SBs, that are currently skipped if EncDec is bypassed.
+    if (!ppcs->frm_hdr.segmentation_params.segmentation_enabled) {
+        pcs->pic_bypass_encdec = svt_aom_get_bypass_encdec_default(enc_mode, scs->static_config.encoder_bit_depth);
+    } else {
+        pcs->pic_bypass_encdec = 0;
+    }
+
+    /*
+    set lpd0_level
+    */
+    set_pic_pd0_lvl_default(pcs, enc_mode);
+
+    if (transition_present) {
+        pcs->pic_depth_removal_level = 0;
+    } else {
+        // Set depth_removal_level_controls
+        if (sc_class5) {
+            if (enc_mode <= ENC_M6) {
+                pcs->pic_depth_removal_level = is_base ? 0 : 3;
+            } else if (enc_mode <= ENC_M9) {
+                pcs->pic_depth_removal_level = is_base ? 0 : 6;
+            } else {
+                pcs->pic_depth_removal_level = is_base ? 5 : 14;
+            }
+        } else {
+            if (enc_mode <= ENC_M1) {
+                pcs->pic_depth_removal_level = 0;
+            } else if (enc_mode <= ENC_M5) {
+                if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 1 : 2;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 3 : 5;
+                    } else {
+                        pcs->pic_depth_removal_level = is_base ? 3 : 4;
+                    }
+                } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 1 : 2;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 3 : 6;
+                    } else {
+                        pcs->pic_depth_removal_level = is_base ? 3 : 5;
+                    }
+                } else {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 1 : 3;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 4 : 8;
+                    } else {
+                        pcs->pic_depth_removal_level = is_base ? 4 : 7;
+                    }
+                }
+            } else if (enc_mode <= ENC_M9) {
+                if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = 5;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 5 : 6;
+                    } else {
+                        pcs->pic_depth_removal_level = 5;
+                    }
+                } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = 6;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 6 : 7;
+                    } else {
+                        pcs->pic_depth_removal_level = 6;
+                    }
+                } else {
+                    if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 6 : 8;
+                    } else if (pcs->coeff_lvl == HIGH_LVL) {
+                        pcs->pic_depth_removal_level = is_base ? 6 : 11;
+                    } else {
+                        pcs->pic_depth_removal_level = is_base ? 6 : 9;
+                    }
+                }
+            } else {
+                if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+                    pcs->pic_depth_removal_level = 7;
+                } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+                    pcs->pic_depth_removal_level = is_base ? 9 : 11;
+                } else {
+                    pcs->pic_depth_removal_level = is_base ? 9 : 14;
+                }
+            }
+        }
+    }
+    if (sc_class5) {
+        if (enc_mode <= ENC_M2) {
+            pcs->pic_block_based_depth_refinement_level = 0;
+        } else if (enc_mode <= ENC_M3) {
+            pcs->pic_block_based_depth_refinement_level = is_islice ? 0 : 1;
+        } else if (enc_mode <= ENC_M4) {
+            pcs->pic_block_based_depth_refinement_level = 1;
+        } else if (enc_mode <= ENC_M5) {
+            pcs->pic_block_based_depth_refinement_level = is_islice ? 1 : 4;
+        } else if (enc_mode <= ENC_M6) {
+            pcs->pic_block_based_depth_refinement_level = 4;
+        } else if (enc_mode <= ENC_M8) {
+            pcs->pic_block_based_depth_refinement_level = 6;
+        } else if (enc_mode <= ENC_M9) {
+            pcs->pic_block_based_depth_refinement_level = 7;
+        } else {
+            pcs->pic_block_based_depth_refinement_level = 9;
+        }
+    } else {
+        if (enc_mode <= ENC_M0) {
+            pcs->pic_block_based_depth_refinement_level = 0;
+        } else if (enc_mode <= ENC_M3) {
+            if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                pcs->pic_block_based_depth_refinement_level = 2;
+            } else {
+                pcs->pic_block_based_depth_refinement_level = 3;
+            }
+        } else if (enc_mode <= ENC_M6) {
+            if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                pcs->pic_block_based_depth_refinement_level = 5;
+            } else if (pcs->coeff_lvl == HIGH_LVL) {
+                pcs->pic_block_based_depth_refinement_level = 7;
+            } else {
+                pcs->pic_block_based_depth_refinement_level = 6;
+            }
+        } else if (enc_mode <= ENC_M7) {
+            if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                pcs->pic_block_based_depth_refinement_level = 6;
+            } else if (pcs->coeff_lvl == HIGH_LVL) {
+                pcs->pic_block_based_depth_refinement_level = 10;
+            } else {
+                pcs->pic_block_based_depth_refinement_level = 8;
+            }
+        } else {
+            pcs->pic_block_based_depth_refinement_level = 10;
+        }
+    }
+
+    // r0-modulation
+    if (enc_mode <= ENC_M10) {
+        if (pcs->pic_block_based_depth_refinement_level && pcs->ppcs->r0_gen) {
+            double r0_tab[MAX_TEMPORAL_LAYERS] = {0.20, 0.30, 0.40, 0.50, 0.50, 0.50};
+            double r0_th                       = pcs->slice_type == I_SLICE ? 0.05 : r0_tab[pcs->temporal_layer_index];
+            if (pcs->ppcs->r0 < r0_th) {
+                pcs->pic_block_based_depth_refinement_level = MIN(pcs->pic_block_based_depth_refinement_level - 1, 8);
+            }
+        }
+    }
+    if (enc_mode <= ENC_M6) {
+        pcs->pic_lpd1_lvl = 0;
+    } else if (enc_mode <= ENC_M9) {
+        if (input_resolution <= INPUT_SIZE_360p_RANGE) {
+            pcs->pic_lpd1_lvl = is_not_last_layer ? 0 : 2;
+        } else if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+            pcs->pic_lpd1_lvl = is_base ? 0 : 2;
+        } else {
+            pcs->pic_lpd1_lvl = is_base ? 0 : 3;
+        }
+    } else if (enc_mode <= ENC_M10) {
+        if (input_resolution <= INPUT_SIZE_480p_RANGE) {
+            if (pcs->coeff_lvl == VLOW_LVL || pcs->coeff_lvl == LOW_LVL) {
+                pcs->pic_lpd1_lvl = is_base ? 0 : 3;
+            } else if (pcs->coeff_lvl == HIGH_LVL) {
+                pcs->pic_lpd1_lvl = is_base ? 0 : 5;
+            } else { // Regular
+                pcs->pic_lpd1_lvl = is_base ? 0 : 4;
+            }
+        } else {
+            pcs->pic_lpd1_lvl = is_base ? 0 : 5;
+        }
+    } else if (enc_mode <= ENC_M11) {
+        pcs->pic_lpd1_lvl = is_base ? 0 : 7;
+    } else {
+        pcs->pic_lpd1_lvl = is_islice ? 0 : is_base ? 3 : 7;
+    }
+    // Can only use light-PD1 under the following conditions
+    // There is another check before PD1 is called; pred_depth_only is not checked here, because some modes
+    // may force pred_depth_only at the light-pd1 detector
+    if (pcs->pic_lpd1_lvl &&
+        !(SVT_EFFECTIVE_HBD_MD(ppcs->hbd_md) == 0 && pcs->pic_disallow_4x4 == true && scs->super_block_size == 64)) {
+        pcs->pic_lpd1_lvl = 0;
+    }
+
+    pcs->lambda_weight = 0;
+    if (pcs->scs->static_config.tune == TUNE_IQ) {
+        // Adjust lambda weight towards more favorable still-picture performance (from 128 to 200),
+        // with gradual ramp-down for the lowest and highest QPs
+        // Lower QP cutoff: QP 18 = (QP) * 4
+        // Upper QP cutoff: QP 39 = (63 - QP) * 3
+        pcs->lambda_weight = CLIP3(0, 72, MIN(ppcs->picture_qp * 4, (63 - ppcs->picture_qp) * 3)) + 128;
+    } else { // Tune 0 to 2
+        if (!(enc_mode <= ENC_MR)) {
+            if (!is_islice && ppcs->picture_qp >= 62) {
+                pcs->lambda_weight = 300;
+            } else if (ppcs->picture_qp >= 56) {
+                pcs->lambda_weight = 175;
+            } else if (ppcs->picture_qp >= 16) {
+                pcs->lambda_weight = 150;
+            }
+        }
+    }
+    // Extended CRF range (63.25 - 70), increase lambda weight toward further bit saving
+    // Max lambda weight increase: 28 * 28 = 784
+    // The multiplier of "28" was derived empirically to allow a smooth bitrate decrease as
+    // CRF increases from 63.25 (extended_crf_qindex_offset = 1) to 70 (extended_crf_qindex_offset = 4 * 7)
+    if (scs->static_config.qp == MAX_QP_VALUE && scs->static_config.extended_crf_qindex_offset) {
+        if (pcs->lambda_weight == 0) {
+            pcs->lambda_weight = LAMBDA_WEIGHT_NEUTRAL;
+        }
+        pcs->lambda_weight += scs->static_config.extended_crf_qindex_offset * 28;
+    }
+
+    uint8_t dlf_level = 0;
+    if (pcs->scs->static_config.enable_dlf_flag && frm_hdr->allow_intrabc == 0) {
+        EncMode dlf_enc_mode = enc_mode;
+
+        if (pcs->scs->static_config.enable_dlf_flag == 2) {
+            // trade off more accurate deblocking for longer encode time
+            // use dlf_mode as if were being set for 3 presets lower
+            dlf_enc_mode = AOMMAX(ENC_MR, enc_mode - 3);
+        }
+
+        dlf_level = get_dlf_level_default(
+            pcs, dlf_enc_mode, is_not_last_layer, fast_decode, input_resolution, (pcs->temporal_layer_index == 0));
+    }
+    svt_aom_set_dlf_controls(pcs->ppcs, dlf_level);
+}
+
+// ==== SVT-AV1 md_config_process.c :623 - derive_intra_coeff_level (verbatim extract; do not edit) ====
+static void derive_intra_coeff_level(PictureControlSet* pcs) {
+    uint64_t cmplx = pcs->ppcs->pic_avg_variance / MAX(1, pcs->scs->static_config.qp);
+
+    uint64_t coeff_vlow_level_th = COEFF_LVL_INTRA_TH_0;
+    uint64_t coeff_low_level_th  = COEFF_LVL_INTRA_TH_1;
+    uint64_t coeff_high_level_th = COEFF_LVL_INTRA_TH_2;
+
+    if (pcs->ppcs->input_resolution == INPUT_SIZE_240p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.7);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.7);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.7);
+    } else if (pcs->ppcs->input_resolution <= INPUT_SIZE_480p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.3);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.3);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.3);
+    } else if (pcs->ppcs->input_resolution <= INPUT_SIZE_720p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.2);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.2);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.2);
+    }
+
+    pcs->coeff_lvl = NORMAL_LVL;
+    if (cmplx < coeff_vlow_level_th) {
+        pcs->coeff_lvl = VLOW_LVL;
+    } else if (cmplx < coeff_low_level_th) {
+        pcs->coeff_lvl = LOW_LVL;
+    } else if (cmplx > coeff_high_level_th) {
+        pcs->coeff_lvl = HIGH_LVL;
+    }
+}
+
+// ==== SVT-AV1 md_config_process.c :654 - derive_inter_coeff_level (verbatim extract; do not edit) ====
+static void derive_inter_coeff_level(PictureControlSet* pcs) {
+    uint64_t cmplx               = pcs->ppcs->norm_me_dist / MAX(1, pcs->scs->static_config.qp);
+    uint64_t coeff_vlow_level_th = COEFF_LVL_INTER_TH_0;
+    uint64_t coeff_low_level_th  = COEFF_LVL_INTER_TH_1;
+    uint64_t coeff_high_level_th = COEFF_LVL_INTER_TH_2;
+    if (pcs->ppcs->input_resolution == INPUT_SIZE_240p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.7);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.7);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.7);
+    } else if (pcs->ppcs->input_resolution <= INPUT_SIZE_480p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.3);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.3);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.3);
+    } else if (pcs->ppcs->input_resolution <= INPUT_SIZE_720p_RANGE) {
+        coeff_vlow_level_th = (uint64_t)((double)coeff_vlow_level_th * 1.2);
+        coeff_low_level_th  = (uint64_t)((double)coeff_low_level_th * 1.2);
+        coeff_high_level_th = (uint64_t)((double)coeff_high_level_th * 1.2);
+    }
+
+    pcs->coeff_lvl = NORMAL_LVL;
+    if (cmplx < coeff_vlow_level_th) {
+        pcs->coeff_lvl = VLOW_LVL;
+    } else if (cmplx < coeff_low_level_th) {
+        pcs->coeff_lvl = LOW_LVL;
+    } else if (cmplx > coeff_high_level_th) {
+        pcs->coeff_lvl = HIGH_LVL;
+    }
+}
+

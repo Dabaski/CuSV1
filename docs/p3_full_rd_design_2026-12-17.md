@@ -596,7 +596,8 @@ eob/uv txsize) live in `src/l6_pipeline/md_core.cpp` as `pipeline::mdc::`
 functions. `FlCtx`/`MdCand`/`MdCandBf` gained the consumed full-loop window
 (`md_core.h`); P3-4 drops the duplicate `kComponent*` definitions from
 `rd_cost.h` and includes `l16_rdo/full_loop.h` instead (the constants already
-lived at full_loop.h:85-90 since ea1300b; no move, no duplicate definitions).
+lived at `src/l16_rdo/full_loop.h:85-90` since ea1300b; no move, no duplicate
+definitions).
 `mdStage1`/`mdStage2`/
 `mdStage3` call `(ctx->fullLoopFn ? ctx->fullLoopFn : &fullLoopCore)`; the
 drivers never set `fullLoopFn`, so the P2 forced/search driver decision path is
@@ -1026,3 +1027,117 @@ hash rows are over the reference-extract bytes and the replay rows over the
 l7/bridge bytes. (4) No driver switch-over (P3-10): with the driver still
 forced-decision, the bridge now derives real tx-size/txfm-partition rates
 but no `.obu` consumes them; the 21 artifacts are unchanged.
+
+### P3-7b: default mode-decision-config composition + coeff-level derivation (2026-12-18)
+
+**Landed.** The OQ default mode-decision config composition
+`svt_aom_sig_deriv_mode_decision_config_default`
+(third_party/SVT-AV1/Source/Lib/Codec/enc_mode_config.c:8981-9557) and every
+helper it calls (the level getters `get_filter_intra_level_default`,
+`svt_aom_get_intra_mode_levels_default`, `get_inter_compound_level`,
+`svt_aom_get_chroma_level_default`, `svt_aom_get_inter_intra_level`,
+`svt_aom_get_obmc_level`, `svt_aom_get_nic_level_default`,
+`svt_aom_get_disallow_4x4_default`, `svt_aom_get_bypass_encdec_default`,
+`svt_aom_get_nsq_geom_level_default`, `svt_aom_get_nsq_search_level_default`;
+`mfmv_controls`, `set_cdf_controls`, `svt_aom_get_update_cdf_level_default`,
+`rtime_alloc_ec_ctx_array`, `set_pic_pd0_lvl_default`, the DLF trio
+`dlf_level_modulation` / `get_dlf_level_default` / `svt_aom_set_dlf_controls`)
+are extracted verbatim into `tools/golden_gen/svt_p3rd_gen.c` by
+`extract_p3rd.ps1` (`enc_mode_config.c` + `md_config_process.c` added to the
+file table: +1,328 lines, 399,046 -> 453,993 B / 6,752 -> 7,497 lines).
+`p3rd_shims.h` grows the reference pcs/ppcs/scs/frm_hdr walls + DlfCtrls /
+CdfControls / reference-object carriers + the config enum/constant set
+(+214 lines). The two coeff-level derivations `derive_intra_coeff_level` /
+`derive_inter_coeff_level` (md_config_process.c:623-683) are extracted too.
+
+**Oracle (Section 15).** `golden_p3rd` emits 154 rows (append-only;
+`expected_p3rd.txt` 44,628 -> 72,782 B / 412 -> 566 rows, first 44,628 B
+byte-identical, sha256 992BEB09BF98C941F58E01ABBBA66464E2F9C5B8273AA17991C1BA6324882223):
+- `mode_cfg` x118: `mode_cfg <case> <42 inputs> <61 outputs>` over a fixture
+  sweep covering enc_mode MR..M13, temporal layer 0/1/2, I/B slice, transition,
+  sc_class5, highest/ref, error-resilient, resolutions 240p..8K, picture_qp
+  10/15/16/55/56/61/62/63, extended-CRF offsets 1/2/4, tunes VQ/SSIM/IQ,
+  coeff_lvl, fast_decode 0/1/2, seq_qp_mod bands (40/44/46/47/57/61/62),
+  mfmv/tpl/r0 0.05/0.08/0.40 + the r0==r0_th boundary, ref-L0/L1 mfmv arms,
+  superres/resize, hp-mv thresholds 128/150/196, wm/hier axes,
+  depth-removal / block-based-refinement / lpd1 axes (incl. sb128,
+  sc_class5), DLF flag 0/1/2 + ref-skip modulation, ref-list pruning,
+  inter-intra / iic, intrabc (DLF skip) and segmentation (bypass override).
+- `coeff_lvl` x36: `coeff_lvl <case> <isIntra> <normMeDist> <picAvgVariance>
+  <qp> <inputResolution> <coeffLvl> <want>`; `want` is the enumerated bucket
+  from the reference thresholds (definitions.h:254-260 scaled 1.7/1.3/1.2 by
+  resolution); all 36 rows satisfy refLvl == want.
+
+**Port.** `src/l16_rdo/mode_config.{h,cpp}` gains `MdCfgPcs` (42 reference
+inputs), `MdCfgOut` (61 outputs), `deriveMdCfgDefault` (the default
+composition over the P3-10-used field set; reuses the landed EMC helpers
+getFilterIntraLevelDefault / getIntraModeLevelsDefault / getInterCompoundLevel /
+getChromaLevelDefault / getInterIntraLevel / getObmcLevel / getNicLevelDefault /
+getDisallow4x4Default / getBypassEncdecDefault / getNsqGeomLevelDefault /
+getNsqSearchLevelDefault / getUpdateCdfLevelDefault / setCdfCtrls / mfmvCtrls /
+setPicPd0LvlDefault / getDlfLevelDefault / setDlfCtrls), plus
+`deriveIntraCoeffLevel` / `deriveInterCoeffLevel`. +758 nb (mode_config.cpp
++600, mode_config.h +158). The rtc / allintra dispatchers and the remaining
+`md_config_process.c` kernel pieces (motion-field projection, cdef/qm/ibc)
+stay P4 scope (named gate; `set_global_motion_field` already landed P2-14a).
+
+**RED.** The replay `src/l16_rdo/tests/test_p3_7b_mode_cfg.cpp` was written
+against the new API; compiling it with `mode_config.{h,cpp}` at HEAD (the
+pre-slice tree) fails: `C2039: 'deriveIntraCoeffLevel': is not a member of
+'l16_rdo::mode_config'`, `C2039: 'MdCfgPcs': is not a member`, `C3861:
+'deriveInterCoeffLevel': identifier not found`, `C2737: 'got': const object
+must be initialized`, and `LNK2019: unresolved external symbol ...
+deriveMdCfgDefault / deriveIntraCoeffLevel / deriveInterCoeffLevel` +
+`LNK1120: 3 unresolved externals`. With the port present the first complete
+build failed only the hand-written readable pins (4 assertions: coeff_lvl row
+arity, and three guesses about the M3 cdf / M9 dlf rows); the 118 mode_cfg
+rows x 61 outputs and the 36 coeff_lvl rows replayed green from the first
+build.
+
+**GREEN.** P3-7b 4/4 cases / 7,656 assertions; l16 374/374 / 7,084,298
+assertions; l6 411/411 / 559,337 (the row-count case in
+test_p3_2b_txb.cpp updated: 22 tags, mode_cfg 118, coeff_lvl 36; P3-2b
+filter 6/6 / 882); full ctest 20/20 @ 375.93 s.
+
+**Mutations: 16/16 killed** (baseline 4 cases / 7,656): M1 rdoq ladder
+M10->M9 (7 failed); M2 cdf update level base->1 (52); M3 hp-mv `<` -> `<=`
+(1); M4 wm hier<=3 base 1->2 (1); M5 switchable drops the obmc arm (28);
+M6 txt ladder M10->M9 (7); M7 lambda qp>=16 -> >=17 (1); M8 nsq_search qp
+-> 0 (9); M9 depth-removal M1->M0 (49); M10 IQ lambda +128 -> +127 (2);
+M11 inter coeff HIGH `>` -> `>=` (1); M12 pme_subpel always 1 (116);
+M13 dlf enable_dlf_flag=2 shift -3 -> -2 (1); M14 r0-modulation `<` -> `<=`
+(2); M15 mfmv drops the ref-L0 arm (1); M16 mfmv drops the ref-L1 arm (1).
+A first M5 variant (drop `!error_resilient_mode` from allow_warped_motion)
+survived because the wm block already zeroes wm_level on error_resilient_mode
+(equivalent mutant; the gate is redundant by construction) and was replaced
+by the switchable-obmc mutation. Two fixture adjustments were driven by the
+sweep: the r0 == r0_th boundary (r0=0.40 at tl2) and enable_dlf_flag=2 at
+ENC_M12 (-3 -> M9 vs -2 -> M10 crosses the DLF ladder).
+
+**Guards.** GATE 920,805 B / 442 lines diff 0; expected_rdo 665,380 B / 6,586
+lines diff 0; expected_p2search 60,034 B / 665 diff 0; 21 `.obu` + 10 raws
+byte-identical.
+
+**Deviations / open items.**
+1. `svt_aom_update_stats` / `svt_aom_update_part_stats` (the P3-7b stats
+   half, now P3-7c) are NOT landed. Measured P3-10 need: the P3-10 switch-over
+   decides per block inside one 64x64 SB; the reference calls
+   `svt_aom_update_stats` only from `update_b`'s `update_se` tail after the
+   encode step (coding_loop.c:1729-1734) and `svt_aom_update_part_stats` only
+   from `svt_aom_encode_sb` (coding_loop.c:1849). The CDF rows they write are
+   consumed at the next SB/frame boundary (`ec_ctx_array` +
+   `svt_aom_estimate_*_rate`, enc_dec_process.c:2806-2905); the driver's
+   `md_rate_est_ctx` is the frame-start table and emission CDF adaptation is
+   the l7 writers' allow_update_cdf (three-way pinned). P3-10 therefore
+   consumes the config composition (this slice) + `sigDerivEncDec*` (landed)
+   + `av1LambdaAssignMd` (landed; now fed `lambda_weight`), not `update_stats`.
+   `update_b` already threads `pcs.updateStatsFn` and `updateCoeffCdf` is
+   landed; P3-7c binds the real function, adds the missing y_mode / cfl_* /
+   intrabc CDF families and `UpdatePartStatsFn` for `encode_sb`; it is
+   required for multi-SB / multi-frame CDF parity (P4-3/P4-6), not for the
+   P3-10 64x64 single-SB artifacts.
+2. rtc / allintra dispatchers not ported (P4).
+3. `scs->input_resolution` and `ppcs->input_resolution` are separate carrier
+   inputs; the oracle fixture sets both from one column (they are the same
+   resolution class in the encoder).
+4. `hbd_md` is the pinned 0 fold in the lpd1 gate (P4-10 hbd).

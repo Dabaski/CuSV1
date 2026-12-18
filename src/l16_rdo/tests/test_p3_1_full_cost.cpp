@@ -313,12 +313,13 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     // txb_comp, txb_upd), P3-3 Section 10 (ctxgen), P3-4 Section 11
     // (fl_recon_luma, fl_recon, fl_tx, fl_loop), P3-5 Section 12
     // (full_md_drl, full_md), P3-6 Section 13 (tx_dct_only, tx_start_end,
-    // full_tx) and P3-7 Section 14 (tx_cdf) to expected_p3rd.txt; this case
-    // pins its own four sections plus the appended row counts (the rows are
-    // pinned by test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen /
+    // full_tx), P3-7 Section 14 (tx_cdf) and P3-7b Section 15 (mode_cfg,
+    // coeff_lvl) to expected_p3rd.txt; this case pins its own four sections
+    // plus the appended row counts (the rows are pinned by
+    // test_p3_2_rd_dist / test_p3_2b_txb / test_p3_3_ctxgen /
     // test_p3_4_full_loop / test_p3_5_full_md / test_p3_6_full_tx /
-    // test_p3_7_tx_cdfs).
-    CHECK(rows.byTag.size() == 20);
+    // test_p3_7_tx_cdfs / test_p3_7b_mode_cfg).
+    CHECK(rows.byTag.size() == 22);
     CHECK(rows.byTag["full_md_drl"].size() == 12);
     CHECK(rows.byTag["full_md"].size() == 19);
     CHECK(rows.byTag["fl_recon_luma"].size() == 5);
@@ -339,6 +340,8 @@ TEST_CASE("P3-1 expected_p3rd.txt row counts and the reference TX domain constan
     CHECK(rows.byTag["tx_start_end"].size() == 19);
     CHECK(rows.byTag["full_tx"].size() == 27);
     CHECK(rows.byTag["tx_cdf"].size() == 4);
+    CHECK(rows.byTag["mode_cfg"].size() == 118);
+    CHECK(rows.byTag["coeff_lvl"].size() == 36);
     // Reference enum: TX_4X4..TX_64X64, TX_4X8=5 -> TX_SIZES=5; MAX_TX_CATS
     // 4; TXFM_PARTITION_CONTEXTS (5-1)*6-3 = 21 (definitions.h:975/:407/:1353).
     CHECK(L16_TX_SIZES == 5);

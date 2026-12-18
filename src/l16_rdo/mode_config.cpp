@@ -8764,5 +8764,605 @@ void mfmvCtrls(MfmvPcs& pcs, std::uint8_t mfmvLevel) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// P3-7b: derive_intra_coeff_level (md_config_process.c:623-653) /
+// derive_inter_coeff_level (:654-683) and the P3-10-used default mode-decision
+// configuration composition (enc_mode_config.c:8981-9557). Oracle:
+// golden_p3rd Section 15 `coeff_lvl` / `mode_cfg`.
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr std::uint8_t kSwitchableFilter = 4;  // definitions.h:818-827 (SWITCHABLE)
+constexpr std::uint8_t kEighttapRegular = 0;   // definitions.h:818-827 (EIGHTTAP_REGULAR)
+constexpr std::uint8_t kTxModeLargest = 0;     // definitions.h:1008-1013 (TX_MODE_LARGEST)
+constexpr std::uint8_t kTxModeSelect = 1;      // definitions.h:1008-1013 (TX_MODE_SELECT)
+constexpr std::uint16_t kLambdaWeightNeutral = 128;  // definitions.h:1647
+constexpr std::uint8_t kHighPrecisionMvQthresh0 = 128;  // definitions.h:76
+constexpr std::uint8_t kHighPrecisionMvQthresh1 = 196;  // definitions.h:77
+constexpr std::int16_t kHighPrecisionRefPercTh = 50;    // definitions.h:78
+constexpr std::uint64_t kCoeffLvlIntraTh[3] = {25, 50, 150};       // definitions.h:254-256
+constexpr std::uint64_t kCoeffLvlInterTh[3] = {5833 / 96, 5833 / 48, 16666 / 48};  // :258-260
+
+std::uint64_t coeffLvlThreshold(std::uint64_t base, std::uint8_t inputResolution) {
+    if (inputResolution == INPUT_SIZE_240p_RANGE) {
+        return static_cast<std::uint64_t>((double)base * 1.7);
+    }
+    if (inputResolution <= INPUT_SIZE_480p_RANGE) {
+        return static_cast<std::uint64_t>((double)base * 1.3);
+    }
+    if (inputResolution <= INPUT_SIZE_720p_RANGE) {
+        return static_cast<std::uint64_t>((double)base * 1.2);
+    }
+    return base;
+}
+}  // namespace
+
+std::uint8_t deriveIntraCoeffLevel(std::uint32_t picAvgVariance, std::uint32_t qp,
+                                   std::uint8_t inputResolution) {
+    const std::uint64_t cmplx = (std::uint64_t)picAvgVariance / std::max<std::uint32_t>(1, qp);
+    const std::uint64_t th0   = coeffLvlThreshold(kCoeffLvlIntraTh[0], inputResolution);
+    const std::uint64_t th1   = coeffLvlThreshold(kCoeffLvlIntraTh[1], inputResolution);
+    const std::uint64_t th2   = coeffLvlThreshold(kCoeffLvlIntraTh[2], inputResolution);
+    std::uint8_t        lvl   = NORMAL_LVL;
+    if (cmplx < th0) {
+        lvl = VLOW_LVL;
+    } else if (cmplx < th1) {
+        lvl = LOW_LVL;
+    } else if (cmplx > th2) {
+        lvl = HIGH_LVL;
+    }
+    return lvl;
+}
+
+std::uint8_t deriveInterCoeffLevel(std::uint64_t normMeDist, std::uint32_t qp,
+                                   std::uint8_t inputResolution) {
+    const std::uint64_t cmplx = normMeDist / std::max<std::uint32_t>(1, qp);
+    const std::uint64_t th0   = coeffLvlThreshold(kCoeffLvlInterTh[0], inputResolution);
+    const std::uint64_t th1   = coeffLvlThreshold(kCoeffLvlInterTh[1], inputResolution);
+    const std::uint64_t th2   = coeffLvlThreshold(kCoeffLvlInterTh[2], inputResolution);
+    std::uint8_t        lvl   = NORMAL_LVL;
+    if (cmplx < th0) {
+        lvl = VLOW_LVL;
+    } else if (cmplx < th1) {
+        lvl = LOW_LVL;
+    } else if (cmplx > th2) {
+        lvl = HIGH_LVL;
+    }
+    return lvl;
+}
+
+void deriveMdCfgDefault(const MdCfgPcs& in, MdCfgOut* out) {
+    const EncMode      encMode           = in.encMode;
+    const std::uint8_t isBase            = in.temporalLayerIndex == 0 ? 1 : 0;
+    const std::uint8_t isLayer1          = in.temporalLayerIndex == 1 ? 1 : 0;
+    const bool         isISlice          = in.isISlice;
+    const bool         transitionPresent = in.transitionPresent;
+    const bool         isNotLastLayer    = !in.isHighestLayer;
+    const std::uint32_t sqQp             = in.qp;
+
+    // MFMV
+    std::uint8_t mfmvLevel = 0;
+    if (isISlice || !in.mfmvEnabled || in.errorResilientMode) {
+        mfmvLevel = 0;
+    } else {
+        if (in.fastDecode == 0 || in.inputResolution <= INPUT_SIZE_360p_RANGE) {
+            if (encMode <= ENC_MR) {
+                mfmvLevel = 1;
+            } else if (encMode <= ENC_M8) {
+                mfmvLevel = (in.inputResolution <= INPUT_SIZE_360p_RANGE) ? 1 : 2;
+            } else {
+                mfmvLevel = (in.inputResolution <= INPUT_SIZE_360p_RANGE) ? 1 : 4;
+            }
+        } else {
+            mfmvLevel = 4;
+        }
+    }
+    MfmvPcs mp{};
+    mp.isBase           = isBase != 0;
+    mp.scsTpl           = in.tpl;
+    mp.r0Gen            = in.r0Gen;
+    mp.r0               = in.r0;
+    mp.isISlice         = isISlice;
+    mp.isBSlice         = !isISlice;  // slice_type == B_SLICE (P3 cells: B or I)
+    mp.refList1CountTry = in.refList1CountTry;
+    mp.refL0MfmvUsed    = in.refL0MfmvUsed;
+    mp.refL1MfmvUsed    = in.refL1MfmvUsed;
+    mfmvCtrls(mp, mfmvLevel);
+    out->useRefFrameMvs = mp.useRefFrameMvs;
+
+    // Set RDOQ level / coeff shaving / rate-est / CDF controls
+    out->rdoqLevel          = encMode <= ENC_M10 ? 1 : 2;
+    out->coeffShavingLevel  = 0;
+    out->rateEstLevel       = 1;
+    const std::uint8_t updateCdfLevel = getUpdateCdfLevelDefault(encMode, isISlice, isBase);
+    CdfSetPcs          cdfPcs{};
+    cdfPcs.isISlice     = isISlice;
+    cdfPcs.rateEstLevel = out->rateEstLevel;
+    cdfPcs.rdoqLevel    = out->rdoqLevel;
+    out->cdfCtrl        = CdfCtrls{};
+    setCdfCtrls(out->cdfCtrl, cdfPcs, updateCdfLevel);
+
+    out->picFilterIntraLevel = getFilterIntraLevelDefault(encMode);
+    out->useAccuratePartCtx  = encMode <= ENC_M8;
+
+    // allow_high_precision_mv (enc_mode_config.c:9042-9046)
+    out->allowHighPrecisionMv =
+        (in.baseQIdx < kHighPrecisionMvQthresh0 ||
+         (in.refHpPercentage > kHighPrecisionRefPercTh &&
+          in.baseQIdx < kHighPrecisionMvQthresh1)) &&
+        in.scsInputResolution <= INPUT_SIZE_480p_RANGE;
+
+    // Set Warped Motion level and enabled flag
+    out->wmLevel = 0;
+    if (in.frameType == KEY_FRAME || in.frameType == INTRA_ONLY_FRAME || in.errorResilientMode ||
+        in.frameSuperresEnabled || in.frameResizeEnabled) {
+        out->wmLevel = 0;
+    } else {
+        if (encMode <= ENC_M1) {
+            out->wmLevel = 1;
+        } else if (encMode <= ENC_M3) {
+            if (in.hierarchicalLevels <= 3) {
+                out->wmLevel = isBase ? 1 : 3;
+            } else {
+                out->wmLevel = (isBase || isLayer1) ? 2 : 3;
+            }
+        } else if (encMode <= ENC_M9) {
+            if (in.inputResolution <= INPUT_SIZE_720p_RANGE) {
+                out->wmLevel = isBase ? 3 : 0;
+            } else {
+                out->wmLevel = isBase ? 4 : 0;
+            }
+        } else if (encMode <= ENC_M11) {
+            out->wmLevel = isBase ? 4 : 0;
+        } else {
+            out->wmLevel = 0;
+        }
+    }
+    if (in.hierarchicalLevels <= 2) {
+        out->wmLevel = encMode <= ENC_M6 ? out->wmLevel : 0;
+    }
+    if (encMode <= ENC_M7 && in.seqQpMod) {
+        if (sqQp > 55 && (in.seqQpMod == 1 || in.seqQpMod == 2)) {
+            out->wmLevel = out->wmLevel == 1 ? out->wmLevel
+                         : out->wmLevel == 0 ? kMaxWarpLvl
+                                             : (std::uint8_t)(out->wmLevel - 1);
+        }
+    }
+    const bool enableWm        = out->wmLevel != 0;
+    out->allowWarpedMotion     = enableWm && !(in.frameType == KEY_FRAME || in.frameType == INTRA_ONLY_FRAME) &&
+                             !in.errorResilientMode && !in.frameSuperresEnabled && in.resizeMode == RESIZE_NONE;
+    out->isMotionModeSwitchable = out->allowWarpedMotion;
+    out->picObmcLevel          = getObmcLevel(encMode, sqQp, in.seqQpMod);
+    out->isMotionModeSwitchable = out->isMotionModeSwitchable || (out->picObmcLevel != 0);
+
+    out->approxInterRate = encMode <= ENC_M9 ? 0 : 1;
+
+    if (isISlice || transitionPresent) {
+        out->skipIntra = false;
+    } else if (encMode <= ENC_M1) {
+        out->skipIntra = false;
+    } else {
+        out->skipIntra = (in.isRef || in.refIntraPercentage > 50) ? false : true;
+    }
+
+    std::uint32_t intraLevel = 0;
+    std::uint32_t distLevel  = 0;
+    getIntraModeLevelsDefault(encMode, isISlice, isBase != 0, transitionPresent ? 1 : 0, &intraLevel,
+                              &distLevel);
+    out->intraLevel             = static_cast<std::uint8_t>(intraLevel);
+    out->distBasedAngIntraLevel = static_cast<std::uint8_t>(distLevel);
+
+    out->candReductionLevel = 0;
+    if (isISlice) {
+        out->candReductionLevel = 0;
+    } else if (encMode <= ENC_MR) {
+        out->candReductionLevel = 0;
+    } else if (encMode <= ENC_M2) {
+        out->candReductionLevel = isBase ? 0 : 1;
+    } else if (encMode <= ENC_M7) {
+        out->candReductionLevel = 1;
+    } else {
+        out->candReductionLevel = 2;
+    }
+    if (in.rcStatGenPassMode) {
+        out->candReductionLevel = 6;
+    }
+
+    out->txtLevel = 0;
+    if (encMode <= ENC_MR) {
+        out->txtLevel = isBase ? 2 : 3;
+    } else if (encMode <= ENC_M2) {
+        out->txtLevel = isBase ? 2 : 5;
+    } else if (encMode <= ENC_M10) {
+        out->txtLevel = isBase ? 7 : 9;
+    } else if (encMode <= ENC_M11) {
+        out->txtLevel = 10;
+    } else {
+        out->txtLevel = 0;
+    }
+    out->txShortcutLevel = 0;
+    if (encMode <= ENC_M2) {
+        out->txShortcutLevel = 0;
+    } else if (encMode <= ENC_M10) {
+        out->txShortcutLevel = isBase ? 0 : 1;
+    } else {
+        out->txShortcutLevel = isISlice ? 1 : 3;
+    }
+    out->pd0CostBiasWeight = 0;
+
+    out->interpolationSearchLevel = 0;
+    if (encMode <= ENC_MR) {
+        out->interpolationSearchLevel = 2;
+    } else if (encMode <= ENC_M8) {
+        out->interpolationSearchLevel = 4;
+    } else {
+        out->interpolationSearchLevel = 4;
+        if (!isBase) {
+            static const std::uint8_t th[INPUT_SIZE_COUNT] = {100, 100, 85, 50, 30, 30, 30};
+            if (in.refSkipPercentage > th[in.inputResolution]) {
+                out->interpolationSearchLevel = 0;
+            }
+        }
+    }
+    out->interpolationFilter =
+        out->interpolationSearchLevel ? kSwitchableFilter : kEighttapRegular;
+
+    out->chromaLevel = getChromaLevelDefault(encMode, isISlice);
+
+    out->cflLevel = 0;
+    if (encMode <= ENC_M1) {
+        out->cflLevel = 1;
+    } else if (encMode <= ENC_M9) {
+        out->cflLevel = isBase ? 2 : 0;
+    } else if (encMode <= ENC_M10) {
+        out->cflLevel = isISlice ? 2 : 0;
+    } else {
+        out->cflLevel = 0;
+    }
+
+    if (encMode <= ENC_MR) {
+        out->newNearestNearCombInjection = 1;
+    } else if (encMode <= ENC_M1) {
+        out->newNearestNearCombInjection = isBase ? 2 : 0;
+    } else {
+        out->newNearestNearCombInjection = 0;
+    }
+    out->unipred3x3Injection = encMode <= ENC_MR ? 1 : 0;
+    if (encMode <= ENC_M0) {
+        out->bipred3x3Injection = 1;
+    } else if (encMode <= ENC_M1) {
+        out->bipred3x3Injection = 2;
+    } else {
+        out->bipred3x3Injection = 0;
+    }
+    out->interCompoundMode = getInterCompoundLevel(encMode);
+
+    if (in.refList0CountTry > 1 || in.refList1CountTry > 1) {
+        if (encMode <= ENC_MR) {
+            out->distBasedRefPruning = 0;
+        } else if (encMode <= ENC_M2) {
+            out->distBasedRefPruning = isBase ? 1 : 5;
+        } else if (encMode <= ENC_M8) {
+            out->distBasedRefPruning = isBase ? 2 : 5;
+        } else if (encMode <= ENC_M11) {
+            out->distBasedRefPruning = isBase ? 2 : 5;
+        } else {
+            out->distBasedRefPruning = 8;
+        }
+    } else {
+        out->distBasedRefPruning = 0;
+    }
+
+    out->spatialSseFullLoopLevel = encMode <= ENC_M2 ? 1 : 3;
+
+    out->nsqGeomLevel = getNsqGeomLevelDefault(encMode, in.coeffLvl);
+    NsqSearchLvlPcs nsp{};
+    nsp.isBase             = isBase != 0;
+    nsp.r0Gen              = in.r0Gen;
+    nsp.isISlice           = isISlice;
+    nsp.r0                 = in.r0;
+    nsp.temporalLayerIndex = in.temporalLayerIndex;
+    nsp.seqQpMod           = in.seqQpMod;
+    out->nsqSearchLevel    = getNsqSearchLevelDefault(encMode, nsp, in.coeffLvl, in.qp);
+
+    if (!isISlice && in.enableInterintraCompound) {
+        out->interIntraLevel = getInterIntraLevel(encMode, transitionPresent ? 1 : 0);
+    } else {
+        out->interIntraLevel = 0;
+    }
+
+    std::uint8_t txsLevel = 0;
+    if (encMode <= ENC_M1) {
+        txsLevel = 2;
+    } else if (encMode <= ENC_M8) {
+        txsLevel = isBase ? 3 : 0;
+    } else if (encMode <= ENC_M9) {
+        txsLevel = isBase ? 4 : 0;
+    } else {
+        txsLevel = 0;
+    }
+    if (txsLevel && in.seqQpMod) {
+        if (sqQp > 58 && (in.seqQpMod == 1 || in.seqQpMod == 2)) {
+            txsLevel = txsLevel == 1 ? txsLevel : (std::uint8_t)(txsLevel - 1);
+        }
+    }
+    out->txsLevel = txsLevel;
+    out->txMode   = txsLevel ? kTxModeSelect : kTxModeLargest;
+
+    out->nicLevel = getNicLevelDefault(encMode, isBase);
+
+    out->mdSqMvSearchLevel  = 0;
+    out->mdNsqMvSearchLevel = 2;
+    if (encMode <= ENC_MR) {
+        out->mdPmeLevel = 1;
+    } else if (encMode <= ENC_M0) {
+        out->mdPmeLevel = 2;
+    } else if (encMode <= ENC_M5) {
+        out->mdPmeLevel = 3;
+    } else if (encMode <= ENC_M9) {
+        out->mdPmeLevel = 4;
+    } else {
+        out->mdPmeLevel = 0;
+    }
+    if (encMode <= ENC_M2) {
+        out->meSubpelLevel = 1;
+    } else if (encMode <= ENC_M8) {
+        out->meSubpelLevel = 4;
+    } else if (encMode <= ENC_M11) {
+        out->meSubpelLevel = 5;
+    } else {
+        out->meSubpelLevel = 6;
+    }
+    out->pmeSubpelLevel = encMode <= ENC_MR ? 1 : 2;
+
+    out->mds0Level = 0;
+    if (encMode <= ENC_M2) {
+        out->mds0Level = 0;
+    } else if (encMode <= ENC_M5) {
+        out->mds0Level = isBase ? 0 : 1;
+    } else if (encMode <= ENC_M10) {
+        out->mds0Level = isISlice ? 0 : 2;
+    } else {
+        out->mds0Level = 2;
+    }
+    out->picDisallow4x4 = getDisallow4x4Default(encMode);
+
+    if (!in.segmentationEnabled) {
+        out->picBypassEncdec = getBypassEncdecDefault(encMode, in.encoderBitDepth) != 0;
+    } else {
+        out->picBypassEncdec = false;
+    }
+
+    // set_pic_pd0_lvl_default
+    PicPd0Pcs pd0{};
+    pd0.temporalLayerIndex = in.temporalLayerIndex;
+    pd0.isISlice           = isISlice;
+    pd0.transitionPresent  = transitionPresent ? 1 : 0;
+    pd0.coeffLvl           = in.coeffLvl;
+    pd0.inputResolution    = in.inputResolution;
+    pd0.seqQpMod           = in.seqQpMod;
+    pd0.qp                 = in.qp;
+    pd0.superBlockSize     = in.superBlockSize;
+    pd0.isBase             = false;
+    pd0.picPd0Lvl          = 0;
+    setPicPd0LvlDefault(pd0, encMode);
+    out->picPd0Lvl = pd0.picPd0Lvl;
+
+    // depth_removal_level_controls
+    if (transitionPresent) {
+        out->picDepthRemovalLevel = 0;
+    } else if (in.scClass5) {
+        if (encMode <= ENC_M6) {
+            out->picDepthRemovalLevel = isBase ? 0 : 3;
+        } else if (encMode <= ENC_M9) {
+            out->picDepthRemovalLevel = isBase ? 0 : 6;
+        } else {
+            out->picDepthRemovalLevel = isBase ? 5 : 14;
+        }
+    } else {
+        if (encMode <= ENC_M1) {
+            out->picDepthRemovalLevel = 0;
+        } else if (encMode <= ENC_M5) {
+            if (in.inputResolution <= INPUT_SIZE_360p_RANGE) {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 1 : 2;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 3 : 5;
+                } else {
+                    out->picDepthRemovalLevel = isBase ? 3 : 4;
+                }
+            } else if (in.inputResolution <= INPUT_SIZE_480p_RANGE) {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 1 : 2;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 3 : 6;
+                } else {
+                    out->picDepthRemovalLevel = isBase ? 3 : 5;
+                }
+            } else {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 1 : 3;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 4 : 8;
+                } else {
+                    out->picDepthRemovalLevel = isBase ? 4 : 7;
+                }
+            }
+        } else if (encMode <= ENC_M9) {
+            if (in.inputResolution <= INPUT_SIZE_360p_RANGE) {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = 5;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 5 : 6;
+                } else {
+                    out->picDepthRemovalLevel = 5;
+                }
+            } else if (in.inputResolution <= INPUT_SIZE_480p_RANGE) {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = 6;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 6 : 7;
+                } else {
+                    out->picDepthRemovalLevel = 6;
+                }
+            } else {
+                if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 6 : 8;
+                } else if (in.coeffLvl == HIGH_LVL) {
+                    out->picDepthRemovalLevel = isBase ? 6 : 11;
+                } else {
+                    out->picDepthRemovalLevel = isBase ? 6 : 9;
+                }
+            }
+        } else {
+            if (in.inputResolution <= INPUT_SIZE_360p_RANGE) {
+                out->picDepthRemovalLevel = 7;
+            } else if (in.inputResolution <= INPUT_SIZE_480p_RANGE) {
+                out->picDepthRemovalLevel = isBase ? 9 : 11;
+            } else {
+                out->picDepthRemovalLevel = isBase ? 9 : 14;
+            }
+        }
+    }
+
+    // block_based_depth_refinement_level
+    if (in.scClass5) {
+        if (encMode <= ENC_M2) {
+            out->picBlockBasedDepthRefinementLevel = 0;
+        } else if (encMode <= ENC_M3) {
+            out->picBlockBasedDepthRefinementLevel = isISlice ? 0 : 1;
+        } else if (encMode <= ENC_M4) {
+            out->picBlockBasedDepthRefinementLevel = 1;
+        } else if (encMode <= ENC_M5) {
+            out->picBlockBasedDepthRefinementLevel = isISlice ? 1 : 4;
+        } else if (encMode <= ENC_M6) {
+            out->picBlockBasedDepthRefinementLevel = 4;
+        } else if (encMode <= ENC_M8) {
+            out->picBlockBasedDepthRefinementLevel = 6;
+        } else if (encMode <= ENC_M9) {
+            out->picBlockBasedDepthRefinementLevel = 7;
+        } else {
+            out->picBlockBasedDepthRefinementLevel = 9;
+        }
+    } else {
+        if (encMode <= ENC_M0) {
+            out->picBlockBasedDepthRefinementLevel = 0;
+        } else if (encMode <= ENC_M3) {
+            if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                out->picBlockBasedDepthRefinementLevel = 2;
+            } else {
+                out->picBlockBasedDepthRefinementLevel = 3;
+            }
+        } else if (encMode <= ENC_M6) {
+            if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                out->picBlockBasedDepthRefinementLevel = 5;
+            } else if (in.coeffLvl == HIGH_LVL) {
+                out->picBlockBasedDepthRefinementLevel = 7;
+            } else {
+                out->picBlockBasedDepthRefinementLevel = 6;
+            }
+        } else if (encMode <= ENC_M7) {
+            if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                out->picBlockBasedDepthRefinementLevel = 6;
+            } else if (in.coeffLvl == HIGH_LVL) {
+                out->picBlockBasedDepthRefinementLevel = 10;
+            } else {
+                out->picBlockBasedDepthRefinementLevel = 8;
+            }
+        } else {
+            out->picBlockBasedDepthRefinementLevel = 10;
+        }
+    }
+    // r0-modulation
+    if (encMode <= ENC_M10) {
+        if (out->picBlockBasedDepthRefinementLevel && in.r0Gen) {
+            static const double r0Tab[kMaxTemporalLayers] = {0.20, 0.30, 0.40, 0.50, 0.50, 0.50};
+            const double r0Th = in.isISlice ? 0.05 : r0Tab[in.temporalLayerIndex];
+            if (in.r0 < r0Th) {
+                const int v = (int)out->picBlockBasedDepthRefinementLevel - 1;
+                out->picBlockBasedDepthRefinementLevel = (std::uint8_t)(v < 8 ? v : 8);
+            }
+        }
+    }
+
+    // lpd1 level
+    if (encMode <= ENC_M6) {
+        out->picLpd1Lvl = 0;
+    } else if (encMode <= ENC_M9) {
+        if (in.inputResolution <= INPUT_SIZE_360p_RANGE) {
+            out->picLpd1Lvl = isNotLastLayer ? 0 : 2;
+        } else if (in.inputResolution <= INPUT_SIZE_480p_RANGE) {
+            out->picLpd1Lvl = isBase ? 0 : 2;
+        } else {
+            out->picLpd1Lvl = isBase ? 0 : 3;
+        }
+    } else if (encMode <= ENC_M10) {
+        if (in.inputResolution <= INPUT_SIZE_480p_RANGE) {
+            if (in.coeffLvl == VLOW_LVL || in.coeffLvl == LOW_LVL) {
+                out->picLpd1Lvl = isBase ? 0 : 3;
+            } else if (in.coeffLvl == HIGH_LVL) {
+                out->picLpd1Lvl = isBase ? 0 : 5;
+            } else {  // Regular
+                out->picLpd1Lvl = isBase ? 0 : 4;
+            }
+        } else {
+            out->picLpd1Lvl = isBase ? 0 : 5;
+        }
+    } else if (encMode <= ENC_M11) {
+        out->picLpd1Lvl = isBase ? 0 : 7;
+    } else {
+        out->picLpd1Lvl = isISlice ? 0 : isBase ? 3 : 7;
+    }
+    if (out->picLpd1Lvl && !(0 /* hbd_md: the port's 8-bit fold */ == 0 && out->picDisallow4x4 &&
+                             in.superBlockSize == 64)) {
+        out->picLpd1Lvl = 0;
+    }
+
+    // lambda_weight
+    out->lambdaWeight = 0;
+    if (in.tune == TUNE_IQ) {
+        const std::uint32_t a = in.pictureQp * 4;
+        const std::uint32_t b = (63 - in.pictureQp) * 3;
+        std::uint32_t       m = a < b ? a : b;
+        if (m > 72) {
+            m = 72;
+        }
+        out->lambdaWeight = static_cast<std::uint16_t>(m + 128);
+    } else {
+        if (!(encMode <= ENC_MR)) {
+            if (!isISlice && in.pictureQp >= 62) {
+                out->lambdaWeight = 300;
+            } else if (in.pictureQp >= 56) {
+                out->lambdaWeight = 175;
+            } else if (in.pictureQp >= 16) {
+                out->lambdaWeight = 150;
+            }
+        }
+    }
+    if (in.qp == kMaxQpValue && in.extendedCrfQindexOffset) {
+        if (out->lambdaWeight == 0) {
+            out->lambdaWeight = static_cast<std::uint16_t>(kLambdaWeightNeutral);
+        }
+        out->lambdaWeight =
+            static_cast<std::uint16_t>(out->lambdaWeight + in.extendedCrfQindexOffset * 28);
+    }
+
+    // DLF controls
+    std::uint8_t dlfLevel = 0;
+    if (in.enableDlfFlag && !in.allowIntrabc) {
+        EncMode dlfEncMode = encMode;
+        if (in.enableDlfFlag == 2) {
+            dlfEncMode = static_cast<EncMode>(std::max<int>(ENC_MR, (int)encMode - 3));
+        }
+        DlfPcs dlfPcs{};
+        dlfPcs.refSkipPercentage = in.refSkipPercentage;
+        dlfPcs.coeffLvl          = in.coeffLvl;
+        dlfLevel = getDlfLevelDefault(dlfPcs, dlfEncMode, isNotLastLayer ? 1 : 0, in.fastDecode,
+                                      in.inputResolution, in.temporalLayerIndex == 0);
+    }
+    out->dlfCtrls = DlfCtrls{};
+    setDlfCtrls(out->dlfCtrls, dlfLevel);
+}
+
 }  // namespace mode_config
 }  // namespace l16_rdo

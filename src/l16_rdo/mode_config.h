@@ -2286,5 +2286,163 @@ struct MfmvPcs {
 // nothing but the leading use_ref_frame_mvs = 0 (:8940) (documented).
 void mfmvCtrls(MfmvPcs& pcs, std::uint8_t mfmvLevel);
 
+// ---------------------------------------------------------------------------
+// P3-7b: the OQ default mode-decision-config composition
+// (svt_aom_sig_deriv_mode_decision_config_default, enc_mode_config.c:8981-9557)
+// plus the two coefficient-level derivations it consumes
+// (derive_intra_coeff_level / derive_inter_coeff_level,
+// md_config_process.c:623-683).
+//
+// This is the P3-10-used subset of the frame-level dispatcher: every field
+// the inter full-RD driver consumes (through the landed
+// sigDerivEncDecCommon / sigDerivEncDecDefault setters and
+// av1LambdaAssignMd), plus the frame-header fields they gate on and the
+// DLF controls. The oracle (golden_p3rd Section 15 `mode_cfg`) runs the
+// whole reference dispatcher and emits the 61 fields below; the port's
+// deriveMdCfgDefault reproduces exactly those. Reference
+// rtc/allintra dispatchers are P4 scope (the P3-10 OQ inter cell runs the
+// default composition); named gate.
+// ---------------------------------------------------------------------------
+// FrameType (definitions.h:1585-1591, verbatim).
+enum FrameType {
+    KEY_FRAME = 0,
+    INTER_FRAME = 1,
+    INTRA_ONLY_FRAME = 2,
+    S_FRAME = 3,
+};
+// Tune (definitions.h:1863-1869, verbatim).
+enum Tune {
+    TUNE_VQ = 0,
+    TUNE_PSNR = 1,
+    TUNE_SSIM = 2,
+    TUNE_IQ = 3,
+    TUNE_MS_SSIM = 4,
+    TUNE_VMAF = 5,
+};
+// RESIZE_MODE (EbSvtAv1Enc.h:124-131, verbatim).
+enum ResizeMode {
+    RESIZE_NONE = 0,
+    RESIZE_FIXED = 1,
+    RESIZE_RANDOM = 2,
+    RESIZE_DYNAMIC = 3,
+    RESIZE_RANDOM_ACCESS = 4,
+};
+
+// The read wall of the default composition (fields carry their reference
+// names/sites; ppcs->input_resolution and scs->input_resolution are both
+// carried because the reference reads both).
+struct MdCfgPcs {
+    EncMode encMode;                    // pcs->enc_mode
+    bool isISlice;                      // pcs->slice_type == I_SLICE
+    std::uint8_t temporalLayerIndex;    // pcs/ppcs->temporal_layer_index
+    ResolutionRange inputResolution;    // ppcs->input_resolution
+    ResolutionRange scsInputResolution; // scs->input_resolution
+    std::uint32_t pictureQp;            // ppcs->picture_qp
+    std::uint8_t scClass5;              // ppcs->sc_class5
+    std::uint8_t hierarchicalLevels;    // ppcs->hierarchical_levels
+    bool transitionPresent;             // ppcs->transition_present == 1
+    bool isHighestLayer;                // ppcs->is_highest_layer
+    bool isRef;                         // ppcs->is_ref
+    FrameType frameType;                // frm_hdr->frame_type
+    bool errorResilientMode;            // frm_hdr->error_resilient_mode
+    bool segmentationEnabled;           // frm_hdr->segmentation_params.segmentation_enabled
+    bool allowIntrabc;                  // frm_hdr->allow_intrabc
+    std::uint8_t baseQIdx;              // quantization_params.base_q_idx
+    std::int16_t refHpPercentage;       // pcs->ref_hp_percentage
+    std::uint8_t refIntraPercentage;    // pcs->ref_intra_percentage
+    std::uint8_t refSkipPercentage;     // pcs->ref_skip_percentage
+    std::uint8_t coeffLvl;              // pcs->coeff_lvl (InputCoeffLvl)
+    std::uint8_t fastDecode;            // scs->static_config.fast_decode
+    std::uint32_t qp;                   // scs->static_config.qp
+    std::uint8_t encoderBitDepth;       // scs->static_config.encoder_bit_depth
+    std::uint8_t resizeMode;            // scs->static_config.resize_mode
+    std::uint8_t tune;                  // scs->static_config.tune
+    std::uint8_t extendedCrfQindexOffset;  // scs->static_config.extended_crf_qindex_offset
+    std::uint8_t enableDlfFlag;         // scs->static_config.enable_dlf_flag
+    bool mfmvEnabled;                   // scs->mfmv_enabled
+    std::uint8_t rcStatGenPassMode;     // scs->rc_stat_gen_pass_mode
+    std::uint8_t seqQpMod;              // scs->seq_qp_mod
+    std::uint32_t superBlockSize;       // scs->super_block_size
+    bool tpl;                           // scs->tpl
+    bool enableInterintraCompound;      // scs->seq_header.enable_interintra_compound
+    std::uint8_t refList0CountTry;      // ppcs->ref_list0_count_try
+    std::uint8_t refList1CountTry;      // ppcs->ref_list1_count_try
+    bool r0Gen;                         // ppcs->r0_gen
+    double r0;                          // ppcs->r0
+    bool frameSuperresEnabled;          // ppcs->frame_superres_enabled
+    bool frameResizeEnabled;            // ppcs->frame_resize_enabled
+    std::uint16_t pictureSbWidth;       // ppcs->picture_sb_width
+    std::uint16_t pictureSbHeight;      // ppcs->picture_sb_height
+    bool refL0MfmvUsed;                 // ref_obj_l0->is_mfmv_used
+    bool refL1MfmvUsed;                 // ref_obj_l1->is_mfmv_used
+};
+
+// The written wall of the default composition (the same 61 fields the oracle
+// emits; order is the golden row order, mirrored in test_p3_7b_mode_cfg.cpp).
+struct MdCfgOut {
+    std::uint8_t rdoqLevel;
+    std::uint8_t coeffShavingLevel;
+    std::uint8_t rateEstLevel;
+    CdfCtrls cdfCtrl;
+    std::uint8_t picFilterIntraLevel;
+    bool allowHighPrecisionMv;
+    std::uint8_t wmLevel;
+    bool allowWarpedMotion;
+    bool isMotionModeSwitchable;
+    std::uint8_t picObmcLevel;
+    std::uint8_t approxInterRate;
+    bool skipIntra;
+    std::uint8_t intraLevel;
+    std::uint8_t distBasedAngIntraLevel;
+    std::uint8_t candReductionLevel;
+    std::uint8_t txtLevel;
+    std::uint8_t txShortcutLevel;
+    std::uint16_t pd0CostBiasWeight;
+    std::uint8_t interpolationSearchLevel;
+    std::uint8_t interpolationFilter;
+    std::uint8_t chromaLevel;
+    std::uint8_t cflLevel;
+    std::uint8_t newNearestNearCombInjection;
+    std::uint8_t unipred3x3Injection;
+    std::uint8_t bipred3x3Injection;
+    std::uint8_t interCompoundMode;
+    std::uint8_t distBasedRefPruning;
+    std::uint8_t spatialSseFullLoopLevel;
+    std::uint8_t nsqGeomLevel;
+    std::uint8_t nsqSearchLevel;
+    std::uint8_t interIntraLevel;
+    std::uint8_t txsLevel;
+    std::uint8_t txMode;
+    std::uint8_t nicLevel;
+    std::uint8_t mdSqMvSearchLevel;
+    std::uint8_t mdNsqMvSearchLevel;
+    std::uint8_t mdPmeLevel;
+    std::uint8_t meSubpelLevel;
+    std::uint8_t pmeSubpelLevel;
+    std::uint8_t mds0Level;
+    bool picDisallow4x4;
+    bool picBypassEncdec;
+    std::uint8_t picPd0Lvl;
+    std::uint8_t picDepthRemovalLevel;
+    std::uint8_t picBlockBasedDepthRefinementLevel;
+    std::uint8_t picLpd1Lvl;
+    std::uint16_t lambdaWeight;
+    bool useRefFrameMvs;
+    DlfCtrls dlfCtrls;
+    bool useAccuratePartCtx;
+};
+
+// svt_aom_sig_deriv_mode_decision_config_default (enc_mode_config.c:8981-9557)
+// over the P3-10-used field set. Returns the 61-field MdCfgOut.
+void deriveMdCfgDefault(const MdCfgPcs& in, MdCfgOut* out);
+
+// derive_intra_coeff_level (md_config_process.c:623-653) / derive_inter_coeff_level
+// (:654-683): the picture coeff_lvl (InputCoeffLvl) the dispatcher and
+// sigDerivEncDec* read. Returns the InputCoeffLvl ordinal.
+std::uint8_t deriveIntraCoeffLevel(std::uint32_t picAvgVariance, std::uint32_t qp,
+                                   std::uint8_t inputResolution);
+std::uint8_t deriveInterCoeffLevel(std::uint64_t normMeDist, std::uint32_t qp,
+                                   std::uint8_t inputResolution);
+
 }  // namespace mode_config
 }  // namespace l16_rdo
