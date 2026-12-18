@@ -24,6 +24,7 @@
 #include "bitstream.h"
 #include "stream_writer.h"
 #include "pipeline.h"
+#include "deblock_apply.h"
 #include <pd_driver.h>
 #include <forced_inter_driver.h>
 
@@ -54,6 +55,11 @@ struct Av1GpuEnc {
     std::vector<std::uint16_t> reconY16;
     std::vector<std::uint16_t> reconU16;
     std::vector<std::uint16_t> reconV16;
+    // P5-3b: the deblock state. deblocked = the recon carries the deblocked
+    // pixels (reconY/U/V were filtered in place); deblockLevels = the picked
+    // {Y0, Y1, U, V} routed to the frame header's loop-filter params.
+    bool deblocked = false;
+    std::int32_t deblockLevels[4] = {0, 0, 0, 0};
     // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
     // temporal unit per KEY_FRAME queued at send time; receive pops them in
     // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
@@ -207,6 +213,55 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     return true;
 }
 
+// P5-3b: deblock the encoder's recon in place, in a zero-bordered scratch
+// (the reference recon buffer is EB_CALLOC_ALIGNED_ARRAY, so its borders are
+// zero at deblock time; the scratch absorbs the edge-tap reads past the
+// frame) and copy the filtered frame region back into enc->reconY/U/V. The
+// picked {Y0, Y1, U, V} levels are recorded for the assemblers to route to
+// the frame header. Called by the pinned 64x64 and the generic grid walks.
+static bool deblockEncRecon(Av1GpuEnc* enc) {
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    const int cw = W / 2, ch = H / 2;
+    constexpr int kBorder = 16;
+    const int yStrideS = W + 2 * kBorder;
+    const int cStrideS = cw + 2 * kBorder;
+    std::vector<std::uint8_t> sY((std::size_t)(H + 2 * kBorder) * yStrideS, 0);
+    std::vector<std::uint8_t> sU((std::size_t)(ch + 2 * kBorder) * cStrideS, 0);
+    std::vector<std::uint8_t> sV((std::size_t)(ch + 2 * kBorder) * cStrideS, 0);
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col)
+            sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder] =
+                enc->reconY[(std::size_t)row * W + col];
+    for (int row = 0; row < ch; ++row)
+        for (int col = 0; col < cw; ++col) {
+            sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                enc->reconU[(std::size_t)row * cw + col];
+            sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder] =
+                enc->reconV[(std::size_t)row * cw + col];
+        }
+    std::int32_t levels[4] = {0, 0, 0, 0};
+    if (!pipeline::applyDeblockToRecon8(
+            sY.data() + (std::size_t)kBorder * yStrideS + kBorder,
+            sU.data() + (std::size_t)kBorder * cStrideS + kBorder,
+            sV.data() + (std::size_t)kBorder * cStrideS + kBorder, W, H, yStrideS, cStrideS,
+            enc->cfg.qp, levels))
+        return false;
+    for (int row = 0; row < H; ++row)
+        for (int col = 0; col < W; ++col)
+            enc->reconY[(std::size_t)row * W + col] =
+                sY[(std::size_t)(row + kBorder) * yStrideS + col + kBorder];
+    for (int row = 0; row < ch; ++row)
+        for (int col = 0; col < cw; ++col) {
+            enc->reconU[(std::size_t)row * cw + col] =
+                sU[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+            enc->reconV[(std::size_t)row * cw + col] =
+                sV[(std::size_t)(row + kBorder) * cStrideS + col + kBorder];
+        }
+    for (int i = 0; i < 4; ++i) enc->deblockLevels[i] = levels[i];
+    enc->deblocked = true;
+    return true;
+}
+
 bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                            const std::uint8_t* v, int ys, int us, int vs,
                            std::vector<std::uint8_t>* tileOut) {
@@ -250,6 +305,8 @@ bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uin
             enc->reconU[(std::size_t)row * (kKeyWidth / 2) + col] = recU.at(col, row);
             enc->reconV[(std::size_t)row * (kKeyWidth / 2) + col] = recV.at(col, row);
         }
+    // P5-3b: deblock the pinned 64x64 recon when requested.
+    if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
     return true;
 }
 
@@ -333,6 +390,9 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
                 enc->reconV[(std::size_t)row * cw + col] = recV.at(col, row);
             }
     }
+    // P5-3b: deblock the generic-grid recon when requested (the uniform
+    // 64x64 NONE-leaf grid holds for every multiple-of-64 geometry).
+    if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
     return true;
 }
 
@@ -474,6 +534,14 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
     bitstream::FrameConfig frame{};
     frame.frameType = 0;
     frame.baseQIdx = enc->cfg.qp;
+    // P5-3b: route the deblock-picked levels to the frame header so the
+    // declared loop-filter params match the applied filter.
+    if (enc->deblocked) {
+        frame.loopFilterLevel[0] = enc->deblockLevels[0];
+        frame.loopFilterLevel[1] = enc->deblockLevels[1];
+        frame.loopFilterLevelU = enc->deblockLevels[2];
+        frame.loopFilterLevelV = enc->deblockLevels[3];
+    }
     std::vector<std::uint8_t> out(tile.size() + 512, 0);
     const std::uint8_t* tilePtr = tile.data();
     const std::uint32_t tileSize = static_cast<std::uint32_t>(tile.size());
@@ -607,6 +675,41 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
     if (cfg->bitrate != 0 || cfg->crf != 0) {
         createError() = "bitrate/crf rate control is not wired yet (P4-12)";
         return nullptr;
+    }
+    if (cfg->deblock != 0) {
+        // P5-3b: deblock is the uniform 64x64 NONE-leaf grid surface: 8-bit
+        // 4:2:0 single-frame keyframes, width/height multiples of 64, no
+        // tiles, not lossless. Mono (the glue is 4:2:0), 10-bit, multi-frame,
+        // low-delay P, multi-tile and lossless are refused (named).
+        if (cfg->deblock != 1) {
+            createError() = "deblock must be 0 or 1";
+            return nullptr;
+        }
+        if (hbd10) {
+            createError() = "10-bit deblock is not wired (P5-3b 8-bit only)";
+            return nullptr;
+        }
+        if (cfg->chroma != AV1_GPU_CHROMA_420) {
+            createError() = "deblock requires 4:2.0 chroma (P5-3b mono not wired)";
+            return nullptr;
+        }
+        if (cfg->gop_size != 1) {
+            createError() = "deblock multi-frame / low-delay P is not wired (P5-3b single keyframe)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "deblock multi-tile is not wired (P5-3b single tile)";
+            return nullptr;
+        }
+        if (cfg->qp == 0) {
+            createError() = "deblock lossless is not wired (P5-3b qindex 1..255)";
+            return nullptr;
+        }
+        if ((cfg->width & 63) || (cfg->height & 63) || cfg->width < 64 || cfg->height < 64) {
+            createError() =
+                "deblock requires width/height multiples of 64 (uniform 64x64 NONE-leaf grid)";
+            return nullptr;
+        }
     }
     if (cfg->preset != 0) {
         createError() = "preset is reserved (the mode_config conveyor is P4-6)";

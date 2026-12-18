@@ -114,6 +114,14 @@ typedef struct Av1GpuCfg {
      * gop_size == 1 (single-frame keyframes only). */
     int tile_cols_log2;
     int tile_rows_log2;
+    /* P5-3b additive: loop deblocking of the keyframe recon. 0 = off (every
+     * pre-P5-3b stream byte-identical); 1 = pick the filter levels by Q
+     * (pickFilterLevelByQ over the frame qindex), deblock the recon in place
+     * and declare the picked levels in the frame header. 8-bit 4:2:0
+     * single-frame keyframes with width/height multiples of 64 (the uniform
+     * 64x64 NONE-leaf grid); mono / lossless / multi-frame / low-delay P /
+     * multi-tile / 10-bit are refused at create. */
+    int deblock;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;

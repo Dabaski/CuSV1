@@ -146,7 +146,7 @@ void usage() {
     std::printf(
         "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--lossless]\n"
         "                   [--gop N] [--tiles CxR] [--recon out.raw] [--level N]\n"
-        "                   [--sps-max WxH] [--bench] [--version]\n"
+        "                   [--sps-max WxH] [--deblock] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 10-bit C420p10 4:2:0; 64x64\n"
         "                decision walk or the generic keyframe tree walk: multiples of\n"
         "                8, max 4096; 64x64 full SB roots + 16x16 partial-edge leaves);\n"
@@ -162,6 +162,10 @@ void usage() {
         "  --lossless    same as --qp 0: coded_lossless/all_lossless q0 header +\n"
         "                ONLY_4X4 4x4 WHT keyframe walk (single-frame or all-intra\n"
         "                multi-frame, width/height multiples of 64, single-tile)\n"
+        "  --deblock     loop-deblock the keyframe recon (P5-3b): pick the filter\n"
+        "                levels by Q, filter the recon, declare the levels in the\n"
+        "                frame header (8-bit 4:2:0 single-frame keyframes, multiples\n"
+        "                of 64, single-tile; mono/lossless/multi-frame/tiles refused)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
         "                from the SPS max dims + fps (P4-2 default)\n"
         "  --sps-max WxH SPS max frame dims (P4-2; default = the y4m frame dims; a larger\n"
@@ -200,6 +204,7 @@ int cliMain(int argc, char** argv) {
     int qp = 100;
     bool lossless = false;
     bool bench = false;
+    bool deblock = false;
     bool sawQp = false;
     int gop = 0;
     bool sawGop = false;
@@ -241,6 +246,8 @@ int cliMain(int argc, char** argv) {
             sawQp = true;
         } else if (arg == "--lossless") {
             lossless = true;
+        } else if (arg == "--deblock") {
+            deblock = true;
         } else if (arg == "--recon") {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "av1_gpu_cli: --recon needs a file argument\n");
@@ -337,6 +344,7 @@ int cliMain(int argc, char** argv) {
     cfg.max_height = spsMaxH;
     cfg.tile_cols_log2 = tileColsLog2;
     cfg.tile_rows_log2 = tileRowsLog2;
+    cfg.deblock = deblock ? 1 : 0;
     Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
     if (enc == nullptr) {
         std::fprintf(stderr, "av1_gpu_cli: encode error: %s\n", av1_gpu_enc_last_create_error());
