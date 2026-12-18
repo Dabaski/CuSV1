@@ -107,6 +107,19 @@
 #    Y/U/V, pinned by the l19 P2-14b test), so the decoder exercises the
 #    ROTZOOM header symbols (alpha + ROTZOOM translation subexpfin) and the
 #    shear-quad GLOBALMV prediction through the real dav1d path)
+#         pwsh tools/verify_decode4.ps1 [-InterSearchF 64]
+#   (the P2-15a interpolation filter search (IFS) inter mode: artifact F1 -
+#    the committed structural_inter_search64_ifs.obu two-frame stream; frame 0
+#    is the CS4 S=32 keyframe walk (same fixture as artifact B) and frame 1 the
+#    searched 2x2 inter walk over the CS4-shift source with the frame-header
+#    interpolation_filter = SWITCHABLE (4) and enable_dual_filter = 0. All
+#    four leaves pick EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH (pack 0x00010001) and
+#    the tile carries write_mb_interp_filter symbols per leaf (TL/TR/BL/BR
+#    symbol 1 = EIGHTTAP_SMOOTH), so the decoder exercises the switchable
+#    interpolation filter header field, the per-block filter symbols and the
+#    smooth-filter subpel prediction. Both frames are compared plane-by-plane
+#    (6 planes) against the committed inter_search64_ifs_recon.raw (12,288 B
+#    = frame 0 Y/U/V + frame 1 Y/U/V, pinned by the l19 P2-15a test))
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -119,7 +132,8 @@ param(
     [int]$InterSearchO = -1,
     [int]$InterSearchW = -1,
     [int]$InterSearchG = -1,
-    [int]$InterSearchG2 = -1
+    [int]$InterSearchG2 = -1,
+    [int]$InterSearchF = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -371,6 +385,65 @@ if ($InterSearchG -ge 0) {
     }
     if ($fail -eq 0) {
         Write-Output "INTER-SEARCH-GM CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
+
+if ($InterSearchF -ge 0) {
+    if ($InterSearchF -ne 64) {
+        Write-Output ("FAIL: unknown inter-search-ifs geometry " + $InterSearchF + " (only 64 is committed)"); exit 1
+    }
+    $artifactName = "structural_inter_search64_ifs.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\inter_search64_ifs_recon.raw"
+    $raw = Join-Path $temp "decode4_inter_search64_ifs.raw"
+    Write-Output ("inter-search-ifs i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 2 frames)"
+
+    # 12,288 B = 2 x 6,144 B. Both frames compare against the committed
+    # inter_search64_ifs_recon.raw: frame 0 = CS4 keyframe recon; frame 1 =
+    # IFS inter walk recon (the switchable filter symbols select EIGHTTAP_SMOOTH
+    # per leaf, matching the encoder's per-leaf prediction).
+    $planes = @(
+        @{ name = "F0.Y"; off = 0;     pixels = 4096 },
+        @{ name = "F0.U"; off = 4096;  pixels = 1024 },
+        @{ name = "F0.V"; off = 5120;  pixels = 1024 },
+        @{ name = "F1.Y"; off = 6144;  pixels = 4096 },
+        @{ name = "F1.U"; off = 10240; pixels = 1024 },
+        @{ name = "F1.V"; off = 11264; pixels = 1024 })
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 12288) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 12288 = 2 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 12288) {
+        Write-Output ("FAIL: committed IFS recon has " + $recon.Length + " bytes (want 12288)"); exit 5
+    }
+    $fail = 0
+    foreach ($p in $planes) {
+        $diff = 0
+        $first = -1
+        for ($i = 0; $i -lt $p.pixels; $i++) {
+            if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+        }
+        if ($diff -eq 0) {
+            Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed IFS recon")
+        } else {
+            Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                          " bytes differ, first at " + $first)
+            $fail = 1
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "INTER-SEARCH-IFS CONTENT 1:1: frame 0 (Y, U, V) and frame 1 (Y, U, V) all byte-exact"
         exit 0
     }
     exit 6

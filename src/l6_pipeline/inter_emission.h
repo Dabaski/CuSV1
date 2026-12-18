@@ -102,6 +102,17 @@ struct InterSearchedLeafPlan {
     std::uint8_t numProjRef;
     std::uint8_t isMotionModeSwitchable;
     std::uint8_t allowWarpedMotion;
+    // P2-15: IFS. interpFilters is the decided filter pack (broadcast
+    // EIGHTTAP_REGULAR = 0 when IFS is off); interpolationFilter is the
+    // frame-header filter value (0 EIGHTTAP_REGULAR .. 4 SWITCHABLE);
+    // enableDualFilter is the SPS enable_dual_filter bit (0 for the
+    // single-direction IFS cell); gmWmtype is the frame-level GM wmtype read
+    // by isInterpNeeded. A SWITCHABLE header writes write_mb_interp_filter at
+    // the reference position after the motion-mode / compound group.
+    std::uint32_t interpFilters;
+    std::uint8_t interpolationFilter;
+    std::uint8_t enableDualFilter;
+    std::int32_t gmWmtype[8];
 };
 void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex,
                                 const InterSearchedLeafPlan& plan);

@@ -363,6 +363,9 @@ static const int32_t kMvProbe[27] = {
 static PictureParentControlSet g_ppcs;
 static SequenceControlSet g_scs;
 static PictureControlSet g_pcs;
+// P2-15: the real switchable_interp_fac_bits table captured before
+// dt_init_default_tables' sentinel overwrite (the IFS fast-cost rows read it).
+static int32_t g_real_switchable_interp_fac[4][3];
 
 static void print_mv_row(const char* tag, int case_idx, const int32_t* base /* &row[MV_MAX] */) {
     int i;
@@ -1712,6 +1715,11 @@ static void dt_init_default_tables(void) {
     for (i = 0; i < 8; ++i) g_ppcs.global_motion[i].wmtype = IDENTITY;
 
     svt_aom_estimate_mv_rate(&g_pcs, &g_me, &g_fc);
+    // P2-15: keep the REAL switchable_interp_fac_bits table for the IFS rows
+    // (the sentinel below deliberately poisons [0][0] for the pre-IFS rows,
+    // whose fast cost must not read the switchable rate).
+    memcpy(g_real_switchable_interp_fac, g_me.switchable_interp_fac_bitss,
+           sizeof(g_real_switchable_interp_fac));
     g_me.switchable_interp_fac_bitss[0][0] = 777;
     g_me.motion_mode_fac_bits[0][0] = 888;
     g_me.skip_mode_fac_bits[2][1] = 900000;
@@ -2475,6 +2483,182 @@ static void emit_inter_grid_gm_rot_decision(void) {
         dt6_emit(3, 33847ULL, 3, c, -917490, -1048560, 454579u, 85, 3, 2, w, nrc);
     }
 }
+
+// P2-15a: the IFS (interpolation filter search at MDS0) decision rows on the
+// CS4-shift 2x2 grid (the artifact-B fixture with the frame header
+// interpolation_filter = SWITCHABLE and ctx->ifs_ctrls.level = IFS_MDS0).
+// The fast cost is the COMPILED-SVT svt_aom_inter_fast_cost, which adds
+// svt_aom_get_switchable_rate's luma rate for every candidate (the header
+// filter is SWITCHABLE and the row's per-candidate filter pack was selected
+// by the port's interpolation_filter_search). The neighbour carrier is the
+// bordered xd pointer array (mi[-mi_stride] = above, mi[-1] = left, mi[0] =
+// current); above/left are the previously CHOSEN leaves' states (ref LAST /
+// NONE, interp_filters = chosen pack), so the switchable-interp context
+// (ifsc) is the decoder-derived one. Row layout:
+//   dtrace7 leaf lambda nc meMv meFpMv meSad modeCtx refMvCount ov ifsc
+//           w[4] nrc[8]
+//           { mode rf0 rf1 mv0 pred0 drl mm npr filt luma }*
+//           chosen { cost }*
+// where filt is the candidate's IFS-selected filter pack and ifsc the
+// switchable-interp context dir 0 (0..3).
+struct Dt7Cand {
+    int mode, rf0, rf1, mv0, pred0, drl, mm, npr, filt;
+    uint64_t lumaDist;
+};
+
+// The xd neighbour fixture for the IFS rows: above/left neighbour states are
+// LAST/NONE with the given chosen filter packs; g_icXd.mi points at the
+// current slot of a 3-slot bordered array (stride 2).
+static MbModeInfo g_dtIfsAbove;
+static MbModeInfo g_dtIfsLeft;
+static MbModeInfo g_dtIfsCur;
+static MbModeInfo* g_dtIfsPtr[3];
+static void dt7_set_xd(int upAvail, int leftAvail, int upFilter, int leftFilter) {
+    memset(&g_icXd, 0, sizeof(g_icXd));
+    memset(&g_dtIfsAbove, 0, sizeof(g_dtIfsAbove));
+    memset(&g_dtIfsLeft, 0, sizeof(g_dtIfsLeft));
+    memset(&g_dtIfsCur, 0, sizeof(g_dtIfsCur));
+    g_dtIfsAbove.bsize = BLOCK_32X32;
+    g_dtIfsAbove.block_mi.mode = NEWMV;
+    g_dtIfsAbove.block_mi.ref_frame[0] = LAST_FRAME;
+    g_dtIfsAbove.block_mi.ref_frame[1] = NONE_FRAME;
+    g_dtIfsAbove.block_mi.interp_filters = (uint32_t)upFilter;
+    g_dtIfsLeft.bsize = BLOCK_32X32;
+    g_dtIfsLeft.block_mi.mode = NEWMV;
+    g_dtIfsLeft.block_mi.ref_frame[0] = LAST_FRAME;
+    g_dtIfsLeft.block_mi.ref_frame[1] = NONE_FRAME;
+    g_dtIfsLeft.block_mi.interp_filters = (uint32_t)leftFilter;
+    g_dtIfsCur.bsize = BLOCK_32X32;
+    g_dtIfsPtr[0] = &g_dtIfsAbove;
+    g_dtIfsPtr[1] = &g_dtIfsLeft;
+    g_dtIfsPtr[2] = &g_dtIfsCur;
+    g_icXd.mi = &g_dtIfsPtr[2];
+    g_icXd.mi_stride = 2;
+    g_icXd.up_available = (int8_t)(upAvail ? 1 : 0);
+    g_icXd.left_available = (int8_t)(leftAvail ? 1 : 0);
+    g_icXd.above_mbmi = upAvail ? &g_dtIfsAbove : NULL;
+    g_icXd.left_mbmi = leftAvail ? &g_dtIfsLeft : NULL;
+}
+
+static void dt7_emit(int leafIdx, uint64_t lambda, int nc, const struct Dt7Cand* cands, int meMv,
+                     int meFpMv, uint32_t meSad, int modeCtx, int refMvCount, int ov,
+                     const int weights[4], const int nrc[8], int upAvail, int leftAvail,
+                     int upFilter, int leftFilter) {
+    int i;
+    uint64_t costs[8];
+    int chosen = 0;
+    uint64_t bestCost = (uint64_t)~0;
+    ModeDecisionContext ctx;
+    BlkStruct blk;
+    BlockGeom geom;
+    int ifsc;
+    dt_setup_cell(&ctx, &blk, &geom);
+    geom.bsize = BLOCK_32X32;
+    geom.bwidth = 32;
+    geom.bheight = 32;
+    dt7_set_xd(upAvail, leftAvail, upFilter, leftFilter);
+    blk.overlappable_neighbors = (uint32_t)ov;
+    blk.av1xd = &g_icXd;
+    ctx.ifs_ctrls.level = IFS_MDS0;
+    ctx.blk_ptr = &blk;
+    for (i = 0; i < 8; ++i) g_icXd.neighbors_ref_counts[i] = (uint8_t)nrc[i];
+    g_icXd.ref_mv_count[LAST_FRAME] = (uint8_t)refMvCount;
+    ctx.inter_mode_ctx[LAST_FRAME] = (int16_t)modeCtx;
+    for (i = 0; i < 4; ++i) ctx.ref_mv_stack[LAST_FRAME][i].weight = weights[i];
+    estimate_ref_frames_num_bits(&ctx, &g_pcs);
+    ifsc = svt_aom_get_pred_context_switchable_interp(LAST_FRAME, NONE_FRAME, &g_icXd, 0);
+    for (i = 0; i < nc; ++i) {
+        ModeDecisionCandidate cand;
+        ModeDecisionCandidateBuffer cb;
+        memset(&cand, 0, sizeof(cand));
+        memset(&cb, 0, sizeof(cb));
+        cand.block_mi.mode = (PredictionMode)cands[i].mode;
+        cand.block_mi.ref_frame[0] = (MvReferenceFrame)cands[i].rf0;
+        cand.block_mi.ref_frame[1] = (MvReferenceFrame)cands[i].rf1;
+        cand.block_mi.mv[0].x = (int16_t)(cands[i].mv0 & 0xFFFF);
+        cand.block_mi.mv[0].y = (int16_t)((cands[i].mv0 >> 16) & 0xFFFF);
+        cand.pred_mv[0].x = (int16_t)(cands[i].pred0 & 0xFFFF);
+        cand.pred_mv[0].y = (int16_t)((cands[i].pred0 >> 16) & 0xFFFF);
+        cand.block_mi.interp_filters = (uint32_t)cands[i].filt;
+        cand.block_mi.interinter_comp.type = COMPOUND_AVERAGE;
+        cand.block_mi.motion_mode = (MotionMode)cands[i].mm;
+        cand.block_mi.num_proj_ref = (uint8_t)cands[i].npr;
+        cand.drl_index = (uint8_t)cands[i].drl;
+        cb.cand = &cand;
+        costs[i] = svt_aom_inter_fast_cost(&g_pcs, &ctx, &cb, lambda, cands[i].lumaDist);
+        if (costs[i] < bestCost) {
+            bestCost = costs[i];
+            chosen = i;
+        }
+    }
+    printf("dtrace7 %d %llu %d %d %d %u %d %d %d %d", leafIdx, (unsigned long long)lambda, nc,
+           meMv, meFpMv, meSad, modeCtx, refMvCount, ov, ifsc);
+    for (i = 0; i < 4; ++i) printf(" %d", weights[i]);
+    for (i = 0; i < 8; ++i) printf(" %d", nrc[i]);
+    for (i = 0; i < nc; ++i)
+        printf(" %d %d %d %d %d %d %d %d %d %llu", cands[i].mode, cands[i].rf0, cands[i].rf1,
+               cands[i].mv0, cands[i].pred0, cands[i].drl, cands[i].mm, cands[i].npr,
+               cands[i].filt, (unsigned long long)cands[i].lumaDist);
+    printf(" %d", chosen);
+    for (i = 0; i < nc; ++i) printf(" %llu", (unsigned long long)costs[i]);
+    printf("\n");
+}
+
+static void emit_inter_grid_ifs_decision(void) {
+    dt_init_default_tables();
+    // Restore the real switchable_interp_fac_bits table for the IFS rate (the
+    // pre-IFS rows' sentinel [0][0] = 777 is overwritten for these rows and
+    // put back afterwards).
+    memcpy(g_me.switchable_interp_fac_bitss, g_real_switchable_interp_fac,
+           sizeof(g_real_switchable_interp_fac));
+    g_ppcs.frm_hdr.interpolation_filter = SWITCHABLE;
+    g_scs.seq_header.enable_dual_filter = 0;
+    // CS4-shift fixture (the artifact-B cell): TL NEWMV (0,-36) -> IFS picks
+    // EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH (0x00010001 = 65537), luma 8,016; TR
+    // NEARESTMV inherits TL's MV, filter 65537; BL NEWMV (-18,-32) filter
+    // 65537; BR NEWMV (-26,-32) drl 1 filter 65537. The leftover NEARESTMV
+    // candidates: TL fullpel (rate-only -> EIGHTTAP_REGULAR 0), BL over a
+    // flat region (regular 0), BR over the flat region with a noisy boundary
+    // (MULTITAP_SHARP 0x00020002 = 131074). The switchable-interp contexts
+    // are TL 3 (no neighbours), TR/BL/BR 1 (one SMOOTH neighbour).
+    {
+        static const struct Dt7Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, 0, 0, 0, 0, 0, 0, 117184ULL},
+            {16, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 0, 0, 65537, 8016ULL},
+        };
+        static const int w[4] = {0, 0, 0, 0};
+        static const int nrc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        dt7_emit(0, 33847ULL, 2, c, -2359296, -2097152, 838u, 0, 0, 0, w, nrc, 0, 0, 0, 0);
+    }
+    {
+        static const struct Dt7Cand c[1] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 0, 0, 65537, 10848ULL},
+        };
+        static const int w[4] = {688, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt7_emit(1, 33847ULL, 1, c, -2359296, -2097152, 954u, 50, 1, 1, w, nrc, 0, 1, 0, 65537);
+    }
+    {
+        static const struct Dt7Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 0, 0, 0, 301296ULL},
+            {16, LAST_FRAME, NONE_FRAME, -2031634, -2359296, 0, 0, 0, 65537, 184352ULL},
+        };
+        static const int w[4] = {692, 0, 0, 0};
+        static const int nrc[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+        dt7_emit(2, 33847ULL, 2, c, -2031634, -2031640, 11750u, 50, 1, 1, w, nrc, 1, 0, 65537, 0);
+    }
+    {
+        static const struct Dt7Cand c[2] = {
+            {13, LAST_FRAME, NONE_FRAME, -2359296, 0, 0, 0, 0, 131074, 818608ULL},
+            {16, LAST_FRAME, NONE_FRAME, -2031642, -2031634, 1, 0, 0, 65537, 482944ULL},
+        };
+        static const int w[4] = {692, 688, 0, 0};
+        static const int nrc[8] = {0, 2, 0, 0, 0, 0, 0, 0};
+        dt7_emit(3, 33847ULL, 2, c, -2031642, -2031648, 30341u, 84, 2, 2, w, nrc, 1, 1, 65537, 65537);
+    }
+    // Restore the pre-IFS sentinel so the table's state is as dt_init left it.
+    g_me.switchable_interp_fac_bitss[0][0] = 777;
+}
 // ===========================================================================
 // Section 15 (P2-12a): multi-reference + compound oracle rows (artifact C).
 // ---------------------------------------------------------------------------
@@ -3045,5 +3229,6 @@ int main(void) {
     emit_inter_grid_warped_decision();  // P2-13b: appended after the OBMC rows
     emit_inter_grid_gm_decision();      // P2-14a: appended after the warped rows
     emit_inter_grid_gm_rot_decision();  // P2-14b: appended after the GM rows
+    emit_inter_grid_ifs_decision();     // P2-15a: appended after the GM-ROT rows
     return 0;
 }

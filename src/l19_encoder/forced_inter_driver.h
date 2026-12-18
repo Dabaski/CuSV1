@@ -238,6 +238,35 @@ std::uint32_t encodeSearchedInterGmRotFrame(std::uint8_t* dst, std::uint32_t dst
                                             pixels::Plane* recon1V = nullptr,
                                             pipeline::InterGridDecision* gridOut = nullptr);
 
+// P2-15a: artifact F1 (interpolation filter search at MDS0) - the searched
+// 2x2 IFS two-frame stream. Same composition as
+// encodeSearchedInterGrid2x2Frame (frame 0 = CS4 S=32 keyframe; frame 1
+// source = CS4 shifted down 4 luma / 2 chroma rows; frame 0 recon border-
+// extended 8 px), except:
+//   - the frame header interpolation_filter = SWITCHABLE (4) and
+//     enable_dual_filter = 0;
+//   - decideInterGrid2x2 runs with enableIfs = 1 (IFS_MDS0): the l17 IFS
+//     search runs inside every candidate prediction and the switchable rate
+//     is charged in the fast cost; the chosen leaves are TL NEWMV (0,-36),
+//     TR NEARESTMV (0,-36), BL NEWMV (-18,-32), BR NEWMV (-26,-32) drl 1,
+//     all with the EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH pack 0x00010001 (65537);
+//   - the emission adds write_mb_interp_filter per leaf at the reference
+//     position (after the motion-mode / compound group, before coefficients).
+// The optional recon0*/recon1* outputs carry frame 0 (CS4 keyframe, pad 16)
+// and frame 1 (IFS inter, pad 8) recons for the committed
+// inter_search64_ifs_recon.raw (12,288 B = F0 Y/U/V + F1 Y/U/V). Returns 0
+// on geometry / decision-oracle / assembly failure. Output: committed
+// structural_inter_search64_ifs.obu stream (decode gate:
+// tools/verify_decode4.ps1 -InterSearchF 64).
+std::uint32_t encodeSearchedInterIfsFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
+                                          pixels::Plane* recon0Y = nullptr,
+                                          pixels::Plane* recon0U = nullptr,
+                                          pixels::Plane* recon0V = nullptr,
+                                          pixels::Plane* recon1Y = nullptr,
+                                          pixels::Plane* recon1U = nullptr,
+                                          pixels::Plane* recon1V = nullptr,
+                                          pipeline::InterGridDecision* gridOut = nullptr);
+
 // P2-12b: artifact C - the multi-reference + compound three-frame stream
 // (P2-12b driver + searched multi-ref emission). srcY/srcU/srcV are the CS4
 // frame-0 source (64x64 / 32x32):

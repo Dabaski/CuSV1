@@ -153,7 +153,7 @@ void fillSearchedLeafCarriers(InterGridState& s, int leafIndex, const InterSearc
     mb.mode = static_cast<entropy::PredictionMode>(plan.mode);
     mb.ref_frame[0] = LAST_FRAME;
     mb.ref_frame[1] = NONE_FRAME;
-    mb.interp_filters = 0;  // EIGHTTAP_REGULAR pack
+    mb.interp_filters = plan.interpFilters;  // P2-15: decided filter pack (0 = regular)
     mb.motion_mode = (entropy::MotionMode)plan.motionMode;
     mb.num_proj_ref = plan.numProjRef;
     mb.compound_idx = 0;
@@ -546,6 +546,14 @@ void writeSearchedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* 
                                  (int)plan.isMotionModeSwitchable, 0 /* force_integer_mv */,
                                  (int)plan.allowWarpedMotion, 0 /* gm_type_rf0 = IDENTITY */);
     }
+    // P2-15: write_mb_interp_filter (entropy_coding.c:1614-1631) at the
+    // reference position: after the motion-mode / compound group, before the
+    // coefficients. Only a SWITCHABLE frame header writes the symbol and
+    // isInterpNeeded skips WARPED_CAUSAL / nontranslation GLOBALMV blocks.
+    entropy::writeMbInterpFilter(w, &g.ifc, entropy::BLOCK_32X32,
+                                 (std::int32_t)LAST_FRAME, (std::int32_t)NONE_FRAME,
+                                 (int)plan.interpolationFilter, (int)plan.enableDualFilter,
+                                 &g.mbmi[leafIndex], &xdL7, plan.gmWmtype);
 }
 
 void writeForcedInterGridLeaf(entropy::AomWriter* w, entropy::EcFrameContext* fc, int leafIndex) {

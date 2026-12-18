@@ -1462,3 +1462,70 @@ TEST_CASE("P2-14b ROTZOOM global-motion V6 header: 19 bytes + TU packer scrub") 
     CHECK(tu[50] == 0xa5);
 }
 
+// P2-15: the IFS / inter-intra frame-level flags. The frame-header
+// interpolation_filter field is coded as one is-switchable bit + a 2-bit
+// literal when not switchable (entropy_coding.c:3532-3537, header_symbols.cpp
+// HD_LOG_SWITCHABLE_FILTERS), so a SWITCHABLE frame header is two bits
+// shorter and its bytes shift: the measured V6 identity header for the IFS
+// cell is 11 bytes (86 bits + 2 zero alignment pad bits):
+//   30 e0 20 00 00 6d 90 00 00 02 00
+// versus the EIGHTTAP_REGULAR 88-bit base 30 e0 20 00 00 43 64 00 00 00.
+// The SPS flags: enable_interintra_compound flips payload byte 6 bit 2
+// (98 -> 9c) and enable_dual_filter flips payload byte 7 bit 7 (30 -> b0);
+// the IFS cell itself keeps both 0 (single direction, no inter-intra). The
+// two-frame TU with 3-byte dummy tiles is 42 bytes: TD(2) + SPS(11) + key
+// OBU(11) + TD(2) + inter OBU(1 + 1 + 11 + 3 = 16), with the 11-byte
+// switchable header at the inter OBU.
+TEST_CASE("P2-15 IFS/inter-intra flags: switchable V6 header, SPS bits, TU layout") {
+    static const unsigned char kWantHdr[11] = {0x30, 0xe0, 0x20, 0x00, 0x00, 0x6d,
+                                               0x90, 0x00, 0x00, 0x02, 0x00};
+    bitstream::InterFrameHeaderParams hp{};
+    hp.refreshFrameMask = 0x01;
+    hp.referenceMode = 0;  // SINGLE_REFERENCE
+    hp.allowHighPrecisionMv = 1;
+    hp.interpolationFilter = 4;  // InterpFilter SWITCHABLE (inter_symbols.h)
+    unsigned char hdr[256];
+    memset(hdr, 0xa5, sizeof(hdr));
+    CHECK(bitstream::writeInterFrameHeaderV6(hdr, hp) == 11);
+    for (int i = 0; i < 11; ++i)
+        CHECK_MESSAGE((unsigned)hdr[i] == (unsigned)kWantHdr[i], "IFS hdr byte " << i);
+    CHECK((unsigned)hdr[11] == 0xa5);
+
+    // SPS flag bits (payload; the OBU wrapper is 0x0a + uleb(9)).
+    static const unsigned char kSpsBase[9] = {0x00, 0x00, 0x00, 0x02, 0xaf,
+                                              0xff, 0x98, 0x30, 0x21};
+    static const unsigned char kSpsInterintra[9] = {0x00, 0x00, 0x00, 0x02, 0xaf,
+                                                    0xff, 0x9c, 0x30, 0x21};
+    static const unsigned char kSpsDual[9] = {0x00, 0x00, 0x00, 0x02, 0xaf,
+                                              0xff, 0x98, 0xb0, 0x21};
+    unsigned char spsBase[16] = {0}, spsIi[16] = {0}, spsDual[16] = {0};
+    CHECK(bitstream::writeSequenceHeaderObuV3(spsBase, 64, 0, 0, 0, 0, 0) == 9);
+    CHECK(bitstream::writeSequenceHeaderObuV3(spsIi, 64, 0, 0, 0, 1, 0) == 9);
+    CHECK(bitstream::writeSequenceHeaderObuV3(spsDual, 64, 0, 0, 0, 0, 1) == 9);
+    for (int i = 0; i < 9; ++i) {
+        CHECK_MESSAGE((unsigned)spsBase[i] == (unsigned)kSpsBase[i], "sps base byte " << i);
+        CHECK_MESSAGE((unsigned)spsIi[i] == (unsigned)kSpsInterintra[i], "sps ii byte " << i);
+        CHECK_MESSAGE((unsigned)spsDual[i] == (unsigned)kSpsDual[i], "sps dual byte " << i);
+    }
+    // The SPS bytes are shared: only byte 6 (interintra) / byte 7 (dual) move.
+    for (int i = 0; i < 9; ++i) {
+        if (i != 6) CHECK(spsIi[i] == spsBase[i]);
+        if (i != 7) CHECK(spsDual[i] == spsBase[i]);
+    }
+
+    unsigned char keyTile[3] = {0x11, 0x22, 0x33};
+    unsigned char interTile[3] = {0x44, 0x55, 0x66};
+    unsigned char tu[128];
+    memset(tu, 0xa5, sizeof(tu));
+    const std::uint32_t tuSize = bitstream::assembleTwoFrameTUv6(tu, keyTile, 3, interTile, 3, hp, 64);
+    REQUIRE(tuSize == 42);
+    // inter OBU: 0x32, uleb 14, 11-byte switchable header, 3-byte tile.
+    CHECK(tu[26] == 0x32);
+    CHECK(tu[27] == 0x0e);
+    for (int i = 0; i < 11; ++i)
+        CHECK_MESSAGE((unsigned)tu[28 + i] == (unsigned)kWantHdr[i], "TU hdr byte " << i);
+    CHECK(tu[39] == 0x44);
+    CHECK(tu[40] == 0x55);
+    CHECK(tu[41] == 0x66);
+    CHECK(tu[42] == 0xa5);
+}

@@ -101,6 +101,13 @@ struct InterDecisionInput {
     std::uint8_t enableGm;
     const std::uint8_t* gmRefY;
     std::uint32_t gmRefStrideY;
+    // P2-15: interpolation filter search at MDS0 (IFS_MDS0). enableIfs = 1
+    // sets the frame-header interpolation_filter to SWITCHABLE (4), runs
+    // interpolation_filter_search inside the l17 dispatcher for every
+    // predicted candidate (mds_do_ifs + IFS_MDS0), carries the selected
+    // filter pack back onto the candidate and charges the switchable rate in
+    // the fast cost. 0 keeps every pre-P2-15 cell byte-identical.
+    std::uint8_t enableIfs;
     std::int32_t qindex;            // 100
     std::uint32_t fullLambda;       // av1LambdaAssignMd full_lambda_md[0]
     std::uint8_t allowHighPrecisionMv;  // 1
@@ -134,6 +141,9 @@ struct InterDecisionCand {
     // warped) and num_proj_ref (warped sample count).
     std::int32_t motionMode;
     std::int32_t numProjRef;
+    // P2-15: the candidate's selected interpolation filter pack after IFS
+    // (broadcast EIGHTTAP_REGULAR = 0 when IFS is off).
+    std::int32_t interpFilters;
 };
 
 struct InterDecisionTrace {

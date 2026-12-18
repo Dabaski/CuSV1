@@ -29,6 +29,7 @@
 #include <md_inject.h>
 #include <md_slices.h>
 #include <md_slices2.h>
+#include <rc_arith.h>
 #include <rate_est.h>
 
 #include "inter_grid_ctx.h"
@@ -332,6 +333,7 @@ struct DecisionState {
     l16_rdo::InterSeqHeader seqHdr{};
     InterCostPcs icPcs{};
     std::int32_t gmWmtype[8]{};
+    std::uint8_t ifsLevel{};  // P2-15: IFS_MDS0 (1) when enableIfs is set
 
     // --- the fast-cost context surface for the 64x64 leaf ---
     InterCostCtx icCtx{};
@@ -369,6 +371,9 @@ struct DecisionState {
     std::uint8_t segMaskBuf[128 * 128]{};
     std::uint8_t predUvScratch[2][32 * 32]{};
     std::int16_t deqScratch[2][4][8]{};
+    // P2-15: the 8-bit y_dequant_qtx table rows the IFS model-rd path reads
+    // (y_dequant_qtx[baseQIdx][1] = acQuantQtx(qindex, 0, 8)).
+    std::int16_t yDequantQtx[256][8]{};
     // P2-13: OBMC / warped scratch (the l17 precompute + refinement buffers;
     // sizes: obmc_buff 3 * 64 * 64 bytes, mask/wsrc 64 * 64 int32, conv tmp
     // 128 * 128 + 64 * 64 uint16).
@@ -661,14 +666,14 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.acBias = 0.0;
     s.predC.isISlice = 0;
     s.predC.temporalLayerIndex = 0;
-    s.predC.yDequantQtx = nullptr;
+    s.predC.yDequantQtx = s.yDequantQtx;
     s.predC.baseQIdx = (std::uint8_t)kCellQindex;
     s.predC.bitDepth = 8;
     s.predC.encoderBitDepth = 8;
     s.predC.fullLambdaMd[0] = in.fullLambda;
     s.predC.fullLambdaMd[1] = 0;
     s.predC.mdStage = 0;
-    s.predC.mdsDoIfs = 0;
+    s.predC.mdsDoIfs = (in.enableIfs != 0) ? 1 : 0;
     s.predC.mdsDoChroma = 0;
     s.predC.needHbdCompMds3 = 0;
     s.predC.shape = 0;
@@ -678,9 +683,13 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predC.reconNeighY = nullptr;
     s.predC.reconNeighCb = nullptr;
     s.predC.reconNeighCr = nullptr;
-    std::memset(s.predC.gmWmtype, 0, sizeof(s.predC.gmWmtype));
+    // P2-15: the IFS gate's isInterpNeededMd reads the frame-level GM wmtype
+    // (identity for the IFS cell, the recovered model for a GM cell).
+    std::memcpy(s.predC.gmWmtype, s.gmWmtype, sizeof(s.predC.gmWmtype));
     s.predC.enableDualFilter = 0;
-    s.predC.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
+    s.predC.interpolationFilter = (in.enableIfs != 0)
+        ? (std::int32_t)convolve::InterpFilter::SWITCHABLE
+        : (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
     s.predC.isNoiseLevel = 0;
     s.predC.pictureQp = 0;
     s.predC.vqIfs = 0;
@@ -707,8 +716,11 @@ void wirePrediction(DecisionState& s, const InterDecisionInput& in) {
     s.predCtx.blkOrgY = (std::int32_t)g.py;
     s.predCtx.tmpConvBuf = s.tmpConvBuf;
     s.predCtx.xd = &s.obmcXd;
-    s.predCtx.interpolationFilter = (std::int32_t)convolve::InterpFilter::EIGHTTAP_REGULAR;
-    s.predCtx.switchableInterpFacBits = nullptr;
+    s.predCtx.interpolationFilter = s.predC.interpolationFilter;
+    // P2-15: the IFS search's getSwitchableRate reads the same
+    // switchable_interp_fac_bits table as the fast cost.
+    s.predCtx.switchableInterpFacBits =
+        (in.enableIfs != 0) ? s.rate.me.switchableInterpFacBits : nullptr;
     s.predCtx.shape = 0;
 }
 
@@ -746,6 +758,11 @@ void wireRateContext(DecisionState& s) {
 void applyMotionModeHeader(DecisionState& s, const InterDecisionInput& in) {
     if (in.enableObmc != 0 || in.enableWarped != 0) s.frmHdr.is_motion_mode_switchable = 1;
     if (in.enableWarped != 0) s.frmHdr.allow_warped_motion = 1;
+    // P2-15: the switchable interpolation_filter frame-header field + MDS0 IFS.
+    if (in.enableIfs != 0) {
+        s.frmHdr.interpolation_filter = l16_rdo::kSwitchableFilterL16;
+        s.ifsLevel = 1;  // IFS_MDS0 (definitions.h:858-864)
+    }
 }
 
 // Build the fast-cost context for the cell's no-neighbour, single-ref-array
@@ -764,7 +781,7 @@ void fillInterCostCtx(DecisionState& s) {
     c.skip_mode_ctx = 0;
     std::memcpy(c.inter_mode_ctx, s.interModeCtx, sizeof(c.inter_mode_ctx));
     c.approx_inter_rate = 0;
-    c.ifs_level = 0;
+    c.ifs_level = (std::int32_t)s.ifsLevel;
     c.is_inter_ctx = 0;
     c.overlappable_neighbors = s.overlappableNeighbors;
     c.tot_ref_frame_types = (std::uint8_t)s.totRefFrameTypes;
@@ -786,6 +803,15 @@ void prepareDecisionState(DecisionState& s, std::int32_t qindex, std::uint32_t f
     (void)fullLambda;
     buildDefaultInterRateTables(&s.rate, qindex, allowHighPrecisionMv);
     wireRateContext(s);
+
+    // P2-15: the 8-bit y_dequant_qtx rows (md_config_process.c:126-135): [0]
+    // = dcQuantQtx, [1..7] = acQuantQtx for the 8-bit deq table. The IFS
+    // search's model_rd_for_sb reads [baseQIdx][1].
+    for (int q = 0; q < 256; ++q) {
+        s.yDequantQtx[q][0] = l15_rc::dcQuantQtx(q, 0, 8);
+        const std::int16_t ac = l15_rc::acQuantQtx(q, 0, 8);
+        for (int i = 1; i < 8; ++i) s.yDequantQtx[q][i] = ac;
+    }
 
     s.icMbmi = l16_rdo::InterBlockMi{};
     s.icMbmi.mode = (l16_rdo::PredictionMode)13;  // NEARESTMV
@@ -843,7 +869,7 @@ l17_inter::WarpedMotionParams toL17Wm(const l16_rdo::WmParamsMd& w, bool applySh
 // dstStride) through the l17 dispatcher with its motion mode and recovered
 // warp parameters. Shared by the mdStage0 prediction callable and the wm
 // motion refinement's inner prediction call (mode_decision.c:1992-2011).
-void predictInjected(DecisionState& s, const InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride) {
+void predictInjected(DecisionState& s, InterInjectedCandidate& inj, std::uint8_t* dst, int dstStride) {
     s.predDesc = inter::PictureBufferDesc{};
     s.predDesc.width = (int)s.leaf.bw;
     s.predDesc.height = (int)s.leaf.bh;
@@ -885,6 +911,10 @@ void predictInjected(DecisionState& s, const InterInjectedCandidate& inj, std::u
     ic.wmParams1 = toL17Wm(inj.wmParamsL1, false);
 
     inter::interPuPredictionAv1(0, s.predC, s.predCtx, ic);
+    // P2-15: interpolation_filter_search writes the selected filter pack into
+    // the candidate's blockMi; carry it back so the fast cost, the trace and
+    // the emitter all read the decided filter.
+    inj.interpFilters = (std::int32_t)ic.blockMi.interpFilters;
 }
 
 void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
@@ -896,6 +926,10 @@ void interPredictCb(mdc::FlCtx& f, mdc::MdCandBf& cand_bf) {
     const int ci = (int)(cand_bf.cand - s->fastCand);
     if (ci >= 0 && ci < kMaxCands && ci < (int)s->candTotal) {
         predictInjected(*s, s->injCand[ci], cand_bf.pred.buf, (int)cand_bf.pred.stride);
+        // The MdCand the fast cost reads is the same fastCand[ci]: publish the
+        // IFS-selected filter pack (mdStage0 reset it to the default before
+        // prediction).
+        s->fastCand[ci].interp_filters = (std::uint32_t)s->injCand[ci].interpFilters;
         return;
     }
     // Defensive fallback: the MdCand projection without wm params (non-warped
@@ -1080,8 +1114,11 @@ void buildAmvp(DecisionState& s, const InterDecisionInput& in) {
 
     // The l16 fast-cost neighbor surface: above/left InterBlockMi from the
     // decoded leaves, neighbor ref counts from the l7-mirroring rule.
+    // P2-15: InterCtxXd.mi is the CURRENT cell's slot in the owner pointer
+    // array (inter_ctx.h:128-129: mi[-1] = left, mi[-miStride] = above,
+    // mi[0] = current); the IFS switchable-interp context indexes it.
     s.icXd = l16_rdo::InterCtxXd{};
-    s.icXd.mi = s.l16Grid;
+    s.icXd.mi = &s.l16Grid[g.miRow * 16 + g.miCol];
     s.icXd.miStride = 16;
     s.icXd.upAvailable = (g.miRow > 0) ? 1 : 0;
     s.icXd.leftAvailable = (g.miCol > 0) ? 1 : 0;
@@ -1767,9 +1804,9 @@ std::uint32_t runStage0(DecisionState& s, const InterDecisionInput& in, std::uin
     fl.uv_intra_comp_only = 0;
     fl.enable_psad = 0;
     fl.mds_do_chroma = 0;
-    fl.mds_do_ifs = 0;
+    fl.mds_do_ifs = (in.enableIfs != 0) ? 1 : 0;
     fl.target_class = 0;
-    fl.ifs_level = 0;
+    fl.ifs_level = (in.enableIfs != 0) ? 1 : 0;  // IFS_MDS0
     fl.full_lambda_md[0] = in.fullLambda;
     fl.full_lambda_md[1] = 0;
     fl.fast_lambda_md[0] = in.fullLambda;
@@ -1890,6 +1927,7 @@ void buildTrace(const DecisionState& s, InterDecisionTrace* trace) {
         c.maskType = inj.maskType;
         c.motionMode = inj.motionMode;
         c.numProjRef = inj.numProjRef;
+        c.interpFilters = inj.interpFilters;
     }
     std::uint64_t costs[kMaxCands];
     for (std::uint32_t ci = 0; ci < s.candTotal; ++ci) costs[ci] = s.candCost[ci];

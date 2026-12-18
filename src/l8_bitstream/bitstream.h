@@ -175,7 +175,9 @@ std::uint32_t assembleStructuralKeyframeTUv2(std::uint8_t* dst, const std::uint8
 // compound stream; the default keeps the committed v3 SPS bytes unchanged.
 std::uint32_t writeSequenceHeaderObuV3(std::uint8_t* dst, int maxDim, int stillPicture = 1,
                                        int enableMaskedCompound = 0,
-                                       int enableWarpedMotion = 0);
+                                       int enableWarpedMotion = 0,
+                                       int enableInterintraCompound = 0,
+                                       int enableDualFilter = 0);
 
 // CS3: the 42-bit frame header v3 - the 40-bit v2 walk + the U/V delta_q
 // writes (:2385-2386) unconditional per the vendored encode_quantization
@@ -267,6 +269,14 @@ struct InterFrameHeaderParams {
     // P2-10..P2-13 headers byte-identical (identity gets one 0 bit per ref).
     std::int32_t gmWmtype[8];
     std::int32_t gmWmmat[8][6];
+    // P2-15: frame-level IFS / inter-intra flags. interpolationFilter is the
+    // frame-header InterpFilter value (0 EIGHTTAP_REGULAR .. 3 BILINEAR,
+    // 4 SWITCHABLE = entropy::SWITCHABLE); enableInterintraCompound and
+    // enableDualFilter set the matching SPS bits. All zero keeps every
+    // P2-10..P2-14 header and SPS byte-identical.
+    std::uint8_t interpolationFilter;
+    std::uint8_t enableInterintraCompound;
+    std::uint8_t enableDualFilter;
 };
 std::uint32_t writeInterFrameHeaderV5(std::uint8_t* dst, const InterFrameHeaderParams& p);
 
