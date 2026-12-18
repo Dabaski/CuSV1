@@ -167,3 +167,43 @@ TEST_CASE("P5-3a: a zero-deblock qindex leaves the recon untouched") {
     for (int i = 0; i < 4; ++i)
         CHECK(levels[i] == levelsExp[i]);
 }
+
+// P5-3d: the deblock mi-grid rebuilds the forced keyframe partition tree.
+// The walk's leaf condition (encodeKeyframeGridNode, pipeline.cpp:3083-3090)
+// is (px+half)<W && (py+half)<H with half=size/2 - a partial right/bottom
+// 64x64 whose MIDPOINT is in frame is still a 64x64 NONE leaf (clipped to
+// the visible frame), NOT a split. This pins that condition: the buggy
+// "full 64x64 fits" variant marked the right edge 16x16 and produced a
+// 42-byte decoder mismatch on 176x144 (the decode gate caught it); the
+// corrected grid decodes 0-of-38016.
+TEST_CASE("P5-3d: the deblock mi-grid rebuilds the forced keyframe tree") {
+    // 64x64 reduces to the single-leaf uniform grid (P5-3a unchanged).
+    std::vector<int> g64;
+    pipeline::keyframeTreeMiBsize(64, 64, g64);
+    REQUIRE(g64.size() == 256);
+    for (int v : g64) CHECK(v == 12);  // BLOCK_64X64
+
+    // 128x128 (multiple of 64): four full 64x64 leaves, all BLOCK_64X64.
+    std::vector<int> g128;
+    pipeline::keyframeTreeMiBsize(128, 128, g128);
+    REQUIRE(g128.size() == 1024);
+    for (int v : g128) CHECK(v == 12);
+
+    // 176x144 (partial edges): miCols=44, miRows=36.
+    std::vector<int> g;
+    pipeline::keyframeTreeMiBsize(176, 144, g);
+    const int miCols = 44, miRows = 36;
+    REQUIRE(g.size() == static_cast<std::size_t>(miCols) * miRows);
+    // full SB interior (x=0..64, y=0..64): BLOCK_64X64.
+    CHECK(g[0 * miCols + 0] == 12);
+    // right-edge 64x64 NONE leaf (x=128..176, y=0..64): midpoint (160,32)
+    // is in frame -> 64x64, NOT 16x16. miCol 40 = x=160.
+    CHECK(g[0 * miCols + 40] == 12);
+    CHECK(g[1 * miCols + 40] == 12);
+    // a full-SB column mid-height (x=0..64, y=64..128) is still 64x64.
+    CHECK(g[20 * miCols + 0] == 12);  // miRow 20 = y=80
+    // bottom row (y=128..144): midpoint row 160 >= H -> splits to 16x16.
+    CHECK(g[32 * miCols + 0] == 6);   // miRow 32 = y=128, x=0
+    // bottom-right corner (x=160, y=140): 16x16.
+    CHECK(g[35 * miCols + 40] == 6);  // miRow 35 = y=140
+}

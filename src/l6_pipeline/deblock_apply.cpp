@@ -15,6 +15,50 @@
 
 namespace pipeline {
 
+// P5-3d: recompute the forced keyframe partition tree into a per-MI luma
+// block-size grid. The tree is the keyframe walk's deterministic contract
+// (encodeKeyframeGridNode, pipeline.cpp:3079+: "64 -> NONE iff both halves
+// in frame; 32 -> SPLIT; 16 -> NONE"). For a 64x64 frame this yields a
+// single BLOCK_64X64 leaf (the P5-3a uniform grid, unchanged); for
+// partial-edge geometries (e.g. 176x144) the 16x16 leaves at the frame
+// boundary give the deblock walk filterable 16-px coding-block edges.
+// l14 BlockSize order (definitions.h:883-905): BLOCK_16X16=6, BLOCK_32X32=9,
+// BLOCK_64X64=12.
+static void keyframeTreeWalk(int width, int height, int miCols, int miRows, std::vector<int>& out,
+                             int px, int py, int size) {
+    if (px >= width || py >= height) return;  // the node's own walk guard
+    // The walk's leaf rule (encodeKeyframeGridNode, pipeline.cpp:3083-3090):
+    // hasRows = (py + half) < H, hasCols = (px + half) < W with half = size/2;
+    // leafHere = (size == 64 && hasRows && hasCols) || size == 16. A partial
+    // right/bottom 64x64 whose MIDPOINT is in frame is still a 64x64 NONE
+    // leaf (clipped to the visible frame), NOT a split - this is the exact
+    // condition the emitted partition tree (and so the decoder) uses.
+    const int half = size / 2;
+    const bool leaf = (size == 64 && (px + half) < width && (py + half) < height) || size == 16;
+    if (leaf) {
+        const int bs = (size == 64) ? 12 : (size == 32) ? 9 : 6;
+        const int mr1 = (py + size) / 4, mc1 = (px + size) / 4;
+        for (int mr = py / 4; mr < mr1 && mr < miRows; ++mr)
+            for (int mc = px / 4; mc < mc1 && mc < miCols; ++mc)
+                out[static_cast<std::size_t>(mr) * miCols + mc] = bs;
+        return;
+    }
+    keyframeTreeWalk(width, height, miCols, miRows, out, px, py, half);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py, half);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px, py + half, half);
+    keyframeTreeWalk(width, height, miCols, miRows, out, px + half, py + half, half);
+}
+
+void keyframeTreeMiBsize(int width, int height, std::vector<int>& out) {
+    const int miRows = height / 4;
+    const int miCols = width / 4;
+    out.assign(static_cast<std::size_t>(miCols) * miRows, 6);
+    const int sbCols = (width + 63) / 64, sbRows = (height + 63) / 64;
+    for (int r = 0; r < sbRows; ++r)
+        for (int c = 0; c < sbCols; ++c)
+            keyframeTreeWalk(width, height, miCols, miRows, out, c * 64, r * 64, 64);
+}
+
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4]) {
@@ -36,24 +80,28 @@ bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int
     const std::int32_t q = l15_rc::acQuantQtx(qindex, 0, 8);
     l10_filters::deblock::pickFilterLevelByQ(pq, q, levelsOut);
 
-    // The uniform 64x64 NONE-leaf grid: every MI BLOCK_64X64, txDepth 0,
-    // DC_PRED, no segmentation, no skip (the pinned keyframe walk's coding
-    // state; the generic-grid walk's per-leaf state is the P5-3b+ wiring).
-    // The driver reads miGrid as a FLAT pointer array indexed
-    // [miRow * miStride + miCol] (deblock_driver.cpp:593-595, the
-    // SbFixture gPtrs[i] = &gCells[i] contract), so the pointer rows are
-    // laid out flat with stride miCols.
+    // P5-3d: the mi-grid is rebuilt from the forced keyframe partition tree
+    // (every MI's coding-block size), not a uniform BLOCK_64X64 fill - for a
+    // 64x64 frame that reduces to the single-leaf uniform grid (P5-3a
+    // unchanged), and for partial-edge geometries it carries the 16x16 leaf
+    // boundaries. txDepth 0 / DC_PRED / no segmentation / no skip (the
+    // keyframe walk's coding state). The driver reads miGrid as a FLAT
+    // pointer array indexed [miRow * miStride + miCol]
+    // (deblock_driver.cpp:593-595, the SbFixture gPtrs[i] = &gCells[i]
+    // contract), so the pointer rows are laid out flat with stride miCols.
     const int miCols = width / 4;
     const int miRows = height / 4;
     const std::size_t cellCount = static_cast<std::size_t>(miCols) * miRows;
+    std::vector<int> bsize;
+    keyframeTreeMiBsize(width, height, bsize);
     std::vector<l10_filters::deblock::DeblockMi> cells(cellCount);
-    for (l10_filters::deblock::DeblockMi& c : cells) {
-        c.bsize = l14_utility::BLOCK_64X64;
-        c.mode = 0;  // DC_PRED
-        c.refFrame0 = 0;
-        c.txDepth = 0;
-        c.segmentId = 0;
-        c.skip = false;
+    for (std::size_t i = 0; i < cellCount; ++i) {
+        cells[i].bsize = bsize[i];
+        cells[i].mode = 0;  // DC_PRED
+        cells[i].refFrame0 = 0;
+        cells[i].txDepth = 0;
+        cells[i].segmentId = 0;
+        cells[i].skip = false;
     }
     std::vector<const l10_filters::deblock::DeblockMi*> ptrs(cellCount);
     for (std::size_t i = 0; i < cellCount; ++i) ptrs[i] = &cells[i];

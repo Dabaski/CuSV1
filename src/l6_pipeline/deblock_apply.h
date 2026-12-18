@@ -1,14 +1,26 @@
-// P5-3a: the deblock-application glue for the keyframe recon. The l10
+// P5-3a/P5-3d: the deblock-application glue for the keyframe recon. The l10
 // filter kernels and the level pick are landed and oracle-tested (l10);
 // this file is the encode-loop wiring the reference runs at
 // enc_dec_process.c:3116-3147: pick the levels by Q, fill the frame-header
-// + context surface from a uniform 64x64 NONE-leaf grid, run the frame
-// walk in place, and hand the picked levels back for the frame header.
+// + context surface from the keyframe partition tree, run the frame walk in
+// place, and hand the picked levels back for the frame header.
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace pipeline {
+
+// P5-3d: the forced keyframe partition tree (encodeKeyframeGridNode,
+// pipeline.cpp:3079-3116: "64 -> NONE iff (px+half)<W && (py+half)<H with
+// half=size/2; 32 -> SPLIT; 16 -> NONE") recomputed into a per-MI luma
+// block-size grid (l14 BlockSize order: BLOCK_16X16=6, BLOCK_32X32=9,
+// BLOCK_64X64=12), row-major (miRow * miCols + miCol), miCols = width/4.
+// A partial right/bottom 64x64 whose MIDPOINT is in frame is a 64x64 NONE
+// leaf (clipped to the visible frame), NOT a split - the exact condition the
+// emitted partition tree (and so the decoder) uses. Exposed for the
+// regression test that pins the partial-edge leaf condition.
+void keyframeTreeMiBsize(int width, int height, std::vector<int>& out);
 
 // Apply loop deblocking in place to a reconstructed 4:2:0 frame (8-bit).
 //
@@ -16,13 +28,15 @@ namespace pipeline {
 // reference's svt_aom_ac_quant_qtx input, deblocking_filter.c:1016-1104),
 // single-frame keyframe with no reference rows (the zero-ref quirk keeps
 // the min at its MAX_LOOP_FILTER init, so the guess path survives).
-// Grid: every MI is BLOCK_64X64 (l14 definitions.h:883-905 order), txDepth
-// 0 (TX_64X64 luma / TX_32X32 chroma), DC_PRED, no segmentation, no skip -
-// the uniform 64x64 NONE-leaf keyframe walk. Sharpness 0, delta-lf and
-// segmentation off (the header surface does not carry them yet).
+// Grid: keyframeTreeMiBsize(width, height) - the forced partition tree's
+// per-MI block size, txDepth 0, DC_PRED, no segmentation, no skip. For a
+// 64x64 frame that is a single BLOCK_64X64 leaf (the P5-3a uniform grid);
+// for partial-edge geometries it carries the 64x64 / 16x16 leaf boundaries
+// the walk filters. Sharpness 0, delta-lf and segmentation off (the header
+// surface does not carry them yet).
 // levelsOut receives filterLevel[4] = {Y0, Y1, U, V} for the frame header.
-// Returns false on a null/out-of-range argument. 4:2:0 only; mono and the
-// non-uniform generic-grid walk are named follow-ups (P5-3b+).
+// Returns false on a null/out-of-range argument. 4:2:0 only; mono is a
+// named follow-up.
 bool applyDeblockToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
                           int height, int yStride, int cStride, int qindex,
                           std::int32_t levelsOut[4]);

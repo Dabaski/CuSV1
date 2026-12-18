@@ -705,9 +705,10 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "deblock lossless is not wired (P5-3b qindex 1..255)";
             return nullptr;
         }
-        if ((cfg->width & 63) || (cfg->height & 63) || cfg->width < 64 || cfg->height < 64) {
+        if (!pipeline::keyframeGridGeometryValid(cfg->width, cfg->height, nullptr)) {
             createError() =
-                "deblock requires width/height multiples of 64 (uniform 64x64 NONE-leaf grid)";
+                "deblock requires a valid keyframe grid geometry (multiples of 8, every reached "
+                "16x16 leaf complete - the forced partition tree supplies the deblock mi-grid)";
             return nullptr;
         }
     }
