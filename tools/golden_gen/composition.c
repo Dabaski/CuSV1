@@ -9099,11 +9099,10 @@ static int svtd_p4lossless_drive(void) {
                 ll_fwht4x4(cand, fwd, 4);
                 for (int i = 0; i < 4; ++i)
                     for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+                for (int q = 0; q < 16; ++q) lv[q] = buf[q] / 4;
                 int eob = 0;
-                for (int q = 0; q < 16; ++q) {
-                    lv[q] = buf[q] / 4;
+                for (int q = 0; q < 16; ++q)
                     if (lv[scan[q]] != 0) eob = q + 1;
-                }
                 if (eob == 1) {
                     for (int i = 0; i < 16; ++i) {
                         pred[i] = 128;
@@ -9119,9 +9118,9 @@ static int svtd_p4lossless_drive(void) {
         ll_fwht4x4(residual, fwd, 4);
         for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j) buf[(j << 2) + i] = fwd[(i << 2) + j];
+        for (int q = 0; q < 16; ++q) lv[q] = buf[q] / 4;
         int eob = 0;
         for (int q = 0; q < 16; ++q) {
-            lv[q] = buf[q] / 4;
             if (lv[scan[q]] != 0) eob = q + 1;
             dq[q] = lv[q] * 4;  // dequant at qindex 0: dc/ac qtx 4
         }
