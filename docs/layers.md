@@ -91,7 +91,11 @@ l20_api         P4-8 Av1GpuEnc C ABI session + P4-2 level + P4-3 generic
                                        session + flush/EOF; P4-6 F1 at 4c8d63b
                                        adds the gop_size > 1 low-delay P session
                                        (64x64 4:2:0 q100 30fps level 0 only;
-                                       same queue/flush/EOF; ABI stays 0.4.0))
+                                       same queue/flush/EOF; ABI stays 0.4.0; P4-4
+                                       5649b5a adds multi-tile keyframes
+                                       (tile_cols_log2/tile_rows_log2 tail fields;
+                                       single-frame gop_size==1 full-SB uniform
+                                       tiles only; F0/F1 with tiles refused))
 tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                                        --bench/--version; P4-2 --level N,
                                        --sps-max WxH; exit codes 0/2/3/4/5;
@@ -103,23 +107,30 @@ tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                                        multi-frame, .obu concat TUs, .ivf one
                                        frame/TU, --recon per-frame concat; P4-6
                                        F1 4c8d63b --gop N (2..255) low-delay P,
-                                       without --gop multi-frame stays F0)
+                                       without --gop multi-frame stays F0; P4-4
+                                       5649b5a --tiles CxR (power-of-two counts;
+                                       1x1 == single-tile path; multi-frame y4m /
+                                       --gop with --tiles refused exit 4))
                           |
              tools/golden_gen (the gate; golden_p4hdr since P4-1;
                                        golden_p4lvl since P4-2; golden_p4rps
                                        new at P4-6 F0 8e85786 (6 rows / 233 B
                                        sha d553e50c...); golden_p4rps_f1 new at
                                        P4-6 F1 4c8d63b (11 rows / 435 B sha
-                                       624b924b...); EIGHT goldens diff 0;
-                                       31 .obu + 19 raws at 4c8d63b (30 prior
-                                       .obu + 18 prior raws byte-identical to
-                                       8e85786; expected_primitives untouched);
-                                       new structural_f1_4frame.obu 267 B +
-                                       f1_4frame_recon.raw 24,576 B; all ten
-                                       searched artifacts TX_MODE_SELECT; rdo
-                                       672,983 B / 6,615 sha a1d5f09b... from
-                                       P4-3c; P4-3b/P4-3c/P4-6 F0/F1 add no
-                                       main-GATE rows)
+                                       624b924b...); golden_p4tile new at P4-4
+                                       5649b5a (8 rows / 9,934 B sha 387accfb...);
+                                       NINE goldens diff 0; 33 .obu + 21 raws at
+                                       5649b5a (31 prior .obu + 19 prior raws
+                                       byte-identical to 4c8d63b;
+                                       expected_primitives untouched); new
+                                       structural_keyframe_128x128_tiles2.obu
+                                       4,278 B + keyframe_128x128_tiles2_recon.raw
+                                       24,576 B, structural_keyframe_256x128_tiles4.obu
+                                       8,643 B + keyframe_256x128_tiles4_recon.raw
+                                       49,152 B; all ten searched artifacts
+                                       TX_MODE_SELECT; rdo 672,983 B / 6,615 sha
+                                       a1d5f09b... from P4-3c; P4-3b/P4-3c/P4-6
+                                       F0/F1/P4-4 add no main-GATE rows)
              tools/verify_stream.ps1 + conformance_matrix.ps1 (P4-11 matrix;
                                        P4-3 tail matrix 39 rows at fbd3866;
                                        P4-3b re-baselines A-13 236 -> 209 at
@@ -140,7 +151,14 @@ tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
                                        76 lines / 18,054 B sha BEE90BDB...;
                                        script 497 / 475 / 31,685 B; verify_decode4
                                        gains -F1LowDelay 64; 13 CONTENT 1:1
-                                       checks; 31-artifact gate)
+                                       checks; 31-artifact gate; P4-4 5649b5a:
+                                       matrix PASS 52 (A 25 / B 24 / ST 3; A-24/
+                                       A-25 + appended B-20..B-24, B-01..B-19
+                                       unchanged), matrix doc 84 lines / 22,058 B
+                                       sha 356F6563...; script 590 / 562 /
+                                       38,662 B; verify_decode4 gains -Tiles2 64 /
+                                       -Tiles4 64; 3 CONTENT 1:1 checks each;
+                                       33-artifact gate)
              tools/bench (perf)
              tools/decode_handoff.ps1 + td0_ladder.ps1 (decoders)
 ```
@@ -1471,6 +1489,34 @@ named. 91 cases / 783 assertions.
  (task-76, in flight) -> P4-7 RA -> P4-9 lossless -> P4-10 HBD -> P4-12 RC
  -> P5 -> P6 -> P7. Design P4-6 F1 `:2508-2677`.
 
+ P4-4 (`5649b5a`, 2026-12-18) adds the per-tile keyframe walk to l6:
+ `keyframeUniformTiles` (`pipeline.h:330`/`.cpp:2960`) + `encodeFrameKeyframe
+ TilesQ` (`:346`/`:3086`); full-SB tile surface (W/H multiples of 64, <=
+ 4096), uniform `2^cols x 2^rows` tiles. Each tile gets its own entropy
+ writer (od_ec/pos reset), a fresh default `EcFrameContext` (keyframe
+ `primary_ref = PRIMARY_REF_NONE`), tile-local partition contexts (`pAbove`/
+ `pLeft` reset), coefficient NA resets, and tile-relative prediction
+ availability `hasTop = py > tileY0`, `hasLeft = px > tileX0`
+ (`pipeline.cpp:2673-2682`, `:2802-2803`; tile origin `:3147-3148`,
+ `:3172-3173`; reference `entropy_coding.c:4687-4688`,
+ `adaptive_mv_pred.c:1058-1059`); leaf output runs tile raster order then DFS
+ tree order; recon is the full frame; existing forced all-NONE 64x64 /
+ recursive 16x16 tree, DC_PRED luma+UV, TX_64X64 luma / TX_32X32 chroma
+ unchanged; single-tile paths untouched (F0/F1 byte-identical).
+ `pipeline.{h,cpp}` +36/+171 nb (438 / 3,994 nb; 486 / 4,233 lines; 31,602 /
+ 220,849 B). l6 F1 test file `test_p4_4_tiles.cpp` (+265 nb; 275 / 265 /
+ 12,558 B): geometry `:109`, tile independence `:177` (seven layouts -
+ 128x128 2x1/2x2/1x2, 192x128 2x1, 256x128 2x2/4x1/2x1 - every tile's
+ entropy bytes and recon region equal a standalone single-tile keyframe
+ encode of that tile region; compare `:238-251`; 2 cases / 308,406 asserts).
+ M2 (`leaf64 hasLeft = px > 0`) fails tile 1 of 128x128 2x1
+ `REQUIRE(2367==2365)`; mutated stream decodes 24,576 B but decoded recon
+ differs 12,040/24,576 bytes first at offset 64 (tile boundary). l6 436/436 /
+ 880,405 (+2 cases/+308,406 asserts; was 434/434/571,999); ctest 21/21 @
+ 382.70 s author clean / 381.10 s Lead full run; cumulative P4 non-test src
+ 4,888 + 663 = 5,551 nb; handoff P4-9 lossless (task-78, in flight) -> P4-10
+ HBD -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7. Design P4-4 `:2679-2892`.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -1976,6 +2022,15 @@ above, not zeros).
  header writer for F1 beyond existing paths; other l7 surfaces unchanged;
  l6/l7/l8/l19/cli all grew; ctest 21/21 @ 381.63 s; handoff P4-4 multi-tile
  -> P4-7 RA -> P4-9 lossless -> P4-10 HBD -> P4-12 RC -> P5 -> P6 -> P7.
+
+ P4-4 (`5649b5a`, 2026-12-18) touches no l7 source or test: the `tile_info`
+ machinery landed earlier (C3) in `header_symbols.cpp`
+ (`writeTileInfoMaxTile` `:568`, `writeTileInfo` `:600`,
+ `writeTileGroupHeader` `:685`, called at `:1269`; constants
+ `HD_MAX_TILE_*` `header_symbols.h:50-57`) and is now driven from
+ `stream_writer.cpp:277` `buildFramePcs` with the effective tile log2 pair
+ + `HdrPcs.ec_writer_pos` (`:305-313`). l7 stays 111/111 / 108,338; tile
+ bytes are pinned by the l8 `golden_p4tile` replay + l6 tile-independence.
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -2552,6 +2607,50 @@ the committed gate (see `docs/bitstream.md` for the narrative):
  0 differing, libaom identical 0 differing, ffprobe 4 frames; ctest 21/21 @
  381.63 s. Old values in this file stay as history; P4-6 F1 ledger in the
  l19 note below / README.
+
+ P4-4 (`5649b5a`, 2026-12-18) extends l8 for multi-tile keyframes:
+ `StreamConfig.tileColsLog2`/`tileRowsLog2` (`stream_writer.h:88-89`) +
+ `FrameConfig` override `:124-125` (default -1 = cfg) + `effectiveTileLog2`
+ `:149`/`.cpp:192`; `validateTileConfig` `:145`/`.cpp:146` (port of
+ `svt_av1_get_tile_limits` entropy_coding.c:2450-2467 +
+ `calculate_tile_cols`/`rows` `:2469-2535` + `set_tile_info` clamps
+ `:2537-2579`; 4096-px tile width, 2304-SB area, 64x64 grid, 128 tiles;
+ constants `block_structures.h:24-25`, `definitions.h:72`/`:373`; requested
+ pair must be effective, uniform spacing must yield exactly `2^cols x
+ 2^rows` tiles, non-pow2 layouts refused); `tileSizeBytesMinus1` `.cpp:61`
+ (max NON-LAST tile size -> 2-bit minus1; reference `write_tile_info`
+ `:2581-2614`/`:2598-2612`); `buildFramePcs` `.cpp:277`/`:305-313` drives
+ l7 C3 `writeTileInfo` via `HdrPcs.log2_tile_cols`/`rows` + `ec_writer_pos`;
+ `assembleFrameTilesObu` `.cpp:436` = ONE OBU_FRAME (`svt_aom_write_frame_
+ header_av1` `:3843-3918`): OBU hdr + uleb + frame header + [1-byte tile
+ group header 0x00 when >1 tiles (`write_tile_group_header` `:3765-3782`,
+ `:484-486`)] + raster tiles; non-last tiles prefixed by `tile_size - 1`
+ in `(minus1+1)` little-endian bytes (`mem_put_varsize` `:32-53`, `:490-496`),
+ last tile raw (`:497`); no separate OBU_TILE_GROUP; `assembleFrameObu`/
+ `Tu` (`:430-434`/`:540-545`) are 1-tile cases and refuse count != 1
+ (`:442`/`:550`); `assembleFrameTilesTu` `:547`. `stream_writer.{h,cpp}`
+ +58/+186 nb (214/541 nb; 233/570 lines; 13,243/27,095 B); l8 CMake +1/-1 nb.
+ l8 F1 test `test_p4_4_tiles.cpp` (new; +227 nb; 242/227/10,625 B): cells
+ `:39-47`, validate table `:79`, golden replay `:154`, override/refusals
+ `:200`; 3 cases / 3,343 asserts. M1 (big-endian size-1 prefix): l8 replay
+ 12 failed (`CHECK(143==1)` on `tiles_256x128_2x2_q100`, `CHECK(0==255)` on
+ `tiles_256x128_2x1_q100`); mutated 128x128 2x1 CLI stream still 4,278 B,
+ both libdav1d and libaom drop the frame (0 B, "Invalid data found", exit
+ 69). Artifacts new `structural_keyframe_128x128_tiles2.obu` 4,278 B sha
+ `50b51a9f...b3a2ce` + `keyframe_128x128_tiles2_recon.raw` 24,576 B sha
+ `292a46ef...b8b8c8f`; `structural_keyframe_256x128_tiles4.obu` 8,643 B sha
+ `fde30fbb...c7a7ef` + `keyframe_256x128_tiles4_recon.raw` 49,152 B sha
+ `85b9a83a...f17058`; 33 `.obu` + 21 raws (31+19 prior byte-identical; `git
+ diff 4c8d63b 5649b5a -- goldens` = ONLY four new binaries); NINE goldens
+ diff 0 (new `golden_p4tile` 8 rows / 9,934 B sha `387accfb...`); matrix
+ doc 84 / 74 / 22,058 B sha `356F6563...` (+10/-2: A-24 `:37`, A-25 `:38`,
+ B-20..B-24 `:63`..`:67`, B-01..B-19 unchanged); matrix PASS 52 (A 25 / B
+ 24 / ST 3); `-Tiles2 64`/`-Tiles4 64` exit 0, 3 CONTENT 1:1 checks each,
+ libdav1d 24,576/49,152 B = 1 frame 0 differing, libaom identical 0
+ differing, ffprobe 128x128/256x128 yuv420p 1 frame; l8 57/57 / 11,290
+ (+3/+3,343, was 54/54/7,947); ctest 21/21 @ 382.70 s author clean / 381.10
+ s Lead full run. Old values here stay as history; P4-4 ledger in the l19
+ note below / README.
 
  M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
  `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
@@ -4472,6 +4571,15 @@ driver set.
  ref = max temporal layer, non-LAST slot table) -> P4-9 lossless -> P4-10
  HBD -> P4-12 RC -> P5 -> P6 -> P7.
 
+ P4-4 (`5649b5a`, 2026-12-18) touches no l19 source or test: multi-tile
+ keyframes route from the l20 session through `encodeFrameKeyframeTilesQ`
+ (l6) + `assembleFrameTilesTu` (l8); l19 stays 30/30 / 145,210; new
+ `golden_p4tile` + tiles2/tiles4 artifacts are l6/l8/session surfaces.
+ Handoff: P4-9 lossless (task-78, in flight) -> P4-10 HBD -> P4-7 RA
+ (B-slice primary ref = max temporal layer, non-LAST slot table) -> P4-12 RC
+ -> P5 -> P6 -> P7; multi-tile beyond P4-4 (non-uniform spacing, multiple
+ tile groups, inter / multi-frame tiles, partial-edge tiles) open.
+
 ## l20_api + tools/cli - the P4-8 C ABI and CLI (2026-12-18)
 
 `src/l20_api` is the first production library boundary (FFmpeg's native
@@ -4802,6 +4910,31 @@ the stale "P4-8 keyframe walk: 64x64 only" line - recorded, not edited):
  frames 0 differing, libaom identical 0 differing, ffprobe 4 frames); ctest
  21/21 @ 381.63 s. Handoff: P4-4 multi-tile (task-76, in flight) -> P4-7 RA
  -> P4-9 lossless -> P4-10 HBD -> P4-12 RC -> P5 -> P6 -> P7.
+
+ P4-4 (`5649b5a`, 2026-12-18) turns on multi-tile keyframes through the
+ session and CLI: `av1_gpu_enc.{h,cpp}` +18/+194 nb (160 / 787 nb; 178 / 818
+ lines; 9,336 / 37,141 B): tail fields `tile_cols_log2`/`tile_rows_log2`
+ (`av1_gpu_enc.h:108-113`, additive ABI 0.4.0; contract `:47-60`), cfg
+ `:103-104`, assemble `:146`/`:148`, `encodeKeyframeTilesGrid` `:334`,
+ `assembleLegacyTiles` `:435`; refusals `:589-617` (log2 0..6; non-zero tile
+ config requires `gop_size == 1`, W/H multiples of 64, valid uniform layout;
+ F0/F1 with tiles refused); single-tile 0/0 paths unchanged.
+ `tools/cli/cli_main.cpp` +53/-4 nb (422 / 19,345 B): `parseTiles` `:116`
+ (power-of-two counts, `1x1` = single-tile), usage `:155-159`, option
+ `:243-248`, session cfg `:304-326` (`--tiles` with multi-frame y4m/`--gop`
+ reaches the create refusal -> exit 4); `.obu` = the single OBU_FRAME TU;
+ `.ivf` one frame/TU (B-22 4,322 B = 32+12+4,278); `--recon` = committed raw.
+ `tools/cli/tests/test_cli.cpp` +239 nb (1,462 nb; 1,525 lines; 70,421 B):
+ CLI/C ABI tiles `:1286`, usage/create refusal matrix `:1423`, C ABI tail
+ fields `:1357-1380`; cli 17/17 / 539,150 (+2 cases/+181,936 asserts; was
+ 15/15/357,214). New artifacts + `verify_decode4 -Tiles2 64`/`-Tiles4 64`
+ + matrix A-24/A-25 + B-20..B-24; NINE goldens diff 0 (new `golden_p4tile`
+ 8 rows / 9,934 B sha `387accfb...`); 33 `.obu` + 21 raws; matrix PASS 52
+ (A 25 / B 24 / ST 3; doc 84 / 74 / 22,058 B sha `356F6563...`); `-Tiles2
+ 64`/`-Tiles4 64` exit 0 3 CONTENT 1:1 checks each, libdav1d 0 differing,
+ libaom identical 0 differing; ctest 21/21 @ 382.70 s author clean / 381.10
+ s Lead full run. Handoff: P4-9 lossless (task-78, in flight) -> P4-10 HBD
+ -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
 
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 
@@ -5592,6 +5725,54 @@ hand-traces:
    design +171 lines / +161 nb; cumulative P4 non-test src 4,121 + 767 =
    4,888 nb (CLI tool +30 more = 99 total).
 
+   At `5649b5a` (P4-4, 2026-12-18) the golden set gains a ninth oracle and
+   the artifact set gains the first multi-tile streams, with no main-GATE
+   move: new `golden_p4tile` 8 rows / 9,934 B sha
+   `387accfbe01fd2d1a1b98735465e17eae3915bf3938dbfaacfa993dbbbf7a331`
+   (`tiles_128x128_2x1_q100` 31 B - 2x1 sizes 4/3, 1-byte prefix;
+   `tiles_128x128_2x1_big_q100` 329 B - 2x1 sizes 300/3, 2-byte prefix;
+   `tiles_128x128_1x2_q100` 329 B - 1x2, 2-byte; `tiles_192x128_2x1_q100`
+   332 B - odd-SB 128+64 px columns; `tiles_256x128_2x2_q100` 998 B - 2x2
+   sizes 300/260/400/7, 3 prefixes; `tiles_256x128_2x2_small_q100` 53 B -
+   2x2 sizes 5/6/7/8, 1-byte; `tiles_256x128_2x1_q100` 582 B - 2x1 sizes
+   256/300, max non-last 256 -> 2-byte; `tiles_256x128_2x1_edge255_q100`
+   580 B - 2x1 sizes 255/300, 255 stays 1-byte, last excluded from max;
+   complete TD+SPS+OBU_FRAME streams; independent spec-order walk
+   `svtd_p4tile_*` `composition.c:8677`/`:8693`/`:8782`/`:8794`/`:8842` +
+   `main_p4tile.c`). `expected_primitives` untouched at 920,805 / 442 sha
+   `8F022E82...` diff 0; rdo 672,983 / 6,615 sha `a1d5f09b...`; p2search
+   60,034/665; p3rd 118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52; p4rps
+   233/6 sha `d553e50c...`; p4rps_f1 435/11 sha `624b924b...` - all diff 0.
+   Artifacts: 33 `.obu` + 21 raws at `5649b5a` - NEW
+   `structural_keyframe_128x128_tiles2.obu` 4,278 B sha
+   `50b51a9f...b3a2ce` + `keyframe_128x128_tiles2_recon.raw` 24,576 B sha
+   `292a46ef...b8b8c8f`; NEW `structural_keyframe_256x128_tiles4.obu` 8,643
+   B sha `fde30fbb...c7a7ef` + `keyframe_256x128_tiles4_recon.raw` 49,152 B
+   sha `85b9a83a...f17058`; all 31 prior `.obu` + 19 prior raws
+   byte-identical (`git diff 4c8d63b 5649b5a -- src/l8_bitstream/tests/
+   goldens` = those four binaries only). Matrix doc 76 -> 84 lines, 66 -> 74
+   nb, 18,054 -> 22,058 B sha `BEE90BDB...` -> `356F6563...` (+10/-2;
+   A-24 `:37`, A-25 `:38`; B-20..B-24 appended `:63`..`:67`, B-01..B-19
+   unchanged); script 590 / 562 / 38,662 B; verify_decode4 1,404 / 1,349 /
+   69,659 B; matrix PASS 52 FAIL 0 SKIP 0 (A 25 / B 24 / ST 3; Lead re-ran
+   PASS 52, doc clean; not re-run at this docs pass). Decode: `-Tiles2 64`
+   and `-Tiles4 64` exit 0, 3 CONTENT 1:1 checks each ("TILES2 CONTENT 1:1:
+   128x128 2 tile columns (2 tiles) (Y, U, V) all byte-exact"; "TILES4
+   CONTENT 1:1: 256x128 2x2 tiles (4 tiles) (Y, U, V) all byte-exact");
+   libdav1d 24,576 / 49,152 B = 1 frame yuv420p 0 differing on all planes vs
+   committed raws; libaom-av1 identical 0 differing; libaom null exit 0;
+   aomdec SKIP; ffprobe av1 128x128 / 256x128 yuv420p 1 frame. Tests: l6
+   436/436 / 880,405 (+2 cases/+308,406); l8 57/57 / 11,290 (+3/+3,343);
+   cli 17/17 / 539,150 (+2/+181,936); l7 111/111 / 108,338 and l19 30/30 /
+   145,210 unchanged; ctest 21/21 @ 382.70 s author clean / 381.10 s Lead
+   full run. NB: non-test src +663 added nb (stream_writer.h 58,
+   stream_writer.cpp 186, pipeline.h 36, pipeline.cpp 171, av1_gpu_enc.h 18,
+   av1_gpu_enc.cpp 194; deletions 49) + CMake +5 + tools/cli 53 = 721;
+   tests +731; generator +251 + 8 rows; tools +186; matrix doc +10/-2;
+   design +215 lines / +202 nb; cumulative P4 non-test src 4,888 + 663 =
+   5,551 nb (CLI tool +53 more = 152 total). Slice total added nb 2,101;
+   numstat +2,185/-65 = 2,101 nb + 84 blank added / 65 deleted.
+
 ## Test suite map
 
 Twenty-one doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
@@ -5602,8 +5783,9 @@ with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; P4-8 added target #21, `cli` (`tools/cli`,
 `av1_cli_tests`, 8 cases / 1,916 assertions at P4-8; 9 / 2,283 at P4-2;
 10 / 35,195 at P4-3; 10 / 281,462 at P4-3 tail and P4-3b; a 0.05 s target).
-ctest 21/21 passed in 381.63 s at `4c8d63b` (2026-12-18, P4-6 F1 author's
-clean run; Lead full run 382.57 s; 382.22 s
+ctest 21/21 passed in 381.10 s at `5649b5a` (2026-12-18, P4-4; Lead full
+run; author's clean run 382.70 s; 381.63 s at `4c8d63b` P4-6 F1 author's
+clean run, Lead full run 382.57 s; 382.22 s
 at `8e85786` P4-6 F0 Lead full run, author's clean run 379.07 s; 378.57 s at
 `6f7fde0` P4-3c, 382.52 s
 at `63f6f4f` P4-3b slice 4;
@@ -6706,6 +6888,78 @@ current parameter name. (9) golden_mdcore 20 "una" rows observation
 pre-existing, ungated, unchanged. (10) HEAD at pass end may advance or tree
 may turn dirty from P4-4 multi-tile (task-76) + Lead docs edits; anchors are
 `git show 4c8d63b:<file>` blobs.
+
+The P4-4 docs pass (code at `5649b5a`; baseline docs HEAD `00f0455`; working
+tree at the pass began clean on tracked files at `5649b5a` with only
+pre-existing untracked scratch - p3-m3k was concurrently starting P4-9
+lossless (task-78) in src/ + tools/ + design doc and Lead docs were being
+edited; every P4-4 anchor is the `git show 5649b5a:<file>` blob and earlier
+anchors remain `4c8d63b`/`8e85786`/`6f7fde0`/`63f6f4f`/`68a919d` as cited;
+no commit was made). Verified against `5649b5a` and `00f0455` blobs: NINE
+goldens diff 0 with new `golden_p4tile` 8 rows / 9,934 B sha
+`387accfbe01fd2d1a1b98735465e17eae3915bf3938dbfaacfa993dbbbf7a331` and
+`expected_primitives` untouched at 920,805 / 442 sha `8F022E82...`; rdo
+672,983 / 6,615 sha `a1d5f09b...`; p2search 60,034/665; p3rd 118,071/1,154;
+p4hdr 1,261/13; p4lvl 2,462/52; p4rps 233/6 sha `d553e50c...`; p4rps_f1
+435/11 sha `624b924b...`; 33 `.obu` + 21 raws (new
+`structural_keyframe_128x128_tiles2.obu` 4,278 B sha `50b51a9f...b3a2ce` +
+`keyframe_128x128_tiles2_recon.raw` 24,576 B sha `292a46ef...b8b8c8f`;
+`structural_keyframe_256x128_tiles4.obu` 8,643 B sha `fde30fbb...c7a7ef` +
+`keyframe_256x128_tiles4_recon.raw` 49,152 B sha `85b9a83a...f17058`; all 31
+prior `.obu` + 19 prior raws byte-identical; `git diff 4c8d63b 5649b5a -- src/
+l8_bitstream/tests/goldens` = ONLY those four binaries); matrix doc 84 lines
+/ 74 nb / 22,058 B sha `356F6563...` (+10/-2; A-24 `:37` 4,278 B 1 frame,
+A-25 `:38` 8,643 B 1 frame; B-20 `:63`, B-21 `:64`, B-22 `:65`, B-23 `:66`,
+B-24 `:67`; B-01..B-19 unchanged); script 590 / 562 / 38,662 B;
+verify_decode4 1,404 / 1,349 / 69,659 B; design doc 2,892 / 2,672 / 215,188
+B (P4-4 `:2679-2892`; +215 lines / +202 nb); `5649b5a` stat 24 files
++2,185/-65. Live runs at this docs pass: `verify_decode4 -Tiles2 64` and
+`-Tiles4 64` (both exit 0, 3 CONTENT 1:1 checks each, libdav1d 0 differing,
+libaom == libdav1d), `cite_check`, table audit. Not re-run at this docs
+pass: full ctest (T 21/21 @ 382.70 s author clean; Lead full run 381.10 s),
+matrix (T PASS 52; Lead re-ran PASS 52), l6/l8/cli exes from a `5649b5a`
+build, golden generators (T; new p4tile byte-identical), other decode gates.
+Counts: non-test src +663 added nb (stream_writer.h 58, stream_writer.cpp
+186, pipeline.h 36, pipeline.cpp 171, av1_gpu_enc.h 18, av1_gpu_enc.cpp 194;
+deletions 49) + CMake +5 + tools/cli 53 = 721; tests +731 (l6 test_p4_4_tiles
+265, l8 test_p4_4_tiles 227, test_cli 239); generator +251 (composition.c
+223, main_p4tile.c 20, expected_p4tile.txt 8) + 8 rows; tools +186
+(verify_decode4.ps1 93, conformance_matrix.ps1 93); matrix doc +10/-2;
+design +215 lines / +202 nb; cumulative P4 non-test src 4,888 + 663 = 5,551
+nb (CLI +53 more = 152 total). Scope at `5649b5a`: first decoder-verified
+multi-tile AV1 streams - uniform power-of-two tiles on the full-SB keyframe
+surface, one OBU_FRAME tile group (1-byte 0x00 tile group header when >1
+tiles; LE size-1 prefixes for non-last tiles; last raw), `tile_info` uniform
+flag + unary cols/rows + tile id + 2-bit size field from max NON-LAST,
+per-tile fresh CDFs + tile-local pAbove/pLeft/NA + tile-relative prediction
+availability, tile-relative availability finding, session/CLI `--tiles CxR`,
+keyframes only (F0/F1 with tiles refused), ABI 0.4.0 additive,
+expected_primitives untouched, 33 `.obu` + 21 raws; handoff P4-9 lossless
+(in flight; task-78) -> P4-10 HBD -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7;
+multi-tile beyond P4-4 open. Discrepancies for the P4-4 pass: (1) commit
+stat 24 files +2,185/-65; non-test src +663 is added nb (deletions 49); CMake
++5 added nb (l6 +2/-1, l8 +1/-1, golden_gen +2/-0; numstat +6/-2, one blank
+added); tools/cli +53 added nb (numstat +54/-4); 721 = 663 + 5 + 53;
+cumulative 5,551 counts added lines (4,888 + 663); CLI tool +53 more = 152
+total. (2) tests +731 added nb across 3 files (l6 265, l8 227, test_cli 239);
+numstat added 275/242/247. (3) design P4-4 +215 lines / +202 nb (numstat
++215/-0; 2,677 -> 2,892 lines; 2,470 -> 2,672 nb; 201,695 -> 215,188 B) -
+brief/design NB says "+201"; measured +202. (4) matrix doc +10/-2, 76 -> 84
+LF, 66 -> 74 nb, 18,054 -> 22,058 B, sha `BEE90BDB...` -> `356F6563...`;
+A-24/A-25 + B-20..B-24 appended, no renumbering of B-01..B-19. (5)
+verify_decode4 +93 added nb (numstat +96/-1; 65,055 -> 69,659 B),
+conformance_matrix +93 added nb (numstat +99/-6; 31,685 -> 38,662 B), tools
++186. (6) generator +251 added nb (composition.c 223, main_p4tile.c 20,
+expected_p4tile.txt 8; numstat +229/-1, +21/0, +8/0; +8 rows); composition.c
++229 numstat / +223 nb. (7) expected_p4tile.txt 8 lines / 9,934 B ASCII+LF,
+8 cells; row byte fields 31/329/329/332/998/53/582/580. (8) `-Tiles2 64`/
+`-Tiles4 64` current parameter names. (9) `golden_mdcore` 20 "una" rows
+observation pre-existing, ungated, unchanged. (10) slice total added nb
+2,101 (663 + 5 + 53 + 731 + 251 + 186 + 10 + 202) vs design NB "+2,100" (off
+by one, the design +201 vs +202); deleted nb 65 matches numstat -65; numstat
++2,185 = 2,101 nb + 84 blank added lines. (11) HEAD at pass end may advance
+or tree may turn dirty from P4-9 lossless (task-78) + Lead docs edits;
+anchors are `git show 5649b5a:<file>` blobs.
 
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
