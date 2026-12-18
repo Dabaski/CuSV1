@@ -2,8 +2,9 @@
 #
 # Runs the decode-verification evidence for the P4 surface and writes a
 # markdown matrix (default docs/conformance_matrix_2026-12-18.md):
-#   Section A - self-test on the 22 committed artifacts (9 keyframes + 12
-#     inter + the P4-6 F0 4-frame all-intra stream): libdav1d content-1:1 via
+#   Section A - self-test on the 23 committed artifacts (9 keyframes + 12
+#     inter + the P4-6 F0 4-frame all-intra stream + the P4-6 F1 4-frame
+#     low-delay P stream): libdav1d content-1:1 via
 #     tools/verify_decode4.ps1 (exit 0 +
 #     CONTENT 1:1 checks), libaom-av1 null-decode exit 0, aomdec optional
 #     (SKIP when absent);
@@ -86,7 +87,7 @@ function Cli-CheckWH([string]$id, [string]$cell, [string]$what, [string]$streamP
 }
 
 # ===========================================================================
-# Section A: the 22 committed artifacts (self-test).
+# Section A: the 23 committed artifacts (self-test).
 # ===========================================================================
 $artifacts = @(
     @{ Name = 'structural_keyframe.obu'; Args = @('-Geometry', '32'); Frames = 1 },
@@ -110,7 +111,8 @@ $artifacts = @(
     @{ Name = 'structural_inter_search64_gm_rot.obu'; Args = @('-InterSearchG2', '64'); Frames = 2 },
     @{ Name = 'structural_inter_search64_ifs.obu'; Args = @('-InterSearchF', '64'); Frames = 2 },
     @{ Name = 'structural_inter_search64_interintra.obu'; Args = @('-InterSearchII', '64'); Frames = 2 },
-    @{ Name = 'structural_f0_4frame.obu'; Args = @('-F0AllIntra', '64'); Frames = 4 }
+    @{ Name = 'structural_f0_4frame.obu'; Args = @('-F0AllIntra', '64'); Frames = 4 },
+    @{ Name = 'structural_f1_4frame.obu'; Args = @('-F1LowDelay', '64'); Frames = 4 }
 )
 $a = 0
 foreach ($art in $artifacts) {
@@ -307,6 +309,40 @@ if ($haveCli -and (Test-Path $f0ivf) -and (Test-Path $f0obu)) {
 }
 Cli-Check ('B-{0:d2}' -f $b) 'cli_f0_4frame_ivf' 'av1_gpu_cli -i f0_4.y4m -o f0_4.ivf --qp 100 --recon f0_4_ivf_recon.raw (4-frame all-intra, gop_size=0)' $f0ivf 4 '420' $f0ivfRecon $f0ivfNote
 
+# B: P4-6 F1 multi-frame low-delay P CLI (4-frame y4m + --gop 4 -> gop_size=4
+# stream): .obu == committed structural_f1_4frame.obu (TU 0 keyframe TD + SPS +
+# OBU_FRAME; TUs 1..3 inter TD + OBU_FRAME, primary_ref 0 +
+# refresh_frame_context BACKWARD + carried CDFs; LD-CQP refresh masks
+# 0x02/0x04/0x01), --recon == committed f1_4frame_recon.raw (4 x 6,144 B).
+$b++
+$f1obu = Join-Path $ScratchDir 'f1_4.obu'
+$f1recon = Join-Path $ScratchDir 'f1_4_recon.raw'
+if ($haveCli) { & $cli -i $f0y4m -o $f1obu --qp 100 --gop 4 --recon $f1recon 2>&1 | Out-Null }
+$sameF1 = 'artifact-identical: no'
+if ($haveCli -and (Test-Path $f1obu)) {
+    $ga = [IO.File]::ReadAllBytes($f1obu)
+    $gb = [IO.File]::ReadAllBytes((Join-Path $goldens 'structural_f1_4frame.obu'))
+    if ($ga.Length -eq $gb.Length) {
+        $eq = $true
+        for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+        if ($eq) { $sameF1 = 'artifact-identical: structural_f1_4frame.obu' }
+    }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_f1_4frame_obu' 'av1_gpu_cli -i f0_4.y4m -o f1_4.obu --qp 100 --gop 4 --recon f1_4_recon.raw (4-frame low-delay P, gop_size=4)' $f1obu 4 '420' $f1recon ($sameF1 + '; TU0 TD+SPS+OBU_FRAME keyframe refresh 0xFF primary_ref NONE; TU1..3 TD+OBU_FRAME inter single-ref LAST primary_ref 0 refresh_frame_context BACKWARD carried CDFs; RPS refresh 0x02/0x04/0x01; still_picture=0')
+
+# B: the same F1 low-delay P stream in IVF: 32 + 4x12 + 267 = 347 B.
+$b++
+$f1ivf = Join-Path $ScratchDir 'f1_4.ivf'
+$f1ivfRecon = Join-Path $ScratchDir 'f1_4_ivf_recon.raw'
+if ($haveCli) { & $cli -i $f0y4m -o $f1ivf --qp 100 --gop 4 --recon $f1ivfRecon 2>&1 | Out-Null }
+$f1ivfNote = 'container: no'
+if ($haveCli -and (Test-Path $f1ivf) -and (Test-Path $f1obu)) {
+    $ivfb = [IO.File]::ReadAllBytes($f1ivf)
+    $ob = [IO.File]::ReadAllBytes($f1obu)
+    if ($ivfb.Length -eq (32 + 4 * 12 + $ob.Length)) { $f1ivfNote = 'container: 32 + 4x12 + 4 TUs; frameCount 4' }
+}
+Cli-Check ('B-{0:d2}' -f $b) 'cli_f1_4frame_ivf' 'av1_gpu_cli -i f0_4.y4m -o f1_4.ivf --qp 100 --gop 4 --recon f1_4_ivf_recon.raw (4-frame low-delay P, gop_size=4)' $f1ivf 4 '420' $f1ivfRecon $f1ivfNote
+
 # B: synthetic IVF around the committed color32 artifact (independent of the CLI)
 $b++
 $ifsRaw = [IO.File]::ReadAllBytes((Join-Path $goldens 'inter_search64_ifs_recon.raw'))
@@ -424,7 +460,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 22 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream) + CLI streams (incl. the P4-6 F0 multi-frame CLI) / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 23 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream and the P4-6 F1 4-frame low-delay P stream) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI) / synthetic IVF / committed multi-frame, P4-2 and P4-3 keyframe grid/tree recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -449,6 +485,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- rows: PASS ' + $script:pass + ', FAIL ' + $script:fail + ', SKIP ' + $script:skip)
 [void]$lines.Add('- Section B notes: the CLI 64x64 4:2:0 q100 `.obu` is byte-identical to `structural_keyframe_color32.obu`; the mono `.obu` is byte-identical to `structural_keyframe_d64.obu`; `.ivf` = 32-byte DKIF/AV01 header + 12-byte frame header + the TU.')
 [void]$lines.Add('- P4-6 F0: the 4-frame y4m CLI `.obu` is byte-identical to `structural_f0_4frame.obu` (658 B; 4 TUs, each TD + SPS + OBU_FRAME with the SPS repeated per KEY_FRAME, still_picture=0); `--recon` == `f0_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 658 = 738 B with frameCount 4 and one IVF frame per TU. All-intra RPS: every frame KEY_FRAME, refresh_frame_mask 0xFF, primary_ref PRIMARY_REF_NONE, fresh default CDFs per frame.')
+[void]$lines.Add('- P4-6 F1: the 4-frame y4m CLI `.obu` with `--gop 4` is byte-identical to `structural_f1_4frame.obu` (267 B; TU0 = TD + SPS + OBU_FRAME keyframe 165 B, TU1..3 = TD + OBU_FRAME inter 29/48/25 B); `--recon` == `f1_4frame_recon.raw` (24,576 B = 4 x 6,144 B); the `.ivf` is 32 + 4x12 + 267 = 347 B with frameCount 4. Low-delay P: frame 0 KEY_FRAME (refresh 0xFF, primary_ref NONE); frames 1..3 P_SLICE single ref LAST, primary_ref 0, refresh_frame_context BACKWARD, LD-CQP refresh masks 0x02/0x04/0x01, carried adapted CDFs with counters reset between frames; inter replay is the searched single 64x64 leaf (frame 1 NEWMV mv(4,-32) txDepth 0, frame 2 NEWMV mv(-30,32) txDepth 1, frame 3 NEWMV mv(2,-32) txDepth 0).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).

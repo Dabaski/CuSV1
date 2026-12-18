@@ -23,12 +23,15 @@
 //   - shown KEY_FRAME / INTER_FRAME only; no show_existing / S / INTRA_ONLY;
 //   - segmentation, delta-q, qmatrix, CDEF, restoration, film grain off;
 //   - loop filter levels 0; tx_mode TX_MODE_LARGEST; reduced_tx_set 1;
-//   - inter: primary_ref_frame PRIMARY_REF_NONE, refresh_frame_context
-//     DISABLED, error_resilient 0, ref_frame_mvs off, order hints off;
+//   - inter: error_resilient 0, ref_frame_mvs off, order hints off;
 //     the committed inter header feature set (single/hybrid reference mode,
 //     high-precision MV, switchable interpolation filter, motion-mode
 //     switchable, warped-motion flag, ROTZOOM/AFFINE/TRANSLATION global
-//     motion, masked/warped/inter-intra/dual-filter SPS bits).
+//     motion, masked/warped/inter-intra/dual-filter SPS bits). FrameConfig
+//     defaults keep the pre-F1 header shape: inter primary_ref_frame
+//     PRIMARY_REF_NONE (7) and refresh_frame_context DISABLED (0); P4-6 F1's
+//     low-delay P sets primaryRefFrame = 0 and refreshFrameContextBackward = 1
+//     (header bit 0 = BACKWARD; keyframes also save their adapted CDFs).
 // Any config outside that surface is refused (return 0) rather than emitted.
 //
 // P4-2 owns the level derivation (does_level_match / set_bitstream_level_tier):
@@ -94,6 +97,14 @@ struct FrameConfig {
     int isMotionModeSwitchable = 0;
     int allowWarpedMotion = 0;
     int interpolationFilter = 0;  // 0..3 EIGHTTAP_REGULAR..BILINEAR, 4 SWITCHABLE
+    // P4-6 F1: inter-frame primary_ref_frame (0..7; 7 = PRIMARY_REF_NONE,
+    // the pre-F1 default for every inter stream) and the refresh_frame_context
+    // backward-adaptation bit (1 = REFRESH_FRAME_CONTEXT_BACKWARD -> header bit
+    // 0; 0 = DISABLED -> header bit 1, the pre-F1 default for all streams).
+    // Both are ignored for a keyframe except refreshFrameContextBackward
+    // (a keyframe may still save its adapted CDFs into the refreshed slots).
+    int primaryRefFrame = 7;
+    int refreshFrameContextBackward = 0;
     // P4-3b: frame-header tx_mode_select bit (1 = TX_MODE_SELECT: the tile
     // carries tx-size / txfm-partition symbols). Default 0 keeps every
     // pre-P4-3b stream byte-identical.

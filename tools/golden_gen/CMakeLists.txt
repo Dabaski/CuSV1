@@ -136,3 +136,6 @@ target_include_directories(golden_p2search PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(golden_p4rps main_p4rps.c)
 target_include_directories(golden_p4rps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+add_executable(golden_p4rps_f1 main_p4rps_f1.c)
+target_include_directories(golden_p4rps_f1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -96,6 +96,8 @@ bool validateFrame(const FrameConfig& frame) {
     if (!isFlag(frame.allowHighPrecisionMv) || !isFlag(frame.isMotionModeSwitchable) ||
         !isFlag(frame.allowWarpedMotion))
         return false;
+    if (frame.primaryRefFrame < 0 || frame.primaryRefFrame > 7) return false;
+    if (!isFlag(frame.refreshFrameContextBackward)) return false;
     if (frame.refreshFrameMask < 0 || frame.refreshFrameMask > 0xff) return false;
     for (int i = 0; i < 7; ++i) {
         if (frame.refDpbIndex[i] < 0 || frame.refDpbIndex[i] > 7) return false;
@@ -217,7 +219,10 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     pcs->nb_cdef_strengths = 1;
     pcs->sb_size_is_128 = 0;
     pcs->large_scale_tile = 0;
-    pcs->refresh_frame_context = 0;  // REFRESH_FRAME_CONTEXT_DISABLED
+    // P4-6 F1: REFRESH_FRAME_CONTEXT_BACKWARD (1) writes header bit 0 and
+    // saves the adapted CDFs into the refreshed slots; DISABLED (0) writes
+    // bit 1 (the pre-F1 default).
+    pcs->refresh_frame_context = frame.refreshFrameContextBackward ? 1 : 0;
     pcs->frame_context_idx = 0;
     const bool inter = frame.frameType == 1;
     pcs->allow_comp_inter_inter = inter ? 1 : 0;
@@ -237,7 +242,10 @@ int buildFramePcs(const StreamConfig& cfg, const FrameConfig& frame, entropy::Hd
     fh.allow_screen_content_tools = 0;
     fh.force_integer_mv = 0;
     fh.current_frame_id = 0;
-    fh.primary_ref_frame = inter ? HD_PRIMARY_REF_NONE : 0;
+    // P4-6 F1: inter primary_ref_frame defaults to PRIMARY_REF_NONE (7); the
+    // low-delay P session projects primary_ref 0 (ref_index 0 = LAST) from
+    // pd::rpsHeaderState with frame_end_cdf_update_mode = 1.
+    fh.primary_ref_frame = inter ? frame.primaryRefFrame : 0;
     fh.allow_high_precision_mv = inter ? (frame.allowHighPrecisionMv ? 1 : 0) : 0;
     fh.interpolation_filter = inter ? frame.interpolationFilter : 0;
     fh.is_motion_mode_switchable = inter ? (frame.isMotionModeSwitchable ? 1 : 0) : 0;

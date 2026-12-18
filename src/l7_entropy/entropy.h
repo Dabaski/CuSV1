@@ -611,6 +611,17 @@ struct EcFrameContext {
 // init_coeff_cdfs; get_q_ctx cabac_context_model.c:1907-1918).
 void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx);
 
+// P4-6 F1: the reference's svt_av1_reset_cdf_symbol_counters for the
+// EcFrameContext families (cabac_context_model.c:1948-2040): zero the
+// adaptation counter (cdf[nsymbs]) of every CDF row, keeping the adapted
+// probability values. The reference saves a reference frame's FRAME_CONTEXT
+// with reset counters (packetization_process.c:764) and the next frame's
+// primary_ref reload starts from that state (ec_process.c:104-111); F1's
+// low-delay P chain carries the CDF values with counters reset between
+// frames. (Families this EcFrameContext subset does not carry are omitted;
+// they do not affect the F1 streams.)
+void resetEcFrameContextCounters(EcFrameContext* fc);
+
 // Bitwise equality of the four tables (test-side adapted-cdf comparison).
 int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b);
 

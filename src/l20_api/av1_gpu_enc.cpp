@@ -25,6 +25,7 @@
 #include "stream_writer.h"
 #include "pipeline.h"
 #include <pd_driver.h>
+#include <forced_inter_driver.h>
 
 namespace {
 
@@ -60,6 +61,10 @@ struct Av1GpuEnc {
     std::size_t pendingCursor = 0;
     bool eos = false;
     int framesSent = 0;
+    // P4-6 F1: low-delay P session state (gop_size > 1): the l19 carried-CDF
+    // chain (64x64 4:2:0 8-bit q100; primary_ref 0 + refresh_frame_context
+    // BACKWARD + LD-CQP RPS; see forced_inter_driver.h).
+    l19_encoder::LowDelayPEncoder* lowDelay = nullptr;
 };
 
 namespace {
@@ -127,6 +132,50 @@ bool emitAllIntraFrame(Av1GpuEnc* enc, int monochrome, const std::vector<std::ui
                                                         static_cast<std::uint32_t>(tile.size()));
     if (n == 0) return false;
     out.resize(n);
+    enc->pending.push_back({std::move(out), pts});
+    return true;
+}
+
+// P4-6 F1: encode one low-delay P frame (gop_size > 1) through the l19
+// carried-CDF chain (keyframe on every gop boundary, P frames otherwise) and
+// queue its temporal unit. The session config is validated at create to the
+// F1 surface (64x64 4:2:0 8-bit q100, 30 fps, level auto, max 64x64), which is
+// the committed artifact's config; the recon update is the frame's decode-
+// side reconstruction (most recent frame until the next send).
+bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
+                       const std::uint8_t* v, int ys, int us, int vs, int64_t pts) {
+    if (enc->lowDelay == nullptr) return false;
+    pixels::Plane srcY(kKeyWidth, kKeyHeight, 8), srcU(kKeyWidth / 2, kKeyHeight / 2, 8),
+        srcV(kKeyWidth / 2, kKeyHeight / 2, 8);
+    pixels::Plane recY(kKeyWidth, kKeyHeight, 8), recU(kKeyWidth / 2, kKeyHeight / 2, 8),
+        recV(kKeyWidth / 2, kKeyHeight / 2, 8);
+    for (int row = 0; row < kKeyHeight; ++row)
+        for (int col = 0; col < kKeyWidth; ++col)
+            srcY.at(col, row) = y[row * ys + col];
+    for (int row = 0; row < kKeyHeight / 2; ++row)
+        for (int col = 0; col < kKeyWidth / 2; ++col) {
+            srcU.at(col, row) = u[row * us + col];
+            srcV.at(col, row) = v[row * vs + col];
+        }
+    std::vector<std::uint8_t> out;
+    out.resize(1u << 20);
+    l19_encoder::F1FrameDecision dec{};
+    const std::uint32_t n = l19_encoder::lowDelayPEncodeFrame(
+        enc->lowDelay, srcY, srcU, srcV, out.data(), static_cast<std::uint32_t>(out.size()),
+        &recY, &recU, &recV, &dec);
+    if (n == 0 || n > out.size()) return false;
+    out.resize(n);
+    enc->reconY.resize(static_cast<std::size_t>(kKeyWidth) * kKeyHeight);
+    enc->reconU.resize(static_cast<std::size_t>(kKeyWidth / 2) * (kKeyHeight / 2));
+    enc->reconV.resize(static_cast<std::size_t>(kKeyWidth / 2) * (kKeyHeight / 2));
+    for (int row = 0; row < kKeyHeight; ++row)
+        for (int col = 0; col < kKeyWidth; ++col)
+            enc->reconY[(std::size_t)row * kKeyWidth + col] = recY.at(col, row);
+    for (int row = 0; row < kKeyHeight / 2; ++row)
+        for (int col = 0; col < kKeyWidth / 2; ++col) {
+            enc->reconU[(std::size_t)row * (kKeyWidth / 2) + col] = recU.at(col, row);
+            enc->reconV[(std::size_t)row * (kKeyWidth / 2) + col] = recV.at(col, row);
+        }
     enc->pending.push_back({std::move(out), pts});
     return true;
 }
@@ -331,9 +380,40 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         createError() = "preset is reserved (the mode_config conveyor is P4-6)";
         return nullptr;
     }
-    if (cfg->gop_size != 0 && cfg->gop_size != 1) {
-        createError() = "gop_size > 1 (low-delay P) is not wired yet (P4-6 F0 lands all-intra gop_size=0)";
+    if (cfg->gop_size < 0) {
+        createError() = "gop_size must be 0 (all-intra multi), 1 (single still frame) or > 1 (low-delay P)";
         return nullptr;
+    }
+    if (cfg->gop_size > 1) {
+        // P4-6 F1 surface: the carried-CDF low-delay P chain is the 64x64
+        // 4:2:0 8-bit q100 fixture (30 fps, level auto, SPS max 64x64): the
+        // keyframe walk is q100 and the full-RD search lambda is q100's.
+        if (!isPinned64(cfg->width, cfg->height)) {
+            createError() = "gop_size > 1 (low-delay P) supports the 64x64 fixture only (P4-6 F1)";
+            return nullptr;
+        }
+        if (cfg->chroma != AV1_GPU_CHROMA_420) {
+            createError() = "gop_size > 1 (low-delay P) is 4:2:0 only (P4-6 F1)";
+            return nullptr;
+        }
+        if (cfg->qp != 100) {
+            createError() = "gop_size > 1 (low-delay P) is wired at qp 100 only (P4-6 F1)";
+            return nullptr;
+        }
+        if (cfg->level != 0) {
+            createError() = "gop_size > 1 (low-delay P) requires level 0 (auto) (P4-6 F1)";
+            return nullptr;
+        }
+        if (cfg->max_width > kKeyWidth || cfg->max_height > kKeyHeight) {
+            createError() = "gop_size > 1 (low-delay P) supports SPS max 64x64 only (P4-6 F1)";
+            return nullptr;
+        }
+        const int fn = cfg->fps_num == 0 ? 30 : cfg->fps_num;
+        const int fd = cfg->fps_den == 0 ? 1 : cfg->fps_den;
+        if (fn != 30 || fd != 1) {
+            createError() = "gop_size > 1 (low-delay P) is wired at 30 fps only (P4-6 F1)";
+            return nullptr;
+        }
     }
     // P4-2: level derivation surface. level 0 = derive; else static_config.level
     // encoding (major*10+minor). SPS max dims default to the frame dims and may
@@ -382,6 +462,14 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         delete enc;
         return nullptr;
     }
+    if (enc->cfg.gop_size > 1) {
+        enc->lowDelay = l19_encoder::lowDelayPCreate(enc->cfg.gop_size);
+        if (enc->lowDelay == nullptr) {
+            createError() = "low-delay P session state allocation failed";
+            delete enc;
+            return nullptr;
+        }
+    }
     return enc;
 }
 
@@ -389,10 +477,13 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
                            const int strides[3], int64_t pts) {
     if (enc == nullptr) return AV1_GPU_ENC_ERR_INVALID;
     const bool allIntraMulti = enc->cfg.gop_size == 0;
+    // P4-6 F1: the low-delay P session shares the multi-frame queue/flush
+    // contract (one TU queued per frame, AGAIN until the flush marker, EOF).
+    const bool multiFrameSession = allIntraMulti || enc->cfg.gop_size > 1;
     // P4-6: flush/EOS marker (send_frame with y == u == v == NULL) on the
     // multi-frame all-intra session; receive_packet returns EOF after the
     // queued per-frame TUs are drained.
-    if (allIntraMulti && y == nullptr && u == nullptr && v == nullptr) {
+    if (multiFrameSession && y == nullptr && u == nullptr && v == nullptr) {
         if (enc->eos) {
             setError(enc, "session already flushed");
             return AV1_GPU_ENC_ERR_STATE;
@@ -405,7 +496,7 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         setError(enc, "session already flushed");
         return AV1_GPU_ENC_ERR_STATE;
     }
-    if (!allIntraMulti && enc->haveFrame) {
+    if (!multiFrameSession && enc->haveFrame) {
         setError(enc, "single-frame session: a frame was already sent");
         return AV1_GPU_ENC_ERR_STATE;
     }
@@ -438,6 +529,18 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
         }
     }
     const std::uint8_t* yp = static_cast<const std::uint8_t*>(y);
+    if (enc->cfg.gop_size > 1) {
+        // P4-6 F1: low-delay P chain. create validated 64x64 4:2:0 q100 30 fps.
+        if (!emitLowDelayFrame(enc, yp, static_cast<const std::uint8_t*>(u),
+                               static_cast<const std::uint8_t*>(v), ys, us, vs, pts)) {
+            setError(enc, "low-delay P frame encode failed");
+            return AV1_GPU_ENC_ERR_UNSUPPORTED;
+        }
+        ++enc->framesSent;
+        enc->haveFrame = true;
+        enc->lastError.clear();
+        return AV1_GPU_ENC_OK;
+    }
     std::vector<std::uint8_t> tile;
     const bool pinned = isPinned64(W, H);
     bool ok = false;
@@ -476,7 +579,7 @@ int av1_gpu_enc_send_frame(Av1GpuEnc* enc, const void* y, const void* u, const v
 
 int av1_gpu_enc_receive_packet(Av1GpuEnc* enc, uint8_t** buf, size_t* size, int64_t* pts) {
     if (enc == nullptr || buf == nullptr || size == nullptr) return AV1_GPU_ENC_ERR_INVALID;
-    if (enc->cfg.gop_size == 0) {
+    if (enc->cfg.gop_size != 1) {
         // P4-6 multi-frame all-intra: one queued TU per KEY_FRAME, then AGAIN
         // until the flush marker, then EOF.
         if (enc->pendingCursor < enc->pending.size()) {
@@ -525,6 +628,10 @@ int av1_gpu_enc_recon(Av1GpuEnc* enc, const uint8_t** y, const uint8_t** u, cons
     return AV1_GPU_ENC_OK;
 }
 
-void av1_gpu_enc_destroy(Av1GpuEnc* enc) { delete enc; }
+void av1_gpu_enc_destroy(Av1GpuEnc* enc) {
+    if (enc == nullptr) return;
+    if (enc->lowDelay != nullptr) l19_encoder::lowDelayPDestroy(enc->lowDelay);
+    delete enc;
+}
 
 }  // extern "C"

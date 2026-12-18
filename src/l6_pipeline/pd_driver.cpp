@@ -2730,12 +2730,20 @@ void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_
 // primary_ref_frame does not travel in the RPS output; for intra-only frames
 // it is PRIMARY_REF_NONE (7) (spec 5.9.2; resource_coordination_process.c:411
 // default, pic_manager_process.c:866/871 for inter).
-void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out) {
+void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out, int frameEndCdfUpdateMode) {
     if (out == nullptr) return;
     RpsHeaderState s{};
+    const bool intraOnly = pcs.frame_type == kKeyFrame || pcs.frame_type == kIntraOnlyFrame ||
+                           pcs.slice_type == kISlice;
     s.frame_type = pcs.frame_type;
     s.refresh_frame_mask = pcs.av1_ref_signal.refresh_frame_mask;
-    s.primary_ref_frame = 7;  // PRIMARY_REF_NONE (definitions.h:1451)
+    // F1: with frame_end_cdf_update_mode = 1 a P_SLICE uses ref_index = 0
+    // (pic_manager_process.c:803/:862-864), i.e. primary_ref_frame 0 selects
+    // ref_frame_idx[0] = LAST; I_SLICE keeps PRIMARY_REF_NONE (7) (:866).
+    // mode 0 keeps the pre-F1 inference (primary_ref always 7).
+    s.primary_ref_frame =
+        (frameEndCdfUpdateMode != 0 && !intraOnly) ? 0 : 7;  // PRIMARY_REF_NONE = 7
+    s.refresh_frame_context = frameEndCdfUpdateMode != 0 ? 1 : 0;  // 1 BACKWARD, 0 DISABLED
     s.is_ref = pcs.is_ref;
     s.show_frame = pcs.show_frame;
     s.has_show_existing = pcs.has_show_existing;

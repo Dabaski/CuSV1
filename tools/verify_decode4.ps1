@@ -143,6 +143,16 @@
 #    default CDFs per frame. Decodes 24,576 B = 4 x 6,144 B and compares
 #    every frame/plane against the committed f0_4frame_recon.raw (24,576 B,
 #    per frame Y 4096 + U 1024 + V 1024); no frame may drift)
+#         pwsh tools/verify_decode4.ps1 [-F1LowDelay 64]
+#   (the P4-6 F1 4-frame low-delay P mode: the committed
+#    structural_f1_4frame.obu stream - 64x64 4:2:0 q100, still_picture=0; TU 0
+#    = TD + SPS + OBU_FRAME (KEY_FRAME, refresh 0xFF, primary_ref none,
+#    refresh_frame_context BACKWARD); TUs 1..3 = TD + OBU_FRAME (INTER_FRAME
+#    P_SLICE, single ref LAST, primary_ref 0, refresh_frame_context BACKWARD,
+#    LD-CQP refresh masks 0x02/0x04/0x01 cycling; carried adapted CDFs with
+#    counters reset between frames). Decodes 24,576 B = 4 x 6,144 B and
+#    compares every frame/plane against the committed f1_4frame_recon.raw
+#    (24,576 B, per frame Y 4096 + U 1024 + V 1024); no frame may drift)
 param(
     [int]$Geometry = -1,
     [int]$Color = -1,
@@ -158,7 +168,8 @@ param(
     [int]$InterSearchG2 = -1,
     [int]$InterSearchF = -1,
     [int]$InterSearchII = -1,
-    [int]$F0AllIntra = -1
+    [int]$F0AllIntra = -1,
+    [int]$F1LowDelay = -1
 )
 
 $ErrorActionPreference = "Continue"
@@ -169,6 +180,66 @@ New-Item -ItemType Directory $temp -Force | Out-Null
 
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { Write-Output "FAIL: ffmpeg not on PATH"; exit 2 }
+
+if ($F1LowDelay -ge 0) {
+    if ($F1LowDelay -ne 64) {
+        Write-Output ("FAIL: unknown F1-low-delay geometry " + $F1LowDelay + " (only 64 is committed)"); exit 1
+    }
+    # P4-6 F1: the 4-frame low-delay P stream (64x64 4:2:0 q100, still_picture=0;
+    # TU 0 KEY_FRAME (TD + SPS + OBU_FRAME), TUs 1..3 P_SLICE (TD + OBU_FRAME)
+    # with primary_ref 0 + refresh_frame_context BACKWARD + carried CDFs).
+    # Decodes 24,576 B = 4 x 6,144 B; every frame/plane compares against the
+    # committed per-frame recon raw f1_4frame_recon.raw.
+    $artifactName = "structural_f1_4frame.obu"
+    $artifact = Join-Path $repo ("src\l8_bitstream\tests\goldens\" + $artifactName)
+    $reconFile = Join-Path $repo "src\l8_bitstream\tests\goldens\f1_4frame_recon.raw"
+    $raw = Join-Path $temp "decode4_f1_4frame.raw"
+    Write-Output ("f1 4-frame low-delay P i64 : artifact " + $artifact + " (" + (Get-Item $artifact).Length + " bytes)")
+
+    $previousEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $ffmpeg -hide_banner -loglevel error -y -i $artifact -f rawvideo -pix_fmt yuv420p $raw 2>$null
+    $ffExit = $LASTEXITCODE
+    $ErrorActionPreference = $previousEap
+    if ($ffExit -ne 0) { Write-Output "FAIL: ffmpeg decode exit $ffExit"; exit 3 }
+    Write-Output "ffmpeg decode exit 0 (yuv420p, 4 frames)"
+
+    $got = [System.IO.File]::ReadAllBytes($raw)
+    if ($got.Length -ne 24576) {
+        Write-Output ("FAIL: decoded " + $got.Length + " bytes (want 24576 = 4 x 6144)"); exit 5
+    }
+    $recon = [System.IO.File]::ReadAllBytes($reconFile)
+    if ($recon.Length -ne 24576) {
+        Write-Output ("FAIL: committed F1 recon has " + $recon.Length + " bytes (want 24576)"); exit 5
+    }
+    $fail = 0
+    for ($f = 0; $f -lt 4; $f++) {
+        $base = $f * 6144
+        $planes = @(
+            @{ name = ("F" + $f + ".Y"); off = $base;        pixels = 4096 },
+            @{ name = ("F" + $f + ".U"); off = $base + 4096; pixels = 1024 },
+            @{ name = ("F" + $f + ".V"); off = $base + 5120; pixels = 1024 })
+        foreach ($p in $planes) {
+            $diff = 0
+            $first = -1
+            for ($i = 0; $i -lt $p.pixels; $i++) {
+                if ($got[$p.off + $i] -ne $recon[$p.off + $i]) { if ($first -lt 0) { $first = $i }; $diff++ }
+            }
+            if ($diff -eq 0) {
+                Write-Output ("plane " + $p.name + ": CONTENT 1:1 (" + $p.pixels + " B) vs committed F1 recon")
+            } else {
+                Write-Output ("  FAIL: plane " + $p.name + " diverges - $diff/" + $p.pixels +
+                              " bytes differ, first at " + $first)
+                $fail = 1
+            }
+        }
+    }
+    if ($fail -eq 0) {
+        Write-Output "F1 CONTENT 1:1: frames 0, 1, 2 and 3 (Y, U, V) all byte-exact"
+        exit 0
+    }
+    exit 6
+}
 
 if ($F0AllIntra -ge 0) {
     if ($F0AllIntra -ne 64) {

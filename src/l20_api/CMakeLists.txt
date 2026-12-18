@@ -5,4 +5,4 @@
 # include/cusv1/av1_gpu_enc.h (docs/ffmpeg_integration.md).
 add_library(av1_api STATIC av1_gpu_enc.cpp)
 target_include_directories(av1_api PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(av1_api PUBLIC av1_pipeline av1_bitstream)
+target_link_libraries(av1_api PUBLIC av1_pipeline av1_bitstream PRIVATE av1_encoder)

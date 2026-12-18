@@ -14,6 +14,21 @@
 
 namespace pipeline {
 
+// P4-6 F1: carried inter-CDF state for low-delay P (primary_ref_frame = 0,
+// refresh_frame_context = BACKWARD). The reference FRAME_CONTEXT is saved
+// with reset symbol counters (packetization_process.c:764) and reloaded by
+// the next frame whose primary_ref selects that slot (ec_process.c:104-111).
+// The inter families (InterFc) live in inter_emission.cpp's running grid
+// state; these entry points reset it for a KEY_FRAME boundary (default CDFs,
+// counters 0), load the saved state at the start of a carry frame, and save
+// the adapted state with counters reset at the end of a carry frame.
+void interCdfResetForKeyFrame();
+// keepCdfState = 1 loads the saved state into the next grid reset; 0 resets
+// the running InterFc to the default CDFs (the pre-F1 primary_ref NONE /
+// refresh DISABLED shape).
+void interCdfBeginFrame(int keepCdfState);
+void interCdfEndCarryFrame();
+
 // M1-a4b: emit the forced 64x64-leaf inter MODE symbol block in decoder read
 // order (aom decodemv.c:1512-1555; SVT entropy_coding.c:5114-5403):
 //   [partition NONE at the 64x64 root]         writePartition, fresh ctx

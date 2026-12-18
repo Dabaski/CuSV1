@@ -21,6 +21,14 @@
 //   primary_ref none, fresh default CDFs per frame); a single-frame y4m keeps
 //   the legacy still_picture=1 path byte-for-byte. Output .obu = all TUs
 //   concatenated; .ivf = one IVF frame per TU with frameCount = frame count.
+// - P4-6 F1: --gop N (N in 2..255) selects the low-delay P session
+//   (gop_size = N): every N-th frame is a KEY_FRAME, the rest are single-
+//   reference LAST P frames with primary_ref_frame 0, refresh_frame_context
+//   BACKWARD, LD-CQP RPS refresh masks 0x02/0x04/0x01 and carried adapted
+//   CDFs (symbol counters reset between frames). The inter replay is the
+//   full-RD searched single 64x64 leaf; the F1 surface is 64x64 4:2:0 8-bit
+//   q100, 30 fps, level auto, SPS max <= 64x64 (other configs are refused by
+//   the session). Without --gop a multi-frame y4m stays F0 all-intra.
 // - --recon writes the encoder's reconstructed frame as raw video (Y then U
 //   then V for 4:2:0; Y only for mono) for the content-1:1 check; a
 //   multi-frame encode writes the per-frame recons concatenated in order.
@@ -94,12 +102,16 @@ bool parseMaxDims(const std::string& s, int* w, int* h) {
 
 void usage() {
     std::printf(
-        "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--recon out.raw]\n"
+        "usage: av1_gpu_cli -i in.y4m -o out.obu|out.ivf [--qp N] [--gop N] [--recon out.raw]\n"
         "                   [--level N] [--sps-max WxH] [--bench] [--version]\n"
         "  -i FILE       input y4m (8-bit 4:2:0 or mono; 64x64 decision walk or the\n"
         "                generic keyframe tree walk: multiples of 8, max 4096; 64x64\n"
         "                full SB roots + 16x16 partial-edge leaves); N > 1 frames =\n"
         "                all-intra multi-frame (P4-6 F0; one TU per KEY_FRAME)\n"
+        "  --gop N       low-delay P GOP length (P4-6 F1; N in 2..255): every N-th\n"
+        "                frame is a KEY_FRAME, the rest are single-reference LAST P\n"
+        "                frames with primary_ref 0 + carried CDFs (64x64 4:2:0 q100\n"
+        "                30 fps, level auto, SPS max 64x64 only)\n"
         "  -o FILE       output .obu (raw OBU) or .ivf (DKIF/AV01 container)\n"
         "  --qp N        base_q_idx 1..255 (default 100); 0 = lossless refused (P4-9)\n"
         "  --level N     explicit AV1 level as major*10+minor (e.g. 40 = 4.0); 0 = derive\n"
@@ -135,6 +147,8 @@ int cliMain(int argc, char** argv) {
     int qp = 100;
     bool bench = false;
     bool sawQp = false;
+    int gop = 0;
+    bool sawGop = false;
     int level = 0;
     int spsMaxW = 0, spsMaxH = 0;
 
@@ -143,7 +157,7 @@ int cliMain(int argc, char** argv) {
         if (arg == "--version") {
             std::printf("av1_gpu_cli %s\n", CUSV1_VERSION_STRING);
             std::printf("av1_gpu_enc ABI %s (CuSV1 8-bit keyframe: 64x64 decision walk + generic "
-                        "keyframe tree walk; P4-6 multi-frame all-intra)\n",
+                        "keyframe tree walk; P4-6 multi-frame all-intra + low-delay P)\n",
                         av1_gpu_enc_version());
             return kExitOk;
         }
@@ -185,6 +199,13 @@ int cliMain(int argc, char** argv) {
                 std::fprintf(stderr, "av1_gpu_cli: --sps-max needs WxH (e.g. 1280x720)\n");
                 return kExitUsage;
             }
+        } else if (arg == "--gop") {
+            if (i + 1 >= argc || !parseQp(argv[++i], &gop) || gop < 2 || gop > 255) {
+                std::fprintf(stderr,
+                             "av1_gpu_cli: --gop needs an integer 2..255 (low-delay P GOP length)\n");
+                return kExitUsage;
+            }
+            sawGop = true;
         } else if (arg == "--bench") {
             bench = true;
         } else {
@@ -229,6 +250,11 @@ int cliMain(int argc, char** argv) {
     // frame y4m keeps the legacy still_picture=1 gop_size = 1 path, so the
     // committed single-frame CLI outputs stay byte-identical.
     const bool multiFrame = y4m.frames.size() > 1;
+    // P4-6 F1: --gop N (N >= 2) selects the low-delay P session; without it a
+    // multi-frame y4m keeps the F0 all-intra gop_size = 0 path and a single-
+    // frame y4m keeps the legacy still_picture=1 gop_size = 1 path.
+    const bool lowDelayP = sawGop && gop > 1;
+    const bool multiFrameSession = multiFrame || lowDelayP;
 
     // ---- session ----
     Av1GpuCfg cfg;
@@ -238,7 +264,7 @@ int cliMain(int argc, char** argv) {
     cfg.fps_num = y4m.info.fpsNum;
     cfg.fps_den = y4m.info.fpsDen;
     cfg.qp = qp;
-    cfg.gop_size = multiFrame ? 0 : 1;
+    cfg.gop_size = lowDelayP ? gop : (multiFrame ? 0 : 1);
     cfg.chroma = (y4m.info.chroma == 1) ? AV1_GPU_CHROMA_MONO : AV1_GPU_CHROMA_420;
     cfg.bit_depth = y4m.info.bitDepth;
     cfg.level = level;
@@ -298,7 +324,7 @@ int cliMain(int argc, char** argv) {
         }
         const bool loopOk = (rc == AV1_GPU_ENC_OK || rc == AV1_GPU_ENC_AGAIN ||
                              rc == AV1_GPU_ENC_EOF);
-        if (loopOk && multiFrame) {
+        if (loopOk && multiFrameSession) {
             // End-of-stream flush marker; drain anything still queued.
             rc = av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0);
             if (rc == AV1_GPU_ENC_OK) {

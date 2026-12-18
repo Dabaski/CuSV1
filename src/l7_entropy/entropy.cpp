@@ -878,6 +878,85 @@ void initDefaultEcFrameContext(EcFrameContext* fc, std::int32_t base_q_idx) {
            sizeof(fc->seg.spatial_pred_seg_cdf));
 }
 
+namespace {
+template <std::size_t N>
+void resetCdf1D(AomCdfProb (&a)[N], int nsymbs) {
+    a[nsymbs] = 0;
+}
+template <std::size_t N, std::size_t M>
+void resetCdfRows(AomCdfProb (&a)[N][M], int nsymbs) {
+    for (auto& r : a) r[nsymbs] = 0;
+}
+template <std::size_t N, std::size_t M, std::size_t K>
+void resetCdfRows(AomCdfProb (&a)[N][M][K], int nsymbs) {
+    for (auto& x : a)
+        for (auto& r : x) r[nsymbs] = 0;
+}
+template <std::size_t N, std::size_t M, std::size_t K, std::size_t L>
+void resetCdfRows(AomCdfProb (&a)[N][M][K][L], int nsymbs) {
+    for (auto& x : a)
+        for (auto& y : x)
+            for (auto& r : y) r[nsymbs] = 0;
+}
+}  // namespace
+
+// P4-6 F1: svt_av1_reset_cdf_symbol_counters (cabac_context_model.c:1970-2040)
+// for the EcFrameContext subset: the counter slot cdf[nsymbs] becomes 0 while
+// the adapted probability values stay. Mirrors the reference's per-family
+// nsymbs list; the q-index-bucketed coefficient tables carry the same counter
+// position as their default rows (CDF_SIZE(nsymbs)).
+void resetEcFrameContextCounters(EcFrameContext* fc) {
+    if (fc == nullptr) return;
+    resetCdfRows(fc->txb_skip_cdf, 2);
+    resetCdfRows(fc->eob_extra_cdf, 2);
+    resetCdfRows(fc->dc_sign_cdf, 2);
+    resetCdfRows(fc->eob_flag_cdf16, 5);
+    resetCdfRows(fc->eob_flag_cdf32, 6);
+    resetCdfRows(fc->eob_flag_cdf64, 7);
+    resetCdfRows(fc->eob_flag_cdf128, 8);
+    resetCdfRows(fc->eob_flag_cdf256, 9);
+    resetCdfRows(fc->eob_flag_cdf512, 10);
+    resetCdfRows(fc->eob_flag_cdf1024, 11);
+    resetCdfRows(fc->coeff_base_eob_cdf, 3);
+    resetCdfRows(fc->coeff_base_cdf, 4);
+    resetCdfRows(fc->coeff_br_cdf, BR_CDF_SIZE);
+    resetCdfRows(fc->palette_y_size_cdf, PALETTE_SIZES);
+    resetCdfRows(fc->palette_uv_size_cdf, PALETTE_SIZES);
+    for (int j = 0; j < PALETTE_SIZES; ++j) {
+        const int nsymbs = j + PALETTE_MIN_SIZE;
+        for (int c = 0; c < PALETTE_COLOR_INDEX_CONTEXTS; ++c) {
+            fc->palette_y_color_index_cdf[j][c][nsymbs] = 0;
+            fc->palette_uv_color_index_cdf[j][c][nsymbs] = 0;
+        }
+    }
+    resetCdfRows(fc->palette_y_mode_cdf, 2);
+    resetCdfRows(fc->palette_uv_mode_cdf, 2);
+    resetCdf1D(fc->seg.tree_cdf, MAX_SEGMENTS);
+    resetCdfRows(fc->seg.pred_cdf, 2);
+    resetCdfRows(fc->seg.spatial_pred_seg_cdf, MAX_SEGMENTS);
+    resetCdfRows(fc->filter_intra_cdfs, 2);
+    resetCdf1D(fc->filter_intra_mode_cdf, FILTER_INTRA_MODES);
+    // uv_mode_cdf: disallowed row 13-symbol (counter 13), allowed 14-symbol
+    // (counter 14) (cabac_context_model.c:2029-2032).
+    for (int d = 0; d < INTRA_MODES; ++d) {
+        fc->uv_mode_cdf[0][d][UV_INTRA_MODES - 1] = 0;
+        fc->uv_mode_cdf[1][d][UV_INTRA_MODES] = 0;
+    }
+    for (int i = 0; i < PARTITION_CONTEXTS; ++i) {
+        if (i < 4)
+            fc->partition_cdf[i][4] = 0;
+        else if (i < 16)
+            fc->partition_cdf[i][10] = 0;
+        else
+            fc->partition_cdf[i][8] = 0;
+    }
+    resetCdfRows(fc->kf_y_cdf, INTRA_MODES);
+    resetCdfRows(fc->angle_delta_cdf, 2 * MAX_ANGLE_DELTA + 1);
+    resetCdfRows(fc->skip_cdfs, 2);
+    resetCdfRows(fc->intra_ext_tx_cdf, TX_TYPES);
+    resetCdfRows(fc->inter_ext_tx_cdf, TX_TYPES);
+}
+
 int ecFrameCdfsEqual(const EcFrameContext* a, const EcFrameContext* b) {
     return memcmp(a->kf_y_cdf, b->kf_y_cdf, sizeof(a->kf_y_cdf)) == 0 &&
            memcmp(a->angle_delta_cdf, b->angle_delta_cdf, sizeof(a->angle_delta_cdf)) == 0 &&

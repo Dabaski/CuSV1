@@ -12,6 +12,7 @@
 // byte-for-byte.
 #include <doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1096,4 +1097,194 @@ TEST_CASE("P4-6: assembleFrameTu per-frame TU = TD + SPS + OBU_FRAME (independen
     const std::uint32_t n = bitstream::assembleFrameTu(got.data(), sc, frame, tile, 2);
     REQUIRE(n == want.size());
     for (size_t i = 0; i < want.size(); ++i) CHECK((int)got[i] == (int)want[i]);
+}
+
+// ---------------------------------------------------------------------------
+// P4-6 F1: the low-delay P headers (expected_p4rps_f1.txt): the independent
+// generic keyframe walk with refresh_frame_context BACKWARD (khdr) and the
+// 88-bit inter header walk (ihdr 1..3) against the generic FrameConfig writer.
+// Cross-checks against committed artifacts: khdr_f0 == the F0 artifact's
+// frame-0 keyframe header; ihdr_a == artifact A's inter header (extracted from
+// structural_inter_search64.obu, 30 e0 20 00 00 43 64 00 00 02 80).
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-6 F1: low-delay P headers - independent walk, F0/A artifact cross-checks") {
+    const std::string path = std::string(REPO_ROOT) + "/tools/golden_gen/expected_p4rps_f1.txt";
+    std::ifstream f(path, std::ios::binary);
+    REQUIRE_MESSAGE(f.good(), "expected_p4rps_f1.txt missing: " << path);
+    std::vector<std::uint8_t> spsWant, khdrF0Want, khdrWant, ihdrAWant;
+    std::vector<std::uint8_t> ihdrWant[4];
+    std::string line;
+    while (std::getline(f, line)) {
+        std::istringstream ss(line);
+        std::string tag, a, b, h;
+        if (!(ss >> tag)) continue;
+        if (tag == "sps" || tag == "khdr_f0" || tag == "khdr" || tag == "ihdr_a" || tag == "ihdr") {
+            if (tag == "ihdr") {
+                ss >> a >> b;  // frame index + byte count
+            } else {
+                ss >> b;
+            }
+            std::vector<std::uint8_t>* dst = nullptr;
+            if (tag == "sps") dst = &spsWant;
+            else if (tag == "khdr_f0") dst = &khdrF0Want;
+            else if (tag == "khdr") dst = &khdrWant;
+            else if (tag == "ihdr_a") dst = &ihdrAWant;
+            else dst = &ihdrWant[(int)std::strtol(a.c_str(), nullptr, 10)];
+            while (ss >> h) dst->push_back((std::uint8_t)std::strtoul(h.c_str(), nullptr, 16));
+        }
+    }
+    REQUIRE(spsWant.size() == 11);
+    REQUIRE(khdrF0Want.size() == 6);
+    REQUIRE(khdrWant.size() == 6);
+    REQUIRE(ihdrAWant.size() == 11);
+    for (int i = 1; i <= 3; ++i) REQUIRE(ihdrWant[i].size() == 11);
+
+    bitstream::StreamConfig sc{};
+    sc.width = 64;
+    sc.height = 64;
+    sc.maxWidth = 64;
+    sc.maxHeight = 64;
+    sc.stillPicture = 0;
+    sc.frameRate = 30.0;
+
+    // SPS row == the F0 multi-frame SPS in the generic writer.
+    {
+        std::vector<std::uint8_t> sps(64, 0);
+        const std::uint32_t n = bitstream::writeSequenceHeaderObu(sps.data(), sc);
+        REQUIRE(n == spsWant.size());
+        for (std::size_t i = 0; i < spsWant.size(); ++i) CHECK((int)sps[i] == (int)spsWant[i]);
+    }
+
+    // Keyframe header rows: khdr_f0 (DISABLED bit 1) and khdr (BACKWARD bit 0).
+    {
+        bitstream::FrameConfig kf{};
+        kf.frameType = 0;
+        kf.baseQIdx = 100;
+        kf.refreshFrameContextBackward = 0;
+        std::vector<std::uint8_t> hdr(32, 0);
+        std::uint32_t n = bitstream::writeFrameHeaderObu(hdr.data(), sc, kf);
+        REQUIRE(n == khdrF0Want.size());
+        for (std::size_t i = 0; i < khdrF0Want.size(); ++i)
+            CHECK((int)hdr[i] == (int)khdrF0Want[i]);
+        kf.refreshFrameContextBackward = 1;
+        std::fill(hdr.begin(), hdr.end(), 0);
+        n = bitstream::writeFrameHeaderObu(hdr.data(), sc, kf);
+        REQUIRE(n == khdrWant.size());
+        for (std::size_t i = 0; i < khdrWant.size(); ++i)
+            CHECK((int)hdr[i] == (int)khdrWant[i]);
+    }
+
+    // Artifact cross-checks: the F0 artifact's frame-0 keyframe header and
+    // artifact A's inter header (parsed from the committed TUs).
+    {
+        std::ifstream f0(std::string(REPO_ROOT) +
+                             "/src/l8_bitstream/tests/goldens/structural_f0_4frame.obu",
+                         std::ios::binary);
+        REQUIRE(f0.good());
+        std::vector<std::uint8_t> b((std::istreambuf_iterator<char>(f0)),
+                                    std::istreambuf_iterator<char>());
+        // TD(2) + SPS(11) + OBU_FRAME header(0x32) + uleb(1) + keyframe header(6).
+        REQUIRE(b.size() > 21);
+        CHECK((int)b[0] == 0x12);
+        CHECK((int)b[1] == 0x00);
+        for (std::size_t i = 0; i < spsWant.size(); ++i) CHECK((int)b[2 + i] == (int)spsWant[i]);
+        CHECK((int)b[13] == 0x32);
+        // The F0 frame-0 header bytes sit after the uleb length; parse it.
+        std::size_t pos = 14;
+        std::uint32_t payload = 0;
+        int shift = 0;
+        while (true) {
+            const int c = (int)b[pos++];
+            payload |= (std::uint32_t)(c & 0x7f) << shift;
+            if ((c & 0x80) == 0) break;
+            shift += 7;
+        }
+        CHECK(payload == 149);  // 6-byte keyframe header + 143-byte tile
+        for (std::size_t i = 0; i < khdrF0Want.size(); ++i)
+            CHECK((int)b[pos + i] == (int)khdrF0Want[i]);
+        // And khdr differs from khdr_f0 only in the refresh_frame_context bit.
+        CHECK((int)khdrWant[1] != (int)khdrF0Want[1]);
+    }
+    {
+        std::ifstream fa(std::string(REPO_ROOT) +
+                             "/src/l8_bitstream/tests/goldens/structural_inter_search64.obu",
+                         std::ios::binary);
+        REQUIRE(fa.good());
+        std::vector<std::uint8_t> b((std::istreambuf_iterator<char>(fa)),
+                                    std::istreambuf_iterator<char>());
+        std::size_t pos = 2;  // skip TD
+        const auto readUleb = [&](std::size_t p, std::uint32_t* v) {
+            std::uint32_t x = 0;
+            int sh = 0;
+            while (true) {
+                const int c = (int)b[p++];
+                x |= (std::uint32_t)(c & 0x7f) << sh;
+                if ((c & 0x80) == 0) break;
+                sh += 7;
+            }
+            *v = x;
+            return p;
+        };
+        REQUIRE((int)b[pos] == 0x0a);
+        pos++;
+        std::uint32_t n = 0;
+        pos = readUleb(pos, &n);
+        pos += n;  // SPS payload
+        REQUIRE((int)b[pos] == 0x32);
+        pos++;
+        pos = readUleb(pos, &n);
+        pos += n;  // frame 0 payload
+        REQUIRE((int)b[pos] == 0x12);
+        REQUIRE((int)b[pos + 1] == 0x00);
+        pos += 2;
+        REQUIRE((int)b[pos] == 0x32);
+        pos++;
+        pos = readUleb(pos, &n);
+        REQUIRE(n >= 11);
+        for (std::size_t i = 0; i < ihdrAWant.size(); ++i)
+            CHECK((int)b[pos + i] == (int)ihdrAWant[i]);
+    }
+
+    // ihdr_a through the generic writer: artifact-A config (primary_ref 7,
+    // refresh 0x01, backward 0, allow_hp 1, tx_mode_select 1).
+    {
+        bitstream::FrameConfig a{};
+        a.frameType = 1;
+        a.baseQIdx = 100;
+        a.refreshFrameMask = 0x01;
+        a.refDpbIndex[0] = a.refDpbIndex[1] = a.refDpbIndex[2] = 0;
+        a.refDpbIndex[3] = a.refDpbIndex[4] = a.refDpbIndex[5] = a.refDpbIndex[6] = 0;
+        a.referenceMode = 0;
+        a.allowHighPrecisionMv = 1;
+        a.txModeSelect = 1;
+        a.primaryRefFrame = 7;
+        a.refreshFrameContextBackward = 0;
+        std::vector<std::uint8_t> hdr(32, 0);
+        const std::uint32_t n = bitstream::writeFrameHeaderObu(hdr.data(), sc, a);
+        REQUIRE(n == ihdrAWant.size());
+        for (std::size_t i = 0; i < ihdrAWant.size(); ++i)
+            CHECK((int)hdr[i] == (int)ihdrAWant[i]);
+    }
+
+    // ihdr 1..3 through the generic writer: F1 P-frame configs.
+    const int masks[4] = {0, 0x02, 0x04, 0x01};
+    const int lasts[4] = {0, 0, 1, 2};
+    for (int fi = 1; fi <= 3; ++fi) {
+        CAPTURE(fi);
+        bitstream::FrameConfig p{};
+        p.frameType = 1;
+        p.baseQIdx = 100;
+        p.refreshFrameMask = masks[fi];
+        for (int i = 0; i < 7; ++i) p.refDpbIndex[i] = lasts[fi];
+        p.referenceMode = 0;
+        p.allowHighPrecisionMv = 1;
+        p.txModeSelect = 1;
+        p.primaryRefFrame = 0;
+        p.refreshFrameContextBackward = 1;
+        std::vector<std::uint8_t> hdr(32, 0);
+        const std::uint32_t n = bitstream::writeFrameHeaderObu(hdr.data(), sc, p);
+        REQUIRE(n == ihdrWant[fi].size());
+        for (std::size_t i = 0; i < ihdrWant[fi].size(); ++i)
+            CHECK((int)hdr[i] == (int)ihdrWant[fi][i]);
+    }
 }

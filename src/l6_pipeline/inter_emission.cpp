@@ -60,12 +60,23 @@ struct InterGridState {
 
 InterGridState g;
 
+// P4-6 F1: the carried InterFc across a low-delay P frame chain (the
+// primary_ref slot's saved inter CDFs, counters reset).
+entropy::InterFc savedInterFc;
+int hasSavedInterFc = 0;
+int loadSavedInterFc = 0;
+
 void resetGridState(InterGridState& s, int lumaB) {
     s.active = 1;
     s.lumaB = lumaB;
     s.gridSide = 64 / lumaB;
     s.leafMi = lumaB / 4;
-    entropy::initDefaultInterFrameContext(&s.ifc);
+    if (loadSavedInterFc != 0) {
+        s.ifc = savedInterFc;
+        loadSavedInterFc = 0;
+    } else {
+        entropy::initDefaultInterFrameContext(&s.ifc);
+    }
     memset(s.pAbove, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.pAbove));
     memset(s.pLeft, static_cast<int>(INVALID_NEIGHBOR_DATA), sizeof(s.pLeft));
     // every unwritten mi cell points at an intra default (the reference's mi
@@ -879,6 +890,24 @@ int verifyForcedInter2x2Tile(const unsigned char* tile, std::uint32_t len,
         return 3;
     }
     return 0;
+}
+
+// P4-6 F1: carried inter-CDF boundaries (see inter_emission.h).
+void interCdfResetForKeyFrame() {
+    entropy::initDefaultInterFrameContext(&savedInterFc);
+    hasSavedInterFc = 1;
+    loadSavedInterFc = 0;
+}
+
+void interCdfBeginFrame(int keepCdfState) {
+    loadSavedInterFc = (keepCdfState != 0 && hasSavedInterFc != 0) ? 1 : 0;
+}
+
+void interCdfEndCarryFrame() {
+    savedInterFc = g.ifc;
+    entropy::resetInterFcCounters(&savedInterFc);
+    hasSavedInterFc = 1;
+    loadSavedInterFc = 0;
 }
 
 }  // namespace pipeline

@@ -373,4 +373,60 @@ void f0FourFrameSources(std::uint8_t y[4][4096], std::uint8_t u[4][1024],
 std::uint32_t encodeF0FourFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
                                 std::uint8_t* reconOut, std::uint32_t reconBytes);
 
+// P4-6 F1: per-frame decision/cost record for the low-delay P chain (P frames
+// only; the keyframe leaves it zero). chosenIndex/chosenCost/fullDist/
+// totalRate are the full-RD trace fields (InterDecisionTrace); mode/mv/skip/
+// txDepth are the decided ClBlk fields.
+struct F1FrameDecision {
+    std::uint32_t chosenIndex;
+    std::uint64_t chosenCost;
+    std::uint64_t fullDist;
+    std::uint64_t totalRate;
+    std::int32_t mode;
+    std::int32_t mvX;
+    std::int32_t mvY;
+    std::uint32_t skip;
+    std::uint32_t txDepth;
+};
+
+// P4-6 F1: the low-delay P session state (64x64 4:2:0 8-bit q100): the slot
+// table state that matters for the LD-CQP single-REFERENCE chain - the LAST
+// slot's reconstructed plane (border-extended for the predictor), its saved
+// CDF context (primary_ref_frame 0 loads ref_frame_idx[0] = LAST; each frame
+// writes refresh_frame_context = BACKWARD and refreshes the slot the next
+// frame's LAST points at), and the RPS DPB/toggle state. One frame per call:
+// frameIndex % gopSize == 0 is a KEY_FRAME (refresh_mask 0xFF, primary_ref
+// NONE, CDFs reset to defaults, all 8 DPB slots refreshed); every other frame
+// is an INTER_FRAME P_SLICE (single reference LAST, pruned refs; LD-CQP RPS
+// refresh masks 0x02/0x04/0x01 cycling). The keyframe tile is the pinned
+// 64x64 keyframe walk (encodeFrameChromaQ); a P frame runs the real full-RD
+// searched single-leaf decision (decideInterBlock64) over the previous
+// frame's extended recon and emits the carried TX_MODE_SELECT syntax
+// (encodeFrameInterQ, keepCdfState = true) with the real a1 adapter.
+struct LowDelayPEncoder;
+LowDelayPEncoder* lowDelayPCreate(int gopSize);
+void lowDelayPDestroy(LowDelayPEncoder* enc);
+
+// Encode one frame into its complete per-frame temporal unit (KEY_FRAME TU =
+// TD + SPS + OBU_FRAME; INTER_FRAME TU = TD + OBU_FRAME) and its recon
+// planes. dst must have >= 1 MiB capacity (64x64 key/inter TU worst case);
+// reconY/U/V are written in their visible regions. Returns the TU byte count,
+// or 0 on geometry/capacity/assembly failure. result may be null.
+std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& srcY,
+                                   const pixels::Plane& srcU, const pixels::Plane& srcV,
+                                   std::uint8_t* dst, std::uint32_t dstBytes,
+                                   pixels::Plane* reconY, pixels::Plane* reconU,
+                                   pixels::Plane* reconV, F1FrameDecision* result);
+
+// P4-6 F1: the committed 4-frame low-delay P fixture/artifact producer: the
+// same four CS4-derived frames as F0 (base, down 4, right 4, down+right),
+// encoded through lowDelayPCreate(4) / lowDelayPEncodeFrame (frame 0 keyframe
+// + frames 1..3 P). Output = committed structural_f1_4frame.obu (4 TUs) and
+// f1_4frame_recon.raw (4 x 6,144 B = per frame Y 4096 + U 1024 + V 1024).
+// decisions (optional, 4 entries) receives the per-frame decision/cost
+// record. Returns the TU byte count or 0 on failure.
+std::uint32_t encodeF1FourFrame(std::uint8_t* dst, std::uint32_t dstBytes,
+                                std::uint8_t* reconOut, std::uint32_t reconBytes,
+                                F1FrameDecision* decisions);
+
 }  // namespace l19_encoder

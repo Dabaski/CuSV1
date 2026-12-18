@@ -485,7 +485,7 @@ TEST_CASE("P4-8: Av1GpuEnc C ABI create/send/receive/recon/destroy") {
         {"bitrate", [](Av1GpuCfg* c) { c->bitrate = 500000; }},
         {"crf", [](Av1GpuCfg* c) { c->crf = 30; }},
         {"preset", [](Av1GpuCfg* c) { c->preset = 4; }},
-        {"gop_size 4", [](Av1GpuCfg* c) { c->gop_size = 4; }},
+        {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
         {"level 10 (major 1)", [](Av1GpuCfg* c) { c->level = 10; }},
         {"level 24 (minor 4)", [](Av1GpuCfg* c) { c->level = 24; }},
         {"max_width 32 < width", [](Av1GpuCfg* c) { c->max_width = 32; }},
@@ -1096,4 +1096,183 @@ TEST_CASE("P4-6 F0: CLI 4-frame y4m == structural_f0_4frame.obu; IVF 4 frames; r
     std::filesystem::remove(outObu);
     std::filesystem::remove(outIvf);
     std::filesystem::remove(outRaw);
+}
+
+// P4-6 F1: the low-delay P C ABI session (gop_size=4): frame 0 KEY_FRAME,
+// frames 1..3 single-reference LAST P frames with primary_ref 0,
+// refresh_frame_context BACKWARD, carried CDFs (counters reset) and the
+// LD-CQP RPS refresh masks 0x02/0x04/0x01; one TU queued per frame with its
+// pts, AGAIN until the flush marker, then EOF; same queue contract as F0.
+// The four TUs concatenated are the committed structural_f1_4frame.obu and
+// the per-frame recon is f1_4frame_recon.raw.
+TEST_CASE("P4-6 F1: C ABI low-delay P session (gop_size=4) == structural_f1_4frame.obu") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    std::vector<std::uint8_t> artifact, rawWant;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f1_4frame.obu",
+                     &artifact));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/f1_4frame_recon.raw", &rawWant));
+    REQUIRE(rawWant.size() == 4u * 6144u);
+
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 4;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+    }
+    std::vector<std::uint8_t> joined, recon;
+    for (int f = 0; f < 4; ++f) {
+        REQUIRE_EQ(av1_gpu_enc_send_frame(enc, ys[(size_t)f].data(), us[(size_t)f].data(),
+                                          vs[(size_t)f].data(), nullptr, (int64_t)(20 + f)),
+                   AV1_GPU_ENC_OK);
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        REQUIRE_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_OK);
+        CHECK_EQ(pts, (int64_t)(20 + f));
+        REQUIRE(size > 0);
+        joined.insert(joined.end(), buf, buf + size);
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_AGAIN);
+        const uint8_t* ry = nullptr;
+        const uint8_t* ru = nullptr;
+        const uint8_t* rv = nullptr;
+        int rw = 0, rh = 0;
+        REQUIRE_EQ(av1_gpu_enc_recon(enc, &ry, &ru, &rv, &rw, &rh), AV1_GPU_ENC_OK);
+        CHECK_EQ(rw, 64);
+        CHECK_EQ(rh, 64);
+        REQUIRE(ru != nullptr);
+        REQUIRE(rv != nullptr);
+        recon.insert(recon.end(), ry, ry + 64 * 64);
+        recon.insert(recon.end(), ru, ru + 32 * 32);
+        recon.insert(recon.end(), rv, rv + 32 * 32);
+    }
+    REQUIRE(joined.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i)
+        CHECK_EQ((int)joined[i], (int)artifact[i]);
+    REQUIRE(recon.size() == rawWant.size());
+    for (std::size_t i = 0; i < rawWant.size(); ++i) CHECK_EQ((int)recon[i], (int)rawWant[i]);
+    // Flush then EOF; sends after flush are state errors (frames before flush
+    // are accepted: the low-delay P session is multi-frame).
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0), AV1_GPU_ENC_OK);
+    {
+        std::uint8_t* buf = nullptr;
+        std::size_t size = 0;
+        int64_t pts = 0;
+        CHECK_EQ(av1_gpu_enc_receive_packet(enc, &buf, &size, &pts), AV1_GPU_ENC_EOF);
+    }
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, ys[0].data(), us[0].data(), vs[0].data(), nullptr, 0),
+             AV1_GPU_ENC_ERR_STATE);
+    CHECK_EQ(av1_gpu_enc_send_frame(enc, nullptr, nullptr, nullptr, nullptr, 0),
+             AV1_GPU_ENC_ERR_STATE);
+    av1_gpu_enc_destroy(enc);
+}
+
+// P4-6 F1: CLI --gop 4 over the same 4-frame y4m == structural_f1_4frame.obu,
+// --recon == f1_4frame_recon.raw, .ivf = DKIF/AV01 with frameCount 4 and one
+// IVF frame per TU. Without --gop the multi-frame path stays F0 all-intra.
+TEST_CASE("P4-6 F1: CLI 4-frame y4m --gop 4 == structural_f1_4frame.obu; IVF 4 frames; recon == raw") {
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    f0Sources(&ys, &us, &vs);
+    std::vector<std::uint8_t> artifact, rawWant;
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/structural_f1_4frame.obu",
+                     &artifact));
+    REQUIRE(readFile(kRepo + "/src/l8_bitstream/tests/goldens/f1_4frame_recon.raw", &rawWant));
+    REQUIRE(rawWant.size() == 4u * 6144u);
+
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "f1_4.y4m";
+    const std::filesystem::path outObu = dir / "f1_4.obu";
+    const std::filesystem::path outIvf = dir / "f1_4.ivf";
+    const std::filesystem::path outRaw = dir / "f1_4_recon.raw";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420", ys, us, vs));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outObu.string(), "--gop", "4",
+                     "--recon", outRaw.string()}),
+             0);
+    std::vector<std::uint8_t> gotObu, gotRaw;
+    REQUIRE(readFile(outObu.string(), &gotObu));
+    REQUIRE(readFile(outRaw.string(), &gotRaw));
+    REQUIRE(gotObu.size() == artifact.size());
+    for (std::size_t i = 0; i < artifact.size(); ++i) CHECK_EQ((int)gotObu[i], (int)artifact[i]);
+    REQUIRE(gotRaw.size() == rawWant.size());
+    for (std::size_t i = 0; i < rawWant.size(); ++i) CHECK_EQ((int)gotRaw[i], (int)rawWant[i]);
+
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outIvf.string(), "--gop", "4"}), 0);
+    std::vector<std::uint8_t> ivf;
+    REQUIRE(readFile(outIvf.string(), &ivf));
+    REQUIRE(ivf.size() == 32 + 4 * 12 + artifact.size());
+    CHECK_EQ((int)le32At(ivf, 8), 0x31305641);  // AV01
+    CHECK_EQ((int)le32At(ivf, 24), 4);           // frame count = 4
+    std::size_t pos = 32, total = 0;
+    for (int f = 0; f < 4; ++f) {
+        const std::uint32_t n = le32At(ivf, pos);
+        CHECK_EQ((int)le32At(ivf, pos + 4), f);
+        CHECK_EQ((int)le32At(ivf, pos + 8), 0);
+        pos += 12 + n;
+        total += n;
+    }
+    CHECK_EQ(total, artifact.size());
+    CHECK_EQ(pos, ivf.size());
+    std::filesystem::remove(in);
+    std::filesystem::remove(outObu);
+    std::filesystem::remove(outIvf);
+    std::filesystem::remove(outRaw);
+}
+
+// P4-6 F1: --gop usage errors (exit 2) + low-delay P create surface refusals.
+TEST_CASE("P4-6 F1: --gop usage errors + low-delay P create refusals") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "f1_bad.y4m";
+    const std::filesystem::path out = dir / "f1_bad.obu";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 C420", {cs4Y()}, {cs4U()},
+                                      {cs4V()}));
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--gop"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--gop", "1"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--gop", "0"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--gop", "abc"}), 2);
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--gop", "256"}), 2);
+
+    Av1GpuCfg base;
+    std::memset(&base, 0, sizeof(base));
+    base.width = 64;
+    base.height = 64;
+    base.fps_num = 30;
+    base.fps_den = 1;
+    base.qp = 100;
+    base.gop_size = 4;
+    base.chroma = AV1_GPU_CHROMA_420;
+    base.bit_depth = 8;
+    struct BadCfg {
+        const char* what;
+        void (*mutate)(Av1GpuCfg*);
+    };
+    static const BadCfg bad[] = {
+        {"gop_size -1", [](Av1GpuCfg* c) { c->gop_size = -1; }},
+        {"gop_size 4 mono", [](Av1GpuCfg* c) { c->chroma = AV1_GPU_CHROMA_MONO; }},
+        {"gop_size 4 qp 50", [](Av1GpuCfg* c) { c->qp = 50; }},
+        {"gop_size 4 128x64", [](Av1GpuCfg* c) { c->width = 128; }},
+        {"gop_size 4 60 fps", [](Av1GpuCfg* c) { c->fps_num = 60; }},
+        {"gop_size 4 level 40", [](Av1GpuCfg* c) { c->level = 40; }},
+        {"gop_size 4 sps max 128x64", [](Av1GpuCfg* c) { c->max_width = 128; }},
+    };
+    for (const BadCfg& b : bad) {
+        CAPTURE(b.what);
+        Av1GpuCfg c = base;
+        b.mutate(&c);
+        CHECK(av1_gpu_enc_create(&c) == nullptr);
+        CHECK_FALSE(std::string(av1_gpu_enc_last_create_error()).empty());
+    }
+    std::filesystem::remove(in);
+    std::filesystem::remove(out);
 }

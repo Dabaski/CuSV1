@@ -2631,3 +2631,97 @@ TEST_CASE("P4-3b: setTxfmCtxs + getTxSizeContext + selected/intra TX size + code
         CHECK_EQ((int)a4[1], 0);
     }
 }
+
+// P4-6 F1: svt_av1_reset_cdf_symbol_counters ports
+// (cabac_context_model.c:1948-2040; packetization_process.c:764): the
+// adaptation counters (cdf[nsymbs]) are zeroed while the adapted probability
+// values stay, for both CDF carriers (EcFrameContext + InterFc). The carry
+// itself is exercised by the F1 artifact/decode chain; this cell pins the
+// reset contract family-by-family (partition stride rows, palette per-size
+// counters, uv_mode allowed/disallowed rows, tx_size_cdf variable row, nmv
+// counters).
+TEST_CASE("P4-6 F1: resetEcFrameContextCounters + resetInterFcCounters keep CDF values, zero counters") {
+    // ---- EcFrameContext ----
+    entropy::EcFrameContext fc;
+    entropy::initDefaultEcFrameContext(&fc, 100);
+    // Adapt several families so the counters become non-zero and the values
+    // move: kf_y (3 symbols), partition (10-symbol row 4), txb_skip, palette
+    // colour index (size-4 row) and a coefficient family.
+    entropy::updateCdf(fc.kf_y_cdf[0][0], 1, entropy::INTRA_MODES);
+    entropy::updateCdf(fc.kf_y_cdf[0][0], 2, entropy::INTRA_MODES);
+    entropy::updateCdf(fc.partition_cdf[4], 3, 10);
+    entropy::updateCdf(fc.txb_skip_cdf[0][0], 1, 2);
+    entropy::updateCdf(fc.palette_y_color_index_cdf[2][0], 1, 4);
+    entropy::updateCdf(fc.coeff_base_cdf[0][0][0], 2, 4);
+    entropy::EcFrameContext adapted = fc;
+    CHECK(adapted.kf_y_cdf[0][0][entropy::INTRA_MODES] != 0);
+    CHECK(adapted.partition_cdf[4][10] != 0);
+    CHECK(adapted.txb_skip_cdf[0][0][2] != 0);
+    CHECK(adapted.palette_y_color_index_cdf[2][0][4] != 0);
+    CHECK(adapted.coeff_base_cdf[0][0][0][4] != 0);
+
+    entropy::resetEcFrameContextCounters(&fc);
+    // Values kept.
+    for (int i = 0; i < entropy::INTRA_MODES; ++i)
+        CHECK(fc.kf_y_cdf[0][0][i] == adapted.kf_y_cdf[0][0][i]);
+    for (int i = 0; i < 10; ++i)
+        CHECK(fc.partition_cdf[4][i] == adapted.partition_cdf[4][i]);
+    for (int i = 0; i < 4; ++i)
+        CHECK(fc.coeff_base_cdf[0][0][0][i] == adapted.coeff_base_cdf[0][0][0][i]);
+    // Counters zero across the reset list, including the stride cases.
+    CHECK(fc.kf_y_cdf[0][0][entropy::INTRA_MODES] == 0);
+    CHECK(fc.partition_cdf[4][10] == 0);
+    CHECK(fc.partition_cdf[0][4] == 0);
+    CHECK(fc.partition_cdf[16][8] == 0);
+    CHECK(fc.txb_skip_cdf[0][0][2] == 0);
+    CHECK(fc.palette_y_color_index_cdf[2][0][4] == 0);
+    CHECK(fc.palette_y_color_index_cdf[3][1][5] == 0);
+    CHECK(fc.uv_mode_cdf[0][5][13] == 0);
+    CHECK(fc.uv_mode_cdf[1][5][14] == 0);
+    CHECK(fc.coeff_base_cdf[0][0][0][4] == 0);
+    CHECK(fc.coeff_base_eob_cdf[0][0][0][3] == 0);
+    CHECK(fc.coeff_br_cdf[0][0][0][BR_CDF_SIZE] == 0);
+    CHECK(fc.eob_flag_cdf16[0][0][5] == 0);
+    CHECK(fc.eob_flag_cdf1024[0][1][11] == 0);
+    CHECK(fc.angle_delta_cdf[0][2 * MAX_ANGLE_DELTA + 1] == 0);
+    CHECK(fc.filter_intra_mode_cdf[entropy::FILTER_INTRA_MODES] == 0);
+    CHECK(fc.seg.tree_cdf[MAX_SEGMENTS] == 0);
+    CHECK(fc.seg.spatial_pred_seg_cdf[0][MAX_SEGMENTS] == 0);
+    CHECK(fc.intra_ext_tx_cdf[0][0][0][entropy::TX_TYPES] == 0);
+    CHECK(fc.inter_ext_tx_cdf[0][0][entropy::TX_TYPES] == 0);
+    // The per-family reset is exactly the counter slots: re-adapting one row
+    // from the reset state equals adapting from the default-count state.
+    entropy::EcFrameContext a = fc, b = adapted;  // b's counters are non-zero
+    entropy::resetEcFrameContextCounters(&b);
+    entropy::updateCdf(a.kf_y_cdf[0][0], 2, entropy::INTRA_MODES);
+    entropy::updateCdf(b.kf_y_cdf[0][0], 2, entropy::INTRA_MODES);
+    for (int i = 0; i <= entropy::INTRA_MODES; ++i)
+        CHECK(a.kf_y_cdf[0][0][i] == b.kf_y_cdf[0][0][i]);
+
+    // ---- InterFc ----
+    entropy::InterFc ifc;
+    entropy::initDefaultInterFrameContext(&ifc);
+    entropy::updateCdf(ifc.newmv_cdf[0], 1, 2);
+    entropy::updateCdf(ifc.newmv_cdf[0], 1, 2);
+    entropy::updateCdf(ifc.tx_size_cdf[0][0], 1, entropy::kMaxTxDepth);
+    entropy::updateCdf(ifc.tx_size_cdf[1][0], 2, entropy::kMaxTxDepth + 1);
+    entropy::updateCdf(ifc.txfm_partition_cdf[0], 1, 2);
+    entropy::InterFc ifcAdapted = ifc;
+    entropy::resetInterFcCounters(&ifc);
+    for (int i = 0; i < 2; ++i)
+        CHECK(ifc.newmv_cdf[0][i] == ifcAdapted.newmv_cdf[0][i]);
+    CHECK(ifc.newmv_cdf[0][2] == 0);
+    CHECK(ifc.tx_size_cdf[0][0][entropy::kMaxTxDepth] == 0);
+    CHECK(ifc.tx_size_cdf[1][0][entropy::kMaxTxDepth + 1] == 0);
+    CHECK(ifc.nmvc.joints_cdf[MV_JOINTS] == 0);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(ifc.nmvc.comps[i].classes_cdf[MV_CLASSES] == 0);
+        CHECK(ifc.nmvc.comps[i].class0_fp_cdf[0][MV_FP_SIZE] == 0);
+        CHECK(ifc.nmvc.comps[i].fp_cdf[MV_FP_SIZE] == 0);
+        CHECK(ifc.nmvc.comps[i].sign_cdf[2] == 0);
+        CHECK(ifc.nmvc.comps[i].class0_hp_cdf[2] == 0);
+        CHECK(ifc.nmvc.comps[i].hp_cdf[2] == 0);
+        CHECK(ifc.nmvc.comps[i].class0_cdf[CLASS0_SIZE] == 0);
+        CHECK(ifc.nmvc.comps[i].bits_cdf[0][2] == 0);
+    }
+}

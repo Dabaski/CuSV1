@@ -3033,7 +3033,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
                        const pixels::Plane* ref1Y, const pixels::Plane* ref1U,
                        const pixels::Plane* ref1V,
                        const InterSearchedMultiRefPlan* searchedMultiRef, int motionModeLevel,
-                       int ifsLevel, int interintraLevel) {
+                       int ifsLevel, int interintraLevel, bool keepCdfState) {
     // a4b/a4c scope: 64x64 4:2:0 8-bit; lumaB 64 = the single 64x64 leaf
     // (a4b), lumaB 32 = the 2x2 grid of 32x32 leaves (a4c). The 4:4:4 carrier
     // remains out of scope.
@@ -3067,7 +3067,15 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         // frame 1 starts from the default CDFs: primary_ref_frame = NONE,
         // refresh_frame_context = DISABLED (design section 2.2; decoder
         // aom decodeframe.c:5138, :5326). Same init shape as encodeFrameChromaQ.
-        entropy::initDefaultEcFrameContext(fc, qindex);
+        // P4-6 F1: keepCdfState keeps the caller's carried CDF state (the
+        // primary-ref slot's saved context: primary_ref_frame = 0 selects
+        // LAST, which the previous frame refreshed with refresh_frame_context
+        // = BACKWARD); the tile then adapts from and updates that state in
+        // place. false keeps the pre-F1 default-init shape byte-identical.
+        if (!keepCdfState) entropy::initDefaultEcFrameContext(fc, qindex);
+        // P4-6 F1: the inter families (InterFc, own carrier in
+        // inter_emission.cpp) follow the same carried-CDF contract.
+        interCdfBeginFrame(keepCdfState ? 1 : 0);
         entropy::odEcEncReset(&w->ec);
         w->allow_update_cdf = 1;  // THE COUPLING (BSF4-fix)
         w->pos = 0;
@@ -3190,7 +3198,10 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         carryTxDepth = searchedMultiRef->carriedTxDepth;
     }
     const bool carriedState = carryQY != nullptr && carryDY != nullptr;
-    assert(!carriedState || carryTxDepth == 0);
+    // P4-6 F1: the single 64x64 leaf now also emits carried TX_32X32 (depth 1)
+    // and TX_16X16 (depth 2) TU chains (the F1 full-RD search chose txDepth 1
+    // for frame 2); pre-F1 single-leaf artifacts stay depth 0.
+    assert(!carriedState || (carryTxDepth >= 0 && carryTxDepth <= 2));
     cl::InterCodingLoopCarrier carrier{};
     carrier.pcs = &pcs;
     carrier.ed = &ed;
@@ -3343,12 +3354,41 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
             // P4-3b TX_MODE_SELECT block: tx-size symbol(s) on the single
             // 64x64 leaf (one txfm_partition symbol 0 for d0/skip=0; context
             // only for skip=1), then the carried chains (none when skip).
-            writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, 0, carrySkip, 16, 16);
+            writeSearchedInterLeafTxSize(w, entropy::BLOCK_64X64, carryTxDepth, carrySkip, 16,
+                                         16);
             if (carrySkip == 0) {
-                entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
-                                          entropy::BLOCK_64X64, eobTok, 0, 0, 1,
-                                          entropy::DC_PRED, entropy::COMPONENT_LUMA,
-                                          entropy::DCT_DCT, qindex);
+                if (carryTxDepth == 0) {
+                    entropy::writeBlockCoeffs(w, fc, naY, qcTok, lscan, entropy::TX_64X64,
+                                              entropy::BLOCK_64X64, eobTok, 0, 0, 1,
+                                              entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                                              entropy::DCT_DCT, qindex);
+                } else {
+                    buildTxOrg();
+                    const entropy::TxSize txSize =
+                        entropy::txDepthToTxSize[carryTxDepth][entropy::BLOCK_64X64];
+                    const int tuCount =
+                        entropy::txBlocksPerDepth[entropy::BLOCK_64X64][carryTxDepth];
+                    const int tuW = entropy::txSizeWide[txSize];
+                    const int tuH = entropy::txSizeHigh[txSize];
+                    std::int16_t lscanTu[1024];
+                    if (txSize == entropy::TX_32X32)
+                        transforms::defaultScan32x32(lscanTu);
+                    else
+                        transforms::defaultScan16x16(lscanTu);
+                    int tuOffset = 0;
+                    for (int ti = 0; ti < tuCount; ++ti) {
+                        const int ox =
+                            (int)txOrg[entropy::BLOCK_64X64][1][carryTxDepth][ti].x;
+                        const int oy =
+                            (int)txOrg[entropy::BLOCK_64X64][1][carryTxDepth][ti].y;
+                        entropy::writeBlockCoeffs(
+                            w, fc, naY, carryQY + tuOffset, lscanTu, txSize,
+                            entropy::BLOCK_64X64, (int)blk.eob.y[ti], oy / 4, ox / 4, 1,
+                            entropy::DC_PRED, entropy::COMPONENT_LUMA,
+                            (entropy::TxType)blk.tx_type[ti], qindex, 1);
+                        tuOffset += tuW * tuH;
+                    }
+                }
                 entropy::writeBlockCoeffs(w, fc, naU, cQc[0], uscan, entropy::TX_32X32,
                                           entropy::BLOCK_32X32, cEob[0], 0, 0, 1,
                                           entropy::DC_PRED, entropy::COMPONENT_CHROMA,
@@ -3379,12 +3419,39 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
     // carried dq is expanded 32x32 -> 64-stride for the luma TX_64X64 inverse
     // and added per chroma plane only when its EOB is non-zero.
     if (!(carriedState && carrySkip != 0)) {
-        std::int32_t dq64[4096] = {0};
-        for (int r = 0; r < 32; ++r)
-            for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
-        transforms::invTxfm2dAdd64x64(dq64, &reconY.at(0, 0),
-                                      static_cast<std::uint32_t>(reconY.stride()),
-                                      transforms::TxType::DCT_DCT);
+        if (carriedState && carryTxDepth > 0) {
+            buildTxOrg();
+            const entropy::TxSize txSize =
+                entropy::txDepthToTxSize[carryTxDepth][entropy::BLOCK_64X64];
+            const int tuCount = entropy::txBlocksPerDepth[entropy::BLOCK_64X64][carryTxDepth];
+            const int tuW = entropy::txSizeWide[txSize];
+            const int tuH = entropy::txSizeHigh[txSize];
+            int tuOffset = 0;
+            for (int ti = 0; ti < tuCount; ++ti) {
+                const int ox = (int)txOrg[entropy::BLOCK_64X64][1][carryTxDepth][ti].x;
+                const int oy = (int)txOrg[entropy::BLOCK_64X64][1][carryTxDepth][ti].y;
+                if (blk.eob.y[ti] > 0) {
+                    if (txSize == entropy::TX_32X32)
+                        transforms::invTxfm2dAdd32x32(
+                            carryDY + tuOffset, &reconY.at(ox, oy),
+                            static_cast<std::uint32_t>(reconY.stride()),
+                            (transforms::TxType)blk.tx_type[ti]);
+                    else
+                        transforms::invTxfm2dAdd16x16(
+                            carryDY + tuOffset, &reconY.at(ox, oy),
+                            static_cast<std::uint32_t>(reconY.stride()),
+                            (transforms::TxType)blk.tx_type[ti]);
+                }
+                tuOffset += tuW * tuH;
+            }
+        } else {
+            std::int32_t dq64[4096] = {0};
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = dqTok[r * 32 + c];
+            transforms::invTxfm2dAdd64x64(dq64, &reconY.at(0, 0),
+                                          static_cast<std::uint32_t>(reconY.stride()),
+                                          transforms::TxType::DCT_DCT);
+        }
         for (int comp = 0; comp < 2; ++comp) {
             if (carriedState && cEob[comp] == 0) continue;
             pixels::Plane& crecon = comp ? reconV : reconU;
@@ -3722,6 +3789,7 @@ void encodeFrameInterQ(const pixels::Plane& srcY, const pixels::Plane& srcU,
         }
     }
     if (w) entropy::odEcStopEncode(w);
+    if (w && keepCdfState) interCdfEndCarryFrame();
 }
 
 void encodeFrameReconChroma16x16(const pixels::Plane& src, pixels::Plane& recon, std::int32_t* coeffs,

@@ -1803,4 +1803,277 @@ std::uint32_t encodeF0FourFrame(std::uint8_t* dst, std::uint32_t dst_bytes,
     return offset;
 }
 
+// P4-6 F1: the low-delay P session state. The 128-px plane padding covers the
+// l17 predictor's UMV-border reach for every searched MV; the border is
+// replicated to the full padding so the predictor reads frame-edge values
+// exactly like the decoder's UMV border (the P2-10b contract).
+static constexpr int kF1Border = 128;
+static constexpr int kF1Extend = kF1Border - 1;
+
+struct LowDelayPEncoder {
+    LowDelayPEncoder(int g)
+        : gopSize(g),
+          frameIndex(0),
+          prevY(64, 64, kF1Border),
+          prevU(32, 32, kF1Border),
+          prevV(32, 32, kF1Border),
+          tileBuf(1 << 16, 0) {
+        pipeline::pd::initPdContextDefaults(&pdCtx);
+        for (int s = 0; s < 8; ++s) dpbPictureNumber[s] = 0;
+    }
+    int gopSize;
+    std::uint32_t frameIndex;
+    pixels::Plane prevY;
+    pixels::Plane prevU;
+    pixels::Plane prevV;
+    entropy::EcFrameContext cdf;
+    pipeline::pd::PdCtx pdCtx;
+    std::uint64_t dpbPictureNumber[8];
+    std::vector<std::uint8_t> tileBuf;
+};
+
+static void extendBordersFull(pixels::Plane& p) {
+    const int w = p.width(), h = p.height();
+    for (int y = 0; y < h; ++y)
+        for (int k = 1; k <= kF1Extend; ++k) {
+            p.at(-k, y) = p.at(0, y);
+            p.at(w - 1 + k, y) = p.at(w - 1, y);
+        }
+    for (int x = -kF1Extend; x < w + kF1Extend; ++x) {
+        const int cx = x < 0 ? 0 : (x >= w ? w - 1 : x);
+        for (int k = 1; k <= kF1Extend; ++k) {
+            p.at(x, -k) = p.at(cx, 0);
+            p.at(x, h - 1 + k) = p.at(cx, h - 1);
+        }
+    }
+}
+
+static void copyReconToPrev(const pixels::Plane& rY, const pixels::Plane& rU,
+                            const pixels::Plane& rV, pixels::Plane* pY, pixels::Plane* pU,
+                            pixels::Plane* pV) {
+    for (int y = 0; y < 64; ++y)
+        for (int x = 0; x < 64; ++x) pY->at(x, y) = rY.at(x, y);
+    for (int y = 0; y < 32; ++y)
+        for (int x = 0; x < 32; ++x) {
+            pU->at(x, y) = rU.at(x, y);
+            pV->at(x, y) = rV.at(x, y);
+        }
+    extendBordersFull(*pY);
+    extendBordersFull(*pU);
+    extendBordersFull(*pV);
+}
+
+LowDelayPEncoder* lowDelayPCreate(int gopSize) {
+    if (gopSize < 1) return nullptr;
+    return new LowDelayPEncoder(gopSize);
+}
+
+void lowDelayPDestroy(LowDelayPEncoder* enc) { delete enc; }
+
+std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& srcY,
+                                   const pixels::Plane& srcU, const pixels::Plane& srcV,
+                                   std::uint8_t* dst, std::uint32_t dstBytes,
+                                   pixels::Plane* reconY, pixels::Plane* reconU,
+                                   pixels::Plane* reconV, F1FrameDecision* result) {
+    if (enc == nullptr || dst == nullptr || reconY == nullptr || reconU == nullptr ||
+        reconV == nullptr)
+        return 0;
+    if (srcY.width() != 64 || srcY.height() != 64 || srcU.width() != 32 ||
+        srcU.height() != 32 || srcV.width() != 32 || srcV.height() != 32)
+        return 0;
+    if (reconY->width() != 64 || reconY->height() != 64 || reconU->width() != 32 ||
+        reconU->height() != 32 || reconV->width() != 32 || reconV->height() != 32)
+        return 0;
+    if (result != nullptr) std::memset(result, 0, sizeof(*result));
+
+    const bool keyframe = (enc->frameIndex % static_cast<std::uint32_t>(enc->gopSize)) == 0;
+
+    // ---- RPS: the reference LD-CQP model (allintra 0; frame 0 KEY_FRAME,
+    // later frames INTER_FRAME P_SLICE; mrp level-0 defaults; CDF mode 1) ----
+    pipeline::pd::RpsPcs pcs{};
+    pcs.allintra = 0;
+    pcs.rtc = 0;
+    pcs.mrp.referencing_scheme = 0;
+    pcs.mrp.base_ref_list0_count = 1;
+    pcs.mrp.base_ref_list1_count = 0;
+    pcs.mrp.non_base_ref_list0_count = 1;
+    pcs.mrp.non_base_ref_list1_count = 0;
+    pcs.mrp.ld_reduce_ref_buffs = 0;
+    pcs.mrp.flat_max_refs = 8;
+    pcs.hierarchical_levels = 0;
+    pcs.scs_hierarchical_levels = 0;
+    pcs.temporal_layer_index = 0;
+    pcs.pred_type = pipeline::pd::kPredLowDelay;
+    pcs.pred_structure = pipeline::pd::kPredLowDelay;
+    pcs.rate_control_mode = 0;  // CQP_OR_CRF
+    pcs.picture_number = static_cast<std::uint64_t>(enc->frameIndex);
+    pcs.pred_struct_entry_count = static_cast<std::uint32_t>(enc->gopSize);
+    if (keyframe) {
+        pcs.slice_type = pipeline::pd::kISlice;
+        pcs.frame_type = pipeline::pd::kKeyFrame;
+        pcs.update_type = pipeline::pd::kKfUpdate;
+    } else {
+        pcs.slice_type = pipeline::pd::kPSlice;
+        pcs.frame_type = pipeline::pd::kInterFrame;
+        pcs.update_type = pipeline::pd::kLfUpdate;
+    }
+    for (int s = 0; s < 8; ++s) enc->pdCtx.dpb_picture_number[s] = enc->dpbPictureNumber[s];
+    pipeline::pd::SframeEnc sframeEnc{};
+    pipeline::pd::generateRpsInfo(pcs, enc->pdCtx, sframeEnc, 0, 0);
+    pipeline::pd::RpsHeaderState hs{};
+    pipeline::pd::rpsHeaderState(pcs, &hs, 1);
+
+    // ---- encode the tile ----
+    entropy::AomWriter w{};
+    w.ec.buf = enc->tileBuf.data();
+    entropy::DcSignLevelCoeffNa naY, naU, naV;
+    std::memset(&naY, 0xFF, sizeof(naY));
+    std::memset(&naU, 0xFF, sizeof(naU));
+    std::memset(&naV, 0xFF, sizeof(naV));
+    std::vector<std::int32_t> coeffsY(4096, 0), coeffsU(1024, 0), coeffsV(1024, 0);
+    std::uint16_t eobsY[64] = {0}, eobsU[64] = {0}, eobsV[64] = {0};
+
+    if (keyframe) {
+        std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
+        pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
+                                     coeffsY.data(), coeffsU.data(), coeffsV.data(), modesY,
+                                     modesU, modesV, eobsY, eobsU, eobsV, 100, 64, &w,
+                                     &enc->cdf, &naY, &naU, &naV);
+    } else {
+        pipeline::InterDecisionInput in{};
+        in.srcY = &srcY.at(0, 0);
+        in.srcStrideY = static_cast<std::uint32_t>(srcY.stride());
+        in.srcU = &srcU.at(0, 0);
+        in.srcStrideU = static_cast<std::uint32_t>(srcU.stride());
+        in.srcV = &srcV.at(0, 0);
+        in.srcStrideV = static_cast<std::uint32_t>(srcV.stride());
+        in.refY = &enc->prevY.at(0, 0);
+        in.refStrideY = static_cast<std::uint32_t>(enc->prevY.stride());
+        in.refU = &enc->prevU.at(0, 0);
+        in.refStrideU = static_cast<std::uint32_t>(enc->prevU.stride());
+        in.refV = &enc->prevV.at(0, 0);
+        in.refStrideV = static_cast<std::uint32_t>(enc->prevV.stride());
+        in.qindex = 100;
+        in.fullLambda = 33847u;  // reference q100 full_lambda_md[0]
+        in.allowHighPrecisionMv = 1;
+        in.distToCostTh = 0xFFFF;
+        pipeline::cl::ClBlk blk{};
+        pipeline::InterDecisionTrace tr{};
+        std::vector<pipeline::InterCarriedState> carried(1);
+        const std::uint32_t chosen =
+            pipeline::decideInterBlock64(in, &blk, &tr, carried.data());
+        (void)chosen;
+        if (result != nullptr) {
+            result->chosenIndex = tr.chosenIndex;
+            result->chosenCost = tr.chosenCost;
+            result->fullDist = tr.fullDist;
+            result->totalRate = tr.totalRate;
+            result->mode = blk.block_mi.mode;
+            result->mvX = blk.block_mi.mv[0][0];
+            result->mvY = blk.block_mi.mv[0][1];
+            result->skip = static_cast<std::uint32_t>(blk.block_mi.skip);
+            result->txDepth = static_cast<std::uint32_t>(blk.block_mi.tx_depth);
+        }
+        pipeline::encodeFrameInterQ(
+            srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
+            coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, 100, &w,
+            &enc->cdf, &naY, &naU, &naV, &interPredictAdapter, 64, &blk, nullptr, 0,
+            nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true);
+    }
+    if (w.pos == 0 || w.pos > enc->tileBuf.size()) return 0;
+
+    // ---- frame header + OBU: TD + [SPS on KEY_FRAME] + OBU_FRAME ----
+    bitstream::StreamConfig sc{};
+    sc.width = 64;
+    sc.height = 64;
+    sc.maxWidth = 64;
+    sc.maxHeight = 64;
+    sc.stillPicture = 0;
+    sc.monochrome = 0;
+    sc.frameRate = 30.0;
+    bitstream::FrameConfig frame{};
+    frame.frameType = keyframe ? 0 : 1;
+    frame.baseQIdx = 100;
+    frame.refreshFrameMask = hs.refresh_frame_mask;
+    frame.refreshFrameContextBackward = hs.refresh_frame_context;
+    if (!keyframe) {
+        for (int i = 0; i < 7; ++i) frame.refDpbIndex[i] = hs.ref_dpb_index[i];
+        frame.referenceMode = 0;  // SINGLE_REFERENCE
+        frame.allowHighPrecisionMv = 1;
+        frame.txModeSelect = 1;
+        frame.primaryRefFrame = hs.primary_ref_frame;
+        frame.interpolationFilter = 0;  // EIGHTTAP_REGULAR
+        frame.isMotionModeSwitchable = 0;
+        frame.allowWarpedMotion = 0;
+    }
+    const std::uint32_t tuSize =
+        bitstream::assembleFrameTu(dst, sc, frame, enc->tileBuf.data(),
+                                   static_cast<std::uint32_t>(w.pos));
+    if (tuSize == 0 || tuSize > dstBytes) return 0;
+
+    // ---- CDF carry: the reference resets every CDF row's adaptation counter
+    // before saving a reference frame's FRAME_CONTEXT (packetization_process.c:
+    // 764); the next frame's primary_ref reload starts from that state
+    // (ec_process.c:104-111). Keyframe: save default inter CDFs; P: the inter
+    // state was already saved+reset by encodeFrameInterQ (interCdfEndCarryFrame
+    // with keepCdfState = true). ----
+    entropy::resetEcFrameContextCounters(&enc->cdf);
+    if (keyframe) pipeline::interCdfResetForKeyFrame();
+
+    // ---- slot table update: refreshed slots take this picture number; the
+    // LAST slot's recon (extended) + adapted CDF state become the next P
+    // frame's reference/primary context ----
+    for (int s = 0; s < 8; ++s)
+        if (hs.refresh_frame_mask & (1 << s))
+            enc->dpbPictureNumber[s] = static_cast<std::uint64_t>(enc->frameIndex);
+    copyReconToPrev(*reconY, *reconU, *reconV, &enc->prevY, &enc->prevU, &enc->prevV);
+    enc->frameIndex++;
+    return tuSize;
+}
+
+std::uint32_t encodeF1FourFrame(std::uint8_t* dst, std::uint32_t dstBytes,
+                                std::uint8_t* reconOut, std::uint32_t reconBytes,
+                                F1FrameDecision* decisions) {
+    if (dst == nullptr) return 0;
+    if (reconOut != nullptr && reconBytes < 4u * 6144u) return 0;
+    std::uint8_t srcY[4][4096], srcU[4][1024], srcV[4][1024];
+    f0FourFrameSources(srcY, srcU, srcV);
+    LowDelayPEncoder* enc = lowDelayPCreate(4);
+    if (enc == nullptr) return 0;
+    pixels::Plane srcYp(64, 64, 8), srcUp(32, 32, 8), srcVp(32, 32, 8);
+    pixels::Plane recY(64, 64, 8), recU(32, 32, 8), recV(32, 32, 8);
+    std::uint32_t offset = 0;
+    for (int f = 0; f < 4; ++f) {
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c) srcYp.at(c, r) = srcY[f][r * 64 + c];
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c) {
+                srcUp.at(c, r) = srcU[f][r * 32 + c];
+                srcVp.at(c, r) = srcV[f][r * 32 + c];
+            }
+        F1FrameDecision d{};
+        const std::uint32_t n =
+            lowDelayPEncodeFrame(enc, srcYp, srcUp, srcVp, dst + offset, dstBytes - offset,
+                                 &recY, &recU, &recV, &d);
+        if (n == 0 || offset + n > dstBytes) {
+            lowDelayPDestroy(enc);
+            return 0;
+        }
+        offset += n;
+        if (decisions != nullptr) decisions[f] = d;
+        if (reconOut != nullptr) {
+            std::uint8_t* rf = reconOut + static_cast<std::size_t>(f) * 6144u;
+            for (int r = 0; r < 64; ++r)
+                for (int c = 0; c < 64; ++c) rf[r * 64 + c] = recY.at(c, r);
+            for (int r = 0; r < 32; ++r)
+                for (int c = 0; c < 32; ++c) {
+                    rf[4096 + r * 32 + c] = recU.at(c, r);
+                    rf[5120 + r * 32 + c] = recV.at(c, r);
+                }
+        }
+    }
+    lowDelayPDestroy(enc);
+    return offset;
+}
+
 }  // namespace l19_encoder

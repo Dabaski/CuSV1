@@ -454,12 +454,24 @@ void generateRpsInfo(RpsPcs& pcs, PdCtx& ctx, SframeEnc& enc, std::uint32_t pic_
 // primary_ref inference, ref_dpb_index, ref list counts, show flags). For a
 // KEY_FRAME or INTRA_ONLY_FRAME, primary_ref_frame is inferred as
 // PRIMARY_REF_NONE (7) (spec 5.9.2; reference resource_coordination_process.c:
-// 411 default + pic_manager_process.c:866/871 for inter). Inter-frame primary
-// ref selection is P4-5/F1; the RPS driver itself does not carry it.
+// 411 default + pic_manager_process.c:866/871 for inter).
+//
+// P4-6 F1: frameEndCdfUpdateMode models the reference's default
+// pcs->frame_end_cdf_update_mode = 1 (enc_mode_config.c:2162/2357/2507):
+// pic_manager_process.c:862-868 sets I_SLICE primary_ref = PRIMARY_REF_NONE
+// (7), non-I primary_ref = ref_index (0 for P_SLICE: :803 initialises
+// ref_index = 0 and only B_SLICE updates it; the RA P4-7 slice adds the
+// B-slice max-temporal-layer rule) and refresh_frame_context =
+// REFRESH_FRAME_CONTEXT_BACKWARD (1 -> header bit 0, entropy_coding.c:
+// 3548-3554). mode 0 keeps the pre-F1 projection (primary_ref 7,
+// refresh_frame_context DISABLED = 0, F0's still_picture/primary-ref-none
+// streams unchanged). primary_ref_frame 0 selects ref_frame_idx[0] = LAST,
+// i.e. the DPB slot ref_dpb_index[0] refreshed by the previous frame.
 struct RpsHeaderState {
     std::uint8_t frame_type;
     std::uint8_t refresh_frame_mask;
     std::uint8_t primary_ref_frame;
+    std::uint8_t refresh_frame_context;
     std::uint8_t is_ref;
     std::uint8_t show_frame;
     std::uint8_t has_show_existing;
@@ -469,7 +481,7 @@ struct RpsHeaderState {
     std::uint8_t ref_dpb_index[7];
 };
 
-void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out);
+void rpsHeaderState(const RpsPcs& pcs, RpsHeaderState* out, int frameEndCdfUpdateMode = 0);
 
 // ---------------------------------------------------------------------------
 // PD17: the overlay analysis (pd_process.c:3515-:3594).

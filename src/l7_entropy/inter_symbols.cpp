@@ -170,6 +170,68 @@ void initDefaultInterFrameContext(InterFc* fc) {
     std::memcpy(fc->tx_size_cdf, tx_size_cdf_default, sizeof(tx_size_cdf_default));
     fc->nmvc = nmv_context_default;
 }
+
+namespace {
+template <std::size_t N, std::size_t M>
+void resetIfcRows(AomCdfProb (&a)[N][M], int nsymbs) {
+    for (auto& r : a) r[nsymbs] = 0;
+}
+template <std::size_t N, std::size_t M, std::size_t K>
+void resetIfcRows(AomCdfProb (&a)[N][M][K], int nsymbs) {
+    for (auto& x : a)
+        for (auto& r : x) r[nsymbs] = 0;
+}
+}  // namespace
+
+// P4-6 F1: svt_av1_reset_cdf_symbol_counters for the InterFc surface
+// (cabac_context_model.c:1970-2040): zero the adaptation counter
+// (cdf[nsymbs]) of every CDF row, keep the probability values.
+void resetInterFcCounters(InterFc* fc) {
+    if (fc == nullptr) return;
+    resetIfcRows(fc->newmv_cdf, 2);
+    resetIfcRows(fc->zeromv_cdf, 2);
+    resetIfcRows(fc->refmv_cdf, 2);
+    resetIfcRows(fc->drl_cdf, 2);
+    resetIfcRows(fc->inter_compound_mode_cdf, INTER_COMPOUND_MODES);
+    resetIfcRows(fc->motion_mode_cdf, MOTION_MODES);
+    resetIfcRows(fc->obmc_cdf, 2);
+    resetIfcRows(fc->comp_inter_cdf, 2);
+    resetIfcRows(fc->single_ref_cdf, 2);
+    resetIfcRows(fc->comp_ref_type_cdf, 2);
+    resetIfcRows(fc->uni_comp_ref_cdf, 2);
+    resetIfcRows(fc->comp_ref_cdf, 2);
+    resetIfcRows(fc->comp_bwdref_cdf, 2);
+    resetIfcRows(fc->compound_index_cdf, 2);
+    resetIfcRows(fc->comp_group_idx_cdf, 2);
+    resetIfcRows(fc->compound_type_cdf, MASKED_COMPOUND_TYPES);
+    resetIfcRows(fc->wedge_idx_cdf, 16);
+    resetIfcRows(fc->interintra_cdf, 2);
+    resetIfcRows(fc->interintra_mode_cdf, INTERINTRA_MODES);
+    resetIfcRows(fc->wedge_interintra_cdf, 2);
+    resetIfcRows(fc->skip_mode_cdfs, 2);
+    resetIfcRows(fc->intra_inter_cdf, 2);
+    resetIfcRows(fc->switchable_interp_cdf, SWITCHABLE_FILTERS);
+    resetIfcRows(fc->txfm_partition_cdf, 2);
+    // tx_size_cdf[0] is the variable-depth row (MAX_TX_DEPTH symbols);
+    // [1..3] are the MAX_TX_DEPTH+1 rows (cabac_context_model.c:2033-2036).
+    for (int d = 0; d < kTxSizeContexts; ++d) {
+        fc->tx_size_cdf[0][d][kMaxTxDepth] = 0;
+        for (int c = 1; c < kMaxTxCats; ++c) fc->tx_size_cdf[c][d][kMaxTxDepth + 1] = 0;
+    }
+    // reset_nmv_counter (:1957-1968).
+    fc->nmvc.joints_cdf[MV_JOINTS] = 0;
+    for (int i = 0; i < 2; ++i) {
+        NmvComponent& c = fc->nmvc.comps[i];
+        c.classes_cdf[MV_CLASSES] = 0;
+        for (int j = 0; j < CLASS0_SIZE; ++j) c.class0_fp_cdf[j][MV_FP_SIZE] = 0;
+        c.fp_cdf[MV_FP_SIZE] = 0;
+        c.sign_cdf[2] = 0;
+        c.class0_hp_cdf[2] = 0;
+        c.hp_cdf[2] = 0;
+        c.class0_cdf[CLASS0_SIZE] = 0;
+        for (int b = 0; b < MV_OFFSET_BITS; ++b) c.bits_cdf[b][2] = 0;
+    }
+}
 namespace {
 
 // inter_prediction.c:276-:285 svt_aom_get_relative_dist_enc, verbatim

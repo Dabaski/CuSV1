@@ -605,4 +605,12 @@ void codeTxSizeInter(AomWriter* w, InterFc* fc, const TxfmCtx& xd, BlockSize bsi
 // skip_mode/intra_inter/switchable_interp/nmvc).
 void initDefaultInterFrameContext(InterFc* fc);
 
+// P4-6 F1: svt_av1_reset_cdf_symbol_counters for the InterFc surface
+// (cabac_context_model.c:1957-2040): zero each CDF row's adaptation counter
+// (cdf[nsymbs]) while keeping the adapted probability values. The reference
+// resets the counters before saving a reference frame's FRAME_CONTEXT
+// (packetization_process.c:764); F1's low-delay P chain carries the inter CDF
+// state across frames with counters reset between frames.
+void resetInterFcCounters(InterFc* fc);
+
 }  // namespace entropy
