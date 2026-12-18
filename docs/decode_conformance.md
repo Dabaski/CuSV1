@@ -90,8 +90,10 @@ Mode-decision/composition remain project-defined policy.
     `inter_search64_recon.raw` (6,144 B; 4096/1024/1024 bytes 0 differing).
     Gate: `tools/verify_decode4.ps1 -InterSearch 64`. The `-Inter 64` and
     `-Inter2 64` cells and the nine keyframe artifacts are unchanged.
-- **Inter searched 2x2 grid stream, artifact B (P2-11b, 2026-12-17):
-    content 1:1, 6/6 planes.** `structural_inter_search64_g32.obu` (236 B:
+- **Inter searched 2x2 grid stream, artifact B (P2-11b, 2026-12-17;
+    re-baselined at P4-3b 03c417d): content 1:1, 6/6 planes.**
+    `structural_inter_search64_g32.obu` (209 B at 03c417d, sha
+    `54E66FE7...A9ACB26`; was 236 B sha `EFB41736...4F4046`: four searched 32x32
     TD + SPS_multi + frame-0 v4 keyframe OBU + TD + searched 2x2 OBU; 64x64
     4:2:0 q100; frame 0 = ecs432 c32 keyframe walk; frame 1 = four searched
     32x32 leaves in a 2x2 grid with root PARTITION_SPLIT and neighbor-derived

@@ -365,8 +365,8 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 377.44 s at P4-3 tail fbd3866 (2026-12-18)**
-  (21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+- **ctest: 21/21 passed, 0 failed, 376.93 s at P4-3b 03c417d (2026-12-18)**
+  (21/21 @ 377.44 s at P4-3 tail fbd3866; 21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
   21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
@@ -415,7 +415,10 @@ ceiling, not a working encoder.
   (4,-32)); v4 headers with allow-high-precision bit; ffmpeg 8.1.2 decodes
   12,288 B, F0 vs ecs432_recon_*, F1 vs committed inter_search64_recon.raw
   (6,144 B), 6/6 planes 0 differing; `-InterSearch 64` gate; plus
-  `structural_inter_search64_g32.obu`, 236 B, the P2-11b searched 2x2 grid
+  `structural_inter_search64_g32.obu`, 209 B at P4-3b 03c417d (was 236 B at
+  P2-11b; re-baselined when it became the first TX_MODE_SELECT + carried
+  full-RD-state stream, sha 54E66FE7...A9ACB26; recon raw now 30ABD04D...
+  561DD7), the P2-11b searched 2x2 grid
   stream: frame 0 = ecs432 c32 keyframe walk, frame 1 = four searched 32x32
   leaves with neighbour-derived AMVP/DRL/mode/ref contexts (TL NEWMV mv
   (0,-36); TR NEARESTMV; BL NEWMV mv (-18,-32); BR NEWMV mv (-26,-32) drl 1),
@@ -636,7 +639,72 @@ ceiling, not a working encoder.
   ffmpeg 0 differing) vs 64x80/80x64 -> 39 B and 48x64/64x48 -> 133 B
   (48x48 admitted but uncommitted/not read-back-tested - flagged for
   P4-3b/P4-4).
-  NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
+  P4-3b slice 1 c1d6ca4 + slice 2 03c417d (2026-12-18): l7 tx-size/txfm-
+  partition symbol writers (maxBlockWide/High, txfmPartitionUpdate,
+  txfmPartitionContext, writeTxSizeVartx, setTxfmCtxs, getTxSizeContext,
+  writeSelectedTxSize, codeTxSizeInter; entropy_coding.c:4427-4762; tables
+  common_utils.c:73-88/:214-237; 2 cases / 10,010 assertions; exhaustive
+  ctx sweep bsize 8x8..64x64 x 19 tx sizes x 16 above/left pairs; RED C2039
+  'TxfmCtx' + C3861 'writeTxSizeVartx'; +293 nb; l7 110/110 / 108,250;
+  ctest 21/21 @ 381.04 s) + full-RD carried-state end-to-end emission for
+  artifact B (TX_MODE_SELECT header: InterFrameHeaderParams.txModeSelect,
+  writeInterFrameHeaderParams trailing arg, writeInterFrameHeaderV4Tx,
+  assembleTwoFrameTUv4 trailing txModeSelect, FrameConfig.txModeSelect ->
+  HD_TX_MODE_SELECT, P4-1 oracle parses tx_mode_select; InterCarriedState
+  carrier, ClBlk.dq_tmp_y/u/v, fillClBlk winner slot, optional carrier array
+  in decideInterBlock64/decideInterGrid2x2, l19 heap 4x~55KB; skip grid via
+  av1_get_skip_context B leaf0 ctx0 leaves1/2/3 ctx1, honored ONLY on
+  carried path; carried skip leaves context-only tx-size arm + no coeff
+  chains; writeSearchedInterLeafTxSize/writeSearchedInterGridLeafTxSize
+  with per-tile txfm ctx 0xFF; B leaf0/1 skip, leaf2 txDepth0, leaf3
+  txDepth1 (1 then four 0s); per-TU coeff chains in tx_org order with
+  carried eob/txType, flat quant/dq offsets, U/V TX_16X16; recon rebuilt
+  from emitted syntax = decoder-conformant prediction + inverse transforms
+  of carried dq; +317 nb; tests +36; RED REQUIRE(tuSize == artifact.size())
+  REQUIRE(209 == 236) (208 before arm split), libdav1d 'Invalid data found',
+  libaom 'Corrupt frame detected', decoded F1 vs full-RD cb.recon
+  1,259/6,144 apart, rebuilt from carried dq + emitter pred -> 0/6,144,
+  isolation old chains + tx-size + tx_select decoded 12,288 B old recon 0
+  diffs). RE-BASELINE: structural_inter_search64_g32.obu 236 B sha
+  EFB41736...4F4046 -> 209 B sha 54E66FE7...A9ACB26 (header byte 178 0x00
+  -> 0x02 tx_mode_select); inter_search64_g32_recon.raw 6,144 B sha
+  E5505760...F508FC -> 30ABD04D...561DD7; matrix doc B row 236 -> 209;
+  28 other .obu + 16 other raws unchanged; 9 keyframes + forced
+  structural_inter_64* untouched; six goldens diff 0; dtrace2..9 do not
+  move. GREEN l19 28/28 / 83,975 (-54 from shorter B compare loops); l8
+  51/51 / 7,774; l6 432/432 / 571,836; l7 110/110 / 108,250; cli 10/10 /
+  281,462; ctest 21/21 @ 376.93 s; verify_decode4 -InterSearch2 64 F0/F1
+  6/6 planes CONTENT 1:1, libaom == libdav1d; matrix PASS 39 FAIL 0 SKIP 0.
+  Lead-verified at 03c417d: six goldens diff 0; 29 .obu + 17 raws clean;
+  B 209 B sha 54E66FE7...; raw 6,144 B sha 30ABD04D...; ctest -R
+  cli|l7_entropy|l8_bitstream|l19_encoder 4/4; -InterSearch2 64 exit 0
+  CONTENT 1:1; matrix re-run PASS 39. Cumulative P4 non-test src added
+  2,833 + 293 + 317 = 3,443 nb. FINDING (recorded, NOT fixed): full-RD
+  cb.recon (dtrace9 recon pins) != decoder recon on fractional-MV
+  right-column leaves: leaf hashes match dtrace9, decoded F1 differs leaf0
+  0, leaf1 Y 512/1024 + U 192/1024, leaf2 0, leaf3 Y 555/1024 (all +/-1);
+  leaf1 is skip=1 so the full-RD MD prediction path (l17 interPuPrediction
+  Av1 -> interPrediction, blk_org origins) disagrees with decoder/l19
+  predictor for a 32x32 block at x=32 with half-pel MV (0,-36); same MV at
+  x=0 matches exactly. Latent since P3-10 (dtrace9 recon digests are
+  cb.recon, never decoder-verified). Fixing moves full-RD recon/costs/
+  decisions + dtrace9/dtrace2..8 + artifacts -> own slice. Committed B raw
+  is decode-side recon; carried skip/txDepth/txType/eob/quant are the
+  full-RD winner's. HANDOFF: D/D2/E/E2/F1/F2 (2x2 grids, V6): heap
+  InterCarriedState[4] -> decideInterGrid2x2, txModeSelect=1,
+  assembleTwoFrameTUv6(..., hp); D/D2 OBMC/WARPED, E/E2 all four leaves
+  txDepth1, F2 mixes 0/1; each own re-baseline + decode gate. C/C2
+  (3-frame V5): thread carrier into compound decision + txModeSelect;
+  add carried skip/tx-size/per-TU chains to multi-ref leaf writer. A
+  (single 64x64): blocked on TX_64X64 full-loop layout (a3c6): quantizer
+  reads its 32x32 scan from a natural 64-stride transform buffer (quant is
+  a mis-indexed 32x32 raster), dq is natural 64x64; emitting valid
+  TX_64X64 tokens with matching recon needs the emission-domain fix first.
+  Not exercised: txDepth2 (16 TUs), rect TX, lossless gate. STALE DOCS
+  corrected forward: B current entries now 209 B / 54E66FE7 + raw
+  30ABD04D (old 236 B / EFB41736 / E5505760 kept as history in P2 records).
+  NEXT: P4-3b D/D2 (in flight) -> E/E2/F1/F2 -> C/C2 -> A TX_64X64 fix ->
+  MD-predictor fix slice -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
   P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
   (Av1GpuEnc C ABI + av1_gpu_cli); P4-3 extended it to a generic keyframe

@@ -38,8 +38,11 @@ two-frame stream (`structural_inter_search64.obu`, 201 B: ME + AMVP/injections
 + `mdStage0` + `fastLoopCore` + strict-`<` argmin, v4 headers; frame 1 NEWMV
 with subpel MV (4,-32), its committed recon `inter_search64_recon.raw`),
 the first searched 2x2 grid stream (`structural_inter_search64_g32.obu`,
-236 B: four searched 32x32 leaves with neighbour-derived AMVP/DRL/mode/ref
-contexts, its committed recon `inter_search64_g32_recon.raw`), and the first
+209 B at P4-3b 03c417d - re-baselined from 236 B when it became the first
+stream carrying TX_MODE_SELECT + the full-RD winner's carried skip/txDepth/
+txType/EOB/coeff state; four searched 32x32 leaves with neighbour-derived
+AMVP/DRL/mode/ref contexts, its committed recon `inter_search64_g32_recon.raw`,
+sha 30ABD04D...561DD7), and the first
 3-frame multi-reference + compound stream
 (`structural_inter_search64_compound.obu`, 218 B: v5 header, frame 2
 NEAREST_NEARESTMV compound AVERAGE LAST+BWDREF, its committed recon

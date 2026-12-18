@@ -8749,6 +8749,43 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   re-quantize). P4-4 multi-tile + P4-6 F0 4-frame all-intra not reached.
   NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
   P6 -> P7.
+  P4-3b slice 1 c1d6ca4 + slice 2 03c417d landed 2026-12-18 (2026-12-18): l7
+  tx-size/txfm-partition writers (maxBlockWide/High, txfmPartitionUpdate/
+  Context, writeTxSizeVartx, setTxfmCtxs, getTxSizeContext,
+  writeSelectedTxSize, codeTxSizeInter; entropy_coding.c:4427-4762; 2 cases
+  / 10,010 assertions; +293 nb; l7 110/110 / 108,250; RED C2039 'TxfmCtx' +
+  C3861 'writeTxSizeVartx') + full-RD carried-state emission for artifact B
+  (TX_MODE_SELECT header, InterCarriedState carrier, carried skip/txDepth/
+  txType/EOB/coeffs, recon rebuilt from emitted syntax + carried dq;
+  +317 nb; RED REQUIRE(209 == 236), libdav1d 'Invalid data found', libaom
+  'Corrupt frame detected', decoded F1 vs full-RD cb.recon 1,259/6,144
+  apart, rebuilt -> 0/6,144). RE-BASELINE: B structural_inter_search64_g32
+  .obu 236 B sha EFB41736... -> 209 B sha 54E66FE7...A9ACB26; recon raw
+  E5505760... -> 30ABD04D...561DD7; matrix doc B row 236 -> 209; 28 other
+  .obu + 16 other raws + 9 keyframes + forced structural_inter_64* + six
+  goldens unchanged; dtrace2..9 do not move. GREEN l19 28/28 / 83,975, l8
+  51/51 / 7,774, l6 432/432 / 571,836, l7 110/110 / 108,250, cli 10/10 /
+  281,462, ctest 21/21 @ 376.93 s; -InterSearch2 64 CONTENT 1:1; matrix
+  PASS 39 FAIL 0 SKIP 0. Lead-verified at 03c417d: six goldens diff 0; 29
+  .obu + 17 raws clean; B 209 B sha 54E66FE7...; raw 30ABD04D...; ctest -R
+  cli|l7_entropy|l8_bitstream|l19_encoder 4/4; -InterSearch2 64 exit 0;
+  matrix re-run PASS 39. Cumulative P4 non-test src added 2,833 + 293 +
+  317 = 3,443 nb. FINDING (recorded, NOT fixed): full-RD cb.recon (dtrace9
+  recon pins) != decoder recon on fractional-MV right-column leaves (B
+  leaf1 Y 512/1024 + U 192/1024, leaf3 Y 555/1024, all +/-1; leaf1 skip=1
+  -> full-RD MD prediction path disagrees with decoder/l19 predictor for a
+  32x32 block at x=32 with half-pel MV (0,-36); same MV at x=0 matches).
+  Latent since P3-10; own slice (moves recon/costs/decisions + dtrace9/
+  dtrace2..8 + artifacts). Committed B raw is decode-side recon; carried
+  skip/txDepth/txType/eob/quant are full-RD winner's. HANDOFF: D/D2/E/E2/
+  F1/F2 (2x2 V6: heap InterCarriedState[4] -> decideInterGrid2x2,
+  txModeSelect=1, assembleTwoFrameTUv6(..., hp); each own re-baseline +
+  decode gate); C/C2 (3-frame V5: carrier into compound decision +
+  txModeSelect + carried chains); A blocked on TX_64X64 emission-domain fix
+  (a3c6 quant 32x32 scan mis-indexed from 64-stride buffer). Not exercised:
+  txDepth2 (16 TUs), rect TX, lossless gate. NEXT: D/D2 (in flight) ->
+  E/E2/F1/F2 -> C/C2 -> A -> MD-predictor fix -> P4-4/P4-6 ->
+  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

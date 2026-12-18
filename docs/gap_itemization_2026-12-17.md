@@ -379,6 +379,19 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 28 (2026-12-18, mid-morning): P4-3b slice 1 c1d6ca4 + slice 2
+> 03c417d landed l7 tx-size/txfm-partition writers + full-RD carried-state
+> emission for artifact B (TX_MODE_SELECT header, carried skip/txDepth/txType/
+> EOB/coeffs, recon from emitted syntax + carried dq). B re-baselined 236 B
+> sha EFB41736... -> 209 B sha 54E66FE7...A9ACB26; recon raw E5505760... ->
+> 30ABD04D...561DD7; 28 other .obu + 16 other raws + 9 keyframes + forced
+> unchanged; six goldens diff 0; dtrace2..9 do not move; matrix PASS 39;
+> ctest 21/21 @ 376.93 s; l7 110/110 / 108,250; l19 28/28 / 83,975;
+> +293 + 317 nb = cumulative P4 3,443 nb. FINDING recorded (not fixed):
+> full-RD cb.recon != decoder recon on fractional-MV right-column leaves
+> (latent since P3-10; own slice). Handoff D/D2/E/E2/F1/F2/C/C2/A
+> (TX_64X64). Not a coverage-ledger move; A4 unported >= 4,817 nb.
+
 > **UPDATE 27 (2026-12-18, morning): P4-3 tail fbd3866 landed recursive
 > forced keyframe partition tree + 176x144 / 1280x720 artifacts + full-frame
 > partition context (+587 added/-256 superseded nb; cumulative P4 non-test
