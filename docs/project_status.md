@@ -990,10 +990,12 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   not committed) with 0xA5 and 0x5A fills byte-identical after fix; all ten
   goldens diff 0; ctest 21/21 @ 379.78 s; pattern scan: only these two loops
   use lv[scan[q]]; design note +24 records fixup and supersedes the earlier
-  "ten goldens diff 0" claim in the task-78 report. NB: non-test src +244
-  added lines (l20 29, l6 191, CMake 4, cli_main 20); generator +300 +
-  fixup +3/-4; tools +231; tests +661; design +129 + fixup +24; matrix doc
-  +12/-2; cumulative P4 non-test src 5,551 + 244 = 5,795 nb. DEVIATIONS:
+  "ten goldens diff 0" claim in the task-78 report. NB (corrected forward from docs-p4b measured pass;
+  supersedes the 5,795 figure): non-test src +216 added (l20 29, l6 187) +
+  CMake +6 + CLI +20 = 242; tests +623; generator +290 + fixup +3/-4; tools
+  +225; matrix doc +12/-2; design +153/+141; cumulative P4 non-test src
+  5,551 + 216 = 5,767 nb (5,793 incl CMake+CLI; the earlier 5,795
+  double-counted +244). DEVIATIONS:
   full-RD lossless inter (--gop) NOT wired (low-delay P qp0 refused; F0
   multi-frame lossless works); lossless multi-tile refused; lossless
   restricted to full-SB multiple-of-64 keyframes (no lossless partial edges,

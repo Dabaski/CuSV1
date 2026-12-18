@@ -393,7 +393,8 @@
 > libaom 0 differing on every plane/frame; matrix PASS 61 (A 28 / B 30 / C 3;
 > new A-26..A-28, B-25..B-30); l8 59/59 / 11,446; l6 439/439 / 880,835; cli
 > 20/20 / 684,419; ctest 21/21 @ 378.26 s author (Lead 382.29 s at 7f88cd6);
-> +244 src added nb -> cumulative P4 5,795 nb. Lead-found generator UB at
+> +216 src added nb -> cumulative P4 5,767 nb (5,793 incl CMake+CLI; 5,795
+> double-counted). Lead-found generator UB at
 > 7f88cd6: golden_p4lossless WHT eob loops read uninitialized lv[scan[q]]
 > (nondeterministic eob 10/11; 2,429 B); fixed in e0c4edc (+3/-4) without
 > regenerating expected; author's earlier 'ten goldens diff 0' claim superseded.

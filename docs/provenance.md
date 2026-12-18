@@ -285,6 +285,9 @@ port (tests in test_transform.cpp).
 
 | - | artifact P4-4 tiles2 `structural_keyframe_128x128_tiles2.obu` 4,278 B sha256 `50B51A9F06B71D052D4E66E2392FEAA9E9A7DA7C2DB3EC8AFF3F847D84B3A2CE` + `keyframe_128x128_tiles2_recon.raw` 24,576 B sha256 `292A46EFCB6EDCAFD32E10064C5A6B5A3BC52DD42D2FE45302DEFFDC3B8B8C8F` (P4-4 `5649b5a`: 128x128 4:2:0 q100, uniform 2x1 tiles = two 64x128 tiles; cols_log2=1/rows_log2=0; tile id 1; 2-byte `tile_size_bytes_minus_1`; one 2-byte LE size-1 prefix) | policy | new multi-tile keyframe artifact: 128x128 4:2:0 q100, uniform 2x1 tiles (two 64x128); tile group 1-byte 0x00 header + one 2-byte LE size-1 prefix; `-Tiles2 64` libdav1d 24,576 B = 1 frame yuv420p 0 differing, libaom same, libaom null exit 0; matrix A-24 + B-20/B-22/B-23; totals 33 `.obu` + 21 raws; see the P4-4 section below |
 | - | artifact P4-4 tiles4 `structural_keyframe_256x128_tiles4.obu` 8,643 B sha256 `FDE30FBBF20F10E40482C4093DB2DB764699F9A55F3343EE289D6C4546C7A7EF` + `keyframe_256x128_tiles4_recon.raw` 49,152 B sha256 `85B9A83AC869D5EA744ADCE6AB577D117169D77C124D788BB76D40BD89F17058` (P4-4 `5649b5a`: 256x128 4:2:0 q100, uniform 2x2 tiles = four 128x64 tiles; cols_log2=1/rows_log2=1; tile id 3; 2-byte `tile_size_bytes_minus_1`; three 2-byte LE size-1 prefixes, last raw) | policy | new multi-tile keyframe artifact: 256x128 4:2:0 q100, uniform 2x2 tiles (four 128x64); tile group 1-byte 0x00 header + three 2-byte LE size-1 prefixes; `-Tiles4 64` libdav1d 49,152 B = 1 frame yuv420p 0 differing, libaom same, libaom null exit 0; matrix A-25 + B-21/B-24; totals 33 `.obu` + 21 raws; see the P4-4 section below |
+| - | artifact LL64 `structural_keyframe_lossless_64.obu` 601 B sha256 `1C3C04664D8D4AD0B6D271C5624B99541E062F5FE8EA007C8DAC29CBAFB0364A` + `keyframe_lossless_64_recon.raw` 6,144 B sha256 `5A2B2F658642AC57BC08843E2CF92C1643CC90EEAF34C8F87217F439580A22F7` (P4-9 `7f88cd6`/fixup `e0c4edc`: 64x64 CS4 4:2:0 q0 coded_lossless keyframe, ONLY_4X4 4x4 WHT; recon == source) | policy | new lossless keyframe artifact: coded_lossless/all_lossless q0 header (no l7 header change), ONLY_4X4 4x4 WHT walk, per-TU 4x4 intra prediction from current recon (U then V); ffmpeg 8.0.1 libdav1d AND libaom-av1 0 differing (6,144 B == source), libaom null exit 0; -Lossless64 64 exit 0, 3 plane CONTENT 1:1 + group; matrix A-26 + B-25/B-27; totals 36 `.obu` + 24 raws; see the P4-9 section below |
+| - | artifact LL128 `structural_keyframe_lossless_128.obu` 9,884 B sha256 `815E9E3A0236079130CDF9D1F13981ABF0BA49C008B3C9D8C0788E797013D860` + `keyframe_lossless_128_recon.raw` 24,576 B sha256 `EFC717CD00F39909C9BB9BBFA09D908884599056873ED0290077C4979D51F9EC` (P4-9 `7f88cd6`/fixup `e0c4edc`: 128x128 grid 4:2:0 q0 coded_lossless; `--qp 0`; recon == source) | policy | new lossless keyframe artifact: 128x128 grid (forced recursive tree over 64x64 leaves), coded_lossless q0, ONLY_4X4 WHT; ffmpeg 8.0.1 libdav1d AND libaom-av1 0 differing (24,576 B == source), libaom null exit 0; -Lossless128 128 exit 0, 3 plane CONTENT 1:1 + group; matrix A-27 + B-26/B-28; totals 36 `.obu` + 24 raws; see the P4-9 section below |
+| - | artifact F0LL `structural_f0_lossless_2frame.obu` 3,134 B sha256 `EBC30CC909DED0EA04E9713CB6F49C8F60BA8528B4737F8FA9ED34F28D378615` + `f0_lossless_2frame_recon.raw` 12,288 B sha256 `C8E23C742566300C42F9634ED2D31629274189ABCDBCF16272A28E78679FFC08` (P4-9 `7f88cd6`/fixup `e0c4edc`: F0 2-frame all-intra lossless; frame 0 CS4 64x64, frame 1 grid 64x64; `still_picture=0`; recon == 2 source frames) | policy | new 2-frame all-intra lossless artifact: both frames q0 ONLY_4X4 WHT keyframes; ffmpeg 8.0.1 libdav1d AND libaom-av1 0 differing (12,288 B == 2 source frames), libaom null exit 0; -LosslessF0 64 exit 0, 6 plane CONTENT 1:1 + group; matrix A-28 + B-29/B-30; totals 36 `.obu` + 24 raws; see the P4-9 section below |
 | - | artifact F0 `structural_f0_4frame.obu` 658 B sha256 `AD6A430A6AC5497D3D126BDF7D2D17008EF7407E603C796B61718CFE25668915` + `f0_4frame_recon.raw` 24,576 B = 4 x 6,144 B sha256 `E80E464293A7F5D149DEDC9A996CD7FE86EAB0B66A9476A41CF20E8C32EA3A39` (P4-6 F0 `8e85786`, 2026-12-18; TU sizes f0 165/tile 143, f1 171/149, f2 157/135, f3 165/143) | policy | new multi-frame all-intra artifact: 4 KEY_FRAME TUs, each TD + SPS + OBU_FRAME (SPS repeated per KEY_FRAME), `still_picture=0`, RPS refresh 0xFF, primary_ref NONE 7, fresh default CDFs per frame; F0 frames 0..3 = CS4 base, down, right, down+right; verify_decode4 -F0AllIntra 64 libdav1d 4 frames = 24,576 B 12/12 planes CONTENT 1:1, libaom null decode exit 0 + content 0 differing, ffprobe 4 frames; matrix A-22 + B-04/B-05; totals 30 `.obu` + 18 raws (29 prior `.obu` + 17 prior raws byte-identical); see the P4-6 F0 section below |
 | - | artifact F1LF `structural_f1_4frame.obu` 267 B sha256 `14FE323BEC28C850B38E6016899A7E5AB66D72198540B3E7829F49F80E162D95` + `f1_4frame_recon.raw` 24,576 B = 4 x 6,144 B sha256 `6CD601CEDAFF1F49B04FE0656E01D04CC991C832C501E77C86CD4021AA471A70` (P4-6 F1 `4c8d63b`, 2026-12-18; TU sizes 165/29/48/25) | policy | new 4-frame low-delay P artifact: TU0 = TD + SPS + OBU_FRAME keyframe (165 B, refresh 0xFF, primary_ref NONE, 6-byte key hdr), TU1..3 = TD + OBU_FRAME inter P_SLICE single-ref LAST primary_ref 0 refresh BACKWARD (11-byte headers; 29/48/25 B), LD-CQP RPS refresh 0x02/0x04/0x01, carried adapted CDFs with counters reset between frames, full-RD searched single 64x64 leaf carried TX_MODE_SELECT (f2 txDepth 1); frame 0 recon == F0 frame-0 recon; frame 1 recon == artifact A raw; `-F1LowDelay 64` libdav1d 4 frames = 24,576 B 13 CONTENT 1:1 checks, libaom identical 0 differing, ffprobe 4 frames; matrix A-23 + B-06/B-07; totals 31 `.obu` + 19 raws (30 prior `.obu` + 18 prior raws byte-identical); see the P4-6 F1 section below |
 | - | artifact F2 `structural_inter_search64_interintra.obu` (307 B at `68a919d`; was 323 B at P3-10 `8a5fcc3` / `03c417d`, sha256 `5D47245B2F94385118DA8BF6B1DC4D7862A9EA92746480CC93BF862F36D013EE`; 333 B at P2-15b `e75d75b`, sha256 `18A08D8EB5466756EFA54012A2B6AEAC9A04507305AA995756A986EF7F520896`) + `inter_search64_interintra_recon.raw` (12,288 B; was sha256 `4B27786B4378F7814109786791C50DAC1E92177B23BFE16E2A6A55BD50120F3D` at P3-10, `E2DAA33711FFC93723102208EF298439AE35E2CED7CBA8FB851C0E1AD7DBE2AA` at P2-15b) (P2-15b `e75d75b`, 2026-12-17; re-baselined at P4-3b `68a919d`: 307 B sha256 `DCE379004DA68FC3A416D0B62D7E5AC0303DCE77726FB881F222B5AF462ECFFE` + raw sha256 `8AC78D684AD38AFE5988C4FEE24FA99DB23486C8CB38883ADBA4FF0DE12189A6`; old values kept as history - ledger in the P4-3b slice 3 section) | policy | no l8 source or test change in P2-15b: the P2-15a `enable_interintra_compound` SPS bit (payload byte 6 at offset 10 = 0x9c) and the V6 header writer are exercised by a decoded artifact for the first time. Decoded inter-intra 2-frame V6 stream: F0 = CS4 S=32 keyframe (same as artifacts A/B/F1); F1 source = `(CS4 shift + 128 + 1) >> 1`; F1 searched 2x2 with `enableInterintra = 1`: TL 32x32 inter-intra (NEWMV (26,-4), is_interintra_used 1, interintra_mode DC 0, non-wedge, refs LAST/INTRA), TR NEWMV (36,-6) pred (26,-4), BL/BR NEARESTMV (26,-4), header `interpolationFilter = 0` (EIGHTTAP_REGULAR), `enableInterintraCompound = 1`, `enableDualFilter = 0`, hp 1, motion-mode flags 0; TU = TD (2) + SPS (11: 0x0a 0x09 + payload `00 00 00 02 af ff 9c 30 21`) + CS4 key OBU (152: 0x32 + uleb 149 + 149-byte payload) + TD (2) + inter OBU (166: 0x32 + uleb `a3 01` = 163 + 163-byte payload; 11-byte header at 170..180 `30 e0 20 00 00 43 64 00 00 00 80`, 152-byte tile at 181..332); `tools/verify_decode4.ps1 -InterSearchII 64` (1,094 -> 1,170 lines, 54,154 -> 58,152 B): ffmpeg 8.0.1 12,288 B / 2 frames / 6/6 planes 1:1 (live re-run at this docs pass), libaom-av1 12,288 B 0/12,288; 21 `.obu` + 10 recon raws |
@@ -293,6 +296,7 @@ port (tests in test_transform.cpp).
 | P4-6 F0 RPS table (`pd_process.c:1933`, `:1482-1494`, `:1946-1953`; `resource_coordination_process.c:411`; `pic_manager_process.c:866/871`) + packetization SPS repeat (`packetization_process.c:779-785`) (P4-6 F0 `8e85786`, 2026-12-18) | `src/l6_pipeline/pd_driver.{h,cpp}` `RpsHeaderState`/`rpsHeaderState` (`pd_driver.h:459`/`:472`, `pd_driver.cpp:2733`); `src/l8_bitstream/stream_writer.{h,cpp}` `assembleFrameTu` (`stream_writer.h:160` / `stream_writer.cpp:373`); new pure-oracle `tools/golden_gen/main_p4rps.c` -> `expected_p4rps.txt` 6 rows / 233 B sha `d553e50c...7dff`; artifact `structural_f0_4frame.obu` 658 B + `f0_4frame_recon.raw` 24,576 B | pure-oracle RPS (named fallback: `static av1_generate_rps_info` not extracted as compiled SVT; renamed `golden_p4rps`, separate from the main GATE/G2/G4/P3RD/P4HDR/P4LVL); port adapted | all-intra KEY_FRAME RPS: refresh 0xFF, is_ref 0, ref lists 0, show_frame 1 / has_show_existing 0, primary_ref NONE 7, ref_dpb_index 0; keyframe header writes neither primary_ref nor refresh_mask; SPS repeated per KEY_FRAME; replay `test_p4_6_rps.cpp` (80 asserts), `test_p4_1_header_config.cpp:1013`/`:1058`, `test_forced_inter_driver.cpp:712`, `tools/cli/tests/test_cli.cpp:975`/`:1046`; RED/M1-M5 in the P4-6 F0 section below; l6 433/433 / 571,916, l8 53/53 / 7,823, l19 29/29 / 107,953, cli 12/12 / 307,431, ctest 21/21 @ 379.07 s, matrix 42 (A 22 / B 17 / C 3) |
 | P4-6 F1 low-delay P RPS/header (`pd_process.c:1772-1785`, `:1933`, `:1482-1494`; `pic_manager_process.c:862-868`; `packetization_process.c:764`; `ec_process.c:104-111`; `cabac_context_model.c:1948-2040`) (P4-6 F1 `4c8d63b`, 2026-12-18) | `src/l6_pipeline/pd_driver.{h,cpp}` `refresh_frame_context` (`pd_driver.h:474`) + `rpsHeaderState(..., frameEndCdfUpdateMode)` (`:484`/`pd_driver.cpp:2733`, `:2745-2746`); `src/l8_bitstream/stream_writer.{h,cpp}` `primaryRefFrame`/`refreshFrameContextBackward` (`stream_writer.h:106-107`, `.cpp:225`/`:248`); `src/l7_entropy/{entropy,inter_symbols}.{h,cpp}` `resetEcFrameContextCounters` (`entropy.h:623`/`entropy.cpp:908`), `resetInterFcCounters` (`inter_symbols.h:614`/`.cpp:189`); `src/l6_pipeline/{inter_emission,pipeline}.{h,cpp}` `keepCdfState` + `interCdfResetForKeyFrame`/`interCdfBeginFrame`/`interCdfEndCarryFrame` (`inter_emission.h:25`/`:29`/`:30`, `.cpp:896`/`:902`/`:906`, `pipeline.h:378`/`pipeline.cpp:3036`, `:3070-3078`, `:3792`); `src/l19_encoder/forced_inter_driver.{h,cpp}` `F1FrameDecision`/`LowDelayPEncoder`/`encodeF1FourFrame` (`:380`/`:406-408`, `.cpp:1813`/`:1866`/`:1871`/`:1873`/`:2034`); `src/l20_api/av1_gpu_enc.{cpp,h}` low-delay state `:64`, `emitLowDelayPFrame:139`, refusals `:387-414`, session `:465-482`, P send `:532`; `tools/cli/cli_main.cpp` `--gop` `:202-205`/`:256`; new pure-oracle-plus-walk `tools/golden_gen/main_p4rps_f1.c` -> `expected_p4rps_f1.txt` 11 rows / 435 B sha `624b924b...f5db`; artifact `structural_f1_4frame.obu` 267 B + `f1_4frame_recon.raw` 24,576 B | pure-oracle RPS from the pinned reference LD-CQP table (named fallback: `static av1_generate_rps_info` not extracted as compiled SVT) + independent generic header walk (`svtd_p4_write_sps` + `writeFrameHeaderObu` + `wb` bits, replayed against committed F0 frame-0 key header and artifact A inter header) | `primary_ref` 0 + `refresh_frame_context` BACKWARD for P_SLICE (intra-only primary 7); LD-CQP refresh masks 0x02/0x04/0x01; mandatory CDF counter reset between frames (`svt_av1_reset_cdf_symbol_counters` port; both `EcFrameContext` and `InterFc` carried); single-leaf txDepth 0/1/2 carried emission; f1 NEWMV (4,-32) 90,703,390/680,224/54,982 txDepth 0, f2 NEWMV (-30,32) 43,329,824/261,088/149,916 txDepth 1, f3 NEWMV (2,-32) 31,387,612/220,992/46,903 txDepth 0; RED/M1-M4 in the P4-6 F1 section below; l6 434/434 / 571,999, l7 111/111 / 108,338, l8 54/54 / 7,947, l19 30/30 / 145,210, cli 15/15 / 357,214, ctest 21/21 @ 381.63 s, matrix 45 (A 23 / B 19 / C 3) |
 | P4-4 multi-tile tile_info / tile-group (`entropy_coding.c:2450-2467` `svt_av1_get_tile_limits`; `:2469-2535` `calculate_tile_cols`/`rows`; `:2537-2579` `set_tile_info` clamps; `:2581-2614` `write_tile_info`; `:3765-3782` `write_tile_group_header`; `:3843-3918` `svt_aom_write_frame_header_av1`; `:32-53` `mem_put_varsize`; `:4687-4688` `up_available`; `adaptive_mv_pred.c:1058-1059` `left_available`; `block_structures.h:24-25` MAX_TILE_WIDTH 4096 / MAX_TILE_AREA 4096*2304; `definitions.h:72` MAX_TILE_CNTS 128, `:373` MAX_TILE_COLS 64; l7 mirror `header_symbols.h:50-57` `HD_MAX_TILE_*`) (P4-4 `5649b5a`, 2026-12-18) | `src/l8_bitstream/stream_writer.{h,cpp}`: `StreamConfig.tileColsLog2`/`tileRowsLog2` (`stream_writer.h:88-89`), `FrameConfig` override `:124-125` default -1, `validateTileConfig` `:145`/`.cpp:146`, `effectiveTileLog2` `:149`/`.cpp:192`, `tileCountFor` `.cpp:200`, `tileSizeBytesMinus1` `.cpp:61`, `buildFramePcs` `.cpp:277`/`:305-313` (`log2_tile_cols`/`rows` + `ec_writer_pos`), `assembleFrameTilesObu` `.cpp:436` (OBU_FRAME + tile group `:484` + LE size-1 `:491`), `assembleFrameTilesTu` `:547`; l7 `header_symbols.cpp:568` `writeTileInfoMaxTile` / `:600` `writeTileInfo` / `:685` `writeTileGroupHeader` / call `:1269` (no l7 source change); `src/l6_pipeline/pipeline.{h,cpp}`: `keyframeUniformTiles` `:330`/`.cpp:2960`, `encodeFrameKeyframeTilesQ` `:346`/`.cpp:3086`, tile origin `tileX0`/`tileY0` `.cpp:2673-2682`/`:3172-3173`; `src/l20_api/av1_gpu_enc.{h,cpp}`: `tile_cols_log2`/`tile_rows_log2` tail fields `av1_gpu_enc.h:108-113`, `encodeKeyframeTilesGrid` `.cpp:334`, `assembleLegacyTiles` `:435`, refusals `:589-617`; `tools/cli/cli_main.cpp`: `parseTiles` `:116`, `--tiles` `:243-248`, session cfg `:304-326`; `tools/golden_gen/{composition.c,main_p4tile.c,expected_p4tile.txt}`: `svtd_p4tile_*` `composition.c:8677`/`:8693`/`:8782`/`:8794`/`:8842` (8 cells `:8844-8860`), `golden_p4tile` 8 rows / 9,934 B sha256 `387ACCFB...F7A331`; tests `src/l8_bitstream/tests/test_p4_4_tiles.cpp` (3 cases / 3,343 asserts), `src/l6_pipeline/tests/test_p4_4_tiles.cpp` (2 cases / 308,406 asserts), `tools/cli/tests/test_cli.cpp:1286`/`:1423` (+2 cases / +181,936 asserts); `tools/verify_decode4.ps1:189-190`/`:262-289` `-Tiles2`/`-Tiles4`; `tools/conformance_matrix.ps1:118-119`/`:445-504` A-24/A-25 + B-20..B-24 (matrix PASS 52: A 25 / B 24 / ST 3; doc 84 / 74 / 22,058 B sha256 `356F6563...`) | oracle: independent spec-order `svtd_p4tile_*` walk (8 rows / 9,934 B sha `387ACCFB...`), exact `tile_info` + tile-group bit walk replayed by l8; l8 `validateTileConfig` table (4096-px / 2304-SB / 64x64 grid / 128 tiles / uniform count); l6 tile-independence oracle (7 layouts) | deviation: keyframes only, full-SB W/H multiples of 64 <= 4096, uniform power-of-two tiles, single still picture `gop_size == 1`, 8-bit 4:2:0/mono, existing forced tree; no separate OBU_TILE_GROUP / multiple tile groups / non-uniform spacing; non-pow2 layouts refused; prefix arms 2/3 ported not exercised; F0/F1 with tiles refused; ABI 0.4.0 additive |
+| P4-9 keyframe lossless (`transforms.c:3369-3421` `fwht4x4` + `:3440-3451` `estimate_transform` lossless branch (UNIT_QUANT_FACTOR `/4`, transposed output); `inv_transforms.c:2783-2842` `iwht4x4_16`, `:2844-2873` `iwht4x4_1`; q0 dequant 4 (`levels = fwht^T/4`); ONLY_4X4 per-4x4-TU intra prediction from current recon, chroma U then V; existing l7 coded_lossless q0 header path) (P4-9 `7f88cd6`/fixup `e0c4edc`, 2026-12-18) | `src/l6_pipeline/pipeline.{h,cpp}`: `keyframeLosslessGeometryValid` `pipeline.h:318`/`.cpp:2618`, `losslessTx4x4` `:322`/`.cpp:2693`, `losslessRecon4x4` `:326`/`.cpp:2710`, `emitLossless4x4TU` `.cpp:2740`, `encodeKeyframeGridLeaf64` `.cpp:2781` (lossless branch `:2810-2848`), `encodeFrameKeyframeGridQ` trailing `lossless` `pipeline.h:328-339`/`.cpp:3181` (guard `:3238`), `encodeFrameKeyframeTilesQ` `:3248`; `src/l20_api/av1_gpu_enc.{h,cpp}`: `qp` field `av1_gpu_enc.h:98`, qp0 docs `:20-23`, qp range `av1_gpu_enc.cpp:502`, refusals `:505-520`, lossless grid walk `:726-728`; `tools/cli/cli_main.cpp`: `--lossless`/`--qp 0` docs `:16-18`, usage `:139-154`, parse `:234-235`, conflict `:277-285`; oracle `tools/golden_gen/composition.c:9038` `svtd_p4lossless_drive` (`:8902` `ll_fwht4x4`, `:8954` `ll_iwht4x4_16`, `:9000` `ll_iwht4x4_1`, 6 `ll_hdr_*` `:9047-9058`, 8 `wht4x4_*`), `main_p4lossless.c` (16/15/775 B), `expected_p4lossless.txt` 14 rows / 2,428 B sha256 `9338EF8D...D22E11`; fixup `e0c4edc` composition.c +3/-4 (both WHT eob loops initialize all 16 `lv` before eob; deterministic, expected file unchanged); tests `src/l8_bitstream/tests/test_p4_9_lossless.cpp` (2 cases / 156 asserts), `src/l6_pipeline/tests/test_p4_9_lossless.cpp` (3 cases / 430 asserts), `tools/cli/tests/test_cli.cpp:1536`/`:1700`/`:1765` (+3 cases / +145,269 asserts); `tools/verify_decode4.ps1:191-193`/`:265-305`/`:345-396` `-Lossless64`/`-Lossless128`/`-LosslessF0`; `tools/conformance_matrix.ps1:123-125`/`:512-588` A-26..A-28 + B-25..B-30 (matrix PASS 61: A 28 / B 30 / ST 3; doc 94 / 84 / 26,993 B sha256 `DB6C42E4...`) | oracle: independent `svtd_p4lossless_drive` 4x4 WHT (`fwht4x4` / `iwht4x4_1` / `iwht4x4_16`, q0 dequant 4, eob 0/1/16) + 6 coded_lossless q0 header cells replayed through the P4-1 generic header writer; l8 header test pins base_q_idx 0 / no tx_mode bit / nb-na 3 B; l6 per-TU prediction finding from isolated TU probes (recon gradients after isolated nonzero TU) | deviation: keyframes only (64x64 CS4 / 128x128 grid / F0 all-intra 2-frame; 64x64 mono walked only), full-SB multiple-of-64, qindex 0, 8-bit, 4:2:0/mono, existing forced tree; lossless low-delay P (`--gop`), lossless multi-tile, non-multiple-of-64 refused at create; `--lossless` + non-zero `--qp` usage exit 2; no committed lossless mono artifact; HBD/RC/film-grain/restoration lossless open; ABI 0.4.0 unchanged; fixup makes WHT eob reproducible (`7f88cd6` generator UB superseded) |
 | `entropy_coding.c:258-261 get_txb_ctx` clamp + `:596-603` NA update + keyframe `write_modes_b` arm (P4-3 `4d79008`, 2026-12-18) | `src/l6_pipeline/pipeline.{h,cpp}`: `encodeFrameKeyframeGridQ` (`pipeline.h:296`, `pipeline.cpp:2551-2721`; comment `:2524-2550`) - one tile, raster SB order, one all-NONE 64x64 leaf per SB: `[partition NONE at BLOCK_64X64, has_rows/has_cols from the SB origin] [skip=0 ctx 0] [kf luma DC at neighbour-derived ctx] [uv DC, cfl=0] [luma TX_64X64 chain (32x32 token domain)] [U then V TX_32X32 chains]`; reference edge counts `nTopPx = hasTop ? min(64, W-px) : 0`, `nLeftPx = min(64, H-py)`, chroma `min(32, cw-uvX)/(ch-uvY)`; residual outside the visible frame = 0 (source = prediction); mono = luma only; `src/l7_entropy/entropy.{h,cpp}`: trailing `plane_mi_cols`/`plane_mi_rows` on `writeBlockCoeffs` (`entropy.h:854-859`, `entropy.cpp:2533-2542`) + `readBlockCoeffs` (`entropy.h:862-867`, `entropy.cpp:2573-2580`), default 0 = unclamped; NA update keeps the full TU extent (`:2551-2562`, `:2589-2594`); `src/l20_api`: `genericGeometrySupported` (`av1_gpu_enc.cpp:71-98`: multiples of 8, max(W,H) <= 256, every SB root has_rows && has_cols), `runKeyframeGrid` (`:205-275`), create gate (`:296-305`), routing 64x64 pinned vs generic (`:421-429`), real recon dims (`:453-472`); `src/l20_api/include/cusv1/av1_gpu_enc.h`: surface comment `:9-27`; `tools/cli/cli_main.cpp`: usage/version `:91-92`, `:135-137`; artifacts 5 `.obu` + 5 raws; matrix B-09..B-13 | composed equivalent of `write_modes_b`'s keyframe arm over the landed l7 writers (verbatim `write_modes_b`/`write_modes_sb`/`ec_update_neighbors`/`set_mi_row_col` NOT landed; no compiled-SVT symbol oracle) + independent l7 read-back + CDF equality + decoder oracle | 412 added non-blank non-test src (l6 221 = cpp 198 + h 23; l7 32 = cpp 22/4 + h 10/2; l20 150 = cpp 135/11 + h 15/7; cli 9/4); 5 `.obu`: 128x64 2,153 B sha `8D79C8BE...B89C69D`, 128x128 4,269 B sha `1B81F225...5AD3A4`, 192x128 6,443 B sha `74D24583...C23A3A`, 176x168 9,594 B sha `A18F4FC3...C17B47`, 128x64 mono 785 B sha `351578D4...E63AA8`; raws 12,288 / 24,576 / 36,864 / 44,352 / 8,192 B; 27 `.obu` + 15 raws total; RED compile C2664/C2665, decode first all-NONE 176x144 (libaom 0 B; libdav1d diff=4198 first=22528; readPartition 1 == 0 on 3 bottom-row SBs; has_rows=0 -> 2-symbol `partition_gather_vert_alike` alias decodes symbol 0 as PARTITION_HORZ), M1c clamp +4 mi (176x168 diff=15103 first=11392; l6 7,821 failed of 66,777); GREEN l6 428/428 / 634,023, cli 10/10 / 35,195, l7 108/108 / 98,240, ctest 21/21 @ 385.02 s; matrix 37; deviations: all-NONE 64x64 leaves only, DC_PRED, 8-bit, TX_64X64/TX_32X32, single frame/tile, q 1..255; 176x144 and 1280x720 full frame refused (sub-32-px edges); 64x64 keeps pinned walk; .obu decode-gated only; ABI 0.4.0 |
 
 | `svt_aom_write_modes_sb` (`entropy_coding.c:5423-5551`) + `encode_partition_av1` (`:932-981`) + `ec_update_neighbors` (`:4156-4179` / `neighbor_arrays.h:194-200`) + `svt_aom_filter_intra_allowed` (`:5047-5059`) (P4-3 tail `fbd3866`, 2026-12-18) | `src/l6_pipeline/pipeline.{h,cpp}`: forced recursive keyframe tree in `encodeFrameKeyframeGridQ` (`pipeline.h:284-319`, `pipeline.cpp:2953-3012`): `encodeKeyframeGridNode` (`:2914-2951`) - 64x64 `PARTITION_NONE` iff `has_rows && has_cols` (`(py+32)<H && (px+32)<W`, `:2918-2919`, reference `:941-943`), else `PARTITION_SPLIT` (one flag false -> gathered 2-symbol alias `partitionGatherVertAlike`/horz-alike, SPLIT = symbol 1; both false -> symbol-less forced SPLIT, `:962-965`); 32x32 SPLIT always; 16x16 NONE full 10-symbol CDF; child order TL/TR/BL/BR, out-of-frame children skipped (`:5497-5499`, `:2944-2949`); `encodeKeyframeGridLeaf64` `:2670-2790` (unchanged `[skip=0][kf DC][uv DC cfl=0][TX_64X64 luma][U/V TX_32X32]`), `encodeKeyframeGridLeaf16` `:2792-2912` (`[skip=0][kf DC][uv DC cfl=1 `:2837`][filter-intra flag 0 `:2842-2845`, allowed `:5047-5059`; never chosen][luma TX_16X16 `:2846-2849`][U then V TX_8X8, chroma 8x8 UV_DC_PRED, edge counts `min(8, cw-uvX)`/`min(8, ch-uvY)` `:2875-2906`]`; `is_chroma_reference` always true at 4:2:0 `common_utils.h:315-320`; `updatePartitionContextFull` at the leaf `:2936` (full-height `left[mi_row+i]`; `entropy.h:663-678`, `entropy.cpp:2096-2104`; old `updatePartitionContext` `&15` ring kept `entropy.cpp:2088-2094`; decoder `MAX_MIB_SIZE=32` mi ring `av1_common_int.h:1443-1453`/`:1541-1546` agrees for the forced tree); `keyframeGridGeometryValid` `:2564-2585` (multiples of 8 `:2565-2570`, max 4096 `:2571-2577`, every reached 16x16 leaf both flags `:2541-2550`), `keyframeGridLeafCount` `:2604-2612` (`:2587-2602`), per-leaf DFS coeff/eob indexing `:2987-2992`; `DcSignLevelCoeffNaT<N>` `entropy.h:818-830` (`DcSignLevelCoeffNa = <64>` stays 128 B; `DcSignLevelCoeffNaWide = <1024>`), `writeBlockCoeffs`/`readBlockCoeffs` templates `entropy.h:875-890`, `entropy.cpp:2535-2575`/`:2576-2582`, explicit instantiations `:2840-2867`; `src/l20_api/av1_gpu_enc.cpp`: `genericGeometrySupported` delegates `:65-67`, `runKeyframeGrid` `:172-244` (leafCount buffers `:178-194`, wide NA `:201`, walk `:206-209`, recon dims `:230-242`), create gate `!isPinned64` `:268-274`, pinned/generic routing `:390-399`, `recon` real dims `:422-440`; `tools/cli/cli_main.cpp` usage `:88-104`, version `:137-139` | composed equivalent over the landed l7 writers; no compiled-SVT `write_modes_sb` symbol oracle: recursive independent l7 read-back (`test_p4_3_keyframe_grid.cpp` 7 cases / 4,590 assertions) + `ecFrameCdfsEqual` + full-tile `odEcDecTell` + ffmpeg 8.0.1 libdav1d/libaom decode-and-recon equality | 587 added non-blank non-test src / 256 superseded (net +331): l6 494 = h 28/15 + cpp 466/183 (numstat +474/-183); l7 71 = h 28/5 + cpp 43/2 (+45/-2); l20 13/44; cli 9/7; test_p4_3 +251/-96 non-blank (217 -> 372 nb; 229 -> 392 lines); test_cli +42/-32; matrix +11/-8; matrix doc +9/-7; design +203 lines (+196 nb); cumulative P4 non-test src 2,833 nb; 2 additive `.obu` + 2 raws (176x144 7,315 B sha `193CE232...7145522C` + recon 38,016 B `7B8A7EAD...79FDD090`; 1280x720 241,216 B sha `50668072...9FCE6377` + recon 1,382,400 B `456EBF84...F8EC4A88`); totals 29 `.obu` + 17 raws; matrix B-14/B-15; see P4-3 tail section and item 45 |
@@ -545,7 +549,7 @@ M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
 
 ## P2 searched-ME provenance (P2-1..P2-16, 2026-12-17)
 
-NOTE (current state at `5649b5a`): the P2-10b/P2-12b/P2-12d and
+NOTE (current state at `e0c4edc`): the P2-10b/P2-12b/P2-12d and
 P2-13a/P2-13b/P2-14a/P2-14b/P2-15a/P2-15b narratives below quote artifact
 sizes/shas as landed at their own commits (plus the P3-10 F2 re-baseline).
 Artifacts B, D, D2, E, E2, F1, F2 were re-baselined at P4-3b slice 2
@@ -557,17 +561,24 @@ all 30 `.obu` + 18 raws are unchanged at P4-3c `6f7fde0` and P4-6 F0
 `structural_keyframe_128x128_tiles2.obu` 4,278 B +
 `keyframe_128x128_tiles2_recon.raw` 24,576 B and
 `structural_keyframe_256x128_tiles4.obu` 8,643 B +
-`keyframe_256x128_tiles4_recon.raw` 49,152 B (totals 33 `.obu` + 21 raws, all
-31 prior `.obu` + 19 prior raws byte-identical). `expected_rdo.txt` was
+`keyframe_256x128_tiles4_recon.raw` 49,152 B, and P4-9 `7f88cd6`/`e0c4edc`
+adds `structural_keyframe_lossless_64.obu` 601 B +
+`keyframe_lossless_64_recon.raw` 6,144 B, `structural_keyframe_lossless_128.obu`
+9,884 B + `keyframe_lossless_128_recon.raw` 24,576 B and
+`structural_f0_lossless_2frame.obu` 3,134 B + `f0_lossless_2frame_recon.raw`
+12,288 B (totals 36 `.obu` + 24 raws, all 33 prior `.obu` + 21 prior raws
+byte-identical). `expected_rdo.txt` was
 re-baselined at slice 4 to 672,983 B / 6,615 lines (cmp 16/17, rows
 6518/6551) and again at P4-3c to sha
 `a1d5f09b6b8d8f2a6481c938bab2bf76bbf76df27e859edd08df0d19acd94885` (same
 6,615 lines / 672,983 B; 21 dtrace9 rows, including the old case-0 values
 96,060,958 / 722,080 / `33a7bc95...`); `golden_p4rps` is new at P4-6 F0
 (6 rows / 233 B sha `d553e50c...`), `golden_p4rps_f1` at P4-6 F1 (11 rows /
-435 B sha `624b924b...`) and `golden_p4tile` at P4-4 (8 rows / 9,934 B sha
-`387accfb...`). Current sizes/shas and the full old->new ledgers are in the
-P4-3b slice 2/3/4, P4-3c, P4-6 F0, P4-6 F1 and P4-4 sections and the
+435 B sha `624b924b...`), `golden_p4tile` at P4-4 (8 rows / 9,934 B sha
+`387accfb...`) and `golden_p4lossless` at P4-9 (14 rows / 2,428 B sha
+`9338ef8d...`; fixup `e0c4edc` makes the WHT eob rows deterministic).
+Current sizes/shas and the full old->new ledgers are in the P4-3b slice
+2/3/4, P4-3c, P4-6 F0, P4-6 F1, P4-4 and P4-9 sections and the
 reference-table rows above; the values in the P2 narratives stay as history.
 
 P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
@@ -4808,7 +4819,10 @@ lines / +125 nb); 2,018 lines / 1,856 non-blank / 160,439 B at `68a919d`
 non-blank / 190,606 B at `8e85786`, P4-6 F0 +208 lines / +195 nb; 2,677 lines
 / 2,470 non-blank / 201,695 B at `4c8d63b`, P4-6 F1 +171 lines / +161 nb;
 2,892 lines / 2,672 non-blank / 215,188 B at `5649b5a`, P4-4 +215 lines /
-+202 nb; P4 total design additions +1,178 lines / +1,095 nb)).
++202 nb; 3,021 lines / 2,790 non-blank / 223,026 B at `7f88cd6`, P4-9 +129
+lines / +118 nb; 3,045 lines / 2,813 non-blank / 224,570 B at `e0c4edc`,
+fixup +24 lines / +23 nb; P4 total design additions +1,331 lines / +1,236
+nb)).
 Three slices landed before the first P4 docs pass: P4-1 `56afbc2` (header
 parameterization), P4-8 `58afb59` (Av1GpuEnc C ABI + av1_gpu_cli) and P4-11
 `4ccbca6` (decode conformance matrix harness). None moves the main GATE,
@@ -4940,6 +4954,46 @@ checks each; l6/l8/cli grew; ctest 382.70 s author clean / 381.10 s Lead
 full run. Full material in the P4-4 section below and the `5649b5a` slice
 table / count notes (anchored at `5649b5a`); the docs-only commits between
 P4-6 F1 and P4-4 are `94563a9` and `00f0455`.
+
+One more slice landed after the P4-4 docs pass: P4-9 keyframe lossless
+`7f88cd6` (2026-12-18, first keyframe lossless path: qp 0 / `--lossless` =
+`coded_lossless`/`all_lossless` q0 header through the existing l7 header path
+(no l7 header source change) + `ONLY_4X4` 4x4 WHT keyframe walk over the
+forced recursive tree, per-TU 4x4 intra prediction from the current
+reconstruction (chroma U then V), 64x64 CS4 + 128x128 grid 4:2:0 keyframes
+and the F0 2-frame all-intra lossless cell, 64x64 mono walked; lossless
+low-delay P (`--gop`), lossless multi-tile and non-multiple-of-64 refused at
+create; `--lossless` + non-zero `--qp` usage exit 2; task-78) plus its
+generator UB fixup `e0c4edc` (2026-12-18; `composition.c` +3/-4, design +24;
+task-79). IMPORTANT FIXUP STORY: the `golden_p4lossless` committed at
+`7f88cd6` was UB/nondeterministic - both WHT eob loops in
+`svtd_p4lossless_drive` read uninitialized `lv[scan[q]]`, which the
+author's zero-stack run happened to hide; Lead's clean rebuild produced
+2,429 B / 4 Compare-Object diffs (`wht4x4_0` eob 10 then 11; `wht4x4_1`
+src[0]=130 vs 129), a scratch stack-dirtying harness reproduced it, and the
+committed expected file was already correct. `e0c4edc` populates all 16
+`lv` entries first then computes eob; `expected_p4lossless.txt` is NOT
+regenerated (2,428 B / 14 rows sha
+`9338ef8dab6b7b74223b0618a1a53c6a209129880a4cad41226c900c76d22e11`); clean
+rebuild 6/6 byte-identical + 0xA5/0x5A dirty-stack harness byte-identical;
+ten goldens diff 0. `e0c4edc` is the reproducible state; the earlier
+"ten goldens diff 0" claim at `7f88cd6` is superseded for the generator and
+recorded as such in the design note (`:3010-3033`). New `golden_p4lossless`
+14 rows / 2,428 B (6 `ll_hdr_*` header cells + 8 `wht4x4_*` WHT rows); new
+artifacts `structural_keyframe_lossless_64.obu` 601 B sha
+`1c3c0466...b0364a` + `keyframe_lossless_64_recon.raw` 6,144 B sha
+`5a2b2f65...a22f7`, `structural_keyframe_lossless_128.obu` 9,884 B sha
+`815e9e3a...13d860` + `keyframe_lossless_128_recon.raw` 24,576 B sha
+`efc717cd...51f9ec`, `structural_f0_lossless_2frame.obu` 3,134 B sha
+`ebc30cc9...d378615` + `f0_lossless_2frame_recon.raw` 12,288 B sha
+`c8e23c74...9ffc08`; all 33 prior `.obu` + 21 prior raws byte-identical
+(totals 36 `.obu` + 24 raws); `expected_primitives.txt` untouched; the other
+nine goldens unchanged; matrix 61 (A 28 / B 30 / ST 3; doc 84 -> 94 lines,
+74 -> 84 nb, 22,058 -> 26,993 B sha `DB6C42E4...`); `-Lossless64 64` /
+`-Lossless128 128` / `-LosslessF0 64` exit 0; l6/l8/cli grew; ctest 378.26 s
+author clean / 382.29 s Lead full run at `7f88cd6`, fixup author 379.78 s.
+Full material in the P4-9 section below and the `e0c4edc` slice table /
+count notes; the docs-only commit between P4-4 and P4-9 is `023de87`.
 
 ### P4-1 `56afbc2` (2026-12-18 04:22:55 -0500): header parameterization
 
@@ -7188,13 +7242,245 @@ pinned); FrameConfig override tested in l8, session/CLI uses StreamConfig;
 `--tiles` counts powers of two; l6 tile-independence depends on full-SB
 tiles and the per-leaf clamp being inactive at tile boundaries; ABI 0.4.0
 additive tail fields; `golden_mdcore` observation unchanged. Handoff: P4-9
-lossless (in flight; task-78) -> P4-10 HBD -> P4-7 RA (B-slice primary ref =
-max temporal layer, slot table for non-LAST refs) -> P4-12 RC -> P5 -> P6 ->
-P7; multi-tile beyond P4-4 (non-uniform spacing, multiple tile groups,
-inter / multi-frame tiles, partial-edge tiles) remains open. Design anchors:
-P4-4 `:2679-2892`; What landed `:2682-2778`; New artifacts `:2780-2805`;
-RED/mutations `:2807-2827`; Deviations `:2829-2869`; NB `:2871-2879`;
-GREEN `:2881-2887`; Handoff `:2889-2892`.
+lossless (in flight; task-78; landed at `7f88cd6` + generator UB fixup
+`e0c4edc` - see the P4-9 section and the `e0c4edc` slice table / count notes
+below) -> P4-10 HBD -> P4-7 RA (B-slice primary ref = max temporal layer,
+slot table for non-LAST refs) -> P4-12 RC -> P5 -> P6 -> P7; multi-tile
+beyond P4-4 (non-uniform spacing, multiple tile groups, inter / multi-frame
+tiles, partial-edge tiles) remains open. Design anchors: P4-4 `:2679-2892`;
+What landed `:2682-2778`; New artifacts `:2780-2805`; RED/mutations
+`:2807-2827`; Deviations `:2829-2869`; NB `:2871-2879`; GREEN `:2881-2887`;
+Handoff `:2889-2892`.
+
+### P4-9 keyframe lossless `7f88cd6` (2026-12-18) + generator UB fixup `e0c4edc` (2026-12-18): coded_lossless q0 header, ONLY_4X4 4x4 WHT walk, per-TU 4x4 intra prediction, lossless64/128/F0 artifacts + `golden_p4lossless`
+
+First keyframe lossless path: qp 0 / `--lossless` = `coded_lossless` /
+`all_lossless` q0 header + `ONLY_4X4` 4x4 WHT keyframe walk over the forced
+recursive tree. 64x64 CS4 and 128x128 grid 4:2:0 keyframes + F0 2-frame
+all-intra lossless committed; 64x64 mono walked. Lossless low-delay P
+(`--gop`), lossless multi-tile and non-multiple-of-64 lossless refused at
+create; `--lossless` + non-zero `--qp` usage exit 2. Code commit `7f88cd6`
+24 files +1,577/-35 (18 text + 6 new binaries; 3 CMake edits); fixup
+`e0c4edc` 2 files +27/-4 (composition.c +3/-4, design note +24); union 24
+files +1,604/-39.
+
+IMPORTANT FIXUP STORY (not hidden): the `golden_p4lossless` committed at
+`7f88cd6` was UB/nondeterministic - both WHT eob loops in
+`svtd_p4lossless_drive` did `lv[q] = buf[q] / 4; if (lv[scan[q]] != 0) eob =
+q + 1;` in one loop; `lv` is raster order and `scan[q]` maps scan position
+to raster index, so `scan[q] > q` read an unwritten `lv` slot (e.g. q=2,
+scan[2]=4 reads lv[4]). Author's zero-stack run hid it; Lead's clean rebuild
+produced 2,429 B / 14 lines vs expected 2,428 B, Compare-Object 4 diffs on
+`wht4x4_0` (eob 10 then 11 across runs) and `wht4x4_1` (src[0]=130 vs 129,
+levels {1,0,0,0,1,...} vs {1,0,...}); a scratch stack-dirtying harness
+(not committed) reproduced the symptom exactly; the committed expected file
+was already correct. `e0c4edc` fixes both loops (+3/-4): populate all 16
+`lv` entries first, then compute eob over the initialized levels (`dq`
+stays `lv*4`). No change to `expected_p4lossless.txt` (2,428 B / 14 rows sha
+`9338ef8dab6b7b74223b0618a1a53c6a209129880a4cad41226c900c76d22e11`), no
+change to l6/l8 tests. Verified: clean rebuild 6/6 consecutive runs
+byte-identical, 0xA5 and 0x5A dirty-stack harness byte-identical, ten
+goldens diff 0, full ctest 21/21 @ 379.78 s author. The earlier "ten
+goldens diff 0" claim at `7f88cd6` is superseded for the generator;
+`e0c4edc` is the reproducible state; design note records it `:3010-3033`.
+Only these two P4-9 loops use `lv[scan[q]]`; P4-4 additions have no
+scan/level arrays.
+
+FILE TABLE (sizes at `e0c4edc`; old at `5649b5a`): `src/l6_pipeline/pipeline.h`
+511 / 463 / 33,344 B (+26/-1 nb; old 486/438/31,602); `pipeline.cpp`
+4,397 / 4,154 / 229,288 B (+165/-1 lines, +161/-1 nb; old
+4,233/3,994/220,849); `src/l20_api/include/cusv1/av1_gpu_enc.h` 181 / 163 /
+9,532 B (+5/-2 nb; old 178/160/9,336); `av1_gpu_enc.cpp` 835 / 804 / 38,086 B
+(+24/-7 nb; old 818/787/37,141); `tools/cli/cli_main.cpp` 452 / 432 / 19,973 B
+(+20/-11 lines, +20/-10 nb; old 443/422/19,345); `src/l6_pipeline/CMakeLists.txt`
+43 / 42 / 2,772 B (+2/-1 nb; old 42/41/2,739); `src/l8_bitstream/CMakeLists.txt`
+12 / 11 / 832 B (+2/-1 nb; old 11/10/788); `tools/golden_gen/CMakeLists.txt`
+147 / 129 / 7,693 B (+3/-0 lines, +2/-0 nb; old 144/127/7,558);
+`src/l8_bitstream/tests/test_p4_9_lossless.cpp` 157 / 147 / 5,909 B (new);
+`src/l6_pipeline/tests/test_p4_9_lossless.cpp` 193 / 181 / 7,317 B (new);
+`tools/cli/tests/test_cli.cpp` 1,830 / 1,754 / 84,667 B (+308/-3 lines,
++295/-3 nb; old 1,525/1,462/70,421); `tools/golden_gen/composition.c`
+9,145 / 8,754 / 472,967 B (+270/-0 then fixup +3/-4; net +269 lines,
+cumulative nb +261: old 8,493 -> 8,754; P4-9 commit added 262 nb, fixup
++3/-4); `main_p4lossless.c` 16 / 15 / 775 B (new); `expected_p4lossless.txt`
+14 / 14 / 2,428 B (new); `tools/verify_decode4.ps1` 1,544 / 1,485 / 76,255 B
+(+141/-1 lines, +137/-1 nb; old 1,404/1,349/69,659);
+`tools/conformance_matrix.ps1` 675 / 645 / 46,438 B (+90/-5 lines, +88/-5 nb;
+old 590/562/38,662); `docs/conformance_matrix_2026-12-18.md` 94 / 84 /
+26,993 B (+12/-2; old 84/74/22,058); `docs/p4_p5_p6_design_2026-12-17.md`
+3,045 / 2,813 / 224,570 B (+129/+118 P4-9 then +24/+23 fixup = +153/+141;
+old 2,892/2,672/215,188); 6 new binaries. `src/l8_bitstream/
+stream_writer.{h,cpp}` and `src/l7_entropy/*` UNCHANGED (no l7 header source
+change).
+
+PORT / FINDINGS:
+- Header (no source change): existing quantization/uncompressed-header path
+  already writes at qindex 0: `base_q_idx` 0, zero `delta_q` bits,
+  `using_qmatrix` 0, segmentation 0, no `delta_q_present` / loopfilter /
+  cdef / restoration / tx_mode bit, `reduced_tx_set` 1. l8 header test pins
+  base_q_idx 0, no tx_mode bit, nb-na == 3 bytes (`test_p4_9_lossless.cpp:124`);
+  6 `ll_hdr_*` cells replay through `bitstream::assembleStream` at q0 and
+  differ from q100.
+- WHT: `losslessTx4x4` (`pipeline.h:322`/`.cpp:2693`) = reference 4x4 WHT
+  butterfly (`transforms.c:3369-3421` `fwht4x4` + `:3440-3451`
+  `estimate_transform` lossless branch): UNIT_QUANT_FACTOR `/4`, transposed
+  output, scan EOB; q0 dequant is 4 so `levels = fwht^T/4` and the decoder
+  inverse WHT (`>>2` on dq = 4*level) reconstructs the residual exactly.
+  `losslessRecon4x4` (`:326`/`.cpp:2710`): eob 1 -> `iwht4x4_1`
+  (`inv_transforms.c:2844-2873`), eob >= 2 -> `iwht4x4_16` (`:2783-2842`),
+  eob 0 -> prediction only.
+- KEY FINDING: lossless ONLY_4X4 intra prediction runs PER 4x4 TU from the
+  current reconstructed neighbours (including earlier TUs of the same 64x64
+  block), with TU-relative availability; chroma same, U then V.
+  `emitLossless4x4TU` (`pipeline.cpp:2740`) builds the 4x4 DC/UV_DC
+  prediction at each TU from recon above/left/aboveLeft in place; encoder
+  recon remains byte-exact source.
+- Walk: `encodeKeyframeGridLeaf64` (`pipeline.cpp:2781`, lossless branch
+  `:2810-2848`): partition NONE, skip 0, kf DC, uv DC cfl 0; luma 256 4x4
+  TUs raster, then all U 64 TUs, then all V 64 TUs (dav1d `recon_b_intra`
+  pl = 0 then pl = 1); `writeBlockCoeffs` TX_4X4, BLOCK_64X64 luma /
+  BLOCK_32X32 chroma, base_q_idx 0, no tx-size/tx-type symbols. Chroma
+  interleaved U/V per TU was WRONG and failed both decoders (below).
+  `keyframeLosslessGeometryValid` (`pipeline.h:318`/`.cpp:2618`): full-SB
+  multiples of 64 only (64..4096; 176x144, 64x96, 72x64, 48x48, 0x64,
+  4160x64 refused).
+- Session/CLI: `encodeFrameKeyframeGridQ` (`pipeline.h:328-339`/`.cpp:3181`)
+  trailing int `lossless = 0`; `g.lossless` guard `.cpp:3238` (geometry +
+  qindex 0); `encodeFrameKeyframeTilesQ` `.cpp:3248`. `av1_gpu_enc` qp 0
+  uses the generic grid walk (`av1_gpu_enc.cpp:726-728`: `pinned =
+  isPinned64(W,H) && qp != 0`); refusals `:502` (qp range message),
+  `:505-520` (lossless low-delay P, lossless multi-tile, non-multiple-of-64
+  geometry). `Av1GpuCfg.qp` doc `av1_gpu_enc.h:98`, qp0 docs `:20-23`; no
+  new fields (ABI 0.4.0). CLI `--lossless` == `--qp 0`; conflict
+  `--lossless` + `--qp N != 0` usage exit 2 (`tools/cli/cli_main.cpp:281-283`);
+  `--lossless` sets qp 0 `:285`; `--qp` 0..255 `:277-279`; usage `:139-154`,
+  docs `:16-18`. `.obu` = TU stream; `.ivf` one frame/TU (F0 2 frames).
+  P4-8 bad-cfg/qp0 expectations updated: qp 0 now a valid 64x64 keyframe,
+  -1/256 remain create errors (`tools/cli/tests/test_cli.cpp:483`, `:832-834`).
+- Oracle/tests: `svtd_p4lossless_drive` (`composition.c:9038`; helpers
+  `:8902` `ll_fwht4x4`, `:8954` `ll_iwht4x4_16`, `:9000` `ll_iwht4x4_1`) +
+  6 `ll_hdr_*` complete TD+SPS+OBU_FRAME cells (`:9047-9058`: 64x64 4:2:0
+  and mono, 128x128 4:2:0 and mono, 176x144 4:2:0 header-only, superres 12
+  all_lossless 0) + 8 `wht4x4_*` rows (16 src + 16 pred + 16 levels + 1 eob
+  + 16 recon ints; `_0` eob 0, `_1` eob 1 iwht4x4_1 arm, `_2.._7` eob 16;
+  _2/_6 have 15/16 nonzero levels, _3/_4/_5/_7 16/16); `main_p4lossless.c`
+  16/15/775 B; `expected_p4lossless.txt` 14 rows / 2,428 B ASCII+LF sha
+  `9338EF8D...D22E11`. l8 `test_p4_9_lossless.cpp` 2 cases / 156 asserts
+  (header replay `:68`; q0 header `:124`); l6 `test_p4_9_lossless.cpp` 3
+  cases / 430 asserts (WHT replay `:102`; 64/128/mono walk recon==source
+  `:160`; geometry gate `:181`); `tools/cli/tests/test_cli.cpp:1536`/`:1700`/`:1765` (+3
+  cases / +145,269 asserts). `verify_decode4.ps1:191-193` params,
+  `:265-305`/`:345-396` branches; `conformance_matrix.ps1:123-125`/
+  `:512-588`.
+
+ARTIFACTS / DECODE / MATRIX:
+- `structural_keyframe_lossless_64.obu` 601 B sha
+  `1c3c04664d8d4ad0b6d271c5624b99541e062f5fe8ea007c8dac29cbafb0364a` +
+  `keyframe_lossless_64_recon.raw` 6,144 B sha
+  `5a2b2f658642ac57bc08843e2cf92c1643cc90eeaf34c8f87217f439580a22f7`
+  (64x64 CS4 4:2:0; `--lossless` == `--qp 0`; recon == source).
+- `structural_keyframe_lossless_128.obu` 9,884 B sha
+  `815e9e3a0236079130cdf9d1f13981abf0ba49c008b3c9d8c0788e797013d860` +
+  `keyframe_lossless_128_recon.raw` 24,576 B sha
+  `efc717cd00f39909c9bb9bbfa09d908884599056873ed0290077c4979d51f9ec`
+  (128x128 grid 4:2:0; `--qp 0`; recon == source).
+- `structural_f0_lossless_2frame.obu` 3,134 B sha
+  `ebc30cc909ded0ea04e9713cb6f49c8f60ba8528b4737f8fa9ed34f28d378615` +
+  `f0_lossless_2frame_recon.raw` 12,288 B sha
+  `c8e23c742566300c42f9634ed2d31629274189abcdbcf16272a28e78679ffc08`
+  (F0 2-frame all-intra: frame 0 CS4 64x64, frame 1 grid 64x64; both q0
+  lossless keyframes, `still_picture=0`; recon == 2 source frames).
+- 36 `.obu` + 24 raws; `git diff 5649b5a e0c4edc -- src/l8_bitstream/tests/
+  goldens` = ONLY the 6 new binaries; all 33 prior `.obu` + 21 prior raws
+  byte-identical; `expected_primitives.txt` untouched.
+- Decode: ffmpeg 8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes vs
+  source/recon on every plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288
+  B); `verify_decode4 -Lossless64 64` / `-Lossless128 128` / `-LosslessF0 64`
+  exit 0, 3 plane CONTENT 1:1 + 1 group line each for 64/128; F0 6 plane +
+  1 group line; matrix rows count 4 / 4 / 7 CONTENT 1:1 checks accordingly;
+  ffprobe yuv420p.
+- Matrix: PASS 61 FAIL 0 SKIP 0 (A 28 / B 30 / ST 3); doc 84 -> 94 lines,
+  74 -> 84 nb, 22,058 -> 26,993 B sha `356F6563...` -> `DB6C42E4...`
+  (+12/-2): A-26 `:39` 601 B 1 frame, A-27 `:40` 9,884 B 1 frame, A-28
+  `:41` 3,134 B 2 frames; B-25 `:71` cli_lossless_64_obu 601 B
+  artifact-identical, B-26 `:72` cli_lossless_128_obu 9,884 B
+  artifact-identical, B-27 `:73` artifact_lossless_64, B-28 `:74`
+  artifact_lossless_128, B-29 `:75` cli_f0_lossless_2frame_obu 3,134 B
+  artifact-identical, B-30 `:76` artifact_f0_lossless_2frame; B-01..B-24
+  unchanged (appended, no renumbering); P4-9 note `:93`; no B IVF row for
+  the F0 lossless cell. Script 675 / 645 / 46,438 B; verify_decode4 1,544 /
+  1,485 / 76,255 B.
+
+RED / MUTATIONS (P4-9):
+- compile RED: `C2660 encodeFrameKeyframeGridQ` 20 args (new trailing
+  `lossless`), `C2039` `losslessTx4x4` / `losslessRecon4x4` /
+  `keyframeLosslessGeometryValid` before the helpers landed.
+- decoder, first complete lossless encoder (chroma interleaved U/V per TU;
+  reference lossless driver order is `av1_encode_tx_coef_y` then
+  `av1_encode_tx_coef_uv` per block; decoders read pl = 0 then pl = 1):
+  libdav1d 64x64 diff 4,064/6,144 first at 4; libaom-av1 "Corrupt frame
+  detected" / "Failed to decode tile data", exit 69, 0 B.
+- decoder, after U-then-V chroma ordering: both decoders exit 0 with
+  6,144/24,576 B but libdav1d diff 64 = 3,024/6,144, 128 = 24,407/24,576,
+  first at 4; libdav1d and libaom agree (entropy valid; predicted content
+  diverged). Isolated TU probes (llt0/llt1/llt16/llt88/llt60) showed
+  reconstructed gradients after an isolated nonzero TU, proving per-TU
+  intra prediction from current recon; per-TU `emitLossless4x4TU` then gave
+  0 differing bytes on both decoders.
+- mutations: M1 (l7 `coded_lossless` tx_mode gate removed -> extra bit)
+  kills l8 P4-9 replay `REQUIRE(gotN == n)` 21 == 20 and header delta 2 vs 3
+  (2 failed); M2 (l6 WHT `/4` removed) kills l6 P4-9 2 failed cases / 131
+  assertions (golden levels + recon diffs up to 4,066/4,096 bytes); both
+  reverted before GREEN.
+
+FIXUP RED / VERIFICATION (`e0c4edc`): RED (before fix, committed `7f88cd6`
+source): Lead clean rebuild stdout 2,429 B / 14 lines vs expected 2,428 B;
+Compare-Object 4 diffs on `wht4x4_0` and `wht4x4_1`; two runs gave
+`wht4x4_0` eob 10 then 11; `wht4x4_1` src[0]=130 vs 129, levels
+{1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0} vs {1,0,...,0}; scratch stack-dirtying
+harness reproduced 2,429 B, eob 11 and the `wht4x4_1` row; expected file was
+already correct. FIX: both loops populate all 16 `lv` first then compute eob
+(+3/-4). VERIFY: clean rebuild 6/6 runs byte-identical; 0xA5 and 0x5A
+dirty-stack harness byte-identical (symptom gone, not hidden); ten goldens
+diff 0; l8/l6/cli unchanged; full ctest 21/21 @ 379.78 s author; pattern scan
+only these two loops use `lv[scan[q]]`; no expected file regenerated.
+
+GREEN at `7f88cd6` (unchanged at `e0c4edc`): l8 59/59 / 11,446 (+2 cases/
++156 asserts, was 57/57 / 11,290); l6 439/439 / 880,835 (+3/+430, was
+436/436 / 880,405); cli 20/20 / 684,419 (+3 cases/+145,269, was 17/17 /
+539,150); l7 111/111 / 108,338 and l19 30/30 / 145,210 unchanged; full ctest
+21/21 @ 378.26 s author clean / 382.29 s Lead full run at `7f88cd6`; fixup
+`e0c4edc` ctest 21/21 @ 379.78 s author; ten goldens diff 0.
+
+NB: non-test src added nb 216 (l20 29 = av1_gpu_enc.cpp 24 + h 5; l6 187 =
+pipeline.cpp 161 + h 26); CMake added nb 6 / deleted 2 (net 4: l6 2/1, l8
+2/1, golden_gen 2/0); tools/cli added 20 / deleted 10 (net 10); 216 + 6 + 20
+= 242 added nb. Tests added nb 623 (l8 147, l6 181, test_cli 295) / deleted
+3. Generator added nb 290 (composition.c cumulative 261, main_p4lossless.c
+15, expected_p4lossless.txt 14) + 14 rows; P4-9 commit alone composition
++262 nb, fixup +3/-4 -> cumulative +261. Tools added 225 nb (verify_decode4
+137, conformance_matrix 88) / deleted 6; matrix doc +12/-2; design +153
+lines / +141 nb (P4-9 +129/+118, fixup +24/+23, +9,382 B). Slice total
+added nb 1,533 = 216 + 6 + 20 + 623 + 290 + 225 + 12 + 141; added lines
+1,604 = 1,533 nb + 71 blank; deleted lines 39 (33 non-blank + 6 blank).
+Cumulative P4 non-test src 5,551 + 216 = 5,767 nb (or 5,793 with CMake
+added 6 + CLI added 20; the `7f88cd6` message's +244 / 5,795 double-counts
+the CMake net 4 inside "l6 pipeline 191" and counts CMake as net 4 instead
+of added 6; see discrepancies).
+
+DEVIATIONS / limitations: full-RD lossless inter (`--gop`) NOT wired
+(low-delay P create refuses qp 0; F0 multi-frame lossless keyframes work);
+lossless multi-tile refused; lossless restricted to full-SB multiple-of-64
+keyframes (no partial-edge lossless, no 16x16/8x8 lossless leaf partitions,
+no committed lossless mono artifact - 64x64 mono walked only); qindex 0 and
+8-bit only; HBD lossless, RC lossless, lossless film-grain/restoration open
+(P4-10/P4-12/P5/P6/P7); `--lossless` == `--qp 0`; `expected_primitives`
+untouched; 36 `.obu` + 24 raws. Handoff: P4-10a 10-bit keyframe (task-80, in
+flight) -> P4-10b -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7. Design anchors:
+P4-9 `:2894-3045`; Scope/header/WHT `:2896-2924`; Walk `:2925-2951`;
+Artifacts `:2952-2971`; Tools/tests `:2972-2980`; RED `:2981-3002`; GREEN
+`:3003-3008`; Fixup `:3010-3033`; Deviations `:3034-3041`; Design notes
+`:3042-3045`.
 
 ### P4 slice table at `4d79008`
 
@@ -8273,6 +8559,137 @@ not build inputs.
   numstat -65; numstat +2,185 = 2,101 nb + 84 blank added lines. (11) HEAD
   at pass end may advance or tree may turn dirty from P4-9 lossless
   (task-78) + Lead docs edits; anchors are `git show 5649b5a:<file>` blobs.
+
+### P4 slice table at `e0c4edc`
+
+| slice | commit | timestamp | scope | non-test nb | oracle / artifact delta |
+| --- | --- | --- | --- | --- | --- |
+| P4-9 | `7f88cd6` | 2026-12-18 10:05:24 -0500 | keyframe lossless: coded_lossless/all_lossless q0 header (existing l7 path, no header source change), ONLY_4X4 4x4 WHT walk over forced tree (losslessTx4x4 / losslessRecon4x4 / emitLossless4x4TU), per-TU 4x4 intra prediction from current recon (U then V), 64x64 CS4 + 128x128 grid + F0 2-frame; lossless low-delay P / multi-tile / non-multiple-of-64 refused; `--lossless` == `--qp 0` | 216 added (l20 29, l6 187; CMake +6 added / -2 deleted; tools/cli +20 added / -10 deleted) | new `golden_p4lossless` 14 rows / 2,428 B sha `9338EF8D...D22E11`; new lossless64 601 B + raw 6,144 B, lossless128 9,884 B + raw 24,576 B, F0 lossless 3,134 B + raw 12,288 B; 36 `.obu` + 24 raws; matrix 61 (A 28 / B 30 / ST 3; doc 94 / 84 / 26,993 B sha `DB6C42E4...`); `-Lossless64 64` / `-Lossless128 128` / `-LosslessF0 64` exit 0 |
+| P4-9 fixup | `e0c4edc` | 2026-12-18 10:15:56 -0500 | deterministic WHT eob in `golden_p4lossless` (uninitialized `lv[scan[q]]` reads in both loops); design note +24 records superseded diff-0 claim | generator only (+3/-4 composition.c; no src/test/tools) | expected_p4lossless.txt unchanged (2,428 B / 14 rows sha `9338EF8D...D22E11`); clean rebuild 6/6 + 0xA5/0x5A dirty-stack harness byte-identical; ten goldens diff 0; ctest 21/21 @ 379.78 s author |
+
+Cumulative P4 non-test src added at `e0c4edc`: 5,767 nb = 5,551 + 216
+(P4-9 +216 added: l20 29, l6 187; CMake +6 added / -2 deleted; tools/cli +20
+added / -10 deleted; tests +623 added / -3 deleted; generator +290 added
+(composition 261 cumulative, main_p4lossless 15, expected_p4lossless 14) +
+14 rows; tools +225 added / -6 deleted; matrix doc +12/-2; design +153
+lines / +141 nb). Counting CMake added 6 + CLI added 20 gives 5,793; the
+`7f88cd6` message's +244 / 5,795 double-counts the CMake net 4 inside "l6
+pipeline 191" and counts CMake as net 4 instead of added 6. Design doc:
+3,045 lines / 2,813 non-blank / 224,570 B at `e0c4edc` (+153 lines / +141 nb
+over `5649b5a`; P4 total design additions +1,331 lines / +1,236 nb).
+Docs-only commits `014da79`, `5e4fab3`, `9d4a288`, `5817486`, `75e6b4e`,
+`ab1a1b9`, `923429c`, `5efc874`, `94563a9`, `00f0455`, `023de87` sit
+between code slices and are not build inputs.
+
+### P4 measurement / count notes (anchored at `e0c4edc`)
+
+- Commit stats: `7f88cd6` 24 files +1,577/-35 (18 text + 6 new binaries; 3
+  CMake edits); `e0c4edc` 2 files +27/-4 (composition.c +3/-4, design +24);
+  union 24 files +1,604/-39.
+- Measured non-blank deltas: non-test src added 216 nb (l20 av1_gpu_enc.cpp
+  24/7, av1_gpu_enc.h 5/2; l6 pipeline.cpp 161/1, pipeline.h 26/1). CMake
+  added 6 / deleted 2 (l6 2/1, l8 2/1, golden_gen 2/0; numstat +5/-2). CLI
+  added 20 / deleted 10 (numstat +20/-11). 216 + 6 + 20 = 242 added nb.
+  Tests added 623 / deleted 3 (l8 test_p4_9_lossless 147/0, l6
+  test_p4_9_lossless 181/0, test_cli 295/3; numstat +157/0, +193/0,
+  +308/-3). Generator added 290 nb (composition.c cumulative 261/0, main
+  p4lossless 15/0, expected_p4lossless 14/0; numstat +270/-0 then fixup
+  +3/-4 => +269/-0; +14 rows); P4-9 commit alone composition +262 nb then
+  fixup +3/-4 = cumulative +261. Tools added 225 / deleted 6 (verify_decode4
+  137/1, conformance_matrix 88/5; numstat +141/-1, +90/-5). Matrix doc
+  +12/-2. Design +153 lines / +141 nb (P4-9 +129/+118 then fixup +24/+23;
+  +9,382 B).
+- Slice total added nb 1,533 = 216 + 6 + 20 + 623 + 290 + 225 + 12 + 141;
+  added lines 1,604 = 1,533 nb + 71 blank; deleted lines 39 (33 non-blank +
+  6 blank).
+- File sizes at `e0c4edc`: pipeline.h 511/463/33,344 B; pipeline.cpp
+  4,397/4,154/229,288 B; av1_gpu_enc.h 181/163/9,532 B; av1_gpu_enc.cpp
+  835/804/38,086 B; cli_main.cpp 452/432/19,973 B; l6 CMakeLists 43/42/
+  2,772 B; l8 CMakeLists 12/11/832 B; golden_gen CMakeLists 147/129/7,693 B;
+  l8 test_p4_9_lossless.cpp 157/147/5,909 B; l6 test_p4_9_lossless.cpp
+  193/181/7,317 B; test_cli.cpp 1,830/1,754/84,667 B; composition.c
+  9,145/8,754/472,967 B; main_p4lossless.c 16/15/775 B; expected_p4lossless
+  14/14/2,428 B; verify_decode4 1,544/1,485/76,255 B; conformance_matrix
+  675/645/46,438 B; matrix doc 94/84/26,993 B; design 3,045/2,813/224,570 B.
+- Golden / artifacts at `e0c4edc`: TEN goldens diff 0 - primitives
+  920,805/442 sha `8F022E82...`; rdo 672,983/6,615 sha `a1d5f09b...`;
+  p2search 60,034/665; p3rd 118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52;
+  p4rps 233/6 sha `d553e50c...`; p4rps_f1 435/11 sha `624b924b...`; p4tile
+  9,934/8 sha `387accfb...`; p4lossless 14 rows / 2,428 B sha
+  `9338ef8dab6b7b74223b0618a1a53c6a209129880a4cad41226c900c76d22e11`
+  (6 `ll_hdr_*` 20/19/23/20/22/21 B + 8 `wht4x4_*` 65 ints each; eob 0 / 1 /
+  16x6; ASCII+LF). 36 `.obu` + 24 raws: new
+  `structural_keyframe_lossless_64.obu` 601 B sha
+  `1c3c04664d8d4ad0b6d271c5624b99541e062f5fe8ea007c8dac29cbafb0364a` +
+  `keyframe_lossless_64_recon.raw` 6,144 B sha
+  `5a2b2f658642ac57bc08843e2cf92c1643cc90eeaf34c8f87217f439580a22f7`; new
+  `structural_keyframe_lossless_128.obu` 9,884 B sha
+  `815e9e3a0236079130cdf9d1f13981abf0ba49c008b3c9d8c0788e797013d860` +
+  `keyframe_lossless_128_recon.raw` 24,576 B sha
+  `efc717cd00f39909c9bb9bbfa09d908884599056873ed0290077c4979d51f9ec`; new
+  `structural_f0_lossless_2frame.obu` 3,134 B sha
+  `ebc30cc909ded0ea04e9713cb6f49c8f60ba8528b4737f8fa9ed34f28d378615` +
+  `f0_lossless_2frame_recon.raw` 12,288 B sha
+  `c8e23c742566300c42f9634ed2d31629274189abcdbcf16272a28e78679ffc08`; all 33
+  prior `.obu` + 21 prior raws byte-identical; `git diff 5649b5a e0c4edc --
+  src/l8_bitstream/tests/goldens` = ONLY the 6 new binaries.
+- Decode gates: `-Lossless64 64` / `-Lossless128 128` / `-LosslessF0 64`
+  exit 0, 3 plane CONTENT 1:1 + group line for 64/128, 6 plane + group for
+  F0 ("LOSSLESS64 CONTENT 1:1: 64x64 lossless keyframe (q0, ONLY_4X4 WHT;
+  Y/U/V == source) (Y, U, V) all byte-exact"; "LOSSLESS128 CONTENT 1:1:
+  128x128 lossless keyframe (q0, ONLY_4X4 WHT; Y/U/V == source) (Y, U, V)
+  all byte-exact"; "F0 LOSSLESS CONTENT 1:1: frames 0 and 1 (Y, U, V) all
+  byte-exact (== source)"); libdav1d AND libaom-av1 0 differing on every
+  plane/frame (6,144 / 24,576 / 12,288 B); libaom null exit 0; aomdec SKIP;
+  ffprobe yuv420p.
+- Matrix: PASS 61 FAIL 0 SKIP 0 (A 28 / B 30 / ST 3); doc 84 -> 94 lines,
+  74 -> 84 nb, 22,058 -> 26,993 B, sha `356F6563...` -> `DB6C42E4...`
+  (+12/-2): A-26 `:39` 601 B 1 frame; A-27 `:40` 9,884 B 1 frame; A-28 `:41`
+  3,134 B 2 frames; B-25 `:71` 601 B artifact-identical; B-26 `:72` 9,884 B
+  artifact-identical; B-27 `:73` artifact_lossless_64; B-28 `:74`
+  artifact_lossless_128; B-29 `:75` 3,134 B artifact-identical; B-30 `:76`
+  artifact_f0_lossless_2frame; B-01..B-24 unchanged (appended, no
+  renumbering); P4-9 note `:93`; no B IVF row for the F0 lossless cell;
+  script 675 / 645 / 46,438 B; verify_decode4 1,544 / 1,485 / 76,255 B.
+- Tests: l8 59/59 / 11,446 (+2 cases/+156 asserts, was 57/57 / 11,290); l6
+  439/439 / 880,835 (+3/+430, was 436/436 / 880,405); cli 20/20 / 684,419
+  (+3 cases/+145,269, was 17/17 / 539,150); l7 111/111 / 108,338 and l19
+  30/30 / 145,210 unchanged; full ctest 21/21 @ 378.26 s author clean /
+  382.29 s Lead full run at `7f88cd6`; fixup `e0c4edc` author 379.78 s
+  (only generator + design changed).
+- Discrepancies: (1) `7f88cd6` 24 files +1,577/-35 (18 text + 6 binaries; 3
+  CMake edits), `e0c4edc` +27/-4; union 24 files +1,604/-39. (2) non-test src
+  added nb 216 (l20 29, l6 187); CMake added 6 / deleted 2 (net 4); CLI
+  added 20 / deleted 10; 216+6+20 = 242 added nb; the `7f88cd6` message's
+  "non-test src +244 (l20 29, l6 pipeline 191, CMake 4, cli_main 20)"
+  double-counts the CMake net 4 inside "l6 pipeline 191" (187+4) and then
+  adds CMake 4 again; cumulative P4 non-test src 5,551 + 216 = 5,767
+  (non-test-src-only), 5,793 with CMake added 6 + CLI added 20, 5,795 only
+  under the message's +244. (3) tests added nb 623 (l8 147, l6 181,
+  test_cli 295) / deleted 3; message's "+661 added (l8 157, l6 193, cli
+  311)" uses numstat added LINES for l8/l6 and overstates cli by 3 (numstat
+  +308/-3; 157+193+308 = 658 lines, 147+181+295 = 623 nb). (4) generator
+  added 290 nb (composition 261 cumulative, main_p4lossless 15, expected 14)
+  + 14 rows; P4-9 commit alone composition +262 nb, fixup +3/-4 ->
+  cumulative +261 (8,876/8,493/462,540 -> 9,145/8,754/472,967 B). (5)
+  design P4-9 +129/+118 then fixup +24/+23 -> +153/+141 (2,892/2,672/
+  215,188 -> 3,045/2,813/224,570 B). (6) matrix doc +12/-2, 84 -> 94 LF, 74
+  -> 84 nb, 22,058 -> 26,993 B, sha `356F6563...` -> `DB6C42E4...`;
+  A-26..A-28 + B-25..B-30 appended, no renumbering of B-01..B-24; doc rows
+  PASS 61 (A 28 / B 30 / C 3 = ST-01..ST-03). (7) verify_decode4 +137 added
+  nb / -1 deleted (numstat +141/-1; 69,659 -> 76,255 B), conformance_matrix
+  +88 added nb / -5 deleted (numstat +90/-5; 38,662 -> 46,438 B), tools
+  +225. (8) expected_p4lossless.txt 14 lines / 2,428 B: 6 `ll_hdr_*`
+  (20/19/23/20/22/21 B) + 8 `wht4x4_*` rows with 65 ints (16 src + 16 pred +
+  16 levels + 1 eob + 16 recon); eob 0 / 1 / 16; sha unchanged by fixup.
+  (9) matrix rows count 4 / 4 / 7 CONTENT 1:1 checks (plane + group lines);
+  the brief's "3 CONTENT 1:1 each" counts group lines only. (10) no B IVF
+  row for F0 lossless (test_cli checks IVF exit 0). (11) `golden_mdcore` 20
+  "una" rows pre-existing/ungated/unchanged. (12) ctest: Lead 382.29 s and
+  author 378.26 s at `7f88cd6`, fixup author 379.78 s. (13) HEAD at pass end
+  may advance or tree may turn dirty from P4-10a 10-bit keyframe (task-80) +
+  Lead docs edits; anchors are `git show e0c4edc:<file>` blobs (`7f88cd6`
+  where unchanged by fixup).
 
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
@@ -10218,3 +10635,175 @@ not build inputs.
     notes in the P4-3b/P4-3c/P4-6 F0/P4-6 F1 histories (kept as history);
     `golden_p4tile` and the tiles2/tiles4 artifacts also added to the
     reference/oracle tables above (forward-fix).
+53. P4-9 keyframe lossless (`7f88cd6`, 2026-12-18) + generator UB fixup
+    (`e0c4edc`, 2026-12-18): coded_lossless q0 header, ONLY_4X4 4x4 WHT walk,
+    per-TU 4x4 intra prediction, lossless64/128/F0 artifacts +
+    `golden_p4lossless` (task-78; fixup task-79; on `023de87` docs-p4b,
+    anchored on `5649b5a`). Code commit `7f88cd6` 24 files +1,577/-35 (18
+    text + 6 new binaries; 3 CMake edits); fixup `e0c4edc` 2 files +27/-4
+    (composition.c +3/-4, design +24); union 24 files +1,604/-39. New
+    `golden_p4lossless` 14 rows / 2,428 B sha
+    `9338ef8dab6b7b74223b0618a1a53c6a209129880a4cad41226c900c76d22e11`:
+    6 `ll_hdr_*` coded_lossless q0 header cells (64x64 4:2:0 20 B, 64x64 mono
+    19 B, 128x128 4:2:0 23 B, 128x128 mono 20 B, 176x144 4:2:0 22 B,
+    128x128 superres 12 21 B) replayed through the P4-1 header writer (q0
+    has base_q_idx 0, zero delta_q bits, qm 0, segmentation 0, no
+    delta_q_present/loopfilter/cdef/restoration/tx_mode bit, reduced_tx_set
+    1; no l7 header source change) + 8 independent `wht4x4_0..7` rows (16
+    src + 16 pred + 16 levels + 1 eob + 16 recon ints; _0 eob 0, _1 eob 1
+    iwht4x4_1 arm, _2.._7 eob 16; recon == src) from
+    `svtd_p4lossless_drive` (`composition.c:9038`; helpers `:8902`
+    `ll_fwht4x4`, `:8954` `ll_iwht4x4_16`, `:9000` `ll_iwht4x4_1`) +
+    `main_p4lossless.c` (16/15/775 B). PORT: `losslessTx4x4`
+    (`pipeline.h:322`/`.cpp:2693`) = reference 4x4 WHT
+    (`transforms.c:3369-3421` `fwht4x4` + `:3440-3451` `estimate_transform`
+    lossless branch; UNIT_QUANT_FACTOR `/4`, transposed output) + scan EOB;
+    q0 dequant 4 so `levels = fwht^T/4` and decoder inverse WHT (`>>2` on
+    dq = 4*level) reconstructs exactly; `losslessRecon4x4` (`:326`/`.cpp:2710`)
+    eob 1 -> `iwht4x4_1` (`inv_transforms.c:2844-2873`), eob >= 2 ->
+    `iwht4x4_16` (`:2783-2842`), eob 0 -> prediction. KEY FINDING: lossless
+    ONLY_4X4 intra prediction runs PER 4x4 TU from current reconstructed
+    neighbours (including earlier TUs of the same 64x64 block), TU-relative
+    availability; chroma same, U then V; `emitLossless4x4TU` `.cpp:2740`
+    builds the 4x4 DC/UV_DC prediction at each TU from recon above/left/
+    aboveLeft in place; encoder recon stays byte-exact source.
+    `encodeKeyframeGridLeaf64` (`pipeline.cpp:2781`, lossless branch
+    `:2810-2848`): partition NONE, skip 0, kf DC, uv DC cfl 0; luma 256 4x4
+    TUs raster then all U 64 TUs then all V 64 TUs (dav1d `recon_b_intra`
+    pl = 0 then pl = 1); `writeBlockCoeffs` TX_4X4, BLOCK_64X64 luma /
+    BLOCK_32X32 chroma, base_q_idx 0, no tx-size/tx-type symbols. Chroma
+    interleaved U/V per TU was WRONG (libdav1d diff 4,064/6,144 first at 4;
+    libaom "Corrupt frame detected"/"Failed to decode tile data", exit 69,
+    0 B); after U-then-V both decoders exit 0 but predicted content diverged
+    (libdav1d diff 64 = 3,024/6,144, 128 = 24,407/24,576 first at 4; libaom
+    agrees) -> isolated TU probes proved per-TU prediction from current
+    recon -> per-TU emit gave 0 differing. `keyframeLosslessGeometryValid`
+    (`pipeline.h:318`/`.cpp:2618`): full-SB multiples of 64 only (64..4096;
+    176x144, 64x96, 72x64, 48x48, 0x64, 4160x64 refused). Session/CLI:
+    `encodeFrameKeyframeGridQ` trailing `lossless = 0`
+    (`pipeline.h:328-339`/`.cpp:3181`, guard `.cpp:3238`,
+    `encodeFrameKeyframeTilesQ` `.cpp:3248`); `av1_gpu_enc` qp 0 uses the
+    generic grid walk (`av1_gpu_enc.cpp:726-728`: `pinned = isPinned64(W,H)
+    && qp != 0`); refusals `:502` (qp range message) and `:505-520`
+    (lossless low-delay P, lossless multi-tile, non-multiple-of-64); `qp`
+    field docs `av1_gpu_enc.h:98`/`:20-23`; no new fields (ABI 0.4.0). CLI
+    `--lossless` == `--qp 0`; conflict `--lossless` + `--qp N != 0` usage
+    exit 2 (`tools/cli/cli_main.cpp:281-283`), `--lossless` sets qp 0 `:285`, `--qp`
+    0..255 `:277-279`, usage `:139-154`, docs `:16-18`; `.obu` = TU
+    stream, `.ivf` one frame/TU (F0 2 frames). P4-8 bad-cfg/qp0
+    expectations updated (qp 0 now valid 64x64 keyframe, -1/256 create
+    errors; `tools/cli/tests/test_cli.cpp:483`, `:832-834`). Tests: l8
+    `test_p4_9_lossless.cpp` 2 cases / 156 asserts (header replay `:68`; q0
+    header `:124`); l6 `test_p4_9_lossless.cpp` 3 cases / 430 asserts (WHT
+    replay `:102`; 64/128/mono walk recon==source `:160`; geometry gate
+    `:181`); `tools/cli/tests/test_cli.cpp:1536`/`:1700`/`:1765` +3 cases / +145,269
+    asserts; `verify_decode4.ps1:191-193` and `:265-305`/`:345-396`;
+    `conformance_matrix.ps1:123-125`/`:512-588`. RED: compile C2660
+    encodeFrameKeyframeGridQ 20 args + C2039 losslessTx4x4/losslessRecon4x4/
+    keyframeLosslessGeometryValid; decoder errors above; mutations M1 (l7
+    coded_lossless tx_mode gate removed -> extra bit) kills l8 P4-9 replay
+    `REQUIRE(gotN == n)` 21 == 20 and header delta 2 vs 3 (2 failed); M2
+    (l6 WHT /4 removed) kills l6 P4-9 2 failed cases / 131 assertions
+    (diffs up to 4,066/4,096 bytes). Artifacts: new
+    `structural_keyframe_lossless_64.obu` 601 B sha
+    `1c3c0464...b0364a` + `keyframe_lossless_64_recon.raw` 6,144 B sha
+    `5a2b2f65...a22f7` (64x64 CS4 4:2:0; --lossless == --qp 0; recon ==
+    source); new `structural_keyframe_lossless_128.obu` 9,884 B sha
+    `815e9e3a...13d860` + `keyframe_lossless_128_recon.raw` 24,576 B sha
+    `efc717cd...51f9ec` (128x128 grid 4:2:0; --qp 0; recon == source); new
+    `structural_f0_lossless_2frame.obu` 3,134 B sha
+    `ebc30cc9...d378615` + `f0_lossless_2frame_recon.raw` 12,288 B sha
+    `c8e23c74...9ffc08` (F0 2-frame all-intra: frame 0 CS4 64x64, frame 1
+    grid 64x64; both q0 lossless; still_picture=0; recon == 2 source
+    frames). 36 `.obu` + 24 raws; `git diff 5649b5a e0c4edc -- src/
+    l8_bitstream/tests/goldens` = ONLY the 6 new binaries; all 33 prior
+    `.obu` + 21 prior raws byte-identical; expected_primitives untouched.
+    DECODE: ffmpeg 8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes
+    vs source/recon every plane/frame (6,144 / 24,576 / 12,288 B); libaom
+    null exit 0; aomdec SKIP; `-Lossless64 64`/`-Lossless128 128`/
+    `-LosslessF0 64` exit 0, 3 plane CONTENT 1:1 + group line for 64/128,
+    6 plane + group for F0. MATRIX: PASS 61 FAIL 0 SKIP 0 (A 28 / B 30 /
+    ST 3); doc 84 -> 94 lines, 74 -> 84 nb, 22,058 -> 26,993 B sha
+    `356F6563...` -> `DB6C42E4...` (+12/-2; A-26 `:39`, A-27 `:40`, A-28
+    `:41`; B-25 `:71`, B-26 `:72`, B-27 `:73`, B-28 `:74`,
+    B-29 `:75`, B-30 `:76`; B-01..B-24 unchanged, appended; P4-9 note
+    `:93`); script 675 / 645 / 46,438 B; verify_decode4 1,544 / 1,485 /
+    76,255 B. FIXUP STORY: committed `golden_p4lossless` at `7f88cd6` was
+    UB/nondeterministic - both WHT eob loops in `svtd_p4lossless_drive` did
+    `lv[q] = buf[q]/4; if (lv[scan[q]] != 0) eob = q + 1;` in one loop
+    where `lv` is raster order and `scan[q]` maps scan position -> raster
+    index, so `scan[q] > q` read an unwritten `lv` slot (q=2, scan[2]=4
+    reads lv[4]); author zero-stack run hid it; Lead clean rebuild gave
+    2,429 B / 14 lines vs expected 2,428 B, 4 Compare-Object diffs
+    (`wht4x4_0` eob 10 then 11 across runs; `wht4x4_1` src[0]=130 vs 129,
+    levels {1,0,0,0,1,...} vs {1,0,...}); scratch stack-dirtying harness
+    (not committed) reproduced it; committed expected file was correct.
+    `e0c4edc` fixes both loops (+3/-4): populate all 16 lv first then
+    compute eob (dq stays lv*4). No change to expected_p4lossless.txt
+    (2,428 B / 14 rows sha `9338EF8D...D22E11`), no l6/l8 test change.
+    Verified: clean rebuild 6/6 runs byte-identical; 0xA5 and 0x5A
+    dirty-stack harness byte-identical; ten goldens diff 0; ctest 21/21 @
+    379.78 s author; pattern scan only these two loops use lv[scan[q]].
+    The earlier "ten goldens diff 0" claim at `7f88cd6` is SUPERSEDED for
+    the generator; `e0c4edc` is the reproducible state; design note
+    `:3010-3033` records it. GREEN: l8 59/59 / 11,446 (+2/+156, was
+    57/57/11,290); l6 439/439 / 880,835 (+3/+430, was 436/436/880,405); cli
+    20/20 / 684,419 (+3/+145,269, was 17/17/539,150); l7 111/111 / 108,338
+    and l19 30/30 / 145,210 unchanged; full ctest 21/21 @ 378.26 s author
+    clean / 382.29 s Lead full run at `7f88cd6`; fixup author 379.78 s.
+    NB: non-test src added nb 216 (l20 29, l6 187); CMake added 6 / deleted
+    2; CLI added 20 / deleted 10; 216+6+20 = 242 added nb; tests added 623 /
+    deleted 3; generator added 290 (composition cumulative 261, main 15,
+    expected 14) + 14 rows; tools added 225 / deleted 6; matrix doc +12/-2;
+    design +153 lines / +141 nb; slice total added nb 1,533; added lines
+    1,604 (1,533 nb + 71 blank); deleted lines 39 (33 nb + 6 blank);
+    cumulative P4 non-test src 5,551 + 216 = 5,767 nb (5,793 with CMake +6
+    and CLI +20; message's +244 / 5,795 double-counts CMake net 4 inside
+    "l6 pipeline 191" and uses CMake net 4 instead of added 6).
+    DEVIATIONS: lossless keyframes only; full-RD lossless inter (--gop)
+    refused; lossless multi-tile refused; full-SB multiple-of-64 only;
+    qindex 0 / 8-bit; 4:2:0/mono (64x64 mono walked, no committed lossless
+    mono artifact); existing forced tree; no partial-edge/16x16/8x8
+    lossless; HBD/RC/film-grain/restoration lossless open; ABI 0.4.0;
+    `--lossless` == `--qp 0`; expected_primitives untouched. Discrepancies:
+    (1) non-test src added 216, not 244: 7f88cd6's "l20 29, l6 pipeline 191,
+    CMake 4, cli_main 20" counts CMake net 4 inside l6 pipeline 191
+    (187+4) and adds CMake 4 again; measured CMake added 6 / deleted 2
+    (net 4), CLI added 20 / deleted 10; 216+6+20 = 242; cumulative 5,767
+    (non-test src), 5,793 (incl. CMake+CLI added), 5,795 only under +244.
+    (2) tests: message "+661 added (l8 157, l6 193, cli 311)" mixes numstat
+    added lines for l8/l6 and overstates cli by 3 (numstat +308/-3);
+    measured added nb 623 (147+181+295), added lines 658. (3) generator
+    added nb 290 (composition cumulative 261; P4-9 alone 262 then fixup
+    +3/-4), main 15, expected 14; numstat final composition +269/-0 (8,876/
+    8,493/462,540 -> 9,145/8,754/472,967 B). (4) design +153/+141 total
+    (P4-9 +129/+118, fixup +24/+23; design at 7f88cd6 3,021/2,790/223,026 B;
+    e0c4edc 3,045/2,813/224,570 B); 7f88cd6 message says +129 lines.
+    (5) matrix doc +12/-2, 84 -> 94 LF, 74 -> 84 nb, 22,058 -> 26,993 B, sha
+    `356F6563...` -> `DB6C42E4...`; A-26..A-28 + B-25..B-30 appended; B-25
+    at `:71`, not `:63`; rows PASS 61 = A 28 + B 30 + C 3 (ST-01..ST-03).
+    (6) verify_decode4 +137 nb added / -1 deleted (numstat +141/-1;
+    69,659 -> 76,255 B), conformance_matrix +88/-5 nb (numstat +90/-5;
+    38,662 -> 46,438 B). (7) expected_p4lossless 14 lines / 2,428 B; 6
+    header cells 20/19/23/20/22/21 B + 8 WHT rows (65 ints each; eob 0,1,
+    16x6); sha unchanged by fixup. (8) matrix rows count 4/4/7 CONTENT 1:1
+    checks (plane + group); brief's "3 each" counts group lines only.
+    (9) no B IVF row for F0 lossless (test_cli checks IVF exit 0).
+    (10) golden_mdcore 20 "una" rows observation unchanged. (11) ctest:
+    Lead 382.29 s / author 378.26 s at 7f88cd6, fixup author 379.78 s.
+    (12) HEAD at pass end may advance or tree may turn dirty from P4-10a
+    10-bit keyframe (task-80) + Lead docs edits; anchors are `git show
+    e0c4edc:<file>` blobs (`7f88cd6` where unchanged). This item supersedes
+    the "P4-9 in flight / 33 `.obu` + 21 raws / nine goldens / matrix 52"
+    notes in the P4-4 histories (kept as history); `golden_p4lossless` and
+    the lossless64/128/F0 artifacts also added to the reference/oracle and
+    artifact tables above (forward-fix). Handoff: P4-10a 10-bit keyframe
+    (task-80, in flight) -> P4-10b -> P4-7 RA (B-slice primary ref = max
+    temporal layer, non-LAST slot table) -> P4-12 RC -> P5 -> P6 -> P7.
+    Design P4-9 `:2894-3045`; design 3,045 / 2,813 / 224,570 B. README
+    counts: P4-9 subsection + P4 summary at `e0c4edc` (ten goldens incl.
+    p4lossless 14/2,428 B sha `9338ef8d...`, 36 `.obu` + 24 raws, matrix 61,
+    ctest 21/21 @ 378.26 s author clean / 382.29 s Lead full run at
+    `7f88cd6`, fixup 379.78 s author, l6 439/439 / 880,835, l8 59/59 /
+    11,446, cli 20/20 / 684,419, cumulative P4 5,767 nb, fixup story and
+    superseded diff-0 claim).
