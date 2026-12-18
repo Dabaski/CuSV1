@@ -8377,6 +8377,116 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   svt_aom_pick_partition + tree recursion + real NSQ/neighbour callbacks;
   PD0/LPD1 -> P4; P3-9a rows additive); next P3-9b -> P3 close -> P4-1/
   P4-2/P4-8/P4-11 -> P4-3 -> P4-4.. -> P5 -> P6 -> P7.
+  P3-9b 016b5d7 LANDED recursive partition tree (pick_partition /
+  test_split_partition) + Section 18 part_tree oracle; 15 files, +2,497/-36.
+  Files: src/l6_pipeline/md_partition.{h,cpp}; new
+  tests/test_p3_9b_partition_tree.cpp; test_p3_9_partition.cpp skip-callback
+  signature; CMakeLists; row-count updates (32 -> 33 tags + part_tree) in
+  test_p3_1_full_cost.cpp, test_p3_7b_mode_cfg.cpp, test_p3_2b_txb.cpp,
+  test_p3_4_full_loop.cpp; tools/golden_gen/{extract_p3rd.ps1 +18 lines,
+  p3rd_shims.h 72,809 -> 76,929 B (+87/-6), main_p3rd.c 220,856 -> 254,381
+  B (+662), svt_p3rd_gen.c 499,790 -> 529,490 B (+578 lines), expected_p3rd
+  +42 rows}; docs/p3_full_rd_design_2026-12-17.md + note. NB: non-test src
+  +304 non-blank (md_partition.h 58, cpp 246; 12 deleted); test 515;
+  generator tools 1,262 non-blank (extract 17, shims 84, main_p3rd 655,
+  svt_p3rd_gen 506 incl. 42 golden data lines); row-count tests +14,
+  test_p3_9 +3, CMake +3. Cumulative P3 non-test src added 4,498 + 304 =
+  4,802 non-blank. WHAT LANDED: testSplitPartition (test_split_partition
+  product_coding_loop.c:10699-10786) and pickPartition
+  (svt_aom_pick_partition :10944-10991) verbatim over the P3-9a carriers;
+  mdUpdateAllNeighbourArraysMultiple (:676-689); bridges
+  getSkipProcessingNsqBlock / evalSubDepthSkipCond1 from PartCtx/PartTree
+  to the already-ported mdc NSQ skip family (md_core.cpp:1224 evalSubDepthSkipCond1,
+  md_core.cpp:1754 getSkipProcessingNsqBlock, md_partition.cpp:315/:325 bridges); PartTree split[4]/index/parent, PartScan split[4]/index,
+  PartBlk mode/total_rate/full_dist, PartCtx controls
+  (use_accurate_part_ctx, parent_cost_bias, depth_split_cost_th/
+  early_exit_th, skip_sub_depth, nsq, nsq_psq_txs, leaf_partition_na,
+  full_lambda_md, rec_dist_per_quadrant, min_nz_h/v);
+  PartCallbacks::skipProcessingNsq gains const PartScan* mds; testDepth
+  syncs ctx->geom from pc_tree->bsize when the node bsize differs (Section
+  17 rows untouched). ORACLE: extract_p3rd.ps1 +18 lines adds 9 verbatim
+  extracts (from_part_to_shape; update_skip_nsq_based_on_split_rate,
+  _sq_recon_dist, update_skip_nsq_shapes, _sq_txs;
+  eval_sub_depth_skip_cond1; md_update_all_neighbour_arrays_multiple;
+  test_split_partition; svt_aom_pick_partition). Section 18 part_tree x42
+  over a deterministic flat 3-level tree (21 nodes, mds_idx = node*32; cost
+  = enc_base + enc_step*((blk_idx*3+shape*5+mi_row*7+mi_col*11+seed*13)%11)
+  + depth_bias*depth, clamped; deterministic total_rate/full_dist/mode/
+  block_has_coeff/cnt_nz_coeff). Rows cover parent/split wins, depth-2
+  split, last_quad_valid boundaries (1/2/2 quadrants), parent_cost_bias
+  900/1100, use_accurate_part_ctx 0/1, early exit i=0/i=1,
+  eval_sub_depth_skip_cond1 true/high-dev/max_size, all NSQ arms
+  (nsq_split_cost_th, H_vs_V 100/102, non_HV, lower_depth with split_flag=1,
+  component_multiple, max_part0 flat/asymmetric, sq_weight 50/300,
+  hv_weight 90, sq_txs h_to_v 10/50 + min_nz 10/10), copied_neigh save/
+  restore, 10-bit vs 8-bit lambda, root tot_shapes=0, invalid child, root
+  split_flag=0 index<3, redundant gate, H4 conservative offset,
+  bottom-boundary H-only tested_blk gate, out-of-bounds root guard, root
+  origin (8,8) partition context. RED: test_p3_9b_partition_tree.cpp added
+  before Section 18 rows existed; build succeeded, tests failed:
+  test_p3_9b_partition_tree.cpp(303): FATAL ERROR: REQUIRE( rows.size() ==
+  39 ) is NOT correct! values: REQUIRE( 0 == 39 );
+  test_p3_9b_partition_tree.cpp(434): FATAL ERROR: REQUIRE( rows.size() ==
+  39 ) is NOT correct! values: REQUIRE( 0 == 39 ); row count later extended
+  to 42 (rows 39-41 for tested_blk gate, out-of-bounds guard, neighbour
+  context); two hand-written discriminator pins corrected (row 19
+  lower_depth gated on split_flag; row 22 H0+H1 both run). GREEN P3-9b 2/2
+  / 2,797; l6 425/425 / 567,246 (was 423/564,447; +2 cases/+2,799); l16
+  374/374 / 7,084,320 (+2); full ctest 20/20 @ 376.53 s (pipeline 70.86 s,
+  l16_rdo 1.18 s). GUARDS: expected_p3rd 100,578 -> 118,071 B, 1,112 ->
+  1,154 rows, first 1,112 rows byte-identical, sha
+  E8D2572B...BC510DA; GATE 920,805/442 diff 0; expected_rdo 672,981/6,615
+  diff 0; expected_p2search 60,034/665 diff 0; 21 .obu + 10 raws
+  byte-identical (F2 323 B sha 5D47245B...). MUTATIONS 20/20 killed + 3
+  equivalent survivors (M1 accurate bias *=2->*=1 (4 failed); M2 *=2->*=4
+  (13); M3 parent retention <= -> >= (56); M4 early-exit <= -> >= (280);
+  M5 th select i==0->i!=0 (24); M8b array_update_part != SPLIT gate
+  inverted (24); M9 mds->index <3 -> <=3 (22); M10 !valid_part inverted
+  (18); M11 eval_sub_depth split_flag clear dropped (20); M12
+  pick_partition restore copy dropped (4); M13 copied_neigh_arrays reset
+  dropped (50); M14 split_cost accumulation dropped (64); M15 early-exit
+  rdc.valid gate dropped (75); M16 out-of-bounds guard dropped (6); M17
+  tested_blk gate dropped (4); M18 multiple shape fromPartToShape->PART_N
+  (22); M19 skip_sub max_size <= -> >= (20); M20 updatePartNeighs call
+  dropped (2); M21 skip callback dropped (139; constant-false is C4127
+  build failure, used (ctx->mi_rows < 0)); M22 updateAll callback dropped
+  (84). Equivalent survivors: M6 last_quad_valid false->true and M7
+  array_update_part=split[3] always (when last_quad_valid false, quadrant 3
+  is out of bounds/untested so the tested_blk gate makes the multiple a
+  no-op; reference same); M8 dropping partition != SPLIT gate
+  (from_part_to_shape[SPLIT]=PART_S=9 -> numNsPerShape[9] reads one byte
+  past the table (0 here), loop empty; UB guard, inverted M8b killed).
+  DEVIATIONS/RISKS: deterministic fixture rate tables/child costs;
+  faster_md_settings_nsq / update_redundant / single-block
+  md_update_all_neighbour_arrays / svt_aom_copy_neighbour_arrays stay
+  record-only walls in Section 18 (update_redundant stub returns
+  redundant_ret for every shape incl. SQ; real one ported and pinned by A4D
+  S2); get_skip_processing_nsq_block is the shim wrapper that records the
+  call and runs the four extracted arms; testSplitPartition/bridge read
+  ctx->do_md_recon (replay computes via l16_rdo::doMdRecon); 64-entry
+  blk_geom_mds folded to current node square geometry; PartCtx::geom synced
+  only when bsize differs; last_quad_valid guard redundant under tested_blk
+  gate; PD0/LPD1 arms deferred to P4; 128x128 nodes pinned by Section 17,
+  not part_tree. Lead re-verified at 016b5d7: GATE 920,805/442 diff 0;
+  golden_rdo 672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0;
+  golden_p3rd 118,071/1,154 diff 0 (100,578 prefix vs 8a5fcc3 identical);
+  21 .obu + 10 raws clean. Cumulative P3 non-test src added 4,802 non-blank;
+  remainder >= 4,817 nb. P3-9b/P4 HANDOFF: P3 partition-search arm closed.
+  P4-1/P4-2 need no P3-9b change (headers/artifacts unchanged; l8 header
+  walks + main_rdo remain the source). P4-3 consumes the P3-10 full-RD
+  block surface (InterDecisionTrace/ClBlk: tx_depth, skip, skip_mode,
+  uv_mode, txTypeY/Uv, eobY/Uv, quantDcY/Uv, blockHasCoeff, cntNzCoeff,
+  inter_mode_ctx, drl_ctx) plus the P3-9b PartTree/PartScan/PartBlk tree;
+  current tree is single-SB 3-level, so P4-3 must build the flat tree per SB
+  and call pickPartition per SB, and extend PartBlk or read ClBlk for the
+  full-RD coeff/EOB/recon payload (PartBlk carries mode/cost/total_rate/
+  full_dist/block_has_coeff/cnt_nz_coeff only). P4-8 needs the l6/l19 driver
+  chain behind a C ABI; the caller-owned flat tree suits it, but the
+  PartCallbacks walls (encodeBlock, initBlock, updateAllNeighbourArrays,
+  copyNeighbourArrays) must be bound to real l6/l19 implementations rather
+  than replay fixtures. PD0/LPD1 partition arms remain a P4 named arm. P4
+  STARTED: P4-1 header parameterization + P4-8 C ABI/CLI in flight; next
+  P4-1 -> P4-8 -> P4-11/P4-2 -> P4-3 emitters -> P4-4... -> P5 -> P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

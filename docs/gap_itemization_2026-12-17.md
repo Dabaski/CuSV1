@@ -334,6 +334,18 @@
 > 376.43 s; M1-M7 mutations. Not a coverage-ledger move (P3 additive +
 > re-baseline of the P2 hybrid rows); remaining A4 >= 5,121 nb ->
 > P3-9b/P3-6b/P3-7c/P3-8b + P4.**
+> **UPDATE 24 (2026-12-18, morning): P3-9b 016b5d7 landed recursive
+> partition tree (pick_partition / test_split_partition + Section 18
+> part_tree x42; +304 nb; cumulative P3 non-test src added 4,802 non-blank
+> of >= 9,619 nb A4; remainder >= 4,817 nb). expected_p3rd 100,578/1,112 ->
+> 118,071 B/1,154 rows (first 1,112 byte-identical) sha E8D2572B...; RED
+> REQUIRE(rows.size()==39) 0==39 at :303/:434 then 42 rows; GREEN P3-9b 2/2
+> / 2,797, l6 425/425 / 567,246, l16 374/374 / 7,084,320, ctest 20/20 @
+> 376.53 s; 20/20 mutations + 3 equivalent survivors; GATE 920,805/442 diff
+> 0; golden_rdo 672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0;
+> 21 .obu + 10 raws unchanged. P3 partition-search arm closed; P3
+> remaining deferred = P3-6b/P3-7c/P3-8b + PD0/LPD1 (P4 named arm). Not a
+> coverage-ledger move; A4 unported >= 4,817 nb -> P3-6b/7c/8b + P4.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

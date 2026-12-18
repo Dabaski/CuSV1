@@ -506,6 +506,18 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   DCT_DCT/TX_64X64-32x32 syntax (carried full-RD state not emitted -> P4-3);
   TXT/stats/lossless folds; IFS MDS0-only; C/C2 pinned via l19+cmp. P3-9b
   in flight; resume P3-9b -> P3 close -> P4.
+  P3-9b 016b5d7 landed 2026-12-18: recursive partition tree (pick_partition
+  / test_split_partition) + Section 18 part_tree x42 over deterministic
+  3-level tree; +304 nb; expected_p3rd 100,578/1,112 -> 118,071 B/1,154 rows
+  (first 1,112 byte-identical) sha E8D2572B...; RED REQUIRE(rows.size()==39)
+  0==39 at :303/:434 then 42 rows; GREEN P3-9b 2/2 / 2,797, l6 425/425 /
+  567,246, l16 374/374 / 7,084,320, ctest 20/20 @ 376.53 s; 20/20
+  mutations + 3 equivalent survivors; GATE 920,805/442, golden_rdo
+  672,981/6,615, p2search 60,034/665, 21 .obu + 10 raws unchanged.
+  Cumulative P3 4,802 non-blank added non-test src lines; remainder >=
+  4,817 nb. P3 partition-search arm closed; P4-1 header parameterization +
+  P4-8 C ABI/CLI in flight; resume P4-1 -> P4-8 -> P4-11/P4-2 -> P4-3 ->
+  P4-4.. -> P5 -> P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

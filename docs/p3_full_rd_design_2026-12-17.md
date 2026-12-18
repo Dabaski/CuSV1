@@ -1692,7 +1692,7 @@ cpp 246; 12 deleted) on top of the P3-9a carriers:
 - `pipeline::mdp::getSkipProcessingNsqBlock` / `evalSubDepthSkipCond1`: the
   bridges from `PartCtx`/`PartTree` to the landed `mdc::NsqSkipCtx` /
   `mdc::NsqTree` / `mdc::NsqCtrls` / `mdc::NsqPsqTxsCtrls` /
-  `mdc::SkipSubDepthCtrls` carriers (md_core.cpp:9632-:10025, :1224-1251).
+  `mdc::SkipSubDepthCtrls` carriers (md_core.cpp:1224 evalSubDepthSkipCond1, md_core.cpp:1754 getSkipProcessingNsqBlock, md_partition.cpp:315/:325 bridges).
   The four NSQ skip arms and `eval_sub_depth_skip_cond1` were already ported
   and pinned by A4D S2; P3-9b wires them into the tree (the replay binds
   `skipProcessingNsq` to the bridge; `pickPartition` calls the eval bridge).

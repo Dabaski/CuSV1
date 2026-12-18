@@ -1214,7 +1214,45 @@ ceiling, not a working encoder.
   searched artifacts + recon raws + all decode gates regenerated under
   ffmpeg 8.0.1 + libaom; GATE + expected_p2search + keyframes/forced
   structural_inter_64* expected unchanged). NEXT: P3-10 -> P3-9b -> P4 ->
-  P5 -> P6 -> P7.
+  P5 -> P6 -> P7. P3-9b 016b5d7 LANDED recursive partition tree
+  (pick_partition / test_split_partition) + Section 18 part_tree oracle; 15
+  files +2,497/-36; +304 nb non-blank (md_partition.h 58, cpp 246);
+  testSplitPartition (product_coding_loop.c:10699-10786) + pickPartition
+  (:10944-10991) verbatim over P3-9a carriers; mdUpdateAllNeighbourArrays
+  Multiple (:676-689); bridges getSkipProcessingNsqBlock /
+  evalSubDepthSkipCond1 to mdc NSQ skip family; PartTree split[4]/index/
+  parent, PartScan split[4]/index, PartBlk mode/total_rate/full_dist,
+  PartCtx controls; testDepth syncs ctx->geom from pc_tree->bsize when node
+  bsize differs. Golden_p3rd Section 18 part_tree x42 over deterministic
+  flat 3-level tree (21 nodes); expected_p3rd 100,578/1,112 -> 118,071 B
+  /1,154 rows (first 1,112 byte-identical) sha E8D2572B...BC510DA; gen
+  svt_p3rd_gen.c 529,490 B (+578 lines); p3rd_shims.h 76,929 B; main_p3rd.c
+  254,381 B. RED REQUIRE(rows.size()==39) 0==39 at :303 and :434, then
+  extended to 42 rows + 2 hand-written pins corrected. GREEN P3-9b 2/2 /
+  2,797; l6 425/425 / 567,246; l16 374/374 / 7,084,320; ctest 20/20 @
+  376.53 s; 20/20 mutations + 3 equivalent survivors (M6 last_quad_valid
+  false->true, M7 array_update_part=split[3] always, M8 partition != SPLIT
+  gate; UB-guard M8b inverted killed). Deviations: deterministic fixture
+  rate tables/child costs; faster_md_settings_nsq / update_redundant /
+  single-block md_update_all_neighbour_arrays / svt_aom_copy_neighbour_
+  arrays record-only in Section 18; get_skip_processing_nsq_block shim
+  wrapper; doMdRecon via l16_rdo::doMdRecon; blk_geom_mds folded;
+  PartCtx::geom synced only when bsize differs; last_quad_valid guard
+  redundant under tested_blk gate; PD0/LPD1 -> P4; 128x128 nodes pinned by
+  Section 17. At 016b5d7 (Lead-verified): GATE 920,805/442 diff 0;
+  golden_rdo 672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0;
+  golden_p3rd 118,071/1,154 diff 0 (100,578 prefix vs 8a5fcc3 identical);
+  21 .obu + 10 raws clean. Cumulative P3 non-test src added 4,802 non-blank;
+  remainder >= 4,817 nb. P3 partition-search arm closed; P3 deferred =
+  P3-6b (intra TXS + multi-type TXT), P3-7c (update_stats/part_stats +
+  y_mode/cfl_*/intrabc CDF families), P3-8b (CFL driver), PD0/LPD1 (P4).
+  P4 handoff: P4-1/P4-2 need no P3-9b change; P4-3 consumes P3-10 full-RD
+  block surface (InterDecisionTrace/ClBlk) + P3-9b PartTree/PartScan/PartBlk
+  (build flat tree per SB; PartBlk carries mode/cost/total_rate/full_dist/
+  block_has_coeff/cnt_nz_coeff only - extend or read ClBlk for coeff/EOB/
+  recon payload); P4-8 needs real PartCallbacks bindings (encodeBlock,
+  initBlock, updateAllNeighbourArrays, copyNeighbourArrays). NEXT: P4-1 ->
+  P4-8 -> P4-11/P4-2 -> P4-3 -> P4-4.. -> P5 -> P6 -> P7.
 - **Direction:** full-parity, bit-exact, production-ready encoder first;
   FFmpeg integration follows production readiness (six-checkpoint DoD in
   docs/todo.md section 8; none met). The RD replacement (SVT full RD in place

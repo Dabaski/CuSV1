@@ -1150,3 +1150,45 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  all 12 decode gates exit 0 content 1:1. P3 added non-test src lines 4,498
  (3,644 + 854); remainder >= 5,121 nb. P3-9b in flight; next P3-9b -> P3
  close -> P4-1/P4-2/P4-8/P4-11 -> P4-3 -> ... -> P5 -> P6 -> P7.
+ P3-9b LANDED (016b5d7, 2026-12-18): recursive partition tree
+ (pick_partition / test_split_partition) + Section 18 part_tree oracle; 15
+ files +2,497/-36; +304 nb non-blank (md_partition.h 58, cpp 246).
+ testSplitPartition (product_coding_loop.c:10699-10786) + pickPartition
+ (:10944-10991) verbatim over the P3-9a carriers; mdUpdateAllNeighbourArrays
+ Multiple (:676-689); bridges getSkipProcessingNsqBlock /
+ evalSubDepthSkipCond1 from PartCtx/PartTree to the mdc NSQ skip family
+ (md_core.cpp:1224 evalSubDepthSkipCond1, md_core.cpp:1754 getSkipProcessingNsqBlock, md_partition.cpp:315/:325 bridges); PartTree split[4]/index/parent,
+ PartScan split[4]/index, PartBlk mode/total_rate/full_dist, PartCtx
+ controls; testDepth syncs ctx->geom from pc_tree->bsize when the node bsize
+ differs. Golden_p3rd Section 18 part_tree x42 over a deterministic flat
+ 3-level tree (21 nodes); expected_p3rd 100,578/1,112 -> 118,071 B/1,154
+ rows (first 1,112 byte-identical) sha E8D2572B...BC510DA; extract_p3rd.ps1
+ +18 lines / 9 verbatim extracts; svt_p3rd_gen.c 499,790 -> 529,490 B (+578
+ lines); p3rd_shims.h 76,929 B; main_p3rd.c 254,381 B. RED:
+ test_p3_9b_partition_tree.cpp added before Section 18 rows existed; build
+ succeeded, tests failed: :303 REQUIRE(rows.size() == 39) 0 == 39;
+ :434 REQUIRE(rows.size() == 39) 0 == 39; row count later extended to 42 +
+ two hand-written pins corrected. GREEN P3-9b 2/2 / 2,797; l6 425/425 /
+ 567,246; l16 374/374 / 7,084,320; full ctest 20/20 @ 376.53 s; 20/20
+ mutations killed + 3 equivalent survivors (M6 last_quad_valid false->true,
+ M7 array_update_part=split[3] always, M8 partition != SPLIT gate; UB guard
+ M8b inverted killed). Guards: GATE 920,805/442 diff 0; golden_rdo
+ 672,981/6,615 diff 0; golden_p2search 60,034/665 diff 0; golden_p3rd
+ 118,071/1,154 diff 0; 21 .obu + 10 raws byte-identical. Deviations:
+ deterministic fixture rate tables/child costs; faster_md_settings_nsq /
+ update_redundant / single-block md_update_all_neighbour_arrays /
+ svt_aom_copy_neighbour_arrays record-only in Section 18; get_skip_
+ processing_nsq_block shim wrapper; doMdRecon via l16_rdo::doMdRecon;
+ blk_geom_mds folded; PartCtx::geom synced only when bsize differs;
+ last_quad_valid guard redundant under tested_blk gate; PD0/LPD1 -> P4;
+ 128x128 nodes pinned by Section 17. Lead-verified at 016b5d7: GATE/rdo/
+ p2search/p3rd diff 0; 21 .obu + 10 raws clean; cumulative P3 non-test src
+ added 4,802 non-blank; remainder >= 4,817 nb. P3-9b/P4 handoff: P3
+ partition-search arm closed; P4-1/P4-2 need no P3-9b change; P4-3 consumes
+ P3-10 full-RD block surface (InterDecisionTrace/ClBlk) + P3-9b
+ PartTree/PartScan/PartBlk (build flat tree per SB, call pickPartition per
+ SB; PartBlk carries mode/cost/total_rate/full_dist/block_has_coeff/
+ cnt_nz_coeff only - extend or read ClBlk for coeff/EOB/recon payload);
+ P4-8 needs real PartCallbacks bindings; PD0/LPD1 a P4 named arm. P4
+ STARTED: P4-1 header parameterization + P4-8 C ABI/CLI in flight; next
+ P4-1 -> P4-8 -> P4-11/P4-2 -> P4-3 -> P4-4.. -> P5 -> P6 -> P7.
