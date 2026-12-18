@@ -76,14 +76,21 @@ l19_encoder     M1 seam: forced-inter + P2-10b/P2-11b/P2-12b/P2-12d/P2-13a
                                        P2-12b/P2-12d/P2-13a/P2-13b/P2-14a/
                                        P2-14b/P2-15a/P2-15b; P3 touches no
                                        l19 source (P3-1..P3-7a); tests only)
-l20_api         P4-8 Av1GpuEnc C ABI session (host; single-frame 64x64
-                                       keyframe walk, 4:2:0 + mono, version
-                                       0.4.0; P4-8; source at 4ccbca6)
+l20_api         P4-8 Av1GpuEnc C ABI session + P4-2 level + P4-3 generic
+                                       all-NONE keyframe SB-grid geometry
+                                       surface (host; single-frame keyframe,
+                                       64x64 pinned decision walks + generic
+                                       walk for other supported geometries,
+                                       4:2:0 + mono, version 0.4.0; P4-8;
+                                       P4-2/P4-3 at 4d79008)
 tools/cli       P4-8 av1_gpu_cli (y4m in -> .obu/.ivf out; --qp/--recon/
-                                       --bench/--version; exit codes 0/2/3/4/5;
-                                       ctest target cli = #21)
+                                       --bench/--version; P4-2 --level N,
+                                       --sps-max WxH; exit codes 0/2/3/4/5;
+                                       ctest target cli = #21; P4-3 generic
+                                       keyframe geometries)
                           |
-             tools/golden_gen (the gate; golden_p4hdr since P4-1)
+             tools/golden_gen (the gate; golden_p4hdr since P4-1;
+                                       golden_p4lvl since P4-2)
              tools/verify_stream.ps1 + conformance_matrix.ps1 (P4-11 matrix;
                                        verify_decode4.ps1 stays the 21-artifact
                                        gate)
@@ -1084,6 +1091,77 @@ named. 91 cases / 783 assertions.
  `PartCallbacks` walls), P4-4/P4-6 extend tiles/frames, and P4-8 leaves the
  P3-10 full-RD inter path untouched. Next: P4-2/P4-3.
 
+ P4-3 (`4d79008`, 2026-12-18 05:31:13 -0500) lands the first generic
+ keyframe SB-grid walk (`encodeFrameKeyframeGridQ`, `pipeline.h:296`,
+ `pipeline.cpp:2551-2721`; design comment `:2524-2550`) and is the only P4
+ slice that touches l6 source/tests. Scope at `4d79008`: one tile, raster
+ SB order, one all-NONE 64x64 leaf per SB, on the landed l7 writers (the
+ composed equivalent of `write_modes_b`'s keyframe arm; `write_modes_b`
+ (449 nb) + `svt_aom_write_modes_sb` (125) + `ec_update_neighbors` (58) +
+ `set_mi_row_col` (39) were NOT ported verbatim and the
+ `PartCallbacks` walls stay unbound by this slice). Per SB:
+ `[partition NONE at BLOCK_64X64, has_rows/has_cols from the SB origin
+ (py + 32 < H / px + 32 < W)]` `[skip=0 ctx 0]` `[kf luma DC at the
+ neighbour-derived ctx]` `[uv DC, cfl=0]` `[luma TX_64X64 chain (32x32
+ token domain)]` `[U then V TX_32X32 chains]`; skip=0 codes a real qindex
+ residual (`qindex` 1..255; artifacts q100); TX_MODE_LARGEST (no tx-size
+ symbol); 64x64 is not filter-intra-eligible (no FI symbol). Edge
+ prediction uses the reference counts `nTopPx = hasTop ? min(64, W-px) : 0`
+ and `nLeftPx = hasLeft ? min(64, H-py) : 0`, chroma `min(32, cw-uvX)` /
+ `min(32, ch-uvY)` (`pipeline.cpp:2603-2604`, `:2671-2672`); residual
+ pixels outside the visible frame are 0 (source = prediction, `:2619-2625`)
+ so the coefficients reproduce the visible recon while the decoder clips
+ the full block; `monochrome != 0` is luma only (`:2663-2667`). No
+ split/vartx/tx-size/filter-intra/CDEF/restoration symbols: the forced tree
+ is all-NONE 64x64 leaves, DC_PRED luma+UV only, 8-bit 4:2:0 or mono, single
+ frame, one tile. +221 non-test nb (cpp 198 + h 23); the l7 clamp is in
+ `src/l7_entropy/entropy.{h,cpp}` (`+32 nb`), not l6.
+
+ Geometry gating lives in `src/l20_api` (`genericGeometrySupported`):
+ W/H multiples of 8, max(W,H) <= 256 (the `DcSignLevelCoeffNa` above/left
+ arrays hold 64 mi units), every 64x64 SB root with has_rows AND has_cols.
+ Partial edge SBs with >= 32 px remaining (176x168: 48 cols / 40 rows) code
+ full 64x64 leaves with edge-clamped contexts; < 32 px remaining (176x144
+ bottom row 16 px; 1280x720 frame 16 px) forces a partition split and is
+ refused with a named reason (P4-3 tail). 64x64 frames keep the pinned
+ decision walks through the session, so the committed 64x64 artifacts/CLI
+ gates stay byte-identical. New l6 test
+ `src/l6_pipeline/tests/test_p4_3_keyframe_grid.cpp` (229 lines / 217 nb;
+ 3 cases / 66,777 assertions; CMakeLists +2/-1): independent l7 read-back
+ of the emitted tile in SB order (`readPartition` `:129`, `readSkip` `:133`,
+ `readKfLumaMode` `:138`, `readUvMode` `:142`, `readBlockCoeffs` `:146` /
+ `:160`) vs the encoder's decisions/eob/coefficients, `ecFrameCdfsEqual`
+ `:172`, full-tile consumption `:183-185`, residual energy, visible recon
+ coverage; cases `:190` (128x64, 128x128), `:202` (176x168, 192x128), `:224`
+ (128x64 mono). RED: compile C2664 `writeBlockCoeffs` (`pipeline.cpp:2645`/
+ `:2706`) + C2665 `readBlockCoeffs` (`test_p4_3_keyframe_grid.cpp:147`/
+ `:162`); decode RED on the first all-NONE 176x144 attempt (libaom
+ `Corrupt frame detected` / `Failed to decode tile data`, 0 bytes;
+ libdav1d 38,016 B `diff=4198 first=22528` = luma row 128 bottom SB row;
+ read-back `CHECK(1 == 0)` at `readPartition` for the 3 bottom-row SBs;
+ root cause bottom SB row `has_rows = 0` and the reference 2-symbol
+ `partition_gather_vert_alike` alias decodes symbol 0 as PARTITION_HORZ, so
+ a 64x64 NONE leaf is not signalable; resolution all-NONE requires
+ `has_rows && has_cols`; >= 32-px partial edges stay all-NONE; < 32-px
+ edges refused). M1c (l7 write-side clamp loosened +4 mi units) -> 176x168
+ decode `diff=15103 first=11392`; l6 P4-3 filter 3 cases / 2 passed / 1
+ failed, 66,777 asserts / 58,956 passed / 7,821 failed; killed. GREEN: l6
+ P4-3 filter 3/3 / 66,777; l6 pipeline full 428/428 / 634,023 (was 425
+ cases; commit-message measured at `4d79008` - not re-run at this docs
+ pass because the build-tree exe was rebuilt from a concurrent P4-3-tail
+ WIP tree); cli 10/10 / 35,195; l7 108/108 / 98,240; ctest 21/21 @ 385.02 s
+ (commit-message). Committed set at `4d79008`: 27 `.obu` + 15 raws
+ (P4-2 +1; P4-3 +5 `.obu` + 5 raws: 128x64 2,153 B, 128x128 4,269 B,
+ 192x128 6,443 B, 176x168 9,594 B, 128x64 mono 785 B; raws 12,288 / 24,576
+ / 36,864 / 44,352 / 8,192 B); existing 21 `.obu` + 10 raws byte-identical.
+ Next: P4-3 tail recursive partition tree for sub-32-px edges (SPLIT at
+ has_rows/has_cols false to 16x16 leaves; gathered 2-symbol aliases;
+ filter-intra flag <= 32x32; TX_16X16 luma / TX_8X8 chroma; chroma 8x8
+ prediction at 4:2:0; edge-NA clamp) -> 176x144 and 1280x720 frames; then
+ verbatim `write_modes_b`/`write_modes_sb`/`ec_update_neighbors`/
+ `set_mi_row_col` if required; P4-3b full-RD carried-state emission;
+ P4-4 tiles; P4-6 multi-frame; P4-9/P4-10/P4-12.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -1425,6 +1503,55 @@ above, not zeros).
  pinned D1 mono artifacts stay byte-identical (zero-invention oracle 21/21).
  Next: P4-2/P4-3 consume the generic header surface; lossless P4-9 and HBD
  P4-10 remain open.
+
+ P4-2 (`b13fa88`, 2026-12-18 05:11:30 -0500) adds the level derivation to
+ l7: `HdrBitstreamLevel` (`header_symbols.h:572`) + `HdrLevelScs` carrier
+ (`:576`, `HD_MAX_NUM_OPERATING_POINTS 32` `:571`; reference field names
+ `static_config.level`, `seq_header.max_frame_width/height`,
+ `operating_point[i].seq_tier`, `frame_rate`, `level[i]`) and the verbatim
+ port of `does_level_match` (`header_symbols.cpp:1358`; `entropy_coding.c:
+ 101-109`, 9 nb) + `set_bitstream_level_tier` (`:1373`; `:111-234`, 123 nb;
+ 132 nb reference body with citation comments): explicit
+ `static_config.level` override (`:1380-1382`), ordered chain 2.0..6.2
+ (`:1383-1491`), `{9, 3}` fallback (`:1379`), 32-operating-point main-tier
+ loop (`:1492-1495`; `seq_tier = 0`). `writeSequenceHeaderObu` only emits
+ the derived `level_major`/`level_minor`/`seq_tier` (`:1512`, `:1521-1523`;
+ the tier bit is written when major > 3). +181 non-blank source (cpp 142
+ added / 3 deleted + h 39 added / 2 deleted); `golden_p4lvl` 52 rows /
+ 2,462 B is the compiled-SVT oracle; `golden_p4hdr` gains a 13th cell
+ (1280x720 SPS, seq_level_idx 8, tier 0; 13 rows / 1,261 B). New l7 test
+ `src/l7_entropy/tests/test_p4_2_level.cpp` (141 lines / 132 nb; 3 cases /
+ 539 assertions: oracle replay `:52`, `doesLevelMatch` boundary grid `:94`,
+ explicit override `:115`; CMakeLists +3/-1); l7 108/108 / 98,240 (was 105
+ / 97,701; +3 / +539; live re-run at this docs pass: 108/108 / 98,240,
+ P4-2 filter 3/3 / 539). Mutations M1 (4.1 fps 60.0 -> 59.0) and M2
+ (`level_minor + 1`) are in the l8/README sections; named deviations:
+ tier always 0, `{9, 3}` -> 31 only via the pure function, 1280x720
+ artifact has a 64x64 coded frame. `StreamConfig.frameRate` + `level`
+ replace `levelMajor`/`levelMinor` on the l8 side (below); the P4-1
+ zero-invention oracle feeds the parsed level back explicitly and keeps
+ 21/21 artifacts byte-identical.
+
+ P4-3 (`4d79008`, 2026-12-18 05:31:13 -0500) adds the trailing
+ `plane_mi_cols`/`plane_mi_rows` clamp to `writeBlockCoeffs` /
+ `readBlockCoeffs` (`entropy.h:854-859`, `:862-867`; comment `:847-853`;
+ `entropy.cpp:2533-2542` write, `:2573-2580` read; +32 nb = cpp 22 added /
+ 4 deleted + h 10 added / 2 deleted). The reference `get_txb_ctx` clamp
+ (`entropy_coding.c:258-261`) limits the context sweep to
+ `MIN(tx_unit, plane_mi_dims - mi_origin)` on partial edge blocks; the NA
+ update keeps the full TU extent (`:596-603`, port `:2551-2562` and
+ `:2589-2594`). Default 0 = unclamped (pre-P4-3 behavior), so every
+ existing caller/artifact is byte-identical; the generic all-NONE keyframe
+ walk passes the luma (`W/4 x H/4`) and chroma (`W/8 x H/8`) mi dims.
+ Named limitation: no compiled-SVT `write_modes_b`/`write_modes_sb`
+ symbol-stream oracle and the verbatim bodies did NOT land; the l6/l7
+ read-back + `ecFrameCdfsEqual` + ffmpeg/libaom decode-and-recon equality
+ is the oracle (M1c, +4 mi units on the write clamp, dies on the 176x168
+ edge cell: decode `diff=15103 first=11392`, l6 7,821 failed of 66,777).
+ l7 count unchanged at 108/108 / 98,240; l6 pipeline 428/428 / 634,023
+ (commit-message). Next: P4-3 tail recursive partition tree (sub-32-px
+ edges), P4-3b full-RD carried-state emission, P4-4/P4-6; lossless P4-9
+ and HBD P4-10 remain open; P4-12 RC not started.
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -1770,6 +1897,56 @@ the committed gate (see `docs/bitstream.md` for the narrative):
  source/test change in P4-8 or P4-11. Next: P4-2 adds level plumbing (the
  level fields are already wired in `buildSeqHeader`); P4-3 feeds per-frame
  tile bytes; P4-4 extends tile info/prefixes; P4-6 uses the N-frame layout.
+
+ P4-2 (`b13fa88`, 2026-12-18 05:11:30 -0500) lands the level plumbing and
+ the 13-row `golden_p4hdr`: `StreamConfig.levelMajor`/`levelMinor` are
+ replaced by the reference inputs `frameRate` (`stream_writer.h:65`) +
+ `level` (`:66`; `static_config.level` encoding: 0 = derive, 20..63 =
+ major*10+minor). `validateStream` (`stream_writer.cpp:46`) refuses a
+ nonzero level outside major 2..6 / minor 0..3 (`:64-68`) and
+ non-positive or non-finite fps (`:69`; `> 1.0e9` refused). `buildSeqHeader`
+ (`:114`) fills the `HdrLevelScs` carrier from `cfg.maxWidth`/`maxHeight`/
+ `frameRate`/`level` and calls `entropy::setBitstreamLevelTier`, then
+ writes `HdrSeqHeader.level_major`/`level_minor`/`seq_tier`
+ (`:169-180`). Because `level` is now derived, the P4-1 zero-invention
+ oracle feeds the parsed level back explicitly (`test_p4_1_header_config.
+ cpp:171`), so 21/21 SPS OBUs and 21/21 full streams stay byte-identical
+ (the oracle still rejects a tier bit: no committed artifact has major >
+ 3). `golden_p4hdr` gains the 13th cell `kf_sps720p_64x64_q100`
+ (`composition.c:8622-8625`; SPS max 1280x720, seq_level_idx 8, tier 0,
+ coded 64x64 fso=1) -> `expected_p4hdr.txt` 12 -> 13 rows / 1,155 ->
+ 1,261 B / sha256 `1AC9FC80...0C677A` (first 12 rows byte-identical).
+ New l8 test `src/l8_bitstream/tests/test_p4_2_level.cpp` (176 lines /
+ 167 nb; 2 cases / 47 assertions live - the P4-2 message's "51" is the net
+ l8 delta incl. +4 from the 13th P4-1 cell: `buildSeqHeader` derivation `:43` -
+ 64x64 -> 2.0, 1280x720@30 -> 3.1, @60 -> 4.0, auto @60 == explicit 40
+ bytes, 1920x1080@30 -> 4.0, 4096x2176@30/60/120 -> 5.0/5.1/5.2, explicit
+ 20/40/62/63 - and refusals `:136`: level 10/24/70, fps 0/-30/NaN;
+ CMakeLists +2/-1); `test_p4_1_header_config.cpp` gains the 13th cell
+ (`:506`) and now has 6 cases / 481 assertions (was 477; +4; live re-run
+ at this docs pass: 6/6 / 481). RED: C2039 `level` (`test_p4_1_header_
+ config.cpp:173`) + C2039 `frameRate` (l8 P4-2 `:36`); M2
+ (`level_minor + 1`) -> 2 cases / 0 passed / 2 failed, 47 asserts / 35
+ passed / 12 failed (explicit 63 minor 4 == 3; default 64x64 minor 1 ==
+ 0). GREEN l8: 51/51 / 7,774 (was 49 / 7,723; +2 cases, +47 assertions for
+ P4-2 plus +4 for the 13th cell; live re-run at this docs pass: 51/51 /
+ 7,774, P4-2 filter 2/2 / 47, P4-1 filter 6/6 / 481). New artifact
+ `structural_keyframe_sps720p.obu` 169 B sha `B8B6FA94...B44946F8`; ffprobe
+ `level=8`; ffmpeg 8.0.1 libdav1d + libaom 6,144 B F0 0 differing vs CS4
+ recon; CLI `--sps-max 1280x720 --level 40 --recon` byte-identical.
+
+ P4-3 (`4d79008`, 2026-12-18 05:31:13 -0500) changes NO l8 source or test:
+ it adds five `.obu` + five recon raws under
+ `src/l8_bitstream/tests/goldens/` (the 64x64 keyframes + old raws stay
+ byte-identical; total 27 `.obu` + 15 raws), and the matrix decodes the new
+ geometries through `verify_stream` (B-09..B-13). `buildSeqHeader`'s level
+ derivation is reused unchanged by the new generic keyframe walk through
+ `Av1GpuCfg.level`/`max_width`/`max_height` (`StreamConfig.frameRate` from
+ `fps_num`/`fps_den`). Matrix doc at `4d79008`: 66 lines / 56 nb / 12,955 B
+ sha `A3A5B4FE...F547`; `tools/conformance_matrix.ps1` 379 / 362 / 22,965 B
+ sha `C0B71657...0FEECB` (P4-2 +30/-3 lines, P4-3 +25/-5; B-07/B-08
+ `:258-282`, B-09..B-13 `:284-296`). Next: P4-3 tail tile bytes/recursive
+ partition tree (l6/l20), P4-4 tile info/prefixes, P4-6 N-frame layout.
 
  M1-a4a/a4b/a4c (2026-12-17) added the multi-frame inter container path:
  `writeSequenceHeaderObuV3` takes `stillPicture` (0 = the 11-byte
@@ -3533,6 +3710,91 @@ P4-11 tools/docs only. Next: P4-2 level hook in `Av1GpuCfg`; P4-3 swaps the
 walks behind the same session; P4-6 frame loop/slot table/RPS; P4-11 matrix
 cells; P4-12 crf/bitrate.
 
+### P4-2 and P4-3 updates to l20_api + tools/cli (`4d79008`, 2026-12-18)
+
+P4-2 (`b13fa88`) adds the level/geometry input surface and P4-3 (`4d79008`)
+adds the generic keyframe walk behind it. The P4-8 section above stays the
+P4-8 baseline (64x64-only); at `4d79008` the C ABI remains a single-frame
+keyframe session at version `0.4.0`, now with two keyframe paths:
+
+- `Av1GpuCfg` additive tail (P4-2 + P4-3; `av1_gpu_enc.h:66-74`): `level`
+  (`static_config.level` encoding: 0 = derive, 20..63 = major*10+minor),
+  `max_width`, `max_height` (0 = frame dims; larger = SPS max with
+  `frame_size_override_flag = 1`). Additive over the FFmpeg target sketch
+  and source-compatible, not binary-compatible with a pre-P4-2 caller; the
+  ABI version string stays `0.4.0`. `create` refusals (`av1_gpu_enc.cpp`):
+  level outside 20..63 with major 2..6 / minor 0..3 (`:334-345`);
+  negative max dims (`:346-348`); max dims below width/height (`:350-356`);
+  max dims above 4096 or over the single-tile area (`:357-366`); plus the
+  P4-8 refusals (bit depth 8 only, chroma 420/mono, qp 1..255 with qp 0 =
+  P4-9, bitrate/crf = P4-12, preset = P4-6, gop > 1 = P4-6,
+  negative fps). `--sps-max 32x32` on a 64x64 frame is refused (`mw <
+  width`); `--level 99` is refused (CLI maps create failure to exit 4).
+- P4-2 64x64 paths: `runKeyframe420` (`av1_gpu_enc.cpp:100-160`) and
+  `runKeyframeMono` (`:162-201`) pass
+  `sc.maxWidth`/`sc.maxHeight` (from cfg or 64), `sc.frameRate` =
+  `fps_num/fps_den`, `sc.level` = cfg.level (`:129-137`, `:177-185`). No
+  other change to the pinned 64x64 walks; all committed 64x64 artifacts
+  and CLI gates stay byte-identical (P4-2's new artifact is the same CS4
+  64x64 tile with a 1280x720 SPS / level 4.0).
+- P4-3 generic walk: `genericGeometrySupported(w, h, reason)`
+  (`av1_gpu_enc.cpp:71-98`): W/H multiples of 8 (`:72-76`), max(W,H) <=
+  256 (`:77-81`; `DcSignLevelCoeffNa` above/left hold 64 mi units),
+  `has_rows = mi_row + 8 < miRows` AND `has_cols = mi_col + 8 < miCols`
+  for every SB root (`:82-96`): a partial edge SB with >= 32 px remaining
+  (176x168: 48 cols / 40 rows) codes a full 64x64 leaf; < 32 px remaining
+  (176x144 bottom row 16 px; 1280x720 frame 16 px) forces a partition
+  split and is refused with the named reason. 64x64 is always accepted:
+  `create` gates the generic surface only when `!isPinned64` (`:296-305`);
+  `send_frame` routes `pinned ? runKeyframe420/Mono : runKeyframeGrid`
+  (`:421-429`); `runKeyframeGrid` (`:205-275`) wraps the planes, runs
+  `pipeline::encodeFrameKeyframeGridQ`, builds `StreamConfig` (width/
+  height = W/H; maxWidth/Height from cfg or W/H; stillPicture 1;
+  monochrome; frameRate; level), emits through `bitstream::assembleStream`
+  (P4-1 generic writer, one tile), and stores real W/H recon dims.
+  `av1_gpu_enc_recon` returns the real `cfg.width`/`cfg.height` (`:453-472`),
+  so a 176x168 grid session reports 176x168 (ABI test `test_cli.cpp:757-794`).
+- `tools/cli/cli_main.cpp` (+42/-1 lines P4-2, +9/-4 P4-3): `--level N`
+  (`parseLevel` `:65-72`; `0..63`), `--sps-max WxH` (`parseMaxDims`
+  `:76-85`; lowercase `x` separator), usage/version text (`:90-98`,
+  `:135-137`); CLI passes the y4m `F` field into `fps_num`/`fps_den`, so
+  `--level` is optional and the auto derivation follows the source frame
+  rate (1280x720@30 -> 3.1; the committed level-4.0 artifact uses
+  `--sps-max 1280x720 --level 40`). The CLI accepts the same generic
+  keyframe geometries as the ABI and refuses the same ones with exit 4
+  (130x128, 1280x720 frame, 176x144; plus `--level 99`,
+  `--sps-max 32x32` on 64x64). Usage text notes "64x64 decision walk or the
+  generic all-NONE keyframe walk: multiples of 8, max 256".
+- `tools/cli/tests/test_cli.cpp` at `4d79008`: 908 lines / 869 nb / 40,921 B
+  (P4-2 +86/-0 lines / +81 nb; P4-3 +144/-3 lines / +142 added nb, -3
+  deleted; the P4-3 message's "+144 nb" is the added-line count). 10 cases
+  / 35,195 assertions (8 P4-8 cases + P4-2 case `:649-711` + P4-3 case
+  `:713-795`; boot case included): P4-2 CLI/ABI `--sps-max 1280x720
+  --level 40` == `structural_keyframe_sps720p.obu` byte-for-byte, recon
+  6,144 B, auto (no `--level`) differs, ABI same bytes, bad
+  `--level`/`--sps-max` refusals `:816-832`; P4-3 five geometries CLI +
+  ABI artifact/recon byte-identical, ABI 176x168 recon dims, geometry
+  refusals `:861-885`.
+- Gates at `4d79008`: CLI 1280x720-SPS artifact 169 B ==
+  `structural_keyframe_sps720p.obu`; P4-3 `.obu`/recon pairs byte-identical
+  to the five committed grid artifacts/raws; matrix B-07..B-13 decode
+  under ffmpeg 8.0.1 libdav1d + libaom-av1, 0 differing; `cli` 10/10 /
+  35,195 (commit-message; Lead ran `ctest -R cli|l7_entropy|l8_bitstream`
+  3/3 at `4d79008`). Test scratch stays `build/cli_test_tmp`.
+- Deviations / limits at `4d79008`: single-frame keyframe only (no inter
+  in the CLI, multi-frame P4-6); no tiles (P4-4); qp 0 refused (P4-9);
+  10-bit refused (P4-10); bitrate/crf/preset refused (P4-12/P4-6); 4:2:0
+  and mono only; `--sps-max` limited to the single-tile surface (<= 4096
+  and max tile area); qindex 1..255 accepted, only q100 decode-gated; new
+  geometries `.obu` decode-gated only (`.ivf` carries the same TU but no
+  new-geometry IVF matrix row); C ABI host planes only (no CUDA/hwcontext
+  yet); `Av1GpuCfg` additive tail fields, ABI string `0.4.0`.
+  `av1_gpu_enc.h:57` still says "P4-8 keyframe walk: 64x64 only" (stale;
+  the file header `:9-27` and `create`/`send_frame` describe the P4-3
+  geometry surface; recorded, not edited). Next: P4-3 tail recursive
+  partition tree -> 176x144/1280x720 full frames; P4-3b full-RD
+  carried-state emission; P4-4 tiles; P4-6 multi-frame; P4-9/P4-10/P4-12.
+
 ## The frame encode flow (encodeFrameAuto16x16, step by step)
 
 1. Raster-iterate the 16x16 grid. For each block:
@@ -4036,8 +4298,56 @@ hand-traces:
    `E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA` diff
    0; 21 `.obu` + 10 recon raws byte-identical (F2 323 B sha
    `5D47245B...36D013EE`). Note: the P4-1 commit message and design note
-   say `expected_p4hdr.txt` is 1,143 B; the blob at `56afbc2` and `4ccbca6`
-   is 1,155 B (measured; live binary reproduces 1,155 B).
+    say `expected_p4hdr.txt` is 1,143 B; the blob at `56afbc2` and `4ccbca6`
+    is 1,155 B (measured; live binary reproduces 1,155 B).
+
+   At `4d79008` (P4-2 `b13fa88` + P4-3 `4d79008`; the P4-1 paragraph above
+   stays anchored at `4ccbca6`): `golden_p4hdr` gains the 13th cell
+   `kf_sps720p_64x64_q100` (SPS max 1280x720, `seq_level_idx` 8 = level
+   4.0, tier 0, 64x64 coded frame fso=1): `expected_p4hdr.txt` 12 -> 13
+   rows / 1,155 -> 1,261 B / sha256
+   `1AC9FC800A1007608E6956A28332138C9B9106389759FBEE0D23AFA9050C677A`, first
+   12 rows byte-identical. `SvtdP4Cell` gains `seq_level_idx`/`seq_tier`
+   (`composition.c:8400-8403`), `svtd_p4_sps_payload` writes the 5-bit
+   level and the tier bit when major > 3 (`:8428-8431`), the walk spans
+   `:8389-8648` (`svtd_p4_drive` `:8582`, 13 cells `:8597-8626`; 13th
+   `:8622-8625`); `main_p4hdr.c` unchanged (23 / 22 / 1,121 B); replay
+   case at `test_p4_1_header_config.cpp:899` (6 cases / 481 assertions;
+   live re-run at this docs pass: 6/6 / 481). Live re-run of
+   `golden_p4hdr` at this docs pass -> 1,261 B / 13 rows / same sha256 /
+   diff 0. Guards at `4d79008`: six golden oracles diff 0 (main GATE 442 /
+   920,805 B; rdo 6,615 / 672,981 B; p2search 665 / 60,034 B; p3rd 1,154 /
+   118,071 B; p4hdr 13 / 1,261 B; p4lvl 52 / 2,462 B); 27 `.obu` + 15 raws
+   clean.
+10. `golden_p4lvl.exe` (G-P4LVL, P4-2 `b13fa88`, 2026-12-18) dumps the 52
+    level-derivation rows from the compiled-SVT extracts; its output is
+    diffed against `expected_p4lvl.txt` (52 rows / 2,462 B ASCII+LF at
+    `4d79008`, sha256
+    `5C28162407E32E38D22392150653FCD4B75AAFE9F42433315688958163A75E15`;
+    separate from the main GATE, G2, G4, P3RD and P4HDR). The target is
+    `main_p4lvl.c` (116 lines / 112 non-blank / 5,323 B; `#include
+    "svt_p4lvl_gen.c"`; 52-row table `:30-85`; row emit `:87-115`); the
+    extracts are `svt_p4lvl_gen.c` (148 / 144 / 6,706 B) generated VERBATIM
+    by `extract_p4lvl.ps1` (77 / 67 / 3,479 B) from `entropy_coding.c:
+    101-109` (`does_level_match`) and `:111-234` (`set_bitstream_level_tier`)
+    with the minimal carriers in `p4lvl_shims.h` (49 / 42 / 1,734 B); no
+    textual substitution. Row layout `<id> <maxW> <maxH> <fps>
+    <explicitLevel> <major> <minor> <tier> <op>`, where `explicitLevel` is
+    the reference `static_config.level` encoding (0 = derive, 20..63 =
+    major*10+minor) and `op` = number of the 32 operating points that
+    received the identical `{level, tier}` (32). The 52 rows cover the
+    chain 2.0..6.2, luma-pel / dim-mult / display-rate boundaries, `{9, 3}`
+    -> seq_level_idx 31 (8192x4352@121) and explicit
+    20/23/30/33/40/41/43/50/53/60/62/63 overrides (full table in
+    `tools/golden_gen/README.md` P4-2 and `docs/provenance.md`). Replayed
+    against the l7 port by `src/l7_entropy/tests/test_p4_2_level.cpp`
+    (3 cases / 539 assertions; `:52`, `:94`, `:115`) and against the l8
+    generic writer's SPS level bits by
+    `src/l8_bitstream/tests/test_p4_2_level.cpp` (2 cases / 47 assertions
+    live; the message's "51" is the net l8 delta incl. +4 from the 13th
+    P4-1 cell; `:43`, `:136`). Live re-run at this docs pass: 2,462 B / 52 rows / same
+    sha256 / diff 0. Separate from the main GATE (expected_primitives.txt
+    stays 442 lines / 920,805 B).
 
 ## Test suite map
 
@@ -4047,9 +4357,11 @@ l9_analysis, l10_filters, l11_resize, l12_convolve, l13_palette,
 l14_utility, l15_rc, l16_rdo, l17_inter, l18_picmgmt, l19_encoder, cli), each
 with a "test runner boots" guard plus real test files. The M1 seam added
 target #20, l19_encoder; P4-8 added target #21, `cli` (`tools/cli`,
-`av1_cli_tests`, 8 cases / 1,916 assertions; a 0.05 s target). ctest 21/21
-passed in 379.86 s at `4ccbca6` (2026-12-18, P4-11; 379.94 s at `58afb59`
-P4-8; 377.67 s at `56afbc2` P4-1; earlier ctest 20/20 passed in 373.69 s at `e75d75b`
+`av1_cli_tests`, 8 cases / 1,916 assertions at P4-8; 9 / 2,283 at P4-2;
+10 / 35,195 at P4-3; a 0.05 s target). ctest 21/21 passed in 385.02 s at
+`4d79008` (2026-12-18, P4-3; 386.87 s at `b13fa88` P4-2; 379.86 s at
+`4ccbca6` P4-11; 379.94 s at `58afb59` P4-8; 377.67 s at `56afbc2` P4-1;
+earlier ctest 20/20 passed in 373.69 s at `e75d75b`
   (2026-12-17, P2-15b; 376.53 s at `016b5d7` P3-9b; 376.43 s at `8a5fcc3` P3-10; 375.19 s at `66765be` P3-9a; 375.71 s at `7fc81f1` P3-8a; 375.93 s at `fae3c5d`
 P3-7b; 388.93 s at `5d2778d` P3-5; 376.34 s at `2ef76a3`
 P3-4; 375.64 s at `ecbf2b6` P3-3; 377.99 s at `e65830b` P3-2b; 382.98 s
@@ -4525,6 +4837,97 @@ landed; still 64x64-only single-frame keyframe CLI/ABI; next P4-2 level
 derivation -> P4-3 generic SB walk + A5 emitters -> P4-3b full-RD
 carried-state emission -> P4-4 -> P4-6 -> P4-9/P4-10/P4-12 -> P5 -> P6 ->
 P7.
+
+The P4-2/P4-3 docs pass (code at `4d79008`; working tree at the pass had
+concurrent P4-3-tail/P4-3b edits in `src/l6_pipeline/{pipeline.{h,cpp},
+tests/test_p4_3_keyframe_grid.cpp}`, `src/l7_entropy/entropy.{h,cpp}`,
+`src/l20_api/av1_gpu_enc.cpp`, `tools/cli/{cli_main.cpp,tests/test_cli.cpp}`,
+`tools/conformance_matrix.ps1` and new untracked 176x144/1280x720 golden
+binaries, plus the design doc, so every anchor here is the `git show
+4d79008:<file>` blob and the build-tree `l6_pipeline` exe, rebuilt at 05:41
+from that WIP tree, is not a `4d79008` oracle; the 27 `.obu` + 15 raws count
+is the `4d79008` committed set, not the working tree's extra untracked
+files). Verified
+against the `4d79008` blobs: six golden oracles - main GATE 442 lines /
+920,805 B sha256
+8F022E8299AD00F188E6A7AE0E607AE0D27355380EB7E7C7D11D872380AB7C2B;
+`expected_rdo.txt` 6,615 lines / 672,981 B sha256
+5389768533934BAA9A31CEF225807F6EC9A1C3E4B4824BED3A045236803FDF0F;
+`expected_p2search.txt` 665 rows / 60,034 B sha256
+1873FD26B4A90286FA4146E92F963B81411E8A8A3E9D8F6FE920E5AB72025959;
+`expected_p3rd.txt` 1,154 rows / 118,071 B sha256
+E8D2572B8701B31286A978114BF90B75C4A48CE1938BFEC7AF2583B81BC510DA;
+`expected_p4hdr.txt` 13 rows / 1,261 B sha256
+1AC9FC800A1007608E6956A28332138C9B9106389759FBEE0D23AFA9050C677A;
+`expected_p4lvl.txt` 52 rows / 2,462 B sha256
+5C28162407E32E38D22392150653FCD4B75AAFE9F42433315688958163A75E15. 27 `.obu`
++ 15 recon raws at `4d79008` (P4-2 +1 `.obu` 169 B sha
+B8B6FA94...B44946F8; P4-3 +5 `.obu` + 5 raws; old 21 `.obu` + 10 raws
+byte-identical; `git diff 4ccbca6 4d79008 -- ...
+src/l8_bitstream/tests/goldens` = 11 added binaries). Matrix script 379
+lines / 362 non-blank / 22,965 B sha
+C0B716578BCE23D836447571286E68CE71B935FEBAF54DC0627812770F0FEECB; matrix
+doc 66 lines / 56 non-blank / 12,955 B sha
+A3A5B4FE9986DDF4262FE83EA4A47C6933D0359229AB9AF390E9553F1F1BF547; design
+doc 1,511 lines / 1,381 non-blank / 128,079 B (1,216 / 1,101 / 109,468 at
+`4ccbca6`; P4-2 +118 lines, P4-3 +177 lines). Live runs at this docs pass:
+`golden_p4hdr` -> 1,261 B / 13 rows / same sha256 / diff 0;
+`golden_p4lvl` -> 2,462 B / 52 rows / same sha256 / diff 0; `l7_entropy`
+108/108 / 98,240 (P4-2 filter 3/3 / 539); `l8_bitstream` 51/51 / 7,774 (P4-2
+filter 2/2 / 47; P4-1 filter 6/6 / 481). Not re-run at this docs pass: full
+ctest (commit-message 21/21 @ 385.02 s at `4d79008`; 386.87 s at `b13fa88`;
+Lead ran `ctest -R cli|l7_entropy|l8_bitstream` 3/3 at `4d79008`); the
+`l6_pipeline` full exe (commit-message 428/428 / 634,023; build-tree exe was
+concurrent WIP); `cli` 10/10 / 35,195 (commit-message); the 37-row matrix
+(Lead re-ran PASS 37 at `4d79008`; a non-`-NoWrite` run would rewrite the
+generated doc); the 5 new + 21 old decode gates (commit-message/Lead
+measured).
+
+Counts (measured against the blobs; anchored at `4d79008` unless stated):
+P4-2 `b13fa88` 25 files +1,348/-33; non-test src added 302 nb (l7 181 =
+142 cpp + 39 h; l8 31 = 20 + 11; l20 50 = 42 + 8; cli 40); test/tools/
+generator added non-blank: l7 test 132, l8 test 167, `test_p4_1` +18,
+`test_cli` +81, matrix +28, `main_p4lvl` 112, `p4lvl_shims` 42, extract 67,
+`svt_p4lvl_gen` 144, `expected_p4lvl` 52, composition +13, `expected_p4hdr`
++1, CMake `golden_gen` +6 / l7 +3 / l8 +2 (868 total; docs not counted);
+`golden_p4hdr` 12 -> 13 rows / 1,155 -> 1,261 B;
+`golden_p4lvl` 52 rows / 2,462 B new. P4-3 `4d79008` 23 files +1,001/-39;
+non-test src added 412 nb (l6 221 = 198 cpp + 23 h; l7 32 = 22 + 10; l20 150
+= 135 + 15; cli 9); l6 test 217 nb, `test_cli` +142 added / -3 deleted nb
+(numstat +144/-3 lines; the P4-3 message's "+144 nb" is the added-line
+count), matrix +23/-5; 5 `.obu` + 5 raws new. Cumulative P4 non-test src
+added 2,246 nb (490 + 1,042 + 302 + 412; P4-11 tools/docs only). P4-2
+message/design's `golden_p4hdr` 13 rows / 1,261 B and `golden_p4lvl` 52
+rows / 2,462 B match the blobs and live binaries; the P4-2 design's
+"16384/16385 in the direct matcher" is in the l7 test (`:111-112`), not in
+the 52 golden rows; rows 38-39 (`auto_6144x3456_30_6_0`,
+`auto_6150x3456_30_6_0`) are present in the blob but not named in the
+message/design. The P4-2 message's "l8 test_p4_2_level.cpp (2 cases / 51
+assertions)" is the net l8 delta: live `-tc=*P4-2*` is 2 cases / 47
+assertions and `-tc=*P4-1*` is 6 cases / 481 assertions (+4 for the 13th
+cell); 7,246 (other 45 cases) + 47 + 481 = 7,774 = the l8 full count. `tools/conformance_matrix.ps1` grew 332 -> 379 lines (319
+-> 362 nb, 19,678 -> 22,965 B) across P4-2 (+30/-3) and P4-3 (+25/-5); the
+P4-11 "318 nb / 19,590 B" note was already superseded for `4ccbca6`.
+`tools/verify_stream.ps1` is unchanged (196 / 190 / 9,222 B). Discrepancy:
+`src/l20_api/include/cusv1/av1_gpu_enc.h:57` still says "coded dimensions;
+P4-8 keyframe walk: 64x64 only" while the file header `:9-27` and
+`create`/`send_frame` implement the P4-3 generic geometry surface; recorded,
+not edited. P4-1 anchors shift at `4d79008`:
+`test_p4_1_header_config.cpp` zero-invention `:758` -> `:771`, replay `:886`
+-> `:899` (REQUIRE `:901`), cell table gains `:506`; `composition.c` walk
+`:8389-8636` / 12 cells -> `:8389-8648` / 13 cells; the P4-1 paragraphs
+above stay `4ccbca6` anchors. Scope at `4d79008`: P4-1/P4-8/P4-11/P4-2/P4-3
+landed; single-frame keyframe-only CLI/ABI (`cli` 10 cases); 64x64 keeps
+the pinned decision walks and other supported geometries (multiples of 8,
+max 256, every SB root has_rows && has_cols) run the generic all-NONE
+64x64-leaf SB-grid walk (DC_PRED luma+UV, skip=0 real residual, TX_64X64
+luma + TX_32X32 chroma, 4:2:0/mono, q 1..255, q100 decode-gated); level
+derivation through `--level`/`--sps-max` (tier always 0; `{9, 3}` pure
+oracle only); 27 `.obu` + 15 raws; matrix 37; no inter in the CLI, no
+multi-frame, no tiles, no full-RD carried-state emission, no lossless /
+10-bit / rate control. Next: P4-3 tail recursive partition tree (< 32-px
+edges -> 176x144, 1280x720 full frames) -> P4-3b full-RD carried-state
+emission -> P4-4 -> P4-6 -> P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
 
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
