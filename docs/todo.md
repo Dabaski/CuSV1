@@ -8670,6 +8670,83 @@ the three new gate lines only); coverage unchanged at 75.4% / 112,913
   0 refused; P4-10 10-bit refused; P4-12 rate control refused. NEXT: P4-3
   tail (in flight) -> P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/
   P4-12 -> P5 -> P6 -> P7.
+  P4-3 tail fbd3866 LANDED 2026-12-18: recursive keyframe partition tree +
+  176x144 / 1280x720 artifacts, full-frame partition context, decode gates;
+  15 files, +1,121/-399. Forced recursive tree in encodeFrameKeyframeGridQ:
+  64x64 NONE iff has_rows&&has_cols else SPLIT (gathered 2-symbol alias for
+  one-false flag; SPLIT=1; both false forced symbol-less); 32x32 SPLIT
+  always; 16x16 NONE full 10-symbol CDF; 64 leaf unchanged; 16 leaf =
+  [skip=0][kf DC][uv DC cfl=1][filter_intra flag 0][TX_16X16 luma][U,V
+  TX_8X8]. Full-frame partition context: new updatePartitionContextFull
+  (direct per-mi left[mi_row+i], reference ec_update_neighbors :4156-4179/
+  neighbor_arrays.h:194-200); old updatePartitionContext (&15 ring) kept for
+  pinned callers; real bug: 64x64 SPLIT below a split row needs the left
+  byte from the preceding 16x16 leaf. NA template: DcSignLevelCoeffNaT<N>;
+  DcSignLevelCoeffNa=<64> stays 128 B (fixed l19 stack overflow:
+  test_forced_inter_driver.cpp:410 SIGSEGV when the single struct grew to
+  1024 B); DcSignLevelCoeffNaWide=<1024> for the walk; write/readBlockCoeffs
+  templated with <64>/<1024> explicit instantiations in entropy.cpp.
+  Geometry: keyframeGridGeometryValid (multiples of 8, max 4096, reached
+  16x16 leaves full); admits 32x32/48x48/64x80/80x64/64x96/176x144/1280x720,
+  refuses 72x64/64x72; keyframeGridLeafCount; per-leaf DFS coeff/eob
+  indexing; genericGeometrySupported delegates; CLI/ABI refusals updated;
+  ABI 0.4.0. RECURSIVE read-back oracle replaces old flat readback: 7 cases
+  / 4,590 assertions (128x64,128x128; 176x168,192x128; 176x144 17 leaves;
+  1280x720 300 leaves; 80x64/64x96/32x32; 128x64 mono; 80x64 mono); compares
+  every coeff value via aggregate mismatch checks (lower assertion count
+  than old 66,777; coverage same). New artifacts (2 .obu + 2 raws; totals 29
+  .obu + 17 raws): 176x144 obu 7,315 B sha 193CE232...7145522C / recon
+  38,016 B sha 7B8A7EAD...79FDD090; 1280x720 obu 241,216 B sha
+  50668072...9FCE6377 / recon 1,382,400 B sha 456EBF84...F8EC4A88. ffmpeg
+  8.0.1 libdav1d AND -c:v libaom-av1: 176x144 38,016 B diff 0; 1280x720
+  1,382,400 B diff 0. CLI regenerates both byte-for-byte (also 176x144 via C
+  ABI). Matrix PASS 39 FAIL 0 SKIP 0 (A 21, B 15, C 3; new B-14
+  artifact_grid_176x144, B-15 artifact_grid_1280x720); matrix doc
+  regenerated (66 lines / 12,955 B at fbd3866); matrix script 379 lines /
+  362 nb / 22,965 B. NB: non-test src +587 added / -256 superseded (net
+  +331): l6 494 + l7 71 + l20 13 + cli 9; tests/tools test_p4_3 +251/-96;
+  test_cli +42/-32; matrix ps1 +11/-8; matrix doc +9/-7; cumulative P4
+  non-test src added 2,246 + 587 = 2,833 nb. RED: compile C2039
+  'keyframeGridGeometryValid'/'keyframeGridLeafCount' not members of
+  pipeline; updated reader vs old all-NONE encoder on 176x144 read alias
+  0->HORZ instead of SPLIT + old pAbove[64] walk SIGSEGV on 1280x720; real
+  decoders with &15 context clamp: 176x144 libdav1d diff=3439 first=22560
+  (row128,x32), libaom 'Corrupt frame detected / Failed to decode tile
+  data' 0 B; 1280x720 libdav1d diff=29798 first=901152 (row704,x32), libaom
+  0 B; CLI gate REQUIRE(readFile(...176x144.obu)) absent 32,298->32,299.
+  MUTATIONS (clean rebuild each): M1 alias->0: l6 4/7 passed (3 failed, 69
+  asserts), CLI P4-3 29,709/30,625 (916 failed), obu 7,315, dav1d diff=4210
+  first=22528; M2 no edge split: l6 3/7, 861 failed, CLI 23,299/23,300, obu
+  9,007, diff=4206 first=22528; M3 &15 clamp: l6 stays green, CLI
+  23,299/23,300 (artifact 7,316 vs 7,315), diff=3439 first=22560; M4 64-edge
+  pred clamp: l6 stays green, CLI 12,900/12,901 (176x168 mismatch first),
+  obu 7,316, diff=3734 first=11392. GREEN: l6 pipeline 432/432 / 571,836
+  (P4-3 7/4,590); l7 108/108 / 98,240; l8 51/51 / 7,774; cli 10/10 /
+  281,462; l19 28/28 / 84,029; full ctest 21/21 @ 377.44 s. GATE 920,805/
+  442 diff 0; golden_rdo 672,981/6,615; p2search 60,034/665; p3rd
+  118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52 all diff 0; 27 old .obu +
+  15 old raws unchanged. Lead-verified at fbd3866: six goldens diff 0; 29
+  .obu + 17 raws clean; ctest -R cli|l7_entropy|l8_bitstream 3/3; matrix
+  re-run PASS 39. P4-3b HANDOFF (not started; fresh full slice): requires
+  missing l7 writers txfm_partition_context/write_tx_size_vartx/
+  txfm_partition_update (entropy_coding.c:4486-4555) and tx-size symbol
+  chain write_selected_tx_size/av1_code_tx_size/code_tx_size/
+  get_tx_size_context (:4620-4750); inter frame headers must set
+  tx_mode_select=1 (TX_MODE_SELECT; header writers currently hardcode 0) and
+  write_modes_b only then emits tx-size symbols (:5369-5379); CDFs
+  txfm_partition_cdf/tx_size_cdf already exist in l7 inter_symbols; carried
+  state in ClBlk/inter_decision (P3-10): block_mi.skip, tx_depth,
+  tx_type[]/tx_type_uv, eob.y/u/v, y/u/v_has_coeff, cnt_nz_coeff,
+  coeff_tmp_y/u/v, recon_tmp_y/u/v; every chosen leaf of A..F2 has skip=0;
+  txDepth=1 on B leaf3, D leaves2/3, D2 leaves0/3, E 0..3, E2 0..3, F1
+  leaf3, F2 leaves1/3; A and C stay txDepth 0 -> emitting carried TX state
+  moves B/D/D2/E/E2/F1/F2 + recons (named re-baseline), updates dtrace9/l19/
+  CLI/matrix; 9 keyframes + structural_inter_64*.obu stay unchanged unless
+  forced path wired; emit per-TU chains over tx_blocks_per_depth with
+  carried eob/txType/coeffs and reconstruct from carried recon_tmp (never
+  re-quantize). P4-4 multi-tile + P4-6 F0 4-frame all-intra not reached.
+  NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
+  P6 -> P7.
 
 (7) GAP ITEMIZATION (2026-12-17, docs/gap_itemization_2026-12-17.md) - the
 18,241 "asserted" uncovered lines were itemized against the pinned reference

@@ -557,6 +557,22 @@ recorded in [campaign decomposition](campaign_100_decomposition.md),
   1280x720 full frames, P4-3b full-RD carried-state emission, P4-6
   multi-frame. P4-3 tail + P4-3b in flight; resume P4-3 tail -> P4-3b ->
   P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+  P4-3 tail fbd3866 landed 2026-12-18: recursive forced keyframe partition
+  tree + 176x144 / 1280x720 artifacts + full-frame partition context + decode
+  gates (+587 added/-256 superseded nb; cumulative P4 non-test src 2,833 nb).
+  64x64 NONE iff has_rows&&has_cols else SPLIT, 32x32 SPLIT, 16x16 NONE full
+  CDF; updatePartitionContextFull fixes &15 ring bug; DcSignLevelCoeffNaT<64>
+  /<1024>; keyframeGridGeometryValid (32x32/48x48/64x80/80x64/64x96/176x144/
+  1280x720, multiples of 8, max 4096); recursive read-back oracle 7/4,590.
+  New artifacts: 176x144 7,315 B + recon 38,016 B; 1280x720 241,216 B +
+  recon 1,382,400 B; 29 .obu + 17 raws; both decode libdav1d + libaom-av1
+  diff 0; CLI byte-for-byte; matrix PASS 39 (A21 B15 C3). RED compile C2039,
+  alias 0->HORZ, pAbove[64] SIGSEGV, &15 clamp diff 3439/22560 + libaom 0 B,
+  1280x720 diff 29798/901152; M1-M4 killed. GREEN l6 432/432 / 571,836, cli
+  10/10 / 281,462, l19 28/28 / 84,029, ctest 21/21 @ 377.44 s; six goldens
+  diff 0; 27 old .obu + 15 old raws unchanged. P4-3b (full-RD carried-state
+  emission) in flight; P4-4/P4-6 not reached. Resume P4-3b -> P4-4/P4-6 ->
+  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
   See
   [todo](todo.md) USER DIRECTION (2026-12-17) and
   [M1 a4 design](m1_a4_design_2026-12-17.md).

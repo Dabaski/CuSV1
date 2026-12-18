@@ -365,8 +365,9 @@ ceiling, not a working encoder.
 - **WIRED SHARE 44.2%** (49,240 / 111,418); **INDEPENDENCE 19 of 114** test
   files with a golden/committed oracle (mutation-audited 114/114; 52.5%
   estimated line-share independence as of the 2026-11-15 remediation).
-- **ctest: 21/21 passed, 0 failed, 385.02 s at P4-3 4d79008 (2026-12-18)**
-  (21/21 @ 386.87 s at P4-2 b13fa88; 21/21 @ 379.86 s at P4-11 4ccbca6;
+- **ctest: 21/21 passed, 0 failed, 377.44 s at P4-3 tail fbd3866 (2026-12-18)**
+  (21/21 @ 385.02 s at P4-3 4d79008; 21/21 @ 386.87 s at P4-2 b13fa88;
+  21/21 @ 379.86 s at P4-11 4ccbca6;
   21/21 @ 379.94 s at P4-8 58afb59; 20/20 @ 376.43 s at P3-10 8a5fcc3;
   20/20 @ 376.53 s at P3-9b 016b5d7;
   (measured 2026-12-17 at 8ffa80f: 382.98 s;
@@ -572,17 +573,65 @@ ceiling, not a working encoder.
   above/left 64 mi units must grow to 1024 for 4096-px rows); new
   geometries .obu decode-gated only; ABI 0.4.0; Av1GpuCfg tail fields
   additive; tier always 0; {9,3}->31 only via pure oracle; StreamConfig
-  frameRate+level replaces levelMajor/Minor. NEXT: P4-3 tail recursive
-  partition tree (sub-32-px edges -> 176x144/1280x720) -> P4-3b full-RD
-  carried-state emission (skip/TX/txType/EOB/coeff; named re-baseline where
-  full-RD chosen differs) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
+  frameRate+level replaces levelMajor/Minor. P4-3 tail fbd3866: recursive
+  forced keyframe partition tree + 176x144 / 1280x720 artifacts + full-frame
+  partition context + decode gates (15 files +1,121/-399; +587 added/-256
+  superseded nb; cumulative P4 2,833 nb): 64x64 NONE iff has_rows&&has_cols
+  else SPLIT (gathered 2-symbol alias one-false; SPLIT=1), 32x32 SPLIT,
+  16x16 NONE full 10-symbol CDF, 16 leaf [skip=0][kf DC][uv DC cfl=1]
+  [filter_intra flag 0][TX_16X16 luma][U,V TX_8X8]; updatePartitionContext
+  Full fixes the &15 ring bug (64x64 SPLIT below a split row needs the left
+  byte from the preceding 16x16 leaf; reference ec_update_neighbors
+  :4156-4179 / neighbor_arrays.h:194-200); DcSignLevelCoeffNaT<64> keeps
+  128 B (fixes l19 stack overflow at test_forced_inter_driver.cpp:410),
+  DcSignLevelCoeffNaWide<1024> for the walk; keyframeGridGeometryValid
+  admits 32x32/48x48/64x80/80x64/64x96/176x144/1280x720 (multiples of 8,
+  max 4096), refuses 72x64/64x72; recursive read-back oracle 7 cases /
+  4,590 assertions. New artifacts: 176x144 7,315 B sha 193CE232...7145522C
+  + recon 38,016 B sha 7B8A7EAD...79FDD090; 1280x720 241,216 B sha
+  50668072...9FCE6377 + recon 1,382,400 B sha 456EBF84...F8EC4A88; totals
+  29 .obu + 17 raws; both decode ffmpeg 8.0.1 libdav1d AND libaom-av1 diff
+  0; CLI regenerates both byte-for-byte; matrix PASS 39 FAIL 0 SKIP 0
+  (A21 B15 C3; new B-14 artifact_grid_176x144, B-15 artifact_grid_1280x720;
+  matrix doc 66 lines / 12,955 B; script 379 lines / 362 nb / 22,965 B).
+  RED: compile C2039 keyframeGridGeometryValid/keyframeGridLeafCount;
+  updated reader vs old all-NONE encoder on 176x144 read alias 0->HORZ
+  instead of SPLIT + old pAbove[64] SIGSEGV on 1280x720; &15 clamp real
+  decoders 176x144 libdav1d diff=3439 first=22560 (row128,x32), libaom
+  'Corrupt frame detected' 0 B; 1280x720 libdav1d diff=29798 first=901152
+  (row704,x32), libaom 0 B; CLI gate REQUIRE(readFile(...176x144.obu))
+  absent 32,298->32,299. Mutations M1 alias->0 (l6 3 failed/69 asserts,
+  CLI 916 failed, dav1d diff=4210 first=22528), M2 no edge split (l6 861
+  failed, obu 9,007, diff=4206 first=22528), M3 &15 clamp (l6 green, CLI
+  23,299/23,300, diff=3439 first=22560), M4 64-edge pred clamp (l6 green,
+  CLI 12,900/12,901, diff=3734 first=11392). GREEN l6 pipeline 432/432 /
+  571,836 (P4-3 7/4,590); l7 108/108 / 98,240; l8 51/51 / 7,774; cli 10/10
+  / 281,462; l19 28/28 / 84,029; ctest 21/21 @ 377.44 s; six goldens diff
+  0; 27 old .obu + 15 old raws unchanged. Lead-verified at fbd3866: six
+  goldens diff 0; 29 .obu + 17 raws clean; ctest -R cli|l7_entropy|
+  l8_bitstream 3/3; matrix re-run PASS 39. P4-3b handoff (not started):
+  needs l7 writers txfm_partition_context/write_tx_size_vartx/
+  txfm_partition_update (entropy_coding.c:4486-4555) + tx-size chain
+  (:4620-4750); inter header tx_mode_select=1 (hardcoded 0 now);
+  write_modes_b tx-size symbols only then (:5369-5379); CDFs txfm_partition_
+  cdf/tx_size_cdf exist; emit per-TU chains over tx_blocks_per_depth with
+  carried eob/txType/coeffs and recon from carried recon_tmp (never
+  re-quantize); dtrace9 facts: all chosen leaves skip=0; txDepth=1 on B
+  leaf3, D leaves2/3, D2 leaves0/3, E 0..3, E2 0..3, F1 leaf3, F2 leaves1/3;
+  A/C stay txDepth 0 -> emitting carried TX state moves B/D/D2/E/E2/F1/F2
+  + recons (named re-baseline), updates dtrace9/l19/CLI/matrix; 9 keyframes
+  + forced structural_inter_64* stay unchanged unless forced path wired.
+  NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 -> P5 ->
   P6 -> P7.
 - **Encoder state:** P4-8 (2026-12-18) landed the first end-to-end path
   (Av1GpuEnc C ABI + av1_gpu_cli); P4-3 extended it to a generic keyframe
   SB-grid walk for 128x64/128x128/192x128/176x168/128x64 mono (all-NONE
   64x64 leaves, DC_PRED, real q100 residual; 64x64 keeps the pinned
-  decision walks); still single-frame keyframe-only, no inter/multi-frame
-  path, no full-RD carried-state emission, no tile config; see the P4
+  decision walks); P4-3 tail added the recursive forced keyframe partition
+  tree so 176x144 and 1280x720 encode and decode byte-exactly (29 .obu + 17
+  raws); still single-frame keyframe-only with a forced tree, no
+  inter/multi-frame path, no full-RD carried-state emission, no tile
+  config; see the P4
   bullet above. The M1 seam
   (src/l19_encoder, target #20) has five landed commits - 0be4bd0 a1
   interPredictAdapter, 213a890 a2a estimateTransformAdapter, 92c20d6 a2b

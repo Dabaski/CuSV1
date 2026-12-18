@@ -82,19 +82,24 @@ the CLI output for the 64x64 q100 fixture equals the committed
 the `.obu`/`.ivf` with both libdav1d and libaom-av1 to the recon byte-for-byte.
 P4-2 added level derivation (`does_level_match`/`set_bitstream_level_tier`,
 `--level`/`--sps-max`, oracle `golden_p4lvl` 52 rows) and a 1280x720 SPS
-level-4.0 artifact; P4-3 added a generic keyframe SB-grid walk (all-NONE
-64x64 leaves, DC_PRED, real q100 residual, TX_64X64 luma / TX_32X32 chroma,
-trailing `plane_mi_cols/rows` clamp) for 128x64, 128x128, 192x128, 176x168
-and 128x64 mono (5 new artifacts + recons, decode-gated under both decoders);
-64x64 keeps the pinned decision walks. Total committed artifacts are now
-**27 .obu + 15 raw**. It is still a **single-frame keyframe-only path**: the
-tree is forced all-NONE (no split/vartx/tx-size/filter-intra), 176x144 and
-1280x720 full frames are refused for now (P4-3 tail), and multi-frame,
-full-RD carried-state emission, tile config, lossless, 10-bit and rate
-control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
+level-4.0 artifact; P4-3 added a generic keyframe SB-grid walk for 128x64,
+128x128, 192x128, 176x168 and 128x64 mono (5 artifacts + recons), and the
+**P4-3 tail** added a recursive forced keyframe partition tree (64x64 NONE iff
+`has_rows && has_cols`, else SPLIT to 32x32/16x16 leaves; gathered 2-symbol
+partition aliases; TX_16X16 luma / TX_8X8 chroma at 16x16; filter-intra flag)
+with the full-frame partition context (`updatePartitionContextFull`), a
+`DcSignLevelCoeffNaT<64>/<1024>` NA template and geometry admission
+(multiples of 8, up to 4096; 32x32/48x48/64x80/80x64/64x96/176x144/1280x720).
+That unlocked **176x144** (7,315 B, 17 leaves) and **1280x720** (241,216 B,
+300 leaves), both decoded byte-exactly by ffmpeg 8.0.1 libdav1d and
+libaom-av1; total committed artifacts are now **29 .obu + 17 raw**. It is
+still a **single-frame keyframe-only path**: tree shapes are forced (no
+searched partition, vartx beyond 16x16 edges, tx-size or filter-intra
+selection), and multi-frame, full-RD carried-state emission, tile config,
+lossless, 10-bit and rate control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
 header/stream parameterization with a zero-invention oracle reproducing all
 21 artifacts' headers byte-for-byte, and P4-11 the decode conformance matrix
-harness (**37/37 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
+harness (**39/39 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
 "M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,

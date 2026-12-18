@@ -379,6 +379,18 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 27 (2026-12-18, morning): P4-3 tail fbd3866 landed recursive
+> forced keyframe partition tree + 176x144 / 1280x720 artifacts + full-frame
+> partition context (+587 added/-256 superseded nb; cumulative P4 non-test
+> src 2,833 nb). updatePartitionContextFull fixes the &15 ring bug;
+> DcSignLevelCoeffNaT<64>/<1024>; keyframeGridGeometryValid; recursive
+> read-back oracle 7/4,590. 176x144 7,315 B + recon 38,016 B; 1280x720
+> 241,216 B + recon 1,382,400 B (both libdav1d + libaom-av1 diff 0); 29
+> .obu + 17 raws; matrix PASS 39 FAIL 0 SKIP 0 (A21 B15 C3); six goldens
+> diff 0; ctest 21/21 @ 377.44 s; l6 432/432 / 571,836; cli 10/10 / 281,462.
+> Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3b (full-RD
+> carried-state emission; needs l7 tx-size writers + TX_MODE_SELECT header)
+> + P4-4/P4-6/P4-5/P4-9/P4-10/P4-12 remain.**
 
 Status: delegated audit executed 2026-12-17; UNCOMMITTED, for lead review.
 Owned write: this file only. Not touched: `tools/coverage_areas.txt`, `docs/todo.md`,

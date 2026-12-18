@@ -1290,3 +1290,40 @@ and twenty artifacts; the user delegated the RD replacement on 2026-12-17, so
  untouched; P4-9 qp 0 refused; P4-10 10-bit refused; P4-12 rate control
  refused. NEXT: P4-3 tail (in flight) -> P4-3b (in flight) -> P4-4/P4-6 ->
  P4-5/P4-9/P4-10/P4-12 -> P5 -> P6 -> P7.
+ P4-3 tail fbd3866 LANDED 2026-12-18: recursive keyframe partition tree +
+ 176x144 / 1280x720 artifacts, full-frame partition context, decode gates
+ (15 files +1,121/-399; +587 added/-256 superseded nb; cumulative P4
+ non-test src 2,833 nb). Forced tree: 64x64 NONE iff has_rows&&has_cols
+ else SPLIT (gathered 2-symbol alias one-false; SPLIT=1; both false
+ symbol-less), 32x32 SPLIT, 16x16 NONE full 10-symbol CDF; 16 leaf
+ [skip=0][kf DC][uv DC cfl=1][filter_intra flag 0][TX_16X16 luma][U,V
+ TX_8X8]. updatePartitionContextFull fixes the &15 ring bug (64x64 SPLIT
+ below a split row needs left byte from preceding 16x16 leaf; reference
+ ec_update_neighbors :4156-4179 / neighbor_arrays.h:194-200);
+ DcSignLevelCoeffNaT<64> keeps 128 B (fixes l19 stack overflow at
+ test_forced_inter_driver.cpp:410), DcSignLevelCoeffNaWide<1024> for the
+ walk; keyframeGridGeometryValid admits 32x32/48x48/64x80/80x64/64x96/
+ 176x144/1280x720 (multiples of 8, max 4096), refuses 72x64/64x72;
+ recursive read-back oracle 7 cases / 4,590 assertions. New artifacts:
+ 176x144 7,315 B sha 193CE232... + recon 38,016 B 7B8A7EAD...; 1280x720
+ 241,216 B sha 50668072... + recon 1,382,400 B 456EBF84...; 29 .obu + 17
+ raws total; both decode ffmpeg 8.0.1 libdav1d AND libaom-av1 diff 0; CLI
+ regenerates byte-for-byte; matrix PASS 39 FAIL 0 SKIP 0 (A21 B15 C3; new
+ B-14/B-15). RED: compile C2039; alias 0->HORZ on 176x144; pAbove[64]
+ SIGSEGV on 1280x720; &15 clamp libdav1d diff 3439/22560 and libaom 0 B;
+ 1280x720 libdav1d diff 29798/901152; CLI gate; mutations M1 alias->0, M2
+ no edge split, M3 &15 clamp, M4 64-edge pred clamp all killed. GREEN l6
+ 432/432 / 571,836; l7 108/108 / 98,240; l8 51/51 / 7,774; cli 10/10 /
+ 281,462; l19 28/28 / 84,029; ctest 21/21 @ 377.44 s; six goldens diff 0;
+ 27 old .obu + 15 old raws unchanged. Lead-verified at fbd3866: six
+ goldens diff 0; 29 .obu + 17 raws clean; ctest -R cli|l7_entropy|
+ l8_bitstream 3/3; matrix re-run PASS 39. P4-3b handoff (not started):
+ needs l7 writers txfm_partition_context/write_tx_size_vartx/
+ txfm_partition_update (entropy_coding.c:4486-4555) + tx-size chain
+ (:4620-4750), inter header tx_mode_select=1 (currently hardcoded 0),
+ write_modes_b tx-size symbols (:5369-5379); CDFs exist; emit per-TU
+ carried eob/txType/coeffs and recon from recon_tmp; re-baseline moves
+ B/D/D2/E/E2/F1/F2 (+recons), A/C stay txDepth 0; 9 keyframes + forced
+ structural_inter_64* unchanged unless forced path wired. P4-4/P4-6 not
+ reached. NEXT: P4-3b (in flight) -> P4-4/P4-6 -> P4-5/P4-9/P4-10/P4-12 ->
+ P5 -> P6 -> P7.
