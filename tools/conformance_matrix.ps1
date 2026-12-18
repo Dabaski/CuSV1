@@ -13,7 +13,8 @@
 #     (SKIP when absent);
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
-#     64x64 coded frame) plus a synthetic IVF wrapper around the committed
+#     64x64 coded frame; the P4-12b --bitrate 320x240 one-pass CBR keyframe)
+#     plus a synthetic IVF wrapper around the committed
 #     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
 #     artifacts (incl. the P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit
 #     CLI/artifact rows)
@@ -685,6 +686,52 @@ if ($haveCli -and (Test-Path $dbPlainRecon) -and (Test-Path $dbRecon)) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_deblock_176x144_obu' 'av1_gpu_cli -i deblock_176x144.y4m -o deblock_176x144.obu --qp 100 --deblock --recon deblock_176x144_recon.raw (P5-3d: decoded == deblock recon; effect vs plain encode)' $dbObu 176 144 1 '420' $dbRecon $dbEffect $true
 
+# B: P4-12b --bitrate one-pass CBR keyframe. 320x240 @ 1 Mbps: the l15 pick
+# sets qindex 16 (measured with the pick probe); the stream must decode
+# content 1:1 vs the encoder recon. The equivalence to the --qp 16 encode
+# (the pick is the only difference) is pinned hard in the cli test; the note
+# here records it informationally.
+$b++
+$rcY4m = Join-Path $ScratchDir 'rc_320x240.y4m'
+$rcObu = Join-Path $ScratchDir 'rc_320x240.obu'
+$rcRecon = Join-Path $ScratchDir 'rc_320x240_recon.raw'
+$rcHdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W320 H240 F30:1 Ip A1:1 C420`nFRAME`n")
+$rcBytes = New-Object System.Collections.Generic.List[byte]
+$rcBytes.AddRange($rcHdr)
+for ($r = 0; $r -lt 240; $r++) {
+    for ($c = 0; $c -lt 320; $c++) {
+        $rcBytes.Add([byte](($c * 3 + $r * 5 + 11) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 120; $r++) {
+    for ($c = 0; $c -lt 160; $c++) {
+        $rcBytes.Add([byte](($c * 7 + $r * 3 + 29) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 120; $r++) {
+    for ($c = 0; $c -lt 160; $c++) {
+        $rcBytes.Add([byte](255 - ((($c * 7 + $r * 3 + 29) -band 0xff))))
+    }
+}
+[IO.File]::WriteAllBytes($rcY4m, $rcBytes.ToArray())
+$rcEq = 'equivalence to --qp 16: not checked (CLI missing)'
+if ($haveCli) {
+    & $cli -i $rcY4m -o $rcObu --bitrate 1000000 --recon $rcRecon 2>&1 | Out-Null
+    $rcQ16 = Join-Path $ScratchDir 'rc_320x240_q16.obu'
+    & $cli -i $rcY4m -o $rcQ16 --qp 16 2>&1 | Out-Null
+    if ((Test-Path $rcObu) -and (Test-Path $rcQ16)) {
+        $ga = [IO.File]::ReadAllBytes($rcObu)
+        $gb = [IO.File]::ReadAllBytes($rcQ16)
+        if ($ga.Length -eq $gb.Length) {
+            $eq = $true
+            for ($i = 0; $i -lt $ga.Length; $i++) { if ($ga[$i] -ne $gb[$i]) { $eq = $false; break } }
+            if ($eq) { $rcEq = 'equivalence to --qp 16: byte-identical (the pick set qindex 16)' }
+            else { $rcEq = 'equivalence to --qp 16: BYTES DIFFER (regression - see the cli test)' }
+        } else { $rcEq = 'equivalence to --qp 16: SIZE DIFFERS (regression - see the cli test)' }
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_320x240_obu' 'av1_gpu_cli -i rc_320x240.y4m -o rc_320x240.obu --bitrate 1000000 --recon rc_320x240_recon.raw (P4-12b: one-pass CBR keyframe; decoded == recon)' $rcObu 320 240 1 '420' $rcRecon $rcEq $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -734,7 +781,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI and the P4-10a 10-bit CLI) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
