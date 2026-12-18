@@ -38,7 +38,10 @@ l16_rdo         rate-estimation + trellis + symbol costs + mode config
                                         UNIDIR_COMP_REFS 2 -> 4; P2-13a fixes
                                         the OBMC subpel USE_8_TAPS arg 2 -> 3;
                                         P2-13b/P2-14a/P2-14b touch no l16
-                                        source; P2-15a/P2-15b touch no l16 source)
+                                        source; P2-15a/P2-15b touch no l16
+                                        source; P3-1 adds rd_cost + the W25
+                                        TX-domain fix; P3-2 touches no l16
+                                        source)
 l17_inter       inter-prediction compound/distwtd/scale + sr convolve
                                        (host; MC1 + P2-8a refinement helpers
                                        + P2-9a model_rd/psy/switchable-rate
@@ -61,7 +64,8 @@ l19_encoder     M1 seam: forced-inter + P2-10b/P2-11b/P2-12b/P2-12d/P2-13a
                                        + P2-13b/P2-14a/P2-14b/P2-15a/P2-15b drivers
                                        (host; M1-a4b/a4c + P2-10b/P2-11b/
                                        P2-12b/P2-12d/P2-13a/P2-13b/P2-14a/
-                                       P2-14b/P2-15a/P2-15b; tests only)
+                                       P2-14b/P2-15a/P2-15b; P3 touches no
+                                       l19 source; tests only)
                           |
              tools/golden_gen (the gate)
              tools/bench (perf)
@@ -689,6 +693,37 @@ named. 91 cases / 783 assertions.
  442 / 920,805 B diff 0 and `expected_p2search` 665 / 60,034 B diff 0 (both
  re-run live at this docs pass); no l5/l8/l16/l17/l18 source change.
 
+ P3-2 (`8ffa80f`, 2026-12-17) added the per-quadrant source-to-recon
+ distortion in `src/l6_pipeline/rd_dist.{h,cpp}` (55 + 46 lines;
+ `pipeline::calcScrToReconDistPerQuadrant` at `rd_dist.cpp:8` over
+ `QuadDistInput`, 50 nb from `product_coding_loop.c:7980-8033`) over the
+ landed `picops::spatialFullDistortion`: four quadrants in `c + (r << 1)`
+ order, `quadrantSize = sqSize >> 1`, chroma added only when `hasUv &&
+ uvMode <= 1 && quadrantSize > 4`. Oracle: `golden_p3rd` Section 5
+ `rd_quad` 12 rows (fixed 96x96/48x48 stride fixture; sq 4/8/16/32/64 +
+ rect 8x16, has_uv 0/1, uv_mode 0/1/2, offset origins);
+ `expected_p3rd.txt` 59 -> 71 rows / 9,981 -> 10,701 B sha256
+ `F54316AA...52488930`; `svt_p3rd_gen.c` 739 -> 816 lines / 31,435 ->
+ 35,453 B LF-only. New `tests/test_p3_2_rd_dist.cpp` (148 lines, 2 cases
+ / 106 assertions: 12-row replay + quadrant-order perturbation + chroma
+ gates); `av1_l6_pipeline_tests` CMakeLists adds `rd_dist.cpp` + the
+ test. RED C1083 `'rd_dist.h'`; GREEN P3-2 2/2 / 106, l6_pipeline 388/388
+ / 555,136 (was 386/386 / 555,030), ctest 20/20 @ 382.98 s; 10/10
+ mutations killed. P3-1 (`6bbd2f3`, 2026-12-17) touched only
+ `inter_rate_bridge.cpp` in l6: `buildDefaultInterRateTables` loops
+ `MAX_TX_CATS` x `TX_SIZE_CONTEXTS` 3 and `TXFM_PARTITION_CONTEXTS`
+ filling the new `tx_size_cdf` / `txfm_partition_cdf` rows with uniform
+ placeholders (fast-cost path does not read them; real defaults +
+ `allowUpdateCdf` are P3-7); l6_pipeline stayed 386/386 / 555,030 at
+ `6bbd2f3`. Guards at `8ffa80f` (live re-run at this docs pass): GATE
+ 920,805 B / 442 lines diff 0; `expected_rdo` 665,380 B / 6,586 lines
+ diff 0; `expected_p2search` 60,034 B / 665 rows diff 0; `expected_p3rd`
+ 10,701 B / 71 rows diff 0; 21 `.obu` + 10 raws untouched. Next: P3-2b
+ coeff bits -> P3-3 context generation + init_fast_loop -> P3-4
+ full_loop_core -> P3-5 chooser -> P3-6 TX search -> P3-7 config/stats ->
+ P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
+ re-baseline.
+
  M1-a4b/a4c (2026-12-17) added the inter emission path beside the
  intra-only composition: `encodeFrameInterQ` (`pipeline.h`, defined in
  `pipeline.cpp`) with the forced-decision 64x64 leaf (`lumaB = 64`, a4b
@@ -899,6 +934,14 @@ above, not zeros).
  no artifact exercises a wedge). l7_entropy 103/103 cases / 97,676 assertions
  (was 101/97,587; live re-run at this docs pass: 103/103 / 97,676; P2-15b
  filter 2/2 cases / 89 assertions).
+
+ P3-1/P3-2 (`6bbd2f3`/`8ffa80f`, 2026-12-17) touched no l7 source or
+ test: the new `tx_size_cdf[3]` / `txfm_partition_cdf[15..20]` rows are
+ filled with uniform placeholders in l6 `inter_rate_bridge.cpp` because
+ l7 owns no default tx-size / txfm-partition CDF tables yet; the real
+ default fill plus `allowUpdateCdf` is the P3-7 follow-up. l7_entropy
+ stays 103/103 cases / 97,676 assertions (not re-run at this docs pass);
+ `expected_rdo` 665,380 B / 6,586 lines unchanged.
 
  A5H (2026-11-14) added header_symbols.{h,cpp} (1,831 nb): the entropy_coding.c frame-header/tile-info writer surface and the primitive bit writers, with the sequence header, color config, global motion and film grain writers. The coefficient and inter symbol surfaces were already landed (A5E/TS1/TS2).
 
@@ -1591,6 +1634,45 @@ stay parked named.
  live re-run at this docs pass: 665,380 B / same sha256 / diff 0);
  `expected_p2search` unchanged 665 / 60,034 B; ctest 20/20 @ 373.69 s.
  Next: P3 full RD.
+
+ P3-1 (`6bbd2f3`, 2026-12-17) added the full-RD cost surface in
+ `src/l16_rdo/rd_cost.{h,cpp}` (183 + 374 lines; 7 `rd_cost.c` functions
+ verbatim = 278 nb: `getTxSizeContext` :83, `costTxSizeVartx` :108,
+ `costSelectedTxSize` :160, `txSizeBits` :183, `getTxSizeBits` :222,
+ `fullCostPd0` :254, `fullCost` :264) over the `FullCostCtx`/
+ `FullCostCand`/`TxSizeBitsInput`/`FullCostOut` carriers, and fixed two
+ latent W25 TX-domain defects in `rate_est.{h,cpp}`: (1) `L16_TX_SIZES 5`
+ (new), `MAX_TX_CATS` 3 -> 4, `TXFM_PARTITION_CONTEXTS` 15 -> 21,
+ `MAX_VARTX_DEPTH 2` (new), `txfmPartitionContext` category
+ `(19 - 1 - max_tx_size) * 2` -> `(L16_TX_SIZES - 1 - max_tx_size) * 2`;
+ (2) `txsizeToBsize[19]` identity `{0..18}` -> reference map
+ `{0,3,6,9,12,1,2,4,5,7,8,10,11,16,17,18,19,20,21}` (`inv_transforms.h`
+ :364-384). `src/l6_pipeline/inter_rate_bridge.cpp` fills the new
+ `tx_size_cdf[3]` / `txfm_partition_cdf[15..20]` rows with uniform
+ placeholders (l7 owns no default tx-size / txfm-partition CDF tables yet;
+ the fast-cost path does not read them; real defaults + `allowUpdateCdf`
+ are the P3-7 follow-up). Oracle: new independent `golden_p3rd` tool
+ (`extract_p3rd.ps1` -> `svt_p3rd_gen.c`, `p3rd_shims.h`, `main_p3rd.c`,
+ `expected_p3rd.txt` 59 rows / 9,981 B sha256 `341C8623...258D9DE8` at
+ `6bbd2f3`); replay test `tests/test_p3_1_full_cost.cpp` (443 lines, 7
+ cases); `av1_rdo` CMakeLists adds `rd_cost.cpp` + the test. RED C1083
+ `'rd_cost.h'`; GREEN P3-1 7/7 / 8,338 (8,339 at `8ffa80f`), l16_rdo
+ 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11 mutations killed.
+ G2 world untouched (`rdo_shims.h` keeps the reduced 4/3/15 domain;
+ `test_rdo_golden.cpp` keeps its legacy 3/15 fill and 27/30-value
+ checkSpan; `test_rate_est.cpp` two `FcSyntaxCdfs` value-inits);
+ `expected_rdo` 665,380 B / 6,586 lines, GATE 920,805 B / 442 lines,
+ `expected_p2search` 60,034 B / 665 rows and 21 `.obu` + 10 raws
+ unchanged. P3-2 (`8ffa80f`, 2026-12-17) touched no l16 source: the
+ `rd_dist` port lives in l6; the only l16 edit is the P3-1 row-count case
+ 4 -> 5 tags (`rd_quad` 12), so l16_rdo P3-1 is 7/7 / 8,339 at `8ffa80f`
+ (full l16_rdo 370/370 / 7,074,686; not re-run full at this docs pass).
+ P3 scope at `8ffa80f`: additive cost/distortion surfaces only; no
+ switch-over, no driver wiring, no new artifact, no re-baseline. Next:
+ P3-2b coeff bits (108 nb) -> P3-3 context generation + init_fast_loop
+ (25 nb) -> P3-4 full_loop_core -> P3-5 product_full_mode_decision ->
+ P3-6 TX search -> P3-7 config/stats -> P3-8 CFL -> P3-9 partition
+ search -> P3-10 switch-over + deliberate re-baseline.
 
  P2-8a/P2-8b (2026-12-17, `05d4f99`/`35a6133`): the l17 refinement helpers
  and the l16 refinement drivers landed. `inter_search.{h,cpp}` (261+582
@@ -2358,6 +2440,15 @@ driver set.
   P2-15b filter 1/1 / 413 assertions (live); full l19 28/28 / 84,027 (live;
   was 27/27 / 83,614); ctest 20/20 @ 373.69 s. Still no C ABI/CLI/y4m/IVF
   and no full RD. P2 is closed at `e75d75b`; next is P3 full RD.
+- P3-1/P3-2 (`6bbd2f3`/`8ffa80f`, 2026-12-17) touched no l19 source or
+  test: the P3 slices are additive cost/distortion surfaces only (no
+  switch-over, no searched-driver change, no new artifact). l19_encoder
+  stays 28/28 cases / 84,027 assertions; the committed set is 21 `.obu`
+  + 10 recon raws, 21 decode gates (9 geometry/color + 12 inter),
+  unchanged. Next: P3-2b coeff bits -> P3-3 context generation +
+  init_fast_loop -> P3-4 full_loop_core -> P3-5 chooser -> P3-6 TX search
+  -> P3-7 config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10
+  switch-over + deliberate re-baseline.
 - The two forced streams are checked by three-way identity tests
   (generator gate line == port-composed == committed file;
   `test_forced_inter_driver.cpp`, `test_bitstream.cpp`); artifact A
@@ -2767,6 +2858,36 @@ hand-traces:
    real default II CDF tables. The `main_rdo.c` 3,374 lines / 176,433 B are
    the current P2 close count (anchors at `e75d75b`).
 
+8. `golden_p3rd.exe` (G-P3RD, P3-1 `6bbd2f3`) dumps the full-RD cost and
+   per-quadrant distortion goldens; `expected_p3rd.txt` is 71 rows /
+   10,701 B ASCII+LF at `8ffa80f` (sha256
+   F54316AA45ACD60C6F8021E4C9A38E350F0F8D0D895E194F172FE01F52488930;
+   live re-run at this docs pass: 10,701 B / same sha256 / diff 0;
+   P3-1 `6bbd2f3` 59 rows / 9,981 B sha256
+   341C8623319FF6DDDC7838C671A38C51C4A6D43ABC93D7A7A1E3234E258D9DE8;
+   P3-2 `8ffa80f` appended 12 `rd_quad` rows at 60-71, 9,981-byte prefix
+   byte-identical). Separate from G2 (`golden_rdo`) and the main GATE:
+   the P3-1 bodies need the reference TX domain (TX_SIZES 5, MAX_TX_CATS
+   4, TXFM_PARTITION_CONTEXTS 21) while G2's `rdo_shims.h` keeps the
+   reduced 4/3/15 domain baked into the committed P2-6 rows. Files:
+   `extract_p3rd.ps1` (147 lines / 9,202 B) -> `svt_p3rd_gen.c` (816
+   lines / 35,453 B LF-only; 739 / 31,435 at `6bbd2f3`), `p3rd_shims.h`
+   (379 lines / 15,467 B), `main_p3rd.c` (693 lines / 32,466 B; anchors
+   at `8ffa80f`: header comment :1-51, `#include "svt_p3rd_gen.c"` :53,
+   `init_rate_tables` :71,
+   `reset_ctx` :93, `print_row` :125, Section 1 `emit_txsz` :133/:163
+   (print :222), Section 2 `emit_txsz_wrap` :227/:248 (print :306),
+   Section 3 `emit_full` :311/:393 (print :538), Section 4
+   `emit_full_pd0` :543/:557 (print :588), Section 5 `init_quad_planes`
+   :604, `emit_rd_quad` :648 (print :680), `main` :684-693), and
+   `expected_p3rd.txt`; target added in `tools/golden_gen/CMakeLists.txt`
+   (`/GS-`, MSVC). Row families: `fc_txsz` 20, `fc_txsz_wrap` 12,
+   `fc_full` 21, `fc_full_pd0` 6, `rd_quad` 12. Replayed by
+   `src/l16_rdo/tests/test_p3_1_full_cost.cpp` (7 cases) and
+   `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (2 cases / 106
+   assertions). `main_p3rd.c` is the only TU (`#include
+   "svt_p3rd_gen.c"`).
+
 ## Test suite map
 
 Twenty doctest targets (l0_core, l1_pixels, l2_gpurt, l3_transforms,
@@ -2884,6 +3005,22 @@ the CUDA v12.2 `bin` on PATH, else 0xC0000135). l6's
 `374/374 / 552,980` in the `fe87e45`/`c19fbc4` messages repeats the
 `440d4ce` count; P2-12d's row-17 replay adds 139 assertions -> 553,119
 derived (the l6 exe does not start in this build tree, 0xC0000135).
+The P3-1/P3-2 docs pass (code at `8ffa80f`; docs commit `88ecc19`): re-ran
+live `golden_p3rd` (10,701 B / 71 rows / sha256 F54316AA...52488930 / diff
+0), `golden_primitives` (920,805 B / sha256 8F022E82...AB7C2B / diff 0),
+`golden_rdo` (665,380 B / sha256 848C7B3B...941B1F / diff 0) and
+`golden_p2search` (60,034 B / sha256 1873FD26...025959 / diff 0), and the
+P3 test filters: l16 `P3-1` 7/7 cases / 8,339 assertions, l6 `P3-2` 2/2 /
+106 assertions (with the CUDA v12.2 `bin` on PATH). The committed set is
+21 `.obu` + 10 recon raws, 21 decode gates (unchanged; no new artifact).
+Full ctest was not re-run at this docs pass (commit-message time 20/20 @
+382.98 s at `8ffa80f`; 380.17 s at `6bbd2f3`). Count note: P3-1's own
+commit message reports 7/7 / 8,338; at `8ffa80f` the P3-1 row-count case
+pins 5 tags (`rd_quad` 12) so the live P3-1 filter count is 7/7 / 8,339
+(also quoted in the P3-2 message). P3-1/P3-2 touched no l5/l7/l8/l17/l18/
+l19 source; l16_rdo 370/370 / 7,074,686 and l6_pipeline 388/388 / 555,136
+are the commit-message counts (not re-run full at this docs pass).
+
 GPU-required tests
 skip with a `SKIP:`-prefixed message when no CUDA device is present.
 `ctest --test-dir build` runs all twenty.

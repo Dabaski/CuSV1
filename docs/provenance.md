@@ -171,6 +171,10 @@ port (tests in test_transform.cpp).
 
 | inter-intra decision surface (entropy_coding.c:5241-5269 `writeInterIntraBlock`; enc_intra_prediction.c:86-225 unavailable-edge defaults) (P2-15b `e75d75b`, 2026-12-17) | `inter_decision.{h,cpp}`: `InterDecisionInput.enableInterintra` (`inter_decision.h:121`), II fields on `InterDecisionCand`/`MdCand`/`BlockModeInfo` (`:160-163`), `applyMotionModeHeader` SPS bit (`inter_decision.cpp:843-845`), `fillIiIntraBuffers` (`:546`), TL-only `iiEnabled`/`interIntraCfg` + `InterIntraSearchCtx` + `inter::initIiMasks()` (`:1541-1560`), `makeInjNsDrivers` gate (`:1857`), `interFastCostCb` II fields (`:1105-1110`); `inter_rate_bridge.cpp:97-99` real II CDF copies; `inter_emission.{h,cpp}` II plan fields (`inter_emission.h:120-124`), `ref_frame[1] = INTRA_FRAME` (`:158`), `writeInterIntraBlock` (`:545`); `pipeline.{h,cpp}` `encodeFrameInterQ` `interintraLevel` (`pipeline.h:340`; `pipeline.cpp:2545`, assert `:2563`, plan `:2990`); new `tests/test_p2_15_ii.cpp` (2 cases `:178`/`:241`, 299 assertions) | exact (hand) + compiled-SVT oracle | TL 32x32 inter-intra: TL candidates are 2 ordinary + 2 II twins (NEARESTMV/NEWMV); the SPS `enable_interintra_compound` bit charges `interintra_cdf` on every allowed 32x32 candidate; non-wedge 32x32 II emits `wedge_interintra` 0; top-left intra predictors use the exact AV1 unavailable-edge defaults (DC 128 / V 127 / H 129 / SMOOTH 127-129) instead of the briefed constant 128; dtrace8 replay 4 rows / 10 candidates (compiled-SVT == port costs on all 10), chosen TL candidate 3 NEWMV (26,-4) DC II cost 2,527,390; `enableInterintra=0` toggle; M3 intrapred-128 mutation fails the replay (TL II luma 13,872 vs 13,808, cost 2,527,390 vs 2,519,198); l6 386/386 / 555,030 (+2 / +299); ctest 20/20 @ 373.69 s; GATE/`expected_p2search` unchanged; expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines; no l5/l8/l16/l17/l18 source change |
 
+| inter_rate_bridge.cpp CDF fill (P3-1 `6bbd2f3`, 2026-12-17) | `src/l6_pipeline/inter_rate_bridge.cpp`: `buildDefaultInterRateTables` loops `MAX_TX_CATS` (was 3) x `TX_SIZE_CONTEXTS` 3 (was 2) and `TXFM_PARTITION_CONTEXTS` (was 15) filling `tx_size_cdf` / `txfm_partition_cdf` with uniform placeholder rows; no other l6 source change in P3-1 | exact (hand) | the fast-cost path does not read the new rows; l7 owns no default tx-size / txfm-partition CDF tables yet, so the real defaults + `allowUpdateCdf` are the P3-7 follow-up; l6_pipeline stays 386/386 / 555,030 at `6bbd2f3`; no golden/artifact change |
+
+| product_coding_loop.c:7980-8033 + C_DEFAULT/picture_operators_c.c:53-71 (P3-2 `8ffa80f`, 2026-12-17) | `src/l6_pipeline/rd_dist.{h,cpp}` (55 + 46 lines): `pipeline::calcScrToReconDistPerQuadrant` (`rd_dist.cpp:8`) over `QuadDistInput`; four quadrants `c + (r << 1)`; `quadrantSize = sqSize >> 1`; chroma added only when `hasUv && uvMode <= 1 && quadrantSize > 4`; over the landed `picops::spatialFullDistortion`; `tests/test_p3_2_rd_dist.cpp` (148 lines, 2 cases / 106 assertions); `av1_l6_pipeline_tests` CMakeLists adds `rd_dist.cpp` + the test; `tools/golden_gen` `extract_p3rd.ps1` +7 lines, `p3rd_shims.h` +52, `main_p3rd.c` +103 (Section 5 `rd_quad`), `svt_p3rd_gen.c` +77 (739 -> 816 lines / 31,435 -> 35,453 B LF-only), `expected_p3rd.txt` +12 rows (59 -> 71 rows / 9,981 -> 10,701 B sha256 `F54316AA...52488930`) | exact (hand) + compiled-SVT oracle | 50 nb; `rd_quad` 12 rows (sq_size 4/8/16/32/64 + rect 8x16, has_uv 0/1, uv_mode 0/1/2, offset origins; 96x96 luma / 48x48 chroma stride fixture); 16-bit kernel arm declared stub under pinned `CONFIG_ENABLE_HIGH_BIT_DEPTH 0`; test pins quadrant order by single-pixel perturbations + chroma gates; RED `test_p3_2_rd_dist.cpp(19,10): error C1083: 'rd_dist.h'`; GREEN P3-2 2/2 / 106, l6_pipeline 388/388 / 555,136 (was 386/386 / 555,030), l16_rdo P3-1 7/7 / 8,339, ctest 20/20 @ 382.98 s; 10/10 mutations killed; GATE/expected_rdo/expected_p2search/21 `.obu` + 10 raws unchanged; internal `QuadDistInput` carrier until P3-10 |
+
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
 | SVT symbol (file:line) | Port artifact(s) | Status | Notes |
@@ -382,6 +386,10 @@ family-level record:
 | md_slices2.h compound carrier fields (P2-12b `6257c43`, 2026-12-17) | `InterInjectedCandidate` += `wedgeIndex`/`wedgeSign` (+ the compound fields carried on l6 `MdCand` / `BlockModeInfo`); no l16 function change | exact (hand) | 4 inserted lines; l16_rdo stays 361/361 cases / 7,066,251 assertions; P2-12a's `refs`/`cmp` rows consume the landed `estimateRefFrameTypeBits`/`estimateRefFramesNumBits`/`getCompoundModeRate`/`svtAomInterFastCost` (no new `extract_rdo` block, `expected_rdo.txt` 658,222 B / 6,518 lines) |
 
 | `inter_search.cpp:407-413` OBMC subpel-tree tap count (P2-13a `3c74270`, 2026-12-17) | `src/l16_rdo/inter_search.cpp:411`: `singleMotionSearch`'s OBMC arm passes `3` (`USE_8_TAPS`, `definitions.h:838`) for `use_accurate_subpel_search` (was 2 = `USE_4_TAPS`; the comment already said USE_8_TAPS); the l6 `upsampledPredAdapter` supplies the l5 `UpsampledPredFn`; no other l16 change | exact (hand) | defect 1 of P2-13a: with 2 the upsample path called a null `upsampledPredFn` (SIGSEGV) and then the wrong filter path; fixed during artifact-D wiring; no l16 test change; l16_rdo 363/363 / 7,066,398 assertions (live re-run at this docs pass); `expected_rdo` 660,376 -> 661,202 B / 6,561 -> 6,565 lines (the 4 `dtrace3` rows are compiled-SVT costs, replayed by l6); ctest 20/20 @ 373.26 s; GATE unchanged 442 / 920,805 B |
+
+| definitions.h:975/:407/:1353 + inv_transforms.h:364-384 (W25 TX-domain defect fix, P3-1 `6bbd2f3`, 2026-12-17) | `src/l16_rdo/rate_est.h`: `L16_TX_SIZES 5` (new), `MAX_TX_CATS` 3 -> 4, `TXFM_PARTITION_CONTEXTS` 15 -> 21, `MAX_VARTX_DEPTH 2` (new); `src/l16_rdo/rate_est.cpp`: `txfmPartitionContext` category `(19 - 1 - max_tx_size) * 2` -> `(L16_TX_SIZES - 1 - max_tx_size) * 2`; `txsizeToBsize[19]` identity `{0..18}` -> reference map `{0,3,6,9,12,1,2,4,5,7,8,10,11,16,17,18,19,20,21}`; `src/l6_pipeline/inter_rate_bridge.cpp`: new `tx_size_cdf[3]` / `txfm_partition_cdf[15..20]` rows filled uniform (placeholder; real defaults + `allowUpdateCdf` are P3-7) | exact (hand) + reference constants | two latent W25 defects (P2 never called the helpers, so both were invisible to the fast-cost surface): (1) TX_SIZES was miscounted as 4 (`definitions.h:975` has TX_4X4..TX_64X64, TX_4X8=5 -> TX_SIZES 5; MAX_TX_CATS 4 at :407; TXFM_PARTITION_CONTEXTS (5-1)*6-3 = 21 at :1353); (2) `txsize_to_bsize` (`inv_transforms.h:364-384`) maps TxShape to BlockSize enum values, NOT the identity: identity made `txfmPartitionUpdate` write wrong `mi_size_wide/high` at every 8x8/16x16/non-square shape (caught by the `fc_txsz` context outputs). G2 world untouched (`rdo_shims.h` keeps the reduced 4/3/15 domain; `test_rdo_golden.cpp` keeps its legacy 3/15 fill and 27/30-value checkSpan; `test_rate_est.cpp` two `FcSyntaxCdfs fc;` -> `fc{}` value-init); new entries pinned by `expected_p3rd.txt`; RED/GREEN/mutations in the P3-1 row below and the P3 narrative |
+
+| rd_cost.c:1330-1343, :1349-1470, :1591-1649, :1686-1720, :1722-1745, :1749-1778, :1782-1816 (P3-1 `6bbd2f3`, 2026-12-17) | `src/l16_rdo/rd_cost.{h,cpp}` (183 + 374 lines): `getTxSizeContext` (`rd_cost.cpp:83`), `costTxSizeVartx` (:108), `costSelectedTxSize` (:160), `txSizeBits` (:183), `getTxSizeBits` (:222), `fullCostPd0` (:254), `fullCost` (:264) over `FullCostCtx`/`FullCostCand`/`TxSizeBitsInput`/`FullCostOut`; `tests/test_p3_1_full_cost.cpp` (443 lines, 7 cases); `av1_rdo` CMakeLists adds `rd_cost.cpp` + the test; new independent oracle `tools/golden_gen/golden_p3rd` (`extract_p3rd.ps1` -> `svt_p3rd_gen.c` 739 lines / 31,435 B LF-only, `p3rd_shims.h` 327 lines, `main_p3rd.c` 590 lines) with `expected_p3rd.txt` 59 rows / 9,981 B sha256 `341C8623...258D9DE8`; `tools/golden_gen/CMakeLists.txt` adds the `golden_p3rd` target (`/GS-`, MSVC) | exact (hand) + compiled-SVT oracle | 278 nb across the 7 functions (31+47+21+29+31+12+107); `fc_txsz` 20, `fc_txsz_wrap` 12, `fc_full` 21 (81 columns; block_has_coeff, skip win/lose/TIE, skip_mode_allowed win/lose/TIE, tx_mode SELECT/LARGEST, shut_fast_rate, blk_skip_decision, tune_ssim off/on, skip-adoption txDepth 1 -> 0), `fc_full_pd0` 6; test enumerates the full `txfmPartitionContext` range (18 non-4x4 tx shapes x 21 non-4x4 bsizes x above/left {0,1}) and pins cat-3/8x8-ctx-20/inter-neighbour override; RED `test_p3_1_full_cost.cpp(22,10): error C1083: 'rd_cost.h'`; GREEN P3-1 7/7 / 8,338 (8,339 at `8ffa80f`), l16_rdo 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11 mutations killed; G2 world untouched; lossless gates fold false (`CONFIG_ENABLE_LOSSLESS 0`); internal carrier structs until P3-10; `svt_p3rd_gen.c` LF-only |
 
 ## l17_inter (src/l17_inter) - MC1 + A3W + P2-8a + P2-9a/P2-9b
 
@@ -2642,6 +2650,163 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   record + roadmap update (`docs/p2_close_2026-12-17.md`), not a code commit;
   next is P3 full RD.
 
+## P3 full-RD provenance (P3-1..P3-2, 2026-12-17)
+
+P3 replaces the fast-cost/SAD decision policy with SVT's full-RD decision
+loop (`docs/p3_full_rd_design_2026-12-17.md`). Design `8d7a217` (docs-only,
+380 lines at that commit; 419 lines / 37,700 B at `8ffa80f`) recorded the
+measured unported-A4 inventory at `e75d75b` (8,097 nb P3/P4 portable
+remainder; 1,432 nb landed by P2; 90 nb inter rate block -> 9,619 nb total
+measured A4 surface; rd_cost.c live unported 405 nb, the gap's 766 omitting
+135 nb of bodies), the six corrections to the brief (the five libaom-style
+rd-cost primitives do not exist in the pinned SVT tree;
+`calc_scr_to_recon_dist` is `calc_scr_to_recon_dist_per_quadrant`; the TX
+domain was one short and `txsize_to_bsize` was the identity; the gap's
+rd_cost.c 766 nb omits 135 nb; P2's chooser is a driver-equivalent, not a
+verbatim `svt_aom_product_full_mode_decision`; the full-cost path is
+threaded in l6 `FlCtx::fullLoopFn`/`fullLoopPd0Fn`/`fullLoopLightPd1Fn`
+(`md_core.h:367-376`) but unwired), the reference RD data flow mapped onto
+the ported pieces, the ordered P3-1..P3-10 slice plan, and the P3-10
+switch-over + deliberate re-baseline plan (expected_rdo P2 rows,
+expected_p2search, GATE, the 21 `.obu` + 10 raws + 21 decode gates;
+`dtrace..dtrace8` 30 rows and `cmp` 16/17 hybrid rows to revisit; Sections
+1-13, 16 + `pi_seg` expected stable). No source edited by `8d7a217`.
+
+P3-1 (`6bbd2f3`, code at `6bbd2f3`) landed the full-RD cost surface in
+`src/l16_rdo/rd_cost.{h,cpp}` (7 `rd_cost.c` functions verbatim, 278 nb)
+and fixed two latent W25 TX-domain defects in `rate_est.{h,cpp}` (TX_SIZES
+4 -> 5 / MAX_TX_CATS 3 -> 4 / TXFM_PARTITION_CONTEXTS 15 -> 21 /
+`txfmPartitionContext` formula; `txsizeToBsize` identity -> reference
+`txsize_to_bsize` map) with the `inter_rate_bridge.cpp` placeholder fill
+for the new CDF rows. The oracle is the new independent `golden_p3rd` tool
+(separate from G2 because `rdo_shims.h` keeps the reduced 4/3/15 domain
+baked into the committed P2-6 rows): `p3rd_shims.h` + `extract_p3rd.ps1`
+-> `svt_p3rd_gen.c` + `main_p3rd.c`; `expected_p3rd.txt` 59 rows / 9,981 B
+sha256 `341C8623...258D9DE8`. RED C1083 `'rd_cost.h'`; GREEN P3-1 7/7 /
+8,338, l16_rdo 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11
+mutations killed. P3-2 (`8ffa80f`, code at `8ffa80f`) landed
+`calc_scr_to_recon_dist_per_quadrant` (50 nb) in
+`src/l6_pipeline/rd_dist.{h,cpp}` over `picops::spatialFullDistortion`
+with `golden_p3rd` Section 5 `rd_quad` 12 rows; `expected_p3rd.txt` 71
+rows / 10,701 B sha256 `F54316AA...52488930`; `svt_p3rd_gen.c` 739 -> 816
+lines / 31,435 -> 35,453 B; RED C1083 `'rd_dist.h'`; GREEN P3-2 2/2 / 106,
+l6_pipeline 388/388 / 555,136, l16_rdo P3-1 7/7 / 8,339, ctest 20/20 @
+382.98 s; 10/10 mutations killed. `88ecc19` is the Lead's P3 docs/state
+commit (AGENTS.md, README.md, docs/todo.md, docs/project_status.md,
+docs/production_program_2026-12-17.md, docs/gap_itemization_2026-12-17.md;
+it touches no code, generator, golden or these three docs). No switch-over
+or re-baseline started; no new `.obu`; 21 `.obu` + 10 raws unchanged.
+
+Files touched (measured from `git show --stat`): P3-1 16 files (+2,963 /
+-40): `tools/golden_gen/{CMakeLists.txt,extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
+`src/l16_rdo/{CMakeLists.txt,rate_est.h,rate_est.cpp,rd_cost.h,rd_cost.cpp,tests/test_p3_1_full_cost.cpp,tests/test_rate_est.cpp,tests/test_rdo_golden.cpp}`,
+`src/l6_pipeline/inter_rate_bridge.cpp`, `docs/p3_full_rd_design_2026-12-17.md`;
+P3-2 11 files (+530 / -11): `tools/golden_gen/{extract_p3rd.ps1,p3rd_shims.h,svt_p3rd_gen.c,main_p3rd.c,expected_p3rd.txt}`,
+`src/l6_pipeline/{CMakeLists.txt,rd_dist.h,rd_dist.cpp,tests/test_p3_2_rd_dist.cpp}`,
+`src/l16_rdo/tests/test_p3_1_full_cost.cpp`, `docs/p3_full_rd_design_2026-12-17.md`.
+No new `.inc` extract and no XML/vcxproj edit: the CMakeLists additions
+regenerate the vcxproj on reconfigure.
+
+One row per slice, oracle -> port -> rows -> counts:
+
+| Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
+| --- | --- | --- | --- | --- |
+| P3-1 `6bbd2f3` | new G-P3RD `golden_p3rd` target (separate from G2 and the main GATE): `extract_p3rd.ps1` (147 lines; 46 verbatim blocks: 16 `common_utils.c` tables, `inv_transforms.h` `txsize_to_bsize`, 10 pure helpers, 17 `rd_cost.c` blocks, 2 P3-2 blocks), `p3rd_shims.h` (327 lines at `6bbd2f3`; 379 at `8ffa80f`), `main_p3rd.c` (590 lines at `6bbd2f3`; 693 at `8ffa80f`), `svt_p3rd_gen.c` (739 lines / 31,435 B LF-only at `6bbd2f3`; 816 / 35,453 at `8ffa80f`), `expected_p3rd.txt` (59 rows / 9,981 B sha256 `341C8623...258D9DE8` at `6bbd2f3`; 71 / 10,701 sha256 `F54316AA...52488930` at `8ffa80f`); `tools/golden_gen/CMakeLists.txt` adds the `golden_p3rd` target (`/GS-`, MSVC); `extract_p3rd.ps1` writes LF-only | `src/l16_rdo/rd_cost.{h,cpp}` (183 + 374 lines; 7 functions, 278 nb); `src/l16_rdo/rate_est.{h,cpp}` W25 fixes; `src/l6_pipeline/inter_rate_bridge.cpp` placeholder fill; `src/l16_rdo/tests/test_p3_1_full_cost.cpp` (443 lines, 7 cases); `src/l16_rdo/CMakeLists.txt` adds `rd_cost.cpp` + the test; `test_rate_est.cpp` two `FcSyntaxCdfs` value-inits; `test_rdo_golden.cpp` legacy 3/15 fill/checkSpan preserved | `fc_txsz` 20, `fc_txsz_wrap` 12, `fc_full` 21 (81 columns), `fc_full_pd0` 6; `rd_quad` 12 appended by P3-2; row-count case pins 5 tags; full `txfmPartitionContext` range 0..20 enumerated | P3-1 7/7 / 8,338 (8,339 at `8ffa80f`); l16_rdo 370/370 / 7,074,686; ctest 20/20 @ 380.17 s; 11/11 mutations killed; GATE 442 / 920,805 B, expected_rdo 6,586 / 665,380 B, expected_p2search 665 / 60,034 B, 21 `.obu` + 10 raws unchanged |
+| P3-2 `8ffa80f` | `golden_p3rd` Section 5: `extract_p3rd.ps1` +7 lines (2 verbatim blocks: `svt_spatial_full_distortion_kernel_c` `C_DEFAULT/picture_operators_c.c:53-71` + `calc_scr_to_recon_dist_per_quadrant` `product_coding_loop.c:7980-8033`), `p3rd_shims.h` +52 (EbPictureBufferDesc/UvCtrls/ChromaLevel windows, `BlockGeom.sq_size`, `ModeDecisionCandidateBuffer.recon`, P3-2 `ModeDecisionContext` fields, `EbSpatialFullDistType`), `main_p3rd.c` +103 (`init_quad_planes`, `kRdQuad[12]`, `emit_rd_quad`), `svt_p3rd_gen.c` +77 (739 -> 816 lines / 31,435 -> 35,453 B LF-only, CR count 0), `expected_p3rd.txt` +12 (`rd_quad` at 60-71; 59 -> 71 rows / 9,981 -> 10,701 B sha256 `F54316AA...52488930`) | `src/l6_pipeline/rd_dist.{h,cpp}` (55 + 46 lines; 50 nb); `src/l6_pipeline/tests/test_p3_2_rd_dist.cpp` (148 lines, 2 cases / 106 assertions); `src/l6_pipeline/CMakeLists.txt` adds `rd_dist.cpp` + the test; `src/l16_rdo/tests/test_p3_1_full_cost.cpp` row-count case 4 -> 5 tags | `rd_quad` 12 rows (sq_size 4/8/16/32/64 + rect 8x16, has_uv 0/1, uv_mode 0/1/2, offset origins; 96x96 luma / 48x48 chroma stride fixture; d0..d3); quadrant-order perturbation + chroma-gate pins | P3-2 2/2 / 106; l6_pipeline 388/388 / 555,136 (was 386/386 / 555,030); l16_rdo P3-1 7/7 / 8,339; ctest 20/20 @ 382.98 s; 10/10 mutations killed; GATE/expected_rdo/expected_p2search/21 `.obu` + 10 raws unchanged |
+
+`expected_p3rd.txt` row table at `8ffa80f` (71 rows / 10,701 B):
+
+| tag | rows | lines | content |
+| --- | ---: | --- | --- |
+| `fc_txsz` | 20 | 1-20 | `svt_aom_tx_size_bits` (rd_cost.c:1749-1778): case, bsize, txMode, txSize, txDepth, skip, isInter, upAvail, leftAvail, aboveInter, leftInter, aboveIn, leftIn, mbR, mbB, bits, aboveOut[16], leftOut[16] (48 tokens) |
+| `fc_txsz_wrap` | 12 | 21-32 | `svt_aom_get_tx_size_bits` (rd_cost.c:1782-1816): case, bsize, txMode, txDepth, isInter, upAvail, leftAvail, aboveInter, leftInter, blkOrgX, blkOrgY, blockHasCoeff, bits, aboveOut[16], leftOut[16] (45 tokens) |
+| `fc_full` | 21 | 33-53 | `svt_aom_full_cost` (rd_cost.c:1349-1470): 81 columns incl. fullCost, totalRate, fullDist, blockHasCoeffOut, y/u/vHasCoeff, cntNzCoeff, txDepthOut, txType0/1/Uv, quantDcY0, eobY0, skipModeOut, fullCostSsim, aboveOut[16], leftOut[16] |
+| `fc_full_pd0` | 6 | 54-59 | `svt_aom_full_cost_pd0` (rd_cost.c:1330-1343): case, lambda, yCoeffBits, yDist, fullCost |
+| `rd_quad` | 12 | 60-71 | `calc_scr_to_recon_dist_per_quadrant` (product_coding_loop.c:7980-8033): case, sqSize, bsize, hasUv, uvMode, x, y, cx, cy, d0..d3 (13 tokens) |
+
+The rate-table fixture (identical formula in `test_p3_1_full_cost.cpp`):
+`skip_fac_bits[c][0] = 100 + c*17`, `[c][1] = 130 + c*19`;
+`skip_mode_fac_bits[c][0] = 150 + c*23`, `[c][1] = 180 + c*29`;
+`partition_fac_bits[ctx][p] = 200 + ctx*31 + p*7`;
+`tx_size_fac_bits[cat][c][d] = 300 + cat*41 + c*13 + d*5`;
+`txfm_partition_fac_bits[ctx][0] = 400 + ctx*11`, `[ctx][1] = 450 + ctx*13`.
+The tables are inputs to the cost composition (the rate tables themselves
+are G2's pinned surface); formula values keep the oracle independent of
+the CDF-fill world while exercising every lookup index.
+
+P3-1 RED / GREEN / mutations (`6bbd2f3`):
+
+| item | evidence |
+| --- | --- |
+| RED | `test_p3_1_full_cost.cpp(22,10): error C1083: Cannot open include file: 'rd_cost.h': No such file or directory [av1_l16_rdo_tests.vcxproj]` (test added to `src/l16_rdo/CMakeLists.txt` with `rd_cost.{h,cpp}` absent) |
+| GREEN | P3-1 7/7 cases / 8,338 assertions; l16_rdo 370/370 / 7,074,686; ctest 20/20 @ 380.17 s |
+| M1 | txsizeToBsize identity -> 4 passed / 3 failed; first `above[i]` (:117) |
+| M2 | txfmPartitionContext `19-1-max` -> 2/5; first `bits` (:114) |
+| M3 | skip tie `<` -> `<=` -> 6/1; `totalRate` (:266) |
+| M4 | skip_mode tie `<=` -> `<` -> 6/1; `transformType[0]` (:274) |
+| M5 | non-skip tx bits with skip=1 -> 6/1; `fullCost` (:265) |
+| M6 | costSelectedTxSize depth=0 -> 3/4; first `bits` (:114) |
+| M7 | write_txfm_partition always 1 -> 5/2; first `bits` (:114) |
+| M8 | RDCOST drops +256 -> 5/2; `fullCost` (:265) |
+| M9 | fullCostPd0 partition [0][1] -> 6/1; pd0 `fullCost` (:302) |
+| M10 | skip adoption keeps txDepth -> 6/1; `txDepth` (:273) |
+| M11 | set_txfm_ctxs skip flag 0 -> 5/2; `aboveCtx` (:172) |
+
+P3-2 RED / GREEN / mutations (`8ffa80f`):
+
+| item | evidence |
+| --- | --- |
+| RED | `test_p3_2_rd_dist.cpp(19,10): error C1083: Cannot open include file: 'rd_dist.h': No such file or directory [av1_l6_pipeline_tests.vcxproj]` |
+| GREEN | P3-2 2/2 cases / 106 assertions; l6_pipeline 388/388 / 555,136; l16_rdo P3-1 7/7 / 8,339; ctest 20/20 @ 382.98 s |
+| M1 | quadrantSize `>>1` -> `>>2` -> 2 failed / 51 failed asserts; `d[q]` (:104) |
+| M2 | quadrant index transposed -> 2/28; `d[q]` |
+| M3 | uvMode `<=1` -> `<=2` -> 2/8; `d[q]` |
+| M4 | quadrantSize `>4` -> `>=4` -> 2/8; `d[q]` |
+| M5 | luma src stride +1 -> 2/27; `d[q]` |
+| M6 | chroma c offset `*quadrantSize` -> 1/8; `d[q]` |
+| M7 | hasUv gate removed -> 2/16; `d[q]` |
+| M8 | chroma area `*quadrantSize` -> 1/28; `d[q]` |
+| M9 | luma height `quadrantSize>>1` -> 1/48; `d[q]` |
+| M10 | V plane reads srcU -> 1/28; `d[q]` |
+
+P3 deviations and named follow-ups:
+- G2 world untouched: `tools/golden_gen/rdo_shims.h` keeps the reduced TX
+  domain (TX_SIZES 4, MAX_TX_CATS 3, TXFM_PARTITION_CONTEXTS 15);
+  `test_rdo_golden.cpp` keeps its legacy 3/15 fill and 27/30-value
+  checkSpan (Fixtures value-initialised so the new 4th-cat / contexts
+  15..20 inputs stay deterministic); the new entries are pinned by
+  `expected_p3rd.txt`, not `expected_rdo.txt`.
+- `inter_rate_bridge.cpp` fills the new `tx_size_cdf[3]` /
+  `txfm_partition_cdf[15..20]` rows with uniform placeholders: l7 owns no
+  default tx-size / txfm-partition CDF tables yet. The fast-cost path does
+  not read them; the real default fill plus `allowUpdateCdf` is the P3-7
+  follow-up.
+- Lossless gates fold to false in the pinned build (`CONFIG_ENABLE_LOSSLESS
+  0`, `EbConfigMacros.h:89`; `svt_av1_is_lossless_segment` shim verified
+  false); the full-cost wrapper passes `allow_update_cdf = 0` as the
+  reference does.
+- The port APIs use internal carrier structs (`FullCostCtx`/`FullCostCand`/
+  `TxSizeBitsInput`/`FullCostOut`, `QuadDistInput`) instead of l6/l16
+  driver structs; the l6 switch-over (P3-10) maps its types onto them.
+- `svt_p3rd_gen.c` is generated LF-only (the extract script writes explicit
+  LF; `AppendLine`/`Set-Content` would have committed CRLF).
+- P3-2: chroma gate written as `uvMode <= 1` with the `CHROMA_MODE_1`
+  comment (the reference enum value; CHROMA_MODE_2 = 2); `hbd_md` is not
+  carried (pinned `SVT_EFFECTIVE_HBD_MD 0`; the 16-bit kernel arm is a
+  declared stub); 4x4 blocks (quadrant_size 2) are exercised by row 7
+  although the reference comment only states the 4x4-quadrant limitation
+  (both take the luma-only path).
+- The originally planned P3-2 coeff-bits slice is renamed P3-2b in the
+  design doc; P3-3 keeps `coding_loop_context_generation` +
+  `init_fast_loop`.
+- No switch-over or re-baseline started; no new `.obu`; 21 `.obu` + 10
+  raws unchanged. Next: P3-2b `svt_aom_txb_estimate_coeff_bits_pd0` +
+  `svt_aom_txb_estimate_coeff_bits` (108 nb) -> P3-3 context generation +
+  init_fast_loop (25 nb) -> P3-4 full_loop_core -> P3-5
+  product_full_mode_decision -> P3-6 TX search -> P3-7 config/stats ->
+  P3-8 CFL -> P3-9 partition search -> P3-10 switch-over + deliberate
+  re-baseline.
+
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
 - l2_gpurt (NVRTC JIT + driver API): **policy** (our infrastructure; no SVT
@@ -3017,3 +3182,71 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
     loop + rate-control integration; see `docs/p2_close_2026-12-17.md`
     section 6 and `docs/production_program_2026-12-17.md`); then P4/P5
     stream/filters and CLI/C ABI.
+27. P3 design + P3-1 scope, evidence and named limitations (`8d7a217` +
+    `6bbd2f3`, 2026-12-17): `docs/p3_full_rd_design_2026-12-17.md` (380
+    lines at `8d7a217`; 419 lines / 37,700 B at `8ffa80f`) recorded the
+    measured unported-A4 inventory at `e75d75b`: 8,097 nb P3/P4 portable
+    remainder (with 1,432 nb P2-landed and the 90 nb inter rate block =
+    9,619 nb total measured A4 surface), rd_cost.c live unported 405 nb
+    (the gap's 766 omitted 135 nb of bodies: `svt_aom_txb_estimate_coeff_bits`
+    85, `cost_selected_tx_size` 21, `svt_aom_tx_size_bits` 29), six
+    corrections to the brief, the P3-1..P3-10 plan and the P3-10
+    switch-over/re-baseline plan. P3-1 (`6bbd2f3`) landed
+    `src/l16_rdo/rd_cost.{h,cpp}` (7 functions, 278 nb) and fixed the two
+    latent W25 TX-domain defects: (1) `rate_est.h` carried MAX_TX_CATS 3 /
+    TXFM_PARTITION_CONTEXTS 15 (TX_SIZES miscounted as 4; reference
+    `definitions.h:975/:407/:1353` has TX_SIZES 5, MAX_TX_CATS 4,
+    TXFM_PARTITION_CONTEXTS 21) and `txfmPartitionContext` used
+    `(19 - 1 - max) * 2` instead of `(L16_TX_SIZES - 1 - max) * 2`;
+    (2) `txsizeToBsize` was the identity `{0..18}` instead of the reference
+    `txsize_to_bsize` map `{0,3,6,9,12,1,2,4,5,7,8,10,11,16,17,18,19,20,21}`
+    (`inv_transforms.h:364-384`), so `txfmPartitionUpdate` wrote wrong
+    `mi_size_wide/high` at every 8x8/16x16/non-square shape. P2 never
+    called these helpers, so both defects were latent. The oracle is the
+    separate `golden_p3rd` tool (`expected_p3rd.txt` 59 rows / 9,981 B
+    sha256 `341C8623...258D9DE8` at `6bbd2f3`); G2's `rdo_shims.h` keeps the
+    reduced 4/3/15 domain and `test_rdo_golden.cpp` its legacy 3/15 fill /
+    27/30-value checkSpan, so `expected_rdo` stays 665,380 B / 6,586 lines.
+    `inter_rate_bridge.cpp` fills the new `tx_size_cdf[3]` /
+    `txfm_partition_cdf[15..20]` rows with uniform placeholders (l7 owns
+    no default tx-size / txfm-partition CDF tables yet; real defaults +
+    `allowUpdateCdf` are the P3-7 follow-up); lossless gates fold false
+    (`CONFIG_ENABLE_LOSSLESS 0`); internal carrier structs until the P3-10
+    switch-over; `svt_p3rd_gen.c` LF-only. Evidence: RED
+    `test_p3_1_full_cost.cpp(22,10): error C1083: 'rd_cost.h'`; GREEN P3-1
+    7/7 / 8,338 (8,339 at `8ffa80f` after the P3-2 row-count bump),
+    l16_rdo 370/370 / 7,074,686, ctest 20/20 @ 380.17 s; 11/11 mutations
+    killed; GATE 442 / 920,805 B, `expected_p2search` 665 / 60,034 B and
+    21 `.obu` + 10 raws unchanged.
+28. P3-2 scope, evidence and named limitations (`8ffa80f`, 2026-12-17):
+    `src/l6_pipeline/rd_dist.{h,cpp}` ports
+    `calc_scr_to_recon_dist_per_quadrant` (`product_coding_loop.c:7980-8033`,
+    50 nb) over the landed `picops::spatialFullDistortion`:
+    `pipeline::calcScrToReconDistPerQuadrant` over `QuadDistInput`; four
+    quadrants in `c + (r << 1)` order; `quadrant_size = sq_size >> 1`;
+    chroma added only when `has_uv && uv_mode <= CHROMA_MODE_1 &&
+    quadrant_size > 4`. Oracle: `golden_p3rd` Section 5 `rd_quad` 12 rows
+    (fixed 96x96/48x48 stride fixture; sq 4/8/16/32/64 + rect 8x16, has_uv
+    0/1, uv_mode 0/1/2, offset origins); `svt_p3rd_gen.c` 739 -> 816 lines
+    / 31,435 -> 35,453 B LF-only; `expected_p3rd.txt` 59 -> 71 rows /
+    9,981 -> 10,701 B sha256 `F54316AA...52488930`; the 16-bit kernel arm
+    is a declared stub under the pinned `CONFIG_ENABLE_HIGH_BIT_DEPTH 0`.
+    Evidence: RED `test_p3_2_rd_dist.cpp(19,10): error C1083: 'rd_dist.h'`;
+    GREEN P3-2 2/2 / 106, l6_pipeline 388/388 / 555,136 (was 386/386 /
+    555,030), l16_rdo P3-1 7/7 / 8,339, ctest 20/20 @ 382.98 s; 10/10
+    mutations killed; GATE 442 / 920,805 B, `expected_rdo` 6,586 / 665,380
+    B, `expected_p2search` 665 / 60,034 B, `expected_p3rd` 71 / 10,701 B
+    and 21 `.obu` + 10 raws all diff 0 (re-run live at this docs pass).
+    Named deviations: internal `QuadDistInput` carrier (P3-10 maps the l6
+    types); chroma gate written `uvMode <= 1` with the `CHROMA_MODE_1`
+    comment; `hbd_md` not carried; 4x4 blocks (quadrant_size 2) exercised
+    by row 7 although the reference comment only states the 4x4-quadrant
+    limitation (both take the luma-only path); the planned P3-2 coeff-bits
+    slice is renamed P3-2b and P3-3 keeps context generation +
+    init_fast_loop. No switch-over or re-baseline started; no new `.obu`;
+    21 `.obu` + 10 raws unchanged. Next: P3-2b
+    `svt_aom_txb_estimate_coeff_bits_pd0` + `svt_aom_txb_estimate_coeff_bits`
+    (108 nb) -> P3-3 context generation + init_fast_loop (25 nb) -> P3-4
+    full_loop_core -> P3-5 product_full_mode_decision -> P3-6 TX search ->
+    P3-7 config/stats -> P3-8 CFL -> P3-9 partition search -> P3-10
+    switch-over + deliberate re-baseline.
