@@ -335,8 +335,9 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
         CHECK(chosen == (std::uint32_t)vChosen);
         CHECK(tr.chosenIndex == (std::uint32_t)vChosen);
         // P3-10: dtrace is the fast-cost hybrid row; the driver's chosen
-        // cost is now the full-RD full_cost (dtrace9 case 0: 96,060,958).
-        CHECK(tr.chosenCost == (std::uint64_t)96060958ULL);
+        // cost is now the full-RD full_cost (dtrace9 case 0: 90,703,390 at
+        // P4-3c, from the TX_64X64 recon fix; was 96,060,958).
+        CHECK(tr.chosenCost == (std::uint64_t)90703390ULL);
         CHECK(tr.chosenCost == tr.cands[tr.chosenIndex].fullCost);
     }
     for (std::uint32_t c = 0; c < tr.numCands; ++c) {
@@ -420,6 +421,33 @@ TEST_CASE("l19 encodeSearchedInterFrame: artifact A TU == committed artifact; de
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_recon.raw", &want));
     REQUIRE(want.size() == raw.size());
     for (size_t i = 0; i < raw.size(); ++i) CHECK((unsigned)raw[i] == (unsigned)want[i]);
+
+    // P4-3c oracle: the full-RD winner's recon (carried cb.recon, the dtrace9
+    // recon-digest source) must equal the decode-side emitted recon for the
+    // single 64x64 TX_64X64 leaf (x=0 control; the full-loop inverse now
+    // expands the compacted 32x32 coefficient block like the reference's
+    // compacting 64x64 facade).
+    {
+        int lumaDiff = 0, uDiff = 0, vDiff = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x)
+                if (gridCarried[0].reconY[y * 64 + x] != raw[(size_t)y * 64 + x]) ++lumaDiff;
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 32; ++x) {
+                if (gridCarried[0].reconU[y * gridCarried[0].reconStrideU + x] != raw[4096 + (size_t)y * 32 + x]) {
+                    ++uDiff;
+                }
+                if (gridCarried[0].reconV[y * gridCarried[0].reconStrideV + x] != raw[5120 + (size_t)y * 32 + x]) {
+                    ++vDiff;
+                }
+            }
+        CAPTURE(lumaDiff);
+        CAPTURE(uDiff);
+        CAPTURE(vDiff);
+        CHECK(lumaDiff == 0);
+        CHECK(uDiff == 0);
+        CHECK(vDiff == 0);
+    }
 }
 
 // P2-11b: artifact B - the searched 2x2-of-32x32 two-frame stream.
@@ -625,4 +653,43 @@ TEST_CASE("l19 encodeSearchedInterGrid2x2Frame: artifact B TU == committed artif
     REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/inter_search64_g32_recon.raw", &want));
     REQUIRE(want.size() == raw.size());
     for (size_t i = 0; i < raw.size(); ++i) CHECK((unsigned)raw[i] == (unsigned)want[i]);
+
+    // P4-3c oracle: the full-RD winner's recon (carried cb.recon, the dtrace9
+    // recon-digest source) must equal the decoder-conformant emitted recon for
+    // every leaf. x=0 control: TL (leaf 0) and BL (leaf 2). Right-column
+    // fractional-MV leaves: TR (leaf 1, NEARESTMV mv (0,-36)) and BR (leaf 3,
+    // NEWMV mv (-26,-32)); these are the cells whose carried recon disagreed
+    // with the decode-side recon (TR leaf 1: skip=1 sync of the prediction;
+    // BR leaf 3: TX depth 1 winner).
+    {
+        const int leafX[4] = {0, 32, 0, 32};
+        const int leafY[4] = {0, 0, 32, 32};
+        for (int li = 0; li < 4; ++li) {
+            int lumaDiff = 0, uDiff = 0, vDiff = 0;
+            for (int y = 0; y < 32; ++y)
+                for (int x = 0; x < 32; ++x)
+                    if (gridCarried[li].reconY[y * 64 + x] !=
+                        raw[(size_t)(leafY[li] + y) * 64 + leafX[li] + x]) {
+                        ++lumaDiff;
+                    }
+            for (int y = 0; y < 16; ++y)
+                for (int x = 0; x < 16; ++x) {
+                    if (gridCarried[li].reconU[y * gridCarried[li].reconStrideU + x] !=
+                        raw[4096 + (size_t)(leafY[li] / 2 + y) * 32 + leafX[li] / 2 + x]) {
+                        ++uDiff;
+                    }
+                    if (gridCarried[li].reconV[y * gridCarried[li].reconStrideV + x] !=
+                        raw[5120 + (size_t)(leafY[li] / 2 + y) * 32 + leafX[li] / 2 + x]) {
+                        ++vDiff;
+                    }
+                }
+            CAPTURE(li);
+            CAPTURE(lumaDiff);
+            CAPTURE(uDiff);
+            CAPTURE(vDiff);
+            CHECK(lumaDiff == 0);
+            CHECK(uDiff == 0);
+            CHECK(vDiff == 0);
+        }
+    }
 }

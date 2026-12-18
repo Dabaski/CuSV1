@@ -3916,7 +3916,23 @@ void invTransformReconWrapper(const std::int32_t* rec_coeff_buffer, std::uint32_
             txfm_param.eob = av1GetMaxEob(txsize);
         }
 
-        transforms::invTxfmAddStagingHb(rec_coeff_buffer + coeff_offset, pred_buffer + pred_offset, pred_stride,
+        // P4-3c (FS5d): the landed invTxfm2dAdd64x64 facade is the 4096 form
+        // (full 64x64 raster), while the full-loop quantizer writes the
+        // reference's compacted 32x32 luma coefficient block (the reference's
+        // svt_av1_inv_txfm2d_add_64x64_c remaps the 32x32 block into the
+        // top-left of a 64x64 area). Expand here so the full-loop recon and
+        // the spatial-SSE distortion match the reference for TX_64X64.
+        const std::int32_t* coeff_ptr = rec_coeff_buffer + coeff_offset;
+        std::int32_t dq64[64 * 64];
+        if (txsize == entropy::TX_64X64) {
+            std::memset(dq64, 0, sizeof(dq64));
+            const std::int32_t* src = rec_coeff_buffer + coeff_offset;
+            for (int r = 0; r < 32; ++r) {
+                for (int c = 0; c < 32; ++c) dq64[r * 64 + c] = src[r * 32 + c];
+            }
+            coeff_ptr = dq64;
+        }
+        transforms::invTxfmAddStagingHb(coeff_ptr, pred_buffer + pred_offset, pred_stride,
                                         rec_buffer + rec_offset, rec_stride, txfm_param);
     }
 }
@@ -4578,6 +4594,15 @@ void updateTxCandBf(MdCandBf* cand_bf, FlCtx* ctx, std::uint8_t best_tx_depth) {
     }
     std::memcpy(cand_bf->rec_coeff.buf, src->rec_coeff.buf, static_cast<std::size_t>(bw * bh) << 2);
     std::memcpy(cand_bf->quant.buf, src->quant.buf, static_cast<std::size_t>(bw * bh) << 2);
+    // P4-3c: the reference update_tx_cand_bf leaves cand_bf->recon at the
+    // depth-0 trial recon (it never copies recon from the depth-1/2 scratch).
+    // The port's full-RD recon contract (dtrace9 recon digests and the carried
+    // InterCarriedState.recon planes) is the winner's decode-side recon, so
+    // carry the chosen depth's luma recon back here.
+    for (int i = 0; i < bh; ++i) {
+        std::memcpy(cand_bf->recon.buf + i * cand_bf->recon.stride, src->recon.buf + i * src->recon.stride,
+                    static_cast<std::size_t>(bw));
+    }
 }
 
 namespace {
@@ -5420,6 +5445,29 @@ void fullLoopCore(FlCtx* ctx, MdCandBf* cand_bf, const PicBuf& input_pic, std::u
     l16_rdo::fullCost(fc, &fcc, full_lambda, y_full_distortion, cb_full_distortion, cr_full_distortion, y_coeff_bits,
                       cb_coeff_bits, cr_coeff_bits, &out);
     flWriteBackCostCand(cand_bf, fcc);
+    // P4-3c: full_cost's skip / skip_mode adoption zeroes the coefficient
+    // state; the decoded reconstruction of that syntax is the prediction, so
+    // reset the winner's recon planes to pred. (The reference leaves
+    // cand_bf->recon at the non-skip reconstruction; the port's recon
+    // contract is decode-side: dtrace9 digests + carried recon.)
+    if (isInterMode(cand->mode) && cand_bf->block_has_coeff == 0) {
+        const int bw = static_cast<int>(ctx->geom.bwidth);
+        const int bh = static_cast<int>(ctx->geom.bheight);
+        for (int i = 0; i < bh; ++i) {
+            std::memcpy(cand_bf->recon.buf + i * cand_bf->recon.stride,
+                        cand_bf->pred.buf + i * cand_bf->pred.stride, static_cast<std::size_t>(bw));
+        }
+        if (ctx->mds_do_chroma) {
+            const int bwUv = static_cast<int>(ctx->geom.bwidth_uv);
+            const int bhUv = static_cast<int>(ctx->geom.bheight_uv);
+            for (int i = 0; i < bhUv; ++i) {
+                std::memcpy(cand_bf->recon.u_buf + i * cand_bf->recon.u_stride,
+                            cand_bf->pred.u_buf + i * cand_bf->pred.u_stride, static_cast<std::size_t>(bwUv));
+                std::memcpy(cand_bf->recon.v_buf + i * cand_bf->recon.v_stride,
+                            cand_bf->pred.v_buf + i * cand_bf->pred.v_stride, static_cast<std::size_t>(bwUv));
+            }
+        }
+    }
     if (cand_bf->full_cost) *cand_bf->full_cost = out.fullCost;
     if (cand_bf->full_cost_ssim) *cand_bf->full_cost_ssim = out.fullCostSsim;
     cand_bf->total_rate = out.totalRate;
