@@ -632,6 +632,59 @@ Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_10bit_128_obu' 'av1_gpu_cli -i hbd_128x128_1
 $b++
 Cli-CheckWH ('B-{0:d2}' -f $b) 'artifact_10bit_128' 'committed P4-10a 128x128 10-bit 4:2:0 q100 keyframe vs committed 10-bit recon raw' (Join-Path $goldens 'structural_keyframe_10bit_128.obu') 128 128 1 '420' (Join-Path $goldens 'keyframe_10bit_128_recon.raw') 'recon: committed keyframe_10bit_128_recon.raw; 10-bit 128x128 4:2:0 q100' $false -bitDepth 10
 
+# B: P5-3d deblock - 176x144 partial-edge geometry. The forced keyframe tree
+# gives 64x64 NONE leaves on the full SBs and 16x16 leaves at the partial
+# right/bottom edges; the deblock walk filters those coding-block boundaries
+# (the uniform-64x64 64x64 geometry is a no-op - P5-3c). Encode plain and
+# with --deblock: the deblock recon must DIFFER from the plain recon (the
+# filter effect) AND decode (libdav1d + libaom) to == the deblock recon
+# (bit-exact, the P5-3d decode gate).
+$b++
+$dbY4m = Join-Path $ScratchDir 'deblock_176x144.y4m'
+$dbW = 176; $dbH = 144; $dbCw = 88; $dbCh = 72
+$dbY = New-Object byte[] ($dbW * $dbH)
+$dbU = New-Object byte[] ($dbCw * $dbCh)
+$dbV = New-Object byte[] ($dbCw * $dbCh)
+for ($r = 0; $r -lt $dbH; $r++) {
+    for ($c = 0; $c -lt $dbW; $c++) {
+        $chk = [int](($c / 16 + $r / 16) % 2)
+        if ($chk -eq 0) { $dbY[$r * $dbW + $c] = 250 } else { $dbY[$r * $dbW + $c] = 5 }
+    }
+}
+for ($r = 0; $r -lt $dbCh; $r++) {
+    for ($c = 0; $c -lt $dbCw; $c++) {
+        $chk = [int](($c / 8 + $r / 8) % 2)
+        if ($chk -eq 0) { $dbU[$r * $dbCw + $c] = 240; $dbV[$r * $dbCw + $c] = 15 }
+        else { $dbU[$r * $dbCw + $c] = 10; $dbV[$r * $dbCw + $c] = 245 }
+    }
+}
+$dbHdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W176 H144 F30:1 Ip A1:1 C420`nFRAME`n")
+$dbTmp = New-Object byte[] ($dbHdr.Length + $dbW * $dbH + 2 * $dbCw * $dbCh)
+[Array]::Copy($dbHdr, 0, $dbTmp, 0, $dbHdr.Length)
+[Array]::Copy($dbY, 0, $dbTmp, $dbHdr.Length, $dbW * $dbH)
+[Array]::Copy($dbU, 0, $dbTmp, $dbHdr.Length + $dbW * $dbH, $dbCw * $dbCh)
+[Array]::Copy($dbV, 0, $dbTmp, $dbHdr.Length + $dbW * $dbH + $dbCw * $dbCh, $dbCw * $dbCh)
+[IO.File]::WriteAllBytes($dbY4m, $dbTmp)
+$dbPlainRecon = Join-Path $ScratchDir 'deblock_176x144_plain_recon.raw'
+$dbObu = Join-Path $ScratchDir 'deblock_176x144.obu'
+$dbRecon = Join-Path $ScratchDir 'deblock_176x144_recon.raw'
+if ($haveCli) {
+    & $cli -i $dbY4m -o (Join-Path $ScratchDir 'deblock_176x144_plain.obu') --qp 100 --recon $dbPlainRecon 2>&1 | Out-Null
+    & $cli -i $dbY4m -o $dbObu --qp 100 --deblock --recon $dbRecon 2>&1 | Out-Null
+}
+$dbEffect = 'deblock effect: not checked (CLI missing)'
+if ($haveCli -and (Test-Path $dbPlainRecon) -and (Test-Path $dbRecon)) {
+    $pr = [IO.File]::ReadAllBytes($dbPlainRecon)
+    $dr = [IO.File]::ReadAllBytes($dbRecon)
+    if ($pr.Length -eq $dr.Length) {
+        $nd = 0
+        for ($i = 0; $i -lt $pr.Length; $i++) { if ($pr[$i] -ne $dr[$i]) { $nd++ } }
+        if ($nd -gt 0) { $dbEffect = "deblock effect: $nd/$($pr.Length) recon bytes differ from plain (filter active)" }
+        else { $dbEffect = 'deblock effect: NONE - filter inactive (regression)' }
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_deblock_176x144_obu' 'av1_gpu_cli -i deblock_176x144.y4m -o deblock_176x144.obu --qp 100 --deblock --recon deblock_176x144_recon.raw (P5-3d: decoded == deblock recon; effect vs plain encode)' $dbObu 176 144 1 '420' $dbRecon $dbEffect $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
