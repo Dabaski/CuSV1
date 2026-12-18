@@ -257,6 +257,30 @@ Mode-decision/composition remain project-defined policy.
     (TL II luma 13,872 vs 13,808); M4 adapter II blend arm disabled -> l19 TU
     mismatch (350 B), F1 1,536/12,288 differ. The eleven older inter gates
     and the nine keyframe artifacts are unchanged.
+- **P4-9 keyframe lossless (2026-12-18, `7f88cd6`; generator fixup
+    `e0c4edc`).** qp 0 / `--lossless` = `coded_lossless`/`all_lossless` q0
+    header + `ONLY_4X4` 4x4 WHT walk over the forced tree. **KEY FINDING:**
+    lossless `ONLY_4X4` intra prediction runs **per 4x4 TU from the current
+    reconstructed neighbours** (including earlier TUs of the same 64x64
+    block), TU-relative availability; chroma likewise. Encoder recon stays
+    byte-exact source. Artifacts: **`structural_keyframe_lossless_64.obu`**
+    601 B (64x64 CS4 4:2:0, recon `keyframe_lossless_64_recon.raw` 6,144 B),
+    **`structural_keyframe_lossless_128.obu`** 9,884 B (128x128 grid 4:2:0,
+    recon 24,576 B) and **`structural_f0_lossless_2frame.obu`** 3,134 B (F0
+    2-frame all-intra: f0 CS4 64x64, f1 grid 64x64, `still_picture=0`, recon
+    12,288 B), all recon == source. Decodes under ffmpeg 8.0.1 **libdav1d**
+    AND **libaom-av1** exit 0 with 0 differing bytes on every plane/frame;
+    gates `-Lossless64 64` / `-Lossless128 128` / `-LosslessF0 64` exit 0, 3
+    CONTENT 1:1 each ("Y/U/V == source"); matrix **61/61 PASS** (A 28, B 30,
+    C 3; new A-26..A-28 + B-25..B-30); artifacts total **36 `.obu` + 24
+    raws**. New `golden_p4lossless` (14 rows / 2,428 B, sha `9338ef8d...`:
+    q0 header cells + 8 WHT rows); **Lead-found generator UB at `7f88cd6`**:
+    both WHT eob loops read uninitialized `lv[scan[q]]` (`scan[q] > q`),
+    producing 2,429 B / nondeterministic eob (10 then 11) on a clean rebuild;
+    fixed in `e0c4edc` by populating all levels before computing eob, expected
+    not regenerated; 6 runs + dirty-stack harness reproduce expected 2,428 B.
+    Refused: lossless low-delay P (`--gop`), lossless multi-tile,
+    non-multiple-of-64; full-RD lossless inter not wired.
 - **P4-4 multi-tile (2026-12-18, `5649b5a`).** Uniform multi-tile
     keyframes: **`structural_keyframe_128x128_tiles2.obu`** (4,278 B; 128x128
     4:2:0 q100, 2x1 tiles = two 64x128 tiles; cols_log2=1/rows_log2=0; tile id

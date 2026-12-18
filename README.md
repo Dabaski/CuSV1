@@ -29,7 +29,7 @@ mode decision, entropy coding with inter-symbol and frame-header/tile writer
 surfaces, structural AV1 bitstream output with packetizer helpers,
 picture-management layout/threading surfaces, rate-control tables and drivers,
 temporal filtering, the palette/segmentation remainder, and analysis,
-filtering and utility modules. Thirty-three committed `.obu` artifacts - nine
+filtering and utility modules. Thirty-six committed `.obu` artifacts - nine
 grayscale and 4:2:0 color keyframes, plus two forced-decision two-frame inter
 streams (`structural_inter_64.obu`, 198 B, single 64x64 leaf;
 `structural_inter_64_g32.obu`, 167 B, 2x2 of 32x32 leaves with neighbor
@@ -115,17 +115,27 @@ reference-frame save, and matrix rows A-23/B-06/B-07 (matrix **45/45 PASS**);
 (8 rows / 9,934 B; tile_info bits + 1/2-byte size prefixes + 255/256
 boundary + last-tile exclusion), `--tiles CxR` / `tileColsLog2`/
 `tileRowsLog2` config + validateTileConfig, per-tile CDF/context walks and
-matrix rows A-24/A-25 + 5 B rows (matrix **52/52 PASS**); total committed
-artifacts are now **33 .obu + 21 raw**. It is
+matrix rows A-24/A-25 + 5 B rows (F1 45 -> 52).
+**P4-9** (7f88cd6, generator fixup e0c4edc) added keyframe lossless: qp 0 /
+`--lossless` -> `coded_lossless`/`all_lossless` q0 header + `ONLY_4X4` 4x4
+WHT walk over the forced tree, with intra prediction per 4x4 TU from current
+reconstructed neighbours; artifacts `structural_keyframe_lossless_64.obu` (601 B,
+recon 6,144 B), `structural_keyframe_lossless_128.obu` (9,884 B, recon
+24,576 B) and `structural_f0_lossless_2frame.obu` (3,134 B, recon 12,288 B;
+F0 2-frame all-intra), recon == source byte-exact under libdav1d and libaom,
+the `golden_p4lossless` oracle (14 rows / 2,428 B: 6 q0 header cells + 8 WHT
+rows), `--lossless`/qp 0 CLI, and matrix rows A-26..A-28 + B-25..B-30
+(matrix **61/61 PASS**); total committed
+artifacts are now **36 .obu + 24 raw**. It is
 still a **single-frame-keyframe / multi-frame all-intra / low-delay-P /
-uniform-multi-tile-keyframe path**
+uniform-multi-tile-keyframe / lossless-keyframe path**
 (F1 surface bounded to 64x64 4:2:0 8-bit qp100 30fps): tree shapes are forced (no
 searched partition, vartx beyond 16x16 edges, tx-size or filter-intra
 selection), and multi-frame, full-RD carried-state emission, tile config,
-lossless, 10-bit and rate control are not yet wired (P4-3b..P4-12). P4-1 also landed generic
+10-bit and rate control are not yet wired (P4-10/P4-12). P4-1 also landed generic
 header/stream parameterization with a zero-invention oracle reproducing all
 21 artifacts' headers byte-for-byte, and P4-11 the decode conformance matrix
-harness (**52/52 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
+harness (**61/61 rows PASS**, `docs/conformance_matrix_2026-12-18.md`). The
 "M1" work stood up the encoder
 seam (`src/l19_encoder`) with three wall-backend adapters, a driver
 integration slice (a3b), the inter frame header + 2-frame TU assembly (a4a,

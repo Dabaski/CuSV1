@@ -1657,6 +1657,104 @@ P4-3c 6f7fde0 (2026-12-18): full-RD recon parity with decode-side recon
   255/256 boundary + last-tile exclusion pinned); 4096x4096/4096x2560 only
   validateTileConfig unit-tested. HANDOFF: P4-9 lossless (task-78 in flight)
   -> P4-10 HBD -> P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
+    P4-9 7f88cd6 (2026-12-18): keyframe lossless - coded_lossless q0 header +
+  ONLY_4X4 4x4 WHT walk + per-TU 4x4 intra prediction (task-78). Plus
+  Lead-found generator UB fixup e0c4edc (composition.c +3/-4; design +24).
+  NEW artifacts: structural_keyframe_lossless_64.obu 601 B sha
+  1c3c04664d8d4ad0b6d271c5624b99541e062f5fe8ea007c8dac29cbafb0364a +
+  keyframe_lossless_64_recon.raw 6,144 B sha
+  5a2b2f658642ac57bc08843e2cf92c1643cc90eeaf34c8f87217f439580a22f7 (64x64
+  CS4 4:2:0; recon == source); structural_keyframe_lossless_128.obu 9,884 B
+  sha 815e9e3a0236079130cdf9d1f13981abf0ba49c008b3c9d8c0788e797013d860 +
+  keyframe_lossless_128_recon.raw 24,576 B sha
+  efc717cd00f39909c9bb9bbfa09d908884599056873ed0290077c4979d51f9ec (128x128
+  grid 4:2:0, --qp 0; recon == source); structural_f0_lossless_2frame.obu
+  3,134 B sha ebc30cc909ded0ea04e9713cb6f49c8f60ba8528b4737f8fa9ed34f28d378615
+  + f0_lossless_2frame_recon.raw 12,288 B sha
+  c8e23c742566300c42f9634ed2d31629274189abcdbcf16272a28e78679ffc08 (F0 2-frame
+  all-intra: f0 CS4 64x64, f1 grid 64x64; still_picture=0; recon == 2 source
+  frames); totals 36 .obu + 24 raws; git diff 5649b5a e0c4edc -- goldens =
+  ONLY the 6 new binaries (all 33 prior .obu + 21 prior raws byte-identical);
+  expected_primitives.txt untouched. BUILD: qp 0 / --lossless = coded_lossless
+  + all_lossless q0 header + ONLY_4X4 4x4 WHT keyframe walk over the forced
+  tree; 64x64 CS4 and 128x128 grid keyframes + F0 2-frame all-intra; 64x64
+  mono walked; refused: lossless low-delay P (--gop), lossless multi-tile,
+  non-multiple-of-64; --lossless + --qp N!=0 exit 2. No l7 header source
+  change (existing quantization/uncompressed-header path already writes
+  base_q_idx 0, zero delta_q bits, qm 0, segmentation 0, no
+  delta_q_present/loopfilter/cdef/restoration/tx_mode bit, reduced_tx_set 1).
+  l6: losslessTx4x4 = reference 4x4 WHT (transforms.c:3385-3421, UNIT_QUANT_
+  FACTOR /4, transposed out) + scan EOB; q0 dequant 4 -> levels = fwht^T/4;
+  losslessRecon4x4 eob 1/16/0 paths; encodeKeyframeGridLeaf64 lossless
+  branch: partition NONE, skip 0, kf DC, uv DC cfl 0; luma 256 4x4 TUs
+  raster, then all U 64, then all V 64 (dav1d recon_b_intra pl=0 then 1);
+  writeBlockCoeffs TX_4X4, BLOCK_64X64 luma / BLOCK_32X32 chroma,
+  base_q_idx 0, no tx-size/tx-type symbols; encodeFrameKeyframeGridQ
+  trailing int lossless=0 default; av1_gpu_enc qp0 uses generic grid walk
+  (pinned walk qp!=0). KEY FINDING: lossless ONLY_4X4 intra prediction runs
+  PER 4x4 TU from CURRENT reconstructed neighbours (incl. earlier TUs of the
+  same 64x64 block), TU-relative availability; chroma same; emitLossless4x4TU
+  builds 4x4 DC/UV_DC pred at each TU from recon above/left/aboveLeft in
+  place; encoder recon stays byte-exact source. New golden_p4lossless
+  expected_p4lossless.txt 2,428 B / 14 rows = 6 q0 header cells + 8 WHT rows
+  (wht4x4_0..7: 16 src, 16 pred, 16 levels, eob, 16 recon) sha
+  9338ef8dab6b7b74223b0618a1a53c6a209129880a4cad41226c900c76d22e11. RED:
+  compile C2660 encodeFrameKeyframeGridQ 20 args; C2039 losslessTx4x4/
+  losslessRecon4x4/keyframeLosslessGeometryValid; runtime first interleaved
+  U/V per-TU encoder: libdav1d 64 diff 4,064/6,144 first 4, libaom "Corrupt
+  frame detected"/"Failed to decode tile data" exit 69 0 B; U-then-V order:
+  both exit 0, libdav1d diff 3,024/6,144 and 24,407/24,576 first 4 (both
+  decoders agree; predicted content diverged); isolated TU probes
+  (llt0/llt1/llt16/llt88/llt60) exposed per-TU intra prediction; per-TU pred
+  fix -> 0 diff. MUTATIONS: M1 (l7 coded_lossless tx_mode gate removed ->
+  extra header bit): l8 P4-9 REQUIRE(gotN == n) 21 == 20, delta 2 vs 3 (2
+  failed); M2 (l6 WHT /4 removed): l6 P4-9 2 failed cases / 131 assertions
+  (golden levels + recon diffs up to 4,066/4,096 B). GREEN: l8 59/59 /
+  11,446; l6 439/439 / 880,835; cli 20/20 / 684,419; full ctest 21/21 @
+  378.26 s (author clean); decode gates -Lossless64 64 / -Lossless128 128 /
+  -LosslessF0 64 exit 0, 3 CONTENT 1:1 each ("Y/U/V == source"); ffmpeg
+  8.0.1 libdav1d AND libaom-av1 exit 0, 0 differing bytes on every
+  plane/frame (64: 6,144 B; 128: 24,576 B; F0: 12,288 B); matrix PASS 61 FAIL
+  0 SKIP 0 (A 28 / B 30 / C 3; new A-26..A-28, B-25..B-30 appended; matrix
+  doc 94 lines / 26,993 B sha db6c42e4...; F1 45 -> P4-4 52 -> P4-9 61);
+  P4-8 stale test_cli qp0 expectations updated in 7f88cd6 (qp0 64x64 now
+  exit 0; -1/256 create errors). GOLDENS: TEN diff 0 at e0c4edc - primitives
+  920,805/442 sha 8F022E82...; rdo 672,983/6,615 sha a1d5f09b...; p2search
+  60,034/665; p3rd 118,071/1,154; p4hdr 1,261/13; p4lvl 2,462/52; p4rps
+  233/6 d553e50c...; p4rps_f1 435/11 624b924b...; p4tile 9,934/8 387accfb...;
+  NEW p4lossless 2,428/14 sha 9338ef8d.... Lead-verified at e0c4edc: ten
+  goldens diff 0 after clean rebuild; 36 .obu + 24 raws clean; new
+  artifacts/shas; -Lossless64 64 / -Lossless128 128 / -LosslessF0 64 exit 0
+  3 CONTENT 1:1 each; libdav1d/libaom 0 differing; matrix re-run PASS 61
+  FAIL 0 SKIP 0 (matrix doc clean); full ctest 21/21 @ 382.29 s at 7f88cd6
+  (Lead full run). GENERATOR UB FIXUP (Lead-found; must stay recorded):
+  committed golden_p4lossless at 7f88cd6 was nondeterministic / UB - both
+  WHT eob loops in composition.c svtd_p4lossless_drive did lv[q] = buf[q]/4;
+  if (lv[scan[q]] != 0) eob = q+1; with lv raster-ordered and scan[q] a
+  raster index, so scan[q] > q read uninitialized lv[scan[q]] (e.g. q=2,
+  scan[2]=4 reads lv[4]). Author's run got zero stack and saw diff 0;
+  Lead's clean rebuild produced 2,429 B / 4 Compare-Object diffs (wht4x4_0
+  eob 10 then 11 across runs; wht4x4_1 src[0]=130 vs 129,
+  lv={1,0,0,0,1,0,0,0,1,0,0,0,1,0,0,0} vs {1,0,...,0}). e0c4edc (+3/-4)
+  populates all 16 lv entries first then computes eob over initialized
+  levels (both loops); expected_p4lossless.txt NOT regenerated (sha
+  9338ef8d...). Verified: clean rebuild, 6 consecutive runs byte-identical
+  to expected; scratch dirty-stack harness (build/p4tmp/red_p4lossless.c,
+  not committed) with 0xA5 and 0x5A fills byte-identical after fix; all ten
+  goldens diff 0; ctest 21/21 @ 379.78 s; pattern scan: only these two loops
+  use lv[scan[q]]; design note +24 records fixup and supersedes the earlier
+  "ten goldens diff 0" claim in the task-78 report. NB: non-test src +244
+  added lines (l20 29, l6 191, CMake 4, cli_main 20); generator +300 +
+  fixup +3/-4; tools +231; tests +661; design +129 + fixup +24; matrix doc
+  +12/-2; cumulative P4 non-test src 5,551 + 244 = 5,795 nb. DEVIATIONS:
+  full-RD lossless inter (--gop) NOT wired (low-delay P qp0 refused; F0
+  multi-frame lossless works); lossless multi-tile refused; lossless
+  restricted to full-SB multiple-of-64 keyframes (no lossless partial edges,
+  no 16x16/8x8 lossless leaf partition, no committed lossless mono
+  artifact); qindex 0 + 8-bit only; HBD lossless, RC lossless, lossless
+  film-grain/restoration remain open (P4-10/P4-12/P5/P6/P7). HANDOFF:
+  P4-10a 10-bit keyframe (task-80 in flight) -> P4-10b 10-bit inter ->
+  P4-7 RA -> P4-12 RC -> P5 -> P6 -> P7.
 
   P4-6 F1 4c8d63b (2026-12-18): 4-frame low-delay P multi-frame session
   (task-74; first inter frames through the session/CLI). 34 files (28

@@ -379,6 +379,28 @@
 > Not a coverage-ledger move; A4 unported >= 4,817 nb; P4-3 tail (real
 > geometries 176x144/1280x720) + P4-3b (full-RD carried-state emission) +
 > P4-4.. remain.**
+> **UPDATE 35 (2026-12-18, late evening): P4-9 keyframe lossless landed (7f88cd6,
+> generator fixup e0c4edc): qp0/--lossless -> coded_lossless/all_lossless q0
+> header + ONLY_4X4 4x4 WHT walk with per-4x4-TU intra prediction from
+> current recon. NEW structural_keyframe_lossless_64.obu 601 B 1c3c0466...
+> (recon == source 6,144 B 5a2b2f65...),
+> structural_keyframe_lossless_128.obu 9,884 B 815e9e3a... (recon 24,576 B
+> efc717cd...), structural_f0_lossless_2frame.obu 3,134 B ebc30cc9... (F0
+> 2-frame all-intra; recon 12,288 B c8e23c74...); totals 36 .obu + 24 raws (all
+> 33 prior .obu + 21 prior raws byte-identical); 10 goldens diff 0 incl. NEW
+> golden_p4lossless 14 rows / 2,428 B sha 9338ef8d...; -Lossless64 64 /
+> -Lossless128 128 / -LosslessF0 64 exit 0, 3 CONTENT 1:1 each; libdav1d AND
+> libaom 0 differing on every plane/frame; matrix PASS 61 (A 28 / B 30 / C 3;
+> new A-26..A-28, B-25..B-30); l8 59/59 / 11,446; l6 439/439 / 880,835; cli
+> 20/20 / 684,419; ctest 21/21 @ 378.26 s author (Lead 382.29 s at 7f88cd6);
+> +244 src added nb -> cumulative P4 5,795 nb. Lead-found generator UB at
+> 7f88cd6: golden_p4lossless WHT eob loops read uninitialized lv[scan[q]]
+> (nondeterministic eob 10/11; 2,429 B); fixed in e0c4edc (+3/-4) without
+> regenerating expected; author's earlier 'ten goldens diff 0' claim superseded.
+> Not a coverage-ledger move; A4 unported >= 3,910 nb. Next: P4-10a 10-bit
+> keyframe (task-80 in flight) -> P4-10b 10-bit inter -> P4-7 RA -> P4-12 RC ->
+> P5 -> P6 -> P7.
+
 > **UPDATE 34 (2026-12-18, evening): P4-4 multi-tile 5649b5a landed uniform
 > power-of-two multi-tile keyframes + tile config/validation + tile_info +
 > single OBU_FRAME tile group. NEW structural_keyframe_128x128_tiles2.obu
