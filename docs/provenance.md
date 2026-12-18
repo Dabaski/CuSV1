@@ -169,6 +169,8 @@ port (tests in test_transform.cpp).
 
 | P2-15a IFS decision surface (entropy_coding.c:1614-1631 `write_mb_interp_filter`, :1530-1573 `svt_aom_get_pred_context_switchable_interp`, :3532-3537 switchable header field; md_config_process.c:126-135 `y_dequant_qtx`) | `inter_decision.{h,cpp}`: `InterDecisionInput.enableIfs` (`inter_decision.h:110`), `InterDecisionCand.interpFilters` (`:146`), `DecisionState.ifsLevel` (`:336`), `wirePrediction` (`inter_decision.cpp:676` `mdsDoIfs` / `:690` `interpolationFilter` / `:723` `switchableInterpFacBits`), `applyMotionModeHeader` (`:758-765`: header SWITCHABLE + `ifsLevel = 1`), `fillInterCostCtx` (`:784` `c.ifs_level`), `prepareDecisionState` 8-bit `y_dequant_qtx[256][8]` from `l15_rc::dcQuantQtx`/`acQuantQtx` (`:376`, `:811-813`; `predC.yDequantQtx` `:669`), `predictInjected` (`:872`, pack writeback `:917`), `interPredictCb` (`:932` `fastCand[ci].interp_filters`), `buildAmvp` (`:1121` `icXd.mi = &l16Grid[miRow*16+miCol]`), `runStage0` (`:1807`/`:1809`), `buildTrace` (`:1930`); `inter_emission.{h,cpp}`: `InterSearchedLeafPlan` fields (`inter_emission.h:112-115`), `fillSearchedLeafCarriers` (`:156`), `writeSearchedInterGridLeaf` `writeMbInterpFilter` (`:553`); `pipeline.{h,cpp}` `encodeFrameInterQ` `ifsLevel` (`pipeline.h:339`; `pipeline.cpp:2545`, assert `:2560`, plan fields `:2976-2980`); new `tests/test_p2_15_ifs.cpp` (2 cases `:192`/`:279`, 265 assertions) | exact (hand) + compiled-SVT oracle | `enableIfs = 1` runs the l17 `interpolation_filter_search` inside every candidate prediction and charges the switchable rate; the pack is carried through `blockMi.interpFilters` -> `inj.interpFilters` -> `fastCand[].interp_filters` -> trace/grid/ClBlk. Two missing surfaces surfaced by the first probe (SIGSEGV in `svt_aom_inter_fast_cost`): (a) 8-bit `y_dequant_qtx` rows (l17 `modelRdForSb` reads `[baseQIdx][1]`); (b) `InterCtxXd.mi` must be the current cell slot (`svt_aom_get_pred_context_switchable_interp` indexes `mi[-1]`/`mi[-miStride]`). dtrace7 replay: 4 rows / 7 candidates (nc 2/1/2/2), compiled-SVT == port costs, chosen 1/0/1/1; all chosen packs 65537 (EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH), candidates also hit 0 (REGULAR) and 131074 (SHARP). Toggle `enableIfs=0` keeps pack 0 / drops the switchable rate; M6 `ifs_level=0` kills 2/2 cases and 15/265 assertions; l6 384/384 / 554,731 (+2 cases / +265); ctest 20/20 @ 373.93 s; GATE unchanged 442 / 920,805 B; expected_rdo 663,938 -> 664,574 B / 6,578 -> 6,582 lines; no l7/l16/l17/l18 source change |
 
+| inter-intra decision surface (entropy_coding.c:5241-5269 `writeInterIntraBlock`; enc_intra_prediction.c:86-225 unavailable-edge defaults) (P2-15b `e75d75b`, 2026-12-17) | `inter_decision.{h,cpp}`: `InterDecisionInput.enableInterintra` (`inter_decision.h:121`), II fields on `InterDecisionCand`/`MdCand`/`BlockModeInfo` (`:160-163`), `applyMotionModeHeader` SPS bit (`inter_decision.cpp:843-845`), `fillIiIntraBuffers` (`:546`), TL-only `iiEnabled`/`interIntraCfg` + `InterIntraSearchCtx` + `inter::initIiMasks()` (`:1541-1560`), `makeInjNsDrivers` gate (`:1857`), `interFastCostCb` II fields (`:1105-1110`); `inter_rate_bridge.cpp:97-99` real II CDF copies; `inter_emission.{h,cpp}` II plan fields (`inter_emission.h:120-124`), `ref_frame[1] = INTRA_FRAME` (`:158`), `writeInterIntraBlock` (`:545`); `pipeline.{h,cpp}` `encodeFrameInterQ` `interintraLevel` (`pipeline.h:340`; `pipeline.cpp:2545`, assert `:2563`, plan `:2990`); new `tests/test_p2_15_ii.cpp` (2 cases `:178`/`:241`, 299 assertions) | exact (hand) + compiled-SVT oracle | TL 32x32 inter-intra: TL candidates are 2 ordinary + 2 II twins (NEARESTMV/NEWMV); the SPS `enable_interintra_compound` bit charges `interintra_cdf` on every allowed 32x32 candidate; non-wedge 32x32 II emits `wedge_interintra` 0; top-left intra predictors use the exact AV1 unavailable-edge defaults (DC 128 / V 127 / H 129 / SMOOTH 127-129) instead of the briefed constant 128; dtrace8 replay 4 rows / 10 candidates (compiled-SVT == port costs on all 10), chosen TL candidate 3 NEWMV (26,-4) DC II cost 2,527,390; `enableInterintra=0` toggle; M3 intrapred-128 mutation fails the replay (TL II luma 13,872 vs 13,808, cost 2,527,390 vs 2,519,198); l6 386/386 / 555,030 (+2 / +299); ctest 20/20 @ 373.69 s; GATE/`expected_p2search` unchanged; expected_rdo 664,574 -> 665,380 B / 6,582 -> 6,586 lines; no l5/l8/l16/l17/l18 source change |
+
 ## l7_entropy (src/l7_entropy/entropy.cpp)
 
 | SVT symbol (file:line) | Port artifact(s) | Status | Notes |
@@ -206,6 +208,8 @@ port (tests in test_transform.cpp).
 
 | entropy_coding.c:5277-5338, :1633-1638 + default_compound_type_cdf / default_wedge_idx_cdf (cabac_context_model.c:393-422) (P2-12a `a288161`, 2026-12-17) | P2-12a compound CDFs + writers in `inter_symbols.{h,cpp}`: `compound_type_cdf` / `wedge_idx_cdf` fields on `InterFc` with mechanical default extracts `inter_compound_type_cdfs_default.inc` / `inter_wedge_idx_cdfs_default.inc`; `InterMbMi` += `interinter_type`/`wedge_index`/`wedge_sign`/`mask_type`; `writeCompGroupIdx`, `writeCompoundIndex`, `writeCompoundType` (symbol = type - COMPOUND_WEDGE = 2), `writeWedgeIdx` (16), `writeWedgeSign` (literal bit), `writeDiffwtdMaskType` (1 literal bit), `writeCompoundMode` (is_any_masked_compound_used gating, jnt-off compound_idx==1 assertion, group-0 cmp_idx vs group-1 compound_type/wedge_idx/sign/mask) | exact (hand) | 3 new `test_inter_symbols` cases (compound/wedge default rows; `writeCompoundMode` walk vs oracle; no-second-ref no-op + wedge sign/mask bit widths); l7 101/101 cases / 97,587 assertions; the comp-index/group context getters were already landed (A5E/P2-7a); the writers mirror the reference aggregate, no second symbol source |
 | entropy_coding.c:1614-1631 `write_mb_interp_filter` + :1530-1573 `svt_aom_get_pred_context_switchable_interp` (P2-15a `51e0ab7`, 2026-12-17) | no l7 source or test change in P2-15a: `writeMbInterpFilter` already landed in A5E (`inter_symbols.cpp:586`; declared `inter_symbols.h:364`) and is now emitted by l6 for artifact F1 (`inter_emission.cpp:553`) after the motion-mode / compound group; l7_entropy stays 101/101 cases / 97,587 assertions | exact (hand) | the switchable filter symbol is gated by the frame-header `interpolation_filter` (SWITCHABLE) and by `isInterpNeeded` (WARPED_CAUSAL / nontranslation GLOBALMV skipped); the l7 writer itself is unchanged - the P2-15a bitstream deltas are the l8 header/SPS bits + the l6 emission; the writer was already covered by the l7 `test_inter_symbols.cpp` case `writeMbInterpFilter gates + per-dir symbols` (`:883`) |
+
+| cabac_context_model.c:375-391 `default_interintra_cdf` / `default_interintra_mode_cdf` / `default_wedge_interintra_cdf` + entropy_coding.c:5241-5269 `writeInterIntraBlock` (P2-15b `e75d75b`, 2026-12-17) | `inter_symbols.{h,cpp}`: 3 new mechanical extracts `inter_interintra_cdfs_default.inc` (4 lines / 290 B), `inter_interintra_mode_cdfs_default.inc` (7 / 378) and `inter_wedge_interintra_cdfs_default.inc` (7 / 649) -> `InterFc` families `interintra_cdf` / `interintra_mode_cdf` / `wedge_interintra_cdf` (`inter_symbols.h:267-269`) + `initDefaultInterFrameContext` memcpy (`inter_symbols.cpp:148-151`); `InterMbMi` += `is_interintra_used` / `interintra_mode` / `use_wedge_interintra` / `interintra_wedge_index` (`inter_symbols.h:237-240`); `writeInterIntraBlock` (`inter_symbols.cpp:1189`; declared `inter_symbols.h:498`) | exact (hand) | gate `enable_interintra_compound && is_interintra_allowed` (bsize 8x8..32x32, mode NEARESTMV..NEWMV, rf0 > INTRA, rf1 <= INTRA); writes `interintra_cdf[group]` (2), `interintra_mode_cdf[group]` (4) if used, `wedge_interintra_cdf[bsize]` (2) if wedge-used and `wedge_idx_cdf[bsize]` (16) if used; new `test_inter_symbols.cpp:1931` (default rows) + `:1968` (13-case gate/symbol-walk matrix vs independent oracle; no-symbol cases against an empty-writer flush baseline), +2 cases / +89 assertions; RED compile C3861 `'writeInterIntraBlock': identifier not found` + C2039 `'interintra_cdf'` / `'interintra_mode_cdf'` / `'wedge_interintra_cdf'` not members of `entropy::InterFc`; l7 103/103 / 97,676 (was 101 / 97,587) |
 
 ## l8_bitstream (src/l8_bitstream/bitstream.cpp)
 
@@ -249,6 +253,8 @@ port (tests in test_transform.cpp).
 | a4a's `write_uncompressed_header_obu` inter branch + `write_frame_header_av1` (`write_sequence_header` :2801/:2805, `write_mb_interp_filter` :1614-1631) (P2-15a `51e0ab7`, 2026-12-17) | `bitstream.{h,cpp}`: `bsf3SequenceHeader`/`writeSequenceHeaderObuV3` gain `enableInterintraCompound` + `enableDualFilter` (`bitstream.cpp:159-178`, `:399-412`; SPS payload byte 6 0x98 -> 0x9c, byte 7 0x30 -> 0xb0; defaults 0 keep every pre-P2-15 SPS byte-identical); `InterFrameHeaderParams` gains `interpolationFilter` / `enableInterintraCompound` / `enableDualFilter` (`bitstream.h:272-279`); `writeInterFrameHeaderParams` fills `pcs.frm_hdr.interpolation_filter` (`bitstream.cpp:569`) and the SPS flags (`:512`/`:515`); V5/V6 (`:623`/`:632`) and `bsf3EncodeSpsV3` (`:643`) forward them; `assembleTwoFrameTUv6` (`:816`) passes the two SPS bits; new `tests/test_bitstream.cpp:1479` pins the switchable V6 header 11 bytes `30 e0 20 00 00 6d 90 00 00 02 00`, the SPS payloads `00 00 00 02 af ff 98 30 21` -> `... 9c 30 21` (inter-intra) / `... 98 b0 21` (dual), and the 42-byte two-frame TU (switchable header at byte 28) | adapted | the `interpolation_filter` header field is coded as one is-switchable bit + a 2-bit literal when not switchable (entropy_coding.c:3532-3537), so SWITCHABLE is two bits shorter than the literal walk (base 88 bits + 7 identity GM bits = 11 bytes); `enable_dual_filter` is plumbed and pinned by the l8 test only (F1 keeps it 0); M7 (SPS interintra bit 0) 1 failed assertion, M8 (header filter forced regular) 8 failed assertions; l8 43/43 / 7,246 (+1 case / +77); no l7 change |
 
 | - | artifact F1 `structural_inter_search64_ifs.obu` (234 B, sha256 `86FAF15F5C80982C8037C4BEC55CA07412CBA9B0183461C2DF44236A2BAA6460`) + `inter_search64_ifs_recon.raw` (12,288 B, sha256 `BD54CF5BC6A2478F39388C02CC335C057303CE547170FC02FD35B9F14E1576F7`) (P2-15a `51e0ab7`, 2026-12-17) | policy | decoded IFS 2-frame V6 stream: F0 = CS4 S=32 keyframe (same as artifacts A/B); F1 source = CS4 shifted down 4 luma / 2 chroma rows; F1 searched 2x2 with `enableIfs = 1`: TL NEWMV (0,-36), TR NEARESTMV (0,-36), BL NEWMV (-18,-32), BR NEWMV (-26,-32) drl 1, all four chosen EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH pack 0x00010001 (65537), header `interpolation_filter = SWITCHABLE (4)`, `enable_dual_filter = 0`; TU = TD (2) + SPS (11: 0x0a 0x09 + payload `00 00 00 02 af ff 98 30 21`; payload byte 6 at offset 10 = 0x98, byte 7 at 11 = 0x30) + CS4 key OBU (152: 0x32 + uleb 149 + 149-byte payload) + TD (2) + inter OBU (67: 0x32, 0x41 = 65, 11-byte header at 169..179 `30 e0 20 00 00 6d 90 00 00 02 00`, 54-byte tile at 180..233); `tools/verify_decode4.ps1 -InterSearchF 64` (1,021 -> 1,094 lines, +74/-1): ffmpeg 8.0.1 12,288 B / 2 frames / 6/6 planes 1:1, libaom-av1 12,288 B 0/12,288; 20 `.obu` + 9 recon raws; live re-run at this docs pass |
+
+| - | artifact F2 `structural_inter_search64_interintra.obu` (333 B, sha256 `18A08D8EB5466756EFA54012A2B6AEAC9A04507305AA995756A986EF7F520896`) + `inter_search64_interintra_recon.raw` (12,288 B, sha256 `E2DAA33711FFC93723102208EF298439AE35E2CED7CBA8FB851C0E1AD7DBE2AA`) (P2-15b `e75d75b`, 2026-12-17) | policy | no l8 source or test change in P2-15b: the P2-15a `enable_interintra_compound` SPS bit (payload byte 6 at offset 10 = 0x9c) and the V6 header writer are exercised by a decoded artifact for the first time. Decoded inter-intra 2-frame V6 stream: F0 = CS4 S=32 keyframe (same as artifacts A/B/F1); F1 source = `(CS4 shift + 128 + 1) >> 1`; F1 searched 2x2 with `enableInterintra = 1`: TL 32x32 inter-intra (NEWMV (26,-4), is_interintra_used 1, interintra_mode DC 0, non-wedge, refs LAST/INTRA), TR NEWMV (36,-6) pred (26,-4), BL/BR NEARESTMV (26,-4), header `interpolationFilter = 0` (EIGHTTAP_REGULAR), `enableInterintraCompound = 1`, `enableDualFilter = 0`, hp 1, motion-mode flags 0; TU = TD (2) + SPS (11: 0x0a 0x09 + payload `00 00 00 02 af ff 9c 30 21`) + CS4 key OBU (152: 0x32 + uleb 149 + 149-byte payload) + TD (2) + inter OBU (166: 0x32 + uleb `a3 01` = 163 + 163-byte payload; 11-byte header at 170..180 `30 e0 20 00 00 43 64 00 00 00 80`, 152-byte tile at 181..332); `tools/verify_decode4.ps1 -InterSearchII 64` (1,094 -> 1,170 lines, 54,154 -> 58,152 B): ffmpeg 8.0.1 12,288 B / 2 frames / 6/6 planes 1:1 (live re-run at this docs pass), libaom-av1 12,288 B 0/12,288; 21 `.obu` + 10 recon raws |
 
 FFMPEG VERSION CORRECTION (measured 2026-12-17 at `36d760e`): the ffmpeg
 on PATH on this machine is 8.0.1-full_build-www.gyan.dev (libdav1d
@@ -452,6 +458,8 @@ additions are the forced-inter two-frame drivers:
 
 | P2-15a decoded IFS artifact F1 (P2-15a `51e0ab7`, 2026-12-17) | `forced_inter_driver.{h,cpp}`: `encodeSearchedInterIfsFrame` (`forced_inter_driver.cpp:1026`; declared `forced_inter_driver.h:261`) - frame 0 = CS4 S=32 keyframe walk (lumaB 64, q100; same F0 as artifacts A/B); frame 0 recon `extendBorders8`; frame 1 source = CS4 shifted down 4 luma / 2 chroma rows; `decideInterGrid2x2` with `enableIfs = 1` (`:1095`), oracle TL NEWMV (0,-36) / TR NEARESTMV (0,-36) / BL NEWMV (-18,-32) / BR NEWMV (-26,-32) drl 1, chosen 1/0/1/1, all packs 65537, candidate packs 0/65537, 65537, 0/65537, 131074/65537 (`:1104-1129`); `encodeFrameInterQ(..., 1 ifsLevel)` (`:1141-1145`); header `interpolationFilter = 4`, `enableDualFilter = 0`, V6 identity GM bits (`:1158-1160`); TU = `assembleTwoFrameTUv6` (`:1162-1163`); new `tests/test_p2_15_ifs_artifact.cpp` (1 case, `:97`: TU == committed `.obu`, decision oracle, recon == committed 12,288 B raw); `verify_decode4.ps1 -InterSearchF 64` (1,021 -> 1,094 lines) | exact (hand) + decoded artifact | artifact F1 `structural_inter_search64_ifs.obu` 234 B sha256 `86FAF15F5C80982C8037C4BEC55CA07412CBA9B0183461C2DF44236A2BAA6460` + `inter_search64_ifs_recon.raw` 12,288 B sha256 `BD54CF5BC6A2478F39388C02CC335C057303CE547170FC02FD35B9F14E1576F7`; `-InterSearchF 64` 12,288 B / 2 frames / 6/6 planes 1:1 (ffmpeg 8.0.1 on PATH), libaom-av1 12,288 B 0/12,288; RED: test-first compile C2039/C3861 + the l6 first-probe SIGSEGV; M1-M4 in the P2-15a paragraph below; l19 P2-15 filter 1/1 / 292 assertions (live at this docs pass); full l19 27/27 / 83,614; ctest 20/20 @ 373.93 s; GATE/expected_p2search unchanged; expected_rdo 664,574 B / 6,582 lines; 20 `.obu` + 9 recon raws |
 
+| P2-15b decoded inter-intra artifact F2 (P2-15b `e75d75b`, 2026-12-17) | `inter_prediction_adapter.cpp:627-653`: inter-intra arm - the plain single-ref prediction writes the inter part, then `inter::combineInterintra` (the l17 mode mask, not a hand blend) combines it with the top-left `intra::buildIntraPredictors` unavailable-edge predictor per component mask (32x32 luma + 16x16 chroma; `inter_prediction.c:2479-2509`); only mode DC is emitted by this cell. `forced_inter_driver.{h,cpp}`: `encodeSearchedInterIiFrame` (`forced_inter_driver.cpp:1180`; declared `forced_inter_driver.h:295`) - frame 0 = CS4 S=32 keyframe; frame 1 source = `(CS4 shift + 128 + 1) >> 1`; `decideInterGrid2x2` with `enableInterintra = 1` (`:1252`); oracle TL chosen 3 NEWMV (26,-4) pred (0,0) drl 0 is_interintra_used 1 mode DC 0 non-wedge refs LAST/INTRA, TR chosen 1 NEWMV (36,-6) pred (26,-4), BL/BR chosen 0 NEARESTMV (26,-4) (`kAim` `:1265-1269`); `encodeFrameInterQ(..., 0 motionModeLevel, 0 ifsLevel, 1 interintraLevel)` (`:1301`); header `enableInterintraCompound = 1`, `interpolationFilter = 0` (`:1314-1315`); TU = `assembleTwoFrameTUv6`; new `tests/test_p2_15b_ii_artifact.cpp` (1 case / 413 assertions, `:94`: TU == committed `.obu`, SPS/header byte pins, decision oracle, recon == committed raw; `:126`/`:187` readbacks) | exact (hand) + decoded artifact | artifact F2 `structural_inter_search64_interintra.obu` 333 B sha256 `18A08D8EB5466756EFA54012A2B6AEAC9A04507305AA995756A986EF7F520896` + `inter_search64_interintra_recon.raw` 12,288 B sha256 `E2DAA33711FFC93723102208EF298439AE35E2CED7CBA8FB851C0E1AD7DBE2AA`; SPS payload `00 00 00 02 af ff 9c 30 21` (byte 6 at offset 10 = 0x9c); 11-byte V6 header at 170..180 `30 e0 20 00 00 43 64 00 00 00 80`; `-InterSearchII 64` 12,288 B / 2 frames / 6/6 planes 1:1 (ffmpeg 8.0.1 on PATH; live re-run at this docs pass), libaom-av1 12,288 B 0/12,288; RED: l19 artifact-missing `REQUIRE(readFileBytes(...obu...))` false before generation; M1/M2/M4 source mutations in the P2-15b paragraph below; l19 P2-15b filter 1/1 / 413 assertions (live at this docs pass); full l19 28/28 / 84,027 (live: 28/28 / 84,027; was 27/27 / 83,614); ctest 20/20 @ 373.69 s; GATE/`expected_p2search` unchanged; expected_rdo 665,380 B / 6,586 lines; 21 `.obu` + 10 recon raws |
+
 ## M1 inter stream provenance (a4a/a4b/a4c, 2026-12-17)
 
 The M1 forced-inter spine (a4a header + two-frame TU `fb556f1`; a4b first
@@ -484,7 +492,7 @@ desync at leaf 1, NA-derived ctx 8), confirming the NA-derived chroma skip
 context is exercised (7,8,8,9 for U; 7,8,8,7 for V). Full sweep: M1, M2,
 M3c, M4, M5, M6, M7 killed; M3a/M3b equivalence.
 
-## P2 searched-ME provenance (P2-1..P2-15a, 2026-12-17)
+## P2 searched-ME provenance (P2-1..P2-16, 2026-12-17)
 
 P2-1..P2-6 landed the searched-ME oracle + the mcomp/av1me subpel surface
 and the first inter-rate fill (code at `87ab7cf`; `5c50c65` is the docs
@@ -970,8 +978,64 @@ injection/prediction/`intrapredBuf` 128/emission/`iiEnabled` top-left-only;
 l19 adapter `combineInterintra`; `dtrace8`; artifact
 `structural_inter_search64_interintra.obu`; `-InterSearchII 64`.
 
-RED / MUTATIONS / GM-HEADER MUTATIONS (P2-13b, P2-14a, P2-14b and P2-15a;
-all probes applied then reverted, final tree green):
+P2-15b (`e75d75b`, code at `e75d75b`) landed inter-intra on the top-left
+32x32 leaf and artifact F2. l7 `inter_symbols.{h,cpp}`: 3 mechanical extracts
+of `cabac_context_model.c:375-391` -> `inter_interintra_cdfs_default.inc`
+(4 lines / 290 B), `inter_interintra_mode_cdfs_default.inc` (7 / 378) and
+`inter_wedge_interintra_cdfs_default.inc` (7 / 649); the `InterFc` families
+`interintra_cdf` / `interintra_mode_cdf` / `wedge_interintra_cdf`
+(`inter_symbols.h:267-269`; copied in `initDefaultInterFrameContext` at
+`inter_symbols.cpp:148-151`); the `InterMbMi` II fields (`inter_symbols.h:237-240`);
+and `writeInterIntraBlock` (`inter_symbols.cpp:1189`; declared
+`inter_symbols.h:498`) mirroring `entropy_coding.c:5241-5269` (gate bsize
+8x8..32x32, mode NEARESTMV..NEWMV, rf0 > INTRA, rf1 <= INTRA; flag 2, mode 4,
+wedge flag 2, wedge index 16); l7 103/103 / 97,676. l6
+`inter_decision.{h,cpp}`: `InterDecisionInput.enableInterintra`
+(`inter_decision.h:121`) sets the SPS `enable_interintra_compound` bit
+(`inter_decision.cpp:843-845`); the TL leaf gets `iiEnabled` / `interIntraCfg`
++ `InterIntraSearchCtx` + `inter::initIiMasks()` (`:1541-1560`);
+`fillIiIntraBuffers` (`:546`) builds the four luma predictors with
+`intra::buildIntraPredictors` at the origin, where every neighbour is
+unavailable: DC 128, V 127, H 129, SMOOTH from above 127 / left 129 / corner
+128 (`enc_intra_prediction.c:86-225`, AV1 spec 7.11.2.2) - a deliberate
+deviation from the briefed constant 128 (constant 128 is exact only for DC;
+the real unavailable-edge defaults keep the l6 search and the l19/decoder
+prediction exact for all four INTERINTRA_MODES; the chroma `predictIntra`
+callback does the same for 16x16 planes). `makeInjNsDrivers` now runs when
+`iiOn || (obmcOn && ov != 0) || warpedOn` (`:1857`), because the TL leaf has
+`ov = 0` and the old `(obmcOn && ov != 0)` gate never bound the II callback;
+the builder binds only non-null carriers, so pre-P2-15b cells keep their
+exact driver set. `interFastCostCb` projects the II fields (`:1105-1110`);
+`inter_rate_bridge.cpp:97-99` copies the real II CDFs. l6 emission:
+`InterSearchedLeafPlan` II fields (`inter_emission.h:120-124`),
+`mb.ref_frame[1] = INTRA_FRAME` (`:158`), `writeInterIntraBlock` after the MV
+suffix and before the motion-mode block (`:545`), `encodeFrameInterQ` trailing
+`int interintraLevel = 0` (`pipeline.h:340`; `pipeline.cpp:2545`, assert
+`:2563`, plan `:2990`). New `tests/test_p2_15_ii.cpp` (2 cases / 299
+assertions: `:178` dtrace8 replay on the blended-CS4 fixture
+`s1'(x,y) = (shifted + 128 + 1) >> 1`, `:241` enableInterintra=0 toggle);
+l6 386/386 / 555,030. l19 `inter_prediction_adapter.cpp:627-653`: the II arm
+runs after the plain single-ref prediction and combines with the top-left
+intra predictor per component mask through `inter::combineInterintra`
+(`inter_prediction.c:2479-2509`), not a hand blend; only mode DC is emitted.
+`encodeSearchedInterIiFrame` (`forced_inter_driver.cpp:1180`; declared
+`forced_inter_driver.h:295`); new `tests/test_p2_15b_ii_artifact.cpp` (1 case
+/ 413 assertions); l19 28/28 / 84,027. The P2-15a blueprint's `intrapredBuf`
+128 shorthand is superseded by the real unavailable-edge defaults above. G2
+`tools/golden_gen/main_rdo.c` 169,183 -> 176,433 B / 3,234 -> 3,374 lines
+(+140) appends `dt8_emit` :2683 and `emit_inter_grid_ii_decision` :2745 at
+:2663-2800 (after the P2-15a `dtrace7` rows; before the Section 15 banner now
+at :2801-2802; called :3372; anchors at `e75d75b`). Artifact F2, the
+`dtrace8` table and the mutation rows are below. Named deviations:
+inter-intra is wired for the top-left 32x32 leaf only (TR/BL/BR have no II
+candidates and still emit session flag 0 - they need current-frame
+reconstructed neighbour arrays the l6 decision state does not carry);
+non-wedge only (`wedgeModeSq/Nsq = 0`, `use_wedge_interintra = 0`; the wedge
+mask family + wedge-arm G2 row remain gaps); single-ref LAST, 8-bit 4:2:0,
+EIGHTTAP_REGULAR, 64x64 one tile, no hbd/IFS+II combination.
+
+RED / MUTATIONS / GM-HEADER MUTATIONS (P2-13b, P2-14a, P2-14b, P2-15a and
+P2-15b; all probes applied then reverted, final tree green):
 
 | probe | mutation | measured effect |
 | --- | --- | --- |
@@ -994,6 +1058,12 @@ all probes applied then reverted, final tree green):
 | P2-15a M6 | source: `fillInterCostCtx` `ifs_level = 0` (switchable rate dropped) | l6 2/2 cases fail, 15/265 assertions (e.g. 15,154,838 == 15,162,044; 1,479,942 == 1,578,508) |
 | P2-15a M7 | source: SPS `enable_interintra_compound` forced 0 | l8 1 failed assertion |
 | P2-15a M8 | source: frame-header `interpolation_filter` forced regular | l8 8 failed assertions |
+| P2-15b RED (l7) | test-first compile before `writeInterIntraBlock` / the II CDF families existed | C3861 `'writeInterIntraBlock': identifier not found` + C2039 `'interintra_cdf'` / `'interintra_mode_cdf'` / `'wedge_interintra_cdf'` are not members of `entropy::InterFc` |
+| P2-15b RED (l19) | test-first artifact read before `encodeSearchedInterIiFrame` / F2 existed | `REQUIRE(readFileBytes("src/l8_bitstream/tests/goldens/structural_inter_search64_interintra.obu"))` false |
+| P2-15b M1 | source: `writeInterIntraBlock` forces `is_interintra_used` 0 | l19 `REQUIRE(tuSize == artifact.size())` fails; mutated stream 332 B (vs 333); ffmpeg decodes 12,288 B, F1 1,536/12,288 differ (first at 6,144 = F1.Y start) |
+| P2-15b M2 | source: driver SPS `enable_interintra_compound` forced 0 | l19 TU byte compare fails; mutated stream 333 B; libdav1d "Invalid data found when processing input", output 6,144 B = F0 only |
+| P2-15b M3 | source: `fillIiIntraBuffers` intrapred 128 -> value change (`iiIntraBuf[j][0] ^= 1`) | l6 dtrace8 replay fails; TL II candidate luma 13,872 vs 13,808 and fast cost 2,527,390 vs 2,519,198 (also the chosen-cost check) |
+| P2-15b M4 | source: l19 adapter II blend arm disabled | l19 `REQUIRE(tuSize == artifact.size())` fails; mutated stream 350 B; ffmpeg 12,288 B, F1 1,536/12,288 differ (first at 6,144) |
 
 Artifact E GM-header byte mutations (temp copies, libdav1d; F0 0 differing in
 all; live re-run at this docs pass; first positions are in the 12,288 B raw,
@@ -1096,6 +1166,30 @@ l19 adapter `combineInterintra`; `dtrace8`; artifact
 `structural_inter_search64_interintra.obu`; `-InterSearchII 64`), P2-16
 close.
 
+- P2-15b deviations and named gaps: inter-intra is wired for the top-left
+  32x32 leaf only (artifact-F2 cell); TR/BL/BR inter-intra needs
+  current-frame reconstructed neighbour arrays the l6 decision state does
+  not carry, so those leaves have no II candidates and still emit session
+  flag 0. Non-wedge only (`wedgeModeSq/Nsq = 0`, `use_wedge_interintra = 0`);
+  the wedge mask family (`inter_prediction.c` wedge masks, ~700 lines) and
+  the wedge-arm G2 row remain the named P2-15b gaps; F2 emits the
+  `wedge_interintra` flag 0 and the `wedge_idx` writer path is covered by
+  l7 tests only. The l6/l19 top-left intra predictors use the exact AV1
+  unavailable-edge
+  defaults (DC 128 / V 127 / H 129 / SMOOTH 127-129) instead of the briefed
+  constant 128; the emitted cell selects DC, where both agree, and non-DC
+  modes are exact at the origin only (any future off-origin II block needs
+  real neighbour arrays). II injection runs for the two simple-translation
+  candidates of the TL leaf (NEARESTMV and NEWMV); the fixture's blended
+  source makes the NEWMV II twin win; the wedge/NEWMV-pred variants and an
+  IFS+II combined header are not exercised. Single-ref LAST, 8-bit 4:2:0,
+  EIGHTTAP_REGULAR, 64x64 one tile; the II candidate's inter part uses the
+  plain single-ref prediction; no hbd arm. TR's chosen NEWMV predicts from
+  the TL MV (26,-4); BL/BR choose the inherited NEARESTMV (26,-4); the
+  BL/BR NEWMV candidates (16,-28) lose. The P2-15a blueprint's `intrapredBuf`
+  128 shorthand is superseded by the exact unavailable-edge defaults above.
+  P2 close: see items 25-26 below.
+
 One row per slice, oracle -> port -> rows -> counts:
 
 | Slice / commit(s) | Generator (tools/golden_gen) | Port | Oracle rows / gate lines | Counts / mutations |
@@ -1128,6 +1222,10 @@ One row per slice, oracle -> port -> rows -> counts:
 | P2-14a `b19692f` | G2 `golden_rdo`: no extract/shim/`svt_rdo_gen.c` edit; `main_rdo.c` 147,103 -> 153,075 B / 2,800 -> 2,918 lines (+118) appends `dt5_emit` :2242 and `emit_inter_grid_gm_decision` :2299 at :2231-2347 (after the P2-13b rows; before Section 15 banner :2349; called :2916; anchors at `b19692f`); 4 `dtrace5` rows at `expected_rdo` 6,570-6,573 (layout identical to `dtrace3`/`dtrace4`; 53/43/43/43 tokens; nc 3/2/2/2 = 9 candidates MEASURED - COUNT NOTE: the commit message's "11 candidates" matches neither the rows nor its own lists, which cover 3 + 2 + 2 + 2 = 9); descriptors/lumaDist/ME/contexts measured on the port driver, costs + strict-< chosen index compiled-SVT `svt_aom_inter_fast_cost` with `is_motion_mode_switchable = 0`, `allow_warped_motion = 0`; 9/9 candidates match; `expected_rdo` 662,336 -> 663,011 B / 6,569 -> 6,573 lines (+4 rows, 662,336-byte prefix byte-identical, sha256 `7A71446C4FD2BB3F11C7480E7EB5D927A9D236F85C93F53E5C2960E22F5F1C16`; live re-run at this docs pass: 663,011 B / same sha256 / diff 0); `expected_p2search` 60,034 B / 665 unchanged | `src/l6_pipeline/global_me.{h,cpp}` (new: 110 + 345 lines): `GmControls`, `setGmControlsLevel4` (`global_me.cpp:159`), `setGlobalMotionField` (`:175`; TRANSLATION `convert_to_trans_prec * 8192` + wmmat[0]/[1] swap), `estimateGlobalMotion` (`:205`; thresholds 1/5/10, `bypass_based_on_me` over `rc_me_allow_gm`, MV_8x8 `correspondenceFromMvs` `:83`, l17 ransac/convertToParams/upscaleWmParams/gmGetParamsCost/warpError/refineIntegerizedParam/getShearParams/isEnoughErroradvantage); `inter_decision.{h,cpp}` `enableGm`/`gmRefY`/`gmRefStrideY` (`inter_decision.h:93-103`), `mePcs.gmEnabled` (`:1229-1232`), GM once after b64 ME before leaves (`:2301-2338`), result fields (`inter_decision.h:219-225`), `gmMd[1]`/`gmWmtype[1]`/`icPcs.gm_wmtype[1]`/`nsCtrls.gmTypeRf0` (`:1464-1472`), `gmSkipIdentity` true (`:1570`), shear gate for nontranslational GLOBALMV (`:879-884`), `fl.gm_type_rf0` (`:1816`); `src/l5_motion/global_motion.cpp:23-29` convertToParams floor(x+0.5); `src/l8_bitstream/bitstream.{h,cpp}` `gmWmtype[8]`/`gmWmmat[8][6]` (`bitstream.h:268-269`), `pcs.global_motion` fill (`bitstream.cpp:583-592`), V5/V6 pass (`:617-629`); `src/l19_encoder/forced_inter_driver.{h,cpp}` `fillHashBlocks` (`:705`), `encodeSearchedInterGmFrame` (`:724`), `hp.gmWmtype[1]`/`gmWmmat[1]` (`:847-848`); new `tests/test_p2_14a_gm.cpp` (2 cases: dtrace5 replay :201, toggle :313), `tests/test_p2_14a_gm_artifact.cpp` (1 case, :91); `test_motion.cpp:830`; `verify_decode4.ps1` 877 -> 947 lines (`-InterSearchG 64`); no l7/l16/l17/l18 source change | 4 `dtrace5` rows: TL nc 3 chosen 2 GLOBALMV (-32,-16) 393,728,703 (beats NEWMV 394,030,021 at same MV/dist; NEARESTMV 6,044,343,958); TR/BL/BR nc 2 chosen 0 NEARESTMV (-32,-16) 646,405,439 / 480,755,007 / 338,867,989 (vs GLOBALMV 646,527,936 / 480,877,504 / 338,972,835); GM estimate TRANSLATION wmmat (-262144,-131072) -> field/header (-131072,-262144,65536,0,0,65536); GLOBALMV MV (-32,-16) packed -983072; 64 correspondences; refSad 153,960; artifact E `structural_inter_search64_gm.obu` 1,630 B sha256 `840E1244A047D93AAFC3DEF7CF63F24D48DF2CF35788C8205AF0ED5DC83551AC` + recon 12,288 B sha256 `0062BD880E4CC2F835E8A01E9B937C9D498576F00815D9E20ABF54DEB50D1304`; header bytes 927..940 base `30 E0 20 00 00 43 64 00 00 00` + `DD FD F0 00`; SPS byte 6 0x98 at offset 10 | RED l5 convertToParams 4/6 failed (-261120==-262144, -31744==-32768, -64==-66 x2); GREEN l5 221/221 / 102,080; M1 setGmControlsLevel4 enabled=0 (l6 2 cases / 49 failed of 272, l19 0>0); M2 swap removed (l6 2 cases / 37 failed of 312, l19 0>0); GM-header byte mutations 938^0x40 -> F1 3,536/6,144, 938^0x20 -> 5,792, 939^0x10 -> 5,984, 939^0x40 -> 4,156, 937^0x10 -> frame 1 dropped, 937^0x04 -> 6,096; l5 221/221 / 102,080, l8 41/41 / 7,123, l6 380/380 / 554,090, l19 25/25 / 81,509, l16 363/363 / 7,066,398, l17 199/199 / 165,818, l18 151/151 / 1,411,203; ctest 20/20 @ 374.82 s; GATE 442 / 920,805 B diff 0; 18 `.obu` + 7 raws |
 
 | P2-14b `47a36bb` | G2 `golden_rdo`: no extract/shim/`svt_rdo_gen.c` edit; `main_rdo.c` 153,075 -> 159,894 B / 2,918 -> 3,049 lines (+131) appends `dt6_emit` :2363 and `emit_inter_grid_gm_rot_decision` :2420 at :2349-2477 (after the P2-14a `dtrace5` block; before the Section 15 banner, now `:2478-2479`; called `:3047`; anchors at `47a36bb`); 1 `gmrot` row at `expected_rdo` 6,574 (18 tokens: `gmrot applied wmtype estWmtype correspondences refSad` + 6 est wmmat + 6 field wmmat) + 4 `dtrace6` rows at 6,575-6,578 (layout identical to `dtrace3`/`dtrace4`/`dtrace5`: 10-token header `dtrace6 leaf lambda nc meMv meFpMv meSad modeCtx refMvCount ov` + w0..w3 + nrc0..nrc7 + 9-token candidates `mode rf0 rf1 mv0 pred0 drl mm npr lumaDist` x nc + `chosen` + costs x nc; 53/53/53/53 tokens; nc 3/3/3/3 = 12 candidates MEASURED (4 leaves x 3: NEARESTMV, NEWMV, GLOBALMV; the message's "12 measured candidates" matches the rows; per-leaf matrix below)); descriptors/lumaDist/ME/contexts measured on the port driver, costs + strict-< chosen index compiled-SVT `svt_aom_inter_fast_cost` with `is_motion_mode_switchable = 0`, `allow_warped_motion = 0`; 12/12 candidates match; `expected_rdo` 663,011 -> 663,938 B / 6,573 -> 6,578 lines (+5 rows, the 663,011-byte prefix is byte-identical, sha256 `5DE2B78C4F49BAB2DFFF4CB7C90DDB8B81A756B840B6376ABD8DD12EA13CCD33`; live re-run at this docs pass: 663,938 B / same sha256 / diff 0); `expected_p2search` 60,034 B / 665 unchanged | `src/l17_inter/l17_inter_cost.cpp`: `gmGetParamsCost` (`:133`) + `upscaleWmParams` (`:104`; clamp factor 16 -> `1 << 10`) fixed to the verbatim reference `global_me_cost.c:24-69` / `global_me.c:305-318` transcription (`recenterNonneg` :45, `recenterFiniteNonneg` :56, `countPrimitiveQuniform` :65, `countPrimitiveSubexpfin` :73, `countPrimitiveRefsubexpfin` :98, `countSignedPrimitiveRefsubexpfin` :125); new `tests/test_p2_14b_gm_cost.cpp` (2 cases `:47`/`:60`; l17 199 -> 201 cases / 165,818 -> 165,833 assertions); `src/l19_encoder/inter_prediction_adapter.cpp:59-83` (warp arm also covers `wmtype > TRANSLATION` + mode 15 GLOBALMV; `motionMode` from `block_mi.motion_mode` :72/:166; `getShearParams` :83); `src/l19_encoder/forced_inter_driver.{h,cpp}` `encodeSearchedInterGmRotFrame` (`:873`; oracle :948-975; header :1005-1006; TU :1009); new `tests/test_p2_14b_gm_rot_artifact.cpp` (1 case `:82`; l19 25 -> 26 cases / 81,509 -> 83,322 assertions); `src/l8_bitstream/bitstream.cpp:671` `scrub[16]` -> `scrub[256]`; `tests/test_bitstream.cpp:1427` 19-byte ROTZOOM V6 header + 50-byte TU pin (l8 41 -> 42 cases / 7,123 -> 7,169 assertions); `src/l6_pipeline/tests/test_p2_14b_gm_rot.cpp` (2 cases `:252`/`:381`; l6 380 -> 382 cases / 554,090 -> 554,466 assertions); no l6/l7/l16/l18 src change | `gmrot`: applied 1, wmtype 2 ROTZOOM, estWmtype 2, 64 correspondences, refSad 91,890, est == field wmmat (-221184, 228352, 65418, 6908, -6908, 65418); `dtrace6`: 12 candidates, all compiled-SVT == port costs, chosen index 2 (GLOBALMV) at every leaf; per-leaf ME triple / MV / chosen / nc: TL GLOBALMV (-15,15), TR (-15,-12), BL (12,15), BR (12,-12) (full table below); E2 header byte mutations 937^0x40 / 939^0x04 / 943^0x10 (frame 1 dropped; libaom `zero_bit out of range` for 937^0x40), 940^0x20 -> F1 4,881/6,144; RED decode gate (adapter arm disabled) F1 5,926/6,144; M5 swap-on-ROTZOOM (field wmmat[0] 229,376 == -221,184, GLOBALMV MV -2,621,400 == 1,048,561, luma 105,458,896 == 1,675,360, cost 13,499,007,679 == 214,715,071); M6 shear-gate arm dropped (l6 12 asserts fail, TL GLOBALMV luma 2,253,936 == 1,675,360, cost 288,772,799 == 214,715,071); l17 201/201 / 165,833; l8 42/42 / 7,169; l6 382/382 / 554,466; l19 26/26 / 83,322; l5 221/221 / 102,080; l16 363/363 / 7,066,398; l18 151/151 / 1,411,203; ctest 20/20 @ 375.10 s; GATE 442 / 920,805 B diff 0; expected_p2search 60,034 B / 665 diff 0; 19 `.obu` + 8 raws |
+
+| P2-15a `51e0ab7` | G2 `golden_rdo`: no extract/shim/`svt_rdo_gen.c` edit; `main_rdo.c` 159,894 -> 169,183 B / 3,049 -> 3,234 lines (+185) appends `dt7_emit` :2543 and `emit_inter_grid_ifs_decision` :2607 at :2487-2661 (after the `dtrace6` rows; before the Section 15 banner now at :2663; called :3232; anchors at `51e0ab7`); 4 `dtrace7` rows at 6,579-6,582 (nc 2/1/2/2 = 7 candidates); `expected_rdo` 663,938 -> 664,574 B / 6,578 -> 6,582 lines; `expected_p2search` unchanged | full P2-15a rows above (l8 SPS/header; l6 IFS decision surface; l19 artifact F1) | `dtrace7` 4 rows / 7 candidates (compiled-SVT == port on all 7); `-InterSearchF 64` 6/6 planes; l6 384/384 / 554,731; l8 43/43 / 7,246; l19 27/27 / 83,614 | l6/l8/l19 counts in the P2-15a paragraph; M1-M4/M6-M8 killed; `expected_rdo` 664,574 B / 6,582 lines; GATE/p2search unchanged; 20 `.obu` + 9 raws |
+
+| P2-15b `e75d75b` | G2 `golden_rdo`: no extract/shim/`svt_rdo_gen.c` edit; `main_rdo.c` 169,183 -> 176,433 B / 3,234 -> 3,374 lines (+140) appends `dt8_emit` :2683 and `emit_inter_grid_ii_decision` :2745 at :2663-2800 (after the `dtrace7` rows; before the Section 15 banner now at :2801-2802; called :3372; anchors at `e75d75b`); 4 `dtrace8` rows at 6,583-6,586 (83/53/53/53 tokens; nc 4/2/2/2 = 10 candidates); `expected_rdo` 664,574 -> 665,380 B / 6,582 -> 6,586 lines (+806 B / +4 rows; the 664,574-byte prefix byte-identical; sha256 `848C7B3B...941B1F`); `expected_p2search` unchanged | l7 `inter_symbols.{h,cpp}` + 3 `.inc` extracts + `writeInterIntraBlock`; l6 `enableInterintra` + TL 32x32 II injection/prediction/emission + real II CDF copies + `interintraLevel`; l19 adapter II arm + `encodeSearchedInterIiFrame`; new `test_p2_15_ii.cpp` + `test_p2_15b_ii_artifact.cpp` | 4 `dtrace8` rows / 10 candidates (compiled-SVT == port on all 10); `-InterSearchII 64` 6/6 planes (ffmpeg 8.0.1) + libaom 0/12,288; artifact F2 333 B + raw 12,288 B; GATE 442 / 920,805 B and `expected_p2search` 665 / 60,034 B unchanged; l7 103/103 / 97,676; l6 386/386 / 555,030; l19 28/28 / 84,027 | M1-M4 killed; ctest 20/20 @ 373.69 s; expected_rdo 665,380 B / 6,586 lines; 21 `.obu` + 10 raws |
 
 `dtrace2` rows (P2-11a; q100, lambda 33,847; artifact-B cell; lines
 6,498-6,501; the row's ME triple is meMv/meFpMv/meSad):
@@ -1319,6 +1417,53 @@ All four chosen leaves pick pack 0x00010001 (EIGHTTAP_SMOOTH/EIGHTTAP_SMOOTH,
 MULTITAP_SHARP (0x00020002 = 131074). Compiled-SVT and port costs match on
 all 7 candidates.
 
+`dtrace8` rows (P2-15b; q100, lambda 33,847; artifact-F2 cell; lines
+6,583-6,586; layout: `dtrace8 leaf lambda nc meMv meFpMv meSad modeCtx
+refMvCount ov` + w0..w3 + nrc0..nrc7 + 14-token candidates `mode rf0 rf1 mv0
+pred0 drl mm npr filt iiUsed iiMode useWedge iiWedge luma` x nc + `chosen` +
+costs x nc; 83/53/53/53 tokens; nc 4/2/2/2 = 10 candidates; all leaves
+`rf0` LAST, `filt` 0, `mm` 0 SIMPLE, `npr` 0; `rf1` -1 for ordinary
+candidates and 0 = INTRA_FRAME for the two TL inter-intra twins; `iiUsed` 1,
+`iiMode` 0 (DC), `useWedge` 0 and `iiWedge` 0 on the twins only; ME triples
+TL (-262118, 24, 47780), TR (-393180, 24, 44924), BL (-1834992, -2097128,
+56116), BR (-1834992, -2097128, 146532); `ov` 0/1/1/2; modeCtx 0/50/50/84;
+refMvCount 0/1/2/2; weights 0/0/0/0, 688, 688/644, 692/688; nrc[LAST]
+0/1/1/2):
+
+| leaf | neighbours | modeCtx | refMvCount | weights | nrc[LAST] | ov | nc | chosen | fastCost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 TL | none | 0 | 0 | 0/0/0/0 | 0 | 0 | 4 | NEWMV (26,-4) inter-intra DC (cand 3) | 2,527,390 |
+| 1 TR | left = TL | 50 | 1 | 688/0/0/0 | 1 | 1 | 2 | NEWMV (36,-6) pred (26,-4) | 101,195,302 |
+| 2 BL | above = TL | 50 | 2 | 688/644/0/0 | 1 | 1 | 2 | NEARESTMV (26,-4) | 93,273,222 |
+| 3 BR | above = TR, left = BL | 84 | 2 | 692/688/0/0 | 2 | 2 | 2 | NEARESTMV (26,-4) | 254,376,308 |
+
+Candidate matrix (mode 13 = NEARESTMV, 16 = NEWMV; mv/pred are (x,y) decoded
+from the row's packed 16.16 form (high 16 = y/row, low 16 = x/col); TL c0/c1
+are the ordinary NEARESTMV and its inter-intra twin, c2/c3 the ordinary
+NEWMV and its twin; `refs` is rf0/rf1; 10 rows, nc 4/2/2/2; the `e75d75b`
+message's "all 10 candidates" matches this table):
+
+| leaf | cand | mode | refs | MV | pred | drl | ii | lumaDist | fastCost |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 TL | 0 | NEARESTMV | LAST | (0,0) | (0,0) | 0 | - | 776,928 | 99,606,037 |
+| 0 TL | 1 | NEARESTMV | LAST+INTRA | (0,0) | (0,0) | 0 | used, DC | 31,632 | 4,438,930 |
+| 0 TL | 2 | NEWMV | LAST | (26,-4) | (0,0) | 0 | - | 789,184 | 101,536,545 |
+| 0 TL | 3 | NEWMV | LAST+INTRA | (26,-4) | (0,0) | 0 | used, DC | 13,872 | 2,527,390 |
+| 1 TR | 0 | NEARESTMV | LAST | (26,-4) | (0,0) | 0 | - | 798,368 | 102,245,510 |
+| 1 TR | 1 | NEWMV | LAST | (36,-6) | (26,-4) | 0 | - | 787,552 | 101,195,302 |
+| 2 BL | 0 | NEARESTMV | LAST | (26,-4) | (0,0) | 0 | - | 728,272 | 93,273,222 |
+| 2 BL | 1 | NEWMV | LAST | (16,-28) | (26,-4) | 0 | - | 959,312 | 123,350,874 |
+| 3 BR | 0 | NEARESTMV | LAST | (26,-4) | (0,0) | 0 | - | 1,986,816 | 254,376,308 |
+| 3 BR | 1 | NEWMV | LAST | (16,-28) | (26,-4) | 0 | - | 2,530,496 | 324,473,532 |
+
+Chosen 3/1/0/0. The TL II twins are the only `iiUsed` 1 candidates; the
+chosen TL block is the 32x32 inter-intra DC block (cost 2,527,390 vs the
+ordinary NEWMV 101,536,545 and NEARESTMV 99,606,037). Compiled-SVT and port
+costs match on all 10 candidates. The `dtrace8` fixture is the blended-CS4
+source `s1'(x,y) = (shifted + 128 + 1) >> 1`, so the DC blend of the inter
+prediction and 128 reproduces the source; TR's chosen NEWMV predicts from
+the TL MV (26,-4), and BL/BR choose the inherited NEARESTMV (26,-4).
+
 `refs` rows (P2-12a; lines 6,502-6,513; q100; `compType` 8 = the BIDIR
 compound LAST+BWDREF; neighbour state 0 = none, 1 = single ALTREF, 2 =
 compound group 0 idx 0, 3 = compound group 1 idx 1; the row echoes the
@@ -1380,7 +1525,7 @@ signalable); average candidates 2/4 carry 153. The l19 artifact test pins
 chosen index 2 / cost 274,676 from the driver trace, and the l6 replay pins
 the argmin over the 7 candidates.
 
-Named deviations and findings (P2-1..P2-15a):
+Named deviations and findings (P2-1..P2-15b):
 
 - P2-15a deviations and the P2-15b bsize correction: IFS is wired for the
   single-reference LAST 2x2-of-32x32 8-bit 4:2:0 cell; `enable_dual_filter
@@ -1408,6 +1553,31 @@ Named deviations and findings (P2-1..P2-15a):
   wedge-arm G2 row + the wedge mask family remain named gaps (the
   `svt_aom_is_interintra_wedge_used` predicate itself is already extracted;
   the ~700-line wedge-mask family is not).
+
+- P2-15b deviations and named gaps: inter-intra is wired for the top-left
+  32x32 leaf only (artifact-F2 cell); TR/BL/BR inter-intra needs
+  current-frame reconstructed neighbour arrays the l6 decision state does
+  not carry, so those leaves have no II candidates and still emit session
+  flag 0. Non-wedge only (`wedgeModeSq/Nsq = 0`, `use_wedge_interintra = 0`);
+  the wedge mask family (`inter_prediction.c` wedge masks, ~700 lines) and
+  the wedge-arm G2 row remain the named P2-15b gaps; F2 emits the
+  `wedge_interintra` flag 0 and the `wedge_idx` writer path is covered by
+  l7 tests only. The l6/l19 top-left intra predictors use the exact AV1
+  unavailable-edge
+  defaults (DC 128 / V 127 / H 129 / SMOOTH 127-129) instead of the briefed
+  constant 128; the emitted cell selects DC, where both agree, and non-DC
+  modes are exact at the origin only (any future off-origin II block needs
+  real neighbour arrays). II injection runs for the two simple-translation
+  candidates of the TL leaf (NEARESTMV and NEWMV); the fixture's blended
+  source makes the NEWMV II twin win; the wedge/NEWMV-pred variants and an
+  IFS+II combined header are not exercised. Single-ref LAST, 8-bit 4:2:0,
+  EIGHTTAP_REGULAR, 64x64 one tile; the II candidate's inter part uses the
+  plain single-ref prediction; no hbd arm. TR's chosen NEWMV predicts from
+  the TL MV (26,-4); BL/BR choose the inherited NEARESTMV (26,-4); the
+  BL/BR NEWMV candidates (16,-28) lose. The l6 dtrace8 replay and the l19
+  artifact test pass on first build after generation and are proven
+  discriminating by M3 and M1/M2/M4; the TDD RED evidence for the slice is
+  the l7 compile RED and the l19 artifact-missing RED.
 
 - subpel_tree carriers: the reference's `MacroBlockD xd` / `AV1Common cm`
   are dropped from the mcomp helpers and both trees; their only consumer
@@ -2427,6 +2597,51 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
   `-InterSearchF 64` gate is the 11th inter gate (20 total: 9
   geometry/color + 11 inter).
 
+- P2-15b live measurements at this docs pass (code at `e75d75b`): artifact
+  F2 (`333 B` / `18A08D8E...F520896`, `12,288 B` / `E2DAA337...DBE2AA`), the
+  21 `.obu` + 10 recon raws inventory (only the two F2 files are new vs
+  `51e0ab7`; the 20 earlier `.obu` and 9 earlier raws are byte-identical),
+  `expected_rdo.txt` 665,380 B / 6,586 lines / sha256 `848C7B3B...941B1F`
+  with the 664,574-byte (`51e0ab7`) prefix byte-identical and 4 `dtrace8`
+  rows at 6,583-6,586 (83/53/53/53 tokens; nc 4/2/2/2 = 10 candidates),
+  `main_rdo.c` 176,433 B / 3,374 lines, `verify_decode4.ps1` 1,170 lines /
+  58,152 B, F2's SPS payload byte 6 at offset 10 = 0x9c and byte 7 at 11 =
+  0x30, the 11-byte inter header at 170..180 = `30 e0 20 00 00 43 64 00 00 00
+  80`. Live re-runs at this docs pass: `golden_primitives` 920,805 B / sha256
+  `8F022E82...AB7C2B` / diff 0; `golden_p2search` 60,034 B / sha256
+  `1873FD26...025959` / diff 0; `golden_rdo` 665,380 B / sha256
+  `848C7B3B...941B1F` / diff 0; `verify_decode4.ps1 -InterSearchII 64` exit
+  0 / 12,288 B / 2 frames / 6/6 planes content-1:1 under ffmpeg 8.0.1 on
+  PATH; P2-15b test filters: l7 2/2 cases / 89 assertions, l6 2/2 / 299, l19
+  1/1 / 413; full exes re-run live: l6 386/386 / 555,030 (71.2 s), l7 103/103
+  / 97,676, l8 43/43 / 7,246, l17 201/201 / 165,833, l19 28/28 / 84,027.
+  Full ctest was not re-run at this docs pass (commit-message time 20/20 @
+  373.69 s).
+- P2-15b naming/anchors and count notes (measured at `e75d75b`): the
+  `dtrace8` emitter sits at `main_rdo.c:2663-2800` (`dt8_emit` :2683,
+  `emit_inter_grid_ii_decision` :2745; after the P2-15a `dtrace7` rows,
+  before the Section 15 banner now at :2801-2802), call :3372; the
+  compiled-SVT `svt_aom_inter_fast_cost` oracle runs with
+  `g_scs.seq_header.enable_interintra_compound = 1`, regular filter and the
+  real default II CDF tables. Artifact F2's TU layout is TD 2 B (0..1) + SPS
+  11 B (2..12) + CS4 key OBU 152 B (13..164; 0x32 + uleb 149 + 149-byte
+  payload) + TD 2 B (165..166) + inter OBU 166 B (167..332; 0x32, uleb
+  `a3 01` = 163, 11-byte header at 170..180, 152-byte tile at 181..332). The
+  message's "all 10 candidates" matches the rows (nc 4/2/2/2) and its cost
+  list covers 10 values. The l6 dtrace8 replay and the l19 artifact test pass
+  on first build after generation, proven discriminating by M3 and M1/M2/M4;
+  the slice RED is the l7 compile RED + the l19 artifact-missing RED. The
+  `-InterSearchII 64` gate is the 12th inter gate (21 total: 9 geometry/color
+  + 12 inter). P2 close measurements (P2 series `cd0e086` .. `e75d75b`): 56
+  commits; `src/` +26,227 / -228 across 119 files; non-test `src/` +12,370 /
+  -199 across 61 files (l6_pipeline 4,601, l16_rdo 2,620, l19_encoder 2,214,
+  l5_motion 1,239, l17_inter 1,096, l8_bitstream 304, l7_entropy 294,
+  l18_picmgmt 2); tests `src/` +13,857 / -29 across 58 files; `expected_rdo`
+  371,537 -> 665,380 B / 5,111 -> 6,586 lines; 21 `.obu` + 10 raws; 21
+  decode gates; ctest 20/20 @ 373.69 s. The P2-16 close is the Lead's close
+  record + roadmap update (`docs/p2_close_2026-12-17.md`), not a code commit;
+  next is P3 full RD.
+
 ## GPU runtime (l2_gpurt), infrastructure, and fixtures
 
 - l2_gpurt (NVRTC JIT + driver API): **policy** (our infrastructure; no SVT
@@ -2744,3 +2959,61 @@ Commit-message count corrections (measured values; P2-1..P2-6 from `bd6bc12`, P2
     `inter_search64_interintra_recon.raw`; `-InterSearchII 64`. The SPS
     `enable_interintra_compound` and frame-header plumbing already landed in
     P2-15a.
+25. P2-15b scope, evidence and named limitations (`e75d75b`): inter-intra is
+    wired for the top-left 32x32 leaf of the 2x2 grid only (artifact-F2
+    cell); TR/BL/BR inter-intra needs current-frame reconstructed neighbour
+    arrays the l6 decision state does not carry, so those leaves have no II
+    candidates and emit session flag 0. Non-wedge only (`wedgeModeSq/Nsq =
+    0`, `use_wedge_interintra = 0`); the wedge mask family
+    (`inter_prediction.c` wedge masks, ~700 lines) and the wedge-arm G2 row
+    remain the named P2-15b gaps (F2 emits the `wedge_interintra` flag 0 and
+    the `wedge_idx` writer path is covered by l7 tests only). The l6/l19
+    top-left intra predictors deliberately deviate from the briefed constant
+    128: `fillIiIntraBuffers` / `fillTopLeftIntra` use the exact AV1
+    unavailable-edge defaults (DC 128 / V 127 / H 129 / SMOOTH from above 127
+    / left 129 / corner 128; `enc_intra_prediction.c:86-225`, AV1 spec
+    7.11.2.2) because constant 128 is exact only for DC; the emitted cell
+    selects DC, where both agree, and non-DC modes are exact at the origin
+    only (any future off-origin II block needs real neighbour arrays). II
+    injection runs for the two simple-translation candidates of the TL leaf
+    (NEARESTMV and NEWMV); the blended fixture source makes the NEWMV II twin
+    win; the wedge/NEWMV-pred variants and an IFS+II combined header are not
+    exercised. Single-ref LAST, 8-bit 4:2:0, EIGHTTAP_REGULAR, 64x64 one
+    tile; the II candidate's inter part uses the plain single-ref prediction;
+    no hbd arm. TR's chosen NEWMV (36,-6) predicts from the TL MV (26,-4);
+    BL/BR choose the inherited NEARESTMV (26,-4); the BL/BR NEWMV candidates
+    (16,-28) lose. Evidence: l7 compile RED (C3861/C2039) + l19 artifact-missing
+    RED (`REQUIRE(readFileBytes(...))` false before generation); the l6
+    dtrace8 replay and the l19 artifact test pass on first build after
+    generation and are proven discriminating by M3 and M1/M2/M4. Counts:
+    l7 103/103 / 97,676; l6 386/386 / 555,030; l8 43/43 / 7,246; l17 201/201 /
+    165,833; l19 28/28 / 84,027; ctest 20/20 @ 373.69 s; artifact F2 333 B +
+    raw 12,288 B; 4 `dtrace8` rows / 10 candidates; `expected_rdo` 665,380 B
+    / 6,586 lines; GATE 442 / 920,805 B and `expected_p2search` 665 / 60,034
+    B unchanged; 21 `.obu` + 10 raws.
+26. P2 close measurements and handoff (`cd0e086` .. `e75d75b`, 56 commits;
+    2026-12-17): `src/` +26,227 / -228 lines across 119 files; non-test
+    `src/` +12,370 / -199 lines across 61 files by layer: l6_pipeline 4,601,
+    l16_rdo 2,620, l19_encoder 2,214, l5_motion 1,239, l17_inter 1,096,
+    l8_bitstream 304, l7_entropy 294, l18_picmgmt 2; tests `src/` +13,857 /
+    -29 lines across 58 files; `expected_rdo.txt` 371,537 -> 665,380 B /
+    5,111 -> 6,586 lines; `expected_p2search.txt` 60,034 B / 665 rows
+    unchanged through P2; 21 `.obu` + 10 recon raws; 21 decode gates (9
+    keyframe/geometry-color + 12 inter); ctest 20/20 passed, 0 failed, 373.69 s
+    at `e75d75b`. The P2 reference-port design estimate was a floor of about
+    4,100 nb (band 4,000-4,400; itemization estimate for reference bodies);
+    the measured non-test `src/` addition is 12,370 lines and includes
+    wiring, adapters, headers, comments and test fixtures, so the two
+    numbers measure different things: not a coverage-rubric nb count, and no
+    ledger move is claimed. P2-16 close is the Lead's close record + roadmap
+    update (`docs/p2_close_2026-12-17.md`, not a code commit); P2-15b is the
+    last code slice. Remaining gaps handed forward: wedge mask family +
+    WEDGE-arm G2 row; AFFINE GLOBALMV; gm_level 5 / CORNERS / fast9;
+    dual-filter IFS 9-set; hbd (10/12-bit); inter-intra at TR/BL/BR;
+    multi-tile; lossless cells; MVs beyond the 16-px edge extension;
+    `performMdReferencePruning`; combined WARPED + non-identity GM
+    (`gm_type_rf0 = IDENTITY` hardcoded in emission, D2/E unaffected). Still
+    no C ABI/CLI/y4m/IVF and no full RD. Next: P3 full RD (full-RD decision
+    loop + rate-control integration; see `docs/p2_close_2026-12-17.md`
+    section 6 and `docs/production_program_2026-12-17.md`); then P4/P5
+    stream/filters and CLI/C ABI.
