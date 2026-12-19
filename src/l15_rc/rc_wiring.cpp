@@ -131,4 +131,52 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     pcs.thisFrameTarget = calcPframeTargetSizeOnePassCbr(rc, cfg);
 }
 
+int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                        double frameRate, int frameNumber, int refBaseQIdx) {
+    RcControl rc;
+    RcConfig cfg;
+    PcsCarrier pcs;
+    buildPframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
+
+    // The reference's quantizer -> qindex qp-bound mapping + the rc_init state
+    // (the same rc_cfg the keyframe pick uses; the rc_cfg is per-stream).
+    cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
+    cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
+    cfg.maxIntraBitratePct = 300;
+
+    double newFramerate = 0.0;
+    const int frNum = frameRate >= 1.0 ? static_cast<int>(frameRate + 0.5) : 1;
+    rcInit(rc, cfg, newFramerate, frNum, 1, /*hierarchicalLevels*/ 0, bandwidthBps,
+           ((width + 15) / 16) * ((height + 15) / 16), /*vbrmaxSection*/ 2000);
+
+    // Recompute the P-frame target with the reference bandwidth values (the
+    // build's seed was the initial value; the target reads avgFrameBandwidth).
+    pcs.thisFrameTarget = calcPframeTargetSizeOnePassCbr(rc, cfg);
+
+    // P-frame state: the LD-CQP single-reference chain. temporal layer 0
+    // (single layer), one LAST reference, LF update, inter slice. The
+    // SliceType enum has no P_SLICE (definitions.h:1874-1878), so the inter
+    // frame uses kBslice (the landed INTER pick tests do the same).
+    rc.kfBoost = kDefaultKfBoostRt;
+    rc.gfuBoost = kDefaultGfBoostRt;
+    pcs.frameOffset = 0;
+    pcs.temporalLayerIndex = 0;
+    pcs.refList0CountTry = 1;
+    pcs.refList1CountTry = 0;
+    pcs.updateType = kSvtAv1LfUpdate;
+    pcs.scClass1 = false;
+    pcs.sliceType = kBslice;
+
+    // The single-LAST reference view: the previous frame (refPoc =
+    // frameNumber - 1) at temporal layer 0, with its base_q_idx. At tl 0 the
+    // reference's ref-base-q limit is a no-op (find_min_ref_base_q_idx never
+    // marks a ref used), so the pick below is the final regulate_q result.
+    CbrRefView refList0[1];
+    refList0[0] = CbrRefView{kBslice, /*tmpLayerIdx*/ 0, frameNumber - 1};
+    const std::uint8_t ref0BaseQIdx[1] = {static_cast<std::uint8_t>(refBaseQIdx)};
+
+    return rcPickQAndBoundsNoStatsCbr(rc, cfg, pcs, refList0, ref0BaseQIdx, nullptr, nullptr,
+                                      /*frameUpdated*/ 0, /*intraPeriodLength*/ -1);
+}
+
 }  // namespace l15_rc

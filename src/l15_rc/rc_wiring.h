@@ -45,4 +45,15 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
                            std::int64_t bandwidthBps, int width, int height,
                            int bitDepth, int frameNumber, double frameRate);
 
+// P4-12c F1-1: the P-frame (INTER) pick entry. Mirrors pickKeyframeQindexCbr
+// for an inter frame: buildPframeRcCarriers wires the carriers, the reference
+// rc_init completes the state, and rcPickQAndBoundsNoStatsCbr runs over a
+// single-LAST reference view (the LD-CQP chain; refList0 = the previous frame
+// at temporal layer 0, ref0BaseQIdx = its base_q_idx). The SliceType enum has
+// no P_SLICE, so the inter frame uses kBslice. At temporal layer 0 the
+// reference's ref-base-q limit is a no-op, so the returned qindex is the
+// regulate_q result; the per-GOP buffer update + the ref-base-q limit are F1-2.
+int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                        double frameRate, int frameNumber, int refBaseQIdx);
+
 }  // namespace l15_rc

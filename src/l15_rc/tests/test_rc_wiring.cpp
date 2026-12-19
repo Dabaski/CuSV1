@@ -116,3 +116,30 @@ TEST_CASE("build pframe rc carriers wires the encoder params into the RC carrier
     rc::buildPframeRcCarriers(rc2, cfg2, pcs2, /*10 Mbps*/ 10000000, 64, 64, 8, 1, 30.0);
     CHECK(pcs2.thisFrameTarget >= pcs.thisFrameTarget);
 }
+
+// P4-12c F1-1: the P-frame (INTER) pick entry. Mirrors pickKeyframeQindexCbr
+// for an inter frame: buildPframeRcCarriers wires the carriers, the reference
+// rc_init completes the state, and rcPickQAndBoundsNoStatsCbr runs over a
+// single-LAST reference view (the LD-CQP chain). The SliceType enum has no
+// P_SLICE (definitions.h:1874-1878: B=0/I=1/INVALID=0xFF), so the inter frame
+// uses kBslice (the landed INTER pick tests, test_rc_pick.cpp:225/241, do the
+// same). At temporal layer 0 the reference's ref-base-q limit is a no-op
+// (find_min_ref_base_q_idx returns -1 when tmp_layer_idx < temporal_layer_index
+// never holds, rc_vbr_cbr.c:1263-1274), so the pick is the regulate_q result;
+// the per-GOP buffer update + the ref-base-q limit are F1-2 (the session).
+TEST_CASE("pick pframe qindex cbr returns a legal qindex and is monotonic in the target") {
+    namespace rc = l15_rc;
+    const int q = rc::pickPframeQindexCbr(1000000, /*width*/ 64, /*height*/ 64, /*bitDepth*/ 8,
+                                          /*frameRate*/ 30.0, /*frameNumber*/ 1, /*refBaseQIdx*/ 100);
+    CHECK(q >= 0);
+    CHECK(q <= 255);
+    // Monotonic in the target bitrate at a binding geometry (1080p, where the
+    // rate model binds rather than the q floor): a higher target gives a
+    // no-worse (lower-or-equal) qindex, strictly better across the span.
+    const int q1 = rc::pickPframeQindexCbr(1000000, 1920, 1080, 8, 30.0, 1, 100);
+    const int q10 = rc::pickPframeQindexCbr(10000000, 1920, 1080, 8, 30.0, 1, 100);
+    const int q100 = rc::pickPframeQindexCbr(100000000, 1920, 1080, 8, 30.0, 1, 100);
+    CHECK(q1 >= q10);
+    CHECK(q10 >= q100);
+    CHECK(q1 > q100);
+}
