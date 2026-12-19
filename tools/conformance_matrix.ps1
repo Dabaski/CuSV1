@@ -13,8 +13,8 @@
 #     (SKIP when absent);
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
-#     64x64 coded frame; the P4-12b --bitrate 320x240 one-pass CBR keyframe)
-#     plus a synthetic IVF wrapper around the committed
+#     64x64 coded frame; the P4-12b --bitrate 320x240 one-pass CBR keyframe;
+#     the P4-12c F0-1 --bitrate 4-frame all-intra) plus a synthetic IVF wrapper around the committed
 #     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
 #     artifacts (incl. the P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit
 #     CLI/artifact rows)
@@ -732,6 +732,48 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_320x240_obu' 'av1_gpu_cli -i rc_320x240.y4m -o rc_320x240.obu --bitrate 1000000 --recon rc_320x240_recon.raw (P4-12b: one-pass CBR keyframe; decoded == recon)' $rcObu 320 240 1 '420' $rcRecon $rcEq $true
 
+# B: P4-12c F0-1 --bitrate multi-frame all-intra. 4-frame 320x240 @ 1 Mbps:
+# the reference's all-intra CBR forces frame 0's qindex for every frame
+# (grounding 23355fc), so the stream is the frame-0 pick (qindex 16, measured)
+# repeated. Decode gate: content 1:1 vs the encoder recon on libdav1d + libaom.
+# Tolerance note (informational, NOT a gate): single-pass RC on the
+# keyframe-only surface has no buffer-feedback convergence - the 4-frame total
+# overshoots the 133,333-bit target ~10x on this synthetic fixture (measured
+# 165,837 B); the bitrate-within-tolerance property belongs to F1 (P-frame
+# re-regulation + buffer feedback), deferred.
+$b++
+$rcF0Y4m = Join-Path $ScratchDir 'rc_f0_4.y4m'
+$rcF0Obu = Join-Path $ScratchDir 'rc_f0_4.obu'
+$rcF0Recon = Join-Path $ScratchDir 'rc_f0_4_recon.raw'
+$rcF0Hdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W320 H240 F30:1 Ip A1:1 C420`n")
+$rcF0Bytes = New-Object System.Collections.Generic.List[byte]
+$rcF0Bytes.AddRange($rcF0Hdr)
+$rcF0Marker = [Text.Encoding]::ASCII.GetBytes("FRAME`n")
+for ($f = 0; $f -lt 4; $f++) {
+    $rcF0Bytes.AddRange($rcF0Marker)
+    for ($r = 0; $r -lt 240; $r++) {
+        for ($c = 0; $c -lt 320; $c++) {
+            $rcF0Bytes.Add([byte](($c * 3 + $r * 5 + 11 + $f * 40) -band 0xff))
+        }
+    }
+    for ($r = 0; $r -lt 120; $r++) {
+        for ($c = 0; $c -lt 160; $c++) {
+            $rcF0Bytes.Add([byte](($c * 7 + $r * 3 + 29 + $f * 20) -band 0xff))
+        }
+    }
+    for ($r = 0; $r -lt 120; $r++) {
+        for ($c = 0; $c -lt 160; $c++) {
+            $rcF0Bytes.Add([byte](255 - ((($c * 7 + $r * 3 + 29 + $f * 20) -band 0xff))))
+        }
+    }
+}
+[IO.File]::WriteAllBytes($rcF0Y4m, $rcF0Bytes.ToArray())
+$rcF0Note = 'tolerance: not gated (keyframe-only surface has no buffer-feedback convergence - see the F0-1 record; the tolerance property is F1, deferred)'
+if ($haveCli) {
+    & $cli -i $rcF0Y4m -o $rcF0Obu --bitrate 1000000 --recon $rcF0Recon 2>&1 | Out-Null
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_f0_4frame_obu' 'av1_gpu_cli -i rc_f0_4.y4m -o rc_f0_4.obu --bitrate 1000000 --recon rc_f0_4_recon.raw (P4-12c F0-1: all-intra multi-frame CBR, frame-0 qindex forced; decoded == recon)' $rcF0Obu 320 240 4 '420' $rcF0Recon $rcF0Note $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -781,7 +823,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
