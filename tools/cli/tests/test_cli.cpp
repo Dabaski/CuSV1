@@ -2231,3 +2231,97 @@ TEST_CASE("P4-12c F0-1: CLI --bitrate 4-frame all-intra == --qp picked-q 4-frame
     std::filesystem::remove(outBw);
     std::filesystem::remove(outQ);
 }
+
+// P5 CDEF-1b: CLI --cdef applies CDEF to the keyframe recon and signals it
+// (SPS enable_cdef=1 + the frame cdef params). The noisy 128x128 fixture makes
+// CDEF active (the strength-4 QP pick filters it - measured 2,274/24,576 recon
+// bytes vs no-cdef); the --cdef stream must differ from the --qp 100 stream
+// (CDEF signalled) and its recon must differ (CDEF applied). The real-decoder
+// content gate (decoder recon == CDEF-filtered encoder recon, libdav1d +
+// libaom) is the conformance-matrix row - the TS/TD conformance rule.
+TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
+    const std::filesystem::path dir = testDir();
+    const int w = 128, h = 128;
+    // Noisy 4:2:0 8-bit fixture (LCG noise on the gradient so CDEF filters).
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h);
+    std::vector<std::uint8_t> u(static_cast<std::size_t>(w / 2) * (h / 2));
+    std::vector<std::uint8_t> v(u.size());
+    std::uint32_t s = 987654321u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            y[static_cast<std::size_t>(r) * w + c] =
+                static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 3 + r * 5 + 11)) & 0xff);
+        }
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const std::size_t i = static_cast<std::size_t>(r) * (w / 2) + c;
+            u[i] = static_cast<std::uint8_t>((((s >> 16) & 0x7u) + (c * 7 + r * 3 + 29)) & 0xff);
+            v[i] = static_cast<std::uint8_t>(255 - u[i]);
+        }
+    const std::filesystem::path in = dir / "cdef_128.y4m";
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {y}, {u}, {v}));
+    const std::filesystem::path outCdef = dir / "cdef.obu";
+    const std::filesystem::path outNo = dir / "nocdef.obu";
+    const std::filesystem::path reconCdef = dir / "cdef_recon.raw";
+    const std::filesystem::path reconNo = dir / "nocdef_recon.raw";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outCdef.string(), "--cdef",
+                       "--recon", reconCdef.string()}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outNo.string(), "--qp", "100",
+                       "--recon", reconNo.string()}),
+               0);
+    std::vector<std::uint8_t> ca, cb, ra, rb;
+    REQUIRE(readFile(outCdef.string(), &ca));
+    REQUIRE(readFile(outNo.string(), &cb));
+    // CDEF is signalled: the streams differ (the frame header carries the cdef
+    // params + the SPS enable_cdef bit).
+    CHECK(ca != cb);
+    REQUIRE(readFile(reconCdef.string(), &ra));
+    REQUIRE(readFile(reconNo.string(), &rb));
+    // CDEF is applied: the recons differ.
+    REQUIRE(ra.size() == rb.size());
+    std::size_t diff = 0;
+    for (std::size_t i = 0; i < ra.size(); ++i)
+        if (ra[i] != rb[i]) ++diff;
+    CHECK(diff > 0);
+
+    // Refusals (create errors, exit 4): lossless, multi-frame, non-64-aligned,
+    // multi-tile, 10-bit, mono.
+    const std::filesystem::path out = dir / "cdef_rc.obu";
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--lossless"}), 4);
+    {
+        const std::filesystem::path in2 = dir / "cdef_2f.y4m";
+        writeFile(in2.string(),
+                  makeY4m420("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420", {y, y}, {u, u}, {v, v}));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--cdef"}), 4);
+        std::filesystem::remove(in2);
+    }
+    {
+        const std::filesystem::path inBad = dir / "cdef_176.y4m";
+        writeFile(inBad.string(), fixtureGridY4m420(176, 144));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inBad.string(), "-o", out.string(), "--cdef"}), 4);
+        std::filesystem::remove(inBad);
+    }
+    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", out.string(), "--cdef", "--tiles",
+                     "2x1"}),
+             4);
+    {
+        const std::filesystem::path in10 = dir / "cdef_10.y4m";
+        writeFile(in10.string(), hbdY4m420p10(128, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in10.string(), "-o", out.string(), "--cdef"}), 4);
+        std::filesystem::remove(in10);
+    }
+    {
+        const std::filesystem::path inMono = dir / "cdef_mono.y4m";
+        writeFile(inMono.string(), fixtureGridY4mMono(128, 128));
+        CHECK_EQ(runCli({"av1_gpu_cli", "-i", inMono.string(), "-o", out.string(), "--cdef"}), 4);
+        std::filesystem::remove(inMono);
+    }
+    std::filesystem::remove(in);
+    std::filesystem::remove(outCdef);
+    std::filesystem::remove(outNo);
+    std::filesystem::remove(reconCdef);
+    std::filesystem::remove(reconNo);
+}

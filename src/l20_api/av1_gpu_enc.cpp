@@ -25,6 +25,7 @@
 #include "stream_writer.h"
 #include "pipeline.h"
 #include "deblock_apply.h"
+#include "cdef_apply.h"  // P5 CDEF-1b: the CDEF application glue
 #include "rc_wiring.h"  // P4-12b: the l15 one-pass CBR keyframe pick entry
 #include <pd_driver.h>
 #include <forced_inter_driver.h>
@@ -66,6 +67,11 @@ struct Av1GpuEnc {
     // {Y0, Y1, U, V} routed to the frame header's loop-filter params.
     bool deblocked = false;
     std::int32_t deblockLevels[4] = {0, 0, 0, 0};
+    // P5 CDEF-1b: the CDEF state. cdefApplied = the recon carries the CDEF
+    // filtered pixels (reconY/U/V were filtered in place); cdefStrength = the
+    // {y, uv} packed strength pair the frame header declares (encodeCdef).
+    bool cdefApplied = false;
+    std::int32_t cdefStrength[2] = {0, 0};
     // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
     // temporal unit per KEY_FRAME queued at send time; receive pops them in
     // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
@@ -123,6 +129,9 @@ bitstream::StreamConfig makeStreamConfig(const Av1GpuEnc* enc, int monochrome, i
     // tile, every pre-P4-4 session byte-identical).
     sc.tileColsLog2 = enc->cfg.tile_cols_log2;
     sc.tileRowsLog2 = enc->cfg.tile_rows_log2;
+    // P5 CDEF-1b: the SPS enable_cdef gate (the frame header carries the cdef
+    // params only when it is 1). 0 keeps every pre-CDEF stream byte-identical.
+    sc.cdefLevel = enc->cfg.cdef ? 1 : 0;
     return sc;
 }
 
@@ -268,6 +277,24 @@ static bool deblockEncRecon(Av1GpuEnc* enc) {
     return true;
 }
 
+// P5 CDEF-1b: apply CDEF to the session recon (4:2:0 8-bit, tight stride =
+// width from the walk). The strength pick uses the effective base_q_idx
+// (effQ); the picked (y, uv) pair is stored for the frame header
+// (encodeCdef). applyCdefToRecon8 handles the CDEF halo padding internally.
+// Runs AFTER deblock (the reference order: deblock -> CDEF -> restoration),
+// so CDEF sees the deblocked recon.
+static bool cdefApplyEnc(Av1GpuEnc* enc) {
+    const int W = enc->cfg.width, H = enc->cfg.height;
+    std::int32_t strength[2] = {0, 0};
+    if (!pipeline::applyCdefToRecon8(enc->reconY.data(), enc->reconU.data(), enc->reconV.data(), W, H,
+                                     W, W / 2, enc->effQ, strength))
+        return false;
+    enc->cdefStrength[0] = strength[0];
+    enc->cdefStrength[1] = strength[1];
+    enc->cdefApplied = true;
+    return true;
+}
+
 bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t* u,
                            const std::uint8_t* v, int ys, int us, int vs,
                            std::vector<std::uint8_t>* tileOut) {
@@ -313,6 +340,7 @@ bool encodeKeyframeTile420(Av1GpuEnc* enc, const std::uint8_t* y, const std::uin
         }
     // P5-3b: deblock the pinned 64x64 recon when requested.
     if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+    if (enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
     return true;
 }
 
@@ -399,6 +427,7 @@ bool encodeKeyframeTileGrid(Av1GpuEnc* enc, const std::uint8_t* y, const std::ui
     // P5-3b: deblock the generic-grid recon when requested (the uniform
     // 64x64 NONE-leaf grid holds for every multiple-of-64 geometry).
     if (enc->cfg.deblock && !deblockEncRecon(enc)) return false;
+    if (enc->cfg.cdef && !cdefApplyEnc(enc)) return false;
     return true;
 }
 
@@ -547,6 +576,16 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
         frame.loopFilterLevel[1] = enc->deblockLevels[1];
         frame.loopFilterLevelU = enc->deblockLevels[2];
         frame.loopFilterLevelV = enc->deblockLevels[3];
+    }
+    // P5 CDEF-1b: declare the applied CDEF (the single QP-derived strength
+    // pair, cdef_bits=0 -> no per-SB index) so the declared params match the
+    // applied filter (the SPS enable_cdef gate is set in makeStreamConfig).
+    if (enc->cdefApplied) {
+        frame.cdefDamping = 3;
+        frame.cdefBits = 0;
+        frame.nbCdefStrengths = 1;
+        frame.cdefYStrength[0] = enc->cdefStrength[0];
+        frame.cdefUVStrength[0] = enc->cdefStrength[1];
     }
     std::vector<std::uint8_t> out(tile.size() + 512, 0);
     const std::uint8_t* tilePtr = tile.data();
@@ -744,6 +783,42 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() =
                 "deblock requires a valid keyframe grid geometry (multiples of 8, every reached "
                 "16x16 leaf complete - the forced partition tree supplies the deblock mi-grid)";
+            return nullptr;
+        }
+    }
+    if (cfg->cdef != 0) {
+        // P5 CDEF-1b: CDEF is the 64-aligned 4:2:0 8-bit single-frame keyframe
+        // surface (applyCdefToRecon8's uniform dlist is exact for full 64x64
+        // filter blocks with no skip). mono / lossless / multi-frame / low-delay
+        // P / multi-tile / 10-bit are refused (named); the RDO search is CDEF-2.
+        if (cfg->cdef != 1) {
+            createError() = "cdef must be 0 or 1";
+            return nullptr;
+        }
+        if (hbd10) {
+            createError() = "10-bit CDEF is not wired (P5 CDEF-1b 8-bit only)";
+            return nullptr;
+        }
+        if (cfg->chroma != AV1_GPU_CHROMA_420) {
+            createError() = "CDEF requires 4:2:0 chroma (P5 CDEF-1b mono not wired)";
+            return nullptr;
+        }
+        if (cfg->gop_size != 1) {
+            createError() = "CDEF multi-frame / low-delay P is not wired (P5 CDEF-1b single keyframe)";
+            return nullptr;
+        }
+        if (cfg->tile_cols_log2 != 0 || cfg->tile_rows_log2 != 0) {
+            createError() = "CDEF multi-tile is not wired (P5 CDEF-1b single tile)";
+            return nullptr;
+        }
+        if (cfg->qp == 0) {
+            createError() = "CDEF lossless is not wired (P5 CDEF-1b qindex 1..255)";
+            return nullptr;
+        }
+        if ((cfg->width & 63) != 0 || (cfg->height & 63) != 0) {
+            createError() =
+                "CDEF requires width/height multiples of 64 (the uniform-dlist apply is exact "
+                "for full 64x64 filter blocks; partial-edge geometries are a named follow-up)";
             return nullptr;
         }
     }

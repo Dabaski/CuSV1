@@ -14,7 +14,7 @@
 #   Section B - streams produced by the P4-8 CLI (64x64 q100 4:2:0 keyframe
 #     .obu and .ivf; 64x64 q100 mono .obu; P4-2 1280x720 SPS level 4.0 with a
 #     64x64 coded frame; the P4-12b --bitrate 320x240 one-pass CBR keyframe;
-#     the P4-12c F0-1 --bitrate 4-frame all-intra) plus a synthetic IVF wrapper around the committed
+#     the P4-12c F0-1 --bitrate 4-frame all-intra; the P5 CDEF-1b --cdef 128x128) plus a synthetic IVF wrapper around the committed
 #     color32 artifact and the committed multi-frame / P4-2 / P4-3 grid
 #     artifacts (incl. the P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit
 #     CLI/artifact rows)
@@ -774,6 +774,40 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_f0_4frame_obu' 'av1_gpu_cli -i rc_f0_4.y4m -o rc_f0_4.obu --bitrate 1000000 --recon rc_f0_4_recon.raw (P4-12c F0-1: all-intra multi-frame CBR, frame-0 qindex forced; decoded == recon)' $rcF0Obu 320 240 4 '420' $rcF0Recon $rcF0Note $true
 
+# B: P5 CDEF-1b --cdef. Noisy 128x128 4:2:0 8-bit single frame: CDEF applies
+# the QP-derived strength (measured 2,274/24,576 recon bytes differ vs no-cdef)
+# and the stream must decode content 1:1 vs the CDEF-filtered encoder recon on
+# libdav1d + libaom. The first decode-verified CDEF-on stream (SPS
+# enable_cdef=1 + the frame cdef params; cdef_bits=0 single strength).
+$b++
+$cdefY4m = Join-Path $ScratchDir 'cdef_128.y4m'
+$cdefObu = Join-Path $ScratchDir 'cdef_128.obu'
+$cdefRecon = Join-Path $ScratchDir 'cdef_128_recon.raw'
+$cdefHdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W128 H128 F30:1 Ip A1:1 C420`nFRAME`n")
+$cdefBytes = New-Object System.Collections.Generic.List[byte]
+$cdefBytes.AddRange($cdefHdr)
+$sCdef = [uint64]987654321
+for ($r = 0; $r -lt 128; $r++) {
+    for ($c = 0; $c -lt 128; $c++) {
+        $sCdef = ($sCdef * [uint64]1664525 + [uint64]1013904223) % [uint64]4294967296
+        $cdefBytes.Add([byte]((($sCdef -shr 16) -band 0x7) + ($c * 3 + $r * 5 + 11) -band 0xff))
+    }
+}
+$cdefU = New-Object System.Collections.Generic.List[byte]
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        $sCdef = ($sCdef * [uint64]1664525 + [uint64]1013904223) % [uint64]4294967296
+        $cdefU.Add([byte]((($sCdef -shr 16) -band 0x7) + ($c * 7 + $r * 3 + 29) -band 0xff))
+    }
+}
+foreach ($u in $cdefU) { $cdefBytes.Add($u) }
+foreach ($u in $cdefU) { $cdefBytes.Add([byte](255 - $u)) }
+[IO.File]::WriteAllBytes($cdefY4m, $cdefBytes.ToArray())
+if ($haveCli) {
+    & $cli -i $cdefY4m -o $cdefObu --cdef --recon $cdefRecon 2>&1 | Out-Null
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_cdef_128_obu' 'av1_gpu_cli -i cdef_128.y4m -o cdef_128.obu --cdef --recon cdef_128_recon.raw (P5 CDEF-1b: CDEF applied + signalled; decoded == CDEF-filtered recon)' $cdefObu 128 128 1 '420' $cdefRecon 'first decode-verified CDEF-on stream (SPS enable_cdef=1)' $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -823,7 +857,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')

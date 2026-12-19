@@ -128,6 +128,14 @@ typedef struct Av1GpuCfg {
      * 64x64 NONE-leaf grid); mono / lossless / multi-frame / low-delay P /
      * multi-tile / 10-bit are refused at create. */
     int deblock;
+    /* P5 CDEF-1b additive: CDEF application on the keyframe recon. 0 = off
+     * (every pre-CDEF stream byte-identical); 1 = pick the strength by Q
+     * (pickCdefFromQp over the frame qindex, the reference use_qp_strength
+     * path), filter the recon in place and declare the picked strength in the
+     * frame header (SPS enable_cdef = 1). 8-bit 4:2:0 single-frame keyframes
+     * with width/height multiples of 64; mono / lossless / multi-frame /
+     * low-delay P / multi-tile / 10-bit are refused at create. */
+    int cdef;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;
