@@ -12,6 +12,12 @@
 
 namespace pipeline {
 
+// The reference CDEF damping derivation (CDEF_DAMPING_FROM_QP,
+// enc_cdef.c:895: 3 + (base_q_idx >> 6)): qindex 0..63 -> 3, 64..127 -> 4,
+// 128..191 -> 5, 192..255 -> 6. The apply and the frame header must use the
+// same value (both derive it from the frame qindex).
+int cdefDampingForQp(int qindex);
+
 // Apply CDEF in place to a reconstructed 4:2:0 frame (8-bit, 64-aligned).
 //
 // Strength: the reference's use_qp_strength path (enc_mode_config.c:1186-1191

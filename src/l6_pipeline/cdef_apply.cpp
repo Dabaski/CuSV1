@@ -15,6 +15,9 @@
 #include <vector>
 
 namespace pipeline {
+
+int cdefDampingForQp(int qindex) { return 3 + (qindex >> 6); }
+
 namespace {
 
 // AcQuantQtxFn adapter: l15's acQuantQtx returns int16; the l10 seam
@@ -122,7 +125,7 @@ bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int wi
     ctx.miStride = miCols;
     ctx.miRows = miRows;
     ctx.miCols = miCols;
-    ctx.cdefDamping = 3;  // FrameConfig.cdefDamping default (stream_writer.h:145)
+    ctx.cdefDamping = cdefDampingForQp(qindex);  // CDEF_DAMPING_FROM_QP (enc_cdef.c:895)
     ctx.nbCdefStrengths = 1;
     ctx.useReferenceCdefFs = false;
     ctx.useQpStrength = true;  // the QP-strength path: dirinit false -> the

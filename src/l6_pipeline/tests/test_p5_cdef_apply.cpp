@@ -82,3 +82,21 @@ TEST_CASE("P5 CDEF-1: applyCdefToRecon8 refuses non-64-aligned / null and accept
     std::vector<std::uint8_t> y64(64 * 64, 7), u64(32 * 32, 7), v64(32 * 32, 7);
     CHECK(pipeline::applyCdefToRecon8(y64.data(), u64.data(), v64.data(), 64, 64, 64, 32, 100, strength));
 }
+
+// P5 CDEF-1c: the CDEF damping is the reference's CDEF_DAMPING_FROM_QP
+// (enc_cdef.c:895: 3 + (base_q_idx >> 6)), NOT a fixed 3. CDEF-1a/1b hardcoded
+// 3 - self-consistent (the decode gate passed) but not bit-exact with the
+// reference at qindex >= 64 (q100 -> damping 4). Enumerated across the qindex
+// range the formula admits (AGENTS.md R-series): 0..63 -> 3, 64..127 -> 4,
+// 128..191 -> 5, 192..255 -> 6.
+TEST_CASE("P5 CDEF-1c: cdefDampingForQp matches CDEF_DAMPING_FROM_QP boundaries") {
+    CHECK_EQ(pipeline::cdefDampingForQp(0), 3);
+    CHECK_EQ(pipeline::cdefDampingForQp(63), 3);
+    CHECK_EQ(pipeline::cdefDampingForQp(64), 4);
+    CHECK_EQ(pipeline::cdefDampingForQp(100), 4);
+    CHECK_EQ(pipeline::cdefDampingForQp(127), 4);
+    CHECK_EQ(pipeline::cdefDampingForQp(128), 5);
+    CHECK_EQ(pipeline::cdefDampingForQp(191), 5);
+    CHECK_EQ(pipeline::cdefDampingForQp(192), 6);
+    CHECK_EQ(pipeline::cdefDampingForQp(255), 6);
+}

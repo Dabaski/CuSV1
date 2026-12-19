@@ -72,6 +72,9 @@ struct Av1GpuEnc {
     // {y, uv} packed strength pair the frame header declares (encodeCdef).
     bool cdefApplied = false;
     std::int32_t cdefStrength[2] = {0, 0};
+    // The CDEF damping the apply used + the header declares (CDEF_DAMPING_FROM_QP
+    // = 3 + (effQ >> 6), enc_cdef.c:895) - the same value on both sides.
+    std::int32_t cdefDamping = 3;
     // P4-6 F0: multi-frame all-intra session state (gop_size == 0): one
     // temporal unit per KEY_FRAME queued at send time; receive pops them in
     // order; a flush call (send_frame with y == u == v == NULL) marks EOS so
@@ -291,6 +294,7 @@ static bool cdefApplyEnc(Av1GpuEnc* enc) {
         return false;
     enc->cdefStrength[0] = strength[0];
     enc->cdefStrength[1] = strength[1];
+    enc->cdefDamping = pipeline::cdefDampingForQp(enc->effQ);
     enc->cdefApplied = true;
     return true;
 }
@@ -581,7 +585,7 @@ bool assembleLegacySingle(Av1GpuEnc* enc, int monochrome, const std::vector<std:
     // pair, cdef_bits=0 -> no per-SB index) so the declared params match the
     // applied filter (the SPS enable_cdef gate is set in makeStreamConfig).
     if (enc->cdefApplied) {
-        frame.cdefDamping = 3;
+        frame.cdefDamping = enc->cdefDamping;
         frame.cdefBits = 0;
         frame.nbCdefStrengths = 1;
         frame.cdefYStrength[0] = enc->cdefStrength[0];
