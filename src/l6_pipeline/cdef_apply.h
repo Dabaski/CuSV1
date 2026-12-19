@@ -1,0 +1,33 @@
+// P5 CDEF-1: the CDEF-application glue for the keyframe recon. Mirrors
+// deblock_apply (the l10 CDEF driver - pickCdefFromQp / cdefFrame - is
+// oracle-tested in l10; this file is the encode-loop wiring the reference
+// runs at enc_cdef.c:300-697). 64-aligned 4:2:0 8-bit keyframes only: the
+// uniform dlist callback is exact for full 64x64 filter blocks with no skip
+// (the reference svt_sb_compute_cdef_list, enc_cdef.c:153-184, reduces to the
+// uniform 8x8-unit list on this surface); partial-edge / non-64-aligned
+// geometries need the frame-dim-clamped walker - a named follow-up.
+#pragma once
+
+#include <cstdint>
+
+namespace pipeline {
+
+// Apply CDEF in place to a reconstructed 4:2:0 frame (8-bit, 64-aligned).
+//
+// Strength: the reference's use_qp_strength path (enc_mode_config.c:1186-1191
+// case 10) - pickCdefFromQp over q = acQuantQtx(qindex, 0, 8); the picked
+// (y, uv) packed strength pair is written to strengthOut for the frame header
+// (encodeCdef writes cdef_y_strength[0] / cdef_uv_strength[0]). The CDEF
+// direction is NOT signalled: the landed cdefFindDir8bitList derives it from
+// the recon (useQpStrength -> dirinit false, cdef_driver.cpp:535), so encoder
+// and decoder re-derive the same direction from the same pre-CDEF recon.
+//
+// The recon is copied into a padded buffer (the CDEF top halo reads rows -1..-3
+// above the content origin, enc_cdef.c:226-232), filtered in place, and the
+// content region copied back. Returns false on a null / out-of-range /
+// non-64-aligned argument. 4:2:0 only; mono is a named follow-up.
+bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width,
+                       int height, int yStride, int cStride, int qindex,
+                       std::int32_t strengthOut[2]);
+
+}  // namespace pipeline

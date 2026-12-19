@@ -1,0 +1,84 @@
+// P5 CDEF-1: the CDEF-application glue smoke test. The l10 driver
+// (pickCdefFromQp / cdefFrame) is oracle-tested in l10; this pins the
+// encode-loop wiring: the recon is filtered in place, deterministically, and
+// the QP strength pick is handed back for the frame header. The real-decoder
+// content gate (decoder recon == filtered encoder recon) is the P5 conformance
+// rule and lands with the session wiring (CDEF-1b), not here.
+#include <doctest.h>
+
+#include <cstdint>
+#include <vector>
+
+#include "cdef_apply.h"
+
+namespace {
+
+// A deterministic 4:2:0 8-bit keyframe recon pattern (the l6 grid-fixture
+// formula family: structured, not constant, so CDEF has edges to filter).
+void fillRecon(int w, int h, std::vector<std::uint8_t>* y, std::vector<std::uint8_t>* u,
+               std::vector<std::uint8_t>* v) {
+    y->assign(static_cast<std::size_t>(w) * h, 0);
+    u->assign(static_cast<std::size_t>(w / 2) * (h / 2), 0);
+    v->resize(u->size());
+    // Deterministic LCG noise on top of the gradient (real content is not a
+    // clean ramp; CDEF at low strength denoises rather than smoothing a ramp).
+    std::uint32_t s = 987654321u;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c) {
+            s = s * 1664525u + 1013904223u;
+            const int base = (c * 3 + r * 5 + 11) & 0xff;
+            (*y)[static_cast<std::size_t>(r) * w + c] =
+                static_cast<std::uint8_t>((base + static_cast<int>((s >> 16) & 0x7)) & 0xff);
+        }
+    for (int r = 0; r < h / 2; ++r)
+        for (int c = 0; c < w / 2; ++c) {
+            const std::size_t i = static_cast<std::size_t>(r) * (w / 2) + c;
+            (*u)[i] = static_cast<std::uint8_t>((c * 7 + r * 3 + 29) & 0xff);
+            (*v)[i] = static_cast<std::uint8_t>(255 - (*u)[i]);
+        }
+}
+
+}  // namespace
+
+TEST_CASE("P5 CDEF-1: applyCdefToRecon8 filters the recon deterministically") {
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> y, u, v;
+    fillRecon(w, h, &y, &u, &v);
+    const std::vector<std::uint8_t> y0 = y, u0 = u, v0 = v;
+
+    // q100 (the encoder default): the intra QP pick gives strength 4, which
+    // denoises the (noisy) recon. On a clean ramp strength 4 is identity -
+    // CDEF removes compression noise, it does not smooth a noiseless gradient.
+    std::int32_t strength[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), w, h, w, w / 2, 100, strength));
+    CHECK(strength[0] >= 0);
+    CHECK(strength[1] >= 0);
+    std::size_t yDiff = 0;
+    for (std::size_t i = 0; i < y.size(); ++i)
+        if (y[i] != y0[i]) ++yDiff;
+    CHECK(yDiff > 0);
+
+    // Deterministic: a fresh copy gives the same filtered output + strength.
+    std::vector<std::uint8_t> y2 = y0, u2 = u0, v2 = v0;
+    std::int32_t strength2[2] = {-1, -1};
+    REQUIRE(pipeline::applyCdefToRecon8(y2.data(), u2.data(), v2.data(), w, h, w, w / 2, 100, strength2));
+    CHECK(y == y2);
+    CHECK(u == u2);
+    CHECK(v == v2);
+    CHECK(strength[0] == strength2[0]);
+    CHECK(strength[1] == strength2[1]);
+}
+
+TEST_CASE("P5 CDEF-1: applyCdefToRecon8 refuses non-64-aligned / null and accepts 64x64") {
+    const int w = 128, h = 128;
+    std::vector<std::uint8_t> y(static_cast<std::size_t>(w) * h, 7),
+        u(static_cast<std::size_t>(w / 2) * (h / 2), 7), v(static_cast<std::size_t>(w / 2) * (h / 2), 7);
+    std::int32_t strength[2] = {0, 0};
+    // 176x144 is not 64-aligned (the uniform-dlist restriction).
+    CHECK_FALSE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), 176, 144, w, w / 2, 100, strength));
+    CHECK_FALSE(pipeline::applyCdefToRecon8(nullptr, u.data(), v.data(), w, h, w, w / 2, 100, strength));
+    CHECK_FALSE(pipeline::applyCdefToRecon8(y.data(), u.data(), v.data(), w, h, w, w / 2, 100, nullptr));
+    // A valid 64x64 frame is accepted.
+    std::vector<std::uint8_t> y64(64 * 64, 7), u64(32 * 32, 7), v64(32 * 32, 7);
+    CHECK(pipeline::applyCdefToRecon8(y64.data(), u64.data(), v64.data(), 64, 64, 64, 32, 100, strength));
+}

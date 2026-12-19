@@ -1,0 +1,169 @@
+// P5 CDEF-1: the CDEF-application glue implementation. See cdef_apply.h for
+// the contract. The l10 surface (pickCdefFromQp, cdefFrame, CdefFrameCtx) is
+// the 1:1 port of enc_cdef.c:823-873 and :300-697; the scratch / padded-recon
+// layout mirrors the oracle-tested l10 FrameFixture (test_cdef_driver.cpp
+// :777-915: kBorder 3, linebuf 3*lumaStride u16, colbuf (256|128)+6 *8 u16,
+// src16/src8 kCdefInbufSize).
+#include "cdef_apply.h"
+
+#include <cdef_driver.h>
+
+#include <rc_arith.h>
+
+#include <cstddef>
+#include <cstring>
+#include <vector>
+
+namespace pipeline {
+namespace {
+
+// AcQuantQtxFn adapter: l15's acQuantQtx returns int16; the l10 seam
+// (cdef_driver.h:46) wants int32.
+std::int32_t acQuantQtxImpl(std::int32_t qIndex, std::int32_t dcOrAc, std::int32_t bitDepth) {
+    return l15_rc::acQuantQtx(qIndex, dcOrAc, bitDepth);
+}
+
+// The uniform dlist callback - the reference svt_sb_compute_cdef_list
+// (enc_cdef.c:153-184) reduced to the keyframe surface: no skip (all_skip 0)
+// and a 64-aligned frame makes every fb a full 64x64, so maxr = maxc =
+// MI_SIZE_64X64 = 16 and all 8x8 luma units (2x2 mi) of the fb are direction
+// blocks: 64 entries, row-major {by = r>>1, bx = c>>1}.
+std::int32_t uniformCdefList(l10_filters::cdef_driver::CdefMb* miGrid, std::int32_t miStride,
+                             std::int32_t miRow, std::int32_t miCol, l10_filters::CdefList* dlist,
+                             int bs) {
+    (void)miGrid;
+    (void)miStride;
+    (void)miRow;
+    (void)miCol;
+    (void)bs;
+    std::int32_t count = 0;
+    for (std::int32_t r = 0; r < 16; r += 2)
+        for (std::int32_t c = 0; c < 16; c += 2) {
+            dlist[count].by = static_cast<std::uint8_t>(r >> 1);
+            dlist[count].bx = static_cast<std::uint8_t>(c >> 1);
+            ++count;
+        }
+    return count;
+}
+
+}  // namespace
+
+bool applyCdefToRecon8(std::uint8_t* y, std::uint8_t* u, std::uint8_t* v, int width, int height,
+                       int yStride, int cStride, int qindex, std::int32_t strengthOut[2]) {
+    if (y == nullptr || u == nullptr || v == nullptr || strengthOut == nullptr) return false;
+    if (width <= 0 || height <= 0 || (width & 63) || (height & 63)) return false;
+    if (yStride < width || cStride < width / 2) return false;
+
+    // The reference strength pick: the use_qp_strength path (enc_mode_config.c
+    // case 10). q = acQuantQtx(qindex, 0, 8); the key/intra branch.
+    l10_filters::cdef_driver::PickQpParams pq{};
+    pq.baseQIdx = qindex;
+    pq.bitDepth = 8;
+    pq.isKeyFrame = true;
+    pq.intraOnly = true;
+    pq.isScreenContent = false;
+    pq.acQuantQtx = &acQuantQtxImpl;
+    std::int32_t predY = 0;
+    std::int32_t predUv = 0;
+    l10_filters::cdef_driver::pickCdefFromQp(pq, &predY, &predUv);
+    strengthOut[0] = predY;
+    strengthOut[1] = predUv;
+
+    const int miCols = width / 4;
+    const int miRows = height / 4;
+    const int nhfb = width / 64;
+    const int nvfb = height / 64;
+    const int fbCount = nhfb * nvfb;
+    const int lumaStride = width + 16;      // the fixture's stride padding
+    const int chromaStride = width / 2 + 16;
+    const int border = 3;                   // kBorder (CDEF_VBORDER top/bottom)
+
+    // Padded recon: the CDEF top halo reads rows -1..-3 above the content
+    // origin (enc_cdef.c:226-232); content sits at +border*stride.
+    std::vector<std::uint8_t> padY(static_cast<std::size_t>(height + 2 * border) * lumaStride, 0);
+    std::vector<std::uint8_t> padU(static_cast<std::size_t>(height / 2 + 2 * border) * chromaStride, 0);
+    std::vector<std::uint8_t> padV(padU.size(), 0);
+    for (int r = 0; r < height; ++r)
+        std::memcpy(&padY[static_cast<std::size_t>(r + border) * lumaStride], &y[static_cast<std::size_t>(r) * yStride],
+                    static_cast<std::size_t>(width));
+    for (int r = 0; r < height / 2; ++r) {
+        std::memcpy(&padU[static_cast<std::size_t>(r + border) * chromaStride],
+                    &u[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+        std::memcpy(&padV[static_cast<std::size_t>(r + border) * chromaStride],
+                    &v[static_cast<std::size_t>(r) * cStride], static_cast<std::size_t>(width / 2));
+    }
+
+    // mi-grid: the 64-aligned keyframe surface is uniform BLOCK_64X64 (bs 12);
+    // cdefStrength 0 (nb=1 -> the driver does not read it). On this path
+    // (sbSize 64, nb 1, useQpStrength) cdefFrame only references the fb corner
+    // (cdef_driver.cpp:488); the uniform dlist callback does not read the grid.
+    std::vector<l10_filters::cdef_driver::CdefMb> miGrid(static_cast<std::size_t>(miRows) * miCols);
+    for (auto& mb : miGrid) {
+        mb.bsize = 12;  // BLOCK_64X64
+        mb.cdefStrength = 0;
+    }
+
+    // Scratch at the oracle-tested fixture sizes (test_cdef_driver.cpp
+    // FrameFixture :801-838), scaled by the fb count.
+    const std::size_t rowCdefBytes = static_cast<std::size_t>(std::max(64, (nhfb + 2) * 2));
+    std::vector<std::uint8_t> rowCdef(rowCdefBytes, 0);
+    std::vector<std::vector<std::uint16_t>> linebuf(3, std::vector<std::uint16_t>(3 * lumaStride, 0));
+    std::vector<std::uint16_t> colbuf0(static_cast<std::size_t>((256 + 6) * 8), 0);
+    std::vector<std::uint16_t> colbufU(static_cast<std::size_t>((128 + 6) * 8), 0);
+    std::vector<std::uint16_t> colbufV(colbufU.size(), 0);
+    std::vector<std::uint16_t> src16(l10_filters::cdef_driver::kCdefInbufSize, 0);
+    std::vector<std::uint8_t> src8(l10_filters::cdef_driver::kCdefInbufSize, 0);
+    std::vector<l10_filters::cdef_driver::CdefFbEntry> fbList(fbCount);
+    std::vector<l10_filters::cdef_driver::CdefDirData> dirData(fbCount);
+    for (auto& e : fbList) e.cdefCount = -1;
+
+    l10_filters::cdef_driver::CdefFrameCtx ctx{};
+    ctx.miGrid = miGrid.data();
+    ctx.miStride = miCols;
+    ctx.miRows = miRows;
+    ctx.miCols = miCols;
+    ctx.cdefDamping = 3;  // FrameConfig.cdefDamping default (stream_writer.h:145)
+    ctx.nbCdefStrengths = 1;
+    ctx.useReferenceCdefFs = false;
+    ctx.useQpStrength = true;  // the QP-strength path: dirinit false -> the
+                               // direction is derived from the recon
+    ctx.sbSize = 64;
+    ctx.encoderBitDepth = 8;
+    ctx.is16bit = false;
+    ctx.numPlanes = 3;
+    ctx.reconBuf[0] = padY.data() + border * lumaStride;
+    ctx.reconBuf[1] = padU.data() + border * chromaStride;
+    ctx.reconBuf[2] = padV.data() + border * chromaStride;
+    ctx.reconStride[0] = static_cast<std::uint32_t>(lumaStride);
+    ctx.reconStride[1] = ctx.reconStride[2] = static_cast<std::uint32_t>(chromaStride);
+    ctx.rowCdef = rowCdef.data();
+    ctx.linebuf[0] = linebuf[0].data();
+    ctx.linebuf[1] = linebuf[1].data();
+    ctx.linebuf[2] = linebuf[2].data();
+    ctx.colbuf[0] = colbuf0.data();
+    ctx.colbuf[1] = colbufU.data();
+    ctx.colbuf[2] = colbufV.data();
+    ctx.cdefFbList = fbList.data();
+    ctx.cdefDirData = dirData.data();
+    ctx.src16 = src16.data();
+    ctx.src8 = src8.data();
+    ctx.computeCdefList = &uniformCdefList;
+    ctx.cdefYStrength[0] = static_cast<std::uint8_t>(predY);
+    ctx.cdefUvStrength[0] = static_cast<std::uint8_t>(predUv);
+
+    l10_filters::cdef_driver::cdefFrame(ctx);
+
+    // Copy the filtered content region back.
+    for (int r = 0; r < height; ++r)
+        std::memcpy(&y[static_cast<std::size_t>(r) * yStride],
+                    &padY[static_cast<std::size_t>(r + border) * lumaStride], static_cast<std::size_t>(width));
+    for (int r = 0; r < height / 2; ++r) {
+        std::memcpy(&u[static_cast<std::size_t>(r) * cStride],
+                    &padU[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+        std::memcpy(&v[static_cast<std::size_t>(r) * cStride],
+                    &padV[static_cast<std::size_t>(r + border) * chromaStride], static_cast<std::size_t>(width / 2));
+    }
+    return true;
+}
+
+}  // namespace pipeline

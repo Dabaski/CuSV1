@@ -1,4 +1,4 @@
-add_library(av1_pipeline STATIC pipeline.cpp inter_emission.cpp picops.cpp src_ops.cpp coding_loop_helpers.cpp pd_helpers.cpp pd_driver.cpp pd_pred_struct.cpp md_core.cpp md_cfl.cpp md_partition.cpp full_mode_decision.cpp coding_loop_driver.cpp inter_rate_bridge.cpp inter_grid_ctx.cpp inter_decision.cpp global_me.cpp rd_dist.cpp deblock_apply.cpp)
+add_library(av1_pipeline STATIC pipeline.cpp inter_emission.cpp picops.cpp src_ops.cpp coding_loop_helpers.cpp pd_helpers.cpp pd_driver.cpp pd_pred_struct.cpp md_core.cpp md_cfl.cpp md_partition.cpp full_mode_decision.cpp coding_loop_driver.cpp inter_rate_bridge.cpp inter_grid_ctx.cpp inter_decision.cpp global_me.cpp rd_dist.cpp deblock_apply.cpp cdef_apply.cpp)
 target_include_directories(av1_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # av1_rc joins under the LR3 court-order precedent (one line): the A6C
 # lambda chain consumes l15's dcQuantQtx/acQuantQtx registry. av1_utility
@@ -37,7 +37,7 @@ tests/test_p4_3_keyframe_grid.cpp
     tests/test_p4_6_f1_rps.cpp
     tests/test_p4_4_tiles.cpp
     tests/test_p4_9_lossless.cpp tests/test_p4_10_hbd.cpp
-                                 tests/test_p5_3_deblock_apply.cpp)
+                                 tests/test_p5_3_deblock_apply.cpp tests/test_p5_cdef_apply.cpp)
 target_include_directories(av1_l6_pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/third_party/doctest)
 target_compile_definitions(av1_l6_pipeline_tests PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
 target_link_libraries(av1_l6_pipeline_tests PRIVATE av1_pipeline)
