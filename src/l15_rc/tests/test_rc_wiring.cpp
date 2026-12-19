@@ -73,3 +73,46 @@ TEST_CASE("pick keyframe qindex cbr is monotonic in the target bitrate") {
     CHECK(q10 >= q100);
     CHECK(q1 > q100);
 }
+
+// P4-12c F1-1: the P-frame (INTER) carrier builder. Mirrors P4-12a's
+// buildKeyframeRcCarriers for an inter frame: the config-derived carrier
+// fields + the buffer model wired from the bitrate, with the P-frame one-pass
+// CBR target (calcPframeTargetSizeOnePassCbr, the verbatim twin of
+// rc_vbr_cbr.c:71-95). The pick that consumes these carriers is F1-2; this
+// slice changes no committed byte.
+TEST_CASE("build pframe rc carriers wires the encoder params into the RC carriers") {
+    namespace rc = l15_rc;
+    rc::RcControl rcCtl{};
+    rc::RcConfig cfg{};
+    rc::PcsCarrier pcs{};
+    const std::int64_t bw = 1000000;  // 1 Mbps target
+    rc::buildPframeRcCarriers(rcCtl, cfg, pcs, bw, /*width*/ 64, /*height*/ 64,
+                              /*bitDepth*/ 8, /*frameNumber*/ 1, /*frameRate*/ 30.0);
+
+    // config-derived PcsCarrier fields (an INTER frame)
+    CHECK(pcs.frameType == 1);  // INTER_FRAME (definitions.h:1587)
+    CHECK(pcs.pictureNumber == 1);
+    CHECK(pcs.frameWidth == 64);
+    CHECK(pcs.frameHeight == 64);
+    CHECK(pcs.encoderBitDepth == 8);
+
+    // the RC config is one-pass CBR
+    CHECK(cfg.mode == rc::kRcCbr);
+
+    // the buffer model is wired from the bitrate (setRcBufferSizes): the
+    // relationship, not the specific ms defaults, so the test is robust to
+    // the buffer-level constants buildPframeRcCarriers seeds.
+    CHECK(rcCtl.startingBufferLevel == cfg.startingBufferLevelMs * bw / 1000);
+    CHECK(rcCtl.startingBufferLevel > 0);
+    CHECK(rcCtl.optimalBufferLevel > 0);
+    CHECK(rcCtl.maximumBufferSize > 0);
+
+    // the P-frame target is a positive bit budget and responds to the target
+    // bitrate (a higher target gives a no-smaller P-frame budget).
+    CHECK(pcs.thisFrameTarget > 0);
+    rc::RcControl rc2{};
+    rc::RcConfig cfg2{};
+    rc::PcsCarrier pcs2{};
+    rc::buildPframeRcCarriers(rc2, cfg2, pcs2, /*10 Mbps*/ 10000000, 64, 64, 8, 1, 30.0);
+    CHECK(pcs2.thisFrameTarget >= pcs.thisFrameTarget);
+}

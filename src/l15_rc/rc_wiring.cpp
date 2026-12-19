@@ -95,4 +95,40 @@ int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int 
                                       /*frameUpdated*/ 0, /*intraPeriodLength*/ -1);
 }
 
+void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
+                           std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                           int frameNumber, double frameRate) {
+    // RcConfig: one-pass CBR. The buffer-level (ms) constants are the same CBR
+    // seeds buildKeyframeRcCarriers uses (the reference's rc_cfg is per-stream,
+    // not per-frame-type).
+    cfg = RcConfig{};
+    cfg.mode = kRcCbr;
+    cfg.minQpAllowed = 0;
+    cfg.maxQpAllowed = 63;
+    cfg.startingBufferLevelMs = 500;
+    cfg.optimalBufferLevelMs = 1000;
+    cfg.maximumBufferSizeMs = 2000;
+
+    // RcControl: zero-init, then the buffer model from the bandwidth target.
+    rc = RcControl{};
+    setRcBufferSizes(rc, cfg, bandwidthBps);
+    rc.bestQuality = 1;
+    rc.worstQuality = 255;
+    rc.avgFrameBandwidth =
+        frameRate > 0.0 ? static_cast<int>(static_cast<double>(bandwidthBps) / frameRate) : 0;
+    rc.maxFrameBandwidth = rc.avgFrameBandwidth > 0 ? rc.avgFrameBandwidth * 2 : 0;
+    rc.framesSinceKey = 0;
+
+    // PcsCarrier: an INTER frame. The config-derived fields mirror the
+    // keyframe carrier; the target is the P-frame one-pass CBR target
+    // (calcPframeTargetSizeOnePassCbr reads the buffer level + avg bandwidth).
+    pcs = PcsCarrier{};
+    pcs.frameType = 1;  // INTER_FRAME (definitions.h:1587)
+    pcs.pictureNumber = frameNumber;
+    pcs.frameWidth = width;
+    pcs.frameHeight = height;
+    pcs.encoderBitDepth = bitDepth;
+    pcs.thisFrameTarget = calcPframeTargetSizeOnePassCbr(rc, cfg);
+}
+
 }  // namespace l15_rc

@@ -32,4 +32,17 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 int pickKeyframeQindexCbr(std::int64_t bandwidthBps, int width, int height,
                           int bitDepth, double frameRate, int frameNumber);
 
+// P4-12c F1-1: the P-frame (INTER) carrier builder. Mirrors
+// buildKeyframeRcCarriers for an inter frame: the config-derived PcsCarrier
+// fields + the buffer model (setRcBufferSizes from the bitrate target), with
+// the P-frame one-pass CBR target (calcPframeTargetSizeOnePassCbr, the
+// verbatim twin of rc_vbr_cbr.c:71-95). The stateful fields the reference's
+// per-frame pick consumes (frameOffset / temporalLayerIndex / updateType /
+// sliceType / the ref views) are left to the F1-2 pick entry, exactly as
+// buildKeyframeRcCarriers leaves them to pickKeyframeQindexCbr. This slice
+// changes no committed byte.
+void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
+                           std::int64_t bandwidthBps, int width, int height,
+                           int bitDepth, int frameNumber, double frameRate);
+
 }  // namespace l15_rc
