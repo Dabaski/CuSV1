@@ -179,4 +179,53 @@ int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bi
                                       /*frameUpdated*/ 0, /*intraPeriodLength*/ -1);
 }
 
+int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                                 double frameRate, int frameNumber, int refBaseQIdx,
+                                 std::uint32_t& fullLambda) {
+    RcControl rc;
+    RcConfig cfg;
+    PcsCarrier pcs;
+    buildPframeRcCarriers(rc, cfg, pcs, bandwidthBps, width, height, bitDepth, frameNumber, frameRate);
+
+    cfg.bestAllowedQ = kQuantizerToQindex[cfg.minQpAllowed];
+    cfg.worstAllowedQ = kQuantizerToQindex[cfg.maxQpAllowed];
+    cfg.maxIntraBitratePct = 300;
+
+    double newFramerate = 0.0;
+    const int frNum = frameRate >= 1.0 ? static_cast<int>(frameRate + 0.5) : 1;
+    rcInit(rc, cfg, newFramerate, frNum, 1, /*hierarchicalLevels*/ 0, bandwidthBps,
+           ((width + 15) / 16) * ((height + 15) / 16), /*vbrmaxSection*/ 2000);
+
+    pcs.thisFrameTarget = calcPframeTargetSizeOnePassCbr(rc, cfg);
+
+    rc.kfBoost = kDefaultKfBoostRt;
+    rc.gfuBoost = kDefaultGfBoostRt;
+    pcs.frameOffset = 0;
+    pcs.temporalLayerIndex = 0;
+    pcs.refList0CountTry = 1;
+    pcs.refList1CountTry = 0;
+    pcs.updateType = kSvtAv1LfUpdate;
+    pcs.scClass1 = false;
+    pcs.sliceType = kBslice;
+
+    CbrRefView refList0[1];
+    refList0[0] = CbrRefView{kBslice, /*tmpLayerIdx*/ 0, frameNumber - 1};
+    const std::uint8_t ref0BaseQIdx[1] = {static_cast<std::uint8_t>(refBaseQIdx)};
+
+    const int q = rcPickQAndBoundsNoStatsCbr(rc, cfg, pcs, refList0, ref0BaseQIdx, nullptr, nullptr,
+                                             /*frameUpdated*/ 0, /*intraPeriodLength*/ -1);
+
+    // Store the picked qindex on the carrier (the pick does not write it), then
+    // assign the MD lambda over the same completed state. multiplyLambda is dead
+    // in the 8-bit build; lambdaScaleFactor is the enc_settings default 128; no
+    // rtc / stats-based SB modulation on this surface.
+    pcs.baseQIdx = static_cast<std::uint8_t>(q);
+    std::uint32_t fastLambda = 0;
+    fullLambda = 0;
+    lambdaAssign(pcs, fastLambda, fullLambda, bitDepth, static_cast<std::uint8_t>(q),
+                 /*multiplyLambda*/ false, /*lambdaScaleFactor*/ 128, /*rtc*/ false,
+                 /*statsBasedSbLambdaModulation*/ false);
+    return q;
+}
+
 }  // namespace l15_rc

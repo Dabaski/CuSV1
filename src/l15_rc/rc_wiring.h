@@ -56,4 +56,14 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
 int pickPframeQindexCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
                         double frameRate, int frameNumber, int refBaseQIdx);
 
+// P4-12c F1-2: the P-frame pick that also returns the MD lambda. Mirrors
+// pickPframeQindexCbr for the qindex, then runs svt_aom_lambda_assign over the
+// same completed carrier state to emit the full lambda the inter full-RD
+// decision consumes (in.fullLambda). The keyframe surface needs no lambda (the
+// keyframe walk takes only the qindex), so this is the P-frame entry only.
+// Returns the picked qindex; fullLambda receives the assigned full lambda.
+int pickPframeQindexAndLambdaCbr(std::int64_t bandwidthBps, int width, int height, int bitDepth,
+                                 double frameRate, int frameNumber, int refBaseQIdx,
+                                 std::uint32_t& fullLambda);
+
 }  // namespace l15_rc

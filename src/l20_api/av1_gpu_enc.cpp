@@ -91,6 +91,11 @@ struct Av1GpuEnc {
     // chain (64x64 4:2:0 8-bit q100; primary_ref 0 + refresh_frame_context
     // BACKWARD + LD-CQP RPS; see forced_inter_driver.h).
     l19_encoder::LowDelayPEncoder* lowDelay = nullptr;
+    // P4-12c F1-2: the previous frame's picked qindex, the refBaseQIdx the
+    // next P-frame pick threads (LD-CQP single-LAST chain). Initialized to
+    // the frame-0 keyframe pick at create; updated per frame. Only meaningful
+    // when bitrate != 0 (rate control on).
+    int rcLastQIdx = 100;
 };
 
 namespace {
@@ -211,9 +216,34 @@ bool emitLowDelayFrame(Av1GpuEnc* enc, const std::uint8_t* y, const std::uint8_t
     std::vector<std::uint8_t> out;
     out.resize(1u << 20);
     l19_encoder::F1FrameDecision dec{};
+    // P4-12c F1-2: per-frame one-pass CBR rate control. Rate control off
+    // (bitrate == 0) keeps the committed q100 / full_lambda_md[0] = 33847 path
+    // (the lowDelayPEncodeFrame defaults), byte-identical to every pre-F1-2
+    // session. On: the frame-0 keyframe pick seeds rcLastQIdx; each P frame
+    // picks over the previous frame's qindex (refBaseQIdx) and assigns its MD
+    // lambda, both threaded into the l19 encode.
+    std::uint8_t frameQIdx = 100;
+    std::uint32_t frameLambda = 33847u;
+    if (enc->cfg.bitrate != 0) {
+        const double fps = (double)enc->cfg.fps_num / (double)enc->cfg.fps_den;
+        const int frameNumber = enc->framesSent;
+        const bool keyframe =
+            (frameNumber % static_cast<int>(enc->cfg.gop_size)) == 0;
+        if (keyframe) {
+            frameQIdx = static_cast<std::uint8_t>(l15_rc::pickKeyframeQindexCbr(
+                enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
+                frameNumber));
+        } else {
+            frameLambda = 0;
+            frameQIdx = static_cast<std::uint8_t>(l15_rc::pickPframeQindexAndLambdaCbr(
+                enc->cfg.bitrate, enc->cfg.width, enc->cfg.height, enc->cfg.bit_depth, fps,
+                frameNumber, enc->rcLastQIdx, frameLambda));
+        }
+        enc->rcLastQIdx = frameQIdx;
+    }
     const std::uint32_t n = l19_encoder::lowDelayPEncodeFrame(
         enc->lowDelay, srcY, srcU, srcV, out.data(), static_cast<std::uint32_t>(out.size()),
-        &recY, &recU, &recV, &dec);
+        &recY, &recU, &recV, &dec, frameQIdx, frameLambda);
     if (n == 0 || n > out.size()) return false;
     out.resize(n);
     enc->reconY.resize(static_cast<std::size_t>(kKeyWidth) * kKeyHeight);
@@ -742,13 +772,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "bitrate rate control is 8-bit only (P4-12b)";
             return nullptr;
         }
-        if (cfg->gop_size > 1) {
-            createError() =
-                "bitrate rate control is not wired for low-delay P (gop_size > 1); "
-                "single-frame (gop_size == 1) and all-intra multi-frame (gop_size == 0) "
-                "are the landed surfaces (P4-12b / P4-12c F0-1; low-delay P RC is F1)";
-            return nullptr;
-        }
+        // P4-12c F1-2: low-delay P (gop_size > 1) one-pass CBR is now wired.
+        // The per-frame pick + lambda live in emitLowDelayFrame (the frame-0
+        // keyframe pick seeds rcLastQIdx; each P frame picks over the previous
+        // frame's qindex). The single effQ below is the frame-0 keyframe pick
+        // and is not consumed by the low-delay P path.
         if (cfg->qp == 0) {
             createError() = "bitrate rate control conflicts with lossless (qp 0)";
             return nullptr;

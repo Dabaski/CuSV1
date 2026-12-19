@@ -1874,7 +1874,8 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
                                    const pixels::Plane& srcU, const pixels::Plane& srcV,
                                    std::uint8_t* dst, std::uint32_t dstBytes,
                                    pixels::Plane* reconY, pixels::Plane* reconU,
-                                   pixels::Plane* reconV, F1FrameDecision* result) {
+                                   pixels::Plane* reconV, F1FrameDecision* result,
+                                   std::uint8_t baseQIdx, std::uint32_t fullLambda) {
     if (enc == nullptr || dst == nullptr || reconY == nullptr || reconU == nullptr ||
         reconV == nullptr)
         return 0;
@@ -1937,7 +1938,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
         std::uint8_t modesY[1] = {0}, modesU[1] = {0}, modesV[1] = {0};
         pipeline::encodeFrameChromaQ(srcY, srcU, srcV, *reconY, *reconU, *reconV,
                                      coeffsY.data(), coeffsU.data(), coeffsV.data(), modesY,
-                                     modesU, modesV, eobsY, eobsU, eobsV, 100, 64, &w,
+                                     modesU, modesV, eobsY, eobsU, eobsV, baseQIdx, 64, &w,
                                      &enc->cdf, &naY, &naU, &naV);
     } else {
         pipeline::InterDecisionInput in{};
@@ -1953,8 +1954,8 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
         in.refStrideU = static_cast<std::uint32_t>(enc->prevU.stride());
         in.refV = &enc->prevV.at(0, 0);
         in.refStrideV = static_cast<std::uint32_t>(enc->prevV.stride());
-        in.qindex = 100;
-        in.fullLambda = 33847u;  // reference q100 full_lambda_md[0]
+        in.qindex = baseQIdx;
+        in.fullLambda = fullLambda;  // reference full_lambda_md for this qindex
         in.allowHighPrecisionMv = 1;
         in.distToCostTh = 0xFFFF;
         pipeline::cl::ClBlk blk{};
@@ -1976,7 +1977,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
         }
         pipeline::encodeFrameInterQ(
             srcY, srcU, srcV, enc->prevY, enc->prevU, enc->prevV, *reconY, *reconU, *reconV,
-            coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, 100, &w,
+            coeffsY.data(), coeffsU.data(), coeffsV.data(), eobsY, eobsU, eobsV, baseQIdx, &w,
             &enc->cdf, &naY, &naU, &naV, &interPredictAdapter, 64, &blk, nullptr, 0,
             nullptr, nullptr, nullptr, nullptr, 0, 0, 0, /*keepCdfState*/ true);
     }
@@ -1993,7 +1994,7 @@ std::uint32_t lowDelayPEncodeFrame(LowDelayPEncoder* enc, const pixels::Plane& s
     sc.frameRate = 30.0;
     bitstream::FrameConfig frame{};
     frame.frameType = keyframe ? 0 : 1;
-    frame.baseQIdx = 100;
+    frame.baseQIdx = baseQIdx;
     frame.refreshFrameMask = hs.refresh_frame_mask;
     frame.refreshFrameContextBackward = hs.refresh_frame_context;
     if (!keyframe) {

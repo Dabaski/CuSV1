@@ -2168,12 +2168,10 @@ TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "1000000",
                      "--lossless"}),
              2);
-    // create refusals: low-delay P (--gop 4) + --bitrate (F1, deferred).
-    // The multi-frame all-intra (gop_size 0) + --bitrate case is now ALLOWED
-    // (P4-12c F0-1) and is pinned by the equivalence case above.
-    CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--gop", "4",
-                     "--bitrate", "1000000"}),
-             4);
+    // P4-12c F1-2: low-delay P (--gop 4) + --bitrate is now ALLOWED (the F1-2
+    // wires the per-frame one-pass CBR pick + lambda). It is pinned by the F1-2
+    // equivalence case below. The multi-frame all-intra (gop_size 0) + --bitrate
+    // case is also ALLOWED (P4-12c F0-1).
     // create refusal: 10-bit + --bitrate
     {
         const std::filesystem::path in10 = dir / "rc10.y4m";
@@ -2230,6 +2228,54 @@ TEST_CASE("P4-12c F0-1: CLI --bitrate 4-frame all-intra == --qp picked-q 4-frame
     std::filesystem::remove(in);
     std::filesystem::remove(outBw);
     std::filesystem::remove(outQ);
+}
+
+// P4-12c F1-2: low-delay P (gop_size > 1) --bitrate one-pass CBR. The F1-2
+// wires the per-frame pick + MD lambda (emitLowDelayFrame -> the l19
+// lowDelayPEncodeFrame baseQIdx/fullLambda thread-through). The observable
+// behavior pinned here: (1) the F1 --bitrate session is accepted (previously a
+// create refusal) and produces a stream; (2) the RC moved the qindex off q100,
+// so the F1 --bitrate stream is NOT byte-identical to the fixed-q100 F1 stream
+// (the F0 all-intra forced-key equivalence does NOT hold for the per-frame
+// low-delay P regulation).
+TEST_CASE("P4-12c F1-2: CLI --bitrate low-delay P produces an RC-regulated stream") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "rc_f1_4.y4m";
+    // 4 shifted 64x64 frames, the same fixture the F0-1 equivalence uses.
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    for (int f = 0; f < 4; ++f) {
+        std::vector<std::uint8_t> y(64u * 64u), u(32u * 32u);
+        for (int r = 0; r < 64; ++r)
+            for (int c = 0; c < 64; ++c)
+                y[(std::size_t)r * 64u + c] = (std::uint8_t)((c * 3 + r * 5 + 11 + f * 40) & 0xff);
+        for (int r = 0; r < 32; ++r)
+            for (int c = 0; c < 32; ++c)
+                u[(std::size_t)r * 32u + c] = (std::uint8_t)((c * 7 + r * 3 + 29 + f * 20) & 0xff);
+        std::vector<std::uint8_t> v = u;
+        for (auto& x : v) x = (std::uint8_t)(255 - x);
+        ys.push_back(std::move(y));
+        us.push_back(std::move(u));
+        vs.push_back(std::move(v));
+    }
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420", ys, us, vs));
+    const std::filesystem::path outBw = dir / "rc_f1_bitrate.obu";
+    const std::filesystem::path outQ100 = dir / "rc_f1_qp100.obu";
+    // (1) accepted + produces a stream.
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--gop", "4",
+                       "--bitrate", "1000000"}),
+               0);
+    // the fixed-q100 reference F1 stream (rate control off).
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ100.string(), "--gop", "4",
+                       "--qp", "100"}),
+               0);
+    std::vector<std::uint8_t> bw, q100;
+    REQUIRE(readFile(outBw.string(), &bw));
+    REQUIRE(readFile(outQ100.string(), &q100));
+    // (2) the RC moved the qindex: the streams differ.
+    CHECK(bw != q100);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outBw);
+    std::filesystem::remove(outQ100);
 }
 
 // P5 CDEF-1b: CLI --cdef applies CDEF to the keyframe recon and signals it
