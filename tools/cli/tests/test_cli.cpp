@@ -2168,19 +2168,9 @@ TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--bitrate", "1000000",
                      "--lossless"}),
              2);
-    // create refusals: multi-frame all-intra (gop_size 0) + --bitrate
-    {
-        const std::filesystem::path in2 = dir / "rc2frame.y4m";
-        writeFile(in2.string(), makeY4m420("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420",
-                                           {gridY(64, 64), gridY(64, 64)},
-                                           {gridU(32, 32), gridU(32, 32)},
-                                           {gridV(gridU(32, 32)), gridV(gridU(32, 32))}));
-        CHECK_EQ(runCli({"av1_gpu_cli", "-i", in2.string(), "-o", out.string(), "--bitrate",
-                         "1000000"}),
-                 4);
-        std::filesystem::remove(in2);
-    }
-    // create refusals: low-delay P (--gop 4) + --bitrate
+    // create refusals: low-delay P (--gop 4) + --bitrate (F1, deferred).
+    // The multi-frame all-intra (gop_size 0) + --bitrate case is now ALLOWED
+    // (P4-12c F0-1) and is pinned by the equivalence case above.
     CHECK_EQ(runCli({"av1_gpu_cli", "-i", in64.string(), "-o", out.string(), "--gop", "4",
                      "--bitrate", "1000000"}),
              4);
@@ -2195,4 +2185,49 @@ TEST_CASE("P4-12b: --bitrate usage errors + create refusals") {
     }
     std::filesystem::remove(in64);
     std::filesystem::remove(out);
+}
+
+// P4-12c F0-1: multi-frame all-intra (gop_size == 0) --bitrate equivalence.
+// The F0-0 grounding established that the reference's all-intra CBR forces
+// every frame after frame 0 to frame 0's qindex (the forced-key arm: q =
+// last_boosted_qindex, rc_vbr_cbr.c:1032-1033), so the F0 @ bitrate stream
+// must be byte-identical to the F0 @ --qp <picked q> stream. At 320x240 /
+// 1 Mbps / 30 fps the pick is qindex 16 (measured with the pick probe). If
+// the session re-regulated q per frame (no forced arm) the streams would
+// diverge and this equivalence would fail.
+TEST_CASE("P4-12c F0-1: CLI --bitrate 4-frame all-intra == --qp picked-q 4-frame") {
+    const std::filesystem::path dir = testDir();
+    const std::filesystem::path in = dir / "rc_f0_4.y4m";
+    // 4 shifted frames (the f*40 / f*20 offsets keep the frames distinct).
+    std::vector<std::vector<std::uint8_t>> ys, us, vs;
+    for (int f = 0; f < 4; ++f) {
+        std::vector<std::uint8_t> y(320u * 240u), u(160u * 120u);
+        for (int r = 0; r < 240; ++r)
+            for (int c = 0; c < 320; ++c)
+                y[(std::size_t)r * 320u + c] =
+                    (std::uint8_t)((c * 3 + r * 5 + 11 + f * 40) & 0xff);
+        for (int r = 0; r < 120; ++r)
+            for (int c = 0; c < 160; ++c)
+                u[(std::size_t)r * 160u + c] = (std::uint8_t)((c * 7 + r * 3 + 29 + f * 20) & 0xff);
+        std::vector<std::uint8_t> v = u;
+        for (auto& x : v) x = (std::uint8_t)(255 - x);
+        ys.push_back(std::move(y));
+        us.push_back(std::move(u));
+        vs.push_back(std::move(v));
+    }
+    writeFile(in.string(), makeY4m420("YUV4MPEG2 W320 H240 F30:1 Ip A1:1 C420", ys, us, vs));
+    const std::filesystem::path outBw = dir / "rc_f0_bitrate.obu";
+    const std::filesystem::path outQ = dir / "rc_f0_qp16.obu";
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outBw.string(), "--bitrate",
+                       "1000000"}),
+               0);
+    REQUIRE_EQ(runCli({"av1_gpu_cli", "-i", in.string(), "-o", outQ.string(), "--qp", "16"}), 0);
+    std::vector<std::uint8_t> a, b;
+    REQUIRE(readFile(outBw.string(), &a));
+    REQUIRE(readFile(outQ.string(), &b));
+    REQUIRE(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i) CHECK_EQ((int)a[i], (int)b[i]);
+    std::filesystem::remove(in);
+    std::filesystem::remove(outBw);
+    std::filesystem::remove(outQ);
 }

@@ -684,10 +684,13 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
         return nullptr;
     }
     if (cfg->bitrate != 0) {
-        // P4-12b: one-pass CBR keyframe rate control on the single-frame
-        // still surface. The picked qindex replaces cfg.qp as the frame's
-        // base_q_idx (enc->effQ, computed after fps normalization); the
-        // multi-frame / low-delay RC targets are P4-12c.
+        // P4-12b/F0-1: one-pass CBR keyframe rate control. The picked qindex
+        // replaces cfg.qp as the frame's base_q_idx (enc->effQ, computed after
+        // fps normalization). Landed surfaces: single-frame still (gop_size ==
+        // 1, P4-12b) and all-intra multi-frame (gop_size == 0, P4-12c F0-1 -
+        // the reference's all-intra CBR forces every frame after frame 0 to
+        // frame 0's qindex, so the single effQ is the reference behavior).
+        // Low-delay P (gop_size > 1) RC is F1 (deferred).
         if (cfg->bitrate < 0) {
             createError() = "bitrate must be positive (0 = rate control off)";
             return nullptr;
@@ -696,10 +699,11 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             createError() = "bitrate rate control is 8-bit only (P4-12b)";
             return nullptr;
         }
-        if (cfg->gop_size != 1) {
+        if (cfg->gop_size > 1) {
             createError() =
-                "bitrate rate control is single-frame keyframes only (gop_size == 1); "
-                "multi-frame rate control is P4-12c";
+                "bitrate rate control is not wired for low-delay P (gop_size > 1); "
+                "single-frame (gop_size == 1) and all-intra multi-frame (gop_size == 0) "
+                "are the landed surfaces (P4-12b / P4-12c F0-1; low-delay P RC is F1)";
             return nullptr;
         }
         if (cfg->qp == 0) {
