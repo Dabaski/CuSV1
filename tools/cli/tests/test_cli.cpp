@@ -2371,3 +2371,72 @@ TEST_CASE("P5 CDEF-1b: CLI --cdef changes the stream + recon; refusals") {
     std::filesystem::remove(reconCdef);
     std::filesystem::remove(reconNo);
 }
+
+// ---------------------------------------------------------------------------
+// P4-12d-1: the min_qp_allowed / max_qp_allowed config surface.
+// ---------------------------------------------------------------------------
+TEST_CASE("P4-12d-1: Av1GpuCfg min/max_qp_allowed surface") {
+    // 0 = unset (the reference default: min resolves to 4 in rate-control
+    // mode per enc_handle.c:4533, max resolves to 63 per enc_settings.c:954).
+    // Zero-initialized cfg (the established tail-additive pattern) must
+    // therefore keep the current behaviour: create succeeds with bitrate.
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.bitrate = 1000000;
+    cfg.min_qp_allowed = 0;  // unset -> the reference default
+    cfg.max_qp_allowed = 0;  // unset -> 63
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    REQUIRE(enc != nullptr);
+    av1_gpu_enc_destroy(enc);
+}
+
+TEST_CASE("P4-12d-1: create refuses out-of-range / inverted qp bounds") {
+    Av1GpuCfg cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.width = 64;
+    cfg.height = 64;
+    cfg.fps_num = 30;
+    cfg.fps_den = 1;
+    cfg.qp = 100;
+    cfg.gop_size = 1;
+    cfg.chroma = AV1_GPU_CHROMA_420;
+    cfg.bit_depth = 8;
+    cfg.bitrate = 1000000;
+    // Out-of-range fields (MAX_QP_VALUE = 63, enc_settings.c:375-380; the
+    // port fields are int, so the reference's uint32 cannot-express-negative
+    // case needs an explicit negative refusal).
+    cfg.min_qp_allowed = -1;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    cfg.min_qp_allowed = 64;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    cfg.min_qp_allowed = 0;
+    cfg.max_qp_allowed = 64;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    cfg.max_qp_allowed = -1;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    // Inverted explicit bounds (enc_settings.c:381-383).
+    cfg.min_qp_allowed = 50;
+    cfg.max_qp_allowed = 10;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    // Resolution before validation (the reference's order: copy_api_from_app
+    // resolves at enc_handle.c:4530-4534 BEFORE svt_av1_verify_settings at
+    // :4851): unset min resolves to 4 under rate control (enc_handle.c:4533),
+    // so an explicit max = 2 inverts the resolved pair.
+    cfg.min_qp_allowed = 0;
+    cfg.max_qp_allowed = 2;
+    CHECK(av1_gpu_enc_create(&cfg) == nullptr);
+    // Valid explicit bounds are accepted.
+    cfg.min_qp_allowed = 20;
+    cfg.max_qp_allowed = 63;
+    Av1GpuEnc* enc = av1_gpu_enc_create(&cfg);
+    CHECK(enc != nullptr);
+    if (enc != nullptr) av1_gpu_enc_destroy(enc);
+}

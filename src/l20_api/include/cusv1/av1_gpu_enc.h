@@ -136,6 +136,16 @@ typedef struct Av1GpuCfg {
      * with width/height multiples of 64; mono / lossless / multi-frame /
      * low-delay P / multi-tile / 10-bit are refused at create. */
     int cdef;
+    /* P4-12d-1 additive: rate-control QP bounds (the reference's
+     * min_qp_allowed / max_qp_allowed, EbSvtAv1Enc.h:417/420). 0 = unset
+     * (the reference default: min resolves to 4 in rate-control mode per
+     * enc_handle.c:4533, max resolves to 63 per enc_settings.c:954);
+     * explicit values are 0..63 (create refuses out-of-range / inverted
+     * resolved bounds, mirroring enc_settings.c:375-383). The bounds gate
+     * the one-pass CBR pick only; the fixed --qp path is not clamped (the
+     * reference's fixed-qindex path does not consume them). */
+    int min_qp_allowed;
+    int max_qp_allowed;
 } Av1GpuCfg;
 
 typedef struct Av1GpuEnc Av1GpuEnc;

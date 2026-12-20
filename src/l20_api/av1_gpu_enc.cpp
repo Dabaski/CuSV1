@@ -782,6 +782,30 @@ Av1GpuEnc* av1_gpu_enc_create(const Av1GpuCfg* cfg) {
             return nullptr;
         }
     }
+    // P4-12d-1: the QP bounds (the reference's min_qp_allowed /
+    // max_qp_allowed). Field range 0..63 with 0 = unset: the port fields
+    // are int, so the reference's uint32 cannot-express-negative case needs
+    // an explicit negative refusal (MAX_QP_VALUE = 63, enc_settings.c:375-380;
+    // the reference validates the RESOLVED values because copy_api_from_app
+    // resolves at enc_handle.c:4530-4534 before svt_av1_verify_settings at
+    // :4851). Resolution mirrors enc_handle.c:4530-4534: unset min resolves
+    // to 4 under rate control (the lossless 0/0 branch is unreachable -
+    // bitrate + lossless is refused above); unset max resolves to 63
+    // (enc_settings.c:954). The resolved pair must not invert
+    // (enc_settings.c:381-383). The bounds gate the one-pass CBR pick only;
+    // the fixed --qp path is not clamped (the reference's fixed-qindex path
+    // does not consume them).
+    if (cfg->min_qp_allowed < 0 || cfg->min_qp_allowed > 63 || cfg->max_qp_allowed < 0 ||
+        cfg->max_qp_allowed > 63) {
+        createError() = "min_qp_allowed/max_qp_allowed must be 0..63 (0 = unset)";
+        return nullptr;
+    }
+    const int effMinQp = (cfg->min_qp_allowed == 0) ? (cfg->bitrate != 0 ? 4 : 0) : cfg->min_qp_allowed;
+    const int effMaxQp = (cfg->max_qp_allowed == 0) ? 63 : cfg->max_qp_allowed;
+    if (effMinQp > effMaxQp) {
+        createError() = "min_qp_allowed must be <= max_qp_allowed (resolved)";
+        return nullptr;
+    }
     if (cfg->deblock != 0) {
         // P5-3b: deblock is the uniform 64x64 NONE-leaf grid surface: 8-bit
         // 4:2:0 single-frame keyframes, width/height multiples of 64, no
