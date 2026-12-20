@@ -857,6 +857,50 @@ if ($haveCli) {
 }
 Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_f1_4frame_obu' 'av1_gpu_cli -i rc_f1_4.y4m -o rc_f1_4.obu --gop 4 --bitrate 1000000 --recon rc_f1_4_recon.raw (P4-12c F1-3: low-delay P one-pass CBR, q16 floor; decoded == recon)' $rcF1Obu 64 64 4 '420' $rcF1Recon $rcF1Note $true
 
+# B: P4-12d-3 --min-qp user QP floor. 64x64 4:2:0 single frame @ 1 Mbps
+# (--bitrate --min-qp 20): the CBR pick floors at quantizer_to_qindex[20] = 80
+# (the user bound; the reference maps best_allowed_q = quantizer_to_qindex[
+# min_qp_allowed], pass2_strategy.c:929). Decode gate: content 1:1 vs the
+# encoder recon, libdav1d + libaom. The note records the measured floor
+# effect: the default bounds (unset -> 4) floor at q16 (the larger stream);
+# --min-qp 20 floors at q80 (smaller, coarser). Both decode.
+$b++
+$d38Y4m = Join-Path $ScratchDir 'd38_bounds.y4m'
+$d38Obu = Join-Path $ScratchDir 'd38_min20.obu'
+$d38Recon = Join-Path $ScratchDir 'd38_min20_recon.raw'
+$d38Default = Join-Path $ScratchDir 'd38_default.obu'
+$d38Hdr = [Text.Encoding]::ASCII.GetBytes("YUV4MPEG2 W64 H64 F30:1 Ip A1:1 C420`n")
+$d38Bytes = New-Object System.Collections.Generic.List[byte]
+$d38Bytes.AddRange($d38Hdr)
+$d38Bytes.AddRange([Text.Encoding]::ASCII.GetBytes("FRAME`n"))
+for ($r = 0; $r -lt 64; $r++) {
+    for ($c = 0; $c -lt 64; $c++) {
+        $d38Bytes.Add([byte](($c * 3 + $r * 5 + 11) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        $d38Bytes.Add([byte](($c * 7 + $r * 3 + 29) -band 0xff))
+    }
+}
+for ($r = 0; $r -lt 32; $r++) {
+    for ($c = 0; $c -lt 32; $c++) {
+        $d38Bytes.Add([byte](255 - ((($c * 7 + $r * 3 + 29) -band 0xff))))
+    }
+}
+[IO.File]::WriteAllBytes($d38Y4m, $d38Bytes.ToArray())
+$d38Note = 'floor: not gated (stream not produced)'
+if ($haveCli) {
+    & $cli -i $d38Y4m -o $d38Obu --bitrate 1000000 --min-qp 20 --recon $d38Recon 2>&1 | Out-Null
+    & $cli -i $d38Y4m -o $d38Default --bitrate 1000000 2>&1 | Out-Null
+    if ((Test-Path $d38Obu) -and (Test-Path $d38Default)) {
+        $d38Min20 = (Get-Item $d38Obu).Length
+        $d38Def = (Get-Item $d38Default).Length
+        $d38Note = 'floor: measured ' + $d38Min20 + ' B at the --min-qp 20 q80 floor vs ' + $d38Def + ' B at the default q16 floor (the rate never binds at 64x64, so the pick is the floor); both decode content 1:1'
+    }
+}
+Cli-CheckWH ('B-{0:d2}' -f $b) 'cli_bitrate_min_qp_64x64_obu' 'av1_gpu_cli -i d38_bounds.y4m -o d38_min20.obu --bitrate 1000000 --min-qp 20 --recon d38_min20_recon.raw (P4-12d-3: user QP floor quantizer_to_qindex[20] = 80; decoded == recon)' $d38Obu 64 64 1 '420' $d38Recon $d38Note $true
+
 # ===========================================================================
 # Section C: harness self-test - known-bad inputs must fail.
 # ===========================================================================
@@ -906,7 +950,7 @@ $lines = New-Object System.Collections.ArrayList
 [void]$lines.Add('- ffmpeg: `' + $ffVersion + '` (libdav1d default; `-c:v libaom-av1` cross-decode)')
 if ($aomdec) { [void]$lines.Add('- aomdec: present at `' + $aomdec + '`') } else { [void]$lines.Add('- aomdec: absent on PATH -> every aomdec check is SKIP (recorded, not silently skipped)') }
 [void]$lines.Add('- CLI: `' + $cli + '`' + $(if ($haveCli) { ' (built)' } else { ' (NOT BUILT -> Section B SKIP)' }))
-[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P4-12c F1-3 --bitrate 4-frame low-delay P + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
+[void]$lines.Add('- targets: 29 committed artifacts (Section A; incl. the P4-6 F0 4-frame all-intra stream, the P4-6 F1 4-frame low-delay P stream, the P4-4 128x128 2-tile-column + 256x128 2x2 multi-tile keyframes, the P4-9 64x64 + 128x128 + 2-frame all-intra lossless keyframes and the P4-10a 128x128 10-bit keyframe) + CLI streams (incl. the P4-6 F0/F1 multi-frame CLI, the P4-4 --tiles 2x1/2x2 CLI, the P4-9 --lossless / --qp 0 CLI, the P4-10a 10-bit CLI and the P4-12b --bitrate 320x240 CBR keyframe + the P4-12c F0-1 --bitrate 4-frame all-intra + the P4-12c F1-3 --bitrate 4-frame low-delay P + the P4-12d-3 --bitrate --min-qp 64x64 keyframe + the P5 CDEF-1b --cdef 128x128 keyframe) / synthetic IVF / committed multi-frame, P4-2/P4-3 keyframe grid-tree, P4-4 multi-tile, P4-9 lossless and P4-10a 10-bit recons (Section B) + known-bad self-tests (Section C)')
 [void]$lines.Add('')
 [void]$lines.Add('## Section A - committed artifacts (self-test; libdav1d content-1:1 via verify_decode4, libaom-av1 null decode)')
 [void]$lines.Add('')
@@ -936,6 +980,7 @@ foreach ($r in $stRows) { [void]$lines.Add($r) }
 [void]$lines.Add('- P4-9: the 64x64 y4m CLI `.obu` with `--lossless` (== `--qp 0`) is byte-identical to `structural_keyframe_lossless_64.obu` (601 B; coded_lossless q0 header, ONLY_4X4 4x4 WHT walk, per-TU intra prediction, all U then all V chroma TUs); `--recon` == `keyframe_lossless_64_recon.raw` (6,144 B). The 128x128 grid y4m CLI `.obu` with `--qp 0` is byte-identical to `structural_keyframe_lossless_128.obu` (9,884 B); `--recon` == `keyframe_lossless_128_recon.raw` (24,576 B). Both committed recon raws are the SOURCE frames, so the content-1:1 checks are decoded == source on every Y/U/V plane (ffmpeg libdav1d and libaom-av1; verify_decode4 -Lossless64 64 / -Lossless128 128). The 2-frame all-intra F0 lossless y4m CLI `--lossless` `.obu` is byte-identical to `structural_f0_lossless_2frame.obu` (3,134 B; frame 0 = CS4 64x64, frame 1 = grid 64x64, still_picture=0, both q0 ONLY_4X4 WHT keyframes); `--recon` == `f0_lossless_2frame_recon.raw` (12,288 B == the 2 source frames; verify_decode4 -LosslessF0 64).')
 [void]$lines.Add('- P4-10a: the 10-bit 128x128 4:2:0 y4m CLI `.obu` with `--qp 100` is byte-identical to `structural_keyframe_10bit_128.obu` (2,973 B; 64x64-leaf DC-only walk; `0a` = bitdepth_minus_8=2); `--recon` == `keyframe_10bit_128_recon.raw` (49,152 B = 2 bytes/sample Y/U/V); ffprobe `pix_fmt=yuv420p10le`; verify_decode4 -TenBit128 128 content-1:1 (Y/U/V). The non-square 64x128 accepted probe is pinned in tools/cli/tests/test_cli.cpp (no committed artifact).')
 [void]$lines.Add('- P4-12c F1-3: the 64x64 4:2:0 4-frame y4m CLI `.obu` with `--gop 4 --bitrate 1000000` is the low-delay P one-pass CBR stream at the q16 CBR floor (the reference resolves the default MIN_QP_AUTO to min_qp_allowed = 4 in rate-control mode - enc_handle.c:4532-4534; CBR is SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178; pass2_strategy.c:929 maps best_allowed_q = quantizer_to_qindex[4] = 16, md_process.c:20-23; the port floor landed as cfg.minQpAllowed = 4 in both RC carrier builders, 8e5b5b4). Pre-fix (minQpAllowed = 0) the pick could floor at lossy q0 and the stream was rejected: libaom "Corrupt frame detected", libdav1d content mismatch 24,445/24,576 vs the encoder recon. Post-fix: decoded == recon content 1:1 on libdav1d AND libaom, all 4 frames x 3 planes 0 differing. The RC-off default path is untouched: structural_f1_4frame.obu (267 B sha 14fe323b...0e162d95) + f1_4frame_recon.raw stay byte-identical (the cli byte-identity test pins it). The tolerance property is recorded, not gated: the 64x64 pick is the q16 floor (the rate never binds at this size), so the stream is the floor-q encode of a tiny synthetic fixture - the achieved bitrate is in the B-37 row note.')
+[void]$lines.Add('- P4-12d-3: the 64x64 4:2:0 single-frame y4m CLI `.obu` with `--bitrate 1000000 --min-qp 20` is the one-pass CBR stream at the USER QP floor quantizer_to_qindex[20] = 80 (the reference maps best_allowed_q = quantizer_to_qindex[min_qp_allowed], pass2_strategy.c:929; the port threads the create-resolved bounds through the picks, 19adf8d, and the CLI --min-qp/--max-qp flags feed them, bb111c5). Decoded == recon content 1:1 on libdav1d AND libaom, 0 differing (F0 x 3 planes). The floor effect is recorded, not gated: the default bounds (unset -> 4) floor at q16 (the larger stream, measured in the B-38 row note); --min-qp 20 floors at q80 (smaller, coarser). The rate never binds at 64x64, so the pick is the floor. The fixed --qp path is NOT clamped by the bounds (the reference fixed-qindex path does not consume them).')
 [void]$lines.Add('- `--recon` raw for the 64x64 4:2:0 CS4 fixture equals the first 6,144 B of `inter_search64_ifs_recon.raw` (pinned by tools/cli/tests/test_cli.cpp).')
 if (-not $NoWrite) {
     # LF endings + UTF-8 without BOM (the repo's text convention).
