@@ -11,7 +11,13 @@ void buildKeyframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     // seeds; P4-12b sources/validates them against the reference static_config.
     cfg = RcConfig{};
     cfg.mode = kRcCbr;
-    cfg.minQpAllowed = 0;
+    // P4-12c F1-3: the reference resolves the default MIN_QP_AUTO to
+    // min_qp_allowed = 4 in rate-control mode (enc_handle.c:4532-4534; CBR is
+    // SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178), so the CBR pick floors at
+    // quantizer_to_qindex[4] = 16 (pass2_strategy.c:929, md_process.c:20-23).
+    // minQpAllowed = 0 let the pick floor at q0, the lossy-q0 keyframe stream
+    // libdav1d/libaom reject; the reference's CBR never reaches it.
+    cfg.minQpAllowed = 4;
     cfg.maxQpAllowed = 63;
     cfg.startingBufferLevelMs = 500;
     cfg.optimalBufferLevelMs = 1000;
@@ -103,7 +109,12 @@ void buildPframeRcCarriers(RcControl& rc, RcConfig& cfg, PcsCarrier& pcs,
     // not per-frame-type).
     cfg = RcConfig{};
     cfg.mode = kRcCbr;
-    cfg.minQpAllowed = 0;
+    // P4-12c F1-3: same reference CBR floor as the keyframe - min_qp_allowed = 4
+    // in rate-control mode (enc_handle.c:4532-4534; CBR is SVT_AV1_RC_MODE_CBR = 2,
+    // EbSvtAv1Enc.h:178), so the P-frame pick floors at quantizer_to_qindex[4] = 16
+    // (pass2_strategy.c:929). minQpAllowed = 0 let a chained refBaseQIdx of 0 drive
+    // the pick to q0, the corrupt lossy-q0 stream the reference's CBR never emits.
+    cfg.minQpAllowed = 4;
     cfg.maxQpAllowed = 63;
     cfg.startingBufferLevelMs = 500;
     cfg.optimalBufferLevelMs = 1000;

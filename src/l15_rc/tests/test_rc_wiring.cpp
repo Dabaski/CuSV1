@@ -58,11 +58,11 @@ TEST_CASE("pick keyframe qindex cbr returns a legal qindex for the first keyfram
 }
 
 // The pick must respond to the bitrate target: at a binding geometry (1080p,
-// where the rate model binds rather than the q floor), a higher target gives a
-// no-worse (lower-or-equal) qindex, strictly better across the measured span.
-// Measured on the landed wiring: 1080p q = 199 (1 Mbps), 138 (3), 55 (10),
-// 14 (30), 1 (100); 720p: 154 (1), 48 (5), 7 (20). 128x128 sits at the q
-// floor (0) at every target because the rate never binds at that size - the
+// where the rate model binds rather than the q floor at low targets), a higher
+// target gives a no-worse (lower-or-equal) qindex. Measured on the landed
+// wiring (F1-3 CBR floor qindex 16): 1080p q = 199 (1 Mbps), 138 (3), 55 (10),
+// 16 (30), 16 (100); 720p: 154 (1), 48 (5), 16 (20). 128x128 sits at the q
+// floor (16) at every target because the rate never binds at that size - the
 // monotonicity pin therefore uses 1080p, not 128x128.
 TEST_CASE("pick keyframe qindex cbr is monotonic in the target bitrate") {
     namespace rc = l15_rc;
@@ -72,6 +72,24 @@ TEST_CASE("pick keyframe qindex cbr is monotonic in the target bitrate") {
     CHECK(q1 >= q10);
     CHECK(q10 >= q100);
     CHECK(q1 > q100);
+}
+
+// P4-12c F1-3: the reference's CBR rate control floors the pick at min QP 4 ->
+// qindex 16, never q0. enc_handle.c:4532-4534 resolves the default MIN_QP_AUTO
+// to min_qp_allowed = 4 whenever rate control is active (CBR is
+// SVT_AV1_RC_MODE_CBR = 2, EbSvtAv1Enc.h:178); pass2_strategy.c:929 then maps
+// best_allowed_q = quantizer_to_qindex[4] = 16 (md_process.c:20-23). At a size
+// where the rate never binds the pick is exactly this floor. (Reaching lossy
+// q0 via CBR would emit the keyframe walk's q0 stream, which libdav1d/libaom
+// reject - the F1 --bitrate decode-gate failure this slice fixes.)
+TEST_CASE("pick keyframe qindex cbr never goes below the reference CBR min qindex") {
+    namespace rc = l15_rc;
+    // 64x64 @ 1 Mbps: the rate never binds at this size, so the pick is the
+    // floor. The reference's CBR floor is qindex 16 (min QP 4), not 0.
+    const int q = rc::pickKeyframeQindexCbr(1000000, /*width*/ 64, /*height*/ 64,
+                                            /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                                            /*frameNumber*/ 0);
+    CHECK(q >= 16);
 }
 
 // P4-12c F1-1: the P-frame (INTER) carrier builder. Mirrors P4-12a's
@@ -142,4 +160,18 @@ TEST_CASE("pick pframe qindex cbr returns a legal qindex and is monotonic in the
     CHECK(q1 >= q10);
     CHECK(q10 >= q100);
     CHECK(q1 > q100);
+}
+
+// P4-12c F1-3: the reference's CBR floor (min QP 4 -> qindex 16, the same
+// enc_handle.c:4532-4534 / pass2_strategy.c:929 mapping as the keyframe) applies
+// to the P-frame pick too. A refBaseQIdx of 0 (the pre-fix chained keyframe q
+// that drove every F1 P frame to q0) must be held at the qindex-16 floor, not
+// emitted as the corrupt lossy-q0 stream.
+TEST_CASE("pick pframe qindex cbr never goes below the reference CBR min qindex") {
+    namespace rc = l15_rc;
+    std::uint32_t lam = 0;
+    const int q = rc::pickPframeQindexAndLambdaCbr(1000000, /*width*/ 64, /*height*/ 64,
+                                                   /*bitDepth*/ 8, /*frameRate*/ 30.0,
+                                                   /*frameNumber*/ 1, /*refBaseQIdx*/ 0, lam);
+    CHECK(q >= 16);
 }
